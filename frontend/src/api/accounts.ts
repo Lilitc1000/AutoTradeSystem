@@ -1,4 +1,5 @@
-/** 账号 API：对齐后端 /api/accounts（凭证只写不读——服务端脱敏）。 */
+/** 账号 API：对齐后端 /api/accounts（凭证只写不读——服务端脱敏）。
+ *  P0：credentials: "include"——httpOnly cookie 会话。 */
 
 export interface TradeAccountView {
   id: number;
@@ -30,6 +31,7 @@ export interface AccountPayload {
 async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
   const resp = await fetch(`/api/accounts${path}`, {
     method,
+    credentials: "include",
     headers: body ? { "Content-Type": "application/json" } : undefined,
     body: body ? JSON.stringify(body) : undefined,
   });

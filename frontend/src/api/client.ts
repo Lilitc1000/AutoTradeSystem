@@ -1,4 +1,5 @@
-/** REST 客户端：对齐后端 trading router（Decimal 以 str 传输，前端原样展示）。 */
+/** REST 客户端：对齐后端 trading router（Decimal 以 str 传输，前端原样展示）。
+ *  P0：credentials: "include"——httpOnly cookie 会话随请求携带。 */
 
 import type {
   AccountSummary,
@@ -11,7 +12,7 @@ import type {
 const BASE = "/api";
 
 async function get<T>(path: string): Promise<T> {
-  const resp = await fetch(`${BASE}${path}`);
+  const resp = await fetch(`${BASE}${path}`, { credentials: "include" });
   if (!resp.ok) {
     throw new Error(`API ${path} -> ${resp.status} ${resp.statusText}`);
   }

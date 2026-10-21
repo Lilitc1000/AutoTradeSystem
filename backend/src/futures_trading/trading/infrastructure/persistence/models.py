@@ -1,4 +1,4 @@
-"""ORM 模型：14 张表（对齐技术设计文档第 8 章）。
+"""ORM 模型：14 张表（对齐技术设计文档第 8 章）+ web_users（P0 鉴权）。
 
 约定：
 - 所有金额/价格用 Numeric，禁止 float
@@ -322,8 +322,8 @@ __all__ = [
     "BacktestTrade",
     "AuditLog",
     "TradeAccount",
+    "WebUser",
 ]
-
 
 # ---------------------------------------------------------------- 交易账号（M3-e）
 class TradeAccount(Base):
@@ -355,3 +355,22 @@ class TradeAccount(Base):
         UniqueConstraint("broker_id", "user_id", name="uq_trade_accounts_broker_user"),
         Index("ix_trade_accounts_active", "is_active"),
     )
+
+
+# ---------------------------------------------------------------- Web 工作台用户（P0 鉴权）
+class WebUser(Base):
+    """Web 工作台登录用户（P0 鉴权；单管理员自托管，预留 role 字段）。
+
+    密码只存 pbkdf2 哈希（common/security）——与 trade_accounts（CTP 柜台
+    凭证，Fernet 可逆加密）是两套体系：柜台密码要能解密回连，登录密码必须
+    不可逆。
+    """
+
+    __tablename__ = "web_users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    username: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    password_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    role: Mapped[str] = mapped_column(String(16), nullable=False, default="admin")
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)

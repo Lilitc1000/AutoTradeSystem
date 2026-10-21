@@ -1,4 +1,5 @@
-/** 手动下单 API：POST /api/trading/orders → trade.order（交易出口执行）。 */
+/** 手动下单 API：POST /api/trading/orders → trade.order（交易出口执行）。
+ *  P0：credentials: "include"——httpOnly cookie 会话。 */
 
 export interface ManualOrderIn {
   contract: string;
@@ -26,6 +27,7 @@ export interface OrderStatusEvent {
 export async function placeManualOrder(payload: ManualOrderIn): Promise<Record<string, unknown>> {
   const resp = await fetch("/api/trading/orders", {
     method: "POST",
+    credentials: "include",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });

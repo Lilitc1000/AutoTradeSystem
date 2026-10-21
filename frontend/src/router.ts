@@ -1,7 +1,10 @@
 import { createRouter, createWebHistory } from "vue-router";
+import { useAuthStore } from "./stores/auth";
 
 const routes = [
   { path: "/", redirect: "/dashboard" },
+  { path: "/login", name: "login", component: () => import("./views/LoginView.vue") },
+  { path: "/setup", name: "setup", component: () => import("./views/SetupView.vue") },
   { path: "/dashboard", name: "dashboard", component: () => import("./views/DashboardView.vue") },
   { path: "/trading", name: "trading", component: () => import("./views/TradingView.vue") },
   { path: "/accounts", name: "accounts", component: () => import("./views/AccountsView.vue") },
@@ -11,4 +14,29 @@ const routes = [
 export const router = createRouter({
   history: createWebHistory(),
   routes,
+});
+
+/** 守卫目标解析（纯函数——单测直接覆盖，不走路由器）。
+ *  返回 null = 放行；否则重定向到返回路径。 */
+export function resolveGuardTarget(
+  path: string,
+  state: { ready: boolean; authenticated: boolean; needsSetup: boolean },
+): string | null {
+  if (!state.ready) return null; // 引导探活中，先放行（首屏 loading）
+  if (state.needsSetup) return path === "/setup" ? null : "/setup";
+  if (!state.authenticated) return path === "/login" ? null : "/login";
+  if (path === "/login" || path === "/setup") return "/dashboard";
+  return null;
+}
+
+router.beforeEach(async (to) => {
+  const auth = useAuthStore();
+  if (!auth.ready) await auth.bootstrap();
+  return (
+    resolveGuardTarget(to.path, {
+      ready: auth.ready,
+      authenticated: auth.user !== null,
+      needsSetup: auth.needsSetup,
+    }) ?? true
+  );
 });

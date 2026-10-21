@@ -1,0 +1,153 @@
+"""Web 工作台鉴权 API（P0）：首启引导 / 登录 / 当前用户 / 登出。
+
+会话机制：httpOnly cookie（ats_session）承载 JWT——
+- 同源部署（vite 代理 /api）下 EventSource 自动携带 cookie，SSE 无需
+  query token（token 进 URL 会落日志/历史记录，不安全）；
+- SameSite=Strict 防 CSRF（单机自托管，无跨域场景）；
+- HttpOnly 防 XSS 窃取（前端 JS 读不到，只能靠 /me 探知状态）。
+
+首启引导（bootstrap）：零用户时允许创建首个管理员（已有用户则 409）——
+前端 /setup 页消费，对齐 doc_process_studio 的首启自建模式。
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+
+from ...common.security import (
+    create_access_token,
+    decode_access_token,
+    hash_password,
+    verify_password,
+)
+from ...common.settings import settings
+from ..infrastructure.persistence.database import database
+from ..infrastructure.persistence.models import WebUser
+
+router = APIRouter(prefix="/api/auth", tags=["auth"])
+
+COOKIE_NAME = "ats_session"
+
+
+class CredentialsIn(BaseModel):
+    """登录凭据。"""
+
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class BootstrapIn(CredentialsIn):
+    """首启建号（带确认密码，前端 /setup 用）。"""
+
+    password_confirm: str = Field(min_length=1, max_length=128)
+
+
+async def get_current_user(request: Request) -> WebUser:
+    """鉴权依赖：解析会话 cookie → 校验 JWT → 加载用户。
+
+    任何一步失败都 401（fail-closed）；供其它 router 以
+    `dependencies=[Depends(get_current_user)]` 或 Annotated 注入复用。
+    """
+    token = request.cookies.get(COOKIE_NAME)
+    if not token:
+        raise HTTPException(status_code=401, detail="未登录")
+    payload = decode_access_token(token)
+    if payload is None:
+        raise HTTPException(status_code=401, detail="会话无效或已过期，请重新登录")
+    username = str(payload.get("sub", ""))
+    async with database.session() as session:
+        user = (
+            (await session.execute(select(WebUser).where(WebUser.username == username)))
+            .scalars()
+            .one_or_none()
+        )
+    if user is None:
+        raise HTTPException(status_code=401, detail="用户不存在或已被删除")
+    return user
+
+
+CurrentUser = Annotated[WebUser, Depends(get_current_user)]
+
+
+def _set_session_cookie(response: Response, username: str, role: str) -> None:
+    token = create_access_token(username, role)
+    response.set_cookie(
+        COOKIE_NAME,
+        token,
+        max_age=settings.web_session_days * 86400,
+        httponly=True,
+        samesite="strict",
+        secure=settings.web_cookie_secure,
+        path="/",
+    )
+
+
+def _clear_session_cookie(response: Response) -> None:
+    response.delete_cookie(
+        COOKIE_NAME, path="/", httponly=True, samesite="strict", secure=settings.web_cookie_secure
+    )
+
+
+@router.get("/status")
+async def auth_status() -> dict[str, Any]:
+    """是否需要首启建号（零用户时 True）。公开——登录前就要知道。"""
+    async with database.session() as session:
+        count = (await session.execute(select(func.count()).select_from(WebUser))).scalar_one()
+    return {"needs_setup": count == 0}
+
+
+@router.post("/bootstrap")
+async def bootstrap(payload: BootstrapIn, response: Response) -> dict[str, Any]:
+    """创建首个管理员（零用户时可用；建完即发会话 cookie）。"""
+    if payload.password != payload.password_confirm:
+        raise HTTPException(status_code=422, detail="两次输入的密码不一致")
+    async with database.session() as session:
+        count = (await session.execute(select(func.count()).select_from(WebUser))).scalar_one()
+        if count > 0:
+            raise HTTPException(status_code=409, detail="系统已初始化——请直接登录")
+        user = WebUser(
+            username=payload.username,
+            password_hash=hash_password(payload.password),
+            role="admin",
+        )
+        session.add(user)
+        await session.flush()
+    _set_session_cookie(response, payload.username, "admin")
+    return {"username": payload.username, "role": "admin"}
+
+
+@router.post("/login")
+async def login(payload: CredentialsIn, response: Response) -> dict[str, Any]:
+    """登录成功发会话 cookie；用户名不存在或密码错误统一 401（不泄露存在性）。"""
+    async with database.session() as session:
+        user = (
+            (await session.execute(select(WebUser).where(WebUser.username == payload.username)))
+            .scalars()
+            .one_or_none()
+        )
+        if user is None or not verify_password(payload.password, user.password_hash):
+            raise HTTPException(status_code=401, detail="用户名或密码错误")
+        user.last_login_at = datetime.now(UTC)
+    _set_session_cookie(response, user.username, user.role)
+    return {"username": user.username, "role": user.role}
+
+
+@router.post("/logout")
+async def logout(response: Response) -> dict[str, bool]:
+    """登出（清 cookie；无状态 JWT 自然过期，服务端不存会话）。"""
+    _clear_session_cookie(response)
+    return {"ok": True}
+
+
+@router.get("/me")
+async def me(user: CurrentUser) -> dict[str, Any]:
+    """当前登录用户（前端引导探活 + 顶栏展示）。"""
+    return {"username": user.username, "role": user.role}
+
+
+__all__ = ["router", "get_current_user", "COOKIE_NAME"]

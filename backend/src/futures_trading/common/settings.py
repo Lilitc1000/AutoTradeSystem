@@ -51,5 +51,12 @@ class Settings(BaseSettings):
     # 凭证加密密钥（Fernet，M3-e 账号体系）——空则账号保存被拒（回落 .env）
     settings_encryption_key: str = ""
 
+    # Web 工作台鉴权（P0）
+    # 会话签名密钥——空则进程内随机（重启后全部掉线，见 common/security）；
+    # 生产在 .env 固化（生成：python -c "import secrets; print(secrets.token_hex(32))"）
+    jwt_secret_key: str = ""
+    web_session_days: int = 7  # 会话有效期（天）
+    web_cookie_secure: bool = False  # 反代终止 TLS 后改 True（HTTPS only cookie）
+
 
 settings = Settings()

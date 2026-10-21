@@ -1,8 +1,12 @@
 """api_dashboard：监控面板 API 进程。
 
-- /healthz：db + redis + 三 worker 心跳
+- /healthz：db + redis + 三 worker 心跳（公开——监控探针不需要登录）
 - /api/backtest/*：回测任务 / 报告 / 参数扫描（M1）
 只读观测 + 显式干预指令，永不直接下单（设计文档 2.2）。
+
+P0 鉴权：除 /healthz 与 /api/auth/*（登录/引导自身）外，所有业务路由
+经 dependencies=[Depends(get_current_user)] 统一保护——新增 router 时
+默认继承同一把守（忘记挂 = 裸奔，这里集中声明）。
 """
 
 from __future__ import annotations
@@ -11,12 +15,14 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import redis.asyncio as redis
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from sqlalchemy import text
 
 from ..common.settings import settings
 from ..trading.infrastructure.persistence.database import database
 from ..trading.router.accounts import router as accounts_router
+from ..trading.router.auth import get_current_user
+from ..trading.router.auth import router as auth_router
 from ..trading.router.backtest import router as backtest_router
 from ..trading.router.manual_order import router as manual_order_router
 from ..trading.router.stream import router as stream_router
@@ -34,11 +40,16 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="AutoTradeSystem Dashboard API", version="0.1.0", lifespan=lifespan)
-app.include_router(backtest_router)
-app.include_router(accounts_router)
-app.include_router(manual_order_router)
-app.include_router(trading_router)
-app.include_router(stream_router)
+
+# 鉴权路由自身公开（status/bootstrap/login/logout；me 自带 CurrentUser 依赖）
+app.include_router(auth_router)
+
+# 业务路由统一鉴权（P0）
+app.include_router(backtest_router, dependencies=[Depends(get_current_user)])
+app.include_router(accounts_router, dependencies=[Depends(get_current_user)])
+app.include_router(manual_order_router, dependencies=[Depends(get_current_user)])
+app.include_router(trading_router, dependencies=[Depends(get_current_user)])
+app.include_router(stream_router, dependencies=[Depends(get_current_user)])
 
 
 @app.get("/healthz")
