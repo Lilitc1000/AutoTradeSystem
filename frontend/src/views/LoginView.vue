@@ -35,13 +35,19 @@ async function submit() {
       <n-alert v-if="errorMsg" type="error" :title="errorMsg" style="margin-bottom: 12px" />
       <n-form label-placement="left" label-width="72">
         <n-form-item label="用户名">
-          <n-input v-model:value="form.username" placeholder="用户名" @keyup.enter="submit" />
+          <n-input
+            v-model:value="form.username"
+            :input-props="{ autocomplete: 'username', name: 'login-username' }"
+            placeholder="用户名"
+            @keyup.enter="submit"
+          />
         </n-form-item>
         <n-form-item label="密码">
           <n-input
             v-model:value="form.password"
             type="password"
             show-password-on="click"
+            :input-props="{ autocomplete: 'current-password', name: 'login-password' }"
             placeholder="密码"
             @keyup.enter="submit"
           />
@@ -67,8 +73,17 @@ async function submit() {
   justify-content: center;
   padding-top: 12vh;
 }
+/* naive-ui 默认 focus 背景是固定半透明白/黑，在自定义主题下会呈现"整块被换底色"的
+   观感——这里统一成与卡片一致的填充色，只保留边框高亮作为聚焦反馈。 */
+.login-wrap :deep(.n-input) {
+  --n-color: var(--bg-surface-2);
+  --n-color-focus: var(--bg-surface-2);
+  --n-border-hover: var(--accent);
+  --n-border-focus: var(--accent);
+  --n-box-shadow-focus: 0 0 0 2px var(--accent-soft);
+}
 .dim {
-  color: #888;
+  color: var(--text-tertiary);
   font-size: 12px;
 }
 </style>

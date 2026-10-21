@@ -97,7 +97,7 @@ async def list_instruments() -> dict[str, Any]:
 async def get_bars(
     symbol: str,
     interval: str = Query(default="day", pattern="^(1m|3m|5m|15m|30m|60m|4h|day)$"),
-    limit: int = Query(default=300, ge=10, le=2000),
+    limit: int = Query(default=300, ge=10, le=5000),
 ) -> dict[str, Any]:
     """K 线数据（时间正序，最多 limit 根）。
 

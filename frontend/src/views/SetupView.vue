@@ -38,13 +38,19 @@ async function submit() {
       <n-alert v-if="errorMsg" type="error" :title="errorMsg" style="margin-bottom: 12px" />
       <n-form label-placement="left" label-width="72">
         <n-form-item label="用户名">
-          <n-input v-model:value="form.username" placeholder="管理员用户名" />
+          <!-- 创建管理员：不应被浏览器自动填入已保存的账号（autocomplete=off） -->
+          <n-input
+            v-model:value="form.username"
+            :input-props="{ autocomplete: 'off', name: 'setup-username' }"
+            placeholder="管理员用户名"
+          />
         </n-form-item>
         <n-form-item label="密码">
           <n-input
             v-model:value="form.password"
             type="password"
             show-password-on="click"
+            :input-props="{ autocomplete: 'new-password', name: 'setup-password' }"
             placeholder="至少 8 位，建议字母+数字"
           />
         </n-form-item>
@@ -53,6 +59,7 @@ async function submit() {
             v-model:value="form.passwordConfirm"
             type="password"
             show-password-on="click"
+            :input-props="{ autocomplete: 'new-password', name: 'setup-password-confirm' }"
             placeholder="再输一次"
             @keyup.enter="submit"
           />
@@ -78,8 +85,16 @@ async function submit() {
   justify-content: center;
   padding-top: 12vh;
 }
+/* 同 LoginView：统一 focus 背景，避免"输入区整块换底色"的观感 */
+.setup-wrap :deep(.n-input) {
+  --n-color: var(--bg-surface-2);
+  --n-color-focus: var(--bg-surface-2);
+  --n-border-hover: var(--accent);
+  --n-border-focus: var(--accent);
+  --n-box-shadow-focus: 0 0 0 2px var(--accent-soft);
+}
 .dim {
-  color: #888;
+  color: var(--text-tertiary);
   font-size: 12px;
 }
 </style>

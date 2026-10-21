@@ -18,7 +18,6 @@ const isAuthPage = computed(() => route.name === "login" || route.name === "setu
 const NAV = [
   { to: "/", label: "总览", icon: "▤" },
   { to: "/market", label: "行情中心", icon: "◈" },
-  { to: "/manual", label: "快速下单", icon: "⇄" },
   { to: "/accounts", label: "交易账号", icon: "⚙" },
 ];
 
@@ -27,8 +26,9 @@ const TITLES: Record<string, string> = {
   trading: "总览",
   market: "行情中心",
   symbol: "行情详情",
-  manual: "快速下单",
+  manual: "行情中心",
   accounts: "交易账号",
+  password: "修改密码",
 };
 
 const pageTitle = computed(() => TITLES[String(route.name)] ?? "ATS 交易工作台");
@@ -68,6 +68,7 @@ async function logout() {
                 {{ theme.mode === "dark" ? "暗色" : "亮色" }}
               </n-tag>
               <span class="username">{{ auth.user?.username ?? "" }}</span>
+              <n-button size="tiny" quaternary @click="router.push('/password')">改密</n-button>
               <n-button size="tiny" tertiary @click="logout">退出</n-button>
             </n-space>
           </header>

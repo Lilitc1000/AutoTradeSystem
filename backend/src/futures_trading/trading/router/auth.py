@@ -47,6 +47,13 @@ class BootstrapIn(CredentialsIn):
     password_confirm: str = Field(min_length=1, max_length=128)
 
 
+class PasswordChangeIn(BaseModel):
+    """修改密码（需校验当前密码——防会话劫持后无声改密）。"""
+
+    old_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
 async def get_current_user(request: Request) -> WebUser:
     """鉴权依赖：解析会话 cookie → 校验 JWT → 加载用户。
 
@@ -141,6 +148,26 @@ async def login(payload: CredentialsIn, response: Response) -> dict[str, Any]:
 async def logout(response: Response) -> dict[str, bool]:
     """登出（清 cookie；无状态 JWT 自然过期，服务端不存会话）。"""
     _clear_session_cookie(response)
+    return {"ok": True}
+
+
+@router.post("/change-password")
+async def change_password(payload: PasswordChangeIn, user: CurrentUser) -> dict[str, bool]:
+    """修改当前账号密码：校验旧密码 → 重哈希。
+
+    改密后其它会话（同一用户的旧 cookie）仍有效——无状态 JWT，
+    如需强制下线可配合 token 版本号（P4 待办）。
+    """
+    if not verify_password(payload.old_password, user.password_hash):
+        raise HTTPException(status_code=400, detail="当前密码不正确")
+    if verify_password(payload.new_password, user.password_hash):
+        raise HTTPException(status_code=422, detail="新密码不能与当前密码相同")
+    async with database.session() as session:
+        row = await session.get(WebUser, user.id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="用户不存在或已被删除")
+        row.password_hash = hash_password(payload.new_password)
+        await session.commit()
     return {"ok": True}
 
 

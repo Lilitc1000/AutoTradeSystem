@@ -9,8 +9,10 @@ const routes = [
   { path: "/trading", redirect: "/dashboard" }, // 旧路由兼容：交易监控并入总览
   { path: "/market", name: "market", component: () => import("./views/MarketView.vue") },
   { path: "/market/:symbol", name: "symbol", component: () => import("./views/SymbolView.vue") },
-  { path: "/manual", name: "manual", component: () => import("./views/ManualTradeView.vue") },
+  // /manual 已移除：下单统一在品种详情页（/market/:symbol）内嵌面板完成
+  { path: "/manual", redirect: "/market" },
   { path: "/accounts", name: "accounts", component: () => import("./views/AccountsView.vue") },
+  { path: "/password", name: "password", component: () => import("./views/PasswordView.vue") },
 ];
 
 export const router = createRouter({

@@ -84,6 +84,47 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* Chrome 自动填充（选中密码管理器里的账号）——**协调变色策略**（用户确认）。
+ *
+ *  背景：Chrome 新版由 UA 给 input 注入蓝灰底（深色主题 rgba(70,90,126,0.4)），
+ *  且 UA 规则带 !important + appearance: menulist-button（原生渲染），
+ *  作者 CSS 无法覆盖 input 本身（实验确认：内阴影/换底色均无效）。
+ *
+ *  策略：接受变色，但让**整个输入框协调地一起变**——UA 只改 input 内部，
+ *  naive-ui 的 wrapper 默认透明背景（透出卡片色），会呈现"内部蓝灰、
+ *  外面一圈卡片深色"的割裂感。用 :has() 检测 autofill 状态，直接把
+ *  wrapper 背景设为 UA 色 #465a7e（注意：naive-ui 的 --n-color 变量
+ *  并不驱动 wrapper 背景——computed 背景为透明，故必须直接设
+ *  background-color），使 input 区与包装器区视觉统一。
+ *
+ *  注意：选择器列表"全部或全无"——按伪类拆多条独立规则，任一命中即可；
+ *  仅暗色主题（亮色主题 UA 给近白色，叠白底本就不显眼）。 */
+[data-theme="dark"] .n-input-wrapper:has(input:-webkit-autofill) {
+  background-color: #465a7e !important;
+}
+[data-theme="dark"] .n-input-wrapper:has(input:autofill) {
+  background-color: #465a7e !important;
+}
+[data-theme="dark"] .n-input-wrapper:has(input:-internal-autofill-selected) {
+  background-color: #465a7e !important;
+}
+
+/* 输入框圆角（跟随 naive-ui 原生 --n-border-radius，当前主题 3px）：
+ * - naive-ui 把 --n-border-radius inline 在 .n-input 上，后代继承可用——
+ *   这里不写死数值，跟随主题（用户调主题圆角时输入框自动跟随）；
+ * - input 元素自身的圆角是关键——Chrome autofill 时 UA 把 input 切成原生控件
+ *   （appearance: menulist-button）绘制底色，该原生层不服从 wrapper 的
+ *   overflow 裁切，但 UA 规则未设 border-radius，作者的圆角能作用到原生绘制上
+ *   （实验验证），使 autofill 色块与原生边框圆角一致（3px）；
+ * - overflow: hidden 作为双保险（wrapper 层裁切，圆角与 border 层一致无视觉影响）。 */
+.n-input-wrapper {
+  border-radius: var(--n-border-radius, 3px);
+  overflow: hidden;
+}
+.n-input__input-el {
+  border-radius: var(--n-border-radius, 3px);
+}
+
 /* 数字等宽——行情数字不跳位 */
 .num {
   font-variant-numeric: tabular-nums;

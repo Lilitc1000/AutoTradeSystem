@@ -6,6 +6,7 @@
 - trade.order        OrderCommand（strategy_core → trade_gateway）
 - trade.fill         FillReport（trade_gateway → strategy_core / api_dashboard）
 - signal.outcome     SignalOutcome（观测：每个信号的最终归宿）
+- trade.account      {"account_id","user_id","broker_id"} 激活账号变更（P2 热切换）
 
 P1 快照键：md:last:{symbol}（SET ex 600）——行情 API 的实时快照来源
 （pub/sub 只推给在线订阅者，REST 查询需要可读取的最新值）。
@@ -64,6 +65,10 @@ class MessageBus:
 
     async def publish_outcome(self, outcome: dict[str, Any]) -> None:
         await self.publish("signal.outcome", outcome)
+
+    async def publish_account_change(self, payload: dict[str, Any]) -> None:
+        """激活交易账号变更广播——trade_gateway 收到后断线重连新账号（热切换）。"""
+        await self.publish("trade.account", payload)
 
     # ---- 行情快照（P1：REST 可读的实时最新值）----
 

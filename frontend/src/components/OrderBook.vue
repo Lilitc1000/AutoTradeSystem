@@ -19,6 +19,18 @@ const maxQty = computed(() => {
   const all = [...asks.value, ...bids.value];
   return all.reduce((max, [, q]) => Math.max(max, Number(q) || 0), 0) || 1;
 });
+
+/** 档位说明：0 档 = 无实时快照；1-4 档 = 源端深度受限（SimNow 常见）。 */
+const depthNote = computed(() => {
+  const levels = Math.min(asks.value.length, bids.value.length);
+  if (levels === 0) {
+    return "无实时深度行情（非交易时段或网关未运行）——下方价格为最近收盘价";
+  }
+  if (levels < 5) {
+    return `当前数据源仅提供 ${levels} 档深度（真实柜台为五档，SimNow 常只给一档）`;
+  }
+  return null;
+});
 </script>
 
 <template>
@@ -44,8 +56,9 @@ const maxQty = computed(() => {
       <span class="ob-bar" :style="{ width: `${(Number(qty) / maxQty) * 100}%` }" />
     </div>
     <div v-if="asks.length === 0 && bids.length === 0" class="ob-empty text-tertiary">
-      无五档数据（非交易时段或 SimNow 单档源）
+      {{ depthNote }}
     </div>
+    <div v-else-if="depthNote" class="ob-note text-tertiary">{{ depthNote }}</div>
   </div>
 </template>
 
@@ -98,5 +111,10 @@ const maxQty = computed(() => {
 .ob-empty {
   padding: 12px 6px;
   text-align: center;
+}
+.ob-note {
+  margin-top: 6px;
+  font-size: 11px;
+  line-height: 1.5;
 }
 </style>

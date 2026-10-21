@@ -28,4 +28,9 @@ export const authApi = {
     req<AuthUser>("POST", "/login", { username, password }),
   logout: () => req<{ ok: boolean }>("POST", "/logout"),
   me: () => req<AuthUser>("GET", "/me"),
+  changePassword: (oldPassword: string, newPassword: string) =>
+    req<{ ok: boolean }>("POST", "/change-password", {
+      old_password: oldPassword,
+      new_password: newPassword,
+    }),
 };

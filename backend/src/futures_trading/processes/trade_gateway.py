@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 from decimal import Decimal
 
 from ..common.instrument_registry import get_instrument
@@ -135,7 +136,7 @@ async def _consume_bars(
 
 
 class TradeGateway(ProcessBase):
-    """交易出口：订阅 trade.order → ExecutionService → CTP（单连接）。"""
+    """交易出口：订阅 trade.order → ExecutionService → CTP（单连接 + 账号热切换）。"""
 
     name = "trade_gateway"
 
@@ -143,6 +144,13 @@ class TradeGateway(ProcessBase):
         super().__init__()
         self._symbols = symbols
         self._dry_run = dry_run
+        self._stopping = False
+
+    async def _wait_changed(self, bus: MessageBus) -> None:
+        """等待激活账号变更广播（trade.account）——收到即结束当前连接会话。"""
+        async for _channel, payload in bus.subscribe("trade.account"):
+            self.logger.info("收到账号变更广播：%s —— 准备重连", payload)
+            return
 
     async def _run(self) -> None:
         bus = MessageBus()
@@ -167,18 +175,34 @@ class TradeGateway(ProcessBase):
 
         config = await CtpConfig.from_active_account()
         instruments = {s: get_instrument(s) for s in self._symbols}
-        gateway = CtpTradeGateway(config, bus, instruments)
-        self.logger.info("交易出口启动：账号=%s 品种=%s", config.user_id, self._symbols)
-        await gateway.start()
-        executor = ExecutionService(gateway, tick_provider, instruments)
+        # 热切换：每个"连接会话"由三个协程组成（下单消费 / bar 消费 / 账号变更监听）。
+        # 任一账号变更到达 → 取消本轮会话 → stop 旧连接 → 用新激活账号重连。
         try:
-            await asyncio.gather(
-                _consume_orders(executor, bus, self.logger),
-                _consume_bars(latest_bars, bus, self._symbols, self.logger),
-            )
+            while True:
+                config = await CtpConfig.from_active_account()
+                gateway = CtpTradeGateway(config, bus, instruments)
+                self.logger.info("交易出口启动：账号=%s 品种=%s", config.user_id, self._symbols)
+                await gateway.start()
+                executor = ExecutionService(gateway, tick_provider, instruments)
+                tasks = [
+                    asyncio.create_task(_consume_orders(executor, bus, self.logger), name="orders"),
+                    asyncio.create_task(_consume_bars(latest_bars, bus, self._symbols, self.logger), name="bars"),
+                    asyncio.create_task(self._wait_changed(bus), name="account-switch"),
+                ]
+                try:
+                    _done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                    for task in pending:
+                        task.cancel()
+                    for task in tasks:
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await task
+                finally:
+                    self.logger.info("交易出口：断开当前连接（账号=%s）", config.user_id)
+                    await gateway.stop()
+                if self._stopping:
+                    break
+                self.logger.info("交易出口：账号已切换，重连新账号 ...")
         finally:
-            self.logger.info("交易出口退出，stop() ...")
-            await gateway.stop()
             await bus.close()
 
 

@@ -27,9 +27,18 @@ function _num(value: unknown): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-/** 取买卖一价（QuoteSnapshot 的 bid1/ask1，可能是字符串）。 */
+/** 取买卖一价（QuoteSnapshot 的 bid1/ask1，可能是字符串）。
+ *
+ *  降级：SimNow/非交易时段常无深度档位（bid1/ask1 为空）——此时回落最新价，
+ *  避免下单面板显示 "--"（有价却不可用）。调用方可用 hasDepth() 判断是否真五档。 */
 export function topOfBook(quote: QuoteSnapshot | null): { bid: number | null; ask: number | null } {
-  return { bid: _num(quote?.bid1), ask: _num(quote?.ask1) };
+  const fallback = _num(quote?.last);
+  return { bid: _num(quote?.bid1) ?? fallback, ask: _num(quote?.ask1) ?? fallback };
+}
+
+/** 是否有真实深度档位（非交易时段/SimNow 只给一档时用于提示）。 */
+export function depthLevels(quote: QuoteSnapshot | null): number {
+  return Math.min(quote?.bids?.length ?? 0, quote?.asks?.length ?? 0);
 }
 
 /** 解析委托限价：返回 null = 不指定（市价单）。 */

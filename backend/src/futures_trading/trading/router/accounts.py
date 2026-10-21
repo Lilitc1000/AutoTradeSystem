@@ -12,6 +12,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from ..application.account_service import AccountService
+from ..infrastructure.messaging.bus import MessageBus
 
 router = APIRouter(prefix="/api/accounts", tags=["accounts"])
 
@@ -75,11 +76,27 @@ async def delete_account(account_id: int) -> dict[str, Any]:
 
 @router.post("/{account_id}/activate")
 async def activate_account(account_id: int) -> dict[str, Any]:
+    """设为激活账号（原子撤销其他），并广播变更——trade_gateway 热切换。"""
     try:
         activated: dict[str, Any] = await _service.activate(account_id)
-        return activated
     except KeyError as exc:
         raise _not_found(exc) from exc
+    # 热切换：网关进程收到后自动断线重连（无需重启容器）
+    try:
+        bus = MessageBus()
+        try:
+            await bus.publish_account_change(
+                {
+                    "account_id": account_id,
+                    "user_id": str(activated.get("user_id", "")),
+                    "broker_id": str(activated.get("broker_id", "")),
+                }
+            )
+        finally:
+            await bus.close()
+    except Exception as exc:  # noqa: BLE001 广播失败不影响激活结果
+        print(f"[accounts] 账号变更广播失败（网关需手动重启）: {exc}", flush=True)
+    return activated
 
 
 @router.post("/{account_id}/test")

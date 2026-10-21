@@ -35,7 +35,7 @@ export const useMarketStore = defineStore("market", () => {
     }
   }
 
-  async function loadBars(symbol: string, interval: string, limit = 300) {
+  async function loadBars(symbol: string, interval: string, limit = 3000) {
     const key = `${symbol}@${interval}`;
     error.value = null;
     try {
