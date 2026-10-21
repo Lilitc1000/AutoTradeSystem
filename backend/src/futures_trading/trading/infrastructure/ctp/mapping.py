@@ -2,10 +2,14 @@
 
 M2-a 只做映射与骨架；真连 SimNow 联调在 M2-b（账号就绪后）。
 openctp 库懒加载：未安装时本模块仍可 import（字符串注解 + TYPE_CHECKING）。
+
+P1 扩展：ctp_depth_to_tick 补五档盘口 + 当日 OHLC/昨收/均价（行情中心）；
+tick_to_payload 输出 JSON 安全 dict（Redis 总线 / 快照键通用）。
 """
 
 from __future__ import annotations
 
+from datetime import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
@@ -16,6 +20,49 @@ from ...domain.model.signal import Direction
 
 if TYPE_CHECKING:  # pragma: no cover - 仅为类型注解
     pass
+
+# CTP 对缺失数值用超大哨兵（double 最大值级）——过滤阈值
+_SENTINEL = Decimal("1e15")
+
+
+def _opt_price(field: dict[str, Any], key: str) -> Price | None:
+    """取可选价格字段；None/空/哨兵值 → None。"""
+    raw = field.get(key)
+    if raw in (None, ""):
+        return None
+    try:
+        value = Decimal(str(raw))
+    except (ArithmeticError, ValueError):
+        return None
+    if value <= ZERO or value >= _SENTINEL:
+        return None
+    return Price(value)
+
+
+def _opt_decimal(field: dict[str, Any], key: str) -> Decimal | None:
+    raw = field.get(key)
+    if raw in (None, ""):
+        return None
+    try:
+        return Decimal(str(raw))
+    except (ArithmeticError, ValueError):
+        return None
+
+
+def _depth_levels(field: dict[str, Any], price_key: str, volume_key: str) -> tuple[tuple[Price, Quantity], ...]:
+    """五档盘口：BidPrice1..5 / AskPrice1..5（缺失档跳过，不占位）。"""
+    levels: list[tuple[Price, Quantity]] = []
+    for index in range(1, 6):
+        price = _opt_price(field, f"{price_key}{index}")
+        if price is None:
+            continue
+        volume_raw = field.get(f"{volume_key}{index}")
+        try:
+            volume = Quantity(Decimal(str(volume_raw or 0)))
+        except (ArithmeticError, ValueError):
+            volume = Quantity(ZERO)
+        levels.append((price, volume))
+    return tuple(levels)
 
 
 # ---------------------------------------------------------------- 枚举映射
@@ -99,7 +146,7 @@ def ctp_trade_to_fill(trade_field: dict[str, Any]) -> dict[str, Any]:
         "offset": "OPEN" if str(trade_field.get("OffsetFlag", "0")) == "0" else "CLOSE",
         "quantity": Decimal(str(trade_field.get("Volume", 0))),
         "price": Decimal(str(trade_field.get("Price", 0))),
-        "commission": Decimal(str(trade_field.get("Commission", 0)) or 0),
+        "commission": Decimal(str(trade_field.get("Commission", 0) or 0)),
         "trade_id": str(trade_field.get("TradeID", "")),
         "order_ref": str(trade_field.get("OrderRef", "")),
         "ts": str(trade_field.get("TradeTime", "")),
@@ -107,26 +154,60 @@ def ctp_trade_to_fill(trade_field: dict[str, Any]) -> dict[str, Any]:
 
 
 def ctp_depth_to_tick(field: dict[str, Any], symbol: str) -> Tick:
-    """CTP DepthMarketData（属性字典）→ 域 Tick。"""
+    """CTP DepthMarketData（属性字典）→ 域 Tick（P1：含五档 + 当日 OHLC/昨收）。"""
     ts_str = str(field.get("UpdateTime") or "") + "." + str(field.get("UpdateMillisec") or "0").zfill(3)
-    from datetime import datetime
-
     try:
         ts = datetime.strptime(ts_str, "%H:%M:%S.%f").replace(
             year=datetime.now().year, month=datetime.now().month, day=datetime.now().day
         )
     except ValueError:
         ts = datetime.now()
-    last = field.get("LastPrice")
+    last_price = _opt_price(field, "LastPrice")
     return Tick(
         symbol=symbol,
         ts=ts,
-        last_price=Price(Decimal(str(last)) if last not in (None, "") else ZERO),
+        last_price=last_price if last_price is not None else Price(ZERO),
         volume=Quantity(Decimal(str(field.get("Volume", 0) or 0))),
         open_interest=Quantity(Decimal(str(field.get("OpenInterest", 0) or 0))),
-        bid_price=Price(Decimal(str(field.get("BidPrice1", 0) or 0))),
-        ask_price=Price(Decimal(str(field.get("AskPrice1", 0) or 0))),
+        bid_price=_opt_price(field, "BidPrice1"),
+        ask_price=_opt_price(field, "AskPrice1"),
+        pre_close=_opt_price(field, "PreClosePrice"),
+        open_price=_opt_price(field, "OpenPrice"),
+        high_price=_opt_price(field, "HighestPrice"),
+        low_price=_opt_price(field, "LowestPrice"),
+        average_price=_opt_price(field, "AveragePrice"),
+        turnover=_opt_decimal(field, "Turnover"),
+        bids=_depth_levels(field, "BidPrice", "BidVolume"),
+        asks=_depth_levels(field, "AskPrice", "AskVolume"),
     )
+
+
+def tick_to_payload(tick: Tick) -> dict[str, Any]:
+    """Tick → JSON 安全 dict（Redis 总线 / 快照键通用；Decimal→str）。
+
+    前端消费约定：last/bid1/ask1/pre_close/open/high/low/avg/turnover 为
+    标量字符串；bids/asks 为 [[price, volume], ...] 买一→买五 / 卖一→卖五。
+    """
+    def _p(value: Decimal | None) -> str | None:
+        return None if value is None else str(value)
+
+    return {
+        "symbol": tick.symbol,
+        "ts": tick.ts.isoformat(),
+        "last": str(tick.last_price),
+        "volume": str(tick.volume),
+        "open_interest": str(tick.open_interest),
+        "bid1": _p(tick.bid_price),
+        "ask1": _p(tick.ask_price),
+        "pre_close": _p(tick.pre_close),
+        "open": _p(tick.open_price),
+        "high": _p(tick.high_price),
+        "low": _p(tick.low_price),
+        "avg": _p(tick.average_price),
+        "turnover": _p(tick.turnover),
+        "bids": [[str(price), str(volume)] for price, volume in tick.bids],
+        "asks": [[str(price), str(volume)] for price, volume in tick.asks],
+    }
 
 
 __all__ = [
@@ -137,4 +218,5 @@ __all__ = [
     "command_to_ctp_input",
     "ctp_trade_to_fill",
     "ctp_depth_to_tick",
+    "tick_to_payload",
 ]

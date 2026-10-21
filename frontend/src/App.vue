@@ -1,16 +1,36 @@
 <script setup lang="ts">
-/** 应用外壳：顶部导航（P0 起带登录态——用户名 + 退出）。
- *  登录/首启页不套外壳（isAuthPage 分支单独渲染）。 */
+/** 应用外壳（P1 现代化改版）：左侧导航 + 顶栏（主题切换/用户/退出）。
+ *  登录/首启页不套外壳。 */
 import { computed } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { NButton, NConfigProvider, NMessageProvider } from "naive-ui";
+import { NButton, NConfigProvider, NMessageProvider, NSpace, NTag } from "naive-ui";
 import { useAuthStore } from "./stores/auth";
+import { useThemeStore } from "./stores/theme";
 
 const route = useRoute();
 const router = useRouter();
 const auth = useAuthStore();
+const theme = useThemeStore();
 
 const isAuthPage = computed(() => route.name === "login" || route.name === "setup");
+
+const NAV = [
+  { to: "/", label: "总览", icon: "▤" },
+  { to: "/market", label: "行情中心", icon: "◈" },
+  { to: "/manual", label: "快速下单", icon: "⇄" },
+  { to: "/accounts", label: "交易账号", icon: "⚙" },
+];
+
+const TITLES: Record<string, string> = {
+  dashboard: "总览",
+  trading: "总览",
+  market: "行情中心",
+  symbol: "行情详情",
+  manual: "快速下单",
+  accounts: "交易账号",
+};
+
+const pageTitle = computed(() => TITLES[String(route.name)] ?? "ATS 交易工作台");
 
 async function logout() {
   await auth.logout();
@@ -19,68 +39,154 @@ async function logout() {
 </script>
 
 <template>
-  <n-config-provider>
+  <n-config-provider :theme="theme.naiveTheme()">
     <n-message-provider>
       <div v-if="isAuthPage" class="auth-area">
         <router-view />
       </div>
       <div v-else class="shell">
-        <header class="topbar">
-          <span class="brand">ATS 交易工作台</span>
-          <nav>
-            <router-link to="/dashboard">总览</router-link>
-            <router-link to="/trading">交易监控</router-link>
-            <router-link to="/accounts">交易账号</router-link>
-            <router-link to="/manual">手动下单</router-link>
+        <aside class="sidebar">
+          <div class="brand">
+            <span class="brand-mark">ATS</span>
+            <span class="brand-name">交易工作台</span>
+          </div>
+          <nav class="nav">
+            <router-link v-for="item in NAV" :key="item.to" :to="item.to" class="nav-item" active-class="active">
+              <span class="nav-icon">{{ item.icon }}</span>
+              <span class="nav-label">{{ item.label }}</span>
+            </router-link>
           </nav>
-          <n-space class="user-area" align="center">
-            <span class="dim">{{ auth.user?.username ?? "" }}</span>
-            <n-button size="small" @click="logout">退出</n-button>
-          </n-space>
-        </header>
-        <main class="content">
-          <router-view />
-        </main>
+          <div class="sidebar-foot text-tertiary">AutoTradeSystem · P1</div>
+        </aside>
+        <div class="main">
+          <header class="topbar">
+            <h1 class="page-title">{{ pageTitle }}</h1>
+            <n-space align="center" :size="12">
+              <n-tag :bordered="false" size="small" :type="theme.mode === 'dark' ? 'info' : 'default'" style="cursor: pointer" @click="theme.toggle">
+                {{ theme.mode === "dark" ? "暗色" : "亮色" }}
+              </n-tag>
+              <span class="username">{{ auth.user?.username ?? "" }}</span>
+              <n-button size="tiny" tertiary @click="logout">退出</n-button>
+            </n-space>
+          </header>
+          <main class="content">
+            <router-view />
+          </main>
+        </div>
       </div>
     </n-message-provider>
   </n-config-provider>
 </template>
 
-<style>
+<style scoped>
 .shell {
-  min-height: 100vh;
-  background: var(--color-bg, #f5f5f5);
-}
-.topbar {
   display: flex;
-  align-items: center;
-  gap: 24px;
-  padding: 10px 20px;
-  background: #fff;
-  border-bottom: 1px solid #e5e5e5;
+  min-height: 100vh;
+}
+.sidebar {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  width: var(--sidebar-w);
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  border-right: 1px solid var(--border);
+  padding: 16px 10px;
 }
 .brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 8px 16px;
+}
+.brand-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius-md);
+  background: var(--accent);
+  color: #fff;
+  font-weight: 700;
+  font-size: 13px;
+  letter-spacing: 0.5px;
+}
+.brand-name {
+  font-size: 14px;
   font-weight: 600;
 }
-.topbar nav a {
-  margin-right: 16px;
-  color: #333;
+.nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
   text-decoration: none;
+  font-size: 13px;
+  transition: var(--transition);
 }
-.topbar nav a.router-link-active {
-  color: #18a058;
+.nav-item:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.nav-item.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 500;
+}
+.nav-icon {
+  width: 18px;
+  text-align: center;
+}
+.sidebar-foot {
+  margin-top: auto;
+  padding: 8px;
+  font-size: 11px;
+}
+.main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: var(--topbar-h);
+  padding: 0 20px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+}
+.page-title {
+  margin: 0;
+  font-size: 15px;
   font-weight: 600;
 }
-.user-area {
-  margin-left: auto;
+.username {
+  font-size: 13px;
+  color: var(--text-secondary);
 }
 .content {
-  padding: 20px;
-  max-width: 1200px;
+  padding: 16px 20px;
+  max-width: 1440px;
+  width: 100%;
   margin: 0 auto;
 }
-.dim {
-  color: #888;
-  font-size: 12px;
+.auth-area {
+  min-height: 100vh;
+  background: var(--bg-page);
 }
 </style>

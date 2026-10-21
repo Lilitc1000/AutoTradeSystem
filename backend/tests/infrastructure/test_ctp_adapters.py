@@ -43,9 +43,17 @@ class FakeBus:
     def __init__(self) -> None:
         self.bars: list[dict[str, Any]] = []
         self.fills: list[dict[str, Any]] = []
+        self.ticks: list[dict[str, Any]] = []
+        self.snapshots: list[tuple[str, dict[str, Any]]] = []
 
     async def publish_bar(self, payload: dict[str, Any]) -> None:
         self.bars.append(payload)
+
+    async def publish_tick(self, payload: dict[str, Any]) -> None:
+        self.ticks.append(payload)
+
+    async def save_quote_snapshot(self, symbol: str, payload: dict[str, Any]) -> None:
+        self.snapshots.append((symbol, payload))
 
     async def publish(self, channel: str, payload: dict[str, Any]) -> None:
         if channel == "trade.fill":
@@ -407,6 +415,11 @@ class TestCtpMarketData:
         assert len(bus.bars) == 1
         assert bus.bars[0]["symbol"] == "rb"
         assert bus.bars[0]["close"] == "3455"  # 上一根收盘
+        # P1：tick 同时上总线 + 写 Redis 快照（行情中心实时数据源）
+        assert len(bus.ticks) == 3
+        assert bus.ticks[-1]["symbol"] == "rb"
+        assert len(bus.snapshots) == 3
+        assert bus.snapshots[-1][0] == "rb"
         await md.stop()
 
 

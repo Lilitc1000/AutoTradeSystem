@@ -1,4 +1,10 @@
-"""交易域查询 API（M3-a）：持仓 / 订单 / 成交 / 信号 / 账户摘要。
+"""交易域查询 API（M3-a + P1 投影化）：持仓 / 订单 / 成交 / 信号 / 账户摘要。
+
+P1 起数据源切换：持仓与账户摘要**从 trades 推导**（projections.py）——
+FillWriter 落库 trade.fill，本模块聚合，杜绝双写不一致。账户摘要为
+**本地估算**（初始资金 + 已实现 + 按最新价计浮动），有柜台日切
+daily_pnl 时权益以其为准；CTP 账户查询（ReqQryTradingAccount）作为
+后续精确化升级。
 
 只读观测——永不直接下单（干预指令走专用通道，见 api_dashboard docstring）。
 payload 与 Redis 频道 JSON 同构，前端 store 可直接消费。
@@ -15,8 +21,17 @@ from typing import Any
 from fastapi import APIRouter, Query
 from sqlalchemy import select
 
+from ...common.instrument_registry import get_instrument, known_symbols
+from ...common.settings import settings
+from ..application.projections import (
+    DerivedPosition,
+    estimate_account,
+    project_trades,
+)
+from ..infrastructure.messaging.bus import MessageBus
+from ..infrastructure.parquet_store import load_bars_df
 from ..infrastructure.persistence.database import database
-from ..infrastructure.persistence.models import DailyPnl, Order, Position, Signal, Trade
+from ..infrastructure.persistence.models import DailyPnl, Order, Signal, Trade
 
 router = APIRouter(prefix="/api/trading", tags=["trading"])
 
@@ -47,15 +62,86 @@ async def _session() -> AsyncIterator[Any]:
         yield session
 
 
+def _instrument_params() -> dict[str, tuple[Decimal, Decimal]]:
+    """symbol → (multiplier, margin_rate)（估算保证金/风险度用）。"""
+    params: dict[str, tuple[Decimal, Decimal]] = {}
+    for symbol in known_symbols():
+        try:
+            instrument = get_instrument(symbol)
+        except KeyError:
+            continue
+        params[symbol] = (Decimal(instrument.multiplier), Decimal(instrument.margin_rate))
+    return params
+
+
+async def _last_prices() -> dict[str, Decimal]:
+    """最新价：Redis 快照优先，回落日线收盘（估算浮动盈亏用）。"""
+    prices: dict[str, Decimal] = {}
+    bus = MessageBus()
+    try:
+        for symbol in known_symbols():
+            snapshot = await bus.get_quote_snapshot(symbol)
+            if snapshot is not None and snapshot.get("last"):
+                try:
+                    prices[symbol] = Decimal(str(snapshot["last"]))
+                    continue
+                except ArithmeticError:
+                    pass
+            df = load_bars_df(symbol, "day")
+            if df is not None and not df.empty:
+                prices[symbol] = Decimal(str(df["close"].iloc[-1]))
+    finally:
+        await bus.close()
+    return prices
+
+
+async def _load_trade_dicts() -> list[dict[str, Any]]:
+    """trades JOIN orders → projections 输入 dict 列表（按 ts 正序）。"""
+    async with _session() as session:
+        result = await session.execute(
+            select(Trade, Order)
+            .join(Order, Trade.order_pk == Order.id)
+            .order_by(Trade.ts)
+        )
+        rows = result.all()
+    trades: list[dict[str, Any]] = []
+    for trade, order in rows:
+        trades.append(
+            {
+                "instance_id": order.instance_id,
+                "contract": order.contract,
+                "symbol": order.symbol,
+                "direction": order.direction,
+                "offset": order.offset,
+                "quantity": str(trade.quantity),
+                "price": str(trade.price),
+                "ts": trade.ts.isoformat() if isinstance(trade.ts, datetime) else str(trade.ts),
+            }
+        )
+    return trades
+
+
+def _position_to_dict(position: DerivedPosition) -> dict[str, Any]:
+    return {
+        "id": 0,
+        "instance_id": position.instance_id,
+        "contract": position.contract,
+        "symbol": position.symbol,
+        "direction": position.direction,
+        "quantity": _fmt(position.quantity),
+        "today_quantity": _fmt(position.today_quantity),
+        "yesterday_quantity": _fmt(position.yesterday_quantity),
+        "avg_price": _fmt(position.avg_price),
+        "updated_at": None,
+    }
+
+
 @router.get("/positions")
 async def list_positions(instance_id: str | None = None) -> dict[str, object]:
-    """当前持仓（可按实例过滤）。"""
-    async with _session() as session:
-        stmt = select(Position).order_by(Position.contract)
-        if instance_id:
-            stmt = stmt.where(Position.instance_id == instance_id)
-        rows = (await session.execute(stmt)).scalars().all()
-    return {"positions": [_row_to_dict(r) for r in rows]}
+    """当前持仓（由 trades 推导，可按实例过滤；含今夕拆分——P1）。"""
+    projection = project_trades(await _load_trade_dicts())
+    positions = [p for p in projection.positions if not instance_id or p.instance_id == instance_id]
+    return {"positions": [_position_to_dict(p) for p in positions]}
 
 
 @router.get("/orders")
@@ -95,24 +181,47 @@ async def list_signals(limit: int = Query(default=50, ge=1, le=200)) -> dict[str
 
 @router.get("/account-summary")
 async def account_summary() -> dict[str, object]:
-    """账户摘要：最新权益 + 当日盈亏 + 持仓市值汇总。
+    """账户摘要（P1 本地估算）：权益/可用/保证金占用/风险度/盈亏。
 
-    权益取最新日期的 daily_pnl（无记录时返回零值占位）。
+    初始资金：settings.initial_capital（ATS_INITIAL_CAPITAL，默认 100 万）。
+    权益 = 初始 + 已实现 + 浮动（按最新价）；风险度 = 保证金占用 / 权益。
+    有日切 daily_pnl 时权益/盈亏改用柜台口径（estimated=false）。
     """
+    trades = await _load_trade_dicts()
+    projection = project_trades(trades)
+    prices = await _last_prices()
+    estimate = estimate_account(
+        projection,
+        prices,
+        _instrument_params(),
+        Decimal(str(settings.initial_capital)),
+    )
+
     async with _session() as session:
         pnl_stmt = select(DailyPnl).order_by(DailyPnl.date.desc()).limit(1)
         pnl = (await session.execute(pnl_stmt)).scalars().first()
-        pos_stmt = select(Position)
-        positions = (await session.execute(pos_stmt)).scalars().all()
-    equity = pnl.equity if pnl else Decimal("0")
-    realized = pnl.realized if pnl else Decimal("0")
-    unrealized = pnl.unrealized if pnl else Decimal("0")
+
+    equity = estimate.equity
+    realized = estimate.realized
+    unrealized = estimate.unrealized
+    if pnl is not None and Decimal(pnl.equity) > Decimal("0"):
+        # 柜台日切口径优先（权益/盈亏），保证金/风险度仍用本地估算
+        equity = Decimal(pnl.equity)
+        realized = Decimal(pnl.realized)
+        unrealized = Decimal(pnl.unrealized)
+    risk = estimate.margin_used / equity if equity > Decimal("0") else Decimal("0")
+
     return {
         "equity": _fmt(equity),
         "realized": _fmt(realized),
         "unrealized": _fmt(unrealized),
-        "position_count": len(positions),
+        "margin_used": _fmt(estimate.margin_used),
+        "available": _fmt(equity - estimate.margin_used),
+        "risk_ratio": _fmt(risk),
+        "position_count": len(projection.positions),
+        "initial_capital": _fmt(Decimal(str(settings.initial_capital))),
         "pnl_date": pnl.date.isoformat() if pnl else None,
+        "estimated": pnl is None,  # true = 本地估算口径（无柜台日切）
     }
 
 

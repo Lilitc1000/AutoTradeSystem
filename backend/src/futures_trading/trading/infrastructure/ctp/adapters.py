@@ -403,7 +403,7 @@ class CtpMarketData(MarketDataPort):
         if not contract:
             return
         symbol = self._contract_to_symbol.get(contract, contract)
-        tick = mapping.ctp_depth_to_tick(payload, symbol=contract)
+        tick = mapping.ctp_depth_to_tick(payload, symbol=symbol)
         self._tick_count += 1
         if self._tick_count % 20 == 1:
             logger.info(
@@ -416,6 +416,11 @@ class CtpMarketData(MarketDataPort):
         bar = agg.on_tick(tick)
         if bar is not None:
             await self.bus.publish_bar(_bar_payload(bar, symbol=symbol))
+        # P1：原始 tick 上总线（五档/OHLC/昨收）+ Redis 快照（行情 API/REST 读取）
+        tick_payload = mapping.tick_to_payload(tick)
+        tick_payload["contract"] = contract
+        await self.bus.publish_tick(tick_payload)
+        await self.bus.save_quote_snapshot(symbol, tick_payload)
 
 
 class CtpTradeGateway(OrderPort):
@@ -764,6 +769,8 @@ class CtpTradeGateway(OrderPort):
                         owner._queue.put_nowait,
                         {
                             "order_id": order.order_id,
+                            "instance_id": order.instance_id,
+                            "symbol": order.symbol,
                             "status": str(order.status),
                             "filled_quantity": str(order.filled_quantity),
                             "avg_fill_price": str(order.avg_fill_price),

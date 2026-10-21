@@ -12,10 +12,11 @@
     "e2e": "playwright test"
   },
   "dependencies": {
-    "vue": "^3.5.13",
-    "vue-router": "^4.5.0",
+    "klinecharts": "^10.1.0",
+    "naive-ui": "^2.40.3",
     "pinia": "^2.3.0",
-    "naive-ui": "^2.40.3"
+    "vue": "^3.5.13",
+    "vue-router": "^4.5.0"
   },
   "devDependencies": {
     "@vitejs/plugin-vue": "^5.2.1",

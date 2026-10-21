@@ -66,6 +66,7 @@ select = ["E", "F", "I", "UP", "B", "SIM", "ARG"]
 "tests/processes/test_trading_router.py" = ["ARG002"]  # Fake pubsub 对齐真 redis 签名
 "tests/application/test_account_service.py" = ["ARG001", "ARG002", "PLR0913"]  # Fake worker 对齐真签名
 "tests/processes/test_auth_router.py" = ["ARG002"]  # DB fixture 装配即生效（monkeypatch/种子数据），方法体不直接引用
+"tests/processes/test_market_router.py" = ["ARG002"]  # fake_store fixture 装配即生效（monkeypatch 重定向），方法体不直接引用
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,0 +1,246 @@
+/** 前端单测（P1）：下单纯函数（价型解析/可平量/校验/格式化）。 */
+
+import { describe, expect, it } from "vitest";
+import type { QuoteSnapshot } from "../src/api/market";
+import {
+  buildOrderPayload,
+  changeClass,
+  closeableOf,
+  fmt,
+  fmtPct,
+  resolveLimitPrice,
+  resolveOpponentPrice,
+  topOfBook,
+  validateOrder,
+} from "../src/lib/order";
+import { boll, ema, kdj, last, macd, rsi, sma } from "../src/lib/indicators";
+
+const QUOTE: QuoteSnapshot = {
+  symbol: "rb",
+  ts: "2026-10-21T06:00:00",
+  last: "3081",
+  prev_close: "3067",
+  change_pct: 0.46,
+  bid1: "3080",
+  ask1: "3081",
+  bids: [["3080", "50"]],
+  asks: [["3081", "20"]],
+  live: true,
+};
+
+describe("order 价型解析", () => {
+  it("topOfBook 取买卖一", () => {
+    expect(topOfBook(QUOTE)).toEqual({ bid: 3080, ask: 3081 });
+    expect(topOfBook(null)).toEqual({ bid: null, ask: null });
+  });
+
+  it("对手价：买→卖一，卖→买一", () => {
+    expect(resolveOpponentPrice(QUOTE, true)).toBe(3081);
+    expect(resolveOpponentPrice(QUOTE, false)).toBe(3080);
+  });
+
+  it("最新价单取 last", () => {
+    expect(resolveLimitPrice("LAST", QUOTE, null)).toBe(3081);
+  });
+
+  it("市价单不指定限价", () => {
+    expect(resolveLimitPrice("MARKET", QUOTE, 3000)).toBeNull();
+  });
+});
+
+describe("buildOrderPayload", () => {
+  it("买多 + 对价 → LONG/OPEN/LIMIT@卖一", () => {
+    const payload = buildOrderPayload({
+      contract: "rb2701",
+      action: "OPEN_LONG",
+      priceType: "OPPONENT",
+      quote: QUOTE,
+      manualPrice: null,
+      quantity: 2,
+    });
+    expect(payload).toEqual({
+      contract: "rb2701",
+      direction: "LONG",
+      offset: "OPEN",
+      quantity: 2,
+      price_type: "LIMIT",
+      limit_price: "3081",
+    });
+  });
+
+  it("卖空 + 对价 → SHORT/OPEN/LIMIT@买一", () => {
+    const payload = buildOrderPayload({
+      contract: "rb2701",
+      action: "OPEN_SHORT",
+      priceType: "OPPONENT",
+      quote: QUOTE,
+      manualPrice: null,
+      quantity: 1,
+    });
+    expect(payload.direction).toBe("SHORT");
+    expect(payload.limit_price).toBe("3080");
+  });
+
+  it("平仓 → SHORT/CLOSE（后端自动拆分）", () => {
+    const payload = buildOrderPayload({
+      contract: "rb2701",
+      action: "CLOSE",
+      priceType: "MARKET",
+      quote: QUOTE,
+      manualPrice: null,
+      quantity: 3,
+    });
+    expect(payload.offset).toBe("CLOSE");
+    expect(payload.price_type).toBe("MARKET");
+    expect(payload.limit_price).toBeNull();
+  });
+
+  it("挂价取手输价", () => {
+    const payload = buildOrderPayload({
+      contract: "rb2701",
+      action: "OPEN_LONG",
+      priceType: "LIMIT",
+      quote: QUOTE,
+      manualPrice: 3050,
+      quantity: 1,
+    });
+    expect(payload.limit_price).toBe("3050");
+  });
+});
+
+describe("可平量与校验", () => {
+  const positions = [
+    { contract: "rb2701", direction: "LONG", quantity: "3" },
+    { contract: "rb2701", direction: "SHORT", quantity: "1" },
+    { contract: "hc2701", direction: "LONG", quantity: "2" },
+  ];
+
+  it("按合约聚合可平量", () => {
+    expect(closeableOf(positions, "rb2701")).toEqual({ long: 3, short: 1 });
+    expect(closeableOf(positions, "hc2701")).toEqual({ long: 2, short: 0 });
+    expect(closeableOf(positions, "i2701")).toEqual({ long: 0, short: 0 });
+  });
+
+  it("平仓超量被拒并提示", () => {
+    const error = validateOrder({
+      action: "CLOSE",
+      quantity: 5,
+      priceType: "MARKET",
+      manualPrice: null,
+      quote: QUOTE,
+      positions,
+      contract: "rb2701",
+    });
+    expect(error).toBe("可平量不足（可平 4 手）");
+  });
+
+  it("无持仓平仓被拒", () => {
+    const error = validateOrder({
+      action: "CLOSE",
+      quantity: 1,
+      priceType: "MARKET",
+      manualPrice: null,
+      quote: QUOTE,
+      positions,
+      contract: "i2701",
+    });
+    expect(error).toBe("无可平持仓");
+  });
+
+  it("挂价未填价被拒", () => {
+    const error = validateOrder({
+      action: "OPEN_LONG",
+      quantity: 1,
+      priceType: "LIMIT",
+      manualPrice: null,
+      quote: QUOTE,
+      positions,
+      contract: "rb2701",
+    });
+    expect(error).toBe("挂价必须指定有效价格");
+  });
+
+  it("数量非正被拒", () => {
+    expect(
+      validateOrder({ action: "OPEN_LONG", quantity: 0, priceType: "MARKET", manualPrice: null, quote: QUOTE, positions, contract: "rb2701" }),
+    ).toBe("数量必须为正整数");
+  });
+
+  it("合法开仓通过", () => {
+    expect(
+      validateOrder({ action: "OPEN_LONG", quantity: 1, priceType: "OPPONENT", manualPrice: null, quote: QUOTE, positions, contract: "rb2701" }),
+    ).toBeNull();
+  });
+});
+
+describe("格式化（红涨绿跌）", () => {
+  it("fmt 千分位", () => {
+    expect(fmt(1234567.891)).toBe("1,234,567.89");
+    expect(fmt(null)).toBe("--");
+    expect(fmt(5, 0)).toBe("5");
+  });
+
+  it("fmtPct 带符号", () => {
+    expect(fmtPct(0.46)).toBe("+0.46%");
+    expect(fmtPct(-1.2)).toBe("-1.20%");
+    expect(fmtPct(null)).toBe("--");
+  });
+
+  it("changeClass", () => {
+    expect(changeClass(1)).toBe("text-up");
+    expect(changeClass(-1)).toBe("text-down");
+    expect(changeClass(0)).toBe("text-flat");
+  });
+});
+
+describe("指标计算", () => {
+  const values = Array.from({ length: 40 }, (_, i) => 100 + Math.sin(i / 3) * 5);
+
+  it("SMA 长度与末值", () => {
+    const out = sma([1, 2, 3, 4, 5], 3);
+    expect(out).toEqual([NaN, NaN, 2, 3, 4]);
+  });
+
+  it("EMA 首值=首元素", () => {
+    const out = ema([10, 20, 30], 3);
+    expect(out[0]).toBe(10);
+    expect(out[out.length - 1]).toBeGreaterThan(10);
+  });
+
+  it("BOLL 中轨=SMA，上下轨包裹", () => {
+    const b = boll(values, 20, 2);
+    const mid = last(b.mid);
+    const up = last(b.up);
+    const low = last(b.low);
+    expect(mid).not.toBeNull();
+    expect(up!).toBeGreaterThan(mid!);
+    expect(low!).toBeLessThan(mid!);
+  });
+
+  it("MACD 三线同长", () => {
+    const m = macd(values);
+    expect(m.dif).toHaveLength(values.length);
+    expect(m.dea).toHaveLength(values.length);
+    expect(m.bar).toHaveLength(values.length);
+  });
+
+  it("KDJ 范围合理", () => {
+    const highs = values.map((v) => v + 1);
+    const lows = values.map((v) => v - 1);
+    const k = kdj(highs, lows, values);
+    expect(k.k).toHaveLength(values.length);
+    for (const v of k.k) {
+      expect(v).toBeGreaterThanOrEqual(0);
+      expect(v).toBeLessThanOrEqual(100);
+    }
+  });
+
+  it("RSI 0-100", () => {
+    const out = rsi(values, 6);
+    for (const v of out) {
+      if (Number.isNaN(v)) continue;
+      expect(v).toBeGreaterThanOrEqual(0);
+      expect(v).toBeLessThanOrEqual(100);
+    }
+  });
+});

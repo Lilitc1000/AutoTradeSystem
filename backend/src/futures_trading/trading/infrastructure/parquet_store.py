@@ -3,6 +3,12 @@
 决策（设计文档补充）：bar 数据量大（分钟级百万行/品种），不适合进 PG——
 按 symbol × interval 存 Parquet 文件（data/bars/{interval}/{symbol}.parquet，
 gitignore）。PG 只存回测任务与结果（backtest_runs / backtest_trades）。
+
+P1 扩展：
+- append_bars：实时 bar 增量落盘（ts 去重）——分钟历史的实时来源
+  （akshare 分钟线接口已失效，分钟数据由 CTP 实时积累）；
+- resample_bars：分钟周期重采样（1m→3m/5m/15m/30m/60m/4h）——K 线
+  多周期由 min1 派生，不为每个周期单独存文件。
 """
 
 from __future__ import annotations
@@ -84,3 +90,101 @@ def load_bars(symbol: str, interval: str) -> list[Bar] | None:
     if df is None:
         return None
     return df_to_bars(df)
+
+
+def bars_to_df(bars: list[Bar]) -> pd.DataFrame:
+    """domain Bar 列表 → DataFrame（与磁盘格式一致）。"""
+    return pd.DataFrame(
+        [
+            {
+                "symbol": bar.symbol,
+                "interval_minutes": bar.interval_minutes,
+                "ts": bar.ts,
+                "open": float(bar.open),
+                "high": float(bar.high),
+                "low": float(bar.low),
+                "close": float(bar.close),
+                "volume": float(bar.volume),
+                "open_interest": float(bar.open_interest),
+            }
+            for bar in bars
+        ]
+    )
+
+
+def payload_to_bar(payload: dict[str, object]) -> Bar | None:
+    """总线 bar payload（dict）→ domain Bar（字段缺失/非法返回 None）。"""
+    try:
+        from datetime import datetime
+
+        return Bar(
+            symbol=str(payload["symbol"]),
+            interval_minutes=int(str(payload["interval_minutes"])),
+            ts=datetime.fromisoformat(str(payload["ts"])),
+            open=Price(_dec(payload.get("open"))),
+            high=Price(_dec(payload.get("high"))),
+            low=Price(_dec(payload.get("low"))),
+            close=Price(_dec(payload.get("close"))),
+            volume=Quantity(_dec(payload.get("volume"))),
+            open_interest=Quantity(_dec(payload.get("open_interest"))),
+        )
+    except (KeyError, ArithmeticError, TypeError, ValueError):
+        return None
+
+
+def append_bars(new_bars: list[Bar], symbol: str, interval: str) -> int:
+    """增量追加（按 ts 去重，保留后到值）——实时 bar 落盘。
+
+    返回新增根数。单写者假设（api_dashboard 单实例）；写坏不抛（调用方
+    记录日志继续）——积累是增强功能，不能拖垮 API 进程。
+    """
+    if not new_bars:
+        return 0
+    try:
+        fresh = bars_to_df(new_bars)
+        path = _path(symbol, interval)
+        if path.exists():
+            existing = pd.read_parquet(path)
+            combined = pd.concat([existing, fresh], ignore_index=True)
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            combined = fresh
+        before = len(combined)
+        combined = combined.drop_duplicates(subset=["ts"], keep="last").sort_values("ts")
+        added = len(combined) - (before - len(fresh))
+        combined.to_parquet(path, index=False)
+        return max(added, 0)
+    except Exception:  # noqa: BLE001  # 落盘失败不拖垮调用方
+        return 0
+
+
+_AGG = {
+    "open": "first",
+    "high": "max",
+    "low": "min",
+    "close": "last",
+    "volume": "sum",
+    "open_interest": "last",
+}
+
+
+def resample_bars(df: pd.DataFrame, minutes: int) -> pd.DataFrame:
+    """分钟 OHLCV 重采样（按墙钟时间，label/closed 取左边界）。
+
+    期货夜盘跨零点按墙钟自然分段（21:00-23:59 与 00:00-02:30 各属各段），
+    与通用行情软件横轴一致。日线不做重采样（走 day 文件）。
+    """
+    if minutes <= 1:
+        return df.sort_values("ts").reset_index(drop=True)
+    if df.empty:
+        return df
+    work = df.copy()
+    work["ts"] = pd.to_datetime(work["ts"])
+    work = work.set_index("ts").sort_index()
+    grouped = work.resample(f"{minutes}min", label="left", closed="left").agg(_AGG)
+    grouped = grouped.dropna(subset=["open", "close"]).reset_index()
+    for column in ("symbol", "interval_minutes"):
+        if column in work.columns:
+            grouped[column] = work[column].iloc[0]
+    grouped["interval_minutes"] = minutes
+    return grouped[["symbol", "interval_minutes", "ts", "open", "high", "low", "close", "volume", "open_interest"]]

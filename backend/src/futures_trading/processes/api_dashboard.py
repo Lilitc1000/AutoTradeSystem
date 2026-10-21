@@ -2,15 +2,23 @@
 
 - /healthz：db + redis + 三 worker 心跳（公开——监控探针不需要登录）
 - /api/backtest/*：回测任务 / 报告 / 参数扫描（M1）
+- /api/market/*：行情中心 API（P1：品种/ K 线/ 实时快照）
 只读观测 + 显式干预指令，永不直接下单（设计文档 2.2）。
 
 P0 鉴权：除 /healthz 与 /api/auth/*（登录/引导自身）外，所有业务路由
 经 dependencies=[Depends(get_current_user)] 统一保护——新增 router 时
 默认继承同一把守（忘记挂 = 裸奔，这里集中声明）。
+
+P1 投影协程（lifespan 内启停）：
+- FillWriter：trade.fill → PG orders/trades（持仓/成交页数据源；
+  停机期间的 fill 会丢——pub/sub 语义，对账补齐见 CTP ReqQryOrder）；
+- BarAccumulator：md.bar.* → min1 Parquet（分钟 K 线历史的实时来源，
+  其余周期由 market API 重采样）。
 """
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -18,13 +26,17 @@ import redis.asyncio as redis
 from fastapi import Depends, FastAPI
 from sqlalchemy import text
 
+from ..common.instrument_registry import known_symbols
 from ..common.settings import settings
+from ..trading.application.fill_writer import FillWriter
+from ..trading.infrastructure.bar_accumulator import BarAccumulator
 from ..trading.infrastructure.persistence.database import database
 from ..trading.router.accounts import router as accounts_router
 from ..trading.router.auth import get_current_user
 from ..trading.router.auth import router as auth_router
 from ..trading.router.backtest import router as backtest_router
 from ..trading.router.manual_order import router as manual_order_router
+from ..trading.router.market import router as market_router
 from ..trading.router.stream import router as stream_router
 from ..trading.router.trading import router as trading_router
 
@@ -35,7 +47,20 @@ WORKER_PROCESSES = ("md_gateway", "strategy_core", "trade_gateway")
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    # P1 投影协程（失败不拖垮 API——记录后继续）
+    tasks: list[asyncio.Task[None]] = []
+    try:
+        writer = FillWriter()
+        accumulator = BarAccumulator(symbols=known_symbols())
+        tasks = [
+            asyncio.create_task(writer.run(), name="fill-writer"),
+            asyncio.create_task(accumulator.run(), name="bar-accumulator"),
+        ]
+    except Exception as exc:  # noqa: BLE001  # 协程启动失败不阻塞 API
+        print(f"[api_dashboard] 投影协程启动失败: {exc}", flush=True)
     yield
+    for task in tasks:
+        task.cancel()
     await database.dispose()
 
 
@@ -49,6 +74,7 @@ app.include_router(backtest_router, dependencies=[Depends(get_current_user)])
 app.include_router(accounts_router, dependencies=[Depends(get_current_user)])
 app.include_router(manual_order_router, dependencies=[Depends(get_current_user)])
 app.include_router(trading_router, dependencies=[Depends(get_current_user)])
+app.include_router(market_router, dependencies=[Depends(get_current_user)])
 app.include_router(stream_router, dependencies=[Depends(get_current_user)])
 
 

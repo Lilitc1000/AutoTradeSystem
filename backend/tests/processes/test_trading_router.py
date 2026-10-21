@@ -1,18 +1,21 @@
-"""交易域 API 测试（M3-a）：REST 查询 + SSE 流。
+"""交易域 API 测试（M3-a + P1 投影化）：REST 查询 + SSE 流。
 
 路由即 async 函数——直接调用验证 payload（不绕 HTTP 栈）；
 真 PG 由 db fixture 提供（未设置 ATS_TEST_DATABASE_URL 时自动跳过）。
+
+P1 起持仓由 trades 推导——fixture 种子 Order+Trade（而非 Position 表）。
 """
 
 from __future__ import annotations
 
 import json
 import os
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
 
+from futures_trading.trading.application.projections import trading_day_start
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import stream as stream_module
@@ -23,7 +26,7 @@ pytestmark = pytest.mark.asyncio
 
 @pytest.fixture
 async def trading_db():
-    """建表 + 造交易域数据；无 PG 时跳过。"""
+    """建表 + 造交易域数据（trades 推导口径）；无 PG 时跳过。"""
     url = os.getenv("ATS_TEST_DATABASE_URL") or os.getenv("DATABASE_URL")
     if not url:
         pytest.skip("未设置 ATS_TEST_DATABASE_URL / DATABASE_URL")
@@ -34,33 +37,27 @@ async def trading_db():
     db = Database(url)
     async with db.engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+    # 今日交易日内的一笔成交（保证落在"今"桶）
+    fill_ts = trading_day_start(datetime.now(UTC)) + timedelta(hours=1)
     async with db.session() as session:
-        session.add(
-            models.Position(
-                instance_id="i1",
-                contract="rb2701",
-                direction="LONG",
-                quantity=Decimal("3"),
-                avg_price=Decimal("3050"),
-            )
+        order = models.Order(
+            order_id="o-1",
+            idempotency_key="k-1",
+            instance_id="i1",
+            contract="rb2701",
+            symbol="rb",
+            direction="LONG",
+            offset="OPEN",
+            quantity=Decimal("3"),
+            price_type="LIMIT",
+            limit_price=Decimal("3050"),
+            status="FILLED",
+            filled_quantity=Decimal("3"),
+            avg_fill_price=Decimal("3050"),
         )
-        session.add(
-            models.Order(
-                order_id="o-1",
-                idempotency_key="k-1",
-                instance_id="i1",
-                contract="rb2701",
-                symbol="rb",
-                direction="LONG",
-                offset="OPEN",
-                quantity=Decimal("1"),
-                price_type="LIMIT",
-                limit_price=Decimal("3070"),
-                status="FILLED",
-                filled_quantity=Decimal("1"),
-                avg_fill_price=Decimal("3067"),
-            )
-        )
+        session.add(order)
+        await session.flush()
+        session.add(models.Trade(order_pk=order.id, quantity=Decimal("3"), price=Decimal("3050"), ts=fill_ts))
         session.add(
             models.DailyPnl(
                 instance_id="i1",
@@ -86,6 +83,8 @@ class TestTradingRouter:
         pos = result["positions"][0]
         assert pos["contract"] == "rb2701"
         assert pos["quantity"] == "3"  # Decimal → str 保精度
+        assert pos["direction"] == "LONG"
+        assert pos["today_quantity"] == "3"  # P1 今夕拆分（成交落在今桶）
 
     async def test_list_orders_filter_by_status(self, trading_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(trading_module, "database", trading_db)
@@ -99,6 +98,21 @@ class TestTradingRouter:
         assert result["equity"] == "101900"
         assert result["realized"] == "1200"
         assert result["pnl_date"] is not None
+        assert result["estimated"] is False  # 有柜台日切 → 非估算口径
+        assert result["position_count"] == 1
+
+    async def test_account_summary_estimated_without_pnl(
+        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """无日切时走本地估算（初始资金 + 浮动）。"""
+        from sqlalchemy import text
+
+        async with trading_db.engine.begin() as conn:
+            await conn.execute(text("DELETE FROM daily_pnl"))
+        monkeypatch.setattr(trading_module, "database", trading_db)
+        result = await trading_module.account_summary()
+        assert result["estimated"] is True
+        assert Decimal(result["equity"]) > Decimal("0")
 
 
 class TestStreamRouter:

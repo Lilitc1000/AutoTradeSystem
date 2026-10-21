@@ -4,10 +4,13 @@ export interface Position {
   id: number;
   instance_id: string;
   contract: string;
+  symbol: string;
   direction: "LONG" | "SHORT";
   quantity: string;
+  today_quantity: string;
+  yesterday_quantity: string;
   avg_price: string | null;
-  updated_at: string;
+  updated_at: string | null;
 }
 
 export interface Order {
@@ -43,8 +46,13 @@ export interface AccountSummary {
   equity: string;
   realized: string;
   unrealized: string;
+  margin_used: string;
+  available: string;
+  risk_ratio: string;
   position_count: number;
+  initial_capital: string;
   pnl_date: string | null;
+  estimated: boolean;
 }
 
 export interface HeartbeatEntry {

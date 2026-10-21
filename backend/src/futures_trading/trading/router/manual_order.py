@@ -1,9 +1,14 @@
-"""手动下单 API（M3-e3 + P0 鉴权/审计）：前端工作台 → Redis trade.order → trade_gateway。
+"""手动下单 API（M3-e3 + P0 鉴权/审计 + P1 平仓自动拆分）：前端工作台 → Redis trade.order → trade_gateway。
 
 风控口径（用户选定「人工优先」）：只过基础校验（合约注册/方向/开平/
 手数/限价），**不过策略风控**（ATR 止损是策略逻辑，不该绑住人工——
-紧急时人工要能自己决定）；全量记 audit_log（P0 补齐：此前仅文档承诺、
-代码未落——actor 取当前登录用户，先审计后投递，保证订单可追溯）。
+紧急时人工要能自己决定）；全量记 audit_log（P0：actor=当前登录用户，
+先审计后投递）。
+
+P1 平仓自动拆分（先开先平）：offset=CLOSE 时按 trades 推导的今夕构成
+拆单——SHFE 拆 CLOSE_YESTERDAY（先）+ CLOSE_TODAY，非 SHFE 单笔
+CLOSE；可平不足 400（返回可平量）。显式 CLOSE_TODAY/CLOSE_YESTERDAY
+仍保留（高级覆盖）。前端不暴露今夕概念。
 """
 
 from __future__ import annotations
@@ -13,15 +18,18 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 
 from ...common.instrument_registry import get_instrument
 from ...common.types import Price, Quantity
 from ..application.dtos import OrderCommand
+from ..application.projections import project_trades, split_close_plans
+from ..domain.model.instrument import Exchange
 from ..domain.model.order import Direction, Offset, PriceType
 from ..infrastructure.messaging.bus import MessageBus
 from ..infrastructure.messaging.bus_order_port import command_to_payload
 from ..infrastructure.persistence.database import database
-from ..infrastructure.persistence.models import AuditLog
+from ..infrastructure.persistence.models import AuditLog, Order, Trade
 from .auth import CurrentUser
 
 router = APIRouter(prefix="/api/trading", tags=["trading-manual"])
@@ -33,11 +41,34 @@ class ManualOrderIn(BaseModel):
     offset: str = Field(
         default="OPEN",
         pattern="^(OPEN|CLOSE|CLOSE_TODAY|CLOSE_YESTERDAY)$",
-        description="SHFE 平仓需区分 CLOSE_TODAY/CLOSE_YESTERDAY",
+        description="CLOSE=自动拆分（先开先平）；显式平今/平昨为高级覆盖",
     )
     quantity: int = Field(gt=0, le=1000)
     price_type: str = Field(default="LIMIT", pattern="^(LIMIT|MARKET)$")
     limit_price: Decimal | None = None
+
+
+async def _account_positions() -> list[Any]:
+    """账户级净持仓（跨实例，CTP 视角不分策略实例）。"""
+    async with database.session() as session:
+        result = await session.execute(
+            select(Trade, Order).join(Order, Trade.order_pk == Order.id).order_by(Trade.ts)
+        )
+        rows = result.all()
+    trades: list[dict[str, object]] = [
+        {
+            "instance_id": order.instance_id,
+            "contract": order.contract,
+            "symbol": order.symbol,
+            "direction": order.direction,
+            "offset": order.offset,
+            "quantity": str(trade.quantity),
+            "price": str(trade.price),
+            "ts": trade.ts.isoformat(),
+        }
+        for trade, order in rows
+    ]
+    return list(project_trades(trades).positions)
 
 
 @router.post("/orders")
@@ -54,19 +85,38 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
     if payload.price_type == "MARKET" and payload.limit_price is not None:
         raise HTTPException(status_code=400, detail="市价单不带限价（由出口侧按对手价转换）")
 
-    command = OrderCommand(
-        instance_id="manual",
-        contract=payload.contract,
-        symbol=instrument.symbol,
-        direction=Direction(payload.direction),
-        offset=Offset(payload.offset),
-        quantity=Quantity(Decimal(payload.quantity)),
-        price_type=PriceType(payload.price_type),
-        limit_price=Price(payload.limit_price) if payload.limit_price is not None else None,
-        signal_id=None,
-    )
+    direction = Direction(payload.direction)
 
-    # 2) 审计先行（P0）：人工干预全量留痕，actor=当前登录用户；
+    # 2) 平仓计划：CLOSE 自动拆分（先开先平）；显式平今/平昨原样透传
+    plans: list[tuple[Offset, Decimal]]
+    if payload.offset == "CLOSE":
+        positions = await _account_positions()
+        plans = split_close_plans(
+            contract=payload.contract,
+            close_direction=payload.direction,
+            quantity=Decimal(payload.quantity),
+            positions=positions,
+            is_shfe=instrument.exchange is Exchange.SHFE,
+        )
+        if not plans:
+            position_direction = "SHORT" if payload.direction == "LONG" else "LONG"
+            closeable = sum(
+                (
+                    p.quantity
+                    for p in positions
+                    if p.contract == payload.contract and p.direction == position_direction
+                ),
+                Decimal("0"),
+            )
+            raise HTTPException(
+                status_code=400,
+                detail=f"可平量不足：{payload.contract} {position_direction} 可平 "
+                f"{format(closeable.normalize(), 'f')} 手（请求 {payload.quantity}）",
+            )
+    else:
+        plans = [(Offset(payload.offset), Decimal(payload.quantity))]
+
+    # 3) 审计先行（P0）：人工干预全量留痕，actor=当前登录用户；
     #    审计失败即拒绝下单——不可追溯的人工单比拒绝更危险。
     async with database.session() as session:
         session.add(
@@ -74,29 +124,47 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
                 action="manual_order",
                 actor=user.username,
                 detail={
-                    "contract": command.contract,
-                    "symbol": command.symbol,
-                    "direction": command.direction.value,
-                    "offset": command.offset.value,
-                    "quantity": str(command.quantity),
-                    "price_type": command.price_type.value,
-                    "limit_price": str(command.limit_price) if command.limit_price is not None else None,
+                    "contract": payload.contract,
+                    "symbol": instrument.symbol,
+                    "direction": payload.direction,
+                    "offset": payload.offset,
+                    "quantity": str(payload.quantity),
+                    "price_type": payload.price_type,
+                    "limit_price": str(payload.limit_price) if payload.limit_price is not None else None,
+                    "plans": [
+                        [offset.value, format(lots.normalize(), "f")] for offset, lots in plans
+                    ],
                 },
             )
         )
 
-    # 3) 投递交易出口（单一出口原则）
+    # 4) 逐笔投递交易出口（单一出口原则）
     bus = MessageBus()
+    published: list[dict[str, Any]] = []
     try:
-        await bus.publish_order_command(command_to_payload(command))  # type: ignore[arg-type]
+        for offset, lots in plans:
+            command = OrderCommand(
+                instance_id="manual",
+                contract=payload.contract,
+                symbol=instrument.symbol,
+                direction=direction,
+                offset=offset,
+                quantity=Quantity(lots),
+                price_type=PriceType(payload.price_type),
+                limit_price=Price(payload.limit_price) if payload.limit_price is not None else None,
+                signal_id=None,
+            )
+            await bus.publish_order_command(command_to_payload(command))  # type: ignore[arg-type]
+            published.append({"offset": offset.value, "quantity": format(lots.normalize(), "f")})
     finally:
         await bus.close()
     return {
         "accepted": True,
-        "contract": command.contract,
-        "symbol": command.symbol,
-        "direction": command.direction.value,
-        "offset": command.offset.value,
-        "quantity": str(command.quantity),
+        "contract": payload.contract,
+        "symbol": instrument.symbol,
+        "direction": payload.direction,
+        "offset": payload.offset,
+        "quantity": str(payload.quantity),
+        "plans": published,
         "note": "已投递 trade.order——执行结果与成交回报见 trade.order.status / trade.fill",
     }

@@ -1,0 +1,60 @@
+"""分钟 K 线积累协程（P1）：md.bar.* → min1 Parquet 增量落盘。
+
+背景：akshare 分钟线接口已失效（2026-10 实测 sina 返回空 DataFrame），
+分钟历史改由**实时行情积累**——CTP md_gateway 以 min1 聚合发布
+md.bar.{symbol}，本协程落盘（ts 去重）；其余周期（3m/5m/15m/30m/60m/4h）
+由 market API 从 min1 重采样派生。
+
+为什么放在 api_dashboard：openctp 的 C++ 扩展与 pandas 的 C 运行时
+同进程会 segfault（md_gateway 铁律）——api_dashboard 无 CTP 扩展，
+可安全 import pandas；单实例假设下去重写无并发问题。
+"""
+
+from __future__ import annotations
+
+import logging
+
+from .messaging.bus import MessageBus
+from .parquet_store import append_bars, payload_to_bar
+
+logger = logging.getLogger(__name__)
+
+
+class BarAccumulator:
+    """订阅 md.bar.{品种} → min1 Parquet（非 1 分钟周期忽略并提示）。"""
+
+    def __init__(self, bus: MessageBus | None = None, symbols: list[str] | None = None) -> None:
+        self._bus = bus or MessageBus()
+        self._symbols = symbols or []
+        self._warned: set[str] = set()
+
+    async def run(self) -> None:
+        if not self._symbols:
+            logger.info("无订阅品种，分钟积累协程不启动")
+            return
+        channels = [f"md.bar.{symbol}" for symbol in self._symbols]
+        logger.info("分钟积累协程启动：%s", ",".join(channels))
+        try:
+            async for channel, payload in self._bus.subscribe(*channels):
+                interval = payload.get("interval_minutes")
+                try:
+                    interval_minutes = int(interval)  # type: ignore[arg-type]
+                except (TypeError, ValueError):
+                    continue
+                if interval_minutes != 1:
+                    key = f"{channel}:{interval_minutes}"
+                    if key not in self._warned:
+                        self._warned.add(key)
+                        logger.info("忽略非 1 分钟 bar（%s interval=%s）", channel, interval_minutes)
+                    continue
+                bar = payload_to_bar(payload)
+                if bar is None:
+                    continue
+                appended = append_bars([bar], bar.symbol, "min1")
+                if appended:
+                    logger.debug("min1 落盘 %s +%d 根", bar.symbol, appended)
+        finally:
+            await self._bus.close()
+
+
+__all__ = ["BarAccumulator"]

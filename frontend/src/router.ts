@@ -5,10 +5,12 @@ const routes = [
   { path: "/", redirect: "/dashboard" },
   { path: "/login", name: "login", component: () => import("./views/LoginView.vue") },
   { path: "/setup", name: "setup", component: () => import("./views/SetupView.vue") },
-  { path: "/dashboard", name: "dashboard", component: () => import("./views/DashboardView.vue") },
-  { path: "/trading", name: "trading", component: () => import("./views/TradingView.vue") },
-  { path: "/accounts", name: "accounts", component: () => import("./views/AccountsView.vue") },
+  { path: "/dashboard", name: "dashboard", component: () => import("./views/HomeView.vue") },
+  { path: "/trading", redirect: "/dashboard" }, // 旧路由兼容：交易监控并入总览
+  { path: "/market", name: "market", component: () => import("./views/MarketView.vue") },
+  { path: "/market/:symbol", name: "symbol", component: () => import("./views/SymbolView.vue") },
   { path: "/manual", name: "manual", component: () => import("./views/ManualTradeView.vue") },
+  { path: "/accounts", name: "accounts", component: () => import("./views/AccountsView.vue") },
 ];
 
 export const router = createRouter({

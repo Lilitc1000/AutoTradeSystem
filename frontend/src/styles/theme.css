@@ -1,0 +1,119 @@
+/* ============================================================
+   ATS 交易工作台 · 设计系统（P1 现代化改版）
+   - 明/暗双主题：CSS 变量切换（[data-theme="dark"] 覆盖）
+   - 中国期货惯例：红涨绿跌（--up / --down）
+   - 数字一律 tabular-nums（等宽，行情不跳位）
+   ============================================================ */
+
+:root {
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-mono: "SF Mono", "JetBrains Mono", Consolas, "Courier New", monospace;
+
+  /* 语义色（红涨绿跌——A 股/期市惯例） */
+  --up: #f0304a;
+  --up-soft: rgba(240, 48, 74, 0.12);
+  --down: #0bab77;
+  --down-soft: rgba(11, 171, 119, 0.12);
+  --flat: #8a8f99;
+
+  /* 主色 */
+  --accent: #2f7cf6;
+  --accent-soft: rgba(47, 124, 246, 0.12);
+  --warn: #e8a13a;
+
+  /* 布局 */
+  --sidebar-w: 208px;
+  --topbar-h: 52px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+
+  /* 动效 */
+  --transition: 0.18s ease;
+}
+
+/* ---- 暗色（默认，交易终端风格）---- */
+:root,
+[data-theme="dark"] {
+  --bg-page: #0f1218;
+  --bg-surface: #161b24;
+  --bg-surface-2: #1d2430;
+  --bg-hover: #232b38;
+  --border: #262e3b;
+  --border-strong: #33405280;
+  --text-primary: #e8ebf0;
+  --text-secondary: #9aa4b2;
+  --text-tertiary: #6b7484;
+  --shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+  color-scheme: dark;
+}
+
+/* ---- 亮色 ---- */
+[data-theme="light"] {
+  --bg-page: #f4f6f9;
+  --bg-surface: #ffffff;
+  --bg-surface-2: #f0f3f7;
+  --bg-hover: #e8edf3;
+  --border: #e3e8ef;
+  --border-strong: #c9d2dd;
+  --text-primary: #1a2029;
+  --text-secondary: #5c6673;
+  --text-tertiary: #8a94a1;
+  --shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+}
+
+body {
+  font-family: var(--font-sans);
+  background: var(--bg-page);
+  color: var(--text-primary);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 数字等宽——行情数字不跳位 */
+.num {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+}
+
+/* 通用工具类 */
+.text-up {
+  color: var(--up);
+}
+.text-down {
+  color: var(--down);
+}
+.text-flat {
+  color: var(--flat);
+}
+.text-secondary {
+  color: var(--text-secondary);
+}
+.text-tertiary {
+  color: var(--text-tertiary);
+}
+
+/* 滚动条（暗色协调） */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}

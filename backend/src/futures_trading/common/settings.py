@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -57,6 +58,9 @@ class Settings(BaseSettings):
     jwt_secret_key: str = ""
     web_session_days: int = 7  # 会话有效期（天）
     web_cookie_secure: bool = False  # 反代终止 TLS 后改 True（HTTPS only cookie）
+
+    # 账户估算初始资金（P1：本地估算口径的起点；ATS_INITIAL_CAPITAL 可覆盖）
+    initial_capital: Decimal = Decimal("1000000")
 
 
 settings = Settings()

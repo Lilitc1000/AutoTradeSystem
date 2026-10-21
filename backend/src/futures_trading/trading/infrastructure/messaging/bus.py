@@ -2,10 +2,13 @@
 
 协议（JSON payload）：
 - md.bar.{symbol}    Bar（K 线，聚合完成才广播）
-- md.tick.{symbol}   Tick（原始行情）
+- md.tick.{symbol}   Tick（原始行情，P1 含五档/OHLC/昨收）
 - trade.order        OrderCommand（strategy_core → trade_gateway）
 - trade.fill         FillReport（trade_gateway → strategy_core / api_dashboard）
 - signal.outcome     SignalOutcome（观测：每个信号的最终归宿）
+
+P1 快照键：md:last:{symbol}（SET ex 600）——行情 API 的实时快照来源
+（pub/sub 只推给在线订阅者，REST 查询需要可读取的最新值）。
 """
 
 from __future__ import annotations
@@ -61,6 +64,22 @@ class MessageBus:
 
     async def publish_outcome(self, outcome: dict[str, Any]) -> None:
         await self.publish("signal.outcome", outcome)
+
+    # ---- 行情快照（P1：REST 可读的实时最新值）----
+
+    async def save_quote_snapshot(self, symbol: str, payload: dict[str, Any]) -> None:
+        """写最新行情快照（TTL 600s——超时未更新即视为行情中断）。"""
+        await self.client.set(self.channel(f"md:last:{symbol}"), _dumps(payload), ex=600)
+
+    async def get_quote_snapshot(self, symbol: str) -> dict[str, Any] | None:
+        raw = await self.client.get(self.channel(f"md:last:{symbol}"))
+        if not raw:
+            return None
+        try:
+            payload: dict[str, Any] = json.loads(raw)
+        except json.JSONDecodeError:
+            return None
+        return payload
 
     # ---- 订阅 ----
 

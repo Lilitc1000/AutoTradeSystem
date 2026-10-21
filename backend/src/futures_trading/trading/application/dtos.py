@@ -13,7 +13,15 @@ from ..domain.model.signal import Direction
 
 @dataclass(frozen=True)
 class Tick:
-    """一笔行情快照（CTP DepthMarketData / 回放源）。"""
+    """一笔行情快照（CTP DepthMarketData / 回放源）。
+
+    P1 行情中心扩展（全部可选，回放/回测源不填）：
+    - 当日 OHLC / 昨收 / 均价 / 成交额——分时图与行情头用；
+    - bids/asks 五档盘口（买一→买五 / 卖一→卖五，(价格, 挂单量)）——
+      五档盘口组件用；CTP 缺失档位以哨兵值表示，映射层已过滤。
+    策略链（BarAggregator / ExecutionService）只读 last_price / volume /
+    open_interest / bid_price / ask_price，不受影响。
+    """
 
     symbol: str
     ts: datetime
@@ -22,6 +30,14 @@ class Tick:
     open_interest: Quantity = Quantity(ZERO)
     bid_price: Price | None = None
     ask_price: Price | None = None
+    pre_close: Price | None = None
+    open_price: Price | None = None
+    high_price: Price | None = None
+    low_price: Price | None = None
+    average_price: Price | None = None
+    turnover: Decimal | None = None
+    bids: tuple[tuple[Price, Quantity], ...] = ()
+    asks: tuple[tuple[Price, Quantity], ...] = ()
 
 
 @dataclass(frozen=True)

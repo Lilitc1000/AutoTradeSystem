@@ -1,0 +1,286 @@
+<script setup lang="ts">
+/** 交易主页（P1）：资金六项 + 持仓表（行内平仓）+ 信号/成交流。
+ *  数据：account store（trades 推导口径）+ market store（最新价）。 */
+import { computed, h, onMounted, onUnmounted, ref } from "vue";
+import { NCard, NDataTable, NSpin, NTag, NSpace, NButton, useMessage } from "naive-ui";
+import { useAccountStore } from "../stores/account";
+import { useMarketStore } from "../stores/market";
+import { placeManualOrder } from "../api/manual_order";
+import { changeClass, fmt } from "../lib/order";
+import type { Position } from "../api/types";
+
+const account = useAccountStore();
+const market = useMarketStore();
+const message = useMessage();
+
+const summary = computed(() => account.summary);
+const positions = computed(() => account.positions);
+const closing = ref<string | null>(null);
+
+/** 最近动态（成交 + 订单，带合约名）。 */
+interface FeedItem {
+  status: string;
+  contract?: string;
+  symbol?: string;
+  detail: string;
+}
+
+const recentFeed = computed<FeedItem[]>(() => {
+  const orderById = new Map(account.orders.map((o) => [o.id, o]));
+  const feed: FeedItem[] = [];
+  for (const t of account.trades.slice(0, 6)) {
+    const order = orderById.get(t.order_pk);
+    feed.push({
+      status: "FILLED",
+      contract: order?.contract,
+      symbol: order?.symbol,
+      detail: `${fmt(t.quantity, 0)} 手 @ ${fmt(t.price)}`,
+    });
+  }
+  for (const o of account.orders.slice(0, 6)) {
+    if (o.status !== "FILLED") {
+      feed.push({
+        status: o.status,
+        contract: o.contract,
+        symbol: o.symbol,
+        detail: `${o.direction} ${o.offset} ${fmt(o.quantity, 0)} 手`,
+      });
+    }
+  }
+  return feed.slice(0, 10);
+});
+
+/** 品种元数据（乘数/保证金率）。 */
+const meta = computed(() => {
+  const map: Record<string, { multiplier: number; marginRate: number }> = {};
+  for (const item of market.instruments) {
+    map[item.symbol] = { multiplier: Number(item.multiplier) || 1, marginRate: Number(item.margin_rate) || 0.1 };
+  }
+  return map;
+});
+
+/** 持仓 enriched：现价/浮动盈亏/保证金。 */
+const enriched = computed(() =>
+  positions.value.map((p) => {
+    const m = meta.value[p.symbol];
+    const quote = market.quotes[p.symbol];
+    const last = quote ? Number(quote.last) : null;
+    const avg = p.avg_price !== null ? Number(p.avg_price) : null;
+    const qty = Number(p.quantity) || 0;
+    const multiplier = m?.multiplier ?? 1;
+    const marginRate = m?.marginRate ?? 0.1;
+    const pnl = last !== null && avg !== null ? (last - avg) * qty * multiplier * (p.direction === "LONG" ? 1 : -1) : null;
+    const margin = last !== null ? qty * last * multiplier * marginRate : null;
+    return { ...p, last, pnl, margin };
+  }),
+);
+
+const positionColumns = [
+  {
+    title: "合约",
+    key: "contract",
+    render: (row: (typeof enriched.value)[number]) => h(
+      "span",
+      { class: "num" },
+      row.contract,
+    ),
+  },
+  {
+    title: "方向",
+    key: "direction",
+    render: (row: (typeof enriched.value)[number]) =>
+      h(NTag, { type: row.direction === "LONG" ? "error" : "success", size: "small", bordered: false }, () => (row.direction === "LONG" ? "多" : "空")),
+  },
+  { title: "手数", key: "quantity", render: (row: (typeof enriched.value)[number]) => h("span", { class: "num" }, fmt(row.quantity, 0)) },
+  {
+    title: "今/昨",
+    key: "split",
+    render: (row: (typeof enriched.value)[number]) =>
+      h("span", { class: "num text-secondary" }, `${fmt(row.today_quantity, 0)} / ${fmt(row.yesterday_quantity, 0)}`),
+  },
+  { title: "均价", key: "avg_price", render: (row: (typeof enriched.value)[number]) => h("span", { class: "num" }, fmt(row.avg_price)) },
+  { title: "最新价", key: "last", render: (row: (typeof enriched.value)[number]) => h("span", { class: "num" }, fmt(row.last)) },
+  {
+    title: "浮动盈亏",
+    key: "pnl",
+    render: (row: (typeof enriched.value)[number]) =>
+      h("span", { class: `num ${row.pnl === null ? "" : row.pnl > 0 ? "text-up" : row.pnl < 0 ? "text-down" : ""}` }, fmt(row.pnl)),
+  },
+  { title: "保证金", key: "margin", render: (row: (typeof enriched.value)[number]) => h("span", { class: "num text-secondary" }, fmt(row.margin)) },
+  {
+    title: "操作",
+    key: "actions",
+    render: (row: (typeof enriched.value)[number]) =>
+      h(
+        NButton,
+        {
+          size: "tiny",
+          tertiary: true,
+          loading: closing.value === row.contract,
+          onClick: () => void _closePosition(row),
+        },
+        () => "平仓",
+      ),
+  },
+];
+
+async function _closePosition(row: Position & { last: number | null }) {
+  if (closing.value) return;
+  closing.value = row.contract;
+  try {
+    await placeManualOrder({
+      contract: row.contract,
+      direction: row.direction === "LONG" ? "SHORT" : "LONG",
+      offset: "CLOSE",
+      quantity: Math.trunc(Number(row.quantity)),
+      price_type: "MARKET",
+    });
+    message.success(`已提交平仓：${row.contract}`);
+    await account.refresh();
+  } catch (e) {
+    message.error(e instanceof Error ? e.message : String(e));
+  } finally {
+    closing.value = null;
+  }
+}
+
+function _symbols() {
+  return [...new Set(positions.value.map((p) => p.symbol))];
+}
+
+onMounted(async () => {
+  await Promise.all([account.refresh(), market.loadInstruments()]);
+  account.startStream();
+  for (const symbol of _symbols()) void market.refreshQuote(symbol);
+});
+onUnmounted(() => account.stopStream());
+</script>
+
+<template>
+  <div class="home">
+    <!-- 资金六项 -->
+    <div class="metrics">
+      <div class="metric">
+        <div class="metric-label">总权益{{ summary?.estimated ? "（估算）" : "" }}</div>
+        <div class="metric-value num">{{ fmt(summary?.equity) }}</div>
+      </div>
+      <div class="metric">
+        <div class="metric-label">可用资金</div>
+        <div class="metric-value num">{{ fmt(summary?.available) }}</div>
+      </div>
+      <div class="metric">
+        <div class="metric-label">保证金占用</div>
+        <div class="metric-value num">{{ fmt(summary?.margin_used) }}</div>
+      </div>
+      <div class="metric">
+        <div class="metric-label">风险度</div>
+        <div class="metric-value num" :class="summary && Number(summary.risk_ratio) > 0.5 ? 'text-up' : ''">
+          {{ summary?.risk_ratio !== undefined ? `${(Number(summary.risk_ratio) * 100).toFixed(1)}%` : "--" }}
+        </div>
+      </div>
+      <div class="metric">
+        <div class="metric-label">浮动盈亏</div>
+        <div class="metric-value num" :class="changeClass(summary?.unrealized ? Number(summary.unrealized) : null)">
+          {{ fmt(summary?.unrealized) }}
+        </div>
+      </div>
+      <div class="metric">
+        <div class="metric-label">当日已实现</div>
+        <div class="metric-value num" :class="changeClass(summary?.realized ? Number(summary.realized) : null)">
+          {{ fmt(summary?.realized) }}
+        </div>
+      </div>
+    </div>
+
+    <div class="home-grid">
+      <!-- 持仓 -->
+      <n-card class="card" size="small">
+        <template #header>
+          <span>当前持仓</span>
+          <n-tag v-if="summary?.estimated" size="small" :bordered="false" type="warning" style="margin-left: 8px">
+            本地估算口径
+          </n-tag>
+        </template>
+        <template #header-extra>
+          <n-button size="tiny" tertiary @click="account.refresh()">刷新</n-button>
+        </template>
+        <n-spin :show="account.loading">
+          <n-data-table
+            :columns="positionColumns"
+            :data="enriched"
+            :bordered="false"
+            size="small"
+            :style="{ minHeight: '120px' }"
+          />
+        </n-spin>
+      </n-card>
+
+      <!-- 信号/成交 -->
+      <n-card class="card" size="small" title="实时动态">
+        <n-space vertical :size="8">
+          <div v-for="(item, i) in recentFeed" :key="i" class="feed-row">
+            <n-tag size="small" :bordered="false" :type="item.status === 'FILLED' || item.status === 'EXECUTED' ? 'success' : 'info'">
+              {{ item.status }}
+            </n-tag>
+            <span class="num">{{ item.contract ?? item.symbol }}</span>
+            <span class="text-secondary">{{ item.detail }}</span>
+          </div>
+          <span v-if="recentFeed.length === 0" class="text-tertiary">暂无动态</span>
+        </n-space>
+      </n-card>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.home {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 10px;
+}
+.metric {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 12px 14px;
+}
+.metric-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-bottom: 6px;
+}
+.metric-value {
+  font-size: 20px;
+  font-weight: 600;
+}
+.home-grid {
+  display: grid;
+  grid-template-columns: 1fr 340px;
+  gap: 12px;
+  align-items: start;
+}
+.card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+.feed-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+@media (max-width: 1100px) {
+  .metrics {
+    grid-template-columns: repeat(3, 1fr);
+  }
+  .home-grid {
+    grid-template-columns: 1fr;
+  }
+}
+</style>
