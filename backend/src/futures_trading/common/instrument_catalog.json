@@ -1,0 +1,690 @@
+{
+  "AP": {
+    "exchange": "CZCE",
+    "margin_rate": "0.15",
+    "multiplier": "10",
+    "name": "苹果",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "CF": {
+    "exchange": "CZCE",
+    "margin_rate": "0.11",
+    "multiplier": "5",
+    "name": "棉花",
+    "source": "manual",
+    "tick_size": "5"
+  },
+  "CJ": {
+    "exchange": "CZCE",
+    "margin_rate": "0.15",
+    "multiplier": "5",
+    "name": "红枣",
+    "source": "manual",
+    "tick_size": "5"
+  },
+  "CY": {
+    "exchange": "CZCE",
+    "margin_rate": "0.12",
+    "multiplier": "5",
+    "name": "棉纱",
+    "source": "manual",
+    "tick_size": "5"
+  },
+  "FG": {
+    "exchange": "CZCE",
+    "margin_rate": "0.15",
+    "multiplier": "20",
+    "name": "玻璃",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "IC": {
+    "exchange": "CFFEX",
+    "margin_rate": "0.17",
+    "multiplier": "200",
+    "name": "中证500股指",
+    "source": "manual",
+    "tick_size": "0.2"
+  },
+  "IF": {
+    "exchange": "CFFEX",
+    "margin_rate": "0.15",
+    "multiplier": "300",
+    "name": "沪深300股指",
+    "source": "manual",
+    "tick_size": "0.2"
+  },
+  "IH": {
+    "exchange": "CFFEX",
+    "margin_rate": "0.15",
+    "multiplier": "300",
+    "name": "上证50股指",
+    "source": "manual",
+    "tick_size": "0.2"
+  },
+  "IM": {
+    "exchange": "CFFEX",
+    "margin_rate": "0.18",
+    "multiplier": "200",
+    "name": "中证1000股指",
+    "source": "manual",
+    "tick_size": "0.2"
+  },
+  "JR": {
+    "exchange": "CZCE",
+    "margin_rate": "0.15",
+    "multiplier": "20",
+    "name": "粳稻",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "LR": {
+    "exchange": "CZCE",
+    "margin_rate": "0.15",
+    "multiplier": "20",
+    "name": "晚籼稻",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "MA": {
+    "exchange": "CZCE",
+    "margin_rate": "0.13",
+    "multiplier": "10",
+    "name": "甲醇",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "OI": {
+    "exchange": "CZCE",
+    "margin_rate": "0.12",
+    "multiplier": "10",
+    "name": "菜油",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "PF": {
+    "exchange": "CZCE",
+    "margin_rate": "0.12",
+    "multiplier": "5",
+    "name": "短纤",
+    "source": "manual",
+    "tick_size": "2"
+  },
+  "PK": {
+    "exchange": "CZCE",
+    "margin_rate": "0.12",
+    "multiplier": "5",
+    "name": "花生",
+    "source": "manual",
+    "tick_size": "2"
+  },
+  "PL": {
+    "exchange": "CZCE",
+    "margin_rate": "0.15",
+    "multiplier": "10",
+    "name": "丙烯",
+    "source": "estimated",
+    "tick_size": "1"
+  },
+  "PM": {
+    "exchange": "CZCE",
+    "margin_rate": "0.15",
+    "multiplier": "50",
+    "name": "普麦",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "PR": {
+    "exchange": "CZCE",
+    "margin_rate": "0.15",
+    "multiplier": "10",
+    "name": "瓶片",
+    "source": "estimated",
+    "tick_size": "1"
+  },
+  "PX": {
+    "exchange": "CZCE",
+    "margin_rate": "0.13",
+    "multiplier": "5",
+    "name": "对二甲苯",
+    "source": "manual",
+    "tick_size": "2"
+  },
+  "RI": {
+    "exchange": "CZCE",
+    "margin_rate": "0.15",
+    "multiplier": "20",
+    "name": "早籼稻",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "RM": {
+    "exchange": "CZCE",
+    "margin_rate": "0.12",
+    "multiplier": "10",
+    "name": "菜粕",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "RS": {
+    "exchange": "CZCE",
+    "margin_rate": "0.20",
+    "multiplier": "10",
+    "name": "油菜籽",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "SA": {
+    "exchange": "CZCE",
+    "margin_rate": "0.15",
+    "multiplier": "20",
+    "name": "纯碱",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "SF": {
+    "exchange": "CZCE",
+    "margin_rate": "0.14",
+    "multiplier": "5",
+    "name": "硅铁",
+    "source": "manual",
+    "tick_size": "2"
+  },
+  "SH": {
+    "exchange": "CZCE",
+    "margin_rate": "0.14",
+    "multiplier": "30",
+    "name": "烧碱",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "SM": {
+    "exchange": "CZCE",
+    "margin_rate": "0.14",
+    "multiplier": "5",
+    "name": "锰硅",
+    "source": "manual",
+    "tick_size": "2"
+  },
+  "SR": {
+    "exchange": "CZCE",
+    "margin_rate": "0.10",
+    "multiplier": "10",
+    "name": "白糖",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "T": {
+    "exchange": "CFFEX",
+    "margin_rate": "0.03",
+    "multiplier": "10000",
+    "name": "10年期国债",
+    "source": "manual",
+    "tick_size": "0.005"
+  },
+  "TA": {
+    "exchange": "CZCE",
+    "margin_rate": "0.12",
+    "multiplier": "5",
+    "name": "PTA",
+    "source": "manual",
+    "tick_size": "2"
+  },
+  "TF": {
+    "exchange": "CFFEX",
+    "margin_rate": "0.02",
+    "multiplier": "10000",
+    "name": "5年期国债",
+    "source": "manual",
+    "tick_size": "0.005"
+  },
+  "TL": {
+    "exchange": "CFFEX",
+    "margin_rate": "0.05",
+    "multiplier": "10000",
+    "name": "30年期国债",
+    "source": "manual",
+    "tick_size": "0.01"
+  },
+  "TS": {
+    "exchange": "CFFEX",
+    "margin_rate": "0.01",
+    "multiplier": "20000",
+    "name": "2年期国债",
+    "source": "manual",
+    "tick_size": "0.005"
+  },
+  "UR": {
+    "exchange": "CZCE",
+    "margin_rate": "0.12",
+    "multiplier": "20",
+    "name": "尿素",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "WH": {
+    "exchange": "CZCE",
+    "margin_rate": "0.15",
+    "multiplier": "10",
+    "name": "强麦",
+    "source": "estimated",
+    "tick_size": "1"
+  },
+  "a": {
+    "exchange": "DCE",
+    "margin_rate": "0.13",
+    "multiplier": "10",
+    "name": "豆一",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "ad": {
+    "exchange": "SHFE",
+    "margin_rate": "0.15",
+    "multiplier": "10",
+    "name": "铸造铝合金",
+    "source": "estimated",
+    "tick_size": "1"
+  },
+  "ag": {
+    "exchange": "SHFE",
+    "margin_rate": "0.14",
+    "multiplier": "15",
+    "name": "白银",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "al": {
+    "exchange": "SHFE",
+    "margin_rate": "0.12",
+    "multiplier": "5",
+    "name": "铝",
+    "source": "manual",
+    "tick_size": "5"
+  },
+  "ao": {
+    "exchange": "SHFE",
+    "margin_rate": "0.14",
+    "multiplier": "20",
+    "name": "氧化铝",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "au": {
+    "exchange": "SHFE",
+    "margin_rate": "0.12",
+    "multiplier": "1000",
+    "name": "黄金",
+    "source": "manual",
+    "tick_size": "0.02"
+  },
+  "b": {
+    "exchange": "DCE",
+    "margin_rate": "0.13",
+    "multiplier": "10",
+    "name": "豆二",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "bb": {
+    "exchange": "DCE",
+    "margin_rate": "0.20",
+    "multiplier": "500",
+    "name": "胶合板",
+    "source": "manual",
+    "tick_size": "0.5"
+  },
+  "br": {
+    "exchange": "SHFE",
+    "margin_rate": "0.15",
+    "multiplier": "5",
+    "name": "丁二烯橡胶",
+    "source": "manual",
+    "tick_size": "5"
+  },
+  "bu": {
+    "exchange": "SHFE",
+    "margin_rate": "0.15",
+    "multiplier": "10",
+    "name": "沥青",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "bz": {
+    "exchange": "DCE",
+    "margin_rate": "0.15",
+    "multiplier": "10",
+    "name": "纯苯",
+    "source": "estimated",
+    "tick_size": "1"
+  },
+  "c": {
+    "exchange": "DCE",
+    "margin_rate": "0.11",
+    "multiplier": "10",
+    "name": "玉米",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "cs": {
+    "exchange": "DCE",
+    "margin_rate": "0.10",
+    "multiplier": "10",
+    "name": "玉米淀粉",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "cu": {
+    "exchange": "SHFE",
+    "margin_rate": "0.12",
+    "multiplier": "5",
+    "name": "铜",
+    "source": "manual",
+    "tick_size": "10"
+  },
+  "eb": {
+    "exchange": "DCE",
+    "margin_rate": "0.14",
+    "multiplier": "5",
+    "name": "苯乙烯",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "ec": {
+    "exchange": "GFEX",
+    "margin_rate": "0.25",
+    "multiplier": "50",
+    "name": "集运指数(欧线)",
+    "source": "manual",
+    "tick_size": "0.1"
+  },
+  "eg": {
+    "exchange": "DCE",
+    "margin_rate": "0.13",
+    "multiplier": "10",
+    "name": "乙二醇",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "fb": {
+    "exchange": "DCE",
+    "margin_rate": "0.20",
+    "multiplier": "500",
+    "name": "纤维板",
+    "source": "manual",
+    "tick_size": "0.5"
+  },
+  "fu": {
+    "exchange": "SHFE",
+    "margin_rate": "0.15",
+    "multiplier": "10",
+    "name": "燃油",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "hc": {
+    "exchange": "SHFE",
+    "margin_rate": "0.13",
+    "multiplier": "10",
+    "name": "热卷",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "i": {
+    "exchange": "DCE",
+    "margin_rate": "0.16",
+    "multiplier": "100",
+    "name": "铁矿石",
+    "source": "manual",
+    "tick_size": "0.5"
+  },
+  "j": {
+    "exchange": "DCE",
+    "margin_rate": "0.20",
+    "multiplier": "100",
+    "name": "焦炭",
+    "source": "manual",
+    "tick_size": "0.5"
+  },
+  "jd": {
+    "exchange": "DCE",
+    "margin_rate": "0.12",
+    "multiplier": "5",
+    "name": "鸡蛋",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "jm": {
+    "exchange": "DCE",
+    "margin_rate": "0.20",
+    "multiplier": "60",
+    "name": "焦煤",
+    "source": "manual",
+    "tick_size": "0.5"
+  },
+  "l": {
+    "exchange": "DCE",
+    "margin_rate": "0.12",
+    "multiplier": "5",
+    "name": "塑料",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "lc": {
+    "exchange": "GFEX",
+    "margin_rate": "0.20",
+    "multiplier": "1",
+    "name": "碳酸锂",
+    "source": "manual",
+    "tick_size": "20"
+  },
+  "lg": {
+    "exchange": "DCE",
+    "margin_rate": "0.15",
+    "multiplier": "10",
+    "name": "原木",
+    "source": "estimated",
+    "tick_size": "1"
+  },
+  "lh": {
+    "exchange": "DCE",
+    "margin_rate": "0.15",
+    "multiplier": "16",
+    "name": "生猪",
+    "source": "manual",
+    "tick_size": "5"
+  },
+  "lu": {
+    "exchange": "INE",
+    "margin_rate": "0.15",
+    "multiplier": "10",
+    "name": "低硫燃油",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "m": {
+    "exchange": "DCE",
+    "margin_rate": "0.11",
+    "multiplier": "10",
+    "name": "豆粕",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "ni": {
+    "exchange": "SHFE",
+    "margin_rate": "0.15",
+    "multiplier": "1",
+    "name": "镍",
+    "source": "manual",
+    "tick_size": "10"
+  },
+  "nr": {
+    "exchange": "INE",
+    "margin_rate": "0.15",
+    "multiplier": "10",
+    "name": "20号胶",
+    "source": "manual",
+    "tick_size": "5"
+  },
+  "op": {
+    "exchange": "SHFE",
+    "margin_rate": "0.15",
+    "multiplier": "10",
+    "name": "胶版印刷纸",
+    "source": "estimated",
+    "tick_size": "1"
+  },
+  "p": {
+    "exchange": "DCE",
+    "margin_rate": "0.13",
+    "multiplier": "10",
+    "name": "棕榈油",
+    "source": "manual",
+    "tick_size": "2"
+  },
+  "pb": {
+    "exchange": "SHFE",
+    "margin_rate": "0.13",
+    "multiplier": "5",
+    "name": "铅",
+    "source": "manual",
+    "tick_size": "5"
+  },
+  "pd": {
+    "exchange": "GFEX",
+    "margin_rate": "0.15",
+    "multiplier": "10",
+    "name": "钯",
+    "source": "estimated",
+    "tick_size": "1"
+  },
+  "pg": {
+    "exchange": "DCE",
+    "margin_rate": "0.15",
+    "multiplier": "20",
+    "name": "液化石油气",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "pp": {
+    "exchange": "DCE",
+    "margin_rate": "0.12",
+    "multiplier": "5",
+    "name": "聚丙烯",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "ps": {
+    "exchange": "GFEX",
+    "margin_rate": "0.15",
+    "multiplier": "10",
+    "name": "多晶硅",
+    "source": "estimated",
+    "tick_size": "1"
+  },
+  "pt": {
+    "exchange": "GFEX",
+    "margin_rate": "0.15",
+    "multiplier": "10",
+    "name": "铂",
+    "source": "estimated",
+    "tick_size": "1"
+  },
+  "rb": {
+    "exchange": "SHFE",
+    "margin_rate": "0.13",
+    "multiplier": "10",
+    "name": "螺纹钢",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "rr": {
+    "exchange": "DCE",
+    "margin_rate": "0.10",
+    "multiplier": "10",
+    "name": "粳米",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "ru": {
+    "exchange": "SHFE",
+    "margin_rate": "0.15",
+    "multiplier": "10",
+    "name": "天然橡胶",
+    "source": "manual",
+    "tick_size": "5"
+  },
+  "sc": {
+    "exchange": "INE",
+    "margin_rate": "0.15",
+    "multiplier": "1000",
+    "name": "原油",
+    "source": "manual",
+    "tick_size": "0.1"
+  },
+  "si": {
+    "exchange": "GFEX",
+    "margin_rate": "0.15",
+    "multiplier": "5",
+    "name": "工业硅",
+    "source": "manual",
+    "tick_size": "5"
+  },
+  "sn": {
+    "exchange": "SHFE",
+    "margin_rate": "0.15",
+    "multiplier": "1",
+    "name": "锡",
+    "source": "manual",
+    "tick_size": "10"
+  },
+  "sp": {
+    "exchange": "SHFE",
+    "margin_rate": "0.13",
+    "multiplier": "10",
+    "name": "纸浆",
+    "source": "manual",
+    "tick_size": "2"
+  },
+  "ss": {
+    "exchange": "SHFE",
+    "margin_rate": "0.14",
+    "multiplier": "5",
+    "name": "不锈钢",
+    "source": "manual",
+    "tick_size": "5"
+  },
+  "v": {
+    "exchange": "DCE",
+    "margin_rate": "0.12",
+    "multiplier": "5",
+    "name": "PVC",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "wr": {
+    "exchange": "SHFE",
+    "margin_rate": "0.15",
+    "multiplier": "10",
+    "name": "线材",
+    "source": "manual",
+    "tick_size": "1"
+  },
+  "y": {
+    "exchange": "DCE",
+    "margin_rate": "0.12",
+    "multiplier": "10",
+    "name": "豆油",
+    "source": "manual",
+    "tick_size": "2"
+  },
+  "zn": {
+    "exchange": "SHFE",
+    "margin_rate": "0.13",
+    "multiplier": "5",
+    "name": "锌",
+    "source": "manual",
+    "tick_size": "5"
+  }
+}

@@ -23,7 +23,8 @@ class Exchange(StrEnum):
     DCE = "DCE"  # 大连商品交易所
     CZCE = "CZCE"  # 郑州商品交易所
     CFFEX = "CFFEX"  # 中国金融期货交易所
-    INE = "INE"  # 上海国际能源交易中心
+    INE = "INE"  # 上海国际能源交易中心（原油等）
+    GFEX = "GFEX"  # 广州期货交易所（工业硅/碳酸锂/集运指数）
 
 
 class ContractStatus(StrEnum):

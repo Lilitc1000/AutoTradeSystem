@@ -70,21 +70,90 @@ def fetch_minute(symbol: str, period: str) -> pd.DataFrame | None:
     return df
 
 
+def _contract_codes(symbol: str, months: int) -> list[str]:
+    """枚举合约月份代码（{symbol}{YYMM}）——新浪对已交割合约仍返回分钟数据。
+
+    每个合约约覆盖 1 个月的分钟线（1023 根 5m），逐月拼接即可得到长历史。
+    """
+    now = datetime.now()
+    codes: list[str] = []
+    year, month = now.year % 100, now.month
+    for _ in range(months):
+        codes.append(f"{symbol}{year:02d}{month:02d}")
+        month -= 1
+        if month == 0:
+            month = 12
+            year -= 1
+    return codes
+
+
+def fetch_minute_deep(symbol: str, period: str, months: int = 24) -> pd.DataFrame | None:
+    """多合约月份拼接的分钟历史（免费源能拿到的最长时间序列）。
+
+    注意：不同合约间价格存在跳空（未做复权）——回测建议按合约段使用，
+    或在上层做比例复权；本函数只负责拼接去重。
+    """
+    import akshare as ak
+
+    frames: list[pd.DataFrame] = []
+    for code in _contract_codes(symbol, months):
+        try:
+            df = ak.futures_zh_minute_sina(symbol=code, period=period)
+        except Exception:  # noqa: BLE001 该月份合约不存在（新浪返回空/报错）
+            continue
+        if df is None or df.empty:
+            continue
+        df = df.rename(columns={"datetime": "ts", "date": "ts"}).copy()
+        df["symbol"] = symbol
+        df["interval_minutes"] = int(period)
+        keep = ["symbol", "interval_minutes", "ts", "open", "high", "low", "close", "volume", "hold"]
+        frames.append(df[[c for c in keep if c in df.columns]].rename(columns={"hold": "open_interest"}))
+    if not frames:
+        return None
+    merged = pd.concat(frames, ignore_index=True)
+    merged["ts"] = pd.to_datetime(merged["ts"])
+    merged = merged.drop_duplicates(subset=["ts"], keep="last").sort_values("ts").reset_index(drop=True)
+    return merged
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="akshare 期货历史数据 → Parquet")
-    parser.add_argument("--symbols", required=True, help="逗号分隔，如 rb,hc,i")
+    parser.add_argument(
+        "--symbols",
+        default="",
+        help="逗号分隔，如 rb,hc,i（与 --all-symbols 二选一）",
+    )
     parser.add_argument("--interval", default="day", choices=list(INTERVAL_ALIAS))
+    parser.add_argument(
+        "--deep",
+        action="store_true",
+        help="分钟周期：枚举多个合约月份拼接成长历史（每个合约约 1 个月）",
+    )
+    parser.add_argument("--months", type=int, default=24, help="--deep 时回溯的合约月份数")
+    parser.add_argument("--all-symbols", action="store_true", help="导入品种目录中的全部品种")
     args = parser.parse_args()
 
+    from futures_trading.common.instrument_registry import known_symbols  # noqa: PLC0415
+
+    symbols = (
+        known_symbols()
+        if args.all_symbols
+        else [s.strip() for s in args.symbols.split(",") if s.strip()]
+    )
+
     interval = INTERVAL_ALIAS[args.interval]
-    for symbol in [s.strip() for s in args.symbols.split(",") if s.strip()]:
-        print(f"[fetch] {symbol} ({interval}) ...", flush=True)
+    for symbol in symbols:
+        print(f"[fetch] {symbol} ({interval}{' deep' if args.deep else ''}) ...", flush=True)
         try:
             if interval == "day":
                 df = fetch_daily(symbol)
             else:
                 period = {"1m": "1", "15m": "15", "30m": "30", "60m": "60", "5m": "5"}[interval]
-                df = fetch_minute(symbol, period)
+                df = (
+                    fetch_minute_deep(symbol, period, args.months)
+                    if args.deep
+                    else fetch_minute(symbol, period)
+                )
         except Exception as exc:  # noqa: BLE001
             print(f"  [失败] {type(exc).__name__}: {exc}")
             continue

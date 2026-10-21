@@ -7,7 +7,10 @@ PG instruments 表有记录时优先用库里的。
 
 from __future__ import annotations
 
+import json
+import sys
 from decimal import Decimal
+from pathlib import Path
 
 from ..trading.domain.model.instrument import ContractStatus, Exchange, Instrument
 
@@ -31,13 +34,58 @@ _SPECS: dict[str, tuple[str, Exchange, Decimal, Decimal, Decimal]] = {
 }
 
 
-def get_instrument(symbol: str, contract: str | None = None) -> Instrument:
-    """取品种元数据；contract 缺省用 {symbol}9999（回测视角的虚拟主力）。"""
+def _load_catalog() -> dict[str, dict[str, str]]:
+    """加载全市场品种目录（scripts/fetch_instruments.py 生成，覆盖 80+ 品种）。
+
+    目录缺失/损坏不影响内置品种——返回空表即可（内置 _SPECS 仍是真相源的兜底）。
+    """
+    path = Path(__file__).with_name("instrument_catalog.json")
+    if not path.exists():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:  # 损坏时降级到内置表
+        print(f"[registry] 品种目录加载失败，仅用内置元数据: {exc}", file=sys.stderr)
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k): v for k, v in raw.items() if isinstance(v, dict)}
+
+
+_CATALOG: dict[str, dict[str, str]] = _load_catalog()
+
+
+def _spec_of(symbol: str) -> tuple[str, Exchange, Decimal, Decimal, Decimal] | None:
+    """内置表优先（精确），其次外部目录（含估算项）。"""
     spec = _SPECS.get(symbol)
+    if spec is not None:
+        return spec
+    item = _CATALOG.get(symbol)
+    if item is None:
+        return None
+    try:
+        exchange = Exchange[str(item.get("exchange", "")).upper()]
+    except KeyError:
+        return None
+    return (
+        str(item.get("name", symbol)),
+        exchange,
+        Decimal(str(item.get("multiplier", "10"))),
+        Decimal(str(item.get("tick_size", "1"))),
+        Decimal(str(item.get("margin_rate", "0.15"))),
+    )
+
+
+def get_instrument(symbol: str, contract: str | None = None) -> Instrument:
+    """取品种元数据；contract 缺省用 {symbol}9999（回测视角的虚拟主力）。
+
+    来源：内置 _SPECS（精确）→ instrument_catalog.json（全市场，可能估算）。
+    """
+    spec = _spec_of(symbol)
     if spec is None:
         raise KeyError(
-            f"品种 {symbol} 无内置元数据（已支持: {sorted(_SPECS)}）；"
-            "请先在 PG instruments 表登记或扩展 _SPECS"
+            f"品种 {symbol} 无元数据（已支持 {len(_SPECS) + len(_CATALOG)} 个）；"
+            "请先运行 scripts/fetch_instruments.py 生成品种目录"
         )
     name, exchange, multiplier, tick_size, margin_rate = spec
     return Instrument(
@@ -53,4 +101,5 @@ def get_instrument(symbol: str, contract: str | None = None) -> Instrument:
 
 
 def known_symbols() -> list[str]:
-    return sorted(_SPECS)
+    """内置 + 目录并集（去重、排序）——行情中心据此列出全市场品种。"""
+    return sorted(set(_SPECS) | set(_CATALOG))
