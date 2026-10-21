@@ -179,8 +179,11 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="kline-wrap">
-    <!-- 顶部工具条：主指标下拉框（左上角）+ 指标值（右侧） -->
-    <div class="kline-toolbar">
+    <!-- 图表主区（klinecharts：副指标面板原生共用横轴） -->
+    <div ref="dom" class="kline-dom" />
+
+    <!-- 主指标工具条：悬浮叠加在 K 线图内左上角（下拉框 + 指标值） -->
+    <div class="kline-toolbar kline-float kline-float-main">
       <select v-model="overlay" class="kline-select" title="主图指标">
         <option v-for="o in OVERLAYS" :key="o" :value="o">{{ o }}</option>
       </select>
@@ -194,11 +197,8 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- 图表主区（klinecharts：副指标面板原生共用横轴） -->
-    <div ref="dom" class="kline-dom" />
-
-    <!-- 副指标工具条：同样下拉框 + 数值 -->
-    <div class="kline-toolbar kline-subtoolbar">
+    <!-- 副指标工具条：悬浮叠加在副图面板内（同一图表容器，共用横轴） -->
+    <div class="kline-toolbar kline-float kline-float-sub">
       <select v-model="stack" class="kline-select" title="副图指标">
         <option v-for="s in STACKS" :key="s" :value="s">{{ s }}</option>
       </select>
@@ -213,6 +213,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .kline-wrap {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -222,6 +223,24 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 10px;
   min-height: 26px;
+}
+/* 工具条悬浮叠加在图内（用户要求：指标选择/数值直接加在 K 线图上） */
+.kline-float {
+  position: absolute;
+  z-index: 10;
+  min-height: 26px;
+  padding: 2px 8px;
+  border-radius: var(--radius-md);
+  background: var(--overlay-bg);
+  backdrop-filter: blur(3px);
+}
+.kline-float-main {
+  top: 8px;
+  left: 8px;
+}
+.kline-float-sub {
+  bottom: 12px;
+  left: 8px;
 }
 .kline-select {
   background: var(--bg-surface-2);
@@ -247,9 +266,6 @@ onBeforeUnmount(() => {
 .kline-toolbar-right {
   margin-left: auto;
   font-size: 12px;
-}
-.kline-subtoolbar {
-  margin-top: -2px;
 }
 .kline-dom {
   width: 100%;

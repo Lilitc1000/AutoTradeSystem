@@ -34,6 +34,21 @@ def start_ts() -> datetime:
     return START
 
 
+def resolve_test_db_url() -> str:
+    """测试库 URL 解析（所有真实 PG fixture 统一入口）。
+
+    安全防线：本套件的真实 PG fixture 测试后 DELETE 全表——URL 库名
+    必须含 "_test" 后缀，否则拒绝（曾连生产库 autotrade 清空全部数据的事故，
+    2026-10-21）。测试库由 compose 注入 ATS_TEST_DATABASE_URL（autotrade_test）。
+    """
+    url = os.getenv("ATS_TEST_DATABASE_URL") or os.getenv("DATABASE_URL")
+    if not url:
+        pytest.skip("未设置 ATS_TEST_DATABASE_URL / DATABASE_URL，跳过真实 PG 测试")
+    if "_test" not in url.rsplit("/", 1)[-1]:
+        pytest.skip(f"拒绝在非测试库上运行删除性测试（{url.rsplit('@', 1)[-1]}）；请设置 ATS_TEST_DATABASE_URL")
+    return url
+
+
 @pytest_asyncio.fixture
 async def db() -> Database:
     """真实 PostgreSQL（ATS_TEST_DATABASE_URL 或 DATABASE_URL 设置时可用）。
@@ -42,9 +57,7 @@ async def db() -> Database:
     表结构由 alembic 管理（真相源）；本 fixture 只负责幂等建表与测试后清数据——
     绝不 drop_all（那会删掉 alembic 的成果，曾导致 API 冒烟时 relation 不存在）。
     """
-    url = os.getenv("ATS_TEST_DATABASE_URL") or os.getenv("DATABASE_URL")
-    if not url:
-        pytest.skip("未设置 ATS_TEST_DATABASE_URL / DATABASE_URL，跳过真实 PG 测试")
+    url = resolve_test_db_url()
     from sqlalchemy import text
 
     from futures_trading.trading.infrastructure.persistence.base import Base

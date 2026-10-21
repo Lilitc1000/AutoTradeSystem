@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from typing import Any
 
 import pytest
@@ -26,9 +25,9 @@ def _fernet_key(monkeypatch: pytest.MonkeyPatch):
 
 @pytest.fixture
 async def db():
-    url = os.getenv("ATS_TEST_DATABASE_URL") or os.getenv("DATABASE_URL")
-    if not url:
-        pytest.skip("未设置 ATS_TEST_DATABASE_URL / DATABASE_URL")
+    from tests.conftest import resolve_test_db_url
+
+    url = resolve_test_db_url()
     from sqlalchemy import text
 
     from futures_trading.trading.infrastructure.persistence.base import Base

@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from futures_trading.trading.infrastructure.parquet_store import save_bars  # noqa: E402
 
-INTERVAL_ALIAS = {"day": "day", "15m": "15m", "60m": "60m", "30m": "30m", "5m": "5m"}
+INTERVAL_ALIAS = {"day": "day", "1m": "1m", "15m": "15m", "60m": "60m", "30m": "30m", "5m": "5m"}
 
 
 def fetch_daily(symbol: str) -> pd.DataFrame | None:
@@ -53,10 +53,13 @@ def fetch_daily(symbol: str) -> pd.DataFrame | None:
 
 
 def fetch_minute(symbol: str, period: str) -> pd.DataFrame | None:
-    """akshare 期货分钟线（近期约 1-2 年，取决于 symbol 与上游）。"""
+    """akshare 期货分钟线（新浪主力连续 `{symbol}0`；SimNow 仿真时间线）。
+
+    `{symbol}连续` 代码已失效（上游返回空列 → ValueError），须用 `{symbol}0`。
+    """
     import akshare as ak
 
-    df = ak.futures_zh_minute_sina(symbol=f"{symbol}连续", period=period)
+    df = ak.futures_zh_minute_sina(symbol=f"{symbol}0", period=period)
     if df is None or df.empty:
         return None
     df = df.rename(columns={"datetime": "ts", "date": "ts"})
@@ -80,7 +83,7 @@ def main() -> int:
             if interval == "day":
                 df = fetch_daily(symbol)
             else:
-                period = {"15m": "15", "30m": "30", "60m": "60", "5m": "5"}[interval]
+                period = {"1m": "1", "15m": "15", "30m": "30", "60m": "60", "5m": "5"}[interval]
                 df = fetch_minute(symbol, period)
         except Exception as exc:  # noqa: BLE001
             print(f"  [失败] {type(exc).__name__}: {exc}")

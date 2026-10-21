@@ -3,8 +3,8 @@
 数据来源分层：
 - 实时：Redis 快照键 md:last:{symbol}（md_gateway CTP 适配器写，TTL 600s）
   ——含五档/昨收/OHLC；无快照（非交易时段/未订阅）时回落日线收盘并标 live=false。
-- K 线：day 直读 Parquet（akshare 导入，10 年级）；分钟周期由 min1
-  重采样（min1 由实时行情积累，见 bar_accumulator）。
+- K 线：day 直读 Parquet（akshare 日线，10 年级）；分钟周期优先专属历史
+  Parquet（fetch_history 新浪源）+ min1 实时积累尾部合并（见 bar_accumulator）。
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
+import pandas as pd
 from fastapi import APIRouter, HTTPException, Query
 
 from ...common.instrument_registry import get_instrument, known_symbols
@@ -100,8 +101,10 @@ async def get_bars(
 ) -> dict[str, Any]:
     """K 线数据（时间正序，最多 limit 根）。
 
-    day：日线 Parquet；分钟周期：min1 Parquet 重采样（无 min1 数据时
-    返回空 bars + 提示，前端展示"分钟数据积累中"）。
+    day：日线 Parquet。分钟周期分层取数：
+    1. 专属历史 Parquet（fetch_history 导入的 1m/5m/15m/30m/60m，新浪源）；
+    2. 叠加 min1 实时积累的重采样尾部（CTP 实时，按 ts 去重合并——实时优先）；
+    3. 两者皆无：空 bars + 提示（前端展示"分钟数据积累中"）。
     """
     try:
         get_instrument(symbol)  # 注册表校验（未知品种 400）
@@ -115,23 +118,31 @@ async def get_bars(
         tail = df.sort_values("ts").tail(limit)
         return {"symbol": symbol, "interval": interval, "bars": _rows(tail), "source": "parquet"}
 
-    df = load_bars_df(symbol, "min1")
-    if df is None or df.empty:
+    minutes = INTERVAL_MINUTES[interval]
+    hist = load_bars_df(symbol, interval)  # fetch_history 导入的专属历史（可能不存在）
+    realtime = load_bars_df(symbol, "min1")
+    parts: list[Any] = []
+    if realtime is not None and not realtime.empty:
+        parts.append(resample_bars(realtime, minutes))
+    if hist is not None and not hist.empty:
+        parts.append(hist)
+    if not parts:
         return {
             "symbol": symbol,
             "interval": interval,
             "bars": [],
             "source": "none",
-            "hint": "分钟数据由实时行情持续积累（md_gateway CTP 源运行时段）",
+            "hint": "分钟数据由实时行情持续积累（md_gateway CTP 源运行时段）；历史可用 fetch_history.py 导入",
         }
-    minutes = INTERVAL_MINUTES[interval]
-    resampled = resample_bars(df, minutes)
-    tail = resampled.sort_values("ts").tail(limit)
+    merged = parts[0] if len(parts) == 1 else pd.concat(parts, ignore_index=True).drop_duplicates(
+        subset=["ts"], keep="last"
+    )
+    tail = merged.sort_values("ts").tail(limit)
     return {
         "symbol": symbol,
         "interval": interval,
         "bars": _rows(tail),
-        "source": "min1-resample",
+        "source": "parquet" if hist is not None and not hist.empty else "min1-resample",
     }
 
 

@@ -92,5 +92,6 @@ RUN bash /tmp/fetch_ctp_headers.sh \
 
 EXPOSE 22
 
-# Node.js（M3 前端：vite / vitest / vue-tsc）
-RUN apt-get update && apt-get install -y --no-install-recommends nodejs npm     && rm -rf /var/lib/apt/lists/*
+# Node.js 22（M3 前端：vite / vitest / vue-tsc / playwright e2e——playwright 要求 node>=20）
+# apt 的 nodejs 是 18，改用 npmmirror 官方二进制（国内可达，版本与开发机一致）
+RUN curl -fsSL https://cdn.npmmirror.com/binaries/node/v22.22.2/node-v22.22.2-linux-x64.tar.xz         | tar -xJ --strip-components=1 -C /usr/local     && node --version && npm --version

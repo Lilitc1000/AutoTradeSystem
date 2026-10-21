@@ -21,6 +21,8 @@ const closing = ref<string | null>(null);
 /** 激活交易账号（null = 未登录交易账号——资金/持仓读不了，引导去账号页）。 */
 const tradeAccount = ref<TradeAccountView | null>(null);
 const accountsLoading = ref(true);
+/** 无激活账号：资金六项显示 --（本地估算的 initial_capital 不作展示）。 */
+const noAccount = computed(() => tradeAccount.value === null);
 
 /** 最近动态（成交 + 订单，带合约名）。 */
 interface FeedItem {
@@ -184,36 +186,36 @@ onUnmounted(() => account.stopStream());
       <span v-if="tradeAccount.last_test_ok === false" class="text-down">（最近连接测试失败：{{ tradeAccount.last_test_msg ?? "未知原因" }}）</span>
     </n-alert>
 
-    <!-- 资金六项 -->
+    <!-- 资金六项：无激活交易账号时一律 --（数据源是 CTP 账号，本地估算值没有展示意义） -->
     <div class="metrics">
       <div class="metric">
-        <div class="metric-label">总权益{{ summary?.estimated ? "（估算）" : "" }}</div>
-        <div class="metric-value num">{{ fmt(summary?.equity) }}</div>
+        <div class="metric-label">总权益{{ !noAccount && summary?.estimated ? "（估算）" : "" }}</div>
+        <div class="metric-value num" :class="{ 'text-tertiary': noAccount }">{{ noAccount ? "--" : fmt(summary?.equity) }}</div>
       </div>
       <div class="metric">
         <div class="metric-label">可用资金</div>
-        <div class="metric-value num">{{ fmt(summary?.available) }}</div>
+        <div class="metric-value num" :class="{ 'text-tertiary': noAccount }">{{ noAccount ? "--" : fmt(summary?.available) }}</div>
       </div>
       <div class="metric">
         <div class="metric-label">保证金占用</div>
-        <div class="metric-value num">{{ fmt(summary?.margin_used) }}</div>
+        <div class="metric-value num" :class="{ 'text-tertiary': noAccount }">{{ noAccount ? "--" : fmt(summary?.margin_used) }}</div>
       </div>
       <div class="metric">
         <div class="metric-label">风险度</div>
-        <div class="metric-value num" :class="summary && Number(summary.risk_ratio) > 0.5 ? 'text-up' : ''">
-          {{ summary?.risk_ratio !== undefined ? `${(Number(summary.risk_ratio) * 100).toFixed(1)}%` : "--" }}
+        <div class="metric-value num" :class="!noAccount && summary && Number(summary.risk_ratio) > 0.5 ? 'text-up' : ''">
+          {{ noAccount || summary?.risk_ratio === undefined ? "--" : `${(Number(summary.risk_ratio) * 100).toFixed(1)}%` }}
         </div>
       </div>
       <div class="metric">
         <div class="metric-label">浮动盈亏</div>
-        <div class="metric-value num" :class="changeClass(summary?.unrealized ? Number(summary.unrealized) : null)">
-          {{ fmt(summary?.unrealized) }}
+        <div class="metric-value num" :class="!noAccount ? changeClass(summary?.unrealized ? Number(summary.unrealized) : null) : ''">
+          {{ noAccount ? "--" : fmt(summary?.unrealized) }}
         </div>
       </div>
       <div class="metric">
         <div class="metric-label">当日已实现</div>
-        <div class="metric-value num" :class="changeClass(summary?.realized ? Number(summary.realized) : null)">
-          {{ fmt(summary?.realized) }}
+        <div class="metric-value num" :class="!noAccount ? changeClass(summary?.realized ? Number(summary.realized) : null) : ''">
+          {{ noAccount ? "--" : fmt(summary?.realized) }}
         </div>
       </div>
     </div>
@@ -223,7 +225,7 @@ onUnmounted(() => account.stopStream());
       <n-card class="card" size="small">
         <template #header>
           <span>当前持仓</span>
-          <n-tag v-if="summary?.estimated" size="small" :bordered="false" type="warning" style="margin-left: 8px">
+          <n-tag v-if="!noAccount && summary?.estimated" size="small" :bordered="false" type="warning" style="margin-left: 8px">
             本地估算口径
           </n-tag>
         </template>

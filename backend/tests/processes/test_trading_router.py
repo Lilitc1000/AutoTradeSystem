@@ -9,7 +9,6 @@ P1 起持仓由 trades 推导——fixture 种子 Order+Trade（而非 Position 
 from __future__ import annotations
 
 import json
-import os
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -27,9 +26,9 @@ pytestmark = pytest.mark.asyncio
 @pytest.fixture
 async def trading_db():
     """建表 + 造交易域数据（trades 推导口径）；无 PG 时跳过。"""
-    url = os.getenv("ATS_TEST_DATABASE_URL") or os.getenv("DATABASE_URL")
-    if not url:
-        pytest.skip("未设置 ATS_TEST_DATABASE_URL / DATABASE_URL")
+    from tests.conftest import resolve_test_db_url
+
+    url = resolve_test_db_url()
     from sqlalchemy import text
 
     from futures_trading.trading.infrastructure.persistence.base import Base
