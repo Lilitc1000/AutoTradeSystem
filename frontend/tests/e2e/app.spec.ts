@@ -1,0 +1,66 @@
+/** E2E 常用场景（P1 补）：
+ *  1. 守卫：未登录访问业务页 → 重定向 /login
+ *  2. 登录成功 → 进入总览（需 E2E_USERNAME/E2E_PASSWORD，缺则跳过）
+ *  3. 侧边栏导航切换（回归：导航后被弹回需刷新才能显示的问题）
+ *  4. 行情中心加载品种卡片（回归：Sparkline closes 缺失导致页面崩）
+ *  5. 未登录交易账号 → 总览显示引导（有激活账号则动态跳过）
+ */
+import { expect, test, type Page } from "@playwright/test";
+
+const USERNAME = process.env.E2E_USERNAME;
+const PASSWORD = process.env.E2E_PASSWORD;
+
+async function login(page: Page): Promise<void> {
+  test.skip(!USERNAME || !PASSWORD, "E2E_USERNAME/E2E_PASSWORD 未配置");
+  await page.goto("/login");
+  await page.getByPlaceholder("用户名").fill(USERNAME!);
+  await page.getByPlaceholder("密码").fill(PASSWORD!);
+  await page.getByRole("button", { name: "登录" }).click();
+  await expect(page).toHaveURL(/\/dashboard/);
+}
+
+test.describe("守卫", () => {
+  test("未登录访问 /dashboard → 重定向 /login", async ({ page }) => {
+    await page.goto("/dashboard");
+    await expect(page).toHaveURL(/\/login/);
+    await expect(page.getByText("请登录")).toBeVisible();
+  });
+});
+
+test.describe("登录后主流程", () => {
+  test("登录成功 → 总览，侧边栏切换页面无需刷新", async ({ page }) => {
+    await login(page);
+    // 侧边栏：行情中心
+    await page.getByRole("link", { name: /行情中心/ }).click();
+    await expect(page).toHaveURL(/\/market/);
+    await expect(page.getByRole("heading", { name: "行情中心" })).toBeVisible();
+    // 回到总览
+    await page.getByRole("link", { name: /总览/ }).click();
+    await expect(page).toHaveURL(/\/dashboard/);
+  });
+
+  test("行情中心加载品种卡片（sparkline 数据缺失不崩页）", async ({ page }) => {
+    await login(page);
+    await page.goto("/market");
+    await expect(page.locator(".market-card").first()).toBeVisible({ timeout: 15_000 });
+    const count = await page.locator(".market-card").count();
+    expect(count).toBeGreaterThanOrEqual(10);
+    // 卡片含代码与价格
+    await expect(page.locator(".market-card").first().locator(".mc-symbol")).toContainText(/^[a-zA-Z]+$/);
+  });
+
+  test("总览：未登录交易账号 → 显示引导；已登录 → 显示账号信息", async ({ page }) => {
+    await login(page);
+    await page.goto("/dashboard");
+    const guide = page.getByText(/尚未登录交易账号/);
+    const info = page.getByText(/当前交易账号/);
+    // 两种状态二选一可见（取决于环境是否有激活账号）
+    await expect(guide.or(info).first()).toBeVisible({ timeout: 10_000 });
+  });
+
+  test("退出登录 → 回登录页", async ({ page }) => {
+    await login(page);
+    await page.getByRole("button", { name: "退出" }).click();
+    await expect(page).toHaveURL(/\/login/);
+  });
+});

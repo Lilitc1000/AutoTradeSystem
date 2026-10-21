@@ -6,11 +6,11 @@ export interface InstrumentItem {
   exchange: string;
   multiplier: string;
   tick_size: string;
-  margin_rate: string;
+  margin_rate?: string;
   last_close: number | null;
   prev_close: number | null;
   change_pct: number | null;
-  closes: number[];
+  closes?: number[];
   has_minute: boolean;
 }
 

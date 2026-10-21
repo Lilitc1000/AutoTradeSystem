@@ -32,6 +32,9 @@ export const useAuthStore = defineStore("auth", () => {
     error.value = null;
     try {
       user.value = await authApi.login(username, password);
+      // 守卫依据：登录成功即已就绪（否则守卫按旧 needsSetup 弹回登录页）
+      needsSetup.value = false;
+      ready.value = true;
     } catch (e) {
       error.value = e instanceof Error ? e.message : String(e);
       throw e;
@@ -42,6 +45,9 @@ export const useAuthStore = defineStore("auth", () => {
     error.value = null;
     try {
       user.value = await authApi.bootstrap(username, password, passwordConfirm);
+      // 关键：建号成功后 must 刷新探活结论，否则守卫仍按 needsSetup=true 弹回 /setup
+      needsSetup.value = false;
+      ready.value = true;
     } catch (e) {
       error.value = e instanceof Error ? e.message : String(e);
       throw e;

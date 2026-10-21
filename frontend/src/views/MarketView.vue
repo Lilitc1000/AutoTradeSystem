@@ -50,7 +50,7 @@ onMounted(() => {
             <span class="mc-pct">{{ fmtPct(item.change_pct) }}</span>
           </div>
           <div class="mc-spark">
-            <Sparkline :values="item.closes" />
+            <Sparkline :values="item.closes ?? []" />
           </div>
         </div>
       </div>

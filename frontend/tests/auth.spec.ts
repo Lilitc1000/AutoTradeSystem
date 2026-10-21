@@ -56,12 +56,35 @@ describe("auth store", () => {
     expect(auth.ready).toBe(true);
   });
 
-  it("login 成功 → 写入用户态", async () => {
-    fetchImpl = async () => new Response(JSON.stringify({ username: "admin", role: "admin" }), { status: 200 });
+  it("login 成功 → 写入用户态且刷新 needsSetup（守卫放行业务页）", async () => {
+    // 回归：登录成功后 needsSetup 未更新 → 守卫把 /dashboard 弹回登录页
+    fetchImpl = async (url) => {
+      if (url.endsWith("/status")) return new Response(JSON.stringify({ needs_setup: false }), { status: 200 });
+      return new Response(JSON.stringify({ username: "admin", role: "admin" }), { status: 200 });
+    };
     const auth = useAuthStore();
+    await auth.bootstrap();
     await auth.login("admin", "pw");
     expect(auth.user?.username).toBe("admin");
-    expect(auth.error).toBeNull();
+    expect(auth.needsSetup).toBe(false);
+    expect(auth.ready).toBe(true);
+    expect(resolveGuardTarget("/dashboard", { ready: auth.ready, authenticated: auth.user !== null, needsSetup: auth.needsSetup })).toBeNull();
+  });
+
+  it("setup 成功 → needsSetup 置 false（建号后守卫放行 /dashboard）", async () => {
+    // 回归：建号成功后 needsSetup 卡 true → push(/dashboard) 被弹回 /setup（用户需手动刷新）
+    fetchImpl = async (url) => {
+      if (url.endsWith("/bootstrap")) return new Response(JSON.stringify({ username: "admin", role: "admin" }), { status: 200 });
+      return new Response(JSON.stringify({ needs_setup: true }), { status: 200 });
+    };
+    const auth = useAuthStore();
+    await auth.bootstrap();
+    expect(auth.needsSetup).toBe(true);
+    expect(resolveGuardTarget("/dashboard", { ready: true, authenticated: true, needsSetup: auth.needsSetup })).toBe("/setup");
+    await auth.setup("admin", "password8", "password8");
+    expect(auth.needsSetup).toBe(false);
+    expect(auth.ready).toBe(true);
+    expect(resolveGuardTarget("/dashboard", { ready: auth.ready, authenticated: auth.user !== null, needsSetup: auth.needsSetup })).toBeNull();
   });
 
   it("login 401 → 抛错并记录 error", async () => {

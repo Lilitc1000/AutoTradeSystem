@@ -57,7 +57,7 @@ def _ensure_change_fields(payload: dict[str, Any]) -> None:
 
 @router.get("/instruments")
 async def list_instruments() -> dict[str, Any]:
-    """主力合约列表：注册表元数据 + 日线最新收盘/涨跌幅（列表页预览用）。"""
+    """主力合约列表：注册表元数据 + 日线最新收盘/涨跌幅/30 日收盘序列（列表页预览用）。"""
     minute_symbols = set(list_symbols("min1"))
     items: list[dict[str, Any]] = []
     for symbol in known_symbols():
@@ -65,12 +65,15 @@ async def list_instruments() -> dict[str, Any]:
         last_close = None
         prev_close = None
         change_pct = None
+        closes: list[float] = []
         df = load_bars_df(symbol, "day")
         if df is not None and len(df) >= 2:
             last_close = _f(df["close"].iloc[-1])
             prev_close = _f(df["close"].iloc[-2])
             if last_close is not None and prev_close not in (None, 0):
                 change_pct = round((last_close - prev_close) / prev_close * 100, 2)
+            closes = [_f(c) for c in df["close"].tail(30).tolist()]
+            closes = [c for c in closes if c is not None]
         items.append(
             {
                 "symbol": symbol,
@@ -78,9 +81,11 @@ async def list_instruments() -> dict[str, Any]:
                 "exchange": instrument.exchange.value,
                 "multiplier": str(instrument.multiplier),
                 "tick_size": str(instrument.tick_size),
+                "margin_rate": str(instrument.margin_rate),
                 "last_close": last_close,
                 "prev_close": prev_close,
                 "change_pct": change_pct,
+                "closes": closes,
                 "has_minute": symbol in minute_symbols,
             }
         )

@@ -4,6 +4,7 @@
 import { computed } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { NButton, NConfigProvider, NMessageProvider, NSpace, NTag } from "naive-ui";
+import AccountSwitcher from "./components/AccountSwitcher.vue";
 import { useAuthStore } from "./stores/auth";
 import { useThemeStore } from "./stores/theme";
 
@@ -62,6 +63,7 @@ async function logout() {
           <header class="topbar">
             <h1 class="page-title">{{ pageTitle }}</h1>
             <n-space align="center" :size="12">
+              <AccountSwitcher />
               <n-tag :bordered="false" size="small" :type="theme.mode === 'dark' ? 'info' : 'default'" style="cursor: pointer" @click="theme.toggle">
                 {{ theme.mode === "dark" ? "暗色" : "亮色" }}
               </n-tag>

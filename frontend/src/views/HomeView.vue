@@ -5,6 +5,7 @@ import { computed, h, onMounted, onUnmounted, ref } from "vue";
 import { NCard, NDataTable, NSpin, NTag, NSpace, NButton, useMessage } from "naive-ui";
 import { useAccountStore } from "../stores/account";
 import { useMarketStore } from "../stores/market";
+import { accountsApi, type TradeAccountView } from "../api/accounts";
 import { placeManualOrder } from "../api/manual_order";
 import { changeClass, fmt } from "../lib/order";
 import type { Position } from "../api/types";
@@ -16,6 +17,10 @@ const message = useMessage();
 const summary = computed(() => account.summary);
 const positions = computed(() => account.positions);
 const closing = ref<string | null>(null);
+
+/** 激活交易账号（null = 未登录交易账号——资金/持仓读不了，引导去账号页）。 */
+const tradeAccount = ref<TradeAccountView | null>(null);
+const accountsLoading = ref(true);
 
 /** 最近动态（成交 + 订单，带合约名）。 */
 interface FeedItem {
@@ -149,6 +154,15 @@ function _symbols() {
 }
 
 onMounted(async () => {
+  accountsLoading.value = true;
+  try {
+    const accounts = (await accountsApi.list()).accounts;
+    tradeAccount.value = accounts.find((a) => a.is_active) ?? null;
+  } catch {
+    tradeAccount.value = null; // 账号接口失败按未登录处理（引导仍可见）
+  } finally {
+    accountsLoading.value = false;
+  }
   await Promise.all([account.refresh(), market.loadInstruments()]);
   account.startStream();
   for (const symbol of _symbols()) void market.refreshQuote(symbol);
@@ -158,6 +172,18 @@ onUnmounted(() => account.stopStream());
 
 <template>
   <div class="home">
+    <!-- 未登录交易账号引导：资金/持仓读不了（当前数据源 = 激活 CTP 账号） -->
+    <n-alert v-if="!accountsLoading && tradeAccount === null" type="warning" class="account-guide">
+      <div class="guide-row">
+        <span>尚未登录交易账号——资金、持仓与下单均不可用（数据源为激活的 CTP 账号）。</span>
+        <n-button size="tiny" type="primary" tertiary @click="$router.push('/accounts')">前往交易账号页</n-button>
+      </div>
+    </n-alert>
+    <n-alert v-else-if="tradeAccount !== null" type="info" :bordered="false" class="account-guide" style="--n-padding: 6px 12px">
+      当前交易账号：{{ tradeAccount.name }}（{{ tradeAccount.broker_id }} / {{ tradeAccount.user_id }}）
+      <span v-if="tradeAccount.last_test_ok === false" class="text-down">（最近连接测试失败：{{ tradeAccount.last_test_msg ?? "未知原因" }}）</span>
+    </n-alert>
+
     <!-- 资金六项 -->
     <div class="metrics">
       <div class="metric">
@@ -274,6 +300,12 @@ onUnmounted(() => account.stopStream());
   align-items: center;
   gap: 8px;
   font-size: 12px;
+}
+.account-guide .guide-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 @media (max-width: 1100px) {
   .metrics {
