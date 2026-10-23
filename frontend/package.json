@@ -12,6 +12,7 @@
     "e2e": "playwright test"
   },
   "dependencies": {
+    "echarts": "^6.1.0",
     "klinecharts": "^10.1.0",
     "naive-ui": "^2.40.3",
     "pinia": "^2.3.0",

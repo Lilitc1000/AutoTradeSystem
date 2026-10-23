@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 行情中心列表（P1）：全部主力合约 + 搜索 + 走势预览，点击进详情页。 */
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { NInput, NSpin } from "naive-ui";
 import { useMarketStore } from "../stores/market";
@@ -23,8 +23,22 @@ function _open(symbol: string) {
   void router.push(`/market/${symbol}`);
 }
 
+let _quotePoll: number | null = null;
+
 onMounted(() => {
   if (market.instruments.length === 0) void market.loadInstruments();
+  // 列表页实时轮询（5s）：SSE 只订阅当前品种，列表需轮询兜底；
+  // 批量接口一次请求覆盖全部品种（读 Redis 快照，开销极小）。
+  const poll = () => {
+    const syms = market.instruments.map((i) => i.symbol);
+    if (syms.length > 0) void market.loadQuotes(syms);
+  };
+  poll();
+  _quotePoll = window.setInterval(poll, 5000);
+});
+
+onUnmounted(() => {
+  if (_quotePoll !== null) window.clearInterval(_quotePoll);
 });
 </script>
 
@@ -33,7 +47,7 @@ onMounted(() => {
     <div class="market-toolbar">
       <n-input v-model:value="keyword" placeholder="搜索品种代码或名称，如 rb / 螺纹钢" clearable style="max-width: 360px" />
       <span class="text-tertiary" style="font-size: 12px">
-        共 {{ market.instruments.length }} 个品种 · 走势预览为近 30 日日线
+        共 {{ market.instruments.length }} 个品种 · 走势预览为当日分时
       </span>
     </div>
 
@@ -50,7 +64,7 @@ onMounted(() => {
             <span class="mc-pct">{{ fmtPct(item.change_pct) }}</span>
           </div>
           <div class="mc-spark">
-            <Sparkline :values="item.closes ?? []" />
+            <Sparkline :values="item.today_closes?.length ? item.today_closes : (item.closes ?? [])" />
           </div>
         </div>
       </div>

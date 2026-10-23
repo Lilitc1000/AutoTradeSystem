@@ -13,11 +13,21 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { NSelect, NTag } from "naive-ui";
-import { dispose as klineDispose, init, type KLineData, type Period } from "klinecharts";
+import { dispose as klineDispose, init, registerOverlay, type KLineData, type Period } from "klinecharts";
+import { loadParams, loadParamsRemote, saveParamsRemote, resetParams, DEFAULT_PARAMS, PARAM_FIELDS, type IndicatorParams } from "../lib/indicatorParams";
+// n-button / n-input 显式导入：项目为按需自动导入，这两个未被覆盖
+// （否则渲染成未解析的 <n-button> 原生标签，齿轮不可见且弹窗失效）
+import { NButton, NInput } from "naive-ui";
 import type { BarRow } from "../api/market";
 import { boll, ema, fmtValue, last, macd, kdj, rsi, sma } from "../lib/indicators";
 
-const props = defineProps<{ bars: BarRow[]; symbol: string; interval: string }>();
+const props = defineProps<{
+  bars: BarRow[];
+  symbol: string;
+  interval: string;
+  /** 持仓成本线（开仓均价 + 手数 + 方向；空 = 不画）。 */
+  positions?: { contract: string; avg_price: number; volume: number; direction: "long" | "short" }[];
+}>();
 
 const OVERLAYS = ["MA", "EMA", "BOLL"] as const;
 const STACKS = ["MACD", "KDJ", "RSI"] as const;
@@ -29,6 +39,11 @@ const overlay = ref<Overlay[]>(["MA"]);
 /** 副图指标：单选，可清空（null = 不显示副图）。 */
 const stack = ref<Stack | null>("MACD");
 const dom = ref<HTMLDivElement | null>(null);
+/** 指标参数（全局 localStorage，所有品种共用）。 */
+const params = ref<IndicatorParams>(loadParams());
+const showParamModal = ref(false);
+/** 弹窗编辑草稿（字符串，保存时解析）。 */
+const paramDraft = ref<Record<string, string>>({});
 let chart: ReturnType<typeof init> | null = null;
 let dataRef: KLineData[] = [];
 
@@ -57,24 +72,35 @@ function _data(): KLineData[] {
   }));
 }
 
-/** 主指标头部数值（与 klinecharts 绘制同参数，按多选顺序展开）。 */
+/** 主指标数值：**按指标分组**（MA 一行 / EMA 一行 / BOLL 一行），组内值同行。 */
 const overlayValues = computed(() => {
   const closes = props.bars.map((b) => b.close);
-  if (closes.length === 0) return [] as { label: string; value: string }[];
-  const out: { label: string; value: string }[] = [];
+  if (closes.length === 0) return [] as { group: string; items: { label: string; value: string }[] }[];
+  const groups: { group: string; items: { label: string; value: string }[] }[] = [];
   for (const name of overlay.value) {
     if (name === "MA") {
-      for (const p of [5, 10, 20]) out.push({ label: `MA${p}`, value: fmtValue(last(sma(closes, p))) });
+      groups.push({
+        group: "MA",
+        items: params.value.MA.map((p) => ({ label: `MA${p}`, value: fmtValue(last(sma(closes, p))) })),
+      });
     } else if (name === "EMA") {
-      for (const p of [5, 10, 20]) out.push({ label: `EMA${p}`, value: fmtValue(last(ema(closes, p))) });
+      groups.push({
+        group: "EMA",
+        items: params.value.EMA.map((p) => ({ label: `EMA${p}`, value: fmtValue(last(ema(closes, p))) })),
+      });
     } else {
-      const b = boll(closes);
-      out.push({ label: "UP", value: fmtValue(last(b.up)) });
-      out.push({ label: "MID", value: fmtValue(last(b.mid)) });
-      out.push({ label: "LOW", value: fmtValue(last(b.low)) });
+      const b = boll(closes, params.value.BOLL[0], params.value.BOLL[1]);
+      groups.push({
+        group: "BOLL",
+        items: [
+          { label: "UP", value: fmtValue(last(b.up)) },
+          { label: "MID", value: fmtValue(last(b.mid)) },
+          { label: "LOW", value: fmtValue(last(b.low)) },
+        ],
+      });
     }
   }
-  return out;
+  return groups;
 });
 
 /** 副指标头部数值。 */
@@ -85,7 +111,7 @@ const stackValues = computed(() => {
   if (!stack.value || closes.length === 0) return [] as { label: string; value: string }[];
   const out: { label: string; value: string }[] = [];
   if (stack.value === "MACD") {
-    const m = macd(closes);
+    const m = macd(closes, params.value.MACD[0], params.value.MACD[1], params.value.MACD[2]);
     out.push({ label: "DIF", value: fmtValue(last(m.dif)) });
     out.push({ label: "DEA", value: fmtValue(last(m.dea)) });
     out.push({ label: "柱", value: fmtValue(last(m.bar)) });
@@ -95,9 +121,7 @@ const stackValues = computed(() => {
     out.push({ label: "D", value: fmtValue(last(k.d)) });
     out.push({ label: "J", value: fmtValue(last(k.j)) });
   } else {
-    out.push({ label: "RSI6", value: fmtValue(last(rsi(closes, 6))) });
-    out.push({ label: "RSI12", value: fmtValue(last(rsi(closes, 12))) });
-    out.push({ label: "RSI24", value: fmtValue(last(rsi(closes, 24))) });
+    for (const p of params.value.RSI) out.push({ label: `RSI${p}`, value: fmtValue(last(rsi(closes, p))) });
   }
   return out;
 });
@@ -105,6 +129,10 @@ const stackValues = computed(() => {
 function _styles() {
   const axisColor = "#5a6370";
   return {
+    // 关掉内置 tooltip 浮层：OHLC 与指标数值会叠在画布上遮挡顶部 K 线，
+    // 而这些数值已在顶部工具栏自绘展示（overlayValues/stackValues）——不重复。
+    // 注意 v10 的开关是 candle/indicator 各自的 tooltip.showRule="none"，
+    // 顶层 tooltip.show 无效（之前踩过）。
     grid: {
       show: true,
       horizontal: { color: "#232a35", style: "dashed" as const },
@@ -112,6 +140,7 @@ function _styles() {
     },
     candle: {
       type: "candle_solid" as const,
+      tooltip: { showRule: "none" as const },
       bar: {
         upColor: UP,
         downColor: DOWN,
@@ -122,12 +151,20 @@ function _styles() {
       },
       priceMark: {
         show: true,
-        high: { color: UP },
-        low: { color: DOWN },
-        last: { upColor: UP, downColor: DOWN, noChangeColor: "#8a8f99" },
+        high: { show: false },
+        low: { show: false },
+        // 最新价标线（用户反馈的"横虚线"）——保留但实线+细，不再显眼
+        last: {
+          show: true,
+          upColor: UP,
+          downColor: DOWN,
+          noChangeColor: "#8a8f99",
+          line: { style: "solid" as const, dashValue: [] as number[] },
+        },
       },
     },
     indicator: {
+      tooltip: { showRule: "none" as const },
       // 关键：关闭 overlay 指标在价格轴上的 last-value 标记——避免与价格重叠
       lastValueMark: { show: false },
     },
@@ -138,25 +175,173 @@ function _styles() {
   };
 }
 
+/** 打开参数弹窗：把当前参数序列化为草稿字符串。 */
+function openParamModal() {
+  const p = params.value;
+  paramDraft.value = {
+    MA: p.MA.join(","),
+    EMA: p.EMA.join(","),
+    BOLL: p.BOLL.join(","),
+    MACD: p.MACD.join(","),
+    KDJ: p.KDJ.join(","),
+    RSI: p.RSI.join(","),
+  };
+  showParamModal.value = true;
+}
+
+function _parseList(text: string, fallback: number[]): number[] {
+  const nums = text
+    .split(/[,，\s]+/)
+    .map((s) => Number(s.trim()))
+    .filter((n) => Number.isFinite(n) && n >= 2 && n <= 250);
+  return nums.length > 0 ? nums : fallback;
+}
+
+function _parsePair(text: string, fallback: [number, number]): [number, number] {
+  const nums = text.split(/[,，\s]+/).map((s) => Number(s.trim())).filter((n) => Number.isFinite(n));
+  if (nums.length < 2) return fallback;
+  return [nums[0], nums[1]];
+}
+
+function _parseTriple(text: string, fallback: [number, number, number]): [number, number, number] {
+  const nums = text.split(/[,，\s]+/).map((s) => Number(s.trim())).filter((n) => Number.isFinite(n));
+  if (nums.length < 3) return fallback;
+  return [nums[0], nums[1], nums[2]];
+}
+
+/** 保存参数：解析草稿 → 全局生效（localStorage + 重画指标）。 */
+async function doSaveParams() {
+  const d = paramDraft.value;
+  const next: IndicatorParams = {
+    MA: _parseList(d.MA, DEFAULT_PARAMS.MA),
+    EMA: _parseList(d.EMA, DEFAULT_PARAMS.EMA),
+    BOLL: _parsePair(d.BOLL, DEFAULT_PARAMS.BOLL),
+    MACD: _parseTriple(d.MACD, DEFAULT_PARAMS.MACD),
+    KDJ: _parseTriple(d.KDJ, DEFAULT_PARAMS.KDJ),
+    RSI: _parseList(d.RSI, DEFAULT_PARAMS.RSI),
+  };
+  params.value = next;
+  showParamModal.value = false;
+  _applyIndicators();
+  void saveParamsRemote(next); // per-user 服务端同步（失败本地已存）
+}
+
+function doResetParams() {
+  params.value = resetParams();
+  openParamModal();
+  _applyIndicators();
+}
+
+/** 指标 → klinecharts calcParams（与顶部数值展示同源，避免两边不一致）。 */
+/** 鼠标悬停的 K 线索引（null = 未悬停，显示最后一根）。 */
+const hoverIndex = ref<number | null>(null);
+
+/** 顶部 OHLC 显示：优先鼠标悬停的那根，否则最后一根。 */
+const lastBar = computed(() => {
+  if (props.bars.length === 0) return null;
+  const i = hoverIndex.value;
+  return i !== null && i >= 0 && i < props.bars.length ? props.bars[i] : props.bars[props.bars.length - 1];
+});
+const lastBarTs = computed(() => {
+  const b = lastBar.value;
+  if (!b) return "";
+  const d = new Date(b.ts);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getMonth() + 1}/${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+});
+
+function _calcParams(name: string): number[] | undefined {
+  switch (name) {
+    case "MA": return params.value.MA;
+    case "EMA": return params.value.EMA;
+    case "BOLL": return params.value.BOLL;
+    case "MACD": return params.value.MACD;
+    case "KDJ": return params.value.KDJ;
+    case "RSI": return params.value.RSI;
+    default: return undefined;
+  }
+}
+
 function _applyIndicators() {
   if (!chart) return;
   // 清理全部既有指标（含 klinecharts 默认的 VOL 面板——用户要求删掉"中间那张图"）
   for (const name of [...OVERLAYS, ...STACKS, "VOL"]) chart.removeIndicator({ name });
-  for (const name of overlay.value) chart.createIndicator(name, false);
-  if (stack.value) chart.createIndicator(stack.value, true);
+  // 主图指标必须显式指定 paneId="candle_pane"（主图 pane）——klinecharts v10 的
+  // createIndicator 默认会给指标分配新的 indicator_pane_（isStack=false 并不叠加），
+  // 只有显式传 paneId 才叠加到 K 线主图（实测验证：getIndicators() paneId=candle_pane）。
+  for (const name of overlay.value) {
+    chart.createIndicator({ name, calcParams: _calcParams(name), paneId: "candle_pane" }, false);
+  }
+  if (stack.value) chart.createIndicator({ name: stack.value, calcParams: _calcParams(stack.value) }, true);
+}
+
+/** 持仓成本线（期货软件标配）：开仓均价画水平线 + 手数/方向标签。 */
+function _applyPositions() {
+  if (!chart) return;
+  for (const ov of chart.getOverlays({ name: "positionLine" })) chart.removeOverlay({ id: ov.id });
+  for (const pos of props.positions ?? []) {
+    if (!(pos.avg_price > 0) || !(pos.volume > 0)) continue;
+    chart.createOverlay({
+      name: "positionLine",
+      id: `pos-${pos.contract}`,
+      lock: true,
+      mode: "normal",
+      points: [{ timestamp: Number.NEGATIVE_INFINITY, value: pos.avg_price }],
+      extendData: `${pos.direction === "long" ? "多" : "空"}${pos.volume}手`,
+    });
+  }
 }
 
 function _applyData() {
   dataRef = _data();
   if (chart) chart.resetData(); // 重新走 getBars('init')
+  _applyPositions();
 }
 
-onMounted(() => {
+onMounted(async () => {
+  // 服务端参数优先（per-user 跨设备同步）——拉取成功后重画指标
+  const remote = await loadParamsRemote();
+  if (remote) {
+    params.value = remote;
+    _applyIndicators();
+  }
   if (!dom.value) return;
+  // 注册持仓线 overlay（水平线 + 右端标签：方向/手数/均价）
+  registerOverlay({
+    name: "positionLine",
+    totalStep: 1,
+    needDefaultPointFigure: true,
+    needDefaultXAxisFigure: true,
+    needDefaultYAxisFigure: true,
+    createPointFigures: ({ coordinates }) => ({
+      type: "horizontalLine" as const,
+      attrs: { coordinates },
+      styles: { color: "#e8a13a" },
+    }),
+  });
   const c = init(dom.value, { styles: _styles() });
   if (!c) return;
   // symbol/period 必须先于 dataLoader 设置（v10 loader 触发条件）
   c.setSymbol({ ticker: props.symbol, pricePrecision: 2, volumePrecision: 0 });
+  // 鼠标移动 → 按可视范围换算悬停的 K 线索引 → 更新顶部 OHLC
+  //（crosshair 事件 payload 不含 dataIndex，故用坐标换算：bar 假设均匀分布，
+  // 右侧预留价格轴宽 ~58px；精确性足够，离开画布回到最后一根）
+  dom.value!.addEventListener("mousemove", (ev: MouseEvent) => {
+    const rect = (ev.currentTarget as HTMLElement).getBoundingClientRect();
+    const x = ev.clientX - rect.left;
+    const range = c.getVisibleRange();
+    const count = range.to - range.from + 1;
+    const plotWidth = Math.max(rect.width - 58, 1);
+    if (x <= plotWidth) {
+      const idx = range.from + Math.floor((x / plotWidth) * count);
+      hoverIndex.value = Math.min(Math.max(idx, 0), props.bars.length - 1);
+    } else {
+      hoverIndex.value = null;
+    }
+  });
+  dom.value!.addEventListener("mouseleave", () => {
+    hoverIndex.value = null;
+  });
   c.setPeriod(_periodObj());
   dataRef = _data();
   c.setDataLoader({
@@ -176,6 +361,7 @@ watch(() => props.interval, () => {
   chart?.setPeriod(_periodObj());
 });
 watch(overlay, _applyIndicators, { deep: true });
+watch(() => props.positions, _applyPositions, { deep: true });
 watch(stack, _applyIndicators);
 
 onBeforeUnmount(() => {
@@ -197,14 +383,29 @@ onBeforeUnmount(() => {
         class="kline-select"
         style="width: 160px"
       />
-      <div class="kline-values num">
+      <n-button size="tiny" quaternary circle title="指标参数设置" @click="openParamModal">
+        <template #icon>
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true">
+            <path d="M8 5.2A2.8 2.8 0 1 0 8 10.8A2.8 2.8 0 1 0 8 5.2zM13.6 9.4l1.3.8a.5.5 0 0 1-.1.9l-1.2.4a6.4 6.4 0 0 1-.7 1.6l.6 1.1a.5.5 0 0 1-.6.7l-1.3-.3a6.4 6.4 0 0 1-1.4 1v1.2a.5.5 0 0 1-1 0v-1.2a6.4 6.4 0 0 1-1.4-1l-1.3.3a.5.5 0 0 1-.6-.7l.6-1.1a6.4 6.4 0 0 1-.7-1.6l-1.2-.4a.5.5 0 0 1-.1-.9l1.3-.8a6.4 6.4 0 0 1 0-1.9L2.5 6.7a.5.5 0 0 1 .1-.9l1.2-.4a6.4 6.4 0 0 1 .7-1.6l-.6-1.1a.5.5 0 0 1 .6-.7l1.3.3a6.4 6.4 0 0 1 1.4-1V.1a.5.5 0 0 1 1 0v1.2a6.4 6.4 0 0 1 1.4 1l1.3-.3a.5.5 0 0 1 .6.7l-.6 1.1a6.4 6.4 0 0 1 .7 1.6l1.2.4a.5.5 0 0 1 .1.9l-1.3.8a6.4 6.4 0 0 1 0 1.9z" />
+          </svg>
+        </template>
+      </n-button>
+      <div class="kline-values num kline-values-stack">
         <n-tag v-if="overlay.length === 0" size="small" :bordered="false">未叠加指标</n-tag>
-        <span v-for="v in overlayValues" :key="v.label" class="kline-value">
-          <i class="kline-value-label">{{ v.label }}</i>{{ v.value }}
-        </span>
+        <div v-for="g in overlayValues" :key="g.group" class="kline-value-row">
+          <span v-for="v in g.items" :key="v.label" class="kline-value">
+            <i class="kline-value-label">{{ v.label }}</i>{{ v.value }}
+          </span>
+        </div>
       </div>
-      <div class="kline-toolbar-right num text-secondary">
-        {{ symbol }} · {{ interval }}
+      <div class="kline-toolbar-right">
+        <div class="ohlc-row num">
+          <span class="ohlc-item"><i>开</i>{{ fmtValue(lastBar?.open ?? null) }}</span>
+          <span class="ohlc-item"><i>高</i>{{ fmtValue(lastBar?.high ?? null) }}</span>
+          <span class="ohlc-item"><i>低</i>{{ fmtValue(lastBar?.low ?? null) }}</span>
+          <span class="ohlc-item"><i>收</i>{{ fmtValue(lastBar?.close ?? null) }}</span>
+        </div>
+        <div class="ohlc-sub num text-secondary">{{ symbol }} · {{ interval }} · {{ lastBarTs }}</div>
       </div>
     </div>
 
@@ -221,6 +422,13 @@ onBeforeUnmount(() => {
         class="kline-select"
         style="width: 110px"
       />
+      <n-button size="tiny" quaternary circle title="指标参数设置" @click="openParamModal">
+        <template #icon>
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true">
+            <path d="M8 5.2A2.8 2.8 0 1 0 8 10.8A2.8 2.8 0 1 0 8 5.2zM13.6 9.4l1.3.8a.5.5 0 0 1-.1.9l-1.2.4a6.4 6.4 0 0 1-.7 1.6l.6 1.1a.5.5 0 0 1-.6.7l-1.3-.3a6.4 6.4 0 0 1-1.4 1v1.2a.5.5 0 0 1-1 0v-1.2a6.4 6.4 0 0 1-1.4-1l-1.3.3a.5.5 0 0 1-.6-.7l.6-1.1a6.4 6.4 0 0 1-.7-1.6l-1.2-.4a.5.5 0 0 1-.1-.9l1.3-.8a6.4 6.4 0 0 1 0-1.9L2.5 6.7a.5.5 0 0 1 .1-.9l1.2-.4a6.4 6.4 0 0 1 .7-1.6l-.6-1.1a.5.5 0 0 1 .6-.7l1.3.3a6.4 6.4 0 0 1 1.4-1V.1a.5.5 0 0 1 1 0v1.2a6.4 6.4 0 0 1 1.4 1l1.3-.3a.5.5 0 0 1 .6.7l-.6 1.1a6.4 6.4 0 0 1 .7 1.6l1.2.4a.5.5 0 0 1 .1.9l-1.3.8a6.4 6.4 0 0 1 0 1.9z" />
+          </svg>
+        </template>
+      </n-button>
       <div class="kline-values num">
         <span v-if="!stack" class="text-tertiary" style="font-size: 12px">未选择副图指标</span>
         <span v-for="v in stackValues" :key="v.label" class="kline-value">
@@ -229,9 +437,105 @@ onBeforeUnmount(() => {
       </div>
     </div>
   </div>
+
+  <!-- 指标参数设置（自绘浮层——n-modal 在本组件多根结构下未 teleport，
+       内容会直接渲染到页面上，故改为受控浮层） -->
+  <div v-if="showParamModal" class="param-mask" @click.self="showParamModal = false">
+    <div class="param-dialog">
+      <div class="param-title">指标参数设置</div>
+      <div class="param-form">
+        <div v-for="f in PARAM_FIELDS" :key="f.key" class="param-row">
+          <label class="param-label">{{ f.label }}</label>
+          <n-input v-model:value="paramDraft[f.key]" size="small" :placeholder="f.hint" />
+        </div>
+      </div>
+      <div class="param-footer">
+        <n-button size="small" @click="doResetParams">恢复默认</n-button>
+        <div class="param-actions">
+          <n-button size="small" @click="showParamModal = false">取消</n-button>
+          <n-button size="small" type="primary" @click="doSaveParams">保存</n-button>
+        </div>
+      </div>
+    </div>
+  </div>
 </template>
 
 <style scoped>
+.param-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.45);
+}
+.param-dialog {
+  width: 460px;
+  max-width: 92vw;
+  padding: 16px 18px;
+  border-radius: 8px;
+  background: var(--n-color, #1a2029);
+  color: var(--n-text-color, #c8cdd5);
+  border: 1px solid var(--n-border-color, #2a3441);
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+}
+.param-title {
+  font-size: 15px;
+  font-weight: 600;
+  margin-bottom: 12px;
+}
+.param-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 14px;
+}
+.param-actions {
+  display: flex;
+  gap: 8px;
+}
+.kline-values-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  align-items: flex-start;
+}
+.kline-value-row {
+  display: flex;
+  gap: 10px;
+  white-space: nowrap;
+}
+.ohlc-row {
+  display: flex;
+  gap: 10px;
+  font-size: 12px;
+}
+.ohlc-item i {
+  font-style: normal;
+  color: var(--n-text-color-3, #8a8f99);
+  margin-right: 3px;
+}
+.ohlc-sub {
+  font-size: 11px;
+  margin-top: 2px;
+  text-align: right;
+}
+.param-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.param-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.param-label {
+  flex: 0 0 150px;
+  font-size: 12px;
+  color: var(--n-text-color, #8a8f99);
+}
 .kline-wrap {
   display: flex;
   flex-direction: column;

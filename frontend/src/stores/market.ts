@@ -2,13 +2,14 @@
 
 import { defineStore } from "pinia";
 import { ref } from "vue";
-import { marketApi, type BarRow, type InstrumentItem, type QuoteSnapshot } from "../api/market";
+import { marketApi, quotesBatch, type BarRow, type InstrumentItem, type QuoteSnapshot } from "../api/market";
 import { subscribeStream } from "../api/stream";
 
 export interface TickPoint {
   ts: number;
   price: number;
   avg: number | null;
+  volume?: number; // 分时成交量副图（tick/bar 均带）
 }
 
 const TICK_SERIES_CAP = 3000;
@@ -35,7 +36,18 @@ export const useMarketStore = defineStore("market", () => {
     }
   }
 
-  async function loadBars(symbol: string, interval: string, limit = 3000) {
+  /** 批量刷新行情快照（行情列表页轮询用——一次请求覆盖全部品种）。 */
+  async function loadQuotes(symbols: string[]) {
+    if (symbols.length === 0) return;
+    try {
+      const map = await quotesBatch(symbols);
+      quotes.value = { ...quotes.value, ...map };
+    } catch {
+      // 轮询失败静默（下次重试）
+    }
+  }
+
+  async function loadBars(symbol: string, interval: string, limit = 20000) {
     const key = `${symbol}@${interval}`;
     error.value = null;
     try {
@@ -69,6 +81,7 @@ export const useMarketStore = defineStore("market", () => {
           ts: Date.parse(String(tick.ts)) || Date.now(),
           price: Number(tick.last),
           avg: tick.avg === null || tick.avg === undefined ? null : Number(tick.avg),
+          volume: Number(tick.volume) || 0,
         };
         const series = [...(tickSeries.value[symbol] ?? []), point].slice(-TICK_SERIES_CAP);
         tickSeries.value = { ...tickSeries.value, [symbol]: series };
@@ -96,6 +109,7 @@ export const useMarketStore = defineStore("market", () => {
     error,
     loadInstruments,
     loadBars,
+    loadQuotes,
     refreshQuote,
     watchSymbol,
     stopWatch,

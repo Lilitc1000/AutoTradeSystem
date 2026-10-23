@@ -11,6 +11,7 @@ export interface InstrumentItem {
   prev_close: number | null;
   change_pct: number | null;
   closes?: number[];
+  today_closes?: number[];
   has_minute: boolean;
 }
 
@@ -51,6 +52,13 @@ async function req<T>(path: string): Promise<T> {
     throw new Error(`API ${path} -> ${resp.status}: ${detail.slice(0, 200)}`);
   }
   return (await resp.json()) as T;
+}
+
+export async function quotesBatch(symbols: string[]): Promise<Record<string, QuoteSnapshot>> {
+  const r = await fetch(`/api/market/quotes?symbols=${encodeURIComponent(symbols.join(","))}`);
+  if (!r.ok) throw new Error(`quotes ${r.status}`);
+  const data = (await r.json()) as { quotes: Record<string, QuoteSnapshot> };
+  return data.quotes;
 }
 
 export const marketApi = {
