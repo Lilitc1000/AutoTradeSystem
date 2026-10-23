@@ -15,13 +15,14 @@ from datetime import datetime
 from decimal import Decimal
 
 from ....common.types import ZERO, Money, Price, Quantity
-from ...application.dtos import Bar
+from ...application.dtos import Bar, OrderCommand
 from ...application.signal_pipeline import SignalOutcome, SignalPipeline
 from ...application.strategy import SignalGenerator, make_generator
 from ...domain.model.instrument import Instrument
-from ...domain.model.order import Offset, Order
+from ...domain.model.order import Offset, Order, PriceType
 from ...domain.model.portfolio import Portfolio, PortfolioConstraints
 from ...domain.model.position import Fill
+from ...domain.model.signal import Direction
 from ...domain.model.strategy import InstanceMode, StrategyInstance, StrategyType
 from ...domain.service.risk_engine import RiskEngine
 from .backtest_broker import BacktestBroker
@@ -55,6 +56,11 @@ class BacktestResult:
     outcomes: list[SignalOutcome] = field(default_factory=list)
     final_equity: Decimal = ZERO
     bars_processed: int = 0
+
+
+def ts_id(bar: Bar) -> str:
+    """bar 时间戳的紧凑字符串（用于移仓单的确定性 idempotency key）。"""
+    return bar.ts.strftime("%Y%m%d%H%M")
 
 
 class BacktestEngine:
@@ -113,6 +119,9 @@ class BacktestEngine:
                 self.instance.daily_pnl = Money(ZERO)
             current_day = ts.date()
 
+            # 1.5 换约移仓（数据层 contract 变化 + 该品种有持仓 → 平旧开新）
+            self._rollover(bars_now)
+
             # 2. 策略信号（历史窗口截至当前时刻）
             signals = self.generator.on_bar(history, self.instance, ts)
 
@@ -148,6 +157,41 @@ class BacktestEngine:
         return result
 
     # ---- 内部 ----
+
+    def _rollover(self, bars_now: dict[str, Bar]) -> None:
+        """换约移仓：主力合约切换时把持仓从旧合约搬到新合约。
+
+        回测用的是主力连续序列（每根 bar 带 contract——来源合约）。当 bar 的
+        contract 与已持仓合约不同，说明发生了换约：机械地**平旧开新**
+        （数量一致、按当前 bar 真实价成交），手续费与滑点由 broker 正常计入
+        ——移仓是真实成本，不计会高估策略收益。
+        """
+        for symbol, bar in bars_now.items():
+            new_contract = getattr(bar, "contract", "") or ""
+            if not new_contract:
+                continue  # 无合约信息（实时/min1 数据）时不移仓
+            for position in self.instance.open_positions():
+                if not position.contract.startswith(symbol):
+                    continue
+                if position.contract == new_contract:
+                    continue
+                reverse = Direction.SHORT if position.direction is Direction.LONG else Direction.LONG
+                for direction, offset, contract in (
+                    (reverse, Offset.CLOSE, position.contract),
+                    (position.direction, Offset.OPEN, new_contract),
+                ):
+                    self.broker.submit(
+                        OrderCommand(
+                            instance_id=self.instance.instance_id,
+                            contract=contract,
+                            symbol=symbol,
+                            direction=direction,
+                            offset=offset,
+                            quantity=position.quantity,
+                            price_type=PriceType.MARKET,
+                            signal_id=f"rollover-{position.contract}-{ts_id(bar)}",
+                        )
+                    )
 
     def _apply_fills(self, filled: list[Order]) -> None:
         for order in filled:

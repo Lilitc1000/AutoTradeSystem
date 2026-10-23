@@ -13,6 +13,7 @@ md.bar.{symbol}，本协程落盘（ts 去重）；其余周期（3m/5m/15m/30m/
 from __future__ import annotations
 
 import logging
+import os
 
 from .messaging.bus import MessageBus
 from .parquet_store import append_bars, payload_to_bar
@@ -49,6 +50,10 @@ class BarAccumulator:
                     continue
                 bar = payload_to_bar(payload)
                 if bar is None:
+                    continue
+                # 落盘开关：默认关闭（SimNow 仿真价与真实市场不同基准，落盘会污染
+                # 真实历史数据；接真实行情源后设 ATS_PERSIST_MIN1=1 开启）
+                if os.getenv("ATS_PERSIST_MIN1", "0") != "1":
                     continue
                 appended = append_bars([bar], bar.symbol, "min1")
                 if appended:

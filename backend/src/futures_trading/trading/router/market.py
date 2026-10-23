@@ -75,6 +75,14 @@ async def list_instruments() -> dict[str, Any]:
                 change_pct = round((last_close - prev_close) / prev_close * 100, 2)
             closes = [_f(c) for c in df["close"].tail(30).tolist()]
             closes = [c for c in closes if c is not None]
+        # 当日分钟线收盘序列（分时图/列表走势预览用——分时图按定义只显示当日）
+        today_closes: list[float] = []
+        df5 = load_bars_df(symbol, "5m")
+        if df5 is not None and not df5.empty:
+            today = pd.Timestamp.now().normalize()
+            ts = pd.to_datetime(df5["ts"])
+            today_closes = [_f(c) for c in df5.loc[ts >= today, "close"].tolist()]
+            today_closes = [c for c in today_closes if c is not None]
         items.append(
             {
                 "symbol": symbol,
@@ -87,24 +95,42 @@ async def list_instruments() -> dict[str, Any]:
                 "prev_close": prev_close,
                 "change_pct": change_pct,
                 "closes": closes,
+                "today_closes": today_closes,
                 "has_minute": symbol in minute_symbols,
             }
         )
     return {"instruments": items}
 
 
+@router.get("/quotes")
+async def batch_quotes(symbols: str = Query(..., description="逗号分隔品种，最多 100 个")) -> dict[str, Any]:
+    """批量行情快照（行情列表页轮询用——一次读多个品种的 Redis 快照）。"""
+    from ..infrastructure.messaging.bus import MessageBus
+
+    wanted = [s for s in symbols.split(",") if s][:100]
+    bus = MessageBus()
+    out: dict[str, Any] = {}
+    try:
+        for symbol in wanted:
+            snap = await bus.get_quote_snapshot(symbol)
+            if snap is not None:
+                out[symbol] = snap
+    finally:
+        await bus.close()
+    return {"quotes": out}
+
+
 @router.get("/bars")
 async def get_bars(
     symbol: str,
     interval: str = Query(default="day", pattern="^(1m|3m|5m|15m|30m|60m|4h|day)$"),
-    limit: int = Query(default=300, ge=10, le=5000),
+    limit: int = Query(default=300, ge=10, le=30000),
 ) -> dict[str, Any]:
     """K 线数据（时间正序，最多 limit 根）。
 
-    day：日线 Parquet。分钟周期分层取数：
-    1. 专属历史 Parquet（fetch_history 导入的 1m/5m/15m/30m/60m，新浪源）；
-    2. 叠加 min1 实时积累的重采样尾部（CTP 实时，按 ts 去重合并——实时优先）；
-    3. 两者皆无：空 bars + 提示（前端展示"分钟数据积累中"）。
+    day：日线 Parquet。分钟周期（1m/3m/5m/15m/30m/60m/4h）：统一从 5m 长历史
+    （fetch_history --deep 导入的新浪真实数据）重采样——不合并 SimNow 实时，
+    避免仿真价与真实价基准不一致造成的价格断崖（详见分钟分支注释）。
     """
     try:
         get_instrument(symbol)  # 注册表校验（未知品种 400）
@@ -119,31 +145,31 @@ async def get_bars(
         return {"symbol": symbol, "interval": interval, "bars": _rows(tail), "source": "parquet"}
 
     minutes = INTERVAL_MINUTES[interval]
-    hist = load_bars_df(symbol, interval)  # fetch_history 导入的专属历史（可能不存在）
-    realtime = load_bars_df(symbol, "min1")
-    parts: list[Any] = []
-    if realtime is not None and not realtime.empty:
-        parts.append(resample_bars(realtime, minutes))
-    if hist is not None and not hist.empty:
-        parts.append(hist)
-    if not parts:
+    # 分钟周期数据源：优先对应周期 parquet（TQSDK 真主力连续 + tq_stream 盘中
+    # 实时落盘——同基准可直接读）；缺失时回退 5m 长历史重采样（TQSDK 未覆盖
+    # 的品种/周期）。不再像之前那样无脑用 5m 重采样——1m 显示成 5 分钟间隔、
+    # 3m 重采样边界错位出 6 分钟间隔（实测）。
+    direct = load_bars_df(symbol, interval)
+    if direct is not None and not direct.empty:
+        tail = direct.sort_values("ts").tail(limit)
+        return {
+            "symbol": symbol,
+            "interval": interval,
+            "bars": _rows(tail),
+            "source": f"parquet-{interval}",
+        }
+    hist5 = load_bars_df(symbol, "5m")
+    if hist5 is None or hist5.empty:
         return {
             "symbol": symbol,
             "interval": interval,
             "bars": [],
             "source": "none",
-            "hint": "分钟数据由实时行情持续积累（md_gateway CTP 源运行时段）；历史可用 fetch_history.py 导入",
+            "hint": "分钟数据由 fetch_tq.py 导入（每日 16:30 定时增量）；该品种/周期暂无数据",
         }
-    merged = parts[0] if len(parts) == 1 else pd.concat(parts, ignore_index=True).drop_duplicates(
-        subset=["ts"], keep="last"
-    )
-    tail = merged.sort_values("ts").tail(limit)
-    return {
-        "symbol": symbol,
-        "interval": interval,
-        "bars": _rows(tail),
-        "source": "parquet" if hist is not None and not hist.empty else "min1-resample",
-    }
+    df = resample_bars(hist5, minutes) if minutes != 5 else hist5
+    tail = df.sort_values("ts").tail(limit)
+    return {"symbol": symbol, "interval": interval, "bars": _rows(tail), "source": "parquet-5m-fallback"}
 
 
 def _rows(df: Any) -> list[dict[str, Any]]:

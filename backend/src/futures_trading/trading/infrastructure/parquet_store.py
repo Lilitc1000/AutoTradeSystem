@@ -22,7 +22,18 @@ from ...common.types import ZERO, Price, Quantity
 from ..application.dtos import Bar
 
 DATA_ROOT = Path(__file__).resolve().parents[4] / "data"  # repo/data
-BAR_COLUMNS = ["symbol", "interval_minutes", "ts", "open", "high", "low", "close", "volume", "open_interest"]
+BAR_COLUMNS = [
+    "symbol",
+    "interval_minutes",
+    "ts",
+    "open",
+    "high",
+    "low",
+    "close",
+    "volume",
+    "open_interest",
+    "contract",  # 多合约拼接的来源合约（实时数据为 None）
+]
 
 
 def _path(symbol: str, interval: str) -> Path:
@@ -66,6 +77,7 @@ def df_to_bars(df: pd.DataFrame) -> list[Bar]:
                 symbol=str(row.symbol),
                 interval_minutes=int(row.interval_minutes),
                 ts=pd.Timestamp(row.ts).to_pydatetime(),
+                contract=str(getattr(row, "contract", "") or ""),
                 open=Price(_dec(row.open)),
                 high=Price(_dec(row.high)),
                 low=Price(_dec(row.low)),
@@ -100,6 +112,7 @@ def bars_to_df(bars: list[Bar]) -> pd.DataFrame:
                 "symbol": bar.symbol,
                 "interval_minutes": bar.interval_minutes,
                 "ts": bar.ts,
+                "contract": bar.contract,
                 "open": float(bar.open),
                 "high": float(bar.high),
                 "low": float(bar.low),
@@ -183,8 +196,20 @@ def resample_bars(df: pd.DataFrame, minutes: int) -> pd.DataFrame:
     work = work.set_index("ts").sort_index()
     grouped = work.resample(f"{minutes}min", label="left", closed="left").agg(_AGG)
     grouped = grouped.dropna(subset=["open", "close"]).reset_index()
-    for column in ("symbol", "interval_minutes"):
+    for column in ("symbol", "interval_minutes", "contract"):
         if column in work.columns:
             grouped[column] = work[column].iloc[0]
     grouped["interval_minutes"] = minutes
-    return grouped[["symbol", "interval_minutes", "ts", "open", "high", "low", "close", "volume", "open_interest"]]
+    columns = [
+        "symbol",
+        "interval_minutes",
+        "ts",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "open_interest",
+        "contract",
+    ]
+    return grouped[[c for c in columns if c in grouped.columns]]

@@ -68,7 +68,13 @@ class SignalPipeline:
             return SignalOutcome(signal, "IGNORED", "当前时刻无该品种行情")
 
         price = Decimal(bar.close)
-        contract = instrument.contract
+        # 合约取值：优先 bar 自带的来源合约（回测的主力连续序列每段对应当时真实的
+        # 主力合约——回测必须用"当时"的合约，不能用"当前"主力，否则历史错位）；
+        # 无来源合约时（实时/min1）用 Instrument.contract。
+        # MainContractService（品种→当前主力）只服务**实盘下单**链路。
+        contract = getattr(bar, "contract", "") or instrument.contract
+        if not contract.startswith(signal.symbol):
+            contract = instrument.contract
 
         # ---- 组合预检（P3：策略只产意图，组合裁决）----
         net = portfolio.net_direction(signal.symbol, {contract: Price(price)})

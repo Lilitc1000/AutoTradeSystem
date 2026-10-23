@@ -53,6 +53,8 @@ class Bar:
     close: Price
     volume: Quantity
     open_interest: Quantity = Quantity(ZERO)
+    contract: str = ""  # 来源合约（多合约拼接数据；实时/min1 为空）——
+    # 有默认值故置于无默认字段之后（dataclass 要求）
 
     def __post_init__(self) -> None:
         if self.interval_minutes <= 0:

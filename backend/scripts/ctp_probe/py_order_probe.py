@@ -95,14 +95,14 @@ def main() -> int:
     os.makedirs(FLOW_DIR, exist_ok=True)
 
     from openctp_ctp.thosttraderapi import (
-        CThostFtdcSettlementInfoConfirmField,
-        CThostFtdcQryOrderField,
+        CThostFtdcInputOrderActionField,
+        CThostFtdcInputOrderField,
         CThostFtdcQryInstrumentField,
+        CThostFtdcQryOrderField,
         CThostFtdcQryTradingAccountField,
         CThostFtdcReqAuthenticateField,
         CThostFtdcReqUserLoginField,
-        CThostFtdcInputOrderActionField,
-        CThostFtdcInputOrderField,
+        CThostFtdcSettlementInfoConfirmField,
         CThostFtdcTraderApi,
         CThostFtdcTraderSpi,
     )

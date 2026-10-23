@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""TQSDK 主力连续行情导入（真主力，非拼接近似）。
+
+与新浪（fetch_history.py）的分工：
+- TQSDK：`KQ.m@{EX}.{symbol}` 主力连续，**真主力**（数据源内部完成换约），
+  但每序列仅最近 10000 根——小周期覆盖有限（5m 约 7 个月、1m 约 1.5 个月，
+  15m 约 1.8 年、日线约 40 年）。
+- 新浪：多合约拼接，覆盖约 2 年但有交接期空档（已过滤僵尸数据）。
+
+因此默认 **merge（合并）**：TQSDK 覆盖同 ts 的那段（真主力优先），更早的
+保留新浪历史——既有长历史，近期又是真主力。需要"纯 TQSDK"时用 --replace。
+
+用法（容器内）：
+    export TQ_USER=xxx TQ_PASS=yyy
+    python scripts/fetch_tq.py --symbols rb,hc --intervals 5m
+    python scripts/fetch_tq.py --symbols rb --intervals 5m,15m,day --replace
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+import pandas as pd  # noqa: E402
+
+from futures_trading.common.instrument_registry import get_instrument, known_symbols  # noqa: E402
+from futures_trading.trading.infrastructure.parquet_store import load_bars_df, save_bars  # noqa: E402
+
+# 周期 → (秒数, interval 目录名)
+INTERVALS = {
+    "1m": 60,
+    "3m": 180,
+    "5m": 300,
+    "15m": 900,
+    "30m": 1800,
+    "60m": 3600,
+    "4h": 14400,
+    "day": 86400,
+}
+MAX_BARS = 10000  # TQSDK 每序列上限
+
+
+def _load_env() -> tuple[str, str]:
+    """账号密码：环境变量 → .devcontainer/.env 明文 → .env 密文（TQ_*_ENC）。"""
+    user = os.getenv("TQ_USER", "")
+    pwd = os.getenv("TQ_PASS", "")
+    if user and pwd:
+        return user, pwd
+    env_file = Path(__file__).resolve().parents[3] / ".devcontainer" / ".env"
+    if not env_file.exists():
+        return "", ""
+    user_plain = pass_plain = user_enc = pass_enc = ""
+    for line in env_file.read_text(encoding="utf-8").splitlines():
+        if line.startswith("TQ_USER="):
+            user_plain = line.split("=", 1)[1].strip().strip('"')
+        elif line.startswith("TQ_PASS="):
+            pass_plain = line.split("=", 1)[1].strip().strip('"')
+        elif line.startswith("TQ_USER_ENC="):
+            user_enc = line.split("=", 1)[1].strip().strip('"')
+        elif line.startswith("TQ_PASS_ENC="):
+            pass_enc = line.split("=", 1)[1].strip().strip('"')
+    if user_plain and pass_plain:
+        return user_plain, pass_plain
+    if user_enc and pass_enc:
+        try:
+            from futures_trading.common.crypto import decrypt
+
+            return decrypt(user_enc), decrypt(pass_enc)
+        except Exception:  # noqa: BLE001
+            return "", ""
+    return "", ""
+
+
+def _continuous_symbol(symbol: str) -> str:
+    """品种 → TQSDK 主力连续代码（KQ.m@{交易所}.{品种}）。"""
+    inst = get_instrument(symbol)
+    return f"KQ.m@{inst.exchange.value}.{symbol}"
+
+
+def fetch_one(api, symbol: str, interval: str) -> pd.DataFrame | None:
+    """取单个品种单个周期的主力连续序列（最多 MAX_BARS 根）。"""
+    tq_symbol = _continuous_symbol(symbol)
+    try:
+        klines = api.get_kline_serial(tq_symbol, INTERVALS[interval], data_length=MAX_BARS)
+    except Exception as exc:  # noqa: BLE001 该品种/周期不可用
+        print(f"  [跳过] {symbol} {interval}: {str(exc)[:80]}")
+        return None
+    # TQSDK 3.x 的 get_kline_serial 同步返回（阻塞至数据到达），无需等待循环
+    df = klines.copy()
+    df = df[df["close"].notna()]
+    if df.empty:
+        return None
+    out = pd.DataFrame(
+        {
+            "symbol": symbol,
+            "interval_minutes": INTERVALS[interval] // 60 if interval != "day" else 1440,
+            "ts": pd.to_datetime(df["datetime"], unit="ns", utc=True).dt.tz_convert(
+                "Asia/Shanghai"
+            ).dt.tz_localize(None),
+            "open": df["open"].astype(float),
+            "high": df["high"].astype(float),
+            "low": df["low"].astype(float),
+            "close": df["close"].astype(float),
+            "volume": df["volume"].astype(float),
+            "open_interest": df["close_oi"].astype(float) if "close_oi" in df.columns else 0.0,
+            "contract": tq_symbol,  # 主力连续（数据源已完成换约，回测不再移仓）
+        }
+    )
+    return out.sort_values("ts").reset_index(drop=True)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="TQSDK 主力连续行情导入")
+    parser.add_argument("--symbols", default="", help="逗号分隔品种（默认全部）")
+    parser.add_argument("--intervals", default="5m", help="逗号分隔周期（默认 5m）")
+    parser.add_argument("--replace", action="store_true", help="纯 TQSDK 覆盖（默认与现有数据合并）")
+    args = parser.parse_args()
+
+    user, pwd = _load_env()
+    if not user or not pwd:
+        print("[错误] 缺少 TQSDK 账号：请设置 TQ_USER/TQ_PASS 环境变量或写入 backend/.env（已 gitignore）")
+        return 2
+
+    try:
+        from tqsdk import TqApi, TqAuth
+    except ImportError:
+        print("[错误] 未安装 tqsdk：pip install tqsdk")
+        return 2
+
+    symbols = [s for s in args.symbols.split(",") if s] or known_symbols()
+    intervals = [i for i in args.intervals.split(",") if i in INTERVALS]
+    if not intervals:
+        print(f"[错误] 周期无效，可选：{','.join(INTERVALS)}")
+        return 2
+
+    api = TqApi(auth=TqAuth(user, pwd))
+    ok = 0
+    skipped: list[tuple[str, str]] = []  # 超时/失败收集（免费源限流，结束后重试一轮）
+    try:
+        for symbol in symbols:
+            for interval in intervals:
+                df = fetch_one(api, symbol, interval)
+                if df is None:
+                    skipped.append((symbol, interval))
+                    continue
+                tq_start = df["ts"].min()
+                if not args.replace:
+                    old = load_bars_df(symbol, interval)
+                    if old is not None and not old.empty:
+                        old["ts"] = pd.to_datetime(old["ts"])
+                        df = (
+                            pd.concat([old, df], ignore_index=True)
+                            .drop_duplicates(subset=["ts"], keep="last")  # TQSDK 真主力优先
+                            .sort_values("ts")
+                            .reset_index(drop=True)
+                        )
+                        # 统一 contract：TQSDK 覆盖区间内一律标记为主力连续。
+                        # 否则两源在休市/稀疏时段的 bar 交错（contract 反复切换）
+                        # 会被回测误判为频繁换约而触发无谓移仓。
+                        df.loc[df["ts"] >= tq_start, "contract"] = _continuous_symbol(symbol)
+                save_bars(df, symbol, interval)
+                mode = "覆盖" if args.replace else "合并"
+                print(
+                    f"  [进度 {ok + 1}/{len(symbols) * len(intervals)}] {symbol} {interval}"
+                    f" {len(df)} 根（{mode}）",
+                    flush=True,
+                )
+                ok += 1
+        # 重试一轮（限流超时的序列，间隔后通常恢复）
+        if skipped:
+            print(f"[重试] {len(skipped)} 个超时组合，重新拉取…", flush=True)
+            time.sleep(10)
+            for symbol, interval in skipped:
+                df = fetch_one(api, symbol, interval)
+                if df is None:
+                    print(f"  [仍失败] {symbol} {interval}", flush=True)
+                    continue
+                tq_start = df["ts"].min()
+                if not args.replace:
+                    old_df = load_bars_df(symbol, interval)
+                    if old_df is not None and not old_df.empty:
+                        old_df["ts"] = pd.to_datetime(old_df["ts"])
+                        df = (
+                            pd.concat([old_df, df], ignore_index=True)
+                            .drop_duplicates(subset=["ts"], keep="last")
+                            .sort_values("ts")
+                            .reset_index(drop=True)
+                        )
+                        df.loc[df["ts"] >= tq_start, "contract"] = _continuous_symbol(symbol)
+                save_bars(df, symbol, interval)
+                ok += 1
+                print(f"  [重试成功] {symbol} {interval} {len(df)} 根", flush=True)
+    finally:
+        api.close()
+    print(f"[完成] 共写入 {ok} 个品种/周期组合")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

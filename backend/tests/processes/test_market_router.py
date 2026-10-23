@@ -77,6 +77,35 @@ def fake_store(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(market_module, "list_symbols", parquet_store.list_symbols)
 
 
+def _5m_df():
+    """6 根 5m bar（09:30~09:55）。"""
+    import pandas as pd
+
+    return pd.DataFrame(
+        {
+            "symbol": ["rb"] * 6,
+            "interval_minutes": [5] * 6,
+            "ts": pd.to_datetime(
+                [
+                    "2026-10-20 09:30:00",
+                    "2026-10-20 09:35:00",
+                    "2026-10-20 09:40:00",
+                    "2026-10-20 09:45:00",
+                    "2026-10-20 09:50:00",
+                    "2026-10-20 09:55:00",
+                ]
+            ),
+            "open": [3000.0, 3010.0, 3020.0, 3030.0, 3040.0, 3050.0],
+            "high": [3005.0, 3015.0, 3025.0, 3035.0, 3045.0, 3055.0],
+            "low": [2995.0, 3005.0, 3015.0, 3025.0, 3035.0, 3045.0],
+            "close": [3010.0, 3020.0, 3030.0, 3040.0, 3050.0, 3060.0],
+            "volume": [100.0, 110.0, 120.0, 130.0, 140.0, 150.0],
+            "open_interest": [1000.0] * 6,
+            "contract": ["rb2610"] * 6,
+        }
+    )
+
+
 class TestBars:
     async def test_day_bars_from_parquet(self, fake_store: None, tmp_path) -> None:
         parquet_store.save_bars(_day_df(), "rb", "day")
@@ -85,26 +114,22 @@ class TestBars:
         assert len(result["bars"]) == 5
         assert result["bars"][-1]["close"] == 2950.0
 
-    async def test_min1_resample_5m(self, fake_store: None, tmp_path) -> None:
-        parquet_store.save_bars(_min1_df(), "rb", "min1")
-        result = await market_module.get_bars(symbol="rb", interval="5m", limit=10)
-        assert result["source"] == "min1-resample"
+    async def test_5m_history_resample_15m(self, fake_store: None, tmp_path) -> None:
+        """分钟周期统一从 5m 长历史重采样（真实数据；不掺 SimNow 实时）。"""
+        parquet_store.save_bars(_5m_df(), "rb", "5m")
+        result = await market_module.get_bars(symbol="rb", interval="15m", limit=10)
+        assert result["source"] == "parquet-5m-fallback"
         bars = result["bars"]
-        # 6 根 1m → 2 根 5m（09:30 段 5 根 + 09:35 段 1 根）
+        # 6 根（09:30~09:55，间隔 5m）→ 按 15m 桶聚合为 2 根（09:30 / 09:45）
         assert len(bars) == 2
-        first, second = bars
-        assert first["ts"].startswith("2026-10-20T09:30")
-        assert first["open"] == 3000.0
-        assert first["close"] == 3013.0  # 09:34 收盘
-        assert first["high"] == 3015.0
-        assert first["low"] == 2995.0
-        assert first["volume"] == 550.0
-        assert second["ts"].startswith("2026-10-20T09:35")
-        assert second["volume"] == 80.0
+        assert bars[0]["ts"].startswith("2026-10-20T09:30")
+        assert bars[0]["open"] == 3000.0
 
-    async def test_min1_passthrough(self, fake_store: None, tmp_path) -> None:
-        parquet_store.save_bars(_min1_df(), "rb", "min1")
-        result = await market_module.get_bars(symbol="rb", interval="1m", limit=10)
+    async def test_5m_history_passthrough(self, fake_store: None, tmp_path) -> None:
+        """5m 周期直接读 5m 历史（不重采样）。"""
+        parquet_store.save_bars(_5m_df(), "rb", "5m")
+        result = await market_module.get_bars(symbol="rb", interval="5m", limit=10)
+        assert result["source"] == "parquet-5m"
         assert len(result["bars"]) == 6
 
     async def test_minute_missing_returns_hint(self, fake_store: None, tmp_path) -> None:
