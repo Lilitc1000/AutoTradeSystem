@@ -69,6 +69,57 @@ services:
         sys.argv = ["md_gateway", "--source", "ctp", "--symbols", "rb2701", "--interval", "min1"]
         runpy.run_module("futures_trading.processes.md_gateway", run_name="__main__")
 
+  tq_stream:
+    image: devcontainer-app:latest
+    depends_on:
+      app:
+        condition: service_started
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    env_file: [.env]
+    environment:
+      - PYTHONPATH=src
+      - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
+    working_dir: /workspace/backend
+    volumes:
+      - ..:/workspace:delegated
+    user: "1000:1000"
+    command:
+      - "python3"
+      - "-c"
+      - |
+        import gc, os, runpy, sys
+        gc.disable()
+        # 默认订阅 32 个主力品种（全量 86 个会让 TQSDK 连续合约的 underlying
+        # 解析任务压垮事件循环，实测 20 个稳、86 个崩）；可用 TQ_SYMBOLS 覆盖。
+        sys.argv = [
+            "tq_stream",
+            "--symbols", os.environ.get("TQ_SYMBOLS", "rb,hc,I,J,JM,AG,CU,AU,AL,ZN,NI,SN,pp,l,v,EG,EB,PG,MA,TA,ru,fu,BU,SC,SP,IF,IC,IH,T,TF,SA,FG,JD"),
+            "--intervals", "1m,5m",
+        ]
+        runpy.run_module("futures_trading.processes.tq_stream", run_name="__main__")
+
+  maintenance:
+    image: devcontainer-app:latest
+    depends_on:
+      app:
+        condition: service_started
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    env_file: [.env]
+    environment:
+      - PYTHONPATH=src
+      - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
+    working_dir: /workspace/backend
+    volumes:
+      - ..:/workspace:delegated
+    user: "1000:1000"
+    command:
+      - "python3"
+      - "src/futures_trading/processes/maintenance.py"
+
   strategy_core:
     image: devcontainer-app:latest
     depends_on:

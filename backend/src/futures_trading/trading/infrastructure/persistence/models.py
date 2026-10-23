@@ -374,3 +374,26 @@ class WebUser(Base):
     role: Mapped[str] = mapped_column(String(16), nullable=False, default="admin")
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+# ---------------------------------------------------------------- 用户偏好（指标参数等，per-user 服务端持久化）
+class UserPreference(Base):
+    """用户偏好（当前：指标参数；后续可扩展主题/默认周期等）。
+
+    per-user 服务端持久化——换设备/浏览器也能同步（localStorage 只在本机）。
+    JSON 存 preferences，键值对（如 indicator_params）。
+    """
+
+    __tablename__ = "user_preferences"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("web_users.id", ondelete="CASCADE"), nullable=False)
+    key: Mapped[str] = mapped_column(String(64), nullable=False)
+    value: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "key", name="uq_user_preferences_user_key"),
+    )
