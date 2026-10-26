@@ -323,20 +323,23 @@ onMounted(async () => {
   if (!c) return;
   // symbol/period 必须先于 dataLoader 设置（v10 loader 触发条件）
   c.setSymbol({ ticker: props.symbol, pricePrecision: 2, volumePrecision: 0 });
-  // 鼠标移动 → 按可视范围换算悬停的 K 线索引 → 更新顶部 OHLC
-  //（crosshair 事件 payload 不含 dataIndex，故用坐标换算：bar 假设均匀分布，
-  // 右侧预留价格轴宽 ~58px；精确性足够，离开画布回到最后一根）
+  // 鼠标移动 → 用官方 convertFromPixel 把像素换算成 dataIndex（含 bar 间距、
+  // 价格轴宽、可视区间，全部由库内部精确计算）。
+  // 此前按"bar 均匀分布 + 猜价格轴宽 58px"估算，系统性偏移一根：悬停第 N 根
+  // 显示第 N+1 根的价格。
+  // 注意：onCrosshairChange 事件的 payload 只有 {x,y,paneId}（库内部传的是
+  // setCrosshair 的入参），没有 dataIndex——不能靠它取索引。
   dom.value!.addEventListener("mousemove", (ev: MouseEvent) => {
     const rect = (ev.currentTarget as HTMLElement).getBoundingClientRect();
     const x = ev.clientX - rect.left;
-    const range = c.getVisibleRange();
-    const count = range.to - range.from + 1;
-    const plotWidth = Math.max(rect.width - 58, 1);
-    if (x <= plotWidth) {
-      const idx = range.from + Math.floor((x / plotWidth) * count);
-      hoverIndex.value = Math.min(Math.max(idx, 0), props.bars.length - 1);
+    const y = ev.clientY - rect.top;
+    const res = c.convertFromPixel([{ x, y }]);
+    const pt = (Array.isArray(res) ? res[0] : res) as { dataIndex?: number } | undefined;
+    const idx = pt?.dataIndex;
+    if (typeof idx === "number" && Number.isFinite(idx)) {
+      hoverIndex.value = Math.min(Math.max(Math.round(idx), 0), props.bars.length - 1);
     } else {
-      hoverIndex.value = null;
+      hoverIndex.value = null; // 悬停在价格轴/空白区 → 回到最后一根
     }
   });
   dom.value!.addEventListener("mouseleave", () => {
