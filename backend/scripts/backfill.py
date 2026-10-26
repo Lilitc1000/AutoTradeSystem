@@ -65,9 +65,13 @@ def _fresh_thresholds() -> dict[str, str]:
 
 
 def find_gaps() -> dict[str, list[str]]:
-    """返回 {周期: [缺失品种...]}——只包含没到最新的。"""
+    """返回 {周期: [缺失品种...]}——仅检查 1m 和 day，其余周期由 build_intervals 本地生成。"""
     gaps: dict[str, list[str]] = {}
-    for iv, thresh in _fresh_thresholds().items():
+    # 仅检查 day 和 1m，其余周期由 1m 本地聚合生成
+    for iv in ["day", "1m"]:
+        thresh = _fresh_thresholds().get(iv)
+        if thresh is None:
+            continue
         t = pd.Timestamp(thresh)
         missing = []
         for sym in known_symbols():
@@ -124,19 +128,17 @@ def main() -> int:
     if args.dry_run:
         return 0
 
-    # 按周期批量补：day → 5m → 3m → 1m（day 请求最轻先拿，1m 大数据放最后）
-    # 品种按持仓量降序（p/lc 等高持仓品种的缺口先补——额度紧张时保核心）
+    # 仅补 day + 1m，其余周期由 build_intervals.py 从 1m 本地聚合生成
     ok = 0
-    iv_order = [iv for iv in ["day", "5m", "3m", "1m"] if iv in gaps]
+    iv_order = [iv for iv in ["day", "1m"] if iv in gaps]
+    max_bars_map = {"day": 3, "1m": 400}  # day 拉 3 个交易日，1m 拉最近 400 根（覆盖全天+容错）
     for iv in iv_order:
         syms = _majority_first(gaps[iv])
         if not syms:
             continue
-        # 分批 30（与 fetch_batched 一致，降速率峰值）
+        # 分批 30（降速率峰值）
         for i in range(0, len(syms), 30):
             batch = syms[i : i + 30]
-            # 增量模式：每周期只拉最近 N 根（避免拉 10000 根导致超时）
-            max_bars_map = {"day": 3, "5m": 60, "3m": 100, "1m": 400}
             cmd = [
                 "python3",
                 "scripts/fetch_tq.py",
@@ -146,6 +148,7 @@ def main() -> int:
                 iv,
                 "--max-bars",
                 str(max_bars_map.get(iv, 500)),
+                "--only-today",  # 仅拉取最新交易日
             ]
             print(f"[补缺] {iv}: {batch[0]}~{batch[-1]}（{len(batch)} 个）", flush=True)
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800, cwd=Path(__file__).resolve().parent)

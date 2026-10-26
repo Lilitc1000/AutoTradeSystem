@@ -159,9 +159,9 @@ def _continuous_symbol(symbol: str) -> str:
 
 
 
-def fetch_one(api, symbol: str, interval: str, max_bars: int = MAX_BARS) -> pd.DataFrame | None:
+def fetch_one(api, symbol: str, interval: str, max_bars: int = MAX_BARS, only_today: bool = False) -> pd.DataFrame | None:
 
-    """取单个品种单个周期的主力连续序列（最多 max_bars 根）。"""
+    """取单个品种单个周期的主力连续序列（最多 max_bars 根，only_today=True 时仅保留最新交易日）。"""
 
     tq_symbol = _continuous_symbol(symbol)
 
@@ -217,7 +217,15 @@ def fetch_one(api, symbol: str, interval: str, max_bars: int = MAX_BARS) -> pd.D
 
     )
 
-    return out.sort_values("ts").reset_index(drop=True)
+    out = out.sort_values("ts").reset_index(drop=True)
+
+    # only_today: 仅保留最新交易日的数据
+    if only_today and not out.empty:
+        out["ts"] = pd.to_datetime(out["ts"])
+        latest_day = out["ts"].dt.date.max()
+        out = out[out["ts"].dt.date == latest_day].reset_index(drop=True)
+
+    return out
 
 
 
@@ -229,11 +237,13 @@ def main() -> int:
 
     parser.add_argument("--symbols", default="", help="逗号分隔品种（默认全部）")
 
-    parser.add_argument("--intervals", default="5m", help="逗号分隔周期（默认 5m）")
+    parser.add_argument("--intervals", default="1m,day", help="逗号分隔周期（默认 1m,day）")
 
     parser.add_argument("--replace", action="store_true", help="纯 TQSDK 覆盖（默认与现有数据合并）")
 
     parser.add_argument("--max-bars", type=int, default=MAX_BARS, help=f"每序列拉取根数上限（默认 {MAX_BARS}，增量建议 300~500）")
+
+    parser.add_argument("--only-today", action="store_true", help="仅拉取最新交易日的 1m+day（增量模式，配合 --max-bars 使用）")
 
     args = parser.parse_args()
 
@@ -295,7 +305,7 @@ def main() -> int:
 
                 try:
 
-                    df = fetch_one(api, symbol, interval, max_bars=args.max_bars)
+                    df = fetch_one(api, symbol, interval, max_bars=args.max_bars, only_today=args.only_today)
 
                 finally:
 
@@ -363,7 +373,7 @@ def main() -> int:
 
             for symbol, interval in skipped:
 
-                df = fetch_one(api, symbol, interval, max_bars=args.max_bars)
+                df = fetch_one(api, symbol, interval, max_bars=args.max_bars, only_today=args.only_today)
 
                 if df is None:
 
