@@ -13,6 +13,7 @@ P1 扩展：
 
 from __future__ import annotations
 
+import os
 from decimal import Decimal
 from pathlib import Path
 
@@ -42,7 +43,14 @@ def _path(symbol: str, interval: str) -> Path:
 
 
 def save_bars(df: pd.DataFrame, symbol: str, interval: str) -> Path:
-    """保存（覆盖）一个品种的 bar 数据。"""
+    """保存（覆盖）一个品种的 bar 数据——原子写入。
+
+    为什么要走临时文件（而不是直接 to_parquet 到目标路径）：
+    1. 属主不一致：data/bars 下若有历史遗留的 root 属主文件（早期以 root 跑过
+       maintenance 容器），普通用户直接覆盖会 PermissionError。改为写临时文件
+       再 os.replace——替换只依赖**目录**写权限（目录属主正常），可跨属主替换；
+    2. 写一半中断不会留下损坏的 parquet（旧文件保持完整，直到替换完成）。
+    """
     path = _path(symbol, interval)
     path.parent.mkdir(parents=True, exist_ok=True)
     out = df.copy()
@@ -50,7 +58,13 @@ def save_bars(df: pd.DataFrame, symbol: str, interval: str) -> Path:
         if col not in out.columns:
             out[col] = None
     out = out[BAR_COLUMNS]
-    out.to_parquet(path, index=False)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        out.to_parquet(tmp, index=False)
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():  # 写入失败时清理临时文件
+            tmp.unlink(missing_ok=True)
     return path
 
 

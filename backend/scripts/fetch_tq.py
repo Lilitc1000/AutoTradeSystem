@@ -159,15 +159,15 @@ def _continuous_symbol(symbol: str) -> str:
 
 
 
-def fetch_one(api, symbol: str, interval: str) -> pd.DataFrame | None:
+def fetch_one(api, symbol: str, interval: str, max_bars: int = MAX_BARS) -> pd.DataFrame | None:
 
-    """取单个品种单个周期的主力连续序列（最多 MAX_BARS 根）。"""
+    """取单个品种单个周期的主力连续序列（最多 max_bars 根）。"""
 
     tq_symbol = _continuous_symbol(symbol)
 
     try:
 
-        klines = api.get_kline_serial(tq_symbol, INTERVALS[interval], data_length=MAX_BARS)
+        klines = api.get_kline_serial(tq_symbol, INTERVALS[interval], data_length=max_bars)
 
     except Exception as exc:  # noqa: BLE001 该品种/周期不可用
 
@@ -233,6 +233,8 @@ def main() -> int:
 
     parser.add_argument("--replace", action="store_true", help="纯 TQSDK 覆盖（默认与现有数据合并）")
 
+    parser.add_argument("--max-bars", type=int, default=MAX_BARS, help=f"每序列拉取根数上限（默认 {MAX_BARS}，增量建议 300~500）")
+
     args = parser.parse_args()
 
 
@@ -293,7 +295,7 @@ def main() -> int:
 
                 try:
 
-                    df = fetch_one(api, symbol, interval)
+                    df = fetch_one(api, symbol, interval, max_bars=args.max_bars)
 
                 finally:
 
@@ -361,7 +363,7 @@ def main() -> int:
 
             for symbol, interval in skipped:
 
-                df = fetch_one(api, symbol, interval)
+                df = fetch_one(api, symbol, interval, max_bars=args.max_bars)
 
                 if df is None:
 

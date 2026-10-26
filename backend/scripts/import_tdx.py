@@ -1,0 +1,501 @@
+#!/usr/bin/env python3
+"""通达信本地数据（.lc1 分钟 / .day 日线）→ ATS Parquet 导入。
+
+与 fetch_history.py（akshare）/ fetch_tq.py（TQSDK）的分工：
+- TDX 本地导出：覆盖近两年全品种分钟线（2024-10 ~ 2026-10）；
+- **day 锚定拼接**：逐日选用"日盘收盘 = 系统日线（tqsdk KQ.m）收盘"的序列
+  取分钟 bar，保证分钟与日线严格对应（tqsdk 主力 = 成交量+持仓量最大，
+  是行业标准口径；通达信 L8 偏当月/近月，移仓分歧日会跟不同合约）；
+- 合并策略：TDX 锚定行覆盖同 ts 既有行（两者同锚日线，无偏移），
+  既有行仅在 TDX 缺失的 ts 上保留（补缺）。
+
+数据来源目录（通达信导出/客户端缓存，需先按 merge 流程合并到一处）：
+    D:\\ds\\minline  1 分钟线（{市场}#{合约}.lc1）
+    D:\\ds\\lday     日线（{市场}#{合约}.day）
+
+格式（32 字节定长）：
+    .lc1: u2 日期码((年-2004)*2048+月*100+日) + u2 时间码(时*60+分) + f4 OHLC
+          + f4 成交额 + i4 成交量 + i4 保留
+    .day: i4 日期(YYYYMMDD) + f4 OHLC + f4 成交额 + i4 成交量 + i4 保留
+
+用法（WSL/容器内，通达信数据在 /mnt/d/ds）：
+    python scripts/import_tdx.py --dry-run              # 只统计，不写入
+    python scripts/import_tdx.py --intervals 1m         # 全品种 1m
+    python scripts/import_tdx.py --symbols rb,AP --intervals 1m
+    python scripts/import_tdx.py --src /mnt/d/new_tdxqh/vipdoc/ds
+
+导入 1m 后，用项目自带脚本派生其余周期：
+    python scripts/build_intervals.py
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from futures_trading.common.instrument_registry import known_symbols  # noqa: E402
+from futures_trading.trading.infrastructure.parquet_store import (  # noqa: E402
+    BAR_COLUMNS,
+    _path,
+    load_bars_df,
+)
+
+# 通达信协议市场代码 → (交易所前缀, 品种代码大小写)
+# 与 ATS 符号命名惯例（akshare/tqsdk）一致：郑商所/中金所大写，其余小写
+MARKET_MAP = {
+    "28": ("CZCE", "upper"),
+    "29": ("DCE", "lower"),
+    "30": ("SHFE", "lower"),
+    "47": ("CFFEX", "upper"),
+    "66": ("GFEX", "lower"),
+}
+SKIP_MARKETS = {"42"}  # 未归类（T001-T036/IMCI），ATS 无对应品种
+
+LC1_DTYPE = np.dtype([
+    ("dcode", "<u2"), ("tcode", "<u2"), ("open", "<f4"), ("high", "<f4"),
+    ("low", "<f4"), ("close", "<f4"), ("amount", "<f4"), ("volume", "<i4"),
+    ("reserved", "<i4"),
+])
+DAY_DTYPE = np.dtype([
+    ("date", "<i4"), ("open", "<f4"), ("high", "<f4"), ("low", "<f4"),
+    ("close", "<f4"), ("amount", "<f4"), ("volume", "<i4"), ("reserved", "<i4"),
+])
+
+STEM_RE = re.compile(r"^(?P<market>\d+)#(?P<code>.+)$")
+LETTERS_RE = re.compile(r"^(?P<letters>[A-Z]+)(?P<rest>.*)$")
+
+INTERVAL_MINUTES = {"1m": 1, "day": 1440}
+
+
+def parse_stem(stem: str) -> tuple[str, str, str] | None:
+    """文件名 → (市场代码, 品种, 类型)。类型：specific/continuous/other。"""
+    m = STEM_RE.match(stem)
+    if not m:
+        return None
+    market, code = m.group("market"), m.group("code")
+    if market in SKIP_MARKETS:
+        return None
+    cm = LETTERS_RE.match(code)
+    letters, rest = cm.group("letters"), cm.group("rest")
+    if re.fullmatch(r"\d{4}", rest):
+        return market, letters, "specific"
+    if re.fullmatch(r"\d+", rest) and letters.endswith("L") and len(letters) > 1:
+        return market, letters[:-1], "continuous"
+    return market, letters, "other"
+
+
+def to_symbol(market: str, product: str) -> str:
+    """TDX 品种 → ATS 符号（按交易所决定大小写）。"""
+    _, case = MARKET_MAP[market]
+    return product.upper() if case == "upper" else product.lower()
+
+
+def decode_lc1(path: Path) -> pd.DataFrame:
+    arr = np.fromfile(path, dtype=LC1_DTYPE)
+    if arr.size == 0:
+        return pd.DataFrame()
+    d = arr["dcode"].astype(np.int64)
+    y, r = divmod(d, 2048)
+    m, dd = divmod(r, 100)
+    t = arr["tcode"].astype(np.int64)
+    ts = pd.to_datetime({
+        "year": y + 2004, "month": m, "day": dd, "hour": t // 60, "minute": t % 60,
+    })
+    return pd.DataFrame({
+        "ts": ts,
+        "open": arr["open"].astype(np.float64),
+        "high": arr["high"].astype(np.float64),
+        "low": arr["low"].astype(np.float64),
+        "close": arr["close"].astype(np.float64),
+        "volume": arr["volume"].astype(np.float64),
+    })
+
+
+def decode_day(path: Path) -> pd.DataFrame:
+    arr = np.fromfile(path, dtype=DAY_DTYPE)
+    if arr.size == 0:
+        return pd.DataFrame()
+    ts = pd.to_datetime(arr["date"].astype(str), format="%Y%m%d")
+    return pd.DataFrame({
+        "ts": ts,
+        "open": arr["open"].astype(np.float64),
+        "high": arr["high"].astype(np.float64),
+        "low": arr["low"].astype(np.float64),
+        "close": arr["close"].astype(np.float64),
+        "volume": arr["volume"].astype(np.float64),
+        "open_interest": np.nan,  # 日线文件无持仓量
+    })
+
+
+def pick_daily_main(merged: pd.DataFrame) -> pd.DataFrame:
+    """按日选成交量最大的合约（与 fetch_minute_deep._pick_daily_main 同逻辑）。
+
+    主力切换是干净的日界硬切换，避免相邻交割月 bar 交错抖动。
+    """
+    work = merged.copy()
+    work["_date"] = work["ts"].dt.date
+    vol = work.groupby(["_date", "contract"])["volume"].sum()
+    main = vol.groupby(level="_date").idxmax().map(lambda pair: pair[1])
+    work["_main"] = work["_date"].map(main)
+    out = work[work["contract"] == work["_main"]].copy()
+    return out.drop(columns=["_date", "_main"])
+
+
+def build_symbol(src: Path, symbol: str, interval: str, tdx_symbol: str) -> pd.DataFrame | None:
+    """构建单个品种的 TDX 序列（主力连续拼接）。"""
+    sub = "minline" if interval == "1m" else "lday"
+    ext = ".lc1" if interval == "1m" else ".day"
+    directory = src / sub
+    if not directory.exists():
+        return None
+    decode = decode_lc1 if interval == "1m" else decode_day
+    # 注意：通达信文件名里的品种码一律大写（如 30#RB2701.lc1），
+    # 而 ATS 符号按交易所有大小写之分——glob 用大写，符号映射另做。
+    #
+    # 数据来源分两类，覆盖区间互补：
+    #  - specific（如 RB2701）：真实合约，按日选成交量最大者拼主力（contract 可追溯），
+    #    但只有当前挂牌合约，早期（约 2025-11 之前）没有数据；
+    #  - continuous（L7/L8/L9，通达信主力连续）：覆盖完整两年，用于填补早期缺口。
+    specific: list[tuple[str, Path]] = []
+    continuous: list[tuple[str, Path]] = []
+    # glob 的前缀匹配会把同前缀的其他品种也捞进来（如 47#T* 命中 TF/TL/TS，
+    # 29#P* 命中 PG/PP），故解析后必须按"解析出的品种 == 目标品种"精确过滤。
+    want = tdx_symbol.upper()
+    for market in MARKET_MAP:
+        for p in directory.glob(f"{market}#{want}*{ext}"):
+            info = parse_stem(p.stem)
+            if not info or info[1].upper() != want:
+                continue
+            name = p.stem.split("#")[1]
+            if info[2] == "specific":
+                specific.append((name, p))
+            elif info[2] == "continuous":
+                continuous.append((name, p))
+    if not specific and not continuous:
+        return None
+
+    frames_specific = []
+    for contract, p in sorted(specific):
+        try:
+            df = decode(p)
+        except Exception:  # noqa: BLE001 个别文件损坏
+            continue
+        if df.empty:
+            continue
+        df["contract"] = contract
+        frames_specific.append(df)
+
+    # 主力连续优先取通达信 L 系列，且 **L8 为首选**：
+    # 实测 L8 的日盘收盘与系统现有 TQSDK 真主力（KQ.m）吻合率 97~100%
+    # （rb/AP/cu/i/T/m/TA 均 100%），而 L7 仅 0~69%——用 L8 才能与
+    # 既有数据零基准偏移。L 系列自身完成换约，序列内部无虚假跳变。
+    #
+    # 具体合约拼接仅用于填补 L 系列都没有的日期（实测几乎没有）：
+    # 早期真实主力合约（如 AP2601）并未作为具体合约导出，若用具体合约
+    # 拼接早段，会选到当时刚挂牌的非主力合约（实测 AP 出现 13.7% 假跳变）。
+    out = pd.DataFrame()
+    if continuous:
+        order = {"8": 0, "9": 1, "7": 2}
+        for name, p in sorted(continuous, key=lambda x: (order.get(x[0][-1], 3), x[0])):
+            try:
+                df = decode(p)
+            except Exception:  # noqa: BLE001
+                continue
+            if df.empty:
+                continue
+            df["contract"] = name
+            if out.empty:
+                out = df
+            else:
+                have = set(out["ts"])
+                add = df[~df["ts"].isin(have)]
+                if not add.empty:
+                    out = pd.concat([out, add], ignore_index=True)
+
+    if frames_specific:
+        stitched = pick_daily_main(pd.concat(frames_specific, ignore_index=True))
+        if out.empty:
+            out = stitched
+        else:
+            have = set(out["ts"])
+            add = stitched[~stitched["ts"].isin(have)]
+            if not add.empty:
+                out = pd.concat([out, add], ignore_index=True)
+
+    if out.empty:
+        return None
+    out = out.drop_duplicates(subset=["ts"], keep="first").sort_values("ts")
+    out["symbol"] = symbol
+    out["interval_minutes"] = INTERVAL_MINUTES[interval]
+    if "open_interest" not in out.columns:
+        out["open_interest"] = None
+    return out[BAR_COLUMNS].reset_index(drop=True)
+
+
+def norm_contract(value: str) -> str:
+    """合约名归一化：'SHFE.rb2701'/'rb2701' → 'RB2701'（与 TDX 文件名对齐）。"""
+    m = re.search(r"([A-Za-z]+)(\d{3,4})$", str(value).strip())
+    return f"{m.group(1).upper()}{m.group(2)}" if m else str(value).strip().upper()
+
+
+def collect_candidates(src: Path, tdx_symbol: str, interval: str) -> dict[str, pd.DataFrame]:
+    """解码品种全部候选序列（具体合约 + L0~L9 连续），返回 {序列名: df}。
+
+    day 锚定拼接需要完整候选池：主力定义分歧日（tqsdk 按成交量+持仓量最大、
+    通达信 L8 偏近月，如中金所季度移仓期）只有换用其他序列才能与日线对齐。
+    """
+    sub = "minline" if interval == "1m" else "lday"
+    ext = ".lc1" if interval == "1m" else ".day"
+    directory = src / sub
+    if not directory.exists():
+        return {}
+    decode = decode_lc1 if interval == "1m" else decode_day
+    want = tdx_symbol.upper()
+    out: dict[str, pd.DataFrame] = {}
+    for market in MARKET_MAP:
+        # glob 前缀会把同前缀品种捞进来（47#T* → TF/TL/TS），解析后精确过滤
+        for p in sorted(directory.glob(f"{market}#{want}*{ext}")):
+            info = parse_stem(p.stem)
+            if not info or info[1].upper() != want or info[2] == "other":
+                continue
+            name = p.stem.split("#")[1]
+            try:
+                df = decode(p)
+            except Exception:  # noqa: BLE001 个别文件损坏
+                continue
+            if df.empty:
+                continue
+            df["contract"] = name
+            df["_d"] = df["ts"].dt.date
+            out[name] = df
+    return out
+
+
+def day_session_close(df: pd.DataFrame) -> dict:
+    """日盘（<=15:00）每日收盘：{date: close}。"""
+    mins = df["ts"].dt.hour * 60 + df["ts"].dt.minute
+    ds = df[mins <= 900]
+    return {d: float(v) for d, v in ds.groupby("_d")["close"].last().items()}
+
+
+def build_symbol_anchored(
+    src: Path, symbol: str, tdx_prod: str, day_df: pd.DataFrame
+) -> tuple[pd.DataFrame | None, dict]:
+    """day 锚定拼接 1m 分钟线：逐日选"日盘收盘 = day 层收盘"的序列取 bar。
+
+    依据：tqsdk 主力规则为成交量+持仓量最大（信易科技官方确认，行业标准），
+    系统日线（KQ.m）即此口径且带逐日 contract；通达信 L8 偏当月/近月，
+    中金所季度移仓期等场合会跟不同合约。以日线为锚逐日选源，保证
+    分钟与日线严格对应（日线最高价必能在分钟 bar 中找到）。
+
+    选择顺序（每个交易日）：
+      1. day 层 contract 点名的具体合约（若在候选池且收盘匹配 <=0.2%）；
+      2. 日盘收盘最接近 day 收盘的候选（<=0.2%）；
+      3. 兜底 L8 > L9 > L7 > 最接近者（并计数，供验收关注）。
+    """
+    candidates = collect_candidates(src, tdx_prod, "1m")
+    if not candidates:
+        return None, {}
+    closes = {name: day_session_close(df) for name, df in candidates.items()}
+    bars_by_date: dict[str, dict] = {}
+    for name, df in candidates.items():
+        bars_by_date[name] = {d: g for d, g in df.groupby("_d")}
+
+    day = day_df.copy()
+    day["ts"] = pd.to_datetime(day["ts"])
+    day["_d"] = day["ts"].dt.date
+    anchor_close = day.set_index("_d")["close"].to_dict()
+    anchor_contract = (
+        {d: norm_contract(v) for d, v in day.set_index("_d")["contract"].items()}
+        if "contract" in day.columns
+        else {}
+    )
+
+    parts: list[pd.DataFrame] = []
+    stats = {"by_contract": 0, "by_price": 0, "fallback": 0, "unmatched": 0}
+    for d, dclose in anchor_close.items():
+        pick = None
+        prefer = anchor_contract.get(d)
+        # 1) day 层点名的具体合约
+        if prefer and prefer in candidates:
+            c = closes[prefer].get(d)
+            if c is not None and abs(c - dclose) / dclose <= 0.002:
+                pick = prefer
+                stats["by_contract"] += 1
+        # 2) 收盘价最接近的候选
+        best: tuple[str, float] | None = None
+        if pick is None:
+            for name, cl in closes.items():
+                c = cl.get(d)
+                if c is None:
+                    continue
+                diff = abs(c - dclose) / dclose
+                if best is None or diff < best[1]:
+                    best = (name, diff)
+            if best is not None and best[1] <= 0.002:
+                pick = best[0]
+                stats["by_price"] += 1
+        # 3) 兜底：L8 > L9 > L7 > 最接近者
+        if pick is None:
+            for suffix in ("L8", "L9", "L7"):
+                hit = next((n for n in candidates if n.endswith(suffix) and d in closes[n]), None)
+                if hit:
+                    pick = hit
+                    break
+            if pick is None and best is not None:
+                pick = best[0]
+            if pick is None:
+                stats["unmatched"] += 1
+                continue
+            stats["fallback"] += 1
+        parts.append(bars_by_date[pick][d])
+
+    if not parts:
+        return None, stats
+    out = pd.concat(parts, ignore_index=True)
+    out = out.drop_duplicates(subset=["ts"], keep="first").sort_values("ts")
+    out["symbol"] = symbol
+    out["interval_minutes"] = INTERVAL_MINUTES["1m"]
+    out["open_interest"] = None  # TDX 分钟格式无持仓量字段
+    return out[BAR_COLUMNS].reset_index(drop=True), stats
+
+
+def save_bars_atomic(df: pd.DataFrame, symbol: str, interval: str) -> Path:
+    """等价于 parquet_store.save_bars，但先写临时文件再 os.replace 原子替换。
+
+    原因：data/bars 下部分 parquet 由容器以 root 创建（属主 root），以普通用户
+    直接 to_parquet 覆盖会 PermissionError；而目录属主是本用户，os.replace
+    （依赖目录写权限）可以替换掉属主不同的旧文件。同时避免写一半中断留坏文件。
+    """
+    path = _path(symbol, interval)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    out = df.copy()
+    for col in BAR_COLUMNS:
+        if col not in out.columns:
+            out[col] = None
+    out = out[BAR_COLUMNS]
+    tmp = path.with_name(path.name + ".tmpimport")
+    out.to_parquet(tmp, index=False)
+    os.replace(tmp, path)
+    return path
+
+
+def merge_fill_only(new: pd.DataFrame, symbol: str, interval: str) -> tuple[pd.DataFrame, int, int]:
+    """以 TDX（day 锚定拼接）为主合并：TDX 有数据的 ts 覆盖，缺失处保留现有行。
+
+    TDX 行已逐日锚定日线（与 tqsdk KQ.m 同基准），覆盖既有行不会引入偏移；
+    既有行（tqsdk 实时段与其余历史）仅在 TDX 缺失的 ts 上保留（补缺）。
+    """
+    new["ts"] = pd.to_datetime(new["ts"])
+    existing = load_bars_df(symbol, interval)
+    if existing is None or existing.empty:
+        return new, len(new), 0
+    existing["ts"] = pd.to_datetime(existing["ts"])
+    combined = (
+        pd.concat([new, existing], ignore_index=True)
+        .drop_duplicates(subset=["ts"], keep="first")  # new（L8）在前 → L8 优先
+        .sort_values("ts")
+        .reset_index(drop=True)
+    )
+    return combined, len(new), len(combined) - len(existing)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="通达信本地数据 → ATS Parquet（fill-only）")
+    parser.add_argument("--src", default="/mnt/d/ds", help="通达信数据根目录")
+    parser.add_argument("--symbols", default="", help="逗号分隔 ATS 品种（默认全部）")
+    parser.add_argument("--intervals", default="1m", help="逗号分隔：1m,day")
+    parser.add_argument("--dry-run", action="store_true", help="只统计不写入")
+    parser.add_argument(
+        "--no-anchor", action="store_true",
+        help="禁用 day 锚定拼接（默认开启：逐日按日线收盘选分钟来源）",
+    )
+    args = parser.parse_args()
+
+    src = Path(args.src)
+    if not src.exists():
+        print(f"[错误] 数据目录不存在: {src}")
+        return 2
+
+    known = set(known_symbols())
+    # 目录里出现的 TDX 品种 → ATS 符号
+    found: dict[str, str] = {}
+    for sub, ext in (("minline", ".lc1"), ("lday", ".day")):
+        d = src / sub
+        if not d.exists():
+            continue
+        for p in d.glob(f"*{ext}"):
+            info = parse_stem(p.stem)
+            if not info:
+                continue
+            market, prod, kind = info
+            sym = to_symbol(market, prod)
+            found[prod] = sym
+    missing = sorted({v for v in found.values()} - known)
+    if missing:
+        print(f"[提示] TDX 品种在 ATS 无对应符号（跳过）: {' '.join(missing)}")
+
+    if args.symbols:
+        wanted = {s.strip() for s in args.symbols.split(",") if s.strip()}
+    else:
+        wanted = {v for v in found.values()} & known
+
+    intervals = [i for i in args.intervals.split(",") if i in INTERVAL_MINUTES]
+    if not intervals:
+        print(f"[错误] 周期无效，可选: {','.join(INTERVAL_MINUTES)}")
+        return 2
+
+    total_added = total_new = 0
+    for sym in sorted(wanted):
+        tdx_prod = next((k for k, v in found.items() if v == sym), None)
+        if tdx_prod is None:
+            continue
+        for interval in intervals:
+            try:
+                stats = None
+                if interval == "1m" and not args.no_anchor:
+                    # day 锚定：逐日按日线收盘选分钟来源，保证分钟与日线对应
+                    day_df = load_bars_df(sym, "day")
+                    if day_df is not None and not day_df.empty:
+                        df, stats = build_symbol_anchored(src, sym, tdx_prod, day_df)
+                    else:
+                        df = build_symbol(src, sym, interval, tdx_prod)
+                else:
+                    df = build_symbol(src, sym, interval, tdx_prod)
+            except Exception as exc:  # noqa: BLE001
+                print(f"  [跳过] {sym} {interval}: {str(exc)[:60]}")
+                continue
+            if df is None or df.empty:
+                continue
+            combined, n_new, n_added = merge_fill_only(df, sym, interval)
+            total_new += n_new
+            total_added += n_added
+            span = f"{df['ts'].min():%Y-%m-%d} ~ {df['ts'].max():%Y-%m-%d}"
+            action = "（dry-run 未写入）" if args.dry_run else f"→ {len(combined)} 根"
+            extra = ""
+            if stats:
+                extra = (
+                    f" [锚定: 按合约{stats['by_contract']}天/按价{stats['by_price']}天"
+                    f"/兜底{stats['fallback']}天/无源{stats['unmatched']}天]"
+                )
+            print(f"  {sym} {interval}: TDX {n_new} 根 ({span}), 新增补齐 {n_added} 根 {action}{extra}")
+            if not args.dry_run:
+                save_bars_atomic(combined, sym, interval)
+
+    print(f"[完成] TDX 序列 {total_new} 根, 实际补齐 {total_added} 根"
+          f"{'（dry-run）' if args.dry_run else ''}")
+    if not args.dry_run:
+        print("提示：1m 导入后运行 scripts/build_intervals.py 派生 3m/5m/15m/30m/60m/4h")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

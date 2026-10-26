@@ -135,6 +135,8 @@ def main() -> int:
         # 分批 30（与 fetch_batched 一致，降速率峰值）
         for i in range(0, len(syms), 30):
             batch = syms[i : i + 30]
+            # 增量模式：每周期只拉最近 N 根（避免拉 10000 根导致超时）
+            max_bars_map = {"day": 3, "5m": 60, "3m": 100, "1m": 400}
             cmd = [
                 "python3",
                 "scripts/fetch_tq.py",
@@ -142,9 +144,11 @@ def main() -> int:
                 ",".join(batch),
                 "--intervals",
                 iv,
+                "--max-bars",
+                str(max_bars_map.get(iv, 500)),
             ]
             print(f"[补缺] {iv}: {batch[0]}~{batch[-1]}（{len(batch)} 个）", flush=True)
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800, cwd="/workspace/backend")
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800, cwd=Path(__file__).resolve().parent)
             tail = (r.stdout or "").strip().splitlines()[-1:]
             for line in tail:
                 print(f"    {line}", flush=True)
