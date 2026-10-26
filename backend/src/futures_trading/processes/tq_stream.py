@@ -26,6 +26,7 @@ import argparse
 import json
 import logging
 import os
+import signal
 import sys
 import time
 from pathlib import Path
@@ -37,6 +38,14 @@ from futures_trading.common.instrument_registry import get_instrument, known_sym
 from futures_trading.trading.infrastructure.parquet_store import append_bars  # noqa: E402
 
 logger = logging.getLogger("tq_stream")
+
+
+class _AlarmBreak(Exception):
+    """alarm 中断 wait_update（非错误——用于定期检查控制信号）。"""
+
+
+def _alarm_break(_signum, _frame):
+    raise _AlarmBreak()
 
 # 周期 → 秒数
 INTERVAL_SECONDS = {"1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "60m": 3600}
@@ -176,6 +185,25 @@ def run(symbols: list[str], intervals: list[str]) -> int:
 
     api = TqApi(auth=TqAuth(user, pwd))
 
+    # 控制频道订阅（maintenance 的 pause/resume 信号）
+    ps = r.pubsub()
+    ps.subscribe(channel("maintenance:control"))
+
+    def _wait_resume(pubsub) -> None:
+        while True:
+            msg = pubsub.get_message(timeout=1.0)
+            if msg is not None and msg.get("data") == "resume":
+                return
+
+    def _resubscribe() -> None:
+        """重建订阅（pause 后 api 已关闭，重新订阅 quote + kline）。"""
+        for symbol, q in quotes.items():
+            quotes[symbol] = api.get_quote(q.instrument_id)
+        for key in list(klines):
+            symbol, interval = key
+            klines[key] = api.get_kline_serial(_tq_symbol(symbol), INTERVAL_SECONDS[interval])
+        logger.info("重新订阅完成：%d quote + %d kline", len(quotes), len(klines))
+
     # 阶段 1：quote 批量订阅（一次等待，数秒）
     tq_symbols = [_tq_symbol(s) for s in symbols]
     quote_list = api.get_quote_list(tq_symbols)
@@ -207,7 +235,32 @@ def run(symbols: list[str], intervals: list[str]) -> int:
         last_push = time.time()
 
         while True:
-            api.wait_update()
+            # 控制信号：maintenance 批量拉取前发 pause（本进程主动断开 TQSDK
+            # 连接释放速率配额），拉完发 resume（重建订阅继续实时推送）
+            ctrl = ps.get_message(timeout=0.05)
+            if ctrl is not None:
+                if ctrl.get("data") == "pause":
+                    logger.info("收到 pause——断开 TQSDK 释放配额（等待 resume）")
+                    api.close()
+                    _wait_resume(ps)
+                    logger.info("收到 resume——重建订阅恢复实时推送")
+                    api = TqApi(auth=TqAuth(user, pwd))
+                    _resubscribe()
+                    last_push = 0.0
+                    continue
+                elif ctrl.get("data") == "resume":
+                    logger.info("收到 resume（未暂停状态，忽略）")
+
+            # wait_update 无超时参数，周末无行情时会永久阻塞——用 alarm 每
+            # 5 秒中断一次，保证控制信号（pause/resume）能被及时处理
+            signal.signal(signal.SIGALRM, _alarm_break)
+            signal.alarm(5)
+            try:
+                api.wait_update()
+            except _AlarmBreak:
+                pass
+            finally:
+                signal.alarm(0)
             now = time.time()
             force = now - last_push >= 30
             # 1) 行情快照 → md.tick + 快照键（变化即推 + 30s 兜底）

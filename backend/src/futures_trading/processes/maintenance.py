@@ -24,12 +24,16 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [maintenance] %(mess
 logger = logging.getLogger("maintenance")
 
 RUN_AT = (16, 30)  # 每日 16:30
-FETCH_INTERVALS = "5m,day"  # 只向 TQSDK 请求这两个（172 序列，避开限流阈值）
+FETCH_INTERVALS = "1m,3m,5m,day"  # 细周期优先（限流砍后段时 1m/3m 已拿到最新）
 # 15m/30m/60m/4h 由本地 5m 聚合生成（数学等价，已交叉验证），1m/3m 由实时落盘积累
 
 
 def _seconds_until_next_run() -> float:
-    now = datetime.now()
+    # 按**北京时间**计算（容器时区为 UTC——直接用 datetime.now() 会把
+    # 16:30 算成北京凌晨 00:30，与预期不符）
+    from zoneinfo import ZoneInfo
+
+    now = datetime.now(ZoneInfo("Asia/Shanghai"))
     target = now.replace(hour=RUN_AT[0], minute=RUN_AT[1], second=0, microsecond=0)
     if now >= target:
         target += timedelta(days=1)
@@ -52,9 +56,28 @@ def _run(cmd: list[str]) -> bool:
         return False
 
 
+def _publish_control(action: str) -> None:
+    """发布 tq_stream 控制信号（pause/resume——释放/恢复 TQSDK 订阅配额）。"""
+    try:
+        import redis
+
+        from futures_trading.common.settings import settings
+
+        r = redis.from_url(settings.redis_url, decode_responses=True)
+        r.publish(f"{settings.redis_key_prefix}:maintenance:control", action)
+        r.close()
+    except Exception as exc:  # noqa: BLE001 信号失败不阻断维护
+        logger.warning("控制信号发送失败（%s）：%s", action, exc)
+
+
 def daily_maintenance() -> None:
-    # 1) 增量导入（只 5m + day——大周期本地生成，避开免费源限流）
-    ok1 = _run(["python3", "scripts/fetch_tq.py", "--intervals", FETCH_INTERVALS])
+    # 1) 暂停 tq_stream（释放 TQSDK 订阅配额——实测其常驻订阅是限流主因）
+    _publish_control("pause")
+    # 2) 补缺导入（只拉没到最新的品种/周期——实时落盘已保证大部分数据，
+    #    不重复拉取最新的，请求量减 78%+，避开限流）
+    ok1 = _run(["python3", "scripts/backfill.py"])
+    # 3) 恢复 tq_stream 实时推送
+    _publish_control("resume")
     # 2) 大周期由 5m 本地聚合（15m/30m/60m/4h）
     _run(["python3", "scripts/build_intervals.py"])
     # 3) tick 生命周期清理
