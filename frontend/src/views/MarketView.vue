@@ -6,6 +6,7 @@ import { NInput, NSpin } from "naive-ui";
 import { useMarketStore } from "../stores/market";
 import Sparkline from "../components/Sparkline.vue";
 import { changeClass, fmt, fmtPct } from "../lib/order";
+import { CATEGORY_ORDER, categoryOf, type Category } from "../lib/product_categories";
 
 const market = useMarketStore();
 const router = useRouter();
@@ -17,6 +18,17 @@ const filtered = computed(() => {
   return market.instruments.filter(
     (i) => i.symbol.toLowerCase().includes(kw) || i.name.includes(keyword.value.trim()),
   );
+});
+
+/** 按板块分组（组序固定，组内保持原有排序；空组不显示）。 */
+const groups = computed<{ name: Category; items: typeof filtered.value }[]>(() => {
+  const map = new Map<Category, typeof filtered.value>();
+  for (const it of filtered.value) {
+    const c = categoryOf(it.symbol);
+    if (!map.has(c)) map.set(c, []);
+    map.get(c)!.push(it);
+  }
+  return CATEGORY_ORDER.filter((c) => map.has(c)).map((c) => ({ name: c, items: map.get(c)! }));
 });
 
 function _open(symbol: string) {
@@ -52,19 +64,31 @@ onUnmounted(() => {
     </div>
 
     <n-spin :show="market.loading">
-      <div class="market-grid">
-        <div v-for="item in filtered" :key="item.symbol" class="market-card" @click="_open(item.symbol)">
-          <div class="mc-head">
-            <span class="mc-name">{{ item.name }}</span>
-            <n-tag size="small" :bordered="false" type="info">{{ item.exchange }}</n-tag>
-          </div>
-          <div class="mc-symbol num text-tertiary">{{ item.symbol }}</div>
-          <div class="mc-price num" :class="changeClass(item.change_pct)">
-            {{ fmt(item.last_close) }}
-            <span class="mc-pct">{{ fmtPct(item.change_pct) }}</span>
-          </div>
-          <div class="mc-spark">
-            <Sparkline :values="item.today_closes?.length ? item.today_closes : (item.closes ?? [])" />
+      <div v-for="g in groups" :key="g.name" class="market-group">
+        <div class="market-group-head">
+          <span class="mg-title">{{ g.name }}</span>
+          <span class="text-tertiary" style="font-size: 12px">{{ g.items.length }} 个品种</span>
+        </div>
+        <div class="market-grid">
+          <div v-for="item in g.items" :key="item.symbol" class="market-card" @click="_open(item.symbol)">
+            <div class="mc-head">
+              <span class="mc-name">{{ item.name }}</span>
+              <n-tag size="small" :bordered="false" type="info">{{ item.exchange }}</n-tag>
+            </div>
+            <div class="mc-symbol num text-tertiary">{{ item.symbol }}</div>
+            <div class="mc-price num" :class="changeClass(item.change_pct)">
+              {{ fmt(item.last_close) }}
+              <span class="mc-pct">{{ fmtPct(item.change_pct) }}</span>
+            </div>
+            <div class="mc-spark">
+              <Sparkline
+                :values="item.today_closes?.length ? item.today_closes : (item.closes ?? [])"
+                :ts="item.today_closes?.length ? item.today_ts : undefined"
+                :symbol="item.symbol"
+                :day-start="item.today_closes?.length && item.day_start ? new Date(item.day_start).getTime() : null"
+                :up="item.change_pct === null ? null : Number(item.change_pct) >= 0"
+              />
+            </div>
           </div>
         </div>
       </div>
@@ -85,6 +109,20 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 14px;
+}
+.market-group {
+  margin-bottom: 18px;
+}
+.market-group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 8px 2px;
+}
+.mg-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
 }
 .market-grid {
   display: grid;
