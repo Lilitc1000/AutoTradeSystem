@@ -233,6 +233,11 @@ def build_symbol(src: Path, symbol: str, interval: str, tdx_symbol: str) -> pd.D
     if out.empty:
         return None
     out = out.drop_duplicates(subset=["ts"], keep="first").sort_values("ts")
+    if interval == "1m":
+        # 时间约定归一（与锚定路径一致）：夜盘 bar 移回前一交易日自然日 +
+        # END→START 戳。日线路径无盘中时间，无需处理。
+        calendar = sorted(out["ts"].dt.normalize().dt.date.unique())
+        out = normalize_tdx_time(out, calendar)
     out["symbol"] = symbol
     out["interval_minutes"] = INTERVAL_MINUTES[interval]
     if "open_interest" not in out.columns:
@@ -244,6 +249,43 @@ def norm_contract(value: str) -> str:
     """合约名归一化：'SHFE.rb2701'/'rb2701' → 'RB2701'（与 TDX 文件名对齐）。"""
     m = re.search(r"([A-Za-z]+)(\d{3,4})$", str(value).strip())
     return f"{m.group(1).upper()}{m.group(2)}" if m else str(value).strip().upper()
+
+
+def normalize_tdx_time(df: pd.DataFrame, calendar: list) -> pd.DataFrame:
+    """TDX 时间约定 → tqsdk 自然时间约定（就地修改并返回）。
+
+    1. TDX 分钟戳是 bar 的**结束**时刻（如 15:00 = 14:59~15:00 那一分钟），
+       tqsdk 是**开始**时刻（同一分钟戳 14:59）——统一减 1 分钟对齐，
+       否则与 tqsdk 实时数据错位一分钟，合并时整段丢失/重复；
+    2. TDX 把**夜盘 bar 归属到交易日日期**（周五夜盘 21:01~23:00 存在交易日
+       周一的文件里），tqsdk 用自然时间（周五夜盘 = 周五 21:00）——
+       21:00 后的 bar 移回前一交易日自然日，否则时序错乱且与实时数据撞时间戳。
+    跨零点的夜盘（金/银 02:30 收盘）00:00~02:59 的 bar 本就发生在当日凌晨，不移动。
+    """
+    df = df.copy()
+    df["ts"] = pd.to_datetime(df["ts"]) - pd.Timedelta(minutes=1)
+    hour = df["ts"].dt.hour
+    night = hour >= 21
+    if night.any() and calendar:
+        import bisect
+
+        cal = sorted(calendar)
+        dates = df.loc[night, "ts"].dt.normalize().dt.date
+        mapped = {}
+        for d in dates.unique():
+            i = bisect.bisect_left(cal, d)
+            if i > 0:
+                mapped[d] = cal[i - 1]
+        if mapped:
+            new_date = dates.map(lambda d: mapped.get(d, d))
+            offset = pd.to_datetime(new_date) + pd.to_timedelta(
+                df.loc[night, "ts"].dt.hour * 3600
+                + df.loc[night, "ts"].dt.minute * 60
+                + df.loc[night, "ts"].dt.second,
+                unit="s",
+            )
+            df.loc[night, "ts"] = offset
+    return df
 
 
 def collect_candidates(src: Path, tdx_symbol: str, interval: str) -> dict[str, pd.DataFrame]:
@@ -274,15 +316,14 @@ def collect_candidates(src: Path, tdx_symbol: str, interval: str) -> dict[str, p
             if df.empty:
                 continue
             df["contract"] = name
-            df["_d"] = df["ts"].dt.date
             out[name] = df
     return out
 
 
 def day_session_close(df: pd.DataFrame) -> dict:
-    """日盘（<=15:00）每日收盘：{date: close}。"""
-    mins = df["ts"].dt.hour * 60 + df["ts"].dt.minute
-    ds = df[mins <= 900]
+    """日盘（<21:00，含国债 15:15 收盘）每日收盘：{date: close}。"""
+    hour = df["ts"].dt.hour
+    ds = df[hour < 21]
     return {d: float(v) for d, v in ds.groupby("_d")["close"].last().items()}
 
 
@@ -304,6 +345,13 @@ def build_symbol_anchored(
     candidates = collect_candidates(src, tdx_prod, "1m")
     if not candidates:
         return None, {}
+    # 时间约定归一（END→START 戳、夜盘回归自然日）后再做锚定
+    calendar = sorted(
+        {d for df in candidates.values() for d in df["ts"].dt.normalize().dt.date.unique()}
+    )
+    candidates = {n: normalize_tdx_time(df, calendar) for n, df in candidates.items()}
+    for df in candidates.values():
+        df["_d"] = df["ts"].dt.date
     closes = {name: day_session_close(df) for name, df in candidates.items()}
     bars_by_date: dict[str, dict] = {}
     for name, df in candidates.items():
@@ -418,6 +466,10 @@ def main() -> int:
         "--no-anchor", action="store_true",
         help="禁用 day 锚定拼接（默认开启：逐日按日线收盘选分钟来源）",
     )
+    parser.add_argument(
+        "--full-replace", action="store_true",
+        help="整文件替换（不与现有合并）——时间约定修正后重建时必须使用，避免残留旧戳",
+    )
     args = parser.parse_args()
 
     src = Path(args.src)
@@ -475,7 +527,11 @@ def main() -> int:
                 continue
             if df is None or df.empty:
                 continue
-            combined, n_new, n_added = merge_fill_only(df, sym, interval)
+            if args.full_replace:
+                # 整文件替换：旧 1m 内含错戳残留（END/START 混存、夜盘错日），不可合并
+                combined, n_new, n_added = df, len(df), len(df)
+            else:
+                combined, n_new, n_added = merge_fill_only(df, sym, interval)
             total_new += n_new
             total_added += n_added
             span = f"{df['ts'].min():%Y-%m-%d} ~ {df['ts'].max():%Y-%m-%d}"
