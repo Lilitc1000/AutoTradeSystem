@@ -19,9 +19,14 @@ from pathlib import Path
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from futures_trading.common.beijing_time import today_beijing  # noqa: E402
 from futures_trading.common.instrument_registry import known_symbols  # noqa: E402
 
 ROOT = Path("/workspace/backend/data/bars")
+
+# ExHq 无行情的品种（稻谷麦类，市场几乎无成交，tqsdk 亦无）——缺口检测直接排除，
+# 避免每天出现在"补缺失败"清单里
+NO_SOURCE = {"JR", "LR", "PM", "RI", "WH"}
 
 def _latest_trading_day() -> str:
     """最新交易日基准 = min(自然日推算, day 数据不超过未来的最大日期)。
@@ -30,9 +35,9 @@ def _latest_trading_day() -> str:
       不能用数据 max 当基准——会把全部品种误判为缺）
     - 与数据取 min：数据还没到（节假日/未拉）时不把未来日期误判为缺口
     """
-    from datetime import datetime, timedelta
+    from datetime import timedelta
 
-    natural = datetime.now().date()
+    natural = today_beijing()
     while natural.weekday() >= 5:
         natural -= timedelta(days=1)
     dates = []
@@ -75,6 +80,8 @@ def find_gaps() -> dict[str, list[str]]:
         t = pd.Timestamp(thresh)
         missing = []
         for sym in known_symbols():
+            if sym.upper() in NO_SOURCE:
+                continue  # ExHq/tqsdk 均无行情的稻谷麦类
             p = ROOT / iv / f"{sym}.parquet"
             if not p.exists():
                 missing.append(sym)
@@ -141,7 +148,7 @@ def main() -> int:
             batch = syms[i : i + 30]
             cmd = [
                 "python3",
-                "scripts/fetch_tq.py",
+                "scripts/fetch_exhq.py",  # 通达信扩展行情——匿名无配额（2026-10-27 起 tqsdk 退役）
                 "--symbols",
                 ",".join(batch),
                 "--intervals",
@@ -151,10 +158,18 @@ def main() -> int:
                 "--only-today",  # 仅拉取最新交易日
             ]
             print(f"[补缺] {iv}: {batch[0]}~{batch[-1]}（{len(batch)} 个）", flush=True)
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800, cwd=Path(__file__).resolve().parent)
+            r = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=1800, cwd=Path(__file__).resolve().parents[1]
+            )
             tail = (r.stdout or "").strip().splitlines()[-1:]
             for line in tail:
                 print(f"    {line}", flush=True)
+            if r.returncode != 0:
+                # 失败必须可见——今天静默失败排查耗时过久
+                err = (r.stderr or "").strip().splitlines()[-3:]
+                for line in err:
+                    print(f"    [stderr] {line}", flush=True)
+                print(f"    [子进程退出码] {r.returncode}", flush=True)
             if r.returncode == 0:
                 ok += len(batch)
     print(f"[补缺] 完成：{ok}/{total_missing} 个组合成功，其余由下次维护重试")

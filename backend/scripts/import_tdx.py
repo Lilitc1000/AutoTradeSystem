@@ -368,7 +368,8 @@ def build_symbol_anchored(
     )
 
     parts: list[pd.DataFrame] = []
-    stats = {"by_contract": 0, "by_price": 0, "fallback": 0, "unmatched": 0}
+    stats = {"by_contract": 0, "by_price": 0, "fallback": 0, "unmatched": 0, "no_day_anchor": 0}
+    built_dates: set = set()
     for d, dclose in anchor_close.items():
         pick = None
         prefer = anchor_contract.get(d)
@@ -405,6 +406,21 @@ def build_symbol_anchored(
                 continue
             stats["fallback"] += 1
         parts.append(bars_by_date[pick][d])
+        built_dates.add(d)
+
+    # day 层未覆盖的日期（fetch 挂起/延迟导致 day 陈旧时）不能丢：
+    # 按兜底顺序 L8>L9>L7 取 bar，保证最近交易日不因 day 层滞后而缺失；
+    # 待 fetch 更新 day 层后，下次导入会以锚定行覆盖（自愈）
+    fallback_series = [n for suf in ("L8", "L9", "L7") for n in candidates if n.endswith(suf)]
+    for d in sorted(calendar):
+        if d in built_dates:
+            continue
+        pick = next((n for n in fallback_series if d in bars_by_date.get(n, {})), None)
+        if pick is None:
+            continue
+        parts.append(bars_by_date[pick][d])
+        built_dates.add(d)
+        stats["no_day_anchor"] += 1
 
     if not parts:
         return None, stats

@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import pandas as pd  # noqa: E402
 
+from futures_trading.common.beijing_time import pd_now_beijing  # noqa: E402
 from futures_trading.common.instrument_registry import known_symbols  # noqa: E402
 from futures_trading.trading.infrastructure.parquet_store import (  # noqa: E402
     load_bars_df,
@@ -32,7 +33,7 @@ from futures_trading.trading.infrastructure.parquet_store import (  # noqa: E402
 
 def prune(interval: str, days: int, symbols: list[str], *, apply: bool) -> dict[str, int]:
     """按天裁剪：每个品种只保留最近 days 天的数据，返回 {symbol: 保留根数}。"""
-    cutoff = pd.Timestamp.now().normalize() - timedelta(days=days)
+    cutoff = pd_now_beijing().normalize() - timedelta(days=days)
     kept: dict[str, int] = {}
     for symbol in symbols:
         df = load_bars_df(symbol, interval)

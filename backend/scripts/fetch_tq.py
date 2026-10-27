@@ -283,134 +283,105 @@ def main() -> int:
 
 
 
-    api = TqApi(auth=TqAuth(user, pwd))
+    # TqApi 建连/登录（wss 握手 + 认证）同样可能无限等待——60s 硬超时
+    signal.signal(signal.SIGALRM, _alarm_handler)
+    signal.alarm(60)
+    try:
+        api = TqApi(auth=TqAuth(user, pwd))
+    finally:
+        signal.alarm(0)
 
     ok = 0
 
     skipped: list[tuple[str, str]] = []  # 超时/失败收集（免费源限流，结束后重试一轮）
 
     try:
-
+        consec_timeouts = 0
+        breaker = False
         for symbol in symbols:
-
             for interval in intervals:
-
                 # 每序列 45s 硬超时：TQSDK 同步 API 对异常品种会死等（实测
-
                 # 曾卡死 3 小时），alarm 强制中断跳过
-
                 signal.signal(signal.SIGALRM, _alarm_handler)
-
                 signal.alarm(45)
-
                 try:
-
                     df = fetch_one(api, symbol, interval, max_bars=args.max_bars, only_today=args.only_today)
-
                 finally:
-
                     signal.alarm(0)
-
                 if df is None:
-
                     skipped.append((symbol, interval))
-
+                    consec_timeouts += 1
+                    # 熔断：免费源会话限流后，后续序列会**全部**死等（实测级联
+                    # 45s×N 耗尽 3600s 预算）——连续 4 个超时即中止主循环，交由重试轮
+                    if consec_timeouts >= 4:
+                        print(
+                            f"[熔断] 连续 {consec_timeouts} 个序列超时——免费源会话疑似被限流，"
+                            f"跳过剩余序列（{symbol} 之后），交由重试轮",
+                            flush=True,
+                        )
+                        breaker = True
+                        break
                     continue
-
+                consec_timeouts = 0
                 tq_start = df["ts"].min()
-
                 if not args.replace:
-
                     old = load_bars_df(symbol, interval)
-
                     if old is not None and not old.empty:
-
                         old["ts"] = pd.to_datetime(old["ts"])
-
                         df = (
-
                             pd.concat([old, df], ignore_index=True)
-
                             .drop_duplicates(subset=["ts"], keep="last")  # TQSDK 真主力优先
-
                             .sort_values("ts")
-
                             .reset_index(drop=True)
-
                         )
-
                         # 统一 contract：TQSDK 覆盖区间内一律标记为主力连续。
-
                         # 否则两源在休市/稀疏时段的 bar 交错（contract 反复切换）
-
                         # 会被回测误判为频繁换约而触发无谓移仓。
-
                         df.loc[df["ts"] >= tq_start, "contract"] = _continuous_symbol(symbol)
-
                 save_bars(df, symbol, interval)
-
                 mode = "覆盖" if args.replace else "合并"
-
                 print(
-
                     f"  [进度 {ok + 1}/{len(symbols) * len(intervals)}] {symbol} {interval}"
-
                     f" {len(df)} 根（{mode}）",
-
                     flush=True,
-
                 )
-
                 ok += 1
+            if breaker:
+                break
 
-        # 重试一轮（限流超时的序列，间隔后通常恢复）
-
+        # 重试一轮（限流超时的序列，间隔后通常恢复）。⚠️ 必须同样 45s 硬超时——
+        # 2026-10-27 事故：重试轮无 alarm，被限流会话死等至整个任务被 3600s 杀掉
         if skipped:
-
             print(f"[重试] {len(skipped)} 个超时组合，重新拉取…", flush=True)
-
             time.sleep(10)
-
             for symbol, interval in skipped:
-
-                df = fetch_one(api, symbol, interval, max_bars=args.max_bars, only_today=args.only_today)
-
-                if df is None:
-
-                    print(f"  [仍失败] {symbol} {interval}", flush=True)
-
+                signal.signal(signal.SIGALRM, _alarm_handler)
+                signal.alarm(45)
+                try:
+                    df = fetch_one(api, symbol, interval, max_bars=args.max_bars, only_today=args.only_today)
+                except Exception as exc:  # noqa: BLE001 会话仍被限流
+                    print(f"  [仍失败] {symbol} {interval}: {str(exc)[:60]}", flush=True)
                     continue
-
+                finally:
+                    signal.alarm(0)
+                if df is None:
+                    print(f"  [仍失败] {symbol} {interval}", flush=True)
+                    continue
                 tq_start = df["ts"].min()
-
                 if not args.replace:
-
                     old_df = load_bars_df(symbol, interval)
-
                     if old_df is not None and not old_df.empty:
-
                         old_df["ts"] = pd.to_datetime(old_df["ts"])
-
                         df = (
-
                             pd.concat([old_df, df], ignore_index=True)
-
                             .drop_duplicates(subset=["ts"], keep="last")
-
                             .sort_values("ts")
-
                             .reset_index(drop=True)
-
                         )
-
                         df.loc[df["ts"] >= tq_start, "contract"] = _continuous_symbol(symbol)
-
                 save_bars(df, symbol, interval)
-
                 ok += 1
-
                 print(f"  [重试成功] {symbol} {interval} {len(df)} 根", flush=True)
-
     finally:
 
         api.close()

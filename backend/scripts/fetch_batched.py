@@ -19,7 +19,7 @@ BATCH = int(sys.argv[1]) if len(sys.argv) > 1 else 40
 REST = 120
 # 周期优先级（细周期优先——限流砍后段时 1m/3m 已拿到；day 放最后，
 # 因为 day 一天只有 1 根、丢失影响最小，且窗口最长最容易补）
-IV_ORDER = sys.argv[2] if len(sys.argv) > 2 else "1m,3m,5m,day"
+IV_ORDER = sys.argv[2] if len(sys.argv) > 2 else "1m,day"  # 默认仅 1m+day（重构后其余周期本地聚合）
 
 def _majority_first(symbols: list[str]) -> list[str]:
     """按 day 最近 5 日**持仓量均值**降序——取代手写清单（客观依据）。

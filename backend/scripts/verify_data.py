@@ -24,6 +24,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from futures_trading.common.beijing_time import today_beijing  # noqa: E402
 from futures_trading.trading.infrastructure.parquet_store import load_bars_df  # noqa: E402
 
 INTERVAL_MIN = {"1m": 1, "3m": 3, "5m": 5, "15m": 15, "30m": 30, "60m": 60, "4h": 240, "day": 1440}
@@ -122,14 +123,17 @@ def verify_symbol(symbol: str, rep: Report, today: str, check_cross: bool) -> No
         _check_ohlc(rep, symbol, iv, df)
         _check_gaps(rep, symbol, iv, df, expect)
         _check_jumps(rep, symbol, iv, df)
-        # 今日覆盖
+        # 今日覆盖：大周期为**起点标注**（label=left），末根 bin 只需覆盖 15:00
+        # 收盘即可——如 5m 末根 14:55（覆盖 14:55~15:00）为正常形态
         d = df.copy()
         d["ts"] = pd.to_datetime(d["ts"])
         t = d[d["ts"] >= today]
         if iv != "day" and len(t) > 0:
             last = t["ts"].max()
-            if last < pd.Timestamp(f"{today} 15:00"):
-                rep.add(f"{iv}/{symbol}: 今日只到 {last}（未到收盘）")
+            close_ts = pd.Timestamp(f"{today} 15:00")
+            covers_close = last + pd.Timedelta(minutes=expect) >= close_ts
+            if not covers_close and last < close_ts:
+                rep.add(f"{iv}/{symbol}: 今日只到 {last}（未覆盖收盘）")
         # 跨周期一致性（5m 聚合 vs 直接存储）——证明 resample 可靠
         if check_cross and iv in AGGREGABLE:
             df5 = load_bars_df(symbol, "5m")
@@ -155,7 +159,7 @@ def verify_symbol(symbol: str, rep: Report, today: str, check_cross: bool) -> No
 def main() -> int:
     parser = argparse.ArgumentParser(description="数据质量自动校验")
     parser.add_argument("--symbols", default="", help="逗号分隔品种（默认全部注册品种）")
-    parser.add_argument("--today", default=str(pd.Timestamp.now().date()), help="校验日期")
+    parser.add_argument("--today", default=str(today_beijing()), help="校验日期")
     parser.add_argument("--cross", action="store_true", help="做跨周期一致性校验（较慢）")
     args = parser.parse_args()
 

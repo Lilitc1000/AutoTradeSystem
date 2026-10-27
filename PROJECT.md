@@ -1,193 +1,275 @@
 # AutoTradeSystem · 项目说明
 
 期货自动交易系统：**多品种 · 多策略 · 回测实盘同构 · 无人值守全自动**。
-
 架构基线：DDD + port-adapter（复刻 doc_process_studio 分层约定）。
-- 用户说明书：`docs/user_manual.html`
-- 技术设计文档：`docs/design/technical_design.html`
 
-## 当前进度：M2-d 真连实现已完成（commit 见 git log）
+> **最后更新：2026-10-26**（数据管道 + K 线时间约定大修）。
+> 新会话请先读 §0 上手、§4 数据管道、**§9 重复劳动预警**——这三节能避免绝大多数返工。
 
-- **M0-a**：领域模型（五聚合根 + Signal）+ 领域服务（PositionSizer 四层取小 /
-  RiskEngine 硬规则 fail-closed）+ 应用层四端口 + BacktestBroker 最小回测闭环。
-- **M0-b**：PG 持久层（14 张表 ORM + alembic 0001 初始迁移）+ 4 进程骨架
-  （ProcessBase：信号处理/优雅退出/Redis 心跳）+ api_dashboard /healthz。
-- **M1**：事件驱动回测引擎（BacktestClock/MarketData/Engine + SignalPipeline
-  回测实盘共用）+ TrendATR 策略 + 两级指标（含 avg_loss_vs_budget 王牌指标）
-  + Parquet 数据层 + akshare 导入 + 参数扫描（≤2 参数）+ 回测 API。
-- **M2-a**：Redis 消息总线（md.bar/trade.order/signal.outcome）+ BarAggregator
-  （tick→bar）+ CTP 适配器骨架（mapping 纯函数全覆盖单测；真连待 M2-b）+
-  ReplayMarketData（Parquet 回放当实时行情）+ ShadowEngine（实盘链路无 IO，
-  影子成交复用 BacktestBroker）+ strategy_core/md_gateway 接线。
+---
 
-**影子模式端到端已验证**（12 年 rb 日线回放 → 总线 → strategy_core：
-120 个信号，EXECUTED/REJECTED(R07) 正常，权益 1,000,000→1,000,884）。
+## 0. 五分钟上手
 
-**M2-b 前置清单**（用户提供 SimNow 账号后）：
-1. 注册 SimNow（simnow.com.cn，手机号当天生效）→ 账号/密码配 .devcontainer/.env
-2. 容器装 `pip install openctp-ctp`（PyPI 包名；曾误试 `openctp` 不存在）
-3. **CTP locale 问题**：openctp_ctp import 时 glibc C++ facet abort
-   （locale::facet::_S_create_c_locale name not valid）。Dockerfile 已声明
-   locales + LANG=en_US.UTF-8；当前容器已热修（apt locales + locale-gen）。
-   联调时若仍 abort 需专项排查（localedef / glibc 版本）
-4. CTP 适配器补真连：CreateFtdcMdApi/TraderApi + spi 回调 + 登录/订阅/报单
-5. 影子 → SIM 切换：OrderPort 从 BacktestBroker 切 CtpTradeGateway
+| 想做的事 | 入口 |
+|---|---|
+| 在容器里跑命令/测试 | `ats.py exec "<命令>"`（见 §3） |
+| 跑历史行情导入 | §4.3 日常运维 SOP |
+| 看定时任务是否正常 | §5（maintenance 容器日志） |
+| 改前端图表 | §6（klinecharts v10，端口 8673） |
+| 写回测策略 | §7（注意 K 线时间约定，见 §4.4） |
+| 提交代码 | §10（Conventional Commits + husky） |
 
-## M2-b/c 已完成（2026-10-16 晚）
+**当前状态**：dev 分支领先 origin **15 个提交未推送**；近两年分钟历史已导入 86 个品种（见 §4.6）。
 
-**账号验证**：SimNow 账号 7x24 环境 CTP API 登录成功（BrokerID=9999，
-TradingDay=20261015）。**迁址根因**：SimNow 2025-06-19 迁址，旧前置
-180.168.146.187 停服；新前置：第一套(仿真) 182.254.243.31:30011/30001
-（跟随交易时段）、7x24 40011/40001（16:00~次日09:00）。
+---
 
-**openctp Python 绑定根治（patch 方案）**：
-- 根因（gdb+反汇编）：openctp_ctp SWIG 包装含
-  `static std::locale g_loc("zh_CN.GB18030")`，glibc 无此 locale 定义
-  （locales 包只到 GBK；LC_IDENTIFICATION codeset 校验无法满足）→
-  import 即 abort。试遍 locales/charmap/localedef/ICU/Py3.11/官方 so 无效。
-- 修复：二进制 patch `.so` 中 "zh_CN.GB18030" → "C"（等长 \0 填充），
-  脚本 `backend/scripts/ctp_probe/patch_gbk.sh`（Dockerfile build 阶段执行）。
-- 验证：patch 后 Python 绑定真实登录 SimNow 成功（py_login.py）。
+## 1. 项目定位与架构
 
-**CTP 已知问题（技术债）**：
-1. 中文字段乱码：patch 后 boost GBK→UTF8 退化为字节透传（品种名等中文乱码，
-   ID/数字字段不受影响）。根治需 openctp 上游修复或源码编译时替换 .i 中 locale 名。
-2. md+td 同时 import 的进程退出时可能 segfault（atexit 析构）；功能不受影响
-   （登录/行情/报单路径正常），verify_env 以输出判定容忍。
-3. 升级 openctp-ctp 版本必须重验 patch 匹配（字符串位置/内容可能变）。
+- 后端 Python 3.13 + FastAPI + SQLAlchemy + alembic；DDD 分层（domain / application / infrastructure / processes）
+- 前端 Vue 3 + Vite + TS（端口 8673）；图表 **klinecharts v10**
+- 存储：PostgreSQL + Redis；行情落盘 **Parquet**（`backend/data/bars/{周期}/{品种}.parquet`，gitignore）
+- 行情源：tqsdk（快期，实时 + 日线）+ 通达信本地导出（历史分钟，见 §4）
+- 交易：CTP / SimNow（`--mode sim`），见 §2 M2-b/c
 
-**环境固化（M2-c，保证容器重建不丢）**：
-- Dockerfile：locales + **uv 安装**（`uv pip install --system -i 阿里云源
-  -r pyproject.toml --extra ctp --group dev`，实测 61 秒装完 70 包，
-  pip 同量 12.5 分钟）+ openctp patch
-- pyproject.toml 是依赖唯一真相源（PEP 621 + PEP 735）；**改依赖流程**：
-  改 pyproject.toml → rebuild（层缓存只失效依赖层，改代码不触发）
-- 版本策略：范围版本（>= 约束）uv 解析——开发环境单源足够；
-  未来生产部署再引入 uv.lock 严格锁定（生成：`uv lock`）
-- startup.sh：仅做秒级 editable 注册（`pip3 install --no-deps -e .`）——
-  9p 挂载卷上容器内全量安装曾卡 10 分钟+，故依赖不进 startup
-- compose：build context 改 repo 根（Dockerfile COPY 脚本需要）+
-  repo 根 .dockerignore（排除 .git/data/__pycache__）
-- **重建流程**：`docker compose -f .devcontainer/docker-compose.devcontainer.yml
-  build app && up -d` → `docker exec devcontainer-app-1 bash
-  /workspace/backend/scripts/verify_env.sh`（5 项一键验证：CTP import /
-  alembic / pytest / SimNow 登录 / 回放影子链路）
-- 凭证在 .devcontainer/.env（gitignore）：SIMNOW_USER_ID/PASSWORD/APP_ID/
-  AUTH_CODE + CTP_BROKER_ID/MD_FRONT(40011)/TRADE_FRONT(40001)
+---
 
-## 开发环境：devcontainer（复刻 doc_process_studio 模式）
+## 2. 当前进度
 
-三服务：**app**（开发容器，/workspace 挂载本仓库）+ **db**（postgres:16-alpine）
-+ **redis**（redis:7-alpine）。app 容器 SSH 端口 **2223**（与 doc_process_studio
-的 2222 错开，两个项目可并行运行）。
+| 阶段 | 内容 | 状态 |
+|---|---|---|
+| M0-a/b | 领域模型 + 五聚合根 + PG 持久层 + 进程骨架 | ✅ |
+| M1 | 回测引擎 + TrendATR + Parquet 数据层 + 回测 API | ✅ |
+| M2-a | Redis 总线 + BarAggregator + CTP 骨架 + 影子链路 | ✅ |
+| M2-b/c | SimNow 真连 + openctp locale patch + 环境固化 | ✅ |
+| M2-d | CTP 真连（md_gateway/strategy_core） | ✅（真连实跑见 §2.1） |
+| M3 | 前端工作台：鉴权、行情中心、K 线/分时图、下单、设置页 | ✅ |
+| **数据** | **通达信两年分钟历史接入（86 品种 × 7 周期）** | ✅ 2026-10-26 |
 
-### 一次性启动（WSL 终端）
+### 2.1 遗留验证
+- CTP 真连实跑建议在日盘活跃期（9:00–15:00）观察 tick → 聚合 → 信号链路。
 
+---
+
+## 3. 开发环境与常用命令
+
+三服务 + 若干进程：**app**（开发容器，/workspace 挂载仓库，SSH **2223**）、**db**、**redis**；
+进程容器：md_gateway / tq_stream / maintenance / strategy_core / api_dashboard / frontend / trade_gateway（profile）。
+
+### 一次性启动
 ```bash
 cd /home/autotoll/repos/AutoTradeSystem
-python3 scripts/ensure_env.py --env dev    # 生成 .devcontainer/.env 密钥
+python3 scripts/ensure_env.py --env dev
 docker compose -f .devcontainer/docker-compose.devcontainer.yml up -d --build
 ```
 
-### 日常开发：ats.py（devbox 的 AutoTradeSystem 版）
-
-Windows 侧通过 SSH 2223 操作容器，容器内 /workspace 的修改直接落在
-WSL 文件系统上。**注意：Git Bash 会静默把 `/workspace` 这类参数转换成
-Windows 路径导致 SFTP ENOENT，调用前必须 `export MSYS_NO_PATHCONV=1`**
-（或路径用 `//workspace` 双斜杠写法）。
-
+### 日常（Windows 侧）
 ```bash
-export MSYS_NO_PATHCONV=1
+export MSYS_NO_PATHCONV=1     # 必须：否则 /workspace 被转成 Windows 路径 → SFTP ENOENT
 PY="C:/Users/autotoll/.workbuddy/binaries/python/envs/default/Scripts/python.exe"
-ATS="C:/Users/autotoll/.workbuddy/bin/ats.py"   # 主副本；repo scripts/ats.py 为同步副本
-
-"$PY" "$ATS" exec "cd backend && PYTHONPATH=src python3 -m pytest tests -q"   # 跑测试
-"$PY" "$ATS" exec "cd backend && PYTHONPATH=src python3 scripts/run_minimal_backtest.py"
-"$PY" "$ATS" exec "cd backend && alembic upgrade head"                        # 数据库迁移
-"$PY" "$ATS" exec "cd backend && PYTHONPATH=src python3 -m futures_trading.processes.md_gateway"  # 起进程
-"$PY" "$ATS" ls /workspace/backend               # 列目录
-"$PY" "$ATS" cat /workspace/backend/src/x.py     # 读文件
-"$PY" "$ATS" put 本地文件.py backend/src/远端.py  # 覆盖上传（绕开 UNC 限制）
-"$PY" "$ATS" sync                                # 增量镜像源码到本地 ats-mirror
+ATS="C:/Users/autotoll/.workbuddy/bin/ats.py"
+"$PY" "$ATS" exec "cd backend && PYTHONPATH=src python3 -m pytest tests -q"
+"$PY" "$ATS" exec "cd backend && PYTHONPATH=src python3 scripts/build_intervals.py --replace"
 ```
 
-### 容器内服务地址
-
-| 服务 | 容器内地址 | 宿主（WSL）地址 |
+### 容器内地址
+| 服务 | 容器内 | 宿主 |
 |---|---|---|
-| PostgreSQL | `db:5432`（用户/库 `autotrade`，密码见 `.devcontainer/.env`） | `127.0.0.1:5432` |
-| Redis | `redis:6379`（密码见 `.devcontainer/.env`） | `127.0.0.1:6379` |
-| api_dashboard（M2+） | `app:8000` | `127.0.0.1:8000` |
+| PostgreSQL | `db:5432` | 127.0.0.1:5432 |
+| Redis | `redis:6379` | 127.0.0.1:6379 |
+| api_dashboard | `app:8000` | 127.0.0.1:8000 |
+| 前端 | `frontend:8673` | 127.0.0.1:8673 |
 
-### 踩坑记录（2026-10-16）
+---
 
-1. **Git Bash MSYS 路径转换**：`ats.py ls /workspace` 的 `/workspace` 被转换成
-   Windows 路径 → SFTP 服务器返回 ENOENT。修复：`MSYS_NO_PATHCONV=1`。
-2. **SFTP 用 internal-sftp**：外部 sftp-server 在本环境不稳定，startup.sh
-   已固定 `Subsystem sftp internal-sftp`。
-3. **UNC 写限制**：WSL 9p 下不能覆盖/删除已存在文件（WorkBuddy 安全层同时
-   拦截删除）——devcontainer 方案的根本价值就在于绕开这一切。
-4. **startup.sh 不能用 `set -e`**：PID 1 下任何命令失败会杀死整个容器
-   （doc_process_studio 的教训）。
-5. **文件执行位（mode bit）**：`chmod +x` 过的脚本在 WSL/容器侧 git 会显示
-   modified（100644 → 100755），Windows 侧因 core.fileMode=false 看不见——
-   本仓库脚本统一 644（均由 bash/python 显式调用）；每次改动后以 **WSL 侧
-   git status** 为准。
-6. **sshd 不继承 compose environment**：SSH 会话里没有 DATABASE_URL——
-   ats.py 的 exec 已自动 source `.devcontainer/.env` 并按 compose 同款规则
-   重组装 DATABASE_URL / REDIS_URL。
-7. **容器内装依赖**：`sudo uv pip install --system -e . --group dev`
-   （`.[dev]` 语法 pip/uv 都不认 dependency-groups；系统 Python 需 sudo）。
-8. **async lazy load**：AsyncSession 访问 relationship 会抛 MissingGreenlet，
-   查询必须 eager load；集合用 selectinload（joinedload 一对多要求 .unique()）。
-9. **容器内 redis-cli/psql**：服务在独立容器，要显式 `-h redis` / `-h db`；
-   psql 不认 `postgresql+asyncpg://` 前缀，用 `${DATABASE_URL/+asyncpg/}` 转换。
-10. **openctp 安装**：PyPI 包名是 `openctp-ctp`（`openctp` 不存在），模块名
-    `openctp_ctp`；import 需容器 locale（见 M2-b 前置清单第 3 条）。
-11. **函数内相对 import 逃过静态检查**：mypy/import 诊断只覆盖模块级，
-    进程启动才炸（strategy_core 曾中招）——相对 import 一律写模块顶部。
-12. **ats.py exec + 后台进程**：`setsid ... &` 与前台命令混排时 SSH channel
-    读取会挂起（bash 非交互等 job）——起进程与跑任务分两次 exec；
-    后台进程必须 `< /dev/null > log 2>&1` 全重定向。
+## 4. 行情数据管道（核心，改动前必读）
 
-## 开发
+### 4.1 数据源对比与选型结论
 
-```bash
-pip install -e "backend[dev]"
-ruff check backend/                              # lint
-mypy backend/src                                 # 类型检查
-pytest backend/tests --cov=backend/src           # 测试 + 覆盖率
-python backend/scripts/run_minimal_backtest.py   # 最小回测闭环（合成数据，无外部依赖）
+| 源 | 能力 | 结论 |
+|---|---|---|
+| **通达信本地导出**（D:\ds） | 近两年全品种 1 分钟 + 日线 | **历史分钟的唯一免费完整源**（需客户端"盘后数据下载"） |
+| **期货通缓存**（D:\new_tdxqh\vipdoc\ds） | 近期窗口（客户端运行时） | 增量补充；**会滚动淘汰旧数据**，须及时合并 |
+| tqsdk（KQ.m） | 日线 10 年 + 实时；1m 仅约 1.5 个月（10000 根上限） | 日线/主力映射/持仓量/实时 |
+| akshare（新浪） | 每合约仅 1023 根 | 不可用于历史补全 |
+| 通达信公开协议 pytdx/mootdx | 期货通道**已失效** | 放弃（ExHQ 无响应，mootdx 官方标注失效） |
+
+**结论：历史分钟只能靠通达信客户端盘后下载（人工/半自动），日线与实时靠 tqsdk。**
+
+### 4.2 目录与二进制格式
+
 ```
+D:\ds\minline\{市场}#{合约}.lc1    1 分钟（市场码 28=CZCE 29=DCE 30=SHFE 47=CFFEX 66=GFEX）
+D:\ds\lday\{市场}#{合约}.day       日线
+```
+- `.lc1`（32B）：`u2 日期码((年-2004)*2048 + 月*100 + 日)` + `u2 时间码(时*60+分)` + `f4 OHLC` + `f4 成交额` + `i4 成交量` + `i4 保留`
+- `.day`（32B）：`i4 日期(YYYYMMDD)` + `f4 OHLC` + `f4 成交额` + `i4 成交量` + `i4 保留`
+- **无持仓量字段**（TDX 格式本身没有）；持仓量只存在于 tqsdk 来源行
 
-## 结构
+### 4.3 日常运维 SOP（盘后下载后）
+
+```
+1) 合并缓存 → 主库：  python analysis/merge_exec2.py        （幂等，可重复跑）
+2) 全量重建 1m：      python scripts/import_tdx.py --intervals 1m --full-replace
+3) 重建派生周期：      python scripts/build_intervals.py --replace
+```
+> 为什么必须 `--full-replace/--replace`：历史数据若含错误时间戳，merge 会残留错行（见 §4.4）。
+
+### 4.4 K 线时间约定（**最容易出错，已定标准**）
+
+统一采用 **tqsdk 约定 = 自然时间 + START 戳**（tqsdk 官方文档：`datetime` 为"K线起点时间"）。
+
+| 维度 | 通达信(TDX) | tqsdk/快期（本项目标准） | 转换（import_tdx 已完成） |
+|---|---|---|---|
+| 1m 戳含义 | **结束**时刻（首根 9:01、末根 23:00） | **开始**时刻（首根 9:00、末根 22:59） | TDX 戳 **−1 分钟** |
+| 夜盘归属 | 归到**交易日**日期（周五夜盘存在周一文件里） | **自然时间**（周五夜盘 = 周五 21:00） | 21:00 后的 bar **移回前一交易日自然日** |
+| 跨零点夜盘（金银 02:30） | — | 00:00–02:59 本就在当日凌晨 | **不移动** |
+| 大周期标注 | 按"60 分钟纯交易时间"切（10:00/11:15/14:15/15:00） | 自然整点、**起点标注** | resample **label="left"**（15m：09:00…10:00、10:30…；60m：09:00/10:00/11:00/13:00/14:00/21:00/22:00，与快期逐根一致） |
+
+- 日盘收盘过滤用 `hour < 21`（**不要**用 `<= 900`，会把国债 15:15 收盘截断）
+- 休盘 10:15–10:30 无成交 → 该区间无 bar 自动丢弃；历史上一度出现的"10:30 幽灵 bar"是 END/START 混存所致（1m 已归一干净，起点标注安全）
+
+### 4.5 主力连续：L8 + day 锚定
+
+- TDX：L0/L1/L2/L3 = 当月/下月/下季/隔季；**L7/L8/L9 = 主力连续系列**
+- 实测 **L8 ≡ tqsdk KQ.m 真主力**（日盘收盘吻合 97–100%），故导入以 L8 为主
+- **不能用"具体合约按日选成交量最大"拼早段**：早期真实主力（如 AP2601）未作为具体合约导出，会选到刚挂牌的非主力合约（实测 AP 假跳变 13.7%）
+- **day 锚定拼接**：逐日在全部候选（具体合约 + L0–L9）中选"分钟全日聚合 ≈ day 层 OHLC"的序列，保证分钟与日线严格对应
+
+### 4.6 覆盖率与已知限制
+
+- 86 品种 × 2024-10-28 ~ 2026-10-26；收盘与日线一致率 **82/86 ≥ 99%**，<90% 已清零
+- 剩余 bb 93.5 / wr 94.9 / RS 95.3 / fb 98.3：**TDX 侧无对应合约分钟数据**，不可修
+- 日线高低价未被分钟覆盖约 **2.3% 品种·日**：TDX L 系列分钟自身裁剪极值（PL 例：分钟比自家日线少 78 点），且无具体合约分钟文件（AP/PK 只有 L7/L8/L9），**不可修**
+- 剩余日期缺口：2024-10-25（无源）、2025-11-06（仅 PD/PT/RS）
+
+---
+
+## 5. 定时任务与常驻进程
+
+**maintenance 容器**（每日 16:30 北京时间；容器时区 UTC，代码用 `ZoneInfo("Asia/Shanghai")` 修正）：
+```
+pause tq_stream（释放订阅配额）
+  → backfill.py        只补 day/1m 缺口（--only-today --max-bars）
+  → resume tq_stream
+  → build_intervals.py 由 1m 本地聚合 3m/5m/15m/30m/60m/4h
+  → lifecycle.py       清理旧 tick/1m（保留 7 天）
+  → verify_data.py --cross
+```
+- **只拉 1m + day**，其余周期本地聚合（请求量降 75%+，避免限流超时）
+- tq_stream 常驻订阅 33 个品种 1m/5m 实时落盘
+- 已知坑：全量 `fetch_batched` 曾 3600s 超时被 kill；`data/bars` 曾有 root 属主文件 → `save_bars` 已改为临时文件 + `os.replace` 原子写
+
+---
+
+## 6. 前端
+
+- Vue 3 + Vite + Naive UI；图表 **klinecharts v10**（`frontend/src/components/KLineChart.vue`）
+- 页面：`/dashboard` 总览、`/market` 行情中心、`/market/:symbol` 详情（K 线 + 下单）、`/accounts`、`/login`、`/setup`
+- **悬停 OHLC 对齐**：用官方 `chart.convertFromPixel([{x,y}])` 取 `dataIndex`。
+  - ❌ 不要用 mousemove 坐标手工换算（曾按"bar 均匀分布 + 猜价格轴宽 58px"，系统性偏一根）
+  - ❌ 不要订阅 `onCrosshairChange` 取 `dataIndex`（v10 实际只传 `{x,y,paneId}`）
+- **分时图 x 轴 = 交易分钟坐标**（`lib/trading_sessions.ts` 的 `sessionLayout/toTradingMinute`）：
+  各时段首尾相接（休盘自动连接不留缺口）、间距按实际交易时长比例；
+  刻度只标时段起点 + 收盘（有夜盘：21:00/09:00/10:30/13:30/15:00；中金所：09:30/13:00/15:00）；
+  ❌ 不要用 ECharts `type:"time"` 轴（夜盘到 09:00 的真实 12 小时会拉长间隔）
+- **列表迷你走势与详情分时图同源**：后端 `today_closes` 按交易日取（含前一自然日夜盘，
+  见 `infrastructure/trading_sessions.py`）；❌ 不要按自然日零点截取（漏夜盘）
+- 验证方式：真实 Chromium + 真实数据，用 `convertToPixel` 定位第 N 根 K 线像素后移动鼠标，检查返回索引（新逻辑 5/5、旧逻辑 0/5）
+
+---
+
+## 7. 回测与策略
+
+用户既定偏好：**15 分钟 K 线做开仓信号 + 3 分钟确认 + 更大级别判断趋势**；多品种 + 多策略；
+震荡市高抛低吸、趋势市跟随持有。回测与实盘共用同一套策略/风控代码。
+
+**回测时间约定（务必遵守）**：
+- 采用 START 戳（与 tqsdk 一致）；每根 bar 信息区间 = `[ts, ts+周期)`，**close 产生于 ts+周期**
+- 防前视偏差：**当根 close 出信号 → 下一根 open 成交**，不要按标签时刻直接撮合
+- 不要混用通达信"交易时间小时线"与自然整点小时线（统计含义不同）
+
+---
+
+## 8. 踩坑清单
+
+### 环境 / devcontainer
+1. **Git Bash MSYS 路径转换**：`ats.py ls /workspace` 会被转成 Windows 路径 → `export MSYS_NO_PATHCONV=1`
+2. **UNC 写限制**：WSL 9p 下不能覆盖已存在文件 → 用 devcontainer 内修改
+3. **startup.sh 不能 `set -e`**：PID 1 下失败会杀掉整个容器
+4. **文件执行位**：chmod +x 会让 WSL 侧 git 显示 modified；脚本统一 644，以 WSL 侧 `git status` 为准
+5. **sshd 不继承 compose env**：ats.py exec 已自动 source `.devcontainer/.env`
+6. **`docker cp` 必须在 wsl 里执行**（Git Bash 侧 docker CLI 不存在，会静默失败）
+7. **前端 dev server 有 Vite Host 校验**：容器访问 `frontend:8673` 返回 403；Playwright 又禁止覆盖 Host 头
+
+### 数据
+8. TDX glob 前缀污染：`47#T*` 命中 TF/TL/TS → 解析后按品种精确过滤
+9. `pd.to_datetime` 需 `year/month/day/hour/minute` 列名
+10. **勿用 `save_bars` 覆盖既有 1m**（历史上曾毁掉 10321 根实时数据，data/ 在 gitignore 无备份）
+11. 期货通缓存**会滚动淘汰**，盘后须及时合并进 D:\ds
+
+### 前端 / 验证
+12. Vue 单文件改完要跑 `npx vue-tsc -b`（package.json 有 `type: module`，临时脚本用 `.cjs`）
+13. 浏览器验证环境：WSL 主机无 sudo → 在 devcontainer（root）`apt-get install` 依赖后拷 `.so` 到主机，用 `LD_LIBRARY_PATH` 启动 Playwright
+
+### CTP（M2-b/c）
+14. PyPI 包名 `openctp-ctp`（模块 `openctp_ctp`）；import 需 locale，已用二进制 patch（"zh_CN.GB18030"→"C"，脚本 `backend/scripts/ctp_probe/patch_gbk.sh`）
+15. 升级 openctp 版本必须重验 patch 匹配
+16. SimNow 2025-06 迁址：新前置 182.254.243.31:30011/30001（仿真）、40011/40001（7x24）
+
+---
+
+## 9. 重复劳动预警（新会话先查这里）
+
+| 可能重复做的事 | 结论 / 别再试 | 出处 |
+|---|---|---|
+| 想用 API 自动补全通达信期货历史 | **不可行**：ExHQ 已失效、akshare 仅 1023 根、tqsdk 1m 仅 1.5 个月 | §4.1 |
+| 又去核对"TDX 与 tqsdk 差一分钟" | 已定：TDX=END、tqsdk=START，导入统一 −1 分钟 | §4.4 |
+| 又去查"为什么最后一根是 23:00" | 已修：夜盘移回前一交易日自然日；现在最后一根应为 14:59 | §4.4 |
+| 又想用具体合约按日拼主力 | 会选到刚挂牌非主力（AP 假跳变 13.7%），必须用 L8 + day 锚定 | §4.5 |
+| 又去"修"分钟与日线价格不一致 | 82/86 ≥99%；剩余为 TDX 数据源限制，不可修 | §4.6 |
+| 又去改前端悬停价格错位 | 已用 `convertFromPixel` 修好并验证；勿改回手工换算 | §6 |
+| 又去查定时任务超时 | 已改为只拉 1m+day，其余本地聚合 | §5 |
+| 又去排查 parquet PermissionError | 已用原子写根治；容器已 1000:1000 | §5 |
+| 又去问"该用哪种 K 线时间标准" | 用 tqsdk START 约定，全链路一致 | §4.4 / §7 |
+
+---
+
+## 10. 提交与分支规范
+
+- **Conventional Commits** + husky/commitlint；作用域：`frontend|backend|chat|skill|incident-report|knowledge-base|auth|infra`
+- ⚠️ subject **不能以全大写开头**（如 "TDX ..." 会被 `subject-case` 拦截，已踩过）
+- 用户偏好：**少量大 commit**（一个完整逻辑变更），修 bug 可 `--amend` 并入同主题的未推送提交
+- 分支：`dev` 为工作分支（当前领先 origin 15 个提交，待 `git push origin dev`）
+
+---
+
+## 11. 结构
 
 ```
 backend/src/futures_trading/
-├── common/       # Price/Quantity/Money（Decimal）+ 通用错误
-└── trading/
-    ├── domain/
-    │   ├── model/    # 聚合根：Instrument/Strategy/StrategyInstance/Order/Position/Portfolio
-    │   └── service/  # PositionSizer（四层取小）/ RiskEngine（硬规则 fail-closed）
-    ├── application/  # ports.py 端口定义 / dtos.py（Bar/OrderCommand）
-    └── infrastructure/backtest/  # BacktestBroker 虚拟账户 + 模拟撮合 / SlippageModel
+├── common/            # Price/Quantity/Money + 设置/加密/品种注册表
+├── trading/
+│   ├── domain/        # 聚合根 + 领域服务（PositionSizer/RiskEngine）
+│   ├── application/   # ports.py / dtos.py
+│   └── infrastructure/# parquet_store（行情落盘）/ backtest
+├── processes/         # md_gateway / tq_stream / maintenance / strategy_core / api_dashboard
+frontend/src/
+├── components/KLineChart.vue（klinecharts v10）
+├── views/（Dashboard/Market/Symbol/Accounts/Login/Setup）
 ```
 
-## 设计原则（详见设计文档第 1 章）
+**设计原则**：
+1. 单一 domain 核心、双端口适配——回测与实盘共用策略/风控
+2. 风控前置 fail-closed——违反不变量即拒绝
+3. 策略与组合分层——实例只产意图，组合统一裁决净敞口
+4. 显式状态优于隐式假设——订单状态机 + 重启对账
+5. 可观测即默认——信号与风控拒绝全量落库
 
-1. 单一 domain 核心，双端口适配——回测与实盘共用同一套策略/风控代码
-2. 风控前置，fail-closed——违反不变量即拒绝，状态未知默认拒绝开仓
-3. 策略与组合分层——StrategyInstance 只产意图，Portfolio 统一裁决净敞口
-4. 显式状态优于隐式假设——订单状态机 + 重启强制对账，无单例全局状态
-5. 可观测即默认——每个信号、每次风控拒绝全量落库
+---
 
-## 下一步：M3（前端）
+## 12. 下一步
 
-M2 全部完成（a 骨架 / b 账号 / c 环境 / d 真连）。**仅剩真连实跑验证**
-（日盘 9:00-15:00 做市活跃期）——代码层已完成，账号已在 .env：
-1. `--source ctp` 收真实 tick → 聚合 → 总线 → strategy_core 影子决策
-2. `--mode sim` 真实报单 → SimNow 成交回报 → 持仓应用
-3. 若仍 0 tick：查 SimNow 做市/账号限制（已排除代码层，见上）
-
-M3：前端 dashboard（回测报告/曲线/持仓/信号）+ settings 页
-（SimNow 凭证从 .env 迁入 system_secrets 加密存储，复刻 DPS 模式）
+1. `git push origin dev`（15 个未推送提交）
+2. CTP 真连日盘实跑观察（§2.1）
+3. 回测策略落地（遵循 §7 时间约定）；若需更长历史，考虑商业数据源（米筐/掘金）或自建 CTP 行情收集
+4. 可选：把"盘后下载 → merge → import"半自动化（客户端 UI 自动化/本地代理 127.0.0.1:7709 待验证）

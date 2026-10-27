@@ -17,6 +17,7 @@ dependencies = [
   "pandas>=2.2",
   "pyarrow>=15.0",
   "tqsdk>=3.0",  # 天勤行情源（真主力连续；M2-b CTP 为可选依赖）
+  "pytdx>=1.72",  # 通达信扩展行情（ExHq 7727）——定时任务主数据源，匿名无配额
 ]
 
 [dependency-groups]
