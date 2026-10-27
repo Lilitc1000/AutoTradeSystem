@@ -12,12 +12,15 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
+import numpy as np
 import pandas as pd
 from fastapi import APIRouter, HTTPException, Query
 
+from ...common.beijing_time import pd_now_beijing
 from ...common.instrument_registry import get_instrument, known_symbols
 from ..infrastructure.messaging.bus import MessageBus
 from ..infrastructure.parquet_store import list_symbols, load_bars_df, resample_bars
+from ..infrastructure.trading_sessions import static_has_night
 
 router = APIRouter(prefix="/api/market", tags=["market"])
 
@@ -75,14 +78,71 @@ async def list_instruments() -> dict[str, Any]:
                 change_pct = round((last_close - prev_close) / prev_close * 100, 2)
             closes = [_f(c) for c in df["close"].tail(30).tolist()]
             closes = [c for c in closes if c is not None]
-        # 当日分钟线收盘序列（分时图/列表走势预览用——分时图按定义只显示当日）
+        # 当日分时收盘序列（列表走势预览 + 分时图同源）
+        # ⚠️ 必须按**交易日**取（含夜盘）：夜盘发生在前一自然日 21:00 起，
+        # 按自然日零点截取会漏掉夜盘 → 列表走势与详情分时图不一致。
         today_closes: list[float] = []
+        today_ts: list[str] = []
+        day_start_iso: str | None = None
+        has_night: bool | None = None
         df5 = load_bars_df(symbol, "5m")
         if df5 is not None and not df5.empty:
-            today = pd.Timestamp.now().normalize()
-            ts = pd.to_datetime(df5["ts"])
-            today_closes = [_f(c) for c in df5.loc[ts >= today, "close"].tolist()]
-            today_closes = [c for c in today_closes if c is not None]
+            ts5 = pd.to_datetime(df5["ts"])
+            hours = ts5.dt.hour
+            # has_night 数据驱动：近 14 天分钟数据里是否存在 21:00 后/凌晨的 bar
+            # （比硬编码品种表可靠——新品种/无夜盘品种自动正确，如红枣 CJ）
+            recent_mask = ts5 >= ts5.max() - pd.Timedelta(days=14)
+            if bool(recent_mask.any()):
+                has_night = bool(
+                    ((hours[recent_mask] >= 21) | (hours[recent_mask] < 3)).any()
+                )
+            # 交易日归属（数据驱动）：**交易日 = 有日盘的自然日**；夜盘 bar（21:00 后）
+            # 归属**下一个交易日**——周五晚夜盘 → 下周一，跨周末/节假日天然正确。
+            # ❌ 勿用"自然日 +1"：周五夜盘会被错归到周六。
+            dates = ts5.dt.normalize()
+            # 交易日集合 = 有日盘的自然日 ∪ **夜盘归属日**（夜盘归下一个交易日；
+            # 若新交易日刚开夜盘还没有日盘，则取 date+1——否则夜盘进行中时
+            # 今日数据会被整段忽略，分时图显示上一交易日）
+            day_dates = np.sort(dates[(hours >= 3) & (hours < 21)].unique())
+            night_dates = np.sort(dates[hours >= 21].unique())
+            extra: list = []
+            for d in night_dates:
+                pos = int(np.searchsorted(day_dates, d, side="right"))
+                extra.append(day_dates[pos] if pos < len(day_dates) else d + pd.Timedelta(days=1))
+            extra_arr = (
+                np.array(extra, dtype="datetime64[ns]")
+                if extra
+                else np.array([], dtype="datetime64[ns]")
+            )
+            tdays_idx = np.unique(
+                np.concatenate([day_dates.astype("datetime64[ns]"), extra_arr])
+            )
+            if len(tdays_idx):
+                pos_ge = tdays_idx.searchsorted(dates.values, side="left")
+                pos_gt = tdays_idx.searchsorted(dates.values, side="right")
+                use = np.where((hours >= 21).values, pos_gt, pos_ge)
+                ok = use < len(tdays_idx)
+                tdays = pd.Series(
+                    tdays_idx[np.where(ok, use, 0)], index=df5.index
+                ).where(ok)
+                # ⚠️ 必须用北京时间：容器时区为 UTC，pd.Timestamp.now() 会
+                # 差 8 小时（夜盘 21:00-23:00 在 UTC 是 13:00-15:00，判断失效）
+                now = pd_now_beijing()
+                pos_t = tdays_idx.searchsorted(
+                    now.normalize().to_datetime64(),
+                    side="right" if now.hour >= 21 else "left",
+                )
+                target = tdays_idx[min(pos_t, len(tdays_idx) - 1)]
+                prior = tdays_idx[tdays_idx < target]
+                pick = target if (tdays == target).any() else (prior[-1] if len(prior) else None)
+                if pick is not None and (target - pick) <= pd.Timedelta(days=10):
+                    picked = df5.loc[tdays == pick].sort_values("ts")
+                    today_closes = [_f(c) for c in picked["close"].tolist()]
+                    today_closes = [c for c in today_closes if c is not None]
+                    today_ts = [str(t) for t in picked["ts"].tolist()]
+                    day_start_iso = str(pick)  # 交易日 0 点
+        if has_night is None:
+            has_night = static_has_night(symbol)
         items.append(
             {
                 "symbol": symbol,
@@ -96,6 +156,9 @@ async def list_instruments() -> dict[str, Any]:
                 "change_pct": change_pct,
                 "closes": closes,
                 "today_closes": today_closes,
+                "today_ts": today_ts,
+                "day_start": day_start_iso,
+                "has_night": has_night,
                 "has_minute": symbol in minute_symbols,
             }
         )

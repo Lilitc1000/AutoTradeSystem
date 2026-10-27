@@ -226,6 +226,36 @@ def run(symbols: list[str], intervals: list[str]) -> int:
     last_bar_ts: dict[tuple[str, str], str] = {}
     last_push = 0.0
     persist = os.getenv("ATS_PERSIST_MIN1", "1") == "1"
+
+    def _persist_row(row: Any, symbol: str, interval: str, minutes: int) -> None:
+        """推送 + 落盘单根 bar（append_bars 按 ts 去重，重复写幂等）。"""
+        payload = _bar_payload(row, symbol, minutes, _tq_symbol(symbol))
+        publish(f"md.bar.{symbol}", payload)
+        if not persist:
+            return
+        try:
+            from futures_trading.common.types import Price, Quantity
+            from futures_trading.trading.application.dtos import Bar
+
+            append_bars(
+                [
+                    Bar(
+                        symbol=symbol,
+                        interval_minutes=minutes,
+                        ts=_to_beijing(row["datetime"]).to_pydatetime(),
+                        open=Price(str(row["open"])),
+                        high=Price(str(row["high"])),
+                        low=Price(str(row["low"])),
+                        close=Price(str(row["close"])),
+                        volume=Quantity(str(row["volume"])),
+                        contract=_tq_symbol(symbol),
+                    )
+                ],
+                symbol,
+                interval,
+            )
+        except Exception as exc:  # noqa: BLE001 落盘失败不影响推送
+            logger.warning("bar 落盘失败 %s %s: %s", symbol, interval, str(exc)[:80])
     try:
         # 启动即推初值（is_changing 只捕捉变化——不推初值则休市时段前端无行情）
         for symbol, quote in quotes.items():
@@ -279,40 +309,23 @@ def run(symbols: list[str], intervals: list[str]) -> int:
             # （实测 5 分钟 0 次——datetime 列的变化不被 field 级检测捕获），
             # 故用无字段的整体变化检测 + ts 去重（未生成新 bar 时不会重复落盘）。
             for (symbol, interval), kl in klines.items():
-                if not api.is_changing(kl) or len(kl) < 2:
+                if len(kl) < 2:
                     continue
-                ts_prev = str(kl.iloc[-2]["datetime"])
-                if ts_prev == last_bar_ts.get((symbol, interval)):
-                    continue
-                last_bar_ts[(symbol, interval)] = ts_prev
-                row = kl.iloc[-2]
                 minutes = INTERVAL_SECONDS[interval] // 60
-                payload = _bar_payload(row, symbol, minutes, _tq_symbol(symbol))
-                publish(f"md.bar.{symbol}", payload)
-                if persist:
-                    try:
-                        from futures_trading.common.types import Price, Quantity
-                        from futures_trading.trading.application.dtos import Bar
-
-                        append_bars(
-                            [
-                                Bar(
-                                    symbol=symbol,
-                                    interval_minutes=minutes,
-                                    ts=_to_beijing(row["datetime"]).to_pydatetime(),
-                                    open=Price(str(row["open"])),
-                                    high=Price(str(row["high"])),
-                                    low=Price(str(row["low"])),
-                                    close=Price(str(row["close"])),
-                                    volume=Quantity(str(row["volume"])),
-                                    contract=_tq_symbol(symbol),
-                                )
-                            ],
-                            symbol,
-                            interval,
-                        )
-                    except Exception as exc:  # noqa: BLE001 落盘失败不影响推送
-                        logger.warning("bar 落盘失败 %s %s: %s", symbol, interval, str(exc)[:80])
+                # a) 新 bar 出现 → 落盘上一根（此时它已定稿，值不再变）
+                if api.is_changing(kl):
+                    ts_prev = str(kl.iloc[-2]["datetime"])
+                    if ts_prev != last_bar_ts.get((symbol, interval)):
+                        last_bar_ts[(symbol, interval)] = ts_prev
+                        _persist_row(kl.iloc[-2], symbol, interval, minutes)
+                # b) 兜底：周期性 upsert **当前最后一根**——收盘最后一根
+                #    （如夜盘 22:59、日盘 14:59）永远不会等来"下一根"触发，
+                #    历史上一整天都缺末根；写入进行中的 bar 也让分时图实时推进
+                if force:
+                    ts_last = str(kl.iloc[-1]["datetime"])
+                    if ts_last != last_bar_ts.get((symbol, interval)):
+                        last_bar_ts[(symbol, interval)] = ts_last
+                        _persist_row(kl.iloc[-1], symbol, interval, minutes)
     except KeyboardInterrupt:
         logger.info("tq_stream 收到退出信号")
     finally:
@@ -327,9 +340,19 @@ def main() -> int:
     parser.add_argument("--intervals", default="1m,5m", help="K 线周期")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [tq_stream] %(message)s")
-    known = set(known_symbols())
-    symbols = [s for s in args.symbols.split(",") if s and s in known] or sorted(known)
-    skipped = [s for s in args.symbols.split(",") if s and s not in known]
+    known = sorted(known_symbols())
+    # 大小写不敏感匹配：注册表的品种有大小写之分（rb 小写、TA 大写），
+    # 配置里写错大小写会被静默跳过（实测 33 个只订阅到 16 个）
+    by_lower = {s.lower(): s for s in known}
+    wanted = []
+    skipped = []
+    for raw in args.symbols.split(","):
+        s = raw.strip()
+        if not s:
+            continue
+        hit = s if s in by_lower.values() else by_lower.get(s.lower())
+        (wanted if hit else skipped).append(hit or s)
+    symbols = wanted or known
     if skipped:
         logger.warning("跳过未注册品种（大小写/目录不符）：%s", ",".join(skipped))
     intervals = [i for i in args.intervals.split(",") if i in INTERVAL_SECONDS]

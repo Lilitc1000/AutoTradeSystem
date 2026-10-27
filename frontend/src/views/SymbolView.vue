@@ -11,8 +11,7 @@ import OrderBook from "../components/OrderBook.vue";
 import OrderPanel from "../components/OrderPanel.vue";
 import { changeClass, fmt, fmtPct } from "../lib/order";
 import type { TickPoint } from "../stores/market";
-import { currentTradingDay, tradingDayRange } from "../lib/trading_sessions";
-import type { BarRow } from "../api/market";
+import { currentTradingDay } from "../lib/trading_sessions";
 
 const route = useRoute();
 const market = useMarketStore();
@@ -39,50 +38,99 @@ const bars = computed(() => market.bars[`${symbol.value}@${interval.value}`] ?? 
 /** 当前（或最近一个）交易日的起止——含夜盘（夜盘归属下一交易日）。 */
 const tradingDay = computed(() => currentTradingDay(symbol.value));
 
-const tickPoints = computed<TickPoint[]>(() => {
+/** 分时数据 + 其所属交易日 0 点（回退到往日时同步变化，供 x 轴定位）。
+ * 交易日归属数据驱动：**交易日 = 有日盘的自然日**；夜盘 bar（21:00 后）归属
+ * **下一个交易日**——周五晚夜盘 → 下周一，跨周末/节假日天然正确。
+ * ⚠️ 勿用"自然日 +1/日历回退"：周五夜盘会被错归到周六、周一漏夜盘。
+ */
+const intraday = computed<{ points: TickPoint[]; dayStart: number }>(() => {
   const { start, end } = tradingDay.value;
+  const target0 = currentTradingDay(symbol.value).base; // 当前交易日 0 点
   // 实时 tick：取当前交易日区间内（订阅起积累的序列）
-  const ticks = (market.tickSeries[symbol.value] ?? []).filter((p) => p.ts >= start && p.ts <= end);
-  if (ticks.length > 0) return ticks;
-  // 回退：无实时 tick（非盘中/未订阅）→ 用**当前交易日**的 5m/1m K 线合成
-  //（含夜盘；若该交易日确无数据，再回落到最近一个有数据的交易日）
-  const inRange = (arr: BarRow[]) =>
-    arr.filter((b) => {
-      const t = new Date(b.ts).getTime();
-      return t >= start && t <= end;
+  const rawTicks = (market.tickSeries[symbol.value] ?? []).filter((p) => p.ts >= start && p.ts <= end);
+  if (rawTicks.length > 0) {
+    // tick.volume 是快照的**当日累计成交量** → 差分为分钟量（量副图口径）；
+    // avg 优先用 tqsdk 官方当日均价（=累计成交额/累计量），缺失时用
+    // Σ(价×量)/Σ(量) 累计近似（分时均价线 = VWAP，开盘重置）
+    let prevCum: number | null = null;
+    let cumPV = 0;
+    let cumV = 0;
+    const points = rawTicks.map((t) => {
+      const cum = t.volume ?? 0;
+      const vol = prevCum !== null && cum >= prevCum ? cum - prevCum : 0;
+      prevCum = cum;
+      let avg: number | null;
+      if (t.avg !== null && t.avg !== undefined) {
+        avg = t.avg;
+      } else {
+        cumPV += t.price * vol;
+        cumV += vol;
+        avg = cumV > 0 ? cumPV / cumV : null;
+      }
+      return { ...t, volume: vol, avg };
     });
-  const bars5 = inRange(market.bars[`${symbol.value}@5m`] ?? []);
-  const source = bars5.length > 0 ? bars5 : inRange(market.bars[`${symbol.value}@1m`] ?? []);
-  const mapped = source.map((b) => ({
-    ts: new Date(b.ts).getTime(),
-    price: Number(b.close),
-    avg: null,
-    volume: Number(b.volume) || 0,
-  }));
-  if (mapped.length > 0) return mapped;
-  // 当前交易日确实无数据（如休市/未导入）→ 显示最近一个交易日（最多回溯 7 天）
-  for (let back = 1; back <= 7; back += 1) {
-    const d = new Date(start - back * 86_400_000);
-    const r = tradingDayRange(symbol.value, d);
-    const arr = [
-      ...(market.bars[`${symbol.value}@5m`] ?? []),
-      ...(market.bars[`${symbol.value}@1m`] ?? []),
-    ].filter((b) => {
-      const t = new Date(b.ts).getTime();
-      return t >= r.start && t <= r.end;
-    });
-    if (arr.length > 0) {
-      return arr
-        .sort((a, b) => new Date(a.ts).getTime() - new Date(b.ts).getTime())
-        .map((b) => ({
-          ts: new Date(b.ts).getTime(),
-          price: Number(b.close),
-          avg: null,
-          volume: Number(b.volume) || 0,
-        }));
-    }
+    return { points, dayStart: target0 };
   }
-  return [];
+  const all = [...(market.bars[`${symbol.value}@1m`] ?? []), ...(market.bars[`${symbol.value}@5m`] ?? [])];
+  if (all.length === 0) return { points: [], dayStart: target0 };
+  // 交易日集合 = 有日盘的自然日 ∪ **夜盘归属日**（夜盘归下一个交易日；若新交易日
+  // 刚开夜盘还没有日盘，则 date+1——否则夜盘进行中时今日数据被整段忽略）
+  const midn = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const dayDates = [
+    ...new Set(
+      all
+        .filter((b) => {
+          const h = new Date(b.ts).getHours();
+          return h >= 3 && h < 21;
+        })
+        .map((b) => midn(new Date(b.ts))),
+    ),
+  ].sort((a, b) => a - b);
+  if (dayDates.length === 0) return { points: [], dayStart: target0 };
+  /** 夜盘 bar 的自然日 → 所属交易日 0 点 */
+  const nightTd = (date: number): number => dayDates.find((x) => x > date) ?? date + 86_400_000;
+  const tdSet = new Set<number>(dayDates);
+  for (const b of all) {
+    const d = new Date(b.ts);
+    if (d.getHours() >= 21) tdSet.add(nightTd(midn(d)));
+  }
+  const tdays = [...tdSet].sort((a, b) => a - b);
+  /** bar 时间戳 → 所属交易日 0 点 */
+  const tdOf = (t: number): number | null => {
+    const d = new Date(t);
+    const date = midn(d);
+    const h = d.getHours();
+    if (h >= 21) return nightTd(date); // 夜盘 → 下一个交易日
+    if (h < 3) return dayDates.find((x) => x >= date) ?? null; // 凌晨延续夜盘 → 当日
+    return dayDates.includes(date) ? date : null;
+  };
+  // 目标交易日：优先当前时刻所属交易日（currentTradingDay 已处理 20 点后算次日），
+  // 无数据（休市/尚未开始）时回落到最近一个更早的交易日
+  let target: number = target0;
+  if (!tdays.includes(target)) {
+    const earlier = tdays.filter((d) => d <= target0);
+    if (earlier.length === 0) return { points: [], dayStart: target0 };
+    target = earlier[earlier.length - 1];
+  }
+  const picked = all
+    .filter((b) => tdOf(new Date(b.ts).getTime()) === target)
+    .sort((a, b) => new Date(a.ts).getTime() - new Date(b.ts).getTime());
+  // 分时均价线（VWAP）= 当日累计成交额 ÷ 累计成交量；分钟数据无成交额，
+  // 用 Σ(close×vol)/Σ(vol) 累计近似（每日开盘重置）
+  let cumPV = 0;
+  let cumV = 0;
+  const points = picked.map((b) => {
+    const vol = Number(b.volume) || 0;
+    cumPV += Number(b.close) * vol;
+    cumV += vol;
+    return {
+      ts: new Date(b.ts).getTime(),
+      price: Number(b.close),
+      avg: cumV > 0 ? cumPV / cumV : null,
+      volume: vol,
+    };
+  });
+  return { points, dayStart: target };
 });
 const prevClose = computed(() => {
   if (quote.value?.prev_close !== null && quote.value?.prev_close !== undefined && quote.value.prev_close !== "") {
@@ -110,8 +158,9 @@ async function _load() {
   await Promise.all([market.refreshQuote(symbol.value), account.refresh()]);
   if (instrument.value === null) await market.loadInstruments();
   const result = await market.loadBars(symbol.value, interval.value);
-  // 5m 一并加载：分时图无实时 tick 时的回退数据源
-  if (interval.value !== "5m") await market.loadBars(symbol.value, "5m");
+  // 1m 一并加载：分时图无实时 tick 时的回退数据源（量副图需逐分钟粒度，
+  // 只有 5m 时量柱会 5 分钟一根）
+  if (interval.value !== "1m") await market.loadBars(symbol.value, "1m");
   barsHint.value = result?.bars.length === 0 ? (result.hint ?? "暂无数据") : null;
 }
 
@@ -175,7 +224,13 @@ onUnmounted(() => market.stopWatch());
           </div>
         </div>
 
-        <TimeShareChart v-if="chartMode === 'timeshare'" :points="tickPoints" :prev-close="prevClose" :symbol="symbol" />
+        <TimeShareChart
+          v-if="chartMode === 'timeshare'"
+          :points="intraday.points"
+          :day-start="intraday.dayStart"
+          :prev-close="prevClose"
+          :symbol="symbol"
+        />
         <template v-else>
           <KLineChart
             v-if="bars.length > 0"

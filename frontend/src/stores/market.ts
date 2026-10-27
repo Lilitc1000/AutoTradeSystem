@@ -4,6 +4,7 @@ import { defineStore } from "pinia";
 import { ref } from "vue";
 import { marketApi, quotesBatch, type BarRow, type InstrumentItem, type QuoteSnapshot } from "../api/market";
 import { subscribeStream } from "../api/stream";
+import { setNightOverride } from "../lib/trading_sessions";
 
 export interface TickPoint {
   ts: number;
@@ -29,6 +30,10 @@ export const useMarketStore = defineStore("market", () => {
     error.value = null;
     try {
       instruments.value = (await marketApi.instruments()).instruments;
+      // 后端数据驱动的夜盘标志 → 注册到时段表（红枣 CJ 等无夜盘品种自动正确）
+      for (const it of instruments.value) {
+        if (typeof it.has_night === "boolean") setNightOverride(it.symbol, it.has_night);
+      }
     } catch (e) {
       error.value = e instanceof Error ? e.message : String(e);
     } finally {

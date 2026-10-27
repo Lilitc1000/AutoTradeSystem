@@ -12,7 +12,11 @@
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import * as echarts from "echarts";
 import { fmt } from "../lib/order";
-import { sessionRange, sessionTicks } from "../lib/trading_sessions";
+import {
+  fmtClock,
+  sessionLayout,
+  toTradingMinute,
+} from "../lib/trading_sessions";
 
 export interface TickPoint {
   ts: number; // epoch ms
@@ -26,6 +30,8 @@ const props = defineProps<{
   prevClose: number | null;
   height?: number;
   symbol: string;
+  /** 所属交易日 0 点（epoch ms）——父组件回溯往日时必须传实际数据所属交易日；缺省按当前时刻推算。 */
+  dayStart?: number;
 }>();
 
 const dom = ref<HTMLDivElement | null>(null);
@@ -54,9 +60,26 @@ function _render() {
   const up = props.prevClose !== null && last >= props.prevClose;
   const lineColor = up ? UP : DOWN;
 
-  // 固定时段 x 轴（按品种的交易所规则，不随行情到哪显示到哪）
-  const range = sessionRange(props.symbol, new Date(pts[0].ts));
-  const ticks = sessionTicks(props.symbol, new Date(pts[0].ts));
+  // x 轴用「交易分钟」坐标：各时段首尾相接（休盘被压缩 → 曲线自动连接、不留缺口），
+  // 间距按**实际交易时长**比例——夜盘到次日 09:00 不再按真实 12 小时拉长，
+  // 只有夜盘开到 02:30 的品种（au/ag/sc）夜盘段才显得长。
+  const layout = sessionLayout(props.symbol);
+  /** 交易分钟 → 时钟（HH:MM）：在所属交易时段内线性还原。 */
+  const clockAt = (idx: number): string => {
+    for (const s of layout.spans) {
+      if (idx >= s.fromIdx && idx <= s.toIdx) return fmtClock(s.startClock + (idx - s.fromIdx));
+    }
+    return "";
+  };
+  // dayStart = 交易日 0 点（midnight）——父组件回溯往日时必须传实际数据所属的交易日
+  const mapped = pts
+    .map((p) => ({ p, x: toTradingMinute(props.symbol, p.ts) }))
+    .filter((e) => e.x !== null)
+    .sort((a, b) => (a.x as number) - (b.x as number));
+  if (mapped.length === 0) {
+    chart.clear();
+    return;
+  }
 
   chart.setOption(
     {
@@ -67,25 +90,27 @@ function _render() {
       ],
       xAxis: [
         {
-          type: "time",
+          type: "value",
           gridIndex: 0,
-          min: range.min,
-          max: range.max,
+          min: 0,
+          max: layout.total,
           axisLabel: {
             color: "#8a8f99",
             fontSize: 10,
-            customValues: ticks,
+            customValues: layout.ticks.map((t) => t.idx),
             formatter: (v: number) => {
-              const d = new Date(v);
-              return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+              const t = layout.ticks.find((x) => Math.abs(x.idx - v) < 1e-6);
+              return t ? t.label : "";
             },
           },
           axisLine: { lineStyle: { color: "#232a35" } },
           splitLine: { show: false },
         },
         {
-          type: "time",
+          type: "value",
           gridIndex: 1,
+          min: 0,
+          max: layout.total,
           axisLabel: { show: false },
           axisLine: { lineStyle: { color: "#232a35" } },
           splitLine: { show: false },
@@ -123,22 +148,7 @@ function _render() {
               { offset: 1, color: "rgba(0,0,0,0)" },
             ]),
           },
-          data: pts.map((p) => [p.ts, p.price]),
-          markLine: {
-            silent: true,
-            symbol: "none",
-            label: { color: "#8a8f99", fontSize: 10, position: "insideEndTop" },
-            data:
-              props.prevClose !== null
-                ? [
-                    {
-                      yAxis: props.prevClose,
-                      lineStyle: { color: "#8a8f99", type: "dashed", width: 1 },
-                      label: { formatter: `昨收 ${fmt(props.prevClose)}` },
-                    },
-                  ]
-                : [],
-          },
+          data: mapped.map((e) => [e.x as number, e.p.price]),
         },
         {
           name: "均价",
@@ -147,18 +157,37 @@ function _render() {
           yAxisIndex: 0,
           showSymbol: false,
           lineStyle: { color: "#e8a13a", width: 1 },
-          data: pts.filter((p) => p.avg !== null).map((p) => [p.ts, p.avg as number]),
+          data: mapped
+            .filter((e) => e.p.avg !== null)
+            .map((e) => [e.x as number, e.p.avg as number]),
         },
         {
           name: "成交量",
           type: "bar",
           xAxisIndex: 1,
           yAxisIndex: 1,
-          data: pts.map((p) => ({
-            value: [p.ts, p.volume ?? 0],
+          data: mapped.map((e) => ({
+            value: [e.x as number, e.p.volume ?? 0],
             itemStyle: { color: "#3d6a99" },
           })),
           barWidth: 2,
+        },
+        {
+          // 均量线：当日开盘至当前的**累计平均每分钟成交量**（SUM(VOL,0)/根数，
+          // 与均价线 VWAP 口径对偶，通达信"日内均量"口径）
+          name: "均量",
+          type: "line",
+          xAxisIndex: 1,
+          yAxisIndex: 1,
+          showSymbol: false,
+          lineStyle: { color: "#e8a13a", width: 1 },
+          data: (() => {
+            let cum = 0;
+            return mapped.map((e, i) => {
+              cum += e.p.volume ?? 0;
+              return [e.x as number, cum / (i + 1)];
+            });
+          })(),
         },
       ],
       tooltip: {
@@ -167,7 +196,19 @@ function _render() {
         borderColor: "#2a3441",
         textStyle: { color: "#c8cdd5", fontSize: 11 },
         axisPointer: { type: "cross", label: { backgroundColor: "#2a3441" } },
-        valueFormatter: (v: number | string) => (typeof v === "number" ? fmt(v) : String(v)),
+        // x 现在是"交易分钟"，需还原成时钟显示
+        formatter: (params: unknown) => {
+          const arr = Array.isArray(params) ? params : [params];
+          const first = arr[0] as { value: [number, number] } | undefined;
+          if (!first) return "";
+          const lines = arr
+            .map((p) => {
+              const q = p as { seriesName: string; value: [number, number] };
+              return `${q.seriesName} ${fmt(q.value[1])}`;
+            })
+            .join("<br/>");
+          return `${clockAt(first.value[0])}<br/>${lines}`;
+        },
       },
     },
     { replaceMerge: ["series"] },

@@ -12,6 +12,12 @@ export interface InstrumentItem {
   change_pct: number | null;
   closes?: number[];
   today_closes?: number[];
+  /** 与 today_closes 一一对应的时间戳（ISO）——迷你走势按交易分钟定位用。 */
+  today_ts?: string[];
+  /** 所用交易日起点（ISO，回溯往日时非今天） */
+  day_start?: string | null;
+  /** 是否有夜盘（后端按近 14 天分钟数据推断） */
+  has_night?: boolean;
   has_minute: boolean;
 }
 
