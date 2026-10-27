@@ -7,12 +7,12 @@ fetch_history（脚本）与 MainContractService（应用层）共用。
 
 from __future__ import annotations
 
-from .beijing_time import now_beijing
+from datetime import datetime
 
 
 def contract_codes(symbol: str, months: int) -> list[str]:
     """枚举近 months 个月的合约月份代码（新的在前）。"""
-    now = now_beijing()
+    now = datetime.now()
     codes: list[str] = []
     year, month = now.year % 100, now.month
     for _ in range(months):
@@ -30,7 +30,7 @@ def active_contract_codes(symbol: str, *, future: int = 12, past: int = 2) -> li
     主力合约通常是**未来**交割月的合约（如 2026-10 的螺纹主力是 rb2701），
     历史拼接用的 contract_codes() 只覆盖过去月份，不能用于主力判定。
     """
-    now = now_beijing()
+    now = datetime.now()
     codes: list[str] = []
     year, month = now.year % 100, now.month
     for _ in range(past):

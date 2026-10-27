@@ -79,6 +79,23 @@ ATS="C:/Users/autotoll/.workbuddy/bin/ats.py"
 | api_dashboard | `app:8000` | 127.0.0.1:8000 |
 | 前端 | `frontend:8673` | 127.0.0.1:8673 |
 
+### ⏰ 容器时区 = 北京时间（统一约定，勿改）
+
+**所有容器（app / db / redis / md_gateway / tq_stream / maintenance / strategy_core /
+api_dashboard / frontend / trade_gateway）都在 compose 里设置 `TZ=Asia/Shanghai`**，
+容器内本地时间即北京时间。
+
+- **代码一律直接用本地时间**：`datetime.now()` / `pd.Timestamp.now()`，
+  **禁止自行 +8 或 tz 转换**（会造成重复 +8 偏移）
+- 历史教训（2026-10-27）：容器未设 TZ 时为 UTC，导致
+  ①夜盘判断 `hour >= 21` **永不成立**（北京 21:00-23:00 = UTC 13:00-15:00）
+  ②北京时间 00:00-08:00 期间 `.date()` 算成**前一天** → 交易日整体错一天
+  （表现为"夜盘开了但分时图还显示上一交易日"）
+- 新增服务/新 compose 文件必须带上 `TZ=Asia/Shanghai`；改完用
+  `docker exec devcontainer-<服务>-1 date` 确认输出 `CST`
+- tqsdk 的 kline `datetime` 是 UTC 纳秒纪元，仍需按协议转北京时间
+  （`tq_stream._to_beijing`）——那是**协议层转换**，与容器时区无关，勿混淆
+
 ---
 
 ## 4. 行情数据管道（核心，改动前必读）
@@ -146,7 +163,7 @@ D:\ds\lday\{市场}#{合约}.day       日线
 
 ## 5. 定时任务与常驻进程
 
-**maintenance 容器**（每日 16:30 北京时间；容器时区 UTC，代码用 `ZoneInfo("Asia/Shanghai")` 修正）：
+**maintenance 容器**（每日 16:30 北京时间；容器 TZ=Asia/Shanghai，本地时间即北京时间，代码直接用 `datetime.now()`）：
 ```
 pause tq_stream（释放订阅配额）
   → backfill.py        只补 day/1m 缺口（--only-today --max-bars）

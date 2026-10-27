@@ -29,11 +29,9 @@ FETCH_INTERVALS = "1m,3m,5m,day"  # 细周期优先（限流砍后段时 1m/3m �
 
 
 def _seconds_until_next_run() -> float:
-    # 按**北京时间**计算（容器时区为 UTC——直接用 datetime.now() 会把
-    # 16:30 算成北京凌晨 00:30，与预期不符）
-    from zoneinfo import ZoneInfo
-
-    now = datetime.now(ZoneInfo("Asia/Shanghai"))
+    # 容器 TZ=Asia/Shanghai（见 PROJECT.md），本地时间即北京时间——
+    # 直接用 datetime.now()，勿再自行 tz 转换（会重复 +8）
+    now = datetime.now()
     target = now.replace(hour=RUN_AT[0], minute=RUN_AT[1], second=0, microsecond=0)
     if now >= target:
         target += timedelta(days=1)

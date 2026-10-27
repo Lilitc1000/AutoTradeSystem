@@ -25,6 +25,7 @@ services:
       redis:
         condition: service_healthy
     environment:
+      - TZ=Asia/Shanghai
       - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-autotrade}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-autotrade}
       - ATS_TEST_DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-autotrade}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-autotrade}_test
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
@@ -55,6 +56,7 @@ services:
     restart: unless-stopped
     env_file: [.env]
     environment:
+      - TZ=Asia/Shanghai
       - PYTHONPATH=src
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
     working_dir: /workspace/backend
@@ -79,6 +81,7 @@ services:
     restart: unless-stopped
     env_file: [.env]
     environment:
+      - TZ=Asia/Shanghai
       - PYTHONPATH=src
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
     working_dir: /workspace/backend
@@ -110,6 +113,7 @@ services:
     restart: unless-stopped
     env_file: [.env]
     environment:
+      - TZ=Asia/Shanghai
       - PYTHONPATH=src
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
     working_dir: /workspace/backend
@@ -128,6 +132,7 @@ services:
     restart: unless-stopped
     env_file: [.env]
     environment:
+      - TZ=Asia/Shanghai
       - PYTHONPATH=src
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
     working_dir: /workspace/backend
@@ -147,6 +152,7 @@ services:
     image: postgres:16-alpine
     restart: always
     environment:
+      TZ: Asia/Shanghai
       POSTGRES_USER: ${POSTGRES_USER:-autotrade}
       # 密码来自 .devcontainer/.env（scripts/ensure_env.py 生成）；缺失即报错，防止空密码初始化数据卷
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?缺少 POSTGRES_PASSWORD —— 先运行 python3 scripts/ensure_env.py --env dev}
@@ -164,6 +170,8 @@ services:
   redis:
     image: redis:7-alpine
     restart: always
+    environment:
+      - TZ=Asia/Shanghai
     ports:
       - "6379:6379"
     command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?缺少 REDIS_PASSWORD —— 先运行 python3 scripts/ensure_env.py --env dev}", "--appendonly", "yes"]
@@ -186,6 +194,7 @@ services:
     restart: unless-stopped
     env_file: [.env]
     environment:
+      - TZ=Asia/Shanghai
       - PYTHONPATH=src
       # .env 无 DATABASE_URL（app 容器由 devcontainer 注入）——此处显式构造
       - DATABASE_URL=postgresql+asyncpg://autotrade:${POSTGRES_PASSWORD}@db:5432/autotrade
@@ -205,6 +214,7 @@ services:
         condition: service_started
     restart: unless-stopped
     environment:
+      - TZ=Asia/Shanghai
       - API_TARGET=http://api_dashboard:8000
     working_dir: /workspace/frontend
     volumes:
@@ -232,6 +242,7 @@ services:
     restart: unless-stopped
     env_file: [.env]
     environment:
+      - TZ=Asia/Shanghai
       - PYTHONPATH=src
       - DATABASE_URL=postgresql+asyncpg://autotrade:${POSTGRES_PASSWORD}@db:5432/autotrade
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379

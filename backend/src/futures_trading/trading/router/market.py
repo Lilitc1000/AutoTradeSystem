@@ -16,7 +16,6 @@ import numpy as np
 import pandas as pd
 from fastapi import APIRouter, HTTPException, Query
 
-from ...common.beijing_time import pd_now_beijing
 from ...common.instrument_registry import get_instrument, known_symbols
 from ..infrastructure.messaging.bus import MessageBus
 from ..infrastructure.parquet_store import list_symbols, load_bars_df, resample_bars
@@ -125,9 +124,8 @@ async def list_instruments() -> dict[str, Any]:
                 tdays = pd.Series(
                     tdays_idx[np.where(ok, use, 0)], index=df5.index
                 ).where(ok)
-                # ⚠️ 必须用北京时间：容器时区为 UTC，pd.Timestamp.now() 会
-                # 差 8 小时（夜盘 21:00-23:00 在 UTC 是 13:00-15:00，判断失效）
-                now = pd_now_beijing()
+                # 容器 TZ=Asia/Shanghai，本地时间即北京时间（见 PROJECT.md）
+                now = pd.Timestamp.now()
                 pos_t = tdays_idx.searchsorted(
                     now.normalize().to_datetime64(),
                     side="right" if now.hour >= 21 else "left",

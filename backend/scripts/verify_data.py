@@ -24,7 +24,6 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from futures_trading.common.beijing_time import today_beijing  # noqa: E402
 from futures_trading.trading.infrastructure.parquet_store import load_bars_df  # noqa: E402
 
 INTERVAL_MIN = {"1m": 1, "3m": 3, "5m": 5, "15m": 15, "30m": 30, "60m": 60, "4h": 240, "day": 1440}
@@ -159,7 +158,7 @@ def verify_symbol(symbol: str, rep: Report, today: str, check_cross: bool) -> No
 def main() -> int:
     parser = argparse.ArgumentParser(description="数据质量自动校验")
     parser.add_argument("--symbols", default="", help="逗号分隔品种（默认全部注册品种）")
-    parser.add_argument("--today", default=str(today_beijing()), help="校验日期")
+    parser.add_argument("--today", default=str(pd.Timestamp.now().date()), help="校验日期")
     parser.add_argument("--cross", action="store_true", help="做跨周期一致性校验（较慢）")
     args = parser.parse_args()
 

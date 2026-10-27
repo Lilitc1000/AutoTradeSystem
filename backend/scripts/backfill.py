@@ -19,7 +19,6 @@ from pathlib import Path
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from futures_trading.common.beijing_time import today_beijing  # noqa: E402
 from futures_trading.common.instrument_registry import known_symbols  # noqa: E402
 
 ROOT = Path("/workspace/backend/data/bars")
@@ -35,9 +34,9 @@ def _latest_trading_day() -> str:
       不能用数据 max 当基准——会把全部品种误判为缺）
     - 与数据取 min：数据还没到（节假日/未拉）时不把未来日期误判为缺口
     """
-    from datetime import timedelta
+    from datetime import datetime, timedelta
 
-    natural = today_beijing()
+    natural = datetime.now().date()
     while natural.weekday() >= 5:
         natural -= timedelta(days=1)
     dates = []
