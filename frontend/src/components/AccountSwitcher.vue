@@ -1,34 +1,25 @@
 <script setup lang="ts">
 /** 交易账号切换器（顶栏）：多账号 + 单激活——切换即调 activate。
- *  必须渲染在 NMessageProvider 内（useMessage 依赖）。 */
+ *  必须渲染在 NMessageProvider 内（useMessage 依赖）。
+ *  账号清单走共享 store——账号页增删改后自动同步，无需刷新。 */
 import { computed, onMounted, ref } from "vue";
 import { NSelect, useMessage } from "naive-ui";
-import { accountsApi, type TradeAccountView } from "../api/accounts";
+import { accountsApi } from "../api/accounts";
+import { useTradeAccountsStore } from "../stores/tradeAccounts";
 
-const accounts = ref<TradeAccountView[]>([]);
-const activeId = ref<number | null>(null);
+const store = useTradeAccountsStore();
 const switching = ref(false);
 const message = useMessage();
 
-const options = computed(() =>
-  accounts.value.map((a) => ({ label: `${a.name}（${a.user_id}）`, value: a.id })),
-);
-
-async function load() {
-  try {
-    accounts.value = (await accountsApi.list()).accounts;
-    activeId.value = accounts.value.find((a) => a.is_active)?.id ?? null;
-  } catch {
-    // 顶栏非关键数据：失败静默，账号页仍可管理
-  }
-}
+const options = computed(() => store.options);
+const activeId = computed(() => store.activeId);
 
 async function onSwitch(id: number) {
   if (switching.value) return;
   switching.value = true;
   try {
     await accountsApi.activate(id);
-    activeId.value = id;
+    await store.load();
     message.success("已切换激活交易账号（trade_gateway 重启后连接新账号）");
   } catch (e) {
     message.error(e instanceof Error ? e.message : String(e));
@@ -37,8 +28,8 @@ async function onSwitch(id: number) {
   }
 }
 
-onMounted(load);
-defineExpose({ load });
+onMounted(store.load);
+defineExpose({ load: store.load });
 </script>
 
 <template>

@@ -84,6 +84,8 @@ def _quote_payload(quote: Any, symbol: str) -> dict[str, Any]:
         "bid1": _f("bid_price1"),
         "ask1": _f("ask_price1"),
         "pre_close": _f("pre_close") or _f("prev_close"),
+        # 昨结算价——期货涨跌幅的法定基准（股票才用昨收）
+        "pre_settlement": _f("pre_settlement"),
         "open": _f("open"),
         "high": _f("high"),
         "low": _f("low"),

@@ -86,7 +86,11 @@ onUnmounted(() => {
                 :ts="item.today_closes?.length ? item.today_ts : undefined"
                 :symbol="item.symbol"
                 :day-start="item.today_closes?.length && item.day_start ? new Date(item.day_start).getTime() : null"
-                :up="item.change_pct === null ? null : Number(item.change_pct) >= 0"
+                :up="
+                  item.change_pct === null || Number(item.change_pct) === 0
+                    ? null
+                    : Number(item.change_pct) > 0
+                "
               />
             </div>
           </div>

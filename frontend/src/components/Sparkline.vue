@@ -63,9 +63,10 @@ const path = computed(() => {
     .join(" ");
 });
 
-const up = computed(() => {
-  if (props.up !== undefined && props.up !== null) return props.up; // 与涨跌幅同源
-  return props.values.length >= 2 && props.values[props.values.length - 1] >= props.values[0];
+const up = computed<boolean | null>(() => {
+  if (props.up !== undefined) return props.up; // 父组件显式给出（null = 平盘，灰色）
+  if (props.values.length < 2) return null;
+  return props.values[props.values.length - 1] >= props.values[0];
 });
 </script>
 
@@ -77,7 +78,12 @@ const up = computed(() => {
     role="img"
   >
     <title>当日分时走势</title>
-    <path :d="path" fill="none" :stroke="up ? 'var(--up)' : 'var(--down)'" stroke-width="1.5" />
+    <path
+      :d="path"
+      fill="none"
+      :stroke="up === null ? 'var(--text-tertiary)' : up ? 'var(--up)' : 'var(--down)'"
+      stroke-width="1.5"
+    />
   </svg>
   <span v-else class="text-tertiary">--</span>
 </template>

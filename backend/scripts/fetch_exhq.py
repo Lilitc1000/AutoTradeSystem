@@ -82,9 +82,15 @@ def fetch_one(api, symbol: str, interval: str, only_today: bool, max_bars: int) 
     df["interval_minutes"] = 1440 if interval == "day" else 1
     df["contract"] = symbol.upper() + "L8"
     df = df.rename(columns={"trade": "volume", "position": "open_interest"})
-    # 时间约定归一（与 TDX 本地导入一致）：夜盘移回前一交易日自然日 + END→START 戳
-    calendar = sorted(df["ts"].dt.normalize().dt.date.unique())
-    df = import_tdx.normalize_tdx_time(df, calendar)
+    if interval == "day":
+        # 日线不做 END→START 偏移：ExHq 日线的 datetime 是 15:00（收盘时刻），
+        # 若按分钟规则 -1 分钟会变成 14:59 → 与 tqsdk 日线（00:00）重复成两条
+        df["ts"] = df["ts"].dt.normalize()
+        df = df.drop_duplicates(subset=["ts"], keep="last").sort_values("ts")
+    else:
+        # 时间约定归一（与 TDX 本地导入一致）：夜盘移回前一交易日自然日 + END→START 戳
+        calendar = sorted(df["ts"].dt.normalize().dt.date.unique())
+        df = import_tdx.normalize_tdx_time(df, calendar)
     if only_today and not df.empty:
         df = df[df["ts"] >= df["ts"].max().normalize()]
     if df.empty:

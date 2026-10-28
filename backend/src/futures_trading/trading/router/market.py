@@ -46,16 +46,59 @@ def _f(value: object) -> float | None:
 
 
 def _ensure_change_fields(payload: dict[str, Any]) -> None:
-    """实时快照补算 change/change_pct（tick payload 只带 last/pre_close）。"""
+    """实时快照补算 change/change_pct。
+
+    ⚠️ 期货涨跌幅基准是**昨结算价**（不是股票那套"昨收盘"）：
+    商品期货结算价 = 当日成交量加权均价（中金所为最后一小时加权），
+    交易所规则明确"涨跌停板以上一交易日结算价为基准"（中期协/期货公司口径）。
+    故优先用 pre_settlement，缺失才回退 prev_close。
+    """
     if payload.get("change_pct") is not None:
         return
     last = _f(payload.get("last"))
-    prev_close = _f(payload.get("prev_close"))
-    if last is None or prev_close in (None, 0):
+    base = _f(payload.get("prev_settlement")) or _f(payload.get("pre_settlement"))
+    if base in (None, 0):
+        base = _f(payload.get("prev_close")) or _f(payload.get("pre_close"))
+    if last is None or base in (None, 0):
         return
-    change = last - prev_close
-    payload["change"] = change
-    payload["change_pct"] = round(change / prev_close * 100, 2)
+    payload["change"] = last - base
+    payload["change_pct"] = round((last - base) / base * 100, 2)
+
+
+# 昨结算缓存：{symbol: (交易日, VWAP)}——列表页每 5s 轮询，避免每次全表计算
+_SETTLE_CACHE: dict[str, tuple[str, float]] = {}
+
+
+def _prev_settlement(symbol: str, prev_day: str) -> float | None:
+    """上一交易日的结算价近似 = 该日 1m 的成交量加权均价（VWAP）。
+
+    商品期货结算价定义即"当日成交量加权均价"，用 1m close 加权近似
+    与交易所逐笔加权的偏差极小（jd 实测 -1.17% vs 通达信 -1.15%）。
+    """
+    hit = _SETTLE_CACHE.get(symbol)
+    if hit and hit[0] == prev_day:
+        return hit[1]
+    try:
+        m = load_bars_df(symbol, "1m")
+        if m is None or m.empty:
+            return None
+        m = m.copy()
+        m["ts"] = pd.to_datetime(m["ts"])
+        day_rows = m[m["ts"].dt.normalize() == pd.Timestamp(prev_day)]
+        if day_rows.empty:  # 无夜盘品种：按日盘时段兜底
+            day_rows = m[(m["ts"] >= f"{prev_day} 09:00") & (m["ts"] <= f"{prev_day} 15:00")]
+        if day_rows.empty:
+            return None
+        vol = pd.to_numeric(day_rows["volume"], errors="coerce").fillna(0)
+        close = pd.to_numeric(day_rows["close"], errors="coerce")
+        total = float(vol.sum())
+        if total <= 0:
+            return None
+        value = float((close * vol).sum() / total)
+        _SETTLE_CACHE[symbol] = (prev_day, value)
+        return value
+    except Exception:  # noqa: BLE001 结算价只是涨跌幅基准，失败不影响主流程
+        return None
 
 
 @router.get("/instruments")
@@ -73,8 +116,14 @@ async def list_instruments() -> dict[str, Any]:
         if df is not None and len(df) >= 2:
             last_close = _f(df["close"].iloc[-1])
             prev_close = _f(df["close"].iloc[-2])
-            if last_close is not None and prev_close not in (None, 0):
-                change_pct = round((last_close - prev_close) / prev_close * 100, 2)
+            # 涨跌幅基准 = 昨结算价（期货口径），缺失才回退昨收盘
+            base = None
+            prev_day = str(pd.to_datetime(df["ts"]).iloc[-2].date())
+            base = _prev_settlement(symbol, prev_day)
+            if base in (None, 0):
+                base = prev_close
+            if last_close is not None and base not in (None, 0):
+                change_pct = round((last_close - base) / base * 100, 2)
             closes = [_f(c) for c in df["close"].tail(30).tolist()]
             closes = [c for c in closes if c is not None]
         # 当日分时收盘序列（列表走势预览 + 分时图同源）

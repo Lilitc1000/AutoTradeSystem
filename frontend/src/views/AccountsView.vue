@@ -3,6 +3,42 @@
 import { onMounted, reactive, ref } from "vue";
 import { NAlert, NButton, NCard, NForm, NFormItem, NInput, NSpace, NSpin, NTag } from "naive-ui";
 import { accountsApi, type AccountPayload, type TradeAccountView } from "../api/accounts";
+import { useTradeAccountsStore } from "../stores/tradeAccounts";
+
+/** 表单字段 → 中文名（422 校验错误翻译用） */
+const FIELD_LABELS: Record<string, string> = {
+  name: "账号名称",
+  broker_id: "BrokerID",
+  user_id: "资金账号",
+  password: "交易密码",
+  auth_code: "认证码",
+  app_id: "AppID",
+  md_front: "行情前置",
+  trade_front: "交易前置",
+};
+
+/** FastAPI 422 detail → 一句话人话（如「账号名称」至少 1 个字符）。 */
+function friendlyError(e: unknown): string {
+  const m = e instanceof Error ? e.message : String(e);
+  const m422 = m.match(/422: (.+)$/s);
+  if (!m422) return m;
+  try {
+    const detail = JSON.parse(m422[1]).detail as Array<{ loc: string[]; msg: string; type: string }>;
+    return detail
+      .map((d) => {
+        const field = String(d.loc[d.loc.length - 1]);
+        const label = FIELD_LABELS[field] ?? field;
+        const msg = d.msg
+          .replace("String should have at least 1 character", "不能为空")
+          .replace("String should have at most", "长度不能超过")
+          .replace("Field required", "必填");
+        return `${label}${msg.includes("不能为空") || msg.includes("必填") ? msg : `：${msg}`}`;
+      })
+      .join("；");
+  } catch {
+    return m;
+  }
+}
 
 const accounts = ref<TradeAccountView[]>([]);
 const loading = ref(false);
@@ -10,6 +46,7 @@ const error = ref<string | null>(null);
 const testing = ref<number | null>(null); // 正在测试的账号 id
 const showForm = ref(false);
 const editingId = ref<number | null>(null);
+const store = useTradeAccountsStore();
 
 const form = reactive<AccountPayload>({
   name: "",
@@ -27,6 +64,7 @@ async function refresh() {
   error.value = null;
   try {
     accounts.value = (await accountsApi.list()).accounts;
+    store.accounts = accounts.value; // 顶栏共享同一份
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
   } finally {
@@ -52,6 +90,12 @@ function openEdit(row: TradeAccountView) {
 
 async function save() {
   error.value = null;
+  // 客户端先做必填校验——比后端 422 更快也更友好
+  const missing = (["name", "user_id", "password"] as const).filter((k) => !form[k].trim());
+  if (missing.length) {
+    error.value = `请填写：${missing.map((k) => FIELD_LABELS[k]).join("、")}`;
+    return;
+  }
   try {
     if (editingId.value !== null) {
       await accountsApi.update(editingId.value, form);
@@ -60,8 +104,9 @@ async function save() {
     }
     showForm.value = false;
     await refresh();
+    await store.load(); // 顶栏切换器同步（免刷新）
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
+    error.value = friendlyError(e);
   }
 }
 
@@ -70,8 +115,9 @@ async function activate(row: TradeAccountView) {
   try {
     await accountsApi.activate(row.id);
     await refresh();
+    await store.load();
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
+    error.value = friendlyError(e);
   }
 }
 
@@ -80,8 +126,9 @@ async function remove(row: TradeAccountView) {
   try {
     await accountsApi.remove(row.id);
     await refresh();
+    await store.load(); // 删除后顶栏下拉立即消失
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
+    error.value = friendlyError(e);
   }
 }
 
@@ -91,8 +138,9 @@ async function test(row: TradeAccountView) {
   try {
     await accountsApi.test(row.id);
     await refresh();
+    await store.load();
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
+    error.value = friendlyError(e);
   } finally {
     testing.value = null;
   }
@@ -125,12 +173,15 @@ onMounted(refresh);
                 <n-tag :type="row.last_test_ok ? 'success' : 'error'" size="small">
                   {{ row.last_test_ok ? "连接测试通过" : "连接测试失败" }}
                 </n-tag>
-                <span class="dim">{{ row.last_test_msg }}</span>
+                <span class="dim">{{
+                  row.last_test_ok === false
+                    ? `${row.last_test_msg}，CTP 会话释放中，约 1 分钟后再试`
+                    : row.last_test_msg
+                }}</span>
               </n-space>
             </n-space>
             <n-space>
               <n-button size="small" :loading="testing === row.id" @click="test(row)">连接测试</n-button>
-              <span class="dim" v-if="row.last_test_ok === false">上次失败：CTP 会话释放中，约 1 分钟后再试</span>
               <n-button v-if="!row.is_active" size="small" type="primary" ghost @click="activate(row)">设为使用</n-button>
               <n-button size="small" @click="openEdit(row)">编辑</n-button>
               <n-button size="small" type="error" ghost @click="remove(row)">删除</n-button>

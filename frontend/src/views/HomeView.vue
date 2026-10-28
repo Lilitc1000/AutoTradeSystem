@@ -23,6 +23,9 @@ const tradeAccount = ref<TradeAccountView | null>(null);
 const accountsLoading = ref(true);
 /** 无激活账号：资金六项显示 --（本地估算的 initial_capital 不作展示）。 */
 const noAccount = computed(() => tradeAccount.value === null);
+/** 无真实柜台数据：未激活账号，或激活了但连不上柜台（summary 为本地估算口径）——
+ *  此时资金类指标显示 0，避免把"本地估算的初始资金"当成真实权益 */
+const noRealData = computed(() => noAccount.value || !!summary.value?.estimated);
 
 /** 最近动态（成交 + 订单，带合约名）。 */
 interface FeedItem {
@@ -186,16 +189,16 @@ onUnmounted(() => account.stopStream());
       <span v-if="tradeAccount.last_test_ok === false" class="text-down">（最近连接测试失败：{{ tradeAccount.last_test_msg ?? "未知原因" }}）</span>
     </n-alert>
 
-    <!-- 资金六项：无激活交易账号时一律 --（数据源是 CTP 账号，本地估算值没有展示意义） -->
-    <div class="metrics">
-      <div class="metric">
-        <div class="metric-label">总权益{{ !noAccount && summary?.estimated ? "（估算）" : "" }}</div>
-        <div class="metric-value num" :class="{ 'text-tertiary': noAccount }">{{ noAccount ? "--" : fmt(summary?.equity) }}</div>
-      </div>
-      <div class="metric">
-        <div class="metric-label">可用资金</div>
-        <div class="metric-value num" :class="{ 'text-tertiary': noAccount }">{{ noAccount ? "--" : fmt(summary?.available) }}</div>
-      </div>
+      <!-- 资金六项：无真实柜台数据（未激活 或 连不上柜台=本地估算）时显示 0 -->
+      <div class="metrics">
+        <div class="metric">
+          <div class="metric-label">总权益{{ noRealData ? "" : summary?.estimated ? "（估算）" : "" }}</div>
+          <div class="metric-value num" :class="{ 'text-tertiary': noRealData }">{{ noRealData ? "0.00" : fmt(summary?.equity) }}</div>
+        </div>
+        <div class="metric">
+          <div class="metric-label">可用资金</div>
+          <div class="metric-value num" :class="{ 'text-tertiary': noRealData }">{{ noRealData ? "0.00" : fmt(summary?.available) }}</div>
+        </div>
       <div class="metric">
         <div class="metric-label">保证金占用</div>
         <div class="metric-value num" :class="{ 'text-tertiary': noAccount }">{{ noAccount ? "--" : fmt(summary?.margin_used) }}</div>
