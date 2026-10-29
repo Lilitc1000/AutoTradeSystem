@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -39,19 +40,28 @@ def _latest_trading_day() -> str:
     natural = datetime.now().date()
     while natural.weekday() >= 5:
         natural -= timedelta(days=1)
-    dates = []
-    for f in (ROOT / "day").glob("*.parquet"):
+    # 最新交易日从 1m 层取（tq_stream 实时写、覆盖当前交易日）——不能用 day 层
+    # 自身 max（自我循环：日线缺"今天"时阈值也停在昨天，永远检不出缺口，
+    # 2026-10-29 实证日线滞留 10-28）。夜盘 21:00+ 归属次一交易日（与
+    # market.py 形成中日 K 同规则，周五跳周末）。
+    files = sorted((ROOT / "1m").glob("*.parquet"), key=lambda p: p.stat().st_mtime, reverse=True)[:3]
+    latest_ts = None
+    for f in files:
         try:
             df = pd.read_parquet(f, columns=["ts"])
             if not df.empty:
-                d = pd.to_datetime(df["ts"]).max().date()
-                if d <= natural:  # 排除未来占位 bar
-                    dates.append(d)
+                t = pd.to_datetime(df["ts"]).max()
+                latest_ts = t if latest_ts is None or t > latest_ts else latest_ts
         except Exception:  # noqa: BLE001 单文件失败跳过
             continue
-    if dates:
-        return str(min(natural, max(dates)))
-    return str(natural)
+    if latest_ts is None:
+        return str(natural)
+    td = latest_ts.normalize() + pd.Timedelta(days=1 if latest_ts.hour >= 21 else 0)
+    if td.weekday() == 5:  # 周五夜盘 → 周一
+        td += pd.Timedelta(days=2)
+    elif td.weekday() == 6:
+        td += pd.Timedelta(days=1)
+    return str(min(natural, td.date()))
 
 def _fresh_thresholds() -> dict[str, str]:
     """每个周期的'最新'阈值（bar ts 是时段起点——大周期按起点语义）。"""
@@ -136,6 +146,8 @@ def main() -> int:
 
     # 仅补 day + 1m，其余周期由 build_intervals.py 从 1m 本地聚合生成
     ok = 0
+    written_total = 0
+    missed_total = 0
     iv_order = [iv for iv in ["day", "1m"] if iv in gaps]
     max_bars_map = {"day": 3, "1m": 400}  # day 拉 3 个交易日，1m 拉最近 400 根（覆盖全天+容错）
     for iv in iv_order:
@@ -160,9 +172,15 @@ def main() -> int:
             r = subprocess.run(
                 cmd, capture_output=True, text=True, timeout=1800, cwd=Path(__file__).resolve().parents[1]
             )
-            tail = (r.stdout or "").strip().splitlines()[-1:]
-            for line in tail:
-                print(f"    {line}", flush=True)
+            # 解析子进程的真实写入/未取到计数（"[完成] ExHq 写入 N 个组合，未取到 M 个"）
+            # ——退出码 0 不代表取到数据（2026-10-29 ExHq 夜间无数据时 162/162 假成功教训）
+            written = missed = 0
+            m = re.search(r"写入 (\d+) 个组合，未取到 (\d+)", r.stdout or "")
+            if m:
+                written, missed = int(m.group(1)), int(m.group(2))
+            written_total += written
+            missed_total += missed
+            print(f"    [批次] 写入 {written}，未取到 {missed}", flush=True)
             if r.returncode != 0:
                 # 失败必须可见——今天静默失败排查耗时过久
                 err = (r.stderr or "").strip().splitlines()[-3:]
@@ -171,7 +189,14 @@ def main() -> int:
                 print(f"    [子进程退出码] {r.returncode}", flush=True)
             if r.returncode == 0:
                 ok += len(batch)
-    print(f"[补缺] 完成：{ok}/{total_missing} 个组合成功，其余由下次维护重试")
+    print(
+        f"[补缺] 完成：写入 {written_total}，未取到 {missed_total}"
+        f"（共 {total_missing} 个组合）；未取到的由下次维护重试",
+        flush=True,
+    )
+    if total_missing and written_total == 0 and missed_total >= 5:
+        print("[补缺] ⚠ 全部未取到——数据源可能不可用（夜间停服/限流）", flush=True)
+        return 1
     return 0
 
 

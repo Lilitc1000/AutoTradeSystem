@@ -40,7 +40,23 @@ EX_HOSTS = [
     "112.74.214.43",    # 北京双线1
 ]
 CATEGORY = {"1m": 8, "day": 4}  # ExHq K 线类型（实测 8=1 分钟、4=日线）
-PAGE = 700  # 服务端单次上限
+PAGE = 50  # 服务端单次上限（2026-10-29 实测收紧：80 返回空、50 正常；原 700 已失效）
+
+
+def _fetch_bars_paged(api, category: int, market: int, code: str, max_bars: int) -> list | None:
+    """分页拉取：start=0 为最新一页，向后翻页拼接，直到取满或取尽。"""
+    all_bars: list = []
+    start = 0
+    while len(all_bars) < max_bars:
+        bars = api.get_instrument_bars(category, market, code, start, PAGE)
+        if not bars:
+            break
+        all_bars = list(bars) + all_bars  # 新页在前
+        start += len(bars)
+        if len(bars) < PAGE:
+            break  # 取尽
+    # TDX 返回升序（旧→新）——取最新 max_bars 根（[:max_bars] 会拿到最旧的！）
+    return all_bars[-max_bars:] if all_bars else None
 
 # ExHq 无行情的品种（稻谷麦类，市场几乎无成交；历史上由 tqsdk 提供）
 NO_SOURCE = {"JR", "LR", "PM", "RI", "WH"}
@@ -69,7 +85,7 @@ def fetch_one(api, symbol: str, interval: str, only_today: bool, max_bars: int) 
     if market is None:
         return None
     code = symbol.upper() + "L8"
-    bars = api.get_instrument_bars(CATEGORY[interval], market, code, 0, PAGE)
+    bars = _fetch_bars_paged(api, CATEGORY[interval], market, code, max_bars)
     if not bars:
         return None
     df = pd.DataFrame(bars)
