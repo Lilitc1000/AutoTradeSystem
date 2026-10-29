@@ -71,6 +71,26 @@ ATS="C:/Users/autotoll/.workbuddy/bin/ats.py"
 "$PY" "$ATS" exec "cd backend && PYTHONPATH=src python3 scripts/build_intervals.py --replace"
 ```
 
+### 依赖变更工作流（pyproject.toml 改动必读）
+
+**改 `backend/pyproject.toml` 依赖后必须重建镜像**——10 个服务共用同一镜像
+`devcontainer-app:latest`，依赖在构建时固化进系统 python3，只改 pyproject 不
+rebuild 则所有容器都拿不到新依赖（2026-10-28 教训：加 pytdx 未 rebuild，
+定时任务 backfill 0/128 全挂、当日日线缺失）。
+
+```bash
+docker compose -f .devcontainer/docker-compose.devcontainer.yml \
+  --env-file .devcontainer/.env build
+docker compose -f .devcontainer/docker-compose.devcontainer.yml \
+  --env-file .devcontainer/.env up -d
+```
+
+- build 有层缓存，只重跑依赖安装层（约 1-2 分钟）；up -d 滚动重建容器
+- 重建会重启全部进程（tq_stream 断连后自动重订阅、行情短暂中断属正常）
+- 验证：`docker exec devcontainer-maintenance-1 python3 -c "import pytdx"`（以实际新增依赖为准）
+- ❌ 不要用「运行时 uv run --with 注入」作为长期方案（临时应急可以）——
+  双轨环境迟早漂移，镜像才是唯一真相源
+
 ### 容器内地址
 | 服务 | 容器内 | 宿主 |
 |---|---|---|

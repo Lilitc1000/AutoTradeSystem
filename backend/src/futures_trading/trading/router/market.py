@@ -230,6 +230,61 @@ async def batch_quotes(symbols: str = Query(..., description="逗号分隔品种
     return {"quotes": out}
 
 
+def _forming_day_bar(symbol: str, day_df: Any) -> Any:
+    """当前交易日的形成中日 K（从 1m 聚合），尚未落盘到 day 层时返回单行 DataFrame。
+
+    交易日归属：日盘/凌晨延续夜盘（03:00-21:00）归自然日；21:00 后夜盘归
+    次一交易日（周五夜盘跨周末修正到周一）。夜盘进行中时该交易日还没有
+    day 层记录（day 层 16:30 才写）——即快期"夜盘画次一交易日日 K"的行为。
+    """
+    m = load_bars_df(symbol, "1m")
+    if m is None or m.empty:
+        return None
+    m = m.copy()
+    m["ts"] = pd.to_datetime(m["ts"])
+    dates = m["ts"].dt.normalize()
+    hours = m["ts"].dt.hour
+    night = hours >= 21
+    td = dates + pd.to_timedelta(np.where(night, 1, 0), unit="D")
+    target = td.max().normalize()
+    weekday = target.dayofweek  # 5=周六 6=周日：周五夜盘跨周末修正到周一
+    if weekday == 5:
+        target += pd.Timedelta(days=2)
+    elif weekday == 6:
+        target += pd.Timedelta(days=1)
+    grp = m[td == target]
+    if grp.empty:
+        return None
+    # 覆盖率守卫：组首根必须命中会话起点（夜盘品种 21:00；无夜盘 09:00/09:30）。
+    # 订阅中断/晚开时 open 与 high/low 会失真——宁可缺席也不给错误的日 K
+    # （16:30 backfill 会用 ExHq 完整日线落盘）。盘中短暂断续的中间缺口
+    # 暂不校验（需逐会话分钟表，后续跟进）。
+    first = grp["ts"].iloc[0]
+    starts_night = bool((grp["ts"].dt.hour >= 21).any())
+    expected_starts = {(21, 0)} if starts_night else {(9, 0), (9, 30)}
+    if (first.hour, first.minute) not in expected_starts:
+        return None
+    last_day = pd.to_datetime(day_df["ts"]).max().normalize()
+    if target <= last_day:
+        return None  # 该交易日已由 backfill 落盘（16:30 后），day 层为准
+    return pd.DataFrame(
+        [
+            {
+                "symbol": symbol,
+                "interval_minutes": 1440,
+                "ts": target,
+                "open": grp["open"].iloc[0],
+                "high": grp["high"].max(),
+                "low": grp["low"].min(),
+                "close": grp["close"].iloc[-1],
+                "volume": pd.to_numeric(grp["volume"], errors="coerce").fillna(0).sum(),
+                "open_interest": grp["open_interest"].iloc[-1] if "open_interest" in grp else 0,
+                "contract": day_df["contract"].iloc[-1],
+            }
+        ]
+    )
+
+
 @router.get("/bars")
 async def get_bars(
     symbol: str,
@@ -252,6 +307,11 @@ async def get_bars(
         if df is None:
             return {"symbol": symbol, "interval": interval, "bars": [], "source": "none"}
         tail = df.sort_values("ts").tail(limit)
+        # 实时形成中日 K：day 层由每日 16:30 backfill 落盘，盘中永远缺"当前
+        # 交易日"——从 1m 按交易日聚合追加（夜盘期间日线画次一交易日，对齐快期）
+        forming = _forming_day_bar(symbol, df)
+        if forming is not None:
+            tail = pd.concat([tail, forming], ignore_index=True).sort_values("ts").tail(limit)
         return {"symbol": symbol, "interval": interval, "bars": _rows(tail), "source": "parquet"}
 
     minutes = INTERVAL_MINUTES[interval]
