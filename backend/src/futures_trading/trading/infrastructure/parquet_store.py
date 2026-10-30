@@ -179,7 +179,16 @@ def append_bars(new_bars: list[Bar], symbol: str, interval: str) -> int:
         before = len(combined)
         combined = combined.drop_duplicates(subset=["ts"], keep="last").sort_values("ts")
         added = len(combined) - (before - len(fresh))
-        combined.to_parquet(path, index=False)
+        # 原子写（与 save_bars 同款）：tq_stream 写入中途进程被杀会留下截断的
+        # parquet（2026-10-30 hc 1m "magic bytes not found" 实证），build_intervals
+        # /API 读取方随机踩雷——必须 tmp + os.replace
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        try:
+            combined.to_parquet(tmp, index=False)
+            os.replace(tmp, path)
+        finally:
+            if tmp.exists():
+                tmp.unlink(missing_ok=True)
         return max(added, 0)
     except Exception:  # noqa: BLE001  # 落盘失败不拖垮调用方
         return 0
