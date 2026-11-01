@@ -267,9 +267,7 @@ class BacktestRun(Base):
     report: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
-    trades: Mapped[list[BacktestTrade]] = relationship(
-        back_populates="run", cascade="all, delete-orphan"
-    )
+    trades: Mapped[list[BacktestTrade]] = relationship(back_populates="run", cascade="all, delete-orphan")
 
 
 class BacktestTrade(Base):
@@ -325,6 +323,7 @@ __all__ = [
     "WebUser",
 ]
 
+
 # ---------------------------------------------------------------- 交易账号（M3-e）
 class TradeAccount(Base):
     """CTP/SimNow 交易账号（凭证加密存储，Fernet——见 common/crypto）。
@@ -352,7 +351,7 @@ class TradeAccount(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
     __table_args__ = (
-        UniqueConstraint("broker_id", "user_id", name="uq_trade_accounts_broker_user"),
+        UniqueConstraint("broker_id", "user_id", "trade_front", name="uq_trade_accounts_broker_user_front"),
         Index("ix_trade_accounts_active", "is_active"),
     )
 
@@ -394,6 +393,4 @@ class UserPreference(Base):
         DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
     )
 
-    __table_args__ = (
-        UniqueConstraint("user_id", "key", name="uq_user_preferences_user_key"),
-    )
+    __table_args__ = (UniqueConstraint("user_id", "key", name="uq_user_preferences_user_key"),)

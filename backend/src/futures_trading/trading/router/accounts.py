@@ -10,6 +10,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import IntegrityError
 
 from ..application.account_service import AccountService
 from ..infrastructure.messaging.bus import MessageBus
@@ -52,7 +53,13 @@ async def list_accounts() -> dict[str, Any]:
 
 @router.post("")
 async def create_account(payload: AccountIn) -> dict[str, Any]:
-    created: dict[str, Any] = await _service.create_account(payload.model_dump())
+    try:
+        created: dict[str, Any] = await _service.create_account(payload.model_dump())
+    except IntegrityError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="该 BrokerID / 资金账号 / 交易前置已存在；同一资金账号可用不同交易前置保存多套环境",
+        ) from exc
     return created
 
 
@@ -63,6 +70,11 @@ async def update_account(account_id: int, payload: AccountPatch) -> dict[str, An
         return updated
     except KeyError as exc:
         raise _not_found(exc) from exc
+    except IntegrityError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="修改后的账号与已有账号冲突（BrokerID / 资金账号 / 交易前置重复）",
+        ) from exc
 
 
 @router.delete("/{account_id}")
