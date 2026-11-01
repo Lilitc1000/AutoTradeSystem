@@ -15,8 +15,12 @@
 #   locale 名（见 PROJECT.md「CTP 已知问题」）。
 set -eu
 
-SO_MD=$(ls /usr/local/lib/python3.13/site-packages/openctp_ctp/_thostmduserapi.so)
-SO_TD=$(ls /usr/local/lib/python3.13/site-packages/openctp_ctp/_thosttraderapi.so)
+# 不能 import openctp_ctp 来定位——未 patch 时 import 就会因 locale 崩溃；
+# 用 site 只读路径，不加载 .so。
+SITE_DIR=$(python3 -c 'import site; print(site.getsitepackages()[0])')
+PKG_DIR="$SITE_DIR/openctp_ctp"
+SO_MD="$PKG_DIR/_thostmduserapi.so"
+SO_TD="$PKG_DIR/_thosttraderapi.so"
 
 for SO in "$SO_MD" "$SO_TD"; do
     echo "patch $SO"
@@ -37,4 +41,4 @@ EOF
 done
 
 echo '=== 验证 import ==='
-python3 -c 'from openctp_ctp import thostmduserapi_se, thosttraderapi_se; print("PATCH-IMPORT-OK")' 2>&1 | tail -1
+python3 -c 'from openctp_ctp import thostmduserapi, thosttraderapi; print("PATCH-IMPORT-OK")' 2>&1 | tail -1

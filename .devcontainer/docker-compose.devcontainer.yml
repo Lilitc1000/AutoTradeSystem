@@ -35,7 +35,6 @@ services:
       - ..:/workspace:delegated
     ports:
       - "2223:22"
-      - "8000:8000"
     # 数组形式：bash 把脚本当文件参数读取执行，不依赖执行位
     # （SFTP put 会丢 mode，bash -lc 'script' 的 execve 语义则必须 755）
     command: ["/bin/bash", "/workspace/.devcontainer/startup.sh"]
@@ -202,6 +201,8 @@ services:
     working_dir: /workspace/backend
     volumes:
       - ..:/workspace:delegated
+    ports:
+      - "8000:8000"
     command:
       - "python3"
       - "-m"
@@ -229,10 +230,33 @@ services:
       - "--port"
       - "8673"
 
+  e2e:
+    # 容器侧前端 E2E（profile 隔离，不常驻）：
+    #   docker compose --profile e2e run --rm e2e
+    # 浏览器/系统依赖已固化在官方 Playwright 镜像里，避免 app 镜像膨胀。
+    # 版本必须与 frontend/package.json 的 @playwright/test 一致。
+    image: mcr.microsoft.com/playwright:v1.64.1-jammy
+    profiles: ["e2e"]
+    depends_on:
+      frontend:
+        condition: service_started
+      api_dashboard:
+        condition: service_started
+    environment:
+      - TZ=Asia/Shanghai
+      - E2E_BASE_URL=http://frontend:8673
+      - E2E_USERNAME=${E2E_USERNAME:-e2e_admin}
+      - E2E_PASSWORD=${E2E_PASSWORD:-e2e_admin_123456}
+    working_dir: /workspace/frontend
+    volumes:
+      - ..:/workspace:delegated
+    command: ["npx", "playwright", "test", "tests/e2e/accounts.spec.ts"]
+
   trade_gateway:
     # M3-e2 交易出口：订阅 trade.order 统一执行（单 CTP td 连接）。
-    # profile 隔离——默认不起：strategy_core SIM 模式当前直连 CTP，
-    # 两者同开会撞 SimNow 并发限制。e2b（策略改发总线）完成后启用：
+    # profile 隔离——默认保持影子模式、不占用 CTP 交易会话；需要仿真/实盘
+    # 交易时显式启动。strategy_core SIM 模式已改走 trade.order（M3-e2b），
+    # 不再自持 CTP 连接，两者同开不会双连柜台：
     #   docker compose --profile trade up -d trade_gateway
     image: devcontainer-app:latest
     profiles: ["trade"]

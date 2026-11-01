@@ -23,6 +23,10 @@ logs/
 *.db
 *.duckdb
 
+# CTP 探针/worker 运行时目录（session 附着文件，容器内 root 生成）
+backend/flow/
+backend/flow_td_probe/
+
 # 前端
 node_modules/
 frontend/dist/

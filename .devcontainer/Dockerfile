@@ -1,4 +1,4 @@
-FROM mcr.microsoft.com/devcontainers/python:3.13-bookworm
+FROM mcr.microsoft.com/devcontainers/python:3.12-bookworm
 
 # 国内 apt 源（阿里云）
 RUN sed -i 's/deb.debian.org/mirrors.aliyun.com/g' /etc/apt/sources.list.d/debian.sources
@@ -10,10 +10,10 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get update \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 # dmidecode/lshw：CTP 交易登录采集硬件指纹（看穿式监管终端识别，so 内部
 # exec 这两个命令）。WSL2 容器内 DMI 表不透传（/sys/firmware/dmi 不存在），
-# 交易登录在 WSL2 devcontainer 无法完成（行情 md 登录不需要故正常）；
-# 真机/云部署环境必需，故固化进镜像。
-# 诊断记录：backend/scripts/ctp_probe/td_probe.cpp（C++ 对照探针）。
-# WSL2 绕行：下方 fake dmidecode（CTP_FAKE_DMIDECODE，默认开发镜像启用）。
+# 用下方 fake dmidecode 提供固定测试 UUID（仅仿真；生产构建必须关闭）。
+# 旧结论「WSL2 交易登录不可用」已推翻（2026-11-01 复测）：Python 3.12/3.11
+# 下 SimNow 认证/登录稳定；此前的 -11 是 openctp SWIG 在 Python 3.13 的
+# 兼容问题（本镜像已降到 3.12）。
 
 # 假 dmidecode（仅测试镜像）：WSL2 无 DMI 表，CTP so exec dmidecode 拿不到
 # 机器码 → 认证阶段失败。fake 返回固定测试 UUID（= 开发机 Windows 宿主机
@@ -95,3 +95,6 @@ EXPOSE 22
 # Node.js 22（M3 前端：vite / vitest / vue-tsc / playwright e2e——playwright 要求 node>=20）
 # apt 的 nodejs 是 18，改用 npmmirror 官方二进制（国内可达，版本与开发机一致）
 RUN curl -fsSL https://cdn.npmmirror.com/binaries/node/v22.22.2/node-v22.22.2-linux-x64.tar.xz         | tar -xJ --strip-components=1 -C /usr/local     && node --version && npm --version
+
+# E2E：浏览器放独立 Playwright 容器（compose profile=e2e），不塞进
+# 10 个服务共用的 app 镜像——避免 app 镜像多 300MB+ 和 apt 依赖下载失败。
