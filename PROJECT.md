@@ -3,7 +3,7 @@
 期货自动交易系统：**多品种 · 多策略 · 回测实盘同构 · 无人值守全自动**。
 架构基线：DDD + port-adapter（复刻 doc_process_studio 分层约定）。
 
-> **最后更新：2026-10-26**（数据管道 + K 线时间约定大修）。
+> **最后更新：2026-11-01**（Python 3.12 + 容器侧 E2E + CTP/WSL2 结论修正）。
 > 新会话请先读 §0 上手、§4 数据管道、**§9 重复劳动预警**——这三节能避免绝大多数返工。
 
 ---
@@ -16,6 +16,7 @@
 | 跑历史行情导入 | §4.3 日常运维 SOP |
 | 看定时任务是否正常 | §5（maintenance 容器日志） |
 | 改前端图表 | §6（klinecharts v10，端口 8673） |
+| 跑前端 E2E | `bash scripts/run_e2e.sh`（容器内 Playwright，自动播种临时账号） |
 | 写回测策略 | §7（注意 K 线时间约定，见 §4.4） |
 | 提交代码 | §10（Conventional Commits + husky） |
 
@@ -246,15 +247,15 @@ pause tq_stream（释放订阅配额）
 
 ### 前端 / 验证
 12. Vue 单文件改完要跑 `npx vue-tsc -b`（package.json 有 `type: module`，临时脚本用 `.cjs`）
-13. 浏览器验证环境：WSL 主机无 sudo → 在 devcontainer（root）`apt-get install` 依赖后拷 `.so` 到主机，用 `LD_LIBRARY_PATH` 启动 Playwright
+13. 前端 E2E 已容器化：`bash scripts/run_e2e.sh`（app 容器播种临时账号 → 官方 Playwright 容器跑 `frontend/tests/e2e/accounts.spec.ts`）。不再需要在 WSL 主机装浏览器/拷 `.so`；Vite 已允许 `frontend` Host
 
 ### CTP（M2-b/c）
 14. PyPI 包名 `openctp-ctp`（模块 `openctp_ctp`）；import 需 locale，已用二进制 patch（"zh_CN.GB18030"→"C"，脚本 `backend/scripts/ctp_probe/patch_gbk.sh`）
 15. 升级 openctp 版本必须重验 patch 匹配
 16. SimNow 2025-06 迁址：新前置 182.254.243.31:30011/30001（仿真）、40011/40001（7x24）
-17. **交易登录在 WSL2 容器内不可用**（2026-10-28 实证）：SimNow 新前置对 openctp Linux so 提交的看穿式信息拒绝（认证失败 63，root 同样 63），叠加段错误债（-11）。Windows 宿主机同库同账号**全链路成功**（认证/登录/真实资金，`backend/scripts/ctp_probe/py_order_probe.py`）。硬件身份容器里其实可读（dmidecode 出 UUID，/dev/mem 可用，CONFIG_DMI=y 仅 DMI_SYSFS 未开）——卡点是 WSL2 环境下 openctp Linux so 的看穿式采集兼容性，非权限/协议问题。**交易网关实盘部署用 Linux 云服务器/Windows 真机**（社区在 Linux 服务器跑 vnpy_ctp+SimNow 是成熟常态），勿再在 WSL2 容器内反复尝试
-18. openctp TTS 前置地址以 openctp.cn 最新文档/TickTrader brokers.xml 为准（域名制 `trading.openctp.cn:30001/30002`，GitHub 文档的 121.37.x IP 已废弃）；TTS 前置对 openctp-ctp 各版本 wheel 均静默/4097（TickTrader 走私有 TTSTradeChannel 不受影响），pypi wheel 与 TTS 服务端版本匹配问题待 openctp 解决
-19. **Linux 云服务器实证交易链路可用（2026-10-29）**：Debian 10 小机型（1G 内存）+ uv + openctp-ctp 6.7.11 → SimNow 30001 认证/登录成功（TradingDay=20261029，2/2 稳定）。部署要点：①SE 引擎内部构造 `std::locale("zh_CN.GB18030")`，缺失时 **Init 直接崩溃**（std::runtime_error）——容器内靠 binary patch 绕过，服务器部署需 locale-gen 或沿用 patch；②dmidecode 缺失会使 Disk_ID/BIOS_ID 采集为空（`CTP_GetRealSystemInfo` 返回码非 0）但仍能登录成功，建议安装真 dmidecode；③系统 python 需 ≥3.8（老系统用 uv 安装独立 python）；④采集诊断脚本：ctypes 直调 SE so 的 `_Z21CTP_GetRealSystemInfoPcRi`（返回码 0=完整）
+17. **「WSL2 交易登录不可用」旧结论已推翻（2026-11-01 复测）**：真因是 openctp-ctp 6.7.11 SWIG 在 **Python 3.13** 下 `CreateFtdcTraderApi` 阶段约 30–50% 概率 -11（与 WSL2/账号/前置无关；空跑也会崩）。镜像降到 Python 3.12 后 SimNow 30001/40001 认证/登录 6/6 稳定；OpenCTP TTS 7x24 报单→撤单 3/3 PASS。**仿真测试本地 WSL2 完全可用**；云服务器/Windows 真机仍是生产部署建议（网络/在线率/看穿式合规），但不是仿真必需。旧 63 码更像服务端/授权码瞬时问题，本次未复现
+18. OpenCTP TTS：前置以 openctp.cn 最新文档为准（`trading.openctp.cn:30001/30011` 7x24；`:30002` 仿真）。**4097 不是 wheel 版本问题**：PyPI openctp-ctp 自带官方 CTP .so，连 TTS 必须换 TTS 版 CTPAPI——下载 `tts_6.7.11.zip`，用 `lin64/thosttraderapi_se.so`/`thostmduserapi_se.so` 替换 `openctp_ctp.libs/libthost*_se-*.so`（SWIG `_thost*.so` 不动）。TTS 不校验看穿式终端信息，7x24/仿真账号已实测
+19. **Linux 云服务器实证交易链路可用（2026-10-29）**：Debian 10 小机型（1G 内存）+ uv + openctp-ctp 6.7.11 → SimNow 30001 认证/登录成功（TradingDay=20261029，2/2 稳定）。部署要点：①SE 引擎内部构造 `std::locale("zh_CN.GB18030")`，缺失时 **Init 直接崩溃**（std::runtime_error）——容器内靠 binary patch 绕过，服务器部署需 locale-gen 或沿用 patch；②dmidecode 缺失会使 Disk_ID/BIOS_ID 采集为空（`CTP_GetRealSystemInfo` 返回码非 0）但仍能登录成功，建议安装真 dmidecode；③系统 python 需 ≥3.8（老系统用 uv 安装独立 python）；④采集诊断脚本：ctypes 直调 SE so 的 `_Z21CTP_GetRealSystemInfoPcRi`（返回码 0=完整）；⑤云 2/2 只能证明云可用，不能反证 WSL2 不可用——本地 -11 已定位为 Python 3.13 SWIG 问题（见 17）
 
 ---
 
@@ -271,6 +272,12 @@ pause tq_stream（释放订阅配额）
 | 又去查定时任务超时 | 已改为只拉 1m+day，其余本地聚合 | §5 |
 | 又去排查 parquet PermissionError | 已用原子写根治；容器已 1000:1000 | §5 |
 | 又去问"该用哪种 K 线时间标准" | 用 tqsdk START 约定，全链路一致 | §4.4 / §7 |
+| 又去查 SimNow 认证失败 63 | 先看账号页 AuthCode 是否为空；SimNow 需 `0000000000000000`（2026-11-01 实证，已补） | §8.17 |
+| 又去查第二笔人工单没反应 | 幂等键含 signal_id；manual 单已改为每次请求生成 UUID（旧实现同合约/方向/开平会撞键被丢弃） | `manual_order.py` |
+| 又去查成交时间差 8 小时 | CTP TradeTime 是北京时间，FillWriter 已按 Asia/Shanghai→UTC；勿直接贴 UTC | `fill_writer.py` |
+| 又在休市时被 md_gateway 4097 刷屏 | 已加交易时段门控；OpenCTP 7x24 可设 `CTP_MD_SESSION_GATE=0` | §5 / `md_gateway.py` |
+| 又想用 OpenCTP TTS 账号直连当前镜像 | 当前镜像仍是官方 CTP .so；TTS 需独立 TTS .so/镜像，账号本身已实测可报单 | §8.18 |
+| 又去手工搭 Windows Playwright | 已容器化：`bash scripts/run_e2e.sh`（10 个用例，自动临时账号） | §8.13 |
 
 ---
 
