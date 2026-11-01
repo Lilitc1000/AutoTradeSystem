@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /** 账号管理：CRUD + 连接测试 + 激活（M3-e1）。 */
 import { onMounted, reactive, ref, watch } from "vue";
-import { NAlert, NButton, NCard, NForm, NFormItem, NInput, NSpace, NSpin, NTag } from "naive-ui";
+import { NAlert, NButton, NCard, NForm, NFormItem, NInput, NSpace, NSpin, NTag, useMessage } from "naive-ui";
 import { accountsApi, type AccountPayload, type TradeAccountView } from "../api/accounts";
 import { useTradeAccountsStore } from "../stores/tradeAccounts";
 
@@ -47,6 +47,19 @@ const testing = ref<number | null>(null); // 正在测试的账号 id
 const showForm = ref(false);
 const editingId = ref<number | null>(null);
 const store = useTradeAccountsStore();
+const message = useMessage();
+
+/** SimNow 仿真前置仅交易时段可用；7x24 前置可随时测试。 */
+function isSimulationFront(front: string): boolean {
+  return front.includes(":30001") || front.includes(":30011");
+}
+
+function formatTestAt(value: string | null): string {
+  if (!value) return "";
+  const d = new Date(value);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
 
 // 顶栏切换器改的是共享 store；账号页用本地 ref 渲染，需跟随同步，
 // 否则顶栏切换后“使用中”标签要刷新页面才更新。
@@ -169,9 +182,12 @@ async function test(row: TradeAccountView) {
   error.value = null;
   testing.value = row.id;
   try {
-    await accountsApi.test(row.id);
+    const result = await accountsApi.test(row.id);
     await refresh();
     await store.load();
+    // 测试结果是瞬时动作反馈（toast）；卡片只留“上次测试 + 时间”供回看。
+    if (result.ok) message.success(result.msg);
+    else message.error(result.msg);
   } catch (e) {
     error.value = friendlyError(e);
   } finally {
@@ -184,7 +200,15 @@ onMounted(refresh);
 
 <template>
   <n-spin :show="loading">
-    <n-alert v-if="error" type="error" :title="error" style="margin-bottom: 12px" />
+    <n-alert
+      v-if="error"
+      type="error"
+      :title="error"
+      closable
+      data-testid="accounts-error"
+      style="margin-bottom: 12px"
+      @close="error = null"
+    />
 
     <n-card title="交易账号" style="margin-bottom: 16px">
       <template #header-extra>
@@ -211,16 +235,18 @@ onMounted(refresh);
                 <b>{{ row.name }}</b>
                 <span class="dim">{{ row.broker_id }} / {{ row.user_id }}</span>
               </n-space>
-              <span class="dim">{{ row.trade_front }}</span>
+              <span class="dim">
+                {{ row.trade_front }}
+                <span v-if="isSimulationFront(row.trade_front)"> · 仿真（仅交易时段）</span>
+              </span>
               <n-space align="center" v-if="row.last_test_ok !== null">
                 <n-tag :type="row.last_test_ok ? 'success' : 'error'" size="small">
-                  {{ row.last_test_ok ? "连接测试通过" : "连接测试失败" }}
+                  {{ row.last_test_ok ? "上次测试通过" : "上次测试失败" }}
                 </n-tag>
-                <span class="dim">{{
-                  row.last_test_ok === false
-                    ? `${row.last_test_msg}，CTP 会话释放中，约 1 分钟后再试`
-                    : row.last_test_msg
-                }}</span>
+                <span class="dim">
+                  {{ row.last_test_msg || "—" }}
+                  <span v-if="row.last_test_at"> · {{ formatTestAt(row.last_test_at) }}</span>
+                </span>
               </n-space>
             </n-space>
             <n-space>
@@ -306,6 +332,9 @@ onMounted(refresh);
             placeholder="tcp://..."
             data-testid="account-trade-front"
           />
+          <span class="form-hint dim">
+            SimNow 仿真 30011/30001 仅交易时段可用；随时测试请用 7x24（40011/40001）
+          </span>
         </n-form-item>
         <n-form-item>
           <n-space>
@@ -324,5 +353,10 @@ onMounted(refresh);
 .dim {
   color: #888;
   font-size: 12px;
+}
+.form-hint {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
 }
 </style>
