@@ -6,6 +6,8 @@ export default defineConfig({
   testDir: "./tests/e2e",
   timeout: 30_000,
   retries: 0,
+  // 所有用例共享同一个临时登录账号；密码用例会临时改密，串行避免互踢。
+  workers: 1,
   use: {
     baseURL: process.env.E2E_BASE_URL ?? "http://127.0.0.1:8673",
     headless: true,

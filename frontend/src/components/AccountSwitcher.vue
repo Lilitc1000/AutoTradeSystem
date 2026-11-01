@@ -20,7 +20,7 @@ async function onSwitch(id: number) {
   try {
     await accountsApi.activate(id);
     await store.load();
-    message.success("已切换激活交易账号（trade_gateway 重启后连接新账号）");
+    message.success("已切换激活交易账号（交易网关将自动重连）");
   } catch (e) {
     message.error(e instanceof Error ? e.message : String(e));
   } finally {
@@ -35,6 +35,7 @@ defineExpose({ load: store.load });
 <template>
   <n-select
     v-if="options.length > 0"
+    data-testid="account-switcher"
     :value="activeId"
     :options="options"
     :loading="switching"

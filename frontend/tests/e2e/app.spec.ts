@@ -25,6 +25,16 @@ test.describe("守卫", () => {
     await expect(page).toHaveURL(/\/login/);
     await expect(page.getByText("请登录")).toBeVisible();
   });
+
+  test("错误密码 → 留在登录页并显示错误", async ({ page }) => {
+    test.skip(!USERNAME || !PASSWORD, "E2E_USERNAME/E2E_PASSWORD 未配置");
+    await page.goto("/login");
+    await page.getByPlaceholder("用户名").fill(USERNAME!);
+    await page.getByPlaceholder("密码").fill("definitely-wrong-password");
+    await page.getByRole("button", { name: "登录" }).click();
+    await expect(page).toHaveURL(/\/login/);
+    await expect(page.locator(".n-alert")).toBeVisible();
+  });
 });
 
 test.describe("登录后主流程", () => {

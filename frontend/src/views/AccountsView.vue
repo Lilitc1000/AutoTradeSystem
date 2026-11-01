@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 账号管理：CRUD + 连接测试 + 激活（M3-e1）。 */
-import { onMounted, reactive, ref } from "vue";
+import { onMounted, reactive, ref, watch } from "vue";
 import { NAlert, NButton, NCard, NForm, NFormItem, NInput, NSpace, NSpin, NTag } from "naive-ui";
 import { accountsApi, type AccountPayload, type TradeAccountView } from "../api/accounts";
 import { useTradeAccountsStore } from "../stores/tradeAccounts";
@@ -47,6 +47,16 @@ const testing = ref<number | null>(null); // 正在测试的账号 id
 const showForm = ref(false);
 const editingId = ref<number | null>(null);
 const store = useTradeAccountsStore();
+
+// 顶栏切换器改的是共享 store；账号页用本地 ref 渲染，需跟随同步，
+// 否则顶栏切换后“使用中”标签要刷新页面才更新。
+watch(
+  () => store.accounts,
+  (value) => {
+    accounts.value = value;
+  },
+  { deep: true },
+);
 
 const form = reactive<AccountPayload>({
   name: "",
@@ -155,10 +165,20 @@ onMounted(refresh);
 
     <n-card title="交易账号" style="margin-bottom: 16px">
       <template #header-extra>
-        <n-button type="primary" size="small" @click="openCreate">添加账号</n-button>
+        <n-button type="primary" size="small" data-testid="account-create" @click="openCreate">
+          添加账号
+        </n-button>
       </template>
       <n-space vertical>
-        <n-card v-for="row in accounts" :key="row.id" size="small" :bordered="true">
+        <n-card
+          v-for="row in accounts"
+          :key="row.id"
+          size="small"
+          :bordered="true"
+          data-testid="account-card"
+          :data-account-id="row.id"
+          :data-account-name="row.name"
+        >
           <n-space justify="space-between" align="center">
             <n-space vertical size="small">
               <n-space align="center">
@@ -181,10 +201,34 @@ onMounted(refresh);
               </n-space>
             </n-space>
             <n-space>
-              <n-button size="small" :loading="testing === row.id" @click="test(row)">连接测试</n-button>
-              <n-button v-if="!row.is_active" size="small" type="primary" ghost @click="activate(row)">设为使用</n-button>
-              <n-button size="small" @click="openEdit(row)">编辑</n-button>
-              <n-button size="small" type="error" ghost @click="remove(row)">删除</n-button>
+              <n-button
+                size="small"
+                data-testid="account-test"
+                :loading="testing === row.id"
+                @click="test(row)"
+              >
+                连接测试
+              </n-button>
+              <n-button
+                v-if="!row.is_active"
+                size="small"
+                type="primary"
+                ghost
+                data-testid="account-activate"
+                @click="activate(row)"
+              >
+                设为使用
+              </n-button>
+              <n-button size="small" data-testid="account-edit" @click="openEdit(row)">编辑</n-button>
+              <n-button
+                size="small"
+                type="error"
+                ghost
+                data-testid="account-delete"
+                @click="remove(row)"
+              >
+                删除
+              </n-button>
             </n-space>
           </n-space>
         </n-card>
@@ -195,34 +239,57 @@ onMounted(refresh);
     <n-card v-if="showForm" :title="editingId !== null ? '编辑账号' : '添加账号'">
       <n-form label-placement="left" label-width="110">
         <n-form-item label="名称">
-          <n-input v-model:value="form.name" placeholder="如：SimNow 主账号" />
+          <n-input
+            v-model:value="form.name"
+            placeholder="如：SimNow 主账号"
+            data-testid="account-name"
+          />
         </n-form-item>
         <n-form-item label="BrokerID">
-          <n-input v-model:value="form.broker_id" placeholder="9999" />
+          <n-input v-model:value="form.broker_id" placeholder="9999" data-testid="account-broker-id" />
         </n-form-item>
         <n-form-item label="投资者账号">
-          <n-input v-model:value="form.user_id" placeholder="SimNow user_id" />
+          <n-input
+            v-model:value="form.user_id"
+            placeholder="SimNow user_id"
+            data-testid="account-user-id"
+          />
         </n-form-item>
         <n-form-item label="交易密码">
-          <n-input v-model:value="form.password" type="password" show-password-on="click"
-                   :placeholder="editingId !== null ? '留空则不修改' : '交易密码'" />
+          <n-input
+            v-model:value="form.password"
+            type="password"
+            show-password-on="click"
+            :placeholder="editingId !== null ? '留空则不修改' : '交易密码'"
+            data-testid="account-password"
+          />
         </n-form-item>
         <n-form-item label="AuthCode">
-          <n-input v-model:value="form.auth_code" placeholder="看穿式监管 auth code（可空）" />
+          <n-input
+            v-model:value="form.auth_code"
+            placeholder="看穿式监管 auth code（可空）"
+            data-testid="account-auth-code"
+          />
         </n-form-item>
         <n-form-item label="AppID">
-          <n-input v-model:value="form.app_id" />
+          <n-input v-model:value="form.app_id" data-testid="account-app-id" />
         </n-form-item>
         <n-form-item label="行情前置">
-          <n-input v-model:value="form.md_front" placeholder="tcp://..." />
+          <n-input v-model:value="form.md_front" placeholder="tcp://..." data-testid="account-md-front" />
         </n-form-item>
         <n-form-item label="交易前置">
-          <n-input v-model:value="form.trade_front" placeholder="tcp://..." />
+          <n-input
+            v-model:value="form.trade_front"
+            placeholder="tcp://..."
+            data-testid="account-trade-front"
+          />
         </n-form-item>
         <n-form-item>
           <n-space>
-            <n-button type="primary" @click="save">保存（密码加密存储）</n-button>
-            <n-button @click="showForm = false">取消</n-button>
+            <n-button type="primary" data-testid="account-save" @click="save">
+              保存（密码加密存储）
+            </n-button>
+            <n-button data-testid="account-cancel" @click="showForm = false">取消</n-button>
           </n-space>
         </n-form-item>
       </n-form>
