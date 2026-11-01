@@ -1,10 +1,13 @@
 """CTP worker 子进程：只跑 CTP so + SWIG（裸 Python、禁 GC、无 asyncio）。
 
 为什么独立进程（vnpy 架构）：
-- openctp 6.7.11 的 SWIG 与 Python GC 交互会偶发 segfault（M2-d gdb 实锤，
-  夜盘实测崩率 ~50%）——崩溃发生在 C++ 扩展侧，同进程会带走整个 worker
-  （聚合状态、Redis 连接、心跳全丢）。
+- 历史：openctp 6.7.11 的 SWIG 与 Python GC 交互会偶发 segfault（M2-d gdb
+  实锤，夜盘实测崩率 ~50%）——崩溃发生在 C++ 扩展侧，同进程会带走整个
+  worker（聚合状态、Redis 连接、心跳全丢）。
 - 隔离后：worker 崩了父进程（md_gateway）重启它即可，父侧业务状态无感。
+- 2026-11 镜像降到 Python 3.12 后 -11 未再复现（SimNow 6/6、TTS 3/3）；
+  拆进程继续保留作为 C++ 故障隔离 + worker_lifetime 内存重置，不是 3.13
+  的临时绕行。
 
 约束（均实证，勿改）：
 1. gc.disable()——SWIG + GC 竞争是崩因；

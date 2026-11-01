@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
@@ -37,15 +38,23 @@ def _dec(value: object) -> Decimal:
         return Decimal("0")
 
 
+_BEIJING = ZoneInfo("Asia/Shanghai")
+
+
 def _parse_fill_ts(value: object) -> datetime:
-    """"HH:MM:SS" → 今天该时刻（UTC aware）；解析失败 → now。"""
+    """ "HH:MM:SS"（CTP 北京时间）→ 今天该时刻的 UTC aware datetime。
+
+    注意：CTP TradeTime 是北京时间，不能直接 tzinfo=UTC（会整体偏 +8h，
+    夜盘/日盘归属都错）。日期用**北京时间**取当天，避免 00:00-08:00
+    （UTC 仍是前一天）时补错日期。解析失败 → now。
+    """
     text = str(value or "")
-    now = datetime.now(UTC)
+    now = datetime.now(_BEIJING)
     try:
         parsed = datetime.strptime(text, "%H:%M:%S")
     except ValueError:
-        return now
-    return parsed.replace(year=now.year, month=now.month, day=now.day, tzinfo=UTC)
+        return datetime.now(UTC)
+    return parsed.replace(year=now.year, month=now.month, day=now.day, tzinfo=_BEIJING).astimezone(UTC)
 
 
 class FillWriter:
@@ -82,11 +91,7 @@ class FillWriter:
         instance_id = str(fill.get("instance_id") or "manual")
 
         async with database.session() as session:
-            existing = (
-                (await session.execute(select(Order).where(Order.order_id == order_id)))
-                .scalars()
-                .one_or_none()
-            )
+            existing = (await session.execute(select(Order).where(Order.order_id == order_id))).scalars().one_or_none()
             if existing is None:
                 existing = Order(
                     order_id=order_id,

@@ -132,6 +132,23 @@ async def test_place_order_publishes_command(
     assert len(fake_db.audits) == 1  # P0：成功下单同时落审计
 
 
+async def test_manual_orders_get_unique_signal_ids(
+    fake_bus: FakeBus, fake_db: FakeDatabase, fake_user: models.WebUser
+) -> None:
+    """两笔完全相同的人工单必须生成不同 signal_id——否则幂等键冲突被出口丢弃。"""
+    payload = manual_module.ManualOrderIn(
+        contract="rb2701", direction="LONG", offset="OPEN", quantity=1, limit_price=Decimal("3067")
+    )
+    await manual_module.place_manual_order(payload, fake_user)
+    await manual_module.place_manual_order(payload, fake_user)
+    ids = [item["signal_id"] for item in fake_bus.published]
+    assert len(ids) == 2
+    assert all(ids)
+    assert ids[0] != ids[1]
+    assert fake_db.audits[0].detail["signal_id"] == ids[0]
+    assert fake_db.audits[1].detail["signal_id"] == ids[1]
+
+
 async def test_manual_order_writes_audit_log(
     fake_bus: FakeBus, fake_db: FakeDatabase, fake_user: models.WebUser
 ) -> None:
@@ -153,13 +170,14 @@ async def test_manual_order_writes_audit_log(
     assert len(fake_bus.published) == 1
 
 
-async def test_close_today_passes_through(
-    fake_bus: FakeBus, fake_db: FakeDatabase, fake_user: models.WebUser
-) -> None:
+async def test_close_today_passes_through(fake_bus: FakeBus, fake_db: FakeDatabase, fake_user: models.WebUser) -> None:
     """SHFE 平今标志必须透传到出口（M2 平仓拆分的延续）。"""
     await manual_module.place_manual_order(
         manual_module.ManualOrderIn(
-            contract="rb2701", direction="SHORT", offset="CLOSE_TODAY", quantity=1,
+            contract="rb2701",
+            direction="SHORT",
+            offset="CLOSE_TODAY",
+            quantity=1,
             limit_price=Decimal("3067"),
         ),
         fake_user,
@@ -169,9 +187,7 @@ async def test_close_today_passes_through(
     assert fake_db.audits[0].detail["offset"] == "CLOSE_TODAY"
 
 
-async def test_unknown_contract_rejected(
-    fake_bus: FakeBus, fake_db: FakeDatabase, fake_user: models.WebUser
-) -> None:
+async def test_unknown_contract_rejected(fake_bus: FakeBus, fake_db: FakeDatabase, fake_user: models.WebUser) -> None:
     from fastapi import HTTPException
 
     with pytest.raises(HTTPException, match="未知合约"):
@@ -197,16 +213,17 @@ async def test_limit_without_price_rejected(
     assert fake_db.audits == []  # 校验失败不落审计
 
 
-async def test_market_with_price_rejected(
-    fake_bus: FakeBus, fake_db: FakeDatabase, fake_user: models.WebUser
-) -> None:
+async def test_market_with_price_rejected(fake_bus: FakeBus, fake_db: FakeDatabase, fake_user: models.WebUser) -> None:
     from fastapi import HTTPException
 
     with pytest.raises(HTTPException, match="市价单不带限价"):
         await manual_module.place_manual_order(
             manual_module.ManualOrderIn(
-                contract="rb2701", direction="LONG", quantity=1,
-                price_type="MARKET", limit_price=Decimal("3067"),
+                contract="rb2701",
+                direction="LONG",
+                quantity=1,
+                price_type="MARKET",
+                limit_price=Decimal("3067"),
             ),
             fake_user,
         )

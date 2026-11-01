@@ -56,10 +56,7 @@ class TestResampleWithSessionBreak:
 
     def test_resample_1m_to_3m_and_5m(self) -> None:
         """1m → 3m / 5m（1m 可聚合出任意分钟周期；3m 不能聚合出 5m）。"""
-        rows = [
-            (f"2026-10-22 09:{m:02d}:00", 3050.0 + i)
-            for i, m in enumerate(range(0, 30))
-        ]
+        rows = [(f"2026-10-22 09:{m:02d}:00", 3050.0 + i) for i, m in enumerate(range(0, 30))]
         df = _minute_rows(rows)
         out3 = resample_bars(df, 3)
         out5 = resample_bars(df, 5)
@@ -73,9 +70,10 @@ class TestLifecyclePrune:
         """生命周期裁剪：只保留最近 N 天（预览模式不写盘）。"""
         from scripts.lifecycle import prune
 
-        # 构造 20 天前的 5 根 + 今天的 3 根
-        old = [(f"2026-09-{20 + i} 10:00:00", 3000.0 + i) for i in range(3)]  # 约 1 个月前
-        new = [(f"2026-10-22 1{i}:00:00", 3050.0 + i) for i in range(3)]
+        # 相对当前时间构造：20 天前 3 根 + 最近 3 根（勿写死日期，否则会过期）
+        now = pd.Timestamp.now()
+        old = [(str(now - pd.Timedelta(days=20) + pd.Timedelta(minutes=i)), 3000.0 + i) for i in range(3)]
+        new = [(str(now - pd.Timedelta(hours=1) + pd.Timedelta(minutes=i)), 3050.0 + i) for i in range(3)]
 
         saved: dict = {}
 

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import func, select
@@ -87,6 +88,15 @@ class TestFillWriter:
         await writer.persist(_fill(ts="14:05:30"))
         async with db.session() as session:
             trade = (await session.execute(select(models.Trade))).scalars().one()
-        now = datetime.now(UTC)
-        assert trade.ts.date() == now.date()
-        assert trade.ts.hour == 14  # 当天 14:05:30（CTP TradeTime 无日期）
+        beijing = ZoneInfo("Asia/Shanghai")
+        local = trade.ts.astimezone(beijing)
+        assert local.date() == datetime.now(beijing).date()
+        assert (local.hour, local.minute, local.second) == (14, 5, 30)  # CTP TradeTime 北京时间
+
+
+async def test_parse_fill_ts_beijing_to_utc() -> None:
+    """CTP TradeTime 按北京时间解释后再转 UTC（勿直接贴 UTC 标签）。"""
+    ts = fill_writer_module._parse_fill_ts("00:30:00")
+    local = ts.astimezone(ZoneInfo("Asia/Shanghai"))
+    assert (local.hour, local.minute) == (0, 30)
+    assert ts.utcoffset() is not None and ts.utcoffset().total_seconds() == 0

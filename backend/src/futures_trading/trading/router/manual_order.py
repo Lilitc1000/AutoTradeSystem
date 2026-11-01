@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 from typing import Any
+from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
@@ -51,9 +52,7 @@ class ManualOrderIn(BaseModel):
 async def _account_positions() -> list[Any]:
     """账户级净持仓（跨实例，CTP 视角不分策略实例）。"""
     async with database.session() as session:
-        result = await session.execute(
-            select(Trade, Order).join(Order, Trade.order_pk == Order.id).order_by(Trade.ts)
-        )
+        result = await session.execute(select(Trade, Order).join(Order, Trade.order_pk == Order.id).order_by(Trade.ts))
         rows = result.all()
     trades: list[dict[str, object]] = [
         {
@@ -101,11 +100,7 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
         if not plans:
             position_direction = "SHORT" if payload.direction == "LONG" else "LONG"
             closeable = sum(
-                (
-                    p.quantity
-                    for p in positions
-                    if p.contract == payload.contract and p.direction == position_direction
-                ),
+                (p.quantity for p in positions if p.contract == payload.contract and p.direction == position_direction),
                 Decimal("0"),
             )
             raise HTTPException(
@@ -115,6 +110,10 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
             )
     else:
         plans = [(Offset(payload.offset), Decimal(payload.quantity))]
+
+    # 人工单每次唯一：幂等键含 signal_id；若为 None，同合约同方向同开平
+    # 的第二笔人工单会与第一笔撞键并被出口丢弃（实盘/仿真都会踩）。
+    signal_id = f"manual-{uuid4().hex}"
 
     # 3) 审计先行（P0）：人工干预全量留痕，actor=当前登录用户；
     #    审计失败即拒绝下单——不可追溯的人工单比拒绝更危险。
@@ -131,9 +130,8 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
                     "quantity": str(payload.quantity),
                     "price_type": payload.price_type,
                     "limit_price": str(payload.limit_price) if payload.limit_price is not None else None,
-                    "plans": [
-                        [offset.value, format(lots.normalize(), "f")] for offset, lots in plans
-                    ],
+                    "signal_id": signal_id,
+                    "plans": [[offset.value, format(lots.normalize(), "f")] for offset, lots in plans],
                 },
             )
         )
@@ -152,7 +150,7 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
                 quantity=Quantity(lots),
                 price_type=PriceType(payload.price_type),
                 limit_price=Price(payload.limit_price) if payload.limit_price is not None else None,
-                signal_id=None,
+                signal_id=signal_id,
             )
             await bus.publish_order_command(command_to_payload(command))  # type: ignore[arg-type]
             published.append({"offset": offset.value, "quantity": format(lots.normalize(), "f")})
@@ -165,6 +163,7 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
         "direction": payload.direction,
         "offset": payload.offset,
         "quantity": str(payload.quantity),
+        "signal_id": signal_id,
         "plans": published,
         "note": "已投递 trade.order——执行结果与成交回报见 trade.order.status / trade.fill",
     }

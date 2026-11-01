@@ -74,6 +74,7 @@ select = ["E", "F", "I", "UP", "B", "SIM", "ARG"]
 testpaths = ["tests"]
 addopts = "-q"
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 markers = [
   "db: 需要真实 PostgreSQL 的持久化测试（未配置 ATS_TEST_DATABASE_URL/DATABASE_URL 时自动跳过）",
 ]

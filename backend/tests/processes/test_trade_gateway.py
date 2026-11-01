@@ -6,13 +6,9 @@ import asyncio
 from decimal import Decimal
 from typing import Any
 
-import pytest
-
 from futures_trading.processes.trade_gateway import _consume_orders, _payload_to_command
 from futures_trading.trading.application.dtos import OrderCommand
 from futures_trading.trading.domain.model.order import Direction, Offset, PriceType
-
-pytestmark = pytest.mark.asyncio
 
 PAYLOAD: dict[str, object] = {
     "instance_id": "i1",

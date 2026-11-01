@@ -245,6 +245,7 @@ class CtpMarketData(MarketDataPort):
                 continue
             if isinstance(item, dict) and item.get("type") == READY:
                 self._ready.set()
+                logger.info("CTP 行情 worker 登录就绪（md）")
                 return
 
     async def run(self, max_runtime_seconds: int = 0) -> None:
@@ -392,6 +393,7 @@ class CtpMarketData(MarketDataPort):
             kind = item.get("type")
             if kind == READY:
                 self._ready.set()
+                logger.info("CTP 行情 worker 登录就绪（md，父进程消费）")
             elif kind == DISCONNECTED:
                 logger.warning("CTP 连接断开（worker 上报 reason=%s）", item.get("reason"))
             elif kind == TICK:
@@ -565,6 +567,7 @@ class CtpTradeGateway(OrderPort):
                 self._front_id = int(item.get("front_id", 0))
                 self._session_id = int(item.get("session_id", 0))
                 self._ready.set()
+                logger.info("CTP 交易 worker 登录就绪（td，FrontID=%s SessionID=%s）", self._front_id, self._session_id)
                 return
 
     async def _supervise(self) -> None:
@@ -877,6 +880,7 @@ class CtpTradeGateway(OrderPort):
             self._on_account(item.get("data") or {})
         elif kind == READY:
             self._ready.set()
+            logger.info("CTP 交易 worker 登录就绪（td，父进程消费）")
 
     def _on_order(self, payload: dict[str, Any]) -> None:
         """委托回报 → 域订单状态机（原在 spi 回调线程内，现移到父进程）。"""

@@ -14,8 +14,6 @@ import pytest
 from futures_trading.trading.infrastructure import parquet_store
 from futures_trading.trading.router import market as market_module
 
-pytestmark = pytest.mark.asyncio
-
 BARS = [
     # 09:30-09:34 五分钟序列（分钟）
     ("2026-10-20T09:30:00", 3000, 3010, 2995, 3005, 100),
