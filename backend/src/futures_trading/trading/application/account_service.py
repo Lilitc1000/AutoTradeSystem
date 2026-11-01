@@ -19,6 +19,7 @@ from sqlalchemy import select, update
 from ...common.crypto import decrypt, encrypt
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import TradeAccount
+from ..infrastructure.trading_sessions import in_trading_window
 
 # 连接测试等待上限（秒）——与 CtpTradeGateway._drain_until_ready 一致
 _TEST_TIMEOUT = 25
@@ -103,6 +104,10 @@ class AccountService:
                 row.encrypted_password = encrypt(payload["password"])
             if payload.get("auth_code") is not None:
                 row.encrypted_auth_code = encrypt(payload["auth_code"])
+            # 配置/名称变更后上次测试结果失效——避免旧的“失败”长期挂在卡片上
+            row.last_test_ok = None
+            row.last_test_at = None
+            row.last_test_msg = None
             row.updated_at = datetime.now(UTC)
             await session.commit()
             await session.refresh(row)
@@ -131,8 +136,10 @@ class AccountService:
     async def get_active_id(self) -> int | None:
         async with _session() as session:
             row = (
-                await session.execute(select(TradeAccount.id).where(TradeAccount.is_active.is_(True)).limit(1))
-            ).scalars().first()
+                (await session.execute(select(TradeAccount.id).where(TradeAccount.is_active.is_(True)).limit(1)))
+                .scalars()
+                .first()
+            )
         return int(row) if row is not None else None
 
     async def get_active_account(self) -> TradeAccount | None:
@@ -243,10 +250,14 @@ class AccountService:
                     ok = True
                     msg = "认证/登录/结算单确认全部通过"
                     break
-            if not ok and not worker.is_alive():
-                msg = f"worker 提前退出（exitcode={worker.exitcode}）——凭证或会话未释放"
-            elif not ok:
-                msg = f"超时（{_TEST_TIMEOUT}s 未就绪）——柜台无响应或凭证错误"
+            if not ok:
+                sim_front = ":30001" in config["trade_front"] or ":30011" in config["trade_front"]
+                if sim_front and not in_trading_window(["rb", "IF"]):
+                    msg = "非交易时段：SimNow 仿真前置可能未开放；请改用 7x24 前置（40011/40001）或交易时段重试"
+                elif not worker.is_alive():
+                    msg = f"worker 提前退出（exitcode={worker.exitcode}）——凭证或会话未释放"
+                else:
+                    msg = f"超时（{_TEST_TIMEOUT}s 未就绪）——柜台无响应或凭证错误"
         finally:
             if worker.is_alive():
                 worker.terminate()

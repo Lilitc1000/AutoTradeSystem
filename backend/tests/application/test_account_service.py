@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -11,6 +12,7 @@ from futures_trading.common import crypto
 from futures_trading.trading.application import account_service as account_service_module
 from futures_trading.trading.application.account_service import AccountService
 from futures_trading.trading.infrastructure.persistence.database import Database
+from futures_trading.trading.infrastructure.persistence.models import TradeAccount
 
 pytestmark = pytest.mark.asyncio
 
@@ -134,6 +136,20 @@ class TestAccountCrud:
         assert config is not None
         assert config["password"] == "new-pass"
 
+    async def test_update_invalidates_last_test(self, service: AccountService, db: Database) -> None:
+        """编辑账号后旧测试结果失效，避免过期的失败/通过长期挂在卡片上。"""
+        created = await service.create_account(_payload())
+        async with db.session() as session:
+            row = await session.get(TradeAccount, created["id"])
+            assert row is not None
+            row.last_test_ok = True
+            row.last_test_at = datetime.now(UTC)
+            row.last_test_msg = "ok"
+        view = await service.update_account(created["id"], {"name": "改名"})
+        assert view["last_test_ok"] is None
+        assert view["last_test_at"] is None
+        assert view["last_test_msg"] is None
+
     async def test_active_config_falls_back_none(self, service: AccountService) -> None:
         assert await service.active_config_dict() is None
 
@@ -181,10 +197,31 @@ class TestConnectionProbe:
             return  # 模拟崩溃/凭证错误
 
         service = AccountService(worker_runner=dead_runner)
-        created = await service.create_account(_payload())
+        # 7x24 前置：避免非交易时段提示覆盖 worker 退出原因
+        created = await service.create_account(_payload(trade_front="tcp://182.254.243.31:40001"))
         result = await service.test_connection(created["id"])
         assert result["ok"] is False
         assert "exitcode" in result["msg"]
+
+    async def test_simulation_front_outside_session_message(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """30001 仿真前置 + 非交易时段 → 提示换 7x24，而不是误报凭证错误。"""
+        monkeypatch.setattr(account_service_module, "database", db)
+        monkeypatch.setattr(account_service_module, "in_trading_window", lambda *_a, **_k: False)
+        _install_fake_mp(monkeypatch)
+
+        def dead_runner(  # noqa: PLR0913 - 对齐真 worker 签名
+            q: Any, cmd_q: Any, config: Any, contracts: list[str], lifetime: Any, mode: str
+        ) -> None:
+            return
+
+        service = AccountService(worker_runner=dead_runner)
+        created = await service.create_account(_payload())
+        result = await service.test_connection(created["id"])
+        assert result["ok"] is False
+        assert "非交易时段" in result["msg"]
+        assert "7x24" in result["msg"]
 
     async def test_probe_worker_is_terminated(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         """常驻 Fake worker（不发 READY）→ 超时后必须被 terminate（不泄漏进程）。"""
@@ -199,7 +236,8 @@ class TestConnectionProbe:
             _time.sleep(120)  # 模拟卡住的 worker
 
         service = AccountService(worker_runner=slow_runner)
-        created = await service.create_account(_payload())
+        # 7x24 前置：避免非交易时段提示覆盖超时原因
+        created = await service.create_account(_payload(trade_front="tcp://182.254.243.31:40001"))
         # 缩小超时避免测试等 25 秒
         import futures_trading.trading.application.account_service as svc_module
 
