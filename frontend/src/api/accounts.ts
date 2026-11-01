@@ -37,7 +37,16 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
   });
   if (!resp.ok) {
     const detail = await resp.text();
-    throw new Error(`API ${path} -> ${resp.status}: ${detail.slice(0, 200)}`);
+    // FastAPI 字符串 detail（409 等）直接展示；422 的数组 detail 保留原格式，
+    // 交给 AccountsView.friendlyError 翻译字段错误。
+    let message = `API ${path} -> ${resp.status}: ${detail.slice(0, 200)}`;
+    try {
+      const body = JSON.parse(detail) as { detail?: unknown };
+      if (typeof body.detail === "string") message = body.detail;
+    } catch {
+      // 非 JSON 响应保留原文
+    }
+    throw new Error(message);
   }
   return (await resp.json()) as T;
 }

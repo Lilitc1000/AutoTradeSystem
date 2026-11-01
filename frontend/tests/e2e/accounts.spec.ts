@@ -15,7 +15,10 @@ const PREFIX = `E2E-${Date.now()}`;
 type AccountRow = {
   id: number;
   name: string;
+  broker_id: string;
   user_id: string;
+  md_front: string;
+  trade_front: string;
   is_active: boolean;
 };
 
@@ -116,5 +119,27 @@ test.describe("交易账号：添加与切换", () => {
     // UI 删除路径（afterEach 只负责兜底清理 A 与恢复原激活账号）
     await cardB.getByTestId("account-delete").click();
     await expect(cardB).toBeHidden();
+  });
+
+  test("重复账号 → 409 友好提示，取消后错误消失", async ({ page }) => {
+    const active = (await listAccounts(page)).find((a) => a.is_active);
+    test.skip(!active, "无激活账号");
+
+    await page.getByTestId("account-create").click();
+    await field(page, "account-name").fill(`${PREFIX}-DUP`);
+    await field(page, "account-broker-id").fill(active!.broker_id);
+    await field(page, "account-user-id").fill(active!.user_id);
+    await field(page, "account-password").fill("e2e-pass-123");
+    await field(page, "account-auth-code").fill("0000000000000000");
+    await field(page, "account-md-front").fill(active!.md_front);
+    await field(page, "account-trade-front").fill(active!.trade_front);
+    await page.getByTestId("account-save").click();
+
+    const alert = page.locator(".n-alert").first();
+    await expect(alert).toContainText("已存在");
+    await expect(alert).not.toContainText("500");
+
+    await page.getByTestId("account-cancel").click();
+    await expect(page.locator(".n-alert")).toBeHidden();
   });
 });

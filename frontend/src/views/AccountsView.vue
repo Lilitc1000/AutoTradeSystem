@@ -63,7 +63,7 @@ const form = reactive<AccountPayload>({
   broker_id: "9999",
   user_id: "",
   password: "",
-  auth_code: "",
+  auth_code: "0000000000000000",
   app_id: "simnow_client_test",
   md_front: "tcp://182.254.243.31:30011",
   trade_front: "tcp://182.254.243.31:30001",
@@ -84,9 +84,10 @@ async function refresh() {
 
 function openCreate() {
   editingId.value = null;
+  error.value = null;
   Object.assign(form, {
     name: "", broker_id: "9999", user_id: "", password: "",
-    auth_code: "", app_id: "simnow_client_test",
+    auth_code: "0000000000000000", app_id: "simnow_client_test",
     md_front: "tcp://182.254.243.31:30011", trade_front: "tcp://182.254.243.31:30001",
   });
   showForm.value = true;
@@ -94,21 +95,43 @@ function openCreate() {
 
 function openEdit(row: TradeAccountView) {
   editingId.value = row.id;
+  error.value = null;
   Object.assign(form, { ...row, password: "", auth_code: "" });
   showForm.value = true;
 }
 
+function closeForm() {
+  showForm.value = false;
+  error.value = null;
+}
+
 async function save() {
   error.value = null;
-  // 客户端先做必填校验——比后端 422 更快也更友好
-  const missing = (["name", "user_id", "password"] as const).filter((k) => !form[k].trim());
+  // 编辑时密码/认证码留空 = 不修改；新建时密码必填
+  const required = editingId.value === null
+    ? (["name", "user_id", "password"] as const)
+    : (["name", "user_id"] as const);
+  const missing = required.filter((k) => !form[k].trim());
   if (missing.length) {
     error.value = `请填写：${missing.map((k) => FIELD_LABELS[k]).join("、")}`;
     return;
   }
   try {
     if (editingId.value !== null) {
-      await accountsApi.update(editingId.value, form);
+      const patch: Partial<AccountPayload> = {
+        name: form.name,
+        broker_id: form.broker_id,
+        user_id: form.user_id,
+        password: form.password,
+        auth_code: form.auth_code,
+        app_id: form.app_id,
+        md_front: form.md_front,
+        trade_front: form.trade_front,
+      };
+      // 空值不提交：否则后端会把已保存的 AuthCode 覆盖成空串
+      if (!patch.password) delete patch.password;
+      if (!patch.auth_code) delete patch.auth_code;
+      await accountsApi.update(editingId.value, patch);
     } else {
       await accountsApi.create(form);
     }
@@ -267,7 +290,7 @@ onMounted(refresh);
         <n-form-item label="AuthCode">
           <n-input
             v-model:value="form.auth_code"
-            placeholder="看穿式监管 auth code（可空）"
+            :placeholder="editingId !== null ? '留空则不修改' : 'SimNow 填 0000000000000000'"
             data-testid="account-auth-code"
           />
         </n-form-item>
@@ -289,7 +312,7 @@ onMounted(refresh);
             <n-button type="primary" data-testid="account-save" @click="save">
               保存（密码加密存储）
             </n-button>
-            <n-button data-testid="account-cancel" @click="showForm = false">取消</n-button>
+            <n-button data-testid="account-cancel" @click="closeForm">取消</n-button>
           </n-space>
         </n-form-item>
       </n-form>
