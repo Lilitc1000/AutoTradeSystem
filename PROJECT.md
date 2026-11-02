@@ -47,6 +47,8 @@
 | **数据** | **通达信两年分钟历史接入（86 品种 × 7 周期）** | ✅ 2026-10-26 |
 | **M4-0** | **回测内核正确性：下一根成交/乘数/权益/平仓/多品种/时间** | ✅ 2026-11-02 |
 | **M4-A** | **回测任务化：worker/队列/状态/进度/取消/权益落 Parquet** | ✅ 2026-11-02 |
+| **M4-B** | **策略代码/版本/SDK/supervisor/重启恢复** | ✅ 2026-11-02 |
+| **M4-C1** | **策略管理前端：代码/版本/实例/日志** | ✅ 2026-11-02 |
 
 ### 2.1 遗留验证
 - CTP 真连实跑建议在日盘活跃期（9:00–15:00）观察 tick → 聚合 → 信号链路。
@@ -204,7 +206,7 @@ pause tq_stream（释放订阅配额）
 ## 6. 前端
 
 - Vue 3 + Vite + Naive UI；图表 **klinecharts v10**（`frontend/src/components/KLineChart.vue`）
-- 页面：`/dashboard` 总览、`/market` 行情中心、`/market/:symbol` 详情（K 线 + 下单）、`/accounts`、`/login`、`/setup`
+- 页面：`/dashboard` 总览、`/market` 行情中心、`/market/:symbol` 详情（K 线 + 下单）、`/strategies` 策略库、`/accounts`、`/login`、`/setup`
 - **悬停 OHLC 对齐**：用官方 `chart.convertFromPixel([{x,y}])` 取 `dataIndex`。
   - ❌ 不要用 mousemove 坐标手工换算（曾按"bar 均匀分布 + 猜价格轴宽 58px"，系统性偏一根）
   - ❌ 不要订阅 `onCrosshairChange` 取 `dataIndex`（v10 实际只传 `{x,y,paneId}`）
@@ -236,6 +238,21 @@ pause tq_stream（释放订阅配额）
 - 成交时间用 bar 时间而非物理时钟；平今/平昨计入指标
 - 报告 config 写入 `engine_version`，仅用于排查/复现，不作为产品的新旧报告区分
 - 同一品种多周期（15m+60m）仍不支持，`BacktestMarketData` 会明确报错；留给 M4-D
+
+**M4-C1 已落地（2026-11-02）**：
+- `/strategies` 页面：策略列表、代码/版本查看、新建策略、保存新版本、创建实例、启停、运行日志
+- 依赖 M4-B API；沙箱未就绪时启动失败会直接显示后端原因
+
+**M4-B 已落地（2026-11-02）**：
+- 策略代码/参数 schema 存 PG；每次保存生成不可变 `strategy_versions`（代码 hash）
+- SDK：`futures_trading.strategy_sdk.Strategy + Context`，只允许标准库 + SDK 导入
+- 实例 = 策略版本 + 订阅（symbol@interval）+ mode + 资金切片；全局只允许一个活动实例
+- `strategy_core --from-db` 为 supervisor：加载实例/代码/state/持仓，预热历史后订阅 md.bar
+- 崩溃恢复：重启后从 PG 恢复持仓/state/历史，恢复模式只允许保护性平仓；事故写 strategy_logs + audit_log
+- strategy_core 的 15m/60m 订阅由 tq_stream 直接推送（TQ_INTERVALS 默认 1m,5m,15m,60m）
+- API：/api/strategies（代码/版本/实例/start/stop/logs/validate）
+- 多用户基础：strategies/strategy_instances/backtest_runs 带 owner_id；API 按 owner 隔离，admin 可见全部
+- 代码执行收口：沙箱未就绪前仅“实例所有者管理员”可启动策略；非管理员/他人实例返回 422
 
 **M4-A 已落地（2026-11-02）**：
 - `POST /api/backtest/jobs` 只写 PENDING + 入 Redis 队列，立即返回 run_id（202）
@@ -337,8 +354,9 @@ frontend/src/
 
 ## 12. 下一步
 
-1. `git push origin dev`（含 M4-0/M4-A）
-2. **M4-B 策略运行时**：`Strategy + Context` SDK、版本/参数 schema、`strategy_supervisor` 单 LIVE 实例、平台级重启恢复（PG 加载实例 → trade_gateway 对账 → 预热行情 → 恢复模式 → 事故日志）
-3. **M4-C 回测前端**：任务列表/新建/详情、进度/取消、交易明细、K 线买卖/平仓标注、权益曲线
-4. **M4-D 多周期**：同一品种 15m 信号 + 3m 确认 + 日线趋势，执行撮合用 1m
-5. 可选：把"盘后下载 → merge → import"半自动化（客户端 UI 自动化/本地代理 127.0.0.1:7709 待验证）
+1. `git push origin dev`（含 M4-0/M4-A/M4-B/M4-C1）
+2. **M4-D 多周期/主连链**：同一品种 15m 信号 + 3m 确认 + 日线趋势；真实主力合约映射 + 换月移仓成本
+3. **M4-C2 回测前端**：任务列表/新建/详情、进度/取消、交易明细、K 线买卖/平仓标注、权益曲线
+4. **M4-E 实盘加固**：CTP 持仓/委托/成交对账、日切、结算
+5. **M4-F 多用户**：用户管理、配额、容器沙箱、live 权限
+6. 可选：把"盘后下载 → merge → import"半自动化（客户端 UI 自动化/本地代理 127.0.0.1:7709 待验证）
