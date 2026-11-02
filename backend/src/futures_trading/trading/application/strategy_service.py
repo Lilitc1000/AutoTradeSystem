@@ -401,11 +401,18 @@ async def get_instance_status(instance_id: str) -> str | None:
         return instance.status if instance else None
 
 
-async def save_state(instance_id: str, state: dict[str, Any], last_bar_ts: datetime | None = None) -> None:
+async def save_state(
+    instance_id: str,
+    state: dict[str, Any],
+    last_bar_ts: datetime | None = None,
+    daily_pnl: Decimal | None = None,
+) -> None:
     async with database.session() as session:
         instance = await _get_instance_row(session, instance_id)
         instance.state = dict(state)
         instance.last_bar_ts = last_bar_ts or instance.last_bar_ts
+        if daily_pnl is not None:
+            instance.daily_pnl = daily_pnl
         instance.updated_at = datetime.now(UTC)
 
 

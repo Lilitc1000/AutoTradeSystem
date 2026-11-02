@@ -32,7 +32,20 @@ from ...domain.model.instrument import Instrument
 from ...domain.model.order import Order, OrderStatus, PriceType
 from ..bar_aggregator import BarAggregator
 from . import mapping
-from .worker import ACCOUNT, DISCONNECTED, ORDER, POSITION, READY, TICK, TRADE, run_ctp_worker
+from .worker import (
+    ACCOUNT,
+    DISCONNECTED,
+    ORDER,
+    ORDER_SNAPSHOT,
+    ORDER_SNAPSHOT_DONE,
+    POSITION,
+    READY,
+    TICK,
+    TRADE,
+    TRADE_SNAPSHOT,
+    TRADE_SNAPSHOT_DONE,
+    run_ctp_worker,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -456,6 +469,10 @@ class CtpTradeGateway(OrderPort):
         self._positions: list[Any] = []
         self._account_waiter = threading.Event()
         self._deferred: list[dict[str, Any]] = []  # balance 同步轮询时缓存的回报
+        self._snapshot_orders: list[dict[str, Any]] = []
+        self._snapshot_trades: list[dict[str, Any]] = []
+        self._snapshot_order_done = threading.Event()
+        self._snapshot_trade_done = threading.Event()
         # ---- CTP worker 子进程（崩溃隔离，见 worker.py）----
         self._mp_queue: Any = None  # 子→父（回报）
         self._cmd_queue: Any = None  # 父→子（指令）
@@ -672,6 +689,25 @@ class CtpTradeGateway(OrderPort):
         self._request_id += 1
         return self._request_id
 
+    async def reconciliation_snapshot(self) -> dict[str, list[dict[str, Any]]]:
+        """查询柜台持仓/委托/成交快照（对账用，不复用实时回报队列）。"""
+        if self._worker is None or not self._ready.is_set():
+            raise RuntimeError("交易会话未就绪")
+        positions = await asyncio.to_thread(self.position_snapshot)
+        self._snapshot_orders = []
+        self._snapshot_order_done.clear()
+        self._send_cmd("query_order", {})
+        await asyncio.to_thread(self._snapshot_order_done.wait, 10)
+        self._snapshot_trades = []
+        self._snapshot_trade_done.clear()
+        self._send_cmd("query_trade", {})
+        await asyncio.to_thread(self._snapshot_trade_done.wait, 10)
+        return {
+            "positions": list(positions),
+            "orders": list(self._snapshot_orders),
+            "trades": list(self._snapshot_trades),
+        }
+
     async def sync_state(self) -> None:
         """重启对账：经 worker 查询柜台订单，回报走域状态机重建本地状态。
 
@@ -878,6 +914,14 @@ class CtpTradeGateway(OrderPort):
             await self._on_trade(item.get("data") or {})
         elif kind == ACCOUNT:
             self._on_account(item.get("data") or {})
+        elif kind == ORDER_SNAPSHOT:
+            self._snapshot_orders.append(item.get("data") or {})
+        elif kind == ORDER_SNAPSHOT_DONE:
+            self._snapshot_order_done.set()
+        elif kind == TRADE_SNAPSHOT:
+            self._snapshot_trades.append(item.get("data") or {})
+        elif kind == TRADE_SNAPSHOT_DONE:
+            self._snapshot_trade_done.set()
         elif kind == READY:
             self._ready.set()
             logger.info("CTP 交易 worker 登录就绪（td，父进程消费）")

@@ -12,13 +12,15 @@ payload 与 Redis 频道 JSON 同构，前端 store 可直接消费。
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from ...common.instrument_registry import get_instrument, known_symbols
@@ -28,10 +30,18 @@ from ..application.projections import (
     estimate_account,
     project_trades,
 )
+from ..application.settlement import (
+    SettlementPosition,
+    import_settlement,
+    parse_ctp_settlement,
+    parse_settlement_csv,
+)
+from ..application.strategy_service import record_audit
 from ..infrastructure.messaging.bus import MessageBus
 from ..infrastructure.parquet_store import load_bars_df
 from ..infrastructure.persistence.database import database
-from ..infrastructure.persistence.models import DailyPnl, Order, Signal, Trade
+from ..infrastructure.persistence.models import DailyPnl, Order, Settlement, Signal, Trade
+from .auth import CurrentUser
 
 router = APIRouter(prefix="/api/trading", tags=["trading"])
 
@@ -223,6 +233,163 @@ async def account_summary() -> dict[str, object]:
         "pnl_date": pnl.date.isoformat() if pnl else None,
         "estimated": pnl is None,  # true = 本地估算口径（无柜台日切）
     }
+
+
+class SettlementPositionIn(BaseModel):
+    contract: str = Field(min_length=1, max_length=32)
+    direction: str = Field(pattern="^(LONG|SHORT|买|卖)$")
+    quantity: Decimal
+    avg_price: Decimal | None = None
+
+
+class SettlementCtpIn(BaseModel):
+    text: str = Field(min_length=1)
+    source: str = Field(default="ctp", min_length=1, max_length=32)
+
+
+class SettlementCsvIn(BaseModel):
+    text: str = Field(min_length=1)
+    date: datetime | None = None
+    source: str = Field(default="broker", min_length=1, max_length=32)
+
+
+class SettlementImportIn(BaseModel):
+    date: datetime
+    source: str = Field(min_length=1, max_length=32)
+    positions: list[SettlementPositionIn] = Field(default_factory=list)
+    equity: Decimal | None = None
+    cash: dict[str, Decimal] = Field(default_factory=dict)
+
+
+@router.post("/settlements/import")
+async def import_settlement_file(payload: SettlementImportIn, user: CurrentUser) -> dict[str, object]:
+    """导入归一化结算单并做持仓对账（M4-E-C；仅管理员）。"""
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="仅管理员可导入结算单")
+    positions = [
+        SettlementPosition(
+            contract=item.contract,
+            direction=item.direction,
+            quantity=item.quantity,
+            avg_price=item.avg_price,
+        )
+        for item in payload.positions
+    ]
+    result = await import_settlement(
+        date=payload.date,
+        source=payload.source,
+        positions=positions,
+        equity=payload.equity,
+        cash=payload.cash,
+    )
+    await record_audit(
+        "settlement.import",
+        user.username,
+        {
+            "date": result["date"],
+            "source": result["source"],
+            "ok": result["ok"],
+            "position_diffs": len(result["position_diffs"]),
+        },
+    )
+    return result
+
+
+@router.post("/settlements/import-ctp")
+async def import_settlement_ctp(payload: SettlementCtpIn, user: CurrentUser) -> dict[str, object]:
+    """导入 CTP/期货公司标准文本结算单（仅管理员）。"""
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="仅管理员可导入结算单")
+    try:
+        parsed = parse_ctp_settlement(payload.text)
+    except (ValueError, ArithmeticError) as exc:
+        raise HTTPException(status_code=422, detail=f"CTP 结算单解析失败：{exc}") from exc
+    if parsed["equity"] is None and not parsed["positions"]:
+        raise HTTPException(status_code=422, detail="CTP 结算单未识别到资金或持仓")
+    result = await import_settlement(
+        date=parsed["date"],
+        source=payload.source,
+        positions=parsed["positions"],
+        equity=parsed["equity"],
+        cash=parsed["cash"],
+    )
+    await record_audit(
+        "settlement.import",
+        user.username,
+        {
+            "date": result["date"],
+            "source": result["source"],
+            "ok": result["ok"],
+            "position_diffs": len(result["position_diffs"]),
+            "format": "ctp",
+        },
+    )
+    return result
+
+
+@router.post("/settlements/import-csv")
+async def import_settlement_csv(payload: SettlementCsvIn, user: CurrentUser) -> dict[str, object]:
+    """导入归一化结算 CSV（中文/英文表头；仅管理员）。"""
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="仅管理员可导入结算单")
+    try:
+        groups = parse_settlement_csv(
+            payload.text, default_date=payload.date, default_source=payload.source
+        )
+    except (ValueError, ArithmeticError) as exc:
+        raise HTTPException(status_code=422, detail=f"结算 CSV 解析失败：{exc}") from exc
+    if not groups:
+        raise HTTPException(status_code=422, detail="结算 CSV 没有有效持仓行")
+    results = []
+    for group in groups:
+        result = await import_settlement(
+            date=group["date"],
+            source=group["source"],
+            positions=group["positions"],
+        )
+        results.append(result)
+        await record_audit(
+            "settlement.import",
+            user.username,
+            {
+                "date": result["date"],
+                "source": result["source"],
+                "ok": result["ok"],
+                "position_diffs": len(result["position_diffs"]),
+            },
+        )
+    return {"imported": len(results), "results": results}
+
+
+@router.get("/settlements")
+async def list_settlements(limit: int = Query(default=50, ge=1, le=200)) -> dict[str, object]:
+    async with _session() as session:
+        rows = (
+            await session.execute(select(Settlement).order_by(Settlement.date.desc()).limit(limit))
+        ).scalars().all()
+    return {"settlements": [_row_to_dict(row) for row in rows]}
+
+
+@router.get("/reconciliation")
+async def reconciliation_status() -> dict[str, object]:
+    """交易出口最近一次 CTP 持仓/委托/成交对账结果（M4-E A）。
+
+    trade_gateway 每 60s 写入 Redis；对账未通过时会阻断报单。未知表示
+    交易出口尚未完成首次对账或 Redis 状态已过期。
+    """
+    import redis.asyncio as redis
+
+    from ...common.settings import settings
+
+    key = f"{settings.redis_key_prefix}:trade:reconcile"
+    client = redis.from_url(settings.redis_url, decode_responses=True)
+    try:
+        raw = await client.get(key)
+        if raw is None:
+            return {"ok": False, "status": "unknown", "checked_at": None, "diffs": []}
+        return {"status": "ready", **json.loads(raw)}
+    finally:
+        await client.aclose()
 
 
 @router.get("/heartbeat")

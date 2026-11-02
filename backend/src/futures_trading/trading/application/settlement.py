@@ -1,0 +1,326 @@
+"""结算单导入与对账（M4-E-C）。
+
+当前接受归一化 JSON（由券商结算单/CSV 适配器转换后调用）：
+日期、来源、持仓、资金/权益。持仓与本地 trades 投影聚合比较，结果写入
+settlements.diff_summary；同一 date+source 幂等覆盖。
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import re
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import select
+
+from ..infrastructure.persistence.database import database
+from ..infrastructure.persistence.models import Order, Settlement, Trade
+from .projections import project_trades
+
+
+def _dec(value: object) -> Decimal:
+    if value in (None, ""):
+        return Decimal("0")
+    try:
+        return Decimal(str(value))
+    except ArithmeticError:
+        return Decimal("0")
+
+
+def _direction(value: object) -> str:
+    text = str(value or "").upper()
+    return "LONG" if text in {"LONG", "买", "BUY", "0"} else "SHORT"
+
+
+def _aggregate(rows: list[dict[str, Any]]) -> dict[tuple[str, str], Decimal]:
+    out: dict[tuple[str, str], Decimal] = defaultdict(lambda: Decimal("0"))
+    for row in rows:
+        out[(str(row.get("contract", "")), _direction(row.get("direction")))] += _dec(
+            row.get("quantity")
+        )
+    return out
+
+
+@dataclass(frozen=True)
+class SettlementPosition:
+    contract: str
+    direction: str
+    quantity: Decimal
+    avg_price: Decimal | None = None
+
+
+def diff_positions(
+    local: list[dict[str, Any]], imported: list[SettlementPosition]
+) -> tuple[str, ...]:
+    local_agg = _aggregate(local)
+    imported_agg = _aggregate(
+        [
+            {
+                "contract": item.contract,
+                "direction": item.direction,
+                "quantity": item.quantity,
+            }
+            for item in imported
+        ]
+    )
+    diffs: list[str] = []
+    for key in sorted(set(local_agg) | set(imported_agg)):
+        if local_agg[key] != imported_agg[key]:
+            diffs.append(
+                f"持仓不一致 {key[0]} {key[1]} 本地={local_agg[key]} 结算={imported_agg[key]}"
+            )
+    return tuple(diffs)
+
+
+async def _local_positions() -> list[dict[str, Any]]:
+    async with database.session() as session:
+        rows = (
+            await session.execute(
+                select(Trade, Order).join(Order, Trade.order_pk == Order.id).order_by(Trade.ts)
+            )
+        ).all()
+    trades: list[dict[str, object]] = [
+        {
+            "instance_id": order.instance_id,
+            "contract": order.contract,
+            "symbol": order.symbol,
+            "direction": order.direction,
+            "offset": order.offset,
+            "quantity": str(trade.quantity),
+            "price": str(trade.price),
+            "ts": trade.ts.isoformat(),
+        }
+        for trade, order in rows
+    ]
+    return [
+        {
+            "contract": p.contract,
+            "direction": p.direction,
+            "quantity": str(p.quantity),
+        }
+        for p in project_trades(trades).positions
+        if p.quantity > 0
+    ]
+
+
+_COLUMNS = {
+    "contract": ("contract", "合约", "合约代码"),
+    "direction": ("direction", "方向", "买卖"),
+    "quantity": ("quantity", "持仓量", "手数", "数量"),
+    "avg_price": ("avg_price", "均价", "开仓均价", "持仓均价"),
+    "date": ("date", "日期", "交易日"),
+    "source": ("source", "来源"),
+    "equity": ("equity", "权益", "客户权益"),
+}
+
+
+def _column(row: dict[str, str], key: str) -> str:
+    lowered = {str(k).strip().lower(): str(v).strip() for k, v in row.items()}
+    for alias in _COLUMNS[key]:
+        if alias.lower() in lowered:
+            return lowered[alias.lower()]
+    return ""
+
+
+def _parse_day(text: str, fallback: datetime) -> datetime:
+    if not text:
+        return fallback
+    for fmt in ("%Y-%m-%d", "%Y%m%d", "%Y/%m/%d"):
+        try:
+            return datetime.strptime(text, fmt).replace(tzinfo=fallback.tzinfo)
+        except ValueError:
+            continue
+    return datetime.fromisoformat(text)
+
+
+def parse_settlement_csv(
+    text: str,
+    *,
+    default_date: datetime | None = None,
+    default_source: str = "broker",
+) -> list[dict[str, Any]]:
+    """解析归一化结算 CSV，按 date+source 分组。
+
+    支持英文表头 contract/direction/quantity/avg_price/date/source/equity
+    及中文别名 合约/方向/持仓量/均价/日期/来源/权益。
+    """
+    fallback = default_date or datetime.now(UTC)
+    reader = csv.DictReader(io.StringIO(text.lstrip("\ufeff")))
+    groups: dict[tuple[datetime, str], list[SettlementPosition]] = defaultdict(list)
+    for row in reader:
+        contract = _column(row, "contract")
+        if not contract:
+            continue
+        direction = _direction(_column(row, "direction") or "LONG")
+        quantity = _dec(_column(row, "quantity"))
+        if quantity == 0:
+            continue
+        avg_text = _column(row, "avg_price")
+        day = _parse_day(_column(row, "date"), fallback)
+        source = _column(row, "source") or default_source
+        groups[(day, source)].append(
+            SettlementPosition(
+                contract=contract,
+                direction=direction,
+                quantity=quantity,
+                avg_price=Decimal(avg_text) if avg_text else None,
+            )
+        )
+    return [
+        {"date": day, "source": source, "positions": positions}
+        for (day, source), positions in groups.items()
+    ]
+
+
+async def import_settlement(
+    *,
+    date: datetime,
+    source: str,
+    positions: list[SettlementPosition],
+    equity: Decimal | None = None,
+    cash: dict[str, Decimal] | None = None,
+) -> dict[str, Any]:
+    """导入结算快照并对账；同 date+source 覆盖 diff_summary。"""
+    local = await _local_positions()
+    diffs = diff_positions(local, positions)
+    summary: dict[str, Any] = {
+        "ok": not diffs,
+        "position_diffs": list(diffs),
+        "local_position_count": len(local),
+        "settlement_position_count": len(positions),
+        "equity": str(equity) if equity is not None else None,
+        "cash": {k: str(v) for k, v in (cash or {}).items()},
+    }
+    day = date.astimezone(UTC) if date.tzinfo else date.replace(tzinfo=UTC)
+    async with database.session() as session:
+        row = (
+            await session.execute(
+                select(Settlement).where(Settlement.date == day, Settlement.source == source)
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            row = Settlement(date=day, source=source, diff_summary=summary, imported_at=datetime.now(UTC))
+            session.add(row)
+        else:
+            row.diff_summary = summary
+            row.imported_at = datetime.now(UTC)
+    return {"date": day.isoformat(), "source": source, **summary}
+
+
+_NUM = r"[-+]?\d[\d,]*\.?\d*"
+
+
+def _number(pattern: str, text: str) -> Decimal | None:
+    match = re.search(pattern, text)
+    if not match:
+        return None
+    return _dec(match.group(1).replace(",", ""))
+
+
+def _parse_ctp_positions(lines: list[str], start: int) -> list[SettlementPosition]:
+    rows: list[SettlementPosition] = []
+    headers: list[str] | None = None
+    for line in lines[start:]:
+        stripped = line.strip()
+        if stripped.startswith("|"):
+            cells = [cell.strip() for cell in stripped.strip("|").split("|")]
+            if headers is None:
+                if any("Instrument" in cell or "合约" in cell for cell in cells):
+                    headers = cells
+                continue
+            if cells and cells[0].startswith("共"):
+                break
+            if len(cells) < len(headers):
+                continue
+            data = dict(zip(headers, cells, strict=False))
+            contract = data.get("Instrument") or data.get("合约") or ""
+            if not contract:
+                continue
+            side = data.get("B/S") or data.get("买/卖") or data.get("方向") or ""
+            direction = "LONG" if side.strip() in {"买", "Buy", "B", "LONG"} else "SHORT"
+            quantity = next(
+                (
+                    _dec(data[key])
+                    for key in ("Lots", "Position", "Volume", "持仓量", "手数")
+                    if key in data and data[key]
+                ),
+                Decimal("0"),
+            )
+            if quantity <= 0:
+                continue
+            avg = next(
+                (
+                    _dec(data[key])
+                    for key in ("Pos. Open Price", "Open Price", "开仓价", "持仓均价")
+                    if key in data and data[key]
+                ),
+                None,
+            )
+            rows.append(
+                SettlementPosition(
+                    contract=contract,
+                    direction=direction,
+                    quantity=quantity,
+                    avg_price=avg,
+                )
+            )
+        elif headers is not None:
+            break
+    return rows
+
+
+def parse_ctp_settlement(text: str) -> dict[str, Any]:
+    """解析 CTP/期货公司标准文本结算单。
+
+    解析资金汇总和持仓明细；成交/平仓明细暂不导入（成交由 trades 维护）。
+    返回 date/equity/cash/positions，供 import_settlement 使用。
+    """
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    lines = normalized.split("\n")
+    date_text = re.search(r"(?:日期|Date)\s*[：:]\s*(\d{8})", normalized)
+    if date_text:
+        day = datetime.strptime(date_text.group(1), "%Y%m%d").replace(tzinfo=ZoneInfo("Asia/Shanghai"))
+    else:
+        day = datetime.now(ZoneInfo("Asia/Shanghai"))
+    equity = _number(r"客户权益\s*Client Equity\s*[：:]\s*(" + _NUM + r")", normalized)
+    if equity is None:
+        equity = _number(r"客户权益\s*[：:]\s*(" + _NUM + r")", normalized)
+    cash = {
+        "balance": _number(r"期末结存\s*Balance C/F\s*[：:]\s*(" + _NUM + r")", normalized),
+        "available": _number(r"可用资金\s*Fund Avail\.\s*[：:]\s*(" + _NUM + r")", normalized),
+        "margin": _number(r"保证金占用\s*Margin Occupied\s*[：:]\s*(" + _NUM + r")", normalized),
+        "commission": _number(r"手续费\s*Commission\s*[：:]\s*(" + _NUM + r")", normalized),
+    }
+    positions: list[SettlementPosition] = []
+    for index, line in enumerate(lines):
+        if "持仓明细" in line or "Position Detail" in line or "持仓汇总" in line:
+            positions = _parse_ctp_positions(lines, index + 1)
+            break
+    return {
+        "date": day,
+        "equity": equity,
+        "cash": {key: value for key, value in cash.items() if value is not None},
+        "positions": positions,
+    }
+
+
+def should_snapshot(now: datetime) -> bool:
+    """日终结算快照时间：北京时间 15:05 后。"""
+    local = now.astimezone(ZoneInfo("Asia/Shanghai"))
+    return local.hour > 15 or (local.hour == 15 and local.minute >= 5)
+
+
+__all__ = [
+    "SettlementPosition",
+    "diff_positions",
+    "import_settlement",
+    "parse_ctp_settlement",
+    "parse_settlement_csv",
+    "should_snapshot",
+]

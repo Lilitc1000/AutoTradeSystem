@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -38,6 +38,7 @@ from ..infrastructure.backtest.backtest_broker import BacktestBroker
 from ..infrastructure.backtest.slippage_model import SlippageModel
 from ..infrastructure.messaging.bus_order_port import BusOrderPort
 from .main_contract_service import resolve as resolve_main_contract
+from .projections import trading_day_start
 from .roll import RollEvent
 from .signal_pipeline import SignalOutcome, SignalPipeline
 
@@ -141,6 +142,7 @@ class StrategyRuntime:
         }
         self.state: dict[str, Any] = dict(state or {})
         self.recovering = recovering
+        self._trading_day = trading_day_start(datetime.now(UTC))
         self.last_bar_ts: datetime | None = None
         self.logs: list[tuple[str, str, datetime]] = []
         self._last_prices: dict[str, Price] = {}
@@ -229,11 +231,27 @@ class StrategyRuntime:
 
     # ---- 事件 ----
 
+    def _maybe_roll_trading_day(self, ts: datetime) -> None:
+        """SIM/LIVE 跨 21:00 交易日边界：今仓转昨仓、日盈亏归零。"""
+        if not self.external_fills:
+            return
+        moment = ts if ts.tzinfo is not None else ts.replace(tzinfo=UTC)
+        day = trading_day_start(moment)
+        if day <= self._trading_day:
+            return
+        for position in self.instance.positions.values():
+            position.roll_new_year()
+        self.instance.daily_pnl = Money(ZERO)
+        self.portfolio.equity = Money(Decimal(self.instance.capital_slice))
+        self._trading_day = day
+        self.log(f"交易日切换 {day.date()}：今仓转昨仓，daily_pnl 归零", "INFO")
+
     def on_bar(self, bar: Bar) -> list[SignalOutcome]:
         key = (bar.symbol, bar.interval_minutes)
         if key not in self.subscriptions:
             return []
         bar = self._normalize_contract(bar)
+        self._maybe_roll_trading_day(bar.ts)
         self._append(bar)
         outcomes = self._call_strategy(bar)
         if not self.external_fills and self.broker is not None:
@@ -250,6 +268,7 @@ class StrategyRuntime:
         if key not in self.subscriptions:
             return []
         bar = self._normalize_contract(bar)
+        self._maybe_roll_trading_day(bar.ts)
         self._append(bar)
         outcomes = self._call_strategy(bar)
         self.last_bar_ts = bar.ts

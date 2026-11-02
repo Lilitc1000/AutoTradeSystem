@@ -20,17 +20,43 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import json
+from datetime import UTC, datetime
 from decimal import Decimal
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import redis.asyncio as redis
+from sqlalchemy import select
 
 from ..common.instrument_registry import get_instrument
+from ..common.settings import settings
 from ..common.types import Price, Quantity
 from ..trading.application.dtos import Bar, OrderCommand, Tick
+from ..trading.application.projections import project_trades, trading_day_start
+from ..trading.application.reconciliation import (
+    broker_order,
+    broker_position,
+    broker_trade,
+    reconcile,
+)
+from ..trading.application.settlement import (
+    SettlementPosition,
+    import_settlement,
+    should_snapshot,
+)
 from ..trading.domain.model.order import Direction, Offset, PriceType
+from ..trading.infrastructure.ctp.mapping import ctp_to_order_status
 from ..trading.infrastructure.messaging.bus import MessageBus
+from ..trading.infrastructure.persistence.database import database
+from ..trading.infrastructure.persistence.models import Order, Trade
 from .base import ProcessBase
 
 ORDER_CHANNEL = "trade.order"
 STATUS_CHANNEL = "trade.order.status"
+RECONCILE_KEY = f"{settings.redis_key_prefix}:trade:reconcile"
+RECONCILE_BLOCK_KEY = f"{settings.redis_key_prefix}:trade:reconcile:block"
+CST = ZoneInfo("Asia/Shanghai")
 
 
 def _symbol_of(contract: str) -> str:
@@ -60,6 +86,7 @@ async def _consume_orders(
     logger: object,
     *,
     dry_run: bool = False,
+    allowed: object | None = None,
 ) -> None:
     """订阅 trade.order → 执行 → 结果发 trade.order.status。"""
     if not dry_run:
@@ -77,6 +104,20 @@ async def _consume_orders(
         )
         if dry_run:
             logger.info("[dry-run] 不下单：%s", command.contract)  # type: ignore[attr-defined]
+            continue
+        if allowed is not None and not allowed():  # type: ignore[operator]
+            logger.warning("对账未通过，拒绝报单：%s", command.contract)  # type: ignore[attr-defined]
+            await bus.publish(
+                STATUS_CHANNEL,
+                {
+                    "contract": command.contract,
+                    "symbol": command.symbol,
+                    "instance_id": command.instance_id,
+                    "signal_id": command.signal_id,
+                    "status": "ERROR",
+                    "msg": "本地与柜台对账未通过，已阻断报单",
+                },
+            )
             continue
         try:
             result = await executor.execute(command)  # type: ignore[attr-defined]
@@ -135,6 +176,68 @@ async def _consume_bars(
             logger.warning("bar 解析失败: %s", exc)  # type: ignore[attr-defined]
 
 
+async def _local_snapshot() -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """读取 PG 本地委托/成交，并从成交投影持仓。"""
+    async with database.session() as session:
+        trade_rows = (
+            await session.execute(select(Trade, Order).join(Order, Trade.order_pk == Order.id).order_by(Trade.ts))
+        ).all()
+        order_rows = (await session.execute(select(Order))).scalars().all()
+    orders: list[dict[str, Any]] = [
+        {
+            "order_id": row.order_id,
+            "contract": row.contract,
+            "status": row.status,
+            "quantity": str(row.quantity),
+            "filled_quantity": str(row.filled_quantity),
+        }
+        for row in order_rows
+    ]
+    trades: list[dict[str, Any]] = [
+        {
+            "instance_id": order.instance_id,
+            "contract": order.contract,
+            "direction": order.direction,
+            "offset": order.offset,
+            "quantity": str(trade.quantity),
+            "price": str(trade.price),
+            "ts": trade.ts.isoformat() if trade.ts else "",
+        }
+        for trade, order in trade_rows
+    ]
+    projection = project_trades(trades)
+    positions: list[dict[str, Any]] = [
+        {
+            "contract": row.contract,
+            "direction": row.direction,
+            "quantity": str(row.quantity),
+            "today_quantity": str(row.today_quantity),
+            "yesterday_quantity": str(row.yesterday_quantity),
+        }
+        for row in projection.positions
+    ]
+    day_start = trading_day_start(datetime.now(UTC))
+    today_trades = [
+        trade
+        for trade in trades
+        if trade["ts"] and datetime.fromisoformat(str(trade["ts"])) >= day_start
+    ]
+    return positions, orders, today_trades
+
+
+async def _write_reconcile_status(report: object | None, error: str | None = None) -> None:
+    client = redis.from_url(settings.redis_url, decode_responses=True)
+    try:
+        if report is None:
+            payload = {"ok": False, "checked_at": datetime.now(UTC).isoformat(), "error": error or "unknown"}
+        else:
+            payload = report.to_dict()  # type: ignore[attr-defined]
+        await client.set(RECONCILE_KEY, json.dumps(payload, ensure_ascii=False), ex=120)
+        await client.set(RECONCILE_BLOCK_KEY, "0" if payload.get("ok") else "1", ex=120)
+    finally:
+        await client.aclose()
+
+
 class TradeGateway(ProcessBase):
     """交易出口：订阅 trade.order → ExecutionService → CTP（单连接 + 账号热切换）。"""
 
@@ -145,12 +248,107 @@ class TradeGateway(ProcessBase):
         self._symbols = symbols
         self._dry_run = dry_run
         self._stopping = False
+        self._reconciled = False
+        self._settlement_day: str | None = None
 
     async def _wait_changed(self, bus: MessageBus) -> None:
         """等待激活账号变更广播（trade.account）——收到即结束当前连接会话。"""
         async for _channel, payload in bus.subscribe("trade.account"):
             self.logger.info("收到账号变更广播：%s —— 准备重连", payload)
             return
+
+    async def _reconcile_once(self, gateway: object) -> None:
+        """对比本地 PG 投影与柜台快照；失败时 fail-closed 阻断报单。"""
+        try:
+            snapshot = await gateway.reconciliation_snapshot()  # type: ignore[attr-defined]
+            local_positions, local_orders, local_trades = await _local_snapshot()
+            broker_positions = [broker_position(row) for row in snapshot["positions"]]
+            broker_orders = [
+                broker_order(
+                    row,
+                    str(
+                        ctp_to_order_status(
+                            str(row.get("OrderStatus", "")),
+                            str(row.get("OrderSubmitStatus", "0")),
+                        )
+                    ),
+                )
+                for row in snapshot["orders"]
+            ]
+            broker_trades = [broker_trade(row) for row in snapshot["trades"]]
+            report = reconcile(
+                local_positions=local_positions,
+                broker_positions=broker_positions,
+                local_orders=local_orders,
+                broker_orders=broker_orders,
+                local_trades=local_trades,
+                broker_trades=broker_trades,
+            )
+            self._reconciled = report.ok
+            await _write_reconcile_status(report)
+            if not report.ok:
+                self.logger.warning(
+                    "CTP 对账未通过：持仓 %d，委托 %d，成交 %d",
+                    len(report.position_diffs),
+                    len(report.order_diffs),
+                    len(report.trade_diffs),
+                )
+            else:
+                self.logger.info("CTP 对账通过：持仓/委托/成交一致")
+        except Exception as exc:  # noqa: BLE001 - 对账失败必须 fail-closed
+            self._reconciled = False
+            await _write_reconcile_status(None, str(exc))
+            self.logger.warning("CTP 对账异常，已阻断报单: %s", exc)
+
+    async def _reconcile_loop(self, gateway: object) -> None:
+        while not self._stopping:
+            await asyncio.sleep(60)
+            await self._reconcile_once(gateway)
+
+    async def _settlement_once(
+        self, gateway: object, *, force: bool = False, now: datetime | None = None
+    ) -> dict[str, object]:
+        """抓一次 CTP 日终持仓/权益，写结算快照（每日一次）。"""
+        now = now or datetime.now(CST)
+        if not force and not should_snapshot(now):
+            return {"ok": False, "reason": "before 15:05"}
+        day_key = now.date().isoformat()
+        if not force and self._settlement_day == day_key:
+            return {"ok": True, "reason": "already_snapshotted", "date": day_key}
+        snapshot = await gateway.reconciliation_snapshot()  # type: ignore[attr-defined]
+        positions = [
+            SettlementPosition(
+                contract=row.contract,
+                direction=row.direction,
+                quantity=row.quantity,
+            )
+            for row in (broker_position(item) for item in snapshot["positions"])
+            if row.quantity > 0
+        ]
+        equity = await asyncio.to_thread(gateway.balance_snapshot)  # type: ignore[attr-defined]
+        user_id = str(getattr(getattr(gateway, "config", None), "user_id", "ctp"))
+        result = await import_settlement(
+            date=datetime(now.year, now.month, now.day, tzinfo=CST),
+            source=f"ctp:{user_id}"[:32],
+            positions=positions,
+            equity=Decimal(str(equity)),
+        )
+        self._settlement_day = day_key
+        self.logger.info(
+            "日终结算快照 %s：持仓 %d，ok=%s",
+            day_key,
+            len(positions),
+            result["ok"],
+        )
+        return result
+
+    async def _settlement_loop(self, gateway: object) -> None:
+        while not self._stopping:
+            try:
+                await self._settlement_once(gateway)
+            except Exception as exc:  # noqa: BLE001 - 快照失败不阻断交易
+                self.logger.warning("日终结算快照失败: %s", exc)
+            await asyncio.sleep(60)
 
     async def _run(self) -> None:
         bus = MessageBus()
@@ -183,11 +381,17 @@ class TradeGateway(ProcessBase):
                 gateway = CtpTradeGateway(config, bus, instruments)
                 self.logger.info("交易出口启动：账号=%s 品种=%s", config.user_id, self._symbols)
                 await gateway.start()
+                await self._reconcile_once(gateway)
                 executor = ExecutionService(gateway, tick_provider, instruments)
                 tasks = [
-                    asyncio.create_task(_consume_orders(executor, bus, self.logger), name="orders"),
+                    asyncio.create_task(
+                        _consume_orders(executor, bus, self.logger, allowed=lambda: self._reconciled),
+                        name="orders",
+                    ),
                     asyncio.create_task(_consume_bars(latest_bars, bus, self._symbols, self.logger), name="bars"),
                     asyncio.create_task(self._wait_changed(bus), name="account-switch"),
+                    asyncio.create_task(self._reconcile_loop(gateway), name="reconcile"),
+                    asyncio.create_task(self._settlement_loop(gateway), name="settlement"),
                 ]
                 try:
                     _done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -198,6 +402,8 @@ class TradeGateway(ProcessBase):
                             await task
                 finally:
                     self.logger.info("交易出口：断开当前连接（账号=%s）", config.user_id)
+                    self._reconciled = False
+                    self._settlement_day = None
                     await gateway.stop()
                 if self._stopping:
                     break

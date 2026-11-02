@@ -35,6 +35,10 @@ ORDER = "order"  # 委托回报（子→父）
 TRADE = "trade"  # 成交回报（子→父）
 ACCOUNT = "account"  # 资金快照（子→父）
 POSITION = "position"  # 持仓快照（子→父）
+ORDER_SNAPSHOT = "order_snapshot"
+ORDER_SNAPSHOT_DONE = "order_snapshot_done"
+TRADE_SNAPSHOT = "trade_snapshot"
+TRADE_SNAPSHOT_DONE = "trade_snapshot_done"
 
 
 _FIELDS = (
@@ -88,6 +92,7 @@ _TRADE_FIELDS = (
     "Volume",
     "Price",
     "Direction",
+    "OffsetFlag",
     "TradeDate",
     "TradeTime",
 )
@@ -117,6 +122,7 @@ def _handle_cmd(
     acct_field: Any,
     pos_field: Any,
     qry_order_field: Any,
+    qry_trade_field: Any,
 ) -> None:
     """执行父进程下发的指令（submit/cancel/query_account）。"""
     state = _CMD_STATE
@@ -135,10 +141,14 @@ def _handle_cmd(
     elif action == "query_position":
         api.ReqQryInvestorPosition(pos_field, state["req_id"])
     elif action == "query_order":
+        state["query"] = "query_order"
         api.ReqQryOrder(qry_order_field, state["req_id"])
+    elif action == "query_trade":
+        state["query"] = "query_trade"
+        api.ReqQryTrade(qry_trade_field, state["req_id"])
 
 
-_CMD_STATE: dict[str, int] = {"req_id": 0}
+_CMD_STATE: dict[str, Any] = {"req_id": 0}
 
 
 def _clean_flow(config: Any, name: str) -> str:
@@ -160,6 +170,7 @@ def _run_td(q: Any, cmd_q: Any, config: Any, lifetime: float | None) -> None:
         CThostFtdcInputOrderField,
         CThostFtdcQryInvestorPositionField,
         CThostFtdcQryOrderField,
+        CThostFtdcQryTradeField,
         CThostFtdcQryTradingAccountField,
         CThostFtdcReqAuthenticateField,
         CThostFtdcReqUserLoginField,
@@ -192,6 +203,9 @@ def _run_td(q: Any, cmd_q: Any, config: Any, lifetime: float | None) -> None:
     qry_order_field = CThostFtdcQryOrderField()
     qry_order_field.BrokerID = config.broker_id
     qry_order_field.InvestorID = config.user_id
+    qry_trade_field = CThostFtdcQryTradeField()
+    qry_trade_field.BrokerID = config.broker_id
+    qry_trade_field.InvestorID = config.user_id
 
     api: Any = None
 
@@ -241,8 +255,17 @@ def _run_td(q: Any, cmd_q: Any, config: Any, lifetime: float | None) -> None:
 
         def OnRspQryOrder(self, pOrder: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool) -> None:
             """对账回报：经队列回传父进程，走域订单状态机重建本地状态。"""
+            snapshot = _CMD_STATE.get("query") == "query_order"
             if pOrder is not None:
-                q.put({"type": ORDER, "data": _snapshot(pOrder, _ORDER_FIELDS)})
+                q.put({"type": ORDER_SNAPSHOT if snapshot else ORDER, "data": _snapshot(pOrder, _ORDER_FIELDS)})
+            if snapshot and bIsLast:
+                q.put({"type": ORDER_SNAPSHOT_DONE})
+
+        def OnRspQryTrade(self, pTrade: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool) -> None:
+            if pTrade is not None:
+                q.put({"type": TRADE_SNAPSHOT, "data": _snapshot(pTrade, _TRADE_FIELDS)})
+            if bIsLast:
+                q.put({"type": TRADE_SNAPSHOT_DONE})
 
         def OnRspQryInvestorPosition(self, pPosition: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool) -> None:
             if pPosition is not None:
@@ -277,7 +300,10 @@ def _run_td(q: Any, cmd_q: Any, config: Any, lifetime: float | None) -> None:
             except Empty:
                 time.sleep(0.05)
                 continue
-            _handle_cmd(api, cmd, order_field, action_field, acct_field, pos_field, qry_order_field)
+            _handle_cmd(
+                api, cmd, order_field, action_field, acct_field, pos_field,
+                qry_order_field, qry_trade_field,
+            )
     finally:
         api.Release()
         logger.info("[ctp-worker-td] 已退出")

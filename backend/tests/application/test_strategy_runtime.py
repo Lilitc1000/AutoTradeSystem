@@ -5,7 +5,9 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from decimal import Decimal
 
+from futures_trading.common.types import Money
 from futures_trading.trading.application.dtos import Bar
+from futures_trading.trading.application.projections import trading_day_start
 from futures_trading.trading.application.strategy_runtime import StrategyRuntime
 from futures_trading.trading.domain.model.order import Offset
 from futures_trading.trading.domain.model.signal import Direction
@@ -74,6 +76,42 @@ class TestShadowRuntime:
         bar = _bar()
         object.__setattr__(bar, "interval_minutes", 5)  # frozen dataclass，测试专用
         assert runtime.on_bar(bar) == []
+
+
+class TestDayRoll:
+    def test_live_bar_crossing_21_resets_today_and_daily_pnl(self) -> None:
+        runtime = _runtime(BUY_CODE, mode="SIM")
+        runtime.preload({("rb", 15): [_bar()]})
+        runtime.restore_positions(
+            [
+                {
+                    "symbol": "rb",
+                    "contract": "rb2510",
+                    "direction": "LONG",
+                    "quantity": "1",
+                    "avg_price": "3450",
+                    "today_quantity": "1",
+                    "yesterday_quantity": "0",
+                }
+            ]
+        )
+        runtime.instance.daily_pnl = Money(Decimal("100"))
+        runtime._trading_day = trading_day_start(datetime(2026, 1, 4, 13, tzinfo=UTC))
+        bar = Bar(
+            symbol="rb",
+            interval_minutes=15,
+            ts=datetime(2026, 1, 5, 13, tzinfo=UTC),
+            open=Decimal("3500"),
+            high=Decimal("3510"),
+            low=Decimal("3490"),
+            close=Decimal("3500"),
+            volume=Decimal("100"),
+            contract="rb2510",
+        )
+        runtime.on_bar(bar)
+        position = runtime.instance.positions["rb2510"]
+        assert position.today_quantity == Decimal("0")
+        assert runtime.instance.daily_pnl == Money(Decimal("0"))
 
 
 class TestRecovery:

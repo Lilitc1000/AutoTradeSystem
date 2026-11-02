@@ -20,6 +20,7 @@ const NAV = [
   { to: "/market", label: "行情中心", icon: "◈" },
   { to: "/strategies", label: "策略库", icon: "⌘" },
   { to: "/backtest", label: "回测", icon: "▦" },
+  { to: "/settlements", label: "结算", icon: "▣" },
   { to: "/accounts", label: "交易账号", icon: "⚙" },
 ];
 
@@ -30,6 +31,7 @@ const TITLES: Record<string, string> = {
   symbol: "行情详情",
   strategies: "策略库",
   backtest: "回测",
+  settlements: "结算",
   manual: "行情中心",
   accounts: "交易账号",
   password: "修改密码",

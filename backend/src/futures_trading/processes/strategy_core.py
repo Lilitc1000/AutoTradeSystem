@@ -21,6 +21,7 @@ import redis.asyncio as redis
 from ..common.instrument_registry import get_instrument
 from ..common.settings import settings
 from ..common.types import Price, Quantity
+from ..trading.application.day_roll import rollover_daily_pnl
 from ..trading.application.dtos import Bar
 from ..trading.application.shadow import ShadowConfig, ShadowEngine
 from ..trading.application.strategy_runtime import HISTORY_LIMIT, StrategyRuntime, StrategyRuntimeError, _minutes
@@ -86,35 +87,51 @@ class StrategySupervisor(ProcessBase):
 
     name = "strategy_core"
 
+    async def _rollover_loop(self) -> None:
+        while not self.stopped:
+            try:
+                result = await rollover_daily_pnl()
+                if result["rolled"]:
+                    self.logger.info("日切完成：%s 个实例写入 DailyPnl", result["rolled"])
+            except Exception as exc:  # noqa: BLE001 - 日切失败不杀 supervisor
+                self.logger.warning("日切失败，60 秒后重试: %s", exc)
+            await asyncio.sleep(60)
+
     async def _run(self) -> None:
         self.logger.info("策略 supervisor 就绪（--from-db）")
-        while not self.stopped:
-            active = await get_active_instance()
-            if active is None:
-                await asyncio.sleep(2)
-                continue
-            instance_id = str(active["instance_id"])
-            try:
-                await self._run_instance(instance_id)
-            except asyncio.CancelledError:
-                raise
-            except StrategyRuntimeError as exc:
-                self.logger.error("策略实例 %s 运行异常: %s", instance_id, exc)
+        rollover_task = asyncio.create_task(self._rollover_loop(), name="day-roll")
+        try:
+            while not self.stopped:
+                active = await get_active_instance()
+                if active is None:
+                    await asyncio.sleep(2)
+                    continue
+                instance_id = str(active["instance_id"])
                 try:
-                    await set_instance_status(instance_id, "RECOVERING", str(exc))
-                    await record_audit(
-                        "strategy.crash",
-                        "system",
-                        {"instance_id": instance_id, "error": str(exc)},
-                    )
-                except Exception:  # noqa: BLE001 - 状态写回失败不杀 supervisor
-                    self.logger.exception("策略实例 %s 状态写回失败", instance_id)
-                await asyncio.sleep(2)
-            except Exception as exc:  # noqa: BLE001 - 单实例异常不杀 supervisor
-                self.logger.exception("策略实例 %s 未处理异常: %s", instance_id, exc)
-                with contextlib.suppress(Exception):
-                    await set_instance_status(instance_id, "RECOVERING", str(exc))
-                await asyncio.sleep(2)
+                    await self._run_instance(instance_id)
+                except asyncio.CancelledError:
+                    raise
+                except StrategyRuntimeError as exc:
+                    self.logger.error("策略实例 %s 运行异常: %s", instance_id, exc)
+                    try:
+                        await set_instance_status(instance_id, "RECOVERING", str(exc))
+                        await record_audit(
+                            "strategy.crash",
+                            "system",
+                            {"instance_id": instance_id, "error": str(exc)},
+                        )
+                    except Exception:  # noqa: BLE001 - 状态写回失败不杀 supervisor
+                        self.logger.exception("策略实例 %s 状态写回失败", instance_id)
+                    await asyncio.sleep(2)
+                except Exception as exc:  # noqa: BLE001 - 单实例异常不杀 supervisor
+                    self.logger.exception("策略实例 %s 未处理异常: %s", instance_id, exc)
+                    with contextlib.suppress(Exception):
+                        await set_instance_status(instance_id, "RECOVERING", str(exc))
+                    await asyncio.sleep(2)
+        finally:
+            rollover_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await rollover_task
 
     async def _run_instance(self, instance_id: str) -> None:
         payload = await load_runtime_payload(instance_id)
@@ -251,7 +268,12 @@ class StrategySupervisor(ProcessBase):
             await log_message(instance_id, message, level, ts)
 
     async def _save(self, runtime: StrategyRuntime, instance_id: str) -> None:
-        await save_state(instance_id, runtime.state, runtime.last_bar_ts)
+        await save_state(
+            instance_id,
+            runtime.state,
+            runtime.last_bar_ts,
+            daily_pnl=runtime.instance.daily_pnl,
+        )
 
     async def _publish_outcomes(self, outcomes: list, bus: MessageBus) -> None:
         for outcome in outcomes:

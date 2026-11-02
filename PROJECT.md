@@ -51,9 +51,20 @@
 | **M4-C1** | **策略管理前端：代码/版本/实例/日志** | ✅ 2026-11-02 |
 | **M4-D** | **多周期回测 + L7/L8 换月链 + 用户策略回测 API** | ✅ 2026-11-02 |
 | **M4-C2** | **回测前端：任务/新建/报告/权益/K 线买卖与换月标注/扫描/导出** | ✅ 2026-11-02 |
+| **M4-E-A** | **CTP 持仓/委托/成交对账 + 报单阻断/状态接口** | 🟡 SimNow 验收通过 |
+| **M4-E-B** | **日切 + DailyPnl 持久化** | ✅ 功能/注入验收通过 |
+| **M4-E-C** | **结算单导入/对账与结算快照** | 🟡 CTP文本/CSV/自动快照/页面基础完成 |
 
 ### 2.1 遗留验证
 - CTP 真连实跑建议在日盘活跃期（9:00–15:00）观察 tick → 聚合 → 信号链路。
+- M4-E-A 已加对账纯函数、CTP 持仓/委托/成交快照查询、交易出口 60s 对账和 Redis 状态接口 `GET /api/trading/reconciliation`；对账未通过会阻断报单。日切/结算尚未实现。
+- M4-E-A SimNow 验收：rb 单品种非空持仓/成交通过；rb+hc 多品种、trade_gateway 重启后对账通过；平仓后曾出现约 1 分钟持仓投影滞后，报单被 fail-closed 阻断，随后自动恢复。成交查询实测按当前交易日范围匹配。
+- M4-E-B：新增 `application/day_roll.py`，21:00 后按交易日起点幂等写 `DailyPnl` 并清零实例 `daily_pnl`；`realized` 取实例 daily_pnl，`unrealized` 按持仓×最新日线收盘×乘数估算，`equity=capital+realized+unrealized`；`save_state` 持久化 runtime daily_pnl；SIM/LIVE bar 跨日自动今仓转昨仓；strategy_core 每 60s 检查日切。测试覆盖早于 21:00 跳过、写入/幂等、runtime 跨日重置。
+- M4-E-B 已用临时策略实例 daily_pnl=1234 在 `2026-11-03 21:00 +08` 注入验证：写入 realized=1234 / equity=1001234，实例 daily_pnl 归零；验收用临时 HTTP 接口已删除，测试数据已清理。
+- M4-E-C 基础：`POST /api/trading/settlements/import` JSON、`import-csv` 中英文 CSV、`import-ctp` CTP 标准文本（资金汇总/持仓明细）三种导入；与本地 trades 投影对账并幂等写 `settlements.diff_summary`；`GET /api/trading/settlements` 查询；导入写 audit。trade_gateway 在 15:05 后自动抓取 CTP 持仓/权益写 `ctp:<user>` 快照。
+- M4-E-C 实测：CSV（rb2701 LONG 1）正确报出本地空仓 vs 结算 1 手差异；用 SimNow 第一套真实结算文本验证 CTP 解析（equity/资金对账通过）；自动快照通过临时注入接口验证（CTP 持仓/权益写入 `ctp:278266`）。测试数据与临时接口已删除。
+- 前端新增 `/settlements`：结算记录列表/详情、持仓差异、资金字段、CTP/CSV 粘贴导入。
+- M4-E-C 剩余：Excel/具体券商专有格式、实际 15:05 自动快照与 21:00 日切长跑观察。
 
 ---
 
@@ -399,6 +410,6 @@ frontend/src/
 
 1. `git push origin dev`（含 M4-0/M4-A/M4-B/M4-C1/M4-D/M4-C2）
 2. **M4-D 数据收尾**：固化 mapping override 重跑流程、10/27 后 L7 持续补数
-3. **M4-E 实盘加固**：CTP 持仓/委托/成交对账、日切、结算
+3. **M4-E 收尾**：Excel/具体券商结算单适配、实际 15:05 自动快照与 21:00 日切观察、M4-E-A/B/C 提交
 4. **M4-F 多用户**：用户管理、配额、容器沙箱、live 权限
 5. 可选：把"盘后下载 → merge → import"半自动化（客户端 UI 自动化/本地代理 127.0.0.1:7709 待验证）
