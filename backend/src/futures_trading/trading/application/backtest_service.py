@@ -500,8 +500,10 @@ def _run_strategy_job(
                     "new_contract": event.new_contract,
                     "old_price": str(event.old_price),
                     "new_price": str(event.new_price),
+                    "source": event.source,
                     "verified": event.verified,
                     "validation": event.validation,
+                    "mapping_override": event.mapping_override,
                 }
                 for symbol in spec.symbols
                 for event in roll_book.events(symbol)

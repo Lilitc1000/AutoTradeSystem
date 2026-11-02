@@ -454,6 +454,20 @@ function bucketTs(ts: string, interval: string): string {
   return d.toISOString();
 }
 
+const rollEvents = computed(() => report.value?.config.roll_events ?? []);
+
+function rollSourceLabel(event: { source?: string; mapping_override?: string }): string {
+  if (event.mapping_override) return "mapping 例外";
+  if (event.source === "tqsdk") return "tqsdk 边界价";
+  return "TDX";
+}
+
+function rollSourceType(event: { source?: string; mapping_override?: string }): "default" | "warning" | "info" {
+  if (event.mapping_override) return "warning";
+  if (event.source === "tqsdk") return "info";
+  return "default";
+}
+
 const markers = computed(() => {
   const barSet = new Set(bars.value.map((b) => new Date(b.ts).getTime()));
   const tradeMarkers = trades.value
@@ -480,8 +494,8 @@ const markers = computed(() => {
       offset: "ROLL",
       contract: `${event.old_contract}->${event.new_contract}`,
       pnl: null,
-      reason: `换月 ${event.old_contract} -> ${event.new_contract}`,
-      label: "换",
+      reason: `${event.mapping_override ? "mapping 例外" : event.source === "tqsdk" ? "tqsdk 边界价" : "TDX"} 换月 ${event.old_contract} -> ${event.new_contract}`,
+      label: event.mapping_override ? "例" : event.source === "tqsdk" ? "T" : "换",
     }));
   return [...tradeMarkers, ...rollMarkers].filter((marker) =>
     barSet.has(new Date(marker.ts).getTime()),
@@ -679,6 +693,26 @@ onBeforeUnmount(() => {
             />
           </div>
 
+          <template v-if="rollEvents.length">
+            <div class="section-head">
+              <span class="section-label">换月事件</span>
+              <span class="chart-note num">{{ rollEvents.length }} 次</span>
+            </div>
+            <div class="roll-table">
+              <div class="roll-row roll-head-row">
+                <span>时间</span><span>品种</span><span>旧合约 → 新合约</span><span>旧价</span><span>新价</span><span>来源</span>
+              </div>
+              <div v-for="(event, index) in rollEvents" :key="`${event.symbol}-${event.ts}-${index}`" class="roll-row">
+                <span class="num">{{ fmtTime(event.ts) }}</span>
+                <span class="num">{{ event.symbol }}</span>
+                <span class="num">{{ event.old_contract }} → {{ event.new_contract }}</span>
+                <span class="num">{{ fmtNum(event.old_price, 2) }}</span>
+                <span class="num">{{ fmtNum(event.new_price, 2) }}</span>
+                <n-tag size="tiny" :bordered="false" :type="rollSourceType(event)">{{ rollSourceLabel(event) }}</n-tag>
+              </div>
+            </div>
+          </template>
+
           <div class="section-head">
             <span class="section-label">交易明细</span>
             <span class="chart-note num">{{ trades.length }} 笔</span>
@@ -854,6 +888,9 @@ onBeforeUnmount(() => {
 .equity-dom { width: 100%; height: 220px; }
 .section-head { display: flex; align-items: center; justify-content: space-between; margin: 16px 0 8px; }
 .trade-table { border-top: 1px solid var(--border); }
+.roll-table { border-top: 1px solid var(--border); }
+.roll-row { display: grid; grid-template-columns: 1.1fr .6fr 1.6fr .8fr .8fr 1.1fr; gap: 8px; padding: 7px 4px; border-bottom: 1px solid var(--border); font-size: 12px; align-items: center; min-width: 700px; }
+.roll-head-row { color: var(--text-tertiary); font-size: 11px; }
 .trade-row { display: grid; grid-template-columns: 1.2fr 1.3fr .6fr .6fr .6fr .9fr .9fr .9fr; gap: 8px; padding: 7px 4px; border-bottom: 1px solid var(--border); font-size: 12px; }
 .trade-head-row { color: var(--text-tertiary); font-size: 11px; }
 .empty-block { padding: 40px 0; }

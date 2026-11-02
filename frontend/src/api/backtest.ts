@@ -50,8 +50,10 @@ export interface BacktestReport {
       new_contract: string;
       old_price: string;
       new_price: string;
+      source?: string;
       verified?: boolean;
       validation?: string;
+      mapping_override?: string;
     }[];
   };
   metrics: Record<string, string | number>;
