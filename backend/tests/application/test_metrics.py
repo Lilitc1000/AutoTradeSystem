@@ -49,6 +49,17 @@ class TestInstanceMetrics:
         )
         assert metrics.profit_factor == Decimal("6")  # 30 / 5
 
+    def test_shfe_close_today_and_yesterday_counted(self) -> None:
+        trades = [
+            {"offset": "CLOSE_TODAY", "pnl": Decimal("10")},
+            {"offset": "CLOSE_YESTERDAY", "pnl": Decimal("-5")},
+            {"offset": "OPEN", "pnl": None},
+        ]
+        metrics = compute_instance_metrics(curve([100, 110]), trades, Decimal("100"))
+        assert metrics.round_trips == 2
+        assert metrics.win_rate_pct == Decimal("50")
+        assert metrics.profit_factor == Decimal("2")
+
     def test_avg_loss_vs_budget(self) -> None:
         trades = [
             {"offset": "CLOSE", "pnl": Decimal("-1500")},

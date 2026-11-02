@@ -73,6 +73,7 @@ class TestRunner:
         report = run_backtest(make_config(), bars, instruments, run_id="r1")
         data = report.to_dict()
         assert data["run_id"] == "r1"
+        assert data["config"]["engine_version"] == "m4-0"
         assert "total_return_pct" in data["metrics"]
         assert "avg_loss_vs_budget_pct" in data["metrics"]  # 设计文档 7.4 王牌指标
         assert len(data["equity_curve"]) == len(bars["rb"])

@@ -277,6 +277,7 @@ class BacktestTrade(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     run_pk: Mapped[int] = mapped_column(ForeignKey("backtest_runs.id"), nullable=False)
+    symbol: Mapped[str] = mapped_column(String(32), nullable=False, default="")
     contract: Mapped[str] = mapped_column(String(32), nullable=False)
     direction: Mapped[str] = mapped_column(String(8), nullable=False)
     offset: Mapped[str] = mapped_column(String(8), nullable=False)

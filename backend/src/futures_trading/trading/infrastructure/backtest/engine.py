@@ -1,11 +1,12 @@
 """BacktestEngine：事件驱动回测主循环。
 
-每个时间戳的执行顺序（对齐设计文档 4.1 的实盘链路）：
-  1. clock/market_data 推进到当前时刻
-  2. 各实例的策略产生 Signal（只能看到当前及以前的 bar——防未来函数）
-  3. SignalPipeline：组合预检 → 仓位计算 → 风控终检 → 报单
-  4. BacktestBroker 按当前 bar 撮合挂单
-  5. 成交回报更新实例持仓 / 当日盈亏 / 权益曲线
+时间语义：bar.ts 是起点，事件时间是 ts+interval（收盘）。每个事件：
+  1. 只接收当前收盘时刻新完成的 bar（旧 bar 不重复喂）
+  2. 先撮合上一事件提交的挂单（市价单按本根 open，限价单按 high/low）
+  3. 换约移仓
+  4. 策略只对“有新 bar”的品种产生 Signal（防未来函数）
+  5. SignalPipeline：组合预检 → 仓位计算 → 风控终检 → 报单（pending）
+  6. 成交回报更新持仓 / 当日盈亏，并按最新价 mark-to-market 权益
 """
 
 from __future__ import annotations
@@ -45,6 +46,8 @@ class BacktestConfig:
     constraints: PortfolioConstraints = field(default_factory=PortfolioConstraints)
     slippage_ticks: Decimal = Decimal("1")
     commission_per_lot: Decimal = Decimal("10")
+    # 回测默认按“下一根 bar 开盘价 + 滑点”市价成交；实盘链路仍用限价单。
+    execution_price_type: PriceType = PriceType.MARKET
 
 
 @dataclass
@@ -106,26 +109,38 @@ class BacktestEngine:
         result = BacktestResult()
         ts: datetime | None = self.market_data.at_beginning()
         history: dict[str, list[Bar]] = {symbol: [] for symbol in self.market_data.symbols}
+        last_prices: dict[str, Price] = {}
         current_day = ts.date() if ts else None
 
         while ts is not None:
             self.clock.advance(ts)
             bars_now = self.market_data.bars_at_current()
+
+            # 1. 只把“当前收盘时刻新完成”的 bar 放入策略历史，旧 bar 不重复喂。
             for symbol, bar in bars_now.items():
                 history[symbol].append(bar)
+                last_prices[symbol] = bar.close
+                if bar.contract:
+                    last_prices[bar.contract] = bar.close
 
             # 跨自然日重置当日盈亏（单日亏损限额按日计——不清零会误拒后续所有开仓）
             if current_day is not None and ts.date() != current_day:
                 self.instance.daily_pnl = Money(ZERO)
             current_day = ts.date()
 
-            # 1.5 换约移仓（数据层 contract 变化 + 该品种有持仓 → 平旧开新）
+            # 2. 先撮合上一事件提交的挂单：本根 bar 的 open 就是信号后的
+            #    第一个可成交价；限价单再用 high/low 判断是否穿透。
+            filled = self.broker.on_bar_all(bars_now)
+            self._apply_fills(filled)
+
+            # 3. 换约移仓（本事件发现 contract 变化 + 有持仓 → 平旧开新，
+            #    订单同样等下一根 bar 成交）
             self._rollover(bars_now)
 
-            # 2. 策略信号（历史窗口截至当前时刻）
-            signals = self.generator.on_bar(history, self.instance, ts)
+            # 4. 策略信号（只处理当前有新 bar 的品种，历史窗口截至当前时刻）
+            signals = self.generator.on_bars(history, self.instance, ts, bars_now)
 
-            # 3. 信号管线（组合预检 → 仓位 → 风控 → 报单）
+            # 5. 信号管线（组合预检 → 仓位 → 风控 → 报单；订单进入 pending）
             for signal in signals:
                 atr = self._atr_of(history.get(signal.symbol, []))
                 outcome = self.pipeline.process(
@@ -135,25 +150,21 @@ class BacktestEngine:
                     risk_per_trade_pct=self.config.risk_per_trade_pct,
                     stop_multiplier=self.config.stop_multiplier,
                     atr=atr,
+                    price_type=self.config.execution_price_type,
                 )
                 result.outcomes.append(outcome)
 
-            # 4. 撮合（本时刻挂单按当前 bar 成交）
-            filled = self.broker.on_bar_all(bars_now)
-            self._apply_fills(filled)
-
-            # 5. 记账
-            last_prices = {symbol: bar.close for symbol, bar in bars_now.items()}
+            # 6. 记账（持仓按最新价 mark-to-market；pending 订单未成交不计）
             equity = self.broker.equity(last_prices)
             self.portfolio.equity = equity
             self.portfolio.update_peak()
             result.equity_curve.append((ts, Decimal(equity)))
-            result.trades = list(self.broker.trade_log)
-            result.bars_processed += 1
+            result.bars_processed += len(bars_now)
 
             ts = self.market_data.advance()
 
-        result.final_equity = Decimal(self.broker.equity(self._last_prices()))
+        result.trades = list(self.broker.trade_log)
+        result.final_equity = Decimal(self.broker.equity(last_prices))
         return result
 
     # ---- 内部 ----
@@ -197,7 +208,7 @@ class BacktestEngine:
         for order in filled:
             if order.avg_fill_price is None:
                 continue
-            instrument = self.instruments.get(order.symbol)
+            instrument = self.instruments.get(order.symbol) or self.instruments.get(order.contract)
             if instrument is None:
                 continue
             fill = Fill(
@@ -218,14 +229,6 @@ class BacktestEngine:
                     )
                     if existing.is_flat():
                         self.instance.close_position(order.contract)
-
-    def _last_prices(self) -> dict[str, Price]:
-        prices: dict[str, Price] = {}
-        for symbol in self.market_data.symbols:
-            bar = self.market_data.latest_bar(symbol, 0)
-            if bar is not None:
-                prices[symbol] = bar.close
-        return prices
 
     @staticmethod
     def _atr_of(history: list[Bar]) -> Decimal:

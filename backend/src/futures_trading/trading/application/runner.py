@@ -17,6 +17,8 @@ from ..infrastructure.backtest.market_data import BacktestMarketData
 from ..infrastructure.backtest.slippage_model import SlippageModel
 from .metrics import InstanceMetrics, compute_instance_metrics
 
+ENGINE_VERSION = "m4-0"
+
 
 @dataclass(frozen=True)
 class BacktestReport:
@@ -90,6 +92,8 @@ def run_backtest(
             "stop_multiplier": str(config.stop_multiplier),
             "slippage_ticks": str(config.slippage_ticks),
             "commission_per_lot": str(config.commission_per_lot),
+            "execution_price_type": str(config.execution_price_type),
+            "engine_version": ENGINE_VERSION,
         },
         metrics={
             "total_pnl": str(metrics.total_pnl),

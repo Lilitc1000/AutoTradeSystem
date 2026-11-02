@@ -57,8 +57,13 @@ class SignalPipeline:
         risk_per_trade_pct: Decimal,
         stop_multiplier: Decimal,
         atr: Decimal,
+        price_type: PriceType = PriceType.LIMIT,
     ) -> SignalOutcome:
-        """处理一条信号；返回可落库的结果。"""
+        """处理一条信号；返回可落库的结果。
+
+        price_type 默认 LIMIT（实盘 CTP/SHFE 不支持市价单）；回测引擎传
+        MARKET，让“信号后的下一根 bar 开盘价”成为成交价。
+        """
         instrument = self._instruments.get(signal.symbol)
         if instrument is None:
             return SignalOutcome(signal, "IGNORED", f"品种 {signal.symbol} 未注册")
@@ -82,7 +87,9 @@ class SignalPipeline:
             return SignalOutcome(signal, "IGNORED", "组合已持有同向净敞口")
         if net is not None:
             # 组合持有反向净敞口：先平仓（本管线只发平仓指令）
-            return self._emit_close(signal, instrument, portfolio, bars)
+            return self._emit_close(
+                signal, instrument, portfolio, bars, contract=contract, price_type=price_type
+            )
 
         # ---- 仓位计算（四层取小）----
         instance = portfolio.instances.get(signal.instance_id)
@@ -145,10 +152,10 @@ class SignalPipeline:
             direction=signal.direction,
             offset=Offset.OPEN,
             quantity=Quantity(Decimal(sizing.lots)),
-            price_type=PriceType.LIMIT,
-            # SHFE 不支持市价单（错误码 79）——按信号触发 bar 的收盘价报单；
-            # 精确成交由 ExecutionService 追单循环保证（接线后升级）
-            limit_price=_bar_close(bars, contract),
+            price_type=price_type,
+            # SHFE 不支持市价单（错误码 79）——实盘默认 LIMIT @ 信号 bar 收盘价；
+            # 回测传 MARKET，由 broker 在下一根 bar 开盘价 + 滑点成交。
+            limit_price=_bar_close(bars, contract) if price_type is PriceType.LIMIT else None,
             signal_id=signal.signal_id,
         )
         order = self._orders.submit(command)
@@ -166,27 +173,31 @@ class SignalPipeline:
         instrument: Instrument,
         portfolio: Portfolio,
         bars: dict[str, Bar],
+        *,
+        contract: str,
+        price_type: PriceType,
     ) -> SignalOutcome:
         """平掉组合中该品种的反向净敞口。
 
         SHFE 特殊：按持仓**今昨构成拆分**报单（平今 '3' + 平昨 '1'）——
         只用 '1' 平今仓会被柜台以"持仓不足"拒单。非 SHFE 品种用通用
-        Offset.CLOSE。价格：LIMIT @ bar 收盘价（SHFE 不支持市价单，
-        错误码 79；精确成交由 ExecutionService 追单循环保证——接线前
-        的过渡语义：信号基于已收盘 bar，按收盘价报单）。
+        Offset.CLOSE。价格：LIMIT @ bar 收盘价（实盘），回测 MARKET 由
+        broker 在下一根 bar 开盘价成交。
         """
         is_shfe = instrument.exchange is Exchange.SHFE
         today_lots = Decimal("0")
         yesterday_lots = Decimal("0")
         for instance in portfolio.instances.values():
             for position in instance.open_positions():
-                if position.contract == instrument.contract:
+                # 必须用当前 bar 的真实合约匹配；instrument.contract 是注册表
+                # 的虚拟主力（rb9999），在回测里永远匹配不到 rb2510。
+                if position.contract == contract:
                     today_lots += position.today_quantity
                     yesterday_lots += position.yesterday_quantity
         total_lots = today_lots + yesterday_lots
         if total_lots == ZERO:
             return SignalOutcome(signal, "IGNORED", "无可平持仓")
-        close_price = _bar_close(bars, instrument.contract)
+        close_price = _bar_close(bars, contract) if price_type is PriceType.LIMIT else None
         order_ids: list[str] = []
         plans: list[tuple[Offset, Decimal]] = []
         if is_shfe:
@@ -200,12 +211,12 @@ class SignalPipeline:
         for offset, lots in plans:
             command = OrderCommand(
                 instance_id=signal.instance_id,
-                contract=instrument.contract,
+                contract=contract,
                 symbol=signal.symbol,
                 direction=signal.direction,  # 平仓方向与信号一致（与持仓相反）
                 offset=offset,
                 quantity=Quantity(lots),
-                price_type=PriceType.LIMIT,
+                price_type=price_type,
                 limit_price=close_price,
                 signal_id=signal.signal_id,
             )

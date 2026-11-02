@@ -28,6 +28,22 @@ class SignalGenerator(ABC):
     ) -> list[Signal]:
         """基于截至 ts 的 bar 历史，产出交易意图。"""
 
+    def on_bars(
+        self,
+        bars: Mapping[str, list[Bar]],
+        instance: StrategyInstance,
+        ts: datetime,
+        new_bars: Mapping[str, Bar],
+    ) -> list[Signal]:
+        """事件驱动入口：只有 new_bars 中的品种在本次事件产生了新 bar。
+
+        默认退回 on_bar（兼容旧策略）；新策略应覆盖本方法，避免在没有新
+        bar 的品种上重复计算/重复产生信号。
+        """
+        if not new_bars:
+            return []
+        return self.on_bar(bars, instance, ts)
+
 
 class TrendATRGenerator(SignalGenerator):
     """趋势跟踪 + ATR 止损（简化海 turtle，设计文档 5.1 的主线策略）。
@@ -59,8 +75,19 @@ class TrendATRGenerator(SignalGenerator):
         instance: StrategyInstance,
         ts: datetime,
     ) -> list[Signal]:
+        latest = {symbol: history[-1] for symbol, history in bars.items() if history}
+        return self.on_bars(bars, instance, ts, latest)
+
+    def on_bars(
+        self,
+        bars: Mapping[str, list[Bar]],
+        instance: StrategyInstance,
+        ts: datetime,
+        new_bars: Mapping[str, Bar],
+    ) -> list[Signal]:
         signals: list[Signal] = []
-        for symbol, history in bars.items():
+        for symbol in new_bars:
+            history = bars.get(symbol, [])
             if len(history) < self.slow_window + 1:
                 continue
             window = history[-(self.slow_window + 1) :]

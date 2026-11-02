@@ -88,10 +88,12 @@ def compute_instance_metrics(
             sharpe = mean / std * Decimal(str(math.sqrt(float(bars_per_year))))
 
     # 交易统计（平仓成交的毛盈亏）
+    # 平仓口径必须覆盖 SHFE 的 CLOSE_TODAY / CLOSE_YESTERDAY；只认 "CLOSE"
+    # 会把上期所品种的胜率/盈亏比/round trips 全部漏掉。
     pnls = [
         Decimal(t["pnl"])  # type: ignore[arg-type]
         for t in trades
-        if t.get("offset") == "CLOSE" and t.get("pnl") is not None
+        if str(t.get("offset", "")) != "OPEN" and t.get("pnl") is not None
     ]
     wins = [p for p in pnls if p > ZERO]
     losses = [p for p in pnls if p < ZERO]

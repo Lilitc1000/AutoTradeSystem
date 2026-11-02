@@ -34,16 +34,22 @@ class BacktestBroker:
         instruments: Mapping[str, Instrument] | None = None,
     ) -> None:
         """
-        instruments: contract -> Instrument 映射（乘数查询用）。
-        使用 dict[str, object] 避免 infrastructure 反向依赖具体类型签名；
-        实际传入 trading.domain.model.instrument.Instrument。
+        instruments: symbol 或 contract -> Instrument 映射（乘数查询用）。
+
+        回测 API 以 symbol 建表，测试/实盘适配有时以 contract 建表；这里把
+        symbol 和 contract 都注册进索引，避免“乘数查不到回落到 1”的失真。
         """
         if Decimal(initial_capital) <= ZERO:
             raise ValidationError("initial_capital 必须为正")
         self.balance = Money(Decimal(initial_capital))
         self.initial_capital = Money(Decimal(initial_capital))
         self._slippage = slippage or SlippageModel()
-        self._instruments = instruments or {}
+        self._instruments: dict[str, Instrument] = {}
+        for key, instrument in (instruments or {}).items():
+            self._instruments[key] = instrument
+            self._instruments[instrument.symbol] = instrument
+            self._instruments[instrument.contract] = instrument
+        self._contract_symbol: dict[str, str] = {}
         self.orders: dict[str, Order] = {}
         self.positions: dict[tuple[str, str], Position] = {}  # (instance_id, contract) -> Position
         self.trade_log: list[dict[str, object]] = []  # 成交流水（审计/报告用）
@@ -102,7 +108,7 @@ class BacktestBroker:
                 continue
             quantity = order.remaining_quantity
             order.fill(quantity, price)
-            self._apply_fill(order, quantity, price)
+            self._apply_fill(order, quantity, price, bar)
             filled.append(order)
         return filled
 
@@ -131,8 +137,9 @@ class BacktestBroker:
                 return Price(limit)
         return None
 
-    def _apply_fill(self, order: Order, quantity: Quantity, price: Price) -> None:
-        multiplier = self._multiplier(order.contract)
+    def _apply_fill(self, order: Order, quantity: Quantity, price: Price, bar: Bar) -> None:
+        multiplier = self._multiplier(order.contract, order.symbol)
+        self._contract_symbol[order.contract] = order.symbol
         key = (order.instance_id, order.contract)
         position = self.positions.get(key)
         if position is None:
@@ -157,6 +164,7 @@ class BacktestBroker:
             {
                 "order_id": order.order_id,
                 "instance_id": order.instance_id,
+                "symbol": order.symbol,
                 "contract": order.contract,
                 "direction": str(order.direction),
                 "offset": str(order.offset),
@@ -164,7 +172,10 @@ class BacktestBroker:
                 "price": price,
                 "commission": commission,
                 "pnl": realized,  # 仅平仓成交有值（毛盈亏，未扣手续费）
-                "ts": order.updated_at,
+                # 成交发生在当前 bar 的开盘/限价穿透时刻；用 bar.ts（起点）
+                # 而不是 order.updated_at（物理时钟），否则回测所有成交都堆在“今天”。
+                "ts": bar.ts,
+                "bar_ts": bar.ts,
                 "balance": self.balance,
             }
         )
@@ -172,11 +183,20 @@ class BacktestBroker:
     # ---- 查询 ----
 
     def equity(self, last_prices: dict[str, Price]) -> Money:
-        """账户权益 = 虚拟余额 + 全部持仓浮动盈亏。"""
+        """账户权益 = 虚拟余额 + 全部持仓浮动盈亏。
+
+        last_prices 可能按 symbol（回测引擎）或 contract（测试/实盘适配）索引，
+        两边都查，避免浮盈被静默忽略。
+        """
         floating = Decimal("0")
         for position in self.positions.values():
+            if position.is_flat():
+                continue
             price = last_prices.get(position.contract)
-            if price is not None and not position.is_flat():
+            if price is None:
+                symbol = self._contract_symbol.get(position.contract, "")
+                price = last_prices.get(symbol)
+            if price is not None:
                 floating += Decimal(position.unrealized_pnl(price))
         return Money(Decimal(self.balance) + floating)
 
@@ -191,12 +211,15 @@ class BacktestBroker:
             raise ValidationError(f"订单 {order_id} 不存在")
         return order
 
+    def _instrument(self, contract: str, symbol: str = "") -> Instrument | None:
+        return self._instruments.get(contract) or self._instruments.get(symbol)
+
     def _tick_size(self, order: Order) -> Decimal:
-        instrument = self._instruments.get(order.contract)
+        instrument = self._instrument(order.contract, order.symbol)
         tick = getattr(instrument, "tick_size", None)
         return Decimal(tick) if tick is not None else Decimal("1")
 
-    def _multiplier(self, contract: str) -> Decimal:
-        instrument = self._instruments.get(contract)
+    def _multiplier(self, contract: str, symbol: str = "") -> Decimal:
+        instrument = self._instrument(contract, symbol)
         multiplier = getattr(instrument, "multiplier", None)
         return Decimal(multiplier) if multiplier is not None else Decimal("1")

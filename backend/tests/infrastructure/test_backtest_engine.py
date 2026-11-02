@@ -9,7 +9,10 @@ from decimal import Decimal
 import pytest
 
 from futures_trading.common.instrument_registry import get_instrument
+from futures_trading.common.types import Money
 from futures_trading.trading.application.dtos import Bar
+from futures_trading.trading.application.strategy import SignalGenerator
+from futures_trading.trading.domain.model.signal import Direction, Signal
 from futures_trading.trading.infrastructure.backtest.backtest_broker import BacktestBroker
 from futures_trading.trading.infrastructure.backtest.clock import BacktestClock
 from futures_trading.trading.infrastructure.backtest.engine import (
@@ -121,12 +124,85 @@ class TestEngineEndToEnd:
             clock.advance(START)
 
 
+class _BuyOnFirstBar(SignalGenerator):
+    def on_bar(self, bars, instance, ts):  # noqa: ANN001, ANN201
+        if len(bars["rb"]) == 1 and not instance.open_positions():
+            return [Signal(instance.instance_id, "rb", Direction.LONG, ts, reason="buy")]
+        return []
+
+
+class _OpenThenClose(SignalGenerator):
+    def on_bar(self, bars, instance, ts):  # noqa: ANN001, ANN201
+        history = bars["rb"]
+        if len(history) == 2:
+            return [Signal(instance.instance_id, "rb", Direction.LONG, ts, reason="open")]
+        if len(history) == 3:
+            return [Signal(instance.instance_id, "rb", Direction.SHORT, ts, reason="close")]
+        return []
+
+
+class _Recorder(SignalGenerator):
+    def __init__(self) -> None:
+        self.lengths: list[dict[str, int]] = []
+
+    def on_bar(self, bars, _instance, _ts):  # noqa: ANN001, ANN201
+        self.lengths.append({symbol: len(history) for symbol, history in bars.items()})
+        return []
+
+
+class TestExecutionTiming:
+    def test_signal_fills_on_next_bar_open(
+        self, bars: dict[str, list[Bar]], instruments: dict[str, object]
+    ) -> None:
+        engine = make_engine(bars, instruments)
+        engine.generator = _BuyOnFirstBar()
+        result = engine.run()
+        assert len(result.trades) == 1
+        trade = result.trades[0]
+        # 第 1 根 bar 收盘出信号 → 第 2 根 bar 开盘成交（+1 tick 滑点）
+        assert trade["ts"] == bars["rb"][1].ts
+        assert Decimal(str(trade["price"])) == Decimal(bars["rb"][1].open) + Decimal("1")
+
+    def test_close_signal_closes_real_contract(
+        self, bars: dict[str, list[Bar]], instruments: dict[str, object]
+    ) -> None:
+        engine = make_engine(bars, instruments)
+        engine.generator = _OpenThenClose()
+        result = engine.run()
+        assert len(result.trades) == 2
+        assert result.trades[0]["offset"] == "OPEN"
+        assert result.trades[0]["ts"] == bars["rb"][2].ts
+        assert result.trades[1]["offset"] in {"CLOSE", "CLOSE_TODAY", "CLOSE_YESTERDAY"}
+        assert result.trades[1]["ts"] == bars["rb"][3].ts
+        assert result.trades[1]["pnl"] is not None
+        assert engine.instance.open_positions() == []
+
+
 class TestMarketDataAlignment:
     def test_timeline_is_union(self) -> None:
         bars_a = synthesize("a", count=3, seed=1, start_day=0)
         bars_b = synthesize("b", count=2, seed=2, start_day=10)  # 错峰 → 日历差异
         market_data = BacktestMarketData({"a": bars_a, "b": bars_b})
         assert len(market_data.timeline) == 5  # 3 + 2，时间戳不重叠
+
+    def test_timeline_uses_bar_close_time(self) -> None:
+        bars_a = synthesize("a", count=1, seed=1)
+        market_data = BacktestMarketData({"a": bars_a})
+        assert market_data.timeline[0] == bars_a[0].ts + timedelta(minutes=1440)
+
+    def test_bars_at_current_only_returns_new_bars(self) -> None:
+        bars_a = synthesize("a", count=3, seed=1, start_day=0)
+        bars_b = synthesize("b", count=2, seed=2, start_day=10)
+        market_data = BacktestMarketData({"a": bars_a, "b": bars_b})
+        assert set(market_data.bars_at_current()) == {"a"}
+        market_data.advance()
+        assert set(market_data.bars_at_current()) == {"a"}
+        market_data.advance()
+        assert set(market_data.bars_at_current()) == {"a"}
+        market_data.advance()
+        assert set(market_data.bars_at_current()) == {"b"}
+        market_data.advance()
+        assert set(market_data.bars_at_current()) == {"b"}
 
     def test_latest_bar_tracks_cursor(self) -> None:
         bars_a = synthesize("a", count=3, seed=1)
@@ -135,6 +211,35 @@ class TestMarketDataAlignment:
         assert market_data.latest_bar("a", 1440) is not None
         assert market_data.advance() is not None
         assert market_data.latest_bar("a", 1440).ts == bars_a[1].ts  # type: ignore[union-attr]
+
+    def test_multi_symbol_history_not_duplicated(self) -> None:
+        bars_a = synthesize("a", count=3, seed=1, start_day=0)
+        bars_b = synthesize("b", count=2, seed=2, start_day=10)
+        instruments = {
+            "a": get_instrument("a"),
+            "b": get_instrument("b"),
+        }
+        market_data = BacktestMarketData({"a": bars_a, "b": bars_b})
+        broker = BacktestBroker(
+            Money(Decimal("1000000")), instruments=instruments  # type: ignore[arg-type]
+        )
+        engine = BacktestEngine(
+            BacktestConfig(universe=("a", "b"), params={}),
+            market_data,
+            broker,
+            instruments,  # type: ignore[arg-type]
+        )
+        recorder = _Recorder()
+        engine.generator = recorder
+        result = engine.run()
+        assert result.bars_processed == 5
+        assert recorder.lengths == [
+            {"a": 1, "b": 0},
+            {"a": 2, "b": 0},
+            {"a": 3, "b": 0},
+            {"a": 3, "b": 1},
+            {"a": 3, "b": 2},
+        ]
 
     def test_empty_rejected(self) -> None:
         from futures_trading.common.errors import ValidationError

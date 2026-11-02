@@ -139,6 +139,30 @@ class TestAccounting:
         equity = broker.equity({"rb2510": Price(Decimal("3531"))})
         assert equity == Money(Decimal("99990") + Decimal("300"))
 
+    def test_equity_accepts_symbol_key(self, broker: BacktestBroker) -> None:
+        broker.submit(market_command(Direction.LONG, qty="1"))
+        broker.on_bar(make_bar(open_price="3500"))
+        assert broker.equity({"rb": Price(Decimal("3531"))}) == Money(Decimal("100290"))
+
+    def test_symbol_keyed_instrument_uses_real_multiplier(self, instrument: Instrument) -> None:
+        # 回测 API 以 symbol 建表；乘数不能回落成 1
+        broker = BacktestBroker(
+            initial_capital=Money(Decimal("100000")),
+            instruments={"rb": instrument},  # type: ignore[dict-item]
+        )
+        broker.submit(market_command(Direction.LONG, qty="1"))
+        broker.on_bar(make_bar(open_price="3500"))
+        position = broker.positions[("inst-1", "rb2510")]
+        assert position.multiplier == Decimal("10")
+        assert broker.equity({"rb": Price(Decimal("3531"))}) == Money(Decimal("100290"))
+
+    def test_trade_log_uses_bar_time_and_symbol(self, broker: BacktestBroker) -> None:
+        broker.submit(market_command(Direction.LONG, qty="1"))
+        broker.on_bar(make_bar(open_price="3500"))
+        trade = broker.trade_log[-1]
+        assert trade["symbol"] == "rb"
+        assert trade["ts"] == TS
+
 
 class TestIdempotencyAndQuery:
     def test_duplicate_submit_returns_same_order(self, broker: BacktestBroker) -> None:

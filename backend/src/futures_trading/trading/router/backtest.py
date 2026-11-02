@@ -10,6 +10,7 @@ import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
@@ -112,6 +113,7 @@ async def get_report(run_id: str) -> dict[str, Any]:
         )
         trades = [
             {
+                "symbol": t.symbol,
                 "contract": t.contract,
                 "direction": t.direction,
                 "offset": t.offset,
@@ -162,17 +164,34 @@ def _prepare(req: JobRequest) -> tuple[BacktestConfig, dict[str, list], dict[str
     return config, bars, instruments
 
 
+def _parse_ts(value: object, fallback: datetime | None = None) -> datetime:
+    """解析报告里的时间；无时区按项目本地时区（Asia/Shanghai）解释。"""
+    if isinstance(value, datetime):
+        moment = value
+    elif value:
+        moment = datetime.fromisoformat(str(value))
+    else:
+        return fallback or datetime.now(UTC)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=ZoneInfo("Asia/Shanghai"))
+    return moment
+
+
 async def _persist(report: Any, req: JobRequest) -> None:
     interval_minutes = 1440 if req.interval == "day" else int(req.interval.replace("m", ""))
+    curve = list(report.equity_curve)
+    start_date = _parse_ts(curve[0].get("ts") if curve else None)
+    end_date = _parse_ts(curve[-1].get("ts") if curve else None, fallback=start_date)
+    config = dict(report.config)
     async with database.session() as session:
         run = BacktestRun(
             run_id=report.run_id,
-            strategy_id="trend_atr_v1",
-            param_version=1,
+            strategy_id=str(config.get("strategy_type", "TREND_ATR")),
+            param_version=int(config.get("param_version", 1)),
             universe=list(req.symbols),
             interval_minutes=interval_minutes,
-            start_date=datetime.now(UTC),
-            end_date=datetime.now(UTC),
+            start_date=start_date,
+            end_date=end_date,
             status="DONE",
             report=report.to_dict(),
         )
@@ -182,6 +201,7 @@ async def _persist(report: Any, req: JobRequest) -> None:
             session.add(
                 BacktestTrade(
                     run_pk=run.id,
+                    symbol=str(trade.get("symbol", "")),
                     contract=str(trade.get("contract", "")),
                     direction=str(trade.get("direction", "")),
                     offset=str(trade.get("offset", "")),
@@ -189,7 +209,7 @@ async def _persist(report: Any, req: JobRequest) -> None:
                     price=Decimal(str(trade.get("price", 0))),
                     commission=Decimal(str(trade.get("commission", 0))),
                     pnl=Decimal(str(trade["pnl"])) if trade.get("pnl") is not None else None,
-                    ts=datetime.now(UTC),
+                    ts=_parse_ts(trade.get("ts"), fallback=start_date),
                 )
             )
 

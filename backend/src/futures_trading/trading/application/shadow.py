@@ -95,7 +95,9 @@ class ShadowEngine:
             del bars[:-HISTORY_LIMIT]  # 淘汰最旧，保留最近 HISTORY_LIMIT 根
 
         # 1. 策略信号（只看当前及以前——防未来函数同样适用于实盘）
-        signals = self.generator.on_bar(self.history, self.instance, bar.ts)
+        signals = self.generator.on_bars(
+            self.history, self.instance, bar.ts, {bar.symbol: bar}
+        )
         results: list[SignalOutcome] = []
 
         for signal in signals:
