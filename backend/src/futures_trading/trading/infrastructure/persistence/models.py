@@ -72,8 +72,15 @@ class Strategy(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     strategy_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    name: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("web_users.id", ondelete="CASCADE"), nullable=True, index=True
+    )
     type: Mapped[str] = mapped_column(String(32), nullable=False)
     universe: Mapped[list] = mapped_column(JSONB, nullable=False)
+    code: Mapped[str | None] = mapped_column(Text, nullable=True)
+    params_schema: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="DRAFT")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
     versions: Mapped[list[StrategyVersion]] = relationship(
@@ -90,6 +97,10 @@ class StrategyVersion(Base):
     strategy_pk: Mapped[int] = mapped_column(ForeignKey("strategies.id"), nullable=False)
     version: Mapped[int] = mapped_column(Integer, nullable=False)
     params: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    code: Mapped[str | None] = mapped_column(Text, nullable=True)
+    code_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    params_schema: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    changelog: Mapped[str | None] = mapped_column(Text, nullable=True)
     backtest_ref: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
@@ -108,18 +119,48 @@ class StrategyInstance(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     instance_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("web_users.id", ondelete="CASCADE"), nullable=True, index=True
+    )
     strategy_pk: Mapped[int] = mapped_column(ForeignKey("strategies.id"), nullable=False)
+    strategy_version_pk: Mapped[int | None] = mapped_column(
+        ForeignKey("strategy_versions.id"), nullable=True
+    )
     param_version: Mapped[int] = mapped_column(Integer, nullable=False)
     mode: Mapped[str] = mapped_column(String(16), nullable=False, default="SHADOW")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="STOPPED")
+    subscriptions: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    state: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     capital_slice: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
     slice_peak: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
     daily_pnl: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal("0"))
+    last_bar_ts: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
 
     __table_args__ = (
         CheckConstraint("capital_slice > 0", name="ck_strategy_instances_slice"),
         CheckConstraint("slice_peak >= capital_slice", name="ck_strategy_instances_peak"),
     )
+
+
+class StrategyLog(Base):
+    """策略运行日志（用户 on_bar/on_start 的日志、恢复事件）。"""
+
+    __tablename__ = "strategy_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    instance_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    level: Mapped[str] = mapped_column(String(16), nullable=False, default="INFO")
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+    __table_args__ = (Index("ix_strategy_logs_instance_ts", "instance_id", "ts"),)
 
 
 # ---------------------------------------------------------------- 信号与订单
@@ -257,6 +298,9 @@ class BacktestRun(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     run_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("web_users.id", ondelete="CASCADE"), nullable=True, index=True
+    )
     strategy_id: Mapped[str] = mapped_column(String(64), nullable=False)
     param_version: Mapped[int] = mapped_column(Integer, nullable=False)
     universe: Mapped[list] = mapped_column(JSONB, nullable=False)
@@ -317,6 +361,7 @@ __all__ = [
     "Strategy",
     "StrategyVersion",
     "StrategyInstance",
+    "StrategyLog",
     "Signal",
     "Order",
     "Trade",

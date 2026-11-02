@@ -38,6 +38,7 @@ from ..trading.router.backtest import router as backtest_router
 from ..trading.router.manual_order import router as manual_order_router
 from ..trading.router.market import router as market_router
 from ..trading.router.preferences import router as preferences_router
+from ..trading.router.strategies import router as strategies_router
 from ..trading.router.stream import router as stream_router
 from ..trading.router.trading import router as trading_router
 
@@ -78,6 +79,7 @@ app.include_router(trading_router, dependencies=[Depends(get_current_user)])
 app.include_router(market_router, dependencies=[Depends(get_current_user)])
 app.include_router(preferences_router, dependencies=[Depends(get_current_user)])
 app.include_router(stream_router, dependencies=[Depends(get_current_user)])
+app.include_router(strategies_router, dependencies=[Depends(get_current_user)])
 
 
 @app.get("/healthz")

@@ -23,10 +23,12 @@ from ..application.backtest_service import (
     read_progress,
     request_cancel,
 )
+from ..application.strategy_service import record_audit
 from ..infrastructure.backtest.backtest_store import load_equity_curve
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import BacktestRun, BacktestTrade
 from ..infrastructure.scanner import grid_scan
+from .auth import CurrentUser
 
 router = APIRouter(prefix="/api/backtest", tags=["backtest"])
 
@@ -48,12 +50,20 @@ class ScanRequest(JobRequest):
     grid: dict[str, list[Any]] = Field(min_length=1)
 
 
+def _is_admin(user: CurrentUser) -> bool:
+    return user.role == "admin"
+
+
+def _can_see(run: BacktestRun, user: CurrentUser) -> bool:
+    return _is_admin(user) or run.owner_id == user.id
+
+
 @router.post("/jobs", status_code=202)
-async def create_job(req: JobRequest) -> dict[str, object]:
+async def create_job(req: JobRequest, user: CurrentUser) -> dict[str, object]:
     """创建后台回测任务；立即返回 run_id，前端轮询状态/进度。"""
     try:
         spec = BacktestJobSpec.from_dict(req.model_dump(mode="json"))
-        run_id = await create_run(spec)
+        run_id = await create_run(spec, owner_id=user.id)
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -62,6 +72,7 @@ async def create_job(req: JobRequest) -> dict[str, object]:
     except Exception as exc:  # noqa: BLE001 - 入队失败必须让任务可见地失败
         await fail_run(run_id, f"回测任务入队失败：{exc}")
         raise HTTPException(status_code=503, detail="回测队列不可用，请稍后重试") from exc
+    await record_audit("backtest.create", user.username, {"run_id": run_id})
     return {"run_id": run_id, "status": "PENDING"}
 
 
@@ -93,11 +104,14 @@ async def create_scan(req: ScanRequest) -> dict[str, Any]:
 
 
 @router.get("/runs")
-async def list_runs(limit: int = Query(default=20, ge=1, le=200)) -> dict[str, Any]:
+async def list_runs(
+    user: CurrentUser, limit: int = Query(default=20, ge=1, le=200)
+) -> dict[str, Any]:
     async with database.session() as session:
-        result = await session.execute(
-            select(BacktestRun).order_by(BacktestRun.created_at.desc()).limit(limit)
-        )
+        stmt = select(BacktestRun).order_by(BacktestRun.created_at.desc()).limit(limit)
+        if not _is_admin(user):
+            stmt = stmt.where(BacktestRun.owner_id == user.id)
+        result = await session.execute(stmt)
         runs = result.scalars().all()
         items: list[dict[str, Any]] = []
         for run in runs:
@@ -111,12 +125,12 @@ async def list_runs(limit: int = Query(default=20, ge=1, le=200)) -> dict[str, A
 
 
 @router.get("/runs/{run_id}")
-async def get_run(run_id: str) -> dict[str, Any]:
+async def get_run(run_id: str, user: CurrentUser) -> dict[str, Any]:
     async with database.session() as session:
         run = (
             await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))
         ).scalar_one_or_none()
-        if run is None:
+        if run is None or not _can_see(run, user):
             raise HTTPException(status_code=404, detail=f"回测任务 {run_id} 不存在")
         progress = (
             await read_progress(run.run_id, run.progress)
@@ -127,7 +141,13 @@ async def get_run(run_id: str) -> dict[str, Any]:
 
 
 @router.post("/runs/{run_id}/cancel")
-async def cancel_run(run_id: str) -> dict[str, Any]:
+async def cancel_run(run_id: str, user: CurrentUser) -> dict[str, Any]:
+    async with database.session() as session:
+        run = (
+            await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))
+        ).scalar_one_or_none()
+        if run is None or not _can_see(run, user):
+            raise HTTPException(status_code=404, detail=f"回测任务 {run_id} 不存在")
     try:
         status = await request_cancel(run_id)
     except ValidationError as exc:
@@ -136,12 +156,12 @@ async def cancel_run(run_id: str) -> dict[str, Any]:
 
 
 @router.get("/reports/{run_id}")
-async def get_report(run_id: str) -> dict[str, Any]:
+async def get_report(run_id: str, user: CurrentUser) -> dict[str, Any]:
     async with database.session() as session:
         run = (
             await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))
         ).scalar_one_or_none()
-        if run is None:
+        if run is None or not _can_see(run, user):
             raise HTTPException(status_code=404, detail=f"回测任务 {run_id} 不存在")
         trades_result = await session.execute(
             select(BacktestTrade).where(BacktestTrade.run_pk == run.id).order_by(BacktestTrade.ts)
@@ -172,6 +192,7 @@ async def get_report(run_id: str) -> dict[str, Any]:
 @router.get("/runs/{run_id}/equity")
 async def get_equity(
     run_id: str,
+    user: CurrentUser,
     max_points: int = Query(default=2000, ge=100, le=20000),
 ) -> dict[str, Any]:
     """权益曲线（Parquet 读取 + 等距降采样）。"""
@@ -179,7 +200,7 @@ async def get_equity(
         run = (
             await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))
         ).scalar_one_or_none()
-        if run is None:
+        if run is None or not _can_see(run, user):
             raise HTTPException(status_code=404, detail=f"回测任务 {run_id} 不存在")
         points = load_equity_curve(run_id, max_points=max_points)
         # 兼容 M4-0 的同步报告（曲线还在 report JSONB 里）
@@ -192,6 +213,7 @@ async def get_equity(
 def _run_summary(run: BacktestRun, progress: int) -> dict[str, Any]:
     return {
         "run_id": run.run_id,
+        "owner_id": run.owner_id,
         "strategy_id": run.strategy_id,
         "param_version": run.param_version,
         "universe": run.universe,

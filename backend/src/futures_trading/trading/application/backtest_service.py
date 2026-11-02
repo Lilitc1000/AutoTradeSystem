@@ -146,7 +146,7 @@ def load_inputs(spec: BacktestJobSpec) -> tuple[BacktestConfig, dict[str, list],
     return config, bars, instruments
 
 
-async def create_run(spec: BacktestJobSpec) -> str:
+async def create_run(spec: BacktestJobSpec, *, owner_id: int | None = None) -> str:
     """创建 PENDING 任务并返回 run_id。"""
     spec.validate()
     run_id = f"bt-{uuid.uuid4().hex[:12]}"
@@ -155,6 +155,7 @@ async def create_run(spec: BacktestJobSpec) -> str:
         session.add(
             BacktestRun(
                 run_id=run_id,
+                owner_id=owner_id,
                 strategy_id="TREND_ATR",
                 param_version=1,
                 universe=list(spec.symbols),

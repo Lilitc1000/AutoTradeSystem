@@ -109,11 +109,13 @@ def _to_beijing(value: Any):
     return pd.Timestamp(value, tz="UTC").tz_convert("Asia/Shanghai").tz_localize(None)
 
 
-def _bar_payload(row: Any, symbol: str, interval_minutes: int, tq_symbol: str) -> dict[str, Any]:
+def _bar_payload(
+    row: Any, symbol: str, interval_minutes: int, contract: str
+) -> dict[str, Any]:
     """TQSDK kline row → bar payload（与 CTP 的 _bar_payload 约定一致）。"""
     return {
         "symbol": symbol,
-        "contract": tq_symbol,
+        "contract": contract,
         "interval_minutes": interval_minutes,
         "ts": _to_beijing(row.get("datetime")).isoformat(),
         "open": str(row.get("open", "")),
@@ -231,7 +233,10 @@ def run(symbols: list[str], intervals: list[str]) -> int:
 
     def _persist_row(row: Any, symbol: str, interval: str, minutes: int) -> None:
         """推送 + 落盘单根 bar（append_bars 按 ts 去重，重复写幂等）。"""
-        payload = _bar_payload(row, symbol, minutes, _tq_symbol(symbol))
+        raw_contract = getattr(quotes.get(symbol), "underlying_symbol", "") or _tq_symbol(symbol)
+        # TQSDK underlying_symbol 形如 SHFE.rb2701；执行侧只认 rb2701。
+        contract = raw_contract.split(".")[-1] if "." in raw_contract else raw_contract
+        payload = _bar_payload(row, symbol, minutes, contract)
         publish(f"md.bar.{symbol}", payload)
         if not persist:
             return
@@ -250,7 +255,7 @@ def run(symbols: list[str], intervals: list[str]) -> int:
                         low=Price(str(row["low"])),
                         close=Price(str(row["close"])),
                         volume=Quantity(str(row["volume"])),
-                        contract=_tq_symbol(symbol),
+                        contract=contract,
                     )
                 ],
                 symbol,
