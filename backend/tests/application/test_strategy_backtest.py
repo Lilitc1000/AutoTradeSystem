@@ -217,4 +217,7 @@ class TestRollStats:
             "roll_count": 1,
             "roll_verified": 1,
             "roll_unverified": 0,
+            "roll_tdx": 1,
+            "roll_tqsdk": 0,
+            "roll_mapping_exceptions": 0,
         }

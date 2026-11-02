@@ -40,6 +40,9 @@ export interface BacktestReport {
     roll_count?: number;
     roll_verified?: number;
     roll_unverified?: number;
+    roll_tdx?: number;
+    roll_tqsdk?: number;
+    roll_mapping_exceptions?: number;
     roll_events?: {
       symbol: string;
       ts: string;

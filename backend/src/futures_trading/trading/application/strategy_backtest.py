@@ -36,6 +36,9 @@ class MultiPeriodBacktestConfig:
     roll_count: int = 0
     roll_verified: int = 0
     roll_unverified: int = 0
+    roll_tdx: int = 0
+    roll_tqsdk: int = 0
+    roll_mapping_exceptions: int = 0
     roll_events: tuple[dict[str, object], ...] = ()
 
 
@@ -188,6 +191,9 @@ def build_strategy_report(
             "roll_count": config.roll_count,
             "roll_verified": config.roll_verified,
             "roll_unverified": config.roll_unverified,
+            "roll_tdx": config.roll_tdx,
+            "roll_tqsdk": config.roll_tqsdk,
+            "roll_mapping_exceptions": config.roll_mapping_exceptions,
             "roll_events": [dict(event) for event in config.roll_events],
             "initial_capital": str(initial_capital),
             "risk_per_trade_pct": str(risk_per_trade_pct),

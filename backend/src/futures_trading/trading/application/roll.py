@@ -34,6 +34,7 @@ class RollEvent:
     source: str = "l7_l8"
     verified: bool = False
     validation: str = ""
+    mapping_override: str = ""
 
     @property
     def gap(self) -> Decimal:
@@ -52,6 +53,7 @@ class RollEvent:
                 source=str(raw.get("source", "l7_l8")),
                 verified=bool(raw.get("verified", False)),
                 validation=str(raw.get("validation", "")),
+                mapping_override=str(raw.get("mapping_override", "")),
             )
         except (KeyError, ValueError, ArithmeticError) as exc:
             raise ValidationError(f"换月事件格式错误 {symbol}: {exc}") from exc
@@ -107,6 +109,11 @@ class RollBook:
             "roll_count": len(rows),
             "roll_verified": verified,
             "roll_unverified": len(rows) - verified,
+            "roll_tdx": sum(1 for event in rows if event.source != "tqsdk"),
+            "roll_tqsdk": sum(1 for event in rows if event.source == "tqsdk"),
+            "roll_mapping_exceptions": sum(
+                1 for event in rows if event.mapping_override
+            ),
         }
 
     def apply_contracts(self, bars: list[Bar], contract_map: MainContractMap) -> list[Bar]:

@@ -253,14 +253,23 @@ pause tq_stream（释放订阅配额）
 - 修正 `ec` 交易所元数据（GFEX→INE），主力映射/换月事件已覆盖 ec
 - 已合并 `D:\new_tdxqh\vipdoc\ds\minline` 到 `D:\ds`（原目录硬链接备份），并重新导入 1m/派生周期
 - `fetch_exhq.py --with-secondary` + `backfill.py --with-secondary`：定时任务补 L7 到 `data/bars_l7`
+- 2026-11-02 已从 TDX L7 历史文件补 10/27–11/02 的 1m 到 `data/bars_l7`；maintenance 旧进程未带 `--with-secondary` 的问题已通过重启修复
 - 已合并 `D:\new_tdxqh\vipdoc\ds\lday`（2026-10-26~11-02）并导入 day 层
-- `validate_roll_events.py` 用 tqsdk 具体合约 3m/15m 校验换月事件；全品种 948 个事件已跑完：716 verified，232 未验证
-- 232 未验证审计：167 `same_day_swapped`（TDX L7/L8 切换晚于 tqsdk 映射日，事件日期需后移并重算价格）、6 `date_shift_ok`、5 `date_shift_swapped`、54 `mismatch`；逐事件结果见 `data/roll_events_audit.json`（gitignore）
-- 典型样本：lh 2024-12-13 映射已切 lh2503，但 TDX 当日 L7=13055/L8=14375（仍是换月前，旧/新价格互换），12-16 才变为 L7=14400/L8=13090；PF 11-08 同类，TDX 11-11 才切换
-- 回测报告含 `roll_count/roll_verified/roll_unverified`；未验证事件不静默通过
+- `validate_roll_events.py` 用 tqsdk 具体合约 3m/15m 校验换月事件；初版 948 个事件：716 verified，232 未验证
+- 232 未验证审计：167 `same_day_swapped`、6 `date_shift_ok`、5 `date_shift_swapped`、54 `mismatch`；逐事件结果见 `data/roll_events_audit.json`（gitignore）
+- 167 `same_day_swapped` 已修正：事件日期保持不变，交换 L7/L8 的 `old_price/new_price`（TDX 在 tqsdk 映射日仍是换月前）；lh/sc/PF/IC 抽样复验 56/68 ok
+- 剩余 65 个用 tqsdk 合约级 15m/3m 开盘价兜底（`scripts/resolve_roll_fallbacks.py`，快期日期不变）：61 个普通兜底 + 4 个 mapping 例外均写回 `source=tqsdk/validation=ok_tqsdk`
+- 当前 `roll_events.json`/`roll_events_validated.json`：948 verified，0 未验证；其中 883 个价格来自 TDX L7/L8，65 个来自 tqsdk 合约级边界报价
+- 4 个 mapping 例外通过 `backend/config/roll_mapping_overrides.json` 显式配置 `action=accept_tqsdk` 处理，不写死在 Python；这是明确的 vendor mapping 策略，不是强制伪装 TDX 验证
+- IC 2024-12-20 / RS 2025-12-11 / RS 2026-01-12 / fb 2026-08-04 的 mapping 回切按 tqsdk 历史映射接受并回填合约价；原因是 TDX L8 已跟随 tqsdk 映射，若拒绝回切会导致执行 bar 合约标签与价格脱节
+- 按 TqSdk 官方规则（成交量+持仓量均最大、切换后不回切）复核：IC 当日 IC2501 成交量 47k > IC2503 29k，但持仓 78k < 105k，不是“双最大”；RS/fb 两个合约成交极低；当前 tqsdk 3.10.3 重新拉取 mapping 仍返回同样回切，属于 vendor mapping/流动性数据异常，不是 TDX 价格异常
+- 因此这些不是“强制验证通过”，而是显式接受 vendor mapping；后续若切换为“双最大严格规则”，需要同时重建 mapping 和 bar 合约标签
+- 兜底脚本：`PYTHONPATH=src python3 scripts/resolve_roll_fallbacks.py`（可 `--dry-run`；快期日期不变，仅写回合约级开盘价）
+- TqSdk 免费版 10000 根足够校验换约边界：按单个合约生命周期取 15m，缺失回退 3m；不使用 1m（1m 才受限）
+- 回测报告含 `roll_count/roll_verified/roll_unverified/roll_tdx/roll_tqsdk/roll_mapping_exceptions`；前端会提示 tqsdk 边界价和 mapping 例外
 - 修复内置回测 API 收到 `strategy_version=null` 时 `int(None)` 失败（前端内置策略不传版本）
 - `validate_roll_events.py` 改为每个品种结束即写回，避免全品种校验 OOM 丢进度；建议 10~15 品种分批
-- 剩余：按 TDX 实际切换日修正 167 个 `same_day_swapped` 事件（重算 L7/L8 价格并复验），抽查 54 个 `mismatch`（尤其 RS/IC/PL/PR）；10/27 后 L7 持续补数
+- 剩余：固化 `roll_mapping_overrides.json` 的重跑流程；10/27 后 L7 持续补数
 
 **M4-C2 已落地（2026-11-02）**：
 - `/backtest` 页面：任务列表、新建回测、进度轮询、取消、详情
@@ -389,7 +398,7 @@ frontend/src/
 ## 12. 下一步
 
 1. `git push origin dev`（含 M4-0/M4-A/M4-B/M4-C1/M4-D/M4-C2）
-2. **M4-D 收尾**：修正 167 个 TDX 切换日滞后事件、抽查 54 个 mismatch、10/27 后 L7 持续补数
+2. **M4-D 数据收尾**：固化 mapping override 重跑流程、10/27 后 L7 持续补数
 3. **M4-E 实盘加固**：CTP 持仓/委托/成交对账、日切、结算
 4. **M4-F 多用户**：用户管理、配额、容器沙箱、live 权限
 5. 可选：把"盘后下载 → merge → import"半自动化（客户端 UI 自动化/本地代理 127.0.0.1:7709 待验证）

@@ -1,0 +1,24 @@
+{
+  "IC": {
+    "2024-12-20": {
+      "action": "accept_tqsdk",
+      "reason": "tqsdk 历史映射回切 IC2501；TDX L7 更接近新合约、L8 与旧/新都不完全匹配，无法用 TDX 连续序列单独判定，按 vendor mapping 接受并用合约级报价"
+    }
+  },
+  "RS": {
+    "2025-12-11": {
+      "action": "accept_tqsdk",
+      "reason": "RS 成交极低；TDX L8 接近 tqsdk 新合约，按 vendor mapping 接受并用合约级报价"
+    },
+    "2026-01-12": {
+      "action": "accept_tqsdk",
+      "reason": "RS 成交极低；TDX L8 与 tqsdk 新合约不完全匹配，无法从连续序列判定主力，按 vendor mapping 接受"
+    }
+  },
+  "fb": {
+    "2026-08-04": {
+      "action": "accept_tqsdk",
+      "reason": "fb 低流动性回切；TDX L8 当日价格更接近旧合约，疑似 TDX 为保持连续滞后一天；按 vendor mapping 接受并用 tqsdk 合约价"
+    }
+  }
+}

@@ -100,6 +100,8 @@ const selectedMeta = computed(() => {
     rollCount: Number(cfg.roll_count ?? 0),
     rollVerified: Number(cfg.roll_verified ?? 0),
     rollUnverified: Number(cfg.roll_unverified ?? 0),
+    rollTqsdk: Number(cfg.roll_tqsdk ?? 0),
+    rollMappingExceptions: Number(cfg.roll_mapping_exceptions ?? 0),
     rollAdjust: String(cfg.roll_adjust ?? "-"),
   };
 });
@@ -635,6 +637,12 @@ onBeforeUnmount(() => {
           <n-alert v-if="run.error" type="error" :bordered="false" class="page-alert">{{ run.error }}</n-alert>
           <n-alert v-if="selectedMeta.rollUnverified > 0" type="warning" :bordered="false" class="page-alert">
             换月事件 {{ selectedMeta.rollVerified }} 个已验证，{{ selectedMeta.rollUnverified }} 个未验证；未验证事件可能影响换月附近盈亏。
+          </n-alert>
+          <n-alert v-if="selectedMeta.rollTqsdk > 0" type="info" :bordered="false" class="page-alert">
+            本报告有 {{ selectedMeta.rollTqsdk }} 个换月边界价格来自 tqsdk 合约级报价，不是 TDX L7/L8 原始价。
+          </n-alert>
+          <n-alert v-if="selectedMeta.rollMappingExceptions > 0" type="warning" :bordered="false" class="page-alert">
+            其中 {{ selectedMeta.rollMappingExceptions }} 个是显式接受的 vendor mapping 例外，换月日期/合约口径需留意。
           </n-alert>
 
           <div v-if="report" class="metrics">
