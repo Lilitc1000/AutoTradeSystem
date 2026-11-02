@@ -21,18 +21,20 @@ import argparse
 import asyncio
 import contextlib
 import json
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
-import redis.asyncio as redis
+import redis as redis_sync
+import redis.asyncio as redis_async
 from sqlalchemy import select
 
-from ..common.instrument_registry import get_instrument
+from ..common.instrument_registry import get_instrument, known_symbols
 from ..common.settings import settings
 from ..common.types import Price, Quantity
-from ..trading.application.dtos import Bar, OrderCommand, Tick
+from ..trading.application.dtos import OrderCommand, Tick
 from ..trading.application.projections import project_trades, trading_day_start
 from ..trading.application.reconciliation import (
     broker_order,
@@ -86,7 +88,8 @@ async def _consume_orders(
     logger: object,
     *,
     dry_run: bool = False,
-    allowed: object | None = None,
+    allowed: Callable[[], bool] | None = None,
+    prepare: Callable[[str], Awaitable[None]] | None = None,
 ) -> None:
     """订阅 trade.order → 执行 → 结果发 trade.order.status。"""
     if not dry_run:
@@ -105,7 +108,7 @@ async def _consume_orders(
         if dry_run:
             logger.info("[dry-run] 不下单：%s", command.contract)  # type: ignore[attr-defined]
             continue
-        if allowed is not None and not allowed():  # type: ignore[operator]
+        if allowed is not None and not allowed():
             logger.warning("对账未通过，拒绝报单：%s", command.contract)  # type: ignore[attr-defined]
             await bus.publish(
                 STATUS_CHANNEL,
@@ -120,6 +123,8 @@ async def _consume_orders(
             )
             continue
         try:
+            if prepare is not None:
+                await prepare(command.symbol)
             result = await executor.execute(command)  # type: ignore[attr-defined]
         except Exception as exc:  # noqa: BLE001 - 单笔失败不拖垮出口
             logger.exception("指令执行异常: %s", exc)  # type: ignore[attr-defined]
@@ -154,26 +159,6 @@ async def _consume_orders(
             "指令完成: filled=%s/%s avg=%s attempts=%s",
             result.filled, result.requested, result.avg_price, result.attempts,
         )
-
-
-async def _consume_bars(
-    latest_bars: dict[str, Bar], bus: MessageBus, symbols: list[str], logger: object
-) -> None:
-    """订阅 md.bar.{symbol} 缓存最新 bar（ExecutionService 定价基准）。"""
-    async for _channel, payload in bus.subscribe(*[f"md.bar.{s}" for s in symbols]):
-        try:
-            latest_bars[str(payload.get("symbol", ""))] = Bar(
-                symbol=str(payload.get("symbol", "")),
-                interval_minutes=int(payload.get("interval_minutes", 1)),
-                ts=payload["ts"],  # type: ignore[arg-type]
-                open=Price(Decimal(str(payload.get("open", "0")))),
-                high=Price(Decimal(str(payload.get("high", "0")))),
-                low=Price(Decimal(str(payload.get("low", "0")))),
-                close=Price(Decimal(str(payload.get("close", "0")))),
-                volume=Quantity(Decimal(str(payload.get("volume", "0")))),
-            )
-        except (ValueError, ArithmeticError) as exc:
-            logger.warning("bar 解析失败: %s", exc)  # type: ignore[attr-defined]
 
 
 async def _local_snapshot() -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
@@ -226,7 +211,7 @@ async def _local_snapshot() -> tuple[list[dict[str, Any]], list[dict[str, Any]],
 
 
 async def _write_reconcile_status(report: object | None, error: str | None = None) -> None:
-    client = redis.from_url(settings.redis_url, decode_responses=True)
+    client = redis_async.from_url(settings.redis_url, decode_responses=True)
     try:
         if report is None:
             payload = {"ok": False, "checked_at": datetime.now(UTC).isoformat(), "error": error or "unknown"}
@@ -250,6 +235,11 @@ class TradeGateway(ProcessBase):
         self._stopping = False
         self._reconciled = False
         self._settlement_day: str | None = None
+        self._requested_symbols: set[str] = set()
+        self._bus: MessageBus | None = None
+        self._quote_redis = redis_sync.Redis.from_url(
+            settings.redis_url, decode_responses=True, socket_timeout=0.5
+        )
 
     async def _wait_changed(self, bus: MessageBus) -> None:
         """等待激活账号变更广播（trade.account）——收到即结束当前连接会话。"""
@@ -350,15 +340,51 @@ class TradeGateway(ProcessBase):
                 self.logger.warning("日终结算快照失败: %s", exc)
             await asyncio.sleep(60)
 
+    async def _ensure_symbol(self, symbol: str) -> None:
+        """按需请求 tq_stream 订阅品种，并等待 md:last 快照。"""
+        if symbol in self._requested_symbols:
+            return
+        self._requested_symbols.add(symbol)
+        if self._bus is not None:
+            await self._bus.publish(
+                "md.subscribe",
+                {"symbols": [symbol], "intervals": ["1m", "5m", "15m", "60m"]},
+            )
+        key = f"{settings.redis_key_prefix}:md:last:{symbol}"
+        for _ in range(20):
+            if self._quote_redis.exists(key):
+                return
+            await asyncio.sleep(0.1)
+
+    def _tick_from_snapshot(self, contract: str) -> Tick | None:
+        symbol = _symbol_of(contract)
+        raw = self._quote_redis.get(f"{settings.redis_key_prefix}:md:last:{symbol}")
+        if not raw:
+            return None
+        try:
+            payload = json.loads(raw)
+            ts = datetime.fromisoformat(str(payload["ts"]))
+            last = Decimal(str(payload.get("last", "0")))
+            if last <= 0:
+                return None
+            return Tick(
+                symbol=contract,
+                ts=ts,
+                last_price=Price(last),
+                volume=Quantity(Decimal(str(payload.get("volume", "0") or 0))),
+                open_interest=Quantity(Decimal(str(payload.get("open_interest", "0") or 0))),
+                bid_price=Price(Decimal(str(payload["bid1"]))) if payload.get("bid1") else None,
+                ask_price=Price(Decimal(str(payload["ask1"]))) if payload.get("ask1") else None,
+            )
+        except (KeyError, ValueError, ArithmeticError, TypeError):
+            return None
+
     async def _run(self) -> None:
         bus = MessageBus()
-        latest_bars: dict[str, Bar] = {}
+        self._bus = bus
 
         def tick_provider(contract: str) -> Tick | None:
-            bar = latest_bars.get(contract) or latest_bars.get(_symbol_of(contract))
-            if bar is None:
-                return None
-            return Tick(symbol=contract, ts=bar.ts, last_price=bar.close)
+            return self._tick_from_snapshot(contract)
 
         if self._dry_run:
             self.logger.info("dry-run 模式：订阅 %s（不连 CTP）", ORDER_CHANNEL)
@@ -372,23 +398,29 @@ class TradeGateway(ProcessBase):
         )
 
         config = await CtpConfig.from_active_account()
-        instruments = {s: get_instrument(s) for s in self._symbols}
+        # 品种全集按注册表构造；品种订阅由 _ensure_symbol 按订单动态触发。
+        instruments = {s: get_instrument(s) for s in known_symbols()}
         # 热切换：每个"连接会话"由三个协程组成（下单消费 / bar 消费 / 账号变更监听）。
         # 任一账号变更到达 → 取消本轮会话 → stop 旧连接 → 用新激活账号重连。
         try:
             while True:
                 config = await CtpConfig.from_active_account()
                 gateway = CtpTradeGateway(config, bus, instruments)
-                self.logger.info("交易出口启动：账号=%s 品种=%s", config.user_id, self._symbols)
+                self.logger.info("交易出口启动：账号=%s（品种按订单动态订阅）", config.user_id)
                 await gateway.start()
                 await self._reconcile_once(gateway)
                 executor = ExecutionService(gateway, tick_provider, instruments)
                 tasks = [
                     asyncio.create_task(
-                        _consume_orders(executor, bus, self.logger, allowed=lambda: self._reconciled),
+                        _consume_orders(
+                            executor,
+                            bus,
+                            self.logger,
+                            allowed=lambda: self._reconciled,
+                            prepare=self._ensure_symbol,
+                        ),
                         name="orders",
                     ),
-                    asyncio.create_task(_consume_bars(latest_bars, bus, self._symbols, self.logger), name="bars"),
                     asyncio.create_task(self._wait_changed(bus), name="account-switch"),
                     asyncio.create_task(self._reconcile_loop(gateway), name="reconcile"),
                     asyncio.create_task(self._settlement_loop(gateway), name="settlement"),
@@ -409,12 +441,13 @@ class TradeGateway(ProcessBase):
                     break
                 self.logger.info("交易出口：账号已切换，重连新账号 ...")
         finally:
+            self._quote_redis.close()
             await bus.close()
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="交易出口（订阅 trade.order 统一执行）")
-    parser.add_argument("--symbols", default="rb", help="订阅品种（定价基准，逗号分隔）")
+    parser.add_argument("--symbols", default="", help="兼容旧参数；品种改按订单动态订阅")
     parser.add_argument(
         "--dry-run", action="store_true", help="不连 CTP，只消费指令并打印（调试/验证总线）"
     )

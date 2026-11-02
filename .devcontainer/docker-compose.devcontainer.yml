@@ -300,12 +300,12 @@ services:
     working_dir: /workspace/backend
     volumes:
       - ..:/workspace:delegated
+    # 品种不在此固定：trade_gateway 通过 md:last 快照定价，
+    # 新订单首次出现时向 tq_stream 发 md.subscribe 按需订阅。
     command:
       - "python3"
       - "-m"
       - "futures_trading.processes.trade_gateway"
-      - "--symbols"
-      - "rb"
 volumes:
   postgres_data:
   redis_data:

@@ -189,9 +189,9 @@ def run(symbols: list[str], intervals: list[str]) -> int:
 
     api = TqApi(auth=TqAuth(user, pwd))
 
-    # 控制频道订阅（maintenance 的 pause/resume 信号）
+    # 控制频道订阅（maintenance 的 pause/resume + trade_gateway 按需订阅）
     ps = r.pubsub()
-    ps.subscribe(channel("maintenance:control"))
+    ps.subscribe(channel("maintenance:control"), channel("md.subscribe"))
 
     def _wait_resume(pubsub) -> None:
         while True:
@@ -276,7 +276,8 @@ def run(symbols: list[str], intervals: list[str]) -> int:
             # 连接释放速率配额），拉完发 resume（重建订阅继续实时推送）
             ctrl = ps.get_message(timeout=0.05)
             if ctrl is not None:
-                if ctrl.get("data") == "pause":
+                raw_ctrl = ctrl.get("data")
+                if raw_ctrl == "pause":
                     logger.info("收到 pause——断开 TQSDK 释放配额（等待 resume）")
                     api.close()
                     _wait_resume(ps)
@@ -285,8 +286,34 @@ def run(symbols: list[str], intervals: list[str]) -> int:
                     _resubscribe()
                     last_push = 0.0
                     continue
-                elif ctrl.get("data") == "resume":
+                elif raw_ctrl == "resume":
                     logger.info("收到 resume（未暂停状态，忽略）")
+                elif isinstance(raw_ctrl, str) and raw_ctrl.startswith("{"):
+                    try:
+                        request = json.loads(raw_ctrl)
+                        wanted = [str(s) for s in request.get("symbols", []) if str(s)]
+                        requested_intervals = [
+                            str(i) for i in request.get("intervals", intervals) if str(i) in INTERVAL_SECONDS
+                        ] or intervals
+                        added = 0
+                        for symbol in wanted:
+                            if symbol in quotes:
+                                continue
+                            try:
+                                quotes[symbol] = api.get_quote(_tq_symbol(symbol))
+                            except Exception as exc:  # noqa: BLE001
+                                logger.warning("按需订阅 quote 失败 %s: %s", symbol, str(exc)[:80])
+                                continue
+                            for interval in requested_intervals:
+                                klines.setdefault(
+                                    (symbol, interval),
+                                    api.get_kline_serial(_tq_symbol(symbol), INTERVAL_SECONDS[interval]),
+                                )
+                            added += 1
+                        if added:
+                            logger.info("按需订阅完成：%s（%d 个品种）", ",".join(wanted), added)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("md.subscribe 解析失败: %s", str(exc)[:100])
 
             # wait_update 无超时参数，周末无行情时会永久阻塞——用 alarm 每
             # 5 秒中断一次，保证控制信号（pause/resume）能被及时处理

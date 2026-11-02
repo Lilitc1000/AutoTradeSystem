@@ -64,6 +64,7 @@
 - M4-E-C 基础：`POST /api/trading/settlements/import` JSON、`import-csv` 中英文 CSV、`import-ctp` CTP 标准文本（资金汇总/持仓明细）三种导入；与本地 trades 投影对账并幂等写 `settlements.diff_summary`；`GET /api/trading/settlements` 查询；导入写 audit。trade_gateway 在 15:05 后自动抓取 CTP 持仓/权益写 `ctp:<user>` 快照。
 - M4-E-C 实测：CSV（rb2701 LONG 1）正确报出本地空仓 vs 结算 1 手差异；用 SimNow 第一套真实结算文本验证 CTP 解析（equity/资金对账通过）；自动快照通过临时注入接口验证（CTP 持仓/权益写入 `ctp:278266`）。测试数据与临时接口已删除。
 - 前端新增 `/settlements`：结算记录列表/详情、持仓差异、资金字段、CTP/CSV 粘贴导入。
+- trade_gateway 改为方案 1 + 按需订阅：执行器从 Redis `md:last:{symbol}` 取价，不再固定 `--symbols`；订单出现新 symbol 时通过 `md.subscribe` 让 tq_stream 动态补订阅。
 - M4-E-C 剩余：Excel/具体券商专有格式、实际 15:05 自动快照与 21:00 日切长跑观察。
 
 ---
@@ -410,6 +411,6 @@ frontend/src/
 
 1. `git push origin dev`（含 M4-0/M4-A/M4-B/M4-C1/M4-D/M4-C2）
 2. **M4-D 数据收尾**：固化 mapping override 重跑流程、10/27 后 L7 持续补数
-3. **M4-E 收尾**：Excel/具体券商结算单适配、实际 15:05 自动快照与 21:00 日切观察、M4-E-A/B/C 提交
+3. **M4-E 收尾**：提交 trade_gateway 动态定价改动、Excel/具体券商结算单适配、实际 15:05 自动快照与 21:00 日切观察
 4. **M4-F 多用户**：用户管理、配额、容器沙箱、live 权限
 5. 可选：把"盘后下载 → merge → import"半自动化（客户端 UI 自动化/本地代理 127.0.0.1:7709 待验证）
