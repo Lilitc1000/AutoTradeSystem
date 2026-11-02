@@ -49,6 +49,7 @@
 | **M4-A** | **回测任务化：worker/队列/状态/进度/取消/权益落 Parquet** | ✅ 2026-11-02 |
 | **M4-B** | **策略代码/版本/SDK/supervisor/重启恢复** | ✅ 2026-11-02 |
 | **M4-C1** | **策略管理前端：代码/版本/实例/日志** | ✅ 2026-11-02 |
+| **M4-D** | **多周期回测 + L7/L8 换月链 + 用户策略回测 API** | ✅ 2026-11-02 |
 
 ### 2.1 遗留验证
 - CTP 真连实跑建议在日盘活跃期（9:00–15:00）观察 tick → 聚合 → 信号链路。
@@ -172,7 +173,7 @@ D:\ds\lday\{市场}#{合约}.day       日线
 
 ### 4.5 主力连续：L8 + day 锚定
 
-- TDX：L0/L1/L2/L3 = 当月/下月/下季/隔季；**L7/L8/L9 = 主力连续系列**
+- TDX：L0/L1/L2/L3 = 当月/下月/下季/隔季；**L7=次主连、L8=主连、L9=加权指数**（实测 L8/L7 换月前后角色互换）
 - 实测 **L8 ≡ tqsdk KQ.m 真主力**（日盘收盘吻合 97–100%），故导入以 L8 为主
 - **不能用"具体合约按日选成交量最大"拼早段**：早期真实主力（如 AP2601）未作为具体合约导出，会选到刚挂牌的非主力合约（实测 AP 假跳变 13.7%）
 - **day 锚定拼接**：逐日在全部候选（具体合约 + L0–L9）中选"分钟全日聚合 ≈ day 层 OHLC"的序列，保证分钟与日线严格对应
@@ -237,7 +238,24 @@ pause tq_stream（释放订阅配额）
 - 平仓按 bar 的真实 contract 匹配（修复 `rb9999` 匹配不到 `rb2510`）
 - 成交时间用 bar 时间而非物理时钟；平今/平昨计入指标
 - 报告 config 写入 `engine_version`，仅用于排查/复现，不作为产品的新旧报告区分
-- 同一品种多周期（15m+60m）仍不支持，`BacktestMarketData` 会明确报错；留给 M4-D
+- 基础 `BacktestMarketData` 仍只支持单品种单周期；用户策略多周期走 `MultiPeriodBacktestEngine`，内置 TrendATR 仍单周期
+
+**M4-D 已落地（2026-11-02）**：
+- `MultiPeriodBacktestEngine`：同一时间戳先执行 1m 撮合，再触发 15m/60m 信号；信号订单下一根执行 bar 成交
+- 用户策略多周期回测报告（execution_interval / signal_intervals / code_hash）
+- `MainContractMap` + `scripts/fetch_contract_map.py`：tqsdk `query_his_cont_quotes` 拉取历史主力映射
+- 已生成本地 `backend/data/main_contract_history.json`（85 品种 × 近 800 交易日，gitignore）
+- 验证 TDX L7=次主连、L8=主连、L9=加权；换月后 L7=旧主力、L8=新主力（rb/hc/TA 样本）
+- `build_roll_events.py` 已生成 `data/roll_events.json`（81 品种，含 ec）；回测换月平旧开新、L7/L8 价差后复权、`roll_pause_bars`
+- `rb` 端到端验证：6 次换月均按 L7 平旧/L8 开新，手续费计入
+- 回测 API/worker 已支持 `strategy_id + strategy_version + signal_intervals + execution_interval`，自动加载 roll_events/contract_map
+- 修正 `ec` 交易所元数据（GFEX→INE），主力映射/换月事件已覆盖 ec
+- 已合并 `D:\new_tdxqh\vipdoc\ds\minline` 到 `D:\ds`（原目录硬链接备份），并重新导入 1m/派生周期
+- `fetch_exhq.py --with-secondary` + `backfill.py --with-secondary`：定时任务补 L7 到 `data/bars_l7`
+- 已合并 `D:\new_tdxqh\vipdoc\ds\lday`（2026-10-26~11-02）并导入 day 层
+- `validate_roll_events.py` 用 tqsdk 具体合约 3m/15m 校验换月事件；rb/hc 各 6/6 verified，全品种校验可分批跑
+- 回测报告含 `roll_count/roll_verified/roll_unverified`；未验证事件不静默通过
+- 剩余：M4-C2 前端展示、全品种换月事件分批校验（尤其 TDX/tqsdk 换月日 ±1 天）、10/27 后 L7 持续校验
 
 **M4-C1 已落地（2026-11-02）**：
 - `/strategies` 页面：策略列表、代码/版本查看、新建策略、保存新版本、创建实例、启停、运行日志
@@ -355,8 +373,8 @@ frontend/src/
 ## 12. 下一步
 
 1. `git push origin dev`（含 M4-0/M4-A/M4-B/M4-C1）
-2. **M4-D 多周期/主连链**：同一品种 15m 信号 + 3m 确认 + 日线趋势；真实主力合约映射 + 换月移仓成本
-3. **M4-C2 回测前端**：任务列表/新建/详情、进度/取消、交易明细、K 线买卖/平仓标注、权益曲线
+2. **M4-C2 回测前端**：任务列表/新建/详情、进度/取消、用户策略+多周期选择、交易明细、K 线买卖/平仓/换月标注、权益曲线
+3. **M4-D 收尾**：全品种换月事件校验（TDX/tqsdk ±1 天）、10/27 后 L7 持续补数
 4. **M4-E 实盘加固**：CTP 持仓/委托/成交对账、日切、结算
 5. **M4-F 多用户**：用户管理、配额、容器沙箱、live 权限
 6. 可选：把"盘后下载 → merge → import"半自动化（客户端 UI 自动化/本地代理 127.0.0.1:7709 待验证）

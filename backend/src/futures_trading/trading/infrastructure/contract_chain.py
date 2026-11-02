@@ -1,0 +1,100 @@
+"""主力合约历史映射（M4-D 数据层基础）。
+
+当前主连行情是拼接序列，换月会跳空。要做“主连链回测”，先需要
+`交易日 × 品种 → 真实合约` 映射；本模块只负责映射的读取/查询/应用，
+不负责拉取（拉取见 scripts/fetch_contract_map.py）。
+
+JSON 格式：
+{
+  "rb": {"2026-01-05": "rb2605", "2026-02-02": "rb2610"},
+  ...
+}
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import replace
+from datetime import date, datetime
+from pathlib import Path
+
+from ...common.errors import ValidationError
+from ..application.dtos import Bar
+from ..domain.model.instrument import is_contract_of
+
+_CONTRACT_RE = re.compile(r"^[A-Za-z]+\d+$")
+
+
+class MainContractMap:
+    """symbol → 日期 → 具体合约。"""
+
+    def __init__(self, mapping: dict[str, dict[str, str]]) -> None:
+        self._mapping: dict[str, dict[date, str]] = {}
+        for symbol, rows in mapping.items():
+            parsed: dict[date, str] = {}
+            for day_text, contract in rows.items():
+                if not _CONTRACT_RE.match(str(contract)) or not is_contract_of(
+                    str(symbol), str(contract)
+                ):
+                    continue
+                try:
+                    day = date.fromisoformat(str(day_text)[:10])
+                except ValueError:
+                    continue
+                parsed[day] = str(contract)
+            if parsed:
+                self._mapping[str(symbol)] = dict(sorted(parsed.items()))
+
+    @classmethod
+    def load(cls, path: str | Path) -> MainContractMap:
+        file = Path(path)
+        if not file.exists():
+            raise ValidationError(f"主力合约映射不存在：{file}")
+        try:
+            raw = json.loads(file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValidationError(f"主力合约映射读取失败：{exc}") from exc
+        if not isinstance(raw, dict):
+            raise ValidationError("主力合约映射必须是 {symbol: {date: contract}}")
+        return cls({str(k): dict(v) for k, v in raw.items() if isinstance(v, dict)})
+
+    def has_symbol(self, symbol: str) -> bool:
+        return bool(self._mapping.get(symbol))
+
+    def contract_for(self, symbol: str, day: date | datetime) -> str | None:
+        """返回该交易日或之前最近一次主力合约。"""
+        rows = self._mapping.get(symbol)
+        if not rows:
+            return None
+        target = day.date() if isinstance(day, datetime) else day
+        latest: str | None = None
+        for roll_day, contract in rows.items():
+            if roll_day > target:
+                break
+            latest = contract
+        return latest
+
+    def roll_days(self, symbol: str) -> list[date]:
+        rows = self._mapping.get(symbol, {})
+        days = list(rows)
+        return [day for index, day in enumerate(days) if index == 0 or rows[day] != rows[days[index - 1]]]
+
+    def apply_to_bars(self, bars: list[Bar], symbol: str | None = None) -> list[Bar]:
+        """给 bars 打上映射后的真实合约（价格不动，仅合约标签）。"""
+        result: list[Bar] = []
+        for bar in bars:
+            target_symbol = symbol or bar.symbol
+            contract = self.contract_for(target_symbol, bar.ts)
+            result.append(replace(bar, contract=contract) if contract else bar)
+        return result
+
+
+def load_contract_map(path: str | Path | None = None) -> MainContractMap:
+    from .parquet_store import DATA_ROOT
+
+    file = Path(path) if path is not None else DATA_ROOT / "main_contract_history.json"
+    return MainContractMap.load(file)
+
+
+__all__ = ["MainContractMap", "load_contract_map"]

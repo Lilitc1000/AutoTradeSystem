@@ -1,0 +1,209 @@
+"""多周期策略回测：15m 信号 + 1m 执行。"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+
+from futures_trading.trading.application.dtos import Bar
+from futures_trading.trading.application.strategy_backtest import (
+    MultiPeriodBacktestConfig,
+    MultiPeriodBacktestEngine,
+    build_strategy_report,
+)
+from futures_trading.trading.application.strategy_runtime import StrategyRuntime
+
+CODE = """
+from futures_trading.strategy_sdk import Strategy, Context, Bar
+
+class Demo(Strategy):
+    def on_bar(self, ctx: Context, bar: Bar) -> None:
+        if ctx.position("rb") is None:
+            ctx.buy("rb", reason="15m entry")
+"""
+
+BASE = datetime(2026, 1, 5, 9, tzinfo=UTC)
+
+
+def _bar(minutes: int, start: datetime, price: str, contract: str = "rb2510") -> Bar:
+    value = Decimal(price)
+    return Bar(
+        symbol="rb",
+        interval_minutes=minutes,
+        ts=start,
+        open=value,
+        high=value + Decimal("5"),
+        low=value - Decimal("5"),
+        close=value,
+        volume=Decimal("100"),
+        contract=contract,
+    )
+
+
+def _runtime() -> StrategyRuntime:
+    return StrategyRuntime(
+        instance_id="si-backtest",
+        strategy_code=CODE,
+        params={},
+        subscriptions=[{"symbol": "rb", "interval": "15m"}],
+        mode="SHADOW",
+        capital_slice=Decimal("1000000"),
+        slice_peak=Decimal("1000000"),
+        daily_pnl=Decimal("0"),
+        state={},
+    )
+
+
+class TestMultiPeriod:
+    def test_signal_on_15m_fills_on_next_1m(self) -> None:
+        runtime = _runtime()
+        signal_bars = {
+            ("rb", 15): [
+                _bar(15, BASE, "3500"),
+                _bar(15, BASE + timedelta(minutes=15), "3510"),
+            ]
+        }
+        execution_bars = {
+            "rb": [
+                _bar(1, BASE + timedelta(minutes=i), str(3500 + i))
+                for i in range(20)
+            ]
+        }
+        engine = MultiPeriodBacktestEngine(runtime, signal_bars, execution_bars)
+        result = engine.run()
+        assert result.trades
+        trade = result.trades[0]
+        # 15m 09:15 收盘出信号，下一根 1m（09:15 起点）开盘成交
+        assert trade["ts"] == BASE + timedelta(minutes=15)
+        assert trade["offset"] == "OPEN"
+        assert result.equity_curve
+        assert result.final_equity > 0
+
+    def test_report_contains_intervals(self) -> None:
+        runtime = _runtime()
+        signal_bars = {("rb", 15): [_bar(15, BASE, "3500")]}
+        execution_bars = {
+            "rb": [_bar(1, BASE + timedelta(minutes=i), "3500") for i in range(15)]
+        }
+        engine = MultiPeriodBacktestEngine(runtime, signal_bars, execution_bars)
+        result = engine.run()
+        report = build_strategy_report(
+            run_id="r1",
+            config=MultiPeriodBacktestConfig(
+                strategy_name="demo",
+                code_hash="abc",
+                params={},
+                signal_intervals=("15m",),
+                execution_interval="1m",
+                subscriptions=(("rb", "15m"),),
+            ),
+            result=result,
+            initial_capital=Decimal("1000000"),
+            risk_per_trade_pct=Decimal("0.01"),
+        )
+        data = report.to_dict()
+        assert data["config"]["execution_interval"] == "1m"
+        assert data["config"]["signal_intervals"] == ["15m"]
+        assert data["config"]["strategy_type"] == "USER"
+
+
+class TestRollOver:
+    def test_roll_closes_old_opens_new(self) -> None:
+        from futures_trading.trading.application.roll import RollBook, RollEvent
+
+        runtime = _runtime()
+        signal_bars = {
+            ("rb", 15): [
+                _bar(15, BASE, "3500", "rb2510"),
+                _bar(15, BASE + timedelta(minutes=15), "3510", "rb2605"),
+            ]
+        }
+        execution_bars = {
+            "rb": [
+                _bar(1, BASE + timedelta(minutes=i), str(3500 + i), "rb2510" if i < 18 else "rb2605")
+                for i in range(20)
+            ]
+        }
+        roll_book = RollBook(
+            {
+                "rb": [
+                    RollEvent(
+                        symbol="rb",
+                        ts=BASE + timedelta(minutes=18),
+                        old_contract="rb2510",
+                        new_contract="rb2605",
+                        old_price=Decimal("3510"),
+                        new_price=Decimal("3600"),
+                    )
+                ]
+            }
+        )
+        engine = MultiPeriodBacktestEngine(
+            runtime,
+            signal_bars,
+            execution_bars,
+            roll_book=roll_book,
+            roll_pause_bars=1,
+        )
+        result = engine.run()
+        offsets = [trade["offset"] for trade in result.trades]
+        assert "OPEN" in offsets
+        assert "CLOSE" in offsets
+        contracts = [trade["contract"] for trade in result.trades]
+        assert "rb2510" in contracts and "rb2605" in contracts
+        assert runtime.position("rb") is not None
+
+
+class TestRollAdjust:
+    def test_difference_and_ratio(self) -> None:
+        from futures_trading.trading.application.roll import RollBook, RollEvent
+
+        bars = [
+            _bar(15, BASE, "3000", "rb2510"),
+            _bar(15, BASE + timedelta(minutes=15), "3100", "rb2605"),
+            _bar(15, BASE + timedelta(minutes=30), "3200", "rb2605"),
+        ]
+        book = RollBook(
+            {
+                "rb": [
+                    RollEvent(
+                        symbol="rb",
+                        ts=BASE + timedelta(minutes=15),
+                        old_contract="rb2510",
+                        new_contract="rb2605",
+                        old_price=Decimal("3100"),
+                        new_price=Decimal("3200"),
+                    )
+                ]
+            }
+        )
+        diff = book.adjust_bars(bars, mode="difference")
+        assert diff[0].close == Decimal("3100")  # 3000 + 100
+        assert diff[1].close == Decimal("3100")  # 换月 bar 保持真实新价
+        assert diff[2].close == Decimal("3200")
+        ratio = book.adjust_bars(bars, mode="ratio")
+        assert ratio[0].close == Decimal("3096.774193548387096774193548") or abs(
+            float(ratio[0].close) - 3096.774
+        ) < 0.01
+        assert ratio[1].close == Decimal("3100")
+
+
+class TestRollStats:
+    def test_verified_counts(self) -> None:
+        from futures_trading.trading.application.roll import RollBook, RollEvent
+
+        event = RollEvent(
+            symbol="rb",
+            ts=BASE,
+            old_contract="rb2510",
+            new_contract="rb2605",
+            old_price=Decimal("3100"),
+            new_price=Decimal("3200"),
+            verified=True,
+        )
+        book = RollBook({"rb": [event]})
+        assert book.stats(["rb"]) == {
+            "roll_count": 1,
+            "roll_verified": 1,
+            "roll_unverified": 0,
+        }

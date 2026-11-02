@@ -96,3 +96,34 @@ class TestDfToBars:
         assert bars[0].interval_minutes == 5
         assert bars[0].contract == ""
         assert bars[0].open_interest == 0
+
+
+class TestContractMap:
+    def test_contract_for_and_roll_days(self) -> None:
+        from datetime import date
+
+        from futures_trading.trading.infrastructure.contract_chain import MainContractMap
+
+        mapping = MainContractMap(
+            {
+                "rb": {
+                    "2026-01-05": "rb2605",
+                    "2026-01-06": "rb2605",
+                    "2026-01-07": "rb2610",
+                    "2026-01-08": "rb2610",
+                }
+            }
+        )
+        assert mapping.contract_for("rb", date(2026, 1, 5)) == "rb2605"
+        assert mapping.contract_for("rb", date(2026, 1, 6)) == "rb2605"
+        assert mapping.contract_for("rb", date(2026, 1, 7)) == "rb2610"
+        assert mapping.roll_days("rb") == [date(2026, 1, 5), date(2026, 1, 7)]
+
+    def test_bad_contract_ignored(self) -> None:
+        from datetime import date
+
+        from futures_trading.trading.infrastructure.contract_chain import MainContractMap
+
+        mapping = MainContractMap({"rb": {"2026-01-05": "RBL8", "2026-01-06": "rb2610"}})
+        assert mapping.contract_for("rb", date(2026, 1, 5)) is None
+        assert mapping.contract_for("rb", date(2026, 1, 6)) == "rb2610"

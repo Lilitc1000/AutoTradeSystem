@@ -73,7 +73,7 @@ def daily_maintenance() -> None:
     _publish_control("pause")
     # 2) 补缺导入（只拉没到最新的品种/周期——实时落盘已保证大部分数据，
     #    不重复拉取最新的，请求量减 78%+，避开限流）
-    ok1 = _run(["python3", "scripts/backfill.py"])
+    ok1 = _run(["python3", "scripts/backfill.py", "--with-secondary"])
     # 3) 恢复 tq_stream 实时推送
     _publish_control("resume")
     # 2) 大周期由 5m 本地聚合（15m/30m/60m/4h）

@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from futures_trading.common.instrument_registry import known_symbols  # noqa: E402
 
 ROOT = Path("/workspace/backend/data/bars")
+SECONDARY_ROOT = ROOT.parent / "bars_l7"
 
 # ExHq 无行情的品种（稻谷麦类，市场几乎无成交，tqsdk 亦无）——缺口检测直接排除，
 # 避免每天出现在"补缺失败"清单里
@@ -107,6 +108,26 @@ def find_gaps() -> dict[str, list[str]]:
     return gaps
 
 
+def find_secondary_gaps() -> list[str]:
+    """次主连 L7 的 1m 鲜度检查（与 L8 分开，避免漏补）。"""
+    threshold = pd.Timestamp(_fresh_thresholds()["1m"])
+    missing: list[str] = []
+    for symbol in known_symbols():
+        if symbol.upper() in NO_SOURCE:
+            continue
+        path = SECONDARY_ROOT / "1m" / f"{symbol}.parquet"
+        if not path.exists():
+            missing.append(symbol)
+            continue
+        try:
+            df = pd.read_parquet(path, columns=["ts"])
+            if df.empty or pd.to_datetime(df["ts"]).max() < threshold:
+                missing.append(symbol)
+        except Exception:  # noqa: BLE001
+            missing.append(symbol)
+    return missing
+
+
 def _majority_first(symbols: list[str]) -> list[str]:
     """按 day 最近 5 日持仓量均值降序（主力优先——额度紧张时先拿核心）。"""
     root = ROOT / "day"
@@ -130,9 +151,15 @@ def _majority_first(symbols: list[str]) -> list[str]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="补缺：只拉未到最新的品种/周期")
     parser.add_argument("--dry-run", action="store_true", help="只列缺口，不拉取")
+    parser.add_argument("--with-secondary", action="store_true", help="同时补次主连 L7")
     args = parser.parse_args()
 
     gaps = find_gaps()
+    if args.with_secondary:
+        secondary_missing = find_secondary_gaps()
+        if secondary_missing:
+            gaps["1m"] = sorted(set(gaps.get("1m", [])) | set(secondary_missing))
+            print(f"[次主连] L7 1m 缺口 {len(secondary_missing)} 个")
     total_missing = sum(len(v) for v in gaps.values())
     print(f"[补缺] 检测到 {total_missing} 个品种/周期缺口：")
     for iv, syms in gaps.items():
@@ -168,6 +195,8 @@ def main() -> int:
                 str(max_bars_map.get(iv, 500)),
                 "--only-today",  # 仅拉取最新交易日
             ]
+            if args.with_secondary:
+                cmd.append("--with-secondary")
             print(f"[补缺] {iv}: {batch[0]}~{batch[-1]}（{len(batch)} 个）", flush=True)
             r = subprocess.run(
                 cmd, capture_output=True, text=True, timeout=1800, cwd=Path(__file__).resolve().parents[1]

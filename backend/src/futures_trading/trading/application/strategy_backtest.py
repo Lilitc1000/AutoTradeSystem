@@ -1,0 +1,220 @@
+"""用户策略的多周期回测引擎。
+
+时间语义与 M4-0 一致：bar.ts 起点，事件时间 = ts+interval。
+同一时间戳先撮合执行周期（默认 1m），再触发信号周期（15m/60m）回调；
+信号产生的订单等下一根执行 bar 才成交。
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from decimal import Decimal
+
+from ..domain.model.order import PriceType
+from ..infrastructure.backtest.engine import BacktestCancelled, BacktestResult
+from ..infrastructure.contract_chain import MainContractMap
+from .metrics import compute_instance_metrics
+from .roll import RollBook
+from .runner import BacktestReport, _json_safe
+from .strategy_runtime import StrategyRuntime
+
+
+@dataclass(frozen=True)
+class MultiPeriodBacktestConfig:
+    """多周期回测元信息（写入报告，便于复现）。"""
+
+    strategy_name: str
+    code_hash: str
+    params: dict[str, object]
+    signal_intervals: tuple[str, ...]
+    execution_interval: str
+    subscriptions: tuple[tuple[str, str], ...]
+    roll_adjust: str = "difference"
+    roll_count: int = 0
+    roll_verified: int = 0
+    roll_unverified: int = 0
+
+
+class MultiPeriodBacktestEngine:
+    """在 StrategyRuntime 上重放历史：执行 bar + 信号 bar 合并时间轴。"""
+
+    def __init__(
+        self,
+        runtime: StrategyRuntime,
+        signal_bars: Mapping[tuple[str, int], list],
+        execution_bars: Mapping[str, list],
+        *,
+        roll_book: RollBook | None = None,
+        contract_map: MainContractMap | None = None,
+        roll_adjust: str = "difference",
+        roll_pause_bars: int = 1,
+        progress_callback: Callable[[int], None] | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> None:
+        if runtime.external_fills:
+            raise ValueError("多周期回测要求 SHADOW runtime（BacktestBroker）")
+        # 回测成交按下一根执行 bar 的开盘价 + 滑点，而不是信号 bar 的限价。
+        runtime.order_price_type = PriceType.MARKET
+        self.runtime = runtime
+        self.roll_book = roll_book
+        self.roll_adjust = roll_adjust
+        self.roll_pause_bars = max(0, roll_pause_bars)
+        self.progress_callback = progress_callback
+        self.cancel_check = cancel_check
+        self.signal_bars = {}
+        for (symbol, minutes), bars in signal_bars.items():
+            adjusted = roll_book.adjust_bars(bars, mode=roll_adjust) if roll_book else list(bars)
+            self.signal_bars[(symbol, minutes)] = (
+                contract_map.apply_to_bars(adjusted, symbol) if contract_map else adjusted
+            )
+        self.execution_bars = {
+            symbol: (contract_map.apply_to_bars(bars, symbol) if contract_map else list(bars))
+            for symbol, bars in execution_bars.items()
+        }
+
+    def run(self) -> BacktestResult:
+        result = BacktestResult()
+        self.runtime.start()
+
+        events: dict[datetime, list[tuple[int, str, object]]] = defaultdict(list)
+        total = 0
+        for bars in self.signal_bars.values():
+            for bar in bars:
+                close_ts = bar.ts + timedelta(minutes=bar.interval_minutes)
+                events[close_ts].append((1, "signal", bar))
+                total += 1
+        for bars in self.execution_bars.values():
+            for bar in bars:
+                close_ts = bar.ts + timedelta(minutes=bar.interval_minutes)
+                events[close_ts].append((0, "exec", bar))
+                total += 1
+        if not events:
+            return result
+
+        timeline = sorted(events)
+        total = max(total, 1)
+        processed = 0
+        last_pct = 0
+        next_cancel = max(total // 100, 100)
+        paused: dict[str, int] = {}
+        roll_events = (
+            sorted(
+                [event for symbol in self.roll_book.symbols() for event in self.roll_book.events(symbol)],
+                key=lambda event: event.ts,
+            )
+            if self.roll_book is not None
+            else []
+        )
+        roll_index = 0
+
+        for ts in timeline:
+            # 先执行已到期的换月（事件 ts 可能落在两根 bar 之间），
+            # 再撮合执行 bar，最后触发信号。
+            while roll_index < len(roll_events) and roll_events[roll_index].ts <= ts:
+                event = roll_events[roll_index]
+                self.runtime.roll_position(event)
+                if self.roll_pause_bars:
+                    paused[event.symbol] = self.roll_pause_bars
+                roll_index += 1
+            for _order, kind, bar in sorted(events[ts], key=lambda item: (item[0], item[1])):
+                if kind == "exec":
+                    self.runtime.on_execution_bar(bar)  # type: ignore[arg-type]
+                else:
+                    symbol = bar.symbol  # type: ignore[attr-defined]
+                    if paused.get(symbol, 0) > 0:
+                        paused[symbol] -= 1
+                    else:
+                        result.outcomes.extend(self.runtime.on_signal_bar(bar))  # type: ignore[arg-type]
+                processed += 1
+            result.equity_curve.append((ts, Decimal(self.runtime.equity)))
+            result.bars_processed += len(events[ts])
+
+            if self.progress_callback is not None:
+                pct = min(100, processed * 100 // total)
+                if pct > last_pct:
+                    last_pct = pct
+                    self.progress_callback(pct)
+            if self.cancel_check is not None and processed >= next_cancel:
+                if self.cancel_check():
+                    raise BacktestCancelled(f"回测已被取消（已处理 {processed}/{total} 根）")
+                next_cancel = processed + max(total // 100, 100)
+
+        if self.progress_callback is not None and last_pct < 100:
+            self.progress_callback(100)
+        broker = self.runtime.broker
+        result.trades = list(broker.trade_log) if broker is not None else []
+        result.final_equity = Decimal(self.runtime.equity)
+        return result
+
+
+def build_strategy_report(
+    *,
+    run_id: str,
+    config: MultiPeriodBacktestConfig,
+    result: BacktestResult,
+    initial_capital: Decimal,
+    risk_per_trade_pct: Decimal,
+) -> BacktestReport:
+    risk_budget = initial_capital * risk_per_trade_pct
+    metrics = compute_instance_metrics(
+        result.equity_curve,
+        result.trades,
+        initial_capital,
+        risk_budget_per_trade=risk_budget,
+    )
+    signal_stats: dict[str, int] = {}
+    for outcome in result.outcomes:
+        signal_stats[outcome.status] = signal_stats.get(outcome.status, 0) + 1
+    return BacktestReport(
+        run_id=run_id,
+        config={
+            "strategy_type": "USER",
+            "strategy_name": config.strategy_name,
+            "code_hash": config.code_hash,
+            "params": dict(config.params),
+            "universe": sorted({symbol for symbol, _ in config.subscriptions}),
+            "subscriptions": [
+                {"symbol": symbol, "interval": interval}
+                for symbol, interval in config.subscriptions
+            ],
+            "signal_intervals": list(config.signal_intervals),
+            "execution_interval": config.execution_interval,
+            "roll_mode": "l7_l8",
+            "roll_adjust": config.roll_adjust,
+            "roll_count": config.roll_count,
+            "roll_verified": config.roll_verified,
+            "roll_unverified": config.roll_unverified,
+            "initial_capital": str(initial_capital),
+            "risk_per_trade_pct": str(risk_per_trade_pct),
+            "engine_version": "m4-d",
+        },
+        metrics={
+            "total_pnl": str(metrics.total_pnl),
+            "total_return_pct": str(round(metrics.total_return_pct, 4)),
+            "max_drawdown_pct": str(round(metrics.max_drawdown_pct, 4)),
+            "sharpe": str(round(metrics.sharpe, 4)),
+            "win_rate_pct": str(round(metrics.win_rate_pct, 2)),
+            "profit_factor": str(round(metrics.profit_factor, 4)),
+            "trade_count": metrics.trade_count,
+            "round_trips": metrics.round_trips,
+            "avg_win": str(round(metrics.avg_win, 4)),
+            "avg_loss": str(round(metrics.avg_loss, 4)),
+            "avg_loss_vs_budget_pct": str(round(metrics.avg_loss_vs_budget_pct, 2)),
+            "years": str(round(metrics.years, 3)),
+        },
+        equity_curve=[
+            {"ts": ts.isoformat(), "equity": str(equity)} for ts, equity in result.equity_curve
+        ],
+        trades=[{k: _json_safe(v) for k, v in trade.items()} for trade in result.trades],
+        signal_stats=signal_stats,
+    )
+
+
+__all__ = [
+    "MultiPeriodBacktestConfig",
+    "MultiPeriodBacktestEngine",
+    "build_strategy_report",
+]

@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import datetime
 from decimal import Decimal
 
 from ....common.errors import ValidationError
@@ -92,6 +93,40 @@ class BacktestBroker:
 
     def query(self, order_id: str) -> Order | None:
         return self.orders.get(order_id)
+
+    def force_fill(
+        self,
+        order: Order,
+        quantity: Quantity,
+        price: Price,
+        ts: datetime,
+    ) -> Order:
+        """换月等平台维护场景：按指定价格立即成交（绕过 bar 撮合）。"""
+        order.submit()
+        order.fill(quantity, price)
+        self.orders[order.order_id] = order
+        bar = Bar(
+            symbol=order.symbol,
+            interval_minutes=1,
+            ts=ts,
+            open=price,
+            high=price,
+            low=price,
+            close=price,
+            volume=Quantity(ZERO),
+            contract=order.contract,
+        )
+        self._apply_fill(order, quantity, price, bar)
+        return order
+
+    def cancel_pending(self, symbol: str) -> int:
+        """换月前撤销该品种旧合约的未成交挂单，避免按新 bar 错配。"""
+        count = 0
+        for order in self.orders.values():
+            if order.symbol == symbol and not order.is_final:
+                order.cancel()
+                count += 1
+        return count
 
     # ---- 撮合 ----
 

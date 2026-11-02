@@ -8,6 +8,7 @@ API 只负责创建任务/查询/取消；实际回测由 backtest_worker 进程
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -21,13 +22,18 @@ from sqlalchemy import delete, select
 from ...common.errors import ValidationError
 from ...common.instrument_registry import get_instrument
 from ...common.settings import settings
+from ...strategy_sdk import load_strategy, validate_strategy_code
 from ..domain.model.strategy import StrategyType
 from ..infrastructure.backtest.backtest_store import save_equity_curve
 from ..infrastructure.backtest.engine import BacktestConfig
-from ..infrastructure.parquet_store import list_symbols, load_bars
+from ..infrastructure.contract_chain import load_contract_map
+from ..infrastructure.parquet_store import DATA_ROOT, list_symbols, load_bars
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import BacktestRun, BacktestTrade
+from .roll import RollBook
 from .runner import BacktestReport, run_backtest
+from .strategy_backtest import MultiPeriodBacktestConfig, MultiPeriodBacktestEngine, build_strategy_report
+from .strategy_runtime import StrategyRuntime
 
 QUEUE_KEY = f"{settings.redis_key_prefix}:backtest:jobs"
 _KEY_TTL = 7 * 24 * 3600
@@ -69,6 +75,12 @@ class BacktestJobSpec:
     risk_per_trade_pct: Decimal
     stop_multiplier: Decimal
     initial_capital: Decimal
+    strategy_id: str | None = None
+    strategy_name: str = ""
+    strategy_version: int = 1
+    strategy_code: str | None = None
+    signal_intervals: tuple[str, ...] = ()
+    execution_interval: str = "1m"
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> BacktestJobSpec:
@@ -83,6 +95,12 @@ class BacktestJobSpec:
                 risk_per_trade_pct=Decimal(str(raw.get("risk_per_trade_pct", "0.01"))),
                 stop_multiplier=Decimal(str(raw.get("stop_multiplier", "2"))),
                 initial_capital=Decimal(str(raw.get("initial_capital", "1000000"))),
+                strategy_id=raw.get("strategy_id"),
+                strategy_name=str(raw.get("strategy_name", "")),
+                strategy_version=int(raw.get("strategy_version", 1)),
+                strategy_code=raw.get("strategy_code"),
+                signal_intervals=tuple(str(x) for x in raw.get("signal_intervals", [])),
+                execution_interval=str(raw.get("execution_interval", "1m")),
             )
         except (ArithmeticError, TypeError, ValueError) as exc:
             raise ValidationError(f"回测参数格式错误：{exc}") from exc
@@ -95,6 +113,12 @@ class BacktestJobSpec:
             "risk_per_trade_pct": str(self.risk_per_trade_pct),
             "stop_multiplier": str(self.stop_multiplier),
             "initial_capital": str(self.initial_capital),
+            "strategy_id": self.strategy_id,
+            "strategy_name": self.strategy_name,
+            "strategy_version": self.strategy_version,
+            "strategy_code": self.strategy_code,
+            "signal_intervals": list(self.signal_intervals),
+            "execution_interval": self.execution_interval,
         }
 
     def interval_minutes(self) -> int:
@@ -111,11 +135,24 @@ class BacktestJobSpec:
             raise ValidationError("单笔风险比例必须在 (0, 1] 区间")
         if self.stop_multiplier <= 0:
             raise ValidationError("止损倍数必须为正")
-        available = set(list_symbols(self.interval))
-        missing = [symbol for symbol in self.symbols if symbol not in available]
-        if missing:
+        intervals = list(self.signal_intervals) or [self.interval]
+        if self.execution_interval not in {"1m", "3m", "5m", "15m", "30m", "60m"}:
+            raise ValidationError(f"不支持的执行周期：{self.execution_interval}")
+        if self.strategy_code:
+            validate_strategy_code(self.strategy_code)
+            intervals = list(self.signal_intervals) or ["15m"]
+        for interval in intervals:
+            available = set(list_symbols(interval))
+            missing = [symbol for symbol in self.symbols if symbol not in available]
+            if missing:
+                raise ValidationError(
+                    f"品种 {missing} 无 {interval} 历史数据（先导入行情或换周期）"
+                )
+        execution_available = set(list_symbols(self.execution_interval))
+        missing_exec = [symbol for symbol in self.symbols if symbol not in execution_available]
+        if missing_exec:
             raise ValidationError(
-                f"品种 {missing} 无 {self.interval} 历史数据（先导入行情或换周期）"
+                f"品种 {missing_exec} 无 {self.execution_interval} 执行数据"
             )
         for symbol in self.symbols:
             try:
@@ -156,8 +193,8 @@ async def create_run(spec: BacktestJobSpec, *, owner_id: int | None = None) -> s
             BacktestRun(
                 run_id=run_id,
                 owner_id=owner_id,
-                strategy_id="TREND_ATR",
-                param_version=1,
+                strategy_id=spec.strategy_id or "TREND_ATR",
+                param_version=spec.strategy_version,
                 universe=list(spec.symbols),
                 interval_minutes=spec.interval_minutes(),
                 start_date=now,
@@ -339,7 +376,6 @@ async def recover_interrupted() -> list[str]:
 def run_job(run_id: str, raw: dict[str, Any]) -> BacktestReport:
     """同步执行一次回测（worker 线程内）；进度/取消写 Redis。"""
     spec = BacktestJobSpec.from_dict(raw)
-    config, bars, instruments = load_inputs(spec)
     client = redis_sync.from_url(settings.redis_url, decode_responses=True)
     progress_key = _key("progress", run_id)
     cancel_key = _key("cancel", run_id)
@@ -352,14 +388,23 @@ def run_job(run_id: str, raw: dict[str, Any]) -> BacktestReport:
         return bool(client.exists(cancel_key))
 
     try:
-        report = run_backtest(
-            config,
-            bars,
-            instruments,
-            run_id=run_id,
-            progress_callback=on_progress,
-            cancel_check=is_cancelled,
-        )
+        if spec.strategy_code:
+            report = _run_strategy_job(
+                run_id,
+                spec,
+                progress_callback=on_progress,
+                cancel_check=is_cancelled,
+            )
+        else:
+            config, bars, instruments = load_inputs(spec)
+            report = run_backtest(
+                config,
+                bars,
+                instruments,
+                run_id=run_id,
+                progress_callback=on_progress,
+                cancel_check=is_cancelled,
+            )
         save_equity_curve(
             run_id,
             [
@@ -370,6 +415,89 @@ def run_job(run_id: str, raw: dict[str, Any]) -> BacktestReport:
         return report
     finally:
         client.close()
+
+
+def _run_strategy_job(
+    run_id: str,
+    spec: BacktestJobSpec,
+    *,
+    progress_callback: Callable[[int], None],
+    cancel_check: Callable[[], bool],
+) -> BacktestReport:
+    """用户策略多周期回测（15m/60m 信号 + 1m 执行 + L7/L8 换月）。"""
+    code = str(spec.strategy_code)
+    loaded = load_strategy(code)
+    intervals = spec.signal_intervals or ("15m",)
+    subscriptions = tuple(
+        (symbol, interval) for symbol in spec.symbols for interval in intervals
+    )
+    signal_bars: dict[tuple[str, int], list] = {}
+    for symbol, interval in subscriptions:
+        bars = load_bars(symbol, interval)
+        if not bars:
+            raise ValidationError(f"品种 {symbol} 无 {interval} 历史数据")
+        signal_bars[(symbol, _interval_minutes(interval))] = bars
+    execution_bars: dict[str, list] = {}
+    for symbol in spec.symbols:
+        bars = load_bars(symbol, spec.execution_interval)
+        if not bars:
+            raise ValidationError(f"品种 {symbol} 无 {spec.execution_interval} 执行数据")
+        execution_bars[symbol] = bars
+
+    validated_path = DATA_ROOT / "roll_events_validated.json"
+    events_path = validated_path if validated_path.exists() else DATA_ROOT / "roll_events.json"
+    try:
+        roll_book = RollBook.load(events_path)
+    except ValidationError:
+        roll_book = RollBook({})
+    try:
+        contract_map = load_contract_map()
+    except ValidationError:
+        contract_map = None
+
+    runtime = StrategyRuntime(
+        instance_id=run_id,
+        strategy_code=code,
+        params=spec.params,
+        subscriptions=[
+            {"symbol": symbol, "interval": interval} for symbol, interval in subscriptions
+        ],
+        mode="SHADOW",
+        capital_slice=spec.initial_capital,
+        slice_peak=spec.initial_capital,
+        daily_pnl=Decimal("0"),
+        state={},
+        recovering=False,
+        execution_interval_minutes=_interval_minutes(spec.execution_interval),
+    )
+    engine = MultiPeriodBacktestEngine(
+        runtime,
+        signal_bars,
+        execution_bars,
+        roll_book=roll_book,
+        contract_map=contract_map,
+        roll_adjust="difference",
+        roll_pause_bars=1,
+        progress_callback=progress_callback,
+        cancel_check=cancel_check,
+    )
+    result = engine.run()
+    return build_strategy_report(
+        run_id=run_id,
+        config=MultiPeriodBacktestConfig(
+            strategy_name=spec.strategy_name or loaded.class_name,
+            code_hash=loaded.code_hash,
+            params=dict(spec.params),
+            signal_intervals=tuple(intervals),
+            execution_interval=spec.execution_interval,
+            subscriptions=subscriptions,
+            roll_adjust="difference",
+            **roll_book.stats(list(spec.symbols)),
+        ),
+        result=result,
+        initial_capital=spec.initial_capital,
+        risk_per_trade_pct=spec.risk_per_trade_pct,
+    )
 
 
 __all__ = [

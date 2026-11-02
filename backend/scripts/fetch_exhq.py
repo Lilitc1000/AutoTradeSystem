@@ -29,7 +29,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import import_tdx  # noqa: E402  (normalize_tdx_time / save_bars_atomic 复用)
 
 from futures_trading.common.instrument_registry import get_instrument  # noqa: E402
-from futures_trading.trading.infrastructure.parquet_store import load_bars_df  # noqa: E402
+from futures_trading.trading.infrastructure.parquet_store import (  # noqa: E402
+    BAR_COLUMNS,
+    DATA_ROOT,
+    load_bars_df,
+)
 
 EX_MARKET = {"SHFE": 30, "INE": 30, "DCE": 29, "CZCE": 28, "CFFEX": 47, "GFEX": 66}
 EX_HOSTS = [
@@ -78,13 +82,20 @@ def connect():
     raise ConnectionError(f"ExHq 全部服务器不可达: {last}")
 
 
-def fetch_one(api, symbol: str, interval: str, only_today: bool, max_bars: int) -> pd.DataFrame | None:
-    """取单品种单周期的主力连续（L8）序列，返回归一化后的 ATS 标准列。"""
+def fetch_one(
+    api,
+    symbol: str,
+    interval: str,
+    only_today: bool,
+    max_bars: int,
+    suffix: str = "L8",
+) -> pd.DataFrame | None:
+    """取单品种单周期的 L8/L7 连续序列，返回归一化后的 ATS 标准列。"""
     inst = get_instrument(symbol)
     market = EX_MARKET.get(inst.exchange.value)
     if market is None:
         return None
-    code = symbol.upper() + "L8"
+    code = symbol.upper() + suffix
     bars = _fetch_bars_paged(api, CATEGORY[interval], market, code, max_bars)
     if not bars:
         return None
@@ -96,7 +107,7 @@ def fetch_one(api, symbol: str, interval: str, only_today: bool, max_bars: int) 
     )
     df["symbol"] = symbol
     df["interval_minutes"] = 1440 if interval == "day" else 1
-    df["contract"] = symbol.upper() + "L8"
+    df["contract"] = symbol.upper() + suffix
     df = df.rename(columns={"trade": "volume", "position": "open_interest"})
     if interval == "day":
         # 日线不做 END→START 偏移：ExHq 日线的 datetime 是 15:00（收盘时刻），
@@ -115,8 +126,47 @@ def fetch_one(api, symbol: str, interval: str, only_today: bool, max_bars: int) 
     return df.reset_index(drop=True)
 
 
-def merge_save(df: pd.DataFrame, symbol: str, interval: str, replace: bool) -> None:
+def _secondary_path(symbol: str, interval: str) -> Path:
+    return DATA_ROOT / "bars_l7" / interval / f"{symbol}.parquet"
+
+
+def _save_secondary(df: pd.DataFrame, symbol: str, interval: str) -> None:
+    path = _secondary_path(symbol, interval)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    out = df.copy()
+    for col in BAR_COLUMNS:
+        if col not in out.columns:
+            out[col] = None
+    out = out[BAR_COLUMNS]
+    tmp = path.with_name(path.name + ".tmp")
+    out.to_parquet(tmp, index=False)
+    import os
+
+    os.replace(tmp, path)
+
+
+def merge_save(
+    df: pd.DataFrame,
+    symbol: str,
+    interval: str,
+    replace: bool,
+    suffix: str = "L8",
+) -> None:
     """与现有数据合并（TQSDK 真主力行保留，TDX 缺失处补齐；replace 则整段覆盖）。"""
+    if suffix == "L7":
+        path = _secondary_path(symbol, interval)
+        old = pd.read_parquet(path) if path.exists() else None
+        if old is not None and not old.empty and not replace:
+            old = old.copy()
+            old["ts"] = pd.to_datetime(old["ts"])
+            df = (
+                pd.concat([old, df], ignore_index=True)
+                .drop_duplicates(subset=["ts"], keep="last")
+                .sort_values("ts")
+                .reset_index(drop=True)
+            )
+        _save_secondary(df, symbol, interval)
+        return
     if not replace:
         old = load_bars_df(symbol, interval)
         if old is not None and not old.empty:
@@ -138,6 +188,7 @@ def main() -> int:
     parser.add_argument("--max-bars", type=int, default=700)
     parser.add_argument("--only-today", action="store_true", help="仅保留最新交易日")
     parser.add_argument("--replace", action="store_true", help="整段覆盖（默认与现有数据合并）")
+    parser.add_argument("--with-secondary", action="store_true", help="同时抓取次主连 L7 到 data/bars_l7")
     args = parser.parse_args()
 
     from futures_trading.common.instrument_registry import known_symbols
@@ -158,28 +209,31 @@ def main() -> int:
     try:
         for symbol in symbols:
             for interval in intervals:
-                try:
-                    df = fetch_one(api, symbol, interval, args.only_today, args.max_bars)
-                except Exception as exc:  # noqa: BLE001 单序列失败跳过
-                    print(f"  [失败] {symbol} {interval}: {str(exc)[:60]}", flush=True)
-                    df = None
-                if df is None:
-                    misses.append(f"{symbol} {interval}")
-                    consec += 1
-                    # 连接级异常会连续失败——熔断避免烧穿时间预算
-                    if consec >= 8:
-                        print(f"[熔断] 连续 {consec} 个序列失败，中止（{symbol} 之后）", flush=True)
-                        breaker = True
-                        break
-                    continue
-                consec = 0
-                merge_save(df, symbol, interval, args.replace)
-                ok += 1
-                print(
-                    f"  [进度 {ok}/{len(symbols) * len(intervals)}] {symbol} {interval}"
-                    f" {len(df)} 根 {df['ts'].min()} ~ {df['ts'].max()}",
-                    flush=True,
-                )
+                suffixes = ("L8", "L7") if args.with_secondary else ("L8",)
+                for suffix in suffixes:
+                    try:
+                        df = fetch_one(
+                            api, symbol, interval, args.only_today, args.max_bars, suffix
+                        )
+                    except Exception as exc:  # noqa: BLE001 单序列失败跳过
+                        print(f"  [失败] {symbol} {suffix} {interval}: {str(exc)[:60]}", flush=True)
+                        df = None
+                    if df is None:
+                        misses.append(f"{symbol} {suffix} {interval}")
+                        consec += 1
+                        if consec >= 8:
+                            print(f"[熔断] 连续 {consec} 个序列失败，中止（{symbol} 之后）", flush=True)
+                            breaker = True
+                            break
+                        continue
+                    consec = 0
+                    merge_save(df, symbol, interval, args.replace, suffix)
+                    ok += 1
+                    print(
+                        f"  [进度 {ok}] {symbol} {suffix} {interval}"
+                        f" {len(df)} 根 {df['ts'].min()} ~ {df['ts'].max()}",
+                        flush=True,
+                    )
             if breaker:
                 break
     finally:

@@ -28,7 +28,7 @@ from ...strategy_sdk import (
     position_view,
 )
 from ..domain.model.instrument import Instrument, is_contract_of
-from ..domain.model.order import Offset, PriceType
+from ..domain.model.order import Offset, Order, PriceType
 from ..domain.model.portfolio import Portfolio, PortfolioConstraints
 from ..domain.model.position import Fill, Position
 from ..domain.model.signal import Direction
@@ -38,6 +38,7 @@ from ..infrastructure.backtest.backtest_broker import BacktestBroker
 from ..infrastructure.backtest.slippage_model import SlippageModel
 from ..infrastructure.messaging.bus_order_port import BusOrderPort
 from .main_contract_service import resolve as resolve_main_contract
+from .roll import RollEvent
 from .signal_pipeline import SignalOutcome, SignalPipeline
 
 HISTORY_LIMIT = 5000
@@ -81,6 +82,8 @@ class StrategyRuntime:
         recovering: bool = False,
         risk_per_trade_pct: Decimal = Decimal("0.01"),
         stop_multiplier: Decimal = Decimal("2"),
+        execution_interval_minutes: int | None = None,
+        order_price_type: PriceType = PriceType.LIMIT,
     ) -> None:
         self.instance_id = instance_id
         self.loaded: LoadedStrategy = load_strategy(strategy_code)
@@ -144,6 +147,9 @@ class StrategyRuntime:
         self._contract_symbols: dict[str, str] = {}
         self.risk_per_trade_pct = Decimal(risk_per_trade_pct)
         self.stop_multiplier = Decimal(stop_multiplier)
+        # 仅回测多周期引擎使用：信号周期之外，用独立执行周期撮合。
+        self.execution_interval_minutes = execution_interval_minutes
+        self.order_price_type = order_price_type
 
     # ---- 恢复/启动 ----
 
@@ -238,6 +244,90 @@ class StrategyRuntime:
         self.last_bar_ts = bar.ts
         return outcomes
 
+    def on_signal_bar(self, bar: Bar) -> list[SignalOutcome]:
+        """回测多周期：信号 bar 收盘 → 只产意图/报单，不立刻撮合。"""
+        key = (bar.symbol, bar.interval_minutes)
+        if key not in self.subscriptions:
+            return []
+        bar = self._normalize_contract(bar)
+        self._append(bar)
+        outcomes = self._call_strategy(bar)
+        self.last_bar_ts = bar.ts
+        return outcomes
+
+    def roll_position(self, event: RollEvent) -> int:
+        """按换月事件平旧开新（仅 SHADOW/BacktestBroker）。
+
+        event: RollEvent（避免 application 反向依赖 roll 类型时用鸭子类型）。
+        返回处理的持仓数量。
+        """
+        if self.broker is None or self.external_fills:
+            return 0
+        symbol = event.symbol
+        old_contract = event.old_contract
+        new_contract = event.new_contract
+        old_price = Price(event.old_price)
+        new_price = Price(event.new_price)
+        ts = event.ts
+        handled = 0
+        self.broker.cancel_pending(symbol)
+        for position in list(self.instance.open_positions()):
+            if position.contract != old_contract or not position.contract.startswith(symbol):
+                continue
+            qty = position.quantity
+            stamp = f"{symbol}-{ts.strftime('%Y%m%d%H%M')}"
+            close_order = Order(
+                order_id=f"ROLL-C-{stamp}",
+                idempotency_key=f"roll-close:{stamp}",
+                instance_id=self.instance_id,
+                contract=old_contract,
+                symbol=symbol,
+                direction=position.direction.opposite,
+                offset=Offset.CLOSE,
+                quantity=qty,
+                price_type=PriceType.LIMIT,
+                limit_price=old_price,
+            )
+            open_order = Order(
+                order_id=f"ROLL-O-{stamp}",
+                idempotency_key=f"roll-open:{stamp}",
+                instance_id=self.instance_id,
+                contract=new_contract,
+                symbol=symbol,
+                direction=position.direction,
+                offset=Offset.OPEN,
+                quantity=qty,
+                price_type=PriceType.LIMIT,
+                limit_price=new_price,
+            )
+            self.broker.force_fill(close_order, qty, old_price, ts)
+            self.broker.force_fill(open_order, qty, new_price, ts)
+            self._apply_fills([close_order, open_order])
+            self._contract_symbols[new_contract] = symbol
+            self.instruments[symbol] = get_instrument(symbol, contract=new_contract)
+            self.pipeline._instruments[symbol] = self.instruments[symbol]  # noqa: SLF001
+            self.log(
+                f"换月 {old_contract}->{new_contract} qty={qty} "
+                f"old={old_price} new={new_price} gap={new_price - old_price}",
+                "WARNING",
+                ts,
+            )
+            handled += 1
+        self.portfolio.equity = self.broker.equity(self._last_prices)
+        self.portfolio.update_peak()
+        return handled
+
+    def on_execution_bar(self, bar: Bar) -> None:
+        """回测多周期：执行 bar 收盘 → 先撮合上一事件挂单，再记账。"""
+        bar = self._normalize_contract(bar)
+        self._append(bar)
+        if not self.external_fills and self.broker is not None:
+            filled = self.broker.on_bar(bar)
+            self._apply_fills(filled)
+            self.portfolio.equity = self.broker.equity(self._last_prices)
+            self.portfolio.update_peak()
+        self.last_bar_ts = bar.ts
+
     def apply_fill(self, order: Any) -> None:
         """SIM/LIVE：trade.fill 回报应用到本地持仓。"""
         self._apply_fills([order])
@@ -324,7 +414,7 @@ class StrategyRuntime:
                 risk_per_trade_pct=self.risk_per_trade_pct,
                 stop_multiplier=self.stop_multiplier,
                 atr=atr,
-                price_type=PriceType.LIMIT,
+                price_type=self.order_price_type,
             )
             outcomes.append(outcome)
         return outcomes

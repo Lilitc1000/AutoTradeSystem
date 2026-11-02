@@ -23,7 +23,7 @@ from ..application.backtest_service import (
     read_progress,
     request_cancel,
 )
-from ..application.strategy_service import record_audit
+from ..application.strategy_service import get_strategy, record_audit
 from ..infrastructure.backtest.backtest_store import load_equity_curve
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import BacktestRun, BacktestTrade
@@ -42,6 +42,10 @@ class JobRequest(BaseModel):
     risk_per_trade_pct: Decimal = Decimal("0.01")
     stop_multiplier: Decimal = Decimal("2")
     initial_capital: Decimal = Decimal("1000000")
+    strategy_id: str | None = None
+    strategy_version: int | None = None
+    signal_intervals: list[str] = Field(default_factory=list)
+    execution_interval: str = "1m"
 
 
 class ScanRequest(JobRequest):
@@ -62,7 +66,31 @@ def _can_see(run: BacktestRun, user: CurrentUser) -> bool:
 async def create_job(req: JobRequest, user: CurrentUser) -> dict[str, object]:
     """创建后台回测任务；立即返回 run_id，前端轮询状态/进度。"""
     try:
-        spec = BacktestJobSpec.from_dict(req.model_dump(mode="json"))
+        raw = req.model_dump(mode="json")
+        if req.strategy_id:
+            if not _is_admin(user):
+                raise HTTPException(
+                    status_code=422,
+                    detail="当前版本仅管理员可回测用户策略；多用户沙箱尚未开放",
+                )
+            if not req.signal_intervals:
+                raise HTTPException(status_code=422, detail="用户策略回测必须选择至少一个信号周期")
+            strategy = await get_strategy(
+                req.strategy_id, owner_id=user.id, is_admin=_is_admin(user)
+            )
+            version = next(
+                (item for item in strategy["versions"] if item["version"] == req.strategy_version),
+                None,
+            )
+            if version is None:
+                raise ValidationError(f"策略 {req.strategy_id} 不存在版本 {req.strategy_version}")
+            raw["strategy_code"] = version["code"]
+            raw["strategy_name"] = strategy.get("name", "")
+            raw["strategy_version"] = version["version"]
+            raw["params"] = req.params or version.get("params") or {}
+            raw["signal_intervals"] = req.signal_intervals
+            raw["execution_interval"] = req.execution_interval
+        spec = BacktestJobSpec.from_dict(raw)
         run_id = await create_run(spec, owner_id=user.id)
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

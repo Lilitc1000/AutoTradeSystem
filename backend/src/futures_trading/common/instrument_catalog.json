@@ -392,7 +392,7 @@
     "tick_size": "1"
   },
   "ec": {
-    "exchange": "GFEX",
+    "exchange": "INE",
     "margin_rate": "0.25",
     "multiplier": "50",
     "name": "集运指数(欧线)",
