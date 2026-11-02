@@ -12,12 +12,21 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
+from pathlib import Path
 
+from sqlalchemy import delete as sql_delete
 from sqlalchemy import select
 
 from futures_trading.common.security import hash_password
+from futures_trading.trading.infrastructure.backtest.backtest_store import equity_path
 from futures_trading.trading.infrastructure.persistence.database import database
-from futures_trading.trading.infrastructure.persistence.models import WebUser
+from futures_trading.trading.infrastructure.persistence.models import (
+    AuditLog,
+    BacktestRun,
+    BacktestTrade,
+    WebUser,
+)
 
 
 async def main() -> None:
@@ -30,8 +39,17 @@ async def main() -> None:
             if user is None:
                 print(f"E2E user not found: {username}")
                 return
+            runs = (
+                await session.execute(select(BacktestRun).where(BacktestRun.owner_id == user.id))
+            ).scalars().all()
+            for run in runs:
+                await session.execute(sql_delete(BacktestTrade).where(BacktestTrade.run_pk == run.id))
+                await session.delete(run)
+                Path(equity_path(run.run_id)).unlink(missing_ok=True)
+                shutil.rmtree(Path(equity_path(run.run_id)).parent, ignore_errors=True)
+            await session.execute(sql_delete(AuditLog).where(AuditLog.actor == username))
             await session.delete(user)
-            print(f"E2E user deleted: {username}")
+            print(f"E2E user deleted: {username} (runs={len(runs)})")
             return
         if user is None:
             session.add(WebUser(username=username, password_hash=hash_password(password), role="admin"))

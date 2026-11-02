@@ -10,6 +10,9 @@
 用法（容器内，需 TQ_USER/TQ_PASS）：
   PYTHONPATH=src python3 scripts/validate_roll_events.py --symbols rb,hc,TA
   PYTHONPATH=src python3 scripts/validate_roll_events.py --symbols all
+
+每个品种结束即写回 validated 文件；全品种一次跑完可能占用较大内存，
+建议按 10~15 个品种分批，默认 resume 会保留未点名品种结果。
 """
 
 from __future__ import annotations
@@ -95,6 +98,12 @@ def main() -> int:
             cache[key] = {}
             return {}
 
+    def save() -> None:
+        """每个品种结束即落盘，避免大品种池校验被 OOM 杀掉后全部丢失。"""
+        tmp = out_path.with_suffix(out_path.suffix + ".tmp")
+        tmp.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, out_path)
+
     verified = unverified = 0
     try:
         for symbol, rows in raw.items():
@@ -146,12 +155,12 @@ def main() -> int:
                     f"{symbol} {event_date} {event['old_contract']}->{event['new_contract']} "
                     f"{event['validation']}"
                 )
+            save()
+            cache.clear()
     finally:
         api.close()
 
-    tmp = out_path.with_suffix(out_path.suffix + ".tmp")
-    tmp.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, out_path)
+    save()
     print(f"已写入 {out_path}；verified={verified} unverified={unverified}")
     return 0
 

@@ -36,6 +36,7 @@ class MultiPeriodBacktestConfig:
     roll_count: int = 0
     roll_verified: int = 0
     roll_unverified: int = 0
+    roll_events: tuple[dict[str, object], ...] = ()
 
 
 class MultiPeriodBacktestEngine:
@@ -187,6 +188,7 @@ def build_strategy_report(
             "roll_count": config.roll_count,
             "roll_verified": config.roll_verified,
             "roll_unverified": config.roll_unverified,
+            "roll_events": [dict(event) for event in config.roll_events],
             "initial_capital": str(initial_capital),
             "risk_per_trade_pct": str(risk_per_trade_pct),
             "engine_version": "m4-d",

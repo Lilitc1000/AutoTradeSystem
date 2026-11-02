@@ -96,6 +96,16 @@ class TestMultiPeriod:
                 signal_intervals=("15m",),
                 execution_interval="1m",
                 subscriptions=(("rb", "15m"),),
+                roll_events=(
+                    {
+                        "symbol": "rb",
+                        "ts": BASE.isoformat(),
+                        "old_contract": "rb2510",
+                        "new_contract": "rb2605",
+                        "old_price": "3500",
+                        "new_price": "3600",
+                    },
+                ),
             ),
             result=result,
             initial_capital=Decimal("1000000"),
@@ -105,6 +115,7 @@ class TestMultiPeriod:
         assert data["config"]["execution_interval"] == "1m"
         assert data["config"]["signal_intervals"] == ["15m"]
         assert data["config"]["strategy_type"] == "USER"
+        assert data["config"]["roll_events"][0]["symbol"] == "rb"
 
 
 class TestRollOver:

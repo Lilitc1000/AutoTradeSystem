@@ -3,7 +3,7 @@
 期货自动交易系统：**多品种 · 多策略 · 回测实盘同构 · 无人值守全自动**。
 架构基线：DDD + port-adapter（复刻 doc_process_studio 分层约定）。
 
-> **最后更新：2026-11-02**（M4-0 回测内核正确性：下一根成交/乘数/权益/平仓/多品种/时间）。
+> **最后更新：2026-11-02**（M4-C2 回测工作台：任务/报告/权益/K 线标注/参数扫描/导出）。
 > 新会话请先读 §0 上手、§4 数据管道、**§9 重复劳动预警**——这三节能避免绝大多数返工。
 
 ---
@@ -16,7 +16,7 @@
 | 跑历史行情导入 | §4.3 日常运维 SOP |
 | 看定时任务是否正常 | §5（maintenance 容器日志） |
 | 改前端图表 | §6（klinecharts v10，端口 8673） |
-| 跑前端 E2E | `bash scripts/run_e2e.sh`（容器内 Playwright，自动播种临时账号） |
+| 跑前端 E2E | `bash scripts/run_e2e.sh`（独立 Playwright e2e 容器，自动播种临时账号；不要在 frontend 容器装浏览器） |
 | 写回测策略 | §7（注意 K 线时间约定，见 §4.4） |
 | 提交代码 | §10（Conventional Commits + husky） |
 
@@ -50,6 +50,7 @@
 | **M4-B** | **策略代码/版本/SDK/supervisor/重启恢复** | ✅ 2026-11-02 |
 | **M4-C1** | **策略管理前端：代码/版本/实例/日志** | ✅ 2026-11-02 |
 | **M4-D** | **多周期回测 + L7/L8 换月链 + 用户策略回测 API** | ✅ 2026-11-02 |
+| **M4-C2** | **回测前端：任务/新建/报告/权益/K 线买卖与换月标注/扫描/导出** | ✅ 2026-11-02 |
 
 ### 2.1 遗留验证
 - CTP 真连实跑建议在日盘活跃期（9:00–15:00）观察 tick → 聚合 → 信号链路。
@@ -253,9 +254,24 @@ pause tq_stream（释放订阅配额）
 - 已合并 `D:\new_tdxqh\vipdoc\ds\minline` 到 `D:\ds`（原目录硬链接备份），并重新导入 1m/派生周期
 - `fetch_exhq.py --with-secondary` + `backfill.py --with-secondary`：定时任务补 L7 到 `data/bars_l7`
 - 已合并 `D:\new_tdxqh\vipdoc\ds\lday`（2026-10-26~11-02）并导入 day 层
-- `validate_roll_events.py` 用 tqsdk 具体合约 3m/15m 校验换月事件；rb/hc 各 6/6 verified，全品种校验可分批跑
+- `validate_roll_events.py` 用 tqsdk 具体合约 3m/15m 校验换月事件；全品种 948 个事件已跑完：716 verified，232 未验证
+- 232 未验证审计：167 `same_day_swapped`（TDX L7/L8 切换晚于 tqsdk 映射日，事件日期需后移并重算价格）、6 `date_shift_ok`、5 `date_shift_swapped`、54 `mismatch`；逐事件结果见 `data/roll_events_audit.json`（gitignore）
+- 典型样本：lh 2024-12-13 映射已切 lh2503，但 TDX 当日 L7=13055/L8=14375（仍是换月前，旧/新价格互换），12-16 才变为 L7=14400/L8=13090；PF 11-08 同类，TDX 11-11 才切换
 - 回测报告含 `roll_count/roll_verified/roll_unverified`；未验证事件不静默通过
-- 剩余：M4-C2 前端展示、全品种换月事件分批校验（尤其 TDX/tqsdk 换月日 ±1 天）、10/27 后 L7 持续校验
+- 修复内置回测 API 收到 `strategy_version=null` 时 `int(None)` 失败（前端内置策略不传版本）
+- `validate_roll_events.py` 改为每个品种结束即写回，避免全品种校验 OOM 丢进度；建议 10~15 品种分批
+- 剩余：按 TDX 实际切换日修正 167 个 `same_day_swapped` 事件（重算 L7/L8 价格并复验），抽查 54 个 `mismatch`（尤其 RS/IC/PL/PR）；10/27 后 L7 持续补数
+
+**M4-C2 已落地（2026-11-02）**：
+- `/backtest` 页面：任务列表、新建回测、进度轮询、取消、详情
+- 新建支持内置 TrendATR（单周期）与用户策略（策略版本 + 多信号周期 + 执行周期 + JSON 参数）
+- 详情展示指标、权益曲线、交易明细、K 线买卖/平仓/换月标记；K 线周期可切日线/60m/15m/1m
+- 支持最多 3 个任务对比（收益/回撤/夏普/胜率/交易数/换月验证）
+- 支持内置策略参数扫描（同步，最多 2 个参数）与报告 JSON/交易 CSV 导出
+- 修复内置回测 `strategy_version=null` 导致 `int(None)` 失败；补 `BacktestJobSpec` 空值回归测试
+- 用户策略回测报告写入 `roll_events`，前端按时间桶映射到 K 线；未验证换月事件显示提示
+- 正式容器侧 E2E：`frontend/tests/e2e/backtest.spec.ts`，`bash scripts/run_e2e.sh npx playwright test tests/e2e/backtest.spec.ts` 通过
+- 临时 E2E 账号清理已支持回测任务/成交/权益目录，防止外键残留
 
 **M4-C1 已落地（2026-11-02）**：
 - `/strategies` 页面：策略列表、代码/版本查看、新建策略、保存新版本、创建实例、启停、运行日志
@@ -303,7 +319,7 @@ pause tq_stream（释放订阅配额）
 
 ### 前端 / 验证
 12. Vue 单文件改完要跑 `npx vue-tsc -b`（package.json 有 `type: module`，临时脚本用 `.cjs`）
-13. 前端 E2E 已容器化：`bash scripts/run_e2e.sh`（app 容器播种临时账号 → 官方 Playwright 容器跑 `frontend/tests/e2e/accounts.spec.ts`）。不再需要在 WSL 主机装浏览器/拷 `.so`；Vite 已允许 `frontend` Host
+13. 前端 E2E 已容器化：`bash scripts/run_e2e.sh`（app 容器播种临时账号 → 独立 `e2e` Playwright 容器跑 `frontend/tests/e2e/*.spec.ts`）。**不要**在 `frontend` 容器里临时安装 Chromium/系统依赖：容器重建即丢失，且会污染开发容器；回测页用例为 `tests/e2e/backtest.spec.ts`，运行 `bash scripts/run_e2e.sh npx playwright test tests/e2e/backtest.spec.ts`。不再需要在 WSL 主机装浏览器/拷 `.so`；Vite 已允许 `frontend` Host
 
 ### CTP（M2-b/c）
 14. PyPI 包名 `openctp-ctp`（模块 `openctp_ctp`）；import 需 locale，已用二进制 patch（"zh_CN.GB18030"→"C"，脚本 `backend/scripts/ctp_probe/patch_gbk.sh`）
@@ -333,7 +349,7 @@ pause tq_stream（释放订阅配额）
 | 又去查成交时间差 8 小时 | CTP TradeTime 是北京时间，FillWriter 已按 Asia/Shanghai→UTC；勿直接贴 UTC | `fill_writer.py` |
 | 又在休市时被 md_gateway 4097 刷屏 | 已加交易时段门控；OpenCTP 7x24 可设 `CTP_MD_SESSION_GATE=0` | §5 / `md_gateway.py` |
 | 又想用 OpenCTP TTS 账号直连当前镜像 | 当前镜像仍是官方 CTP .so；TTS 需独立 TTS .so/镜像，账号本身已实测可报单 | §8.18 |
-| 又去手工搭 Windows Playwright | 已容器化：`bash scripts/run_e2e.sh`（10 个用例，自动临时账号） | §8.13 |
+| 又去手工搭 Windows Playwright | 已容器化：`bash scripts/run_e2e.sh npx playwright test`（12 个用例，自动临时账号） | §8.13 |
 
 ---
 
@@ -372,9 +388,8 @@ frontend/src/
 
 ## 12. 下一步
 
-1. `git push origin dev`（含 M4-0/M4-A/M4-B/M4-C1）
-2. **M4-C2 回测前端**：任务列表/新建/详情、进度/取消、用户策略+多周期选择、交易明细、K 线买卖/平仓/换月标注、权益曲线
-3. **M4-D 收尾**：全品种换月事件校验（TDX/tqsdk ±1 天）、10/27 后 L7 持续补数
-4. **M4-E 实盘加固**：CTP 持仓/委托/成交对账、日切、结算
-5. **M4-F 多用户**：用户管理、配额、容器沙箱、live 权限
-6. 可选：把"盘后下载 → merge → import"半自动化（客户端 UI 自动化/本地代理 127.0.0.1:7709 待验证）
+1. `git push origin dev`（含 M4-0/M4-A/M4-B/M4-C1/M4-D/M4-C2）
+2. **M4-D 收尾**：修正 167 个 TDX 切换日滞后事件、抽查 54 个 mismatch、10/27 后 L7 持续补数
+3. **M4-E 实盘加固**：CTP 持仓/委托/成交对账、日切、结算
+4. **M4-F 多用户**：用户管理、配额、容器沙箱、live 权限
+5. 可选：把"盘后下载 → merge → import"半自动化（客户端 UI 自动化/本地代理 127.0.0.1:7709 待验证）

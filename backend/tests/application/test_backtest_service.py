@@ -39,6 +39,22 @@ class TestJobSpec:
         assert BacktestJobSpec.from_dict({"symbols": ["rb"], "interval": "4h"}).interval_minutes() == 240
         assert BacktestJobSpec.from_dict({"symbols": ["rb"], "interval": "1m"}).interval_minutes() == 1
 
+    def test_nullable_strategy_fields_use_defaults(self) -> None:
+        spec = BacktestJobSpec.from_dict(
+            {
+                "symbols": ["rb"],
+                "interval": "day",
+                "strategy_id": None,
+                "strategy_version": None,
+                "signal_intervals": None,
+                "execution_interval": None,
+            }
+        )
+        assert spec.strategy_id is None
+        assert spec.strategy_version == 1
+        assert spec.signal_intervals == ()
+        assert spec.execution_interval == "1m"
+
     def test_empty_symbols_rejected(self) -> None:
         with pytest.raises(ValidationError, match="不能为空"):
             BacktestJobSpec.from_dict({"symbols": []})

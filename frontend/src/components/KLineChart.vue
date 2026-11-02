@@ -27,6 +27,19 @@ const props = defineProps<{
   interval: string;
   /** 持仓成本线（开仓均价 + 手数 + 方向；空 = 不画）。 */
   positions?: { contract: string; avg_price: number; volume: number; direction: "long" | "short" }[];
+  /** 图表首次加载/切换任务时定位到的时间戳（回测标注用）。 */
+  focusTs?: number | string | null;
+  /** 回测买卖/平仓标记。 */
+  markers?: {
+    ts: string;
+    price: number | string;
+    side: string;
+    offset: string;
+    label?: string;
+    contract?: string;
+    pnl?: string | null;
+    reason?: string | null;
+  }[];
 }>();
 
 const OVERLAYS = ["MA", "EMA", "BOLL"] as const;
@@ -296,6 +309,45 @@ function _applyData() {
   dataRef = _data();
   if (chart) chart.resetData(); // 重新走 getBars('init')
   _applyPositions();
+  _applyMarkers();
+  _focusOn(focusTimestamp());
+}
+
+function focusTimestamp(): number | null {
+  const value = props.focusTs;
+  if (value === null || value === undefined) return null;
+  const ts = typeof value === "number" ? value : new Date(value).getTime();
+  return Number.isFinite(ts) ? ts : null;
+}
+
+function _focusOn(ts: number | null) {
+  if (ts !== null) chart?.scrollToTimestamp(ts, 0);
+}
+
+/** 回测买卖/平仓标记：文字 + 圆点，避免密集时遮住 K 线。 */
+function _applyMarkers() {
+  if (!chart) return;
+  for (const ov of chart.getOverlays({ name: "tradeMarker" })) chart.removeOverlay({ id: ov.id });
+  for (const [index, marker] of (props.markers ?? []).entries()) {
+    const price = Number(marker.price);
+    const ts = new Date(marker.ts).getTime();
+    if (!Number.isFinite(price) || !Number.isFinite(ts)) continue;
+    const isOpen = marker.offset === "OPEN";
+    const isLong = marker.side === "LONG";
+    const color = isOpen ? (isLong ? UP : DOWN) : "#e8a13a";
+    chart.createOverlay({
+      name: "tradeMarker",
+      id: `marker-${index}-${ts}`,
+      lock: true,
+      mode: "normal",
+      points: [{ timestamp: ts, value: price }],
+      extendData: {
+        ...marker,
+        label: marker.label ?? (isOpen ? (isLong ? "B" : "S") : "平"),
+        color,
+      },
+    });
+  }
 }
 
 onMounted(async () => {
@@ -307,6 +359,36 @@ onMounted(async () => {
   }
   if (!dom.value) return;
   // 注册持仓线 overlay（水平线 + 右端标签：方向/手数/均价）
+  registerOverlay({
+    name: "tradeMarker",
+    totalStep: 1,
+    needDefaultPointFigure: false,
+    needDefaultXAxisFigure: false,
+    needDefaultYAxisFigure: false,
+    createPointFigures: ({ coordinates, overlay }) => {
+      const point = coordinates[0];
+      if (!point) return [];
+      const data = overlay.extendData as { label: string; color: string; contract?: string; pnl?: string | null; reason?: string | null };
+      return [
+        {
+          type: "circle",
+          attrs: { x: point.x, y: point.y, r: 3.5 },
+          styles: { style: "fill", color: data.color },
+        },
+        {
+          type: "text",
+          attrs: {
+            x: point.x,
+            y: point.y - 10,
+            text: data.label,
+            align: "center",
+            baseline: "bottom",
+          },
+          styles: { color: data.color, size: 11, weight: "bold", family: "monospace" },
+        },
+      ];
+    },
+  });
   registerOverlay({
     name: "positionLine",
     totalStep: 1,
@@ -357,6 +439,8 @@ onMounted(async () => {
 });
 
 watch(() => props.bars, _applyData, { deep: true });
+watch(() => props.markers, _applyMarkers, { deep: true });
+watch(() => props.focusTs, () => _focusOn(focusTimestamp()));
 watch(() => props.symbol, () => {
   chart?.setSymbol({ ticker: props.symbol, pricePrecision: 2, volumePrecision: 0 });
 });

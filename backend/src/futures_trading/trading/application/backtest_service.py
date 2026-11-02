@@ -84,23 +84,23 @@ class BacktestJobSpec:
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> BacktestJobSpec:
-        symbols = tuple(dict.fromkeys(str(symbol) for symbol in raw.get("symbols", [])))
+        symbols = tuple(dict.fromkeys(str(symbol) for symbol in (raw.get("symbols") or [])))
         if not symbols:
             raise ValidationError("回测品种不能为空")
         try:
             return cls(
                 symbols=symbols,
-                interval=str(raw.get("interval", "day")),
+                interval=str(raw.get("interval") or "day"),
                 params=dict(raw.get("params") or {}),
                 risk_per_trade_pct=Decimal(str(raw.get("risk_per_trade_pct", "0.01"))),
                 stop_multiplier=Decimal(str(raw.get("stop_multiplier", "2"))),
                 initial_capital=Decimal(str(raw.get("initial_capital", "1000000"))),
-                strategy_id=raw.get("strategy_id"),
-                strategy_name=str(raw.get("strategy_name", "")),
-                strategy_version=int(raw.get("strategy_version", 1)),
+                strategy_id=raw.get("strategy_id") or None,
+                strategy_name=str(raw.get("strategy_name") or ""),
+                strategy_version=int(raw.get("strategy_version") or 1),
                 strategy_code=raw.get("strategy_code"),
-                signal_intervals=tuple(str(x) for x in raw.get("signal_intervals", [])),
-                execution_interval=str(raw.get("execution_interval", "1m")),
+                signal_intervals=tuple(str(x) for x in (raw.get("signal_intervals") or [])),
+                execution_interval=str(raw.get("execution_interval") or "1m"),
             )
         except (ArithmeticError, TypeError, ValueError) as exc:
             raise ValidationError(f"回测参数格式错误：{exc}") from exc
@@ -492,6 +492,20 @@ def _run_strategy_job(
             execution_interval=spec.execution_interval,
             subscriptions=subscriptions,
             roll_adjust="difference",
+            roll_events=tuple(
+                {
+                    "symbol": event.symbol,
+                    "ts": event.ts.isoformat(),
+                    "old_contract": event.old_contract,
+                    "new_contract": event.new_contract,
+                    "old_price": str(event.old_price),
+                    "new_price": str(event.new_price),
+                    "verified": event.verified,
+                    "validation": event.validation,
+                }
+                for symbol in spec.symbols
+                for event in roll_book.events(symbol)
+            ),
             **roll_book.stats(list(spec.symbols)),
         ),
         result=result,
