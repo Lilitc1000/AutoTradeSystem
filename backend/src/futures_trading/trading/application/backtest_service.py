@@ -1,0 +1,388 @@
+"""回测任务服务：PG 任务状态 + Redis 队列/进度/取消 + 产物落盘。
+
+API 只负责创建任务/查询/取消；实际回测由 backtest_worker 进程执行。
+队列用 Redis List（LPUSH + BRPOP，FIFO），进度/取消用独立 key，避免
+高频写 PG。
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import redis as redis_sync
+import redis.asyncio as redis_async
+from sqlalchemy import delete, select
+
+from ...common.errors import ValidationError
+from ...common.instrument_registry import get_instrument
+from ...common.settings import settings
+from ..domain.model.strategy import StrategyType
+from ..infrastructure.backtest.backtest_store import save_equity_curve
+from ..infrastructure.backtest.engine import BacktestConfig
+from ..infrastructure.parquet_store import list_symbols, load_bars
+from ..infrastructure.persistence.database import database
+from ..infrastructure.persistence.models import BacktestRun, BacktestTrade
+from .runner import BacktestReport, run_backtest
+
+QUEUE_KEY = f"{settings.redis_key_prefix}:backtest:jobs"
+_KEY_TTL = 7 * 24 * 3600
+MAX_RETRIES = 3
+
+
+def _key(kind: str, run_id: str) -> str:
+    return f"{settings.redis_key_prefix}:backtest:{kind}:{run_id}"
+
+
+def _parse_ts(value: object, fallback: datetime | None = None) -> datetime:
+    """报告时间 → 带时区 datetime；无时区按项目本地时区解释。"""
+    if isinstance(value, datetime):
+        moment = value
+    elif value:
+        moment = datetime.fromisoformat(str(value))
+    else:
+        return fallback or datetime.now(UTC)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=ZoneInfo("Asia/Shanghai"))
+    return moment
+
+
+def _interval_minutes(interval: str) -> int:
+    if interval == "day":
+        return 1440
+    if interval.endswith("h"):
+        return int(interval[:-1]) * 60
+    return int(interval.removesuffix("m"))
+
+
+@dataclass(frozen=True)
+class BacktestJobSpec:
+    """一次回测请求的不可变快照。"""
+
+    symbols: tuple[str, ...]
+    interval: str
+    params: dict[str, Any]
+    risk_per_trade_pct: Decimal
+    stop_multiplier: Decimal
+    initial_capital: Decimal
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> BacktestJobSpec:
+        symbols = tuple(dict.fromkeys(str(symbol) for symbol in raw.get("symbols", [])))
+        if not symbols:
+            raise ValidationError("回测品种不能为空")
+        try:
+            return cls(
+                symbols=symbols,
+                interval=str(raw.get("interval", "day")),
+                params=dict(raw.get("params") or {}),
+                risk_per_trade_pct=Decimal(str(raw.get("risk_per_trade_pct", "0.01"))),
+                stop_multiplier=Decimal(str(raw.get("stop_multiplier", "2"))),
+                initial_capital=Decimal(str(raw.get("initial_capital", "1000000"))),
+            )
+        except (ArithmeticError, TypeError, ValueError) as exc:
+            raise ValidationError(f"回测参数格式错误：{exc}") from exc
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "symbols": list(self.symbols),
+            "interval": self.interval,
+            "params": dict(self.params),
+            "risk_per_trade_pct": str(self.risk_per_trade_pct),
+            "stop_multiplier": str(self.stop_multiplier),
+            "initial_capital": str(self.initial_capital),
+        }
+
+    def interval_minutes(self) -> int:
+        try:
+            return _interval_minutes(self.interval)
+        except ValueError as exc:
+            raise ValidationError(f"不支持的周期：{self.interval}") from exc
+
+    def validate(self) -> None:
+        """创建任务时做轻量校验：参数有效、品种有数据、注册表存在。"""
+        if self.initial_capital <= 0:
+            raise ValidationError("初始资金必须为正")
+        if not (Decimal("0") < self.risk_per_trade_pct <= Decimal("1")):
+            raise ValidationError("单笔风险比例必须在 (0, 1] 区间")
+        if self.stop_multiplier <= 0:
+            raise ValidationError("止损倍数必须为正")
+        available = set(list_symbols(self.interval))
+        missing = [symbol for symbol in self.symbols if symbol not in available]
+        if missing:
+            raise ValidationError(
+                f"品种 {missing} 无 {self.interval} 历史数据（先导入行情或换周期）"
+            )
+        for symbol in self.symbols:
+            try:
+                get_instrument(symbol)
+            except KeyError as exc:
+                raise ValidationError(f"未注册品种：{symbol}") from exc
+
+
+def load_inputs(spec: BacktestJobSpec) -> tuple[BacktestConfig, dict[str, list], dict[str, Any]]:
+    """加载行情/合约元数据并构建回测配置（worker 线程内执行）。"""
+    bars: dict[str, list] = {}
+    instruments: dict[str, Any] = {}
+    for symbol in spec.symbols:
+        loaded = load_bars(symbol, spec.interval)
+        if not loaded:
+            raise ValidationError(f"品种 {symbol} 无 {spec.interval} 历史数据")
+        bars[symbol] = loaded
+        instruments[symbol] = get_instrument(symbol)
+    config = BacktestConfig(
+        strategy_type=StrategyType.TREND_ATR,
+        param_version=1,
+        universe=spec.symbols,
+        params=spec.params,
+        initial_capital=spec.initial_capital,
+        risk_per_trade_pct=spec.risk_per_trade_pct,
+        stop_multiplier=spec.stop_multiplier,
+    )
+    return config, bars, instruments
+
+
+async def create_run(spec: BacktestJobSpec) -> str:
+    """创建 PENDING 任务并返回 run_id。"""
+    spec.validate()
+    run_id = f"bt-{uuid.uuid4().hex[:12]}"
+    now = datetime.now(UTC)
+    async with database.session() as session:
+        session.add(
+            BacktestRun(
+                run_id=run_id,
+                strategy_id="TREND_ATR",
+                param_version=1,
+                universe=list(spec.symbols),
+                interval_minutes=spec.interval_minutes(),
+                start_date=now,
+                end_date=now,
+                status="PENDING",
+                progress=0,
+                cancel_requested=False,
+                request=spec.to_dict(),
+            )
+        )
+    return run_id
+
+
+async def enqueue(run_id: str) -> None:
+    client = redis_async.from_url(settings.redis_url, decode_responses=True)
+    try:
+        await client.lpush(QUEUE_KEY, run_id)
+    finally:
+        await client.aclose()
+
+
+async def read_progress(run_id: str, default: int = 0) -> int:
+    client = redis_async.from_url(settings.redis_url, decode_responses=True)
+    try:
+        raw = await client.get(_key("progress", run_id))
+        return int(raw) if raw is not None else default
+    except (TypeError, ValueError):
+        return default
+    finally:
+        await client.aclose()
+
+
+async def request_cancel(run_id: str) -> str:
+    """标记取消；PENDING 直接 CANCELLED 并移出队列。"""
+    client = redis_async.from_url(settings.redis_url, decode_responses=True)
+    try:
+        await client.set(_key("cancel", run_id), "1", ex=_KEY_TTL)
+        await client.lrem(QUEUE_KEY, 0, run_id)
+    finally:
+        await client.aclose()
+
+    async with database.session() as session:
+        run = (
+            await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))
+        ).scalar_one_or_none()
+        if run is None:
+            raise ValidationError(f"回测任务 {run_id} 不存在")
+        if run.status == "PENDING":
+            run.status = "CANCELLED"
+            run.cancel_requested = True
+            run.finished_at = datetime.now(UTC)
+        elif run.status == "RUNNING":
+            run.cancel_requested = True
+        return run.status
+
+
+async def claim_run(run_id: str) -> dict[str, Any] | None:
+    """PENDING → RUNNING（返回请求快照）；已被取消/非 PENDING 返回 None。"""
+    async with database.session() as session:
+        run = (
+            await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))
+        ).scalar_one_or_none()
+        if run is None or run.status != "PENDING" or run.request is None:
+            return None
+        run.status = "RUNNING"
+        run.started_at = datetime.now(UTC)
+        run.progress = 0
+        run.error = None
+        return dict(run.request)
+
+
+async def finish_run(run_id: str, report: BacktestReport) -> str:
+    """写入摘要/成交明细与成功状态；取消请求优先于成功。"""
+    async with database.session() as session:
+        run = (
+            await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))
+        ).scalar_one_or_none()
+        if run is None:
+            raise ValidationError(f"回测任务 {run_id} 不存在")
+        if run.cancel_requested or run.status == "CANCELLED":
+            run.status = "CANCELLED"
+            run.progress = await read_progress(run_id, run.progress)
+            run.finished_at = datetime.now(UTC)
+            return run.status
+
+        curve = report.equity_curve
+        now = datetime.now(UTC)
+        if curve:
+            run.start_date = _parse_ts(curve[0].get("ts"), now)
+            run.end_date = _parse_ts(curve[-1].get("ts"), now)
+        run.report = report.to_dict(include_equity=False, include_trades=False)
+        run.status = "SUCCEEDED"
+        run.progress = 100
+        run.error = None
+        run.finished_at = now
+
+        await session.execute(delete(BacktestTrade).where(BacktestTrade.run_pk == run.id))
+        for trade in report.trades:
+            session.add(
+                BacktestTrade(
+                    run_pk=run.id,
+                    symbol=str(trade.get("symbol", "")),
+                    contract=str(trade.get("contract", "")),
+                    direction=str(trade.get("direction", "")),
+                    offset=str(trade.get("offset", "")),
+                    quantity=Decimal(str(trade.get("quantity", 0))),
+                    price=Decimal(str(trade.get("price", 0))),
+                    commission=Decimal(str(trade.get("commission", 0))),
+                    pnl=Decimal(str(trade["pnl"])) if trade.get("pnl") is not None else None,
+                    ts=_parse_ts(trade.get("ts"), run.start_date),
+                )
+            )
+        return run.status
+
+
+async def fail_run(run_id: str, error: str) -> None:
+    async with database.session() as session:
+        run = (
+            await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))
+        ).scalar_one_or_none()
+        if run is None:
+            return
+        if run.cancel_requested or run.status == "CANCELLED":
+            run.status = "CANCELLED"
+        else:
+            run.status = "FAILED"
+        run.error = error[-4000:]
+        run.finished_at = datetime.now(UTC)
+
+
+async def mark_cancelled(run_id: str) -> None:
+    progress = await read_progress(run_id, 0)
+    async with database.session() as session:
+        run = (
+            await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))
+        ).scalar_one_or_none()
+        if run is None:
+            return
+        run.status = "CANCELLED"
+        run.cancel_requested = True
+        run.progress = progress
+        run.finished_at = datetime.now(UTC)
+
+
+async def recover_interrupted() -> list[str]:
+    """worker 启动时把遗留 RUNNING 任务自动重排（从零重跑）。
+
+    回测是确定性的，重跑等价且比保存引擎/策略快照简单。最多重试
+    MAX_RETRIES 次；取消过的任务直接 CANCELLED。
+    """
+    requeue: list[str] = []
+    async with database.session() as session:
+        runs = (
+            await session.execute(
+                select(BacktestRun).where(BacktestRun.status == "RUNNING")
+            )
+        ).scalars().all()
+        now = datetime.now(UTC)
+        for run in runs:
+            if run.cancel_requested:
+                run.status = "CANCELLED"
+                run.finished_at = now
+                continue
+            if run.retry_count >= MAX_RETRIES:
+                run.status = "FAILED"
+                run.error = f"worker 重启且自动重试已达 {MAX_RETRIES} 次"
+                run.finished_at = now
+                continue
+            run.retry_count += 1
+            run.status = "PENDING"
+            run.progress = 0
+            run.error = f"worker 重启，自动重试 {run.retry_count}/{MAX_RETRIES}"
+            run.started_at = None
+            run.finished_at = None
+            requeue.append(run.run_id)
+    return requeue
+
+
+def run_job(run_id: str, raw: dict[str, Any]) -> BacktestReport:
+    """同步执行一次回测（worker 线程内）；进度/取消写 Redis。"""
+    spec = BacktestJobSpec.from_dict(raw)
+    config, bars, instruments = load_inputs(spec)
+    client = redis_sync.from_url(settings.redis_url, decode_responses=True)
+    progress_key = _key("progress", run_id)
+    cancel_key = _key("cancel", run_id)
+    client.set(progress_key, 0, ex=_KEY_TTL)
+
+    def on_progress(pct: int) -> None:
+        client.set(progress_key, pct, ex=_KEY_TTL)
+
+    def is_cancelled() -> bool:
+        return bool(client.exists(cancel_key))
+
+    try:
+        report = run_backtest(
+            config,
+            bars,
+            instruments,
+            run_id=run_id,
+            progress_callback=on_progress,
+            cancel_check=is_cancelled,
+        )
+        save_equity_curve(
+            run_id,
+            [
+                (_parse_ts(point.get("ts"), datetime.now(UTC)), Decimal(str(point.get("equity", 0))))
+                for point in report.equity_curve
+            ],
+        )
+        return report
+    finally:
+        client.close()
+
+
+__all__ = [
+    "BacktestJobSpec",
+    "QUEUE_KEY",
+    "claim_run",
+    "create_run",
+    "enqueue",
+    "fail_run",
+    "finish_run",
+    "load_inputs",
+    "mark_cancelled",
+    "read_progress",
+    "recover_interrupted",
+    "request_cancel",
+    "run_job",
+]

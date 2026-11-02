@@ -6,6 +6,7 @@ runner 是回测的统一入口：组装行情/时钟/撮合器/引擎 → 跑 �
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from decimal import Decimal
@@ -17,7 +18,7 @@ from ..infrastructure.backtest.market_data import BacktestMarketData
 from ..infrastructure.backtest.slippage_model import SlippageModel
 from .metrics import InstanceMetrics, compute_instance_metrics
 
-ENGINE_VERSION = "m4-0"
+ENGINE_VERSION = "m4-a"
 
 
 @dataclass(frozen=True)
@@ -32,16 +33,26 @@ class BacktestReport:
     signal_stats: dict[str, int] = field(default_factory=dict)
     created_at: datetime | None = None
 
-    def to_dict(self) -> dict[str, object]:
-        return {
+    def to_dict(
+        self,
+        *,
+        include_equity: bool = True,
+        include_trades: bool = True,
+    ) -> dict[str, object]:
+        data: dict[str, object] = {
             "run_id": self.run_id,
             "config": self.config,
             "metrics": self.metrics,
-            "equity_curve": self.equity_curve,
-            "trades": self.trades,
             "signal_stats": self.signal_stats,
+            "equity_points": len(self.equity_curve),
+            "trade_count": len(self.trades),
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }
+        if include_equity:
+            data["equity_curve"] = self.equity_curve
+        if include_trades:
+            data["trades"] = self.trades
+        return data
 
 
 def run_backtest(
@@ -49,6 +60,9 @@ def run_backtest(
     bars_by_symbol: dict[str, list],
     instruments: dict,
     run_id: str = "bt-run",
+    *,
+    progress_callback: Callable[[int], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> BacktestReport:
     """执行一次回测并产出报告。
 
@@ -65,7 +79,10 @@ def run_backtest(
         instruments=instruments,
     )
     engine = BacktestEngine(config, market_data, broker, instruments)
-    result: BacktestResult = engine.run()
+    result: BacktestResult = engine.run(
+        progress_callback=progress_callback,
+        cancel_check=cancel_check,
+    )
 
     # 单笔风险预算 = 初始资金 × 单笔风险比例（用于 avg_loss_vs_budget）
     risk_budget = Decimal(config.initial_capital) * Decimal(config.risk_per_trade_pct)

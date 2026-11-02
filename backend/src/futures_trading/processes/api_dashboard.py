@@ -43,7 +43,7 @@ from ..trading.router.trading import router as trading_router
 
 # 被监控的 worker 进程（写 Redis 心跳）。api_dashboard 自身不在列——
 # 能访问到 healthz 即证明它活着。
-WORKER_PROCESSES = ("md_gateway", "strategy_core", "trade_gateway")
+WORKER_PROCESSES = ("md_gateway", "strategy_core", "trade_gateway", "backtest_worker")
 
 
 @asynccontextmanager

@@ -102,6 +102,11 @@ class BacktestMarketData:
         return list(self._bars)
 
     @property
+    def total_bars(self) -> int:
+        """行情中的 bar 总数（进度分母；不是事件数）。"""
+        return sum(len(bars) for bars in self._bars.values())
+
+    @property
     def current_ts(self) -> datetime:
         """当前收盘事件时间。"""
         return self._current_ts

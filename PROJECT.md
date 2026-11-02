@@ -46,6 +46,7 @@
 | M3 | 前端工作台：鉴权、行情中心、K 线/分时图、下单、设置页 | ✅ |
 | **数据** | **通达信两年分钟历史接入（86 品种 × 7 周期）** | ✅ 2026-10-26 |
 | **M4-0** | **回测内核正确性：下一根成交/乘数/权益/平仓/多品种/时间** | ✅ 2026-11-02 |
+| **M4-A** | **回测任务化：worker/队列/状态/进度/取消/权益落 Parquet** | ✅ 2026-11-02 |
 
 ### 2.1 遗留验证
 - CTP 真连实跑建议在日盘活跃期（9:00–15:00）观察 tick → 聚合 → 信号链路。
@@ -55,7 +56,7 @@
 ## 3. 开发环境与常用命令
 
 三服务 + 若干进程：**app**（开发容器，/workspace 挂载仓库，SSH **2223**）、**db**、**redis**；
-进程容器：md_gateway / tq_stream / maintenance / strategy_core / api_dashboard / frontend / trade_gateway（profile）。
+进程容器：md_gateway / tq_stream / maintenance / strategy_core / backtest_worker / api_dashboard / frontend / trade_gateway（profile）。
 
 ### 一次性启动
 ```bash
@@ -233,8 +234,18 @@ pause tq_stream（释放订阅配额）
 - 乘数/最小变动价位按 symbol 或 contract 都能查到；权益按最新价计入浮盈
 - 平仓按 bar 的真实 contract 匹配（修复 `rb9999` 匹配不到 `rb2510`）
 - 成交时间用 bar 时间而非物理时钟；平今/平昨计入指标
-- 报告 config 写入 `engine_version=m4-0`，仅用于排查/复现，不作为产品的新旧报告区分
+- 报告 config 写入 `engine_version`，仅用于排查/复现，不作为产品的新旧报告区分
 - 同一品种多周期（15m+60m）仍不支持，`BacktestMarketData` 会明确报错；留给 M4-D
+
+**M4-A 已落地（2026-11-02）**：
+- `POST /api/backtest/jobs` 只写 PENDING + 入 Redis 队列，立即返回 run_id（202）
+- `backtest_worker` 进程执行：PENDING → RUNNING → SUCCEEDED/FAILED/CANCELLED
+- 进度/取消走 Redis key，不高频写 PG；`GET /runs/{id}`、`/runs` 可轮询进度
+- `POST /runs/{id}/cancel` 取消；PENDING 直接 CANCELLED，RUNNING 由引擎每 1% 检查
+- 权益曲线落 `backend/data/backtest/{run_id}/equity.parquet`；报告 JSONB 只存摘要
+- 启动时把遗留 RUNNING 任务自动重排（从零重跑，最多 3 次；超限才 FAILED）
+- 修复历史派生文件 5m/15m/60m 的 symbol/interval 为 NaN 导致 `load_bars` 失败
+- 修复 `orders/backtest_trades.offset` String(8) 存不下 CLOSE_TODAY/CLOSE_YESTERDAY
 
 ---
 
@@ -326,9 +337,8 @@ frontend/src/
 
 ## 12. 下一步
 
-1. `git push origin dev`（含 M4-0）
-2. **M4-A 回测任务化**：`backtest_worker` + Redis 队列 + PENDING/RUNNING/SUCCEEDED/FAILED/CANCELLED + 进度/取消；权益曲线拆 Parquet
-3. **M4-B 策略运行时**：`Strategy + Context` SDK、版本/参数 schema、`strategy_supervisor` 单 LIVE 实例、平台级重启恢复（PG 加载实例 → trade_gateway 对账 → 预热行情 → 恢复模式 → 事故日志）
-4. **M4-C 回测前端**：任务列表/新建/详情、交易明细、K 线买卖/平仓标注
-5. **M4-D 多周期**：同一品种 15m 信号 + 3m 确认 + 日线趋势，执行撮合用 1m
-6. 可选：把"盘后下载 → merge → import"半自动化（客户端 UI 自动化/本地代理 127.0.0.1:7709 待验证）
+1. `git push origin dev`（含 M4-0/M4-A）
+2. **M4-B 策略运行时**：`Strategy + Context` SDK、版本/参数 schema、`strategy_supervisor` 单 LIVE 实例、平台级重启恢复（PG 加载实例 → trade_gateway 对账 → 预热行情 → 恢复模式 → 事故日志）
+3. **M4-C 回测前端**：任务列表/新建/详情、进度/取消、交易明细、K 线买卖/平仓标注、权益曲线
+4. **M4-D 多周期**：同一品种 15m 信号 + 3m 确认 + 日线趋势，执行撮合用 1m
+5. 可选：把"盘后下载 → merge → import"半自动化（客户端 UI 自动化/本地代理 127.0.0.1:7709 待验证）

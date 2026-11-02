@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
@@ -19,7 +20,7 @@ from ....common.types import ZERO, Money, Price, Quantity
 from ...application.dtos import Bar, OrderCommand
 from ...application.signal_pipeline import SignalOutcome, SignalPipeline
 from ...application.strategy import SignalGenerator, make_generator
-from ...domain.model.instrument import Instrument
+from ...domain.model.instrument import Instrument, is_contract_of
 from ...domain.model.order import Offset, Order, PriceType
 from ...domain.model.portfolio import Portfolio, PortfolioConstraints
 from ...domain.model.position import Fill
@@ -48,6 +49,10 @@ class BacktestConfig:
     commission_per_lot: Decimal = Decimal("10")
     # 回测默认按“下一根 bar 开盘价 + 滑点”市价成交；实盘链路仍用限价单。
     execution_price_type: PriceType = PriceType.MARKET
+
+
+class BacktestCancelled(Exception):
+    """回测任务被用户取消（worker 捕获后落 CANCELLED 状态）。"""
 
 
 @dataclass
@@ -105,12 +110,21 @@ class BacktestEngine:
 
     # ---- 主循环 ----
 
-    def run(self) -> BacktestResult:
+    def run(
+        self,
+        *,
+        progress_callback: Callable[[int], None] | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> BacktestResult:
         result = BacktestResult()
         ts: datetime | None = self.market_data.at_beginning()
         history: dict[str, list[Bar]] = {symbol: [] for symbol in self.market_data.symbols}
         last_prices: dict[str, Price] = {}
         current_day = ts.date() if ts else None
+        total_bars = max(self.market_data.total_bars, 1)
+        processed = 0
+        last_pct = 0
+        next_cancel_check = max(total_bars // 100, 100)
 
         while ts is not None:
             self.clock.advance(ts)
@@ -160,9 +174,22 @@ class BacktestEngine:
             self.portfolio.update_peak()
             result.equity_curve.append((ts, Decimal(equity)))
             result.bars_processed += len(bars_now)
+            processed += len(bars_now)
+
+            if progress_callback is not None:
+                pct = min(100, processed * 100 // total_bars)
+                if pct > last_pct:
+                    last_pct = pct
+                    progress_callback(pct)
+            if cancel_check is not None and processed >= next_cancel_check:
+                if cancel_check():
+                    raise BacktestCancelled(f"回测已被取消（已处理 {processed}/{total_bars} 根）")
+                next_cancel_check = processed + max(total_bars // 100, 100)
 
             ts = self.market_data.advance()
 
+        if progress_callback is not None and last_pct < 100:
+            progress_callback(100)
         result.trades = list(self.broker.trade_log)
         result.final_equity = Decimal(self.broker.equity(last_prices))
         return result
@@ -179,10 +206,10 @@ class BacktestEngine:
         """
         for symbol, bar in bars_now.items():
             new_contract = getattr(bar, "contract", "") or ""
-            if not new_contract:
-                continue  # 无合约信息（实时/min1 数据）时不移仓
+            if not is_contract_of(symbol, new_contract):
+                continue  # 无有效合约信息（TDX L8 / tqsdk 连续合约）时不移仓
             for position in self.instance.open_positions():
-                if not position.contract.startswith(symbol):
+                if not is_contract_of(symbol, position.contract):
                     continue
                 if position.contract == new_contract:
                     continue
@@ -246,4 +273,10 @@ class BacktestEngine:
         return atr if atr > ZERO else Decimal("1")
 
 
-__all__ = ["BacktestConfig", "BacktestResult", "BacktestEngine", "SlippageModel"]
+__all__ = [
+    "BacktestCancelled",
+    "BacktestConfig",
+    "BacktestResult",
+    "BacktestEngine",
+    "SlippageModel",
+]

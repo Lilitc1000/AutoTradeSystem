@@ -98,3 +98,6 @@ class TestIsContractOf:
 
     def test_false(self) -> None:
         assert not is_contract_of("rb", "hc2510")
+        assert not is_contract_of("rb", "RBL8")
+        assert not is_contract_of("rb", "KQ.m@SHFE.rb")
+        assert not is_contract_of("rb", "rb")

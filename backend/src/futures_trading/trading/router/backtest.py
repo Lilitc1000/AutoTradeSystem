@@ -1,25 +1,29 @@
-"""回测 API：任务创建 / 列表 / 报告 / 参数扫描。
+"""回测 API：任务创建 / 列表 / 详情 / 报告 / 权益曲线 / 取消 / 参数扫描。
 
-M1 同步执行（小数据回测秒级）；大扫描任务异步化留 M3。
-报告落 PG（backtest_runs + backtest_trades），重启不丢。
+任务创建只入队并立即返回 run_id；执行由 backtest_worker 进程完成。
+报告摘要落 PG，成交明细落 backtest_trades，权益曲线落 Parquet。
 """
 
 from __future__ import annotations
 
-import uuid
-from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
-from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 
-from ...common.instrument_registry import get_instrument
-from ..application.runner import run_backtest
-from ..domain.model.strategy import StrategyType
-from ..infrastructure.backtest.engine import BacktestConfig
-from ..infrastructure.parquet_store import load_bars
+from ...common.errors import ValidationError
+from ..application.backtest_service import (
+    BacktestJobSpec,
+    create_run,
+    enqueue,
+    fail_run,
+    load_inputs,
+    read_progress,
+    request_cancel,
+)
+from ..infrastructure.backtest.backtest_store import load_equity_curve
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import BacktestRun, BacktestTrade
 from ..infrastructure.scanner import grid_scan
@@ -39,24 +43,38 @@ class JobRequest(BaseModel):
 
 
 class ScanRequest(JobRequest):
-    """参数扫描请求（最多 2 个参数）。"""
+    """参数扫描请求（最多 2 个参数；同步执行，异步扫描后续补）。"""
 
     grid: dict[str, list[Any]] = Field(min_length=1)
 
 
-@router.post("/jobs")
+@router.post("/jobs", status_code=202)
 async def create_job(req: JobRequest) -> dict[str, object]:
-    report = _run(req)
-    await _persist(report, req)
-    data: dict[str, object] = report.to_dict()
-    return data
+    """创建后台回测任务；立即返回 run_id，前端轮询状态/进度。"""
+    try:
+        spec = BacktestJobSpec.from_dict(req.model_dump(mode="json"))
+        run_id = await create_run(spec)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    try:
+        await enqueue(run_id)
+    except Exception as exc:  # noqa: BLE001 - 入队失败必须让任务可见地失败
+        await fail_run(run_id, f"回测任务入队失败：{exc}")
+        raise HTTPException(status_code=503, detail="回测队列不可用，请稍后重试") from exc
+    return {"run_id": run_id, "status": "PENDING"}
 
 
 @router.post("/scan")
 async def create_scan(req: ScanRequest) -> dict[str, Any]:
-    config, bars, instruments = _prepare(req)
+    """参数扫描（同步）；后续可复用任务队列拆成多个子任务。"""
     try:
+        spec = BacktestJobSpec.from_dict(req.model_dump(mode="json"))
+        spec.validate()
+        config, bars, instruments = load_inputs(spec)
         results = grid_scan(config, bars, instruments, req.grid, max_params=2)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {
@@ -75,37 +93,54 @@ async def create_scan(req: ScanRequest) -> dict[str, Any]:
 
 
 @router.get("/runs")
-async def list_runs(limit: int = 20) -> dict[str, Any]:
-    from sqlalchemy import select
-
+async def list_runs(limit: int = Query(default=20, ge=1, le=200)) -> dict[str, Any]:
     async with database.session() as session:
         result = await session.execute(
             select(BacktestRun).order_by(BacktestRun.created_at.desc()).limit(limit)
         )
         runs = result.scalars().all()
-        return {
-            "runs": [
-                {
-                    "run_id": r.run_id,
-                    "strategy_id": r.strategy_id,
-                    "param_version": r.param_version,
-                    "universe": r.universe,
-                    "interval_minutes": r.interval_minutes,
-                    "status": r.status,
-                    "created_at": r.created_at.isoformat(),
-                }
-                for r in runs
-            ]
-        }
+        items: list[dict[str, Any]] = []
+        for run in runs:
+            progress = (
+                await read_progress(run.run_id, run.progress)
+                if run.status == "RUNNING"
+                else run.progress
+            )
+            items.append(_run_summary(run, progress))
+        return {"runs": items}
+
+
+@router.get("/runs/{run_id}")
+async def get_run(run_id: str) -> dict[str, Any]:
+    async with database.session() as session:
+        run = (
+            await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))
+        ).scalar_one_or_none()
+        if run is None:
+            raise HTTPException(status_code=404, detail=f"回测任务 {run_id} 不存在")
+        progress = (
+            await read_progress(run.run_id, run.progress)
+            if run.status == "RUNNING"
+            else run.progress
+        )
+        return _run_summary(run, progress)
+
+
+@router.post("/runs/{run_id}/cancel")
+async def cancel_run(run_id: str) -> dict[str, Any]:
+    try:
+        status = await request_cancel(run_id)
+    except ValidationError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"run_id": run_id, "status": status}
 
 
 @router.get("/reports/{run_id}")
 async def get_report(run_id: str) -> dict[str, Any]:
-    from sqlalchemy import select
-
     async with database.session() as session:
-        result = await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))
-        run = result.scalar_one_or_none()
+        run = (
+            await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))
+        ).scalar_one_or_none()
         if run is None:
             raise HTTPException(status_code=404, detail=f"回测任务 {run_id} 不存在")
         trades_result = await session.execute(
@@ -128,90 +163,47 @@ async def get_report(run_id: str) -> dict[str, Any]:
         return {
             "run_id": run.run_id,
             "status": run.status,
+            "error": run.error,
             "report": run.report,
             "trades": trades,
         }
 
 
-# ---------------------------------------------------------------- internal
-def _run(req: JobRequest) -> Any:
-    config, bars, instruments = _prepare(req)
-    return run_backtest(config, bars, instruments, run_id=f"bt-{uuid.uuid4().hex[:12]}")
-
-
-def _prepare(req: JobRequest) -> tuple[BacktestConfig, dict[str, list], dict[str, Any]]:
-    interval = "day" if req.interval == "day" else req.interval
-    bars: dict[str, list] = {}
-    instruments: dict[str, Any] = {}
-    for symbol in req.symbols:
-        loaded = load_bars(symbol, interval)
-        if not loaded:
-            raise HTTPException(
-                status_code=404,
-                detail=f"品种 {symbol} 无 {interval} 历史数据（先跑 scripts/fetch_history.py 导入）",
-            )
-        bars[symbol] = loaded
-        instruments[symbol] = get_instrument(symbol)
-    config = BacktestConfig(
-        strategy_type=StrategyType.TREND_ATR,
-        param_version=1,
-        universe=tuple(req.symbols),
-        params=req.params,
-        initial_capital=req.initial_capital,
-        risk_per_trade_pct=req.risk_per_trade_pct,
-        stop_multiplier=req.stop_multiplier,
-    )
-    return config, bars, instruments
-
-
-def _parse_ts(value: object, fallback: datetime | None = None) -> datetime:
-    """解析报告里的时间；无时区按项目本地时区（Asia/Shanghai）解释。"""
-    if isinstance(value, datetime):
-        moment = value
-    elif value:
-        moment = datetime.fromisoformat(str(value))
-    else:
-        return fallback or datetime.now(UTC)
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=ZoneInfo("Asia/Shanghai"))
-    return moment
-
-
-async def _persist(report: Any, req: JobRequest) -> None:
-    interval_minutes = 1440 if req.interval == "day" else int(req.interval.replace("m", ""))
-    curve = list(report.equity_curve)
-    start_date = _parse_ts(curve[0].get("ts") if curve else None)
-    end_date = _parse_ts(curve[-1].get("ts") if curve else None, fallback=start_date)
-    config = dict(report.config)
+@router.get("/runs/{run_id}/equity")
+async def get_equity(
+    run_id: str,
+    max_points: int = Query(default=2000, ge=100, le=20000),
+) -> dict[str, Any]:
+    """权益曲线（Parquet 读取 + 等距降采样）。"""
     async with database.session() as session:
-        run = BacktestRun(
-            run_id=report.run_id,
-            strategy_id=str(config.get("strategy_type", "TREND_ATR")),
-            param_version=int(config.get("param_version", 1)),
-            universe=list(req.symbols),
-            interval_minutes=interval_minutes,
-            start_date=start_date,
-            end_date=end_date,
-            status="DONE",
-            report=report.to_dict(),
-        )
-        session.add(run)
-        await session.flush()
-        for trade in report.trades:
-            session.add(
-                BacktestTrade(
-                    run_pk=run.id,
-                    symbol=str(trade.get("symbol", "")),
-                    contract=str(trade.get("contract", "")),
-                    direction=str(trade.get("direction", "")),
-                    offset=str(trade.get("offset", "")),
-                    quantity=Decimal(str(trade.get("quantity", 0))),
-                    price=Decimal(str(trade.get("price", 0))),
-                    commission=Decimal(str(trade.get("commission", 0))),
-                    pnl=Decimal(str(trade["pnl"])) if trade.get("pnl") is not None else None,
-                    ts=_parse_ts(trade.get("ts"), fallback=start_date),
-                )
-            )
+        run = (
+            await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))
+        ).scalar_one_or_none()
+        if run is None:
+            raise HTTPException(status_code=404, detail=f"回测任务 {run_id} 不存在")
+        points = load_equity_curve(run_id, max_points=max_points)
+        # 兼容 M4-0 的同步报告（曲线还在 report JSONB 里）
+        if not points and run.report:
+            legacy = run.report.get("equity_curve") or []
+            points = list(legacy)[-max_points:]
+        return {"run_id": run_id, "points": points}
+
+
+def _run_summary(run: BacktestRun, progress: int) -> dict[str, Any]:
+    return {
+        "run_id": run.run_id,
+        "strategy_id": run.strategy_id,
+        "param_version": run.param_version,
+        "universe": run.universe,
+        "interval_minutes": run.interval_minutes,
+        "status": run.status,
+        "progress": progress,
+        "retry_count": run.retry_count,
+        "error": run.error,
+        "created_at": run.created_at.isoformat(),
+        "started_at": run.started_at.isoformat() if run.started_at else None,
+        "finished_at": run.finished_at.isoformat() if run.finished_at else None,
+    }
 
 
 __all__ = ["router"]

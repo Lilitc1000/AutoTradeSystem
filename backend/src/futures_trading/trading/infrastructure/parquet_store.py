@@ -82,22 +82,59 @@ def list_symbols(interval: str) -> list[str]:
     return sorted(p.stem for p in directory.glob("*.parquet"))
 
 
-def df_to_bars(df: pd.DataFrame) -> list[Bar]:
-    """DataFrame → domain Bar 列表（按 ts 升序）。"""
+def _str_or_empty(value: object) -> str:
+    """pandas 标量 → str；None/NaN → 空串。
+
+    历史派生文件（5m/15m/60m）的 symbol/interval 列可能是 NaN——不能把
+    `str(nan)` 当成品种/合约，否则回测会拿 "nan" 去撮合。
+    """
+    if value is None:
+        return ""
+    try:
+        if pd.isna(value):
+            return ""
+    except (TypeError, ValueError):
+        pass
+    return str(value)
+
+
+def _interval_to_minutes(interval: str) -> int:
+    if interval == "day":
+        return 1440
+    if interval.endswith("h"):
+        return int(interval[:-1]) * 60
+    return int(interval.removesuffix("m"))
+
+
+def df_to_bars(
+    df: pd.DataFrame,
+    *,
+    symbol: str | None = None,
+    interval_minutes: int | None = None,
+) -> list[Bar]:
+    """DataFrame → domain Bar 列表（按 ts 升序）。
+
+    symbol/interval 优先用调用方显式传入的值：部分历史派生文件这两列是
+    NaN（早期 resample 落盘缺陷），按文件名/周期覆盖比读 NaN 可靠。
+    """
     bars: list[Bar] = []
     for row in df.sort_values("ts").itertuples(index=False):
+        bar_symbol = symbol or _str_or_empty(getattr(row, "symbol", None))
+        if not bar_symbol:
+            raise ValueError("bar symbol 为空（文件缺少 symbol 且未显式传入）")
+        minutes = interval_minutes or int(row.interval_minutes)
         bars.append(
             Bar(
-                symbol=str(row.symbol),
-                interval_minutes=int(row.interval_minutes),
+                symbol=bar_symbol,
+                interval_minutes=minutes,
                 ts=pd.Timestamp(row.ts).to_pydatetime(),
-                contract=str(getattr(row, "contract", "") or ""),
+                contract=_str_or_empty(getattr(row, "contract", None)),
                 open=Price(_dec(row.open)),
                 high=Price(_dec(row.high)),
                 low=Price(_dec(row.low)),
                 close=Price(_dec(row.close)),
                 volume=Quantity(_dec(row.volume)),
-                open_interest=Quantity(_dec(row.open_interest)) if row.open_interest is not None else Quantity(ZERO),
+                open_interest=Quantity(_dec(row.open_interest)),
             )
         )
     return bars
@@ -107,6 +144,11 @@ def _dec(value: object) -> Decimal:
     """pandas 标量 → Decimal（None/NaN → 0）。"""
     if value is None:
         return ZERO
+    try:
+        if pd.isna(value):
+            return ZERO
+    except (TypeError, ValueError):
+        pass
     return Decimal(str(value))
 
 
@@ -115,7 +157,11 @@ def load_bars(symbol: str, interval: str) -> list[Bar] | None:
     df = load_bars_df(symbol, interval)
     if df is None:
         return None
-    return df_to_bars(df)
+    return df_to_bars(
+        df,
+        symbol=symbol,
+        interval_minutes=_interval_to_minutes(interval),
+    )
 
 
 def bars_to_df(bars: list[Bar]) -> pd.DataFrame:

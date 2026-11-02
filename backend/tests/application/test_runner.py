@@ -12,7 +12,7 @@ from futures_trading.common.instrument_registry import get_instrument
 from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.application.runner import run_backtest
 from futures_trading.trading.domain.model.strategy import StrategyType
-from futures_trading.trading.infrastructure.backtest.engine import BacktestConfig
+from futures_trading.trading.infrastructure.backtest.engine import BacktestCancelled, BacktestConfig
 from futures_trading.trading.infrastructure.scanner import grid_scan
 
 START = datetime(2026, 1, 5, tzinfo=UTC)
@@ -73,7 +73,7 @@ class TestRunner:
         report = run_backtest(make_config(), bars, instruments, run_id="r1")
         data = report.to_dict()
         assert data["run_id"] == "r1"
-        assert data["config"]["engine_version"] == "m4-0"
+        assert data["config"]["engine_version"] == "m4-a"
         assert "total_return_pct" in data["metrics"]
         assert "avg_loss_vs_budget_pct" in data["metrics"]  # 设计文档 7.4 王牌指标
         assert len(data["equity_curve"]) == len(bars["rb"])
@@ -96,6 +96,50 @@ class TestRunner:
         assert (
             a.metrics["total_return_pct"] != b.metrics["total_return_pct"]
         )
+
+    def test_progress_reaches_100(
+        self, bars: dict[str, list[Bar]], instruments: dict[str, object]
+    ) -> None:
+        seen: list[int] = []
+        run_backtest(
+            make_config(),
+            bars,
+            instruments,
+            run_id="progress",
+            progress_callback=seen.append,
+        )
+        assert seen
+        assert seen[-1] == 100
+        assert seen == sorted(seen)
+
+    def test_cancel_check_aborts_run(
+        self, bars: dict[str, list[Bar]], instruments: dict[str, object]
+    ) -> None:
+        cancel = {"value": False}
+
+        def on_progress(pct: int) -> None:
+            if pct >= 50:
+                cancel["value"] = True
+
+        with pytest.raises(BacktestCancelled):
+            run_backtest(
+                make_config(),
+                bars,
+                instruments,
+                run_id="cancel",
+                progress_callback=on_progress,
+                cancel_check=lambda: cancel["value"],
+            )
+
+    def test_summary_dict_excludes_large_payloads(
+        self, bars: dict[str, list[Bar]], instruments: dict[str, object]
+    ) -> None:
+        report = run_backtest(make_config(), bars, instruments, run_id="summary")
+        data = report.to_dict(include_equity=False, include_trades=False)
+        assert "equity_curve" not in data
+        assert "trades" not in data
+        assert data["equity_points"] == len(report.equity_curve)
+        assert data["trade_count"] == len(report.trades)
 
 
 class TestScanner:

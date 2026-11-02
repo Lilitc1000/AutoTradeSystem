@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from ...common.types import ZERO, Money, Price, Quantity
-from ..domain.model.instrument import Exchange, Instrument
+from ..domain.model.instrument import Exchange, Instrument, is_contract_of
 from ..domain.model.order import Offset, PriceType
 from ..domain.model.portfolio import Portfolio
 from ..domain.model.signal import Signal
@@ -78,7 +78,7 @@ class SignalPipeline:
         # 无来源合约时（实时/min1）用 Instrument.contract。
         # MainContractService（品种→当前主力）只服务**实盘下单**链路。
         contract = getattr(bar, "contract", "") or instrument.contract
-        if not contract.startswith(signal.symbol):
+        if not is_contract_of(signal.symbol, contract):
             contract = instrument.contract
 
         # ---- 组合预检（P3：策略只产意图，组合裁决）----

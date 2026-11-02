@@ -101,5 +101,12 @@ class Instrument:
 
 
 def is_contract_of(symbol: str, contract: str) -> bool:
-    """判断 contract 是否属于 symbol 品种。"""
-    return contract.startswith(symbol)
+    """判断 contract 是否属于 symbol 品种。
+
+    必须是 `{symbol}{数字}` 形式；历史行情里 TDX 的 L8（如 RBL8）或
+    tqsdk 的连续合约（KQ.m@SHFE.rb）不是可下单合约，不能参与持仓匹配/移仓。
+    """
+    if not contract.startswith(symbol):
+        return False
+    suffix = contract[len(symbol) :]
+    return bool(suffix) and suffix.isdigit()
