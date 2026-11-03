@@ -175,3 +175,12 @@ export function fmtPct(value: number | string | null | undefined): string {
   if (!Number.isFinite(num)) return "--";
   return `${num > 0 ? "+" : ""}${num.toFixed(2)}%`;
 }
+
+
+/** 行情源的 contract 可能带交易所前缀（如 CFFEX.IF2612），下单必须用纯合约代码。 */
+export function normalizeContract(value: string | null | undefined): string | null {
+  const text = (value ?? "").trim();
+  if (!text) return null;
+  const dot = text.lastIndexOf(".");
+  return dot >= 0 ? text.slice(dot + 1) : text;
+}

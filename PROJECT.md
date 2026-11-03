@@ -3,7 +3,7 @@
 期货自动交易系统：**多品种 · 多策略 · 回测实盘同构 · 无人值守全自动**。
 架构基线：DDD + port-adapter（复刻 doc_process_studio 分层约定）。
 
-> **最后更新：2026-11-03**（M4-G 止损/止盈 + 保护单管理页 + SimNow 真实触发验收）。
+> **最后更新：2026-11-03**（M4-G 止损/止盈 + 保护单管理页 + CTP 持仓快照展示）。
 > 新会话请先读 §0 上手、§4 数据管道、**§9 重复劳动预警**——这三节能避免绝大多数返工。
 
 ---
@@ -511,3 +511,15 @@ frontend/src/
   - CFFEX `IF2612`：17:00 左右在 7x24 环境开仓成交，但平仓/手工 CLOSE/CLOSE_TODAY 返回 CTP 错误 30（平仓量超过持仓）。CFFEX 正式交易时段为 9:30–11:30 / 13:00–15:15；这是非交易时段+7x24 回放仓位的限制，需正式时段用第一套环境复测，不能据此判定 CFFEX 代码错误。残留 IF 多头 1 手，需 TickTrader 手工平仓。
   - INE `sc2612`：17:00 左右开仓失败；官方 SimNow 产品页明确 7x24 支持六所（含 INE），INE 夜盘 21:00–次日02:30，当前不在可交易时段；需 21:00 后复测。INE 的 `SHFE_LIKE` 代码修复已有单测，但真实平仓未验收。
   - 结论：DCE/CZCE/GFEX 已通过；CFFEX/INE 的失败主要是测试时段不对，不能宣称全交易所验收完成；待 CFFEX 日盘、INE 夜盘分别复测。
+- 持仓展示修复（2026-11-03）：
+  - `trade_gateway` 每次对账后把 CTP 持仓快照写入 Redis `trade:broker_positions:{account_id}`（TTL 180s，含 checked_at/ok）。
+  - `/api/trading/positions` 支持 `account_id` 过滤；有柜台快照时以柜台为展示权威，同时返回 `local_positions/broker_positions/source/broker_checked_at/broker_ok`；无快照回退本地 trades 投影。
+  - 前端持仓页显示来源标签（CTP 柜台/本地投影）和对账时间；账号切换会刷新持仓。
+  - 后台 API 不直接连 CTP，避免第二交易会话；本地投影继续用于策略实例归因/PnL。
+  - 注意：这笔修复只增加“柜台快照展示”，不会自动把外部终端（TickTrader）成交回填到本地 orders/trades；如需完整回填，仍需 CTP 成交查询同步。
+  - 后续修复：`orders/trades` 查询增加 account_id 过滤；账号切换会按激活账号刷新总览实时动态；持仓页 15s 轮询兜底柜台快照。
+  - 权益：`account-summary` 支持 account_id，优先使用 trade_gateway 从 CTP 查询的 Balance/Available/CurrMargin/PositionProfit/CloseProfit；无柜台快照才回退本地估算，前端不再把本地估算强制显示为 0。
+  - K 线持仓线：原来自定义 overlay 用 `timestamp=-Infinity` 且图表初始化后未重绘；改用 klinecharts 内置 `simpleTag` 水平线，初始化/持仓变化/数据加载都会重绘。
+  - 行情 `contract` 去掉 `CFFEX.` 等交易所前缀；下单面板使用真实 contract，修复非 `2701` 合约的平仓按钮；E2E 已验证 IF2612 可平量和持仓线标记。
+  - 持仓线标签改为自定义 overlay：有效首根 bar 时间戳、整宽虚线、左侧完整“多/空N手 @均价”文字，避免右侧价格轴截断；图表初始化/行情/持仓变化都会重绘。
+  - 总览持仓行支持点击进入 `/market/{symbol}` 详情页；行内平仓按钮阻止冒泡，不会误跳转。

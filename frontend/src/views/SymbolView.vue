@@ -5,17 +5,19 @@ import { useRoute } from "vue-router";
 import { NSpace, NTag } from "naive-ui";
 import { useAccountStore } from "../stores/account";
 import { useMarketStore } from "../stores/market";
+import { useTradeAccountsStore } from "../stores/tradeAccounts";
 import KLineChart from "../components/KLineChart.vue";
 import TimeShareChart from "../components/TimeShareChart.vue";
 import OrderBook from "../components/OrderBook.vue";
 import OrderPanel from "../components/OrderPanel.vue";
-import { changeClass, fmt, fmtPct } from "../lib/order";
+import { changeClass, fmt, fmtPct, normalizeContract } from "../lib/order";
 import type { TickPoint } from "../stores/market";
 import { currentTradingDay } from "../lib/trading_sessions";
 
 const route = useRoute();
 const market = useMarketStore();
 const account = useAccountStore();
+const tradeAccounts = useTradeAccountsStore();
 
 const symbol = computed(() => String(route.params.symbol ?? "rb"));
 const PERIODS = [
@@ -142,6 +144,15 @@ const prevClose = computed(() => {
 /** 该品种持仓（下单面板可平量用）。 */
 const positions = computed(() => account.positions);
 
+/** 当前真实合约：优先行情快照 contract，其次品种当前持仓，最后回退 2701。 */
+const activeContract = computed(() => {
+  const quoted = normalizeContract(quote.value?.contract);
+  if (quoted) return quoted;
+  const held = positions.value.find((p) => p.symbol === symbol.value && Number(p.quantity) > 0);
+  if (held) return normalizeContract(held.contract) ?? held.contract;
+  return `${instrument.value?.symbol ?? symbol.value}2701`;
+});
+
 /** 持仓成本线数据：当前品种的持仓 → K 线图绘制（开仓均价 + 手数 + 方向）。 */
 const positionLines = computed(() =>
   positions.value
@@ -155,6 +166,7 @@ const positionLines = computed(() =>
 );
 
 async function _load() {
+  await tradeAccounts.load();
   await Promise.all([market.refreshQuote(symbol.value), account.refresh()]);
   if (instrument.value === null) await market.loadInstruments();
   const result = await market.loadBars(symbol.value, interval.value);
@@ -173,11 +185,19 @@ watch(symbol, () => {
   void _load();
 });
 
+function onAccountChanged() {
+  void account.refresh();
+}
+
 onMounted(() => {
   market.watchSymbol(symbol.value);
   void _load();
+  window.addEventListener("trade-account-changed", onAccountChanged);
 });
-onUnmounted(() => market.stopWatch());
+onUnmounted(() => {
+  market.stopWatch();
+  window.removeEventListener("trade-account-changed", onAccountChanged);
+});
 </script>
 
 <template>
@@ -251,7 +271,7 @@ onUnmounted(() => market.stopWatch());
           <div class="rail-title">五档盘口</div>
           <OrderBook :quote="quote" />
         </div>
-        <OrderPanel :contract="(instrument?.symbol ?? symbol) + '2701'" :quote="quote" :positions="positions" compact />
+        <OrderPanel :contract="activeContract" :quote="quote" :positions="positions" compact />
         <n-space class="rail-hint" :size="4">
           <span class="text-tertiary" style="font-size: 11px">
             下单走单一交易出口（trade_gateway），平仓自动先开先平

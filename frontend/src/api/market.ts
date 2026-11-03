@@ -33,6 +33,7 @@ export interface BarRow {
 
 export interface QuoteSnapshot {
   symbol: string;
+  contract?: string;
   ts: string;
   last: number | string;
   prev_close?: number | string | null;

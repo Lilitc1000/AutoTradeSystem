@@ -9,6 +9,17 @@ import type {
   Trade,
 } from "./types";
 
+export interface PositionsResponse {
+  positions: Position[];
+  local_positions: Position[];
+  broker_positions: Position[];
+  source: "LOCAL" | "BROKER";
+  broker_available: boolean;
+  broker_ok: boolean;
+  broker_checked_at: string | null;
+  account_id: number | null;
+}
+
 const BASE = "/api";
 
 async function get<T>(path: string): Promise<T> {
@@ -20,11 +31,25 @@ async function get<T>(path: string): Promise<T> {
 }
 
 export const api = {
-  positions: () => get<{ positions: Position[] }>("/trading/positions"),
-  orders: (status?: string) =>
-    get<{ orders: Order[] }>(`/trading/orders${status ? `?status=${status}` : ""}`),
-  trades: () => get<{ trades: Trade[] }>("/trading/trades"),
-  accountSummary: () => get<AccountSummary>("/trading/account-summary"),
+  positions: (accountId?: number | null) =>
+    get<PositionsResponse>(
+      `/trading/positions${accountId != null ? `?account_id=${accountId}` : ""}`,
+    ),
+  orders: (status?: string, accountId?: number | null) => {
+    const q = new URLSearchParams();
+    if (status) q.set("status", status);
+    if (accountId != null) q.set("account_id", String(accountId));
+    const suffix = q.toString() ? `?${q}` : "";
+    return get<{ orders: Order[] }>(`/trading/orders${suffix}`);
+  },
+  trades: (accountId?: number | null) =>
+    get<{ trades: Trade[] }>(
+      `/trading/trades${accountId != null ? `?account_id=${accountId}` : ""}`,
+    ),
+  accountSummary: (accountId?: number | null) =>
+    get<AccountSummary>(
+      `/trading/account-summary${accountId != null ? `?account_id=${accountId}` : ""}`,
+    ),
   heartbeat: () => get<{ heartbeats: Record<string, HeartbeatEntry | null> }>("/trading/heartbeat"),
   healthz: () => get<Record<string, unknown>>("/healthz"),
 };

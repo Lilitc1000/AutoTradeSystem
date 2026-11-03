@@ -65,6 +65,7 @@ from .base import ProcessBase
 ORDER_CHANNEL = "trade.order"
 STATUS_CHANNEL = "trade.order.status"
 RECONCILE_KEY = f"{settings.redis_key_prefix}:trade:reconcile"
+BROKER_POSITIONS_KEY = f"{settings.redis_key_prefix}:trade:broker_positions"
 # 账号停用后保留旧会话一段时间，用于接收切换前挂单的延迟成交回报；
 # 期间 Router 拒绝该账号的新订单，到点后再断连。
 INACTIVE_DRAIN_SECONDS = 300.0
@@ -284,6 +285,28 @@ async def _write_reconcile_status(report: object | None, error: str | None = Non
             payload = report.to_dict()  # type: ignore[attr-defined]
         await client.set(RECONCILE_KEY, json.dumps(payload, ensure_ascii=False), ex=120)
         await client.set(RECONCILE_BLOCK_KEY, "0" if payload.get("ok") else "1", ex=120)
+    finally:
+        await client.aclose()
+
+
+async def _write_broker_positions(
+    account_id: int, positions: list[dict[str, Any]], report: Any, account: dict[str, Any] | None = None
+) -> None:
+    """把柜台持仓快照写 Redis（API 展示权威账户持仓；不直接查 CTP）。"""
+    client = redis_async.from_url(settings.redis_url, decode_responses=True)
+    try:
+        payload = {
+            "account_id": account_id,
+            "checked_at": datetime.now(UTC).isoformat(),
+            "ok": bool(report.ok),
+            "positions": positions,
+            "account": account or {},
+        }
+        await client.set(
+            f"{BROKER_POSITIONS_KEY}:{account_id}",
+            json.dumps(payload, ensure_ascii=False, default=str),
+            ex=180,
+        )
     finally:
         await client.aclose()
 
@@ -696,6 +719,11 @@ class TradeGateway(ProcessBase):
             )
             session.reconciled = report.ok
             await _write_reconcile_status(report)
+            try:
+                account = await asyncio.to_thread(session.gateway.account_snapshot)
+            except Exception:  # noqa: BLE001 - 资金快照失败不影响持仓展示
+                account = {}
+            await _write_broker_positions(session.account_id, snapshot["positions"], report, account)
             if report.ok:
                 self.logger.info("账号 %s CTP 对账通过", session.account_id)
             else:

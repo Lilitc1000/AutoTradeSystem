@@ -41,7 +41,15 @@ from ..application.strategy_service import record_audit
 from ..infrastructure.messaging.bus import MessageBus
 from ..infrastructure.parquet_store import load_bars_df
 from ..infrastructure.persistence.database import database
-from ..infrastructure.persistence.models import DailyPnl, Order, Settlement, Signal, StrategyInstance, Trade
+from ..infrastructure.persistence.models import (
+    DailyPnl,
+    Order,
+    Settlement,
+    Signal,
+    StrategyInstance,
+    Trade,
+    TradeAccount,
+)
 from .auth import CurrentUser
 
 router = APIRouter(prefix="/api/trading", tags=["trading"])
@@ -143,6 +151,94 @@ async def _load_trade_dicts(account_ids: list[int] | None = None) -> list[dict[s
     return trades
 
 
+async def _broker_position_snapshot(
+    account_ids: list[int] | None,
+) -> tuple[list[dict[str, Any]], str | None, bool, bool]:
+    """读取 trade_gateway 写入的柜台持仓快照 → (positions, checked_at, ok, available)。
+
+    注意：API 不直接持有 CTP 会话；trade_gateway 是唯一交易连接。
+    """
+    if not account_ids:
+        return [], None, False, False
+    import redis.asyncio as redis
+
+    client = redis.from_url(settings.redis_url, decode_responses=True)
+    out: list[dict[str, Any]] = []
+    checked_at: str | None = None
+    ok = True
+    available = False
+    try:
+        for account_id in account_ids:
+            raw = await client.get(
+                f"{settings.redis_key_prefix}:trade:broker_positions:{account_id}"
+            )
+            if not raw:
+                continue
+            available = True
+            try:
+                payload = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            checked_at = max(checked_at or "", str(payload.get("checked_at") or "")) or None
+            ok = ok and bool(payload.get("ok"))
+            for row in payload.get("positions") or []:
+                quantity = Decimal(str(row.get("Position", "0") or "0"))
+                if quantity <= 0:
+                    continue
+                contract = str(row.get("InstrumentID", ""))
+                symbol = "".join(ch for ch in contract if not ch.isdigit())
+                direction = "SHORT" if str(row.get("PosiDirection", "2")) == "3" else "LONG"
+                avg: Decimal | None = None
+                cost = Decimal(str(row.get("PositionCost", "0") or "0"))
+                try:
+                    instrument = get_instrument(symbol, contract)
+                    if cost != 0 and quantity > 0 and instrument.multiplier > 0:
+                        avg = abs(cost) / (quantity * instrument.multiplier)
+                except KeyError:
+                    pass
+                out.append(
+                    {
+                        "id": 0,
+                        "account_id": account_id,
+                        "instance_id": "broker",
+                        "contract": contract,
+                        "symbol": symbol,
+                        "direction": direction,
+                        "quantity": _fmt(quantity),
+                        "today_quantity": _fmt(Decimal(str(row.get("TodayPosition", "0") or "0"))),
+                        "yesterday_quantity": _fmt(Decimal(str(row.get("YdPosition", "0") or "0"))),
+                        "avg_price": _fmt(avg),
+                        "updated_at": payload.get("checked_at"),
+                        "source": "BROKER",
+                    }
+                )
+    except Exception:  # noqa: BLE001 - Redis 不可用时回退本地投影
+        return [], None, False, False
+    finally:
+        await client.aclose()
+    return out, checked_at, ok, available
+
+
+async def _broker_account_snapshot(account_id: int) -> tuple[dict[str, Any] | None, str | None]:
+    """读取柜台资金快照（trade_gateway 对账时写入）。"""
+    import redis.asyncio as redis
+
+    client = redis.from_url(settings.redis_url, decode_responses=True)
+    try:
+        raw = await client.get(
+            f"{settings.redis_key_prefix}:trade:broker_positions:{account_id}"
+        )
+        if not raw:
+            return None, None
+        payload = json.loads(raw)
+        account = payload.get("account") or {}
+        return (account if account else None), payload.get("checked_at")
+    except Exception:  # noqa: BLE001
+        return None, None
+    finally:
+        await client.aclose()
+
+
 def _position_to_dict(position: DerivedPosition) -> dict[str, Any]:
     return {
         "id": 0,
@@ -155,17 +251,55 @@ def _position_to_dict(position: DerivedPosition) -> dict[str, Any]:
         "yesterday_quantity": _fmt(position.yesterday_quantity),
         "avg_price": _fmt(position.avg_price),
         "updated_at": None,
+        "source": "LOCAL",
     }
 
 
 @router.get("/positions")
 async def list_positions(
-    user: CurrentUser, instance_id: str | None = None
+    user: CurrentUser,
+    instance_id: str | None = None,
+    account_id: int | None = None,
 ) -> dict[str, object]:
-    """当前持仓（由 trades 推导，可按实例过滤；普通用户仅自己账号）。"""
-    projection = project_trades(await _load_trade_dicts(await _owned_account_ids(user)))
-    positions = [p for p in projection.positions if not instance_id or p.instance_id == instance_id]
-    return {"positions": [_position_to_dict(p) for p in positions]}
+    """当前持仓：默认展示柜台上报仓位，缺失柜台快照时回退本地成交投影。"""
+    owned = await _owned_account_ids(user)
+    if account_id is not None:
+        if owned is not None and account_id not in owned:
+            raise HTTPException(status_code=404, detail=f"交易账号 {account_id} 不存在")
+        target_ids: list[int] | None = [account_id]
+    else:
+        target_ids = owned
+    projection = project_trades(await _load_trade_dicts(target_ids))
+    local = [
+        _position_to_dict(p)
+        for p in projection.positions
+        if not instance_id or p.instance_id == instance_id
+    ]
+    broker: list[dict[str, Any]] = []
+    checked_at: str | None = None
+    broker_ok = False
+    broker_available = False
+    if instance_id is None:
+        if target_ids is None:
+            async with _session() as session:
+                snapshot_ids = list(
+                    (await session.execute(select(TradeAccount.id))).scalars().all()
+                )
+        else:
+            snapshot_ids = target_ids
+        broker, checked_at, broker_ok, broker_available = await _broker_position_snapshot(snapshot_ids)
+    # 柜台快照存在时以柜台为账户持仓权威；本地投影保留给实例归因/诊断。
+    positions = broker if broker_available else local
+    return {
+        "positions": positions,
+        "local_positions": local,
+        "broker_positions": broker,
+        "source": "BROKER" if broker_available else "LOCAL",
+        "broker_available": broker_available,
+        "broker_ok": broker_ok,
+        "broker_checked_at": checked_at,
+        "account_id": account_id,
+    }
 
 
 @router.get("/orders")
@@ -173,10 +307,15 @@ async def list_orders(
     user: CurrentUser,
     status: str | None = Query(default=None, description="PENDING/SUBMITTED/PARTIAL/FILLED/CANCELLED/REJECTED"),
     instance_id: str | None = None,
+    account_id: int | None = None,
     limit: int = Query(default=100, ge=1, le=500),
 ) -> dict[str, object]:
-    """订单列表（默认最新 100 条，可按状态/实例过滤）。"""
+    """订单列表（默认最新 100 条，可按账号/状态/实例过滤）。"""
     account_ids = await _owned_account_ids(user)
+    if account_id is not None:
+        if account_ids is not None and account_id not in account_ids:
+            raise HTTPException(status_code=404, detail=f"交易账号 {account_id} 不存在")
+        account_ids = [account_id]
     async with _session() as session:
         stmt = select(Order).order_by(Order.created_at.desc()).limit(limit)
         if account_ids is not None:
@@ -191,10 +330,16 @@ async def list_orders(
 
 @router.get("/trades")
 async def list_trades(
-    user: CurrentUser, limit: int = Query(default=100, ge=1, le=500)
+    user: CurrentUser,
+    account_id: int | None = None,
+    limit: int = Query(default=100, ge=1, le=500),
 ) -> dict[str, object]:
-    """成交明细（append-only，最新在前）。"""
+    """成交明细（append-only，最新在前；可按账号过滤）。"""
     account_ids = await _owned_account_ids(user)
+    if account_id is not None:
+        if account_ids is not None and account_id not in account_ids:
+            raise HTTPException(status_code=404, detail=f"交易账号 {account_id} 不存在")
+        account_ids = [account_id]
     async with _session() as session:
         stmt = select(Trade).order_by(Trade.ts.desc()).limit(limit)
         if account_ids is not None:
@@ -222,14 +367,13 @@ async def list_signals(
 
 
 @router.get("/account-summary")
-async def account_summary(user: CurrentUser) -> dict[str, object]:
-    """账户摘要（P1 本地估算）：权益/可用/保证金占用/风险度/盈亏。
-
-    初始资金：settings.initial_capital（ATS_INITIAL_CAPITAL，默认 100 万）。
-    权益 = 初始 + 已实现 + 浮动（按最新价）；风险度 = 保证金占用 / 权益。
-    有日切 daily_pnl 时权益/盈亏改用柜台口径（estimated=false）。
-    """
+async def account_summary(user: CurrentUser, account_id: int | None = None) -> dict[str, object]:
+    """账户摘要：优先柜台资金快照，缺失时回退本地估算。"""
     account_ids = await _owned_account_ids(user)
+    if account_id is not None:
+        if account_ids is not None and account_id not in account_ids:
+            raise HTTPException(status_code=404, detail=f"交易账号 {account_id} 不存在")
+        account_ids = [account_id]
     trades = await _load_trade_dicts(account_ids)
     projection = project_trades(trades)
     prices = await _last_prices()
@@ -257,19 +401,36 @@ async def account_summary(user: CurrentUser) -> dict[str, object]:
         equity = Decimal(pnl.equity)
         realized = Decimal(pnl.realized)
         unrealized = Decimal(pnl.unrealized)
-    risk = estimate.margin_used / equity if equity > Decimal("0") else Decimal("0")
-
+    broker_account: dict[str, Any] | None = None
+    broker_checked_at: str | None = None
+    if account_id is not None:
+        broker_account, broker_checked_at = await _broker_account_snapshot(account_id)
+    source = "LOCAL"
+    if broker_account:
+        source = "BROKER"
+        equity = Decimal(str(broker_account.get("Balance") or broker_account.get("Available") or equity))
+        available = Decimal(str(broker_account.get("Available") or (equity - estimate.margin_used)))
+        margin_used = Decimal(str(broker_account.get("CurrMargin") or "0"))
+        realized = Decimal(str(broker_account.get("CloseProfit") or "0"))
+        unrealized = Decimal(str(broker_account.get("PositionProfit") or "0"))
+    else:
+        available = equity - estimate.margin_used
+        margin_used = estimate.margin_used
+    risk = margin_used / equity if equity > Decimal("0") else Decimal("0")
     return {
         "equity": _fmt(equity),
         "realized": _fmt(realized),
         "unrealized": _fmt(unrealized),
-        "margin_used": _fmt(estimate.margin_used),
-        "available": _fmt(equity - estimate.margin_used),
+        "margin_used": _fmt(margin_used),
+        "available": _fmt(available),
         "risk_ratio": _fmt(risk),
         "position_count": len(projection.positions),
         "initial_capital": _fmt(Decimal(str(settings.initial_capital))),
         "pnl_date": pnl.date.isoformat() if pnl else None,
-        "estimated": pnl is None,  # true = 本地估算口径（无柜台日切）
+        "estimated": source == "LOCAL" and pnl is None,  # true = 无柜台日切的本地估算
+        "source": source,
+        "broker_checked_at": broker_checked_at,
+        "account_id": account_id,
     }
 
 

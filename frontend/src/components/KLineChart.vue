@@ -292,6 +292,9 @@ function _applyIndicators() {
 function _applyPositions() {
   if (!chart) return;
   for (const ov of chart.getOverlays({ name: "positionLine" })) chart.removeOverlay({ id: ov.id });
+  const firstTs = props.bars.length > 0 ? new Date(props.bars[0].ts).getTime() : NaN;
+  if (!Number.isFinite(firstTs)) return;
+  let applied = 0;
   for (const pos of props.positions ?? []) {
     if (!(pos.avg_price > 0) || !(pos.volume > 0)) continue;
     chart.createOverlay({
@@ -299,10 +302,12 @@ function _applyPositions() {
       id: `pos-${pos.contract}`,
       lock: true,
       mode: "normal",
-      points: [{ timestamp: Number.NEGATIVE_INFINITY, value: pos.avg_price }],
-      extendData: `${pos.direction === "long" ? "多" : "空"}${pos.volume}手`,
+      points: [{ timestamp: firstTs, value: pos.avg_price }],
+      extendData: `${pos.direction === "long" ? "多" : "空"}${pos.volume}手 @${pos.avg_price}`,
     });
+    applied += 1;
   }
+  if (dom.value) dom.value.dataset.positionLines = String(applied);
 }
 
 function _applyData() {
@@ -392,14 +397,31 @@ onMounted(async () => {
   registerOverlay({
     name: "positionLine",
     totalStep: 1,
-    needDefaultPointFigure: true,
-    needDefaultXAxisFigure: true,
-    needDefaultYAxisFigure: true,
-    createPointFigures: ({ coordinates }) => ({
-      type: "horizontalLine" as const,
-      attrs: { coordinates },
-      styles: { color: "#e8a13a" },
-    }),
+    needDefaultPointFigure: false,
+    needDefaultXAxisFigure: false,
+    needDefaultYAxisFigure: false,
+    createPointFigures: ({ coordinates, bounding, overlay }) => {
+      const point = coordinates[0];
+      if (!point) return [];
+      const text = String(overlay.extendData ?? "");
+      return [
+        {
+          type: "line",
+          attrs: {
+            coordinates: [
+              { x: 0, y: point.y },
+              { x: bounding.width, y: point.y },
+            ],
+          },
+          styles: { style: "dashed", color: "#e8a13a", size: 1 },
+        },
+        {
+          type: "text",
+          attrs: { x: 8, y: point.y - 5, text, align: "left", baseline: "bottom" },
+          styles: { color: "#ffffff", size: 11, weight: "bold", family: "monospace" },
+        },
+      ];
+    },
   });
   const c = init(dom.value, { styles: _styles() });
   if (!c) return;
@@ -436,6 +458,7 @@ onMounted(async () => {
   });
   chart = c;
   _applyIndicators();
+  _applyPositions();
 });
 
 watch(() => props.bars, _applyData, { deep: true });

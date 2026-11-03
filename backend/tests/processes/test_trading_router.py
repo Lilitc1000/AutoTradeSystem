@@ -80,7 +80,11 @@ async def trading_db():
 
 class TestTradingRouter:
     async def test_list_positions(self, trading_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def _no_broker(*_args):
+            return [], None, False, False
+
         monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_module, "_broker_position_snapshot", _no_broker)
         result = await trading_module.list_positions(_admin())
         assert len(result["positions"]) == 1
         pos = result["positions"][0]
@@ -88,6 +92,30 @@ class TestTradingRouter:
         assert pos["quantity"] == "3"  # Decimal → str 保精度
         assert pos["direction"] == "LONG"
         assert pos["today_quantity"] == "3"  # P1 今夕拆分（成交落在今桶）
+        assert result["source"] == "LOCAL"
+
+    async def test_list_positions_prefers_broker_snapshot(
+        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def _broker(*_args):
+            return (
+                [{
+                    "id": 0, "account_id": 1, "instance_id": "broker",
+                    "contract": "IF2612", "symbol": "IF", "direction": "LONG",
+                    "quantity": "1", "today_quantity": "1", "yesterday_quantity": "0",
+                    "avg_price": "3980", "updated_at": "2026-11-03T17:00:00+08:00",
+                    "source": "BROKER",
+                }],
+                "2026-11-03T17:00:00+08:00", True, True,
+            )
+
+        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_module, "_broker_position_snapshot", _broker)
+        result = await trading_module.list_positions(_admin(), account_id=1)
+        assert result["source"] == "BROKER"
+        assert result["positions"][0]["contract"] == "IF2612"
+        assert result["broker_ok"] is True
+        assert result["account_id"] == 1
 
     async def test_list_orders_filter_by_status(self, trading_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(trading_module, "database", trading_db)

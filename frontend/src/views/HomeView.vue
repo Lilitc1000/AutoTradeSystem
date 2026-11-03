@@ -2,16 +2,20 @@
 /** 交易主页（P1）：资金六项 + 持仓表（行内平仓）+ 信号/成交流。
  *  数据：account store（trades 推导口径）+ market store（最新价）。 */
 import { computed, h, onMounted, onUnmounted, ref } from "vue";
+import { useRouter } from "vue-router";
 import { NCard, NDataTable, NSpin, NTag, NSpace, NButton, useMessage } from "naive-ui";
 import { useAccountStore } from "../stores/account";
 import { useMarketStore } from "../stores/market";
-import { accountsApi, type TradeAccountView } from "../api/accounts";
+import { useTradeAccountsStore } from "../stores/tradeAccounts";
+import type { TradeAccountView } from "../api/accounts";
 import { placeManualOrder } from "../api/manual_order";
 import { changeClass, fmt } from "../lib/order";
 import type { Position } from "../api/types";
 
 const account = useAccountStore();
 const market = useMarketStore();
+const tradeAccounts = useTradeAccountsStore();
+const router = useRouter();
 const message = useMessage();
 
 const summary = computed(() => account.summary);
@@ -25,7 +29,7 @@ const accountsLoading = ref(true);
 const noAccount = computed(() => tradeAccount.value === null);
 /** 无真实柜台数据：未激活账号，或激活了但连不上柜台（summary 为本地估算口径）——
  *  此时资金类指标显示 0，避免把"本地估算的初始资金"当成真实权益 */
-const noRealData = computed(() => noAccount.value || !!summary.value?.estimated);
+const noRealData = computed(() => noAccount.value);
 
 /** 最近动态（成交 + 订单，带合约名）。 */
 interface FeedItem {
@@ -84,6 +88,18 @@ const enriched = computed(() =>
     return { ...p, last, pnl, margin };
   }),
 );
+
+/** 点击持仓行进入对应品种详情；行内平仓按钮不触发跳转。 */
+function positionRowProps(row: (typeof enriched.value)[number]) {
+  return {
+    style: "cursor: pointer;",
+    onClick: (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("button")) return;
+      void router.push(`/market/${encodeURIComponent(row.symbol)}`);
+    },
+  };
+}
 
 const positionColumns = [
   {
@@ -154,15 +170,33 @@ async function _closePosition(row: Position & { last: number | null }) {
   }
 }
 
+function brokerTime(value: string | null): string {
+  if (!value) return "";
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
 function _symbols() {
   return [...new Set(positions.value.map((p) => p.symbol))];
+}
+
+async function refreshAccountView() {
+  await tradeAccounts.load();
+  tradeAccount.value = tradeAccounts.accounts.find((a) => a.id === tradeAccounts.activeId) ?? null;
+  await account.refresh();
+  for (const symbol of _symbols()) void market.refreshQuote(symbol);
+}
+
+function onAccountChanged() {
+  void refreshAccountView();
 }
 
 onMounted(async () => {
   accountsLoading.value = true;
   try {
-    const accounts = (await accountsApi.list()).accounts;
-    tradeAccount.value = accounts.find((a) => a.is_active) ?? null;
+    await tradeAccounts.load();
+    tradeAccount.value = tradeAccounts.accounts.find((a) => a.id === tradeAccounts.activeId) ?? null;
   } catch {
     tradeAccount.value = null; // 账号接口失败按未登录处理（引导仍可见）
   } finally {
@@ -171,8 +205,12 @@ onMounted(async () => {
   await Promise.all([account.refresh(), market.loadInstruments()]);
   account.startStream();
   for (const symbol of _symbols()) void market.refreshQuote(symbol);
+  window.addEventListener("trade-account-changed", onAccountChanged);
 });
-onUnmounted(() => account.stopStream());
+onUnmounted(() => {
+  account.stopStream();
+  window.removeEventListener("trade-account-changed", onAccountChanged);
+});
 </script>
 
 <template>
@@ -187,6 +225,11 @@ onUnmounted(() => account.stopStream());
     <n-alert v-else-if="tradeAccount !== null" type="info" :bordered="false" class="account-guide" style="--n-padding: 6px 12px">
       当前交易账号：{{ tradeAccount.name }}（{{ tradeAccount.broker_id }} / {{ tradeAccount.user_id }}）
       <span v-if="tradeAccount.last_test_ok === false" class="text-down">（最近连接测试失败：{{ tradeAccount.last_test_msg ?? "未知原因" }}）</span>
+      <span class="source-note">
+        持仓：{{ account.positionSource === "BROKER" ? "CTP 柜台快照" : "本地成交投影（当前账号无柜台快照）" }}
+        <span v-if="account.brokerCheckedAt">（{{ brokerTime(account.brokerCheckedAt) }}）</span>
+        <span v-if="account.positionSource === 'BROKER' && !account.brokerOk" class="text-down">对账不一致</span>
+      </span>
     </n-alert>
 
       <!-- 资金六项：无真实柜台数据（未激活 或 连不上柜台=本地估算）时显示 0 -->
@@ -228,8 +271,8 @@ onUnmounted(() => account.stopStream());
       <n-card class="card" size="small">
         <template #header>
           <span>当前持仓</span>
-          <n-tag v-if="!noAccount && summary?.estimated" size="small" :bordered="false" type="warning" style="margin-left: 8px">
-            本地估算口径
+          <n-tag v-if="!noAccount" size="small" :bordered="false" :type="account.positionSource === 'BROKER' ? 'success' : 'warning'" style="margin-left: 8px">
+            {{ account.positionSource === "BROKER" ? "CTP 柜台" : "本地投影" }}
           </n-tag>
         </template>
         <template #header-extra>
@@ -239,6 +282,7 @@ onUnmounted(() => account.stopStream());
           <n-data-table
             :columns="positionColumns"
             :data="enriched"
+            :row-props="positionRowProps"
             :bordered="false"
             size="small"
             :style="{ minHeight: '120px' }"
@@ -305,6 +349,11 @@ onUnmounted(() => account.stopStream());
   align-items: center;
   gap: 8px;
   font-size: 12px;
+}
+.source-note {
+  margin-left: 10px;
+  color: var(--text-tertiary);
+  font-size: 11px;
 }
 .account-guide .guide-row {
   display: flex;

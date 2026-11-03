@@ -11,6 +11,8 @@ export interface Position {
   yesterday_quantity: string;
   avg_price: string | null;
   updated_at: string | null;
+  account_id?: number | null;
+  source?: "LOCAL" | "BROKER";
 }
 
 export interface Order {
@@ -53,6 +55,9 @@ export interface AccountSummary {
   initial_capital: string;
   pnl_date: string | null;
   estimated: boolean;
+  source?: "LOCAL" | "BROKER";
+  broker_checked_at?: string | null;
+  account_id?: number | null;
 }
 
 export interface HeartbeatEntry {

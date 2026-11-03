@@ -471,6 +471,7 @@ class CtpTradeGateway(OrderPort):
         self._front_id = 0  # 撤单定位三件套（OnRspUserLogin 记录）
         self._session_id = 0
         self._balance: Decimal = Decimal("0")
+        self._account: dict[str, Any] = {}
         self._positions: list[Any] = []
         self._account_waiter = threading.Event()
         self._deferred: list[dict[str, Any]] = []  # balance 同步轮询时缓存的回报
@@ -660,12 +661,10 @@ class CtpTradeGateway(OrderPort):
 
     # ---- 账户查询（AccountPort 由 CtpAccount 代理到此）----
 
-    def balance_snapshot(self) -> Money:
-        """查询可用资金（同步轮询，10 秒超时）。
+    def account_snapshot(self) -> dict[str, Any]:
+        """查询完整资金快照（Available/Balance/CurrMargin/PositionProfit/CloseProfit）。
 
-        balance 是 AccountPort 的同步接口——不能依赖 _consume 协程处理回报
-        （同步等待会阻塞事件循环）。故这里同步 drain 队列；遇到的非资金回报
-        存入 _deferred，由 _consume 后续处理（不丢回报）。
+        同步轮询，10 秒超时；与 balance_snapshot 共用 drain 逻辑。
         """
         if self._worker is None or not self._ready.is_set():
             raise RuntimeError("交易会话未就绪")
@@ -679,10 +678,17 @@ class CtpTradeGateway(OrderPort):
             if not isinstance(item, dict):
                 continue
             if item.get("type") == ACCOUNT:
-                self._balance = Decimal(str((item.get("data") or {}).get("Available", "0")))
-                return Money(self._balance)
+                data = item.get("data") or {}
+                self._account = dict(data)
+                self._balance = Decimal(str(data.get("Available", "0")))
+                return dict(self._account)
             self._deferred.append(item)  # 委托/成交回报延后处理，不丢
-        return Money(self._balance)
+        return dict(self._account)
+
+    def balance_snapshot(self) -> Money:
+        """查询可用资金（同步轮询，10 秒超时）。"""
+        account = self.account_snapshot()
+        return Money(Decimal(str(account.get("Available", self._balance) or "0")))
 
     def position_snapshot(self) -> list[Any]:
         """查询持仓（同步轮询，10 秒超时；同 balance_snapshot 的理由）。"""
@@ -1021,6 +1027,7 @@ class CtpTradeGateway(OrderPort):
 
     def _on_account(self, payload: dict[str, Any]) -> None:
         """资金快照回报（balance_snapshot 等待它）。"""
+        self._account = dict(payload)
         self._balance = Decimal(str(payload.get("Available", "0")))
         self._account_waiter.set()
 

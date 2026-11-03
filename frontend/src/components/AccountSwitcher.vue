@@ -20,6 +20,7 @@ async function onSwitch(id: number) {
   try {
     await accountsApi.activate(id);
     await store.load();
+    window.dispatchEvent(new Event("trade-account-changed"));
     message.success("已切换激活交易账号（交易网关将自动重连）");
   } catch (e) {
     message.error(e instanceof Error ? e.message : String(e));
