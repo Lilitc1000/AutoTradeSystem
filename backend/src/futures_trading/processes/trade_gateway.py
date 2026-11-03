@@ -834,23 +834,30 @@ class TradeGateway(ProcessBase):
                     row.instance_id, row.contract, row.position_direction
                 )
             else:
-                positions = await asyncio.to_thread(session.gateway.position_snapshot)
+                # CTP 持仓查询可能短暂滞后（TickTrader 也会先显示 0）；重试几次
+                # 再判定无持仓，避免把真实保护单误标 REJECTED。
                 wanted = "LONG" if row.position_direction == "LONG" else "SHORT"
-                relevant = [
-                    item
-                    for item in positions
-                    if str(item.get("InstrumentID", "")) == row.contract
-                    and _position_direction(item) == wanted
-                ]
-                total = sum((Decimal(str(item.get("Position", "0") or 0)) for item in relevant), Decimal("0"))
-                today = sum(
-                    (Decimal(str(item.get("TodayPosition", "0") or 0)) for item in relevant),
-                    Decimal("0"),
-                )
-                yesterday = sum(
-                    (Decimal(str(item.get("YdPosition", "0") or 0)) for item in relevant),
-                    Decimal("0"),
-                )
+                total = today = yesterday = Decimal("0")
+                for attempt in range(3):
+                    positions = await asyncio.to_thread(session.gateway.position_snapshot)
+                    relevant = [
+                        item
+                        for item in positions
+                        if str(item.get("InstrumentID", "")) == row.contract
+                        and _position_direction(item) == wanted
+                    ]
+                    total = sum((Decimal(str(item.get("Position", "0") or 0)) for item in relevant), Decimal("0"))
+                    today = sum(
+                        (Decimal(str(item.get("TodayPosition", "0") or 0)) for item in relevant),
+                        Decimal("0"),
+                    )
+                    yesterday = sum(
+                        (Decimal(str(item.get("YdPosition", "0") or 0)) for item in relevant),
+                        Decimal("0"),
+                    )
+                    if total > 0 or attempt == 2:
+                        break
+                    await asyncio.sleep(0.5)
             if total <= 0:
                 await mark_triggered_result(
                     row.id, status="REJECTED", error="触发时无持仓"

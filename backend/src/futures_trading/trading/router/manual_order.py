@@ -13,6 +13,7 @@ CLOSE；可平不足 400（返回可平量）。显式 CLOSE_TODAY/CLOSE_YESTERD
 
 from __future__ import annotations
 
+import json
 from decimal import Decimal
 from typing import Any
 from uuid import uuid4
@@ -22,10 +23,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from ...common.instrument_registry import get_instrument
+from ...common.settings import settings
 from ...common.types import Price, Quantity
 from ..application.account_service import AccountService
 from ..application.dtos import OrderCommand
-from ..application.projections import project_trades, split_close_plans
+from ..application.projections import DerivedPosition, project_trades, split_close_plans
 from ..domain.model.instrument import SHFE_LIKE_EXCHANGES
 from ..domain.model.order import Direction, Offset, PriceType
 from ..infrastructure.messaging.bus import MessageBus
@@ -54,10 +56,13 @@ class ManualOrderIn(BaseModel):
     trail_distance: Decimal | None = Field(default=None, gt=0)
 
 
-async def _account_positions() -> list[Any]:
+async def _account_positions(account_id: int | None = None) -> list[Any]:
     """账户级净持仓（跨实例，CTP 视角不分策略实例）。"""
     async with database.session() as session:
-        result = await session.execute(select(Trade, Order).join(Order, Trade.order_pk == Order.id).order_by(Trade.ts))
+        stmt = select(Trade, Order).join(Order, Trade.order_pk == Order.id).order_by(Trade.ts)
+        if account_id is not None:
+            stmt = stmt.where(Order.account_id == account_id)
+        result = await session.execute(stmt)
         rows = result.all()
     trades: list[dict[str, object]] = [
         {
@@ -73,6 +78,47 @@ async def _account_positions() -> list[Any]:
         for trade, order in rows
     ]
     return list(project_trades(trades).positions)
+
+
+async def _broker_positions(account_id: int | None) -> tuple[list[DerivedPosition], bool]:
+    """读取交易出口写入的 CTP 柜台持仓快照；available=False 表示没有快照。"""
+    if account_id is None:
+        return [], False
+    import redis.asyncio as redis
+
+    client = redis.from_url(settings.redis_url, decode_responses=True)
+    try:
+        raw = await client.get(
+            f"{settings.redis_key_prefix}:trade:broker_positions:{account_id}"
+        )
+        if not raw:
+            return [], False
+        payload = json.loads(raw)
+        out: list[DerivedPosition] = []
+        for row in payload.get("positions") or []:
+            quantity = Decimal(str(row.get("Position", "0") or "0"))
+            if quantity <= 0:
+                continue
+            contract = str(row.get("InstrumentID", ""))
+            symbol = "".join(ch for ch in contract if not ch.isdigit())
+            direction = "SHORT" if str(row.get("PosiDirection", "2")) == "3" else "LONG"
+            out.append(
+                DerivedPosition(
+                    instance_id="broker",
+                    contract=contract,
+                    symbol=symbol,
+                    direction=direction,
+                    quantity=quantity,
+                    today_quantity=Decimal(str(row.get("TodayPosition", "0") or "0")),
+                    yesterday_quantity=Decimal(str(row.get("YdPosition", "0") or "0")),
+                    avg_price=None,
+                )
+            )
+        return out, True
+    except Exception:  # noqa: BLE001 - Redis/快照异常回退本地投影
+        return [], False
+    finally:
+        await client.aclose()
 
 
 @router.post("/orders")
@@ -115,7 +161,11 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
     # 2) 平仓计划：CLOSE 自动拆分（先开先平）；显式平今/平昨原样透传
     plans: list[tuple[Offset, Decimal]]
     if payload.offset == "CLOSE":
-        positions = await _account_positions()
+        positions = await _account_positions(account_id)
+        broker_positions, broker_available = await _broker_positions(account_id)
+        if broker_available:
+            # 柜台快照是账户持仓权威；本地可能缺少 TickTrader/外部终端的成交。
+            positions = broker_positions
         plans = split_close_plans(
             contract=payload.contract,
             close_direction=payload.direction,
