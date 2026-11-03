@@ -25,6 +25,7 @@ from sqlalchemy import select
 
 from ...common.instrument_registry import get_instrument, known_symbols
 from ...common.settings import settings
+from ..application.account_service import AccountService
 from ..application.projections import (
     DerivedPosition,
     estimate_account,
@@ -40,7 +41,7 @@ from ..application.strategy_service import record_audit
 from ..infrastructure.messaging.bus import MessageBus
 from ..infrastructure.parquet_store import load_bars_df
 from ..infrastructure.persistence.database import database
-from ..infrastructure.persistence.models import DailyPnl, Order, Settlement, Signal, Trade
+from ..infrastructure.persistence.models import DailyPnl, Order, Settlement, Signal, StrategyInstance, Trade
 from .auth import CurrentUser
 
 router = APIRouter(prefix="/api/trading", tags=["trading"])
@@ -51,6 +52,18 @@ def _fmt(value: Decimal | None) -> str | None:
     if value is None:
         return None
     return format(value.normalize(), "f")
+
+
+async def _owned_account_ids(user: CurrentUser) -> list[int] | None:
+    """普通用户 → 自己的账号 ids；管理员 → None（不过滤）。"""
+    if user.role == "admin":
+        return None
+    rows = await AccountService().list_accounts(owner_id=user.id, is_admin=False)
+    return [int(row["id"]) for row in rows]
+
+
+def _is_admin(user: CurrentUser) -> bool:
+    return user.role == "admin"
 
 
 def _row_to_dict(row: Any) -> dict[str, Any]:
@@ -105,14 +118,13 @@ async def _last_prices() -> dict[str, Decimal]:
     return prices
 
 
-async def _load_trade_dicts() -> list[dict[str, Any]]:
+async def _load_trade_dicts(account_ids: list[int] | None = None) -> list[dict[str, Any]]:
     """trades JOIN orders → projections 输入 dict 列表（按 ts 正序）。"""
     async with _session() as session:
-        result = await session.execute(
-            select(Trade, Order)
-            .join(Order, Trade.order_pk == Order.id)
-            .order_by(Trade.ts)
-        )
+        stmt = select(Trade, Order).join(Order, Trade.order_pk == Order.id).order_by(Trade.ts)
+        if account_ids is not None:
+            stmt = stmt.where(Order.account_id.in_(account_ids))
+        result = await session.execute(stmt)
         rows = result.all()
     trades: list[dict[str, Any]] = []
     for trade, order in rows:
@@ -147,22 +159,28 @@ def _position_to_dict(position: DerivedPosition) -> dict[str, Any]:
 
 
 @router.get("/positions")
-async def list_positions(instance_id: str | None = None) -> dict[str, object]:
-    """当前持仓（由 trades 推导，可按实例过滤；含今夕拆分——P1）。"""
-    projection = project_trades(await _load_trade_dicts())
+async def list_positions(
+    user: CurrentUser, instance_id: str | None = None
+) -> dict[str, object]:
+    """当前持仓（由 trades 推导，可按实例过滤；普通用户仅自己账号）。"""
+    projection = project_trades(await _load_trade_dicts(await _owned_account_ids(user)))
     positions = [p for p in projection.positions if not instance_id or p.instance_id == instance_id]
     return {"positions": [_position_to_dict(p) for p in positions]}
 
 
 @router.get("/orders")
 async def list_orders(
+    user: CurrentUser,
     status: str | None = Query(default=None, description="PENDING/SUBMITTED/PARTIAL/FILLED/CANCELLED/REJECTED"),
     instance_id: str | None = None,
     limit: int = Query(default=100, ge=1, le=500),
 ) -> dict[str, object]:
     """订单列表（默认最新 100 条，可按状态/实例过滤）。"""
+    account_ids = await _owned_account_ids(user)
     async with _session() as session:
         stmt = select(Order).order_by(Order.created_at.desc()).limit(limit)
+        if account_ids is not None:
+            stmt = stmt.where(Order.account_id.in_(account_ids))
         if status:
             stmt = stmt.where(Order.status == status.upper())
         if instance_id:
@@ -172,32 +190,47 @@ async def list_orders(
 
 
 @router.get("/trades")
-async def list_trades(limit: int = Query(default=100, ge=1, le=500)) -> dict[str, object]:
+async def list_trades(
+    user: CurrentUser, limit: int = Query(default=100, ge=1, le=500)
+) -> dict[str, object]:
     """成交明细（append-only，最新在前）。"""
+    account_ids = await _owned_account_ids(user)
     async with _session() as session:
         stmt = select(Trade).order_by(Trade.ts.desc()).limit(limit)
+        if account_ids is not None:
+            stmt = stmt.join(Order, Trade.order_pk == Order.id).where(
+                Order.account_id.in_(account_ids)
+            )
         rows = (await session.execute(stmt)).scalars().all()
     return {"trades": [_row_to_dict(r) for r in rows]}
 
 
 @router.get("/signals")
-async def list_signals(limit: int = Query(default=50, ge=1, le=200)) -> dict[str, object]:
-    """信号历史（最新在前）。"""
+async def list_signals(
+    user: CurrentUser, limit: int = Query(default=50, ge=1, le=200)
+) -> dict[str, object]:
+    """信号历史（最新在前）；普通用户仅自己的策略实例。"""
     async with _session() as session:
         stmt = select(Signal).order_by(Signal.id.desc()).limit(limit)
+        if not _is_admin(user):
+            owned_instances = select(StrategyInstance.instance_id).where(
+                StrategyInstance.owner_id == user.id
+            )
+            stmt = stmt.where(Signal.instance_id.in_(owned_instances))
         rows = (await session.execute(stmt)).scalars().all()
     return {"signals": [_row_to_dict(r) for r in rows]}
 
 
 @router.get("/account-summary")
-async def account_summary() -> dict[str, object]:
+async def account_summary(user: CurrentUser) -> dict[str, object]:
     """账户摘要（P1 本地估算）：权益/可用/保证金占用/风险度/盈亏。
 
     初始资金：settings.initial_capital（ATS_INITIAL_CAPITAL，默认 100 万）。
     权益 = 初始 + 已实现 + 浮动（按最新价）；风险度 = 保证金占用 / 权益。
     有日切 daily_pnl 时权益/盈亏改用柜台口径（estimated=false）。
     """
-    trades = await _load_trade_dicts()
+    account_ids = await _owned_account_ids(user)
+    trades = await _load_trade_dicts(account_ids)
     projection = project_trades(trades)
     prices = await _last_prices()
     estimate = estimate_account(
@@ -209,6 +242,11 @@ async def account_summary() -> dict[str, object]:
 
     async with _session() as session:
         pnl_stmt = select(DailyPnl).order_by(DailyPnl.date.desc()).limit(1)
+        if account_ids is not None:
+            owned_instances = select(StrategyInstance.instance_id).where(
+                StrategyInstance.owner_id == user.id
+            )
+            pnl_stmt = pnl_stmt.where(DailyPnl.instance_id.in_(owned_instances))
         pnl = (await session.execute(pnl_stmt)).scalars().first()
 
     equity = estimate.equity
@@ -362,21 +400,28 @@ async def import_settlement_csv(payload: SettlementCsvIn, user: CurrentUser) -> 
 
 
 @router.get("/settlements")
-async def list_settlements(limit: int = Query(default=50, ge=1, le=200)) -> dict[str, object]:
+async def list_settlements(
+    user: CurrentUser, limit: int = Query(default=50, ge=1, le=200)
+) -> dict[str, object]:
+    account_ids = await _owned_account_ids(user)
     async with _session() as session:
-        rows = (
-            await session.execute(select(Settlement).order_by(Settlement.date.desc()).limit(limit))
-        ).scalars().all()
+        stmt = select(Settlement).order_by(Settlement.date.desc()).limit(limit)
+        if account_ids is not None:
+            sources = [f"ctp:{account_id}" for account_id in account_ids]
+            stmt = stmt.where(Settlement.source.in_(sources))
+        rows = (await session.execute(stmt)).scalars().all()
     return {"settlements": [_row_to_dict(row) for row in rows]}
 
 
 @router.get("/reconciliation")
-async def reconciliation_status() -> dict[str, object]:
+async def reconciliation_status(user: CurrentUser) -> dict[str, object]:
     """交易出口最近一次 CTP 持仓/委托/成交对账结果（M4-E A）。
 
     trade_gateway 每 60s 写入 Redis；对账未通过时会阻断报单。未知表示
     交易出口尚未完成首次对账或 Redis 状态已过期。
     """
+    if not _is_admin(user):
+        raise HTTPException(status_code=403, detail="仅管理员可查看全局对账状态")
     import redis.asyncio as redis
 
     from ...common.settings import settings
@@ -393,13 +438,15 @@ async def reconciliation_status() -> dict[str, object]:
 
 
 @router.get("/heartbeat")
-async def worker_heartbeat() -> dict[str, object]:
+async def worker_heartbeat(user: CurrentUser) -> dict[str, object]:
     """三 worker 心跳快照。
 
     key 与 ProcessBase/strategy_core 写入侧一致：
     `{prefix}:proc:{name}:hb`（时间戳，TTL 15s）+ `:mem`（RSS KB）。
     此前误用 `heartbeat:{name}` 导致前端全显离线（实修）。
     """
+    if not _is_admin(user):
+        raise HTTPException(status_code=403, detail="仅管理员可查看全局进程心跳")
     import redis.asyncio as redis
 
     from ...common.settings import settings

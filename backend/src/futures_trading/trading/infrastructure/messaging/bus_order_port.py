@@ -80,4 +80,5 @@ def command_to_payload(command: OrderCommand) -> dict[str, object]:
         "price_type": str(command.price_type),
         "limit_price": str(command.limit_price) if command.limit_price is not None else None,
         "signal_id": command.signal_id,
+        "account_id": command.account_id,
     }

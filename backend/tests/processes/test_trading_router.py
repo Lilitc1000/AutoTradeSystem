@@ -23,6 +23,10 @@ from futures_trading.trading.router import trading as trading_module
 pytestmark = pytest.mark.asyncio
 
 
+def _admin() -> models.WebUser:
+    return models.WebUser(id=1, username="admin", password_hash="x", role="admin")
+
+
 @pytest.fixture
 async def trading_db():
     """建表 + 造交易域数据（trades 推导口径）；无 PG 时跳过。"""
@@ -77,7 +81,7 @@ async def trading_db():
 class TestTradingRouter:
     async def test_list_positions(self, trading_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(trading_module, "database", trading_db)
-        result = await trading_module.list_positions()
+        result = await trading_module.list_positions(_admin())
         assert len(result["positions"]) == 1
         pos = result["positions"][0]
         assert pos["contract"] == "rb2701"
@@ -87,13 +91,13 @@ class TestTradingRouter:
 
     async def test_list_orders_filter_by_status(self, trading_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(trading_module, "database", trading_db)
-        result = await trading_module.list_orders(status="filled", instance_id=None, limit=100)
+        result = await trading_module.list_orders(_admin(), status="filled", instance_id=None, limit=100)
         assert len(result["orders"]) == 1
         assert result["orders"][0]["status"] == "FILLED"
 
     async def test_account_summary(self, trading_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(trading_module, "database", trading_db)
-        result = await trading_module.account_summary()
+        result = await trading_module.account_summary(_admin())
         assert result["equity"] == "101900"
         assert result["realized"] == "1200"
         assert result["pnl_date"] is not None
@@ -109,7 +113,7 @@ class TestTradingRouter:
         async with trading_db.engine.begin() as conn:
             await conn.execute(text("DELETE FROM daily_pnl"))
         monkeypatch.setattr(trading_module, "database", trading_db)
-        result = await trading_module.account_summary()
+        result = await trading_module.account_summary(_admin())
         assert result["estimated"] is True
         assert Decimal(result["equity"]) > Decimal("0")
 

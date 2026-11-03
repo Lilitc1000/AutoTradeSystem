@@ -79,6 +79,7 @@ async def create(payload: StrategyCreate, user: CurrentUser) -> dict[str, Any]:
             universe=payload.universe,
             params=payload.params,
             owner_id=user.id,
+            is_admin=_admin(user),
         )
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -108,6 +109,7 @@ async def start(instance_id: str, user: CurrentUser) -> dict[str, Any]:
             actor_id=user.id,
             actor_name=user.username,
             is_admin=_admin(user),
+            live_enabled=_admin(user) or bool(user.live_enabled),
         )
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -185,6 +187,7 @@ async def new_instance(
             capital_slice=payload.capital_slice,
             owner_id=user.id,
             is_admin=_admin(user),
+            live_enabled=_admin(user) or bool(user.live_enabled),
         )
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

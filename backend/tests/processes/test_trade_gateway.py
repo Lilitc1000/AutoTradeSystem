@@ -6,7 +6,17 @@ import asyncio
 from decimal import Decimal
 from typing import Any
 
-from futures_trading.processes.trade_gateway import _consume_orders, _payload_to_command
+import pytest
+
+from futures_trading.processes.trade_gateway import (
+    INACTIVE_DRAIN_SECONDS,
+    GatewaySession,
+    TradeGateway,
+    _AccountRouter,
+    _consume_orders,
+    _payload_to_command,
+    _ScopedBus,
+)
 from futures_trading.trading.application.dtos import OrderCommand
 from futures_trading.trading.domain.model.order import Direction, Offset, PriceType
 
@@ -127,3 +137,120 @@ async def test_dry_run_does_not_execute() -> None:
     bus = FakeBus([("trade.order", PAYLOAD)])
     await _consume_orders(None, bus, __import__("logging").getLogger("test"), dry_run=True)
     assert bus.published == []
+
+
+class _RouterSession:
+    def __init__(self, account_id: int, *, reconciled: bool = True) -> None:
+        self.account_id = account_id
+        self.reconciled = reconciled
+        self.active = True
+        self.executed: list[OrderCommand] = []
+
+        class _Exec:
+            def __init__(self, owner: _RouterSession) -> None:
+                self.owner = owner
+
+            async def execute(self, command: OrderCommand) -> Any:
+                self.owner.executed.append(command)
+                from futures_trading.trading.application.execution import ExecutionResult
+
+                return ExecutionResult(
+                    requested=command.quantity,
+                    filled=command.quantity,
+                    remaining=Decimal("0"),
+                    attempts=1,
+                    avg_price=Decimal("1"),
+                    completed=True,
+                )
+
+        self.executor = _Exec(self)
+
+
+async def test_account_router_routes_by_account_id() -> None:
+    sessions = {7: _RouterSession(7), 8: _RouterSession(8)}
+    prepared: list[str] = []
+
+    async def prepare(symbol: str) -> None:
+        prepared.append(symbol)
+
+    router = _AccountRouter(sessions, prepare)
+    command = _payload_to_command({**PAYLOAD, "account_id": 8})
+    await router.execute(command)
+    assert sessions[7].executed == []
+    assert sessions[8].executed[0].account_id == 8
+    assert prepared == ["rb"]
+
+
+async def test_account_router_rejects_missing_or_unreconciled() -> None:
+    sessions = {7: _RouterSession(7, reconciled=False)}
+    router = _AccountRouter(sessions, lambda _s: asyncio.sleep(0))
+    with pytest.raises(RuntimeError, match="缺少 account_id"):
+        await router.execute(_payload_to_command(PAYLOAD))
+    with pytest.raises(RuntimeError, match="对账未通过"):
+        await router.execute(_payload_to_command({**PAYLOAD, "account_id": 7}))
+
+
+async def test_account_router_rejects_draining_account() -> None:
+    session = _RouterSession(7)
+    session.active = False
+    router = _AccountRouter({7: session}, lambda _s: asyncio.sleep(0))
+    with pytest.raises(RuntimeError, match="已停用"):
+        await router.execute(_payload_to_command({**PAYLOAD, "account_id": 7}))
+
+
+class _CaptureBus:
+    def __init__(self) -> None:
+        self.published: list[tuple[str, dict[str, Any]]] = []
+
+    async def publish(self, channel: str, payload: dict[str, Any]) -> None:
+        self.published.append((channel, payload))
+
+
+async def test_scoped_bus_keeps_delayed_fill_account_id() -> None:
+    """旧账号停用后到达的 trade.fill 必须保留原 account_id。"""
+    parent = _CaptureBus()
+    scoped = _ScopedBus(parent, 7)  # type: ignore[arg-type]
+    await scoped.publish("trade.fill", {"order_id": "old-order"})
+    await scoped.publish("trade.order.status", {"status": "FILLED"})
+    assert parent.published[0][1]["account_id"] == 7
+    assert "account_id" not in parent.published[1][1]
+
+
+class _StopGateway:
+    def __init__(self) -> None:
+        self.stopped = False
+
+    async def stop(self) -> None:
+        self.stopped = True
+
+
+async def test_deactivated_session_is_drained_before_stop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gateway = TradeGateway([], dry_run=True)
+    fake_gateway = _StopGateway()
+    session = GatewaySession(
+        account_id=7,
+        owner_id=1,
+        user_id="u",
+        gateway=fake_gateway,
+        executor=None,
+        deactivated_at=asyncio.get_running_loop().time(),
+    )
+    session.active = False
+    sessions = {7: session}
+
+    async def no_configs() -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(gateway, "_active_configs", no_configs)
+    try:
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # type: ignore[arg-type]
+        assert 7 in sessions  # drain 窗口内保留旧会话
+        assert fake_gateway.stopped is False
+        session.deactivated_at = asyncio.get_running_loop().time() - INACTIVE_DRAIN_SECONDS - 1
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # type: ignore[arg-type]
+        assert 7 not in sessions
+        assert fake_gateway.stopped is True
+    finally:
+        gateway._quote_redis.close()

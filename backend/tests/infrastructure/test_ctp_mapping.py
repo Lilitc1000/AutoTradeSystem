@@ -30,7 +30,7 @@ class TestEnumMapping:
         assert mapping.ctp_to_order_status("1") is OrderStatus.PARTIAL
         assert mapping.ctp_to_order_status("2") is OrderStatus.SUBMITTED
         assert mapping.ctp_to_order_status("3") is OrderStatus.CANCELLED
-        assert mapping.ctp_to_order_status("5") is OrderStatus.PENDING
+        assert mapping.ctp_to_order_status("5") is OrderStatus.CANCELLED
         # 报单被拒绝优先于状态位
         assert mapping.ctp_to_order_status("2", "4") is OrderStatus.REJECTED
 

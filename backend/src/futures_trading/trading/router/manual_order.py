@@ -23,6 +23,7 @@ from sqlalchemy import select
 
 from ...common.instrument_registry import get_instrument
 from ...common.types import Price, Quantity
+from ..application.account_service import AccountService
 from ..application.dtos import OrderCommand
 from ..application.projections import project_trades, split_close_plans
 from ..domain.model.instrument import Exchange
@@ -84,6 +85,15 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
     if payload.price_type == "MARKET" and payload.limit_price is not None:
         raise HTTPException(status_code=400, detail="市价单不带限价（由出口侧按对手价转换）")
 
+    # 测试里的轻量 user 可能无主键；真实登录用户必须先有本用户激活账号。
+    account_id = (
+        await AccountService().get_active_id(owner_id=user.id)
+        if getattr(user, "id", None) is not None
+        else None
+    )
+    if getattr(user, "id", None) is not None and account_id is None:
+        raise HTTPException(status_code=409, detail="当前用户没有激活交易账号，请先在交易账号页激活")
+
     direction = Direction(payload.direction)
 
     # 2) 平仓计划：CLOSE 自动拆分（先开先平）；显式平今/平昨原样透传
@@ -131,6 +141,7 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
                     "price_type": payload.price_type,
                     "limit_price": str(payload.limit_price) if payload.limit_price is not None else None,
                     "signal_id": signal_id,
+                    "account_id": account_id,
                     "plans": [[offset.value, format(lots.normalize(), "f")] for offset, lots in plans],
                 },
             )
@@ -151,6 +162,7 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
                 price_type=PriceType(payload.price_type),
                 limit_price=Price(payload.limit_price) if payload.limit_price is not None else None,
                 signal_id=signal_id,
+                account_id=account_id,
             )
             await bus.publish_order_command(command_to_payload(command))  # type: ignore[arg-type]
             published.append({"offset": offset.value, "quantity": format(lots.normalize(), "f")})

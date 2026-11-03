@@ -94,7 +94,9 @@ class StrategyVersion(Base):
     __tablename__ = "strategy_versions"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    strategy_pk: Mapped[int] = mapped_column(ForeignKey("strategies.id"), nullable=False)
+    strategy_pk: Mapped[int] = mapped_column(
+        ForeignKey("strategies.id", ondelete="CASCADE"), nullable=False
+    )
     version: Mapped[int] = mapped_column(Integer, nullable=False)
     params: Mapped[dict] = mapped_column(JSONB, nullable=False)
     code: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -122,9 +124,11 @@ class StrategyInstance(Base):
     owner_id: Mapped[int | None] = mapped_column(
         ForeignKey("web_users.id", ondelete="CASCADE"), nullable=True, index=True
     )
-    strategy_pk: Mapped[int] = mapped_column(ForeignKey("strategies.id"), nullable=False)
+    strategy_pk: Mapped[int] = mapped_column(
+        ForeignKey("strategies.id", ondelete="CASCADE"), nullable=False
+    )
     strategy_version_pk: Mapped[int | None] = mapped_column(
-        ForeignKey("strategy_versions.id"), nullable=True
+        ForeignKey("strategy_versions.id", ondelete="CASCADE"), nullable=True
     )
     param_version: Mapped[int] = mapped_column(Integer, nullable=False)
     mode: Mapped[str] = mapped_column(String(16), nullable=False, default="SHADOW")
@@ -191,6 +195,9 @@ class Order(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     order_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
     idempotency_key: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    account_id: Mapped[int | None] = mapped_column(
+        ForeignKey("trade_accounts.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     instance_id: Mapped[str] = mapped_column(String(64), nullable=False)
     signal_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     contract: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -327,7 +334,9 @@ class BacktestTrade(Base):
     __tablename__ = "backtest_trades"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    run_pk: Mapped[int] = mapped_column(ForeignKey("backtest_runs.id"), nullable=False)
+    run_pk: Mapped[int] = mapped_column(
+        ForeignKey("backtest_runs.id", ondelete="CASCADE"), nullable=False
+    )
     symbol: Mapped[str] = mapped_column(String(32), nullable=False, default="")
     contract: Mapped[str] = mapped_column(String(32), nullable=False)
     direction: Mapped[str] = mapped_column(String(8), nullable=False)
@@ -374,6 +383,7 @@ __all__ = [
     "AuditLog",
     "TradeAccount",
     "WebUser",
+    "UserQuota",
 ]
 
 
@@ -388,6 +398,9 @@ class TradeAccount(Base):
     __tablename__ = "trade_accounts"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("web_users.id", ondelete="CASCADE"), nullable=True, index=True
+    )
     name: Mapped[str] = mapped_column(String(64), nullable=False)
     broker_id: Mapped[str] = mapped_column(String(16), nullable=False, default="9999")
     user_id: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -424,8 +437,32 @@ class WebUser(Base):
     username: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
     password_hash: Mapped[str] = mapped_column(Text, nullable=False)
     role: Mapped[str] = mapped_column(String(16), nullable=False, default="admin")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+    live_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    token_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class UserQuota(Base):
+    """用户资源配额（M4-F-1；管理员可调整，未建行时使用默认值）。"""
+
+    __tablename__ = "user_quotas"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("web_users.id", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    max_strategies: Mapped[int] = mapped_column(Integer, nullable=False, default=20)
+    max_versions_per_strategy: Mapped[int] = mapped_column(Integer, nullable=False, default=50)
+    max_instances: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
+    max_live_instances: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    max_daily_backtests: Mapped[int] = mapped_column(Integer, nullable=False, default=20)
+    max_symbols_per_instance: Mapped[int] = mapped_column(Integer, nullable=False, default=10)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
 
 
 # ---------------------------------------------------------------- 用户偏好（指标参数等，per-user 服务端持久化）

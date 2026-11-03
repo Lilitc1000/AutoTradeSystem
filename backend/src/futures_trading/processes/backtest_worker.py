@@ -22,6 +22,7 @@ from ..trading.application.backtest_service import (
     mark_cancelled,
     recover_interrupted,
     run_job,
+    run_sandboxed_strategy_job,
 )
 from ..trading.infrastructure.backtest.engine import BacktestCancelled
 from .base import ProcessBase
@@ -62,7 +63,10 @@ class BacktestWorker(ProcessBase):
                 continue
             self.logger.info("开始回测 %s", run_id)
             try:
-                report = await asyncio.to_thread(run_job, run_id, raw)
+                if raw.get("strategy_code"):
+                    report = await asyncio.to_thread(run_sandboxed_strategy_job, run_id, raw)
+                else:
+                    report = await asyncio.to_thread(run_job, run_id, raw)
                 status = await finish_run(run_id, report)
             except BacktestCancelled:
                 try:

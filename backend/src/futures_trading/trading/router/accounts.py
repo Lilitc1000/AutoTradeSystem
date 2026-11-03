@@ -14,6 +14,7 @@ from sqlalchemy.exc import IntegrityError
 
 from ..application.account_service import AccountService
 from ..infrastructure.messaging.bus import MessageBus
+from .auth import CurrentUser
 
 router = APIRouter(prefix="/api/accounts", tags=["accounts"])
 
@@ -46,15 +47,25 @@ def _not_found(exc: KeyError) -> HTTPException:
     return HTTPException(status_code=404, detail=str(exc))
 
 
+def _is_admin(user: CurrentUser) -> bool:
+    return user.role == "admin"
+
+
 @router.get("")
-async def list_accounts() -> dict[str, Any]:
-    return {"accounts": await _service.list_accounts()}
+async def list_accounts(user: CurrentUser) -> dict[str, Any]:
+    return {
+        "accounts": await _service.list_accounts(
+            owner_id=user.id, is_admin=_is_admin(user)
+        )
+    }
 
 
 @router.post("")
-async def create_account(payload: AccountIn) -> dict[str, Any]:
+async def create_account(payload: AccountIn, user: CurrentUser) -> dict[str, Any]:
     try:
-        created: dict[str, Any] = await _service.create_account(payload.model_dump())
+        created: dict[str, Any] = await _service.create_account(
+            payload.model_dump(), owner_id=user.id
+        )
     except IntegrityError as exc:
         raise HTTPException(
             status_code=409,
@@ -64,9 +75,16 @@ async def create_account(payload: AccountIn) -> dict[str, Any]:
 
 
 @router.put("/{account_id}")
-async def update_account(account_id: int, payload: AccountPatch) -> dict[str, Any]:
+async def update_account(
+    account_id: int, payload: AccountPatch, user: CurrentUser
+) -> dict[str, Any]:
     try:
-        updated: dict[str, Any] = await _service.update_account(account_id, payload.model_dump(exclude_unset=True))
+        updated: dict[str, Any] = await _service.update_account(
+            account_id,
+            payload.model_dump(exclude_unset=True),
+            owner_id=user.id,
+            is_admin=_is_admin(user),
+        )
         return updated
     except KeyError as exc:
         raise _not_found(exc) from exc
@@ -78,19 +96,23 @@ async def update_account(account_id: int, payload: AccountPatch) -> dict[str, An
 
 
 @router.delete("/{account_id}")
-async def delete_account(account_id: int) -> dict[str, Any]:
+async def delete_account(account_id: int, user: CurrentUser) -> dict[str, Any]:
     try:
-        await _service.delete_account(account_id)
+        await _service.delete_account(
+            account_id, owner_id=user.id, is_admin=_is_admin(user)
+        )
     except KeyError as exc:
         raise _not_found(exc) from exc
     return {"deleted": account_id}
 
 
 @router.post("/{account_id}/activate")
-async def activate_account(account_id: int) -> dict[str, Any]:
-    """设为激活账号（原子撤销其他），并广播变更——trade_gateway 热切换。"""
+async def activate_account(account_id: int, user: CurrentUser) -> dict[str, Any]:
+    """设为该用户激活账号（原子撤销同 owner 其他），并广播变更。"""
     try:
-        activated: dict[str, Any] = await _service.activate(account_id)
+        activated: dict[str, Any] = await _service.activate(
+            account_id, owner_id=user.id, is_admin=_is_admin(user)
+        )
     except KeyError as exc:
         raise _not_found(exc) from exc
     # 热切换：网关进程收到后自动断线重连（无需重启容器）
@@ -100,6 +122,7 @@ async def activate_account(account_id: int) -> dict[str, Any]:
             await bus.publish_account_change(
                 {
                     "account_id": account_id,
+                    "owner_id": activated.get("owner_id"),
                     "user_id": str(activated.get("user_id", "")),
                     "broker_id": str(activated.get("broker_id", "")),
                 }
@@ -112,10 +135,12 @@ async def activate_account(account_id: int) -> dict[str, Any]:
 
 
 @router.post("/{account_id}/test")
-async def test_account(account_id: int) -> dict[str, Any]:
+async def test_account(account_id: int, user: CurrentUser) -> dict[str, Any]:
     """连接测试（同步等待 worker 就绪，约 5-25 秒）。"""
     try:
-        result: dict[str, Any] = await _service.test_connection(account_id)
+        result: dict[str, Any] = await _service.test_connection(
+            account_id, owner_id=user.id, is_admin=_is_admin(user)
+        )
         return result
     except KeyError as exc:
         raise _not_found(exc) from exc

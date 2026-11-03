@@ -9,10 +9,11 @@ import pytest
 from cryptography.fernet import Fernet
 
 from futures_trading.common import crypto
+from futures_trading.common.security import hash_password
 from futures_trading.trading.application import account_service as account_service_module
 from futures_trading.trading.application.account_service import AccountService
 from futures_trading.trading.infrastructure.persistence.database import Database
-from futures_trading.trading.infrastructure.persistence.models import TradeAccount
+from futures_trading.trading.infrastructure.persistence.models import TradeAccount, WebUser
 
 pytestmark = pytest.mark.asyncio
 
@@ -157,6 +158,41 @@ class TestAccountCrud:
         created = await service.create_account(_payload())
         await service.delete_account(created["id"])
         assert await service.list_accounts() == []
+
+
+class TestOwnership:
+    async def test_accounts_are_isolated_by_owner(self, service: AccountService, db: Database) -> None:
+        async with db.session() as session:
+            a = WebUser(username="owner-a", password_hash=hash_password("password8"), role="user")
+            b = WebUser(username="owner-b", password_hash=hash_password("password8"), role="user")
+            session.add_all([a, b])
+            await session.flush()
+            aid, bid = a.id, b.id
+        acct_a = await service.create_account(_payload(user_id="111"), owner_id=aid)
+        acct_b = await service.create_account(_payload(user_id="222"), owner_id=bid)
+        listed_a = await service.list_accounts(owner_id=aid, is_admin=False)
+        listed_b = await service.list_accounts(owner_id=bid, is_admin=False)
+        assert [row["id"] for row in listed_a] == [acct_a["id"]]
+        assert [row["id"] for row in listed_b] == [acct_b["id"]]
+        # 每个 owner 各自独立激活，互不影响
+        assert (await service.get_active_id(owner_id=aid)) == acct_a["id"]
+        assert (await service.get_active_id(owner_id=bid)) == acct_b["id"]
+        with pytest.raises(KeyError):
+            await service.update_account(
+                acct_b["id"], {"name": "hijack"}, owner_id=aid, is_admin=False
+            )
+        with pytest.raises(KeyError):
+            await service.delete_account(acct_b["id"], owner_id=aid, is_admin=False)
+
+    async def test_admin_can_see_all_accounts(self, service: AccountService, db: Database) -> None:
+        async with db.session() as session:
+            a = WebUser(username="owner-a", password_hash=hash_password("password8"), role="user")
+            session.add(a)
+            await session.flush()
+            aid = a.id
+        await service.create_account(_payload(user_id="111"), owner_id=aid)
+        admin_view = await service.list_accounts(owner_id=999, is_admin=True)
+        assert len(admin_view) == 1
 
 
 class TestConnectionProbe:

@@ -89,6 +89,8 @@ class FillWriter:
         avg = _dec(fill.get("avg_fill_price")) or price
         status = str(fill.get("status") or "FILLED")
         instance_id = str(fill.get("instance_id") or "manual")
+        raw_account_id = fill.get("account_id")
+        account_id = int(str(raw_account_id)) if raw_account_id not in (None, "") else None
 
         async with database.session() as session:
             existing = (await session.execute(select(Order).where(Order.order_id == order_id))).scalars().one_or_none()
@@ -96,6 +98,7 @@ class FillWriter:
                 existing = Order(
                     order_id=order_id,
                     idempotency_key=f"fill:{order_id}",
+                    account_id=account_id,
                     instance_id=instance_id,
                     signal_id=(str(fill["signal_id"]) if fill.get("signal_id") else None),
                     contract=contract,
@@ -112,6 +115,8 @@ class FillWriter:
                 session.add(existing)
                 await session.flush()
             else:
+                if account_id is not None:
+                    existing.account_id = account_id
                 existing.status = status
                 existing.filled_quantity = filled
                 existing.quantity = max(existing.quantity, filled)

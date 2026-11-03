@@ -7,6 +7,8 @@ API 只负责创建任务/查询/取消；实际回测由 backtest_worker 进程
 
 from __future__ import annotations
 
+import json
+import subprocess
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -22,14 +24,16 @@ from sqlalchemy import delete, select
 from ...common.errors import ValidationError
 from ...common.instrument_registry import get_instrument
 from ...common.settings import settings
+from ...sandbox import SandboxLimits, build_sandbox_command, sandbox_preexec
 from ...strategy_sdk import load_strategy, validate_strategy_code
 from ..domain.model.strategy import StrategyType
 from ..infrastructure.backtest.backtest_store import save_equity_curve
-from ..infrastructure.backtest.engine import BacktestConfig
+from ..infrastructure.backtest.engine import BacktestCancelled, BacktestConfig
 from ..infrastructure.contract_chain import load_contract_map
 from ..infrastructure.parquet_store import DATA_ROOT, list_symbols, load_bars
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import BacktestRun, BacktestTrade
+from .quota_service import ensure_backtest_create
 from .roll import RollBook
 from .runner import BacktestReport, run_backtest
 from .strategy_backtest import MultiPeriodBacktestConfig, MultiPeriodBacktestEngine, build_strategy_report
@@ -183,12 +187,19 @@ def load_inputs(spec: BacktestJobSpec) -> tuple[BacktestConfig, dict[str, list],
     return config, bars, instruments
 
 
-async def create_run(spec: BacktestJobSpec, *, owner_id: int | None = None) -> str:
+async def create_run(
+    spec: BacktestJobSpec,
+    *,
+    owner_id: int | None = None,
+    enforce_quota: bool = False,
+) -> str:
     """创建 PENDING 任务并返回 run_id。"""
     spec.validate()
     run_id = f"bt-{uuid.uuid4().hex[:12]}"
     now = datetime.now(UTC)
     async with database.session() as session:
+        if owner_id is not None and enforce_quota:
+            await ensure_backtest_create(session, owner_id)
         session.add(
             BacktestRun(
                 run_id=run_id,
@@ -516,6 +527,90 @@ def _run_strategy_job(
     )
 
 
+def run_sandboxed_strategy_job(run_id: str, raw: dict[str, Any]) -> BacktestReport:
+    """在 bwrap 内跑用户策略回测；父进程负责进度/取消与落库。
+
+    子进程只读挂载行情/合约数据，无 DB/Redis/CTP 凭证、无网络；回测报告
+    通过 JSONL stdout 回传。主进程在此函数内更新 Redis progress，检测取消。
+    """
+    client = redis_sync.from_url(settings.redis_url, decode_responses=True)
+    progress_key = _key("progress", run_id)
+    cancel_key = _key("cancel", run_id)
+    client.set(progress_key, 0, ex=_KEY_TTL)
+    limits = SandboxLimits(memory_mb=2048)
+    argv = build_sandbox_command(
+        worker_module="futures_trading.processes.backtest_sandbox_worker",
+        data_dir=DATA_ROOT,
+    )
+    proc: subprocess.Popen[bytes] | None = None
+    report_payload: dict[str, Any] | None = None
+    try:
+        proc = subprocess.Popen(
+            argv,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            preexec_fn=sandbox_preexec(limits),
+        )
+        assert proc.stdin is not None and proc.stdout is not None
+        proc.stdin.write(
+            (json.dumps({"run_id": run_id, "request": raw}, ensure_ascii=False, default=str) + "\n").encode()
+        )
+        proc.stdin.close()
+        for line in proc.stdout:
+            if client.exists(cancel_key):
+                proc.terminate()
+                raise BacktestCancelled("回测已取消")
+            try:
+                message = json.loads(line.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ValidationError(f"回测沙箱协议损坏：{line[:200]!r}") from exc
+            kind = str(message.get("type", ""))
+            if kind == "progress":
+                client.set(progress_key, int(message.get("pct", 0)), ex=_KEY_TTL)
+            elif kind == "error":
+                raise ValidationError(f"回测沙箱失败：{message.get('error', '')}")
+            elif kind == "report":
+                value = message.get("report")
+                if isinstance(value, dict):
+                    report_payload = value
+        code = proc.wait()
+        if code != 0 or report_payload is None:
+            raise ValidationError(f"回测沙箱未返回报告（exit={code}）")
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        client.close()
+
+    created_at = (
+        _parse_ts(report_payload.get("created_at"))
+        if report_payload.get("created_at")
+        else None
+    )
+    report = BacktestReport(
+        run_id=run_id,
+        config=dict(report_payload.get("config") or {}),
+        metrics=dict(report_payload.get("metrics") or {}),
+        equity_curve=list(report_payload.get("equity_curve") or []),
+        trades=list(report_payload.get("trades") or []),
+        signal_stats={str(k): int(v) for k, v in (report_payload.get("signal_stats") or {}).items()},
+        created_at=created_at,
+    )
+    save_equity_curve(
+        run_id,
+        [
+            (_parse_ts(point.get("ts"), datetime.now(UTC)), Decimal(str(point.get("equity", 0))))
+            for point in report.equity_curve
+        ],
+    )
+    return report
+
+
 __all__ = [
     "BacktestJobSpec",
     "QUEUE_KEY",
@@ -530,4 +625,5 @@ __all__ = [
     "recover_interrupted",
     "request_cancel",
     "run_job",
+    "run_sandboxed_strategy_job",
 ]

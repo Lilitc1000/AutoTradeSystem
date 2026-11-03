@@ -39,6 +39,7 @@ def _to_view(row: TradeAccount) -> dict[str, Any]:
     """行 → 前端视图（脱敏：无任何密文字段）。"""
     return {
         "id": row.id,
+        "owner_id": row.owner_id,
         "name": row.name,
         "broker_id": row.broker_id,
         "user_id": row.user_id,
@@ -54,6 +55,13 @@ def _to_view(row: TradeAccount) -> dict[str, Any]:
     }
 
 
+def _ensure_access(row: TradeAccount, owner_id: int | None, is_admin: bool) -> None:
+    if is_admin:
+        return
+    if row.owner_id is None or row.owner_id != owner_id:
+        raise KeyError(f"账号不存在: {row.id}")
+
+
 class AccountService:
     """账号 CRUD + 连接测试（worker 启动器可注入——测试用 Fake）。"""
 
@@ -63,13 +71,21 @@ class AccountService:
 
     # ---- CRUD ----
 
-    async def list_accounts(self) -> list[dict[str, Any]]:
+    async def list_accounts(
+        self, *, owner_id: int | None = None, is_admin: bool = True
+    ) -> list[dict[str, Any]]:
         async with _session() as session:
-            rows = (await session.execute(select(TradeAccount).order_by(TradeAccount.id))).scalars().all()
+            stmt = select(TradeAccount).order_by(TradeAccount.id)
+            if not is_admin:
+                stmt = stmt.where(TradeAccount.owner_id == owner_id)
+            rows = (await session.execute(stmt)).scalars().all()
         return [_to_view(r) for r in rows]
 
-    async def create_account(self, payload: dict[str, Any]) -> dict[str, Any]:
+    async def create_account(
+        self, payload: dict[str, Any], *, owner_id: int | None = None
+    ) -> dict[str, Any]:
         row = TradeAccount(
+            owner_id=owner_id,
             name=payload["name"].strip(),
             broker_id=payload.get("broker_id", "9999").strip(),
             user_id=payload["user_id"].strip(),
@@ -84,17 +100,25 @@ class AccountService:
             await session.commit()
             await session.refresh(row)
             view = _to_view(row)
-        # 首个账号自动激活（省得用户手动点）
-        if not await self.get_active_id():
+        # 每个 owner 的首个账号自动激活（省得用户手动点）
+        if not await self.get_active_id(owner_id=owner_id):
             await self.activate(row.id)
             view["is_active"] = True
         return view
 
-    async def update_account(self, account_id: int, payload: dict[str, Any]) -> dict[str, Any]:
+    async def update_account(
+        self,
+        account_id: int,
+        payload: dict[str, Any],
+        *,
+        owner_id: int | None = None,
+        is_admin: bool = True,
+    ) -> dict[str, Any]:
         async with _session() as session:
             row = await session.get(TradeAccount, account_id)
             if row is None:
                 raise KeyError(f"账号不存在: {account_id}")
+            _ensure_access(row, owner_id, is_admin)
             for field in ("name", "broker_id", "app_id", "md_front", "trade_front"):
                 if field in payload and payload[field] is not None:
                     setattr(row, field, str(payload[field]).strip())
@@ -113,47 +137,59 @@ class AccountService:
             await session.refresh(row)
             return _to_view(row)
 
-    async def delete_account(self, account_id: int) -> None:
+    async def delete_account(
+        self, account_id: int, *, owner_id: int | None = None, is_admin: bool = True
+    ) -> None:
         async with _session() as session:
             row = await session.get(TradeAccount, account_id)
             if row is None:
                 raise KeyError(f"账号不存在: {account_id}")
+            _ensure_access(row, owner_id, is_admin)
             await session.delete(row)
             await session.commit()
 
-    async def activate(self, account_id: int) -> dict[str, Any]:
-        """设为激活账号（原子撤销其他——单账号约束）。"""
+    async def activate(
+        self, account_id: int, *, owner_id: int | None = None, is_admin: bool = True
+    ) -> dict[str, Any]:
+        """设为该 owner 的激活账号（原子撤销同 owner 其他）。"""
         async with _session() as session:
             row = await session.get(TradeAccount, account_id)
             if row is None:
                 raise KeyError(f"账号不存在: {account_id}")
-            await session.execute(update(TradeAccount).values(is_active=False))
+            _ensure_access(row, owner_id, is_admin)
+            owner_filter = (
+                TradeAccount.owner_id.is_(None)
+                if row.owner_id is None
+                else TradeAccount.owner_id == row.owner_id
+            )
+            await session.execute(
+                update(TradeAccount).where(owner_filter).values(is_active=False)
+            )
             row.is_active = True
             await session.commit()
             await session.refresh(row)
             return _to_view(row)
 
-    async def get_active_id(self) -> int | None:
+    async def get_active_id(self, *, owner_id: int | None = None) -> int | None:
         async with _session() as session:
-            row = (
-                (await session.execute(select(TradeAccount.id).where(TradeAccount.is_active.is_(True)).limit(1)))
-                .scalars()
-                .first()
-            )
+            stmt = select(TradeAccount.id).where(TradeAccount.is_active.is_(True))
+            if owner_id is not None:
+                stmt = stmt.where(TradeAccount.owner_id == owner_id)
+            row = (await session.execute(stmt.limit(1))).scalars().first()
         return int(row) if row is not None else None
 
-    async def get_active_account(self) -> TradeAccount | None:
+    async def get_active_account(self, *, owner_id: int | None = None) -> TradeAccount | None:
         """激活账号行（调用方负责解密——勿跨会话持有 ORM 对象）。"""
-        account_id = await self.get_active_id()
+        account_id = await self.get_active_id(owner_id=owner_id)
         if account_id is None:
             return None
         async with _session() as session:
             row: TradeAccount | None = await session.get(TradeAccount, account_id)
             return row
 
-    async def active_config_dict(self) -> dict[str, Any] | None:
+    async def active_config_dict(self, *, owner_id: int | None = None) -> dict[str, Any] | None:
         """激活账号 → CtpConfig 入参（已解密）；无激活账号返回 None。"""
-        account = await self.get_active_account()
+        account = await self.get_active_account(owner_id=owner_id)
         if account is None:
             return None
         return {
@@ -166,9 +202,36 @@ class AccountService:
             "trade_front": account.trade_front,
         }
 
+    async def active_configs(self) -> list[dict[str, Any]]:
+        """全部激活账号 → 供 trade_gateway 建立多个账户会话。"""
+        async with _session() as session:
+            rows = (
+                await session.execute(
+                    select(TradeAccount)
+                    .where(TradeAccount.is_active.is_(True))
+                    .order_by(TradeAccount.id)
+                )
+            ).scalars().all()
+        return [
+            {
+                "account_id": row.id,
+                "owner_id": row.owner_id,
+                "user_id": row.user_id,
+                "broker_id": row.broker_id,
+                "password": decrypt(row.encrypted_password),
+                "app_id": row.app_id,
+                "auth_code": decrypt(row.encrypted_auth_code) if row.encrypted_auth_code else "",
+                "md_front": row.md_front,
+                "trade_front": row.trade_front,
+            }
+            for row in rows
+        ]
+
     # ---- 连接测试 ----
 
-    async def test_connection(self, account_id: int) -> dict[str, Any]:
+    async def test_connection(
+        self, account_id: int, *, owner_id: int | None = None, is_admin: bool = True
+    ) -> dict[str, Any]:
         """起一次性 td worker 验证凭证（READY=认证+登录+结算单确认全过）。
 
         与生产同代码路径（run_ctp_worker mode="td"）——测试通过的账号
@@ -178,10 +241,14 @@ class AccountService:
         （密集重试必然遇到）——等一会儿重试一次再下结论，避免把时序问题
         误报成"凭证错误"。
         """
-        ok, msg, worker = await self._probe_once(account_id)
+        ok, msg, worker = await self._probe_once(
+            account_id, owner_id=owner_id, is_admin=is_admin
+        )
         if not ok and getattr(worker, "exitcode", None) == -11:
             await asyncio.sleep(_RETRY_DELAY)
-            ok, msg, worker = await self._probe_once(account_id)
+            ok, msg, worker = await self._probe_once(
+                account_id, owner_id=owner_id, is_admin=is_admin
+            )
 
         async with _session() as session:
             row = await session.get(TradeAccount, account_id)
@@ -192,7 +259,9 @@ class AccountService:
                 await session.commit()
         return {"ok": ok, "msg": msg}
 
-    async def _probe_once(self, account_id: int) -> tuple[bool, str, Any]:
+    async def _probe_once(
+        self, account_id: int, *, owner_id: int | None = None, is_admin: bool = True
+    ) -> tuple[bool, str, Any]:
         """单次探测：起 worker → 等 READY → 收尾。返回 (ok, msg, worker)。
 
         探测前先过冷却窗口：CTP 会话在 worker 退出后仍需一段时间才在
@@ -212,6 +281,7 @@ class AccountService:
             row = await session.get(TradeAccount, account_id)
             if row is None:
                 raise KeyError(f"账号不存在: {account_id}")
+            _ensure_access(row, owner_id, is_admin)
             config = {
                 "broker_id": row.broker_id,
                 "user_id": row.user_id,

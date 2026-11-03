@@ -76,6 +76,7 @@ class OrderCommand:
     price_type: PriceType
     limit_price: Price | None = None
     signal_id: str | None = None
+    account_id: int | None = None
 
     @property
     def idempotency_key(self) -> str:

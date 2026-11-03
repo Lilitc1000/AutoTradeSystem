@@ -67,13 +67,25 @@ def verify_password(password: str, hashed: str) -> bool:
 
 
 def create_access_token(
-    username: str, role: str, expires_delta: timedelta | None = None
+    username: str,
+    role: str,
+    expires_delta: timedelta | None = None,
+    *,
+    token_version: int = 0,
 ) -> str:
-    """签发会话令牌（默认有效期 settings.web_session_days 天）。"""
+    """签发会话令牌（默认有效期 settings.web_session_days 天）。
+
+    token_version 用于改密/重置密码/禁用时让旧会话立即失效。
+    """
     expire = datetime.now(UTC) + (
         expires_delta if expires_delta is not None else timedelta(days=settings.web_session_days)
     )
-    payload: dict[str, Any] = {"sub": username, "role": role, "exp": expire}
+    payload: dict[str, Any] = {
+        "sub": username,
+        "role": role,
+        "ver": int(token_version),
+        "exp": expire,
+    }
     return jwt.encode(payload, _secret(), algorithm=ALGORITHM)
 
 

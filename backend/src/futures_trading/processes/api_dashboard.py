@@ -41,6 +41,7 @@ from ..trading.router.preferences import router as preferences_router
 from ..trading.router.strategies import router as strategies_router
 from ..trading.router.stream import router as stream_router
 from ..trading.router.trading import router as trading_router
+from ..trading.router.users import router as users_router
 
 # 被监控的 worker 进程（写 Redis 心跳）。api_dashboard 自身不在列——
 # 能访问到 healthz 即证明它活着。
@@ -80,6 +81,7 @@ app.include_router(market_router, dependencies=[Depends(get_current_user)])
 app.include_router(preferences_router, dependencies=[Depends(get_current_user)])
 app.include_router(stream_router, dependencies=[Depends(get_current_user)])
 app.include_router(strategies_router, dependencies=[Depends(get_current_user)])
+app.include_router(users_router, dependencies=[Depends(get_current_user)])
 
 
 @app.get("/healthz")

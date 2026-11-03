@@ -15,14 +15,22 @@ const theme = useThemeStore();
 
 const isAuthPage = computed(() => route.name === "login" || route.name === "setup");
 
-const NAV = [
-  { to: "/", label: "总览", icon: "▤" },
-  { to: "/market", label: "行情中心", icon: "◈" },
-  { to: "/strategies", label: "策略库", icon: "⌘" },
-  { to: "/backtest", label: "回测", icon: "▦" },
-  { to: "/settlements", label: "结算", icon: "▣" },
-  { to: "/accounts", label: "交易账号", icon: "⚙" },
-];
+const NAV = computed(() => {
+  const admin = auth.user?.role === "admin";
+  return [
+    { to: "/", label: "总览", icon: "▤" },
+    { to: "/market", label: "行情中心", icon: "◈" },
+    { to: "/strategies", label: "策略库", icon: "⌘" },
+    { to: "/backtest", label: "回测", icon: "▦" },
+    { to: "/accounts", label: "交易账号", icon: "⚙" },
+    ...(admin
+      ? [
+          { to: "/settlements", label: "结算", icon: "▣" },
+          { to: "/users", label: "用户", icon: "♙" },
+        ]
+      : []),
+  ];
+});
 
 const TITLES: Record<string, string> = {
   dashboard: "总览",
@@ -34,6 +42,7 @@ const TITLES: Record<string, string> = {
   settlements: "结算",
   manual: "行情中心",
   accounts: "交易账号",
+  users: "用户管理",
   password: "修改密码",
 };
 

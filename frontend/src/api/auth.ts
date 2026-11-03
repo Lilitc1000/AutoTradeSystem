@@ -4,6 +4,7 @@
 export interface AuthUser {
   username: string;
   role: string;
+  live_enabled?: boolean;
 }
 
 async function req<T>(method: string, path: string, body?: unknown): Promise<T> {

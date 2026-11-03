@@ -15,6 +15,7 @@ const routes = [
   // /manual 已移除：下单统一在品种详情页（/market/:symbol）内嵌面板完成
   { path: "/manual", redirect: "/market" },
   { path: "/accounts", name: "accounts", component: () => import("./views/AccountsView.vue") },
+  { path: "/users", name: "users", component: () => import("./views/UsersView.vue") },
   { path: "/password", name: "password", component: () => import("./views/PasswordView.vue") },
 ];
 
@@ -39,11 +40,13 @@ export function resolveGuardTarget(
 router.beforeEach(async (to) => {
   const auth = useAuthStore();
   if (!auth.ready) await auth.bootstrap();
-  return (
-    resolveGuardTarget(to.path, {
-      ready: auth.ready,
-      authenticated: auth.user !== null,
-      needsSetup: auth.needsSetup,
-    }) ?? true
-  );
+  const target = resolveGuardTarget(to.path, {
+    ready: auth.ready,
+    authenticated: auth.user !== null,
+    needsSetup: auth.needsSetup,
+  });
+  if (target) return target;
+  // 用户管理仅管理员可见；后端仍会做最终权限校验。
+  if (to.path === "/users" && auth.user?.role !== "admin") return "/dashboard";
+  return true;
 });

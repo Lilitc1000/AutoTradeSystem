@@ -18,15 +18,19 @@ from decimal import Decimal
 
 import redis.asyncio as redis
 
+from ..common.errors import ValidationError
 from ..common.instrument_registry import get_instrument
 from ..common.settings import settings
 from ..common.types import Price, Quantity
+from ..sandbox import SandboxError, SandboxProcess
+from ..sandbox_protocol import bar_to_payload
+from ..trading.application.account_service import AccountService
 from ..trading.application.day_roll import rollover_daily_pnl
 from ..trading.application.dtos import Bar
 from ..trading.application.shadow import ShadowConfig, ShadowEngine
-from ..trading.application.strategy_runtime import HISTORY_LIMIT, StrategyRuntime, StrategyRuntimeError, _minutes
+from ..trading.application.strategy_runtime import HISTORY_LIMIT, StrategyRuntimeError, _minutes
 from ..trading.application.strategy_service import (
-    get_active_instance,
+    get_active_instances,
     get_instance_status,
     heartbeat,
     load_runtime_payload,
@@ -40,15 +44,6 @@ from ..trading.infrastructure.messaging.bus import MessageBus
 from ..trading.infrastructure.messaging.bus_order_port import BusOrderPort, command_to_payload
 from ..trading.infrastructure.parquet_store import load_bars
 from .base import ProcessBase
-
-
-class StrategyCore(ProcessBase):
-    name = "strategy_core"
-
-    async def _run(self) -> None:
-        self.logger.info("策略引擎就绪（M0 空跑；M2-a 起由 --run 参数进入影子模式）")
-        while not self.stopped:
-            await asyncio.sleep(1)
 
 
 def _payload_to_bar(payload: dict) -> Bar:
@@ -82,8 +77,17 @@ async def _heartbeat() -> None:
         await client.aclose()
 
 
+class StrategyCore(ProcessBase):
+    name = "strategy_core"
+
+    async def _run(self) -> None:
+        self.logger.info("策略引擎就绪（调试/空跑模式）")
+        while not self.stopped:
+            await asyncio.sleep(1)
+
+
 class StrategySupervisor(ProcessBase):
-    """从 PG 加载活动策略实例并运行；崩溃后由 compose 重启并自动恢复。"""
+    """从 PG 加载全部活动策略实例，每个实例一个 bwrap 沙箱 worker。"""
 
     name = "strategy_core"
 
@@ -98,40 +102,75 @@ class StrategySupervisor(ProcessBase):
             await asyncio.sleep(60)
 
     async def _run(self) -> None:
-        self.logger.info("策略 supervisor 就绪（--from-db）")
+        self.logger.info("策略 supervisor 就绪（--from-db，多实例）")
         rollover_task = asyncio.create_task(self._rollover_loop(), name="day-roll")
+        tasks: dict[str, asyncio.Task] = {}
+        failures: dict[str, int] = {}
+        retry_at: dict[str, float] = {}
+        loop = asyncio.get_running_loop()
         try:
             while not self.stopped:
-                active = await get_active_instance()
-                if active is None:
-                    await asyncio.sleep(2)
-                    continue
-                instance_id = str(active["instance_id"])
-                try:
-                    await self._run_instance(instance_id)
-                except asyncio.CancelledError:
-                    raise
-                except StrategyRuntimeError as exc:
-                    self.logger.error("策略实例 %s 运行异常: %s", instance_id, exc)
-                    try:
-                        await set_instance_status(instance_id, "RECOVERING", str(exc))
-                        await record_audit(
-                            "strategy.crash",
-                            "system",
-                            {"instance_id": instance_id, "error": str(exc)},
-                        )
-                    except Exception:  # noqa: BLE001 - 状态写回失败不杀 supervisor
-                        self.logger.exception("策略实例 %s 状态写回失败", instance_id)
-                    await asyncio.sleep(2)
-                except Exception as exc:  # noqa: BLE001 - 单实例异常不杀 supervisor
-                    self.logger.exception("策略实例 %s 未处理异常: %s", instance_id, exc)
-                    with contextlib.suppress(Exception):
-                        await set_instance_status(instance_id, "RECOVERING", str(exc))
-                    await asyncio.sleep(2)
+                active = await get_active_instances()
+                active_ids = {str(row["instance_id"]) for row in active}
+                for instance_id, task in list(tasks.items()):
+                    if instance_id not in active_ids:
+                        task.cancel()
+                        tasks.pop(instance_id, None)
+                        failures.pop(instance_id, None)
+                        retry_at.pop(instance_id, None)
+                for instance_id in active_ids:
+                    existing = tasks.get(instance_id)
+                    if existing is not None:
+                        if existing.done():
+                            tasks.pop(instance_id, None)
+                        continue
+                    if loop.time() < retry_at.get(instance_id, 0):
+                        continue
+                    tasks[instance_id] = asyncio.create_task(
+                        self._run_instance_guarded(instance_id, failures, retry_at),
+                        name=f"instance-{instance_id}",
+                    )
+                await asyncio.sleep(2)
         finally:
+            for task in tasks.values():
+                task.cancel()
+            if tasks:
+                await asyncio.gather(*tasks.values(), return_exceptions=True)
             rollover_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await rollover_task
+
+    async def _run_instance_guarded(
+        self,
+        instance_id: str,
+        failures: dict[str, int],
+        retry_at: dict[str, float],
+    ) -> None:
+        """单实例任务兜底：异常置 RECOVERING + 退避，不拖垮其它实例。"""
+        try:
+            await self._run_instance(instance_id)
+            failures.pop(instance_id, None)
+            retry_at.pop(instance_id, None)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 单实例隔离
+            count = failures.get(instance_id, 0) + 1
+            failures[instance_id] = count
+            delay = min(30.0, 2.0 * (2 ** min(count, 4)))
+            retry_at[instance_id] = asyncio.get_running_loop().time() + delay
+            if isinstance(exc, StrategyRuntimeError):
+                self.logger.error("策略实例 %s 运行异常: %s", instance_id, exc)
+            else:
+                self.logger.exception("策略实例 %s 未处理异常: %s", instance_id, exc)
+            with contextlib.suppress(Exception):
+                await set_instance_status(instance_id, "RECOVERING", str(exc))
+            with contextlib.suppress(Exception):
+                await record_audit(
+                    "strategy.crash",
+                    "system",
+                    {"instance_id": instance_id, "error": str(exc)},
+                )
+            self.logger.warning("策略实例 %s 将在 %.1fs 后重试", instance_id, delay)
 
     async def _run_instance(self, instance_id: str) -> None:
         payload = await load_runtime_payload(instance_id)
@@ -141,67 +180,76 @@ class StrategySupervisor(ProcessBase):
         if status not in {"STARTING", "RECOVERING", "RUNNING"}:
             return
         recovering = status in {"RECOVERING", "RUNNING"}
-        runtime = StrategyRuntime(
-            instance_id=instance_id,
-            strategy_code=str(payload.get("code", "")),
-            params=dict(payload.get("params") or {}),
-            subscriptions=list(payload.get("subscriptions") or []),
-            mode=str(payload.get("mode", "SHADOW")),
-            capital_slice=Decimal(str(payload.get("capital_slice", "1000000"))),
-            slice_peak=Decimal(str(payload.get("slice_peak", "1000000"))),
-            daily_pnl=Decimal(str(payload.get("daily_pnl", "0"))),
-            state=dict(payload.get("state") or {}),
-            recovering=recovering,
-        )
-        bars_by_key = {}
+
+        bars_payload: list[dict[str, object]] = []
         for item in payload.get("subscriptions") or []:
             symbol = str(item["symbol"])
             interval = str(item["interval"])
             bars = load_bars(symbol, interval)
             if bars:
-                bars_by_key[(symbol, _minutes(interval))] = bars[-HISTORY_LIMIT:]
+                bars_payload.append(
+                    {
+                        "symbol": symbol,
+                        "interval": interval,
+                        "interval_minutes": _minutes(interval),
+                        "bars": [bar_to_payload(bar) for bar in bars[-HISTORY_LIMIT:]],
+                    }
+                )
             else:
                 await log_message(instance_id, f"无历史行情预热：{symbol} {interval}", "WARNING")
-        runtime.preload(bars_by_key)
-        runtime.restore_positions(payload.get("positions") or [])
 
+        sandbox = SandboxProcess(instance_id=instance_id)
         bus = MessageBus()
         tasks: list[asyncio.Task] = []
         try:
-            if recovering:
-                outcomes = runtime.recover()
-                await log_message(
-                    instance_id,
-                    "检测到中断，已恢复持仓/状态/历史并进入保护模式",
-                    "WARNING",
-                )
-                await record_audit(
-                    "strategy.recover",
-                    "system",
-                    {
-                        "instance_id": instance_id,
-                        "positions": len(payload.get("positions") or []),
-                        "last_bar_ts": payload.get("last_bar_ts"),
-                    },
-                )
-            else:
-                runtime.start()
-                outcomes = []
-            await self._flush(runtime, instance_id, bus)
-            await self._publish_outcomes(outcomes, bus)
-            await set_instance_status(instance_id, "RUNNING")
-            self.logger.info(
-                "策略实例 %s 已运行（mode=%s，恢复=%s）",
-                instance_id,
-                payload.get("mode"),
-                recovering,
+            await sandbox.start(
+                {
+                    "instance_id": instance_id,
+                    "strategy_code": str(payload.get("code", "")),
+                    "params": dict(payload.get("params") or {}),
+                    "subscriptions": list(payload.get("subscriptions") or []),
+                    "mode": str(payload.get("mode", "SHADOW")),
+                    "capital_slice": str(payload.get("capital_slice", "1000000")),
+                    "slice_peak": str(payload.get("slice_peak", "1000000")),
+                    "daily_pnl": str(payload.get("daily_pnl", "0")),
+                    "state": dict(payload.get("state") or {}),
+                    "positions": list(payload.get("positions") or []),
+                    "recovering": recovering,
+                    "bars": bars_payload,
+                }
             )
-
-            bar_task = asyncio.create_task(self._consume_bars(runtime, instance_id, bus))
-            monitor_task = asyncio.create_task(self._monitor(instance_id))
-            tasks = [bar_task, monitor_task]
-            if runtime.external_fills:
-                tasks.append(asyncio.create_task(self._consume_fills(runtime, instance_id, bus)))
+            tasks = [
+                asyncio.create_task(
+                    self._consume_worker(
+                        sandbox,
+                        instance_id,
+                        bus,
+                        recovering,
+                        owner_id=payload.get("owner_id"),
+                        mode=str(payload.get("mode", "SHADOW")),
+                    ),
+                    name=f"worker-{instance_id}",
+                ),
+                asyncio.create_task(
+                    self._consume_bars(sandbox, instance_id, payload),
+                    name=f"bars-{instance_id}",
+                ),
+                asyncio.create_task(
+                    self._monitor(sandbox, instance_id),
+                    name=f"monitor-{instance_id}",
+                ),
+                asyncio.create_task(
+                    self._watchdog(sandbox),
+                    name=f"watchdog-{instance_id}",
+                ),
+            ]
+            if str(payload.get("mode", "SHADOW")).upper() != "SHADOW":
+                tasks.append(
+                    asyncio.create_task(
+                        self._consume_fills(sandbox, instance_id, bus),
+                        name=f"fills-{instance_id}",
+                    )
+                )
             done, _pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in done:
                 exc = task.exception()
@@ -212,84 +260,128 @@ class StrategySupervisor(ProcessBase):
                 task.cancel()
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
-            runtime.stop()
-            await self._flush(runtime, instance_id, bus)
-            await self._save(runtime, instance_id)
+            await sandbox.stop()
+            await sandbox.close()
             await bus.close()
 
-    async def _consume_bars(
-        self, runtime: StrategyRuntime, instance_id: str, bus: MessageBus
+    async def _consume_worker(
+        self,
+        sandbox: SandboxProcess,
+        instance_id: str,
+        bus: MessageBus,
+        recovering: bool,
+        *,
+        owner_id: int | None,
+        mode: str,
     ) -> None:
-        symbols = sorted({symbol for symbol, _ in runtime.subscriptions})
+        async for message in sandbox.messages():
+            kind = str(message.get("type", ""))
+            if kind == "error":
+                raise SandboxError(str(message.get("error", "sandbox worker error")))
+            orders = list(message.get("orders") or [])
+            account_id: int | None = None
+            if orders:
+                account_id = (
+                    await AccountService().get_active_id(owner_id=owner_id)
+                    if owner_id is not None
+                    else None
+                )
+                if mode.upper() != "SHADOW" and account_id is None:
+                    raise SandboxError("策略实例所属用户没有激活交易账号，拒绝报单")
+                if account_id is not None:
+                    self.logger.info(
+                        "实例 %s 订单绑定账号 %s（%d 笔）", instance_id, account_id, len(orders)
+                    )
+            for order in orders:
+                payload = dict(order)
+                if account_id is not None:
+                    payload["account_id"] = account_id
+                await bus.publish_order_command(payload)
+            for log in message.get("logs") or []:
+                ts = datetime.fromisoformat(str(log["ts"])) if log.get("ts") else None
+                await log_message(
+                    instance_id,
+                    str(log.get("message", "")),
+                    str(log.get("level", "INFO")),
+                    ts,
+                )
+            for outcome in message.get("outcomes") or []:
+                await bus.publish_outcome(dict(outcome))
+            if "state" in message:
+                last_bar_ts = (
+                    datetime.fromisoformat(str(message["last_bar_ts"]))
+                    if message.get("last_bar_ts")
+                    else None
+                )
+                try:
+                    await save_state(
+                        instance_id,
+                        dict(message.get("state") or {}),
+                        last_bar_ts,
+                        daily_pnl=Decimal(str(message.get("daily_pnl", "0"))),
+                    )
+                except ValidationError:
+                    self.logger.info("实例 %s 已删除，停止保存最终状态", instance_id)
+            if kind == "ready":
+                if recovering:
+                    await log_message(
+                        instance_id,
+                        "检测到中断，已恢复持仓/状态/历史并进入保护模式",
+                        "WARNING",
+                    )
+                    await record_audit(
+                        "strategy.recover",
+                        "system",
+                        {"instance_id": instance_id, "last_bar_ts": message.get("last_bar_ts")},
+                    )
+                await set_instance_status(instance_id, "RUNNING")
+                self.logger.info("策略实例 %s 已在沙箱运行（恢复=%s）", instance_id, recovering)
+
+    async def _consume_bars(
+        self, sandbox: SandboxProcess, instance_id: str, payload: dict
+    ) -> None:
+        subscriptions = {
+            (str(item["symbol"]), _minutes(str(item["interval"])))
+            for item in payload.get("subscriptions") or []
+        }
+        symbols = sorted({symbol for symbol, _ in subscriptions})
         last_hb = 0.0
         loop = asyncio.get_running_loop()
-        async for _channel, payload in bus.subscribe(*[f"md.bar.{s}" for s in symbols]):
-            try:
-                bar = _payload_to_bar(payload)
-            except (KeyError, ValueError, ArithmeticError):
-                continue
-            if (bar.symbol, bar.interval_minutes) not in runtime.subscriptions:
-                continue
-            outcomes = runtime.on_bar(bar)
-            await self._flush(runtime, instance_id, bus)
-            await self._publish_outcomes(outcomes, bus)
-            await self._save(runtime, instance_id)
-            now = loop.time()
-            if now - last_hb > 10:
-                last_hb = now
-                await heartbeat(instance_id)
+        bus = MessageBus()
+        try:
+            async for _channel, raw in bus.subscribe(*[f"md.bar.{s}" for s in symbols]):
+                try:
+                    bar = _payload_to_bar(raw)
+                except (KeyError, ValueError, ArithmeticError):
+                    continue
+                if (bar.symbol, bar.interval_minutes) not in subscriptions:
+                    continue
+                await sandbox.send({"type": "bar", "payload": bar_to_payload(bar)})
+                now = loop.time()
+                if now - last_hb > 10:
+                    last_hb = now
+                    await heartbeat(instance_id)
+        finally:
+            await bus.close()
 
-    async def _consume_fills(
-        self, runtime: StrategyRuntime, instance_id: str, bus: MessageBus
-    ) -> None:
+    async def _consume_fills(self, sandbox: SandboxProcess, instance_id: str, bus: MessageBus) -> None:
         async for _channel, payload in bus.subscribe("trade.fill"):
             if str(payload.get("instance_id", "")) != instance_id:
                 continue
-            order = _fill_payload_to_order(payload)
-            if order is None:
-                continue
-            runtime.apply_fill(order)
-            await log_message(instance_id, f"成交应用 {getattr(order, 'contract', '')}", "INFO")
-            await self._save(runtime, instance_id)
+            await sandbox.send({"type": "fill", "payload": dict(payload)})
 
-    async def _monitor(self, instance_id: str) -> None:
+    async def _monitor(self, sandbox: SandboxProcess, instance_id: str) -> None:
         while not self.stopped:
             status = await get_instance_status(instance_id)
             if status not in {"STARTING", "RECOVERING", "RUNNING"}:
+                await sandbox.stop()
                 return
             await asyncio.sleep(5)
 
-    async def _flush(
-        self, runtime: StrategyRuntime, instance_id: str, bus: MessageBus
-    ) -> None:
-        for command in runtime.drain_orders():
-            await bus.publish_order_command(command_to_payload(command))
-        for level, message, ts in runtime.pop_logs():
-            await log_message(instance_id, message, level, ts)
-
-    async def _save(self, runtime: StrategyRuntime, instance_id: str) -> None:
-        await save_state(
-            instance_id,
-            runtime.state,
-            runtime.last_bar_ts,
-            daily_pnl=runtime.instance.daily_pnl,
-        )
-
-    async def _publish_outcomes(self, outcomes: list, bus: MessageBus) -> None:
-        for outcome in outcomes:
-            await bus.publish_outcome(
-                {
-                    "instance_id": outcome.signal.instance_id,
-                    "symbol": outcome.signal.symbol,
-                    "direction": str(outcome.signal.direction),
-                    "status": outcome.status,
-                    "reason": outcome.reason,
-                    "lots": outcome.lots,
-                    "binding_layer": outcome.binding_layer,
-                    "order_id": outcome.order_id,
-                    "ts": outcome.signal.ts.isoformat(),
-                }
-            )
+    async def _watchdog(self, sandbox: SandboxProcess) -> None:
+        while not self.stopped:
+            sandbox.ensure_healthy()
+            await asyncio.sleep(2)
 
 
 async def run_shadow(symbols: list[str], config: ShadowConfig, mode: str = "shadow") -> None:

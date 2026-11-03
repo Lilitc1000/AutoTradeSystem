@@ -22,6 +22,7 @@ import asyncio
 import contextlib
 import json
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -57,6 +58,9 @@ from .base import ProcessBase
 ORDER_CHANNEL = "trade.order"
 STATUS_CHANNEL = "trade.order.status"
 RECONCILE_KEY = f"{settings.redis_key_prefix}:trade:reconcile"
+# 账号停用后保留旧会话一段时间，用于接收切换前挂单的延迟成交回报；
+# 期间 Router 拒绝该账号的新订单，到点后再断连。
+INACTIVE_DRAIN_SECONDS = 300.0
 RECONCILE_BLOCK_KEY = f"{settings.redis_key_prefix}:trade:reconcile:block"
 CST = ZoneInfo("Asia/Shanghai")
 
@@ -79,6 +83,7 @@ def _payload_to_command(payload: dict[str, object]) -> OrderCommand:
         price_type=PriceType(str(payload.get("price_type", "LIMIT"))),
         limit_price=Price(Decimal(str(limit))) if limit else None,
         signal_id=(str(payload["signal_id"]) if payload.get("signal_id") else None),
+        account_id=(int(str(payload["account_id"])) if payload.get("account_id") else None),
     )
 
 
@@ -117,6 +122,7 @@ async def _consume_orders(
                     "symbol": command.symbol,
                     "instance_id": command.instance_id,
                     "signal_id": command.signal_id,
+                    "account_id": command.account_id,
                     "status": "ERROR",
                     "msg": "本地与柜台对账未通过，已阻断报单",
                 },
@@ -135,6 +141,7 @@ async def _consume_orders(
                     "symbol": command.symbol,
                     "instance_id": command.instance_id,
                     "signal_id": command.signal_id,
+                    "account_id": command.account_id,
                     "status": "ERROR",
                     "msg": str(exc),
                 },
@@ -147,6 +154,7 @@ async def _consume_orders(
                 "symbol": command.symbol,
                 "instance_id": command.instance_id,
                 "signal_id": command.signal_id,
+                "account_id": command.account_id,
                 "status": "FILLED" if result.completed else "PARTIAL",
                 "requested": str(result.requested),
                 "filled": str(result.filled),
@@ -161,13 +169,18 @@ async def _consume_orders(
         )
 
 
-async def _local_snapshot() -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
-    """读取 PG 本地委托/成交，并从成交投影持仓。"""
+async def _local_snapshot(
+    account_id: int | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """读取指定账号的本地委托/成交，并从成交投影持仓。"""
     async with database.session() as session:
-        trade_rows = (
-            await session.execute(select(Trade, Order).join(Order, Trade.order_pk == Order.id).order_by(Trade.ts))
-        ).all()
-        order_rows = (await session.execute(select(Order))).scalars().all()
+        trade_stmt = select(Trade, Order).join(Order, Trade.order_pk == Order.id).order_by(Trade.ts)
+        order_stmt = select(Order)
+        if account_id is not None:
+            trade_stmt = trade_stmt.where(Order.account_id == account_id)
+            order_stmt = order_stmt.where(Order.account_id == account_id)
+        trade_rows = (await session.execute(trade_stmt)).all()
+        order_rows = (await session.execute(order_stmt)).scalars().all()
     orders: list[dict[str, Any]] = [
         {
             "order_id": row.order_id,
@@ -221,6 +234,61 @@ async def _write_reconcile_status(report: object | None, error: str | None = Non
         await client.set(RECONCILE_BLOCK_KEY, "0" if payload.get("ok") else "1", ex=120)
     finally:
         await client.aclose()
+
+
+@dataclass
+class GatewaySession:
+    """一个激活交易账号的独立 CTP 交易会话。"""
+
+    account_id: int
+    owner_id: int | None
+    user_id: str
+    gateway: Any
+    executor: Any
+    reconciled: bool = False
+    settlement_day: str | None = None
+    requested_symbols: set[str] = field(default_factory=set)
+    active: bool = True
+    deactivated_at: float | None = None
+
+
+class _ScopedBus:
+    """给 CtpTradeGateway 的成交回报补 account_id（同进程多账号隔离）。"""
+
+    def __init__(self, bus: MessageBus, account_id: int) -> None:
+        self._bus = bus
+        self._account_id = account_id
+
+    async def publish(self, channel: str, payload: dict[str, Any]) -> None:
+        if channel == "trade.fill":
+            payload = {**payload, "account_id": self._account_id}
+        await self._bus.publish(channel, payload)
+
+
+class _AccountRouter:
+    """按 order.account_id 把指令路由到对应账号的 ExecutionService。"""
+
+    def __init__(
+        self,
+        sessions: dict[int, GatewaySession],
+        prepare: Callable[[str], Awaitable[None]],
+    ) -> None:
+        self._sessions = sessions
+        self._prepare = prepare
+
+    async def execute(self, command: Any) -> Any:
+        account_id = getattr(command, "account_id", None)
+        if account_id is None:
+            raise RuntimeError("订单缺少 account_id，已拒绝（F-3 账号隔离）")
+        session = self._sessions.get(int(account_id))
+        if session is None:
+            raise RuntimeError(f"交易账号 {account_id} 未激活或未连接")
+        if not session.active:
+            raise RuntimeError(f"交易账号 {account_id} 已停用，拒绝新报单")
+        if not session.reconciled:
+            raise RuntimeError(f"交易账号 {account_id} 对账未通过，拒绝报单")
+        await self._prepare(command.symbol)
+        return await session.executor.execute(command)
 
 
 class TradeGateway(ProcessBase):
@@ -391,59 +459,255 @@ class TradeGateway(ProcessBase):
             await _consume_orders(None, bus, self.logger, dry_run=True)
             return
 
-        from ..trading.application.execution import ExecutionService  # noqa: PLC0415
-        from ..trading.infrastructure.ctp.adapters import (  # noqa: PLC0415 - CTP 扩展懒加载
-            CtpConfig,
-            CtpTradeGateway,
-        )
-
-        config = await CtpConfig.from_active_account()
-        # 品种全集按注册表构造；品种订阅由 _ensure_symbol 按订单动态触发。
         instruments = {s: get_instrument(s) for s in known_symbols()}
-        # 热切换：每个"连接会话"由三个协程组成（下单消费 / bar 消费 / 账号变更监听）。
-        # 任一账号变更到达 → 取消本轮会话 → stop 旧连接 → 用新激活账号重连。
+        sessions: dict[int, GatewaySession] = {}
+        router = _AccountRouter(sessions, self._ensure_symbol)
+        tasks: list[asyncio.Task] = []
         try:
-            while True:
-                config = await CtpConfig.from_active_account()
-                gateway = CtpTradeGateway(config, bus, instruments)
-                self.logger.info("交易出口启动：账号=%s（品种按订单动态订阅）", config.user_id)
-                await gateway.start()
-                await self._reconcile_once(gateway)
-                executor = ExecutionService(gateway, tick_provider, instruments)
-                tasks = [
-                    asyncio.create_task(
-                        _consume_orders(
-                            executor,
-                            bus,
-                            self.logger,
-                            allowed=lambda: self._reconciled,
-                            prepare=self._ensure_symbol,
-                        ),
-                        name="orders",
-                    ),
-                    asyncio.create_task(self._wait_changed(bus), name="account-switch"),
-                    asyncio.create_task(self._reconcile_loop(gateway), name="reconcile"),
-                    asyncio.create_task(self._settlement_loop(gateway), name="settlement"),
-                ]
-                try:
-                    _done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-                    for task in pending:
-                        task.cancel()
-                    for task in tasks:
-                        with contextlib.suppress(asyncio.CancelledError):
-                            await task
-                finally:
-                    self.logger.info("交易出口：断开当前连接（账号=%s）", config.user_id)
-                    self._reconciled = False
-                    self._settlement_day = None
-                    await gateway.stop()
-                if self._stopping:
-                    break
-                self.logger.info("交易出口：账号已切换，重连新账号 ...")
+            await self._sync_sessions(sessions, instruments, tick_provider, bus)
+            tasks = [
+                asyncio.create_task(
+                    _consume_orders(router, bus, self.logger), name="orders"
+                ),
+                asyncio.create_task(
+                    self._account_sync_loop(sessions, instruments, tick_provider, bus),
+                    name="account-sync",
+                ),
+                asyncio.create_task(
+                    self._reconcile_all_loop(sessions), name="reconcile"
+                ),
+                asyncio.create_task(
+                    self._settlement_all_loop(sessions), name="settlement"
+                ),
+            ]
+            _done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in pending:
+                task.cancel()
+            for task in tasks:
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+            for task in _done:
+                exc = task.exception()
+                if exc is not None:
+                    raise exc
         finally:
+            for task in tasks:
+                task.cancel()
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+            for session in list(sessions.values()):
+                with contextlib.suppress(Exception):
+                    await session.gateway.stop()
+            sessions.clear()
             self._quote_redis.close()
             await bus.close()
 
+    async def _active_configs(self) -> list[dict[str, Any]]:
+        from ..trading.application.account_service import AccountService  # noqa: PLC0415
+
+        configs = await AccountService().active_configs()
+        if configs:
+            return configs
+        # 迁移期兼容：数据库没有激活账号时，沿用 .env 的 SimNow 配置。
+        from ..trading.infrastructure.ctp.adapters import CtpConfig  # noqa: PLC0415
+
+        fallback = CtpConfig.from_settings()
+        if not fallback.user_id:
+            return []
+        return [
+            {
+                "account_id": 0,
+                "owner_id": None,
+                "user_id": fallback.user_id,
+                "broker_id": fallback.broker_id,
+                "password": fallback.password,
+                "app_id": fallback.app_id,
+                "auth_code": fallback.auth_code,
+                "md_front": fallback.md_front,
+                "trade_front": fallback.trade_front,
+            }
+        ]
+
+    async def _sync_sessions(
+        self,
+        sessions: dict[int, GatewaySession],
+        instruments: dict[str, Any],
+        tick_provider: Callable[[str], Tick | None],
+        bus: MessageBus,
+    ) -> None:
+        from ..trading.application.execution import ExecutionService  # noqa: PLC0415
+        from ..trading.infrastructure.ctp.adapters import CtpConfig, CtpTradeGateway  # noqa: PLC0415
+
+        configs = await self._active_configs()
+        active_ids = {int(item["account_id"]) for item in configs}
+        now = asyncio.get_running_loop().time()
+        for account_id, session in list(sessions.items()):
+            if account_id not in active_ids:
+                if session.active:
+                    session.active = False
+                    session.deactivated_at = now
+                    self.logger.info(
+                        "账号 %s 已停用，保留旧会话 %.0fs 接收延迟回报；新订单将被拒绝",
+                        account_id,
+                        INACTIVE_DRAIN_SECONDS,
+                    )
+                if now - float(session.deactivated_at or now) >= INACTIVE_DRAIN_SECONDS:
+                    self.logger.info("账号 %s 延迟回报窗口结束，断开旧会话", account_id)
+                    with contextlib.suppress(Exception):
+                        await session.gateway.stop()
+                    sessions.pop(account_id, None)
+            elif not session.active:
+                session.active = True
+                session.deactivated_at = None
+                self.logger.info("账号 %s 重新激活，复用现有交易会话", account_id)
+        for item in configs:
+            account_id = int(item["account_id"])
+            if account_id in sessions:
+                continue
+            config_values = {
+                key: item[key]
+                for key in (
+                    "broker_id", "user_id", "password", "app_id", "auth_code",
+                    "md_front", "trade_front",
+                )
+            }
+            ctp_config = CtpConfig(
+                **config_values,
+                flow_dir=f"/tmp/futures_ctp/{account_id}",
+            )
+            scoped = _ScopedBus(bus, account_id)
+            gateway = CtpTradeGateway(ctp_config, scoped, instruments)
+            try:
+                await gateway.start()
+            except Exception as exc:  # noqa: BLE001 - 单账号失败不拖垮其它账号
+                self.logger.error("交易账号 %s 连接失败: %s", account_id, exc)
+                with contextlib.suppress(Exception):
+                    await gateway.stop()
+                continue
+            session = GatewaySession(
+                account_id=account_id,
+                owner_id=item.get("owner_id"),
+                user_id=str(item.get("user_id", "")),
+                gateway=gateway,
+                executor=ExecutionService(gateway, tick_provider, instruments),
+            )
+            await self._reconcile_session(session)
+            sessions[account_id] = session
+            self.logger.info(
+                "交易出口已连接账号 %s（owner=%s，user=%s）",
+                account_id,
+                session.owner_id,
+                session.user_id,
+            )
+
+    async def _account_sync_loop(
+        self,
+        sessions: dict[int, GatewaySession],
+        instruments: dict[str, Any],
+        tick_provider: Callable[[str], Tick | None],
+        bus: MessageBus,
+    ) -> None:
+        while not self._stopping:
+            await asyncio.sleep(5)
+            try:
+                await self._sync_sessions(sessions, instruments, tick_provider, bus)
+            except Exception as exc:  # noqa: BLE001 - 同步失败不杀出口
+                self.logger.warning("账号会话同步失败: %s", exc)
+
+    async def _reconcile_session(self, session: GatewaySession) -> None:
+        try:
+            snapshot = await session.gateway.reconciliation_snapshot()
+            local_positions, local_orders, local_trades = await _local_snapshot(
+                session.account_id
+            )
+            report = reconcile(
+                local_positions=local_positions,
+                broker_positions=[broker_position(row) for row in snapshot["positions"]],
+                local_orders=local_orders,
+                broker_orders=[
+                    broker_order(
+                        row,
+                        str(
+                            ctp_to_order_status(
+                                str(row.get("OrderStatus", "")),
+                                str(row.get("OrderSubmitStatus", "0")),
+                            )
+                        ),
+                    )
+                    for row in snapshot["orders"]
+                ],
+                local_trades=local_trades,
+                broker_trades=[broker_trade(row) for row in snapshot["trades"]],
+            )
+            session.reconciled = report.ok
+            await _write_reconcile_status(report)
+            if report.ok:
+                self.logger.info("账号 %s CTP 对账通过", session.account_id)
+            else:
+                self.logger.warning(
+                    "账号 %s CTP 对账未通过：持仓 %d，委托 %d，成交 %d",
+                    session.account_id,
+                    len(report.position_diffs),
+                    len(report.order_diffs),
+                    len(report.trade_diffs),
+                )
+        except Exception as exc:  # noqa: BLE001 - fail-closed
+            session.reconciled = False
+            await _write_reconcile_status(None, str(exc))
+            self.logger.warning("账号 %s 对账异常，已阻断报单: %s", session.account_id, exc)
+        self._reconciled = session.reconciled
+
+    async def _reconcile_all_loop(self, sessions: dict[int, GatewaySession]) -> None:
+        while not self._stopping:
+            await asyncio.sleep(60)
+            for session in list(sessions.values()):
+                if session.active:
+                    await self._reconcile_session(session)
+            self._reconciled = any(item.reconciled for item in sessions.values())
+
+    async def _settlement_session(self, session: GatewaySession) -> None:
+        now = datetime.now(CST)
+        if not should_snapshot(now):
+            return
+        day_key = now.date().isoformat()
+        if session.settlement_day == day_key:
+            return
+        snapshot = await session.gateway.reconciliation_snapshot()
+        positions = [
+            SettlementPosition(
+                contract=row.contract,
+                direction=row.direction,
+                quantity=row.quantity,
+            )
+            for row in (broker_position(item) for item in snapshot["positions"])
+            if row.quantity > 0
+        ]
+        equity = await asyncio.to_thread(session.gateway.balance_snapshot)
+        result = await import_settlement(
+            date=datetime(now.year, now.month, now.day, tzinfo=CST),
+            source=f"ctp:{session.account_id}"[:32],
+            positions=positions,
+            equity=Decimal(str(equity)),
+        )
+        session.settlement_day = day_key
+        self.logger.info(
+            "账号 %s 日终结算快照 %s：持仓 %d，ok=%s",
+            session.account_id,
+            day_key,
+            len(positions),
+            result["ok"],
+        )
+
+    async def _settlement_all_loop(self, sessions: dict[int, GatewaySession]) -> None:
+        while not self._stopping:
+            for session in list(sessions.values()):
+                if not session.active:
+                    continue
+                try:
+                    await self._settlement_session(session)
+                except Exception as exc:  # noqa: BLE001
+                    self.logger.warning("账号 %s 日终快照失败: %s", session.account_id, exc)
+            await asyncio.sleep(60)
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="交易出口（订阅 trade.order 统一执行）")

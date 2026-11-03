@@ -111,7 +111,8 @@ def ctp_to_order_status(ctp_status: str, ctp_order_submit_status: str = "0") -> 
         "1": OrderStatus.PARTIAL,
         "2": OrderStatus.SUBMITTED,
         "3": OrderStatus.CANCELLED,
-        "5": OrderStatus.PENDING,
+        "5": OrderStatus.CANCELLED,
+        "a": OrderStatus.PENDING,
     }.get(ctp_status, OrderStatus.PENDING)
 
 

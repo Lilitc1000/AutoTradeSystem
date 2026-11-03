@@ -68,11 +68,6 @@ async def create_job(req: JobRequest, user: CurrentUser) -> dict[str, object]:
     try:
         raw = req.model_dump(mode="json")
         if req.strategy_id:
-            if not _is_admin(user):
-                raise HTTPException(
-                    status_code=422,
-                    detail="当前版本仅管理员可回测用户策略；多用户沙箱尚未开放",
-                )
             if not req.signal_intervals:
                 raise HTTPException(status_code=422, detail="用户策略回测必须选择至少一个信号周期")
             strategy = await get_strategy(
@@ -91,7 +86,9 @@ async def create_job(req: JobRequest, user: CurrentUser) -> dict[str, object]:
             raw["signal_intervals"] = req.signal_intervals
             raw["execution_interval"] = req.execution_interval
         spec = BacktestJobSpec.from_dict(raw)
-        run_id = await create_run(spec, owner_id=user.id)
+        run_id = await create_run(
+            spec, owner_id=user.id, enforce_quota=not _is_admin(user)
+        )
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

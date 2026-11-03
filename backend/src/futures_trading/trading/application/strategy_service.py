@@ -26,6 +26,11 @@ from ..infrastructure.persistence.models import (
     Trade,
 )
 from .projections import project_trades
+from .quota_service import (
+    ensure_instance_create,
+    ensure_strategy_create,
+    ensure_version_create,
+)
 
 ACTIVE_STATUSES = ("STARTING", "RECOVERING", "RUNNING")
 VALID_MODES = ("SHADOW", "SIM", "LIVE")
@@ -70,6 +75,7 @@ async def create_strategy(
     universe: list[str] | None = None,
     params: dict[str, Any] | None = None,
     owner_id: int | None = None,
+    is_admin: bool = True,
 ) -> dict[str, Any]:
     """创建策略 + 首版（版本 1）。"""
     name = _require_str(name, "策略名称")
@@ -77,6 +83,8 @@ async def create_strategy(
     strategy_id = f"stg-{uuid.uuid4().hex[:12]}"
     symbols = list(dict.fromkeys(universe or []))
     async with database.session() as session:
+        if owner_id is not None and not is_admin:
+            await ensure_strategy_create(session, owner_id)
         strategy = Strategy(
             strategy_id=strategy_id,
             name=name,
@@ -118,6 +126,8 @@ async def add_version(
     async with database.session() as session:
         strategy = await _get_strategy_row(session, strategy_id)
         _ensure_access(strategy.owner_id, owner_id, is_admin)
+        if strategy.owner_id is not None and not is_admin:
+            await ensure_version_create(session, strategy.owner_id, strategy.id)
         versions = (
             (
                 await session.execute(
@@ -200,6 +210,7 @@ async def create_instance(
     params: dict[str, Any] | None = None,
     owner_id: int | None = None,
     is_admin: bool = True,
+    live_enabled: bool = True,
 ) -> dict[str, Any]:
     """创建 STOPPED 实例；启动由 start_instance 显式触发。"""
     mode = mode.upper()
@@ -212,6 +223,14 @@ async def create_instance(
     async with database.session() as session:
         strategy = await _get_strategy_row(session, strategy_id)
         _ensure_access(strategy.owner_id, owner_id, is_admin)
+        if strategy.owner_id is not None and not is_admin:
+            await ensure_instance_create(
+                session,
+                strategy.owner_id,
+                mode=mode,
+                symbols=len(subs),
+                live_enabled=live_enabled,
+            )
         strategy_version = (
             await session.execute(
                 select(StrategyVersion).where(
@@ -259,25 +278,14 @@ async def start_instance(
     actor_id: int | None = None,
     actor_name: str = "system",
     is_admin: bool = True,
+    live_enabled: bool = True,
 ) -> dict[str, Any]:
-    """置为 STARTING；沙箱未就绪时仅管理员可启动代码执行。"""
+    """置为 STARTING；实际执行由 supervisor 在 bwrap 沙箱内启动。"""
     async with database.session() as session:
         instance = await _get_instance_row(session, instance_id)
         _ensure_access(instance.owner_id, actor_id, is_admin)
-        if not is_admin or (instance.owner_id is not None and instance.owner_id != actor_id):
-            raise ValidationError(
-                "当前版本仅实例所有者管理员可启动策略执行；多用户沙箱尚未开放"
-            )
-        active = (
-            await session.execute(
-                select(StrategyInstance).where(StrategyInstance.status.in_(ACTIVE_STATUSES))
-            )
-        ).scalars().all()
-        others = [row for row in active if row.instance_id != instance_id]
-        if others:
-            raise ValidationError(
-                f"已有活动策略实例 {others[0].instance_id}；当前只允许一个运行实例"
-            )
+        if instance.mode == "LIVE" and not live_enabled:
+            raise ValidationError("未开通实盘权限，不能启动 LIVE 实例；请联系管理员")
         instance.status = "STARTING"
         instance.last_error = None
         instance.updated_at = datetime.now(UTC)
@@ -303,28 +311,38 @@ async def stop_instance(
         return _instance_brief(instance)
 
 
-async def get_active_instance() -> dict[str, Any] | None:
-    """supervisor 启动时取活动实例（单实例）。"""
+async def get_active_instances() -> list[dict[str, Any]]:
+    """supervisor 启动/巡检时取全部活动实例（M4-F-2 多实例 worker）。"""
     async with database.session() as session:
-        instance = (
-            await session.execute(
-                select(StrategyInstance)
-                .where(StrategyInstance.status.in_(ACTIVE_STATUSES))
-                .order_by(StrategyInstance.updated_at.desc())
-                .limit(1)
+        instances = (
+            (
+                await session.execute(
+                    select(StrategyInstance)
+                    .where(StrategyInstance.status.in_(ACTIVE_STATUSES))
+                    .order_by(StrategyInstance.updated_at.desc())
+                )
             )
-        ).scalar_one_or_none()
-        if instance is None:
-            return None
-        strategy = await session.get(Strategy, instance.strategy_pk)
-        version = (
-            await session.get(StrategyVersion, instance.strategy_version_pk)
-            if instance.strategy_version_pk
-            else None
+            .scalars()
+            .all()
         )
-        if strategy is None:
-            return None
-        return _instance_dict(instance, strategy, version, None)
+        result: list[dict[str, Any]] = []
+        for instance in instances:
+            strategy = await session.get(Strategy, instance.strategy_pk)
+            version = (
+                await session.get(StrategyVersion, instance.strategy_version_pk)
+                if instance.strategy_version_pk
+                else None
+            )
+            if strategy is None:
+                continue
+            result.append(_instance_dict(instance, strategy, version, None))
+        return result
+
+
+async def get_active_instance() -> dict[str, Any] | None:
+    """兼容旧调用：返回一个活动实例（新 supervisor 用 get_active_instances）。"""
+    rows = await get_active_instances()
+    return rows[0] if rows else None
 
 
 async def load_runtime_payload(instance_id: str) -> dict[str, Any] | None:
@@ -544,6 +562,7 @@ def _strategy_dict(row: Strategy, versions: list[StrategyVersion]) -> dict[str, 
 def _instance_brief(row: StrategyInstance) -> dict[str, Any]:
     return {
         "instance_id": row.instance_id,
+        "owner_id": row.owner_id,
         "strategy_pk": row.strategy_pk,
         "strategy_version_pk": row.strategy_version_pk,
         "param_version": row.param_version,
@@ -584,6 +603,7 @@ __all__ = [
     "create_instance",
     "create_strategy",
     "get_active_instance",
+    "get_active_instances",
     "get_instance_status",
     "get_strategy",
     "heartbeat",

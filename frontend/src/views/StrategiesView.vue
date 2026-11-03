@@ -350,7 +350,7 @@ onMounted(async () => {
       {{ error }}
     </n-alert>
     <n-alert type="info" :bordered="false" class="page-alert">
-      当前为单管理员运行时：只有实例所有者管理员可以启动策略执行；多用户沙箱/配额在后续阶段开放。
+      策略执行在每实例 bwrap 沙箱内运行（无 DB/Redis/CTP 凭证、无网络）；普通用户只能启动自己的实例，LIVE 模式还需管理员开通实盘权限。
     </n-alert>
 
     <div class="layout">

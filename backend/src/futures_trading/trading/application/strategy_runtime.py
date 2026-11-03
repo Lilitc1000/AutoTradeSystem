@@ -37,7 +37,6 @@ from ..domain.service.risk_engine import RiskEngine
 from ..infrastructure.backtest.backtest_broker import BacktestBroker
 from ..infrastructure.backtest.slippage_model import SlippageModel
 from ..infrastructure.messaging.bus_order_port import BusOrderPort
-from .main_contract_service import resolve as resolve_main_contract
 from .projections import trading_day_start
 from .roll import RollEvent
 from .signal_pipeline import SignalOutcome, SignalPipeline
@@ -511,7 +510,15 @@ class StrategyRuntime:
         if is_contract_of(bar.symbol, bar.contract):
             return bar
         instrument = self.instruments.get(bar.symbol)
-        contract = instrument.contract if instrument is not None else resolve_main_contract(bar.symbol)
+        if instrument is not None:
+            contract = instrument.contract
+        else:
+            # 延迟导入：main_contract_service 依赖 pandas；沙箱 worker 的
+            # 常规路径只需要静态品种元数据，避免为极少数兜底场景常驻
+            # OpenBLAS/pandas 内存。
+            from .main_contract_service import resolve as resolve_main_contract
+
+            contract = resolve_main_contract(bar.symbol)
         return replace(bar, contract=contract) if contract else bar
 
     def _symbol_of(self, contract: str) -> str:

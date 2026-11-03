@@ -1,0 +1,261 @@
+"""用户管理服务（M4-F-1）。
+
+只处理管理员侧账号生命周期：创建、角色/状态、实盘授权、配额、重置密码。
+登录/会话仍由 router/auth.py 负责；密码只存不可逆哈希。
+"""
+
+from __future__ import annotations
+
+from typing import Any, cast
+
+from sqlalchemy import func, select
+
+from ...common.errors import ValidationError
+from ...common.security import hash_password
+from ..infrastructure.persistence.database import database
+from ..infrastructure.persistence.models import AuditLog, UserQuota, WebUser
+from .quota_service import DEFAULT_QUOTA, QUOTA_FIELDS, _quota_dict
+
+VALID_ROLES = ("admin", "user")
+VALID_STATUSES = ("active", "disabled")
+
+
+def _user_dict(user: WebUser, quota: UserQuota | None) -> dict[str, Any]:
+    return {
+        "id": user.id,
+        "username": user.username,
+        "role": user.role,
+        "status": user.status,
+        "live_enabled": bool(user.live_enabled),
+        "last_login_at": user.last_login_at,
+        "created_at": user.created_at,
+        "quota": _quota_dict(quota),
+    }
+
+
+async def _get_user(session: Any, user_id: int) -> WebUser:
+    user = cast(WebUser | None, await session.get(WebUser, user_id))
+    if user is None:
+        raise KeyError(f"用户 {user_id} 不存在")
+    return user
+
+
+async def _get_quota_row(session: Any, user_id: int) -> UserQuota | None:
+    return cast(
+        UserQuota | None,
+        (
+            await session.execute(select(UserQuota).where(UserQuota.user_id == user_id))
+        ).scalar_one_or_none(),
+    )
+
+
+async def _active_admin_count(session: Any) -> int:
+    return int(
+        (
+            await session.execute(
+                select(func.count())
+                .select_from(WebUser)
+                .where(WebUser.role == "admin", WebUser.status == "active")
+            )
+        ).scalar_one()
+    )
+
+
+def _audit(session: Any, action: str, actor: str, detail: dict[str, Any]) -> None:
+    session.add(AuditLog(action=action, actor=actor, detail=dict(detail)))
+
+
+def _validate_password(password: str) -> None:
+    if len(password) < 8:
+        raise ValidationError("密码至少 8 位")
+
+
+async def list_users() -> list[dict[str, Any]]:
+    async with database.session() as session:
+        users = (await session.execute(select(WebUser).order_by(WebUser.id))).scalars().all()
+        quotas = {
+            row.user_id: row
+            for row in (await session.execute(select(UserQuota))).scalars().all()
+        }
+        return [_user_dict(user, quotas.get(user.id)) for user in users]
+
+
+async def create_user(
+    *,
+    username: str,
+    password: str,
+    role: str = "user",
+    live_enabled: bool | None = None,
+    quota: dict[str, int] | None = None,
+    actor_name: str = "system",
+) -> dict[str, Any]:
+    username = username.strip()
+    if not username:
+        raise ValidationError("用户名不能为空")
+    if role not in VALID_ROLES:
+        raise ValidationError(f"角色必须是 {VALID_ROLES}")
+    _validate_password(password)
+    enabled = bool(live_enabled) if live_enabled is not None else role == "admin"
+    async with database.session() as session:
+        exists = (
+            await session.execute(select(WebUser.id).where(WebUser.username == username))
+        ).scalar_one_or_none()
+        if exists is not None:
+            raise ValidationError(f"用户名 {username} 已存在")
+        user = WebUser(
+            username=username,
+            password_hash=hash_password(password),
+            role=role,
+            status="active",
+            live_enabled=enabled,
+        )
+        session.add(user)
+        await session.flush()
+        values = dict(DEFAULT_QUOTA)
+        if quota:
+            for field in QUOTA_FIELDS:
+                if quota.get(field) is not None:
+                    values[field] = max(0, int(quota[field]))
+        quota_row = UserQuota(user_id=user.id, **values)
+        session.add(quota_row)
+        await session.flush()
+        _audit(
+            session,
+            "user.create",
+            actor_name,
+            {
+                "target_user_id": user.id,
+                "username": user.username,
+                "role": user.role,
+                "live_enabled": bool(user.live_enabled),
+            },
+        )
+        return _user_dict(user, quota_row)
+
+
+async def update_user(
+    user_id: int,
+    *,
+    actor_id: int,
+    role: str | None = None,
+    status: str | None = None,
+    live_enabled: bool | None = None,
+    actor_name: str = "system",
+) -> dict[str, Any]:
+    if role is not None and role not in VALID_ROLES:
+        raise ValidationError(f"角色必须是 {VALID_ROLES}")
+    if status is not None and status not in VALID_STATUSES:
+        raise ValidationError(f"状态必须是 {VALID_STATUSES}")
+    async with database.session() as session:
+        user = await _get_user(session, user_id)
+        if status == "disabled" and user.id == actor_id:
+            raise ValidationError("不能禁用当前登录的自己")
+        loses_active_admin = (
+            user.role == "admin"
+            and user.status == "active"
+            and ((role is not None and role != "admin") or (status is not None and status != "active"))
+        )
+        if loses_active_admin and await _active_admin_count(session) <= 1:
+            raise ValidationError("至少保留一个可用管理员，不能禁用/降级最后一个管理员")
+        changes: dict[str, Any] = {}
+        if role is not None and role != user.role:
+            changes["role"] = role
+            user.role = role
+            if role == "admin" and live_enabled is None:
+                user.live_enabled = True
+        if status is not None and status != user.status:
+            changes["status"] = status
+            if status == "disabled":
+                user.token_version = int(user.token_version) + 1
+            user.status = status
+        if live_enabled is not None and bool(live_enabled) != bool(user.live_enabled):
+            changes["live_enabled"] = bool(live_enabled)
+            user.live_enabled = bool(live_enabled)
+        await session.flush()
+        if changes:
+            _audit(
+                session,
+                "user.update",
+                actor_name,
+                {"target_user_id": user.id, "username": user.username, **changes},
+            )
+        return _user_dict(user, await _get_quota_row(session, user.id))
+
+
+async def reset_password(
+    user_id: int, password: str, *, actor_name: str = "system"
+) -> None:
+    _validate_password(password)
+    async with database.session() as session:
+        user = await _get_user(session, user_id)
+        user.password_hash = hash_password(password)
+        user.token_version = int(user.token_version) + 1
+        await session.flush()
+        _audit(
+            session,
+            "user.reset_password",
+            actor_name,
+            {"target_user_id": user.id, "username": user.username},
+        )
+
+
+async def update_quota(
+    user_id: int, values: dict[str, int], *, actor_name: str = "system"
+) -> dict[str, int]:
+    async with database.session() as session:
+        user = await _get_user(session, user_id)
+        row = await _get_quota_row(session, user_id)
+        if row is None:
+            row = UserQuota(user_id=user_id)
+            session.add(row)
+            await session.flush()
+        changes: dict[str, int] = {}
+        for field in QUOTA_FIELDS:
+            if values.get(field) is not None:
+                changes[field] = max(0, int(values[field]))
+                setattr(row, field, changes[field])
+        await session.flush()
+        if changes:
+            _audit(
+                session,
+                "user.quota",
+                actor_name,
+                {"target_user_id": user.id, "username": user.username, **changes},
+            )
+        return _quota_dict(row)
+
+
+async def get_user_quota(user_id: int) -> dict[str, int]:
+    async with database.session() as session:
+        await _get_user(session, user_id)
+        return _quota_dict(await _get_quota_row(session, user_id))
+
+
+async def delete_user(
+    user_id: int, *, actor_id: int, actor_name: str = "system"
+) -> None:
+    if user_id == actor_id:
+        raise ValidationError("不能删除当前登录的自己")
+    async with database.session() as session:
+        user = await _get_user(session, user_id)
+        if user.role == "admin" and user.status == "active" and await _active_admin_count(session) <= 1:
+            raise ValidationError("至少保留一个可用管理员，不能删除最后一个管理员")
+        _audit(
+            session,
+            "user.delete",
+            actor_name,
+            {"target_user_id": user.id, "username": user.username},
+        )
+        await session.delete(user)
+        await session.flush()
+
+
+__all__ = [
+    "create_user",
+    "delete_user",
+    "get_user_quota",
+    "list_users",
+    "reset_password",
+    "update_quota",
+    "update_user",
+]

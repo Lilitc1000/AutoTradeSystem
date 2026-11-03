@@ -75,14 +75,30 @@ async def get_current_user(request: Request) -> WebUser:
         )
     if user is None:
         raise HTTPException(status_code=401, detail="用户不存在或已被删除")
+    if user.status != "active":
+        raise HTTPException(status_code=401, detail="账号已被禁用")
+    if int(payload.get("ver", 0)) != int(user.token_version):
+        raise HTTPException(status_code=401, detail="会话已失效，请重新登录")
     return user
 
 
 CurrentUser = Annotated[WebUser, Depends(get_current_user)]
 
 
-def _set_session_cookie(response: Response, username: str, role: str) -> None:
-    token = create_access_token(username, role)
+async def require_admin(user: CurrentUser) -> WebUser:
+    """管理员依赖：角色以数据库为准，不信任 JWT 内的旧 role。"""
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="需要管理员权限")
+    return user
+
+
+AdminUser = Annotated[WebUser, Depends(require_admin)]
+
+
+def _set_session_cookie(
+    response: Response, username: str, role: str, token_version: int = 0
+) -> None:
+    token = create_access_token(username, role, token_version=token_version)
     response.set_cookie(
         COOKIE_NAME,
         token,
@@ -121,10 +137,12 @@ async def bootstrap(payload: BootstrapIn, response: Response) -> dict[str, Any]:
             username=payload.username,
             password_hash=hash_password(payload.password),
             role="admin",
+            status="active",
+            live_enabled=True,
         )
         session.add(user)
         await session.flush()
-    _set_session_cookie(response, payload.username, "admin")
+    _set_session_cookie(response, payload.username, "admin", 0)
     return {"username": payload.username, "role": "admin"}
 
 
@@ -139,8 +157,10 @@ async def login(payload: CredentialsIn, response: Response) -> dict[str, Any]:
         )
         if user is None or not verify_password(payload.password, user.password_hash):
             raise HTTPException(status_code=401, detail="用户名或密码错误")
+        if user.status != "active":
+            raise HTTPException(status_code=401, detail="账号已被禁用")
         user.last_login_at = datetime.now(UTC)
-    _set_session_cookie(response, user.username, user.role)
+    _set_session_cookie(response, user.username, user.role, user.token_version)
     return {"username": user.username, "role": user.role}
 
 
@@ -152,7 +172,10 @@ async def logout(response: Response) -> dict[str, bool]:
 
 
 @router.post("/change-password")
-async def change_password(payload: PasswordChangeIn, user: CurrentUser) -> dict[str, bool]:
+async def change_password(
+    payload: PasswordChangeIn, user: CurrentUser, response: Response
+) -> dict[str, bool]:
+
     """修改当前账号密码：校验旧密码 → 重哈希。
 
     改密后其它会话（同一用户的旧 cookie）仍有效——无状态 JWT，
@@ -167,14 +190,20 @@ async def change_password(payload: PasswordChangeIn, user: CurrentUser) -> dict[
         if row is None:
             raise HTTPException(status_code=404, detail="用户不存在或已被删除")
         row.password_hash = hash_password(payload.new_password)
-        await session.commit()
+        row.token_version = int(row.token_version) + 1
+        await session.flush()
+        _set_session_cookie(response, row.username, row.role, row.token_version)
     return {"ok": True}
 
 
 @router.get("/me")
 async def me(user: CurrentUser) -> dict[str, Any]:
     """当前登录用户（前端引导探活 + 顶栏展示）。"""
-    return {"username": user.username, "role": user.role}
+    return {
+        "username": user.username,
+        "role": user.role,
+        "live_enabled": bool(user.live_enabled),
+    }
 
 
-__all__ = ["router", "get_current_user", "COOKIE_NAME"]
+__all__ = ["router", "get_current_user", "require_admin", "COOKIE_NAME"]

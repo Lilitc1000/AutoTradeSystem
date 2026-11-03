@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import pytest
 from fastapi import HTTPException, Request, Response
+from sqlalchemy import select
 
 from futures_trading.common.security import create_access_token, hash_password
 from futures_trading.trading.infrastructure.persistence import models
@@ -109,6 +110,21 @@ class TestLogin:
             await auth_module.login(auth_module.CredentialsIn(username="ghost", password="nope"), response)
         assert exc_info.value.status_code == 401  # 不泄露用户存在性
 
+    async def test_login_rejects_disabled_user(self, seeded_db: Database) -> None:
+        async with seeded_db.session() as session:
+            user = (
+                await session.execute(
+                    select(models.WebUser).where(models.WebUser.username == "admin")
+                )
+            ).scalar_one()
+            user.status = "disabled"
+        with pytest.raises(HTTPException, match="禁用") as exc_info:
+            await auth_module.login(
+                auth_module.CredentialsIn(username="admin", password=SEEDED_PASSWORD),
+                Response(),
+            )
+        assert exc_info.value.status_code == 401
+
     async def test_login_rejects_when_zero_users(self, auth_db: Database) -> None:
         """未初始化时登录一律 401（前端应先走 /setup）。"""
         response = Response()
@@ -124,7 +140,7 @@ class TestCurrentUser:
         token = create_access_token("admin", "admin")
         user = await auth_module.get_current_user(_request_with_cookie(token))
         result = await auth_module.me(user)
-        assert result == {"username": "admin", "role": "admin"}
+        assert result == {"username": "admin", "role": "admin", "live_enabled": False}
 
     async def test_no_cookie_rejected(self, seeded_db: Database) -> None:
         with pytest.raises(HTTPException, match="未登录") as exc_info:
@@ -137,6 +153,34 @@ class TestCurrentUser:
         tampered = f"{head}.{payload[:-4]}AAAA.{sig}"
         with pytest.raises(HTTPException, match="会话无效") as exc_info:
             await auth_module.get_current_user(_request_with_cookie(tampered))
+        assert exc_info.value.status_code == 401
+
+    async def test_old_token_version_rejected(self, seeded_db: Database) -> None:
+        """改密/重置密码递增 token_version 后，旧 JWT 必须失效。"""
+        async with seeded_db.session() as session:
+            user = (
+                await session.execute(
+                    select(models.WebUser).where(models.WebUser.username == "admin")
+                )
+            ).scalar_one()
+            user.token_version = 1
+        token = create_access_token("admin", "admin", token_version=0)
+        with pytest.raises(HTTPException, match="会话已失效") as exc_info:
+            await auth_module.get_current_user(_request_with_cookie(token))
+        assert exc_info.value.status_code == 401
+
+    async def test_disabled_user_session_rejected(self, seeded_db: Database) -> None:
+        """禁用后旧 JWT 仍有效也不能继续访问（每次请求从 DB 校验状态）。"""
+        async with seeded_db.session() as session:
+            user = (
+                await session.execute(
+                    select(models.WebUser).where(models.WebUser.username == "admin")
+                )
+            ).scalar_one()
+            user.status = "disabled"
+        token = create_access_token("admin", "admin")
+        with pytest.raises(HTTPException, match="禁用") as exc_info:
+            await auth_module.get_current_user(_request_with_cookie(token))
         assert exc_info.value.status_code == 401
 
     async def test_deleted_user_rejected(self, seeded_db: Database) -> None:

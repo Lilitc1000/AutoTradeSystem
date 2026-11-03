@@ -68,6 +68,26 @@ class TestFillWriter:
         assert trades[0].commission == Decimal("12.5")
         assert trades[0].ts.tzinfo is not None
 
+    async def test_fill_persists_account_id(self, writer: FillWriter, db: Database) -> None:
+        async with db.session() as session:
+            account = models.TradeAccount(
+                name="fill-account",
+                broker_id="9999",
+                user_id="fill-user",
+                encrypted_password="cipher",
+                app_id="simnow_client_test",
+                encrypted_auth_code="",
+                md_front="tcp://127.0.0.1:1",
+                trade_front="tcp://127.0.0.1:1",
+            )
+            session.add(account)
+            await session.flush()
+            account_id = account.id
+        await writer.persist(_fill(account_id=account_id))
+        async with db.session() as session:
+            order = (await session.execute(select(models.Order))).scalars().one()
+        assert order.account_id == account_id
+
     async def test_second_fill_updates_order_appends_trade(self, writer: FillWriter, db: Database) -> None:
         await writer.persist(_fill())
         await writer.persist(_fill(quantity="3", filled_quantity="3", price="3070", trade_id="t-2", status="PARTIAL"))

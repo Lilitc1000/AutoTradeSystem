@@ -414,3 +414,77 @@ frontend/src/
 3. **M4-E 收尾**：提交 trade_gateway 动态定价改动、Excel/具体券商结算单适配、实际 15:05 自动快照与 21:00 日切观察
 4. **M4-F 多用户**：用户管理、配额、容器沙箱、live 权限
 5. 可选：把"盘后下载 → merge → import"半自动化（客户端 UI 自动化/本地代理 127.0.0.1:7709 待验证）
+
+
+---
+
+## 13. M4-F 执行检查点（2026-11-03）
+
+### 决策
+- M4-F-3 采用**多用户各自实盘账号**：`trade_accounts.owner_id`，每用户独立激活账号；`trade_gateway` 按账号隔离连接/订单，不做全局单账号。
+- M4-F-2 采用**每实例沙箱 worker**（优先 bwrap，不把用户代码放回主进程）：只读代码、无 DB/Redis/CTP 凭证、无 Docker socket、CPU/内存/时长/进程数限制；失败 fail-closed。
+- M4-F-1 先落用户/角色/状态/配额/用户管理页面，再开放普通用户执行。
+- 执行顺序：F-1 用户与配额 → F-2 沙箱 → F-3 账户归属与 live 授权；每一步：规划 → 实现 → 真实环境验证 → checkpoint/恢复 → 下一阶段。
+
+### M4-F-1 已完成（2026-11-03）
+- 迁移：`d0e1f2a3b4c5`（状态/配额）、`e1f2a3b4c5d6`（token_version）、`f2a3b4c5d6e7`（删除用户级联）；旧管理员自动 `live_enabled=true`。
+- 后端 `/api/users`：管理员列表/创建/角色/禁用/实盘授权/配额/重置密码/删除；普通用户 `GET /api/users/me/quota`。
+- 安全闸门：禁用用户登录/旧会话立即 401；改密/重置密码递增 `token_version` 使旧 JWT 失效；最后一名可用管理员不可禁用/降级/删除；自己不可禁用/删除。
+- 删除用户会级联清理策略/版本/实例/回测任务；已修复删除有策略用户时的 FK 500。
+- 配额执行：策略数、单策略版本数、实例数、实盘实例数、单实例订阅品种数、每日回测任务数；管理员绕过。
+- 配额写入使用 PostgreSQL per-user advisory lock，计数与插入在同一事务内完成；已加并发创建回归测试。
+- 用户创建/权限/配额/重置密码/删除写入 `audit_log`，不记录密码；真实 API 已验证动作完整。
+- 在 M4-F-3 账户隔离完成前，`/api/accounts`、`/api/trading`、`/api/trading/orders`（手动单）先仅管理员可用；普通用户交易入口 fail-closed。
+- 前端 `/users` 用户管理页（管理员导航可见），支持创建、权限、配额、重置密码、删除。
+- 验收入口：后端相关 64 tests 通过；前端 39 tests + `vue-tsc`/`vite build` 通过；E2E 8 passed（用户管理/改密/主流程）；真实 API 检查全部通过（含配额、禁用/重置旧会话、级联删除、普通用户 403、审计、并发配额），临时用户/策略/审计已清理。
+- 生产库已升级到 `f2a3b4c5d6e7`，api_dashboard 已重启。
+
+### M4-F-2 主要功能完成（2026-11-03）
+- 新增 `sandbox.py`：bwrap 独立 PID/net/IPC/UTS 命名空间、`--clearenv`、只读源码、tmpfs `/tmp`、uid 1000、drop caps；不传 DB/Redis/CTP 凭证。
+- 新增 `strategy_worker.py` + `sandbox_protocol.py`：单实例 JSONL stdio 协议；用户代码/状态/持仓/历史 bar 由父进程送入；订单/日志/状态/outcome 回传。用户 print 捕获为日志，协议 fd 与用户 stdout 隔离。
+- `strategy_core` supervisor 改为**多活动实例**：每个实例一个独立 bwrap worker 并发运行；父进程保留 DB/Redis/行情订阅；单实例崩溃只影响自己并进入恢复/退避。
+- 资源限制：RLIMIT_CPU/AS/NPROC/NOFILE/FSIZE + 父进程单事件 20s watchdog；bwrap 不可用/权限不足 fail-closed。
+- 性能优化：`strategy_runtime` 延迟导入 pandas/main_contract；worker 冷启动 RSS 实测约 20MB（原会拉起 pandas/OpenBLAS），默认内存上限从 1GB 收到 512MB；worker 崩溃重试增加 4/8/16/30s 退避，避免无人值守时刷日志/抢 CPU。
+- `strategy_core` 容器改为 root + `SYS_ADMIN` + `seccomp=unconfined`（仅为创建 bwrap 命名空间；worker 运行时降为 uid 1000、drop caps）。
+- 普通用户现在可以启动自己的实例（LIVE 仍需 `live_enabled`）；已移除全局单活动实例限制，配额仍限制实例总数。
+- 验收入口：沙箱隔离测试 2 passed（无 env 密钥、网络阻断、宿主密钥不可读）；512MB 下 600MB 分配被 MemoryError 拦截；普通用户 SHADOW 启动单元测试通过；**两个活动 SHADOW 实例并发 RUNNING、各自日志独立、分别停止/删除通过**；故障代码进入 RECOVERING 并保留错误；前端构建通过。
+- 24h soak 已按计划停止（改为 M4-F-3 完成后的最终综合 soak）；F-2 短时多实例/隔离/OOM/恢复已验证。真实云权限验收仍待执行。
+- 用户策略回测已接入 bwrap：`backtest_sandbox_worker` 只读挂载行情数据，无 DB/Redis/网络；父进程负责进度/取消/落库。普通用户回测已开放。
+- 未纳入：长时间 soak、真实云权限验收；固定资源上限（后续可按用户配额下发）。
+
+### 下一步
+- M4-F-3：`trade_accounts.owner_id`、每用户激活账号、账户级 trade_gateway/订单路由；M4-F-1 只做了 live 权限闸门，不代表账户已隔离。
+- 可选收尾：按用户下发 sandbox/backtest 资源上限、长时间 soak、真实云权限验收。
+
+### M4-F-3 核心实现（2026-11-03）
+- `trade_accounts.owner_id` + 每 owner 独立激活；迁移 `a3b4c5d6e7f8`；历史账号归首个管理员；`b4c5d6e7f8a9` 回填历史订单账号。
+- 交易账号 API/服务改为 owner 隔离：普通用户只见/管自己的账号，管理员可看全部；每个 owner 独立自动激活。
+- `orders.account_id` + FillWriter 落库；策略订单由父进程按实例 owner 注入当前激活账号；手动单使用当前用户激活账号，无账号直接 409。
+- `trade_gateway` 改为同进程多账号会话：按 `account_id` 路由到独立 CTP/ExecutionService；账号激活变更每 5s 同步；对账/结算按账号过滤；`trade.fill` 注入 account_id。
+- 前端交易账号导航/顶栏对普通用户可见；手动下单入口不再仅管理员。
+- 普通用户账户级查询已补：`/api/trading/positions|orders|trades|signals|account-summary|settlements` 按 owner/account 过滤；结算按 `ctp:{account_id}` source 过滤，导入仍仅管理员。
+- 已测：账号 owner 隔离/独立激活、账号路由、FillWriter account_id、manual/trade_gateway、普通用户 trading 查询回归通过；后端相关 61 tests、前端 39 tests + build 通过。
+- SimNow 两条记录是同一 user_id 278266 的两套前置，不算独立账号；双账号验收使用 OpenCTP 20998/20241 的临时 TTS 栈完成会话/订单路由验证。TTS 库未进生产镜像。
+- 账号切换验收：同步 TTS 历史委托/成交到测试 DB 后，A(20998) 停用 → 旧 worker 终止，B(20241) 登录并对账通过。切换后 A 新订单被拒且 status 仍带 account_id=1；B 新订单 status 带 account_id=2。重启 trade_gateway 后 B 重新登录/对账，A 仍拒绝、B 正常。
+- 已加入账号停用 **5 分钟 drain 窗口**：旧会话保留接收延迟成交，Router 立即拒绝旧账号新订单；窗口结束才断连。
+- 确定性代码验收已补：`_ScopedBus` 对延迟 `trade.fill` 保留原 account_id；drain 窗口内旧会话不 stop、新订单被 Router 拒绝，超时后才 stop。
+- 真实 TTS 延迟成交未稳定构造（回放成交时点不可控），已用确定性测试覆盖代码路径；最终综合 soak 未跑；TTS 生产 provider/镜像未接入。
+- TTS 测试账号持仓已由用户手工清理；复查询 20998/20241 持仓均为 0。TTS 历史委托/成交仍在，不影响生产。
+- 热切换会话验证：测试栈 A(20998) 停用后旧 worker 被终止，B(20241) 登录；A 的新订单返回 account_id=1 的未激活错误。B 的本地测试 DB 与 TTS 历史成交未同步，B 对账 fail-closed，B 侧新订单/成交归属仍未完成。
+- 4097 已定位：账号 318 使用 SimNow 7x24 前置 40001，而该前置只在 16:00–次日09:00 服务；11:47 切换到账号 331（仿真 30001）后 CTP 登录就绪并对账通过。浏览器/工作台页面不直接占用 CTP 会话，不是 4097 原因。
+- OpenCTP TTS 隔离验收已做：用 TTS 6.7.11 的 `lin64/thost*_se.so` 替换临时 `openctp_ctp.libs` 后，20998（7x24）与 20241（仿真）两个独立 TTS 会话同时登录成功，余额分别为 1000 万/1100 万，均无持仓。
+- 临时 TTS 应用级测试栈（独立测试 DB/Redis）已跑：`trade_gateway` 同时连接账号 1/2，两笔 `trade.order` 分别带 `account_id=1/2`，返回的 `trade.order.status` 各自保持对应 account_id；测试栈、临时库/Redis/库文件已清理。
+- TTS 实际成交回报已落入独立测试 DB：账户 20998/20241 的 rb2701 成交分别写入 `account_id=1/2` 的 orders/trades，positions 和按用户过滤的 orders/trades/positions/settlements 查询均只返回各自账号。测试栈、临时库/Redis/库文件已清理。
+- `trade.order.status` 的 PARTIAL 是追单执行器在成交回报到达前返回的超时状态；后续 TTS 实际成交仍正确产生。
+- 该验收只使用了临时 `/tmp` 库副本；仓库/生产镜像仍是官方 CTP .so，混合 SimNow+TTS 需增加 provider 和 TTS 专用镜像/worker，当前未部署。
+
+### M4-F 性能与运维守则（后续开发必读）
+1. **沙箱 worker 不要引入 pandas/numpy/akshare 等重依赖**：`strategy_runtime` 对 `main_contract_service` 已延迟导入；常规路径 worker RSS 约 20MB，新增依赖会放大每个实例的内存。
+2. worker 只做策略计算：DB/Redis/CTP/文件行情读写留在父进程；不要为省事把父进程凭证或 socket 传进 bwrap。
+3. 默认 sandbox 内存上限 512MB；新增功能先测 RSS，再决定是否调整，不要随意调回 1GB。
+4. 每个活动实例独立 worker；单实例崩溃退避 4/8/16/30s，不能让故障实例刷爆日志或重启风暴。
+5. 多实例容量按“每 worker 20–512MB + 父进程约 100MB + tq_stream 波动”估算；tq_stream 通常是大头，避免重复行情进程。
+6. 云端必须使用支持 `SYS_ADMIN + seccomp=unconfined` 的 VM/Docker；不要改成 `privileged`，也不要在 Cloud Run/Fargate/受限 K8s 上部署沙箱。
+7. 用户策略回测必须走 `run_sandboxed_strategy_job`（父进程只负责队列/进度/落库）；不要绕过沙箱回到线程内执行用户代码。
+8. 增加事件/状态持久化频率前先评估写放大；当前 worker 每个事件回传 state，父进程按事件写 PG。
+9. 交易账号每个激活账号一个 CTP 会话/td worker；多账号先测柜台并发、内存和 flow_dir 隔离，禁止同一账号重复连接。

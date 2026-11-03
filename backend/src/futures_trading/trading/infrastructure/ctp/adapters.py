@@ -119,14 +119,15 @@ class CtpConfig:
         )
 
     @classmethod
-    async def from_active_account(cls) -> CtpConfig:
+    async def from_active_account(cls, owner_id: int | None = None) -> CtpConfig:
         """激活账号（DB，M3-e）优先；无激活账号回落 .env（迁移期兼容）。
 
+        owner_id 传入时只取该用户的激活账号（M4-F-3）；None 保留旧的全局行为。
         凭证在库里加密——解密只在构造 CtpConfig 时发生，不落日志。
         """
         from ...application.account_service import AccountService  # noqa: PLC0415 - 防循环导入
 
-        values = await AccountService().active_config_dict()
+        values = await AccountService().active_config_dict(owner_id=owner_id)
         if values is None:
             logger.info("无激活交易账号，回落 .env 配置")
             return cls.from_settings()
@@ -511,7 +512,7 @@ class CtpTradeGateway(OrderPort):
         values.setdefault("UserID", self.config.user_id)
         values.setdefault("OrderRef", order.order_id[-12:])
         if command.price_type is PriceType.MARKET:
-            values["LimitPrice"] = Decimal("0")
+            values["LimitPrice"] = 0.0
         # 指令经队列下发到 worker 子进程（CTP 调用不在父进程）
         self._send_cmd("submit", values)
         return order
