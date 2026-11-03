@@ -137,6 +137,20 @@ class TestContext:
         assert ctx.sma("rb", "15m", 2) == Decimal("3500")
         assert ctx.atr("rb", "15m", 2) is not None
 
+    def test_buy_carries_optional_stop_and_take_profit(self) -> None:
+        ctx = Context(
+            runtime=_FakeRuntime(), bar=_bar(), params={}, state={},
+            recovering=False, now=datetime(2026, 1, 5, 9, 15, tzinfo=UTC),
+        )
+        ctx.buy(
+            "rb", lots=1, stop_loss=Decimal("3400"), take_profit=None,
+            trailing_ticks=Decimal("10"),
+        )
+        assert ctx.signals[0].stop_loss == Decimal("3400")
+        assert ctx.signals[0].take_profit is None
+        assert ctx.signals[0].trailing_mode == "TICKS"
+        assert ctx.signals[0].trail_distance == Decimal("10")
+
     def test_recovering_suppresses_entries(self) -> None:
         runtime = _FakeRuntime()
         ctx = Context(

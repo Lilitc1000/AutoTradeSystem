@@ -41,6 +41,9 @@ const topBook = computed(() => topOfBook(props.quote));
 const lastPrice = computed(() => (props.quote ? Number(props.quote.last) : null));
 
 const manualPrice = ref<number | null>(null);
+const stopLossPrice = ref<number | null>(null);
+const takeProfitPrice = ref<number | null>(null);
+const trailingTicks = ref<number | null>(null);
 watch(
   () => [props.contract, lastPrice.value] as const,
   () => {
@@ -107,6 +110,9 @@ async function _confirm() {
       quote: props.quote,
       manualPrice: manualPrice.value,
       quantity: quantity.value,
+      stopLossPrice: stopLossPrice.value,
+      takeProfitPrice: takeProfitPrice.value,
+      trailingTicks: trailingTicks.value,
     });
     const result = await placeManualOrder(payload);
     const plans = (result.plans as { offset: string; quantity: string }[] | undefined) ?? [];
@@ -176,6 +182,13 @@ function _adjust(delta: number) {
     <div v-else class="op-price-display num">
       {{ priceType === "MARKET" ? "市价（出口按对手价转换）" : displayPrice !== null ? fmt(displayPrice) : "--" }}
     </div>
+
+    <div class="op-label">止损价（可选）</div>
+    <n-input-number v-model:value="stopLossPrice" :min="0" :step="1" size="small" style="width: 100%" placeholder="不设置止损" />
+    <div class="op-label">止盈价（可选）</div>
+    <n-input-number v-model:value="takeProfitPrice" :min="0" :step="1" size="small" style="width: 100%" placeholder="不设置止盈" />
+    <div class="op-label">移动止损（tick，可选）</div>
+    <n-input-number v-model:value="trailingTicks" :min="0" :step="1" size="small" style="width: 100%" placeholder="例如 10；需先设置初始止损" />
 
     <div class="op-label">
       数量（手）

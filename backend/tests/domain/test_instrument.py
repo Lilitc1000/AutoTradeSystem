@@ -101,3 +101,11 @@ class TestIsContractOf:
         assert not is_contract_of("rb", "RBL8")
         assert not is_contract_of("rb", "KQ.m@SHFE.rb")
         assert not is_contract_of("rb", "rb")
+
+
+def test_shfe_like_exchanges_include_ine() -> None:
+    from futures_trading.trading.domain.model.instrument import SHFE_LIKE_EXCHANGES, Exchange
+
+    assert Exchange.SHFE in SHFE_LIKE_EXCHANGES
+    assert Exchange.INE in SHFE_LIKE_EXCHANGES
+    assert Exchange.DCE not in SHFE_LIKE_EXCHANGES

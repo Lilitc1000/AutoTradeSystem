@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from ...common.types import ZERO, Money, Price, Quantity
-from ..domain.model.instrument import Exchange, Instrument, is_contract_of
+from ..domain.model.instrument import SHFE_LIKE_EXCHANGES, Instrument, is_contract_of
 from ..domain.model.order import Offset, PriceType
 from ..domain.model.portfolio import Portfolio
 from ..domain.model.signal import Signal
@@ -157,6 +157,10 @@ class SignalPipeline:
             # 回测传 MARKET，由 broker 在下一根 bar 开盘价 + 滑点成交。
             limit_price=_bar_close(bars, contract) if price_type is PriceType.LIMIT else None,
             signal_id=signal.signal_id,
+            stop_loss_price=Price(signal.stop_loss) if signal.stop_loss is not None else None,
+            take_profit_price=Price(signal.take_profit) if signal.take_profit is not None else None,
+            trailing_mode=signal.trailing_mode,
+            trail_distance=signal.trail_distance,
         )
         order = self._orders.submit(command)
         return SignalOutcome(
@@ -184,7 +188,7 @@ class SignalPipeline:
         Offset.CLOSE。价格：LIMIT @ bar 收盘价（实盘），回测 MARKET 由
         broker 在下一根 bar 开盘价成交。
         """
-        is_shfe = instrument.exchange is Exchange.SHFE
+        is_shfe = instrument.exchange in SHFE_LIKE_EXCHANGES
         today_lots = Decimal("0")
         yesterday_lots = Decimal("0")
         for instance in portfolio.instances.values():

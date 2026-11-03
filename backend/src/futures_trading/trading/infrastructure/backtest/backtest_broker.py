@@ -75,6 +75,10 @@ class BacktestBroker:
             price_type=command.price_type,
             limit_price=command.limit_price,
             signal_id=command.signal_id,
+            stop_loss_price=command.stop_loss_price,
+            take_profit_price=command.take_profit_price,
+            trailing_mode=command.trailing_mode,
+            trail_distance=command.trail_distance,
             status=OrderStatus.PENDING,
         )
         # 幂等：同键订单已存在则直接返回既有订单

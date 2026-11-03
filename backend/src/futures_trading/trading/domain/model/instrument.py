@@ -27,6 +27,10 @@ class Exchange(StrEnum):
     GFEX = "GFEX"  # 广州期货交易所（工业硅/碳酸锂/多晶硅等）
 
 
+# SHFE 与 INE（上期能源）都区分平今/平昨；其它交易所用通用平仓。
+SHFE_LIKE_EXCHANGES = frozenset({Exchange.SHFE, Exchange.INE})
+
+
 class ContractStatus(StrEnum):
     """合约状态。"""
 

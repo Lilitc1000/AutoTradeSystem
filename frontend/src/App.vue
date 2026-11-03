@@ -21,6 +21,7 @@ const NAV = computed(() => {
     { to: "/", label: "总览", icon: "▤" },
     { to: "/market", label: "行情中心", icon: "◈" },
     { to: "/strategies", label: "策略库", icon: "⌘" },
+    { to: "/protective-orders", label: "保护单", icon: "◉" },
     { to: "/backtest", label: "回测", icon: "▦" },
     { to: "/accounts", label: "交易账号", icon: "⚙" },
     ...(admin
@@ -38,6 +39,7 @@ const TITLES: Record<string, string> = {
   market: "行情中心",
   symbol: "行情详情",
   strategies: "策略库",
+  "protective-orders": "保护单",
   backtest: "回测",
   settlements: "结算",
   manual: "行情中心",

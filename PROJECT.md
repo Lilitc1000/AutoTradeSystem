@@ -3,7 +3,7 @@
 期货自动交易系统：**多品种 · 多策略 · 回测实盘同构 · 无人值守全自动**。
 架构基线：DDD + port-adapter（复刻 doc_process_studio 分层约定）。
 
-> **最后更新：2026-11-02**（M4-C2 回测工作台：任务/报告/权益/K 线标注/参数扫描/导出）。
+> **最后更新：2026-11-03**（M4-G 止损/止盈 + 保护单管理页 + SimNow 真实触发验收）。
 > 新会话请先读 §0 上手、§4 数据管道、**§9 重复劳动预警**——这三节能避免绝大多数返工。
 
 ---
@@ -469,7 +469,7 @@ frontend/src/
 - 已加入账号停用 **5 分钟 drain 窗口**：旧会话保留接收延迟成交，Router 立即拒绝旧账号新订单；窗口结束才断连。
 - 确定性代码验收已补：`_ScopedBus` 对延迟 `trade.fill` 保留原 account_id；drain 窗口内旧会话不 stop、新订单被 Router 拒绝，超时后才 stop。
 - 真实 TTS 延迟成交未稳定构造（回放成交时点不可控），已用确定性测试覆盖代码路径；最终综合 soak 未跑；TTS 生产 provider/镜像未接入。
-- TTS 测试账号持仓已由用户手工清理；复查询 20998/20241 持仓均为 0。TTS 历史委托/成交仍在，不影响生产。
+- TTS 测试账号在 M4-G 验收后残留测试持仓（20998 多 1、20241 多 1）；TTS 平仓返回 1009，未能清理，不影响生产。TTS 历史委托/成交仍在。
 - 热切换会话验证：测试栈 A(20998) 停用后旧 worker 被终止，B(20241) 登录；A 的新订单返回 account_id=1 的未激活错误。B 的本地测试 DB 与 TTS 历史成交未同步，B 对账 fail-closed，B 侧新订单/成交归属仍未完成。
 - 4097 已定位：账号 318 使用 SimNow 7x24 前置 40001，而该前置只在 16:00–次日09:00 服务；11:47 切换到账号 331（仿真 30001）后 CTP 登录就绪并对账通过。浏览器/工作台页面不直接占用 CTP 会话，不是 4097 原因。
 - OpenCTP TTS 隔离验收已做：用 TTS 6.7.11 的 `lin64/thost*_se.so` 替换临时 `openctp_ctp.libs` 后，20998（7x24）与 20241（仿真）两个独立 TTS 会话同时登录成功，余额分别为 1000 万/1100 万，均无持仓。
@@ -488,3 +488,26 @@ frontend/src/
 7. 用户策略回测必须走 `run_sandboxed_strategy_job`（父进程只负责队列/进度/落库）；不要绕过沙箱回到线程内执行用户代码。
 8. 增加事件/状态持久化频率前先评估写放大；当前 worker 每个事件回传 state，父进程按事件写 PG。
 9. 交易账号每个激活账号一个 CTP 会话/td worker；多账号先测柜台并发、内存和 flow_dir 隔离，禁止同一账号重复连接。
+
+### M4-G 保护单（止损/止盈）进展
+
+- 已完成保护单表/状态机/API、owner/account/instance 隔离。
+- 已完成手动开仓的 `stop_loss_price` / `take_profit_price` 字段、成交后 FillWriter 创建 OCO 保护单、trade_gateway 固定价格触发与平仓引擎。
+- 已完成 OCO、账户路由、只减仓平仓计划的单元测试。
+- 第三步已接入：策略 `ctx.buy/sell` 支持可选 `stop_loss` / `take_profit`，SignalPipeline 传递到 OrderCommand；FillWriter 按成交创建策略实例级保护单；gateway 触发引擎支持账户级/实例级只减仓平仓。
+- 第四步已接入：STOP_LOSS 支持 TICKS/PERCENT 移动止损；阈值只向有利方向移动并持久化 trail_reference；手动 API/UI、策略 SDK（trailing_ticks/trailing_percent）均可传入；ATR 暂未实现。
+- 第五步核心已完成：回测/影子运行时在成交后注册本地保护单，按执行 bar 的 high/low 触发固定止损/止盈和移动止损；成交写入回测 trade_log；已补回测触发测试。
+- 保护单管理页已完成：`/protective-orders`，包含状态统计、账号/状态/类型筛选、列表、新建、编辑未触发单、撤销、移动止损显示；页面复用现有主题/表格/弹窗规范。
+- 回归：后端保护单/执行/对账/CTP/多交易所相关 98 tests 通过；前端 39 tests + build 通过；保护单页 E2E 1 passed。
+- 2026-11-03 SimNow 真实触发验收（账号 318，7x24 40001，真实 CTP）：
+  - 16:00 后登录成功，初始持仓 0；通过 `trade_gateway` → Redis `trade.order` → CTP → FillWriter 真实开仓，随后由保护单引擎触发平仓。
+  - 已覆盖固定止损、固定止盈、TICKS 移动止损（trail_reference 3029 / 触发价 3027）、OCO（止损 FILLED 后止盈 CANCELLED）。
+  - 全部保护单结果：STOP_LOSS FILLED ×3、TAKE_PROFIT FILLED ×1、TAKE_PROFIT CANCELLED ×1；真实平仓后 SimNow 持仓回读为 0；本地 orders/trades 全部 FILLED，account_id 均隔离为测试账号。
+  - TTS 侧登录/行情/开仓已验证；TTS 平仓（多空两个方向、LIMIT、数值 OrderRef、无并发会话）均返回 1009。标准 CTP 1009 是银期转账“连接主机失败”，不是报单错误；TTS 的 OnRspOrderInsert 返回该非标准码且 ErrorMsg 为空。补上 `ExchangeID=SHFE` 后买平空头成功，但卖平多头仍 1009；判断为 TTS CTPAPI 平仓兼容层/持仓冻结问题，非止损逻辑错误。已补适配器 ExchangeID 字段；TTS 测试账号残留多头 1 手/账号，需 TickTrader 手工清理。
+  - 验收中发现并修复：① ExecutionService 的 MARKET 语义必须落为 LIMIT 追价（SHFE/SimNow 不支持市价）；② CTP OrderRef 改用会话内递增数字（哈希尾号会被 SimNow 当重复）；③ OnRtnOrder 状态 3/5 是 TTS 的过渡回报，不能直接置 CANCELLED；④ 持仓查询字段 `PosiDirection`（不是 Direction）；⑤ 账户级对账需跨策略实例净额聚合（保护单平仓 instance_id=protective）；⑥ CTP 成交 OffsetFlag 保留平今/平昨语义。
+- 未完成：最终综合 soak；TTS provider/独立镜像；TTS 测试账号残留持仓清理。
+- 2026-11-03 多交易所验收（SimNow 318 7x24，真实 CTP）：
+  - DCE `i2701`、CZCE `TA701`、GFEX `si2612`：开仓成交 → 保护单固定止损触发 → 真实平仓 `FILLED`，最终持仓归零。
+  - CFFEX `IF2612`：17:00 左右在 7x24 环境开仓成交，但平仓/手工 CLOSE/CLOSE_TODAY 返回 CTP 错误 30（平仓量超过持仓）。CFFEX 正式交易时段为 9:30–11:30 / 13:00–15:15；这是非交易时段+7x24 回放仓位的限制，需正式时段用第一套环境复测，不能据此判定 CFFEX 代码错误。残留 IF 多头 1 手，需 TickTrader 手工平仓。
+  - INE `sc2612`：17:00 左右开仓失败；官方 SimNow 产品页明确 7x24 支持六所（含 INE），INE 夜盘 21:00–次日02:30，当前不在可交易时段；需 21:00 后复测。INE 的 `SHFE_LIKE` 代码修复已有单测，但真实平仓未验收。
+  - 结论：DCE/CZCE/GFEX 已通过；CFFEX/INE 的失败主要是测试时段不对，不能宣称全交易所验收完成；待 CFFEX 日盘、INE 夜盘分别复测。

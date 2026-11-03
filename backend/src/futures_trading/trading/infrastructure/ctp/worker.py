@@ -99,7 +99,7 @@ _TRADE_FIELDS = (
 _ACCOUNT_FIELDS = ("Available", "Balance", "CurrMargin", "PositionProfit", "CloseProfit")
 _POSITION_FIELDS = (
     "InstrumentID",
-    "Direction",
+    "PosiDirection",
     "Position",
     "YdPosition",
     "TodayPosition",

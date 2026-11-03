@@ -24,7 +24,7 @@ from decimal import Decimal
 
 from ...common.types import ZERO, Price, Quantity
 from ..domain.model.instrument import Instrument
-from ..domain.model.order import Order
+from ..domain.model.order import Order, PriceType
 from ..domain.model.signal import Direction
 from .dtos import OrderCommand, Tick
 from .ports import OrderPort
@@ -242,7 +242,8 @@ class ExecutionService:
             round_command = replace(
                 command,
                 quantity=Quantity(remaining),
-                price_type=command.price_type,
+                # SHFE/SimNow 不支持市价单；有行情参考价时一律翻译成限价追单。
+                price_type=PriceType.LIMIT,
                 limit_price=Price(price),
             )
             order = self.orders.submit(round_command)

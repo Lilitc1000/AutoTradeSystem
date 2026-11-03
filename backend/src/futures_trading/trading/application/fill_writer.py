@@ -25,6 +25,7 @@ from sqlalchemy import select
 from ..infrastructure.messaging.bus import MessageBus
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import Order, Trade
+from .protective_order_service import upsert_bracket_from_fill
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +92,13 @@ class FillWriter:
         instance_id = str(fill.get("instance_id") or "manual")
         raw_account_id = fill.get("account_id")
         account_id = int(str(raw_account_id)) if raw_account_id not in (None, "") else None
+        raw_stop = fill.get("stop_loss_price")
+        raw_take = fill.get("take_profit_price")
+        stop_loss = Decimal(str(raw_stop)) if raw_stop not in (None, "") else None
+        take_profit = Decimal(str(raw_take)) if raw_take not in (None, "") else None
+        trailing_mode = str(fill.get("trailing_mode") or "NONE")
+        raw_trail = fill.get("trail_distance")
+        trail_distance = Decimal(str(raw_trail)) if raw_trail not in (None, "") else None
 
         async with database.session() as session:
             existing = (await session.execute(select(Order).where(Order.order_id == order_id))).scalars().one_or_none()
@@ -130,6 +138,20 @@ class FillWriter:
                     commission=commission,
                     ts=_parse_fill_ts(fill.get("ts")),
                 )
+            )
+        if account_id is not None and offset == "OPEN":
+            await upsert_bracket_from_fill(
+                parent_order_id=order_id,
+                account_id=account_id,
+                instance_id=instance_id,
+                contract=contract,
+                symbol=symbol,
+                direction=direction,
+                quantity=filled,
+                stop_loss_price=stop_loss,
+                take_profit_price=take_profit,
+                trailing_mode=trailing_mode,
+                trail_distance=trail_distance,
             )
         return True
 

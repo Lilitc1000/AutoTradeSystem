@@ -22,6 +22,16 @@ class Demo(Strategy):
             ctx.buy("rb", reason="15m entry")
 """
 
+CODE_STOP = """
+from decimal import Decimal
+from futures_trading.strategy_sdk import Strategy, Context, Bar
+
+class Demo(Strategy):
+    def on_bar(self, ctx: Context, bar: Bar) -> None:
+        if ctx.position("rb") is None:
+            ctx.buy("rb", reason="entry", stop_loss=Decimal("3400"))
+"""
+
 BASE = datetime(2026, 1, 5, 9, tzinfo=UTC)
 
 
@@ -78,6 +88,32 @@ class TestMultiPeriod:
         assert trade["offset"] == "OPEN"
         assert result.equity_curve
         assert result.final_equity > 0
+
+    def test_backtest_protective_stop_closes_position(self) -> None:
+        runtime = StrategyRuntime(
+            instance_id="si-stop", strategy_code=CODE_STOP, params={},
+            subscriptions=[{"symbol": "rb", "interval": "15m"}], mode="SHADOW",
+            capital_slice=Decimal("1000000"), slice_peak=Decimal("1000000"),
+            daily_pnl=Decimal("0"), state={},
+        )
+        signal_bars = {("rb", 15): [_bar(15, BASE, "3500")]}
+        execution_bars = {}
+        bars = []
+        for i in range(20):
+            value = Decimal("3500") if i < 2 else Decimal("3405")
+            low = Decimal("3390") if i == 3 else value - Decimal("5")
+            bars.append(
+                Bar(
+                    symbol="rb", interval_minutes=1, ts=BASE + timedelta(minutes=15 + i),
+                    open=value, high=value + Decimal("5"), low=low, close=value,
+                    volume=Decimal("100"), contract="rb2510",
+                )
+            )
+        execution_bars["rb"] = bars
+        engine = MultiPeriodBacktestEngine(runtime, signal_bars, execution_bars)
+        result = engine.run()
+        assert any(trade["offset"] == "OPEN" for trade in result.trades)
+        assert any(trade["offset"] == "CLOSE" for trade in result.trades)
 
     def test_report_contains_intervals(self) -> None:
         runtime = _runtime()

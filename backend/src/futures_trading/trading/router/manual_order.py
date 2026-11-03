@@ -26,7 +26,7 @@ from ...common.types import Price, Quantity
 from ..application.account_service import AccountService
 from ..application.dtos import OrderCommand
 from ..application.projections import project_trades, split_close_plans
-from ..domain.model.instrument import Exchange
+from ..domain.model.instrument import SHFE_LIKE_EXCHANGES
 from ..domain.model.order import Direction, Offset, PriceType
 from ..infrastructure.messaging.bus import MessageBus
 from ..infrastructure.messaging.bus_order_port import command_to_payload
@@ -48,6 +48,10 @@ class ManualOrderIn(BaseModel):
     quantity: int = Field(gt=0, le=1000)
     price_type: str = Field(default="LIMIT", pattern="^(LIMIT|MARKET)$")
     limit_price: Decimal | None = None
+    stop_loss_price: Decimal | None = Field(default=None, gt=0)
+    take_profit_price: Decimal | None = Field(default=None, gt=0)
+    trailing_mode: str = Field(default="NONE", pattern="^(NONE|TICKS|PERCENT)$")
+    trail_distance: Decimal | None = Field(default=None, gt=0)
 
 
 async def _account_positions() -> list[Any]:
@@ -94,6 +98,18 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
     if getattr(user, "id", None) is not None and account_id is None:
         raise HTTPException(status_code=409, detail="当前用户没有激活交易账号，请先在交易账号页激活")
 
+    if payload.offset != "OPEN" and (
+        payload.stop_loss_price is not None
+        or payload.take_profit_price is not None
+        or payload.trailing_mode != "NONE"
+    ):
+        raise HTTPException(status_code=422, detail="止损/止盈/移动止损只能随开仓单设置")
+    if payload.trailing_mode != "NONE":
+        if payload.stop_loss_price is None:
+            raise HTTPException(status_code=422, detail="移动止损必须同时设置初始止损价")
+        if payload.trail_distance is None:
+            raise HTTPException(status_code=422, detail="移动止损必须设置 trail_distance")
+
     direction = Direction(payload.direction)
 
     # 2) 平仓计划：CLOSE 自动拆分（先开先平）；显式平今/平昨原样透传
@@ -105,7 +121,7 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
             close_direction=payload.direction,
             quantity=Decimal(payload.quantity),
             positions=positions,
-            is_shfe=instrument.exchange is Exchange.SHFE,
+            is_shfe=instrument.exchange in SHFE_LIKE_EXCHANGES,
         )
         if not plans:
             position_direction = "SHORT" if payload.direction == "LONG" else "LONG"
@@ -142,6 +158,16 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
                     "limit_price": str(payload.limit_price) if payload.limit_price is not None else None,
                     "signal_id": signal_id,
                     "account_id": account_id,
+                    "stop_loss_price": (
+                        str(payload.stop_loss_price) if payload.stop_loss_price is not None else None
+                    ),
+                    "take_profit_price": (
+                        str(payload.take_profit_price) if payload.take_profit_price is not None else None
+                    ),
+                    "trailing_mode": payload.trailing_mode,
+                    "trail_distance": (
+                        str(payload.trail_distance) if payload.trail_distance is not None else None
+                    ),
                     "plans": [[offset.value, format(lots.normalize(), "f")] for offset, lots in plans],
                 },
             )
@@ -163,6 +189,10 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
                 limit_price=Price(payload.limit_price) if payload.limit_price is not None else None,
                 signal_id=signal_id,
                 account_id=account_id,
+                stop_loss_price=Price(payload.stop_loss_price) if payload.stop_loss_price is not None else None,
+                take_profit_price=Price(payload.take_profit_price) if payload.take_profit_price is not None else None,
+                trailing_mode=payload.trailing_mode,
+                trail_distance=payload.trail_distance,
             )
             await bus.publish_order_command(command_to_payload(command))  # type: ignore[arg-type]
             published.append({"offset": offset.value, "quantity": format(lots.normalize(), "f")})

@@ -84,6 +84,10 @@ class Order:
     price_type: PriceType
     limit_price: Decimal | None = None
     signal_id: str | None = None
+    stop_loss_price: Decimal | None = None
+    take_profit_price: Decimal | None = None
+    trailing_mode: str = "NONE"
+    trail_distance: Decimal | None = None
     status: OrderStatus = OrderStatus.PENDING
     filled_quantity: Quantity = Quantity(ZERO)
     avg_fill_price: Decimal | None = None

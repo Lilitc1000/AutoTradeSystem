@@ -162,11 +162,39 @@ class Context:
 
     # ---- 交易意图 ----
 
-    def buy(self, symbol: str, *, lots: int = 1, reason: str = "") -> None:
-        self._emit(symbol, Direction.LONG, reason, lots)
+    def buy(
+        self,
+        symbol: str,
+        *,
+        lots: int = 1,
+        reason: str = "",
+        stop_loss: Decimal | None = None,
+        take_profit: Decimal | None = None,
+        trailing_ticks: Decimal | None = None,
+        trailing_percent: Decimal | None = None,
+    ) -> None:
+        self._emit(
+            symbol, Direction.LONG, reason, lots,
+            stop_loss=stop_loss, take_profit=take_profit,
+            trailing_ticks=trailing_ticks, trailing_percent=trailing_percent,
+        )
 
-    def sell(self, symbol: str, *, lots: int = 1, reason: str = "") -> None:
-        self._emit(symbol, Direction.SHORT, reason, lots)
+    def sell(
+        self,
+        symbol: str,
+        *,
+        lots: int = 1,
+        reason: str = "",
+        stop_loss: Decimal | None = None,
+        take_profit: Decimal | None = None,
+        trailing_ticks: Decimal | None = None,
+        trailing_percent: Decimal | None = None,
+    ) -> None:
+        self._emit(
+            symbol, Direction.SHORT, reason, lots,
+            stop_loss=stop_loss, take_profit=take_profit,
+            trailing_ticks=trailing_ticks, trailing_percent=trailing_percent,
+        )
 
     def close(self, symbol: str, *, reason: str = "") -> None:
         position = self.position(symbol)
@@ -183,6 +211,10 @@ class Context:
         lots: int,
         *,
         allow_recovery: bool = False,
+        stop_loss: Decimal | None = None,
+        take_profit: Decimal | None = None,
+        trailing_ticks: Decimal | None = None,
+        trailing_percent: Decimal | None = None,
     ) -> None:
         if self.recovering and not allow_recovery:
             self.log(f"恢复模式忽略 {symbol} {direction} 信号", level="WARNING")
@@ -198,6 +230,14 @@ class Context:
                 direction=direction,
                 ts=self._bar.ts,
                 reason=reason or f"user-{direction.value.lower()}",
+                stop_loss=stop_loss,
+                take_profit=take_profit,
+                trailing_mode=(
+                    "TICKS" if trailing_ticks is not None
+                    else "PERCENT" if trailing_percent is not None
+                    else "NONE"
+                ),
+                trail_distance=trailing_ticks if trailing_ticks is not None else trailing_percent,
             )
         )
 

@@ -31,7 +31,8 @@ def _dec(value: object) -> Decimal:
 
 def _direction(value: object) -> str:
     text = str(value or "0").upper()
-    if text in {"0", "LONG", "BUY", "B"}:
+    # 报单方向：0=买、1=卖；持仓方向：2=多、3=空（CTP PosiDirection）。
+    if text in {"0", "2", "LONG", "BUY", "B"}:
         return "LONG"
     return "SHORT"
 
@@ -93,7 +94,7 @@ class ReconciliationReport:
 def broker_position(payload: dict[str, Any]) -> BrokerPosition:
     return BrokerPosition(
         contract=str(payload.get("InstrumentID", "")),
-        direction=_direction(payload.get("Direction")),
+        direction=_direction(payload.get("PosiDirection") or payload.get("Direction")),
         quantity=_dec(payload.get("Position")),
         today_quantity=_dec(payload.get("TodayPosition")),
         yesterday_quantity=_dec(payload.get("YdPosition")),

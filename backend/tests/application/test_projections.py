@@ -190,3 +190,19 @@ class TestEstimateAccount:
         assert estimate.equity == Decimal("500000")
         assert estimate.margin_used == Decimal("0")
         assert estimate.risk_ratio == Decimal("0")
+
+
+def test_account_aggregation_nets_cross_instance() -> None:
+    """保护单平仓使用 protective 实例，账户持仓仍应和开仓实例净额相抵。"""
+    trades = [
+        {"instance_id": "strategy-a", "contract": "rb2701", "symbol": "rb",
+         "direction": "LONG", "offset": "OPEN", "quantity": "1", "price": "3000",
+         "ts": "2026-11-03T09:00:00+08:00"},
+        {"instance_id": "protective", "contract": "rb2701", "symbol": "rb",
+         "direction": "SHORT", "offset": "CLOSE", "quantity": "1", "price": "3010",
+         "ts": "2026-11-03T09:01:00+08:00"},
+    ]
+    plain = project_trades(trades)
+    account = project_trades([{**t, "instance_id": "__account__"} for t in trades])
+    assert sum(p.quantity for p in plain.positions) == 1
+    assert sum(p.quantity for p in account.positions) == 0

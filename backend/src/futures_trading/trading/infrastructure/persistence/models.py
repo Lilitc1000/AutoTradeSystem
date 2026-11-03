@@ -352,6 +352,55 @@ class BacktestTrade(Base):
     __table_args__ = (Index("ix_backtest_trades_run_ts", "run_pk", "ts"),)
 
 
+# ---------------------------------------------------------------- 保护单（止损/止盈）
+class ProtectiveOrder(Base):
+    """平台级保护单（M4-G 止损/止盈；止损与止盈共用状态机）。
+
+    保护单只减仓，不直接开仓；移动止损由 trade_gateway 更新 trail_reference/
+    trigger_price，并在触发后通过对应账号的 ExecutionService 平仓。
+    """
+
+    __tablename__ = "protective_orders"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    protective_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    owner_id: Mapped[int] = mapped_column(
+        ForeignKey("web_users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    account_id: Mapped[int] = mapped_column(
+        ForeignKey("trade_accounts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    instance_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    parent_order_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    contract: Mapped[str] = mapped_column(String(32), nullable=False)
+    symbol: Mapped[str] = mapped_column(String(32), nullable=False)
+    position_direction: Mapped[str] = mapped_column(String(8), nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    trigger_price: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
+    trigger_when: Mapped[str] = mapped_column(String(4), nullable=False)  # LTE/GTE
+    quantity: Mapped[Decimal] = mapped_column(QTY, nullable=False)
+    trailing_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="NONE")
+    trail_distance: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
+    trail_reference: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
+    oco_group: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="ARMED", index=True)
+    created_by: Mapped[str] = mapped_column(String(64), nullable=False, default="system")
+    triggered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    executed_order_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+    __table_args__ = (
+        CheckConstraint("quantity > 0", name="ck_protective_orders_quantity"),
+        CheckConstraint("trigger_price > 0", name="ck_protective_orders_trigger_price"),
+        Index("ix_protective_orders_owner_status", "owner_id", "status"),
+        Index("ix_protective_orders_account_status", "account_id", "status"),
+    )
+
+
 # ---------------------------------------------------------------- 审计
 class AuditLog(Base):
     """参数切换、风控修改、手工干预（append-only）。"""
@@ -384,6 +433,7 @@ __all__ = [
     "TradeAccount",
     "WebUser",
     "UserQuota",
+    "ProtectiveOrder",
 ]
 
 

@@ -141,10 +141,12 @@ def command_to_ctp_input(command: OrderCommand) -> dict[str, Any]:
 # ---------------------------------------------------------------- 回报映射
 def ctp_trade_to_fill(trade_field: dict[str, Any]) -> dict[str, Any]:
     """CTP TradeField（属性字典）→ 成交记录（与 trade_gateway 落库格式一致）。"""
+    raw_offset = str(trade_field.get("OffsetFlag", "0"))
     return {
         "contract": str(trade_field.get("InstrumentID", "")),
         "direction": "LONG" if str(trade_field.get("Direction", "0")) == "0" else "SHORT",
-        "offset": "OPEN" if str(trade_field.get("OffsetFlag", "0")) == "0" else "CLOSE",
+        # 保留 SHFE 平今/平昨语义：0=开，1=平，3=平今，4=平昨。
+        "offset": {"0": "OPEN", "3": "CLOSE_TODAY", "4": "CLOSE_YESTERDAY"}.get(raw_offset, "CLOSE"),
         "quantity": Decimal(str(trade_field.get("Volume", 0))),
         "price": Decimal(str(trade_field.get("Price", 0))),
         "commission": Decimal(str(trade_field.get("Commission", 0) or 0)),

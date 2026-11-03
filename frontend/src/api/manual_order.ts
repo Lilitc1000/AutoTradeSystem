@@ -8,6 +8,10 @@ export interface ManualOrderIn {
   quantity: number;
   price_type?: "LIMIT" | "MARKET";
   limit_price?: string | null;
+  stop_loss_price?: string | null;
+  take_profit_price?: string | null;
+  trailing_mode?: "NONE" | "TICKS" | "PERCENT";
+  trail_distance?: string | null;
 }
 
 export interface OrderStatusEvent {

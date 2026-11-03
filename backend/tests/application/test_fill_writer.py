@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy import func, select
 
 from futures_trading.trading.application import fill_writer as fill_writer_module
+from futures_trading.trading.application import protective_order_service as protective_module
 from futures_trading.trading.application.fill_writer import FillWriter
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
@@ -112,6 +113,42 @@ class TestFillWriter:
         local = trade.ts.astimezone(beijing)
         assert local.date() == datetime.now(beijing).date()
         assert (local.hour, local.minute, local.second) == (14, 5, 30)  # CTP TradeTime 北京时间
+
+
+async def test_fill_with_stop_loss_creates_oco_bracket(
+    writer: FillWriter, db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(protective_module, "database", db)
+    async with db.session() as session:
+        owner = models.WebUser(username="bracket-owner", password_hash="x", role="user")
+        session.add(owner)
+        await session.flush()
+        account = models.TradeAccount(
+            owner_id=owner.id,
+            name="bracket-account", broker_id="9999", user_id="bracket-user",
+            encrypted_password="x", app_id="", encrypted_auth_code="",
+            md_front="tcp://a", trade_front="tcp://a",
+        )
+        session.add(account)
+        await session.flush()
+        account_id = account.id
+    await writer.persist(
+        _fill(
+            account_id=account_id,
+            stop_loss_price="2950",
+            take_profit_price="3150",
+        )
+    )
+    async with db.session() as session:
+        rows = (
+            await session.execute(
+                select(models.ProtectiveOrder).where(models.ProtectiveOrder.account_id == account_id)
+            )
+        ).scalars().all()
+    assert {row.kind for row in rows} == {"STOP_LOSS", "TAKE_PROFIT"}
+    assert {row.oco_group for row in rows} == {"ord-1"}
+    assert {row.parent_order_id for row in rows} == {"ord-1"}
+    assert {row.status for row in rows} == {"ARMED"}
 
 
 async def test_parse_fill_ts_beijing_to_utc() -> None:

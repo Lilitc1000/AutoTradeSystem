@@ -456,6 +456,10 @@ class CtpTradeGateway(OrderPort):
         self.bus = bus
         self.instruments = instruments or {}
         self._orders: dict[str, Order] = {}
+        self._order_refs: dict[str, str] = {}
+        self._orders_by_ref: dict[str, Order] = {}
+        self._order_ref_seq = int(time.time() * 1000) % 1_000_000_000
+        self._protective: dict[str, dict[str, Any]] = {}
         self._queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._api: Any = None
@@ -503,6 +507,12 @@ class CtpTradeGateway(OrderPort):
             signal_id=command.signal_id,
         )
         self._orders[order.order_id] = order
+        self._protective[order.order_id] = {
+            "stop_loss_price": command.stop_loss_price,
+            "take_profit_price": command.take_profit_price,
+            "trailing_mode": command.trailing_mode,
+            "trail_distance": command.trail_distance,
+        }
         _md, trade = _load_ctp()
         values = mapping.command_to_ctp_input(command)
         # 柜台必填字段（mapping 只做纯映射，连接相关字段由适配器补）
@@ -510,7 +520,15 @@ class CtpTradeGateway(OrderPort):
         values.setdefault("BrokerID", self.config.broker_id)
         values.setdefault("InvestorID", self.config.user_id)
         values.setdefault("UserID", self.config.user_id)
-        values.setdefault("OrderRef", order.order_id[-12:])
+        instrument = self.instruments.get(command.symbol)
+        if instrument is not None:
+            # TTS 的关仓路径需要 ExchangeID 才能定位持仓；缺省时可能返回
+            # 非标准 1009（标准 CTP 1009 是银期连接失败，不是报单错误）。
+            values.setdefault("ExchangeID", instrument.exchange.value)
+        order_ref = self._next_order_ref()
+        self._order_refs[order.order_id] = order_ref
+        self._orders_by_ref[order_ref] = order
+        values["OrderRef"] = order_ref
         if command.price_type is PriceType.MARKET:
             values["LimitPrice"] = 0.0
         # 指令经队列下发到 worker 子进程（CTP 调用不在父进程）
@@ -533,7 +551,7 @@ class CtpTradeGateway(OrderPort):
         values = {
             "BrokerID": self.config.broker_id,
             "InvestorID": self.config.user_id,
-            "OrderRef": order_id[-12:],
+            "OrderRef": self._order_refs.get(order_id, order_id[-12:]),
             "InstrumentID": order.contract,
             "ActionFlag": "0",
             # 撤单定位三件套：FrontID+SessionID+OrderRef（缺前二柜台报"找不到相应报单"）
@@ -860,10 +878,25 @@ class CtpTradeGateway(OrderPort):
 
         return _TdSpi()
 
-    def _match_order(self, order_ref_tail: str) -> Order | None:
-        for order_id, order in self._orders.items():
-            if order_ref_tail and order_id.endswith(order_ref_tail):
-                return order
+    def _next_order_ref(self) -> str:
+        """生成 12 位递增数字 OrderRef。
+
+        SimNow/TTS 对 OrderRef 的要求：同一会话内唯一且递增；用 order_id
+        哈希尾号在 SimNow 会因前导字母被 atoll 解析为 0，触发 22（重复报单）。
+        """
+        self._order_ref_seq += 1
+        return str(self._order_ref_seq % 1_000_000_000)
+
+    def _match_order(self, order_ref: str) -> Order | None:
+        if not order_ref:
+            return None
+        order = self._orders_by_ref.get(order_ref)
+        if order is not None:
+            return order
+        # 兼容测试/旧本地订单：按 order_id 尾号匹配
+        for order_id, candidate in self._orders.items():
+            if order_id.endswith(order_ref):
+                return candidate
         return None
 
     def _apply_status(self, order: Order, status: OrderStatus) -> None:
@@ -932,8 +965,14 @@ class CtpTradeGateway(OrderPort):
         order = self._match_order(str(payload.get("OrderRef", "")))
         if order is None:
             return
+        raw_status = str(payload.get("OrderStatus", ""))
+        # CTP OrderStatus=5（未知）/3（未成交不在队列）在 TTS 7x24 上会先于
+        # 成交回报出现；若直接当 CANCELLED，会阻断后续 partial_fill。
+        # 真正撤单由 OrderStatus=4 / 执行器超时撤单驱动，3/5 不驱动状态机。
+        if raw_status in {"3", "5"}:
+            return
         status = mapping.ctp_to_order_status(
-            str(payload.get("OrderStatus", "")), str(payload.get("OrderSubmitStatus", "0"))
+            raw_status, str(payload.get("OrderSubmitStatus", "0"))
         )
         if status is OrderStatus.SUBMITTED and order.status is OrderStatus.PENDING:
             order.submit()
@@ -959,6 +998,23 @@ class CtpTradeGateway(OrderPort):
                 "status": str(order.status),
                 "filled_quantity": str(order.filled_quantity),
                 "avg_fill_price": str(order.avg_fill_price),
+                "instance_id": order.instance_id,
+                "stop_loss_price": (
+                    str(self._protective.get(order.order_id, {}).get("stop_loss_price"))
+                    if self._protective.get(order.order_id, {}).get("stop_loss_price") is not None
+                    else None
+                ),
+                "take_profit_price": (
+                    str(self._protective.get(order.order_id, {}).get("take_profit_price"))
+                    if self._protective.get(order.order_id, {}).get("take_profit_price") is not None
+                    else None
+                ),
+                "trailing_mode": self._protective.get(order.order_id, {}).get("trailing_mode", "NONE"),
+                "trail_distance": (
+                    str(self._protective.get(order.order_id, {}).get("trail_distance"))
+                    if self._protective.get(order.order_id, {}).get("trail_distance") is not None
+                    else None
+                ),
                 **fill,
             },
         )

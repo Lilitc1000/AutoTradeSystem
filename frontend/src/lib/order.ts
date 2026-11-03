@@ -78,6 +78,9 @@ export function buildOrderPayload(params: {
   quote: QuoteSnapshot | null;
   manualPrice: number | null;
   quantity: number;
+  stopLossPrice?: number | null;
+  takeProfitPrice?: number | null;
+  trailingTicks?: number | null;
 }): ManualOrderIn {
   const { contract, action, priceType, quote, manualPrice, quantity } = params;
   const isBuy = action === "OPEN_LONG";
@@ -88,7 +91,7 @@ export function buildOrderPayload(params: {
   else if (priceType === "LIMIT") limitPrice = manualPrice;
   else if (priceType === "LAST") limitPrice = _num(quote?.last);
   // MARKET → null（后端出口转换）
-  return {
+  const payload: ManualOrderIn = {
     contract,
     direction: direction as "LONG" | "SHORT",
     offset: offset as "OPEN" | "CLOSE",
@@ -96,6 +99,17 @@ export function buildOrderPayload(params: {
     price_type: priceType === "MARKET" ? "MARKET" : "LIMIT",
     limit_price: limitPrice === null ? null : String(limitPrice),
   };
+  if (action !== "CLOSE" && params.stopLossPrice != null) {
+    payload.stop_loss_price = String(params.stopLossPrice);
+  }
+  if (action !== "CLOSE" && params.takeProfitPrice != null) {
+    payload.take_profit_price = String(params.takeProfitPrice);
+  }
+  if (action !== "CLOSE" && params.trailingTicks != null && params.trailingTicks > 0) {
+    payload.trailing_mode = "TICKS";
+    payload.trail_distance = String(params.trailingTicks);
+  }
+  return payload;
 }
 
 /** 可平量（账户视角：持仓方向与操作相反）。 */

@@ -36,6 +36,10 @@ class Signal:
     ts: datetime
     strength: Decimal = ONE  # 信号强度（0~1），预留
     reason: str = ""  # 人类可读的产生原因（审计用）
+    stop_loss: Decimal | None = None
+    take_profit: Decimal | None = None
+    trailing_mode: str = "NONE"
+    trail_distance: Decimal | None = None
 
     @property
     def signal_id(self) -> str:

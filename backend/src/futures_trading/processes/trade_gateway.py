@@ -37,6 +37,12 @@ from ..common.settings import settings
 from ..common.types import Price, Quantity
 from ..trading.application.dtos import OrderCommand, Tick
 from ..trading.application.projections import project_trades, trading_day_start
+from ..trading.application.protective_order_service import (
+    advance_trailing_stop,
+    claim_triggered,
+    list_armed_protective_orders,
+    mark_triggered_result,
+)
 from ..trading.application.reconciliation import (
     broker_order,
     broker_position,
@@ -48,6 +54,7 @@ from ..trading.application.settlement import (
     import_settlement,
     should_snapshot,
 )
+from ..trading.domain.model.instrument import SHFE_LIKE_EXCHANGES
 from ..trading.domain.model.order import Direction, Offset, PriceType
 from ..trading.infrastructure.ctp.mapping import ctp_to_order_status
 from ..trading.infrastructure.messaging.bus import MessageBus
@@ -203,7 +210,9 @@ async def _local_snapshot(
         }
         for trade, order in trade_rows
     ]
-    projection = project_trades(trades)
+    # 账户级对账必须跨策略实例聚合：保护单平仓的 instance_id 是
+    # "protective"/父实例，不能和开仓实例分组后再比较（否则本地持仓虚高）。
+    projection = project_trades([{**trade, "instance_id": "__account__"} for trade in trades])
     positions: list[dict[str, Any]] = [
         {
             "contract": row.contract,
@@ -221,6 +230,49 @@ async def _local_snapshot(
         if trade["ts"] and datetime.fromisoformat(str(trade["ts"])) >= day_start
     ]
     return positions, orders, today_trades
+
+
+def _position_direction(payload: dict[str, Any]) -> str:
+    """CTP 持仓方向：2=多、3=空；兼容测试/旧快照的 LONG/SHORT。"""
+    raw = str(payload.get("PosiDirection") or payload.get("Direction") or "2").upper()
+    return "SHORT" if raw in {"3", "SHORT", "SELL", "S"} else "LONG"
+
+
+async def _instance_position(
+    instance_id: str, contract: str, direction: str
+) -> tuple[Decimal, Decimal, Decimal]:
+    """策略实例在指定合约上的 (total, today, yesterday) 持仓。"""
+    async with database.session() as session:
+        rows = (
+            await session.execute(
+                select(Trade, Order)
+                .join(Order, Trade.order_pk == Order.id)
+                .where(Order.instance_id == instance_id)
+                .order_by(Trade.ts)
+            )
+        ).all()
+    trades: list[dict[str, object]] = [
+        {
+            "instance_id": order.instance_id,
+            "contract": order.contract,
+            "symbol": order.symbol,
+            "direction": order.direction,
+            "offset": order.offset,
+            "quantity": str(trade.quantity),
+            "price": str(trade.price),
+            "ts": trade.ts.isoformat(),
+        }
+        for trade, order in rows
+    ]
+    positions = [
+        p
+        for p in project_trades(trades).positions
+        if p.contract == contract and str(p.direction) == direction
+    ]
+    total = sum((Decimal(str(p.quantity)) for p in positions), Decimal("0"))
+    today = sum((Decimal(str(p.today_quantity)) for p in positions), Decimal("0"))
+    yesterday = sum((Decimal(str(p.yesterday_quantity)) for p in positions), Decimal("0"))
+    return total, today, yesterday
 
 
 async def _write_reconcile_status(report: object | None, error: str | None = None) -> None:
@@ -479,6 +531,9 @@ class TradeGateway(ProcessBase):
                 asyncio.create_task(
                     self._settlement_all_loop(sessions), name="settlement"
                 ),
+                asyncio.create_task(
+                    self._protective_loop(sessions), name="protective-orders"
+                ),
             ]
             _done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in pending:
@@ -708,6 +763,125 @@ class TradeGateway(ProcessBase):
                 except Exception as exc:  # noqa: BLE001
                     self.logger.warning("账号 %s 日终快照失败: %s", session.account_id, exc)
             await asyncio.sleep(60)
+
+
+    async def _protective_loop(self, sessions: dict[int, GatewaySession]) -> None:
+        while not self._stopping:
+            try:
+                await self._check_protectives(sessions)
+            except Exception as exc:  # noqa: BLE001 - 保护单异常不能拖垮出口
+                self.logger.exception("保护单检查异常: %s", exc)
+            await asyncio.sleep(1)
+
+    async def _check_protectives(self, sessions: dict[int, GatewaySession]) -> None:
+        rows = await list_armed_protective_orders()
+        for row in rows:
+            session = sessions.get(row.account_id)
+            if session is None or not session.active or not session.reconciled:
+                continue
+            tick = self._tick_from_snapshot(row.contract)
+            if tick is None:
+                continue
+            last = Decimal(str(tick.last_price))
+            trigger_price = row.trigger_price
+            if row.trailing_mode != "NONE":
+                instrument = get_instrument(row.symbol)
+                advanced = await advance_trailing_stop(
+                    row.id, last_price=last, tick_size=Decimal(str(instrument.tick_size))
+                )
+                if advanced is not None:
+                    trigger_price = Decimal(str(advanced["trigger_price"]))
+            if row.trigger_when == "LTE" and last > trigger_price:
+                continue
+            if row.trigger_when == "GTE" and last < trigger_price:
+                continue
+            if not await claim_triggered(row.id):
+                continue
+            await self._execute_protective(session, row)
+
+    async def _execute_protective(self, session: GatewaySession, row: Any) -> None:
+        try:
+            if row.instance_id:
+                total, today, yesterday = await _instance_position(
+                    row.instance_id, row.contract, row.position_direction
+                )
+            else:
+                positions = await asyncio.to_thread(session.gateway.position_snapshot)
+                wanted = "LONG" if row.position_direction == "LONG" else "SHORT"
+                relevant = [
+                    item
+                    for item in positions
+                    if str(item.get("InstrumentID", "")) == row.contract
+                    and _position_direction(item) == wanted
+                ]
+                total = sum((Decimal(str(item.get("Position", "0") or 0)) for item in relevant), Decimal("0"))
+                today = sum(
+                    (Decimal(str(item.get("TodayPosition", "0") or 0)) for item in relevant),
+                    Decimal("0"),
+                )
+                yesterday = sum(
+                    (Decimal(str(item.get("YdPosition", "0") or 0)) for item in relevant),
+                    Decimal("0"),
+                )
+            if total <= 0:
+                await mark_triggered_result(
+                    row.id, status="REJECTED", error="触发时无持仓"
+                )
+                return
+            remaining: Decimal = Decimal(str(row.quantity))
+            if total < remaining:
+                remaining = total
+            instrument = get_instrument(row.symbol)
+            plans: list[tuple[Offset, Decimal]] = []
+            if instrument.exchange in SHFE_LIKE_EXCHANGES and today + yesterday > 0:
+                if today > 0:
+                    close_today: Decimal = today if today < remaining else remaining
+                    plans.append((Offset.CLOSE_TODAY, close_today))
+                    remaining -= close_today
+                if remaining > 0 and yesterday > 0:
+                    close_yesterday: Decimal = yesterday if yesterday < remaining else remaining
+                    plans.append((Offset.CLOSE_YESTERDAY, close_yesterday))
+            else:
+                plans.append((Offset.CLOSE, remaining))
+            if not plans:
+                plans.append((Offset.CLOSE, remaining))
+            await mark_triggered_result(row.id, status="EXECUTING")
+            direction = Direction.SHORT if row.position_direction == "LONG" else Direction.LONG
+            filled = Decimal("0")
+            signal_id = f"protective-{row.protective_id}"
+            for offset, lots in plans:
+                command = OrderCommand(
+                    instance_id=row.instance_id or "protective",
+                    contract=row.contract,
+                    symbol=row.symbol,
+                    direction=direction,
+                    offset=offset,
+                    quantity=Quantity(lots),
+                    price_type=PriceType.MARKET,
+                    signal_id=signal_id,
+                    account_id=row.account_id,
+                )
+                result = await session.executor.execute(command)
+                filled += Decimal(str(result.filled))
+            if filled > 0:
+                await mark_triggered_result(row.id, status="FILLED", order_id=signal_id)
+            else:
+                await mark_triggered_result(
+                    row.id, status="REJECTED", error="平仓未成交"
+                )
+            self.logger.warning(
+                "保护单触发 %s account=%s %s %s qty=%s filled=%s",
+                row.protective_id,
+                row.account_id,
+                row.contract,
+                row.kind,
+                row.quantity,
+                filled,
+            )
+        except Exception as exc:  # noqa: BLE001 - 单保护单失败不拖垮其它
+            self.logger.exception("保护单执行失败 %s: %s", row.protective_id, exc)
+            with contextlib.suppress(Exception):
+                await mark_triggered_result(row.id, status="REJECTED", error=str(exc))
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="交易出口（订阅 trade.order 统一执行）")

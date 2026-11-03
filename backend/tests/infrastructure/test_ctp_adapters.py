@@ -469,6 +469,33 @@ class TestCtpTradeGateway:
         assert gw.query(order.order_id) is order
         await gw.stop()
 
+    async def test_submit_sets_exchange_id_from_instrument(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _install_fake_mp(monkeypatch)
+        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        import asyncio
+        from decimal import Decimal
+
+        from futures_trading.trading.domain.model.instrument import Exchange, Instrument
+
+        gw = A.CtpTradeGateway(
+            A.CtpConfig(),
+            FakeBus(),
+            {"rb": Instrument(symbol="rb", contract="rb2701", name="rb", exchange=Exchange.SHFE,
+                              multiplier=Decimal("10"), tick_size=Decimal("1"), margin_rate=Decimal("0.1"))},
+        )
+        await gw.start()
+        gw.submit(_command())
+        for _ in range(50):
+            if _fake_worker.commands:
+                break
+            await asyncio.sleep(0.02)
+        values = [c for c in _fake_worker.commands if c.get("action") == "submit"][0]["values"]
+        assert values["ExchangeID"] == "SHFE"
+        await gw.stop()
+
     async def test_rtn_trade_fills_order_and_publishes_fill(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _install_fake_mp(monkeypatch)
         _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
@@ -478,13 +505,13 @@ class TestCtpTradeGateway:
         await gw.start()
         order = gw.submit(_command())
         trade = FakeField()
-        trade.OrderRef = order.order_id[-12:]
+        trade.OrderRef = gw._order_refs[order.order_id]  # noqa: SLF001
         trade.Volume = 2
         trade.Price = 3456.5
         trade.InstrumentID = "rb2601"
         # 柜台回报：先 SUBMITTED
         ack = FakeField()
-        ack.OrderRef = order.order_id[-12:]
+        ack.OrderRef = gw._order_refs[order.order_id]  # noqa: SLF001
         ack.OrderStatus = "2"
         ack.OrderSubmitStatus = "0"
         ack.StatusMsg = ""
@@ -504,6 +531,60 @@ class TestCtpTradeGateway:
                 break
             await asyncio.sleep(0.02)
         assert bus.fills and bus.fills[0]["order_id"] == order.order_id
+        await gw.stop()
+
+    async def test_unknown_order_status_does_not_cancel_before_trade(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """CTP OrderStatus=5（未知）不能把订单置为 CANCELLED，否则后续成交无法落状态机。"""
+        _install_fake_mp(monkeypatch)
+        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        bus = FakeBus()
+        gw = A.CtpTradeGateway(A.CtpConfig(), bus)
+        await gw.start()
+        order = gw.submit(_command())
+        gw._on_order(  # noqa: SLF001
+            {
+                "OrderRef": gw._order_refs[order.order_id],  # noqa: SLF001
+                "OrderStatus": "5",
+                "OrderSubmitStatus": "3",
+                "StatusMsg": "",
+            }
+        )
+        assert order.status is OrderStatus.PENDING
+        gw._on_order(  # noqa: SLF001
+            {
+                "OrderRef": gw._order_refs[order.order_id],  # noqa: SLF001
+                "OrderStatus": "3",
+                "OrderSubmitStatus": "3",
+                "StatusMsg": "",
+            }
+        )
+        assert order.status is OrderStatus.PENDING
+        await gw._on_trade(  # noqa: SLF001
+            {"OrderRef": gw._order_refs[order.order_id], "InstrumentID": "rb2601", "Volume": "2", "Price": "3456.5"}
+        )
+        assert order.status is OrderStatus.FILLED
+        await gw.stop()
+
+    async def test_order_ref_is_numeric_and_increasing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """SimNow 要求同会话 OrderRef 为递增数字；哈希尾号会被判重复。"""
+        _install_fake_mp(monkeypatch)
+        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
+        await gw.start()
+        from dataclasses import replace
+
+        first = gw.submit(_command())
+        second = gw.submit(replace(_command(), signal_id="s2"))
+        r1 = int(gw._order_refs[first.order_id])  # noqa: SLF001
+        r2 = int(gw._order_refs[second.order_id])  # noqa: SLF001
+        assert str(r1).isdigit() and str(r2).isdigit()
+        assert r2 > r1
         await gw.stop()
 
     async def test_submit_without_session_raises(self) -> None:

@@ -200,6 +200,16 @@ class TestExecute:
         assert first == Decimal("3080")  # 买一(3082) - 2 tick
 
 
+    @pytest.mark.asyncio
+    async def test_market_command_chases_with_limit_orders(self) -> None:
+        """MARKET 语义必须落到限价单（SimNow/上期所不支持市价单）。"""
+        port = FakeOrderPort(fill_plan=["10"])
+        result = await _service(port).execute(_command(price_type=PriceType.MARKET))
+        assert result.completed is True
+        assert port.submitted[0].price_type is PriceType.LIMIT
+        assert Decimal(port.submitted[0].limit_price or 0) == Decimal("3086")
+
+
 class TestConfig:
     def test_invalid_config_rejected(self) -> None:
         with pytest.raises(ValueError, match="max_attempts"):

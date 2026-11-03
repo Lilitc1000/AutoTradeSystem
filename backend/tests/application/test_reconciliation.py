@@ -98,3 +98,10 @@ def test_trade_aggregate_and_ctp_payload_mapping() -> None:
     assert report.ok
     assert broker_position({"InstrumentID": "rb2601", "Direction": "0", "Position": "2"}).direction == "LONG"
     assert broker_order({"OrderRef": "1", "InstrumentID": "rb2601"}, "SUBMITTED").order_ref == "1"
+
+
+def test_broker_position_direction_uses_posi_direction() -> None:
+    from futures_trading.trading.application.reconciliation import broker_position
+
+    assert broker_position({"InstrumentID": "rb2701", "PosiDirection": "2"}).direction == "LONG"
+    assert broker_position({"InstrumentID": "rb2701", "PosiDirection": "3"}).direction == "SHORT"

@@ -12,7 +12,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -42,6 +42,23 @@ from .roll import RollEvent
 from .signal_pipeline import SignalOutcome, SignalPipeline
 
 HISTORY_LIMIT = 5000
+
+
+@dataclass
+class _LocalProtection:
+    """回测/影子模式下的本地保护单（不落 PG）。"""
+
+    parent_id: str
+    instance_id: str
+    contract: str
+    symbol: str
+    direction: Direction
+    quantity: Decimal
+    kind: str
+    trigger: Decimal | None
+    trailing_mode: str = "NONE"
+    trail_distance: Decimal | None = None
+    trail_reference: Decimal | None = None
 
 
 class StrategyRuntimeError(Exception):
@@ -144,6 +161,7 @@ class StrategyRuntime:
         self._trading_day = trading_day_start(datetime.now(UTC))
         self.last_bar_ts: datetime | None = None
         self.logs: list[tuple[str, str, datetime]] = []
+        self._protections: list[_LocalProtection] = []
         self._last_prices: dict[str, Price] = {}
         self._contract_symbols: dict[str, str] = {}
         self.risk_per_trade_pct = Decimal(risk_per_trade_pct)
@@ -258,6 +276,7 @@ class StrategyRuntime:
             self._apply_fills(filled)
             self.portfolio.equity = self.broker.equity(self._last_prices)
             self.portfolio.update_peak()
+            self._process_protections(bar)
         self.last_bar_ts = bar.ts
         return outcomes
 
@@ -344,6 +363,7 @@ class StrategyRuntime:
             self._apply_fills(filled)
             self.portfolio.equity = self.broker.equity(self._last_prices)
             self.portfolio.update_peak()
+            self._process_protections(bar)
         self.last_bar_ts = bar.ts
 
     def apply_fill(self, order: Any) -> None:
@@ -557,6 +577,115 @@ class StrategyRuntime:
             self.portfolio.equity = Money(
                 Decimal(self.instance.capital_slice) + Decimal(self.instance.daily_pnl)
             )
+            self._protect_from_fill(order)
+
+    def _protect_from_fill(self, order: Any) -> None:
+        if self.external_fills:
+            return
+        if order.offset is not Offset.OPEN:
+            parent = getattr(order, "order_id", "")
+            self._protections = [
+                p for p in self._protections if p.parent_id != parent
+            ]
+            return
+        stop = getattr(order, "stop_loss_price", None)
+        take = getattr(order, "take_profit_price", None)
+        if stop is None and take is None:
+            return
+        parent = str(getattr(order, "order_id", ""))
+        direction = order.direction
+        contract = str(order.contract)
+        symbol = str(order.symbol)
+        qty = Decimal(str(order.filled_quantity))
+        for kind, price in (("STOP_LOSS", stop), ("TAKE_PROFIT", take)):
+            if price is None:
+                continue
+            self._protections.append(
+                _LocalProtection(
+                    parent_id=parent,
+                    instance_id=self.instance_id,
+                    contract=contract,
+                    symbol=symbol,
+                    direction=direction,
+                    quantity=qty,
+                    kind=kind,
+                    trigger=Decimal(str(price)),
+                    trailing_mode=str(getattr(order, "trailing_mode", "NONE")),
+                    trail_distance=getattr(order, "trail_distance", None),
+                )
+            )
+
+    def _process_protections(self, bar: Bar) -> None:
+        if self.broker is None or self.external_fills:
+            return
+        for protection in list(self._protections):
+            if protection not in self._protections:
+                continue
+            if protection.contract != bar.contract and protection.symbol != bar.symbol:
+                continue
+            is_long = protection.direction is Direction.LONG
+            trigger = protection.trigger
+            price: Decimal | None = None
+            if protection.kind == "STOP_LOSS" and trigger is not None:
+                if is_long and Decimal(bar.low) <= trigger:
+                    price = min(Decimal(bar.open), trigger)
+                elif not is_long and Decimal(bar.high) >= trigger:
+                    price = max(Decimal(bar.open), trigger)
+            elif protection.kind == "TAKE_PROFIT" and trigger is not None:
+                if is_long and Decimal(bar.high) >= trigger:
+                    price = max(Decimal(bar.open), trigger)
+                elif not is_long and Decimal(bar.low) <= trigger:
+                    price = min(Decimal(bar.open), trigger)
+            if price is not None:
+                self._close_from_protection(protection, price, bar)
+                continue
+            if protection.trailing_mode not in {"NONE", "TICKS", "PERCENT"} or protection.trail_distance is None:
+                continue
+            if is_long:
+                reference = max(protection.trail_reference or Decimal(bar.high), Decimal(bar.high))
+                distance = (
+                    protection.trail_distance * self.instruments[bar.symbol].tick_size
+                    if protection.trailing_mode == "TICKS"
+                    else reference * protection.trail_distance / Decimal("100")
+                )
+                protection.trigger = max(protection.trigger or reference, reference - distance)
+                protection.trail_reference = reference
+            else:
+                reference = min(protection.trail_reference or Decimal(bar.low), Decimal(bar.low))
+                distance = (
+                    protection.trail_distance * self.instruments[bar.symbol].tick_size
+                    if protection.trailing_mode == "TICKS"
+                    else reference * protection.trail_distance / Decimal("100")
+                )
+                protection.trigger = min(protection.trigger or reference, reference + distance)
+                protection.trail_reference = reference
+
+    def _close_from_protection(
+        self, protection: _LocalProtection, price: Decimal, bar: Bar
+    ) -> None:
+        assert self.broker is not None
+        order = Order(
+            order_id=f"PROT-{protection.parent_id}-{protection.kind}",
+            idempotency_key=f"protect:{protection.parent_id}:{protection.kind}",
+            instance_id=self.instance_id,
+            contract=protection.contract,
+            symbol=protection.symbol,
+            direction=protection.direction.opposite,
+            offset=Offset.CLOSE,
+            quantity=Quantity(protection.quantity),
+            price_type=PriceType.MARKET,
+        )
+        self.broker.force_fill(order, Quantity(protection.quantity), Price(price), bar.ts)
+        self._apply_fills([order])
+        self._protections = [
+            p for p in self._protections if p.parent_id != protection.parent_id
+        ]
+        self.log(
+            f"回测保护单触发 {protection.kind} {protection.contract} "
+            f"qty={protection.quantity} price={price}",
+            "WARNING",
+            bar.ts,
+        )
 
 
 __all__ = ["HISTORY_LIMIT", "StrategyRuntime", "StrategyRuntimeError", "_interval_name", "_minutes"]
