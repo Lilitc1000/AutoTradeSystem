@@ -1,13 +1,23 @@
 <script setup lang="ts">
 /** 交易主页（P1）：资金六项 + 持仓表（行内平仓）+ 信号/成交流。
- *  数据：account store（trades 推导口径）+ market store（最新价）。 */
+ *  Wave 3：账号上下文强制、loading/empty/error 三态、来源/新鲜度统一展示。 */
 import { computed, h, onMounted, onUnmounted, ref } from "vue";
 import { useRouter } from "vue-router";
-import { NCard, NDataTable, NSpin, NTag, NSpace, NButton, useMessage } from "naive-ui";
+import {
+  NAlert,
+  NButton,
+  NCard,
+  NDataTable,
+  NEmpty,
+  NSpace,
+  NSpin,
+  NTag,
+  useMessage,
+} from "naive-ui";
+import SourceBadge from "../components/SourceBadge.vue";
 import { useAccountStore } from "../stores/account";
 import { useMarketStore } from "../stores/market";
 import { useTradeAccountsStore } from "../stores/tradeAccounts";
-import type { TradeAccountView } from "../api/accounts";
 import { placeManualOrder } from "../api/manual_order";
 import { changeClass, fmt } from "../lib/order";
 import type { Position } from "../api/types";
@@ -22,14 +32,29 @@ const summary = computed(() => account.summary);
 const positions = computed(() => account.positions);
 const closing = ref<string | null>(null);
 
-/** 激活交易账号（null = 未登录交易账号——资金/持仓读不了，引导去账号页）。 */
-const tradeAccount = ref<TradeAccountView | null>(null);
-const accountsLoading = ref(true);
-/** 无激活账号：资金六项显示 --（本地估算的 initial_capital 不作展示）。 */
-const noAccount = computed(() => tradeAccount.value === null);
-/** 无真实柜台数据：未激活账号，或激活了但连不上柜台（summary 为本地估算口径）——
- *  此时资金类指标显示 0，避免把"本地估算的初始资金"当成真实权益 */
-const noRealData = computed(() => noAccount.value);
+const hasAccount = computed(() => tradeAccounts.activeId !== null);
+const tradeAccount = computed(() => tradeAccounts.active);
+const accountsLoading = computed(() => !tradeAccounts.loaded && !tradeAccounts.error);
+const noActiveAccount = computed(() => tradeAccounts.loaded && tradeAccounts.activeId === null);
+const accountsError = computed(() => tradeAccounts.error);
+/** 资金/持仓数据错误（账号列表错误由 account.refresh 转成同一字段）。 */
+const accountError = computed(() => account.error);
+const dataFailed = computed(() => account.status === "error");
+const hasPositionData = computed(
+  () => account.status === "ready" || (account.status === "error" && account.positions.length > 0),
+);
+
+/** 无激活账号或数据缺失时统一用 --，不把 0/本地估算冒充真实金额。 */
+function money(value: string | null | undefined): string {
+  return hasAccount.value ? fmt(value) : "--";
+}
+
+function riskText(): string {
+  if (!hasAccount.value || !summary.value) return "--";
+  const ratio = summary.value.risk_ratio;
+  if (ratio === undefined || ratio === null || ratio === "") return "--";
+  return `${(Number(ratio) * 100).toFixed(1)}%`;
+}
 
 /** 最近动态（成交 + 订单，带合约名）。 */
 interface FeedItem {
@@ -73,7 +98,7 @@ const meta = computed(() => {
   return map;
 });
 
-/** 持仓 enriched：现价/浮动盈亏/保证金。 */
+/** 持仓 enriched：现价/浮动盈亏/保证金（展示辅助，非账本权威）。 */
 const enriched = computed(() =>
   positions.value.map((p) => {
     const m = meta.value[p.symbol];
@@ -154,6 +179,8 @@ async function _closePosition(row: Position & { last: number | null }) {
   if (closing.value) return;
   closing.value = row.contract;
   try {
+    // 平多 → direction=SHORT（direction 是报单方向，不是持仓方向）；
+    // 可平量/今昨仓由后端柜台快照裁决，409 原样展示。
     await placeManualOrder({
       contract: row.contract,
       direction: row.direction === "LONG" ? "SHORT" : "LONG",
@@ -170,38 +197,26 @@ async function _closePosition(row: Position & { last: number | null }) {
   }
 }
 
-function brokerTime(value: string | null): string {
-  if (!value) return "";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
-}
-
 function _symbols() {
   return [...new Set(positions.value.map((p) => p.symbol))];
 }
 
-async function refreshAccountView() {
-  await tradeAccounts.load();
-  tradeAccount.value = tradeAccounts.accounts.find((a) => a.id === tradeAccounts.activeId) ?? null;
+async function refreshData() {
   await account.refresh();
   for (const symbol of _symbols()) void market.refreshQuote(symbol);
 }
 
+async function retry() {
+  await tradeAccounts.load();
+  await refreshData();
+}
+
 function onAccountChanged() {
-  void refreshAccountView();
+  void refreshData();
 }
 
 onMounted(async () => {
-  accountsLoading.value = true;
-  try {
-    await tradeAccounts.load();
-    tradeAccount.value = tradeAccounts.accounts.find((a) => a.id === tradeAccounts.activeId) ?? null;
-  } catch {
-    tradeAccount.value = null; // 账号接口失败按未登录处理（引导仍可见）
-  } finally {
-    accountsLoading.value = false;
-  }
+  await tradeAccounts.load();
   await Promise.all([account.refresh(), market.loadInstruments()]);
   account.startStream();
   for (const symbol of _symbols()) void market.refreshQuote(symbol);
@@ -215,53 +230,78 @@ onUnmounted(() => {
 
 <template>
   <div class="home">
-    <!-- 未登录交易账号引导：资金/持仓读不了（当前数据源 = 激活 CTP 账号） -->
-    <n-alert v-if="!accountsLoading && tradeAccount === null" type="warning" class="account-guide">
+    <!-- W3-01/W3-03：账号上下文三态 -->
+    <n-alert v-if="accountsLoading" type="default" :bordered="false" class="account-guide" data-testid="accounts-loading">
+      正在加载交易账号…
+    </n-alert>
+    <n-alert v-else-if="accountsError" type="error" class="account-guide" data-testid="accounts-error">
       <div class="guide-row">
-        <span>尚未登录交易账号——资金、持仓与下单均不可用（数据源为激活的 CTP 账号）。</span>
+        <span>交易账号加载失败：{{ accountsError }}</span>
+        <n-button size="tiny" type="primary" tertiary data-testid="accounts-retry" @click="retry">重试</n-button>
+      </div>
+    </n-alert>
+    <n-alert v-else-if="noActiveAccount" type="warning" class="account-guide" data-testid="no-active-account">
+      <div class="guide-row">
+        <span>未激活交易账号——资金、持仓与下单均不可用（数据源为激活的 CTP 账号）。</span>
         <n-button size="tiny" type="primary" tertiary @click="$router.push('/accounts')">前往交易账号页</n-button>
       </div>
     </n-alert>
     <n-alert v-else-if="tradeAccount !== null" type="info" :bordered="false" class="account-guide" style="--n-padding: 6px 12px">
       当前交易账号：{{ tradeAccount.name }}（{{ tradeAccount.broker_id }} / {{ tradeAccount.user_id }}）
       <span v-if="tradeAccount.last_test_ok === false" class="text-down">（最近连接测试失败：{{ tradeAccount.last_test_msg ?? "未知原因" }}）</span>
-      <span class="source-note">
-        持仓：{{ account.positionSource === "BROKER" ? "CTP 柜台快照" : "本地成交投影（当前账号无柜台快照）" }}
-        <span v-if="account.brokerCheckedAt">（{{ brokerTime(account.brokerCheckedAt) }}）</span>
-        <span v-if="account.positionSource === 'BROKER' && !account.brokerOk" class="text-down">对账不一致</span>
-      </span>
     </n-alert>
 
-      <!-- 资金六项：无真实柜台数据（未激活 或 连不上柜台=本地估算）时显示 0 -->
-      <div class="metrics">
-        <div class="metric">
-          <div class="metric-label">总权益{{ noRealData ? "" : summary?.estimated ? "（估算）" : "" }}</div>
-          <div class="metric-value num" :class="{ 'text-tertiary': noRealData }">{{ noRealData ? "0.00" : fmt(summary?.equity) }}</div>
-        </div>
-        <div class="metric">
-          <div class="metric-label">可用资金</div>
-          <div class="metric-value num" :class="{ 'text-tertiary': noRealData }">{{ noRealData ? "0.00" : fmt(summary?.available) }}</div>
-        </div>
+    <!-- W3-03：数据请求错误必须可见 + 可重试；旧数据同时标注可能过期 -->
+    <n-alert v-if="accountError && !accountsError" type="error" class="account-guide" data-testid="account-error">
+      <div class="guide-row">
+        <span>交易数据加载失败：{{ accountError }}<template v-if="hasPositionData">（当前展示的可能是上次成功数据）</template></span>
+        <n-button size="tiny" type="primary" tertiary data-testid="account-retry" @click="retry">重试</n-button>
+      </div>
+    </n-alert>
+
+    <!-- W3-04：资金六项统一标注来源/快照时间 -->
+    <div v-if="hasAccount && summary" class="data-source" data-testid="summary-source">
+      <span class="source-caption">资金来源</span>
+      <SourceBadge
+        :source="summary.source"
+        :checked-at="summary.broker_checked_at"
+        broker-label="柜台资金快照"
+        local-label="本地估算"
+        :failed="dataFailed"
+      />
+      <span v-if="summary.daily_pnl_available === false" class="source-caption">日切快照不可用</span>
+    </div>
+
+    <!-- 资金六项：无激活账号/缺数据一律 -- -->
+    <div class="metrics">
+      <div class="metric">
+        <div class="metric-label">总权益{{ summary?.estimated ? "（估算）" : "" }}</div>
+        <div class="metric-value num" :class="{ 'text-tertiary': !hasAccount }">{{ money(summary?.equity) }}</div>
+      </div>
+      <div class="metric">
+        <div class="metric-label">可用资金</div>
+        <div class="metric-value num" :class="{ 'text-tertiary': !hasAccount }">{{ money(summary?.available) }}</div>
+      </div>
       <div class="metric">
         <div class="metric-label">保证金占用</div>
-        <div class="metric-value num" :class="{ 'text-tertiary': noAccount }">{{ noAccount ? "--" : fmt(summary?.margin_used) }}</div>
+        <div class="metric-value num" :class="{ 'text-tertiary': !hasAccount }">{{ money(summary?.margin_used) }}</div>
       </div>
       <div class="metric">
         <div class="metric-label">风险度</div>
-        <div class="metric-value num" :class="!noAccount && summary && Number(summary.risk_ratio) > 0.5 ? 'text-up' : ''">
-          {{ noAccount || summary?.risk_ratio === undefined ? "--" : `${(Number(summary.risk_ratio) * 100).toFixed(1)}%` }}
+        <div class="metric-value num" :class="hasAccount && summary && Number(summary.risk_ratio) > 0.5 ? 'text-up' : ''">
+          {{ riskText() }}
         </div>
       </div>
       <div class="metric">
         <div class="metric-label">浮动盈亏</div>
-        <div class="metric-value num" :class="!noAccount ? changeClass(summary?.unrealized ? Number(summary.unrealized) : null) : ''">
-          {{ noAccount ? "--" : fmt(summary?.unrealized) }}
+        <div class="metric-value num" :class="hasAccount ? changeClass(summary?.unrealized ? Number(summary.unrealized) : null) : ''">
+          {{ money(summary?.unrealized) }}
         </div>
       </div>
       <div class="metric">
         <div class="metric-label">当日已实现</div>
-        <div class="metric-value num" :class="!noAccount ? changeClass(summary?.realized ? Number(summary.realized) : null) : ''">
-          {{ noAccount ? "--" : fmt(summary?.realized) }}
+        <div class="metric-value num" :class="hasAccount ? changeClass(summary?.realized ? Number(summary.realized) : null) : ''">
+          {{ money(summary?.realized) }}
         </div>
       </div>
     </div>
@@ -271,15 +311,43 @@ onUnmounted(() => {
       <n-card class="card" size="small">
         <template #header>
           <span>当前持仓</span>
-          <n-tag v-if="!noAccount" size="small" :bordered="false" :type="account.positionSource === 'BROKER' ? 'success' : 'warning'" style="margin-left: 8px">
-            {{ account.positionSource === "BROKER" ? "CTP 柜台" : "本地投影" }}
+          <SourceBadge
+            v-if="hasAccount && hasPositionData"
+            data-testid="position-source"
+            :source="account.positionSource"
+            :checked-at="account.brokerCheckedAt"
+            broker-label="CTP 柜台快照"
+            local-label="本地投影"
+            :failed="dataFailed"
+            style="margin-left: 8px"
+          />
+          <n-tag
+            v-if="hasAccount && account.positionSource === 'BROKER' && !account.brokerOk"
+            size="tiny"
+            type="error"
+            :bordered="false"
+            style="margin-left: 6px"
+          >
+            对账不一致
           </n-tag>
         </template>
         <template #header-extra>
-          <n-button size="tiny" tertiary @click="account.refresh()">刷新</n-button>
+          <n-button size="tiny" tertiary :loading="account.loading" @click="retry">刷新</n-button>
         </template>
         <n-spin :show="account.loading">
+          <n-empty v-if="!hasAccount" description="未激活交易账号" data-testid="positions-empty" />
+          <n-empty
+            v-else-if="dataFailed && enriched.length === 0"
+            description="持仓数据加载失败，请重试"
+            data-testid="positions-error-empty"
+          />
+          <n-empty
+            v-else-if="account.status === 'ready' && enriched.length === 0"
+            description="暂无持仓"
+            data-testid="positions-empty"
+          />
           <n-data-table
+            v-else
             :columns="positionColumns"
             :data="enriched"
             :row-props="positionRowProps"
@@ -300,7 +368,8 @@ onUnmounted(() => {
             <span class="num">{{ item.contract ?? item.symbol }}</span>
             <span class="text-secondary">{{ item.detail }}</span>
           </div>
-          <span v-if="recentFeed.length === 0" class="text-tertiary">暂无动态</span>
+          <span v-if="!hasAccount" class="text-tertiary">未激活交易账号</span>
+          <span v-else-if="recentFeed.length === 0" class="text-tertiary">暂无动态</span>
         </n-space>
       </n-card>
     </div>
@@ -350,8 +419,15 @@ onUnmounted(() => {
   gap: 8px;
   font-size: 12px;
 }
-.source-note {
-  margin-left: 10px;
+.data-source {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.source-caption {
   color: var(--text-tertiary);
   font-size: 11px;
 }

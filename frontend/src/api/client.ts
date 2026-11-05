@@ -18,6 +18,8 @@ export interface PositionsResponse {
   broker_ok: boolean;
   broker_checked_at: string | null;
   account_id: number | null;
+  /** account_id 为空时后端返回本人全部账号视图。 */
+  aggregate?: boolean;
 }
 
 const BASE = "/api";

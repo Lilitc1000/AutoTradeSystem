@@ -10,6 +10,7 @@ export interface SettlementDiff {
 
 export interface SettlementRecord {
   id: number;
+  account_id: number | null;
   date: string;
   source: string;
   diff_summary: SettlementDiff;
@@ -19,6 +20,7 @@ export interface SettlementRecord {
 export interface SettlementResult {
   date: string;
   source: string;
+  account_id?: number | null;
   ok: boolean;
   position_diffs: string[];
   local_position_count?: number;
@@ -49,13 +51,26 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
 }
 
 export const settlementsApi = {
-  list: (limit = 50) => req<{ settlements: SettlementRecord[] }>("GET", `/settlements?limit=${limit}`),
-  importCsv: (text: string, source: string, date?: string) =>
+  /** Wave 2-A：结算查询必须显式绑定账号；无 account_id 后端会返回全部账号。 */
+  list: (accountId: number, limit = 50) => {
+    const query = new URLSearchParams({ account_id: String(accountId), limit: String(limit) });
+    return req<{ settlements: SettlementRecord[]; account_id: number; aggregate: boolean }>(
+      "GET",
+      `/settlements?${query.toString()}`,
+    );
+  },
+  /** Wave 2-A：导入必须带 account_id（后端必填）。 */
+  importCsv: (text: string, source: string, accountId: number, date?: string) =>
     req<{ imported: number; results: SettlementResult[] }>("POST", "/settlements/import-csv", {
       text,
       source,
+      account_id: accountId,
       date: date || null,
     }),
-  importCtp: (text: string, source: string) =>
-    req<SettlementResult>("POST", "/settlements/import-ctp", { text, source }),
+  importCtp: (text: string, source: string, accountId: number) =>
+    req<SettlementResult>("POST", "/settlements/import-ctp", {
+      text,
+      source,
+      account_id: accountId,
+    }),
 };

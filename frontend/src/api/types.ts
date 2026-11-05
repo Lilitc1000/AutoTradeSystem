@@ -58,6 +58,12 @@ export interface AccountSummary {
   source?: "LOCAL" | "BROKER";
   broker_checked_at?: string | null;
   account_id?: number | null;
+  /** Wave 2-A：account_id 为空时后端返回全量视图（aggregate=true），前端不得依赖缺省。 */
+  aggregate?: boolean;
+  pnl_scope?: "account" | "aggregate";
+  daily_pnl_available?: boolean;
+  pnl_instances?: number;
+  pnl_account_id?: number | null;
 }
 
 export interface HeartbeatEntry {

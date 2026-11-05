@@ -5,6 +5,7 @@
  */
 import { computed, ref, watch } from "vue";
 import { NAlert, NButton, NCard, NDialog, NInputNumber, NTag } from "naive-ui";
+import SourceBadge from "./SourceBadge.vue";
 import type { QuoteSnapshot } from "../api/market";
 import type { Position } from "../api/types";
 import { placeManualOrder } from "../api/manual_order";
@@ -20,13 +21,31 @@ import {
   type PriceType,
 } from "../lib/order";
 
-const props = defineProps<{
-  contract: string;
-  quote: QuoteSnapshot | null;
-  positions: Position[];
-  /** 紧凑模式（详情页侧栏） */
-  compact?: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    contract: string;
+    quote: QuoteSnapshot | null;
+    /** 后端 positions（柜台快照优先，LOCAL 仅回退/诊断） */
+    positions: Position[];
+    /** 紧凑模式（详情页侧栏） */
+    compact?: boolean;
+    /** 是否已激活交易账号（W3-01：无 activeId 禁止下单） */
+    accountActive?: boolean;
+    /** 可平量来源（W3-04：BROKER/LOCAL 不得混淆） */
+    positionSource?: "LOCAL" | "BROKER";
+    brokerCheckedAt?: string | null;
+    positionsLoading?: boolean;
+    positionsError?: string | null;
+  }>(),
+  {
+    compact: false,
+    accountActive: true,
+    positionSource: "LOCAL",
+    brokerCheckedAt: null,
+    positionsLoading: false,
+    positionsError: null,
+  },
+);
 
 const priceType = ref<PriceType>("OPPONENT");
 const quantity = ref(1);
@@ -53,7 +72,6 @@ watch(
 );
 
 const closeable = computed(() => closeableOf(props.positions, props.contract));
-const closeableTotal = computed(() => closeable.value.long + closeable.value.short);
 
 /** 当前价型下将发出的价格（展示用）。 */
 const displayPrice = computed(() => {
@@ -81,6 +99,10 @@ function _summary(action: OrderAction): string {
 }
 
 function _submit(action: OrderAction) {
+  if (!props.accountActive) {
+    errorMsg.value = "未激活交易账号，无法下单；请先在交易账号页激活";
+    return;
+  }
   const validation = validateOrder({
     action,
     quantity: quantity.value,
@@ -100,6 +122,11 @@ function _submit(action: OrderAction) {
 
 async function _confirm() {
   if (!pending.value) return;
+  if (!props.accountActive) {
+    errorMsg.value = "未激活交易账号，无法下单；请先在交易账号页激活";
+    pending.value = null;
+    return;
+  }
   submitting.value = true;
   errorMsg.value = null;
   try {
@@ -138,7 +165,23 @@ function _adjust(delta: number) {
       <n-tag size="small" :bordered="false" type="info">人工优先 · 不经策略风控</n-tag>
     </template>
 
-    <n-alert v-if="errorMsg" type="error" :title="errorMsg" style="margin-bottom: 10px" />
+    <n-alert
+      v-if="!accountActive"
+      type="warning"
+      title="未激活交易账号，无法下单"
+      style="margin-bottom: 10px"
+      data-testid="order-no-account"
+    >
+      <n-button size="tiny" tertiary @click="$router.push('/accounts')">前往交易账号页</n-button>
+    </n-alert>
+    <n-alert
+      v-else-if="positionsError"
+      type="error"
+      :title="`持仓数据加载失败：${positionsError}`"
+      style="margin-bottom: 10px"
+      data-testid="order-positions-error"
+    />
+    <n-alert v-if="errorMsg" type="error" :title="errorMsg" style="margin-bottom: 10px" data-testid="order-error" />
     <n-alert v-if="resultMsg" type="success" :title="resultMsg" style="margin-bottom: 10px" />
 
     <div class="op-contract">
@@ -192,7 +235,19 @@ function _adjust(delta: number) {
 
     <div class="op-label">
       数量（手）
-      <span class="op-closeable" v-if="closeableTotal > 0">可平：多 {{ closeable.long }} / 空 {{ closeable.short }}</span>
+      <span v-if="accountActive" class="op-closeable" data-testid="order-closeable">
+        <template v-if="positionsLoading">可平量加载中…</template>
+        <template v-else>
+          可平：多 {{ closeable.long }} / 空 {{ closeable.short }}
+          <SourceBadge
+            :source="positionSource"
+            :checked-at="brokerCheckedAt"
+            broker-label="CTP 柜台"
+            local-label="本地投影"
+            :failed="!!positionsError"
+          />
+        </template>
+      </span>
     </div>
     <div class="op-qty">
       <n-button size="small" @click="_adjust(-1)" :disabled="quantity <= 1">−</n-button>
@@ -202,12 +257,12 @@ function _adjust(delta: number) {
     </div>
 
     <div class="op-actions">
-      <button class="op-btn op-buy" :disabled="submitting" @click="_submit('OPEN_LONG')">买多</button>
-      <button class="op-btn op-sell" :disabled="submitting" @click="_submit('OPEN_SHORT')">卖空</button>
+      <button class="op-btn op-buy" :disabled="submitting || !accountActive" @click="_submit('OPEN_LONG')">买多</button>
+      <button class="op-btn op-sell" :disabled="submitting || !accountActive" @click="_submit('OPEN_SHORT')">卖空</button>
       <button
         class="op-btn op-close"
-        :disabled="submitting || closeableTotal <= 0"
-        :title="closeableTotal <= 0 ? '无可平持仓' : '先开先平（SHFE 自动拆平今/平昨）'"
+        :disabled="submitting || !accountActive"
+        title="平多（报单 direction=SHORT）；可平量以后端柜台快照为准，快照不可用/不足时展示后端 409"
         @click="_submit('CLOSE')"
       >
         平仓
@@ -259,6 +314,13 @@ function _adjust(delta: number) {
 .op-askbid,
 .op-closeable {
   color: var(--text-tertiary);
+}
+.op-closeable {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 .op-pricetypes {
   display: grid;

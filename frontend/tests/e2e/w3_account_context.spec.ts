@@ -1,0 +1,236 @@
+/** Wave 3 E2E（W3-01～W3-05）：账号上下文、切换竞态、三态、来源/新鲜度、可平量。
+ *
+ *  交易/行情接口全部 mock，不依赖 SimNow 真实凭证；W3-06/07 见
+ *  w3_follow_active.spec.ts（使用 E2E seed 账号）。
+ */
+import { expect, test } from "@playwright/test";
+import {
+  defaultMockState,
+  installMock,
+  login,
+  mockAccount,
+  switchViaTopBar,
+  tradeRequestPaths,
+} from "./w3_helpers";
+
+const A = mockAccount(101, "E2E-MOCK-A", true);
+const B = mockAccount(102, "E2E-MOCK-B", false);
+
+function noActiveState() {
+  return defaultMockState([{ ...A, is_active: false }, B]);
+}
+
+test.describe("W3-01 账户上下文强制化", () => {
+  test("无激活账号：空态 + 交易类请求 0 条 + 下单/创建/导入禁用", async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    await login(page);
+    // 等登录后的真实 dashboard 请求收尾，再安装 mock 并整页重载，
+    // 避免旧页面的在途请求污染“无 activeId 不发交易请求”的断言。
+    await page.waitForTimeout(1000);
+    const mock = await installMock(page, noActiveState());
+    mock.tradeRequests.length = 0;
+
+    await page.goto("/dashboard");
+    await expect(page.getByTestId("no-active-account")).toBeVisible();
+    await expect(page.locator(".metric-value").first()).toHaveText("--");
+    await expect(page.locator(".metric-value").nth(1)).toHaveText("--");
+
+    await page.goto("/protective-orders");
+    await expect(page.getByTestId("no-active-account")).toBeVisible();
+    await expect(page.getByTestId("protective-create")).toBeDisabled();
+
+    await page.goto("/settlements");
+    await expect(page.getByTestId("no-active-account")).toBeVisible();
+    await expect(page.getByTestId("settlements-import")).toBeDisabled();
+
+    await page.goto("/market/rb");
+    await expect(page.getByTestId("order-no-account")).toBeVisible();
+    await expect(page.getByRole("button", { name: "买多" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "卖空" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "平仓", exact: true })).toBeDisabled();
+
+    // 无 activeId 时不得发出任何交易类请求（更不得走“本人全部账号”缺省）。
+    expect(tradeRequestPaths(mock)).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("有激活账号：所有交易请求都带 account_id=A", async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    await login(page);
+    await page.waitForTimeout(1000);
+    const mock = await installMock(page, defaultMockState([A, B]));
+    mock.state.positionsByAccount[101] = [{ contract: "rb2701", direction: "LONG", quantity: "1" }];
+    mock.tradeRequests.length = 0;
+
+    await page.goto("/dashboard");
+    await expect(page.getByText("rb2701")).toBeVisible();
+    await expect(page.locator(".metric-value").first()).toHaveText("111,111.00");
+
+    await page.goto("/protective-orders");
+    await expect(page.getByTestId("protective-create")).toBeEnabled();
+
+    await page.goto("/settlements");
+    await expect(page.getByTestId("settlements-import")).toBeEnabled();
+
+    await page.goto("/market/rb");
+    await expect(page.getByTestId("order-closeable")).toContainText("多 1");
+
+    const requests = tradeRequestPaths(mock);
+    expect(requests.length).toBeGreaterThan(0);
+    for (const url of requests) {
+      expect(new URL(url).searchParams.get("account_id"), url).toBe("101");
+    }
+    expect(pageErrors).toEqual([]);
+  });
+});
+
+test.describe("W3-02 切换账号清空与竞态", () => {
+  test("切换瞬间清空、旧响应不覆盖新账号、连续切换不串数据、退出重置", async ({ page }) => {
+    test.setTimeout(90_000);
+    await login(page);
+    const mock = await installMock(page, defaultMockState([A, B]));
+
+    await page.goto("/dashboard");
+    await expect(page.getByText("A2701")).toBeVisible();
+    await expect(page.locator(".metric-value").first()).toHaveText("111,111.00");
+
+    // 让 A 的持仓请求延迟 2s，再切到 B；A 的旧响应返回后必须被丢弃。
+    mock.state.delayPositionsFor = 101;
+    mock.state.delayMs = 2000;
+    await page.getByRole("button", { name: "刷新" }).click();
+    await switchViaTopBar(page, B.name, B.user_id);
+
+    await expect(page.getByText("B2701")).toBeVisible();
+    await expect(page.locator(".metric-value").first()).toHaveText("222,222.00");
+    await expect(page.getByText("A2701")).toHaveCount(0);
+    await page.waitForTimeout(2500);
+    await expect(page.getByText("B2701")).toBeVisible();
+    await expect(page.getByText("A2701")).toHaveCount(0);
+
+    mock.state.delayPositionsFor = null;
+    mock.state.delayMs = 0;
+
+    // 连续切换 5 次：每次切换只应产生一组持仓请求，且不残留旧账号数据。
+    const sequence = [
+      { account: A, contract: "A2701" },
+      { account: B, contract: "B2701" },
+      { account: A, contract: "A2701" },
+      { account: B, contract: "B2701" },
+      { account: A, contract: "A2701" },
+    ];
+    for (const step of sequence) {
+      const before = mock.positionsCallsFor(step.account.id).length;
+      await switchViaTopBar(page, step.account.name, step.account.user_id);
+      await expect(page.getByText(step.contract)).toBeVisible();
+      const after = mock.positionsCallsFor(step.account.id).length;
+      expect(after - before, `切换 ${step.account.name} 的持仓请求组数`).toBeLessThanOrEqual(1);
+    }
+    await expect(page.getByText("A2701")).toBeVisible();
+    await expect(page.getByText("B2701")).toHaveCount(0);
+
+    // 退出登录重置交易 store：重新登录后不得出现上个账号数据。
+    await page.getByRole("button", { name: "退出" }).click();
+    await expect(page).toHaveURL(/\/login/);
+    await login(page);
+    await expect(page.getByText("A2701")).toBeVisible();
+    await expect(page.getByText("B2701")).toHaveCount(0);
+  });
+});
+
+test.describe("W3-03 失败三态", () => {
+  test("error 可见 + 重试恢复；empty 与 error 可区分；失败不静默保留旧数据", async ({ page }) => {
+    await login(page);
+    const mock = await installMock(page, defaultMockState([A, B]));
+
+    await page.goto("/dashboard");
+    await expect(page.locator(".metric-value").first()).toHaveText("111,111.00");
+
+    // summary 500：错误 3s 内可见，旧数据带“可能过期”标识。
+    mock.state.summaryStatus = 500;
+    await page.getByRole("button", { name: "刷新" }).click();
+    await expect(page.getByTestId("account-error")).toBeVisible({ timeout: 3000 });
+    await expect(page.getByTestId("account-error")).toContainText("account-summary");
+    await expect(page.getByTestId("summary-source")).toContainText("刷新失败");
+
+    mock.state.summaryStatus = null;
+    await page.getByTestId("account-retry").click();
+    await expect(page.getByTestId("account-error")).toBeHidden();
+    await expect(page.locator(".metric-value").first()).toHaveText("111,111.00");
+
+    // 空持仓：empty 文案可见且没有 error。
+    mock.state.positionsByAccount[101] = [];
+    await page.getByRole("button", { name: "刷新" }).click();
+    await expect(page.getByTestId("positions-empty")).toContainText("暂无持仓");
+    await expect(page.getByTestId("account-error")).toBeHidden();
+
+    // positions 500：error 态与 empty 态文案不同。
+    mock.state.positionsStatus = 500;
+    await page.getByRole("button", { name: "刷新" }).click();
+    await expect(page.getByTestId("account-error")).toBeVisible({ timeout: 3000 });
+    await expect(page.getByTestId("positions-error-empty")).toContainText("持仓数据加载失败");
+    await expect(page.getByTestId("positions-empty")).toHaveCount(0);
+
+    mock.state.positionsStatus = null;
+    await page.getByTestId("account-retry").click();
+    await expect(page.getByTestId("account-error")).toBeHidden();
+    await expect(page.getByTestId("positions-empty")).toContainText("暂无持仓");
+  });
+});
+
+test.describe("W3-04 来源与新鲜度", () => {
+  test("BROKER 新鲜 → 180s 陈旧提示 → LOCAL 不得标成 BROKER", async ({ page }) => {
+    await login(page);
+    const mock = await installMock(page, defaultMockState([A, B]));
+
+    await page.goto("/dashboard");
+    await expect(page.getByTestId("position-source")).toContainText("CTP 柜台快照");
+    await expect(page.getByTestId("position-source")).not.toContainText("可能陈旧");
+    await expect(page.getByTestId("summary-source")).toContainText("柜台资金快照");
+    await expect(page.getByTestId("summary-source")).not.toContainText("可能陈旧");
+
+    mock.state.checkedAt = new Date(Date.now() - 181_000).toISOString();
+    await page.getByRole("button", { name: "刷新" }).click();
+    await expect(page.getByTestId("position-source")).toContainText("可能陈旧");
+    await expect(page.getByTestId("summary-source")).toContainText("可能陈旧");
+
+    mock.state.source = "LOCAL";
+    mock.state.checkedAt = null;
+    await page.getByRole("button", { name: "刷新" }).click();
+    await expect(page.getByTestId("position-source")).toContainText("本地投影");
+    await expect(page.getByTestId("position-source")).not.toContainText("CTP 柜台快照");
+    await expect(page.getByTestId("summary-source")).toContainText("本地估算");
+    await expect(page.getByTestId("summary-source")).not.toContainText("柜台资金快照");
+  });
+});
+
+test.describe("W3-05 可平量以后端为准", () => {
+  test("本地投影 0、柜台有仓时按钮可用；平多 direction=SHORT；409 原样展示", async ({ page }) => {
+    await login(page);
+    const mock = await installMock(page, defaultMockState([A, B]));
+    mock.state.source = "BROKER";
+    mock.state.positionsByAccount[101] = [{ contract: "rb2701", direction: "LONG", quantity: "1" }];
+
+    await page.goto("/market/rb");
+    await expect(page.getByTestId("order-closeable")).toContainText("多 1");
+    await expect(page.getByTestId("order-closeable")).toContainText("CTP 柜台");
+
+    const closeButton = page.getByRole("button", { name: "平仓", exact: true });
+    await expect(closeButton).toBeEnabled();
+    mock.state.orderPostStatus = 409;
+    mock.state.orderPostDetail =
+      "柜台同步中/快照不可用（snapshot_stale），已拒绝平仓；请等待柜台对账恢复后重试";
+    await closeButton.click();
+    await expect(page.getByText("下单确认")).toBeVisible();
+    await page.getByRole("button", { name: "确认提交" }).click();
+
+    await expect(page.getByTestId("order-error")).toContainText("柜台同步中/快照不可用");
+    expect(mock.state.lastOrderBody).toMatchObject({
+      contract: "rb2701",
+      direction: "SHORT",
+      offset: "CLOSE",
+      quantity: 1,
+    });
+  });
+});

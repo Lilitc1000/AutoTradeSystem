@@ -2,7 +2,7 @@
 /** 品种详情页（P1）：行情头部 + 分时/K线（周期/主副指标）+ 五档 + 下单面板。 */
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
-import { NSpace, NTag } from "naive-ui";
+import { NAlert, NButton, NSpace, NTag } from "naive-ui";
 import { useAccountStore } from "../stores/account";
 import { useMarketStore } from "../stores/market";
 import { useTradeAccountsStore } from "../stores/tradeAccounts";
@@ -141,8 +141,16 @@ const prevClose = computed(() => {
   return instrument.value?.prev_close ?? null;
 });
 
-/** 该品种持仓（下单面板可平量用）。 */
+/** 该品种持仓（下单面板可平量用）：后端 positions 已柜台快照优先。 */
 const positions = computed(() => account.positions);
+const accountActive = computed(() => tradeAccounts.activeId !== null);
+const noActiveAccount = computed(() => tradeAccounts.loaded && tradeAccounts.activeId === null);
+const accountError = computed(() => account.error);
+
+async function retryAccount() {
+  await tradeAccounts.load();
+  await account.refresh();
+}
 
 /** 当前真实合约：优先行情快照 contract，其次品种当前持仓，最后回退 2701。 */
 const activeContract = computed(() => {
@@ -224,6 +232,20 @@ onUnmounted(() => {
       </div>
     </div>
 
+    <!-- W3-01/W3-03：账号上下文与数据错误 -->
+    <n-alert v-if="noActiveAccount" type="warning" data-testid="no-active-account">
+      <div class="guide-row">
+        <span>未激活交易账号——可查看行情，但无法下单/平仓。</span>
+        <n-button size="tiny" type="primary" tertiary @click="$router.push('/accounts')">前往交易账号页</n-button>
+      </div>
+    </n-alert>
+    <n-alert v-else-if="accountError" type="error" data-testid="account-error">
+      <div class="guide-row">
+        <span>持仓数据加载失败：{{ accountError }}</span>
+        <n-button size="tiny" type="primary" tertiary data-testid="account-retry" @click="retryAccount">重试</n-button>
+      </div>
+    </n-alert>
+
     <div class="symbol-grid">
       <!-- 图表区 -->
       <div class="chart-card">
@@ -271,7 +293,17 @@ onUnmounted(() => {
           <div class="rail-title">五档盘口</div>
           <OrderBook :quote="quote" />
         </div>
-        <OrderPanel :contract="activeContract" :quote="quote" :positions="positions" compact />
+        <OrderPanel
+          :contract="activeContract"
+          :quote="quote"
+          :positions="positions"
+          :account-active="accountActive"
+          :position-source="account.positionSource"
+          :broker-checked-at="account.brokerCheckedAt"
+          :positions-loading="account.loading"
+          :positions-error="account.error"
+          compact
+        />
         <n-space class="rail-hint" :size="4">
           <span class="text-tertiary" style="font-size: 11px">
             下单走单一交易出口（trade_gateway），平仓自动先开先平
@@ -286,6 +318,12 @@ onUnmounted(() => {
 .symbol-page {
   display: flex;
   flex-direction: column;
+  gap: 12px;
+}
+.guide-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 12px;
 }
 .quote-header {

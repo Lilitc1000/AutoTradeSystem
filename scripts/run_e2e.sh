@@ -32,6 +32,9 @@ fi
 cleanup_user() {
     if [ "$GENERATED_USER" = "1" ]; then
         docker exec -e E2E_USERNAME="$E2E_USERNAME" -e E2E_DELETE=1 "$APP_ID" \
+            bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed_e2e_trading_data.py' \
+            >/dev/null 2>&1 || true
+        docker exec -e E2E_USERNAME="$E2E_USERNAME" -e E2E_DELETE=1 "$APP_ID" \
             bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed_e2e_user.py' \
             >/dev/null 2>&1 || true
     fi
@@ -42,8 +45,12 @@ if [ "$GENERATED_USER" = "1" ]; then
     docker exec -e E2E_USERNAME="$E2E_USERNAME" -e E2E_PASSWORD="$E2E_PASSWORD" "$APP_ID" \
         bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed_e2e_user.py'
 else
-    echo "使用已有 E2E 账号：$E2E_USERNAME（跳过播种，不删除）"
+    echo "使用已有 E2E 账号：$E2E_USERNAME（跳过账号播种，不删除）"
 fi
+
+# Wave 3 E2E 专用交易数据（幂等）：两个假账号 + 保护单/结算记录。
+docker exec -e E2E_USERNAME="$E2E_USERNAME" "$APP_ID" \
+    bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed_e2e_trading_data.py'
 
 if [ "$#" -gt 0 ]; then
     "${COMPOSE[@]}" --profile e2e run --rm e2e "$@"

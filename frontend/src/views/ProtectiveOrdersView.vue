@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 保护单管理（M4-G）：止损/止盈/移动止损的统一视图。 */
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, onMounted, onUnmounted, reactive, ref } from "vue";
 import {
   NAlert,
   NButton,
@@ -33,12 +33,15 @@ const rows = ref<ProtectiveOrderView[]>([]);
 const loading = ref(false);
 const saving = ref(false);
 const error = ref<string | null>(null);
-const filterAccount = ref<number | null>(null);
 const filterStatus = ref<ProtectiveStatus | null>(null);
 const filterKind = ref<ProtectiveKind | null>(null);
 const showCreate = ref(false);
 const showEdit = ref(false);
 const editing = ref<ProtectiveOrderView | null>(null);
+
+const activeId = computed(() => accounts.activeId);
+const activeAccount = computed(() => accounts.active);
+const noActiveAccount = computed(() => accounts.loaded && accounts.activeId === null);
 
 const statusOptions = [
   { label: "保护中", value: "ARMED" },
@@ -62,16 +65,8 @@ const trailingOptions: { label: string; value: TrailingMode }[] = [
   { label: "按百分比", value: "PERCENT" },
 ];
 
-const accountOptions = computed(() =>
-  accounts.accounts.map((item) => ({
-    label: `${item.name}（${item.user_id}）`,
-    value: item.id,
-  })),
-);
-
 const filtered = computed(() =>
   rows.value.filter((row) => {
-    if (filterAccount.value !== null && row.account_id !== filterAccount.value) return false;
     if (filterStatus.value && row.status !== filterStatus.value) return false;
     if (filterKind.value && row.kind !== filterKind.value) return false;
     return true;
@@ -86,7 +81,6 @@ const stats = computed(() => ({
 }));
 
 const form = reactive({
-  account_id: null as number | null,
   contract: "",
   position_direction: "LONG" as "LONG" | "SHORT",
   kind: "STOP_LOSS" as ProtectiveKind,
@@ -151,20 +145,47 @@ function trailingLabel(row: ProtectiveOrderView): string {
 async function refresh() {
   loading.value = true;
   error.value = null;
+  if (!accounts.loaded) await accounts.load();
+  if (accounts.error) {
+    rows.value = [];
+    error.value = `交易账号加载失败：${accounts.error}`;
+    loading.value = false;
+    return;
+  }
+  const accountId = accounts.activeId;
+  // W3-06：无激活账号不发列表请求，直接空态（不得回退 accounts[0]）。
+  if (accountId === null) {
+    rows.value = [];
+    loading.value = false;
+    return;
+  }
   try {
-    await accounts.load();
-    rows.value = (await protectiveOrdersApi.list()).protective_orders;
+    rows.value = (await protectiveOrdersApi.list({ account_id: accountId })).protective_orders;
   } catch (e) {
+    // W3-03：失败不静默保留旧数据，清空并展示错误 + 重试。
+    rows.value = [];
     error.value = e instanceof Error ? e.message : String(e);
   } finally {
     loading.value = false;
   }
 }
 
+function onAccountChanged() {
+  // 切换瞬间清空旧账号行，再按新 activeId 拉取。
+  rows.value = [];
+  showCreate.value = false;
+  showEdit.value = false;
+  error.value = null;
+  void refresh();
+}
+
 function openCreate() {
   error.value = null;
+  if (activeId.value === null) {
+    error.value = "未激活交易账号，无法创建保护单";
+    return;
+  }
   Object.assign(form, {
-    account_id: accounts.activeId ?? accounts.accounts[0]?.id ?? null,
     contract: "",
     position_direction: "LONG",
     kind: "STOP_LOSS",
@@ -178,8 +199,10 @@ function openCreate() {
 
 async function submitCreate() {
   error.value = null;
-  if (form.account_id === null) {
-    error.value = "请选择交易账号";
+  // W3-06：创建请求必须绑定当前激活账号，不允许手动切到其他账号。
+  const accountId = activeId.value;
+  if (accountId === null) {
+    error.value = "未激活交易账号，无法创建保护单";
     return;
   }
   if (!form.contract.trim()) {
@@ -201,7 +224,7 @@ async function submitCreate() {
   saving.value = true;
   try {
     const payload: ProtectiveCreatePayload = {
-      account_id: form.account_id,
+      account_id: accountId,
       contract: form.contract.trim(),
       position_direction: form.position_direction,
       kind: form.kind,
@@ -274,7 +297,13 @@ async function cancel(row: ProtectiveOrderView) {
   }
 }
 
-onMounted(refresh);
+onMounted(() => {
+  void refresh();
+  window.addEventListener("trade-account-changed", onAccountChanged);
+});
+onUnmounted(() => {
+  window.removeEventListener("trade-account-changed", onAccountChanged);
+});
 </script>
 
 <template>
@@ -287,30 +316,48 @@ onMounted(refresh);
         </div>
         <n-space>
           <n-button size="small" @click="refresh">刷新</n-button>
-          <n-button size="small" type="primary" @click="openCreate">新建保护单</n-button>
+          <n-button
+            size="small"
+            type="primary"
+            data-testid="protective-create"
+            :disabled="activeId === null"
+            :title="activeId === null ? '未激活交易账号' : '为当前激活账号创建保护单'"
+            @click="openCreate"
+          >
+            新建保护单
+          </n-button>
         </n-space>
       </div>
 
-      <n-alert v-if="error" type="error" closable class="page-alert" @close="error = null">
-        {{ error }}
+      <n-alert v-if="error" type="error" closable class="page-alert" data-testid="protective-error" @close="error = null">
+        <div class="alert-row">
+          <span>{{ error }}</span>
+          <n-button size="tiny" tertiary data-testid="protective-retry" @click="refresh">重试</n-button>
+        </div>
       </n-alert>
 
       <div class="metrics">
-        <div class="metric"><div class="metric-label">保护中</div><div class="metric-value num">{{ stats.armed }}</div></div>
-        <div class="metric"><div class="metric-label">执行中</div><div class="metric-value num warn">{{ stats.triggered }}</div></div>
-        <div class="metric"><div class="metric-label">已平仓</div><div class="metric-value num up">{{ stats.closed }}</div></div>
-        <div class="metric"><div class="metric-label">失败</div><div class="metric-value num down">{{ stats.failed }}</div></div>
+        <div class="metric"><div class="metric-label">保护中</div><div class="metric-value num">{{ activeId === null ? "--" : stats.armed }}</div></div>
+        <div class="metric"><div class="metric-label">执行中</div><div class="metric-value num warn">{{ activeId === null ? "--" : stats.triggered }}</div></div>
+        <div class="metric"><div class="metric-label">已平仓</div><div class="metric-value num up">{{ activeId === null ? "--" : stats.closed }}</div></div>
+        <div class="metric"><div class="metric-label">失败</div><div class="metric-value num down">{{ activeId === null ? "--" : stats.failed }}</div></div>
       </div>
 
       <n-card size="small" class="list-card">
         <div class="filters">
-          <n-select v-model:value="filterAccount" :options="accountOptions" placeholder="全部账号" clearable style="width: 210px" />
           <n-select v-model:value="filterStatus" :options="statusOptions" placeholder="全部状态" clearable style="width: 140px" />
           <n-select v-model:value="filterKind" :options="kindOptions" placeholder="全部类型" clearable style="width: 120px" />
           <span class="filter-note">共 {{ filtered.length }} 条</span>
         </div>
 
-        <div v-if="filtered.length === 0" class="empty-block">
+        <div v-if="noActiveAccount" class="empty-block" data-testid="no-active-account">
+          <n-empty description="未激活交易账号，无法查看或创建保护单">
+            <template #extra>
+              <n-button size="small" type="primary" tertiary @click="$router.push('/accounts')">前往交易账号页</n-button>
+            </template>
+          </n-empty>
+        </div>
+        <div v-else-if="filtered.length === 0" class="empty-block">
           <n-empty description="暂无保护单" />
         </div>
         <div v-else class="table-wrap">
@@ -373,7 +420,9 @@ onMounted(refresh);
       <n-modal v-model:show="showCreate" preset="card" title="新建保护单" class="modal-card">
         <n-form label-placement="top" size="small">
           <n-form-item label="交易账号">
-            <n-select v-model:value="form.account_id" :options="accountOptions" placeholder="选择账号" />
+            <span class="account-fixed" data-testid="protective-create-account">
+              {{ activeAccount?.name ?? "未激活交易账号" }}
+            </span>
           </n-form-item>
           <div class="form-grid">
             <n-form-item label="合约">
@@ -447,6 +496,8 @@ onMounted(refresh);
 .page-title { font-size: 18px; font-weight: 600; }
 .page-sub { margin-top: 4px; font-size: 12px; color: var(--text-tertiary); }
 .page-alert { margin-bottom: 10px; }
+.alert-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.account-fixed { font-size: 13px; color: var(--text-primary); }
 .metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
 .metric { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-surface); }
 .metric-label { font-size: 11px; color: var(--text-tertiary); }

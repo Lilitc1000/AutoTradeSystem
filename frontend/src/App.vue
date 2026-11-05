@@ -5,13 +5,19 @@ import { computed } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { NButton, NConfigProvider, NMessageProvider, NSpace, NTag } from "naive-ui";
 import AccountSwitcher from "./components/AccountSwitcher.vue";
+import { useAccountStore } from "./stores/account";
 import { useAuthStore } from "./stores/auth";
 import { useThemeStore } from "./stores/theme";
+import { useTradeAccountsStore } from "./stores/tradeAccounts";
+import { useTradingStore } from "./stores/trading";
 
 const route = useRoute();
 const router = useRouter();
 const auth = useAuthStore();
 const theme = useThemeStore();
+const accountStore = useAccountStore();
+const tradingStore = useTradingStore();
+const tradeAccounts = useTradeAccountsStore();
 
 const isAuthPage = computed(() => route.name === "login" || route.name === "setup");
 
@@ -51,6 +57,12 @@ const TITLES: Record<string, string> = {
 const pageTitle = computed(() => TITLES[String(route.name)] ?? "ATS 交易工作台");
 
 async function logout() {
+  // W3-02：退出登录必须停流并清空交易域 store，避免下一个会话看到上个账号数据。
+  accountStore.stopStream();
+  accountStore.reset();
+  tradingStore.stopStream();
+  tradingStore.reset();
+  tradeAccounts.reset();
   await auth.logout();
   void router.push("/login");
 }

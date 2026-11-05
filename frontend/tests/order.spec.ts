@@ -121,7 +121,7 @@ describe("可平量与校验", () => {
     expect(closeableOf(positions, "i2701")).toEqual({ long: 0, short: 0 });
   });
 
-  it("平仓超量被拒并提示", () => {
+  it("平仓超量不再由前端拦截（W3-05 以后端柜台快照为准）", () => {
     const error = validateOrder({
       action: "CLOSE",
       quantity: 5,
@@ -131,10 +131,10 @@ describe("可平量与校验", () => {
       positions,
       contract: "rb2701",
     });
-    expect(error).toBe("可平量不足（可平 4 手）");
+    expect(error).toBeNull();
   });
 
-  it("无持仓平仓被拒", () => {
+  it("本地投影为 0 时也不拦截平仓（后端快照可能仍有仓）", () => {
     const error = validateOrder({
       action: "CLOSE",
       quantity: 1,
@@ -144,7 +144,7 @@ describe("可平量与校验", () => {
       positions,
       contract: "i2701",
     });
-    expect(error).toBe("无可平持仓");
+    expect(error).toBeNull();
   });
 
   it("挂价未填价被拒", () => {

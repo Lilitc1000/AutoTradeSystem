@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 结算工作台（M4-E-C）：导入结算单并查看持仓/权益对账差异。 */
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, onMounted, onUnmounted, reactive, ref } from "vue";
 import {
   NAlert,
   NButton,
@@ -17,8 +17,10 @@ import {
   useMessage,
 } from "naive-ui";
 import { settlementsApi, type SettlementRecord } from "../api/settlements";
+import { useTradeAccountsStore } from "../stores/tradeAccounts";
 
 const message = useMessage();
+const accounts = useTradeAccountsStore();
 const records = ref<SettlementRecord[]>([]);
 const loading = ref(false);
 const error = ref<string | null>(null);
@@ -31,6 +33,10 @@ const form = reactive({
   text: "",
   date: "",
 });
+
+const activeId = computed(() => accounts.activeId);
+const activeAccount = computed(() => accounts.active);
+const noActiveAccount = computed(() => accounts.loaded && accounts.activeId === null);
 
 const formatOptions = [
   { label: "CTP 标准文本", value: "ctp" },
@@ -53,22 +59,61 @@ function fmtDate(value: string): string {
 
 const selectedDiff = computed(() => selected.value?.diff_summary.position_diffs ?? []);
 
+/** W3-07：内部 source（ctp:<account_id>）映射为账号名；无映射显示友好标签。 */
+function sourceLabel(source: string): string {
+  const match = /^ctp:(\d+)$/.exec(source);
+  if (!match) return source;
+  const id = Number(match[1]);
+  return accounts.accounts.find((item) => item.id === id)?.name ?? "CTP 柜台";
+}
+
 async function refresh() {
   loading.value = true;
+  error.value = null;
+  if (!accounts.loaded) await accounts.load();
+  if (accounts.error) {
+    records.value = [];
+    selected.value = null;
+    error.value = `交易账号加载失败：${accounts.error}`;
+    loading.value = false;
+    return;
+  }
+  const accountId = accounts.activeId;
+  // W3-07：无激活账号不发结算请求，显示空态。
+  if (accountId === null) {
+    records.value = [];
+    selected.value = null;
+    loading.value = false;
+    return;
+  }
   try {
-    records.value = (await settlementsApi.list()).settlements;
+    records.value = (await settlementsApi.list(accountId)).settlements;
     if (!selected.value && records.value.length) selected.value = records.value[0];
     if (selected.value) {
       selected.value = records.value.find((row) => row.id === selected.value?.id) ?? records.value[0] ?? null;
     }
   } catch (e) {
+    // W3-03：失败清空旧数据并展示错误 + 重试。
+    records.value = [];
+    selected.value = null;
     error.value = e instanceof Error ? e.message : String(e);
   } finally {
     loading.value = false;
   }
 }
 
+function onAccountChanged() {
+  records.value = [];
+  selected.value = null;
+  error.value = null;
+  void refresh();
+}
+
 function openImport() {
+  if (activeId.value === null) {
+    error.value = "未激活交易账号，无法导入结算单";
+    return;
+  }
   form.format = "ctp";
   form.source = "simnow";
   form.text = "";
@@ -78,6 +123,11 @@ function openImport() {
 }
 
 async function submitImport() {
+  const accountId = activeId.value;
+  if (accountId === null) {
+    error.value = "未激活交易账号，无法导入结算单";
+    return;
+  }
   if (!form.text.trim()) {
     message.warning("请粘贴结算单内容");
     return;
@@ -86,10 +136,10 @@ async function submitImport() {
   error.value = null;
   try {
     if (form.format === "ctp") {
-      const result = await settlementsApi.importCtp(form.text, form.source);
+      const result = await settlementsApi.importCtp(form.text, form.source, accountId);
       message.success(`已导入 ${result.date}，${result.ok ? "对账通过" : "存在差异"}`);
     } else {
-      const result = await settlementsApi.importCsv(form.text, form.source, form.date || undefined);
+      const result = await settlementsApi.importCsv(form.text, form.source, accountId, form.date || undefined);
       message.success(`已导入 ${result.imported} 组结算数据`);
     }
     importOpen.value = false;
@@ -101,7 +151,13 @@ async function submitImport() {
   }
 }
 
-onMounted(refresh);
+onMounted(() => {
+  void refresh();
+  window.addEventListener("trade-account-changed", onAccountChanged);
+});
+onUnmounted(() => {
+  window.removeEventListener("trade-account-changed", onAccountChanged);
+});
 </script>
 
 <template>
@@ -113,23 +169,45 @@ onMounted(refresh);
       </div>
       <n-space>
         <n-button size="small" @click="refresh">刷新</n-button>
-        <n-button size="small" type="primary" @click="openImport">导入结算单</n-button>
+        <n-button
+          size="small"
+          type="primary"
+          data-testid="settlements-import"
+          :disabled="activeId === null"
+          :title="activeId === null ? '未激活交易账号' : '导入到当前激活账号'"
+          @click="openImport"
+        >
+          导入结算单
+        </n-button>
       </n-space>
     </div>
 
-    <n-alert v-if="error" type="error" closable class="page-alert" @close="error = null">{{ error }}</n-alert>
+    <n-alert v-if="error" type="error" closable class="page-alert" data-testid="settlements-error" @close="error = null">
+      <div class="alert-row">
+        <span>{{ error }}</span>
+        <n-button size="tiny" tertiary data-testid="settlements-retry" @click="refresh">重试</n-button>
+      </div>
+    </n-alert>
 
     <div class="layout">
       <n-card class="list-card" title="结算记录">
         <n-spin :show="loading">
-          <div v-if="records.length === 0 && !loading" class="empty-block">
-            <n-empty description="还没有结算记录" />
+          <div v-if="noActiveAccount" class="empty-block" data-testid="no-active-account">
+            <n-empty description="未激活交易账号，无法查看结算记录">
+              <template #extra>
+                <n-button size="small" type="primary" tertiary @click="$router.push('/accounts')">前往交易账号页</n-button>
+              </template>
+            </n-empty>
+          </div>
+          <div v-else-if="records.length === 0 && !loading" class="empty-block">
+            <n-empty description="当前账号还没有结算记录" />
           </div>
           <div
             v-for="row in records"
             :key="row.id"
             class="record"
             :class="{ active: row.id === selected?.id }"
+            data-testid="settlement-row"
             @click="selected = row"
           >
             <div class="record-head">
@@ -138,18 +216,21 @@ onMounted(refresh);
                 {{ row.diff_summary.ok ? "通过" : "差异" }}
               </n-tag>
             </div>
-            <div class="record-meta">{{ row.source }} · 持仓 {{ row.diff_summary.settlement_position_count ?? 0 }}</div>
+            <div class="record-meta">{{ sourceLabel(row.source) }} · 持仓 {{ row.diff_summary.settlement_position_count ?? 0 }}</div>
             <div class="record-meta">导入 {{ fmtTime(row.imported_at) }}</div>
           </div>
         </n-spin>
       </n-card>
 
       <n-card class="detail-card">
-        <n-empty v-if="!selected" description="选择一条结算记录查看详情" />
+        <n-empty
+          v-if="!selected"
+          :description="noActiveAccount ? '未激活交易账号' : '选择一条结算记录查看详情'"
+        />
         <template v-else>
           <div class="detail-head">
             <div>
-              <div class="detail-title">{{ fmtDate(selected.date) }} · {{ selected.source }}</div>
+              <div class="detail-title">{{ fmtDate(selected.date) }} · {{ sourceLabel(selected.source) }}</div>
               <div class="detail-meta">导入时间 {{ fmtTime(selected.imported_at) }}</div>
             </div>
             <n-tag :bordered="false" :type="selected.diff_summary.ok ? 'success' : 'error'">
@@ -183,6 +264,11 @@ onMounted(refresh);
 
     <n-modal v-model:show="importOpen" preset="card" title="导入结算单" class="modal-card">
       <n-form label-placement="top" size="small">
+        <n-form-item label="交易账号">
+          <span class="account-fixed" data-testid="settlements-import-account">
+            {{ activeAccount?.name ?? "未激活交易账号" }}
+          </span>
+        </n-form-item>
         <n-form-item label="格式">
           <n-select v-model:value="form.format" :options="formatOptions" />
         </n-form-item>
@@ -217,6 +303,8 @@ onMounted(refresh);
 .page-title { font-size: 18px; font-weight: 600; }
 .page-sub { margin-top: 4px; font-size: 12px; color: var(--text-tertiary); }
 .page-alert { margin-bottom: 10px; }
+.alert-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.account-fixed { font-size: 13px; color: var(--text-primary); }
 .layout { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 12px; }
 .list-card, .detail-card { min-height: 540px; }
 .record { padding: 9px 10px; border-radius: 8px; cursor: pointer; border: 1px solid transparent; margin-bottom: 4px; }

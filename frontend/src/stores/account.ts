@@ -1,5 +1,10 @@
-/** 账户 store（P1）：摘要 + 持仓（trades 推导口径）+ 订单/成交。
- *  成交回流（trade.fill）自动刷新——持仓/摘要实时联动。 */
+/** 账户 store：摘要 + 持仓（柜台快照优先，缺失回退本地投影）+ 订单/成交。
+ *
+ *  Wave 3 不变量：
+ *  - 无激活账号（activeId=null）不发任何交易类请求，进入 empty 态；
+ *  - 切换账号/退出登录 reset() 清空旧数据，并用请求序号丢弃旧响应；
+ *  - 失败不静默：error + status=error，页面必须渲染并提供重试。
+ */
 
 import { defineStore } from "pinia";
 import { ref } from "vue";
@@ -7,6 +12,8 @@ import { useTradeAccountsStore } from "./tradeAccounts";
 import { api } from "../api/client";
 import { subscribeStream } from "../api/stream";
 import type { AccountSummary, Order, Position, Trade } from "../api/types";
+
+export type AccountDataStatus = "idle" | "loading" | "ready" | "empty" | "error";
 
 export const useAccountStore = defineStore("account", () => {
   const summary = ref<AccountSummary | null>(null);
@@ -21,22 +28,73 @@ export const useAccountStore = defineStore("account", () => {
   const trades = ref<Trade[]>([]);
   const loading = ref(false);
   const error = ref<string | null>(null);
+  const status = ref<AccountDataStatus>("idle");
+  /** 当前数据所属账号；null = 尚未加载/已清空。 */
+  const accountId = ref<number | null>(null);
+  let _reqSeq = 0;
   let _unsub: (() => void) | null = null;
   let _poll: ReturnType<typeof setInterval> | null = null;
 
+  function _clearData() {
+    summary.value = null;
+    positions.value = [];
+    positionSource.value = "LOCAL";
+    brokerAvailable.value = false;
+    brokerOk.value = false;
+    brokerCheckedAt.value = null;
+    localPositions.value = [];
+    brokerPositions.value = [];
+    orders.value = [];
+    trades.value = [];
+  }
+
+  /** 切换账号/退出登录：立即清空 + 作废在途请求（epoch 防护）。 */
+  function reset() {
+    _reqSeq += 1;
+    accountId.value = null;
+    _clearData();
+    loading.value = false;
+    error.value = null;
+    status.value = "idle";
+  }
+
   async function refresh() {
+    const tradeAccounts = useTradeAccountsStore();
+    if (!tradeAccounts.loaded) await tradeAccounts.load();
+    if (tradeAccounts.error) {
+      _clearData();
+      accountId.value = null;
+      error.value = `交易账号加载失败：${tradeAccounts.error}`;
+      status.value = "error";
+      loading.value = false;
+      return;
+    }
+    const activeId = tradeAccounts.activeId;
+    if (activeId === null) {
+      // W3-01：无激活账号不发交易类请求；W3-02：清空旧账号数据。
+      _reqSeq += 1;
+      accountId.value = null;
+      _clearData();
+      loading.value = false;
+      error.value = null;
+      status.value = "empty";
+      return;
+    }
+
+    if (accountId.value !== activeId) _clearData();
+    accountId.value = activeId;
+    const seq = ++_reqSeq;
     loading.value = true;
     error.value = null;
+    status.value = "loading";
     try {
-      const tradeAccounts = useTradeAccountsStore();
-      await tradeAccounts.load();
-      const activeId = tradeAccounts.activeId;
       const [pos, sum, ord, trd] = await Promise.all([
         api.positions(activeId),
         api.accountSummary(activeId),
         api.orders(undefined, activeId),
         api.trades(activeId),
       ]);
+      if (seq !== _reqSeq) return; // 旧账号/旧请求响应：丢弃
       positions.value = pos.positions;
       positionSource.value = pos.source;
       brokerAvailable.value = pos.broker_available;
@@ -47,10 +105,13 @@ export const useAccountStore = defineStore("account", () => {
       summary.value = sum;
       orders.value = ord.orders;
       trades.value = trd.trades;
+      status.value = "ready";
     } catch (e) {
+      if (seq !== _reqSeq) return;
       error.value = e instanceof Error ? e.message : String(e);
+      status.value = "error";
     } finally {
-      loading.value = false;
+      if (seq === _reqSeq) loading.value = false;
     }
   }
 
@@ -90,7 +151,10 @@ export const useAccountStore = defineStore("account", () => {
     trades,
     loading,
     error,
+    status,
+    accountId,
     refresh,
+    reset,
     startStream,
     stopStream,
   };

@@ -112,7 +112,8 @@ export function buildOrderPayload(params: {
   return payload;
 }
 
-/** 可平量（账户视角：持仓方向与操作相反）。 */
+/** 可平量展示聚合（数据必须来自后端 positions，柜台快照优先）。
+ *  ⚠️ W3-05：此函数只用于展示，不得再作为平仓前端拦截依据。 */
 export function closeableOf(
   positions: { contract: string; direction: string; quantity: string }[],
   contract: string,
@@ -128,7 +129,11 @@ export function closeableOf(
   return { long, short };
 }
 
-/** 下单前校验：返回错误信息或 null（通过）。 */
+/** 下单前校验：返回错误信息或 null（通过）。
+ *
+ *  W3-05：可平量以后端柜台快照为准——前端不再用本地投影拒绝平仓；
+ *  快照缺失/过期/可平量不足由后端返回 409/422，UI 原样展示后端错误。
+ *  positions/contract 参数保留用于调用方兼容，但不参与校验。 */
 export function validateOrder(params: {
   action: OrderAction;
   quantity: number;
@@ -138,14 +143,8 @@ export function validateOrder(params: {
   positions: { contract: string; direction: string; quantity: string }[];
   contract: string;
 }): string | null {
-  const { action, quantity, priceType, manualPrice, quote, positions, contract } = params;
+  const { quantity, priceType, manualPrice, quote } = params;
   if (!Number.isInteger(quantity) || quantity <= 0) return "数量必须为正整数";
-  if (action === "CLOSE") {
-    const closeable = closeableOf(positions, contract);
-    const available = closeable.long + closeable.short;
-    if (available <= 0) return "无可平持仓";
-    if (quantity > available) return `可平量不足（可平 ${available} 手）`;
-  }
   if (priceType === "LIMIT" && (manualPrice === null || manualPrice <= 0)) {
     return "挂价必须指定有效价格";
   }

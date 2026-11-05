@@ -1,0 +1,364 @@
+/** Wave 3 E2E 公共工具：登录、账号切换、交易 API mock。
+ *
+ *  mock 只用于验证前端账号上下文/竞态/三态/来源；W3-06/07 使用
+ *  scripts/seed_e2e_trading_data.py 播种的真实测试账号数据。
+ */
+import { expect, test, type Page, type Route } from "@playwright/test";
+
+export const USERNAME = process.env.E2E_USERNAME;
+export const PASSWORD = process.env.E2E_PASSWORD;
+
+export async function login(page: Page): Promise<void> {
+  test.skip(!USERNAME || !PASSWORD, "E2E_USERNAME/E2E_PASSWORD 未配置");
+  await page.goto("/login");
+  await page.getByPlaceholder("用户名").fill(USERNAME!);
+  await page.getByPlaceholder("密码").fill(PASSWORD!);
+  await page.getByRole("button", { name: "登录" }).click();
+  await expect(page).toHaveURL(/\/dashboard/);
+}
+
+export interface AccountRow {
+  id: number;
+  name: string;
+  broker_id: string;
+  user_id: string;
+  md_front: string;
+  trade_front: string;
+  is_active: boolean;
+}
+
+export async function listAccounts(page: Page): Promise<AccountRow[]> {
+  const resp = await page.request.get("/api/accounts");
+  expect(resp.ok()).toBeTruthy();
+  return ((await resp.json()) as { accounts: AccountRow[] }).accounts;
+}
+
+export function seedAccounts(accounts: AccountRow[]): {
+  a: AccountRow | undefined;
+  b: AccountRow | undefined;
+} {
+  return {
+    a: accounts.find((item) => item.name === "E2E-W3-A"),
+    b: accounts.find((item) => item.name === "E2E-W3-B"),
+  };
+}
+
+export async function switchViaTopBar(page: Page, name: string, userId: string): Promise<void> {
+  await page.getByTestId("account-switcher").click();
+  const label = `${name}（${userId}）`;
+  const option = page
+    .getByRole("option", { name: label })
+    .or(page.locator(".n-base-select-option").filter({ hasText: label }));
+  await option.first().click();
+}
+
+/** 只 mock 账号列表/激活（W3-06/07 用）：
+ *  admin 可见多个 owner 的激活账号，会干扰“当前激活账号”断言；
+ *  E2E 用 seed 的 A/B 作为唯一账号集，交易/结算接口仍走真实后端。
+ */
+export async function installAccountsMock(
+  page: Page,
+  accounts: AccountRow[],
+): Promise<{ state: AccountRow[] }> {
+  const state = accounts.map((item) => ({ ...item }));
+  await page.route("**/api/accounts", async (route) => {
+    if (route.request().method() === "GET") {
+      return route.fulfill({ json: { accounts: state } });
+    }
+    return route.continue();
+  });
+  await page.route(/\/api\/accounts\/\d+\/activate$/, async (route) => {
+    const id = Number(new URL(route.request().url()).pathname.split("/")[3]);
+    for (const item of state) item.is_active = item.id === id;
+    const account = state.find((item) => item.id === id);
+    return route.fulfill({ json: account ?? { detail: "账号不存在" }, status: account ? 200 : 404 });
+  });
+  return { state };
+}
+
+export interface MockAccount {
+  id: number;
+  name: string;
+  broker_id: string;
+  user_id: string;
+  app_id: string;
+  md_front: string;
+  trade_front: string;
+  is_active: boolean;
+  has_auth_code: boolean;
+  last_test_ok: boolean | null;
+  last_test_at: string | null;
+  last_test_msg: string | null;
+  created_at: string;
+}
+
+export function mockAccount(id: number, name: string, active: boolean): MockAccount {
+  return {
+    id,
+    name,
+    broker_id: "9999",
+    user_id: `e2e-mock-${id}`,
+    app_id: "simnow_client_test",
+    md_front: "tcp://127.0.0.1:1",
+    trade_front: "tcp://127.0.0.1:1",
+    is_active: active,
+    has_auth_code: true,
+    last_test_ok: null,
+    last_test_at: null,
+    last_test_msg: null,
+    created_at: "2026-01-01T00:00:00",
+  };
+}
+
+interface MockPositionRow {
+  contract: string;
+  direction: "LONG" | "SHORT";
+  quantity: string;
+}
+
+export interface MockState {
+  accounts: MockAccount[];
+  source: "LOCAL" | "BROKER";
+  checkedAt: string | null;
+  positionsByAccount: Record<number, MockPositionRow[]>;
+  summaryEquityByAccount: Record<number, string>;
+  summaryStatus: number | null;
+  positionsStatus: number | null;
+  delayPositionsFor: number | null;
+  delayMs: number;
+  orderPostStatus: number | null;
+  orderPostDetail: string;
+  lastOrderBody: Record<string, unknown> | null;
+}
+
+export function defaultMockState(accounts: MockAccount[]): MockState {
+  return {
+    accounts,
+    source: "BROKER",
+    checkedAt: new Date().toISOString(),
+    positionsByAccount: {
+      101: [{ contract: "A2701", direction: "LONG", quantity: "1" }],
+      102: [{ contract: "B2701", direction: "SHORT", quantity: "2" }],
+    },
+    summaryEquityByAccount: { 101: "111111.00", 102: "222222.00" },
+    summaryStatus: null,
+    positionsStatus: null,
+    delayPositionsFor: null,
+    delayMs: 0,
+    orderPostStatus: null,
+    orderPostDetail: "柜台同步中/快照不可用（snapshot_stale），已拒绝平仓",
+    lastOrderBody: null,
+  };
+}
+
+export interface MockHandle {
+  state: MockState;
+  tradeRequests: string[];
+  positionsCallsFor: (accountId: number) => string[];
+}
+
+const QUOTE = {
+  symbol: "rb",
+  contract: "rb2701",
+  ts: new Date().toISOString(),
+  last: "3000",
+  prev_close: "2990",
+  change: 10,
+  change_pct: 0.33,
+  open: "2995",
+  high: "3005",
+  low: "2988",
+  volume: "10000",
+  open_interest: "20000",
+  bid1: "2999",
+  ask1: "3000",
+  bids: [["2999", "10"]],
+  asks: [["3000", "10"]],
+  live: true,
+};
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function json(route: Route, body: unknown, status = 200): Promise<void> {
+  return route.fulfill({ status, json: body });
+}
+
+/** 安装交易/行情 mock；未处理的 /api 请求继续走真实后端（登录等）。 */
+export async function installMock(page: Page, state: MockState): Promise<MockHandle> {
+  const tradeRequests: string[] = [];
+
+  const buildPositions = (accountId: number) => {
+    const rows = state.positionsByAccount[accountId] ?? [];
+    const positions = rows.map((row) => ({
+      id: 0,
+      instance_id: "broker",
+      contract: row.contract,
+      symbol: row.contract.replace(/[0-9]/g, ""),
+      direction: row.direction,
+      quantity: row.quantity,
+      today_quantity: row.quantity,
+      yesterday_quantity: "0",
+      avg_price: "3000",
+      updated_at: state.checkedAt,
+      account_id: accountId,
+      source: state.source,
+    }));
+    return {
+      positions,
+      local_positions: state.source === "BROKER" ? [] : positions,
+      broker_positions: state.source === "BROKER" ? positions : [],
+      source: state.source,
+      broker_available: state.source === "BROKER",
+      broker_ok: true,
+      broker_checked_at: state.checkedAt,
+      account_id: accountId,
+      aggregate: false,
+    };
+  };
+
+  const buildSummary = (accountId: number) => {
+    const rows = state.positionsByAccount[accountId] ?? [];
+    const equity = state.summaryEquityByAccount[accountId] ?? "111111.00";
+    return {
+      equity,
+      realized: "0",
+      unrealized: "0",
+      margin_used: "0",
+      available: equity,
+      risk_ratio: "0",
+      position_count: rows.length,
+      initial_capital: "1000000",
+      pnl_date: null,
+      estimated: false,
+      source: state.source,
+      broker_checked_at: state.checkedAt,
+      account_id: accountId,
+      aggregate: false,
+      pnl_scope: "account",
+      daily_pnl_available: true,
+      pnl_instances: 1,
+      pnl_account_id: accountId,
+    };
+  };
+
+  await page.route("**/api/**", async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const path = url.pathname;
+
+    if (/^\/api\/(trading|protective-orders)/.test(path)) {
+      tradeRequests.push(url.toString());
+    }
+
+    if (path === "/api/accounts" && req.method() === "GET") {
+      return json(route, { accounts: state.accounts });
+    }
+    const activate = /^\/api\/accounts\/(\d+)\/activate$/.exec(path);
+    if (activate && req.method() === "POST") {
+      const id = Number(activate[1]);
+      state.accounts = state.accounts.map((item) => ({ ...item, is_active: item.id === id }));
+      const account = state.accounts.find((item) => item.id === id);
+      return json(route, account ?? { detail: "账号不存在" }, account ? 200 : 404);
+    }
+
+    if (path === "/api/stream") {
+      return route.fulfill({
+        status: 200,
+        headers: { "content-type": "text/event-stream" },
+        body: "",
+      });
+    }
+
+    if (path === "/api/trading/positions") {
+      if (state.positionsStatus !== null) {
+        return json(route, { detail: `mock positions ${state.positionsStatus}` }, state.positionsStatus);
+      }
+      const accountId = Number(url.searchParams.get("account_id"));
+      if (state.delayPositionsFor === accountId && state.delayMs > 0) {
+        await sleep(state.delayMs);
+      }
+      return json(route, buildPositions(accountId));
+    }
+
+    if (path === "/api/trading/account-summary") {
+      if (state.summaryStatus !== null) {
+        return json(route, { detail: `mock summary ${state.summaryStatus}` }, state.summaryStatus);
+      }
+      return json(route, buildSummary(Number(url.searchParams.get("account_id"))));
+    }
+
+    if (path === "/api/trading/orders") {
+      if (req.method() === "POST") {
+        state.lastOrderBody = (req.postDataJSON() as Record<string, unknown>) ?? null;
+        if (state.orderPostStatus !== null) {
+          return json(route, { detail: state.orderPostDetail }, state.orderPostStatus);
+        }
+        return json(route, { plans: [] });
+      }
+      return json(route, { orders: [] });
+    }
+
+    if (path === "/api/trading/trades") return json(route, { trades: [] });
+    if (path === "/api/trading/heartbeat") return json(route, { heartbeats: {} });
+    if (path === "/api/protective-orders") return json(route, { protective_orders: [] });
+    if (path === "/api/trading/settlements") {
+      return json(route, {
+        settlements: [],
+        account_id: Number(url.searchParams.get("account_id")),
+        aggregate: false,
+      });
+    }
+
+    if (path === "/api/market/instruments") {
+      return json(route, {
+        instruments: [
+          {
+            symbol: "rb",
+            name: "螺纹钢",
+            exchange: "SHFE",
+            multiplier: "10",
+            tick_size: "1",
+            margin_rate: "0.1",
+            last_close: 3000,
+            prev_close: 2990,
+            change_pct: 0.33,
+            has_minute: true,
+          },
+        ],
+      });
+    }
+    if (path === "/api/market/quote") return json(route, QUOTE);
+    if (path === "/api/market/quotes") return json(route, { quotes: { rb: QUOTE } });
+    if (path === "/api/market/bars") {
+      return json(route, {
+        symbol: url.searchParams.get("symbol") ?? "rb",
+        interval: url.searchParams.get("interval") ?? "day",
+        bars: [],
+        source: "e2e",
+        hint: "E2E mock：无行情数据",
+      });
+    }
+
+    return route.continue();
+  });
+
+  return {
+    state,
+    tradeRequests,
+    positionsCallsFor: (accountId: number) =>
+      tradeRequests.filter(
+        (item) =>
+          new URL(item).pathname === "/api/trading/positions" &&
+          new URL(item).searchParams.get("account_id") === String(accountId),
+      ),
+  };
+}
+
+export function tradeRequestPaths(handle: MockHandle): string[] {
+  return handle.tradeRequests.filter((item) => {
+    const path = new URL(item).pathname;
+    return path !== "/api/trading/heartbeat";
+  });
+}
