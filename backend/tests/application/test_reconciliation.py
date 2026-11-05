@@ -6,9 +6,12 @@ from decimal import Decimal
 from futures_trading.trading.application.reconciliation import (
     BrokerOrder,
     BrokerPosition,
+    BrokerTrade,
     broker_order,
     broker_position,
     broker_trade,
+    compare_orders,
+    compare_trades,
     reconcile,
 )
 
@@ -21,6 +24,44 @@ def _local_pos(contract="rb2601", direction="LONG", qty="2", today="1", yesterda
         "today_quantity": today,
         "yesterday_quantity": yesterday,
     }
+
+
+def test_position_bucket_mismatch_is_warning_not_blocking() -> None:
+    """B8：总持仓一致、今昨仓不一致 → ok=True + warning，不阻断报单。"""
+    report = reconcile(
+        local_positions=[_local_pos(qty="1", today="0", yesterday="1")],
+        broker_positions=[
+            BrokerPosition("rb2601", "LONG", Decimal("1"), Decimal("1"), Decimal("0"))
+        ],
+        local_orders=[],
+        broker_orders=[],
+        local_trades=[],
+        broker_trades=[],
+        checked_at=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    assert report.ok
+    assert report.position_diffs == ()
+    assert len(report.position_warnings) == 1
+    assert "今昨仓不一致" in report.position_warnings[0]
+    assert report.to_dict()["warnings"] == list(report.position_warnings)
+
+
+def test_position_total_mismatch_still_blocks_even_if_buckets_match() -> None:
+    """B8：总持仓不一致必须继续阻断，不能被今昨仓降级逻辑吞掉。"""
+    report = reconcile(
+        local_positions=[_local_pos(qty="2", today="1", yesterday="1")],
+        broker_positions=[
+            BrokerPosition("rb2601", "LONG", Decimal("1"), Decimal("1"), Decimal("0"))
+        ],
+        local_orders=[],
+        broker_orders=[],
+        local_trades=[],
+        broker_trades=[],
+    )
+    assert not report.ok
+    assert len(report.position_diffs) == 1
+    assert "持仓不一致" in report.position_diffs[0]
+    assert report.position_warnings == ()
 
 
 def test_positions_match_and_mismatch() -> None:
@@ -49,11 +90,83 @@ def test_positions_match_and_mismatch() -> None:
     assert "持仓不一致" in report.position_diffs[0]
 
 
-def test_orders_match_by_order_ref_suffix() -> None:
+def _local_order(order_id: str, ref: str, front: int = 1, session: int = 2, filled: str = "1"):
+    return {
+        "order_id": order_id,
+        "contract": "rb2601",
+        "status": "SUBMITTED",
+        "quantity": "2",
+        "filled_quantity": filled,
+        "order_ref": ref,
+        "front_id": front,
+        "session_id": session,
+    }
+
+
+def test_orders_match_by_three_tuple() -> None:
+    broker = [BrokerOrder("101", "rb2601", "SUBMITTED", Decimal("2"), Decimal("1"), 1, 2)]
+    report = reconcile(
+        local_positions=[],
+        broker_positions=[],
+        local_orders=[_local_order("inst-abc", "101")],
+        broker_orders=broker,
+        local_trades=[],
+        broker_trades=[],
+    )
+    assert report.ok
+    report = reconcile(
+        local_positions=[],
+        broker_positions=[],
+        local_orders=[_local_order("inst-abc", "101", filled="0")],
+        broker_orders=broker,
+        local_trades=[],
+        broker_trades=[],
+    )
+    assert not report.ok
+    assert "委托成交量不一致" in report.order_diffs[0]
+
+
+def test_order_quantity_mismatch_is_reported() -> None:
+    """P1-1：委托量必须比较柜台 VolumeTotalOriginal，不一致报 diff。"""
+    broker = [BrokerOrder("101", "rb2601", "SUBMITTED", Decimal("2"), Decimal("1"), 1, 2)]
+    report = reconcile(
+        local_positions=[],
+        broker_positions=[],
+        local_orders=[{**_local_order("inst-abc", "101"), "quantity": "3"}],
+        broker_orders=broker,
+        local_trades=[],
+        broker_trades=[],
+    )
+    assert not report.ok
+    assert any("委托数量不一致" in diff for diff in report.order_diffs)
+
+
+def test_overfilled_local_order_is_reported_by_reconciliation() -> None:
+    """P0-4：本地 quantity=2/trades 累计 3 时保持 PARTIAL，对账报成交量差异。"""
+    broker = [BrokerOrder("101", "rb2601", "PARTIAL", Decimal("2"), Decimal("3"), 1, 2)]
+    report = reconcile(
+        local_positions=[],
+        broker_positions=[],
+        # refresh_order_fill 超量后：quantity 仍 2、filled 被限制在 2、状态 PARTIAL
+        local_orders=[{**_local_order("inst-abc", "101", filled="2"), "status": "PARTIAL"}],
+        broker_orders=broker,
+        local_trades=[],
+        broker_trades=[],
+    )
+    assert not report.ok
+    assert any("委托成交量不一致" in diff for diff in report.order_diffs)
+
+
+def test_orders_same_order_id_tail_but_different_ref_no_cross_match() -> None:
+    """两个 order_id 后 12 位相同、OrderRef 不同：按三件套匹配，不得串单。"""
     local = [
-        {"order_id": "inst-123456789012", "contract": "rb2601", "status": "SUBMITTED", "filled_quantity": "1"},
+        _local_order("inst-Aabcdefghijkl", "101"),
+        _local_order("inst-Babcdefghijkl", "102"),
     ]
-    broker = [BrokerOrder("123456789012", "rb2601", "SUBMITTED", Decimal("2"), Decimal("1"))]
+    broker = [
+        BrokerOrder("101", "rb2601", "SUBMITTED", Decimal("2"), Decimal("1"), 1, 2),
+        BrokerOrder("102", "rb2601", "SUBMITTED", Decimal("2"), Decimal("1"), 1, 2),
+    ]
     report = reconcile(
         local_positions=[],
         broker_positions=[],
@@ -63,16 +176,48 @@ def test_orders_match_by_order_ref_suffix() -> None:
         broker_trades=[],
     )
     assert report.ok
+    # 若只剩 ref=102 的柜台单，ref=101 的本地单必须明确报不存在，而不是按尾号错配
     report = reconcile(
         local_positions=[],
         broker_positions=[],
-        local_orders=[{**local[0], "filled_quantity": "0"}],
-        broker_orders=broker,
+        local_orders=[local[0]],
+        broker_orders=[broker[1]],
         local_trades=[],
         broker_trades=[],
     )
     assert not report.ok
-    assert "委托成交量不一致" in report.order_diffs[0]
+    assert "OrderRef=101" in report.order_diffs[0]
+    assert "OrderRef=102" in report.order_diffs[1]
+
+
+def test_local_order_missing_order_ref_is_reported() -> None:
+    local = [
+        {"order_id": "inst-123456789012", "contract": "rb2601", "status": "SUBMITTED", "filled_quantity": "1"},
+    ]
+    report = reconcile(
+        local_positions=[],
+        broker_positions=[],
+        local_orders=local,
+        broker_orders=[],
+        local_trades=[],
+        broker_trades=[],
+    )
+    assert not report.ok
+    assert "本地订单缺 OrderRef" in report.order_diffs[0]
+
+
+def test_local_order_missing_front_session_is_reported() -> None:
+    local = [{**_local_order("inst-abc", "101"), "front_id": None}]
+    report = reconcile(
+        local_positions=[],
+        broker_positions=[],
+        local_orders=local,
+        broker_orders=[],
+        local_trades=[],
+        broker_trades=[],
+    )
+    assert not report.ok
+    assert "缺 FrontID/SessionID" in report.order_diffs[0]
 
 
 def test_trade_aggregate_and_ctp_payload_mapping() -> None:
@@ -105,3 +250,214 @@ def test_broker_position_direction_uses_posi_direction() -> None:
 
     assert broker_position({"InstrumentID": "rb2701", "PosiDirection": "2"}).direction == "LONG"
     assert broker_position({"InstrumentID": "rb2701", "PosiDirection": "3"}).direction == "SHORT"
+
+
+# ---- P0-3：对账成交按柜台交易日（7x24 虚拟交易日） ----
+
+
+def _local_trade(
+    *,
+    trade_date: str | None = "20261102",
+    ts: str = "2026-11-02T08:36:05+00:00",
+    quantity: str = "1",
+) -> dict[str, str | None]:
+    return {
+        "contract": "rb2701",
+        "direction": "LONG",
+        "offset": "OPEN",
+        "quantity": quantity,
+        "trade_date": trade_date,
+        "ts": ts,
+    }
+
+
+def test_broker_trade_parses_trade_date() -> None:
+    trade = broker_trade(
+        {
+            "TradeID": "388",
+            "OrderRef": "780751196",
+            "InstrumentID": "rb2701",
+            "Direction": "0",
+            "OffsetFlag": "0",
+            "Volume": "1",
+            "TradeDate": "20261102",
+        }
+    )
+    assert trade.trade_date == "20261102"
+
+
+def test_trades_match_by_broker_trade_date_not_natural_day() -> None:
+    """柜台 TradeDate=20261102、本地 trade_date=20261102 → 必须匹配。
+
+    W1-02/07/08 根因：本地 ts 自然日早于当前自然日，旧逻辑按 ``now()``
+    过滤为 0，trade_diffs 永久非空。
+    """
+    broker = [
+        BrokerTrade(
+            "388", "780751196", "rb2701", "LONG", "OPEN", Decimal("1"), "20261102"
+        )
+    ]
+    report = reconcile(
+        local_positions=[],
+        broker_positions=[],
+        local_orders=[],
+        broker_orders=[],
+        local_trades=[_local_trade()],
+        broker_trades=broker,
+        trade_date="20261102",
+    )
+    assert report.ok
+    assert report.trade_diffs == ()
+
+
+def test_local_trade_date_empty_falls_back_to_trading_day_start() -> None:
+    """本地 trade_date 为空时回退交易日起点（20261102 → 20261101 21:00 CST）。"""
+    broker = [
+        BrokerTrade(
+            "388", "780751196", "rb2701", "LONG", "OPEN", Decimal("1"), "20261102"
+        )
+    ]
+    # 北京 2026-11-02 10:00（UTC 02:00）属于交易日 20261102
+    ok_report = reconcile(
+        local_positions=[],
+        broker_positions=[],
+        local_orders=[],
+        broker_orders=[],
+        local_trades=[_local_trade(trade_date=None, ts="2026-11-02T02:00:00+00:00")],
+        broker_trades=broker,
+        trade_date="20261102",
+    )
+    assert ok_report.ok
+    # 北京 2026-11-01 20:59（UTC 12:59）早于交易日 20261102 起点 21:00
+    old_report = reconcile(
+        local_positions=[],
+        broker_positions=[],
+        local_orders=[],
+        broker_orders=[],
+        local_trades=[_local_trade(trade_date=None, ts="2026-11-01T12:59:00+00:00")],
+        broker_trades=broker,
+        trade_date="20261102",
+    )
+    assert not old_report.ok
+    assert "成交数量不一致" in old_report.trade_diffs[0]
+
+
+def test_broker_trade_date_filters_local_trades_of_other_days() -> None:
+    """柜台交易日 20261102 时，本地 20261103 的成交不能混入本次对账。"""
+    broker = [
+        BrokerTrade(
+            "388", "780751196", "rb2701", "LONG", "OPEN", Decimal("1"), "20261102"
+        )
+    ]
+    diffs = compare_trades(
+        [
+            _local_trade(trade_date="20261103", ts="2026-11-03T02:00:00+00:00"),
+        ],
+        broker,
+        trade_date="20261102",
+    )
+    assert len(diffs) == 1
+    assert "本地=0" in diffs[0]
+
+
+def test_empty_broker_trade_date_keeps_legacy_unfiltered_behavior() -> None:
+    """柜台 TradeDate 为空时调用方回退自然日过滤；纯函数不额外过滤。"""
+    local = [
+        _local_trade(trade_date="20261102", ts="2026-11-02T02:00:00+00:00"),
+        _local_trade(trade_date="20261103", ts="2026-11-03T02:00:00+00:00"),
+    ]
+    broker = [
+        BrokerTrade(
+            "388", "780751196", "rb2701", "LONG", "OPEN", Decimal("2"), None
+        )
+    ]
+    assert compare_trades(local, broker) == ()
+
+
+def test_marked_legacy_duplicate_rows_do_not_block_order_reconcile() -> None:
+    """P0-4：已标记 legacy_duplicate 的遗留重复行不阻断活动委托对账。"""
+    local = [
+        {
+            "order_id": "manual-old",
+            "contract": "rb2701",
+            "status": "PARTIAL",
+            "quantity": "1",
+            "filled_quantity": "1",
+            "order_ref": None,
+            "front_id": None,
+            "session_id": None,
+            "reject_reason": "legacy_duplicate",
+        }
+    ]
+    report = reconcile(
+        local_positions=[],
+        broker_positions=[],
+        local_orders=local,
+        broker_orders=[],
+        local_trades=[],
+        broker_trades=[],
+    )
+    assert report.ok
+
+
+def test_active_local_order_with_broker_raw_status_5_has_no_order_diff() -> None:
+    """B7：本地活动委托 + 柜台原始 OrderStatus=5（撤单终态）不报状态差异。"""
+    local = _local_order("manual-active", "794339301", front=1, session=555763164, filled="0")
+    broker = BrokerOrder(
+        "794339301",
+        "rb2601",
+        "CANCELLED",
+        Decimal("2"),
+        Decimal("0"),
+        1,
+        555763164,
+        raw_status="5",
+    )
+    assert compare_orders([local], [broker]) == ()
+    # 柜台原始状态不是 5 时仍必须报状态差异（不能借 B7 吞掉真实差异）
+    broker_filled = BrokerOrder(
+        "794339301",
+        "rb2601",
+        "FILLED",
+        Decimal("2"),
+        Decimal("0"),
+        1,
+        555763164,
+        raw_status="0",
+    )
+    assert any("委托状态不一致" in diff for diff in compare_orders([local], [broker_filled]))
+
+
+def test_locally_cancelled_order_is_consistent_with_broker_raw_status_5() -> None:
+    """B7：本地已撤 + 柜台原始 OrderStatus=5（SimNow 撤单终态）不算活动委托差异。"""
+    local = {
+        **_local_order("manual-cancelled", "794339301", front=1, session=555763164, filled="0"),
+        "status": "CANCELLED",
+    }
+    broker = BrokerOrder(
+        "794339301",
+        "rb2601",
+        "SUBMITTED",  # mapping 对 5 的保守状态
+        Decimal("2"),
+        Decimal("0"),
+        1,
+        555763164,
+        raw_status="5",
+    )
+    assert compare_orders([local], [broker]) == ()
+    # 柜台原始状态若是 3（未成交过渡/不在队列），仍必须报本地不存在
+    assert compare_orders(
+        [local],
+        [
+            BrokerOrder(
+                "794339301",
+                "rb2601",
+                "SUBMITTED",
+                Decimal("2"),
+                Decimal("0"),
+                1,
+                555763164,
+                raw_status="3",
+            )
+        ],
+    ) == ("柜台活动委托本地不存在 FrontID=1 SessionID=555763164 OrderRef=794339301 rb2601",)

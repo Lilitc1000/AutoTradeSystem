@@ -22,6 +22,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -211,6 +212,18 @@ class Order(Base):
     filled_quantity: Mapped[Decimal] = mapped_column(QTY, nullable=False, default=Decimal("0"))
     avg_fill_price: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
     reject_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # CTP 报单定位三件套（Wave 1-A M3）：OrderRef 是会话内递增数字，
+    # 与本地 order_id 完全无关；旧会话订单撤单也依赖这里保存的 FrontID/SessionID。
+    order_ref: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    front_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    session_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # 保护单参数（Wave 1）：提交订单时落库，网关重启/断线补拉后仍能
+    # 恢复 _protective 内存映射并在成交时重建 OCO（P0-2）。
+    # 全部可空：旧订单/外部终端订单没有这些参数。
+    stop_loss_price: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
+    take_profit_price: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
+    trailing_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    trail_distance: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
@@ -222,19 +235,45 @@ class Order(Base):
 
 
 class Trade(Base):
-    """成交回报（append-only，来自柜台，不可篡改）。"""
+    """成交回报（append-only，来自柜台，不可篡改）。
+
+    trade_id 是柜台成交唯一号（CTP TradeID），用于幂等落库：
+    重启补拉/重复对账/网络重发不得重复插入（Wave 1-A M16）。
+    trade_date 原样保存 CTP TradeDate（YYYYMMDD），与 TradeTime 组合
+    构造成交时间，避免跨零点时用“收到当天”补日期。
+    唯一约束为 (account_id, trade_id)：CTP TradeID 只在账户会话内唯一，
+    多账号可能出现相同 TradeID。另以部分唯一索引 ``uq_trades_legacy_trade_id``
+    保证 ``account_id IS NULL`` 的历史/兼容行仍按 trade_id 去重（普通唯一键
+    对 NULL 不生效）。
+    """
 
     __tablename__ = "trades"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     order_pk: Mapped[int] = mapped_column(ForeignKey("orders.id"), nullable=False)
+    account_id: Mapped[int | None] = mapped_column(
+        ForeignKey("trade_accounts.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     quantity: Mapped[Decimal] = mapped_column(QTY, nullable=False)
     price: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
     commission: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal("0"))
+    trade_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    trade_date: Mapped[str | None] = mapped_column(String(8), nullable=True)
     ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
-    __table_args__ = (CheckConstraint("quantity > 0", name="ck_trades_quantity"),)
+    __table_args__ = (
+        CheckConstraint("quantity > 0", name="ck_trades_quantity"),
+        UniqueConstraint("account_id", "trade_id", name="uq_trades_account_trade_id"),
+        # P1-1：account_id 为空的历史/兼容成交，仍要按 trade_id 幂等。
+        # 普通多列唯一键对 NULL 不生效（NULL != NULL），必须用部分唯一索引。
+        Index(
+            "uq_trades_legacy_trade_id",
+            "trade_id",
+            unique=True,
+            postgresql_where=text("trade_id IS NOT NULL AND account_id IS NULL"),
+        ),
+    )
 
 
 class Position(Base):
@@ -268,11 +307,19 @@ class RiskEvent(Base):
 
 
 class DailyPnl(Base):
-    """实例 × 日期 盈亏流水。"""
+    """实例 × 账号 × 日期 盈亏流水。
+
+    多账号下同一实例切换账号时不得把 A/B 的盈亏混算；account_id 为空的
+    历史行是迁移时无法从订单唯一推断归属的旧数据（显式保留，不参与
+    按账号查询）。
+    """
 
     __tablename__ = "daily_pnl"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    account_id: Mapped[int | None] = mapped_column(
+        ForeignKey("trade_accounts.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     instance_id: Mapped[str] = mapped_column(String(64), nullable=False)
     date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     realized: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal("0"))
@@ -280,21 +327,32 @@ class DailyPnl(Base):
     equity: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
-    __table_args__ = (UniqueConstraint("instance_id", "date", name="uq_daily_pnl_instance_date"),)
+    __table_args__ = (
+        UniqueConstraint("account_id", "instance_id", "date", name="uq_daily_pnl_account_instance_date"),
+    )
 
 
 class Settlement(Base):
-    """期货公司结算单导入与对账结果。"""
+    """期货公司结算单导入与对账结果。
+
+    自动快照 source 为 ``ctp:<account_id>``；手工导入可为空 account_id
+    （历史/来源无法归属时显式保留 NULL，不参与按账号查询）。
+    """
 
     __tablename__ = "settlements"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    account_id: Mapped[int | None] = mapped_column(
+        ForeignKey("trade_accounts.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     source: Mapped[str] = mapped_column(String(32), nullable=False)  # simnow / broker / ...
     diff_summary: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
-    __table_args__ = (UniqueConstraint("date", "source", name="uq_settlements_date_source"),)
+    __table_args__ = (
+        UniqueConstraint("account_id", "date", "source", name="uq_settlements_account_date_source"),
+    )
 
 
 # ---------------------------------------------------------------- 回测

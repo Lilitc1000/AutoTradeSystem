@@ -17,19 +17,24 @@ OrderPort 接口不变，执行器是它的上层使用者。
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from decimal import Decimal
+from typing import Any
+from uuid import uuid4
 
 from ...common.types import ZERO, Price, Quantity
 from ..domain.model.instrument import Instrument
-from ..domain.model.order import Order, PriceType
+from ..domain.model.order import Order, OrderStatus, PriceType
 from ..domain.model.signal import Direction
 from .dtos import OrderCommand, Tick
 from .ports import OrderPort
 
 __all__ = ["ExecutionConfig", "ExecutionResult", "ExecutionService"]
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -42,12 +47,17 @@ class ExecutionConfig:
     poll_interval: float = 0.2  # 轮询订单状态间隔
     max_attempts: int = 4  # 最大轮次（含首轮）
     max_slippage_ticks: int = 12  # 累计滑点上限（相对首轮参考价）
+    # P1-1：撤单是异步的，柜台可能已成交而回报未到。未等到终态/撤单确认
+    # 时禁止直接重发（否则迟到成交叠加会让累计量超过 requested）。
+    cancel_confirm_seconds: float = 2.0
 
     def __post_init__(self) -> None:
         if self.max_attempts < 1:
             raise ValueError("max_attempts 至少为 1")
         if self.tick_offset < 0 or self.chase_step_ticks < 0:
             raise ValueError("tick 偏移不能为负")
+        if self.cancel_confirm_seconds < 0:
+            raise ValueError("cancel_confirm_seconds 不能为负")
 
 
 @dataclass(frozen=True)
@@ -60,6 +70,9 @@ class ExecutionResult:
     attempts: int
     avg_price: Price | None
     completed: bool
+    # P1-3：只有柜台明确拒单（订单终态 REJECTED 且零成交）才允许调用方
+    # 把保护单置 REJECTED；撤单未确认/超时/网络异常一律为 False。
+    rejected: bool = False
 
     @property
     def fill_ratio(self) -> Decimal:
@@ -82,11 +95,16 @@ class ExecutionService:
         tick_provider: Callable[[str], Tick | None],
         instruments: dict[str, Instrument],
         config: ExecutionConfig | None = None,
+        *,
+        overfill_sink: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self.orders = order_port
         self.ticks = tick_provider
         self.instruments = instruments
         self.config = config or ExecutionConfig()
+        # 超量兜底：订单/成交落库层（refresh_order_fill）会写 P0 风险事件，
+        # 执行层额外提供可选回调（不引入 application → infrastructure 依赖）。
+        self._overfill_sink = overfill_sink
 
     # ---- 价格计算 ----
 
@@ -115,14 +133,173 @@ class ExecutionService:
         diff = price - reference if direction is Direction.LONG else reference - price
         return diff > limit
 
+    @staticmethod
+    def _is_resting_limit(command: OrderCommand) -> bool:
+        """用户显式限价单 = 挂单意图，必须原价提交、不追价（P0-2）。
+
+        只有 MARKET（以及未来 OPPONENT/LAST 语义）才需要翻译成对手价追单；
+        旧实现对所有单都调用 ``_chase_price``，用户限价 2900 会被改成
+        对手价 3011 并立即成交，无法构造挂单/部分成交。
+        """
+        return command.price_type is PriceType.LIMIT and command.limit_price is not None
+
+    def _resting_result(self, command: OrderCommand, order: Order) -> ExecutionResult:
+        """原价限价单的执行结果：不撤单，未成交部分继续挂在柜台。"""
+        current = self.orders.query(order.order_id) or order
+        filled = Decimal(current.filled_quantity)
+        requested = Decimal(command.quantity)
+        return ExecutionResult(
+            requested=Quantity(requested),
+            filled=Quantity(filled),
+            remaining=Quantity(max(requested - filled, ZERO)),
+            attempts=1,
+            avg_price=Price(Decimal(current.avg_fill_price)) if current.avg_fill_price else None,
+            completed=filled >= requested,
+            rejected=self._round_rejected([order]),
+        )
+
+    def _submit_resting_limit_sync(self, command: OrderCommand) -> tuple[Order, ExecutionResult]:
+        """LIMIT 原价提交一次并等待回报；未成交不撤单（保留挂单）。"""
+        order = self.orders.submit(command)
+        self._wait_fill_sync(order, self.config.timeout_seconds)
+        return order, self._resting_result(command, order)
+
+    async def _submit_resting_limit(self, command: OrderCommand) -> ExecutionResult:
+        """异步入口的 LIMIT 原价提交（不追价、不撤单）。"""
+        order = self.orders.submit(command)
+        await self._wait_fill(order, self.config.timeout_seconds)
+        return self._resting_result(command, order)
+
+    # ---- 多轮订单汇总（P0-2）----
+
+    def _round_filled(self, orders: list[Order]) -> Decimal:
+        """汇总本次执行所有轮次的成交（以 OrderPort 最新视图为准）。
+
+        每轮必须使用独立 order_id；否则后一轮 submit 会覆盖前一轮对象，
+        query 永远看不到旧轮成交，执行器会重复追单/超量。
+        """
+        total = Decimal("0")
+        for order in orders:
+            current = self.orders.query(order.order_id) or order
+            total += Decimal(current.filled_quantity)
+        return total
+
+    def _round_rejected(self, orders: list[Order]) -> bool:
+        """所有轮次都被柜台明确拒单（且零成交）才返回 True。
+
+        P1-3：撤单未确认、超时、网络异常都不会把订单推进到 REJECTED，
+        因此不会误判为“柜台拒单”而关闭保护单。
+        """
+        if not orders:
+            return False
+        for order in orders:
+            current = self.orders.query(order.order_id) or order
+            if current.status is not OrderStatus.REJECTED:
+                return False
+            if Decimal(current.filled_quantity) > ZERO:
+                return False
+        return True
+
+    def _cancel_and_wait_sync(
+        self, order: Order, *, execution_id: str = "", attempt: int = 0
+    ) -> bool:
+        """撤单并等待终态/撤单确认；返回 False 表示不能安全重发。"""
+        current = self.orders.query(order.order_id) or order
+        if current.is_final:
+            logger.info(
+                "无需撤单：订单已终态 execution_id=%s attempt=%d order_id=%s "
+                "status=%s filled=%s",
+                execution_id,
+                attempt,
+                order.order_id,
+                current.status,
+                current.filled_quantity,
+            )
+            return True
+        logger.info(
+            "撤单请求 execution_id=%s attempt=%d order_id=%s reason=%s "
+            "status=%s filled=%s cancel_confirm_seconds=%s",
+            execution_id,
+            attempt,
+            order.order_id,
+            "unfilled_after_wait",
+            current.status,
+            current.filled_quantity,
+            self.config.cancel_confirm_seconds,
+        )
+        try:
+            self.orders.cancel(order.order_id)
+        except Exception as exc:  # noqa: BLE001 - 撤单失败不得继续追单
+            logger.warning(
+                "撤单失败，停止追单 reason=cancel_error execution_id=%s attempt=%d "
+                "order_id=%s error=%s",
+                execution_id,
+                attempt,
+                order.order_id,
+                exc,
+            )
+            return False
+        deadline = time.monotonic() + self.config.cancel_confirm_seconds
+        while True:
+            current = self.orders.query(order.order_id) or order
+            if current.is_final:
+                logger.info(
+                    "撤单确认 execution_id=%s attempt=%d order_id=%s status=%s filled=%s",
+                    execution_id,
+                    attempt,
+                    order.order_id,
+                    current.status,
+                    current.filled_quantity,
+                )
+                return True
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(self.config.poll_interval)
+        logger.warning(
+            "撤单未确认，停止追单 reason=cancel_confirm_timeout execution_id=%s "
+            "attempt=%d order_id=%s status=%s filled=%s wait_seconds=%s",
+            execution_id,
+            attempt,
+            order.order_id,
+            current.status,
+            current.filled_quantity,
+            self.config.cancel_confirm_seconds,
+        )
+        return False
+
+    def _report_overfill(
+        self, command: OrderCommand, requested: Decimal, filled: Decimal
+    ) -> None:
+        logger.error(
+            "执行超量：contract=%s requested=%s filled=%s（已上报 P0 风险事件）",
+            command.contract,
+            requested,
+            filled,
+        )
+        if self._overfill_sink is not None:
+            try:
+                self._overfill_sink(
+                    {
+                        "contract": command.contract,
+                        "symbol": command.symbol,
+                        "instance_id": command.instance_id,
+                        "signal_id": command.signal_id or "",
+                        "account_id": str(command.account_id or ""),
+                        "requested": str(requested),
+                        "filled": str(filled),
+                    }
+                )
+            except Exception:  # noqa: BLE001 - 风险上报失败不得影响交易返回
+                logger.exception("执行超量风险事件上报失败")
+
     # ---- OrderPort 协议（鸭子类型：策略层/ShadowEngine 零改动）----
 
     def submit(self, command: OrderCommand) -> Order:
         """OrderPort 入口：同步追单执行（pipeline 无感，拿到的就是执行器）。
 
         SHFE 无市价单（错误码 79）——策略层的 MARKET 语义由这里翻译为
-        "对手价 ± N tick 限价 + 未成交撤单重发"；LIMIT 则直接以该限价
-        起步追单。
+        "对手价 ± N tick 限价 + 未成交撤单重发"；用户显式 LIMIT 则原价
+        提交一次、保留挂单，绝不追价（P0-2）。
         """
         order, _result = self._execute_sync(command)
         return order
@@ -141,28 +318,32 @@ class ExecutionService:
         return result
 
     def _execute_sync(self, command: OrderCommand) -> tuple[Order, ExecutionResult]:
+        # P0-2：LIMIT + 用户限价是明确的挂单意图，原价提交一次，绝不追价。
+        if self._is_resting_limit(command):
+            return self._submit_resting_limit_sync(command)
         tick = self.ticks(command.contract)
         reference = self._reference_price(command.direction, tick)
         if reference is None:
             order = self._submit_once_sync(command)
+            current = self.orders.query(order.order_id) or order
             result = ExecutionResult(
                 requested=command.quantity,
-                filled=Quantity(Decimal(order.filled_quantity)),
-                remaining=Quantity(max(Decimal(command.quantity) - Decimal(order.filled_quantity), ZERO)),
+                filled=Quantity(Decimal(current.filled_quantity)),
+                remaining=Quantity(max(Decimal(command.quantity) - Decimal(current.filled_quantity), ZERO)),
                 attempts=1,
-                avg_price=Price(Decimal(order.avg_fill_price)) if order.avg_fill_price else None,
-                completed=order.is_final,
+                avg_price=Price(Decimal(current.avg_fill_price)) if current.avg_fill_price else None,
+                completed=current.is_final,
+                rejected=self._round_rejected([order]),
             )
             return order, result
 
         requested = Decimal(command.quantity)
-        remaining = requested
-        filled_total = Decimal("0")
-        notional = Decimal("0")
         attempts = 0
-        last_order: Order | None = None
+        round_orders: list[Order] = []
+        execution_id = uuid4().hex[:12]
 
         for attempt in range(1, self.config.max_attempts + 1):
+            remaining = requested - self._round_filled(round_orders)
             if remaining <= ZERO:
                 break
             price = self._chase_price(command.direction, reference, attempt, command.symbol)
@@ -172,28 +353,81 @@ class ExecutionService:
             round_command = replace(
                 command,
                 quantity=Quantity(remaining),
+                # MARKET/对手价语义必须落成 LIMIT 追价单（SHFE/SimNow
+                # 不支持市价单，W2-06）；LIMIT 分支已在上面拦截。
+                price_type=PriceType.LIMIT,
                 limit_price=Price(price),
+                round_id=f"{execution_id}-{attempt}",
             )
-            last_order = self.orders.submit(round_command)
-            filled = self._wait_fill_sync(last_order, self.config.timeout_seconds)
-            filled_total += filled
-            remaining -= filled
-            if filled > ZERO and last_order.avg_fill_price is not None:
-                notional += filled * Decimal(last_order.avg_fill_price)
-            if remaining > ZERO:
-                self.orders.cancel(last_order.order_id)
+            order = self.orders.submit(round_command)
+            round_orders.append(order)
+            logger.info(
+                "追价提交 execution_id=%s attempt=%d resubmit=%s order_id=%s "
+                "contract=%s direction=%s remaining=%s limit_price=%s "
+                "price_type=LIMIT wait_seconds=%s cancel_confirm_seconds=%s",
+                execution_id,
+                attempt,
+                attempt > 1,
+                order.order_id,
+                command.contract,
+                command.direction,
+                remaining,
+                price,
+                self.config.timeout_seconds,
+                self.config.cancel_confirm_seconds,
+            )
+            self._wait_fill_sync(order, self.config.timeout_seconds)
+            current = self.orders.query(order.order_id) or order
+            logger.info(
+                "追价轮次结果 execution_id=%s attempt=%d order_id=%s status=%s "
+                "filled=%s remaining=%s",
+                execution_id,
+                attempt,
+                order.order_id,
+                current.status,
+                current.filled_quantity,
+                max(requested - self._round_filled(round_orders), ZERO),
+            )
+            # 未等到终态/撤单确认就不得进入下一轮重发。
+            if not self._cancel_and_wait_sync(
+                order, execution_id=execution_id, attempt=attempt
+            ):
+                break
 
+        filled_total = self._round_filled(round_orders)
+        if filled_total > requested:
+            self._report_overfill(command, requested, filled_total)
+        remaining = max(requested - filled_total, ZERO)
+        notional = Decimal("0")
+        for order in round_orders:
+            current = self.orders.query(order.order_id) or order
+            filled = Decimal(current.filled_quantity)
+            if filled > ZERO and current.avg_fill_price is not None:
+                notional += filled * Decimal(current.avg_fill_price)
         avg = notional / filled_total if filled_total > ZERO else None
+        logger.info(
+            "追价结束 execution_id=%s contract=%s requested=%s filled=%s "
+            "remaining=%s attempts=%d completed=%s avg_price=%s",
+            execution_id,
+            command.contract,
+            requested,
+            filled_total,
+            remaining,
+            attempts,
+            remaining <= ZERO,
+            avg,
+        )
         result = ExecutionResult(
             requested=Quantity(requested),
             filled=Quantity(filled_total),
-            remaining=Quantity(max(remaining, ZERO)),
+            remaining=Quantity(remaining),
             attempts=attempts,
             avg_price=Price(avg) if avg is not None else None,
             completed=remaining <= ZERO,
+            rejected=self._round_rejected(round_orders),
         )
-        assert last_order is not None
-        return last_order, result
+        assert round_orders, "至少应提交一轮订单"
+        return round_orders[-1], result
 
     def _submit_once_sync(self, command: OrderCommand) -> Order:
         """无行情回落：原样提交一次并等待成交。"""
@@ -219,6 +453,9 @@ class ExecutionService:
 
     async def execute(self, command: OrderCommand, tick: Tick | None = None) -> ExecutionResult:
         """执行指令，返回成交结果（尽量把 requested 全部成交）。"""
+        # P0-2：LIMIT + 用户限价原价提交；只有 MARKET 语义才追价。
+        if self._is_resting_limit(command):
+            return await self._submit_resting_limit(command)
         if tick is None:
             tick = self.ticks(command.contract)
         reference = self._reference_price(command.direction, tick)
@@ -227,12 +464,12 @@ class ExecutionService:
             return await self._submit_once(command)
 
         requested = Decimal(command.quantity)
-        remaining = requested
-        filled_total = Decimal("0")
-        notional = Decimal("0")
         attempts = 0
+        round_orders: list[Order] = []
+        execution_id = uuid4().hex[:12]
 
         for attempt in range(1, self.config.max_attempts + 1):
+            remaining = requested - self._round_filled(round_orders)
             if remaining <= ZERO:
                 break
             price = self._chase_price(command.direction, reference, attempt, command.symbol)
@@ -245,25 +482,75 @@ class ExecutionService:
                 # SHFE/SimNow 不支持市价单；有行情参考价时一律翻译成限价追单。
                 price_type=PriceType.LIMIT,
                 limit_price=Price(price),
+                round_id=f"{execution_id}-{attempt}",
             )
             order = self.orders.submit(round_command)
-            filled = await self._wait_fill(order, self.config.timeout_seconds)
-            filled_total += filled
-            remaining -= filled
-            if filled > ZERO and order.avg_fill_price is not None:
-                notional += filled * Decimal(order.avg_fill_price)
-            if remaining > ZERO:
-                # 未成交部分撤单，下一轮以更激进价格重发
-                self.orders.cancel(order.order_id)
+            round_orders.append(order)
+            logger.info(
+                "追价提交 execution_id=%s attempt=%d resubmit=%s order_id=%s "
+                "contract=%s direction=%s remaining=%s limit_price=%s "
+                "price_type=LIMIT wait_seconds=%s cancel_confirm_seconds=%s",
+                execution_id,
+                attempt,
+                attempt > 1,
+                order.order_id,
+                command.contract,
+                command.direction,
+                remaining,
+                price,
+                self.config.timeout_seconds,
+                self.config.cancel_confirm_seconds,
+            )
+            await self._wait_fill(order, self.config.timeout_seconds)
+            current = self.orders.query(order.order_id) or order
+            logger.info(
+                "追价轮次结果 execution_id=%s attempt=%d order_id=%s status=%s "
+                "filled=%s remaining=%s",
+                execution_id,
+                attempt,
+                order.order_id,
+                current.status,
+                current.filled_quantity,
+                max(requested - self._round_filled(round_orders), ZERO),
+            )
+            # P1-1：未成交/未终结则撤单，并等到终态/撤单确认后再重发；
+            # 确认不了就停止（宁可少开，不让迟到成交叠加成超量）。
+            if not await self._cancel_and_wait(
+                order, execution_id=execution_id, attempt=attempt
+            ):
+                break
 
+        filled_total = self._round_filled(round_orders)
+        if filled_total > requested:
+            self._report_overfill(command, requested, filled_total)
+        remaining = max(requested - filled_total, ZERO)
+        notional = Decimal("0")
+        for order in round_orders:
+            current = self.orders.query(order.order_id) or order
+            filled = Decimal(current.filled_quantity)
+            if filled > ZERO and current.avg_fill_price is not None:
+                notional += filled * Decimal(current.avg_fill_price)
         avg = notional / filled_total if filled_total > ZERO else None
+        logger.info(
+            "追价结束 execution_id=%s contract=%s requested=%s filled=%s "
+            "remaining=%s attempts=%d completed=%s avg_price=%s",
+            execution_id,
+            command.contract,
+            requested,
+            filled_total,
+            remaining,
+            attempts,
+            remaining <= ZERO,
+            avg,
+        )
         return ExecutionResult(
             requested=Quantity(requested),
             filled=Quantity(filled_total),
-            remaining=Quantity(max(remaining, ZERO)),
+            remaining=Quantity(remaining),
             attempts=attempts,
             avg_price=Price(avg) if avg is not None else None,
             completed=remaining <= ZERO,
+            rejected=self._round_rejected(round_orders),
         )
 
     async def _submit_once(self, command: OrderCommand) -> ExecutionResult:
@@ -279,6 +566,7 @@ class ExecutionService:
             attempts=1,
             avg_price=Price(avg) if avg is not None else None,
             completed=remaining <= ZERO,
+            rejected=self._round_rejected([order]),
         )
 
     async def _wait_fill(self, order: Order, timeout: float) -> Decimal:
@@ -295,3 +583,71 @@ class ExecutionService:
             if loop.time() >= deadline:
                 return last
             await asyncio.sleep(self.config.poll_interval)
+
+    async def _cancel_and_wait(
+        self, order: Order, *, execution_id: str = "", attempt: int = 0
+    ) -> bool:
+        """撤单并等待终态/撤单确认；返回 False 表示不能安全重发。"""
+        current = self.orders.query(order.order_id) or order
+        if current.is_final:
+            logger.info(
+                "无需撤单：订单已终态 execution_id=%s attempt=%d order_id=%s "
+                "status=%s filled=%s",
+                execution_id,
+                attempt,
+                order.order_id,
+                current.status,
+                current.filled_quantity,
+            )
+            return True
+        logger.info(
+            "撤单请求 execution_id=%s attempt=%d order_id=%s reason=%s "
+            "status=%s filled=%s cancel_confirm_seconds=%s",
+            execution_id,
+            attempt,
+            order.order_id,
+            "unfilled_after_wait",
+            current.status,
+            current.filled_quantity,
+            self.config.cancel_confirm_seconds,
+        )
+        try:
+            self.orders.cancel(order.order_id)
+        except Exception as exc:  # noqa: BLE001 - 撤单失败不得继续追单
+            logger.warning(
+                "撤单失败，停止追单 reason=cancel_error execution_id=%s attempt=%d "
+                "order_id=%s error=%s",
+                execution_id,
+                attempt,
+                order.order_id,
+                exc,
+            )
+            return False
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.config.cancel_confirm_seconds
+        while True:
+            current = self.orders.query(order.order_id) or order
+            if current.is_final:
+                logger.info(
+                    "撤单确认 execution_id=%s attempt=%d order_id=%s status=%s filled=%s",
+                    execution_id,
+                    attempt,
+                    order.order_id,
+                    current.status,
+                    current.filled_quantity,
+                )
+                return True
+            if loop.time() >= deadline:
+                break
+            await asyncio.sleep(self.config.poll_interval)
+        logger.warning(
+            "撤单未确认，停止追单 reason=cancel_confirm_timeout execution_id=%s "
+            "attempt=%d order_id=%s status=%s filled=%s wait_seconds=%s",
+            execution_id,
+            attempt,
+            order.order_id,
+            current.status,
+            current.filled_quantity,
+            self.config.cancel_confirm_seconds,
+        )
+        return False

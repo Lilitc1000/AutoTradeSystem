@@ -28,17 +28,26 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 # 队列消息类型
+#
+# 实时回报走 ``q``（ORDER/TRADE/READY/DISCONNECTED），查询响应走独立的
+# ``query_q``（W1-07）。两类消息不得混在同一队列：父进程的消费协程会把
+# 实时队列里的查询响应取走，导致 ``position_snapshot`` 等不到 POSITION。
 READY = "ready"
 TICK = "tick"
 DISCONNECTED = "disconnected"
 ORDER = "order"  # 委托回报（子→父）
 TRADE = "trade"  # 成交回报（子→父）
-ACCOUNT = "account"  # 资金快照（子→父）
-POSITION = "position"  # 持仓快照（子→父）
+ACCOUNT = "account"  # 资金快照（子→父，查询响应）
+ACCOUNT_DONE = "account_done"
+POSITION = "position"  # 持仓快照（子→父，查询响应）
+POSITION_DONE = "position_done"
 ORDER_SNAPSHOT = "order_snapshot"
 ORDER_SNAPSHOT_DONE = "order_snapshot_done"
 TRADE_SNAPSHOT = "trade_snapshot"
 TRADE_SNAPSHOT_DONE = "trade_snapshot_done"
+QUERY_ERROR = "query_error"  # 柜台查询错误（W2-08 会扩展错误码语义）
+ORDER_ERROR = "order_error"  # 报单被柜台拒绝/错误回报（含 OnRspOrderInsert/OnErrRtnOrderInsert）
+ACTION_ERROR = "action_error"  # 撤单错误回报（OnRspOrderAction/OnErrRtnOrderAction）
 
 
 _FIELDS = (
@@ -84,6 +93,10 @@ _ORDER_FIELDS = (
     "LimitPrice",
     "FrontID",
     "SessionID",
+    # B6：业务键回填必须能校验报单时间，缺这两个字段会让时间校验恒真，
+    # 新外部订单可能误占用多日前的历史 FILLED 行。
+    "InsertTime",
+    "TradingDay",
 )
 _TRADE_FIELDS = (
     "OrderRef",
@@ -95,6 +108,27 @@ _TRADE_FIELDS = (
     "OffsetFlag",
     "TradeDate",
     "TradeTime",
+    # W2-07：运行态确认 CThostFtdcTradeField 没有 Commission 属性，不能在此
+    # 裁剪（getattr 只能得到 None，反而制造“字段存在但为空”的假象）。
+    # 逐笔手续费不可得，mapping 按“缺失”标记，汇总口径走结算单。
+)
+_ORDER_INPUT_FIELDS = (
+    "OrderRef",
+    "InstrumentID",
+    "Direction",
+    "CombOffsetFlag",
+    "LimitPrice",
+    "VolumeTotalOriginal",
+    "RequestID",
+)
+_ACTION_FIELDS = (
+    "OrderRef",
+    "InstrumentID",
+    "FrontID",
+    "SessionID",
+    "OrderActionRef",
+    "ActionFlag",
+    "RequestID",
 )
 _ACCOUNT_FIELDS = ("Available", "Balance", "CurrMargin", "PositionProfit", "CloseProfit")
 _POSITION_FIELDS = (
@@ -124,11 +158,20 @@ def _handle_cmd(
     qry_order_field: Any,
     qry_trade_field: Any,
 ) -> None:
-    """执行父进程下发的指令（submit/cancel/query_account）。"""
+    """执行父进程下发的指令（submit/cancel/query_*）。
+
+    查询指令允许父进程指定 ``request_id``：父进程据此只接收本次查询的
+    响应（不同查询并发/超时迟到时不会串结果）。
+    """
     state = _CMD_STATE
-    state["req_id"] += 1
     action = cmd.get("action")
     values = cmd.get("values") or {}
+    # 查询 request_id 在 values 里（父进程按它过滤响应），兼容放在 cmd 顶层
+    requested = int(values.get("request_id") or cmd.get("request_id") or 0)
+    if requested > 0:
+        state["req_id"] = requested
+    else:
+        state["req_id"] += 1
     if action == "submit":
         _assign(order_field, values)
         logger.info("[ctp-worker-td] 发单 %s", values.get("InstrumentID"))
@@ -141,10 +184,8 @@ def _handle_cmd(
     elif action == "query_position":
         api.ReqQryInvestorPosition(pos_field, state["req_id"])
     elif action == "query_order":
-        state["query"] = "query_order"
         api.ReqQryOrder(qry_order_field, state["req_id"])
     elif action == "query_trade":
-        state["query"] = "query_trade"
         api.ReqQryTrade(qry_trade_field, state["req_id"])
 
 
@@ -163,8 +204,50 @@ def _clean_flow(config: Any, name: str) -> str:
     return path
 
 
-def _run_td(q: Any, cmd_q: Any, config: Any, lifetime: float | None) -> None:
-    """交易子进程：认证 → 登录 → 结算单确认 → 指令循环。"""
+def _run_td(
+    q: Any, cmd_q: Any, config: Any, lifetime: float | None, query_q: Any = None
+) -> None:
+    """交易子进程：认证 → 登录 → 结算单确认 → 指令循环。
+
+    q：实时回报队列（ORDER/TRADE/READY/DISCONNECTED）
+    query_q：查询响应队列（POSITION/ACCOUNT/ORDER_SNAPSHOT/TRADE_SNAPSHOT/
+    *_DONE/QUERY_ERROR）；未提供时回退 q（兼容旧调用/单测）。
+    """
+    query_target = query_q if query_q is not None else q
+
+    def _request_id(value: Any) -> int:
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return 0
+
+    def _put_query_error(pRspInfo: Any, nRequestID: int) -> bool:
+        """柜台查询错误：回传父进程，避免被当成“空结果”。"""
+        if pRspInfo is None or int(getattr(pRspInfo, "ErrorID", 0) or 0) == 0:
+            return False
+        query_target.put(
+            {
+                "type": QUERY_ERROR,
+                "request_id": _request_id(nRequestID),
+                "error_id": int(getattr(pRspInfo, "ErrorID", 0) or 0),
+                "error_msg": str(getattr(pRspInfo, "ErrorMsg", "") or ""),
+            }
+        )
+        return True
+    def _put_reject(kind: str, field: Any, fields: tuple[str, ...], pRspInfo: Any, source: str) -> None:
+        """报单/撤单错误回报：带字段快照 + 错误码入实时队列，父进程落投影。"""
+        if pRspInfo is None or int(getattr(pRspInfo, "ErrorID", 0) or 0) == 0:
+            return
+        q.put(
+            {
+                "type": kind,
+                "source": source,
+                "data": _snapshot(field, fields),
+                "error_id": int(getattr(pRspInfo, "ErrorID", 0) or 0),
+                "error_msg": str(getattr(pRspInfo, "ErrorMsg", "") or ""),
+            }
+        )
+
     from openctp_ctp.thosttraderapi import (
         CThostFtdcInputOrderActionField,
         CThostFtdcInputOrderField,
@@ -249,27 +332,86 @@ def _run_td(q: Any, cmd_q: Any, config: Any, lifetime: float | None) -> None:
         def OnRtnTrade(self, pTrade: Any) -> None:
             q.put({"type": TRADE, "data": _snapshot(pTrade, _TRADE_FIELDS)})
 
+        def OnRspOrderInsert(
+            self, pInputOrder: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool
+        ) -> None:
+            """报单即时拒单：柜台同步错误只走此回调，不能静默丢弃。"""
+            _put_reject(ORDER_ERROR, pInputOrder, _ORDER_INPUT_FIELDS, pRspInfo, "OnRspOrderInsert")
+
+        def OnErrRtnOrderInsert(self, pInputOrder: Any, pRspInfo: Any) -> None:
+            _put_reject(ORDER_ERROR, pInputOrder, _ORDER_INPUT_FIELDS, pRspInfo, "OnErrRtnOrderInsert")
+
+        def OnRspOrderAction(
+            self, pInputOrderAction: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool
+        ) -> None:
+            """撤单请求响应；有错误时告警并落订单投影，不能静默。"""
+            _put_reject(ACTION_ERROR, pInputOrderAction, _ACTION_FIELDS, pRspInfo, "OnRspOrderAction")
+
+        def OnErrRtnOrderAction(self, pOrderAction: Any, pRspInfo: Any) -> None:
+            _put_reject(ACTION_ERROR, pOrderAction, _ACTION_FIELDS, pRspInfo, "OnErrRtnOrderAction")
+
         def OnRspQryTradingAccount(self, pAccount: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool) -> None:
+            if _put_query_error(pRspInfo, nRequestID):
+                return
             if pAccount is not None:
-                q.put({"type": ACCOUNT, "data": _snapshot(pAccount, _ACCOUNT_FIELDS)})
+                query_target.put(
+                    {
+                        "type": ACCOUNT,
+                        "request_id": _request_id(nRequestID),
+                        "data": _snapshot(pAccount, _ACCOUNT_FIELDS),
+                    }
+                )
+            if bIsLast:
+                query_target.put({"type": ACCOUNT_DONE, "request_id": _request_id(nRequestID)})
 
         def OnRspQryOrder(self, pOrder: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool) -> None:
-            """对账回报：经队列回传父进程，走域订单状态机重建本地状态。"""
-            snapshot = _CMD_STATE.get("query") == "query_order"
+            """对账回报：查询响应走独立队列，由父进程应用到订单投影。"""
+            if _put_query_error(pRspInfo, nRequestID):
+                return
             if pOrder is not None:
-                q.put({"type": ORDER_SNAPSHOT if snapshot else ORDER, "data": _snapshot(pOrder, _ORDER_FIELDS)})
-            if snapshot and bIsLast:
-                q.put({"type": ORDER_SNAPSHOT_DONE})
+                query_target.put(
+                    {
+                        "type": ORDER_SNAPSHOT,
+                        "request_id": _request_id(nRequestID),
+                        "data": _snapshot(pOrder, _ORDER_FIELDS),
+                    }
+                )
+            if bIsLast:
+                query_target.put(
+                    {"type": ORDER_SNAPSHOT_DONE, "request_id": _request_id(nRequestID)}
+                )
 
         def OnRspQryTrade(self, pTrade: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool) -> None:
+            if _put_query_error(pRspInfo, nRequestID):
+                return
             if pTrade is not None:
-                q.put({"type": TRADE_SNAPSHOT, "data": _snapshot(pTrade, _TRADE_FIELDS)})
+                query_target.put(
+                    {
+                        "type": TRADE_SNAPSHOT,
+                        "request_id": _request_id(nRequestID),
+                        "data": _snapshot(pTrade, _TRADE_FIELDS),
+                    }
+                )
             if bIsLast:
-                q.put({"type": TRADE_SNAPSHOT_DONE})
+                query_target.put(
+                    {"type": TRADE_SNAPSHOT_DONE, "request_id": _request_id(nRequestID)}
+                )
 
         def OnRspQryInvestorPosition(self, pPosition: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool) -> None:
+            if _put_query_error(pRspInfo, nRequestID):
+                return
             if pPosition is not None:
-                q.put({"type": POSITION, "data": _snapshot(pPosition, _POSITION_FIELDS)})
+                query_target.put(
+                    {
+                        "type": POSITION,
+                        "request_id": _request_id(nRequestID),
+                        "data": _snapshot(pPosition, _POSITION_FIELDS),
+                    }
+                )
+            if bIsLast:
+                query_target.put(
+                    {"type": POSITION_DONE, "request_id": _request_id(nRequestID)}
+                )
 
         def OnFrontDisconnected(self, nReason: int) -> None:
             logger.warning("[ctp-worker-td] 连接断开 reason=%s", nReason)
@@ -316,10 +458,12 @@ def run_ctp_worker(
     contracts: list[str],
     lifetime: float | None = None,
     mode: str = "md",
+    query_q: Any = None,
 ) -> None:
     """子进程入口（模块级函数，spawn 可 pickle）。
 
-    q：子→父队列；cmd_q：父→子指令队列（td 模式用）
+    q：子→父实时回报队列；cmd_q：父→子指令队列（td 模式用）；
+    query_q：子→父查询响应队列（td 模式独立通道，W1-07）
     mode："md"=行情，"td"=交易（认证链 + 指令循环）
     """
     # 子进程入口：配置日志（spawn 子进程不继承父进程的 logging 配置）
@@ -331,7 +475,7 @@ def run_ctp_worker(
         # 约束 1 的 gc.disable() **不能用于 td**：实测会让子进程在 CTP
         # 初始化前 SIGSEGV（exitcode=-11，无任何日志）——该约束是当初为
         # md worker 的 SWIG 析构崩溃加的，只对 md 生效。
-        _run_td(q, cmd_q, config, lifetime)
+        _run_td(q, cmd_q, config, lifetime, query_q)
         return
 
     import gc

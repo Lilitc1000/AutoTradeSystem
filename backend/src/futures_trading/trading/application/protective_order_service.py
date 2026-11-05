@@ -6,19 +6,23 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, cast
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...common.errors import ValidationError
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import (
     AuditLog,
+    Order,
     ProtectiveOrder,
     StrategyInstance,
+    Trade,
     TradeAccount,
 )
 
@@ -271,6 +275,77 @@ async def update_protective_order(
         return _view(row)
 
 
+async def _upsert_bracket(
+    session: AsyncSession,
+    *,
+    parent_order_id: str,
+    account_id: int,
+    instance_id: str | None,
+    contract: str,
+    symbol: str,
+    direction: str,
+    quantity: Decimal,
+    stop_loss_price: Decimal | None,
+    take_profit_price: Decimal | None,
+    trailing_mode: str,
+    trail_distance: Decimal | None,
+    quantity_by_kind: Mapping[str, Decimal] | None = None,
+) -> None:
+    account = cast(TradeAccount | None, await session.get(TradeAccount, account_id))
+    if account is None or account.owner_id is None:
+        return
+    if trailing_mode not in TRAILING_MODES:
+        trailing_mode = "NONE"
+    if trailing_mode != "NONE" and stop_loss_price is None:
+        trailing_mode = "NONE"
+    oco_group = parent_order_id if stop_loss_price is not None and take_profit_price is not None else None
+    for kind, price in (("STOP_LOSS", stop_loss_price), ("TAKE_PROFIT", take_profit_price)):
+        if price is None:
+            continue
+        # P1-2：保护单数量语义 = 剩余保护量。resync 重建时可传入按
+        # “父单累计成交量 - 该保护单已平量”算出的分 kind 数量，避免把
+        # 部分平仓重武装后的剩余量又覆盖回父单累计成交量。
+        kind_quantity = quantity
+        if quantity_by_kind is not None:
+            kind_quantity = quantity_by_kind.get(kind, quantity)
+        if kind_quantity <= 0:
+            continue
+        existing = (
+            await session.execute(
+                select(ProtectiveOrder).where(
+                    ProtectiveOrder.parent_order_id == parent_order_id,
+                    ProtectiveOrder.kind == kind,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing is not None:
+            if existing.status == "ARMED":
+                existing.quantity = kind_quantity
+                existing.updated_at = datetime.now(UTC)
+            continue
+        session.add(
+            ProtectiveOrder(
+                protective_id=f"po-{uuid4().hex[:12]}",
+                owner_id=int(account.owner_id or 0),
+                account_id=account_id,
+                instance_id=instance_id if instance_id and instance_id != "manual" else None,
+                parent_order_id=parent_order_id,
+                contract=contract,
+                symbol=symbol,
+                position_direction=direction,
+                kind=kind,
+                trigger_price=price,
+                trigger_when=_trigger_when(direction, kind),
+                quantity=kind_quantity,
+                trailing_mode=trailing_mode if kind == "STOP_LOSS" else "NONE",
+                trail_distance=trail_distance if kind == "STOP_LOSS" else None,
+                oco_group=oco_group,
+                status="ARMED",
+                created_by="system",
+            )
+        )
+
+
 async def upsert_bracket_from_fill(
     *,
     parent_order_id: str,
@@ -284,56 +359,40 @@ async def upsert_bracket_from_fill(
     take_profit_price: Decimal | None,
     trailing_mode: str = "NONE",
     trail_distance: Decimal | None = None,
+    db_session: AsyncSession | None = None,
+    quantity_by_kind: Mapping[str, Decimal] | None = None,
 ) -> None:
-    """成交后按父订单创建/更新止损、止盈保护单（部分成交累加数量）。"""
+    """成交后按父订单创建/更新止损、止盈保护单。
+
+    保护单数量语义是**剩余保护量**：FillWriter 传父单累计成交量（尚无
+    保护单/无平仓时等价）；resync 重建时传“父单累计成交量 - 已平量”，
+    可通过 ``quantity_by_kind`` 按 kind 分别指定，避免把部分平仓量加回。
+
+    ``db_session`` 传入时复用调用方事务：FillWriter 让成交落库与保护单创建
+    原子提交，避免“成交成功但保护单静默丢失”（P1-10）。不传则保持旧行为，
+    自开事务（API/其它调用方兼容）。
+    """
     if quantity <= 0 or (stop_loss_price is None and take_profit_price is None):
         return
+    values = {
+        "parent_order_id": parent_order_id,
+        "account_id": account_id,
+        "instance_id": instance_id,
+        "contract": contract,
+        "symbol": symbol,
+        "direction": direction,
+        "quantity": quantity,
+        "stop_loss_price": stop_loss_price,
+        "take_profit_price": take_profit_price,
+        "trailing_mode": trailing_mode,
+        "trail_distance": trail_distance,
+        "quantity_by_kind": quantity_by_kind,
+    }
+    if db_session is not None:
+        await _upsert_bracket(db_session, **values)
+        return
     async with database.session() as session:
-        account = cast(TradeAccount | None, await session.get(TradeAccount, account_id))
-        if account is None or account.owner_id is None:
-            return
-        if trailing_mode not in TRAILING_MODES:
-            trailing_mode = "NONE"
-        if trailing_mode != "NONE" and stop_loss_price is None:
-            trailing_mode = "NONE"
-        oco_group = parent_order_id if stop_loss_price is not None and take_profit_price is not None else None
-        for kind, price in (("STOP_LOSS", stop_loss_price), ("TAKE_PROFIT", take_profit_price)):
-            if price is None:
-                continue
-            existing = (
-                await session.execute(
-                    select(ProtectiveOrder).where(
-                        ProtectiveOrder.parent_order_id == parent_order_id,
-                        ProtectiveOrder.kind == kind,
-                    )
-                )
-            ).scalar_one_or_none()
-            if existing is not None:
-                if existing.status == "ARMED":
-                    existing.quantity = quantity
-                    existing.updated_at = datetime.now(UTC)
-                continue
-            session.add(
-                ProtectiveOrder(
-                    protective_id=f"po-{uuid4().hex[:12]}",
-                    owner_id=int(account.owner_id or 0),
-                    account_id=account_id,
-                    instance_id=instance_id if instance_id and instance_id != "manual" else None,
-                    parent_order_id=parent_order_id,
-                    contract=contract,
-                    symbol=symbol,
-                    position_direction=direction,
-                    kind=kind,
-                    trigger_price=price,
-                    trigger_when=_trigger_when(direction, kind),
-                    quantity=quantity,
-                    trailing_mode=trailing_mode if kind == "STOP_LOSS" else "NONE",
-                    trail_distance=trail_distance if kind == "STOP_LOSS" else None,
-                    oco_group=oco_group,
-                    status="ARMED",
-                    created_by="system",
-                )
-            )
+        await _upsert_bracket(session, **values)
 
 
 async def advance_trailing_stop(
@@ -395,6 +454,24 @@ async def list_armed_protective_orders() -> list[ProtectiveOrder]:
         )
 
 
+async def list_stuck_protective_orders(account_id: int | None = None) -> list[ProtectiveOrder]:
+    """列出崩溃后停在 TRIGGERED/EXECUTING 的保护单（P1-4 恢复扫描）。
+
+    进程在抢占 ARMED→TRIGGERED 或置 EXECUTING 后崩溃时，这些单不会被
+    ``list_armed_protective_orders`` 选中，必须由 resync 完成/启动时按持仓
+    对账恢复，否则保护单永久卡住、剩余仓位裸奔。
+    """
+    async with database.session() as session:
+        stmt = select(ProtectiveOrder).where(
+            ProtectiveOrder.status.in_(("TRIGGERED", "EXECUTING"))
+        )
+        if account_id is not None:
+            stmt = stmt.where(ProtectiveOrder.account_id == account_id)
+        return list(
+            (await session.execute(stmt.order_by(ProtectiveOrder.id))).scalars().all()
+        )
+
+
 async def claim_triggered(protective_id: int) -> bool:
     """原子抢占 ARMED→TRIGGERED；返回是否由当前 worker 抢到。"""
     async with database.session() as session:
@@ -421,6 +498,27 @@ async def claim_triggered(protective_id: int) -> bool:
         return True
 
 
+async def rearm_protective(
+    protective_id: int, *, quantity: Decimal, error: str | None = None
+) -> None:
+    """部分成交后把剩余量重新武装（保留剩余仓位保护）。
+
+    只在保护单仍处于触发执行链路（TRIGGERED/EXECUTING）时生效；若已被
+    其它 worker 置为终态则不覆盖。数量必须为正（调用方保证）。
+    """
+    if quantity <= 0:
+        return
+    async with database.session() as session:
+        row = await _get(session, protective_id, 0, True)
+        if row.status not in {"TRIGGERED", "EXECUTING"}:
+            return
+        row.status = "ARMED"
+        row.quantity = quantity
+        row.error = error
+        row.updated_at = datetime.now(UTC)
+        await session.flush()
+
+
 async def mark_triggered_result(
     protective_id: int, *, status: str, order_id: str | None = None, error: str | None = None
 ) -> None:
@@ -435,6 +533,170 @@ async def mark_triggered_result(
         await session.flush()
 
 
+async def _closed_quantity(session: Any, protective_id: str) -> Decimal:
+    total = (
+        await session.execute(
+            select(func.coalesce(func.sum(Trade.quantity), 0))
+            .select_from(Trade)
+            .join(Order, Trade.order_pk == Order.id)
+            .where(
+                Order.signal_id == f"protective-{protective_id}",
+                Order.offset.in_(("CLOSE", "CLOSE_TODAY", "CLOSE_YESTERDAY")),
+            )
+        )
+    ).scalar_one()
+    return Decimal(str(total or 0))
+
+
+async def _closed_projection_state(
+    session: Any, protective_id: str
+) -> tuple[Decimal, Decimal]:
+    """本保护单平仓成交投影：(trades 汇总, 订单累计成交量汇总)。
+
+    前者是账本权威；后者来自订单回报/快照。若前者小于后者，说明有成交
+    未补拉（skipped/歧义），此时不能用“父单成交量 - 已平量”自动 rearm。
+    """
+    signal_id = f"protective-{protective_id}"
+    closed_offsets = ("CLOSE", "CLOSE_TODAY", "CLOSE_YESTERDAY")
+    trade_total = await _closed_quantity(session, protective_id)
+    order_total = (
+        await session.execute(
+            select(func.coalesce(func.sum(Order.filled_quantity), 0)).where(
+                Order.signal_id == signal_id,
+                Order.offset.in_(closed_offsets),
+            )
+        )
+    ).scalar_one()
+    return trade_total, Decimal(str(order_total or 0))
+
+
+async def protective_closed_quantity(
+    protective_id: str, *, db_session: AsyncSession | None = None
+) -> Decimal:
+    """该保护单触发后已平仓的成交量（按执行器 signal_id 精确归集）。
+
+    同一账户/合约可能有多个批次同时持仓；只有 ``signal_id =
+    protective-{protective_id}`` 的成交属于本保护单，不能用账户总持仓或
+    其它批次的成交量代替。
+    """
+    if db_session is not None:
+        return await _closed_quantity(db_session, protective_id)
+    async with database.session() as session:
+        return await _closed_quantity(session, protective_id)
+
+
+async def protective_parent_remaining(
+    protective_id: str,
+    parent_order_id: str | None,
+    *,
+    db_session: AsyncSession | None = None,
+) -> tuple[Decimal | None, str | None]:
+    """本保护单剩余可保护量 = 父单累计成交量 - 本单已平量。
+
+    返回 ``(remaining, reason)``；``remaining is None`` 表示无法可信计算
+    （无父单、父单不存在、成交投影不完整等），调用方不得自动 rearm。
+    """
+
+    async def _resolve(session: Any) -> tuple[Decimal | None, str | None]:
+        if not parent_order_id:
+            return None, "保护单缺少父订单，无法确认本单剩余量"
+        parent = (
+            await session.execute(
+                select(Order).where(Order.order_id == parent_order_id)
+            )
+        ).scalar_one_or_none()
+        if parent is None:
+            return None, f"父订单 {parent_order_id} 不存在"
+        if parent.offset != "OPEN":
+            return None, f"父订单 {parent_order_id} 不是开仓单"
+        filled = Decimal(str(parent.filled_quantity or 0))
+        if filled <= 0:
+            return None, f"父订单 {parent_order_id} 累计成交量为 0"
+        projected = (
+            await session.execute(
+                select(func.coalesce(func.sum(Trade.quantity), 0)).where(
+                    Trade.order_pk == parent.id
+                )
+            )
+        ).scalar_one()
+        projected = Decimal(str(projected or 0))
+        if projected < filled:
+            return (
+                None,
+                f"父订单成交投影不完整（filled={filled} trades={projected}）",
+            )
+        closed, closed_reported = await _closed_projection_state(
+            session, protective_id
+        )
+        if closed < closed_reported:
+            return (
+                None,
+                f"本单平仓成交投影不完整（trades={closed} 订单累计={closed_reported}）",
+            )
+        if closed > filled:
+            return (
+                None,
+                f"本单已平量 {closed} 超过父单累计成交量 {filled}",
+            )
+        return filled - closed, None
+
+    if db_session is not None:
+        return await _resolve(db_session)
+    async with database.session() as session:
+        return await _resolve(session)
+
+
+async def list_residual_protective_orders(
+    protective_id: str, *, db_session: AsyncSession | None = None
+) -> list[Order]:
+    """本保护单仍处于活动状态的残留订单（PENDING/SUBMITTED/PARTIAL）。"""
+
+    async def _resolve(session: Any) -> list[Order]:
+        return list(
+            (
+                await session.execute(
+                    select(Order)
+                    .where(
+                        Order.signal_id == f"protective-{protective_id}",
+                        Order.status.in_(("PENDING", "SUBMITTED", "PARTIAL")),
+                    )
+                    .order_by(Order.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+    if db_session is not None:
+        return await _resolve(db_session)
+    async with database.session() as session:
+        return await _resolve(session)
+
+
+async def protective_order_statuses(
+    order_ids: list[str], *, db_session: AsyncSession | None = None
+) -> dict[str, str]:
+    """批量读取订单投影状态（撤单确认的 DB 回退来源）。"""
+    if not order_ids:
+        return {}
+
+    async def _resolve(session: Any) -> dict[str, str]:
+        rows = (
+            await session.execute(
+                select(Order.order_id, Order.status).where(
+                    Order.order_id.in_(order_ids)
+                )
+            )
+        ).all()
+        return {str(order_id): str(status) for order_id, status in rows}
+
+    if db_session is not None:
+        return await _resolve(db_session)
+    async with database.session() as session:
+        return await _resolve(session)
+
+
+
 __all__ = [
     "ACTIVE_STATUSES",
     "KINDS",
@@ -446,7 +708,13 @@ __all__ = [
     "claim_triggered",
     "list_armed_protective_orders",
     "list_protective_orders",
+    "list_residual_protective_orders",
+    "list_stuck_protective_orders",
     "mark_triggered_result",
+    "protective_closed_quantity",
+    "protective_order_statuses",
+    "protective_parent_remaining",
+    "rearm_protective",
     "update_protective_order",
     "upsert_bracket_from_fill",
 ]

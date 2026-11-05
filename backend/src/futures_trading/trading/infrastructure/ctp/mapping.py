@@ -95,7 +95,13 @@ def price_type_to_ctp(price_type: PriceType) -> str:
     return "2" if price_type is PriceType.LIMIT else "1"
 
 
-def ctp_to_order_status(ctp_status: str, ctp_order_submit_status: str = "0") -> OrderStatus:
+def ctp_to_order_status(
+    ctp_status: str,
+    ctp_order_submit_status: str = "0",
+    *,
+    pending_cancel: bool = False,
+    authoritative: bool = False,
+) -> OrderStatus:
     """CTP 订单状态字符 → 域订单状态。
 
     ctp_status（OrderStatus 字段）：
@@ -103,15 +109,30 @@ def ctp_to_order_status(ctp_status: str, ctp_order_submit_status: str = "0") -> 
       '3'=未成交不在队列 '4'=撤单 '5'=未知
     ctp_order_submit_status（OrderSubmitStatus）：
       '0'=已经提交 '1'=撤单已提交 '2'=修改已提交 '3'=已经接受 '4'=报单已经被拒绝 '5'=刚提交
+
+    Wave 1-A（M2）：'3'/'5' 是过渡回报（TTS 7x24 会先于成交回报出现），
+    不能直接映射成 CANCELLED；真正撤单以 '4' 为准。
+
+    B7：SimNow 7x24 撤单终态是 OrderStatus=5（不是 4）：
+    - ``pending_cancel=True``（本系统已发撤单请求）时 5 → CANCELLED；
+    - ``authoritative=True``（柜台 ReqQryOrder **快照**，不是实时回报）
+      且 OrderSubmitStatus='3'（已接受）时，5 → CANCELLED。快照是柜台
+      当前状态，不会像实时回报那样出现“先 5 后成交”的过渡。
+    - 实时回报未发撤单、或 OrderStatus=3（B1 过渡）时仍保持 SUBMITTED。
     """
     if ctp_order_submit_status == "4":
         return OrderStatus.REJECTED
+    if ctp_status == "5" and (
+        pending_cancel or (authoritative and ctp_order_submit_status == "3")
+    ):
+        return OrderStatus.CANCELLED
     return {
         "0": OrderStatus.FILLED,
         "1": OrderStatus.PARTIAL,
         "2": OrderStatus.SUBMITTED,
-        "3": OrderStatus.CANCELLED,
-        "5": OrderStatus.CANCELLED,
+        "3": OrderStatus.SUBMITTED,
+        "4": OrderStatus.CANCELLED,
+        "5": OrderStatus.SUBMITTED,
         "a": OrderStatus.PENDING,
     }.get(ctp_status, OrderStatus.PENDING)
 
@@ -139,9 +160,39 @@ def command_to_ctp_input(command: OrderCommand) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------- 回报映射
+COMMISSION_SOURCE_CTP = "ctp"
+COMMISSION_SOURCE_CTP_ZERO = "ctp_zero"
+COMMISSION_SOURCE_MISSING = "missing"
+COMMISSION_SOURCE_INVALID = "invalid"
+
+
+def _commission_from_trade(trade_field: dict[str, Any]) -> tuple[Decimal, str]:
+    """CTP 成交手续费 → (金额, 来源标记)。
+
+    W2-07：运行态确认 ``CThostFtdcTradeField`` **没有 Commission 属性**，
+    因此正常成交回报/查询快照都会走“缺失”分支：金额落 0（schema NOT NULL），
+    来源标记 ``missing`` 随 trade.fill 透传，由 FillWriter 告警；逐笔手续费
+    不可得，汇总口径走结算单/资金流水。其余分支只做防御（上游显式提供
+    Commission 时仍区分 0/非法），不代表真实 CTP 能提供逐笔手续费。
+    """
+    if "Commission" not in trade_field:
+        return ZERO, COMMISSION_SOURCE_MISSING
+    raw = trade_field.get("Commission")
+    if raw is None or str(raw).strip() == "":
+        return ZERO, COMMISSION_SOURCE_MISSING
+    try:
+        value = Decimal(str(raw))
+    except (ArithmeticError, ValueError):
+        return ZERO, COMMISSION_SOURCE_INVALID
+    if value == ZERO:
+        return ZERO, COMMISSION_SOURCE_CTP_ZERO
+    return value, COMMISSION_SOURCE_CTP
+
+
 def ctp_trade_to_fill(trade_field: dict[str, Any]) -> dict[str, Any]:
     """CTP TradeField（属性字典）→ 成交记录（与 trade_gateway 落库格式一致）。"""
     raw_offset = str(trade_field.get("OffsetFlag", "0"))
+    commission, commission_source = _commission_from_trade(trade_field)
     return {
         "contract": str(trade_field.get("InstrumentID", "")),
         "direction": "LONG" if str(trade_field.get("Direction", "0")) == "0" else "SHORT",
@@ -149,8 +200,12 @@ def ctp_trade_to_fill(trade_field: dict[str, Any]) -> dict[str, Any]:
         "offset": {"0": "OPEN", "3": "CLOSE_TODAY", "4": "CLOSE_YESTERDAY"}.get(raw_offset, "CLOSE"),
         "quantity": Decimal(str(trade_field.get("Volume", 0))),
         "price": Decimal(str(trade_field.get("Price", 0))),
-        "commission": Decimal(str(trade_field.get("Commission", 0) or 0)),
+        "commission": commission,
+        # W2-07：ctp / ctp_zero / missing / invalid；落库 schema 不变，
+        # 来源仅随 payload/日志透传，供 FillWriter 告警与对账追溯。
+        "commission_source": commission_source,
         "trade_id": str(trade_field.get("TradeID", "")),
+        "trade_date": str(trade_field.get("TradeDate", "")),
         "order_ref": str(trade_field.get("OrderRef", "")),
         "ts": str(trade_field.get("TradeTime", "")),
     }
@@ -214,6 +269,10 @@ def tick_to_payload(tick: Tick) -> dict[str, Any]:
 
 
 __all__ = [
+    "COMMISSION_SOURCE_CTP",
+    "COMMISSION_SOURCE_CTP_ZERO",
+    "COMMISSION_SOURCE_INVALID",
+    "COMMISSION_SOURCE_MISSING",
     "direction_to_ctp",
     "offset_to_ctp",
     "price_type_to_ctp",

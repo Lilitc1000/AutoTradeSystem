@@ -66,6 +66,22 @@ def _parse_ts(value: object) -> datetime | None:
     return parsed
 
 
+def _trade_date_start(value: object) -> datetime | None:
+    """柜台 TradeDate（YYYYMMDD）→ 该交易日起点（21:00 界，UTC aware）。
+
+    仅在 ts 缺失时作为兜底：ts 是成交自然时间，能精确判断成交落在哪个
+    21:00 交易日内；TradeDate 是柜台交易日标签，7x24 仿真可能返回虚拟日。
+    """
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        day = datetime.strptime(text, "%Y%m%d").replace(hour=9, tzinfo=_CST)
+    except ValueError:
+        return None
+    return trading_day_start(day)
+
+
 @dataclass(frozen=True)
 class DerivedPosition:
     """由 trades 推导的净持仓（今夕拆分）。"""
@@ -115,24 +131,63 @@ class _Leg:
             self.yesterday += quantity
             self.yesterday_cost += quantity * price
 
-    def reduce(self, quantity: Decimal) -> None:
-        """平仓递减：先扣昨仓（先开先平），成本按桶均价结转。"""
+    def rollover(self) -> None:
+        """交易日切换：上一交易日的 today 全部转入 yesterday（成本同步结转）。
+
+        期货持仓跨日后只有今/昨两个桶：昨日及更早的仓位都属于 yesterday；
+        因此新交易日开始时把 today 合并进 yesterday 即可，不需要按天回放。
+        """
+        self.yesterday += self.today
+        self.yesterday_cost += self.today_cost
+        self.today = ZERO
+        self.today_cost = ZERO
+
+    def reduce(self, quantity: Decimal, *, offset: str = "CLOSE") -> Decimal:
+        """平仓递减，返回本笔扣减的成本额（按桶均价结转）。
+
+        W2-03（M10/M11）：按成交 offset 决定扣桶，不能一律先扣昨仓：
+        - ``CLOSE_TODAY``：只扣 today，绝不误扣 yesterday；
+        - ``CLOSE_YESTERDAY``：只扣 yesterday，绝不误扣 today；
+        - ``CLOSE``：按交易所通用规则先昨后今（先开先平）。
+        桶内不足时只扣可扣量，剩余量不回退到另一桶（避免平今变成平昨）。
+        """
         if quantity <= ZERO or self.quantity <= ZERO:
-            return
-        remaining = quantity
-        if self.yesterday > ZERO and remaining > ZERO:
+            return ZERO
+        mode = str(offset or "CLOSE").upper()
+        cost = ZERO
+
+        def _take_yesterday(remaining: Decimal) -> Decimal:
+            nonlocal cost
+            if self.yesterday <= ZERO or remaining <= ZERO:
+                return remaining
             take = min(remaining, self.yesterday)
             avg = self.yesterday_cost / self.yesterday
             self.yesterday -= take
             self.yesterday_cost = max(self.yesterday_cost - take * avg, ZERO)
-            remaining -= take
-        if self.today > ZERO and remaining > ZERO:
+            cost += take * avg
+            return remaining - take
+
+        def _take_today(remaining: Decimal) -> Decimal:
+            nonlocal cost
+            if self.today <= ZERO or remaining <= ZERO:
+                return remaining
             take = min(remaining, self.today)
             avg = self.today_cost / self.today
             self.today -= take
             self.today_cost = max(self.today_cost - take * avg, ZERO)
-            remaining -= take
+            cost += take * avg
+            return remaining - take
+
+        remaining = quantity
+        if mode == "CLOSE_TODAY":
+            _take_today(remaining)
+        elif mode == "CLOSE_YESTERDAY":
+            _take_yesterday(remaining)
+        else:
+            remaining = _take_yesterday(remaining)
+            _take_today(remaining)
         self.quantity = self.today + self.yesterday
+        return cost
 
 
 def project_trades(
@@ -147,9 +202,10 @@ def project_trades(
     平仓盈亏 = (成交价 - 开仓均价) × 数量 × 方向系数，由本函数累计。
     """
     now = now or datetime.now(UTC)
-    day_start = trading_day_start(now)
+    now_day = trading_day_start(now)
     groups: dict[tuple[str, str], dict[str, _Leg]] = {}
     symbols: dict[tuple[str, str], str] = {}
+    group_day: dict[tuple[str, str], datetime] = {}
     realized = ZERO
 
     def _legs(key: tuple[str, str]) -> dict[str, _Leg]:
@@ -157,7 +213,15 @@ def project_trades(
             groups[key] = {"LONG": _Leg(), "SHORT": _Leg()}
         return groups[key]
 
-    ordered = sorted(trades, key=lambda t: str(t.get("ts") or ""))
+    def _sort_key(item: tuple[int, dict[str, object]]) -> tuple[int, datetime, int]:
+        index, trade = item
+        parsed = _parse_ts(trade.get("ts"))
+        if parsed is not None:
+            return (0, parsed, index)
+        fallback = _trade_date_start(trade.get("trade_date")) or now_day
+        return (1, fallback, index)
+
+    ordered = [trade for _index, trade in sorted(enumerate(trades), key=_sort_key)]
     for trade in ordered:
         instance_id = str(trade.get("instance_id") or "manual")
         contract = str(trade.get("contract") or "")
@@ -173,45 +237,67 @@ def project_trades(
         symbols.setdefault(key, str(trade.get("symbol") or "".join(ch for ch in contract if not ch.isdigit())))
         legs = _legs(key)
         ts = _parse_ts(trade.get("ts"))
-        is_today = ts is not None and ts >= day_start
+        # B5：每笔成交按自身所属交易日滚动今昨桶，而不是拿单一 now
+        # 判断全部历史成交。历史成交重放（如 11-01/11-02 成交在 11-04
+        # 重启时重算）必须先回放交易日边界，否则历史 CLOSE_TODAY 会因
+        # today=0 被跳过，凭空残留多头。
+        trade_day = trading_day_start(ts) if ts is not None else (
+            _trade_date_start(trade.get("trade_date")) or now_day
+        )
+        last_day = group_day.get(key)
+        if last_day is None or trade_day > last_day:
+            if last_day is not None:
+                for leg in legs.values():
+                    leg.rollover()
+            group_day[key] = trade_day
 
         if offset == "OPEN":
             if direction == "LONG":
-                # 反手保护：先抵消空头腿（净额法）
+                # 反手保护：先抵消空头腿（净额法），成本按桶结转
                 if legs["SHORT"].quantity > ZERO:
                     offset_qty = min(quantity, legs["SHORT"].quantity)
-                    realized += (legs["SHORT"].avg_price or ZERO - price) * offset_qty
-                    legs["SHORT"].reduce(offset_qty)
+                    cost = legs["SHORT"].reduce(offset_qty)
+                    realized += cost - price * offset_qty
                     quantity -= offset_qty
                 if quantity > ZERO:
-                    legs["LONG"].add(quantity, price, is_today)
+                    legs["LONG"].add(quantity, price, True)
             else:
                 if legs["LONG"].quantity > ZERO:
                     offset_qty = min(quantity, legs["LONG"].quantity)
-                    realized += (price - (legs["LONG"].avg_price or ZERO)) * offset_qty
-                    legs["LONG"].reduce(offset_qty)
+                    cost = legs["LONG"].reduce(offset_qty)
+                    realized += price * offset_qty - cost
                     quantity -= offset_qty
                 if quantity > ZERO:
-                    legs["SHORT"].add(quantity, price, is_today)
+                    legs["SHORT"].add(quantity, price, True)
         else:
-            # 平仓：SHORT 平 LONG 腿，LONG 平 SHORT 腿
+            # 平仓：SHORT 平 LONG 腿，LONG 平 SHORT 腿。
+            # W2-03：按成交 offset 选择扣减桶；平今不扣昨、平昨不扣今。
             leg = legs["LONG"] if direction == "SHORT" else legs["SHORT"]
-            if leg.quantity <= ZERO:
+            if offset == "CLOSE_TODAY":
+                available = leg.today
+            elif offset == "CLOSE_YESTERDAY":
+                available = leg.yesterday
+            else:
+                available = leg.quantity
+            closed = min(quantity, available)
+            if closed <= ZERO:
                 continue
-            closed = min(quantity, leg.quantity)
-            # FIFO：先扣昨仓——已实现盈亏按先消费桶的均价计（拆单后每笔
-            # 通常只消费一个桶，桶均价即精确成交均价）
-            if leg.yesterday > ZERO:
-                avg = leg.yesterday_cost / leg.yesterday
-            elif leg.today > ZERO:
-                avg = leg.today_cost / leg.today
-            else:
-                avg = ZERO
+            # 已实现盈亏按实际扣减桶的成本结转（拆单后每笔通常只消费一个桶，
+            # 桶均价即精确成交均价）。
+            cost = leg.reduce(closed, offset=offset)
             if leg is legs["LONG"]:
-                realized += (price - avg) * closed
+                realized += price * closed - cost
             else:
-                realized += (avg - price) * closed
-            leg.reduce(closed)
+                realized += cost - price * closed
+
+    # 历史重放结束：若最后一笔成交发生在更早的交易日，后续没有成交的
+    # today 桶也应结转成 yesterday（柜台跨日后今仓变成昨仓）。只向前滚动，
+    # 当前交易日有成交时保持不变。
+    for key, legs in groups.items():
+        last_day = group_day.get(key)
+        if last_day is not None and now_day > last_day:
+            for leg in legs.values():
+                leg.rollover()
 
     positions: list[DerivedPosition] = []
     for (instance_id, contract), legs in groups.items():

@@ -9,11 +9,18 @@ P1 平仓自动拆分（先开先平）：offset=CLOSE 时按 trades 推导的�
 拆单——SHFE 拆 CLOSE_YESTERDAY（先）+ CLOSE_TODAY，非 SHFE 单笔
 CLOSE；可平不足 400（返回可平量）。显式 CLOSE_TODAY/CLOSE_YESTERDAY
 仍保留（高级覆盖）。前端不暴露今夕概念。
+
+W2-13：平仓前必须使用 trade_gateway 周期写入的柜台持仓快照（Redis），
+校验 ok/checked_at/新鲜度；不可用、过期、对账失败时 409 拒绝，绝不回退
+本地 trades 误判可平量。后台 API 不直连 CTP（避免第二交易会话）。
 """
 
 from __future__ import annotations
 
 import json
+import logging
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 from uuid import uuid4
@@ -27,7 +34,19 @@ from ...common.settings import settings
 from ...common.types import Price, Quantity
 from ..application.account_service import AccountService
 from ..application.dtos import OrderCommand
-from ..application.projections import DerivedPosition, project_trades, split_close_plans
+from ..application.lock_guard import (
+    SNAPSHOT_MISSING,
+    SNAPSHOT_OK,
+    SNAPSHOT_UNRELIABLE,
+    LockedPositionError,
+    ensure_no_locked_position,
+)
+from ..application.projections import (
+    DerivedPosition,
+    closeable_quantity,
+    project_trades,
+    split_close_plans,
+)
 from ..domain.model.instrument import SHFE_LIKE_EXCHANGES
 from ..domain.model.order import Direction, Offset, PriceType
 from ..infrastructure.messaging.bus import MessageBus
@@ -37,6 +56,24 @@ from ..infrastructure.persistence.models import AuditLog, Order, Trade
 from .auth import CurrentUser
 
 router = APIRouter(prefix="/api/trading", tags=["trading-manual"])
+logger = logging.getLogger(__name__)
+
+# W2-13：柜台持仓快照新鲜度阈值。trade_gateway 每 60s 对账写一次，
+# Redis TTL 180s；超过 180s 的快照不得用于平仓决策。
+BROKER_SNAPSHOT_MAX_AGE_SECONDS = 180.0
+# 快照 checked_at 在未来超过该容差视为时钟异常/不可信（fail-closed）。
+BROKER_SNAPSHOT_FUTURE_TOLERANCE_SECONDS = 30.0
+SNAPSHOT_STALE = "stale"
+
+
+@dataclass(frozen=True)
+class BrokerPositionSnapshot:
+    """柜台持仓快照读取结果（W2-13）。"""
+
+    positions: list[DerivedPosition]
+    state: str
+    checked_at: datetime | None = None
+    detail: str = ""
 
 
 class ManualOrderIn(BaseModel):
@@ -80,10 +117,15 @@ async def _account_positions(account_id: int | None = None) -> list[Any]:
     return list(project_trades(trades).positions)
 
 
-async def _broker_positions(account_id: int | None) -> tuple[list[DerivedPosition], bool]:
-    """读取交易出口写入的 CTP 柜台持仓快照；available=False 表示没有快照。"""
+async def _broker_positions(account_id: int | None) -> BrokerPositionSnapshot:
+    """读取 trade_gateway 写入的柜台持仓快照并校验可用性/新鲜度（W2-13）。
+
+    快照来源是 Redis（周期对账写入，TTL 180s），后台 API **不直连 CTP**，
+    避免创建第二个交易会话。任一条件不满足都返回非 ok 状态，调用方必须
+    fail-closed 拒绝平仓，不得回退本地 trades。
+    """
     if account_id is None:
-        return [], False
+        return BrokerPositionSnapshot([], SNAPSHOT_MISSING, detail="未找到激活账号")
     import redis.asyncio as redis
 
     client = redis.from_url(settings.redis_url, decode_responses=True)
@@ -92,8 +134,77 @@ async def _broker_positions(account_id: int | None) -> tuple[list[DerivedPositio
             f"{settings.redis_key_prefix}:trade:broker_positions:{account_id}"
         )
         if not raw:
-            return [], False
-        payload = json.loads(raw)
+            return BrokerPositionSnapshot(
+                [], SNAPSHOT_MISSING, detail="没有柜台持仓快照（同步尚未完成或已过期）"
+            )
+        try:
+            payload = json.loads(raw)
+        except (TypeError, ValueError):
+            return BrokerPositionSnapshot(
+                [], SNAPSHOT_UNRELIABLE, detail="柜台持仓快照损坏"
+            )
+        if not isinstance(payload, dict) or payload.get("ok") is not True:
+            return BrokerPositionSnapshot(
+                [],
+                SNAPSHOT_UNRELIABLE,
+                detail=(
+                    "柜台对账未通过或快照不完整"
+                    f"（ok={payload.get('ok') if isinstance(payload, dict) else 'invalid'}）"
+                ),
+            )
+        checked_raw = payload.get("checked_at")
+        try:
+            checked_at = datetime.fromisoformat(str(checked_raw))
+        except (TypeError, ValueError):
+            return BrokerPositionSnapshot(
+                [], SNAPSHOT_UNRELIABLE, detail="快照缺少有效 checked_at"
+            )
+        if checked_at.tzinfo is None:
+            checked_at = checked_at.replace(tzinfo=UTC)
+        age = (datetime.now(UTC) - checked_at).total_seconds()
+        if age > BROKER_SNAPSHOT_MAX_AGE_SECONDS:
+            return BrokerPositionSnapshot(
+                [],
+                SNAPSHOT_STALE,
+                checked_at=checked_at,
+                detail=f"快照已过期 {age:.0f}s（阈值 {BROKER_SNAPSHOT_MAX_AGE_SECONDS:.0f}s）",
+            )
+        if age < -BROKER_SNAPSHOT_FUTURE_TOLERANCE_SECONDS:
+            return BrokerPositionSnapshot(
+                [],
+                SNAPSHOT_STALE,
+                checked_at=checked_at,
+                detail="快照时间在未来（时钟异常）",
+            )
+        # W2-13：快照 ok=true 只代表写入当时；若最近一次对账失败/停止，
+        # trade_gateway 不会再刷新快照。必须同时确认账号级对账状态当前可用，
+        # 否则旧快照会在 180s 内继续放行平仓（fail-open 窗口）。
+        reconcile_raw = await client.get(
+            f"{settings.redis_key_prefix}:trade:reconcile:{account_id}"
+        )
+        if not reconcile_raw:
+            return BrokerPositionSnapshot(
+                [],
+                SNAPSHOT_UNRELIABLE,
+                checked_at=checked_at,
+                detail="最近对账状态不可用（同步未完成或已过期）",
+            )
+        try:
+            reconcile_payload = json.loads(reconcile_raw)
+        except (TypeError, ValueError):
+            return BrokerPositionSnapshot(
+                [],
+                SNAPSHOT_UNRELIABLE,
+                checked_at=checked_at,
+                detail="最近对账状态损坏",
+            )
+        if not isinstance(reconcile_payload, dict) or reconcile_payload.get("ok") is not True:
+            return BrokerPositionSnapshot(
+                [],
+                SNAPSHOT_UNRELIABLE,
+                checked_at=checked_at,
+                detail="柜台对账未通过，快照不可用于平仓",
+            )
         out: list[DerivedPosition] = []
         for row in payload.get("positions") or []:
             quantity = Decimal(str(row.get("Position", "0") or "0"))
@@ -114,11 +225,41 @@ async def _broker_positions(account_id: int | None) -> tuple[list[DerivedPositio
                     avg_price=None,
                 )
             )
-        return out, True
-    except Exception:  # noqa: BLE001 - Redis/快照异常回退本地投影
-        return [], False
+        return BrokerPositionSnapshot(out, SNAPSHOT_OK, checked_at=checked_at)
+    except Exception as exc:  # noqa: BLE001 - Redis 异常同样 fail-closed
+        return BrokerPositionSnapshot(
+            [], SNAPSHOT_MISSING, detail=f"柜台持仓快照读取失败: {exc}"
+        )
     finally:
         await client.aclose()
+
+
+def _log_close_position_diagnostics(
+    *,
+    contract: str,
+    close_direction: str,
+    local: list[DerivedPosition],
+    broker: list[DerivedPosition],
+) -> None:
+    """本地 trades 仅用于诊断：与柜台不一致时告警，但绝不参与平仓计划。"""
+    position_direction = "SHORT" if close_direction == "LONG" else "LONG"
+    local_qty = sum(
+        (p.quantity for p in local if p.contract == contract and p.direction == position_direction),
+        Decimal("0"),
+    )
+    broker_qty = sum(
+        (p.quantity for p in broker if p.contract == contract and p.direction == position_direction),
+        Decimal("0"),
+    )
+    if local_qty != broker_qty:
+        logger.warning(
+            "平仓前柜台/本地持仓不一致，以柜台快照为准：contract=%s direction=%s "
+            "local=%s broker=%s",
+            contract,
+            position_direction,
+            local_qty,
+            broker_qty,
+        )
 
 
 @router.post("/orders")
@@ -158,38 +299,85 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
 
     direction = Direction(payload.direction)
 
-    # 2) 平仓计划：CLOSE 自动拆分（先开先平）；显式平今/平昨原样透传
+    # 1.5) 决策 B：应用层禁止锁仓——已有反向持仓时拒绝反向开仓（平仓放行）。
+    if payload.offset == "OPEN":
+        try:
+            await ensure_no_locked_position(
+                account_id=account_id,
+                contract=payload.contract,
+                direction=payload.direction,
+                offset=payload.offset,
+            )
+        except LockedPositionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    # 2) 平仓计划：必须先拿到可用且新鲜的柜台持仓快照（W2-13）。
+    #    - 快照缺失/过期/ok=false/Redis 异常 → 409 fail-closed，不报单；
+    #    - CLOSE 按柜台今昨仓拆分（本地 trades 只做诊断）；
+    #    - 显式平今/平昨按柜台对应桶校验可平量。
     plans: list[tuple[Offset, Decimal]]
-    if payload.offset == "CLOSE":
-        positions = await _account_positions(account_id)
-        broker_positions, broker_available = await _broker_positions(account_id)
-        if broker_available:
-            # 柜台快照是账户持仓权威；本地可能缺少 TickTrader/外部终端的成交。
-            positions = broker_positions
-        plans = split_close_plans(
+    broker_checked_at: str | None = None
+    if payload.offset != "OPEN":
+        snapshot = await _broker_positions(account_id)
+        if snapshot.state != SNAPSHOT_OK:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"柜台同步中/快照不可用（{snapshot.detail}），已拒绝平仓；"
+                    "请等待柜台对账恢复后重试"
+                ),
+            )
+        broker_checked_at = (
+            snapshot.checked_at.isoformat() if snapshot.checked_at is not None else None
+        )
+        _log_close_position_diagnostics(
             contract=payload.contract,
             close_direction=payload.direction,
-            quantity=Decimal(payload.quantity),
-            positions=positions,
-            is_shfe=instrument.exchange in SHFE_LIKE_EXCHANGES,
+            local=await _account_positions(account_id),
+            broker=snapshot.positions,
         )
-        if not plans:
-            position_direction = "SHORT" if payload.direction == "LONG" else "LONG"
-            closeable = sum(
-                (p.quantity for p in positions if p.contract == payload.contract and p.direction == position_direction),
-                Decimal("0"),
+        position_direction = "SHORT" if payload.direction == "LONG" else "LONG"
+        if payload.offset == "CLOSE":
+            plans = split_close_plans(
+                contract=payload.contract,
+                close_direction=payload.direction,
+                quantity=Decimal(payload.quantity),
+                positions=snapshot.positions,
+                is_shfe=instrument.exchange in SHFE_LIKE_EXCHANGES,
             )
-            raise HTTPException(
-                status_code=400,
-                detail=f"可平量不足：{payload.contract} {position_direction} 可平 "
-                f"{format(closeable.normalize(), 'f')} 手（请求 {payload.quantity}）",
+            if not plans:
+                today, yesterday = closeable_quantity(
+                    snapshot.positions, payload.contract, position_direction
+                )
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"可平量不足：{payload.contract} {position_direction} 柜台可平 "
+                    f"{format((today + yesterday).normalize(), 'f')} 手"
+                    f"（今 {format(today.normalize(), 'f')} / 昨 {format(yesterday.normalize(), 'f')}，"
+                    f"请求 {payload.quantity}）",
+                )
+        else:
+            today, yesterday = closeable_quantity(
+                snapshot.positions, payload.contract, position_direction
             )
+            closeable = today if payload.offset == "CLOSE_TODAY" else yesterday
+            if Decimal(payload.quantity) > closeable:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"可平量不足：{payload.contract} {position_direction} 柜台"
+                    f"{'今仓' if payload.offset == 'CLOSE_TODAY' else '昨仓'}可平 "
+                    f"{format(closeable.normalize(), 'f')} 手（请求 {payload.quantity}）",
+                )
+            plans = [(Offset(payload.offset), Decimal(payload.quantity))]
     else:
         plans = [(Offset(payload.offset), Decimal(payload.quantity))]
 
     # 人工单每次唯一：幂等键含 signal_id；若为 None，同合约同方向同开平
     # 的第二笔人工单会与第一笔撞键并被出口丢弃（实盘/仿真都会踩）。
-    signal_id = f"manual-{uuid4().hex}"
+    # P0-1：orders.signal_id 是 varchar(32)，完整 UUID hex 会到 39 字符，
+    # 导致整个提交投影 INSERT 失败（三字段/挂单状态全丢）。截断到 24 hex
+    # 后为 31 字符，仍在 32 上限内，碰撞概率可忽略。
+    signal_id = f"manual-{uuid4().hex[:24]}"
 
     # 3) 审计先行（P0）：人工干预全量留痕，actor=当前登录用户；
     #    审计失败即拒绝下单——不可追溯的人工单比拒绝更危险。
@@ -218,6 +406,9 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
                     "trail_distance": (
                         str(payload.trail_distance) if payload.trail_distance is not None else None
                     ),
+                    # W2-13：平仓计划的持仓来源与柜台快照时间（审计可追溯）。
+                    "position_source": "broker" if payload.offset != "OPEN" else None,
+                    "broker_snapshot_checked_at": broker_checked_at,
                     "plans": [[offset.value, format(lots.normalize(), "f")] for offset, lots in plans],
                 },
             )

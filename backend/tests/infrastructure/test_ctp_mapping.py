@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from types import SimpleNamespace
 
 from futures_trading.common.types import Price, Quantity
 from futures_trading.trading.application.dtos import OrderCommand, Tick
 from futures_trading.trading.domain.model.order import Offset, OrderStatus, PriceType
 from futures_trading.trading.domain.model.signal import Direction
-from futures_trading.trading.infrastructure.ctp import mapping
+from futures_trading.trading.infrastructure.ctp import mapping, worker
 
 
 class TestEnumMapping:
@@ -29,10 +30,47 @@ class TestEnumMapping:
         assert mapping.ctp_to_order_status("0") is OrderStatus.FILLED
         assert mapping.ctp_to_order_status("1") is OrderStatus.PARTIAL
         assert mapping.ctp_to_order_status("2") is OrderStatus.SUBMITTED
-        assert mapping.ctp_to_order_status("3") is OrderStatus.CANCELLED
-        assert mapping.ctp_to_order_status("5") is OrderStatus.CANCELLED
+        # Wave 1-A：3/5 是过渡回报，不能直接置 CANCELLED；真正撤单是 4
+        assert mapping.ctp_to_order_status("3") is OrderStatus.SUBMITTED
+        assert mapping.ctp_to_order_status("5") is OrderStatus.SUBMITTED
+        assert mapping.ctp_to_order_status("4") is OrderStatus.CANCELLED
         # 报单被拒绝优先于状态位
         assert mapping.ctp_to_order_status("2", "4") is OrderStatus.REJECTED
+
+    def test_status_5_after_cancel_request_is_cancelled(self) -> None:
+        """B7：已发撤单请求后 SimNow 撤单终态 5 → CANCELLED；3 仍是过渡。"""
+        assert (
+            mapping.ctp_to_order_status("5", "3", pending_cancel=True)
+            is OrderStatus.CANCELLED
+        )
+        assert (
+            mapping.ctp_to_order_status("3", "3", pending_cancel=True)
+            is OrderStatus.SUBMITTED
+        )
+        # 未发撤单的实时回报：3/5 保持 B1 语义（SUBMITTED），不能臆测撤单
+        assert mapping.ctp_to_order_status("5", "3") is OrderStatus.SUBMITTED
+
+    def test_authoritative_snapshot_status_5_submit_3_is_cancelled(self) -> None:
+        """B7：柜台 ReqQryOrder 快照 5/3（撤单终态）→ CANCELLED。
+
+        3/3 仍是已接受挂单（B1）；5/5 等非明确组合保守保持 SUBMITTED。
+        """
+        assert (
+            mapping.ctp_to_order_status("5", "3", authoritative=True)
+            is OrderStatus.CANCELLED
+        )
+        assert (
+            mapping.ctp_to_order_status("3", "3", authoritative=True)
+            is OrderStatus.SUBMITTED
+        )
+        assert (
+            mapping.ctp_to_order_status("3", "5", authoritative=True)
+            is OrderStatus.SUBMITTED
+        )
+        assert (
+            mapping.ctp_to_order_status("5", "5", authoritative=True)
+            is OrderStatus.SUBMITTED
+        )
 
 
 class TestCommandMapping:
@@ -73,6 +111,7 @@ class TestCommandMapping:
 
 class TestReportMapping:
     def test_trade_field_to_fill(self) -> None:
+        """W2-07：真实 CThostFtdcTradeField 无 Commission，来源必须是 missing。"""
         fill = mapping.ctp_trade_to_fill(
             {
                 "InstrumentID": "rb2510",
@@ -80,8 +119,8 @@ class TestReportMapping:
                 "OffsetFlag": "0",
                 "Volume": "2",
                 "Price": "3500.5",
-                "Commission": "12.3",
                 "TradeID": "T1",
+                "TradeDate": "20261103",
                 "OrderRef": "R1",
                 "TradeTime": "09:35:00",
             }
@@ -90,7 +129,62 @@ class TestReportMapping:
         assert fill["direction"] == "LONG"
         assert fill["quantity"] == Decimal("2")
         assert fill["price"] == Decimal("3500.5")
-        assert fill["commission"] == Decimal("12.3")
+        assert fill["commission"] == Decimal("0")
+        assert fill["commission_source"] == mapping.COMMISSION_SOURCE_MISSING
+        assert fill["trade_id"] == "T1"
+        assert fill["trade_date"] == "20261103"
+        assert fill["ts"] == "09:35:00"
+
+    def test_missing_commission_marked_not_silent_zero(self) -> None:
+        """W2-07：柜台未返回 Commission 时金额为 0，但来源必须标记 missing。"""
+        fill = mapping.ctp_trade_to_fill(
+            {
+                "InstrumentID": "rb2510",
+                "Direction": "0",
+                "OffsetFlag": "0",
+                "Volume": "2",
+                "Price": "3500.5",
+                "TradeID": "T2",
+            }
+        )
+        assert fill["commission"] == Decimal("0")
+        assert fill["commission_source"] == mapping.COMMISSION_SOURCE_MISSING
+
+    def test_zero_commission_marked_ctp_zero(self) -> None:
+        """防御分支：上游显式给 0 与字段缺失区分（真实 CTP 不提供该字段）。"""
+        fill = mapping.ctp_trade_to_fill(
+            {
+                "InstrumentID": "rb2510",
+                "Volume": "1",
+                "Price": "3500",
+                "Commission": "0",
+                "TradeID": "T3",
+            }
+        )
+        assert fill["commission"] == Decimal("0")
+        assert fill["commission_source"] == mapping.COMMISSION_SOURCE_CTP_ZERO
+
+    def test_invalid_commission_marked_invalid(self) -> None:
+        """防御分支：上游显式给非法值（真实 CTP 不提供该字段）。"""
+        fill = mapping.ctp_trade_to_fill(
+            {
+                "InstrumentID": "rb2510",
+                "Volume": "1",
+                "Price": "3500",
+                "Commission": "not-a-number",
+                "TradeID": "T4",
+            }
+        )
+        assert fill["commission"] == Decimal("0")
+        assert fill["commission_source"] == mapping.COMMISSION_SOURCE_INVALID
+
+    def test_worker_trade_fields_exclude_commission(self) -> None:
+        """W2-07：CThostFtdcTradeField 没有 Commission，裁剪列表不得包含它。"""
+        assert "Commission" not in worker._TRADE_FIELDS
+        snapshot = worker._snapshot(
+            SimpleNamespace(Commission=12.3), worker._TRADE_FIELDS
+        )
+        assert "Commission" not in snapshot
 
     def test_depth_to_tick(self) -> None:
         tick = mapping.ctp_depth_to_tick(

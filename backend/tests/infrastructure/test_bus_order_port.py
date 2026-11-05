@@ -78,6 +78,12 @@ class TestCommandPayload:
             "price_type": "LIMIT",
             "limit_price": "3067",
             "signal_id": "s-1",
+            "account_id": None,
+            "stop_loss_price": None,
+            "take_profit_price": None,
+            "trailing_mode": "NONE",
+            "trail_distance": None,
+            "round_id": None,
         }
 
     def test_market_order_has_no_limit_price(self) -> None:

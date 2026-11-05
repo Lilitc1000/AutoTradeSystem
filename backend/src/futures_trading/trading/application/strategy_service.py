@@ -19,6 +19,7 @@ from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import (
     AuditLog,
     Order,
+    RiskEvent,
     Strategy,
     StrategyInstance,
     StrategyLog,
@@ -345,8 +346,14 @@ async def get_active_instance() -> dict[str, Any] | None:
     return rows[0] if rows else None
 
 
-async def load_runtime_payload(instance_id: str) -> dict[str, Any] | None:
-    """supervisor 启动/恢复所需完整快照：代码、参数、订阅、持仓、state。"""
+async def load_runtime_payload(
+    instance_id: str, *, account_id: int | None = None
+) -> dict[str, Any] | None:
+    """supervisor 启动/恢复所需完整快照：代码、参数、订阅、持仓、state。
+
+    ``account_id`` 非空时只恢复该账号的成交/持仓，避免多账号实例把 A/B
+    仓位混在一起；为空保持旧行为（仅 SHADOW/无账号实例）。
+    """
     async with database.session() as session:
         instance = (
             await session.execute(
@@ -363,14 +370,15 @@ async def load_runtime_payload(instance_id: str) -> dict[str, Any] | None:
         )
         if strategy is None:
             return None
-        rows = (
-            await session.execute(
-                select(Trade, Order)
-                .join(Order, Trade.order_pk == Order.id)
-                .where(Order.instance_id == instance_id)
-                .order_by(Trade.ts)
-            )
-        ).all()
+        trade_stmt = (
+            select(Trade, Order)
+            .join(Order, Trade.order_pk == Order.id)
+            .where(Order.instance_id == instance_id)
+            .order_by(Trade.ts)
+        )
+        if account_id is not None:
+            trade_stmt = trade_stmt.where(Order.account_id == account_id)
+        rows = (await session.execute(trade_stmt)).all()
         trade_dicts: list[dict[str, object]] = [
             {
                 "instance_id": order.instance_id,
@@ -400,6 +408,7 @@ async def load_runtime_payload(instance_id: str) -> dict[str, Any] | None:
         ]
         data = _instance_dict(instance, strategy, version, None)
         data["positions"] = positions
+        data["runtime_account_id"] = account_id
         return data
 
 
@@ -407,6 +416,24 @@ async def record_audit(action: str, actor: str, detail: dict[str, Any]) -> None:
     """事故/人工干预审计（append-only）。"""
     async with database.session() as session:
         session.add(AuditLog(action=action, actor=actor, detail=dict(detail)))
+
+
+async def record_risk_event(
+    rule: str,
+    severity: str,
+    instance_id: str | None,
+    detail: dict[str, Any],
+) -> None:
+    """写策略运行期风险事件（append-only，P0 隔离事件等）。"""
+    async with database.session() as session:
+        session.add(
+            RiskEvent(
+                rule=rule,
+                severity=severity,
+                instance_id=instance_id,
+                detail=dict(detail),
+            )
+        )
 
 
 async def get_instance_status(instance_id: str) -> str | None:
@@ -614,6 +641,7 @@ __all__ = [
     "log_message",
     "parse_subscriptions",
     "record_audit",
+    "record_risk_event",
     "save_state",
     "set_instance_status",
     "start_instance",

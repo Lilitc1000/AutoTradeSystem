@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -162,6 +163,10 @@ class StrategyRuntime:
         self.last_bar_ts: datetime | None = None
         self.logs: list[tuple[str, str, datetime]] = []
         self._protections: list[_LocalProtection] = []
+        # P1-2：SIM/LIVE 成交按柜台 trade_id 幂等，重复回报不重复加仓/计盈亏。
+        # 有界（5000 条）防常驻进程内存无限增长。
+        self._seen_trade_ids: set[str] = set()
+        self._trade_id_queue: deque[str] = deque(maxlen=5000)
         self._last_prices: dict[str, Price] = {}
         self._contract_symbols: dict[str, str] = {}
         self.risk_per_trade_pct = Decimal(risk_per_trade_pct)
@@ -547,8 +552,21 @@ class StrategyRuntime:
             return known
         return "".join(ch for ch in contract if not ch.isdigit())
 
+    def _remember_trade_id(self, trade_id: str) -> None:
+        if trade_id in self._seen_trade_ids:
+            return
+        if self._trade_id_queue.maxlen and len(self._trade_id_queue) >= self._trade_id_queue.maxlen:
+            oldest = self._trade_id_queue[0]
+            self._seen_trade_ids.discard(oldest)
+        self._trade_id_queue.append(trade_id)
+        self._seen_trade_ids.add(trade_id)
+
     def _apply_fills(self, filled: list[Any]) -> None:
         for order in filled:
+            trade_id = str(getattr(order, "trade_id", "") or "").strip()
+            if trade_id and trade_id in self._seen_trade_ids:
+                self.log(f"重复成交回报已忽略 trade_id={trade_id}", "WARNING")
+                continue
             if getattr(order, "avg_fill_price", None) is None:
                 continue
             contract = str(getattr(order, "contract", ""))
@@ -570,13 +588,27 @@ class StrategyRuntime:
                 if existing is None or existing.is_flat():
                     self.log(f"平仓找不到持仓 {contract}", "WARNING")
                     continue
-                realized = existing.reduce(fill)
+                # W2-03：平今成交必须扣今仓桶，否则本地今昨仓与柜台相反。
+                # 本地今仓不足（恢复/日切偏差）时退化为只扣总量，避免异常
+                # 杀死成交回报消费；今昨桶差异留给对账暴露。
+                close_today = order.offset is Offset.CLOSE_TODAY
+                if close_today and Decimal(existing.today_quantity) < Decimal(fill.quantity):
+                    self.log(
+                        f"平今成交超过本地今仓 {contract} "
+                        f"fill={fill.quantity} today={existing.today_quantity}，"
+                        "按总量扣减（今昨桶待对账修复）",
+                        "WARNING",
+                    )
+                    close_today = False
+                realized = existing.reduce(fill, close_today=close_today)
                 self.instance.daily_pnl = Money(Decimal(self.instance.daily_pnl) + Decimal(realized))
                 if existing.is_flat():
                     self.instance.close_position(contract)
             self.portfolio.equity = Money(
                 Decimal(self.instance.capital_slice) + Decimal(self.instance.daily_pnl)
             )
+            if trade_id:
+                self._remember_trade_id(trade_id)
             self._protect_from_fill(order)
 
     def _protect_from_fill(self, order: Any) -> None:

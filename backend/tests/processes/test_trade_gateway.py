@@ -3,22 +3,45 @@
 from __future__ import annotations
 
 import asyncio
+import queue
+import time
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
+from sqlalchemy import func, select
 
+from futures_trading.common.security import hash_password
+from futures_trading.common.types import Price, Quantity
+from futures_trading.processes import trade_gateway as tg_module
 from futures_trading.processes.trade_gateway import (
     INACTIVE_DRAIN_SECONDS,
     GatewaySession,
     TradeGateway,
     _AccountRouter,
     _consume_orders,
+    _ensure_not_locked,
     _payload_to_command,
     _ScopedBus,
 )
-from futures_trading.trading.application.dtos import OrderCommand
+from futures_trading.trading.application import account_service as account_service_module
+from futures_trading.trading.application import broker_sync as broker_sync_module
+from futures_trading.trading.application import fill_writer as fill_writer_module
+from futures_trading.trading.application import lock_guard
+from futures_trading.trading.application import protective_order_service as po_service
+from futures_trading.trading.application import settlement as settlement_module
+from futures_trading.trading.application.dtos import OrderCommand, Tick
+from futures_trading.trading.application.fill_writer import FillWriter
+from futures_trading.trading.application.lock_guard import LockedPositionError
 from futures_trading.trading.domain.model.order import Direction, Offset, PriceType
+from futures_trading.trading.infrastructure.ctp import adapters as adapters_module
+from futures_trading.trading.infrastructure.messaging.bus_order_port import command_to_payload
+from futures_trading.trading.infrastructure.persistence import models
+from futures_trading.trading.infrastructure.persistence.database import Database
+from futures_trading.trading.router import manual_order as manual_module
 
 PAYLOAD: dict[str, object] = {
     "instance_id": "i1",
@@ -50,19 +73,71 @@ class FakeBus:
         self.published.append((channel, payload))
 
 
+async def _persist_simulated_protective_fill(
+    db: Database, command: OrderCommand, quantity: Decimal | str, *, seq: int
+) -> None:
+    """模拟 FillWriter 把保护单成交落库（P0-B 的权威成交投影）。"""
+    lots = Decimal(str(quantity))
+    if lots <= 0 or not command.signal_id or not str(command.signal_id).startswith(
+        "protective-"
+    ):
+        return
+    suffix = uuid4().hex[:8]
+    async with db.session() as session:
+        order = models.Order(
+            order_id=f"sim-{command.signal_id}-{seq}-{suffix}",
+            idempotency_key=f"sim-{command.signal_id}-{seq}-{suffix}",
+            account_id=command.account_id,
+            instance_id=command.instance_id,
+            signal_id=command.signal_id,
+            contract=command.contract,
+            symbol=command.symbol,
+            direction=str(command.direction),
+            offset=str(command.offset),
+            quantity=lots,
+            price_type=str(command.price_type),
+            limit_price=Decimal("2990"),
+            status="FILLED",
+            filled_quantity=lots,
+            avg_fill_price=Decimal("2990"),
+        )
+        session.add(order)
+        await session.flush()
+        session.add(
+            models.Trade(
+                order_pk=order.id,
+                quantity=lots,
+                price=Decimal("2990"),
+                trade_id=f"SIM-{command.signal_id}-{seq}-{suffix}",
+                trade_date=datetime.now(UTC).strftime("%Y%m%d"),
+                ts=datetime.now(UTC),
+            )
+        )
+
+
 class FakeExecutor:
-    def __init__(self, *, completed: bool = True, raise_error: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        completed: bool = True,
+        raise_error: bool = False,
+        db: Database | None = None,
+    ) -> None:
         self._completed = completed
         self._raise = raise_error
+        self._db = db
+        self._seq = 0
         self.calls: list[OrderCommand] = []
 
-    async def execute(self, command: OrderCommand) -> Any:
+    async def execute(
+        self, command: OrderCommand, tick: Tick | None = None  # noqa: ARG002 - 协议签名
+    ) -> Any:
         self.calls.append(command)
         if self._raise:
             raise RuntimeError("boom")
         from futures_trading.trading.application.execution import ExecutionResult
 
-        return ExecutionResult(
+        result = ExecutionResult(
             requested=command.quantity,
             filled=command.quantity if self._completed else 1,
             remaining=(0 if self._completed else command.quantity - 1),
@@ -70,6 +145,12 @@ class FakeExecutor:
             avg_price=Decimal("3067"),
             completed=self._completed,
         )
+        if self._db is not None and result.filled > 0:
+            self._seq += 1
+            await _persist_simulated_protective_fill(
+                self._db, command, result.filled, seq=self._seq
+            )
+        return result
 
 
 def test_payload_to_command_roundtrip() -> None:
@@ -91,6 +172,167 @@ def test_payload_defaults_and_symbol_fallback() -> None:
     assert command.offset is Offset.OPEN
     assert command.price_type is PriceType.LIMIT
     assert command.limit_price is None
+
+
+def test_command_payload_roundtrip_preserves_protective_fields() -> None:
+    """P0-1：止损/止盈/移动止损字段必须经真实总线协议往返不丢失。"""
+    command = OrderCommand(
+        instance_id="manual",
+        contract="rb2701",
+        symbol="rb",
+        direction=Direction.LONG,
+        offset=Offset.OPEN,
+        quantity=Quantity(Decimal("2")),
+        price_type=PriceType.LIMIT,
+        limit_price=Price(Decimal("3067")),
+        signal_id="manual-p0-1",
+        account_id=7,
+        stop_loss_price=Price(Decimal("2950")),
+        take_profit_price=Price(Decimal("3150")),
+        trailing_mode="TICKS",
+        trail_distance=Decimal("5"),
+    )
+    restored = _payload_to_command(command_to_payload(command))
+    assert restored.stop_loss_price == Decimal("2950")
+    assert restored.take_profit_price == Decimal("3150")
+    assert restored.trailing_mode == "TICKS"
+    assert restored.trail_distance == Decimal("5")
+
+
+def _offline_gateway(bus: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """不连 CTP 的真实 CtpTradeGateway（submit/_on_trade 走真实适配器逻辑）。"""
+
+    class _AliveWorker:
+        exitcode = 0
+
+        def is_alive(self) -> bool:
+            return True
+
+    monkeypatch.setattr(adapters_module, "_load_ctp", lambda: (None, None))
+    gateway = adapters_module.CtpTradeGateway(adapters_module.CtpConfig(), bus)
+    gateway._worker = _AliveWorker()  # noqa: SLF001
+    gateway._cmd_queue = queue.Queue()  # noqa: SLF001
+    gateway._ready.set()  # noqa: SLF001
+    gateway._front_id = 1  # noqa: SLF001
+    gateway._session_id = 2  # noqa: SLF001
+    return gateway
+
+
+async def _seed_manual_account(db: Database) -> tuple[int, models.WebUser]:
+    async with db.session() as session:
+        user = models.WebUser(
+            username=f"p0-1-{datetime.now(UTC).timestamp()}",
+            password_hash=hash_password("password8"),
+            role="user",
+        )
+        session.add(user)
+        await session.flush()
+        account = models.TradeAccount(
+            owner_id=user.id,
+            name="p0-1",
+            broker_id="9999",
+            user_id=f"p0-1-{user.id}",
+            encrypted_password="x",
+            app_id="",
+            encrypted_auth_code="",
+            md_front="tcp://a",
+            trade_front="tcp://a",
+            is_active=True,
+        )
+        session.add(account)
+        await session.flush()
+        return int(account.id), models.WebUser(
+            id=user.id, username=user.username, password_hash="x", role="user"
+        )
+
+
+class _CaptureOrderBus:
+    def __init__(self) -> None:
+        self.published: list[dict[str, Any]] = []
+
+    async def publish_order_command(self, payload: dict[str, Any]) -> None:
+        self.published.append(payload)
+
+    async def close(self) -> None:
+        return None
+
+
+async def test_manual_protective_fields_survive_bus_to_fill_writer(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P0-1 端到端：手动单 → 总线协议 → CTP 适配器 → trade.fill → FillWriter → 保护单。"""
+    account_id, user = await _seed_manual_account(db)
+    order_bus = _CaptureOrderBus()
+    monkeypatch.setattr(manual_module, "database", db)
+    monkeypatch.setattr(account_service_module, "database", db)
+    monkeypatch.setattr(manual_module, "MessageBus", lambda *_a, **_kw: order_bus)
+
+    async def no_lock(**_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(manual_module, "ensure_no_locked_position", no_lock)
+    await manual_module.place_manual_order(
+        manual_module.ManualOrderIn(
+            contract="rb2701",
+            direction="LONG",
+            offset="OPEN",
+            quantity=2,
+            limit_price=Decimal("3067"),
+            stop_loss_price=Decimal("2950"),
+            take_profit_price=Decimal("3150"),
+            trailing_mode="TICKS",
+            trail_distance=Decimal("5"),
+        ),
+        user,
+    )
+    assert len(order_bus.published) == 1
+    command = _payload_to_command(order_bus.published[0])
+    assert command.stop_loss_price == Decimal("2950")
+    assert command.take_profit_price == Decimal("3150")
+    assert command.trailing_mode == "TICKS"
+    assert command.trail_distance == Decimal("5")
+
+    fill_bus = FakeBus()
+    gateway = _offline_gateway(_ScopedBus(fill_bus, account_id), monkeypatch)
+    order = gateway.submit(command)
+    assert gateway._protective[order.order_id]["stop_loss_price"] == Decimal("2950")  # noqa: SLF001
+
+    order_ref = gateway._order_refs[order.order_id]  # noqa: SLF001
+    await gateway._on_trade(  # noqa: SLF001
+        {
+            "OrderRef": order_ref,
+            "InstrumentID": "rb2701",
+            "Volume": "2",
+            "Price": "3067",
+            "TradeID": "P0-1-T1",
+            "TradeDate": "20261104",
+            "TradeTime": "10:00:00",
+            "Direction": "0",
+            "OffsetFlag": "0",
+        }
+    )
+    fills = [payload for channel, payload in fill_bus.published if channel == "trade.fill"]
+    assert len(fills) == 1
+    assert fills[0]["account_id"] == account_id
+    assert fills[0]["stop_loss_price"] == "2950"
+    assert fills[0]["take_profit_price"] == "3150"
+
+    monkeypatch.setattr(fill_writer_module, "database", db)
+    monkeypatch.setattr(po_service, "database", db)
+    assert await FillWriter().persist(fills[0]) is True
+
+    async with db.session() as session:
+        rows = (
+            await session.execute(
+                select(models.ProtectiveOrder).where(
+                    models.ProtectiveOrder.account_id == account_id
+                )
+            )
+        ).scalars().all()
+    assert {row.kind for row in rows} == {"STOP_LOSS", "TAKE_PROFIT"}
+    assert {row.trigger_price for row in rows} == {Decimal("2950"), Decimal("3150")}
+    assert {row.status for row in rows} == {"ARMED"}
+    assert {row.parent_order_id for row in rows} == {order.order_id}
 
 
 async def test_consume_orders_publishes_status() -> None:
@@ -140,9 +382,12 @@ async def test_dry_run_does_not_execute() -> None:
 
 
 class _RouterSession:
-    def __init__(self, account_id: int, *, reconciled: bool = True) -> None:
+    def __init__(
+        self, account_id: int, *, reconciled: bool = True, resync_complete: bool = True
+    ) -> None:
         self.account_id = account_id
         self.reconciled = reconciled
+        self.resync_complete = resync_complete
         self.active = True
         self.executed: list[OrderCommand] = []
 
@@ -190,12 +435,187 @@ async def test_account_router_rejects_missing_or_unreconciled() -> None:
         await router.execute(_payload_to_command({**PAYLOAD, "account_id": 7}))
 
 
+async def test_account_router_isolates_reconciled_state() -> None:
+    """W2-09：A 对账失败只拒绝 A，B 仍可按自身状态报单。"""
+    sessions = {7: _RouterSession(7, reconciled=False), 8: _RouterSession(8, reconciled=True)}
+    router = _AccountRouter(sessions, lambda _s: asyncio.sleep(0))
+    with pytest.raises(RuntimeError, match="交易账号 7 对账未通过"):
+        await router.execute(_payload_to_command({**PAYLOAD, "account_id": 7}))
+    await router.execute(_payload_to_command({**PAYLOAD, "account_id": 8}))
+    assert sessions[7].executed == []
+    assert len(sessions[8].executed) == 1
+
+
 async def test_account_router_rejects_draining_account() -> None:
     session = _RouterSession(7)
     session.active = False
     router = _AccountRouter({7: session}, lambda _s: asyncio.sleep(0))
     with pytest.raises(RuntimeError, match="已停用"):
         await router.execute(_payload_to_command({**PAYLOAD, "account_id": 7}))
+
+
+async def test_write_reconcile_status_uses_per_account_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """W2-09：状态写 trade:reconcile:<account_id>，不再用全局单键覆盖。"""
+    written: dict[str, str] = {}
+
+    class _FakeRedis:
+        async def set(self, key: str, value: str, ex: int | None = None) -> None:
+            written[key] = value
+            assert ex == 120
+
+        async def aclose(self) -> None:
+            return None
+
+    monkeypatch.setattr(
+        tg_module.redis_async, "from_url", lambda *_a, **_k: _FakeRedis()
+    )
+
+    class _Report:
+        ok = False
+
+        def to_dict(self) -> dict[str, Any]:
+            return {
+                "ok": False,
+                "checked_at": "2026-11-04T10:00:00+08:00",
+                "position_diffs": ["A"],
+                "order_diffs": [],
+                "trade_diffs": [],
+            }
+
+    await tg_module._write_reconcile_status(_Report(), account_id=7)  # noqa: SLF001
+    await tg_module._write_reconcile_status(  # noqa: SLF001
+        None, "柜台查询失败 ErrorID=9", account_id=8
+    )
+    assert tg_module.reconcile_key(7) in written
+    assert tg_module.reconcile_block_key(7) in written
+    assert written[tg_module.reconcile_block_key(7)] == "1"
+    assert tg_module.reconcile_key(8) in written
+    assert written[tg_module.reconcile_block_key(8)] == "1"
+    assert tg_module.RECONCILE_KEY not in written  # 不再写全局单键
+    assert "ErrorID=9" in written[tg_module.reconcile_key(8)]
+
+
+async def _seed_lock_position(db: Database, *, direction: str = "LONG") -> int:
+    from datetime import UTC, datetime
+
+    async with db.session() as session:
+        account = models.TradeAccount(
+            name="router-lock",
+            broker_id="9999",
+            user_id=f"router-lock-{datetime.now(UTC).timestamp()}",
+            encrypted_password="x",
+            app_id="",
+            encrypted_auth_code="",
+            md_front="tcp://a",
+            trade_front="tcp://a",
+        )
+        session.add(account)
+        await session.flush()
+        order = models.Order(
+            order_id=f"router-lock-{account.id}",
+            idempotency_key=f"router-lock-{account.id}",
+            account_id=account.id,
+            instance_id="i1",
+            contract="rb2701",
+            symbol="rb",
+            direction=direction,
+            offset="OPEN",
+            quantity=Decimal("2"),
+            price_type="LIMIT",
+            limit_price=Decimal("3000"),
+            status="SUBMITTED",
+            filled_quantity=Decimal("0"),
+            avg_fill_price=None,
+            order_ref="555",
+            front_id=9,
+            session_id=10,
+        )
+        session.add(order)
+        await session.flush()
+        # 锁仓/对账只关心持仓方向；另造一笔成交使本地投影有 2 手多仓
+        fill = models.Trade(
+            order_pk=order.id, quantity=Decimal("2"), price=Decimal("3000"),
+            ts=datetime.now(UTC),
+        )
+        session.add(fill)
+        return int(account.id)
+
+
+async def test_local_snapshot_returns_three_tuple(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """W1-04：_local_snapshot 必须带出 order_ref/front_id/session_id。"""
+    monkeypatch.setattr(tg_module, "database", db)
+    account_id = await _seed_lock_position(db)
+    _positions, orders, _trades = await tg_module._local_snapshot(account_id)
+    assert orders[0]["order_ref"] == "555"
+    assert orders[0]["front_id"] == 9
+    assert orders[0]["session_id"] == 10
+
+
+class _RestoreGateway:
+    def __init__(self) -> None:
+        self.restored: list[dict[str, Any]] = []
+
+    def restore_orders(self, rows: list[dict[str, Any]]) -> None:
+        self.restored.extend(rows)
+
+
+async def test_refresh_session_orders_restores_from_db(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """W1-03：重启后从 PG 恢复活动订单三件套（撤单不依赖纯内存）。"""
+    monkeypatch.setattr(tg_module, "database", db)
+    account_id = await _seed_lock_position(db)
+    gateway = TradeGateway([], dry_run=True)
+    try:
+        session = GatewaySession(
+            account_id=account_id,
+            owner_id=None,
+            user_id="u",
+            gateway=_RestoreGateway(),
+            executor=None,
+        )
+        await gateway._refresh_session_orders(session)  # noqa: SLF001
+        restored = session.gateway.restored  # type: ignore[attr-defined]
+        assert len(restored) == 1
+        assert restored[0]["order_ref"] == "555"
+        assert (restored[0]["front_id"], restored[0]["session_id"]) == (9, 10)
+    finally:
+        gateway._quote_redis.close()  # noqa: SLF001
+
+
+async def test_strategy_router_rejects_locked_open_and_allows_close(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """策略入口（trade_gateway 路由）同样禁止反向开仓，平仓放行。"""
+    monkeypatch.setattr(lock_guard, "database", db)
+
+    async def no_broker(_account_id: int):
+        return [], False
+
+    monkeypatch.setattr(lock_guard, "broker_positions", no_broker)
+    account_id = await _seed_lock_position(db)
+    session = _RouterSession(account_id)
+    router = _AccountRouter(
+        {account_id: session},
+        lambda _s: asyncio.sleep(0),
+        lock_check=_ensure_not_locked,
+    )
+    open_short = _payload_to_command(
+        {**PAYLOAD, "account_id": account_id, "direction": "SHORT", "offset": "OPEN"}
+    )
+    with pytest.raises(LockedPositionError, match="锁仓"):
+        await router.execute(open_short)
+    assert session.executed == []
+
+    close_short = _payload_to_command(
+        {**PAYLOAD, "account_id": account_id, "direction": "SHORT", "offset": "CLOSE"}
+    )
+    await router.execute(close_short)
+    assert session.executed[0].offset is Offset.CLOSE
 
 
 class _CaptureBus:
@@ -254,3 +674,3073 @@ async def test_deactivated_session_is_drained_before_stop(
         assert fake_gateway.stopped is True
     finally:
         gateway._quote_redis.close()
+
+
+# ---- W1-08 重启同步 ----
+
+_BEIJING = ZoneInfo("Asia/Shanghai")
+
+
+async def _seed_resync_account(
+    db: Database, *, user_id: str = "resync-user", trade_front: str = "tcp://a"
+) -> int:
+    async with db.session() as session:
+        account = models.TradeAccount(
+            name="resync-account",
+            broker_id="9999",
+            user_id=user_id,
+            encrypted_password="x",
+            app_id="",
+            encrypted_auth_code="",
+            md_front="tcp://a",
+            trade_front=trade_front,
+        )
+        session.add(account)
+        await session.flush()
+        return int(account.id)
+
+
+async def _wait_until(predicate: Any, *, timeout: float = 5.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("等待条件超时")
+
+
+def _account_snapshot(*, order_ref: str, trade_id: str) -> dict[str, Any]:
+    """单账号柜台快照（订单/成交/持仓一致，时间落在当前交易日）。"""
+    snapshot = _broker_snapshot()
+    snapshot["orders"][0]["OrderRef"] = order_ref
+    snapshot["trades"][0]["OrderRef"] = order_ref
+    snapshot["trades"][0]["TradeID"] = trade_id
+    return snapshot
+
+
+async def _seed_trade_with_date(
+    db: Database,
+    account_id: int,
+    *,
+    trade_date: str,
+    ts: datetime,
+    quantity: str = "2",
+    trade_id: str = "TR-OLD-DAY",
+) -> int:
+    """造一笔“柜台交易日 ≪ 本地自然日”的成交（复现 7x24 虚拟交易日）。"""
+    async with db.session() as session:
+        order = models.Order(
+            order_id=f"old-{trade_id}",
+            idempotency_key=f"old-{trade_id}",
+            account_id=account_id,
+            instance_id="manual",
+            contract="rb2701",
+            symbol="rb",
+            direction="LONG",
+            offset="OPEN",
+            quantity=Decimal(quantity),
+            price_type="LIMIT",
+            limit_price=Decimal("3000"),
+            status="FILLED",
+            filled_quantity=Decimal(quantity),
+            avg_fill_price=Decimal("3000"),
+        )
+        session.add(order)
+        await session.flush()
+        session.add(
+            models.Trade(
+                order_pk=order.id,
+                quantity=Decimal(quantity),
+                price=Decimal("3000"),
+                trade_id=trade_id,
+                trade_date=trade_date,
+                ts=ts,
+            )
+        )
+        return int(order.id)
+
+
+async def _seed_unidentified_trade(
+    db: Database, account_id: int, *, ts: datetime
+) -> int:
+    """Wave 1-A 之前的旧成交：trade_date/trade_id 都为空。"""
+    async with db.session() as session:
+        order = models.Order(
+            order_id=f"legacy-{ts.timestamp()}",
+            idempotency_key=f"legacy-{ts.timestamp()}",
+            account_id=account_id,
+            instance_id="manual",
+            contract="rb2701",
+            symbol="rb",
+            direction="LONG",
+            offset="OPEN",
+            quantity=Decimal("1"),
+            price_type="LIMIT",
+            limit_price=Decimal("3000"),
+            status="FILLED",
+            filled_quantity=Decimal("1"),
+            avg_fill_price=Decimal("3000"),
+        )
+        session.add(order)
+        await session.flush()
+        session.add(
+            models.Trade(
+                order_pk=order.id,
+                quantity=Decimal("1"),
+                price=Decimal("3000"),
+                ts=ts,
+            )
+        )
+        return int(order.id)
+
+
+def _old_trade_day() -> tuple[str, datetime]:
+    """两天前的柜台交易日 + 北京时间 16:36（属于该交易日的日盘）。"""
+    day = (datetime.now(_BEIJING) - timedelta(days=2)).date()
+    return (
+        day.strftime("%Y%m%d"),
+        datetime(day.year, day.month, day.day, 16, 36, tzinfo=_BEIJING).astimezone(UTC),
+    )
+
+
+def _broker_snapshot() -> dict[str, Any]:
+    """柜台快照：重启期间出现的外部订单 + 成交 + 持仓（订单/成交一致）。
+
+    成交时间固定落在“当前交易日”内（21:00 界起点 + 1 小时），避免测试
+    在 21:00 前后因今昨仓口径变化而假失败。
+    """
+    from futures_trading.trading.application.projections import trading_day_start
+
+    moment = (
+        trading_day_start(datetime.now(UTC)) + timedelta(hours=1)
+    ).astimezone(_BEIJING)
+    trade_date = moment.strftime("%Y%m%d")
+    return {
+        "positions": [
+            {
+                "InstrumentID": "rb2701",
+                "PosiDirection": "2",
+                "Position": "2",
+                "TodayPosition": "2",
+                "YdPosition": "0",
+            }
+        ],
+        "orders": [
+            {
+                "OrderRef": "101",
+                "InstrumentID": "rb2701",
+                "OrderStatus": "0",
+                "OrderSubmitStatus": "0",
+                "StatusMsg": "",
+                "VolumeTotalOriginal": "2",
+                "VolumeTraded": "2",
+                "Direction": "0",
+                "CombOffsetFlag": "0",
+                "LimitPrice": "3067",
+                "FrontID": "1",
+                "SessionID": "2",
+            }
+        ],
+        "trades": [
+            {
+                "OrderRef": "101",
+                "InstrumentID": "rb2701",
+                "TradeID": "TR-1",
+                "Volume": "2",
+                "Price": "3067",
+                "Direction": "0",
+                "OffsetFlag": "0",
+                "TradeDate": trade_date,
+                "TradeTime": moment.strftime("%H:%M:%S"),
+            }
+        ],
+    }
+
+
+class _ResyncGateway:
+    """重启同步用 gateway 替身（只提供查询/代理接口）。"""
+
+    def __init__(self, snapshot: dict[str, Any] | Exception, *, epoch: int = 2) -> None:
+        self._snapshot = snapshot
+        self.session_epoch = epoch
+        self.ready = True
+
+    async def start(self) -> None:
+        return None
+
+    async def stop(self) -> None:
+        return None
+
+    async def reconciliation_snapshot(self) -> dict[str, Any]:
+        if isinstance(self._snapshot, Exception):
+            raise self._snapshot
+        return self._snapshot
+
+    def account_snapshot(self) -> dict[str, Any]:
+        return {"Available": "100000"}
+
+    def restore_orders(self, rows: list[dict[str, Any]]) -> None:
+        self.restored = rows
+
+    def position_snapshot(self) -> list[dict[str, Any]]:
+        if isinstance(self._snapshot, Exception):
+            raise self._snapshot
+        return list(self._snapshot.get("positions") or [])
+
+
+async def _silence_redis(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def noop(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(tg_module, "_write_reconcile_status", noop)
+    monkeypatch.setattr(tg_module, "_write_broker_positions", noop)
+
+
+async def test_restart_resync_applies_snapshot_then_reconciles(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """W1-08：先 fail-closed → 应用 ORDER/TRADE 快照 → 对账通过后恢复 true。"""
+    monkeypatch.setattr(tg_module, "database", db)
+    monkeypatch.setattr(broker_sync_module, "database", db)
+    await _silence_redis(monkeypatch)
+    account_id = await _seed_resync_account(db)
+    gateway = TradeGateway([], dry_run=True)
+    fake = _ResyncGateway(_broker_snapshot())
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=None,
+        user_id="u",
+        gateway=fake,
+        executor=None,
+        reconciled=True,  # 旧会话的结论：重启后不得沿用
+        epoch=1,
+    )
+    try:
+        await gateway._resync_session(session)  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()
+
+    assert session.reconciled is True
+    assert session.resync_complete is True
+    assert session.epoch == 2
+    async with db.session() as db_session:
+        orders = (await db_session.execute(select(models.Order))).scalars().all()
+        trades = (await db_session.execute(select(models.Trade))).scalars().all()
+    assert len(orders) == 1
+    order = orders[0]
+    assert order.order_id == "ctp:1:2:101"  # 外部终端订单也能在本地出现
+    assert order.account_id == account_id
+    assert order.quantity == Decimal("2")
+    assert order.filled_quantity == Decimal("2")
+    assert order.status == "FILLED"
+    assert len(trades) == 1
+    assert trades[0].trade_id == "TR-1"
+    assert trades[0].quantity == Decimal("2")
+
+    # 再同步一次：trade_id 幂等，不新增行、状态不回退
+    await gateway._resync_session(session)  # noqa: SLF001
+    async with db.session() as db_session:
+        trade_count = (
+            await db_session.execute(select(func.count()).select_from(models.Trade))
+        ).scalar_one()
+        order = (await db_session.execute(select(models.Order))).scalars().one()
+    assert trade_count == 1
+    assert order.filled_quantity == Decimal("2")
+    assert order.status == "FILLED"
+
+    # 更旧的柜台快照（SUBMITTED/成交量 1）不能让本地状态/累计量回退
+    stale = _broker_snapshot()
+    stale["orders"][0].update({"OrderStatus": "2", "VolumeTraded": "1"})
+    await broker_sync_module.apply_broker_snapshot(stale, account_id=account_id)
+    async with db.session() as db_session:
+        order = (await db_session.execute(select(models.Order))).scalars().one()
+    assert order.status == "FILLED"
+    assert order.filled_quantity == Decimal("2")
+
+    # 停机期间柜台撤单也能补齐（挂单 → 撤单）
+    placeholder = {
+        "positions": [],
+        "orders": [
+            {
+                "OrderRef": "102",
+                "InstrumentID": "rb2701",
+                "OrderStatus": "2",
+                "OrderSubmitStatus": "0",
+                "StatusMsg": "",
+                "VolumeTotalOriginal": "1",
+                "VolumeTraded": "0",
+                "Direction": "0",
+                "CombOffsetFlag": "0",
+                "LimitPrice": "3100",
+                "FrontID": "1",
+                "SessionID": "2",
+            }
+        ],
+        "trades": [],
+    }
+    await broker_sync_module.apply_broker_snapshot(placeholder, account_id=account_id)
+    placeholder["orders"][0].update({"OrderStatus": "4", "OrderSubmitStatus": "1"})
+    await broker_sync_module.apply_broker_snapshot(placeholder, account_id=account_id)
+    async with db.session() as db_session:
+        cancelled = (
+            await db_session.execute(
+                select(models.Order).where(models.Order.order_id == "ctp:1:2:102")
+            )
+        ).scalars().one()
+    assert cancelled.status == "CANCELLED"
+    assert cancelled.filled_quantity == Decimal("0")
+
+
+async def test_restart_resync_query_timeout_keeps_fail_closed(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """查询超时不能当“柜台无数据”：保持 reconciled=False，不写脏数据。"""
+    monkeypatch.setattr(tg_module, "database", db)
+    monkeypatch.setattr(broker_sync_module, "database", db)
+    await _silence_redis(monkeypatch)
+    account_id = await _seed_resync_account(db)
+    gateway = TradeGateway([], dry_run=True)
+    fake = _ResyncGateway(TimeoutError("柜台查询超时"))
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=None,
+        user_id="u",
+        gateway=fake,
+        executor=None,
+        reconciled=True,
+        epoch=1,
+    )
+    try:
+        await gateway._resync_session(session)  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()
+    assert session.reconciled is False
+    assert session.resync_complete is False
+    async with db.session() as db_session:
+        count = (
+            await db_session.execute(select(func.count()).select_from(models.Order))
+        ).scalar_one()
+    assert count == 0
+
+
+async def test_reconcile_query_error_fail_closed_then_recovers(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """W2-08：查询 ErrorID!=0 时保持阻断；下一次成功才恢复 reconciled。"""
+    monkeypatch.setattr(tg_module, "database", db)
+    await _silence_redis(monkeypatch)
+    account_id = await _seed_resync_account(db)
+    captured: list[tuple[object, str | None, int | None]] = []
+
+    async def _capture(report: object, error: str | None = None, *, account_id=None) -> None:
+        captured.append((report, error, account_id))
+
+    monkeypatch.setattr(tg_module, "_write_reconcile_status", _capture)
+
+    class _FlakyGateway:
+        session_epoch = 5
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def reconciliation_snapshot(self) -> dict[str, Any]:
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("柜台查询失败 query_order ErrorID=7 查询权限不足")
+            return {"positions": [], "orders": [], "trades": []}
+
+        def account_snapshot(self) -> dict[str, Any]:
+            return {"Balance": "100000", "Available": "90000"}
+
+    fake = _FlakyGateway()
+    gateway = TradeGateway([], dry_run=True)
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=None,
+        user_id="u",
+        gateway=fake,
+        executor=None,
+        reconciled=False,
+        epoch=5,
+        resync_complete=True,
+    )
+    try:
+        await gateway._reconcile_session(session)  # noqa: SLF001
+        assert session.reconciled is False
+        assert captured[-1][2] == account_id
+        assert "ErrorID=7" in str(captured[-1][1])
+        assert captured[-1][0] is None
+        await gateway._reconcile_session(session)  # noqa: SLF001
+        assert session.reconciled is True
+        assert captured[-1][0] is not None
+        assert captured[-1][0].ok is True  # type: ignore[attr-defined]
+    finally:
+        gateway._quote_redis.close()
+    async with db.session() as db_session:
+        assert (
+            await db_session.execute(select(func.count()).select_from(models.Order))
+        ).scalar_one() == 0
+        assert (
+            await db_session.execute(select(func.count()).select_from(models.Trade))
+        ).scalar_one() == 0
+
+
+async def test_settlement_session_equity_uses_balance(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """W2-05：日终结算快照 equity 取 Balance，不取 Available；按账号落库。"""
+    monkeypatch.setattr(tg_module, "database", db)
+    monkeypatch.setattr(settlement_module, "database", db)
+    monkeypatch.setattr(tg_module, "should_snapshot", lambda _now: True)
+    account_id = await _seed_resync_account(db)
+
+    class _SettlementGateway:
+        session_epoch = 1
+
+        async def reconciliation_snapshot(self) -> dict[str, Any]:
+            return {"positions": [], "orders": [], "trades": []}
+
+        def balance_snapshot(self) -> Decimal:
+            return Decimal("123456.78")
+
+        def account_snapshot(self) -> dict[str, Any]:
+            return {"Balance": "123456.78", "Available": "80000.00"}
+
+    gateway = TradeGateway([], dry_run=True)
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=None,
+        user_id="u",
+        gateway=_SettlementGateway(),
+        executor=None,
+        reconciled=True,
+    )
+    try:
+        await gateway._settlement_session(session)  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()
+    async with db.session() as db_session:
+        row = (await db_session.execute(select(models.Settlement))).scalars().one()
+    assert row.account_id == account_id
+    assert row.source == f"ctp:{account_id}"
+    assert row.diff_summary["equity"] == "123456.78"
+
+
+async def test_router_rejects_old_reconciled_after_session_restart() -> None:
+    """worker 重启后（epoch 变化）旧 reconciled=true 不得放行新单。"""
+    session = _RouterSession(7)
+    session.gateway = type("_EpochGateway", (), {"session_epoch": 2})()
+    session.epoch = 1
+    router = _AccountRouter({7: session}, lambda _s: asyncio.sleep(0))
+    with pytest.raises(RuntimeError, match="会话已重建"):
+        await router.execute(_payload_to_command({**PAYLOAD, "account_id": 7}))
+    assert session.executed == []
+    assert session.reconciled is False  # 旧结论被撤销
+    assert session.resync_complete is False  # 保护单不得再用旧投影
+
+
+# ---- W1-09 保护单与对账解耦 ----
+
+
+class _ProtectiveGateway:
+    def __init__(
+        self, *, total: str | int = "3", today: str | int | None = None, yesterday: str | int = "0"
+    ) -> None:
+        self._total = str(total)
+        self._today = str(total if today is None else today)
+        self._yesterday = str(yesterday)
+
+    def position_snapshot(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "InstrumentID": "rb2701",
+                "PosiDirection": "2",
+                "Position": self._total,
+                "TodayPosition": self._today,
+                "YdPosition": self._yesterday,
+            }
+        ]
+
+
+async def _seed_protective(
+    db: Database,
+    *,
+    quantity: str = "2",
+    instance_id: str | None = None,
+    parent_order_id: str | None = None,
+    status: str = "ARMED",
+    protective_id: str = "po-w1-09",
+) -> tuple[int, int]:
+    async with db.session() as session:
+        user = models.WebUser(
+            username=f"w1-09-{datetime.now(UTC).timestamp()}",
+            password_hash=hash_password("password8"),
+            role="user",
+        )
+        session.add(user)
+        await session.flush()
+        account = models.TradeAccount(
+            owner_id=user.id,
+            name="w1-09",
+            broker_id="9999",
+            user_id="w1-09",
+            encrypted_password="x",
+            app_id="",
+            encrypted_auth_code="",
+            md_front="tcp://a",
+            trade_front="tcp://a",
+        )
+        session.add(account)
+        await session.flush()
+        session.add(
+            models.ProtectiveOrder(
+                protective_id=protective_id,
+                owner_id=user.id,
+                account_id=account.id,
+                instance_id=instance_id,
+                parent_order_id=parent_order_id,
+                contract="rb2701",
+                symbol="rb",
+                position_direction="LONG",
+                kind="STOP_LOSS",
+                trigger_price=Decimal("3000"),
+                trigger_when="LTE",
+                quantity=Decimal(quantity),
+                status=status,
+            )
+        )
+        return int(user.id), int(account.id)
+
+
+async def _seed_parent_fill(
+    db: Database,
+    *,
+    account_id: int,
+    order_id: str,
+    quantity: str = "6",
+    filled: str = "6",
+    contract: str = "rb2701",
+) -> None:
+    """父开仓单 + 成交投影（用于保护单本单剩余量口径）。"""
+    async with db.session() as session:
+        order = models.Order(
+            order_id=order_id,
+            idempotency_key=order_id,
+            account_id=account_id,
+            instance_id="manual",
+            contract=contract,
+            symbol="".join(ch for ch in contract if not ch.isdigit()),
+            direction="LONG",
+            offset="OPEN",
+            quantity=Decimal(quantity),
+            price_type="LIMIT",
+            limit_price=Decimal("3000"),
+            status="FILLED" if Decimal(filled) >= Decimal(quantity) else "PARTIAL",
+            filled_quantity=Decimal(filled),
+            avg_fill_price=Decimal("3000"),
+        )
+        session.add(order)
+        await session.flush()
+        if Decimal(filled) > 0:
+            session.add(
+                models.Trade(
+                    order_pk=order.id,
+                    quantity=Decimal(filled),
+                    price=Decimal("3000"),
+                    trade_id=f"TR-{order_id}",
+                    trade_date=datetime.now(UTC).strftime("%Y%m%d"),
+                    ts=datetime.now(UTC),
+                )
+            )
+
+
+async def _seed_protective_close(
+    db: Database,
+    *,
+    account_id: int,
+    protective_id: str,
+    quantity: str,
+    order_ref: str | None = None,
+    status: str = "FILLED",
+) -> None:
+    """本保护单历史平仓成交（signal_id=protective-{id}）。"""
+    suffix = uuid4().hex[:8]
+    async with db.session() as session:
+        order = models.Order(
+            order_id=f"close-{protective_id}-{suffix}",
+            idempotency_key=f"close-{protective_id}-{suffix}",
+            account_id=account_id,
+            instance_id="protective",
+            signal_id=f"protective-{protective_id}",
+            contract="rb2701",
+            symbol="rb",
+            direction="SHORT",
+            offset="CLOSE_TODAY",
+            quantity=Decimal(quantity),
+            price_type="LIMIT",
+            limit_price=Decimal("2990"),
+            status=status,
+            filled_quantity=Decimal(quantity) if status == "FILLED" else Decimal("0"),
+            order_ref=order_ref,
+        )
+        session.add(order)
+        await session.flush()
+        if status == "FILLED":
+            session.add(
+                models.Trade(
+                    order_pk=order.id,
+                    quantity=Decimal(quantity),
+                    price=Decimal("2990"),
+                    trade_id=f"TR-CLOSE-{protective_id}-{suffix}",
+                    trade_date=datetime.now(UTC).strftime("%Y%m%d"),
+                    ts=datetime.now(UTC),
+                )
+            )
+
+
+async def _seed_residual_order(
+    db: Database,
+    *,
+    account_id: int,
+    protective_id: str,
+    order_ref: str = "9001",
+    status: str = "SUBMITTED",
+) -> str:
+    order_id = f"residual-{protective_id}-{uuid4().hex[:8]}"
+    async with db.session() as session:
+        session.add(
+            models.Order(
+                order_id=order_id,
+                idempotency_key=order_id,
+                account_id=account_id,
+                instance_id="protective",
+                signal_id=f"protective-{protective_id}",
+                contract="rb2701",
+                symbol="rb",
+                direction="SHORT",
+                offset="CLOSE_TODAY",
+                quantity=Decimal("1"),
+                price_type="LIMIT",
+                limit_price=Decimal("2990"),
+                status=status,
+                filled_quantity=Decimal("0"),
+                order_ref=order_ref,
+            )
+        )
+    return order_id
+
+
+async def test_protective_triggers_when_reconciled_false_and_is_idempotent(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """W1-09：对账失败时保护单仍触发；重复 tick 不重复平仓；普通开仓仍被拒。"""
+    monkeypatch.setattr(po_service, "database", db)
+    owner_id, account_id = await _seed_protective(db)
+    executor = FakeExecutor(db=db)
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=owner_id,
+        user_id="u",
+        gateway=_ProtectiveGateway(),
+        executor=executor,
+        reconciled=False,  # 对账失败
+        active=True,
+    )
+    gateway = TradeGateway([], dry_run=True)
+    monkeypatch.setattr(
+        gateway,
+        "_tick_from_snapshot",
+        lambda _contract: Tick(
+            symbol="rb",
+            ts=datetime.now(UTC),
+            last_price=Price(Decimal("2990")),
+            volume=Quantity(Decimal("1")),
+        ),
+    )
+    try:
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001  # 重复 tick
+    finally:
+        gateway._quote_redis.close()
+
+    assert len(executor.calls) == 1
+    command = executor.calls[0]
+    assert command.account_id == account_id
+    assert command.quantity == Decimal("2")  # 保护单剩余量
+    assert command.direction is Direction.SHORT
+    assert command.offset is Offset.CLOSE_TODAY
+    async with db.session() as db_session:
+        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
+    assert row.status == "FILLED"
+    assert row.executed_order_id == "protective-po-w1-09"
+
+    # 解耦只针对保护单：同一 session 的普通开仓仍被对账门控拒绝
+    router = _AccountRouter({account_id: session}, lambda _s: asyncio.sleep(0))
+    with pytest.raises(RuntimeError, match="对账未通过"):
+        await router.execute(
+            _payload_to_command(
+                {**PAYLOAD, "account_id": account_id, "direction": "LONG", "offset": "OPEN"}
+            )
+        )
+    assert len(executor.calls) == 1
+
+
+async def _seed_instance_fill(
+    db: Database,
+    *,
+    instance_id: str,
+    quantity: str = "2",
+    contract: str = "rb2701",
+    account_id: int | None = None,
+) -> None:
+    async with db.session() as session:
+        order = models.Order(
+            order_id=f"seed-{instance_id}",
+            idempotency_key=f"seed-{instance_id}",
+            account_id=account_id,
+            instance_id=instance_id,
+            contract=contract,
+            symbol="".join(ch for ch in contract if not ch.isdigit()),
+            direction="LONG",
+            offset="OPEN",
+            quantity=Decimal(quantity),
+            price_type="LIMIT",
+            limit_price=Decimal("3000"),
+            status="FILLED",
+            filled_quantity=Decimal(quantity),
+            avg_fill_price=Decimal("3000"),
+        )
+        session.add(order)
+        await session.flush()
+        session.add(
+            models.Trade(
+                order_pk=order.id,
+                quantity=Decimal(quantity),
+                price=Decimal("3000"),
+                ts=datetime.now(UTC),
+            )
+        )
+
+
+class _FailingProtectiveGateway:
+    def position_snapshot(self) -> list[dict[str, Any]]:
+        raise TimeoutError("柜台持仓查询超时")
+
+
+async def test_protective_instance_waits_for_resync_then_triggers_when_reconciled_false(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P0-5：重连同步未完成不得误标 REJECTED；同步完成且对账失败仍须触发。"""
+    monkeypatch.setattr(po_service, "database", db)
+    monkeypatch.setattr(tg_module, "database", db)
+    owner_id, account_id = await _seed_protective(
+        db, instance_id="inst-resync", quantity="2"
+    )
+    executor = FakeExecutor(db=db)
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=owner_id,
+        user_id="u",
+        gateway=_ProtectiveGateway(),
+        executor=executor,
+        reconciled=False,
+        resync_complete=False,
+        active=True,
+    )
+    gateway = TradeGateway([], dry_run=True)
+    monkeypatch.setattr(
+        gateway,
+        "_tick_from_snapshot",
+        lambda _contract: Tick(
+            symbol="rb",
+            ts=datetime.now(UTC),
+            last_price=Price(Decimal("2990")),
+            volume=Quantity(Decimal("1")),
+        ),
+    )
+    try:
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        async with db.session() as db_session:
+            row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
+        assert executor.calls == []
+        assert row.status == "ARMED"  # 同步未完成：延后，不得 REJECTED
+
+        # 重连同步完成（本地 trades 已补拉）且对账仍失败 → 保护单必须触发
+        await _seed_instance_fill(db, instance_id="inst-resync", quantity="2")
+        session.resync_complete = True
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001  # 重复 tick
+    finally:
+        gateway._quote_redis.close()
+
+    assert len(executor.calls) == 1
+    assert executor.calls[0].quantity == Decimal("2")
+    assert executor.calls[0].direction is Direction.SHORT
+    assert executor.calls[0].offset is Offset.CLOSE_TODAY
+    async with db.session() as db_session:
+        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
+    assert row.status == "FILLED"
+    assert row.executed_order_id == "protective-po-w1-09"
+
+
+async def test_protective_position_query_failure_delays_instead_of_rejecting(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P0-5：柜台持仓查询失败时延后，不得把 ARMED 标成无持仓 REJECTED。"""
+    monkeypatch.setattr(po_service, "database", db)
+    owner_id, account_id = await _seed_protective(db, quantity="2")
+    executor = FakeExecutor()
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=owner_id,
+        user_id="u",
+        gateway=_FailingProtectiveGateway(),
+        executor=executor,
+        reconciled=False,
+        resync_complete=True,
+        active=True,
+    )
+    gateway = TradeGateway([], dry_run=True)
+    monkeypatch.setattr(
+        gateway,
+        "_tick_from_snapshot",
+        lambda _contract: Tick(
+            symbol="rb",
+            ts=datetime.now(UTC),
+            last_price=Price(Decimal("2990")),
+            volume=Quantity(Decimal("1")),
+        ),
+    )
+    try:
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()
+    assert executor.calls == []
+    async with db.session() as db_session:
+        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
+    assert row.status == "ARMED"
+    assert row.error is None
+
+
+async def test_sync_sessions_runs_full_resync_on_first_connect(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """W1-08：网关进程重启后首次连接也要补拉快照（不只是周期对账）。"""
+    monkeypatch.setattr(tg_module, "database", db)
+    monkeypatch.setattr(broker_sync_module, "database", db)
+    await _silence_redis(monkeypatch)
+    account_id = await _seed_resync_account(db)
+    fake_gateway = _ResyncGateway(_broker_snapshot(), epoch=1)
+
+    import futures_trading.trading.infrastructure.ctp.adapters as adapters_module
+
+    monkeypatch.setattr(
+        adapters_module, "CtpTradeGateway", lambda *_a, **_kw: fake_gateway
+    )
+    gateway = TradeGateway([], dry_run=True)
+
+    async def active_configs() -> list[dict[str, Any]]:
+        return [
+            {
+                "account_id": account_id,
+                "owner_id": None,
+                "user_id": "resync-user",
+                "broker_id": "9999",
+                "password": "x",
+                "app_id": "",
+                "auth_code": "",
+                "md_front": "tcp://a",
+                "trade_front": "tcp://a",
+            }
+        ]
+
+    sessions: dict[int, GatewaySession] = {}
+    monkeypatch.setattr(gateway, "_active_configs", active_configs)
+    try:
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()
+    assert account_id in sessions
+    assert sessions[account_id].reconciled is True
+    assert sessions[account_id].epoch == 1
+    async with db.session() as db_session:
+        orders = (await db_session.execute(select(models.Order))).scalars().all()
+        trades = (await db_session.execute(select(models.Trade))).scalars().all()
+    assert [order.order_id for order in orders] == ["ctp:1:2:101"]
+    assert [trade.trade_id for trade in trades] == ["TR-1"]
+
+
+# ---- P1-2：启动窗口先订阅再连 CTP ----
+
+
+class _LiveBus:
+    """可动态投递的消息总线替身（模拟 Redis pub/sub，无回放）。"""
+
+    def __init__(self) -> None:
+        self._subscribers: dict[str, list[asyncio.Queue[tuple[str, dict[str, Any]]]]] = {}
+        self.published: list[tuple[str, dict[str, Any]]] = []
+
+    async def subscribe(self, *channels: str):
+        queue: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue()
+        for channel in channels:
+            self._subscribers.setdefault(channel, []).append(queue)
+        try:
+            while True:
+                yield await queue.get()
+        finally:
+            for channel in channels:
+                if queue in self._subscribers.get(channel, []):
+                    self._subscribers[channel].remove(queue)
+
+    async def publish(self, channel: str, payload: dict[str, Any]) -> None:
+        self.published.append((channel, payload))
+        for subscriber in list(self._subscribers.get(channel, [])):
+            subscriber.put_nowait((channel, payload))
+
+    async def close(self) -> None:
+        return None
+
+
+class _SessionStopGateway:
+    session_epoch = 0
+
+    async def stop(self) -> None:
+        return None
+
+
+async def test_order_consumer_starts_before_ctp_connect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P1-2：先启动 trade.order 消费者再连接 CTP；启动窗口指令不被丢弃。"""
+    gateway = TradeGateway([], dry_run=False)
+    events: list[str] = []
+    executor = FakeExecutor()
+
+    async def no_prepare(_symbol: str) -> None:
+        return None
+
+    async def no_refresh(_session: Any) -> None:
+        return None
+
+    async def no_lock(_command: Any) -> None:
+        return None
+
+    monkeypatch.setattr(gateway, "_ensure_symbol", no_prepare)
+    monkeypatch.setattr(gateway, "_refresh_session_orders", no_refresh)
+    monkeypatch.setattr(tg_module, "_ensure_not_locked", no_lock)
+    monkeypatch.setattr(tg_module, "MessageBus", _LiveBus)
+
+    original_consume = tg_module._consume_orders
+
+    async def marked_consumer(*args: Any, **kwargs: Any) -> None:
+        events.append("consumer_start")
+        await original_consume(*args, **kwargs)
+
+    monkeypatch.setattr(tg_module, "_consume_orders", marked_consumer)
+
+    session = GatewaySession(
+        account_id=7,
+        owner_id=None,
+        user_id="u",
+        gateway=_SessionStopGateway(),
+        executor=executor,
+        reconciled=True,
+        resync_complete=True,
+        epoch=0,
+    )
+
+    async def fake_sync(
+        sessions: dict[int, GatewaySession],
+        _instruments: dict[str, Any],
+        _tick_provider: Any,
+        bus: Any,
+    ) -> None:
+        # 让已创建的消费任务先订阅（真实 _sync_sessions 首行就是 await DB/CTP）
+        await asyncio.sleep(0)
+        events.append("sync_start")
+        sessions[7] = session
+        # 模拟“连接/重启同步尚未完成”的启动窗口内到达的报单
+        await bus.publish(
+            tg_module.ORDER_CHANNEL, {**PAYLOAD, "account_id": 7}
+        )
+        for _ in range(200):
+            if executor.calls:
+                break
+            await asyncio.sleep(0.01)
+        raise RuntimeError("stop-after-startup-window")
+
+    monkeypatch.setattr(gateway, "_sync_sessions", fake_sync)
+    with pytest.raises(RuntimeError, match="stop-after-startup-window"):
+        await gateway._run()
+
+    assert events.index("consumer_start") < events.index("sync_start")
+    assert len(executor.calls) == 1  # 启动窗口的 trade.order 已被消费
+    assert executor.calls[0].contract == "rb2701"
+
+
+# ---- 新 P0-1：resync 门控不得被周期对账绕过 ----
+
+
+class _FlakyResyncGateway:
+    """按顺序返回快照/异常的重连同步网关替身。"""
+
+    def __init__(self, snapshots: list[Any], *, epoch: int = 2) -> None:
+        self._snapshots = list(snapshots)
+        self.session_epoch = epoch
+        self.ready = True
+        self.snapshot_calls = 0
+        self.restored: list[dict[str, Any]] = []
+
+    async def reconciliation_snapshot(self) -> dict[str, Any]:
+        self.snapshot_calls += 1
+        item = (
+            self._snapshots.pop(0)
+            if len(self._snapshots) > 1
+            else self._snapshots[0]
+        )
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    def account_snapshot(self) -> dict[str, Any]:
+        return {"Available": "100000"}
+
+    def restore_orders(self, rows: list[dict[str, Any]]) -> None:
+        self.restored = rows
+
+    def position_snapshot(self) -> list[dict[str, Any]]:
+        return []
+
+
+def _consistent_snapshot(*, contract: str = "rb2701", quantity: str = "2") -> dict[str, Any]:
+    """与本地 seed（2 手多仓、今日成交）一致的柜台快照（周期对账会 ok）。"""
+    trade_date = datetime.now(_BEIJING).strftime("%Y%m%d")
+    return {
+        "positions": [
+            {
+                "InstrumentID": contract,
+                "PosiDirection": "2",
+                "Position": quantity,
+                "TodayPosition": quantity,
+                "YdPosition": "0",
+            }
+        ],
+        "orders": [],
+        "trades": [
+            {
+                "OrderRef": "999",
+                "InstrumentID": contract,
+                "TradeID": "TR-CONSISTENT",
+                "Volume": quantity,
+                "Price": "3000",
+                "Direction": "0",
+                "OffsetFlag": "0",
+                "TradeDate": trade_date,
+                "TradeTime": "10:00:00",
+            }
+        ],
+    }
+
+
+async def test_failed_resync_blocks_periodic_reconcile_and_protective_stays_armed(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """新 P0-1：resync 失败后即使周期对账本可成功，也不得放行新开仓；
+    策略保护单必须保持 ARMED（延后而非 REJECTED），等待 resync 重试。"""
+    monkeypatch.setattr(tg_module, "database", db)
+    monkeypatch.setattr(broker_sync_module, "database", db)
+    monkeypatch.setattr(po_service, "database", db)
+    await _silence_redis(monkeypatch)
+    owner_id, account_id = await _seed_protective(
+        db, instance_id="inst-p0-1", quantity="2"
+    )
+    await _seed_instance_fill(
+        db, instance_id="inst-p0-1", quantity="2", account_id=account_id
+    )
+    fake = _FlakyResyncGateway(
+        [TimeoutError("柜台查询超时"), _consistent_snapshot()], epoch=2
+    )
+    executor = FakeExecutor()
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=owner_id,
+        user_id="u",
+        gateway=fake,
+        executor=executor,
+        reconciled=False,
+        epoch=2,
+        resync_complete=False,
+        active=True,
+    )
+    gateway = TradeGateway([], dry_run=True)
+    monkeypatch.setattr(
+        gateway,
+        "_tick_from_snapshot",
+        lambda _contract: Tick(
+            symbol="rb",
+            ts=datetime.now(UTC),
+            last_price=Price(Decimal("2990")),
+            volume=Quantity(Decimal("1")),
+        ),
+    )
+    try:
+        assert await gateway._resync_session(session) is False  # noqa: SLF001
+        assert session.resync_complete is False
+        calls_before = fake.snapshot_calls
+        # 周期对账（60s）不得查询/放行：resync_complete=False 时直接 fail-closed
+        await gateway._reconcile_session(session)  # noqa: SLF001
+        assert fake.snapshot_calls == calls_before
+        assert session.reconciled is False
+        assert session.resync_complete is False
+        # 保护单：同步未完成时延后，保持 ARMED（不得 REJECTED）
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()
+
+    assert executor.calls == []
+    async with db.session() as db_session:
+        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
+    assert row.status == "ARMED"
+    assert row.error is None
+
+    # 普通新开仓仍被拒绝
+    router = _AccountRouter({account_id: session}, lambda _s: asyncio.sleep(0))
+    with pytest.raises(RuntimeError, match="对账未通过"):
+        await router.execute(
+            _payload_to_command(
+                {**PAYLOAD, "account_id": account_id, "direction": "LONG", "offset": "OPEN"}
+            )
+        )
+    assert executor.calls == []
+
+
+async def test_failed_resync_retries_until_success_and_router_allows(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """新 P0-1：resync 失败后按退避自动重试；重试成功恢复放行。"""
+    monkeypatch.setattr(tg_module, "database", db)
+    monkeypatch.setattr(broker_sync_module, "database", db)
+    await _silence_redis(monkeypatch)
+    monkeypatch.setattr(tg_module, "RESYNC_BACKOFF_SECONDS", 0.01)
+    account_id = await _seed_resync_account(db)
+    fake = _FlakyResyncGateway(
+        [TimeoutError("柜台查询超时"), {"positions": [], "orders": [], "trades": []}],
+        epoch=2,
+    )
+    executor = FakeExecutor()
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=None,
+        user_id="u",
+        gateway=fake,
+        executor=executor,
+        reconciled=False,
+        epoch=2,
+        resync_complete=False,
+        active=True,
+    )
+    gateway = TradeGateway([], dry_run=True)
+    sessions = {account_id: session}
+    try:
+        gateway._schedule_resync(account_id, sessions, delay=0)  # noqa: SLF001
+        for _ in range(300):
+            if session.resync_complete:
+                break
+            await asyncio.sleep(0.01)
+        assert session.resync_complete is True
+        assert session.reconciled is True
+        router = _AccountRouter(sessions, lambda _s: asyncio.sleep(0))
+        await router.execute(
+            _payload_to_command({**PAYLOAD, "account_id": account_id})
+        )
+        assert len(executor.calls) == 1
+    finally:
+        for task in list(gateway._resync_tasks.values()):  # noqa: SLF001
+            task.cancel()
+        await asyncio.gather(*gateway._resync_tasks.values(), return_exceptions=True)  # noqa: SLF001
+        gateway._quote_redis.close()  # noqa: SLF001
+
+
+class _EpochChangingGateway:
+    """第一次同步期间 epoch 变化（模拟同步中再次 READY），随后成功。"""
+
+    def __init__(self) -> None:
+        self.session_epoch = 2
+        self.ready = True
+        self.calls = 0
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def reconciliation_snapshot(self) -> dict[str, Any]:
+        self.calls += 1
+        if self.calls == 1:
+            self.started.set()
+            await self.release.wait()
+        return {"positions": [], "orders": [], "trades": []}
+
+    def account_snapshot(self) -> dict[str, Any]:
+        return {"Available": "100000"}
+
+    def restore_orders(self, _rows: list[dict[str, Any]]) -> None:
+        return None
+
+    def position_snapshot(self) -> list[dict[str, Any]]:
+        return []
+
+
+async def test_resync_epoch_change_with_pending_ready_reschedules(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """新 P0-1：旧任务因 epoch 变化作废时，合并等待的 READY 必须重新调度。"""
+    monkeypatch.setattr(tg_module, "database", db)
+    monkeypatch.setattr(broker_sync_module, "database", db)
+    await _silence_redis(monkeypatch)
+    account_id = await _seed_resync_account(db)
+    fake = _EpochChangingGateway()
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=None,
+        user_id="u",
+        gateway=fake,
+        executor=FakeExecutor(),
+        reconciled=False,
+        epoch=2,
+        resync_complete=False,
+        active=True,
+    )
+    gateway = TradeGateway([], dry_run=True)
+    sessions = {account_id: session}
+    try:
+        gateway._schedule_resync(account_id, sessions, delay=0)  # noqa: SLF001
+        await asyncio.wait_for(fake.started.wait(), timeout=2)
+        # 同步中又收到 READY（epoch 变化）→ 合并等待，旧任务应作废并重跑
+        fake.session_epoch = 3
+        gateway._schedule_resync(account_id, sessions, delay=0)  # noqa: SLF001
+        assert account_id in gateway._resync_pending  # noqa: SLF001
+        fake.release.set()
+        for _ in range(300):
+            if session.resync_complete:
+                break
+            await asyncio.sleep(0.01)
+        assert session.resync_complete is True
+        assert session.epoch == 3
+        assert fake.calls >= 3  # 首次快照 + 作废 + 重试快照/对账
+    finally:
+        for task in list(gateway._resync_tasks.values()):  # noqa: SLF001
+            task.cancel()
+        await asyncio.gather(*gateway._resync_tasks.values(), return_exceptions=True)  # noqa: SLF001
+        gateway._quote_redis.close()  # noqa: SLF001
+
+
+# ---- 新 P0-2：保护单参数重启恢复 ----
+
+
+async def test_restart_restores_protective_params_and_fill_creates_brackets(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """新 P0-2：挂单时保护参数落库；网关重启后从 PG 恢复并随成交重建 OCO。"""
+    from futures_trading.trading.application import order_projection as order_projection_module
+
+    monkeypatch.setattr(tg_module, "database", db)
+    monkeypatch.setattr(order_projection_module, "database", db)
+    monkeypatch.setattr(fill_writer_module, "database", db)
+    monkeypatch.setattr(po_service, "database", db)
+    account_id, _user = await _seed_manual_account(db)
+    await order_projection_module.persist_order_record(
+        {
+            "order_id": "o-p0-2",
+            "idempotency_key": "fill:o-p0-2",
+            "account_id": account_id,
+            "instance_id": "manual",
+            "contract": "rb2701",
+            "symbol": "rb",
+            "direction": "LONG",
+            "offset": "OPEN",
+            "quantity": "2",
+            "price_type": "LIMIT",
+            "limit_price": "3067",
+            "status": "SUBMITTED",
+            "filled_quantity": "0",
+            "order_ref": "777",
+            "front_id": 11,
+            "session_id": 22,
+            "stop_loss_price": "2950",
+            "take_profit_price": "3150",
+            "trailing_mode": "TICKS",
+            "trail_distance": "5",
+        }
+    )
+
+    # “重启”：新建适配器，从 PG 恢复活动订单及其保护参数
+    fill_bus = FakeBus()
+    gateway = _offline_gateway(_ScopedBus(fill_bus, account_id), monkeypatch)
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=None,
+        user_id="u",
+        gateway=gateway,
+        executor=None,
+        epoch=0,
+    )
+    holder = TradeGateway([], dry_run=True)
+    try:
+        await holder._refresh_session_orders(session)  # noqa: SLF001
+        assert gateway._protective["o-p0-2"]["stop_loss_price"] == Decimal("2950")  # noqa: SLF001
+        assert gateway._protective["o-p0-2"]["take_profit_price"] == Decimal("3150")  # noqa: SLF001
+        assert gateway._protective["o-p0-2"]["trailing_mode"] == "TICKS"  # noqa: SLF001
+        assert gateway._protective["o-p0-2"]["trail_distance"] == Decimal("5")  # noqa: SLF001
+
+        await gateway._on_trade(  # noqa: SLF001
+            {
+                "OrderRef": "777",
+                "InstrumentID": "rb2701",
+                "Volume": "2",
+                "Price": "3067",
+                "TradeID": "P0-2-T1",
+                "TradeDate": datetime.now(_BEIJING).strftime("%Y%m%d"),
+                "TradeTime": "10:00:00",
+                "Direction": "0",
+                "OffsetFlag": "0",
+            }
+        )
+    finally:
+        holder._quote_redis.close()  # noqa: SLF001
+
+    fills = [payload for channel, payload in fill_bus.published if channel == "trade.fill"]
+    assert len(fills) == 1
+    assert Decimal(fills[0]["stop_loss_price"]) == Decimal("2950")
+    assert Decimal(fills[0]["take_profit_price"]) == Decimal("3150")
+    assert fills[0]["trailing_mode"] == "TICKS"
+    assert Decimal(fills[0]["trail_distance"]) == Decimal("5")
+    assert await FillWriter().persist(fills[0]) is True
+    async with db.session() as db_session:
+        rows = (
+            await db_session.execute(
+                select(models.ProtectiveOrder).where(
+                    models.ProtectiveOrder.account_id == account_id
+                )
+            )
+        ).scalars().all()
+    assert {row.kind for row in rows} == {"STOP_LOSS", "TAKE_PROFIT"}
+    assert {row.quantity for row in rows} == {Decimal("2")}
+    assert {row.status for row in rows} == {"ARMED"}
+
+
+# ---- 新 P1-5 / P1-6：保护单部分成交与 tick 传递 ----
+
+
+class _ScriptedExecutor:
+    """按脚本返回成交/抛异常的保护单执行器替身。
+
+    ``db`` 传入时模拟 FillWriter 把成交落库（P0-B 以 DB 成交投影为准）；
+    ``query_status`` 用于模拟撤单后仍然活动的残留订单。
+    """
+
+    def __init__(
+        self,
+        script: list[Any],
+        *,
+        db: Database | None = None,
+        query_status: str | None = None,
+        cancel_error: Exception | None = None,
+    ) -> None:
+        self.script = list(script)
+        self.calls: list[tuple[OrderCommand, Tick | None]] = []
+        self._db = db
+        self._query_status = query_status
+        self._cancel_error = cancel_error
+        self._seq = 0
+        self.cancelled: list[str] = []
+
+    def cancel(self, order_id: str) -> None:
+        self.cancelled.append(order_id)
+        if self._cancel_error is not None:
+            raise self._cancel_error
+
+    def query(self, order_id: str) -> Any:  # noqa: ARG002 - 协议签名
+        if self._query_status is None:
+            return None
+
+        class _Status:
+            status = self._query_status
+
+        return _Status()
+
+    async def execute(self, command: OrderCommand, tick: Tick | None = None) -> Any:
+        from futures_trading.trading.application.execution import ExecutionResult
+
+        self.calls.append((command, tick))
+        item = self.script.pop(0) if self.script else command.quantity
+        if isinstance(item, Exception):
+            raise item
+        if isinstance(item, ExecutionResult):
+            result = item
+        else:
+            filled = min(Decimal(str(item)), Decimal(str(command.quantity)))
+            result = ExecutionResult(
+                requested=command.quantity,
+                filled=Quantity(filled),
+                remaining=Quantity(Decimal(str(command.quantity)) - filled),
+                attempts=1,
+                avg_price=Decimal("2990"),
+                completed=filled >= Decimal(str(command.quantity)),
+            )
+        if self._db is not None and result.filled > 0:
+            self._seq += 1
+            await _persist_simulated_protective_fill(
+                self._db, command, result.filled, seq=self._seq
+            )
+        return result
+
+
+async def test_protective_partial_fill_rearms_remaining_until_fully_closed(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """新 P1-5：保护单部分成交不得标 FILLED；剩余量重新 ARMED 继续保护。"""
+    monkeypatch.setattr(po_service, "database", db)
+    monkeypatch.setattr(tg_module, "database", db)
+    owner_id, account_id = await _seed_protective(db, quantity="2")
+    executor = _ScriptedExecutor(["1", "1"], db=db)
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=owner_id,
+        user_id="u",
+        gateway=_ProtectiveGateway(),
+        executor=executor,
+        reconciled=False,
+        resync_complete=True,
+        active=True,
+    )
+    gateway = TradeGateway([], dry_run=True)
+    monkeypatch.setattr(
+        gateway,
+        "_tick_from_snapshot",
+        lambda _contract: Tick(
+            symbol="rb",
+            ts=datetime.now(UTC),
+            last_price=Price(Decimal("2990")),
+            volume=Quantity(Decimal("1")),
+        ),
+    )
+    try:
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        async with db.session() as db_session:
+            row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
+        assert row.status == "ARMED"
+        assert row.quantity == Decimal("1")
+        assert "部分成交" in str(row.error)
+
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()
+
+    assert len(executor.calls) == 2
+    async with db.session() as db_session:
+        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
+    assert row.status == "FILLED"
+    assert row.executed_order_id == "protective-po-w1-09"
+
+
+async def test_protective_plan_failure_keeps_remaining_armed_and_records_error(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """新 P1-5：分批计划中途失败要分别记录；已成交部分不能让剩余仓位裸奔。"""
+    monkeypatch.setattr(po_service, "database", db)
+    monkeypatch.setattr(tg_module, "database", db)
+    owner_id, account_id = await _seed_protective(db, quantity="2")
+    executor = _ScriptedExecutor(["1", RuntimeError("平昨柜台拒单")], db=db)
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=owner_id,
+        user_id="u",
+        gateway=_ProtectiveGateway(today=1, yesterday=1, total=2),
+        executor=executor,
+        reconciled=False,
+        resync_complete=True,
+        active=True,
+    )
+    gateway = TradeGateway([], dry_run=True)
+    monkeypatch.setattr(
+        gateway,
+        "_tick_from_snapshot",
+        lambda _contract: Tick(
+            symbol="rb",
+            ts=datetime.now(UTC),
+            last_price=Price(Decimal("2990")),
+            volume=Quantity(Decimal("1")),
+        ),
+    )
+    try:
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()
+
+    assert [call[0].offset for call in executor.calls] == [
+        Offset.CLOSE_TODAY,
+        Offset.CLOSE_YESTERDAY,
+    ]
+    async with db.session() as db_session:
+        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
+    assert row.status == "ARMED"
+    assert row.quantity == Decimal("1")
+    assert "CLOSE_YESTERDAY" in str(row.error)
+    assert "平昨柜台拒单" in str(row.error)
+
+
+async def test_protective_execution_receives_trigger_tick(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """新 P1-6：触发时的 tick 必须传给执行器（MARKET→LIMIT 追价，不发裸市价）。"""
+    monkeypatch.setattr(po_service, "database", db)
+    owner_id, account_id = await _seed_protective(db, quantity="2")
+    executor = _ScriptedExecutor(["2"], db=db)
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=owner_id,
+        user_id="u",
+        gateway=_ProtectiveGateway(),
+        executor=executor,
+        reconciled=False,
+        resync_complete=True,
+        active=True,
+    )
+    gateway = TradeGateway([], dry_run=True)
+    monkeypatch.setattr(
+        gateway,
+        "_tick_from_snapshot",
+        lambda _contract: Tick(
+            symbol="rb",
+            ts=datetime.now(UTC),
+            last_price=Price(Decimal("2990")),
+            volume=Quantity(Decimal("1")),
+        ),
+    )
+    try:
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()
+    assert len(executor.calls) == 1
+    command, tick = executor.calls[0]
+    assert command.price_type is PriceType.MARKET
+    assert tick is not None
+    assert tick.last_price == Decimal("2990")
+
+
+async def test_protective_stale_tick_defers_without_submitting(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """新 P1-6：行情快照过期时不得发单（继续 ARMED），避免裸 MARKET 被拒。"""
+    monkeypatch.setattr(po_service, "database", db)
+    owner_id, account_id = await _seed_protective(db, quantity="2")
+    executor = _ScriptedExecutor(["2"])
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=owner_id,
+        user_id="u",
+        gateway=_ProtectiveGateway(),
+        executor=executor,
+        reconciled=False,
+        resync_complete=True,
+        active=True,
+    )
+    gateway = TradeGateway([], dry_run=True)
+    stale_ts = datetime.now(UTC) - timedelta(
+        seconds=tg_module.PROTECTIVE_TICK_MAX_AGE_SECONDS + 10
+    )
+    monkeypatch.setattr(
+        gateway,
+        "_tick_from_snapshot",
+        lambda _contract: Tick(
+            symbol="rb",
+            ts=stale_ts,
+            last_price=Price(Decimal("2990")),
+            volume=Quantity(Decimal("1")),
+        ),
+    )
+    try:
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()
+    assert executor.calls == []
+    async with db.session() as db_session:
+        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
+    assert row.status == "ARMED"
+
+
+async def test_periodic_reconcile_never_advances_epoch_without_resync() -> None:
+    """新 P0-1：周期对账不得自行推进 epoch（绕过多账号/多会话重连同步）。"""
+    fake = _FlakyResyncGateway([{"positions": [], "orders": [], "trades": []}], epoch=2)
+    session = GatewaySession(
+        account_id=7,
+        owner_id=None,
+        user_id="u",
+        gateway=fake,
+        executor=FakeExecutor(),
+        reconciled=False,
+        epoch=1,
+        resync_complete=False,
+        active=True,
+    )
+    gateway = TradeGateway([], dry_run=True)
+    try:
+        await gateway._reconcile_session(session)  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()  # noqa: SLF001
+    assert session.epoch == 1
+    assert session.reconciled is False
+    assert session.resync_complete is False
+    assert fake.snapshot_calls == 0
+
+
+async def test_sync_sessions_reschedules_incomplete_resync(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """新 P0-1：周期会话同步发现 resync_complete=False 且无任务时重新发起。"""
+    monkeypatch.setattr(tg_module, "database", db)
+    monkeypatch.setattr(broker_sync_module, "database", db)
+    await _silence_redis(monkeypatch)
+    account_id = await _seed_resync_account(db)
+    fake = _FlakyResyncGateway(
+        [{"positions": [], "orders": [], "trades": []}], epoch=2
+    )
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=None,
+        user_id="u",
+        gateway=fake,
+        executor=FakeExecutor(),
+        reconciled=False,
+        epoch=2,
+        resync_complete=False,
+        active=True,
+    )
+    sessions = {account_id: session}
+    gateway = TradeGateway([], dry_run=True)
+
+    async def active_configs() -> list[dict[str, Any]]:
+        return [
+            {
+                "account_id": account_id,
+                "owner_id": None,
+                "user_id": "resync-user",
+                "broker_id": "9999",
+                "password": "x",
+                "app_id": "",
+                "auth_code": "",
+                "md_front": "tcp://a",
+                "trade_front": "tcp://a",
+            }
+        ]
+
+    monkeypatch.setattr(gateway, "_active_configs", active_configs)
+    try:
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # noqa: SLF001
+        task = gateway._resync_tasks.get(account_id)  # noqa: SLF001
+        assert task is not None
+        await task
+        assert session.resync_complete is True
+        assert session.reconciled is True
+    finally:
+        for task in list(gateway._resync_tasks.values()):  # noqa: SLF001
+            task.cancel()
+        await asyncio.gather(*gateway._resync_tasks.values(), return_exceptions=True)  # noqa: SLF001
+        gateway._quote_redis.close()  # noqa: SLF001
+
+
+def test_order_submit_record_persists_protective_params(monkeypatch: pytest.MonkeyPatch) -> None:
+    """新 P0-2：提交投影必须携带保护单参数（供 order 表落库）。"""
+    gateway = _offline_gateway(FakeBus(), monkeypatch)
+    records: list[dict[str, Any]] = []
+    gateway._record_sink = records.append  # noqa: SLF001
+    command = _payload_to_command(
+        {
+            **PAYLOAD,
+            "account_id": 7,
+            "stop_loss_price": "2950",
+            "take_profit_price": "3150",
+            "trailing_mode": "TICKS",
+            "trail_distance": "5",
+        }
+    )
+    gateway.submit(command)
+    assert len(records) == 1
+    assert Decimal(records[0]["stop_loss_price"]) == Decimal("2950")
+    assert Decimal(records[0]["take_profit_price"]) == Decimal("3150")
+    assert records[0]["trailing_mode"] == "TICKS"
+    assert Decimal(records[0]["trail_distance"]) == Decimal("5")
+
+
+# ---- 本批复审修复：P0-1 / P1-1 / P1-3 / P1-4 / P1-6 / P1-8 / P2 ----
+
+
+def test_tick_stale_uses_local_time_for_naive_beijing_tick() -> None:
+    """P0-1：生产 tick 是 naive 北京时间，不得按 UTC 比较（固定差 8 小时）。"""
+    gateway = TradeGateway([], dry_run=True)
+
+    def tick(ts: datetime) -> Tick:
+        return Tick(
+            symbol="rb",
+            ts=ts,
+            last_price=Price(Decimal("2990")),
+            volume=Quantity(Decimal("1")),
+        )
+
+    try:
+        # 当前 naive 北京时间：不过期
+        assert gateway._tick_stale(tick(datetime.now())) is False  # noqa: SLF001
+        # 5 分钟前 naive 北京时间：过期
+        assert (
+            gateway._tick_stale(tick(datetime.now() - timedelta(minutes=5))) is True
+        )  # noqa: SLF001
+        # aware UTC 仍按真实时刻正确判断
+        assert gateway._tick_stale(tick(datetime.now(UTC))) is False  # noqa: SLF001
+        assert (
+            gateway._tick_stale(tick(datetime.now(UTC) - timedelta(minutes=5))) is True
+        )  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()  # noqa: SLF001
+
+
+async def test_account_router_missing_resync_flag_fails_closed() -> None:
+    """P2：resync_complete 字段缺失时按 False fail-closed，不得默认放行。"""
+    session = _RouterSession(7)
+    del session.resync_complete
+    router = _AccountRouter({7: session}, lambda _s: asyncio.sleep(0))
+    with pytest.raises(RuntimeError, match="重启同步未完成"):
+        await router.execute(_payload_to_command({**PAYLOAD, "account_id": 7}))
+    assert session.executed == []
+
+
+class _RecordingLogger:
+    def __init__(self) -> None:
+        self.infos: list[str] = []
+        self.errors: list[str] = []
+
+    def info(self, message: str, *args: Any) -> None:
+        self.infos.append(message % args if args else message)
+
+    def warning(self, _message: str, *_args: Any) -> None:
+        return None
+
+    def error(self, message: str, *args: Any) -> None:
+        self.errors.append(message % args if args else message)
+
+    def exception(self, message: str, *args: Any) -> None:
+        self.errors.append(message % args if args else message)
+
+    def log(self, _level: int, message: str, *args: Any) -> None:
+        self.infos.append(message % args if args else message)
+
+
+async def test_resync_stall_alert_is_written_once_and_logs_are_throttled(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P1-1：resync 持续失败超过阈值写 P0 风险事件；等待日志限频。"""
+    monkeypatch.setattr(tg_module, "database", db)
+    monkeypatch.setattr(po_service, "database", db)
+    owner_id, account_id = await _seed_protective(
+        db, instance_id="inst-stall", quantity="2"
+    )
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=owner_id,
+        user_id="u",
+        gateway=_ProtectiveGateway(),
+        executor=FakeExecutor(),
+        reconciled=False,
+        resync_complete=False,
+        active=True,
+    )
+    session.resync_failed_since = time.monotonic() - tg_module.RESYNC_STALL_ALERT_SECONDS - 1
+    gateway = TradeGateway([], dry_run=True)
+    recorder = _RecordingLogger()
+    monkeypatch.setattr(gateway, "logger", recorder)
+    monkeypatch.setattr(
+        gateway,
+        "_tick_from_snapshot",
+        lambda _contract: Tick(
+            symbol="rb",
+            ts=datetime.now(),
+            last_price=Price(Decimal("2990")),
+            volume=Quantity(Decimal("1")),
+        ),
+    )
+    try:
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()  # noqa: SLF001
+
+    waits = [message for message in recorder.infos if "等待会话同步完成" in message]
+    assert len(waits) == 1  # 60s 内不重复刷日志
+    async with db.session() as db_session:
+        events = (
+            await db_session.execute(
+                select(models.RiskEvent).where(models.RiskEvent.rule == "RESYNC_STALLED")
+            )
+        ).scalars().all()
+    assert len(events) == 1
+    assert events[0].severity == "P0"
+    assert str(account_id) in str(events[0].detail.get("account_id"))
+
+
+async def test_protective_unconfirmed_zero_fill_rearms_and_records_risk_event(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P1-3：撤单未确认/零成交不得直接 REJECTED；保留 ARMED 并写风险事件。"""
+    monkeypatch.setattr(tg_module, "database", db)
+    monkeypatch.setattr(po_service, "database", db)
+    owner_id, account_id = await _seed_protective(db, quantity="2")
+    executor = _ScriptedExecutor(
+        [RuntimeError("撤单未确认")],
+    )
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=owner_id,
+        user_id="u",
+        gateway=_ProtectiveGateway(),
+        executor=executor,
+        reconciled=False,
+        resync_complete=True,
+        active=True,
+    )
+    gateway = TradeGateway([], dry_run=True)
+    monkeypatch.setattr(
+        gateway,
+        "_tick_from_snapshot",
+        lambda _contract: Tick(
+            symbol="rb",
+            ts=datetime.now(),
+            last_price=Price(Decimal("2990")),
+            volume=Quantity(Decimal("1")),
+        ),
+    )
+    try:
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()  # noqa: SLF001
+
+    async with db.session() as db_session:
+        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
+        events = (
+            await db_session.execute(
+                select(models.RiskEvent).where(
+                    models.RiskEvent.rule == "PROTECTIVE_ORDER_UNCONFIRMED"
+                )
+            )
+        ).scalars().all()
+    assert row.status == "ARMED"
+    assert row.quantity == Decimal("2")
+    assert "继续保护" in str(row.error)
+    assert len(events) == 1
+
+
+async def test_protective_zero_fill_incomplete_rearms_instead_of_rejecting(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P1-3：撤单未确认/未成交（completed=False、filled=0）不得直接 REJECTED。"""
+    from futures_trading.trading.application.execution import ExecutionResult
+
+    monkeypatch.setattr(tg_module, "database", db)
+    monkeypatch.setattr(po_service, "database", db)
+    owner_id, account_id = await _seed_protective(db, quantity="2")
+    executor = _ScriptedExecutor(
+        [
+            ExecutionResult(
+                requested=Quantity(Decimal("2")),
+                filled=Quantity(Decimal("0")),
+                remaining=Quantity(Decimal("2")),
+                attempts=1,
+                avg_price=None,
+                completed=False,  # 撤单未确认/未成交
+            )
+        ]
+    )
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=owner_id,
+        user_id="u",
+        gateway=_ProtectiveGateway(),
+        executor=executor,
+        reconciled=False,
+        resync_complete=True,
+        active=True,
+    )
+    gateway = TradeGateway([], dry_run=True)
+    monkeypatch.setattr(
+        gateway,
+        "_tick_from_snapshot",
+        lambda _contract: Tick(
+            symbol="rb",
+            ts=datetime.now(),
+            last_price=Price(Decimal("2990")),
+            volume=Quantity(Decimal("1")),
+        ),
+    )
+    try:
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()  # noqa: SLF001
+
+    async with db.session() as db_session:
+        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
+        events = (
+            await db_session.execute(
+                select(models.RiskEvent).where(
+                    models.RiskEvent.rule == "PROTECTIVE_ORDER_UNCONFIRMED"
+                )
+            )
+        ).scalars().all()
+    assert row.status == "ARMED"
+    assert row.quantity == Decimal("2")
+    assert "继续保护" in str(row.error)
+    assert len(events) == 1
+
+
+async def test_protective_explicit_counter_rejection_marks_rejected(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P1-3：只有柜台明确拒单（rejected=True 且零成交）才置 REJECTED。"""
+    from futures_trading.trading.application.execution import ExecutionResult
+
+    monkeypatch.setattr(tg_module, "database", db)
+    monkeypatch.setattr(po_service, "database", db)
+    owner_id, account_id = await _seed_protective(db, quantity="2")
+    executor = _ScriptedExecutor(
+        [
+            ExecutionResult(
+                requested=Quantity(Decimal("2")),
+                filled=Quantity(Decimal("0")),
+                remaining=Quantity(Decimal("2")),
+                attempts=1,
+                avg_price=None,
+                completed=False,
+                rejected=True,
+            )
+        ]
+    )
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=owner_id,
+        user_id="u",
+        gateway=_ProtectiveGateway(),
+        executor=executor,
+        reconciled=False,
+        resync_complete=True,
+        active=True,
+    )
+    gateway = TradeGateway([], dry_run=True)
+    monkeypatch.setattr(
+        gateway,
+        "_tick_from_snapshot",
+        lambda _contract: Tick(
+            symbol="rb",
+            ts=datetime.now(),
+            last_price=Price(Decimal("2990")),
+            volume=Quantity(Decimal("1")),
+        ),
+    )
+    try:
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()  # noqa: SLF001
+
+    async with db.session() as db_session:
+        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
+        events = (
+            await db_session.execute(
+                select(models.RiskEvent).where(
+                    models.RiskEvent.rule == "PROTECTIVE_ORDER_REJECTED"
+                )
+            )
+        ).scalars().all()
+    assert row.status == "REJECTED"
+    assert len(events) == 1
+
+
+class _SequenceProtectiveGateway:
+    """position_snapshot 按调用顺序返回不同持仓（用于执行前后对比）。"""
+
+    def __init__(self, totals: list[str]) -> None:
+        self._totals = list(totals)
+        self.calls = 0
+
+    def position_snapshot(self) -> list[dict[str, Any]]:
+        index = min(self.calls, len(self._totals) - 1)
+        self.calls += 1
+        total = self._totals[index]
+        if Decimal(total) <= 0:
+            return []
+        return [
+            {
+                "InstrumentID": "rb2701",
+                "PosiDirection": "2",
+                "Position": total,
+                "TodayPosition": total,
+                "YdPosition": "0",
+            }
+        ]
+
+
+async def test_protective_execution_uses_own_fill_when_other_batch_closes(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P0-B：其它批次同时平仓放大持仓差，不得把本单误判为全部成交。"""
+    monkeypatch.setattr(po_service, "database", db)
+    monkeypatch.setattr(tg_module, "database", db)
+    monkeypatch.setattr(tg_module, "PROTECTIVE_FILL_PROJECTION_WAIT_SECONDS", 0.05)
+    owner_id, account_id = await _seed_protective(db, quantity="3")
+    # 执行前总持仓 5（本单 3 + 其它批次 2）；执行期间本单成交 1 手、
+    # 其它批次平掉 2 手 → 持仓差为 3，旧逻辑会把本单误算成 3 手全平。
+    executor = _ScriptedExecutor(["1"], db=db)
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=owner_id,
+        user_id="u",
+        gateway=_SequenceProtectiveGateway(["5", "2"]),
+        executor=executor,
+        reconciled=False,
+        resync_complete=True,
+        active=True,
+    )
+    gateway = TradeGateway([], dry_run=True)
+    monkeypatch.setattr(
+        gateway,
+        "_tick_from_snapshot",
+        lambda _contract: Tick(
+            symbol="rb",
+            ts=datetime.now(),
+            last_price=Price(Decimal("2990")),
+            volume=Quantity(Decimal("1")),
+        ),
+    )
+    try:
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()  # noqa: SLF001
+
+    assert len(executor.calls) == 1
+    async with db.session() as db_session:
+        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
+    assert row.status == "ARMED"
+    # 本单成交 1 手 → 剩余 2 手，再与当前总持仓 2 手取小。
+    assert row.quantity == Decimal("2")
+
+
+async def test_protective_execution_uses_own_fill_when_other_batch_opens(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P0-B：其它批次同时开仓掩盖持仓差，本单剩余量仍按本单成交计算。"""
+    monkeypatch.setattr(po_service, "database", db)
+    monkeypatch.setattr(tg_module, "database", db)
+    monkeypatch.setattr(tg_module, "PROTECTIVE_FILL_PROJECTION_WAIT_SECONDS", 0.05)
+    owner_id, account_id = await _seed_protective(db, quantity="3")
+    # 执行前总持仓 3；本单成交 1、其它批次新开 3 → 执行后总持仓 5。
+    executor = _ScriptedExecutor(["1"], db=db)
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=owner_id,
+        user_id="u",
+        gateway=_SequenceProtectiveGateway(["3", "5"]),
+        executor=executor,
+        reconciled=False,
+        resync_complete=True,
+        active=True,
+    )
+    gateway = TradeGateway([], dry_run=True)
+    monkeypatch.setattr(
+        gateway,
+        "_tick_from_snapshot",
+        lambda _contract: Tick(
+            symbol="rb",
+            ts=datetime.now(),
+            last_price=Price(Decimal("2990")),
+            volume=Quantity(Decimal("1")),
+        ),
+    )
+    try:
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()  # noqa: SLF001
+
+    async with db.session() as db_session:
+        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
+    assert row.status == "ARMED"
+    assert row.quantity == Decimal("2")
+
+
+async def test_protective_execution_holds_executing_when_fill_projection_incomplete(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P0-B：执行器报成交但成交投影未落库时，不得按持仓差补量或 rearm。"""
+    monkeypatch.setattr(po_service, "database", db)
+    monkeypatch.setattr(tg_module, "database", db)
+    monkeypatch.setattr(tg_module, "PROTECTIVE_FILL_PROJECTION_WAIT_SECONDS", 0.05)
+    owner_id, account_id = await _seed_protective(db, quantity="2")
+    # 执行器报 2 手成交，但没有任何成交投影落库；持仓从 2 → 0。
+    executor = _ScriptedExecutor(["2"])
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=owner_id,
+        user_id="u",
+        gateway=_SequenceProtectiveGateway(["2", "0"]),
+        executor=executor,
+        reconciled=False,
+        resync_complete=True,
+        active=True,
+    )
+    gateway = TradeGateway([], dry_run=True)
+    monkeypatch.setattr(
+        gateway,
+        "_tick_from_snapshot",
+        lambda _contract: Tick(
+            symbol="rb",
+            ts=datetime.now(),
+            last_price=Price(Decimal("2990")),
+            volume=Quantity(Decimal("1")),
+        ),
+    )
+    try:
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()  # noqa: SLF001
+
+    async with db.session() as db_session:
+        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
+        events = (
+            await db_session.execute(
+                select(models.RiskEvent).where(
+                    models.RiskEvent.rule == "PROTECTIVE_ORDER_UNVERIFIED"
+                )
+            )
+        ).scalars().all()
+    assert row.status == "EXECUTING"
+    assert row.quantity == Decimal("2")
+    assert len(events) == 1
+    assert events[0].severity == "P0"
+
+
+async def test_protective_rearm_blocked_when_residual_order_cancel_unconfirmed(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P0-C：撤单未确认 + 残留活动订单时保持 EXECUTING，不重复平仓。"""
+    monkeypatch.setattr(po_service, "database", db)
+    monkeypatch.setattr(tg_module, "database", db)
+    monkeypatch.setattr(tg_module, "PROTECTIVE_FILL_PROJECTION_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(tg_module, "PROTECTIVE_CANCEL_CONFIRM_SECONDS", 0.1)
+    owner_id, account_id = await _seed_protective(db, quantity="2")
+    await _seed_residual_order(
+        db, account_id=account_id, protective_id="po-w1-09", status="SUBMITTED"
+    )
+    # 本单成交 1 手；撤单接口调用成功但订单一直显示 SUBMITTED（未确认）。
+    executor = _ScriptedExecutor(["1"], db=db, query_status="SUBMITTED")
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=owner_id,
+        user_id="u",
+        gateway=_ProtectiveGateway(),
+        executor=executor,
+        reconciled=False,
+        resync_complete=True,
+        active=True,
+    )
+    gateway = TradeGateway([], dry_run=True)
+    monkeypatch.setattr(
+        gateway,
+        "_tick_from_snapshot",
+        lambda _contract: Tick(
+            symbol="rb",
+            ts=datetime.now(),
+            last_price=Price(Decimal("2990")),
+            volume=Quantity(Decimal("1")),
+        ),
+    )
+    try:
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        calls_after_first = len(executor.calls)
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()  # noqa: SLF001
+
+    assert len(executor.cancelled) == 1
+    assert calls_after_first == 1
+    assert len(executor.calls) == 1  # 第二次 tick 不得重复平仓
+    async with db.session() as db_session:
+        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
+        events = (
+            await db_session.execute(
+                select(models.RiskEvent).where(
+                    models.RiskEvent.rule == "PROTECTIVE_REARM_BLOCKED"
+                )
+            )
+        ).scalars().all()
+    assert row.status == "EXECUTING"
+    assert len(events) == 1
+    assert events[0].severity == "P0"
+
+
+async def test_protective_rearm_cooldown_prevents_per_second_retry(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P0-C：零成交 rearm 后有冷却，下一 tick 不会每秒重复发单。"""
+    from futures_trading.trading.application.execution import ExecutionResult
+
+    monkeypatch.setattr(po_service, "database", db)
+    monkeypatch.setattr(tg_module, "database", db)
+    monkeypatch.setattr(tg_module, "PROTECTIVE_REARM_COOLDOWN_SECONDS", 30.0)
+    owner_id, account_id = await _seed_protective(db, quantity="2")
+    executor = _ScriptedExecutor(
+        [
+            ExecutionResult(
+                requested=Quantity(Decimal("2")),
+                filled=Quantity(Decimal("0")),
+                remaining=Quantity(Decimal("2")),
+                attempts=1,
+                avg_price=None,
+                completed=False,
+            )
+        ]
+    )
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=owner_id,
+        user_id="u",
+        gateway=_ProtectiveGateway(),
+        executor=executor,
+        reconciled=False,
+        resync_complete=True,
+        active=True,
+    )
+    gateway = TradeGateway([], dry_run=True)
+    monkeypatch.setattr(
+        gateway,
+        "_tick_from_snapshot",
+        lambda _contract: Tick(
+            symbol="rb",
+            ts=datetime.now(),
+            last_price=Price(Decimal("2990")),
+            volume=Quantity(Decimal("1")),
+        ),
+    )
+    try:
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()  # noqa: SLF001
+
+    assert len(executor.calls) == 1
+    async with db.session() as db_session:
+        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
+    assert row.status == "ARMED"
+    assert row.quantity == Decimal("2")
+
+
+async def test_protective_rearm_exhausted_keeps_executing_and_writes_p0(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P0-C：连续零成交达到最大重试后保持 EXECUTING + P0，不再自动 rearm。"""
+    from futures_trading.trading.application.execution import ExecutionResult
+
+    monkeypatch.setattr(po_service, "database", db)
+    monkeypatch.setattr(tg_module, "database", db)
+    monkeypatch.setattr(tg_module, "PROTECTIVE_REARM_COOLDOWN_SECONDS", 0.0)
+    monkeypatch.setattr(tg_module, "PROTECTIVE_REARM_MAX_ATTEMPTS", 2)
+    owner_id, account_id = await _seed_protective(db, quantity="2")
+    zero = ExecutionResult(
+        requested=Quantity(Decimal("2")),
+        filled=Quantity(Decimal("0")),
+        remaining=Quantity(Decimal("2")),
+        attempts=1,
+        avg_price=None,
+        completed=False,
+    )
+    executor = _ScriptedExecutor([zero, zero, zero])
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=owner_id,
+        user_id="u",
+        gateway=_ProtectiveGateway(),
+        executor=executor,
+        reconciled=False,
+        resync_complete=True,
+        active=True,
+    )
+    gateway = TradeGateway([], dry_run=True)
+    monkeypatch.setattr(
+        gateway,
+        "_tick_from_snapshot",
+        lambda _contract: Tick(
+            symbol="rb",
+            ts=datetime.now(),
+            last_price=Price(Decimal("2990")),
+            volume=Quantity(Decimal("1")),
+        ),
+    )
+    try:
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()  # noqa: SLF001
+
+    assert len(executor.calls) == 3
+    async with db.session() as db_session:
+        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
+        events = (
+            await db_session.execute(
+                select(models.RiskEvent).where(
+                    models.RiskEvent.rule == "PROTECTIVE_REARM_EXHAUSTED"
+                )
+            )
+        ).scalars().all()
+    assert row.status == "EXECUTING"
+    assert len(events) == 1
+    assert events[0].severity == "P0"
+
+
+async def _seed_stuck_protective(
+    db: Database,
+    *,
+    status: str,
+    quantity: str = "2",
+    parent_order_id: str | None = None,
+) -> tuple[int, int]:
+    owner_id, account_id = await _seed_protective(
+        db, quantity=quantity, parent_order_id=parent_order_id
+    )
+    async with db.session() as session:
+        row = (await session.execute(select(models.ProtectiveOrder))).scalars().one()
+        row.status = status
+        row.triggered_at = datetime.now(UTC)
+    return owner_id, account_id
+
+
+async def test_restart_recovers_executing_protective_to_armed_by_position(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P1-4：崩溃后停在 EXECUTING 的保护单按本单剩余量恢复为 ARMED。"""
+    monkeypatch.setattr(po_service, "database", db)
+    monkeypatch.setattr(tg_module, "database", db)
+    owner_id, account_id = await _seed_stuck_protective(
+        db, status="EXECUTING", quantity="2", parent_order_id="parent-recover"
+    )
+    await _seed_parent_fill(
+        db,
+        account_id=account_id,
+        order_id="parent-recover",
+        quantity="2",
+        filled="2",
+    )
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=owner_id,
+        user_id="u",
+        gateway=_ProtectiveGateway(total="1", today="1"),
+        executor=FakeExecutor(),
+        reconciled=False,
+        resync_complete=True,
+        active=True,
+    )
+    gateway = TradeGateway([], dry_run=True)
+    try:
+        await gateway._recover_protective_orders(session)  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()  # noqa: SLF001
+    async with db.session() as db_session:
+        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
+    assert row.status == "ARMED"
+    assert row.quantity == Decimal("1")
+    assert "重启恢复" in str(row.error)
+
+
+async def test_restart_recovery_uses_parent_remaining_not_total_position(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P0-A：多批次同合约同方向，恢复数量必须=父单累计成交-本单已平量。"""
+    monkeypatch.setattr(po_service, "database", db)
+    monkeypatch.setattr(tg_module, "database", db)
+    owner_id, account_id = await _seed_stuck_protective(
+        db, status="EXECUTING", quantity="6", parent_order_id="parent-a"
+    )
+    # 父单 6 手；本保护单已平 2 手；另有同合约同方向批次 4 手。
+    await _seed_parent_fill(
+        db, account_id=account_id, order_id="parent-a", quantity="6", filled="6"
+    )
+    await _seed_parent_fill(
+        db, account_id=account_id, order_id="other-batch", quantity="4", filled="4"
+    )
+    await _seed_protective_close(
+        db, account_id=account_id, protective_id="po-w1-09", quantity="2"
+    )
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=owner_id,
+        user_id="u",
+        # 总持仓 8（本单剩余 4 + 其它批次 4）；旧逻辑会按 min(8, 6)=6 rearm。
+        gateway=_ProtectiveGateway(total="8", today="8"),
+        executor=FakeExecutor(),
+        reconciled=False,
+        resync_complete=True,
+        active=True,
+    )
+    gateway = TradeGateway([], dry_run=True)
+    try:
+        await gateway._recover_protective_orders(session)  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()  # noqa: SLF001
+    async with db.session() as db_session:
+        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
+    assert row.status == "ARMED"
+    assert row.quantity == Decimal("4")  # 6 - 2，不得回到原量 6
+    assert "父单剩余 4" in str(row.error)
+
+
+async def test_restart_recovery_without_parent_keeps_executing_and_writes_p0(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P0-A：无父单无法确认本单剩余量时保持 EXECUTING + P0，不自动 rearm。"""
+    monkeypatch.setattr(po_service, "database", db)
+    monkeypatch.setattr(tg_module, "database", db)
+    owner_id, account_id = await _seed_stuck_protective(
+        db, status="EXECUTING", quantity="2"
+    )
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=owner_id,
+        user_id="u",
+        gateway=_ProtectiveGateway(total="2", today="2"),
+        executor=FakeExecutor(),
+        reconciled=False,
+        resync_complete=True,
+        active=True,
+    )
+    gateway = TradeGateway([], dry_run=True)
+    try:
+        await gateway._recover_protective_orders(session)  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()  # noqa: SLF001
+    async with db.session() as db_session:
+        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
+        events = (
+            await db_session.execute(
+                select(models.RiskEvent).where(
+                    models.RiskEvent.rule == "PROTECTIVE_RECOVERY_UNVERIFIED"
+                )
+            )
+        ).scalars().all()
+    assert row.status == "EXECUTING"
+    assert row.quantity == Decimal("2")
+    assert len(events) == 1
+    assert events[0].severity == "P0"
+
+
+async def test_restart_recovery_with_incomplete_trade_projection_keeps_executing(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P0-A：父单成交投影不完整时保持 EXECUTING + P0，不按总持仓 rearm。"""
+    monkeypatch.setattr(po_service, "database", db)
+    monkeypatch.setattr(tg_module, "database", db)
+    owner_id, account_id = await _seed_stuck_protective(
+        db, status="EXECUTING", quantity="6", parent_order_id="parent-incomplete"
+    )
+    # 订单表 filled=6，但成交投影只有 3 手（补拉缺失）。
+    await _seed_parent_fill(
+        db,
+        account_id=account_id,
+        order_id="parent-incomplete",
+        quantity="6",
+        filled="3",
+    )
+    async with db.session() as session:
+        parent = (
+            await session.execute(
+                select(models.Order).where(
+                    models.Order.order_id == "parent-incomplete"
+                )
+            )
+        ).scalars().one()
+        parent.filled_quantity = Decimal("6")
+        parent.status = "PARTIAL"
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=owner_id,
+        user_id="u",
+        gateway=_ProtectiveGateway(total="6", today="6"),
+        executor=FakeExecutor(),
+        reconciled=False,
+        resync_complete=True,
+        active=True,
+    )
+    gateway = TradeGateway([], dry_run=True)
+    try:
+        await gateway._recover_protective_orders(session)  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()  # noqa: SLF001
+    async with db.session() as db_session:
+        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
+        events = (
+            await db_session.execute(
+                select(models.RiskEvent).where(
+                    models.RiskEvent.rule == "PROTECTIVE_RECOVERY_UNVERIFIED"
+                )
+            )
+        ).scalars().all()
+    assert row.status == "EXECUTING"
+    assert row.quantity == Decimal("6")
+    assert len(events) == 1
+    assert events[0].severity == "P0"
+
+
+async def test_restart_marks_triggered_protective_without_position_filled(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P1-4：崩溃后停在 TRIGGERED 且已无持仓的保护单明确置 FILLED。"""
+    monkeypatch.setattr(po_service, "database", db)
+    owner_id, account_id = await _seed_stuck_protective(
+        db, status="TRIGGERED", quantity="2"
+    )
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=owner_id,
+        user_id="u",
+        gateway=_ProtectiveGateway(total="0", today="0"),
+        executor=FakeExecutor(),
+        reconciled=False,
+        resync_complete=True,
+        active=True,
+    )
+    gateway = TradeGateway([], dry_run=True)
+    try:
+        await gateway._recover_protective_orders(session)  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()  # noqa: SLF001
+    async with db.session() as db_session:
+        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
+    assert row.status == "FILLED"
+    assert "重启恢复" in str(row.error)
+
+
+async def test_reactivated_account_triggers_resync(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P1-6：inactive→active 必须作废旧对账结论并重新调度 resync（W2-12）。"""
+    gateway = TradeGateway([], dry_run=True)
+    session = GatewaySession(
+        account_id=7,
+        owner_id=None,
+        user_id="u",
+        gateway=_SessionStopGateway(),
+        executor=FakeExecutor(),
+        reconciled=True,
+        resync_complete=True,
+        active=False,
+        epoch=2,
+    )
+    sessions = {7: session}
+    calls: list[tuple[int, float]] = []
+
+    def fake_schedule(account_id: int, _sessions: dict[int, GatewaySession], *, delay: float = 0.0) -> None:
+        calls.append((account_id, delay))
+
+    async def active_configs() -> list[dict[str, Any]]:
+        return [
+            {
+                "account_id": 7,
+                "owner_id": None,
+                "user_id": "u",
+                "broker_id": "9999",
+                "password": "x",
+                "app_id": "",
+                "auth_code": "",
+                "md_front": "tcp://a",
+                "trade_front": "tcp://a",
+            }
+        ]
+
+    monkeypatch.setattr(gateway, "_schedule_resync", fake_schedule)
+    monkeypatch.setattr(gateway, "_active_configs", active_configs)
+    try:
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()  # noqa: SLF001
+
+    assert session.active is True
+    assert session.reconciled is False
+    assert session.resync_complete is False
+    assert len(calls) == 1 and calls[0][0] == 7
+
+
+async def test_three_consecutive_restarts_keep_trades_idempotent(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """W2-11：连续 3 次重启（epoch 递增）补拉同一快照，行数/trade_id 不重复。"""
+    monkeypatch.setattr(tg_module, "database", db)
+    monkeypatch.setattr(broker_sync_module, "database", db)
+    await _silence_redis(monkeypatch)
+    account_id = await _seed_resync_account(db)
+    gateway = TradeGateway([], dry_run=True)
+    fake = _ResyncGateway(_broker_snapshot(), epoch=1)
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=None,
+        user_id="u",
+        gateway=fake,
+        executor=None,
+        reconciled=True,
+        epoch=1,
+    )
+    try:
+        for epoch in (2, 3, 4):
+            fake.session_epoch = epoch
+            assert await gateway._resync_session(session) is True  # noqa: SLF001
+            assert session.resync_complete is True
+            assert session.reconciled is True
+            assert session.epoch == epoch
+            async with db.session() as db_session:
+                trade_count = (
+                    await db_session.execute(select(func.count()).select_from(models.Trade))
+                ).scalar_one()
+                order_count = (
+                    await db_session.execute(select(func.count()).select_from(models.Order))
+                ).scalar_one()
+            assert trade_count == 1
+            assert order_count == 1
+        async with db.session() as db_session:
+            trade_ids = (
+                (await db_session.execute(select(models.Trade.trade_id))).scalars().all()
+            )
+        assert trade_ids == ["TR-1"]
+    finally:
+        gateway._quote_redis.close()  # noqa: SLF001
+
+
+async def test_account_switch_a_b_a_isolated_and_completes_within_180s(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """W2-12：A→B→A 切换各触发 resync；A/B 数据不串，单测模拟耗时 <180s。"""
+    monkeypatch.setattr(tg_module, "database", db)
+    monkeypatch.setattr(broker_sync_module, "database", db)
+    await _silence_redis(monkeypatch)
+    a_id = await _seed_resync_account(db, user_id="user-a", trade_front="tcp://a")
+    b_id = await _seed_resync_account(db, user_id="user-b", trade_front="tcp://b")
+    fake_a = _ResyncGateway(_account_snapshot(order_ref="101", trade_id="TR-A"), epoch=1)
+    fake_b = _ResyncGateway(_account_snapshot(order_ref="201", trade_id="TR-B"), epoch=1)
+    now = asyncio.get_running_loop().time()
+    session_a = GatewaySession(
+        account_id=a_id,
+        owner_id=None,
+        user_id="user-a",
+        gateway=fake_a,
+        executor=FakeExecutor(),
+        active=True,
+        resync_complete=True,
+        reconciled=True,
+        epoch=1,
+    )
+    session_b = GatewaySession(
+        account_id=b_id,
+        owner_id=None,
+        user_id="user-b",
+        gateway=fake_b,
+        executor=FakeExecutor(),
+        active=False,
+        deactivated_at=now,
+        resync_complete=False,
+        reconciled=False,
+        epoch=1,
+    )
+    sessions = {a_id: session_a, b_id: session_b}
+    gateway = TradeGateway([], dry_run=True)
+    active: list[int] = [b_id]
+
+    def config(account_id: int, user_id: str, front: str) -> dict[str, Any]:
+        return {
+            "account_id": account_id,
+            "owner_id": None,
+            "user_id": user_id,
+            "broker_id": "9999",
+            "password": "x",
+            "app_id": "",
+            "auth_code": "",
+            "md_front": "tcp://a",
+            "trade_front": front,
+        }
+
+    async def active_configs() -> list[dict[str, Any]]:
+        return [
+            config(a_id, "user-a", "tcp://a") if item == a_id else config(b_id, "user-b", "tcp://b")
+            for item in active
+        ]
+
+    monkeypatch.setattr(gateway, "_active_configs", active_configs)
+    started = time.monotonic()
+    try:
+        # A → B：A 进入 drain，B 重新激活并补拉
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # noqa: SLF001
+        await _wait_until(
+            lambda: session_b.resync_complete and not gateway._resync_tasks  # noqa: SLF001
+        )
+        assert session_a.active is False
+        assert a_id in sessions  # drain 窗口内保留旧会话
+        # B → A：B 进入 drain，A 重新激活并补拉
+        active[:] = [a_id]
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # noqa: SLF001
+        await _wait_until(
+            lambda: session_a.resync_complete and not gateway._resync_tasks  # noqa: SLF001
+        )
+        elapsed = time.monotonic() - started
+        assert elapsed < 180.0
+        assert session_a.active is True
+        assert session_b.active is False
+        assert a_id in sessions and b_id in sessions
+        async with db.session() as db_session:
+            trades = (
+                (await db_session.execute(select(models.Trade).order_by(models.Trade.id)))
+                .scalars()
+                .all()
+            )
+            orders = (await db_session.execute(select(models.Order))).scalars().all()
+        # A/B 各自一行，同 trade_id 也不跨账号合并
+        assert {(int(row.account_id), row.trade_id) for row in trades} == {
+            (a_id, "TR-A"),
+            (b_id, "TR-B"),
+        }
+        assert {int(row.account_id) for row in orders} == {a_id, b_id}
+        # A 的查询口径只看到 A 的成交
+        assert [row.trade_id for row in trades if int(row.account_id) == a_id] == ["TR-A"]
+    finally:
+        for task in list(gateway._resync_tasks.values()):  # noqa: SLF001
+            task.cancel()
+        await asyncio.gather(
+            *gateway._resync_tasks.values(), return_exceptions=True  # noqa: SLF001
+        )
+        gateway._quote_redis.close()  # noqa: SLF001
+
+
+async def test_draining_account_delayed_fill_persists_to_old_account(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """W2-12：账号停用 drain 窗口内到达的延迟成交仍写入旧账号。"""
+    monkeypatch.setattr(fill_writer_module, "database", db)
+    monkeypatch.setattr(po_service, "database", db)
+    a_id = await _seed_resync_account(db)
+    session = GatewaySession(
+        account_id=a_id,
+        owner_id=None,
+        user_id="u",
+        gateway=_SessionStopGateway(),
+        executor=FakeExecutor(),
+        active=False,
+        deactivated_at=asyncio.get_running_loop().time(),
+        resync_complete=True,
+        reconciled=True,
+    )
+    sessions = {a_id: session}
+    gateway = TradeGateway([], dry_run=True)
+
+    async def no_configs() -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(gateway, "_active_configs", no_configs)
+    try:
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # noqa: SLF001
+        assert a_id in sessions  # drain 窗口内旧会话未断开
+        parent = _CaptureBus()
+        scoped = _ScopedBus(parent, a_id)  # type: ignore[arg-type]
+        await scoped.publish(
+            "trade.fill",
+            {
+                "order_id": f"drain-{a_id}",
+                "instance_id": "manual",
+                "contract": "rb2701",
+                "symbol": "rb",
+                "direction": "LONG",
+                "offset": "OPEN",
+                "quantity": "1",
+                "filled_quantity": "1",
+                "avg_fill_price": "3067",
+                "price": "3067",
+                "commission": "0",
+                "trade_id": "drain-trade-1",
+                "status": "FILLED",
+                "ts": "14:05:30",
+            },
+        )
+        payload = parent.published[0][1]
+        assert payload["account_id"] == a_id
+        assert await FillWriter().persist(payload) is True
+    finally:
+        gateway._quote_redis.close()  # noqa: SLF001
+    async with db.session() as db_session:
+        trades = (await db_session.execute(select(models.Trade))).scalars().all()
+    assert len(trades) == 1
+    assert trades[0].trade_id == "drain-trade-1"
+    assert int(trades[0].account_id) == a_id
+
+
+async def test_cancel_resync_tasks_clears_pending_and_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P2：退出时统一取消 resync 任务并清空 pending/retries。"""
+    gateway = TradeGateway([], dry_run=True)
+
+    async def never(_session: GatewaySession) -> bool:
+        await asyncio.sleep(3600)
+        return True
+
+    monkeypatch.setattr(gateway, "_resync_session", never)
+    session = GatewaySession(
+        account_id=7,
+        owner_id=None,
+        user_id="u",
+        gateway=_SessionStopGateway(),
+        executor=FakeExecutor(),
+        resync_complete=False,
+        active=True,
+    )
+    sessions = {7: session}
+    try:
+        gateway._schedule_resync(7, sessions, delay=0)  # noqa: SLF001
+        gateway._resync_pending.add(7)  # noqa: SLF001
+        gateway._resync_retries[7] = 3  # noqa: SLF001
+        await asyncio.sleep(0)
+        task = gateway._resync_tasks[7]  # noqa: SLF001
+        await gateway._cancel_resync_tasks()  # noqa: SLF001
+        assert task.cancelled()
+        assert gateway._resync_tasks == {}  # noqa: SLF001
+        assert gateway._resync_pending == set()  # noqa: SLF001
+        assert gateway._resync_retries == {}  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()  # noqa: SLF001
+
+
+# ---- P0-3：对账成交按柜台交易日（7x24 虚拟交易日） ----
+
+
+async def test_local_snapshot_returns_trade_date_and_skips_natural_day_filter(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """传入柜台交易日时返回全部成交（带 trade_date），不再按自然日截断。"""
+    monkeypatch.setattr(tg_module, "database", db)
+    account_id = await _seed_resync_account(db)
+    trade_date, ts = _old_trade_day()
+    await _seed_trade_with_date(
+        db, account_id, trade_date=trade_date, ts=ts, trade_id="TR-LOCAL-DATE"
+    )
+    _positions, _orders, legacy_trades = await tg_module._local_snapshot(account_id)
+    assert legacy_trades == []  # 旧逻辑：两天前的成交不在“当前自然日”
+    _positions, _orders, trades = await tg_module._local_snapshot(
+        account_id, trade_date=trade_date
+    )
+    assert len(trades) == 1
+    assert trades[0]["trade_date"] == trade_date
+    assert Decimal(trades[0]["quantity"]) == Decimal("2")
+
+
+async def test_reconcile_uses_broker_trade_date_not_natural_day(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """W1-02/07/08 根因回归：柜台 TradeDate=两天前、本地 trade_date 一致 → 对账通过。"""
+    monkeypatch.setattr(tg_module, "database", db)
+    await _silence_redis(monkeypatch)
+    account_id = await _seed_resync_account(db)
+    trade_date, ts = _old_trade_day()
+    await _seed_trade_with_date(
+        db, account_id, trade_date=trade_date, ts=ts, trade_id="TR-OLD-DAY"
+    )
+    snapshot = {
+        "positions": [
+            {
+                "InstrumentID": "rb2701",
+                "PosiDirection": "2",
+                "Position": "2",
+                "TodayPosition": "0",
+                "YdPosition": "2",
+            }
+        ],
+        "orders": [],
+        "trades": [
+            {
+                "OrderRef": "999",
+                "InstrumentID": "rb2701",
+                "TradeID": "TR-OLD-DAY",
+                "Volume": "2",
+                "Price": "3000",
+                "Direction": "0",
+                "OffsetFlag": "0",
+                "TradeDate": trade_date,
+                "TradeTime": "16:36:00",
+            }
+        ],
+    }
+    fake = _ResyncGateway(snapshot)
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=None,
+        user_id="u",
+        gateway=fake,
+        executor=None,
+        reconciled=True,
+        epoch=fake.session_epoch,
+        resync_complete=True,
+        active=True,
+    )
+    gateway = TradeGateway([], dry_run=True)
+    try:
+        await gateway._reconcile_session(session)  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()
+    assert session.reconciled is True
+
+
+async def test_reconcile_falls_back_when_broker_trade_date_missing(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """柜台 TradeDate 为空：回退旧的自然日过滤（并记录告警），不得崩溃。"""
+    monkeypatch.setattr(tg_module, "database", db)
+    await _silence_redis(monkeypatch)
+    account_id = await _seed_resync_account(db)
+    trade_date, ts = _old_trade_day()
+    await _seed_trade_with_date(
+        db, account_id, trade_date=trade_date, ts=ts, trade_id="TR-NO-DATE"
+    )
+    snapshot = {
+        "positions": [],
+        "orders": [],
+        "trades": [
+            {
+                "OrderRef": "999",
+                "InstrumentID": "rb2701",
+                "TradeID": "TR-NO-DATE",
+                "Volume": "2",
+                "Price": "3000",
+                "Direction": "0",
+                "OffsetFlag": "0",
+                "TradeTime": "16:36:00",
+            }
+        ],
+    }
+    fake = _ResyncGateway(snapshot)
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=None,
+        user_id="u",
+        gateway=fake,
+        executor=None,
+        reconciled=True,
+        epoch=fake.session_epoch,
+        resync_complete=True,
+        active=True,
+    )
+    gateway = TradeGateway([], dry_run=True)
+    try:
+        await gateway._reconcile_session(session)  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()
+    # 回退旧逻辑：本地自然日过滤后无成交，仍报告差异（fail-closed）
+    assert session.reconciled is False
+
+
+async def test_local_snapshot_skips_unidentifiable_legacy_trades(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """无 trade_date/trade_id 的历史成交无法对账定位，不得永久阻断当日对账。"""
+    monkeypatch.setattr(tg_module, "database", db)
+    account_id = await _seed_resync_account(db)
+    trade_date, ts = _old_trade_day()
+    await _seed_trade_with_date(
+        db, account_id, trade_date=trade_date, ts=ts, trade_id="TR-IDENTIFIED"
+    )
+    await _seed_unidentified_trade(db, account_id, ts=ts)
+    _positions, _orders, trades = await tg_module._local_snapshot(
+        account_id, trade_date=trade_date
+    )
+    assert [trade["trade_id"] for trade in trades] == ["TR-IDENTIFIED"]
+
+
+# ---- B7：周期对账把柜台撤单终态落 CANCELLED ----
+
+
+async def test_reconcile_applies_broker_cancelled_snapshot_and_passes(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B7：本地活动 + 柜台 5/3 → 对账前落 CANCELLED，order_diffs 为空且不阻断。"""
+    monkeypatch.setattr(tg_module, "database", db)
+    monkeypatch.setattr(broker_sync_module, "database", db)
+    await _silence_redis(monkeypatch)
+    account_id = await _seed_resync_account(db)
+    async with db.session() as session:
+        order = models.Order(
+            order_id="manual-stale",
+            idempotency_key="ctp:manual-stale",
+            account_id=account_id,
+            instance_id="manual",
+            contract="rb2701",
+            symbol="rb",
+            direction="LONG",
+            offset="OPEN",
+            quantity=Decimal("1"),
+            price_type="LIMIT",
+            limit_price=Decimal("2950"),
+            status="SUBMITTED",
+            filled_quantity=Decimal("0"),
+            order_ref="799708664",
+            front_id=1,
+            session_id=907630615,
+        )
+        session.add(order)
+    snapshot = {
+        "positions": [],
+        "orders": [
+            {
+                "OrderRef": "799708664",
+                "InstrumentID": "rb2701",
+                "OrderStatus": "5",
+                "OrderSubmitStatus": "3",
+                "StatusMsg": "",
+                "VolumeTotalOriginal": "1",
+                "VolumeTraded": "0",
+                "Direction": "0",
+                "CombOffsetFlag": "0",
+                "LimitPrice": "2950",
+                "FrontID": "1",
+                "SessionID": "907630615",
+            }
+        ],
+        "trades": [],
+    }
+    fake = _ResyncGateway(snapshot)
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=None,
+        user_id="u",
+        gateway=fake,
+        executor=None,
+        reconciled=False,
+        epoch=fake.session_epoch,
+        resync_complete=True,
+        active=True,
+    )
+    gateway = TradeGateway([], dry_run=True)
+    try:
+        await gateway._reconcile_session(session)  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()
+    assert session.reconciled is True
+    async with db.session() as db_session:
+        row = (
+            await db_session.execute(
+                select(models.Order).where(models.Order.order_id == "manual-stale")
+            )
+        ).scalars().one()
+        audits = (
+            await db_session.execute(
+                select(models.AuditLog).where(
+                    models.AuditLog.action == "order.cancelled_from_broker_snapshot"
+                )
+            )
+        ).scalars().all()
+    assert row.status == "CANCELLED"
+    assert len(audits) == 1

@@ -51,6 +51,10 @@ class OrderStatus(StrEnum):
     REJECTED = "REJECTED"  # 已拒绝（终态）
 
 
+_TERMINAL_STATUSES = frozenset(
+    {OrderStatus.FILLED, OrderStatus.CANCELLED, OrderStatus.REJECTED}
+)
+
 _LEGAL_TRANSITIONS: dict[OrderStatus, frozenset[OrderStatus]] = {
     OrderStatus.PENDING: frozenset({OrderStatus.SUBMITTED, OrderStatus.REJECTED, OrderStatus.CANCELLED}),
     OrderStatus.SUBMITTED: frozenset(
@@ -58,14 +62,30 @@ _LEGAL_TRANSITIONS: dict[OrderStatus, frozenset[OrderStatus]] = {
     ),
     OrderStatus.PARTIAL: frozenset({OrderStatus.PARTIAL, OrderStatus.FILLED, OrderStatus.CANCELLED}),
     OrderStatus.FILLED: frozenset(),
-    OrderStatus.CANCELLED: frozenset(),
-    OrderStatus.REJECTED: frozenset(),
+    # 迟到成交可能晚于撤单/拒单回报到达（CTP 回报乱序）：允许终态纠正为 FILLED，
+    # 但仍不允许从 CANCELLED/REJECTED 回到其它中间态。
+    OrderStatus.CANCELLED: frozenset({OrderStatus.FILLED}),
+    OrderStatus.REJECTED: frozenset({OrderStatus.FILLED}),
 }
 
 
-def make_idempotency_key(instance_id: str, signal_id: str, direction: Direction, offset: Offset, contract: str) -> str:
-    """生成幂等键：同一信号的同一意图只允许一个订单。"""
-    raw = "|".join([instance_id, signal_id, str(direction), str(offset), contract])
+def make_idempotency_key(
+    instance_id: str,
+    signal_id: str,
+    direction: Direction,
+    offset: Offset,
+    contract: str,
+    nonce: str | None = None,
+) -> str:
+    """生成幂等键：同一信号的同一意图只允许一个订单。
+
+    nonce 用于追单等多轮执行：每轮必须拥有独立订单/幂等键，否则后续轮次
+    会覆盖同一 order_id，旧轮成交无法被执行器查询到（W1 P0-2）。
+    """
+    parts = [instance_id, signal_id, str(direction), str(offset), contract]
+    if nonce:
+        parts.append(str(nonce))
+    raw = "|".join(parts)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
 
 
@@ -122,7 +142,12 @@ class Order:
     # ---- 成交 ----
 
     def partial_fill(self, quantity: Quantity, price: Decimal) -> None:
-        """记录一笔部分成交；数量累计，均价加权。"""
+        """记录一笔部分成交；数量累计，均价加权。
+
+        终态订单（已撤/已拒）仍可能收到迟到成交（回报乱序）：累计量与均价
+        照常更新，部分成交保持原终态（撤单前部分成交是真实状态），全部成交
+        则纠正为 FILLED——成交是柜台事实，不能被较早的撤单回报覆盖。
+        """
         qty = Decimal(quantity)
         px = Decimal(price)
         if qty <= ZERO:
@@ -142,9 +167,11 @@ class Order:
             # 成交前必先提交，补一次合法迁移
             self._transition(OrderStatus.SUBMITTED)
         if self.filled_quantity == self.quantity:
-            self._transition(OrderStatus.FILLED)
-        else:
+            if self.status is not OrderStatus.FILLED:
+                self._transition(OrderStatus.FILLED)
+        elif self.status in (OrderStatus.SUBMITTED, OrderStatus.PARTIAL):
             self._transition(OrderStatus.PARTIAL)
+        # CANCELLED/REJECTED 的部分迟到成交：保持终态，只累计数量
 
     def fill(self, quantity: Quantity, price: Decimal) -> None:
         """便捷方法：成交指定数量（调用方保证不超量）。"""
@@ -158,4 +185,6 @@ class Order:
 
     @property
     def is_final(self) -> bool:
-        return not _LEGAL_TRANSITIONS[self.status]
+        # 显式终态集合：CANCELLED/REJECTED 可因迟到成交纠正为 FILLED，
+        # 但在没有新回报前仍是终态（不能由 transitions 为空推断）。
+        return self.status in _TERMINAL_STATUSES

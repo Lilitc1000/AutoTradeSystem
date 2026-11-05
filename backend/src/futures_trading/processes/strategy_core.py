@@ -36,6 +36,7 @@ from ..trading.application.strategy_service import (
     load_runtime_payload,
     log_message,
     record_audit,
+    record_risk_event,
     save_state,
     set_instance_status,
 )
@@ -44,6 +45,69 @@ from ..trading.infrastructure.messaging.bus import MessageBus
 from ..trading.infrastructure.messaging.bus_order_port import BusOrderPort, command_to_payload
 from ..trading.infrastructure.parquet_store import load_bars
 from .base import ProcessBase
+
+# P0 运行期账号绑定：运行中每 5 秒（或每次下单前）校验激活账号未变化。
+ACCOUNT_CHECK_INTERVAL_SECONDS = 5.0
+ACCOUNT_BINDING_CHANGED_RULE = "STRATEGY_ACCOUNT_BINDING_CHANGED"
+
+
+class NoActiveAccountError(RuntimeError):
+    """非 SHADOW 实例启动时没有激活交易账号（fail-closed：拒绝启动）。"""
+
+
+class AccountBindingChanged(RuntimeError):
+    """运行中激活交易账号变化：停止实例，禁止跨账号发单。"""
+
+    def __init__(
+        self,
+        instance_id: str,
+        bound_account_id: int | None,
+        current_account_id: int | None,
+    ) -> None:
+        self.instance_id = instance_id
+        self.bound_account_id = bound_account_id
+        self.current_account_id = current_account_id
+        super().__init__(
+            f"策略实例 {instance_id} 运行期账号已变化"
+            f"（启动绑定 {bound_account_id} → 当前激活 {current_account_id}），已停止实例"
+        )
+
+
+async def resolve_runtime_account(
+    *, instance_id: str, owner_id: int | None, mode: str
+) -> int | None:
+    """启动时解析一次实例运行期账号（P0）。
+
+    - SHADOW 不绑定交易账号，返回 None；
+    - 非 SHADOW 必须有激活账号，否则抛 NoActiveAccountError（拒绝启动）；
+    - 返回的账号写入运行期状态，运行中不再每批重新解析。
+    """
+    if str(mode).upper() == "SHADOW":
+        return None
+    account_id = (
+        await AccountService().get_active_id(owner_id=int(owner_id))
+        if owner_id is not None
+        else None
+    )
+    if account_id is None:
+        raise NoActiveAccountError(
+            f"策略实例 {instance_id} 所属用户没有激活交易账号，拒绝启动非 SHADOW 实例"
+        )
+    return int(account_id)
+
+
+async def ensure_runtime_account(
+    *, instance_id: str, owner_id: int | None, runtime_account_id: int | None
+) -> int | None:
+    """运行期校验激活账号未变化；变化抛 AccountBindingChanged。"""
+    current = (
+        await AccountService().get_active_id(owner_id=int(owner_id))
+        if owner_id is not None
+        else None
+    )
+    if current != runtime_account_id:
+        raise AccountBindingChanged(instance_id, runtime_account_id, current)
+    return current
 
 
 def _payload_to_bar(payload: dict) -> Bar:
@@ -97,6 +161,13 @@ class StrategySupervisor(ProcessBase):
                 result = await rollover_daily_pnl()
                 if result["rolled"]:
                     self.logger.info("日切完成：%s 个实例写入 DailyPnl", result["rolled"])
+                if result.get("ambiguous"):
+                    # P1-5：跨账号歧义实例已在日切侧停止 + 写 P0 风险事件，
+                    # 不再只是“跳过写但运行期继续清零”。
+                    self.logger.error(
+                        "日切账号歧义实例已停止（P0）：%s",
+                        ", ".join(result["ambiguous"]),
+                    )
             except Exception as exc:  # noqa: BLE001 - 日切失败不杀 supervisor
                 self.logger.warning("日切失败，60 秒后重试: %s", exc)
             await asyncio.sleep(60)
@@ -151,6 +222,13 @@ class StrategySupervisor(ProcessBase):
             await self._run_instance(instance_id)
             failures.pop(instance_id, None)
             retry_at.pop(instance_id, None)
+        except AccountBindingChanged as exc:
+            # P0：账号已切换，实例已置 STOPPED 并写审计/风险事件；
+            # 不进入 RECOVERING 重试，避免自动用新账号重启旧持仓策略。
+            self.logger.error("策略实例 %s 因激活账号变更已停止：%s", instance_id, exc)
+            failures.pop(instance_id, None)
+            retry_at.pop(instance_id, None)
+            return
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - 单实例隔离
@@ -179,6 +257,30 @@ class StrategySupervisor(ProcessBase):
         status = str(payload.get("status", "STOPPED"))
         if status not in {"STARTING", "RECOVERING", "RUNNING"}:
             return
+        mode = str(payload.get("mode", "SHADOW"))
+        owner_id = payload.get("owner_id")
+        # P0：启动时解析一次账号并写运行期状态；运行中不再每批 get_active_id。
+        try:
+            runtime_account_id = await resolve_runtime_account(
+                instance_id=instance_id, owner_id=owner_id, mode=mode
+            )
+        except NoActiveAccountError as exc:
+            self.logger.error("%s", exc)
+            await log_message(instance_id, str(exc), "ERROR")
+            await record_audit(
+                "strategy.no_active_account",
+                "system",
+                {"instance_id": instance_id, "owner_id": owner_id, "mode": mode},
+            )
+            await set_instance_status(instance_id, "STOPPED", str(exc))
+            return
+        if runtime_account_id is not None:
+            # W2-02/P0：实盘/仿真实例只恢复该账号的成交/持仓，A/B 不合并。
+            filtered = await load_runtime_payload(instance_id, account_id=runtime_account_id)
+            if filtered is None:
+                return
+            payload = filtered
+        payload["runtime_account_id"] = runtime_account_id
         recovering = status in {"RECOVERING", "RUNNING"}
 
         bars_payload: list[dict[str, object]] = []
@@ -225,8 +327,9 @@ class StrategySupervisor(ProcessBase):
                         instance_id,
                         bus,
                         recovering,
-                        owner_id=payload.get("owner_id"),
-                        mode=str(payload.get("mode", "SHADOW")),
+                        owner_id=owner_id,
+                        mode=mode,
+                        runtime_account_id=runtime_account_id,
                     ),
                     name=f"worker-{instance_id}",
                 ),
@@ -264,6 +367,35 @@ class StrategySupervisor(ProcessBase):
             await sandbox.close()
             await bus.close()
 
+    async def _ensure_account_unchanged(
+        self,
+        instance_id: str,
+        owner_id: int | None,
+        runtime_account_id: int | None,
+    ) -> None:
+        """P0：激活账号变化 → 写审计/P0 风险事件并停止实例，禁止跨账号发单。"""
+        try:
+            await ensure_runtime_account(
+                instance_id=instance_id,
+                owner_id=owner_id,
+                runtime_account_id=runtime_account_id,
+            )
+        except AccountBindingChanged as exc:
+            detail = {
+                "instance_id": instance_id,
+                "owner_id": owner_id,
+                "bound_account_id": runtime_account_id,
+                "current_account_id": exc.current_account_id,
+            }
+            self.logger.error("%s", exc)
+            await log_message(instance_id, str(exc), "ERROR")
+            await record_audit("strategy.account_binding_changed", "system", detail)
+            await record_risk_event(
+                ACCOUNT_BINDING_CHANGED_RULE, "P0", instance_id, detail
+            )
+            await set_instance_status(instance_id, "STOPPED", str(exc))
+            raise
+
     async def _consume_worker(
         self,
         sandbox: SandboxProcess,
@@ -273,29 +405,31 @@ class StrategySupervisor(ProcessBase):
         *,
         owner_id: int | None,
         mode: str,
+        runtime_account_id: int | None,
     ) -> None:
+        shadow = mode.upper() == "SHADOW"
+        # 负值确保首条消息做一次基线校验（loop.time() 起点不保证 > 5s）。
+        last_account_check = -ACCOUNT_CHECK_INTERVAL_SECONDS
         async for message in sandbox.messages():
             kind = str(message.get("type", ""))
             if kind == "error":
                 raise SandboxError(str(message.get("error", "sandbox worker error")))
             orders = list(message.get("orders") or [])
-            account_id: int | None = None
-            if orders:
-                account_id = (
-                    await AccountService().get_active_id(owner_id=owner_id)
-                    if owner_id is not None
-                    else None
-                )
-                if mode.upper() != "SHADOW" and account_id is None:
-                    raise SandboxError("策略实例所属用户没有激活交易账号，拒绝报单")
-                if account_id is not None:
-                    self.logger.info(
-                        "实例 %s 订单绑定账号 %s（%d 笔）", instance_id, account_id, len(orders)
+            if not shadow:
+                loop_time = asyncio.get_running_loop().time()
+                # 下单前必须校验；空闲时也周期巡检，账号切换后立即停实例。
+                if orders or loop_time - last_account_check >= ACCOUNT_CHECK_INTERVAL_SECONDS:
+                    last_account_check = loop_time
+                    await self._ensure_account_unchanged(
+                        instance_id, owner_id, runtime_account_id
                     )
             for order in orders:
                 payload = dict(order)
-                if account_id is not None:
-                    payload["account_id"] = account_id
+                if not shadow:
+                    if runtime_account_id is None:
+                        raise AccountBindingChanged(instance_id, None, None)
+                    # P0：只用启动时绑定的账号，绝不跟随运行中切换的账号。
+                    payload["account_id"] = runtime_account_id
                 await bus.publish_order_command(payload)
             for log in message.get("logs") or []:
                 ts = datetime.fromisoformat(str(log["ts"])) if log.get("ts") else None
@@ -469,17 +603,26 @@ async def _consume_fills(engine: ShadowEngine, bus: MessageBus) -> None:
 
 
 class _FillOrder:
-    """成交回报还原的轻量订单（仅 _apply_fills 需要的字段）。"""
+    """成交回报还原的轻量订单（仅 _apply_fills 需要的字段）。
+
+    M1：``filled_quantity`` 字段语义在这里是**本笔**成交量（payload
+    ``quantity``），``avg_fill_price`` 是**本笔**成交价（payload ``price``）。
+    订单累计量在 payload ``filled_quantity``，不可用于持仓增减。
+    """
 
     def __init__(self, payload: dict[str, object]) -> None:
         self.contract = str(payload.get("contract", ""))
         self.symbol = "".join(ch for ch in self.contract if not ch.isdigit())
         self.direction = Direction(str(payload.get("direction", "LONG")))
         self.offset = Offset(str(payload.get("offset", "OPEN")))
-        self.filled_quantity = int(Decimal(str(payload.get("filled_quantity", payload.get("quantity", "0")))))
-        avg = payload.get("avg_fill_price")
-        self.avg_fill_price = Decimal(str(avg)) if avg else None
+        self.filled_quantity = int(
+            Decimal(str(payload.get("quantity") or payload.get("filled_quantity", "0")))
+        )
+        price = payload.get("price") or payload.get("avg_fill_price")
+        self.avg_fill_price = Decimal(str(price)) if price else None
         self.status = str(payload.get("status", ""))
+        # P1-2：trade_id 用于策略侧幂等（重复回报不重复加仓/计盈亏）。
+        self.trade_id = str(payload.get("trade_id") or "").strip() or None
 
 
 def _fill_payload_to_order(payload: dict[str, object]) -> _FillOrder | None:

@@ -90,6 +90,67 @@ class TestProjectTrades:
         # 已实现按先开先平：平的昨仓 (3200-3000)×1 = 200
         assert projection.realized_pnl == Decimal("200")
 
+    def test_close_today_only_reduces_today_bucket(self) -> None:
+        """W2-03：今日开 2 → CLOSE_TODAY 1 → today=1/yesterday=0（不误扣昨仓）。"""
+        now = datetime(2026, 10, 21, 6, 0, tzinfo=UTC)
+        trades = [
+            _trade("LONG", "OPEN", "2", "3000", "2026-10-21T01:30:00+00:00"),
+            _trade("SHORT", "CLOSE_TODAY", "1", "3050", "2026-10-21T02:00:00+00:00"),
+        ]
+        projection = project_trades(trades, now=now)
+        position = projection.positions[0]
+        assert position.quantity == Decimal("1")
+        assert position.today_quantity == Decimal("1")
+        assert position.yesterday_quantity == Decimal("0")
+        assert position.avg_price == Decimal("3000")
+        assert projection.realized_pnl == Decimal("50")
+
+    def test_close_today_does_not_touch_yesterday_bucket(self) -> None:
+        """W2-03：只有昨仓时 CLOSE_TODAY 不得误扣昨仓（只扣可扣今仓）。"""
+        now = datetime(2026, 10, 21, 6, 0, tzinfo=UTC)
+        trades = [
+            _trade("LONG", "OPEN", "1", "3000", "2026-10-20T01:00:00+00:00"),  # 昨仓
+            _trade("SHORT", "CLOSE_TODAY", "1", "3050", "2026-10-21T02:00:00+00:00"),
+        ]
+        projection = project_trades(trades, now=now)
+        position = projection.positions[0]
+        assert position.quantity == Decimal("1")
+        assert position.today_quantity == Decimal("0")
+        assert position.yesterday_quantity == Decimal("1")
+        assert projection.realized_pnl == Decimal("0")
+
+    def test_close_yesterday_only_reduces_yesterday_bucket(self) -> None:
+        """W2-03：昨 1 + 今 1 → CLOSE_YESTERDAY 1 → yesterday=0/today=1。"""
+        now = datetime(2026, 10, 21, 6, 0, tzinfo=UTC)
+        trades = [
+            _trade("LONG", "OPEN", "1", "3000", "2026-10-20T01:00:00+00:00"),
+            _trade("LONG", "OPEN", "1", "3100", "2026-10-21T01:30:00+00:00"),
+            _trade("SHORT", "CLOSE_YESTERDAY", "1", "3200", "2026-10-21T02:00:00+00:00"),
+        ]
+        projection = project_trades(trades, now=now)
+        position = projection.positions[0]
+        assert position.quantity == Decimal("1")
+        assert position.today_quantity == Decimal("1")
+        assert position.yesterday_quantity == Decimal("0")
+        assert position.avg_price == Decimal("3100")
+        # 昨仓成本 3000，平仓价 3200 → 200
+        assert projection.realized_pnl == Decimal("200")
+
+    def test_plain_close_non_shfe_does_not_misdeduct_today(self) -> None:
+        """W2-03：非 SHFE 通用 CLOSE 无昨仓时只扣今仓，不把今仓算成昨仓。"""
+        now = datetime(2026, 10, 21, 6, 0, tzinfo=UTC)
+        trades = [
+            _trade("LONG", "OPEN", "2", "3000", "2026-10-21T01:30:00+00:00", contract="i2701"),
+            _trade("SHORT", "CLOSE", "1", "3050", "2026-10-21T02:00:00+00:00", contract="i2701"),
+        ]
+        projection = project_trades(trades, now=now)
+        position = projection.positions[0]
+        assert position.contract == "i2701"
+        assert position.quantity == Decimal("1")
+        assert position.today_quantity == Decimal("1")
+        assert position.yesterday_quantity == Decimal("0")
+        assert projection.realized_pnl == Decimal("50")
+
     def test_short_position_pnl_sign(self) -> None:
         now = datetime(2026, 10, 21, 6, 0, tzinfo=UTC)
         trades = [
@@ -206,3 +267,77 @@ def test_account_aggregation_nets_cross_instance() -> None:
     account = project_trades([{**t, "instance_id": "__account__"} for t in trades])
     assert sum(p.quantity for p in plain.positions) == 1
     assert sum(p.quantity for p in account.positions) == 0
+
+
+class TestCrossDayReplay:
+    """B5：历史成交跨多个交易日重放时，今昨桶必须按成交所属交易日滚动。
+
+    回归现场：trades.ts 为 11-01/11-02，重启时 now=11-04；旧实现用单一
+    now 判断 is_today，历史 CLOSE_TODAY 全部只扣 today(0) → 3 笔平今失效，
+    本地凭空残留 LONG 3。
+    """
+
+    def test_cross_day_replay_close_today_matches_trade_day_not_now(self) -> None:
+        now = datetime(2026, 11, 4, 12, 9, 51, tzinfo=UTC)  # CST 11-04 20:09
+        trades = [
+            # CST 11-02 16:36 / 18:12，均属于 11-01 21:00 起点的交易日
+            _trade("LONG", "OPEN", "1", "3000", "2026-11-02T08:36:00+00:00"),
+            _trade("SHORT", "CLOSE_TODAY", "1", "3050", "2026-11-02T10:12:00+00:00"),
+        ]
+        projection = project_trades(trades, now=now)
+        assert projection.positions == ()
+        assert projection.realized_pnl == Decimal("50")
+
+    def test_cross_day_replay_rolls_unclosed_today_to_yesterday(self) -> None:
+        now = datetime(2026, 11, 4, 12, 9, 51, tzinfo=UTC)
+        trades = [
+            _trade("LONG", "OPEN", "2", "3000", "2026-11-02T08:36:00+00:00"),
+            _trade("SHORT", "CLOSE_TODAY", "1", "3050", "2026-11-02T10:12:00+00:00"),
+        ]
+        projection = project_trades(trades, now=now)
+        position = projection.positions[0]
+        assert position.quantity == Decimal("1")
+        # 成交发生在更早交易日；重放到 11-04 时应显示为昨仓，而不是今仓
+        assert position.today_quantity == Decimal("0")
+        assert position.yesterday_quantity == Decimal("1")
+        assert position.avg_price == Decimal("3000")
+        assert projection.realized_pnl == Decimal("50")
+
+    def test_cross_day_replay_rolls_at_21h_boundary(self) -> None:
+        now = datetime(2026, 11, 1, 15, 0, tzinfo=UTC)  # CST 23:00，当前交易日 11-01 21:00
+        trades = [
+            # CST 11-01 10:00 / 11:00 → 交易日 10-31 21:00
+            _trade("LONG", "OPEN", "2", "3000", "2026-11-01T02:00:00+00:00"),
+            _trade("SHORT", "CLOSE_TODAY", "1", "3060", "2026-11-01T03:00:00+00:00"),
+            # CST 11-01 22:00 → 新交易日 11-01 21:00：前一日 today 结转昨仓
+            _trade("LONG", "OPEN", "1", "3100", "2026-11-01T14:00:00+00:00"),
+        ]
+        projection = project_trades(trades, now=now)
+        position = projection.positions[0]
+        assert position.quantity == Decimal("2")
+        assert position.today_quantity == Decimal("1")
+        assert position.yesterday_quantity == Decimal("1")
+        assert position.avg_price == Decimal("3050")
+        assert projection.realized_pnl == Decimal("60")
+
+    def test_replay_of_retest3_history_has_no_phantom_position(self) -> None:
+        """复现 retest3 现场：12 笔 11-01/11-02 成交在 11-04 重放后应为空仓。"""
+        now = datetime(2026, 11, 4, 12, 9, 51, tzinfo=UTC)
+        rows = [
+            ("SHORT", "OPEN", "1", "3038", "2026-10-31T16:03:58+00:00", "rb2701"),
+            ("LONG", "OPEN", "1", "3042", "2026-11-01T15:45:57+00:00", "rb2701"),
+            ("LONG", "OPEN", "1", "2992", "2026-11-02T08:36:05+00:00", "rb2701"),
+            ("SHORT", "CLOSE_TODAY", "1", "2994", "2026-11-02T10:12:11+00:00", "rb2701"),
+            ("LONG", "OPEN", "1", "2996", "2026-11-02T11:27:27+00:00", "rb2701"),
+            ("SHORT", "CLOSE_TODAY", "1", "2994", "2026-11-02T11:29:35+00:00", "rb2701"),
+            ("LONG", "OPEN", "1", "2993", "2026-11-02T11:31:24+00:00", "rb2701"),
+            ("SHORT", "CLOSE_TODAY", "1", "2992", "2026-11-02T11:31:26+00:00", "rb2701"),
+            ("LONG", "OPEN", "1", "3044", "2026-11-02T15:35:22+00:00", "rb2701"),
+            ("SHORT", "CLOSE", "1", "3042", "2026-11-02T15:38:33+00:00", "rb2701"),
+            ("LONG", "OPEN", "1", "3184", "2026-11-02T15:46:26+00:00", "hc2701"),
+            ("SHORT", "CLOSE", "1", "3184", "2026-11-02T15:47:18+00:00", "hc2701"),
+        ]
+        trades = [_trade(direction, offset, qty, price, ts, contract=contract)
+                  for direction, offset, qty, price, ts, contract in rows]
+        projection = project_trades(trades, now=now)
+        assert projection.positions == ()

@@ -21,7 +21,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from ...common.instrument_registry import get_instrument, known_symbols
 from ...common.settings import settings
@@ -127,11 +127,18 @@ async def _last_prices() -> dict[str, Decimal]:
 
 
 async def _load_trade_dicts(account_ids: list[int] | None = None) -> list[dict[str, Any]]:
-    """trades JOIN orders → projections 输入 dict 列表（按 ts 正序）。"""
+    """trades JOIN orders → projections 输入 dict 列表（按 ts 正序）。
+
+    P1-2：账号归属以 ``coalesce(Trade.account_id, Order.account_id)`` 为准。
+    不能用 OR 匹配两侧——否则「订单 A + 成交 B」这类不一致历史行会同时出现
+    在 A、B 两个账号的投影里（跨账号混算）。
+    """
     async with _session() as session:
         stmt = select(Trade, Order).join(Order, Trade.order_pk == Order.id).order_by(Trade.ts)
         if account_ids is not None:
-            stmt = stmt.where(Order.account_id.in_(account_ids))
+            stmt = stmt.where(
+                func.coalesce(Trade.account_id, Order.account_id).in_(account_ids)
+            )
         result = await session.execute(stmt)
         rows = result.all()
     trades: list[dict[str, Any]] = []
@@ -299,6 +306,8 @@ async def list_positions(
         "broker_ok": broker_ok,
         "broker_checked_at": checked_at,
         "account_id": account_id,
+        # account_id=None 表示管理员/多账号全量视图（显式标注，不当作单账号口径）。
+        "aggregate": account_id is None,
     }
 
 
@@ -325,7 +334,11 @@ async def list_orders(
         if instance_id:
             stmt = stmt.where(Order.instance_id == instance_id)
         rows = (await session.execute(stmt)).scalars().all()
-    return {"orders": [_row_to_dict(r) for r in rows]}
+    return {
+        "orders": [_row_to_dict(r) for r in rows],
+        "account_id": account_id,
+        "aggregate": account_id is None,
+    }
 
 
 @router.get("/trades")
@@ -341,13 +354,20 @@ async def list_trades(
             raise HTTPException(status_code=404, detail=f"交易账号 {account_id} 不存在")
         account_ids = [account_id]
     async with _session() as session:
-        stmt = select(Trade).order_by(Trade.ts.desc()).limit(limit)
+        stmt = select(Trade)
         if account_ids is not None:
-            stmt = stmt.join(Order, Trade.order_pk == Order.id).where(
-                Order.account_id.in_(account_ids)
+            # P1-2：按 coalesce(trade.account_id, order.account_id) 归属，
+            # 订单/成交账号不一致的历史行不会同时泄露到两个账号。
+            stmt = stmt.outerjoin(Order, Trade.order_pk == Order.id).where(
+                func.coalesce(Trade.account_id, Order.account_id).in_(account_ids)
             )
+        stmt = stmt.order_by(Trade.ts.desc()).limit(limit)
         rows = (await session.execute(stmt)).scalars().all()
-    return {"trades": [_row_to_dict(r) for r in rows]}
+    return {
+        "trades": [_row_to_dict(r) for r in rows],
+        "account_id": account_id,
+        "aggregate": account_id is None,
+    }
 
 
 @router.get("/signals")
@@ -385,22 +405,39 @@ async def account_summary(user: CurrentUser, account_id: int | None = None) -> d
     )
 
     async with _session() as session:
-        pnl_stmt = select(DailyPnl).order_by(DailyPnl.date.desc()).limit(1)
-        if account_ids is not None:
-            owned_instances = select(StrategyInstance.instance_id).where(
-                StrategyInstance.owner_id == user.id
+        pnl_rows: list[DailyPnl] = []
+        if account_id is not None:
+            # P1-6：账号明确时聚合该账号下所有实例的最新日切快照。
+            # 不能用任意单行（某个实例）冒充实账号汇总。
+            rows = (
+                (
+                    await session.execute(
+                        select(DailyPnl)
+                        .where(DailyPnl.account_id == account_id)
+                        .order_by(DailyPnl.instance_id, DailyPnl.date.desc())
+                    )
+                )
+                .scalars()
+                .all()
             )
-            pnl_stmt = pnl_stmt.where(DailyPnl.instance_id.in_(owned_instances))
-        pnl = (await session.execute(pnl_stmt)).scalars().first()
+            latest: dict[str, DailyPnl] = {}
+            for row in rows:
+                latest.setdefault(row.instance_id, row)
+            pnl_rows = list(latest.values())
+        # account_id=None 是全量/多账号视图：日切快照不可用，绝不拿单行
+        # 冒充“汇总”；相关字段置空并由 aggregate/pnl_scope 显式标注。
 
     equity = estimate.equity
     realized = estimate.realized
     unrealized = estimate.unrealized
-    if pnl is not None and Decimal(pnl.equity) > Decimal("0"):
-        # 柜台日切口径优先（权益/盈亏），保证金/风险度仍用本地估算
-        equity = Decimal(pnl.equity)
-        realized = Decimal(pnl.realized)
-        unrealized = Decimal(pnl.unrealized)
+    pnl_date: datetime | None = None
+    usable_pnl = [row for row in pnl_rows if Decimal(row.equity) > Decimal("0")]
+    if usable_pnl:
+        # 账号下多实例按日切快照求和（权益含各实例资金切片）。
+        equity = sum((Decimal(row.equity) for row in usable_pnl), Decimal("0"))
+        realized = sum((Decimal(row.realized) for row in usable_pnl), Decimal("0"))
+        unrealized = sum((Decimal(row.unrealized) for row in usable_pnl), Decimal("0"))
+        pnl_date = max(row.date for row in usable_pnl)
     broker_account: dict[str, Any] | None = None
     broker_checked_at: str | None = None
     if account_id is not None:
@@ -408,8 +445,15 @@ async def account_summary(user: CurrentUser, account_id: int | None = None) -> d
     source = "LOCAL"
     if broker_account:
         source = "BROKER"
-        equity = Decimal(str(broker_account.get("Balance") or broker_account.get("Available") or equity))
-        available = Decimal(str(broker_account.get("Available") or (equity - estimate.margin_used)))
+        # W2-05：equity = 客户权益 Balance；available 才是 Available。
+        balance_raw = broker_account.get("Balance")
+        equity = Decimal(str(balance_raw)) if balance_raw not in (None, "") else equity
+        available_raw = broker_account.get("Available")
+        available = (
+            Decimal(str(available_raw))
+            if available_raw not in (None, "")
+            else equity - estimate.margin_used
+        )
         margin_used = Decimal(str(broker_account.get("CurrMargin") or "0"))
         realized = Decimal(str(broker_account.get("CloseProfit") or "0"))
         unrealized = Decimal(str(broker_account.get("PositionProfit") or "0"))
@@ -426,11 +470,16 @@ async def account_summary(user: CurrentUser, account_id: int | None = None) -> d
         "risk_ratio": _fmt(risk),
         "position_count": len(projection.positions),
         "initial_capital": _fmt(Decimal(str(settings.initial_capital))),
-        "pnl_date": pnl.date.isoformat() if pnl else None,
-        "estimated": source == "LOCAL" and pnl is None,  # true = 无柜台日切的本地估算
+        "pnl_date": pnl_date.isoformat() if pnl_date else None,
+        "pnl_account_id": account_id if usable_pnl else None,
+        "pnl_instances": len(usable_pnl),
+        "pnl_scope": "account" if account_id is not None else "aggregate",
+        "daily_pnl_available": bool(usable_pnl),
+        "estimated": source == "LOCAL" and not usable_pnl,  # true = 无柜台日切的本地估算
         "source": source,
         "broker_checked_at": broker_checked_at,
         "account_id": account_id,
+        "aggregate": account_id is None,
     }
 
 
@@ -443,11 +492,14 @@ class SettlementPositionIn(BaseModel):
 
 class SettlementCtpIn(BaseModel):
     text: str = Field(min_length=1)
+    # P1-4：新导入必须显式归属账号，禁止再写 NULL/跨账号 diff 的结算行。
+    account_id: int = Field(description="结算单所属交易账号（必填）")
     source: str = Field(default="ctp", min_length=1, max_length=32)
 
 
 class SettlementCsvIn(BaseModel):
     text: str = Field(min_length=1)
+    account_id: int = Field(description="结算单所属交易账号（必填）")
     date: datetime | None = None
     source: str = Field(default="broker", min_length=1, max_length=32)
 
@@ -455,9 +507,16 @@ class SettlementCsvIn(BaseModel):
 class SettlementImportIn(BaseModel):
     date: datetime
     source: str = Field(min_length=1, max_length=32)
+    account_id: int = Field(description="结算单所属交易账号（必填）")
     positions: list[SettlementPositionIn] = Field(default_factory=list)
     equity: Decimal | None = None
     cash: dict[str, Decimal] = Field(default_factory=dict)
+
+
+async def _ensure_account_exists(account_id: int) -> None:
+    async with _session() as session:
+        if await session.get(TradeAccount, account_id) is None:
+            raise HTTPException(status_code=404, detail=f"交易账号 {account_id} 不存在")
 
 
 @router.post("/settlements/import")
@@ -474,9 +533,11 @@ async def import_settlement_file(payload: SettlementImportIn, user: CurrentUser)
         )
         for item in payload.positions
     ]
+    await _ensure_account_exists(payload.account_id)
     result = await import_settlement(
         date=payload.date,
         source=payload.source,
+        account_id=payload.account_id,
         positions=positions,
         equity=payload.equity,
         cash=payload.cash,
@@ -505,9 +566,11 @@ async def import_settlement_ctp(payload: SettlementCtpIn, user: CurrentUser) -> 
         raise HTTPException(status_code=422, detail=f"CTP 结算单解析失败：{exc}") from exc
     if parsed["equity"] is None and not parsed["positions"]:
         raise HTTPException(status_code=422, detail="CTP 结算单未识别到资金或持仓")
+    await _ensure_account_exists(payload.account_id)
     result = await import_settlement(
         date=parsed["date"],
         source=payload.source,
+        account_id=payload.account_id,
         positions=parsed["positions"],
         equity=parsed["equity"],
         cash=parsed["cash"],
@@ -539,11 +602,13 @@ async def import_settlement_csv(payload: SettlementCsvIn, user: CurrentUser) -> 
         raise HTTPException(status_code=422, detail=f"结算 CSV 解析失败：{exc}") from exc
     if not groups:
         raise HTTPException(status_code=422, detail="结算 CSV 没有有效持仓行")
+    await _ensure_account_exists(payload.account_id)
     results = []
     for group in groups:
         result = await import_settlement(
             date=group["date"],
             source=group["source"],
+            account_id=payload.account_id,
             positions=group["positions"],
         )
         results.append(result)
@@ -562,38 +627,134 @@ async def import_settlement_csv(payload: SettlementCsvIn, user: CurrentUser) -> 
 
 @router.get("/settlements")
 async def list_settlements(
-    user: CurrentUser, limit: int = Query(default=50, ge=1, le=200)
+    user: CurrentUser,
+    account_id: int | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
 ) -> dict[str, object]:
     account_ids = await _owned_account_ids(user)
+    if account_id is not None:
+        if account_ids is not None and account_id not in account_ids:
+            raise HTTPException(status_code=404, detail=f"交易账号 {account_id} 不存在")
+        account_ids = [account_id]
     async with _session() as session:
-        stmt = select(Settlement).order_by(Settlement.date.desc()).limit(limit)
+        stmt = select(Settlement)
         if account_ids is not None:
-            sources = [f"ctp:{account_id}" for account_id in account_ids]
-            stmt = stmt.where(Settlement.source.in_(sources))
+            # 普通用户只能看自己账号；历史 NULL 归属行不返回（不猜归属）。
+            stmt = stmt.where(Settlement.account_id.in_(account_ids))
+        stmt = stmt.order_by(Settlement.date.desc()).limit(limit)
         rows = (await session.execute(stmt)).scalars().all()
-    return {"settlements": [_row_to_dict(row) for row in rows]}
+    return {
+        "settlements": [_row_to_dict(row) for row in rows],
+        "account_id": account_id,
+        "aggregate": account_id is None,
+    }
+
+
+def _reconcile_status_from_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
+    if payload is None:
+        return {"ok": False, "status": "unknown", "checked_at": None, "diffs": []}
+    return {
+        **payload,
+        "status": payload.get("status") or ("ready" if payload.get("ok") else "error"),
+    }
 
 
 @router.get("/reconciliation")
-async def reconciliation_status(user: CurrentUser) -> dict[str, object]:
-    """交易出口最近一次 CTP 持仓/委托/成交对账结果（M4-E A）。
+async def reconciliation_status(
+    user: CurrentUser, account_id: int | None = None
+) -> dict[str, object]:
+    """交易出口最近一次 CTP 对账结果（W2-09：按账号隔离）。
 
-    trade_gateway 每 60s 写入 Redis；对账未通过时会阻断报单。未知表示
-    交易出口尚未完成首次对账或 Redis 状态已过期。
+    有 account_id 时只读 ``trade:reconcile:<account_id>``；旧全局键仅当
+    账号键不存在时兼容读取并标注 ``legacy=true``，不作为唯一判定来源。
     """
     if not _is_admin(user):
-        raise HTTPException(status_code=403, detail="仅管理员可查看全局对账状态")
+        raise HTTPException(status_code=403, detail="仅管理员可查看对账状态")
     import redis.asyncio as redis
 
     from ...common.settings import settings
 
-    key = f"{settings.redis_key_prefix}:trade:reconcile"
+    legacy_key = f"{settings.redis_key_prefix}:trade:reconcile"
     client = redis.from_url(settings.redis_url, decode_responses=True)
     try:
-        raw = await client.get(key)
-        if raw is None:
-            return {"ok": False, "status": "unknown", "checked_at": None, "diffs": []}
-        return {"status": "ready", **json.loads(raw)}
+        if account_id is not None:
+            async with _session() as session:
+                if await session.get(TradeAccount, account_id) is None:
+                    raise HTTPException(
+                        status_code=404, detail=f"交易账号 {account_id} 不存在"
+                    )
+            raw = await client.get(f"{legacy_key}:{account_id}")
+            source = "account"
+            if raw is None:
+                raw = await client.get(legacy_key)
+                source = "legacy"
+            if raw is None:
+                return {
+                    "ok": False,
+                    "status": "unknown",
+                    "checked_at": None,
+                    "diffs": [],
+                    "account_id": account_id,
+                    "source": source,
+                }
+            payload = _reconcile_status_from_payload(json.loads(raw))
+            payload.update({"account_id": account_id, "source": source})
+            return payload
+
+        async with _session() as session:
+            account_ids = list(
+                (await session.execute(select(TradeAccount.id).order_by(TradeAccount.id)))
+                .scalars()
+                .all()
+            )
+        accounts: dict[str, Any] = {}
+        for target in account_ids:
+            raw = await client.get(f"{legacy_key}:{target}")
+            accounts[str(target)] = (
+                _reconcile_status_from_payload(json.loads(raw)) if raw else None
+            )
+        legacy_raw = await client.get(legacy_key)
+        known = [item for item in accounts.values() if item is not None]
+        if not known and legacy_raw is None:
+            return {
+                "ok": False,
+                "status": "unknown",
+                "checked_at": None,
+                "diffs": [],
+                "account_id": None,
+                "accounts": accounts,
+                "source": "account",
+            }
+        return {
+            "ok": bool(known) and all(bool(item.get("ok")) for item in known),
+            "status": (
+                "unknown"
+                if not known
+                else "ready"
+                if all(bool(item.get("ok")) for item in known)
+                else "error"
+            ),
+            "checked_at": max(
+                (str(item.get("checked_at") or "") for item in known), default=None
+            )
+            or None,
+            "diffs": [
+                f"账号 {target}: {diff}"
+                for target, item in accounts.items()
+                if item
+                for diff in (item.get("position_diffs") or [])
+                + (item.get("order_diffs") or [])
+                + (item.get("trade_diffs") or [])
+            ],
+            "account_id": None,
+            "accounts": accounts,
+            "legacy": (
+                _reconcile_status_from_payload(json.loads(legacy_raw))
+                if legacy_raw
+                else None
+            ),
+            "source": "account",
+        }
     finally:
         await client.aclose()
 

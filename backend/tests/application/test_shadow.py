@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from futures_trading.common.instrument_registry import get_instrument
+from futures_trading.sandbox_protocol import FillOrder
 from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.application.shadow import ShadowConfig, ShadowEngine
 
@@ -107,3 +108,75 @@ class TestShadowEngine:
                     if not (outcome.reason or "").startswith("平掉反向敞口"):
                         # 开仓路径必记录约束层；平仓路径不经仓位计算
                         assert outcome.binding_layer in {"L1", "L2", "L3", "L4"}
+
+    def test_apply_fill_uses_per_fill_quantity(self) -> None:
+        """M1：1 手 + 2 手两笔成交，持仓只加 3（不能用累计量 1+3 重复加仓）。"""
+        engine = ShadowEngine(
+            ShadowConfig(params={"fast_window": 5, "slow_window": 20, "atr_window": 20}),
+            {"rb": get_instrument("rb")},
+            external_fills=True,
+        )
+        first = FillOrder(
+            {
+                "contract": "rb2701",
+                "direction": "LONG",
+                "offset": "OPEN",
+                "quantity": "1",
+                "filled_quantity": "1",
+                "price": "3500",
+                "status": "PARTIAL",
+            }
+        )
+        second = FillOrder(
+            {
+                "contract": "rb2701",
+                "direction": "LONG",
+                "offset": "OPEN",
+                "quantity": "2",
+                "filled_quantity": "3",
+                "price": "3510",
+                "status": "FILLED",
+            }
+        )
+        assert first.filled_quantity == 1  # 本笔量，而非累计量
+        engine.apply_fill(first)
+        engine.apply_fill(second)
+        position = engine.instance.positions["rb2701"]
+        assert position.quantity == Decimal("3")
+        assert position.avg_price == Decimal("3506.666666666666666666666667")
+
+
+# ---- 新 P1-2：SIM 模式成交按 trade_id 幂等 ----
+
+
+def test_fill_order_carries_trade_id() -> None:
+    order = FillOrder(
+        {
+            "contract": "rb2510",
+            "direction": "LONG",
+            "offset": "OPEN",
+            "quantity": "1",
+            "price": "3500",
+            "trade_id": "T-1",
+        }
+    )
+    assert order.trade_id == "T-1"
+
+
+def test_sim_fill_dedupes_same_trade_id() -> None:
+    engine = ShadowEngine(
+        ShadowConfig(), {"rb": get_instrument("rb")}, external_fills=True
+    )
+    order = FillOrder(
+        {
+            "contract": "rb2510",
+            "direction": "LONG",
+            "offset": "OPEN",
+            "quantity": "1",
+            "price": "3500",
+            "trade_id": "T-dup",
+        }
+    )
+    engine.apply_fill(order)
+    engine.apply_fill(order)
+    assert engine.instance.positions["rb2510"].quantity == 1

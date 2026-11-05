@@ -78,13 +78,13 @@ def diff_positions(
     return tuple(diffs)
 
 
-async def _local_positions() -> list[dict[str, Any]]:
+async def _local_positions(account_id: int | None = None) -> list[dict[str, Any]]:
+    """本地持仓投影；给定 account_id 时只读该账号的成交（不跨账号混算）。"""
     async with database.session() as session:
-        rows = (
-            await session.execute(
-                select(Trade, Order).join(Order, Trade.order_pk == Order.id).order_by(Trade.ts)
-            )
-        ).all()
+        stmt = select(Trade, Order).join(Order, Trade.order_pk == Order.id).order_by(Trade.ts)
+        if account_id is not None:
+            stmt = stmt.where(Order.account_id == account_id)
+        rows = (await session.execute(stmt)).all()
     trades: list[dict[str, object]] = [
         {
             "instance_id": order.instance_id,
@@ -185,32 +185,65 @@ async def import_settlement(
     positions: list[SettlementPosition],
     equity: Decimal | None = None,
     cash: dict[str, Decimal] | None = None,
+    account_id: int | None = None,
 ) -> dict[str, Any]:
-    """导入结算快照并对账；同 date+source 覆盖 diff_summary。"""
-    local = await _local_positions()
-    diffs = diff_positions(local, positions)
-    summary: dict[str, Any] = {
-        "ok": not diffs,
-        "position_diffs": list(diffs),
-        "local_position_count": len(local),
-        "settlement_position_count": len(positions),
-        "equity": str(equity) if equity is not None else None,
-        "cash": {k: str(v) for k, v in (cash or {}).items()},
-    }
+    """导入结算快照并对账；同 (account_id, date, source) 覆盖 diff_summary。
+
+    P1-4：新导入（API/自动快照）必须显式传 ``account_id``。``account_id``
+    为空仅保留给历史/兼容读取：不执行跨账号 diff（避免把 A 账号结算单与
+    全量本地成交比较），summary 标记 ``legacy_all_accounts=True`` 且
+    ``ok=False``，不产生“对账通过”的假信号。
+    """
+    legacy_all_accounts = account_id is None
+    if legacy_all_accounts:
+        diffs: list[str] = []
+        summary: dict[str, Any] = {
+            "ok": False,
+            "account_id": None,
+            "legacy_all_accounts": True,
+            "reason": "account_id_missing_no_cross_account_diff",
+            "position_diffs": [],
+            "local_position_count": None,
+            "settlement_position_count": len(positions),
+            "equity": str(equity) if equity is not None else None,
+            "cash": {k: str(v) for k, v in (cash or {}).items()},
+        }
+    else:
+        local = await _local_positions(account_id)
+        diffs = diff_positions(local, positions)
+        summary = {
+            "ok": not diffs,
+            "account_id": account_id,
+            "legacy_all_accounts": False,
+            "position_diffs": list(diffs),
+            "local_position_count": len(local),
+            "settlement_position_count": len(positions),
+            "equity": str(equity) if equity is not None else None,
+            "cash": {k: str(v) for k, v in (cash or {}).items()},
+        }
     day = date.astimezone(UTC) if date.tzinfo else date.replace(tzinfo=UTC)
     async with database.session() as session:
-        row = (
-            await session.execute(
-                select(Settlement).where(Settlement.date == day, Settlement.source == source)
-            )
-        ).scalar_one_or_none()
+        stmt = select(Settlement).where(
+            Settlement.date == day, Settlement.source == source
+        )
+        if account_id is None:
+            stmt = stmt.where(Settlement.account_id.is_(None))
+        else:
+            stmt = stmt.where(Settlement.account_id == account_id)
+        row = (await session.execute(stmt)).scalar_one_or_none()
         if row is None:
-            row = Settlement(date=day, source=source, diff_summary=summary, imported_at=datetime.now(UTC))
+            row = Settlement(
+                account_id=account_id,
+                date=day,
+                source=source,
+                diff_summary=summary,
+                imported_at=datetime.now(UTC),
+            )
             session.add(row)
         else:
             row.diff_summary = summary
             row.imported_at = datetime.now(UTC)
-    return {"date": day.isoformat(), "source": source, **summary}
+    return {"date": day.isoformat(), "source": source, "account_id": account_id, **summary}
 
 
 _NUM = r"[-+]?\d[\d,]*\.?\d*"

@@ -19,26 +19,32 @@ import logging
 import multiprocessing
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from decimal import Decimal
 from queue import Empty
 from typing import Any
 
 from ....common.settings import settings
-from ....common.types import Money, Quantity
+from ....common.types import Money, Price, Quantity
 from ...application.dtos import Bar, OrderCommand
 from ...application.ports import AccountPort, MarketDataPort, OrderPort
 from ...domain.model.instrument import Instrument
-from ...domain.model.order import Order, OrderStatus, PriceType
+from ...domain.model.order import Offset, Order, OrderStatus, PriceType
+from ...domain.model.signal import Direction
 from ..bar_aggregator import BarAggregator
 from . import mapping
 from .worker import (
     ACCOUNT,
+    ACCOUNT_DONE,
+    ACTION_ERROR,
     DISCONNECTED,
     ORDER,
+    ORDER_ERROR,
     ORDER_SNAPSHOT,
     ORDER_SNAPSHOT_DONE,
     POSITION,
+    POSITION_DONE,
+    QUERY_ERROR,
     READY,
     TICK,
     TRADE,
@@ -48,6 +54,23 @@ from .worker import (
 )
 
 logger = logging.getLogger(__name__)
+
+# B3：撤单请求的“正常失败”——柜台报单已全成交/已撤销/已终结，不能再撤。
+# 这类结果只记录日志与投影，不得写入 reject_reason（reject_reason 仅表示
+# 拒单原因，SUBMITTED 状态残留“撤单错误”会污染 W1-06 语义）。
+_BENIGN_CANCEL_ERROR_IDS = frozenset({26})
+_BENIGN_CANCEL_KEYWORDS = ("已全成交", "已撤销", "不能再撤", "不可撤", "已终结")
+
+
+def _is_benign_cancel_error(error_id: Any, error_msg: Any) -> bool:
+    """CTP 撤单错误是否为“已终结/不可撤”的正常结果。"""
+    try:
+        if int(error_id) in _BENIGN_CANCEL_ERROR_IDS:
+            return True
+    except (TypeError, ValueError):
+        pass
+    text = str(error_msg or "")
+    return any(keyword in text for keyword in _BENIGN_CANCEL_KEYWORDS)
 
 
 def _load_ctp() -> tuple[Any, Any]:
@@ -451,13 +474,38 @@ class CtpTradeGateway(OrderPort):
         config: CtpConfig,
         bus: Any,
         instruments: dict[str, Instrument] | None = None,
+        record_sink: Callable[[dict[str, Any]], None] | None = None,
+        on_session_reset: Callable[[], None] | None = None,
     ) -> None:
+        """record_sink：订单生命周期记录（提交/回报/撤单/拒单）回调。
+
+        由 trade_gateway 注入并入队写 PG（订单投影单一写点）；默认 None
+        保持适配器可独立单测。
+
+        on_session_reset：worker 重启/断线重连后新会话就绪时回调（父进程
+        事件循环内调用）。trade_gateway 用它触发「重启同步 + 重新对账」，
+        适配器自身不碰 DB（分层）。
+        """
         self.config = config
         self.bus = bus
         self.instruments = instruments or {}
+        self._record_sink = record_sink
+        self._on_session_reset = on_session_reset
+        # 会话代数：READY（首次/重启/重连）与 DISCONNECTED 都会递增。
+        # 上层据此立即判定 session.reconciled 过期，禁止沿用旧 true 放行新单。
+        self.session_epoch = 0
+        self._ready_once = False
         self._orders: dict[str, Order] = {}
         self._order_refs: dict[str, str] = {}
         self._orders_by_ref: dict[str, Order] = {}
+        # (FrontID, SessionID, OrderRef) → 域订单（撤单/对账三件套；
+        # 重启后从 DB 恢复的旧会话订单只进这里，避免与当前会话同 ref 串单）
+        self._orders_by_key: dict[tuple[int, int, str], Order] = {}
+        self._order_meta: dict[str, dict[str, Any]] = {}
+        # B7：已发出撤单请求的订单。SimNow 7x24 撤单终态为 OrderStatus=5，
+        # 与“未成交过渡”无法仅凭字段区分；仅对撤单请求后的回报把 5 推进
+        # CANCELLED，收到终态后清除。
+        self._pending_cancel: set[str] = set()
         self._order_ref_seq = int(time.time() * 1000) % 1_000_000_000
         self._protective: dict[str, dict[str, Any]] = {}
         self._queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
@@ -474,13 +522,21 @@ class CtpTradeGateway(OrderPort):
         self._account: dict[str, Any] = {}
         self._positions: list[Any] = []
         self._account_waiter = threading.Event()
-        self._deferred: list[dict[str, Any]] = []  # balance 同步轮询时缓存的回报
+        self._deferred: list[dict[str, Any]] = []  # 兼容旧路径：缓存的回报
+        # 兼容旧 worker：查询响应若误入实时队列，先缓存不丢（正式路径走
+        # _query_queue；见 _handle_report 的告警）。
         self._snapshot_orders: list[dict[str, Any]] = []
         self._snapshot_trades: list[dict[str, Any]] = []
         self._snapshot_order_done = threading.Event()
         self._snapshot_trade_done = threading.Event()
         # ---- CTP worker 子进程（崩溃隔离，见 worker.py）----
-        self._mp_queue: Any = None  # 子→父（回报）
+        self._mp_queue: Any = None  # 子→父（实时回报）
+        # 查询响应独立队列（W1-07）：position/account/order/trade 查询只从
+        # 这里取，消费协程只读 _mp_queue，结构上互不抢消息。
+        self._query_queue: Any = None  # 子→父（查询响应）
+        self._query_lock = threading.Lock()  # 查询串行化，避免响应交叉
+        self._query_stale: list[dict[str, Any]] = []  # 超时查询的迟到响应（有上限）
+        self._last_position_report: dict[str, Any] | None = None
         self._cmd_queue: Any = None  # 父→子（指令）
         self._worker: Any = None
         self._supervisor: asyncio.Task[None] | None = None
@@ -491,8 +547,10 @@ class CtpTradeGateway(OrderPort):
     # ---- OrderPort ----
 
     def submit(self, command: OrderCommand) -> Order:
-        # api 在 worker 子进程内，就绪判据是 worker + READY
-        if self._worker is None or not self._ready.is_set():
+        # api 在 worker 子进程内，就绪判据是 worker 存活 + READY。
+        # 子进程已死但监督协程尚未发现（≤2s）时也必须拒绝，不能把单塞进
+        # 无人消费的 cmd_queue（W1-08 重启窗口 fail-closed）。
+        if self._worker is None or not self._worker.is_alive() or not self._ready.is_set():
             raise RuntimeError("交易会话未就绪，请先 await start()")
         order = Order(
             order_id=f"{command.instance_id}-{command.idempotency_key}",
@@ -529,11 +587,19 @@ class CtpTradeGateway(OrderPort):
         order_ref = self._next_order_ref()
         self._order_refs[order.order_id] = order_ref
         self._orders_by_ref[order_ref] = order
+        self._orders_by_key[(int(self._front_id), int(self._session_id), order_ref)] = order
+        self._order_meta[order.order_id] = {
+            "order_ref": order_ref,
+            "front_id": int(self._front_id),
+            "session_id": int(self._session_id),
+        }
         values["OrderRef"] = order_ref
         if command.price_type is PriceType.MARKET:
             values["LimitPrice"] = 0.0
         # 指令经队列下发到 worker 子进程（CTP 调用不在父进程）
         self._send_cmd("submit", values)
+        # 挂单阶段即可在 PG 查到订单行（PENDING，filled=0）
+        self._emit_order_record(order)
         return order
 
     def _send_cmd(self, action: str, values: dict[str, Any]) -> None:
@@ -547,20 +613,117 @@ class CtpTradeGateway(OrderPort):
             raise KeyError(f"订单不存在: {order_id}")
         if self._worker is None or not self._ready.is_set():
             raise RuntimeError("交易会话未就绪")
+        # M3：撤单必须用 FrontID+SessionID+OrderRef 三件套，且必须是该订单
+        # **提交时**的会话值（重启后新会话无法撤旧会话订单）；禁止 order_id 尾号兜底。
+        meta = self._order_meta.get(order_id, {})
+        order_ref = str(meta.get("order_ref") or self._order_refs.get(order_id) or "")
+        if not order_ref:
+            raise RuntimeError(f"订单 {order_id} 缺少 OrderRef，无法撤单（需先从 DB 恢复映射）")
         # 父进程不碰 CTP so（field 构造全在 worker 侧）——纯指令下发，
         # 这也是父进程退出不 segfault 的关键（atexit 析构只存在于子进程）
         values = {
             "BrokerID": self.config.broker_id,
             "InvestorID": self.config.user_id,
-            "OrderRef": self._order_refs.get(order_id, order_id[-12:]),
+            "OrderRef": order_ref,
             "InstrumentID": order.contract,
             "ActionFlag": "0",
-            # 撤单定位三件套：FrontID+SessionID+OrderRef（缺前二柜台报"找不到相应报单"）
-            "FrontID": self._front_id,
-            "SessionID": self._session_id,
+            "FrontID": int(meta.get("front_id") or self._front_id),
+            "SessionID": int(meta.get("session_id") or self._session_id),
         }
         self._send_cmd("cancel", values)
+        # B7：撤单指令已成功入队才记 pending；回报由事件循环稍后处理，
+        # 同步函数内不会与 OnRtnOrder 竞争。
+        if not order.is_final:
+            self._pending_cancel.add(order_id)
+        self._emit_order_record(order)
         return order
+
+    def restore_orders(self, rows: list[dict[str, Any]]) -> None:
+        """从 PG 恢复活动订单的内存映射（重启后撤单/回报匹配不依赖进程内状态）。"""
+        for row in rows:
+            order_id = str(row.get("order_id") or "")
+            order_ref = str(row.get("order_ref") or "")
+            if not order_id or not order_ref:
+                continue
+            front_id = int(row.get("front_id") or 0)
+            session_id = int(row.get("session_id") or 0)
+            order = self._orders.get(order_id)
+            if order is None:
+                try:
+                    order = Order(
+                        order_id=order_id,
+                        idempotency_key=str(row.get("idempotency_key") or f"restore:{order_id}"),
+                        instance_id=str(row.get("instance_id") or "manual"),
+                        contract=str(row.get("contract") or ""),
+                        symbol=str(
+                            row.get("symbol")
+                            or "".join(ch for ch in str(row.get("contract") or "") if not ch.isdigit())
+                        ),
+                        direction=Direction(str(row.get("direction") or "LONG")),
+                        offset=Offset(str(row.get("offset") or "OPEN")),
+                        quantity=Quantity(Decimal(str(row.get("quantity") or "0"))),
+                        price_type=PriceType(str(row.get("price_type") or "LIMIT")),
+                        limit_price=(
+                            Price(Decimal(str(row["limit_price"])))
+                            if row.get("limit_price") not in (None, "")
+                            else None
+                        ),
+                        signal_id=str(row["signal_id"]) if row.get("signal_id") else None,
+                        status=OrderStatus(str(row.get("status") or "SUBMITTED")),
+                        filled_quantity=Quantity(Decimal(str(row.get("filled_quantity") or "0"))),
+                        avg_fill_price=(
+                            Decimal(str(row["avg_fill_price"]))
+                            if row.get("avg_fill_price") not in (None, "")
+                            else None
+                        ),
+                        reject_reason=str(row["reject_reason"]) if row.get("reject_reason") else None,
+                    )
+                except (ValueError, ArithmeticError):
+                    logger.warning("恢复订单映射失败（数据非法）: %s", order_id)
+                    continue
+                self._orders[order_id] = order
+            self._order_refs[order_id] = order_ref
+            self._order_meta[order_id] = {
+                "order_ref": order_ref,
+                "front_id": front_id,
+                "session_id": session_id,
+            }
+            self._orders_by_key[(front_id, session_id, order_ref)] = order
+            if front_id == int(self._front_id) and session_id == int(self._session_id):
+                self._orders_by_ref[order_ref] = order
+            # P0-2：重启后从 PG 恢复保护单参数，成交回报仍能带 stop/take
+            # 给 FillWriter 建保护单（不能只依赖 submit 时的进程内内存）。
+            self._restore_protective(order_id, row)
+
+    def _restore_protective(self, order_id: str, row: dict[str, Any]) -> None:
+        """从 PG 订单行恢复保护单参数；内存已有非空值时不被空值覆盖。"""
+
+        def _price(key: str) -> Decimal | None:
+            raw = row.get(key)
+            if raw in (None, ""):
+                return None
+            try:
+                return Decimal(str(raw))
+            except ArithmeticError:
+                return None
+
+        existing = self._protective.get(order_id) or {}
+        self._protective[order_id] = {
+            "stop_loss_price": _price("stop_loss_price")
+            if _price("stop_loss_price") is not None
+            else existing.get("stop_loss_price"),
+            "take_profit_price": _price("take_profit_price")
+            if _price("take_profit_price") is not None
+            else existing.get("take_profit_price"),
+            "trailing_mode": (
+                str(row["trailing_mode"])
+                if row.get("trailing_mode") not in (None, "")
+                else existing.get("trailing_mode", "NONE")
+            ),
+            "trail_distance": _price("trail_distance")
+            if _price("trail_distance") is not None
+            else existing.get("trail_distance"),
+        }
 
     def query(self, order_id: str) -> Order | None:
         return self._orders.get(order_id)
@@ -581,16 +744,39 @@ class CtpTradeGateway(OrderPort):
         ctx = multiprocessing.get_context("spawn")
         if self._mp_queue is None:
             self._mp_queue = ctx.Queue()
+        if self._query_queue is None:
+            self._query_queue = ctx.Queue()
         if self._cmd_queue is None:
             self._cmd_queue = ctx.Queue()
         self._worker = ctx.Process(
             target=run_ctp_worker,
             args=(self._mp_queue, self._cmd_queue, self.config, [], self._worker_lifetime, "td"),
+            kwargs={"query_q": self._query_queue},
             name="ctp-td-worker",
             daemon=True,
         )
         self._worker.start()
         logger.info("CTP 交易 worker 子进程启动 pid=%s", self._worker.pid)
+
+    def _reset_worker_channels(self) -> None:
+        """P1-3：重建父↔子指令/查询队列，丢弃旧会话遗留的 submit 与查询。
+
+        worker 崩溃前已入队但未执行的 submit 若保留，新 worker 会把它当成
+        当前会话的指令执行（重复报单）；旧查询响应也可能被新查询取走造成
+        串响应。重启时换新队列，旧 submit 随旧队列丢弃；等待旧队列的查询
+        会在超时后明确失败（_query 用局部队列引用，不读新队列）。
+        """
+        ctx = multiprocessing.get_context("spawn")
+        self._cmd_queue = ctx.Queue()
+        self._query_queue = ctx.Queue()
+        self._query_stale.clear()
+        logger.warning("CTP 交易 worker 重启：已重建指令/查询队列（旧未执行指令丢弃）")
+
+    def _restart_worker(self) -> None:
+        """worker 退出后重启：换会话队列，再拉起子进程。"""
+        self._ready.clear()
+        self._reset_worker_channels()
+        self._start_worker()
 
     def _drain_until_ready(self, timeout: float) -> None:
         """同步等 worker 的 READY（结算单确认完成）消息。"""
@@ -604,15 +790,18 @@ class CtpTradeGateway(OrderPort):
                 self._front_id = int(item.get("front_id", 0))
                 self._session_id = int(item.get("session_id", 0))
                 self._ready.set()
+                self._ready_once = True
+                self.session_epoch += 1
                 logger.info("CTP 交易 worker 登录就绪（td，FrontID=%s SessionID=%s）", self._front_id, self._session_id)
                 return
 
     async def _supervise(self) -> None:
-        """worker 崩溃/退出 → 重启 → 重启后对账。
+        """worker 崩溃/退出 → 重启。
 
-        7×24 无人值守：不只是重启进程——重启后必须 sync_state 对齐
-        柜台订单状态（崩溃期间的成交/拒单本地不知道），否则仓位/资金
-        状态会漂移。
+        7×24 无人值守：重启本身不等于恢复——新 worker READY 时递增
+        ``session_epoch`` 并触发 ``on_session_reset``，由上层（trade_gateway）
+        执行「先 fail-closed、再查柜台三类快照、应用修复、重新对账」，
+        避免适配器直接依赖 DB。
         """
         while True:
             await asyncio.sleep(2)
@@ -623,23 +812,7 @@ class CtpTradeGateway(OrderPort):
                 logger.warning(
                     "CTP 交易 worker 退出（exitcode=%s），第 %d 次重启", self._worker.exitcode, self._restart_count
                 )
-                self._ready.clear()
-                self._start_worker()
-                asyncio.create_task(self._reconcile_after_restart())
-
-    async def _reconcile_after_restart(self) -> None:
-        """等新 worker 就绪后自动对账（失败只告警，不阻断监督循环）。"""
-        for _ in range(120):
-            await asyncio.sleep(1)
-            if self._stopping:
-                return
-            if self._ready.is_set():
-                break
-        try:
-            await self.sync_state()
-            logger.info("worker 重启后对账已触发（ReqQryOrder）")
-        except RuntimeError as exc:
-            logger.warning("重启后对账跳过: %s", exc)
+                self._restart_worker()
 
     async def stop(self) -> None:
         self._stopping = True
@@ -659,93 +832,155 @@ class CtpTradeGateway(OrderPort):
             self._worker.join(timeout=5)
         self._worker = None
 
-    # ---- 账户查询（AccountPort 由 CtpAccount 代理到此）----
+    # ---- 账户/持仓/对账查询（AccountPort 由 CtpAccount 代理到此）----
+    #
+    # W1-07：查询响应走独立 _query_queue，与 _consume 读取的 _mp_queue
+    # 完全分离。查询必须收到对应的 *_DONE；超时/柜台错误直接抛异常
+    # （禁止把“没查到”当“柜台无数据”）。为空但收到 DONE 才是合法空快照。
 
-    def account_snapshot(self) -> dict[str, Any]:
-        """查询完整资金快照（Available/Balance/CurrMargin/PositionProfit/CloseProfit）。
-
-        同步轮询，10 秒超时；与 balance_snapshot 共用 drain 逻辑。
-        """
-        if self._worker is None or not self._ready.is_set():
-            raise RuntimeError("交易会话未就绪")
-        self._send_cmd("query_account", {})
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            try:
-                item = self._mp_queue.get(timeout=0.2)
-            except Empty:
-                continue
-            if not isinstance(item, dict):
-                continue
-            if item.get("type") == ACCOUNT:
-                data = item.get("data") or {}
-                self._account = dict(data)
-                self._balance = Decimal(str(data.get("Available", "0")))
-                return dict(self._account)
-            self._deferred.append(item)  # 委托/成交回报延后处理，不丢
-        return dict(self._account)
-
-    def balance_snapshot(self) -> Money:
-        """查询可用资金（同步轮询，10 秒超时）。"""
-        account = self.account_snapshot()
-        return Money(Decimal(str(account.get("Available", self._balance) or "0")))
-
-    def position_snapshot(self) -> list[Any]:
-        """查询持仓（同步轮询，10 秒超时；同 balance_snapshot 的理由）。"""
-        if self._worker is None or not self._ready.is_set():
-            raise RuntimeError("交易会话未就绪")
-        self._positions = []
-        self._send_cmd("query_position", {})
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            try:
-                item = self._mp_queue.get(timeout=0.2)
-            except Empty:
-                continue
-            if not isinstance(item, dict):
-                continue
-            if item.get("type") == POSITION:
-                self._positions.append(item.get("data") or {})
-                continue
-            self._deferred.append(item)  # 其他回报延后处理
-        return list(self._positions)
+    @property
+    def ready(self) -> bool:
+        """当前 CTP 会话是否可用于报单/查询（worker 存活且已登录）。"""
+        return (
+            self._worker is not None
+            and self._worker.is_alive()
+            and self._ready.is_set()
+        )
 
     def _next_request_id(self) -> int:
         self._request_id += 1
         return self._request_id
 
-    async def reconciliation_snapshot(self) -> dict[str, list[dict[str, Any]]]:
-        """查询柜台持仓/委托/成交快照（对账用，不复用实时回报队列）。"""
-        if self._worker is None or not self._ready.is_set():
+    def _query(
+        self,
+        action: str,
+        item_type: str,
+        done_type: str,
+        *,
+        timeout: float = 10.0,
+        values: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """同步查询柜台并收集响应（独立查询队列 + request_id 关联）。"""
+        if not self.ready:
             raise RuntimeError("交易会话未就绪")
-        positions = await asyncio.to_thread(self.position_snapshot)
-        self._snapshot_orders = []
-        self._snapshot_order_done.clear()
-        self._send_cmd("query_order", {})
-        await asyncio.to_thread(self._snapshot_order_done.wait, 10)
-        self._snapshot_trades = []
-        self._snapshot_trade_done.clear()
-        self._send_cmd("query_trade", {})
-        await asyncio.to_thread(self._snapshot_trade_done.wait, 10)
-        return {
-            "positions": list(positions),
-            "orders": list(self._snapshot_orders),
-            "trades": list(self._snapshot_trades),
-        }
+        if self._query_queue is None:
+            raise RuntimeError("交易 worker 缺少查询响应队列")
+        # P1-3：绑定本次查询的队列对象。worker 重启会换新队列，本查询继续
+        # 等旧队列 → 明确超时失败，绝不会读到新会话的响应造成串响应。
+        queue = self._query_queue
+        request_id = self._next_request_id()
+        with self._query_lock:
+            self._send_cmd(action, {**(values or {}), "request_id": request_id})
+            collected: list[dict[str, Any]] = []
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                try:
+                    item = queue.get(timeout=0.2)
+                except Empty:
+                    continue
+                if not isinstance(item, dict):
+                    continue
+                item_request = int(item.get("request_id") or 0)
+                if item_request and item_request != request_id:
+                    # 迟到的旧查询响应：记录 + 有上限缓存，不静默吞掉 POSITION。
+                    if len(self._query_stale) >= 100:
+                        self._query_stale.pop(0)
+                    self._query_stale.append(item)
+                    logger.warning(
+                        "收到过期柜台查询响应 type=%s request_id=%s（当前 %s）",
+                        item.get("type"),
+                        item_request,
+                        request_id,
+                    )
+                    continue
+                kind = item.get("type")
+                if kind == QUERY_ERROR:
+                    raise RuntimeError(
+                        "柜台查询失败 "
+                        f"{action} ErrorID={item.get('error_id')} {item.get('error_msg')}"
+                    )
+                if kind == item_type:
+                    collected.append(item.get("data") or {})
+                elif kind == done_type:
+                    return collected
+            raise TimeoutError(f"柜台查询超时 {action}（{timeout:.0f}s 未收到 {done_type}）")
 
-    async def sync_state(self) -> None:
-        """重启对账：经 worker 查询柜台订单，回报走域状态机重建本地状态。
+    def account_snapshot(self) -> dict[str, Any]:
+        """查询完整资金快照（Available/Balance/CurrMargin/PositionProfit/CloseProfit）。"""
+        rows = self._query("query_account", ACCOUNT, ACCOUNT_DONE)
+        if not rows:
+            raise RuntimeError("柜台资金查询返回空快照")
+        data = rows[-1]
+        self._account = dict(data)
+        # Balance = 客户权益；Available = 可用资金。两者语义不同，不能混用。
+        self._balance = Decimal(str(data.get("Balance", data.get("Available", "0")) or "0"))
+        return dict(self._account)
 
-        7×24 无人值守的关键一环：worker 崩溃重启后，本地订单状态可能与
-        柜台不一致（重启期间成交/拒单未知）——ReqQryOrder 回报以
-        OrderRef 匹配本地订单并迁移状态（M1 设计原则：柜台为准）。
+    def balance_snapshot(self) -> Money:
+        """查询客户权益 Balance（同步，10 秒超时）。
+
+        W2-05：旧实现返回 Available（可用资金），展示的 equity 偏小；
+        可用资金请用 ``available_snapshot`` 或 ``account_snapshot()["Available"]``。
         """
-        if self._worker is None or not self._ready.is_set():
-            raise RuntimeError("交易会话未就绪")
-        self._send_cmd(
+        account = self.account_snapshot()
+        return Money(Decimal(str(account.get("Balance", self._balance) or "0")))
+
+    def available_snapshot(self) -> Money:
+        """查询可用资金 Available（同步，10 秒超时）。"""
+        account = self.account_snapshot()
+        return Money(Decimal(str(account.get("Available", "0") or "0")))
+
+    def position_snapshot(self) -> list[Any]:
+        """查询持仓（独立查询通道，同步，10 秒超时）。"""
+        rows = self._query("query_position", POSITION, POSITION_DONE)
+        self._positions = list(rows)
+        return list(rows)
+
+    def _reconciliation_snapshot_sync(self) -> dict[str, list[dict[str, Any]]]:
+        """同步查询柜台委托/成交/持仓（供对账与重启同步复用）。
+
+        W2-11：三类查询逐项记录发起/完成与数量，日志可证明不是只查持仓；
+        任一查询超时/ErrorID!=0 直接抛错，由调用方保持 fail-closed。
+        """
+        account = self.config.user_id
+        logger.info("柜台查询发起：ReqQryOrder（account=%s）", account)
+        orders = self._query(
             "query_order",
-            {"BrokerID": self.config.broker_id, "InvestorID": self.config.user_id},
+            ORDER_SNAPSHOT,
+            ORDER_SNAPSHOT_DONE,
+            values={"BrokerID": self.config.broker_id, "InvestorID": self.config.user_id},
         )
+        logger.info("柜台查询完成：ReqQryOrder 返回 %d 笔（account=%s）", len(orders), account)
+        logger.info("柜台查询发起：ReqQryTrade（account=%s）", account)
+        trades = self._query(
+            "query_trade",
+            TRADE_SNAPSHOT,
+            TRADE_SNAPSHOT_DONE,
+            values={"BrokerID": self.config.broker_id, "InvestorID": self.config.user_id},
+        )
+        logger.info("柜台查询完成：ReqQryTrade 返回 %d 笔（account=%s）", len(trades), account)
+        logger.info("柜台查询发起：ReqQryInvestorPosition（account=%s）", account)
+        positions = self._query("query_position", POSITION, POSITION_DONE)
+        logger.info(
+            "柜台查询完成：ReqQryInvestorPosition 返回 %d 行（account=%s）",
+            len(positions),
+            account,
+        )
+        return {"positions": positions, "orders": orders, "trades": trades}
+
+    async def reconciliation_snapshot(self) -> dict[str, list[dict[str, Any]]]:
+        """查询柜台持仓/委托/成交快照（对账用，独立查询队列）。"""
+        if not self.ready:
+            raise RuntimeError("交易会话未就绪")
+        return await asyncio.to_thread(self._reconciliation_snapshot_sync)
+
+    async def sync_state(self) -> dict[str, list[dict[str, Any]]]:
+        """主动拉取柜台三类快照（重启/重连修复通道的查询步骤）。
+
+        本方法只查询，不写本地账本——应用修复由 application 层
+        ``apply_broker_snapshot`` 完成（W2-11 复用同一入口）。
+        """
+        return await self.reconciliation_snapshot()
 
     # ---- 内部 ----
 
@@ -804,30 +1039,16 @@ class CtpTradeGateway(OrderPort):
                 owner._ready.set()
 
             def OnRtnOrder(self, pOrder: Any) -> None:
-                payload = _field_to_dict(pOrder)
-                order_ref_tail = str(payload.get("OrderRef", ""))
-                order = owner._match_order(order_ref_tail)
-                if order is None:
-                    return
-                status = mapping.ctp_to_order_status(
-                    str(payload.get("OrderStatus", "")), str(payload.get("OrderSubmitStatus", "0"))
-                )
-                if status is OrderStatus.SUBMITTED and order.status is OrderStatus.PENDING:
-                    order.submit()
-                elif status is OrderStatus.CANCELLED and not order.is_final:
-                    order.cancel()
-                elif status is OrderStatus.REJECTED and not order.is_final:
-                    order.reject(str(payload.get("StatusMsg", "")))
+                owner._on_order(_field_to_dict(pOrder))
 
             def OnRtnTrade(self, pTrade: Any) -> None:
                 fill = mapping.ctp_trade_to_fill(_field_to_dict(pTrade))
                 order = owner._match_order(str(fill.get("order_ref", "")))
                 if order is None:
                     return
-                qty = Decimal(str(fill.get("quantity", "0")))
-                price = Decimal(str(fill.get("price", "0")))
-                if qty > 0:
-                    order.partial_fill(Quantity(qty), price)
+                # 迟到成交/订单已终态时也要继续发布，不能因状态机异常丢成交。
+                owner._apply_trade_fill(order, fill)
+                owner._emit_order_record(order)
                 if owner._loop is not None:
                     owner._loop.call_soon_threadsafe(
                         owner._queue.put_nowait,
@@ -851,7 +1072,9 @@ class CtpTradeGateway(OrderPort):
                 if order is None:
                     return
                 status = mapping.ctp_to_order_status(
-                    str(payload.get("OrderStatus", "")), str(payload.get("OrderSubmitStatus", "0"))
+                    str(payload.get("OrderStatus", "")),
+                    str(payload.get("OrderSubmitStatus", "0")),
+                    pending_cancel=order.order_id in owner._pending_cancel,
                 )
                 # 状态迁移必须走聚合根的合法路径（非法迁移说明本地状态已过期，跳过）
                 owner._apply_status(order, status)
@@ -893,17 +1116,95 @@ class CtpTradeGateway(OrderPort):
         self._order_ref_seq += 1
         return str(self._order_ref_seq % 1_000_000_000)
 
-    def _match_order(self, order_ref: str) -> Order | None:
+    def _match_order(
+        self, order_ref: str, front_id: int | None = None, session_id: int | None = None
+    ) -> Order | None:
+        """按三件套匹配（有 FrontID/SessionID 时）；成交回报无会话字段时按当前会话 ref。"""
         if not order_ref:
             return None
+        if front_id and session_id:
+            order = self._orders_by_key.get((int(front_id), int(session_id), order_ref))
+            if order is not None:
+                return order
         order = self._orders_by_ref.get(order_ref)
         if order is not None:
             return order
-        # 兼容测试/旧本地订单：按 order_id 尾号匹配
-        for order_id, candidate in self._orders.items():
-            if order_id.endswith(order_ref):
-                return candidate
-        return None
+        # 成交回报不带 FrontID/SessionID；重启后从 DB 恢复的旧订单若 ref
+        # 唯一可安全匹配（仍有歧义则不猜，交对账/修复通道处理）。
+        candidates = [
+            candidate
+            for order_id, candidate in self._orders.items()
+            if self._order_refs.get(order_id) == order_ref
+        ]
+        return candidates[0] if len(candidates) == 1 else None
+
+    def _emit_order_record(
+        self,
+        order: Order,
+        payload: dict[str, Any] | None = None,
+        *,
+        reject_reason: str | None = None,
+    ) -> None:
+        """向订单投影写点发送当前订单快照（不抛异常，避免影响交易主链）。"""
+        if self._record_sink is None:
+            return
+        payload = payload or {}
+        meta = self._order_meta.get(order.order_id, {})
+        try:
+            front_id = int(payload.get("FrontID") or meta.get("front_id") or self._front_id or 0)
+            session_id = int(
+                payload.get("SessionID") or meta.get("session_id") or self._session_id or 0
+            )
+            order_ref = str(
+                payload.get("OrderRef")
+                or meta.get("order_ref")
+                or self._order_refs.get(order.order_id)
+                or ""
+            )
+            protective = self._protective.get(order.order_id, {})
+            self._record_sink(
+                {
+                    "order_id": order.order_id,
+                    "order_ref": order_ref or None,
+                    "front_id": front_id or None,
+                    "session_id": session_id or None,
+                    "instance_id": order.instance_id,
+                    "signal_id": order.signal_id,
+                    "contract": order.contract,
+                    "symbol": order.symbol,
+                    "direction": str(order.direction),
+                    "offset": str(order.offset),
+                    "quantity": str(order.quantity),
+                    "price_type": str(order.price_type),
+                    "limit_price": (
+                        str(order.limit_price) if order.limit_price is not None else None
+                    ),
+                    "status": str(order.status),
+                    "filled_quantity": str(order.filled_quantity),
+                    "avg_fill_price": (
+                        str(order.avg_fill_price) if order.avg_fill_price is not None else None
+                    ),
+                    "reject_reason": reject_reason or order.reject_reason,
+                    "stop_loss_price": (
+                        str(protective.get("stop_loss_price"))
+                        if protective.get("stop_loss_price") is not None
+                        else None
+                    ),
+                    "take_profit_price": (
+                        str(protective.get("take_profit_price"))
+                        if protective.get("take_profit_price") is not None
+                        else None
+                    ),
+                    "trailing_mode": protective.get("trailing_mode") or "NONE",
+                    "trail_distance": (
+                        str(protective.get("trail_distance"))
+                        if protective.get("trail_distance") is not None
+                        else None
+                    ),
+                }
+            )
+        except Exception:  # noqa: BLE001 - 投影失败不能中断交易回报处理
+            logger.exception("订单投影回报失败: %s", order.order_id)
 
     def _apply_status(self, order: Order, status: OrderStatus) -> None:
         """按状态机合法路径推进；非法迁移（本地已过期）忽略。"""
@@ -916,6 +1217,9 @@ class CtpTradeGateway(OrderPort):
                 order.reject("CTP 回报拒绝")
         except Exception:  # noqa: BLE001 - 非法迁移不致命（状态机已记录原因）
             return
+        finally:
+            if order.is_final:
+                self._pending_cancel.discard(order.order_id)
 
     async def _consume(self) -> None:
         """父进程侧：处理 worker 回报（委托/成交/资金）+ 发布 fill。
@@ -950,35 +1254,148 @@ class CtpTradeGateway(OrderPort):
         kind = item.get("type")
         if kind == ORDER:
             self._on_order(item.get("data") or {})
+        elif kind == ORDER_ERROR:
+            self._on_order_error(
+                item.get("data") or {}, item.get("error_id"), item.get("error_msg")
+            )
+        elif kind == ACTION_ERROR:
+            self._on_action_error(
+                item.get("data") or {}, item.get("error_id"), item.get("error_msg")
+            )
         elif kind == TRADE:
             await self._on_trade(item.get("data") or {})
         elif kind == ACCOUNT:
             self._on_account(item.get("data") or {})
+        elif kind == POSITION:
+            # 查询响应本应走独立 _query_queue；若实时路径收到（旧 worker/
+            # 异常），缓存并告警而不是静默丢弃。
+            self._last_position_report = dict(item.get("data") or {})
+            logger.warning("实时回报通道收到 POSITION，已缓存（查询应走独立队列）")
         elif kind == ORDER_SNAPSHOT:
             self._snapshot_orders.append(item.get("data") or {})
+            logger.warning("实时回报通道收到 ORDER_SNAPSHOT，已缓存（查询应走独立队列）")
         elif kind == ORDER_SNAPSHOT_DONE:
             self._snapshot_order_done.set()
         elif kind == TRADE_SNAPSHOT:
             self._snapshot_trades.append(item.get("data") or {})
+            logger.warning("实时回报通道收到 TRADE_SNAPSHOT，已缓存（查询应走独立队列）")
         elif kind == TRADE_SNAPSHOT_DONE:
             self._snapshot_trade_done.set()
         elif kind == READY:
+            # worker 崩溃重启后会话号会变化；撤单三件套必须用新会话的
+            # FrontID/SessionID（旧订单从 DB 恢复的会话值仍保留在 meta）。
+            self._front_id = int(item.get("front_id") or self._front_id or 0)
+            self._session_id = int(item.get("session_id") or self._session_id or 0)
             self._ready.set()
-            logger.info("CTP 交易 worker 登录就绪（td，父进程消费）")
+            self._ready_once = True
+            self.session_epoch += 1
+            logger.info(
+                "CTP 交易 worker 登录就绪（td，父进程消费，FrontID=%s SessionID=%s epoch=%s）",
+                self._front_id,
+                self._session_id,
+                self.session_epoch,
+            )
+            if self._on_session_reset is not None:
+                # 首次 start 的 READY 由 _drain_until_ready 消费，不会走到这里；
+                # 此处所有 READY 都是重启/重连/首次超时后迟到，均需上层重新同步。
+                try:
+                    self._on_session_reset()
+                except Exception:  # noqa: BLE001 - 回调失败不能杀死消费协程
+                    logger.exception("会话重建回调失败")
+        elif kind == DISCONNECTED:
+            # 断线即刻失效：清 ready + 递增 epoch，上层在重连 READY 前
+            # 不能沿用旧 reconciled=true 放行新单。
+            self._ready.clear()
+            self.session_epoch += 1
+            logger.warning(
+                "CTP 交易连接断开 reason=%s（epoch=%s，等待重连）",
+                item.get("reason"),
+                self.session_epoch,
+            )
+
+    def _on_order_error(
+        self, payload: dict[str, Any], error_id: Any = None, error_msg: Any = None
+    ) -> None:
+        """报单错误回调（OnRspOrderInsert/OnErrRtnOrderInsert）→ 拒单投影。
+
+        这些回调不经过 OnRtnOrder：若丢弃，柜台同步拒单在本地永远显示
+        PENDING/SUBMITTED（W1-06 盲区）。
+        """
+        order = self._match_order(
+            str(payload.get("OrderRef", "")),
+            int(payload.get("FrontID") or 0) or None,
+            int(payload.get("SessionID") or 0) or None,
+        )
+        reason = f"CTP 报单错误 {error_id}: {error_msg}".strip()
+        if order is None:
+            logger.warning("收到无法匹配的报单错误回报：%s data=%s", reason, payload)
+            return
+        if not order.is_final:
+            try:
+                order.reject(reason)
+            except Exception:  # noqa: BLE001 - 状态机已过期仍需落原因
+                order.reject_reason = reason
+        else:
+            logger.warning("订单 %s 已终态仍收到报单错误：%s", order.order_id, reason)
+        self._emit_order_record(order)
+        logger.warning("订单 %s 报单被拒：%s", order.order_id, reason)
+
+    def _on_action_error(
+        self, payload: dict[str, Any], error_id: Any = None, error_msg: Any = None
+    ) -> None:
+        """撤单错误回调（OnRspOrderAction/OnErrRtnOrderAction）→ 告警 + 投影。
+
+        撤单失败不改变订单原状态，但必须留下 reject_reason 并刷新投影，
+        避免“撤单没成功”在本地不可见。
+
+        B3：ErrorID=26（及“已全成交/已撤销/不可撤”等等价结果）不是拒单，
+        只记录日志并刷新投影，绝不写 reject_reason；真正拒单错误才写。
+        """
+        order = self._match_order(
+            str(payload.get("OrderRef", "")),
+            int(payload.get("FrontID") or 0) or None,
+            int(payload.get("SessionID") or 0) or None,
+        )
+        reason = f"CTP 撤单错误 {error_id}: {error_msg}".strip()
+        if order is None:
+            logger.warning("收到无法匹配的撤单错误回报：%s data=%s", reason, payload)
+            return
+        if _is_benign_cancel_error(error_id, error_msg):
+            logger.info(
+                "订单 %s 撤单结果为已终结/不可撤（ErrorID=%s %s），"
+                "状态保持 %s，不写 reject_reason",
+                order.order_id,
+                error_id,
+                error_msg,
+                order.status.value,
+            )
+            self._emit_order_record(order)
+            return
+        if not order.is_final:
+            order.reject_reason = reason
+            self._pending_cancel.discard(order.order_id)
+            self._emit_order_record(order, reject_reason=reason)
+        logger.warning("订单 %s 撤单失败：%s", order.order_id, reason)
 
     def _on_order(self, payload: dict[str, Any]) -> None:
-        """委托回报 → 域订单状态机（原在 spi 回调线程内，现移到父进程）。"""
-        order = self._match_order(str(payload.get("OrderRef", "")))
+        """委托回报 → 域订单状态机 + 订单投影（原在 spi 回调线程内，现移到父进程）。"""
+        order_ref = str(payload.get("OrderRef", ""))
+        order = self._match_order(
+            order_ref,
+            int(payload.get("FrontID") or 0) or None,
+            int(payload.get("SessionID") or 0) or None,
+        )
         if order is None:
             return
         raw_status = str(payload.get("OrderStatus", ""))
-        # CTP OrderStatus=5（未知）/3（未成交不在队列）在 TTS 7x24 上会先于
-        # 成交回报出现；若直接当 CANCELLED，会阻断后续 partial_fill。
-        # 真正撤单由 OrderStatus=4 / 执行器超时撤单驱动，3/5 不驱动状态机。
-        if raw_status in {"3", "5"}:
-            return
+        # B1：CTP OrderStatus=3（未成交不在队列）/5（未知）是过渡回报，
+        # mapping 已将其映射为 SUBMITTED，不能再无条件 return——否则
+        # 柜台 3/3（已接受）时本地永远停在 PENDING，周期对账报状态不一致。
+        # 3/5 绝不能置 CANCELLED；真正撤单只认 OrderStatus=4。
         status = mapping.ctp_to_order_status(
-            raw_status, str(payload.get("OrderSubmitStatus", "0"))
+            raw_status,
+            str(payload.get("OrderSubmitStatus", "0")),
+            pending_cancel=order.order_id in self._pending_cancel,
         )
         if status is OrderStatus.SUBMITTED and order.status is OrderStatus.PENDING:
             order.submit()
@@ -986,17 +1403,38 @@ class CtpTradeGateway(OrderPort):
             order.cancel()
         elif status is OrderStatus.REJECTED and not order.is_final:
             order.reject(str(payload.get("StatusMsg", "")))
+        if order.is_final:
+            self._pending_cancel.discard(order.order_id)
+        self._emit_order_record(order, payload)
+
+    def _apply_trade_fill(self, order: Order, fill: dict[str, Any]) -> None:
+        """把成交应用到订单状态机；失败只告警，绝不阻断成交发布/落库。
+
+        竞态：撤单回报可能先于成交回报到达（order 已 CANCELLED），旧实现
+        ``partial_fill`` 抛异常后整条 fill 丢失。成交落库与状态机解耦后，
+        FillWriter 仍能按 trade_id 幂等落库并修正订单累计量（P1-6）。
+        """
+        try:
+            qty = Decimal(str(fill.get("quantity", "0")))
+            price = Decimal(str(fill.get("price", "0")))
+            if qty > 0:
+                order.partial_fill(Quantity(qty), price)
+        except Exception as exc:  # noqa: BLE001 - 状态机异常不能吞掉成交
+            logger.warning(
+                "成交应用订单状态机失败（成交仍需落库）order_id=%s trade_id=%s: %s",
+                order.order_id,
+                fill.get("trade_id"),
+                exc,
+            )
 
     async def _on_trade(self, payload: dict[str, Any]) -> None:
-        """成交回报 → 域订单部分成交 + fill 发布。"""
+        """成交回报 → 域订单部分成交（本笔量）+ 订单投影 + fill 发布。"""
         fill = mapping.ctp_trade_to_fill(payload)
         order = self._match_order(str(fill.get("order_ref", "")))
         if order is None:
             return
-        qty = Decimal(str(fill.get("quantity", "0")))
-        price = Decimal(str(fill.get("price", "0")))
-        if qty > 0:
-            order.partial_fill(Quantity(qty), price)
+        self._apply_trade_fill(order, fill)
+        self._emit_order_record(order)
         await self.bus.publish(
             "trade.fill",
             {
@@ -1028,7 +1466,7 @@ class CtpTradeGateway(OrderPort):
     def _on_account(self, payload: dict[str, Any]) -> None:
         """资金快照回报（balance_snapshot 等待它）。"""
         self._account = dict(payload)
-        self._balance = Decimal(str(payload.get("Available", "0")))
+        self._balance = Decimal(str(payload.get("Balance", payload.get("Available", "0")) or "0"))
         self._account_waiter.set()
 
 
@@ -1039,7 +1477,7 @@ class CtpAccount(AccountPort):
         gateway = CtpTradeGateway(config, bus)
         await gateway.start()
         account = CtpAccount(gateway)
-        account.balance()      # 同步查询（内部等回调）
+        account.balance()      # 同步查询客户权益 Balance（内部等回调）
     """
 
     def __init__(self, gateway: CtpTradeGateway) -> None:

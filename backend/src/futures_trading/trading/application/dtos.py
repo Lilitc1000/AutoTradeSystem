@@ -81,8 +81,13 @@ class OrderCommand:
     take_profit_price: Price | None = None
     trailing_mode: str = "NONE"
     trail_distance: Decimal | None = None
+    # 追单轮次标识：ExecutionService 每轮生成唯一值，使多轮订单拥有独立
+    # order_id/幂等键（P0-2：同 key 会让后一轮覆盖前一轮的订单对象）。
+    round_id: str | None = None
 
     @property
     def idempotency_key(self) -> str:
         signal_id = self.signal_id or ""
-        return make_idempotency_key(self.instance_id, signal_id, self.direction, self.offset, self.contract)
+        return make_idempotency_key(
+            self.instance_id, signal_id, self.direction, self.offset, self.contract, self.round_id
+        )

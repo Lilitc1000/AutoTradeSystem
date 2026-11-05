@@ -5,12 +5,16 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from decimal import Decimal
 
+import pytest
+
 from futures_trading.common.types import Money
+from futures_trading.trading.application import strategy_service
 from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.application.projections import trading_day_start
 from futures_trading.trading.application.strategy_runtime import StrategyRuntime
 from futures_trading.trading.domain.model.order import Offset
 from futures_trading.trading.domain.model.signal import Direction
+from futures_trading.trading.infrastructure.persistence import models
 
 BUY_CODE = """
 from futures_trading.strategy_sdk import Strategy, Context, Bar
@@ -31,12 +35,12 @@ class Demo(Strategy):
 """
 
 
-def _bar(close: str = "3500", contract: str = "rb2510") -> Bar:
+def _bar_at(ts: datetime, close: str = "3500", contract: str = "rb2510") -> Bar:
     price = Decimal(close)
     return Bar(
         symbol="rb",
         interval_minutes=15,
-        ts=datetime(2026, 1, 5, 9, tzinfo=UTC),
+        ts=ts,
         open=price,
         high=price + Decimal("10"),
         low=price - Decimal("10"),
@@ -44,6 +48,10 @@ def _bar(close: str = "3500", contract: str = "rb2510") -> Bar:
         volume=Decimal("100"),
         contract=contract,
     )
+
+
+def _bar(close: str = "3500", contract: str = "rb2510") -> Bar:
+    return _bar_at(datetime(2026, 1, 5, 9, tzinfo=UTC), close, contract)
 
 
 def _runtime(code: str, mode: str = "SHADOW") -> StrategyRuntime:
@@ -79,6 +87,18 @@ class TestShadowRuntime:
 
 
 class TestDayRoll:
+    def test_live_bar_before_21_does_not_reset(self) -> None:
+        """P1-5：运行期日切与 DB 日切同一 21:00 判定——20:59 不清零。"""
+        runtime = _runtime(BUY_CODE, mode="SIM")
+        runtime.preload({("rb", 15): [_bar()]})
+        runtime.instance.daily_pnl = Money(Decimal("100"))
+        runtime._trading_day = trading_day_start(datetime(2026, 1, 4, 13, tzinfo=UTC))
+        runtime.on_bar(_bar_at(datetime(2026, 1, 5, 12, 59, tzinfo=UTC)))
+        assert runtime.instance.daily_pnl == Money(Decimal("100"))
+        # 21:00 CST（13:00 UTC）才进入下一交易日并清零
+        runtime.on_bar(_bar_at(datetime(2026, 1, 5, 13, 0, tzinfo=UTC)))
+        assert runtime.instance.daily_pnl == Money(Decimal("0"))
+
     def test_live_bar_crossing_21_resets_today_and_daily_pnl(self) -> None:
         runtime = _runtime(BUY_CODE, mode="SIM")
         runtime.preload({("rb", 15): [_bar()]})
@@ -147,3 +167,197 @@ class TestRecovery:
         outcomes = runtime.recover()
         assert outcomes == []
         assert runtime.drain_orders() == []
+
+
+# ---- 新 P1-2：策略侧 trade.fill 按 trade_id 幂等 ----
+
+
+class _LiveFill:
+    """trade.fill payload 还原的轻量成交（SIM/LIVE 复用）。"""
+
+    def __init__(
+        self,
+        trade_id: str,
+        *,
+        direction: Direction = Direction.LONG,
+        offset: Offset = Offset.OPEN,
+        quantity: str = "1",
+        price: str = "3500",
+    ) -> None:
+        self.trade_id = trade_id
+        self.contract = "rb2510"
+        self.symbol = "rb"
+        self.direction = direction
+        self.offset = offset
+        self.filled_quantity = int(Decimal(quantity))
+        self.avg_fill_price = Decimal(price)
+        self.status = "FILLED"
+
+
+def test_duplicate_live_fill_does_not_double_position() -> None:
+    runtime = _runtime(BUY_CODE, mode="SIM")
+    fill = _LiveFill("T-open-1")
+    runtime.apply_fill(fill)
+    runtime.apply_fill(fill)  # 重复发布/重连重发
+    position = runtime.instance.positions["rb2510"]
+    assert position.quantity == 1
+    assert runtime.instance.positions["rb2510"].quantity == Decimal("1")
+
+
+def test_close_today_fill_reduces_today_quantity() -> None:
+    """W2-03：成交 offset=CLOSE_TODAY 时策略持仓必须扣今仓（不能只扣总量）。"""
+    runtime = _runtime(CLOSE_CODE, mode="SIM")
+    runtime.restore_positions(
+        [
+            {
+                "symbol": "rb",
+                "contract": "rb2510",
+                "direction": "LONG",
+                "quantity": "2",
+                "avg_price": "3400",
+                "today_quantity": "2",
+                "yesterday_quantity": "0",
+            }
+        ]
+    )
+    runtime.apply_fill(
+        _LiveFill(
+            "T-close-today-1",
+            direction=Direction.SHORT,
+            offset=Offset.CLOSE_TODAY,
+            quantity="1",
+            price="3500",
+        )
+    )
+    position = runtime.instance.positions["rb2510"]
+    assert position.quantity == Decimal("1")
+    assert position.today_quantity == Decimal("1")
+    assert position.yesterday_quantity == Decimal("0")
+
+
+def test_duplicate_live_close_fill_does_not_double_daily_pnl() -> None:
+    runtime = _runtime(CLOSE_CODE, mode="SIM")
+    runtime.restore_positions(
+        [
+            {
+                "symbol": "rb",
+                "contract": "rb2510",
+                "direction": "LONG",
+                "quantity": "2",
+                "avg_price": "3400",
+                "today_quantity": "2",
+                "yesterday_quantity": "0",
+            }
+        ]
+    )
+    fill = _LiveFill(
+        "T-close-1",
+        direction=Direction.SHORT,
+        offset=Offset.CLOSE,
+        quantity="1",
+        price="3500",
+    )
+    runtime.apply_fill(fill)
+    pnl_after_first = runtime.instance.daily_pnl
+    runtime.apply_fill(fill)  # 同一 trade_id 重复
+    assert runtime.instance.positions["rb2510"].quantity == 1
+    assert runtime.instance.daily_pnl == pnl_after_first
+    # 新 trade_id 正常计入
+    runtime.apply_fill(
+        _LiveFill(
+            "T-close-2",
+            direction=Direction.SHORT,
+            offset=Offset.CLOSE,
+            quantity="1",
+            price="3500",
+        )
+    )
+    assert "rb2510" not in runtime.instance.positions
+    assert runtime.instance.daily_pnl > pnl_after_first
+
+
+@pytest.mark.asyncio
+async def test_load_runtime_payload_filters_positions_by_account(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """W2-02：恢复载荷带 account_id 时只返回该账号的持仓。"""
+    async with db.session() as session:
+        strategy = models.Strategy(
+            strategy_id="stg-restore",
+            name="restore",
+            type="USER",
+            universe=["rb"],
+            status="READY",
+        )
+        session.add(strategy)
+        await session.flush()
+        session.add(
+            models.StrategyInstance(
+                instance_id="si-restore",
+                strategy_pk=strategy.id,
+                param_version=1,
+                mode="SIM",
+                status="RUNNING",
+                subscriptions=[{"symbol": "rb", "interval": "15m"}],
+                state={},
+                capital_slice=Decimal("1000000"),
+                slice_peak=Decimal("1000000"),
+            )
+        )
+        for account_id, quantity in ((101, "2"), (102, "5")):
+            if await session.get(models.TradeAccount, account_id) is None:
+                session.add(
+                    models.TradeAccount(
+                        id=account_id,
+                        name=f"acct-{account_id}",
+                        broker_id="9999",
+                        user_id=f"u-{account_id}",
+                        encrypted_password="x",
+                        md_front="tcp://md",
+                        trade_front=f"tcp://td-{account_id}",
+                    )
+                )
+                await session.flush()
+            order = models.Order(
+                order_id=f"o-restore-{account_id}",
+                idempotency_key=f"k-restore-{account_id}",
+                account_id=account_id,
+                instance_id="si-restore",
+                contract="rb2701",
+                symbol="rb",
+                direction="LONG",
+                offset="OPEN",
+                quantity=Decimal(quantity),
+                price_type="LIMIT",
+                limit_price=Decimal("3000"),
+                status="FILLED",
+                filled_quantity=Decimal(quantity),
+                avg_fill_price=Decimal("3000"),
+            )
+            session.add(order)
+            await session.flush()
+            session.add(
+                models.Trade(
+                    order_pk=order.id,
+                    account_id=account_id,
+                    quantity=Decimal(quantity),
+                    price=Decimal("3000"),
+                    trade_id=f"T-restore-{account_id}",
+                    ts=datetime(2026, 11, 2, 10, 0, tzinfo=UTC),
+                )
+            )
+    monkeypatch.setattr(strategy_service, "database", db)
+    payload_a = await strategy_service.load_runtime_payload(
+        "si-restore", account_id=101
+    )
+    assert payload_a is not None
+    assert [(p["contract"], Decimal(p["quantity"])) for p in payload_a["positions"]] == [
+        ("rb2701", Decimal("2"))
+    ]
+    payload_b = await strategy_service.load_runtime_payload(
+        "si-restore", account_id=102
+    )
+    assert payload_b is not None
+    assert [(p["contract"], Decimal(p["quantity"])) for p in payload_b["positions"]] == [
+        ("rb2701", Decimal("5"))
+    ]

@@ -11,12 +11,15 @@ from sqlalchemy import select
 
 from futures_trading.common.security import hash_password
 from futures_trading.common.types import Price, Quantity
+from futures_trading.processes import trade_gateway as tg_module
 from futures_trading.processes.trade_gateway import GatewaySession, TradeGateway
 from futures_trading.trading.application import protective_order_service as po_service
 from futures_trading.trading.application.dtos import OrderCommand, Tick
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
+    Order,
     ProtectiveOrder,
+    Trade,
     TradeAccount,
     WebUser,
 )
@@ -37,14 +40,18 @@ class _Gateway:
 
 
 class _Executor:
-    def __init__(self) -> None:
+    def __init__(self, db: Database | None = None) -> None:
         self.commands: list[OrderCommand] = []
+        self._db = db
+        self._seq = 0
 
-    async def execute(self, command: OrderCommand) -> Any:
+    async def execute(
+        self, command: OrderCommand, tick: Tick | None = None  # noqa: ARG002 - 协议签名
+    ) -> Any:
         from futures_trading.trading.application.execution import ExecutionResult
 
         self.commands.append(command)
-        return ExecutionResult(
+        result = ExecutionResult(
             requested=command.quantity,
             filled=command.quantity,
             remaining=Quantity(Decimal("0")),
@@ -52,6 +59,38 @@ class _Executor:
             avg_price=Price(Decimal("2990")),
             completed=True,
         )
+        if self._db is not None and command.signal_id:
+            self._seq += 1
+            async with self._db.session() as db_session:
+                order = Order(
+                    order_id=f"sim-{command.signal_id}-{self._seq}",
+                    idempotency_key=f"sim-{command.signal_id}-{self._seq}",
+                    account_id=command.account_id,
+                    instance_id=command.instance_id,
+                    signal_id=command.signal_id,
+                    contract=command.contract,
+                    symbol=command.symbol,
+                    direction=str(command.direction),
+                    offset=str(command.offset),
+                    quantity=Decimal(str(command.quantity)),
+                    price_type=str(command.price_type),
+                    limit_price=Decimal("2990"),
+                    status="FILLED",
+                    filled_quantity=Decimal(str(command.quantity)),
+                    avg_fill_price=Decimal("2990"),
+                )
+                db_session.add(order)
+                await db_session.flush()
+                db_session.add(
+                    Trade(
+                        order_pk=order.id,
+                        quantity=Decimal(str(command.quantity)),
+                        price=Decimal("2990"),
+                        trade_id=f"SIM-{command.signal_id}-{self._seq}",
+                        ts=datetime.now(UTC),
+                    )
+                )
+        return result
 
 
 async def _seed(db: Database) -> tuple[int, int]:
@@ -92,8 +131,9 @@ async def test_stop_triggers_close_and_cancels_oco(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(po_service, "database", db)
+    monkeypatch.setattr(tg_module, "database", db)
     owner_id, account_id = await _seed(db)
-    executor = _Executor()
+    executor = _Executor(db)
     session = GatewaySession(
         account_id=account_id,
         owner_id=owner_id,

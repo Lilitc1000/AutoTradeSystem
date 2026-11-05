@@ -53,7 +53,7 @@ class AccountPort(Protocol):
     """账户端口。"""
 
     def balance(self) -> Money:
-        """可用资金。"""
+        """客户权益（CTP Balance）；可用资金单独用 available/账户快照。"""
         ...
 
     def positions(self) -> Sequence[Position]:

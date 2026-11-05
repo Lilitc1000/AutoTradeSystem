@@ -8,17 +8,25 @@
 
 from __future__ import annotations
 
+import asyncio
+from dataclasses import replace
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
 import pytest
+from sqlalchemy import select
 
 from futures_trading.common.types import Price, Quantity
-from futures_trading.trading.application.dtos import OrderCommand
+from futures_trading.trading.application import fill_writer as fill_writer_module
+from futures_trading.trading.application.dtos import OrderCommand, Tick
+from futures_trading.trading.application.execution import ExecutionConfig, ExecutionService
+from futures_trading.trading.application.fill_writer import FillWriter
 from futures_trading.trading.domain.model.instrument import Instrument
 from futures_trading.trading.domain.model.order import Offset, OrderStatus, PriceType
 from futures_trading.trading.domain.model.signal import Direction
 from futures_trading.trading.infrastructure.ctp import adapters as A
+from futures_trading.trading.infrastructure.ctp import worker as W
 
 # ---- Fake CTP 模块 ----
 
@@ -231,9 +239,17 @@ def _command() -> OrderCommand:
 class _FakeProcess:
     """用线程模拟 multiprocessing.Process（测试内不起真子进程）。"""
 
-    def __init__(self, target: Any = None, args: tuple[Any, ...] = (), name: str = "", daemon: bool = True) -> None:
+    def __init__(
+        self,
+        target: Any = None,
+        args: tuple[Any, ...] = (),
+        kwargs: dict[str, Any] | None = None,
+        name: str = "",
+        daemon: bool = True,
+    ) -> None:
         self.target = target
         self.args = args
+        self.kwargs = kwargs or {}
         self.pid = 12345
         self.exitcode: int | None = 0
         self._thread: Any = None
@@ -241,7 +257,9 @@ class _FakeProcess:
     def start(self) -> None:
         import threading as _threading
 
-        self._thread = _threading.Thread(target=self.target, args=self.args, daemon=True)
+        self._thread = _threading.Thread(
+            target=self.target, args=self.args, kwargs=self.kwargs, daemon=True
+        )
         self._thread.start()
 
     def is_alive(self) -> bool:
@@ -275,9 +293,14 @@ def _fake_worker(  # noqa: PLR0913 - 对齐真 worker 签名
     contracts: list[str],
     lifetime: float | None = None,
     mode: str = "md",
+    query_q: Any = None,
 ) -> None:
-    """Fake CTP worker：塞预设回报 + 记录父进程下发的指令。"""
-    _fake_worker.calls.append((list(contracts), lifetime, mode))  # type: ignore[attr-defined]
+    """Fake CTP worker：塞预设回报 + 记录父进程下发的指令。
+
+    query_q：查询响应独立队列（W1-07）；与真实 worker 一样，查询响应
+    只写这里，实时回报只写 q。
+    """
+    _fake_worker.calls.append((list(contracts), lifetime, mode, query_q is not None))  # type: ignore[attr-defined]
     for item in _fake_worker.queue_put:  # type: ignore[attr-defined]
         q.put(item)
     if _fake_worker.exit_immediately:  # type: ignore[attr-defined]
@@ -299,12 +322,22 @@ def _fake_worker(  # noqa: PLR0913 - 对齐真 worker 签名
         # 按需触发预设回报（submit → 委托/成交回报）
         for item in _fake_worker.reply_on_cmd:  # type: ignore[attr-defined]
             q.put(item)
+        # 查询响应：与真实 worker 一致只走 query_q，并回填 request_id
+        # （真实 worker 从 values["request_id"] 取，见 worker._handle_cmd）
+        replies = _fake_worker.query_reply_on_cmd.get(cmd.get("action"))  # type: ignore[attr-defined]
+        if replies:
+            values = cmd.get("values") or {}
+            request_id = values.get("request_id") or cmd.get("request_id")
+            target = query_q if query_q is not None else q
+            for item in replies:
+                target.put({**item, "request_id": request_id})
 
 
 _fake_worker.calls = []  # type: ignore[attr-defined]
 _fake_worker.queue_put = []  # type: ignore[attr-defined]
 _fake_worker.commands = []  # type: ignore[attr-defined]
 _fake_worker.reply_on_cmd = []  # type: ignore[attr-defined]
+_fake_worker.query_reply_on_cmd = {}  # type: ignore[attr-defined]
 _fake_worker.exit_immediately = False  # type: ignore[attr-defined]
 
 
@@ -313,6 +346,7 @@ def _reset_fake_worker(queue_put: list[dict[str, Any]]) -> None:
     _fake_worker.calls.clear()  # type: ignore[attr-defined]
     _fake_worker.commands.clear()  # type: ignore[attr-defined]
     _fake_worker.reply_on_cmd = []  # type: ignore[attr-defined]
+    _fake_worker.query_reply_on_cmd = {}  # type: ignore[attr-defined]
     _fake_worker.queue_put = queue_put  # type: ignore[attr-defined]
     _fake_worker.exit_immediately = False  # type: ignore[attr-defined]
 
@@ -363,7 +397,7 @@ class TestCtpMarketData:
         md.subscribe(["rb"])
         await md.start()
         assert _fake_worker.calls, "应启动 CTP worker"
-        contracts, _lifetime, _mode = _fake_worker.calls[0]
+        contracts, _lifetime, _mode, _has_query = _fake_worker.calls[0]
         assert contracts == ["rb"]
         assert _mode == "md"
         assert md._ready.is_set()  # noqa: SLF001  # READY 消息后置位
@@ -435,7 +469,8 @@ class TestCtpTradeGateway:
         gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
         await gw.start()
         assert _fake_worker.calls, "应启动交易 worker"
-        _contracts, _lifetime, mode = _fake_worker.calls[0]
+        _contracts, _lifetime, mode, has_query = _fake_worker.calls[0]
+        assert has_query, "交易 worker 必须带独立查询响应队列"
         assert mode == "td"
         assert gw._ready.is_set()  # noqa: SLF001
         assert gw._front_id == 1 and gw._session_id == 2  # noqa: SLF001  # 撤单定位
@@ -533,39 +568,224 @@ class TestCtpTradeGateway:
         assert bus.fills and bus.fills[0]["order_id"] == order.order_id
         await gw.stop()
 
-    async def test_unknown_order_status_does_not_cancel_before_trade(
+    async def test_pending_order_promoted_to_submitted_by_status_3_5_without_cancel(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """CTP OrderStatus=5（未知）不能把订单置为 CANCELLED，否则后续成交无法落状态机。"""
+        """B1：PENDING + OnRtnOrder 3/3（已接受）→ SUBMITTED；3/5 绝不置 CANCELLED。
+
+        旧实现 3/5 无条件 return，柜台已接受后本地仍 PENDING，周期对账报
+        ``本地=PENDING 柜台=SUBMITTED`` 并阻断报单。
+        """
         _install_fake_mp(monkeypatch)
         _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
         bus = FakeBus()
-        gw = A.CtpTradeGateway(A.CtpConfig(), bus)
+        records: list[dict[str, Any]] = []
+        gw = A.CtpTradeGateway(A.CtpConfig(), bus, record_sink=records.append)
         await gw.start()
         order = gw.submit(_command())
+        ref = gw._order_refs[order.order_id]  # noqa: SLF001
         gw._on_order(  # noqa: SLF001
-            {
-                "OrderRef": gw._order_refs[order.order_id],  # noqa: SLF001
-                "OrderStatus": "5",
-                "OrderSubmitStatus": "3",
-                "StatusMsg": "",
-            }
+            {"OrderRef": ref, "FrontID": 1, "SessionID": 2, "OrderStatus": "3",
+             "OrderSubmitStatus": "3", "StatusMsg": ""}
         )
-        assert order.status is OrderStatus.PENDING
+        assert order.status is OrderStatus.SUBMITTED
+        # 5/3 是同一过渡回报的另一形态：仍是 SUBMITTED，不是 CANCELLED
         gw._on_order(  # noqa: SLF001
-            {
-                "OrderRef": gw._order_refs[order.order_id],  # noqa: SLF001
-                "OrderStatus": "3",
-                "OrderSubmitStatus": "3",
-                "StatusMsg": "",
-            }
+            {"OrderRef": ref, "FrontID": 1, "SessionID": 2, "OrderStatus": "5",
+             "OrderSubmitStatus": "3", "StatusMsg": ""}
         )
-        assert order.status is OrderStatus.PENDING
+        assert order.status is OrderStatus.SUBMITTED
+        assert all(record["status"] != "CANCELLED" for record in records)
+        # B1 对账：本地状态按三件套比较应与柜台一致（无 diff）
+        from futures_trading.trading.application.reconciliation import (
+            BrokerOrder,
+            compare_orders,
+        )
+
+        assert compare_orders(
+            [
+                {
+                    "order_id": order.order_id,
+                    "contract": order.contract,
+                    "status": str(order.status),
+                    "quantity": str(order.quantity),
+                    "filled_quantity": str(order.filled_quantity),
+                    "order_ref": ref,
+                    "front_id": 1,
+                    "session_id": 2,
+                }
+            ],
+            [
+                BrokerOrder(
+                    order_ref=ref,
+                    contract=order.contract,
+                    status="SUBMITTED",
+                    quantity=Decimal("2"),
+                    filled_quantity=Decimal("0"),
+                    front_id=1,
+                    session_id=2,
+                )
+            ],
+        ) == ()
         await gw._on_trade(  # noqa: SLF001
-            {"OrderRef": gw._order_refs[order.order_id], "InstrumentID": "rb2601", "Volume": "2", "Price": "3456.5"}
+            {"OrderRef": ref, "InstrumentID": "rb2601", "Volume": "2", "Price": "3456.5",
+             "TradeID": "T1", "TradeDate": "20261104", "TradeTime": "10:00:00",
+             "Direction": "0", "OffsetFlag": "0"}
         )
         assert order.status is OrderStatus.FILLED
+        assert records[-1]["status"] == "FILLED"
+        await gw.stop()
+
+    async def test_submit_emits_pending_order_record_with_three_tuple(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """W1-05：提交即写订单投影（PENDING/filled=0，三件套可查）。"""
+        _install_fake_mp(monkeypatch)
+        _reset_fake_worker([{"type": A.READY, "front_id": 11, "session_id": 22}])
+        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        records: list[dict[str, Any]] = []
+        gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus(), record_sink=records.append)
+        await gw.start()
+        order = gw.submit(_command())
+        assert len(records) == 1
+        record = records[0]
+        assert record["order_id"] == order.order_id
+        assert record["status"] == "PENDING"
+        assert record["filled_quantity"] == "0"
+        assert record["order_ref"] == gw._order_refs[order.order_id]  # noqa: SLF001
+        assert (record["front_id"], record["session_id"]) == (11, 22)
+        await gw.stop()
+
+    async def test_rtn_order_sequence_and_reject_projection(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """2 → SUBMITTED，成交 1 手 → PARTIAL，3/5 不回退，再成交 → FILLED；拒单带原因。"""
+        _install_fake_mp(monkeypatch)
+        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        records: list[dict[str, Any]] = []
+        gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus(), record_sink=records.append)
+        await gw.start()
+        order = gw.submit(_command())
+        ref = gw._order_refs[order.order_id]  # noqa: SLF001
+        gw._on_order({"OrderRef": ref, "FrontID": 1, "SessionID": 2,
+                      "OrderStatus": "2", "OrderSubmitStatus": "0", "StatusMsg": ""})
+        assert order.status is OrderStatus.SUBMITTED
+        await gw._on_trade({"OrderRef": ref, "InstrumentID": "rb2601", "Volume": "1",
+                            "Price": "3456.5", "TradeID": "T1", "TradeDate": "20261104",
+                            "TradeTime": "10:00:00", "Direction": "0", "OffsetFlag": "0"})
+        assert order.status is OrderStatus.PARTIAL
+        gw._on_order({"OrderRef": ref, "FrontID": 1, "SessionID": 2,
+                      "OrderStatus": "3", "OrderSubmitStatus": "3", "StatusMsg": ""})
+        gw._on_order({"OrderRef": ref, "FrontID": 1, "SessionID": 2,
+                      "OrderStatus": "5", "OrderSubmitStatus": "3", "StatusMsg": ""})
+        assert order.status is OrderStatus.PARTIAL
+        await gw._on_trade({"OrderRef": ref, "InstrumentID": "rb2601", "Volume": "1",
+                            "Price": "3457.5", "TradeID": "T2", "TradeDate": "20261104",
+                            "TradeTime": "10:00:01", "Direction": "0", "OffsetFlag": "0"})
+        assert order.status is OrderStatus.FILLED
+        assert [record["status"] for record in records] == [
+            "PENDING", "SUBMITTED", "PARTIAL", "PARTIAL", "PARTIAL", "FILLED"
+        ]  # 3/5 过渡不产生 CANCELLED
+
+        rejected = gw.submit(_command())
+        rejected_ref = gw._order_refs[rejected.order_id]  # noqa: SLF001
+        gw._on_order({"OrderRef": rejected_ref, "FrontID": 1, "SessionID": 2,
+                      "OrderStatus": "2", "OrderSubmitStatus": "4", "StatusMsg": "持仓不足"})
+        assert rejected.status is OrderStatus.REJECTED
+        assert records[-1]["status"] == "REJECTED"
+        assert records[-1]["reject_reason"] == "持仓不足"
+        await gw.stop()
+
+    async def test_cancel_returns_cancelled_for_status_4(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _install_fake_mp(monkeypatch)
+        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
+        await gw.start()
+        order = gw.submit(_command())
+        ref = gw._order_refs[order.order_id]  # noqa: SLF001
+        gw._on_order({"OrderRef": ref, "FrontID": 1, "SessionID": 2,
+                      "OrderStatus": "2", "OrderSubmitStatus": "0", "StatusMsg": ""})
+        gw._on_order({"OrderRef": ref, "FrontID": 1, "SessionID": 2,
+                      "OrderStatus": "4", "OrderSubmitStatus": "1", "StatusMsg": ""})
+        assert order.status is OrderStatus.CANCELLED
+        await gw.stop()
+
+    async def test_cancel_uses_three_tuple_from_submit(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """撤单必须带提交会话的 FrontID+SessionID+OrderRef，禁止尾号兜底。"""
+        _install_fake_mp(monkeypatch)
+        _reset_fake_worker([{"type": A.READY, "front_id": 11, "session_id": 22}])
+        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
+        await gw.start()
+        order = gw.submit(_command())
+        _fake_worker.commands.clear()
+        gw.cancel(order.order_id)
+        for _ in range(50):
+            if _fake_worker.commands:
+                break
+            import asyncio
+            await asyncio.sleep(0.02)
+        cancel_cmds = [c for c in _fake_worker.commands if c.get("action") == "cancel"]
+        assert len(cancel_cmds) == 1
+        values = cancel_cmds[0]["values"]
+        assert values["OrderRef"] == gw._order_refs[order.order_id]  # noqa: SLF001
+        assert (values["FrontID"], values["SessionID"]) == (11, 22)
+        await gw.stop()
+
+    async def test_cancel_after_restore_uses_persisted_tuple_no_cross_order(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """两个 order_id 尾号相同但 OrderRef 不同：恢复后撤单不串单。"""
+        _install_fake_mp(monkeypatch)
+        _reset_fake_worker([{"type": A.READY, "front_id": 11, "session_id": 22}])
+        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
+        await gw.start()
+        rows = [
+            {"order_id": "inst-Aabcdefghijkl", "order_ref": "101", "front_id": 7,
+             "session_id": 8, "instance_id": "i1", "contract": "rb2601", "symbol": "rb",
+             "direction": "LONG", "offset": "OPEN", "quantity": "1",
+             "price_type": "LIMIT", "limit_price": "3000", "status": "SUBMITTED",
+             "filled_quantity": "0"},
+            {"order_id": "inst-Babcdefghijkl", "order_ref": "102", "front_id": 7,
+             "session_id": 8, "instance_id": "i1", "contract": "rb2601", "symbol": "rb",
+             "direction": "LONG", "offset": "OPEN", "quantity": "1",
+             "price_type": "LIMIT", "limit_price": "3000", "status": "SUBMITTED",
+             "filled_quantity": "0"},
+        ]
+        gw.restore_orders(rows)
+        _fake_worker.commands.clear()
+        gw.cancel("inst-Babcdefghijkl")
+        for _ in range(50):
+            if _fake_worker.commands:
+                break
+            import asyncio
+            await asyncio.sleep(0.02)
+        values = [c for c in _fake_worker.commands if c.get("action") == "cancel"][0]["values"]
+        assert values["OrderRef"] == "102"
+        assert (values["FrontID"], values["SessionID"]) == (7, 8)
+        await gw.stop()
+
+    async def test_cancel_without_order_ref_is_rejected(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _install_fake_mp(monkeypatch)
+        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
+        await gw.start()
+        order = gw.submit(_command())
+        gw._order_meta.pop(order.order_id)  # noqa: SLF001
+        gw._order_refs.pop(order.order_id)  # noqa: SLF001
+        with pytest.raises(RuntimeError, match="缺少 OrderRef"):
+            gw.cancel(order.order_id)
         await gw.stop()
 
     async def test_order_ref_is_numeric_and_increasing(
@@ -592,16 +812,365 @@ class TestCtpTradeGateway:
         with pytest.raises(RuntimeError):
             gw.submit(_command())
 
+    async def test_execution_rounds_have_distinct_ids_and_aggregate_fills(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """P0-2：同一 signal 多轮追单必须各有独立 order_id，执行器汇总全部成交。"""
+        _install_fake_mp(monkeypatch)
+        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        bus = FakeBus()
+        gw = A.CtpTradeGateway(A.CtpConfig(), bus)
+        await gw.start()
+
+        def tick(_contract: str) -> Tick:
+            return Tick(
+                symbol="rb2601",
+                ts=datetime.now(UTC),
+                last_price=Price(Decimal("3456")),
+                bid_price=Price(Decimal("3455")),
+                ask_price=Price(Decimal("3457")),
+            )
+
+        service = ExecutionService(
+            gw,
+            tick,
+            {"rb": _instrument()},
+            ExecutionConfig(timeout_seconds=0.2, poll_interval=0.01, max_attempts=3),
+        )
+        # P0-2：LIMIT 原价挂单不再追价，追单场景必须用 MARKET 语义。
+        command = replace(
+            _command(),
+            quantity=Quantity(Decimal("3")),
+            price_type=PriceType.MARKET,
+        )
+        task = asyncio.create_task(service.execute(command))
+
+        async def wait_orders(count: int, timeout: float = 3.0) -> list[Any]:
+            deadline = asyncio.get_running_loop().time() + timeout
+            while asyncio.get_running_loop().time() < deadline:
+                orders = list(gw._orders.values())  # noqa: SLF001
+                if len(orders) >= count:
+                    return orders
+                await asyncio.sleep(0.01)
+            raise AssertionError(f"等待 {count} 个订单超时")
+
+        try:
+            orders = await wait_orders(1)
+            first = orders[0]
+            await gw._on_trade(  # noqa: SLF001
+                {
+                    "OrderRef": gw._order_refs[first.order_id],  # noqa: SLF001
+                    "InstrumentID": "rb2601",
+                    "Volume": "1",
+                    "Price": "3457",
+                    "TradeID": "P0-2-T1",
+                    "TradeDate": "20261104",
+                    "TradeTime": "10:00:00",
+                    "Direction": "0",
+                    "OffsetFlag": "0",
+                }
+            )
+            async def confirm_cancel_when_sent() -> None:
+                """P1-1：执行器撤单后等柜台终态；这里在收到 cancel 指令后回报撤单成功。"""
+                for _ in range(300):
+                    if any(c.get("action") == "cancel" for c in _fake_worker.commands):
+                        gw._on_order(  # noqa: SLF001
+                            {
+                                "OrderRef": gw._order_refs[first.order_id],  # noqa: SLF001
+                                "InstrumentID": "rb2601",
+                                "OrderStatus": "4",
+                                "OrderSubmitStatus": "1",
+                                "StatusMsg": "",
+                                "VolumeTotalOriginal": "3",
+                                "VolumeTraded": "1",
+                                "Direction": "0",
+                                "CombOffsetFlag": "0",
+                                "LimitPrice": "3457",
+                                "FrontID": "1",
+                                "SessionID": "2",
+                            }
+                        )
+                        return
+                    await asyncio.sleep(0.01)
+
+            confirm_task = asyncio.create_task(confirm_cancel_when_sent())
+            orders = await wait_orders(2)
+            await confirm_task
+            second = orders[1]
+            assert first.order_id != second.order_id
+            assert first.idempotency_key != second.idempotency_key
+            assert first.quantity == Decimal("3")
+            assert second.quantity == Decimal("2")  # 首轮已成交 1 手
+            assert gw.query(first.order_id) is first  # 旧轮对象不被覆盖
+            assert first.filled_quantity == Decimal("1")
+
+            await gw._on_trade(  # noqa: SLF001
+                {
+                    "OrderRef": gw._order_refs[second.order_id],  # noqa: SLF001
+                    "InstrumentID": "rb2601",
+                    "Volume": "2",
+                    "Price": "3457",
+                    "TradeID": "P0-2-T2",
+                    "TradeDate": "20261104",
+                    "TradeTime": "10:00:01",
+                    "Direction": "0",
+                    "OffsetFlag": "0",
+                }
+            )
+            result = await asyncio.wait_for(task, timeout=3.0)
+            for _ in range(100):
+                cancel_refs = [
+                    str(command.get("values", {}).get("OrderRef"))
+                    for command in _fake_worker.commands
+                    if command.get("action") == "cancel"
+                ]
+                if gw._order_refs[first.order_id] in cancel_refs:  # noqa: SLF001
+                    break
+                await asyncio.sleep(0.01)
+            assert gw._order_refs[first.order_id] in cancel_refs  # noqa: SLF001
+        finally:
+            if not task.done():
+                task.cancel()
+            await gw.stop()
+
+        assert result.filled == Quantity(Decimal("3"))
+        assert result.remaining == Quantity(Decimal("0"))
+        assert result.completed is True
+        assert result.attempts == 2
+        assert first.filled_quantity + second.filled_quantity == Decimal("3")
+
+    async def test_late_trade_after_cancel_publishes_and_persists(
+        self, db: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """P1-6：撤单回报先到、成交回报后到，成交仍须发布并正确落库。"""
+        from futures_trading.trading.infrastructure.persistence import models
+
+        _install_fake_mp(monkeypatch)
+        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        bus = FakeBus()
+        gw = A.CtpTradeGateway(A.CtpConfig(), bus)
+        await gw.start()
+        try:
+            order = gw.submit(_command())
+            ref = gw._order_refs[order.order_id]  # noqa: SLF001
+            gw._on_order({"OrderRef": ref, "FrontID": 1, "SessionID": 2,
+                          "OrderStatus": "2", "OrderSubmitStatus": "0", "StatusMsg": ""})
+            gw._on_order({"OrderRef": ref, "FrontID": 1, "SessionID": 2,
+                          "OrderStatus": "4", "OrderSubmitStatus": "1", "StatusMsg": ""})
+            assert order.status is OrderStatus.CANCELLED
+
+            await gw._on_trade({  # noqa: SLF001  # 晚到的部分成交
+                "OrderRef": ref, "InstrumentID": "rb2601", "Volume": "1",
+                "Price": "3456.5", "TradeID": "P1-6-T1", "TradeDate": "20261104",
+                "TradeTime": "10:00:00", "Direction": "0", "OffsetFlag": "0",
+            })
+            assert order.status is OrderStatus.CANCELLED  # 部分成交不伪造终态
+            assert order.filled_quantity == Decimal("1")
+            await gw._on_trade({  # noqa: SLF001  # 剩余成交把终态纠正为 FILLED
+                "OrderRef": ref, "InstrumentID": "rb2601", "Volume": "1",
+                "Price": "3456.5", "TradeID": "P1-6-T2", "TradeDate": "20261104",
+                "TradeTime": "10:00:01", "Direction": "0", "OffsetFlag": "0",
+            })
+            assert order.status is OrderStatus.FILLED
+            assert len(bus.fills) == 2  # 两次成交都发布了，未被状态机吞掉
+        finally:
+            await gw.stop()
+
+        monkeypatch.setattr(fill_writer_module, "database", db)
+        # P0-3：先落提交投影（委托量=2），成交只推进累计成交量。
+        async with db.session() as session:
+            session.add(
+                models.Order(
+                    order_id=order.order_id,
+                    idempotency_key=f"ctp:{order.order_id}",
+                    instance_id="i1",
+                    contract="rb2601",
+                    symbol="rb",
+                    direction="LONG",
+                    offset="OPEN",
+                    quantity=Decimal("2"),
+                    price_type="LIMIT",
+                    limit_price=Decimal("3456.5"),
+                    status="SUBMITTED",
+                    filled_quantity=Decimal("0"),
+                )
+            )
+        writer = FillWriter()
+        for fill in bus.fills:
+            assert await writer.persist(fill) is True
+        async with db.session() as session:
+            trade_rows = (await session.execute(select(models.Trade))).scalars().all()
+            order_row = (
+                await session.execute(
+                    select(models.Order).where(models.Order.order_id == order.order_id)
+                )
+            ).scalars().one()
+        assert [row.quantity for row in trade_rows] == [Decimal("1"), Decimal("1")]
+        assert order_row.filled_quantity == Decimal("2")
+        assert order_row.status == "FILLED"
+
+    async def test_order_insert_error_marks_rejected_projection(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """P1-7：OnRspOrderInsert/OnErrRtnOrderInsert 错误必须落 REJECTED。"""
+        _install_fake_mp(monkeypatch)
+        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        records: list[dict[str, Any]] = []
+        gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus(), record_sink=records.append)
+        await gw.start()
+        try:
+            order = gw.submit(_command())
+            ref = gw._order_refs[order.order_id]  # noqa: SLF001
+            await gw._handle_report(  # noqa: SLF001
+                {
+                    "type": A.ORDER_ERROR,
+                    "source": "OnRspOrderInsert",
+                    "error_id": 31,
+                    "error_msg": "资金不足",
+                    "data": {"OrderRef": ref, "InstrumentID": "rb2601"},
+                }
+            )
+            assert order.status is OrderStatus.REJECTED
+            assert records[-1]["status"] == "REJECTED"
+            assert "资金不足" in str(records[-1]["reject_reason"])
+        finally:
+            await gw.stop()
+
+    async def test_action_error_26_does_not_pollute_reject_reason(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """B3：ErrorID=26（已全成交/已撤销，不能再撤）不写 reject_reason。
+
+        该结果不是拒单；订单状态保持 SUBMITTED，reject_reason 必须为空，
+        否则前端展示与 W1-06 的“REJECTED 才应有原因”语义被污染。
+        """
+        _install_fake_mp(monkeypatch)
+        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        records: list[dict[str, Any]] = []
+        gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus(), record_sink=records.append)
+        await gw.start()
+        try:
+            order = gw.submit(_command())
+            ref = gw._order_refs[order.order_id]  # noqa: SLF001
+            gw._on_order({"OrderRef": ref, "FrontID": 1, "SessionID": 2,
+                          "OrderStatus": "2", "OrderSubmitStatus": "0", "StatusMsg": ""})
+            await gw._handle_report(  # noqa: SLF001
+                {
+                    "type": A.ACTION_ERROR,
+                    "source": "OnRspOrderAction",
+                    "error_id": 26,
+                    "error_msg": "CTP:报单已全成交或已撤销，不能再撤",
+                    "data": {"OrderRef": ref, "FrontID": 1, "SessionID": 2},
+                }
+            )
+            assert order.status is OrderStatus.SUBMITTED
+            assert records[-1]["status"] == "SUBMITTED"
+            assert records[-1]["reject_reason"] is None
+        finally:
+            await gw.stop()
+
+    async def test_action_error_real_cancel_failure_records_reason(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """B3 对照：真正的撤单失败错误仍写 reject_reason（保证告警不丢）。"""
+        _install_fake_mp(monkeypatch)
+        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        records: list[dict[str, Any]] = []
+        gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus(), record_sink=records.append)
+        await gw.start()
+        try:
+            order = gw.submit(_command())
+            ref = gw._order_refs[order.order_id]  # noqa: SLF001
+            gw._on_order({"OrderRef": ref, "FrontID": 1, "SessionID": 2,
+                          "OrderStatus": "2", "OrderSubmitStatus": "0", "StatusMsg": ""})
+            await gw._handle_report(  # noqa: SLF001
+                {
+                    "type": A.ACTION_ERROR,
+                    "source": "OnRspOrderAction",
+                    "error_id": 42,
+                    "error_msg": "撤单被拒绝",
+                    "data": {"OrderRef": ref, "FrontID": 1, "SessionID": 2},
+                }
+            )
+            assert order.status is OrderStatus.SUBMITTED
+            assert "撤单被拒绝" in str(records[-1]["reject_reason"])
+        finally:
+            await gw.stop()
+
 
 # ---- 账户 ----
+
+
+    async def test_cancel_request_then_status_5_marks_cancelled_without_regression(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """B7：cancel() 后收到 OrderStatus=5 → CANCELLED；后续 3/2 不得回退。
+
+        现场：SimNow 7x24 探针撤单柜台 3→5，本地 521/465 长期 SUBMITTED。
+        CTP 字段本身无法区分“未成交过渡”和“撤单完成”，用 pending_cancel
+        标志把“本系统已发撤单请求”作为区分依据。
+        """
+        _install_fake_mp(monkeypatch)
+        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        records: list[dict[str, Any]] = []
+        gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus(), record_sink=records.append)
+        await gw.start()
+        order = gw.submit(_command())
+        ref = gw._order_refs[order.order_id]  # noqa: SLF001
+        gw._on_order({  # noqa: SLF001
+            "OrderRef": ref,
+            "FrontID": 1,
+            "SessionID": 2,
+            "OrderStatus": "3",
+            "OrderSubmitStatus": "3",
+            "StatusMsg": "",
+        })
+        assert order.status is OrderStatus.SUBMITTED
+        gw.cancel(order.order_id)
+        assert order.order_id in gw._pending_cancel  # noqa: SLF001
+        gw._on_order({  # noqa: SLF001
+            "OrderRef": ref,
+            "FrontID": 1,
+            "SessionID": 2,
+            "OrderStatus": "5",
+            "OrderSubmitStatus": "3",
+            "StatusMsg": "",
+        })
+        assert order.status is OrderStatus.CANCELLED
+        assert records[-1]["status"] == "CANCELLED"
+        assert order.order_id not in gw._pending_cancel  # noqa: SLF001
+        # 终态不回退：迟到的过渡/挂单回报不得把 CANCELLED 改回 SUBMITTED
+        for raw in ("3", "2", "5"):
+            gw._on_order({  # noqa: SLF001
+                "OrderRef": ref,
+                "FrontID": 1,
+                "SessionID": 2,
+                "OrderStatus": raw,
+                "OrderSubmitStatus": "3",
+                "StatusMsg": "",
+            })
+            assert order.status is OrderStatus.CANCELLED
+        await gw.stop()
 
 
 class TestCtpAccount:
     async def test_balance_and_positions_via_gateway(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _install_fake_mp(monkeypatch)
-        # worker 收到 query_account 指令后回复资金快照
+        # worker 收到查询指令后把响应写独立查询队列（W1-07）
         _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
-        _fake_worker.reply_on_cmd = [{"type": A.ACCOUNT, "data": {"Available": "123456.78"}}]
+        _fake_worker.query_reply_on_cmd = {
+            "query_account": [
+                {"type": A.ACCOUNT, "data": {"Available": "123456.78"}},
+                {"type": A.ACCOUNT_DONE},
+            ],
+            "query_position": [{"type": A.POSITION_DONE}],
+        }
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
         gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
         await gw.start()
@@ -615,3 +1184,312 @@ class TestCtpAccount:
         account = A.CtpAccount(gw)
         with pytest.raises(RuntimeError):
             account.balance()
+
+
+# ---- W1-07 查询独立通道 ----
+class TestQueryChannelIsolation:
+    async def test_position_query_survives_realtime_consumer(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """实时消费协程取走 POSITION 后，独立查询仍返回柜台持仓；20/20 不丢。"""
+        import asyncio
+
+        _install_fake_mp(monkeypatch)
+        _reset_fake_worker(
+            [
+                {"type": A.READY, "front_id": 1, "session_id": 2},
+                # 预置一条 POSITION 到实时队列：旧实现会被 _consume 取走并丢弃
+                {"type": A.POSITION, "data": {"InstrumentID": "rb2701", "Position": "9"}},
+            ]
+        )
+        _fake_worker.query_reply_on_cmd = {
+            "query_position": [
+                {
+                    "type": A.POSITION,
+                    "data": {
+                        "InstrumentID": "rb2701",
+                        "PosiDirection": "2",
+                        "Position": "3",
+                        "TodayPosition": "3",
+                        "YdPosition": "0",
+                    },
+                },
+                {"type": A.POSITION_DONE},
+            ]
+        }
+        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
+        await gw.start()
+        # 等消费协程取走实时队列里的 POSITION：必须被缓存而不是静默丢弃
+        for _ in range(100):
+            if gw._last_position_report is not None:  # noqa: SLF001
+                break
+            await asyncio.sleep(0.02)
+        assert gw._last_position_report is not None  # noqa: SLF001
+        for _ in range(20):
+            rows = await asyncio.to_thread(gw.position_snapshot)
+            assert [row["Position"] for row in rows] == ["3"]
+        await gw.stop()
+
+    async def test_query_timeout_is_not_empty_snapshot(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """查询未收到 DONE 必须超时失败，不能当“柜台无持仓”。"""
+        _install_fake_mp(monkeypatch)
+        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        _fake_worker.query_reply_on_cmd = {"query_position": []}
+        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
+        await gw.start()
+        with pytest.raises(TimeoutError):
+            gw._query(A.POSITION, A.POSITION, A.POSITION_DONE, timeout=0.3)  # noqa: SLF001
+        await gw.stop()
+
+    def test_worker_uses_parent_request_id_for_query(self) -> None:
+        """查询 request_id 由父进程指定（worker 从 values 读取），响应可关联。"""
+        calls: list[int] = []
+
+        class _Api:
+            def ReqQryInvestorPosition(self, _field: Any, request_id: int) -> None:
+                calls.append(request_id)
+
+        W._CMD_STATE["req_id"] = 0  # noqa: SLF001
+        W._handle_cmd(  # noqa: SLF001
+            _Api(),
+            {"action": "query_position", "values": {"request_id": 77}},
+            None,
+            None,
+            None,
+            object(),
+            None,
+            None,
+        )
+        assert calls == [77]
+
+    async def test_balance_snapshot_returns_balance_not_available(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """W2-05：equity 取 Balance（客户权益），Available 单独返回。"""
+        _install_fake_mp(monkeypatch)
+        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        _fake_worker.query_reply_on_cmd = {
+            "query_account": [
+                {
+                    "type": A.ACCOUNT,
+                    "data": {"Balance": "100000.00", "Available": "80000.00"},
+                },
+                {"type": A.ACCOUNT_DONE},
+            ]
+        }
+        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
+        await gw.start()
+        assert gw.balance_snapshot() == Decimal("100000.00")
+        assert gw.available_snapshot() == Decimal("80000.00")
+        assert gw.account_snapshot()["Balance"] == "100000.00"
+        await gw.stop()
+
+    async def test_query_error_raises_and_keeps_snapshot(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """W2-08：柜台查询 ErrorID!=0 必须抛错，不能当空快照覆盖。"""
+        _install_fake_mp(monkeypatch)
+        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        _fake_worker.query_reply_on_cmd = {
+            "query_order": [
+                {
+                    "type": A.QUERY_ERROR,
+                    "error_id": 7,
+                    "error_msg": "查询权限不足",
+                }
+            ],
+            "query_position": [
+                {
+                    "type": A.QUERY_ERROR,
+                    "error_id": 8,
+                    "error_msg": "持仓查询失败",
+                }
+            ],
+        }
+        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
+        await gw.start()
+        with pytest.raises(RuntimeError, match="ErrorID=8"):
+            gw.position_snapshot()
+        assert gw._positions == []  # noqa: SLF001 - 不写入空快照
+        with pytest.raises(RuntimeError, match="query_order ErrorID=7"):
+            await gw.reconciliation_snapshot()
+        await gw.stop()
+
+    async def test_reconciliation_snapshot_uses_query_queue(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """对账三类查询都从独立队列取响应（不依赖实时消费者）。"""
+        _install_fake_mp(monkeypatch)
+        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        _fake_worker.query_reply_on_cmd = {
+            "query_order": [
+                {"type": A.ORDER_SNAPSHOT, "data": {"OrderRef": "101", "InstrumentID": "rb2701"}},
+                {"type": A.ORDER_SNAPSHOT_DONE},
+            ],
+            "query_trade": [
+                {"type": A.TRADE_SNAPSHOT, "data": {"TradeID": "T1", "OrderRef": "101"}},
+                {"type": A.TRADE_SNAPSHOT_DONE},
+            ],
+            "query_position": [
+                {"type": A.POSITION, "data": {"InstrumentID": "rb2701", "Position": "1"}},
+                {"type": A.POSITION_DONE},
+            ],
+        }
+        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
+        await gw.start()
+        snapshot = await gw.reconciliation_snapshot()
+        assert snapshot["orders"][0]["OrderRef"] == "101"
+        assert snapshot["trades"][0]["TradeID"] == "T1"
+        assert snapshot["positions"][0]["Position"] == "1"
+        await gw.stop()
+
+    async def test_reconciliation_snapshot_logs_three_queries_with_counts(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """W2-11：日志必须逐项证明三类查询发起/完成及数量。"""
+        _install_fake_mp(monkeypatch)
+        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        _fake_worker.query_reply_on_cmd = {
+            "query_order": [
+                {"type": A.ORDER_SNAPSHOT, "data": {"OrderRef": "101", "InstrumentID": "rb2701"}},
+                {"type": A.ORDER_SNAPSHOT_DONE},
+            ],
+            "query_trade": [
+                {"type": A.TRADE_SNAPSHOT, "data": {"TradeID": "T1", "OrderRef": "101"}},
+                {"type": A.TRADE_SNAPSHOT_DONE},
+            ],
+            "query_position": [
+                {"type": A.POSITION, "data": {"InstrumentID": "rb2701", "Position": "1"}},
+                {"type": A.POSITION_DONE},
+            ],
+        }
+        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
+        await gw.start()
+        with caplog.at_level("INFO", logger=A.__name__):
+            await gw.reconciliation_snapshot()
+        text = "\n".join(record.getMessage() for record in caplog.records)
+        for query in ("ReqQryOrder", "ReqQryTrade", "ReqQryInvestorPosition"):
+            assert f"柜台查询发起：{query}" in text
+            assert f"柜台查询完成：{query}" in text
+        assert "ReqQryOrder 返回 1 笔" in text
+        assert "ReqQryTrade 返回 1 笔" in text
+        assert "ReqQryInvestorPosition 返回 1 行" in text
+        await gw.stop()
+
+
+# ---- W1-08 重启同步：会话代数 ----
+class TestSessionEpoch:
+    async def test_ready_after_restart_bumps_epoch_and_notifies(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _install_fake_mp(monkeypatch)
+        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        resets: list[int] = []
+        gw = A.CtpTradeGateway(
+            A.CtpConfig(), FakeBus(), on_session_reset=lambda: resets.append(gw.session_epoch)
+        )
+        await gw.start()
+        assert gw.session_epoch == 1  # 首次就绪
+        assert resets == []  # 首次不触发“重启”同步
+
+        await gw._handle_report({"type": A.READY, "front_id": 3, "session_id": 4})  # noqa: SLF001
+        assert gw.session_epoch == 2
+        assert resets == [2]  # 重启 READY 触发上层修复
+
+        await gw._handle_report({"type": A.DISCONNECTED, "reason": 4097})  # noqa: SLF001
+        assert gw.session_epoch == 3
+        assert gw.ready is False
+        with pytest.raises(RuntimeError, match="未就绪"):
+            gw.submit(_command())
+        await gw.stop()
+
+
+# ---- P1-3：worker 重启队列残留 ----
+class TestWorkerRestartQueues:
+    async def test_restart_rebuilds_channels_and_discards_stale_submit(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """worker 重启重建指令/查询队列：旧 submit 不会在新会话执行。"""
+        import queue as _queue
+
+        _install_fake_mp(monkeypatch)
+        _reset_fake_worker([])
+        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
+        old_cmd = _queue.Queue()
+        old_query = _queue.Queue()
+        gw._cmd_queue = old_cmd  # noqa: SLF001
+        gw._query_queue = old_query  # noqa: SLF001
+        gw._query_stale = [{"type": A.POSITION}]  # noqa: SLF001
+        gw._ready.set()  # noqa: SLF001
+        old_cmd.put({"action": "submit", "values": {"OrderRef": "stale"}})
+        old_query.put({"type": A.POSITION, "request_id": 1, "data": {"InstrumentID": "rb2701"}})
+
+        gw._restart_worker()  # noqa: SLF001
+        try:
+            assert gw._cmd_queue is not old_cmd  # noqa: SLF001
+            assert gw._query_queue is not old_query  # noqa: SLF001
+            assert gw._cmd_queue.empty()  # noqa: SLF001
+            assert gw._query_queue.empty()  # noqa: SLF001
+            assert gw._query_stale == []  # noqa: SLF001
+            assert gw.ready is False  # 新 worker 未 READY 前 fail-closed
+        finally:
+            await gw.stop()
+
+    async def test_query_bound_to_old_queue_times_out_after_restart(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """旧查询绑定重启前队列：不会读到新会话响应，必须明确超时。"""
+        import queue as _queue
+        import threading
+
+        class _AliveWorker:
+            exitcode = 0
+
+            def is_alive(self) -> bool:
+                return True
+
+        gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
+        gw._worker = _AliveWorker()  # noqa: SLF001
+        gw._ready.set()  # noqa: SLF001
+        old_query = _queue.Queue()
+        gw._cmd_queue = _queue.Queue()  # noqa: SLF001
+        gw._query_queue = old_query  # noqa: SLF001
+        errors: list[BaseException] = []
+
+        def _run() -> None:
+            try:
+                gw._query(  # noqa: SLF001
+                    A.POSITION, A.POSITION, A.POSITION_DONE, timeout=0.5
+                )
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        thread = threading.Thread(target=_run, daemon=True)
+        thread.start()
+        # 模拟 worker 重启：父进程换新查询队列，并把“看起来匹配”的新响应
+        # 放进新队列；旧查询若读新队列会串响应，正确实现应继续等旧队列。
+        new_query = _queue.Queue()
+        gw._query_queue = new_query  # noqa: SLF001
+        new_query.put({"type": A.POSITION, "request_id": 1, "data": {"InstrumentID": "wrong"}})
+        new_query.put({"type": A.POSITION_DONE, "request_id": 1})
+        thread.join(timeout=3)
+        assert not thread.is_alive()
+        assert len(errors) == 1
+        assert isinstance(errors[0], TimeoutError)
+
+
+
+def test_order_snapshot_fields_include_insert_time_and_trading_day() -> None:
+    """B6：订单快照必须带 InsertTime/TradingDay，否则业务键时间校验恒真。"""
+    assert "InsertTime" in W._ORDER_FIELDS
+    assert "TradingDay" in W._ORDER_FIELDS

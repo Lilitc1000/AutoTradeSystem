@@ -1,9 +1,15 @@
 """实盘对账（M4-E A）：本地 PG 投影 vs CTP 柜台快照。
 
 只做纯比较，不碰 CTP/DB：
-- 持仓：按 (contract, direction) 比较净数量；今仓/昨仓不一致也报告
-- 委托：按 OrderRef 尾号匹配本地 order_id，比较活动委托状态/数量/成交量
-- 成交：按 (contract, direction, offset) 聚合数量，比较当日成交
+- 持仓：按 (contract, direction) 比较净数量；**总持仓**不一致才阻断报单。
+  今仓/昨仓不一致降级为 warning（B8）：7x24 虚拟交易日下本地无法可靠推算
+  今昨仓，柜台快照才是权威；展示/平仓拆分以柜台 TodayPosition/YdPosition 为准。
+- 委托：按 (FrontID, SessionID, OrderRef) 三件套匹配，比较活动委托状态/数量/成交量；
+  本地缺 OrderRef 时明确报错，禁止用 order_id 尾号伪装匹配（M3/Wave 1-A）。
+  柜台原始 OrderStatus=5 是 SimNow 7x24 撤单终态，本地活动委托尚未收到终态
+  回报时不报状态差异（B7）。
+- 成交：按 (contract, direction, offset) 聚合数量，比较同一柜台交易日的成交；
+  柜台 TradeDate（7x24 虚拟交易日）优先，本地 trade_date 为空才回退交易日起点
 
 调用方负责从 CTP 查询快照、从 PG 读取本地成交/委托/持仓，并决定
 reconciled=False 时是否阻断报单。
@@ -11,13 +17,24 @@ reconciled=False 时是否阻断报单。
 
 from __future__ import annotations
 
+import logging
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
 from ...common.types import ZERO
+from .projections import trading_day_start
+
+logger = logging.getLogger(__name__)
+
+# 北京时间（与 projections 的交易日 21:00 界保持同一口径）
+_CST = timezone(timedelta(hours=8), name="CST")
+
+# P0-4：历史重复行（提交投影失败期间生成的 ctp:* 行）完成合并/标记后，
+# 对账必须排除，不能让它阻断活动委托核对。只标记，不删除账本。
+LEGACY_DUPLICATE_REASON = "legacy_duplicate"
 
 
 def _dec(value: object) -> Decimal:
@@ -58,6 +75,13 @@ class BrokerOrder:
     status: str
     quantity: Decimal
     filled_quantity: Decimal
+    # CTP 撤单/对账定位三件套（旧数据/测试可缺省为 0）
+    front_id: int = 0
+    session_id: int = 0
+    # B7：柜台原始 OrderStatus。SimNow 7x24 撤单终态为 5，但 5 也可能是
+    # 未成交过渡；对账只在“本地已 CANCELLED 且柜台原始状态为 5”时认为一致，
+    # 不用本地终态掩盖柜台真实的 2/3 挂单。
+    raw_status: str = ""
 
 
 @dataclass(frozen=True)
@@ -68,6 +92,9 @@ class BrokerTrade:
     direction: str
     offset: str
     quantity: Decimal
+    # CTP TradeDate（YYYYMMDD）。7x24 SimNow 会返回虚拟交易日（如 20261102），
+    # 与本地自然日不同，对账必须按柜台交易日而不是 datetime.now() 过滤。
+    trade_date: str | None = None
 
 
 @dataclass(frozen=True)
@@ -76,6 +103,8 @@ class ReconciliationReport:
     position_diffs: tuple[str, ...]
     order_diffs: tuple[str, ...]
     trade_diffs: tuple[str, ...]
+    # B8：今昨仓不一致只作诊断告警，不进入 position_diffs、不阻断报单。
+    position_warnings: tuple[str, ...] = ()
 
     @property
     def ok(self) -> bool:
@@ -88,6 +117,7 @@ class ReconciliationReport:
             "position_diffs": list(self.position_diffs),
             "order_diffs": list(self.order_diffs),
             "trade_diffs": list(self.trade_diffs),
+            "warnings": list(self.position_warnings),
         }
 
 
@@ -108,7 +138,17 @@ def broker_order(payload: dict[str, Any], status: str) -> BrokerOrder:
         status=status,
         quantity=_dec(payload.get("VolumeTotalOriginal")),
         filled_quantity=_dec(payload.get("VolumeTraded")),
+        front_id=_int(payload.get("FrontID")),
+        session_id=_int(payload.get("SessionID")),
+        raw_status=str(payload.get("OrderStatus") or "").strip(),
     )
+
+
+def _int(value: object) -> int:
+    try:
+        return int(str(value or 0))
+    except (TypeError, ValueError):
+        return 0
 
 
 def broker_trade(payload: dict[str, Any]) -> BrokerTrade:
@@ -119,12 +159,21 @@ def broker_trade(payload: dict[str, Any]) -> BrokerTrade:
         direction=_direction(payload.get("Direction")),
         offset=_offset(payload.get("OffsetFlag")),
         quantity=_dec(payload.get("Volume")),
+        trade_date=str(payload.get("TradeDate") or "").strip() or None,
     )
 
 
-def compare_positions(
+def compare_position_buckets(
     local: list[dict[str, Any]], broker: list[BrokerPosition]
-) -> tuple[str, ...]:
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """比较持仓 → (阻断差异, 诊断告警)。
+
+    B8：只有**总持仓**不一致才阻断对账；今昨仓不一致只作 warning。原因：
+    SimNow 7x24 的成交 TradeDate 是虚拟交易日（如 20261102），本地按自然
+    时间投影无法可靠判断“今仓”，柜台 TodayPosition/YdPosition 才是权威。
+    完全忽略今昨差异会让展示口径失真，因此保留 warning 供定位；但不能
+    因为它 fail-closed 阻断所有报单（含只减仓平仓）。
+    """
     local_agg: dict[tuple[str, str], dict[str, Decimal]] = defaultdict(
         lambda: {"quantity": ZERO, "today": ZERO, "yesterday": ZERO}
     )
@@ -142,6 +191,7 @@ def compare_positions(
         broker_agg[key]["today"] += broker_row.today_quantity
         broker_agg[key]["yesterday"] += broker_row.yesterday_quantity
     diffs: list[str] = []
+    warnings: list[str] = []
     for key in sorted(set(local_agg) | set(broker_agg)):
         lv = local_agg[key]
         bv = broker_agg[key]
@@ -150,51 +200,183 @@ def compare_positions(
                 f"持仓不一致 {key[0]} {key[1]} 本地={lv['quantity']} 柜台={bv['quantity']}"
             )
         elif lv["today"] != bv["today"] or lv["yesterday"] != bv["yesterday"]:
-            diffs.append(
+            warnings.append(
                 f"今昨仓不一致 {key[0]} {key[1]} "
                 f"本地={lv['today']}/{lv['yesterday']} 柜台={bv['today']}/{bv['yesterday']}"
+                "（以柜台快照为准，不阻断报单）"
             )
-    return tuple(diffs)
+    return tuple(diffs), tuple(warnings)
+
+
+def compare_positions(
+    local: list[dict[str, Any]], broker: list[BrokerPosition]
+) -> tuple[str, ...]:
+    """只返回阻断性持仓差异（总持仓）；今昨仓差异见 compare_position_buckets。"""
+    diffs, _warnings = compare_position_buckets(local, broker)
+    return diffs
 
 
 def compare_orders(
     local: list[dict[str, Any]], broker: list[BrokerOrder]
 ) -> tuple[str, ...]:
-    """活动委托必须都能在柜台找到且状态/数量一致。"""
+    """活动委托必须都能在柜台按三件套找到且状态/数量一致。
+
+    M3：本地订单必须保存真实 OrderRef/FrontID/SessionID；旧实现用
+    ``order_id[-12:]`` 当 OrderRef 永不匹配（order_id 是 hash，OrderRef 是
+    会话递增数字），且会串单。本地缺三件套时明确报错，不伪装匹配。
+
+    B7：柜台原始 ``OrderStatus=5`` 是 SimNow 7x24 撤单终态。本地活动委托
+    与柜台 5 匹配时视为“已撤/一致”，不报状态差异；数量和成交量仍必须
+    一致（不能借撤单掩盖超量/漏成交）。
+    """
     active = {"PENDING", "SUBMITTED", "PARTIAL"}
-    broker_by_ref = {order.order_ref: order for order in broker if order.order_ref}
+    broker_by_key = {
+        (int(order.front_id), int(order.session_id), order.order_ref): order
+        for order in broker
+        if order.order_ref
+    }
+    # B7：本地已撤单的三件套。柜台 OrderStatus=5 在 SimNow 7x24 上既是
+    # 撤单终态也是可能的过渡态；只有本地明确 CANCELLED 时才把柜台的 5
+    # 视为已撤，避免“本地已撤、柜台 5”被误报为活动委托不一致。
+    local_cancelled: set[tuple[int, int, str]] = set()
+    for item in local:
+        if str(item.get("status", "")).upper() != "CANCELLED":
+            continue
+        ref = str(item.get("order_ref") or "").strip()
+        raw_front = item.get("front_id")
+        raw_session = item.get("session_id")
+        if not ref or raw_front in (None, "") or raw_session in (None, ""):
+            continue
+        local_cancelled.add((int(raw_front), int(raw_session), ref))
     diffs: list[str] = []
-    matched: set[str] = set()
+    matched: set[tuple[int, int, str]] = set()
     for item in local:
         status = str(item.get("status", "")).upper()
         if status not in active:
             continue
-        order_id = str(item.get("order_id", ""))
-        ref = order_id[-12:]
-        matched.add(ref)
-        target = broker_by_ref.get(ref)
-        if target is None:
-            diffs.append(f"本地活动委托柜台不存在 {order_id} {item.get('contract', '')}")
+        # P0-4：已合并/标记的遗留重复行不参与对账（账本行仍保留）。
+        if str(item.get("reject_reason") or "").strip() == LEGACY_DUPLICATE_REASON:
             continue
-        if status != target.status:
-            diffs.append(f"委托状态不一致 {order_id} 本地={status} 柜台={target.status}")
+        order_id = str(item.get("order_id", ""))
+        contract = str(item.get("contract", ""))
+        ref = str(item.get("order_ref") or "").strip()
+        if not ref:
+            diffs.append(f"本地订单缺 OrderRef {order_id} {contract}")
+            continue
+        raw_front = item.get("front_id")
+        raw_session = item.get("session_id")
+        if raw_front in (None, "") or raw_session in (None, ""):
+            diffs.append(f"本地订单缺 FrontID/SessionID {order_id} {contract} OrderRef={ref}")
+            continue
+        key = (int(raw_front), int(raw_session), ref)
+        matched.add(key)
+        target = broker_by_key.get(key)
+        if target is None:
+            diffs.append(
+                f"本地活动委托柜台不存在 {order_id} {contract} "
+                f"FrontID={key[0]} SessionID={key[1]} OrderRef={key[2]}"
+            )
+            continue
+        if status != target.status and not (
+            target.raw_status == "5" and status in active
+        ):
+            diffs.append(
+                f"委托状态不一致 {order_id} OrderRef={ref} 本地={status} 柜台={target.status}"
+            )
+        # P1-1：委托量必须与柜台 VolumeTotalOriginal 一致；本地委托量被成交
+        # 累计量撑大时在这里暴露，而不是静默通过。
+        local_quantity = _dec(item.get("quantity"))
+        if local_quantity != target.quantity:
+            diffs.append(
+                f"委托数量不一致 {order_id} OrderRef={ref} "
+                f"本地={local_quantity} 柜台={target.quantity}"
+            )
         if _dec(item.get("filled_quantity")) != target.filled_quantity:
             diffs.append(
-                f"委托成交量不一致 {order_id} "
+                f"委托成交量不一致 {order_id} OrderRef={ref} "
                 f"本地={_dec(item.get('filled_quantity'))} 柜台={target.filled_quantity}"
             )
-    for ref, order in broker_by_ref.items():
-        if ref not in matched and order.status in active:
-            diffs.append(f"柜台活动委托本地不存在 {ref} {order.contract}")
+    for key, order in broker_by_key.items():
+        if key not in matched and order.status in active:
+            if key in local_cancelled and order.raw_status == "5":
+                continue
+            diffs.append(
+                f"柜台活动委托本地不存在 FrontID={key[0]} SessionID={key[1]} "
+                f"OrderRef={key[2]} {order.contract}"
+            )
     return tuple(diffs)
 
 
+def _parse_ts(value: object) -> datetime | None:
+    """ISO 时间字符串 → aware datetime；naive 按 UTC（与 projections 一致）。"""
+    if value in (None, ""):
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed
+
+
+def _trade_day_start(trade_date: str) -> datetime | None:
+    """柜台交易日（YYYYMMDD）→ 该交易日的起点（UTC aware）。
+
+    以当天 09:00（日盘）作为 ``trading_day_start`` 的输入：交易日 20261102
+    的起点是 20261101 21:00（夜盘归属该交易日），覆盖日盘与跨零点夜盘。
+    """
+    try:
+        day = datetime.strptime(trade_date, "%Y%m%d")
+    except ValueError:
+        return None
+    return trading_day_start(day.replace(hour=9, tzinfo=_CST))
+
+
+def _local_trade_in_day(
+    item: dict[str, Any], trade_date: str, day_start: datetime
+) -> bool:
+    """本地成交是否属于柜台交易日。
+
+    - 有 trade_date：必须等于柜台交易日（CTP TradeDate 原始值）；
+    - trade_date 为空（旧数据/手工导入）：回退到交易日起点，ts >= day_start。
+    """
+    local_date = str(item.get("trade_date") or "").strip()
+    if local_date:
+        return local_date == trade_date
+    ts = _parse_ts(item.get("ts"))
+    return ts is not None and ts >= day_start
+
+
 def compare_trades(
-    local: list[dict[str, Any]], broker: list[BrokerTrade]
+    local: list[dict[str, Any]],
+    broker: list[BrokerTrade],
+    trade_date: str | None = None,
 ) -> tuple[str, ...]:
-    """按 (contract, direction, offset) 聚合当日成交量。"""
+    """按 (contract, direction, offset) 聚合成交量。
+
+    ``trade_date`` 为柜台快照的 TradeDate（首个非空值）时，只比较该柜台
+    交易日的成交；本地 trade_date 为空时回退交易日起点。柜台成交自身
+    trade_date 为空（无法判定）时保留，宁可报 diff 也不漏算（fail-closed）。
+    ``trade_date`` 为空时保持旧行为：调用方已按本地自然日筛选。
+    """
+    day_start: datetime | None = None
+    if trade_date:
+        day_start = _trade_day_start(trade_date)
+        if day_start is None:
+            logger.warning(
+                "柜台成交 TradeDate 非法（%r），回退调用方给定的成交范围", trade_date
+            )
+            trade_date = None
+
     local_agg: dict[tuple[str, str, str], Decimal] = defaultdict(lambda: ZERO)
     for item in local:
+        if (
+            trade_date
+            and day_start is not None
+            and not _local_trade_in_day(item, trade_date, day_start)
+        ):
+            continue
         key = (
             str(item.get("contract", "")),
             _direction(item.get("direction")),
@@ -203,6 +385,8 @@ def compare_trades(
         local_agg[key] += _dec(item.get("quantity"))
     broker_agg: dict[tuple[str, str, str], Decimal] = defaultdict(lambda: ZERO)
     for trade in broker:
+        if trade_date and trade.trade_date and trade.trade_date != trade_date:
+            continue
         broker_agg[(trade.contract, trade.direction, trade.offset)] += trade.quantity
     diffs: list[str] = []
     for key in sorted(set(local_agg) | set(broker_agg)):
@@ -223,16 +407,22 @@ def reconcile(
     local_trades: list[dict[str, Any]],
     broker_trades: list[BrokerTrade],
     checked_at: datetime | None = None,
+    trade_date: str | None = None,
 ) -> ReconciliationReport:
+    position_diffs, position_warnings = compare_position_buckets(
+        local_positions, broker_positions
+    )
     return ReconciliationReport(
         checked_at=checked_at or datetime.now(UTC),
-        position_diffs=compare_positions(local_positions, broker_positions),
+        position_diffs=position_diffs,
         order_diffs=compare_orders(local_orders, broker_orders),
-        trade_diffs=compare_trades(local_trades, broker_trades),
+        trade_diffs=compare_trades(local_trades, broker_trades, trade_date=trade_date),
+        position_warnings=position_warnings,
     )
 
 
 __all__ = [
+    "LEGACY_DUPLICATE_REASON",
     "BrokerOrder",
     "BrokerPosition",
     "BrokerTrade",
@@ -241,6 +431,7 @@ __all__ = [
     "broker_position",
     "broker_trade",
     "compare_orders",
+    "compare_position_buckets",
     "compare_positions",
     "compare_trades",
     "reconcile",

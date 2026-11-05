@@ -85,4 +85,5 @@ def command_to_payload(command: OrderCommand) -> dict[str, object]:
         "take_profit_price": str(command.take_profit_price) if command.take_profit_price is not None else None,
         "trailing_mode": command.trailing_mode,
         "trail_distance": str(command.trail_distance) if command.trail_distance is not None else None,
+        "round_id": command.round_id,
     }

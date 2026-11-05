@@ -3,6 +3,10 @@
 from datetime import UTC, datetime
 from decimal import Decimal
 
+import pytest
+from sqlalchemy import select
+
+from futures_trading.trading.application import settlement as settlement_module
 from futures_trading.trading.application.settlement import (
     SettlementPosition,
     diff_positions,
@@ -10,6 +14,7 @@ from futures_trading.trading.application.settlement import (
     parse_settlement_csv,
     should_snapshot,
 )
+from futures_trading.trading.infrastructure.persistence import models
 
 
 def test_position_diff_uses_contract_direction() -> None:
@@ -66,3 +71,141 @@ def test_parse_ctp_text_summary_and_position_table() -> None:
     assert result["positions"][0].contract == "rb2701"
     assert result["positions"][0].direction == "LONG"
     assert result["positions"][0].quantity == Decimal("2")
+
+
+async def _seed_trade(db, *, account_id: int, instance_id: str, quantity: str) -> None:
+    async with db.session() as session:
+        if await session.get(models.TradeAccount, account_id) is None:
+            session.add(
+                models.TradeAccount(
+                    id=account_id,
+                    name=f"acct-{account_id}",
+                    broker_id="9999",
+                    user_id=f"u-{account_id}",
+                    encrypted_password="x",
+                    md_front="tcp://md",
+                    trade_front=f"tcp://td-{account_id}",
+                )
+            )
+            await session.flush()
+        order = models.Order(
+            order_id=f"o-{account_id}",
+            idempotency_key=f"k-{account_id}",
+            account_id=account_id,
+            instance_id=instance_id,
+            contract="rb2701",
+            symbol="rb",
+            direction="LONG",
+            offset="OPEN",
+            quantity=Decimal(quantity),
+            price_type="LIMIT",
+            limit_price=Decimal("3000"),
+            status="FILLED",
+            filled_quantity=Decimal(quantity),
+            avg_fill_price=Decimal("3000"),
+        )
+        session.add(order)
+        await session.flush()
+        session.add(
+            models.Trade(
+                order_pk=order.id,
+                account_id=account_id,
+                quantity=Decimal(quantity),
+                price=Decimal("3000"),
+                trade_id=f"T-{account_id}",
+                ts=datetime(2026, 11, 2, 10, 0, tzinfo=UTC),
+            )
+        )
+
+
+@pytest.mark.asyncio
+async def test_import_settlement_diff_only_selected_account(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """W2-02：A 的结算 diff 只含 A 持仓，B 数据不参与。"""
+    await _seed_trade(db, account_id=101, instance_id="si-a", quantity="2")
+    await _seed_trade(db, account_id=102, instance_id="si-b", quantity="5")
+    monkeypatch.setattr(settlement_module, "database", db)
+    day = datetime(2026, 11, 2, 16, 0, tzinfo=UTC)
+    result_a = await settlement_module.import_settlement(
+        date=day,
+        source="ctp:101",
+        account_id=101,
+        positions=[SettlementPosition("rb2701", "LONG", Decimal("2"))],
+        equity=Decimal("100000"),
+    )
+    assert result_a["ok"] is True
+    assert result_a["local_position_count"] == 1
+    assert result_a["position_diffs"] == []
+    result_b = await settlement_module.import_settlement(
+        date=day,
+        source="ctp:102",
+        account_id=102,
+        positions=[SettlementPosition("rb2701", "LONG", Decimal("5"))],
+    )
+    assert result_b["ok"] is True
+    assert result_b["local_position_count"] == 1
+    async with db.session() as session:
+        rows = (
+            await session.execute(select(models.Settlement).order_by(models.Settlement.id))
+        ).scalars().all()
+    assert [(row.account_id, row.source) for row in rows] == [
+        (101, "ctp:101"),
+        (102, "ctp:102"),
+    ]
+    # 幂等：同账号同日同来源覆盖，不新增行
+    await settlement_module.import_settlement(
+        date=day,
+        source="ctp:101",
+        account_id=101,
+        positions=[SettlementPosition("rb2701", "LONG", Decimal("2"))],
+    )
+    async with db.session() as session:
+        assert (
+            await session.execute(select(models.Settlement))
+        ).scalars().all().__len__() == 2
+
+
+async def test_import_without_account_is_legacy_and_never_diffs(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P1-4：无账号导入不做跨账号 diff，显式标记 legacy_all_accounts。"""
+    await _seed_trade(db, account_id=101, instance_id="si-a", quantity="2")
+    await _seed_trade(db, account_id=102, instance_id="si-b", quantity="5")
+    monkeypatch.setattr(settlement_module, "database", db)
+    day = datetime(2026, 11, 2, 16, 0, tzinfo=UTC)
+    result = await settlement_module.import_settlement(
+        date=day,
+        source="manual-legacy",
+        account_id=None,
+        positions=[SettlementPosition("rb2701", "LONG", Decimal("999"))],
+    )
+    assert result["legacy_all_accounts"] is True
+    assert result["ok"] is False
+    assert result["position_diffs"] == []  # 不做跨账号 diff
+    assert result["local_position_count"] is None
+    assert result["account_id"] is None
+    async with db.session() as session:
+        rows = (
+            await session.execute(
+                select(models.Settlement).where(models.Settlement.source == "manual-legacy")
+            )
+        ).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].account_id is None
+    assert rows[0].diff_summary["legacy_all_accounts"] is True
+
+    # 同 (NULL, date, source) 覆盖，不新增行
+    await settlement_module.import_settlement(
+        date=day,
+        source="manual-legacy",
+        account_id=None,
+        positions=[],
+    )
+    async with db.session() as session:
+        count = (
+            await session.execute(
+                select(models.Settlement).where(models.Settlement.source == "manual-legacy")
+            )
+        ).scalars().all()
+    assert len(count) == 1

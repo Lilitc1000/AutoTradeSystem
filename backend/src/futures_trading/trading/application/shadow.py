@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, field
 from decimal import Decimal
 
@@ -86,6 +87,9 @@ class ShadowEngine:
         )
         self.portfolio.register(self.instance)
         self.outcomes: list[SignalOutcome] = []
+        # P1-2：SIM 模式按柜台 trade_id 幂等（有界，防常驻内存增长）。
+        self._seen_trade_ids: set[str] = set()
+        self._trade_id_queue: deque[str] = deque(maxlen=5000)
 
     def on_bar(self, bar: Bar) -> list[SignalOutcome]:
         """喂入一根 bar（来自 CTP 或回放）；返回本根 bar 产生的信号处理结果。"""
@@ -133,8 +137,19 @@ class ShadowEngine:
         self.portfolio.equity = Money(Decimal(equity))
         self.portfolio.update_peak()
 
+    def _remember_trade_id(self, trade_id: str) -> None:
+        if trade_id in self._seen_trade_ids:
+            return
+        if self._trade_id_queue.maxlen and len(self._trade_id_queue) >= self._trade_id_queue.maxlen:
+            self._seen_trade_ids.discard(self._trade_id_queue[0])
+        self._trade_id_queue.append(trade_id)
+        self._seen_trade_ids.add(trade_id)
+
     def _apply_fills(self, filled: list) -> None:
         for order in filled:
+            trade_id = str(getattr(order, "trade_id", "") or "").strip()
+            if trade_id and trade_id in self._seen_trade_ids:
+                continue
             if order.avg_fill_price is None:
                 continue
             instrument = self.instruments.get(order.symbol)
@@ -153,6 +168,8 @@ class ShadowEngine:
                     self.instance.daily_pnl = Money(Decimal(self.instance.daily_pnl) + Decimal(realized))
                     if existing.is_flat():
                         self.instance.close_position(order.contract)
+            if trade_id:
+                self._remember_trade_id(trade_id)
 
 
 def _atr_of(history: list[Bar]) -> Decimal:

@@ -21,6 +21,8 @@ import argparse
 import asyncio
 import contextlib
 import json
+import logging
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -35,13 +37,25 @@ from sqlalchemy import select
 from ..common.instrument_registry import get_instrument, known_symbols
 from ..common.settings import settings
 from ..common.types import Price, Quantity
+from ..trading.application.broker_sync import (
+    apply_broker_snapshot,
+    apply_cancelled_orders_from_snapshot,
+)
 from ..trading.application.dtos import OrderCommand, Tick
+from ..trading.application.lock_guard import ensure_no_locked_position
+from ..trading.application.order_projection import persist_order_record
 from ..trading.application.projections import project_trades, trading_day_start
 from ..trading.application.protective_order_service import (
     advance_trailing_stop,
     claim_triggered,
     list_armed_protective_orders,
+    list_residual_protective_orders,
+    list_stuck_protective_orders,
     mark_triggered_result,
+    protective_closed_quantity,
+    protective_order_statuses,
+    protective_parent_remaining,
+    rearm_protective,
 )
 from ..trading.application.reconciliation import (
     broker_order,
@@ -59,11 +73,13 @@ from ..trading.domain.model.order import Direction, Offset, PriceType
 from ..trading.infrastructure.ctp.mapping import ctp_to_order_status
 from ..trading.infrastructure.messaging.bus import MessageBus
 from ..trading.infrastructure.persistence.database import database
-from ..trading.infrastructure.persistence.models import Order, Trade
+from ..trading.infrastructure.persistence.models import Order, RiskEvent, Trade
 from .base import ProcessBase
 
 ORDER_CHANNEL = "trade.order"
 STATUS_CHANNEL = "trade.order.status"
+logger = logging.getLogger(__name__)
+
 RECONCILE_KEY = f"{settings.redis_key_prefix}:trade:reconcile"
 BROKER_POSITIONS_KEY = f"{settings.redis_key_prefix}:trade:broker_positions"
 # 账号停用后保留旧会话一段时间，用于接收切换前挂单的延迟成交回报；
@@ -73,6 +89,38 @@ RECONCILE_BLOCK_KEY = f"{settings.redis_key_prefix}:trade:reconcile:block"
 CST = ZoneInfo("Asia/Shanghai")
 
 
+def reconcile_key(account_id: int) -> str:
+    """账号级对账状态键（W2-09）；旧全局键只做兼容读取。"""
+    return f"{RECONCILE_KEY}:{int(account_id)}"
+
+
+def reconcile_block_key(account_id: int) -> str:
+    """账号级报单阻断键；A 失败不得阻断 B。"""
+    return f"{RECONCILE_BLOCK_KEY}:{int(account_id)}"
+
+
+# P1-6：保护单触发必须使用触发判断时的 tick；行情快照超过该时长视为
+# 过期（如午休/收盘后残留），此时不发单（继续 ARMED），避免执行链路
+# 取不到参考价而把 MARKET 直发成 LimitPrice=0。
+PROTECTIVE_TICK_MAX_AGE_SECONDS = 120.0
+# P0-1：resync 失败退避基数（秒）；指数退避上限 30s。
+RESYNC_BACKOFF_SECONDS = 2.0
+# P1-1：resync 持续失败超过该时长必须写风险事件/告警（保护单被无限延后）。
+RESYNC_STALL_ALERT_SECONDS = 300.0
+# 保护单等待/过期类日志限频（秒），避免每单每秒刷 info。
+PROTECTIVE_LOG_INTERVAL_SECONDS = 60.0
+# P0-B：执行完成后等待成交投影（api_dashboard FillWriter）落库的最长时间。
+# DB 成交投影是“本单已平量”的唯一权威来源，不能用账户总持仓差代替。
+PROTECTIVE_FILL_PROJECTION_WAIT_SECONDS = 1.0
+# P0-C：重新武装前撤残留活动订单的确认窗口；确认不了就不自动 rearm。
+PROTECTIVE_CANCEL_CONFIRM_SECONDS = 2.0
+# P0-C：rearm 失败退避（指数增长，上限 60s）与最大连续失败次数，
+# 避免零成交/撤单未确认时每秒重复发单。
+PROTECTIVE_REARM_COOLDOWN_SECONDS = 5.0
+PROTECTIVE_REARM_MAX_ATTEMPTS = 3
+FINISHED_ORDER_STATUSES = frozenset({"FILLED", "CANCELLED", "REJECTED"})
+
+
 def _symbol_of(contract: str) -> str:
     """合约代码 → 品种符号（rb2601 → rb）。"""
     return "".join(ch for ch in contract if not ch.isdigit())
@@ -80,7 +128,15 @@ def _symbol_of(contract: str) -> str:
 
 def _payload_to_command(payload: dict[str, object]) -> OrderCommand:
     """总线 JSON → OrderCommand（协议见 bus.py：trade.order）。"""
-    limit = payload.get("limit_price")
+
+    def optional_decimal(key: str) -> Decimal | None:
+        raw = payload.get(key)
+        return Decimal(str(raw)) if raw not in (None, "") else None
+
+    limit = optional_decimal("limit_price")
+    stop_loss = optional_decimal("stop_loss_price")
+    take_profit = optional_decimal("take_profit_price")
+    trail_distance = optional_decimal("trail_distance")
     return OrderCommand(
         instance_id=str(payload.get("instance_id", "")),
         contract=str(payload.get("contract", "")),
@@ -89,9 +145,16 @@ def _payload_to_command(payload: dict[str, object]) -> OrderCommand:
         offset=Offset(str(payload.get("offset", "OPEN"))),
         quantity=Quantity(Decimal(str(payload.get("quantity", "0")))),
         price_type=PriceType(str(payload.get("price_type", "LIMIT"))),
-        limit_price=Price(Decimal(str(limit))) if limit else None,
+        limit_price=Price(limit) if limit is not None else None,
         signal_id=(str(payload["signal_id"]) if payload.get("signal_id") else None),
         account_id=(int(str(payload["account_id"])) if payload.get("account_id") else None),
+        # P0-1：保护单字段必须在总线往返中保留，否则 trade.fill 不带止损止盈，
+        # FillWriter 不会建保护单。
+        stop_loss_price=Price(stop_loss) if stop_loss is not None else None,
+        take_profit_price=Price(take_profit) if take_profit is not None else None,
+        trailing_mode=str(payload.get("trailing_mode") or "NONE"),
+        trail_distance=trail_distance,
+        round_id=(str(payload["round_id"]) if payload.get("round_id") else None),
     )
 
 
@@ -177,10 +240,30 @@ async def _consume_orders(
         )
 
 
+def _first_broker_trade_date(rows: list[dict[str, Any]]) -> str | None:
+    """柜台成交快照的首个非空 TradeDate（P0-3）。
+
+    7x24 SimNow 返回的 TradeDate 可能是虚拟交易日（如 20261102），与本地
+    自然日不同；对账必须以柜台交易日为准，不能再用 ``datetime.now()``
+    的自然日过滤本地成交（否则本地当日成交恒为 0，trade_diffs 永久非空）。
+    """
+    for row in rows:
+        text = str(row.get("TradeDate") or "").strip()
+        if text:
+            return text
+    return None
+
+
 async def _local_snapshot(
     account_id: int | None = None,
+    *,
+    trade_date: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
-    """读取指定账号的本地委托/成交，并从成交投影持仓。"""
+    """读取指定账号的本地委托/成交，并从成交投影持仓。
+
+    ``trade_date`` 非空（柜台成交快照的 TradeDate）时返回全部成交，交由
+    ``compare_trades`` 按柜台交易日过滤；为空时回退旧行为（本地自然日过滤）。
+    """
     async with database.session() as session:
         trade_stmt = select(Trade, Order).join(Order, Trade.order_pk == Order.id).order_by(Trade.ts)
         order_stmt = select(Order)
@@ -196,6 +279,12 @@ async def _local_snapshot(
             "status": row.status,
             "quantity": str(row.quantity),
             "filled_quantity": str(row.filled_quantity),
+            # Wave 1-A M3：对账/撤单必须按三件套，不能用 order_id 尾号
+            "order_ref": row.order_ref,
+            "front_id": row.front_id,
+            "session_id": row.session_id,
+            # P0-4：legacy_duplicate 标记行不参与活动委托对账。
+            "reject_reason": row.reject_reason,
         }
         for row in order_rows
     ]
@@ -207,6 +296,11 @@ async def _local_snapshot(
             "offset": order.offset,
             "quantity": str(trade.quantity),
             "price": str(trade.price),
+            # P0-3：对账按 CTP TradeDate 过滤；空值由 compare_trades 回退交易日起点。
+            "trade_date": trade.trade_date,
+            # 历史成交的 trade_id/trade_date 都为空时无法与柜台成交做任何
+            # 归属判断（Wave 1-A 之前的旧数据），不计入柜台交易日对账。
+            "trade_id": trade.trade_id,
             "ts": trade.ts.isoformat() if trade.ts else "",
         }
         for trade, order in trade_rows
@@ -224,6 +318,23 @@ async def _local_snapshot(
         }
         for row in projection.positions
     ]
+    if trade_date:
+        # 柜台交易日已知：不在本地按自然日截断，compare_trades 统一过滤。
+        # 完全无标识（trade_date/trade_id 都空）的历史成交无法对账定位，
+        # 排除并显式告警，避免旧数据永久阻断当日对账。
+        identifiable = [
+            trade
+            for trade in trades
+            if str(trade.get("trade_date") or "").strip()
+            or str(trade.get("trade_id") or "").strip()
+        ]
+        skipped = len(trades) - len(identifiable)
+        if skipped:
+            logger.warning(
+                "对账跳过 %d 条无 trade_date/trade_id 的历史成交（无法定位柜台归属）",
+                skipped,
+            )
+        return positions, orders, identifiable
     day_start = trading_day_start(datetime.now(UTC))
     today_trades = [
         trade
@@ -276,15 +387,44 @@ async def _instance_position(
     return total, today, yesterday
 
 
-async def _write_reconcile_status(report: object | None, error: str | None = None) -> None:
+async def _write_reconcile_status(
+    report: object | None,
+    error: str | None = None,
+    *,
+    account_id: int | None = None,
+) -> None:
+    """写对账状态。
+
+    有 account_id 时只写 ``trade:reconcile:<account_id>`` /
+    ``trade:reconcile:block:<account_id>``，A 的失败不会覆盖 B 的成功；
+    account_id 为空时写旧全局键（仅兼容单账号/旧调用）。
+    """
     client = redis_async.from_url(settings.redis_url, decode_responses=True)
     try:
         if report is None:
-            payload = {"ok": False, "checked_at": datetime.now(UTC).isoformat(), "error": error or "unknown"}
+            payload = {
+                "ok": False,
+                "status": "error",
+                "checked_at": datetime.now(UTC).isoformat(),
+                "error": error or "unknown",
+                "diffs": [],
+            }
         else:
             payload = report.to_dict()  # type: ignore[attr-defined]
-        await client.set(RECONCILE_KEY, json.dumps(payload, ensure_ascii=False), ex=120)
-        await client.set(RECONCILE_BLOCK_KEY, "0" if payload.get("ok") else "1", ex=120)
+            payload["status"] = "ready" if payload.get("ok") else "error"
+        if account_id is None:
+            await client.set(RECONCILE_KEY, json.dumps(payload, ensure_ascii=False), ex=120)
+            await client.set(RECONCILE_BLOCK_KEY, "0" if payload.get("ok") else "1", ex=120)
+        else:
+            payload["account_id"] = int(account_id)
+            await client.set(
+                reconcile_key(account_id), json.dumps(payload, ensure_ascii=False), ex=120
+            )
+            await client.set(
+                reconcile_block_key(account_id),
+                "0" if payload.get("ok") else "1",
+                ex=120,
+            )
     finally:
         await client.aclose()
 
@@ -325,6 +465,19 @@ class GatewaySession:
     requested_symbols: set[str] = field(default_factory=set)
     active: bool = True
     deactivated_at: float | None = None
+    # 与 gateway.session_epoch 对齐的代数；不一致说明 worker 重启/断线，
+    # 旧 reconciled=true 立即失效（W1-08）。
+    epoch: int = 0
+    # 重连后的柜台同步（订单/成交/持仓补拉 + 应用修复）是否完成。
+    # 保护单依赖本地投影（有 instance_id）时必须等它为 True 才能判定持仓，
+    # 否则重连窗口会把 ARMED 误标 REJECTED（P0-5）。
+    resync_complete: bool = False
+    # P1-1：本轮 resync 从何时开始失败（monotonic）；成功清零。用于在
+    # 保护单被无限延后时按阈值写风险事件，而不是静默等待。
+    resync_failed_since: float | None = None
+    # 限频：等待同步日志 / 停滞告警（monotonic 时间戳）。
+    next_resync_wait_log_at: float = 0.0
+    resync_stall_alert_at: float = 0.0
 
 
 class _ScopedBus:
@@ -340,6 +493,16 @@ class _ScopedBus:
         await self._bus.publish(channel, payload)
 
 
+async def _ensure_not_locked(command: Any) -> None:
+    """策略单入口的锁仓拦截（决策 B；手动入口在 manual_order.py 单独拦）。"""
+    await ensure_no_locked_position(
+        account_id=getattr(command, "account_id", None),
+        contract=str(getattr(command, "contract", "")),
+        direction=getattr(command, "direction", ""),
+        offset=getattr(command, "offset", ""),
+    )
+
+
 class _AccountRouter:
     """按 order.account_id 把指令路由到对应账号的 ExecutionService。"""
 
@@ -347,9 +510,14 @@ class _AccountRouter:
         self,
         sessions: dict[int, GatewaySession],
         prepare: Callable[[str], Awaitable[None]],
+        *,
+        refresh: Callable[[GatewaySession], Awaitable[None]] | None = None,
+        lock_check: Callable[[Any], Awaitable[None]] | None = None,
     ) -> None:
         self._sessions = sessions
         self._prepare = prepare
+        self._refresh = refresh
+        self._lock_check = lock_check
 
     async def execute(self, command: Any) -> Any:
         account_id = getattr(command, "account_id", None)
@@ -360,8 +528,29 @@ class _AccountRouter:
             raise RuntimeError(f"交易账号 {account_id} 未激活或未连接")
         if not session.active:
             raise RuntimeError(f"交易账号 {account_id} 已停用，拒绝新报单")
+        # W1-08：worker 重启/断线后 session.reconciled 不能沿用旧 true。
+        # 先对齐会话代数，再检查对账结果（reconcile 完成前一律拒绝）。
+        gateway = getattr(session, "gateway", None)
+        gateway_epoch = getattr(gateway, "session_epoch", None)
+        if gateway_epoch is not None and int(session.epoch) != int(gateway_epoch):
+            session.reconciled = False
+            session.resync_complete = False
+            raise RuntimeError(
+                f"交易账号 {account_id} 会话已重建（epoch {session.epoch}→{gateway_epoch}），"
+                "等待重新对账"
+            )
         if not session.reconciled:
             raise RuntimeError(f"交易账号 {account_id} 对账未通过，拒绝报单")
+        # P0-1：resync 未完成时即使残留/并发写入了 reconciled=True 也不得放行。
+        # P2：字段缺失按 False（fail-closed），不得因旧对象/替身缺少字段而放行。
+        if not bool(getattr(session, "resync_complete", False)):
+            raise RuntimeError(f"交易账号 {account_id} 重启同步未完成，拒绝报单")
+        # 执行（含后续可能发生的撤单）前从 DB 刷新活动订单三件套，
+        # 不依赖纯内存 _order_refs（重启后仍能撤单）。
+        if self._refresh is not None:
+            await self._refresh(session)
+        if self._lock_check is not None:
+            await self._lock_check(command)
         await self._prepare(command.symbol)
         return await session.executor.execute(command)
 
@@ -380,6 +569,18 @@ class TradeGateway(ProcessBase):
         self._settlement_day: str | None = None
         self._requested_symbols: set[str] = set()
         self._bus: MessageBus | None = None
+        self._order_record_queue: asyncio.Queue[dict[str, Any]] | None = None
+        self._resync_tasks: dict[int, asyncio.Task] = {}
+        # P0-1：resync 失败/作废的退避重试状态。
+        # - pending：同步期间又收到 READY，旧任务作废后必须立即重跑；
+        # - retries：失败次数，用于指数退避（2/4/8/16/30s）。
+        self._resync_pending: set[int] = set()
+        self._resync_retries: dict[int, int] = {}
+        # 保护单等待/行情过期日志限频（key -> monotonic 时间戳）。
+        self._log_throttled_at: dict[str, float] = {}
+        # P0-C：rearm 失败退避/最大重试（protective row.id -> 次数/下次允许时间）。
+        self._protective_rearm_attempts: dict[int, int] = {}
+        self._protective_rearm_after: dict[int, float] = {}
         self._quote_redis = redis_sync.Redis.from_url(
             settings.redis_url, decode_responses=True, socket_timeout=0.5
         )
@@ -390,11 +591,23 @@ class TradeGateway(ProcessBase):
             self.logger.info("收到账号变更广播：%s —— 准备重连", payload)
             return
 
-    async def _reconcile_once(self, gateway: object) -> None:
-        """对比本地 PG 投影与柜台快照；失败时 fail-closed 阻断报单。"""
+    async def _reconcile_once(
+        self, gateway: object, *, account_id: int | None = None
+    ) -> None:
+        """对比本地 PG 投影与柜台快照；失败时 fail-closed 阻断报单。
+
+        account_id 为空仅保留给单账号兼容调用；多账号必须逐会话传账号。
+        """
         try:
             snapshot = await gateway.reconciliation_snapshot()  # type: ignore[attr-defined]
-            local_positions, local_orders, local_trades = await _local_snapshot()
+            # P0-3：以柜台成交快照的 TradeDate 为对账口径；为空则回退旧的自然日过滤。
+            broker_trade_rows = list(snapshot["trades"])
+            trade_date = _first_broker_trade_date(broker_trade_rows)
+            if trade_date is None and broker_trade_rows:
+                self.logger.warning("柜台成交快照缺少 TradeDate，回退本地自然日过滤")
+            local_positions, local_orders, local_trades = await _local_snapshot(
+                account_id, trade_date=trade_date
+            )
             broker_positions = [broker_position(row) for row in snapshot["positions"]]
             broker_orders = [
                 broker_order(
@@ -403,12 +616,13 @@ class TradeGateway(ProcessBase):
                         ctp_to_order_status(
                             str(row.get("OrderStatus", "")),
                             str(row.get("OrderSubmitStatus", "0")),
+                            authoritative=True,
                         )
                     ),
                 )
                 for row in snapshot["orders"]
             ]
-            broker_trades = [broker_trade(row) for row in snapshot["trades"]]
+            broker_trades = [broker_trade(row) for row in broker_trade_rows]
             report = reconcile(
                 local_positions=local_positions,
                 broker_positions=broker_positions,
@@ -416,9 +630,15 @@ class TradeGateway(ProcessBase):
                 broker_orders=broker_orders,
                 local_trades=local_trades,
                 broker_trades=broker_trades,
+                trade_date=trade_date,
             )
             self._reconciled = report.ok
-            await _write_reconcile_status(report)
+            await _write_reconcile_status(report, account_id=account_id)
+            if report.position_warnings:
+                self.logger.warning(
+                    "今昨仓诊断告警（不阻断报单）：%s",
+                    "；".join(report.position_warnings),
+                )
             if not report.ok:
                 self.logger.warning(
                     "CTP 对账未通过：持仓 %d，委托 %d，成交 %d",
@@ -430,16 +650,23 @@ class TradeGateway(ProcessBase):
                 self.logger.info("CTP 对账通过：持仓/委托/成交一致")
         except Exception as exc:  # noqa: BLE001 - 对账失败必须 fail-closed
             self._reconciled = False
-            await _write_reconcile_status(None, str(exc))
+            await _write_reconcile_status(None, str(exc), account_id=account_id)
             self.logger.warning("CTP 对账异常，已阻断报单: %s", exc)
 
-    async def _reconcile_loop(self, gateway: object) -> None:
+    async def _reconcile_loop(
+        self, gateway: object, *, account_id: int | None = None
+    ) -> None:
         while not self._stopping:
             await asyncio.sleep(60)
-            await self._reconcile_once(gateway)
+            await self._reconcile_once(gateway, account_id=account_id)
 
     async def _settlement_once(
-        self, gateway: object, *, force: bool = False, now: datetime | None = None
+        self,
+        gateway: object,
+        *,
+        force: bool = False,
+        now: datetime | None = None,
+        account_id: int | None = None,
     ) -> dict[str, object]:
         """抓一次 CTP 日终持仓/权益，写结算快照（每日一次）。"""
         now = now or datetime.now(CST)
@@ -459,10 +686,15 @@ class TradeGateway(ProcessBase):
             if row.quantity > 0
         ]
         equity = await asyncio.to_thread(gateway.balance_snapshot)  # type: ignore[attr-defined]
-        user_id = str(getattr(getattr(gateway, "config", None), "user_id", "ctp"))
+        if account_id is not None:
+            source = f"ctp:{account_id}"
+        else:
+            user_id = str(getattr(getattr(gateway, "config", None), "user_id", "ctp"))
+            source = f"ctp:{user_id}"
         result = await import_settlement(
             date=datetime(now.year, now.month, now.day, tzinfo=CST),
-            source=f"ctp:{user_id}"[:32],
+            source=source[:32],
+            account_id=account_id,
             positions=positions,
             equity=Decimal(str(equity)),
         )
@@ -475,10 +707,12 @@ class TradeGateway(ProcessBase):
         )
         return result
 
-    async def _settlement_loop(self, gateway: object) -> None:
+    async def _settlement_loop(
+        self, gateway: object, *, account_id: int | None = None
+    ) -> None:
         while not self._stopping:
             try:
-                await self._settlement_once(gateway)
+                await self._settlement_once(gateway, account_id=account_id)
             except Exception as exc:  # noqa: BLE001 - 快照失败不阻断交易
                 self.logger.warning("日终结算快照失败: %s", exc)
             await asyncio.sleep(60)
@@ -536,28 +770,47 @@ class TradeGateway(ProcessBase):
 
         instruments = {s: get_instrument(s) for s in known_symbols()}
         sessions: dict[int, GatewaySession] = {}
-        router = _AccountRouter(sessions, self._ensure_symbol)
+        self._order_record_queue = asyncio.Queue()
+        router = _AccountRouter(
+            sessions,
+            self._ensure_symbol,
+            refresh=self._refresh_session_orders,
+            lock_check=_ensure_not_locked,
+        )
         tasks: list[asyncio.Task] = []
         try:
-            await self._sync_sessions(sessions, instruments, tick_provider, bus)
-            tasks = [
+            # P1-2：先启动订单订阅/消费，再连接 CTP。首次连接/重连可能耗时
+            # 30s+，期间 trade.order 的 pub/sub 没有订阅者就会永久丢单；
+            # 消费任务只创建一次（_run 不重复调用），连接完成前收到的指令由
+            # Router 明确拒绝（账号未激活/未对账），但不会被静默丢弃。
+            tasks.append(
                 asyncio.create_task(
                     _consume_orders(router, bus, self.logger), name="orders"
-                ),
+                )
+            )
+            tasks.append(
                 asyncio.create_task(
-                    self._account_sync_loop(sessions, instruments, tick_provider, bus),
-                    name="account-sync",
-                ),
-                asyncio.create_task(
-                    self._reconcile_all_loop(sessions), name="reconcile"
-                ),
-                asyncio.create_task(
-                    self._settlement_all_loop(sessions), name="settlement"
-                ),
-                asyncio.create_task(
-                    self._protective_loop(sessions), name="protective-orders"
-                ),
-            ]
+                    self._consume_order_records(), name="order-projection"
+                )
+            )
+            await self._sync_sessions(sessions, instruments, tick_provider, bus)
+            tasks.extend(
+                [
+                    asyncio.create_task(
+                        self._account_sync_loop(sessions, instruments, tick_provider, bus),
+                        name="account-sync",
+                    ),
+                    asyncio.create_task(
+                        self._reconcile_all_loop(sessions), name="reconcile"
+                    ),
+                    asyncio.create_task(
+                        self._settlement_all_loop(sessions), name="settlement"
+                    ),
+                    asyncio.create_task(
+                        self._protective_loop(sessions), name="protective-orders"
+                    ),
+                ]
+            )
             _done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in pending:
                 task.cancel()
@@ -573,6 +826,9 @@ class TradeGateway(ProcessBase):
                 task.cancel()
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
+            # P2：resync 任务独立于主任务列表，必须统一取消并清空重试状态，
+            # 否则 gateway.stop 后仍可能残留后台任务/再次调度。
+            await self._cancel_resync_tasks()
             for session in list(sessions.values()):
                 with contextlib.suppress(Exception):
                     await session.gateway.stop()
@@ -634,10 +890,31 @@ class TradeGateway(ProcessBase):
                     with contextlib.suppress(Exception):
                         await session.gateway.stop()
                     sessions.pop(account_id, None)
-            elif not session.active:
+                    # P2：账号移除后清理 resync 重试/待处理状态，避免残留。
+                    self._resync_pending.discard(account_id)
+                    self._resync_retries.pop(account_id, None)
+                    stale_task = self._resync_tasks.pop(account_id, None)
+                    if stale_task is not None:
+                        stale_task.cancel()
+                continue
+            if not session.active:
                 session.active = True
                 session.deactivated_at = None
-                self.logger.info("账号 %s 重新激活，复用现有交易会话", account_id)
+                # P1-6：停用期间柜台可能发生成交/撤单；重新激活必须作废旧
+                # 对账结论并重新做三类查询（W2-12），不得复用 resync_complete=True。
+                session.reconciled = False
+                session.resync_complete = False
+                session.resync_failed_since = None
+                self.logger.info(
+                    "账号 %s 重新激活，作废旧对账结论并重新发起柜台同步", account_id
+                )
+            # P0-1：同步失败/作废后无进行中任务时，由周期同步重新发起；
+            # 不得永久停在 resync_complete=False 而让保护单一直延后。
+            if not session.resync_complete and account_id not in self._resync_tasks:
+                self.logger.warning(
+                    "账号 %s 重启同步未完成且无进行中任务，重新发起 resync", account_id
+                )
+                self._schedule_resync(account_id, sessions, delay=0)
         for item in configs:
             account_id = int(item["account_id"])
             if account_id in sessions:
@@ -654,7 +931,21 @@ class TradeGateway(ProcessBase):
                 flow_dir=f"/tmp/futures_ctp/{account_id}",
             )
             scoped = _ScopedBus(bus, account_id)
-            gateway = CtpTradeGateway(ctp_config, scoped, instruments)
+            gateway = CtpTradeGateway(
+                ctp_config,
+                scoped,
+                instruments,
+                # 一个进程内多账号共享记录写点，必须补 account_id（M8/Wave 2
+                # 读链路按账号隔离的前提；本批先保证新订单行带账号）。
+                record_sink=lambda record, aid=account_id: self._record_order_projection(
+                    {**record, "account_id": aid}
+                ),
+                # worker 重启/断线重连：立即 fail-closed 并触发柜台三类查询修复
+                # （W1-08；W2-11 复用同一 _resync_session 入口）。
+                on_session_reset=lambda aid=account_id, table=sessions: self._schedule_resync(
+                    aid, table
+                ),
+            )
             try:
                 await gateway.start()
             except Exception as exc:  # noqa: BLE001 - 单账号失败不拖垮其它账号
@@ -667,16 +958,160 @@ class TradeGateway(ProcessBase):
                 owner_id=item.get("owner_id"),
                 user_id=str(item.get("user_id", "")),
                 gateway=gateway,
-                executor=ExecutionService(gateway, tick_provider, instruments),
+                executor=ExecutionService(
+                    gateway,
+                    tick_provider,
+                    instruments,
+                    overfill_sink=self._record_overfill_event,
+                ),
+                # 会话代数尚未对齐：首次同步完成前 Router 一律拒绝新单
+                epoch=0,
             )
-            await self._reconcile_session(session)
             sessions[account_id] = session
+            # 网关进程重启也属于 W1-08「重启」：首次连接同样先查柜台
+            # （ReqQryOrder+ReqQryTrade+ReqQryInvestorPosition）、应用订单/成交
+            # 快照，再对账；否则停机期间的外部成交永远补不进本地。
+            if not await self._resync_session(session):
+                # P0-1：失败不永久停在 False；由 _resync_tasks/周期同步退避重试。
+                self._schedule_resync(account_id, sessions, delay=2.0)
             self.logger.info(
-                "交易出口已连接账号 %s（owner=%s，user=%s）",
+                "交易出口已连接账号 %s（owner=%s，user=%s，reconciled=%s）",
                 account_id,
                 session.owner_id,
                 session.user_id,
+                session.reconciled,
             )
+
+    def _record_order_projection(self, record: dict[str, Any]) -> None:
+        """CtpTradeGateway 的订单记录回调 → 单写点队列（事件循环内调用）。"""
+        if self._order_record_queue is not None:
+            self._order_record_queue.put_nowait(record)
+
+    def _record_overfill_event(self, detail: dict[str, Any]) -> None:
+        """执行器发现超量时写 P0 风险事件（异步落库，不阻塞交易返回）。"""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        loop.create_task(self._persist_overfill(detail), name="execution-overfill")
+
+    async def _persist_overfill(self, detail: dict[str, Any]) -> None:
+        try:
+            async with database.session() as session:
+                session.add(
+                    RiskEvent(
+                        rule="ORDER_OVERFILL",
+                        severity="P0",
+                        instance_id=str(detail.get("instance_id") or "") or None,
+                        detail={key: str(value) for key, value in detail.items()},
+                    )
+                )
+        except Exception as exc:  # noqa: BLE001 - 风险事件失败不影响交易
+            self.logger.warning("执行超量风险事件落库失败: %s", exc)
+
+    async def _persist_risk_event(
+        self,
+        rule: str,
+        detail: dict[str, Any],
+        *,
+        severity: str = "P1",
+        instance_id: str | None = None,
+    ) -> None:
+        """写保护单/同步类风险事件；落库失败只告警，不影响交易链路。"""
+        try:
+            async with database.session() as session:
+                session.add(
+                    RiskEvent(
+                        rule=rule,
+                        severity=severity,
+                        instance_id=str(instance_id) if instance_id else None,
+                        detail={key: str(value) for key, value in detail.items()},
+                    )
+                )
+        except Exception as exc:  # noqa: BLE001 - 风险事件失败不影响交易
+            self.logger.warning("风险事件落库失败 %s: %s", rule, exc)
+
+    def _log_throttled(
+        self, key: str, message: str, *args: Any, level: int = 20
+    ) -> None:
+        """同一 key 的日志至少间隔 PROTECTIVE_LOG_INTERVAL_SECONDS。"""
+        now = time.monotonic()
+        last = self._log_throttled_at.get(key, 0.0)
+        if now - last < PROTECTIVE_LOG_INTERVAL_SECONDS:
+            return
+        self._log_throttled_at[key] = now
+        self.logger.log(level, message, *args)
+
+    async def _consume_order_records(self) -> None:
+        """订单生命周期投影消费者（提交/挂单/成交/撤单/拒单落 PG orders）。"""
+        queue = self._order_record_queue
+        if queue is None:
+            return
+        while not self._stopping:
+            record = await queue.get()
+            try:
+                await persist_order_record(record)
+            except Exception as exc:  # noqa: BLE001 - 单条失败不拖垮出口
+                self.logger.warning(
+                    "订单投影落库失败 order_id=%s: %s", record.get("order_id"), exc
+                )
+
+    async def _refresh_session_orders(self, session: GatewaySession) -> None:
+        """从 PG 恢复该账号活动订单的三件套映射（撤单前不再依赖纯内存）。"""
+        async with database.session() as db_session:
+            rows = (
+                (
+                    await db_session.execute(
+                        select(Order).where(
+                            Order.account_id == session.account_id,
+                            Order.status.in_(("PENDING", "SUBMITTED", "PARTIAL")),
+                            Order.order_ref.is_not(None),
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        payloads = [
+            {
+                "order_id": row.order_id,
+                "idempotency_key": row.idempotency_key,
+                "account_id": row.account_id,
+                "instance_id": row.instance_id,
+                "signal_id": row.signal_id,
+                "contract": row.contract,
+                "symbol": row.symbol,
+                "direction": row.direction,
+                "offset": row.offset,
+                "quantity": str(row.quantity),
+                "price_type": row.price_type,
+                "limit_price": str(row.limit_price) if row.limit_price is not None else None,
+                "status": row.status,
+                "filled_quantity": str(row.filled_quantity),
+                "avg_fill_price": (
+                    str(row.avg_fill_price) if row.avg_fill_price is not None else None
+                ),
+                "reject_reason": row.reject_reason,
+                "order_ref": row.order_ref,
+                "front_id": row.front_id,
+                "session_id": row.session_id,
+                # P0-2：保护单参数随活动订单一起恢复，重启后成交仍能建 OCO。
+                "stop_loss_price": (
+                    str(row.stop_loss_price) if row.stop_loss_price is not None else None
+                ),
+                "take_profit_price": (
+                    str(row.take_profit_price) if row.take_profit_price is not None else None
+                ),
+                "trailing_mode": row.trailing_mode,
+                "trail_distance": (
+                    str(row.trail_distance) if row.trail_distance is not None else None
+                ),
+            }
+            for row in rows
+        ]
+        restore = getattr(session.gateway, "restore_orders", None)
+        if restore is not None:
+            restore(payloads)
 
     async def _account_sync_loop(
         self,
@@ -692,11 +1127,512 @@ class TradeGateway(ProcessBase):
             except Exception as exc:  # noqa: BLE001 - 同步失败不杀出口
                 self.logger.warning("账号会话同步失败: %s", exc)
 
-    async def _reconcile_session(self, session: GatewaySession) -> None:
+    def _schedule_resync(
+        self,
+        account_id: int,
+        sessions: dict[int, GatewaySession],
+        *,
+        delay: float = 0.0,
+    ) -> None:
+        """worker 重启/断线重连回调 → 排一个重启同步任务（不阻塞消费协程）。
+
+        P0-1：同步失败/作废后必须按退避重试，不能永久停在
+        ``resync_complete=False``；同步进行中又收到 READY 时合并等待，
+        旧任务作废后立即重跑（pending 标记）。
+        """
+        if self._stopping:
+            return
+        session = sessions.get(account_id)
+        if session is None:
+            # 首次连接：session 尚未注册，_sync_sessions 会走正常首次对账
+            return
+        # READY 后的同步任务尚未真正跑起来前，不得沿用旧对账结论/旧投影。
+        session.resync_complete = False
+        session.reconciled = False
+        existing = self._resync_tasks.get(account_id)
+        if existing is not None and not existing.done():
+            self._resync_pending.add(account_id)
+            self.logger.warning("账号 %s 已有重启同步在跑，本轮 READY 合并等待", account_id)
+            return
+        if existing is not None:
+            # 旧任务已结束但回调尚未清理：先移除，避免覆盖新任务
+            self._resync_tasks.pop(account_id, None)
+        task = asyncio.create_task(
+            self._delayed_resync(session, delay), name=f"resync-{account_id}"
+        )
+        self._resync_tasks[account_id] = task
+        task.add_done_callback(
+            lambda t, aid=account_id, table=sessions: self._resync_done(aid, table, t)  # noqa: B023
+        )
+
+    async def _delayed_resync(self, session: GatewaySession, delay: float) -> bool:
+        if delay > 0:
+            await asyncio.sleep(delay)
+        return await self._resync_session(session)
+
+    async def _cancel_resync_tasks(self) -> None:
+        """统一取消 resync 任务并清理 pending/retries（P2 退出清理）。"""
+        self._stopping = True
+        tasks = list(self._resync_tasks.values())
+        self._resync_tasks.clear()
+        self._resync_pending.clear()
+        self._resync_retries.clear()
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    def _resync_done(
+        self,
+        account_id: int,
+        sessions: dict[int, GatewaySession],
+        task: asyncio.Task,
+    ) -> None:
+        """同步任务结束：成功清零退避；失败/作废按退避重试或按 pending 立即重跑。"""
+        if self._resync_tasks.get(account_id) is task:
+            self._resync_tasks.pop(account_id, None)
+        if self._stopping:
+            return
+        ok = False
+        if not task.cancelled():
+            try:
+                ok = bool(task.result())
+            except Exception:  # noqa: BLE001 - 任务异常按失败重试
+                ok = False
+        session = sessions.get(account_id)
+        if session is None:
+            return
+        pending = account_id in self._resync_pending
+        self._resync_pending.discard(account_id)
+        if ok:
+            self._resync_retries.pop(account_id, None)
+            return
+        if not session.active:
+            return
+        if pending:
+            # 同步期间又有 READY：旧快照已作废，立即按新会话重跑。
+            self._resync_retries.pop(account_id, None)
+            self._schedule_resync(account_id, sessions, delay=0)
+            return
+        count = self._resync_retries.get(account_id, 0) + 1
+        self._resync_retries[account_id] = count
+        delay = min(30.0, RESYNC_BACKOFF_SECONDS * float(2 ** min(count - 1, 4)))
+        self.logger.warning(
+            "账号 %s 重启同步失败，%.0fs 后重试（第 %d 次）", account_id, delay, count
+        )
+        self._schedule_resync(account_id, sessions, delay=delay)
+
+    async def _resync_session(self, session: GatewaySession) -> bool:
+        """W1-08 重启同步：fail-closed → 三类查询 → 应用修复 → 重新对账。
+
+        返回 True 表示本地投影已补齐（对账差异不算同步失败）；False 表示
+        查询失败或会话又变化，调用方按退避重试，期间保持 fail-closed。
+
+        补拉成交只落 PG（apply_broker_snapshot 不发布 trade.fill），避免策略侧
+        重复加仓；查询超时/错误保持阻断（不得当“柜台无数据”放行）。
+        """
+        # a. 立即撤销旧会话的对账结论，禁止沿用旧 true 放行新单；
+        #    保护单依赖本地投影时也必须在同步完成前延后触发。
+        session.reconciled = False
+        session.resync_complete = False
+        if session.resync_failed_since is None:
+            session.resync_failed_since = time.monotonic()
+        gateway = session.gateway
+        target_epoch = int(getattr(gateway, "session_epoch", session.epoch))
+        self.logger.warning(
+            "账号 %s 会话重建（epoch=%s），开始柜台修复同步", session.account_id, target_epoch
+        )
+        try:
+            # b. 主动拉取 ReqQryOrder + ReqQryTrade + ReqQryInvestorPosition
+            snapshot = await gateway.reconciliation_snapshot()
+            # c. 订单快照应用投影；成交快照按 trade_id 幂等补入并重算订单
+            stats = await apply_broker_snapshot(snapshot, account_id=session.account_id)
+            await self._refresh_session_orders(session)
+        except Exception as exc:  # noqa: BLE001 - 查询失败必须保持 fail-closed
+            session.reconciled = False
+            await _write_reconcile_status(
+                None, f"重启同步失败: {exc}", account_id=session.account_id
+            )
+            self.logger.warning(
+                "账号 %s 重启同步失败，继续阻断报单: %s", session.account_id, exc
+            )
+            return False
+        if int(getattr(gateway, "session_epoch", target_epoch)) != target_epoch:
+            # 同步期间又重启/断线：本轮快照可能过期，作废等待下一次 READY
+            session.reconciled = False
+            session.resync_complete = False
+            self.logger.warning(
+                "账号 %s 同步期间会话再次变化（epoch=%s→%s），本轮作废",
+                session.account_id,
+                target_epoch,
+                gateway.session_epoch,
+            )
+            return False
+        # 快照已对应新会话：先对齐 epoch，再从 resync 路径对账；
+        # 普通周期对账不会自行推进 epoch（否则会绕过 resync 门控）。
+        session.epoch = target_epoch
+        # d. 同步完成后重新对账，只有对账通过才恢复 reconciled=True
+        await self._reconcile_session(session, from_resync=True)
+        if int(getattr(gateway, "session_epoch", target_epoch)) != target_epoch:
+            session.reconciled = False
+            session.resync_complete = False
+            return False
+        # 订单/成交/持仓已补拉并应用修复。reconciled 仍可能为 False
+        # （对账差异），但本地投影已可信——保护单必须继续生效（W1-09）。
+        session.resync_complete = True
+        session.resync_failed_since = None
+        session.next_resync_wait_log_at = 0.0
+        session.resync_stall_alert_at = 0.0
+        # P1-4：进程可能在 ARMED→TRIGGERED/EXECUTING 后崩溃，重启同步完成
+        # 后必须按持仓恢复这些卡住的保护单，否则永久卡死、剩余仓位裸奔。
+        await self._recover_protective_orders(session)
+        self.logger.info(
+            "账号 %s 重启同步完成：订单 %d，成交新增 %d，重复 %d，reconciled=%s",
+            session.account_id,
+            stats["orders"],
+            stats["trades"],
+            stats["duplicates"],
+            session.reconciled,
+        )
+        return True
+
+    async def _recover_protective_orders(self, session: GatewaySession) -> None:
+        """P1-4 / P0-A：恢复崩溃后停在 TRIGGERED/EXECUTING 的保护单。
+
+        触发抢占（ARMED→TRIGGERED）或置 EXECUTING 后进程崩溃时，保护单不再
+        出现在 ARMED 扫描中。resync 完成后按**本单口径**恢复：
+        - 无持仓 → FILLED（明确终态，记录 error）；
+        - 本单剩余 = 父单累计成交量 - 本单已平量，再与当前持仓取小；
+        - 无父单/查询不可信/成交投影不完整 → 保持原状态 + P0 风险事件，
+          绝不按账户/实例总持仓直接 rearm（多批次会超量）；
+        - rearm 前清理残留活动订单，撤单确认不了同样不自动 rearm。
+        """
+        try:
+            rows = await list_stuck_protective_orders(session.account_id)
+        except Exception as exc:  # noqa: BLE001 - 恢复失败不阻断已完成的 resync
+            self.logger.warning("账号 %s 恢复保护单查询失败: %s", session.account_id, exc)
+            return
+        for row in rows:
+            try:
+                position = await self._protective_position(session, row)
+                if position is None:
+                    await self._persist_risk_event(
+                        "PROTECTIVE_RECOVERY_UNVERIFIED",
+                        {
+                            "protective_id": row.protective_id,
+                            "account_id": session.account_id,
+                            "contract": row.contract,
+                            "status": row.status,
+                            "reason": "持仓/成交查询不可信，保持原状态，不自动 rearm",
+                        },
+                        severity="P0",
+                        instance_id=row.instance_id,
+                    )
+                    self.logger.error(
+                        "保护单 %s 崩溃恢复：持仓数据不可信，保持 %s，不自动 rearm",
+                        row.protective_id,
+                        row.status,
+                    )
+                    continue
+                total = position[0]
+                if total <= 0:
+                    await mark_triggered_result(
+                        row.id,
+                        status="FILLED",
+                        error=f"重启恢复：保护单曾处于 {row.status}，对账后无持仓",
+                    )
+                    self.logger.warning(
+                        "保护单 %s 崩溃恢复：无持仓，置 FILLED（原状态 %s）",
+                        row.protective_id,
+                        row.status,
+                    )
+                    continue
+                remaining, reason = await protective_parent_remaining(
+                    row.protective_id, row.parent_order_id
+                )
+                if remaining is None:
+                    await self._persist_risk_event(
+                        "PROTECTIVE_RECOVERY_UNVERIFIED",
+                        {
+                            "protective_id": row.protective_id,
+                            "account_id": session.account_id,
+                            "contract": row.contract,
+                            "status": row.status,
+                            "parent_order_id": row.parent_order_id,
+                            "reason": reason or "无法确认本单成交量",
+                        },
+                        severity="P0",
+                        instance_id=row.instance_id,
+                    )
+                    self.logger.error(
+                        "保护单 %s 崩溃恢复：本单剩余量不可信（%s），保持 %s 不自动 rearm",
+                        row.protective_id,
+                        reason,
+                        row.status,
+                    )
+                    continue
+                if remaining <= 0:
+                    # 父单已全部平仓：若仍有残留活动订单，必须先撤掉，避免
+                    # 它继续成交误平其它批次。确认不了则不终结保护单。
+                    cleared, why = await self._cancel_residual_protective_orders(
+                        session, row
+                    )
+                    if not cleared:
+                        await self._persist_risk_event(
+                            "PROTECTIVE_RECOVERY_BLOCKED",
+                            {
+                                "protective_id": row.protective_id,
+                                "account_id": session.account_id,
+                                "contract": row.contract,
+                                "status": row.status,
+                                "reason": why,
+                            },
+                            severity="P0",
+                            instance_id=row.instance_id,
+                        )
+                        self.logger.error(
+                            "保护单 %s 崩溃恢复：本单已无剩余量但%s，保持 %s",
+                            row.protective_id,
+                            why,
+                            row.status,
+                        )
+                        continue
+                    await mark_triggered_result(
+                        row.id,
+                        status="FILLED",
+                        error=(
+                            f"重启恢复：父单累计成交量已全部平仓"
+                            f"（原状态 {row.status}）"
+                        ),
+                    )
+                    self.logger.warning(
+                        "保护单 %s 崩溃恢复：本单已无剩余量，置 FILLED（原状态 %s）",
+                        row.protective_id,
+                        row.status,
+                    )
+                    continue
+                cleared, why = await self._cancel_residual_protective_orders(session, row)
+                if not cleared:
+                    await self._persist_risk_event(
+                        "PROTECTIVE_RECOVERY_BLOCKED",
+                        {
+                            "protective_id": row.protective_id,
+                            "account_id": session.account_id,
+                            "contract": row.contract,
+                            "status": row.status,
+                            "reason": why,
+                        },
+                        severity="P0",
+                        instance_id=row.instance_id,
+                    )
+                    self.logger.error(
+                        "保护单 %s 崩溃恢复：%s，保持 %s 不自动 rearm",
+                        row.protective_id,
+                        why,
+                        row.status,
+                    )
+                    continue
+                # 撤单确认期间可能产生迟到成交：重新按本单口径计算并复核持仓。
+                latest, latest_reason = await protective_parent_remaining(
+                    row.protective_id, row.parent_order_id
+                )
+                position_after = await self._protective_position(session, row)
+                if latest is None or position_after is None:
+                    await self._persist_risk_event(
+                        "PROTECTIVE_RECOVERY_UNVERIFIED",
+                        {
+                            "protective_id": row.protective_id,
+                            "account_id": session.account_id,
+                            "contract": row.contract,
+                            "status": row.status,
+                            "reason": latest_reason or "撤单后持仓/成交复核查询失败",
+                        },
+                        severity="P0",
+                        instance_id=row.instance_id,
+                    )
+                    continue
+                total_after = position_after[0]
+                if total_after <= 0:
+                    await mark_triggered_result(
+                        row.id,
+                        status="FILLED",
+                        error=f"重启恢复：撤单确认后已无持仓（原状态 {row.status}）",
+                    )
+                    continue
+                if latest <= 0:
+                    await mark_triggered_result(
+                        row.id,
+                        status="FILLED",
+                        error=f"重启恢复：父单累计成交量已全部平仓（原状态 {row.status}）",
+                    )
+                    continue
+                rearmed = latest if latest < total_after else total_after
+                await rearm_protective(
+                    row.id,
+                    quantity=rearmed,
+                    error=(
+                        f"重启恢复：原状态 {row.status}，父单剩余 {latest} 手，"
+                        f"当前持仓 {total_after} 手，重新武装 {rearmed} 手"
+                    ),
+                )
+                self._note_protective_rearm(row.id, success=True)
+                self.logger.warning(
+                    "保护单 %s 崩溃恢复：原状态 %s，本单剩余 %s 手，持仓 %s 手，"
+                    "重新 ARMED %s 手",
+                    row.protective_id,
+                    row.status,
+                    latest,
+                    total_after,
+                    rearmed,
+                )
+            except Exception as exc:  # noqa: BLE001 - 单条失败不影响其它
+                self.logger.warning(
+                    "保护单 %s 崩溃恢复失败: %s", row.protective_id, exc
+                )
+                await self._persist_risk_event(
+                    "PROTECTIVE_RECOVERY_FAILED",
+                    {"protective_id": row.protective_id, "error": str(exc)},
+                    severity="P0",
+                    instance_id=row.instance_id,
+                )
+
+    def _protective_rearm_allowed(self, row_id: int) -> bool:
+        until = self._protective_rearm_after.get(row_id)
+        return until is None or time.monotonic() >= until
+
+    def _note_protective_rearm(self, row_id: int, *, success: bool) -> int:
+        """记录 rearm 成败；失败时指数退避，避免每秒重复触发。"""
+        if success:
+            self._protective_rearm_attempts.pop(row_id, None)
+            self._protective_rearm_after.pop(row_id, None)
+            return 0
+        count = self._protective_rearm_attempts.get(row_id, 0) + 1
+        self._protective_rearm_attempts[row_id] = count
+        delay = min(
+            PROTECTIVE_REARM_COOLDOWN_SECONDS * (2 ** (count - 1)), 60.0
+        )
+        self._protective_rearm_after[row_id] = time.monotonic() + delay
+        return count
+
+    async def _cancel_residual_protective_orders(
+        self, session: GatewaySession, row: Any
+    ) -> tuple[bool, str]:
+        """撤掉本保护单残留活动订单并等待终态；返回 (是否可安全 rearm, 原因)。"""
+        try:
+            residual = await list_residual_protective_orders(row.protective_id)
+        except Exception as exc:  # noqa: BLE001 - 查询失败不得继续 rearm
+            return False, f"残留活动订单查询失败: {exc}"
+        if not residual:
+            return True, ""
+        cancel = getattr(session.executor, "cancel", None)
+        if cancel is None:
+            return False, f"执行器不支持撤单，残留活动订单 {len(residual)} 笔"
+        for order in residual:
+            if not order.order_ref:
+                return False, f"残留订单 {order.order_id} 缺少 OrderRef，无法撤单"
+            try:
+                cancel(order.order_id)
+            except Exception as exc:  # noqa: BLE001 - 撤单失败即不能确认
+                return False, f"撤单失败 {order.order_id}: {exc}"
+        pending = {str(order.order_id) for order in residual}
+        query = getattr(session.executor, "query", None)
+        deadline = time.monotonic() + PROTECTIVE_CANCEL_CONFIRM_SECONDS
+        while pending:
+            try:
+                statuses = await protective_order_statuses(sorted(pending))
+            except Exception as exc:  # noqa: BLE001 - 无法确认撤单结果
+                return False, f"撤单状态确认失败: {exc}"
+            for order_id in list(pending):
+                status = statuses.get(order_id)
+                if query is not None:
+                    try:
+                        current = query(order_id)
+                    except Exception:  # noqa: BLE001 - 以 DB 投影为准
+                        current = None
+                    if current is not None:
+                        status = str(current.status)
+                if status in FINISHED_ORDER_STATUSES:
+                    pending.discard(order_id)
+            if not pending:
+                return True, ""
+            if time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(0.1)
+        return False, f"撤单未确认，残留活动订单 {sorted(pending)}"
+
+    async def _wait_protective_closed_quantity(
+        self,
+        protective_id: str,
+        *,
+        before: Decimal,
+        minimum: Decimal,
+    ) -> Decimal | None:
+        """等待成交投影落库到至少 ``minimum`` 增量；返回最新已平量。
+
+        返回 None 表示查询失败，调用方不得自行猜测成交量。
+        """
+        deadline = time.monotonic() + PROTECTIVE_FILL_PROJECTION_WAIT_SECONDS
+        while True:
+            try:
+                closed = await protective_closed_quantity(protective_id)
+            except Exception as exc:  # noqa: BLE001 - 查询失败必须上抛给调用方
+                self.logger.warning(
+                    "保护单 %s 成交投影查询失败: %s", protective_id, exc
+                )
+                return None
+            if closed - before >= minimum:
+                return closed
+            if time.monotonic() >= deadline:
+                return closed
+            await asyncio.sleep(0.05)
+
+    async def _reconcile_session(
+        self, session: GatewaySession, *, from_resync: bool = False
+    ) -> None:
+        """对账一次。
+
+        P0-1：周期对账只能在 resync 已完成且 epoch 对齐的会话上放行；
+        resync 未完成/会话重建时必须保持 fail-closed，绝不能把
+        ``reconciled`` 置 True 或推进 epoch（否则 60s 后的成功对账会绕过
+        重连同步，造成开仓放行但保护单仍延后）。
+        """
+        gateway = session.gateway
+        start_epoch = int(getattr(gateway, "session_epoch", session.epoch))
+        if not from_resync:
+            if not session.resync_complete:
+                session.reconciled = False
+                await _write_reconcile_status(
+                    None, "重启同步未完成，保持阻断", account_id=session.account_id
+                )
+                return
+            if start_epoch != int(session.epoch):
+                session.reconciled = False
+                session.resync_complete = False
+                await _write_reconcile_status(
+                    None, "会话已重建，等待重启同步", account_id=session.account_id
+                )
+                return
         try:
             snapshot = await session.gateway.reconciliation_snapshot()
+            # B7：柜台快照明确撤单终态（OrderStatus=5 & OrderSubmitStatus=3）
+            # 就地落 CANCELLED，不依赖 pending_cancel 内存标志；否则本地会
+            # 长期停在 SUBMITTED，且与柜台同源映射形成对账盲区。
+            async with database.session() as db_session:
+                await apply_cancelled_orders_from_snapshot(
+                    db_session,
+                    snapshot,
+                    account_id=session.account_id,
+                )
+            # P0-3：柜台 7x24 虚拟交易日的 TradeDate 才是成交对账口径。
+            broker_trade_rows = list(snapshot["trades"])
+            trade_date = _first_broker_trade_date(broker_trade_rows)
+            if trade_date is None and broker_trade_rows:
+                self.logger.warning(
+                    "账号 %s 柜台成交快照缺少 TradeDate，回退本地自然日过滤",
+                    session.account_id,
+                )
             local_positions, local_orders, local_trades = await _local_snapshot(
-                session.account_id
+                session.account_id, trade_date=trade_date
             )
             report = reconcile(
                 local_positions=local_positions,
@@ -709,21 +1645,37 @@ class TradeGateway(ProcessBase):
                             ctp_to_order_status(
                                 str(row.get("OrderStatus", "")),
                                 str(row.get("OrderSubmitStatus", "0")),
+                                authoritative=True,
                             )
                         ),
                     )
                     for row in snapshot["orders"]
                 ],
                 local_trades=local_trades,
-                broker_trades=[broker_trade(row) for row in snapshot["trades"]],
+                broker_trades=[broker_trade(row) for row in broker_trade_rows],
+                trade_date=trade_date,
             )
+            # 对账期间会话又变化：本轮快照属于旧会话，结论作废，不得放行。
+            if int(getattr(gateway, "session_epoch", start_epoch)) != start_epoch:
+                session.reconciled = False
+                await _write_reconcile_status(
+                    None, "对账期间会话重建，结论作废", account_id=session.account_id
+                )
+                return
             session.reconciled = report.ok
-            await _write_reconcile_status(report)
+            await _write_reconcile_status(report, account_id=session.account_id)
             try:
                 account = await asyncio.to_thread(session.gateway.account_snapshot)
             except Exception:  # noqa: BLE001 - 资金快照失败不影响持仓展示
                 account = {}
             await _write_broker_positions(session.account_id, snapshot["positions"], report, account)
+            if report.position_warnings:
+                # B8：今昨仓不一致仅诊断，不阻断；柜台快照是今昨仓权威。
+                self.logger.warning(
+                    "账号 %s 今昨仓诊断告警（不阻断报单）：%s",
+                    session.account_id,
+                    "；".join(report.position_warnings),
+                )
             if report.ok:
                 self.logger.info("账号 %s CTP 对账通过", session.account_id)
             else:
@@ -736,8 +1688,15 @@ class TradeGateway(ProcessBase):
                 )
         except Exception as exc:  # noqa: BLE001 - fail-closed
             session.reconciled = False
-            await _write_reconcile_status(None, str(exc))
+            await _write_reconcile_status(
+                None, str(exc), account_id=session.account_id
+            )
             self.logger.warning("账号 %s 对账异常，已阻断报单: %s", session.account_id, exc)
+        # 对账期间若又发生重启/断线，本轮结论过期：不推进 epoch，保持阻断。
+        if int(getattr(session.gateway, "session_epoch", start_epoch)) != start_epoch:
+            session.reconciled = False
+        else:
+            session.epoch = start_epoch
         self._reconciled = session.reconciled
 
     async def _reconcile_all_loop(self, sessions: dict[int, GatewaySession]) -> None:
@@ -769,6 +1728,7 @@ class TradeGateway(ProcessBase):
         result = await import_settlement(
             date=datetime(now.year, now.month, now.day, tzinfo=CST),
             source=f"ctp:{session.account_id}"[:32],
+            account_id=session.account_id,
             positions=positions,
             equity=Decimal(str(equity)),
         )
@@ -801,14 +1761,129 @@ class TradeGateway(ProcessBase):
                 self.logger.exception("保护单检查异常: %s", exc)
             await asyncio.sleep(1)
 
+    def _session_resynced(self, session: GatewaySession) -> bool:
+        """会话代数已对齐且重连同步已完成（保护单可使用本地投影）。"""
+        gateway = session.gateway
+        gateway_epoch = getattr(gateway, "session_epoch", None)
+        if gateway_epoch is not None and int(session.epoch) != int(gateway_epoch):
+            return False
+        return bool(getattr(session, "resync_complete", False))
+
+    async def _note_resync_wait(self, session: GatewaySession, row: Any) -> None:
+        """保护单等待 resync：日志限频；超过阈值写 P0 风险事件（P1-1）。"""
+        now = time.monotonic()
+        if now >= session.next_resync_wait_log_at:
+            session.next_resync_wait_log_at = now + PROTECTIVE_LOG_INTERVAL_SECONDS
+            self.logger.info(
+                "保护单 %s 等待会话同步完成（instance=%s），本轮延后",
+                row.protective_id,
+                row.instance_id,
+            )
+        failed_since = session.resync_failed_since
+        if failed_since is None or now - failed_since < RESYNC_STALL_ALERT_SECONDS:
+            return
+        if now < session.resync_stall_alert_at:
+            return
+        session.resync_stall_alert_at = now + RESYNC_STALL_ALERT_SECONDS
+        self.logger.error(
+            "账号 %s 重启同步持续失败 %.0fs，保护单 %s 一直被延后（剩余仓位无保护）",
+            session.account_id,
+            now - failed_since,
+            row.protective_id,
+        )
+        await self._persist_risk_event(
+            "RESYNC_STALLED",
+            {
+                "account_id": session.account_id,
+                "protective_id": row.protective_id,
+                "stalled_seconds": round(now - failed_since, 0),
+                "retries": self._resync_retries.get(session.account_id, 0),
+            },
+            severity="P0",
+            instance_id=row.instance_id,
+        )
+
+    async def _protective_position(
+        self, session: GatewaySession, row: Any
+    ) -> tuple[Decimal, Decimal, Decimal] | None:
+        """判定保护单对应持仓；None 表示数据不可信，本轮延后（不得标 REJECTED）。"""
+        if row.instance_id:
+            # 策略实例保护单依赖本地 trades 投影：重连后先等 resync 补拉完成，
+            # 否则本地 0 持仓会把 ARMED 误标 REJECTED（P0-5）。
+            if not self._session_resynced(session):
+                await self._note_resync_wait(session, row)
+                return None
+            try:
+                return await _instance_position(
+                    row.instance_id, row.contract, row.position_direction
+                )
+            except Exception as exc:  # noqa: BLE001 - 查询失败延后，不误判无持仓
+                self.logger.warning(
+                    "保护单 %s 本地持仓读取失败，本轮延后: %s", row.protective_id, exc
+                )
+                return None
+        # 手动保护单以柜台持仓快照为准；CTP 持仓查询可能短暂滞后（TickTrader
+        # 也会先显示 0），重试几次再判定无持仓。查询异常则延后。
+        wanted = "LONG" if row.position_direction == "LONG" else "SHORT"
+        for attempt in range(3):
+            try:
+                positions = await asyncio.to_thread(session.gateway.position_snapshot)
+            except Exception as exc:  # noqa: BLE001 - 查询失败延后，不误判无持仓
+                self.logger.warning(
+                    "保护单 %s 柜台持仓查询失败（第 %d 次），本轮延后: %s",
+                    row.protective_id,
+                    attempt + 1,
+                    exc,
+                )
+                if attempt < 2:
+                    await asyncio.sleep(0.5)
+                continue
+            relevant = [
+                item
+                for item in positions
+                if str(item.get("InstrumentID", "")) == row.contract
+                and _position_direction(item) == wanted
+            ]
+            total = sum((Decimal(str(item.get("Position", "0") or 0)) for item in relevant), Decimal("0"))
+            today = sum(
+                (Decimal(str(item.get("TodayPosition", "0") or 0)) for item in relevant),
+                Decimal("0"),
+            )
+            yesterday = sum(
+                (Decimal(str(item.get("YdPosition", "0") or 0)) for item in relevant),
+                Decimal("0"),
+            )
+            if total > 0 or attempt == 2:
+                return total, today, yesterday
+            await asyncio.sleep(0.5)
+        return None
+
     async def _check_protectives(self, sessions: dict[int, GatewaySession]) -> None:
         rows = await list_armed_protective_orders()
         for row in rows:
+            # P0-C：失败 rearm 后必须有冷却/最大重试，避免每秒重复发单。
+            if not self._protective_rearm_allowed(row.id):
+                continue
             session = sessions.get(row.account_id)
-            if session is None or not session.active or not session.reconciled:
+            # W1-09：保护单是只减仓，不能被对账状态门控（对账失败时止损/止盈
+            # 仍必须生效）。普通开仓仍由 _AccountRouter 的 reconciled 检查拒绝。
+            if session is None or not session.active:
+                continue
+            # 会话正在重连（worker 未 READY）时先不触发：此时执行必然失败，
+            # 触发会把 ARMED 误标 REJECTED，等于丢失止损。
+            if not bool(getattr(session.gateway, "ready", True)):
                 continue
             tick = self._tick_from_snapshot(row.contract)
             if tick is None:
+                continue
+            if self._tick_stale(tick):
+                # P2：同一合约的过期行情日志限频，避免每单每秒刷 info。
+                self._log_throttled(
+                    f"tick-stale:{row.contract}",
+                    "保护单 %s 行情快照过期（%s），本轮延后",
+                    row.protective_id,
+                    tick.ts,
+                )
                 continue
             last = Decimal(str(tick.last_price))
             trigger_price = row.trigger_price
@@ -823,47 +1898,63 @@ class TradeGateway(ProcessBase):
                 continue
             if row.trigger_when == "GTE" and last < trigger_price:
                 continue
+            # 先确认持仓数据可信再抢占 ARMED→TRIGGERED：查询失败/同步未完成时
+            # 本轮直接延后，保护单保持 ARMED，下一 tick 继续尝试。
+            position = await self._protective_position(session, row)
+            if position is None:
+                continue
             if not await claim_triggered(row.id):
                 continue
-            await self._execute_protective(session, row)
+            await self._execute_protective(session, row, position, tick)
 
-    async def _execute_protective(self, session: GatewaySession, row: Any) -> None:
+    def _tick_stale(self, tick: Tick) -> bool:
+        """行情快照是否过期（保护单不得拿旧价格/缺失参考价直接发单）。
+
+        P0-1：生产 tick（CTP mapping / tq_stream）是 **naive 北京时间**。
+        不得把 naive 时间当作 UTC（那会固定差 8 小时，所有保护单永远判过期）。
+        naive 一律按容器本地时间（TZ=Asia/Shanghai）比较；aware 时间先转到
+        本地时区再比较，禁止自行 +8。
+        """
         try:
-            if row.instance_id:
-                total, today, yesterday = await _instance_position(
-                    row.instance_id, row.contract, row.position_direction
-                )
-            else:
-                # CTP 持仓查询可能短暂滞后（TickTrader 也会先显示 0）；重试几次
-                # 再判定无持仓，避免把真实保护单误标 REJECTED。
-                wanted = "LONG" if row.position_direction == "LONG" else "SHORT"
-                total = today = yesterday = Decimal("0")
-                for attempt in range(3):
-                    positions = await asyncio.to_thread(session.gateway.position_snapshot)
-                    relevant = [
-                        item
-                        for item in positions
-                        if str(item.get("InstrumentID", "")) == row.contract
-                        and _position_direction(item) == wanted
-                    ]
-                    total = sum((Decimal(str(item.get("Position", "0") or 0)) for item in relevant), Decimal("0"))
-                    today = sum(
-                        (Decimal(str(item.get("TodayPosition", "0") or 0)) for item in relevant),
-                        Decimal("0"),
-                    )
-                    yesterday = sum(
-                        (Decimal(str(item.get("YdPosition", "0") or 0)) for item in relevant),
-                        Decimal("0"),
-                    )
-                    if total > 0 or attempt == 2:
-                        break
-                    await asyncio.sleep(0.5)
+            ts = tick.ts
+            if ts.tzinfo is not None:
+                ts = ts.astimezone().replace(tzinfo=None)
+            return abs((datetime.now() - ts).total_seconds()) > PROTECTIVE_TICK_MAX_AGE_SECONDS
+        except (TypeError, ValueError, OverflowError):
+            return True
+
+    async def _execute_protective(
+        self,
+        session: GatewaySession,
+        row: Any,
+        position: tuple[Decimal, Decimal, Decimal],
+        tick: Tick | None,
+    ) -> None:
+        """执行保护单平仓；按本单成交投影/剩余量分状态。
+
+        - 全部成交（本单已平量达到计划量/对账后无持仓）→ FILLED；
+        - 部分成交/撤单未确认 → 清理残留活动订单后，剩余量重新 ARMED；
+        - **仅柜台明确拒单**（执行结果 rejected=True 且零成交）→ REJECTED。
+        P0-B：本单成交量只认 ``_protective_closed_quantity`` 的执行前后增量；
+        账户/实例总持仓差仅做 sanity check（异常只告警，不直接改数量），
+        避免同合约同方向其它批次开/平仓污染本单剩余量。
+        P0-C：rearm 前必须清理 ``signal_id=protective-{id}`` 的残留活动订单；
+        撤单确认不了时保持 EXECUTING + P0 风险事件，且失败退避/限次。
+        """
+        original: Decimal = Decimal(str(row.quantity))
+        total_before: Decimal = position[0]
+        target = Decimal("0")
+        filled = Decimal("0")
+        closed_before: Decimal | None = None
+        signal_id = f"protective-{row.protective_id}"
+        try:
+            total, today, yesterday = position
             if total <= 0:
                 await mark_triggered_result(
                     row.id, status="REJECTED", error="触发时无持仓"
                 )
                 return
-            remaining: Decimal = Decimal(str(row.quantity))
+            remaining: Decimal = original
             if total < remaining:
                 remaining = total
             instrument = get_instrument(row.symbol)
@@ -880,10 +1971,36 @@ class TradeGateway(ProcessBase):
                 plans.append((Offset.CLOSE, remaining))
             if not plans:
                 plans.append((Offset.CLOSE, remaining))
+            target = sum((lots for _offset, lots in plans), Decimal("0"))
             await mark_triggered_result(row.id, status="EXECUTING")
+            # P0-B：执行前记录本单已平量基数；之后所有成交量都用它的增量。
+            try:
+                closed_before = await protective_closed_quantity(row.protective_id)
+            except Exception as exc:  # noqa: BLE001 - 无法确认基数即不得猜成交量
+                await self._persist_risk_event(
+                    "PROTECTIVE_ORDER_UNVERIFIED",
+                    {
+                        "protective_id": row.protective_id,
+                        "account_id": row.account_id,
+                        "contract": row.contract,
+                        "target": target,
+                        "reason": f"执行前成交投影查询失败: {exc}",
+                    },
+                    severity="P0",
+                    instance_id=row.instance_id,
+                )
+                self.logger.error(
+                    "保护单 %s 执行前成交投影查询失败，保持 EXECUTING 不 rearm: %s",
+                    row.protective_id,
+                    exc,
+                )
+                return
+            # 只减仓放行路径：直接走执行器（不经 _AccountRouter），因此不会
+            # 被 reconciled=False 二次拦截；orders 只允许 CLOSE/CLOSE_*。
             direction = Direction.SHORT if row.position_direction == "LONG" else Direction.LONG
-            filled = Decimal("0")
-            signal_id = f"protective-{row.protective_id}"
+            errors: list[str] = []
+            submitted = 0
+            all_rejected = True
             for offset, lots in plans:
                 command = OrderCommand(
                     instance_id=row.instance_id or "protective",
@@ -896,27 +2013,459 @@ class TradeGateway(ProcessBase):
                     signal_id=signal_id,
                     account_id=row.account_id,
                 )
-                result = await session.executor.execute(command)
+                try:
+                    # tick 使用触发判断时的快照：执行链路据此走 LIMIT 追价。
+                    result = await session.executor.execute(command, tick=tick)
+                except Exception as exc:  # noqa: BLE001 - 分批失败单独记录，继续下一批
+                    errors.append(f"{offset.value}: {exc}")
+                    all_rejected = False
+                    self.logger.warning(
+                        "保护单 %s 分批执行失败（%s，%s 手）: %s",
+                        row.protective_id,
+                        offset.value,
+                        lots,
+                        exc,
+                    )
+                    continue
+                submitted += 1
                 filled += Decimal(str(result.filled))
-            if filled > 0:
-                await mark_triggered_result(row.id, status="FILLED", order_id=signal_id)
-            else:
+                if not bool(getattr(result, "rejected", False)):
+                    all_rejected = False
+                if not result.completed:
+                    errors.append(
+                        f"{offset.value}: 未完全成交（剩余 {result.remaining} 手）"
+                    )
+            # P0-B：等待成交投影覆盖执行器报告的本单成交量；仍不足说明投影
+            # 不完整，不能用持仓差补齐，也不自动 rearm（避免重复平仓）。
+            closed_after = await self._wait_protective_closed_quantity(
+                row.protective_id, before=closed_before, minimum=filled
+            )
+            if closed_after is None:
+                await self._persist_risk_event(
+                    "PROTECTIVE_ORDER_UNVERIFIED",
+                    {
+                        "protective_id": row.protective_id,
+                        "account_id": row.account_id,
+                        "contract": row.contract,
+                        "target": target,
+                        "result_filled": filled,
+                        "reason": "执行后成交投影查询失败",
+                    },
+                    severity="P0",
+                    instance_id=row.instance_id,
+                )
+                return
+            closed_delta = closed_after - closed_before
+            if closed_delta < 0 or closed_delta < filled:
+                await self._persist_risk_event(
+                    "PROTECTIVE_ORDER_UNVERIFIED",
+                    {
+                        "protective_id": row.protective_id,
+                        "account_id": row.account_id,
+                        "contract": row.contract,
+                        "target": target,
+                        "result_filled": filled,
+                        "closed_delta": closed_delta,
+                        "reason": "成交投影未覆盖执行器成交量，保持 EXECUTING 不 rearm",
+                    },
+                    severity="P0",
+                    instance_id=row.instance_id,
+                )
+                self.logger.error(
+                    "保护单 %s 成交投影不完整：执行器 %s 手，投影增量 %s 手；"
+                    "保持 EXECUTING 不自动 rearm",
+                    row.protective_id,
+                    filled,
+                    closed_delta,
+                )
+                return
+            if closed_delta > target:
+                await self._persist_risk_event(
+                    "PROTECTIVE_ORDER_OVERFILL",
+                    {
+                        "protective_id": row.protective_id,
+                        "account_id": row.account_id,
+                        "contract": row.contract,
+                        "target": target,
+                        "closed_delta": closed_delta,
+                    },
+                    severity="P0",
+                    instance_id=row.instance_id,
+                )
+            actual_filled = closed_delta if closed_delta < target else target
+            actual_remaining = max(target - actual_filled, Decimal("0"))
+            position_after = await self._protective_position(session, row)
+            if position_after is None:
+                await self._persist_risk_event(
+                    "PROTECTIVE_ORDER_UNVERIFIED",
+                    {
+                        "protective_id": row.protective_id,
+                        "account_id": row.account_id,
+                        "contract": row.contract,
+                        "target": target,
+                        "actual_filled": actual_filled,
+                        "reason": "执行后持仓查询不可信，保持 EXECUTING 不 rearm",
+                    },
+                    severity="P0",
+                    instance_id=row.instance_id,
+                )
+                return
+            total_after = position_after[0]
+            # 持仓差只做 sanity check：其它批次开/平仓会造成差额失真，
+            # 这里只告警，绝不用差额覆盖本单成交量。
+            if total_before - total_after != actual_filled:
+                self.logger.warning(
+                    "保护单 %s 持仓差 %s 与本单成交 %s 不一致（可能混入其它批次或"
+                    "成交投影滞后），仅告警采用本单成交口径",
+                    row.protective_id,
+                    total_before - total_after,
+                    actual_filled,
+                )
+            detail = "；".join(errors)
+            if total_after <= 0 or actual_remaining <= 0:
                 await mark_triggered_result(
-                    row.id, status="REJECTED", error="平仓未成交"
+                    row.id,
+                    status="FILLED",
+                    order_id=signal_id,
+                    error=detail or None,
+                )
+                self._note_protective_rearm(row.id, success=True)
+            elif submitted > 0 and all_rejected and closed_delta <= 0:
+                # 柜台明确拒单（全部轮次 REJECTED 且零成交）才关闭保护单。
+                await mark_triggered_result(
+                    row.id,
+                    status="REJECTED",
+                    order_id=signal_id,
+                    error=detail or "柜台明确拒单",
+                )
+                self._note_protective_rearm(row.id, success=True)
+                await self._persist_risk_event(
+                    "PROTECTIVE_ORDER_REJECTED",
+                    {
+                        "protective_id": row.protective_id,
+                        "account_id": row.account_id,
+                        "contract": row.contract,
+                        "target": target,
+                        "error": detail,
+                    },
+                    severity="P0",
+                    instance_id=row.instance_id,
+                )
+            else:
+                # P0-C：重新武装前先撤掉本保护单残留活动订单，否则新单会与
+                # 旧单叠加成交。撤单确认不了则保持 EXECUTING + P0。
+                cleared, why = await self._cancel_residual_protective_orders(session, row)
+                if not cleared:
+                    self._note_protective_rearm(row.id, success=False)
+                    await self._persist_risk_event(
+                        "PROTECTIVE_REARM_BLOCKED",
+                        {
+                            "protective_id": row.protective_id,
+                            "account_id": row.account_id,
+                            "contract": row.contract,
+                            "target": target,
+                            "reason": why,
+                        },
+                        severity="P0",
+                        instance_id=row.instance_id,
+                    )
+                    self.logger.error(
+                        "保护单 %s 撤单确认失败（%s），保持 EXECUTING 不 rearm",
+                        row.protective_id,
+                        why,
+                    )
+                    return
+                # 撤单确认期间可能产生迟到成交，按本单投影重新计算剩余量。
+                position_final = await self._protective_position(session, row)
+                if position_final is None:
+                    await self._persist_risk_event(
+                        "PROTECTIVE_ORDER_UNVERIFIED",
+                        {
+                            "protective_id": row.protective_id,
+                            "account_id": row.account_id,
+                            "contract": row.contract,
+                            "reason": "撤单确认后持仓查询不可信，保持 EXECUTING 不 rearm",
+                        },
+                        severity="P0",
+                        instance_id=row.instance_id,
+                    )
+                    return
+                total_after = position_final[0]
+                try:
+                    closed_final = await protective_closed_quantity(row.protective_id)
+                except Exception as exc:  # noqa: BLE001 - 无法确认成交量
+                    await self._persist_risk_event(
+                        "PROTECTIVE_ORDER_UNVERIFIED",
+                        {
+                            "protective_id": row.protective_id,
+                            "account_id": row.account_id,
+                            "contract": row.contract,
+                            "reason": f"撤单后成交投影查询失败: {exc}",
+                        },
+                        severity="P0",
+                        instance_id=row.instance_id,
+                    )
+                    return
+                closed_delta_final = max(closed_final - closed_before, Decimal("0"))
+                if closed_delta_final > target:
+                    await self._persist_risk_event(
+                        "PROTECTIVE_ORDER_OVERFILL",
+                        {
+                            "protective_id": row.protective_id,
+                            "account_id": row.account_id,
+                            "contract": row.contract,
+                            "target": target,
+                            "closed_delta": closed_delta_final,
+                        },
+                        severity="P0",
+                        instance_id=row.instance_id,
+                    )
+                actual_filled = (
+                    closed_delta_final if closed_delta_final < target else target
+                )
+                actual_remaining = max(target - actual_filled, Decimal("0"))
+                if closed_delta_final < filled:
+                    await self._persist_risk_event(
+                        "PROTECTIVE_ORDER_UNVERIFIED",
+                        {
+                            "protective_id": row.protective_id,
+                            "account_id": row.account_id,
+                            "contract": row.contract,
+                            "result_filled": filled,
+                            "closed_delta": closed_delta_final,
+                            "reason": "撤单后成交投影仍不完整，保持 EXECUTING 不 rearm",
+                        },
+                        severity="P0",
+                        instance_id=row.instance_id,
+                    )
+                    return
+                if total_after <= 0 or actual_remaining > total_after:
+                    actual_remaining = total_after
+                if actual_remaining <= 0:
+                    await mark_triggered_result(
+                        row.id,
+                        status="FILLED",
+                        order_id=signal_id,
+                        error=detail or None,
+                    )
+                    self._note_protective_rearm(row.id, success=True)
+                    return
+                # 未成交/撤单未确认：保护单重新 ARMED，剩余仓位继续有保护；
+                # 只有零进度才计入失败退避/最大重试，正常部分成交立即续保。
+                if actual_filled <= 0:
+                    attempts = self._note_protective_rearm(row.id, success=False)
+                    if attempts > PROTECTIVE_REARM_MAX_ATTEMPTS:
+                        await self._persist_risk_event(
+                            "PROTECTIVE_REARM_EXHAUSTED",
+                            {
+                                "protective_id": row.protective_id,
+                                "account_id": row.account_id,
+                                "contract": row.contract,
+                                "target": target,
+                                "attempts": attempts,
+                                "reason": detail or "连续 rearm 失败达到上限",
+                            },
+                            severity="P0",
+                            instance_id=row.instance_id,
+                        )
+                        self.logger.error(
+                            "保护单 %s 连续 %s 次 rearm 无进展，保持 EXECUTING 等待人工/重启恢复",
+                            row.protective_id,
+                            attempts,
+                        )
+                        return
+                else:
+                    self._note_protective_rearm(row.id, success=True)
+                reason = detail if detail else "撤单未确认或执行结果未完成"
+                if actual_filled > 0:
+                    message = f"部分成交，剩余 {actual_remaining} 手继续保护"
+                else:
+                    message = f"未确认成交，剩余 {actual_remaining} 手继续保护"
+                await rearm_protective(
+                    row.id,
+                    quantity=actual_remaining,
+                    error=message + (f"；{reason}" if reason else ""),
+                )
+                await self._persist_risk_event(
+                    "PROTECTIVE_ORDER_UNCONFIRMED",
+                    {
+                        "protective_id": row.protective_id,
+                        "account_id": row.account_id,
+                        "contract": row.contract,
+                        "target": target,
+                        "result_filled": filled,
+                        "actual_filled": actual_filled,
+                        "remaining": actual_remaining,
+                        "position_confirmed": position_after is not None,
+                        "error": reason,
+                    },
+                    severity="P1",
+                    instance_id=row.instance_id,
+                )
+                self.logger.error(
+                    "保护单 %s 成交未确认：执行结果 %s/%s，按本单投影复核 %s，"
+                    "剩余 %s 手重新 ARMED（%s）",
+                    row.protective_id,
+                    filled,
+                    target,
+                    actual_filled,
+                    actual_remaining,
+                    reason,
                 )
             self.logger.warning(
-                "保护单触发 %s account=%s %s %s qty=%s filled=%s",
+                "保护单触发 %s account=%s %s %s qty=%s filled=%s target=%s",
                 row.protective_id,
                 row.account_id,
                 row.contract,
                 row.kind,
                 row.quantity,
-                filled,
+                actual_filled,
+                target,
             )
         except Exception as exc:  # noqa: BLE001 - 单保护单失败不拖垮其它
             self.logger.exception("保护单执行失败 %s: %s", row.protective_id, exc)
+            await self._handle_protective_execution_exception(
+                session,
+                row,
+                exc,
+                original=original,
+                total_before=total_before,
+                closed_before=closed_before,
+            )
+
+    async def _handle_protective_execution_exception(
+        self,
+        session: GatewaySession,
+        row: Any,
+        exc: Exception,
+        *,
+        original: Decimal,
+        total_before: Decimal,
+        closed_before: Decimal | None,
+    ) -> None:
+        """执行异常：确认不了本单成交时保持 TRIGGERED/EXECUTING + P0。
+
+        只有成交投影可查时才按“本单已平量”计算剩余量；持仓差仍只做
+        sanity check。无进度时按冷却/最大重试退避，避免每秒重复发单。
+        """
+        if closed_before is None:
+            await self._persist_risk_event(
+                "PROTECTIVE_ORDER_UNVERIFIED",
+                {
+                    "protective_id": row.protective_id,
+                    "account_id": row.account_id,
+                    "contract": row.contract,
+                    "reason": f"执行异常且无法确认成交基数: {exc}",
+                },
+                severity="P0",
+                instance_id=row.instance_id,
+            )
+            return
+        try:
+            closed_after = await protective_closed_quantity(row.protective_id)
+        except Exception as query_exc:  # noqa: BLE001 - 查询失败不得猜成交量
+            await self._persist_risk_event(
+                "PROTECTIVE_ORDER_UNVERIFIED",
+                {
+                    "protective_id": row.protective_id,
+                    "account_id": row.account_id,
+                    "contract": row.contract,
+                    "reason": f"执行异常后成交投影查询失败: {query_exc}",
+                },
+                severity="P0",
+                instance_id=row.instance_id,
+            )
+            return
+        actual_filled = max(closed_after - closed_before, Decimal("0"))
+        after = await self._protective_position(session, row)
+        if after is None:
+            await self._persist_risk_event(
+                "PROTECTIVE_ORDER_UNVERIFIED",
+                {
+                    "protective_id": row.protective_id,
+                    "account_id": row.account_id,
+                    "contract": row.contract,
+                    "actual_filled": actual_filled,
+                    "reason": f"执行异常后持仓查询不可信: {exc}",
+                },
+                severity="P0",
+                instance_id=row.instance_id,
+            )
+            return
+        total_after = after[0]
+        if total_after <= 0:
             with contextlib.suppress(Exception):
-                await mark_triggered_result(row.id, status="REJECTED", error=str(exc))
+                await mark_triggered_result(
+                    row.id, status="FILLED", error=f"执行异常后对账无持仓: {exc}"
+                )
+            self._note_protective_rearm(row.id, success=True)
+            return
+        target_cap = original if original < total_before else total_before
+        remaining = max(target_cap - actual_filled, Decimal("0"))
+        if remaining > total_after:
+            remaining = total_after
+        if remaining <= 0:
+            with contextlib.suppress(Exception):
+                await mark_triggered_result(
+                    row.id,
+                    status="FILLED",
+                    error=f"执行异常后本单已平量达到计划量: {exc}",
+                )
+            self._note_protective_rearm(row.id, success=True)
+            return
+        cleared, why = await self._cancel_residual_protective_orders(session, row)
+        if not cleared:
+            self._note_protective_rearm(row.id, success=False)
+            await self._persist_risk_event(
+                "PROTECTIVE_REARM_BLOCKED",
+                {
+                    "protective_id": row.protective_id,
+                    "account_id": row.account_id,
+                    "contract": row.contract,
+                    "reason": why,
+                },
+                severity="P0",
+                instance_id=row.instance_id,
+            )
+            return
+        if actual_filled <= 0:
+            attempts = self._note_protective_rearm(row.id, success=False)
+            if attempts > PROTECTIVE_REARM_MAX_ATTEMPTS:
+                await self._persist_risk_event(
+                    "PROTECTIVE_REARM_EXHAUSTED",
+                    {
+                        "protective_id": row.protective_id,
+                        "account_id": row.account_id,
+                        "contract": row.contract,
+                        "attempts": attempts,
+                        "reason": str(exc),
+                    },
+                    severity="P0",
+                    instance_id=row.instance_id,
+                )
+                return
+        else:
+            self._note_protective_rearm(row.id, success=True)
+        with contextlib.suppress(Exception):
+            await rearm_protective(
+                row.id,
+                quantity=remaining,
+                error=f"执行异常，剩余 {remaining} 手继续保护: {exc}",
+            )
+        await self._persist_risk_event(
+            "PROTECTIVE_ORDER_UNCONFIRMED",
+            {
+                "protective_id": row.protective_id,
+                "account_id": row.account_id,
+                "contract": row.contract,
+                "actual_filled": actual_filled,
+                "remaining": remaining,
+                "error": str(exc),
+            },
+            severity="P1",
+            instance_id=row.instance_id,
+        )
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="交易出口（订阅 trade.order 统一执行）")

@@ -1,0 +1,212 @@
+"""订单生命周期投影测试（Wave 1-A W1-05/W1-06）。
+
+覆盖：挂单阶段订单行存在、0/1/2/3/5 状态过渡、撤单、拒单；订单投影与
+FillWriter 双写时按 order_id 幂等合并，互不覆盖。
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from decimal import Decimal
+
+import pytest
+from sqlalchemy import select
+
+from futures_trading.trading.application import order_projection as projection_module
+from futures_trading.trading.application.order_projection import (
+    persist_order_record,
+    refresh_order_fill,
+    upsert_order,
+)
+from futures_trading.trading.infrastructure.persistence import models
+from futures_trading.trading.infrastructure.persistence.database import Database
+
+pytestmark = pytest.mark.asyncio
+
+
+def _record(**overrides: object) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "order_id": "ord-proj-1",
+        "order_ref": "101",
+        "front_id": 1,
+        "session_id": 2,
+        "instance_id": "manual",
+        "contract": "rb2701",
+        "symbol": "rb",
+        "direction": "LONG",
+        "offset": "OPEN",
+        "quantity": "3",
+        "price_type": "LIMIT",
+        "limit_price": "3000",
+        "status": "PENDING",
+        "filled_quantity": "0",
+    }
+    payload.update(overrides)
+    return payload
+
+
+@pytest.fixture(autouse=True)
+def _patch_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(projection_module, "database", db)
+
+
+class TestOrderProjection:
+    async def test_overlong_signal_id_is_truncated_not_dropped(
+        self, db: Database
+    ) -> None:
+        """P0-1：任何入口传入超长 signal_id 都不得让整行投影 INSERT 失败。"""
+        await persist_order_record(_record(signal_id="manual-" + "a" * 32))
+        async with db.session() as session:
+            row = (await session.execute(select(models.Order))).scalars().one()
+        assert row.signal_id is not None
+        assert len(row.signal_id) == 32
+        assert row.order_id == "ord-proj-1"
+
+    async def test_pending_order_row_exists_before_fill(self, db: Database) -> None:
+        await persist_order_record(_record())
+        async with db.session() as session:
+            row = (await session.execute(select(models.Order))).scalars().one()
+        assert row.status == "PENDING"
+        assert row.filled_quantity == Decimal("0")
+        assert row.order_ref == "101"
+        assert row.front_id == 1
+        assert row.session_id == 2
+
+    async def test_status_sequence_transitions_without_regression(self, db: Database) -> None:
+        # 未成交 → 部分成交 → 已成交（0/1/2 由成交/委托回报驱动）
+        await persist_order_record(_record(status="PENDING"))
+        await persist_order_record(_record(status="SUBMITTED"))
+        await persist_order_record(_record(status="PARTIAL", filled_quantity="1"))
+        # 3/5 过渡回报按当前状态落投影，不得置 CANCELLED
+        await persist_order_record(_record(status="SUBMITTED", filled_quantity="1"))
+        await persist_order_record(_record(status="FILLED", filled_quantity="3"))
+        async with db.session() as session:
+            row = (await session.execute(select(models.Order))).scalars().one()
+        assert row.status == "FILLED"
+        assert row.filled_quantity == Decimal("3")
+
+    async def test_late_transition_does_not_downgrade_filled(self, db: Database) -> None:
+        await persist_order_record(_record(status="FILLED", filled_quantity="3"))
+        await persist_order_record(_record(status="SUBMITTED", filled_quantity="1"))
+        async with db.session() as session:
+            row = (await session.execute(select(models.Order))).scalars().one()
+        assert row.status == "FILLED"
+        assert row.filled_quantity == Decimal("3")
+
+    async def test_cancel_sets_cancelled(self, db: Database) -> None:
+        await persist_order_record(_record(status="SUBMITTED"))
+        await persist_order_record(_record(status="CANCELLED"))
+        async with db.session() as session:
+            row = (await session.execute(select(models.Order))).scalars().one()
+        assert row.status == "CANCELLED"
+
+    async def test_reject_sets_reason(self, db: Database) -> None:
+        await persist_order_record(_record(status="PENDING"))
+        await persist_order_record(
+            _record(status="REJECTED", reject_reason="CTP: 持仓不足")
+        )
+        async with db.session() as session:
+            row = (await session.execute(select(models.Order))).scalars().one()
+        assert row.status == "REJECTED"
+        assert row.reject_reason == "CTP: 持仓不足"
+
+    async def test_triple_tuple_is_filled_when_missing(self, db: Database) -> None:
+        await persist_order_record(_record(order_ref=None, front_id=None, session_id=None, status="PENDING"))
+        await persist_order_record(_record(status="SUBMITTED"))
+        async with db.session() as session:
+            row = (await session.execute(select(models.Order))).scalars().one()
+        assert (row.order_ref, row.front_id, row.session_id) == ("101", 1, 2)
+
+    async def test_quantity_never_grows_from_filled_quantity(self, db: Database) -> None:
+        """P0-4：更新已有订单不得用成交累计量撑大 quantity。"""
+        await persist_order_record(_record(quantity="2", filled_quantity="0", status="SUBMITTED"))
+        # 后续回报带错量/累计量也不得改委托量
+        await persist_order_record(_record(quantity="5", filled_quantity="3", status="PARTIAL"))
+        async with db.session() as session:
+            row = (await session.execute(select(models.Order))).scalars().one()
+        assert row.quantity == Decimal("2")
+
+    async def test_overfill_is_reported_and_quantity_unchanged(
+        self, db: Database, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """P0-4：quantity=2、trades 累计 3 → P0 风险事件 + PARTIAL，quantity 仍 2。"""
+        await persist_order_record(_record(quantity="2", filled_quantity="0", status="SUBMITTED"))
+        async with db.session() as session:
+            order = (await session.execute(select(models.Order))).scalars().one()
+            session.add_all(
+                [
+                    models.Trade(
+                        order_pk=order.id,
+                        quantity=Decimal("2"),
+                        price=Decimal("3000"),
+                        trade_id="overfill-1",
+                        ts=datetime.now(UTC),
+                    ),
+                    models.Trade(
+                        order_pk=order.id,
+                        quantity=Decimal("1"),
+                        price=Decimal("3010"),
+                        trade_id="overfill-2",
+                        ts=datetime.now(UTC),
+                    ),
+                ]
+            )
+            await session.flush()
+            with caplog.at_level("ERROR", logger=projection_module.__name__):
+                total = await refresh_order_fill(session, order.id, status="FILLED")
+        assert total == Decimal("3")
+        async with db.session() as session:
+            order = (await session.execute(select(models.Order))).scalars().one()
+            events = (await session.execute(select(models.RiskEvent))).scalars().all()
+        assert order.quantity == Decimal("2")  # 委托量不变
+        assert order.filled_quantity == Decimal("2")  # DB 约束内，超量部分不掩盖
+        assert order.status == "PARTIAL"  # 不得显示为正常 FILLED
+        assert len(events) == 1
+        assert events[0].rule == "ORDER_OVERFILL"
+        assert events[0].severity == "P0"
+        assert Decimal(str(events[0].detail["filled_total"])) == Decimal("3")
+        assert any("超量成交" in record.getMessage() for record in caplog.records)
+
+    async def test_instance_id_placeholder_can_be_corrected_but_real_not_overwritten(
+        self, db: Database
+    ) -> None:
+        """P1-12：manual → 真实实例可纠正；已有真实实例不被覆盖。"""
+        await persist_order_record(_record(instance_id="manual", status="PENDING"))
+        await persist_order_record(_record(instance_id="strategy-real", status="SUBMITTED"))
+        async with db.session() as session:
+            row = (await session.execute(select(models.Order))).scalars().one()
+        assert row.instance_id == "strategy-real"
+
+        # 真实实例已落库：后续投影（含回退为 manual）不得覆盖
+        await persist_order_record(_record(instance_id="another-real", status="SUBMITTED"))
+        await persist_order_record(_record(instance_id="manual", status="SUBMITTED"))
+        async with db.session() as session:
+            row = (await session.execute(select(models.Order))).scalars().one()
+        assert row.instance_id == "strategy-real"
+
+    async def test_insert_uses_passed_quantity_without_filled_max(
+        self, db: Database
+    ) -> None:
+        """P0-4：插入时 quantity 使用传入值，不再取 max(quantity, filled)。"""
+        async with db.session() as session:
+            await upsert_order(
+                session,
+                _record(quantity="2", filled_quantity="3", status="PARTIAL"),
+            )
+        async with db.session() as session:
+            row = (await session.execute(select(models.Order))).scalars().one()
+        assert row.quantity == Decimal("2")
+        assert row.filled_quantity == Decimal("2")  # 插入值受 DB 约束限制
+
+
+async def test_persist_order_record_contains_integrity_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P1-1：订单投影 IntegrityError 不得打断订单消费者。"""
+    from sqlalchemy.exc import IntegrityError
+
+    async def boom(*_args: object, **_kwargs: object) -> int:
+        raise IntegrityError("INSERT orders", {}, Exception("duplicate"))
+
+    monkeypatch.setattr(projection_module, "upsert_order", boom)
+    assert await persist_order_record(_record()) == 0

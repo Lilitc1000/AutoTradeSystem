@@ -42,7 +42,12 @@ def bar_from_payload(payload: dict[str, Any]) -> Bar:
 
 
 class FillOrder:
-    """成交回报还原的轻量订单（只保留持仓投影需要的字段）。"""
+    """成交回报还原的轻量订单（只保留持仓投影需要的字段）。
+
+    M1：``filled_quantity`` 字段语义在这里是**本笔**成交量（用 payload
+    ``quantity``），``avg_fill_price`` 是**本笔**成交价（用 payload
+    ``price``）——持仓增减必须按本笔，不能用订单累计量重复加仓。
+    """
 
     def __init__(self, payload: dict[str, Any]) -> None:
         self.contract = str(payload.get("contract", ""))
@@ -50,11 +55,13 @@ class FillOrder:
         self.direction = Direction(str(payload.get("direction", "LONG")))
         self.offset = Offset(str(payload.get("offset", "OPEN")))
         self.filled_quantity = int(
-            Decimal(str(payload.get("filled_quantity", payload.get("quantity", "0"))))
+            Decimal(str(payload.get("quantity") or payload.get("filled_quantity", "0")))
         )
-        avg = payload.get("avg_fill_price")
-        self.avg_fill_price = Decimal(str(avg)) if avg else None
+        price = payload.get("price") or payload.get("avg_fill_price")
+        self.avg_fill_price = Decimal(str(price)) if price else None
         self.status = str(payload.get("status", ""))
+        # P1-2：柜台成交唯一号，用于策略 runtime 去重（重连重发/重复回报）。
+        self.trade_id = str(payload.get("trade_id") or "").strip() or None
 
 
 __all__ = ["FillOrder", "bar_from_payload", "bar_to_payload"]
