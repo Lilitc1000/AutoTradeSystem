@@ -126,6 +126,41 @@
 10. **禁止嵌套派发**：子 agent 不得再开子 agent；达到 `steps` 上限时按系统提示输出
     已完成/剩余任务清单，由主控续派。
 
+### 8.2 推理强度分级（实验，2026-11-06 起）
+
+> 实验假设：max → high 不降低质量；执行/文档/巡检类 high → low 仍可维持质量。
+> 实验期 2 周或 20 个任务，结束时由 product 根据任务账本固化或回滚。
+
+外部证据（2026-10/11 检索）：
+
+- 《The Reasoning Tax》(arXiv:2608.26235)：高 effort 系统性收益递减，甚至降低准确率；
+  任务结构比名义难度更能预测推理效率。
+- 《When More Thinking Hurts》(ACL 2026 Findings)：边际收益在高预算转负，简单任务更易
+  overthinking；中等预算可保持精度并显著省算力。
+- 《What Effort Level Should I Choose?》(arXiv:2610.34491)：高 effort 不保证保留低 effort
+  已解决的任务；简单任务高 effort 成本可达 42×，且会改变 agent 的验证/重读行为。
+- DeepSeek V4.1 Flash 基准（VulcanBench，23 任务 × 3 档）：combined 88.65(low) /
+  88.61(high) / 88.36(max)，pass@1 21/23 / 20/23 / 20/23，差异在标准误内。
+- 《Reasoning effort, not tool access》(arXiv:2607.02436)：复杂 agentic coding 中
+  High→xHigh 把首次全对率从 28% 提到 89%（成本 +9~29%）——首次正确率对 effort 敏感，
+  所以实现/设计/评审类不直接降到 low。
+
+当前配置（opencode agent frontmatter `model + variant`）：
+
+| variant | 角色 | 理由 |
+|---|---|---|
+| high | orchestrator / architect / backend / frontend / reviewer / ui / quant | 设计、实现、评审、研究；首次正确率优先 |
+| low | test / ops / product | 执行、巡检、文档转写；失败分析复杂时由主控升级 |
+
+观察指标（每任务记录）：成本、reasoning/output tokens、轮次、返工轮数、
+reviewer 严重问题数、test FAIL/E2E 通过率。
+
+回滚阈值：同一任务 2 轮未收敛，或某角色返工率/严重问题明显高于 max 基线 →
+该角色回 high；high 组仍不收敛 → 回 max。low 组出现漏验/误判立即回 high。
+
+配置位置：`~/.config/opencode/agents/*.md` + `.opencode/agents/quant.md`（本地工具层，
+不入库）；实验结束后同步回滚或固化。
+
 ## 9. 跨会话考古（低频，省 token）
 
 需要从历史会话补上下文时：
