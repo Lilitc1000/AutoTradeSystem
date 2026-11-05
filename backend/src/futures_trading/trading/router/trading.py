@@ -1,4 +1,4 @@
-"""交易域查询 API（M3-a + P1 投影化）：持仓 / 订单 / 成交 / 信号 / 账户摘要。
+"""交易域 API（M3-a + P1 投影化）：持仓 / 订单 / 成交 / 信号 / 账户摘要。
 
 P1 起数据源切换：持仓与账户摘要**从 trades 推导**（projections.py）——
 FillWriter 落库 trade.fill，本模块聚合，杜绝双写不一致。账户摘要为
@@ -6,7 +6,9 @@ FillWriter 落库 trade.fill，本模块聚合，杜绝双写不一致。账户�
 daily_pnl 时权益以其为准；CTP 账户查询（ReqQryTradingAccount）作为
 后续精确化升级。
 
-只读观测——永不直接下单（干预指令走专用通道，见 api_dashboard docstring）。
+只读观测为主——下单走 manual_order，撤单（W1-06）也**只发布
+`trade.order.cancel` 总线事件**，由 trade_gateway（单一交易出口）调用
+ExecutionService/CTP；本模块永不直连 CTP、不开第二交易会话。
 payload 与 Redis 频道 JSON 同构，前端 store 可直接消费。
 """
 
@@ -15,7 +17,7 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -338,6 +340,138 @@ async def list_orders(
         "orders": [_row_to_dict(r) for r in rows],
         "account_id": account_id,
         "aggregate": account_id is None,
+    }
+
+
+# W1-06：仅非终态订单可撤；终态重复撤单 409 + 明确提示（幂等语义）。
+CANCELLABLE_ORDER_STATUSES = frozenset({"PENDING", "SUBMITTED", "PARTIAL"})
+
+
+class CancelOrderIn(BaseModel):
+    """撤单请求。account_id 缺省时普通用户用当前激活账号。"""
+
+    account_id: int | None = Field(
+        default=None, description="交易账号；缺省用当前用户的激活账号"
+    )
+    reason: str | None = Field(default=None, max_length=200)
+
+
+async def _resolve_cancel_account(
+    order: Order, user: CurrentUser, explicit: int | None
+) -> int:
+    """解析撤单目标账号并做归属校验（越权一律 404，不泄露订单存在性）。"""
+    owned = await _owned_account_ids(user)
+    if explicit is not None:
+        if owned is not None and explicit not in owned:
+            raise HTTPException(status_code=404, detail=f"交易账号 {explicit} 不存在")
+        if order.account_id is None or int(order.account_id) != explicit:
+            raise HTTPException(status_code=404, detail=f"订单 {order.order_id} 不存在")
+        return explicit
+    if _is_admin(user):
+        # 管理员可跨账号；缺省用订单自身账号（不要求管理员持有激活账号）。
+        if order.account_id is None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"订单 {order.order_id} 缺少交易账号，无法路由撤单",
+            )
+        return int(order.account_id)
+    active = (
+        await AccountService().get_active_id(owner_id=user.id)
+        if getattr(user, "id", None) is not None
+        else None
+    )
+    if active is None:
+        raise HTTPException(
+            status_code=409, detail="当前用户没有激活交易账号，请先激活后再撤单"
+        )
+    if order.account_id is None or int(order.account_id) != int(active):
+        raise HTTPException(status_code=404, detail=f"订单 {order.order_id} 不存在")
+    return int(active)
+
+
+@router.post("/orders/{order_id}/cancel", status_code=202)
+async def cancel_order(
+    order_id: str,
+    user: CurrentUser,
+    payload: CancelOrderIn | None = None,
+) -> dict[str, object]:
+    """系统撤单（W1-06）：写 audit → 发布 `trade.order.cancel` → 返回 202。
+
+    本接口不直连 CTP；trade_gateway 路由到账号会话并做 fail-closed 撤单。
+    调用方应轮询 ``GET /api/trading/orders`` 直至 ``status=CANCELLED``。
+    """
+    async with _session() as session:
+        order = (
+            await session.execute(select(Order).where(Order.order_id == order_id))
+        ).scalar_one_or_none()
+    if order is None:
+        raise HTTPException(status_code=404, detail=f"订单 {order_id} 不存在")
+    target_account = await _resolve_cancel_account(
+        order, user, payload.account_id if payload is not None else None
+    )
+
+    status = str(order.status).upper()
+    if status not in CANCELLABLE_ORDER_STATUSES:
+        # 重复撤单/迟到请求：明确 409，但留审计便于追溯（不发布总线、不碰 CTP）。
+        detail = (
+            "订单已撤销（重复撤单无需处理）"
+            if status == "CANCELLED"
+            else f"订单已终态 {status}，无法撤单"
+        )
+        await record_audit(
+            "order.cancel.request",
+            user.username,
+            {
+                "order_id": order.order_id,
+                "account_id": target_account,
+                "contract": order.contract,
+                "before_status": status,
+                "result": "already_terminal",
+                "reason": payload.reason if payload is not None else None,
+            },
+        )
+        raise HTTPException(status_code=409, detail=detail)
+
+    # P0 审计先行：无法追溯的撤单请求比拒绝更危险；审计失败即不投递。
+    await record_audit(
+        "order.cancel.request",
+        user.username,
+        {
+            "order_id": order.order_id,
+            "account_id": target_account,
+            "contract": order.contract,
+            "direction": order.direction,
+            "offset": order.offset,
+            "quantity": str(order.quantity),
+            "filled_quantity": str(order.filled_quantity),
+            "before_status": status,
+            "order_ref": order.order_ref,
+            "front_id": order.front_id,
+            "session_id": order.session_id,
+            "result": "requested",
+            "reason": payload.reason if payload is not None else None,
+        },
+    )
+
+    bus = MessageBus()
+    try:
+        await bus.publish_order_cancel(
+            {
+                "order_id": order.order_id,
+                "account_id": target_account,
+                "actor": user.username,
+                "reason": payload.reason if payload is not None else None,
+                "requested_at": datetime.now(UTC).isoformat(),
+            }
+        )
+    finally:
+        await bus.close()
+    return {
+        "accepted": True,
+        "order_id": order.order_id,
+        "account_id": target_account,
+        "status": status,
+        "note": "撤单请求已投递 trade.order.cancel；请轮询订单状态至 CANCELLED",
     }
 
 

@@ -31,7 +31,7 @@
 | 代号 | 内容 | 命令 |
 |---|---|---|
 | `R0` | 后端全量测试 | `ats.py exec "cd backend && PYTHONPATH=src python3 -m pytest tests -q"` |
-| `R1` | 交易相关子集 | `pytest tests/application/{test_fill_writer,test_projections,test_reconciliation,test_protective_orders,test_day_roll,test_settlement,test_order_projection,test_lock_guard,test_broker_sync,test_execution,test_strategy_runtime,test_shadow}.py tests/processes/{test_trade_gateway,test_trading_router,test_manual_order,test_protective_engine,test_strategy_core_account_binding}.py tests/infrastructure/{test_ctp_adapters,test_ctp_mapping,test_bus_order_port}.py -q` |
+| `R1` | 交易相关子集 | `pytest tests/application/{test_fill_writer,test_projections,test_reconciliation,test_protective_orders,test_day_roll,test_settlement,test_order_projection,test_lock_guard,test_broker_sync,test_execution,test_strategy_runtime,test_shadow}.py tests/processes/{test_trade_gateway,test_trading_router,test_manual_order,test_order_cancel,test_protective_engine,test_strategy_core_account_binding}.py tests/infrastructure/{test_ctp_adapters,test_ctp_mapping,test_bus_order_port}.py -q` |
 | `R2` | 前端类型检查 + 指定 E2E | `cd frontend && npx vue-tsc -b`，再 `bash scripts/run_e2e.sh npx playwright test tests/e2e/<spec>.ts` |
 | `MIG` | 迁移验证 | dev 库 `alembic upgrade head && alembic current`；测试库升级；有 downgrade 则测试库验证 `downgrade -1` 后重新升级 |
 

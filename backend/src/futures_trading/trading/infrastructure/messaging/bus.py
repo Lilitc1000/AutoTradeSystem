@@ -4,6 +4,8 @@
 - md.bar.{symbol}    Bar（K 线，聚合完成才广播）
 - md.tick.{symbol}   Tick（原始行情，P1 含五档/OHLC/昨收）
 - trade.order        OrderCommand（strategy_core → trade_gateway）
+- trade.order.cancel 撤单请求（api_dashboard → trade_gateway；W1-06）
+- trade.order.status 订单执行/撤单结果（trade_gateway → api_dashboard / SSE）
 - trade.fill         FillReport（trade_gateway → strategy_core / api_dashboard）
 - signal.outcome     SignalOutcome（观测：每个信号的最终归宿）
 - trade.account      {"account_id","user_id","broker_id"} 激活账号变更（P2 热切换）
@@ -62,6 +64,10 @@ class MessageBus:
 
     async def publish_order_command(self, command: dict[str, Any]) -> None:
         await self.publish("trade.order", command)
+
+    async def publish_order_cancel(self, payload: dict[str, Any]) -> None:
+        """撤单请求（W1-06）：API 只发总线，trade_gateway 是唯一交易出口。"""
+        await self.publish("trade.order.cancel", payload)
 
     async def publish_outcome(self, outcome: dict[str, Any]) -> None:
         await self.publish("signal.outcome", outcome)

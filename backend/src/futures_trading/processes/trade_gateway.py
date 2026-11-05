@@ -73,10 +73,11 @@ from ..trading.domain.model.order import Direction, Offset, PriceType
 from ..trading.infrastructure.ctp.mapping import ctp_to_order_status
 from ..trading.infrastructure.messaging.bus import MessageBus
 from ..trading.infrastructure.persistence.database import database
-from ..trading.infrastructure.persistence.models import Order, RiskEvent, Trade
+from ..trading.infrastructure.persistence.models import AuditLog, Order, RiskEvent, Trade
 from .base import ProcessBase
 
 ORDER_CHANNEL = "trade.order"
+CANCEL_CHANNEL = "trade.order.cancel"
 STATUS_CHANNEL = "trade.order.status"
 logger = logging.getLogger(__name__)
 
@@ -237,6 +238,115 @@ async def _consume_orders(
         logger.info(  # type: ignore[attr-defined]
             "指令完成: filled=%s/%s avg=%s attempts=%s",
             result.filled, result.requested, result.avg_price, result.attempts,
+        )
+
+
+async def _record_cancel_result(detail: dict[str, Any], logger: object) -> None:
+    """撤单结果审计（append-only）；落库失败只告警，不影响撤单链路。"""
+    try:
+        async with database.session() as session:
+            session.add(
+                AuditLog(action="order.cancel.result", actor="trade_gateway", detail=detail)
+            )
+    except Exception as exc:  # noqa: BLE001 - 审计失败不得影响交易
+        logger.warning("撤单结果审计落库失败 order_id=%s: %s", detail.get("order_id"), exc)  # type: ignore[attr-defined]
+
+
+async def _consume_cancels(
+    router: object,
+    bus: MessageBus,
+    logger: object,
+    *,
+    dry_run: bool = False,
+) -> None:
+    """订阅 `trade.order.cancel` → 路由到账号会话 → 三件套撤单（W1-06）。
+
+    失败/未激活/未对账一律 fail-closed：不调用 CTP，发布 ERROR 并写审计。
+    成功只表示撤单请求已下发；订单终态 CANCELLED 由 OnRtnOrder 回报 /
+    ReqQryOrder 对账投影落库（trade.order.status 同频通知）。
+    """
+    async for channel, payload in bus.subscribe(CANCEL_CHANNEL):
+        if channel != CANCEL_CHANNEL:
+            continue  # FakeBus 等替身可能把其它频道一并喂入
+        order_id = str(payload.get("order_id") or "").strip()
+        raw_account = payload.get("account_id")
+        try:
+            account_id = int(raw_account) if raw_account not in (None, "") else None
+        except (TypeError, ValueError):
+            logger.warning("撤单请求账号非法，已拒绝: %s payload=%s", raw_account, payload)  # type: ignore[attr-defined]
+            continue
+        actor = str(payload.get("actor") or "api")
+        reason = str(payload["reason"]) if payload.get("reason") else None
+        if not order_id:
+            logger.warning("撤单请求缺少 order_id，已丢弃: %s", payload)  # type: ignore[attr-defined]
+            continue
+        if dry_run:
+            logger.info("[dry-run] 不下发撤单: order_id=%s account=%s", order_id, account_id)  # type: ignore[attr-defined]
+            continue
+        logger.info("执行撤单: order_id=%s account=%s actor=%s", order_id, account_id, actor)  # type: ignore[attr-defined]
+        try:
+            result = await router.cancel(order_id, account_id, actor=actor, reason=reason)  # type: ignore[attr-defined]
+        except Exception as exc:  # noqa: BLE001 - 单笔撤单失败不拖垮出口
+            logger.warning("撤单失败 order_id=%s account=%s: %s", order_id, account_id, exc)  # type: ignore[attr-defined]
+            await _record_cancel_result(
+                {
+                    "order_id": order_id,
+                    "account_id": account_id,
+                    "result": "failed",
+                    "error": str(exc),
+                    "actor": actor,
+                    "reason": reason,
+                    "source": "trade.order.cancel",
+                },
+                logger,
+            )
+            await bus.publish(
+                STATUS_CHANNEL,
+                {
+                    "order_id": order_id,
+                    "account_id": account_id,
+                    "status": "ERROR",
+                    "msg": f"撤单失败：{exc}",
+                },
+            )
+            continue
+        terminal = bool(result.get("already_terminal"))
+        resolved_account = result.get("account_id") or account_id
+        status = str(result.get("status") or ("CANCELLED" if terminal else "CANCEL_REQUESTED"))
+        await _record_cancel_result(
+            {
+                "order_id": order_id,
+                "account_id": resolved_account,
+                "result": "already_terminal" if terminal else "accepted",
+                "status": status,
+                "order_ref": result.get("order_ref"),
+                "front_id": result.get("front_id"),
+                "session_id": result.get("session_id"),
+                "actor": actor,
+                "reason": reason,
+                "source": "trade.order.cancel",
+            },
+            logger,
+        )
+        await bus.publish(
+            STATUS_CHANNEL,
+            {
+                "order_id": order_id,
+                "account_id": resolved_account,
+                "status": status,
+                "already_terminal": terminal,
+                "msg": (
+                    f"订单已是终态 {status}，无需撤单"
+                    if terminal
+                    else "撤单请求已下发，等待柜台终态 CANCELLED"
+                ),
+            },
+        )
+        logger.info(  # type: ignore[attr-defined]
+            "撤单请求已处理: order_id=%s account=%s status=%s",
+            order_id,
+            resolved_account,
+            status,
         )
 
 
@@ -519,8 +629,8 @@ class _AccountRouter:
         self._refresh = refresh
         self._lock_check = lock_check
 
-    async def execute(self, command: Any) -> Any:
-        account_id = getattr(command, "account_id", None)
+    def _session_for(self, account_id: Any) -> GatewaySession:
+        """撤单/报单共用的账号会话门控（未激活/未对账/同步未完成一律 fail-closed）。"""
         if account_id is None:
             raise RuntimeError("订单缺少 account_id，已拒绝（F-3 账号隔离）")
         session = self._sessions.get(int(account_id))
@@ -545,6 +655,10 @@ class _AccountRouter:
         # P2：字段缺失按 False（fail-closed），不得因旧对象/替身缺少字段而放行。
         if not bool(getattr(session, "resync_complete", False)):
             raise RuntimeError(f"交易账号 {account_id} 重启同步未完成，拒绝报单")
+        return session
+
+    async def execute(self, command: Any) -> Any:
+        session = self._session_for(getattr(command, "account_id", None))
         # 执行（含后续可能发生的撤单）前从 DB 刷新活动订单三件套，
         # 不依赖纯内存 _order_refs（重启后仍能撤单）。
         if self._refresh is not None:
@@ -553,6 +667,53 @@ class _AccountRouter:
             await self._lock_check(command)
         await self._prepare(command.symbol)
         return await session.executor.execute(command)
+
+    async def cancel(
+        self,
+        order_id: str,
+        account_id: int | None,
+        *,
+        actor: str = "",
+        reason: str | None = None,
+    ) -> dict[str, Any]:
+        """按订单账号路由撤单（W1-06）：只调 ExecutionService.cancel → 三件套撤单。"""
+        async with database.session() as db_session:
+            row = (
+                await db_session.execute(select(Order).where(Order.order_id == order_id))
+            ).scalar_one_or_none()
+        if row is None:
+            raise RuntimeError(f"订单 {order_id} 不存在")
+        order_account = int(row.account_id) if row.account_id is not None else None
+        if account_id is not None and order_account is not None and int(account_id) != order_account:
+            raise RuntimeError(f"订单 {order_id} 不属于交易账号 {account_id}")
+        if order_account is None:
+            raise RuntimeError(f"订单 {order_id} 缺少 account_id，无法路由撤单")
+        target = int(account_id) if account_id is not None else order_account
+        session = self._session_for(target)
+        status = str(row.status).upper()
+        if status in FINISHED_ORDER_STATUSES:
+            # API 已做 409；消费侧竞态（下单/撤单期间成交）也明确返回终态，不报错。
+            return {
+                "status": status,
+                "already_terminal": True,
+                "order_id": order_id,
+                "account_id": target,
+            }
+        # 撤单前从 DB 恢复该账号活动订单三件套（重启后仍能撤单）。
+        if self._refresh is not None:
+            await self._refresh(session)
+        session.executor.cancel(order_id)
+        return {
+            "status": "CANCEL_REQUESTED",
+            "already_terminal": False,
+            "order_id": order_id,
+            "account_id": target,
+            "order_ref": row.order_ref,
+            "front_id": row.front_id,
+            "session_id": row.session_id,
+            "actor": actor,
+            "reason": reason,
+        }
 
 
 class TradeGateway(ProcessBase):
@@ -764,8 +925,13 @@ class TradeGateway(ProcessBase):
             return self._tick_from_snapshot(contract)
 
         if self._dry_run:
-            self.logger.info("dry-run 模式：订阅 %s（不连 CTP）", ORDER_CHANNEL)
-            await _consume_orders(None, bus, self.logger, dry_run=True)
+            self.logger.info(
+                "dry-run 模式：订阅 %s / %s（不连 CTP）", ORDER_CHANNEL, CANCEL_CHANNEL
+            )
+            await asyncio.gather(
+                _consume_orders(None, bus, self.logger, dry_run=True),
+                _consume_cancels(None, bus, self.logger, dry_run=True),
+            )
             return
 
         instruments = {s: get_instrument(s) for s in known_symbols()}
@@ -786,6 +952,13 @@ class TradeGateway(ProcessBase):
             tasks.append(
                 asyncio.create_task(
                     _consume_orders(router, bus, self.logger), name="orders"
+                )
+            )
+            # W1-06：撤单与报单同源消费，连接完成前收到的撤单由 Router
+            # fail-closed（未激活/未对账），不会直连 CTP 或开第二会话。
+            tasks.append(
+                asyncio.create_task(
+                    _consume_cancels(router, bus, self.logger), name="order-cancels"
                 )
             )
             tasks.append(
