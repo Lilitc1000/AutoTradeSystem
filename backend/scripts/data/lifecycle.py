@@ -8,8 +8,8 @@
 - 因此 tick/1m 只需短期保留（盘中策略调试/复盘），到期清理即可。
 
 用法（容器内）：
-    python scripts/lifecycle.py --interval min1 --days 7           # 预览
-    python scripts/lifecycle.py --interval min1 --days 7 --apply   # 实际清理
+    python scripts/data/lifecycle.py --interval min1 --days 7           # 预览
+    python scripts/data/lifecycle.py --interval min1 --days 7 --apply   # 实际清理
 """
 
 from __future__ import annotations

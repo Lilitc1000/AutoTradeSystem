@@ -13,7 +13,7 @@
 - 无 JR/LR/PM/RI/WH（稻谷麦类，市场几乎无成交）——这 5 个无任何 TDX 来源
 
 用法示例：
-  python3 scripts/fetch_exhq.py --symbols jd,al --intervals 1m,day --only-today
+  python3 scripts/data/fetch_exhq.py --symbols jd,al --intervals 1m,day --only-today
 """
 
 import argparse

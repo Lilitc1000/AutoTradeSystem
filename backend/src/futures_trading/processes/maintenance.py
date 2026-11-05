@@ -73,15 +73,15 @@ def daily_maintenance() -> None:
     _publish_control("pause")
     # 2) 补缺导入（只拉没到最新的品种/周期——实时落盘已保证大部分数据，
     #    不重复拉取最新的，请求量减 78%+，避开限流）
-    ok1 = _run(["python3", "scripts/backfill.py", "--with-secondary"])
+    ok1 = _run(["python3", "scripts/data/backfill.py", "--with-secondary"])
     # 3) 恢复 tq_stream 实时推送
     _publish_control("resume")
     # 2) 大周期由 5m 本地聚合（15m/30m/60m/4h）
-    _run(["python3", "scripts/build_intervals.py"])
+    _run(["python3", "scripts/data/build_intervals.py"])
     # 3) tick 生命周期清理
-    _run(["python3", "scripts/lifecycle.py", "--interval", "min1", "--days", "7", "--apply"])
+    _run(["python3", "scripts/data/lifecycle.py", "--interval", "min1", "--days", "7", "--apply"])
     # 4) 数据质量自动校验（不依赖人工复查——问题清单进日志）
-    _run(["python3", "scripts/verify_data.py", "--cross"])
+    _run(["python3", "scripts/data/verify_data.py", "--cross"])
     logger.info("每日维护完成（fetch_tq %s）", "OK" if ok1 else "FAIL")
 
 

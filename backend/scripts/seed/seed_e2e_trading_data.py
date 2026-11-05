@@ -4,8 +4,8 @@
 账号前置指向不可连接的本地地址，seed 后不激活，由 spec 通过 activate API 切换。
 
 用法（app 容器内）：
-    PYTHONPATH=src E2E_USERNAME=e2e_admin python3 scripts/seed_e2e_trading_data.py
-    PYTHONPATH=src E2E_USERNAME=e2e_admin E2E_DELETE=1 python3 scripts/seed_e2e_trading_data.py
+    PYTHONPATH=src E2E_USERNAME=e2e_admin python3 scripts/seed/seed_e2e_trading_data.py
+    PYTHONPATH=src E2E_USERNAME=e2e_admin E2E_DELETE=1 python3 scripts/seed/seed_e2e_trading_data.py
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from sqlalchemy import delete, select, update
 
 from futures_trading.trading.application.account_service import AccountService
 from futures_trading.trading.application.protective_order_service import create_protective_order
-from futures_trading.trading.application.settlement import SettlementPosition, import_settlement
+from futures_trading.trading.application.settlement import import_settlement
 from futures_trading.trading.infrastructure.persistence.database import database
 from futures_trading.trading.infrastructure.persistence.models import (
     ProtectiveOrder,

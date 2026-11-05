@@ -5,8 +5,8 @@
 只需查缺补漏，大幅减少 TQSDK 请求数（避开限流）。
 
 用法：
-    python3 scripts/backfill.py            # 自动检测缺口并补齐
-    python3 scripts/backfill.py --dry-run  # 只列缺口，不拉取
+    python3 scripts/data/backfill.py            # 自动检测缺口并补齐
+    python3 scripts/data/backfill.py --dry-run  # 只列缺口，不拉取
 """
 
 from __future__ import annotations
@@ -186,7 +186,7 @@ def main() -> int:
             batch = syms[i : i + 30]
             cmd = [
                 "python3",
-                "scripts/fetch_exhq.py",  # 通达信扩展行情——匿名无配额（2026-10-27 起 tqsdk 退役）
+                "scripts/data/fetch_exhq.py",  # 通达信扩展行情——匿名无配额（2026-10-27 起 tqsdk 退役）
                 "--symbols",
                 ",".join(batch),
                 "--intervals",

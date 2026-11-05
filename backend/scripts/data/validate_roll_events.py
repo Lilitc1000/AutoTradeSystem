@@ -8,8 +8,8 @@
 回测自动优先使用该文件；未校验事件会在报告里计入 roll_unverified。
 
 用法（容器内，需 TQ_USER/TQ_PASS）：
-  PYTHONPATH=src python3 scripts/validate_roll_events.py --symbols rb,hc,TA
-  PYTHONPATH=src python3 scripts/validate_roll_events.py --symbols all
+  PYTHONPATH=src python3 scripts/data/validate_roll_events.py --symbols rb,hc,TA
+  PYTHONPATH=src python3 scripts/data/validate_roll_events.py --symbols all
 
 每个品种结束即写回 validated 文件；全品种一次跑完可能占用较大内存，
 建议按 10~15 个品种分批，默认 resume 会保留未点名品种结果。

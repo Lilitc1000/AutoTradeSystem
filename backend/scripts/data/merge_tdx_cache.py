@@ -7,9 +7,9 @@
 - 原子替换文件；支持 --dry-run。
 
 用法（WSL）：
-  python3 scripts/merge_tdx_cache.py --src /mnt/d/new_tdxqh/vipdoc/ds/minline \
+  python3 scripts/data/merge_tdx_cache.py --src /mnt/d/new_tdxqh/vipdoc/ds/minline \
       --dst /mnt/d/ds/minline --dry-run
-  python3 scripts/merge_tdx_cache.py --src ... --dst ... --apply
+  python3 scripts/data/merge_tdx_cache.py --src ... --dst ... --apply
 """
 
 from __future__ import annotations

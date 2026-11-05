@@ -2,7 +2,7 @@
 
 当前主连行情是拼接序列，换月会跳空。要做“主连链回测”，先需要
 `交易日 × 品种 → 真实合约` 映射；本模块只负责映射的读取/查询/应用，
-不负责拉取（拉取见 scripts/fetch_contract_map.py）。
+不负责拉取（拉取见 scripts/data/fetch_contract_map.py）。
 
 JSON 格式：
 {

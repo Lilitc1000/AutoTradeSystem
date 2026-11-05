@@ -1,6 +1,6 @@
 /** E2E：管理员用户管理页（M4-F-1）。
  * 创建用户 → 实盘授权 → 配额 → 重置密码 → 删除；失败时通过 API 兜底清理。
- * 依赖 scripts/run_e2e.sh 播种的 E2E admin。
+ * 依赖 scripts/test/run_e2e.sh 播种的 E2E admin。
  */
 import { expect, test, type Page } from "@playwright/test";
 

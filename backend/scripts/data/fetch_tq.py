@@ -26,9 +26,9 @@
 
     export TQ_USER=xxx TQ_PASS=yyy
 
-    python scripts/fetch_tq.py --symbols rb,hc --intervals 5m
+    python scripts/data/fetch_tq.py --symbols rb,hc --intervals 5m
 
-    python scripts/fetch_tq.py --symbols rb --intervals 5m,15m,day --replace
+    python scripts/data/fetch_tq.py --symbols rb --intervals 5m,15m,day --replace
 
 """
 
@@ -159,7 +159,9 @@ def _continuous_symbol(symbol: str) -> str:
 
 
 
-def fetch_one(api, symbol: str, interval: str, max_bars: int = MAX_BARS, only_today: bool = False) -> pd.DataFrame | None:
+def fetch_one(
+    api, symbol: str, interval: str, max_bars: int = MAX_BARS, only_today: bool = False
+) -> pd.DataFrame | None:
 
     """取单个品种单个周期的主力连续序列（最多 max_bars 根，only_today=True 时仅保留最新交易日）。"""
 
@@ -241,9 +243,18 @@ def main() -> int:
 
     parser.add_argument("--replace", action="store_true", help="纯 TQSDK 覆盖（默认与现有数据合并）")
 
-    parser.add_argument("--max-bars", type=int, default=MAX_BARS, help=f"每序列拉取根数上限（默认 {MAX_BARS}，增量建议 300~500）")
+    parser.add_argument(
+        "--max-bars",
+        type=int,
+        default=MAX_BARS,
+        help=f"每序列拉取根数上限（默认 {MAX_BARS}，增量建议 300~500）",
+    )
 
-    parser.add_argument("--only-today", action="store_true", help="仅拉取最新交易日的 1m+day（增量模式，配合 --max-bars 使用）")
+    parser.add_argument(
+        "--only-today",
+        action="store_true",
+        help="仅拉取最新交易日的 1m+day（增量模式，配合 --max-bars 使用）",
+    )
 
     args = parser.parse_args()
 

@@ -13,6 +13,8 @@
 ## 工作纪律
 
 - 先读懂再改：改动前先看相关代码与预警表，确认不是在重复踩坑
+- 新增/修改 `backend/scripts/` 前先看该目录 README；移动被 `maintenance.py` / Dockerfile
+  引用的脚本必须同步引用
 - 改动最小化：不做任务之外的"顺手优化"
 - 完成前：跑项目规定的后端测试命令（见 `docs/agents/test.md` 回归集），确认通过
 - 不确定就问主 agent，不要猜
@@ -103,8 +105,8 @@ backend/src/futures_trading/
 - 回测默认 `PriceType.MARKET`（下一根 open ± 滑点）；实盘仍走限价
 - 平仓按 bar 的真实 contract 匹配（勿用 `rb9999` 直接匹配）；平今/平昨计入指标
 - mapping 例外走 `backend/config/roll_mapping_overrides.json` 显式配置 `action=accept_tqsdk`，
-  重跑校验用 `PYTHONPATH=src python3 scripts/resolve_roll_fallbacks.py`（可 `--dry-run`）；
-  `validate_roll_events.py` 每品种结束即写回、建议 10~15 品种分批（防 OOM 丢进度）
+  重跑校验用 `PYTHONPATH=src python3 scripts/data/resolve_roll_fallbacks.py`（可 `--dry-run`）；
+  `scripts/data/validate_roll_events.py` 每品种结束即写回、建议 10~15 品种分批（防 OOM 丢进度）
 
 ## 数据管道
 
@@ -117,7 +119,7 @@ backend/src/futures_trading/
 - 主力连续：以 L8（主连）为准 ≡ tqsdk KQ.m；不能按日选成交量最大拼主力（AP 假跳变 13.7%）；day 锚定拼接保证分钟/日线对应
 - 换月：`roll_events.json` 948 verified；mapping 例外走 `backend/config/roll_mapping_overrides.json` 显式配置，不写死 Python
 - 覆盖率限制（**不可修**）：bb/wr/RS/fb 分钟缺失；日线高低价约 2.3% 品种·日未被覆盖；2024-10-25 等缺口
-- 盘后 SOP：`merge_exec2.py` → `import_tdx.py --intervals 1m --full-replace` → `build_intervals.py --replace`（必须 full-replace/replace，防错行残留）
+- 盘后 SOP：`merge_exec2.py` → `scripts/data/import_tdx.py --intervals 1m --full-replace` → `scripts/data/build_intervals.py --replace`（必须 full-replace/replace，防错行残留）
 - 定时任务（maintenance，每日 16:30）：pause tq_stream → backfill（只补 day/1m，`--only-today`）→ resume → build_intervals → lifecycle 清理 → verify_data `--cross`；**只拉 1m+day**，其余本地聚合
 - tq_stream 常驻订阅 33 品种 1m/5m
 
@@ -218,7 +220,7 @@ backend/src/futures_trading/
 | 认为 CTP `OrderStatus=5` 都一样 | 实时回报 5 可能是过渡；撤单终态需 `pending_cancel` 或 ReqQryOrder 快照 `5/3` 判定 | 2026-11-04 |
 | R1 只跑旧文件集 | 新增交易测试必须加入 R1，否则回归是假绿 | 2026-11-04 |
 | 给 `_TRADE_FIELDS` 加 Commission 想获得逐笔手续费 | `CThostFtdcTradeField` 无 Commission 属性；逐笔不可得，只能用资金账户汇总/结算单核对 | 2026-11-05 |
-| 看容器 Up 时间判断新代码已加载 | 必须对比进程启动时间与源码 mtime；旧进程会打旧日志/旧逻辑 | 2026-11-05 |
+| 移动/重命名 backend/scripts 下被进程引用的脚本 | 必须同步 `maintenance.py` 等代码引用；容器重启与运行态验证派 ops（运行中进程不会重载模块） | 2026-11-05 |
 | 平仓前只检查 `broker_positions.ok` | 还要检查 `checked_at` 新鲜度（180s）和账号级 reconcile 键；否则对账失败后 180s 内 fail-open | 2026-11-05 |
 | 策略实例每批重新取激活账号 | 启动时绑定一次；运行中切换账号必须 STOPPED + P0 RiskEvent，避免旧持仓订单发到新账号 | 2026-11-05 |
 | 唯一键加 account_id 后忽略 NULL | PostgreSQL NULL 不冲突；需部分唯一索引 + IntegrityError 处理 | 2026-11-05 |

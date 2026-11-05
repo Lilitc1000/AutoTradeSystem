@@ -1,7 +1,7 @@
 """M4-F-2 长时间 SHADOW soak：多实例、无交易、自动清理。
 
-用法（app 容器内，DATABASE_URL 已注入）：
-    PYTHONPATH=src python3 scripts/soak_m4f2.py --hours 24 --instances 2
+用法（app 容器内，DATABASE_URL 已注入；从仓库根执行）：
+    cd backend && PYTHONPATH=src python3 scripts/oneoff/soak_m4f2.py --hours 24 --instances 2
 
 只创建 SHADOW 实例，不连接 CTP、不产生订单；到期自动停止并删除临时用户。
 日志默认 /tmp/m4f2_soak.log。若进程被 SIGKILL，临时用户会保留，需要手工清理。

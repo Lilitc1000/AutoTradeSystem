@@ -2,7 +2,7 @@
 
 用法（app 容器内）：
     PYTHONPATH=src E2E_USERNAME=e2e_admin E2E_PASSWORD=e2e_admin_123456 \
-        python3 scripts/seed_e2e_user.py
+        python3 scripts/seed/seed_e2e_user.py
     E2E_DELETE=1 ...  # 删除该账号（脚本自建的临时账号收尾用）
 
 只操作 E2E_USERNAME 指定的账号，不碰现有 web_users。

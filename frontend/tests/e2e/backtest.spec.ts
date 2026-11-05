@@ -1,7 +1,7 @@
 /** E2E：回测工作台（容器侧 Playwright）。
  *
  *  创建一条内置日线回测 → 验证列表/报告/权益/K 线/交易明细 → 导出与参数扫描弹窗。
- *  临时 E2E 账号由 `scripts/run_e2e.sh` 播种，结束时 seed_e2e_user.py 清理其回测任务。
+ *  临时 E2E 账号由 `scripts/test/run_e2e.sh` 播种，结束时 seed_e2e_user.py 清理其回测任务。
  */
 import { expect, test, type Page } from "@playwright/test";
 

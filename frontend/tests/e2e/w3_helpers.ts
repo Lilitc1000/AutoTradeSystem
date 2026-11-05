@@ -1,7 +1,7 @@
 /** Wave 3 E2E 公共工具：登录、账号切换、交易 API mock。
  *
  *  mock 只用于验证前端账号上下文/竞态/三态/来源；W3-06/07 使用
- *  scripts/seed_e2e_trading_data.py 播种的真实测试账号数据。
+ *  scripts/seed/seed_e2e_trading_data.py 播种的真实测试账号数据。
  */
 import { expect, test, type Page, type Route } from "@playwright/test";
 

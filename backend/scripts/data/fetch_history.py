@@ -2,8 +2,8 @@
 """历史行情导入：akshare → Parquet。
 
 用法（容器内）：
-    python scripts/fetch_history.py --symbols rb,hc,i --interval day
-    python scripts/fetch_history.py --symbols rb --interval 15m
+    python scripts/data/fetch_history.py --symbols rb,hc,i --interval day
+    python scripts/data/fetch_history.py --symbols rb --interval 15m
 
 说明：
 - day：全周期日线（akshare 主力连续，回测 5-10 年无压力）

@@ -7,5 +7,5 @@ from futures_trading.common.instrument_registry import known_symbols
 print(','.join(known_symbols()))
 ")
 echo "品种数: $(echo "$SYMS" | tr ',' '\n' | wc -l)"
-python3 scripts/fetch_history.py --symbols "$SYMS" --interval 5m --deep --months 24
+python3 scripts/data/fetch_history.py --symbols "$SYMS" --interval 5m --deep --months 24
 echo REIMPORT-DONE

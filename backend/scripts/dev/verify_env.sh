@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 环境重建后一键验证（M2-c 固化配套）。
-# 用法：docker exec devcontainer-app-1 bash /workspace/backend/scripts/verify_env.sh
+# 用法：docker exec devcontainer-app-1 bash /workspace/backend/scripts/dev/verify_env.sh
 # 覆盖：CTP 绑定 import / alembic 迁移 / pytest / SimNow 登录 / 回放影子链路
 set -u
 

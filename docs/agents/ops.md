@@ -47,7 +47,7 @@
 
 ## 部署/更新流程
 
-- 一次性启动：`python3 scripts/ensure_env.py --env dev && docker compose -f .devcontainer/docker-compose.devcontainer.yml up -d --build`
+- 一次性启动：`python3 scripts/dev/ensure_env.py --env dev && docker compose -f .devcontainer/docker-compose.devcontainer.yml up -d --build`
 - 依赖变更（pyproject.toml）：10 服务共用镜像，必须 rebuild（AGENTS.md 硬性约定#2）：
   `docker compose -f .devcontainer/docker-compose.devcontainer.yml --env-file .devcontainer/.env build && ... up -d`
   验证：`docker exec devcontainer-maintenance-1 python3 -c "import <新依赖>"`
@@ -56,6 +56,9 @@
 - 滚动重建时 tq_stream 短暂断连自动重订阅、行情短暂中断属**正常现象**，勿误报
 
 ## 监控巡检清单（逐项出结论）
+
+- 日志统一用 `bash scripts/agent/logs.sh --service <name> [--tail N] [--grep RE]` 采集：
+  完整日志落 `/tmp/ats-agent/`，上下文只回显尾部，避免长日志进上下文。
 
 1. **容器与进程新鲜度**：`docker compose ps`；**进程启动时间 vs 源码 mtime**——
    容器 Up 时间不是新代码的证据（高频坑）
@@ -107,7 +110,7 @@
 
 | 可能重复做的事 | 结论/别再试 | 日期 |
 |---|---|---|
-| 看容器 Up 时间判断新代码已加载 | 必须对比进程启动时间与源码 mtime | 2026-11-04 |
+| 看容器 Up 时间判断新代码已加载 | 必须对比进程启动时间与源码 mtime；脚本路径迁移/部署后必须重启引用它的进程容器，旧进程不会重载模块 | 2026-11-05 |
 | 靠 Redis AOF 补 pub/sub 丢单 | pub/sub 无回放语义，停机期间消息不补 | 2026-11-04 |
 | 对账 fail-open 窗口放行报单 | 检查 `checked_at` 新鲜度（180s）与账号级 reconcile 键 | 2026-11-04 |
 | 手动合并/清理 318/331 账号历史行 | 架构决策：保留两行不合并不迁移，同一时间只手工激活一行 | 2026-11-05 |

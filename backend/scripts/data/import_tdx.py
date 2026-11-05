@@ -19,13 +19,13 @@
     .day: i4 日期(YYYYMMDD) + f4 OHLC + f4 成交额 + i4 成交量 + i4 保留
 
 用法（WSL/容器内，通达信数据在 /mnt/d/ds）：
-    python scripts/import_tdx.py --dry-run              # 只统计，不写入
-    python scripts/import_tdx.py --intervals 1m         # 全品种 1m
-    python scripts/import_tdx.py --symbols rb,AP --intervals 1m
-    python scripts/import_tdx.py --src /mnt/d/new_tdxqh/vipdoc/ds
+    python scripts/data/import_tdx.py --dry-run              # 只统计，不写入
+    python scripts/data/import_tdx.py --intervals 1m         # 全品种 1m
+    python scripts/data/import_tdx.py --symbols rb,AP --intervals 1m
+    python scripts/data/import_tdx.py --src /mnt/d/new_tdxqh/vipdoc/ds
 
 导入 1m 后，用项目自带脚本派生其余周期：
-    python scripts/build_intervals.py
+    python scripts/data/build_intervals.py
 """
 
 from __future__ import annotations
@@ -565,7 +565,7 @@ def main() -> int:
     print(f"[完成] TDX 序列 {total_new} 根, 实际补齐 {total_added} 根"
           f"{'（dry-run）' if args.dry_run else ''}")
     if not args.dry_run:
-        print("提示：1m 导入后运行 scripts/build_intervals.py 派生 3m/5m/15m/30m/60m/4h")
+        print("提示：1m 导入后运行 scripts/data/build_intervals.py 派生 3m/5m/15m/30m/60m/4h")
     return 0
 
 

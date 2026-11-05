@@ -13,8 +13,8 @@
   backend/data/roll_events.json
 
 用法（WSL/容器）：
-  python3 scripts/build_roll_events.py
-  python3 scripts/build_roll_events.py --symbols rb,hc --src /mnt/d/ds/minline
+  python3 scripts/data/build_roll_events.py
+  python3 scripts/data/build_roll_events.py --symbols rb,hc --src /mnt/d/ds/minline
 """
 
 from __future__ import annotations

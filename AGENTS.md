@@ -27,7 +27,7 @@
 4. Conventional Commits + husky：subject **不能以全大写开头**；少量大 commit（一个完整逻辑变更）；
    scope 白名单：`frontend|backend|ctp|trading|auth|infra|chat|skill|incident-report|knowledge-base`
 5. K 线时间统一 tqsdk START 约定（细节见 docs/agents/backend.md）
-6. 前端改完必须 `npx vue-tsc -b`；E2E 一律走 `bash scripts/run_e2e.sh`（容器化，勿在 frontend 容器装浏览器）
+6. 前端改完必须 `npx vue-tsc -b`；E2E 一律走 `bash scripts/test/run_e2e.sh`（容器化，勿在 frontend 容器装浏览器）
 7. **凭据只走环境，不走上下文**：密码/密钥存 gitignored 的 `.env` 或服务端（如 `trade_accounts` 表），
    使用时引用环境变量 `$VAR`（agent 只知变量名，不知值）；**禁止**将凭据写入任何 md/代码/提交，
    禁止 `cat`/`echo` 凭据值进命令输出；需要用户现场输入的凭据由用户即时提供，不得索要存档
@@ -40,6 +40,7 @@
 各角色的环境/命令真相源在其知识文件中，派发时由主 agent 指路：
 
 - 测试与回归集（R0/R1/R2/MIG）→ `docs/agents/test.md`
+- agent 工作流脚本（测试/日志/证据）→ `scripts/agent/README.md`
 - 部署/重建/巡检命令 → `docs/agents/ops.md`
 - 后端开发命令 → `docs/agents/backend.md`
 - 前端检查/E2E → `docs/agents/frontend.md`
@@ -73,7 +74,9 @@
 
 主 agent（orchestrator）分析提示词并按角色派发。派发前先看
 `docs/agents/workflow.md` 的任务分级与触发条件，以及 `docs/agents/product.md` 的「当前阶段」，
-避免重复派发已完成/进行中的工作。角色 → 项目知识文件映射：
+避免重复派发已完成/进行中的工作。所有子 agent 均须遵守
+`docs/agents/workflow.md §8.1` 的子 agent 执行纪律（工具并行、输出截断、证据落盘、
+会话生命周期）。角色 → 项目知识文件映射：
 
 | 角色 | 必读 |
 |---|---|

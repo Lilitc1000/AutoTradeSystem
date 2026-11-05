@@ -12,9 +12,9 @@ orders/trades/audit_log 行**，可重复执行（幂等）。
     #    docker compose ... exec -T -e PGPASSWORD=... db \
     #      pg_dump -U autotrade -d autotrade -Fc > /tmp/opencode/autotrade-before-p0-4.dump
     # 2) dry-run（默认）：只输出候选，不写库
-    cd /workspace/backend && PYTHONPATH=src python3 scripts/repair_legacy_duplicate_orders.py --dry-run
+    cd /workspace/backend && PYTHONPATH=src python3 scripts/repair/repair_legacy_duplicate_orders.py --dry-run
     # 3) 确认候选后执行
-    cd /workspace/backend && PYTHONPATH=src python3 scripts/repair_legacy_duplicate_orders.py --apply
+    cd /workspace/backend && PYTHONPATH=src python3 scripts/repair/repair_legacy_duplicate_orders.py --apply
 """
 
 from __future__ import annotations

@@ -53,10 +53,11 @@
 
 | 类型 | 命令 |
 |---|---|
+| 统一入口 | `bash scripts/agent/test.sh <r0/r1/r2/e2e/pytest> ...`（自动检测容器/主机，输出截断） |
 | 后端单测 | 见下方 `R0`（本表不重复命令；Windows 侧先 `export MSYS_NO_PATHCONV=1`） |
-| 前端类型检查 | `cd frontend && npx vue-tsc -b` |
+| 前端类型检查 | `bash scripts/agent/test.sh r2` |
 | 前端构建 | `cd frontend && npx vite build` |
-| 前端 E2E | `bash scripts/run_e2e.sh npx playwright test tests/e2e/<spec>.ts` |
+| 前端 E2E | `bash scripts/agent/test.sh e2e tests/e2e/<spec>.ts` |
 
 ## E2E 约束
 
@@ -84,7 +85,7 @@
 
 - `pyproject.toml` 已配置 `addopts=-q`；需要完整摘要时用 `-o addopts=""`，**不要**再叠加 `-q`。
 - 验收证据：命令/退出码、SQL、API JSON、日志、截图/trace；外部阻塞记 BLOCKED/EXEMPT，不判代码失败。
-- 命令脚本化是后续改进项；当前先按本节纪律执行，避免重复全量。
+- 命令统一走 `scripts/agent/test.sh`（见 `scripts/agent/README.md`）；脚本只固定执行方式，不改变本节纪律。
 
 ## 验收鉴权（系统 API 调用）
 
@@ -98,7 +99,7 @@ curl -s -c /tmp/ats_cookies.txt -X POST http://127.0.0.1:8000/api/auth/login \
 # 后续所有请求带 -b /tmp/ats_cookies.txt；会话文件放 /tmp，验收后删除，不进 git/上下文
 ```
 
-- E2E 一律用播种临时账号（run_e2e.sh 自动处理），不走 admin
+- E2E 一律用播种临时账号（`scripts/test/run_e2e.sh` 自动处理），不走 admin
 - **若 `.env` 未配置 `ATS_ADMIN_*`（变量为空导致 401）**：说明当前不需要 admin 级 API 验收——
   改用播种临时账号完成验收，或向主 agent/用户索取现场登录，**不要空凭据重试**
 - 普通用户权限类验收：播种临时用户后以其身份登录，不要用 admin 降权模拟
@@ -108,13 +109,14 @@ curl -s -c /tmp/ats_cookies.txt -X POST http://127.0.0.1:8000/api/auth/login \
 
 | 代号 | 内容 | 命令 |
 |---|---|---|
-| `R0` | 后端全量测试 | `ats.py exec "cd backend && PYTHONPATH=src python3 -m pytest tests -o addopts='' -q"` |
-| `R1` | 交易相关子集 | `pytest -o addopts='' -q tests/application/{test_fill_writer,test_projections,test_reconciliation,test_protective_orders,test_day_roll,test_settlement,test_order_projection,test_lock_guard,test_broker_sync,test_execution,test_strategy_runtime,test_shadow}.py tests/processes/{test_trade_gateway,test_trading_router,test_manual_order,test_order_cancel,test_protective_engine,test_strategy_core_account_binding}.py tests/infrastructure/{test_ctp_adapters,test_ctp_mapping,test_bus_order_port}.py` |
-| `R2` | 前端类型检查 + 指定 E2E | `cd frontend && npx vue-tsc -b`，再 `bash scripts/run_e2e.sh npx playwright test tests/e2e/<spec>.ts` |
+| `R0` | 后端全量测试 | `bash scripts/agent/test.sh r0` |
+| `R1` | 交易相关子集 | `bash scripts/agent/test.sh r1`（列表：`scripts/agent/regression-r1.txt`） |
+| `R2` | 前端类型检查 + 指定 E2E | `bash scripts/agent/test.sh r2`，再 `bash scripts/agent/test.sh e2e tests/e2e/<spec>.ts` |
 | `MIG` | 迁移验证 | dev 库 `alembic upgrade head && alembic current`；测试库升级；有 downgrade 则测试库验证 `downgrade -1` 后重新升级 |
 
 - 通过标准：R0/R1 = `0 failed, 0 error`（跳过用例必须列出并说明原因）；R2 = vue-tsc 退出码 0 且指定 E2E 全绿
-- **R1 维护纪律**：新增交易相关测试文件必须同步加入 R1，否则回归是假绿（已踩过）
+- **R1 维护纪律**：新增交易相关测试文件必须同步加入 `scripts/agent/regression-r1.txt`，
+  否则回归是假绿（已踩过）
 - 真实 CTP 回归（R3）：按 `docs/backlog.md` 或当期项目期文档（若存在）的必测清单执行；SimNow 时段限制见上文，非时段失败不计代码错误
 - 安全铁律：`orders`/`trades`/`audit_log` append-only，不得用 SQL 删真实数据"清理"；
   迁移前必须先备份（R-05 类证据）；外部终端与 trade_gateway 避免双会话同时下单
@@ -123,7 +125,7 @@ curl -s -c /tmp/ats_cookies.txt -X POST http://127.0.0.1:8000/api/auth/login \
 
 | 可能重复做的事 | 结论/别再试 | 日期 |
 |---|---|---|
-| 手工搭 Windows Playwright | 已容器化 `run_e2e.sh`，勿再搭 | — |
+| 手工搭 Windows Playwright | 已容器化 `scripts/test/run_e2e.sh`，勿再搭 | — |
 | E2E 后残留数据 | 清理已覆盖回测任务/成交/权益；新功能记得扩展清理逻辑 | — |
 | 非交易时段验收失败就报 bug | 先核对交易所时段（见上），改期复测 | — |
 | 按本机时间判断 SimNow 对账/今昨仓 | 7x24 SimNow 的 TradeDate/TradeTime 是虚拟交易日/时间；以柜台字段和 `reconciliation.ok` 为准 | 2026-11-04 |

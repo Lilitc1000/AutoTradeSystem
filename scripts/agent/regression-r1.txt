@@ -1,0 +1,23 @@
+# R1 交易相关回归集（每行一个 pytest 文件路径；# 开头为注释）
+# 新增交易相关测试文件必须同步本文件，否则回归是假绿。
+tests/application/test_fill_writer.py
+tests/application/test_projections.py
+tests/application/test_reconciliation.py
+tests/application/test_protective_orders.py
+tests/application/test_day_roll.py
+tests/application/test_settlement.py
+tests/application/test_order_projection.py
+tests/application/test_lock_guard.py
+tests/application/test_broker_sync.py
+tests/application/test_execution.py
+tests/application/test_strategy_runtime.py
+tests/application/test_shadow.py
+tests/processes/test_trade_gateway.py
+tests/processes/test_trading_router.py
+tests/processes/test_manual_order.py
+tests/processes/test_order_cancel.py
+tests/processes/test_protective_engine.py
+tests/processes/test_strategy_core_account_binding.py
+tests/infrastructure/test_ctp_adapters.py
+tests/infrastructure/test_ctp_mapping.py
+tests/infrastructure/test_bus_order_port.py

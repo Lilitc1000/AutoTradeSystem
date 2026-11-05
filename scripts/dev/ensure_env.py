@@ -6,7 +6,7 @@
 - 文件已存在：只补缺失键，绝不覆盖既有值
 - 密钥只落在 .gitignore 忽略的文件里，不进仓库
 
-用法：python3 scripts/ensure_env.py [--env dev]
+用法：python3 scripts/dev/ensure_env.py [--env dev]
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ REQUIRED_KEYS: dict[str, str | None] = {
 
 
 def main() -> int:
-    root = Path(__file__).resolve().parents[1]
+    root = Path(__file__).resolve().parents[2]
     env_path = root / ".devcontainer" / ".env"
     env_path.parent.mkdir(parents=True, exist_ok=True)
 

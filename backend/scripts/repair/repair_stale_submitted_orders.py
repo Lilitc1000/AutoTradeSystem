@@ -21,12 +21,12 @@
 用法（app 容器内，仓库根 /workspace）：
     # 1) dry-run（默认）
     cd /workspace/backend && PYTHONPATH=src python3 \
-      scripts/repair_stale_submitted_orders.py --account-id 318 \
+      scripts/repair/repair_stale_submitted_orders.py --account-id 318 \
       --broker-orders-json /tmp/broker-orders.json
 
     # 2) 确认候选后执行（执行前按验收规范备份 DB）
     cd /workspace/backend && PYTHONPATH=src python3 \
-      scripts/repair_stale_submitted_orders.py --account-id 318 \
+      scripts/repair/repair_stale_submitted_orders.py --account-id 318 \
       --broker-orders-json /tmp/broker-orders.json --apply --confirm-apply
 """
 

@@ -7,8 +7,8 @@
 - tqsdk 取不到 → 保留未验证
 
 用法（app 容器内，需 TQ_USER/TQ_PASS）：
-  PYTHONPATH=src python3 scripts/resolve_roll_fallbacks.py
-  PYTHONPATH=src python3 scripts/resolve_roll_fallbacks.py --symbols PF,RS --dry-run
+  PYTHONPATH=src python3 scripts/data/resolve_roll_fallbacks.py
+  PYTHONPATH=src python3 scripts/data/resolve_roll_fallbacks.py --symbols PF,RS --dry-run
 """
 
 from __future__ import annotations

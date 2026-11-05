@@ -5,8 +5,8 @@
 open=首根 open、high=区间 max、low=区间 min、close=末根 close、volume=求和。
 
 用法：
-    python3 scripts/build_intervals.py                 # 全品种
-    python3 scripts/build_intervals.py --symbols rb,i  # 指定品种
+    python3 scripts/data/build_intervals.py                 # 全品种
+    python3 scripts/data/build_intervals.py --symbols rb,i  # 指定品种
 """
 
 from __future__ import annotations
@@ -107,7 +107,11 @@ def build_symbol(symbol: str, replace: bool = False) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description="从 1m 直接生成所有周期 K 线（3m/5m/15m/30m/60m/4h）")
     parser.add_argument("--symbols", default="", help="逗号分隔品种（默认全品种）")
-    parser.add_argument("--replace", action="store_true", help="整文件替换（不与现有合并）——1m 时间约定修正后重建必须使用")
+    parser.add_argument(
+        "--replace",
+        action="store_true",
+        help="整文件替换（不与现有合并）——1m 时间约定修正后重建必须使用",
+    )
     args = parser.parse_args()
     symbols = [s for s in args.symbols.split(",") if s] or known_symbols()
     total = 0

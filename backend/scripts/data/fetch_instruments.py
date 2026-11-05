@@ -2,7 +2,7 @@
 """生成品种目录（全市场品种 + 合约元数据）→ instrument_catalog.json
 
 用法（容器内）：
-    python scripts/fetch_instruments.py
+    python scripts/data/fetch_instruments.py
 
 数据来源：
 - 品种清单（代码/名称/交易所）：新浪主力连续列表（akshare futures_display_main_sina）

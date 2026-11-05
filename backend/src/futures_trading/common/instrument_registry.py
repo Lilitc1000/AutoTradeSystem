@@ -35,7 +35,7 @@ _SPECS: dict[str, tuple[str, Exchange, Decimal, Decimal, Decimal]] = {
 
 
 def _load_catalog() -> dict[str, dict[str, str]]:
-    """加载全市场品种目录（scripts/fetch_instruments.py 生成，覆盖 80+ 品种）。
+    """加载全市场品种目录（scripts/data/fetch_instruments.py 生成，覆盖 80+ 品种）。
 
     目录缺失/损坏不影响内置品种——返回空表即可（内置 _SPECS 仍是真相源的兜底）。
     """
@@ -85,7 +85,7 @@ def get_instrument(symbol: str, contract: str | None = None) -> Instrument:
     if spec is None:
         raise KeyError(
             f"品种 {symbol} 无元数据（已支持 {len(_SPECS) + len(_CATALOG)} 个）；"
-            "请先运行 scripts/fetch_instruments.py 生成品种目录"
+            "请先运行 scripts/data/fetch_instruments.py 生成品种目录"
         )
     name, exchange, multiplier, tick_size, margin_rate = spec
     return Instrument(

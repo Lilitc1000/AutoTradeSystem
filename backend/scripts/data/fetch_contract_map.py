@@ -6,8 +6,8 @@
   {"rb": {"2026-01-05": "rb2605", ...}, ...}
 
 用法（容器内，需 TQ_USER/TQ_PASS）：
-  PYTHONPATH=src python3 scripts/fetch_contract_map.py --days 800
-  PYTHONPATH=src python3 scripts/fetch_contract_map.py --symbols rb,hc --days 2000
+  PYTHONPATH=src python3 scripts/data/fetch_contract_map.py --days 800
+  PYTHONPATH=src python3 scripts/data/fetch_contract_map.py --symbols rb,hc --days 2000
 """
 
 from __future__ import annotations

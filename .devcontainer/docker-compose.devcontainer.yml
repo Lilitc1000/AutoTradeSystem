@@ -7,7 +7,7 @@
 #
 # 启动（一次性，在 WSL 终端执行）：
 #   cd /home/autotoll/repos/AutoTradeSystem
-#   python3 scripts/ensure_env.py --env dev
+#   python3 scripts/dev/ensure_env.py --env dev
 #   docker compose -f .devcontainer/docker-compose.devcontainer.yml up -d --build
 #
 # 端口：2223=SSH(ats.py)  8000=api_dashboard  8673=frontend(M3)  5432=PG  6379=Redis
@@ -192,8 +192,8 @@ services:
     environment:
       TZ: Asia/Shanghai
       POSTGRES_USER: ${POSTGRES_USER:-autotrade}
-      # 密码来自 .devcontainer/.env（scripts/ensure_env.py 生成）；缺失即报错，防止空密码初始化数据卷
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?缺少 POSTGRES_PASSWORD —— 先运行 python3 scripts/ensure_env.py --env dev}
+      # 密码来自 .devcontainer/.env（scripts/dev/ensure_env.py 生成）；缺失即报错，防止空密码初始化数据卷
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?缺少 POSTGRES_PASSWORD —— 先运行 python3 scripts/dev/ensure_env.py --env dev}
       POSTGRES_DB: ${POSTGRES_DB:-autotrade}
     ports:
       - "5432:5432"
@@ -212,7 +212,7 @@ services:
       - TZ=Asia/Shanghai
     ports:
       - "6379:6379"
-    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?缺少 REDIS_PASSWORD —— 先运行 python3 scripts/ensure_env.py --env dev}", "--appendonly", "yes"]
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?缺少 REDIS_PASSWORD —— 先运行 python3 scripts/dev/ensure_env.py --env dev}", "--appendonly", "yes"]
     volumes:
       - redis_data:/data
     healthcheck:

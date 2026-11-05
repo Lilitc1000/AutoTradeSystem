@@ -41,7 +41,7 @@
 ## 必守约定
 
 - 改完必须 `npx vue-tsc -b`（package.json `type: module`，临时脚本用 `.cjs`）
-- E2E 容器化：`bash scripts/run_e2e.sh npx playwright test tests/e2e/<spec>.ts`；
+- E2E 容器化：`bash scripts/test/run_e2e.sh npx playwright test tests/e2e/<spec>.ts`；
   **不要**在 frontend 容器装 Chromium（重建即丢、污染开发容器）
 - 对接/调用后端接口前，先核对 API 契约真相源：`http://127.0.0.1:8000/docs` 或 `/openapi.json`
   （本文件与 backend.md 的接口摘要是索引，不是契约）；发现摘要与实际不符，按 AGENTS.md #8
@@ -71,7 +71,7 @@
 | 可能重复做的事 | 结论/别再试 | 日期 |
 |---|---|---|
 | 又去改前端悬停价格错位 | 已用 convertFromPixel 修好并验证，勿改回手工换算 | — |
-| 手工搭 Windows Playwright | 已容器化 `run_e2e.sh`（自动临时账号），勿再搭 | — |
+| 手工搭 Windows Playwright | 已容器化 `scripts/test/run_e2e.sh`（自动临时账号），勿再搭 | — |
 | frontend 容器访问 Vite 403 | Host 校验所致；E2E 走独立 e2e 容器，Vite 已允许 frontend Host | — |
 | 无 activeId 时省略 `account_id` | 后端缺省是"本人全部账号"，admin 是全部账号；无 `activeId` 时必须显式禁用交易请求或走空态 | 2026-11-04 |
 | 在 HomeView 用前端行情自算持仓浮盈/保证金并当权威 | 后端 `summary`/柜台 `PositionProfit`/`CurrMargin` 才是权威；自算还必须同步刷新行情 | 2026-11-04 |

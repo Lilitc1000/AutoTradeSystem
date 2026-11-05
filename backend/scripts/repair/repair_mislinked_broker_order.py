@@ -19,12 +19,12 @@
 
 用法（app 容器内）：
     cd /workspace/backend && PYTHONPATH=src python3 \
-      scripts/repair_mislinked_broker_order.py \
+      scripts/repair/repair_mislinked_broker_order.py \
       --order-id manual-e0cd791ef3feecc4374c1a62
 
     # 确认 dry-run 输出后执行（示例；执行前先按验收规范备份 DEV 库）：
     cd /workspace/backend && PYTHONPATH=src python3 \
-      scripts/repair_mislinked_broker_order.py \
+      scripts/repair/repair_mislinked_broker_order.py \
       --order-id manual-e0cd791ef3feecc4374c1a62 --apply \
       --confirm-order-id manual-e0cd791ef3feecc4374c1a62 \
       --expect-order-ref 794360016 --expect-front-id 1 \
