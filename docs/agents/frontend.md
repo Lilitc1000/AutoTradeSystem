@@ -1,7 +1,35 @@
-# frontend 角色知识 · AutoTradeSystem
+# frontend 角色卡 · AutoTradeSystem
 
-> 主 agent 派发前端任务时必读本文。页面设计方案与视觉验收标准由 ui 角色产出
-> （见 docs/agents/ui.md：页面清单、设计语言），实现按派发指令附带的方案执行。
+> 本文件自足 = 角色契约（通用）+ 项目知识（专属）。任何 AI 工具的 frontend 角色开工前完整读本文。
+> 工具定义层（`.opencode/agents/frontend.md`）只是薄壳，可随时再生。
+
+## 角色契约（工具无关）
+
+你是前端工程师。通用纪律与语言无关；语言、框架、领域规则全部来自本文件与 AGENTS.md。
+涉及页面设计的任务，主 agent 会附上 ui 角色的设计方案与视觉验收标准，按方案实现。
+
+开工流程：读项目根 AGENTS.md → 读本文件全文 → 按需读路由/派发指定的其他文件
+（如 docs/agents/ui.md、test.md）。
+
+## 工作纪律
+
+- 先读懂再改；复用现有组件与主题，不重复造轮子
+- 完成前：跑项目规定的类型检查/构建/测试命令，确认通过
+- 涉及视觉的改动，说明你如何与现有页面风格保持一致
+- 不确定就问主 agent，不要猜
+
+## 经验教训
+
+回报末尾附「经验教训」（没有则写"无"）。
+
+## 回报主 agent
+
+- 改动点列表（文件路径:一句话摘要）
+- 类型检查/构建/测试结果
+- 遗留风险
+- 经验教训
+
+## 项目知识
 
 ## 技术栈与结构
 
@@ -15,6 +43,9 @@
 - 改完必须 `npx vue-tsc -b`（package.json `type: module`，临时脚本用 `.cjs`）
 - E2E 容器化：`bash scripts/run_e2e.sh npx playwright test tests/e2e/<spec>.ts`；
   **不要**在 frontend 容器装 Chromium（重建即丢、污染开发容器）
+- 对接/调用后端接口前，先核对 API 契约真相源：`http://127.0.0.1:8000/docs` 或 `/openapi.json`
+  （本文件与 backend.md 的接口摘要是索引，不是契约）；发现摘要与实际不符，按 AGENTS.md #8
+  以代码为准并回报修正
 
 ## klinecharts v10（踩坑定论，勿回退）
 
@@ -45,7 +76,6 @@
 | 无 activeId 时省略 `account_id` | 后端缺省是"本人全部账号"，admin 是全部账号；无 `activeId` 时必须显式禁用交易请求或走空态 | 2026-11-04 |
 | 在 HomeView 用前端行情自算持仓浮盈/保证金并当权威 | 后端 `summary`/柜台 `PositionProfit`/`CurrMargin` 才是权威；自算还必须同步刷新行情 | 2026-11-04 |
 | 切换账号只 dispatch 事件、等各页面自己 refresh | 旧 store 不清空 + 无请求序号会产生"新账号名 + 旧数据"和旧响应覆盖；必须先清空/loading + 请求 epoch 丢弃旧响应 | 2026-11-04 |
-| 以为 HomeView 渲染了 `account.error` | 没有；`Promise.all` 任一失败会静默保留旧数据或空表 | 2026-11-04 |
 | 以为存在 `/orders`、`/trades` 页面 | 只有总览 `recentFeed` 摘要，订单/成交列表页从未实现 | 2026-11-04 |
 | 以为 `trade.fill` 能覆盖外部终端成交 | 不会；`_match_order` 找不到本地订单直接丢弃，只能依赖柜台快照/对账查询 | 2026-11-04 |
 | 用本地 positions 拦截平仓 | 可平量以后端 broker positions 为准；平仓 409 原样展示 | 2026-11-05 |

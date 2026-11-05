@@ -38,3 +38,6 @@ frontend/dist/
 frontend/node_modules/
 frontend/dist/
 *.tsbuildinfo
+
+# AI 工具本地配置层（薄壳可随时再生，资产在 docs/agents/）
+.opencode/

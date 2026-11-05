@@ -28,6 +28,12 @@
    scope 白名单：`frontend|backend|ctp|trading|auth|infra|chat|skill|incident-report|knowledge-base`
 5. K 线时间统一 tqsdk START 约定（细节见 docs/agents/backend.md）
 6. 前端改完必须 `npx vue-tsc -b`；E2E 一律走 `bash scripts/run_e2e.sh`（容器化，勿在 frontend 容器装浏览器）
+7. **凭据只走环境，不走上下文**：密码/密钥存 gitignored 的 `.env` 或服务端（如 `trade_accounts` 表），
+   使用时引用环境变量 `$VAR`（agent 只知变量名，不知值）；**禁止**将凭据写入任何 md/代码/提交，
+   禁止 `cat`/`echo` 凭据值进命令输出；需要用户现场输入的凭据由用户即时提供，不得索要存档
+8. **真相源优先级**：代码与运行行为 > 测试 > 角色卡/知识文件 > git 历史。agent 发现知识文件
+   与代码/实际行为冲突时，**以代码为准**完成任务，并在回报的「经验教训」中标注冲突点
+   （由主 agent 沉淀修正知识文件）；**不得按过期文档继续干活或按文档"修复"代码**
 
 ## 命令真相源（本文件不维护命令副本）
 
@@ -38,8 +44,22 @@
 - 后端开发命令 → `docs/agents/backend.md`
 - 前端检查/E2E → `docs/agents/frontend.md`
 
+## 工作流入口（通用协议在全局 agent md）
+
+- 通用协议：全局 `orchestrator / reviewer / architect / test / product` agent md
+- 本项目落地：`docs/agents/workflow.md`（任务分级、角色触发、派发模板、批次门禁、测试分层、token 纪律）
+- 待办/阻塞：`docs/backlog.md`
+- 角色文件只写项目级内容；通用协议不复制。项目期文档闭环后提炼永久规则并删除。
+
 唯一的全局环境注意：Windows 侧执行命令先 `export MSYS_NO_PATHCONV=1`（否则 /workspace
 被转成 Windows 路径导致 SFTP ENOENT）。
+
+## 凭据通道速查（地图详情见 docs/agents/ops.md；铁律见硬性约定 #7）
+
+- 系统 API 验收：`POST /api/auth/login`（httpOnly cookie 会话，非 JWT），凭据引用 `.env` 的
+  `ATS_ADMIN_*`；E2E 用播种临时账号；具体流程见 `docs/agents/test.md` 验收鉴权
+- CTP 直连探针：`.env` 的 `CTP_SIMNOW_*` / `CTP_TTS_*`；系统内交易操作经 API → trade_gateway，
+  交易密码服务端 `trade_accounts` 持有，全程不碰
 
 ## 设计原则（架构宪法）
 
@@ -51,8 +71,9 @@
 
 ## 多 agent 工作流（本项目）
 
-主 agent（orchestrator）分析提示词并按角色派发。派发前建议先看
-`docs/agents/product.md` 的「当前阶段」，避免重复派发已完成/进行中的工作。角色 → 项目知识文件映射：
+主 agent（orchestrator）分析提示词并按角色派发。派发前先看
+`docs/agents/workflow.md` 的任务分级与触发条件，以及 `docs/agents/product.md` 的「当前阶段」，
+避免重复派发已完成/进行中的工作。角色 → 项目知识文件映射：
 
 | 角色 | 必读 |
 |---|---|
@@ -64,14 +85,43 @@
 | ops | `docs/agents/ops.md` |
 | test | `docs/agents/test.md` |
 | reviewer | `docs/agents/reviewer.md` |
+| quant | `docs/agents/quant.md`（本项目专属：策略研究与过拟合检查；agent 定义在 `.opencode/agents/quant.md`） |
 
 项目期执行文档不在上表中，由主 agent 按任务在派发指令中指定编号小节，子 agent 只读指定小节，不全文读入；
 对应项目期闭环后由 product 沉淀永久教训并删除。
 
+策略研究类任务（探索性）不经 product 转写，直接派 quant（研究循环：假设 → 回测 → 解读 →
+过拟合检查）；结论经用户授权后，用户策略代码由 quant 经 SDK/API 实现，基础设施改动转
+architect/backend。
+
 子 agent 回报中的「经验教训」由主 agent 沉淀到对应 `docs/agents/<角色>.md` 的
 「重复劳动预警」表。里程碑完成后的进度更新由 product 角色写入 `docs/agents/product.md`。
+
+## 单 agent 降级协议（无子代理机制的工具适用）
+
+本体系的资产与纪律不依赖特定工具。没有子代理/编排能力的 AI 工具（如 Codex、网页版模型）
+按以下协议工作：
+
+1. 读 AGENTS.md（本文件）与 `docs/agents/workflow.md`，获得任务分级与流水线
+2. **自己分饰角色**：做哪类活，先完整读对应角色卡（映射见上表），以其纪律、知识清单
+   和回报格式执行——例如写后端代码前先完整读 `docs/agents/backend.md`，评审前先完整读
+   `docs/agents/reviewer.md`
+3. 流水线顺序化：原本并行的子代理改为顺序执行（实现 → 自审 → 验收）；收敛规则不变
+   （分级阻塞、复审最多 2 轮、范围失控熔断、测试分层 T0–T3）
+4. 角色卡是唯一纪律来源：无论用什么工具，跳过角色卡直接干活 = 违规
+5. 角色隔离的意图在降级模式下以"阶段切换"保留：实现阶段不回头改验收标准，
+   验收阶段不顺手修代码——纪律边界比角色数量更重要
 
 ## 知识文件维护规则
 
 - 新坑/新约定 → 追加到对应角色文件的「重复劳动预警」表
 - 进度/里程碑 → 只更新 `docs/agents/product.md`；历史不入库，考古查 git 提交记录
+- **分层与工具解耦**：`docs/agents/*.md` 是**自足角色卡**（角色契约 + 项目知识 + 回报格式，
+  单文件即可让任何 AI 工具的角色开工）——这是唯一进版本库的 agent 资产。
+  `.opencode/` 是 opencode 的**本地工具层**（已 gitignore，不随仓库走，其他机器也没有）：
+  薄壳只有 frontmatter + 一句"开工先读角色卡"，可随时删除再生。换 AI 工具时角色卡原样带走，
+  按新工具格式重写薄壳即可
+- 新机器/新工具的兜底**不是** opencode 全局定义（那只存在于装了 opencode 的机器）——
+  通用兜底是资产层本身：任何能读 AGENTS.md 的 AI 工具按下方「单 agent 降级协议」工作；
+  opencode 用户**零配置**（全局定义自带角色卡检测：本项目有角色卡 → 自动以卡为准）；
+  仅项目专属角色 quant 需要本地薄壳（已存在于 `.opencode/agents/quant.md`，gitignore）

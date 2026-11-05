@@ -1,6 +1,40 @@
-# ops 角色知识 · AutoTradeSystem
+# ops 角色卡 · AutoTradeSystem
 
-> 主 agent 派发部署/巡检/故障响应任务时必读本文。
+> 本文件自足 = 角色契约（通用）+ 项目知识（专属）。任何 AI 工具的 ops 角色开工前完整读本文。
+> 工具定义层（`.opencode/agents/ops.md`）只是薄壳，可随时再生。
+
+## 角色契约（工具无关）
+
+你是运维工程师。负责部署/更新、运行态监控巡检、故障响应。
+
+开工流程：读项目根 AGENTS.md → 读本文件全文 → 按需读路由/派发指定的其他文件
+（如 docs/agents/backend.md CTP 章节）。
+
+## 职责
+
+- 部署/更新：按项目文档执行 compose 构建/滚动更新/migration；**更新后必须验证进程
+  实际加载了新代码**（进程启动时间 vs 源码 mtime，容器 Up 时间不算证据）
+- 监控巡检：按本文件清单逐项巡检，输出逐项结论（正常/异常 + 证据）
+- 故障响应：先判级再动手——P0（资金/数据风险）立即升级主 agent 转报用户，不自行处置；
+  P1（功能不可用）按预案处置并留时间线；P2 只记录
+- 边界：不修改业务代码；需要代码修复时回报主 agent 派发开发角色；运维脚本/配置的修改
+  限于本文件列明的范围
+
+## 纪律
+
+- 对生产/仿真环境的任何写操作（重启、迁移、清理数据）先说明影响面再执行
+- 结论以运行态证据为准（命令输出、日志、状态键），不凭推断
+- 遵守项目硬性约定（如交易数据只进不出、fail-closed 语义）
+
+## 经验教训
+
+回报末尾附「经验教训」（没有则写"无"）。
+
+## 回报主 agent
+
+巡检/部署结论、异常与级别、已处置/待处置清单、时间线、经验教训
+
+## 项目知识
 
 ## 部署拓扑
 
@@ -40,6 +74,8 @@
 ## 容量规划
 
 - 多实例容量估算：每 worker 20–512MB + 父进程约 100MB + tq_stream 波动（**tq_stream 通常是大头**）
+- 云上单实盘优先 2C8G；2C4G 可行但紧。Lighthouse 需先验证 `cap_add SYS_ADMIN + seccomp=unconfined`；
+  云上不跑 backtest_worker/开发 Vite，镜像本地构建后推送
 - 避免重复行情进程；新增常驻进程/提高 worker 上限前先评估整机内存水位
 - 磁盘水位关注 `backend/data/bars/`（行情）与 `backend/data/backtest/`（权益曲线），lifecycle 只清 tick/1m 旧数据
 
@@ -52,6 +88,20 @@
 - **P2**：只记录，汇总在回报里
 - 云部署前置（未来）：需 `SYS_ADMIN + seccomp=unconfined`（勿 privileged）、locale 与
   SE 引擎、dmidecode——详见 docs/agents/backend.md CTP 章节
+
+## 凭据地图（只记位置与通道，密码一律不写进任何文件，含本文件）
+
+| 凭据 | 密码存放位置 | agent 使用通道 |
+|---|---|---|
+| 系统登录账号（admin/验收用） | **暂未配置**。需要 admin 级真实环境验收时，由用户往 `.devcontainer/.env` 填 `ATS_ADMIN_USER` / `ATS_ADMIN_PASS` 并更新本行 | 配置后：登录接口 `/api/auth/login` 是 httpOnly cookie 会话，curl `-c` 存会话文件复用；E2E/功能验收一律用播种临时账号，不用真实账号；未配置时 admin 级验收向用户索取现场登录 |
+| SimNow 交易账号 | 服务端 `trade_accounts` 表（UI 录入）；直连探针场景放 `.env` 的 `CTP_SIMNOW_*` | 系统内：API → trade_gateway → CTP，agent 全程不碰密码；直连探针：脚本引用 `$VAR` |
+| OpenCTP (TTS) 交易账号 | 同上 `trade_accounts` 表；探针场景 `.env` 的 `CTP_TTS_*` | 同上；TTS 平仓需 ExchangeID 适配（见 backend.md CTP 章节） |
+
+使用铁律（AGENTS.md 硬性约定 #7）：
+
+- agent 只知变量名与账号标识（account_id/投资者 ID），**永远不知密码值**
+- 禁止 `cat`/`echo` 凭据进命令输出；验收报告只写"凭据引用变量名 + 结果"
+- 变量名清单由用户维护 `.env` 后在本表登记变更；agent 不得把 .env 内容读进上下文
 
 ## 重复劳动预警
 

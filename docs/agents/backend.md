@@ -1,7 +1,34 @@
-# backend 角色知识 · AutoTradeSystem
+# backend 角色卡 · AutoTradeSystem
 
-> 主 agent 派发后端任务时必读本文。本文件自足：操作性内容全部在此，
-> 决策历史在 git 提交记录中（原 PROJECT.md 已归档移除），不作为操作依据。
+> 本文件自足 = 角色契约（通用）+ 项目知识（专属）。任何 AI 工具的 backend 角色开工前完整读本文。
+> 工具定义层（`.opencode/agents/backend.md`）只是薄壳，可随时再生。
+
+## 角色契约（工具无关）
+
+你是后端工程师。通用纪律与语言无关；语言、框架、领域规则全部来自本文件与 AGENTS.md。
+
+开工流程：读项目根 AGENTS.md → 读本文件全文（命令真相源、坑与预警都在此）→
+按需读路由/派发指定的其他文件（如 docs/agents/ops.md、test.md）。
+
+## 工作纪律
+
+- 先读懂再改：改动前先看相关代码与预警表，确认不是在重复踩坑
+- 改动最小化：不做任务之外的"顺手优化"
+- 完成前：跑项目规定的后端测试命令（见 `docs/agents/test.md` 回归集），确认通过
+- 不确定就问主 agent，不要猜
+
+## 经验教训
+
+回报末尾附「经验教训」：新踩的坑、新约定、被驳回的原因（没有则写"无"）。
+
+## 回报主 agent
+
+- 改动点列表（文件路径:一句话摘要）
+- 测试命令与结果
+- 遗留风险
+- 经验教训
+
+## 项目知识
 
 ## 仓库结构（backend）
 
@@ -15,15 +42,25 @@ backend/src/futures_trading/
 ├── processes/          # md_gateway / tq_stream / maintenance / strategy_core / api_dashboard
 ```
 
+## API 契约真相源
+
+- 前后端接口契约的真相源 = api_dashboard 运行时的 OpenAPI：`http://127.0.0.1:8000/docs`
+  （交互式）或 `/openapi.json`（schema）；本文件与 frontend.md 的接口摘要只是索引，**不作契约依据**
+- 改接口（路径/参数/响应结构/语义）后：前后端都先核对最新 schema，再同步更新调用方；
+  角色卡摘要与实际不符时按 AGENTS.md 硬性约定 #8 处理（以代码为准 + 回报修正）
+
 ## 环境与命令
+
+- 直连 CTP 探针/验收的凭据通道见 `docs/agents/ops.md` 凭据地图；系统 API 鉴权流程（httpOnly
+  cookie 会话）见 `docs/agents/test.md` 验收鉴权
 
 - 开发容器 app（SSH 2223，/workspace 挂载仓库）+ db + redis；进程容器 8 个：
   md_gateway / tq_stream / maintenance / strategy_core / backtest_worker / api_dashboard / frontend / trade_gateway
 - 容器内地址：PostgreSQL `db:5432`（宿主 127.0.0.1:5432）、Redis `redis:6379`（宿主 6379）、
   api_dashboard `app:8000`（宿主 8000）、前端 `frontend:8673`（宿主 8673）
-- 一次性启动：`cd /home/autotoll/repos/AutoTradeSystem && python3 scripts/ensure_env.py --env dev && docker compose -f .devcontainer/docker-compose.devcontainer.yml up -d --build`
+- 启动/重建/巡检：见 `docs/agents/ops.md`（本文件不复制部署命令）
 - Windows 侧执行命令：先 `export MSYS_NO_PATHCONV=1`，再用 `ats.py exec`（见 AGENTS.md）
-- 后端测试：`ats.py exec "cd backend && PYTHONPATH=src python3 -m pytest tests -q"`
+- 后端测试：见 `docs/agents/test.md` 的 `R0`（命令真相源；本文件不复制）
 
 ## Windows/WSL 开发环境坑
 
@@ -89,8 +126,9 @@ backend/src/futures_trading/
 - PyPI 包 `openctp-ctp`（模块 `openctp_ctp`）；import 需 locale，已二进制 patch（`backend/scripts/ctp_probe/patch_gbk.sh`）；升级 openctp 必须重验 patch
 - **Python 必须 3.12**：3.13 下 SWIG `CreateFtdcTraderApi` 30–50% 概率 -11（2026-11-01 定位，勿再怀疑 WSL2/账号/前置）
 - SimNow 前置：仿真 `182.254.243.31:30011/30001`，7x24 `40011/40001`；7x24 前置只在 16:00–次日 09:00 服务，4097 多为此因
+- SimNow 7x24 = 回放行情 + 模拟撮合；仿真前置 = 实时行情。两套持仓/委托账本独立，不能当同一份；切换后先查柜台
 - SimNow AuthCode 必须填 `0000000000000000`
-- OpenCTP TTS：需换 TTS 版 .so（`tts_6.7.11.zip` 替换 `openctp_ctp.libs/libthost*_se-*.so`）；TTS 平仓需补 `ExchangeID`；混合 SimNow+TTS 需独立 provider/镜像（未部署）
+- OpenCTP TTS：仅测试用途，不生产化；需换 TTS 版 .so（`tts_6.7.11.zip` 替换 `openctp_ctp.libs/libthost*_se-*.so`）；TTS 平仓需补 `ExchangeID`；平仓 1009 未闭环（单会话/持仓冻结/字段对照排查）
 - MARKET 单语义必须落为 LIMIT 追价（SHFE/SimNow 不支持市价）；OrderRef 用会话内递增数字；OnRtnOrder 状态 3/5 是过渡回报不能直接置 CANCELLED；持仓查询字段是 `PosiDirection`
 - 成交时间：CTP TradeTime 是北京时间，FillWriter 已按 Asia/Shanghai→UTC，勿直接贴 UTC
 - 手动单幂等键每次请求生成 UUID（旧实现同合约/方向/开平会撞键丢单）
@@ -151,6 +189,15 @@ backend/src/futures_trading/
 - 回测/影子运行时成交后注册本地保护单，按执行 bar 的 high/low 触发，写入回测 trade_log
 - 管理页 `/protective-orders`；保护单触发时 CTP 持仓查询瞬时 0 做 3 次重试防误判
 
+## 交易账本不变量（Wave 1/2 固化）
+
+- `trade.fill.quantity` 是本笔成交量，`filled_quantity` 是订单累计量；`trades.quantity` 只落本笔。
+- 订单身份用 `FrontID+SessionID+OrderRef` 三件套；禁止用 `order_id[-12:]` 对账/撤单。
+- 订单生命周期由 trade_gateway 投影落库；FillWriter 只补成交量/均价/状态，不覆盖委托量。
+- `account_id` 全链路（订单/成交/日切/结算/策略恢复/对账状态）；`equity=Balance`，`available=Available`。
+- 保护单数量 = 父单累计成交量 − 本单已平量；对账失败只阻断新开仓，不阻断保护单/只减仓。
+- 7x24 SimNow 虚拟交易日：今昨仓展示以柜台快照为准，本地投影差异只告警不阻断。
+
 ## 重复劳动预警
 
 | 可能重复做的事 | 结论/别再试 | 日期 |
@@ -164,33 +211,22 @@ backend/src/futures_trading/
 | 排查 parquet PermissionError | 已用临时文件 + os.replace 原子写根治 | — |
 | 问该用哪种 K 线时间标准 | tqsdk START，全链路一致 | — |
 | 查 SimNow 认证失败 63 | 先看 AuthCode 是否为 16 个 0 | — |
-| 查第二笔人工单没反应 | 幂等键已改每次 UUID | — |
-| 查成交时间差 8 小时 | CTP TradeTime 北京时间，FillWriter 已转 UTC | — |
 | 休市时 md_gateway 4097 刷屏 | 已加时段门控；OpenCTP 7x24 可设 `CTP_MD_SESSION_GATE=0` | — |
 | 想 TTS 账号直连当前镜像 | 当前镜像仍是官方 CTP .so，TTS 需独立 .so/镜像 | — |
 | TDX glob 前缀污染 | `47#T*` 会命中 TF/TL/TS，按品种精确过滤 | — |
 | pd.to_datetime 报错 | 需 year/month/day/hour/minute 列名 | — |
-| 把 `trade.fill.filled_quantity` 当本笔成交量 | 它是订单累计成交量；本笔是 `quantity`。FillWriter/沙箱 FillOrder/策略 `_apply_fills` 当前都取错 | 2026-11-04 |
-| 用 `order_id[-12:]` 当 CTP `OrderRef` 对账 | `order_id` 是 instance+24 位 hash，`OrderRef` 是会话递增数字（≤9 位），永不匹配；订单表必须存真实 OrderRef/FrontID/SessionID | 2026-11-04 |
-| 认为 `trade.order.status` 会落库 | 不会，只发 Redis；本地 orders 只在成交时由 FillWriter 写入，撤单/拒单/挂单缺失 | 2026-11-04 |
-| 认为对账失败只阻断开仓 | 保护单也被 `session.reconciled` 门控，止损/止盈会一起停 | 2026-11-04 |
-| 以为 `position_snapshot` 是独立查询通道 | 与 `_consume` 共用 `_mp_queue`；`POSITION` 消息会被消费协程取走并丢弃，不能作为稳定持仓来源 | 2026-11-04 |
-| 以为 `project_trades` 会按 `offset` 平今/平昨 | 忽略 offset，平仓先扣昨仓；SHFE 平今投影会与柜台相反 | 2026-11-04 |
-| 以为结算/日切/策略恢复按账号隔离 | `settlement._local_positions`、`day_roll`、`load_runtime_payload` 都不带 `account_id`，多账号会混算 | 2026-11-04 |
-| 以为结算快照的 `equity` 是客户权益 | 实际取 `Available`（可用资金），`Balance` 才接近权益 | 2026-11-04 |
-| 以为测试库隔离就能隔离 CTP 风险 | PG 测试库隔离，但真实报单会进同一 SimNow 账户；系统没有测试单标记 | 2026-11-04 |
-| 想靠 Redis AOF 救 pub/sub 丢单 | pub/sub 无回放语义，AOF 不补齐订阅者停机期间的消息 | 2026-11-04 |
-| 用 SimNow 7x24 的 TradeDate 分今昨仓 | 它是虚拟交易日（可能 20261102 而实际 11-04）；今昨仓不一致只降级 warning，总持仓不一致才阻断对账 | 2026-11-04 |
-| 用 `_chase_price` 处理用户 LIMIT 单 | LIMIT 必须原价提交，只有 MARKET/OPPONENT/LAST 才追价；否则挂单验收永远构造不出来 | 2026-11-04 |
-| 认为 `signal_id` 超长只是字段问题 | 提交投影 INSERT 失败会连带丢 OrderRef/挂单状态/撤单三件套；写入点必须按列宽截断 | 2026-11-04 |
-| 用业务键关联无 OrderRef 的外部订单 | 只允许活动单 + 时间可验证 + 无三件套；历史 FILLED/CANCELLED 回填三件套会误关联 | 2026-11-04 |
-| 用单一 `now` 重放历史 trades 判今昨仓 | 必须按成交所属交易日滚动 today→yesterday；否则跨日重放必出虚假持仓 | 2026-11-04 |
-| 保护单数量用账户/实例总持仓做锚 | 本单剩余 = 父单累计成交量 − 本单已平量；总持仓差只能做 sanity check | 2026-11-04 |
-| 只在保护单侧检查 `resync_complete` | Router/周期对账必须一起门控；否则 resync 失败后周期对账会错误放行新开仓 | 2026-11-04 |
 | 认为 CTP `OrderStatus=5` 都一样 | 实时回报 5 可能是过渡；撤单终态需 `pending_cancel` 或 ReqQryOrder 快照 `5/3` 判定 | 2026-11-04 |
-| R1 只跑旧文件集 | 新增 broker_sync/execution/order_projection/lock_guard 测试必须加入 R1，否则回归是假绿 | 2026-11-04 |
+| R1 只跑旧文件集 | 新增交易测试必须加入 R1，否则回归是假绿 | 2026-11-04 |
 | 给 `_TRADE_FIELDS` 加 Commission 想获得逐笔手续费 | `CThostFtdcTradeField` 无 Commission 属性；逐笔不可得，只能用资金账户汇总/结算单核对 | 2026-11-05 |
 | 看容器 Up 时间判断新代码已加载 | 必须对比进程启动时间与源码 mtime；旧进程会打旧日志/旧逻辑 | 2026-11-05 |
 | 平仓前只检查 `broker_positions.ok` | 还要检查 `checked_at` 新鲜度（180s）和账号级 reconcile 键；否则对账失败后 180s 内 fail-open | 2026-11-05 |
 | 策略实例每批重新取激活账号 | 启动时绑定一次；运行中切换账号必须 STOPPED + P0 RiskEvent，避免旧持仓订单发到新账号 | 2026-11-05 |
 | 唯一键加 account_id 后忽略 NULL | PostgreSQL NULL 不冲突；需部分唯一索引 + IntegrityError 处理 | 2026-11-05 |
+| 用业务键关联无 OrderRef 的外部订单 | 只允许活动单 + 时间可验证 + 无三件套；历史终态回填三件套会误关联 | 2026-11-04 |
+| 用单一 `now` 重放历史 trades 判今昨仓 | 必须按成交所属交易日滚动 today→yesterday；否则跨日重放必出虚假持仓 | 2026-11-04 |
+| 保护单数量用账户/实例总持仓做锚 | 本单剩余 = 父单累计成交量 − 本单已平量；总持仓差只能做 sanity check | 2026-11-04 |
+| 只在保护单侧检查 `resync_complete` | Router/周期对账必须一起门控；否则 resync 失败后周期对账会错误放行新开仓 | 2026-11-04 |
+| 以为测试库隔离就能隔离 CTP 风险 | PG 测试库隔离，但真实报单会进同一 SimNow 账户；系统没有测试单标记 | 2026-11-04 |
+| 想靠 Redis AOF 救 pub/sub 丢单 | pub/sub 无回放语义，AOF 不补齐订阅者停机期间的消息 | 2026-11-04 |
+| 用 SimNow 7x24 的 TradeDate 分今昨仓 | 它是虚拟交易日；今昨仓不一致只降级 warning，总持仓不一致才阻断对账 | 2026-11-04 |
+| 用 `_chase_price` 处理用户 LIMIT 单 | LIMIT 必须原价提交，只有 MARKET/OPPONENT/LAST 才追价 | 2026-11-04 |
