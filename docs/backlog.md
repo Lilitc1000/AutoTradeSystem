@@ -100,11 +100,11 @@
 |---|---|---|---|---|---|---|
 | F-01 | 详情页平仓只平多 | 平仓按当前持仓方向选择平多/平空，空头有可用平仓入口 | 非目标：不改下单面板整体布局；依赖：平仓接口已支持 direction/offset | 建立空头持仓后，详情页平仓提交 `direction=LONG,offset=CLOSE`；E2E 覆盖多/空两路径 | P0 | 代码+单测+E2E+review 通过；待 commit |
 | F-65 | 确认框在视口外 | 确认弹窗 teleport 到 body 并垂直居中，任何常见视口完整可见 | 非目标：不改下单/平仓表单字段；依赖：无 | 1280×720 视口下确认框完整可见（截图/视频），E2E 断言元素在视口内 | P1 | 🎨 复用弹窗规范（可与 F-66 合并） |
-| F-78 | SSE 无前缀频道 | 前端订阅与后端发布频道命名统一，tick/成交/订单/信号可实时到达 | 非目标：不在本项做频道级权限过滤（F-11 单列）；依赖：architect 定频道命名契约 | Redis 发布后前端 6s 内收到事件；`/api/stream` 无“0 条无前缀频道”现象；退化为轮询的行为消失 | P1 | 设计完成；待决策 |
+| F-78 | SSE 无前缀频道 | 前端订阅与后端发布频道命名统一，tick/成交/订单/信号可实时到达 | 非目标：不在本项做频道级权限过滤（F-11 单列）；依赖：architect 定频道命名契约 | Redis 发布后前端 6s 内收到事件；`/api/stream` 无“0 条无前缀频道”现象；退化为轮询的行为消失 | P1 | 代码完成；待前端 E2E/运行态 |
 | F-81 | backfill 路径错误 | 修复 `backend/scripts/data/backfill.py` 的 cwd/脚本路径，子进程失败即判失败，maintenance 不再误报 OK | 非目标：不重写数据管道；依赖：无 | 手动执行 backfill 退出码 0、写入 >0；maintenance 日志不再 OK 误报；81 品种 day 补齐至最新 | P1 | ⚙ |
 | F-82 | 重复报单候选 | forming bar 只发布一次；策略按 `signal_id/bar.ts` 去重；柜台 submit 前校验幂等键 | 非目标：不改策略信号语义；依赖：architect 定幂等键与去重责任层 | 同一 `signal_id/bar.ts` 重复注入只产生一笔报单；单测/回归覆盖；给出运行复现结论 | P0（候选，先复现） | CLOSED；T3+真实柜台+生产 migration 完成 |
 | F-83 | 保护单用品种级行情 | 保护单触发/平仓改用持仓合约级行情 | 非目标：不做全品种合约行情订阅改造（先覆盖持仓合约）；依赖：architect 行情源设计 | 非主力合约持仓的保护单按合约价触发；平仓追价不偏离合约行情；给出仿真/模拟证据 | P1 | 🏛 |
-| F-87 | 权限撤销不落运行态 | 禁用用户 / 关闭 `live_enabled` 时联动停止该 owner 下运行中的 LIVE 策略实例，并阻断其后续报单 | 非目标：不改配额/角色模型，不做实例迁移；依赖：architect 定“权限撤销→运行态”联动契约（事件驱动/网关校验/巡检三选一） | 禁用用户后 5s 内其 LIVE 实例状态非 `RUNNING` 且 `audit_log` 无新 `order.submit`；重新启用不自动恢复（须显式启动）；pytest + 仿真链路证据 | P0（先复现） | 设计完成；待决策 |
+| F-87 | 权限撤销不落运行态 | 禁用用户 / 关闭 `live_enabled` 时联动停止该 owner 下运行中的 LIVE 策略实例，并阻断其后续报单 | 非目标：不改配额/角色模型，不做实例迁移；依赖：architect 定“权限撤销→运行态”联动契约（事件驱动/网关校验/巡检三选一） | 禁用用户后 5s 内其 LIVE 实例状态非 `RUNNING` 且 `audit_log` 无新 `order.submit`；重新启用不自动恢复（须显式启动）；pytest + 仿真链路证据 | P0（先复现） | 代码完成；待真实运行态 A1-87 |
 | F-88 | 分钟线落盘 OI 恒 0 | `tq_stream._persist_row` 落盘 Bar 传 `open_interest`，与发布 payload 的 `close_oi` 口径一致 | 非目标：不回补历史 OI；依赖：无 | 新写入的 1m/5m/15m/60m Parquet `open_interest > 0`（读 Parquet 抽查）；对应 pytest 通过 | P1 | 代码/单测+重启后新写入 OI 运行态通过，待 commit |
 | F-89 | forming bar 吞掉完成 bar | 完成 bar 与 forming bar 使用不同去重键（或 forming 不写 `last_bar_ts`），每根 bar 的最终 OHLCV 均落盘 | 非目标：不改发布频率/信号去重语义（F-82）；依赖：无 | 连续运行 ≥10min，Redis 发布的 bar ts 集合与 Parquet 落盘 ts 集合一致、无缺口；单测覆盖 forming→完成转换 | P1 | 代码/单测通过；04:06 前旧进程数据，新代码运行态待下一交易时段 |
 | F-90 | backfill 缺口基准自证 | 缺口判定改用交易日历/源数据最新交易日，不以本地 1m 最新 ts 反推；数据源停更判失败而非“已最新” | 非目标：不改 backfill 数据源；依赖：F-81 路径修复先落地 | 单测：本地最新 ts 为目标日但源缺数据时仍报缺失；数据源不可用时退出码非 0 且 maintenance 记 FAIL | P1 | ⚙ |
@@ -140,8 +140,8 @@
 | F-89 | backend：forming/完成 bar 去重 | P1 | 已提交 A1 修复提交（见 git log）；待下一时段复核 |
 | F-104 | backend：build_intervals 历史 contract/OI | P1 | 已提交 A1 修复提交（见 git log）；CLOSED |
 | F-82 | architect：重复报单设计（先复现） | P0 候选 | CLOSED |
-| F-87 | architect：权限撤销运行态设计（先复现） | P0 候选 | 设计完成；待决策 |
-| F-78 | architect：SSE 频道前缀设计 | P1 | 设计完成；待决策 |
+| F-87 | architect：权限撤销运行态设计（先复现） | P0 候选 | 代码完成；待真实运行态 A1-87 |
+| F-78 | architect：SSE 频道前缀设计 | P1 | 代码完成；待前端 E2E/运行态 |
 
 ### 批次 B：体验 / 身份 / 错误（依赖 ui 设计稿）
 
@@ -198,7 +198,7 @@
 |---|---|---|---|---|
 | F-109 | F-01 review：确认框摘要可能落后于最终 payload；可平量降 0 时静默关闭 | P2 | A2 | 待裁决 |
 | F-113 | A1-6a review：前端 `trading_sessions.ts` 的 NO_NIGHT 仍含 CY/rr；CFFEX 国债 T/TF/TS/TL 日盘仍 15:00（应 15:15） | P2 | A2 | 待修 |
-| F-114 | 318 事件：CTP 认证失败 7/8 后 session/worker 不主动重建，epoch 冻结；非服务窗口 4097 后窗口恢复也不自愈 | P1 | A2 | 待修/待复现 |
+| F-114 | 318 事件：CTP 认证失败 7/8 后 session/worker 不主动重建，epoch 冻结；非服务窗口 4097 后窗口恢复也不自愈 | P1 | A2 | 代码完成；待真窗口 T3 |
 
 ## 5. 完成标准
 

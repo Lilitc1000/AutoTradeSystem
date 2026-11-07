@@ -22,6 +22,9 @@
 | F-82 PENDING/时段/跳空 | **PASS** | T3 注入 PASS；生产库 `e2f3a4b5c6d7`；备份/迁移证据 | test/ops | 生产 migration 已完成 |
 | B-009 TTS 1009 | **PASS(探针级)** | `/tmp/opencode/tts-test/evidence-1009-20261107-054019/` | test | 探针级 RESOLVED |
 | G-04a TTS test-only profile | **PASS** | `e45fcaa`；构建/登录/隔离验证 | ops | G-04 其余 R1/回放仍进行中 |
+| F-114 CTP 认证失败自愈 | **FIXED_PENDING_VERIFY** | `854efbe`；R0 867；T0/R1 | backend/test | 真窗口边界 T3 待 |
+| F-78 SSE 前缀 | **FIXED_PENDING_VERIFY** | `7310150`；R0 867；真实 Redis 集成 | backend/test | 前端 E2E/运行态待 |
+| F-87 权限撤销运行态 | **FIXED_PENDING_VERIFY** | `fea5c83`；R0 867；A1-87 单测 | backend/test | 真实运行态 A1-87 待 |
 
 ### 影响矩阵（后续变更按此重跑）
 
@@ -42,6 +45,7 @@
 | v1 | 2026-11-07 | 基线冻结 | A1/F-82/TTS/CTP | 记录 active 与影响矩阵 | 见上表 |
 | v2 | 2026-11-07 | T3 注入验收 | F-82/F-88/F-89 | 复用 R0/R1；新增隔离注入证据；真实性/生产 migration 保留 BLOCKED | F-82 注入 PASS；其他见上表 |
 | v3 | 2026-11-07 | 真实柜台+migration | F-82 | TTS 7x24 同 key 双发；生产 DB 备份后升级 head | F-82 PASS/CLOSED；F-88/F-89 DEFERRED |
+| v4 | 2026-11-08 | 代码批次 B | F-114/F-78/F-87 | 三层权限/SSE/CTP 修复；R0 867 | 代码完成，待真实运行态 |
 
 ## A. 高优先级（资金 / 权限 / 数据）
 
