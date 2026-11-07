@@ -582,7 +582,7 @@ PCT 模式:  拒绝 ⇔ gap_ratio > max_gap_pct
 |---|---|---|
 | 定义频道名 | 发布侧（`bus.py` 文档 + 各 publish 调用） | 逻辑名列表见 bus.py docstring；新增频道必须同时登记 SSE 白名单 |
 | 构造物理名 | `MessageBus.channel()`（唯一实现） | `f"{prefix}:{logical}"`；SSE 必须调用同一函数或同一规则 |
-| 白名单 | `stream.py::_ALLOWED_PREFIXES` | 只做**前缀匹配**（`md.bar.`/`md.tick.`/`signal.outcome`/`trade.fill`/`trade.order.status`/`heartbeat:`）；本设计不改粒度 |
+| 白名单 | `stream.py::_ALLOWED_PREFIXES` | 只做**前缀匹配**（`md.bar.`/`md.tick.`/`signal.outcome`/`trade.fill`/`trade.order.status`）；本设计不改粒度（D-78-2 已删除 `heartbeat:` 死条目） |
 | 回包规范化 | `stream.py` | 物理名剥离 `{prefix}:` 后返回；剥离失败（不在前缀域）直接丢弃该消息并告警 |
 | 越权过滤 | **不在本设计**（F-11） | 依赖：本设计只保证「能收到」，不保证「只收到自己账号」 |
 

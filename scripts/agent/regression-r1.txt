@@ -14,6 +14,7 @@ tests/application/test_strategy_runtime.py
 tests/application/test_shadow.py
 tests/processes/test_trade_gateway.py
 tests/processes/test_trading_router.py
+tests/processes/test_stream.py
 tests/processes/test_manual_order.py
 tests/processes/test_order_cancel.py
 tests/processes/test_protective_engine.py

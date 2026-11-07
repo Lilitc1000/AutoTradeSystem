@@ -211,7 +211,11 @@ class TestStreamRouter:
 
                 if not self._sent:
                     self._sent = True
-                    return {"type": "message", "channel": "signal.outcome", "data": '{"status": "EXECUTED"}'}
+                    return {
+                        "type": "message",
+                        "channel": f"{settings.redis_key_prefix}:signal.outcome",
+                        "data": '{"status": "EXECUTED"}',
+                    }
                 await asyncio.sleep(0.01)
                 return None
 
