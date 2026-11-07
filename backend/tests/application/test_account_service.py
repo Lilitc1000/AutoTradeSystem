@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 from cryptography.fernet import Fernet
+from sqlalchemy import select
 
 from futures_trading.common import crypto
 from futures_trading.common.security import hash_password
@@ -14,7 +15,11 @@ from futures_trading.trading.application import account_service as account_servi
 from futures_trading.trading.application import pending_signal_service
 from futures_trading.trading.application.account_service import AccountService
 from futures_trading.trading.infrastructure.persistence.database import Database
-from futures_trading.trading.infrastructure.persistence.models import TradeAccount, WebUser
+from futures_trading.trading.infrastructure.persistence.models import (
+    AuditLog,
+    TradeAccount,
+    WebUser,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -161,6 +166,135 @@ class TestAccountCrud:
         created = await service.create_account(_payload())
         await service.delete_account(created["id"])
         assert await service.list_accounts() == []
+
+
+class TestAccountEnvironment:
+    """B-014：显式账号环境、broker 警告与变更审计。"""
+
+    async def _audits(self, db: Database, account_id: int) -> list[AuditLog]:
+        async with db.session() as session:
+            rows = (
+                (
+                    await session.execute(
+                        select(AuditLog)
+                        .where(AuditLog.action == "account.environment_changed")
+                        .order_by(AuditLog.id)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        return [row for row in rows if row.detail.get("account_id") == account_id]
+
+    async def test_create_defaults_to_unknown_and_audits(
+        self, service: AccountService, db: Database
+    ) -> None:
+        created = await service.create_account(_payload(), actor="alice")
+        assert created["environment"] == "UNKNOWN"
+        assert created["effective_environment"] == "LIVE"
+        assert created["environment_warning"] is None
+
+        audits = await self._audits(db, created["id"])
+        assert len(audits) == 1
+        assert audits[0].actor == "alice"
+        assert audits[0].detail["account_id"] == created["id"]
+        assert audits[0].detail["old_environment"] is None
+        assert audits[0].detail["new_environment"] == "UNKNOWN"
+        assert audits[0].detail["effective_environment"] == "LIVE"
+        assert audits[0].detail["reason"] == "create"
+
+    async def test_create_explicit_sim_is_returned_as_sim(
+        self, service: AccountService
+    ) -> None:
+        created = await service.create_account(
+            _payload(user_id="sim-1", environment="SIM"), actor="alice"
+        )
+        assert created["environment"] == "SIM"
+        assert created["effective_environment"] == "SIM"
+        assert created["environment_warning"] is None
+
+    async def test_create_sim_with_non_hint_broker_warns_only(
+        self, service: AccountService, db: Database
+    ) -> None:
+        created = await service.create_account(
+            _payload(user_id="sim-2", broker_id="8888", environment="SIM"), actor="alice"
+        )
+        assert created["environment"] == "SIM"
+        assert created["effective_environment"] == "SIM"
+        assert created["environment_warning"] == "BROKER_NOT_IN_SIM_HINTS"
+        audits = await self._audits(db, created["id"])
+        assert audits[0].detail["environment_warning"] == "BROKER_NOT_IN_SIM_HINTS"
+
+    async def test_update_environment_audits_old_new_and_actor(
+        self, service: AccountService, db: Database
+    ) -> None:
+        created = await service.create_account(_payload(), actor="alice")
+        updated = await service.update_account(
+            created["id"], {"environment": "SIM"}, actor="bob"
+        )
+        assert updated["environment"] == "SIM"
+        assert updated["effective_environment"] == "SIM"
+
+        audits = await self._audits(db, created["id"])
+        changes = [row for row in audits if row.detail["reason"] == "update"]
+        assert len(changes) == 1
+        assert changes[0].actor == "bob"
+        assert changes[0].detail["old_environment"] == "UNKNOWN"
+        assert changes[0].detail["new_environment"] == "SIM"
+        assert changes[0].detail["effective_environment"] == "SIM"
+        assert changes[0].detail["broker_id"] == "9999"
+
+    async def test_update_same_environment_does_not_audit(
+        self, service: AccountService, db: Database
+    ) -> None:
+        created = await service.create_account(_payload(), actor="alice")
+        await service.update_account(created["id"], {"environment": "UNKNOWN"}, actor="bob")
+        audits = await self._audits(db, created["id"])
+        assert [row.detail["reason"] for row in audits] == ["create"]
+
+    async def test_owner_can_change_own_but_not_others_environment(
+        self, service: AccountService, db: Database
+    ) -> None:
+        async with db.session() as session:
+            a = WebUser(username="env-owner-a", password_hash=hash_password("password8"), role="user")
+            b = WebUser(username="env-owner-b", password_hash=hash_password("password8"), role="user")
+            session.add_all([a, b])
+            await session.flush()
+            aid, bid = a.id, b.id
+        acct_a = await service.create_account(_payload(user_id="111"), owner_id=aid)
+        acct_b = await service.create_account(_payload(user_id="222"), owner_id=bid)
+
+        updated = await service.update_account(
+            acct_a["id"],
+            {"environment": "SIM"},
+            owner_id=aid,
+            is_admin=False,
+            actor="owner-a",
+        )
+        assert updated["environment"] == "SIM"
+        with pytest.raises(KeyError):
+            await service.update_account(
+                acct_b["id"],
+                {"environment": "SIM"},
+                owner_id=aid,
+                is_admin=False,
+                actor="owner-a",
+            )
+
+    async def test_admin_can_change_other_owners_environment(
+        self, service: AccountService, db: Database
+    ) -> None:
+        async with db.session() as session:
+            owner = WebUser(username="env-owner", password_hash=hash_password("password8"), role="user")
+            session.add(owner)
+            await session.flush()
+            owner_id = owner.id
+        created = await service.create_account(_payload(), owner_id=owner_id)
+        updated = await service.update_account(
+            created["id"], {"environment": "LIVE"}, owner_id=999, is_admin=True, actor="admin"
+        )
+        assert updated["environment"] == "LIVE"
+        assert updated["effective_environment"] == "LIVE"
 
 
 class TestOwnership:

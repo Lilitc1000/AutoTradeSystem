@@ -89,13 +89,19 @@ class FakeBus:
 
 
 class _FakeSession:
-    """只记录 add()（审计落库的最小契约）。"""
+    """只记录 add()（审计落库的最小契约）+ 账号环境读取。"""
 
-    def __init__(self, sink: list[Any]) -> None:
+    def __init__(self, sink: list[Any], accounts: dict[int, Any]) -> None:
         self._sink = sink
+        self._accounts = accounts
 
     def add(self, obj: Any) -> None:
         self._sink.append(obj)
+
+    async def get(self, model: Any, pk: Any) -> Any:
+        if model is models.TradeAccount:
+            return self._accounts.get(int(pk))
+        return None
 
 
 class FakeDatabase:
@@ -103,10 +109,11 @@ class FakeDatabase:
 
     def __init__(self) -> None:
         self.audits: list[Any] = []
+        self.accounts: dict[int, Any] = {}
 
     @asynccontextmanager
     async def session(self) -> AsyncIterator[_FakeSession]:
-        yield _FakeSession(self.audits)
+        yield _FakeSession(self.audits, self.accounts)
 
 
 @pytest.fixture
@@ -126,6 +133,33 @@ def fake_db(monkeypatch: pytest.MonkeyPatch) -> FakeDatabase:
 @pytest.fixture
 def fake_user() -> models.WebUser:
     return models.WebUser(username="admin", password_hash="pbkdf2_sha256$1$aa$bb", role="admin")
+
+
+
+def _skip_lock_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    """OPEN 校验不是本组测试目标：绕开真实 lock_guard DB 查询。"""
+
+    async def _allow(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(manual_module, "ensure_no_locked_position", _allow)
+
+def _fake_account(
+    account_id: int, *, environment: str = "SIM", broker_id: str = "9999"
+) -> models.TradeAccount:
+    return models.TradeAccount(
+        id=account_id,
+        owner_id=1,
+        name=f"acct-{account_id}",
+        broker_id=broker_id,
+        environment=environment,
+        user_id=f"ctp-{account_id}",
+        encrypted_password="x",
+        app_id="",
+        encrypted_auth_code="",
+        md_front="tcp://md",
+        trade_front="tcp://td",
+    )
 
 
 async def _seed_positions(
@@ -296,6 +330,61 @@ async def test_manual_order_writes_audit_log(
     assert audit.detail["direction"] == "SHORT"
     assert audit.detail["quantity"] == "3"
     assert len(fake_bus.published) == 1
+
+
+async def test_manual_order_audit_records_sim_environment_with_broker_warning(
+    fake_bus: FakeBus,
+    fake_db: FakeDatabase,
+    fake_user: models.WebUser,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """B-014：放行审计记录环境判定依据；broker 非提示集合只警告不阻断。"""
+    fake_user.id = 1
+    _use_active_account(monkeypatch, 7)
+    _skip_lock_check(monkeypatch)
+    fake_db.accounts[7] = _fake_account(7, environment="SIM", broker_id="8888")
+
+    await manual_module.place_manual_order(
+        manual_module.ManualOrderIn(
+            contract="rb2701", direction="LONG", offset="OPEN", quantity=1, limit_price=Decimal("3067")
+        ),
+        fake_user,
+    )
+
+    detail = fake_db.audits[0].detail
+    assert detail["account_environment"] == "SIM"
+    assert detail["effective_environment"] == "SIM"
+    assert detail["environment_warning"] == "BROKER_NOT_IN_SIM_HINTS"
+    assert detail["live_check"] == "SIM_NOT_REQUIRED"
+    assert detail["owner_id"] == 1
+    assert len(fake_bus.published) == 1
+
+
+async def test_manual_order_audit_records_unknown_as_live(
+    fake_bus: FakeBus,  # noqa: ARG001 - fixture 提供总线替身，断言只查审计
+    fake_db: FakeDatabase,
+    fake_user: models.WebUser,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """B-014：未分类账号的放行审计必须体现 UNKNOWN 按 LIVE 处理。"""
+    fake_user.id = 1
+    _use_active_account(monkeypatch, 7)
+    _skip_lock_check(monkeypatch)
+    fake_db.accounts[7] = _fake_account(7, environment="UNKNOWN", broker_id="9999")
+
+    await manual_module.place_manual_order(
+        manual_module.ManualOrderIn(
+            contract="rb2701", direction="LONG", offset="OPEN", quantity=1, limit_price=Decimal("3067")
+        ),
+        fake_user,
+    )
+
+    detail = fake_db.audits[0].detail
+    assert detail["account_environment"] == "UNKNOWN"
+    assert detail["effective_environment"] == "LIVE"
+    assert detail["environment_warning"] is None
+    assert detail["live_check"] == "LIVE_REQUIRED"
+    assert detail["owner_id"] == 1
 
 
 async def test_close_today_passes_through(

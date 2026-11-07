@@ -46,6 +46,8 @@ PERMISSION_USER_DISABLED = "用户已被管理员禁用"
 PERMISSION_LIVE_DISABLED = "实盘权限已关闭"
 PERMISSION_OWNER_MISSING = "实例缺少有效归属用户"
 PERMISSION_USER_DELETED = "用户已被删除"
+# B-014：手动单目标账号环境缺失/UNKNOWN/非法，按 LIVE 处理且实盘权限关闭。
+PERMISSION_ACCOUNT_ENV_UNKNOWN = "账号环境未知，已按实盘处理且实盘权限已关闭"
 
 
 def _require_str(value: object, name: str) -> str:
@@ -829,6 +831,7 @@ def _instance_dict(
 
 __all__ = [
     "ACTIVE_STATUSES",
+    "PERMISSION_ACCOUNT_ENV_UNKNOWN",
     "PERMISSION_LIVE_DISABLED",
     "PERMISSION_OWNER_MISSING",
     "PERMISSION_REVOKED_RULE",

@@ -19,8 +19,13 @@ type AccountRow = {
   user_id: string;
   md_front: string;
   trade_front: string;
+  environment: "LIVE" | "SIM" | "UNKNOWN";
+  effective_environment: "LIVE" | "SIM";
+  environment_warning: string | null;
   is_active: boolean;
 };
+
+type EnvironmentChoice = "SIM" | "LIVE";
 
 async function login(page: Page): Promise<void> {
   test.skip(!USERNAME || !PASSWORD, "E2E_USERNAME/E2E_PASSWORD 未配置");
@@ -41,16 +46,41 @@ function field(page: Page, testId: string) {
   return page.getByTestId(testId).locator("input");
 }
 
-async function addAccount(page: Page, name: string, userId: string): Promise<void> {
-  await page.getByTestId("account-create").click();
+/** Naive UI NSelect：弹层 teleport 到 body，选项用可见文本定位。 */
+async function selectEnvironment(page: Page, choice: EnvironmentChoice): Promise<void> {
+  const label = choice === "SIM" ? "仿真（SimNow/TTS 等）" : "实盘（真实资金）";
+  await page.getByTestId("account-environment").click();
+  const option = page
+    .getByRole("option", { name: label })
+    .or(page.locator(".n-base-select-option").filter({ hasText: label }));
+  await option.first().click();
+}
+
+async function fillAccountForm(
+  page: Page,
+  name: string,
+  userId: string,
+  brokerId = "9999",
+): Promise<void> {
   await field(page, "account-name").fill(name);
-  await field(page, "account-broker-id").fill("9999");
+  await field(page, "account-broker-id").fill(brokerId);
   await field(page, "account-user-id").fill(userId);
   await field(page, "account-password").fill("e2e-pass-123");
   await field(page, "account-auth-code").fill("0000000000000000");
   await field(page, "account-app-id").fill("simnow_client_test");
   await field(page, "account-md-front").fill("tcp://182.254.243.31:30011");
   await field(page, "account-trade-front").fill("tcp://182.254.243.31:30001");
+}
+
+async function addAccount(
+  page: Page,
+  name: string,
+  userId: string,
+  opts: { brokerId?: string; environment?: EnvironmentChoice } = {},
+): Promise<void> {
+  await page.getByTestId("account-create").click();
+  await fillAccountForm(page, name, userId, opts.brokerId);
+  if (opts.environment) await selectEnvironment(page, opts.environment);
   await page.getByTestId("account-save").click();
   await expect(page.getByTestId("account-card").filter({ hasText: name })).toBeVisible();
 }
@@ -135,11 +165,108 @@ test.describe("交易账号：添加与切换", () => {
     await field(page, "account-trade-front").fill(active!.trade_front);
     await page.getByTestId("account-save").click();
 
-    const alert = page.locator(".n-alert").first();
+    const alert = page.getByTestId("accounts-error");
     await expect(alert).toContainText("已存在");
     await expect(alert).not.toContainText("500");
 
     await page.getByTestId("account-cancel").click();
-    await expect(page.locator(".n-alert")).toBeHidden();
+    await expect(alert).toBeHidden();
+  });
+});
+
+test.describe("交易账号：环境（B-014）", () => {
+  let originalActiveId: number | null = null;
+
+  test.beforeEach(async ({ page }) => {
+    await login(page);
+    originalActiveId = (await listAccounts(page)).find((a) => a.is_active)?.id ?? null;
+    await page.goto("/accounts");
+    await expect(page.getByRole("heading", { name: "交易账号", level: 1 })).toBeVisible();
+  });
+
+  test.afterEach(async ({ page }) => {
+    if (!USERNAME || !PASSWORD) return;
+    try {
+      const accounts = await listAccounts(page);
+      for (const account of accounts) {
+        if (account.name.startsWith(PREFIX)) {
+          await page.request.delete(`/api/accounts/${account.id}`);
+        }
+      }
+      if (originalActiveId !== null) {
+        await page.request.post(`/api/accounts/${originalActiveId}/activate`);
+      }
+    } catch {
+      // 清理失败不影响用例结论（下次运行用新前缀）
+    }
+  });
+
+  test("默认未设置，选择仿真/实盘后列表标签与有效环境正确", async ({ page }) => {
+    const name = `${PREFIX}-ENV`;
+    const userId = `e2e${Date.now()}env`;
+
+    await page.getByTestId("account-create").click();
+    // 新建默认 UNKNOWN，并显式提示按实盘 fail-closed
+    await expect(page.getByTestId("account-environment")).toContainText("未设置");
+    await expect(page.getByTestId("account-env-form-unknown")).toContainText("fail-closed");
+
+    await fillAccountForm(page, name, userId);
+    await page.getByTestId("account-save").click();
+
+    const card = page.getByTestId("account-card").filter({ hasText: name });
+    await expect(card).toBeVisible();
+    await expect(card.getByTestId("account-env-tag")).toContainText("未设置");
+    await expect(card.getByTestId("account-env-effective")).toContainText(
+      "实际按实盘校验（fail-closed）",
+    );
+    await expect(card.getByTestId("account-env-unknown-warning")).toContainText("fail-closed");
+    await expect(card.getByTestId("account-env-warning")).toHaveCount(0);
+
+    const created = (await listAccounts(page)).find((a) => a.name === name)!;
+    expect(created.environment).toBe("UNKNOWN");
+    expect(created.effective_environment).toBe("LIVE");
+
+    // 编辑 → 仿真
+    await card.getByTestId("account-edit").click();
+    await selectEnvironment(page, "SIM");
+    await expect(page.getByTestId("account-env-form-unknown")).toHaveCount(0);
+    await page.getByTestId("account-save").click();
+    await expect(card.getByTestId("account-env-tag")).toContainText("仿真");
+    await expect(card.getByTestId("account-env-unknown-warning")).toHaveCount(0);
+    await expect(card.getByTestId("account-env-warning")).toHaveCount(0);
+    await expect(card.getByTestId("account-env-effective")).toContainText("实际按仿真校验");
+
+    // 编辑 → 实盘
+    await card.getByTestId("account-edit").click();
+    await selectEnvironment(page, "LIVE");
+    await page.getByTestId("account-save").click();
+    await expect(card.getByTestId("account-env-tag")).toContainText("实盘");
+    await expect(card.getByTestId("account-env-effective")).toContainText("实际按实盘校验");
+
+    const updated = (await listAccounts(page)).find((a) => a.name === name)!;
+    expect(updated.environment).toBe("LIVE");
+    expect(updated.effective_environment).toBe("LIVE");
+  });
+
+  test("声明仿真但 BrokerID 非 9999 → 黄色警告，不阻断保存", async ({ page }) => {
+    const name = `${PREFIX}-WARN`;
+    const userId = `e2e${Date.now()}warn`;
+
+    await page.getByTestId("account-create").click();
+    await fillAccountForm(page, name, userId, "8888");
+    await selectEnvironment(page, "SIM");
+    // 表单内即时警告，但保存按钮仍可用
+    await expect(page.getByTestId("account-env-form-warning")).toContainText("9999");
+    await page.getByTestId("account-save").click();
+
+    const card = page.getByTestId("account-card").filter({ hasText: name });
+    await expect(card).toBeVisible();
+    await expect(card.getByTestId("account-env-tag")).toContainText("仿真");
+    await expect(card.getByTestId("account-env-warning")).toContainText("9999");
+
+    const created = (await listAccounts(page)).find((a) => a.name === name)!;
+    expect(created.environment).toBe("SIM");
+    expect(created.effective_environment).toBe("SIM");
+    expect(created.environment_warning).toBe("BROKER_NOT_IN_SIM_HINTS");
   });
 });

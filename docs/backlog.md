@@ -17,16 +17,18 @@
 | B-001 | W1-06 真实撤单 `202→CANCELLED` | BLOCKED(SimNow 时段) | SimNow 7x24 前置 16:00–次日 09:00；或 331 日盘 13:30–15:00 | 挂单→`POST /api/trading/orders/{id}/cancel`→轮询 CANCELLED；audit `order.cancel.request/result`；`order_diffs=[]`；无活动挂单 |
 | B-002 | W3-05 真实探针建仓→系统平仓 | BLOCKED(SimNow 时段) | 同上 | 探针开多 1 手后断开→`broker_positions=1`、local=0→前端/API 平 1 手→柜台归零；审计 `position_source=broker` |
 | B-003 | W2-07 手续费真实汇总 | EXEMPT(数据源不可得) | 仿真账号提供结算单/资金流水时 | `CThostFtdcTradeField` 无 Commission；当前只能 `commission_source=missing` 告警 |
-| B-004 | M4-F-2 24 小时 SHADOW soak | TODO | 需要连续 24h 稳定环境；此前因 CTP 账本一致性问题暂缓，现不再被该问题阻塞 | `cd backend && PYTHONPATH=src python3 scripts/oneoff/soak_m4f2.py --hours 24 --instances 2`；日志 `/tmp/m4f2_soak.log`；当前无运行进程/日志（尚未启动） |
-| B-005 | 最终综合 soak（全链路） | TODO | 代码冻结后；期间不改交易/行情/风控/账户/migration | 覆盖多实例/沙箱、worker 崩溃恢复、网关重启对账、日切/结算、心跳/内存；与 B-004（M4-F-2 SHADOW）区分 |
+| B-004 | M4-F-2 24 小时仿真账号实例 soak | TODO | 需要连续 24h 稳定环境；此前因 CTP 账本一致性问题暂缓，现不再被该问题阻塞 | `cd backend && PYTHONPATH=src python3 scripts/oneoff/soak_m4f2.py --hours 24 --instances 2`；日志 `/tmp/m4f2_soak.log`；当前无运行进程/日志（尚未启动）。B-015 落地后脚本需同步改为绑定仿真账号实例，不再依赖 SHADOW 模式 |
+| B-005 | 最终综合 soak（全链路） | TODO | 代码冻结后；期间不改交易/行情/风控/账户/migration | 覆盖多实例/沙箱、worker 崩溃恢复、网关重启对账、日切/结算、心跳/内存；与 B-004（M4-F-2 仿真账号实例）区分 |
 | B-006 | CFFEX / INE 正式时段复测 | BLOCKED(时段) | CFFEX 09:30–11:30/13:00–15:15；INE 21:00–02:30 | 复测开/平仓；7x24 非交易时段失败不算代码错误 |
 | B-007 | 结算单 Excel / 券商专有格式 | BLOCKED(样例) | 拿到真实券商结算单样例后 | CTP 标准文本已支持；专有格式按样例适配 |
 | B-008 | 云端权限与配置验证 | BLOCKED(无云服务器) | 有云 VM 后 | 验证 bwrap `SYS_ADMIN+seccomp=unconfined`；单实盘 2C8G 优先 |
 | B-010 | F-88/F-89 真实行情运行态（用户要求最后做） | DEFERRED(真实行情,最后) | 真实交易时段；排在所有运行态验收之后 | F-88：新写入 1m/5m/15m/**60m** Parquet `open_interest>0`，与 payload `close_oi` 一致；F-89：连续 ≥10min，Redis 发布 bar ts 与 Parquet 落盘 ts 集合一致无缺口；证据落 `backend/data/acceptance/`；非时段记 BLOCKED |
-| B-011 | F-87 真实运行态 A1-87 | TODO(待可测环境) | 有可测用户/SimNow 窗口 | 禁用后 ≤10s 全部实例 STOPPED；`live_enabled=false` 只停 LIVE（SIM 保持）；出口拒绝其报单；恢复不自动启动；审计完整（A1-87-02/03/04/05/06）；手动单语义按 **B 按账号环境区分**（见 B-014：账号模式设计/实现后验） |
+| B-011 | F-87 真实运行态 A1-87 | TODO(待可测环境) | 有可测用户/SimNow 窗口 | 禁用后 ≤10s 全部实例 STOPPED；`live_enabled=false` 只停实盘账号实例（仿真账号实例保持）；出口拒绝其报单；恢复不自动启动；审计完整（A1-87-02/03/04/05/06）；手动单语义按 **B 按账号环境区分**（见 B-014：账号模式设计/实现后验） |
 | B-012 | F-78 前端 E2E/运行态 | TODO | 前端可用 | tick/成交/订单/信号 6s 内到达；无「0 条无前缀频道」；`run_e2e.sh` 相关 spec；兼验 F-72 夜盘分时左侧 |
 | B-013 | F-114 CTP 认证失败自愈 T3 | BLOCKED(交易窗口) | 真实交易窗口 | 认证失败 7/8 后 session/worker 主动重建、epoch 不冻结；非服务窗口 4097 后窗口恢复能自愈 |
-| B-014 | F-87 手动单账号模式设计（B 决策前置） | TODO(architect 设计) | 用户已定 D-87-6=B | architect 设计 `trade_accounts` 账号模式字段/识别规则（实盘 vs SimNow/仿真；未知前置 fail-closed）；backend 按模式改手动单出口校验；完成后 B-011 补验：SIM 手动单放行、实盘 `live_enabled=false` 拒绝、`status=disabled` 全拒 |
+| B-014 | F-87 手动单账号模式设计（B 决策前置） | TODO(architect 设计) | 用户已定 D-87-6=B | architect 设计 `trade_accounts` 账号模式字段/识别规则（实盘 vs SimNow/仿真；未知前置 fail-closed）；backend 按模式改手动单出口校验；完成后 B-011 补验：仿真账号手动单放行、实盘 `live_enabled=false` 拒绝、`status=disabled` 全拒。账号环境识别同时供 B-016 使用，两处同源 |
+| B-015 | 移除 SHADOW 用户入口 + 内部回测模式 BACKTEST | TODO(architect 设计先行) | 用户 2026-11-08 决策（`inventory.md §8.6`） | **目标**：策略实例创建不再让用户选 SHADOW/SIM/LIVE；删除前端模式选择与展示（用户入口）；内部回测模式统一 BACKTEST，保留 `BacktestBroker`；删除 `ShadowEngine`、`run_shadow` CLI 及其测试/引用；实例创建不再依赖交易账号——无 active 账号时允许创建 `STOPPED`（仅启动拒绝），回测不受限（D-16-3=A）。**非目标**：不改回测归属/流程、不要求回测账号；不改 PENDING/跳空语义；不删除 BacktestBroker。**依赖**：architect 定 `InstanceMode` 去留、历史实例（含 SHADOW）迁移/兼容、回测模式命名边界。**验收**：`grep -rn "SHADOW" frontend/src` 不出现于选项/表单/展示文案（仅允许内部映射或迁移注释）；创建实例请求无 mode；`grep -rn "run_shadow\|ShadowEngine" backend` 无生产引用（迁移/删除说明除外）；回测链路 pytest 通过；`vue-tsc` 通过；E2E 截图 |
+| B-016 | 策略实例绑定 active 账号 + 受控切换 + PENDING 中文化 | TODO(architect/ui 设计先行) | 用户 2026-11-08 决策（`inventory.md §8.6`） | **目标**：启动实例绑定当前激活账号并由账号环境决定仿真/实盘；无激活账号时**允许创建实例（STOPPED）、仅启动拒绝并提示先创建/激活**（回测不受限，D-16-3=A）；运行中切换账号先提示停止→停实例（取消 PENDING）→切 active→新账号重启；旧账号 A 持仓/挂单留在 A，切 B 显示 B、切回 A 显示 A，A 有持仓/挂单时强提示；PENDING 用户可见统一“待执行信号”；页面无 PENDING 英文。**非目标**：不做多 active 并行、不迁移持仓/挂单、不改回测、不改 PENDING 语义（§8.1）。**依赖**：architect（实例-账号绑定持久化、`mode` 列迁移/兼容、账号环境识别、切换/停止事务顺序、旧账号持仓/挂单查询）、ui（切换提示与中文化文案）；`§8.6` 剩余二项待确认需先定稿。**验收**：无账号创建 → 成功且实例 STOPPED；无账号启动 → 拒绝且实例 STOPPED；有账号启动 → 订单归属该账号；RUNNING 时切换 → 被阻止并提示或完成受控流程；停止后 DB 中该实例 PENDING 全为 CANCELLED；A/B 切换页面数据与提示符合 §8.6；`/api/trading/positions`、`/api/trading/orders` 断言；E2E + pytest |
 
 ## 2. P2 优化（不阻塞主账本）
 
@@ -107,7 +109,7 @@
 | F-78 | SSE 无前缀频道 | 前端订阅与后端发布频道命名统一，tick/成交/订单/信号可实时到达 | 非目标：不在本项做频道级权限过滤（F-11 单列）；依赖：architect 定频道命名契约 | Redis 发布后前端 6s 内收到事件；`/api/stream` 无“0 条无前缀频道”现象；退化为轮询的行为消失 | P1 | FIXED_PENDING_VERIFY（见 baseline §0；B-012） |
 | F-81 | backfill 路径错误 | 修复 `backend/scripts/data/backfill.py` 的 cwd/脚本路径，子进程失败即判失败，maintenance 不再误报 OK | 非目标：不重写数据管道；依赖：无 | 手动执行 backfill 退出码 0、写入 >0；maintenance 日志不再 OK 误报；81 品种 day 补齐至最新 | P1 | ⚙ |
 | F-83 | 保护单用品种级行情 | 保护单触发/平仓改用持仓合约级行情 | 非目标：不做全品种合约行情订阅改造（先覆盖持仓合约）；依赖：architect 行情源设计 | 非主力合约持仓的保护单按合约价触发；平仓追价不偏离合约行情；给出仿真/模拟证据 | P1 | 🏛 |
-| F-87 | 权限撤销不落运行态 | 禁用用户时停止该 owner **全部**活动实例（SHADOW/SIM/LIVE）并阻断其后续报单；关闭 `live_enabled` **只停 LIVE**（SIM/SHADOW 保持） | 非目标：不改配额/角色模型，不做实例迁移，不自动撤在途挂单；依赖：architect 联动契约（网关校验+巡检） | 禁用后事务返回时全 STOPPED、≤10s 进程退出；关 live 只停 LIVE（SIM 保持）；出口拒绝其报单；恢复不自动启动；审计完整（A1-87-02..06）；手动单按 B 账号环境区分（B-014 后验） | P0（已实现，待运行态） | FIXED_PENDING_VERIFY（见 baseline §0；B-011） |
+| F-87 | 权限撤销不落运行态 | 禁用用户时停止该 owner **全部**活动实例（绑定任意交易账号）并阻断其后续报单；关闭 `live_enabled` **只停绑定实盘账号的实例**（仿真账号实例保持） | 非目标：不改配额/角色模型，不做实例迁移，不自动撤在途挂单；依赖：architect 联动契约（网关校验+巡检） | 禁用后事务返回时全 STOPPED、≤10s 进程退出；关 live 只停实盘账号实例（仿真账号实例保持）；出口拒绝其报单；恢复不自动启动；审计完整（A1-87-02..06）；手动单按 B 账号环境区分（B-014 后验） | P0（已实现，待运行态） | FIXED_PENDING_VERIFY（见 baseline §0；B-011） |
 | F-88 | 分钟线落盘 OI 恒 0 | `tq_stream._persist_row` 落盘 Bar 传 `open_interest`，与发布 payload 的 `close_oi` 口径一致 | 非目标：不回补历史 OI；依赖：无 | 新写入的 1m/5m/15m/60m Parquet `open_interest > 0`（读 Parquet 抽查）；对应 pytest 通过 | P1 | DEFERRED(真实行情,最后)（见 baseline §0；B-010） |
 | F-89 | forming bar 吞掉完成 bar | 完成 bar 与 forming bar 使用不同去重键（或 forming 不写 `last_bar_ts`），每根 bar 的最终 OHLCV 均落盘 | 非目标：不改发布频率/信号去重语义（F-82）；依赖：无 | 连续运行 ≥10min，Redis 发布的 bar ts 集合与 Parquet 落盘 ts 集合一致、无缺口；单测覆盖 forming→完成转换 | P1 | DEFERRED(真实行情,最后)（见 baseline §0；B-010） |
 | F-90 | backfill 缺口基准自证 | 缺口判定改用交易日历/源数据最新交易日，不以本地 1m 最新 ts 反推；数据源停更判失败而非“已最新” | 非目标：不改 backfill 数据源；依赖：F-81 路径修复先落地 | 单测：本地最新 ts 为目标日但源缺数据时仍报缺失；数据源不可用时退出码非 0 且 maintenance 记 FAIL | P1 | ⚙ |
@@ -123,7 +125,7 @@
 | F-100 | 部署安全基线 | 移除硬编码 `vscode:vscode`；禁 root 密码登录（仅密钥）；收敛 NOPASSWD sudo；去掉 `privileged`；SSH 端口绑 127.0.0.1/受控网段 | 非目标：不改 compose 服务拓扑与开发流程；依赖：ops 部署安全基线 + 用户密钥 | `grep -rE "PermitRootLogin yes\|vscode:vscode" .devcontainer` 为空；`docker inspect` 目标容器 `Privileged=false`；容器内 `ss -ltnp` 显示 2223 仅绑 localhost/受控网段 | P0（云上）/ P1 | 🏛 ⚙ |
 
 | F-101 | 回测策略版本竞态 | 新建回测快速切换策略时，旧策略详情/版本响应不得覆盖新选择；用请求序号/局部结果写回 | 非目标：不改回测接口；依赖：无 | E2E 快速 A→B 切换后，提交 strategy_id 与 version 均属于 B；`vue-tsc` 通过 | P1 | ⚙ |
-| F-102 | 策略重复提交 / Admin LIVE 双开 | 策略创建/新版本/建实例加提交锁；后端对 LIVE 实例加唯一约束/幂等，admin 不跳过活跃实例上限 | 非目标：不改策略语义；依赖：后端唯一约束/配额校验 | 双击创建只产生一个实例；admin 不能创建第二个同配置 LIVE；E2E + pytest | P1 | ⚙ |
+| F-102 | 策略重复提交 / Admin 实盘实例双开 | 策略创建/新版本/建实例加提交锁；后端对实盘账号实例加唯一约束/幂等，admin 不跳过活跃实例上限 | 非目标：不改策略语义；依赖：后端唯一约束/配额校验 | 双击创建只产生一个实例；admin 不能创建第二个同配置的实盘账号实例；E2E + pytest | P1 | ⚙ |
 | F-103 | 云端口暴露公网 | 云部署 profile 将 5432/6379/8000/8673 绑 127.0.0.1 或去掉 ports，仅受控反代 | 非目标：不改本机开发网络；依赖：ops 云部署基线 | 云上 `ss -ltnp` 无 0.0.0.0 的 DB/Redis/API/前端监听 | P1（云上 P0） | 🏛 ⚙ |
 | F-105 | TDX/ExHq contract 格式 | 写入侧统一 contract 小写/真实合约；L8 连续码映射真实合约或标不可交易；`is_contract_of` 兼容大小写 | 非目标：不改回测换月算法；依赖：数据管道契约 | 导入后抽样 `is_contract_of=true`；回测跨换月进入换月分支；单测 | P1 | ⚙ |
 | F-106 | seed 默认弱口令管理员 | `E2E_PASSWORD` 必填；校验库名/env 才允许执行；去掉默认 admin 口令 | 非目标：不改 E2E 流程；依赖：无 | 无参数运行拒绝；弱口令/生产库拒绝；E2E 仍通过 | P1 | ⚙ |
@@ -168,6 +170,7 @@
 | R-08 | 移除移动止损 | 删除保护单与策略的移动止损入口/参数，改为用户（或策略代码）更新止损价 | 非目标：不保留旧移动止损 UI；依赖：后端 `TRAILING_MODES` 处理与旧数据兼容/迁移（architect） | 界面无移动止损入口；可更新止损价生效；旧数据不报错；E2E | P2 | 🎨 🏛 |
 
 > 覆盖核对：R-01～R-19 均已在批次中归属；**R-05 作废**（由 R-08「更新止损价」取代，不再按固定百分比/ATR 跟踪方向实施；R-12 的 OCO 允许更新止损/止盈价，不做移动止损）。
+> **2026-11-08 新决策**：B-015（移除 SHADOW / 内部 BACKTEST）、B-016（实例绑定 active 账号 / 受控切换 / PENDING 中文化）已进 §1 队列，待 architect/ui 设计后并入批次；需求见 `inventory.md §8.6`，此处不重复。
 > 批次 A 已覆盖 2026-11-07 §5.1 两轮扫描新增 P0/P1：F-87（权限撤销不落运行态，P0）～F-108（migration 回滚丢归属）。
 > 未纳入本批的 P1（F-11 SSE 越权读取、F-80 md:last 双写、E-04 网关重连）与 P2 项仍按 §1/§2 待裁决/待排期。
 

@@ -32,6 +32,12 @@ from sqlalchemy import select
 from ...common.instrument_registry import get_instrument
 from ...common.settings import settings
 from ...common.types import Price, Quantity
+from ..application.account_environment import (
+    ENVIRONMENT_SIM,
+    effective_environment,
+    environment_warning,
+    normalize_environment,
+)
 from ..application.account_service import AccountService
 from ..application.dtos import OrderCommand
 from ..application.lock_guard import (
@@ -52,7 +58,7 @@ from ..domain.model.order import Direction, Offset, PriceType
 from ..infrastructure.messaging.bus import MessageBus
 from ..infrastructure.messaging.bus_order_port import command_to_payload
 from ..infrastructure.persistence.database import database
-from ..infrastructure.persistence.models import AuditLog, Order, Trade
+from ..infrastructure.persistence.models import AuditLog, Order, Trade, TradeAccount
 from .auth import CurrentUser
 
 router = APIRouter(prefix="/api/trading", tags=["trading-manual"])
@@ -262,6 +268,30 @@ def _log_close_position_diagnostics(
         )
 
 
+async def _account_environment_context(
+    account_id: int | None,
+) -> tuple[str | None, str | None, str | None, str | None, int | None]:
+    """受理时账号环境快照（INV-87-15 放行审计）。
+
+    返回 (原始值, effective_environment, environment_warning, live_check, owner_id)。
+    ``live_check`` 是快照语义（本单按 LIVE 是否要求 live_enabled），不代表已通过；
+    出口仍会重新读库判定。
+    """
+    if account_id is None:
+        return None, None, None, None, None
+    async with database.session() as session:
+        row = await session.get(TradeAccount, account_id)
+    if row is None:
+        return None, None, None, None, None
+    raw = normalize_environment(row.environment)
+    effective = effective_environment(raw)
+    warning = environment_warning(raw, row.broker_id)
+    live_check = (
+        "SIM_NOT_REQUIRED" if effective == ENVIRONMENT_SIM else "LIVE_REQUIRED"
+    )
+    return raw, effective, warning, live_check, row.owner_id
+
+
 @router.post("/orders")
 async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[str, Any]:
     """受理手动下单并投递到交易出口（不直接碰 CTP——单一出口原则）。"""
@@ -379,6 +409,15 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
     # 后为 31 字符，仍在 32 上限内，碰撞概率可忽略。
     signal_id = f"manual-{uuid4().hex[:24]}"
 
+    # B-014：受理时的账号环境快照，写入放行审计（出口仍按当前库值重判）。
+    (
+        account_environment,
+        effective_environment_value,
+        environment_warning_value,
+        live_check,
+        account_owner_id,
+    ) = await _account_environment_context(account_id)
+
     # 3) 审计先行（P0）：人工干预全量留痕，actor=当前登录用户；
     #    审计失败即拒绝下单——不可追溯的人工单比拒绝更危险。
     async with database.session() as session:
@@ -396,6 +435,12 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
                     "limit_price": str(payload.limit_price) if payload.limit_price is not None else None,
                     "signal_id": signal_id,
                     "account_id": account_id,
+                    "owner_id": account_owner_id,
+                    # B-014 / INV-87-15：环境判定依据可追溯（出口以当前库值为准）。
+                    "account_environment": account_environment,
+                    "effective_environment": effective_environment_value,
+                    "environment_warning": environment_warning_value,
+                    "live_check": live_check,
                     "stop_loss_price": (
                         str(payload.stop_loss_price) if payload.stop_loss_price is not None else None
                     ),

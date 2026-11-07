@@ -610,6 +610,11 @@ class TradeAccount(Base):
     )
     name: Mapped[str] = mapped_column(String(64), nullable=False)
     broker_id: Mapped[str] = mapped_column(String(16), nullable=False, default="9999")
+    # B-014：显式账号环境（LIVE/SIM/UNKNOWN）。默认 UNKNOWN → 出口按 LIVE
+    # fail-closed；只有用户显式选择 SIM 才放行无 live_enabled 的手动单。
+    environment: Mapped[str] = mapped_column(
+        String(8), nullable=False, default="UNKNOWN", server_default="UNKNOWN"
+    )
     user_id: Mapped[str] = mapped_column(String(32), nullable=False)
     encrypted_password: Mapped[str] = mapped_column(Text, nullable=False)
     app_id: Mapped[str] = mapped_column(String(32), nullable=False, default="simnow_client_test")
@@ -625,6 +630,10 @@ class TradeAccount(Base):
 
     __table_args__ = (
         UniqueConstraint("broker_id", "user_id", "trade_front", name="uq_trade_accounts_broker_user_front"),
+        CheckConstraint(
+            "environment IN ('LIVE','SIM','UNKNOWN')",
+            name="ck_trade_accounts_environment",
+        ),
         Index("ix_trade_accounts_active", "is_active"),
     )
 

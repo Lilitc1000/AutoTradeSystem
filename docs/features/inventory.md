@@ -252,13 +252,13 @@
 - **状态**：代码已实现、F-82 CLOSED（T3 真实柜台 + 生产 migration）；PENDING 真实行情抽查与 F-88/F-89 同窗最后做（`backlog.md` B-010）。
 - **非目标**：tick 级首价、交易日历自动识别（节假日靠无 bar 天然规避）、PENDING 前端管理页。
 
-### 8.2 F-87：禁用用户全停 / live_enabled 只停 LIVE（已实现，待运行态）
+### 8.2 F-87：禁用用户全停 / live_enabled 只停实盘账号实例（已实现，待运行态）
 
-- **禁用用户**（`status=disabled`）：该 owner 全部活动实例（SHADOW/SIM/LIVE）在用户更新事务提交时置 STOPPED；交易出口同步拒绝其后续报单；重新启用不自动恢复，必须显式 start。
-- **关闭 `live_enabled`**：只停该 owner 的 **LIVE** 实例；SHADOW/SIM 保持运行（D-87-2=A）。
+- **禁用用户**（`status=disabled`）：该 owner 全部活动实例（绑定任意交易账号）在用户更新事务提交时置 STOPPED；交易出口同步拒绝其后续报单；重新启用不自动恢复，必须显式 start。
+- **关闭 `live_enabled`**：只停该 owner **绑定实盘账号**的实例；绑定仿真账号的实例保持运行（D-87-2=A）。账号环境判定与 §8.6 同源。
 - **其他已确认**：在途挂单不自动撤（D-87-3=A）；`owner_id` 为空的历史实例拒绝启动/报单（D-87-4=A）；每次撤销写审计（INV-87-5）。
-- **验收指针**（设计页 §2.9）：A1-87-02（禁用即时收敛）、A1-87-03（关 live 只停 LIVE，SIM 保持）、A1-87-04（出口兜底拒绝）、A1-87-05（不自动恢复）、A1-87-06（审计完整）；真实运行态见 `backlog.md` B-011。
-- **状态**：代码完成 `fea5c83`，R0 867；真实运行态待验。
+- **验收指针**（设计页 §2.9）：A1-87-02（禁用即时收敛）、A1-87-03（关 live 只停实盘账号实例，仿真账号实例保持）、A1-87-04（出口兜底拒绝）、A1-87-05（不自动恢复）、A1-87-06（审计完整）；真实运行态见 `backlog.md` B-011。
+- **状态**：代码完成 `fea5c83`，R0 867；真实运行态待验。实例模式语义已按 §8.6 改为“账号环境决定”，实现待 B-015/B-016，运行态复验时按新语义验收。
 
 ### 8.3 F-87：手动单与 `live_enabled`（已定 B：按账号环境区分）
 
@@ -267,7 +267,7 @@
 - **仅实盘账号**：手动单要求 `user.status=active` 且 `live_enabled=true`；`live_enabled=false` 时拒绝。
 - **SimNow/仿真账号**：手动单放行，不受 `live_enabled` 影响（但仍要求 `status=active`）。
 - **`status=disabled`**：无论账号环境，手动单全拒。
-- **账号模式字段/识别规则**：由 architect 设计（当前 `trade_accounts` 无 `mode` 列，需 migration 或前置识别规则）；product 不指定实现字段。
+- **账号模式字段/识别规则**：由 architect 设计（当前 `trade_accounts` 无 `mode` 列，需 migration 或前置识别规则）；product 不指定实现字段。识别规则需同时服务 §8.6 的“账号环境决定仿真/实盘”，两处同源。
 
 **验收标准**：
 1. SimNow/仿真账号在 `live_enabled=false` 下提交手动单 → 放行（进入正常报单流程，不因 live 权限被拒）。
@@ -294,3 +294,52 @@
 | S-11 | 只显示 `username` / 账号 `name`；不显示 #ID/资金账号/前置；每用户仅一个「使用中」；admin 不混显他人 active | §六 S-11、R-13/U-04 |
 | S-12 | 404 图标居中 +「页面不存在」+ 返回总览；提交类错误 5–8s 自动消失，阻断类可关闭 | §六 S-12、R-14 |
 | 通用 | 设计以 V2 为基线；S-11 账号用列表行；侧栏去掉「P1」 | §六 开头 |
+
+### 8.6 策略/回测归属与实例绑定激活账号（2026-11-08 用户决策固化）
+
+> 决策来源：用户 2026-11-08 明确；本条为需求语义唯一出处，实现任务见 `backlog.md` B-015/B-016。
+> 与 §8.2 的关系：F-87 的“全停 / 只停实盘”语义不变，但“实例是否实盘”改由**绑定账号的环境**判定，不再由用户选择的实例模式判定。
+
+**需求**
+
+1. **归属**：策略、策略版本、回测任务归属**系统用户**（`owner_id`），不归属交易账号；普通用户只见自己的，admin 按“我的/指定用户/全部”筛选（S-11）。
+2. **回测不变**：回测不需要交易账号，不要求用户有激活账号；BacktestBroker 继续只用于回测；回测任务的归属、创建、执行、报告链路不变。
+3. **实例绑定激活账号**：用户创建/启动策略实例时**不再选择 SHADOW/SIM/LIVE**；实例启动时绑定该用户当前**激活交易账号**，由账号环境决定仿真/实盘执行。每用户仍只有一个激活交易账号，不做多 active 并行。管理员启动他人实例时绑定**实例 owner** 的激活账号（D-16-4=A，沿用 `resolve_runtime_account` 口径）；`max_live_instances` 按“绑定 LIVE 账号的活动实例数”计，创建不校验、启动校验（D-16-8=A）。
+4. **受控切换**：策略运行中切换激活账号时，必须先提示“需停止策略实例”；用户确认后停止实例（含取消该实例 PENDING）→ 切换 active 账号 → 在新账号重新启动实例。禁止运行中直接切换导致实例跨账号继续执行。跨账号重启保留实例 `state` 并在 UI/`last_error` 提示，不自动重置（D-16-6=A）；删除仍被实例绑定的 active 账号同样要求先停止实例（D-16-9=A）。
+5. **旧账号留存**：旧账号 A 的持仓/挂单仍留在 A；切到 B 后页面展示 B，切回 A 展示 A。允许切换，但若 A 仍有持仓/挂单，切换时必须强提示“旧账号仍有持仓/挂单，需自行处理”。切换预检统一由只读 `switch-preflight` 端点提供（D-16-5=A）。
+6. **停止与 PENDING**：停止实例时一并取消该实例的 PENDING。PENDING 是“待执行信号”，不是挂单，不得与挂单列表/撤单语义混淆。
+7. **术语**：用户可见的 PENDING 统一显示“待执行信号”；SHADOW 用户入口删除（新建策略/实例不再出现）；内部回测模式命名为 **BACKTEST**（保留 BacktestBroker）；旧 `ShadowEngine` / `run_shadow` CLI 删除。历史 SHADOW 实例迁移为 `SIM` legacy、可绑定账号启动（D-16-1=A）；回测任务状态的用户文案为“排队中”（D-16-2=A），与策略“待执行信号”区分。
+8. **无账号**：无激活交易账号时**允许创建策略实例**（创建后为 `STOPPED`，可用于回测/配置），但**不能启动**——启动请求被拒并提示“请先创建并激活交易账号”；回测与配置不受账号限制（D-16-3=A）。
+
+**验收标准**
+
+1. **归属隔离**：策略/版本/回测的创建与列表按 `owner_id` 过滤；越权读写返回拒绝；pytest 覆盖普通用户与 admin 筛选。验收命令：后端定向 pytest 通过（`cd backend && PYTHONPATH=src pytest -q tests` 中归属相关用例）。
+2. **回测不要求账号**：用户无激活交易账号时 `POST /api/backtest/jobs` 创建任务，`GET /api/backtest/runs/{run_id}` 轮询至 `SUCCEEDED`；回测走 BacktestBroker，结果与有账号时一致。验收：pytest + 页面 E2E。
+3. **无账号：允许创建 STOPPED、启动拒绝（D-16-3=A）**：无激活账号时 `POST /api/strategies/instances` 创建实例 → 创建成功、`state=STOPPED`、不触发启动；对同一实例 `POST /api/strategies/instances/{instance_id}/start` → 请求被拒、错误文案可读（提示先创建/激活账号）、实例保持 STOPPED。验收：API 断言（创建 2xx + start 4xx + state 仍 STOPPED）+ E2E；回测创建/执行不受账号限制（见验收 2）。
+4. **启动绑定账号**：有激活账号时启动 → 实例运行期报单归属该账号；仿真账号不触发实盘 `live_enabled` 限制，实盘账号按 `live_enabled` 校验。验收：`GET` 实例/订单账号字段断言 + 仿真链路证据。
+5. **模式选择移除**：策略实例创建页无 SHADOW/SIM/LIVE 选择；`grep -rn "SHADOW" frontend/src` 结果不得出现在选项/表单/展示文案（仅允许内部映射或迁移注释）；E2E 断言无模式选择并截图。
+6. **受控切换**：实例 RUNNING 时 `POST /api/accounts/{account_id}/activate` → 页面/API 明确提示需先停止，不完成切换或完成“停止+切换”流程（以 architect 定为原子或两步）；停止后 PENDING 状态为 CANCELLED；切换后在新账号启动成功。验收：E2E + DB 断言 `SELECT status FROM strategy_pending_signals WHERE instance_id=...` 无 PENDING/EXECUTING。
+7. **旧账号数据留存与提示**：A 有持仓/挂单时切换到 B → 强提示 A 仍有持仓/挂单；B 页面不显示 A 的持仓/挂单；切回 A 能再次看到 A 的数据。验收：E2E + `/api/trading/positions`、`/api/trading/orders` 对比。
+8. **停止取消 PENDING**：对含 PENDING 的实例执行 `POST /api/strategies/instances/{instance_id}/stop` → 该实例 PENDING 全部取消，不因重启恢复执行（回归 §8.1 A1-82-21）。验收：pytest + DB 断言同上。
+9. **术语中文化**：策略/信号相关页面无用户可见的 PENDING 英文，统一“待执行信号”；不出现 SHADOW 入口。验收：页面 E2E + 截图。
+10. **内部模式收敛**：代码中无 `run_shadow` CLI 与 `ShadowEngine` 生产引用（历史迁移说明除外）；回测内部模式为 BACKTEST 且 BacktestBroker 保留；后端 pytest 通过。
+11. **跨账号 state 与删除账号（D-16-6=A / D-16-9=A）**：切换账号后重启实例保留 `state` 并在 UI/`last_error` 提示，不自动重置；删除仍被实例绑定的 active 账号 → 要求先停止实例，否则拒绝。验收：pytest + DB 断言。
+
+**非目标**
+
+- 不做多 active 并行、不做账号间持仓/挂单迁移、不做跨账号资金划转。
+- 不把回测绑定交易账号，不改回测归属/流程；不删除 BacktestBroker。
+- 不改 PENDING 的创建/执行/跳空语义（§8.1）与手动单 `live_enabled` 语义（§8.3）。
+- 不做策略实例自动切换账号后的自动重启（是否自动重启见待确认）。
+
+**依赖与状态**
+
+- 需求已冻结；实现依赖 architect 决定：实例与账号绑定的持久化模型（`mode` 列去留/历史实例兼容）、账号环境识别规则、切换与停止的事务顺序、旧账号持仓/挂单提示的数据来源。
+- 任务拆分：`backlog.md` B-015（移除 SHADOW / BACKTEST 改名 / 删除影子引擎）、B-016（绑定 active 账号 / 受控切换 / PENDING 中文化 / 无账号创建与启动语义）。
+- 当前现状（2026-11-08 代码事实，供实现参考）：策略/版本/回测已有 `owner_id`；实例表有 `mode`（默认 SHADOW）无持久 `account_id`；前端策略实例表单可选 SHADOW/SIM/LIVE 且默认 SHADOW；停止实例已取消 PENDING；切换 active 账号已取消旧账号 PENDING，但未阻止运行中实例切换。
+
+**待确认**
+
+1. 切换账号完成后的“重新启动实例”是用户手动点击，还是提供“停止并切换后自动重启”的确认选项？（缺省按手动，倾向安全；用户尚未决策）
+2. 绑定账号变更是否需要保留实例历史账号记录/审计（用于持仓与 P&L 追溯）？由 architect 定。
+

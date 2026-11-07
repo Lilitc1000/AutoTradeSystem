@@ -31,3 +31,6 @@ tests/application/test_pending_signal_service.py
 tests/application/test_user_management.py
 tests/processes/test_strategy_core_pending.py
 tests/persistence/test_pending_signals.py
+tests/application/test_account_service.py
+tests/application/test_account_environment.py
+tests/persistence/test_account_environment_migration.py

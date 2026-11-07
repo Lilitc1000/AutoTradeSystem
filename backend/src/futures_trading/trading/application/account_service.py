@@ -4,6 +4,8 @@
 - 连接测试：起一次性 td worker（lifetime 短），等 READY（认证→登录→
   结算单确认全过）即成功——与生产 CtpTradeGateway 同代码路径
 - 激活账号唯一（设激活即原子撤销其他）
+- B-014：``environment`` 显式三态（LIVE/SIM/UNKNOWN）；创建/变更写
+  ``account.environment_changed`` 审计，视图返回只读 effective/warning。
 """
 
 from __future__ import annotations
@@ -18,8 +20,13 @@ from sqlalchemy import select, update
 
 from ...common.crypto import decrypt, encrypt
 from ..infrastructure.persistence.database import database
-from ..infrastructure.persistence.models import TradeAccount
+from ..infrastructure.persistence.models import AuditLog, TradeAccount
 from ..infrastructure.trading_sessions import in_trading_window
+from .account_environment import (
+    effective_environment,
+    environment_warning,
+    normalize_environment,
+)
 from .pending_signal_service import CANCEL_ACCOUNT_INACTIVE, cancel_pending_for_account
 
 # 连接测试等待上限（秒）——与 CtpTradeGateway._drain_until_ready 一致
@@ -37,12 +44,15 @@ async def _session() -> AsyncIterator[Any]:
 
 
 def _to_view(row: TradeAccount) -> dict[str, Any]:
-    """行 → 前端视图（脱敏：无任何密文字段）。"""
+    """行 → 前端视图（脱敏：无任何密文字段；附只读环境判定）。"""
     return {
         "id": row.id,
         "owner_id": row.owner_id,
         "name": row.name,
         "broker_id": row.broker_id,
+        "environment": normalize_environment(row.environment),
+        "effective_environment": effective_environment(row.environment),
+        "environment_warning": environment_warning(row.environment, row.broker_id),
         "user_id": row.user_id,
         "app_id": row.app_id,
         "md_front": row.md_front,
@@ -53,6 +63,22 @@ def _to_view(row: TradeAccount) -> dict[str, Any]:
         "last_test_at": row.last_test_at.isoformat() if row.last_test_at else None,
         "last_test_msg": row.last_test_msg,
         "created_at": row.created_at.isoformat(),
+    }
+
+
+def _environment_audit_detail(
+    row: TradeAccount, *, old: str | None, new: str, reason: str
+) -> dict[str, Any]:
+    """环境创建/变更审计 detail（INV-87-15：可追溯 actor/账号/新旧值与警告）。"""
+    return {
+        "account_id": row.id,
+        "owner_id": row.owner_id,
+        "old_environment": old,
+        "new_environment": new,
+        "effective_environment": effective_environment(new),
+        "broker_id": row.broker_id,
+        "environment_warning": environment_warning(new, row.broker_id),
+        "reason": reason,
     }
 
 
@@ -83,12 +109,17 @@ class AccountService:
         return [_to_view(r) for r in rows]
 
     async def create_account(
-        self, payload: dict[str, Any], *, owner_id: int | None = None
+        self,
+        payload: dict[str, Any],
+        *,
+        owner_id: int | None = None,
+        actor: str = "system",
     ) -> dict[str, Any]:
         row = TradeAccount(
             owner_id=owner_id,
             name=payload["name"].strip(),
             broker_id=payload.get("broker_id", "9999").strip(),
+            environment=normalize_environment(payload.get("environment")),
             user_id=payload["user_id"].strip(),
             encrypted_password=encrypt(payload["password"]),
             app_id=payload.get("app_id", "simnow_client_test").strip(),
@@ -98,6 +129,17 @@ class AccountService:
         )
         async with _session() as session:
             session.add(row)
+            await session.flush()
+            # INV-87-15：环境字段的创建必须可追溯（省略 → UNKNOWN 也留痕）。
+            session.add(
+                AuditLog(
+                    action="account.environment_changed",
+                    actor=actor,
+                    detail=_environment_audit_detail(
+                        row, old=None, new=row.environment, reason="create"
+                    ),
+                )
+            )
             await session.commit()
             await session.refresh(row)
             view = _to_view(row)
@@ -114,6 +156,7 @@ class AccountService:
         *,
         owner_id: int | None = None,
         is_admin: bool = True,
+        actor: str = "system",
     ) -> dict[str, Any]:
         async with _session() as session:
             row = await session.get(TradeAccount, account_id)
@@ -129,11 +172,33 @@ class AccountService:
                 row.encrypted_password = encrypt(payload["password"])
             if payload.get("auth_code") is not None:
                 row.encrypted_auth_code = encrypt(payload["auth_code"])
+            old_environment = normalize_environment(row.environment)
+            new_environment = (
+                normalize_environment(payload["environment"])
+                if payload.get("environment") is not None
+                else old_environment
+            )
+            if new_environment != old_environment:
+                row.environment = new_environment
             # 配置/名称变更后上次测试结果失效——避免旧的“失败”长期挂在卡片上
             row.last_test_ok = None
             row.last_test_at = None
             row.last_test_msg = None
             row.updated_at = datetime.now(UTC)
+            if new_environment != old_environment:
+                # INV-87-15：环境变更审计与业务写入同事务——审计失败即整体回滚。
+                session.add(
+                    AuditLog(
+                        action="account.environment_changed",
+                        actor=actor,
+                        detail=_environment_audit_detail(
+                            row,
+                            old=old_environment,
+                            new=new_environment,
+                            reason="update",
+                        ),
+                    )
+                )
             await session.commit()
             await session.refresh(row)
             return _to_view(row)

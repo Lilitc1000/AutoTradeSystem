@@ -37,6 +37,13 @@ from sqlalchemy import select
 from ..common.instrument_registry import get_instrument, known_symbols
 from ..common.settings import settings
 from ..common.types import Price, Quantity
+from ..trading.application.account_environment import (
+    ENVIRONMENT_SIM,
+    ENVIRONMENT_UNKNOWN,
+    effective_environment,
+    environment_warning,
+    normalize_environment,
+)
 from ..trading.application.broker_sync import (
     apply_broker_snapshot,
     apply_cancelled_orders_from_snapshot,
@@ -74,6 +81,7 @@ from ..trading.application.settlement import (
     should_snapshot,
 )
 from ..trading.application.strategy_service import (
+    PERMISSION_ACCOUNT_ENV_UNKNOWN,
     PERMISSION_LIVE_DISABLED,
     PERMISSION_OWNER_MISSING,
     PERMISSION_REVOKED_RULE,
@@ -258,12 +266,63 @@ async def _reject_order(
         )
 
 
-async def _order_permission_denied(command: OrderCommand) -> str | None:
-    """F-87 INV-87-3/7：报单出口前的权限校验。
+@dataclass(frozen=True)
+class OrderPermissionDenial:
+    """出口权限拒绝（B-014）：原因码 + 用户可读文案 + 审计 detail 扩展。"""
+
+    reason_code: str
+    reason: str
+    detail: dict[str, Any] = field(default_factory=dict)
+
+
+def _permission_detail(
+    command: OrderCommand,
+    *,
+    order_kind: str,
+    reason_code: str,
+    reason: str,
+    account: TradeAccount | None = None,
+    user: WebUser | None = None,
+    mode: str | None = None,
+    owner_id: int | None = None,
+) -> dict[str, Any]:
+    """拒绝事件 detail（INV-87-14/15：环境原始值、判定值、broker 提示与权限依据）。"""
+    raw_environment = account.environment if account is not None else None
+    broker_id = account.broker_id if account is not None else None
+    return {
+        "order_kind": order_kind,
+        "instance_id": command.instance_id,
+        "account_id": command.account_id,
+        "owner_id": owner_id,
+        "account_environment": raw_environment,
+        "effective_environment": (
+            effective_environment(raw_environment) if account is not None else None
+        ),
+        "broker_id": broker_id,
+        "environment_warning": (
+            environment_warning(raw_environment, broker_id) if account is not None else None
+        ),
+        "live_enabled": bool(user.live_enabled) if user is not None else None,
+        "mode": mode,
+        "reason_code": reason_code,
+        "reason": reason,
+        "contract": command.contract,
+        "signal_id": command.signal_id,
+        "source": ORDER_CHANNEL,
+    }
+
+
+async def _order_permission_denied(
+    command: OrderCommand,
+) -> OrderPermissionDenial | None:
+    """F-87 INV-87-3/7 + B-014：报单出口前的权限校验。
 
     - 策略单：instance → owner → user，要求 status=active；LIVE 还要求
-      live_enabled=true；
-    - 手动单（instance_id 为 ``manual``/空）：account → owner → user；
+      live_enabled=true（INV-87-13，本批不改策略分支）；
+    - 手动单（instance_id 为 ``manual``/空）：account → owner → user →
+      effective_environment；只有显式 SIM 跳过 live_enabled，其余（LIVE/
+      UNKNOWN/缺失/非法）按 LIVE 处理（INV-87-9/10/11）；
+    - ``broker_id`` 仅生成 environment_warning，不参与判定、不降级（INV-87-18）；
     - owner_id 为空一律拒绝（fail-closed，不视为管理员实例）。
 
     返回拒绝原因；``None`` 表示放行。查库异常向上抛，由调用方按
@@ -272,16 +331,82 @@ async def _order_permission_denied(command: OrderCommand) -> str | None:
     async with database.session() as session:
         if command.instance_id in ("", "manual"):
             if command.account_id is None:
-                return "手动单缺少交易账号"
+                reason_code = "PERMISSION_ACCOUNT_MISSING"
+                reason = "手动单缺少交易账号"
+                return OrderPermissionDenial(
+                    reason_code,
+                    reason,
+                    _permission_detail(
+                        command,
+                        order_kind="MANUAL",
+                        reason_code=reason_code,
+                        reason=reason,
+                    ),
+                )
             account = await session.get(TradeAccount, command.account_id)
             if account is None or account.owner_id is None:
-                return PERMISSION_OWNER_MISSING
+                reason_code = "PERMISSION_OWNER_MISSING"
+                reason = PERMISSION_OWNER_MISSING
+                return OrderPermissionDenial(
+                    reason_code,
+                    reason,
+                    _permission_detail(
+                        command,
+                        order_kind="MANUAL",
+                        reason_code=reason_code,
+                        reason=reason,
+                        account=account,
+                    ),
+                )
             user = await session.get(WebUser, int(account.owner_id))
             if user is None or user.status != "active":
-                return PERMISSION_USER_DISABLED
-            if not bool(user.live_enabled):
-                return PERMISSION_LIVE_DISABLED
-            return None
+                reason_code = "PERMISSION_USER_DISABLED"
+                reason = PERMISSION_USER_DISABLED
+                return OrderPermissionDenial(
+                    reason_code,
+                    reason,
+                    _permission_detail(
+                        command,
+                        order_kind="MANUAL",
+                        reason_code=reason_code,
+                        reason=reason,
+                        account=account,
+                        user=user,
+                        owner_id=int(account.owner_id),
+                    ),
+                )
+            warning = environment_warning(account.environment, account.broker_id)
+            if warning is not None:
+                logger.warning(
+                    "手动单账号声明 SIM 但 broker 不在仿真提示集合"
+                    "（仅警告，不改变判定）account_id=%s broker_id=%s environment_warning=%s",
+                    command.account_id,
+                    account.broker_id,
+                    warning,
+                )
+            if effective_environment(account.environment) == ENVIRONMENT_SIM:
+                return None
+            if bool(user.live_enabled):
+                return None
+            if normalize_environment(account.environment) == ENVIRONMENT_UNKNOWN:
+                reason_code = "PERMISSION_ACCOUNT_ENV_UNKNOWN"
+                reason = PERMISSION_ACCOUNT_ENV_UNKNOWN
+            else:
+                reason_code = "PERMISSION_LIVE_DISABLED"
+                reason = PERMISSION_LIVE_DISABLED
+            return OrderPermissionDenial(
+                reason_code,
+                reason,
+                _permission_detail(
+                    command,
+                    order_kind="MANUAL",
+                    reason_code=reason_code,
+                    reason=reason,
+                    account=account,
+                    user=user,
+                    owner_id=int(account.owner_id),
+                ),
+            )
         instance = (
             await session.execute(
                 select(StrategyInstance).where(
@@ -290,30 +415,68 @@ async def _order_permission_denied(command: OrderCommand) -> str | None:
             )
         ).scalar_one_or_none()
         if instance is None or instance.owner_id is None:
-            return PERMISSION_OWNER_MISSING
+            reason_code = "PERMISSION_OWNER_MISSING"
+            reason = PERMISSION_OWNER_MISSING
+            return OrderPermissionDenial(
+                reason_code,
+                reason,
+                _permission_detail(
+                    command,
+                    order_kind="STRATEGY",
+                    reason_code=reason_code,
+                    reason=reason,
+                ),
+            )
         user = await session.get(WebUser, int(instance.owner_id))
         if user is None or user.status != "active":
-            return PERMISSION_USER_DISABLED
-        if str(instance.mode).upper() == "LIVE" and not bool(user.live_enabled):
-            return PERMISSION_LIVE_DISABLED
+            reason_code = "PERMISSION_USER_DISABLED"
+            reason = PERMISSION_USER_DISABLED
+            return OrderPermissionDenial(
+                reason_code,
+                reason,
+                _permission_detail(
+                    command,
+                    order_kind="STRATEGY",
+                    reason_code=reason_code,
+                    reason=reason,
+                    user=user,
+                    mode=str(instance.mode),
+                    owner_id=int(instance.owner_id),
+                ),
+            )
+        mode = str(instance.mode).upper()
+        if mode == "LIVE" and not bool(user.live_enabled):
+            reason_code = "PERMISSION_LIVE_DISABLED"
+            reason = PERMISSION_LIVE_DISABLED
+            return OrderPermissionDenial(
+                reason_code,
+                reason,
+                _permission_detail(
+                    command,
+                    order_kind="STRATEGY",
+                    reason_code=reason_code,
+                    reason=reason,
+                    user=user,
+                    mode=mode,
+                    owner_id=int(instance.owner_id),
+                ),
+            )
         return None
 
 
 async def _deny_order_by_permission(
     bus: MessageBus,
     command: OrderCommand,
-    reason: str,
+    denial: OrderPermissionDenial,
     logger: object,
 ) -> None:
-    """权限拒绝：不下柜台，写 P0 风险事件/审计并回 ERROR 回执（INV-87-3/5）。"""
-    detail: dict[str, Any] = {
-        "instance_id": command.instance_id,
-        "account_id": command.account_id,
-        "contract": command.contract,
-        "signal_id": command.signal_id,
-        "reason": reason,
-        "source": ORDER_CHANNEL,
-    }
+    """权限拒绝：不下柜台，写 P0 风险事件/审计并回 ERROR 回执（INV-87-3/5/14）。"""
+    detail = dict(denial.detail)
+    detail.setdefault("instance_id", command.instance_id)
+    detail.setdefault("account_id", command.account_id)
+    detail.setdefault("contract", command.contract)
+    detail.setdefault("signal_id", command.signal_id)
+    detail.setdefault("source", ORDER_CHANNEL)
     try:
         async with database.session() as session:
             session.add(
@@ -344,7 +507,7 @@ async def _deny_order_by_permission(
             "signal_id": command.signal_id,
             "account_id": command.account_id,
             "status": "ERROR",
-            "msg": f"拒绝报单: 权限已撤销（{reason}）",
+            "msg": f"拒绝报单: 权限已撤销（{denial.reason}）",
         },
     )
 
@@ -359,7 +522,8 @@ async def _consume_orders(
     prepare: Callable[[str], Awaitable[None]] | None = None,
     reserve: Callable[[OrderCommand], Awaitable[bool]] | None = None,
     reject: Callable[[OrderCommand, str, bool], Awaitable[None]] | None = None,
-    permission_check: Callable[[OrderCommand], Awaitable[str | None]] | None = None,
+    permission_check: Callable[[OrderCommand], Awaitable[OrderPermissionDenial | None]]
+    | None = None,
 ) -> None:
     """订阅 trade.order → 执行 → 结果发 trade.order.status。
 
@@ -413,13 +577,28 @@ async def _consume_orders(
             try:
                 denied = await permission_check(command)
             except Exception as exc:  # noqa: BLE001 - DB 不可用必须拒绝报单
-                denied = f"权限校验数据库不可用: {exc}"
+                order_kind = (
+                    "MANUAL" if command.instance_id in ("", "manual") else "STRATEGY"
+                )
+                reason = f"权限校验数据库不可用: {exc}"
+                denied = OrderPermissionDenial(
+                    "PERMISSION_DB_UNAVAILABLE",
+                    reason,
+                    _permission_detail(
+                        command,
+                        order_kind=order_kind,
+                        reason_code="PERMISSION_DB_UNAVAILABLE",
+                        reason=reason,
+                    ),
+                )
             if denied is not None:
                 logger.warning(  # type: ignore[attr-defined]
-                    "拒绝报单: 权限已撤销 instance_id=%s account_id=%s reason=%s",
+                    "拒绝报单: 权限已撤销 instance_id=%s account_id=%s reason=%s"
+                    " environment_warning=%s",
                     command.instance_id,
                     command.account_id,
-                    denied,
+                    denied.reason,
+                    denied.detail.get("environment_warning"),
                 )
                 await _deny_order_by_permission(bus, command, denied, logger)
                 continue

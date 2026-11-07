@@ -1,14 +1,31 @@
 <script setup lang="ts">
-/** 账号管理：CRUD + 连接测试 + 激活（M3-e1）。 */
-import { onMounted, reactive, ref, watch } from "vue";
-import { NAlert, NButton, NCard, NForm, NFormItem, NInput, NSpace, NSpin, NTag, useMessage } from "naive-ui";
+/** 账号管理：CRUD + 连接测试 + 激活（M3-e1）。
+ *
+ *  B-014：账号环境三态（LIVE/SIM/UNKNOWN）由用户显式选择，系统不按前置/BrokerID 推断。
+ *  - 新建默认 UNKNOWN（按实盘 fail-closed），只有选 SIM/LIVE 才提交 environment；
+ *  - 卡片展示声明环境 + 只读 effective_environment + environment_warning（仅提示，不阻断）。
+ */
+import { computed, onMounted, reactive, ref, watch } from "vue";
+import { NAlert, NButton, NCard, NForm, NFormItem, NInput, NSelect, NSpace, NSpin, NTag, useMessage } from "naive-ui";
 import { accountsApi, type AccountPayload, type TradeAccountView } from "../api/accounts";
+import {
+  type AccountEnvironment,
+  brokerHintWarning,
+  effectiveEnvironment,
+  effectiveEnvironmentLabel,
+  environmentLabel,
+  environmentTagType,
+  environmentWarningText,
+  normalizeEnvironment,
+  unknownEnvironmentHint,
+} from "../lib/accountEnvironment";
 import { useTradeAccountsStore } from "../stores/tradeAccounts";
 
 /** 表单字段 → 中文名（422 校验错误翻译用） */
 const FIELD_LABELS: Record<string, string> = {
   name: "账号名称",
   broker_id: "BrokerID",
+  environment: "账号环境",
   user_id: "资金账号",
   password: "交易密码",
   auth_code: "认证码",
@@ -46,6 +63,8 @@ const error = ref<string | null>(null);
 const testing = ref<number | null>(null); // 正在测试的账号 id
 const showForm = ref(false);
 const editingId = ref<number | null>(null);
+/** 编辑前的声明环境：决定是否允许改回“未设置”（后端 patch 的 null 表示不修改）。 */
+const editingEnvironment = ref<AccountEnvironment>("UNKNOWN");
 const store = useTradeAccountsStore();
 const message = useMessage();
 
@@ -61,6 +80,17 @@ function formatTestAt(value: string | null): string {
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+/** 卡片实际执行的校验口径：后端字段优先，缺失时按 environment 本地兜底。 */
+function effectiveLabel(row: TradeAccountView): string {
+  return effectiveEnvironmentLabel(row.effective_environment ?? effectiveEnvironment(row.environment));
+}
+
+/** 未设置时额外标注 fail-closed，避免用户把“未设置”当作仿真。 */
+function effectiveText(row: TradeAccountView): string {
+  const suffix = normalizeEnvironment(row.environment) === "UNKNOWN" ? "（fail-closed）" : "";
+  return `实际按${effectiveLabel(row)}校验${suffix}`;
+}
+
 // 顶栏切换器改的是共享 store；账号页用本地 ref 渲染，需跟随同步，
 // 否则顶栏切换后“使用中”标签要刷新页面才更新。
 watch(
@@ -71,9 +101,12 @@ watch(
   { deep: true },
 );
 
-const form = reactive<AccountPayload>({
+type AccountForm = Omit<AccountPayload, "environment"> & { environment: AccountEnvironment };
+
+const form = reactive<AccountForm>({
   name: "",
   broker_id: "9999",
+  environment: "UNKNOWN",
   user_id: "",
   password: "",
   auth_code: "0000000000000000",
@@ -81,6 +114,25 @@ const form = reactive<AccountPayload>({
   md_front: "tcp://182.254.243.31:30011",
   trade_front: "tcp://182.254.243.31:30001",
 });
+
+/** 编辑 SIM/LIVE 账号时不提供“未设置”：后端 patch 传 null 表示不修改，无法回退环境。 */
+const environmentOptions = computed(() => {
+  const options: Array<{ label: string; value: AccountEnvironment }> = [
+    { label: "仿真（SimNow/TTS 等）", value: "SIM" },
+    { label: "实盘（真实资金）", value: "LIVE" },
+  ];
+  if (editingId.value === null || editingEnvironment.value === "UNKNOWN") {
+    options.unshift({ label: "未设置（按实盘校验）", value: "UNKNOWN" });
+  }
+  return options;
+});
+
+const formUnknownHint = computed(() => unknownEnvironmentHint(form.environment));
+const formBrokerWarning = computed(() => brokerHintWarning(form.environment, form.broker_id));
+
+function onEnvironmentChange(value: string | number | null): void {
+  form.environment = normalizeEnvironment(value);
+}
 
 async function refresh() {
   loading.value = true;
@@ -97,9 +149,10 @@ async function refresh() {
 
 function openCreate() {
   editingId.value = null;
+  editingEnvironment.value = "UNKNOWN";
   error.value = null;
   Object.assign(form, {
-    name: "", broker_id: "9999", user_id: "", password: "",
+    name: "", broker_id: "9999", environment: "UNKNOWN", user_id: "", password: "",
     auth_code: "0000000000000000", app_id: "simnow_client_test",
     md_front: "tcp://182.254.243.31:30011", trade_front: "tcp://182.254.243.31:30001",
   });
@@ -108,8 +161,20 @@ function openCreate() {
 
 function openEdit(row: TradeAccountView) {
   editingId.value = row.id;
+  editingEnvironment.value = normalizeEnvironment(row.environment);
   error.value = null;
-  Object.assign(form, { ...row, password: "", auth_code: "" });
+  // 只回填表单字段：不把 id/只读判定值混进 payload。
+  Object.assign(form, {
+    name: row.name,
+    broker_id: row.broker_id,
+    environment: editingEnvironment.value,
+    user_id: row.user_id,
+    password: "",
+    auth_code: "",
+    app_id: row.app_id,
+    md_front: row.md_front,
+    trade_front: row.trade_front,
+  });
   showForm.value = true;
 }
 
@@ -130,6 +195,8 @@ async function save() {
     return;
   }
   try {
+    // “未设置”等价于不提交 environment，由后端落 UNKNOWN（按实盘 fail-closed）。
+    const environment = form.environment === "UNKNOWN" ? null : form.environment;
     if (editingId.value !== null) {
       const patch: Partial<AccountPayload> = {
         name: form.name,
@@ -141,12 +208,24 @@ async function save() {
         md_front: form.md_front,
         trade_front: form.trade_front,
       };
+      if (environment) patch.environment = environment;
       // 空值不提交：否则后端会把已保存的 AuthCode 覆盖成空串
       if (!patch.password) delete patch.password;
       if (!patch.auth_code) delete patch.auth_code;
       await accountsApi.update(editingId.value, patch);
     } else {
-      await accountsApi.create(form);
+      const payload: AccountPayload = {
+        name: form.name,
+        broker_id: form.broker_id,
+        user_id: form.user_id,
+        password: form.password,
+        auth_code: form.auth_code,
+        app_id: form.app_id,
+        md_front: form.md_front,
+        trade_front: form.trade_front,
+        ...(environment ? { environment } : {}),
+      };
+      await accountsApi.create(payload);
     }
     showForm.value = false;
     await refresh();
@@ -232,12 +311,40 @@ onMounted(refresh);
                 <n-tag :type="row.is_active ? 'success' : 'default'" size="small">
                   {{ row.is_active ? "使用中" : "未激活" }}
                 </n-tag>
+                <n-tag
+                  size="small"
+                  :type="environmentTagType(row.environment)"
+                  data-testid="account-env-tag"
+                >
+                  {{ environmentLabel(row.environment) }}
+                </n-tag>
                 <b>{{ row.name }}</b>
                 <span class="dim">{{ row.broker_id }} / {{ row.user_id }}</span>
               </n-space>
+              <span class="dim" data-testid="account-env-effective">{{ effectiveText(row) }}</span>
+              <n-alert
+                v-if="unknownEnvironmentHint(row.environment)"
+                type="warning"
+                :bordered="false"
+                :show-icon="false"
+                class="env-warning"
+                data-testid="account-env-unknown-warning"
+              >
+                {{ unknownEnvironmentHint(row.environment) }}
+              </n-alert>
+              <n-alert
+                v-if="environmentWarningText(row.environment_warning)"
+                type="warning"
+                :bordered="false"
+                :show-icon="false"
+                class="env-warning"
+                data-testid="account-env-warning"
+              >
+                {{ environmentWarningText(row.environment_warning) }}
+              </n-alert>
               <span class="dim">
                 {{ row.trade_front }}
-                <span v-if="isSimulationFront(row.trade_front)"> · 仿真（仅交易时段）</span>
+                <span v-if="isSimulationFront(row.trade_front)"> · 仿真前置（仅交易时段，不代表账号环境）</span>
               </span>
               <n-space align="center" v-if="row.last_test_ok !== null">
                 <n-tag :type="row.last_test_ok ? 'success' : 'error'" size="small">
@@ -296,6 +403,36 @@ onMounted(refresh);
         </n-form-item>
         <n-form-item label="BrokerID">
           <n-input v-model:value="form.broker_id" placeholder="9999" data-testid="account-broker-id" />
+        </n-form-item>
+        <n-form-item label="账号环境">
+          <n-select
+            :value="form.environment"
+            :options="environmentOptions"
+            data-testid="account-environment"
+            @update:value="onEnvironmentChange"
+          />
+          <span class="form-hint dim">
+            环境由账号所有者显式选择，系统不按前置地址或 BrokerID 自动判断；未设置按实盘 fail-closed 校验。选择仿真前请确认该账号确为仿真柜台（常见 SimNow/TTS）。
+          </span>
+          <n-alert
+            v-if="formUnknownHint"
+            type="warning"
+            :bordered="false"
+            :show-icon="false"
+            class="env-form-alert"
+            data-testid="account-env-form-unknown"
+          >
+            {{ formUnknownHint }}
+          </n-alert>
+          <n-alert
+            v-if="formBrokerWarning"
+            type="warning"
+            :bordered="false"
+            class="env-form-alert"
+            data-testid="account-env-form-warning"
+          >
+            {{ formBrokerWarning }}（可继续保存，系统仍按仿真校验）
+          </n-alert>
         </n-form-item>
         <n-form-item label="投资者账号">
           <n-input
@@ -358,5 +495,12 @@ onMounted(refresh);
   display: block;
   width: 100%;
   margin-top: 4px;
+}
+.env-warning {
+  font-size: 12px;
+}
+.env-form-alert {
+  width: 100%;
+  margin-top: 6px;
 }
 </style>

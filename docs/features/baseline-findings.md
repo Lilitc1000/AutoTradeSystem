@@ -9,9 +9,9 @@
 - **baseline-id**：`ATS-BASE-20261107-01`
 - **commit**：`6c7a5d7`（代码 HEAD，2026-11-08；baseline 冻结时为 `817c645`，代码随批次推进）
 - **frozen**：2026-11-07（active 状态持续更新，变更记录见下）
-- **当前验收批次**：A1（F-01/F-104/F-82）已闭环；代码批次 B（F-114/F-78/F-87）待运行态；F-88/F-89 DEFERRED(真实行情,最后)
+- **当前验收批次**：A1（F-01/F-104/F-82）已闭环；代码批次 B（F-114/F-78/F-87）待运行态；F-88/F-89 DEFERRED(真实行情,最后)；R-20 策略归属/实例绑定 active 账号需求已冻结（B-015/B-016 待设计；D-16 决策已定，见 `inventory.md §8.6`）
 - **规则**：active 状态只在本表维护；backlog 只放未完成/阻塞；变更按实现缺陷/验收标准缺陷/需求变更/UX 摩擦分类，旧项标 `SUPERSEDED`。
-- **需求语义**：F-82 PENDING/跳空、F-87 权限语义、F-88/F-89 优先级见 `inventory.md §八`（本节不重复）。
+- **需求语义**：F-82 PENDING/跳空、F-87 权限语义、F-88/F-89 优先级见 `inventory.md §八`；策略归属/实例绑定账号/受控切换见 `inventory.md §8.6`（本节不重复）。
 
 | 项 | 状态 | 证据/commit | owner | 备注 |
 |---|---|---|---|---|
@@ -26,6 +26,7 @@
 | F-114 CTP 认证失败自愈 | **FIXED_PENDING_VERIFY** | `854efbe`；R0 867；T0/R1 | backend/test | 真窗口边界 T3 待 |
 | F-78 SSE 前缀 | **FIXED_PENDING_VERIFY** | `7310150`；R0 867；真实 Redis 集成 | backend/test | 前端 E2E/运行态待 |
 | F-87 权限撤销运行态 | **FIXED_PENDING_VERIFY** | `fea5c83`；R0 867；A1-87 单测 | backend/test | 真实运行态 A1-87 待；手动单 B（§8.3）待账号模式 B-014 设计/实现 |
+| R-20 策略归属/实例绑定 active 账号 | **REQUIREMENT_FROZEN** | 用户决策 2026-11-08；需求 `inventory.md §8.6`；任务 `backlog.md` B-015/B-016 | product/architect | 策略/版本/回测归属用户、回测不要求账号；实例绑定 active 账号、受控切换；SHADOW 用户入口删除、内部 BACKTEST；PENDING 显示“待执行信号”；无账号允许创建 STOPPED、启动拒绝，回测不受限；D-16 其余按推荐，详见 `inventory.md §8.6` |
 
 ### 影响矩阵（后续变更按此重跑）
 
@@ -34,6 +35,7 @@
 | `frontend/src/components/OrderPanel.vue`、`lib/order.ts` | 下单/平仓 | F-01、S-04 | 前端单测 + 定向 E2E |
 | `tq_stream.py`、`build_intervals.py` | 行情/落盘 | F-88/F-89/F-104 | pytest + R1 + 运行态抽查 |
 | `strategy_runtime.py`、`strategy_core.py`、`signal_pipeline.py` | 策略/PENDING | F-82 A1-3/6 | R0/R1 + 注入 bar T3 |
+| `strategy_service.py`、`accounts.py`（activate）、`StrategiesView.vue`、`AccountsView.vue` | 策略归属/实例绑定账号/受控切换 | R-20、B-015、B-016 | 归属 pytest + 无账号/切换/停止 PENDING E2E |
 | `trade_gateway.py`、`order_projection.py`、`execution.py` | 出口/幂等/对账 | F-82 A1-4 | R0/R1 + 柜台委托数 T3 |
 | `trading_sessions.py` | 时段 | F-82 A1-6a | 单测 + 边界注入 |
 | `migrations/`（pending/gap） | DB | F-82 A1-6b/6c | MIG + 测试库 upgrade/downgrade |
@@ -49,6 +51,8 @@
 | v4 | 2026-11-08 | 代码批次 B | F-114/F-78/F-87 | 三层权限/SSE/CTP 修复；R0 867 | 代码完成，待真实运行态 |
 | v5 | 2026-11-08 | 状态一致性/需求固化 | F-87/F-78/F-88/F-89/B-009 | 关闭账本与 §0 对齐；F-88/F-89 统一 DEFERRED；B-009 改 RESOLVED；需求语义移入 inventory §八；product/inventory/backlog 去重 | 未新增代码；复验仍待 B-010～B-013 |
 | v6 | 2026-11-08 | 用户决策固化 | F-87/F-82 | 手动单定 **B 按账号环境区分**（账号模式待 architect/B-014）；**D-82-3 接受 ≤30s**（只影响 PENDING 创建时机）；确立“收到决策即替换 active 行/删除过期待办，不追加状态”的维护规则；product/inventory/backlog/baseline 四处同源替换 | F-87 仍 FIXED_PENDING_VERIFY（待 B 实现+运行态）；F-82 仍 PASS |
+| v7 | 2026-11-08 | 用户决策固化（需求变更） | 策略/回测归属、实例模式与账号绑定、PENDING 术语 | 需求与验收固化到 `inventory.md §8.6`；任务 `backlog.md` B-015/B-016；product 更新偏好/阶段/架构决策；§8.2 F-87 “实盘/仿真”改按**绑定账号环境**判定；SHADOW 用户入口与 `ShadowEngine`/`run_shadow` 列入删除，内部回测模式 BACKTEST（保留 BacktestBroker） | 未新增代码；待 architect 设计 + 实现后按 §8.6 E2E/pytest 复验 |
+| v8 | 2026-11-08 | 用户决策补充（D-16） | R-20/B-015/B-016 | D-16-3=A 无账号允许创建 STOPPED、启动拒绝，回测不受限；D-16-1/2/4/5/6/7/8/9 按推荐；需求与验收更新见 `inventory.md §8.6`（本节不重复） | 未新增代码；待 architect 设计 + 实现后复验 |
 
 ## A. 高优先级（资金 / 权限 / 数据）
 
@@ -148,7 +152,7 @@
 | E-05 | 12 个夜盘品种 11-05 分钟数据未来时间戳/重复 | 2026-11-06 22:36 复核：86 品种 future=0、跨日 identical=0，当前不复现；需在夜盘/跨日边界回归 | 当前不复现（待回归） |
 | E-06 | maintenance `verify_data --cross` 报 day/sn 3 根、day/wr 2+4 根 OHLC 异常 | P2；数据质量告警 | 待处理 |
 | E-07 | tq_stream 仍运行 11-02 代码（本次提交仅影响其 import 的 docstring，无行为差异） | P2；夜盘不重启，建议维护窗口对齐 | 待处理 |
-| E-08 | B-004 24h SHADOW soak、B-005 综合 soak 均未执行 | 已知 backlog TODO；策略长稳/全链路未验证 | TODO |
+| E-08 | B-004 24h 仿真账号实例 soak、B-005 综合 soak 均未执行 | 已知 backlog TODO；策略长稳/全链路未验证 | TODO |
 | E-09 | 当前柜台资金 20,499,901.41、持仓 0、挂单 0；本地投影已由重启同步归零 | 无敞口；对账差异仍在 | 已记录 |
 
 ## D. 知识文件与代码冲突（按 AGENTS.md #8 以代码为准）
@@ -174,7 +178,7 @@
 | SSE 跨用户 | **FAIL（P1）**：用户 A（owner 282）收到用户 B（account 396/owner 283）的 `trade.fill` 测试事件；`/api/stream` 只做频道前缀校验 | `multiuser-20261106-012248/sse_A.out` |
 | P2-01 | 复现：admin owner 无激活账号时，列表首个 `is_active` 指向他人账号 | `multiuser-20261106-012248/accounts_admin_after.json` |
 | 回测全链路 | PASS：创建→RUNNING→SUCCEEDED（约 0.4s）、报告/权益/买卖点齐全（16/16 命中 bar）、取消约 3s、清理归零 | `backtest-20261106-0120/` |
-| 策略实例 | PASS：策略/版本/实例创建、SHADOW 启动（STOPPED→STARTING→RUNNING）、沙箱 bwrap、日志、停止均正常；删除 API 缺失（F-53） | `strategy-20261106-0137/` |
+| 策略实例 | PASS：策略/版本/实例创建、实例启动（STOPPED→STARTING→RUNNING）、沙箱 bwrap、日志、停止均正常；删除 API 缺失（F-53） | `strategy-20261106-0137/` |
 | 保护单 CRUD | PASS：创建/列表/PATCH/撤销/OCO 均正常（数字 `id`）；触发执行未验证（BLOCKED，需真实行情/时段） | `crud-20261106-0138/A*` |
 | 结算 CSV | PASS（流程）：导入/对账成功；`equity` 丢失、无日期 UTC 回退复现（F-31/F-32） | `crud-20261106-0138/B*` |
 | 用户/账号 CRUD | PASS：创建/配额/禁用/删除、账号创建/编辑/激活/重复 409、删除级联保护单、结算 SET NULL 均与代码一致 | `crud-20261106-0138/C*` |

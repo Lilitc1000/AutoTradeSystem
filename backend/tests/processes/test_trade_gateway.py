@@ -4010,14 +4010,23 @@ class TestOrderPermission:
                 )
             )
 
-    async def _seed_account(self, db: Database, *, account_id: int, owner_id: int) -> None:
+    async def _seed_account(
+        self,
+        db: Database,
+        *,
+        account_id: int,
+        owner_id: int,
+        environment: str = "UNKNOWN",
+        broker_id: str = "9999",
+    ) -> None:
         async with db.session() as session:
             session.add(
                 models.TradeAccount(
                     id=account_id,
                     owner_id=owner_id,
                     name=f"acct-{account_id}",
-                    broker_id="9999",
+                    broker_id=broker_id,
+                    environment=environment,
                     user_id=f"ctp-{account_id}",
                     encrypted_password="x",
                     md_front="tcp://md",
@@ -4126,6 +4135,279 @@ class TestOrderPermission:
         )
         assert executor.calls == []
         assert "权限已撤销" in str(bus.published[0][1]["msg"])
+
+    async def test_manual_sim_account_without_live_enabled_is_allowed(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A1-87-12 / INV-87-9：显式 SIM 不要求 live_enabled。"""
+        monkeypatch.setattr(tg_module, "database", db)
+        owner_id = await self._seed_user(db, username="sim-manual", live_enabled=False)
+        await self._seed_account(
+            db, account_id=911, owner_id=owner_id, environment="SIM"
+        )
+        manual_payload = {**PAYLOAD, "instance_id": "manual", "account_id": 911}
+
+        executor = FakeExecutor()
+        bus = FakeBus([("trade.order", manual_payload)])
+        await _consume_orders(
+            executor,
+            bus,
+            __import__("logging").getLogger("test"),
+            permission_check=tg_module._order_permission_denied,
+        )
+
+        assert len(executor.calls) == 1
+        assert bus.published[0][1]["status"] == "FILLED"
+        async with db.session() as session:
+            risks = (await session.execute(select(models.RiskEvent))).scalars().all()
+        assert risks == []
+
+    async def test_manual_live_account_without_live_enabled_is_rejected(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A1-87-13 / INV-87-10：LIVE 必须 live_enabled，拒绝证据完整。"""
+        monkeypatch.setattr(tg_module, "database", db)
+        owner_id = await self._seed_user(db, username="live-manual", live_enabled=False)
+        await self._seed_account(
+            db, account_id=912, owner_id=owner_id, environment="LIVE"
+        )
+        manual_payload = {**PAYLOAD, "instance_id": "manual", "account_id": 912}
+
+        executor = FakeExecutor()
+        bus = FakeBus([("trade.order", manual_payload)])
+        await _consume_orders(
+            executor,
+            bus,
+            __import__("logging").getLogger("test"),
+            permission_check=tg_module._order_permission_denied,
+        )
+
+        assert executor.calls == []
+        assert "实盘权限已关闭" in str(bus.published[0][1]["msg"])
+        async with db.session() as session:
+            risk = (
+                await session.execute(
+                    select(models.RiskEvent).where(
+                        models.RiskEvent.rule == "PERMISSION_REVOKED"
+                    )
+                )
+            ).scalars().one()
+            audit = (
+                await session.execute(
+                    select(models.AuditLog).where(
+                        models.AuditLog.action == "trade.order.permission_revoked"
+                    )
+                )
+            ).scalars().one()
+        detail = risk.detail
+        assert detail["order_kind"] == "MANUAL"
+        assert detail["owner_id"] == owner_id
+        assert detail["reason_code"] == "PERMISSION_LIVE_DISABLED"
+        assert detail["account_environment"] == "LIVE"
+        assert detail["effective_environment"] == "LIVE"
+        assert detail["broker_id"] == "9999"
+        assert detail["environment_warning"] is None
+        assert detail["live_enabled"] is False
+        assert audit.detail["reason_code"] == "PERMISSION_LIVE_DISABLED"
+
+    async def test_manual_live_account_with_live_enabled_is_allowed(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A1-87-14：LIVE + live_enabled=true 放行。"""
+        monkeypatch.setattr(tg_module, "database", db)
+        owner_id = await self._seed_user(db, username="live-ok", live_enabled=True)
+        await self._seed_account(
+            db, account_id=913, owner_id=owner_id, environment="LIVE"
+        )
+        manual_payload = {**PAYLOAD, "instance_id": "manual", "account_id": 913}
+
+        executor = FakeExecutor()
+        bus = FakeBus([("trade.order", manual_payload)])
+        await _consume_orders(
+            executor,
+            bus,
+            __import__("logging").getLogger("test"),
+            permission_check=tg_module._order_permission_denied,
+        )
+
+        assert len(executor.calls) == 1
+        async with db.session() as session:
+            risks = (await session.execute(select(models.RiskEvent))).scalars().all()
+        assert risks == []
+
+    @pytest.mark.parametrize("environment", ["SIM", "LIVE"])
+    async def test_manual_disabled_owner_is_rejected_for_all_environments(
+        self,
+        db: Database,
+        monkeypatch: pytest.MonkeyPatch,
+        environment: str,
+    ) -> None:
+        """A1-87-15 / INV-87-8：用户禁用时任意账号环境全拒。"""
+        monkeypatch.setattr(tg_module, "database", db)
+        owner_id = await self._seed_user(
+            db, username=f"disabled-{environment}", status="disabled", live_enabled=True
+        )
+        await self._seed_account(
+            db, account_id=914, owner_id=owner_id, environment=environment
+        )
+        manual_payload = {**PAYLOAD, "instance_id": "manual", "account_id": 914}
+
+        executor = FakeExecutor()
+        bus = FakeBus([("trade.order", manual_payload)])
+        await _consume_orders(
+            executor,
+            bus,
+            __import__("logging").getLogger("test"),
+            permission_check=tg_module._order_permission_denied,
+        )
+
+        assert executor.calls == []
+        assert "用户已被管理员禁用" in str(bus.published[0][1]["msg"])
+        async with db.session() as session:
+            risks = (
+                await session.execute(
+                    select(models.RiskEvent).where(
+                        models.RiskEvent.rule == "PERMISSION_REVOKED"
+                    )
+                )
+            ).scalars().all()
+        assert len(risks) == 1
+        assert risks[0].detail["reason_code"] == "PERMISSION_USER_DISABLED"
+
+    async def test_manual_unknown_environment_without_live_enabled_is_rejected(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A1-87-16 / INV-87-11：UNKNOWN 按 LIVE 处理，缺授权即拒。"""
+        monkeypatch.setattr(tg_module, "database", db)
+        owner_id = await self._seed_user(db, username="unknown-manual", live_enabled=False)
+        await self._seed_account(
+            db, account_id=915, owner_id=owner_id, environment="UNKNOWN"
+        )
+        manual_payload = {**PAYLOAD, "instance_id": "manual", "account_id": 915}
+
+        executor = FakeExecutor()
+        bus = FakeBus([("trade.order", manual_payload)])
+        await _consume_orders(
+            executor,
+            bus,
+            __import__("logging").getLogger("test"),
+            permission_check=tg_module._order_permission_denied,
+        )
+
+        assert executor.calls == []
+        assert "账号环境未知" in str(bus.published[0][1]["msg"])
+        async with db.session() as session:
+            risk = (
+                await session.execute(
+                    select(models.RiskEvent).where(
+                        models.RiskEvent.rule == "PERMISSION_REVOKED"
+                    )
+                )
+            ).scalars().one()
+        assert risk.detail["reason_code"] == "PERMISSION_ACCOUNT_ENV_UNKNOWN"
+        assert risk.detail["owner_id"] == owner_id
+        assert risk.detail["account_environment"] == "UNKNOWN"
+        assert risk.detail["effective_environment"] == "LIVE"
+
+    async def test_manual_unknown_environment_with_live_enabled_is_allowed(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A1-87-16：UNKNOWN 按 LIVE 处理，live_enabled=true 仍放行。"""
+        monkeypatch.setattr(tg_module, "database", db)
+        owner_id = await self._seed_user(db, username="unknown-ok", live_enabled=True)
+        await self._seed_account(
+            db, account_id=916, owner_id=owner_id, environment="UNKNOWN"
+        )
+        manual_payload = {**PAYLOAD, "instance_id": "manual", "account_id": 916}
+
+        executor = FakeExecutor()
+        bus = FakeBus([("trade.order", manual_payload)])
+        await _consume_orders(
+            executor,
+            bus,
+            __import__("logging").getLogger("test"),
+            permission_check=tg_module._order_permission_denied,
+        )
+
+        assert len(executor.calls) == 1
+
+    async def test_manual_sim_with_broker_warning_stays_sim(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A1-87-25 / INV-87-18：broker 不在提示集合只警告，不降级为 LIVE。"""
+        monkeypatch.setattr(tg_module, "database", db)
+        owner_id = await self._seed_user(db, username="sim-warn", live_enabled=False)
+        await self._seed_account(
+            db,
+            account_id=917,
+            owner_id=owner_id,
+            environment="SIM",
+            broker_id="8888",
+        )
+        manual_payload = {**PAYLOAD, "instance_id": "manual", "account_id": 917}
+
+        executor = FakeExecutor()
+        bus = FakeBus([("trade.order", manual_payload)])
+        await _consume_orders(
+            executor,
+            bus,
+            __import__("logging").getLogger("test"),
+            permission_check=tg_module._order_permission_denied,
+        )
+
+        assert len(executor.calls) == 1
+        async with db.session() as session:
+            risks = (await session.execute(select(models.RiskEvent))).scalars().all()
+        assert risks == []
+
+    async def test_manual_missing_account_is_rejected(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A1-87-17：手动单账号不存在必须拒绝，不得放行。"""
+        monkeypatch.setattr(tg_module, "database", db)
+        await self._seed_user(db, username="missing-account", live_enabled=True)
+        manual_payload = {**PAYLOAD, "instance_id": "manual", "account_id": 99999}
+
+        executor = FakeExecutor()
+        bus = FakeBus([("trade.order", manual_payload)])
+        await _consume_orders(
+            executor,
+            bus,
+            __import__("logging").getLogger("test"),
+            permission_check=tg_module._order_permission_denied,
+        )
+
+        assert executor.calls == []
+        assert "缺少有效归属用户" in str(bus.published[0][1]["msg"])
+
+    async def test_permission_denial_does_not_reserve_idempotency(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A1-87-20 / INV-87-16：权限拒绝先于幂等占位，不占用 key。"""
+        monkeypatch.setattr(tg_module, "database", db)
+        owner_id = await self._seed_user(db, username="live-denied", live_enabled=False)
+        await self._seed_account(
+            db, account_id=918, owner_id=owner_id, environment="LIVE"
+        )
+        manual_payload = {**PAYLOAD, "instance_id": "manual", "account_id": 918}
+        reserved: list[OrderCommand] = []
+
+        async def reserve(command: OrderCommand) -> bool:
+            reserved.append(command)
+            return True
+
+        executor = FakeExecutor()
+        bus = FakeBus([("trade.order", manual_payload)])
+        await _consume_orders(
+            executor,
+            bus,
+            __import__("logging").getLogger("test"),
+            permission_check=tg_module._order_permission_denied,
+            reserve=reserve,
+        )
+
+        assert reserved == []
+        assert executor.calls == []
 
     async def test_owner_missing_is_rejected(
         self, db: Database, monkeypatch: pytest.MonkeyPatch
