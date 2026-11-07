@@ -13,10 +13,12 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
+from sqlalchemy import select
 
 from futures_trading.processes import strategy_core
 from futures_trading.trading.application import strategy_service
 from futures_trading.trading.infrastructure.persistence import models
+from futures_trading.trading.infrastructure.persistence.models import WebUser
 
 pytestmark = pytest.mark.asyncio
 
@@ -375,3 +377,146 @@ async def test_load_runtime_payload_does_not_merge_accounts(
     assert [(p["contract"], Decimal(p["quantity"])) for p in payload_b["positions"]] == [
         ("rb2701", Decimal("5"))
     ]
+
+
+class TestPermissionInspection:
+    """F-87：supervisor 巡检活动实例 owner 权限（DB 直改兜底）。"""
+
+    async def _seed(
+        self,
+        db,
+        *,
+        instance_id: str,
+        owner_id: int | None,
+        mode: str = "SIM",
+        status: str = "RUNNING",
+    ) -> None:
+        async with db.session() as session:
+            strategy = models.Strategy(
+                strategy_id=f"stg-{instance_id}",
+                name=instance_id,
+                owner_id=owner_id,
+                type="USER",
+                universe=["rb"],
+                status="READY",
+            )
+            session.add(strategy)
+            await session.flush()
+            session.add(
+                models.StrategyInstance(
+                    instance_id=instance_id,
+                    owner_id=owner_id,
+                    strategy_pk=strategy.id,
+                    param_version=1,
+                    mode=mode,
+                    status=status,
+                    subscriptions=[{"symbol": "rb", "interval": "15m"}],
+                    state={},
+                    capital_slice=Decimal("1000000"),
+                    slice_peak=Decimal("1000000"),
+                    daily_pnl=Decimal("0"),
+                )
+            )
+
+    async def test_supervisor_stops_revoked_instances(
+        self, db, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(strategy_service, "database", db)
+        async with db.session() as session:
+            disabled = WebUser(
+                username="disabled",
+                password_hash="x",
+                role="user",
+                status="disabled",
+            )
+            live_off = WebUser(
+                username="live-off",
+                password_hash="x",
+                role="user",
+                status="active",
+                live_enabled=False,
+            )
+            session.add_all([disabled, live_off])
+            await session.flush()
+            disabled_id, live_off_id = disabled.id, live_off.id
+
+        await self._seed(db, instance_id="si-disabled", owner_id=disabled_id, mode="SHADOW")
+        await self._seed(db, instance_id="si-live-off", owner_id=live_off_id, mode="LIVE")
+        await self._seed(db, instance_id="si-sim-ok", owner_id=live_off_id, mode="SIM")
+        await self._seed(db, instance_id="si-null-owner", owner_id=None, mode="SIM")
+
+        await strategy_core.StrategySupervisor()._enforce_active_permissions()
+
+        async with db.session() as session:
+            rows = {
+                row.instance_id: row
+                for row in (
+                    await session.execute(
+                        select(models.StrategyInstance).order_by(models.StrategyInstance.id)
+                    )
+                ).scalars().all()
+            }
+            risk_count = len(
+                (
+                    await session.execute(
+                        select(models.RiskEvent).where(
+                            models.RiskEvent.rule
+                            == strategy_service.PERMISSION_REVOKED_RULE
+                        )
+                    )
+                ).scalars().all()
+            )
+        assert rows["si-disabled"].status == "STOPPED"
+        assert rows["si-disabled"].last_error == strategy_service.PERMISSION_USER_DISABLED
+        assert rows["si-live-off"].status == "STOPPED"
+        assert rows["si-live-off"].last_error == strategy_service.PERMISSION_LIVE_DISABLED
+        assert rows["si-sim-ok"].status == "RUNNING"
+        assert rows["si-null-owner"].status == "STOPPED"
+        assert rows["si-null-owner"].last_error == strategy_service.PERMISSION_OWNER_MISSING
+        assert risk_count == 3  # disabled + live-off + owner missing，SIM 保留
+
+        # 幂等：再次巡检不重复写审计/风险事件
+        await strategy_core.StrategySupervisor()._enforce_active_permissions()
+        async with db.session() as session:
+            risk_count_again = len(
+                (
+                    await session.execute(
+                        select(models.RiskEvent).where(
+                            models.RiskEvent.rule
+                            == strategy_service.PERMISSION_REVOKED_RULE
+                        )
+                    )
+                ).scalars().all()
+            )
+        assert risk_count_again == risk_count
+
+    async def test_supervisor_isolates_owner_stop_failures(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """F-87：单个 owner 停止失败不得阻断同轮其他 owner。"""
+        calls: list[int | None] = []
+
+        async def fake_list() -> list[dict[str, object]]:
+            return [
+                {"owner_id": 1, "reason": "用户已被管理员禁用", "live_only": False},
+                {"owner_id": 2, "reason": "实盘权限已关闭", "live_only": True},
+            ]
+
+        async def fake_stop(
+            owner_id: int | None, **kwargs: object  # noqa: ARG001 - 对齐真实签名
+        ) -> list[str]:
+            calls.append(owner_id)
+            if owner_id == 1:
+                raise RuntimeError("boom")
+            return ["si-ok"]
+
+        monkeypatch.setattr(
+            strategy_core, "list_permission_revoked_owners", fake_list
+        )
+        monkeypatch.setattr(
+            strategy_core, "stop_instances_by_owner", fake_stop
+        )
+
+        await strategy_core.StrategySupervisor()._enforce_active_permissions()
+
+        assert calls == [1, 2]

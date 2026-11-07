@@ -47,12 +47,14 @@ from ..trading.application.strategy_service import (
     get_active_instances,
     get_instance_status,
     heartbeat,
+    list_permission_revoked_owners,
     load_runtime_payload,
     log_message,
     record_audit,
     record_risk_event,
     save_state,
     set_instance_status,
+    stop_instances_by_owner,
 )
 from ..trading.domain.model.order import Direction, Offset
 from ..trading.infrastructure.messaging.bus import MessageBus
@@ -232,6 +234,12 @@ class StrategySupervisor(ProcessBase):
         loop = asyncio.get_running_loop()
         try:
             while not self.stopped:
+                # F-87：先巡检权限（DB 直改兜底），再加载活动实例；同轮即可
+                # 取消失权实例任务，无需额外调度器。
+                try:
+                    await self._enforce_active_permissions()
+                except Exception as exc:  # noqa: BLE001 - 巡检失败不杀 supervisor
+                    self.logger.warning("活动实例权限巡检失败：%s", exc)
                 active = await get_active_instances()
                 active_ids = {str(row["instance_id"]) for row in active}
                 for instance_id, task in list(tasks.items()):
@@ -264,6 +272,39 @@ class StrategySupervisor(ProcessBase):
             pending_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await pending_task
+
+    async def _enforce_active_permissions(self) -> None:
+        """F-87 巡检：活动实例 owner 失权（含 DB 直改）→ 走唯一写点停实例。
+
+        每 2s 轮询一次，单条 JOIN 查询；``stop_instances_by_owner`` 幂等，
+        已 STOPPED 的实例不会重复写审计（INV-87-5）。
+        """
+        revoked = await list_permission_revoked_owners()
+        for item in revoked:
+            # 单个 owner 失败不得阻断同轮其他 owner；下一轮 2s 后重试。
+            try:
+                stopped = await stop_instances_by_owner(
+                    item["owner_id"],
+                    reason=str(item["reason"]),
+                    last_error=str(item["reason"]),
+                    live_only=bool(item["live_only"]),
+                    actor="system",
+                )
+            except Exception as exc:  # noqa: BLE001 - 单 owner 隔离
+                self.logger.error(
+                    "权限巡检停止实例失败 owner=%s reason=%s: %s",
+                    item["owner_id"],
+                    item["reason"],
+                    exc,
+                )
+                continue
+            if stopped:
+                self.logger.warning(
+                    "权限巡检停止实例 owner=%s reason=%s instances=%s",
+                    item["owner_id"],
+                    item["reason"],
+                    ",".join(stopped),
+                )
 
     async def _run_instance_guarded(
         self,

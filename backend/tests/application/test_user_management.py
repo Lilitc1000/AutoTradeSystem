@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+
 import pytest
 from sqlalchemy import select
 
@@ -16,7 +20,10 @@ from futures_trading.trading.application import (
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     AuditLog,
+    RiskEvent,
     Strategy,
+    StrategyInstance,
+    StrategyPendingSignal,
     UserQuota,
     WebUser,
 )
@@ -57,19 +64,90 @@ async def _seed_admin(db: Database) -> WebUser:
         return user
 
 
-async def _seed_user(db: Database, username: str = "alice", **quota: int) -> WebUser:
+async def _seed_user(
+    db: Database, username: str = "alice", *, live_enabled: bool = False, **quota: int
+) -> WebUser:
     async with db.session() as session:
         user = WebUser(
             username=username,
             password_hash=hash_password("password8"),
             role="user",
-            live_enabled=False,
+            live_enabled=live_enabled,
         )
         session.add(user)
         await session.flush()
         row = UserQuota(user_id=user.id, **quota)
         session.add(row)
         return user
+
+
+async def _seed_instance(
+    db: Database,
+    owner_id: int | None,
+    *,
+    instance_id: str,
+    mode: str = "SIM",
+    status: str = "RUNNING",
+) -> None:
+    """直接落一条活动实例（模拟既有运行态/外部直改库）。"""
+    async with db.session() as session:
+        strategy = Strategy(
+            strategy_id=f"stg-{instance_id}",
+            name=instance_id,
+            owner_id=owner_id,
+            type="USER",
+            universe=["rb"],
+            status="READY",
+        )
+        session.add(strategy)
+        await session.flush()
+        session.add(
+            StrategyInstance(
+                instance_id=instance_id,
+                owner_id=owner_id,
+                strategy_pk=strategy.id,
+                param_version=1,
+                mode=mode,
+                status=status,
+                subscriptions=[{"symbol": "rb", "interval": "15m"}],
+                state={},
+                capital_slice=Decimal("1000000"),
+                slice_peak=Decimal("1000000"),
+                daily_pnl=Decimal("0"),
+            )
+        )
+
+
+async def _instances(db: Database) -> dict[str, StrategyInstance]:
+    async with db.session() as session:
+        rows = (
+            await session.execute(select(StrategyInstance).order_by(StrategyInstance.id))
+        ).scalars().all()
+        return {row.instance_id: row for row in rows}
+
+
+async def _seed_pending(
+    db: Database, *, instance_id: str, owner_id: int, pending_id: str = "p-1"
+) -> None:
+    now = datetime.now(UTC)
+    async with db.session() as session:
+        session.add(
+            StrategyPendingSignal(
+                pending_id=pending_id,
+                instance_id=instance_id,
+                owner_id=owner_id,
+                signal_id=f"sig-{pending_id}",
+                symbol="rb",
+                contract="rb2701",
+                interval_minutes=15,
+                direction="LONG",
+                signal_ts=now,
+                signal_bar_close=Decimal("3000"),
+                gap_atr_mult=Decimal("1"),
+                gap_pct=Decimal("0.005"),
+                expires_at=now + timedelta(days=1),
+            )
+        )
 
 
 class TestUsers:
@@ -295,3 +373,252 @@ class TestQuotas:
         with pytest.raises(ValidationError, match="今日回测"):
             async with services.session() as session:
                 await quota_service.ensure_backtest_create(session, user.id)
+
+
+class TestPermissionRevocation:
+    """F-87：权限撤销与运行态联动（用户事务 + 唯一写点 + 启动校验）。"""
+
+    async def test_disable_user_stops_all_active_instances(
+        self, services: Database
+    ) -> None:
+        admin = await _seed_admin(services)
+        user = await _seed_user(services, live_enabled=True)
+        for instance_id, mode in (
+            ("si-shadow", "SHADOW"),
+            ("si-sim", "SIM"),
+            ("si-live", "LIVE"),
+        ):
+            await _seed_instance(services, user.id, instance_id=instance_id, mode=mode)
+        # 已停止实例不得被重复处理
+        await _seed_instance(
+            services, user.id, instance_id="si-old", mode="SIM", status="STOPPED"
+        )
+
+        result = await user_service.update_user(
+            user.id, actor_id=admin.id, actor_name=admin.username, status="disabled"
+        )
+
+        assert sorted(result["stopped_instances"]) == ["si-live", "si-shadow", "si-sim"]
+        rows = await _instances(services)
+        for instance_id in ("si-shadow", "si-sim", "si-live"):
+            assert rows[instance_id].status == "STOPPED"
+            assert rows[instance_id].last_error == strategy_service.PERMISSION_USER_DISABLED
+        assert rows["si-old"].status == "STOPPED"
+
+        async with services.session() as session:
+            audits = (
+                await session.execute(
+                    select(AuditLog).where(
+                        AuditLog.action.in_(["user.update", "strategy.permission_revoked"])
+                    )
+                )
+            ).scalars().all()
+            risks = (
+                await session.execute(
+                    select(RiskEvent).where(
+                        RiskEvent.rule == strategy_service.PERMISSION_REVOKED_RULE
+                    )
+                )
+            ).scalars().all()
+        assert {row.action for row in audits} == {
+            "user.update",
+            "strategy.permission_revoked",
+        }
+        revoked = next(row for row in audits if row.action == "strategy.permission_revoked")
+        assert revoked.actor == admin.username
+        assert revoked.detail["target_user_id"] == user.id
+        assert sorted(revoked.detail["instance_ids"]) == ["si-live", "si-shadow", "si-sim"]
+        # 每个被停实例一条 P0 风险事件（A1-87-06 条数 = 实例数）。
+        assert sorted(str(row.instance_id) for row in risks) == [
+            "si-live",
+            "si-shadow",
+            "si-sim",
+        ]
+        assert {row.severity for row in risks} == {"P0"}
+
+    async def test_live_disabled_stops_only_live_instances(
+        self, services: Database
+    ) -> None:
+        admin = await _seed_admin(services)
+        user = await _seed_user(services, "alice", live_enabled=True)
+        await _seed_instance(services, user.id, instance_id="si-sim", mode="SIM")
+        await _seed_instance(services, user.id, instance_id="si-live", mode="LIVE")
+
+        result = await user_service.update_user(
+            user.id, actor_id=admin.id, actor_name=admin.username, live_enabled=False
+        )
+
+        assert result["stopped_instances"] == ["si-live"]
+        rows = await _instances(services)
+        assert rows["si-live"].status == "STOPPED"
+        assert rows["si-live"].last_error == strategy_service.PERMISSION_LIVE_DISABLED
+        assert rows["si-sim"].status == "RUNNING"
+        assert rows["si-sim"].last_error is None
+
+    async def test_reenable_does_not_restore_instances(self, services: Database) -> None:
+        admin = await _seed_admin(services)
+        user = await _seed_user(services)
+        await _seed_instance(services, user.id, instance_id="si-sim", mode="SIM")
+        await user_service.update_user(
+            user.id, actor_id=admin.id, actor_name=admin.username, status="disabled"
+        )
+
+        result = await user_service.update_user(
+            user.id, actor_id=admin.id, actor_name=admin.username, status="active"
+        )
+
+        assert result["stopped_instances"] == []
+        rows = await _instances(services)
+        assert rows["si-sim"].status == "STOPPED"
+
+    async def test_stop_instances_by_owner_is_idempotent(self, services: Database) -> None:
+        user = await _seed_user(services)
+        await _seed_instance(services, user.id, instance_id="si-sim", mode="SIM")
+
+        first = await strategy_service.stop_instances_by_owner(
+            user.id,
+            reason=strategy_service.PERMISSION_USER_DISABLED,
+            last_error=strategy_service.PERMISSION_USER_DISABLED,
+            actor="tester",
+        )
+        second = await strategy_service.stop_instances_by_owner(
+            user.id,
+            reason=strategy_service.PERMISSION_USER_DISABLED,
+            last_error=strategy_service.PERMISSION_USER_DISABLED,
+            actor="tester",
+        )
+
+        assert first == ["si-sim"]
+        assert second == []
+        async with services.session() as session:
+            audit_count = len(
+                (
+                    await session.execute(
+                        select(AuditLog).where(
+                            AuditLog.action == "strategy.permission_revoked"
+                        )
+                    )
+                ).scalars().all()
+            )
+        assert audit_count == 1
+
+    async def test_start_rejected_after_disable(self, services: Database) -> None:
+        admin = await _seed_admin(services)
+        user = await _seed_user(services)
+        await _seed_instance(
+            services, user.id, instance_id="si-sim", mode="SIM", status="STOPPED"
+        )
+        await user_service.update_user(
+            user.id, actor_id=admin.id, actor_name=admin.username, status="disabled"
+        )
+
+        with pytest.raises(ValidationError, match="禁用"):
+            await strategy_service.start_instance(
+                "si-sim",
+                actor_id=admin.id,
+                actor_name=admin.username,
+                is_admin=True,
+                live_enabled=True,
+            )
+
+    async def test_start_live_rejected_when_live_disabled(
+        self, services: Database
+    ) -> None:
+        user = await _seed_user(services, live_enabled=False)
+        await _seed_instance(
+            services, user.id, instance_id="si-live", mode="LIVE", status="STOPPED"
+        )
+
+        with pytest.raises(ValidationError, match="实盘权限"):
+            await strategy_service.start_instance(
+                "si-live",
+                actor_id=user.id,
+                actor_name=user.username,
+                is_admin=False,
+                live_enabled=True,
+            )
+
+    async def test_start_rejected_when_owner_missing(self, services: Database) -> None:
+        await _seed_instance(
+            services, None, instance_id="si-null", mode="SIM", status="STOPPED"
+        )
+
+        with pytest.raises(ValidationError, match="缺少归属用户"):
+            await strategy_service.start_instance(
+                "si-null",
+                actor_id=1,
+                actor_name="admin",
+                is_admin=True,
+                live_enabled=True,
+            )
+
+    async def test_concurrent_start_and_disable_never_leaves_active_instance(
+        self, services: Database
+    ) -> None:
+        """INV-87-1：启动与禁用并发，提交后实例不得停在 STARTING/RUNNING。"""
+        admin = await _seed_admin(services)
+        user = await _seed_user(services)
+        await _seed_instance(
+            services, user.id, instance_id="si-race", mode="SIM", status="STOPPED"
+        )
+
+        results = await asyncio.gather(
+            strategy_service.start_instance(
+                "si-race",
+                actor_id=admin.id,
+                actor_name=admin.username,
+                is_admin=True,
+                live_enabled=True,
+            ),
+            user_service.update_user(
+                user.id, actor_id=admin.id, actor_name=admin.username, status="disabled"
+            ),
+            return_exceptions=True,
+        )
+
+        for result in results:
+            assert not isinstance(result, Exception) or isinstance(result, ValidationError)
+        rows = await _instances(services)
+        assert rows["si-race"].status == "STOPPED"
+
+    async def test_delete_user_stops_instances_cancels_pending_and_returns_ids(
+        self, services: Database
+    ) -> None:
+        """F-87 §2.3：删除前停实例 + 显式取消 PENDING（不只靠 FK CASCADE）。"""
+        admin = await _seed_admin(services)
+        user = await _seed_user(services)
+        await _seed_instance(services, user.id, instance_id="si-del", mode="SIM")
+        await _seed_pending(services, instance_id="si-del", owner_id=user.id)
+
+        stopped = await user_service.delete_user(
+            user.id, actor_id=admin.id, actor_name=admin.username
+        )
+
+        assert stopped == ["si-del"]
+        assert "si-del" not in await _instances(services)
+        async with services.session() as session:
+            pendings = (
+                await session.execute(
+                    select(StrategyPendingSignal).where(
+                        StrategyPendingSignal.instance_id == "si-del"
+                    )
+                )
+            ).scalars().all()
+            cancelled_audits = (
+                await session.execute(
+                    select(AuditLog).where(
+                        AuditLog.action == pending_signal_service.AUDIT_PENDING_CANCELLED
+                    )
+                )
+            ).scalars().all()
+            cancelled_risks = (
+                await session.execute(
+                    select(RiskEvent).where(
+                        RiskEvent.rule == pending_signal_service.RISK_PENDING_CANCELLED
+                    )
+                )
+            ).scalars().all()
+        assert pendings == []  # 删除用户时 CASCADE 清理
+        assert len(cancelled_audits) == 1
+        assert cancelled_audits[0].detail["reason"] == strategy_service.PERMISSION_USER_DELETED
+        assert len(cancelled_risks) == 1

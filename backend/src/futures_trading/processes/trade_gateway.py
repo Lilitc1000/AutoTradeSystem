@@ -73,12 +73,26 @@ from ..trading.application.settlement import (
     import_settlement,
     should_snapshot,
 )
+from ..trading.application.strategy_service import (
+    PERMISSION_LIVE_DISABLED,
+    PERMISSION_OWNER_MISSING,
+    PERMISSION_REVOKED_RULE,
+    PERMISSION_USER_DISABLED,
+)
 from ..trading.domain.model.instrument import SHFE_LIKE_EXCHANGES
 from ..trading.domain.model.order import Direction, Offset, PriceType
 from ..trading.infrastructure.ctp.mapping import ctp_to_order_status
 from ..trading.infrastructure.messaging.bus import MessageBus
 from ..trading.infrastructure.persistence.database import database
-from ..trading.infrastructure.persistence.models import AuditLog, Order, RiskEvent, Trade
+from ..trading.infrastructure.persistence.models import (
+    AuditLog,
+    Order,
+    RiskEvent,
+    StrategyInstance,
+    Trade,
+    TradeAccount,
+    WebUser,
+)
 from .base import ProcessBase
 
 ORDER_CHANNEL = "trade.order"
@@ -244,6 +258,97 @@ async def _reject_order(
         )
 
 
+async def _order_permission_denied(command: OrderCommand) -> str | None:
+    """F-87 INV-87-3/7：报单出口前的权限校验。
+
+    - 策略单：instance → owner → user，要求 status=active；LIVE 还要求
+      live_enabled=true；
+    - 手动单（instance_id 为 ``manual``/空）：account → owner → user；
+    - owner_id 为空一律拒绝（fail-closed，不视为管理员实例）。
+
+    返回拒绝原因；``None`` 表示放行。查库异常向上抛，由调用方按
+    DB 不可用 fail-closed 拒绝报单（不缓存“允许”结论）。
+    """
+    async with database.session() as session:
+        if command.instance_id in ("", "manual"):
+            if command.account_id is None:
+                return "手动单缺少交易账号"
+            account = await session.get(TradeAccount, command.account_id)
+            if account is None or account.owner_id is None:
+                return PERMISSION_OWNER_MISSING
+            user = await session.get(WebUser, int(account.owner_id))
+            if user is None or user.status != "active":
+                return PERMISSION_USER_DISABLED
+            if not bool(user.live_enabled):
+                return PERMISSION_LIVE_DISABLED
+            return None
+        instance = (
+            await session.execute(
+                select(StrategyInstance).where(
+                    StrategyInstance.instance_id == command.instance_id
+                )
+            )
+        ).scalar_one_or_none()
+        if instance is None or instance.owner_id is None:
+            return PERMISSION_OWNER_MISSING
+        user = await session.get(WebUser, int(instance.owner_id))
+        if user is None or user.status != "active":
+            return PERMISSION_USER_DISABLED
+        if str(instance.mode).upper() == "LIVE" and not bool(user.live_enabled):
+            return PERMISSION_LIVE_DISABLED
+        return None
+
+
+async def _deny_order_by_permission(
+    bus: MessageBus,
+    command: OrderCommand,
+    reason: str,
+    logger: object,
+) -> None:
+    """权限拒绝：不下柜台，写 P0 风险事件/审计并回 ERROR 回执（INV-87-3/5）。"""
+    detail: dict[str, Any] = {
+        "instance_id": command.instance_id,
+        "account_id": command.account_id,
+        "contract": command.contract,
+        "signal_id": command.signal_id,
+        "reason": reason,
+        "source": ORDER_CHANNEL,
+    }
+    try:
+        async with database.session() as session:
+            session.add(
+                RiskEvent(
+                    rule=PERMISSION_REVOKED_RULE,
+                    severity="P0",
+                    instance_id=command.instance_id or None,
+                    detail=detail,
+                )
+            )
+            session.add(
+                AuditLog(
+                    action="trade.order.permission_revoked",
+                    actor="trade_gateway",
+                    detail=detail,
+                )
+            )
+    except Exception as exc:  # noqa: BLE001 - 拒绝结果优先，审计失败只告警
+        logger.warning(  # type: ignore[attr-defined]
+            "权限拒绝事件落库失败 instance_id=%s: %s", command.instance_id, exc
+        )
+    await bus.publish(
+        STATUS_CHANNEL,
+        {
+            "contract": command.contract,
+            "symbol": command.symbol,
+            "instance_id": command.instance_id,
+            "signal_id": command.signal_id,
+            "account_id": command.account_id,
+            "status": "ERROR",
+            "msg": f"拒绝报单: 权限已撤销（{reason}）",
+        },
+    )
+
+
 async def _consume_orders(
     executor: object,
     bus: MessageBus,
@@ -254,8 +359,13 @@ async def _consume_orders(
     prepare: Callable[[str], Awaitable[None]] | None = None,
     reserve: Callable[[OrderCommand], Awaitable[bool]] | None = None,
     reject: Callable[[OrderCommand, str, bool], Awaitable[None]] | None = None,
+    permission_check: Callable[[OrderCommand], Awaitable[str | None]] | None = None,
 ) -> None:
     """订阅 trade.order → 执行 → 结果发 trade.order.status。
+
+    ``permission_check``（F-87）：报单前校验实例/账号 owner 的用户权限；
+    返回拒绝原因即不下柜台，写 P0 风险事件/审计并回 ERROR 回执。查库异常
+    按 DB 不可用 fail-closed 拒绝（INV-87-3）。
 
     ``reserve``（F-82）：下单前按 ``idempotency_key`` 做 DB 原子占位。
     返回 False 表示重复指令——不下发柜台，回执 ``DUPLICATE_ORDER:`` 并写
@@ -299,6 +409,20 @@ async def _consume_orders(
                 },
             )
             continue
+        if permission_check is not None:
+            try:
+                denied = await permission_check(command)
+            except Exception as exc:  # noqa: BLE001 - DB 不可用必须拒绝报单
+                denied = f"权限校验数据库不可用: {exc}"
+            if denied is not None:
+                logger.warning(  # type: ignore[attr-defined]
+                    "拒绝报单: 权限已撤销 instance_id=%s account_id=%s reason=%s",
+                    command.instance_id,
+                    command.account_id,
+                    denied,
+                )
+                await _deny_order_by_permission(bus, command, denied, logger)
+                continue
         if reserve is not None:
             try:
                 claimed = await reserve(command)
@@ -1128,6 +1252,7 @@ class TradeGateway(ProcessBase):
                         self.logger,
                         reserve=_reserve_order,
                         reject=_reject_order,
+                        permission_check=_order_permission_denied,
                     ),
                     name="orders",
                 )

@@ -28,6 +28,7 @@ from typing import Any
 
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...common.errors import ValidationError
 from ..infrastructure.persistence.database import database
@@ -1019,38 +1020,58 @@ async def cancel_pending_for_owner(
     reason: str,
     live_only: bool = False,
     actor: str = "system",
+    session: AsyncSession | None = None,
 ) -> list[dict[str, Any]]:
     """用户禁用/实盘权限撤销 → 取消其名下实例的 ACTIVE PENDING。
 
     ``live_only=True`` 只取消 LIVE 实例（D-87-2：SIM 实例不受实盘授权影响）。
-    本函数只做 PENDING 取消，不改实例状态（F-87 本身不在本批范围）。
+    本函数只做 PENDING 取消；F-87 实例状态由 ``stop_instances_by_owner`` 停。
+    ``session`` 传入时复用调用方事务（删除用户时与停实例同事务，避免
+    FK 父行锁与独立事务互等）。
     """
+    if session is not None:
+        return await _cancel_pending_for_owner_in_session(
+            session, owner_id, reason=reason, live_only=live_only, actor=actor
+        )
+    async with database.session() as own_session:
+        return await _cancel_pending_for_owner_in_session(
+            own_session, owner_id, reason=reason, live_only=live_only, actor=actor
+        )
+
+
+async def _cancel_pending_for_owner_in_session(
+    session: AsyncSession,
+    owner_id: int,
+    *,
+    reason: str,
+    live_only: bool,
+    actor: str,
+) -> list[dict[str, Any]]:
     instance_query = select(StrategyInstance.instance_id).where(
         StrategyInstance.owner_id == owner_id
     )
     if live_only:
         instance_query = instance_query.where(StrategyInstance.mode == "LIVE")
-    async with database.session() as session:
-        rows = (
-            (
-                await session.execute(
-                    select(
-                        StrategyPendingSignal.pending_id,
-                        StrategyPendingSignal.instance_id,
-                        StrategyPendingSignal.signal_id,
-                        StrategyPendingSignal.symbol,
-                        StrategyPendingSignal.contract,
-                        StrategyPendingSignal.direction,
-                        StrategyPendingSignal.account_id,
-                    ).where(
-                        StrategyPendingSignal.instance_id.in_(instance_query),
-                        StrategyPendingSignal.status == "PENDING",
-                    )
+    rows = (
+        (
+            await session.execute(
+                select(
+                    StrategyPendingSignal.pending_id,
+                    StrategyPendingSignal.instance_id,
+                    StrategyPendingSignal.signal_id,
+                    StrategyPendingSignal.symbol,
+                    StrategyPendingSignal.contract,
+                    StrategyPendingSignal.direction,
+                    StrategyPendingSignal.account_id,
+                ).where(
+                    StrategyPendingSignal.instance_id.in_(instance_query),
+                    StrategyPendingSignal.status == "PENDING",
                 )
             )
-            .all()
         )
-        return await _cancel_pending_rows(session, rows, reason=reason, actor=actor)
+        .all()
+    )
+    return await _cancel_pending_rows(session, rows, reason=reason, actor=actor)
 
 
 async def cancel_inactive_pending(

@@ -6,12 +6,14 @@ M4-B 范围：策略代码托管、不可变版本、参数 schema、单实例�
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, cast
 
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...common.errors import ValidationError
 from ...strategy_sdk import code_hash, validate_strategy_code
@@ -25,6 +27,7 @@ from ..infrastructure.persistence.models import (
     StrategyLog,
     StrategyVersion,
     Trade,
+    WebUser,
 )
 from .pending_signal_service import CANCEL_INSTANCE_STOPPED, cancel_pending_for_instance
 from .projections import project_trades
@@ -36,6 +39,13 @@ from .quota_service import (
 
 ACTIVE_STATUSES = ("STARTING", "RECOVERING", "RUNNING")
 VALID_MODES = ("SHADOW", "SIM", "LIVE")
+logger = logging.getLogger(__name__)
+# F-87：权限撤销留痕（audit_log.action / risk_events.rule 共用的风险规则名）。
+PERMISSION_REVOKED_RULE = "PERMISSION_REVOKED"
+PERMISSION_USER_DISABLED = "用户已被管理员禁用"
+PERMISSION_LIVE_DISABLED = "实盘权限已关闭"
+PERMISSION_OWNER_MISSING = "实例缺少有效归属用户"
+PERMISSION_USER_DELETED = "用户已被删除"
 
 
 def _require_str(value: object, name: str) -> str:
@@ -282,11 +292,20 @@ async def start_instance(
     is_admin: bool = True,
     live_enabled: bool = True,
 ) -> dict[str, Any]:
-    """置为 STARTING；实际执行由 supervisor 在 bwrap 沙箱内启动。"""
+    """置为 STARTING；实际执行由 supervisor 在 bwrap 沙箱内启动。
+
+    F-87 / D-87-5：启动与权限撤销的并发以 ``web_users`` 行锁串行化——
+    这里对 owner 行取 ``FOR SHARE``，用户更新事务对同一行取 ``FOR UPDATE``。
+    撤销先提交时本事务读到 disabled 并拒绝；启动先提交时撤销事务随后
+    仍能看到 STARTING 实例并把它停掉（INV-87-1/2/7）。
+    """
     async with database.session() as session:
         instance = await _get_instance_row(session, instance_id)
         _ensure_access(instance.owner_id, actor_id, is_admin)
-        if instance.mode == "LIVE" and not live_enabled:
+        owner = await _lock_active_owner(session, instance.owner_id, instance_id=instance_id)
+        if instance.mode == "LIVE" and (
+            not live_enabled or not bool(owner.live_enabled)
+        ):
             raise ValidationError("未开通实盘权限，不能启动 LIVE 实例；请联系管理员")
         instance.status = "STARTING"
         instance.last_error = None
@@ -295,6 +314,23 @@ async def start_instance(
             "strategy.start", actor_name, {"instance_id": instance_id, "mode": instance.mode}
         )
         return _instance_brief(instance)
+
+
+async def _lock_active_owner(
+    session: AsyncSession, owner_id: int | None, *, instance_id: str
+) -> WebUser:
+    """启动前锁定并校验实例 owner（INV-87-7 fail-closed）。"""
+    if owner_id is None:
+        raise ValidationError(f"策略实例 {instance_id} 缺少归属用户，拒绝启动")
+    owner = (
+        await session.execute(
+            select(WebUser).where(WebUser.id == owner_id).with_for_update(read=True)
+        )
+    ).scalar_one_or_none()
+    if owner is None or owner.status != "active":
+        raise ValidationError("用户已被管理员禁用，不能启动策略实例")
+    return cast(WebUser, owner)
+
 
 
 async def stop_instance(
@@ -317,6 +353,161 @@ async def stop_instance(
         instance_id, reason=CANCEL_INSTANCE_STOPPED, actor=actor_name
     )
     return brief
+
+
+async def stop_instances_by_owner(
+    owner_id: int | None,
+    *,
+    reason: str,
+    last_error: str,
+    live_only: bool = False,
+    actor: str = "system",
+    session: AsyncSession | None = None,
+) -> list[str]:
+    """F-87 权限撤销的唯一写点：按 owner 批量停止活动实例。
+
+    - ``owner_id=None`` 只停 owner 缺失的实例（INV-87-7 fail-closed）；
+    - ``live_only=True`` 只停 LIVE（关闭 live_enabled，D-87-2）；
+    - 幂等：只处理 STARTING/RECOVERING/RUNNING，已 STOPPED 不重复写审计；
+    - ``session`` 传入时复用调用方事务（用户更新与停实例原子提交）；
+    - 审计/风险事件写入失败不回滚停止结果（INV-87-5），只告警。
+    """
+    if session is not None:
+        return await _stop_instances_by_owner(
+            session,
+            owner_id,
+            reason=reason,
+            last_error=last_error,
+            live_only=live_only,
+            actor=actor,
+        )
+    async with database.session() as own_session:
+        return await _stop_instances_by_owner(
+            own_session,
+            owner_id,
+            reason=reason,
+            last_error=last_error,
+            live_only=live_only,
+            actor=actor,
+        )
+
+
+async def _stop_instances_by_owner(
+    session: AsyncSession,
+    owner_id: int | None,
+    *,
+    reason: str,
+    last_error: str,
+    live_only: bool,
+    actor: str,
+) -> list[str]:
+    owner_filter = (
+        StrategyInstance.owner_id.is_(None)
+        if owner_id is None
+        else StrategyInstance.owner_id == owner_id
+    )
+    stmt = select(StrategyInstance).where(
+        owner_filter, StrategyInstance.status.in_(ACTIVE_STATUSES)
+    )
+    if live_only:
+        stmt = stmt.where(StrategyInstance.mode == "LIVE")
+    rows = (await session.execute(stmt.with_for_update())).scalars().all()
+    if not rows:
+        return []
+
+    now = datetime.now(UTC)
+    instance_ids = [row.instance_id for row in rows]
+    for row in rows:
+        row.status = "STOPPED"
+        row.last_error = last_error
+        row.updated_at = now
+    await session.flush()
+
+    detail = {
+        "target_user_id": owner_id,
+        "instance_ids": instance_ids,
+        "reason": reason,
+        "actor": actor,
+    }
+    # 审计失败不得回滚“已停止”这一安全结果：放进 savepoint 单独提交。
+    try:
+        async with session.begin_nested():
+            session.add(
+                AuditLog(
+                    action="strategy.permission_revoked",
+                    actor=actor,
+                    detail=dict(detail),
+                )
+            )
+            for instance_id in instance_ids:
+                session.add(
+                    RiskEvent(
+                        rule=PERMISSION_REVOKED_RULE,
+                        severity="P0",
+                        instance_id=instance_id,
+                        detail=dict(detail),
+                    )
+                )
+    except Exception as exc:  # noqa: BLE001 - INV-87-5：审计失败不回滚停止
+        logger.error(
+            "权限撤销审计写入失败（实例已停止）owner=%s instances=%s: %s",
+            owner_id,
+            instance_ids,
+            exc,
+        )
+    return instance_ids
+
+
+async def list_permission_revoked_owners() -> list[dict[str, Any]]:
+    """F-87 supervisor 巡检：单条 JOIN 查出权限已不合规的活动实例。
+
+    返回按 owner 去重的 ``{owner_id, reason, live_only}``：
+    - owner 缺失/用户不存在 → 全停；
+    - 用户 disabled → 全停（含 SHADOW/SIM/LIVE，D-87-1）；
+    - 用户 active 但 LIVE 实例 live_enabled=false → 只停 LIVE（D-87-2）。
+    """
+    async with database.session() as session:
+        rows = (
+            await session.execute(
+                select(
+                    StrategyInstance.owner_id,
+                    StrategyInstance.mode,
+                    WebUser.status.label("user_status"),
+                    WebUser.live_enabled.label("live_enabled"),
+                )
+                .outerjoin(WebUser, WebUser.id == StrategyInstance.owner_id)
+                .where(StrategyInstance.status.in_(ACTIVE_STATUSES))
+            )
+        ).all()
+
+    grouped: dict[int | None, dict[str, Any]] = {}
+    for row in rows:
+        owner_id = row.owner_id
+        if owner_id is None or row.user_status is None:
+            grouped[owner_id] = {
+                "owner_id": owner_id,
+                "reason": PERMISSION_OWNER_MISSING,
+                "live_only": False,
+            }
+            continue
+        if str(row.user_status) != "active":
+            grouped[owner_id] = {
+                "owner_id": owner_id,
+                "reason": PERMISSION_USER_DISABLED,
+                "live_only": False,
+            }
+            continue
+        if str(row.mode).upper() == "LIVE" and not bool(row.live_enabled):
+            grouped.setdefault(
+                owner_id,
+                {
+                    "owner_id": owner_id,
+                    "reason": PERMISSION_LIVE_DISABLED,
+                    "live_only": True,
+                },
+            )
+    return list(grouped.values())
+
 
 
 async def get_active_instances() -> list[dict[str, Any]]:
@@ -638,6 +829,11 @@ def _instance_dict(
 
 __all__ = [
     "ACTIVE_STATUSES",
+    "PERMISSION_LIVE_DISABLED",
+    "PERMISSION_OWNER_MISSING",
+    "PERMISSION_REVOKED_RULE",
+    "PERMISSION_USER_DELETED",
+    "PERMISSION_USER_DISABLED",
     "VALID_MODES",
     "add_version",
     "create_instance",
@@ -649,6 +845,7 @@ __all__ = [
     "heartbeat",
     "list_instances",
     "list_logs",
+    "list_permission_revoked_owners",
     "list_strategies",
     "load_runtime_payload",
     "log_message",
@@ -659,4 +856,5 @@ __all__ = [
     "set_instance_status",
     "start_instance",
     "stop_instance",
+    "stop_instances_by_owner",
 ]

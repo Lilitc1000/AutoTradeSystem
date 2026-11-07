@@ -10,6 +10,7 @@ import logging
 from typing import Any, cast
 
 from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...common.errors import ValidationError
 from ...common.security import hash_password
@@ -21,6 +22,12 @@ from .pending_signal_service import (
     cancel_pending_for_owner,
 )
 from .quota_service import DEFAULT_QUOTA, QUOTA_FIELDS, _quota_dict
+from .strategy_service import (
+    PERMISSION_LIVE_DISABLED,
+    PERMISSION_USER_DELETED,
+    PERMISSION_USER_DISABLED,
+    stop_instances_by_owner,
+)
 
 logger = logging.getLogger(__name__)
 VALID_ROLES = ("admin", "user")
@@ -40,11 +47,15 @@ def _user_dict(user: WebUser, quota: UserQuota | None) -> dict[str, Any]:
     }
 
 
-async def _get_user(session: Any, user_id: int) -> WebUser:
-    user = cast(WebUser | None, await session.get(WebUser, user_id))
+async def _get_user(session: Any, user_id: int, *, for_update: bool = False) -> WebUser:
+    stmt = select(WebUser).where(WebUser.id == user_id)
+    if for_update:
+        # F-87 D-87-5：撤销事务锁定用户行，与 start_instance 的 FOR SHARE 互斥。
+        stmt = stmt.with_for_update()
+    user = (await session.execute(stmt)).scalar_one_or_none()
     if user is None:
         raise KeyError(f"用户 {user_id} 不存在")
-    return user
+    return cast(WebUser, user)
 
 
 async def _get_quota_row(session: Any, user_id: int) -> UserQuota | None:
@@ -154,7 +165,7 @@ async def update_user(
     if status is not None and status not in VALID_STATUSES:
         raise ValidationError(f"状态必须是 {VALID_STATUSES}")
     async with database.session() as session:
-        user = await _get_user(session, user_id)
+        user = await _get_user(session, user_id, for_update=True)
         if status == "disabled" and user.id == actor_id:
             raise ValidationError("不能禁用当前登录的自己")
         loses_active_admin = (
@@ -179,6 +190,12 @@ async def update_user(
             changes["live_enabled"] = bool(live_enabled)
             user.live_enabled = bool(live_enabled)
         await session.flush()
+        # F-87 INV-87-1/2：权限撤销与用户状态变更在同一事务内提交，
+        # 提交返回时该 owner 不得再存在活动实例。重新启用/恢复 live_enabled
+        # 不写实例状态（INV-87-4：只能显式 start）。
+        stopped_instances = await _stop_instances_for_permission_change(
+            session, user_id, changes=changes, actor_name=actor_name
+        )
         if changes:
             _audit(
                 session,
@@ -188,7 +205,34 @@ async def update_user(
             )
         result = _user_dict(user, await _get_quota_row(session, user.id))
     await _cancel_pending_after_user_change(user_id, changes)
+    result["stopped_instances"] = stopped_instances
     return result
+
+
+async def _stop_instances_for_permission_change(
+    session: AsyncSession,
+    user_id: int,
+    *,
+    changes: dict[str, Any],
+    actor_name: str,
+) -> list[str]:
+    """在同一事务内停止失权实例；返回实例 id 列表（INV-87-1/2/5）。"""
+    if changes.get("status") == "disabled":
+        reason = last_error = PERMISSION_USER_DISABLED
+        live_only = False
+    elif changes.get("live_enabled") is False:
+        reason = last_error = PERMISSION_LIVE_DISABLED
+        live_only = True
+    else:
+        return []
+    return await stop_instances_by_owner(
+        user_id,
+        reason=reason,
+        last_error=last_error,
+        live_only=live_only,
+        actor=actor_name,
+        session=session,
+    )
 
 
 async def _cancel_pending_after_user_change(
@@ -196,8 +240,9 @@ async def _cancel_pending_after_user_change(
 ) -> None:
     """F-82 A1-6c / INV-82-12：禁用或撤销实盘权限后取消其 PENDING。
 
-    只做 PENDING 取消，不改实例状态（F-87 权限撤销本身不在本批范围）。
-    用户变更已提交，取消失败不反向报错；supervisor 巡检会在下一轮兜底。
+    实例状态已由 F-87 的 ``_stop_instances_for_permission_change`` 在用户
+    事务内停止；这里只取消 PENDING 意图，失败不反向报错，supervisor
+    巡检会在下一轮兜底。
     """
     if changes.get("status") == "disabled":
         reason, live_only = CANCEL_USER_DISABLED, False
@@ -264,21 +309,41 @@ async def get_user_quota(user_id: int) -> dict[str, int]:
 
 async def delete_user(
     user_id: int, *, actor_id: int, actor_name: str = "system"
-) -> None:
+) -> list[str]:
     if user_id == actor_id:
         raise ValidationError("不能删除当前登录的自己")
     async with database.session() as session:
-        user = await _get_user(session, user_id)
+        user = await _get_user(session, user_id, for_update=True)
         if user.role == "admin" and user.status == "active" and await _active_admin_count(session) <= 1:
             raise ValidationError("至少保留一个可用管理员，不能删除最后一个管理员")
+        # F-87 §2.3：删除前在同一事务内停实例、显式取消 PENDING 并留审计；
+        # 实例行随后按 FK CASCADE 删除（PENDING 不能只依赖 CASCADE）。
+        stopped_instances = await stop_instances_by_owner(
+            user_id,
+            reason=PERMISSION_USER_DELETED,
+            last_error=PERMISSION_USER_DELETED,
+            actor=actor_name,
+            session=session,
+        )
+        await cancel_pending_for_owner(
+            user_id,
+            reason=PERMISSION_USER_DELETED,
+            actor=actor_name,
+            session=session,
+        )
         _audit(
             session,
             "user.delete",
             actor_name,
-            {"target_user_id": user.id, "username": user.username},
+            {
+                "target_user_id": user.id,
+                "username": user.username,
+                "instance_ids": stopped_instances,
+            },
         )
         await session.delete(user)
         await session.flush()
+    return stopped_instances
 
 
 __all__ = [

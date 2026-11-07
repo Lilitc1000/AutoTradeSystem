@@ -28,5 +28,6 @@ tests/infrastructure/test_bus_order_port.py
 tests/infrastructure/test_sandbox_protocol.py
 tests/application/test_strategy_runtime_pending.py
 tests/application/test_pending_signal_service.py
+tests/application/test_user_management.py
 tests/processes/test_strategy_core_pending.py
 tests/persistence/test_pending_signals.py

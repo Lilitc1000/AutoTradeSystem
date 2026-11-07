@@ -114,12 +114,14 @@ async def put_quota(user_id: int, payload: QuotaPatch, _admin: AdminUser) -> dic
 @router.delete("/{user_id}")
 async def remove(user_id: int, admin: AdminUser) -> dict[str, Any]:
     try:
-        await delete_user(user_id, actor_id=admin.id, actor_name=admin.username)
+        stopped_instances = await delete_user(
+            user_id, actor_id=admin.id, actor_name=admin.username
+        )
     except KeyError as exc:
         raise _not_found(exc) from exc
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return {"deleted": user_id}
+    return {"deleted": user_id, "stopped_instances": stopped_instances}
 
 
 __all__ = ["router"]
