@@ -29,12 +29,15 @@ class StrategyType(StrEnum):
 
 
 class InstanceMode(StrEnum):
-    """实例运行模式。"""
+    """实例运行模式。
 
-    SHADOW = "SHADOW"  # 影子：只记录信号不下单
+    用户实例只有 SIM/LIVE（B-015/B-016）；BACKTEST 仅内部回测使用，
+    不写入用户实例，也不接柜台成交。
+    """
+
     SIM = "SIM"  # 仿真：模拟柜台自动执行
     LIVE = "LIVE"  # 实盘
-    PAUSED = "PAUSED"  # 暂停
+    BACKTEST = "BACKTEST"  # 回测：BacktestBroker 虚拟成交
 
 
 @dataclass(frozen=True)

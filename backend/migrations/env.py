@@ -15,8 +15,8 @@ from sqlalchemy import pool
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from futures_trading.common.settings import settings
-from futures_trading.trading.infrastructure.persistence.base import Base
 from futures_trading.trading.infrastructure.persistence import models  # noqa: F401  # 必须 import：注册全部表到 metadata
+from futures_trading.trading.infrastructure.persistence.base import Base
 
 config = context.config
 

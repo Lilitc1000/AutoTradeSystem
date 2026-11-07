@@ -127,7 +127,8 @@ async def test_upgrade_adds_environment_and_backfills_known_sim_accounts(
 ) -> None:
     url = alembic_env
     # 先回到迁移前，模拟旧代码插入的账号行（当时没有 environment 列）。
-    _alembic("downgrade", "-1", url=url)
+    # 固定目标 revision：不能用 -1，否则新增后续迁移后降级的不是 b014 本身。
+    _alembic("downgrade", "e2f3a4b5c6d7", url=url)
     await _seed_legacy_accounts(url)
     _alembic("upgrade", "head", url=url)
 
@@ -187,13 +188,14 @@ async def test_downgrade_fails_closed_when_classified_rows_exist(
 ) -> None:
     """F-108：有已分类账号时禁止静默 drop，必须在错误信息中给出明细。"""
     url = alembic_env
+    before = await _fetch_all(url, "SELECT version_num FROM alembic_version")
     await _seed_legacy_accounts(url)
     await _execute(
         url,
         ("UPDATE trade_accounts SET environment = 'SIM' WHERE id = 318", {}),
     )
 
-    output = _alembic_failure("downgrade", "-1", url=url)
+    output = _alembic_failure("downgrade", "e2f3a4b5c6d7", url=url)
     assert "无法回滚 b014c7d8e9f0" in output
     assert "318:SIM" in output
 
@@ -208,7 +210,7 @@ async def test_downgrade_fails_closed_when_classified_rows_exist(
     )
     assert len(columns) == 1
     versions = await _fetch_all(url, "SELECT version_num FROM alembic_version")
-    assert versions[0].version_num == "b014c7d8e9f0"
+    assert versions[0].version_num == before[0].version_num
 
 
 async def test_downgrade_succeeds_when_all_rows_unknown(alembic_env: str) -> None:
@@ -217,7 +219,7 @@ async def test_downgrade_succeeds_when_all_rows_unknown(alembic_env: str) -> Non
     await _execute(url, ("UPDATE trade_accounts SET environment = 'UNKNOWN'", {}))
     await _seed_legacy_accounts(url)
 
-    _alembic("downgrade", "-1", url=url)
+    _alembic("downgrade", "e2f3a4b5c6d7", url=url)
 
     columns = await _fetch_all(
         url,

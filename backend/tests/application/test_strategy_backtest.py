@@ -56,7 +56,7 @@ def _runtime() -> StrategyRuntime:
         strategy_code=CODE,
         params={},
         subscriptions=[{"symbol": "rb", "interval": "15m"}],
-        mode="SHADOW",
+        mode="BACKTEST",
         capital_slice=Decimal("1000000"),
         slice_peak=Decimal("1000000"),
         daily_pnl=Decimal("0"),
@@ -92,7 +92,7 @@ class TestMultiPeriod:
     def test_backtest_protective_stop_closes_position(self) -> None:
         runtime = StrategyRuntime(
             instance_id="si-stop", strategy_code=CODE_STOP, params={},
-            subscriptions=[{"symbol": "rb", "interval": "15m"}], mode="SHADOW",
+            subscriptions=[{"symbol": "rb", "interval": "15m"}], mode="BACKTEST",
             capital_slice=Decimal("1000000"), slice_peak=Decimal("1000000"),
             daily_pnl=Decimal("0"), state={},
         )

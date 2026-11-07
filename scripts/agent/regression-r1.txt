@@ -11,7 +11,6 @@ tests/application/test_lock_guard.py
 tests/application/test_broker_sync.py
 tests/application/test_execution.py
 tests/application/test_strategy_runtime.py
-tests/application/test_shadow.py
 tests/processes/test_trade_gateway.py
 tests/processes/test_trading_router.py
 tests/processes/test_stream.py
@@ -30,7 +29,9 @@ tests/application/test_strategy_runtime_pending.py
 tests/application/test_pending_signal_service.py
 tests/application/test_user_management.py
 tests/processes/test_strategy_core_pending.py
+tests/processes/test_strategies_router.py
 tests/persistence/test_pending_signals.py
 tests/application/test_account_service.py
 tests/application/test_account_environment.py
 tests/persistence/test_account_environment_migration.py
+tests/persistence/test_strategy_mode_migration.py

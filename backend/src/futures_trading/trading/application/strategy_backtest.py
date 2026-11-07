@@ -59,7 +59,7 @@ class MultiPeriodBacktestEngine:
         cancel_check: Callable[[], bool] | None = None,
     ) -> None:
         if runtime.external_fills:
-            raise ValueError("多周期回测要求 SHADOW runtime（BacktestBroker）")
+            raise ValueError("多周期回测要求 BACKTEST runtime（BacktestBroker）")
         # 回测成交按下一根执行 bar 的开盘价 + 滑点，而不是信号 bar 的限价。
         runtime.order_price_type = PriceType.MARKET
         self.runtime = runtime

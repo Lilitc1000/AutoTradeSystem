@@ -38,7 +38,8 @@ from .quota_service import (
 )
 
 ACTIVE_STATUSES = ("STARTING", "RECOVERING", "RUNNING")
-VALID_MODES = ("SHADOW", "SIM", "LIVE")
+# B-015：用户实例只允许 SIM/LIVE；BACKTEST 仅回测内部使用，不写用户实例。
+VALID_MODES = ("SIM", "LIVE")
 logger = logging.getLogger(__name__)
 # F-87：权限撤销留痕（audit_log.action / risk_events.rule 共用的风险规则名）。
 PERMISSION_REVOKED_RULE = "PERMISSION_REVOKED"
@@ -465,7 +466,7 @@ async def list_permission_revoked_owners() -> list[dict[str, Any]]:
 
     返回按 owner 去重的 ``{owner_id, reason, live_only}``：
     - owner 缺失/用户不存在 → 全停；
-    - 用户 disabled → 全停（含 SHADOW/SIM/LIVE，D-87-1）；
+    - 用户 disabled → 全停（含 SIM/LIVE，D-87-1）；
     - 用户 active 但 LIVE 实例 live_enabled=false → 只停 LIVE（D-87-2）。
     """
     async with database.session() as session:
@@ -552,7 +553,7 @@ async def load_runtime_payload(
     """supervisor 启动/恢复所需完整快照：代码、参数、订阅、持仓、state。
 
     ``account_id`` 非空时只恢复该账号的成交/持仓，避免多账号实例把 A/B
-    仓位混在一起；为空保持旧行为（仅 SHADOW/无账号实例）。
+    仓位混在一起；为空仅用于历史/异常的无绑定账号实例（不会执行 PENDING）。
     """
     async with database.session() as session:
         instance = (

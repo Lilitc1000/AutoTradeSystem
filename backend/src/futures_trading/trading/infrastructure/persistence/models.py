@@ -136,7 +136,7 @@ class StrategyInstance(Base):
         ForeignKey("strategy_versions.id", ondelete="CASCADE"), nullable=True
     )
     param_version: Mapped[int] = mapped_column(Integer, nullable=False)
-    mode: Mapped[str] = mapped_column(String(16), nullable=False, default="SHADOW")
+    mode: Mapped[str] = mapped_column(String(16), nullable=False, default="SIM")
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="STOPPED")
     subscriptions: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
     state: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
@@ -186,7 +186,7 @@ class StrategyPendingSignal(Base):
     关键约束：
     - ``signal_id`` 唯一：同一信号重复落库幂等（A1-4 出口幂等键复用）；
     - ``uq_pending_active`` 部分唯一索引：同一实例同一品种同一合约同一方向
-      同一账号（``COALESCE(account_id, -1)``，NULL 表示 SHADOW）至多一个
+      同一账号（``COALESCE(account_id, -1)``；NULL 表示无绑定账号的历史记录）至多一个
       PENDING/EXECUTING（INV-82-15/16；含 contract 允许换月后新合约独立，
       含账号避免 A 账号在途订单吞掉 B 账号同向意图）；
     - 快照字段（``signal_bar_close``/``atr14_at_signal``/gap 阈值等）执行时

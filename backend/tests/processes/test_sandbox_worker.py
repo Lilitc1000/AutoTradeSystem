@@ -66,7 +66,7 @@ async def test_worker_has_no_env_network_or_host_secret() -> None:
                 "strategy_code": PROBE_CODE,
                 "params": {},
                 "subscriptions": [{"symbol": "rb", "interval": "15m"}],
-                "mode": "SHADOW",
+                "mode": "BACKTEST",
                 "capital_slice": "1000000",
                 "slice_peak": "1000000",
                 "daily_pnl": "0",

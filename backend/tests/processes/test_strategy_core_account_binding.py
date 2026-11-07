@@ -1,7 +1,7 @@
 """P0：策略实例运行期账号绑定与 A/B 持仓隔离。
 
 覆盖：
-- 非 SHADOW 无激活账号拒绝启动；
+- SIM/LIVE 无激活账号拒绝启动（B-015：用户实例不再有 SHADOW）；
 - 启动时解析一次账号，运行中账号变化 → 停止实例 + P0 风险事件，且不发单；
 - 空转消息按 5s 节流校验，不再每批 get_active_id；
 - ``load_runtime_payload(account_id=...)`` 只加载该账号持仓（A/B 不合并）。
@@ -88,17 +88,7 @@ def _patch_side_effects(
 
 
 class TestResolveRuntimeAccount:
-    async def test_shadow_has_no_account_binding(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        calls = _patch_account(monkeypatch, 7)
-        account_id = await strategy_core.resolve_runtime_account(
-            instance_id="si-shadow", owner_id=1, mode="SHADOW"
-        )
-        assert account_id is None
-        assert calls == []  # SHADOW 不查询/不绑定交易账号
-
-    async def test_non_shadow_uses_active_account_once(
+    async def test_sim_uses_active_account_once(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         calls = _patch_account(monkeypatch, 7)
@@ -108,7 +98,7 @@ class TestResolveRuntimeAccount:
         assert account_id == 7
         assert calls == [1]
 
-    async def test_non_shadow_without_active_account_refuses(
+    async def test_sim_without_active_account_refuses(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _patch_account(monkeypatch, None)
@@ -120,7 +110,7 @@ class TestResolveRuntimeAccount:
     async def test_run_instance_stops_without_active_account(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """P0：非 SHADOW 无激活账号时不得进沙箱（拒绝启动）。"""
+        """P0：SIM/LIVE 无激活账号时不得进沙箱（拒绝启动）。"""
         _patch_account(monkeypatch, None)
         status_calls, audit_calls, _risk_calls, log_calls = _patch_side_effects(monkeypatch)
 
@@ -183,7 +173,6 @@ class TestRuntimeAccountChange:
                 bus,
                 False,
                 owner_id=1,
-                mode="SIM",
                 runtime_account_id=101,
             )
         assert bus.published == []  # 订单被丢弃，不用新账号发单
@@ -225,7 +214,6 @@ class TestRuntimeAccountChange:
             bus,
             False,
             owner_id=1,
-            mode="SIM",
             runtime_account_id=101,
         )
         assert len(bus.published) == 1
@@ -243,7 +231,6 @@ class TestRuntimeAccountChange:
             FakeBus(),
             False,
             owner_id=1,
-            mode="SIM",
             runtime_account_id=101,
         )
         # 首条消息做一次基线校验，5 秒内第二条空转消息不重复查询。
@@ -276,7 +263,6 @@ async def test_worker_observations_are_persisted_as_risk_events(
         FakeBus(),
         False,
         owner_id=1,
-        mode="SIM",
         runtime_account_id=101,
     )
     assert risk_calls == [
@@ -440,7 +426,7 @@ class TestPermissionInspection:
             await session.flush()
             disabled_id, live_off_id = disabled.id, live_off.id
 
-        await self._seed(db, instance_id="si-disabled", owner_id=disabled_id, mode="SHADOW")
+        await self._seed(db, instance_id="si-disabled", owner_id=disabled_id, mode="SIM")
         await self._seed(db, instance_id="si-live-off", owner_id=live_off_id, mode="LIVE")
         await self._seed(db, instance_id="si-sim-ok", owner_id=live_off_id, mode="SIM")
         await self._seed(db, instance_id="si-null-owner", owner_id=None, mode="SIM")

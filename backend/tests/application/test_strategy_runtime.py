@@ -62,7 +62,7 @@ def _bar(close: str = "3500", contract: str = "rb2510") -> Bar:
 
 def _runtime(
     code: str,
-    mode: str = "SHADOW",
+    mode: str = "BACKTEST",
     *,
     state: dict | None = None,
     recovering: bool = False,
@@ -81,7 +81,7 @@ def _runtime(
     )
 
 
-class TestShadowRuntime:
+class TestBacktestRuntime:
     def test_buy_creates_position(self) -> None:
         runtime = _runtime(BUY_CODE)
         runtime.preload({("rb", 15): [_bar()]})

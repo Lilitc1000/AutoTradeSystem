@@ -135,17 +135,29 @@ class TestCreate:
 class TestLoad:
     async def test_load_only_returns_pending(self, db, monkeypatch) -> None:
         monkeypatch.setattr(pending_signal_service, "database", db)
+        async with db.session() as session:
+            session.add(
+                models.TradeAccount(
+                    id=101,
+                    name="acct-101",
+                    broker_id="9999",
+                    user_id="u-101",
+                    encrypted_password="x",
+                    md_front="tcp://md",
+                    trade_front="tcp://td-101",
+                )
+            )
         await pending_signal_service.create_pending(
             instance_id="si-pending",
             owner_id=None,
-            account_id=None,
+            account_id=101,
             strategy_version_pk=None,
             snapshot=_snapshot("sig-1"),
         )
         await pending_signal_service.create_pending(
             instance_id="si-pending",
             owner_id=None,
-            account_id=None,
+            account_id=101,
             strategy_version_pk=None,
             # 6c：同合约反向会替代，本用例只测 EXECUTING 过滤 → 换月合约独立。
             snapshot=_snapshot(
@@ -167,10 +179,12 @@ class TestLoad:
                 }
             ],
             owner_id=None,
-            account_id=None,
+            account_id=101,
             strategy_version_pk=None,
         )
-        loaded = await pending_signal_service.load_pending_for_instance("si-pending")
+        loaded = await pending_signal_service.load_pending_for_instance(
+            "si-pending", account_id=101
+        )
         assert [item["signal_id"] for item in loaded] == ["sig-1"]
         assert loaded[0]["signal_ts"] == SIGNAL_TS
         assert loaded[0]["atr14_at_signal"] == Decimal("20")
@@ -213,17 +227,17 @@ class TestLoad:
         loaded_b = await pending_signal_service.load_pending_for_instance(
             "si-pending", account_id=202
         )
-        loaded_shadow = await pending_signal_service.load_pending_for_instance(
+        loaded_no_account = await pending_signal_service.load_pending_for_instance(
             "si-pending", account_id=None
         )
         assert [item["signal_id"] for item in loaded_a] == ["sig-a"]
         assert [item["signal_id"] for item in loaded_b] == ["sig-b"]
-        assert loaded_shadow == []
+        assert loaded_no_account == []  # B-015：无绑定账号 fail-closed
 
-    async def test_non_shadow_load_ignores_null_account_history(
+    async def test_account_load_ignores_null_account_history(
         self, db, monkeypatch
     ) -> None:
-        """非 SHADOW 按 101 查询时，account_id IS NULL 的历史 PENDING 不加载。"""
+        """按 101 查询时，account_id IS NULL 的历史 PENDING 不加载。"""
         monkeypatch.setattr(pending_signal_service, "database", db)
         async with db.session() as session:
             session.add(

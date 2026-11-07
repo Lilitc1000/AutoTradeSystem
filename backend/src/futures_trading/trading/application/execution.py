@@ -318,7 +318,7 @@ class ExecutionService:
             except Exception:  # noqa: BLE001 - 风险上报失败不得影响交易返回
                 logger.exception("执行超量风险事件上报失败")
 
-    # ---- OrderPort 协议（鸭子类型：策略层/ShadowEngine 零改动）----
+    # ---- OrderPort 协议（鸭子类型：策略层/运行时零改动）----
 
     def submit(self, command: OrderCommand) -> Order:
         """OrderPort 入口：同步追单执行（pipeline 无感，拿到的就是执行器）。

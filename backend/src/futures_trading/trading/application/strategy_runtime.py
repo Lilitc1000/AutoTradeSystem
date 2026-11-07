@@ -363,7 +363,8 @@ class StrategyRuntime:
         )
         self.portfolio.register(self.instance)
 
-        self.external_fills = self.mode is not InstanceMode.SHADOW
+        # SIM/LIVE 成交由柜台异步回报；BACKTEST 用 BacktestBroker 同步撮合。
+        self.external_fills = self.mode in {InstanceMode.SIM, InstanceMode.LIVE}
         self.broker: BacktestBroker | None = None
         if self.external_fills:
             self.order_port: BusOrderPort | BacktestBroker = BusOrderPort()
@@ -419,8 +420,8 @@ class StrategyRuntime:
             str(symbol): dict(value) for symbol, value in (gap_limits or {}).items()
         }
         self.pending: dict[str, _PendingSignal] = {}
-        # INV-82-15：运行期绑定账号（SHADOW 为 None）。PENDING 执行前必须与
-        # 快照 account_id 完全一致，禁止跨账号下单。
+        # INV-82-15：运行期绑定账号（BACKTEST/无绑定账号为 None）。PENDING
+        # 执行前必须与快照 account_id 完全一致，禁止跨账号下单。
         self.runtime_account_id = runtime_account_id
         self._pending_ops: list[dict[str, Any]] = []
         self._executed_pending_this_bar: list[tuple[str, Direction]] = []
@@ -580,7 +581,7 @@ class StrategyRuntime:
         return outcomes
 
     def roll_position(self, event: RollEvent) -> int:
-        """按换月事件平旧开新（仅 SHADOW/BacktestBroker）。
+        """按换月事件平旧开新（仅 BACKTEST/BacktestBroker）。
 
         event: RollEvent（避免 application 反向依赖 roll 类型时用鸭子类型）。
         返回处理的持仓数量。

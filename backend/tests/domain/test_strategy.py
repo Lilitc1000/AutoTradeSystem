@@ -38,7 +38,7 @@ def make_instance(**overrides: object) -> StrategyInstance:
         "instance_id": "inst-1",
         "strategy_id": "trend_atr_v1",
         "param_version": 1,
-        "mode": InstanceMode.SHADOW,
+        "mode": InstanceMode.SIM,
         "capital_slice": Money(Decimal("100000")),
         "slice_peak": Money(Decimal("100000")),
     }

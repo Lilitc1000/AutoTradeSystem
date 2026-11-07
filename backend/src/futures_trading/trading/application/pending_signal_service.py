@@ -81,7 +81,7 @@ CANCEL_INSTANCE_STOPPED = "实例已停止"
 CANCEL_USER_DISABLED = "用户已禁用"
 CANCEL_LIVE_DISABLED = "实盘权限已撤销"
 CANCEL_ACCOUNT_INACTIVE = "交易账号已停用/切换"
-CANCEL_ACCOUNT_MISSING = "非 SHADOW 实例缺少绑定账号"
+CANCEL_ACCOUNT_MISSING = "实例缺少绑定账号"
 
 
 def _audit(session: Any, action: str, detail: dict[str, Any], actor: str = "system") -> None:
@@ -251,19 +251,18 @@ async def load_pending_for_instance(
     """启动时加载可执行 PENDING（只取 status='PENDING'；EXECUTING 交对账）。
 
     INV-82-15：必须按运行期绑定账号过滤，否则停机换账号后会把 A 账号的
-    PENDING 用 B 账号下单。``account_id=None``（SHADOW/无账号实例）只加载
-    ``account_id IS NULL`` 的记录；非 SHADOW 只加载账号完全相等的记录，
-    历史 NULL 记录不加载（fail-closed，交由人工处理）——绝不跨账号执行。
+    PENDING 用 B 账号下单。``account_id=None`` 表示实例没有绑定账号（历史/
+    异常数据），一律不加载（fail-closed）；有账号时只加载完全相等的记录，
+    历史 NULL 记录不加载，绝不跨账号执行。
     """
+    if account_id is None:
+        return []
     async with database.session() as session:
         stmt = select(StrategyPendingSignal).where(
             StrategyPendingSignal.instance_id == instance_id,
             StrategyPendingSignal.status == "PENDING",
+            StrategyPendingSignal.account_id == account_id,
         )
-        if account_id is None:
-            stmt = stmt.where(StrategyPendingSignal.account_id.is_(None))
-        else:
-            stmt = stmt.where(StrategyPendingSignal.account_id == account_id)
         rows = (
             (
                 await session.execute(
@@ -305,7 +304,7 @@ async def load_instrument_gap_limits(symbols: list[str]) -> dict[str, dict[str, 
 
 
 def _account_filter(account_id: int | None) -> Any:
-    """账号隔离谓词（6b 语义）：None 只匹配 NULL（SHADOW），否则完全相等。"""
+    """账号隔离谓词（6b 语义）：None 只匹配 NULL（无绑定账号的历史记录）。"""
     if account_id is None:
         return StrategyPendingSignal.account_id.is_(None)
     return StrategyPendingSignal.account_id == account_id
@@ -1130,7 +1129,8 @@ def _inactive_reason(row: Any) -> str | None:
     if str(row.mode).upper() == "LIVE" and not bool(row.live_enabled):
         return CANCEL_LIVE_DISABLED
     if row.account_id is None:
-        return CANCEL_ACCOUNT_MISSING if str(row.mode).upper() != "SHADOW" else None
+        # B-015：SIM/LIVE 实例必须有绑定账号；无账号的 PENDING 一律失效。
+        return CANCEL_ACCOUNT_MISSING
     if not bool(row.account_active):
         return CANCEL_ACCOUNT_INACTIVE
     return None

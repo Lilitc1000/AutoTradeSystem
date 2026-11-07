@@ -38,7 +38,7 @@ def make_instance(instance_id: str, slice_size: str = "100000") -> StrategyInsta
         instance_id=instance_id,
         strategy_id="trend_atr_v1",
         param_version=1,
-        mode=InstanceMode.SHADOW,
+        mode=InstanceMode.SIM,
         capital_slice=Money(Decimal(slice_size)),
         slice_peak=Money(Decimal(slice_size)),
     )

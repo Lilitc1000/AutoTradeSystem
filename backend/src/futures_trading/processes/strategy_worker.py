@@ -141,7 +141,7 @@ def main() -> None:
             strategy_code=str(init.get("strategy_code", "")),
             params=dict(init.get("params") or {}),
             subscriptions=list(init.get("subscriptions") or []),
-            mode=str(init.get("mode", "SHADOW")),
+            mode=str(init.get("mode", "SIM")),
             capital_slice=Decimal(str(init.get("capital_slice", "1000000"))),
             slice_peak=Decimal(str(init.get("slice_peak", "1000000"))),
             daily_pnl=Decimal(str(init.get("daily_pnl", "0"))),

@@ -1,5 +1,8 @@
 <script setup lang="ts">
-/** 策略库（M4-C1）：代码/版本、实例启停、运行日志。 */
+/** 策略库（M4-C1）：代码/版本、实例启停、运行日志。
+ *
+ *  B-015：用户新建实例只选 SIM/LIVE，默认 SIM；历史 SHADOW 实例仅展示「待迁移」且不可启动。
+ */
 import { computed, onMounted, reactive, ref } from "vue";
 import {
   NAlert,
@@ -25,6 +28,12 @@ import {
   type StrategyInstance,
   type StrategyLogItem,
 } from "../api/strategies";
+import {
+  DEFAULT_STRATEGY_MODE,
+  STRATEGY_MODE_OPTIONS,
+  isLegacyShadowMode,
+  strategyModeLabel,
+} from "../lib/strategyMode";
 
 const message = useMessage();
 const loading = ref(false);
@@ -196,7 +205,7 @@ const instanceOpen = ref(false);
 const instanceForm = reactive({
   version: 1,
   subscriptions: "rb@15m",
-  mode: "SHADOW",
+  mode: DEFAULT_STRATEGY_MODE,
   capital: "1000000",
 });
 
@@ -207,18 +216,12 @@ const versionOptions = computed(() =>
   })),
 );
 
-const modeOptions = [
-  { label: "SHADOW（只记录）", value: "SHADOW" },
-  { label: "SIM（仿真成交）", value: "SIM" },
-  { label: "LIVE（实盘）", value: "LIVE" },
-];
-
 function openInstance() {
   if (!detail.value) return;
   const latest = detail.value.versions[detail.value.versions.length - 1];
   instanceForm.version = latest?.version ?? 1;
   instanceForm.subscriptions = "rb@15m";
-  instanceForm.mode = "SHADOW";
+  instanceForm.mode = DEFAULT_STRATEGY_MODE;
   instanceForm.capital = "1000000";
   error.value = null;
   instanceOpen.value = true;
@@ -259,14 +262,25 @@ async function submitInstance() {
   }
 }
 
+const ACTIVE_STATUSES = ["RUNNING", "STARTING", "RECOVERING"];
+
+function isActiveStatus(status: string): boolean {
+  return ACTIVE_STATUSES.includes(status);
+}
+
 const busyInstance = ref<string | null>(null);
 
 async function toggleInstance(inst: StrategyInstance) {
   if (busyInstance.value) return;
+  // 历史影子实例只能停止，不能重新启动（后端 B-015 迁移前保持兼容）。
+  if (!isActiveStatus(inst.status) && isLegacyShadowMode(inst.mode)) {
+    message.warning("历史实例待迁移，暂不可启动");
+    return;
+  }
   busyInstance.value = inst.instance_id;
   error.value = null;
   try {
-    if (["RUNNING", "STARTING", "RECOVERING"].includes(inst.status)) {
+    if (isActiveStatus(inst.status)) {
       await strategiesApi.stop(inst.instance_id);
       message.success("实例已停止");
     } else {
@@ -318,10 +332,6 @@ function statusType(status: string): "default" | "success" | "warning" | "error"
   if (status === "FAILED" || status === "ERROR") return "error";
   if (status === "STOPPED") return "default";
   return "info";
-}
-
-function modeLabel(mode: string): string {
-  return { SHADOW: "影子", SIM: "仿真", LIVE: "实盘" }[mode] ?? mode;
 }
 
 function subscriptionsText(inst: StrategyInstance): string {
@@ -417,7 +427,13 @@ onMounted(async () => {
                 <div class="instance-main">
                   <div class="instance-title">
                     <span class="num">{{ inst.instance_id }}</span>
-                    <n-tag size="small" :bordered="false">{{ modeLabel(inst.mode) }}</n-tag>
+                    <n-tag
+                      size="small"
+                      :bordered="false"
+                      :type="isLegacyShadowMode(inst.mode) ? 'warning' : 'default'"
+                    >
+                      {{ strategyModeLabel(inst.mode) }}
+                    </n-tag>
                     <n-tag size="small" :bordered="false" :type="statusType(inst.status)">{{ inst.status }}</n-tag>
                   </div>
                   <div class="instance-meta">
@@ -426,17 +442,21 @@ onMounted(async () => {
                     <span class="num">资金 {{ inst.capital_slice }}</span>
                     <span>最近 bar {{ fmtTime(inst.last_bar_ts) }}</span>
                   </div>
+                  <div v-if="isLegacyShadowMode(inst.mode)" class="instance-legacy-hint">
+                    历史实例待迁移，暂不可启动
+                  </div>
                   <div v-if="inst.last_error" class="instance-error">{{ inst.last_error }}</div>
                 </div>
                 <n-space>
                   <n-button size="tiny" @click="openLogs(inst)">日志</n-button>
                   <n-button
                     size="tiny"
-                    :type="['RUNNING', 'STARTING', 'RECOVERING'].includes(inst.status) ? 'error' : 'primary'"
+                    :type="isActiveStatus(inst.status) ? 'error' : 'primary'"
+                    :disabled="!isActiveStatus(inst.status) && isLegacyShadowMode(inst.mode)"
                     :loading="busyInstance === inst.instance_id"
                     @click="toggleInstance(inst)"
                   >
-                    {{ ['RUNNING', 'STARTING', 'RECOVERING'].includes(inst.status) ? "停止" : "启动" }}
+                    {{ isActiveStatus(inst.status) ? "停止" : "启动" }}
                   </n-button>
                 </n-space>
               </div>
@@ -504,7 +524,7 @@ onMounted(async () => {
           <n-input v-model:value="instanceForm.subscriptions" placeholder="rb@15m, rb@60m" />
         </n-form-item>
         <n-form-item label="运行模式">
-          <n-select v-model:value="instanceForm.mode" :options="modeOptions" />
+          <n-select v-model:value="instanceForm.mode" :options="STRATEGY_MODE_OPTIONS" />
         </n-form-item>
         <n-form-item label="资金切片">
           <n-input v-model:value="instanceForm.capital" placeholder="1000000" />
@@ -689,6 +709,11 @@ onMounted(async () => {
   margin-top: 4px;
   font-size: 11px;
   color: var(--text-tertiary);
+}
+.instance-legacy-hint {
+  margin-top: 4px;
+  font-size: 11px;
+  color: #d9a23b;
 }
 .instance-error {
   margin-top: 4px;

@@ -88,6 +88,13 @@ def _patch_db(
     monkeypatch.setattr(strategy_core, "apply_pending_ops", fake_apply)
     monkeypatch.setattr(strategy_core, "save_state", fake_save)
     monkeypatch.setattr(strategy_core, "mark_pending_executed", fake_executed)
+    # B-015：用户实例一律绑定账号；账号校验单独由 account_binding 测试覆盖。
+    async def fake_account_check(*args, **kwargs):  # noqa: ANN002, ANN003, ARG001
+        return None
+
+    monkeypatch.setattr(
+        strategy_core.StrategySupervisor, "_ensure_account_unchanged", fake_account_check
+    )
 
 
 async def test_pending_state_is_committed_before_orders_are_published(
@@ -104,6 +111,7 @@ async def test_pending_state_is_committed_before_orders_are_published(
                 "status": "EXECUTING",
                 "applied": True,
                 "order_ids": ["BUS-000001"],
+                "account_id": 101,
             }
         ],
     )
@@ -131,11 +139,11 @@ async def test_pending_state_is_committed_before_orders_are_published(
         bus,
         False,
         owner_id=1,
-        mode="SHADOW",
-        runtime_account_id=None,
+        runtime_account_id=101,
     )
     assert events == ["pending_db", "state_db", "publish", "executed"]
     assert [item["order_id"] for item in bus.published] == ["BUS-000001"]
+    assert bus.published[0]["account_id"] == 101
 
 
 async def test_pending_db_failure_skips_publish_and_marks_recovering(
@@ -168,8 +176,7 @@ async def test_pending_db_failure_skips_publish_and_marks_recovering(
             bus,
             False,
             owner_id=1,
-            mode="SHADOW",
-            runtime_account_id=None,
+            runtime_account_id=101,
         )
     assert bus.published == []
     assert status_calls[-1][1] == "RECOVERING"
@@ -222,8 +229,7 @@ async def test_stale_transition_drops_its_orders_but_publishes_others(
         bus,
         False,
         owner_id=1,
-        mode="SHADOW",
-        runtime_account_id=None,
+        runtime_account_id=101,
     )
     assert [item["order_id"] for item in bus.published] == ["BUS-000002"]
 
@@ -266,8 +272,7 @@ async def test_create_pending_is_persisted_without_publishing(
         bus,
         False,
         owner_id=1,
-        mode="SHADOW",
-        runtime_account_id=None,
+        runtime_account_id=101,
     )
     assert events == ["pending_db", "state_db"]
     assert bus.published == []
@@ -311,7 +316,7 @@ async def test_run_instance_injects_pending_and_gap_limits(
         return {
             "instance_id": instance_id,
             "owner_id": 1,
-            "mode": "SHADOW",
+            "mode": "SIM",
             "status": "STARTING",
             "subscriptions": [{"symbol": "rb", "interval": "15m"}],
             "strategy_version_pk": 7,
@@ -399,7 +404,7 @@ async def test_state_save_failure_does_not_block_pending_publish(
                 "status": "EXECUTING",
                 "applied": True,
                 "order_ids": ["BUS-000001"],
-                "account_id": None,
+                "account_id": 101,
             }
         ],
         save_failure=RuntimeError("state db down"),
@@ -428,8 +433,7 @@ async def test_state_save_failure_does_not_block_pending_publish(
         bus,
         False,
         owner_id=1,
-        mode="SHADOW",
-        runtime_account_id=None,
+        runtime_account_id=101,
     )
     assert events == ["pending_db", "state_db", "publish", "executed"]
     assert [item["order_id"] for item in bus.published] == ["BUS-000001"]
@@ -486,7 +490,6 @@ async def test_pending_order_account_mismatch_blocks_publish(
         bus,
         False,
         owner_id=1,
-        mode="SIM",
         runtime_account_id=202,
     )
     assert bus.published == []
@@ -513,7 +516,7 @@ async def test_state_save_validation_error_stops_before_publish(
                 "status": "EXECUTING",
                 "applied": True,
                 "order_ids": ["BUS-000001"],
-                "account_id": None,
+                "account_id": 101,
             }
         ],
         save_failure=ValidationError("策略实例不存在"),
@@ -542,8 +545,7 @@ async def test_state_save_validation_error_stops_before_publish(
         bus,
         False,
         owner_id=1,
-        mode="SHADOW",
-        runtime_account_id=None,
+        runtime_account_id=101,
     )
     assert events == ["pending_db", "state_db"]
     assert bus.published == []

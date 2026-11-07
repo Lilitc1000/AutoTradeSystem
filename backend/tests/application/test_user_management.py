@@ -340,7 +340,7 @@ class TestQuotas:
             strategy["strategy_id"],
             version=1,
             subscriptions=["rb@15m"],
-            mode="SHADOW",
+            mode="SIM",
             owner_id=user.id,
             is_admin=False,
         )
@@ -356,7 +356,7 @@ class TestQuotas:
             strategy["strategy_id"],
             version=1,
             subscriptions=["hc@15m"],
-            mode="SHADOW",
+            mode="SIM",
             owner_id=user.id,
             is_admin=False,
         )
@@ -367,6 +367,53 @@ class TestQuotas:
             is_admin=False,
         )
         assert started2["status"] == "STARTING"
+
+    async def test_instance_mode_rejects_removed_and_backtest(
+        self, services: Database
+    ) -> None:
+        """B-015：用户实例只允许 SIM/LIVE；SHADOW/PAUSED/BACKTEST 一律拒绝。"""
+        user = await _seed_user(services)
+        strategy = await strategy_service.create_strategy(
+            name="a", code=CODE, owner_id=user.id, is_admin=False
+        )
+        for mode in ("SHADOW", "PAUSED", "BACKTEST"):
+            with pytest.raises(ValidationError, match="mode 必须是"):
+                await strategy_service.create_instance(
+                    strategy["strategy_id"],
+                    version=1,
+                    subscriptions=["rb@15m"],
+                    mode=mode,
+                    owner_id=user.id,
+                    is_admin=False,
+                )
+
+    async def test_instance_model_mode_defaults_to_sim(
+        self, services: Database
+    ) -> None:
+        """B-015：ORM 未显式给 mode 时默认 SIM（不再落到 SHADOW）。"""
+        async with services.session() as session:
+            strategy = Strategy(
+                strategy_id="stg-default-mode",
+                name="default",
+                type="USER",
+                universe=["rb"],
+                status="READY",
+            )
+            session.add(strategy)
+            await session.flush()
+            instance = StrategyInstance(
+                instance_id="si-default-mode",
+                strategy_pk=strategy.id,
+                param_version=1,
+                status="STOPPED",
+                subscriptions=[],
+                state={},
+                capital_slice=Decimal("1000000"),
+                slice_peak=Decimal("1000000"),
+            )
+            session.add(instance)
+            await session.flush()
+            assert instance.mode == "SIM"
 
     async def test_daily_backtest_quota(self, services: Database) -> None:
         user = await _seed_user(services, max_daily_backtests=0)
@@ -384,7 +431,7 @@ class TestPermissionRevocation:
         admin = await _seed_admin(services)
         user = await _seed_user(services, live_enabled=True)
         for instance_id, mode in (
-            ("si-shadow", "SHADOW"),
+            ("si-sim2", "SIM"),
             ("si-sim", "SIM"),
             ("si-live", "LIVE"),
         ):
@@ -398,9 +445,9 @@ class TestPermissionRevocation:
             user.id, actor_id=admin.id, actor_name=admin.username, status="disabled"
         )
 
-        assert sorted(result["stopped_instances"]) == ["si-live", "si-shadow", "si-sim"]
+        assert sorted(result["stopped_instances"]) == ["si-live", "si-sim", "si-sim2"]
         rows = await _instances(services)
-        for instance_id in ("si-shadow", "si-sim", "si-live"):
+        for instance_id in ("si-sim", "si-sim2", "si-live"):
             assert rows[instance_id].status == "STOPPED"
             assert rows[instance_id].last_error == strategy_service.PERMISSION_USER_DISABLED
         assert rows["si-old"].status == "STOPPED"
@@ -427,12 +474,12 @@ class TestPermissionRevocation:
         revoked = next(row for row in audits if row.action == "strategy.permission_revoked")
         assert revoked.actor == admin.username
         assert revoked.detail["target_user_id"] == user.id
-        assert sorted(revoked.detail["instance_ids"]) == ["si-live", "si-shadow", "si-sim"]
+        assert sorted(revoked.detail["instance_ids"]) == ["si-live", "si-sim", "si-sim2"]
         # 每个被停实例一条 P0 风险事件（A1-87-06 条数 = 实例数）。
         assert sorted(str(row.instance_id) for row in risks) == [
             "si-live",
-            "si-shadow",
             "si-sim",
+            "si-sim2",
         ]
         assert {row.severity for row in risks} == {"P0"}
 

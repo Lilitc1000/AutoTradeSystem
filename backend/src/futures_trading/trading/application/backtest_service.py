@@ -473,7 +473,7 @@ def _run_strategy_job(
         subscriptions=[
             {"symbol": symbol, "interval": interval} for symbol, interval in subscriptions
         ],
-        mode="SHADOW",
+        mode="BACKTEST",
         capital_slice=spec.initial_capital,
         slice_peak=spec.initial_capital,
         daily_pnl=Decimal("0"),

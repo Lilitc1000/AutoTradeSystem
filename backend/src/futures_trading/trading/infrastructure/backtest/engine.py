@@ -94,7 +94,7 @@ class BacktestEngine:
             instance_id="bt-1",
             strategy_id=config.strategy_type.value.lower(),
             param_version=config.param_version,
-            mode=InstanceMode.SIM,
+            mode=InstanceMode.BACKTEST,
             capital_slice=Money(config.initial_capital),
             slice_peak=Money(config.initial_capital),
         )
