@@ -48,6 +48,14 @@ TRADE_SNAPSHOT_DONE = "trade_snapshot_done"
 QUERY_ERROR = "query_error"  # 柜台查询错误（W2-08 会扩展错误码语义）
 ORDER_ERROR = "order_error"  # 报单被柜台拒绝/错误回报（含 OnRspOrderInsert/OnErrRtnOrderInsert）
 ACTION_ERROR = "action_error"  # 撤单错误回报（OnRspOrderAction/OnErrRtnOrderAction）
+# F-114：认证/登录失败或就绪超时。worker 上报后主动退出，由父进程监督
+# 协程重建 worker（不能只 return 让会话僵死）。
+AUTH_ERROR = "auth_error"
+
+# F-114：从启动/断线起算，认证→登录→结算单确认未在这个时间内完成即重建。
+# 4097（非服务窗口）断线后 CTP 可能不再给任何回调（318 事件），必须有兜底。
+_TD_READY_TIMEOUT = 30.0
+_WATCHDOG_POLL = 0.5
 
 
 _FIELDS = (
@@ -310,6 +318,62 @@ def _run_td(
 
     api: Any = None
 
+    # F-114：stop/ready_event 必须在 api.Init() 之前创建——认证回调可能
+    # 在 Init 内同步触发（失败即置 stop，主循环随即优雅退出）。
+    stop = threading.Event()
+    ready_event = threading.Event()
+    # 认证链路状态锁：保证 AUTH_ERROR 与 READY 的入队顺序确定——一旦
+    # _abort 置了 stop，之后到达的结算单确认不得再制造 READY 假就绪。
+    state_lock = threading.Lock()
+
+    def _abort(source: str, error_id: int, error_msg: str) -> None:
+        """认证链失败/超时：上报父进程并置停止标志，绝不只 return。
+
+        只 return 会让 worker 存活但会话不可用，父进程既看不到退出也不
+        重建；318 事件即此形态（epoch 冻结、上层 30s resync 1377 次）。
+        """
+        with state_lock:
+            if stop.is_set():
+                return
+            ready_event.clear()
+            q.put(
+                {
+                    "type": AUTH_ERROR,
+                    "source": source,
+                    "error_id": int(error_id),
+                    "error_msg": str(error_msg or ""),
+                }
+            )
+            stop.set()
+        logger.error(
+            "[ctp-worker-td] %s 错误 error_id=%s: %s，主动退出等待父进程重建 worker",
+            source,
+            error_id,
+            error_msg or "-",
+        )
+
+    def _watchdog() -> None:
+        """就绪超时兜底：断线后无回调 / 认证响应丢失时退出等重建。
+
+        以 ready_event 为界计时：READY 后清零，OnFrontDisconnected 清位后
+        重新计时（非服务窗口恢复后最多一个超时周期即触发重建）。
+        """
+        not_ready_since: float | None = time.monotonic()
+        while not stop.wait(_WATCHDOG_POLL):
+            if ready_event.is_set():
+                not_ready_since = None
+                continue
+            now = time.monotonic()
+            if not_ready_since is None:
+                not_ready_since = now
+            elif now - not_ready_since >= _TD_READY_TIMEOUT:
+                _abort(
+                    "ready_timeout",
+                    0,
+                    f"{_TD_READY_TIMEOUT:.0f}s 内未完成认证/登录/结算单确认",
+                )
+                return
+
     class _TdSpi(CThostFtdcTraderSpi):
         def OnFrontConnected(self) -> None:
             logger.info("[ctp-worker-td] 前置连接成功 %s", config.trade_front)
@@ -317,14 +381,14 @@ def _run_td(
 
         def OnRspAuthenticate(self, pAuth: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool) -> None:
             if pRspInfo is not None and pRspInfo.ErrorID != 0:
-                logger.error("[ctp-worker-td] 认证失败 %s: %s", pRspInfo.ErrorID, pRspInfo.ErrorMsg)
+                _abort("OnRspAuthenticate", int(pRspInfo.ErrorID), str(pRspInfo.ErrorMsg))
                 return
             logger.info("[ctp-worker-td] 认证成功（看穿式）")
             api.ReqUserLogin(login_field, 2)
 
         def OnRspUserLogin(self, pLogin: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool) -> None:
             if pRspInfo is not None and pRspInfo.ErrorID != 0:
-                logger.error("[ctp-worker-td] 登录失败 %s: %s", pRspInfo.ErrorID, pRspInfo.ErrorMsg)
+                _abort("OnRspUserLogin", int(pRspInfo.ErrorID), str(pRspInfo.ErrorMsg))
                 return
             _CMD_STATE["front_id"] = int(getattr(pLogin, "FrontID", 0))
             _CMD_STATE["session_id"] = int(getattr(pLogin, "SessionID", 0))
@@ -336,13 +400,21 @@ def _run_td(
                 logger.error("[ctp-worker-td] 结算单确认失败 %s: %s", pRspInfo.ErrorID, pRspInfo.ErrorMsg)
                 return
             logger.info("[ctp-worker-td] 结算单已确认")
-            q.put(
-                {
-                    "type": READY,
-                    "front_id": _CMD_STATE["front_id"],
-                    "session_id": _CMD_STATE["session_id"],
-                }
-            )
+            with state_lock:
+                # F-114：_abort 已经上报失败（如 watchdog 超时）时，迟到的
+                # 结算单确认绝不能再发 READY，否则父进程会先收 AUTH_ERROR
+                # 再收到“假就绪”（worker 正在退出）。
+                if stop.is_set():
+                    logger.warning("[ctp-worker-td] 结算单确认迟到（会话已放弃），不发送 READY")
+                    return
+                q.put(
+                    {
+                        "type": READY,
+                        "front_id": _CMD_STATE["front_id"],
+                        "session_id": _CMD_STATE["session_id"],
+                    }
+                )
+                ready_event.set()
 
         def OnRtnOrder(self, pOrder: Any) -> None:
             q.put({"type": ORDER, "data": _snapshot(pOrder, _ORDER_FIELDS)})
@@ -446,7 +518,11 @@ def _run_td(
 
         def OnFrontDisconnected(self, nReason: int) -> None:
             logger.warning("[ctp-worker-td] 连接断开 reason=%s", nReason)
-            q.put({"type": DISCONNECTED, "reason": int(nReason)})
+            with state_lock:
+                # F-114：断线后重新计时，避免恢复后一直不 ready 也无人重建。
+                # 与 READY/abort 同锁，保证消息顺序确定。
+                ready_event.clear()
+                q.put({"type": DISCONNECTED, "reason": int(nReason)})
 
     api = CThostFtdcTraderApi.CreateFtdcTraderApi(_clean_flow(config, "flow_td"))
     spi = _TdSpi()  # 持引用
@@ -454,11 +530,11 @@ def _run_td(
     api.RegisterFront(config.trade_front)
     api.SubscribePrivateTopic(2)
     api.SubscribePublicTopic(2)
+    threading.Thread(target=_watchdog, name="ctp-td-watchdog", daemon=True).start()
     api.Init()
     logger.info("[ctp-worker-td] 已启动")
 
     deadline = time.time() + lifetime if lifetime else None
-    stop = threading.Event()
     _install_signal_handlers(stop)
     try:
         while True:
@@ -478,6 +554,7 @@ def _run_td(
                 qry_order_field, qry_trade_field,
             )
     finally:
+        stop.set()  # F-114：通知 watchdog 退出（lifetime/信号/认证失败均适用）
         api.Release()
         logger.info("[ctp-worker-td] 已退出")
 

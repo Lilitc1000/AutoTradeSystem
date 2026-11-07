@@ -37,6 +37,7 @@ from .worker import (
     ACCOUNT,
     ACCOUNT_DONE,
     ACTION_ERROR,
+    AUTH_ERROR,
     DISCONNECTED,
     ORDER,
     ORDER_ERROR,
@@ -54,6 +55,13 @@ from .worker import (
 )
 
 logger = logging.getLogger(__name__)
+
+# F-114：worker 连续异常退出（窗口外 4097/认证失败）时的重启退避。
+# 首次失败立即重建（尽快自愈），之后 2/4/8/… 直至上限 60s，避免重启风暴；
+# 任一 READY 都会把失败计数归零。上限必须在 CTP 柜台连接保留时间（1-2 分钟）
+# 之内，保证窗口恢复后一个周期内即可重新认证/登录。
+_RESTART_BACKOFF_BASE = 2.0
+_RESTART_BACKOFF_MAX = 60.0
 
 # B3：撤单请求的“正常失败”——柜台报单已全成交/已撤销/已终结，不能再撤。
 # 这类结果只记录日志与投影，不得写入 reject_reason（reject_reason 仅表示
@@ -542,6 +550,8 @@ class CtpTradeGateway(OrderPort):
         self._supervisor: asyncio.Task[None] | None = None
         self._worker_lifetime: float | None = None
         self._restart_count = 0
+        # F-114：连续失败计数（worker READY 归零），用于重启退避。
+        self._failure_streak = 0
         self._stopping = False
 
     # ---- OrderPort ----
@@ -786,22 +796,58 @@ class CtpTradeGateway(OrderPort):
                 item = self._mp_queue.get(timeout=0.2)
             except Empty:
                 continue
+            if isinstance(item, dict) and item.get("type") == AUTH_ERROR:
+                # F-114：启动等待期内认证失败也要推进 epoch，不能静默吞掉
+                self._handle_auth_error(item)
+                continue
             if isinstance(item, dict) and item.get("type") == READY:
                 self._front_id = int(item.get("front_id", 0))
                 self._session_id = int(item.get("session_id", 0))
                 self._ready.set()
                 self._ready_once = True
+                self._failure_streak = 0
                 self.session_epoch += 1
                 logger.info("CTP 交易 worker 登录就绪（td，FrontID=%s SessionID=%s）", self._front_id, self._session_id)
                 return
 
+    def _restart_delay(self) -> float:
+        """连续失败后的重启退避（秒）：首次立即，之后 2/4/8/… 上限 60。"""
+        if self._failure_streak <= 1:
+            return 0.0
+        # 指数封顶：长时间窗口外积累的失败次数不能让 2**n 溢出。
+        exponent = min(self._failure_streak - 2, 8)
+        return min(
+            _RESTART_BACKOFF_MAX,
+            _RESTART_BACKOFF_BASE * (2.0**exponent),
+        )
+
+    def _handle_auth_error(self, item: dict[str, Any]) -> None:
+        """认证/登录失败或就绪超时：立即失效会话并推进 epoch。
+
+        F-114：旧实现 worker 只 return，父进程会话状态不变（epoch 冻结），
+        上层 30s resync 持续报「交易会话未就绪」。现在失败同样推进 epoch，
+        worker 主动退出后由 ``_supervise`` 重建；窗口恢复即可重新认证。
+        """
+        self._ready.clear()
+        self.session_epoch += 1
+        logger.error(
+            "CTP 交易认证链错误 source=%s error_id=%s: %s（epoch=%s，等待 worker 重建）",
+            item.get("source"),
+            item.get("error_id"),
+            item.get("error_msg") or "-",
+            self.session_epoch,
+        )
+
     async def _supervise(self) -> None:
-        """worker 崩溃/退出 → 重启。
+        """worker 崩溃/退出/认证失败 → 重建。
 
         7×24 无人值守：重启本身不等于恢复——新 worker READY 时递增
         ``session_epoch`` 并触发 ``on_session_reset``，由上层（trade_gateway）
         执行「先 fail-closed、再查柜台三类快照、应用修复、重新对账」，
         避免适配器直接依赖 DB。
+
+        F-114：连续失败（窗口外 4097/认证失败）按 0/2/4/…/60s 退避，
+        避免窗口外重启风暴；任一 READY 把失败计数归零。
         """
         while True:
             await asyncio.sleep(2)
@@ -809,9 +855,20 @@ class CtpTradeGateway(OrderPort):
                 continue
             if not self._worker.is_alive():
                 self._restart_count += 1
+                self._failure_streak += 1
+                delay = self._restart_delay()
                 logger.warning(
-                    "CTP 交易 worker 退出（exitcode=%s），第 %d 次重启", self._worker.exitcode, self._restart_count
+                    "CTP 交易 worker 退出（exitcode=%s），第 %d 次重启，%s（epoch=%s）",
+                    self._worker.exitcode,
+                    self._restart_count,
+                    f"{delay:.0f}s 后重建" if delay else "立即重建",
+                    self.session_epoch,
                 )
+                self._ready.clear()
+                if delay:
+                    await asyncio.sleep(delay)
+                    if self._stopping:
+                        continue
                 self._restart_worker()
 
     async def stop(self) -> None:
@@ -1294,6 +1351,7 @@ class CtpTradeGateway(OrderPort):
             self._session_id = int(item.get("session_id") or self._session_id or 0)
             self._ready.set()
             self._ready_once = True
+            self._failure_streak = 0
             self.session_epoch += 1
             logger.info(
                 "CTP 交易 worker 登录就绪（td，父进程消费，FrontID=%s SessionID=%s epoch=%s）",
@@ -1308,6 +1366,10 @@ class CtpTradeGateway(OrderPort):
                     self._on_session_reset()
                 except Exception:  # noqa: BLE001 - 回调失败不能杀死消费协程
                     logger.exception("会话重建回调失败")
+        elif kind == AUTH_ERROR:
+            # F-114：认证/登录失败/就绪超时先 fail-closed，worker 随后退出，
+            # 由 _supervise 重建；期间上层按 epoch 变化重新同步。
+            self._handle_auth_error(item)
         elif kind == DISCONNECTED:
             # 断线即刻失效：清 ready + 递增 epoch，上层在重连 READY 前
             # 不能沿用旧 reconciled=true 放行新单。

@@ -9,6 +9,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import logging
 from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -1466,6 +1468,99 @@ class TestSessionEpoch:
         with pytest.raises(RuntimeError, match="未就绪"):
             gw.submit(_command())
         await gw.stop()
+
+
+# ---- F-114：认证/登录失败后的会话自愈 ----
+class _AliveWorker:
+    exitcode = 0
+
+    def is_alive(self) -> bool:
+        return True
+
+
+class TestAuthFailureRecovery:
+    async def test_auth_error_fail_closes_bumps_epoch_and_recovers_on_ready(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """认证/登录失败：清 ready + 推进 epoch；恢复 READY 后重新同步并 ready。"""
+        resets: list[int] = []
+        gw = A.CtpTradeGateway(
+            A.CtpConfig(), FakeBus(), on_session_reset=lambda: resets.append(gw.session_epoch)
+        )
+        gw._worker = _AliveWorker()  # noqa: SLF001
+        gw._ready.set()  # noqa: SLF001
+        gw.session_epoch = 1
+
+        with caplog.at_level(logging.ERROR, logger=A.logger.name):
+            await gw._handle_report(  # noqa: SLF001
+                {
+                    "type": A.AUTH_ERROR,
+                    "source": "OnRspUserLogin",
+                    "error_id": 8,
+                    "error_msg": "CTP:登录失败",
+                }
+            )
+
+        assert gw.ready is False
+        assert gw.session_epoch == 2  # epoch 不能冻结
+        assert resets == []
+        assert "OnRspUserLogin" in caplog.text
+        assert "error_id=8" in caplog.text
+        with pytest.raises(RuntimeError, match="未就绪"):
+            gw.submit(_command())
+
+        # worker 重建后 READY：ready 恢复、epoch 继续增长、触发上层重新对账
+        await gw._handle_report(  # noqa: SLF001
+            {"type": A.READY, "front_id": 5, "session_id": 6}
+        )
+        assert gw.ready is True
+        assert gw.session_epoch == 3
+        assert resets == [3]
+        assert gw._failure_streak == 0  # noqa: SLF001
+
+    def test_restart_backoff_is_bounded(self) -> None:
+        """连续失败按 0/2/4/…/60s 退避，避免窗口外重启风暴。"""
+        gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
+        delays: list[float] = []
+        for streak in range(1, 9):
+            gw._failure_streak = streak  # noqa: SLF001
+            delays.append(gw._restart_delay())  # noqa: SLF001
+
+        assert delays == [0.0, 2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0]
+
+        # 长时间停服（失败次数很大）不得让 2**n 溢出，也不得无限等待
+        gw._failure_streak = 10_000  # noqa: SLF001
+        assert gw._restart_delay() == 60.0  # noqa: SLF001
+
+
+    async def test_supervisor_defers_restart_during_backoff(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """worker 退出后按失败次数退避重建（本例第 5 次 → 16s 内不重建）。"""
+        _install_fake_mp(monkeypatch)
+        _reset_fake_worker([])
+        _fake_worker.exit_immediately = True
+        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
+        gw._failure_streak = 4  # noqa: SLF001
+        gw._loop = asyncio.get_running_loop()  # noqa: SLF001
+        gw._start_worker()  # noqa: SLF001
+        gw._supervisor = asyncio.create_task(gw._supervise())  # noqa: SLF001
+        try:
+            await asyncio.sleep(2.5)
+            assert gw._restart_count == 1  # noqa: SLF001
+            assert gw._failure_streak == 5  # noqa: SLF001
+            assert gw._restart_delay() == 16.0  # noqa: SLF001
+            # 退避期内不重建：旧 worker 仍是已退出实例
+            assert gw._worker is not None and not gw._worker.is_alive()  # noqa: SLF001
+        finally:
+            gw._stopping = True  # noqa: SLF001
+            supervisor = gw._supervisor  # noqa: SLF001
+            assert supervisor is not None
+            supervisor.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await supervisor
+
 
 
 # ---- P1-3：worker 重启队列残留 ----

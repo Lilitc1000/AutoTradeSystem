@@ -8,8 +8,10 @@
 
 from __future__ import annotations
 
+import logging
 import queue
 import sys
+import threading
 import types
 from types import SimpleNamespace
 from typing import Any
@@ -40,6 +42,12 @@ class _FakeTraderApi:
 
     instances: list[_FakeTraderApi] = []
     on_ready: Any = None
+    # F-114：认证/登录失败注入（None=成功）；silent_auth 模拟回调丢失。
+    auth_rsp: _FakeRspInfo | None = None
+    login_rsp: _FakeRspInfo | None = None
+    silent_auth = False
+    # 模拟结算单确认回调迟到（abort 之后才到，验证不得产生假 READY）
+    silent_confirm = False
 
     def __init__(self, flow_dir: str) -> None:
         self.flow_dir = flow_dir
@@ -69,14 +77,20 @@ class _FakeTraderApi:
 
     def ReqAuthenticate(self, field: Any, request_id: int) -> None:
         self.calls.append(("ReqAuthenticate", field))
-        self.spi.OnRspAuthenticate(_FakeField(), _FakeRspInfo(0), request_id, True)
+        if _FakeTraderApi.silent_auth:
+            return  # 模拟 4097 后无任何回调：靠 worker 就绪超时兜底
+        rsp = _FakeTraderApi.auth_rsp or _FakeRspInfo(0)
+        self.spi.OnRspAuthenticate(_FakeField(), rsp, request_id, True)
 
     def ReqUserLogin(self, field: Any, request_id: int) -> None:
         self.calls.append(("ReqUserLogin", field))
-        self.spi.OnRspUserLogin(_FakeLogin(), _FakeRspInfo(0), request_id, True)
+        rsp = _FakeTraderApi.login_rsp or _FakeRspInfo(0)
+        self.spi.OnRspUserLogin(_FakeLogin(), rsp, request_id, True)
 
     def ReqSettlementInfoConfirm(self, field: Any, request_id: int) -> None:
         self.calls.append(("ReqSettlementInfoConfirm", field))
+        if _FakeTraderApi.silent_confirm:
+            return  # 回调迟到/丢失：由 watchdog 超时兜底
         self.spi.OnRspSettlementInfoConfirm(_FakeField(), _FakeRspInfo(0), request_id, True)
         if _FakeTraderApi.on_ready is not None:
             _FakeTraderApi.on_ready(self.spi)
@@ -122,17 +136,82 @@ def _config(tmp_path: Any) -> SimpleNamespace:
     )
 
 
-def _run_worker(monkeypatch: pytest.MonkeyPatch, tmp_path: Any, on_ready: Any) -> queue.Queue[dict[str, Any]]:
-    """跑一次 _run_td（长存活 50ms），登录链完成后由 on_ready 触发回调。"""
+def _install_worker_doubles(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    on_ready: Any,
+    auth_rsp: _FakeRspInfo | None,
+    login_rsp: _FakeRspInfo | None,
+    silent_auth: bool,
+    silent_confirm: bool,
+) -> None:
     _install_fake_trader(monkeypatch)
     _FakeTraderApi.instances.clear()
     monkeypatch.setattr(_FakeTraderApi, "on_ready", on_ready)
+    monkeypatch.setattr(_FakeTraderApi, "auth_rsp", auth_rsp)
+    monkeypatch.setattr(_FakeTraderApi, "login_rsp", login_rsp)
+    monkeypatch.setattr(_FakeTraderApi, "silent_auth", silent_auth)
+    monkeypatch.setattr(_FakeTraderApi, "silent_confirm", silent_confirm)
     # 测试线程不安装真实信号处理器（会覆盖 pytest 进程的 SIGINT 处理）
     monkeypatch.setattr(W, "_install_signal_handlers", lambda _stop: None)
+
+
+def _run_worker(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    on_ready: Any = None,
+    *,
+    auth_rsp: _FakeRspInfo | None = None,
+    login_rsp: _FakeRspInfo | None = None,
+    silent_auth: bool = False,
+    silent_confirm: bool = False,
+    lifetime: float = 0.05,
+) -> queue.Queue[dict[str, Any]]:
+    """在当前线程跑一次 _run_td（默认存活 50ms），登录链完成后由 on_ready 触发回调。"""
+    _install_worker_doubles(
+        monkeypatch,
+        on_ready=on_ready,
+        auth_rsp=auth_rsp,
+        login_rsp=login_rsp,
+        silent_auth=silent_auth,
+        silent_confirm=silent_confirm,
+    )
     q: queue.Queue[dict[str, Any]] = queue.Queue()
     cmd_q: queue.Queue[dict[str, Any]] = queue.Queue()
-    W._run_td(q, cmd_q, _config(tmp_path), lifetime=0.05)
+    W._run_td(q, cmd_q, _config(tmp_path), lifetime=lifetime)
     return q
+
+
+def _start_worker(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    on_ready: Any = None,
+    *,
+    auth_rsp: _FakeRspInfo | None = None,
+    login_rsp: _FakeRspInfo | None = None,
+    silent_auth: bool = False,
+    silent_confirm: bool = False,
+    lifetime: float | None = None,
+) -> tuple[queue.Queue[dict[str, Any]], threading.Thread]:
+    """在独立线程跑 _run_td；lifetime=None 用于证明失败路径会主动退出。"""
+    _install_worker_doubles(
+        monkeypatch,
+        on_ready=on_ready,
+        auth_rsp=auth_rsp,
+        login_rsp=login_rsp,
+        silent_auth=silent_auth,
+        silent_confirm=silent_confirm,
+    )
+    q: queue.Queue[dict[str, Any]] = queue.Queue()
+    cmd_q: queue.Queue[dict[str, Any]] = queue.Queue()
+    thread = threading.Thread(
+        target=W._run_td,
+        args=(q, cmd_q, _config(tmp_path)),
+        kwargs={"lifetime": lifetime},
+        daemon=True,
+    )
+    thread.start()
+    return q, thread
 
 
 def _drain(q: queue.Queue[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -253,3 +332,128 @@ def test_on_rsp_error_without_error_id_does_not_emit_or_raise(monkeypatch: pytes
     reports = [item for item in _drain(q) if item["type"] == W.ORDER_ERROR]
 
     assert reports == []
+
+
+# ---- F-114：认证/登录失败后必须重建（不能只 return 僵死） ----
+
+def test_auth_failure_reports_error_and_exits_worker(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """认证失败 7：上报 AUTH_ERROR 并主动退出（lifetime=None，不靠存活期到点）。"""
+    with caplog.at_level(logging.ERROR, logger=W.logger.name):
+        q, thread = _start_worker(
+            monkeypatch, tmp_path, auth_rsp=_FakeRspInfo(7, "CTP:认证失败"), lifetime=None
+        )
+        thread.join(timeout=5)
+
+    assert not thread.is_alive(), "认证失败后 worker 必须主动退出以供父进程重建"
+    items = _drain(q)
+    errors = [item for item in items if item["type"] == W.AUTH_ERROR]
+    assert errors == [
+        {
+            "type": W.AUTH_ERROR,
+            "source": "OnRspAuthenticate",
+            "error_id": 7,
+            "error_msg": "CTP:认证失败",
+        }
+    ]
+    # 认证失败不得继续登录/就绪；worker 必须走 finally Release() 退出
+    api = _FakeTraderApi.instances[-1]
+    assert not any(call[0] == "ReqUserLogin" for call in api.calls)
+    assert not any(item["type"] == W.READY for item in items)
+    assert any(call[0] == "Release" for call in api.calls)
+    assert "OnRspAuthenticate" in caplog.text
+    assert "error_id=7" in caplog.text
+
+
+def test_login_failure_reports_error_and_exits_worker(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """认证通过但登录失败 8：同样主动退出（lifetime=None），不能静默 return。"""
+    q, thread = _start_worker(
+        monkeypatch, tmp_path, login_rsp=_FakeRspInfo(8, "CTP:登录失败"), lifetime=None
+    )
+    thread.join(timeout=5)
+
+    assert not thread.is_alive()
+    items = _drain(q)
+    errors = [item for item in items if item["type"] == W.AUTH_ERROR]
+    assert len(errors) == 1
+    assert errors[0]["source"] == "OnRspUserLogin"
+    assert errors[0]["error_id"] == 8
+    api = _FakeTraderApi.instances[-1]
+    assert not any(call[0] == "ReqSettlementInfoConfirm" for call in api.calls)
+    assert any(call[0] == "Release" for call in api.calls)
+
+
+def test_ready_timeout_triggers_worker_rebuild(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """认证请求无响应（4097 后无回调）：watchdog 主动退出（lifetime=None）。"""
+    monkeypatch.setattr(W, "_TD_READY_TIMEOUT", 0.1)
+    q, thread = _start_worker(monkeypatch, tmp_path, silent_auth=True, lifetime=None)
+    thread.join(timeout=5)
+
+    assert not thread.is_alive(), "就绪超时必须主动退出等父进程重建"
+    items = _drain(q)
+    errors = [item for item in items if item["type"] == W.AUTH_ERROR]
+    assert len(errors) == 1
+    assert errors[0]["source"] == "ready_timeout"
+    assert errors[0]["error_id"] == 0
+    api = _FakeTraderApi.instances[-1]
+    assert any(call[0] == "Release" for call in api.calls)
+
+
+def test_disconnect_without_reconnect_triggers_timeout_rebuild(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """READY 后 4097 断线且 CTP 不再回调：watchdog 重新计时并主动退出。"""
+    monkeypatch.setattr(W, "_TD_READY_TIMEOUT", 0.2)
+
+    def on_ready(spi: Any) -> None:
+        spi.OnFrontDisconnected(4097)
+
+    q, thread = _start_worker(monkeypatch, tmp_path, on_ready, lifetime=None)
+    thread.join(timeout=5)
+
+    assert not thread.is_alive()
+    items = _drain(q)
+    assert any(item["type"] == W.READY for item in items)
+    assert any(item["type"] == W.DISCONNECTED for item in items)
+    errors = [item for item in items if item["type"] == W.AUTH_ERROR]
+    assert len(errors) == 1
+    assert errors[0]["source"] == "ready_timeout"
+
+
+def test_ready_session_survives_beyond_timeout_window(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """已 READY 的会话不得被 watchdog 误杀（保持超过超时周期仍存活）。"""
+    monkeypatch.setattr(W, "_TD_READY_TIMEOUT", 0.2)
+    q, thread = _start_worker(monkeypatch, tmp_path, lifetime=1.2)
+
+    thread.join(timeout=0.8)  # 超过 3 个超时周期
+    assert thread.is_alive(), "READY 后 watchdog 不应触发重建"
+    assert not any(item["type"] == W.AUTH_ERROR for item in _drain(q))
+
+    thread.join(timeout=3)
+    assert not thread.is_alive()  # lifetime 到点正常退出
+
+
+def test_late_ready_after_abort_is_not_emitted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """abort 之后迟到的结算单确认不得再发 READY（避免 AUTH_ERROR 后假就绪）。"""
+    monkeypatch.setattr(W, "_TD_READY_TIMEOUT", 0.1)
+    q, thread = _start_worker(monkeypatch, tmp_path, silent_confirm=True, lifetime=None)
+    thread.join(timeout=5)
+    assert not thread.is_alive()
+
+    items = _drain(q)
+    assert any(item["type"] == W.AUTH_ERROR for item in items)
+    assert not any(item["type"] == W.READY for item in items)
+
+    # 会话已放弃后迟到的确认回调：必须被 stop 检查拦住
+    api = _FakeTraderApi.instances[-1]
+    api.spi.OnRspSettlementInfoConfirm(_FakeField(), _FakeRspInfo(0), 3, True)
+    assert not any(item["type"] == W.READY for item in _drain(q))
