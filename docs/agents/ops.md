@@ -41,6 +41,9 @@
 - docker compose（`.devcontainer/`）：app（开发容器，SSH 2223，/workspace 挂载仓库）+ db + redis
 - 进程容器 8 个：md_gateway / tq_stream / maintenance / strategy_core / backtest_worker /
   api_dashboard / frontend / trade_gateway（profile）
+- 运行 Python **3.12**（镜像基础与 `backend/pyproject.toml` 的 `requires-python = ">=3.12"`、
+  mypy/ruff target `py312`）；AGENTS.md 技术栈里的「Python 3.13」与代码/镜像冲突（K-02），
+  **以 3.12 为准**，CTP 链路必须 3.12（3.13 下 `CreateFtdcTraderApi` 易 -11）
 - 容器内地址：PG `db:5432`（宿主 127.0.0.1:5432）、Redis `redis:6379`（宿主 6379）、
   api_dashboard `app:8000`（宿主 8000）、前端 `frontend:8673`（宿主 8673）
 - 所有容器 `TZ=Asia/Shanghai`；新增服务必须带 TZ，改完 `docker exec <容器> date` 确认 CST
@@ -54,6 +57,8 @@
 - migration：alembic；生产库升级后重启 api_dashboard
 - Windows 侧执行命令先 `export MSYS_NO_PATHCONV=1`，用 `ats.py exec`；`docker cp` 必须在 WSL 内执行
 - 滚动重建时 tq_stream 短暂断连自动重订阅、行情短暂中断属**正常现象**，勿误报
+- 常驻进程不重载模块：代码变更后必须重启对应容器并用「进程启动时间 vs 源码 mtime」验证。
+  已知 tq_stream 仍运行旧代码（E-07），排**维护窗口**重启（夜盘不重启，避免行情中断）
 
 ## 监控巡检清单（逐项出结论）
 
@@ -62,16 +67,24 @@
 
 1. **容器与进程新鲜度**：`docker compose ps`；**进程启动时间 vs 源码 mtime**——
    容器 Up 时间不是新代码的证据（高频坑）
-2. **行情链路**：tq_stream 订阅与落盘（33 品种 1m/5m）；md_gateway 4097 刷屏已加时段门控，
-   休市时段刷屏勿误报（OpenCTP 7x24 可设 `CTP_MD_SESSION_GATE=0`）
+2. **行情链路**：tq_stream 订阅与落盘（compose 启动配置 **33 品种 × 1m/5m/15m/60m**，
+   `TQ_SYMBOLS`/`TQ_INTERVALS` 可覆盖；运行中经 `md.subscribe` 追加，快照数会增长）；
+   md_gateway 4097 刷屏已加时段门控，休市时段刷屏勿误报（OpenCTP 7x24 可设 `CTP_MD_SESSION_GATE=0`）
 3. **交易链路**：CTP 会话在线（SimNow 7x24 前置只在 16:00–次日 09:00 服务，4097 多为此因）；
-   对账状态 Redis `trade:reconcile:<account_id>` ok=true 且 `checked_at` 新鲜（TTL 180s）；
+   对账状态 Redis `trade:reconcile:<account_id>` ok=true 且 `checked_at` 新鲜（**TTL 120s**）；
+   **180s 是 `trade:broker_positions:<account_id>` 柜台持仓快照的 TTL，也是平仓快照的最大时效**
+   （快照必须叠加账号级 reconcile 键的 120s 新鲜度判断，否则对账失败后仍可能放行平仓）；
    对账 fail-closed 阻断报单/保护单属**正常防护**，不是故障
-4. **定时任务**：maintenance 每日 16:30（pause → backfill 只拉 1m+day → resume →
-   build_intervals → lifecycle → verify_data --cross）日志无超时
-5. **存储**：磁盘占用（`backend/data/bars/`、`backend/data/backtest/`）；parquet 写入已用
-   原子写根治 PermissionError
-6. **策略实例**：strategy_core supervisor 状态；worker 崩溃退避 4/8/16/30s 属设计行为；
+4. **定时任务**：maintenance **每天 16:30** 执行（`RUN_AT=(16,30)`，代码**不判断交易日**，
+   含周末/节假日）；流程 pause → backfill 只拉 1m+day → resume → build_intervals → lifecycle →
+   verify_data --cross，日志无超时；lifecycle 实参 `--interval min1 --days 7 --apply`
+5. **健康检查覆盖**：`/healthz` 只覆盖 **db + redis + 4 个进程心跳**
+   （md_gateway / strategy_core / trade_gateway / backtest_worker）；**tq_stream / maintenance /
+   api_dashboard 无心跳**，healthz 绿不代表它们正常——这三者必须用容器状态、进程与日志单独核验
+6. **存储**：磁盘占用（`backend/data/bars/`、`backend/data/backtest/`）；parquet 写入已用
+   原子写根治 PermissionError；**lifecycle 只清 `backend/data/bars/min1`（保留 7 天），
+   不清 `1m` 主历史**（模块 docstring 的「tick/1m 清理」是旧描述）
+7. **策略实例**：strategy_core supervisor 状态；worker 崩溃退避 4/8/16/30s 属设计行为；
    单 worker 内存上限 512MB
 
 ## 容量规划
@@ -80,7 +93,9 @@
 - 云上单实盘优先 2C8G；2C4G 可行但紧。Lighthouse 需先验证 `cap_add SYS_ADMIN + seccomp=unconfined`；
   云上不跑 backtest_worker/开发 Vite，镜像本地构建后推送
 - 避免重复行情进程；新增常驻进程/提高 worker 上限前先评估整机内存水位
-- 磁盘水位关注 `backend/data/bars/`（行情）与 `backend/data/backtest/`（权益曲线），lifecycle 只清 tick/1m 旧数据
+- 磁盘水位关注 `backend/data/bars/`（行情）与 `backend/data/backtest/`（权益曲线）；
+  lifecycle **只清 `backend/data/bars/min1`（保留 7 天）**，不清 `1m` 主历史——磁盘增长
+  不能指望 lifecycle 兜底，`1m` 主历史需另做容量评估/人工归档（须按硬性约定，先说明影响面）
 
 ## 故障响应预案
 
@@ -108,10 +123,31 @@
 
 ## 重复劳动预警
 
+> 2026-11-07 轻量整理：可检验规则已固化到正文「编码约定/巡检清单/视觉规范」；本表只保留尚未固化的案例，已固化条目保留作历史证据，不再作为唯一依据。
+
 | 可能重复做的事 | 结论/别再试 | 日期 |
 |---|---|---|
 | 看容器 Up 时间判断新代码已加载 | 必须对比进程启动时间与源码 mtime；脚本路径迁移/部署后必须重启引用它的进程容器，旧进程不会重载模块 | 2026-11-05 |
 | 靠 Redis AOF 补 pub/sub 丢单 | pub/sub 无回放语义，停机期间消息不补 | 2026-11-04 |
-| 对账 fail-open 窗口放行报单 | 检查 `checked_at` 新鲜度（180s）与账号级 reconcile 键 | 2026-11-04 |
+| 对账 fail-open 窗口放行报单 | 检查账号级 `trade:reconcile:<account_id>` 的 `checked_at` 新鲜度（**TTL 120s**）与 `trade:reconcile:block:<account_id>`；`broker_positions` 快照 TTL 180s 只是展示快照时限，不能单独作为放行依据 | 2026-11-06 |
+| 以为 lifecycle 会清理 1m 主历史 | 只清 `backend/data/bars/min1`（保留 7 天），`1m` 主历史不动；磁盘增长别等 lifecycle（K-05/F-21） | 2026-11-06 |
+| 以为 healthz 绿 = 全部进程正常 | 只覆盖 db/redis + md_gateway/strategy_core/trade_gateway/backtest_worker；tq_stream/maintenance/api_dashboard 无心跳，须单独查容器与日志（K/F-47） | 2026-11-06 |
+| 以为 tq_stream 只订阅 33 品种 1m/5m | compose 启动配置是 33 品种 × 1m/5m/15m/60m，运行中按需追加（K-03） | 2026-11-06 |
+| 行情进程长期不重启、代码变更后默认已生效 | tq_stream 等常驻进程不重载模块；代码变更需**维护窗口重启**（如 E-07 tq_stream 仍跑 11-02 代码），夜盘不重启 | 2026-11-06 |
 | 手动合并/清理 318/331 账号历史行 | 架构决策：保留两行不合并不迁移，同一时间只手工激活一行 | 2026-11-05 |
 | 休市时段 4097 当故障报 | 已加时段门控属正常；先看门控配置再判断 | 2026-11-03 |
+
+## OpenCTP/TTS test-only profile（2026-11-07）
+
+> 这是**开发/测试基建**，不是生产服务；默认 `docker compose up` 不会启动。SimNow 仍负责最终官方 CTP 对齐。
+
+- 文件：`.devcontainer/docker-compose.openctp-test.yml`、`.devcontainer/build-tts-test.sh`、`.devcontainer/openctp-test/`
+- profile：`openctp-test`；容器名 `openctp-test`；独立网络 `openctp-test-net`；不注入 `DATABASE_URL`/`REDIS_URL`，仓库只读，flow 写 `/tmp`
+- 构建：`bash .devcontainer/build-tts-test.sh`
+  - 默认：TTS 6.7.11 库缺失时自动从 openctp 官方包下载（`http://www.openctp.cn/download/CTPAPI/TTS/tts_6.7.11.zip`），校验 ZIP SHA256 与两个 `.so` 的 MD5 后写入本机缓存；缓存路径 `$XDG_CACHE_HOME/ats/tts_6.7.11`（未设 `XDG_CACHE_HOME` 时回退 `$HOME/.cache/ats/tts_6.7.11`），**不落仓库**；TTS `.so` 永不入库。
+  - 离线/已有库：`TTS_LIBS_DIR=/path/to/libs` 显式指定，缺文件直接报错、不自动下载覆盖；或 `TTS_SKIP_DOWNLOAD=1` 强制离线（缓存缺失即失败）。
+  - 版本：`TTS_VERSION` 默认 `6.7.11`，仅接受脚本内已登记校验值的已知版本，未知版本明确报错（新增版本需登记 ZIP URL + SHA256 + 两个 `.so` MD5）。
+- 登录：`docker compose -f .devcontainer/docker-compose.devcontainer.yml -f .devcontainer/docker-compose.openctp-test.yml --env-file .devcontainer/.env --profile openctp-test run --rm --no-deps openctp-test`
+- 平仓探针：同一 compose 命令 + `--entrypoint python3` + `backend/scripts/ctp_probe/py_close_probe.py --account tts ...`
+- 凭证：只传 `CTP_TTS_*`；不打印值；不要与生产 `trade_gateway` 共用会话
+- 状态：已用于 1009 实验（B-009 探针级 RESOLVED）；默认不参与生产/soak，复用前确认 TTS 库存在

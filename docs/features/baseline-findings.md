@@ -1,0 +1,229 @@
+# 基线验收疑似问题汇总
+
+> 来源：test 角色基线生成/补测回报、ops 巡检。状态统一为「待裁决 / 验收后统一处理」。
+> 用户已明确：验收完再一并处理，不在走查过程中修复。
+> 完整基线条目见各 `docs/features/*.md`；本文件只汇总疑似缺陷、环境阻塞与知识文件冲突。
+
+## 0. 验收基线（active，单一真相源）
+
+- **baseline-id**：`ATS-BASE-20261107-01`
+- **commit**：`817c6452d39a97fd0f7ccfdb1938d5d3976a15d3`（代码基线 `288a6ee` + 验收机制文档）
+- **frozen**：2026-11-07
+- **当前验收批次**：A1（F-01/F-88/F-89/F-104）+ F-82（A1-2/3/4/6a/6b/6c）+ TTS/CTP 测试基建
+- **规则**：active 状态只在本表维护；backlog 只放未完成/阻塞；变更按实现缺陷/验收标准缺陷/需求变更/UX 摩擦分类，旧项标 `SUPERSEDED`。
+
+| 项 | 状态 | 证据/commit | owner | 备注 |
+|---|---|---|---|---|
+| F-01 平仓方向 | **PASS** | `09e822d`；E2E + review | frontend/test | 原复现消失 |
+| F-104 build_intervals | **PASS** | `09e822d`；pytest + review | backend/test | 历史行保留验证 |
+| F-88 OI 落盘 | **DEFERRED(真实行情,最后)** | 1m/5m/15m/60m 注入 OI 映射通过；真实 60m 新行待时段 | test | 按用户要求最后做 |
+| F-89 forming/完成 bar | **DEFERRED(真实行情,最后)** | 注入 forming→完成落盘通过；真实新 bar 待时段 | test | 按用户要求最后做 |
+| F-82 final/去重/幂等 | **PASS(T3+真实柜台)** | `ce003c1`；`f82-t3-20261107/`；`f82-idempotency-20261107/` | backend/test | 同 key 双发 1 单，第二笔 DUPLICATE_ORDER |
+| F-82 PENDING/时段/跳空 | **PASS** | T3 注入 PASS；生产库 `e2f3a4b5c6d7`；备份/迁移证据 | test/ops | 生产 migration 已完成 |
+| B-009 TTS 1009 | **PASS(探针级)** | `/tmp/opencode/tts-test/evidence-1009-20261107-054019/` | test | 探针级 RESOLVED |
+| G-04a TTS test-only profile | **PASS** | `e45fcaa`；构建/登录/隔离验证 | ops | G-04 其余 R1/回放仍进行中 |
+
+### 影响矩阵（后续变更按此重跑）
+
+| 改动文件/面 | 模块 | 验收项 | 回归 |
+|---|---|---|---|
+| `frontend/src/components/OrderPanel.vue`、`lib/order.ts` | 下单/平仓 | F-01、S-04 | 前端单测 + 定向 E2E |
+| `tq_stream.py`、`build_intervals.py` | 行情/落盘 | F-88/F-89/F-104 | pytest + R1 + 运行态抽查 |
+| `strategy_runtime.py`、`strategy_core.py`、`signal_pipeline.py` | 策略/PENDING | F-82 A1-3/6 | R0/R1 + 注入 bar T3 |
+| `trade_gateway.py`、`order_projection.py`、`execution.py` | 出口/幂等/对账 | F-82 A1-4 | R0/R1 + 柜台委托数 T3 |
+| `trading_sessions.py` | 时段 | F-82 A1-6a | 单测 + 边界注入 |
+| `migrations/`（pending/gap） | DB | F-82 A1-6b/6c | MIG + 测试库 upgrade/downgrade |
+| `.devcontainer/openctp-test*`、CTP 诊断 | 测试基建/CTP | B-009/G-04 | TTS 登录/1 手探针 |
+
+### 变更记录
+
+| 版本 | 日期 | 类型 | 影响项 | 处理 | 重验 |
+|---|---|---|---|---|---|
+| v1 | 2026-11-07 | 基线冻结 | A1/F-82/TTS/CTP | 记录 active 与影响矩阵 | 见上表 |
+| v2 | 2026-11-07 | T3 注入验收 | F-82/F-88/F-89 | 复用 R0/R1；新增隔离注入证据；真实性/生产 migration 保留 BLOCKED | F-82 注入 PASS；其他见上表 |
+| v3 | 2026-11-07 | 真实柜台+migration | F-82 | TTS 7x24 同 key 双发；生产 DB 备份后升级 head | F-82 PASS/CLOSED；F-88/F-89 DEFERRED |
+
+## A. 高优先级（资金 / 权限 / 数据）
+
+| ID | 来源 | 现象与影响 | 证据 | 状态 |
+|---|---|---|---|---|
+| F-01 | market-symbol | 详情页“平仓”固定 `direction=SHORT, offset=CLOSE`，只平多；空头持仓在本页无平仓入口。**用户已明确认定为严重 BUG** | `OrderPanel.vue:262-269`、`lib/order.ts:86-88` | P0 已关闭；commit A1 修复提交（见 git log） |
+| F-02 | dashboard | 持仓行“平仓”无二次确认，单击立即市价平整行持仓；与详情页确认弹窗不一致 | `HomeView.vue:161-198` | 待裁决 |
+| F-03 | market-symbol | 合约优先用行情 `contract`，持仓合约与主力不一致时按行情合约计算可平量（可能为 0），平仓打到错误合约 | `SymbolView.vue:156-162` | 待裁决 |
+| F-04 | accounts | 删除交易账号无二次确认；级联删除保护单，并把 orders/trades 的 `account_id` 置空，审计断链 | `AccountsView.vue:170-179`、`models.py:199-201,254-256,428-430` | 待裁决 |
+| F-05 | users | 删除用户会级联删除其全部交易账号与保护单；普通用户因此看不到自己的历史成交/订单 | `UsersView.vue:198-208`、`models.py:509-511,425-429`、`trading.py:316-345` | 待裁决 |
+| F-06 | protective-orders | 创建保护单不校验合约是否存在、是否有对应持仓、数量是否超过持仓；可能创建“看起来有保护但不可执行”的单 | `protective_order_service.py:110-190` | 待裁决 |
+| F-07 | protective-orders | 保护单自动状态变更（ARMED→TRIGGERED、OCO 兄弟 CANCELLED、FILLED/REJECTED、rearm）不写 `audit_log` | `protective_order_service.py:475-533`、`trade_gateway.py:2079-2081` | 待裁决 |
+| F-08 | system-trading | Redis broker 快照 JSON 损坏时接口返回 `source=BROKER, positions=[]`，可能把“快照损坏”显示成“无持仓” | `trading.py:184-228` | 待裁决 |
+| F-09 | system-trading | 对账失败阻断所有经 router 的新报单（含普通平仓），与 backend.md“只阻断新开仓、不阻断保护单/只减仓”摘要不一致 | `trade_gateway.py:632-669`、`docs/agents/backend.md` | 待裁决 |
+| F-10 | system-trading | 人工平仓拆单逐笔 `publish_order_command`，无事务/补偿；第二笔异常时第一笔可能已生效，重试可能重复平仓 | `manual_order.py:417-441` | 待裁决 |
+| F-11 | system-account-ops | `/api/stream` 只校验频道前缀，不按 owner/account 过滤；普通用户可收到他人成交、订单状态和策略信号（疑似 P1 越权读取） | `stream.py:44-83`、`bus.py:65-78`、`stores/trading.ts:83-93` | 待复核 |
+| F-12 | system-account-ops | `POST /api/preferences/tq-credentials` 只要求登录，任意用户可改写全局 TQ 凭据（疑似 P1 越权写） | `preferences.py:154-164` | 待复核 |
+| F-13 | system-account-ops | 首启 bootstrap 后端只校验密码 ≥1（前端 ≥8）；先 count 再插入、无锁，零用户窗口并发可建多个管理员 | `router/auth.py:37-47,127-148` | 待裁决 |
+| F-14 | system-account-ops | 登录/登出/bootstrap/自助改密/账号 CRUD 不写 `audit_log`，账号变更不可追溯 | `router/auth.py:127-196`、`account_service.py:84-149` | 待裁决 |
+| F-15 | system-data-strategy | 回测任务可能永久卡 PENDING：BRPOP 后崩溃或 create_run 与 enqueue 非原子；恢复只扫 RUNNING | `backtest_worker.py:45-60`、`backtest_service.py:353-384`、`router/backtest.py:89-99` | 待裁决 |
+
+## B. 中优先级（数据 / 回测 / 展示 / UX）
+
+| ID | 来源 | 现象与影响 | 证据 | 状态 |
+|---|---|---|---|---|
+| F-16 | system-data-strategy | 回测沙箱 `memory_mb=2048`，策略实例默认 512MB；容量规划口径不一致 | `backtest_service.py:540`、`sandbox.py:47` | 待裁决 |
+| F-17 | system-data-strategy | 策略实例 `RLIMIT_CPU=1800s` 是累计 CPU 时间，长期运行实例可能被内核终止；B-004 soak 未跑无法证明 | `sandbox.py:47` | 待验证 |
+| F-18 | market | 行情列表 5s 轮询写入 `quotes`，卡片只渲染日线 `last_close/change_pct`；盘中价格/涨跌幅不是实时 | `MarketView.vue:79-81`、`stores/market.ts:45-53` | 待裁决 |
+| F-19 | market | 品种列表加载失败与搜索无命中共用“未找到匹配品种”，无重试入口；quotes 轮询失败 catch 为空 | `MarketView.vue:99-101`、`stores/market.ts:50-52` | 待裁决 |
+| F-20 | system-data-strategy | `verify_data` 不检查 `ts > now`，12 品种未来时间戳不会被报出；maintenance 只记录 verify_data 末 3 行 | `verify_data.py:115-155`、`maintenance.py:44-47` | 待裁决 |
+| F-21 | system-data-strategy | lifecycle 清理的是 `data/bars/min1`，不是 `1m` 主历史；ops.md 的磁盘清理预期不成立 | `maintenance.py:82` | 待裁决 |
+| F-22 | strategies | “刷新”只刷新列表，不重拉当前详情/实例；实例状态变更后页面长期陈旧 | `StrategiesView.vue:344`、`59-83` | 待裁决 |
+| F-23 | strategies | 切换策略无 loading/请求序号，旧响应可能覆盖后选中的详情 | `StrategiesView.vue:85-93` | 待裁决 |
+| F-24 | strategies | `busyInstance` 非空时其他实例按钮未禁用，点击静默 return，用户以为按钮失效 | `StrategiesView.vue:264-283` | 待裁决 |
+| F-25 | strategies | 版本列表不展示每版 `code`，无法审阅/对比历史版本代码 | `StrategiesView.vue:402-409` | 待裁决 |
+| F-26 | backtest | 2.5s 轮询每次置 `loading=true`，任务卡片 spinner 周期性闪动；无请求锁/abort | `BacktestView.vue:296-305` | 待裁决 |
+| F-27 | backtest | `loadDetail` 串行请求 run→report→equity→bars，任一步失败中断后续（如 equity 失败则 K 线不加载） | `BacktestView.vue:397-418` | 待裁决 |
+| F-28 | backtest | 扫描按钮未按 admin 隐藏，普通用户可见，点击后才 422“仅管理员可用” | `BacktestView.vue:646`、`router/backtest.py:107-108` | 待裁决 |
+| F-29 | backtest | 取消回测无二次确认；RUNNING 取消只写 Redis 标记，状态非即时 | `BacktestView.vue:507-517` | 待裁决 |
+| F-30 | 多页面 | 保护单/策略/回测/用户/结算的失败错误写在页面级 alert，弹窗保持打开时被遮罩挡住，用户看不到失败原因 | `ProtectiveOrdersView.vue:240-244`、`StrategiesView.vue:349-351`、`BacktestView.vue:603`、`UsersView.vue:215`、`SettlementsView.vue:147-148` | 待裁决 |
+| F-31 | settlements | CSV 解析支持“权益/equity”列，但 `import-csv` 未把 `equity` 传入，结算权益固定为 `-` | `settlement.py:142-178`、`router/trading.py:742-760` | 待裁决 |
+| F-32 | settlements | CSV 无日期且未填表单日期时按 UTC `now`，北京时间 00:00–07:59 导入会落前一天 | `settlement.py:153` | 待裁决 |
+| F-33 | settlements | “差异”颜色反用：对账通过（0）红色、存在差异绿色，与红涨绿跌语义冲突 | `SettlementsView.vue:245` | 待裁决 |
+| F-34 | login/password | 登录/改密失败直接显示 `API /login -> 401: {...}` 原文，且为持久 `n-alert`（实测 3 秒后仍可见）。**用户要求错误文案友好、面向用户，不回显 API 原文** | `api/auth.ts:19`、`LoginView.vue:35`、`PasswordView.vue:46` | 待修复（文案+生命周期） |
+| F-52 | password | “确认新密码”标签在 80px 宽度下换行成两行，表单标签宽度不足（低优先级布局） | `PasswordView.vue`（截图实测） | 待裁决 |
+| F-53 | strategies | 策略/实例/版本没有删除 API：`DELETE /api/strategies/instances/{id}` 404、`DELETE /api/strategies/{id}` 405、`DELETE .../versions/{n}` 404；OpenAPI 无 DELETE，只能删用户级联；`strategy_logs.instance_id` 无外键不级联 | `strategy-20261106-0137/17-*.log`、`GET /openapi.json` | 待裁决 |
+| F-54 | strategies | 策略日志时间偏早 8 小时：bwrap `--clearenv` 下 worker 的 `datetime.now()` 为 UTC naive，入库按 Asia/Shanghai 解释（本地 01:39:14 → 存 `2026-11-05T09:39:14+00:00`） | `strategy-20261106-0137/10-*.log` | 待裁决 |
+| F-55 | protective-orders | 保护单路径参数是数字 `id`，业务标识 `protective_id` 为字符串；误传字符串返回 422 `int_parsing`。前端使用数字 `id`，正常 UI 路径不触发 | `crud-20261106-0138/`（PATCH/cancel 对比） | 待裁决（低） |
+| F-56 | settlements | CSV 方向别名缺少“多/空”：`_direction` 仅识别 `LONG/买/BUY/0`，中文“多”“空”都会落到 `SHORT`，存在方向错配风险 | `crud-20261106-0138/`、`settlement.py` | 待裁决 |
+| F-57 | accounts | 创建交易账号传 `auth_code=""` 时，空串加密后仍非空，`has_auth_code=true` 误报 | `account_service.py:50`、`crud-20261106-0138/` | 待裁决（低） |
+| F-58 | settlements/accounts | 删除账号/用户时 `settlements.account_id` 为 `ON DELETE SET NULL`：结算行保留但失去归属，普通用户不可见；清理测试数据必须显式删除 | `crud-20261106-0138/`、`models.py` | 待裁决 |
+| F-59 | backtest | 回测 API 契约与文档/页面预期不一致：创建为 `POST /api/backtest/jobs`、报告 `GET /api/backtest/reports/{id}`、权益 `/runs/{id}/equity`；无起止日期参数，任何回测都跑品种全历史 | `backtest-20261106-0120/`、`router/backtest.py` | 待裁决 |
+| F-60 | backtest | 普通用户调用 `POST /api/backtest/scan` 返回 422“当前版本仅管理员可使用参数扫描”，而非 403；权限确被拒绝但状态码不符合契约 | `multiuser-20261106-012248/perm_backtest_scan*.json` | 待裁决 |
+| F-61 | ops | 备份目录存在 0 字节 dump：`/tmp/opencode/autotrade-before-wave2a-20261105-004250.dump`；“文件存在”不能作为备份有效证据，需校验大小/可恢复性 | `system-readonly-20261106-0104/24-backup.txt` | 待裁决 |
+| F-62 | strategies | 实例停止后容器内残留 `[bwrap] <defunct>`（非活动 worker，低优先级） | `strategy-20261106-0137/` | 待裁决（低） |
+| F-63 | protective/settlements | 保护单/结算的 Decimal 原样展示，触发价 `1.00000000`、数量 `1.0000`，可读性差 | `pages-rest-20261106-0112/` 截图 | 待裁决（低） |
+| F-64 | users | 用户管理“删除”按钮暗色对比偏低；顶栏与卡片双标题“用户管理”冗余（低优先级 UX） | `pages-rest-20261106-0112/01-users-default.png` | 待裁决（低） |
+| F-65 | market-symbol | 详情页点“平仓/买多”后确认框渲染在视口下方：S-04 `y=723.375 > 720` 完全不可见；S-03 底部超出 98px，需 `scrollIntoView` 才可见 | 视频 `scenarios-a-…/S-04-close-position.webm`、`scenarios-b-…/S-03-open-position.webm` | 待修复（P1） |
+| F-66 | 全局弹窗 | `n-modal` 经 teleport 后，scoped `.modal-card{width:620/720px}` 不生效；回测/策略/账号等弹窗实际 1280px 全宽，用户看到“弹窗跟页面一样宽” | 视频 `scenarios-b-…/S-09-backtest.webm`、`S-11-users-accounts.webm` | 待修复（P2） |
+| F-67 | protective-orders | OCO 只能在开仓时同时设置止损+止盈自动生成；用户确认 OCO 可成组，且允许更新止损价和止盈价 | 视频 `S-05` | 待实现（R-12） |
+| F-68 | protective-orders | UI 移动止损仅 tick/百分比；后端 `TRAILING_MODES` 含 ATR 但显式报错“ATR 移动止损暂未实现”；知识文档提及 ATR 与实现不一致 | 视频 `scenarios-b-…/S-06-trailing-stop.webm` | 已确认改需求（R-08） |
+| F-69 | accounts/users | 两个“使用中”：`web_users` 已有 `id`（主键）与 `username`（唯一），不是表结构缺失；`/me` 未返回 `id`、前端 `TradeAccountView` 无 `owner_id`，`AccountsView.vue:232-234` 直渲 `is_active`；普通用户实测 1 个使用中，admin 混显多 owner | 视频 `S-11`、tech-review | 待修复（R-13） |
+| F-70 | market-symbol | 五档对齐：档位行用 grid `34px 1fr auto`（`OrderBook.vue:69-77`），中间价行用 flex space-between（`:44-51/:98-110`），两套列宽 | 视频 `S-02` | 待修复（R-16） |
+| F-71 | market-symbol | 最高/最低 `--`：`tq_stream.py:90-91` 取 TQSDK `high/low`，实际字段是 `highest/lowest`；实测 md:last high/low/avg 全 null。另有 md_gateway CTP 与 tq_stream 双写同一 key，CTP 侧字段也常为 None | `S-02`、Redis 实测、`tq_stream.py:335-339`/`bus.py:81-83` | 可直接修+需消除双写（R-16） |
+| F-72 | market | 夜盘分时左侧缺失：代码路径 `SymbolView.vue:48-75` 仍在（tick 非空即丢弃 1m bars）。当前因 SSE 前缀失效、tick 收不到，实际走 1m 回退，左侧暂不复现；修 SSE 后需复测 | `S-02`、tech-review | 待修 SSE 后复测（R-16/F-78） |
+| F-73 | dashboard | 成交动态：`HomeView.vue:67-90` 只取 trades 摘要，非 FILLED 订单混入且状态英文；无详情 | 视频 `S-07` | 待改（R-15） |
+| F-74 | backtest | 黄线+单根K：实测黄线是 MA5（klinecharts 默认 `#FF9600`），不是 MACD；单根 K 当前未生成（周五夜盘 forming bar 缺失，`market.py:248-257`），需按视频时间点复现 | `S-09`、tech-review | 待修正/复现（R-18/F-79） |
+| F-75 | market-symbol | 数量快捷按钮 5/10 语义不明，只有加没有减；用户确认成对 −10/−5/+5/+10 | 视频 `S-04` | 已确认（R-07） |
+| F-76 | dashboard/positions | 无挂单列表；`GET /orders` 未实现 `open` 参数（`open=true` 被忽略），有未成交查询/撤单、无 amend；orders 是本地投影；CTP 只能撤单+重下 | `S-04`/`S-11`、tech-review | 待实现（R-19） |
+| F-77 | settlements | 右侧卡片只是单条结算详情；`daily_pnl` 实测 0 行且只覆盖策略实例；settlements 有 equity 但日期稀疏；trades 无逐笔 pnl；需新增按日 equity-curve 接口 | `SettlementsView.vue:225-262`、`models.py:309-355` | 待实现（R-17） |
+| F-35 | users | 仅剩 1 名 active 管理员时，已禁用管理员的删除按钮也被前端禁用，后端实际允许删除 | `UsersView.vue:71,274`、`user_service.py:241` | 待裁决 |
+| F-36 | users | 管理员重置自己密码后当前会话失效，但页面不跳转/不提示；前端无全局 401 跳登录 | `UsersView.vue:175-196`、`user_service.py:185-200`、`api/client.ts:19-21` | 待裁决 |
+| F-37 | settlements | 普通用户侧栏隐藏“结算”，但 `/settlements` 路由可达、导入按钮可见，提交后才 403 | `App.vue:24-37`、`router.ts` | 待裁决 |
+| F-38 | global-shell | 全局 401 无跳转；业务接口 401 时页面各自报错，只有整页刷新才回 `/login` | `api/client.ts:27-33`、`stores/auth.ts:14-29` | 待裁决 |
+| F-39 | global-shell | 首屏无全局 loading/骨架；`ready=false` 时守卫放行，可能先渲染空外壳再跳转 | `index.html:9`、`App.vue:74-108`、`router.ts:34` | 待裁决 |
+| F-40 | global-shell | 未设置 `app.config.errorHandler`、未用 `onErrorCaptured`，组件渲染异常无统一兜底页 | `main.ts:7`、`App.vue` | 待裁决 |
+| F-41 | global-shell | 侧栏第一项 `to="/"` 是 redirect 路由，进入 `/dashboard` 后“总览”预计不高亮；`/market/:symbol` 与 `/market` 独立记录，详情页“行情中心”预计不高亮 | `App.vue:27-28,84`、`router.ts:5,10-11` | 待裁决 |
+| F-42 | global-shell | 无 catch-all/404；`router.ts:4-21` 无 `/:pathMatch(.*)*`，`App.vue:42-57` 无 fallback 标题 | `GS/05` | 待修复（R-14） |
+| F-43 | global-shell | 亮色主题下 K 线/分时坐标轴、网格、提示框、文字仍为硬编码暗色，不随 `data-theme` 重绘 | `KLineChart.vue:140-152,186-187`、`TimeShareChart.vue:98-126,197-199` | 待裁决 |
+| F-44 | global-shell | 分时线用 `last >= prevClose` 判红，平盘也显示红线；全局 `changeClass(0)` 为灰色，同一状态颜色不一致 | `TimeShareChart.vue:60-61`、`lib/order.ts:157-160` | 待裁决 |
+| F-45 | global-shell | `trading.startStream` 只被单测调用，生产页面未接入；`signalFeed`/`fillFeed` 不会由真实 SSE 填充 | `stores/trading.ts:91-96`、`tests/store.spec.ts` | 待裁决 |
+| F-46 | global-shell | 全局没有侧栏折叠/紧凑模式开关，侧栏固定 208px、无窄屏断点；只有详情页 `OrderPanel` 的 compact 形态 | `App.vue:113-224`、`styles/theme.css:26`、`OrderPanel.vue:30-31` | 待裁决 |
+| F-47 | system-account-ops | `/healthz` 只覆盖 db/redis + 4 个进程；tq_stream、maintenance、api_dashboard 无心跳；无外部告警通道 | `api_dashboard.py:49,89-112`、`base.py:20-21` | 待裁决 |
+| F-48 | 代码提示 | `router/market.py:338` 的 hint 仍写“分钟数据由 fetch_tq.py 导入”，实际脚本已移至 `scripts/data/fetch_tq.py` | `router/market.py:338` | 待裁决 |
+| F-49 | 测试脚本 | `seed_e2e_user.py` 的 `E2E_DELETE=1` 会删除该 actor 的 `audit_log`，与 append-only 审计约定冲突 | `backend/scripts/seed/seed_e2e_user.py` | 待裁决 |
+| F-50 | accounts | `AccountsView.vue` 使用 `<n-empty>` 但未导入 `NEmpty`；控制台报 `Failed to resolve component: n-empty`，无账号空态可能渲染失败 | `AccountsView.vue`（截图任务 Console 实测） | 待裁决 |
+| F-51 | global-shell | 顶栏账号切换器固定 200px，较长账号名被截断为 `Simnow 7*24（27826…`，无法完整辨识账号与前置 | `AccountSwitcher.vue:21-22`（截图实测） | 待裁决 |
+
+## C. 环境与数据阻塞
+
+| ID | 现象 | 影响 / 证据 | 状态 |
+|---|---|---|---|
+| E-01 | B-001 撤单补测：用 tqsdk 实时价锚定 LIMIT 3035，SimNow 7x24 回放盘口约 3012，穿价成交；未形成可撤挂单 | 证据 `backend/data/acceptance/20261105/b001-b002/`；B-001 BLOCKED | BLOCKED |
+| E-02 | B-002 系统平仓补测：成交后对账 `ok=false`，平仓 409 被 fail-closed 阻断；柜台已由独立探针平仓，持仓 0/挂单 0 | 证据同上；B-002 BLOCKED | BLOCKED |
+| E-03 | 对账 `trade_diffs` 4 条历史差异（7x24 虚拟交易日不推进 + 本地 append-only） | 2026-11-06 22:36 复核：`reconcile.ok=true`、`block=0`、position/order/trade_diffs 全空，旧 4 条 diff 当前不复现；保留历史记录，需夜盘/跨日回归观察 | 当前不复现（待回归） |
+| E-04 | trade_gateway 长时间 4097 后认证失败即停止重连（epoch 不再增长），父进程只重试同步；21:54 重启后恢复 | P1；需开发排查重连退避终止 | 待开发处理 |
+| E-05 | 12 个夜盘品种 11-05 分钟数据未来时间戳/重复 | 2026-11-06 22:36 复核：86 品种 future=0、跨日 identical=0，当前不复现；需在夜盘/跨日边界回归 | 当前不复现（待回归） |
+| E-06 | maintenance `verify_data --cross` 报 day/sn 3 根、day/wr 2+4 根 OHLC 异常 | P2；数据质量告警 | 待处理 |
+| E-07 | tq_stream 仍运行 11-02 代码（本次提交仅影响其 import 的 docstring，无行为差异） | P2；夜盘不重启，建议维护窗口对齐 | 待处理 |
+| E-08 | B-004 24h SHADOW soak、B-005 综合 soak 均未执行 | 已知 backlog TODO；策略长稳/全链路未验证 | TODO |
+| E-09 | 当前柜台资金 20,499,901.41、持仓 0、挂单 0；本地投影已由重启同步归零 | 无敞口；对账差异仍在 | 已记录 |
+
+## D. 知识文件与代码冲突（按 AGENTS.md #8 以代码为准）
+
+| ID | 冲突点 | 以代码为准的结论 | 状态 |
+|---|---|---|---|
+| K-01 | `ops.md` 写 reconcile 键 TTL 180s | 账号级 `trade:reconcile:<id>` 实际 120s；180s 是 `broker_positions` 快照 TTL 与平仓快照最大时效 | 收尾修正 |
+| K-02 | `AGENTS.md` 技术栈写 Python 3.13 | 镜像/`pyproject.toml` 基础为 Python 3.12 | 收尾修正 |
+| K-03 | `backend.md` 写 tq_stream 常驻 33 品种 1m/5m | 实际启动配置 33 品种 × 1m/5m/15m/60m，运行中按需追加至 35 个快照 | 收尾修正 |
+| K-04 | `backend.md` 写 maintenance 交易日执行 | 代码 `RUN_AT=(16,30)` 每天执行，未判断交易日 | 收尾修正 |
+| K-05 | `ops.md` 写 lifecycle 清理 tick/1m | 实际清理 `data/bars/min1`，不清理 `1m` 主历史 | 收尾修正 |
+| K-06 | `auth.py` docstring 称改密后旧会话仍有效 | 代码实际递增 `token_version`，旧会话失效 | 收尾修正 |
+| K-07 | `backend.md` 摘要“对账失败只阻断新开仓” | 代码 `_AccountRouter` 拒绝所有经它路由的报单（含普通平仓） | 收尾裁决并修正 |
+| K-08 | `ui.md` 无独立「布局/紧凑模式」事实级小节 | 代码没有全局紧凑模式；`baseline-plan.md §5.0.2` 将其列为规范维度 | 收尾修正 |
+| K-09 | `market.py` 用户可见 hint 引用旧脚本路径 | 应改为 `scripts/data/fetch_tq.py`（同 F-48） | 收尾修正 |
+
+## E. 本轮动态验收记录（2026-11-06）
+
+| 域 | 结论 | 证据 |
+|---|---|---|
+| 多用户读隔离 | PASS：普通用户传他人 `account_id` 的 positions/orders/trades/settlements/protective 全 404；保护单列表互不可见；admin 可见全部 | `multiuser-20261106-012248/iso_*.json` |
+| 权限矩阵 | PASS（除 F-60）：普通用户访问 users/reconciliation/heartbeat 等 403；无 cookie 401 | `multiuser-20261106-012248/perm_*` |
+| SSE 跨用户 | **FAIL（P1）**：用户 A（owner 282）收到用户 B（account 396/owner 283）的 `trade.fill` 测试事件；`/api/stream` 只做频道前缀校验 | `multiuser-20261106-012248/sse_A.out` |
+| P2-01 | 复现：admin owner 无激活账号时，列表首个 `is_active` 指向他人账号 | `multiuser-20261106-012248/accounts_admin_after.json` |
+| 回测全链路 | PASS：创建→RUNNING→SUCCEEDED（约 0.4s）、报告/权益/买卖点齐全（16/16 命中 bar）、取消约 3s、清理归零 | `backtest-20261106-0120/` |
+| 策略实例 | PASS：策略/版本/实例创建、SHADOW 启动（STOPPED→STARTING→RUNNING）、沙箱 bwrap、日志、停止均正常；删除 API 缺失（F-53） | `strategy-20261106-0137/` |
+| 保护单 CRUD | PASS：创建/列表/PATCH/撤销/OCO 均正常（数字 `id`）；触发执行未验证（BLOCKED，需真实行情/时段） | `crud-20261106-0138/A*` |
+| 结算 CSV | PASS（流程）：导入/对账成功；`equity` 丢失、无日期 UTC 回退复现（F-31/F-32） | `crud-20261106-0138/B*` |
+| 用户/账号 CRUD | PASS：创建/配额/禁用/删除、账号创建/编辑/激活/重复 409、删除级联保护单、结算 SET NULL 均与代码一致 | `crud-20261106-0138/C*` |
+| 系统只读 | PASS：healthz、行情/数据文件、审计/迁移、容器/磁盘、资金一致性；登录态 API 由多用户任务补测 | `system-readonly-20261106-0104/` |
+| 交易写操作 | **BLOCKED**：对账 `trade_diffs` 4 条（au2612 开/平、rb2701 开/平，本地 3 vs 柜台 1），`block=1`，fail-closed 阻断报单/撤单/平仓；另有 6 条 trades `trade_date/trade_id` 为空 | `system-readonly-20261106-0104/25-*`、`26-*` |
+| 页面截图 | 21 张剩余页面截图已生成，待用户判定；无新 P0 | `pages-rest-20261106-0112/` |
+
+## 备注
+
+- 本文件所有条目在验收走查结束前不修复、不进 backlog 排期；用户裁决后由主控统一分流。
+- 交易类页面（market-symbol/dashboard/protective-orders）在下单/平仓条目上受 E-03 阻塞，走查时标 ⏸ 并注明原因。
+- 角色卡/知识文件修正已获用户授权，安排在验收收尾统一执行。
+| F-78 | 全局实时链路 | SSE 订阅无前缀频道（`stream.py:63`），发布端发到 `autotrade:*`（`bus.py:51`/`tq_stream.py:187`）；实测 6s 内无前缀频道 0 条、`autotrade:md.tick.*` 54 条；前端 tick/成交/订单/信号全部收不到，退化为轮询 | `stream.py:63`、`bus.py:51`、tech-review `sse-prefix-evidence.txt` | P1；设计完成，待决策 |
+| F-79 | market | 周五夜盘 forming 日 K 缺失：`market.py:248-257` 周末修正只改 `target` 未改 `td`，周五 21:00 后 `grp` 为空，日线最后一根停在 11-05 | `market.py:248-257` | P2 待修 |
+| F-80 | 行情 | md_gateway CTP 与 tq_stream 同时写 `md:last`，字段交替覆盖；pre_settlement/pre_close 可能丢失，影响涨跌幅基准 | `bus.py:81-83`、`tq_stream.py:335-339`、`adapters.py:461-462` | P1 待设计 |
+| F-81 | 数据管道 | maintenance backfill 路径错误：`backend/scripts/data/backfill.py:203-204` 以 `cwd=parents[1]` 再执行 `scripts/data/fetch_exhq.py`，实际变成 `scripts/scripts/...`；子进程退出码 2，写入 0，但 `missed=0` 绕过失败判定，maintenance 误记 OK；全部 81 品种 day 停在 11-05 | `backend-remaining-20261106-2231/22-24,37` | P1 待修 |
+| F-82 | 交易链路（reviewer 静态） | 未收盘 forming bar 反复发布 + 策略未去重 + 柜台 submit 不查幂等键：同一 `signal_id/bar.ts` 可能重复报单，造成敞口放大与订单号错配 | `tq_stream.py:349-362`、`strategy_core.py:486-493`、`strategy_runtime.py:271-286`、`signal.py:44-48`、`adapters.py:549-603` | P0 CLOSED；真实柜台 1 单；生产 migration head |
+| F-83 | 保护单（reviewer 静态） | 保护单/平仓用品种级 `md:last:{symbol}` 价格，而非持仓合约价格；非主力合约可能错误触发/止损失效/追价偏离 | `trade_gateway.py:897-918,2034-2081,2161,2191`、`tq_stream.py:130-132` | P1 候选，待复现 |
+| F-84 | market-symbol | 快速切换 rb→ag 后，图表 `barsHint` 被旧请求覆盖（行情/下单面板正常，仅提示错位）；无请求序号/取消 | `SymbolView.vue`（E2E 竞态 `B5`） | 待修（P2） |
+| F-85 | backtest | 快速切换回测任务时，旧任务详情响应覆盖后选任务；无请求序号/取消 | `BacktestView.vue`（E2E 竞态 `B6`） | 待修（P2） |
+| F-86 | market-symbol | quote/bars 500 时页面无错误提示/重试，图表停在加载中 | `frontend-remaining-20261106-223604` `A1/D13` | 待修（P2） |
+| F-87 | 用户权限（reviewer 静态） | 管理员禁用用户/关闭 live_enabled 只改 WebUser + token_version，不停止已运行的 LIVE 策略实例；实例继续产信号/报单 | `user_service.py:166-173`、`strategy_core.py:253-284` | P0 候选；设计完成，待决策 |
+| F-88 | 数据管道（reviewer 静态） | `tq_stream._persist_row` 构造 Bar 未传 `open_interest`，落盘 1m/5m/15m/60m OI 恒为 0；发布 payload 却用 `close_oi` | `tq_stream.py:247-259` | P1 已提交 A1 修复提交（见 git log）；待 60m/下一时段运行态复核 |
+| F-89 | 数据管道（reviewer 静态） | 完成 bar 与 forming bar 共用 `last_bar_ts` 去重键；forming bar 写入后，下一根完成 bar 被跳过，最终 OHLCV 不落盘 | `tq_stream.py:350-362` | P1 已提交 A1 修复提交（见 git log）；待下一时段运行态复核 |
+| F-90 | 数据管道（reviewer 静态） | backfill 用 1m 最新 ts 反推交易日做缺口基准；数据源停更时全部品种被判“已最新”，维护假成功 | `backfill.py:32-65,104` | P1 待修 |
+| F-91 | 数据管道（reviewer 静态） | `fetch_exhq --only-today` 以最后一根所在自然日 0 点过滤，丢掉前一自然日 21:00–23:00 夜盘 | `fetch_exhq.py:121-122` | P1 待修 |
+| F-92 | 行情（reviewer 静态） | `_prev_settlement` 按自然日过滤 1m 算昨结算 VWAP，夜盘 bar 被排除，涨跌幅基准偏差 | `router/market.py:82-97` | P1 待修 |
+| F-93 | 数据校验（reviewer 静态） | `verify_data._check_ohlc` 不检查 NaN/字段缺失；high/low 全 null 也能通过 | `verify_data.py:69-83` | P1 待修 |
+| F-94 | 维护（reviewer 静态） | maintenance docstring 称刷新主力合约映射，但 daily_maintenance 未调用 fetch_contract_map/build_roll_events；换月后回测映射过期 | `maintenance.py:71-85` | P1 待修/待核对 SOP |
+| F-95 | 多用户（reviewer 静态） | “至少保留一个可用管理员”check-then-act 无行锁；并发互相禁用/删除可留下 0 管理员 | `user_service.py:153-159,241-242` | P1 待修 |
+| F-96 | 运维/配置（reviewer 静态） | `ensure_env.py` 重写 `.env` 只保留 6 个白名单键，未知键（TQ/ATS_ADMIN/CTP/E2E 凭据）被静默删除；重跑即丢凭据 | `scripts/dev/ensure_env.py:41-55` | P1 待修 |
+| F-97 | dashboard（reviewer 静态） | 持仓浮盈/保证金由前端用品种级 quote + 默认乘数/保证金率自算，未标估算；行情陈旧或 instruments 缺失时严重失真 | `HomeView.vue:101-115,154-160` | P1 待修 |
+| F-98 | settlements（reviewer 静态） | 账号切换时 `refresh()` 无 epoch/取消，旧账号在途响应可覆盖新账号结算列表 | `SettlementsView.vue:70-103` | P1 待修 |
+| F-99 | protective-orders（reviewer 静态） | 账号切换时保护单列表无 epoch/取消，旧账号响应可覆盖新账号列表 | `ProtectiveOrdersView.vue:145-171` | P1 待修 |
+| F-100 | 部署/安全（reviewer 静态） | Dockerfile 写死 `vscode:vscode`、`PermitRootLogin yes`、NOPASSWD sudo；app 容器 privileged、2223 绑定所有网卡 | `.devcontainer/Dockerfile:34-40`、compose:21,36-37 | P0（云上）/P1 待修 |
+| F-101 | backtest（reviewer 静态） | 回测新建弹窗快速切换策略时，`onStrategyChange` 的 await 结果直接写全局 `strategyDetail`/`version`；A 的迟到响应可覆盖 B，导致 `strategy_id=B + version=A_latest`，422 或静默跑错版本 | `BacktestView.vue:315-326,742` | P1 待修 |
+| F-102 | strategies（reviewer 静态） | 策略创建/新版本/建实例无提交锁；admin 跳过 max_live_instances 校验，双击可生成多个同策略同版本 LIVE 实例，重复报单/敞口翻倍 | `StrategiesView.vue:129-260,470,493,516`、`strategy_service.py:227` | P1 待修 |
+| F-103 | 部署（reviewer 静态） | compose 的 5432/6379/8000/8673 默认绑 0.0.0.0；云上照抄会把 PG/Redis/API/前端暴露到公网 | `.devcontainer/docker-compose.devcontainer.yml:199,214,244,263` | P1（云上 P0）待修 |
+| F-104 | 数据管道（reviewer 补扫） | `build_intervals.py` 默认合并模式把 1m 聚合的 `contract/open_interest` 整列赋给 concat 后历史行；1m 未覆盖/标签不一致的历史行被覆盖为 NaN 或 L8，回测换月/持仓匹配失真 | `build_intervals.py:65-102` | P1 已关闭；commit A1 修复提交（见 git log） |
+| F-105 | 数据管道（reviewer 补扫） | TDX/ExHq 写入的 `contract` 为大写或 L8 连续码（`RB2701`/`RBL8`），`is_contract_of` 只接受小写 symbol+数字；回测永不触发换月 | `import_tdx.py:193,214,318`、`fetch_exhq.py:110`、`instrument.py:113-116` | P1 待修 |
+| F-106 | 测试脚本（reviewer 补扫） | `seed_e2e_user.py` 默认 `e2e_admin/e2e_admin_123456` 管理员且无库名/env 守卫；共享环境下误运行即产生公开口令 admin | `scripts/seed/seed_e2e_user.py:33-34,55-59` | P1 待修 |
+| F-107 | setup（reviewer 补扫） | `SetupView.submit()` 无 in-flight guard/valid 复核，确认密码框 Enter 可绕过按钮 disabled；弱口令/重复 bootstrap 请求 | `SetupView.vue:15-26,64,71` | P1 待修 |
+| F-108 | migration（reviewer 补扫） | `f8a9`/`a3b4` downgrade 直接删除 trades/daily_pnl/settlements/orders 的 `account_id`，不 audit、不备份检查、无显式开关；回滚后归属不可恢复 | `f8a9b0c1d2e3_wave2_account_isolation.py:161-216`、`a3b4c5d6e7f8_account_ownership.py:54-61` | P1 待修 |
+
+## 关闭账本（CLOSURE LEDGER，2026-11-07）
+
+> 由 product 维护；开批时把本批 F 从上方清单迁入。状态：OPEN / REPRODUCED / FIXING / FIXED_PENDING_VERIFY / CLOSED / EXEMPT / BLOCKED / ACCEPTED。
+> CLOSED 必须同时具备：修复 commit、定向回归测试/证据、原复现已消失、reviewer 复核；缺一不得关闭。
+> EXEMPT/BLOCKED/ACCEPTED 必须写原因、负责人、复核/到期条件。
+
+| F-ID | 根因类 | 复现 | 修复 commit | 回归测试/证据 | 复核 | 状态 | 关闭/豁免原因 |
+|---|---|---|---|---|---|---|---|
+| F-01 | 平仓方向硬编码 | 空头持仓详情页平仓 | A1 修复提交（见 git log） | backend/data/acceptance/20261107/a1-test/f01-* | reviewer 通过 | CLOSED | 代码+单测+E2E+review+commit；原复现消失 |
+| F-88 | 落盘字段缺失 | 读新 1m Parquet OI=0 | A1 修复提交（见 git log） | backend/data/acceptance/20261107/a1-test/pytest.log；/tmp/ats-agent/tq_stream_restart_20261107/ | reviewer 通过 | FIXED_PENDING_VERIFY | 1m/5m/15m 新写入 OI 已实测非 0；60m/下一时段复核 |
+| F-89 | 去重键共用 | forming 后完成 bar 丢失 | A1 修复提交（见 git log） | backend/data/acceptance/20261107/a1-test/pytest.log | reviewer 通过 | FIXED_PENDING_VERIFY | 代码/单测+pause 补写通过；新代码运行态待下一交易时段 |
+| F-104 | 聚合合并覆盖历史列 | 历史行 contract/OI 被清空 | A1 修复提交（见 git log） | backend/data/acceptance/20261107/a1-test/pytest.log | reviewer 通过 | CLOSED | 代码+单测+review+commit；历史行保留验证通过 |
+| F-82 | 报单幂等缺失 | 同 signal_id/bar.ts 重复注入 | 39c88dc, 288a6ee | R0 824; f82-t3; f82-idempotency; 生产 migration e2f3 | reviewer 通过 | CLOSED | 同 key 双发只 1 单；生产库已升级 |
+| F-87 | 权限撤销未联动运行态 | 禁用用户后 LIVE 仍报单 | — | docs/features/wave-a1-high-risk-design.md | architect 设计 | OPEN | P0 候选；设计完成，待决策 |
+| F-78 | SSE 频道前缀不一致 | 6s 内无前缀频道 0 条 | — | docs/features/wave-a1-high-risk-design.md | architect 设计 | OPEN | P1；设计完成，待决策 |

@@ -47,6 +47,140 @@
   （本文件与 backend.md 的接口摘要是索引，不是契约）；发现摘要与实际不符，按 AGENTS.md #8
   以代码为准并回报修正
 
+## 编码约定（从现有代码反向提炼 · 事实级）
+
+> 用途：新增/修改代码的对照清单与走查检查项。视觉与 UX 设计规范见 `docs/agents/ui.md`，
+> 此处只记编码事实；代码与本文冲突时以代码为准（AGENTS.md #8），并在回报中标注。
+
+### 1. 分层与职责
+
+1. **页面编排归 views**：账号切换、轮询定时器、`onMounted/onUnmounted` 清理、页面级
+   loading/empty/error 写在 view（`views/SymbolView.vue:176-209`、`views/HomeView.vue:204-228`）。
+   同一份数据被 ≥2 个页面消费时必须下沉到 store。
+2. **展示组件走 props/emits**：`components/*.vue` 默认不 import store；例外是全局交互组件
+   `AccountSwitcher.vue:11-13`（直连账号 store/api）。新增业务组件若需跨页状态，先判断
+   是否该做成 store，而不是组件内部拉取。
+3. **API 按域一文件**：`api/<domain>.ts` 导出 `xxxApi` 对象 + `XxxView/XxxPayload` 接口，
+   本文件自带 `req()` 封装（`api/accounts.ts:31-61`、`api/strategies.ts:76-117`）。
+   目前**没有共享 HTTP client**，新域沿用本文件封装，不跨域 import 别人的 `req`。
+4. **lib 只放纯函数**：无 Vue/DOM/store 依赖、可直接单测（`lib/order.ts:1-2`、
+   `lib/freshness.ts:1-36`、`lib/indicators.ts:1-2`）。格式化、指标、交易时段、订单构造归此层。
+5. **已知例外（勿照抄成规范）**：`api/market.ts:64-69` 的 `quotesBatch`、
+   `api/manual_order.ts:31-43` 直接 `fetch`；`components/OrderPanel.vue:11` 组件内直接调下单 API。
+   这些路径的错误消息格式不统一——改到对应文件时优先复用该文件已有封装。
+
+### 2. 命名模式
+
+1. 文件：页面 `views/XxxView.vue`（PascalCase + `View`）；组件 `components/名词.vue`
+   （`KLineChart.vue`、`SourceBadge.vue`）；store `stores/camelCase.ts`（`tradeAccounts.ts`）；
+   API 域文件 `api/snake_case.ts`（`manual_order.ts`、`protective_orders.ts`）。
+2. 导出：store 一律 `useXxxStore`；API 一律 `xxxApi`；常量 UPPER_SNAKE
+   （`SNAPSHOT_STALE_MS`、`CATEGORY_ORDER`）；类型用 `XxxView/XxxPayload/XxxStatus` 后缀。
+3. 模块内私有变量/函数用 `_` 前缀：`_reqSeq`、`_clearData`、`_load`、`_num`、`_unsubscribe`
+   （`stores/account.ts:34-38`、`views/SymbolView.vue:176`、`lib/order.ts:24`）；
+   对外暴露的 action 不加下划线。
+4. 后端字段保持 snake_case 原样，不转 camelCase（`api/types.ts:3-16`、`ManualOrderIn`）；
+   仅前端自造类型用 camelCase（`TickPoint`）。
+5. 测试文件：单测 `tests/<模块>.spec.ts`；E2E `tests/e2e/<域>.spec.ts`，Wave 回归用 `w3_` 前缀
+   （`w3_account_context.spec.ts`）；`data-testid` 用 kebab-case（`account-switcher`、
+   `order-error`、`accounts-retry`）。
+
+### 3. 注释与 TS 类型风格
+
+1. 每个文件/组件顶部一段中文块注释：职责 + 关键约束/踩坑，必要时标 Wave 编号
+   （`stores/account.ts:1-7`、`KLineChart.vue:2-13`、`api/client.ts:1-2`）。
+2. 行内注释解释「为什么」而非「做了什么」；已知坑直接写结论，必要时用 ❌ 标反例
+   （`KLineChart.vue:18-20`、`SymbolView.vue:181-183`）。
+3. TS 为 strict + `noUnusedLocals/noUnusedParameters/noFallthroughCasesInSwitch`
+   （`tsconfig.json:4-18`）；空值统一 `T | null`，避免与 `undefined` 混用；
+   对外纯函数写显式返回类型（`lib/order.ts:34-42`）。
+4. 后端响应只做 `as T` 断言，无运行时 schema 校验（无 Zod/valibot）；字段缺失必须在渲染层
+   兜底为 `--`（`fmt` 已处理 null/undefined/空串）。
+5. 不写 `any`；JSON 解析结果用 `unknown` + 逐层收窄（`api/accounts.ts:43-48`）。
+
+### 4. 错误处理与用户反馈
+
+1. **API 层抛 `Error`**，消息模板 `API <path> -> <status>: <detail 前 200/300 字>`；
+   FastAPI 字符串 `detail` 优先直出，数组 `detail` 保留原文交页面翻译
+   （`api/accounts.ts:38-50`、`api/strategies.ts:83-93`）。
+2. **store 记错误不吞**：`error.value = e instanceof Error ? e.message : String(e)` + 独立
+   `status`（`stores/account.ts:109-115`）；页面必须渲染并提供重试——失败时同时标注
+   「可能是上次成功数据」（`views/HomeView.vue:255-261` 带「重试」按钮）。
+3. 写操作成功用 `useMessage().success()`（依赖 `App.vue:72-73` 的 `NMessageProvider`）；
+   表单/页面级失败用 `n-alert`（`views/LoginView.vue:35`、`components/OrderPanel.vue:184`、
+   `views/StrategiesView.vue:349-351`）。`n-alert` 是可关闭的持久提示，不设自动消失。
+4. **已知现状（勿当范例）**：登录/改密/下单失败直接展示 `API /login -> 401: {...}` 原文且持久
+   （F-34）；项目**没有统一错误映射层**，只有 `AccountsView.vue:21-41` 对 422 字段错误做中文
+   翻译。新代码至少做到：面向用户的中文文案 + 下一步动作，API 原文只作调试信息。
+5. 弹窗内写操作失败时，错误必须渲染在弹窗内；页面级 `n-alert` 会被遮罩挡住
+   （F-30：`views/ProtectiveOrdersView.vue:240-244,332`、`views/BacktestView.vue:603`、
+   `views/UsersView.vue:215`）。
+
+### 5. 测试规范
+
+1. 单测：`npm test` = `vitest run`，jsdom 环境，只收 `tests/**/*.spec.ts`、排除
+   `tests/e2e/**`（`vite.config.ts:19-23`）。覆盖纯函数与 store；现有用例用
+   `vi.stubGlobal("fetch")`、FakeEventSource，不启动后端（`tests/auth.spec.ts:17-25`、
+   `tests/store.spec.ts:40-50`）。
+2. E2E 入口唯一：`bash scripts/test/run_e2e.sh [npx playwright test tests/e2e/<spec>.ts]`。
+   **旧 `scripts/run_e2e.sh` 不存在**；脚本自动播种临时账号、启动独立 Playwright 容器并在
+   结束时清理（`scripts/test/run_e2e.sh:1-59`）。
+3. E2E 配置固定：`testDir=./tests/e2e`、`workers=1`（共享临时账号，改密用例串行）、
+   `baseURL=http://127.0.0.1:8673`、不起 `webServer`（`playwright.config.ts:5-16`）；
+   凭据来自 `E2E_USERNAME/E2E_PASSWORD`，缺失时用例 `test.skip`
+   （`tests/e2e/w3_helpers.ts:8-12`）。
+4. 类型检查门禁：R2 = `bash scripts/agent/test.sh r2`（vue-tsc 退出码 0）+ 指定 E2E 全绿
+   （见 `docs/agents/test.md` R2）；本地最简即 `npx vue-tsc -b`，`npm run build` 已串联该步骤
+   （`frontend/package.json`）。
+5. E2E 用用户可见语义定位（`getByRole`/`getByPlaceholder`/`getByTestId`），`test.describe`
+   用中文场景名（`tests/e2e/accounts.spec.ts:67-124`）；假数据用 `page.route` mock，
+   涉及账号/交易的用例只能使用 E2E 专用假账号。
+
+### 6. 配置、常量与格式化
+
+1. 数字统一 `fmt(value, digits=2)`（千分位、`--` 兜底）与 `fmtPct(value)`（带 `+`、两位小数）；
+   涨跌色统一 `changeClass()`：正 → `text-up`（红）、负 → `text-down`（绿）、0/null →
+   `text-flat`（灰）（`lib/order.ts:157-176`）。**禁止在模板里手写涨跌三元表达式**
+   （现状违例：`OrderPanel.vue:101-104`；`TimeShareChart.vue:60-61` 平盘判红，F-44）。
+2. 数值/价格/时间展示加 `.num`（`tabular-nums`，防跳位，`styles/theme.css:129-132`）；
+   常量集中定义在 `lib/*.ts` 并具名导出（`SNAPSHOT_STALE_MS=180_000`、`TICK_SERIES_CAP=3000`、
+   `STORAGE_KEY="ats-theme"`、`CATEGORY_ORDER`），不在组件里重复字面量。
+3. 新页面必须同时改两处：`router.ts` 加带 `name` 的路由，`App.vue:42-57` 的 `TITLES` 加同名
+   标题；侧栏入口在 `App.vue:24-40` 的 `NAV`（结算/用户仅 admin）。当前无 catch-all/404（F-42）。
+4. 页面骨架复用 `page-head / page-title / page-sub`（`views/BacktestView.vue:591-594,865-867`）
+   与 `theme.css` CSS 变量（暗色默认、`data-theme` 切换、`stores/theme.ts:17-28`）。
+5. **弹窗宽度陷阱**：`n-modal preset="card"` 会 teleport 到 body，scoped `.modal-card{width:…}`
+   不生效（F-66，`BacktestView.vue:739,897`、`StrategiesView.vue:449,701-702`、
+   `SettlementsView.vue:265,329`、`ProtectiveOrdersView.vue:420,525` 实际全宽）。新弹窗宽度用
+   内联 `style="width: 480px"` 或 `:style`（`UsersView.vue:289-345` 是现状可用写法）。
+
+### 7. API 调用、刷新与竞态
+
+1. 读多接口用 `Promise.all` 并发，避免串行瀑布（`stores/account.ts:91-96`）；确有依赖的
+   （先 run 再 report/equity）允许串行（`BacktestView.vue:397-412`，注意 F-27 的失败中断风险）。
+2. **账号上下文不变量**：先 `tradeAccounts.load()`；`activeId === null` 时不发任何交易类请求并
+   进入 `empty`；切换账号先 `_clearData()` 再请求（`stores/account.ts:61-116`、
+   `stores/trading.ts:46-79`）。账号切换广播 `window.dispatchEvent(new CustomEvent("trade-account-changed"))`
+   只作通知，各页面监听后 refresh（`SymbolView.vue:200-209`、`SettlementsView.vue:154-160`）；
+   一致性最终靠 store 的 epoch，不靠事件时序。`AccountsView.vue:232-234` 直渲 `is_active`
+   显示「使用中」——它只是后端字段，不等于「当前用户正在使用」；admin 会混显多 owner（F-69），
+   `TradeAccountView` 尚无 `owner_id`，不要在前端自行推断。
+3. **异步竞态必须用 epoch**：`let _reqSeq=0; const seq=++_reqSeq; …; if (seq !== _reqSeq) return;`，
+   `finally` 也只允许最新请求关 loading（`stores/account.ts:34,86,97,110,114`）。新加载逻辑用
+   同一模板或 `AbortController`；**现状违例**：`SymbolView.vue:187-194`（barsHint 旧响应覆盖，
+   F-84）、`BacktestView.vue:397-418`（旧任务详情覆盖，F-85）、`StrategiesView.vue:85-93`（F-23）。
+4. 轮询周期是事实约定：总览交易数据 15s（`stores/account.ts:129`）、行情列表 5s
+   （`MarketView.vue:44-50`）、详情报价 10s（`stores/market.ts:96`）、回测任务 2.5s
+   （`BacktestView.vue:562-577`）；有 SSE 时轮询只作断线兜底。轮询/静默刷新不要每周期置
+   `loading=true`（F-26 的 spinner 闪烁），用独立 refreshing 标志。
+5. SSE 用 `subscribeStream(channels, handlers)`，返回值是取消函数；组件/`stopStream()` 必须调用
+   （`api/stream.ts:15-25`、`stores/account.ts:119-139`、`SymbolView.vue:200-209`）。同一 store
+   只保留一条连接（`watchSymbol` 先 `stopWatch`，`stores/market.ts:78-97`）。
+   **现状约束**：前端订阅白名单频道（无 `autotrade:` 前缀），发布端发到 `autotrade:*`，当前
+   tick/成交/订单/信号收不到（F-78）；且后端只校验频道前缀、不按 owner/account 过滤
+   （F-11/F-78）。因此 SSE **不能作为权限边界或唯一数据源**，页面必须保留 REST 轮询/刷新兜底；
+   修 SSE 后需复测夜盘分时（F-72）。
+
 ## klinecharts v10（踩坑定论，勿回退）
 
 - 悬停 OHLC 对齐：官方 `chart.convertFromPixel([{x,y}])` 取 dataIndex
@@ -66,7 +200,20 @@
 - 图表类改动用真实 Chromium + 真实数据验证：`convertToPixel` 定位第 N 根后移动鼠标检查返回索引
 - 视觉/布局验收标准由 ui 角色产出，实现后交 test/ui 逐条核对
 
+## 改造纪律（2026-11-07）
+
+- 改功能/修 bug 必须在同一变更内删除被替换的旧组件、store、API 封装、类型、测试、import；禁止新旧并行或注释保留。
+- 兼容层必须经用户/产品批准，注明移除条件与期限；无批准不保留旧路径。
+- 提交前 `npx vue-tsc -b`；引入 `knip` 后跑 `knip --include files,exports,dependencies`（配置 Vue 入口/忽略项），并清理无用文件/导出/依赖。
+- reviewer 检查旧组件/旧 store/旧 API/旧路由是否删除；新增抽象前先确认现有实现不能直接修改。
+
+- 写表单的 `submit()` 必须有 in-flight guard 和 valid 复核；按钮 `:disabled` 不能阻止确认框 `@keyup.enter` 直接调用提交（F-107）。
+
+- 修复交付必须带定向回归/E2E 或截图证据；关闭账本更新前不宣告完成。
+
 ## 重复劳动预警
+
+> 2026-11-07 轻量整理：可检验规则已固化到正文「编码约定/巡检清单/视觉规范」；本表只保留尚未固化的案例，已固化条目保留作历史证据，不再作为唯一依据。
 
 | 可能重复做的事 | 结论/别再试 | 日期 |
 |---|---|---|
@@ -78,6 +225,12 @@
 | 切换账号只 dispatch 事件、等各页面自己 refresh | 旧 store 不清空 + 无请求序号会产生"新账号名 + 旧数据"和旧响应覆盖；必须先清空/loading + 请求 epoch 丢弃旧响应 | 2026-11-04 |
 | 以为存在 `/orders`、`/trades` 页面 | 只有总览 `recentFeed` 摘要，订单/成交列表页从未实现 | 2026-11-04 |
 | 以为 `trade.fill` 能覆盖外部终端成交 | 不会；`_match_order` 找不到本地订单直接丢弃，只能依赖柜台快照/对账查询 | 2026-11-04 |
-| 用本地 positions 拦截平仓 | 可平量以后端 broker positions 为准；平仓 409 原样展示 | 2026-11-05 |
+| 用本地 positions 拦截平仓 | 可平量只用于展示；仅 `positionSource=BROKER` 且无错误时可禁用/截断，LOCAL/失败允许提交并展示后端 409 | 2026-11-07 |
 | E2E seed 直接用真实账号 | 只用 E2E 专用假账号；seed 后恢复原激活账号，清理先交易数据后用户 | 2026-11-05 |
 | admin 的 activeId 取第一个 is_active | 可能是其他 owner 账号；需后端提供当前用户 id/激活账号 | 2026-11-05 |
+| 继续找 `scripts/run_e2e.sh` | 入口是 `scripts/test/run_e2e.sh`；旧路径不存在，别再按旧路径跑或改文档引用 | 2026-11-06 |
+| 用 scoped `.modal-card` 控制 `n-modal` 宽度 | `preset="card"` teleport 后 scoped 样式不生效，弹窗实际全宽（F-66）；宽度用内联 `style`/`:style` | 2026-11-06 |
+| 把登录/下单失败改成 `message` 自动消失，或继续回显 API 原文 | 现有登录/下单/改密是持久 `n-alert`；项目无统一错误映射（F-34）。文案须面向用户，API 原文只作调试 | 2026-11-06 |
+| 用 `is_active` 表示「当前用户正在使用」 | 前端直渲后端字段，admin 会混显多 owner 的 active（F-69）；需 owner 视角字段，不要自行加前端推断 | 2026-11-06 |
+| 修 SSE 前依赖 tick/成交实时链路 | 订阅频道无 `autotrade:` 前缀、发布端有；且后端不按 owner 过滤（F-78/F-11）。SSE 不可作权限边界，必须 REST 兜底 | 2026-11-06 |
+| 图表/回测异步加载不加请求序号 | 已出现旧响应覆盖新选择（barsHint/回测详情，F-84/F-85）；新逻辑用 epoch 或 `AbortController` | 2026-11-06 |

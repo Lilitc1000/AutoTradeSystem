@@ -44,6 +44,125 @@ backend/src/futures_trading/
 ├── processes/          # md_gateway / tq_stream / maintenance / strategy_core / api_dashboard
 ```
 
+## 编码约定（§5.0.1，从现有代码反向提炼的事实级规则）
+
+> 本节只描述代码现状，不发明新标准。新增代码与之不一致时，要么改代码，要么先改本节（需有代码证据）。
+> 核验路径均相对 `backend/`；抽查命令示例见各条末尾。
+
+### 1. 分层判断规则
+
+- **domain 必须纯净**：只能 import 标准库与 `common.types` / `common.errors` / 同级 domain，
+  禁止 import application / infrastructure / processes。校验：
+  `grep -rn "infrastructure\|application\|processes" src/futures_trading/trading/domain --include=*.py | grep import` 应为空。
+  代表：`src/futures_trading/trading/domain/model/order.py`（状态机 + 不变量）、`domain/service/risk_engine.py`。
+- **application = 用例编排**：跨聚合规则、事务边界、投影、对账、结算等都放这里；允许调用
+  `infrastructure`（现状大量直接 import persistence/ctp，例：`application/fill_writer.py`、
+  `application/settlement.py`）。新逻辑若可用既有 ports 表达，优先走 ports（`application/ports.py`）。
+- **infrastructure = 外部适配**：SQLAlchemy 模型、Redis 总线、CTP SDK、Parquet、回测撮合；
+  代表 `infrastructure/persistence/models.py`、`infrastructure/messaging/bus.py`、`infrastructure/ctp/adapters.py`。
+- **processes = 长驻进程与装配**：信号/心跳/循环/订阅，不承载业务规则；代表
+  `processes/base.py`（`ProcessBase` 骨架）、`processes/trade_gateway.py`。
+- **router 是接口适配层**：只做鉴权、参数校验、HTTP 状态码映射，业务实现下沉到 application；
+  代表 `trading/router/manual_order.py`（路由薄、校验后投递 Redis）。
+
+### 2. 命名模式
+
+- 模块 `snake_case`、按职责单数命名：`*_service.py`（用例）、`*_projection.py` / `projections.py`（投影）、
+  `reconciliation.py`、`*_port.py`；进程入口与进程同名：`processes/<name>.py`。
+- 类 `PascalCase`：聚合根用业务名词（`Order` / `Position` / `Portfolio`）、`XxxService`、`XxxPort`、
+  `XxxError`；路由入参 `XxxIn` / `XxxCreate` / `XxxPatch`。
+- 函数动词开头且语义完整：`create_` / `list_` / `update_` / `ensure_` / `claim_` / `advance_`；
+  私有辅助 `_snake_case`（如 `_session_for`、`_write_reconcile_status`）。
+- 测试文件 `tests/<layer>/test_<module>.py`；测试函数 `test_<行为>_<预期>`，常用
+  `..._is_409_and_idempotent`、`..._fail_closed`、`..._rejects_other_users_account_as_404`
+  （见 `tests/processes/test_order_cancel.py`）。
+- DB 表名复数 `snake_case`（`orders` / `protective_orders` / `audit_log`）；迁移文件名
+  `migrations/versions/<rev>_<snake_desc>.py`（如 `..._wave2_account_isolation.py`）。
+
+### 3. 注释与 docstring
+
+- 每个 `.py` 首行必须有中文模块 docstring（现状 103/103），写职责、边界和关键不变量，
+  不复述函数名；代表 `application/reconciliation.py`、`router/manual_order.py` 的模块头。
+- 公共类/函数必须有中文 docstring；私有函数只在意图不明显时写单行中文注释。
+- 关键规则的行内注释标注来源编号与事故背景：`W1-08` / `P0-1` / `M4-E A` / `2026-10-21 事故`；
+  不要把“为什么”只留在 commit message。
+- 捕获宽异常后**不重新抛出**（降级/跳过/置不可信）必须带原因：
+  `except Exception as exc:  # noqa: BLE001 - <不能拖垮主流程/必须 fail-closed>`（全库 78 处，
+  均为进程循环、心跳、健康检查或 fail-closed 语义）；捕获后立即 `raise` 的
+  （如 `persistence/database.py::session` 回滚）可不加。
+- 标识符、协议字段、状态码、错误码保持英文；业务解释与用户可见文案用中文。
+
+### 4. 类型标注与错误处理
+
+- 全函数类型标注是硬要求：`pyproject.toml` 的 mypy 开启 `disallow_untyped_defs` /
+  `disallow_incomplete_defs` / `check_untyped_defs`；新文件头用 `from __future__ import annotations`。
+- 价格/数量/金额一律 `Decimal`，经 NewType `Price` / `Quantity` / `Money` 表达；禁止 float；
+  零值用 `common.types.ZERO`（`ONE` 同理）。见 `common/types.py`。
+- 业务错误继承 `common.errors.DomainError`：输入校验 `ValidationError`、聚合不变量
+  `InvariantViolationError`；领域专用错误放 `trading/domain/errors.py`（如
+  `InvalidOrderTransitionError`、`InsufficientPositionError`）。
+- 路由层错误映射成固定状态码：`KeyError`→404、`IntegrityError`→409、业务校验→422、权限→403、
+  未登录→401、异步受理→202；`detail` 用可操作的中文文案，不回显内部异常原文。
+- fail-closed 的代码写法：状态字段缺失按 False（`bool(getattr(session, "resync_complete", False))`）、
+  查询/解析异常即置不可信并拒绝、绝不回退到更弱的数据源。代表
+  `processes/trade_gateway.py::_AccountRouter._session_for`、`router/manual_order.py` 的持仓快照校验。
+- 跨进程失败不把裸异常抛给上游：发布 `ERROR` 事件并写 `audit_log`（`processes/trade_gateway.py`）。
+
+### 5. 测试规范
+
+- 目录镜像源码分层：`tests/{domain,application,infrastructure,persistence,processes,common}/`；
+  文件名 `test_<被测模块>.py`。
+- 共享 fixture 只在 `tests/conftest.py`（`rb_instrument`、`start_ts`、真实 PG 的 `db`）；
+  用例内 fixture 用 `*_db` 命名并通过 `monkeypatch.setattr(<module>, "database", db)` 注入
+  （如 `tests/application/test_protective_orders.py::protective_db`）。
+- 真实 PG 一律走 `db` fixture：库名必须含 `_test` 才执行，否则 `pytest.skip`；测试后 DELETE 全表，
+  **绝不 `drop_all`**（会破坏 alembic 版本表）。
+- 异步测试文件顶部 `pytestmark = pytest.mark.asyncio`（`asyncio_mode = "auto"`）；
+  仅测真实 PG 的文件用 `pytestmark = pytest.mark.db`。
+- **纳入 R1 的条件**：涉及订单/成交/持仓/对账/撤单/保护单/日切/结算/策略实盘运行/账号隔离的
+  测试文件，必须同步加入 `scripts/agent/regression-r1.txt`；新增交易测试不加 = 回归假绿。
+- 断言用具体错误类型 + `match=`（`pytest.raises(ValidationError, match="trail_distance")`），
+  并断言副作用（DB 行、Redis 键、审计），不只断言日志或返回值。
+
+### 6. 配置与常量
+
+- 全局配置只在 `common/settings.py` 的 `Settings`（pydantic-settings）与单例 `settings`；
+  新增配置加字段（环境变量同名大写）；业务代码禁止散落 `os.getenv`（一次性脚本除外）。
+- 凭证只走环境变量或加密表，代码只引用变量名（AGENTS #7）；`SETTINGS_ENCRYPTION_KEY` 为空时
+  账号保存必须被拒（fail-closed）。
+- Redis key 统一 `{settings.redis_key_prefix}:<域>:<名词>[:<id>]`，默认前缀 `autotrade`。既有模式：
+  `autotrade:trade:reconcile:<account_id>`、`autotrade:trade:reconcile:block:<account_id>`、
+  `autotrade:trade:broker_positions:<account_id>`、`autotrade:md:last:<symbol>`、
+  `autotrade:proc:<name>:hb`、`autotrade:backtest:{progress|cancel}:<run_id>`。
+- TTL 用代码常量并注释依据：对账状态 120s、柜台持仓快照 180s、行情快照 600s、进程心跳 15s；
+  key 必须有 TTL 或明确清理，避免无限增长。
+- 业务常量/映射放模块顶部大写常量或 `backend/config/*.json`（如 `config/roll_mapping_overrides.json`），
+  不写死在函数体里。
+
+### 7. API 路由与 DTO
+
+- 一个资源一个 `trading/router/<resource>.py`，模块级
+  `router = APIRouter(prefix="/api/<资源复数>", tags=["<短横线名>"])`
+  （如 `/api/protective-orders` + `tags=["protective-orders"]`）。
+- 在 `processes/api_dashboard.py` 统一注册并挂鉴权：
+  `app.include_router(<x>_router, dependencies=[Depends(get_current_user)])`；只有 `/healthz`
+  与 `/api/auth/*` 公开。新增 router 必须挂这层守（漏挂 = 裸奔）。
+- 入参在 router 模块内定义 Pydantic `BaseModel`（`XxxIn` / `XxxCreate` / `XxxPatch`），约束写
+  `Field(...)`（`min_length`、`gt=0`、`pattern`）；不要在这里定义响应模型。
+- 输出统一 `dict[str, Any]`，列表用资源名包裹：`{"accounts": [...]}`、`{"protective_orders": [...]}`、
+  `{"runs": [...]}`；同步成功用 `{"ok": True}`，异步受理返回 202（回测 job）。
+- 前端契约不读本卡摘要：以运行中 `/openapi.json` 为准（见下节）。
+
+### 核验命令（抽查，只读）
+
+```bash
+cd backend
+grep -rn "infrastructure\|application\|processes" src/futures_trading/trading/domain --include=*.py | grep import
+grep -rLn 'from __future__ import annotations' src/futures_trading --include=*.py
+grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: BLE001"
+# 预期仅剩 persistence/database.py 的“回滚后 raise”一处
+```
+
 ## API 契约真相源
 
 - 前后端接口契约的真相源 = api_dashboard 运行时的 OpenAPI：`http://127.0.0.1:8000/docs`
@@ -53,6 +172,10 @@ backend/src/futures_trading/
 
 ## 环境与命令
 
+- 运行时 Python 版本以镜像与 `pyproject.toml` 为准：`Dockerfile` 基础镜像
+  `python:3.12-bookworm`、`requires-python = ">=3.12"`、mypy/ruff target `py312`。
+  AGENTS.md 技术栈中的“Python 3.13”与镜像/配置冲突（K-02），不得据此升级；
+  CTP 链路必须 3.12（见下）
 - 直连 CTP 探针/验收的凭据通道见 `docs/agents/ops.md` 凭据地图；系统 API 鉴权流程（httpOnly
   cookie 会话）见 `docs/agents/test.md` 验收鉴权
 
@@ -120,8 +243,14 @@ backend/src/futures_trading/
 - 换月：`roll_events.json` 948 verified；mapping 例外走 `backend/config/roll_mapping_overrides.json` 显式配置，不写死 Python
 - 覆盖率限制（**不可修**）：bb/wr/RS/fb 分钟缺失；日线高低价约 2.3% 品种·日未被覆盖；2024-10-25 等缺口
 - 盘后 SOP：`merge_exec2.py` → `scripts/data/import_tdx.py --intervals 1m --full-replace` → `scripts/data/build_intervals.py --replace`（必须 full-replace/replace，防错行残留）
-- 定时任务（maintenance，每日 16:30）：pause tq_stream → backfill（只补 day/1m，`--only-today`）→ resume → build_intervals → lifecycle 清理 → verify_data `--cross`；**只拉 1m+day**，其余本地聚合
-- tq_stream 常驻订阅 33 品种 1m/5m
+- 定时任务（maintenance，`RUN_AT=(16,30)` **每天**执行，代码不判断交易日）：pause tq_stream →
+  `scripts/data/backfill.py --with-secondary`（只补 day/1m + 次主连 L7 的 1m，子进程
+  `fetch_exhq.py --only-today`）→ resume → `build_intervals.py` → `lifecycle.py --interval min1 --days 7 --apply`
+  → `verify_data.py --cross`；其余周期由本地聚合
+- lifecycle 清理的是 `data/bars/min1`（保留 7 天），**不清理 `1m` 主历史**；`maintenance.py`、`lifecycle.py`
+  文档字符串里的“tick/1m 清理”是旧描述，以 `--interval min1` 的实际调用为准
+- tq_stream 启动配置：默认 **33 品种 × 1m/5m/15m/60m**（compose 的 `TQ_SYMBOLS` / `TQ_INTERVALS` 可覆盖；
+  脚本自身 argparse 默认仅 `1m,5m`）；运行中按 `md.subscribe` 按需追加品种/周期（实测快照品种数可到 35）
 
 ## CTP / 交易（踩坑定论）
 
@@ -130,7 +259,9 @@ backend/src/futures_trading/
 - SimNow 前置：仿真 `182.254.243.31:30011/30001`，7x24 `40011/40001`；7x24 前置只在 16:00–次日 09:00 服务，4097 多为此因
 - SimNow 7x24 = 回放行情 + 模拟撮合；仿真前置 = 实时行情。两套持仓/委托账本独立，不能当同一份；切换后先查柜台
 - SimNow AuthCode 必须填 `0000000000000000`
-- OpenCTP TTS：仅测试用途，不生产化；需换 TTS 版 .so（`tts_6.7.11.zip` 替换 `openctp_ctp.libs/libthost*_se-*.so`）；TTS 平仓需补 `ExchangeID`；平仓 1009 未闭环（单会话/持仓冻结/字段对照排查）
+- OpenCTP TTS：仅测试用途，不生产化；需换 TTS 版 .so（`tts_6.7.11.zip` 替换 `openctp_ctp.libs/libthost*_se-*.so`，必须保持 hashed 文件名）；TTS 平仓需补 `ExchangeID`；平仓 1009 未闭环
+- TTS 1009 实测（2026-11-07，7x24 账号 20998）：SHFE 只有今仓（Yd=0/Today=1/Frozen=0）时，`CombOffsetFlag='1'` 平多/平空都 1009；改 `'3'` 两个方向都成交。1009 仅在 `OnRspOrderInsert`，ErrorMsg 为空。结论：今仓必须平今，TTS 不做今昨自动转换；系统 `split_close_plans`/manual/protective/signal_pipeline 已拆 `CLOSE_TODAY`，不要再把 1009 当 ExchangeID 或方向缺陷
+- TTS test-only 资产（2026-11-07）：镜像 `devcontainer-app:tts-test`、容器 `openctp-test`、宿主库 `/tmp/opencode/tts_6.7.11/`、构建/entrypoint 证据 `/tmp/opencode/tts-test/`；不连生产 DB/Redis，凭证未配置
 - MARKET 单语义必须落为 LIMIT 追价（SHFE/SimNow 不支持市价）；OrderRef 用会话内递增数字；OnRtnOrder 状态 3/5 是过渡回报不能直接置 CANCELLED；持仓查询字段是 `PosiDirection`
 - 成交时间：CTP TradeTime 是北京时间，FillWriter 已按 Asia/Shanghai→UTC，勿直接贴 UTC
 - 手动单幂等键每次请求生成 UUID（旧实现同合约/方向/开平会撞键丢单）
@@ -173,6 +304,8 @@ backend/src/futures_trading/
   写入用 per-user advisory lock（计数+插入同事务）
 - 安全闸门：禁用立即 401；改密/重置递增 `token_version` 使旧 JWT 失效；
   最后一名可用管理员不可禁用/降级/删除；删除用户级联清理策略/版本/实例/回测任务
+- 注意 `router/auth.py::change_password` 的 docstring 仍写“旧会话仍有效——P4 待办”，与代码
+  `token_version += 1` 冲突；以代码行为为准（K-06，只记录，不改代码）
 
 ### 账户隔离与多账号路由
 - `trade_accounts.owner_id` 每 owner 独立激活；`trade_gateway` 同进程按 `account_id` 路由
@@ -197,10 +330,25 @@ backend/src/futures_trading/
 - 订单身份用 `FrontID+SessionID+OrderRef` 三件套；禁止用 `order_id[-12:]` 对账/撤单。
 - 订单生命周期由 trade_gateway 投影落库；FillWriter 只补成交量/均价/状态，不覆盖委托量。
 - `account_id` 全链路（订单/成交/日切/结算/策略恢复/对账状态）；`equity=Balance`，`available=Available`。
-- 保护单数量 = 父单累计成交量 − 本单已平量；对账失败只阻断新开仓，不阻断保护单/只减仓。
+- 保护单数量 = 父单累计成交量 − 本单已平量。对账未通过时 `_AccountRouter._session_for` 拒绝
+  **所有经它路由的报单与撤单**（含普通平仓/撤单），不是“只拦新开仓”；保护单触发路径绕过 router
+  直接调 `session.executor.execute`，只减仓保护单仍会执行（F-09 的差异以此为准）。
 - 7x24 SimNow 虚拟交易日：今昨仓展示以柜台快照为准，本地投影差异只告警不阻断。
 
+## 改造纪律（2026-11-07）
+
+- 改功能/修 bug 必须在同一变更内删除被替换的旧函数、类、路由、DTO、测试、import；禁止新旧并行或注释保留。
+- 兼容层必须经用户/产品批准，注明移除条件与期限；无批准不保留旧路径。
+- 提交前 `ruff check` + `mypy`；引入 `vulture` 后跑 `vulture src --min-confidence 80`（需白名单配置 FastAPI/SQLAlchemy/Pydantic/migrations/scripts）。
+- reviewer 检查旧调用点、旧路由、旧 DTO 是否删除；新增抽象前先确认现有实现不能直接修改。
+
+- migration `downgrade` 删除 `account_id`/审计类列前必须统计非 NULL 行、写 audit，并有数据时 fail-closed；不要默认把账本归属回滚当普通降级（F-108）。
+
+- 修复交付必须带定向回归测试/证据；关闭账本更新前不宣告完成。
+
 ## 重复劳动预警
+
+> 2026-11-07 轻量整理：可检验规则已固化到正文「编码约定/巡检清单/视觉规范」；本表只保留尚未固化的案例，已固化条目保留作历史证据，不再作为唯一依据。
 
 | 可能重复做的事 | 结论/别再试 | 日期 |
 |---|---|---|
@@ -232,3 +380,12 @@ backend/src/futures_trading/
 | 想靠 Redis AOF 救 pub/sub 丢单 | pub/sub 无回放语义，AOF 不补齐订阅者停机期间的消息 | 2026-11-04 |
 | 用 SimNow 7x24 的 TradeDate 分今昨仓 | 它是虚拟交易日；今昨仓不一致只降级 warning，总持仓不一致才阻断对账 | 2026-11-04 |
 | 用 `_chase_price` 处理用户 LIMIT 单 | LIMIT 必须原价提交，只有 MARKET/OPPONENT/LAST 才追价 | 2026-11-04 |
+| 以为 tq_stream 只订阅 33 品种 1m/5m | compose 启动配置是 33 品种 × 1m/5m/15m/60m（`TQ_SYMBOLS`/`TQ_INTERVALS` 可覆盖），运行中按 `md.subscribe` 追加；脚本 argparse 默认才是 `1m,5m`（K-03） | 2026-11-06 |
+| 以为 maintenance 只在交易日执行 | `RUN_AT=(16,30)` 每天执行，不判断交易日（含周末/节假日）（K-04） | 2026-11-06 |
+| 以为 lifecycle 清理 1m 主历史 | 只清 `data/bars/min1`（保留 7 天），`1m` 主历史不动；ops.md 的磁盘清理预期不成立（K-05/F-21） | 2026-11-06 |
+| 以为对账失败只阻断新开仓 | `_AccountRouter` 拒绝所有经它路由的报单/撤单（含普通平仓）；保护单绕过 router 仍可执行（K-07/F-09） | 2026-11-06 |
+| 以为改密后旧会话仍有效 | `auth.py` docstring 过时；代码 `token_version+1` 使旧 JWT 失效（K-06，只记录不改代码） | 2026-11-06 |
+| 以为项目运行 Python 3.13 | 镜像/`pyproject.toml`/mypy/ruff 均为 3.12；AGENTS 技术栈 3.13 待修（K-02），CTP 必须 3.12 | 2026-11-06 |
+| 以为 NewType 运行时会转换 Price/Quantity | 运行时不做转换；测试断言用 `Decimal(str(...))`，否则字符串/Decimal 比较失真 | 2026-11-07 |
+| 以为 TTS 1009 只缺 ExchangeID | 实测 SHFE 今仓用 close='1' 两方向都 1009，改 close_today='3' 即成功；先查今昨 offset，勿重复补字段 | 2026-11-07 |
+- CTP 认证失败 7/8 后当前 worker 仅 return，不主动重建；非服务窗口 4097 后可能 epoch 冻结、窗口恢复也不自愈（318 事件，2026-11-08）。需后续修复为强制重建 session/worker 或超时兜底重连，不能只靠上层 30s resync。

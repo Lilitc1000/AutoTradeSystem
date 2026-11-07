@@ -1,0 +1,50 @@
+# 首次初始化（/setup）功能基线
+状态：技术处置 11/11 已归类，剩余 0 待场景确认/待复验
+
+> ⏸ 当前环境不可触发：已有管理员，`GET /api/auth/status` 返回 `{"needs_setup": false}`（2026-11-05 实测 200）。本页清单中依赖空库的条目在“操作”列标 ⏸ 条件不可得，不强行判 ❌；当前环境下可验证的跳转条目正常走查。
+
+## 功能描述
+
+`/setup` 是零用户时的首启引导页：创建首个管理员账号，成功后自动登录并进入 `/dashboard`。页面只在 `needs_setup=true` 时由路由守卫自动引导到达；已有用户时后端 bootstrap 返回 409，页面本身也会被守卫重定向，因此当前环境无法打开。
+
+**数据来源**
+
+- 首启判定：`GET /api/auth/status` 统计 `web_users` 行数，零用户返回 `{"needs_setup": true}`（`trading/router/auth.py:120-125`）。
+- 建号接口：`POST /api/auth/bootstrap`，请求 `{username, password, password_confirm}`（`frontend/src/api/auth.ts:26-27`；`auth.py:128-148`）。已有用户返回 409“系统已初始化——请直接登录”；两次密码不一致返回 422“两次输入的密码不一致”；创建的用户固定 `role=admin`、`status=active`、`live_enabled=True`，并立即下发会话 cookie（`auth.py:130-147`）。
+- 前端状态：`useAuthStore().setup()` 成功后设置 `user`、`needsSetup=false`、`ready=true`，再 `router.push("/dashboard")`（`stores/auth.ts:44-56`、`SetupView.vue:15-26`）。
+- 字段校验：前端要求用户名非空、密码至少 8 位、两次一致才启用“创建并登录”（`SetupView.vue:11`、`68-76`）；后端 `BootstrapIn` 继承 `CredentialsIn`，用户名 1–64 位、密码 1–128 位、确认密码 1–128 位（`auth.py:37-47`）。
+- 页面外壳：登录/首启页不套侧栏与顶栏（`App.vue:22`、`74-76`）；`/setup` 只由守卫引导，侧栏没有入口。
+- 会话：建号成功后的 cookie 规则与登录一致（httpOnly、SameSite=Strict、默认 7 天，`auth.py:99-113`、`settings.py:59-60`）。
+
+**页面联动**
+
+- 首启成功后该管理员拥有管理员权限，可访问 `/settlements`、`/users`。
+- 后续用户的创建/禁用/配额/重置由 `/users` 管理；本页没有再次进入的入口。
+- 当前环境 `needs_setup=false`：未登录访问 `/setup` → `/login`；已登录访问 `/setup` → `/dashboard`（`router.ts:30-39`）。
+
+## 操作走查清单
+
+| # | 操作 | 预期 | 用户判定 |
+|---|---|---|---|
+| 1 | ⏸ 条件不可得：在全新空库（无任何 `web_users`）首次访问任意业务页。 | 守卫把页面重定向到 `/setup`；卡片标题“初始化管理员账号”，右上“首次启用”，info 提示“系统尚未创建任何账号——设置后将以此账号登录工作台。”（`router.ts:30-39`、`SetupView.vue:29-38`）。 | ⏸ BLOCKED（needs_setup=false，空库不可得） |
+| 2 | ⏸ 条件不可得：查看页面字段。 | 用户名、密码、确认密码三个输入框；密码可切换明文；“创建并登录”按钮；没有取消、返回或登录链接（`SetupView.vue:39-77`）。 | ⏸ BLOCKED（同上，首启页无法进入） |
+| 3 | ⏸ 条件不可得：用户名留空、密码少于 8 位或两次密码不一致。 | “创建并登录”按钮禁用，不发请求（`SetupView.vue:68-76`）。 | ⏸ BLOCKED（同上） |
+| 4 | ⏸ 条件不可得：绕过前端直接 `POST /api/auth/bootstrap`，两次密码不一致。 | 后端 422“两次输入的密码不一致”（`auth.py:129-131`）。 | ⏸ BLOCKED（同上） |
+| 5 | ⏸ 条件不可得：填写合法用户名和密码提交。 | 创建成功并自动登录，跳转 `/dashboard`；顶栏显示该用户名；侧栏包含管理员入口“结算/用户”（`stores/auth.ts:44-56`、`SetupView.vue:18-21`、`App.vue:24-37`）。 | ⏸ BLOCKED（同上） |
+| 6 | ⏸ 条件不可得：首启成功后再次 `POST /api/auth/bootstrap`。 | 409“系统已初始化——请直接登录”；不会创建第二个用户（`auth.py:132-135`）。 | ⏸ BLOCKED（同上） |
+| 7 | 当前环境未登录直接访问 `/setup`。 | 因 `needs_setup=false` 且未登录，被重定向到 `/login`（`router.ts:30-39`）。 | ✅ PASS（2026-11-05 实测 /api/auth/status 200 needs_setup=false + 守卫） |
+| 8 | 当前环境已登录后直接访问 `/setup`。 | 被重定向到 `/dashboard`（`router.ts:37-38`）。 | ✅ PASS（router.ts：已登录访问 /setup → /dashboard） |
+| 9 | ⏸ 条件不可得：首启创建管理员后查看 `/users`。 | 该管理员显示“管理员 / 正常 / 已开通（live_enabled=true）”；（`auth.py:136-146`、`UsersView.vue:239-263`）。 | ⏸ BLOCKED（同上） |
+| 10 | ⏸ 条件不可得：首启请求挂起（慢网/后端无响应）。 | “创建并登录”持续 loading，无客户端超时或取消入口（P2-03）（`SetupView.vue:15-26`、`68-76`）。 | ⏸ BLOCKED（同上） |
+| 11 | 当前环境通过浏览器或 API 确认首启条件。 | `GET /api/auth/status` 返回 `{"needs_setup": false}`（HTTP 200）；系统已有管理员，本页无法进入，因此第 1–6、9–10 条无法实测，不据此判 ❌。 | ✅ PASS（实测 /api/auth/status → needs_setup=false，HTTP 200） |
+
+## 已知限制/例外
+
+- **当前环境不可触发**：`needs_setup=false`（2026-11-05 实测 `/api/auth/status` → `{"needs_setup": false}`，HTTP 200），页面被守卫重定向；空库相关条目标 ⏸，不强行判 ❌。
+- **前后端密码规则不一致**：前端要求新密码至少 8 位（`SetupView.vue:71`），后端 `BootstrapIn` 继承的 `password` 只要求 1–128 位（`auth.py:37-47`）；绕过前端直接调 API 可创建短密码管理员。疑似安全缺口（仅首启空库窗口可触发）。
+- **首启接口公开且无锁**：`bootstrap` 先统计用户数再插入，无 advisory lock；已有用户时 409，但零用户窗口内两个不同用户名的并发请求可能都通过（`auth.py:128-148`）。当前未实测，记录为已知风险。
+- **零用户窗口的抢建风险**：`/api/auth/status` 与 `/api/auth/bootstrap` 均为公开接口；若系统在空库状态暴露到公网，任何访问者都可抢先创建管理员。部署时应先在本机完成首启或限制网络入口（`auth.py:120-148`）。
+- **前端只校验长度与一致性**：用户名无字符集/大小写提示；用户名 1–64、密码最多 128（Pydantic 边界）。
+- **无审计记录**：`bootstrap` 未写 `audit_log`（`auth.py:128-148`），首个管理员的创建不可从审计表追溯；后续 `/users` 创建用户会写审计（`user_service.py:122-134`）。
+- **单次首启无二次确认**：点击“创建并登录”即创建管理员并登录，没有确认步骤；首启后不能通过页面撤销（只能由其他管理员在 `/users` 管理）。
+- **P2-03 无客户端超时**：首启请求可能长时间挂起。本轮不重复判 ❌（P2-03 已登记）。
