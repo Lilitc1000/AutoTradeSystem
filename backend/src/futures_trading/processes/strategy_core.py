@@ -27,8 +27,22 @@ from ..sandbox_protocol import bar_to_payload
 from ..trading.application.account_service import AccountService
 from ..trading.application.day_roll import rollover_daily_pnl
 from ..trading.application.dtos import Bar
+from ..trading.application.pending_signal_service import (
+    RISK_PENDING_STORE_UNAVAILABLE,
+    apply_pending_ops,
+    cancel_inactive_pending,
+    expire_pending,
+    load_instrument_gap_limits,
+    load_pending_for_instance,
+    mark_pending_executed,
+)
 from ..trading.application.shadow import ShadowConfig, ShadowEngine
-from ..trading.application.strategy_runtime import HISTORY_LIMIT, StrategyRuntimeError, _minutes
+from ..trading.application.strategy_runtime import (
+    HISTORY_LIMIT,
+    RISK_PENDING_ACCOUNT_MISMATCH,
+    StrategyRuntimeError,
+    _minutes,
+)
 from ..trading.application.strategy_service import (
     get_active_instances,
     get_instance_status,
@@ -49,6 +63,12 @@ from .base import ProcessBase
 # P0 运行期账号绑定：运行中每 5 秒（或每次下单前）校验激活账号未变化。
 ACCOUNT_CHECK_INTERVAL_SECONDS = 5.0
 ACCOUNT_BINDING_CHANGED_RULE = "STRATEGY_ACCOUNT_BINDING_CHANGED"
+# F-82 A1-6b：用户 state 保存失败不得阻断已落库 PENDING 的订单发布，
+# 否则 PENDING 会卡在 EXECUTING 且订单未发（意图丢失）。
+PENDING_STATE_SAVE_FAILED = "PENDING_STATE_SAVE_FAILED"
+# F-82 A1-6c：过期/失权 PENDING 的巡检周期。状态判定以 DB 为准，重启后
+# supervisor 启动即跑一轮，不依赖内存定时器（D-82-10 / INV-82-12）。
+PENDING_MAINTENANCE_INTERVAL_SECONDS = 30.0
 
 
 class NoActiveAccountError(RuntimeError):
@@ -111,6 +131,9 @@ async def ensure_runtime_account(
 
 
 def _payload_to_bar(payload: dict) -> Bar:
+    # F-82：三态透传。缺字段/非 bool → None（fail-closed 非终态），
+    # 不能默认 True，否则旧发布端的 forming bar 会被当成定稿驱动决策。
+    raw_final = payload.get("final")
     return Bar(
         symbol=str(payload["symbol"]),
         interval_minutes=int(payload["interval_minutes"]),
@@ -122,6 +145,7 @@ def _payload_to_bar(payload: dict) -> Bar:
         volume=Quantity(Decimal(str(payload["volume"]))),
         open_interest=Quantity(Decimal(str(payload.get("open_interest", 0)))),
         contract=str(payload.get("contract", "")),
+        final=raw_final if isinstance(raw_final, bool) else None,
     )
 
 
@@ -172,9 +196,36 @@ class StrategySupervisor(ProcessBase):
                 self.logger.warning("日切失败，60 秒后重试: %s", exc)
             await asyncio.sleep(60)
 
+    async def _pending_maintenance_loop(self) -> None:
+        """周期清理过期/失权 PENDING（A1-6c）；单次失败不杀 supervisor。"""
+        while not self.stopped:
+            try:
+                await self._maintain_pending()
+            except Exception as exc:  # noqa: BLE001 - 维护失败不拖垮实例调度
+                self.logger.warning(
+                    "PENDING 维护失败，%.0fs 后重试: %s",
+                    PENDING_MAINTENANCE_INTERVAL_SECONDS,
+                    exc,
+                )
+            await asyncio.sleep(PENDING_MAINTENANCE_INTERVAL_SECONDS)
+
+    async def _maintain_pending(self) -> None:
+        """把超期 PENDING 置 EXPIRED、失权/停机实例的 PENDING 置 CANCELLED。"""
+        expired = await expire_pending()
+        if expired:
+            self.logger.info("PENDING 过期清理：%s 条", len(expired))
+        cancelled = await cancel_inactive_pending()
+        if cancelled:
+            self.logger.warning(
+                "PENDING 取消（实例停止/用户禁用/实盘撤销/账号失效）：%s 条", len(cancelled)
+            )
+
     async def _run(self) -> None:
         self.logger.info("策略 supervisor 就绪（--from-db，多实例）")
         rollover_task = asyncio.create_task(self._rollover_loop(), name="day-roll")
+        pending_task = asyncio.create_task(
+            self._pending_maintenance_loop(), name="pending-maintenance"
+        )
         tasks: dict[str, asyncio.Task] = {}
         failures: dict[str, int] = {}
         retry_at: dict[str, float] = {}
@@ -210,6 +261,9 @@ class StrategySupervisor(ProcessBase):
             rollover_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await rollover_task
+            pending_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await pending_task
 
     async def _run_instance_guarded(
         self,
@@ -283,6 +337,20 @@ class StrategySupervisor(ProcessBase):
         payload["runtime_account_id"] = runtime_account_id
         recovering = status in {"RECOVERING", "RUNNING"}
 
+        # F-82 A1-6c：启动前先清理过期/失权 PENDING（重启窗口内不得执行旧意图）。
+        # 以 DB 状态为起点，不依赖内存定时器；失败向上抛 → RECOVERING（fail-closed）。
+        await expire_pending(instance_id=instance_id)
+        await cancel_inactive_pending(instance_id=instance_id)
+
+        # F-82 A1-6b / INV-82-13：PENDING 的权威状态在 DB；读取失败向上抛，
+        # 实例进入 RECOVERING，绝不以空 PENDING 启动（fail-closed）。
+        pending_rows = await load_pending_for_instance(
+            instance_id, account_id=runtime_account_id
+        )
+        gap_limits = await load_instrument_gap_limits(
+            [str(item.get("symbol", "")) for item in payload.get("subscriptions") or []]
+        )
+
         bars_payload: list[dict[str, object]] = []
         for item in payload.get("subscriptions") or []:
             symbol = str(item["symbol"])
@@ -318,6 +386,9 @@ class StrategySupervisor(ProcessBase):
                     "positions": list(payload.get("positions") or []),
                     "recovering": recovering,
                     "bars": bars_payload,
+                    "pending": pending_rows,
+                    "gap_limits": gap_limits,
+                    "account_id": runtime_account_id,
                 }
             )
             tasks = [
@@ -330,6 +401,7 @@ class StrategySupervisor(ProcessBase):
                         owner_id=owner_id,
                         mode=mode,
                         runtime_account_id=runtime_account_id,
+                        strategy_version_pk=payload.get("strategy_version_pk"),
                     ),
                     name=f"worker-{instance_id}",
                 ),
@@ -355,9 +427,9 @@ class StrategySupervisor(ProcessBase):
                 )
             done, _pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in done:
-                exc = task.exception()
-                if exc is not None:
-                    raise exc
+                task_error = task.exception()
+                if task_error is not None:
+                    raise task_error
         finally:
             for task in tasks:
                 task.cancel()
@@ -406,6 +478,7 @@ class StrategySupervisor(ProcessBase):
         owner_id: int | None,
         mode: str,
         runtime_account_id: int | None,
+        strategy_version_pk: int | None = None,
     ) -> None:
         shadow = mode.upper() == "SHADOW"
         # 负值确保首条消息做一次基线校验（loop.time() 起点不保证 > 5s）。
@@ -415,6 +488,7 @@ class StrategySupervisor(ProcessBase):
             if kind == "error":
                 raise SandboxError(str(message.get("error", "sandbox worker error")))
             orders = list(message.get("orders") or [])
+            pending_ops = list(message.get("pending_ops") or [])
             if not shadow:
                 loop_time = asyncio.get_running_loop().time()
                 # 下单前必须校验；空闲时也周期巡检，账号切换后立即停实例。
@@ -423,24 +497,35 @@ class StrategySupervisor(ProcessBase):
                     await self._ensure_account_unchanged(
                         instance_id, owner_id, runtime_account_id
                     )
-            for order in orders:
-                payload = dict(order)
-                if not shadow:
-                    if runtime_account_id is None:
-                        raise AccountBindingChanged(instance_id, None, None)
-                    # P0：只用启动时绑定的账号，绝不跟随运行中切换的账号。
-                    payload["account_id"] = runtime_account_id
-                await bus.publish_order_command(payload)
-            for log in message.get("logs") or []:
-                ts = datetime.fromisoformat(str(log["ts"])) if log.get("ts") else None
-                await log_message(
-                    instance_id,
-                    str(log.get("message", "")),
-                    str(log.get("level", "INFO")),
-                    ts,
-                )
-            for outcome in message.get("outcomes") or []:
-                await bus.publish_outcome(dict(outcome))
+            # F-82 A1-6b / INV-82-11：PENDING 状态必须先 DB 提交成功，
+            # 之后才允许 publish 订单；失败则不下单，实例 RECOVERING。
+            transitions: list[dict] = []
+            if pending_ops:
+                try:
+                    transitions = await apply_pending_ops(
+                        instance_id,
+                        [dict(op) for op in pending_ops],
+                        owner_id=owner_id,
+                        account_id=runtime_account_id,
+                        strategy_version_pk=strategy_version_pk,
+                    )
+                except Exception as exc:  # noqa: BLE001 - fail-closed：不发布订单
+                    detail = {"instance_id": instance_id, "error": str(exc)}
+                    self.logger.error("实例 %s PENDING 落库失败，拒绝发布订单：%s", instance_id, exc)
+                    with contextlib.suppress(Exception):
+                        await record_risk_event(
+                            RISK_PENDING_STORE_UNAVAILABLE,
+                            "P1",
+                            instance_id,
+                            detail,
+                        )
+                    with contextlib.suppress(Exception):
+                        await set_instance_status(instance_id, "RECOVERING", str(exc))
+                    with contextlib.suppress(Exception):
+                        await record_audit(
+                            "strategy.pending_store_unavailable", "system", detail
+                        )
+                    raise
             if "state" in message:
                 last_bar_ts = (
                     datetime.fromisoformat(str(message["last_bar_ts"]))
@@ -455,7 +540,112 @@ class StrategySupervisor(ProcessBase):
                         daily_pnl=Decimal(str(message.get("daily_pnl", "0"))),
                     )
                 except ValidationError:
+                    # 实例已删除：不再发单/继续消费（fail-closed）。
                     self.logger.info("实例 %s 已删除，停止保存最终状态", instance_id)
+                    return
+                except Exception as exc:  # noqa: BLE001 - 不阻断 PENDING 订单发布
+                    detail = {"instance_id": instance_id, "error": str(exc)}
+                    self.logger.warning(
+                        "实例 %s 状态保存失败（继续发布已落库 PENDING 订单）：%s",
+                        instance_id,
+                        exc,
+                    )
+                    with contextlib.suppress(Exception):
+                        await record_risk_event(
+                            PENDING_STATE_SAVE_FAILED, "P1", instance_id, detail
+                        )
+                    with contextlib.suppress(Exception):
+                        await record_audit(
+                            "strategy.pending_state_save_failed", "system", detail
+                        )
+            rejected_order_ids = {
+                str(order_id)
+                for item in transitions
+                if not item.get("applied")
+                for order_id in item.get("order_ids") or []
+            }
+            # INV-82-15：PENDING 订单账号必须来自快照，且与运行期绑定一致；
+            # 禁止用运行期账号覆盖（否则停机换账号后会把 A 的意图用 B 下单）。
+            pending_order_accounts: dict[str, int | None] = {}
+            for item in transitions:
+                if not item.get("applied"):
+                    continue
+                for order_id in item.get("order_ids") or []:
+                    pending_order_accounts[str(order_id)] = item.get("account_id")
+            for order in orders:
+                payload = dict(order)
+                order_id = str(payload.get("order_id") or "")
+                if order_id in rejected_order_ids:
+                    self.logger.warning(
+                        "实例 %s PENDING 已被状态机处理，丢弃重复订单 %s",
+                        instance_id,
+                        payload.get("order_id"),
+                    )
+                    continue
+                if order_id in pending_order_accounts:
+                    pending_account_id = pending_order_accounts[order_id]
+                    if pending_account_id != runtime_account_id:
+                        mismatch_detail: dict[str, object] = {
+                            "instance_id": instance_id,
+                            "order_id": order_id,
+                            "pending_account_id": pending_account_id,
+                            "runtime_account_id": runtime_account_id,
+                        }
+                        self.logger.error(
+                            "实例 %s PENDING 订单账号不一致，拒绝发布 %s",
+                            instance_id,
+                            order_id,
+                        )
+                        with contextlib.suppress(Exception):
+                            await record_risk_event(
+                                RISK_PENDING_ACCOUNT_MISMATCH,
+                                "P1",
+                                instance_id,
+                                mismatch_detail,
+                            )
+                        with contextlib.suppress(Exception):
+                            await record_audit(
+                                "strategy.pending_account_mismatch",
+                                "system",
+                                mismatch_detail,
+                            )
+                        continue
+                    if not shadow:
+                        payload["account_id"] = pending_account_id
+                elif not shadow:
+                    if runtime_account_id is None:
+                        raise AccountBindingChanged(instance_id, None, None)
+                    # 普通信号订单：只用启动时绑定的账号。
+                    payload["account_id"] = runtime_account_id
+                await bus.publish_order_command(payload)
+            if transitions:
+                # publish 成功后 EXECUTING → EXECUTED；失败仅告警，DB 停在
+                # EXECUTING 交重启对账（设计失败路径表）。
+                try:
+                    await mark_pending_executed(transitions)
+                except Exception as exc:  # noqa: BLE001 - 订单已发，不能回滚
+                    self.logger.warning(
+                        "实例 %s PENDING EXECUTED 落库失败（订单已发）：%s", instance_id, exc
+                    )
+            for log in message.get("logs") or []:
+                ts = datetime.fromisoformat(str(log["ts"])) if log.get("ts") else None
+                await log_message(
+                    instance_id,
+                    str(log.get("message", "")),
+                    str(log.get("level", "INFO")),
+                    ts,
+                )
+            for outcome in message.get("outcomes") or []:
+                await bus.publish_outcome(dict(outcome))
+            # F-82：缺 final / final 冲突等观测事件只在 worker 内收集，
+            # 由父进程统一落 risk_events（沙箱无 DB 凭证）。
+            for observation in message.get("observations") or []:
+                await record_risk_event(
+                    str(observation.get("rule") or "STRATEGY_BAR_PROTOCOL"),
+                    str(observation.get("severity") or "P1"),
+                    instance_id,
+                    dict(observation.get("detail") or {}),
+                )
             if kind == "ready":
                 if recovering:
                     await log_message(
@@ -546,6 +736,14 @@ async def run_shadow(symbols: list[str], config: ShadowConfig, mode: str = "shad
     try:
         async for _channel, payload in bus.subscribe(*[f"md.bar.{s}" for s in symbols]):
             bar = _payload_to_bar(payload)
+            # F-82：legacy 影子/SIM 链路同样只对 final 决策；缺 final 按非终态跳过。
+            if bar.final is not True:
+                if bar.final is None:
+                    print(
+                        f"[strategy_core] 忽略缺 final 的 bar：{bar.symbol} {bar.ts}",
+                        flush=True,
+                    )
+                continue
             results = engine.on_bar(bar)
             bar_count += 1
             for outcome in results:

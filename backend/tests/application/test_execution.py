@@ -146,6 +146,39 @@ class TestExecute:
         assert first_price == Decimal("3086")
 
     @pytest.mark.asyncio
+    async def test_chase_first_round_reuses_command_key_then_changes(self) -> None:
+        """F-82：首轮沿用原幂等键（与出口占位同一 order_id），后续轮换 key。"""
+        port = FakeOrderPort(fill_plan=["2", "8"])
+        command = _command(price_type=PriceType.MARKET)
+        service = _service(port)
+
+        await service.execute(command)
+
+        assert len(port.submitted) == 2
+        assert port.submitted[0].idempotency_key == command.idempotency_key
+        assert port.submitted[0].round_id is None
+        assert port.submitted[1].idempotency_key != command.idempotency_key
+        assert port.submitted[1].round_id is not None
+        # 首轮已真正提交：出口失败路径据此避免把占位行误置 REJECTED。
+        assert service.has_submitted(command.idempotency_key)
+        assert not service.has_submitted(command.idempotency_key + "-never")
+
+    def test_sync_chase_first_round_reuses_command_key_then_changes(self) -> None:
+        """同步追价路径与异步保持一致（出口占位行可被首笔投影合并）。"""
+        port = FakeOrderPort(fill_plan=["2", "8"])
+        command = _command(price_type=PriceType.MARKET)
+        service = _service(port)
+
+        service.submit(command)
+
+        assert len(port.submitted) == 2
+        assert port.submitted[0].idempotency_key == command.idempotency_key
+        assert port.submitted[0].round_id is None
+        assert port.submitted[1].idempotency_key != command.idempotency_key
+        assert service.has_submitted(command.idempotency_key)
+
+
+    @pytest.mark.asyncio
     async def test_give_up_after_max_attempts(self) -> None:
         port = FakeOrderPort(fill_plan=["1", "1", "1", "1"])
         config = ExecutionConfig(max_attempts=3, timeout_seconds=0.1)

@@ -42,7 +42,15 @@ class Tick:
 
 @dataclass(frozen=True)
 class Bar:
-    """一根 K 线（任意周期）。"""
+    """一根 K 线（任意周期）。
+
+    ``final`` 三态（F-82 INV-82-1）：
+    - ``True``：OHLCV 已定稿（历史/回测构造的默认值，也是实时发布端的终态）；
+    - ``False``：forming bar（未定稿，只能更新缓存/展示，不得驱动策略决策）；
+    - ``None``：实时 payload 缺失 final 字段（旧发布端/坏消息）——按 fail-closed
+      视为非终态，策略不决策并写观测事件。
+    默认 True 仅服务回测/历史构造；实时入口必须显式传入。
+    """
 
     symbol: str
     interval_minutes: int
@@ -55,6 +63,7 @@ class Bar:
     open_interest: Quantity = Quantity(ZERO)
     contract: str = ""  # 来源合约（多合约拼接数据；实时/min1 为空）——
     # 有默认值故置于无默认字段之后（dataclass 要求）
+    final: bool | None = True
 
     def __post_init__(self) -> None:
         if self.interval_minutes <= 0:

@@ -1012,9 +1012,13 @@ class TestCtpTradeGateway:
         assert order_row.status == "FILLED"
 
     async def test_order_insert_error_marks_rejected_projection(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """P1-7：OnRspOrderInsert/OnErrRtnOrderInsert 错误必须落 REJECTED。"""
+        """P1-7：OnRspOrderInsert/OnErrRtnOrderInsert 错误必须落 REJECTED。
+
+        B-009：柜台回调来源必须进日志，便于区分 OnRspOrderInsert /
+        OnErrRtnOrderInsert / OnRspError，同时不污染 reject_reason。
+        """
         _install_fake_mp(monkeypatch)
         _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
@@ -1024,18 +1028,22 @@ class TestCtpTradeGateway:
         try:
             order = gw.submit(_command())
             ref = gw._order_refs[order.order_id]  # noqa: SLF001
-            await gw._handle_report(  # noqa: SLF001
-                {
-                    "type": A.ORDER_ERROR,
-                    "source": "OnRspOrderInsert",
-                    "error_id": 31,
-                    "error_msg": "资金不足",
-                    "data": {"OrderRef": ref, "InstrumentID": "rb2601"},
-                }
-            )
+            with caplog.at_level("WARNING", logger=A.__name__):
+                await gw._handle_report(  # noqa: SLF001
+                    {
+                        "type": A.ORDER_ERROR,
+                        "source": "OnRspOrderInsert",
+                        "error_id": 31,
+                        "error_msg": "资金不足",
+                        "data": {"OrderRef": ref, "InstrumentID": "rb2601"},
+                    }
+                )
             assert order.status is OrderStatus.REJECTED
             assert records[-1]["status"] == "REJECTED"
             assert "资金不足" in str(records[-1]["reject_reason"])
+            assert "source=OnRspOrderInsert" in "\n".join(
+                record.getMessage() for record in caplog.records
+            )
         finally:
             await gw.stop()
 
@@ -1097,6 +1105,53 @@ class TestCtpTradeGateway:
                     "data": {"OrderRef": ref, "FrontID": 1, "SessionID": 2},
                 }
             )
+            assert order.status is OrderStatus.SUBMITTED
+            assert "撤单被拒绝" in str(records[-1]["reject_reason"])
+        finally:
+            await gw.stop()
+
+    @pytest.mark.parametrize("source", ["OnRspOrderAction", "OnErrRtnOrderAction"])
+    async def test_action_error_logs_callback_source(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        source: str,
+    ) -> None:
+        """B-009：ACTION_ERROR 的 source 必须进日志，区分两个撤单错误回调。
+
+        source 只用于诊断，不改变状态机：真拒单仍写 reject_reason。
+        """
+        _install_fake_mp(monkeypatch)
+        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        records: list[dict[str, Any]] = []
+        gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus(), record_sink=records.append)
+        await gw.start()
+        try:
+            order = gw.submit(_command())
+            ref = gw._order_refs[order.order_id]  # noqa: SLF001
+            gw._on_order(
+                {
+                    "OrderRef": ref,
+                    "FrontID": 1,
+                    "SessionID": 2,
+                    "OrderStatus": "2",
+                    "OrderSubmitStatus": "0",
+                    "StatusMsg": "",
+                }
+            )
+            with caplog.at_level("WARNING", logger=A.__name__):
+                await gw._handle_report(  # noqa: SLF001
+                    {
+                        "type": A.ACTION_ERROR,
+                        "source": source,
+                        "error_id": 42,
+                        "error_msg": "撤单被拒绝",
+                        "data": {"OrderRef": ref, "FrontID": 1, "SessionID": 2},
+                    }
+                )
+            messages = "\n".join(record.getMessage() for record in caplog.records)
+            assert f"source={source}" in messages
             assert order.status is OrderStatus.SUBMITTED
             assert "撤单被拒绝" in str(records[-1]["reject_reason"])
         finally:

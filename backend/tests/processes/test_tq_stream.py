@@ -1,0 +1,367 @@
+"""tq_stream 落盘与去重逻辑单测（F-88 / F-89）。"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from decimal import Decimal
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from futures_trading.processes.tq_stream import (
+    _bar_from_row,
+    _bar_payload,
+    _collect_persist_rows,
+    _is_new_bar,
+    _to_beijing,
+)
+
+
+def _row(close_oi: object = 12345.0) -> pd.Series:
+    """构造一根 TQSDK kline row（datetime 为 UTC 纳秒纪元）。"""
+    return pd.Series(
+        {
+            "datetime": pd.Timestamp("2026-10-22 09:00:00", tz="UTC").value,
+            "open": 3500.0,
+            "high": 3510.0,
+            "low": 3490.0,
+            "close": 3505.0,
+            "volume": 100.0,
+            "close_oi": close_oi,
+        }
+    )
+
+
+class TestPersistBarOpenInterest:
+    """F-88：落盘 Bar 的 OI 必须来自 close_oi，不能恒为 0。"""
+
+    def test_open_interest_comes_from_close_oi(self) -> None:
+        bar = _bar_from_row(_row(), "rb", 1, "rb2701")
+        # Bar 的 Price/Quantity 是 NewType（运行时为传入的字符串），按 Decimal 校验数值
+        assert Decimal(str(bar.open_interest)) == Decimal("12345")
+        assert Decimal(str(bar.open_interest)) > 0
+
+    def test_missing_or_nan_close_oi_falls_back_to_zero(self) -> None:
+        nan_bar = _bar_from_row(_row(float("nan")), "rb", 1, "rb2701")
+        none_bar = _bar_from_row(_row(None), "rb", 1, "rb2701")
+        assert Decimal(str(nan_bar.open_interest)) == Decimal("0")
+        assert Decimal(str(none_bar.open_interest)) == Decimal("0")
+
+    def test_persisted_parquet_has_positive_open_interest(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """写入路径抽查：落盘后的 Parquet 行 OI > 0（运行态抽查留给 test）。"""
+        from futures_trading.trading.infrastructure import parquet_store
+
+        monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
+        bar = _bar_from_row(_row(), "rb", 1, "rb2701")
+        parquet_store.append_bars([bar], "rb", "1m")
+
+        df = pd.read_parquet(tmp_path / "bars" / "1m" / "rb.parquet")
+        assert float(df.iloc[-1]["open_interest"]) > 0
+        assert float(df.iloc[-1]["open_interest"]) == 12345.0
+
+
+def _row_at(ts: str, close: float, close_oi: float = 12345.0) -> pd.Series:
+    """按指定 ts 构造 kline row（datetime 为 UTC 纳秒纪元）。"""
+    return pd.Series(
+        {
+            "datetime": pd.Timestamp(ts, tz="UTC").value,
+            "open": close - 5,
+            "high": close + 5,
+            "low": close - 10,
+            "close": close,
+            "volume": 100.0,
+            "close_oi": close_oi,
+        }
+    )
+
+
+def _kl(pairs: list[tuple[str, float]]) -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "datetime": pd.to_datetime([p[0] for p in pairs]),
+            "close": [p[1] for p in pairs],
+        }
+    )
+
+
+class TestFormingAndClosedBarDedup:
+    """F-89：forming bar 写入后，下一根完成 bar 不得被去重跳过。"""
+
+    def test_closed_bar_is_not_skipped_after_forming_bar(self) -> None:
+        last_closed: dict[tuple[str, str], str] = {}
+        last_forming: dict[tuple[str, str], str] = {}
+        key = ("rb", "1m")
+
+        # 1) 09:00（完成）+ 09:01（forming）：首轮落完成 09:00 + forming 09:01
+        kl = _kl([("2026-10-22 09:00", 3500.0), ("2026-10-22 09:01", 3501.0)])
+        rows = _collect_persist_rows(
+            kl,
+            force=True,
+            last_closed_ts=last_closed,
+            last_forming_ts=last_forming,
+            key=key,
+        )
+        assert [(str(r["datetime"]), final) for r, final in rows] == [
+            ("2026-10-22 09:00:00", True),
+            ("2026-10-22 09:01:00", False),
+        ]
+
+        # 2) 09:02 出现 → 09:01 完成（close 定稿为 3505）；必须再次落盘
+        kl = _kl(
+            [
+                ("2026-10-22 09:00", 3500.0),
+                ("2026-10-22 09:01", 3505.0),
+                ("2026-10-22 09:02", 3506.0),
+            ]
+        )
+        rows = _collect_persist_rows(
+            kl,
+            force=True,
+            last_closed_ts=last_closed,
+            last_forming_ts=last_forming,
+            key=key,
+        )
+        written = {str(r["datetime"]): r["close"] for r, _final in rows}
+        assert "2026-10-22 09:01:00" in written
+        assert written["2026-10-22 09:01:00"] == 3505.0
+        assert written["2026-10-22 09:02:00"] == 3506.0
+
+    def test_repeated_force_does_not_rewrite_same_bar(self) -> None:
+        last_closed: dict[tuple[str, str], str] = {}
+        last_forming: dict[tuple[str, str], str] = {}
+        key = ("rb", "1m")
+        kl = _kl([("2026-10-22 09:00", 3500.0), ("2026-10-22 09:01", 3501.0)])
+
+        assert len(
+            _collect_persist_rows(
+                kl,
+                force=True,
+                last_closed_ts=last_closed,
+                last_forming_ts=last_forming,
+                key=key,
+            )
+        ) == 2
+        assert (
+            _collect_persist_rows(
+                kl,
+                force=True,
+                last_closed_ts=last_closed,
+                last_forming_ts=last_forming,
+                key=key,
+            )
+            == []
+        )
+
+    def test_pause_resume_backfills_all_missed_closed_bars(self) -> None:
+        """pause 跨过多个 bar 周期：恢复后按水位补写全部完成 bar，无 ts 缺口。"""
+        last_closed: dict[tuple[str, str], str] = {}
+        last_forming: dict[tuple[str, str], str] = {}
+        key = ("rb", "1m")
+        last_closed[key] = str(pd.Timestamp("2026-10-22 09:02"))
+
+        # resume 后序列已推进到 09:05（完成）+ 09:06（forming）
+        kl = _kl(
+            [
+                ("2026-10-22 09:00", 3500.0),
+                ("2026-10-22 09:01", 3501.0),
+                ("2026-10-22 09:02", 3502.0),
+                ("2026-10-22 09:03", 3503.0),
+                ("2026-10-22 09:04", 3504.0),
+                ("2026-10-22 09:05", 3505.0),
+                ("2026-10-22 09:06", 3506.0),
+            ]
+        )
+        rows = _collect_persist_rows(
+            kl,
+            force=True,
+            last_closed_ts=last_closed,
+            last_forming_ts=last_forming,
+            key=key,
+        )
+        assert [str(r["datetime"]) for r, _final in rows] == [
+            "2026-10-22 09:03:00",
+            "2026-10-22 09:04:00",
+            "2026-10-22 09:05:00",
+            "2026-10-22 09:06:00",
+        ]
+        assert last_closed[key] == "2026-10-22 09:05:00"
+
+        # 下一轮无新完成 bar，不得重复写
+        assert (
+            _collect_persist_rows(
+                kl,
+                force=False,
+                last_closed_ts=last_closed,
+                last_forming_ts=last_forming,
+                key=key,
+            )
+            == []
+        )
+
+    def test_pause_resume_backfill_with_epoch_ns_datetime(self) -> None:
+        """tqsdk 真实格式（纳秒纪元 int）下补写同样按水位工作。"""
+        last_closed: dict[tuple[str, str], str] = {}
+        last_forming: dict[tuple[str, str], str] = {}
+        key = ("rb", "1m")
+
+        def ns(ts: str) -> int:
+            return int(pd.Timestamp(ts, tz="UTC").value)
+
+        last_closed[key] = str(ns("2026-10-22 09:02"))
+        kl = pd.DataFrame(
+            {
+                "datetime": [ns(f"2026-10-22 09:0{m}") for m in range(7)],
+                "close": [3500.0 + m for m in range(7)],
+            }
+        )
+        rows = _collect_persist_rows(
+            kl,
+            force=False,
+            last_closed_ts=last_closed,
+            last_forming_ts=last_forming,
+            key=key,
+        )
+        assert [r["close"] for r, _final in rows] == [3503.0, 3504.0, 3505.0]
+        assert last_closed[key] == str(ns("2026-10-22 09:05"))
+
+    def test_closed_bar_overwrites_forming_bar_in_parquet(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """forming 先落盘、完成 bar 后落盘：同 ts 只留最终 OHLCV。"""
+        from futures_trading.trading.infrastructure import parquet_store
+
+        monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
+        forming = _bar_from_row(_row_at("2026-10-22 09:01:00", 3501.0), "rb", 1, "rb2701")
+        closed = _bar_from_row(_row_at("2026-10-22 09:01:00", 3505.0), "rb", 1, "rb2701")
+        parquet_store.append_bars([forming], "rb", "1m")
+        parquet_store.append_bars([closed], "rb", "1m")
+
+        df = pd.read_parquet(tmp_path / "bars" / "1m" / "rb.parquet")
+        assert len(df) == 1
+        assert float(df.iloc[0]["close"]) == 3505.0
+
+    def test_closed_and_forming_use_independent_keys(self) -> None:
+        seen: dict[tuple[str, str], str] = {}
+        key = ("rb", "1m")
+        assert _is_new_bar(seen, key, "t1") is True
+        assert _is_new_bar(seen, key, "t1") is False
+        assert _is_new_bar(seen, key, "t2") is True
+
+
+class TestFinalSemantics:
+    """F-82 A1-2：完成 bar=final、forming=false、收盘末根有 final 兜底。"""
+
+    def test_bar_payload_carries_explicit_final(self) -> None:
+        row = _row_at("2026-10-22 09:00:00", 3500.0)
+        assert _bar_payload(row, "rb", 1, "rb2701", final=False)["final"] is False
+        assert _bar_payload(row, "rb", 1, "rb2701", final=True)["final"] is True
+
+    def test_closed_bar_is_final_and_forming_is_not(self) -> None:
+        last_closed: dict[tuple[str, str], str] = {}
+        last_forming: dict[tuple[str, str], str] = {}
+        last_final: dict[tuple[str, str], str] = {}
+        key = ("rb", "1m")
+        kl = _kl([("2026-10-22 09:00", 3500.0), ("2026-10-22 09:01", 3501.0)])
+        # bar 尚未到结束时刻 → 最后一根只能是 forming。
+        now = _to_beijing(kl["datetime"].iloc[-1]).to_pydatetime() + timedelta(seconds=30)
+
+        rows = _collect_persist_rows(
+            kl,
+            force=True,
+            last_closed_ts=last_closed,
+            last_forming_ts=last_forming,
+            key=key,
+            last_final_ts=last_final,
+            now=now,
+            minutes=1,
+        )
+
+        assert [(str(r["datetime"]), final) for r, final in rows] == [
+            ("2026-10-22 09:00:00", True),
+            ("2026-10-22 09:01:00", False),
+        ]
+
+    def test_closing_last_bar_gets_final_after_bar_end(self) -> None:
+        """收盘末根等不来下一根：过了 bar 结束时刻后 force 周期补发 final。"""
+        last_closed: dict[tuple[str, str], str] = {}
+        last_forming: dict[tuple[str, str], str] = {}
+        last_final: dict[tuple[str, str], str] = {}
+        key = ("rb", "1m")
+        kl = _kl([("2026-10-22 09:00", 3500.0), ("2026-10-22 09:01", 3501.0)])
+        now = _to_beijing(kl["datetime"].iloc[-1]).to_pydatetime() + timedelta(minutes=1)
+
+        rows = _collect_persist_rows(
+            kl,
+            force=True,
+            last_closed_ts=last_closed,
+            last_forming_ts=last_forming,
+            key=key,
+            last_final_ts=last_final,
+            now=now,
+            minutes=1,
+        )
+
+        assert [(str(r["datetime"]), final) for r, final in rows] == [
+            ("2026-10-22 09:00:00", True),
+            ("2026-10-22 09:01:00", True),
+        ]
+        # 同一根不得每个 30s 周期重复发 final。
+        assert (
+            _collect_persist_rows(
+                kl,
+                force=True,
+                last_closed_ts=last_closed,
+                last_forming_ts=last_forming,
+                key=key,
+                last_final_ts=last_final,
+                now=now,
+                minutes=1,
+            )
+            == []
+        )
+
+    def test_next_closed_bar_still_emitted_after_final_fallback(self) -> None:
+        """兜底 final 后 tqsdk 推来下一根：上一根走完成 bar 路径再次 final（内容相同）。"""
+        last_closed: dict[tuple[str, str], str] = {}
+        last_forming: dict[tuple[str, str], str] = {}
+        last_final: dict[tuple[str, str], str] = {}
+        key = ("rb", "1m")
+        kl = _kl([("2026-10-22 09:00", 3500.0), ("2026-10-22 09:01", 3501.0)])
+        now = _to_beijing(kl["datetime"].iloc[-1]).to_pydatetime() + timedelta(minutes=1)
+        _collect_persist_rows(
+            kl,
+            force=True,
+            last_closed_ts=last_closed,
+            last_forming_ts=last_forming,
+            key=key,
+            last_final_ts=last_final,
+            now=now,
+            minutes=1,
+        )
+
+        kl2 = _kl(
+            [
+                ("2026-10-22 09:00", 3500.0),
+                ("2026-10-22 09:01", 3501.0),
+                ("2026-10-22 09:02", 3502.0),
+            ]
+        )
+        rows = _collect_persist_rows(
+            kl2,
+            force=True,
+            last_closed_ts=last_closed,
+            last_forming_ts=last_forming,
+            key=key,
+            last_final_ts=last_final,
+            # 09:02 的 bar 结束于 09:03，now 停在 09:02:30 → 仍为 forming。
+            now=now + timedelta(seconds=30),
+            minutes=1,
+        )
+        assert [(str(r["datetime"]), final) for r, final in rows] == [
+            ("2026-10-22 09:01:00", True),
+            ("2026-10-22 09:02:00", False),
+        ]
+

@@ -14,8 +14,11 @@ from sqlalchemy import select
 
 from futures_trading.trading.application import order_projection as projection_module
 from futures_trading.trading.application.order_projection import (
+    RESERVATION_REASON,
+    claim_order_idempotency,
     persist_order_record,
     refresh_order_fill,
+    reject_order_reservation,
     upsert_order,
 )
 from futures_trading.trading.infrastructure.persistence import models
@@ -210,3 +213,116 @@ async def test_persist_order_record_contains_integrity_error(
 
     monkeypatch.setattr(projection_module, "upsert_order", boom)
     assert await persist_order_record(_record()) == 0
+
+
+async def test_idempotency_reservation_merges_with_submit_projection(
+    db: Database,
+) -> None:
+    """F-82 A1-4：占位行与后续提交投影（同 order_id）合并为同一行。"""
+    record = _record(order_ref=None, front_id=None, session_id=None)
+    assert await claim_order_idempotency(record) is True
+
+    # 提交投影沿用 adapters.submit 的 order_id（= instance-key）→ upsert 占位行。
+    await persist_order_record(
+        {**record, "order_ref": "101", "status": "SUBMITTED"}
+    )
+    async with db.session() as session:
+        rows = (await session.execute(select(models.Order))).scalars().all()
+        assert len(rows) == 1
+        assert rows[0].order_id == "ord-proj-1"
+        assert rows[0].idempotency_key == "ctp:ord-proj-1"
+        assert rows[0].order_ref == "101"
+        assert rows[0].status == "SUBMITTED"
+
+
+async def test_idempotency_reservation_rejects_duplicate_key_and_observes(
+    db: Database,
+) -> None:
+    """F-82 A1-4：同 key 第二次占位返回 False，且写风险事件 + 审计。"""
+    record = _record()
+    assert await claim_order_idempotency(record) is True
+    assert await claim_order_idempotency(record) is False
+
+    async with db.session() as session:
+        orders = (await session.execute(select(models.Order))).scalars().all()
+        assert len(orders) == 1  # 重复指令不得新增订单行
+        risk = (
+            await session.execute(
+                select(models.RiskEvent).where(
+                    models.RiskEvent.rule == projection_module.DUPLICATE_ORDER_RULE
+                )
+            )
+        ).scalars().all()
+        assert len(risk) == 1
+        audit = (
+            await session.execute(
+                select(models.AuditLog).where(
+                    models.AuditLog.action
+                    == projection_module.DUPLICATE_ORDER_AUDIT_ACTION
+                )
+            )
+        ).scalars().all()
+        assert len(audit) == 1
+
+
+async def test_reject_order_reservation_sets_terminal_state_only_before_submit(
+    db: Database,
+) -> None:
+    """F-82 严重级：未下发柜台才置 REJECTED；已提交订单绝不能被误置。"""
+    pending = {
+        **_record(order_id="ord-res-pending", idempotency_key="key-res-pending"),
+        # 生产占位记录不携带三件套（尚未下发柜台）。
+        "order_ref": None,
+        "front_id": None,
+        "session_id": None,
+        "reject_reason": RESERVATION_REASON,
+    }
+    assert await claim_order_idempotency(pending) is True
+    async with db.session() as session:
+        before = (
+            await session.execute(
+                select(models.Order).where(models.Order.order_id == "ord-res-pending")
+            )
+        ).scalar_one()
+    assert (before.status, before.reject_reason, before.order_ref) == (
+        "PENDING",
+        RESERVATION_REASON,
+        None,
+    )
+    assert await reject_order_reservation("ord-res-pending", "router refused") is True
+    async with db.session() as session:
+        row = (
+            await session.execute(
+                select(models.Order).where(models.Order.order_id == "ord-res-pending")
+            )
+        ).scalar_one()
+    assert row.status == "REJECTED"
+    assert str(row.reject_reason).startswith(
+        projection_module.RESERVATION_REJECTED_PREFIX
+    )
+
+    submitted = {
+        **_record(order_id="ord-res-submitted", idempotency_key="key-res-submitted"),
+        "order_ref": None,
+        "front_id": None,
+        "session_id": None,
+        "reject_reason": RESERVATION_REASON,
+    }
+    assert await claim_order_idempotency(submitted) is True
+    # 提交投影补上 order_ref（已交柜台）
+    await persist_order_record(
+        {**submitted, "order_ref": "101", "status": "SUBMITTED"}
+    )
+    assert await reject_order_reservation("ord-res-submitted", "late error") is False
+    async with db.session() as session:
+        row = (
+            await session.execute(
+                select(models.Order).where(
+                    models.Order.order_id == "ord-res-submitted"
+                )
+            )
+        ).scalar_one()
+    assert row.status == "SUBMITTED"
+    assert row.order_ref == "101"
+
+

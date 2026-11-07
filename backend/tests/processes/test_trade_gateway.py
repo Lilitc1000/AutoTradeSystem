@@ -25,17 +25,22 @@ from futures_trading.processes.trade_gateway import (
     _consume_orders,
     _ensure_not_locked,
     _payload_to_command,
+    _reject_order,
+    _reserve_order,
     _ScopedBus,
 )
 from futures_trading.trading.application import account_service as account_service_module
 from futures_trading.trading.application import broker_sync as broker_sync_module
 from futures_trading.trading.application import fill_writer as fill_writer_module
 from futures_trading.trading.application import lock_guard
+from futures_trading.trading.application import order_projection as order_projection_module
 from futures_trading.trading.application import protective_order_service as po_service
 from futures_trading.trading.application import settlement as settlement_module
 from futures_trading.trading.application.dtos import OrderCommand, Tick
 from futures_trading.trading.application.fill_writer import FillWriter
 from futures_trading.trading.application.lock_guard import LockedPositionError
+from futures_trading.trading.application.order_projection import RESERVATION_REASON
+from futures_trading.trading.application.reconciliation import compare_orders
 from futures_trading.trading.domain.model.order import Direction, Offset, PriceType
 from futures_trading.trading.infrastructure.ctp import adapters as adapters_module
 from futures_trading.trading.infrastructure.messaging.bus_order_port import command_to_payload
@@ -172,6 +177,20 @@ def test_payload_defaults_and_symbol_fallback() -> None:
     assert command.offset is Offset.OPEN
     assert command.price_type is PriceType.LIMIT
     assert command.limit_price is None
+
+
+def test_payload_idempotency_key_mismatch_is_rejected() -> None:
+    """F-82：发送端与接收端计算的幂等键不一致 = 协议错误，fail-closed 丢弃。"""
+    with pytest.raises(ValueError, match="idempotency_key"):
+        _payload_to_command({**PAYLOAD, "idempotency_key": "forged-key"})
+
+
+def test_payload_accepts_matching_idempotency_key() -> None:
+    command = _payload_to_command(PAYLOAD)
+    restored = _payload_to_command(
+        {**PAYLOAD, "idempotency_key": command.idempotency_key}
+    )
+    assert restored.idempotency_key == command.idempotency_key
 
 
 def test_command_payload_roundtrip_preserves_protective_fields() -> None:
@@ -379,6 +398,180 @@ async def test_dry_run_does_not_execute() -> None:
     bus = FakeBus([("trade.order", PAYLOAD)])
     await _consume_orders(None, bus, __import__("logging").getLogger("test"), dry_run=True)
     assert bus.published == []
+
+
+async def test_idempotent_duplicate_order_is_suppressed_without_submit(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F-82 A1-82-05：同 key 第二笔不下柜台 + ERROR 回执 + 风险事件/审计。"""
+    monkeypatch.setattr(order_projection_module, "database", db)
+    executor = FakeExecutor()
+    bus = FakeBus([("trade.order", PAYLOAD), ("trade.order", PAYLOAD)])
+    logger = __import__("logging").getLogger("test")
+
+    await _consume_orders(executor, bus, logger, reserve=_reserve_order)
+
+    assert len(executor.calls) == 1  # 第二笔被出口抑制
+    errors = [
+        payload
+        for channel, payload in bus.published
+        if channel == "trade.order.status" and payload.get("status") == "ERROR"
+    ]
+    assert len(errors) == 1
+    assert str(errors[0]["msg"]).startswith("DUPLICATE_ORDER:")
+    assert errors[0]["idempotency_key"] == _payload_to_command(PAYLOAD).idempotency_key
+
+    async with db.session() as session:
+        order_count = (
+            await session.execute(select(func.count()).select_from(models.Order))
+        ).scalar_one()
+        assert order_count == 1
+        risk_count = (
+            await session.execute(
+                select(func.count())
+                .select_from(models.RiskEvent)
+                .where(models.RiskEvent.rule == order_projection_module.DUPLICATE_ORDER_RULE)
+            )
+        ).scalar_one()
+        assert risk_count == 1
+        audit_count = (
+            await session.execute(
+                select(func.count())
+                .select_from(models.AuditLog)
+                .where(
+                    models.AuditLog.action
+                    == order_projection_module.DUPLICATE_ORDER_AUDIT_ACTION
+                )
+            )
+        ).scalar_one()
+        assert audit_count == 1
+
+
+async def test_idempotency_store_unavailable_rejects_order() -> None:
+    """F-82：DB 不可用时拒绝报单（fail-closed），不得先下柜台再补记。"""
+    executor = FakeExecutor()
+
+    async def failing_reserve(command: OrderCommand) -> bool:  # noqa: ARG001 - 协议签名
+        raise RuntimeError("db down")
+
+    bus = FakeBus([("trade.order", PAYLOAD)])
+    await _consume_orders(
+        executor, bus, __import__("logging").getLogger("test"), reserve=failing_reserve
+    )
+
+    assert executor.calls == []
+    assert bus.published[0][1]["status"] == "ERROR"
+    assert str(bus.published[0][1]["msg"]).startswith("IDEMPOTENCY_STORE_UNAVAILABLE:")
+
+
+async def _local_order_dicts(db: Any) -> list[dict[str, Any]]:
+    async with db.session() as session:
+        rows = (await session.execute(select(models.Order))).scalars().all()
+    return [
+        {
+            "order_id": row.order_id,
+            "contract": row.contract,
+            "status": row.status,
+            "quantity": str(row.quantity),
+            "filled_quantity": str(row.filled_quantity),
+            "order_ref": row.order_ref,
+            "front_id": row.front_id,
+            "session_id": row.session_id,
+            "reject_reason": row.reject_reason,
+        }
+        for row in rows
+    ]
+
+
+async def test_idempotency_reservation_rejected_when_executor_raises(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F-82 严重级：未下发柜台即失败 → 占位行 REJECTED，对账不再被阻断。"""
+    monkeypatch.setattr(order_projection_module, "database", db)
+    executor = FakeExecutor(raise_error=True)
+    bus = FakeBus([("trade.order", PAYLOAD), ("trade.order", PAYLOAD)])
+
+    await _consume_orders(
+        executor,
+        bus,
+        __import__("logging").getLogger("test"),
+        reserve=_reserve_order,
+        reject=_reject_order,
+    )
+
+    # 第一笔执行异常、第二笔被同 key 占位抑制（仍未下发柜台）
+    assert len(executor.calls) == 1
+    async with db.session() as session:
+        row = (await session.execute(select(models.Order))).scalars().one()
+    assert row.status == "REJECTED"
+    assert str(row.reject_reason).startswith(
+        order_projection_module.RESERVATION_REJECTED_PREFIX
+    )
+    # 对账不得因占位行缺 OrderRef 而永久失败
+    assert compare_orders(await _local_order_dicts(db), []) == ()
+    messages = [payload for _channel, payload in bus.published]
+    assert any(str(item.get("msg", "")).startswith("DUPLICATE_ORDER:") for item in messages)
+
+
+async def test_idempotency_reservation_rejected_on_router_refusal(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F-82 严重级：Router 前置拒绝（未连接/对账失败/账号停用）同样置终态。"""
+    monkeypatch.setattr(order_projection_module, "database", db)
+
+    async def no_prepare(_symbol: str) -> None:
+        return None
+
+    router = _AccountRouter({}, no_prepare)
+    bus = FakeBus([("trade.order", PAYLOAD)])
+
+    await _consume_orders(
+        router,
+        bus,
+        __import__("logging").getLogger("test"),
+        reserve=_reserve_order,
+        reject=_reject_order,
+    )
+
+    async with db.session() as session:
+        row = (await session.execute(select(models.Order))).scalars().one()
+    assert row.status == "REJECTED"
+    assert str(row.reject_reason).startswith(
+        order_projection_module.RESERVATION_REJECTED_PREFIX
+    )
+    assert compare_orders(await _local_order_dicts(db), []) == ()
+
+
+class _SubmittedErrorExecutor(FakeExecutor):
+    """模拟“已交给 OrderPort、执行期异常”：不得把占位行误置为废单。"""
+
+    def has_submitted(self, _idempotency_key: str) -> bool:
+        return True
+
+
+async def test_submitted_order_exception_keeps_pending_and_reconcile_ok(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F-82：已提交柜台的异常保留 PENDING；对账按占位标记跳过、不阻断账号。"""
+    monkeypatch.setattr(order_projection_module, "database", db)
+    executor = _SubmittedErrorExecutor(raise_error=True)
+    bus = FakeBus([("trade.order", PAYLOAD)])
+
+    await _consume_orders(
+        executor,
+        bus,
+        __import__("logging").getLogger("test"),
+        reserve=_reserve_order,
+        reject=_reject_order,
+    )
+
+    async with db.session() as session:
+        row = (await session.execute(select(models.Order))).scalars().one()
+    assert row.status == "PENDING"
+    assert row.reject_reason == RESERVATION_REASON
+    assert compare_orders(await _local_order_dicts(db), []) == ()
+
+
 
 
 class _RouterSession:
@@ -1628,6 +1821,13 @@ async def test_order_consumer_starts_before_ctp_connect(
     monkeypatch.setattr(gateway, "_ensure_symbol", no_prepare)
     monkeypatch.setattr(gateway, "_refresh_session_orders", no_refresh)
     monkeypatch.setattr(tg_module, "_ensure_not_locked", no_lock)
+
+    # F-82：本用例验证"消费者先于 CTP 连接启动"，不建真实 PG 账号；
+    # 出口幂等占位用测试替身放行（占位失败路径由 idempot 专用用例覆盖）。
+    async def allow_reserve(_command: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(tg_module, "_reserve_order", allow_reserve)
     monkeypatch.setattr(tg_module, "MessageBus", _LiveBus)
 
     original_consume = tg_module._consume_orders

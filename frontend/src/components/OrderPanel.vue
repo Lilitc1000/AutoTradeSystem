@@ -1,7 +1,8 @@
 <script setup lang="ts">
-/** 下单面板（P1）：对价/挂价/市价/最新价 + 数量器 + 买多/卖空/平仓。
+/** 下单面板（P1）：对价/挂价/市价/最新价 + 数量器 + 买多/卖空/平多/平空。
  *  价型解析与 payload 构造在 lib/order.ts（纯函数，单测覆盖）。
- *  平仓走后端自动拆分（先开先平）——UI 不暴露今夕概念。
+ *  平仓走后端自动拆分（先开先平）——UI 不暴露今夕概念；
+ *  平多/平空是两条独立路径；仅 BROKER 权威快照时按对应方向可平量禁用与限量（F-01/W3-05）。
  */
 import { computed, ref, watch } from "vue";
 import { NAlert, NButton, NCard, NDialog, NInputNumber, NTag } from "naive-ui";
@@ -10,10 +11,12 @@ import type { QuoteSnapshot } from "../api/market";
 import type { Position } from "../api/types";
 import { placeManualOrder } from "../api/manual_order";
 import {
+  ORDER_ACTION_LABELS,
   PRICE_TYPE_LABELS,
   buildOrderPayload,
   closeableOf,
   fmt,
+  isBuyAction,
   resolveOpponentPrice,
   topOfBook,
   validateOrder,
@@ -73,11 +76,18 @@ watch(
 
 const closeable = computed(() => closeableOf(props.positions, props.contract));
 
-/** 当前价型下将发出的价格（展示用）。 */
-const displayPrice = computed(() => {
+/** 可用于平仓限制的可平量：仅柜台权威快照（BROKER 且刷新未失败）。
+ *  LOCAL/接口失败时返回 null——不得用本地投影禁用或截断平仓，交后端 409 兜底（W3-05）。 */
+const brokerCloseable = computed<{ long: number; short: number } | null>(() => {
+  if (props.positionSource !== "BROKER" || props.positionsError) return null;
+  return closeable.value;
+});
+
+/** 当前价型下按动作方向取价（平多卖出→买一，平空买入→卖一）。 */
+function _orderPrice(action: OrderAction): number | null {
   switch (priceType.value) {
     case "OPPONENT":
-      return resolveOpponentPrice(props.quote, true); // 展示卖一（买多视角）
+      return resolveOpponentPrice(props.quote, isBuyAction(action));
     case "LIMIT":
       return manualPrice.value;
     case "LAST":
@@ -85,17 +95,48 @@ const displayPrice = computed(() => {
     default:
       return null; // 市价
   }
-});
+}
+
+/** 面板委托价展示（买多视角）。 */
+const displayPrice = computed(() => _orderPrice("OPEN_LONG"));
+
+/** 平仓方向的可平量边界；非柜台权威快照或开仓返回 null（不做前端限制）。 */
+function _closeableLimit(action: OrderAction): number | null {
+  if (brokerCloseable.value === null) return null;
+  if (action === "CLOSE_LONG") return brokerCloseable.value.long;
+  if (action === "CLOSE_SHORT") return brokerCloseable.value.short;
+  return null;
+}
+
+/** 平仓数量不得超过对应方向可平量；返回是否仍可提交。
+ *  开仓/非 BROKER 不限额；可平量为 0 时按钮已禁用，这里兜底防 Enter/程序化调用。 */
+function _applyCloseLimit(action: OrderAction): boolean {
+  const limit = _closeableLimit(action);
+  if (limit === null) return true;
+  if (limit <= 0) return false;
+  if (quantity.value > limit) quantity.value = limit;
+  return true;
+}
+
+/** 平仓按钮提示：仅 BROKER 快照展示“柜台可平”，其余交后端校验。 */
+function _closeTitle(action: OrderAction): string {
+  const label = ORDER_ACTION_LABELS[action];
+  const direction = action === "CLOSE_LONG" ? "卖出报单 direction=SHORT" : "买入报单 direction=LONG";
+  const limit = _closeableLimit(action);
+  return limit === null
+    ? `${label}（${direction}）；无可信柜台可平量，提交后以柜台校验为准`
+    : `${label}（${direction}）；柜台可平 ${limit} 手`;
+}
 
 function _summary(action: OrderAction): string {
-  const actionLabel = action === "OPEN_LONG" ? "买多" : action === "OPEN_SHORT" ? "卖空" : "平仓";
+  const rawPrice = _orderPrice(action);
   const price =
     priceType.value === "MARKET"
       ? "市价（对手价追单）"
-      : displayPrice.value !== null
-        ? fmt(displayPrice.value)
+      : rawPrice !== null
+        ? fmt(rawPrice)
         : "--";
-  return `${props.contract} ${actionLabel} ${quantity.value} 手 @ ${price}（${PRICE_TYPE_LABELS[priceType.value]}）`;
+  return `${props.contract} ${ORDER_ACTION_LABELS[action]} ${quantity.value} 手 @ ${price}（${PRICE_TYPE_LABELS[priceType.value]}）`;
 }
 
 function _submit(action: OrderAction) {
@@ -103,6 +144,8 @@ function _submit(action: OrderAction) {
     errorMsg.value = "未激活交易账号，无法下单；请先在交易账号页激活";
     return;
   }
+  if (submitting.value) return;
+  if (!_applyCloseLimit(action)) return;
   const validation = validateOrder({
     action,
     quantity: quantity.value,
@@ -121,9 +164,13 @@ function _submit(action: OrderAction) {
 }
 
 async function _confirm() {
-  if (!pending.value) return;
+  if (!pending.value || submitting.value) return;
   if (!props.accountActive) {
     errorMsg.value = "未激活交易账号，无法下单；请先在交易账号页激活";
+    pending.value = null;
+    return;
+  }
+  if (!_applyCloseLimit(pending.value.action)) {
     pending.value = null;
     return;
   }
@@ -261,11 +308,21 @@ function _adjust(delta: number) {
       <button class="op-btn op-sell" :disabled="submitting || !accountActive" @click="_submit('OPEN_SHORT')">卖空</button>
       <button
         class="op-btn op-close"
-        :disabled="submitting || !accountActive"
-        title="平多（报单 direction=SHORT）；可平量以后端柜台快照为准，快照不可用/不足时展示后端 409"
-        @click="_submit('CLOSE')"
+        :disabled="submitting || !accountActive || (brokerCloseable !== null && brokerCloseable.long <= 0)"
+        :title="_closeTitle('CLOSE_LONG')"
+        data-testid="order-close-long"
+        @click="_submit('CLOSE_LONG')"
       >
-        平仓
+        平多
+      </button>
+      <button
+        class="op-btn op-close"
+        :disabled="submitting || !accountActive || (brokerCloseable !== null && brokerCloseable.short <= 0)"
+        :title="_closeTitle('CLOSE_SHORT')"
+        data-testid="order-close-short"
+        @click="_submit('CLOSE_SHORT')"
+      >
+        平空
       </button>
     </div>
 
@@ -273,7 +330,7 @@ function _adjust(delta: number) {
       v-if="pending"
       :show="!!pending"
       preset="dialog"
-      title="下单确认"
+      :title="pending ? `${ORDER_ACTION_LABELS[pending.action]}确认` : '下单确认'"
       :content="pending.summary"
       positive-text="确认提交"
       negative-text="取消"
@@ -384,7 +441,6 @@ function _adjust(delta: number) {
   background: var(--down);
 }
 .op-close {
-  grid-column: span 2;
   background: var(--bg-surface-2);
   color: var(--text-primary);
   border: 1px solid var(--border-strong);

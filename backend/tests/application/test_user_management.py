@@ -7,7 +7,12 @@ from sqlalchemy import select
 
 from futures_trading.common.errors import ValidationError
 from futures_trading.common.security import hash_password, verify_password
-from futures_trading.trading.application import quota_service, strategy_service, user_service
+from futures_trading.trading.application import (
+    pending_signal_service,
+    quota_service,
+    strategy_service,
+    user_service,
+)
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     AuditLog,
@@ -34,6 +39,8 @@ async def services(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     monkeypatch.setattr(user_service, "database", db)
     monkeypatch.setattr(quota_service, "database", db)
     monkeypatch.setattr(strategy_service, "database", db)
+    # 用户禁用/撤销实盘会联动取消 PENDING，必须一起指向测试库。
+    monkeypatch.setattr(pending_signal_service, "database", db)
     return db
 
 

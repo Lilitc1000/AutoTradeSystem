@@ -7,8 +7,12 @@
 - stop: 优雅退出
 
 输出：
-- ready / event: orders、logs、outcomes、state、last_bar_ts、daily_pnl
+- ready / event: orders、logs、outcomes、state、last_bar_ts、daily_pnl、
+  pending_ops（PENDING create/transition，父进程先落库后 publish）
 - error: 初始化或运行异常
+
+init 额外字段：pending（父进程从 DB 加载的 ACTIVE PENDING 镜像）与
+gap_limits（品种级跳空阈值）。沙箱无 DB，PENDING 的权威状态由父进程写。
 
 用户 print 会被捕获成日志；真实 fd1 只供协议，避免用户输出破坏 JSONL。
 """
@@ -86,6 +90,7 @@ def _outcome_payload(outcome: Any) -> dict[str, Any]:
         "lots": outcome.lots,
         "binding_layer": outcome.binding_layer,
         "order_id": outcome.order_id,
+        "atr_source": outcome.atr_source,
         "ts": outcome.signal.ts.isoformat(),
     }
 
@@ -109,7 +114,10 @@ def _event(runtime: StrategyRuntime, outcomes: list[Any], kind: str = "event") -
             "orders": [command_to_payload(command) for command in runtime.drain_orders()],
             "logs": logs,
             "outcomes": [_outcome_payload(outcome) for outcome in outcomes],
-            "state": _jsonable(runtime.state),
+            # F-82：水位随 state 持久化；用户 state 覆盖不影响保留键。
+            "state": _jsonable(runtime.export_state()),
+            "observations": runtime.drain_observations(),
+            "pending_ops": runtime.drain_pending_ops(),
             "last_bar_ts": runtime.last_bar_ts.isoformat() if runtime.last_bar_ts else None,
             "daily_pnl": str(runtime.instance.daily_pnl),
         }
@@ -139,6 +147,11 @@ def main() -> None:
             daily_pnl=Decimal(str(init.get("daily_pnl", "0"))),
             state=dict(init.get("state") or {}),
             recovering=bool(init.get("recovering", False)),
+            pending=list(init.get("pending") or []),
+            gap_limits=dict(init.get("gap_limits") or {}),
+            runtime_account_id=(
+                int(init["account_id"]) if init.get("account_id") is not None else None
+            ),
         )
         bars: dict[tuple[str, int], list[Bar]] = {}
         for item in init.get("bars") or []:
@@ -168,7 +181,9 @@ def main() -> None:
                 "orders": [command_to_payload(command) for command in runtime.drain_orders()],
                 "logs": logs,
                 "outcomes": [_outcome_payload(outcome) for outcome in outcomes],
-                "state": _jsonable(runtime.state),
+                "state": _jsonable(runtime.export_state()),
+                "observations": runtime.drain_observations(),
+                "pending_ops": runtime.drain_pending_ops(),
                 "last_bar_ts": runtime.last_bar_ts.isoformat() if runtime.last_bar_ts else None,
                 "daily_pnl": str(runtime.instance.daily_pnl),
             }

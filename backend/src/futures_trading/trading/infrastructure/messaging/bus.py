@@ -1,7 +1,14 @@
 """消息总线：进程间通信（Redis Pub/Sub）。
 
 协议（JSON payload）：
-- md.bar.{symbol}    Bar（K 线，聚合完成才广播）
+- md.bar.{symbol}    Bar（K 线）。payload 必须携带 `final: bool`：
+  - `final=true` 表示该 ts 的 OHLCV 已定稿，策略据此决策；
+  - `final=false` 表示 forming bar，只允许更新缓存/展示，不得驱动策略；
+  - 缺字段视为非终态（fail-closed）：消费侧不决策并写
+    `BAR_SCHEMA_MISSING_FINAL` 观测事件。
+  合法重复边界：同 ts 可多次 forming；forming 后 final 触发且仅触发一次决策；
+  final 重发内容相同时由消费侧去重吞掉，内容不同则保留首个决策并写
+  `BAR_FINAL_CONFLICT` 风险事件（不得二次决策）。
 - md.tick.{symbol}   Tick（原始行情，P1 含五档/OHLC/昨收）
 - trade.order        OrderCommand（strategy_core → trade_gateway）
 - trade.order.cancel 撤单请求（api_dashboard → trade_gateway；W1-06）

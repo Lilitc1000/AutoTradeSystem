@@ -26,6 +26,7 @@ from ..infrastructure.persistence.models import (
     StrategyVersion,
     Trade,
 )
+from .pending_signal_service import CANCEL_INSTANCE_STOPPED, cancel_pending_for_instance
 from .projections import project_trades
 from .quota_service import (
     ensure_instance_create,
@@ -309,7 +310,13 @@ async def stop_instance(
         instance.status = "STOPPED"
         instance.updated_at = datetime.now(UTC)
         await record_audit("strategy.stop", actor_name, {"instance_id": instance_id})
-        return _instance_brief(instance)
+        brief = _instance_brief(instance)
+    # F-82 A1-6c / INV-82-12：主动停止必须取消该实例 ACTIVE PENDING，
+    # 否则重新 start 后旧意图会在无用户授权的情况下被恢复执行。
+    await cancel_pending_for_instance(
+        instance_id, reason=CANCEL_INSTANCE_STOPPED, actor=actor_name
+    )
+    return brief
 
 
 async def get_active_instances() -> list[dict[str, Any]]:
@@ -473,6 +480,12 @@ async def set_instance_status(instance_id: str, status: str, error: str | None =
         instance.status = status
         instance.last_error = error
         instance.updated_at = datetime.now(UTC)
+    # F-82 A1-6c / INV-82-12：任何 STOPPED 终态（账号切换/无激活账号/日切
+    # 歧义）统一取消 ACTIVE PENDING；RECOVERING 不取消（崩溃恢复保留意图）。
+    if status.upper() == "STOPPED":
+        await cancel_pending_for_instance(
+            instance_id, reason=CANCEL_INSTANCE_STOPPED, actor="system"
+        )
 
 
 async def log_message(

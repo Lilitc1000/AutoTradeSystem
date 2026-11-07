@@ -70,8 +70,11 @@ def _snapshot(field: Any, fields: tuple[str, ...] = _FIELDS) -> dict[str, Any]:
     """行情/回报字段 → 纯 Python 字典（可 pickle，供跨进程队列传输）。
 
     显式取值而非通用反射：通用转换会带回 SwigPyObject（无法 pickle）。
+    field 允许为 None（如 OnRspError 没有关联请求字段），返回空快照而不是崩溃。
     """
     out: dict[str, Any] = {}
+    if field is None:
+        return out
     for name in fields:
         value = getattr(field, name, None)
         if value is None:
@@ -120,6 +123,21 @@ _ORDER_INPUT_FIELDS = (
     "LimitPrice",
     "VolumeTotalOriginal",
     "RequestID",
+    # B-009 诊断：TTS 1009 无法仅凭 OrderRef/合约定位问题，错误快照必须
+    # 同时带交易所/报单类型/开平条件等实际提交字段（只扩快照，不改发单）。
+    "ExchangeID",
+    "BrokerID",
+    "InvestorID",
+    "UserID",
+    "CombHedgeFlag",
+    "OrderPriceType",
+    "TimeCondition",
+    "VolumeCondition",
+    "MinVolume",
+    "ContingentCondition",
+    "ForceCloseReason",
+    "IPAddress",
+    "MacAddress",
 )
 _ACTION_FIELDS = (
     "OrderRef",
@@ -349,6 +367,19 @@ def _run_td(
 
         def OnErrRtnOrderAction(self, pOrderAction: Any, pRspInfo: Any) -> None:
             _put_reject(ACTION_ERROR, pOrderAction, _ACTION_FIELDS, pRspInfo, "OnErrRtnOrderAction")
+
+        def OnRspError(self, pRspInfo: Any, nRequestID: int, bIsLast: bool) -> None:
+            """通用错误响应：CTP 在请求参数非法等场景只走此回调，不得静默丢弃。
+
+            B-009 诊断：把来源与错误码写入既有 order_error 通道。该回调没有
+            关联请求字段（field=None），父进程按 OrderRef 匹配不到订单时只告警，
+            不会推动订单状态机。pRspInfo 缺失/ErrorID=0 时无可传递信息，记 warning。
+            """
+            error_id = int(getattr(pRspInfo, "ErrorID", 0) or 0)
+            if pRspInfo is None or error_id == 0:
+                logger.warning("[ctp-worker-td] OnRspError 无错误码 request_id=%s", nRequestID)
+                return
+            _put_reject(ORDER_ERROR, None, _ORDER_INPUT_FIELDS, pRspInfo, "OnRspError")
 
         def OnRspQryTradingAccount(self, pAccount: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool) -> None:
             if _put_query_error(pRspInfo, nRequestID):

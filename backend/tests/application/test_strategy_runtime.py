@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -11,7 +12,12 @@ from futures_trading.common.types import Money
 from futures_trading.trading.application import strategy_service
 from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.application.projections import trading_day_start
-from futures_trading.trading.application.strategy_runtime import StrategyRuntime
+from futures_trading.trading.application.strategy_runtime import (
+    RISK_BAR_FINAL_CONFLICT,
+    RISK_BAR_MISSING_FINAL,
+    WATERMARK_STATE_KEY,
+    StrategyRuntime,
+)
 from futures_trading.trading.domain.model.order import Offset
 from futures_trading.trading.domain.model.signal import Direction
 from futures_trading.trading.infrastructure.persistence import models
@@ -54,7 +60,13 @@ def _bar(close: str = "3500", contract: str = "rb2510") -> Bar:
     return _bar_at(datetime(2026, 1, 5, 9, tzinfo=UTC), close, contract)
 
 
-def _runtime(code: str, mode: str = "SHADOW") -> StrategyRuntime:
+def _runtime(
+    code: str,
+    mode: str = "SHADOW",
+    *,
+    state: dict | None = None,
+    recovering: bool = False,
+) -> StrategyRuntime:
     return StrategyRuntime(
         instance_id="si-test",
         strategy_code=code,
@@ -64,7 +76,8 @@ def _runtime(code: str, mode: str = "SHADOW") -> StrategyRuntime:
         capital_slice=Decimal("1000000"),
         slice_peak=Decimal("1000000"),
         daily_pnl=Decimal("0"),
-        state={},
+        state=state or {},
+        recovering=recovering,
     )
 
 
@@ -167,6 +180,86 @@ class TestRecovery:
         outcomes = runtime.recover()
         assert outcomes == []
         assert runtime.drain_orders() == []
+
+    def test_recover_does_not_replay_already_decided_bar(self) -> None:
+        """F-82：重启 recover 不得对水位内的最后一根 bar 再次调用策略。"""
+        runtime = _runtime(CLOSE_CODE, mode="SIM")
+        runtime.preload({("rb", 15): [_bar()]})
+        runtime.restore_positions(
+            [
+                {
+                    "symbol": "rb",
+                    "contract": "rb2510",
+                    "direction": "LONG",
+                    "quantity": "1",
+                    "avg_price": "3450",
+                    "today_quantity": "1",
+                    "yesterday_quantity": "0",
+                }
+            ]
+        )
+        runtime.final_watermarks[("rb", 15)] = _bar().ts
+        assert runtime.recover() == []
+        assert runtime.drain_orders() == []
+
+
+class TestFinalDecisionDedup:
+    """F-82 A1-3：forming 不决策，final 按 ts 水位至多决策一次。"""
+
+    def test_forming_updates_cache_but_does_not_decide(self) -> None:
+        runtime = _runtime(BUY_CODE, mode="SIM")
+        runtime.start()
+        base = _bar()
+        assert runtime.on_bar(replace(base, final=False, close=Decimal("3501"))) == []
+        assert runtime.on_bar(replace(base, final=False, close=Decimal("3502"))) == []
+        assert runtime.drain_orders() == []
+
+        outcomes = runtime.on_bar(replace(base, final=True, close=Decimal("3503")))
+        assert len(outcomes) == 1
+        assert len(runtime.drain_orders()) == 1
+
+    def test_duplicate_final_decides_once_and_restart_keeps_watermark(self) -> None:
+        runtime = _runtime(BUY_CODE, mode="SIM")
+        final = _bar()
+        runtime.on_bar(final)
+        assert runtime.on_bar(final) == []
+        assert len(runtime.drain_orders()) == 1
+
+        # 模拟进程/容器重启：水位随 state 持久化后不得重放同一 final ts。
+        restarted = _runtime(BUY_CODE, mode="SIM", state=runtime.export_state())
+        assert restarted.on_bar(final) == []
+        assert restarted.drain_orders() == []
+
+    def test_final_conflict_keeps_first_decision_and_observes(self) -> None:
+        runtime = _runtime(BUY_CODE, mode="SIM")
+        final = _bar("3500")
+        runtime.on_bar(final)
+        assert len(runtime.drain_orders()) == 1
+
+        changed = replace(final, close=Decimal("3520"), high=Decimal("3530"))
+        assert runtime.on_bar(changed) == []
+        assert runtime.drain_orders() == []
+        observations = runtime.drain_observations()
+        assert [item["rule"] for item in observations] == [RISK_BAR_FINAL_CONFLICT]
+
+    def test_missing_final_is_non_terminal_and_observed_once(self) -> None:
+        runtime = _runtime(BUY_CODE, mode="SIM")
+        missing = replace(_bar(), final=None)
+        assert runtime.on_bar(missing) == []
+        assert runtime.on_bar(missing) == []
+        assert runtime.drain_orders() == []
+        observations = runtime.drain_observations()
+        assert [item["rule"] for item in observations] == [RISK_BAR_MISSING_FINAL]
+
+    def test_export_state_keeps_watermarks_out_of_user_state(self) -> None:
+        runtime = _runtime(BUY_CODE)
+        runtime.save_state({"k": 1})
+        runtime.final_watermarks[("rb", 15)] = _bar().ts
+        state = runtime.export_state()
+        assert state["k"] == 1
+        assert WATERMARK_STATE_KEY in state
+        assert WATERMARK_STATE_KEY not in runtime.state
+
 
 
 # ---- 新 P1-2：策略侧 trade.fill 按 trade_id 幂等 ----

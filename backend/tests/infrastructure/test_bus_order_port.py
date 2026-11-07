@@ -67,7 +67,8 @@ class TestBusOrderPort:
 
 class TestCommandPayload:
     def test_roundtrip_matches_bus_protocol(self) -> None:
-        payload = command_to_payload(_command())
+        command = _command()
+        payload = command_to_payload(command)
         assert payload == {
             "instance_id": "i1",
             "contract": "rb2701",
@@ -78,6 +79,7 @@ class TestCommandPayload:
             "price_type": "LIMIT",
             "limit_price": "3067",
             "signal_id": "s-1",
+            "idempotency_key": command.idempotency_key,
             "account_id": None,
             "stop_loss_price": None,
             "take_profit_price": None,

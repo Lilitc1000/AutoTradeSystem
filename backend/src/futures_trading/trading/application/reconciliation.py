@@ -25,6 +25,7 @@ from decimal import Decimal
 from typing import Any
 
 from ...common.types import ZERO
+from .order_projection import RESERVATION_REASON
 from .projections import trading_day_start
 
 logger = logging.getLogger(__name__)
@@ -260,6 +261,15 @@ def compare_orders(
         order_id = str(item.get("order_id", ""))
         contract = str(item.get("contract", ""))
         ref = str(item.get("order_ref") or "").strip()
+        if (
+            not ref
+            and str(item.get("reject_reason") or "").startswith(RESERVATION_REASON)
+        ):
+            # F-82：幂等占位行尚未下发柜台（无 OrderRef）——它是出口内部
+            # 占位，不是“缺三件套的柜台委托”，不得永久阻断账号对账。
+            # 一旦投影补上 OrderRef，本分支不再命中，仍按三件套正常核对；
+            # 未下发即失败的行会被置 REJECTED（不再处于 active）。
+            continue
         if not ref:
             diffs.append(f"本地订单缺 OrderRef {order_id} {contract}")
             continue

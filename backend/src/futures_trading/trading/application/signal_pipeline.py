@@ -33,6 +33,9 @@ class SignalOutcome:
     lots: int = 0
     binding_layer: str | None = None
     order_id: str | None = None
+    # PENDING 执行时标记 sizing ATR 来源：SNAPSHOT（信号时点 ATR14）/
+    # EXECUTION（快照不可得，用执行时 ATR）；普通信号为空。
+    atr_source: str | None = None
 
 
 class SignalPipeline:
@@ -58,11 +61,18 @@ class SignalPipeline:
         stop_multiplier: Decimal,
         atr: Decimal,
         price_type: PriceType = PriceType.LIMIT,
+        price: Decimal | None = None,
+        signal_id: str | None = None,
     ) -> SignalOutcome:
         """处理一条信号；返回可落库的结果。
 
         price_type 默认 LIMIT（实盘 CTP/SHFE 不支持市价单）；回测引擎传
         MARKET，让“信号后的下一根 bar 开盘价”成为成交价。
+
+        ``price`` 供 PENDING 执行显式传入下一根 final bar 的 ``open``（F-82
+        A1-6b / C-7）；为空时回退 ``bar.close``（现有信号路径不变）。
+        ``signal_id`` 为 PENDING 执行时的原始信号 ID 覆盖（重建 Signal 的
+        ts/reason 可能失真，出口幂等键必须复用原值）。
         """
         instrument = self._instruments.get(signal.symbol)
         if instrument is None:
@@ -72,7 +82,7 @@ class SignalPipeline:
         if bar is None:
             return SignalOutcome(signal, "IGNORED", "当前时刻无该品种行情")
 
-        price = Decimal(bar.close)
+        price = Decimal(bar.close) if price is None else Decimal(price)
         # 合约取值：优先 bar 自带的来源合约（回测的主力连续序列每段对应当时真实的
         # 主力合约——回测必须用"当时"的合约，不能用"当前"主力，否则历史错位）；
         # 无来源合约时（实时/min1）用 Instrument.contract。
@@ -88,7 +98,13 @@ class SignalPipeline:
         if net is not None:
             # 组合持有反向净敞口：先平仓（本管线只发平仓指令）
             return self._emit_close(
-                signal, instrument, portfolio, bars, contract=contract, price_type=price_type
+                signal,
+                instrument,
+                portfolio,
+                contract=contract,
+                price_type=price_type,
+                price=price,
+                signal_id=signal_id,
             )
 
         # ---- 仓位计算（四层取小）----
@@ -155,8 +171,8 @@ class SignalPipeline:
             price_type=price_type,
             # SHFE 不支持市价单（错误码 79）——实盘默认 LIMIT @ 信号 bar 收盘价；
             # 回测传 MARKET，由 broker 在下一根 bar 开盘价 + 滑点成交。
-            limit_price=_bar_close(bars, contract) if price_type is PriceType.LIMIT else None,
-            signal_id=signal.signal_id,
+            limit_price=Price(price) if price_type is PriceType.LIMIT else None,
+            signal_id=signal_id or signal.signal_id,
             stop_loss_price=Price(signal.stop_loss) if signal.stop_loss is not None else None,
             take_profit_price=Price(signal.take_profit) if signal.take_profit is not None else None,
             trailing_mode=signal.trailing_mode,
@@ -176,10 +192,11 @@ class SignalPipeline:
         signal: Signal,
         instrument: Instrument,
         portfolio: Portfolio,
-        bars: dict[str, Bar],
         *,
         contract: str,
         price_type: PriceType,
+        price: Decimal,
+        signal_id: str | None,
     ) -> SignalOutcome:
         """平掉组合中该品种的反向净敞口。
 
@@ -201,7 +218,7 @@ class SignalPipeline:
         total_lots = today_lots + yesterday_lots
         if total_lots == ZERO:
             return SignalOutcome(signal, "IGNORED", "无可平持仓")
-        close_price = _bar_close(bars, contract) if price_type is PriceType.LIMIT else None
+        close_price = Price(price) if price_type is PriceType.LIMIT else None
         order_ids: list[str] = []
         plans: list[tuple[Offset, Decimal]] = []
         if is_shfe:
@@ -222,7 +239,7 @@ class SignalPipeline:
                 quantity=Quantity(lots),
                 price_type=price_type,
                 limit_price=close_price,
-                signal_id=signal.signal_id,
+                signal_id=signal_id or signal.signal_id,
             )
             order = self._orders.submit(command)
             order_ids.append(order.order_id)
@@ -233,17 +250,3 @@ class SignalPipeline:
             reason=f"平掉反向敞口（今{today_lots}/昨{yesterday_lots}）",
             order_id=",".join(order_ids),
         )
-
-
-def _bar_close(bars: dict[str, Bar], contract: str) -> Price | None:
-    """取合约最新 bar 收盘价（报单限价基准）。
-
-    bars 的 key 在不同调用方不一致（shadow/回测传 symbol，实盘可传
-    contract）——两种都尝试。无 bar 返回 None（调用方需保证 bars 新鲜，
-    否则 CTP 会因限价空值拒单）。
-    """
-    bar = bars.get(contract)
-    if bar is None:
-        symbol = "".join(ch for ch in contract if ch.isalpha())
-        bar = bars.get(symbol)
-    return bar.close if bar is not None else None

@@ -1,4 +1,4 @@
-"""ORM 模型：14 张表（对齐技术设计文档第 8 章）+ web_users（P0 鉴权）。
+"""ORM 模型（对齐技术设计文档第 8 章）+ web_users（P0 鉴权）。
 
 约定：
 - 所有金额/价格用 Numeric，禁止 float
@@ -33,6 +33,7 @@ from .base import Base
 MONEY = Numeric(20, 8)  # 价格/金额
 QTY = Numeric(20, 4)  # 手数（整数语义，Decimal 承载）
 RATIO = Numeric(10, 6)  # 比例/回撤
+GAP = Numeric(12, 8)  # 跳空阈值（ATR 倍数/百分比）
 
 
 def utc_now() -> datetime:
@@ -55,6 +56,9 @@ class Instrument(Base):
     margin_rate: Mapped[Decimal] = mapped_column(RATIO, nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="ACTIVE")
     sessions: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    # F-82 A1-6b / D-82-12：品种级跳空阈值（{"atr_mult": 1.0, "pct": 0.005}）。
+    # 为空表示未配置，PENDING 执行时回退策略参数/全局默认（设计 §1A.7）。
+    gap_limits: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
     __table_args__ = (
@@ -166,6 +170,100 @@ class StrategyLog(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
     __table_args__ = (Index("ix_strategy_logs_instance_ts", "instance_id", "ts"),)
+
+
+class StrategyPendingSignal(Base):
+    """final 后不可交易的挂起意图（F-82 A1-6b，设计 §1A.4）。
+
+    DB 是 PENDING 的唯一真相：沙箱 ``runtime.pending`` 只是镜像，父进程
+    负责所有写入。状态机单向：
+
+        PENDING → EXECUTING → EXECUTED
+                ├→ REJECTED（pipeline 拒绝）
+                ├→ DISCARDED（gap/合约校验失败，不重试）
+                └→（6c：EXPIRED/CANCELLED/SUPERSEDED）
+
+    关键约束：
+    - ``signal_id`` 唯一：同一信号重复落库幂等（A1-4 出口幂等键复用）；
+    - ``uq_pending_active`` 部分唯一索引：同一实例同一品种同一合约同一方向
+      同一账号（``COALESCE(account_id, -1)``，NULL 表示 SHADOW）至多一个
+      PENDING/EXECUTING（INV-82-15/16；含 contract 允许换月后新合约独立，
+      含账号避免 A 账号在途订单吞掉 B 账号同向意图）；
+    - 快照字段（``signal_bar_close``/``atr14_at_signal``/gap 阈值等）执行时
+      不得重算（INV-82-8）。
+    """
+
+    __tablename__ = "strategy_pending_signals"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    pending_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    instance_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("web_users.id", ondelete="CASCADE"), nullable=True
+    )
+    account_id: Mapped[int | None] = mapped_column(
+        ForeignKey("trade_accounts.id", ondelete="SET NULL"), nullable=True
+    )
+    strategy_version_pk: Mapped[int | None] = mapped_column(
+        ForeignKey("strategy_versions.id", ondelete="SET NULL"), nullable=True
+    )
+    signal_id: Mapped[str] = mapped_column(String(32), nullable=False, unique=True)
+    # 原信号的 reason/ts 必须冻结：Signal.signal_id 由它们确定性生成，
+    # 重建信号时若变化会让 A1-4 出口幂等键失效。
+    signal_reason: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    symbol: Mapped[str] = mapped_column(String(32), nullable=False)
+    contract: Mapped[str] = mapped_column(String(32), nullable=False)
+    interval_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    direction: Mapped[str] = mapped_column(String(8), nullable=False)
+    # 创建时组合净敞口预判（OPEN/CLOSE/UNKNOWN），仅观测；执行时重算。
+    intent_hint: Mapped[str] = mapped_column(String(16), nullable=False, default="UNKNOWN")
+    signal_ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    signal_bar_close: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
+    # NULL 表示信号时点 ATR14 不可得 → 执行时走 PCT fallback（设计 §1A.7）。
+    atr14_at_signal: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
+    gap_atr_mult: Mapped[Decimal] = mapped_column(GAP, nullable=False)
+    gap_pct: Mapped[Decimal] = mapped_column(GAP, nullable=False)
+    stop_loss: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
+    take_profit: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
+    trailing_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    trail_distance: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="PENDING", index=True)
+    first_price: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
+    gap_abs: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
+    gap_ratio: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
+    gap_mode: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    order_ids: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    risk_rule: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # 无行情兜底上限（D-82-10）：默认 created_at + 10 自然日；6b 只落库，
+    # 过期判定/清理在 6c 实现。
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+    __table_args__ = (
+        CheckConstraint("interval_minutes > 0", name="ck_pending_interval_minutes"),
+        CheckConstraint("gap_atr_mult > 0", name="ck_pending_gap_atr_mult"),
+        CheckConstraint("gap_pct > 0", name="ck_pending_gap_pct"),
+        Index("ix_pending_instance_status", "instance_id", "status"),
+        Index(
+            "uq_pending_active",
+            "instance_id",
+            "symbol",
+            "contract",
+            "direction",
+            text("COALESCE(account_id, -1)"),
+            unique=True,
+            postgresql_where=text("status IN ('PENDING', 'EXECUTING')"),
+        ),
+        Index(
+            "ix_pending_expires",
+            "expires_at",
+            postgresql_where=text("status = 'PENDING'"),
+        ),
+    )
 
 
 # ---------------------------------------------------------------- 信号与订单
@@ -478,6 +576,7 @@ __all__ = [
     "StrategyVersion",
     "StrategyInstance",
     "StrategyLog",
+    "StrategyPendingSignal",
     "Signal",
     "Order",
     "Trade",

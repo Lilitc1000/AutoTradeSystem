@@ -248,6 +248,46 @@ class TestRuntimeAccountChange:
         assert calls == [1]
 
 
+async def test_worker_observations_are_persisted_as_risk_events(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F-82 A1-3：沙箱无 DB，缺 final/冲突观测必须由父进程落 risk_events。"""
+    _patch_account(monkeypatch, 101)
+    _status_calls, _audit_calls, risk_calls, _log_calls = _patch_side_effects(monkeypatch)
+    sandbox = FakeSandbox(
+        [
+            {
+                "type": "event",
+                "observations": [
+                    {
+                        "rule": "BAR_SCHEMA_MISSING_FINAL",
+                        "severity": "P1",
+                        "detail": {"symbol": "rb", "interval_minutes": 15},
+                    }
+                ],
+            }
+        ]
+    )
+    await strategy_core.StrategySupervisor()._consume_worker(
+        sandbox,
+        "si-sim",
+        FakeBus(),
+        False,
+        owner_id=1,
+        mode="SIM",
+        runtime_account_id=101,
+    )
+    assert risk_calls == [
+        (
+            "BAR_SCHEMA_MISSING_FINAL",
+            "P1",
+            "si-sim",
+            {"symbol": "rb", "interval_minutes": 15},
+        )
+    ]
+
+
+
 async def test_load_runtime_payload_does_not_merge_accounts(
     db, monkeypatch: pytest.MonkeyPatch
 ) -> None:

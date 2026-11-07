@@ -18,6 +18,14 @@ tests/processes/test_manual_order.py
 tests/processes/test_order_cancel.py
 tests/processes/test_protective_engine.py
 tests/processes/test_strategy_core_account_binding.py
+tests/processes/test_tq_stream.py
 tests/infrastructure/test_ctp_adapters.py
 tests/infrastructure/test_ctp_mapping.py
+tests/infrastructure/test_ctp_worker.py
+tests/infrastructure/test_ctp_close_probe.py
 tests/infrastructure/test_bus_order_port.py
+tests/infrastructure/test_sandbox_protocol.py
+tests/application/test_strategy_runtime_pending.py
+tests/application/test_pending_signal_service.py
+tests/processes/test_strategy_core_pending.py
+tests/persistence/test_pending_signals.py

@@ -43,7 +43,12 @@ from ..trading.application.broker_sync import (
 )
 from ..trading.application.dtos import OrderCommand, Tick
 from ..trading.application.lock_guard import ensure_no_locked_position
-from ..trading.application.order_projection import persist_order_record
+from ..trading.application.order_projection import (
+    RESERVATION_REASON,
+    claim_order_idempotency,
+    persist_order_record,
+    reject_order_reservation,
+)
 from ..trading.application.projections import project_trades, trading_day_start
 from ..trading.application.protective_order_service import (
     advance_trailing_stop,
@@ -138,7 +143,7 @@ def _payload_to_command(payload: dict[str, object]) -> OrderCommand:
     stop_loss = optional_decimal("stop_loss_price")
     take_profit = optional_decimal("take_profit_price")
     trail_distance = optional_decimal("trail_distance")
-    return OrderCommand(
+    command = OrderCommand(
         instance_id=str(payload.get("instance_id", "")),
         contract=str(payload.get("contract", "")),
         symbol=str(payload.get("symbol", "")) or _symbol_of(str(payload.get("contract", ""))),
@@ -157,6 +162,86 @@ def _payload_to_command(payload: dict[str, object]) -> OrderCommand:
         trail_distance=trail_distance,
         round_id=(str(payload["round_id"]) if payload.get("round_id") else None),
     )
+    # F-82：发送端生成幂等键，接收端校验一致；缺失按计算值兼容旧发送端，
+    # 不一致说明协议/状态被篡改，直接丢弃（fail-closed，不带病下单）。
+    sent_key = payload.get("idempotency_key")
+    if sent_key not in (None, "") and str(sent_key) != command.idempotency_key:
+        raise ValueError(
+            f"idempotency_key 不一致: payload={sent_key} 计算={command.idempotency_key}"
+        )
+    return command
+
+
+def _command_reservation_record(command: OrderCommand) -> dict[str, Any]:
+    """订单占位记录（F-82）：order_id 与 adapters.submit 的公式保持一致。"""
+    return {
+        "order_id": f"{command.instance_id}-{command.idempotency_key}",
+        "idempotency_key": command.idempotency_key,
+        "account_id": command.account_id,
+        "instance_id": command.instance_id,
+        "signal_id": command.signal_id,
+        "contract": command.contract,
+        "symbol": command.symbol,
+        "direction": str(command.direction),
+        "offset": str(command.offset),
+        "quantity": str(command.quantity),
+        "price_type": str(command.price_type),
+        "limit_price": str(command.limit_price) if command.limit_price is not None else None,
+        "status": "PENDING",
+        # F-82：占位标记——对账据此跳过“尚未下发柜台、无 OrderRef”的内部行。
+        "reject_reason": RESERVATION_REASON,
+        "stop_loss_price": (
+            str(command.stop_loss_price) if command.stop_loss_price is not None else None
+        ),
+        "take_profit_price": (
+            str(command.take_profit_price) if command.take_profit_price is not None else None
+        ),
+        "trailing_mode": command.trailing_mode,
+        "trail_distance": (
+            str(command.trail_distance) if command.trail_distance is not None else None
+        ),
+    }
+
+
+async def _reserve_order(command: OrderCommand) -> bool:
+    """生产路径：以 idempotency_key 原子占位，重复返回 False。"""
+    return await claim_order_idempotency(_command_reservation_record(command))
+
+
+async def _reject_order(
+    command: OrderCommand, reason: str, submitted: bool
+) -> None:
+    """未下发柜台即失败：把占位行置 REJECTED，避免对账把它当活动委托。
+
+    ``submitted=True`` 表示订单已经交给 OrderPort（提交后的等待/撤单阶段
+    异常）——必须保留 PENDING 等投影/对账，不能误置为废单；此时占位行
+    仍受 ``compare_orders`` 的占位标记保护，不会阻断账号。
+    """
+    if submitted:
+        logger.warning(
+            "订单已交柜台、执行期异常，保留占位行等投影/对账: "
+            "idempotency_key=%s contract=%s reason=%s",
+            command.idempotency_key,
+            command.contract,
+            reason,
+        )
+        return
+    order_id = f"{command.instance_id}-{command.idempotency_key}"
+    try:
+        rejected = await reject_order_reservation(order_id, reason)
+    except Exception as exc:  # noqa: BLE001 - 终态失败不得拖垮出口；对账按占位标记跳过
+        logger.error(
+            "占位行置 REJECTED 失败（对账将按占位标记跳过）order_id=%s: %s",
+            order_id,
+            exc,
+        )
+        return
+    if not rejected:
+        logger.warning(
+            "占位行已推进或不存在，未置 REJECTED: order_id=%s contract=%s",
+            order_id,
+            command.contract,
+        )
 
 
 async def _consume_orders(
@@ -167,8 +252,21 @@ async def _consume_orders(
     dry_run: bool = False,
     allowed: Callable[[], bool] | None = None,
     prepare: Callable[[str], Awaitable[None]] | None = None,
+    reserve: Callable[[OrderCommand], Awaitable[bool]] | None = None,
+    reject: Callable[[OrderCommand, str, bool], Awaitable[None]] | None = None,
 ) -> None:
-    """订阅 trade.order → 执行 → 结果发 trade.order.status。"""
+    """订阅 trade.order → 执行 → 结果发 trade.order.status。
+
+    ``reserve``（F-82）：下单前按 ``idempotency_key`` 做 DB 原子占位。
+    返回 False 表示重复指令——不下发柜台，回执 ``DUPLICATE_ORDER:`` 并写
+    风险事件/审计（由占位实现完成）；占位抛异常表示 DB 不可用——fail-closed
+    拒绝报单，回执 ``IDEMPOTENCY_STORE_UNAVAILABLE:``。
+
+    ``reject``（F-82 严重级修复）：占位成功但未下发柜台即失败（Router
+    未连接/对账失败/账号停用、lock 拒绝、CTP 未就绪、执行器异常）时把
+    占位行置 REJECTED，避免 PENDING+无 OrderRef 行永久污染对账。第三个
+    参数表示是否已提交到 OrderPort（已提交的异常不得置终态）。
+    """
     if not dry_run:
         assert hasattr(executor, "execute")
     async for _channel, payload in bus.subscribe(ORDER_CHANNEL):
@@ -195,17 +293,78 @@ async def _consume_orders(
                     "instance_id": command.instance_id,
                     "signal_id": command.signal_id,
                     "account_id": command.account_id,
+                    "idempotency_key": command.idempotency_key,
                     "status": "ERROR",
                     "msg": "本地与柜台对账未通过，已阻断报单",
                 },
             )
             continue
+        if reserve is not None:
+            try:
+                claimed = await reserve(command)
+            except Exception as exc:  # noqa: BLE001 - DB 不可用必须拒绝报单
+                logger.error(  # type: ignore[attr-defined]
+                    "幂等占位失败，拒绝报单 idempotency_key=%s contract=%s: %s",
+                    command.idempotency_key,
+                    command.contract,
+                    exc,
+                )
+                await bus.publish(
+                    STATUS_CHANNEL,
+                    {
+                        "contract": command.contract,
+                        "symbol": command.symbol,
+                        "instance_id": command.instance_id,
+                        "signal_id": command.signal_id,
+                        "account_id": command.account_id,
+                        "idempotency_key": command.idempotency_key,
+                        "order_id": f"{command.instance_id}-{command.idempotency_key}",
+                        "status": "ERROR",
+                        "msg": f"IDEMPOTENCY_STORE_UNAVAILABLE: {exc}",
+                    },
+                )
+                continue
+            if not claimed:
+                logger.warning(  # type: ignore[attr-defined]
+                    "重复指令已抑制（不下柜台）idempotency_key=%s contract=%s",
+                    command.idempotency_key,
+                    command.contract,
+                )
+                await bus.publish(
+                    STATUS_CHANNEL,
+                    {
+                        "contract": command.contract,
+                        "symbol": command.symbol,
+                        "instance_id": command.instance_id,
+                        "signal_id": command.signal_id,
+                        "account_id": command.account_id,
+                        "idempotency_key": command.idempotency_key,
+                        "order_id": f"{command.instance_id}-{command.idempotency_key}",
+                        "status": "ERROR",
+                        "msg": (
+                            "DUPLICATE_ORDER: idempotency_key="
+                            f"{command.idempotency_key} 已存在，拒绝重复委托"
+                        ),
+                    },
+                )
+                continue
         try:
             if prepare is not None:
                 await prepare(command.symbol)
             result = await executor.execute(command)  # type: ignore[attr-defined]
         except Exception as exc:  # noqa: BLE001 - 单笔失败不拖垮出口
             logger.exception("指令执行异常: %s", exc)  # type: ignore[attr-defined]
+            if reserve is not None and reject is not None:
+                probe = getattr(executor, "has_submitted", None)
+                submitted = bool(probe(command)) if callable(probe) else False
+                try:
+                    await reject(command, str(exc), submitted)
+                except Exception as reject_exc:  # noqa: BLE001 - 终态失败不得拖垮出口
+                    logger.error(  # type: ignore[attr-defined]
+                        "占位行终态写入异常 idempotency_key=%s: %s",
+                        command.idempotency_key,
+                        reject_exc,
+                    )
             await bus.publish(
                 STATUS_CHANNEL,
                 {
@@ -657,6 +816,18 @@ class _AccountRouter:
             raise RuntimeError(f"交易账号 {account_id} 重启同步未完成，拒绝报单")
         return session
 
+    def has_submitted(self, command: Any) -> bool:
+        """F-82：该指令是否已真正提交到 OrderPort（用于占位行终态判定）。"""
+        account_id = getattr(command, "account_id", None)
+        if account_id in (None, ""):
+            return False
+        session = self._sessions.get(int(account_id))
+        if session is None:
+            return False
+        executor = getattr(session, "executor", None)
+        checker = getattr(executor, "has_submitted", None)
+        return bool(checker(command.idempotency_key)) if callable(checker) else False
+
     async def execute(self, command: Any) -> Any:
         session = self._session_for(getattr(command, "account_id", None))
         # 执行（含后续可能发生的撤单）前从 DB 刷新活动订单三件套，
@@ -951,7 +1122,14 @@ class TradeGateway(ProcessBase):
             # Router 明确拒绝（账号未激活/未对账），但不会被静默丢弃。
             tasks.append(
                 asyncio.create_task(
-                    _consume_orders(router, bus, self.logger), name="orders"
+                    _consume_orders(
+                        router,
+                        bus,
+                        self.logger,
+                        reserve=_reserve_order,
+                        reject=_reject_order,
+                    ),
+                    name="orders",
                 )
             )
             # W1-06：撤单与报单同源消费，连接完成前收到的撤单由 Router

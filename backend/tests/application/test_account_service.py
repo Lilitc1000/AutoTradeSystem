@@ -11,6 +11,7 @@ from cryptography.fernet import Fernet
 from futures_trading.common import crypto
 from futures_trading.common.security import hash_password
 from futures_trading.trading.application import account_service as account_service_module
+from futures_trading.trading.application import pending_signal_service
 from futures_trading.trading.application.account_service import AccountService
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import TradeAccount, WebUser
@@ -27,7 +28,7 @@ def _fernet_key(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture
-async def db():
+async def db(monkeypatch: pytest.MonkeyPatch):
     from tests.conftest import resolve_test_db_url
 
     url = resolve_test_db_url()
@@ -38,6 +39,8 @@ async def db():
     database = Database(url)
     async with database.engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+    # account 激活/删除会联动取消 PENDING，必须一起指向测试库。
+    monkeypatch.setattr(pending_signal_service, "database", database)
     yield database
     async with database.engine.begin() as conn:
         for table in reversed(Base.metadata.sorted_tables):

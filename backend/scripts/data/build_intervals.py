@@ -47,58 +47,77 @@ def _resample(df: pd.DataFrame, minutes: int) -> pd.DataFrame:
     return agg
 
 
+def _attach_source_columns(df1: pd.DataFrame, agg: pd.DataFrame, minutes: int) -> pd.DataFrame:
+    """把 1m 源行的 contract/open_interest（区间末值）挂到聚合结果上。
+
+    F-104：只在 1m 聚合实际覆盖的 ts 上赋值。历史行（1m 未覆盖的 ts）的
+    contract/OI 由合并阶段原样保留，不能被整列 reindex 覆盖成 NaN 或连续码。
+    """
+    if agg.empty:
+        return agg
+    source = df1.assign(ts=pd.to_datetime(df1["ts"])).sort_values("ts").set_index("ts")
+    for column in ("contract", "open_interest"):
+        if column not in source.columns:
+            continue
+        # 不做 ffill：换月边界某桶全 NaN 时向前填充会用旧合约/旧 OI 冒充
+        # 当前桶；NaN 留给 combine_first 用同 ts 历史值补齐，无历史值则保持
+        # NaN 由 _check_no_nan_overwrite / 数据校验暴露。
+        values = (
+            source[column]
+            .resample(f"{minutes}min", label="left", closed="left")
+            .last()
+            .reindex(agg["ts"])
+        )
+        agg[column] = values.to_numpy()
+    return agg
+
+
+def _check_no_nan_overwrite(
+    before: pd.DataFrame, after: pd.DataFrame, columns: tuple[str, ...]
+) -> None:
+    """合并自检：before 中非空的列值不得在 after 中变成 NaN。
+
+    F-104：1m 聚合只能覆盖它实际覆盖的 ts；若历史行的 contract/OI 被清空，
+    说明覆盖逻辑回归——直接抛错阻止写盘（fail-closed），不要静默落 NaN。
+    入参 DataFrame 的索引均为 ts。
+    """
+    for column in columns:
+        if column not in before.columns or column not in after.columns:
+            continue
+        previous = before[column]
+        current = after[column].reindex(previous.index)
+        overwritten = (previous.notna() & current.isna()).to_numpy()
+        if overwritten.any():
+            first = previous.index[overwritten][0]
+            raise ValueError(f"{column} 被 NaN 覆盖（首个 ts={first}），拒绝写入 {column}")
+
+
 def build_symbol(symbol: str, replace: bool = False) -> int:
     df1 = load_bars_df(symbol, "1m")
     if df1 is None or df1.empty:
         return 0
     written = 0
     # 从 1m 直接聚合生成所有目标周期
-    agg1: dict[str, pd.DataFrame] = {}
     for interval, minutes in TARGETS_1M.items():
-        agg1[interval] = _resample(df1, minutes)
-
-    for interval, agg in agg1.items():
+        agg = _attach_source_columns(df1, _resample(df1, minutes), minutes)
         if agg.empty:
             continue
         # 与现有数据合并（保留原有长历史，仅用 1m 聚合覆盖同 ts 的近端）；
         # --replace 时整文件替换（1m 时间约定修正后重建必须用，避免残留旧标签 bar）
         existing = None if replace else load_bars_df(symbol, interval)
         if existing is not None and not existing.empty:
+            existing = existing.copy()
             existing["ts"] = pd.to_datetime(existing["ts"])
-            agg = (
-                pd.concat([existing, agg], ignore_index=True)
+            existing = (
+                existing.sort_values("ts")
                 .drop_duplicates(subset=["ts"], keep="last")
-                .sort_values("ts")
-                .reset_index(drop=True)
+                .set_index("ts")
             )
-        if agg.empty:
-            continue
-        # contract / open_interest 取区间末根值
-        minutes = TARGETS_1M[interval]
-        if "contract" in df1.columns:
-            contract = (
-                df1.assign(ts=pd.to_datetime(df1["ts"]))
-                .sort_values("ts")
-                .set_index("ts")["contract"]
-                .resample(f"{minutes}min", label="left", closed="left")
-                .last()
-                .reindex(agg["ts"])  # type: ignore[call-arg]
-                .ffill()
-                .values
-            )
-            agg["contract"] = contract
-        if "open_interest" in df1.columns:
-            oi = (
-                df1.assign(ts=pd.to_datetime(df1["ts"]))
-                .sort_values("ts")
-                .set_index("ts")["open_interest"]
-                .resample(f"{minutes}min", label="left", closed="left")
-                .last()
-                .reindex(agg["ts"])  # type: ignore[call-arg]
-                .ffill()
-                .values
-            )
-            agg["open_interest"] = oi
+            # agg 优先（同 ts 用 1m 聚合值覆盖），agg 缺失的 contract/OI 用
+            # 历史行回填；1m 未覆盖的 ts 只存在于 existing，原样保留。
+            merged = agg.set_index("ts").combine_first(existing)
+            _check_no_nan_overwrite(existing, merged, ("contract", "open_interest"))
+            agg = merged.reset_index().sort_values("ts").reset_index(drop=True)
         save_bars(agg, symbol, interval)
         written += 1
     return written

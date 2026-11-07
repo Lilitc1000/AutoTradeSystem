@@ -33,9 +33,18 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..infrastructure.persistence.database import database
-from ..infrastructure.persistence.models import Order, RiskEvent, Trade
+from ..infrastructure.persistence.models import AuditLog, Order, RiskEvent, Trade
 
 logger = logging.getLogger(__name__)
+
+# F-82：同一 idempotency_key 的第二笔指令必须在下发柜台前被抑制。
+DUPLICATE_ORDER_RULE = "DUPLICATE_ORDER_SUPPRESSED"
+DUPLICATE_ORDER_AUDIT_ACTION = "order.duplicate"
+# F-82：出口占位行的内部标记。尚未下发柜台的占位行以该前缀写入
+# reject_reason——对账跳过它们（无 OrderRef 也不得永久阻断账号）；
+# 未下发柜台即失败时替换为 idempotency_reservation_failed:<原因> 并置 REJECTED。
+RESERVATION_REASON = "idempotency_reservation"
+RESERVATION_REJECTED_PREFIX = "idempotency_reservation_failed:"
 
 # 订单创建时提交投影缺失的显式标记（P0-3）：成交仍落库，但委托量未知，
 # 不能让 filled_quantity == quantity 看起来像正常 FILLED。
@@ -345,6 +354,108 @@ async def refresh_order_fill(
     return total
 
 
+async def claim_order_idempotency(record: dict[str, Any]) -> bool:
+    """按 ``idempotency_key`` 原子占位订单行（F-82 出口幂等）。
+
+    必须在向柜台下发前调用（INV-82-3/4）：
+
+    - 首次插入成功 → True；后续提交/成交投影按同一 ``order_id`` upsert，
+      占位行就是该笔订单的正式账本行；
+    - 唯一键冲突（同 key 已有委托）→ False，并写
+      ``DUPLICATE_ORDER_SUPPRESSED`` 风险事件 + ``order.duplicate`` 审计；
+      不删除已有行，也不下发柜台；
+    - DB 不可用/其它异常 → 向上抛，调用方 fail-closed 拒绝报单，绝不
+      先下柜台再补记。
+
+    ``record["order_id"]`` 必须与提交侧（``adapters.submit``）一致：
+    ``f"{instance_id}-{idempotency_key}"``，否则占位行会被真实订单投影拆成
+    两行。
+    """
+    values = _order_values(record)
+    # SQLAlchemy 的 returning() 改写 stmt 类型；显式 Any 避免与既有
+    # insert_trade_if_new 同款的 ReturningInsert/Insert 推断冲突。
+    stmt: Any = (
+        pg_insert(Order)
+        .values(**values)
+        .on_conflict_do_nothing(index_elements=[Order.idempotency_key])
+        .returning(Order.id)
+    )
+    async with database.session() as session:
+        inserted = (await session.execute(stmt)).scalar_one_or_none()
+        if inserted is not None:
+            return True
+        detail = {
+            key: str(values[key])
+            for key in (
+                "order_id",
+                "idempotency_key",
+                "account_id",
+                "instance_id",
+                "signal_id",
+                "contract",
+                "direction",
+                "offset",
+                "quantity",
+            )
+            if values.get(key) is not None
+        }
+        logger.warning(
+            "重复报单已抑制：idempotency_key=%s order_id=%s contract=%s",
+            values["idempotency_key"],
+            values["order_id"],
+            values["contract"],
+        )
+        session.add(
+            RiskEvent(
+                rule=DUPLICATE_ORDER_RULE,
+                severity="P1",
+                instance_id=str(values["instance_id"]) or None,
+                detail=detail,
+            )
+        )
+        session.add(
+            AuditLog(
+                action=DUPLICATE_ORDER_AUDIT_ACTION,
+                actor="trade_gateway",
+                detail=detail,
+            )
+        )
+        return False
+
+
+async def reject_order_reservation(order_id: str, reason: str) -> bool:
+    """把尚未下发柜台的占位行置 REJECTED（保留行与 idempotency_key）。
+
+    F-82 严重级修复：占位行 status=PENDING 且 order_ref=NULL 会被
+    ``compare_orders`` 当成“缺 OrderRef 的活动委托”，导致账号对账永久失败。
+    因此只要确认订单未提交到柜台就置终态：
+
+    - 只更新 ``status=PENDING AND order_ref IS NULL AND reject_reason=占位标记``
+      的行；已提交（投影已补 order_ref）或状态已推进时返回 False，
+      **绝不**把已交柜台的订单误置终态；
+    - 不删除行、不释放 ``idempotency_key`` 唯一约束（同 key 重试仍被抑制，
+      符合 D-82-4）。
+    """
+    detail = f"{RESERVATION_REJECTED_PREFIX}{reason}"[:512]
+    async with database.session() as session:
+        result = await session.execute(
+            update(Order)
+            .where(
+                Order.order_id == order_id,
+                Order.status == "PENDING",
+                Order.order_ref.is_(None),
+                Order.reject_reason == RESERVATION_REASON,
+            )
+            .values(
+                status="REJECTED",
+                reject_reason=detail,
+                updated_at=datetime.now(UTC),
+            )
+            .returning(Order.id)
+        )
+        return result.scalar_one_or_none() is not None
+
+
 async def persist_order_record(record: dict[str, Any]) -> int:
     """独立事务写入一条订单生命周期记录（trade_gateway 消费者调用）。
 
@@ -364,10 +475,16 @@ async def persist_order_record(record: dict[str, Any]) -> int:
 
 
 __all__ = [
+    "DUPLICATE_ORDER_AUDIT_ACTION",
+    "DUPLICATE_ORDER_RULE",
     "MISSING_SUBMIT_PROJECTION",
     "OVERFILL_RULE",
+    "RESERVATION_REASON",
+    "RESERVATION_REJECTED_PREFIX",
+    "claim_order_idempotency",
     "insert_trade_if_new",
     "persist_order_record",
     "refresh_order_fill",
+    "reject_order_reservation",
     "upsert_order",
 ]

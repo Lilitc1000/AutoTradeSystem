@@ -23,10 +23,13 @@ def bar_to_payload(bar: Bar) -> dict[str, Any]:
         "volume": str(bar.volume),
         "open_interest": str(bar.open_interest),
         "contract": bar.contract,
+        # F-82：三态透传；None 表示实时 payload 缺失字段（非终态）。
+        "final": bar.final,
     }
 
 
 def bar_from_payload(payload: dict[str, Any]) -> Bar:
+    final = payload.get("final")
     return Bar(
         symbol=str(payload["symbol"]),
         interval_minutes=int(payload["interval_minutes"]),
@@ -38,6 +41,8 @@ def bar_from_payload(payload: dict[str, Any]) -> Bar:
         volume=Quantity(Decimal(str(payload["volume"]))),
         open_interest=Quantity(Decimal(str(payload.get("open_interest", 0)))),
         contract=str(payload.get("contract", "")),
+        # 缺字段 → None（fail-closed 非终态）；只有 JSON true/false 才是显式状态。
+        final=final if isinstance(final, bool) else None,
     )
 
 

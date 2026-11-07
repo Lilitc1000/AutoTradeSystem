@@ -64,6 +64,7 @@
 | `py_login.py` | Python 版 CTP 登录探针 | 容器内运行 |
 | `py_md_sub.py` | 实时行情订阅探针 | 夜盘窗口验证 |
 | `py_order_probe.py` | 报单探针（挂单/撤单） | 价格远离市价，避免成交 |
+| `py_close_probe.py` | 平仓诊断探针（B-009）：打印实际报单字段/回调来源/ErrorID | test-only；默认限价远离市价，不接生产 DB/Redis |
 | `td_gateway_probe.py` | td worker 真连验证（生产路径） | 与独立探针的区别见文件头 |
 | `run_chain.sh` / `stop_chain.sh` | 影子链路启停 | 容器内运行 |
 | `run_order_test.sh` | 批量报单探针 | 绕开外层 shell 引号 |

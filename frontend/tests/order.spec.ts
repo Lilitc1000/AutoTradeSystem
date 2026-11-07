@@ -8,7 +8,6 @@ import {
   closeableOf,
   fmt,
   fmtPct,
-  resolveLimitPrice,
   resolveOpponentPrice,
   topOfBook,
   validateOrder,
@@ -39,12 +38,16 @@ describe("order 价型解析", () => {
     expect(resolveOpponentPrice(QUOTE, false)).toBe(3080);
   });
 
-  it("最新价单取 last", () => {
-    expect(resolveLimitPrice("LAST", QUOTE, null)).toBe(3081);
-  });
-
-  it("市价单不指定限价", () => {
-    expect(resolveLimitPrice("MARKET", QUOTE, 3000)).toBeNull();
+  it("最新价单取 last（payload 挂限价）", () => {
+    const payload = buildOrderPayload({
+      contract: "rb2701",
+      action: "OPEN_LONG",
+      priceType: "LAST",
+      quote: QUOTE,
+      manualPrice: null,
+      quantity: 1,
+    });
+    expect(payload.limit_price).toBe("3081");
   });
 });
 
@@ -81,18 +84,71 @@ describe("buildOrderPayload", () => {
     expect(payload.limit_price).toBe("3080");
   });
 
-  it("平仓 → SHORT/CLOSE（后端自动拆分）", () => {
+  it("平多 → SHORT/CLOSE（卖出报单，后端自动拆分）", () => {
     const payload = buildOrderPayload({
       contract: "rb2701",
-      action: "CLOSE",
+      action: "CLOSE_LONG",
       priceType: "MARKET",
       quote: QUOTE,
       manualPrice: null,
       quantity: 3,
     });
+    expect(payload.direction).toBe("SHORT");
     expect(payload.offset).toBe("CLOSE");
     expect(payload.price_type).toBe("MARKET");
     expect(payload.limit_price).toBeNull();
+  });
+
+  it("平空 → LONG/CLOSE（买入报单）", () => {
+    const payload = buildOrderPayload({
+      contract: "rb2701",
+      action: "CLOSE_SHORT",
+      priceType: "MARKET",
+      quote: QUOTE,
+      manualPrice: null,
+      quantity: 2,
+    });
+    expect(payload.direction).toBe("LONG");
+    expect(payload.offset).toBe("CLOSE");
+    expect(payload.quantity).toBe(2);
+  });
+
+  it("平仓对价按报单方向取价：平多取买一，平空取卖一", () => {
+    const closeLong = buildOrderPayload({
+      contract: "rb2701",
+      action: "CLOSE_LONG",
+      priceType: "OPPONENT",
+      quote: QUOTE,
+      manualPrice: null,
+      quantity: 1,
+    });
+    const closeShort = buildOrderPayload({
+      contract: "rb2701",
+      action: "CLOSE_SHORT",
+      priceType: "OPPONENT",
+      quote: QUOTE,
+      manualPrice: null,
+      quantity: 1,
+    });
+    expect(closeLong.limit_price).toBe("3080");
+    expect(closeShort.limit_price).toBe("3081");
+  });
+
+  it("平仓不携带开仓保护价", () => {
+    const payload = buildOrderPayload({
+      contract: "rb2701",
+      action: "CLOSE_LONG",
+      priceType: "MARKET",
+      quote: QUOTE,
+      manualPrice: null,
+      quantity: 1,
+      stopLossPrice: 3000,
+      takeProfitPrice: 3200,
+      trailingTicks: 10,
+    });
+    expect(payload.stop_loss_price).toBeUndefined();
+    expect(payload.take_profit_price).toBeUndefined();
+    expect(payload.trail_distance).toBeUndefined();
   });
 
   it("挂价取手输价", () => {
@@ -123,7 +179,7 @@ describe("可平量与校验", () => {
 
   it("平仓超量不再由前端拦截（W3-05 以后端柜台快照为准）", () => {
     const error = validateOrder({
-      action: "CLOSE",
+      action: "CLOSE_LONG",
       quantity: 5,
       priceType: "MARKET",
       manualPrice: null,
@@ -136,7 +192,7 @@ describe("可平量与校验", () => {
 
   it("本地投影为 0 时也不拦截平仓（后端快照可能仍有仓）", () => {
     const error = validateOrder({
-      action: "CLOSE",
+      action: "CLOSE_LONG",
       quantity: 1,
       priceType: "MARKET",
       manualPrice: null,

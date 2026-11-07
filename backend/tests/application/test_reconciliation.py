@@ -3,6 +3,7 @@
 from datetime import UTC, datetime
 from decimal import Decimal
 
+from futures_trading.trading.application.order_projection import RESERVATION_REASON
 from futures_trading.trading.application.reconciliation import (
     BrokerOrder,
     BrokerPosition,
@@ -101,6 +102,30 @@ def _local_order(order_id: str, ref: str, front: int = 1, session: int = 2, fill
         "front_id": front,
         "session_id": session,
     }
+
+
+def test_idempotency_reservation_without_order_ref_is_skipped() -> None:
+    """F-82：占位行（PENDING/无 OrderRef/占位标记）不得阻断账号对账。"""
+    local = {
+        "order_id": "i1-key",
+        "contract": "rb2701",
+        "status": "PENDING",
+        "quantity": "3",
+        "filled_quantity": "0",
+        "order_ref": None,
+        "front_id": None,
+        "session_id": None,
+        "reject_reason": RESERVATION_REASON,
+    }
+    assert compare_orders([local], []) == ()
+    # 非占位行缺 OrderRef 仍必须报错（既有 P0 不放松）
+    broken = {**local, "reject_reason": None}
+    assert any("缺 OrderRef" in diff for diff in compare_orders([broken], []))
+    # 占位行一旦拿到 OrderRef，就必须按三件套正常核对（不能继续跳过）
+    submitted = {**local, "order_ref": "101", "front_id": 1, "session_id": 2}
+    assert any(
+        "柜台不存在" in diff for diff in compare_orders([submitted], [])
+    )
 
 
 def test_orders_match_by_three_tuple() -> None:

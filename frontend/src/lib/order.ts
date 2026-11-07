@@ -12,7 +12,8 @@ import type { ManualOrderIn } from "../api/manual_order";
 import type { QuoteSnapshot } from "../api/market";
 
 export type PriceType = "OPPONENT" | "LIMIT" | "MARKET" | "LAST";
-export type OrderAction = "OPEN_LONG" | "OPEN_SHORT" | "CLOSE";
+/** 平多/平空必须分开：direction 是报单方向，与持仓方向相反。 */
+export type OrderAction = "OPEN_LONG" | "OPEN_SHORT" | "CLOSE_LONG" | "CLOSE_SHORT";
 
 export const PRICE_TYPE_LABELS: Record<PriceType, string> = {
   OPPONENT: "对价",
@@ -20,6 +21,19 @@ export const PRICE_TYPE_LABELS: Record<PriceType, string> = {
   MARKET: "市价",
   LAST: "最新",
 };
+
+export const ORDER_ACTION_LABELS: Record<OrderAction, string> = {
+  OPEN_LONG: "买多",
+  OPEN_SHORT: "卖空",
+  CLOSE_LONG: "平多",
+  CLOSE_SHORT: "平空",
+};
+
+/** 该动作的报单是否买入（对手价取卖一；否则取买一）。
+ *  平多 = 卖出报单，平空 = 买入报单。 */
+export function isBuyAction(action: OrderAction): boolean {
+  return action === "OPEN_LONG" || action === "CLOSE_SHORT";
+}
 
 function _num(value: unknown): number | null {
   if (value === null || value === undefined || value === "") return null;
@@ -30,7 +44,7 @@ function _num(value: unknown): number | null {
 /** 取买卖一价（QuoteSnapshot 的 bid1/ask1，可能是字符串）。
  *
  *  降级：SimNow/非交易时段常无深度档位（bid1/ask1 为空）——此时回落最新价，
- *  避免下单面板显示 "--"（有价却不可用）。调用方可用 hasDepth() 判断是否真五档。 */
+ *  避免下单面板显示 "--"（有价却不可用）。调用方可用 depthLevels() 判断是否真五档。 */
 export function topOfBook(quote: QuoteSnapshot | null): { bid: number | null; ask: number | null } {
   const fallback = _num(quote?.last);
   return { bid: _num(quote?.bid1) ?? fallback, ask: _num(quote?.ask1) ?? fallback };
@@ -41,36 +55,17 @@ export function depthLevels(quote: QuoteSnapshot | null): number {
   return Math.min(quote?.bids?.length ?? 0, quote?.asks?.length ?? 0);
 }
 
-/** 解析委托限价：返回 null = 不指定（市价单）。 */
-export function resolveLimitPrice(
-  priceType: PriceType,
-  quote: QuoteSnapshot | null,
-  manualPrice: number | null,
-): number | null {
-  switch (priceType) {
-    case "MARKET":
-      return null; // 出口侧按对手价转换
-    case "LIMIT":
-      return manualPrice;
-    case "OPPONENT": {
-      // 买入应取卖一、卖出取买一——direction 由调用方决定，这里返回两者
-      // 中的对手价需要方向；改为调用方传入（见 resolveOrderPrice）
-      return null;
-    }
-    case "LAST":
-      return _num(quote?.last);
-    default:
-      return null;
-  }
-}
-
 /** 按方向解析对手价：买→卖一，卖→买一。 */
 export function resolveOpponentPrice(quote: QuoteSnapshot | null, isBuy: boolean): number | null {
   const { bid, ask } = topOfBook(quote);
   return isBuy ? ask : bid;
 }
 
-/** 构造手动下单 payload（offset 由 action 决定；平仓走后端自动拆分）。 */
+/** 构造手动下单 payload（offset 由 action 决定；平仓走后端自动拆分）。
+ *
+ *  F-01：平多/平空必须按持仓方向报单——
+ *  - 平多：direction=SHORT, offset=CLOSE（卖出）
+ *  - 平空：direction=LONG, offset=CLOSE（买入） */
 export function buildOrderPayload(params: {
   contract: string;
   action: OrderAction;
@@ -83,9 +78,10 @@ export function buildOrderPayload(params: {
   trailingTicks?: number | null;
 }): ManualOrderIn {
   const { contract, action, priceType, quote, manualPrice, quantity } = params;
-  const isBuy = action === "OPEN_LONG";
-  const direction = action === "OPEN_SHORT" ? "SHORT" : isBuy ? "LONG" : "SHORT";
-  const offset = action === "CLOSE" ? "CLOSE" : "OPEN";
+  const isClose = action === "CLOSE_LONG" || action === "CLOSE_SHORT";
+  const isBuy = isBuyAction(action);
+  const direction = isBuy ? "LONG" : "SHORT";
+  const offset = isClose ? "CLOSE" : "OPEN";
   let limitPrice: number | null = null;
   if (priceType === "OPPONENT") limitPrice = resolveOpponentPrice(quote, isBuy);
   else if (priceType === "LIMIT") limitPrice = manualPrice;
@@ -93,19 +89,19 @@ export function buildOrderPayload(params: {
   // MARKET → null（后端出口转换）
   const payload: ManualOrderIn = {
     contract,
-    direction: direction as "LONG" | "SHORT",
-    offset: offset as "OPEN" | "CLOSE",
+    direction,
+    offset,
     quantity,
     price_type: priceType === "MARKET" ? "MARKET" : "LIMIT",
     limit_price: limitPrice === null ? null : String(limitPrice),
   };
-  if (action !== "CLOSE" && params.stopLossPrice != null) {
+  if (!isClose && params.stopLossPrice != null) {
     payload.stop_loss_price = String(params.stopLossPrice);
   }
-  if (action !== "CLOSE" && params.takeProfitPrice != null) {
+  if (!isClose && params.takeProfitPrice != null) {
     payload.take_profit_price = String(params.takeProfitPrice);
   }
-  if (action !== "CLOSE" && params.trailingTicks != null && params.trailingTicks > 0) {
+  if (!isClose && params.trailingTicks != null && params.trailingTicks > 0) {
     payload.trailing_mode = "TICKS";
     payload.trail_distance = String(params.trailingTicks);
   }
@@ -113,7 +109,8 @@ export function buildOrderPayload(params: {
 }
 
 /** 可平量展示聚合（数据必须来自后端 positions，柜台快照优先）。
- *  ⚠️ W3-05：此函数只用于展示，不得再作为平仓前端拦截依据。 */
+ *  仅当来源为 BROKER 且快照可用时，才作为平多/平空的可用性与数量边界（F-01）；
+ *  LOCAL/刷新失败时不得据此拦截，由后端 409 兜底（W3-05）。 */
 export function closeableOf(
   positions: { contract: string; direction: string; quantity: string }[],
   contract: string,

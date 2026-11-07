@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from decimal import Decimal
@@ -105,6 +106,29 @@ class ExecutionService:
         # 超量兜底：订单/成交落库层（refresh_order_fill）会写 P0 风险事件，
         # 执行层额外提供可选回调（不引入 application → infrastructure 依赖）。
         self._overfill_sink = overfill_sink
+        # F-82：记录“已真正交给 OrderPort 提交”的幂等键。出口占位行只有在
+        # 未提交柜台时才允许置 REJECTED；已提交但执行期异常的订单必须保持
+        # PENDING 等投影/对账，绝不能误判为废单。有界防常驻进程内存增长。
+        self._submitted_keys: set[str] = set()
+        self._submitted_queue: deque[str] = deque(maxlen=5000)
+
+    # ---- 提交记账（F-82 出口占位终态判定）----
+
+    def _remember_submit(self, command: OrderCommand) -> None:
+        key = command.idempotency_key
+        if key in self._submitted_keys:
+            return
+        if (
+            self._submitted_queue.maxlen
+            and len(self._submitted_queue) >= self._submitted_queue.maxlen
+        ):
+            self._submitted_keys.discard(self._submitted_queue[0])
+        self._submitted_queue.append(key)
+        self._submitted_keys.add(key)
+
+    def has_submitted(self, idempotency_key: str) -> bool:
+        """该幂等键是否已提交给 OrderPort（区分 submit 前/后的异常）。"""
+        return idempotency_key in self._submitted_keys
 
     # ---- 价格计算 ----
 
@@ -161,12 +185,14 @@ class ExecutionService:
     def _submit_resting_limit_sync(self, command: OrderCommand) -> tuple[Order, ExecutionResult]:
         """LIMIT 原价提交一次并等待回报；未成交不撤单（保留挂单）。"""
         order = self.orders.submit(command)
+        self._remember_submit(command)
         self._wait_fill_sync(order, self.config.timeout_seconds)
         return order, self._resting_result(command, order)
 
     async def _submit_resting_limit(self, command: OrderCommand) -> ExecutionResult:
         """异步入口的 LIMIT 原价提交（不追价、不撤单）。"""
         order = self.orders.submit(command)
+        self._remember_submit(command)
         await self._wait_fill(order, self.config.timeout_seconds)
         return self._resting_result(command, order)
 
@@ -357,9 +383,13 @@ class ExecutionService:
                 # 不支持市价单，W2-06）；LIMIT 分支已在上面拦截。
                 price_type=PriceType.LIMIT,
                 limit_price=Price(price),
-                round_id=f"{execution_id}-{attempt}",
+                # F-82：第一轮沿用原始幂等键，使出口占位行（trade_gateway
+                # 按原 command 占位）与首笔柜台订单落在同一 order_id；后续
+                # 轮次才换新 round_id，保持多轮追单各自独立（P0-2）。
+                round_id=command.round_id if attempt == 1 else f"{execution_id}-{attempt}",
             )
             order = self.orders.submit(round_command)
+            self._remember_submit(round_command)
             round_orders.append(order)
             logger.info(
                 "追价提交 execution_id=%s attempt=%d resubmit=%s order_id=%s "
@@ -432,6 +462,7 @@ class ExecutionService:
     def _submit_once_sync(self, command: OrderCommand) -> Order:
         """无行情回落：原样提交一次并等待成交。"""
         order = self.orders.submit(command)
+        self._remember_submit(command)
         self._wait_fill_sync(order, self.config.timeout_seconds)
         return order
 
@@ -482,9 +513,12 @@ class ExecutionService:
                 # SHFE/SimNow 不支持市价单；有行情参考价时一律翻译成限价追单。
                 price_type=PriceType.LIMIT,
                 limit_price=Price(price),
-                round_id=f"{execution_id}-{attempt}",
+                # F-82：第一轮沿用原始幂等键，使出口占位行与首笔柜台订单
+                # 落在同一 order_id；后续轮次才换新 round_id（多轮各自独立）。
+                round_id=command.round_id if attempt == 1 else f"{execution_id}-{attempt}",
             )
             order = self.orders.submit(round_command)
+            self._remember_submit(round_command)
             round_orders.append(order)
             logger.info(
                 "追价提交 execution_id=%s attempt=%d resubmit=%s order_id=%s "
@@ -556,6 +590,7 @@ class ExecutionService:
     async def _submit_once(self, command: OrderCommand) -> ExecutionResult:
         """无行情回落：原样提交一次并等待成交。"""
         order = self.orders.submit(command)
+        self._remember_submit(command)
         filled = await self._wait_fill(order, self.config.timeout_seconds)
         remaining = Decimal(command.quantity) - filled
         avg = Decimal(order.avg_fill_price) if (filled > ZERO and order.avg_fill_price) else None

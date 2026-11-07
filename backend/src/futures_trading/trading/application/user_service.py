@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any, cast
 
 from sqlalchemy import func, select
@@ -14,8 +15,14 @@ from ...common.errors import ValidationError
 from ...common.security import hash_password
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import AuditLog, UserQuota, WebUser
+from .pending_signal_service import (
+    CANCEL_LIVE_DISABLED,
+    CANCEL_USER_DISABLED,
+    cancel_pending_for_owner,
+)
 from .quota_service import DEFAULT_QUOTA, QUOTA_FIELDS, _quota_dict
 
+logger = logging.getLogger(__name__)
 VALID_ROLES = ("admin", "user")
 VALID_STATUSES = ("active", "disabled")
 
@@ -179,7 +186,31 @@ async def update_user(
                 actor_name,
                 {"target_user_id": user.id, "username": user.username, **changes},
             )
-        return _user_dict(user, await _get_quota_row(session, user.id))
+        result = _user_dict(user, await _get_quota_row(session, user.id))
+    await _cancel_pending_after_user_change(user_id, changes)
+    return result
+
+
+async def _cancel_pending_after_user_change(
+    user_id: int, changes: dict[str, Any]
+) -> None:
+    """F-82 A1-6c / INV-82-12：禁用或撤销实盘权限后取消其 PENDING。
+
+    只做 PENDING 取消，不改实例状态（F-87 权限撤销本身不在本批范围）。
+    用户变更已提交，取消失败不反向报错；supervisor 巡检会在下一轮兜底。
+    """
+    if changes.get("status") == "disabled":
+        reason, live_only = CANCEL_USER_DISABLED, False
+    elif changes.get("live_enabled") is False:
+        reason, live_only = CANCEL_LIVE_DISABLED, True
+    else:
+        return
+    try:
+        await cancel_pending_for_owner(
+            user_id, reason=reason, live_only=live_only, actor="system"
+        )
+    except Exception as exc:  # noqa: BLE001 - 用户状态已提交，巡检兜底
+        logger.warning("用户 %s 的 PENDING 取消失败（巡检重试）：%s", user_id, exc)
 
 
 async def reset_password(

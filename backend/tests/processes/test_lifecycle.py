@@ -68,7 +68,7 @@ class TestResampleWithSessionBreak:
 class TestLifecyclePrune:
     def test_prune_keeps_recent_days_only(self, monkeypatch) -> None:
         """生命周期裁剪：只保留最近 N 天（预览模式不写盘）。"""
-        from scripts.lifecycle import prune
+        from scripts.data.lifecycle import prune
 
         # 相对当前时间构造：20 天前 3 根 + 最近 3 根（勿写死日期，否则会过期）
         now = pd.Timestamp.now()
@@ -83,8 +83,8 @@ class TestLifecyclePrune:
         def fake_save(df, _symbol: str, _interval: str) -> None:  # noqa: ANN001
             saved["df"] = df
 
-        monkeypatch.setattr("scripts.lifecycle.load_bars_df", fake_load)
-        monkeypatch.setattr("scripts.lifecycle.save_bars", fake_save)
+        monkeypatch.setattr("scripts.data.lifecycle.load_bars_df", fake_load)
+        monkeypatch.setattr("scripts.data.lifecycle.save_bars", fake_save)
 
         # 保留 7 天：20 天前的数据应被裁掉，今天保留；apply=False 不写盘
         kept = prune("min1", 7, ["rb"], apply=False)

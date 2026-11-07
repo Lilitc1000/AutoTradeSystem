@@ -48,7 +48,8 @@ test.describe("W3-01 账户上下文强制化", () => {
     await expect(page.getByTestId("order-no-account")).toBeVisible();
     await expect(page.getByRole("button", { name: "买多" })).toBeDisabled();
     await expect(page.getByRole("button", { name: "卖空" })).toBeDisabled();
-    await expect(page.getByRole("button", { name: "平仓", exact: true })).toBeDisabled();
+    await expect(page.getByTestId("order-close-long")).toBeDisabled();
+    await expect(page.getByTestId("order-close-short")).toBeDisabled();
 
     // 无 activeId 时不得发出任何交易类请求（更不得走“本人全部账号”缺省）。
     expect(tradeRequestPaths(mock)).toEqual([]);
@@ -216,13 +217,13 @@ test.describe("W3-05 可平量以后端为准", () => {
     await expect(page.getByTestId("order-closeable")).toContainText("多 1");
     await expect(page.getByTestId("order-closeable")).toContainText("CTP 柜台");
 
-    const closeButton = page.getByRole("button", { name: "平仓", exact: true });
+    const closeButton = page.getByTestId("order-close-long");
     await expect(closeButton).toBeEnabled();
     mock.state.orderPostStatus = 409;
     mock.state.orderPostDetail =
       "柜台同步中/快照不可用（snapshot_stale），已拒绝平仓；请等待柜台对账恢复后重试";
     await closeButton.click();
-    await expect(page.getByText("下单确认")).toBeVisible();
+    await expect(page.getByText("平多确认")).toBeVisible();
     await page.getByRole("button", { name: "确认提交" }).click();
 
     await expect(page.getByTestId("order-error")).toContainText("柜台同步中/快照不可用");

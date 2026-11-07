@@ -69,7 +69,11 @@ class BusOrderPort:
 
 
 def command_to_payload(command: OrderCommand) -> dict[str, object]:
-    """OrderCommand → 总线 JSON（trade.order 频道协议）。"""
+    """OrderCommand → 总线 JSON（trade.order 频道协议）。
+
+    F-82：显式携带发起端生成的 ``idempotency_key``，接收端（trade_gateway）
+    先按该键做 DB 占位再下发柜台；键不一致视为协议错误并丢弃。
+    """
     return {
         "instance_id": command.instance_id,
         "contract": command.contract,
@@ -80,6 +84,7 @@ def command_to_payload(command: OrderCommand) -> dict[str, object]:
         "price_type": str(command.price_type),
         "limit_price": str(command.limit_price) if command.limit_price is not None else None,
         "signal_id": command.signal_id,
+        "idempotency_key": command.idempotency_key,
         "account_id": command.account_id,
         "stop_loss_price": str(command.stop_loss_price) if command.stop_loss_price is not None else None,
         "take_profit_price": str(command.take_profit_price) if command.take_profit_price is not None else None,

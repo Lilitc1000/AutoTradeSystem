@@ -20,6 +20,7 @@ from ...common.crypto import decrypt, encrypt
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import TradeAccount
 from ..infrastructure.trading_sessions import in_trading_window
+from .pending_signal_service import CANCEL_ACCOUNT_INACTIVE, cancel_pending_for_account
 
 # 连接测试等待上限（秒）——与 CtpTradeGateway._drain_until_ready 一致
 _TEST_TIMEOUT = 25
@@ -145,6 +146,15 @@ class AccountService:
             if row is None:
                 raise KeyError(f"账号不存在: {account_id}")
             _ensure_access(row, owner_id, is_admin)
+        # F-82 A1-6c / INV-82-15：删除前先取消该账号 PENDING；否则外键
+        # ON DELETE SET NULL 后记录变成无账号历史行，无法再被安全执行。
+        await cancel_pending_for_account(
+            account_id, reason=CANCEL_ACCOUNT_INACTIVE, actor="system"
+        )
+        async with _session() as session:
+            row = await session.get(TradeAccount, account_id)
+            if row is None:
+                return
             await session.delete(row)
             await session.commit()
 
@@ -162,13 +172,32 @@ class AccountService:
                 if row.owner_id is None
                 else TradeAccount.owner_id == row.owner_id
             )
+            deactivated = (
+                (
+                    await session.execute(
+                        select(TradeAccount.id).where(
+                            owner_filter,
+                            TradeAccount.is_active.is_(True),
+                            TradeAccount.id != account_id,
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
             await session.execute(
                 update(TradeAccount).where(owner_filter).values(is_active=False)
             )
             row.is_active = True
             await session.commit()
             await session.refresh(row)
-            return _to_view(row)
+            view = _to_view(row)
+        # F-82 A1-6c：账号切换后旧账号 PENDING 不得再被执行（INV-82-15）。
+        for previous_id in deactivated:
+            await cancel_pending_for_account(
+                int(previous_id), reason=CANCEL_ACCOUNT_INACTIVE, actor="system"
+            )
+        return view
 
     async def get_active_id(self, *, owner_id: int | None = None) -> int | None:
         async with _session() as session:

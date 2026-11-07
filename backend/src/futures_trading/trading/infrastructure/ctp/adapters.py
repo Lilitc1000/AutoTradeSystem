@@ -1256,11 +1256,17 @@ class CtpTradeGateway(OrderPort):
             self._on_order(item.get("data") or {})
         elif kind == ORDER_ERROR:
             self._on_order_error(
-                item.get("data") or {}, item.get("error_id"), item.get("error_msg")
+                item.get("data") or {},
+                item.get("error_id"),
+                item.get("error_msg"),
+                item.get("source"),
             )
         elif kind == ACTION_ERROR:
             self._on_action_error(
-                item.get("data") or {}, item.get("error_id"), item.get("error_msg")
+                item.get("data") or {},
+                item.get("error_id"),
+                item.get("error_msg"),
+                item.get("source"),
             )
         elif kind == TRADE:
             await self._on_trade(item.get("data") or {})
@@ -1314,12 +1320,16 @@ class CtpTradeGateway(OrderPort):
             )
 
     def _on_order_error(
-        self, payload: dict[str, Any], error_id: Any = None, error_msg: Any = None
+        self,
+        payload: dict[str, Any],
+        error_id: Any = None,
+        error_msg: Any = None,
+        source: str | None = None,
     ) -> None:
-        """报单错误回调（OnRspOrderInsert/OnErrRtnOrderInsert）→ 拒单投影。
+        """报单错误回调（OnRspOrderInsert/OnErrRtnOrderInsert/OnRspError）→ 拒单投影。
 
         这些回调不经过 OnRtnOrder：若丢弃，柜台同步拒单在本地永远显示
-        PENDING/SUBMITTED（W1-06 盲区）。
+        PENDING/SUBMITTED（W1-06 盲区）。source 只进日志，不改变拒单原因/状态机。
         """
         order = self._match_order(
             str(payload.get("OrderRef", "")),
@@ -1328,7 +1338,9 @@ class CtpTradeGateway(OrderPort):
         )
         reason = f"CTP 报单错误 {error_id}: {error_msg}".strip()
         if order is None:
-            logger.warning("收到无法匹配的报单错误回报：%s data=%s", reason, payload)
+            logger.warning(
+                "收到无法匹配的报单错误回报（source=%s）：%s data=%s", source, reason, payload
+            )
             return
         if not order.is_final:
             try:
@@ -1336,12 +1348,16 @@ class CtpTradeGateway(OrderPort):
             except Exception:  # noqa: BLE001 - 状态机已过期仍需落原因
                 order.reject_reason = reason
         else:
-            logger.warning("订单 %s 已终态仍收到报单错误：%s", order.order_id, reason)
+            logger.warning("订单 %s 已终态仍收到报单错误（source=%s）：%s", order.order_id, source, reason)
         self._emit_order_record(order)
-        logger.warning("订单 %s 报单被拒：%s", order.order_id, reason)
+        logger.warning("订单 %s 报单被拒（source=%s）：%s", order.order_id, source, reason)
 
     def _on_action_error(
-        self, payload: dict[str, Any], error_id: Any = None, error_msg: Any = None
+        self,
+        payload: dict[str, Any],
+        error_id: Any = None,
+        error_msg: Any = None,
+        source: str | None = None,
     ) -> None:
         """撤单错误回调（OnRspOrderAction/OnErrRtnOrderAction）→ 告警 + 投影。
 
@@ -1350,6 +1366,7 @@ class CtpTradeGateway(OrderPort):
 
         B3：ErrorID=26（及“已全成交/已撤销/不可撤”等等价结果）不是拒单，
         只记录日志并刷新投影，绝不写 reject_reason；真正拒单错误才写。
+        source 只进日志（区分 OnRspOrderAction/OnErrRtnOrderAction），不改变状态机。
         """
         order = self._match_order(
             str(payload.get("OrderRef", "")),
@@ -1358,13 +1375,16 @@ class CtpTradeGateway(OrderPort):
         )
         reason = f"CTP 撤单错误 {error_id}: {error_msg}".strip()
         if order is None:
-            logger.warning("收到无法匹配的撤单错误回报：%s data=%s", reason, payload)
+            logger.warning(
+                "收到无法匹配的撤单错误回报（source=%s）：%s data=%s", source, reason, payload
+            )
             return
         if _is_benign_cancel_error(error_id, error_msg):
             logger.info(
-                "订单 %s 撤单结果为已终结/不可撤（ErrorID=%s %s），"
+                "订单 %s 撤单结果为已终结/不可撤（source=%s ErrorID=%s %s），"
                 "状态保持 %s，不写 reject_reason",
                 order.order_id,
+                source,
                 error_id,
                 error_msg,
                 order.status.value,
@@ -1375,7 +1395,7 @@ class CtpTradeGateway(OrderPort):
             order.reject_reason = reason
             self._pending_cancel.discard(order.order_id)
             self._emit_order_record(order, reject_reason=reason)
-        logger.warning("订单 %s 撤单失败：%s", order.order_id, reason)
+        logger.warning("订单 %s 撤单失败（source=%s）：%s", order.order_id, source, reason)
 
     def _on_order(self, payload: dict[str, Any]) -> None:
         """委托回报 → 域订单状态机 + 订单投影（原在 spi 回调线程内，现移到父进程）。"""
@@ -1498,7 +1518,11 @@ def _field_to_dict(field: Any) -> dict[str, Any]:
 
 
 def _bar_payload(bar: Bar, symbol: str | None = None) -> dict[str, Any]:
-    """Bar → 总线 payload。symbol 覆盖为品种级（bar.symbol 是合约代码）。"""
+    """Bar → 总线 payload。symbol 覆盖为品种级（bar.symbol 是合约代码）。
+
+    F-82：CTP 行情只在周期闭合/flush 时发布，属于定稿 bar，必须显式
+    ``final=true``；否则新消费侧会按缺字段 fail-closed 不决策。
+    """
     return {
         "symbol": symbol or bar.symbol,
         "contract": bar.symbol,
@@ -1510,6 +1534,7 @@ def _bar_payload(bar: Bar, symbol: str | None = None) -> dict[str, Any]:
         "close": str(bar.close),
         "volume": str(bar.volume),
         "open_interest": str(bar.open_interest),
+        "final": True,
     }
 
 

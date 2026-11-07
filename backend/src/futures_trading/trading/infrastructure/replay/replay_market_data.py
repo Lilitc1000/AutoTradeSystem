@@ -20,7 +20,10 @@ from ..parquet_store import load_bars_df
 
 
 def bar_to_payload(row: object, symbol: str, interval_minutes: int) -> dict[str, object]:
-    """parquet 行 → 总线 payload（与 Bar dataclass 同构）。"""
+    """parquet 行 → 总线 payload（与 Bar dataclass 同构）。
+
+    回放的是历史 bar，OHLCV 已定稿，显式 ``final=true``（F-82）。
+    """
     return {
         "symbol": symbol,
         "interval_minutes": interval_minutes,
@@ -30,6 +33,7 @@ def bar_to_payload(row: object, symbol: str, interval_minutes: int) -> dict[str,
         "low": str(row.low),  # type: ignore[attr-defined]
         "close": str(row.close),  # type: ignore[attr-defined]
         "volume": str(row.volume),  # type: ignore[attr-defined]
+        "final": True,
     }
 
 
