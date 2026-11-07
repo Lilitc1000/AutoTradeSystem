@@ -22,7 +22,11 @@
 | B-006 | CFFEX / INE 正式时段复测 | BLOCKED(时段) | CFFEX 09:30–11:30/13:00–15:15；INE 21:00–02:30 | 复测开/平仓；7x24 非交易时段失败不算代码错误 |
 | B-007 | 结算单 Excel / 券商专有格式 | BLOCKED(样例) | 拿到真实券商结算单样例后 | CTP 标准文本已支持；专有格式按样例适配 |
 | B-008 | 云端权限与配置验证 | BLOCKED(无云服务器) | 有云 VM 后 | 验证 bwrap `SYS_ADMIN+seccomp=unconfined`；单实盘 2C8G 优先 |
-| B-009 | TTS 1009 / 测试残留 | RESOLVED(探针级) | TTS 不再用于生产；系统路径最终验证可选 | 2026-11-07 实验：SHFE 今仓 `close='1'` 两方向 1009，`close_today='3'` 两方向成交；系统已按今昨拆单。证据 `/tmp/opencode/tts-test/evidence-1009-20261107-054019/`；残留仓位已清空 |
+| B-010 | F-88/F-89 真实行情运行态（用户要求最后做） | DEFERRED(真实行情,最后) | 真实交易时段；排在所有运行态验收之后 | F-88：新写入 1m/5m/15m/**60m** Parquet `open_interest>0`，与 payload `close_oi` 一致；F-89：连续 ≥10min，Redis 发布 bar ts 与 Parquet 落盘 ts 集合一致无缺口；证据落 `backend/data/acceptance/`；非时段记 BLOCKED |
+| B-011 | F-87 真实运行态 A1-87 | TODO(待可测环境) | 有可测用户/SimNow 窗口 | 禁用后 ≤10s 全部实例 STOPPED；`live_enabled=false` 只停 LIVE（SIM 保持）；出口拒绝其报单；恢复不自动启动；审计完整（A1-87-02/03/04/05/06）；手动单语义按 **B 按账号环境区分**（见 B-014：账号模式设计/实现后验） |
+| B-012 | F-78 前端 E2E/运行态 | TODO | 前端可用 | tick/成交/订单/信号 6s 内到达；无「0 条无前缀频道」；`run_e2e.sh` 相关 spec；兼验 F-72 夜盘分时左侧 |
+| B-013 | F-114 CTP 认证失败自愈 T3 | BLOCKED(交易窗口) | 真实交易窗口 | 认证失败 7/8 后 session/worker 主动重建、epoch 不冻结；非服务窗口 4097 后窗口恢复能自愈 |
+| B-014 | F-87 手动单账号模式设计（B 决策前置） | TODO(architect 设计) | 用户已定 D-87-6=B | architect 设计 `trade_accounts` 账号模式字段/识别规则（实盘 vs SimNow/仿真；未知前置 fail-closed）；backend 按模式改手动单出口校验；完成后 B-011 补验：SIM 手动单放行、实盘 `live_enabled=false` 拒绝、`status=disabled` 全拒 |
 
 ## 2. P2 优化（不阻塞主账本）
 
@@ -85,28 +89,27 @@
 | R-18 | 回测交易明细 | K 线下方有黄线和单根 K 线，含义不明 | 查清并修正交易明细 K 线展示；明细页按 R-11 拆分 | 已确认（2026-11-06） |
 | R-19 | 总览/持仓 | 当前持仓区没有当前挂单列表，无法就地撤单/改价/改量 | 持仓区域增加“当前挂单”列表，显示合约/方向/开平/价格/数量/状态，支持撤单、修改挂单价格与开仓数量（CTP 通常撤单+重下，需二次确认与失败提示）；成交动态不混入挂单/撤单 | 已确认（2026-11-06） |
 
-## 4.1 R 需求实施批次（待设计确认，2026-11-06）
+## 4.1 R 需求实施批次（设计已通过 2026-11-07）
 
-> 原则：**先设计稿/设计页确认再实现**；批次 A 为 P0/P1 止血，先行；批次间可并行，批次内按优先级串行。
+> 原则：设计已通过，按批次实现；批次 A 已闭环，B/C/D 待排期；批次间可并行，批次内按优先级串行。
 > 标记：🎨 = 需 ui 设计稿（视觉/交互规范）；🏛 = 需 architect 设计页（接口/数据模型/状态机/跨模块契约）；⚙ = 后端局部修复，无需设计稿。
 > 统一验收门禁：前端改动 `npx vue-tsc -b` 通过 + `bash scripts/test/run_e2e.sh` 通过；后端改动对应 pytest 通过；交易/行情类需真实或仿真链路证据，环境不可得记 BLOCKED 而非代码失败。
 
 ### 批次 A：P0/P1 止血（先行）
 
 > 本批含两类：⚙ 类（后端/前端局部修复）可直接并行开工；🏛/🎨 类需先定契约或设计稿。
+> 已 CLOSED 的 F-01/F-82/F-104 不在此重复，定义与证据见 `baseline-findings.md §0`。
 > 2026-11-07 并入 §5.1 第二轮扫描新增项 F-87～F-100（P0/P1）。
 
 | ID | 项 | 目标 | 非目标 / 依赖 | 验收标准摘要 | 优先级 | 设计 |
 |---|---|---|---|---|---|---|
-| F-01 | 详情页平仓只平多 | 平仓按当前持仓方向选择平多/平空，空头有可用平仓入口 | 非目标：不改下单面板整体布局；依赖：平仓接口已支持 direction/offset | 建立空头持仓后，详情页平仓提交 `direction=LONG,offset=CLOSE`；E2E 覆盖多/空两路径 | P0 | 代码+单测+E2E+review 通过；待 commit |
 | F-65 | 确认框在视口外 | 确认弹窗 teleport 到 body 并垂直居中，任何常见视口完整可见 | 非目标：不改下单/平仓表单字段；依赖：无 | 1280×720 视口下确认框完整可见（截图/视频），E2E 断言元素在视口内 | P1 | 🎨 复用弹窗规范（可与 F-66 合并） |
-| F-78 | SSE 无前缀频道 | 前端订阅与后端发布频道命名统一，tick/成交/订单/信号可实时到达 | 非目标：不在本项做频道级权限过滤（F-11 单列）；依赖：architect 定频道命名契约 | Redis 发布后前端 6s 内收到事件；`/api/stream` 无“0 条无前缀频道”现象；退化为轮询的行为消失 | P1 | 代码完成；待前端 E2E/运行态 |
+| F-78 | SSE 无前缀频道 | 前端订阅与后端发布频道命名统一，tick/成交/订单/信号可实时到达 | 非目标：不在本项做频道级权限过滤（F-11 单列）；依赖：architect 定频道命名契约 | Redis 发布后前端 6s 内收到事件；`/api/stream` 无“0 条无前缀频道”现象；退化为轮询的行为消失 | P1 | FIXED_PENDING_VERIFY（见 baseline §0；B-012） |
 | F-81 | backfill 路径错误 | 修复 `backend/scripts/data/backfill.py` 的 cwd/脚本路径，子进程失败即判失败，maintenance 不再误报 OK | 非目标：不重写数据管道；依赖：无 | 手动执行 backfill 退出码 0、写入 >0；maintenance 日志不再 OK 误报；81 品种 day 补齐至最新 | P1 | ⚙ |
-| F-82 | 重复报单候选 | forming bar 只发布一次；策略按 `signal_id/bar.ts` 去重；柜台 submit 前校验幂等键 | 非目标：不改策略信号语义；依赖：architect 定幂等键与去重责任层 | 同一 `signal_id/bar.ts` 重复注入只产生一笔报单；单测/回归覆盖；给出运行复现结论 | P0（候选，先复现） | CLOSED；T3+真实柜台+生产 migration 完成 |
 | F-83 | 保护单用品种级行情 | 保护单触发/平仓改用持仓合约级行情 | 非目标：不做全品种合约行情订阅改造（先覆盖持仓合约）；依赖：architect 行情源设计 | 非主力合约持仓的保护单按合约价触发；平仓追价不偏离合约行情；给出仿真/模拟证据 | P1 | 🏛 |
-| F-87 | 权限撤销不落运行态 | 禁用用户 / 关闭 `live_enabled` 时联动停止该 owner 下运行中的 LIVE 策略实例，并阻断其后续报单 | 非目标：不改配额/角色模型，不做实例迁移；依赖：architect 定“权限撤销→运行态”联动契约（事件驱动/网关校验/巡检三选一） | 禁用用户后 5s 内其 LIVE 实例状态非 `RUNNING` 且 `audit_log` 无新 `order.submit`；重新启用不自动恢复（须显式启动）；pytest + 仿真链路证据 | P0（先复现） | 代码完成；待真实运行态 A1-87 |
-| F-88 | 分钟线落盘 OI 恒 0 | `tq_stream._persist_row` 落盘 Bar 传 `open_interest`，与发布 payload 的 `close_oi` 口径一致 | 非目标：不回补历史 OI；依赖：无 | 新写入的 1m/5m/15m/60m Parquet `open_interest > 0`（读 Parquet 抽查）；对应 pytest 通过 | P1 | 代码/单测+重启后新写入 OI 运行态通过，待 commit |
-| F-89 | forming bar 吞掉完成 bar | 完成 bar 与 forming bar 使用不同去重键（或 forming 不写 `last_bar_ts`），每根 bar 的最终 OHLCV 均落盘 | 非目标：不改发布频率/信号去重语义（F-82）；依赖：无 | 连续运行 ≥10min，Redis 发布的 bar ts 集合与 Parquet 落盘 ts 集合一致、无缺口；单测覆盖 forming→完成转换 | P1 | 代码/单测通过；04:06 前旧进程数据，新代码运行态待下一交易时段 |
+| F-87 | 权限撤销不落运行态 | 禁用用户时停止该 owner **全部**活动实例（SHADOW/SIM/LIVE）并阻断其后续报单；关闭 `live_enabled` **只停 LIVE**（SIM/SHADOW 保持） | 非目标：不改配额/角色模型，不做实例迁移，不自动撤在途挂单；依赖：architect 联动契约（网关校验+巡检） | 禁用后事务返回时全 STOPPED、≤10s 进程退出；关 live 只停 LIVE（SIM 保持）；出口拒绝其报单；恢复不自动启动；审计完整（A1-87-02..06）；手动单按 B 账号环境区分（B-014 后验） | P0（已实现，待运行态） | FIXED_PENDING_VERIFY（见 baseline §0；B-011） |
+| F-88 | 分钟线落盘 OI 恒 0 | `tq_stream._persist_row` 落盘 Bar 传 `open_interest`，与发布 payload 的 `close_oi` 口径一致 | 非目标：不回补历史 OI；依赖：无 | 新写入的 1m/5m/15m/60m Parquet `open_interest > 0`（读 Parquet 抽查）；对应 pytest 通过 | P1 | DEFERRED(真实行情,最后)（见 baseline §0；B-010） |
+| F-89 | forming bar 吞掉完成 bar | 完成 bar 与 forming bar 使用不同去重键（或 forming 不写 `last_bar_ts`），每根 bar 的最终 OHLCV 均落盘 | 非目标：不改发布频率/信号去重语义（F-82）；依赖：无 | 连续运行 ≥10min，Redis 发布的 bar ts 集合与 Parquet 落盘 ts 集合一致、无缺口；单测覆盖 forming→完成转换 | P1 | DEFERRED(真实行情,最后)（见 baseline §0；B-010） |
 | F-90 | backfill 缺口基准自证 | 缺口判定改用交易日历/源数据最新交易日，不以本地 1m 最新 ts 反推；数据源停更判失败而非“已最新” | 非目标：不改 backfill 数据源；依赖：F-81 路径修复先落地 | 单测：本地最新 ts 为目标日但源缺数据时仍报缺失；数据源不可用时退出码非 0 且 maintenance 记 FAIL | P1 | ⚙ |
 | F-91 | `--only-today` 丢夜盘 | 过滤窗口改按交易日（含前一自然日 21:00 起），夜盘 bar 不被丢弃 | 非目标：不改 exhq 接口契约；依赖：无 | 对含夜盘的日期回填，前一自然日 21:00–23:00 bar 写入数 >0；单测覆盖跨自然日窗口 | P1 | ⚙ |
 | F-92 | 昨结算按自然日取 | `_prev_settlement` 按交易日窗口（含夜盘）计算 VWAP | 非目标：不改涨跌幅公式与前端展示；依赖：交易日历工具 | 单测构造夜盘 bar 断言取到正确 `prev_settlement`；夜盘后接口 `change_pct` 基准与结算价一致（对比证据） | P1 | ⚙ |
@@ -117,31 +120,20 @@
 | F-97 | 总览浮盈/保证金前端自算 | 浮盈/保证金以后端权威快照为准；缺失时显式“未知/估算”并标来源 | 非目标：不改持仓/权益口径本身；依赖：architect 在后端 positions 接口补 `unrealized_pnl`/`margin` | 总览浮盈与 `/api/trading/positions` 同源同值（接口对比）；数据缺失显示“未知”而非 0；截图 + E2E | P1 | 🏛 🎨 |
 | F-98 | 结算账号切换竞态 | `refresh()` 加请求序号/`AbortController`，旧账号在途响应丢弃 | 非目标：不改结算接口与页面结构；依赖：无 | E2E 快速切换两账号，最终列表为新账号数据、无旧数据闪现；`npx vue-tsc -b` 通过 | P1 | ⚙ |
 | F-99 | 保护单账号切换竞态 | 保护单列表加请求序号/取消，旧账号响应丢弃 | 非目标：不改保护单接口；依赖：无 | E2E 快速切换账号，列表只显示新账号保护单；`npx vue-tsc -b` 通过 | P1 | ⚙ |
-| F-100 | 部署安全基线 | 移除硬编码 `vscode:vscode`；禁 root 密码登录（仅密钥）；收敛 NOPASSWD sudo；去掉 `privileged`；SSH 端口绑 127.0.0.1/受控网段 | 非目标：不改 compose 服务拓扑与开发流程；依赖：ops 部署安全基线 + 用户密钥 | `grep -rE "PermitRootLogin yes|vscode:vscode" .devcontainer` 为空；`docker inspect` 目标容器 `Privileged=false`；容器内 `ss -ltnp` 显示 2223 仅绑 localhost/受控网段 | P0（云上）/ P1 | 🏛 ⚙ |
+| F-100 | 部署安全基线 | 移除硬编码 `vscode:vscode`；禁 root 密码登录（仅密钥）；收敛 NOPASSWD sudo；去掉 `privileged`；SSH 端口绑 127.0.0.1/受控网段 | 非目标：不改 compose 服务拓扑与开发流程；依赖：ops 部署安全基线 + 用户密钥 | `grep -rE "PermitRootLogin yes\|vscode:vscode" .devcontainer` 为空；`docker inspect` 目标容器 `Privileged=false`；容器内 `ss -ltnp` 显示 2223 仅绑 localhost/受控网段 | P0（云上）/ P1 | 🏛 ⚙ |
 
 | F-101 | 回测策略版本竞态 | 新建回测快速切换策略时，旧策略详情/版本响应不得覆盖新选择；用请求序号/局部结果写回 | 非目标：不改回测接口；依赖：无 | E2E 快速 A→B 切换后，提交 strategy_id 与 version 均属于 B；`vue-tsc` 通过 | P1 | ⚙ |
 | F-102 | 策略重复提交 / Admin LIVE 双开 | 策略创建/新版本/建实例加提交锁；后端对 LIVE 实例加唯一约束/幂等，admin 不跳过活跃实例上限 | 非目标：不改策略语义；依赖：后端唯一约束/配额校验 | 双击创建只产生一个实例；admin 不能创建第二个同配置 LIVE；E2E + pytest | P1 | ⚙ |
 | F-103 | 云端口暴露公网 | 云部署 profile 将 5432/6379/8000/8673 绑 127.0.0.1 或去掉 ports，仅受控反代 | 非目标：不改本机开发网络；依赖：ops 云部署基线 | 云上 `ss -ltnp` 无 0.0.0.0 的 DB/Redis/API/前端监听 | P1（云上 P0） | 🏛 ⚙ |
-
-| F-104 | build_intervals 覆盖历史 contract/OI | 只覆盖 1m 覆盖范围内的 contract/OI，历史行用原值/掩码；加 NaN 覆盖自检 | 非目标：不重算历史换月；依赖：无 | 单测：1m 起点前历史行 contract/OI 不被清空；每日维护后抽查 | P1 | 代码/单测+review 通过；待 commit |
 | F-105 | TDX/ExHq contract 格式 | 写入侧统一 contract 小写/真实合约；L8 连续码映射真实合约或标不可交易；`is_contract_of` 兼容大小写 | 非目标：不改回测换月算法；依赖：数据管道契约 | 导入后抽样 `is_contract_of=true`；回测跨换月进入换月分支；单测 | P1 | ⚙ |
 | F-106 | seed 默认弱口令管理员 | `E2E_PASSWORD` 必填；校验库名/env 才允许执行；去掉默认 admin 口令 | 非目标：不改 E2E 流程；依赖：无 | 无参数运行拒绝；弱口令/生产库拒绝；E2E 仍通过 | P1 | ⚙ |
 | F-107 | Setup 提交绕过校验 | `submit()` 首行 in-flight guard，提交前 valid 复核；后端 bootstrap 密码策略同步 ≥8（并入 F-13） | 非目标：不改首启流程；依赖：F-13 | Enter 连按只发一次；弱口令被前后端拒绝；E2E | P1 | ⚙ |
 | F-108 | migration downgrade 丢归属 | 删除 account_id 前统计非 NULL 行、写 audit；有数据时 fail-closed，需显式开关+备份 | 非目标：不改 upgrade 回填；依赖：无 | 样本库 downgrade 有数据时拒绝；空库可降级；pytest/迁移验证 | P1 | ⚙ |
 
-### 批次 A1：当前执行（2026-11-07，主控冻结）
+### 批次 A1：已闭环（2026-11-08）
 
-> 只做本表；新发现进 §7 NEXT-BATCH。实现项修完后按 F 级闭环（复现/回归/reviewer/关闭账本）。
-
-| F-ID | 范围 | 级别 | 状态 |
-|---|---|---|---|
-| F-01 | frontend：详情页平仓方向 | P0 | 已提交 A1 修复提交（见 git log）；CLOSED |
-| F-88 | backend：分钟线 OI 落盘 | P1 | 已提交 A1 修复提交（见 git log）；待 60m/下一时段复核 |
-| F-89 | backend：forming/完成 bar 去重 | P1 | 已提交 A1 修复提交（见 git log）；待下一时段复核 |
-| F-104 | backend：build_intervals 历史 contract/OI | P1 | 已提交 A1 修复提交（见 git log）；CLOSED |
-| F-82 | architect：重复报单设计（先复现） | P0 候选 | CLOSED |
-| F-87 | architect：权限撤销运行态设计（先复现） | P0 候选 | 代码完成；待真实运行态 A1-87 |
-| F-78 | architect：SSE 频道前缀设计 | P1 | 代码完成；待前端 E2E/运行态 |
+> A1 结果：F-01/F-104/F-82 CLOSED；F-88/F-89 DEFERRED(真实行情,最后)；F-87/F-78 代码完成、待真实运行态。
+> 不再在此维护状态，统一见 `baseline-findings.md §0` 与 §1 B-010～B-012。新发现进 §7。
 
 ### 批次 B：体验 / 身份 / 错误（依赖 ui 设计稿）
 
@@ -198,7 +190,7 @@
 |---|---|---|---|---|
 | F-109 | F-01 review：确认框摘要可能落后于最终 payload；可平量降 0 时静默关闭 | P2 | A2 | 待裁决 |
 | F-113 | A1-6a review：前端 `trading_sessions.ts` 的 NO_NIGHT 仍含 CY/rr；CFFEX 国债 T/TF/TS/TL 日盘仍 15:00（应 15:15） | P2 | A2 | 待修 |
-| F-114 | 318 事件：CTP 认证失败 7/8 后 session/worker 不主动重建，epoch 冻结；非服务窗口 4097 后窗口恢复也不自愈 | P1 | A2 | 代码完成；待真窗口 T3 |
+| F-114 | 318 事件：CTP 认证失败 7/8 后 session/worker 不主动重建，epoch 冻结；非服务窗口 4097 后窗口恢复也不自愈 | P1 | A2 | 代码完成 `854efbe`；R0 867；真窗口边界 T3 待（B-013） |
 
 ## 5. 完成标准
 

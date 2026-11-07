@@ -7,10 +7,11 @@
 ## 0. 验收基线（active，单一真相源）
 
 - **baseline-id**：`ATS-BASE-20261107-01`
-- **commit**：`817c6452d39a97fd0f7ccfdb1938d5d3976a15d3`（代码基线 `288a6ee` + 验收机制文档）
-- **frozen**：2026-11-07
-- **当前验收批次**：A1（F-01/F-88/F-89/F-104）+ F-82（A1-2/3/4/6a/6b/6c）+ TTS/CTP 测试基建
+- **commit**：`6c7a5d7`（代码 HEAD，2026-11-08；baseline 冻结时为 `817c645`，代码随批次推进）
+- **frozen**：2026-11-07（active 状态持续更新，变更记录见下）
+- **当前验收批次**：A1（F-01/F-104/F-82）已闭环；代码批次 B（F-114/F-78/F-87）待运行态；F-88/F-89 DEFERRED(真实行情,最后)
 - **规则**：active 状态只在本表维护；backlog 只放未完成/阻塞；变更按实现缺陷/验收标准缺陷/需求变更/UX 摩擦分类，旧项标 `SUPERSEDED`。
+- **需求语义**：F-82 PENDING/跳空、F-87 权限语义、F-88/F-89 优先级见 `inventory.md §八`（本节不重复）。
 
 | 项 | 状态 | 证据/commit | owner | 备注 |
 |---|---|---|---|---|
@@ -18,13 +19,13 @@
 | F-104 build_intervals | **PASS** | `09e822d`；pytest + review | backend/test | 历史行保留验证 |
 | F-88 OI 落盘 | **DEFERRED(真实行情,最后)** | 1m/5m/15m/60m 注入 OI 映射通过；真实 60m 新行待时段 | test | 按用户要求最后做 |
 | F-89 forming/完成 bar | **DEFERRED(真实行情,最后)** | 注入 forming→完成落盘通过；真实新 bar 待时段 | test | 按用户要求最后做 |
-| F-82 final/去重/幂等 | **PASS(T3+真实柜台)** | `ce003c1`；`f82-t3-20261107/`；`f82-idempotency-20261107/` | backend/test | 同 key 双发 1 单，第二笔 DUPLICATE_ORDER |
-| F-82 PENDING/时段/跳空 | **PASS** | T3 注入 PASS；生产库 `e2f3a4b5c6d7`；备份/迁移证据 | test/ops | 生产 migration 已完成 |
-| B-009 TTS 1009 | **PASS(探针级)** | `/tmp/opencode/tts-test/evidence-1009-20261107-054019/` | test | 探针级 RESOLVED |
+| F-82 final/去重/幂等 | **PASS(T3+真实柜台)** | `ce003c1`；`f82-t3-20261107/`；`f82-idempotency-20261107/` | backend/test | 同 key 双发 1 单，第二笔 DUPLICATE_ORDER；需求语义见 inventory §8.1 |
+| F-82 PENDING/时段/跳空 | **PASS** | T3 注入 PASS；生产库 `e2f3a4b5c6d7`；备份/迁移证据 | test/ops | 生产 migration 已完成；需求语义见 inventory §8.1 |
+| B-009 TTS 1009 | **RESOLVED(探针级)** | `/tmp/opencode/tts-test/evidence-1009-20261107-054019/` | test | 探针级 RESOLVED；TTS 仅测试 |
 | G-04a TTS test-only profile | **PASS** | `e45fcaa`；构建/登录/隔离验证 | ops | G-04 其余 R1/回放仍进行中 |
 | F-114 CTP 认证失败自愈 | **FIXED_PENDING_VERIFY** | `854efbe`；R0 867；T0/R1 | backend/test | 真窗口边界 T3 待 |
 | F-78 SSE 前缀 | **FIXED_PENDING_VERIFY** | `7310150`；R0 867；真实 Redis 集成 | backend/test | 前端 E2E/运行态待 |
-| F-87 权限撤销运行态 | **FIXED_PENDING_VERIFY** | `fea5c83`；R0 867；A1-87 单测 | backend/test | 真实运行态 A1-87 待 |
+| F-87 权限撤销运行态 | **FIXED_PENDING_VERIFY** | `fea5c83`；R0 867；A1-87 单测 | backend/test | 真实运行态 A1-87 待；手动单 B（§8.3）待账号模式 B-014 设计/实现 |
 
 ### 影响矩阵（后续变更按此重跑）
 
@@ -46,6 +47,8 @@
 | v2 | 2026-11-07 | T3 注入验收 | F-82/F-88/F-89 | 复用 R0/R1；新增隔离注入证据；真实性/生产 migration 保留 BLOCKED | F-82 注入 PASS；其他见上表 |
 | v3 | 2026-11-07 | 真实柜台+migration | F-82 | TTS 7x24 同 key 双发；生产 DB 备份后升级 head | F-82 PASS/CLOSED；F-88/F-89 DEFERRED |
 | v4 | 2026-11-08 | 代码批次 B | F-114/F-78/F-87 | 三层权限/SSE/CTP 修复；R0 867 | 代码完成，待真实运行态 |
+| v5 | 2026-11-08 | 状态一致性/需求固化 | F-87/F-78/F-88/F-89/B-009 | 关闭账本与 §0 对齐；F-88/F-89 统一 DEFERRED；B-009 改 RESOLVED；需求语义移入 inventory §八；product/inventory/backlog 去重 | 未新增代码；复验仍待 B-010～B-013 |
+| v6 | 2026-11-08 | 用户决策固化 | F-87/F-82 | 手动单定 **B 按账号环境区分**（账号模式待 architect/B-014）；**D-82-3 接受 ≤30s**（只影响 PENDING 创建时机）；确立“收到决策即替换 active 行/删除过期待办，不追加状态”的维护规则；product/inventory/backlog/baseline 四处同源替换 | F-87 仍 FIXED_PENDING_VERIFY（待 B 实现+运行态）；F-82 仍 PASS |
 
 ## A. 高优先级（资金 / 权限 / 数据）
 
@@ -179,12 +182,13 @@
 | 交易写操作 | **BLOCKED**：对账 `trade_diffs` 4 条（au2612 开/平、rb2701 开/平，本地 3 vs 柜台 1），`block=1`，fail-closed 阻断报单/撤单/平仓；另有 6 条 trades `trade_date/trade_id` 为空 | `system-readonly-20261106-0104/25-*`、`26-*` |
 | 页面截图 | 21 张剩余页面截图已生成，待用户判定；无新 P0 | `pages-rest-20261106-0112/` |
 
-## 备注
+## B-2. 第二轮扫描/补扫条目（F-78～F-108）
 
-- 本文件所有条目在验收走查结束前不修复、不进 backlog 排期；用户裁决后由主控统一分流。
-- 交易类页面（market-symbol/dashboard/protective-orders）在下单/平仓条目上受 E-03 阻塞，走查时标 ⏸ 并注明原因。
-- 角色卡/知识文件修正已获用户授权，安排在验收收尾统一执行。
-| F-78 | 全局实时链路 | SSE 订阅无前缀频道（`stream.py:63`），发布端发到 `autotrade:*`（`bus.py:51`/`tq_stream.py:187`）；实测 6s 内无前缀频道 0 条、`autotrade:md.tick.*` 54 条；前端 tick/成交/订单/信号全部收不到，退化为轮询 | `stream.py:63`、`bus.py:51`、tech-review `sse-prefix-evidence.txt` | P1；设计完成，待决策 |
+> 来源：2026-11-06 §5.1 两轮扫描与补扫；状态已与 §0 active 表对齐，已修项不再重复详情。
+
+| ID | 来源 | 现象与影响 | 证据 | 状态 |
+|---|---|---|---|---|
+| F-78 | 全局实时链路 | SSE 订阅无前缀频道（`stream.py:63`），发布端发到 `autotrade:*`（`bus.py:51`/`tq_stream.py:187`）；实测 6s 内无前缀频道 0 条、`autotrade:md.tick.*` 54 条；前端 tick/成交/订单/信号全部收不到，退化为轮询 | `stream.py:63`、`bus.py:51`、tech-review `sse-prefix-evidence.txt` | FIXED_PENDING_VERIFY（`7310150`，见关闭账本） |
 | F-79 | market | 周五夜盘 forming 日 K 缺失：`market.py:248-257` 周末修正只改 `target` 未改 `td`，周五 21:00 后 `grp` 为空，日线最后一根停在 11-05 | `market.py:248-257` | P2 待修 |
 | F-80 | 行情 | md_gateway CTP 与 tq_stream 同时写 `md:last`，字段交替覆盖；pre_settlement/pre_close 可能丢失，影响涨跌幅基准 | `bus.py:81-83`、`tq_stream.py:335-339`、`adapters.py:461-462` | P1 待设计 |
 | F-81 | 数据管道 | maintenance backfill 路径错误：`backend/scripts/data/backfill.py:203-204` 以 `cwd=parents[1]` 再执行 `scripts/data/fetch_exhq.py`，实际变成 `scripts/scripts/...`；子进程退出码 2，写入 0，但 `missed=0` 绕过失败判定，maintenance 误记 OK；全部 81 品种 day 停在 11-05 | `backend-remaining-20261106-2231/22-24,37` | P1 待修 |
@@ -193,9 +197,9 @@
 | F-84 | market-symbol | 快速切换 rb→ag 后，图表 `barsHint` 被旧请求覆盖（行情/下单面板正常，仅提示错位）；无请求序号/取消 | `SymbolView.vue`（E2E 竞态 `B5`） | 待修（P2） |
 | F-85 | backtest | 快速切换回测任务时，旧任务详情响应覆盖后选任务；无请求序号/取消 | `BacktestView.vue`（E2E 竞态 `B6`） | 待修（P2） |
 | F-86 | market-symbol | quote/bars 500 时页面无错误提示/重试，图表停在加载中 | `frontend-remaining-20261106-223604` `A1/D13` | 待修（P2） |
-| F-87 | 用户权限（reviewer 静态） | 管理员禁用用户/关闭 live_enabled 只改 WebUser + token_version，不停止已运行的 LIVE 策略实例；实例继续产信号/报单 | `user_service.py:166-173`、`strategy_core.py:253-284` | P0 候选；设计完成，待决策 |
-| F-88 | 数据管道（reviewer 静态） | `tq_stream._persist_row` 构造 Bar 未传 `open_interest`，落盘 1m/5m/15m/60m OI 恒为 0；发布 payload 却用 `close_oi` | `tq_stream.py:247-259` | P1 已提交 A1 修复提交（见 git log）；待 60m/下一时段运行态复核 |
-| F-89 | 数据管道（reviewer 静态） | 完成 bar 与 forming bar 共用 `last_bar_ts` 去重键；forming bar 写入后，下一根完成 bar 被跳过，最终 OHLCV 不落盘 | `tq_stream.py:350-362` | P1 已提交 A1 修复提交（见 git log）；待下一时段运行态复核 |
+| F-87 | 用户权限（reviewer 静态） | 管理员禁用用户/关闭 live_enabled 只改 WebUser + token_version，不停止已运行的 LIVE 策略实例；实例继续产信号/报单 | `user_service.py:166-173`、`strategy_core.py:253-284` | FIXED_PENDING_VERIFY（`fea5c83`，见关闭账本） |
+| F-88 | 数据管道（reviewer 静态） | `tq_stream._persist_row` 构造 Bar 未传 `open_interest`，落盘 1m/5m/15m/60m OI 恒为 0；发布 payload 却用 `close_oi` | `tq_stream.py:247-259` | DEFERRED(真实行情,最后)（见关闭账本/B-010） |
+| F-89 | 数据管道（reviewer 静态） | 完成 bar 与 forming bar 共用 `last_bar_ts` 去重键；forming bar 写入后，下一根完成 bar 被跳过，最终 OHLCV 不落盘 | `tq_stream.py:350-362` | DEFERRED(真实行情,最后)（见关闭账本/B-010） |
 | F-90 | 数据管道（reviewer 静态） | backfill 用 1m 最新 ts 反推交易日做缺口基准；数据源停更时全部品种被判“已最新”，维护假成功 | `backfill.py:32-65,104` | P1 待修 |
 | F-91 | 数据管道（reviewer 静态） | `fetch_exhq --only-today` 以最后一根所在自然日 0 点过滤，丢掉前一自然日 21:00–23:00 夜盘 | `fetch_exhq.py:121-122` | P1 待修 |
 | F-92 | 行情（reviewer 静态） | `_prev_settlement` 按自然日过滤 1m 算昨结算 VWAP，夜盘 bar 被排除，涨跌幅基准偏差 | `router/market.py:82-97` | P1 待修 |
@@ -216,6 +220,12 @@
 | F-107 | setup（reviewer 补扫） | `SetupView.submit()` 无 in-flight guard/valid 复核，确认密码框 Enter 可绕过按钮 disabled；弱口令/重复 bootstrap 请求 | `SetupView.vue:15-26,64,71` | P1 待修 |
 | F-108 | migration（reviewer 补扫） | `f8a9`/`a3b4` downgrade 直接删除 trades/daily_pnl/settlements/orders 的 `account_id`，不 audit、不备份检查、无显式开关；回滚后归属不可恢复 | `f8a9b0c1d2e3_wave2_account_isolation.py:161-216`、`a3b4c5d6e7f8_account_ownership.py:54-61` | P1 待修 |
 
+## 备注
+
+- 本文件所有条目在验收走查结束前不修复、不进 backlog 排期；用户裁决后由主控统一分流。
+- 交易类页面（market-symbol/dashboard/protective-orders）在下单/平仓条目上受 E-03 阻塞，走查时标 ⏸ 并注明原因。
+- 角色卡/知识文件修正已获用户授权，安排在验收收尾统一执行。
+
 ## 关闭账本（CLOSURE LEDGER，2026-11-07）
 
 > 由 product 维护；开批时把本批 F 从上方清单迁入。状态：OPEN / REPRODUCED / FIXING / FIXED_PENDING_VERIFY / CLOSED / EXEMPT / BLOCKED / ACCEPTED。
@@ -225,9 +235,10 @@
 | F-ID | 根因类 | 复现 | 修复 commit | 回归测试/证据 | 复核 | 状态 | 关闭/豁免原因 |
 |---|---|---|---|---|---|---|---|
 | F-01 | 平仓方向硬编码 | 空头持仓详情页平仓 | A1 修复提交（见 git log） | backend/data/acceptance/20261107/a1-test/f01-* | reviewer 通过 | CLOSED | 代码+单测+E2E+review+commit；原复现消失 |
-| F-88 | 落盘字段缺失 | 读新 1m Parquet OI=0 | A1 修复提交（见 git log） | backend/data/acceptance/20261107/a1-test/pytest.log；/tmp/ats-agent/tq_stream_restart_20261107/ | reviewer 通过 | FIXED_PENDING_VERIFY | 1m/5m/15m 新写入 OI 已实测非 0；60m/下一时段复核 |
-| F-89 | 去重键共用 | forming 后完成 bar 丢失 | A1 修复提交（见 git log） | backend/data/acceptance/20261107/a1-test/pytest.log | reviewer 通过 | FIXED_PENDING_VERIFY | 代码/单测+pause 补写通过；新代码运行态待下一交易时段 |
+| F-88 | 落盘字段缺失 | 读新 1m Parquet OI=0 | A1 修复提交（见 git log） | backend/data/acceptance/20261107/a1-test/pytest.log；/tmp/ats-agent/tq_stream_restart_20261107/ | reviewer 通过 | **DEFERRED(真实行情,最后)** | 1m/5m/15m 新写入 OI 已实测非 0；按用户要求 60m/真实行情最后做（B-010） |
+| F-89 | 去重键共用 | forming 后完成 bar 丢失 | A1 修复提交（见 git log） | backend/data/acceptance/20261107/a1-test/pytest.log | reviewer 通过 | **DEFERRED(真实行情,最后)** | 代码/单测+pause 补写通过；按用户要求真实运行态最后做（B-010） |
 | F-104 | 聚合合并覆盖历史列 | 历史行 contract/OI 被清空 | A1 修复提交（见 git log） | backend/data/acceptance/20261107/a1-test/pytest.log | reviewer 通过 | CLOSED | 代码+单测+review+commit；历史行保留验证通过 |
-| F-82 | 报单幂等缺失 | 同 signal_id/bar.ts 重复注入 | 39c88dc, 288a6ee | R0 824; f82-t3; f82-idempotency; 生产 migration e2f3 | reviewer 通过 | CLOSED | 同 key 双发只 1 单；生产库已升级 |
-| F-87 | 权限撤销未联动运行态 | 禁用用户后 LIVE 仍报单 | — | docs/features/wave-a1-high-risk-design.md | architect 设计 | OPEN | P0 候选；设计完成，待决策 |
-| F-78 | SSE 频道前缀不一致 | 6s 内无前缀频道 0 条 | — | docs/features/wave-a1-high-risk-design.md | architect 设计 | OPEN | P1；设计完成，待决策 |
+| F-82 | 报单幂等缺失 | 同 signal_id/bar.ts 重复注入 | 39c88dc, 288a6ee；active §0 记 `ce003c1` | R0 824; f82-t3; f82-idempotency; 生产 migration e2f3 | reviewer 通过 | CLOSED | 同 key 双发只 1 单；生产库已升级；`ce003c1` 为最终修复提交 |
+| F-87 | 权限撤销未联动运行态 | 禁用用户后 LIVE 仍报单 | `fea5c83` | R0 867；A1-87 单测 | 实现完成，待真实运行态复核 | **FIXED_PENDING_VERIFY** | 代码完成；真实运行态 A1-87 待（B-011）；手动单语义已定 B（inventory §8.3），账号模式 B-014 待 |
+| F-78 | SSE 频道前缀不一致 | 6s 内无前缀频道 0 条 | `7310150` | R0 867；真实 Redis 集成 | 实现完成，待前端 E2E | **FIXED_PENDING_VERIFY** | 代码完成；前端 E2E/运行态待（B-012） |
+| F-114 | CTP 认证失败后 session 不重建 | 认证失败 7/8 后 epoch 冻结 | `854efbe` | R0 867；T0/R1 | 实现完成，待真窗口 | **FIXED_PENDING_VERIFY** | 代码完成；真实窗口边界 T3 待（B-013） |
