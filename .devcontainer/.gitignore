@@ -1,3 +1,7 @@
 # devcontainer 本地产物（密钥与日志），绝不入库
 .env
 logs/
+
+# TTS 测试库（test-only）：build-tts-test.sh 默认用 /tmp 临时上下文，不落仓库；
+# 若本地放置 TTS .so，绝不入库
+tts-libs/

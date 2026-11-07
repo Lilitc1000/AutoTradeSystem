@@ -1,0 +1,53 @@
+# test-only：openctp 7x24 (TTS) 兼容测试 profile。
+#
+# 特点：
+#   - profile 名 openctp-test：默认 `up` 不启动，不影响生产服务列表；
+#   - 服务/容器名均为 openctp-test，不占用生产 trade_gateway；
+#   - 独立网络 openctp-test-net，无法解析 db/redis 主机名；不注入 DATABASE_URL/REDIS_URL；
+#   - 只通过 CTP_TTS_* 传凭证（compose interpolation），不 env_file 全量注入；
+#   - 仓库挂载只读（..:/workspace:ro），flow 目录写宿主 /tmp。
+#
+# 用法（在仓库根执行，--env-file 指向 .devcontainer/.env 仅用于变量替换）：
+#   # 1) 构建/更新测试镜像（TTS 库不进 git）
+#   bash .devcontainer/build-tts-test.sh
+#   # 2) 登录探针（导入自检 + md 登录）
+#   docker compose -f .devcontainer/docker-compose.devcontainer.yml \
+#     -f .devcontainer/docker-compose.openctp-test.yml \
+#     --env-file .devcontainer/.env --profile openctp-test \
+#     run --rm --no-deps openctp-test
+#   # 3) py_close_probe（入口 + 参数示例，凭证仍只走 CTP_TTS_*）
+#   docker compose -f .devcontainer/docker-compose.devcontainer.yml \
+#     -f .devcontainer/docker-compose.openctp-test.yml \
+#     --env-file .devcontainer/.env --profile openctp-test \
+#     run --rm --no-deps --entrypoint python3 openctp-test \
+#     /workspace/backend/scripts/ctp_probe/py_close_probe.py \
+#     --account tts --contract rb2701 --direction short --offset close \
+#     --exchange-id SHFE --price 2000 --flow-dir /tmp/ctpflow/close_probe \
+#     --env-file /dev/null
+services:
+  openctp-test:
+    image: ${ATS_TTS_TEST_IMAGE:-devcontainer-app:tts-test}
+    profiles: ["openctp-test"]
+    container_name: openctp-test
+    environment:
+      - TZ=Asia/Shanghai
+      - PYTHONPATH=/workspace/backend/src
+      - CTP_TTS_BROKER_ID=${CTP_TTS_BROKER_ID:-}
+      - CTP_TTS_USER_ID=${CTP_TTS_USER_ID:-}
+      - CTP_TTS_PASSWORD=${CTP_TTS_PASSWORD:-}
+      - CTP_TTS_APP_ID=${CTP_TTS_APP_ID:-}
+      - CTP_TTS_AUTH_CODE=${CTP_TTS_AUTH_CODE:-}
+      - CTP_TTS_MD_FRONT=${CTP_TTS_MD_FRONT:-}
+      - CTP_TTS_TRADE_FRONT=${CTP_TTS_TRADE_FRONT:-}
+    volumes:
+      - ..:/workspace:ro
+      - ./openctp-test:/opt/openctp-test:ro
+      - /tmp/openctp-test/flow:/tmp/ctpflow
+    working_dir: /workspace/backend
+    networks:
+      - openctp-test
+    command: ["/bin/bash", "/opt/openctp-test/entrypoint.sh"]
+
+networks:
+  openctp-test:
+    name: openctp-test-net

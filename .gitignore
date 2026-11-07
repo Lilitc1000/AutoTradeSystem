@@ -26,6 +26,8 @@ logs/
 # CTP 探针/worker 运行时目录（session 附着文件，容器内 root 生成）
 backend/flow/
 backend/flow_td_probe/
+# py_close_probe 显式 --flow-dir 落在仓库内时的兜底（默认已改到系统临时目录）
+flow_td_close_probe/
 
 # 前端
 node_modules/
