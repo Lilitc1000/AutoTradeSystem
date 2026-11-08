@@ -30,6 +30,9 @@
 | F-91 only-today 夜盘 | **PASS(单元)** | 交易日窗口 + only_today ≥600 根；跨夜盘/长夜盘测试 | backend/test | 真实长夜盘待数据源 |
 | F-92 昨结算 VWAP | **PASS(单元)** | 前一自然日 21:00–15:15；夜盘/国债 15:15 测试 | backend/test | 运行态对比待 |
 | F-93 verify_data NaN/缺列 | **PASS(单元)** | 缺列/NaN/全 null 入 Report 不崩 | backend/test | — |
+| F-105 TDX/ExHq contract 格式 | **PASS(单元)** | 写入小写、L8 保留非真实、is_contract_of 大小写兼容；45+104 tests | backend/test | 历史大小写混存精确比较列 P2-12 |
+| F-113 交易时段 | **PASS(单元)** | NO_NIGHT 移除 CY/rr；国债 15:15；14 单测/86 vitest | frontend/test | 后端 has_night 覆盖需运行态确认 |
+
 
 | F-96 ensure_env 凭据保留 | **PASS** | 合并保留未知键/值/CRLF；合法 Fernet key；非法存量 key 非零警告；22 passed | backend/test | 备份 0600/保留 5 |
 | F-106 seed 弱口令守卫 | **PASS** | 无默认口令；e2e_ 前缀/强口令/显式库授权；37+ tests；E2E 12 | backend/test | 指定账号 W3 清理 |

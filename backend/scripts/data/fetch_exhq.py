@@ -7,7 +7,8 @@
 - 匿名协议（无登录、无账号并发限制、无会话品种配额）——tqsdk 免费源的
   限流/挂死问题天然规避
 - 市场号与本地 .lc1/.day 文件同构：28=郑商所 29=大商所 30=上期所（含上期能源
-  与集运指数）47=中金所 66=广期所；代码 = 品种大写 + L8（主力连续）
+  与集运指数）47=中金所 66=广期所；请求代码 = 品种大写 + L8（主力连续），
+  落盘 contract 标签统一小写（如 rbl8，F-105）
 - 分钟戳为 END 时刻（15:00）→ normalize_tdx_time 归一为 tqsdk START 约定
 - 分钟 bar 自带 position 持仓量（本地 .lc1 没有）与 trade 成交量
 - 无 JR/LR/PM/RI/WH（稻谷麦类，市场几乎无成交）——这 5 个无任何 TDX 来源
@@ -132,7 +133,8 @@ def fetch_one(
     )
     df["symbol"] = symbol
     df["interval_minutes"] = 1440 if interval == "day" else 1
-    df["contract"] = symbol.upper() + suffix
+    # 写入侧统一小写（F-105）：RB2701→rb2701、RBL8→rbl8；L8/L7 仍不是可交易真实合约。
+    df["contract"] = (symbol + suffix).lower()
     df = df.rename(columns={"trade": "volume", "position": "open_interest"})
     if interval == "day":
         # 日线不做 END→START 偏移：ExHq 日线的 datetime 是 15:00（收盘时刻），

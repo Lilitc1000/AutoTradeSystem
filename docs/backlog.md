@@ -127,7 +127,7 @@
 | F-101 | 回测策略版本竞态 | 新建回测快速切换策略时，旧策略详情/版本响应不得覆盖新选择；用请求序号/局部结果写回 | 非目标：不改回测接口；依赖：无 | E2E 快速 A→B 切换后，提交 strategy_id 与 version 均属于 B；`vue-tsc` 通过 | P1 | ⚙ |
 | F-102 | 策略重复提交 / Admin 实盘实例双开 | 策略创建/新版本/建实例加提交锁；后端对实盘账号实例加唯一约束/幂等，admin 不跳过活跃实例上限 | 非目标：不改策略语义；依赖：后端唯一约束/配额校验 | 双击创建只产生一个实例；admin 不能创建第二个同配置的实盘账号实例；E2E + pytest | P1 | ⚙ |
 | F-103 | 云端口暴露公网 | 云部署 profile 将 5432/6379/8000/8673 绑 127.0.0.1 或去掉 ports，仅受控反代 | 非目标：不改本机开发网络；依赖：ops 云部署基线 | 云上 `ss -ltnp` 无 0.0.0.0 的 DB/Redis/API/前端监听 | P1（云上 P0） | 🏛 ⚙ |
-| F-105 | TDX/ExHq contract 格式 | 写入侧统一 contract 小写/真实合约；L8 连续码映射真实合约或标不可交易；`is_contract_of` 兼容大小写 | 非目标：不改回测换月算法；依赖：数据管道契约 | 导入后抽样 `is_contract_of=true`；回测跨换月进入换月分支；单测 | P1 | ⚙ |
+| F-105 | TDX/ExHq contract 格式 | 已完成 | 非目标：不改回测换月算法；依赖：数据管道契约 | **PASS(单元)**：写入小写、L8 保留、is_contract_of 兼容；45+104 tests；历史混存精确比较列 P2-12 | P1 | DONE |
 | F-106 | seed 默认弱口令管理员 | 已完成 | 非目标：不改 E2E 流程；依赖：无 | **PASS**：无默认口令；e2e_ 前缀/强口令/显式 E2E_ALLOW_DB；口令不进 argv；清理 W3 | P1 | DONE |
 | F-107 | Setup 提交绕过校验 | `submit()` 首行 in-flight guard，提交前 valid 复核；后端 bootstrap 密码策略同步 ≥8（并入 F-13） | 非目标：不改首启流程；依赖：F-13 | Enter 连按只发一次；弱口令被前后端拒绝；E2E | P1 | ⚙ |
 | F-108 | migration downgrade 丢归属 | 已完成 | 非目标：不改 upgrade 回填；依赖：无 | **PASS**：有数据默认拒绝+blocked audit；双开关+备份确认；空库可降级；6 tests | P1 | DONE |
@@ -192,7 +192,7 @@
 | F-ID | 来源 | 级别 | 建议批次 | 状态 |
 |---|---|---|---|---|
 | F-109 | F-01 review：确认框摘要可能落后于最终 payload；可平量降 0 时静默关闭 | P2 | A2 | 待裁决 |
-| F-113 | A1-6a review：前端 `trading_sessions.ts` 的 NO_NIGHT 仍含 CY/rr；CFFEX 国债 T/TF/TS/TL 日盘仍 15:00（应 15:15） | P2 | A2 | 待修 |
+| F-113 | A1-6a review：前端 `trading_sessions.ts` 的 NO_NIGHT 仍含 CY/rr；CFFEX 国债 T/TF/TS/TL 日盘仍 15:00（应 15:15） | P2 | A2 | **PASS(单元)**：移除 CY/rr、国债 15:15；14 单测 + 86 vitest |
 | F-114 | 318 事件：CTP 认证失败 7/8 后 session/worker 不主动重建，epoch 冻结；非服务窗口 4097 后窗口恢复也不自愈 | P1 | A2 | 代码完成 `854efbe`；R0 867；真窗口边界 T3 待（B-013） |
 | F-115 | B-016 运行态：临时账号 UserID 19 字符导致 CTP worker `char[16]` TypeError 并每 60s 重启循环 | P1 | A2 | **PASS(功能/部署)**：R1a 392；隔离 API 422 脱敏/边界通过；前端 12 E2E；生产已部署、318 恢复；AuthCode 新建必填；warning 升级 2.1.8 无效后保留豁免 |
 

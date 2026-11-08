@@ -8,6 +8,7 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
+from futures_trading.trading.domain.model.instrument import is_contract_of
 from scripts.data import fetch_exhq
 
 
@@ -66,6 +67,39 @@ class TestOnlyTodayTradingDayWindow:
             pd.Series([pd.Timestamp("2026-10-23 22:00")])
         )
         assert start == pd.Timestamp("2026-10-23 21:00")
+
+
+class TestContractNormalization:
+    """F-105：ExHq 落盘 contract 统一小写，L7/L8 保留 L 标识。"""
+
+    def test_l8_contract_lowercase(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        bars = [_bar(22, 9, 1, 3200)]
+        monkeypatch.setattr(fetch_exhq, "_fetch_bars_paged", lambda *_a, **_k: bars)
+
+        df = fetch_exhq.fetch_one(None, "rb", "1m", only_today=False, max_bars=100)
+
+        assert df is not None
+        assert set(df["contract"]) == {"rbl8"}
+        assert df["symbol"].iloc[0] == "rb"
+
+    def test_czce_l8_contract_lowercase(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        bars = [_bar(22, 9, 1, 4900)]
+        monkeypatch.setattr(fetch_exhq, "_fetch_bars_paged", lambda *_a, **_k: bars)
+
+        df = fetch_exhq.fetch_one(None, "TA", "day", only_today=False, max_bars=100)
+
+        assert df is not None
+        assert set(df["contract"]) == {"tal8"}
+        assert is_contract_of("TA", df["contract"].iloc[0]) is False
+
+    def test_secondary_l7_contract_lowercase(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        bars = [_bar(22, 9, 1, 3200)]
+        monkeypatch.setattr(fetch_exhq, "_fetch_bars_paged", lambda *_a, **_k: bars)
+
+        df = fetch_exhq.fetch_one(None, "rb", "day", only_today=False, max_bars=100, suffix="L7")
+
+        assert df is not None
+        assert set(df["contract"]) == {"rbl7"}
 
 
 def _minutes(start: str, end: str) -> list[tuple[int, int]]:

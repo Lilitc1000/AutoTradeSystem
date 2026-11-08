@@ -105,12 +105,18 @@ class Instrument:
 
 
 def is_contract_of(symbol: str, contract: str) -> bool:
-    """判断 contract 是否属于 symbol 品种。
+    """判断 contract 是否属于 symbol 品种（大小写不敏感）。
 
-    必须是 `{symbol}{数字}` 形式；历史行情里 TDX 的 L8（如 RBL8）或
+    必须是 `{symbol}{数字}` 形式；历史行情里 TDX 的 L8（如 RBL8）、
     tqsdk 的连续合约（KQ.m@SHFE.rb）不是可下单合约，不能参与持仓匹配/移仓。
+    F-105：TDX/ExHq 历史数据曾按文件名写大写合约（RB2701），写入侧已统一
+    小写；读取侧再按大小写不敏感比较，避免历史大写数据被误判为非真实合约。
     """
-    if not contract.startswith(symbol):
+    if not symbol or not contract:
         return False
-    suffix = contract[len(symbol) :]
+    symbol_key = symbol.strip().lower()
+    contract_key = contract.strip().lower()
+    if not symbol_key or not contract_key.startswith(symbol_key):
+        return False
+    suffix = contract_key[len(symbol_key) :]
     return bool(suffix) and suffix.isdigit()

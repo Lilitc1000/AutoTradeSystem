@@ -75,6 +75,15 @@ LETTERS_RE = re.compile(r"^(?P<letters>[A-Z]+)(?P<rest>.*)$")
 INTERVAL_MINUTES = {"1m": 1, "day": 1440}
 
 
+def normalize_contract_tag(value: str) -> str:
+    """TDX 文件名/序列名 → 规范化 contract 标签。
+
+    统一小写（如 RB2701→rb2701）；L7/L8 连续码保留 L 标识（RBL8→rbl8），
+    不做任何“伪造成真实合约”的转换，是否可交易仍由 is_contract_of 判定。
+    """
+    return str(value).strip().lower()
+
+
 def parse_stem(stem: str) -> tuple[str, str, str] | None:
     """文件名 → (市场代码, 品种, 类型)。类型：specific/continuous/other。"""
     m = STEM_RE.match(stem)
@@ -190,7 +199,7 @@ def build_symbol(src: Path, symbol: str, interval: str, tdx_symbol: str) -> pd.D
             continue
         if df.empty:
             continue
-        df["contract"] = contract
+        df["contract"] = normalize_contract_tag(contract)
         frames_specific.append(df)
 
     # 主力连续优先取通达信 L 系列，且 **L8 为首选**：
@@ -211,7 +220,7 @@ def build_symbol(src: Path, symbol: str, interval: str, tdx_symbol: str) -> pd.D
                 continue
             if df.empty:
                 continue
-            df["contract"] = name
+            df["contract"] = normalize_contract_tag(name)
             if out.empty:
                 out = df
             else:
@@ -315,7 +324,7 @@ def collect_candidates(src: Path, tdx_symbol: str, interval: str) -> dict[str, p
                 continue
             if df.empty:
                 continue
-            df["contract"] = name
+            df["contract"] = normalize_contract_tag(name)
             out[name] = df
     return out
 

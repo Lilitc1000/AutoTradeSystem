@@ -86,6 +86,54 @@ class TestRollover:
         assert open_cmd.contract == "rb2701"
         assert str(open_cmd.direction) in ("LONG", "Direction.LONG")
 
+    def test_rollover_accepts_uppercase_source_contract(self) -> None:
+        """F-105：历史大写 contract（TDX RB2701）仍须进入换月分支。"""
+        from futures_trading.trading.application.dtos import Bar
+        from futures_trading.trading.domain.model.signal import Direction
+
+        class _FakeBroker:
+            def __init__(self) -> None:
+                self.cmds: list = []
+
+            def submit(self, command):  # noqa: ANN001
+                self.cmds.append(command)
+                return None
+
+        class _FakePos:
+            contract = "rb2610"
+            direction = Direction.LONG
+
+            class quantity:
+                @staticmethod
+                def __int__() -> int:
+                    return 2
+
+        from futures_trading.trading.infrastructure.backtest.engine import BacktestEngine
+
+        engine = BacktestEngine.__new__(BacktestEngine)
+        engine.instance = type(
+            "I", (), {"instance_id": "bt-1", "open_positions": lambda _self: [_FakePos()]}
+        )()
+        broker = _FakeBroker()
+        engine.broker = broker
+
+        bar = Bar(
+            symbol="rb",
+            interval_minutes=5,
+            ts=datetime(2026, 9, 14, 11, 5),
+            open=Decimal("3050"),
+            high=Decimal("3055"),
+            low=Decimal("3045"),
+            close=Decimal("3052"),
+            volume=Decimal("100"),
+            contract="RB2701",  # 历史大写来源合约
+        )
+        engine._rollover({"rb": bar})
+
+        assert len(broker.cmds) == 2
+        assert broker.cmds[0].contract == "rb2610"
+        assert broker.cmds[1].contract == "RB2701"
+
     def test_no_rollover_when_contract_unchanged(self) -> None:
         from futures_trading.trading.application.dtos import Bar
         from futures_trading.trading.infrastructure.backtest.engine import BacktestEngine

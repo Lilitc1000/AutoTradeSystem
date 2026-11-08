@@ -102,6 +102,22 @@ class TestIsContractOf:
         assert not is_contract_of("rb", "KQ.m@SHFE.rb")
         assert not is_contract_of("rb", "rb")
 
+    def test_case_insensitive_for_real_contract(self) -> None:
+        """F-105：历史大写 contract 与任意品种大小写都应识别为真实合约。"""
+        assert is_contract_of("rb", "RB2701")
+        assert is_contract_of("rb", "Rb2701")
+        assert is_contract_of("TA", "TA601")
+        assert is_contract_of("TA", "ta601")
+        assert is_contract_of("ta", "TA601")
+
+    def test_continuous_and_non_numeric_suffix_false_in_any_case(self) -> None:
+        assert not is_contract_of("rb", "rbl8")
+        assert not is_contract_of("rb", "RBL7")
+        assert not is_contract_of("TA", "tal8")
+        assert not is_contract_of("rb", "RB")
+        assert not is_contract_of("rb", "")
+        assert not is_contract_of("", "rb2701")
+
 
 def test_shfe_like_exchanges_include_ine() -> None:
     from futures_trading.trading.domain.model.instrument import SHFE_LIKE_EXCHANGES, Exchange

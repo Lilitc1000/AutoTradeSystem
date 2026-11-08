@@ -8,8 +8,11 @@
   * 21:00-23:00：多数黑色/化工/农产品
   * 21:00-次日 01:00：有色金属（cu al zn pb ni sn ss ao bc ad）
   * 21:00-次日 02:30：贵金属与原油（au ag sc）
-- 无夜盘：中金所全部、大商所 jd/fb/bb/rr/lh/lg、郑商所 UR/PK/CJ/CY、wr、ec。
-- 日盘：商品 09:00-10:15 / 10:30-11:30 / 13:30-15:00；中金所 09:30-11:30 / 13:00-15:00。
+- 无夜盘：中金所全部、大商所 jd/fb/bb/lh/lg、郑商所 UR/PK/CJ、wr、ec。
+  （CY 棉纱、rr 粳米有夜盘，勿再误列入无夜盘表——F-113）
+- 日盘：商品 09:00-10:15 / 10:30-11:30 / 13:30-15:00；
+  中金所股指 IF/IC/IH/IM 09:30-11:30 / 13:00-15:00；
+  中金所国债 T/TF/TS/TL 09:30-11:30 / 13:00-15:15（收盘晚 15 分钟——F-113）。
 
 **坐标模型**（重要，勿改回"相对交易日 0 点的分钟数"——那会把跨零点夜盘的
 时长算错、且周五夜盘→周一的映射失效）：
@@ -34,11 +37,13 @@ const NIGHT_0230 = new Set(["au", "ag", "sc"]);
 const NO_NIGHT = new Set([
   "IF", "IC", "IH", "IM", "T", "TF", "TS", "TL", // 中金所
   "wr", "ec", // 线材、集运指数（欧线）
-  "jd", "fb", "bb", "rr", "lh", "lg", // 大商所无夜盘：鸡蛋/胶合板/刨花板/粳米/生猪/原木
-  "UR", "PK", "CJ", "CY", // 郑商所无夜盘：尿素/花生/红枣/棉纱
+  "jd", "fb", "bb", "lh", "lg", // 大商所无夜盘：鸡蛋/胶合板/刨花板/生猪/原木
+  "UR", "PK", "CJ", // 郑商所无夜盘：尿素/花生/红枣
 ]);
-/** 中金所（09:30 开盘）。 */
-const CFFEX = new Set(["IF", "IC", "IH", "IM", "T", "TF", "TS", "TL"]);
+/** 中金所股指：09:30-11:30 / 13:00-15:00。 */
+const CFFEX_EQUITY = new Set(["IF", "IC", "IH", "IM"]);
+/** 中金所国债：09:30-11:30 / 13:00-15:15（收盘比股指晚 15 分钟）。 */
+const CFFEX_BOND = new Set(["T", "TF", "TS", "TL"]);
 
 /** 运行时夜盘覆盖（后端按分钟数据推断的 has_night——比静态表可靠，
  * 新品种/无夜盘品种自动正确）。tradingSpans 优先查这里。 */
@@ -54,17 +59,18 @@ export function isNightSymbol(symbol: string): boolean {
 
 /** 品种交易日内的时段序列：夜盘在前，日盘在后。 */
 export function tradingSpans(symbol: string): TimeSpan[] {
-  const day: TimeSpan[] = (CFFEX.has(symbol)
+  const cffex = CFFEX_EQUITY.has(symbol) || CFFEX_BOND.has(symbol);
+  const day: TimeSpan[] = (cffex
     ? [
-        [570, 690],
-        [780, 900],
+        { startClock: 570, endClock: 690, night: false },
+        // 国债 15:15 收盘；股指 15:00（F-113）
+        { startClock: 780, endClock: CFFEX_BOND.has(symbol) ? 915 : 900, night: false },
       ]
     : [
-        [540, 615],
-        [630, 690],
-        [810, 900],
-      ]
-  ).map(([s, e]) => ({ startClock: s, endClock: e, night: false }));
+        { startClock: 540, endClock: 615, night: false },
+        { startClock: 630, endClock: 690, night: false },
+        { startClock: 810, endClock: 900, night: false },
+      ]);
   if (!isNightSymbol(symbol)) return day;
   const endClock = NIGHT_0230.has(symbol) ? 1590 : NIGHT_0100.has(symbol) ? 1500 : 1380;
   return [{ startClock: 1260, endClock, night: true }, ...day];
