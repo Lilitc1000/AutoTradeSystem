@@ -17,7 +17,7 @@
 | B-001 | W1-06 真实撤单 `202→CANCELLED` | BLOCKED(SimNow 时段) | SimNow 7x24 前置 16:00–次日 09:00；或 331 日盘 13:30–15:00 | 挂单→`POST /api/trading/orders/{id}/cancel`→轮询 CANCELLED；audit `order.cancel.request/result`；`order_diffs=[]`；无活动挂单 |
 | B-002 | W3-05 真实探针建仓→系统平仓 | BLOCKED(SimNow 时段) | 同上 | 探针开多 1 手后断开→`broker_positions=1`、local=0→前端/API 平 1 手→柜台归零；审计 `position_source=broker` |
 | B-003 | W2-07 手续费真实汇总 | EXEMPT(数据源不可得) | 仿真账号提供结算单/资金流水时 | `CThostFtdcTradeField` 无 Commission；当前只能 `commission_source=missing` 告警 |
-| B-004 | M4-F-2 24 小时仿真账号实例 soak | TODO | 需要连续 24h 稳定环境；此前因 CTP 账本一致性问题暂缓，现不再被该问题阻塞 | `cd backend && PYTHONPATH=src python3 scripts/oneoff/soak_m4f2.py --hours 24 --instances 2`；日志 `/tmp/m4f2_soak.log`；当前无运行进程/日志（尚未启动）。B-015 落地后脚本需同步改为绑定仿真账号实例，不再依赖 SHADOW 模式 |
+| B-004 | M4-F-2 24 小时 SHADOW soak | CANCELED(SUPERSEDED) | SHADOW 已由 B-015 移除；不再执行该 soak | 由 B-005 综合 soak 覆盖；`soak_m4f2.py` 保留仅为历史，不再运行/不作为验收项 |
 | B-005 | 最终综合 soak（全链路） | TODO | 代码冻结后；期间不改交易/行情/风控/账户/migration | 覆盖多实例/沙箱、worker 崩溃恢复、网关重启对账、日切/结算、心跳/内存；与 B-004（M4-F-2 仿真账号实例）区分 |
 | B-006 | CFFEX / INE 正式时段复测 | BLOCKED(时段) | CFFEX 09:30–11:30/13:00–15:15；INE 21:00–02:30 | 复测开/平仓；7x24 非交易时段失败不算代码错误 |
 | B-007 | 结算单 Excel / 券商专有格式 | BLOCKED(样例) | 拿到真实券商结算单样例后 | CTP 标准文本已支持；专有格式按样例适配 |

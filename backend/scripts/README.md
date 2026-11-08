@@ -43,7 +43,7 @@
 | `repair_stale_submitted_orders.py` | B7 把柜台已撤单标记为 CANCELLED | 依据柜台快照，幂等 |
 | `fetch_batched.py` | TQSDK 分批拉取（历史工具） | TQSDK 已退役，新任务优先 `fetch_exhq.py` |
 | `reimport_all.sh` | 全品种 5m 长历史重导 | 一次性运维，执行前确认数据目录 |
-| `soak_m4f2.py` | M4-F-2 SHADOW 长稳 soak | 项目期验证，B-004 未完成；从 backend 目录运行 |
+| `soak_m4f2.py` | M4-F-2 SHADOW 长稳 soak | **已失效**：SHADOW 已移除，B-004 已取消；不再运行，由 B-005 综合 soak 覆盖 |
 
 ## 测试与环境辅助（seed / dev）
 
