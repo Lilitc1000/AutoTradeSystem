@@ -75,6 +75,11 @@ select = ["E", "F", "I", "UP", "B", "SIM", "ARG"]
 testpaths = ["tests"]
 addopts = "-q"
 asyncio_mode = "auto"
+filterwarnings = [
+  # asyncpg 在查询取消/连接关闭时创建 Connection._cancel task，应用层无法 await；
+  # SQLAlchemy #12460/#12709 已知问题，不影响测试结论。
+  "ignore:coroutine 'Connection._cancel' was never awaited:RuntimeWarning",
+]
 asyncio_default_fixture_loop_scope = "function"
 markers = [
   "db: 需要真实 PostgreSQL 的持久化测试（未配置 ATS_TEST_DATABASE_URL/DATABASE_URL 时自动跳过）",

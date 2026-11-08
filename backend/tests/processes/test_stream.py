@@ -49,6 +49,9 @@ class _FakeRedis:
     async def close(self) -> None:
         self.closed = True
 
+    async def aclose(self) -> None:
+        self.closed = True
+
 
 def _install_fake_redis(
     monkeypatch: pytest.MonkeyPatch, messages: list[dict[str, Any]] | None = None

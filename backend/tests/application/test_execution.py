@@ -133,7 +133,9 @@ class TestExecute:
     async def test_partial_then_chase(self) -> None:
         """用户场景：10 手但盘口只吃下 2 手 → 撤单后追价补 8 手。"""
         port = FakeOrderPort(fill_plan=["2", "8"])
-        result = await _service(port).execute(_command(price_type=PriceType.MARKET))
+        # FakeOrderPort 在 submit 时已给出本轮成交，毫秒级等待即可走完轮询分支。
+        config = ExecutionConfig(timeout_seconds=0.01, poll_interval=0.001)
+        result = await _service(port, config).execute(_command(price_type=PriceType.MARKET))
         assert result.filled == Quantity(Decimal("10"))
         assert result.completed is True
         assert result.attempts == 2
@@ -150,7 +152,8 @@ class TestExecute:
         """F-82：首轮沿用原幂等键（与出口占位同一 order_id），后续轮换 key。"""
         port = FakeOrderPort(fill_plan=["2", "8"])
         command = _command(price_type=PriceType.MARKET)
-        service = _service(port)
+        config = ExecutionConfig(timeout_seconds=0.01, poll_interval=0.001)
+        service = _service(port, config)
 
         await service.execute(command)
 
@@ -167,7 +170,8 @@ class TestExecute:
         """同步追价路径与异步保持一致（出口占位行可被首笔投影合并）。"""
         port = FakeOrderPort(fill_plan=["2", "8"])
         command = _command(price_type=PriceType.MARKET)
-        service = _service(port)
+        config = ExecutionConfig(timeout_seconds=0.01, poll_interval=0.001)
+        service = _service(port, config)
 
         service.submit(command)
 
@@ -181,7 +185,7 @@ class TestExecute:
     @pytest.mark.asyncio
     async def test_give_up_after_max_attempts(self) -> None:
         port = FakeOrderPort(fill_plan=["1", "1", "1", "1"])
-        config = ExecutionConfig(max_attempts=3, timeout_seconds=0.1)
+        config = ExecutionConfig(max_attempts=3, timeout_seconds=0.1, poll_interval=0.001)
         result = await _service(port, config).execute(_command("10", price_type=PriceType.MARKET))
         assert result.attempts == 3
         assert result.filled == Quantity(Decimal("3"))
@@ -193,7 +197,13 @@ class TestExecute:
     async def test_slippage_guard_stops_chasing(self) -> None:
         """滑点保护：上限设死，第二轮价格超限则立即停止（宁可少开不多亏）。"""
         port = FakeOrderPort(fill_plan=["1"])
-        config = ExecutionConfig(tick_offset=2, chase_step_ticks=10, max_slippage_ticks=3, timeout_seconds=0.1)
+        config = ExecutionConfig(
+            tick_offset=2,
+            chase_step_ticks=10,
+            max_slippage_ticks=3,
+            timeout_seconds=0.1,
+            poll_interval=0.001,
+        )
         result = await _service(port, config).execute(_command("10", price_type=PriceType.MARKET))
         # 第二轮偏移 12 tick > 上限 3 tick → 不再追
         assert result.attempts == 1
@@ -226,7 +236,9 @@ class TestExecute:
             limit_price=Price(Decimal("3082")),
             signal_id="s2",
         )
-        result = await _service(port).execute(command)
+        result = await _service(
+            port, ExecutionConfig(timeout_seconds=0.01, poll_interval=0.001)
+        ).execute(command)
         assert result.completed is True
         first = Decimal(port.submitted[0].limit_price or 0)
         second = Decimal(port.submitted[1].limit_price or 0)
@@ -299,7 +311,8 @@ class TestSyncSubmitAsOrderPort:
 
     def test_submit_chases_and_returns_order(self) -> None:
         port = FakeOrderPort(fill_plan=["2", "8"])
-        service = ExecutionService(port, lambda _c: _tick(), {"rb": _instrument()})
+        config = ExecutionConfig(timeout_seconds=0.01, poll_interval=0.001)
+        service = ExecutionService(port, lambda _c: _tick(), {"rb": _instrument()}, config)
         order = service.submit(_command("10", price_type=PriceType.MARKET))
         # 追单是多笔订单：submit 返回最后一轮（OrderPort 语义），
         # 总成交 = 各轮累计（2 + 8）
@@ -318,7 +331,8 @@ class TestSyncSubmitAsOrderPort:
 
     def test_submit_delegates_cancel_and_query(self) -> None:
         port = FakeOrderPort(fill_plan=["2"])  # 只成 2 手，非终态
-        service = ExecutionService(port, lambda _c: _tick(), {"rb": _instrument()})
+        config = ExecutionConfig(timeout_seconds=0.01, poll_interval=0.001)
+        service = ExecutionService(port, lambda _c: _tick(), {"rb": _instrument()}, config)
         order = service.submit(_command("5", price_type=PriceType.MARKET))
         assert service.query(order.order_id) is order
         service.cancel(order.order_id)  # 委托给内部 port

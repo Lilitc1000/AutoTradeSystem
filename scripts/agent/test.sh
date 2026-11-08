@@ -4,14 +4,19 @@
 #
 # 用法：
 #   bash scripts/agent/test.sh r0
-#   bash scripts/agent/test.sh r1
+#   bash scripts/agent/test.sh r1        # R1 全量 = r1a + r1b + r1c
+#   bash scripts/agent/test.sh r1a       # 交易核心与账户
+#   bash scripts/agent/test.sh r1b       # 进程与路由
+#   bash scripts/agent/test.sh r1c       # 基础设施与适配器
 #   bash scripts/agent/test.sh r2
 #   bash scripts/agent/test.sh e2e tests/e2e/accounts.spec.ts
 #   bash scripts/agent/test.sh pytest tests/application/test_foo.py -x
-#   bash scripts/agent/test.sh r1 --evidence wave3-w3-01
+#   bash scripts/agent/test.sh r1a --evidence wave3-w3-01
 #
 # 注意：
-#   - R1 文件列表在 scripts/agent/regression-r1.txt；新增交易相关测试必须同步。
+#   - R1 分组列表在 scripts/agent/regression-r1a/b/c.txt；新增交易相关测试必须同步。
+#   - 实现者只跑受影响的 r1a/r1b/r1c；R1 全量由 test/门禁跑。
+#   - 禁止并行运行两个共享 ATS_TEST_DATABASE_URL 的 pytest 套件。
 #   - E2E 需要主机 docker（scripts/test/run_e2e.sh），不能在 app 容器内运行。
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
@@ -30,11 +35,11 @@ done
 
 LEVEL="${ARGS[0]:-}"
 if [ -z "$LEVEL" ]; then
-  echo "用法: bash scripts/agent/test.sh <r0|r1|r2|e2e|pytest> [参数...] [--evidence <task>]" >&2
+  echo "用法: bash scripts/agent/test.sh <r0|r1|r1a|r1b|r1c|r2|e2e|pytest> [参数...] [--evidence <task>]" >&2
   exit 2
 fi
 
-R1_FILE_LIST="$ROOT/scripts/agent/regression-r1.txt"
+R1_DIR="$ROOT/scripts/agent"
 
 # pytest 额外参数按 shell 安全方式转义，保留 -k "a or b" 这类写法。
 EXTRA=""
@@ -44,20 +49,26 @@ done
 
 case "$LEVEL" in
   r0)
-    CMD="cd '$PROJECT_DIR/backend' && PYTHONPATH=src python3 -m pytest tests -o addopts='' -q"
+    CMD="cd '$PROJECT_DIR/backend' && PYTHONPATH=src python3 -m pytest tests -o addopts='' -q${EXTRA}"
     ;;
-  r1)
-    if [ ! -f "$R1_FILE_LIST" ]; then
-      echo "缺少 R1 列表: $R1_FILE_LIST" >&2
-      exit 2
-    fi
+  r1|r1a|r1b|r1c)
+    case "$LEVEL" in
+      r1) LIST_FILES=("$R1_DIR/regression-r1a.txt" "$R1_DIR/regression-r1b.txt" "$R1_DIR/regression-r1c.txt") ;;
+      *) LIST_FILES=("$R1_DIR/regression-${LEVEL}.txt") ;;
+    esac
     R1_ARGS=""
-    while IFS= read -r f || [ -n "$f" ]; do
-      case "$f" in
-        ''|'#'*) continue ;;
-      esac
-      R1_ARGS+=" $(printf '%q' "$f")"
-    done < "$R1_FILE_LIST"
+    for list in "${LIST_FILES[@]}"; do
+      if [ ! -f "$list" ]; then
+        echo "缺少 R1 列表: $list" >&2
+        exit 2
+      fi
+      while IFS= read -r f || [ -n "$f" ]; do
+        case "$f" in
+          ''|'#'*) continue ;;
+        esac
+        R1_ARGS+=" $(printf '%q' "$f")"
+      done < "$list"
+    done
     CMD="cd '$PROJECT_DIR/backend' && PYTHONPATH=src python3 -m pytest -o addopts='' -q${R1_ARGS}${EXTRA}"
     ;;
   r2)

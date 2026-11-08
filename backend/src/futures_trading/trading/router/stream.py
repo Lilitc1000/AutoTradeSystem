@@ -110,7 +110,7 @@ async def stream(channels: str = Query(description="逗号分隔频道，如 sig
                 yield f"data: {json.dumps(payload, ensure_ascii=False, default=str)}\n\n"
         finally:
             await pubsub.unsubscribe()
-            await client.close()
+            await client.aclose()
 
     return StreamingResponse(
         event_source(),

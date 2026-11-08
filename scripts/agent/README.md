@@ -7,7 +7,7 @@
 
 | 脚本 | 用途 |
 |---|---|
-| `test.sh` | R0 / R1 / R2 / E2E / 自定义 pytest 统一入口，输出自动截断 |
+| `test.sh` | R0 / R1 / R1a / R1b / R1c / R2 / E2E / 自定义 pytest 统一入口，输出自动截断 |
 | `logs.sh` | 拉容器日志，完整内容落盘，只回显尾部或匹配行 |
 | `evidence.sh` | 创建验收证据目录和 `result.md` 模板，复制证据文件 |
 
@@ -28,8 +28,13 @@ E2E 例外：`scripts/test/run_e2e.sh` 需要主机 docker compose，不能在 a
 # 后端全量（R0）
 bash scripts/agent/test.sh r0
 
-# 交易相关回归（R1）
+# 交易相关回归（R1 全量 = r1a + r1b + r1c）
 bash scripts/agent/test.sh r1
+
+# 实现者按改动只跑相关组（10-30s 目标，不跑全量）
+bash scripts/agent/test.sh r1a   # 交易核心与账户
+bash scripts/agent/test.sh r1b   # 进程与路由
+bash scripts/agent/test.sh r1c   # 基础设施与适配器
 
 # 前端类型检查（R2）
 bash scripts/agent/test.sh r2
@@ -41,7 +46,7 @@ bash scripts/agent/test.sh e2e tests/e2e/accounts.spec.ts
 bash scripts/agent/test.sh pytest tests/application/test_foo.py -x
 
 # 测试 + 证据落盘（backend/data/acceptance/<日期>/<task>/）
-bash scripts/agent/test.sh r1 --evidence wave3-w3-01
+bash scripts/agent/test.sh r1a --evidence wave3-w3-01
 
 # 容器日志（默认 tail 200，回显最后 80 行）
 bash scripts/agent/logs.sh --service trade_gateway --tail 200
@@ -61,8 +66,10 @@ bash scripts/agent/evidence.sh add --task wave3-w3-01 --file /tmp/accounts.json
 
 ## 维护规则
 
-1. R1 文件列表的唯一真相源是 `regression-r1.txt`；新增交易相关测试时同步该文件，
+1. R1 分组列表的唯一真相源是 `regression-r1a/b/c.txt`；新增交易相关测试时同步对应分组，
    并更新 `docs/agents/test.md` 的维护纪律（无需在文档里重复列表）。
-2. 测试命令真相源仍是 `docs/agents/test.md`；本目录只固定执行方式，不新增测试语义。
-3. 脚本统一 644，用 `bash <script>` 调用。
-4. 新增 agent 脚本前先判断是否真的跨模块；后端领域脚本仍放 `backend/scripts/`。
+2. 实现者只跑受影响的 `r1a/r1b/r1c`；`r1` 全量由 test/门禁跑，避免每次改动 4+ 分钟。
+3. 禁止并行运行两个共享 `ATS_TEST_DATABASE_URL` 的 pytest 套件；需要并行先做 DB 隔离。
+4. 测试命令真相源仍是 `docs/agents/test.md`；本目录只固定执行方式，不新增测试语义。
+5. 脚本统一 644，用 `bash <script>` 调用。
+6. 新增 agent 脚本前先判断是否真的跨模块；后端领域脚本仍放 `backend/scripts/`。

@@ -1,0 +1,24 @@
+# R1a 交易核心与账户（application + persistence；每行一个 pytest 文件）
+# 实现者改交易/账户/策略相关模块时优先跑本组；R1 全量由 test/门禁跑。
+tests/application/test_fill_writer.py
+tests/application/test_projections.py
+tests/application/test_reconciliation.py
+tests/application/test_protective_orders.py
+tests/application/test_day_roll.py
+tests/application/test_settlement.py
+tests/application/test_order_projection.py
+tests/application/test_lock_guard.py
+tests/application/test_broker_sync.py
+tests/application/test_execution.py
+tests/application/test_strategy_runtime.py
+tests/application/test_strategy_runtime_pending.py
+tests/application/test_pending_signal_service.py
+tests/application/test_user_management.py
+tests/application/test_account_service.py
+tests/application/test_account_environment.py
+tests/application/test_strategy_instance_binding.py
+tests/application/test_account_switch.py
+tests/persistence/test_pending_signals.py
+tests/persistence/test_account_environment_migration.py
+tests/persistence/test_strategy_mode_migration.py
+tests/persistence/test_strategy_instance_account_migration.py

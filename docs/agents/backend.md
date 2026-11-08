@@ -388,4 +388,6 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 | 以为项目运行 Python 3.13 | 镜像/`pyproject.toml`/mypy/ruff 均为 3.12；AGENTS 技术栈 3.13 待修（K-02），CTP 必须 3.12 | 2026-11-06 |
 | 以为 NewType 运行时会转换 Price/Quantity | 运行时不做转换；测试断言用 `Decimal(str(...))`，否则字符串/Decimal 比较失真 | 2026-11-07 |
 | 以为 TTS 1009 只缺 ExchangeID | 实测 SHFE 今仓用 close='1' 两方向都 1009，改 close_today='3' 即成功；先查今昨 offset，勿重复补字段 | 2026-11-07 |
+| 只缩 `_TEST_TIMEOUT` 加快 probe 单测 | 还有模块级 `_PROBE_COOLDOWN` + `_LAST_PROBE_END`；测试里一并 monkeypatch 冷却 | 2026-11-07 |
+| `timeout_seconds` 调小但测试仍慢 | 实际等待下限受 `poll_interval` 支配（默认 0.2s），两者一起缩 | 2026-11-07 |
 - CTP 认证失败 7/8 后当前 worker 仅 return，不主动重建；非服务窗口 4097 后可能 epoch 冻结、窗口恢复也不自愈（318 事件，2026-11-08）。需后续修复为强制重建 session/worker 或超时兜底重连，不能只靠上层 30s resync。

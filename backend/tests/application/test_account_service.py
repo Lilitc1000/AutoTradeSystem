@@ -553,6 +553,11 @@ class TestOwnership:
 
 
 class TestConnectionProbe:
+    @pytest.fixture(autouse=True)
+    def _no_probe_cooldown(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """进程内探测冷却跨用例累计 60s；Fake worker 不碰真实 CTP 会话，无需冷却。"""
+        monkeypatch.setattr(account_service_module, "_PROBE_COOLDOWN", 0)
+
     async def test_ready_marks_ok(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         """Fake worker：READY 到达 → 连接测试通过，结果落库。"""
         monkeypatch.setattr(account_service_module, "database", db)

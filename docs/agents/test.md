@@ -76,7 +76,7 @@
 
 | 类型 | 命令 |
 |---|---|
-| 统一入口 | `bash scripts/agent/test.sh <r0/r1/r2/e2e/pytest> ...`（自动检测容器/主机，输出截断） |
+| 统一入口 | `bash scripts/agent/test.sh <r0/r1/r1a/r1b/r1c/r2/e2e/pytest> ...`（自动检测容器/主机，输出截断） |
 | 后端单测 | 见下方 `R0`（本表不重复命令；Windows 侧先 `export MSYS_NO_PATHCONV=1`） |
 | 前端类型检查 | `bash scripts/agent/test.sh r2` |
 | 前端构建 | `cd frontend && npx vite build` |
@@ -102,13 +102,16 @@
 | 层级 | 内容 | 谁跑 / 何时 |
 |---|---|---|
 | T0 | 单文件/专项单测 | 实现者，每完成一个点 |
-| T1 | 受影响子集（R1） | 实现者批次完成时 |
+| T1a | 受影响模块组（R1a/R1b/R1c） | 实现者，批次完成时，目标 10–30s |
+| T1b | R1 全量（R1a+b+c） | test / 批次门禁一次；不要求实现者每次跑 |
 | T2 | 全量 R0 | **提交前/批次门禁一次**；不要 backend 和 test 各跑一遍 |
 | T3 | 真实 CTP / E2E | test 验收；只验外部不可模拟路径 |
 
 - `pyproject.toml` 已配置 `addopts=-q`；需要完整摘要时用 `-o addopts=""`，**不要**再叠加 `-q`。
 - 验收证据：命令/退出码、SQL、API JSON、日志、截图/trace；外部阻塞记 BLOCKED/EXEMPT，不判代码失败。
 - 命令统一走 `scripts/agent/test.sh`（见 `scripts/agent/README.md`）；脚本只固定执行方式，不改变本节纪律。
+- **禁止并行运行两个共享 `ATS_TEST_DATABASE_URL` 的 pytest 套件**；共享测试库会互相污染，产生假失败。
+- 前端 E2E 只跑受影响 spec；全量 E2E 留给 test/门禁，不在每次实现后跑。
 
 ## 验收鉴权（系统 API 调用）
 
@@ -133,13 +136,16 @@ curl -s -c /tmp/ats_cookies.txt -X POST http://127.0.0.1:8000/api/auth/login \
 | 代号 | 内容 | 命令 |
 |---|---|---|
 | `R0` | 后端全量测试 | `bash scripts/agent/test.sh r0` |
-| `R1` | 交易相关子集 | `bash scripts/agent/test.sh r1`（列表：`scripts/agent/regression-r1.txt`） |
+| `R1` | 交易相关全量 | `bash scripts/agent/test.sh r1`（= R1a + R1b + R1c；test/门禁跑） |
+| `R1a` | 交易核心与账户 | `bash scripts/agent/test.sh r1a`（实现者按改动选跑） |
+| `R1b` | 进程与路由 | `bash scripts/agent/test.sh r1b`（实现者按改动选跑） |
+| `R1c` | 基础设施与适配器 | `bash scripts/agent/test.sh r1c`（实现者按改动选跑） |
 | `R2` | 前端类型检查 + 指定 E2E | `bash scripts/agent/test.sh r2`，再 `bash scripts/agent/test.sh e2e tests/e2e/<spec>.ts` |
 | `MIG` | 迁移验证 | dev 库 `alembic upgrade head && alembic current`；测试库升级；有 downgrade 则测试库验证 `downgrade -1` 后重新升级 |
 
 - 通过标准：R0/R1 = `0 failed, 0 error`（跳过用例必须列出并说明原因）；R2 = vue-tsc 退出码 0 且指定 E2E 全绿
-- **R1 维护纪律**：新增交易相关测试文件必须同步加入 `scripts/agent/regression-r1.txt`，
-  否则回归是假绿（已踩过）
+- **R1 维护纪律**：新增交易相关测试文件必须同步加入 `scripts/agent/regression-r1a/b/c.txt`
+  的对应分组，否则回归是假绿（已踩过）
 - 真实 CTP 回归（R3）：按 `docs/backlog.md` 或当期项目期文档（若存在）的必测清单执行；SimNow 时段限制见上文，非时段失败不计代码错误
 - 安全铁律：`orders`/`trades`/`audit_log` append-only，不得用 SQL 删真实数据"清理"；
   迁移前必须先备份（R-05 类证据）；外部终端与 trade_gateway 避免双会话同时下单
