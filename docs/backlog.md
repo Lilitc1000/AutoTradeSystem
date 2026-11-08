@@ -194,6 +194,7 @@
 | F-109 | F-01 review：确认框摘要可能落后于最终 payload；可平量降 0 时静默关闭 | P2 | A2 | 待裁决 |
 | F-113 | A1-6a review：前端 `trading_sessions.ts` 的 NO_NIGHT 仍含 CY/rr；CFFEX 国债 T/TF/TS/TL 日盘仍 15:00（应 15:15） | P2 | A2 | 待修 |
 | F-114 | 318 事件：CTP 认证失败 7/8 后 session/worker 不主动重建，epoch 冻结；非服务窗口 4097 后窗口恢复也不自愈 | P1 | A2 | 代码完成 `854efbe`；R0 867；真窗口边界 T3 待（B-013） |
+| F-115 | B-016 运行态：临时账号 UserID 19 字符导致 CTP worker `char[16]` TypeError 并每 60s 重启循环 | P1 | A2 | 待修：创建校验 UserID≤16、worker 启动 fail-fast |
 
 ## 5. 完成标准
 
