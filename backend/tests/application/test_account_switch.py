@@ -1,0 +1,569 @@
+"""B-016：交易账号受控切换与切换预检。
+
+覆盖：
+- 有活动实例时默认 409（ActiveInstancesRunningError），active/实例/PENDING 不变；
+- stop_instances=true 时同事务停实例 + 取消 PENDING（含 EXECUTING）+ 切 active，
+  不自动重启；
+- 目标已 active 幂等，不要求停实例；
+- switch-preflight 只读返回活动实例与旧账号持仓/挂单数；
+- 删除 active 账号前先停绑定实例并取消 PENDING。
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from decimal import Decimal
+
+import pytest
+from sqlalchemy import select
+
+from futures_trading.common.security import hash_password
+from futures_trading.trading.application import (
+    account_service as account_service_module,
+)
+from futures_trading.trading.application import (
+    pending_signal_service,
+    quota_service,
+    strategy_service,
+)
+from futures_trading.trading.application.account_service import (
+    AccountService,
+    ActiveInstancesRunningError,
+)
+from futures_trading.trading.infrastructure.persistence.database import Database
+from futures_trading.trading.infrastructure.persistence.models import (
+    AuditLog,
+    Order,
+    Strategy,
+    StrategyInstance,
+    StrategyPendingSignal,
+    Trade,
+    TradeAccount,
+    WebUser,
+)
+
+pytestmark = pytest.mark.asyncio
+
+SIGNAL_TS = datetime(2026, 1, 5, 14, 45)
+
+
+@pytest.fixture
+async def services(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
+    monkeypatch.setattr(account_service_module, "database", db)
+    monkeypatch.setattr(strategy_service, "database", db)
+    monkeypatch.setattr(quota_service, "database", db)
+    monkeypatch.setattr(pending_signal_service, "database", db)
+    return db
+
+
+async def _seed_user(
+    db: Database, *, username: str = "switch-user", live_enabled: bool = True
+) -> WebUser:
+    async with db.session() as session:
+        user = WebUser(
+            username=username,
+            password_hash=hash_password("password8"),
+            role="user",
+            live_enabled=live_enabled,
+        )
+        session.add(user)
+        await session.flush()
+        return user
+
+
+async def _seed_account(
+    db: Database,
+    account_id: int,
+    *,
+    owner_id: int,
+    environment: str,
+    is_active: bool,
+) -> None:
+    async with db.session() as session:
+        session.add(
+            TradeAccount(
+                id=account_id,
+                owner_id=owner_id,
+                name=f"acct-{account_id}",
+                broker_id="9999",
+                environment=environment,
+                user_id=f"u-{account_id}",
+                encrypted_password="x",
+                md_front="tcp://md",
+                trade_front=f"tcp://td-{account_id}",
+                is_active=is_active,
+            )
+        )
+
+
+async def _seed_instance(
+    db: Database,
+    *,
+    instance_id: str = "si-switch",
+    owner_id: int,
+    account_id: int | None,
+    environment: str | None,
+    status: str = "RUNNING",
+) -> None:
+    async with db.session() as session:
+        strategy = Strategy(
+            strategy_id=f"stg-{instance_id}",
+            name=instance_id,
+            owner_id=owner_id,
+            type="USER",
+            universe=["rb"],
+            status="READY",
+        )
+        session.add(strategy)
+        await session.flush()
+        session.add(
+            StrategyInstance(
+                instance_id=instance_id,
+                owner_id=owner_id,
+                strategy_pk=strategy.id,
+                param_version=1,
+                mode="SIM",
+                account_id=account_id,
+                execution_environment=environment,
+                status=status,
+                subscriptions=[{"symbol": "rb", "interval": "15m"}],
+                state={},
+                capital_slice=Decimal("1000000"),
+                slice_peak=Decimal("1000000"),
+                daily_pnl=Decimal("0"),
+            )
+        )
+
+
+def _snapshot(signal_id: str, **overrides: object) -> dict:
+    data = {
+        "pending_id": f"pnd-{signal_id}",
+        "signal_id": signal_id,
+        "signal_reason": "entry",
+        "symbol": "rb",
+        "contract": "rb2510",
+        "interval_minutes": 15,
+        "direction": "LONG",
+        "intent_hint": "OPEN",
+        "signal_ts": SIGNAL_TS.isoformat(),
+        "signal_bar_close": "3500",
+        "atr14_at_signal": "20",
+        "gap_atr_mult": "1",
+        "gap_pct": "0.005",
+        "stop_loss": "3450",
+        "take_profit": None,
+        "trailing_mode": "NONE",
+        "trail_distance": None,
+    }
+    data.update(overrides)
+    return data
+
+
+async def _seed_pending(
+    db: Database,  # noqa: ARG001 - service 使用 monkeypatch 后的 database
+    *,
+    instance_id: str,
+    owner_id: int,
+    account_id: int,
+    pending_id: str,
+    state: str = "PENDING",
+    contract: str = "rb2510",
+) -> None:
+    await pending_signal_service.create_pending(
+        instance_id=instance_id,
+        owner_id=owner_id,
+        account_id=account_id,
+        strategy_version_pk=None,
+        snapshot=_snapshot(pending_id, contract=contract),
+    )
+    if state == "EXECUTING":
+        await pending_signal_service.apply_pending_ops(
+            instance_id,
+            [
+                {
+                    "op": "transition",
+                    "pending_id": f"pnd-{pending_id}",
+                    "status": "EXECUTING",
+                    "reason": "test",
+                }
+            ],
+            owner_id=owner_id,
+            account_id=account_id,
+            strategy_version_pk=None,
+        )
+
+
+async def _seed_order(
+    db: Database,
+    *,
+    account_id: int,
+    suffix: str,
+    status: str,
+    quantity: str = "2",
+) -> None:
+    async with db.session() as session:
+        order = Order(
+            order_id=f"switch-o-{suffix}",
+            idempotency_key=f"switch-k-{suffix}",
+            account_id=account_id,
+            instance_id="si-switch",
+            contract="rb2701",
+            symbol="rb",
+            direction="LONG",
+            offset="OPEN",
+            quantity=Decimal(quantity),
+            price_type="LIMIT",
+            limit_price=Decimal("3000"),
+            status=status,
+            filled_quantity=Decimal(quantity) if status == "FILLED" else Decimal("0"),
+            avg_fill_price=Decimal("3000") if status == "FILLED" else None,
+        )
+        session.add(order)
+        await session.flush()
+        if status == "FILLED":
+            session.add(
+                Trade(
+                    order_pk=order.id,
+                    account_id=account_id,
+                    quantity=Decimal(quantity),
+                    price=Decimal("3000"),
+                    trade_id=f"switch-t-{suffix}",
+                    ts=datetime(2026, 11, 2, 10, 0, tzinfo=UTC),
+                )
+            )
+
+
+async def _get_instance(db: Database, instance_id: str = "si-switch") -> StrategyInstance:
+    async with db.session() as session:
+        return (
+            await session.execute(
+                select(StrategyInstance).where(
+                    StrategyInstance.instance_id == instance_id
+                )
+            )
+        ).scalar_one()
+
+
+async def _pending(db: Database, instance_id: str = "si-switch") -> list[StrategyPendingSignal]:
+    async with db.session() as session:
+        return list(
+            (
+                await session.execute(
+                    select(StrategyPendingSignal)
+                    .where(StrategyPendingSignal.instance_id == instance_id)
+                    .order_by(StrategyPendingSignal.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+
+async def _active_id(db: Database, owner_id: int) -> int | None:
+    async with db.session() as session:
+        value = (
+            await session.execute(
+                select(TradeAccount.id).where(
+                    TradeAccount.owner_id == owner_id,
+                    TradeAccount.is_active.is_(True),
+                )
+            )
+        ).scalars().first()
+        return int(value) if value is not None else None
+
+
+class TestControlledSwitch:
+    async def test_default_rejects_when_instance_running(self, services: Database) -> None:
+        user = await _seed_user(services)
+        await _seed_account(services, 101, owner_id=user.id, environment="SIM", is_active=True)
+        await _seed_account(services, 102, owner_id=user.id, environment="SIM", is_active=False)
+        await _seed_instance(
+            services,
+            owner_id=user.id,
+            account_id=101,
+            environment="SIM",
+            status="RUNNING",
+        )
+        await _seed_pending(
+            services,
+            instance_id="si-switch",
+            owner_id=user.id,
+            account_id=101,
+            pending_id="sig-keep",
+        )
+        with pytest.raises(ActiveInstancesRunningError) as exc_info:
+            await AccountService().activate(102, owner_id=user.id, is_admin=False)
+        assert exc_info.value.instance_ids == ["si-switch"]
+        assert await _active_id(services, user.id) == 101
+        assert (await _get_instance(services)).status == "RUNNING"
+        assert [row.status for row in await _pending(services)] == ["PENDING"]
+
+    async def test_stop_instances_stops_cancels_and_switches(
+        self, services: Database
+    ) -> None:
+        user = await _seed_user(services)
+        await _seed_account(services, 101, owner_id=user.id, environment="SIM", is_active=True)
+        await _seed_account(services, 102, owner_id=user.id, environment="SIM", is_active=False)
+        await _seed_instance(
+            services,
+            owner_id=user.id,
+            account_id=101,
+            environment="SIM",
+            status="RUNNING",
+        )
+        await _seed_pending(
+            services,
+            instance_id="si-switch",
+            owner_id=user.id,
+            account_id=101,
+            pending_id="sig-pending",
+            state="PENDING",
+        )
+        await _seed_pending(
+            services,
+            instance_id="si-switch",
+            owner_id=user.id,
+            account_id=101,
+            pending_id="sig-executing",
+            state="EXECUTING",
+            contract="rb2605",
+        )
+
+        result = await AccountService().activate(
+            102, owner_id=user.id, is_admin=False, stop_instances=True, actor="tester"
+        )
+        assert result["changed"] is True
+        assert result["stopped_instance_ids"] == ["si-switch"]
+        assert await _active_id(services, user.id) == 102
+
+        instance = await _get_instance(services)
+        assert instance.status == "STOPPED"
+        assert instance.last_error == account_service_module.SWITCH_STOPPED_MESSAGE
+        # 不自动重启、不迁移绑定：仍保留最后绑定账号，但状态已停。
+        assert instance.account_id == 101
+        pending_rows = await _pending(services)
+        assert [row.status for row in pending_rows] == ["CANCELLED", "CANCELLED"]
+        # 不迁移旧账号数据：PENDING 快照账号仍是旧账号。
+        assert {row.account_id for row in pending_rows} == {101}
+
+        async with services.session() as session:
+            actions = list(
+                (
+                    await session.execute(
+                        select(AuditLog.action).where(
+                            AuditLog.action.in_(["account.switch", "strategy.stop"])
+                        )
+                    )
+                ).scalars().all()
+            )
+        assert actions.count("account.switch") == 1
+        assert actions.count("strategy.stop") == 1
+
+    async def test_target_already_active_is_idempotent(self, services: Database) -> None:
+        user = await _seed_user(services)
+        await _seed_account(services, 101, owner_id=user.id, environment="SIM", is_active=True)
+        await _seed_instance(
+            services,
+            owner_id=user.id,
+            account_id=101,
+            environment="SIM",
+            status="RUNNING",
+        )
+        result = await AccountService().activate(
+            101, owner_id=user.id, is_admin=False, stop_instances=True, actor="tester"
+        )
+        assert result["changed"] is False
+        assert result["stopped_instance_ids"] == []
+        assert (await _get_instance(services)).status == "RUNNING"
+
+
+class TestStopCancelsPending:
+    async def test_stop_instance_cancels_pending_and_executing(
+        self, services: Database
+    ) -> None:
+        user = await _seed_user(services)
+        await _seed_account(services, 101, owner_id=user.id, environment="SIM", is_active=True)
+        await _seed_instance(
+            services,
+            owner_id=user.id,
+            account_id=101,
+            environment="SIM",
+            status="RUNNING",
+        )
+        await _seed_pending(
+            services,
+            instance_id="si-switch",
+            owner_id=user.id,
+            account_id=101,
+            pending_id="sig-stop-pending",
+            state="PENDING",
+        )
+        await _seed_pending(
+            services,
+            instance_id="si-switch",
+            owner_id=user.id,
+            account_id=101,
+            pending_id="sig-stop-executing",
+            state="EXECUTING",
+            contract="rb2605",
+        )
+        await strategy_service.stop_instance(
+            "si-switch", actor_id=user.id, actor_name=user.username, is_admin=False
+        )
+        assert (await _get_instance(services)).status == "STOPPED"
+        assert [row.status for row in await _pending(services)] == [
+            "CANCELLED",
+            "CANCELLED",
+        ]
+
+
+class TestRouterContract:
+    async def test_activate_returns_409_when_instances_running(
+        self, services: Database
+    ) -> None:
+        from types import SimpleNamespace
+
+        from fastapi import HTTPException
+
+        from futures_trading.trading.router import accounts
+
+        user = await _seed_user(services)
+        await _seed_account(services, 101, owner_id=user.id, environment="SIM", is_active=True)
+        await _seed_account(services, 102, owner_id=user.id, environment="SIM", is_active=False)
+        await _seed_instance(
+            services,
+            owner_id=user.id,
+            account_id=101,
+            environment="SIM",
+            status="RUNNING",
+        )
+        current = SimpleNamespace(
+            id=user.id, role="user", username=user.username, live_enabled=True
+        )
+        with pytest.raises(HTTPException) as exc_info:
+            await accounts.activate_account(102, current, None)
+        assert exc_info.value.status_code == 409
+        assert exc_info.value.detail["active_instance_ids"] == ["si-switch"]
+        assert "请先停止" in exc_info.value.detail["message"]
+
+
+class TestSwitchPreflight:
+    async def test_counts_instances_orders_and_positions_read_only(
+        self, services: Database
+    ) -> None:
+        user = await _seed_user(services)
+        await _seed_account(services, 101, owner_id=user.id, environment="SIM", is_active=True)
+        await _seed_account(services, 102, owner_id=user.id, environment="SIM", is_active=False)
+        await _seed_instance(
+            services,
+            owner_id=user.id,
+            account_id=101,
+            environment="SIM",
+            status="RUNNING",
+        )
+        await _seed_pending(
+            services,
+            instance_id="si-switch",
+            owner_id=user.id,
+            account_id=101,
+            pending_id="sig-preflight",
+        )
+        await _seed_order(services, account_id=101, suffix="pos", status="FILLED")
+        await _seed_order(services, account_id=101, suffix="live-order", status="SUBMITTED")
+        await _seed_order(services, account_id=102, suffix="other", status="SUBMITTED")
+
+        result = await AccountService().switch_preflight(
+            102, owner_id=user.id, is_admin=False
+        )
+        assert result["current_account_id"] == 101
+        assert result["target_account_id"] == 102
+        assert result["active_instances"] == [
+            {"instance_id": "si-switch", "status": "RUNNING"}
+        ]
+        assert result["current_positions_count"] == 1
+        assert result["current_orders_count"] == 1
+        assert result["positions_available"] is True
+        assert result["orders_available"] is True
+
+        # 只读：active/实例/PENDING 均不变。
+        assert await _active_id(services, user.id) == 101
+        assert (await _get_instance(services)).status == "RUNNING"
+        assert [row.status for row in await _pending(services)] == ["PENDING"]
+
+    async def test_no_active_account_skips_old_account_counts(
+        self, services: Database
+    ) -> None:
+        user = await _seed_user(services)
+        await _seed_account(services, 101, owner_id=user.id, environment="SIM", is_active=False)
+        result = await AccountService().switch_preflight(
+            101, owner_id=user.id, is_admin=False
+        )
+        assert result["current_account_id"] is None
+        assert result["current_positions_count"] == 0
+        assert result["current_orders_count"] == 0
+
+
+class TestDeleteAccount:
+    async def test_delete_active_stops_instance_and_cancels_pending(
+        self, services: Database
+    ) -> None:
+        user = await _seed_user(services)
+        await _seed_account(services, 101, owner_id=user.id, environment="SIM", is_active=True)
+        await _seed_instance(
+            services,
+            owner_id=user.id,
+            account_id=101,
+            environment="SIM",
+            status="RUNNING",
+        )
+        # 已停止的历史实例也绑定了该账号：删除后同样会被 FK SET NULL，审计必须覆盖。
+        await _seed_instance(
+            services,
+            instance_id="si-switch-old",
+            owner_id=user.id,
+            account_id=101,
+            environment="SIM",
+            status="STOPPED",
+        )
+        await _seed_pending(
+            services,
+            instance_id="si-switch",
+            owner_id=user.id,
+            account_id=101,
+            pending_id="sig-delete",
+            state="EXECUTING",
+        )
+
+        await AccountService().delete_account(101, owner_id=user.id, is_admin=False)
+
+        instance = await _get_instance(services)
+        assert instance.status == "STOPPED"
+        assert instance.last_error == account_service_module.ACCOUNT_DELETED_STOPPED_MESSAGE
+        assert instance.account_id is None  # FK ON DELETE SET NULL
+        assert [row.status for row in await _pending(services)] == ["CANCELLED"]
+        async with services.session() as session:
+            assert (
+                await session.execute(select(TradeAccount).where(TradeAccount.id == 101))
+            ).scalar_one_or_none() is None
+            audits = list(
+                (
+                    await session.execute(
+                        select(AuditLog).where(
+                            AuditLog.action.in_(
+                                ["strategy.stop", "strategy.instance.account_cleared"]
+                            )
+                        )
+                    )
+                ).scalars().all()
+            )
+        stops = [row for row in audits if row.action == "strategy.stop"]
+        cleared = [
+            row for row in audits if row.action == "strategy.instance.account_cleared"
+        ]
+        assert len(stops) == 1  # 只停 ACTIVE，不重复处理已停止实例
+        assert len(cleared) == 1
+        assert sorted(cleared[0].detail["instance_ids"]) == [
+            "si-switch",
+            "si-switch-old",
+        ]
+        assert cleared[0].detail["active_instance_ids"] == ["si-switch"]

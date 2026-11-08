@@ -50,9 +50,9 @@ class CodeValidate(BaseModel):
 
 
 class InstanceCreate(BaseModel):
+    # B-016：不再接收 mode；执行环境由 start_instance 绑定的账号决定。
     version: int = Field(ge=1)
     subscriptions: list[Any] = Field(min_length=1)
-    mode: str = "SIM"
     capital_slice: Decimal = Decimal("1000000")
 
 
@@ -109,7 +109,6 @@ async def start(instance_id: str, user: CurrentUser) -> dict[str, Any]:
             actor_id=user.id,
             actor_name=user.username,
             is_admin=_admin(user),
-            live_enabled=_admin(user) or bool(user.live_enabled),
         )
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -183,11 +182,9 @@ async def new_instance(
             strategy_id,
             version=payload.version,
             subscriptions=payload.subscriptions,
-            mode=payload.mode,
             capital_slice=payload.capital_slice,
             owner_id=user.id,
             is_admin=_admin(user),
-            live_enabled=_admin(user) or bool(user.live_enabled),
         )
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

@@ -1,7 +1,9 @@
 /** 账号 API：对齐后端 /api/accounts（凭证只写不读——服务端脱敏）。
  *  P0：credentials: "include"——httpOnly cookie 会话。
- *  B-014：environment 为账号显式声明值，创建/编辑只能提交 LIVE/SIM；省略 → UNKNOWN。
- *  effective_environment 与 environment_warning 为只读，权限判定仍以服务端为准。 */
+ *  B-014：environment 为账号显式声明值，仅创建时可选 LIVE/SIM（省略 → UNKNOWN）。
+ *  环境不可变：普通编辑不提交 environment；仅管理员在账号无绑定实例时走
+ *  PATCH /{id}/environment 纠正。effective_environment 与 environment_warning
+ *  为只读，权限判定仍以服务端为准。 */
 
 export type AccountEnvironment = "LIVE" | "SIM" | "UNKNOWN";
 export type EffectiveEnvironment = "LIVE" | "SIM";
@@ -31,7 +33,7 @@ export interface TradeAccountView {
 export interface AccountPayload {
   name: string;
   broker_id: string;
-  /** 仅 LIVE/SIM；不提交 = UNKNOWN（按实盘 fail-closed）。 */
+  /** 仅创建时可提交 LIVE/SIM；不提交 = UNKNOWN（按实盘 fail-closed）。 */
   environment?: Exclude<AccountEnvironment, "UNKNOWN"> | null;
   user_id: string;
   password: string;
@@ -39,6 +41,41 @@ export interface AccountPayload {
   app_id: string;
   md_front: string;
   trade_front: string;
+}
+
+/** 普通编辑不允许改环境：从类型上禁止编辑表单误带 environment。 */
+export type AccountUpdatePayload = Omit<Partial<AccountPayload>, "environment">;
+
+/** 管理员环境纠正（后端只选 SIM/LIVE；原因由前端强制填写）。 */
+export type EnvironmentCorrection = Exclude<AccountEnvironment, "UNKNOWN">;
+export interface EnvironmentCorrectionPayload {
+  environment: EnvironmentCorrection;
+  /** 二次确认原因（必填）。后端当前审计 reason 固定为 admin_correction，
+   *  该字段仅随请求发送用于前端留痕；后端 Pydantic 默认忽略未知字段。 */
+  reason: string;
+}
+
+/** B-016 只读切换预检（D-16-5=A）：活动实例 + 旧账号持仓/挂单数。 */
+export interface SwitchPreflight {
+  current_account_id: number | null;
+  target_account_id: number;
+  active_instances: { instance_id: string; status: string }[];
+  current_positions_count: number;
+  current_orders_count: number;
+  /** false = 查询失败，前端提示“无法确认，请自行核对”，不阻断切换。 */
+  positions_available: boolean;
+  orders_available: boolean;
+}
+
+export interface ActivateOptions {
+  /** true = 有活动实例时先停止实例并取消待执行信号再切换（不自动重启）。 */
+  stop_instances?: boolean;
+}
+
+/** activate 响应 = 账号视图 + 本次停止的实例；changed=false 表示幂等未切换。 */
+export interface ActivateAccountResult extends TradeAccountView {
+  changed?: boolean;
+  stopped_instance_ids?: string[];
 }
 
 async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -51,11 +88,17 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
   if (!resp.ok) {
     const detail = await resp.text();
     // FastAPI 字符串 detail（409 等）直接展示；422 的数组 detail 保留原格式，
-    // 交给 AccountsView.friendlyError 翻译字段错误。
+    // 交给 AccountsView.friendlyError 翻译字段错误。B-016 的 409 detail 是
+    // {message, active_instance_ids} 对象，取 message 给用户看。
     let message = `API ${path} -> ${resp.status}: ${detail.slice(0, 200)}`;
     try {
       const body = JSON.parse(detail) as { detail?: unknown };
-      if (typeof body.detail === "string") message = body.detail;
+      if (typeof body.detail === "string") {
+        message = body.detail;
+      } else if (body.detail && typeof body.detail === "object") {
+        const nested = body.detail as { message?: unknown };
+        if (typeof nested.message === "string") message = nested.message;
+      }
     } catch {
       // 非 JSON 响应保留原文
     }
@@ -67,9 +110,13 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
 export const accountsApi = {
   list: () => req<{ accounts: TradeAccountView[] }>("GET", ""),
   create: (payload: AccountPayload) => req<TradeAccountView>("POST", "", payload),
-  update: (id: number, payload: Partial<AccountPayload>) =>
+  update: (id: number, payload: AccountUpdatePayload) =>
     req<TradeAccountView>("PUT", `/${id}`, payload),
+  correctEnvironment: (id: number, payload: EnvironmentCorrectionPayload) =>
+    req<TradeAccountView>("PATCH", `/${id}/environment`, payload),
   remove: (id: number) => req<{ deleted: number }>("DELETE", `/${id}`),
-  activate: (id: number) => req<TradeAccountView>("POST", `/${id}/activate`),
+  switchPreflight: (id: number) => req<SwitchPreflight>("GET", `/${id}/switch-preflight`),
+  activate: (id: number, options: ActivateOptions = {}) =>
+    req<ActivateAccountResult>("POST", `/${id}/activate`, options),
   test: (id: number) => req<{ ok: boolean; msg: string }>("POST", `/${id}/test`),
 };

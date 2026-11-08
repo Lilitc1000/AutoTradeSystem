@@ -1,13 +1,44 @@
 <script setup lang="ts">
-/** 账号管理：CRUD + 连接测试 + 激活（M3-e1）。
+/** 账号管理：CRUD + 连接测试 + 受控切换（M3-e1 / B-016）。
  *
- *  B-014：账号环境三态（LIVE/SIM/UNKNOWN）由用户显式选择，系统不按前置/BrokerID 推断。
+ *  B-014：账号环境三态（LIVE/SIM/UNKNOWN）由用户创建时显式选择，系统不按前置/BrokerID 推断。
  *  - 新建默认 UNKNOWN（按实盘 fail-closed），只有选 SIM/LIVE 才提交 environment；
  *  - 卡片展示声明环境 + 只读 effective_environment + environment_warning（仅提示，不阻断）。
+ *
+ *  环境不可变（B-014 / inventory §8.3.1）：
+ *  - 编辑表单环境只读，保存不提交 environment（类型层已禁止）；
+ *  - 仅管理员可见“纠正环境”入口，弹窗内选择 SIM/LIVE + 原因二次确认；
+ *  - 有绑定实例时后端 409、非管理员 403，错误渲染在弹窗内。owner 无入口。
+ *
+ *  B-016：切换前先调只读 switch-preflight。
+ *  - 有活动策略实例：阻断式确认，只有显式“停止实例并切换”才传 stop_instances=true；
+ *  - 旧账号仍有持仓/挂单：强提示不迁移、切回旧账号处理，不阻断；
+ *  - 预检不可用：提示“无法确认，请自行核对”，仍允许切换。
+ *  不自动重启实例，也不迁移/撤销旧账号持仓与挂单。
  */
 import { computed, onMounted, reactive, ref, watch } from "vue";
-import { NAlert, NButton, NCard, NForm, NFormItem, NInput, NSelect, NSpace, NSpin, NTag, useMessage } from "naive-ui";
-import { accountsApi, type AccountPayload, type TradeAccountView } from "../api/accounts";
+import {
+  NAlert,
+  NButton,
+  NCard,
+  NForm,
+  NFormItem,
+  NInput,
+  NModal,
+  NSelect,
+  NSpace,
+  NSpin,
+  NTag,
+  useMessage,
+} from "naive-ui";
+import {
+  accountsApi,
+  type AccountPayload,
+  type AccountUpdatePayload,
+  type EnvironmentCorrection,
+  type SwitchPreflight,
+  type TradeAccountView,
+} from "../api/accounts";
 import {
   type AccountEnvironment,
   brokerHintWarning,
@@ -19,6 +50,7 @@ import {
   normalizeEnvironment,
   unknownEnvironmentHint,
 } from "../lib/accountEnvironment";
+import { useAuthStore } from "../stores/auth";
 import { useTradeAccountsStore } from "../stores/tradeAccounts";
 
 /** 表单字段 → 中文名（422 校验错误翻译用） */
@@ -66,7 +98,9 @@ const editingId = ref<number | null>(null);
 /** 编辑前的声明环境：决定是否允许改回“未设置”（后端 patch 的 null 表示不修改）。 */
 const editingEnvironment = ref<AccountEnvironment>("UNKNOWN");
 const store = useTradeAccountsStore();
+const auth = useAuthStore();
 const message = useMessage();
+const isAdmin = computed(() => auth.user?.role === "admin");
 
 /** SimNow 仿真前置仅交易时段可用；7x24 前置可随时测试。 */
 function isSimulationFront(front: string): boolean {
@@ -115,17 +149,12 @@ const form = reactive<AccountForm>({
   trade_front: "tcp://182.254.243.31:30001",
 });
 
-/** 编辑 SIM/LIVE 账号时不提供“未设置”：后端 patch 传 null 表示不修改，无法回退环境。 */
-const environmentOptions = computed(() => {
-  const options: Array<{ label: string; value: AccountEnvironment }> = [
-    { label: "仿真（SimNow/TTS 等）", value: "SIM" },
-    { label: "实盘（真实资金）", value: "LIVE" },
-  ];
-  if (editingId.value === null || editingEnvironment.value === "UNKNOWN") {
-    options.unshift({ label: "未设置（按实盘校验）", value: "UNKNOWN" });
-  }
-  return options;
-});
+/** 环境仅创建时可选；编辑表单只读（纠正走 admin-only 接口）。 */
+const environmentOptions: Array<{ label: string; value: AccountEnvironment }> = [
+  { label: "未设置（按实盘校验）", value: "UNKNOWN" },
+  { label: "仿真（SimNow/TTS 等）", value: "SIM" },
+  { label: "实盘（真实资金）", value: "LIVE" },
+];
 
 const formUnknownHint = computed(() => unknownEnvironmentHint(form.environment));
 const formBrokerWarning = computed(() => brokerHintWarning(form.environment, form.broker_id));
@@ -198,7 +227,8 @@ async function save() {
     // “未设置”等价于不提交 environment，由后端落 UNKNOWN（按实盘 fail-closed）。
     const environment = form.environment === "UNKNOWN" ? null : form.environment;
     if (editingId.value !== null) {
-      const patch: Partial<AccountPayload> = {
+      // 环境不可变：编辑永不提交 environment（即使是同值/旧表单回显）。
+      const patch: AccountUpdatePayload = {
         name: form.name,
         broker_id: form.broker_id,
         user_id: form.user_id,
@@ -208,7 +238,6 @@ async function save() {
         md_front: form.md_front,
         trade_front: form.trade_front,
       };
-      if (environment) patch.environment = environment;
       // 空值不提交：否则后端会把已保存的 AuthCode 覆盖成空串
       if (!patch.password) delete patch.password;
       if (!patch.auth_code) delete patch.auth_code;
@@ -235,14 +264,164 @@ async function save() {
   }
 }
 
-async function activate(row: TradeAccountView) {
-  error.value = null;
+/* ---------------- 管理员环境纠正（环境不可变） ---------------- */
+
+const correctOpen = ref(false);
+const correctTarget = ref<TradeAccountView | null>(null);
+const correctForm = reactive<{ environment: EnvironmentCorrection; reason: string }>({
+  environment: "SIM",
+  reason: "",
+});
+const correcting = ref(false);
+const correctError = ref<string | null>(null);
+
+const correctionOptions: Array<{ label: string; value: EnvironmentCorrection }> = [
+  { label: "仿真（SimNow/TTS 等）", value: "SIM" },
+  { label: "实盘（真实资金）", value: "LIVE" },
+];
+
+function onCorrectionEnvironmentChange(value: string | number | null): void {
+  const env = normalizeEnvironment(value);
+  correctForm.environment = env === "LIVE" ? "LIVE" : "SIM";
+}
+
+/** 仅 admin 调用；owner 不渲染入口，后端也会 403。 */
+function openCorrection(row: TradeAccountView) {
+  const current = normalizeEnvironment(row.environment);
+  correctTarget.value = row;
+  correctForm.environment = current === "LIVE" ? "LIVE" : "SIM";
+  correctForm.reason = "";
+  correctError.value = null;
+  correctOpen.value = true;
+}
+
+function closeCorrection() {
+  correctOpen.value = false;
+  correctTarget.value = null;
+  correctError.value = null;
+}
+
+async function submitCorrection() {
+  const target = correctTarget.value;
+  if (!target || correcting.value) return;
+  if (!correctForm.reason.trim()) {
+    correctError.value = "请填写纠正原因";
+    return;
+  }
+  correcting.value = true;
+  correctError.value = null;
   try {
-    await accountsApi.activate(row.id);
+    await accountsApi.correctEnvironment(target.id, {
+      environment: correctForm.environment,
+      reason: correctForm.reason.trim(),
+    });
+    correctOpen.value = false;
+    correctTarget.value = null;
     await refresh();
     await store.load();
+    message.success("账号环境已纠正");
+  } catch (e) {
+    // 403（非 admin）/409（有绑定实例）由 API 层取出可读 message。
+    correctError.value = friendlyError(e);
+  } finally {
+    correcting.value = false;
+  }
+}
+
+/* ---------------- 受控切换（B-016） ---------------- */
+
+const switchOpen = ref(false);
+const switchTarget = ref<TradeAccountView | null>(null);
+const preflight = ref<SwitchPreflight | null>(null);
+const preflightLoading = ref(false);
+const switching = ref(false);
+/** 弹窗内写操作错误必须渲染在弹窗内，页面级 n-alert 会被遮罩挡住（F-30）。 */
+const switchError = ref<string | null>(null);
+
+const switchActiveCount = computed(() => preflight.value?.active_instances.length ?? 0);
+const switchPositions = computed(() => preflight.value?.current_positions_count ?? 0);
+const switchOrders = computed(() => preflight.value?.current_orders_count ?? 0);
+const switchDataUnavailable = computed(
+  () =>
+    !!preflight.value &&
+    (!preflight.value.positions_available || !preflight.value.orders_available),
+);
+const switchCurrentName = computed(() => {
+  const id = preflight.value?.current_account_id ?? null;
+  if (id === null) return "无激活账号";
+  return accounts.value.find((item) => item.id === id)?.name || `账号 #${id}`;
+});
+
+function resetSwitch() {
+  switchTarget.value = null;
+  preflight.value = null;
+  switchError.value = null;
+}
+
+function closeSwitch() {
+  switchOpen.value = false;
+  resetSwitch();
+}
+
+/** 点“设为使用”：先预检；无风险直接切换，有风险弹确认框。 */
+async function requestActivate(row: TradeAccountView) {
+  if (row.is_active || switching.value) return;
+  error.value = null;
+  switchError.value = null;
+  switchTarget.value = row;
+  preflight.value = null;
+  preflightLoading.value = true;
+  try {
+    const result = await accountsApi.switchPreflight(row.id);
+    preflight.value = result;
+    const risky =
+      result.active_instances.length > 0 ||
+      result.current_positions_count > 0 ||
+      result.current_orders_count > 0 ||
+      !result.positions_available ||
+      !result.orders_available;
+    if (risky) {
+      switchOpen.value = true;
+    } else {
+      await performSwitch(false);
+    }
   } catch (e) {
     error.value = friendlyError(e);
+    resetSwitch();
+  } finally {
+    preflightLoading.value = false;
+  }
+}
+
+/** stopInstances=true 仅由“停止实例并切换”按钮显式触发；切换后不自动重启实例。 */
+async function performSwitch(stopInstances: boolean) {
+  const target = switchTarget.value;
+  if (!target || switching.value) return;
+  switching.value = true;
+  switchError.value = null;
+  error.value = null;
+  try {
+    const result = await accountsApi.activate(target.id, { stop_instances: stopInstances });
+    const stopped = result.stopped_instance_ids?.length ?? 0;
+    switchOpen.value = false;
+    resetSwitch();
+    await refresh();
+    await store.load();
+    window.dispatchEvent(new Event("trade-account-changed"));
+    if (stopped > 0) {
+      message.success(`已切换激活交易账号；已停止 ${stopped} 个实例，请在新账号手动启动`);
+    } else {
+      message.success("已切换激活交易账号（交易网关将自动重连）");
+    }
+  } catch (e) {
+    const text = friendlyError(e);
+    // 弹窗内失败留在弹窗内；直接切换失败走页面级错误。
+    if (switchOpen.value) switchError.value = text;
+    else error.value = text;
+    await store.load();
+    window.dispatchEvent(new Event("trade-account-changed"));
+  } finally {
+    switching.value = false;
   }
 }
 
@@ -371,11 +550,20 @@ onMounted(refresh);
                 type="primary"
                 ghost
                 data-testid="account-activate"
-                @click="activate(row)"
+                :loading="preflightLoading && switchTarget?.id === row.id"
+                @click="requestActivate(row)"
               >
                 设为使用
               </n-button>
               <n-button size="small" data-testid="account-edit" @click="openEdit(row)">编辑</n-button>
+              <n-button
+                v-if="isAdmin"
+                size="small"
+                data-testid="account-correct-environment"
+                @click="openCorrection(row)"
+              >
+                纠正环境
+              </n-button>
               <n-button
                 size="small"
                 type="error"
@@ -405,34 +593,50 @@ onMounted(refresh);
           <n-input v-model:value="form.broker_id" placeholder="9999" data-testid="account-broker-id" />
         </n-form-item>
         <n-form-item label="账号环境">
-          <n-select
-            :value="form.environment"
-            :options="environmentOptions"
-            data-testid="account-environment"
-            @update:value="onEnvironmentChange"
-          />
-          <span class="form-hint dim">
-            环境由账号所有者显式选择，系统不按前置地址或 BrokerID 自动判断；未设置按实盘 fail-closed 校验。选择仿真前请确认该账号确为仿真柜台（常见 SimNow/TTS）。
-          </span>
-          <n-alert
-            v-if="formUnknownHint"
-            type="warning"
-            :bordered="false"
-            :show-icon="false"
-            class="env-form-alert"
-            data-testid="account-env-form-unknown"
-          >
-            {{ formUnknownHint }}
-          </n-alert>
-          <n-alert
-            v-if="formBrokerWarning"
-            type="warning"
-            :bordered="false"
-            class="env-form-alert"
-            data-testid="account-env-form-warning"
-          >
-            {{ formBrokerWarning }}（可继续保存，系统仍按仿真校验）
-          </n-alert>
+          <template v-if="editingId === null">
+            <n-select
+              :value="form.environment"
+              :options="environmentOptions"
+              data-testid="account-environment"
+              @update:value="onEnvironmentChange"
+            />
+            <span class="form-hint dim">
+              环境由账号所有者创建时显式选择，系统不按前置地址或 BrokerID 自动判断；未设置按实盘 fail-closed 校验。创建后不可修改。选择仿真前请确认该账号确为仿真柜台（常见 SimNow/TTS）。
+            </span>
+            <n-alert
+              v-if="formUnknownHint"
+              type="warning"
+              :bordered="false"
+              :show-icon="false"
+              class="env-form-alert"
+              data-testid="account-env-form-unknown"
+            >
+              {{ formUnknownHint }}
+            </n-alert>
+            <n-alert
+              v-if="formBrokerWarning"
+              type="warning"
+              :bordered="false"
+              class="env-form-alert"
+              data-testid="account-env-form-warning"
+            >
+              {{ formBrokerWarning }}（可继续保存，系统仍按仿真校验）
+            </n-alert>
+          </template>
+          <template v-else>
+            <n-space align="center">
+              <n-tag
+                size="small"
+                :type="environmentTagType(form.environment)"
+                data-testid="account-env-readonly"
+              >
+                {{ environmentLabel(form.environment) }}
+              </n-tag>
+              <span class="dim" data-testid="account-env-readonly-hint">
+                环境创建后不可修改（避免绑定实例运行中 SIM→LIVE）；如需纠正请联系管理员。
+              </span>
+            </n-space>
+          </template>
         </n-form-item>
         <n-form-item label="投资者账号">
           <n-input
@@ -483,6 +687,136 @@ onMounted(refresh);
         </n-form-item>
       </n-form>
     </n-card>
+
+    <n-modal
+      :show="switchOpen"
+      preset="card"
+      title="切换交易账号"
+      style="width: 520px"
+      data-testid="account-switch-modal"
+      @update:show="(value: boolean) => (value ? (switchOpen = true) : closeSwitch())"
+    >
+      <n-space vertical :size="10">
+        <n-alert v-if="switchError" type="error" :bordered="false" data-testid="account-switch-error">
+          {{ switchError }}
+        </n-alert>
+        <span>
+          即将从 <b>{{ switchCurrentName }}</b> 切换到
+          <b>{{ switchTarget?.name }}</b>。
+        </span>
+        <n-alert
+          v-if="switchActiveCount > 0"
+          type="warning"
+          :bordered="false"
+          data-testid="account-switch-active-instances"
+        >
+          有 {{ switchActiveCount }} 个策略实例正在运行。切换将先停止实例并取消待执行信号，之后需在新账号手动启动。
+        </n-alert>
+        <n-alert
+          v-if="switchPositions > 0 || switchOrders > 0"
+          type="error"
+          :bordered="false"
+          data-testid="account-switch-old-account-data"
+        >
+          旧账号仍有 {{ switchPositions }} 个持仓 / {{ switchOrders }} 个挂单，不会迁移到新账号；切换后系统不再实时管理旧账号挂单，需切回旧账号自行处理。
+        </n-alert>
+        <n-alert
+          v-if="switchDataUnavailable"
+          type="warning"
+          :bordered="false"
+          data-testid="account-switch-data-unavailable"
+        >
+          无法确认旧账号持仓/挂单，请自行核对。
+        </n-alert>
+      </n-space>
+      <template #footer>
+        <n-space justify="end">
+          <n-button size="small" data-testid="account-switch-cancel" @click="closeSwitch">
+            取消
+          </n-button>
+          <n-button
+            v-if="switchActiveCount > 0"
+            size="small"
+            type="warning"
+            :loading="switching"
+            data-testid="account-switch-stop-instances"
+            @click="performSwitch(true)"
+          >
+            停止实例并切换
+          </n-button>
+          <n-button
+            v-else
+            size="small"
+            type="primary"
+            :loading="switching"
+            data-testid="account-switch-confirm"
+            @click="performSwitch(false)"
+          >
+            仍要切换
+          </n-button>
+        </n-space>
+      </template>
+    </n-modal>
+
+    <n-modal
+      :show="correctOpen"
+      preset="card"
+      title="纠正账号环境"
+      style="width: 520px"
+      data-testid="account-correct-modal"
+      @update:show="(value: boolean) => (value ? (correctOpen = true) : closeCorrection())"
+    >
+      <n-space vertical :size="10">
+        <n-alert
+          v-if="correctError"
+          type="error"
+          :bordered="false"
+          data-testid="account-correct-error"
+        >
+          {{ correctError }}
+        </n-alert>
+        <span>
+          账号：<b>{{ correctTarget?.name }}</b>
+          （当前：{{ environmentLabel(correctTarget?.environment) }}）
+        </span>
+        <n-alert type="warning" :bordered="false">
+          环境创建后不可修改。仅管理员可在账号无任何绑定实例时纠正；有绑定实例会被拒绝。纠正不会迁移持仓/挂单，也不会重启实例。
+        </n-alert>
+        <n-form-item label="纠正后的环境" :show-feedback="false">
+          <n-select
+            :value="correctForm.environment"
+            :options="correctionOptions"
+            data-testid="account-correct-env-select"
+            @update:value="onCorrectionEnvironmentChange"
+          />
+        </n-form-item>
+        <n-form-item label="纠正原因（必填）" :show-feedback="false">
+          <n-input
+            v-model:value="correctForm.reason"
+            type="textarea"
+            :autosize="{ minRows: 2, maxRows: 4 }"
+            placeholder="例如：创建时误选仿真，实际为实盘柜台"
+            data-testid="account-correct-reason"
+          />
+        </n-form-item>
+      </n-space>
+      <template #footer>
+        <n-space justify="end">
+          <n-button size="small" data-testid="account-correct-cancel" @click="closeCorrection">
+            取消
+          </n-button>
+          <n-button
+            size="small"
+            type="warning"
+            :loading="correcting"
+            data-testid="account-correct-submit"
+            @click="submitCorrection"
+          >
+            确认纠正
+          </n-button>
+        </n-space>
+      </template>
+    </n-modal>
   </n-spin>
 </template>
 

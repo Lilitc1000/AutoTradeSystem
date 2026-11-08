@@ -24,6 +24,7 @@ from futures_trading.trading.infrastructure.persistence.models import (
     Strategy,
     StrategyInstance,
     StrategyPendingSignal,
+    TradeAccount,
     UserQuota,
     WebUser,
 )
@@ -86,7 +87,8 @@ async def _seed_instance(
     owner_id: int | None,
     *,
     instance_id: str,
-    mode: str = "SIM",
+    account_id: int | None = None,
+    environment: str | None = None,
     status: str = "RUNNING",
 ) -> None:
     """直接落一条活动实例（模拟既有运行态/外部直改库）。"""
@@ -107,13 +109,40 @@ async def _seed_instance(
                 owner_id=owner_id,
                 strategy_pk=strategy.id,
                 param_version=1,
-                mode=mode,
+                mode="SIM",
+                account_id=account_id,
+                execution_environment=environment,
                 status=status,
                 subscriptions=[{"symbol": "rb", "interval": "15m"}],
                 state={},
                 capital_slice=Decimal("1000000"),
                 slice_peak=Decimal("1000000"),
                 daily_pnl=Decimal("0"),
+            )
+        )
+
+
+async def _seed_account(
+    db: Database,
+    account_id: int,
+    *,
+    owner_id: int | None,
+    environment: str = "SIM",
+    is_active: bool = True,
+) -> None:
+    async with db.session() as session:
+        session.add(
+            TradeAccount(
+                id=account_id,
+                owner_id=owner_id,
+                name=f"acct-{account_id}",
+                broker_id="9999",
+                environment=environment,
+                user_id=f"u-{account_id}",
+                encrypted_password="x",
+                md_front="tcp://md",
+                trade_front=f"tcp://td-{account_id}",
+                is_active=is_active,
             )
         )
 
@@ -296,43 +325,14 @@ class TestQuotas:
                 is_admin=False,
             )
 
-    async def test_instance_quota_and_live_permission(self, services: Database) -> None:
-        user = await _seed_user(services, max_instances=1, max_live_instances=0)
-        strategy = await strategy_service.create_strategy(
-            name="a", code=CODE, owner_id=user.id, is_admin=False
+    async def test_instance_create_quota_and_live_quota_moved_to_start(
+        self, services: Database
+    ) -> None:
+        """B-016/D-16-8：创建不校验实盘配额；启动按绑定 LIVE 账号计数。"""
+        user = await _seed_user(
+            services, live_enabled=True, max_instances=1, max_live_instances=0
         )
-        with pytest.raises(ValidationError, match="实盘权限"):
-            await strategy_service.create_instance(
-                strategy["strategy_id"],
-                version=1,
-                subscriptions=["rb@15m"],
-                mode="LIVE",
-                owner_id=user.id,
-                is_admin=False,
-                live_enabled=False,
-            )
-        await strategy_service.create_instance(
-            strategy["strategy_id"],
-            version=1,
-            subscriptions=["rb@15m"],
-            mode="SIM",
-            owner_id=user.id,
-            is_admin=False,
-            live_enabled=False,
-        )
-        with pytest.raises(ValidationError, match="实例数量"):
-            await strategy_service.create_instance(
-                strategy["strategy_id"],
-                version=1,
-                subscriptions=["rb@15m"],
-                mode="SIM",
-                owner_id=user.id,
-                is_admin=False,
-                live_enabled=False,
-            )
-
-    async def test_owner_can_start_own_instance_in_sandbox(self, services: Database) -> None:
-        user = await _seed_user(services)
+        await _seed_account(services, 7001, owner_id=user.id, environment="LIVE")
         strategy = await strategy_service.create_strategy(
             name="a", code=CODE, owner_id=user.id, is_admin=False
         )
@@ -340,7 +340,63 @@ class TestQuotas:
             strategy["strategy_id"],
             version=1,
             subscriptions=["rb@15m"],
-            mode="SIM",
+            owner_id=user.id,
+            is_admin=False,
+        )
+        with pytest.raises(ValidationError, match="实例数量"):
+            await strategy_service.create_instance(
+                strategy["strategy_id"],
+                version=1,
+                subscriptions=["rb@15m"],
+                owner_id=user.id,
+                is_admin=False,
+            )
+        with pytest.raises(ValidationError, match="实盘实例数"):
+            await strategy_service.start_instance(
+                instance["instance_id"],
+                actor_id=user.id,
+                actor_name=user.username,
+                is_admin=False,
+            )
+
+    async def test_instance_symbol_quota_deduplicates_symbols(
+        self, services: Database
+    ) -> None:
+        """配额按去重 symbol：同一品种多周期只占一个品种额度。"""
+        user = await _seed_user(services, max_symbols_per_instance=1)
+        strategy = await strategy_service.create_strategy(
+            name="a", code=CODE, owner_id=user.id, is_admin=False
+        )
+        instance = await strategy_service.create_instance(
+            strategy["strategy_id"],
+            version=1,
+            subscriptions=["rb@15m", "rb@60m"],
+            owner_id=user.id,
+            is_admin=False,
+        )
+        assert instance["subscriptions"] == [
+            {"symbol": "rb", "interval": "15m"},
+            {"symbol": "rb", "interval": "60m"},
+        ]
+        with pytest.raises(ValidationError, match="单实例订阅品种数"):
+            await strategy_service.create_instance(
+                strategy["strategy_id"],
+                version=1,
+                subscriptions=["rb@15m", "hc@15m"],
+                owner_id=user.id,
+                is_admin=False,
+            )
+
+    async def test_owner_can_start_own_instance_in_sandbox(self, services: Database) -> None:
+        user = await _seed_user(services)
+        await _seed_account(services, 7002, owner_id=user.id, environment="SIM")
+        strategy = await strategy_service.create_strategy(
+            name="a", code=CODE, owner_id=user.id, is_admin=False
+        )
+        instance = await strategy_service.create_instance(
+            strategy["strategy_id"],
+            version=1,
+            subscriptions=["rb@15m"],
             owner_id=user.id,
             is_admin=False,
         )
@@ -351,12 +407,13 @@ class TestQuotas:
             is_admin=False,
         )
         assert started["status"] == "STARTING"
+        assert started["account_id"] == 7002
+        assert started["execution_environment"] == "SIM"
         # M4-F-2：不再限制全局单活动实例；第二个实例也可进入 STARTING。
         instance2 = await strategy_service.create_instance(
             strategy["strategy_id"],
             version=1,
             subscriptions=["hc@15m"],
-            mode="SIM",
             owner_id=user.id,
             is_admin=False,
         )
@@ -367,25 +424,6 @@ class TestQuotas:
             is_admin=False,
         )
         assert started2["status"] == "STARTING"
-
-    async def test_instance_mode_rejects_removed_and_backtest(
-        self, services: Database
-    ) -> None:
-        """B-015：用户实例只允许 SIM/LIVE；SHADOW/PAUSED/BACKTEST 一律拒绝。"""
-        user = await _seed_user(services)
-        strategy = await strategy_service.create_strategy(
-            name="a", code=CODE, owner_id=user.id, is_admin=False
-        )
-        for mode in ("SHADOW", "PAUSED", "BACKTEST"):
-            with pytest.raises(ValidationError, match="mode 必须是"):
-                await strategy_service.create_instance(
-                    strategy["strategy_id"],
-                    version=1,
-                    subscriptions=["rb@15m"],
-                    mode=mode,
-                    owner_id=user.id,
-                    is_admin=False,
-                )
 
     async def test_instance_model_mode_defaults_to_sim(
         self, services: Database
@@ -430,15 +468,11 @@ class TestPermissionRevocation:
     ) -> None:
         admin = await _seed_admin(services)
         user = await _seed_user(services, live_enabled=True)
-        for instance_id, mode in (
-            ("si-sim2", "SIM"),
-            ("si-sim", "SIM"),
-            ("si-live", "LIVE"),
-        ):
-            await _seed_instance(services, user.id, instance_id=instance_id, mode=mode)
+        for instance_id in ("si-sim2", "si-sim", "si-live"):
+            await _seed_instance(services, user.id, instance_id=instance_id)
         # 已停止实例不得被重复处理
         await _seed_instance(
-            services, user.id, instance_id="si-old", mode="SIM", status="STOPPED"
+            services, user.id, instance_id="si-old", status="STOPPED"
         )
 
         result = await user_service.update_user(
@@ -488,8 +522,24 @@ class TestPermissionRevocation:
     ) -> None:
         admin = await _seed_admin(services)
         user = await _seed_user(services, "alice", live_enabled=True)
-        await _seed_instance(services, user.id, instance_id="si-sim", mode="SIM")
-        await _seed_instance(services, user.id, instance_id="si-live", mode="LIVE")
+        await _seed_account(services, 7101, owner_id=user.id, environment="SIM")
+        await _seed_account(
+            services, 7102, owner_id=user.id, environment="LIVE", is_active=False
+        )
+        await _seed_instance(
+            services,
+            user.id,
+            instance_id="si-sim",
+            account_id=7101,
+            environment="SIM",
+        )
+        await _seed_instance(
+            services,
+            user.id,
+            instance_id="si-live",
+            account_id=7102,
+            environment="LIVE",
+        )
 
         result = await user_service.update_user(
             user.id, actor_id=admin.id, actor_name=admin.username, live_enabled=False
@@ -505,7 +555,7 @@ class TestPermissionRevocation:
     async def test_reenable_does_not_restore_instances(self, services: Database) -> None:
         admin = await _seed_admin(services)
         user = await _seed_user(services)
-        await _seed_instance(services, user.id, instance_id="si-sim", mode="SIM")
+        await _seed_instance(services, user.id, instance_id="si-sim")
         await user_service.update_user(
             user.id, actor_id=admin.id, actor_name=admin.username, status="disabled"
         )
@@ -520,7 +570,7 @@ class TestPermissionRevocation:
 
     async def test_stop_instances_by_owner_is_idempotent(self, services: Database) -> None:
         user = await _seed_user(services)
-        await _seed_instance(services, user.id, instance_id="si-sim", mode="SIM")
+        await _seed_instance(services, user.id, instance_id="si-sim")
 
         first = await strategy_service.stop_instances_by_owner(
             user.id,
@@ -553,7 +603,7 @@ class TestPermissionRevocation:
         admin = await _seed_admin(services)
         user = await _seed_user(services)
         await _seed_instance(
-            services, user.id, instance_id="si-sim", mode="SIM", status="STOPPED"
+            services, user.id, instance_id="si-sim", status="STOPPED"
         )
         await user_service.update_user(
             user.id, actor_id=admin.id, actor_name=admin.username, status="disabled"
@@ -565,15 +615,15 @@ class TestPermissionRevocation:
                 actor_id=admin.id,
                 actor_name=admin.username,
                 is_admin=True,
-                live_enabled=True,
             )
 
     async def test_start_live_rejected_when_live_disabled(
         self, services: Database
     ) -> None:
         user = await _seed_user(services, live_enabled=False)
+        await _seed_account(services, 7201, owner_id=user.id, environment="LIVE")
         await _seed_instance(
-            services, user.id, instance_id="si-live", mode="LIVE", status="STOPPED"
+            services, user.id, instance_id="si-live", status="STOPPED"
         )
 
         with pytest.raises(ValidationError, match="实盘权限"):
@@ -582,12 +632,11 @@ class TestPermissionRevocation:
                 actor_id=user.id,
                 actor_name=user.username,
                 is_admin=False,
-                live_enabled=True,
             )
 
     async def test_start_rejected_when_owner_missing(self, services: Database) -> None:
         await _seed_instance(
-            services, None, instance_id="si-null", mode="SIM", status="STOPPED"
+            services, None, instance_id="si-null", status="STOPPED"
         )
 
         with pytest.raises(ValidationError, match="缺少归属用户"):
@@ -596,7 +645,6 @@ class TestPermissionRevocation:
                 actor_id=1,
                 actor_name="admin",
                 is_admin=True,
-                live_enabled=True,
             )
 
     async def test_concurrent_start_and_disable_never_leaves_active_instance(
@@ -605,8 +653,9 @@ class TestPermissionRevocation:
         """INV-87-1：启动与禁用并发，提交后实例不得停在 STARTING/RUNNING。"""
         admin = await _seed_admin(services)
         user = await _seed_user(services)
+        await _seed_account(services, 7301, owner_id=user.id, environment="SIM")
         await _seed_instance(
-            services, user.id, instance_id="si-race", mode="SIM", status="STOPPED"
+            services, user.id, instance_id="si-race", status="STOPPED"
         )
 
         results = await asyncio.gather(
@@ -615,7 +664,6 @@ class TestPermissionRevocation:
                 actor_id=admin.id,
                 actor_name=admin.username,
                 is_admin=True,
-                live_enabled=True,
             ),
             user_service.update_user(
                 user.id, actor_id=admin.id, actor_name=admin.username, status="disabled"
@@ -634,7 +682,7 @@ class TestPermissionRevocation:
         """F-87 §2.3：删除前停实例 + 显式取消 PENDING（不只靠 FK CASCADE）。"""
         admin = await _seed_admin(services)
         user = await _seed_user(services)
-        await _seed_instance(services, user.id, instance_id="si-del", mode="SIM")
+        await _seed_instance(services, user.id, instance_id="si-del")
         await _seed_pending(services, instance_id="si-del", owner_id=user.id)
 
         stopped = await user_service.delete_user(

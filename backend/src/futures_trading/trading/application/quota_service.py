@@ -100,14 +100,15 @@ async def ensure_instance_create(
     session: AsyncSession,
     user_id: int,
     *,
-    mode: str,
     symbols: int,
-    live_enabled: bool,
 ) -> None:
+    """创建实例只校验总数/单实例品种数（B-016/D-16-8）。
+
+    创建时实例尚未绑定账号，无法判定 SIM/LIVE；``max_live_instances`` 移到
+    ``ensure_instance_start``，在启动绑定账号后校验。
+    """
     await _lock_user_quota(session, user_id)
     quota = await _quota_or_default(session, user_id)
-    if mode == "LIVE" and not live_enabled:
-        raise ValidationError("未开通实盘权限，不能创建 LIVE 实例；请联系管理员")
     if symbols > quota["max_symbols_per_instance"]:
         raise _exceeded("单实例订阅品种数", symbols, quota["max_symbols_per_instance"])
     total = (
@@ -119,19 +120,37 @@ async def ensure_instance_create(
     ).scalar_one()
     if total >= quota["max_instances"]:
         raise _exceeded("实例数量", int(total), quota["max_instances"])
-    if mode == "LIVE":
-        live = (
-            await session.execute(
-                select(func.count())
-                .select_from(StrategyInstance)
-                .where(
-                    StrategyInstance.owner_id == user_id,
-                    StrategyInstance.mode == "LIVE",
-                )
+
+
+async def ensure_instance_start(
+    session: AsyncSession, user_id: int, *, environment: str
+) -> None:
+    """启动绑定账号后的实盘实例配额（B-016 / D-16-8）。
+
+    语义从“LIVE 实例创建数”改为“绑定 LIVE 账号的活动实例数”：只有
+    ``environment=LIVE`` 才校验；SIM 不占用实盘配额。管理员在调用方直接绕过。
+    """
+    env = str(environment or "").strip().upper()
+    if env not in {"SIM", "LIVE"}:
+        raise ValidationError("执行环境必须是 SIM/LIVE")
+    if env != "LIVE":
+        return
+    await _lock_user_quota(session, user_id)
+    quota = await _quota_or_default(session, user_id)
+    live = (
+        await session.execute(
+            select(func.count())
+            .select_from(StrategyInstance)
+            .where(
+                StrategyInstance.owner_id == user_id,
+                # 与 strategy_service.ACTIVE_STATUSES 一致；此处不 import 以避免循环依赖。
+                StrategyInstance.status.in_(("STARTING", "RECOVERING", "RUNNING")),
+                StrategyInstance.execution_environment == "LIVE",
             )
-        ).scalar_one()
-        if live >= quota["max_live_instances"]:
-            raise _exceeded("实盘实例数", int(live), quota["max_live_instances"])
+        )
+    ).scalar_one()
+    if live >= quota["max_live_instances"]:
+        raise _exceeded("实盘实例数", int(live), quota["max_live_instances"])
 
 
 async def ensure_backtest_create(session: AsyncSession, user_id: int) -> None:
@@ -157,6 +176,7 @@ __all__ = [
     "QUOTA_FIELDS",
     "ensure_backtest_create",
     "ensure_instance_create",
+    "ensure_instance_start",
     "ensure_strategy_create",
     "ensure_version_create",
     "get_quota",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -10,13 +11,19 @@ from cryptography.fernet import Fernet
 from sqlalchemy import select
 
 from futures_trading.common import crypto
+from futures_trading.common.errors import ValidationError
 from futures_trading.common.security import hash_password
 from futures_trading.trading.application import account_service as account_service_module
 from futures_trading.trading.application import pending_signal_service
-from futures_trading.trading.application.account_service import AccountService
+from futures_trading.trading.application.account_service import (
+    AccountEnvironmentLockedError,
+    AccountService,
+)
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     AuditLog,
+    Strategy,
+    StrategyInstance,
     TradeAccount,
     WebUser,
 )
@@ -168,6 +175,76 @@ class TestAccountCrud:
         assert await service.list_accounts() == []
 
 
+class TestAutoActivation:
+    async def test_create_account_skips_auto_activation_when_instance_running(
+        self, service: AccountService, db: Database
+    ) -> None:
+        """有活动实例时创建账号不 500：账号已创建，自动激活跳过并返回原因。"""
+        async with db.session() as session:
+            owner = WebUser(
+                username="auto-activate-owner",
+                password_hash=hash_password("password8"),
+                role="user",
+            )
+            session.add(owner)
+            await session.flush()
+            strategy = Strategy(
+                strategy_id="stg-auto-activate",
+                name="auto",
+                owner_id=owner.id,
+                type="USER",
+                universe=["rb"],
+                status="READY",
+            )
+            session.add(strategy)
+            await session.flush()
+            session.add(
+                StrategyInstance(
+                    instance_id="si-auto-activate",
+                    owner_id=owner.id,
+                    strategy_pk=strategy.id,
+                    param_version=1,
+                    mode="SIM",
+                    status="RUNNING",
+                    subscriptions=[{"symbol": "rb", "interval": "15m"}],
+                    state={},
+                    capital_slice=Decimal("1000000"),
+                    slice_peak=Decimal("1000000"),
+                    daily_pnl=Decimal("0"),
+                )
+            )
+            owner_id = int(owner.id)
+
+        view = await service.create_account(
+            _payload(user_id="auto-activate"), owner_id=owner_id
+        )
+        assert view["is_active"] is False
+        assert view["auto_activated"] is False
+        assert view["active_instance_ids"] == ["si-auto-activate"]
+        assert "请先停止" in view["activation_skipped_reason"]
+        async with db.session() as session:
+            assert await session.get(TradeAccount, view["id"]) is not None
+
+    async def test_create_first_account_still_auto_activates(
+        self, service: AccountService, db: Database
+    ) -> None:
+        async with db.session() as session:
+            owner = WebUser(
+                username="auto-activate-ok",
+                password_hash=hash_password("password8"),
+                role="user",
+            )
+            session.add(owner)
+            await session.flush()
+            owner_id = int(owner.id)
+        view = await service.create_account(
+            _payload(user_id="auto-ok"), owner_id=owner_id
+        )
+        assert view["is_active"] is True
+        assert view["auto_activated"] is True
+        assert "activation_skipped_reason" not in view
+
+
 class TestAccountEnvironment:
     """B-014：显式账号环境、broker 警告与变更审计。"""
 
@@ -225,76 +302,219 @@ class TestAccountEnvironment:
         audits = await self._audits(db, created["id"])
         assert audits[0].detail["environment_warning"] == "BROKER_NOT_IN_SIM_HINTS"
 
-    async def test_update_environment_audits_old_new_and_actor(
+    async def test_patch_environment_is_rejected_for_owner_and_admin(
         self, service: AccountService, db: Database
     ) -> None:
-        created = await service.create_account(_payload(), actor="alice")
-        updated = await service.update_account(
-            created["id"], {"environment": "SIM"}, actor="bob"
-        )
-        assert updated["environment"] == "SIM"
-        assert updated["effective_environment"] == "SIM"
-
-        audits = await self._audits(db, created["id"])
-        changes = [row for row in audits if row.detail["reason"] == "update"]
-        assert len(changes) == 1
-        assert changes[0].actor == "bob"
-        assert changes[0].detail["old_environment"] == "UNKNOWN"
-        assert changes[0].detail["new_environment"] == "SIM"
-        assert changes[0].detail["effective_environment"] == "SIM"
-        assert changes[0].detail["broker_id"] == "9999"
-
-    async def test_update_same_environment_does_not_audit(
-        self, service: AccountService, db: Database
-    ) -> None:
-        created = await service.create_account(_payload(), actor="alice")
-        await service.update_account(created["id"], {"environment": "UNKNOWN"}, actor="bob")
-        audits = await self._audits(db, created["id"])
-        assert [row.detail["reason"] for row in audits] == ["create"]
-
-    async def test_owner_can_change_own_but_not_others_environment(
-        self, service: AccountService, db: Database
-    ) -> None:
+        """用户确认：environment 不可通过普通 PATCH 修改（owner/admin 都不行）。"""
         async with db.session() as session:
-            a = WebUser(username="env-owner-a", password_hash=hash_password("password8"), role="user")
-            b = WebUser(username="env-owner-b", password_hash=hash_password("password8"), role="user")
-            session.add_all([a, b])
-            await session.flush()
-            aid, bid = a.id, b.id
-        acct_a = await service.create_account(_payload(user_id="111"), owner_id=aid)
-        acct_b = await service.create_account(_payload(user_id="222"), owner_id=bid)
-
-        updated = await service.update_account(
-            acct_a["id"],
-            {"environment": "SIM"},
-            owner_id=aid,
-            is_admin=False,
-            actor="owner-a",
-        )
-        assert updated["environment"] == "SIM"
-        with pytest.raises(KeyError):
-            await service.update_account(
-                acct_b["id"],
-                {"environment": "SIM"},
-                owner_id=aid,
-                is_admin=False,
-                actor="owner-a",
+            owner = WebUser(
+                username="env-immutable",
+                password_hash=hash_password("password8"),
+                role="user",
             )
-
-    async def test_admin_can_change_other_owners_environment(
-        self, service: AccountService, db: Database
-    ) -> None:
-        async with db.session() as session:
-            owner = WebUser(username="env-owner", password_hash=hash_password("password8"), role="user")
             session.add(owner)
             await session.flush()
             owner_id = owner.id
         created = await service.create_account(_payload(), owner_id=owner_id)
+        for is_admin in (False, True):
+            with pytest.raises(ValidationError, match="环境不可通过普通编辑修改"):
+                await service.update_account(
+                    created["id"],
+                    {"environment": "SIM"},
+                    owner_id=owner_id,
+                    is_admin=is_admin,
+                )
+        view = await service.list_accounts(owner_id=owner_id, is_admin=False)
+        assert view[0]["environment"] == "UNKNOWN"
+        assert [row.detail["reason"] for row in await self._audits(db, created["id"])] == [
+            "create"
+        ]
+
+    async def test_patch_same_environment_is_noop(
+        self, service: AccountService, db: Database
+    ) -> None:
+        """旧表单回显当前环境不算修改：允许通过且不新增审计。"""
+        created = await service.create_account(_payload(), actor="owner")
         updated = await service.update_account(
-            created["id"], {"environment": "LIVE"}, owner_id=999, is_admin=True, actor="admin"
+            created["id"], {"name": "回显环境", "environment": "UNKNOWN"}
         )
-        assert updated["environment"] == "LIVE"
-        assert updated["effective_environment"] == "LIVE"
+        assert updated["name"] == "回显环境"
+        assert updated["environment"] == "UNKNOWN"
+        assert [row.detail["reason"] for row in await self._audits(db, created["id"])] == [
+            "create"
+        ]
+
+    async def test_correct_environment_requires_admin(self, service: AccountService) -> None:
+        created = await service.create_account(_payload())
+        with pytest.raises(PermissionError, match="仅管理员"):
+            await service.correct_environment(
+                created["id"], "SIM", is_admin=False, actor="owner"
+            )
+
+    async def test_correct_environment_rejected_when_any_instance_bound(
+        self, service: AccountService, db: Database
+    ) -> None:
+        async with db.session() as session:
+            owner = WebUser(
+                username="env-bound",
+                password_hash=hash_password("password8"),
+                role="user",
+            )
+            session.add(owner)
+            await session.flush()
+            owner_id = owner.id
+        created = await service.create_account(_payload(), owner_id=owner_id)
+        async with db.session() as session:
+            strategy = Strategy(
+                strategy_id="stg-env-bound",
+                name="env-bound",
+                owner_id=owner_id,
+                type="USER",
+                universe=["rb"],
+                status="READY",
+            )
+            session.add(strategy)
+            await session.flush()
+            session.add(
+                StrategyInstance(
+                    instance_id="si-env-bound",
+                    owner_id=owner_id,
+                    strategy_pk=strategy.id,
+                    param_version=1,
+                    mode="SIM",
+                    account_id=created["id"],
+                    execution_environment="SIM",
+                    status="STOPPED",  # 任何状态都算绑定
+                    subscriptions=[],
+                    state={},
+                    capital_slice=Decimal("1000000"),
+                    slice_peak=Decimal("1000000"),
+                    daily_pnl=Decimal("0"),
+                )
+            )
+        with pytest.raises(AccountEnvironmentLockedError) as exc_info:
+            await service.correct_environment(
+                created["id"], "LIVE", is_admin=True, actor="admin"
+            )
+        assert exc_info.value.instance_count == 1
+        listed = await service.list_accounts(owner_id=owner_id, is_admin=False)
+        assert listed[0]["environment"] == "UNKNOWN"
+
+    async def test_correct_environment_from_unknown_succeeds_and_audits(
+        self, service: AccountService, db: Database
+    ) -> None:
+        created = await service.create_account(_payload(), actor="owner")
+        corrected = await service.correct_environment(
+            created["id"], "SIM", is_admin=True, actor="admin"
+        )
+        assert corrected["environment"] == "SIM"
+        assert corrected["effective_environment"] == "SIM"
+        assert corrected["environment_warning"] is None
+
+        audits = await self._audits(db, created["id"])
+        changes = [row for row in audits if row.detail["reason"] == "admin_correction"]
+        assert len(changes) == 1
+        assert changes[0].actor == "admin"
+        detail = changes[0].detail
+        assert detail["old_environment"] == "UNKNOWN"
+        assert detail["new_environment"] == "SIM"
+        assert detail["effective_environment"] == "SIM"
+        assert detail["broker_id"] == "9999"
+        assert detail["environment_warning"] is None
+        assert detail["instance_count"] == 0
+
+    async def test_correct_environment_rejects_unknown(self, service: AccountService) -> None:
+        created = await service.create_account(_payload())
+        with pytest.raises(ValidationError, match="SIM 或 LIVE"):
+            await service.correct_environment(
+                created["id"], "UNKNOWN", is_admin=True, actor="admin"
+            )
+
+
+class TestEnvironmentRouter:
+    async def test_router_rejects_non_admin_and_reports_bound_conflict(
+        self, service: AccountService, db: Database
+    ) -> None:
+        from types import SimpleNamespace
+
+        from fastapi import HTTPException
+
+        from futures_trading.trading.router import accounts
+
+        async with db.session() as session:
+            owner = WebUser(
+                username="env-router",
+                password_hash=hash_password("password8"),
+                role="user",
+            )
+            session.add(owner)
+            await session.flush()
+            owner_id = owner.id
+        created = await service.create_account(_payload(), owner_id=owner_id)
+        owner_user = SimpleNamespace(
+            id=owner_id, role="user", username="env-router", live_enabled=False
+        )
+        admin_user = SimpleNamespace(
+            id=999, role="admin", username="admin", live_enabled=True
+        )
+        payload = accounts.EnvironmentCorrectIn(environment="SIM")
+
+        with pytest.raises(HTTPException) as exc_info:
+            await accounts.correct_environment(created["id"], payload, owner_user)
+        assert exc_info.value.status_code == 403
+
+        async with db.session() as session:
+            strategy = Strategy(
+                strategy_id="stg-env-router",
+                name="env-router",
+                owner_id=owner_id,
+                type="USER",
+                universe=["rb"],
+                status="READY",
+            )
+            session.add(strategy)
+            await session.flush()
+            session.add(
+                StrategyInstance(
+                    instance_id="si-env-router",
+                    owner_id=owner_id,
+                    strategy_pk=strategy.id,
+                    param_version=1,
+                    mode="SIM",
+                    account_id=created["id"],
+                    execution_environment="SIM",
+                    status="STOPPED",
+                    subscriptions=[],
+                    state={},
+                    capital_slice=Decimal("1000000"),
+                    slice_peak=Decimal("1000000"),
+                    daily_pnl=Decimal("0"),
+                )
+            )
+        with pytest.raises(HTTPException) as exc_info:
+            await accounts.correct_environment(created["id"], payload, admin_user)
+        assert exc_info.value.status_code == 409
+        assert exc_info.value.detail["instance_count"] == 1
+
+    async def test_router_admin_success_returns_environment_fields(
+        self, service: AccountService
+    ) -> None:
+        from types import SimpleNamespace
+
+        from futures_trading.trading.router import accounts
+
+        created = await service.create_account(_payload())
+        admin_user = SimpleNamespace(
+            id=999, role="admin", username="admin", live_enabled=True
+        )
+        result = await accounts.correct_environment(
+            created["id"],
+            accounts.EnvironmentCorrectIn(environment="SIM"),
+            admin_user,
+        )
+        assert result["environment"] == "SIM"
+        assert result["effective_environment"] == "SIM"
+        assert result["environment_warning"] is None
 
 
 class TestOwnership:

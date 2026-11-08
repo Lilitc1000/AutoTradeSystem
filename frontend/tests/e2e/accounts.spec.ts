@@ -94,6 +94,35 @@ async function switchViaTopBar(page: Page, name: string, userId: string): Promis
   await option.first().click();
 }
 
+/** B-016 预检 mock：真实后端数据与 E2E 假账号无关，按场景注入活动实例/持仓挂单。 */
+async function mockSwitchPreflight(
+  page: Page,
+  state: {
+    currentAccountId: number | null;
+    activeInstances?: { instance_id: string; status: string }[];
+    positions?: number;
+    orders?: number;
+    positionsAvailable?: boolean;
+    ordersAvailable?: boolean;
+  },
+): Promise<void> {
+  await page.route(/\/api\/accounts\/\d+\/switch-preflight$/, (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const targetId = Number(path.split("/")[3]);
+    return route.fulfill({
+      json: {
+        current_account_id: state.currentAccountId,
+        target_account_id: targetId,
+        active_instances: state.activeInstances ?? [],
+        current_positions_count: state.positions ?? 0,
+        current_orders_count: state.orders ?? 0,
+        positions_available: state.positionsAvailable ?? true,
+        orders_available: state.ordersAvailable ?? true,
+      },
+    });
+  });
+}
+
 test.describe("交易账号：添加与切换", () => {
   let originalActiveId: number | null = null;
 
@@ -114,7 +143,11 @@ test.describe("交易账号：添加与切换", () => {
         }
       }
       if (originalActiveId !== null) {
-        await page.request.post(`/api/accounts/${originalActiveId}/activate`);
+        // B-016：E2E 可能残留活动实例；恢复原激活账号时显式允许先停实例，
+        // 否则默认 activate 会 409 让清理失败。
+        await page.request.post(`/api/accounts/${originalActiveId}/activate`, {
+          data: { stop_instances: true },
+        });
       }
     } catch {
       // 清理失败不影响用例结论（下次运行用新前缀）
@@ -172,6 +205,109 @@ test.describe("交易账号：添加与切换", () => {
     await page.getByTestId("account-cancel").click();
     await expect(alert).toBeHidden();
   });
+
+  test("有活动实例：先提示，显式“停止实例并切换”才提交 stop_instances", async ({ page }) => {
+    const nameA = `${PREFIX}-SW-A`;
+    const nameB = `${PREFIX}-SW-B`;
+    const stamp = Date.now();
+    await addAccount(page, nameA, `e2e${stamp}swa`);
+    await addAccount(page, nameB, `e2e${stamp}swb`);
+
+    const cardA = page.getByTestId("account-card").filter({ hasText: nameA });
+    const cardB = page.getByTestId("account-card").filter({ hasText: nameB });
+    await expect(cardB.getByText("未激活")).toBeVisible();
+
+    await mockSwitchPreflight(page, {
+      currentAccountId: originalActiveId,
+      activeInstances: [{ instance_id: "si-e2e-1", status: "RUNNING" }],
+    });
+
+    await cardB.getByTestId("account-activate").click();
+    const modal = page.locator(".n-modal").filter({ hasText: "切换交易账号" });
+    await expect(modal).toBeVisible();
+    await expect(modal.getByTestId("account-switch-active-instances")).toContainText(
+      "有 1 个策略实例正在运行",
+    );
+    await expect(modal).toContainText("之后需在新账号手动启动");
+
+    // 取消不改 active
+    await modal.getByTestId("account-switch-cancel").click();
+    await expect(cardB.getByText("未激活")).toBeVisible();
+
+    await cardB.getByTestId("account-activate").click();
+    await expect(modal).toBeVisible();
+    const activateRequest = page.waitForRequest(
+      (req) =>
+        req.method() === "POST" &&
+        /\/api\/accounts\/\d+\/activate$/.test(new URL(req.url()).pathname),
+    );
+    await modal.getByTestId("account-switch-stop-instances").click();
+    const request = await activateRequest;
+    expect(request.postDataJSON()).toMatchObject({ stop_instances: true });
+    await expect(cardB.getByText("使用中")).toBeVisible();
+    await expect(cardA.getByText("未激活")).toBeVisible();
+  });
+
+  test("旧账号有持仓/挂单：强提示不迁移，可取消", async ({ page }) => {
+    const nameA = `${PREFIX}-OLD-A`;
+    const nameB = `${PREFIX}-OLD-B`;
+    const stamp = Date.now();
+    await addAccount(page, nameA, `e2e${stamp}olda`);
+    await addAccount(page, nameB, `e2e${stamp}oldb`);
+
+    const cardB = page.getByTestId("account-card").filter({ hasText: nameB });
+    await mockSwitchPreflight(page, {
+      currentAccountId: originalActiveId,
+      positions: 2,
+      orders: 1,
+    });
+
+    await cardB.getByTestId("account-activate").click();
+    const modal = page.locator(".n-modal").filter({ hasText: "切换交易账号" });
+    await expect(modal.getByTestId("account-switch-old-account-data")).toContainText(
+      "旧账号仍有 2 个持仓 / 1 个挂单",
+    );
+    await expect(modal).toContainText("不会迁移到新账号");
+    await expect(modal).toContainText("需切回旧账号自行处理");
+    await expect(modal.getByTestId("account-switch-confirm")).toHaveText("仍要切换");
+
+    await modal.getByTestId("account-switch-cancel").click();
+    await expect(cardB.getByText("未激活")).toBeVisible();
+  });
+
+  test("预检不可用：提示自行核对，仍允许切换", async ({ page }) => {
+    const stamp = Date.now();
+    // admin 可能看到其他 owner 的 active 账号，不能依赖 originalActiveId。
+    // 显式创建一个本 owner 的 base 账号并 API 激活：否则目标账号作为
+    // owner 首个账号会被后端自动激活，“设为使用”按钮不渲染。
+    const baseName = `${PREFIX}-ACTIVE-BASE`;
+    await addAccount(page, baseName, `e2e${stamp}base`);
+    const base = (await listAccounts(page)).find((a) => a.name === baseName);
+    expect(base).toBeTruthy();
+    const activated = await page.request.post(`/api/accounts/${base!.id}/activate`, {
+      data: { stop_instances: false },
+    });
+    expect(activated.ok()).toBeTruthy();
+
+    const name = `${PREFIX}-UNAVAIL`;
+    await addAccount(page, name, `e2e${stamp}unavail`);
+    const card = page.getByTestId("account-card").filter({ hasText: name });
+    await expect(card.getByText("未激活")).toBeVisible();
+
+    await mockSwitchPreflight(page, {
+      currentAccountId: base!.id,
+      positionsAvailable: false,
+      ordersAvailable: false,
+    });
+
+    await card.getByTestId("account-activate").click();
+    const modal = page.locator(".n-modal").filter({ hasText: "切换交易账号" });
+    await expect(modal.getByTestId("account-switch-data-unavailable")).toContainText(
+      "无法确认旧账号持仓/挂单，请自行核对",
+    );
+    await expect(modal.getByTestId("account-switch-confirm")).toBeVisible();
+    await modal.getByTestId("account-switch-cancel").click();
+  });
 });
 
 test.describe("交易账号：环境（B-014）", () => {
@@ -194,14 +330,18 @@ test.describe("交易账号：环境（B-014）", () => {
         }
       }
       if (originalActiveId !== null) {
-        await page.request.post(`/api/accounts/${originalActiveId}/activate`);
+        // B-016：E2E 可能残留活动实例；恢复原激活账号时显式允许先停实例，
+        // 否则默认 activate 会 409 让清理失败。
+        await page.request.post(`/api/accounts/${originalActiveId}/activate`, {
+          data: { stop_instances: true },
+        });
       }
     } catch {
       // 清理失败不影响用例结论（下次运行用新前缀）
     }
   });
 
-  test("默认未设置，选择仿真/实盘后列表标签与有效环境正确", async ({ page }) => {
+  test("创建可选环境；编辑环境只读且保存不提交 environment", async ({ page }) => {
     const name = `${PREFIX}-ENV`;
     const userId = `e2e${Date.now()}env`;
 
@@ -210,42 +350,134 @@ test.describe("交易账号：环境（B-014）", () => {
     await expect(page.getByTestId("account-environment")).toContainText("未设置");
     await expect(page.getByTestId("account-env-form-unknown")).toContainText("fail-closed");
 
+    // 创建时必须仍可选择 SIM/LIVE；这里选仿真验证请求与列表标签。
     await fillAccountForm(page, name, userId);
+    await selectEnvironment(page, "SIM");
+    await expect(page.getByTestId("account-env-form-unknown")).toHaveCount(0);
     await page.getByTestId("account-save").click();
 
     const card = page.getByTestId("account-card").filter({ hasText: name });
     await expect(card).toBeVisible();
-    await expect(card.getByTestId("account-env-tag")).toContainText("未设置");
-    await expect(card.getByTestId("account-env-effective")).toContainText(
-      "实际按实盘校验（fail-closed）",
-    );
-    await expect(card.getByTestId("account-env-unknown-warning")).toContainText("fail-closed");
-    await expect(card.getByTestId("account-env-warning")).toHaveCount(0);
-
-    const created = (await listAccounts(page)).find((a) => a.name === name)!;
-    expect(created.environment).toBe("UNKNOWN");
-    expect(created.effective_environment).toBe("LIVE");
-
-    // 编辑 → 仿真
-    await card.getByTestId("account-edit").click();
-    await selectEnvironment(page, "SIM");
-    await expect(page.getByTestId("account-env-form-unknown")).toHaveCount(0);
-    await page.getByTestId("account-save").click();
     await expect(card.getByTestId("account-env-tag")).toContainText("仿真");
-    await expect(card.getByTestId("account-env-unknown-warning")).toHaveCount(0);
-    await expect(card.getByTestId("account-env-warning")).toHaveCount(0);
     await expect(card.getByTestId("account-env-effective")).toContainText("实际按仿真校验");
 
-    // 编辑 → 实盘
+    const created = (await listAccounts(page)).find((a) => a.name === name)!;
+    expect(created.environment).toBe("SIM");
+    expect(created.effective_environment).toBe("SIM");
+
+    // 编辑：环境只读（无选择器），保存请求不得携带 environment。
     await card.getByTestId("account-edit").click();
-    await selectEnvironment(page, "LIVE");
+    await expect(page.getByTestId("account-env-readonly")).toContainText("仿真");
+    await expect(page.getByTestId("account-env-readonly-hint")).toContainText("环境创建后不可修改");
+    await expect(page.getByTestId("account-environment")).toHaveCount(0);
+
+    const updateRequest = page.waitForRequest(
+      (req) =>
+        req.method() === "PUT" &&
+        new URL(req.url()).pathname === `/api/accounts/${created.id}`,
+    );
     await page.getByTestId("account-save").click();
+    const request = await updateRequest;
+    expect(request.postDataJSON()).not.toHaveProperty("environment");
+    await expect(card.getByTestId("account-env-tag")).toContainText("仿真");
+
+    const unchanged = (await listAccounts(page)).find((a) => a.name === name)!;
+    expect(unchanged.environment).toBe("SIM");
+  });
+
+  test("admin 纠正环境：无绑定实例成功并提交纠正 payload", async ({ page }) => {
+    const name = `${PREFIX}-CORRECT`;
+    const userId = `e2e${Date.now()}correct`;
+    await page.getByTestId("account-create").click();
+    await fillAccountForm(page, name, userId);
+    await page.getByTestId("account-save").click();
+
+    const card = page.getByTestId("account-card").filter({ hasText: name });
+    await expect(card.getByTestId("account-env-tag")).toContainText("未设置");
+    const account = (await listAccounts(page)).find((a) => a.name === name)!;
+
+    await card.getByTestId("account-correct-environment").click();
+    const modal = page.locator(".n-modal").filter({ hasText: "纠正账号环境" });
+    await expect(modal).toBeVisible();
+    await expect(modal).toContainText("有绑定实例会被拒绝");
+
+    await modal.getByTestId("account-correct-env-select").click();
+    const option = page
+      .getByRole("option", { name: "实盘（真实资金）" })
+      .or(page.locator(".n-base-select-option").filter({ hasText: "实盘（真实资金）" }));
+    await option.first().click();
+    await modal.getByTestId("account-correct-reason").locator("textarea").fill("E2E：创建时未选择环境");
+    const patchRequest = page.waitForRequest(
+      (req) =>
+        req.method() === "PATCH" &&
+        new URL(req.url()).pathname === `/api/accounts/${account.id}/environment`,
+    );
+    await modal.getByTestId("account-correct-submit").click();
+    const request = await patchRequest;
+    expect(request.postDataJSON()).toMatchObject({
+      environment: "LIVE",
+      reason: "E2E：创建时未选择环境",
+    });
+
+    await expect(modal).toBeHidden();
     await expect(card.getByTestId("account-env-tag")).toContainText("实盘");
     await expect(card.getByTestId("account-env-effective")).toContainText("实际按实盘校验");
 
-    const updated = (await listAccounts(page)).find((a) => a.name === name)!;
-    expect(updated.environment).toBe("LIVE");
-    expect(updated.effective_environment).toBe("LIVE");
+    const corrected = (await listAccounts(page)).find((a) => a.name === name)!;
+    expect(corrected.environment).toBe("LIVE");
+  });
+
+  test("admin 纠正环境：有绑定实例时 409 可读错误留在弹窗内", async ({ page }) => {
+    const name = `${PREFIX}-LOCKED`;
+    const userId = `e2e${Date.now()}locked`;
+    await page.getByTestId("account-create").click();
+    await fillAccountForm(page, name, userId);
+    await page.getByTestId("account-save").click();
+
+    const card = page.getByTestId("account-card").filter({ hasText: name });
+    const account = (await listAccounts(page)).find((a) => a.name === name)!;
+    await page.route(/\/api\/accounts\/\d+\/environment$/, (route) =>
+      route.fulfill({
+        status: 409,
+        json: {
+          detail: {
+            message: "该账号已有 1 个绑定实例，不能纠正环境",
+            account_id: account.id,
+            instance_count: 1,
+          },
+        },
+      }),
+    );
+
+    await card.getByTestId("account-correct-environment").click();
+    const modal = page.locator(".n-modal").filter({ hasText: "纠正账号环境" });
+    await modal.getByTestId("account-correct-reason").locator("textarea").fill("E2E：误选环境");
+    await modal.getByTestId("account-correct-submit").click();
+
+    await expect(modal.getByTestId("account-correct-error")).toContainText(
+      "该账号已有 1 个绑定实例，不能纠正环境",
+    );
+    await expect(modal).toBeVisible();
+    // 环境未被修改
+    await modal.getByTestId("account-correct-cancel").click();
+    await expect(card.getByTestId("account-env-tag")).toContainText("未设置");
+  });
+
+  test("owner 无纠正入口：环境编辑只读", async ({ page }) => {
+    // 角色来自 /api/auth/me；mock 后 reload 让 auth store 重新 bootstrap。
+    await page.route(/\/api\/auth\/me$/, (route) =>
+      route.fulfill({ json: { username: "e2e_owner", role: "user" } }),
+    );
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "交易账号", level: 1 })).toBeVisible();
+
+    const card = page.getByTestId("account-card").first();
+    await expect(card).toBeVisible();
+    await expect(page.getByTestId("account-correct-environment")).toHaveCount(0);
+
+    await card.getByTestId("account-edit").click();
+    await expect(page.getByTestId("account-env-readonly")).toBeVisible();
+    await expect(page.getByTestId("account-environment")).toHaveCount(0);
   });
 
   test("声明仿真但 BrokerID 非 9999 → 黄色警告，不阻断保存", async ({ page }) => {

@@ -1,8 +1,8 @@
-"""策略实例 API：B-015 模式收敛。
+"""策略实例 API：B-016 创建契约。
 
 直接调用路由函数（项目同类测试风格，不绕 HTTP 栈）验证：
-- 实例创建 API 拒绝 SHADOW/PAUSED/BACKTEST（422）；
-- SIM 实例创建成功，返回 mode=SIM。
+- 创建请求不再接收/依赖 mode；旧客户端多传 mode 由 Pydantic 忽略；
+- 无 active 账号也允许创建 STOPPED（D-16-3=A），且无绑定账号。
 """
 
 from __future__ import annotations
@@ -10,7 +10,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
 
 from futures_trading.common.security import hash_password
 from futures_trading.trading.application import strategy_service
@@ -56,27 +55,32 @@ async def _seed_strategy(db: Database) -> tuple[SimpleNamespace, str]:
     return student, str(strategy["strategy_id"])
 
 
-async def test_create_instance_api_rejects_removed_modes(router_db: Database) -> None:
-    user, strategy_id = await _seed_strategy(router_db)
-    for mode in ("SHADOW", "PAUSED", "BACKTEST"):
-        with pytest.raises(HTTPException) as exc_info:
-            await strategies.new_instance(
-                strategy_id,
-                strategies.InstanceCreate(
-                    version=1, subscriptions=["rb@15m"], mode=mode
-                ),
-                user,
-            )
-        assert exc_info.value.status_code == 422
-        assert "mode 必须是" in str(exc_info.value.detail)
+async def test_create_instance_api_has_no_mode_field() -> None:
+    """B-016：创建 DTO 不再有 mode；执行环境由启动绑定账号决定。"""
+    assert "mode" not in strategies.InstanceCreate.model_fields
 
 
-async def test_create_instance_api_accepts_sim(router_db: Database) -> None:
+async def test_create_instance_without_active_account_is_stopped(router_db: Database) -> None:
     user, strategy_id = await _seed_strategy(router_db)
     result = await strategies.new_instance(
         strategy_id,
-        strategies.InstanceCreate(version=1, subscriptions=["rb@15m"], mode="SIM"),
+        strategies.InstanceCreate(version=1, subscriptions=["rb@15m"]),
         user,
     )
-    assert result["mode"] == "SIM"
     assert result["status"] == "STOPPED"
+    assert result["mode"] == "SIM"  # legacy 占位，不参与执行判定
+    assert result["account_id"] is None
+    assert result["execution_environment"] is None
+    assert result["bound_at"] is None
+
+
+async def test_old_client_mode_is_ignored(router_db: Database) -> None:
+    """旧前端多传 mode 不 422，也不影响新语义。"""
+    user, strategy_id = await _seed_strategy(router_db)
+    payload = strategies.InstanceCreate.model_validate(
+        {"version": 1, "subscriptions": ["rb@15m"], "mode": "BACKTEST"}
+    )
+    result = await strategies.new_instance(strategy_id, payload, user)
+    assert result["status"] == "STOPPED"
+    assert result["mode"] == "SIM"
+    assert result["execution_environment"] is None

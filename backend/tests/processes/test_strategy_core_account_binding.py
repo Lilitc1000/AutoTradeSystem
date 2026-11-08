@@ -1,8 +1,8 @@
 """P0：策略实例运行期账号绑定与 A/B 持仓隔离。
 
 覆盖：
-- SIM/LIVE 无激活账号拒绝启动（B-015：用户实例不再有 SHADOW）；
-- 启动时解析一次账号，运行中账号变化 → 停止实例 + P0 风险事件，且不发单；
+- supervisor 只读实例持久绑定账号，不再解析 owner 当前 active（B-016）；
+- 绑定缺失时拒绝启动；运行中账号变化 → 停止实例 + P0 风险事件，且不发单；
 - 空转消息按 5s 节流校验，不再每批 get_active_id；
 - ``load_runtime_payload(account_id=...)`` 只加载该账号持仓（A/B 不合并）。
 """
@@ -88,30 +88,22 @@ def _patch_side_effects(
 
 
 class TestResolveRuntimeAccount:
-    async def test_sim_uses_active_account_once(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        calls = _patch_account(monkeypatch, 7)
+    async def test_uses_persisted_binding(self) -> None:
         account_id = await strategy_core.resolve_runtime_account(
-            instance_id="si-sim", owner_id=1, mode="SIM"
+            instance_id="si-sim", bound_account_id=7
         )
         assert account_id == 7
-        assert calls == [1]
 
-    async def test_sim_without_active_account_refuses(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        _patch_account(monkeypatch, None)
-        with pytest.raises(strategy_core.NoActiveAccountError, match="没有激活交易账号"):
+    async def test_missing_binding_refuses(self) -> None:
+        with pytest.raises(strategy_core.NoActiveAccountError, match="缺少启动绑定"):
             await strategy_core.resolve_runtime_account(
-                instance_id="si-live", owner_id=1, mode="LIVE"
+                instance_id="si-live", bound_account_id=None
             )
 
-    async def test_run_instance_stops_without_active_account(
+    async def test_run_instance_stops_without_binding(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """P0：SIM/LIVE 无激活账号时不得进沙箱（拒绝启动）。"""
-        _patch_account(monkeypatch, None)
+        """B-016：没有启动绑定账号时不得进沙箱（fail-closed）。"""
         status_calls, audit_calls, _risk_calls, log_calls = _patch_side_effects(monkeypatch)
 
         async def fake_payload(
@@ -122,7 +114,8 @@ class TestResolveRuntimeAccount:
             return {
                 "instance_id": "si-live",
                 "owner_id": 1,
-                "mode": "LIVE",
+                "account_id": None,
+                "execution_environment": "LIVE",
                 "status": "STARTING",
                 "subscriptions": [{"symbol": "rb", "interval": "15m"}],
             }
@@ -131,16 +124,47 @@ class TestResolveRuntimeAccount:
 
         class _ForbiddenSandbox:
             def __init__(self, **_kwargs: object) -> None:
-                raise AssertionError("无激活账号时不得启动沙箱")
+                raise AssertionError("无绑定账号时不得启动沙箱")
 
         monkeypatch.setattr(strategy_core, "SandboxProcess", _ForbiddenSandbox)
         await strategy_core.StrategySupervisor()._run_instance("si-live")
 
         assert status_calls
         assert status_calls[-1][1] == "STOPPED"
-        assert "没有激活交易账号" in str(status_calls[-1][2])
+        assert "缺少启动绑定" in str(status_calls[-1][2])
         assert any(action == "strategy.no_active_account" for action, *_ in audit_calls)
-        assert any("没有激活交易账号" in message for _iid, message, _level in log_calls)
+        assert any("缺少启动绑定" in message for _iid, message, _level in log_calls)
+
+    async def test_run_instance_stops_without_environment(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        status_calls, audit_calls, _risk_calls, _log_calls = _patch_side_effects(monkeypatch)
+
+        async def fake_payload(
+            _instance_id: str,
+            *,
+            account_id: int | None = None,  # noqa: ARG001
+        ):
+            return {
+                "instance_id": "si-bad",
+                "owner_id": 1,
+                "account_id": 101,
+                "execution_environment": None,
+                "status": "STARTING",
+                "subscriptions": [],
+            }
+
+        monkeypatch.setattr(strategy_core, "load_runtime_payload", fake_payload)
+        monkeypatch.setattr(
+            strategy_core,
+            "SandboxProcess",
+            lambda **_kwargs: (_ for _ in ()).throw(AssertionError("不得启动沙箱")),
+        )
+        await strategy_core.StrategySupervisor()._run_instance("si-bad")
+        assert status_calls[-1][1] == "STOPPED"
+        assert any(
+            action == "strategy.unsupported_environment" for action, *_ in audit_calls
+        )
 
 
 class TestRuntimeAccountChange:
@@ -374,7 +398,8 @@ class TestPermissionInspection:
         *,
         instance_id: str,
         owner_id: int | None,
-        mode: str = "SIM",
+        account_id: int | None = None,
+        environment: str | None = None,
         status: str = "RUNNING",
     ) -> None:
         async with db.session() as session:
@@ -394,7 +419,9 @@ class TestPermissionInspection:
                     owner_id=owner_id,
                     strategy_pk=strategy.id,
                     param_version=1,
-                    mode=mode,
+                    mode="SIM",
+                    account_id=account_id,
+                    execution_environment=environment,
                     status=status,
                     subscriptions=[{"symbol": "rb", "interval": "15m"}],
                     state={},
@@ -426,10 +453,67 @@ class TestPermissionInspection:
             await session.flush()
             disabled_id, live_off_id = disabled.id, live_off.id
 
-        await self._seed(db, instance_id="si-disabled", owner_id=disabled_id, mode="SIM")
-        await self._seed(db, instance_id="si-live-off", owner_id=live_off_id, mode="LIVE")
-        await self._seed(db, instance_id="si-sim-ok", owner_id=live_off_id, mode="SIM")
-        await self._seed(db, instance_id="si-null-owner", owner_id=None, mode="SIM")
+        async with db.session() as session:
+            session.add_all(
+                [
+                    models.TradeAccount(
+                        id=9101,
+                        owner_id=disabled_id,
+                        name="disabled-sim",
+                        broker_id="9999",
+                        environment="SIM",
+                        user_id="u-9101",
+                        encrypted_password="x",
+                        md_front="tcp://md",
+                        trade_front="tcp://td-9101",
+                    ),
+                    models.TradeAccount(
+                        id=9102,
+                        owner_id=live_off_id,
+                        name="live-off-live",
+                        broker_id="9999",
+                        environment="LIVE",
+                        user_id="u-9102",
+                        encrypted_password="x",
+                        md_front="tcp://md",
+                        trade_front="tcp://td-9102",
+                    ),
+                    models.TradeAccount(
+                        id=9103,
+                        owner_id=live_off_id,
+                        name="live-off-sim",
+                        broker_id="9999",
+                        environment="SIM",
+                        user_id="u-9103",
+                        encrypted_password="x",
+                        md_front="tcp://md",
+                        trade_front="tcp://td-9103",
+                    ),
+                ]
+            )
+
+        await self._seed(
+            db,
+            instance_id="si-disabled",
+            owner_id=disabled_id,
+            account_id=9101,
+            environment="SIM",
+        )
+        await self._seed(
+            db,
+            instance_id="si-live-off",
+            owner_id=live_off_id,
+            account_id=9102,
+            environment="LIVE",
+        )
+        await self._seed(
+            db,
+            instance_id="si-sim-ok",
+            owner_id=live_off_id,
+            account_id=9103,
+            environment="SIM",
+        )
+        await self._seed(db, instance_id="si-null-owner", owner_id=None)
 
         await strategy_core.StrategySupervisor()._enforce_active_permissions()
 

@@ -283,7 +283,7 @@ def _permission_detail(
     reason: str,
     account: TradeAccount | None = None,
     user: WebUser | None = None,
-    mode: str | None = None,
+    instance_bound_account_id: int | None = None,
     owner_id: int | None = None,
 ) -> dict[str, Any]:
     """拒绝事件 detail（INV-87-14/15：环境原始值、判定值、broker 提示与权限依据）。"""
@@ -303,7 +303,7 @@ def _permission_detail(
             environment_warning(raw_environment, broker_id) if account is not None else None
         ),
         "live_enabled": bool(user.live_enabled) if user is not None else None,
-        "mode": mode,
+        "instance_bound_account_id": instance_bound_account_id,
         "reason_code": reason_code,
         "reason": reason,
         "contract": command.contract,
@@ -315,15 +315,17 @@ def _permission_detail(
 async def _order_permission_denied(
     command: OrderCommand,
 ) -> OrderPermissionDenial | None:
-    """F-87 INV-87-3/7 + B-014：报单出口前的权限校验。
+    """F-87 INV-87-3/7 + B-014/B-016：报单出口前的权限校验。
 
-    - 策略单：instance → owner → user，要求 status=active；LIVE 还要求
-      live_enabled=true（INV-87-13，本批不改策略分支）；
+    - 策略单：instance → owner → user，要求 status=active；订单 ``account_id``
+      必须非空且等于实例启动绑定账号，账号归属必须等于实例 owner；执行环境
+      按绑定账号 ``effective_environment`` 实时重算，LIVE 要求 live_enabled
+      （INV-16-5/6/7）；
     - 手动单（instance_id 为 ``manual``/空）：account → owner → user →
       effective_environment；只有显式 SIM 跳过 live_enabled，其余（LIVE/
       UNKNOWN/缺失/非法）按 LIVE 处理（INV-87-9/10/11）；
     - ``broker_id`` 仅生成 environment_warning，不参与判定、不降级（INV-87-18）；
-    - owner_id 为空一律拒绝（fail-closed，不视为管理员实例）。
+    - owner_id 为空、实例无绑定账号一律拒绝（fail-closed，不视为管理员实例）。
 
     返回拒绝原因；``None`` 表示放行。查库异常向上抛，由调用方按
     DB 不可用 fail-closed 拒绝报单（不缓存“允许”结论）。
@@ -425,6 +427,11 @@ async def _order_permission_denied(
                     order_kind="STRATEGY",
                     reason_code=reason_code,
                     reason=reason,
+                    instance_bound_account_id=(
+                        int(instance.account_id)
+                        if instance is not None and instance.account_id is not None
+                        else None
+                    ),
                 ),
             )
         user = await session.get(WebUser, int(instance.owner_id))
@@ -440,14 +447,19 @@ async def _order_permission_denied(
                     reason_code=reason_code,
                     reason=reason,
                     user=user,
-                    mode=str(instance.mode),
+                    instance_bound_account_id=(
+                        int(instance.account_id)
+                        if instance.account_id is not None
+                        else None
+                    ),
                     owner_id=int(instance.owner_id),
                 ),
             )
-        mode = str(instance.mode).upper()
-        if mode == "LIVE" and not bool(user.live_enabled):
-            reason_code = "PERMISSION_LIVE_DISABLED"
-            reason = PERMISSION_LIVE_DISABLED
+        # INV-16-7：策略订单账号必须非空、等于实例启动绑定账号，且账号归属
+        # 与实例 owner 一致；任一不满足即拒绝，不下发柜台。
+        if command.account_id is None:
+            reason_code = "PERMISSION_ACCOUNT_MISSING"
+            reason = "策略订单缺少交易账号"
             return OrderPermissionDenial(
                 reason_code,
                 reason,
@@ -457,10 +469,99 @@ async def _order_permission_denied(
                     reason_code=reason_code,
                     reason=reason,
                     user=user,
-                    mode=mode,
+                    instance_bound_account_id=(
+                        int(instance.account_id)
+                        if instance.account_id is not None
+                        else None
+                    ),
                     owner_id=int(instance.owner_id),
                 ),
             )
+        if instance.account_id is None:
+            reason_code = "PERMISSION_ACCOUNT_MISSING"
+            reason = "策略实例缺少启动绑定的交易账号"
+            return OrderPermissionDenial(
+                reason_code,
+                reason,
+                _permission_detail(
+                    command,
+                    order_kind="STRATEGY",
+                    reason_code=reason_code,
+                    reason=reason,
+                    user=user,
+                    owner_id=int(instance.owner_id),
+                ),
+            )
+        bound_account_id = int(instance.account_id)
+        if int(command.account_id) != bound_account_id:
+            reason_code = "PERMISSION_ACCOUNT_BINDING_MISMATCH"
+            reason = "策略订单账号与实例绑定账号不一致"
+            return OrderPermissionDenial(
+                reason_code,
+                reason,
+                _permission_detail(
+                    command,
+                    order_kind="STRATEGY",
+                    reason_code=reason_code,
+                    reason=reason,
+                    user=user,
+                    instance_bound_account_id=bound_account_id,
+                    owner_id=int(instance.owner_id),
+                ),
+            )
+        account = await session.get(TradeAccount, bound_account_id)
+        if (
+            account is None
+            or account.owner_id is None
+            or int(account.owner_id) != int(instance.owner_id)
+        ):
+            reason_code = "PERMISSION_ACCOUNT_BINDING_MISMATCH"
+            reason = "策略实例绑定账号不存在或不属于实例归属用户"
+            return OrderPermissionDenial(
+                reason_code,
+                reason,
+                _permission_detail(
+                    command,
+                    order_kind="STRATEGY",
+                    reason_code=reason_code,
+                    reason=reason,
+                    account=account,
+                    user=user,
+                    instance_bound_account_id=bound_account_id,
+                    owner_id=int(instance.owner_id),
+                ),
+            )
+        warning = environment_warning(account.environment, account.broker_id)
+        if warning is not None:
+            logger.warning(
+                "策略单绑定账号声明 SIM 但 broker 不在仿真提示集合"
+                "（仅警告，不改变判定）instance_id=%s account_id=%s broker_id=%s "
+                "environment_warning=%s",
+                command.instance_id,
+                bound_account_id,
+                account.broker_id,
+                warning,
+            )
+        if effective_environment(account.environment) == ENVIRONMENT_SIM:
+            return None
+        if bool(user.live_enabled):
+            return None
+        reason_code = "PERMISSION_LIVE_DISABLED"
+        reason = PERMISSION_LIVE_DISABLED
+        return OrderPermissionDenial(
+            reason_code,
+            reason,
+            _permission_detail(
+                command,
+                order_kind="STRATEGY",
+                reason_code=reason_code,
+                reason=reason,
+                account=account,
+                user=user,
+                instance_bound_account_id=bound_account_id,
+                owner_id=int(instance.owner_id),
+            ),
+        )
         return None
 
 

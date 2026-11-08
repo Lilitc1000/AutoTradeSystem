@@ -120,7 +120,12 @@ class StrategyVersion(Base):
 
 
 class StrategyInstance(Base):
-    """运行实例 = 策略版本 + 运行模式 + 资金切片。"""
+    """运行实例 = 策略版本 + 启动绑定的交易账号 + 资金切片。
+
+    ``account_id/execution_environment/bound_at`` 只在 ``start_instance`` 事务内
+    写入（B-016 唯一绑定点）；停止后保留最后绑定供展示/审计，不参与运行期判定。
+    ``mode`` 仅为 legacy 占位（新实例写 SIM），任何权限/执行判定都不得读取它。
+    """
 
     __tablename__ = "strategy_instances"
 
@@ -136,7 +141,15 @@ class StrategyInstance(Base):
         ForeignKey("strategy_versions.id", ondelete="CASCADE"), nullable=True
     )
     param_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    # legacy：B-015 前的用户可选模式；B-016 起不参与任何判定，新实例固定写 SIM。
     mode: Mapped[str] = mapped_column(String(16), nullable=False, default="SIM")
+    # B-016：启动时绑定的交易账号；删除账号时 SET NULL（实例保留历史，运行期兜底停止）。
+    account_id: Mapped[int | None] = mapped_column(
+        ForeignKey("trade_accounts.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    # 启动时由绑定账号 effective_environment 推导的快照；仅展示/审计/巡检初筛。
+    execution_environment: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    bound_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="STOPPED")
     subscriptions: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
     state: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
@@ -154,6 +167,10 @@ class StrategyInstance(Base):
     __table_args__ = (
         CheckConstraint("capital_slice > 0", name="ck_strategy_instances_slice"),
         CheckConstraint("slice_peak >= capital_slice", name="ck_strategy_instances_peak"),
+        CheckConstraint(
+            "execution_environment IN ('SIM','LIVE')",
+            name="ck_strategy_instances_exec_env",
+        ),
     )
 
 

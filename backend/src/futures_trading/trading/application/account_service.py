@@ -11,23 +11,70 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+import logging
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...common.crypto import decrypt, encrypt
+from ...common.errors import ValidationError
 from ..infrastructure.persistence.database import database
-from ..infrastructure.persistence.models import AuditLog, TradeAccount
+from ..infrastructure.persistence.models import (
+    AuditLog,
+    Order,
+    StrategyInstance,
+    Trade,
+    TradeAccount,
+    WebUser,
+)
 from ..infrastructure.trading_sessions import in_trading_window
 from .account_environment import (
     effective_environment,
     environment_warning,
     normalize_environment,
 )
-from .pending_signal_service import CANCEL_ACCOUNT_INACTIVE, cancel_pending_for_account
+from .pending_signal_service import (
+    CANCEL_ACCOUNT_INACTIVE,
+    CANCEL_INSTANCE_STOPPED,
+    cancel_pending_for_account,
+    cancel_pending_for_account_in_session,
+    cancel_pending_for_instance_in_session,
+)
+from .projections import project_trades
+from .strategy_service import ACTIVE_STATUSES
+
+logger = logging.getLogger(__name__)
+
+# 受控切换停止实例时写入 last_error，便于用户在策略页看到“需手动重启”。
+SWITCH_STOPPED_MESSAGE = "交易账号切换，实例已停止，请在新账号手动重启"
+ACCOUNT_DELETED_STOPPED_MESSAGE = "交易账号已删除，实例已停止"
+ACTIVE_ORDER_STATUSES = ("PENDING", "SUBMITTED", "PARTIAL")
+
+
+class AccountEnvironmentLockedError(Exception):
+    """账号仍有绑定实例（任何状态），禁止管理员纠正环境。"""
+
+    def __init__(self, account_id: int, instance_count: int) -> None:
+        self.account_id = account_id
+        self.instance_count = instance_count
+        super().__init__(
+            f"账号 {account_id} 仍被 {instance_count} 个策略实例绑定（含已停止实例），"
+            "请先解绑/删除实例后再纠正环境"
+        )
+
+
+class ActiveInstancesRunningError(Exception):
+    """有活动策略实例时默认拒绝切换账号（INV-16-8）。"""
+
+    def __init__(self, instance_ids: Sequence[str]) -> None:
+        self.instance_ids = list(instance_ids)
+        super().__init__(
+            f"有 {len(self.instance_ids)} 个策略实例正在运行，请先停止后再切换交易账号"
+        )
 
 # 连接测试等待上限（秒）——与 CtpTradeGateway._drain_until_ready 一致
 _TEST_TIMEOUT = 25
@@ -67,7 +114,12 @@ def _to_view(row: TradeAccount) -> dict[str, Any]:
 
 
 def _environment_audit_detail(
-    row: TradeAccount, *, old: str | None, new: str, reason: str
+    row: TradeAccount,
+    *,
+    old: str | None,
+    new: str,
+    reason: str,
+    instance_count: int = 0,
 ) -> dict[str, Any]:
     """环境创建/变更审计 detail（INV-87-15：可追溯 actor/账号/新旧值与警告）。"""
     return {
@@ -78,6 +130,7 @@ def _environment_audit_detail(
         "effective_environment": effective_environment(new),
         "broker_id": row.broker_id,
         "environment_warning": environment_warning(new, row.broker_id),
+        "instance_count": instance_count,
         "reason": reason,
     }
 
@@ -87,6 +140,101 @@ def _ensure_access(row: TradeAccount, owner_id: int | None, is_admin: bool) -> N
         return
     if row.owner_id is None or row.owner_id != owner_id:
         raise KeyError(f"账号不存在: {row.id}")
+
+
+async def _stop_instances_for_switch(
+    session: AsyncSession,
+    instances: Sequence[StrategyInstance],
+    *,
+    actor: str,
+    target_account_id: int,
+) -> list[str]:
+    """受控切换：在同一事务内停止实例 + 取消 ACTIVE PENDING（INV-16-9/14）。"""
+    now = datetime.now(UTC)
+    instance_ids: list[str] = []
+    for instance in instances:
+        instance.status = "STOPPED"
+        instance.last_error = SWITCH_STOPPED_MESSAGE
+        instance.updated_at = now
+        await cancel_pending_for_instance_in_session(
+            session,
+            instance.instance_id,
+            reason=CANCEL_INSTANCE_STOPPED,
+            actor=actor,
+        )
+        session.add(
+            AuditLog(
+                action="strategy.stop",
+                actor=actor,
+                detail={
+                    "instance_id": instance.instance_id,
+                    "owner_id": instance.owner_id,
+                    "bound_account_id": instance.account_id,
+                    "target_account_id": target_account_id,
+                    "source": "account_switch",
+                },
+            )
+        )
+        instance_ids.append(instance.instance_id)
+    await session.flush()
+    return instance_ids
+
+
+async def _count_account_positions(
+    session: AsyncSession, account_id: int
+) -> tuple[bool, int]:
+    """按本地成交投影统计该账号当前持仓（与 /api/trading/positions 的 LOCAL 口径一致）。"""
+    try:
+        async with session.begin_nested():
+            rows = (
+                await session.execute(
+                    select(Trade, Order)
+                    .join(Order, Trade.order_pk == Order.id)
+                    .where(func.coalesce(Trade.account_id, Order.account_id) == account_id)
+                    .order_by(Trade.ts)
+                )
+            ).all()
+        trade_dicts: list[dict[str, object]] = [
+            {
+                "instance_id": order.instance_id,
+                "contract": order.contract,
+                "symbol": order.symbol,
+                "direction": order.direction,
+                "offset": order.offset,
+                "quantity": str(trade.quantity),
+                "price": str(trade.price),
+                "ts": trade.ts.isoformat(),
+            }
+            for trade, order in rows
+        ]
+        count = 0
+        for item in project_trades(trade_dicts).positions:
+            if item.quantity > 0:
+                count += 1
+        return True, count
+    except Exception as exc:  # noqa: BLE001 - 预检数据不可用不阻断切换
+        logger.warning("切换预检持仓查询失败 account=%s：%s", account_id, exc)
+        return False, 0
+
+
+async def _count_account_orders(session: AsyncSession, account_id: int) -> tuple[bool, int]:
+    """统计该账号活动挂单数（PENDING/SUBMITTED/PARTIAL）。"""
+    try:
+        async with session.begin_nested():
+            count = (
+                await session.execute(
+                    select(func.count())
+                    .select_from(Order)
+                    .where(
+                        Order.account_id == account_id,
+                        Order.status.in_(ACTIVE_ORDER_STATUSES),
+                    )
+                )
+            ).scalar_one()
+        return True, int(count)
+    except Exception as exc:  # noqa: BLE001 - 预检数据不可用不阻断切换
+        logger.warning("切换预检挂单查询失败 account=%s：%s", account_id, exc)
+        return False, 0
 
 
 class AccountService:
@@ -143,10 +291,26 @@ class AccountService:
             await session.commit()
             await session.refresh(row)
             view = _to_view(row)
-        # 每个 owner 的首个账号自动激活（省得用户手动点）
+        # 每个 owner 的首个账号自动激活（省得用户手动点）。若既有活动策略实例
+        # （异常/外部改库留下的无 active 半状态），自动激活会被受控切换拒绝：
+        # 账号创建本身已提交，这里跳过激活并返回可读原因，不能 500 或回滚已创建行。
+        view["auto_activated"] = False
         if not await self.get_active_id(owner_id=owner_id):
-            await self.activate(row.id)
-            view["is_active"] = True
+            try:
+                await self.activate(row.id, actor=actor)
+            except ActiveInstancesRunningError as exc:
+                logger.warning(
+                    "账号 %s 创建成功但自动激活跳过（存在活动实例 %s）：%s",
+                    row.id,
+                    exc.instance_ids,
+                    exc,
+                )
+                view["is_active"] = False
+                view["activation_skipped_reason"] = str(exc)
+                view["active_instance_ids"] = exc.instance_ids
+            else:
+                view["is_active"] = True
+                view["auto_activated"] = True
         return view
 
     async def update_account(
@@ -156,13 +320,20 @@ class AccountService:
         *,
         owner_id: int | None = None,
         is_admin: bool = True,
-        actor: str = "system",
     ) -> dict[str, Any]:
         async with _session() as session:
             row = await session.get(TradeAccount, account_id)
             if row is None:
                 raise KeyError(f"账号不存在: {account_id}")
             _ensure_access(row, owner_id, is_admin)
+            # 用户确认：environment 不可通过普通编辑修改（owner/admin 都不行），
+            # 只能走 admin-only 环境纠正接口。旧表单回显当前值属于 no-op，允许通过。
+            if "environment" in payload:
+                requested_environment = normalize_environment(payload["environment"])
+                if requested_environment != normalize_environment(row.environment):
+                    raise ValidationError(
+                        "账号环境不可通过普通编辑修改；如需纠正请联系管理员使用环境纠正接口"
+                    )
             for field in ("name", "broker_id", "app_id", "md_front", "trade_front"):
                 if field in payload and payload[field] is not None:
                     setattr(row, field, str(payload[field]).strip())
@@ -172,33 +343,77 @@ class AccountService:
                 row.encrypted_password = encrypt(payload["password"])
             if payload.get("auth_code") is not None:
                 row.encrypted_auth_code = encrypt(payload["auth_code"])
-            old_environment = normalize_environment(row.environment)
-            new_environment = (
-                normalize_environment(payload["environment"])
-                if payload.get("environment") is not None
-                else old_environment
-            )
-            if new_environment != old_environment:
-                row.environment = new_environment
             # 配置/名称变更后上次测试结果失效——避免旧的“失败”长期挂在卡片上
             row.last_test_ok = None
             row.last_test_at = None
             row.last_test_msg = None
             row.updated_at = datetime.now(UTC)
-            if new_environment != old_environment:
-                # INV-87-15：环境变更审计与业务写入同事务——审计失败即整体回滚。
-                session.add(
-                    AuditLog(
-                        action="account.environment_changed",
-                        actor=actor,
-                        detail=_environment_audit_detail(
-                            row,
-                            old=old_environment,
-                            new=new_environment,
-                            reason="update",
-                        ),
-                    )
+            await session.commit()
+            await session.refresh(row)
+            return _to_view(row)
+
+    async def correct_environment(
+        self,
+        account_id: int,
+        environment: str,
+        *,
+        is_admin: bool,
+        actor: str = "system",
+    ) -> dict[str, Any]:
+        """管理员纠正账号环境（owner 不可调用，普通 PATCH 也不可修改）。
+
+        仅当账号没有任何绑定实例（``strategy_instances.account_id``，任何状态）
+        时允许；有绑定返回明确错误，避免修改正在/曾经运行实例的环境快照。
+        审计包含 actor/old/new/effective/broker/warning/instance_count。
+        """
+        if not is_admin:
+            raise PermissionError("仅管理员可纠正账号环境")
+        new_environment = normalize_environment(environment)
+        if new_environment not in {"SIM", "LIVE"}:
+            raise ValidationError("环境纠正只能选择 SIM 或 LIVE")
+        async with _session() as session:
+            row = await session.get(TradeAccount, account_id)
+            if row is None:
+                raise KeyError(f"账号不存在: {account_id}")
+            # 锁序：先 web_users（与 start_instance 的 FOR SHARE 串行），再账号行，
+            # 防止“计数 0 → 并发 start 绑定 → 环境被改写”的竞态。
+            if row.owner_id is not None:
+                await session.execute(
+                    select(WebUser).where(WebUser.id == row.owner_id).with_for_update()
                 )
+            row = await session.get(TradeAccount, account_id, with_for_update=True)
+            if row is None:
+                raise KeyError(f"账号不存在: {account_id}")
+            instance_count = int(
+                (
+                    await session.execute(
+                        select(func.count())
+                        .select_from(StrategyInstance)
+                        .where(StrategyInstance.account_id == account_id)
+                    )
+                ).scalar_one()
+            )
+            if instance_count:
+                raise AccountEnvironmentLockedError(account_id, instance_count)
+            old_environment = normalize_environment(row.environment)
+            row.environment = new_environment
+            row.last_test_ok = None
+            row.last_test_at = None
+            row.last_test_msg = None
+            row.updated_at = datetime.now(UTC)
+            session.add(
+                AuditLog(
+                    action="account.environment_changed",
+                    actor=actor,
+                    detail=_environment_audit_detail(
+                        row,
+                        old=old_environment,
+                        new=new_environment,
+                        reason="admin_correction",
+                        instance_count=0,
+                    ),
+                )
+            )
             await session.commit()
             await session.refresh(row)
             return _to_view(row)
@@ -206,63 +421,285 @@ class AccountService:
     async def delete_account(
         self, account_id: int, *, owner_id: int | None = None, is_admin: bool = True
     ) -> None:
+        """删除账号（D-16-9=A）：先在同一事务内停实例/取消 PENDING，再删除。
+
+        FK ``ON DELETE SET NULL`` 只影响历史列；运行中的实例必须在删除前
+        显式 STOPPED，避免出现“实例无绑定但仍在跑”的半状态。
+        """
         async with _session() as session:
             row = await session.get(TradeAccount, account_id)
             if row is None:
                 raise KeyError(f"账号不存在: {account_id}")
             _ensure_access(row, owner_id, is_admin)
-        # F-82 A1-6c / INV-82-15：删除前先取消该账号 PENDING；否则外键
-        # ON DELETE SET NULL 后记录变成无账号历史行，无法再被安全执行。
-        await cancel_pending_for_account(
-            account_id, reason=CANCEL_ACCOUNT_INACTIVE, actor="system"
-        )
-        async with _session() as session:
-            row = await session.get(TradeAccount, account_id)
+            if row.owner_id is not None:
+                await session.execute(
+                    select(WebUser).where(WebUser.id == row.owner_id).with_for_update()
+                )
+            row = await session.get(TradeAccount, account_id, with_for_update=True)
             if row is None:
                 return
-            await session.delete(row)
-            await session.commit()
-
-    async def activate(
-        self, account_id: int, *, owner_id: int | None = None, is_admin: bool = True
-    ) -> dict[str, Any]:
-        """设为该 owner 的激活账号（原子撤销同 owner 其他）。"""
-        async with _session() as session:
-            row = await session.get(TradeAccount, account_id)
-            if row is None:
-                raise KeyError(f"账号不存在: {account_id}")
-            _ensure_access(row, owner_id, is_admin)
-            owner_filter = (
-                TradeAccount.owner_id.is_(None)
-                if row.owner_id is None
-                else TradeAccount.owner_id == row.owner_id
-            )
-            deactivated = (
+            # 记录该 account_id 下全部实例（不仅 ACTIVE）：删除后 FK SET NULL
+            # 会清空所有绑定，审计必须覆盖每个被清空的历史归属。
+            instances = list(
                 (
                     await session.execute(
-                        select(TradeAccount.id).where(
-                            owner_filter,
-                            TradeAccount.is_active.is_(True),
-                            TradeAccount.id != account_id,
-                        )
+                        select(StrategyInstance)
+                        .where(StrategyInstance.account_id == account_id)
+                        .with_for_update()
                     )
                 )
                 .scalars()
                 .all()
             )
-            await session.execute(
-                update(TradeAccount).where(owner_filter).values(is_active=False)
+            active_instances = [
+                instance
+                for instance in instances
+                if instance.status in ACTIVE_STATUSES
+            ]
+            now = datetime.now(UTC)
+            for instance in active_instances:
+                instance.status = "STOPPED"
+                instance.last_error = ACCOUNT_DELETED_STOPPED_MESSAGE
+                instance.updated_at = now
+                await cancel_pending_for_instance_in_session(
+                    session,
+                    instance.instance_id,
+                    reason=CANCEL_INSTANCE_STOPPED,
+                    actor="system",
+                )
+                session.add(
+                    AuditLog(
+                        action="strategy.stop",
+                        actor="system",
+                        detail={
+                            "instance_id": instance.instance_id,
+                            "owner_id": instance.owner_id,
+                            "bound_account_id": instance.account_id,
+                            "deleted_account_id": account_id,
+                            "source": "account_delete",
+                        },
+                    )
+                )
+            if instances:
+                session.add(
+                    AuditLog(
+                        action="strategy.instance.account_cleared",
+                        actor="system",
+                        detail={
+                            "account_id": account_id,
+                            "owner_id": row.owner_id,
+                            "instance_ids": [
+                                instance.instance_id for instance in instances
+                            ],
+                            "active_instance_ids": [
+                                instance.instance_id for instance in active_instances
+                            ],
+                        },
+                    )
+                )
+            # F-82 A1-6c / INV-82-15：删除前取消该账号全部 ACTIVE PENDING；
+            # 否则 FK SET NULL 后记录变成无账号历史行，无法再被安全执行。
+            await cancel_pending_for_account_in_session(
+                session, account_id, reason=CANCEL_ACCOUNT_INACTIVE, actor="system"
             )
-            row.is_active = True
-            await session.commit()
-            await session.refresh(row)
-            view = _to_view(row)
-        # F-82 A1-6c：账号切换后旧账号 PENDING 不得再被执行（INV-82-15）。
-        for previous_id in deactivated:
-            await cancel_pending_for_account(
-                int(previous_id), reason=CANCEL_ACCOUNT_INACTIVE, actor="system"
-            )
+            await session.flush()
+            await session.delete(row)
+            await session.flush()
+
+    async def activate(
+        self,
+        account_id: int,
+        *,
+        owner_id: int | None = None,
+        is_admin: bool = True,
+        stop_instances: bool = False,
+        actor: str = "system",
+    ) -> dict[str, Any]:
+        """设为该 owner 的激活账号（原子撤销同 owner 其他）。
+
+        B-016 受控切换（INV-16-8/14）：
+        - 目标已是 active → 幂等返回，不要求停实例、不取消 PENDING/不广播；
+        - 有活动实例且 ``stop_instances=false`` → 抛 ``ActiveInstancesRunningError``
+          （路由映射 409），active 不变；
+        - ``stop_instances=true`` → 同一事务内停实例 + 取消 ACTIVE PENDING +
+          切 active；任一步失败整批回滚，不自动重启实例。
+        """
+        stopped_instance_ids: list[str] = []
+        previous_account_ids: list[int] = []
+        changed = False
+        async with _session() as session:
+            row = await session.get(TradeAccount, account_id)
+            if row is None:
+                raise KeyError(f"账号不存在: {account_id}")
+            _ensure_access(row, owner_id, is_admin)
+            target_owner_id = row.owner_id
+            # 锁序与 start_instance 一致：先 web_users，再 trade_accounts。
+            if target_owner_id is not None:
+                await session.execute(
+                    select(WebUser)
+                    .where(WebUser.id == target_owner_id)
+                    .with_for_update()
+                )
+            row = await session.get(TradeAccount, account_id, with_for_update=True)
+            if row is None:  # 并发删除
+                raise KeyError(f"账号不存在: {account_id}")
+            if bool(row.is_active):
+                view = _to_view(row)
+            else:
+                owner_filter = (
+                    TradeAccount.owner_id.is_(None)
+                    if target_owner_id is None
+                    else TradeAccount.owner_id == target_owner_id
+                )
+                instance_filter = (
+                    StrategyInstance.owner_id.is_(None)
+                    if target_owner_id is None
+                    else StrategyInstance.owner_id == target_owner_id
+                )
+                instances = list(
+                    (
+                        await session.execute(
+                            select(StrategyInstance)
+                            .where(
+                                instance_filter,
+                                StrategyInstance.status.in_(ACTIVE_STATUSES),
+                            )
+                            .with_for_update()
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                if instances and not stop_instances:
+                    raise ActiveInstancesRunningError(
+                        [instance.instance_id for instance in instances]
+                    )
+                if instances:
+                    stopped_instance_ids = await _stop_instances_for_switch(
+                        session, instances, actor=actor, target_account_id=account_id
+                    )
+                previous_account_ids = [
+                    int(value)
+                    for value in (
+                        await session.execute(
+                            select(TradeAccount.id).where(
+                                owner_filter,
+                                TradeAccount.is_active.is_(True),
+                                TradeAccount.id != account_id,
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                ]
+                await session.execute(
+                    update(TradeAccount).where(owner_filter).values(is_active=False)
+                )
+                row.is_active = True
+                session.add(
+                    AuditLog(
+                        action="account.switch",
+                        actor=actor,
+                        detail={
+                            "old_account_ids": previous_account_ids,
+                            "new_account_id": account_id,
+                            "owner_id": target_owner_id,
+                            "stopped_instance_ids": stopped_instance_ids,
+                            "stop_instances": stop_instances,
+                        },
+                    )
+                )
+                changed = True
+                view = _to_view(row)
+        if changed:
+            # F-82 A1-6c：账号切换后旧账号 PENDING 不得再被执行（INV-82-15）。
+            # 提交后失败不影响切换结果，30s 巡检兜底。
+            for previous_id in previous_account_ids:
+                try:
+                    await cancel_pending_for_account(
+                        previous_id, reason=CANCEL_ACCOUNT_INACTIVE, actor="system"
+                    )
+                except Exception as exc:  # noqa: BLE001 - 切换已提交，巡检兜底
+                    logger.error("旧账号 %s PENDING 取消失败（巡检兜底）：%s", previous_id, exc)
+        view["changed"] = changed
+        view["stopped_instance_ids"] = stopped_instance_ids
         return view
+
+    async def switch_preflight(
+        self,
+        target_account_id: int,
+        *,
+        owner_id: int | None = None,
+        is_admin: bool = True,
+    ) -> dict[str, Any]:
+        """只读切换预检：活动实例 + 当前账号持仓/挂单数（D-16-5=A）。
+
+        持仓/挂单计数与 ``GET /api/trading`` 的本地投影口径一致；查询失败只
+        把对应 ``*_available`` 置 False，不阻断切换（INV-16-8/旧数据提示）。
+        """
+        async with _session() as session:
+            target = await session.get(TradeAccount, target_account_id)
+            if target is None:
+                raise KeyError(f"账号不存在: {target_account_id}")
+            _ensure_access(target, owner_id, is_admin)
+            target_owner_id = target.owner_id
+            owner_filter = (
+                TradeAccount.owner_id.is_(None)
+                if target_owner_id is None
+                else TradeAccount.owner_id == target_owner_id
+            )
+            current_account_id = (
+                await session.execute(
+                    select(TradeAccount.id)
+                    .where(owner_filter, TradeAccount.is_active.is_(True))
+                    .order_by(TradeAccount.id)
+                    .limit(1)
+                )
+            ).scalars().first()
+            instance_filter = (
+                StrategyInstance.owner_id.is_(None)
+                if target_owner_id is None
+                else StrategyInstance.owner_id == target_owner_id
+            )
+            active_instances = [
+                {"instance_id": instance.instance_id, "status": instance.status}
+                for instance in (
+                    (
+                        await session.execute(
+                            select(StrategyInstance)
+                            .where(
+                                instance_filter,
+                                StrategyInstance.status.in_(ACTIVE_STATUSES),
+                            )
+                            .order_by(StrategyInstance.instance_id)
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+            ]
+            current_positions_count = 0
+            current_orders_count = 0
+            positions_available = True
+            orders_available = True
+            if current_account_id is not None:
+                positions_available, current_positions_count = await _count_account_positions(
+                    session, int(current_account_id)
+                )
+                orders_available, current_orders_count = await _count_account_orders(
+                    session, int(current_account_id)
+                )
+            return {
+                "current_account_id": (
+                    int(current_account_id) if current_account_id is not None else None
+                ),
+                "target_account_id": target_account_id,
+                "active_instances": active_instances,
+                "current_positions_count": current_positions_count,
+                "current_orders_count": current_orders_count,
+                "positions_available": positions_available,
+                "orders_available": orders_available,
+            }
 
     async def get_active_id(self, *, owner_id: int | None = None) -> int | None:
         async with _session() as session:

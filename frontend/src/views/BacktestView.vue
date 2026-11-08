@@ -28,6 +28,7 @@ import {
 } from "../api/backtest";
 import { marketApi, type BarRow } from "../api/market";
 import { strategiesApi, type StrategyBrief, type StrategyDetail } from "../api/strategies";
+import { backtestStatusLabel } from "../lib/status_text";
 import KLineChart from "../components/KLineChart.vue";
 
 const message = useMessage();
@@ -623,7 +624,7 @@ onBeforeUnmount(() => {
                 />
                 <span class="run-id num">{{ item.run_id }}</span>
               </span>
-              <n-tag size="small" :bordered="false" :type="statusType(item.status)">{{ item.status }}</n-tag>
+              <n-tag size="small" :bordered="false" :type="statusType(item.status)">{{ backtestStatusLabel(item.status) }}</n-tag>
             </div>
             <div class="run-meta num">{{ (item.universe || []).join(", ") }} · {{ item.progress }}%</div>
             <div class="run-meta">{{ fmtTime(item.created_at) }}</div>

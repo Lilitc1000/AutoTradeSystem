@@ -3981,7 +3981,8 @@ class TestOrderPermission:
         *,
         instance_id: str,
         owner_id: int | None,
-        mode: str = "SIM",
+        account_id: int | None = None,
+        environment: str | None = None,
     ) -> None:
         async with db.session() as session:
             strategy = models.Strategy(
@@ -4000,7 +4001,9 @@ class TestOrderPermission:
                     owner_id=owner_id,
                     strategy_pk=strategy.id,
                     param_version=1,
-                    mode=mode,
+                    mode="SIM",
+                    account_id=account_id,
+                    execution_environment=environment,
                     status="RUNNING",
                     subscriptions=[{"symbol": "rb", "interval": "15m"}],
                     state={},
@@ -4039,7 +4042,7 @@ class TestOrderPermission:
     ) -> None:
         monkeypatch.setattr(tg_module, "database", db)
         owner_id = await self._seed_user(db, username="disabled", status="disabled")
-        await self._seed_instance(db, instance_id="i1", owner_id=owner_id, mode="SIM")
+        await self._seed_instance(db, instance_id="i1", owner_id=owner_id)
 
         executor = FakeExecutor()
         bus = FakeBus([("trade.order", PAYLOAD)])
@@ -4070,10 +4073,19 @@ class TestOrderPermission:
     ) -> None:
         monkeypatch.setattr(tg_module, "database", db)
         owner_id = await self._seed_user(db, username="sim-owner", live_enabled=False)
-        await self._seed_instance(db, instance_id="i1", owner_id=owner_id, mode="SIM")
+        await self._seed_account(
+            db, account_id=9301, owner_id=owner_id, environment="SIM"
+        )
+        await self._seed_instance(
+            db,
+            instance_id="i1",
+            owner_id=owner_id,
+            account_id=9301,
+            environment="SIM",
+        )
 
         executor = FakeExecutor()
-        bus = FakeBus([("trade.order", PAYLOAD)])
+        bus = FakeBus([("trade.order", {**PAYLOAD, "account_id": 9301})])
         await _consume_orders(
             executor,
             bus,
@@ -4089,10 +4101,19 @@ class TestOrderPermission:
     ) -> None:
         monkeypatch.setattr(tg_module, "database", db)
         owner_id = await self._seed_user(db, username="live-owner", live_enabled=False)
-        await self._seed_instance(db, instance_id="i1", owner_id=owner_id, mode="LIVE")
+        await self._seed_account(
+            db, account_id=9302, owner_id=owner_id, environment="LIVE"
+        )
+        await self._seed_instance(
+            db,
+            instance_id="i1",
+            owner_id=owner_id,
+            account_id=9302,
+            environment="LIVE",
+        )
 
         executor = FakeExecutor()
-        bus = FakeBus([("trade.order", PAYLOAD)])
+        bus = FakeBus([("trade.order", {**PAYLOAD, "account_id": 9302})])
         await _consume_orders(
             executor,
             bus,
@@ -4102,6 +4123,117 @@ class TestOrderPermission:
 
         assert executor.calls == []
         assert "实盘权限已关闭" in str(bus.published[0][1]["msg"])
+
+    async def test_strategy_order_without_account_id_is_rejected(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """INV-16-7：策略单 account_id 为空一律拒绝（不按绑定账号兜底）。"""
+        monkeypatch.setattr(tg_module, "database", db)
+        owner_id = await self._seed_user(db, username="no-account", live_enabled=True)
+        await self._seed_account(db, account_id=9303, owner_id=owner_id, environment="SIM")
+        await self._seed_instance(
+            db, instance_id="i1", owner_id=owner_id, account_id=9303, environment="SIM"
+        )
+        executor = FakeExecutor()
+        bus = FakeBus([("trade.order", {**PAYLOAD, "account_id": None})])
+        await _consume_orders(
+            executor,
+            bus,
+            __import__("logging").getLogger("test"),
+            permission_check=tg_module._order_permission_denied,
+        )
+        assert executor.calls == []
+        assert "缺少交易账号" in str(bus.published[0][1]["msg"])
+
+    async def test_strategy_order_account_must_match_instance_binding(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A1-B16-10：订单账号 ≠ 实例绑定账号 → 拒绝、无占位、risk 事件。"""
+        monkeypatch.setattr(tg_module, "database", db)
+        owner_id = await self._seed_user(db, username="mismatch", live_enabled=True)
+        await self._seed_account(db, account_id=9304, owner_id=owner_id, environment="SIM")
+        await self._seed_account(db, account_id=9305, owner_id=owner_id, environment="SIM")
+        await self._seed_instance(
+            db, instance_id="i1", owner_id=owner_id, account_id=9304, environment="SIM"
+        )
+        executor = FakeExecutor()
+        bus = FakeBus([("trade.order", {**PAYLOAD, "account_id": 9305})])
+        await _consume_orders(
+            executor,
+            bus,
+            __import__("logging").getLogger("test"),
+            permission_check=tg_module._order_permission_denied,
+        )
+        assert executor.calls == []
+        assert "绑定账号不一致" in str(bus.published[0][1]["msg"])
+        async with db.session() as session:
+            risk = (
+                await session.execute(
+                    select(models.RiskEvent).where(
+                        models.RiskEvent.rule == "PERMISSION_REVOKED"
+                    )
+                )
+            ).scalars().one()
+        assert risk.detail["reason_code"] == "PERMISSION_ACCOUNT_BINDING_MISMATCH"
+        assert risk.detail["instance_bound_account_id"] == 9304
+        assert risk.detail["account_id"] == 9305
+
+    async def test_strategy_instance_without_binding_is_rejected(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(tg_module, "database", db)
+        owner_id = await self._seed_user(db, username="unbound", live_enabled=True)
+        await self._seed_instance(db, instance_id="i1", owner_id=owner_id)
+        executor = FakeExecutor()
+        bus = FakeBus([("trade.order", {**PAYLOAD, "account_id": 9306})])
+        await _consume_orders(
+            executor,
+            bus,
+            __import__("logging").getLogger("test"),
+            permission_check=tg_module._order_permission_denied,
+        )
+        assert executor.calls == []
+        assert "缺少启动绑定" in str(bus.published[0][1]["msg"])
+
+    async def test_strategy_bound_account_owner_mismatch_is_rejected(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(tg_module, "database", db)
+        owner_id = await self._seed_user(db, username="bind-owner", live_enabled=True)
+        other_id = await self._seed_user(db, username="other-owner", live_enabled=True)
+        await self._seed_account(db, account_id=9307, owner_id=other_id, environment="SIM")
+        await self._seed_instance(
+            db, instance_id="i1", owner_id=owner_id, account_id=9307, environment="SIM"
+        )
+        executor = FakeExecutor()
+        bus = FakeBus([("trade.order", {**PAYLOAD, "account_id": 9307})])
+        await _consume_orders(
+            executor,
+            bus,
+            __import__("logging").getLogger("test"),
+            permission_check=tg_module._order_permission_denied,
+        )
+        assert executor.calls == []
+        assert "不属于实例归属用户" in str(bus.published[0][1]["msg"])
+
+    async def test_strategy_live_bound_with_live_enabled_is_allowed(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(tg_module, "database", db)
+        owner_id = await self._seed_user(db, username="live-ok", live_enabled=True)
+        await self._seed_account(db, account_id=9308, owner_id=owner_id, environment="LIVE")
+        await self._seed_instance(
+            db, instance_id="i1", owner_id=owner_id, account_id=9308, environment="LIVE"
+        )
+        executor = FakeExecutor()
+        bus = FakeBus([("trade.order", {**PAYLOAD, "account_id": 9308})])
+        await _consume_orders(
+            executor,
+            bus,
+            __import__("logging").getLogger("test"),
+            permission_check=tg_module._order_permission_denied,
+        )
+        assert len(executor.calls) == 1
 
     async def test_manual_order_checks_account_owner(
         self, db: Database, monkeypatch: pytest.MonkeyPatch
@@ -4413,7 +4545,7 @@ class TestOrderPermission:
         self, db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(tg_module, "database", db)
-        await self._seed_instance(db, instance_id="i1", owner_id=None, mode="SIM")
+        await self._seed_instance(db, instance_id="i1", owner_id=None)
 
         executor = FakeExecutor()
         bus = FakeBus([("trade.order", PAYLOAD)])

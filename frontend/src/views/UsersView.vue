@@ -294,7 +294,7 @@ onMounted(refresh);
         <n-select v-model:value="createForm.role" :options="roleOptions" />
         <n-space align="center">
           <n-switch v-model:value="createForm.live_enabled" />
-          <span>创建后允许 LIVE 实例（管理员始终可用）</span>
+          <span>创建后允许启动绑定实盘账号的实例（管理员始终可用）</span>
         </n-space>
         <n-space justify="end">
           <n-button @click="showCreate = false">取消</n-button>
@@ -310,7 +310,7 @@ onMounted(refresh);
         <n-select v-model:value="editForm.status" :options="statusOptions" />
         <n-space align="center">
           <n-switch v-model:value="editForm.live_enabled" />
-          <span>允许 LIVE 实例</span>
+          <span>允许启动绑定实盘账号的实例</span>
         </n-space>
         <n-space justify="end">
           <n-button @click="showEdit = false">取消</n-button>

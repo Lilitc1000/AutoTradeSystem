@@ -27,19 +27,24 @@ from ..infrastructure.persistence.models import (
     StrategyLog,
     StrategyVersion,
     Trade,
+    TradeAccount,
     WebUser,
 )
-from .pending_signal_service import CANCEL_INSTANCE_STOPPED, cancel_pending_for_instance
+from .account_environment import effective_environment, environment_warning
+from .pending_signal_service import (
+    CANCEL_INSTANCE_STOPPED,
+    cancel_pending_for_instance_in_session,
+)
 from .projections import project_trades
 from .quota_service import (
     ensure_instance_create,
+    ensure_instance_start,
     ensure_strategy_create,
     ensure_version_create,
 )
 
 ACTIVE_STATUSES = ("STARTING", "RECOVERING", "RUNNING")
-# B-015：用户实例只允许 SIM/LIVE；BACKTEST 仅回测内部使用，不写用户实例。
-VALID_MODES = ("SIM", "LIVE")
+NO_ACTIVE_ACCOUNT_MESSAGE = "请先创建并激活交易账号"
 logger = logging.getLogger(__name__)
 # F-87：权限撤销留痕（audit_log.action / risk_events.rule 共用的风险规则名）。
 PERMISSION_REVOKED_RULE = "PERMISSION_REVOKED"
@@ -220,17 +225,17 @@ async def create_instance(
     *,
     version: int,
     subscriptions: list[Any],
-    mode: str = "SIM",
     capital_slice: Decimal = Decimal("1000000"),
     params: dict[str, Any] | None = None,
     owner_id: int | None = None,
     is_admin: bool = True,
-    live_enabled: bool = True,
 ) -> dict[str, Any]:
-    """创建 STOPPED 实例；启动由 start_instance 显式触发。"""
-    mode = mode.upper()
-    if mode not in VALID_MODES:
-        raise ValidationError(f"mode 必须是 {VALID_MODES}")
+    """创建 STOPPED 实例；启动由 start_instance 绑定账号后显式触发。
+
+    B-016/D-16-3=A：创建时不查账号、不选模式，允许先配置后开账号；实例
+    ``account_id/execution_environment/bound_at`` 均为 NULL，``mode`` 写 SIM
+    legacy 占位（不参与任何判定）。
+    """
     if capital_slice <= 0:
         raise ValidationError("资金切片必须为正")
     subs = parse_subscriptions(subscriptions)
@@ -242,9 +247,8 @@ async def create_instance(
             await ensure_instance_create(
                 session,
                 strategy.owner_id,
-                mode=mode,
-                symbols=len(subs),
-                live_enabled=live_enabled,
+                # 配额按去重品种计数：同品种多周期只占一个品种额度。
+                symbols=len(universe),
             )
         strategy_version = (
             await session.execute(
@@ -263,7 +267,7 @@ async def create_instance(
             strategy_pk=strategy.id,
             strategy_version_pk=strategy_version.id,
             param_version=version,
-            mode=mode,
+            mode="SIM",  # legacy 占位：执行环境由 start_instance 绑定账号决定。
             status="STOPPED",
             subscriptions=subs,
             state={},
@@ -293,30 +297,118 @@ async def start_instance(
     actor_id: int | None = None,
     actor_name: str = "system",
     is_admin: bool = True,
-    live_enabled: bool = True,
 ) -> dict[str, Any]:
-    """置为 STARTING；实际执行由 supervisor 在 bwrap 沙箱内启动。
+    """启动并绑定实例 owner 当前 active 交易账号（B-016 唯一绑定点）。
 
-    F-87 / D-87-5：启动与权限撤销的并发以 ``web_users`` 行锁串行化——
-    这里对 owner 行取 ``FOR SHARE``，用户更新事务对同一行取 ``FOR UPDATE``。
-    撤销先提交时本事务读到 disabled 并拒绝；启动先提交时撤销事务随后
-    仍能看到 STARTING 实例并把它停掉（INV-87-1/2/7）。
+    - 已 STARTING/RECOVERING/RUNNING 的实例重复 start 幂等返回，不改绑定；
+    - 无 active 账号同步拒绝（实例保持 STOPPED，不写 STARTING），写
+      ``strategy.start_rejected`` 审计；
+    - 环境由 ``effective_environment(bound_account.environment)`` 推导并写快照，
+      LIVE 且非管理员要求 owner ``live_enabled=true``；
+    - 实盘配额按“绑定 LIVE 账号的活动实例数”在启动时校验（D-16-8）。
+
+    F-87 / D-87-5：对 owner 行取 ``FOR SHARE``，与用户禁用/撤销的
+    ``FOR UPDATE`` 串行；``web_users`` 行锁与 per-user 配额 advisory lock
+    共同防止并发 start 突破配额。
     """
     async with database.session() as session:
-        instance = await _get_instance_row(session, instance_id)
+        instance = await _get_instance_row(session, instance_id, for_update=True)
         _ensure_access(instance.owner_id, actor_id, is_admin)
+        if instance.status in ACTIVE_STATUSES:
+            # INV-16-3：重复 start 幂等，绑定保持不变。
+            return _instance_brief(instance)
         owner = await _lock_active_owner(session, instance.owner_id, instance_id=instance_id)
-        if instance.mode == "LIVE" and (
-            not live_enabled or not bool(owner.live_enabled)
-        ):
-            raise ValidationError("未开通实盘权限，不能启动 LIVE 实例；请联系管理员")
+        account = await _get_active_account(session, instance.owner_id)
+        if account is None:
+            await record_audit(
+                "strategy.start_rejected",
+                actor_name,
+                {
+                    "instance_id": instance_id,
+                    "owner_id": instance.owner_id,
+                    "reason_code": "NO_ACTIVE_ACCOUNT",
+                    "reason": NO_ACTIVE_ACCOUNT_MESSAGE,
+                },
+            )
+            raise ValidationError(NO_ACTIVE_ACCOUNT_MESSAGE)
+        environment = effective_environment(account.environment)
+        if environment == "LIVE" and not is_admin and not bool(owner.live_enabled):
+            await record_audit(
+                "strategy.start_rejected",
+                actor_name,
+                {
+                    "instance_id": instance_id,
+                    "owner_id": instance.owner_id,
+                    "account_id": int(account.id),
+                    "reason_code": "LIVE_DISABLED",
+                    "reason": PERMISSION_LIVE_DISABLED,
+                    "environment": environment,
+                },
+            )
+            raise ValidationError("实盘权限已关闭，不能启动绑定实盘账号的实例；请联系管理员")
+        if instance.owner_id is not None and not is_admin:
+            try:
+                await ensure_instance_start(
+                    session, instance.owner_id, environment=environment
+                )
+            except ValidationError as exc:
+                await record_audit(
+                    "strategy.start_rejected",
+                    actor_name,
+                    {
+                        "instance_id": instance_id,
+                        "owner_id": instance.owner_id,
+                        "account_id": int(account.id),
+                        "reason_code": "QUOTA_EXCEEDED",
+                        "reason": str(exc),
+                        "environment": environment,
+                    },
+                )
+                raise
+        old_account_id = instance.account_id
+        now = datetime.now(UTC)
+        instance.account_id = int(account.id)
+        instance.execution_environment = environment
+        instance.bound_at = now
         instance.status = "STARTING"
         instance.last_error = None
-        instance.updated_at = datetime.now(UTC)
-        await record_audit(
-            "strategy.start", actor_name, {"instance_id": instance_id, "mode": instance.mode}
+        instance.updated_at = now
+        session.add(
+            AuditLog(
+                action="strategy.start",
+                actor=actor_name,
+                detail={
+                    "instance_id": instance_id,
+                    "owner_id": instance.owner_id,
+                    "account_id": int(account.id),
+                    "environment": environment,
+                    "old_account_id": old_account_id,
+                    "account_environment": account.environment,
+                    "environment_warning": environment_warning(
+                        account.environment, account.broker_id
+                    ),
+                },
+            )
         )
+        await session.flush()
         return _instance_brief(instance)
+
+
+async def _get_active_account(
+    session: AsyncSession, owner_id: int | None
+) -> TradeAccount | None:
+    """事务内读取 owner 当前 active 账号（与 start 绑定同事务，避免竞态）。"""
+    if owner_id is None:
+        return None
+    row = (
+        await session.execute(
+            select(TradeAccount)
+            .where(TradeAccount.owner_id == owner_id, TradeAccount.is_active.is_(True))
+            .order_by(TradeAccount.id)
+            .limit(1)
+        )
+    ).scalars().first()
+    return cast(TradeAccount | None, row)
 
 
 async def _lock_active_owner(
@@ -335,7 +427,6 @@ async def _lock_active_owner(
     return cast(WebUser, owner)
 
 
-
 async def stop_instance(
     instance_id: str,
     *,
@@ -343,19 +434,26 @@ async def stop_instance(
     actor_name: str = "system",
     is_admin: bool = True,
 ) -> dict[str, Any]:
+    """主动停止：状态与 ACTIVE PENDING 取消在同一事务内提交（INV-16-9）。"""
     async with database.session() as session:
-        instance = await _get_instance_row(session, instance_id)
+        instance = await _get_instance_row(session, instance_id, for_update=True)
         _ensure_access(instance.owner_id, actor_id, is_admin)
         instance.status = "STOPPED"
         instance.updated_at = datetime.now(UTC)
-        await record_audit("strategy.stop", actor_name, {"instance_id": instance_id})
-        brief = _instance_brief(instance)
-    # F-82 A1-6c / INV-82-12：主动停止必须取消该实例 ACTIVE PENDING，
-    # 否则重新 start 后旧意图会在无用户授权的情况下被恢复执行。
-    await cancel_pending_for_instance(
-        instance_id, reason=CANCEL_INSTANCE_STOPPED, actor=actor_name
-    )
-    return brief
+        # F-82 A1-6c / INV-82-12 / INV-16-9：主动停止必须取消该实例 ACTIVE
+        # PENDING（含 EXECUTING），否则重新 start 后旧意图会被恢复执行。
+        await cancel_pending_for_instance_in_session(
+            session, instance_id, reason=CANCEL_INSTANCE_STOPPED, actor=actor_name
+        )
+        session.add(
+            AuditLog(
+                action="strategy.stop",
+                actor=actor_name,
+                detail={"instance_id": instance_id, "source": "user"},
+            )
+        )
+        await session.flush()
+        return _instance_brief(instance)
 
 
 async def stop_instances_by_owner(
@@ -412,9 +510,27 @@ async def _stop_instances_by_owner(
     stmt = select(StrategyInstance).where(
         owner_filter, StrategyInstance.status.in_(ACTIVE_STATUSES)
     )
+    rows = list((await session.execute(stmt.with_for_update())).scalars().all())
     if live_only:
-        stmt = stmt.where(StrategyInstance.mode == "LIVE")
-    rows = (await session.execute(stmt.with_for_update())).scalars().all()
+        # B-016：按绑定账号 effective_environment 判定；无绑定/账号缺失按
+        # LIVE fail-closed。行锁已覆盖同 owner 全部活动实例，避免 join 锁歧义。
+        envs: dict[int, str | None] = {}
+        account_ids = {int(row.account_id) for row in rows if row.account_id is not None}
+        if account_ids:
+            env_rows = (
+                await session.execute(
+                    select(TradeAccount.id, TradeAccount.environment).where(
+                        TradeAccount.id.in_(account_ids)
+                    )
+                )
+            ).all()
+            envs = {int(account_id): environment for account_id, environment in env_rows}
+        rows = [
+            row
+            for row in rows
+            if effective_environment(envs.get(int(row.account_id)) if row.account_id else None)
+            == "LIVE"
+        ]
     if not rows:
         return []
 
@@ -425,6 +541,20 @@ async def _stop_instances_by_owner(
         row.last_error = last_error
         row.updated_at = now
     await session.flush()
+
+    # INV-16-9：停止必须取消 ACTIVE PENDING。单实例失败用 savepoint 隔离，
+    # 不得回滚“已停止”这一安全结果（INV-87-5）。
+    for instance_id in instance_ids:
+        try:
+            async with session.begin_nested():
+                await cancel_pending_for_instance_in_session(
+                    session,
+                    instance_id,
+                    reason=reason,
+                    actor=actor,
+                )
+        except Exception as exc:  # noqa: BLE001 - 停止已生效，PENDING 交巡检兜底
+            logger.error("停止实例 %s 后取消 PENDING 失败（巡检兜底）：%s", instance_id, exc)
 
     detail = {
         "target_user_id": owner_id,
@@ -467,18 +597,22 @@ async def list_permission_revoked_owners() -> list[dict[str, Any]]:
     返回按 owner 去重的 ``{owner_id, reason, live_only}``：
     - owner 缺失/用户不存在 → 全停；
     - 用户 disabled → 全停（含 SIM/LIVE，D-87-1）；
-    - 用户 active 但 LIVE 实例 live_enabled=false → 只停 LIVE（D-87-2）。
+    - 用户 active 但绑定 LIVE（或无绑定/账号缺失，fail-closed）
+      ``live_enabled=false`` → 只停 LIVE（D-87-2 / INV-16-5）。
     """
     async with database.session() as session:
         rows = (
             await session.execute(
                 select(
                     StrategyInstance.owner_id,
-                    StrategyInstance.mode,
+                    TradeAccount.environment.label("account_environment"),
                     WebUser.status.label("user_status"),
                     WebUser.live_enabled.label("live_enabled"),
                 )
                 .outerjoin(WebUser, WebUser.id == StrategyInstance.owner_id)
+                .outerjoin(
+                    TradeAccount, TradeAccount.id == StrategyInstance.account_id
+                )
                 .where(StrategyInstance.status.in_(ACTIVE_STATUSES))
             )
         ).all()
@@ -500,7 +634,10 @@ async def list_permission_revoked_owners() -> list[dict[str, Any]]:
                 "live_only": False,
             }
             continue
-        if str(row.mode).upper() == "LIVE" and not bool(row.live_enabled):
+        if (
+            effective_environment(row.account_environment) == "LIVE"
+            and not bool(row.live_enabled)
+        ):
             grouped.setdefault(
                 owner_id,
                 {
@@ -674,12 +811,13 @@ async def set_instance_status(instance_id: str, status: str, error: str | None =
         instance.status = status
         instance.last_error = error
         instance.updated_at = datetime.now(UTC)
-    # F-82 A1-6c / INV-82-12：任何 STOPPED 终态（账号切换/无激活账号/日切
-    # 歧义）统一取消 ACTIVE PENDING；RECOVERING 不取消（崩溃恢复保留意图）。
-    if status.upper() == "STOPPED":
-        await cancel_pending_for_instance(
-            instance_id, reason=CANCEL_INSTANCE_STOPPED, actor="system"
-        )
+        # F-82 A1-6c / INV-82-12 / INV-16-9：任何 STOPPED 终态（账号切换/
+        # 无激活账号/日切歧义）统一取消 ACTIVE PENDING；RECOVERING 不取消
+        # （崩溃恢复保留意图）。
+        if status.upper() == "STOPPED":
+            await cancel_pending_for_instance_in_session(
+                session, instance_id, reason=CANCEL_INSTANCE_STOPPED, actor="system"
+            )
 
 
 async def log_message(
@@ -740,12 +878,15 @@ async def _get_strategy_row(session: Any, strategy_id: str) -> Strategy:
     return cast(Strategy, row)
 
 
-async def _get_instance_row(session: Any, instance_id: str) -> StrategyInstance:
-    row = (
-        await session.execute(
-            select(StrategyInstance).where(StrategyInstance.instance_id == instance_id)
-        )
-    ).scalar_one_or_none()
+async def _get_instance_row(
+    session: Any, instance_id: str, *, for_update: bool = False
+) -> StrategyInstance:
+    stmt = select(StrategyInstance).where(
+        StrategyInstance.instance_id == instance_id
+    )
+    if for_update:
+        stmt = stmt.with_for_update()
+    row = (await session.execute(stmt)).scalar_one_or_none()
     if row is None:
         raise ValidationError(f"策略实例 {instance_id} 不存在")
     return cast(StrategyInstance, row)
@@ -800,7 +941,10 @@ def _instance_brief(row: StrategyInstance) -> dict[str, Any]:
         "strategy_pk": row.strategy_pk,
         "strategy_version_pk": row.strategy_version_pk,
         "param_version": row.param_version,
-        "mode": row.mode,
+        "mode": row.mode,  # legacy：仅展示，不参与执行/权限判定。
+        "account_id": row.account_id,
+        "execution_environment": row.execution_environment,
+        "bound_at": row.bound_at.isoformat() if row.bound_at else None,
         "status": row.status,
         "subscriptions": row.subscriptions,
         "capital_slice": _fmt_decimal(row.capital_slice),
@@ -838,7 +982,6 @@ __all__ = [
     "PERMISSION_REVOKED_RULE",
     "PERMISSION_USER_DELETED",
     "PERMISSION_USER_DISABLED",
-    "VALID_MODES",
     "add_version",
     "create_instance",
     "create_strategy",

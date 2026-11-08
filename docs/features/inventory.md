@@ -276,6 +276,32 @@
 4. 上述拒绝/放行均落审计；账号模式识别对未知/歧义前置 fail-closed（按实盘处理）。
 5. 账号模式设计落地后，由 architect/backend 实现，test 按 B-011/B-014 复验。
 
+#### 8.3.1 账号 `environment` 创建后不可变与误标纠正（2026-11-08 用户决策）
+
+> 与 D-87-7..12 / B-014 同时生效；本条取代 D-87-10=A 中“owner 与 admin 均可编辑 `environment`”的旧口径：
+> **owner 只在创建时选择环境，创建后任何用户都不得通过普通编辑修改 `environment`**；
+> 误标仅允许 admin 在账号无任何绑定实例时纠正并审计。设计页 §2A 的编辑口径待 architect 按本条修订。
+
+**规则**
+
+1. **创建时确定**：`environment` 只在账号创建时由 owner/admin 选择（`LIVE`/`SIM`；省略按 `UNKNOWN`，出口按 `LIVE` fail-closed，沿用 D-87-8=A）。创建后该值即为账号的稳定属性。
+2. **创建后不可变**：任何普通 PATCH/编辑（含 owner、admin 的常规编辑）都不接受 `environment` 字段变更；请求被拒（可读原因，建议 4xx），数据库值不变、不产生“变更成功”审计。
+3. **owner 不可自行改环境**：owner 只能在创建时选择；对已建账号的编辑表单中 `environment` **只读**，无修改入口。
+4. **误标纠正（唯一例外）**：仅 **admin** 可纠正，且必须同时满足：
+   - 账号**没有任何绑定实例**——即 `strategy_instances.account_id` 中不存在引用该账号的记录（无论实例状态，含 STOPPED/历史实例）；
+   - 纠正动作必须**写审计** `account.environment_changed`，至少含 actor、account_id、owner_id、old/new、纠正原因、时间；
+   - 有绑定实例时一律拒绝，提示需先解除绑定（停止/删除相关实例）后由 admin 纠正，不得连带修改实例。
+5. **与实例的隔离**：账号被任一实例绑定后即不可纠正环境，因此不存在“运行中实例因环境编辑发生 SIM→LIVE”的路径（呼应 §8.6 / B-016）。实例执行环境仍按绑定账号 `effective_environment` 实时计算，不信任客户端提交值。
+6. **UI**：账号编辑页 `environment` 只读展示；admin 仅在账号无绑定实例时可见“纠正环境”入口，需二次确认并填写原因；owner 无此入口；有绑定时入口禁用并说明原因。
+
+**验收标准**
+
+1. **owner PATCH 拒绝**：owner 对自有账号 `PATCH /api/accounts/{account_id}` 提交 `environment` → 4xx、可读原因；DB `trade_accounts.environment` 与请求前一致；无 `account.environment_changed` 审计。验收：定向 pytest + API 断言 + DB 查询。
+2. **admin 有绑定拒绝**：admin 对已被任一 `strategy_instances.account_id` 引用的账号提交 `environment` 变更 → 4xx、提示需先解除绑定；DB 不变；实例 `account_id`/`execution_environment` 不变。验收：pytest + DB 断言。
+3. **无绑定 admin 成功 + 审计**：admin 对无任何绑定实例的账号提交 `environment` 变更 → 2xx；DB 更新；`audit_log.action='account.environment_changed'` 含 actor/account_id/owner_id/old/new/原因。验收：pytest + `SELECT action,detail FROM audit_log ...`。
+4. **UI 只读 / 纠正入口**：owner 编辑表单 `environment` 只读且无纠正入口；admin 在无绑定实例账号上可见纠正入口（二次确认+原因必填），有绑定时禁用并提示。验收：`npx vue-tsc -b` + 页面 E2E + 截图。
+5. **回归（实例保护）**：对绑定中实例的账号尝试任何环境变更均被拒；该实例运行期 `execution_environment` 不因环境编辑改变（无 SIM→LIVE）。验收：pytest + E2E；与 B-016 验收联合复验。
+
 ### 8.4 F-88/F-89：真实行情验证最后执行（用户已定优先级）
 
 - **优先级**：低于当前所有运行态验收；代码与单测已通过，active 状态 `DEFERRED(真实行情,最后)`。
@@ -310,6 +336,7 @@
 6. **停止与 PENDING**：停止实例时一并取消该实例的 PENDING。PENDING 是“待执行信号”，不是挂单，不得与挂单列表/撤单语义混淆。
 7. **术语**：用户可见的 PENDING 统一显示“待执行信号”；SHADOW 用户入口删除（新建策略/实例不再出现）；内部回测模式命名为 **BACKTEST**（保留 BacktestBroker）；旧 `ShadowEngine` / `run_shadow` CLI 删除。历史 SHADOW 实例迁移为 `SIM` legacy、可绑定账号启动（D-16-1=A）；回测任务状态的用户文案为“排队中”（D-16-2=A），与策略“待执行信号”区分。
 8. **无账号**：无激活交易账号时**允许创建策略实例**（创建后为 `STOPPED`，可用于回测/配置），但**不能启动**——启动请求被拒并提示“请先创建并激活交易账号”；回测与配置不受账号限制（D-16-3=A）。
+9. **账号环境不可变（与 §8.3.1 同源）**：账号 `environment` 在创建时确定，创建后不可修改；owner 只能在创建时选择，不能自行改环境。误标仅允许 admin 在账号**无任何绑定实例**（`strategy_instances.account_id` 无引用）时纠正并写审计。因此已绑定实例的账号不能被改环境，**绑定实例不会因环境编辑产生运行中 SIM→LIVE**；如确需纠正，须先解除全部实例绑定（停止/删除实例）后由 admin 操作。实例执行环境始终按绑定账号 `effective_environment` 实时计算，不信任快照/客户端值。
 
 **验收标准**
 
@@ -324,6 +351,7 @@
 9. **术语中文化**：策略/信号相关页面无用户可见的 PENDING 英文，统一“待执行信号”；不出现 SHADOW 入口。验收：页面 E2E + 截图。
 10. **内部模式收敛**：代码中无 `run_shadow` CLI 与 `ShadowEngine` 生产引用（历史迁移说明除外）；回测内部模式为 BACKTEST 且 BacktestBroker 保留；后端 pytest 通过。
 11. **跨账号 state 与删除账号（D-16-6=A / D-16-9=A）**：切换账号后重启实例保留 `state` 并在 UI/`last_error` 提示，不自动重置；删除仍被实例绑定的 active 账号 → 要求先停止实例，否则拒绝。验收：pytest + DB 断言。
+12. **账号环境不可变保护实例（§8.3.1）**：已绑定实例（`strategy_instances.account_id` 引用）的账号禁止任何环境变更（含 admin 纠正），请求 4xx 且 DB 不变；运行中实例 `execution_environment` 不因环境编辑改变，无 SIM→LIVE 路径；无绑定账号的 admin 纠正成功且落 `account.environment_changed` 审计。验收：pytest + DB 断言 + E2E；与 §8.3.1 验收合并执行。
 
 **非目标**
 
@@ -331,11 +359,12 @@
 - 不把回测绑定交易账号，不改回测归属/流程；不删除 BacktestBroker。
 - 不改 PENDING 的创建/执行/跳空语义（§8.1）与手动单 `live_enabled` 语义（§8.3）。
 - 不做策略实例自动切换账号后的自动重启（是否自动重启见待确认）。
+- 不做“改环境后自动迁移/重启实例”的能力：环境纠正只在无绑定实例时发生，不触碰任何实例。
 
 **依赖与状态**
 
 - 需求已冻结；实现依赖 architect 决定：实例与账号绑定的持久化模型（`mode` 列去留/历史实例兼容）、账号环境识别规则、切换与停止的事务顺序、旧账号持仓/挂单提示的数据来源。
-- 任务拆分：`backlog.md` B-015（移除 SHADOW / BACKTEST 改名 / 删除影子引擎）、B-016（绑定 active 账号 / 受控切换 / PENDING 中文化 / 无账号创建与启动语义）。
+- 任务拆分：`backlog.md` B-014（提交账号环境字段/识别规则 + environment 不可变与无绑定纠正，见 §8.3.1）、B-015（移除 SHADOW / BACKTEST 改名 / 删除影子引擎）、B-016（绑定 active 账号 / 受控切换 / PENDING 中文化 / 无账号创建与启动语义 / 绑定实例的环境保护）。
 - 当前现状（2026-11-08 代码事实，供实现参考）：策略/版本/回测已有 `owner_id`；实例表有 `mode`（默认 SHADOW）无持久 `account_id`；前端策略实例表单可选 SHADOW/SIM/LIVE 且默认 SHADOW；停止实例已取消 PENDING；切换 active 账号已取消旧账号 PENDING，但未阻止运行中实例切换。
 
 **待确认**

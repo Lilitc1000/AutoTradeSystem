@@ -316,7 +316,8 @@ async def test_run_instance_injects_pending_and_gap_limits(
         return {
             "instance_id": instance_id,
             "owner_id": 1,
-            "mode": "SIM",
+            "account_id": 101,
+            "execution_environment": "SIM",
             "status": "STARTING",
             "subscriptions": [{"symbol": "rb", "interval": "15m"}],
             "strategy_version_pk": 7,

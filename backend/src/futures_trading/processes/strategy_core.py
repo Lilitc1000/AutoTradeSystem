@@ -65,7 +65,7 @@ PENDING_MAINTENANCE_INTERVAL_SECONDS = 30.0
 
 
 class NoActiveAccountError(RuntimeError):
-    """用户实例（SIM/LIVE）启动时没有激活交易账号（fail-closed：拒绝启动）。"""
+    """用户实例没有启动绑定账号（fail-closed：拒绝启动，不查/不猜当前 active）。"""
 
 
 class AccountBindingChanged(RuntimeError):
@@ -87,24 +87,19 @@ class AccountBindingChanged(RuntimeError):
 
 
 async def resolve_runtime_account(
-    *, instance_id: str, owner_id: int | None, mode: str
+    *, instance_id: str, bound_account_id: int | None
 ) -> int:
-    """启动时解析一次实例运行期账号（P0）。
+    """启动时读取实例持久绑定账号（B-016：不再重新解析 owner 当前 active）。
 
-    - 用户实例（SIM/LIVE）必须有激活账号，否则抛 NoActiveAccountError（拒绝启动）；
-    - BACKTEST 属于内部回测，不会写入用户实例，也不会进入 supervisor；
-    - 返回的账号写入运行期状态，运行中不再每批重新解析。
+    绑定由 ``start_instance`` 事务写入；supervisor 只读取该绑定。为 NULL
+    说明历史/异常数据，按 fail-closed 抛 ``NoActiveAccountError`` 并停止实例。
     """
-    account_id = (
-        await AccountService().get_active_id(owner_id=int(owner_id))
-        if owner_id is not None
-        else None
-    )
-    if account_id is None:
+    if bound_account_id is None:
         raise NoActiveAccountError(
-            f"策略实例 {instance_id} 所属用户没有激活交易账号，拒绝启动 {mode} 实例"
+            f"策略实例 {instance_id} 缺少启动绑定的交易账号，拒绝启动；"
+            "请先停止后在网页重新启动以绑定当前激活账号"
         )
-    return int(account_id)
+    return int(bound_account_id)
 
 
 async def ensure_runtime_account(
@@ -316,27 +311,34 @@ class StrategySupervisor(ProcessBase):
         status = str(payload.get("status", "STOPPED"))
         if status not in {"STARTING", "RECOVERING", "RUNNING"}:
             return
-        mode = str(payload.get("mode", "SIM"))
-        if mode.upper() not in {"SIM", "LIVE"}:
-            # B-015：BACKTEST 仅回测内部使用，不写入用户实例；异常数据 fail-closed。
+        # B-016：执行环境只读启动时快照（由绑定账号 effective_environment 推导），
+        # 不读 legacy ``mode``；缺失/非法 fail-closed，不启动沙箱。
+        environment = str(payload.get("execution_environment") or "").upper()
+        owner_id = payload.get("owner_id")
+        bound_account_id = payload.get("account_id")
+        if environment not in {"SIM", "LIVE"}:
             message = (
-                f"策略实例 {instance_id} 的运行模式 {mode} 不允许由 supervisor 启动"
-                "（仅 SIM/LIVE）"
+                f"策略实例 {instance_id} 缺少合法执行环境（{payload.get('execution_environment')!r}），"
+                "拒绝启动；请先停止后在网页重新启动以绑定当前激活账号"
             )
             self.logger.error(message)
             await log_message(instance_id, message, "ERROR")
             await record_audit(
-                "strategy.unsupported_mode",
+                "strategy.unsupported_environment",
                 "system",
-                {"instance_id": instance_id, "owner_id": payload.get("owner_id"), "mode": mode},
+                {
+                    "instance_id": instance_id,
+                    "owner_id": owner_id,
+                    "account_id": bound_account_id,
+                    "execution_environment": payload.get("execution_environment"),
+                },
             )
             await set_instance_status(instance_id, "STOPPED", message)
             return
-        owner_id = payload.get("owner_id")
-        # P0：启动时解析一次账号并写运行期状态；运行中不再每批 get_active_id。
+        # P0：启动时读取一次持久绑定并写入运行期状态；运行中不再每批解析 active。
         try:
             runtime_account_id = await resolve_runtime_account(
-                instance_id=instance_id, owner_id=owner_id, mode=mode
+                instance_id=instance_id, bound_account_id=bound_account_id
             )
         except NoActiveAccountError as exc:
             self.logger.error("%s", exc)
@@ -344,7 +346,12 @@ class StrategySupervisor(ProcessBase):
             await record_audit(
                 "strategy.no_active_account",
                 "system",
-                {"instance_id": instance_id, "owner_id": owner_id, "mode": mode},
+                {
+                    "instance_id": instance_id,
+                    "owner_id": owner_id,
+                    "account_id": bound_account_id,
+                    "environment": environment,
+                },
             )
             await set_instance_status(instance_id, "STOPPED", str(exc))
             return
@@ -397,7 +404,7 @@ class StrategySupervisor(ProcessBase):
                     "strategy_code": str(payload.get("code", "")),
                     "params": dict(payload.get("params") or {}),
                     "subscriptions": list(payload.get("subscriptions") or []),
-                    "mode": str(payload.get("mode", "SIM")),
+                    "mode": environment,
                     "capital_slice": str(payload.get("capital_slice", "1000000")),
                     "slice_peak": str(payload.get("slice_peak", "1000000")),
                     "daily_pnl": str(payload.get("daily_pnl", "0")),

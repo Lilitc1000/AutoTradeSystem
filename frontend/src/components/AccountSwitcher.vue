@@ -34,7 +34,14 @@ async function onSwitch(id: number) {
     window.dispatchEvent(new Event("trade-account-changed"));
     message.success("已切换激活交易账号（交易网关将自动重连）");
   } catch (e) {
-    message.error(e instanceof Error ? e.message : String(e));
+    const text = e instanceof Error ? e.message : String(e);
+    // B-016：默认 activate 在有活动实例时 409；文案已由 API 层取出，
+    // 这里补一句下一步动作，避免用户只看到“被拒绝”。
+    message.error(
+      text.includes("策略实例")
+        ? `${text}；请到“交易账号”页停止实例后切换`
+        : text,
+    );
     // 切换失败：重新加载账号列表，并让页面恢复原账号数据。
     await store.load();
     window.dispatchEvent(new Event("trade-account-changed"));

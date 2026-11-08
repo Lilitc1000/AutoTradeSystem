@@ -463,7 +463,8 @@ async def _seed_instance(
     *,
     instance_id: str = "si-pending",
     owner_id: int | None = None,
-    mode: str = "SIM",
+    account_id: int | None = None,
+    environment: str | None = None,
     status: str = "RUNNING",
 ) -> None:
     """建最小 Strategy + StrategyInstance（PENDING 外键/巡检 join 需要）。"""
@@ -495,7 +496,9 @@ async def _seed_instance(
                 owner_id=owner_id,
                 strategy_pk=strategy.id,
                 param_version=1,
-                mode=mode,
+                mode="SIM",
+                account_id=account_id,
+                execution_environment=environment,
                 status=status,
                 subscriptions=[{"symbol": "rb", "interval": "15m"}],
                 capital_slice=Decimal("1000000"),
@@ -504,14 +507,22 @@ async def _seed_instance(
         )
 
 
-async def _seed_account(db, account_id: int, *, is_active: bool) -> None:
+async def _seed_account(
+    db,
+    account_id: int,
+    *,
+    is_active: bool,
+    environment: str = "SIM",
+    owner_id: int | None = None,
+) -> None:
     async with db.session() as session:
         session.add(
             models.TradeAccount(
                 id=account_id,
-                owner_id=None,
+                owner_id=owner_id,
                 name=f"acct-{account_id}",
                 broker_id="9999",
+                environment=environment,
                 user_id=f"u-{account_id}",
                 encrypted_password="x",
                 md_front="tcp://md",
@@ -849,8 +860,8 @@ class TestCancel:
 
         monkeypatch.setattr(pending_signal_service, "database", db)
         monkeypatch.setattr(user_service, "database", db)
-        await _seed_instance(db, instance_id="si-live", owner_id=7, mode="LIVE")
-        await _seed_instance(db, instance_id="si-sim", owner_id=7, mode="SIM")
+        await _seed_instance(db, instance_id="si-live", owner_id=7)
+        await _seed_instance(db, instance_id="si-sim", owner_id=7)
         for instance_id, signal_id in (("si-live", "sig-live"), ("si-sim", "sig-sim")):
             await pending_signal_service.create_pending(
                 instance_id=instance_id,
@@ -868,14 +879,30 @@ class TestCancel:
 
         monkeypatch.setattr(pending_signal_service, "database", db)
         monkeypatch.setattr(user_service, "database", db)
-        await _seed_account(db, 101, is_active=True)
-        await _seed_instance(db, instance_id="si-live", owner_id=8, mode="LIVE")
-        await _seed_instance(db, instance_id="si-sim", owner_id=8, mode="SIM")
-        for instance_id, signal_id in (("si-live", "sig-live"), ("si-sim", "sig-sim")):
+        await _seed_account(db, 101, is_active=True, environment="LIVE")
+        await _seed_account(db, 102, is_active=True, environment="SIM")
+        await _seed_instance(
+            db,
+            instance_id="si-live",
+            owner_id=8,
+            account_id=101,
+            environment="LIVE",
+        )
+        await _seed_instance(
+            db,
+            instance_id="si-sim",
+            owner_id=8,
+            account_id=102,
+            environment="SIM",
+        )
+        for instance_id, account_id, signal_id in (
+            ("si-live", 101, "sig-live"),
+            ("si-sim", 102, "sig-sim"),
+        ):
             await pending_signal_service.create_pending(
                 instance_id=instance_id,
                 owner_id=8,
-                account_id=101,
+                account_id=account_id,
                 strategy_version_pk=None,
                 snapshot=_snapshot(signal_id),
             )
@@ -973,7 +1000,7 @@ class TestInactiveSweep:
     async def test_healthy_pending_is_kept(self, db, monkeypatch) -> None:
         monkeypatch.setattr(pending_signal_service, "database", db)
         await _seed_account(db, 101, is_active=True)
-        await _seed_instance(db)
+        await _seed_instance(db, account_id=101, environment="SIM")
         await pending_signal_service.create_pending(
             instance_id="si-pending",
             owner_id=None,

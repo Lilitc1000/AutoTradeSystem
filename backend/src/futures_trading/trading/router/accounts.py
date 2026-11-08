@@ -12,7 +12,12 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.exc import IntegrityError
 
-from ..application.account_service import AccountService
+from ...common.errors import ValidationError
+from ..application.account_service import (
+    AccountEnvironmentLockedError,
+    AccountService,
+    ActiveInstancesRunningError,
+)
 from ..infrastructure.messaging.bus import MessageBus
 from .auth import CurrentUser
 
@@ -50,10 +55,29 @@ class AccountIn(BaseModel):
         return _normalize_choice(value)
 
 
+class ActivateIn(BaseModel):
+    # B-016：默认拒绝切换（有活动实例时 409）；显式 true 才“停实例→切 active”。
+    stop_instances: bool = Field(
+        default=False, description="有活动策略实例时是否先停止并取消待执行信号"
+    )
+
+
+class EnvironmentCorrectIn(BaseModel):
+    environment: _EnvironmentChoice = Field(description="纠正后的账号环境：LIVE/SIM")
+
+    @field_validator("environment", mode="before")
+    @classmethod
+    def _normalize_environment(cls, value: Any) -> Any:
+        return _normalize_choice(value)
+
+
 class AccountPatch(BaseModel):
     name: str | None = None
     broker_id: str | None = None
-    environment: _EnvironmentChoice | None = None
+    # 保留字段仅用于识别旧客户端并给出明确拒绝；普通 PATCH 不允许修改环境。
+    environment: _EnvironmentChoice | None = Field(
+        default=None, description="不可通过普通编辑修改；请使用管理员环境纠正接口"
+    )
     user_id: str | None = None
     password: str | None = None
     auth_code: str | None = None
@@ -108,16 +132,48 @@ async def update_account(
             payload.model_dump(exclude_unset=True),
             owner_id=user.id,
             is_admin=_is_admin(user),
-            actor=user.username,
         )
         return updated
     except KeyError as exc:
         raise _not_found(exc) from exc
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except IntegrityError as exc:
         raise HTTPException(
             status_code=409,
             detail="修改后的账号与已有账号冲突（BrokerID / 资金账号 / 交易前置重复）",
         ) from exc
+
+
+@router.patch("/{account_id}/environment")
+async def correct_environment(
+    account_id: int, payload: EnvironmentCorrectIn, user: CurrentUser
+) -> dict[str, Any]:
+    """管理员纠正账号环境；有绑定实例（任何状态）时 409。"""
+    if not _is_admin(user):
+        raise HTTPException(status_code=403, detail="仅管理员可纠正账号环境")
+    try:
+        return await _service.correct_environment(
+            account_id,
+            payload.environment,
+            is_admin=True,
+            actor=user.username,
+        )
+    except KeyError as exc:
+        raise _not_found(exc) from exc
+    except AccountEnvironmentLockedError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": str(exc),
+                "account_id": exc.account_id,
+                "instance_count": exc.instance_count,
+            },
+        ) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.delete("/{account_id}")
@@ -131,15 +187,43 @@ async def delete_account(account_id: int, user: CurrentUser) -> dict[str, Any]:
     return {"deleted": account_id}
 
 
-@router.post("/{account_id}/activate")
-async def activate_account(account_id: int, user: CurrentUser) -> dict[str, Any]:
-    """设为该用户激活账号（原子撤销同 owner 其他），并广播变更。"""
+@router.get("/{account_id}/switch-preflight")
+async def switch_preflight(account_id: int, user: CurrentUser) -> dict[str, Any]:
+    """只读切换预检：活动实例数 + 旧账号持仓/挂单数（D-16-5=A）。"""
     try:
-        activated: dict[str, Any] = await _service.activate(
+        return await _service.switch_preflight(
             account_id, owner_id=user.id, is_admin=_is_admin(user)
         )
     except KeyError as exc:
         raise _not_found(exc) from exc
+
+
+@router.post("/{account_id}/activate")
+async def activate_account(
+    account_id: int, user: CurrentUser, payload: ActivateIn | None = None
+) -> dict[str, Any]:
+    """设为该用户激活账号；有活动实例时默认 409，显式 stop_instances 才切换。"""
+    try:
+        activated: dict[str, Any] = await _service.activate(
+            account_id,
+            owner_id=user.id,
+            is_admin=_is_admin(user),
+            stop_instances=bool(payload and payload.stop_instances),
+            actor=user.username,
+        )
+    except KeyError as exc:
+        raise _not_found(exc) from exc
+    except ActiveInstancesRunningError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": str(exc),
+                "active_instance_ids": exc.instance_ids,
+            },
+        ) from exc
+    if not activated.get("changed"):
+        # 目标已是 active：幂等返回，不重复广播（避免“无切换却停实例/断线重连”）。
+        return activated
     # 热切换：网关进程收到后自动断线重连（无需重启容器）
     try:
         bus = MessageBus()

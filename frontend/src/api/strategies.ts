@@ -31,7 +31,11 @@ export interface StrategyInstance {
   strategy_pk: number;
   strategy_version_pk: number | null;
   param_version: number;
-  mode: string;
+  /** B-016：启动时绑定的交易账号；NULL = 未绑定（历史实例/从未启动）。 */
+  account_id: number | null;
+  /** 启动时账号环境的快照（SIM/LIVE）；仅展示，权限判定以服务端实时计算为准。 */
+  execution_environment: "SIM" | "LIVE" | null;
+  bound_at: string | null;
   status: string;
   subscriptions: { symbol: string; interval: string }[];
   capital_slice: string;
@@ -69,7 +73,6 @@ export interface StrategyVersionPayload {
 export interface StrategyInstancePayload {
   version: number;
   subscriptions: { symbol: string; interval: string }[];
-  mode: string;
   capital_slice: string;
 }
 

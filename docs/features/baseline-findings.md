@@ -9,7 +9,7 @@
 - **baseline-id**：`ATS-BASE-20261107-01`
 - **commit**：`6c7a5d7`（代码 HEAD，2026-11-08；baseline 冻结时为 `817c645`，代码随批次推进）
 - **frozen**：2026-11-07（active 状态持续更新，变更记录见下）
-- **当前验收批次**：A1（F-01/F-104/F-82）已闭环；代码批次 B（F-114/F-78/F-87）待运行态；F-88/F-89 DEFERRED(真实行情,最后)；R-20 策略归属/实例绑定 active 账号需求已冻结（B-015/B-016 待设计；D-16 决策已定，见 `inventory.md §8.6`）
+- **当前验收批次**：A1（F-01/F-104/F-82）已闭环；代码批次 B（F-114/F-78/F-87）待运行态；F-88/F-89 DEFERRED(真实行情,最后)；R-20 策略归属/实例绑定 active 账号、R-21 账号环境不可变需求已冻结（B-014/B-015/B-016 待设计；D-16 决策已定，见 `inventory.md §8.3.1`/§8.6）
 - **规则**：active 状态只在本表维护；backlog 只放未完成/阻塞；变更按实现缺陷/验收标准缺陷/需求变更/UX 摩擦分类，旧项标 `SUPERSEDED`。
 - **需求语义**：F-82 PENDING/跳空、F-87 权限语义、F-88/F-89 优先级见 `inventory.md §八`；策略归属/实例绑定账号/受控切换见 `inventory.md §8.6`（本节不重复）。
 
@@ -27,6 +27,7 @@
 | F-78 SSE 前缀 | **FIXED_PENDING_VERIFY** | `7310150`；R0 867；真实 Redis 集成 | backend/test | 前端 E2E/运行态待 |
 | F-87 权限撤销运行态 | **FIXED_PENDING_VERIFY** | `fea5c83`；R0 867；A1-87 单测 | backend/test | 真实运行态 A1-87 待；手动单 B（§8.3）待账号模式 B-014 设计/实现 |
 | R-20 策略归属/实例绑定 active 账号 | **REQUIREMENT_FROZEN** | 用户决策 2026-11-08；需求 `inventory.md §8.6`；任务 `backlog.md` B-015/B-016 | product/architect | 策略/版本/回测归属用户、回测不要求账号；实例绑定 active 账号、受控切换；SHADOW 用户入口删除、内部 BACKTEST；PENDING 显示“待执行信号”；无账号允许创建 STOPPED、启动拒绝，回测不受限；D-16 其余按推荐，详见 `inventory.md §8.6` |
+| R-21 账号 environment 不可变 | **REQUIREMENT_FROZEN** | 用户决策 2026-11-08；需求 `inventory.md §8.3.1`；任务 `backlog.md` B-014/B-016 | product/architect | 创建时确定、创建后不可改；owner 仅创建时选择；误标仅 admin 在无绑定实例时纠正并审计；有绑定实例拒绝；绑定实例不会因环境编辑产生 SIM→LIVE。旧 D-87-10=A 双向编辑口径（设计页 §2A）待 architect 按本项修订 |
 
 ### 影响矩阵（后续变更按此重跑）
 
@@ -53,6 +54,7 @@
 | v6 | 2026-11-08 | 用户决策固化 | F-87/F-82 | 手动单定 **B 按账号环境区分**（账号模式待 architect/B-014）；**D-82-3 接受 ≤30s**（只影响 PENDING 创建时机）；确立“收到决策即替换 active 行/删除过期待办，不追加状态”的维护规则；product/inventory/backlog/baseline 四处同源替换 | F-87 仍 FIXED_PENDING_VERIFY（待 B 实现+运行态）；F-82 仍 PASS |
 | v7 | 2026-11-08 | 用户决策固化（需求变更） | 策略/回测归属、实例模式与账号绑定、PENDING 术语 | 需求与验收固化到 `inventory.md §8.6`；任务 `backlog.md` B-015/B-016；product 更新偏好/阶段/架构决策；§8.2 F-87 “实盘/仿真”改按**绑定账号环境**判定；SHADOW 用户入口与 `ShadowEngine`/`run_shadow` 列入删除，内部回测模式 BACKTEST（保留 BacktestBroker） | 未新增代码；待 architect 设计 + 实现后按 §8.6 E2E/pytest 复验 |
 | v8 | 2026-11-08 | 用户决策补充（D-16） | R-20/B-015/B-016 | D-16-3=A 无账号允许创建 STOPPED、启动拒绝，回测不受限；D-16-1/2/4/5/6/7/8/9 按推荐；需求与验收更新见 `inventory.md §8.6`（本节不重复） | 未新增代码；待 architect 设计 + 实现后复验 |
+| v9 | 2026-11-08 | 用户决策固化（需求变更） | R-21/B-014/B-016 | 账号 `environment` 创建后不可变，owner 仅创建时选择；误标仅 admin 在无任何绑定实例时纠正并审计；有绑定实例拒绝，绑定实例不会因环境编辑产生 SIM→LIVE；新增 `inventory.md §8.3.1`，`§8.6` 补第 9 点/验收 12，product/backlog 同源替换（旧 D-87-10=A 双向编辑口径作废）；设计页 §2A 待 architect 修订 | 未新增代码；待 B-014/B-016 实现后按 §8.3.1 pytest + E2E 复验 |
 
 ## A. 高优先级（资金 / 权限 / 数据）
 

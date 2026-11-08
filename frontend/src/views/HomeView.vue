@@ -20,6 +20,7 @@ import { useMarketStore } from "../stores/market";
 import { useTradeAccountsStore } from "../stores/tradeAccounts";
 import { placeManualOrder } from "../api/manual_order";
 import { changeClass, fmt } from "../lib/order";
+import { pendingSignalLabel } from "../lib/status_text";
 import type { Position } from "../api/types";
 
 const account = useAccountStore();
@@ -363,7 +364,7 @@ onUnmounted(() => {
         <n-space vertical :size="8">
           <div v-for="(item, i) in recentFeed" :key="i" class="feed-row">
             <n-tag size="small" :bordered="false" :type="item.status === 'FILLED' || item.status === 'EXECUTED' ? 'success' : 'info'">
-              {{ item.status }}
+              {{ pendingSignalLabel(item.status) }}
             </n-tag>
             <span class="num">{{ item.contract ?? item.symbol }}</span>
             <span class="text-secondary">{{ item.detail }}</span>

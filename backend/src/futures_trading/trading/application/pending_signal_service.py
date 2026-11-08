@@ -10,7 +10,8 @@ DB 是 PENDING 的唯一真相，沙箱 ``runtime.pending`` 只是镜像（INV-8
 - 执行：``PENDING → EXECUTING`` 必须先提交成功，父进程之后才 publish 订单
   （INV-82-11）；publish 成功后再落 ``EXECUTED``。
 - 过期/取消：``expires_at`` 到期（D-82-10）→ ``EXPIRED``；实例停止/用户禁用/
-  实盘权限撤销/账号切换 → ``CANCELLED``（INV-82-12），一律不执行。
+  实盘权限撤销/账号切换 → ACTIVE（``PENDING``/``EXECUTING``）一律 ``CANCELLED``
+  （INV-82-12/INV-16-9），重启后不得再执行。
 - 启动：只注入 ``status='PENDING'`` 的记录；``EXECUTING`` 表示订单已在途，
   重启后不得再次执行（交 A1-4 出口幂等/对账）。
 
@@ -26,9 +27,10 @@ from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from ...common.errors import ValidationError
 from ..infrastructure.persistence.database import database
@@ -41,6 +43,7 @@ from ..infrastructure.persistence.models import (
     TradeAccount,
     WebUser,
 )
+from .account_environment import effective_environment
 from .strategy_runtime import (
     DEFAULT_GAP_ATR_MULT,
     DEFAULT_GAP_PCT,
@@ -924,7 +927,9 @@ async def _cancel_pending_rows(
             update(StrategyPendingSignal)
             .where(
                 StrategyPendingSignal.pending_id == row.pending_id,
-                StrategyPendingSignal.status == "PENDING",
+                # B-016/INV-16-9：停止/切换时 PENDING 与 EXECUTING 都必须取消，
+                # 已发订单不撤（D-16-7=A），但不得在重启后恢复旧意图。
+                StrategyPendingSignal.status.in_(ACTIVE_PENDING_STATUSES),
             )
             .values(
                 status="CANCELLED",
@@ -961,26 +966,39 @@ async def cancel_pending_for_instance(
 ) -> list[dict[str, Any]]:
     """实例主动 stop（含账号切换/无激活账号停机）→ 取消其全部 ACTIVE PENDING。"""
     async with database.session() as session:
-        rows = (
-            (
-                await session.execute(
-                    select(
-                        StrategyPendingSignal.pending_id,
-                        StrategyPendingSignal.instance_id,
-                        StrategyPendingSignal.signal_id,
-                        StrategyPendingSignal.symbol,
-                        StrategyPendingSignal.contract,
-                        StrategyPendingSignal.direction,
-                        StrategyPendingSignal.account_id,
-                    ).where(
-                        StrategyPendingSignal.instance_id == instance_id,
-                        StrategyPendingSignal.status == "PENDING",
-                    )
+        return await cancel_pending_for_instance_in_session(
+            session, instance_id, reason=reason, actor=actor
+        )
+
+
+async def cancel_pending_for_instance_in_session(
+    session: AsyncSession,
+    instance_id: str,
+    *,
+    reason: str = CANCEL_INSTANCE_STOPPED,
+    actor: str = "system",
+) -> list[dict[str, Any]]:
+    """同事务取消实例 ACTIVE PENDING（受控切换/停止需要与切 active 原子提交）。"""
+    rows = (
+        (
+            await session.execute(
+                select(
+                    StrategyPendingSignal.pending_id,
+                    StrategyPendingSignal.instance_id,
+                    StrategyPendingSignal.signal_id,
+                    StrategyPendingSignal.symbol,
+                    StrategyPendingSignal.contract,
+                    StrategyPendingSignal.direction,
+                    StrategyPendingSignal.account_id,
+                ).where(
+                    StrategyPendingSignal.instance_id == instance_id,
+                    StrategyPendingSignal.status.in_(ACTIVE_PENDING_STATUSES),
                 )
             )
-            .all()
         )
-        return await _cancel_pending_rows(session, rows, reason=reason, actor=actor)
+        .all()
+    )
+    return await _cancel_pending_rows(session, rows, reason=reason, actor=actor)
 
 
 async def cancel_pending_for_account(
@@ -991,26 +1009,39 @@ async def cancel_pending_for_account(
 ) -> list[dict[str, Any]]:
     """账号停用/切换/删除 → 取消该账号的全部 ACTIVE PENDING（INV-82-15）。"""
     async with database.session() as session:
-        rows = (
-            (
-                await session.execute(
-                    select(
-                        StrategyPendingSignal.pending_id,
-                        StrategyPendingSignal.instance_id,
-                        StrategyPendingSignal.signal_id,
-                        StrategyPendingSignal.symbol,
-                        StrategyPendingSignal.contract,
-                        StrategyPendingSignal.direction,
-                        StrategyPendingSignal.account_id,
-                    ).where(
-                        StrategyPendingSignal.account_id == account_id,
-                        StrategyPendingSignal.status == "PENDING",
-                    )
+        return await cancel_pending_for_account_in_session(
+            session, account_id, reason=reason, actor=actor
+        )
+
+
+async def cancel_pending_for_account_in_session(
+    session: AsyncSession,
+    account_id: int,
+    *,
+    reason: str = CANCEL_ACCOUNT_INACTIVE,
+    actor: str = "system",
+) -> list[dict[str, Any]]:
+    """同事务取消账号 ACTIVE PENDING（删除账号/受控切换原子流程使用）。"""
+    rows = (
+        (
+            await session.execute(
+                select(
+                    StrategyPendingSignal.pending_id,
+                    StrategyPendingSignal.instance_id,
+                    StrategyPendingSignal.signal_id,
+                    StrategyPendingSignal.symbol,
+                    StrategyPendingSignal.contract,
+                    StrategyPendingSignal.direction,
+                    StrategyPendingSignal.account_id,
+                ).where(
+                    StrategyPendingSignal.account_id == account_id,
+                    StrategyPendingSignal.status.in_(ACTIVE_PENDING_STATUSES),
                 )
             )
-            .all()
         )
-        return await _cancel_pending_rows(session, rows, reason=reason, actor=actor)
+        .all()
+    )
+    return await _cancel_pending_rows(session, rows, reason=reason, actor=actor)
 
 
 async def cancel_pending_for_owner(
@@ -1050,7 +1081,16 @@ async def _cancel_pending_for_owner_in_session(
         StrategyInstance.owner_id == owner_id
     )
     if live_only:
-        instance_query = instance_query.where(StrategyInstance.mode == "LIVE")
+        # B-016：按绑定账号 effective_environment 判定；无绑定/账号缺失按 LIVE
+        # fail-closed（与 strategy_service.list_permission_revoked_owners 一致）。
+        instance_query = instance_query.outerjoin(
+            TradeAccount, TradeAccount.id == StrategyInstance.account_id
+        ).where(
+            or_(
+                StrategyInstance.account_id.is_(None),
+                func.upper(func.trim(func.coalesce(TradeAccount.environment, ""))) != "SIM",
+            )
+        )
     rows = (
         (
             await session.execute(
@@ -1064,7 +1104,7 @@ async def _cancel_pending_for_owner_in_session(
                     StrategyPendingSignal.account_id,
                 ).where(
                     StrategyPendingSignal.instance_id.in_(instance_query),
-                    StrategyPendingSignal.status == "PENDING",
+                    StrategyPendingSignal.status.in_(ACTIVE_PENDING_STATUSES),
                 )
             )
         )
@@ -1082,6 +1122,9 @@ async def cancel_inactive_pending(
     重启后的遗留记录，避免旧权限下挂起的意图在实例重新启动后被执行。
     """
     async with database.session() as session:
+        # 绑定账号用于实时判定执行环境；PENDING 快照账号仅用于判断该账号是否仍可用。
+        bound_account = aliased(TradeAccount)
+        pending_account = aliased(TradeAccount)
         stmt = (
             select(
                 StrategyPendingSignal.pending_id,
@@ -1092,18 +1135,22 @@ async def cancel_inactive_pending(
                 StrategyPendingSignal.direction,
                 StrategyPendingSignal.account_id,
                 StrategyInstance.status.label("instance_status"),
-                StrategyInstance.mode.label("mode"),
+                StrategyInstance.account_id.label("instance_account_id"),
+                bound_account.environment.label("bound_environment"),
                 WebUser.status.label("user_status"),
                 WebUser.live_enabled.label("live_enabled"),
-                TradeAccount.is_active.label("account_active"),
+                pending_account.is_active.label("account_active"),
             )
             .join(
                 StrategyInstance,
                 StrategyInstance.instance_id == StrategyPendingSignal.instance_id,
             )
             .outerjoin(WebUser, WebUser.id == StrategyInstance.owner_id)
-            .outerjoin(TradeAccount, TradeAccount.id == StrategyPendingSignal.account_id)
-            .where(StrategyPendingSignal.status == "PENDING")
+            .outerjoin(bound_account, bound_account.id == StrategyInstance.account_id)
+            .outerjoin(
+                pending_account, pending_account.id == StrategyPendingSignal.account_id
+            )
+            .where(StrategyPendingSignal.status.in_(ACTIVE_PENDING_STATUSES))
         )
         if instance_id is not None:
             stmt = stmt.where(StrategyPendingSignal.instance_id == instance_id)
@@ -1121,16 +1168,26 @@ async def cancel_inactive_pending(
 
 
 def _inactive_reason(row: Any) -> str | None:
-    """判定 PENDING 所属实例/用户/账号是否已失效；返回取消原因或 None。"""
+    """判定 PENDING 所属实例/用户/账号是否已失效；返回取消原因或 None。
+
+    B-016：执行环境按实例绑定账号实时重算（不信任实例上的快照）；无绑定/
+    账号缺失按 LIVE fail-closed（INV-16-5/INV-16-9）。
+    """
     if str(row.instance_status).upper() not in {"STARTING", "RECOVERING", "RUNNING"}:
         return CANCEL_INSTANCE_STOPPED
     if row.user_status is not None and str(row.user_status) == "disabled":
         return CANCEL_USER_DISABLED
-    if str(row.mode).upper() == "LIVE" and not bool(row.live_enabled):
-        return CANCEL_LIVE_DISABLED
     if row.account_id is None:
-        # B-015：SIM/LIVE 实例必须有绑定账号；无账号的 PENDING 一律失效。
+        # PENDING 快照账号缺失（历史行/删除账号）不得再执行。
         return CANCEL_ACCOUNT_MISSING
+    if row.instance_account_id is None:
+        # 实例已无启动绑定账号（账号被删除后 FK SET NULL）→ 只能停止执行。
+        return CANCEL_ACCOUNT_MISSING
+    if (
+        effective_environment(row.bound_environment) == "LIVE"
+        and not bool(row.live_enabled)
+    ):
+        return CANCEL_LIVE_DISABLED
     if not bool(row.account_active):
         return CANCEL_ACCOUNT_INACTIVE
     return None
@@ -1153,7 +1210,9 @@ __all__ = [
     "apply_pending_ops",
     "cancel_inactive_pending",
     "cancel_pending_for_account",
+    "cancel_pending_for_account_in_session",
     "cancel_pending_for_instance",
+    "cancel_pending_for_instance_in_session",
     "cancel_pending_for_owner",
     "create_pending",
     "expire_pending",
