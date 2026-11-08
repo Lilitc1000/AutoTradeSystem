@@ -9,7 +9,7 @@
 - **baseline-id**：`ATS-BASE-20261107-01`
 - **commit**：`6c7a5d7`（代码 HEAD，2026-11-08；baseline 冻结时为 `817c645`，代码随批次推进）
 - **frozen**：2026-11-07（active 状态持续更新，变更记录见下）
-- **当前验收批次**：A1（F-01/F-104/F-82）已闭环；代码批次 B（F-114/F-78/F-87）待运行态；F-88/F-89 DEFERRED(真实行情,最后)；R-20 策略归属/实例绑定 active 账号、R-21 账号环境不可变需求已冻结（B-014/B-015/B-016 待设计；D-16 决策已定，见 `inventory.md §8.3.1`/§8.6）
+- **当前验收批次**：A1/B 代码已落地；B-014/B-015/B-016/F-87 运行态核心 PASS，F-78 后端 PASS/浏览器待交易时段，F-114 链路 PASS/边界 BLOCKED，F-115 PASS(功能/部署)；F-88/F-89 DEFERRED(真实行情,最后)
 - **规则**：active 状态只在本表维护；backlog 只放未完成/阻塞；变更按实现缺陷/验收标准缺陷/需求变更/UX 摩擦分类，旧项标 `SUPERSEDED`。
 - **需求语义**：F-82 PENDING/跳空、F-87 权限语义、F-88/F-89 优先级见 `inventory.md §八`；策略归属/实例绑定账号/受控切换见 `inventory.md §8.6`（本节不重复）。
 
@@ -24,7 +24,7 @@
 | B-014 账号环境/手动单 | **PASS(后端/单测)** | environment/R0/R1；SIM 放行、LIVE live_enabled、UNKNOWN fail-closed | backend/test | 手动单真实链路待 B-014 runtime |
 | B-015 SHADOW 移除/BACKTEST | **PASS** | R0 915；migration SHADOW/PAUSED→SIM；前端无 SHADOW | backend/test | — |
 | B-016 绑定/受控切换 | **PASS(核心)** | 无账号创建 STOPPED/启动拒绝；绑定 active；409/stop_instances；环境不可变；E2E 10/10+4/4 | backend/test | 真实旧账号持仓提示/PENDING 真实数据未覆盖 |
-| F-115 CTP UserID 长度 | **OPEN** | 运行态临时账号 UserID 19 字符导致 worker 重启循环 | unbounded | 需创建校验/fail-fast，派 A2 |
+| F-115 CTP UserID 长度 / AuthCode 必填 | **PASS(功能/部署)** | R1a 392；隔离 API 422 脱敏；前端 12 E2E；生产 318 恢复 | backend/frontend/test/ops | AuthCode 新建必填；warning 两条保留（升级 2.1.8 无效） |
 | B-009 TTS 1009 | **RESOLVED(探针级)** | `/tmp/opencode/tts-test/evidence-1009-20261107-054019/` | test | 探针级 RESOLVED；TTS 仅测试 |
 | G-04a TTS test-only profile | **PASS** | `e45fcaa`；构建/登录/隔离验证 | ops | G-04 其余 R1/回放仍进行中 |
 | F-114 CTP 认证失败自愈 | **PASS(链路)/BLOCKED(窗口边界)** | 15:53 认证失败→15:55 自动重建 epoch 106；16:00 后 318 对账持续 | backend/test | 窗口边界需另择时段复现 |

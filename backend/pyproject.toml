@@ -77,8 +77,17 @@ addopts = "-q"
 asyncio_mode = "auto"
 filterwarnings = [
   # asyncpg 在查询取消/连接关闭时创建 Connection._cancel task，应用层无法 await；
-  # SQLAlchemy #12460/#12709 已知问题，不影响测试结论。
+  # SQLAlchemy #12460/#12709 已知问题，不影响测试结论。已实测 SQLAlchemy
+  # 2.1.7 / 2.1.8 仍无法消除，升级 SQLAlchemy 不是移除条件。
   "ignore:coroutine 'Connection._cancel' was never awaited:RuntimeWarning",
+  # asyncpg 0.32 关闭连接时 _cancel task 可能在事件循环关闭前被 GC（pytest 每个
+  # 测试阶段 gc.collect() 主动触发），coroutine 的 finally 在已关闭 loop 上抛异常，
+  # 变成 PytestUnraisableExceptionWarning。F-115 的改动只改变 GC 时机，不是项目
+  # 资源泄漏（分配点 asyncpg/connection.py:1713，由 SQLAlchemy close(timeout=2) 触发）。
+  # asyncpg 0.32 为当前最新版，上游 #1326 / #1397 的修复尚未发布（#1310、
+  # SQLAlchemy #13338 同源）。移除条件：asyncpg >0.32 且 #1326/#1397 修复后，
+  # 删掉上述两条过滤并重跑 r1b 验证 warning 归零。
+  "ignore:Exception ignored in. <coroutine object Connection\\._cancel:pytest.PytestUnraisableExceptionWarning",
 ]
 asyncio_default_fixture_loop_scope = "function"
 markers = [

@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 import queue
 import sys
@@ -18,6 +20,8 @@ from typing import Any
 
 import pytest
 
+from futures_trading.common.errors import ValidationError
+from futures_trading.trading.infrastructure.ctp import adapters as A
 from futures_trading.trading.infrastructure.ctp import worker as W
 
 
@@ -457,3 +461,138 @@ def test_late_ready_after_abort_is_not_emitted(
     api = _FakeTraderApi.instances[-1]
     api.spi.OnRspSettlementInfoConfirm(_FakeField(), _FakeRspInfo(0), 3, True)
     assert not any(item["type"] == W.READY for item in _drain(q))
+
+
+# ---- F-115：CTP 字段按 UTF-8 字节限长，worker/CtpConfig 启动前 fail-fast ----
+
+def test_worker_rejects_overlong_config_before_ctp_init(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """配置超长必须在 import CTP/构造字段前失败，不能是 SWIG setter 的裸 TypeError。"""
+    _install_fake_trader(monkeypatch)
+    _FakeTraderApi.instances.clear()
+    config = _config(tmp_path)
+    config.user_id = "1" * 13
+
+    q: queue.Queue[dict[str, Any]] = queue.Queue()
+    cmd_q: queue.Queue[dict[str, Any]] = queue.Queue()
+    with pytest.raises(ValidationError, match=r"user_id.*13 字节 > 12"):
+        W.run_ctp_worker(q, cmd_q, config, [], lifetime=1, mode="td")
+
+    assert _FakeTraderApi.instances == [], "非法配置不得 import/实例化 CTP"
+    assert _drain(q) == []
+
+
+def test_worker_counts_utf8_bytes_for_multibyte_user_id(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """5 个汉字 = 15 字节；按字符数（5）会漏判。"""
+    _install_fake_trader(monkeypatch)
+    _FakeTraderApi.instances.clear()
+    config = _config(tmp_path)
+    config.user_id = "资金账号超"
+
+    q: queue.Queue[dict[str, Any]] = queue.Queue()
+    cmd_q: queue.Queue[dict[str, Any]] = queue.Queue()
+    with pytest.raises(ValidationError, match=r"user_id.*15 字节 > 12"):
+        W.run_ctp_worker(q, cmd_q, config, [], lifetime=1, mode="td")
+
+    assert _FakeTraderApi.instances == []
+
+
+def test_ctp_config_construction_does_not_validate_path_specific_fields() -> None:
+    """CtpConfig 构造期不统一校验：md 路径不使用 app_id/auth_code。"""
+    config = A.CtpConfig(app_id="a" * 33, auth_code="a" * 17)
+    assert config.app_id == "a" * 33
+
+    # md 登录只用 broker/user/password，不碰无关的超长字段。
+    config.validate("md")
+    with pytest.raises(ValidationError, match=r"app_id.*33 字节 > 32"):
+        config.validate("td")
+
+
+def test_ctp_config_rejects_overlong_field_on_td_path() -> None:
+    with pytest.raises(ValidationError, match=r"broker_id.*11 字节 > 10"):
+        A.CtpConfig(broker_id="1" * 11).validate("td")
+
+
+def test_ctp_md_worker_start_ignores_unused_overlong_auth_code(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """md_gateway 路径不因账号里无关的 auth_code 超长被误杀。"""
+    import multiprocessing
+    import queue as _queue
+
+    class _FakeCtx:
+        def Queue(self) -> _queue.Queue[Any]:
+            return _queue.Queue()
+
+        def Process(self, **_kwargs: Any) -> Any:
+            return SimpleNamespace(pid=4242, start=lambda: None)
+
+    monkeypatch.setattr(multiprocessing, "get_context", lambda _name: _FakeCtx())
+    monkeypatch.setattr(A, "run_ctp_worker", lambda *_a, **_k: None)
+    config = A.CtpConfig(
+        app_id="a" * 33,
+        auth_code="a" * 17,
+        flow_dir=str(tmp_path),
+    )
+    md = A.CtpMarketData(config, object(), {"rb": SimpleNamespace()})
+    md._start_worker()  # noqa: SLF001 - 只验证 spawn 前校验不误杀
+    assert md._worker is not None  # noqa: SLF001
+
+
+def test_ctp_config_accepts_exact_byte_limits() -> None:
+    config = A.CtpConfig(
+        broker_id="1" * 10,
+        user_id="1" * 12,
+        password="p" * 40,
+        app_id="a" * 32,
+        auth_code="a" * 16,
+    )
+    assert config.user_id == "1" * 12
+    assert config.broker_id == "1" * 10
+    config.validate("td")
+
+
+class _DeadWorker:
+    """已退出的 worker 替身（触发 supervisor 的退出分支）。"""
+
+    exitcode = 1
+
+    def is_alive(self) -> bool:
+        return False
+
+
+class _FakeQueueCtx:
+    """只提供 Queue 的 spawn 上下文替身（不启动 resource tracker）。"""
+
+    def Queue(self) -> queue.Queue[Any]:
+        return queue.Queue()
+
+
+async def test_trade_supervisor_stops_on_invalid_config(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """配置非法不是临时故障：supervisor 只尝试一次重建就停止，不无限循环。"""
+    import multiprocessing
+
+    monkeypatch.setattr(multiprocessing, "get_context", lambda _name: _FakeQueueCtx())
+    config = _config(tmp_path)
+    config.user_id = "1" * 13
+    gateway = A.CtpTradeGateway(config, object())
+    dead = _DeadWorker()
+    gateway._worker = dead  # noqa: SLF001
+
+    supervisor = asyncio.create_task(gateway._supervise())  # noqa: SLF001
+    try:
+        await asyncio.wait_for(supervisor, timeout=4)
+    finally:
+        if not supervisor.done():
+            supervisor.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await supervisor
+
+    assert gateway._stopping is True  # noqa: SLF001
+    assert gateway._worker is dead  # noqa: SLF001
+    assert gateway._restart_count == 1  # noqa: SLF001

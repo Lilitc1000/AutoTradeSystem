@@ -24,6 +24,7 @@ from contextlib import asynccontextmanager
 
 import redis.asyncio as redis
 from fastapi import Depends, FastAPI
+from fastapi.exceptions import RequestValidationError
 from sqlalchemy import text
 
 from ..common.instrument_registry import known_symbols
@@ -35,6 +36,7 @@ from ..trading.router.accounts import router as accounts_router
 from ..trading.router.auth import get_current_user
 from ..trading.router.auth import router as auth_router
 from ..trading.router.backtest import router as backtest_router
+from ..trading.router.error_handlers import validation_exception_handler
 from ..trading.router.manual_order import router as manual_order_router
 from ..trading.router.market import router as market_router
 from ..trading.router.preferences import router as preferences_router
@@ -69,6 +71,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="AutoTradeSystem Dashboard API", version="0.1.0", lifespan=lifespan)
+# F-115：默认 422 会回显 Pydantic 的 input（含密码/auth_code 明文），统一脱敏。
+app.add_exception_handler(RequestValidationError, validation_exception_handler)
 
 # 鉴权路由自身公开（status/bootstrap/login/logout；me 自带 CurrentUser 依赖）
 app.include_router(auth_router)

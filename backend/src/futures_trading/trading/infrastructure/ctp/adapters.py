@@ -24,6 +24,7 @@ from decimal import Decimal
 from queue import Empty
 from typing import Any
 
+from ....common.errors import ValidationError
 from ....common.settings import settings
 from ....common.types import Money, Price, Quantity
 from ...application.dtos import Bar, OrderCommand
@@ -33,6 +34,7 @@ from ...domain.model.order import Offset, Order, OrderStatus, PriceType
 from ...domain.model.signal import Direction
 from ..bar_aggregator import BarAggregator
 from . import mapping
+from .field_limits import validate_ctp_config
 from .worker import (
     ACCOUNT,
     ACCOUNT_DONE,
@@ -128,6 +130,13 @@ class CtpConfig:
         self.md_front = md_front
         self.trade_front = trade_front
         self.flow_dir = flow_dir
+        # F-115：构造期不做统一校验——同一份配置可能只用于 md（行情登录
+        # 不写 AppID/AuthCode），统一校验会让 md_gateway 因无关字段误杀。
+        # 由 _start_worker / run_ctp_worker 按实际路径（mode）校验。
+
+    def validate(self, mode: str = "td") -> None:
+        """按使用路径校验字段长度；超长抛 ``ValidationError``（F-115）。"""
+        validate_ctp_config(self, mode=mode)
 
     def flow_path(self, name: str) -> str:
         """确保 flow 子目录存在并返回（CTP CreateFtdcXxxApi 入参）。"""
@@ -268,6 +277,10 @@ class CtpMarketData(MarketDataPort):
 
     def _start_worker(self) -> None:
         """启动（或重启）CTP worker 子进程。"""
+        # F-115：duck-typed/反序列化后的配置也必须在 spawn 前校验，
+        # 否则子进程会在 SWIG field 赋值时抛裸 TypeError。md 路径只校验
+        # 行情登录实际使用的字段（app_id/auth_code 不参与）。
+        validate_ctp_config(self.config, mode="md")
         ctx = multiprocessing.get_context("spawn")
         if self._mp_queue is None:
             self._mp_queue = ctx.Queue()
@@ -324,7 +337,13 @@ class CtpMarketData(MarketDataPort):
                     "CTP worker 退出（exitcode=%s），第 %d 次重启", self._worker.exitcode, self._restart_count
                 )
                 self._ready.clear()
-                self._start_worker()
+                try:
+                    self._start_worker()
+                except ValidationError as exc:
+                    # F-115：配置非法不是临时故障，停止重建（等人工修正账号）。
+                    logger.error("CTP 行情配置非法，停止 worker 重建：%s", exc)
+                    self._stopping = True
+                    return
 
     async def stop(self) -> None:
         self._stopping = True
@@ -751,6 +770,8 @@ class CtpTradeGateway(OrderPort):
 
     def _start_worker(self) -> None:
         """启动（或重启）交易 worker 子进程。"""
+        # F-115：spawn 前校验（同 CtpMarketData）；交易路径用全部认证字段。
+        validate_ctp_config(self.config, mode="td")
         ctx = multiprocessing.get_context("spawn")
         if self._mp_queue is None:
             self._mp_queue = ctx.Queue()
@@ -869,7 +890,13 @@ class CtpTradeGateway(OrderPort):
                     await asyncio.sleep(delay)
                     if self._stopping:
                         continue
-                self._restart_worker()
+                try:
+                    self._restart_worker()
+                except ValidationError as exc:
+                    # F-115：配置非法不是临时故障，停止重建（等人工修正账号）。
+                    logger.error("CTP 交易配置非法，停止 worker 重建：%s", exc)
+                    self._stopping = True
+                    return
 
     async def stop(self) -> None:
         self._stopping = True

@@ -25,6 +25,8 @@ import time
 from queue import Empty
 from typing import Any
 
+from .field_limits import validate_ctp_config
+
 logger = logging.getLogger(__name__)
 
 # 队列消息类型
@@ -578,6 +580,12 @@ def run_ctp_worker(
     # 注意：**不要**在这里 logging.basicConfig——实测会让 CTP 初始化
     # 阶段 SIGSEGV（exitcode=-11，无任何日志）。worker 状态靠队列回报，
     # 日志配置由父进程（spawn import 主模块时）继承。
+
+    # F-115：在 import CTP so / 构造 SWIG field 之前校验配置。超长字段
+    # 现在得到带字段名/上限/字节数的 ValidationError，而不是 setter 的裸
+    # TypeError；父进程启动前也会校验，不应再走到这里。按实际模式校验：
+    # md 不用 AppID/AuthCode，不能被无关字段误杀。
+    validate_ctp_config(config, mode="md" if mode == "md" else "td")
 
     if mode == "td":
         # 约束 1 的 gc.disable() **不能用于 td**：实测会让子进程在 CTP

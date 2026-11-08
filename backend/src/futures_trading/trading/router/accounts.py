@@ -2,6 +2,10 @@
 
 安全：列表/详情**永不返回密文或明文密码**（_to_view 脱敏）；
 连接测试走一次性 td worker（与生产同路径）。
+
+F-115：CTP 字段（含 password/auth_code）的必填/长度校验统一由 service
+承接——Pydantic 错误条目自带 ``input``，FastAPI 默认 422 会回显提交值。
+本模块的入参模型只做类型与 DB 列长约束，不含敏感字段的长度校验。
 """
 
 from __future__ import annotations
@@ -36,18 +40,21 @@ def _normalize_choice(value: Any) -> Any:
 
 
 class AccountIn(BaseModel):
-    name: str = Field(min_length=1, max_length=64)
-    broker_id: str = Field(default="9999", max_length=16)
+    # 只保留 DB 列长约束；必填/空值/CTP 字节长度由 AccountService 统一校验。
+    name: str = Field(max_length=64)
+    broker_id: str = Field(default="9999")
     # B-014：省略 → UNKNOWN（出口按 LIVE fail-closed）；只有显式 SIM 才放宽。
     environment: _EnvironmentChoice | None = Field(
         default=None, description="账号环境：LIVE/SIM；省略表示未分类（按实盘校验）"
     )
-    user_id: str = Field(min_length=1, max_length=32)
-    password: str = Field(min_length=1, description="交易密码（加密存储，不回显）")
-    auth_code: str = Field(default="", description="看穿式 auth code（可空）")
-    app_id: str = Field(default="simnow_client_test", max_length=32)
-    md_front: str = Field(min_length=1, max_length=128)
-    trade_front: str = Field(min_length=1, max_length=128)
+    user_id: str
+    password: str = Field(description="交易密码（加密存储，不回显）")
+    # 连接测试始终走 ReqAuthenticate 并发送 AuthCode，空值不可靠：创建必填。
+    # 空串/空白由 service 报可读 422（Pydantic 只负责“缺失即 422”）。
+    auth_code: str = Field(description="看穿式 auth code（必填，加密存储，不回显）")
+    app_id: str = Field(default="simnow_client_test")
+    md_front: str = Field(max_length=128)
+    trade_front: str = Field(max_length=128)
 
     @field_validator("environment", mode="before")
     @classmethod
@@ -72,6 +79,9 @@ class EnvironmentCorrectIn(BaseModel):
 
 
 class AccountPatch(BaseModel):
+    # 只做类型约束；显式传入的必填字段 strip 后为空、DB 列长（name 64 /
+    # md_front、trade_front 128 字符）与 CTP 字节超长均由 AccountService
+    # 拒绝（避免 Pydantic 422 回显提交值）。
     name: str | None = None
     broker_id: str | None = None
     # 保留字段仅用于识别旧客户端并给出明确拒绝；普通 PATCH 不允许修改环境。
@@ -114,6 +124,8 @@ async def create_account(payload: AccountIn, user: CurrentUser) -> dict[str, Any
         created: dict[str, Any] = await _service.create_account(
             payload.model_dump(), owner_id=user.id, actor=user.username
         )
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except IntegrityError as exc:
         raise HTTPException(
             status_code=409,
@@ -253,3 +265,6 @@ async def test_account(account_id: int, user: CurrentUser) -> dict[str, Any]:
         return result
     except KeyError as exc:
         raise _not_found(exc) from exc
+    except ValidationError as exc:
+        # 历史数据可能已有超长字段：明确 422，不能把配置问题变成 500。
+        raise HTTPException(status_code=422, detail=str(exc)) from exc

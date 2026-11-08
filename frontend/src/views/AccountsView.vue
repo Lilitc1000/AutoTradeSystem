@@ -214,9 +214,10 @@ function closeForm() {
 
 async function save() {
   error.value = null;
-  // 编辑时密码/认证码留空 = 不修改；新建时密码必填
+  // 新建时密码/认证码必填（连接测试始终发送 AuthCode，空值不可靠）；
+  // 编辑时密码/认证码留空 = 不修改。
   const required = editingId.value === null
-    ? (["name", "user_id", "password"] as const)
+    ? (["name", "user_id", "password", "auth_code"] as const)
     : (["name", "user_id"] as const);
   const missing = required.filter((k) => !form[k].trim());
   if (missing.length) {
@@ -238,9 +239,10 @@ async function save() {
         md_front: form.md_front,
         trade_front: form.trade_front,
       };
-      // 空值不提交：否则后端会把已保存的 AuthCode 覆盖成空串
+      // 空值不提交：省略 = 不修改。后端对显式空串/纯空白返回 422，
+      // 纯空白视为“留空”；认证码本身可能含前后空格，只用 trim 判断是否留空。
       if (!patch.password) delete patch.password;
-      if (!patch.auth_code) delete patch.auth_code;
+      if (!patch.auth_code?.trim()) delete patch.auth_code;
       await accountsApi.update(editingId.value, patch);
     } else {
       const payload: AccountPayload = {
@@ -654,12 +656,19 @@ onMounted(refresh);
             data-testid="account-password"
           />
         </n-form-item>
-        <n-form-item label="AuthCode">
+        <n-form-item label="AuthCode" :required="editingId === null">
           <n-input
             v-model:value="form.auth_code"
             :placeholder="editingId !== null ? '留空则不修改' : 'SimNow 填 0000000000000000'"
             data-testid="account-auth-code"
           />
+          <span
+            v-if="editingId !== null"
+            class="form-hint dim"
+            data-testid="account-auth-code-hint"
+          >
+            留空则不修改已保存的认证码；填写则覆盖。
+          </span>
         </n-form-item>
         <n-form-item label="AppID">
           <n-input v-model:value="form.app_id" data-testid="account-app-id" />

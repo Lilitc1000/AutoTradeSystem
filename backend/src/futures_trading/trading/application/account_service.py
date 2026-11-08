@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...common.crypto import decrypt, encrypt
 from ...common.errors import ValidationError
+from ..infrastructure.ctp.field_limits import validate_ctp_config, validate_ctp_fields
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import (
     AuditLog,
@@ -140,6 +141,52 @@ def _ensure_access(row: TradeAccount, owner_id: int | None, is_admin: bool) -> N
         return
     if row.owner_id is None or row.owner_id != owner_id:
         raise KeyError(f"账号不存在: {row.id}")
+
+
+# 必填文本字段：strip 后为空一律拒绝（F-115 复审：`" "` 会写坏 CTP 配置）。
+# label 只用于错误文案；错误信息绝不包含提交值本身。
+_REQUIRED_TEXT_FIELDS: dict[str, str] = {
+    "name": "账号名称",
+    "broker_id": "经纪商代码（broker_id）",
+    "user_id": "资金账号（user_id）",
+    "app_id": "应用标识（app_id）",
+    "md_front": "行情前置（md_front）",
+    "trade_front": "交易前置（trade_front）",
+}
+
+
+# DB 列长按**字符数**（PostgreSQL varchar(n)）；PATCH 曾缺这一层，
+# 超长会直接触发 asyncpg DataError/500。CTP 字节上限另由 field_limits 校验。
+_DB_TEXT_LIMITS: dict[str, int] = {
+    "name": 64,
+    "md_front": 128,
+    "trade_front": 128,
+}
+
+
+def _require_auth_code(value: Any) -> str:
+    """auth_code 必填校验：空/空白拒绝，非空保留原值（不 strip）。
+
+    错误只含字段名，不回显提交值（凭证只走环境/加密表，AGENTS #7）。
+    """
+    text = "" if value is None else str(value)
+    if not text.strip():
+        raise ValidationError("认证码（auth_code）不能为空")
+    return text
+
+
+def _strip_required(field: str, value: Any) -> str:
+    """strip 后必须非空、不超 DB 列长；错误只含字段名/长度，不含提交值。"""
+    text = "" if value is None else str(value).strip()
+    if not text:
+        raise ValidationError(f"{_REQUIRED_TEXT_FIELDS[field]}不能为空")
+    limit = _DB_TEXT_LIMITS.get(field)
+    if limit is not None and len(text) > limit:
+        raise ValidationError(
+            f"{_REQUIRED_TEXT_FIELDS[field]}（{field}）超过上限："
+            f"{len(text)} 字符 > {limit} 字符"
+        )
+    return text
 
 
 async def _stop_instances_for_switch(
@@ -263,17 +310,44 @@ class AccountService:
         owner_id: int | None = None,
         actor: str = "system",
     ) -> dict[str, Any]:
+        # F-115：CTP SWIG setter 按 UTF-8 字节限长；服务层是唯一校验口径，
+        # 避免绕过 API 的调用把非法账号写库（worker 之后 TypeError 重启）。
+        # 校验用实际写入值（strip 后）；auth_code 必填（连接测试始终发送
+        # AuthCode，空值不可靠），密码不 strip（前后空格可能是密码的一部分），
+        # 空密码拒绝。
+        name = _strip_required("name", payload.get("name"))
+        broker_id = _strip_required("broker_id", payload.get("broker_id", "9999"))
+        user_id = _strip_required("user_id", payload.get("user_id"))
+        app_id = _strip_required(
+            "app_id", payload.get("app_id", "simnow_client_test")
+        )
+        md_front = _strip_required("md_front", payload.get("md_front"))
+        trade_front = _strip_required("trade_front", payload.get("trade_front"))
+        auth_code = _require_auth_code(payload.get("auth_code"))
+        password_raw = payload.get("password")
+        if not isinstance(password_raw, str) or password_raw == "":
+            raise ValidationError("交易密码（password）不能为空")
+        password = password_raw
+        validate_ctp_fields(
+            {
+                "broker_id": broker_id,
+                "user_id": user_id,
+                "app_id": app_id,
+                "auth_code": auth_code,
+                "password": password,
+            }
+        )
         row = TradeAccount(
             owner_id=owner_id,
-            name=payload["name"].strip(),
-            broker_id=payload.get("broker_id", "9999").strip(),
+            name=name,
+            broker_id=broker_id,
             environment=normalize_environment(payload.get("environment")),
-            user_id=payload["user_id"].strip(),
-            encrypted_password=encrypt(payload["password"]),
-            app_id=payload.get("app_id", "simnow_client_test").strip(),
-            encrypted_auth_code=encrypt(payload.get("auth_code", "") or ""),
-            md_front=payload["md_front"].strip(),
-            trade_front=payload["trade_front"].strip(),
+            user_id=user_id,
+            encrypted_password=encrypt(password),
+            app_id=app_id,
+            encrypted_auth_code=encrypt(auth_code),
+            md_front=md_front,
+            trade_front=trade_front,
         )
         async with _session() as session:
             session.add(row)
@@ -334,15 +408,35 @@ class AccountService:
                     raise ValidationError(
                         "账号环境不可通过普通编辑修改；如需纠正请联系管理员使用环境纠正接口"
                     )
-            for field in ("name", "broker_id", "app_id", "md_front", "trade_front"):
+            # F-115：PATCH 显式传入的必填文本字段 strip 后为空一律拒绝；
+            # 以前 user_id="" 静默跳过、broker_id="" 却写入空串，语义不一致。
+            updates: dict[str, Any] = {}
+            for field in _REQUIRED_TEXT_FIELDS:
                 if field in payload and payload[field] is not None:
-                    setattr(row, field, str(payload[field]).strip())
-            if "user_id" in payload and payload["user_id"]:
-                row.user_id = str(payload["user_id"]).strip()
-            if payload.get("password"):
-                row.encrypted_password = encrypt(payload["password"])
-            if payload.get("auth_code") is not None:
-                row.encrypted_auth_code = encrypt(payload["auth_code"])
+                    updates[field] = _strip_required(field, payload[field])
+            # 密码空串 = 不修改（表单未填）；auth_code 省略/None = 不修改，
+            # 显式空串/空白 = 拒绝（用户决策：认证码必填，不再支持清空）。
+            # 两者都不 strip：认证码/密码可能包含有意义的前后空格。
+            password_value = payload.get("password")
+            auth_code_value = payload.get("auth_code")
+            pending_ctp: dict[str, Any] = {
+                field: updates[field]
+                for field in ("broker_id", "user_id", "app_id")
+                if field in updates
+            }
+            if isinstance(password_value, str) and password_value != "":
+                pending_ctp["password"] = password_value
+            auth_code_text: str | None = None
+            if auth_code_value is not None:
+                auth_code_text = _require_auth_code(auth_code_value)
+                pending_ctp["auth_code"] = auth_code_text
+            validate_ctp_fields(pending_ctp)
+            for field, value in updates.items():
+                setattr(row, field, value)
+            if isinstance(password_value, str) and password_value != "":
+                row.encrypted_password = encrypt(password_value)
+            if auth_code_text is not None:
+                row.encrypted_auth_code = encrypt(auth_code_text)
             # 配置/名称变更后上次测试结果失效——避免旧的“失败”长期挂在卡片上
             row.last_test_ok = None
             row.last_test_at = None
@@ -830,6 +924,8 @@ class AccountService:
         from ..infrastructure.ctp.adapters import CtpConfig  # noqa: PLC0415
 
         ctp_config = CtpConfig(**config)
+        # F-115：探测走 td 认证链，按交易路径全字段校验（构造期不再统一校验）。
+        validate_ctp_config(ctp_config, mode="td")
         ctx = multiprocessing.get_context("spawn")
         q: Any = ctx.Queue()
         cmd_q: Any = ctx.Queue()

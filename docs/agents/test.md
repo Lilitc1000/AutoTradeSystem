@@ -41,11 +41,14 @@
 ## Warning 处理（强制）
 
 - 测试输出不得出现 `warnings summary`；能通过改项目代码/测试消除的 warning 必须修掉。
-- 第三方/环境导致、项目内无法消除的 warning：在 `backend/pyproject.toml` 的
-  `filterwarnings` 中定向过滤，并注明 warning 文本、来源、原因、关联 issue、移除条件。
+- **先验证升级，再豁免**：加 `filterwarnings` 前必须确认依赖已是最新/上游是否已修复；能升级解决就升级，
+  不允许直接豁免。记录尝试过的版本、适配器/相关文件 hash、测试结果与上游 issue。
+- 只有升级/项目内修复均不可行，才在 `backend/pyproject.toml` 的 `filterwarnings` 定向过滤；
+  注明 warning 文本、来源、原因、关联 issue、已验证版本、移除条件。
 - 禁止宽泛过滤（如 `ignore::DeprecationWarning`）；匹配串必须最小化。
-- 新增/修改测试后跑目标测试确认无 warning；验收报告列出 warning 例外。
+- 新增/修改测试后跑目标测试确认无 warning；验收报告列出 warning 例外与升级验证结论。
 - `scripts/agent/test.sh` 检测到 `warnings summary` 会非零退出，按上述规则处理。
+- 复查时先删豁免重跑；只有复现且升级验证仍失败才保留。
 
 ## 验收基线与影响矩阵
 

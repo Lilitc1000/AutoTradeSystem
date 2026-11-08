@@ -227,6 +227,8 @@
 | 以为 `trade.fill` 能覆盖外部终端成交 | 不会；`_match_order` 找不到本地订单直接丢弃，只能依赖柜台快照/对账查询 | 2026-11-04 |
 | 用本地 positions 拦截平仓 | 可平量只用于展示；仅 `positionSource=BROKER` 且无错误时可禁用/截断，LOCAL/失败允许提交并展示后端 409 | 2026-11-07 |
 | E2E seed 直接用真实账号 | 只用 E2E 专用假账号；seed 后恢复原激活账号，清理先交易数据后用户 | 2026-11-05 |
+| E2E 假 user_id 超 12 字节 | CTP 限制 `user_id ≤12`（UTF-8，且同时作 InvestorID）；统一用 `uniqueUserId()` 并断言字节数 | 2026-11-08 |
+| 账号 E2E 保存后立刻查列表 | 点击保存后先等卡片可见再 `listAccounts`；否则 admin 环境纠正等用例会 flaky | 2026-11-08 |
 | admin 的 activeId 取第一个 is_active | 可能是其他 owner 账号；需后端提供当前用户 id/激活账号 | 2026-11-05 |
 | 继续找 `scripts/run_e2e.sh` | 入口是 `scripts/test/run_e2e.sh`；旧路径不存在，别再按旧路径跑或改文档引用 | 2026-11-06 |
 | 用 scoped `.modal-card` 控制 `n-modal` 宽度 | `preset="card"` teleport 后 scoped 样式不生效，弹窗实际全宽（F-66）；宽度用内联 `style`/`:style` | 2026-11-06 |

@@ -12,6 +12,26 @@ const USERNAME = process.env.E2E_USERNAME;
 const PASSWORD = process.env.E2E_PASSWORD;
 const PREFIX = `E2E-${Date.now()}`;
 
+/** CTP 的 user_id 有效上限（UserID/InvestorID 中更短的 12 字节），
+ *  假账号必须合法，否则后端 422 直接拒绝创建（F-115）。
+ *  按 UTF-8 字节而非字符数计算（backend/.../ctp/field_limits.py）。 */
+const CTP_USER_ID_MAX_BYTES = 12;
+
+let _userIdSeq = 0;
+function uniqueUserId(): string {
+  _userIdSeq += 1;
+  const stamp = Date.now().toString(36).slice(-7);
+  // 当前拼法恰好 12 字节：e2e(3) + 时间戳(7) + 序号(2)。
+  // 未来若加前缀/后缀，下面断言会立即失败，避免超长 422 被误判成产品缺陷。
+  const id = `e2e${stamp}${String(_userIdSeq % 100).padStart(2, "0")}`;
+  const bytes = Buffer.byteLength(id, "utf8");
+  expect(
+    bytes,
+    `uniqueUserId 生成的 "${id}" 为 ${bytes} 字节，超过 CTP user_id 上限 ${CTP_USER_ID_MAX_BYTES} 字节`,
+  ).toBeLessThanOrEqual(CTP_USER_ID_MAX_BYTES);
+  return id;
+}
+
 type AccountRow = {
   id: number;
   name: string;
@@ -23,6 +43,7 @@ type AccountRow = {
   effective_environment: "LIVE" | "SIM";
   environment_warning: string | null;
   is_active: boolean;
+  has_auth_code: boolean;
 };
 
 type EnvironmentChoice = "SIM" | "LIVE";
@@ -157,9 +178,8 @@ test.describe("交易账号：添加与切换", () => {
   test("添加两个账号，顶栏切换 + 账号页设为使用均正确", async ({ page }) => {
     const nameA = `${PREFIX}-A`;
     const nameB = `${PREFIX}-B`;
-    const stamp = Date.now();
-    const userIdA = `e2e${stamp}a`;
-    const userIdB = `e2e${stamp}b`;
+    const userIdA = uniqueUserId();
+    const userIdB = uniqueUserId();
 
     await addAccount(page, nameA, userIdA);
     await addAccount(page, nameB, userIdB);
@@ -206,12 +226,79 @@ test.describe("交易账号：添加与切换", () => {
     await expect(alert).toBeHidden();
   });
 
+  test("AuthCode 新建必填：清空/纯空白被前端拦截，不发起创建请求", async ({ page }) => {
+    const name = `${PREFIX}-NOAUTH`;
+    const userId = uniqueUserId();
+
+    // 统计整个用例的创建请求数：每轮都断言没有新增（空串与纯空白两种口径）。
+    let createRequests = 0;
+    page.on("request", (req) => {
+      if (req.method() === "POST" && new URL(req.url()).pathname === "/api/accounts") {
+        createRequests += 1;
+      }
+    });
+
+    // "" = 用户显式清空；"   " = 纯空白。前端 required 校验走 trim，两者都应拦截。
+    for (const emptyValue of ["", "   "]) {
+      await page.getByTestId("account-create").click();
+      // 标签显示必填星号；默认值仍是 SimNow 常用认证码（不改变默认值）
+      const authItem = page.locator(".n-form-item").filter({ hasText: "AuthCode" });
+      await expect(authItem.locator(".n-form-item-label__asterisk")).toBeVisible();
+      await expect(field(page, "account-auth-code")).toHaveValue("0000000000000000");
+
+      await fillAccountForm(page, name, userId);
+      await field(page, "account-auth-code").fill(emptyValue);
+
+      const before = createRequests;
+      await page.getByTestId("account-save").click();
+
+      await expect(page.getByTestId("accounts-error")).toContainText("请填写：认证码");
+      expect(createRequests, `AuthCode 为 "${emptyValue}" 时不应发起 POST /api/accounts`).toBe(
+        before,
+      );
+      await expect(page.getByTestId("account-card").filter({ hasText: name })).toHaveCount(0);
+
+      // 关闭弹窗，下一轮从干净状态重新打开
+      await page.getByTestId("account-cancel").click();
+      await expect(page.getByTestId("accounts-error")).toBeHidden();
+    }
+  });
+
+  test("编辑账号：AuthCode 留空表示不修改，不提交空串", async ({ page }) => {
+    const name = `${PREFIX}-EDIT-AUTH`;
+    const userId = uniqueUserId();
+    await addAccount(page, name, userId);
+
+    const card = page.getByTestId("account-card").filter({ hasText: name });
+    await card.getByTestId("account-edit").click();
+
+    // 编辑时标签不带必填星号，占位符与提示都明确“留空则不修改”
+    const authItem = page.locator(".n-form-item").filter({ hasText: "AuthCode" });
+    await expect(authItem.locator(".n-form-item-label__asterisk")).toHaveCount(0);
+    await expect(field(page, "account-auth-code")).toHaveValue("");
+    await expect(field(page, "account-auth-code")).toHaveAttribute("placeholder", "留空则不修改");
+    await expect(page.getByTestId("account-auth-code-hint")).toContainText("留空则不修改");
+
+    const updateRequest = page.waitForRequest(
+      (req) =>
+        req.method() === "PUT" &&
+        /\/api\/accounts\/\d+$/.test(new URL(req.url()).pathname),
+    );
+    await page.getByTestId("account-save").click();
+    const request = await updateRequest;
+    // 留空 = 省略 auth_code；提交空串会被后端 422
+    expect(request.postDataJSON()).not.toHaveProperty("auth_code");
+    await expect(card).toBeVisible();
+
+    const unchanged = (await listAccounts(page)).find((a) => a.name === name)!;
+    expect(unchanged.has_auth_code).toBe(true);
+  });
+
   test("有活动实例：先提示，显式“停止实例并切换”才提交 stop_instances", async ({ page }) => {
     const nameA = `${PREFIX}-SW-A`;
     const nameB = `${PREFIX}-SW-B`;
-    const stamp = Date.now();
-    await addAccount(page, nameA, `e2e${stamp}swa`);
-    await addAccount(page, nameB, `e2e${stamp}swb`);
+    await addAccount(page, nameA, uniqueUserId());
+    await addAccount(page, nameB, uniqueUserId());
 
     const cardA = page.getByTestId("account-card").filter({ hasText: nameA });
     const cardB = page.getByTestId("account-card").filter({ hasText: nameB });
@@ -251,9 +338,8 @@ test.describe("交易账号：添加与切换", () => {
   test("旧账号有持仓/挂单：强提示不迁移，可取消", async ({ page }) => {
     const nameA = `${PREFIX}-OLD-A`;
     const nameB = `${PREFIX}-OLD-B`;
-    const stamp = Date.now();
-    await addAccount(page, nameA, `e2e${stamp}olda`);
-    await addAccount(page, nameB, `e2e${stamp}oldb`);
+    await addAccount(page, nameA, uniqueUserId());
+    await addAccount(page, nameB, uniqueUserId());
 
     const cardB = page.getByTestId("account-card").filter({ hasText: nameB });
     await mockSwitchPreflight(page, {
@@ -276,12 +362,11 @@ test.describe("交易账号：添加与切换", () => {
   });
 
   test("预检不可用：提示自行核对，仍允许切换", async ({ page }) => {
-    const stamp = Date.now();
     // admin 可能看到其他 owner 的 active 账号，不能依赖 originalActiveId。
     // 显式创建一个本 owner 的 base 账号并 API 激活：否则目标账号作为
     // owner 首个账号会被后端自动激活，“设为使用”按钮不渲染。
     const baseName = `${PREFIX}-ACTIVE-BASE`;
-    await addAccount(page, baseName, `e2e${stamp}base`);
+    await addAccount(page, baseName, uniqueUserId());
     const base = (await listAccounts(page)).find((a) => a.name === baseName);
     expect(base).toBeTruthy();
     const activated = await page.request.post(`/api/accounts/${base!.id}/activate`, {
@@ -290,7 +375,7 @@ test.describe("交易账号：添加与切换", () => {
     expect(activated.ok()).toBeTruthy();
 
     const name = `${PREFIX}-UNAVAIL`;
-    await addAccount(page, name, `e2e${stamp}unavail`);
+    await addAccount(page, name, uniqueUserId());
     const card = page.getByTestId("account-card").filter({ hasText: name });
     await expect(card.getByText("未激活")).toBeVisible();
 
@@ -343,7 +428,7 @@ test.describe("交易账号：环境（B-014）", () => {
 
   test("创建可选环境；编辑环境只读且保存不提交 environment", async ({ page }) => {
     const name = `${PREFIX}-ENV`;
-    const userId = `e2e${Date.now()}env`;
+    const userId = uniqueUserId();
 
     await page.getByTestId("account-create").click();
     // 新建默认 UNKNOWN，并显式提示按实盘 fail-closed
@@ -387,7 +472,7 @@ test.describe("交易账号：环境（B-014）", () => {
 
   test("admin 纠正环境：无绑定实例成功并提交纠正 payload", async ({ page }) => {
     const name = `${PREFIX}-CORRECT`;
-    const userId = `e2e${Date.now()}correct`;
+    const userId = uniqueUserId();
     await page.getByTestId("account-create").click();
     await fillAccountForm(page, name, userId);
     await page.getByTestId("account-save").click();
@@ -429,7 +514,7 @@ test.describe("交易账号：环境（B-014）", () => {
 
   test("admin 纠正环境：有绑定实例时 409 可读错误留在弹窗内", async ({ page }) => {
     const name = `${PREFIX}-LOCKED`;
-    const userId = `e2e${Date.now()}locked`;
+    const userId = uniqueUserId();
     await page.getByTestId("account-create").click();
     await fillAccountForm(page, name, userId);
     await page.getByTestId("account-save").click();
@@ -482,7 +567,7 @@ test.describe("交易账号：环境（B-014）", () => {
 
   test("声明仿真但 BrokerID 非 9999 → 黄色警告，不阻断保存", async ({ page }) => {
     const name = `${PREFIX}-WARN`;
-    const userId = `e2e${Date.now()}warn`;
+    const userId = uniqueUserId();
 
     await page.getByTestId("account-create").click();
     await fillAccountForm(page, name, userId, "8888");

@@ -216,7 +216,7 @@ class TestAutoActivation:
             owner_id = int(owner.id)
 
         view = await service.create_account(
-            _payload(user_id="auto-activate"), owner_id=owner_id
+            _payload(user_id="auto-actv"), owner_id=owner_id
         )
         assert view["is_active"] is False
         assert view["auto_activated"] is False
@@ -643,3 +643,447 @@ class TestConnectionProbe:
         result = await service.test_connection(created["id"])
         assert result["ok"] is False
         assert "超时" in result["msg"]
+
+
+class TestCtpFieldLimits:
+    """F-115：CTP 字段按 UTF-8 字节限长；绕过 API 的 service 调用也必须拒绝。"""
+
+    @pytest.mark.parametrize(
+        ("field", "value", "limit"),
+        [
+            ("user_id", "1" * 13, 12),
+            ("broker_id", "1" * 11, 10),
+            ("app_id", "a" * 33, 32),
+            ("auth_code", "a" * 17, 16),
+            ("password", "p" * 41, 40),
+        ],
+    )
+    async def test_create_rejects_overlong_ctp_field_without_writing(
+        self, service: AccountService, field: str, value: str, limit: int
+    ) -> None:
+        with pytest.raises(ValidationError, match=rf"{field}.*{limit}"):
+            await service.create_account(_payload(**{field: value}))
+        # 非法账号不得写库（包括自动激活等后续副作用）
+        assert await service.list_accounts() == []
+
+    async def test_create_counts_utf8_bytes_not_characters(
+        self, service: AccountService
+    ) -> None:
+        """5 个汉字 = 15 字节 > 12；按字符数（5）会漏判。"""
+        with pytest.raises(ValidationError, match=r"user_id.*15 字节 > 12"):
+            await service.create_account(_payload(user_id="资金账号超"))
+        assert await service.list_accounts() == []
+
+    async def test_create_accepts_exact_byte_limits(self, service: AccountService) -> None:
+        view = await service.create_account(
+            _payload(
+                user_id="1" * 12,
+                broker_id="1" * 10,
+                app_id="a" * 32,
+                auth_code="a" * 16,
+                password="p" * 40,
+            )
+        )
+        assert view["user_id"] == "1" * 12
+        assert view["broker_id"] == "1" * 10
+        assert view["app_id"] == "a" * 32
+
+    async def test_update_rejects_overlong_field_and_keeps_original(
+        self, service: AccountService, db: Database
+    ) -> None:
+        created = await service.create_account(_payload())
+        with pytest.raises(ValidationError, match=r"user_id.*13 字节 > 12"):
+            await service.update_account(created["id"], {"user_id": "1" * 13})
+        with pytest.raises(ValidationError, match=r"password.*41 字节 > 40"):
+            await service.update_account(created["id"], {"password": "p" * 41})
+        with pytest.raises(ValidationError, match=r"auth_code.*17 字节 > 16"):
+            await service.update_account(created["id"], {"auth_code": "A" * 17})
+        config = await service.active_config_dict()
+        assert config is not None
+        assert config["auth_code"] == "0000000000000000"
+        async with db.session() as session:
+            row = await session.get(TradeAccount, created["id"])
+            assert row is not None
+            assert row.user_id == "123456"
+
+        updated = await service.update_account(created["id"], {"user_id": "1" * 12})
+        assert updated["user_id"] == "1" * 12
+
+    async def test_update_skips_unset_password_and_none_fields(
+        self, service: AccountService
+    ) -> None:
+        """PATCH 的密码空串/未传字段表示不修改（表单占位）；auth_code=None 同理。"""
+        created = await service.create_account(_payload())
+        updated = await service.update_account(
+            created["id"], {"password": "", "auth_code": None}
+        )
+        assert updated["user_id"] == "123456"
+
+    @pytest.mark.parametrize(
+        ("field", "label"),
+        [
+            ("name", "账号名称"),
+            ("broker_id", "broker_id"),
+            ("user_id", "user_id"),
+            ("app_id", "app_id"),
+            ("md_front", "md_front"),
+            ("trade_front", "trade_front"),
+        ],
+    )
+    async def test_create_rejects_blank_required_field(
+        self, service: AccountService, field: str, label: str
+    ) -> None:
+        """strip 后为空的必填字段在创建时拒绝，不能把空串写库。"""
+        with pytest.raises(ValidationError, match=rf"{label}.*不能为空"):
+            await service.create_account(_payload(**{field: "   "}))
+        assert await service.list_accounts() == []
+
+    async def test_create_rejects_empty_password(self, service: AccountService) -> None:
+        with pytest.raises(ValidationError, match=r"password.*不能为空"):
+            await service.create_account(_payload(password=""))
+        assert await service.list_accounts() == []
+
+    @pytest.mark.parametrize(
+        ("field", "label", "value"),
+        [
+            ("name", "账号名称", "  "),
+            ("broker_id", "broker_id", ""),
+            ("user_id", "user_id", " "),
+            ("app_id", "app_id", ""),
+            ("md_front", "md_front", "  "),
+            ("trade_front", "trade_front", " "),
+        ],
+    )
+    async def test_update_rejects_blank_required_field(
+        self, service: AccountService, field: str, label: str, value: str
+    ) -> None:
+        """PATCH 显式传空值一律拒绝：user_id 与 broker_id 不再语义分裂。"""
+        created = await service.create_account(_payload())
+        with pytest.raises(ValidationError, match=rf"{label}.*不能为空"):
+            await service.update_account(created["id"], {field: value})
+        view = (await service.list_accounts())[0]
+        assert view["user_id"] == "123456"
+        assert view["broker_id"] == "9999"
+
+    async def test_create_accepts_value_padded_with_spaces(
+        self, service: AccountService
+    ) -> None:
+        """按 strip 后字节数校验：12 位账号 + 尾空格仍合法且不写入空格。"""
+        view = await service.create_account(_payload(user_id="1" * 12 + " "))
+        assert view["user_id"] == "1" * 12
+
+    async def test_update_accepts_value_padded_with_spaces(
+        self, service: AccountService
+    ) -> None:
+        created = await service.create_account(_payload())
+        updated = await service.update_account(
+            created["id"], {"user_id": "  " + "1" * 12 + "  "}
+        )
+        assert updated["user_id"] == "1" * 12
+
+    async def test_validation_error_never_echoes_secret_values(
+        self, service: AccountService
+    ) -> None:
+        """超长错误只含字段/上限/字节数，绝不回显密码或认证码内容。"""
+        secret_password = "p" * 41
+        with pytest.raises(ValidationError) as exc_info:
+            await service.create_account(_payload(password=secret_password))
+        message = str(exc_info.value)
+        assert secret_password not in message
+        assert "password" in message and "41 字节 > 40" in message
+
+        secret_auth_code = "A" * 17
+        with pytest.raises(ValidationError) as exc_info:
+            await service.create_account(_payload(auth_code=secret_auth_code))
+        message = str(exc_info.value)
+        assert secret_auth_code not in message
+        assert "auth_code" in message and "17 字节 > 16" in message
+
+    @pytest.mark.parametrize(
+        ("field", "limit"),
+        [("name", 64), ("md_front", 128), ("trade_front", 128)],
+    )
+    async def test_create_db_text_boundary(
+        self, service: AccountService, field: str, limit: int
+    ) -> None:
+        """DB 列长按字符数：恰好上限通过，上限 +1 拒绝（不能等到 DB DataError）。"""
+        exact = "x" * limit
+        view = await service.create_account(_payload(**{field: exact}))
+        assert view[field] == exact
+
+        with pytest.raises(ValidationError, match=rf"{field}.*{limit} 字符"):
+            await service.create_account(_payload(**{field: "x" * (limit + 1)}))
+        assert len(await service.list_accounts()) == 1
+
+    @pytest.mark.parametrize(
+        ("field", "limit"),
+        [("name", 64), ("md_front", 128), ("trade_front", 128)],
+    )
+    async def test_update_db_text_boundary(
+        self, service: AccountService, field: str, limit: int
+    ) -> None:
+        """PATCH 同样受限：超长返回可读 ValidationError，原值保持不变。"""
+        created = await service.create_account(_payload())
+        exact = "x" * limit
+        updated = await service.update_account(created["id"], {field: exact})
+        assert updated[field] == exact
+
+        with pytest.raises(ValidationError, match=rf"{field}.*{limit} 字符"):
+            await service.update_account(created["id"], {field: "x" * (limit + 1)})
+        view = (await service.list_accounts())[0]
+        assert view[field] == exact
+
+    @pytest.mark.parametrize("value", [None, "", "   "])
+    async def test_create_rejects_missing_or_blank_auth_code(
+        self, service: AccountService, value: str | None
+    ) -> None:
+        """用户决策：认证码必填——缺失/空串/空白都不得落库，错误只含字段名。"""
+        payload = _payload()
+        if value is None:
+            payload.pop("auth_code")
+        else:
+            payload["auth_code"] = value
+        with pytest.raises(ValidationError, match=r"auth_code.*不能为空"):
+            await service.create_account(payload)
+        assert await service.list_accounts() == []
+
+    async def test_create_non_empty_auth_code_is_encrypted(
+        self, service: AccountService, db: Database
+    ) -> None:
+        view = await service.create_account(_payload(auth_code="AUTH-CODE"))
+        assert view["has_auth_code"] is True
+        config = await service.active_config_dict()
+        assert config is not None
+        assert config["auth_code"] == "AUTH-CODE"
+        async with db.session() as session:
+            row = await session.get(TradeAccount, view["id"])
+            assert row is not None
+            assert row.encrypted_auth_code
+            assert row.encrypted_auth_code != "AUTH-CODE"
+
+    async def test_update_empty_auth_code_is_rejected_and_keeps_secret(
+        self, service: AccountService
+    ) -> None:
+        """用户决策：PATCH 不再支持清空 auth_code；原值保持不变。"""
+        created = await service.create_account(_payload(auth_code="AUTH-CODE"))
+        assert created["has_auth_code"] is True
+
+        with pytest.raises(ValidationError, match=r"auth_code.*不能为空"):
+            await service.update_account(created["id"], {"auth_code": ""})
+        with pytest.raises(ValidationError, match=r"auth_code.*不能为空"):
+            await service.update_account(created["id"], {"auth_code": "   "})
+        view = (await service.list_accounts())[0]
+        assert view["has_auth_code"] is True
+        config = await service.active_config_dict()
+        assert config is not None
+        assert config["auth_code"] == "AUTH-CODE"
+
+    async def test_update_omitted_auth_code_keeps_secret(
+        self, service: AccountService
+    ) -> None:
+        """PATCH 省略 auth_code 表示不修改，已保存的认证码保持可用。"""
+        created = await service.create_account(_payload(auth_code="AUTH-CODE"))
+        updated = await service.update_account(created["id"], {"name": "改名"})
+        assert updated["name"] == "改名"
+        assert updated["has_auth_code"] is True
+        config = await service.active_config_dict()
+        assert config is not None
+        assert config["auth_code"] == "AUTH-CODE"
+
+    async def test_update_non_empty_auth_code_reencrypts(
+        self, service: AccountService, db: Database
+    ) -> None:
+        created = await service.create_account(_payload(auth_code="AUTH-OLD"))
+        await service.update_account(created["id"], {"auth_code": "AUTH-NEW"})
+        config = await service.active_config_dict()
+        assert config is not None
+        assert config["auth_code"] == "AUTH-NEW"
+        async with db.session() as session:
+            row = await session.get(TradeAccount, created["id"])
+            assert row is not None
+            assert row.encrypted_auth_code
+            assert row.encrypted_auth_code != "AUTH-NEW"
+
+    async def test_update_empty_password_keeps_password(
+        self, service: AccountService
+    ) -> None:
+        """password="" 仍表示不修改，与 auth_code="" 清空语义区分。"""
+        created = await service.create_account(_payload(password="old-pass"))
+        updated = await service.update_account(created["id"], {"password": ""})
+        assert updated["has_auth_code"] is True
+        config = await service.active_config_dict()
+        assert config is not None
+        assert config["password"] == "old-pass"
+
+
+class TestAccountRouterCtpFieldLimits:
+    """路由层 422：校验下沉到 service，响应体只含 loc/msg/type，不回显提交值。"""
+
+    @staticmethod
+    async def _call(
+        app: Any, method: str, path: str, body: dict[str, Any]
+    ) -> tuple[int, str]:
+        """最小 ASGI 调用（测试环境无 httpx，不能使用 TestClient）。"""
+        import json
+
+        raw = json.dumps(body).encode()
+        scope = {
+            "type": "http",
+            "http_version": "1.1",
+            "method": method,
+            "path": path,
+            "raw_path": path.encode(),
+            "query_string": b"",
+            "headers": [(b"content-type", b"application/json")],
+            "scheme": "http",
+            "server": ("testserver", 80),
+            "client": ("testclient", 1),
+            "root_path": "",
+        }
+        received = False
+        messages: list[dict[str, Any]] = []
+
+        async def receive() -> dict[str, Any]:
+            nonlocal received
+            if not received:
+                received = True
+                return {"type": "http.request", "body": raw, "more_body": False}
+            return {"type": "http.disconnect"}
+
+        async def send(message: dict[str, Any]) -> None:
+            messages.append(message)
+
+        await app(scope, receive, send)
+        status = next(m["status"] for m in messages if m["type"] == "http.response.start")
+        payload = b"".join(
+            m.get("body", b"") for m in messages if m["type"] == "http.response.body"
+        )
+        return int(status), payload.decode()
+
+    @staticmethod
+    def _app() -> Any:
+        from types import SimpleNamespace
+
+        from fastapi import FastAPI
+        from fastapi.exceptions import RequestValidationError
+
+        from futures_trading.trading.router import accounts
+        from futures_trading.trading.router.auth import get_current_user
+        from futures_trading.trading.router.error_handlers import (
+            validation_exception_handler,
+        )
+
+        app = FastAPI()
+        app.add_exception_handler(RequestValidationError, validation_exception_handler)
+        app.include_router(accounts.router)
+        # 校验发生在鉴权之后：注入测试用户，避免 401 抢在 422 之前。
+        app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
+            id=1, username="tester", role="admin"
+        )
+        return app
+
+    async def test_create_missing_auth_code_is_422_without_echo(self) -> None:
+        """auth_code 缺失由 Pydantic 422；脱敏 handler 不得回显整个 body。"""
+        body = _payload()
+        body.pop("auth_code")
+        status, text = await self._call(self._app(), "POST", "/api/accounts", body)
+        assert status == 422
+        assert "auth_code" in text
+        assert "input" not in text
+        assert body["password"] not in text
+
+    @pytest.mark.parametrize("auth_code", ["", "   "])
+    async def test_create_blank_auth_code_is_422_without_echo(
+        self, auth_code: str
+    ) -> None:
+        """真实 POST /api/accounts：空/空白 auth_code 由 service 判空，路由映射 422。
+
+        走真实 ``_service``（不 monkeypatch），确保 create 路由的
+        ``ValidationError → 422`` 映射被覆盖；service 在任何 DB 访问前抛错。
+        """
+        import json
+
+        secret_password = "PASSWORD-SECRET-123"
+        body = _payload(auth_code=auth_code, password=secret_password)
+        status, text = await self._call(self._app(), "POST", "/api/accounts", body)
+        assert status == 422
+        # detail 是字符串（service ValidationError），不是 Pydantic 的 list——
+        # 即 create 路由的 422 映射确实被覆盖。
+        assert json.loads(text)["detail"] == "认证码（auth_code）不能为空"
+        assert secret_password not in text
+        if auth_code:
+            assert auth_code not in text
+
+    async def test_create_missing_password_does_not_echo_full_body(self) -> None:
+        """password 缺失时默认 422 的 input 是整个 body——不得回显 auth_code。"""
+        secret_auth = "AUTH-CODE-SECRET"
+        body = _payload(auth_code=secret_auth)
+        body.pop("password")
+        status, text = await self._call(self._app(), "POST", "/api/accounts", body)
+        assert status == 422
+        assert secret_auth not in text
+        assert "input" not in text
+        assert "password" in text
+
+    async def test_create_overlong_name_does_not_echo_secrets(self) -> None:
+        secret_password = "PASSWORD-SECRET-123"
+        secret_auth = "AUTH-CODE-SECRET"
+        status, text = await self._call(
+            self._app(),
+            "POST",
+            "/api/accounts",
+            _payload(name="名" * 65, password=secret_password, auth_code=secret_auth),
+        )
+        assert status == 422
+        assert secret_password not in text
+        assert secret_auth not in text
+
+    async def test_patch_validation_error_does_not_echo_secrets(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """PATCH 敏感字段不再走 Pydantic；service 的错误映射也不含提交值。"""
+        from futures_trading.trading.router import accounts
+
+        secret_password = "P" * 41
+        secret_auth = "AUTH-CODE-SECRET"
+
+        class _FakeService:
+            async def update_account(self, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
+                raise ValidationError("交易密码（password）超过 CTP 上限：41 字节 > 40 字节")
+
+        monkeypatch.setattr(accounts, "_service", _FakeService())
+        status, text = await self._call(
+            self._app(),
+            "PUT",
+            "/api/accounts/1",
+            {"password": secret_password, "auth_code": secret_auth},
+        )
+        assert status == 422
+        assert secret_password not in text
+        assert secret_auth not in text
+        assert "41 字节 > 40" in text
+
+    async def test_validation_detail_keeps_only_safe_keys(self) -> None:
+        import json
+
+        status, text = await self._call(
+            self._app(), "POST", "/api/accounts", {"name": 123}
+        )
+        assert status == 422
+        detail = json.loads(text)["detail"]
+        assert detail
+        assert set(detail[0]) == {"loc", "msg", "type"}
+
+    async def test_dashboard_app_registers_sanitized_handler(self) -> None:
+        """应用装配注册的必须是自定义脱敏 handler（FastAPI 默认 handler 也非 None）。"""
+        from fastapi.exceptions import RequestValidationError
+
+        from futures_trading.processes.api_dashboard import app
+        from futures_trading.trading.router.error_handlers import (
+            validation_exception_handler,
+        )
+
+        assert (
+            app.exception_handlers.get(RequestValidationError)
+            is validation_exception_handler
+        )

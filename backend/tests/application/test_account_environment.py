@@ -84,6 +84,7 @@ def _account_in_payload(**overrides: Any) -> dict[str, Any]:
         "broker_id": "9999",
         "user_id": "123456",
         "password": "s3cr3t",
+        "auth_code": "0000000000000000",
         "md_front": "tcp://182.254.243.31:30011",
         "trade_front": "tcp://182.254.243.31:30001",
     }

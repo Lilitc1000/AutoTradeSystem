@@ -34,6 +34,7 @@ import redis as redis_sync
 import redis.asyncio as redis_async
 from sqlalchemy import select
 
+from ..common.errors import ValidationError
 from ..common.instrument_registry import get_instrument, known_symbols
 from ..common.settings import settings
 from ..common.types import Price, Quantity
@@ -89,6 +90,7 @@ from ..trading.application.strategy_service import (
 )
 from ..trading.domain.model.instrument import SHFE_LIKE_EXCHANGES
 from ..trading.domain.model.order import Direction, Offset, PriceType
+from ..trading.infrastructure.ctp.field_limits import validate_ctp_config
 from ..trading.infrastructure.ctp.mapping import ctp_to_order_status
 from ..trading.infrastructure.messaging.bus import MessageBus
 from ..trading.infrastructure.persistence.database import database
@@ -1682,10 +1684,19 @@ class TradeGateway(ProcessBase):
                     "md_front", "trade_front",
                 )
             }
-            ctp_config = CtpConfig(
-                **config_values,
-                flow_dir=f"/tmp/futures_ctp/{account_id}",
-            )
+            try:
+                ctp_config = CtpConfig(
+                    **config_values,
+                    flow_dir=f"/tmp/futures_ctp/{account_id}",
+                )
+                # F-115：CtpConfig 构造期不再统一校验（md 路径字段不同），
+                # 交易路径在此显式按 td 全字段校验历史账号。
+                validate_ctp_config(ctp_config, mode="td")
+            except ValidationError as exc:
+                # F-115：历史非法账号（超长字段）跳过单账号，不拖垮其他账号，
+                # 更不进入 worker 重建循环；等用户编辑修正后自动恢复。
+                self.logger.error("交易账号 %s 配置非法，跳过连接：%s", account_id, exc)
+                continue
             scoped = _ScopedBus(bus, account_id)
             gateway = CtpTradeGateway(
                 ctp_config,
