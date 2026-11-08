@@ -6,6 +6,7 @@ bars/quote 的 Parquet 读写用 tmp_path 打补丁（不碰 repo/data）；
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import UTC, datetime
 
 import pandas as pd
@@ -260,3 +261,83 @@ class TestResample:
         added = parquet_store.append_bars([_bar("2026-10-21T01:31:00", 3010)], "rb", "min1")
         assert added == 1
         assert len(parquet_store.load_bars_df("rb", "min1")) == 2
+
+
+class TestPrevSettlement:
+    """F-92：昨结算 VWAP 必须按交易日窗口（含前一自然日夜盘）。"""
+
+    @pytest.fixture(autouse=True)
+    def _clear_cache(self) -> Iterator[None]:
+        market_module._SETTLE_CACHE.clear()
+        yield
+        market_module._SETTLE_CACHE.clear()
+
+    @staticmethod
+    def _df(rows: list[tuple[str, float, float]]) -> pd.DataFrame:
+        return pd.DataFrame(
+            {
+                "ts": pd.to_datetime([r[0] for r in rows]),
+                "close": [r[1] for r in rows],
+                "volume": [r[2] for r in rows],
+            }
+        )
+
+    def test_vwap_includes_previous_night_session(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        df = self._df(
+            [
+                ("2026-10-21 09:00", 1000.0, 1000.0),  # 前一自然日日盘——应排除
+                ("2026-10-21 21:00", 4000.0, 100.0),  # 夜盘——应计入
+                ("2026-10-21 22:59", 4000.0, 100.0),
+                ("2026-10-22 09:00", 3000.0, 100.0),
+                ("2026-10-22 14:59", 3000.0, 100.0),
+            ]
+        )
+        monkeypatch.setattr(market_module, "load_bars_df", lambda *_a, **_k: df)
+
+        # (4000*200 + 3000*200) / 400 = 3500；只算日盘会得到 3000
+        assert market_module._prev_settlement("rb", "2026-10-22") == 3500.0
+
+    def test_no_night_falls_back_to_day_session(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        df = self._df(
+            [
+                ("2026-10-22 09:00", 3000.0, 100.0),
+                ("2026-10-22 14:59", 3000.0, 100.0),
+            ]
+        )
+        monkeypatch.setattr(market_module, "load_bars_df", lambda *_a, **_k: df)
+
+        assert market_module._prev_settlement("rb", "2026-10-22") == 3000.0
+
+    def test_vwap_includes_bond_1515_close(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """国债 15:00–15:15 连续交易：窗口末端必须是 15:15，不能截在 15:00。"""
+        df = self._df(
+            [
+                ("2026-10-22 09:00", 3000.0, 100.0),
+                ("2026-10-22 15:00", 4000.0, 100.0),
+                ("2026-10-22 15:14", 4000.0, 200.0),  # 15:00 后的国债尾盘
+            ]
+        )
+        monkeypatch.setattr(market_module, "load_bars_df", lambda *_a, **_k: df)
+
+        # (3000*100 + 4000*100 + 4000*200) / 400 = 3750；截在 15:00 会得到 3500
+        assert market_module._prev_settlement("T", "2026-10-22") == 3750.0
+
+    def test_cache_key_remains_prev_day(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        df = self._df([("2026-10-22 09:00", 3000.0, 100.0)])
+        calls = {"n": 0}
+
+        def fake_load(*_a, **_k) -> pd.DataFrame:
+            calls["n"] += 1
+            return df
+
+        monkeypatch.setattr(market_module, "load_bars_df", fake_load)
+
+        assert market_module._prev_settlement("rb", "2026-10-22") == 3000.0
+        assert market_module._prev_settlement("rb", "2026-10-22") == 3000.0
+        assert calls["n"] == 1
+        assert market_module._SETTLE_CACHE["rb"][0] == "2026-10-22"
+
+        assert market_module._prev_settlement("rb", "2026-10-23") is None
+        assert calls["n"] == 2

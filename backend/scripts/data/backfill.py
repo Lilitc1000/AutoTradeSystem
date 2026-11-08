@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pandas as pd
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from futures_trading.common.instrument_registry import known_symbols  # noqa: E402
 
 ROOT = Path("/workspace/backend/data/bars")
@@ -172,11 +172,12 @@ def main() -> int:
         return 0
 
     # 仅补 day + 1m，其余周期由 build_intervals.py 从 1m 本地聚合生成
-    ok = 0
+    failed_batches = 0
     written_total = 0
     missed_total = 0
     iv_order = [iv for iv in ["day", "1m"] if iv in gaps]
-    max_bars_map = {"day": 3, "1m": 400}  # day 拉 3 个交易日，1m 拉最近 400 根（覆盖全天+容错）
+    # 1m 单交易日最多约 555 根（金银/原油夜盘 21:00–02:30），400 会丢最早夜盘（F-91）
+    max_bars_map = {"day": 3, "1m": 700}
     for iv in iv_order:
         syms = _majority_first(gaps[iv])
         if not syms:
@@ -198,9 +199,19 @@ def main() -> int:
             if args.with_secondary:
                 cmd.append("--with-secondary")
             print(f"[补缺] {iv}: {batch[0]}~{batch[-1]}（{len(batch)} 个）", flush=True)
-            r = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=1800, cwd=Path(__file__).resolve().parents[1]
-            )
+            try:
+                r = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=1800,
+                    cwd=Path(__file__).resolve().parents[2],
+                )
+            except subprocess.TimeoutExpired:
+                # 单批超时不能中止后续批次（F-81）：计入失败，最终 exit 非 0 让 maintenance 记 FAIL
+                failed_batches += 1
+                print("    [超时] 子进程 1800s 未返回，跳过本批次", flush=True)
+                continue
             # 解析子进程的真实写入/未取到计数（"[完成] ExHq 写入 N 个组合，未取到 M 个"）
             # ——退出码 0 不代表取到数据（2026-10-29 ExHq 夜间无数据时 162/162 假成功教训）
             written = missed = 0
@@ -216,13 +227,16 @@ def main() -> int:
                 for line in err:
                     print(f"    [stderr] {line}", flush=True)
                 print(f"    [子进程退出码] {r.returncode}", flush=True)
-            if r.returncode == 0:
-                ok += len(batch)
+                failed_batches += 1
     print(
         f"[补缺] 完成：写入 {written_total}，未取到 {missed_total}"
         f"（共 {total_missing} 个组合）；未取到的由下次维护重试",
         flush=True,
     )
+    if failed_batches:
+        # 任一子进程失败都必须让 maintenance 记 FAIL——不能只看"写入数"掩盖退出码
+        print(f"[补缺] 失败批次 {failed_batches} 个", flush=True)
+        return 1
     if total_missing and written_total == 0 and missed_total >= 5:
         print("[补缺] ⚠ 全部未取到——数据源可能不可用（夜间停服/限流）", flush=True)
         return 1

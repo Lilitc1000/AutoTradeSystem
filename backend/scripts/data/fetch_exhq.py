@@ -45,6 +45,9 @@ EX_HOSTS = [
 ]
 CATEGORY = {"1m": 8, "day": 4}  # ExHq K 线类型（实测 8=1 分钟、4=日线）
 PAGE = 50  # 服务端单次上限（2026-10-29 实测收紧：80 返回空、50 正常；原 700 已失效）
+# 单交易日分钟 bar 上限：金银/原油夜盘 21:00–02:30 约 555 根、铜铝等约 465 根。
+# --only-today 时若仍按调用方 max_bars（如 400）截断，会丢掉最早一段夜盘（F-91）。
+ONLY_TODAY_MIN_BARS = 600
 
 
 def _fetch_bars_paged(api, category: int, market: int, code: str, max_bars: int) -> list | None:
@@ -82,6 +85,25 @@ def connect():
     raise ConnectionError(f"ExHq 全部服务器不可达: {last}")
 
 
+def _latest_trading_day_start(ts: pd.Series) -> pd.Timestamp:
+    """最新 bar 所属交易日的窗口起点（夜盘 21:00 起归属次一交易日）。
+
+    normalize_tdx_time 已把夜盘移回自然时间（周五夜盘 = 周五 21:00），
+    故窗口起点 = 前一交易日 21:00，结束点由 tail(effective_max) 自然截断。
+    仅按自然日零点过滤会丢掉前一晚夜盘（F-91）；跳过周末避免周一漏周五夜盘。
+    """
+    latest = pd.to_datetime(ts).max()
+    trade_day = latest.normalize()
+    if latest.hour >= 21:  # 21:00 后的夜盘属于次一交易日
+        trade_day += pd.Timedelta(days=1)
+    while trade_day.weekday() >= 5:  # 周五夜盘 → 周一
+        trade_day += pd.Timedelta(days=1)
+    prev = trade_day - pd.Timedelta(days=1)
+    while prev.weekday() >= 5:
+        prev -= pd.Timedelta(days=1)
+    return prev + pd.Timedelta(hours=21)
+
+
 def fetch_one(
     api,
     symbol: str,
@@ -96,7 +118,10 @@ def fetch_one(
     if market is None:
         return None
     code = symbol.upper() + suffix
-    bars = _fetch_bars_paged(api, CATEGORY[interval], market, code, max_bars)
+    # 分钟线 --only-today 必须覆盖整个交易日（含最早夜盘），不能被较小 max_bars
+    # 在分页取数阶段就截掉（F-91）；日线无此问题，保持调用方口径。
+    effective_max = max(max_bars, ONLY_TODAY_MIN_BARS) if only_today and interval != "day" else max_bars
+    bars = _fetch_bars_paged(api, CATEGORY[interval], market, code, effective_max)
     if not bars:
         return None
     df = pd.DataFrame(bars)
@@ -119,10 +144,15 @@ def fetch_one(
         calendar = sorted(df["ts"].dt.normalize().dt.date.unique())
         df = import_tdx.normalize_tdx_time(df, calendar)
     if only_today and not df.empty:
-        df = df[df["ts"] >= df["ts"].max().normalize()]
+        if interval == "day":
+            # 日线按自然日 normalize（无夜盘归属问题，保持既有行为）
+            df = df[df["ts"] >= df["ts"].max().normalize()]
+        else:
+            # 分钟线按交易日窗口：含前一自然日 21:00 起夜盘（F-91）
+            df = df[df["ts"] >= _latest_trading_day_start(df["ts"])]
     if df.empty:
         return None
-    df = df.sort_values("ts").tail(max_bars)
+    df = df.sort_values("ts").tail(effective_max)
     return df.reset_index(drop=True)
 
 
@@ -185,7 +215,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="通达信扩展行情取数（匿名，主力连续 L8）")
     parser.add_argument("--symbols", default="", help="逗号分隔品种；缺省=全部注册品种")
     parser.add_argument("--intervals", default="1m,day")
-    parser.add_argument("--max-bars", type=int, default=700)
+    parser.add_argument(
+        "--max-bars", type=int, default=700, help="最多根数；分钟线 --only-today 时下限 600"
+    )
     parser.add_argument("--only-today", action="store_true", help="仅保留最新交易日")
     parser.add_argument("--replace", action="store_true", help="整段覆盖（默认与现有数据合并）")
     parser.add_argument("--with-secondary", action="store_true", help="同时抓取次主连 L7 到 data/bars_l7")

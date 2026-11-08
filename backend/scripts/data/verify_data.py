@@ -40,8 +40,30 @@ def _in_session(ts: pd.Timestamp) -> bool:
     return any(a <= m <= b for a, b in SESSIONS)
 
 
+FRAME_COLUMNS = ("open", "high", "low", "close", "volume")
+
+
+def _normalize_frame(df: pd.DataFrame) -> pd.DataFrame:
+    """统一列存在性与 dtype 后再分发给各检查（F-93）。
+
+    只转换**已存在**的列，不补造缺列（缺列由 _check_ohlc 按原列名报出）；
+    numeric 归一可避免 object 列（如全 None）在下游比较/pct_change 触发
+    TypeError，ts 归一可避免非法字符串在 to_datetime 时抛异常。
+    """
+    d = df.copy()
+    for name in FRAME_COLUMNS:
+        if name in d.columns:
+            d[name] = pd.to_numeric(d[name], errors="coerce")
+    if "ts" in d.columns:
+        d["ts"] = pd.to_datetime(d["ts"], errors="coerce")
+    return d
+
+
 def _resample_from_5m(df5: pd.DataFrame, factor: int) -> pd.DataFrame:
     """5m → 大周期聚合（open 首/high max/low min/close 末/volume sum）。"""
+    required = ("ts", *FRAME_COLUMNS)
+    if any(col not in df5.columns for col in required):
+        return pd.DataFrame()
     d = df5.copy()
     d["ts"] = pd.to_datetime(d["ts"])
     # 按自然时段边界对齐（09:00 起算，跳过休市由数据本身决定）
@@ -67,11 +89,34 @@ class Report:
 
 
 def _check_ohlc(rep: Report, sym: str, iv: str, df: pd.DataFrame) -> None:
-    bad_hl = df[(df["high"] < df["low"])]
-    bad_h = df[(df["high"] < df[["open", "close"]].max(axis=1) - 1e-9)]
-    bad_l = df[(df["low"] > df[["open", "close"]].min(axis=1) + 1e-9)]
-    bad_p = df[(df["close"] <= 0) | (df["open"] <= 0)]
-    bad_v = df[df["volume"] < 0]
+    """OHLC 逻辑校验（F-93）：缺列/NaN/None/全 null 全部入 Report，不因比较崩溃。"""
+    required = ("open", "high", "low", "close", "volume")
+    missing = [c for c in required if c not in df.columns]
+    if missing:
+        rep.add(f"{iv}/{sym}: OHLC 异常[缺列 {','.join(missing)}]")
+        return
+    cols = {
+        name: pd.to_numeric(df[name], errors="coerce")
+        for name in ("open", "high", "low", "close", "volume")
+    }
+    # high/low 整列为 null：无法判断逻辑，单独报（也不参与后续比较）
+    null_hl = [name for name in ("high", "low") if bool(cols[name].isna().all())]
+    if null_hl:
+        rep.add(f"{iv}/{sym}: OHLC 异常[{'/'.join(null_hl)} 全为 null] {len(df)} 根")
+    price_null = pd.Series(False, index=df.index)
+    for name in ("open", "high", "low", "close"):
+        price_null |= cols[name].isna()
+    if bool(price_null.any()):
+        rep.add(f"{iv}/{sym}: OHLC 异常[NaN/None] {int(price_null.sum())} 根")
+    if bool(cols["volume"].isna().any()):
+        rep.add(f"{iv}/{sym}: OHLC 异常[volume NaN/None] {int(cols['volume'].isna().sum())} 根")
+    valid = ~price_null
+    o, h, low, c = cols["open"], cols["high"], cols["low"], cols["close"]
+    bad_hl = valid & (h < low)
+    bad_h = valid & (h < pd.concat([o, c], axis=1).max(axis=1) - 1e-9)
+    bad_l = valid & (low > pd.concat([o, c], axis=1).min(axis=1) + 1e-9)
+    bad_p = valid & ((c <= 0) | (o <= 0))
+    bad_v = cols["volume"].notna() & (cols["volume"] < 0)
     for name, bad in (
         ("high<low", bad_hl),
         ("high<max(o,c)", bad_h),
@@ -79,15 +124,18 @@ def _check_ohlc(rep: Report, sym: str, iv: str, df: pd.DataFrame) -> None:
         ("价格<=0", bad_p),
         ("volume<0", bad_v),
     ):
-        if len(bad) > 0:
-            rep.add(f"{iv}/{sym}: OHLC 异常[{name}] {len(bad)} 根")
+        if bool(bad.any()):
+            rep.add(f"{iv}/{sym}: OHLC 异常[{name}] {int(bad.sum())} 根")
 
 
 def _check_gaps(rep: Report, sym: str, iv: str, df: pd.DataFrame, expect: int) -> None:
-    if iv == "day":
+    if iv == "day" or "ts" not in df.columns:
         return
     d = df.copy()
-    d["ts"] = pd.to_datetime(d["ts"])
+    d["ts"] = pd.to_datetime(d["ts"], errors="coerce")
+    d = d.dropna(subset=["ts"])
+    if d.empty:
+        return
     ins = d[d["ts"].apply(_in_session)]
     if len(ins) < 5:
         return
@@ -104,7 +152,7 @@ def _check_gaps(rep: Report, sym: str, iv: str, df: pd.DataFrame, expect: int) -
 
 def _check_jumps(rep: Report, sym: str, iv: str, df: pd.DataFrame) -> None:
     # 日线含换约跳空（不同月份合约价格本就不同）——不参与跳变检查
-    if iv == "day" or len(df) < 2:
+    if iv == "day" or len(df) < 2 or "close" not in df.columns:
         return
     pct = df["close"].pct_change().abs()
     jumps = pct[pct > 0.2]
@@ -119,29 +167,35 @@ def verify_symbol(symbol: str, rep: Report, today: str, check_cross: bool) -> No
             rep.add(f"{iv}/{symbol}: 无数据")
             continue
         rep.checked += 1
+        # 统一列存在性/numeric 归一后再分发（F-93）：缺 close/ts、close 全 null
+        # 的坏文件只入 Report，不能 KeyError/TypeError 中止整个脚本
+        df = _normalize_frame(df)
+        if "ts" not in df.columns:
+            rep.add(f"{iv}/{symbol}: 缺列 ts")
         _check_ohlc(rep, symbol, iv, df)
         _check_gaps(rep, symbol, iv, df, expect)
         _check_jumps(rep, symbol, iv, df)
         # 今日覆盖：大周期为**起点标注**（label=left），末根 bin 只需覆盖 15:00
         # 收盘即可——如 5m 末根 14:55（覆盖 14:55~15:00）为正常形态
-        d = df.copy()
-        d["ts"] = pd.to_datetime(d["ts"])
-        t = d[d["ts"] >= today]
-        if iv != "day" and len(t) > 0:
-            last = t["ts"].max()
-            close_ts = pd.Timestamp(f"{today} 15:00")
-            covers_close = last + pd.Timedelta(minutes=expect) >= close_ts
-            if not covers_close and last < close_ts:
-                rep.add(f"{iv}/{symbol}: 今日只到 {last}（未覆盖收盘）")
+        if "ts" in df.columns:
+            d = df.copy()
+            t = d[d["ts"] >= today]
+            if iv != "day" and len(t) > 0:
+                last = t["ts"].max()
+                close_ts = pd.Timestamp(f"{today} 15:00")
+                covers_close = last + pd.Timedelta(minutes=expect) >= close_ts
+                if not covers_close and last < close_ts:
+                    rep.add(f"{iv}/{symbol}: 今日只到 {last}（未覆盖收盘）")
         # 跨周期一致性（5m 聚合 vs 直接存储）——证明 resample 可靠
-        if check_cross and iv in AGGREGABLE:
+        if check_cross and iv in AGGREGABLE and "close" in df.columns:
             df5 = load_bars_df(symbol, "5m")
             if df5 is not None and not df5.empty:
+                df5 = _normalize_frame(df5)
                 agg = _resample_from_5m(df5, AGGREGABLE[iv])
                 if not agg.empty:
                     merged = pd.merge(
                         agg.assign(ts=agg["ts"]),
-                        d.assign(ts=d["ts"]),
+                        df.assign(ts=df["ts"]),
                         on="ts",
                         suffixes=("_agg", "_stored"),
                         how="inner",

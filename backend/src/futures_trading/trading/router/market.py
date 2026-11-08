@@ -84,9 +84,22 @@ def _prev_settlement(symbol: str, prev_day: str) -> float | None:
             return None
         m = m.copy()
         m["ts"] = pd.to_datetime(m["ts"])
-        day_rows = m[m["ts"].dt.normalize() == pd.Timestamp(prev_day)]
-        if day_rows.empty:  # 无夜盘品种：按日盘时段兜底
-            day_rows = m[(m["ts"] >= f"{prev_day} 09:00") & (m["ts"] <= f"{prev_day} 15:00")]
+        # 结算 VWAP 必须按**交易日窗口**取：夜盘 21:00 起归属 prev_day，
+        # 按自然日零点截取会漏掉前一晚夜盘（F-92）。跳过周末，
+        # 避免周一交易日漏掉周五夜盘。
+        day_start = pd.Timestamp(prev_day)
+        prev = day_start - pd.Timedelta(days=1)
+        while prev.weekday() >= 5:
+            prev -= pd.Timedelta(days=1)
+        window_start = prev + pd.Timedelta(hours=21)
+        # 窗口末端 15:15：国债期货 15:00–15:15 连续交易，按 15:00 截会漏最后 15 分钟（F-92）
+        window_end = day_start + pd.Timedelta(hours=15, minutes=15)
+        day_rows = m[(m["ts"] >= window_start) & (m["ts"] <= window_end)]
+        if day_rows.empty:  # 无夜盘/数据缺失：按 prev_day 日盘时段兜底
+            day_rows = m[
+                (m["ts"] >= day_start + pd.Timedelta(hours=9))
+                & (m["ts"] <= window_end)
+            ]
         if day_rows.empty:
             return None
         vol = pd.to_numeric(day_rows["volume"], errors="coerce").fillna(0)
