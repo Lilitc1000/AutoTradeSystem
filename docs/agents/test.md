@@ -38,6 +38,15 @@
 - **F 级闭环**：每个修复项必须有定向回归/证据；修复后重跑原复现 + 受影响回归，不能只跑全量或单个单测就宣告关闭。
 - **关闭账本证据**：CLOSED 项需提供 commit、回归证据路径、复核结论；EXEMPT/BLOCKED/ACCEPTED 需写原因与复核/到期条件。
 
+## Warning 处理（强制）
+
+- 测试输出不得出现 `warnings summary`；能通过改项目代码/测试消除的 warning 必须修掉。
+- 第三方/环境导致、项目内无法消除的 warning：在 `backend/pyproject.toml` 的
+  `filterwarnings` 中定向过滤，并注明 warning 文本、来源、原因、关联 issue、移除条件。
+- 禁止宽泛过滤（如 `ignore::DeprecationWarning`）；匹配串必须最小化。
+- 新增/修改测试后跑目标测试确认无 warning；验收报告列出 warning 例外。
+- `scripts/agent/test.sh` 检测到 `warnings summary` 会非零退出，按上述规则处理。
+
 ## 验收基线与影响矩阵
 
 - 验收开始冻结已通过项：命令、退出码、证据路径、commit。

@@ -101,6 +101,11 @@ esac
 LOG="$LOG_DIR/${LEVEL}-$(ts).log"
 rc=0
 run_capture "$MODE" "$CMD" "$LOG" || rc=$?
+if grep -q 'warnings summary' "$LOG"; then
+  echo "[gate][error] 测试产生 warnings，见 $LOG" >&2
+  echo "[gate] 能修则修；第三方不可修须在 backend/pyproject.toml 定向过滤并注明原因（docs/agents/test.md）" >&2
+  if [ "$rc" -eq 0 ]; then rc=1; fi
+fi
 print_tail "$LOG" "$rc"
 
 if [ -n "$EVIDENCE" ]; then

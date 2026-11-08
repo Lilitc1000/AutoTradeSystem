@@ -94,6 +94,8 @@
 - 修复后重跑本项 + 受影响回归；不得只跑一个单测就宣告通过。
 - 验收证据目录：`backend/data/acceptance/...`（gitignore，不入库）。
 - **F 级验收**：test 必须跑该 F 的定向回归 + 受影响回归；reviewer 只复核本批 F + diff，不做开放扫描；新发现进 NEXT-BATCH。
+- **Warning 零容忍**：测试输出不得有 `warnings summary`；项目内能修的修掉，第三方不可修的
+  按 `test.md` 在 `pyproject.toml` 定向过滤并注明原因。
 
 ### 6.1 验收基线与变更控制
 
