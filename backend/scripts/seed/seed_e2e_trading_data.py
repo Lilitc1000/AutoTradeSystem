@@ -4,8 +4,14 @@
 账号前置指向不可连接的本地地址，seed 后不激活，由 spec 通过 activate API 切换。
 
 用法（app 容器内）：
-    PYTHONPATH=src E2E_USERNAME=e2e_admin python3 scripts/seed/seed_e2e_trading_data.py
-    PYTHONPATH=src E2E_USERNAME=e2e_admin E2E_DELETE=1 python3 scripts/seed/seed_e2e_trading_data.py
+    # 播种/刷新：账号必须 e2e_ 前缀；默认只允许测试库
+    PYTHONPATH=src E2E_USERNAME=e2e_... python3 scripts/seed/seed_e2e_trading_data.py
+    # 清理 E2E-W3 假账号/保护单/结算（不删用户）：E2E_DELETE=1
+    PYTHONPATH=src E2E_USERNAME=e2e_... E2E_DELETE=1 \
+        python3 scripts/seed/seed_e2e_trading_data.py
+
+执行守卫复用 seed_e2e_user.py：E2E_USERNAME 必须 e2e_ 前缀；非测试库必须显式
+设置 `E2E_ALLOW_DB=<当前库名>`，否则拒绝执行。
 """
 
 from __future__ import annotations
@@ -13,11 +19,14 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
 from datetime import datetime
 from decimal import Decimal
+from pathlib import Path
 
 from sqlalchemy import delete, select, update
 
+from futures_trading.common.settings import settings
 from futures_trading.trading.application.account_service import AccountService
 from futures_trading.trading.application.protective_order_service import create_protective_order
 from futures_trading.trading.application.settlement import import_settlement
@@ -27,6 +36,17 @@ from futures_trading.trading.infrastructure.persistence.models import (
     Settlement,
     TradeAccount,
     WebUser,
+)
+
+# 直接执行脚本时 sys.path[0] 是 scripts/seed；把 backend 根加入以便复用共享守卫。
+_BACKEND_DIR = Path(__file__).resolve().parents[2]
+if str(_BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(_BACKEND_DIR))
+
+from scripts.seed.seed_e2e_user import (  # noqa: E402
+    SeedGuardError,
+    read_e2e_username,
+    validate_database_allowed,
 )
 
 PREFIX = "E2E-W3"
@@ -135,7 +155,8 @@ async def _delete_e2e_data(session, user: WebUser) -> None:
 
 
 async def main() -> None:
-    username = os.environ.get("E2E_USERNAME", "e2e_admin")
+    username = read_e2e_username(os.environ)
+    validate_database_allowed(settings.database_url, os.environ.get("E2E_ALLOW_DB"))
     delete_mode = os.environ.get("E2E_DELETE") == "1"
     async with database.session() as session:
         user = await _user(session, username)
@@ -185,4 +206,8 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except SeedGuardError as exc:
+        print(f"seed_e2e_trading_data 拒绝执行：{exc}", file=sys.stderr)
+        raise SystemExit(2) from exc

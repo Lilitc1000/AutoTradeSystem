@@ -2,7 +2,7 @@
  *
  *  运行前提：dev 环境已起（frontend 8673 + api_dashboard + db/redis），
  *  且 E2E_USERNAME/E2E_PASSWORD 对应 web_users 中已存在的账号。
- *  `bash scripts/test/run_e2e.sh` 会自动播种 e2e_admin 并启动 Playwright 容器。
+ *  `bash scripts/test/run_e2e.sh` 会自动播种临时账号并启动 Playwright 容器。
  *
  *  用例结束时通过 API 删除本次创建的账号，并恢复测试前的激活账号。
  */

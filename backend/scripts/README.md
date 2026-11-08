@@ -49,8 +49,8 @@
 
 | 脚本 | 用途 | 注意 |
 |---|---|---|
-| `seed_e2e_user.py` | 创建/重置/删除 E2E 临时账号 | 幂等；`E2E_DELETE=1` 删除 |
-| `seed_e2e_trading_data.py` | 播种假 CTP 账号/保护单/结算记录 | 只服务 Wave 3 E2E，禁止真实凭证 |
+| `seed_e2e_user.py` | 创建/重置/删除 E2E 临时账号 | 幂等；凭据必填、弱口令与非测试库默认拒绝（`E2E_ALLOW_DB` 显式放行）；`E2E_DELETE=1` 删除 |
+| `seed_e2e_trading_data.py` | 播种/清理假 CTP 账号、保护单、结算记录 | 只服务 Wave 3 E2E，禁止真实凭证；账号须 `e2e_` 前缀，复用 seed_e2e_user 的库守卫 |
 | `verify_env.sh` | 环境重建后一键验证（CTP import / alembic / pytest / SimNow / 回放） | 容器内运行 |
 | `kill_proc.py` | 按 cmdline 关键字杀进程 | 容器无 pkill/pgrep 的替代 |
 

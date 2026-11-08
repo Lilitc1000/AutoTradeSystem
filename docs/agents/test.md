@@ -186,3 +186,9 @@ curl -s -c /tmp/ats_cookies.txt -X POST http://127.0.0.1:8000/api/auth/login \
 | F-88 运行态只看整列 OI 非零率 | 历史 TDX OI 大量为空；只抽查重启后新写入 ts 行，并确认进程启动晚于源码 mtime | 2026-11-07 |
 | 以为 SimNow 账号可并行/可随意起探针 | 318/331 同一投资者，任何新建 worker 登录会踢生产 trade_gateway；先查会话占用，或维护窗口/独立测试账号 | 2026-11-07 |
 | TTS/CTP 测试后只停容器不撤单/平仓 | 残留委托/持仓会污染后续验收；必须撤单、平仓、查询确认清场，再停容器 | 2026-11-08 |
+
+## E2E 数据库授权
+
+- 本机 E2E 使用开发库 `autotrade`，必须 `E2E_ALLOW_DB=autotrade` 显式授权；seed 不再有默认口令。
+- 例：`E2E_ALLOW_DB=autotrade bash scripts/agent/test.sh e2e tests/e2e/accounts.spec.ts`。
+- `E2E_USERNAME` 必须 `e2e_` 前缀；口令由 `run_e2e.sh` 生成或显式提供，不打印、不进 argv。

@@ -17,7 +17,7 @@
 | 脚本 | 用途 | 归属 |
 |---|---|---|
 | `dev/ats.py` | Windows/WSL → devcontainer 的 SSH 统一入口（exec/ls/cat/put/sync） | 开发环境 |
-| `dev/ensure_env.py` | 生成/补齐 `.devcontainer/.env`，不覆盖既有值 | 开发环境 |
+| `dev/ensure_env.py` | 合并补齐 `.devcontainer/.env`：保留未知键、既有值与换行（LF/CRLF），有变化时先备份为 `.env.bak.<UTC时间戳>`（0600，仅保留最近 5 个）；`--env` 当前仅 `dev` | 开发环境 |
 | `test/run_e2e.sh` | 跨端 E2E：播种临时账号 + 独立 Playwright 容器 | 跨模块测试 |
 | `agent/` | 子 agent 测试/日志/证据固定入口，见 `agent/README.md` | agent 工作流 |
 

@@ -44,6 +44,7 @@
 | P2-08 | Balance 缺失回落 Available | 权益口径边界 | 缺失时显式未知，不回落可用资金 |
 | P2-09 | 保护单用品种级行情而非合约级 | 跨月价差可能影响触发价 | 评估合约级行情来源，单独设计 |
 | P2-10 | `DailyPnl`/`Settlement` NULL 唯一键 | 历史 NULL 行并发重复风险 | 补部分唯一索引（低优先级） |
+| P2-11 | `accounts.spec.ts:515` admin 环境纠正用例 | 保存后立即 `listAccounts` 偶发取不到新账号，导致 undefined 竞态 | 保存后先等卡片可见，再查列表；复跑验证 |
 
 ## 3. UX 摩擦日志（走查/日常使用中的体验问题；提炼后进 ui.md「UX 设计规范」）
 
@@ -117,20 +118,19 @@
 | F-92 | 昨结算按自然日取 | `_prev_settlement` 按交易日窗口（含夜盘）计算 VWAP | 非目标：不改涨跌幅公式与前端展示；依赖：交易日历工具 | 单测构造夜盘 bar 断言取到正确 `prev_settlement`；夜盘后接口 `change_pct` 基准与结算价一致（对比证据） | P1 | ⚙ |
 | F-93 | verify_data 漏 NaN/缺字段 | `_check_ohlc` 校验 NaN / None / 缺列，`high/low` 全 null 必报异常 | 非目标：不做数据修复/回填；依赖：无 | 单测 fixture（全 null high/low、NaN、缺列）均触发异常；`verify_data` 输出异常计数 >0 | P1 | ⚙ |
 | F-94 | 换月映射不刷新 | `daily_maintenance` 调用 `fetch_contract_map`/`build_roll_events`；若维持外部 SOP 则改 docstring 并写明责任人 | 非目标：不改换月链算法；依赖：ops 核对维护 SOP | maintenance 日志出现合约映射刷新步骤，换月事件表最新日期 = 当前交易日；退出码 0 | P1（待核对 SOP） | ⚙ |
-| F-95 | 最后管理员并发 | “至少保留一个可用管理员”改为事务内加锁（`SELECT ... FOR UPDATE`）或部分唯一约束 | 非目标：不改角色/权限模型；依赖：无 | 并发两个请求互相禁用/删除仅剩的两名管理员，最终至少 1 名 active admin；并发 pytest 通过 | P1 | ⚙ |
-| F-96 | ensure_env 丢凭据 | 重写 `.env` 时合并（保留未知键）而非白名单覆盖；覆盖前备份 | 非目标：不改凭据存放位置与命名；依赖：无 | `.env` 加入自定义键后执行 ensure_env，键与值均保留；pytest 通过 | P1 | ⚙ |
+| F-95 | 最后管理员并发 | 已完成 | 非目标：不改角色/权限模型；依赖：无 | **PASS**：advisory lock + 锁内计数；并发 disable/demote/delete 1 成功/1 拒绝；r1a 402 | P1 | DONE |
+| F-96 | ensure_env 丢凭据 | 已完成 | 非目标：不改凭据存放位置与命名；依赖：无 | **PASS**：合并保留未知键/值/CRLF；合法 Fernet；非法存量 key 非零警告；22 tests | P1 | DONE |
 | F-97 | 总览浮盈/保证金前端自算 | 浮盈/保证金以后端权威快照为准；缺失时显式“未知/估算”并标来源 | 非目标：不改持仓/权益口径本身；依赖：architect 在后端 positions 接口补 `unrealized_pnl`/`margin` | 总览浮盈与 `/api/trading/positions` 同源同值（接口对比）；数据缺失显示“未知”而非 0；截图 + E2E | P1 | 🏛 🎨 |
 | F-98 | 结算账号切换竞态 | `refresh()` 加请求序号/`AbortController`，旧账号在途响应丢弃 | 非目标：不改结算接口与页面结构；依赖：无 | E2E 快速切换两账号，最终列表为新账号数据、无旧数据闪现；`npx vue-tsc -b` 通过 | P1 | ⚙ |
 | F-99 | 保护单账号切换竞态 | 保护单列表加请求序号/取消，旧账号响应丢弃 | 非目标：不改保护单接口；依赖：无 | E2E 快速切换账号，列表只显示新账号保护单；`npx vue-tsc -b` 通过 | P1 | ⚙ |
 | F-100 | 部署安全基线 | 移除硬编码 `vscode:vscode`；禁 root 密码登录（仅密钥）；收敛 NOPASSWD sudo；去掉 `privileged`；SSH 端口绑 127.0.0.1/受控网段 | 非目标：不改 compose 服务拓扑与开发流程；依赖：ops 部署安全基线 + 用户密钥 | `grep -rE "PermitRootLogin yes\|vscode:vscode" .devcontainer` 为空；`docker inspect` 目标容器 `Privileged=false`；容器内 `ss -ltnp` 显示 2223 仅绑 localhost/受控网段 | P0（云上）/ P1 | 🏛 ⚙ |
-
 | F-101 | 回测策略版本竞态 | 新建回测快速切换策略时，旧策略详情/版本响应不得覆盖新选择；用请求序号/局部结果写回 | 非目标：不改回测接口；依赖：无 | E2E 快速 A→B 切换后，提交 strategy_id 与 version 均属于 B；`vue-tsc` 通过 | P1 | ⚙ |
 | F-102 | 策略重复提交 / Admin 实盘实例双开 | 策略创建/新版本/建实例加提交锁；后端对实盘账号实例加唯一约束/幂等，admin 不跳过活跃实例上限 | 非目标：不改策略语义；依赖：后端唯一约束/配额校验 | 双击创建只产生一个实例；admin 不能创建第二个同配置的实盘账号实例；E2E + pytest | P1 | ⚙ |
 | F-103 | 云端口暴露公网 | 云部署 profile 将 5432/6379/8000/8673 绑 127.0.0.1 或去掉 ports，仅受控反代 | 非目标：不改本机开发网络；依赖：ops 云部署基线 | 云上 `ss -ltnp` 无 0.0.0.0 的 DB/Redis/API/前端监听 | P1（云上 P0） | 🏛 ⚙ |
 | F-105 | TDX/ExHq contract 格式 | 写入侧统一 contract 小写/真实合约；L8 连续码映射真实合约或标不可交易；`is_contract_of` 兼容大小写 | 非目标：不改回测换月算法；依赖：数据管道契约 | 导入后抽样 `is_contract_of=true`；回测跨换月进入换月分支；单测 | P1 | ⚙ |
-| F-106 | seed 默认弱口令管理员 | `E2E_PASSWORD` 必填；校验库名/env 才允许执行；去掉默认 admin 口令 | 非目标：不改 E2E 流程；依赖：无 | 无参数运行拒绝；弱口令/生产库拒绝；E2E 仍通过 | P1 | ⚙ |
+| F-106 | seed 默认弱口令管理员 | 已完成 | 非目标：不改 E2E 流程；依赖：无 | **PASS**：无默认口令；e2e_ 前缀/强口令/显式 E2E_ALLOW_DB；口令不进 argv；清理 W3 | P1 | DONE |
 | F-107 | Setup 提交绕过校验 | `submit()` 首行 in-flight guard，提交前 valid 复核；后端 bootstrap 密码策略同步 ≥8（并入 F-13） | 非目标：不改首启流程；依赖：F-13 | Enter 连按只发一次；弱口令被前后端拒绝；E2E | P1 | ⚙ |
-| F-108 | migration downgrade 丢归属 | 删除 account_id 前统计非 NULL 行、写 audit；有数据时 fail-closed，需显式开关+备份 | 非目标：不改 upgrade 回填；依赖：无 | 样本库 downgrade 有数据时拒绝；空库可降级；pytest/迁移验证 | P1 | ⚙ |
+| F-108 | migration downgrade 丢归属 | 已完成 | 非目标：不改 upgrade 回填；依赖：无 | **PASS**：有数据默认拒绝+blocked audit；双开关+备份确认；空库可降级；6 tests | P1 | DONE |
 
 ### 批次 A1：已闭环（2026-11-08）
 

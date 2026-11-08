@@ -52,10 +52,10 @@ async def services(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     return db
 
 
-async def _seed_admin(db: Database) -> WebUser:
+async def _seed_admin(db: Database, username: str = "admin") -> WebUser:
     async with db.session() as session:
         user = WebUser(
-            username="admin",
+            username=username,
             password_hash=hash_password("password8"),
             role="admin",
             live_enabled=True,
@@ -155,6 +155,18 @@ async def _instances(db: Database) -> dict[str, StrategyInstance]:
         return {row.instance_id: row for row in rows}
 
 
+async def _active_admin_names(db: Database) -> list[str]:
+    async with db.session() as session:
+        rows = (
+            await session.execute(
+                select(WebUser.username).where(
+                    WebUser.role == "admin", WebUser.status == "active"
+                )
+            )
+        ).scalars().all()
+        return sorted(rows)
+
+
 async def _seed_pending(
     db: Database, *, instance_id: str, owner_id: int, pending_id: str = "p-1"
 ) -> None:
@@ -221,6 +233,12 @@ class TestUsers:
         with pytest.raises(ValidationError, match="至少保留"):
             await user_service.update_user(admin.id, actor_id=other.id, status="disabled")
 
+    async def test_last_admin_cannot_be_deleted(self, services: Database) -> None:
+        admin = await _seed_admin(services)
+        other = await _seed_user(services, "alice")
+        with pytest.raises(ValidationError, match="至少保留"):
+            await user_service.delete_user(admin.id, actor_id=other.id)
+
     async def test_live_permission_and_quota_update(self, services: Database) -> None:
         admin = await _seed_admin(services)
         user = await _seed_user(services, "alice")
@@ -279,6 +297,58 @@ class TestUsers:
                 await session.execute(select(Strategy).where(Strategy.owner_id == user.id))
             ).scalars().all()
         assert count == []
+
+
+class TestLastAdminConcurrency:
+    """F-95：并发撤销仅剩的两名 active admin，最终必须保留 1 名。"""
+
+    async def test_concurrent_mutual_disable_keeps_one_admin(
+        self, services: Database
+    ) -> None:
+        a = await _seed_admin(services, "admin-a")
+        b = await _seed_admin(services, "admin-b")
+
+        results = await asyncio.gather(
+            user_service.update_user(a.id, actor_id=b.id, status="disabled"),
+            user_service.update_user(b.id, actor_id=a.id, status="disabled"),
+            return_exceptions=True,
+        )
+
+        assert sum(isinstance(item, ValidationError) for item in results) == 1
+        assert sum(isinstance(item, dict) for item in results) == 1
+        assert len(await _active_admin_names(services)) == 1
+
+    async def test_concurrent_mutual_demote_keeps_one_admin(
+        self, services: Database
+    ) -> None:
+        a = await _seed_admin(services, "admin-a")
+        b = await _seed_admin(services, "admin-b")
+
+        results = await asyncio.gather(
+            user_service.update_user(a.id, actor_id=b.id, role="user"),
+            user_service.update_user(b.id, actor_id=a.id, role="user"),
+            return_exceptions=True,
+        )
+
+        assert sum(isinstance(item, ValidationError) for item in results) == 1
+        assert sum(isinstance(item, dict) for item in results) == 1
+        assert len(await _active_admin_names(services)) == 1
+
+    async def test_concurrent_mutual_delete_keeps_one_admin(
+        self, services: Database
+    ) -> None:
+        a = await _seed_admin(services, "admin-a")
+        b = await _seed_admin(services, "admin-b")
+
+        results = await asyncio.gather(
+            user_service.delete_user(a.id, actor_id=b.id),
+            user_service.delete_user(b.id, actor_id=a.id),
+            return_exceptions=True,
+        )
+
+        assert sum(isinstance(item, ValidationError) for item in results) == 1
+        assert sum(isinstance(item, list) for item in results) == 1
+        assert len(await _active_admin_names(services)) == 1
 
 
 class TestQuotas:

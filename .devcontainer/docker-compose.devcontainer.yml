@@ -284,8 +284,8 @@ services:
     environment:
       - TZ=Asia/Shanghai
       - E2E_BASE_URL=http://frontend:8673
-      - E2E_USERNAME=${E2E_USERNAME:-e2e_admin}
-      - E2E_PASSWORD=${E2E_PASSWORD:-e2e_admin_123456}
+      - E2E_USERNAME=${E2E_USERNAME:-}
+      - E2E_PASSWORD=${E2E_PASSWORD:-}
     working_dir: /workspace/frontend
     volumes:
       - ..:/workspace:delegated

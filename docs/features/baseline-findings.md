@@ -25,6 +25,11 @@
 | B-015 SHADOW 移除/BACKTEST | **PASS** | R0 915；migration SHADOW/PAUSED→SIM；前端无 SHADOW | backend/test | — |
 | B-016 绑定/受控切换 | **PASS(核心)** | 无账号创建 STOPPED/启动拒绝；绑定 active；409/stop_instances；环境不可变；E2E 10/10+4/4 | backend/test | 真实旧账号持仓提示/PENDING 真实数据未覆盖 |
 | F-115 CTP UserID 长度 / AuthCode 必填 | **PASS(功能/部署)** | R1a 392；隔离 API 422 脱敏；前端 12 E2E；生产 318 恢复 | backend/frontend/test/ops | AuthCode 新建必填；warning 两条保留（升级 2.1.8 无效） |
+| F-95 最后管理员并发 | **PASS** | `pg_advisory_xact_lock` + 锁内计数；并发 disable/demote/delete 均 1 成功/1 拒绝；旧代码可复现 | backend/test | 29 passed；r1a 402 |
+| F-96 ensure_env 凭据保留 | **PASS** | 合并保留未知键/值/CRLF；合法 Fernet key；非法存量 key 非零警告；22 passed | backend/test | 备份 0600/保留 5 |
+| F-106 seed 弱口令守卫 | **PASS** | 无默认口令；e2e_ 前缀/强口令/显式库授权；37+ tests；E2E 12 | backend/test | 指定账号 W3 清理 |
+| F-108 migration downgrade | **PASS** | 有数据默认拒绝、blocked audit、双开关+备份确认、空库可降级；6 迁移测试 | backend/test | r1a 含迁移测试 |
+
 | B-009 TTS 1009 | **RESOLVED(探针级)** | `/tmp/opencode/tts-test/evidence-1009-20261107-054019/` | test | 探针级 RESOLVED；TTS 仅测试 |
 | G-04a TTS test-only profile | **PASS** | `e45fcaa`；构建/登录/隔离验证 | ops | G-04 其余 R1/回放仍进行中 |
 | F-114 CTP 认证失败自愈 | **PASS(链路)/BLOCKED(窗口边界)** | 15:53 认证失败→15:55 自动重建 epoch 106；16:00 后 318 对账持续 | backend/test | 窗口边界需另择时段复现 |

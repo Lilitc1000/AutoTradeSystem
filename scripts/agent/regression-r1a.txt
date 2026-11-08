@@ -20,5 +20,6 @@ tests/application/test_strategy_instance_binding.py
 tests/application/test_account_switch.py
 tests/persistence/test_pending_signals.py
 tests/persistence/test_account_environment_migration.py
+tests/persistence/test_account_scope_downgrade.py
 tests/persistence/test_strategy_mode_migration.py
 tests/persistence/test_strategy_instance_account_migration.py

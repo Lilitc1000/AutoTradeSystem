@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from typing import Any, cast
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...common.errors import ValidationError
@@ -32,6 +32,13 @@ from .strategy_service import (
 logger = logging.getLogger(__name__)
 VALID_ROLES = ("admin", "user")
 VALID_STATUSES = ("active", "disabled")
+
+# F-95：全局管理员保留锁。任何可能减少 active admin 数量的写路径必须先取该
+# 事务级 advisory lock，再计数 + 更新，否则两个事务各锁不同用户行后都会按旧
+# 计数通过，最终把管理员数量减到 0。单参数 key 等价于 (classid, objid) =
+# (7, 1)，与配额锁命名空间 1264846501 不重叠；锁随事务提交/回滚自动释放，
+# 不跨 session 持有。
+_ADMIN_GUARD_LOCK_KEY = (7 << 32) | 1
 
 
 def _user_dict(user: WebUser, quota: UserQuota | None) -> dict[str, Any]:
@@ -76,6 +83,26 @@ async def _active_admin_count(session: Any) -> int:
                 .where(WebUser.role == "admin", WebUser.status == "active")
             )
         ).scalar_one()
+    )
+
+
+async def _lock_admin_guard(session: Any) -> None:
+    """获取全局管理员保留锁（事务级，提交/回滚自动释放）。"""
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(:key)"),
+        {"key": _ADMIN_GUARD_LOCK_KEY},
+    )
+
+
+def _is_active_admin(user: WebUser) -> bool:
+    return user.role == "admin" and user.status == "active"
+
+
+def _loses_active_admin(user: WebUser, role: str | None, status: str | None) -> bool:
+    """本次 patch 是否会让目标用户从 active admin 变为非 active admin。"""
+    return _is_active_admin(user) and (
+        (role is not None and role != "admin")
+        or (status is not None and status != "active")
     )
 
 
@@ -168,13 +195,14 @@ async def update_user(
         user = await _get_user(session, user_id, for_update=True)
         if status == "disabled" and user.id == actor_id:
             raise ValidationError("不能禁用当前登录的自己")
-        loses_active_admin = (
-            user.role == "admin"
-            and user.status == "active"
-            and ((role is not None and role != "admin") or (status is not None and status != "active"))
-        )
-        if loses_active_admin and await _active_admin_count(session) <= 1:
-            raise ValidationError("至少保留一个可用管理员，不能禁用/降级最后一个管理员")
+        if _loses_active_admin(user, role, status):
+            # F-95：先取全局保留锁，锁内重新读取目标行并计数，串行化所有会
+            # 减少 active admin 的写路径（行锁只能互斥同一用户，挡不住两个
+            # 管理员互相禁用/降级）。
+            await _lock_admin_guard(session)
+            user = await _get_user(session, user_id, for_update=True)
+            if _loses_active_admin(user, role, status) and await _active_admin_count(session) <= 1:
+                raise ValidationError("至少保留一个可用管理员，不能禁用/降级最后一个管理员")
         changes: dict[str, Any] = {}
         if role is not None and role != user.role:
             changes["role"] = role
@@ -314,8 +342,13 @@ async def delete_user(
         raise ValidationError("不能删除当前登录的自己")
     async with database.session() as session:
         user = await _get_user(session, user_id, for_update=True)
-        if user.role == "admin" and user.status == "active" and await _active_admin_count(session) <= 1:
-            raise ValidationError("至少保留一个可用管理员，不能删除最后一个管理员")
+        if _is_active_admin(user):
+            # F-95：删除 admin 同样会减少 active admin 数量，必须在同一事务
+            # 内先取全局保留锁，锁内重读 + 计数，防止与另一个删除/禁用并发归零。
+            await _lock_admin_guard(session)
+            user = await _get_user(session, user_id, for_update=True)
+            if _is_active_admin(user) and await _active_admin_count(session) <= 1:
+                raise ValidationError("至少保留一个可用管理员，不能删除最后一个管理员")
         # F-87 §2.3：删除前在同一事务内停实例、显式取消 PENDING 并留审计；
         # 实例行随后按 FK CASCADE 删除（PENDING 不能只依赖 CASCADE）。
         stopped_instances = await stop_instances_by_owner(
