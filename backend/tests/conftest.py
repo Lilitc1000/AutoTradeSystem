@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import os
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 import pytest_asyncio
@@ -13,6 +16,66 @@ from futures_trading.trading.domain.model.instrument import Exchange, Instrument
 from futures_trading.trading.infrastructure.persistence.database import Database
 
 START = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
+
+
+def _test_holiday_dates() -> list[str]:
+    """测试用节假日：覆盖固定断言年份（2025-2027）与当前系统年份。
+
+    只用于把交易日历重定向到临时缓存，不追求与真实节假日逐日一致；
+    用例引用的日期（春节/国庆/跨年）必须出现在此集合中。
+    """
+    today = datetime.now().date()
+    years = {2025, 2026, 2027, today.year - 1, today.year, today.year + 1}
+    dates: list[str] = []
+    for year in sorted(years):
+        dates.extend(
+            [
+                f"{year}-01-01",
+                f"{year}-02-16",
+                f"{year}-02-17",
+                f"{year}-02-18",
+                f"{year}-02-19",
+                f"{year}-02-20",
+                f"{year}-05-01",
+                *(f"{year}-10-{day:02d}" for day in range(1, 8)),
+            ]
+        )
+    return dates
+
+
+@pytest.fixture(autouse=True)
+def _trading_calendar_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Path]:
+    """把所有测试的交易日历重定向到临时缓存，禁止测试触网。
+
+    交易日历模块有进程内缓存，测试前后必须 reset，避免路径/内容跨用例串味。
+    """
+    from futures_trading.common import trading_calendar
+
+    # URL 固定成 test://，缓存 source 与之一致 → 任何代码路径都不会触发真实网络。
+    # 同时 patch DEFAULT（覆盖测试内 delenv 的情况）与 env（覆盖生产默认读取）。
+    url = "test://holiday"
+    monkeypatch.setattr(trading_calendar, "DEFAULT_HOLIDAY_URL", url)
+    monkeypatch.setenv(trading_calendar.HOLIDAY_URL_ENV, url)
+    cache = tmp_path / "trading_calendar.json"
+    cache.write_text(
+        json.dumps(
+            {
+                "source": url,
+                "fetched_at": datetime.now().isoformat(timespec="seconds"),
+                "holidays": _test_holiday_dates(),
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(trading_calendar, "CACHE_PATH", cache)
+    trading_calendar.reset_cache()
+    try:
+        yield cache
+    finally:
+        trading_calendar.reset_cache()
 
 
 @pytest.fixture

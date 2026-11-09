@@ -1,9 +1,11 @@
-"""fetch_exhq 脚本测试（F-91）：--only-today 分钟线按交易日窗口过滤。
+"""fetch_exhq 脚本测试（F-90/F-91）：目标交易日过滤、凌晨归一、未来日期守卫。
 
-不连 ExHq：分页取数用 fixture 替代；只验证 normalize 后的过滤窗口。
+不连 ExHq：分页取数用 fixture 替代；只验证 normalize 后的目标日窗口与写入守卫。
 """
 
 from __future__ import annotations
+
+from datetime import datetime
 
 import pandas as pd
 import pytest
@@ -14,9 +16,13 @@ from scripts.data import fetch_exhq
 
 def _bar(day: int, hour: int, minute: int, price: float) -> dict:
     """ExHq 原始 bar（分钟戳为 END 时刻，夜盘日期按 TDX 交易日归属）。"""
+    return _bar_ymd(2026, 10, day, hour, minute, price)
+
+
+def _bar_ymd(year: int, month: int, day: int, hour: int, minute: int, price: float) -> dict:
     return {
-        "year": 2026,
-        "month": 10,
+        "year": year,
+        "month": month,
         "day": day,
         "hour": hour,
         "minute": minute,
@@ -29,11 +35,11 @@ def _bar(day: int, hour: int, minute: int, price: float) -> dict:
     }
 
 
-class TestOnlyTodayTradingDayWindow:
+class TestTargetDay:
     def test_minute_keeps_previous_night_session(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """10-22 交易日：保留 10-21 21:00 起夜盘，排除 10-21 日盘。"""
+        """目标日 10-22：保留 10-21 21:00 起夜盘，排除 10-21 日盘。"""
         bars = [
             _bar(21, 9, 1, 3000),  # 10-21 日盘 —— 应排除
             _bar(22, 21, 1, 3100),  # 10-21 夜盘（TDX 归属 10-22）—— 应保留
@@ -41,7 +47,9 @@ class TestOnlyTodayTradingDayWindow:
         ]
         monkeypatch.setattr(fetch_exhq, "_fetch_bars_paged", lambda *_a, **_k: bars)
 
-        df = fetch_exhq.fetch_one(None, "rb", "1m", only_today=True, max_bars=100)
+        df = fetch_exhq.fetch_one(
+            None, "rb", "1m", only_today=True, max_bars=100, target_day="2026-10-22"
+        )
 
         assert df is not None
         ts = list(pd.to_datetime(df["ts"]))
@@ -49,24 +57,173 @@ class TestOnlyTodayTradingDayWindow:
         assert pd.Timestamp("2026-10-22 09:00") in ts
         assert pd.Timestamp("2026-10-21 09:00") not in ts
 
-    def test_day_still_uses_natural_day_normalize(
+    def test_day_only_writes_target_day_not_source_max(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """日线保持既有 normalize 行为：只留最新自然日。"""
-        bars = [_bar(21, 15, 0, 3000), _bar(22, 15, 0, 3100)]
+        """F-90：源含 11-06 与 11-09 占位，目标 11-06 时只写 11-06。"""
+        bars = [
+            _bar_ymd(2026, 11, 6, 15, 0, 3000),
+            _bar_ymd(2026, 11, 9, 15, 0, 3100),  # 周一未开盘的占位日
+        ]
         monkeypatch.setattr(fetch_exhq, "_fetch_bars_paged", lambda *_a, **_k: bars)
 
-        df = fetch_exhq.fetch_one(None, "rb", "day", only_today=True, max_bars=100)
+        df = fetch_exhq.fetch_one(
+            None,
+            "rb",
+            "day",
+            only_today=True,
+            max_bars=3,
+            target_day="2026-11-06",
+            today="2026-11-08",
+        )
 
         assert df is not None
-        assert list(pd.to_datetime(df["ts"])) == [pd.Timestamp("2026-10-22 00:00")]
+        assert list(pd.to_datetime(df["ts"])) == [pd.Timestamp("2026-11-06 00:00")]
 
-    def test_window_skips_weekend_for_friday_night(self) -> None:
-        """周五夜盘归属下周一：窗口起点必须是周五 21:00，而非周日 21:00。"""
-        start = fetch_exhq._latest_trading_day_start(
-            pd.Series([pd.Timestamp("2026-10-23 22:00")])
+    def test_day_target_day_missing_returns_none(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """源只有 11-09 占位而没有目标日 11-06：不得把占位日当目标写入。"""
+        bars = [_bar_ymd(2026, 11, 9, 15, 0, 3100)]
+        monkeypatch.setattr(fetch_exhq, "_fetch_bars_paged", lambda *_a, **_k: bars)
+
+        df = fetch_exhq.fetch_one(
+            None,
+            "rb",
+            "day",
+            only_today=True,
+            max_bars=3,
+            target_day="2026-11-06",
+            today="2026-11-08",
         )
-        assert start == pd.Timestamp("2026-10-23 21:00")
+
+        assert df is None
+
+    def test_minute_excludes_next_trading_day_night(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """目标日 10-22 的窗口不含 10-22 21:00 后夜盘（属 10-23 交易日）。"""
+        bars = [
+            _bar(21, 21, 1, 3000),  # 交易日 10-21 的夜盘（10-20 晚）—— 应排除
+            _bar(22, 21, 1, 3050),  # 交易日 10-22 的夜盘（10-21 晚）—— 应保留
+            _bar(22, 9, 1, 3100),  # 10-22 日盘
+            _bar(22, 15, 0, 3150),  # 10-22 收盘
+            _bar(23, 21, 1, 3200),  # 10-22 夜盘（TDX 归属 10-23）→ 应排除
+        ]
+        monkeypatch.setattr(fetch_exhq, "_fetch_bars_paged", lambda *_a, **_k: bars)
+
+        df = fetch_exhq.fetch_one(
+            None, "rb", "1m", only_today=True, max_bars=100, target_day="2026-10-22"
+        )
+
+        assert df is not None
+        ts = list(pd.to_datetime(df["ts"]))
+        assert pd.Timestamp("2026-10-20 21:00") not in ts  # 截断首日夜盘不得误归目标日
+        assert pd.Timestamp("2026-10-21 21:00") in ts
+        assert pd.Timestamp("2026-10-22 14:59") in ts
+        assert pd.Timestamp("2026-10-22 21:00") not in ts
+
+    def test_minute_night_with_single_day_calendar(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """源只有目标日数据（calendar 不含前一交易日）：夜盘仍归前一自然日。"""
+        bars = [
+            _bar(22, 21, 1, 3100),  # 交易日 10-22 的夜盘（10-21 晚）
+            _bar(22, 15, 0, 3150),  # 10-22 收盘
+        ]
+        monkeypatch.setattr(fetch_exhq, "_fetch_bars_paged", lambda *_a, **_k: bars)
+
+        df = fetch_exhq.fetch_one(
+            None, "rb", "1m", only_today=True, max_bars=100, target_day="2026-10-22"
+        )
+
+        assert df is not None
+        ts = list(pd.to_datetime(df["ts"]))
+        assert pd.Timestamp("2026-10-21 21:00") in ts
+        assert pd.Timestamp("2026-10-22 14:59") in ts
+
+    def test_future_bars_dropped_before_write(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """ts.date() > today 的未来日期 bar 必须过滤（fail-closed 前防线）。"""
+        bars = [
+            _bar_ymd(2026, 11, 6, 15, 0, 3000),
+            _bar_ymd(2026, 11, 9, 15, 0, 3100),
+        ]
+        monkeypatch.setattr(fetch_exhq, "_fetch_bars_paged", lambda *_a, **_k: bars)
+
+        df = fetch_exhq.fetch_one(
+            None,
+            "rb",
+            "day",
+            only_today=True,
+            max_bars=3,
+            target_day="2026-11-06",
+            today="2026-11-08",
+        )
+
+        assert df is not None
+        assert pd.to_datetime(df["ts"]).max() == pd.Timestamp("2026-11-06")
+
+
+class TestTradingDayAttribution:
+    def test_friday_night_belongs_to_next_monday(self) -> None:
+        assert fetch_exhq._trading_day_of(pd.Timestamp("2026-11-06 21:00")) == pd.Timestamp(
+            "2026-11-09"
+        )
+
+    def test_saturday_dawn_belongs_to_next_monday(self) -> None:
+        """F-91：11-09 00:xx 归一为 11-07 后，归属周一交易日。"""
+        assert fetch_exhq._trading_day_of(pd.Timestamp("2026-11-07 00:30")) == pd.Timestamp(
+            "2026-11-09"
+        )
+
+    def test_weekday_dawn_belongs_to_same_day(self) -> None:
+        assert fetch_exhq._trading_day_of(pd.Timestamp("2026-11-10 00:30")) == pd.Timestamp(
+            "2026-11-10"
+        )
+
+    def test_holiday_belongs_to_next_trading_day(self) -> None:
+        """节假日不可能有独立交易日：归下一交易日（10-01 → 10-08）。"""
+        assert fetch_exhq._trading_day_of(pd.Timestamp("2026-10-01 10:00")) == pd.Timestamp(
+            "2026-10-08"
+        )
+
+
+class TestResolveTargetDay:
+    def test_after_close_returns_today(self) -> None:
+        assert fetch_exhq._resolve_target_day(datetime(2026, 11, 6, 16, 30)) == pd.Timestamp(
+            "2026-11-06"
+        )
+
+    def test_holiday_returns_last_trading_day(self) -> None:
+        assert fetch_exhq._resolve_target_day(datetime(2026, 10, 1, 17, 0)) == pd.Timestamp(
+            "2026-09-30"
+        )
+
+    def test_weekend_returns_friday(self) -> None:
+        assert fetch_exhq._resolve_target_day(datetime(2026, 11, 8, 12, 0)) == pd.Timestamp(
+            "2026-11-06"
+        )
+
+
+class TestWriteGuard:
+    def test_merge_save_rejects_future_day(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(fetch_exhq, "_today", lambda *_a, **_k: pd.Timestamp("2026-11-08"))
+        df = pd.DataFrame(
+            {
+                "ts": pd.to_datetime(["2026-11-06", "2026-11-09"]),
+                "open": [1.0, 1.0],
+                "high": [1.0, 1.0],
+                "low": [1.0, 1.0],
+                "close": [1.0, 1.0],
+                "volume": [1, 1],
+                "open_interest": [1, 1],
+                "contract": ["rbl8", "rbl8"],
+                "symbol": ["rb", "rb"],
+                "interval_minutes": [1440, 1440],
+            }
+        )
+        with pytest.raises(ValueError, match="未来日期"):
+            fetch_exhq.merge_save(df, "rb", "day", replace=False)
 
 
 class TestContractNormalization:
@@ -130,7 +287,7 @@ def _full_trading_day_bars() -> list[dict]:
     return bars
 
 
-class TestOnlyTodayMaxBarsFloor:
+class TestTargetDayMaxBarsFloor:
     def test_minute_backfill_with_400_bars_keeps_night_open(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -144,7 +301,9 @@ class TestOnlyTodayMaxBarsFloor:
 
         monkeypatch.setattr(fetch_exhq, "_fetch_bars_paged", fake_paged)
 
-        df = fetch_exhq.fetch_one(None, "rb", "1m", only_today=True, max_bars=400)
+        df = fetch_exhq.fetch_one(
+            None, "rb", "1m", only_today=True, max_bars=400, target_day="2026-10-22"
+        )
 
         assert df is not None
         ts = list(pd.to_datetime(df["ts"]))

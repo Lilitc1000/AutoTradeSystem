@@ -32,12 +32,9 @@
 | F-93 verify_data NaN/缺列 | **PASS(单元)** | 缺列/NaN/全 null 入 Report 不崩 | backend/test | — |
 | F-105 TDX/ExHq contract 格式 | **PASS(单元)** | 写入小写、L8 保留非真实、is_contract_of 大小写兼容；45+104 tests | backend/test | 历史大小写混存精确比较列 P2-12 |
 | F-113 交易时段 | **PASS(单元)** | NO_NIGHT 移除 CY/rr；国债 15:15；14 单测/86 vitest | frontend/test | 后端 has_night 覆盖需运行态确认 |
-
-
 | F-96 ensure_env 凭据保留 | **PASS** | 合并保留未知键/值/CRLF；合法 Fernet key；非法存量 key 非零警告；22 passed | backend/test | 备份 0600/保留 5 |
 | F-106 seed 弱口令守卫 | **PASS** | 无默认口令；e2e_ 前缀/强口令/显式库授权；37+ tests；E2E 12 | backend/test | 指定账号 W3 清理 |
 | F-108 migration downgrade | **PASS** | 有数据默认拒绝、blocked audit、双开关+备份确认、空库可降级；6 迁移测试 | backend/test | r1a 含迁移测试 |
-
 | B-009 TTS 1009 | **RESOLVED(探针级)** | `/tmp/opencode/tts-test/evidence-1009-20261107-054019/` | test | 探针级 RESOLVED；TTS 仅测试 |
 | G-04a TTS test-only profile | **PASS** | `e45fcaa`；构建/登录/隔离验证 | ops | G-04 其余 R1/回放仍进行中 |
 | F-114 CTP 认证失败自愈 | **PASS(链路)/BLOCKED(窗口边界)** | 15:53 认证失败→15:55 自动重建 epoch 106；16:00 后 318 对账持续 | backend/test | 窗口边界需另择时段复现 |

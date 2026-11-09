@@ -160,7 +160,7 @@ curl -s -c /tmp/ats_cookies.txt -X POST http://127.0.0.1:8000/api/auth/login \
   的对应分组，否则回归是假绿（已踩过）
 - 真实 CTP 回归（R3）：按 `docs/backlog.md` 或当期项目期文档（若存在）的必测清单执行；SimNow 时段限制见上文，非时段失败不计代码错误
 - 安全铁律：`orders`/`trades`/`audit_log` append-only，不得用 SQL 删真实数据"清理"；
-  迁移前必须先备份（R-05 类证据）；外部终端与 trade_gateway 避免双会话同时下单
+  迁移/破坏性数据操作前必须按 `ops.md「备份与恢复」` 备份并验证可恢复；外部终端与 trade_gateway 避免双会话同时下单
 
 ## 重复劳动预警
 

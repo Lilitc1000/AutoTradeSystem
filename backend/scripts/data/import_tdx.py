@@ -31,9 +31,11 @@
 from __future__ import annotations
 
 import argparse
+import bisect
 import os
 import re
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 import numpy as np
@@ -42,6 +44,13 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from futures_trading.common.instrument_registry import known_symbols  # noqa: E402
+from futures_trading.common.trading_calendar import (  # noqa: E402
+    TradingCalendarError,
+    previous_trading_day,
+)
+from futures_trading.trading.domain.model.instrument import (  # noqa: E402
+    is_contract_of,
+)
 from futures_trading.trading.infrastructure.parquet_store import (  # noqa: E402
     BAR_COLUMNS,
     _path,
@@ -269,31 +278,48 @@ def normalize_tdx_time(df: pd.DataFrame, calendar: list) -> pd.DataFrame:
     2. TDX 把**夜盘 bar 归属到交易日日期**（周五夜盘 21:01~23:00 存在交易日
        周一的文件里），tqsdk 用自然时间（周五夜盘 = 周五 21:00）——
        21:00 后的 bar 移回前一交易日自然日，否则时序错乱且与实时数据撞时间戳。
-    跨零点的夜盘（金/银 02:30 收盘）00:00~02:59 的 bar 本就发生在当日凌晨，不移动。
+    3. 同属交易日日期但发生在凌晨（00:00~07:59）的 bar 也必须移回自然日：
+       周一交易日的凌晨 bar 实际是周五夜盘跨零点（周六 00:00~02:30），
+       不移回会写入未来日期 11-09，污染 1m 并让 day/1m 对不上（F-91）。
+       目标自然日 = 前一个交易日日期 + 1 天（跨周末时即周六凌晨）；
+       序列截断（calendar 不含前一交易日）时，night/dawn 都按最近工作日兜底。
+
+    顺序约束（2026-11 事故）：必须**先按原始 END 时间戳归属自然日，最后再统一
+    减 1 分钟**。若先减 1 分钟，交易日 00:00 END 会变成前一日 23:59，随后被
+    night(hour>=21) 误判为“交易日 21 点夜盘”，再往前推一个交易日——每天
+    00:00 的 bar 被写到前前一日 23:59，目标日反而保留旧脏行（ag 2026-02-04
+    23:59、sc 2026-03-02 23:59 单根异常即此因）。
+
+    日线不经过本函数（调用方只在 1m 路径调用），不受影响。
     """
     df = df.copy()
-    df["ts"] = pd.to_datetime(df["ts"]) - pd.Timedelta(minutes=1)
+    df["ts"] = pd.to_datetime(df["ts"])
     hour = df["ts"].dt.hour
     night = hour >= 21
-    if night.any() and calendar:
-        import bisect
-
+    dawn = hour < 8  # 交易日日期下的凌晨 bar（F-91）
+    if (night.any() or dawn.any()) and calendar:
         cal = sorted(calendar)
-        dates = df.loc[night, "ts"].dt.normalize().dt.date
-        mapped = {}
-        for d in dates.unique():
-            i = bisect.bisect_left(cal, d)
-            if i > 0:
-                mapped[d] = cal[i - 1]
-        if mapped:
-            new_date = dates.map(lambda d: mapped.get(d, d))
-            offset = pd.to_datetime(new_date) + pd.to_timedelta(
-                df.loc[night, "ts"].dt.hour * 3600
-                + df.loc[night, "ts"].dt.minute * 60
-                + df.loc[night, "ts"].dt.second,
+        # night：目标日 = 前一交易日；dawn：目标日 = 前一交易日 + 1 天（跨零点后的自然日）
+        for mask, day_shift in ((night, 0), (dawn, 1)):
+            if not mask.any():
+                continue
+            dates = df.loc[mask, "ts"].dt.normalize().dt.date
+            mapped: dict = {}
+            for d in dates.unique():
+                i = bisect.bisect_left(cal, d)
+                # 序列截断/单日数据取不到前一交易日：用交易日历回退（跨周末/长假正确）
+                prev = cal[i - 1] if i > 0 else previous_trading_day(d)
+                mapped[d] = prev + timedelta(days=day_shift)
+            if not mapped:
+                continue
+            new_date = [mapped.get(d, d) for d in dates]
+            ts = df.loc[mask, "ts"]
+            df.loc[mask, "ts"] = pd.to_datetime(new_date) + pd.to_timedelta(
+                ts.dt.hour * 3600 + ts.dt.minute * 60 + ts.dt.second,
                 unit="s",
             )
-            df.loc[night, "ts"] = offset
+    # END→START 统一减 1 分钟（放在日期归属之后，见上方顺序约束）
+    df["ts"] = df["ts"] - pd.Timedelta(minutes=1)
     return df
 
 
@@ -330,10 +356,38 @@ def collect_candidates(src: Path, tdx_symbol: str, interval: str) -> dict[str, p
 
 
 def day_session_close(df: pd.DataFrame) -> dict:
-    """日盘（<21:00，含国债 15:15 收盘）每日收盘：{date: close}。"""
+    """日盘（08:00~20:59，含国债 15:15 收盘）每日收盘：{交易日: close}。
+
+    分组键是归一化前交易日 `_td`（不是自然日 `ts.dt.date`）——周一凌晨 bar 的
+    自然日已移回周六，只有按交易日分组才能与 day 层锚定键对齐。凌晨 bar
+    （<08:00）必须排除，否则缺日盘的交易日会拿夜盘收盘冒充日盘收盘。
+    """
     hour = df["ts"].dt.hour
-    ds = df[hour < 21]
-    return {d: float(v) for d, v in ds.groupby("_d")["close"].last().items()}
+    ds = df[(hour >= 8) & (hour < 21)].sort_values("ts")
+    return {d: float(v) for d, v in ds.groupby("_td")["close"].last().items()}
+
+
+# 连续序列在 day 锚定价格匹配中的优先级：L8（主连）> L9 > 真实合约 > L7。
+# L7 是次主力连续，与系统日线（KQ.m 主力口径）在换月窗口会跟随不同合约；
+# 实测 ec 在 2025-02-26/05-13/2026-01-08/03-26 等换月分歧日 L7 与 day 收盘
+# 相差 27~36%，一旦被选中会污染 1m 及全部聚合周期。因此 L7 不得凭“收盘
+# 更接近”或“L8 缺该日”直接胜出：前者由本优先级压制，后者要求 L7 必须
+# 通过 day 收盘匹配（<=0.2%），否则宁可该日无数据（unmatched）。
+_CONTINUOUS_RANK = {"L8": 0, "L9": 1}
+_L7_RANK = 9
+_REAL_CONTRACT_RANK = 2
+_PRICE_MATCH_TOLERANCE = 0.002
+
+
+def _series_rank(name: str) -> int:
+    """候选序列优先级（数值越小越优先）：L8 > L9 > 真实合约 > L7。"""
+    upper = name.upper()
+    suffix = upper[-2:]
+    if suffix in _CONTINUOUS_RANK:
+        return _CONTINUOUS_RANK[suffix]
+    if suffix == "L7":
+        return _L7_RANK
+    return _REAL_CONTRACT_RANK
 
 
 def build_symbol_anchored(
@@ -347,31 +401,39 @@ def build_symbol_anchored(
     分钟与日线严格对应（日线最高价必能在分钟 bar 中找到）。
 
     选择顺序（每个交易日）：
-      1. day 层 contract 点名的具体合约（若在候选池且收盘匹配 <=0.2%）；
-      2. 日盘收盘最接近 day 收盘的候选（<=0.2%）；
-      3. 兜底 L8 > L9 > L7 > 最接近者（并计数，供验收关注）。
+      1. day 层点名的**真实具体合约**（连续码 L7/L8/L9 不算点名，若在候选池
+         且收盘匹配 <=0.2%）；
+      2. 日盘收盘匹配 <=0.2% 的候选中按 L8 > L9 > 真实合约 > L7 择优
+         （同一优先级再比价格差）——L7 即使更接近也不能挤掉 L8；
+      3. 兜底 L8 > L9 > L7；其中 L7 必须通过 day 收盘匹配（<=0.2%），
+         否则不选（unmatched），避免次主力序列污染主力分钟。
     """
     candidates = collect_candidates(src, tdx_prod, "1m")
     if not candidates:
         return None, {}
-    # 时间约定归一（END→START 戳、夜盘回归自然日）后再做锚定
-    calendar = sorted(
-        {d for df in candidates.values() for d in df["ts"].dt.normalize().dt.date.unique()}
-    )
-    candidates = {n: normalize_tdx_time(df, calendar) for n, df in candidates.items()}
+    # 分组键必须是**归一化前的 TDX 交易日**（`_td`），不能是归一化后的自然日：
+    # normalize_tdx_time 会把周一交易日的夜盘移回周五、凌晨移回周六，
+    # 若按自然日分组，这些 bar 会落到 day 层没有的日期，被 anchor/fallback
+    # 全部漏掉（F-91 回归：默认 day 锚定导入静默丢周一凌晨 90~150 根/周/品种）。
+    # ts 仍保留归一化后的自然时间（tqsdk START 约定），`_td` 只作内部归属键。
     for df in candidates.values():
-        df["_d"] = df["ts"].dt.date
+        df["_td"] = pd.to_datetime(df["ts"]).dt.date
+    calendar = sorted({d for df in candidates.values() for d in df["_td"].unique()})
+    # 时间约定归一（END→START 戳、夜盘回归自然日）后再做锚定
+    candidates = {n: normalize_tdx_time(df, calendar) for n, df in candidates.items()}
     closes = {name: day_session_close(df) for name, df in candidates.items()}
     bars_by_date: dict[str, dict] = {}
     for name, df in candidates.items():
-        bars_by_date[name] = {d: g for d, g in df.groupby("_d")}
+        # 按交易日整组取 bar：夜盘/凌晨/日盘同属一个交易日，换月日也只会
+        # 取到锚定 pick 自身的 bar，contract 不会串到其它序列。
+        bars_by_date[name] = {d: g for d, g in df.groupby("_td")}
 
     day = day_df.copy()
     day["ts"] = pd.to_datetime(day["ts"])
-    day["_d"] = day["ts"].dt.date
-    anchor_close = day.set_index("_d")["close"].to_dict()
+    day["_td"] = day["ts"].dt.date
+    anchor_close = day.set_index("_td")["close"].to_dict()
     anchor_contract = (
-        {d: norm_contract(v) for d, v in day.set_index("_d")["contract"].items()}
+        {d: norm_contract(v) for d, v in day.set_index("_td")["contract"].items()}
         if "contract" in day.columns
         else {}
     )
@@ -382,15 +444,18 @@ def build_symbol_anchored(
     for d, dclose in anchor_close.items():
         pick = None
         prefer = anchor_contract.get(d)
-        # 1) day 层点名的具体合约
-        if prefer and prefer in candidates:
+        # 1) day 层点名的真实具体合约。连续码（ECL8 等）只是主连标签，不是
+        #    可交易合约，也不能作为“day 点名”直接采信——否则 day 层 contract
+        #    一旦写成 L7，就会把次主力序列当成主力（ec 换月分歧日 ECL7 事故）。
+        if prefer and prefer in candidates and is_contract_of(symbol, prefer):
             c = closes[prefer].get(d)
-            if c is not None and abs(c - dclose) / dclose <= 0.002:
+            if c is not None and abs(c - dclose) / dclose <= _PRICE_MATCH_TOLERANCE:
                 pick = prefer
                 stats["by_contract"] += 1
-        # 2) 收盘价最接近的候选
+        # 2) 日盘收盘匹配的候选中按 L8 > L9 > 真实合约 > L7 择优（价格差次之）
         best: tuple[str, float] | None = None
         if pick is None:
+            matches: list[tuple[str, float]] = []
             for name, cl in closes.items():
                 c = cl.get(d)
                 if c is None:
@@ -398,17 +463,27 @@ def build_symbol_anchored(
                 diff = abs(c - dclose) / dclose
                 if best is None or diff < best[1]:
                     best = (name, diff)
-            if best is not None and best[1] <= 0.002:
-                pick = best[0]
+                if diff <= _PRICE_MATCH_TOLERANCE:
+                    matches.append((name, diff))
+            if matches:
+                pick = min(matches, key=lambda item: (_series_rank(item[0]), item[1]))[0]
                 stats["by_price"] += 1
-        # 3) 兜底：L8 > L9 > L7 > 最接近者
+        # 3) 兜底：L8 > L9 > L7；L7 必须通过 day 收盘匹配，否则宁可缺该日
         if pick is None:
             for suffix in ("L8", "L9", "L7"):
-                hit = next((n for n in candidates if n.endswith(suffix) and d in closes[n]), None)
-                if hit:
-                    pick = hit
-                    break
-            if pick is None and best is not None:
+                hit = next(
+                    (n for n in candidates if n.upper().endswith(suffix) and d in closes[n]),
+                    None,
+                )
+                if not hit:
+                    continue
+                if suffix == "L7":
+                    c = closes[hit].get(d)
+                    if c is None or abs(c - dclose) / dclose > _PRICE_MATCH_TOLERANCE:
+                        continue  # 次主力与 day 口径不符，不用它污染主力分钟
+                pick = hit
+                break
+            if pick is None and best is not None and best[1] <= _PRICE_MATCH_TOLERANCE:
                 pick = best[0]
             if pick is None:
                 stats["unmatched"] += 1
@@ -419,10 +494,13 @@ def build_symbol_anchored(
 
     # day 层未覆盖的日期（fetch 挂起/延迟导致 day 陈旧时）不能丢：
     # 按兜底顺序 L8>L9>L7 取 bar，保证最近交易日不因 day 层滞后而缺失；
-    # 待 fetch 更新 day 层后，下次导入会以锚定行覆盖（自愈）
+    # 待 fetch 更新 day 层后，下次导入会以锚定行覆盖（自愈）。
+    # 只处理 day 层确实没有的日期：day 层已覆盖但锚定失败（unmatched）的日期
+    # 必须保持缺失，不能再由这里用 L7 补回——否则上面的 L7 价格校验形同虚设
+    # （ec 换月分歧日 ECL7 事故的另一条进入路径）。
     fallback_series = [n for suf in ("L8", "L9", "L7") for n in candidates if n.endswith(suf)]
     for d in sorted(calendar):
-        if d in built_dates:
+        if d in built_dates or d in anchor_close:
             continue
         pick = next((n for n in fallback_series if d in bars_by_date.get(n, {})), None)
         if pick is None:
@@ -547,6 +625,9 @@ def main() -> int:
                         df = build_symbol(src, sym, interval, tdx_prod)
                 else:
                     df = build_symbol(src, sym, interval, tdx_prod)
+            except TradingCalendarError as exc:
+                print(f"[错误] 交易日历不可用：{exc}", flush=True)
+                return 1
             except Exception as exc:  # noqa: BLE001
                 print(f"  [跳过] {sym} {interval}: {str(exc)[:60]}")
                 continue

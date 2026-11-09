@@ -60,6 +60,37 @@
 - 常驻进程不重载模块：代码变更后必须重启对应容器并用「进程启动时间 vs 源码 mtime」验证。
   已知 tq_stream 仍运行旧代码（E-07），排**维护窗口**重启（夜盘不重启，避免行情中断）
 
+## 备份与恢复（数据写操作门禁）
+
+适用：DB migration/downgrade、批量数据清理/回填、跨账号数据修复、任何不可逆文件改写。
+
+**执行前**
+1. 写清范围、影响、回滚路径；交易/资金数据 P0 级操作须用户书面授权。
+2. **DB**：`pg_dump -Fc` 到 `backend/data/backups/`，文件名含库名/目的/时间戳；校验大小 >0、`file` 为 PostgreSQL custom dump、`pg_restore -l` 可列出；高风险 migration 再做一次临时库恢复验证；记录 SHA256。
+3. **文件/Parquet**：备份到 `backend/data/acceptance/<日期>/<任务>/backup[-层名]/`，生成 manifest + SHA256；不得覆盖原文件；保留目录结构和权限。
+4. Redis 不能靠 AOF 恢复 pub/sub 丢单；需要恢复的账本状态必须备份到 DB/文件。
+5. 备份目录均在 gitignore 内；禁止把 dump、`.env`、凭据写入仓库或上下文。
+
+**执行后**
+- 数据/接口/回归验证通过前不得删除备份；失败时按备份回滚。
+- 验收通过后删除临时文件备份；DB dump 默认保留最近 1–3 份或 7–30 天，按批次决定。
+- 删除前记录范围/时间/操作者；保留 manifest 与 SHA 摘要，禁止只删目录不留痕。
+- 备份“文件存在”不算有效：必须可列出/可恢复；当前禁止再产生 0 字节 dump。
+
+**常用命令（凭据只引用环境变量）**
+```bash
+pg_dump -Fc -h db -U "$POSTGRES_USER" -d "$POSTGRES_DB" > /workspace/backend/data/backups/<name>.dump
+pg_restore -l /workspace/backend/data/backups/<name>.dump >/dev/null
+```
+
+## 一次性修复脚本（临时资产）
+
+- 适用：单次数据错误修复、尖刺校正、历史残留清理；不得当作长期产品功能。
+- 必须：默认 dry-run；`--apply` 才写；写前备份；写后 audit/幂等；脚本头写 owner/创建日期/移除条件。
+- 只保留到当前故障闭环 + 验收通过；验收后删除脚本与专属测试，证据保留在 `backend/data/acceptance/`。
+- 若同类问题重复出现，升级为数据质量门禁/重建 SOP/正式运维工具，不能长期保留一次性脚本。
+- 例：2026-11 的 1m 时间归一修复脚本已按此规则在验收后删除（规则本身继续适用）。
+
 ## 监控巡检清单（逐项出结论）
 
 - 日志统一用 `bash scripts/agent/logs.sh --service <name> [--tail N] [--grep RE]` 采集：
@@ -75,9 +106,12 @@
    **180s 是 `trade:broker_positions:<account_id>` 柜台持仓快照的 TTL，也是平仓快照的最大时效**
    （快照必须叠加账号级 reconcile 键的 120s 新鲜度判断，否则对账失败后仍可能放行平仓）；
    对账 fail-closed 阻断报单/保护单属**正常防护**，不是故障
-4. **定时任务**：maintenance **每天 16:30** 执行（`RUN_AT=(16,30)`，代码**不判断交易日**，
-   含周末/节假日）；流程 pause → backfill 只拉 1m+day → resume → build_intervals → lifecycle →
-   verify_data --cross，日志无超时；lifecycle 实参 `--interval min1 --days 7 --apply`
+4. **定时任务**：maintenance **每天 16:30** 触发（`RUN_AT=(16,30)`），先查交易日历
+   （`common/trading_calendar.py`）：**非交易日（周末/法定节假日）只记 `skipped_non_trading_day` 并整条跳过**，
+   不做 pause/backfill/verify；交易日流程 pause → backfill 只拉 1m+day → resume →
+   `verify_data --future-only` 门禁 → build_intervals → lifecycle → verify_data --cross，
+   日志无超时；lifecycle 实参 `--interval min1 --days 7 --apply`。交易日历无缓存且刷新失败时
+   fail-closed 跳过当天维护（日志 ERROR），不会静默按周末逻辑运行
 5. **健康检查覆盖**：`/healthz` 只覆盖 **db + redis + 4 个进程心跳**
    （md_gateway / strategy_core / trade_gateway / backtest_worker）；**tq_stream / maintenance /
    api_dashboard 无心跳**，healthz 绿不代表它们正常——这三者必须用容器状态、进程与日志单独核验

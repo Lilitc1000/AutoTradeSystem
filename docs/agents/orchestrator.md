@@ -14,6 +14,8 @@
   本地 agent 配置。
 - **必须派实现角色**：`backend/src`、`backend/tests`、`frontend/src`、migrations、
   生产配置（含 `pyproject.toml` 测试配置、compose 业务配置）。
+- **必须派 ops/backend（不在主控手写）**：生产数据读写、批量/一次性数据比对与修复脚本、
+  数据源挂载/重建。主控最多做只读汇总；临时分析脚本也算数据操作，交 ops/backend。
 - **漂移信号**（任一命中即停止自行修改并派发）：
   1. 开始 edit 实现/测试文件；
   2. 连续 3 次 edit 或试错未收敛；
