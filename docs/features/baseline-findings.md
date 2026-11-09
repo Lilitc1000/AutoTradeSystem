@@ -26,12 +26,14 @@
 | B-016 绑定/受控切换 | **PASS(核心)** | 无账号创建 STOPPED/启动拒绝；绑定 active；409/stop_instances；环境不可变；E2E 10/10+4/4 | backend/test | 真实旧账号持仓提示/PENDING 真实数据未覆盖 |
 | F-115 CTP UserID 长度 / AuthCode 必填 | **PASS(功能/部署)** | R1a 392；隔离 API 422 脱敏；前端 12 E2E；生产 318 恢复 | backend/frontend/test/ops | AuthCode 新建必填；warning 两条保留（升级 2.1.8 无效） |
 | F-95 最后管理员并发 | **PASS** | `pg_advisory_xact_lock` + 锁内计数；并发 disable/demote/delete 均 1 成功/1 拒绝；旧代码可复现 | backend/test | 29 passed；r1a 402 |
-| F-81 backfill 路径/失败判定 | **FIXED_PENDING_VERIFY** | cwd parents[2]、子进程失败/timeout exit 非 0；定向测试 | backend/test | 真实 81 品种 day 回填待数据源 |
-| F-91 only-today 夜盘 | **PASS(单元)** | 交易日窗口 + only_today ≥600 根；跨夜盘/长夜盘测试 | backend/test | 真实长夜盘待数据源 |
+| F-81 backfill 路径/失败判定 | **PASS** | cwd parents[2]、失败/timeout exit 非 0；18:42 maintenance 自动回填 81/81 活跃品种 | backend/test | 5 个 NO_SOURCE 长期停更 |
+| F-91 only-today 夜盘 | **PASS** | 交易日窗口 + only_today ≥600 根；maintenance 自动补 11-09，长夜盘覆盖 | backend/test | — |
 | F-92 昨结算 VWAP | **PASS(单元)** | 前一自然日 21:00–15:15；夜盘/国债 15:15 测试 | backend/test | 运行态对比待 |
-| F-93 verify_data NaN/缺列 | **PASS(单元)** | 缺列/NaN/全 null 入 Report 不崩 | backend/test | — |
-| F-105 TDX/ExHq contract 格式 | **PASS(单元)** | 写入小写、L8 保留非真实、is_contract_of 大小写兼容；45+104 tests | backend/test | 历史大小写混存精确比较列 P2-12 |
-| F-113 交易时段 | **PASS(单元)** | NO_NIGHT 移除 CY/rr；国债 15:15；14 单测/86 vitest | frontend/test | 后端 has_night 覆盖需运行态确认 |
+| F-93 verify_data NaN/缺列 | **PASS** | 缺列/NaN/全 null 入 Report；day 覆盖/聚合跳变/allowlist 门禁完成 | backend/test | known=9 |
+| F-105 TDX/ExHq contract 格式 | **PASS** | 写入小写、L8 保留、is_contract_of 兼容；重建后验证 | backend/test | 历史大小写精确比较列 P2-12 |
+| F-90 backfill 缺口基准 | **PASS** | 交易日历+全量 1m 最大 ts+stale guard；maintenance 模拟验证 | backend/test | 节假日 fail-closed 可 override |
+| F-94 换月映射刷新 | **DONE(EXTERNAL SOP)** | docstring/ops.md owner=ops；非每日自动 | backend/ops | 当前映射最新 11-02，需 ops 维护窗口刷新 |
+| F-113 交易时段 | **PASS** | NO_NIGHT 移除 CY/rr；国债 15:15；14 单测/86 vitest | frontend/test | 后端 has_night 由数据驱动 |
 | F-96 ensure_env 凭据保留 | **PASS** | 合并保留未知键/值/CRLF；合法 Fernet key；非法存量 key 非零警告；22 passed | backend/test | 备份 0600/保留 5 |
 | F-106 seed 弱口令守卫 | **PASS** | 无默认口令；e2e_ 前缀/强口令/显式库授权；37+ tests；E2E 12 | backend/test | 指定账号 W3 清理 |
 | F-108 migration downgrade | **PASS** | 有数据默认拒绝、blocked audit、双开关+备份确认、空库可降级；6 迁移测试 | backend/test | r1a 含迁移测试 |

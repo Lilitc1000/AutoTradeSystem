@@ -108,12 +108,12 @@
 |---|---|---|---|---|---|---|
 | F-65 | 确认框在视口外 | 确认弹窗 teleport 到 body 并垂直居中，任何常见视口完整可见 | 非目标：不改下单/平仓表单字段；依赖：无 | 1280×720 视口下确认框完整可见（截图/视频），E2E 断言元素在视口内 | P1 | 🎨 复用弹窗规范（可与 F-66 合并） |
 | F-78 | SSE 无前缀频道 | 前端订阅与后端发布频道命名统一，tick/成交/订单/信号可实时到达 | 非目标：不在本项做频道级权限过滤（F-11 单列）；依赖：architect 定频道命名契约 | Redis 发布后前端 6s 内收到事件；`/api/stream` 无“0 条无前缀频道”现象；退化为轮询的行为消失 | P1 | FIXED_PENDING_VERIFY（见 baseline §0；B-012） |
-| F-81 | backfill 路径错误 | 已完成代码修复 | 非目标：不重写数据管道；依赖：无 | **FIXED_PENDING_VERIFY**：cwd parents[2]、失败/timeout exit 非 0；真实 81 品种回填待数据源 | P1 | DONE(代码) |
+| F-81 | backfill 路径错误 | 已完成 | 非目标：不重写数据管道；依赖：无 | **PASS**：cwd/fail/timeout；18:42 maintenance 自动回填 81/81 活跃 | P1 | DONE |
 | F-83 | 保护单用品种级行情 | 保护单触发/平仓改用持仓合约级行情 | 非目标：不做全品种合约行情订阅改造（先覆盖持仓合约）；依赖：architect 行情源设计 | 非主力合约持仓的保护单按合约价触发；平仓追价不偏离合约行情；给出仿真/模拟证据 | P1 | 🏛 |
 | F-87 | 权限撤销不落运行态 | 禁用用户时停止该 owner **全部**活动实例（绑定任意交易账号）并阻断其后续报单；关闭 `live_enabled` **只停绑定实盘账号的实例**（仿真账号实例保持） | 非目标：不改配额/角色模型，不做实例迁移，不自动撤在途挂单；依赖：architect 联动契约（网关校验+巡检） | 禁用后事务返回时全 STOPPED、≤10s 进程退出；关 live 只停实盘账号实例（仿真账号实例保持）；出口拒绝其报单；恢复不自动启动；审计完整（A1-87-02..06）；手动单按 B 账号环境区分（B-014 后验） | P0（已实现，待运行态） | FIXED_PENDING_VERIFY（见 baseline §0；B-011） |
 | F-88 | 分钟线落盘 OI 恒 0 | `tq_stream._persist_row` 落盘 Bar 传 `open_interest`，与发布 payload 的 `close_oi` 口径一致 | 非目标：不回补历史 OI；依赖：无 | 新写入的 1m/5m/15m/60m Parquet `open_interest > 0`（读 Parquet 抽查）；对应 pytest 通过 | P1 | DEFERRED(真实行情,最后)（见 baseline §0；B-010） |
 | F-89 | forming bar 吞掉完成 bar | 完成 bar 与 forming bar 使用不同去重键（或 forming 不写 `last_bar_ts`），每根 bar 的最终 OHLCV 均落盘 | 非目标：不改发布频率/信号去重语义（F-82）；依赖：无 | 连续运行 ≥10min，Redis 发布的 bar ts 集合与 Parquet 落盘 ts 集合一致、无缺口；单测覆盖 forming→完成转换 | P1 | DEFERRED(真实行情,最后)（见 baseline §0；B-010） |
-| F-90 | backfill 缺口基准自证 | 缺口判定改用交易日历/源数据最新交易日，不以本地 1m 最新 ts 反推；数据源停更判失败而非“已最新” | 非目标：不改 backfill 数据源；依赖：F-81 路径修复先落地 | 单测：本地最新 ts 为目标日但源缺数据时仍报缺失；数据源不可用时退出码非 0 且 maintenance 记 FAIL | P1 | ⚙ |
+| F-90 | backfill 缺口基准自证 | 已完成 | 非目标：不改 backfill 数据源；依赖：F-81 路径修复先落地 | **PASS**：交易日历+全量 1m max+stale guard；maintenance 模拟通过 | P1 | DONE |
 | F-91 | `--only-today` 丢夜盘 | 已完成 | 非目标：不改 exhq 接口契约；依赖：无 | **PASS(单元)**：交易日窗口 + only_today ≥600 根；长夜盘测试 | P1 | DONE |
 | F-92 | 昨结算按自然日取 | 已完成 | 非目标：不改涨跌幅公式与前端展示；依赖：交易日历工具 | **PASS(单元)**：21:00–15:15 窗口；夜盘/国债测试 | P1 | DONE |
 | F-93 | verify_data 漏 NaN/缺字段 | 已完成 | 非目标：不做数据修复/回填；依赖：无 | **PASS(单元)**：缺列/NaN/全 null 入 Report 不崩 | P1 | DONE |
