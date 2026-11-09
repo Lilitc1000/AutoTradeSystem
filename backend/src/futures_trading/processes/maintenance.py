@@ -15,6 +15,18 @@
 
 执行时刻默认每日 16:30，可用环境变量 `ATS_MAINTENANCE_RUN_AT`（HH:MM）临时覆盖，
 便于 ops 验证/补跑；非法值 fail-closed（启动即失败），不静默回退默认时刻。
+
+换月映射（`data/main_contract_history.json` / `data/roll_events.json`）**不由本进程刷新**，
+不存在“每日 16:30 自动刷新主力合约映射”这一步（F-94）：
+- 责任方：owner=ops，按外部 SOP 手工维护（见 `docs/agents/ops.md`「换月映射维护」）；
+- 触发时机：合约换月、映射过期（历史映射最新日期落后于当前交易日）、
+  回测出现换月异常（`roll_mapping_exceptions` 或未验证换月事件）；
+- 执行前备份 `data/main_contract_history.json` 与 `data/roll_events.json`
+  （按 ops.md「备份与恢复」门禁，失败可回滚）；
+- 命令（backend 目录；fetch 需 TQ_USER/TQ_PASS）：
+  `PYTHONPATH=src python3 scripts/data/fetch_contract_map.py --days 800`
+  `PYTHONPATH=src python3 scripts/data/build_roll_events.py`
+  （build 依赖 TDX L7/L8，默认 `--src /mnt/d/ds/minline`）
 """
 
 from __future__ import annotations

@@ -120,6 +120,47 @@ pg_restore -l /workspace/backend/data/backups/<name>.dump >/dev/null
    不清 `1m` 主历史**（模块 docstring 的「tick/1m 清理」是旧描述）
 7. **策略实例**：strategy_core supervisor 状态；worker 崩溃退避 4/8/16/30s 属设计行为；
    单 worker 内存上限 512MB
+8. **换月映射新鲜度**：`backend/data/main_contract_history.json` 的最新日期是否覆盖当前交易日；
+   过期按下方「换月映射维护」SOP 处理（maintenance 进程**不会**自动刷新，F-94）
+
+## 换月映射维护（外部 SOP，owner=ops）
+
+换月映射**不在 maintenance 进程内刷新**：maintenance 每日 16:30 只做补缺/聚合/清理/校验，
+日志**不会**出现合约映射刷新步骤。`processes/maintenance.py` docstring 与本 SOP 一致（F-94）。
+
+- 维护对象：`backend/data/main_contract_history.json`（tqsdk KQ.m 主力映射）、
+  `backend/data/roll_events.json`（TDX L7/L8 换月事件）；若存在
+  `roll_events_validated.json`（回测优先加载），同批核对并纳入备份。
+- 触发条件（任一）：合约换月；映射过期（映射最新日期落后于当前交易日）；
+  回测报告 `roll_mapping_exceptions` 非空 / `roll_unverified > 0` / 换月当日异常跳变。
+- 执行前：按「备份与恢复」门禁备份两个 JSON（不可逆覆盖写），记录 SHA256：
+
+```bash
+cd /workspace/backend
+TS=$(date +%Y%m%d-%H%M%S); BK=data/backups/roll-mapping-$TS
+mkdir -p "$BK" && cp -p data/main_contract_history.json data/roll_events.json "$BK"/
+sha256sum "$BK"/*.json | tee "$BK"/SHA256SUMS
+```
+
+- 执行（容器内，backend 目录；fetch 需 `TQ_USER`/`TQ_PASS` 已注入）：
+
+```bash
+PYTHONPATH=src python3 scripts/data/fetch_contract_map.py --days 800
+PYTHONPATH=src python3 scripts/data/build_roll_events.py   # 依赖 TDX L7/L8，默认 --src /mnt/d/ds/minline
+```
+
+  注意：fetch 默认全品种**覆盖写**，勿只跑 `--symbols` 子集（会丢其他品种历史）；
+  build 依赖 TDX L7/L8 已按盘后 SOP 合并，换月日缺 L7/L8 数据时该次事件会被跳过。
+
+- 执行后证据（落 `/tmp/ats-agent/` 或 `backend/data/acceptance/<日期>/roll-mapping/`）：
+  1. 命令与退出码、备份目录 + SHA256；
+  2. 映射最新日期 = 当前交易日或最近已收盘交易日：
+     `python3 -c 'import json;m=json.load(open("data/main_contract_history.json"));print({k:max(v) for k,v in m.items()})'`；
+  3. `roll_events.json` 品种数/事件数不少于备份：
+     `python3 -c 'import json;d=json.load(open("data/roll_events.json"));print(len(d), sum(len(v) for v in d.values()))'`；
+  4. 异常品种按 10~15 品种分批跑 `scripts/data/validate_roll_events.py`，重跑回测确认
+     `roll_mapping_exceptions` 清零或已在 `backend/config/roll_mapping_overrides.json` 显式登记。
+- 回滚：用备份覆盖两个 JSON（及 validated 变体）；已在跑的回测任务不会重读文件，需重新提交。
 
 ## 容量规划
 
