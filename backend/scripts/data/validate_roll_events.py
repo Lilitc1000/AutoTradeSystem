@@ -8,16 +8,21 @@
 回测自动优先使用该文件；未校验事件会在报告里计入 roll_unverified。
 
 用法（容器内，需 TQ_USER/TQ_PASS）：
+  # 自动刷新：只校验本次新增品种，合并进旧 validated（F-94）
+  PYTHONPATH=src python3 scripts/data/validate_roll_events.py --symbols rb,hc --merge-validated
+  # 手工分批：resume 保留未点名品种结果
   PYTHONPATH=src python3 scripts/data/validate_roll_events.py --symbols rb,hc,TA
-  PYTHONPATH=src python3 scripts/data/validate_roll_events.py --symbols all
+  # 手工全量重校验
   PYTHONPATH=src python3 scripts/data/validate_roll_events.py --no-resume
 
-每个品种结束即写回 validated 文件；全品种一次跑完可能占用较大内存，
-建议按 10~15 个品种分批，默认 resume 会保留未点名品种结果。
+每个品种结束即写回 validated 文件；全品种一次跑完可能占用较大内存。
 
-F-94：自动刷新（`refresh_roll_data.py`）必须传 `--no-resume`。resume 会按品种
-用旧 validated 行整体覆盖 `roll_events.json`，新增换月事件会被旧结果吞掉，
-导致回测永久缺新换月；`--no-resume` 从 roll_events 全量重校验并原子写。
+模式说明：
+- `--merge-validated`：以旧 validated 为基底，仅用 `roll_events.json` 中指定
+  品种的行替换对应品种（包含本次新增事件），其他品种原样保留；指定品种在
+  roll_events 中缺失/为空时保留旧行并标 `validation=not_in_roll_events`，
+  绝不整文件删除其他品种。自动刷新只走这条增量路径，避免全量超时。
+- `--no-resume`：从 roll_events 全量重校验（手工兜底，可能耗时数十分钟）。
 """
 
 from __future__ import annotations
@@ -40,6 +45,64 @@ def _near(price: Decimal, actual: float, tick: Decimal) -> bool:
     return diff <= max(float(tick) * 3, abs(actual) * 0.002)
 
 
+def load_events(path: Path) -> dict[str, list[dict[str, object]]]:
+    """读取 roll_events；结构非法时抛 ValueError（不写任何文件）。"""
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"{path} 不是 {{symbol: [event...]}}")
+    return {
+        str(symbol): [dict(row) for row in rows if isinstance(row, dict)]
+        for symbol, rows in raw.items()
+        if isinstance(rows, list)
+    }
+
+
+def load_validated(path: Path) -> dict[str, list[dict[str, object]]]:
+    """读取旧 validated；不存在返回空，损坏/结构非法抛出（调用方决定是否继续）。"""
+    if not path.exists():
+        return {}
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"{path} 不是 {{symbol: [event...]}}")
+    return {
+        str(symbol): [dict(row) for row in rows if isinstance(row, dict)]
+        for symbol, rows in raw.items()
+        if isinstance(rows, list)
+    }
+
+
+def merge_validated_events(
+    events: dict[str, list[dict[str, object]]],
+    previous: dict[str, list[dict[str, object]]],
+    wanted: set[str],
+) -> tuple[dict[str, list[dict[str, object]]], list[str], list[str]]:
+    """合并模式：旧 validated 为基底，仅替换/更新 wanted 中的品种。
+
+    返回 (merged, missing_symbols, empty_symbols)：
+    - missing：wanted 中 roll_events 完全没有该品种；
+    - empty：wanted 中该品种存在但没有事件。
+    这两类保留旧 validated 行并显式标 `not_in_roll_events`（fail-closed），
+    绝不删除未点名或其他品种；未点名品种原样保留。
+    """
+    merged = {symbol: [dict(row) for row in rows] for symbol, rows in previous.items()}
+    missing: list[str] = []
+    empty: list[str] = []
+    for symbol in sorted(wanted):
+        rows = events.get(symbol)
+        if rows is None:
+            missing.append(symbol)
+        elif not rows:
+            empty.append(symbol)
+        else:
+            merged[symbol] = [dict(row) for row in rows]
+            continue
+        # 指定品种本次无法校验：保留旧行但明确置为未验证，回测会计入 unverified。
+        for event in merged.get(symbol, []):
+            event["verified"] = False
+            event["validation"] = "not_in_roll_events"
+    return merged, missing, empty
+
+
 def load_events_for_validation(
     events_path: Path,
     out_path: Path,
@@ -49,26 +112,22 @@ def load_events_for_validation(
 ) -> dict[str, list[dict[str, object]]]:
     """读取待校验事件；默认继承旧 validated 中未点名品种的结果。
 
-    `no_resume=True` 时不加载旧 validated，从 roll_events 全量校验（F-94 自动
-    刷新必须如此）：resume 按品种整体替换会丢掉 roll_events 中新增的换月事件。
+    `no_resume=True` 时不加载旧 validated，从 roll_events 全量校验（手工兜底）。
+    自动刷新已改为 `merge_validated_events` 增量合并，不再走本函数的 resume 语义。
     """
-    raw = json.loads(events_path.read_text(encoding="utf-8"))
-    if not isinstance(raw, dict):
-        raise ValueError(f"{events_path} 不是 {{symbol: [event...]}}")
+    raw = load_events(events_path)
     if no_resume or not out_path.exists():
         return raw
     try:
-        previous = json.loads(out_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return raw
-    if not isinstance(previous, dict):
+        previous = load_validated(out_path)
+    except (OSError, json.JSONDecodeError, ValueError):
         return raw
     # 分批校验：未点名的品种保留上次 verified/validation；点名品种重新校验。
     for symbol, rows in previous.items():
         if wanted is not None and symbol in wanted:
             continue
-        if symbol in raw and isinstance(rows, list):
-            raw[symbol] = [dict(row) for row in rows if isinstance(row, dict)]
+        if symbol in raw:
+            raw[symbol] = rows
     return raw
 
 
@@ -77,18 +136,47 @@ def main() -> int:
     parser.add_argument("--events", default=str(DATA_ROOT / "roll_events.json"))
     parser.add_argument("--out", default=str(DATA_ROOT / "roll_events_validated.json"))
     parser.add_argument("--symbols", default="", help="逗号分隔；缺省全部")
-    parser.add_argument("--no-resume", action="store_true", help="不继承已有 validated 结果")
+    parser.add_argument("--no-resume", action="store_true", help="不继承已有 validated 结果（全量）")
+    parser.add_argument(
+        "--merge-validated",
+        action="store_true",
+        help="增量合并：仅替换 --symbols 指定品种，其他品种原样保留",
+    )
     args = parser.parse_args()
 
     path = Path(args.events)
     if not path.exists():
         print(f"缺少 {path}", file=sys.stderr)
         return 2
-    wanted = None if not args.symbols or args.symbols == "all" else set(args.symbols.split(","))
-    out_path = Path(args.out)
-    raw = load_events_for_validation(
-        path, out_path, wanted, no_resume=args.no_resume
+    wanted = (
+        None
+        if not args.symbols or args.symbols == "all"
+        else {symbol for symbol in args.symbols.split(",") if symbol}
     )
+    if args.merge_validated and not wanted:
+        print("--merge-validated 必须配合 --symbols 指定本次新增品种", file=sys.stderr)
+        return 2
+    if args.merge_validated and args.no_resume:
+        print("--merge-validated 与 --no-resume 互斥", file=sys.stderr)
+        return 2
+    out_path = Path(args.out)
+    skipped_symbols: set[str] = set()
+    if args.merge_validated:
+        try:
+            events = load_events(path)
+            previous = load_validated(out_path)
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            # 旧 validated 不可读时拒绝覆盖：否则会把其他品种全部丢掉。
+            print(f"读取 roll_events/旧 validated 失败（不写文件）：{exc}", file=sys.stderr)
+            return 2
+        raw, missing, empty = merge_validated_events(events, previous, wanted or set())
+        skipped_symbols = set(missing) | set(empty)
+        if missing:
+            print(f"[警告] roll_events 无这些品种：{','.join(missing)}（保留旧行并标 not_in_roll_events）")
+        if empty:
+            print(f"[警告] roll_events 这些品种无事件：{','.join(empty)}（保留旧行并标 not_in_roll_events）")
+    else:
+        raw = load_events_for_validation(path, out_path, wanted, no_resume=args.no_resume)
     user = os.getenv("TQ_USER", "")
     password = os.getenv("TQ_PASS", "")
     if not user or not password:
@@ -131,14 +219,16 @@ def main() -> int:
         tmp.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp, out_path)
 
-    verified = unverified = 0
+    verified = unverified = checked_symbols = 0
     try:
         for symbol, rows in raw.items():
-            if wanted is not None and symbol not in wanted:
-                for event in rows:
-                    event.setdefault("verified", False)
-                    event.setdefault("validation", "not_checked")
+            if symbol in skipped_symbols:
+                # 本次无法校验（roll_events 缺失/为空）：旧行保持 not_in_roll_events。
                 continue
+            if wanted is not None and symbol not in wanted:
+                # 未点名的品种原样保留，不补默认字段（merge 模式尤其如此）。
+                continue
+            checked_symbols += 1
             try:
                 tick = get_instrument(symbol).tick_size
             except KeyError:
@@ -188,7 +278,10 @@ def main() -> int:
         api.close()
 
     save()
-    print(f"已写入 {out_path}；verified={verified} unverified={unverified}")
+    print(
+        f"已写入 {out_path}；symbols={checked_symbols} skipped={len(skipped_symbols)} "
+        f"verified={verified} unverified={unverified}"
+    )
     return 0
 
 

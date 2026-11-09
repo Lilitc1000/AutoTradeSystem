@@ -308,3 +308,53 @@ def test_tdx_partial_missing_keeps_existing_events_for_other_symbols(
     status = json.loads(status_path.read_text(encoding="utf-8"))
     assert status["status"] == "OK"
     assert sorted(status["skipped"]) == ["cu: 缺 L7/L8", "hc: 缺 L7/L8"]
+    assert status["skipped_count"] == 2
+    # 只有 rb 真正新增了事件，refresh 只需校验 rb（F-94 防全量超时）
+    assert status["added_symbols"] == ["rb"]
+
+
+def test_status_added_symbols_excludes_existing_event_days(monkeypatch, tmp_path: Path) -> None:
+    """同品种重复日期不算新增：added_symbols 只含真正新增事件的品种。"""
+    mapping_path = tmp_path / "map.json"
+    mapping_path.write_text(
+        json.dumps({"rb": {"2026-11-05": "rb2605"}, "hc": {"2026-11-05": "hc2605"}}),
+        encoding="utf-8",
+    )
+    out = tmp_path / "roll_events.json"
+    existing = {
+        "rb": [{"ts": "2026-10-01T09:00:00", "old_contract": "rb2610"}],
+        "hc": [{"ts": "2026-11-05T09:00:00", "old_contract": "hc2601"}],
+    }
+    out.write_text(json.dumps(existing), encoding="utf-8")
+    new_rb = {"ts": "2026-11-05T09:00:00", "old_contract": "rb2601", "new_contract": "rb2605"}
+    new_hc = {"ts": "2026-11-05T09:00:00", "old_contract": "hc2601", "new_contract": "hc2605"}
+
+    def fake_tdx(_src: Path, symbol: str, _mapping: object) -> tuple[list[dict[str, object]], str]:
+        return ([new_rb] if symbol == "rb" else [new_hc]), ""
+
+    monkeypatch.setattr(script, "_tdx_events", fake_tdx)
+    status_path = tmp_path / "build-status.json"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "build_roll_events.py",
+            "--map",
+            str(mapping_path),
+            "--out",
+            str(out),
+            "--backup-dir",
+            str(tmp_path / "backups"),
+            "--status-json",
+            str(status_path),
+        ],
+    )
+
+    assert script.main() == 0
+    status = json.loads(status_path.read_text(encoding="utf-8"))
+    assert status["added"] == 1
+    assert status["added_symbols"] == ["rb"]
+    assert status["events"] == 3
+
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["hc"] == existing["hc"]

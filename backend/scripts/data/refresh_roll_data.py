@@ -5,22 +5,25 @@
 1. 检查 `data/main_contract_history.json` 最新日期/年龄；
 2. 需要刷新时调用 `fetch_contract_map.py`（有 TQ_USER/TQ_PASS；失败保留旧文件）；
 3. 调用 `build_roll_events.py --source api` 增量补充 `data/roll_events.json`
-   （子脚本通过 `--status-json` 回报 skipped 历史缺口，汇总行带
-   `roll_events_skipped=N`，不让 `roll_events=OK` 掩盖历史缺口）；
-4. 有 TQ 凭证时调用 `validate_roll_events.py --no-resume`，用 tqsdk 合约日线
-   全量校验换月事件并生成/更新同目录的 `roll_events_validated.json`（回测优先
-   加载该文件）。**必须 `--no-resume`**：resume 会按品种用旧 validated 覆盖
-   `roll_events.json` 中新增的换月事件，导致回测永久缺新换月。
+   （子脚本通过 `--status-json` 回报 `added_symbols`、added/skipped 统计；
+   汇总行带 `roll_events_skipped=N`，不让 `roll_events=OK` 掩盖历史缺口）；
+4. 有 TQ 凭证且本次有新增事件时，调用 `validate_roll_events.py --symbols
+   <added_symbols> --merge-validated`，只校验本次新增品种并合并进旧
+   `roll_events_validated.json`（回测优先加载该文件）。**不再自动全量
+   `--no-resume`**：真实全量会 1800s 超时，导致新增换月永远进不了 validated；
+   全量模式仍保留给手工兜底。
 
-`--status-json <path>` 把各步骤状态（含 `roll_events_skipped`）原子写入指定
-文件，供 maintenance 透传真实状态（内部 SKIP 不记成 OK）。
+`--status-json <path>` 把各步骤状态（含 `roll_events_skipped`、validate 的
+symbols/skipped/unverified 统计）原子写入指定文件，供 maintenance 透传真实
+状态（内部 SKIP 不记成 OK）。
 
 失败语义：各步骤独立；任一步失败不删除/清空旧文件，编排返回非零供 maintenance
 记 ERROR（核心维护结果不受影响）。验证步骤的 `validate` 状态：
-- `SKIP`：无 TQ 凭证、`--dry-run`、或上一步 roll_events 未成功——保留旧 validated；
+- `SKIP`：无 TQ 凭证、`--dry-run`、上一步 roll_events 未成功、或 build 状态里
+  没有 `added_symbols`（含无新增）——保留旧 validated，不跑全量；
 - `FAIL`：校验子进程失败/超时——恢复调用前的 validated 内容（原本不存在则删除
   半成品），`roll_events.json` 全程只读不被破坏；失败不静默当成功；
-- `OK`：校验完成（存在未通过事件时脚本仍退出 0，结果记入 validated 的
+- `OK`：增量校验完成（存在未通过事件时脚本仍退出 0，结果记入 validated 的
   `verified/validation`，由回测报告 `roll_unverified` 体现）。
 
 不打印 TQ 凭证；状态汇总行输出 `roll_map=... roll_events=... validate=...`。
@@ -166,6 +169,51 @@ def _read_build_status(path: Path) -> dict[str, object]:
     return raw if isinstance(raw, dict) else {}
 
 
+def _added_symbols(build_status: dict[str, object]) -> tuple[list[str], bool]:
+    """从 build 状态取本次新增品种；返回 (symbols, 字段是否存在)。
+
+    字段缺失（旧版脚本/状态写失败）与显式空列表语义不同：前者不能假设无新增，
+    编排按 SKIP 处理并在日志明确提示手工全量，避免静默漏校验。
+    """
+    raw = build_status.get("added_symbols")
+    if not isinstance(raw, list):
+        return [], False
+    return [str(symbol) for symbol in raw if str(symbol)], True
+
+
+def _validated_stats(path: Path, symbols: list[str]) -> tuple[int, int]:
+    """统计指定品种在 validated 中的 (事件数, 未验证数)；读取失败返回 (0, 0)。"""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return 0, 0
+    if not isinstance(raw, dict):
+        return 0, 0
+    events = unverified = 0
+    for symbol in symbols:
+        rows = raw.get(symbol)
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            events += 1
+            if not bool(row.get("verified", False)):
+                unverified += 1
+    return events, unverified
+
+
+def _missing_in_events(path: Path, symbols: list[str]) -> int:
+    """统计指定品种在 roll_events 中缺失/为空的个数；文件不可读时返回 0（不误报）。"""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return 0
+    if not isinstance(raw, dict):
+        return 0
+    return sum(1 for symbol in symbols if not raw.get(symbol))
+
+
 def _write_status(path: Path, payload: dict[str, object]) -> None:
     """原子写状态 JSON，供 maintenance 解析内部 SKIP/PARTIAL。"""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -225,6 +273,10 @@ def refresh(
     build_status_file = Path(build_status_name)
     build_status_file.unlink(missing_ok=True)
     skipped_count = 0
+    added_symbols: list[str] = []
+    validate_symbols = 0
+    validate_unverified = 0
+    validate_skipped = 0
     try:
         build_cmd = [
             sys.executable,
@@ -246,6 +298,8 @@ def refresh(
         build_status = _read_build_status(build_status_file)
         skipped_rows = build_status.get("skipped")
         skipped_count = len(skipped_rows) if isinstance(skipped_rows, list) else 0
+        added_symbols, has_added_field = _added_symbols(build_status)
+        validate_symbols = len(added_symbols)
 
         validated_path = validated_path_for(out_path)
         if dry_run:
@@ -257,6 +311,17 @@ def refresh(
         elif not creds:
             status["validate"] = "SKIP"
             print("[跳过] 缺少 TQ_USER/TQ_PASS，保留旧 validated 文件", flush=True)
+        elif not has_added_field:
+            # 状态缺失不能当“无新增”：跳过并提示手工全量，避免静默漏校验。
+            status["validate"] = "SKIP"
+            print(
+                "[跳过] build 状态缺少 added_symbols，无法确定新增品种；保留旧 validated"
+                "（可手工跑 validate_roll_events.py --no-resume）",
+                flush=True,
+            )
+        elif not added_symbols:
+            status["validate"] = "SKIP"
+            print("[跳过] 无新增换月事件，validate=SKIP，保留旧 validated", flush=True)
         else:
             # 先留存旧内容：校验子进程失败/超时（含中途被打断的半成品）时恢复，
             # 保证回测继续使用上一次完整校验结果，不把失败静默当成功。
@@ -268,12 +333,20 @@ def refresh(
                 str(out_path),
                 "--out",
                 str(validated_path),
-                # 必须全量重校验：resume 会按品种用旧 validated 覆盖 roll_events
-                # 中的新增换月事件，导致回测永久缺新换月（F-94 复审严重 1）。
-                "--no-resume",
+                "--symbols",
+                ",".join(added_symbols),
+                # 只校验本次新增品种并合并：全量 --no-resume 在真实数据上会超过
+                # STEP_TIMEOUT（F-94 P1），新增换月永远进不了 validated。
+                "--merge-validated",
             ]
+            print(
+                f"[校验] 本次新增品种 {len(added_symbols)} 个：{','.join(added_symbols)}",
+                flush=True,
+            )
             if run(validate_cmd):
                 status["validate"] = "OK"
+                _events, validate_unverified = _validated_stats(validated_path, added_symbols)
+                validate_skipped = _missing_in_events(out_path, added_symbols)
             else:
                 _restore_validated(validated_path, previous)
                 status["validate"] = "FAIL"
@@ -288,6 +361,10 @@ def refresh(
     if status_path is not None:
         payload: dict[str, object] = dict(status)
         payload["roll_events_skipped"] = skipped_count
+        payload["added_symbols"] = added_symbols
+        payload["validate_symbols"] = validate_symbols
+        payload["validate_skipped"] = validate_skipped
+        payload["validate_unverified"] = validate_unverified
         try:
             _write_status(status_path, payload)
         except OSError as exc:  # noqa: BLE001 - 状态文件仅辅助观测，不改变结果
@@ -297,6 +374,12 @@ def refresh(
     summary = " ".join(f"{name}={value}" for name, value in status.items())
     if skipped_count:
         summary += f" roll_events_skipped={skipped_count}"
+    if added_symbols:
+        summary += (
+            f" validate_symbols={validate_symbols}"
+            f" validate_skipped={validate_skipped}"
+            f" validate_unverified={validate_unverified}"
+        )
     print(
         f"[完成] {summary} mapping_latest={updated.isoformat() if updated else '无'} dry_run={dry_run}",
         flush=True,

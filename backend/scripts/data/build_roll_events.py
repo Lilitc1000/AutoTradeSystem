@@ -16,7 +16,8 @@
 
 输出：`backend/data/roll_events.json`。写前备份到 `data/backups/roll/`，原子替换，
 并在同目录写最近一次运行审计（事件数/新增数/跳过原因/SHA/备份路径）。
-`--status-json <path>` 输出本次状态（含 skipped），供 refresh/maintenance 解析历史缺口。
+`--status-json <path>` 输出本次状态（含 `added_symbols` / added / skipped 统计），
+供 refresh/maintenance 只校验本次新增品种并解析历史缺口（F-94）。
 
 用法（WSL/容器）：
   python3 scripts/data/build_roll_events.py
@@ -152,6 +153,16 @@ def _existing_days(events: dict[str, list[dict[str, object]]]) -> set[tuple[str,
         for row in rows:
             days.add((symbol, str(row.get("ts", ""))[:10]))
     return days
+
+
+def _added_symbols(
+    existing: dict[str, list[dict[str, object]]],
+    merged: dict[str, list[dict[str, object]]],
+) -> list[str]:
+    """返回本次新增了事件的品种，供 refresh 只校验这些品种（F-94 防全量超时）。"""
+    before = _existing_days(existing)
+    after = _existing_days(merged)
+    return sorted({symbol for symbol, _day in after - before})
 
 
 def _api_events(
@@ -396,7 +407,10 @@ def main() -> int:
             print(f"[{index}/{len(symbols)}] {symbol}: {len(rows)} 次换月")
         if not collected and not args.dry_run:
             print(f"[保留] 未生成任何换月事件，{out_path} 不变", file=sys.stderr)
-            _write_status(args.status_json, {"status": "FAIL", "error": "no_events"})
+            _write_status(
+                args.status_json,
+                {"status": "FAIL", "error": "no_events", "added_symbols": []},
+            )
             return 1
         # 与 api 分支一致：只在既有事件上增量合并。部分品种缺 L7/L8 时，
         # 缺数据品种的旧事件必须保留，不能被整文件覆盖删除（F-94 复审严重 2）。
@@ -416,8 +430,10 @@ def main() -> int:
                 "status": "DRY_RUN" if args.dry_run else "OK",
                 "source": SOURCE_TDX,
                 "added": added,
+                "added_symbols": _added_symbols(existing, merged),
                 "events": sum(len(rows) for rows in merged.values()),
                 "skipped": skipped,
+                "skipped_count": len(skipped),
             },
         )
         return 0
@@ -448,8 +464,10 @@ def main() -> int:
                 "status": "NO_CHANGE",
                 "source": SOURCE_API,
                 "added": 0,
+                "added_symbols": [],
                 "events": sum(len(rows) for rows in merged.values()),
                 "skipped": skipped,
+                "skipped_count": len(skipped),
             },
         )
         return 0
@@ -468,8 +486,10 @@ def main() -> int:
             "status": "DRY_RUN" if args.dry_run else "OK",
             "source": SOURCE_API,
             "added": added,
+            "added_symbols": _added_symbols(existing, merged),
             "events": sum(len(rows) for rows in merged.values()),
             "skipped": skipped,
+            "skipped_count": len(skipped),
         },
     )
     return 0
