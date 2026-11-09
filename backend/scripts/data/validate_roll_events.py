@@ -10,9 +10,14 @@
 用法（容器内，需 TQ_USER/TQ_PASS）：
   PYTHONPATH=src python3 scripts/data/validate_roll_events.py --symbols rb,hc,TA
   PYTHONPATH=src python3 scripts/data/validate_roll_events.py --symbols all
+  PYTHONPATH=src python3 scripts/data/validate_roll_events.py --no-resume
 
 每个品种结束即写回 validated 文件；全品种一次跑完可能占用较大内存，
 建议按 10~15 个品种分批，默认 resume 会保留未点名品种结果。
+
+F-94：自动刷新（`refresh_roll_data.py`）必须传 `--no-resume`。resume 会按品种
+用旧 validated 行整体覆盖 `roll_events.json`，新增换月事件会被旧结果吞掉，
+导致回测永久缺新换月；`--no-resume` 从 roll_events 全量重校验并原子写。
 """
 
 from __future__ import annotations
@@ -35,6 +40,38 @@ def _near(price: Decimal, actual: float, tick: Decimal) -> bool:
     return diff <= max(float(tick) * 3, abs(actual) * 0.002)
 
 
+def load_events_for_validation(
+    events_path: Path,
+    out_path: Path,
+    wanted: set[str] | None,
+    *,
+    no_resume: bool = False,
+) -> dict[str, list[dict[str, object]]]:
+    """读取待校验事件；默认继承旧 validated 中未点名品种的结果。
+
+    `no_resume=True` 时不加载旧 validated，从 roll_events 全量校验（F-94 自动
+    刷新必须如此）：resume 按品种整体替换会丢掉 roll_events 中新增的换月事件。
+    """
+    raw = json.loads(events_path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"{events_path} 不是 {{symbol: [event...]}}")
+    if no_resume or not out_path.exists():
+        return raw
+    try:
+        previous = json.loads(out_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return raw
+    if not isinstance(previous, dict):
+        return raw
+    # 分批校验：未点名的品种保留上次 verified/validation；点名品种重新校验。
+    for symbol, rows in previous.items():
+        if wanted is not None and symbol in wanted:
+            continue
+        if symbol in raw and isinstance(rows, list):
+            raw[symbol] = [dict(row) for row in rows if isinstance(row, dict)]
+    return raw
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="校验 L7/L8 换月事件")
     parser.add_argument("--events", default=str(DATA_ROOT / "roll_events.json"))
@@ -47,21 +84,11 @@ def main() -> int:
     if not path.exists():
         print(f"缺少 {path}", file=sys.stderr)
         return 2
-    raw = json.loads(path.read_text(encoding="utf-8"))
     wanted = None if not args.symbols or args.symbols == "all" else set(args.symbols.split(","))
     out_path = Path(args.out)
-    if out_path.exists() and not args.no_resume:
-        try:
-            previous = json.loads(out_path.read_text(encoding="utf-8"))
-            # 分批校验：未点名的品种保留上次 verified/validation；
-            # 点名的品种从 roll_events.json 重新校验。
-            for symbol, rows in previous.items():
-                if wanted is not None and symbol in wanted:
-                    continue
-                if symbol in raw:
-                    raw[symbol] = rows
-        except (OSError, json.JSONDecodeError):
-            pass
+    raw = load_events_for_validation(
+        path, out_path, wanted, no_resume=args.no_resume
+    )
     user = os.getenv("TQ_USER", "")
     password = os.getenv("TQ_PASS", "")
     if not user or not password:

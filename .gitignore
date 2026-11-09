@@ -19,6 +19,8 @@ build/
 
 # 数据与日志（行情数据、回测产物体量大，不入库）
 data/
+# backend/scripts/data 是数据管道脚本目录（含新脚本），不能被 data/ 规则误伤
+!backend/scripts/data/
 logs/
 *.db
 *.duckdb

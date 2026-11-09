@@ -5,8 +5,11 @@
 
 from __future__ import annotations
 
+import json
 import logging
+from collections.abc import Callable
 from datetime import date, datetime
+from pathlib import Path
 
 import pytest
 
@@ -14,6 +17,18 @@ from futures_trading.common.trading_calendar import TradingCalendarError
 from futures_trading.processes import maintenance
 
 TRADING_DAY = date(2026, 11, 6)  # 周五
+
+
+@pytest.fixture(autouse=True)
+def _isolated_roll_map(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """映射默认指向 tmp 新鲜文件，避免测试依赖仓库真实 data/ 与网络。
+
+    映射日期与 TRADING_DAY 一致 → 默认 SKIP；需要触发的用例自行覆盖。
+    """
+    path = tmp_path / "main_contract_history.json"
+    path.write_text(json.dumps({"rb": {"2026-11-06": "rb2601"}}), encoding="utf-8")
+    monkeypatch.setattr(maintenance, "ROLL_MAP_PATH", path)
+    monkeypatch.setenv(maintenance.ROLL_MAP_ENV, "1")
 
 
 class FakeRunner:
@@ -283,3 +298,208 @@ class TestRunAtConfig:
         text = "\n".join(rec.getMessage() for rec in caplog.records)
         assert "09:15" in text
         assert maintenance.RUN_AT_ENV in text
+
+
+class TestRollMapRefresh:
+    """F-94：核心维护成功后的换月映射自动刷新（条件触发、失败不影响核心）。"""
+
+    def _stale_map(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        path = tmp_path / "stale_map.json"
+        path.write_text(json.dumps({"rb": {"2026-10-20": "rb2611"}}), encoding="utf-8")
+        monkeypatch.setattr(maintenance, "ROLL_MAP_PATH", path)
+        return path
+
+    def test_fresh_map_skips(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        runner = FakeRunner()
+        _, control = _control()
+
+        with caplog.at_level(logging.INFO, logger="maintenance"):
+            assert maintenance.daily_maintenance(
+                runner=runner, control=control, today=TRADING_DAY
+            ) is True
+
+        assert not any("refresh_roll_data.py" in step for step in runner.steps)
+        text = "\n".join(rec.getMessage() for rec in caplog.records)
+        assert "roll_map=SKIP" in text
+
+    def test_lag_triggers_refresh_after_core_steps(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        self._stale_map(tmp_path, monkeypatch)
+        runner = FakeRunner()
+        _, control = _control()
+
+        with caplog.at_level(logging.INFO, logger="maintenance"):
+            assert maintenance.daily_maintenance(
+                runner=runner, control=control, today=TRADING_DAY
+            ) is True
+
+        assert runner.steps[-1].startswith("python3 scripts/data/refresh_roll_data.py")
+        # 核心步骤仍全部先于映射刷新执行
+        assert [s.split()[1] for s in runner.steps[:-1]] == [
+            "scripts/data/backfill.py",
+            "scripts/data/verify_data.py",
+            "scripts/data/build_intervals.py",
+            "scripts/data/lifecycle.py",
+            "scripts/data/verify_data.py",
+        ]
+        text = "\n".join(rec.getMessage() for rec in caplog.records)
+        assert "roll_map=OK" in text
+
+    def test_monday_triggers_even_when_fresh(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        runner = FakeRunner()
+        _, control = _control()
+
+        with caplog.at_level(logging.INFO, logger="maintenance"):
+            assert maintenance.daily_maintenance(
+                runner=runner, control=control, today=date(2026, 11, 9)  # 周一
+            ) is True
+
+        assert runner.steps[-1].startswith("python3 scripts/data/refresh_roll_data.py")
+        assert any("roll_map=OK" in rec.getMessage() for rec in caplog.records)
+
+    def test_missing_map_triggers_refresh(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(maintenance, "ROLL_MAP_PATH", tmp_path / "missing.json")
+        runner = FakeRunner()
+        _, control = _control()
+
+        assert maintenance.daily_maintenance(
+            runner=runner, control=control, today=TRADING_DAY
+        ) is True
+        assert runner.steps[-1].startswith("python3 scripts/data/refresh_roll_data.py")
+
+    def test_refresh_failure_does_not_break_core_result(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        self._stale_map(tmp_path, monkeypatch)
+        runner = FakeRunner({"refresh_roll_data.py": False})
+        _, control = _control()
+
+        with caplog.at_level(logging.INFO, logger="maintenance"):
+            ok = maintenance.daily_maintenance(
+                runner=runner, control=control, today=TRADING_DAY
+            )
+
+        assert ok is True
+        text = "\n".join(rec.getMessage() for rec in caplog.records)
+        assert "每日维护完成" in text
+        assert "roll_map=FAIL" in text
+
+    def test_env_switch_disables(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        self._stale_map(tmp_path, monkeypatch)
+        monkeypatch.setenv(maintenance.ROLL_MAP_ENV, "0")
+        runner = FakeRunner()
+        _, control = _control()
+
+        with caplog.at_level(logging.INFO, logger="maintenance"):
+            assert maintenance.daily_maintenance(
+                runner=runner, control=control, today=TRADING_DAY
+            ) is True
+
+        assert not any("refresh_roll_data.py" in step for step in runner.steps)
+        text = "\n".join(rec.getMessage() for rec in caplog.records)
+        assert "roll_map=SKIP" in text
+        assert "disabled" in text
+
+    def test_core_failure_skips_refresh_without_error(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        self._stale_map(tmp_path, monkeypatch)
+        runner = FakeRunner({"verify_data.py --cross": False})
+        _, control = _control()
+
+        with caplog.at_level(logging.INFO, logger="maintenance"):
+            assert maintenance.daily_maintenance(
+                runner=runner, control=control, today=TRADING_DAY
+            ) is False
+
+        assert not any("refresh_roll_data.py" in step for step in runner.steps)
+        text = "\n".join(rec.getMessage() for rec in caplog.records)
+        assert "roll_map=SKIP" in text
+
+
+class TestRollMapStatusPropagation:
+    """复审一般项 1：maintenance 必须透传 refresh 内部真实状态，不能只看退出码。"""
+
+    def _stale_map(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        path = tmp_path / "stale_map.json"
+        path.write_text(json.dumps({"rb": {"2026-10-20": "rb2611"}}), encoding="utf-8")
+        monkeypatch.setattr(maintenance, "ROLL_MAP_PATH", path)
+
+    def _status_runner(self, payload: dict[str, object]) -> Callable[[list[str]], bool]:
+        def runner(cmd: list[str]) -> bool:
+            if "refresh_roll_data.py" in " ".join(cmd):
+                index = cmd.index("--status-json")
+                Path(cmd[index + 1]).write_text(
+                    json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+                )
+            return True
+
+        return runner
+
+    def test_internal_map_skip_is_visible(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        self._stale_map(tmp_path, monkeypatch)
+        runner = self._status_runner(
+            {
+                "roll_map": "SKIP",
+                "roll_events": "OK",
+                "validate": "OK",
+                "roll_events_skipped": 2,
+            }
+        )
+        _, control = _control()
+
+        with caplog.at_level(logging.INFO, logger="maintenance"):
+            assert maintenance.daily_maintenance(
+                runner=runner, control=control, today=TRADING_DAY
+            ) is True
+
+        text = "\n".join(rec.getMessage() for rec in caplog.records)
+        assert "roll_map=SKIP" in text
+        assert "roll_events=OK" in text
+        assert "roll_events_skipped=2" in text
+
+    def test_internal_validate_fail_is_logged_as_error(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        self._stale_map(tmp_path, monkeypatch)
+        runner = self._status_runner(
+            {"roll_map": "OK", "roll_events": "OK", "validate": "FAIL"}
+        )
+        _, control = _control()
+
+        with caplog.at_level(logging.ERROR, logger="maintenance"):
+            assert maintenance.daily_maintenance(
+                runner=runner, control=control, today=TRADING_DAY
+            ) is True
+
+        text = "\n".join(rec.getMessage() for rec in caplog.records)
+        assert "validate=FAIL" in text

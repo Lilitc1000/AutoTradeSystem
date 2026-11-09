@@ -1,0 +1,337 @@
+"""换月映射刷新编排测试（F-94）。
+
+覆盖：新鲜映射跳过 TQ、过期/缺失/损坏触发、无凭证只跑增量、map 失败保留旧文件
+且继续生成事件、validate 成功/无凭证/失败恢复旧 validated、失败退出码、dry-run
+透传。runner 全部注入，不触网。
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from collections.abc import Callable
+from datetime import date
+from pathlib import Path
+
+from scripts.data import refresh_roll_data as script
+
+TODAY = date(2026, 11, 9)
+
+
+class FakeRunner:
+    def __init__(self, results: dict[str, bool] | None = None) -> None:
+        self.results = results or {}
+        self.calls: list[list[str]] = []
+
+    def __call__(self, cmd: list[str]) -> bool:
+        self.calls.append(cmd)
+        text = " ".join(cmd)
+        for key, ok in self.results.items():
+            if key in text:
+                return ok
+        return True
+
+    @property
+    def steps(self) -> list[str]:
+        return [" ".join(cmd) for cmd in self.calls]
+
+
+def _write_map(path: Path, latest: str) -> None:
+    path.write_text(json.dumps({"rb": {latest: "rb2605"}}), encoding="utf-8")
+
+
+def _refresh(
+    map_path: Path,
+    runner: Callable[[list[str]], bool],
+    *,
+    credentials: bool = True,
+    force_map: bool = False,
+    dry_run: bool = False,
+) -> dict[str, str]:
+    return script.refresh(
+        map_path=map_path,
+        out_path=map_path.parent / "roll_events.json",
+        backup_dir=map_path.parent / "backups",
+        dry_run=dry_run,
+        force_map=force_map,
+        today=TODAY,
+        runner=runner,
+        credentials=credentials,
+    )
+
+
+def test_fresh_map_skips_tq_and_runs_api_build(tmp_path: Path) -> None:
+    map_path = tmp_path / "main_contract_history.json"
+    _write_map(map_path, "2026-11-07")
+    runner = FakeRunner()
+
+    status = _refresh(map_path, runner)
+
+    assert status == {"roll_map": "SKIP", "roll_events": "OK", "validate": "OK"}
+    assert len(runner.calls) == 2
+    assert "build_roll_events.py" in runner.steps[0]
+    assert "--source api" in runner.steps[0]
+    assert "--status-json" in runner.steps[0]
+    assert "fetch_contract_map.py" not in runner.steps[0]
+    assert "validate_roll_events.py" in runner.steps[1]
+
+
+def test_stale_map_with_credentials_refreshes_then_builds(tmp_path: Path) -> None:
+    map_path = tmp_path / "main_contract_history.json"
+    _write_map(map_path, "2026-10-20")
+    runner = FakeRunner()
+
+    status = _refresh(map_path, runner, credentials=True)
+
+    assert status == {"roll_map": "OK", "roll_events": "OK", "validate": "OK"}
+    assert len(runner.calls) == 3
+    assert "fetch_contract_map.py" in runner.steps[0]
+    assert "build_roll_events.py" in runner.steps[1]
+    assert "--source api" in runner.steps[1]
+    assert "validate_roll_events.py" in runner.steps[2]
+
+
+def test_missing_credentials_skips_tq_but_still_builds(tmp_path: Path) -> None:
+    map_path = tmp_path / "main_contract_history.json"
+    _write_map(map_path, "2026-10-20")
+    runner = FakeRunner()
+
+    status = _refresh(map_path, runner, credentials=False)
+
+    assert status == {"roll_map": "SKIP", "roll_events": "OK", "validate": "SKIP"}
+    assert len(runner.calls) == 1
+    assert "build_roll_events.py" in runner.steps[0]
+    assert "validate_roll_events.py" not in runner.steps[0]
+
+
+def test_missing_or_unreadable_map_triggers_tq_refresh(tmp_path: Path) -> None:
+    missing = tmp_path / "missing.json"
+    assert script.needs_map_refresh(missing, TODAY)[0] is True
+
+    broken = tmp_path / "broken.json"
+    broken.write_text("{not json", encoding="utf-8")
+    assert script.needs_map_refresh(broken, TODAY)[0] is True
+
+    runner = FakeRunner()
+    status = _refresh(broken, runner, credentials=True)
+    assert status["roll_map"] == "OK"
+    assert status["validate"] == "OK"
+    assert "fetch_contract_map.py" in runner.steps[0]
+
+
+def test_force_map_refreshes_even_when_fresh(tmp_path: Path) -> None:
+    map_path = tmp_path / "main_contract_history.json"
+    _write_map(map_path, "2026-11-09")
+    runner = FakeRunner()
+
+    status = _refresh(map_path, runner, force_map=True)
+
+    assert status["roll_map"] == "OK"
+    assert "fetch_contract_map.py" in runner.steps[0]
+
+
+def test_map_failure_preserves_old_file_and_still_builds(tmp_path: Path) -> None:
+    map_path = tmp_path / "main_contract_history.json"
+    _write_map(map_path, "2026-10-20")
+    before = map_path.read_bytes()
+    runner = FakeRunner({"fetch_contract_map.py": False})
+
+    status = _refresh(map_path, runner)
+
+    assert status == {"roll_map": "FAIL", "roll_events": "OK", "validate": "OK"}
+    assert map_path.read_bytes() == before
+    assert "build_roll_events.py" in runner.steps[1]
+
+
+def test_build_failure_is_reported(tmp_path: Path) -> None:
+    map_path = tmp_path / "main_contract_history.json"
+    _write_map(map_path, "2026-11-09")
+    runner = FakeRunner({"build_roll_events.py": False})
+
+    status = _refresh(map_path, runner)
+
+    assert status == {"roll_map": "SKIP", "roll_events": "FAIL", "validate": "SKIP"}
+
+
+def test_dry_run_is_passed_to_fetch_and_build_and_skips_validate(tmp_path: Path) -> None:
+    map_path = tmp_path / "main_contract_history.json"
+    _write_map(map_path, "2026-10-20")
+    runner = FakeRunner()
+
+    status = _refresh(map_path, runner, dry_run=True)
+
+    assert "--dry-run" in runner.steps[0]
+    assert "--dry-run" in runner.steps[1]
+    assert status["validate"] == "SKIP"
+    assert len(runner.calls) == 2
+
+
+def test_main_returns_nonzero_when_any_step_fails(monkeypatch) -> None:
+    monkeypatch.setattr(script, "refresh", lambda **_kwargs: {"roll_map": "FAIL", "roll_events": "OK"})
+    monkeypatch.setattr(sys, "argv", ["refresh_roll_data.py"])
+    assert script.main() == 1
+
+    monkeypatch.setattr(
+        script,
+        "refresh",
+        lambda **_kwargs: {"roll_map": "SKIP", "roll_events": "OK", "validate": "OK"},
+    )
+    assert script.main() == 0
+
+    monkeypatch.setattr(
+        script,
+        "refresh",
+        lambda **_kwargs: {"roll_map": "SKIP", "roll_events": "OK", "validate": "FAIL"},
+    )
+    assert script.main() == 1
+
+
+def _validate_runner(
+    validated: Path, *, ok: bool, payload: str = '{"rb": []}'
+) -> tuple[Callable[[list[str]], bool], list[list[str]]]:
+    """模拟 validate 子进程：调用时先写 validated，再返回预设结果。"""
+    calls: list[list[str]] = []
+
+    def runner(cmd: list[str]) -> bool:
+        calls.append(cmd)
+        if "validate_roll_events.py" in " ".join(cmd):
+            validated.write_text(payload, encoding="utf-8")
+            return ok
+        return True
+
+    return runner, calls
+
+
+def test_validate_success_writes_validated(tmp_path: Path) -> None:
+    map_path = tmp_path / "main_contract_history.json"
+    _write_map(map_path, "2026-11-09")
+    validated = tmp_path / "roll_events_validated.json"
+    runner, calls = _validate_runner(validated, ok=True, payload='{"rb": [{"verified": true}]}')
+
+    status = _refresh(map_path, runner)
+
+    assert status == {"roll_map": "SKIP", "roll_events": "OK", "validate": "OK"}
+    cmd = " ".join(calls[-1])
+    assert "validate_roll_events.py" in cmd
+    assert f"--events {tmp_path / 'roll_events.json'}" in cmd
+    assert f"--out {validated}" in cmd
+    # 复审严重 1：自动刷新必须全量重校验，不能 resume 旧 validated 覆盖新事件
+    assert "--no-resume" in cmd
+    assert json.loads(validated.read_text(encoding="utf-8")) == {"rb": [{"verified": True}]}
+
+
+def test_validate_failure_restores_previous_validated(tmp_path: Path) -> None:
+    map_path = tmp_path / "main_contract_history.json"
+    _write_map(map_path, "2026-11-09")
+    validated = tmp_path / "roll_events_validated.json"
+    previous = '{"rb": [{"verified": true, "validation": "ok"}]}'
+    validated.write_text(previous, encoding="utf-8")
+    events = tmp_path / "roll_events.json"
+    events.write_text('{"rb": [{"ts": "2026-01-01"}]}', encoding="utf-8")
+    runner, _calls = _validate_runner(validated, ok=False, payload='{"rb": []}')
+
+    status = _refresh(map_path, runner)
+
+    assert status["validate"] == "FAIL"
+    assert validated.read_text(encoding="utf-8") == previous
+    # 恢复走 tmp + os.replace，不留下半成品临时文件
+    assert not validated.with_suffix(validated.suffix + ".tmp").exists()
+    # validate 只读 roll_events，失败不得破坏事件文件
+    assert json.loads(events.read_text(encoding="utf-8")) == {"rb": [{"ts": "2026-01-01"}]}
+
+
+def test_validate_failure_drops_partial_when_no_previous(tmp_path: Path) -> None:
+    map_path = tmp_path / "main_contract_history.json"
+    _write_map(map_path, "2026-11-09")
+    validated = tmp_path / "roll_events_validated.json"
+    runner, _calls = _validate_runner(validated, ok=False, payload='{"rb": []}')
+
+    status = _refresh(map_path, runner)
+
+    assert status["validate"] == "FAIL"
+    assert not validated.exists()
+
+
+def test_validate_skipped_without_credentials_keeps_old_validated(tmp_path: Path) -> None:
+    map_path = tmp_path / "main_contract_history.json"
+    _write_map(map_path, "2026-11-09")
+    validated = tmp_path / "roll_events_validated.json"
+    previous = '{"rb": [{"verified": true}]}'
+    validated.write_text(previous, encoding="utf-8")
+    runner = FakeRunner()
+
+    status = _refresh(map_path, runner, credentials=False)
+
+    assert status["validate"] == "SKIP"
+    assert len(runner.calls) == 1
+    assert validated.read_text(encoding="utf-8") == previous
+
+
+def test_validate_skipped_when_build_fails_keeps_old_validated(tmp_path: Path) -> None:
+    map_path = tmp_path / "main_contract_history.json"
+    _write_map(map_path, "2026-11-09")
+    validated = tmp_path / "roll_events_validated.json"
+    previous = '{"rb": [{"verified": true}]}'
+    validated.write_text(previous, encoding="utf-8")
+    runner = FakeRunner({"build_roll_events.py": False})
+
+    status = _refresh(map_path, runner)
+
+    assert status == {"roll_map": "SKIP", "roll_events": "FAIL", "validate": "SKIP"}
+    assert len(runner.calls) == 1
+    assert validated.read_text(encoding="utf-8") == previous
+
+
+def test_status_json_reports_internal_skip_for_maintenance(tmp_path: Path) -> None:
+    """maintenance 不能只看退出码：映射新鲜时内部 roll_map=SKIP 必须可见。"""
+    map_path = tmp_path / "main_contract_history.json"
+    _write_map(map_path, "2026-11-07")
+    status_file = tmp_path / "refresh-status.json"
+
+    status = script.refresh(
+        map_path=map_path,
+        out_path=tmp_path / "roll_events.json",
+        backup_dir=tmp_path / "backups",
+        today=TODAY,
+        runner=FakeRunner(),
+        credentials=False,
+        status_path=status_file,
+    )
+
+    assert status["roll_map"] == "SKIP"
+    assert json.loads(status_file.read_text(encoding="utf-8")) == {
+        "roll_map": "SKIP",
+        "roll_events": "OK",
+        "validate": "SKIP",
+        "roll_events_skipped": 0,
+    }
+
+
+def test_build_skipped_count_is_exposed_in_status(tmp_path: Path) -> None:
+    """API 只能覆盖近期日：build 的 skipped 必须透传，不能 roll_events=OK 掩盖历史缺口。"""
+    map_path = tmp_path / "main_contract_history.json"
+    _write_map(map_path, "2026-11-07")
+    status_file = tmp_path / "refresh-status.json"
+    skipped_reason = "rb 2024-01-02: API 缺 L7/L8 09:00 后首根"
+
+    def runner(cmd: list[str]) -> bool:
+        if "build_roll_events.py" in " ".join(cmd):
+            index = cmd.index("--status-json")
+            Path(cmd[index + 1]).write_text(
+                json.dumps({"skipped": [skipped_reason]}), encoding="utf-8"
+            )
+        return True
+
+    status = script.refresh(
+        map_path=map_path,
+        out_path=tmp_path / "roll_events.json",
+        backup_dir=tmp_path / "backups",
+        today=TODAY,
+        runner=runner,
+        credentials=True,
+        status_path=status_file,
+    )
+
+    assert status["roll_events"] == "OK"
+    data = json.loads(status_file.read_text(encoding="utf-8"))
+    assert data["roll_events_skipped"] == 1

@@ -121,24 +121,48 @@ pg_restore -l /workspace/backend/data/backups/<name>.dump >/dev/null
 7. **策略实例**：strategy_core supervisor 状态；worker 崩溃退避 4/8/16/30s 属设计行为；
    单 worker 内存上限 512MB
 8. **换月映射新鲜度**：`backend/data/main_contract_history.json` 的最新日期是否覆盖当前交易日；
-   过期按下方「换月映射维护」SOP 处理（maintenance 进程**不会**自动刷新，F-94）
+   先看 maintenance 日志的 `roll_map=OK/SKIP/FAIL` 与 `validate=OK/SKIP/FAIL`（F-94 已自动刷新）；
+   自动刷新失败或需立即刷新时，按下方「换月映射维护」手工兜底处理
 
-## 换月映射维护（外部 SOP，owner=ops）
+## 换月映射维护（自动刷新 + 手工兜底，owner=ops）
 
-换月映射**不在 maintenance 进程内刷新**：maintenance 每日 16:30 只做补缺/聚合/清理/校验，
-日志**不会**出现合约映射刷新步骤。`processes/maintenance.py` docstring 与本 SOP 一致（F-94）。
+换月映射由 maintenance 自动刷新（F-94）：每日核心维护（补缺/门禁/聚合/清理/校验）全部成功后，
+按条件调用 `scripts/data/refresh_roll_data.py`。`processes/maintenance.py` docstring 与本 SOP 一致。
+
+- 触发条件（任一，满足即刷新）：
+  - 每周一次（周一）；
+  - 映射最新日期落后当前自然日超过 3 天（`ROLL_MAP_MAX_LAG_DAYS`）；
+  - 映射文件缺失/不可读。
+  - 环境变量 `ATS_AUTO_ROLL_MAP=0`（false/no/off）可禁用自动刷新（默认启用）。
+- 自动步骤（`refresh_roll_data.py` 编排）：
+  1. `fetch_contract_map.py` 刷新 tqsdk KQ.m 主力映射 → `main_contract_history.json`
+     （与旧映射**增量合并**，旧品种/日期保留；需 `TQ_USER`/`TQ_PASS`；无需刷新或无凭证时 SKIP）；
+  2. `build_roll_events.py --source api` 经 ExHq API 增量补充换月事件 → `roll_events.json`
+     （TDX/API 两种来源都先读旧文件再合并，缺数据品种保留旧事件；API 只能覆盖近期约
+     2 日，历史缺口记入 skipped，汇总行带 `roll_events_skipped=N`，不用 OK 掩盖）；
+  3. `validate_roll_events.py --no-resume` 用 tqsdk 合约日线**全量重校验** → `roll_events_validated.json`
+     （回测优先加载；需 TQ 凭证，无凭证 SKIP）。自动刷新禁用 resume：resume 会按品种
+     用旧 validated 覆盖新增换月事件，导致回测永久缺新换月。
+- 失败语义：任一步失败都保留旧文件、不清空/不覆盖半成品；validate 失败会恢复调用前的
+  validated 内容（tmp + 原子替换），`roll_events.json` 全程只读；失败不会静默当成功。
+  maintenance 通过 `--status-json` 透传真实子状态，日志为
+  `roll_map=... roll_events=... validate=... [roll_events_skipped=N]`（内部 SKIP 不记成 OK），
+  失败只记 ERROR，不影响核心维护结果。
+### 手工兜底
+
+适用：自动刷新失败、需立即刷新、或回测报告 `roll_mapping_exceptions` 非空 /
+`roll_unverified > 0` / 换月当日异常跳变。
 
 - 维护对象：`backend/data/main_contract_history.json`（tqsdk KQ.m 主力映射）、
   `backend/data/roll_events.json`（TDX L7/L8 换月事件）；若存在
   `roll_events_validated.json`（回测优先加载），同批核对并纳入备份。
-- 触发条件（任一）：合约换月；映射过期（映射最新日期落后于当前交易日）；
-  回测报告 `roll_mapping_exceptions` 非空 / `roll_unverified > 0` / 换月当日异常跳变。
-- 执行前：按「备份与恢复」门禁备份两个 JSON（不可逆覆盖写），记录 SHA256：
+- 执行前：按「备份与恢复」门禁备份现有 JSON（三个，validated 可选；不可逆覆盖写），记录 SHA256：
 
 ```bash
 cd /workspace/backend
 TS=$(date +%Y%m%d-%H%M%S); BK=data/backups/roll-mapping-$TS
 mkdir -p "$BK" && cp -p data/main_contract_history.json data/roll_events.json "$BK"/
+[ -f data/roll_events_validated.json ] && cp -p data/roll_events_validated.json "$BK"/
 sha256sum "$BK"/*.json | tee "$BK"/SHA256SUMS
 ```
 
@@ -147,10 +171,16 @@ sha256sum "$BK"/*.json | tee "$BK"/SHA256SUMS
 ```bash
 PYTHONPATH=src python3 scripts/data/fetch_contract_map.py --days 800
 PYTHONPATH=src python3 scripts/data/build_roll_events.py   # 依赖 TDX L7/L8，默认 --src /mnt/d/ds/minline
+PYTHONPATH=src python3 scripts/data/validate_roll_events.py --no-resume  # 需 TQ 凭证；可 --symbols 分批
 ```
 
-  注意：fetch 默认全品种**覆盖写**，勿只跑 `--symbols` 子集（会丢其他品种历史）；
-  build 依赖 TDX L7/L8 已按盘后 SOP 合并，换月日缺 L7/L8 数据时该次事件会被跳过。
+  也可直接跑编排（手工触发一次完整自动流程）：
+  `PYTHONPATH=src python3 scripts/data/refresh_roll_data.py [--force-map] [--dry-run]`。
+
+  注意：fetch 默认**增量合并**（旧品种/日期保留，损坏旧文件时 fail-closed 不覆盖）；
+  build 的 TDX/API 两种来源也都先读旧文件再合并，缺 L7/L8 的品种保留旧事件；
+  分批 validate 可省略 `--no-resume`（未点名品种沿用旧结果），但一旦 roll_events 有
+  新增事件，**全量重校验必须加 `--no-resume`**，否则新增事件会被旧 validated 覆盖。
 
 - 执行后证据（落 `/tmp/ats-agent/` 或 `backend/data/acceptance/<日期>/roll-mapping/`）：
   1. 命令与退出码、备份目录 + SHA256；
@@ -160,7 +190,7 @@ PYTHONPATH=src python3 scripts/data/build_roll_events.py   # 依赖 TDX L7/L8，
      `python3 -c 'import json;d=json.load(open("data/roll_events.json"));print(len(d), sum(len(v) for v in d.values()))'`；
   4. 异常品种按 10~15 品种分批跑 `scripts/data/validate_roll_events.py`，重跑回测确认
      `roll_mapping_exceptions` 清零或已在 `backend/config/roll_mapping_overrides.json` 显式登记。
-- 回滚：用备份覆盖两个 JSON（及 validated 变体）；已在跑的回测任务不会重读文件，需重新提交。
+- 回滚：用备份覆盖三个 JSON（含 validated 变体）；已在跑的回测任务不会重读文件，需重新提交。
 
 ## 容量规划
 
