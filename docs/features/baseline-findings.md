@@ -21,9 +21,9 @@
 | F-89 forming/完成 bar | **PASS(落盘一致性)** | 10min 583 发布；1m/5m/15m/60m rb/ag final ts 与 Parquet 一致、无缺口 | test | 真实 forming 0 条，转换仍单测 |
 | F-82 final/去重/幂等 | **PASS(T3+真实柜台)** | `ce003c1`；`f82-t3-20261107/`；`f82-idempotency-20261107/` | backend/test | 同 key 双发 1 单，第二笔 DUPLICATE_ORDER；需求语义见 inventory §8.1 |
 | F-82 PENDING/时段/跳空 | **PASS** | T3 注入 PASS；生产库 `e2f3a4b5c6d7`；备份/迁移证据 | test/ops | 生产 migration 已完成；需求语义见 inventory §8.1 |
-| B-014 账号环境/手动单 | **PASS(后端/单测)** | environment/R0/R1；SIM 放行、LIVE live_enabled、UNKNOWN fail-closed | backend/test | 手动单真实链路待 B-014 runtime |
+| B-014 账号环境/手动单 | **PASS(运行态 SIM)** | 真实 manual_order audit：acct/eff=SIM、live_check=SIM_NOT_REQUIRED | backend/test | LIVE 拒绝无 live 账号，单测覆盖 |
 | B-015 SHADOW 移除/BACKTEST | **PASS** | R0 915；migration SHADOW/PAUSED→SIM；前端无 SHADOW | backend/test | — |
-| B-016 绑定/受控切换 | **PASS(核心)** | 无账号创建 STOPPED/启动拒绝；绑定 active；409/stop_instances；环境不可变；E2E 10/10+4/4 | backend/test | 真实旧账号持仓提示/PENDING 真实数据未覆盖 |
+| B-016 绑定/受控切换 | **PASS(核心+真实预检)** | 331 switch-preflight 200：current 318/orders=1/active_instances=[]；未实际切换避免同 CTP 用户双会话 | backend/test | 实际切换/真实持仓提示仍不碰 |
 | F-115 CTP UserID 长度 / AuthCode 必填 | **PASS(功能/部署)** | R1a 392；隔离 API 422 脱敏；前端 12 E2E；生产 318 恢复 | backend/frontend/test/ops | AuthCode 新建必填；warning 两条保留（升级 2.1.8 无效） |
 | F-95 最后管理员并发 | **PASS** | `pg_advisory_xact_lock` + 锁内计数；并发 disable/demote/delete 均 1 成功/1 拒绝；旧代码可复现 | backend/test | 29 passed；r1a 402 |
 | F-81 backfill 路径/失败判定 | **PASS** | cwd parents[2]、失败/timeout exit 非 0；18:42 maintenance 自动回填 81/81 活跃品种 | backend/test | 5 个 NO_SOURCE 长期停更 |
@@ -41,7 +41,7 @@
 | G-04a TTS test-only profile | **PASS** | `e45fcaa`；构建/登录/隔离验证 | ops | G-04 其余 R1/回放仍进行中 |
 | F-114 CTP 认证失败自愈 | **PASS(链路)/BLOCKED(窗口边界)** | 15:53 认证失败→15:55 自动重建 epoch 106；16:00 后 318 对账持续 | backend/test | 窗口边界需另择时段复现 |
 | F-78 SSE 前缀 | **PASS** | 浏览器 EventSource 真实 tick 1.76s；channel=md.tick.rb 无前缀；payload rb 3028 | backend/test | 页面 store 增量未单独断言；F-11 越权另列 |
-| F-87 权限撤销运行态 | **FIXED_PENDING_VERIFY** | `fea5c83`；R0 867；A1-87 单测 | backend/test | 真实运行态 A1-87 待；手动单 B（§8.3）待账号模式 B-014 设计/实现 |
+| F-87 权限撤销运行态 | **PASS(手动单SIM)** | `fea5c83`；B-014 SIM audit 通过；B-001/B-014 运行态 | backend/test | LIVE 手动拒绝/全链路另列 |
 | R-20 策略归属/实例绑定 active 账号 | **REQUIREMENT_FROZEN** | 用户决策 2026-11-08；需求 `inventory.md §8.6`；任务 `backlog.md` B-015/B-016 | product/architect | 策略/版本/回测归属用户、回测不要求账号；实例绑定 active 账号、受控切换；SHADOW 用户入口删除、内部 BACKTEST；PENDING 显示“待执行信号”；无账号允许创建 STOPPED、启动拒绝，回测不受限；D-16 其余按推荐，详见 `inventory.md §8.6` |
 | R-21 账号 environment 不可变 | **REQUIREMENT_FROZEN** | 用户决策 2026-11-08；需求 `inventory.md §8.3.1`；任务 `backlog.md` B-014/B-016 | product/architect | 创建时确定、创建后不可改；owner 仅创建时选择；误标仅 admin 在无绑定实例时纠正并审计；有绑定实例拒绝；绑定实例不会因环境编辑产生 SIM→LIVE。旧 D-87-10=A 双向编辑口径（设计页 §2A）待 architect 按本项修订 |
 
