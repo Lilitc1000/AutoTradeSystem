@@ -22,7 +22,7 @@
 | B-006 | CFFEX / INE 正式时段复测 | BLOCKED(时段) | CFFEX 09:30–11:30/13:00–15:15；INE 21:00–02:30 | 复测开/平仓；7x24 非交易时段失败不算代码错误 |
 | B-007 | 结算单 Excel / 券商专有格式 | BLOCKED(样例) | 拿到真实券商结算单样例后 | CTP 标准文本已支持；专有格式按样例适配 |
 | B-008 | 云端权限与配置验证 | BLOCKED(无云服务器) | 有云 VM 后 | 验证 bwrap `SYS_ADMIN+seccomp=unconfined`；单实盘 2C8G 优先 |
-| B-010 | F-88/F-89 真实行情运行态（用户要求最后做） | DEFERRED(真实行情,最后) | 真实交易时段；排在所有运行态验收之后 | F-88：新写入 1m/5m/15m/**60m** Parquet `open_interest>0`，与 payload `close_oi` 一致；F-89：连续 ≥10min，Redis 发布 bar ts 与 Parquet 落盘 ts 集合一致无缺口；证据落 `backend/data/acceptance/`；非时段记 BLOCKED |
+| B-010 | F-88/F-89 真实行情运行态（用户要求最后做） | DONE | 真实夜盘 21:00–22:09 | **PASS**：1m/5m/15m/60m OI>0；10min 583 发布，rb/ag final ts 与 Parquet 一致；60m 21:00 完整；forming 转换仍单测；证据 `20261109/f88-f89-night/` |
 | B-011 | F-87 真实运行态 A1-87 | TODO(待可测环境) | 有可测用户/SimNow 窗口 | 禁用后 ≤10s 全部实例 STOPPED；`live_enabled=false` 只停实盘账号实例（仿真账号实例保持）；出口拒绝其报单；恢复不自动启动；审计完整（A1-87-02/03/04/05/06）；手动单语义按 **B 按账号环境区分**（见 B-014：账号模式设计/实现后验） |
 | B-012 | F-78 前端 E2E/运行态 | TODO | 前端可用 | tick/成交/订单/信号 6s 内到达；无「0 条无前缀频道」；`run_e2e.sh` 相关 spec；兼验 F-72 夜盘分时左侧 |
 | B-013 | F-114 CTP 认证失败自愈 T3 | BLOCKED(交易窗口) | 真实交易窗口 | 认证失败 7/8 后 session/worker 主动重建、epoch 不冻结；非服务窗口 4097 后窗口恢复能自愈 |

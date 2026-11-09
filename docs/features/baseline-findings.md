@@ -17,8 +17,8 @@
 |---|---|---|---|---|
 | F-01 平仓方向 | **PASS** | `09e822d`；E2E + review | frontend/test | 原复现消失 |
 | F-104 build_intervals | **PASS** | `09e822d`；pytest + review | backend/test | 历史行保留验证 |
-| F-88 OI 落盘 | **DEFERRED(真实行情,最后)** | 1m/5m/15m/60m 注入 OI 映射通过；真实 60m 新行待时段 | test | 按用户要求最后做 |
-| F-89 forming/完成 bar | **DEFERRED(真实行情,最后)** | 注入 forming→完成落盘通过；真实新 bar 待时段 | test | 按用户要求最后做 |
+| F-88 OI 落盘 | **PASS** | 夜盘 21:00–22:09 新写入 1m/5m/15m/60m OI>0；60m 21:00 完整 | test | 60m 22:00 待 23:00；forming 转换另列 |
+| F-89 forming/完成 bar | **PASS(落盘一致性)** | 10min 583 发布；1m/5m/15m/60m rb/ag final ts 与 Parquet 一致、无缺口 | test | 真实 forming 0 条，转换仍单测 |
 | F-82 final/去重/幂等 | **PASS(T3+真实柜台)** | `ce003c1`；`f82-t3-20261107/`；`f82-idempotency-20261107/` | backend/test | 同 key 双发 1 单，第二笔 DUPLICATE_ORDER；需求语义见 inventory §8.1 |
 | F-82 PENDING/时段/跳空 | **PASS** | T3 注入 PASS；生产库 `e2f3a4b5c6d7`；备份/迁移证据 | test/ops | 生产 migration 已完成；需求语义见 inventory §8.1 |
 | B-014 账号环境/手动单 | **PASS(后端/单测)** | environment/R0/R1；SIM 放行、LIVE live_enabled、UNKNOWN fail-closed | backend/test | 手动单真实链路待 B-014 runtime |
