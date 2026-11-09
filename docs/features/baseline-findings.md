@@ -32,7 +32,7 @@
 | F-93 verify_data NaN/缺列 | **PASS** | 缺列/NaN/全 null 入 Report；day 覆盖/聚合跳变/allowlist 门禁完成 | backend/test | known=9 |
 | F-105 TDX/ExHq contract 格式 | **PASS** | 写入小写、L8 保留、is_contract_of 兼容；重建后验证 | backend/test | 历史大小写精确比较列 P2-12 |
 | F-90 backfill 缺口基准 | **PASS** | 交易日历+全量 1m 最大 ts+stale guard；maintenance 模拟验证 | backend/test | 节假日 fail-closed 可 override |
-| F-94 换月映射刷新 | **DONE(EXTERNAL SOP)** | docstring/ops.md owner=ops；非每日自动 | backend/ops | 当前映射最新 11-02，需 ops 维护窗口刷新 |
+| F-94 换月映射刷新 | **PASS(自动化)** | TQ 映射 86 品种/最新 11-10；ExHq 增量 948→952；validated 952；维护状态透传 | backend/ops/test | PF/PX 11-09 price_mismatch 记 unverified |
 | F-113 交易时段 | **PASS** | NO_NIGHT 移除 CY/rr；国债 15:15；14 单测/86 vitest | frontend/test | 后端 has_night 由数据驱动 |
 | F-96 ensure_env 凭据保留 | **PASS** | 合并保留未知键/值/CRLF；合法 Fernet key；非法存量 key 非零警告；22 passed | backend/test | 备份 0600/保留 5 |
 | F-106 seed 弱口令守卫 | **PASS** | 无默认口令；e2e_ 前缀/强口令/显式库授权；37+ tests；E2E 12 | backend/test | 指定账号 W3 清理 |

@@ -117,7 +117,7 @@
 | F-91 | `--only-today` 丢夜盘 | 已完成 | 非目标：不改 exhq 接口契约；依赖：无 | **PASS(单元)**：交易日窗口 + only_today ≥600 根；长夜盘测试 | P1 | DONE |
 | F-92 | 昨结算按自然日取 | 已完成 | 非目标：不改涨跌幅公式与前端展示；依赖：交易日历工具 | **PASS(单元)**：21:00–15:15 窗口；夜盘/国债测试 | P1 | DONE |
 | F-93 | verify_data 漏 NaN/缺字段 | 已完成 | 非目标：不做数据修复/回填；依赖：无 | **PASS(单元)**：缺列/NaN/全 null 入 Report 不崩 | P1 | DONE |
-| F-94 | 换月映射不刷新 | 自动刷新闭环：`maintenance` 核心维护成功后按周更/过期/缺失触发 `refresh_roll_data.py`（TQ 映射 → ExHq API 增量 → validate 生成 validated）；失败保留旧文件、`ATS_AUTO_ROLL_MAP=0` 可禁用；ops 保留手工兜底 | 非目标：不改换月链算法，不做每日无条件全量刷新，核心维护不因刷新失败而失败；依赖：TQ/ExHq 凭据与真实网络 | **DONE(单元)**：日志状态 `roll_map`/`validate` 可见；无凭证/validate 失败保留旧 `roll_events.json` 与 `roll_events_validated.json`；定向 pytest 覆盖成功/无凭证/失败恢复；真实 TQ 刷新待联网环境验证 | P1 | DONE(自动化) |
+| F-94 | 换月映射不刷新 | 自动刷新闭环：`maintenance` 核心维护成功后按周更/过期/缺失触发 `refresh_roll_data.py`（TQ 映射 → ExHq API 增量 → validate 生成 validated）；失败保留旧文件、`ATS_AUTO_ROLL_MAP=0` 可禁用；ops 保留手工兜底 | 非目标：不改换月链算法，不做每日无条件全量刷新，核心维护不因刷新失败而失败；依赖：TQ/ExHq 凭据与真实网络 | **PASS(自动化)**：真实 TQ 映射 86/86、ExHq 948→952、validated 952；增量 validate 33s；PF/PX 11-09 unverified；失败保留旧文件 | P1 | DONE(自动化) |
 | F-95 | 最后管理员并发 | 已完成 | 非目标：不改角色/权限模型；依赖：无 | **PASS**：advisory lock + 锁内计数；并发 disable/demote/delete 1 成功/1 拒绝；r1a 402 | P1 | DONE |
 | F-96 | ensure_env 丢凭据 | 已完成 | 非目标：不改凭据存放位置与命名；依赖：无 | **PASS**：合并保留未知键/值/CRLF；合法 Fernet；非法存量 key 非零警告；22 tests | P1 | DONE |
 | F-97 | 总览浮盈/保证金前端自算 | 浮盈/保证金以后端权威快照为准；缺失时显式“未知/估算”并标来源 | 非目标：不改持仓/权益口径本身；依赖：architect 在后端 positions 接口补 `unrealized_pnl`/`margin` | 总览浮盈与 `/api/trading/positions` 同源同值（接口对比）；数据缺失显示“未知”而非 0；截图 + E2E | P1 | 🏛 🎨 |
