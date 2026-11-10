@@ -2,7 +2,8 @@
 /** 登录页（P0）：用户名 + 密码 → cookie 会话。 */
 import { reactive, ref } from "vue";
 import { useRouter } from "vue-router";
-import { NAlert, NButton, NCard, NForm, NFormItem, NInput } from "naive-ui";
+import { NButton, NCard, NForm, NFormItem, NInput } from "naive-ui";
+import ErrorNotice from "../components/ErrorNotice.vue";
 import { useAuthStore } from "../stores/auth";
 
 const auth = useAuthStore();
@@ -13,6 +14,7 @@ const submitting = ref(false);
 const errorMsg = ref<string | null>(null);
 
 async function submit() {
+  if (submitting.value) return;
   submitting.value = true;
   errorMsg.value = null;
   try {
@@ -32,7 +34,14 @@ async function submit() {
       <template #header-extra>
         <span class="dim">请登录</span>
       </template>
-      <n-alert v-if="errorMsg" type="error" :title="errorMsg" style="margin-bottom: 12px" />
+      <!-- S-12：登录失败只展示友好文案（5s 自动消失），API 原文不上屏 -->
+      <ErrorNotice
+        :message="errorMsg"
+        :auto-dismiss-ms="5000"
+        :busy="submitting"
+        data-testid="login-error"
+        @close="errorMsg = null"
+      />
       <n-form label-placement="left" label-width="72">
         <n-form-item label="用户名">
           <n-input

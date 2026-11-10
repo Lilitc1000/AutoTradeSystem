@@ -82,6 +82,22 @@ def _trade_date_start(value: object) -> datetime | None:
     return trading_day_start(day)
 
 
+def _ordered_trades(
+    trades: list[dict[str, object]], now_day: datetime
+) -> list[dict[str, object]]:
+    """成交按 ts 正序（ts 缺失时用柜台 TradeDate，最后用当日兜底）。"""
+
+    def _sort_key(item: tuple[int, dict[str, object]]) -> tuple[int, datetime, int]:
+        index, trade = item
+        parsed = _parse_ts(trade.get("ts"))
+        if parsed is not None:
+            return (0, parsed, index)
+        fallback = _trade_date_start(trade.get("trade_date")) or now_day
+        return (1, fallback, index)
+
+    return [trade for _index, trade in sorted(enumerate(trades), key=_sort_key)]
+
+
 @dataclass(frozen=True)
 class DerivedPosition:
     """由 trades 推导的净持仓（今夕拆分）。"""
@@ -213,15 +229,7 @@ def project_trades(
             groups[key] = {"LONG": _Leg(), "SHORT": _Leg()}
         return groups[key]
 
-    def _sort_key(item: tuple[int, dict[str, object]]) -> tuple[int, datetime, int]:
-        index, trade = item
-        parsed = _parse_ts(trade.get("ts"))
-        if parsed is not None:
-            return (0, parsed, index)
-        fallback = _trade_date_start(trade.get("trade_date")) or now_day
-        return (1, fallback, index)
-
-    ordered = [trade for _index, trade in sorted(enumerate(trades), key=_sort_key)]
+    ordered = _ordered_trades(trades, now_day)
     for trade in ordered:
         instance_id = str(trade.get("instance_id") or "manual")
         contract = str(trade.get("contract") or "")
@@ -318,6 +326,107 @@ def project_trades(
             )
     positions.sort(key=lambda p: (p.contract, p.direction))
     return Projection(positions=tuple(positions), realized_pnl=realized)
+
+
+PNL_SOURCE_FIFO = "fifo"
+PNL_SOURCE_UNKNOWN = "unknown"
+PNL_SOURCE_NOT_APPLICABLE = "not_applicable"
+
+
+@dataclass(frozen=True)
+class TradePnl:
+    """单笔成交的平仓盈亏（C06b 成交详情）。
+
+    source: ``fifo`` 可靠配对的平仓盈亏；``unknown`` 配对不可靠（按"未知"
+    展示，不猜 0/均价）；``not_applicable`` 开仓单（不适用）。
+    """
+
+    pnl: Decimal | None
+    source: str
+
+
+def trade_pnl(
+    trades: list[dict[str, object]],
+    trade_pk: int,
+    now: datetime | None = None,
+) -> TradePnl:
+    """按账号 FIFO（今昨）重放，计算指定成交（``trades.id`` 主键）的盈亏。
+
+    输入必须是**同一账号同一合约**的成交（字段与 ``project_trades`` 同构，
+    额外要求 ``id``），由调用方从 DB 取出。盈亏口径与 ``project_trades``
+    的已实现盈亏一致（价差 × 数量，不含合约乘数与手续费），保证同一套账本
+    在不同视图上不打架。
+
+    配对量不足（如 CLOSE_TODAY 无今仓、历史成交从中间截断）或目标不在列表
+    时返回 ``unknown``；开仓单返回 ``not_applicable``——不返回 0 冒充有效值。
+    """
+    now = now or datetime.now(UTC)
+    now_day = trading_day_start(now)
+    ordered = _ordered_trades(trades, now_day)
+    legs: dict[str, _Leg] = {"LONG": _Leg(), "SHORT": _Leg()}
+    last_day: datetime | None = None
+
+    for trade in ordered:
+        contract = str(trade.get("contract") or "")
+        if not contract:
+            continue
+        direction = str(trade.get("direction") or "LONG").upper()
+        offset = str(trade.get("offset") or "OPEN").upper()
+        quantity = _dec(trade.get("quantity"))
+        price = _dec(trade.get("price"))
+        if quantity <= ZERO:
+            continue
+        ts = _parse_ts(trade.get("ts"))
+        trade_day = trading_day_start(ts) if ts is not None else (
+            _trade_date_start(trade.get("trade_date")) or now_day
+        )
+        if last_day is None or trade_day > last_day:
+            if last_day is not None:
+                for leg in legs.values():
+                    leg.rollover()
+            last_day = trade_day
+
+        is_target = str(trade.get("id") or "") == str(trade_pk)
+        if offset == "OPEN":
+            if is_target:
+                return TradePnl(pnl=None, source=PNL_SOURCE_NOT_APPLICABLE)
+            # 反手保护与 project_trades 一致：先抵消反向腿，余量开新仓。
+            if direction == "LONG":
+                if legs["SHORT"].quantity > ZERO:
+                    offset_qty = min(quantity, legs["SHORT"].quantity)
+                    legs["SHORT"].reduce(offset_qty)
+                    quantity -= offset_qty
+                if quantity > ZERO:
+                    legs["LONG"].add(quantity, price, True)
+            else:
+                if legs["LONG"].quantity > ZERO:
+                    offset_qty = min(quantity, legs["LONG"].quantity)
+                    legs["LONG"].reduce(offset_qty)
+                    quantity -= offset_qty
+                if quantity > ZERO:
+                    legs["SHORT"].add(quantity, price, True)
+            continue
+
+        # 平仓：SHORT 平 LONG 腿，LONG 平 SHORT 腿；按 offset 选桶。
+        leg = legs["LONG"] if direction == "SHORT" else legs["SHORT"]
+        if offset == "CLOSE_TODAY":
+            available = leg.today
+        elif offset == "CLOSE_YESTERDAY":
+            available = leg.yesterday
+        else:
+            available = leg.quantity
+        closed = min(quantity, available)
+        if closed < quantity:
+            # 目标单配对不足 → 未知；非目标单只扣可扣量（与 project_trades 一致）。
+            if is_target:
+                return TradePnl(pnl=None, source=PNL_SOURCE_UNKNOWN)
+            if closed <= ZERO:
+                continue
+        cost = leg.reduce(closed, offset=offset)
+        if is_target:
+            pnl = price * closed - cost if leg is legs["LONG"] else cost - price * closed
+            return TradePnl(pnl=pnl, source=PNL_SOURCE_FIFO)
+    return TradePnl(pnl=None, source=PNL_SOURCE_UNKNOWN)
 
 
 def account_positions(positions: list[DerivedPosition]) -> dict[str, list[DerivedPosition]]:
@@ -424,11 +533,16 @@ def estimate_account(
 __all__ = [
     "AccountEstimate",
     "DerivedPosition",
+    "PNL_SOURCE_FIFO",
+    "PNL_SOURCE_NOT_APPLICABLE",
+    "PNL_SOURCE_UNKNOWN",
     "Projection",
+    "TradePnl",
     "account_positions",
     "closeable_quantity",
     "estimate_account",
     "project_trades",
     "split_close_plans",
+    "trade_pnl",
     "trading_day_start",
 ]

@@ -52,6 +52,7 @@ const TITLES: Record<string, string> = {
   accounts: "交易账号",
   users: "用户管理",
   password: "修改密码",
+  "not-found": "页面不存在",
 };
 
 const pageTitle = computed(() => TITLES[String(route.name)] ?? "ATS 交易工作台");
@@ -86,7 +87,7 @@ async function logout() {
               <span class="nav-label">{{ item.label }}</span>
             </router-link>
           </nav>
-          <div class="sidebar-foot text-tertiary">AutoTradeSystem · P1</div>
+          <div class="sidebar-foot text-tertiary">AutoTradeSystem</div>
         </aside>
         <div class="main">
           <header class="topbar">

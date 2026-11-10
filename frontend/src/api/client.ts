@@ -1,13 +1,8 @@
 /** REST 客户端：对齐后端 trading router（Decimal 以 str 传输，前端原样展示）。
- *  P0：credentials: "include"——httpOnly cookie 会话随请求携带。 */
+ *  P0：credentials: "include"——httpOnly cookie 会话随请求携带。
+ *  订单域（列表/当前挂单/撤单/改单）在 api/orders.ts，含写操作与 detail 解析。 */
 
-import type {
-  AccountSummary,
-  HeartbeatEntry,
-  Order,
-  Position,
-  Trade,
-} from "./types";
+import type { AccountSummary, HeartbeatEntry, Position, Trade } from "./types";
 
 export interface PositionsResponse {
   positions: Position[];
@@ -37,13 +32,6 @@ export const api = {
     get<PositionsResponse>(
       `/trading/positions${accountId != null ? `?account_id=${accountId}` : ""}`,
     ),
-  orders: (status?: string, accountId?: number | null) => {
-    const q = new URLSearchParams();
-    if (status) q.set("status", status);
-    if (accountId != null) q.set("account_id", String(accountId));
-    const suffix = q.toString() ? `?${q}` : "";
-    return get<{ orders: Order[] }>(`/trading/orders${suffix}`);
-  },
   trades: (accountId?: number | null) =>
     get<{ trades: Trade[] }>(
       `/trading/trades${accountId != null ? `?account_id=${accountId}` : ""}`,

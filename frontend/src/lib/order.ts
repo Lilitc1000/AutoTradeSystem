@@ -9,6 +9,7 @@
  */
 
 import type { ManualOrderIn } from "../api/manual_order";
+import type { AmendOrderIn } from "../api/orders";
 import type { QuoteSnapshot } from "../api/market";
 
 export type PriceType = "OPPONENT" | "LIMIT" | "MARKET" | "LAST";
@@ -156,6 +157,19 @@ export function changeClass(value: number | null | undefined): string {
   return value > 0 ? "text-up" : "text-down";
 }
 
+/** 涨跌方向（图表用）：平盘与昨收缺失一律 flat（灰），不得判红/绿（F-44）。 */
+export type TrendTone = "up" | "down" | "flat";
+
+export function trendTone(
+  last: number | null | undefined,
+  prevClose: number | null | undefined,
+): TrendTone {
+  const current = _num(last);
+  const base = _num(prevClose);
+  if (current === null || base === null || current === base) return "flat";
+  return current > base ? "up" : "down";
+}
+
 /** 数值格式化：千分位 + 可选小数位。 */
 export function fmt(value: number | string | null | undefined, digits = 2): string {
   if (value === null || value === undefined || value === "") return "--";
@@ -179,4 +193,41 @@ export function normalizeContract(value: string | null | undefined): string | nu
   if (!text) return null;
   const dot = text.lastIndexOf(".");
   return dot >= 0 ? text.slice(dot + 1) : text;
+}
+
+/** 当前挂单能否改价/改量（W12-B1-C05 / S-01 入口条件）。
+ *
+ *  仅手工单、仅 PENDING/SUBMITTED、仅 LIMIT：
+ *  - PARTIAL 已成交部分不可回滚，先撤单再手动重下（D-B1-3）；
+ *  - 策略单改单会绕过策略逻辑，只允许撤单（D-B1-4）。 */
+export function canAmendOrder(order: {
+  instance_id: string;
+  status: string;
+  price_type: string;
+}): boolean {
+  return (
+    order.instance_id === "manual" &&
+    (order.status === "PENDING" || order.status === "SUBMITTED") &&
+    order.price_type === "LIMIT"
+  );
+}
+
+/** 构造改单 payload（C05）：只发送实际变化的字段，无变化返回 null。
+ *
+ *  `quantity` 是目标总数量（不是增量），后端会减去已成交量后重下剩余量。
+ *  前端先拦“无变化”避免无意义的 422 AMEND_NO_CHANGE。 */
+export function buildAmendPayload(
+  order: { quantity: string; limit_price: string | null },
+  price: number | null,
+  quantity: number | null,
+): AmendOrderIn | null {
+  const payload: AmendOrderIn = {};
+  if (price !== null && Number.isFinite(price) && price > 0) {
+    const current = order.limit_price === null ? null : Number(order.limit_price);
+    if (current !== price) payload.limit_price = String(price);
+  }
+  if (quantity !== null && Number.isInteger(quantity) && quantity > 0) {
+    if (Number(order.quantity) !== quantity) payload.quantity = quantity;
+  }
+  return Object.keys(payload).length > 0 ? payload : null;
 }

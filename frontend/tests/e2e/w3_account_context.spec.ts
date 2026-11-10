@@ -100,8 +100,8 @@ test.describe("W3-02 切换账号清空与竞态", () => {
     // 让 A 的持仓请求延迟 2s，再切到 B；A 的旧响应返回后必须被丢弃。
     mock.state.delayPositionsFor = 101;
     mock.state.delayMs = 2000;
-    await page.getByRole("button", { name: "刷新" }).click();
-    await switchViaTopBar(page, B.name, B.user_id);
+    await page.getByRole("button", { name: "刷新", exact: true }).click();
+    await switchViaTopBar(page, B.name);
 
     await expect(page.getByText("B2701")).toBeVisible();
     await expect(page.locator(".metric-value").first()).toHaveText("222,222.00");
@@ -123,7 +123,7 @@ test.describe("W3-02 切换账号清空与竞态", () => {
     ];
     for (const step of sequence) {
       const before = mock.positionsCallsFor(step.account.id).length;
-      await switchViaTopBar(page, step.account.name, step.account.user_id);
+      await switchViaTopBar(page, step.account.name);
       await expect(page.getByText(step.contract)).toBeVisible();
       const after = mock.positionsCallsFor(step.account.id).length;
       expect(after - before, `切换 ${step.account.name} 的持仓请求组数`).toBeLessThanOrEqual(1);
@@ -150,9 +150,11 @@ test.describe("W3-03 失败三态", () => {
 
     // summary 500：错误 3s 内可见，旧数据带“可能过期”标识。
     mock.state.summaryStatus = 500;
-    await page.getByRole("button", { name: "刷新" }).click();
+    await page.getByRole("button", { name: "刷新", exact: true }).click();
     await expect(page.getByTestId("account-error")).toBeVisible({ timeout: 3000 });
-    await expect(page.getByTestId("account-error")).toContainText("account-summary");
+    // S-12：错误只展示中文文案与下一步，API 路径/原文不得上屏。
+    await expect(page.getByTestId("account-error")).toContainText("服务暂时不可用");
+    await expect(page.getByTestId("account-error")).not.toContainText("API /");
     await expect(page.getByTestId("summary-source")).toContainText("刷新失败");
 
     mock.state.summaryStatus = null;
@@ -162,13 +164,13 @@ test.describe("W3-03 失败三态", () => {
 
     // 空持仓：empty 文案可见且没有 error。
     mock.state.positionsByAccount[101] = [];
-    await page.getByRole("button", { name: "刷新" }).click();
+    await page.getByRole("button", { name: "刷新", exact: true }).click();
     await expect(page.getByTestId("positions-empty")).toContainText("暂无持仓");
     await expect(page.getByTestId("account-error")).toBeHidden();
 
     // positions 500：error 态与 empty 态文案不同。
     mock.state.positionsStatus = 500;
-    await page.getByRole("button", { name: "刷新" }).click();
+    await page.getByRole("button", { name: "刷新", exact: true }).click();
     await expect(page.getByTestId("account-error")).toBeVisible({ timeout: 3000 });
     await expect(page.getByTestId("positions-error-empty")).toContainText("持仓数据加载失败");
     await expect(page.getByTestId("positions-empty")).toHaveCount(0);
@@ -192,13 +194,13 @@ test.describe("W3-04 来源与新鲜度", () => {
     await expect(page.getByTestId("summary-source")).not.toContainText("可能陈旧");
 
     mock.state.checkedAt = new Date(Date.now() - 181_000).toISOString();
-    await page.getByRole("button", { name: "刷新" }).click();
+    await page.getByRole("button", { name: "刷新", exact: true }).click();
     await expect(page.getByTestId("position-source")).toContainText("可能陈旧");
     await expect(page.getByTestId("summary-source")).toContainText("可能陈旧");
 
     mock.state.source = "LOCAL";
     mock.state.checkedAt = null;
-    await page.getByRole("button", { name: "刷新" }).click();
+    await page.getByRole("button", { name: "刷新", exact: true }).click();
     await expect(page.getByTestId("position-source")).toContainText("本地投影");
     await expect(page.getByTestId("position-source")).not.toContainText("CTP 柜台快照");
     await expect(page.getByTestId("summary-source")).toContainText("本地估算");
@@ -227,6 +229,7 @@ test.describe("W3-05 可平量以后端为准", () => {
     await page.getByRole("button", { name: "确认提交" }).click();
 
     await expect(page.getByTestId("order-error")).toContainText("柜台同步中/快照不可用");
+    await expect(page.getByTestId("order-error")).not.toContainText("API /");
     expect(mock.state.lastOrderBody).toMatchObject({
       contract: "rb2701",
       direction: "SHORT",

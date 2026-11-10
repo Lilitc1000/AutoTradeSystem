@@ -1,6 +1,8 @@
 <script setup lang="ts">
-/** 交易主页（P1）：资金六项 + 持仓表（行内平仓）+ 信号/成交流。
- *  Wave 3：账号上下文强制、loading/empty/error 三态、来源/新鲜度统一展示。 */
+/** 交易主页（P1）：资金六项 + 持仓表（行内平仓）+ 当前挂单（S-01）+ 成交动态。
+ *  Wave 3：账号上下文强制、loading/empty/error 三态、来源/新鲜度统一展示。
+ *  W12-A/S-01：当前挂单只消费后端 `orders?open=true`（前端不自行筛活动单）；
+ *  撤单/改价改量均二次确认，失败文案走 errorText（504/502 有专门补偿提示）。 */
 import { computed, h, onMounted, onUnmounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import {
@@ -9,23 +11,31 @@ import {
   NCard,
   NDataTable,
   NEmpty,
+  NInputNumber,
+  NModal,
   NSpace,
   NSpin,
   NTag,
   useMessage,
 } from "naive-ui";
+import OpenOrdersCard from "../components/OpenOrdersCard.vue";
 import SourceBadge from "../components/SourceBadge.vue";
+import { errorText, parseError } from "../lib/errors";
+import type { StreamError } from "../api/stream";
 import { useAccountStore } from "../stores/account";
 import { useMarketStore } from "../stores/market";
 import { useTradeAccountsStore } from "../stores/tradeAccounts";
+import { useTradingStore } from "../stores/trading";
 import { placeManualOrder } from "../api/manual_order";
-import { changeClass, fmt } from "../lib/order";
-import { pendingSignalLabel } from "../lib/status_text";
-import type { Position } from "../api/types";
+import { ordersApi } from "../api/orders";
+import { buildAmendPayload, changeClass, fmt } from "../lib/order";
+import { orderDirectionLabel, orderOffsetLabel, orderStatusLabel } from "../lib/status_text";
+import type { Order, Position } from "../api/types";
 
 const account = useAccountStore();
 const market = useMarketStore();
 const tradeAccounts = useTradeAccountsStore();
+const trading = useTradingStore();
 const router = useRouter();
 const message = useMessage();
 
@@ -41,6 +51,32 @@ const accountsError = computed(() => tradeAccounts.error);
 /** 资金/持仓数据错误（账号列表错误由 account.refresh 转成同一字段）。 */
 const accountError = computed(() => account.error);
 const dataFailed = computed(() => account.status === "error");
+
+/** 合并 account/trading 两条 SSE 的连接错误：401 优先（需重新登录），其次终止性错误。 */
+const streamIssue = computed<StreamError | null>(() => {
+  const issues = [account.streamError, trading.streamError].filter(
+    (item): item is StreamError => item !== null,
+  );
+  if (issues.length === 0) return null;
+  return (
+    issues.find((item) => item.status === 401) ??
+    issues.find((item) => !item.retryable) ??
+    issues[0]
+  );
+});
+const streamActionText = computed(() => (streamIssue.value?.status === 401 ? "重新登录" : "立即重试"));
+
+function handleStreamAction() {
+  if (streamIssue.value?.status === 401) {
+    // 全局 401 自动登出后置；这里只引导用户重新登录，不擅自清会话。
+    account.stopStream();
+    trading.stopStream();
+    void router.push("/login");
+    return;
+  }
+  account.retryStream();
+  trading.retryStream();
+}
 const hasPositionData = computed(
   () => account.status === "ready" || (account.status === "error" && account.positions.length > 0),
 );
@@ -57,37 +93,26 @@ function riskText(): string {
   return `${(Number(ratio) * 100).toFixed(1)}%`;
 }
 
-/** 最近动态（成交 + 订单，带合约名）。 */
+/** 成交动态（S-01）：只含成交，不混入挂单/撤单（挂单归当前挂单卡）。
+ *  成交详情弹窗与 K 线标记归 S-07，本卡暂不做点击。 */
 interface FeedItem {
-  status: string;
   contract?: string;
   symbol?: string;
   detail: string;
+  ts: string;
 }
 
 const recentFeed = computed<FeedItem[]>(() => {
   const orderById = new Map(account.orders.map((o) => [o.id, o]));
-  const feed: FeedItem[] = [];
-  for (const t of account.trades.slice(0, 6)) {
+  return account.trades.slice(0, 8).map((t) => {
     const order = orderById.get(t.order_pk);
-    feed.push({
-      status: "FILLED",
+    return {
       contract: order?.contract,
       symbol: order?.symbol,
       detail: `${fmt(t.quantity, 0)} 手 @ ${fmt(t.price)}`,
-    });
-  }
-  for (const o of account.orders.slice(0, 6)) {
-    if (o.status !== "FILLED") {
-      feed.push({
-        status: o.status,
-        contract: o.contract,
-        symbol: o.symbol,
-        detail: `${o.direction} ${o.offset} ${fmt(o.quantity, 0)} 手`,
-      });
-    }
-  }
-  return feed.slice(0, 10);
+      ts: t.ts,
+    };
+  });
 });
 
 /** 品种元数据（乘数/保证金率）。 */
@@ -192,7 +217,8 @@ async function _closePosition(row: Position & { last: number | null }) {
     message.success(`已提交平仓：${row.contract}`);
     await account.refresh();
   } catch (e) {
-    message.error(e instanceof Error ? e.message : String(e));
+    // S-12：平仓失败给友好文案与下一步，5s 自动消失（不用 API 原文）。
+    message.error(errorText(e), { duration: 5000 });
   } finally {
     closing.value = null;
   }
@@ -200,6 +226,217 @@ async function _closePosition(row: Position & { last: number | null }) {
 
 function _symbols() {
   return [...new Set(positions.value.map((p) => p.symbol))];
+}
+
+/** 时间按项目惯例（MM-DD HH:mm）显示，与保护单/回测列表一致。 */
+function fmtTime(value: string | null | undefined): string {
+  if (!value) return "--";
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return value;
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+// ---- 当前挂单（S-01 / C03–C05）------------------------------------------
+
+const openOrders = computed(() => account.openOrders);
+const openOrdersError = computed(() => account.openOrdersError);
+/** 撤单中的订单号：按钮 loading + 防重复提交。 */
+const cancellingId = ref<string | null>(null);
+/** 账号切换/卸载时递增，旧轮询立即失效（禁止向新账号轮询旧单）。 */
+let _pollToken = 0;
+
+type ConfirmState =
+  | { kind: "cancel"; order: Order }
+  | { kind: "amend"; order: Order };
+
+const confirmState = ref<ConfirmState | null>(null);
+const confirmBusy = computed(() => cancellingId.value !== null || amending.value);
+
+const amendOpen = ref(false);
+const amendTarget = ref<Order | null>(null);
+const amendPrice = ref<number | null>(null);
+const amendQuantity = ref<number | null>(null);
+const amendError = ref<string | null>(null);
+const amending = ref(false);
+const amendFilled = computed(() => Number(amendTarget.value?.filled_quantity ?? 0));
+/** 只发实际变化的字段；null = 未修改（前端先拦，避免 422 AMEND_NO_CHANGE）。 */
+const amendPayload = computed(() =>
+  amendTarget.value === null
+    ? null
+    : buildAmendPayload(amendTarget.value, amendPrice.value, amendQuantity.value),
+);
+const amendValid = computed(() => {
+  if (amendTarget.value === null) return false;
+  const price = amendPrice.value;
+  if (price === null || !Number.isFinite(price) || price <= 0) return false;
+  const qty = amendQuantity.value;
+  if (qty === null || !Number.isInteger(qty) || qty <= amendFilled.value) return false;
+  return amendPayload.value !== null;
+});
+
+const confirmContent = computed(() => {
+  const state = confirmState.value;
+  if (state === null) return "";
+  const order = state.order;
+  if (state.kind === "cancel") {
+    return `撤销 ${order.contract} ${orderDirectionLabel(order.direction)}${orderOffsetLabel(order.offset)} ${fmt(order.quantity, 0)} 手（已成交 ${fmt(order.filled_quantity, 0)}）？撤单后不可恢复。`;
+  }
+  return `将撤销 ${order.contract} ${orderDirectionLabel(order.direction)}${orderOffsetLabel(order.offset)} 原单，并以 ${fmt(amendPrice.value)} 的限价、总量 ${fmt(amendQuantity.value, 0)} 手重新挂出（重下量 = 总量 − 已成交）。`;
+});
+
+function askCancel(order: Order) {
+  if (cancellingId.value !== null || amending.value) return;
+  confirmState.value = { kind: "cancel", order };
+}
+
+function askAmend() {
+  const target = amendTarget.value;
+  if (target === null || amending.value) return;
+  if (!amendValid.value) {
+    amendError.value =
+      amendQuantity.value !== null && amendQuantity.value <= amendFilled.value
+        ? `目标总量必须大于已成交量 ${fmt(amendFilled.value, 0)}`
+        : "请修改价格或数量后再提交";
+    return;
+  }
+  amendError.value = null;
+  confirmState.value = { kind: "amend", order: target };
+}
+
+function onConfirmShow(value: boolean) {
+  // 提交中禁止关闭：只有非 busy 时才允许清空（含 ESC/遮罩关闭）。
+  if (!value && !confirmBusy.value) confirmState.value = null;
+}
+
+function confirmAction() {
+  const state = confirmState.value;
+  if (state === null) return;
+  confirmState.value = null;
+  if (state.kind === "cancel") void _submitCancel(state.order);
+  else void _submitAmend(state.order);
+}
+
+async function _submitCancel(order: Order) {
+  if (cancellingId.value !== null) return;
+  cancellingId.value = order.order_id;
+  const startedAccount = account.accountId;
+  const token = ++_pollToken;
+  try {
+    await ordersApi.cancel(order.order_id, {
+      ...(account.accountId !== null ? { account_id: account.accountId } : {}),
+      reason: "user_cancel",
+    });
+    message.success(`撤单已提交：${order.contract}`);
+    await account.refresh({ silent: true });
+    // C04：202 只代表请求已投递，必须轮询到 CANCELLED；超时不重发。
+    await _pollCancelled(order.order_id, startedAccount, token);
+  } catch (e) {
+    // S-12：撤单失败给中文文案 + 下一步；409（已撤/终态）同样走 errorText。
+    message.error(errorText(e), { duration: 5000 });
+    void account.refresh({ silent: true });
+  } finally {
+    if (token === _pollToken) cancellingId.value = null;
+  }
+}
+
+async function _pollCancelled(orderId: string, startedAccount: number | null, token: number) {
+  for (let i = 0; i < 10; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    // 账号已切换或已有新操作：停止轮询，不把旧账号结果套到新上下文。
+    if (token !== _pollToken || account.accountId !== startedAccount) return;
+    await account.refresh({ silent: true });
+    const row = account.orders.find((item) => item.order_id === orderId);
+    if (!row) continue;
+    if (row.status === "CANCELLED") {
+      message.success(`已撤单：${row.contract}`);
+      return;
+    }
+    if (row.status === "FILLED" || row.status === "REJECTED") {
+      message.warning(`订单已转为「${orderStatusLabel(row.status)}」，撤单未生效`, {
+        duration: 5000,
+      });
+      return;
+    }
+  }
+  message.warning("撤单状态未确认，请刷新订单列表查看", { duration: 5000 });
+}
+
+function openAmend(order: Order) {
+  if (cancellingId.value !== null || amending.value) return;
+  amendTarget.value = order;
+  amendPrice.value = order.limit_price === null ? null : Number(order.limit_price);
+  amendQuantity.value = Math.trunc(Number(order.quantity));
+  amendError.value = null;
+  amendOpen.value = true;
+}
+
+function closeAmend() {
+  if (amending.value) return;
+  amendOpen.value = false;
+  amendTarget.value = null;
+  amendError.value = null;
+}
+
+async function refreshOrders() {
+  if (amending.value) return;
+  await account.refresh();
+}
+
+async function refreshFromAmendError() {
+  await account.refresh({ silent: true });
+  closeAmend();
+}
+
+/** C05 失败补偿：504 = 撤单未确认（旧单可能仍活动，不自动重下）；
+ *  502 = 旧单已撤但重下失败（必须手动重下）。其余状态走 errorText。 */
+function _amendErrorText(e: unknown): string {
+  const info = parseError(e);
+  if (info.status === 504) {
+    return "原挂单状态未确认，请刷新后再操作（本次不会自动重下）。";
+  }
+  if (info.status === 502) {
+    return "原单已撤、请手动重新下单。";
+  }
+  return errorText(e);
+}
+
+async function _submitAmend(order: Order) {
+  if (amending.value) return;
+  const payload = amendPayload.value;
+  if (payload === null) {
+    amendError.value = "请修改价格或数量后再提交";
+    return;
+  }
+  amending.value = true;
+  amendError.value = null;
+  try {
+    await ordersApi.amend(order.order_id, { ...payload, reason: "user_amend" });
+    // 202 只代表撤单+重下请求已受理：新单是否进入柜台/挂单列表尚未确认，不得说“成功/重新挂出”。
+    message.success("改单已投递，新单尚未确认，请刷新订单列表核对");
+    amendOpen.value = false;
+    amendTarget.value = null;
+    void account.refresh({ silent: true });
+  } catch (e) {
+    const info = parseError(e);
+    amendError.value = _amendErrorText(e);
+    // 504/502 都意味着旧单状态已变化，立即静默刷新挂单列表（仍提示用户确认）。
+    if (info.status === 504 || info.status === 502) {
+      void account.refresh({ silent: true });
+    }
+  } finally {
+    amending.value = false;
+  }
+}
+
+function onAccountChanged() {
+  // W3-02：切换账号立即作废旧轮询并关闭改单/确认弹窗（新上下文不继承旧单）。
+  _pollToken += 1;
+  cancellingId.value = null;
+  amending.value = false;
+  confirmState.value = null;
+  closeAmend();
+  void refreshData();
 }
 
 async function refreshData() {
@@ -212,19 +449,20 @@ async function retry() {
   await refreshData();
 }
 
-function onAccountChanged() {
-  void refreshData();
-}
-
 onMounted(async () => {
   await tradeAccounts.load();
   await Promise.all([account.refresh(), market.loadInstruments()]);
   account.startStream();
+  // W12-A/B-012：策略信号按 owner 作用域订阅（store 内幂等，重复挂载不会重复订阅）。
+  trading.startStream();
   for (const symbol of _symbols()) void market.refreshQuote(symbol);
   window.addEventListener("trade-account-changed", onAccountChanged);
 });
 onUnmounted(() => {
+  // 页面卸载：旧撤单轮询作废，避免离开页面后继续打接口。
+  _pollToken += 1;
   account.stopStream();
+  trading.stopStream();
   window.removeEventListener("trade-account-changed", onAccountChanged);
 });
 </script>
@@ -235,9 +473,9 @@ onUnmounted(() => {
     <n-alert v-if="accountsLoading" type="default" :bordered="false" class="account-guide" data-testid="accounts-loading">
       正在加载交易账号…
     </n-alert>
-    <n-alert v-else-if="accountsError" type="error" class="account-guide" data-testid="accounts-error">
+    <n-alert v-else-if="accountsError" type="error" closable class="account-guide" data-testid="accounts-error">
       <div class="guide-row">
-        <span>交易账号加载失败：{{ accountsError }}</span>
+        <span>交易账号加载失败：{{ errorText(accountsError) }}</span>
         <n-button size="tiny" type="primary" tertiary data-testid="accounts-retry" @click="retry">重试</n-button>
       </div>
     </n-alert>
@@ -248,15 +486,33 @@ onUnmounted(() => {
       </div>
     </n-alert>
     <n-alert v-else-if="tradeAccount !== null" type="info" :bordered="false" class="account-guide" style="--n-padding: 6px 12px">
-      当前交易账号：{{ tradeAccount.name }}（{{ tradeAccount.broker_id }} / {{ tradeAccount.user_id }}）
+      当前交易账号：{{ tradeAccount.name }}
       <span v-if="tradeAccount.last_test_ok === false" class="text-down">（最近连接测试失败：{{ tradeAccount.last_test_msg ?? "未知原因" }}）</span>
     </n-alert>
 
     <!-- W3-03：数据请求错误必须可见 + 可重试；旧数据同时标注可能过期 -->
-    <n-alert v-if="accountError && !accountsError" type="error" class="account-guide" data-testid="account-error">
+    <n-alert v-if="accountError && !accountsError" type="error" closable class="account-guide" data-testid="account-error">
       <div class="guide-row">
-        <span>交易数据加载失败：{{ accountError }}<template v-if="hasPositionData">（当前展示的可能是上次成功数据）</template></span>
+        <span>交易数据加载失败：{{ errorText(accountError) }}<template v-if="hasPositionData">（当前展示的可能是上次成功数据）</template></span>
         <n-button size="tiny" type="primary" tertiary data-testid="account-retry" @click="retry">重试</n-button>
+      </div>
+    </n-alert>
+
+    <!-- S-12：SSE 错误必须页面可见并可手动重试；401 引导重新登录。 -->
+    <n-alert
+      v-if="streamIssue"
+      :type="streamIssue.retryable && streamIssue.status !== 401 ? 'warning' : 'error'"
+      class="account-guide"
+      data-testid="stream-error"
+    >
+      <div class="guide-row">
+        <span>
+          实时动态：{{ streamIssue.message }}
+          <span v-if="streamIssue.retryable" class="text-tertiary">（已保留定时刷新兜底）</span>
+        </span>
+        <n-button size="tiny" type="primary" tertiary data-testid="stream-retry" @click="handleStreamAction">
+          {{ streamActionText }}
+        </n-button>
       </div>
     </n-alert>
 
@@ -308,72 +564,186 @@ onUnmounted(() => {
     </div>
 
     <div class="home-grid">
-      <!-- 持仓 -->
-      <n-card class="card" size="small">
-        <template #header>
-          <span>当前持仓</span>
-          <SourceBadge
-            v-if="hasAccount && hasPositionData"
-            data-testid="position-source"
-            :source="account.positionSource"
-            :checked-at="account.brokerCheckedAt"
-            broker-label="CTP 柜台快照"
-            local-label="本地投影"
-            :failed="dataFailed"
-            style="margin-left: 8px"
-          />
-          <n-tag
-            v-if="hasAccount && account.positionSource === 'BROKER' && !account.brokerOk"
-            size="tiny"
-            type="error"
-            :bordered="false"
-            style="margin-left: 6px"
-          >
-            对账不一致
-          </n-tag>
-        </template>
-        <template #header-extra>
-          <n-button size="tiny" tertiary :loading="account.loading" @click="retry">刷新</n-button>
-        </template>
-        <n-spin :show="account.loading">
-          <n-empty v-if="!hasAccount" description="未激活交易账号" data-testid="positions-empty" />
-          <n-empty
-            v-else-if="dataFailed && enriched.length === 0"
-            description="持仓数据加载失败，请重试"
-            data-testid="positions-error-empty"
-          />
-          <n-empty
-            v-else-if="account.status === 'ready' && enriched.length === 0"
-            description="暂无持仓"
-            data-testid="positions-empty"
-          />
-          <n-data-table
-            v-else
-            :columns="positionColumns"
-            :data="enriched"
-            :row-props="positionRowProps"
-            :bordered="false"
-            size="small"
-            :style="{ minHeight: '120px' }"
-          />
-        </n-spin>
-      </n-card>
+      <div class="home-stack">
+        <!-- 持仓 -->
+        <n-card class="card" size="small">
+          <template #header>
+            <span>当前持仓</span>
+            <SourceBadge
+              v-if="hasAccount && hasPositionData"
+              data-testid="position-source"
+              :source="account.positionSource"
+              :checked-at="account.brokerCheckedAt"
+              broker-label="CTP 柜台快照"
+              local-label="本地投影"
+              :failed="dataFailed"
+              style="margin-left: 8px"
+            />
+            <n-tag
+              v-if="hasAccount && account.positionSource === 'BROKER' && !account.brokerOk"
+              size="tiny"
+              type="error"
+              :bordered="false"
+              style="margin-left: 6px"
+            >
+              对账不一致
+            </n-tag>
+          </template>
+          <template #header-extra>
+            <n-button size="tiny" tertiary :loading="account.loading" @click="retry">刷新</n-button>
+          </template>
+          <n-spin :show="account.loading">
+            <n-empty v-if="!hasAccount" description="未激活交易账号" data-testid="positions-empty" />
+            <n-empty
+              v-else-if="dataFailed && enriched.length === 0"
+              description="持仓数据加载失败，请重试"
+              data-testid="positions-error-empty"
+            />
+            <n-empty
+              v-else-if="account.status === 'ready' && enriched.length === 0"
+              description="暂无持仓"
+              data-testid="positions-empty"
+            />
+            <n-data-table
+              v-else
+              :columns="positionColumns"
+              :data="enriched"
+              :row-props="positionRowProps"
+              :bordered="false"
+              size="small"
+              :style="{ minHeight: '120px' }"
+            />
+          </n-spin>
+        </n-card>
 
-      <!-- 信号/成交 -->
-      <n-card class="card" size="small" title="实时动态">
+        <!-- 当前挂单（S-01）：只含后端 open 过滤后的活动单 -->
+        <OpenOrdersCard
+          :orders="openOrders"
+          :no-account="!hasAccount"
+          :error="openOrdersError"
+          :cancelling-id="cancellingId"
+          :loading="account.loading || account.status === 'idle'"
+          @cancel="askCancel"
+          @amend="openAmend"
+          @refresh="refreshOrders"
+        />
+      </div>
+
+      <!-- 成交动态（S-01）：只含成交，不混入挂单/撤单 -->
+      <n-card class="card" size="small" title="成交动态">
         <n-space vertical :size="8">
           <div v-for="(item, i) in recentFeed" :key="i" class="feed-row">
-            <n-tag size="small" :bordered="false" :type="item.status === 'FILLED' || item.status === 'EXECUTED' ? 'success' : 'info'">
-              {{ pendingSignalLabel(item.status) }}
-            </n-tag>
+            <n-tag size="small" :bordered="false" type="success">成交</n-tag>
             <span class="num">{{ item.contract ?? item.symbol }}</span>
             <span class="text-secondary">{{ item.detail }}</span>
+            <span class="num text-tertiary feed-time">{{ fmtTime(item.ts) }}</span>
           </div>
           <span v-if="!hasAccount" class="text-tertiary">未激活交易账号</span>
-          <span v-else-if="recentFeed.length === 0" class="text-tertiary">暂无动态</span>
+          <span v-else-if="recentFeed.length === 0" class="text-tertiary">暂无成交</span>
         </n-space>
       </n-card>
     </div>
+
+    <!-- 撤单/改单二次确认：用 NModal（与改单弹窗同一套 z-index 管理，
+         独立 NDialog 会被后打开的 n-modal 遮罩拦截点击）。 -->
+    <n-modal
+      :show="confirmState !== null"
+      preset="dialog"
+      type="warning"
+      :title="confirmState?.kind === 'cancel' ? '确认撤单' : '确认改价/改量'"
+      :content="confirmContent"
+      :positive-text="confirmState?.kind === 'cancel' ? '确认撤单' : '确认改单'"
+      negative-text="取消"
+      :mask-closable="!confirmBusy"
+      :close-on-esc="!confirmBusy"
+      :closable="!confirmBusy"
+      :positive-button-props="{
+        loading: confirmBusy,
+        type: confirmState?.kind === 'cancel' ? 'error' : 'primary',
+      }"
+      :negative-button-props="{ disabled: confirmBusy }"
+      @update:show="onConfirmShow"
+      @positive-click="confirmAction"
+      @negative-click="confirmState = null"
+      @close="confirmState = null"
+    />
+
+    <!-- 改价/改量：仅 manual + PENDING/SUBMITTED + LIMIT 单可打开（入口在挂单卡控制） -->
+    <n-modal
+      v-model:show="amendOpen"
+      preset="card"
+      title="改价/改量"
+      :style="{ width: '480px' }"
+      :mask-closable="!amending"
+      :close-on-esc="!amending"
+      :closable="!amending"
+    >
+      <n-space v-if="amendTarget" vertical :size="12">
+        <div class="amend-summary">
+          <span class="num">{{ amendTarget.contract }}</span>
+          <span class="text-secondary">
+            {{ orderDirectionLabel(amendTarget.direction) }}{{ orderOffsetLabel(amendTarget.offset) }}
+          </span>
+          <span class="num text-tertiary">
+            原价 {{ fmt(amendTarget.limit_price) }} · 原量 {{ fmt(amendTarget.quantity, 0) }} 手 ·
+            已成交 {{ fmt(amendTarget.filled_quantity, 0) }}
+          </span>
+        </div>
+        <div class="amend-field">
+          <span class="amend-label">限价</span>
+          <n-input-number
+            v-model:value="amendPrice"
+            :min="0"
+            :step="1"
+            :show-button="false"
+            :disabled="amending"
+            data-testid="amend-price"
+          />
+        </div>
+        <div class="amend-field">
+          <span class="amend-label">目标总数量</span>
+          <n-input-number
+            v-model:value="amendQuantity"
+            :min="amendFilled + 1"
+            :precision="0"
+            :step="1"
+            :show-button="false"
+            :disabled="amending"
+            data-testid="amend-quantity"
+          />
+        </div>
+        <div class="amend-hint text-tertiary">
+          改单 = 撤销原单 + 用新参数重下剩余量；仅支持未成交的手工限价单，部分成交请先撤单。
+        </div>
+        <n-alert v-if="amendError" type="error" :bordered="false" data-testid="amend-error">
+          <div class="amend-error-row">
+            <span>{{ amendError }}</span>
+            <n-button
+              size="tiny"
+              tertiary
+              type="primary"
+              :disabled="amending"
+              data-testid="amend-refresh"
+              @click="refreshFromAmendError"
+            >
+              刷新订单
+            </n-button>
+          </div>
+        </n-alert>
+        <div class="modal-actions">
+          <n-button :disabled="amending" @click="closeAmend">取消</n-button>
+          <n-button
+            type="primary"
+            :loading="amending"
+            :disabled="!amendValid"
+            data-testid="amend-submit"
+            @click="askAmend"
+          >
+            提交改单
+          </n-button>
+        </div>
+      </n-space>
+    </n-modal>
   </div>
 </template>
 
@@ -409,6 +779,12 @@ onUnmounted(() => {
   gap: 12px;
   align-items: start;
 }
+.home-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
 .card {
   background: var(--bg-surface);
   border: 1px solid var(--border);
@@ -419,6 +795,45 @@ onUnmounted(() => {
   align-items: center;
   gap: 8px;
   font-size: 12px;
+}
+.feed-time {
+  margin-left: auto;
+  font-size: 11px;
+}
+.amend-summary {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.amend-field {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.amend-label {
+  width: 72px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  flex: 0 0 auto;
+}
+.amend-field :deep(.n-input-number) {
+  flex: 1;
+}
+.amend-hint {
+  font-size: 12px;
+}
+.amend-error-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
 }
 .data-source {
   display: flex;

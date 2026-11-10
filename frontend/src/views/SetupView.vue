@@ -3,6 +3,7 @@
 import { reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { NAlert, NButton, NCard, NForm, NFormItem, NInput } from "naive-ui";
+import ErrorNotice from "../components/ErrorNotice.vue";
 import { useAuthStore } from "../stores/auth";
 
 const auth = useAuthStore();
@@ -13,6 +14,7 @@ const submitting = ref(false);
 const errorMsg = ref<string | null>(null);
 
 async function submit() {
+  if (submitting.value) return;
   submitting.value = true;
   errorMsg.value = null;
   try {
@@ -35,7 +37,13 @@ async function submit() {
       <n-alert type="info" style="margin-bottom: 12px">
         系统尚未创建任何账号——设置后将以此账号登录工作台。
       </n-alert>
-      <n-alert v-if="errorMsg" type="error" :title="errorMsg" style="margin-bottom: 12px" />
+      <ErrorNotice
+        :message="errorMsg"
+        :auto-dismiss-ms="5000"
+        :busy="submitting"
+        data-testid="setup-error"
+        @close="errorMsg = null"
+      />
       <n-form label-placement="left" label-width="72">
         <n-form-item label="用户名">
           <!-- 创建管理员：不应被浏览器自动填入已保存的账号（autocomplete=off） -->

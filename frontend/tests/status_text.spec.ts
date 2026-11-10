@@ -6,6 +6,9 @@ import {
   PENDING_SIGNAL_TEXT,
   backtestStatusLabel,
   humanizePendingText,
+  orderDirectionLabel,
+  orderOffsetLabel,
+  orderStatusLabel,
   pendingSignalLabel,
 } from "../src/lib/status_text";
 
@@ -26,5 +29,25 @@ describe("PENDING 用户文案", () => {
     expect(humanizePendingText("PENDING 信号已取消")).toBe("待执行信号 信号已取消");
     expect(humanizePendingText("no pending here")).toBe("no pending here");
     expect(humanizePendingText(null)).toBe("");
+  });
+
+  it("订单状态机 PENDING 显示待报（S-01，与信号/回测区分）", () => {
+    expect(orderStatusLabel("PENDING")).toBe("待报");
+    expect(orderStatusLabel("SUBMITTED")).toBe("已报");
+    expect(orderStatusLabel("PARTIAL")).toBe("部分成交");
+    expect(orderStatusLabel("FILLED")).toBe("已成交");
+    expect(orderStatusLabel("CANCELLED")).toBe("已撤销");
+    expect(orderStatusLabel("REJECTED")).toBe("已拒绝");
+    // 未知状态原样返回（后端新增状态时不吞信息）
+    expect(orderStatusLabel("SOMETHING_NEW")).toBe("SOMETHING_NEW");
+  });
+
+  it("方向与开平文案覆盖全部值", () => {
+    expect(orderDirectionLabel("LONG")).toBe("多");
+    expect(orderDirectionLabel("SHORT")).toBe("空");
+    expect(orderOffsetLabel("OPEN")).toBe("开仓");
+    expect(orderOffsetLabel("CLOSE")).toBe("平仓");
+    expect(orderOffsetLabel("CLOSE_TODAY")).toBe("平今");
+    expect(orderOffsetLabel("CLOSE_YESTERDAY")).toBe("平昨");
   });
 });

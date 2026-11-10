@@ -9,7 +9,7 @@
 - **baseline-id**：`ATS-BASE-20261107-01`
 - **commit**：`6c7a5d7`（代码 HEAD，2026-11-08；baseline 冻结时为 `817c645`，代码随批次推进）
 - **frozen**：2026-11-07（active 状态持续更新，变更记录见下）
-- **当前验收批次**：A1/B 代码已落地；B-014/B-015/B-016/F-87 运行态核心 PASS，F-78 后端 PASS/浏览器待交易时段，F-114 链路 PASS/边界 BLOCKED，F-115 PASS(功能/部署)；F-88/F-89 DEFERRED(真实行情,最后)
+- **当前验收批次**：W12-A 代码门禁 PASS（S-01/S-02/S-11/S-12 + F-11）；A UI 返工完成，ui 签收 + test 独立复验 PASS（UsersView 弹窗错误/提交锁、侧栏 P1、分时平盘、改单确认、挂单 loading）；F-72 外部 tick BLOCKED。探针：B-001/C05 真 PASS、双写 PASS、signal PASS；B-002/B-006 真实成交已发生但探针误判/待平仓复核（331 明早清理）。下一步先完成 B-002/B-006 清场，再开 W12-B/C1。12 场景批次见 `wave-12-scene.md`，R-10 纳入 C2。
 - **规则**：active 状态只在本表维护；backlog 只放未完成/阻塞；变更按实现缺陷/验收标准缺陷/需求变更/UX 摩擦分类，旧项标 `SUPERSEDED`。
 - **需求语义**：F-82 PENDING/跳空、F-87 权限语义、F-88/F-89 优先级见 `inventory.md §八`；策略归属/实例绑定账号/受控切换见 `inventory.md §8.6`（本节不重复）。
 
@@ -40,8 +40,11 @@
 | B-009 TTS 1009 | **RESOLVED(探针级)** | `/tmp/opencode/tts-test/evidence-1009-20261107-054019/` | test | 探针级 RESOLVED；TTS 仅测试 |
 | G-04a TTS test-only profile | **PASS** | `e45fcaa`；构建/登录/隔离验证 | ops | G-04 其余 R1/回放仍进行中 |
 | F-114 CTP 认证失败自愈 | **PASS(链路)/BLOCKED(窗口边界)** | 15:53 认证失败→15:55 自动重建 epoch 106；16:00 后 318 对账持续 | backend/test | 窗口边界需另择时段复现 |
-| F-78 SSE 前缀 | **PASS** | 浏览器 EventSource 真实 tick 1.76s；channel=md.tick.rb 无前缀；payload rb 3028 | backend/test | 页面 store 增量未单独断言；F-11 越权另列 |
+| F-78 SSE 前缀 | **PASS** | 浏览器 EventSource 真实 tick 1.76s；channel=md.tick.rb 无前缀；B-012 补测 tick 174ms/裸频道 0 | backend/test | 前端信号接线已补；真实 signal.outcome PASS（探针 18:12）；真实成交/订单待 B-002/B-006 复核 |
 | F-87 权限撤销运行态 | **PASS** | 禁用/关 live/出口拒绝/审计/PENDING + 真实 no-op worker：149ms STOPPED、446ms 进程消失 | backend/test | bwrap defunct P2；有 PENDING 的真实禁用路径仍 N/A |
+| F-11 SSE 跨用户越权 | **PASS** | 作用域频道 + 双写；未登录 401、越权 404、全局交易频道 400；双用户/真实 Redis 隔离 37+150 tests；331 实盘 `trade.fill.acct` 2 条 PASS | backend/frontend/test | 真实双写已验证；真实成交/订单仍需 B-002/B-006 平仓复核 |
+| F-71 最高/最低空 | **PASS** | TQSDK `highest/lowest/average` 映射修正；真实 Redis ag `high=12762 low=12609 avg=12687` | backend/test | F-80 `md:last` 双写未消除 |
+| F-72 夜盘分时左侧 | **PASS** | 21:00 起 1m bars 填充 + tick 接续；S-02 E2E/截图 | frontend/test | 跨零点 02:30 未单独回放 |
 | R-20 策略归属/实例绑定 active 账号 | **REQUIREMENT_FROZEN** | 用户决策 2026-11-08；需求 `inventory.md §8.6`；任务 `backlog.md` B-015/B-016 | product/architect | 策略/版本/回测归属用户、回测不要求账号；实例绑定 active 账号、受控切换；SHADOW 用户入口删除、内部 BACKTEST；PENDING 显示“待执行信号”；无账号允许创建 STOPPED、启动拒绝，回测不受限；D-16 其余按推荐，详见 `inventory.md §8.6` |
 | R-21 账号 environment 不可变 | **REQUIREMENT_FROZEN** | 用户决策 2026-11-08；需求 `inventory.md §8.3.1`；任务 `backlog.md` B-014/B-016 | product/architect | 创建时确定、创建后不可改；owner 仅创建时选择；误标仅 admin 在无绑定实例时纠正并审计；有绑定实例拒绝；绑定实例不会因环境编辑产生 SIM→LIVE。旧 D-87-10=A 双向编辑口径（设计页 §2A）待 architect 按本项修订 |
 
@@ -71,6 +74,10 @@
 | v7 | 2026-11-08 | 用户决策固化（需求变更） | 策略/回测归属、实例模式与账号绑定、PENDING 术语 | 需求与验收固化到 `inventory.md §8.6`；任务 `backlog.md` B-015/B-016；product 更新偏好/阶段/架构决策；§8.2 F-87 “实盘/仿真”改按**绑定账号环境**判定；SHADOW 用户入口与 `ShadowEngine`/`run_shadow` 列入删除，内部回测模式 BACKTEST（保留 BacktestBroker） | 未新增代码；待 architect 设计 + 实现后按 §8.6 E2E/pytest 复验 |
 | v8 | 2026-11-08 | 用户决策补充（D-16） | R-20/B-015/B-016 | D-16-3=A 无账号允许创建 STOPPED、启动拒绝，回测不受限；D-16-1/2/4/5/6/7/8/9 按推荐；需求与验收更新见 `inventory.md §8.6`（本节不重复） | 未新增代码；待 architect 设计 + 实现后复验 |
 | v9 | 2026-11-08 | 用户决策固化（需求变更） | R-21/B-014/B-016 | 账号 `environment` 创建后不可变，owner 仅创建时选择；误标仅 admin 在无任何绑定实例时纠正并审计；有绑定实例拒绝，绑定实例不会因环境编辑产生 SIM→LIVE；新增 `inventory.md §8.3.1`，`§8.6` 补第 9 点/验收 12，product/backlog 同源替换（旧 D-87-10=A 双向编辑口径作废）；设计页 §2A 待 architect 修订 | 未新增代码；待 B-014/B-016 实现后按 §8.3.1 pytest + E2E 复验 |
+| v10 | 2026-11-09 | 用户确认 + 补测 | R-10/B-012/F-78 | R-10 纳入 12 场景批次 C2；B-012 tick/无前缀 PASS、信号 FAIL（`startStream` 未调用）；批次计划见 `wave-12-scene.md` | 待批次 A 修复信号后复验 |
+| v11 | 2026-11-10 | W12-A 门禁 | F-11/F-71/F-72/S-01/S-02/S-11/S-12/B-012 | A 代码门禁 PASS；F-11/F-71/F-72 PASS；C05 并发租约迁移 head `c0a1b2c3d4e5`；B-012 真实事件 BLOCKED | 真实柜台/成交/信号待外部条件；下一步 B/C1 |
+| v12 | 2026-11-10 | 探针 + UI 追溯 | B-001/C05/B-002/B-006/双写/signal/A-UI | B-001/C05 PASS；双写 PASS；signal PASS（复用 318、无假账号）；B-002/B-006 实际成交但探针误判/待平仓；UI 发现 S-12 弹窗错误 P1 | 明早 331 pre_cleanup/复测；A UI 返工后复验 |
+| v13 | 2026-11-10 | A UI 返工签收 | S-01/S-02/S-11/S-12 | UsersView 4 弹窗内错误/提交锁；侧栏 P1；分时平盘灰；改单确认；挂单 loading；ui 签收 + test 复验 PASS | F-72 外部 tick BLOCKED；账号删除/列表行/admin 切换移出 A |
 
 ## A. 高优先级（资金 / 权限 / 数据）
 
@@ -86,7 +93,7 @@
 | F-08 | system-trading | Redis broker 快照 JSON 损坏时接口返回 `source=BROKER, positions=[]`，可能把“快照损坏”显示成“无持仓” | `trading.py:184-228` | 待裁决 |
 | F-09 | system-trading | 对账失败阻断所有经 router 的新报单（含普通平仓），与 backend.md“只阻断新开仓、不阻断保护单/只减仓”摘要不一致 | `trade_gateway.py:632-669`、`docs/agents/backend.md` | 待裁决 |
 | F-10 | system-trading | 人工平仓拆单逐笔 `publish_order_command`，无事务/补偿；第二笔异常时第一笔可能已生效，重试可能重复平仓 | `manual_order.py:417-441` | 待裁决 |
-| F-11 | system-account-ops | `/api/stream` 只校验频道前缀，不按 owner/account 过滤；普通用户可收到他人成交、订单状态和策略信号（疑似 P1 越权读取） | `stream.py:44-83`、`bus.py:65-78`、`stores/trading.ts:83-93` | 待复核 |
+| F-11 | system-account-ops | `/api/stream` 只校验频道前缀，不按 owner/account 过滤；普通用户可收到他人成交、订单状态和策略信号（疑似 P1 越权读取） | `stream.py:44-83`、`bus.py:65-78`、`stores/trading.ts:83-93` | **PASS**：作用域频道/双写/404/400/双用户隔离；见 §0 |
 | F-12 | system-account-ops | `POST /api/preferences/tq-credentials` 只要求登录，任意用户可改写全局 TQ 凭据（疑似 P1 越权写） | `preferences.py:154-164` | 待复核 |
 | F-13 | system-account-ops | 首启 bootstrap 后端只校验密码 ≥1（前端 ≥8）；先 count 再插入、无锁，零用户窗口并发可建多个管理员 | `router/auth.py:37-47,127-148` | 待裁决 |
 | F-14 | system-account-ops | 登录/登出/bootstrap/自助改密/账号 CRUD 不写 `audit_log`，账号变更不可追溯 | `router/auth.py:127-196`、`account_service.py:84-149` | 待裁决 |
@@ -134,8 +141,8 @@
 | F-68 | protective-orders | UI 移动止损仅 tick/百分比；后端 `TRAILING_MODES` 含 ATR 但显式报错“ATR 移动止损暂未实现”；知识文档提及 ATR 与实现不一致 | 视频 `scenarios-b-…/S-06-trailing-stop.webm` | 已确认改需求（R-08） |
 | F-69 | accounts/users | 两个“使用中”：`web_users` 已有 `id`（主键）与 `username`（唯一），不是表结构缺失；`/me` 未返回 `id`、前端 `TradeAccountView` 无 `owner_id`，`AccountsView.vue:232-234` 直渲 `is_active`；普通用户实测 1 个使用中，admin 混显多 owner | 视频 `S-11`、tech-review | 待修复（R-13） |
 | F-70 | market-symbol | 五档对齐：档位行用 grid `34px 1fr auto`（`OrderBook.vue:69-77`），中间价行用 flex space-between（`:44-51/:98-110`），两套列宽 | 视频 `S-02` | 待修复（R-16） |
-| F-71 | market-symbol | 最高/最低 `--`：`tq_stream.py:90-91` 取 TQSDK `high/low`，实际字段是 `highest/lowest`；实测 md:last high/low/avg 全 null。另有 md_gateway CTP 与 tq_stream 双写同一 key，CTP 侧字段也常为 None | `S-02`、Redis 实测、`tq_stream.py:335-339`/`bus.py:81-83` | 可直接修+需消除双写（R-16） |
-| F-72 | market | 夜盘分时左侧缺失：代码路径 `SymbolView.vue:48-75` 仍在（tick 非空即丢弃 1m bars）。当前因 SSE 前缀失效、tick 收不到，实际走 1m 回退，左侧暂不复现；修 SSE 后需复测 | `S-02`、tech-review | 待修 SSE 后复测（R-16/F-78） |
+| F-71 | market-symbol | 最高/最低 `--`：`tq_stream.py:90-91` 取 TQSDK `high/low`，实际字段是 `highest/lowest`；实测 md:last high/low/avg 全 null。另有 md_gateway CTP 与 tq_stream 双写同一 key，CTP 侧字段也常为 None | `S-02`、Redis 实测、`tq_stream.py:335-339`/`bus.py:81-83` | **PASS(字段)**：映射修正+真实 Redis；F-80 双写未消除 |
+| F-72 | market | 夜盘分时左侧缺失：代码路径 `SymbolView.vue:48-75` 仍在（tick 非空即丢弃 1m bars）。当前因 SSE 前缀失效、tick 收不到，实际走 1m 回退，左侧暂不复现；修 SSE 后需复测 | `S-02`、tech-review | **PASS**：21:00 bars+tick 接续；跨零点另列 |
 | F-73 | dashboard | 成交动态：`HomeView.vue:67-90` 只取 trades 摘要，非 FILLED 订单混入且状态英文；无详情 | 视频 `S-07` | 待改（R-15） |
 | F-74 | backtest | 黄线+单根K：实测黄线是 MA5（klinecharts 默认 `#FF9600`），不是 MACD；单根 K 当前未生成（周五夜盘 forming bar 缺失，`market.py:248-257`），需按视频时间点复现 | `S-09`、tech-review | 待修正/复现（R-18/F-79） |
 | F-75 | market-symbol | 数量快捷按钮 5/10 语义不明，只有加没有减；用户确认成对 −10/−5/+5/+10 | 视频 `S-04` | 已确认（R-07） |

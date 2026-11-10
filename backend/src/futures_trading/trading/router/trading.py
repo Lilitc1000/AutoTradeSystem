@@ -14,24 +14,32 @@ payload 与 Redis 频道 JSON 同构，前端 store 可直接消费。
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 
 from ...common.instrument_registry import get_instrument, known_symbols
 from ...common.settings import settings
+from ...common.types import ZERO, Price, Quantity
 from ..application.account_service import AccountService
+from ..application.dtos import OrderCommand
 from ..application.projections import (
+    PNL_SOURCE_UNKNOWN,
     DerivedPosition,
     estimate_account,
     project_trades,
+    trade_pnl,
 )
 from ..application.settlement import (
     SettlementPosition,
@@ -40,12 +48,15 @@ from ..application.settlement import (
     parse_settlement_csv,
 )
 from ..application.strategy_service import record_audit
+from ..domain.model.order import Direction, Offset, PriceType
 from ..infrastructure.messaging.bus import MessageBus
+from ..infrastructure.messaging.bus_order_port import command_to_payload
 from ..infrastructure.parquet_store import load_bars_df
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import (
     DailyPnl,
     Order,
+    OrderAmendIntent,
     Settlement,
     Signal,
     StrategyInstance,
@@ -55,6 +66,7 @@ from ..infrastructure.persistence.models import (
 from .auth import CurrentUser
 
 router = APIRouter(prefix="/api/trading", tags=["trading"])
+logger = logging.getLogger(__name__)
 
 
 def _fmt(value: Decimal | None) -> str | None:
@@ -87,6 +99,32 @@ def _row_to_dict(row: Any) -> dict[str, Any]:
             value = value.isoformat()
         out[column.name] = value
     return out
+
+
+def _trade_not_found(trade_pk: int) -> HTTPException:
+    """成交详情 404（新增端点错误体：code + 可展示中文 + context）。"""
+    return HTTPException(
+        status_code=404,
+        detail={
+            "code": "TRADE_NOT_FOUND",
+            "message": f"成交 {trade_pk} 不存在",
+            "context": {"trade_pk": trade_pk},
+        },
+    )
+
+
+def _trade_pnl_input(trade: Trade, order: Order) -> dict[str, object]:
+    """Trade+Order → trade_pnl 输入（与 projections 的成交 dict 同构）。"""
+    return {
+        "id": trade.id,
+        "contract": order.contract,
+        "direction": order.direction,
+        "offset": order.offset,
+        "quantity": str(trade.quantity),
+        "price": str(trade.price),
+        "ts": trade.ts.isoformat() if isinstance(trade.ts, datetime) else str(trade.ts),
+        "trade_date": trade.trade_date,
+    }
 
 
 @asynccontextmanager
@@ -317,11 +355,28 @@ async def list_positions(
 async def list_orders(
     user: CurrentUser,
     status: str | None = Query(default=None, description="PENDING/SUBMITTED/PARTIAL/FILLED/CANCELLED/REJECTED"),
+    # 不用 Query(False)：路由被测试直接调用时默认值必须是真正的 bool。
+    open: bool = False,
     instance_id: str | None = None,
     account_id: int | None = None,
     limit: int = Query(default=100, ge=1, le=500),
 ) -> dict[str, object]:
-    """订单列表（默认最新 100 条，可按账号/状态/实例过滤）。"""
+    """订单列表（默认最新 100 条，可按账号/状态/实例/活动态过滤）。
+
+    W12-B1-C03：``open=true`` 只返回 ``PENDING/SUBMITTED/PARTIAL`` 且
+    ``filled_quantity < quantity`` 的订单；与 ``status`` 同时使用语义冲突，
+    直接 422（不静默忽略任一条件）。
+    """
+    if open and status:
+        # 契约 §8.1.4：两种过滤互斥，避免前端以为取交集却拿到空集。
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "ORDER_FILTER_CONFLICT",
+                "message": "open 与 status 不能同时使用",
+                "context": {"open": open, "status": status},
+            },
+        )
     account_ids = await _owned_account_ids(user)
     if account_id is not None:
         if account_ids is not None and account_id not in account_ids:
@@ -331,6 +386,11 @@ async def list_orders(
         stmt = select(Order).order_by(Order.created_at.desc()).limit(limit)
         if account_ids is not None:
             stmt = stmt.where(Order.account_id.in_(account_ids))
+        if open:
+            stmt = stmt.where(
+                Order.status.in_(CANCELLABLE_ORDER_STATUSES),
+                Order.filled_quantity < Order.quantity,
+            )
         if status:
             stmt = stmt.where(Order.status == status.upper())
         if instance_id:
@@ -345,6 +405,204 @@ async def list_orders(
 
 # W1-06：仅非终态订单可撤；终态重复撤单 409 + 明确提示（幂等语义）。
 CANCELLABLE_ORDER_STATUSES = frozenset({"PENDING", "SUBMITTED", "PARTIAL"})
+
+# W12-B1-C05：改单 = 撤单 + 重下剩余量。撤单确认必须在 10s 内从 PG
+# 观察到 CANCELLED（来源是 trade_gateway 的 OnRtnOrder 投影/柜台快照兜底），
+# 超时绝不重下——旧的撤单链路本来就不在内存里臆测终态。
+ORDER_AMEND_CANCEL_CONFIRM_SECONDS = 10.0
+ORDER_AMEND_POLL_INTERVAL_SECONDS = 0.2
+# 改单只允许活动且未进入部分成交的状态（PARTIAL 需先撤单，见契约 §8.1.4）。
+AMENDABLE_ORDER_STATUSES = frozenset({"PENDING", "SUBMITTED"})
+# 单飞租约（DB 级）：覆盖 10s 撤单确认 + 重下/审计；进程崩溃后最多
+# 60s 自动失效（由下一次抢占清理过期 ACTIVE 行），不会永久锁死订单。
+ORDER_AMEND_LEASE_SECONDS = 60.0
+AMEND_INTENT_ACTIVE = "ACTIVE"
+AMEND_INTENT_EXPIRED = "EXPIRED"
+AMEND_INTENT_REPLACED = "REPLACED"
+AMEND_INTENT_REPLACE_FAILED = "REPLACE_FAILED"
+AMEND_INTENT_CANCEL_NOT_CONFIRMED = "CANCEL_NOT_CONFIRMED"
+AMEND_INTENT_TERMINAL = "TERMINAL"
+AMEND_INTENT_FAILED = "FAILED"
+# 撤单确认轮询中出现的终态：订单已不可能按撤单语义改单，返回 409 而非 504。
+CANCEL_CONFIRM_TERMINAL_STATUSES = frozenset({"FILLED", "REJECTED"})
+
+
+async def _claim_amend_intent(
+    *, order_id: str, account_id: int, actor: str, new_signal_id: str
+) -> int:
+    """抢占改单单飞租约（DB 部分唯一索引，跨进程/多 worker 有效）。
+
+    先条件 UPDATE 清理过期 ACTIVE 行（崩溃兜底），再 INSERT；并发冲突由
+    ``uq_order_amend_intents_active`` 拒绝，返回 409 ``ORDER_AMEND_IN_PROGRESS``。
+    抢占失败不产生任何副作用（不审计、不撤单、不重下）。
+    """
+    now = datetime.now(UTC)
+    try:
+        async with _session() as session:
+            await session.execute(
+                update(OrderAmendIntent)
+                .where(
+                    OrderAmendIntent.order_id == order_id,
+                    OrderAmendIntent.status == AMEND_INTENT_ACTIVE,
+                    OrderAmendIntent.expires_at < now,
+                )
+                .values(status=AMEND_INTENT_EXPIRED, updated_at=now)
+            )
+            intent = OrderAmendIntent(
+                order_id=order_id,
+                account_id=account_id,
+                actor=actor,
+                new_signal_id=new_signal_id,
+                status=AMEND_INTENT_ACTIVE,
+                created_at=now,
+                updated_at=now,
+                expires_at=now + timedelta(seconds=ORDER_AMEND_LEASE_SECONDS),
+            )
+            session.add(intent)
+            await session.flush()
+            return int(intent.id)
+    except IntegrityError as exc:
+        raise _amend_error(
+            409,
+            "ORDER_AMEND_IN_PROGRESS",
+            "该订单已有改单请求正在处理，请刷新订单状态后重试",
+            order_id=order_id,
+        ) from exc
+
+
+async def _release_amend_intent(intent_id: int, status: str) -> None:
+    """把租约置终态（成功/504/502/异常统一出口调用）。
+
+    释放失败只记日志、不覆盖业务结果：``expires_at`` 到期后下一次抢占会
+    自动清理，最多阻塞一个租约周期；让释放异常改变已发生的撤单/重下事实
+    反而会诱导用户重复操作。
+    """
+    try:
+        async with _session() as session:
+            await session.execute(
+                update(OrderAmendIntent)
+                .where(
+                    OrderAmendIntent.id == intent_id,
+                    OrderAmendIntent.status == AMEND_INTENT_ACTIVE,
+                )
+                .values(status=status, updated_at=datetime.now(UTC))
+            )
+    except Exception:  # noqa: BLE001 - 租约到期兜底，释放失败不得改变业务结果
+        logger.exception("改单单飞租约释放失败：intent=%s status=%s", intent_id, status)
+
+
+def _amend_error(
+    status_code: int, code: str, message: str, **context: object
+) -> HTTPException:
+    """改单错误体（新增端点统一 code/message/context，契约 §8.1.1）。"""
+    return HTTPException(
+        status_code=status_code,
+        detail={"code": code, "message": message, "context": dict(context)},
+    )
+
+
+class AmendOrderIn(BaseModel):
+    """改单请求：至少一项，且必须产生实际变化（契约 §8.1.4 W12-B1-C05）。
+
+    ``quantity`` 是**目标总数量**（不是增量），必须大于已成交量；重下量由
+    后端按 ``quantity - filled_quantity`` 计算。``limit_price`` 只允许
+    修改 LIMIT 单的价格。
+    """
+
+    # 契约 §8.1.1：价格一律字符串传输；用 str 接收后自行解析，保证
+    # 业务 422 走本批统一错误体（而不是 FastAPI 默认校验列表）。
+    limit_price: str | None = Field(default=None, description="新限价字符串（仅 LIMIT 单）")
+    quantity: int | None = Field(default=None, description="目标总数量（须大于已成交量）")
+    reason: str | None = Field(default=None, max_length=200)
+
+
+def _parse_amend_price(value: str | None) -> Decimal | None:
+    """改单限价字符串 → Decimal；非法格式 422 ``AMEND_PRICE_INVALID``。"""
+    if value is None:
+        return None
+    try:
+        parsed = Decimal(value.strip())
+    except ArithmeticError as exc:
+        raise _amend_error(
+            422, "AMEND_PRICE_INVALID", "限价格式非法", limit_price=value
+        ) from exc
+    if not parsed.is_finite():
+        raise _amend_error(422, "AMEND_PRICE_INVALID", "限价格式非法", limit_price=value)
+    return parsed
+
+
+async def _resolve_amend_account(order: Order, user: CurrentUser) -> int:
+    """解析改单目标账号并做归属校验（越权/不存在统一 404）。
+
+    与撤单（C04）同语义：普通用户缺省用当前激活账号；无激活账号是
+    **前置条件缺失**（409 ``NO_ACTIVE_ACCOUNT``），不是订单不存在，不得
+    伪装成 404；订单不属于激活账号才是 404（不泄露他人订单存在性）。
+    管理员可跨账号（用订单自身账号路由）。
+    """
+    if _is_admin(user):
+        if order.account_id is None:
+            raise _amend_error(
+                409,
+                "ORDER_NOT_AMENDABLE",
+                f"订单 {order.order_id} 缺少交易账号，无法改单",
+                order_id=order.order_id,
+            )
+        return int(order.account_id)
+    active = (
+        await AccountService().get_active_id(owner_id=user.id)
+        if getattr(user, "id", None) is not None
+        else None
+    )
+    if active is None:
+        raise _amend_error(
+            409,
+            "NO_ACTIVE_ACCOUNT",
+            "当前用户没有激活交易账号，请先激活后再改单",
+            order_id=order.order_id,
+        )
+    if order.account_id is None or int(order.account_id) != int(active):
+        raise _amend_error(
+            404, "ORDER_NOT_FOUND", f"订单 {order.order_id} 不存在", order_id=order.order_id
+        )
+    return int(active)
+
+
+async def _wait_for_cancel_confirmation(order_pk: int) -> str:
+    """轮询 PG 直到撤单结果：``CANCELLED`` / ``FILLED`` / ``REJECTED`` / ``TIMEOUT``。
+
+    只读取 trade_gateway 投影落库的 ``orders.status``（真实柜台回报），
+    不做任何本地状态推测。``FILLED/REJECTED`` 必须原样返回：它们不是
+    "撤单未确认"，而是订单已进入终态，调用方要返回 409 而不是 504。
+    超时返回后调用方必须 504 且不得重下。
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + ORDER_AMEND_CANCEL_CONFIRM_SECONDS
+    while True:
+        async with _session() as session:
+            status = (
+                await session.execute(select(Order.status).where(Order.id == order_pk))
+            ).scalar_one_or_none()
+        normalized = str(status or "").upper()
+        if normalized == "CANCELLED":
+            return "CANCELLED"
+        if normalized in CANCEL_CONFIRM_TERMINAL_STATUSES:
+            return normalized
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            return "TIMEOUT"
+        await asyncio.sleep(min(ORDER_AMEND_POLL_INTERVAL_SECONDS, remaining))
+
+
+async def _record_amend_result(detail: dict[str, Any]) -> None:
+    """改单结果审计（尽力而为）。
+
+    动作（撤单/重下）已经发生、无法回滚；结果审计失败不得改变返回给用户的
+    真实状态，否则用户会重复操作——只记录错误日志，请求审计已在动作前落库。
+    """
+    try:
+        await record_audit("order.amend.result", "api_dashboard", detail)
+    except Exception:  # noqa: BLE001 - 审计失败不能掩盖已发生的撤单/重下事实
+        logger.exception("改单结果审计失败：%s", detail.get("order_id"))
 
 
 class CancelOrderIn(BaseModel):
@@ -475,32 +733,562 @@ async def cancel_order(
     }
 
 
+@router.post("/orders/{order_id}/amend", status_code=202)
+async def amend_order(
+    order_id: str, payload: AmendOrderIn, user: CurrentUser
+) -> dict[str, object]:
+    """手工单改价/改量（W12-B1-C05）：撤单 + 重下剩余量。
+
+    硬约束（契约 §8.1.4 / §8.1.10）：
+
+    - 仅 ``instance_id='manual'``（策略单返回 409）；
+    - 仅 ``PENDING/SUBMITTED``（PARTIAL 及终态返回 409）；
+    - 改价仅 LIMIT；``quantity`` 是目标总量且必须大于已成交量；
+    - 数据库级单飞：同一订单同一时刻只允许一个 amend（``order_amend_intents``
+      部分唯一索引），并发抢占失败返回 409 ``ORDER_AMEND_IN_PROGRESS``；
+    - 先写 ``order.amend.request`` 审计（失败即不撤单），再发布撤单；
+    - 10s 内轮询 PG 到 ``CANCELLED``，超时返回 504 且**绝不重下**；轮询中
+      出现 ``FILLED/REJECTED`` 是终态，返回 409 ``ORDER_NOT_AMENDABLE``；
+    - 重下使用新 ``signal_id``（不复用旧幂等键），失败返回 502。
+
+    本接口不直连 CTP：撤单/重下都经 Redis 总线交给 trade_gateway。
+    """
+    async with _session() as session:
+        order = (
+            await session.execute(select(Order).where(Order.order_id == order_id))
+        ).scalar_one_or_none()
+    if order is None:
+        raise _amend_error(404, "ORDER_NOT_FOUND", f"订单 {order_id} 不存在", order_id=order_id)
+    target_account = await _resolve_amend_account(order, user)
+
+    status = str(order.status).upper()
+    if str(order.instance_id) != "manual":
+        raise _amend_error(
+            409,
+            "ORDER_NOT_AMENDABLE_STRATEGY",
+            "策略单不允许改价/改量，请撤单后由策略重新下单",
+            order_id=order.order_id,
+            instance_id=order.instance_id,
+        )
+    if status not in AMENDABLE_ORDER_STATUSES:
+        raise _amend_error(
+            409,
+            "ORDER_NOT_AMENDABLE",
+            (
+                f"订单状态 {status} 不可改单（仅 PENDING/SUBMITTED；"
+                "部分成交请先撤单再手动重下）"
+            ),
+            order_id=order.order_id,
+            before_status=status,
+        )
+
+    filled = Decimal(order.filled_quantity or ZERO)
+    limit_price_in = _parse_amend_price(payload.limit_price)
+    if limit_price_in is None and payload.quantity is None:
+        raise _amend_error(
+            422, "AMEND_NO_CHANGE", "改单至少需要 limit_price 或 quantity 之一",
+            order_id=order.order_id,
+        )
+    if limit_price_in is not None:
+        if str(order.price_type).upper() != PriceType.LIMIT.value:
+            raise _amend_error(
+                422,
+                "AMEND_PRICE_TYPE",
+                "仅限价单可修改价格",
+                order_id=order.order_id,
+                price_type=order.price_type,
+            )
+        if limit_price_in <= ZERO:
+            raise _amend_error(
+                422,
+                "AMEND_PRICE_TYPE",
+                "限价必须大于 0",
+                order_id=order.order_id,
+                limit_price=str(limit_price_in),
+            )
+    if payload.quantity is not None and (
+        payload.quantity <= 0 or Decimal(payload.quantity) <= filled
+    ):
+        raise _amend_error(
+            422,
+            "AMEND_QUANTITY_BELOW_FILLED",
+            f"目标总量必须大于已成交量 {_fmt(filled)}",
+            order_id=order.order_id,
+            quantity=payload.quantity,
+            filled_quantity=_fmt(filled),
+        )
+
+    # DB 数值列（QTY numeric(18,4) / MONEY numeric(20,8)）读回带尾零，
+    # 统一去尾零后再比较/投递，与项目 _fmt 数值约定一致。
+    target_quantity = Decimal(
+        format(
+            (
+                Decimal(payload.quantity)
+                if payload.quantity is not None
+                else Decimal(order.quantity)
+            ).normalize(),
+            "f",
+        )
+    )
+    old_limit_price = Decimal(order.limit_price) if order.limit_price is not None else None
+    new_limit_price = limit_price_in if limit_price_in is not None else old_limit_price
+    if new_limit_price is not None:
+        new_limit_price = Decimal(format(new_limit_price.normalize(), "f"))
+    price_changed = limit_price_in is not None and old_limit_price != limit_price_in
+    quantity_changed = (
+        payload.quantity is not None and Decimal(order.quantity) != Decimal(payload.quantity)
+    )
+    if not price_changed and not quantity_changed:
+        raise _amend_error(
+            422, "AMEND_NO_CHANGE", "改单未产生任何变化", order_id=order.order_id
+        )
+
+    # 每次改单生成全新 signal_id：重下必须是独立订单，不能复用旧幂等键
+    # （旧键已被 trade_gateway 占位，复用会被判重复丢弃）。长度上限同
+    # manual_order：orders.signal_id 是 varchar(32)。
+    new_signal_id = f"manual-{uuid4().hex[:24]}"
+
+    # 严重级并发修复：同一订单同时只允许一个 amend。抢占在审计/撤单之前，
+    # 冲突方立即 409 ORDER_AMEND_IN_PROGRESS，不产生任何副作用；成功后
+    # 无论 202/504/502/异常都经 finally 释放租约（进程崩溃由 expires_at 兜底）。
+    intent_id = await _claim_amend_intent(
+        order_id=order.order_id,
+        account_id=target_account,
+        actor=user.username,
+        new_signal_id=new_signal_id,
+    )
+    intent_status = AMEND_INTENT_FAILED
+    try:
+        # P0：审计先行——无法追溯的改单比拒绝更危险；审计失败即不发布撤单。
+        await record_audit(
+            "order.amend.request",
+            user.username,
+            {
+                "order_id": order.order_id,
+                "account_id": target_account,
+                "contract": order.contract,
+                "direction": order.direction,
+                "offset": order.offset,
+                "price_type": order.price_type,
+                "before_status": status,
+                "old_quantity": _fmt(Decimal(order.quantity)),
+                "old_limit_price": _fmt(old_limit_price),
+                "target_quantity": str(target_quantity),
+                "new_limit_price": _fmt(new_limit_price),
+                "filled_quantity": _fmt(filled),
+                "order_ref": order.order_ref,
+                "front_id": order.front_id,
+                "session_id": order.session_id,
+                "new_signal_id": new_signal_id,
+                "reason": payload.reason,
+                "result": "requested",
+            },
+        )
+
+        bus = MessageBus()
+        try:
+            await bus.publish_order_cancel(
+                {
+                    "order_id": order.order_id,
+                    "account_id": target_account,
+                    "actor": user.username,
+                    "reason": payload.reason or "amend",
+                    "requested_at": datetime.now(UTC).isoformat(),
+                }
+            )
+        except Exception as exc:  # noqa: BLE001 - 总线投递失败必须 500，不得假装成功
+            raise _amend_error(
+                500,
+                "AMEND_CANCEL_PUBLISH_FAILED",
+                "撤单请求投递失败，订单未变更，请稍后重试",
+                order_id=order.order_id,
+            ) from exc
+        finally:
+            await bus.close()
+
+        outcome = await _wait_for_cancel_confirmation(int(order.id))
+        if outcome in CANCEL_CONFIRM_TERMINAL_STATUSES:
+            # 撤单确认窗口内订单成交/被拒：这是明确终态，不是"未确认"，
+            # 返回 409 让前端提示已成交/已拒绝；仍然绝不重下。
+            intent_status = AMEND_INTENT_TERMINAL
+            await _record_amend_result(
+                {
+                    "order_id": order.order_id,
+                    "account_id": target_account,
+                    "result": "order_terminal",
+                    "outcome": outcome,
+                    "new_signal_id": new_signal_id,
+                }
+            )
+            raise _amend_error(
+                409,
+                "ORDER_NOT_AMENDABLE",
+                f"订单在撤单确认过程中已进入终态 {outcome}，未重新下单",
+                order_id=order.order_id,
+                before_status=status,
+                after_status=outcome,
+            )
+        if outcome != "CANCELLED":
+            intent_status = AMEND_INTENT_CANCEL_NOT_CONFIRMED
+            await _record_amend_result(
+                {
+                    "order_id": order.order_id,
+                    "account_id": target_account,
+                    "result": "cancel_not_confirmed",
+                    "outcome": outcome,
+                    "new_signal_id": new_signal_id,
+                }
+            )
+            raise _amend_error(
+                504,
+                "CANCEL_NOT_CONFIRMED",
+                (
+                    f"撤单未在 {ORDER_AMEND_CANCEL_CONFIRM_SECONDS:.0f} 秒内确认，"
+                    "原订单可能仍然有效；未重新下单，请刷新订单后重试"
+                ),
+                order_id=order.order_id,
+                outcome=outcome,
+            )
+
+        # 撤单确认后重读最新成交量：撤单前可能发生部分成交，重下量以当前为准。
+        async with _session() as session:
+            confirmed = await session.get(Order, order.id)
+        filled_now = (
+            Decimal(confirmed.filled_quantity or ZERO) if confirmed is not None else filled
+        )
+        # DB 的 QTY 列是 numeric(18,4)，直接相减会带上尾零（2.0000）；
+        # 重下量按项目数值约定去尾零，避免总线/响应出现多余精度。
+        remaining = Decimal(format((target_quantity - filled_now).normalize(), "f"))
+        if remaining <= ZERO:
+            intent_status = AMEND_INTENT_REPLACE_FAILED
+            await _record_amend_result(
+                {
+                    "order_id": order.order_id,
+                    "account_id": target_account,
+                    "result": "replace_skipped",
+                    "filled_quantity": _fmt(filled_now),
+                    "new_signal_id": new_signal_id,
+                }
+            )
+            raise _amend_error(
+                502,
+                "REPLACE_FAILED",
+                "原挂单已撤销，但目标总量已被成交覆盖，未重新下单，请手动核对",
+                order_id=order.order_id,
+                filled_quantity=_fmt(filled_now),
+            )
+
+        command = OrderCommand(
+            instance_id="manual",
+            contract=order.contract,
+            symbol=order.symbol,
+            direction=Direction(str(order.direction)),
+            offset=Offset(str(order.offset)),
+            quantity=Quantity(remaining),
+            price_type=PriceType(str(order.price_type)),
+            limit_price=Price(new_limit_price) if new_limit_price is not None else None,
+            signal_id=new_signal_id,
+            account_id=target_account,
+            # 保留原单的保护单参数，避免改单丢失用户已设置的止损/止盈。
+            stop_loss_price=(
+                Price(order.stop_loss_price) if order.stop_loss_price is not None else None
+            ),
+            take_profit_price=(
+                Price(order.take_profit_price) if order.take_profit_price is not None else None
+            ),
+            trailing_mode=str(order.trailing_mode or "NONE"),
+            trail_distance=order.trail_distance,
+        )
+        bus = MessageBus()
+        try:
+            await bus.publish_order_command(command_to_payload(command))  # type: ignore[arg-type]
+        except Exception as exc:  # noqa: BLE001 - 旧单已撤，重下失败必须 502 让用户手动处理
+            intent_status = AMEND_INTENT_REPLACE_FAILED
+            await _record_amend_result(
+                {
+                    "order_id": order.order_id,
+                    "account_id": target_account,
+                    "result": "replace_failed",
+                    "new_signal_id": new_signal_id,
+                    "remaining_quantity": _fmt(remaining),
+                    "error": str(exc),
+                }
+            )
+            raise _amend_error(
+                502,
+                "REPLACE_FAILED",
+                "原挂单已撤销，重新下单失败，请手动重新下单",
+                order_id=order.order_id,
+                new_signal_id=new_signal_id,
+            ) from exc
+        finally:
+            await bus.close()
+
+        await _record_amend_result(
+            {
+                "order_id": order.order_id,
+                "account_id": target_account,
+                "result": "replaced",
+                "new_signal_id": new_signal_id,
+                "remaining_quantity": _fmt(remaining),
+                "target_quantity": str(target_quantity),
+                "filled_quantity": _fmt(filled_now),
+                "price_type": order.price_type,
+                "new_limit_price": _fmt(new_limit_price),
+            }
+        )
+        intent_status = AMEND_INTENT_REPLACED
+        return {
+            "accepted": True,
+            "old_order_id": order.order_id,
+            "cancel_status": "CANCELLED",
+            "remaining_quantity": _fmt(remaining),
+            "new_signal_id": new_signal_id,
+            "price_type": order.price_type,
+            "limit_price": _fmt(new_limit_price),
+            "account_id": target_account,
+            # 明确"已投递"而非"新单成功"：trade_gateway 的柜台回报尚未到达。
+            "note": (
+                "撤单已确认；剩余量已投递 trade.order（新单尚未确认，"
+                "请刷新订单列表核对）"
+            ),
+        }
+    finally:
+        await _release_amend_intent(intent_id, intent_status)
+
+
+def _trade_time_bound(value: str | None, field: str) -> datetime | None:
+    """解析 ISO 时间 query（C06）：非法格式 422（结构化错误体）。
+
+    无时区的时间按 UTC 解释（与 ``projections._parse_ts`` 一致）；
+    带时区的先转 UTC 再比较，避免本地/UTC 混用。
+    """
+    if value is None or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "TRADE_TIME_INVALID",
+                "message": f"{field} 不是合法的 ISO 时间",
+                "context": {"field": field, "value": value},
+            },
+        ) from exc
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def _trade_scope_key(trade: Trade, order: Order) -> tuple[int | None, str]:
+    """成交归属键：``(coalesce(Trade.account_id, Order.account_id), contract)``。"""
+    account_id = trade.account_id if trade.account_id is not None else order.account_id
+    return (int(account_id) if account_id is not None else None, str(order.contract))
+
+
+async def _trade_pnl_map(rows: list[tuple[Trade, Order]]) -> dict[int, str | None]:
+    """批量计算列表每笔成交的 FIFO 盈亏（C06），口径复用 C06b。
+
+    按 ``(归属账号, 合约)`` 分组一次性取全量成交重放（避免逐行 N+1），
+    再对目标成交调用同一个 ``trade_pnl``；不可算（配对不足/开仓）返回
+    ``None``，不返回 0 冒充有效值。
+    """
+    keys = {_trade_scope_key(trade, order) for trade, order in rows}
+    grouped: dict[tuple[int | None, str], list[dict[str, object]]] = {}
+    if keys:
+        scope = func.coalesce(Trade.account_id, Order.account_id)
+        conditions = []
+        for account_key, contract_key in keys:
+            condition = Order.contract == contract_key
+            if account_key is None:
+                condition = and_(
+                    condition, Trade.account_id.is_(None), Order.account_id.is_(None)
+                )
+            else:
+                condition = and_(condition, scope == account_key)
+            conditions.append(condition)
+        stmt = (
+            select(Trade, Order)
+            .join(Order, Trade.order_pk == Order.id)
+            .where(or_(*conditions))
+            .order_by(Trade.ts, Trade.id)
+        )
+        async with _session() as session:
+            all_rows = (await session.execute(stmt)).all()
+        for trade, order in all_rows:
+            grouped.setdefault(_trade_scope_key(trade, order), []).append(
+                _trade_pnl_input(trade, order)
+            )
+    out: dict[int, str | None] = {}
+    for trade, order in rows:
+        result = trade_pnl(grouped.get(_trade_scope_key(trade, order), []), int(trade.id))
+        out[int(trade.id)] = _fmt(result.pnl)
+    return out
+
+
 @router.get("/trades")
 async def list_trades(
     user: CurrentUser,
     account_id: int | None = None,
+    # 不用 Query(None)：路由被测试直接调用时默认值必须是真正的 None/str。
+    contract: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
     limit: int = Query(default=100, ge=1, le=500),
 ) -> dict[str, object]:
-    """成交明细（append-only，最新在前；可按账号过滤）。"""
+    """成交明细（append-only，最新在前；可按账号/合约/时间范围过滤）。
+
+    W12-B1-C06：列表项在既有字段上补充订单维度
+    ``order_id/instance_id/symbol/contract/direction/offset`` 与 FIFO
+    ``pnl``（不可算为 null）；新增 ``contract``/``start``/``end`` 用于
+    K 线按范围取标记。既有字段与排序（``ts DESC``）不变。
+    """
     account_ids = await _owned_account_ids(user)
     if account_id is not None:
         if account_ids is not None and account_id not in account_ids:
             raise HTTPException(status_code=404, detail=f"交易账号 {account_id} 不存在")
         account_ids = [account_id]
+    start_at = _trade_time_bound(start, "start")
+    end_at = _trade_time_bound(end, "end")
+    if start_at is not None and end_at is not None and start_at > end_at:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "TRADE_TIME_RANGE_INVALID",
+                "message": "start 不能晚于 end",
+                "context": {"start": start, "end": end},
+            },
+        )
     async with _session() as session:
-        stmt = select(Trade)
+        # C06：需要订单维度字段，统一 outerjoin；归属仍按
+        # coalesce(trade.account_id, order.account_id)（P1-2），历史行不串账号。
+        stmt = select(Trade, Order).outerjoin(Order, Trade.order_pk == Order.id)
         if account_ids is not None:
-            # P1-2：按 coalesce(trade.account_id, order.account_id) 归属，
-            # 订单/成交账号不一致的历史行不会同时泄露到两个账号。
-            stmt = stmt.outerjoin(Order, Trade.order_pk == Order.id).where(
+            stmt = stmt.where(
                 func.coalesce(Trade.account_id, Order.account_id).in_(account_ids)
             )
+        if contract:
+            stmt = stmt.where(Order.contract == contract)
+        if start_at is not None:
+            stmt = stmt.where(Trade.ts >= start_at)
+        if end_at is not None:
+            stmt = stmt.where(Trade.ts <= end_at)
         stmt = stmt.order_by(Trade.ts.desc()).limit(limit)
-        rows = (await session.execute(stmt)).scalars().all()
+        rows = (await session.execute(stmt)).all()
+    pnl_map = await _trade_pnl_map([(trade, order) for trade, order in rows if order is not None])
+    trades: list[dict[str, Any]] = []
+    for trade, order in rows:
+        item = _row_to_dict(trade)
+        # 列表项的归属必须与过滤/详情同口径 coalesce(trade, order)：
+        # 历史成交 account_id 为 NULL 时，若直接回显 NULL 会与列表过滤
+        # （按 order.account_id 归到该账号）自相矛盾（C06 复审）。
+        effective_account_id = (
+            trade.account_id
+            if trade.account_id is not None
+            else (order.account_id if order is not None else None)
+        )
+        item.update(
+            {
+                "account_id": (
+                    int(effective_account_id) if effective_account_id is not None else None
+                ),
+                "order_id": order.order_id if order is not None else None,
+                "instance_id": order.instance_id if order is not None else None,
+                "symbol": order.symbol if order is not None else None,
+                "contract": order.contract if order is not None else None,
+                "direction": order.direction if order is not None else None,
+                "offset": order.offset if order is not None else None,
+                "pnl": pnl_map.get(int(trade.id)),
+            }
+        )
+        trades.append(item)
     return {
-        "trades": [_row_to_dict(r) for r in rows],
+        "trades": trades,
         "account_id": account_id,
         "aggregate": account_id is None,
+    }
+
+
+@router.get("/trades/{trade_pk}")
+async def get_trade_detail(trade_pk: int, user: CurrentUser) -> dict[str, object]:
+    """单笔成交详情（W12-B1-C06b）：DB 主键定位，owner/admin 鉴权。
+
+    路径参数用 ``trades.id``（DB 主键），不用柜台 TradeID——后者跨账号会
+    重复。字段按契约 §8.1.5 输出；手续费/柜台成交号/盈亏等缺失项返回
+    null 并列入 ``unknown_fields``，前端据此显示"未知"，不得用 0/-- 冒充。
+    """
+    async with _session() as session:
+        target = (
+            await session.execute(
+                select(Trade, Order)
+                .join(Order, Trade.order_pk == Order.id)
+                .where(Trade.id == trade_pk)
+            )
+        ).first()
+    if target is None:
+        raise _trade_not_found(trade_pk)
+    trade, order = target
+    account_id = trade.account_id if trade.account_id is not None else order.account_id
+    if not _is_admin(user):
+        owned = await _owned_account_ids(user)
+        if account_id is None or owned is None or int(account_id) not in owned:
+            # 越权与不存在统一 404，不泄露他人成交是否存在。
+            raise _trade_not_found(trade_pk)
+    # 平仓盈亏按该账号、该合约的成交重放（今昨 FIFO）；同实例跨账号
+    # 混算会拿别人的开仓价配对，这里只取 coalesce 归属一致的成交。
+    scope = func.coalesce(Trade.account_id, Order.account_id)
+    pnl_stmt = (
+        select(Trade, Order)
+        .join(Order, Trade.order_pk == Order.id)
+        .where(Order.contract == order.contract)
+        .order_by(Trade.ts, Trade.id)
+    )
+    if account_id is None:
+        pnl_stmt = pnl_stmt.where(
+            Trade.account_id.is_(None), Order.account_id.is_(None)
+        )
+    else:
+        pnl_stmt = pnl_stmt.where(scope == int(account_id))
+    async with _session() as session:
+        pnl_rows = (await session.execute(pnl_stmt)).all()
+
+    pnl_result = trade_pnl(
+        [_trade_pnl_input(t, o) for t, o in pnl_rows], trade_pk
+    )
+    commission = trade.commission
+    unknown_fields: list[str] = []
+    # W2-07：CTP 逐笔手续费不可得，缺失时按 0 落库；0 不得当作真实值展示。
+    if commission is None or commission == ZERO:
+        unknown_fields.append("commission")
+    trade_id = (trade.trade_id or "").strip() or None
+    trade_date = (trade.trade_date or "").strip() or None
+    if trade_id is None:
+        unknown_fields.append("trade_id")
+    if trade_date is None:
+        unknown_fields.append("trade_date")
+    if account_id is None:
+        unknown_fields.append("account_id")
+    if pnl_result.pnl is None and pnl_result.source == PNL_SOURCE_UNKNOWN:
+        unknown_fields.append("pnl")
+    return {
+        "id": int(trade.id),
+        "account_id": int(account_id) if account_id is not None else None,
+        "order_id": order.order_id,
+        "instance_id": order.instance_id,
+        "symbol": order.symbol,
+        "contract": order.contract,
+        "direction": order.direction,
+        "offset": order.offset,
+        "quantity": _fmt(trade.quantity),
+        "price": _fmt(trade.price),
+        "commission": None if commission is None or commission == ZERO else _fmt(commission),
+        "trade_id": trade_id,
+        "trade_date": trade_date,
+        "ts": trade.ts.isoformat() if isinstance(trade.ts, datetime) else str(trade.ts),
+        "pnl": _fmt(pnl_result.pnl),
+        "pnl_source": pnl_result.source,
+        "unknown_fields": unknown_fields,
     }
 
 

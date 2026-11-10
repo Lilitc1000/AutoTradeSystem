@@ -20,6 +20,7 @@ import { loadParams, loadParamsRemote, saveParamsRemote, resetParams, DEFAULT_PA
 import { NButton, NInput } from "naive-ui";
 import type { BarRow } from "../api/market";
 import { boll, ema, fmtValue, last, macd, kdj, rsi, sma } from "../lib/indicators";
+import { useThemeStore } from "../stores/theme";
 
 const props = defineProps<{
   bars: BarRow[];
@@ -52,6 +53,8 @@ const overlay = ref<Overlay[]>(["MA"]);
 /** 副图指标：单选，可清空（null = 不显示副图）。 */
 const stack = ref<Stack | null>("MACD");
 const dom = ref<HTMLDivElement | null>(null);
+// 主题是全局展示状态（非业务数据）：切换时重绘坐标轴/网格/文字（F-43）
+const theme = useThemeStore();
 /** 指标参数（全局 localStorage，所有品种共用）。 */
 const params = ref<IndicatorParams>(loadParams());
 const showParamModal = ref(false);
@@ -139,8 +142,15 @@ const stackValues = computed(() => {
   return out;
 });
 
+/** 读取主题 CSS 变量（styles/theme.css 是唯一颜色真相源；拿不到时用暗色兜底）。 */
+function _cssVar(name: string, fallback: string): string {
+  const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return value || fallback;
+}
+
 function _styles() {
-  const axisColor = "#5a6370";
+  const axisColor = _cssVar("--text-tertiary", "#5a6370");
+  const gridColor = _cssVar("--border", "#232a35");
   return {
     // 关掉内置 tooltip 浮层：OHLC 与指标数值会叠在画布上遮挡顶部 K 线，
     // 而这些数值已在顶部工具栏自绘展示（overlayValues/stackValues）——不重复。
@@ -148,8 +158,8 @@ function _styles() {
     // 顶层 tooltip.show 无效（之前踩过）。
     grid: {
       show: true,
-      horizontal: { color: "#232a35", style: "dashed" as const },
-      vertical: { color: "#232a35", style: "dashed" as const },
+      horizontal: { color: gridColor, style: "dashed" as const },
+      vertical: { color: gridColor, style: "dashed" as const },
     },
     candle: {
       type: "candle_solid" as const,
@@ -171,7 +181,7 @@ function _styles() {
           show: true,
           upColor: UP,
           downColor: DOWN,
-          noChangeColor: "#8a8f99",
+          noChangeColor: _cssVar("--flat", "#8a8f99"),
           line: { style: "solid" as const, dashValue: [] as number[] },
         },
       },
@@ -183,8 +193,8 @@ function _styles() {
     },
     xAxis: { show: true, axisLine: { show: false }, tickLine: { show: false }, tickText: { color: axisColor, size: 11 } },
     yAxis: { show: true, axisLine: { show: false }, tickLine: { show: false }, tickText: { color: axisColor, size: 11 } },
-    separator: { color: "#232a35" },
-    layout: { backgroundColor: "transparent", textColor: "#c8cdd5", fontSize: 11 },
+    separator: { color: gridColor },
+    layout: { backgroundColor: "transparent", textColor: _cssVar("--text-secondary", "#c8cdd5"), fontSize: 11 },
   };
 }
 
@@ -473,6 +483,8 @@ watch(() => props.interval, () => {
 watch(overlay, _applyIndicators, { deep: true });
 watch(() => props.positions, _applyPositions, { deep: true });
 watch(stack, _applyIndicators);
+// 亮/暗主题切换：klinecharts 样式整体重设（坐标轴/网格/文字，F-43）
+watch(() => theme.mode, () => chart?.setStyles(_styles()));
 
 onBeforeUnmount(() => {
   if (dom.value) klineDispose(dom.value);

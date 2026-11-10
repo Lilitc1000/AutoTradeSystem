@@ -4,14 +4,17 @@
  *  - 无激活账号（activeId=null）不发任何交易类请求，进入 empty 态；
  *  - 切换账号/退出登录 reset() 清空旧数据，并用请求序号丢弃旧响应；
  *  - 失败不静默：error + status=error，页面必须渲染并提供重试。
+ *  W12-A/S-01：openOrders 只装 `orders?open=true` 的活动单（后端过滤，§7.1）；
+ *  挂单失败单独记 openOrdersError，不拖垮资金/持仓（挂单卡可独立重试）。
  */
 
 import { defineStore } from "pinia";
-import { ref } from "vue";
+import { ref, watch } from "vue";
 import { useTradeAccountsStore } from "./tradeAccounts";
 import { api } from "../api/client";
-import { subscribeStream } from "../api/stream";
-import type { AccountSummary, Order, Position, Trade } from "../api/types";
+import { ordersApi } from "../api/orders";
+import { subscribeStream, type StreamError } from "../api/stream";
+import type { AccountSummary, Order, Position, StreamMessage, Trade } from "../api/types";
 
 export type AccountDataStatus = "idle" | "loading" | "ready" | "empty" | "error";
 
@@ -25,15 +28,23 @@ export const useAccountStore = defineStore("account", () => {
   const localPositions = ref<Position[]>([]);
   const brokerPositions = ref<Position[]>([]);
   const orders = ref<Order[]>([]);
+  /** 当前挂单：后端 `open=true` 过滤后的活动单（S-01）。 */
+  const openOrders = ref<Order[]>([]);
+  const openOrdersError = ref<string | null>(null);
   const trades = ref<Trade[]>([]);
   const loading = ref(false);
   const error = ref<string | null>(null);
+  /** SSE 连接错误（可重试）；400/404 时 retryable=false，需用户手动重试。 */
+  const streamError = ref<StreamError | null>(null);
   const status = ref<AccountDataStatus>("idle");
   /** 当前数据所属账号；null = 尚未加载/已清空。 */
   const accountId = ref<number | null>(null);
   let _reqSeq = 0;
   let _unsub: (() => void) | null = null;
   let _poll: ReturnType<typeof setInterval> | null = null;
+  let _streaming = false;
+  /** 当前 SSE 订阅所属账号；用于丢弃切换前的 in-flight 帧。 */
+  let _streamAccountId: number | null = null;
 
   function _clearData() {
     summary.value = null;
@@ -45,6 +56,8 @@ export const useAccountStore = defineStore("account", () => {
     localPositions.value = [];
     brokerPositions.value = [];
     orders.value = [];
+    openOrders.value = [];
+    openOrdersError.value = null;
     trades.value = [];
   }
 
@@ -55,10 +68,15 @@ export const useAccountStore = defineStore("account", () => {
     _clearData();
     loading.value = false;
     error.value = null;
+    streamError.value = null;
     status.value = "idle";
   }
 
-  async function refresh() {
+  /** 拉取交易快照。
+   *  `silent=true`：SSE/轮询兜底刷新，不置 loading（避免每次 tick 都闪 spinner，F-26）；
+   *  错误仍写入 error/status，由页面展示且不影响已有数据。 */
+  async function refresh(options: { silent?: boolean } = {}) {
+    const silent = options.silent === true;
     const tradeAccounts = useTradeAccountsStore();
     if (!tradeAccounts.loaded) await tradeAccounts.load();
     if (tradeAccounts.error) {
@@ -66,7 +84,7 @@ export const useAccountStore = defineStore("account", () => {
       accountId.value = null;
       error.value = `交易账号加载失败：${tradeAccounts.error}`;
       status.value = "error";
-      loading.value = false;
+      if (!silent) loading.value = false;
       return;
     }
     const activeId = tradeAccounts.activeId;
@@ -75,7 +93,7 @@ export const useAccountStore = defineStore("account", () => {
       _reqSeq += 1;
       accountId.value = null;
       _clearData();
-      loading.value = false;
+      if (!silent) loading.value = false;
       error.value = null;
       status.value = "empty";
       return;
@@ -84,15 +102,26 @@ export const useAccountStore = defineStore("account", () => {
     if (accountId.value !== activeId) _clearData();
     accountId.value = activeId;
     const seq = ++_reqSeq;
-    loading.value = true;
+    if (!silent) {
+      loading.value = true;
+      status.value = "loading";
+    }
     error.value = null;
-    status.value = "loading";
     try {
-      const [pos, sum, ord, trd] = await Promise.all([
+      // 挂单失败隔离：不得让 orders?open 的失败把资金/持仓一起判成 error。
+      const openResult = ordersApi.open(activeId).then(
+        (resp) => ({ ok: true as const, orders: resp.orders }),
+        (e: unknown) => ({
+          ok: false as const,
+          error: e instanceof Error ? e.message : String(e),
+        }),
+      );
+      const [pos, sum, ord, trd, openRes] = await Promise.all([
         api.positions(activeId),
         api.accountSummary(activeId),
-        api.orders(undefined, activeId),
+        ordersApi.list(activeId),
         api.trades(activeId),
+        openResult,
       ]);
       if (seq !== _reqSeq) return; // 旧账号/旧请求响应：丢弃
       positions.value = pos.positions;
@@ -105,31 +134,75 @@ export const useAccountStore = defineStore("account", () => {
       summary.value = sum;
       orders.value = ord.orders;
       trades.value = trd.trades;
+      if (openRes.ok) {
+        openOrders.value = openRes.orders;
+        openOrdersError.value = null;
+      } else {
+        // 保留上次成功数据（同账号），卡片同时标注失败并提供刷新。
+        openOrdersError.value = openRes.error;
+      }
       status.value = "ready";
     } catch (e) {
       if (seq !== _reqSeq) return;
       error.value = e instanceof Error ? e.message : String(e);
       status.value = "error";
     } finally {
-      if (seq === _reqSeq) loading.value = false;
+      if (seq === _reqSeq && !silent) loading.value = false;
     }
   }
 
-  /** SSE：成交/订单回报 → 刷新（持仓实时联动）。 */
-  function startStream() {
-    if (_unsub) return;
-    _unsub = subscribeStream(["trade.fill", "trade.order.status"], {
-      onMessage: (msg) => {
-        if (msg.channel === "trade.fill" || msg.channel === "trade.order.status") {
-          void refresh();
-        }
+  /**
+   * SSE：只订阅当前激活账号的作用域频道（W12-A/F-11 C02）。
+   * 全局 trade.fill / trade.order.status 已被后端拒绝（400），且会跨用户泄露。
+   */
+  function _openStream(activeId: number | null) {
+    _unsub?.();
+    _unsub = null;
+    _streamAccountId = activeId;
+    streamError.value = null;
+    if (activeId === null) return;
+    const fillChannel = `trade.fill.acct.${activeId}`;
+    const statusChannel = `trade.order.status.acct.${activeId}`;
+    _unsub = subscribeStream([fillChannel, statusChannel], {
+      onMessage: (msg: StreamMessage) => {
+        // 账号已切换/旧作用域残留帧：丢弃，不能触发新账号刷新
+        if (_streamAccountId !== activeId) return;
+        if (msg.channel !== fillChannel && msg.channel !== statusChannel) return;
+        void refresh({ silent: true });
+      },
+      // 旧连接的迟到错误不得覆盖新账号的连接状态
+      onError: (err) => {
+        if (_streamAccountId === activeId) streamError.value = err;
+      },
+      onOpen: () => {
+        if (_streamAccountId === activeId) streamError.value = null;
       },
     });
+  }
+
+  /** 手动重试 SSE（400/404 后 subscribeStream 已停止自动重连）。 */
+  function retryStream() {
+    if (!_streaming) {
+      startStream();
+      return;
+    }
+    streamError.value = null;
+    _openStream(useTradeAccountsStore().activeId);
+  }
+
+  /** SSE：成交/订单回报 → 刷新（持仓实时联动）；账号切换时换绑作用域。 */
+  function startStream() {
+    if (_streaming) return;
+    _streaming = true;
+    _openStream(useTradeAccountsStore().activeId);
     // 柜台持仓快照由 trade_gateway 60s 刷新；账号切换后也需要等重连，定时兜底。
-    _poll = setInterval(() => void refresh(), 15000);
+    if (_poll === null) _poll = setInterval(() => void refresh({ silent: true }), 15000);
   }
 
   function stopStream() {
+    _streaming = false;
+    _streamAccountId = null;
+    streamError.value = null;
     _unsub?.();
     _unsub = null;
     if (_poll !== null) {
@@ -137,6 +210,18 @@ export const useAccountStore = defineStore("account", () => {
       _poll = null;
     }
   }
+
+  // 账号切换（顶栏/账号页）：关闭旧 EventSource，按新 activeId 重新订阅。
+  // 禁止沿用旧作用域；旧响应由 refresh 的 epoch 与 _streamAccountId 双重丢弃。
+  // 数据清空由切换动作（AccountSwitcher / AccountsView）在调 activate 前完成，
+  // 这里只换绑订阅，避免与切换后的 refresh 抢跑把新数据再清掉。
+  watch(
+    () => useTradeAccountsStore().activeId,
+    (activeId) => {
+      if (!_streaming || _streamAccountId === activeId) return;
+      _openStream(activeId);
+    },
+  );
 
   return {
     summary,
@@ -148,14 +233,18 @@ export const useAccountStore = defineStore("account", () => {
     brokerOk,
     brokerCheckedAt,
     orders,
+    openOrders,
+    openOrdersError,
     trades,
     loading,
     error,
+    streamError,
     status,
     accountId,
     refresh,
     reset,
     startStream,
     stopStream,
+    retryStream,
   };
 });

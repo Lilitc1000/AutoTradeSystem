@@ -5,6 +5,8 @@ tests/processes/test_trading_router.py
 tests/processes/test_stream.py
 tests/processes/test_manual_order.py
 tests/processes/test_order_cancel.py
+tests/processes/test_order_amend.py
+tests/processes/test_trades_list.py
 tests/processes/test_protective_engine.py
 tests/processes/test_strategy_core_account_binding.py
 tests/processes/test_tq_stream.py

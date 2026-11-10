@@ -2,6 +2,7 @@
 /** 修改密码页：校验旧密码 → 设置新密码（系统账号，非交易账号）。 */
 import { computed, reactive, ref } from "vue";
 import { NAlert, NButton, NCard, NForm, NFormItem, NInput } from "naive-ui";
+import ErrorNotice from "../components/ErrorNotice.vue";
 import { useAuthStore } from "../stores/auth";
 import { authApi } from "../api/auth";
 
@@ -20,6 +21,7 @@ const valid = computed(
 );
 
 async function submit() {
+  if (submitting.value) return;
   submitting.value = true;
   errorMsg.value = null;
   okMsg.value = null;
@@ -43,7 +45,13 @@ async function submit() {
       <template #header-extra>
         <span class="dim">{{ auth.user?.username ?? "" }}</span>
       </template>
-      <n-alert v-if="errorMsg" type="error" :title="errorMsg" style="margin-bottom: 12px" />
+      <ErrorNotice
+        :message="errorMsg"
+        :auto-dismiss-ms="5000"
+        :busy="submitting"
+        data-testid="password-error"
+        @close="errorMsg = null"
+      />
       <n-alert v-if="okMsg" type="success" :title="okMsg" style="margin-bottom: 12px" />
       <n-form label-placement="left" label-width="80">
         <n-form-item label="当前密码">

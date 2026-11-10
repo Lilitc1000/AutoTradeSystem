@@ -29,6 +29,7 @@ import {
 import { marketApi, type BarRow } from "../api/market";
 import { strategiesApi, type StrategyBrief, type StrategyDetail } from "../api/strategies";
 import { backtestStatusLabel } from "../lib/status_text";
+import { errorText } from "../lib/errors";
 import KLineChart from "../components/KLineChart.vue";
 
 const message = useMessage();
@@ -601,7 +602,12 @@ onBeforeUnmount(() => {
       </n-space>
     </div>
 
-    <n-alert v-if="error" type="error" closable class="page-alert" @close="error = null">{{ error }}</n-alert>
+    <n-alert v-if="error" type="error" closable class="page-alert" @close="error = null">
+      <div class="alert-row">
+        <span>{{ errorText(error) }}</span>
+        <n-button size="tiny" tertiary data-testid="backtest-error-retry" @click="refreshRuns">重试</n-button>
+      </div>
+    </n-alert>
 
     <div class="layout">
       <n-card class="list-card" title="任务">
@@ -649,7 +655,7 @@ onBeforeUnmount(() => {
             </n-space>
           </div>
 
-          <n-alert v-if="run.error" type="error" :bordered="false" class="page-alert">{{ run.error }}</n-alert>
+          <n-alert v-if="run.error" type="error" :bordered="false" class="page-alert">{{ errorText(run.error) }}</n-alert>
           <n-alert v-if="selectedMeta.rollUnverified > 0" type="warning" :bordered="false" class="page-alert">
             换月事件 {{ selectedMeta.rollVerified }} 个已验证，{{ selectedMeta.rollUnverified }} 个未验证；未验证事件可能影响换月附近盈亏。
           </n-alert>
@@ -867,6 +873,7 @@ onBeforeUnmount(() => {
 .page-title { font-size: 18px; font-weight: 600; }
 .page-sub { margin-top: 4px; font-size: 12px; color: var(--text-tertiary); }
 .page-alert { margin-bottom: 10px; }
+.alert-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .layout { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 12px; }
 .list-card, .detail-card { min-height: 560px; }
 .run-item { padding: 9px 10px; border-radius: 8px; cursor: pointer; border: 1px solid transparent; margin-bottom: 4px; }

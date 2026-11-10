@@ -16,10 +16,14 @@ import {
   useMessage,
 } from "naive-ui";
 import { usersApi, type UserQuota, type UserRole, type UserStatus, type UserView } from "../api/users";
+import { errorText } from "../lib/errors";
 
 const users = ref<UserView[]>([]);
 const loading = ref(false);
+/** 页面级错误：仅列表加载/删除失败。弹窗写操作错误走 modalError（F-30）。 */
 const error = ref<string | null>(null);
+/** 弹窗内错误：4 个弹窗共用，打开任一弹窗前清空，避免旧错误串场（V20）。 */
+const modalError = ref<string | null>(null);
 const showCreate = ref(false);
 const showEdit = ref(false);
 const showQuota = ref(false);
@@ -71,7 +75,7 @@ const quotaFields = [
 const adminCount = computed(() => users.value.filter((u) => u.role === "admin" && u.status === "active").length);
 
 function friendly(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
+  return errorText(e);
 }
 
 function formatAt(value: string | null): string {
@@ -94,14 +98,16 @@ async function refresh() {
 }
 
 function openCreate() {
+  modalError.value = null;
   Object.assign(createForm, { username: "", password: "", role: "user", live_enabled: false });
   showCreate.value = true;
 }
 
 async function create() {
-  error.value = null;
+  if (saving.value) return;
+  modalError.value = null;
   if (!createForm.username.trim() || createForm.password.length < 8) {
-    error.value = "用户名必填，密码至少 8 位";
+    modalError.value = "请填写用户名，密码至少 8 位";
     return;
   }
   saving.value = true;
@@ -111,13 +117,14 @@ async function create() {
     message.success("用户已创建");
     await refresh();
   } catch (e) {
-    error.value = friendly(e);
+    modalError.value = friendly(e);
   } finally {
     saving.value = false;
   }
 }
 
 function openEdit(user: UserView) {
+  modalError.value = null;
   selected.value = user;
   Object.assign(editForm, {
     role: user.role,
@@ -128,8 +135,8 @@ function openEdit(user: UserView) {
 }
 
 async function saveEdit() {
-  if (!selected.value) return;
-  error.value = null;
+  if (!selected.value || saving.value) return;
+  modalError.value = null;
   saving.value = true;
   try {
     await usersApi.update(selected.value.id, { ...editForm });
@@ -137,21 +144,22 @@ async function saveEdit() {
     message.success("用户权限已更新");
     await refresh();
   } catch (e) {
-    error.value = friendly(e);
+    modalError.value = friendly(e);
   } finally {
     saving.value = false;
   }
 }
 
 function openQuota(user: UserView) {
+  modalError.value = null;
   selected.value = user;
   Object.assign(quotaForm, user.quota);
   showQuota.value = true;
 }
 
 async function saveQuota() {
-  if (!selected.value) return;
-  error.value = null;
+  if (!selected.value || saving.value) return;
+  modalError.value = null;
   saving.value = true;
   try {
     await usersApi.quota(selected.value.id, { ...quotaForm });
@@ -159,13 +167,14 @@ async function saveQuota() {
     message.success("配额已更新");
     await refresh();
   } catch (e) {
-    error.value = friendly(e);
+    modalError.value = friendly(e);
   } finally {
     saving.value = false;
   }
 }
 
 function openPassword(user: UserView) {
+  modalError.value = null;
   passwordUser.value = user;
   passwordForm.password = "";
   passwordForm.confirm = "";
@@ -173,14 +182,14 @@ function openPassword(user: UserView) {
 }
 
 async function savePassword() {
-  if (!passwordUser.value) return;
-  error.value = null;
+  if (!passwordUser.value || saving.value) return;
+  modalError.value = null;
   if (passwordForm.password.length < 8) {
-    error.value = "密码至少 8 位";
+    modalError.value = "密码至少 8 位";
     return;
   }
   if (passwordForm.password !== passwordForm.confirm) {
-    error.value = "两次输入的密码不一致";
+    modalError.value = "两次输入的密码不一致";
     return;
   }
   saving.value = true;
@@ -189,7 +198,7 @@ async function savePassword() {
     showPassword.value = false;
     message.success("密码已重置");
   } catch (e) {
-    error.value = friendly(e);
+    modalError.value = friendly(e);
   } finally {
     saving.value = false;
   }
@@ -212,7 +221,9 @@ onMounted(refresh);
 
 <template>
   <n-spin :show="loading">
-    <n-alert v-if="error" type="error" :title="error" closable style="margin-bottom: 12px" @close="error = null" />
+    <n-alert v-if="error" type="error" :title="error" closable style="margin-bottom: 12px" @close="error = null">
+      <n-button size="tiny" tertiary data-testid="users-error-retry" @click="refresh">重试</n-button>
+    </n-alert>
 
     <n-card title="用户管理" style="margin-bottom: 16px">
       <template #header-extra>
@@ -240,7 +251,7 @@ onMounted(refresh);
           <tr v-for="user in users" :key="user.id" data-testid="user-row" :data-user-name="user.username">
             <td>
               <b>{{ user.username }}</b>
-              <div class="dim">#{{ user.id }} · 创建于 {{ formatAt(user.created_at) }}</div>
+              <div class="dim">创建于 {{ formatAt(user.created_at) }}</div>
             </td>
             <td>
               <n-tag size="small" :type="user.role === 'admin' ? 'warning' : 'default'">
@@ -287,8 +298,21 @@ onMounted(refresh);
       </table>
     </n-card>
 
-    <n-modal v-model:show="showCreate" preset="card" title="新建用户" style="width: 480px">
+    <!-- 4 个弹窗：提交中禁止遮罩/ESC/关闭按钮关闭（V9），失败不丢错误（V20）。 -->
+    <n-modal
+      v-model:show="showCreate"
+      preset="card"
+      title="新建用户"
+      style="width: 480px"
+      data-testid="user-create-modal"
+      :mask-closable="!saving"
+      :close-on-esc="!saving"
+      :closable="!saving"
+    >
       <n-space vertical :size="12">
+        <n-alert v-if="modalError" type="error" :bordered="false" data-testid="user-create-error">
+          {{ modalError }}
+        </n-alert>
         <n-input v-model:value="createForm.username" data-testid="user-create-username" placeholder="用户名" />
         <n-input v-model:value="createForm.password" data-testid="user-create-password" type="password" show-password-on="click" placeholder="初始密码（至少 8 位）" />
         <n-select v-model:value="createForm.role" :options="roleOptions" />
@@ -297,14 +321,26 @@ onMounted(refresh);
           <span>创建后允许启动绑定实盘账号的实例（管理员始终可用）</span>
         </n-space>
         <n-space justify="end">
-          <n-button @click="showCreate = false">取消</n-button>
+          <n-button data-testid="user-create-cancel" :disabled="saving" @click="showCreate = false">取消</n-button>
           <n-button type="primary" :loading="saving" data-testid="user-create-submit" @click="create">创建</n-button>
         </n-space>
       </n-space>
     </n-modal>
 
-    <n-modal v-model:show="showEdit" preset="card" title="用户权限" style="width: 480px">
+    <n-modal
+      v-model:show="showEdit"
+      preset="card"
+      title="用户权限"
+      style="width: 480px"
+      data-testid="user-edit-modal"
+      :mask-closable="!saving"
+      :close-on-esc="!saving"
+      :closable="!saving"
+    >
       <n-space vertical :size="12">
+        <n-alert v-if="modalError" type="error" :bordered="false" data-testid="user-edit-error">
+          {{ modalError }}
+        </n-alert>
         <div class="dim" v-if="selected">{{ selected.username }}</div>
         <n-select v-model:value="editForm.role" :options="roleOptions" />
         <n-select v-model:value="editForm.status" :options="statusOptions" />
@@ -313,33 +349,56 @@ onMounted(refresh);
           <span>允许启动绑定实盘账号的实例</span>
         </n-space>
         <n-space justify="end">
-          <n-button @click="showEdit = false">取消</n-button>
+          <n-button data-testid="user-edit-cancel" :disabled="saving" @click="showEdit = false">取消</n-button>
           <n-button type="primary" :loading="saving" data-testid="user-edit-save" @click="saveEdit">保存</n-button>
         </n-space>
       </n-space>
     </n-modal>
 
-    <n-modal v-model:show="showQuota" preset="card" title="配额设置" style="width: 520px">
+    <n-modal
+      v-model:show="showQuota"
+      preset="card"
+      title="配额设置"
+      style="width: 520px"
+      data-testid="user-quota-modal"
+      :mask-closable="!saving"
+      :close-on-esc="!saving"
+      :closable="!saving"
+    >
       <n-space vertical :size="12">
-        <div class="dim" v-if="selected">{{ selected.username }}</div>
+        <n-alert v-if="modalError" type="error" :bordered="false" data-testid="user-quota-error">
+          {{ modalError }}
+        </n-alert>
         <div v-for="[field, label] in quotaFields" :key="field" class="quota-row">
           <span>{{ label }}</span>
           <n-input-number v-model:value="quotaForm[field]" :min="0" :max="100000" style="width: 180px" />
         </div>
         <n-space justify="end">
-          <n-button @click="showQuota = false">取消</n-button>
+          <n-button data-testid="user-quota-cancel" :disabled="saving" @click="showQuota = false">取消</n-button>
           <n-button type="primary" :loading="saving" data-testid="user-quota-save" @click="saveQuota">保存</n-button>
         </n-space>
       </n-space>
     </n-modal>
 
-    <n-modal v-model:show="showPassword" preset="card" title="重置密码" style="width: 420px">
+    <n-modal
+      v-model:show="showPassword"
+      preset="card"
+      title="重置密码"
+      style="width: 420px"
+      data-testid="user-password-modal"
+      :mask-closable="!saving"
+      :close-on-esc="!saving"
+      :closable="!saving"
+    >
       <n-space vertical :size="12">
+        <n-alert v-if="modalError" type="error" :bordered="false" data-testid="user-password-error">
+          {{ modalError }}
+        </n-alert>
         <div class="dim" v-if="passwordUser">{{ passwordUser.username }}</div>
         <n-input v-model:value="passwordForm.password" type="password" show-password-on="click" placeholder="新密码（至少 8 位）" />
         <n-input v-model:value="passwordForm.confirm" type="password" show-password-on="click" placeholder="确认新密码" />
         <n-space justify="end">
-          <n-button @click="showPassword = false">取消</n-button>
+          <n-button data-testid="user-password-cancel" :disabled="saving" @click="showPassword = false">取消</n-button>
           <n-button type="primary" :loading="saving" data-testid="user-password-save" @click="savePassword">重置</n-button>
         </n-space>
       </n-space>

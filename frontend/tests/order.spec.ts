@@ -10,6 +10,7 @@ import {
   fmtPct,
   resolveOpponentPrice,
   topOfBook,
+  trendTone,
   validateOrder,
 } from "../src/lib/order";
 import { boll, ema, kdj, last, macd, rsi, sma } from "../src/lib/indicators";
@@ -26,6 +27,23 @@ const QUOTE: QuoteSnapshot = {
   asks: [["3081", "20"]],
   live: true,
 };
+
+describe("trendTone 分时涨跌色（F-44）", () => {
+  it("高于昨收 → up；低于昨收 → down", () => {
+    expect(trendTone(3001, 3000)).toBe("up");
+    expect(trendTone(2999, 3000)).toBe("down");
+  });
+
+  it("平盘 → flat（不得判红）", () => {
+    expect(trendTone(3000, 3000)).toBe("flat");
+  });
+
+  it("昨收缺失/非法 → flat（不得猜方向）", () => {
+    expect(trendTone(3000, null)).toBe("flat");
+    expect(trendTone(3000, undefined)).toBe("flat");
+    expect(trendTone(null, 3000)).toBe("flat");
+  });
+});
 
 describe("order 价型解析", () => {
   it("topOfBook 取买卖一", () => {

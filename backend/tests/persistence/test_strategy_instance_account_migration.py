@@ -195,6 +195,9 @@ async def test_upgrade_adds_binding_columns_and_constraints(alembic_env: str) ->
 
 async def test_downgrade_fail_closed_when_instances_are_bound(alembic_env: str) -> None:
     url = alembic_env
+    # 只验证 b016 自身的 fail-closed：先把更新的迁移回滚掉，否则 alembic
+    # 会从新 head 开始降级，失败后 alembic_version 不再停留在 b016。
+    _alembic("downgrade", B016_REVISION, url=url)
     await _seed_bound_instance(url)
 
     failed = _alembic("downgrade", B015_REVISION, url=url, check=False)

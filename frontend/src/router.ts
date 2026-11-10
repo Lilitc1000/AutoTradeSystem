@@ -18,6 +18,8 @@ const routes = [
   { path: "/protective-orders", name: "protective-orders", component: () => import("./views/ProtectiveOrdersView.vue") },
   { path: "/users", name: "users", component: () => import("./views/UsersView.vue") },
   { path: "/password", name: "password", component: () => import("./views/PasswordView.vue") },
+  // S-12：未知路径在外壳内渲染 404，不留空白页（必须放在最后）。
+  { path: "/:pathMatch(.*)*", name: "not-found", component: () => import("./views/NotFoundView.vue") },
 ];
 
 export const router = createRouter({

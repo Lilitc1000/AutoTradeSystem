@@ -6,10 +6,14 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 from futures_trading.trading.application.projections import (
+    PNL_SOURCE_FIFO,
+    PNL_SOURCE_NOT_APPLICABLE,
+    PNL_SOURCE_UNKNOWN,
     closeable_quantity,
     estimate_account,
     project_trades,
     split_close_plans,
+    trade_pnl,
     trading_day_start,
 )
 
@@ -341,3 +345,80 @@ class TestCrossDayReplay:
                   for direction, offset, qty, price, ts, contract in rows]
         projection = project_trades(trades, now=now)
         assert projection.positions == ()
+
+
+class TestTradePnl:
+    """C06b：单笔成交盈亏（账号 FIFO 今昨配对；不可靠即未知，不猜 0）。"""
+
+    @staticmethod
+    def _fill(
+        trade_pk: int,
+        direction: str,
+        offset: str,
+        quantity: str,
+        price: str,
+        ts: str,
+    ) -> dict[str, object]:
+        data = _trade(direction, offset, quantity, price, ts)
+        data["id"] = trade_pk
+        return data
+
+    def test_open_trade_is_not_applicable(self) -> None:
+        now = datetime(2026, 10, 21, 6, 0, tzinfo=UTC)
+        result = trade_pnl(
+            [self._fill(1, "LONG", "OPEN", "2", "3000", "2026-10-21T01:30:00+00:00")],
+            1,
+            now=now,
+        )
+        assert result.source == PNL_SOURCE_NOT_APPLICABLE
+        assert result.pnl is None
+
+    def test_close_long_profit_uses_fifo_cost(self) -> None:
+        now = datetime(2026, 10, 21, 6, 0, tzinfo=UTC)
+        trades = [
+            self._fill(1, "LONG", "OPEN", "2", "3000", "2026-10-21T01:30:00+00:00"),
+            self._fill(2, "SHORT", "CLOSE", "1", "3010", "2026-10-21T02:00:00+00:00"),
+        ]
+        result = trade_pnl(trades, 2, now=now)
+        assert result.source == PNL_SOURCE_FIFO
+        assert result.pnl == Decimal("10")
+
+    def test_close_short_profit_uses_fifo_cost(self) -> None:
+        now = datetime(2026, 10, 21, 6, 0, tzinfo=UTC)
+        trades = [
+            self._fill(1, "SHORT", "OPEN", "2", "3000", "2026-10-21T01:30:00+00:00"),
+            self._fill(2, "LONG", "CLOSE", "1", "2980", "2026-10-21T02:00:00+00:00"),
+        ]
+        result = trade_pnl(trades, 2, now=now)
+        assert result.source == PNL_SOURCE_FIFO
+        assert result.pnl == Decimal("20")
+
+    def test_close_today_without_today_bucket_is_unknown(self) -> None:
+        """昨仓不可当作今仓配对：CLOSE_TODAY 无今仓 → 未知，不硬算。"""
+        now = datetime(2026, 10, 21, 6, 0, tzinfo=UTC)
+        trades = [
+            self._fill(1, "LONG", "OPEN", "1", "3000", "2026-10-20T01:00:00+00:00"),
+            self._fill(2, "SHORT", "CLOSE_TODAY", "1", "3050", "2026-10-21T02:00:00+00:00"),
+        ]
+        result = trade_pnl(trades, 2, now=now)
+        assert result.source == PNL_SOURCE_UNKNOWN
+        assert result.pnl is None
+
+    def test_close_more_than_held_is_unknown(self) -> None:
+        now = datetime(2026, 10, 21, 6, 0, tzinfo=UTC)
+        trades = [
+            self._fill(1, "LONG", "OPEN", "1", "3000", "2026-10-21T01:30:00+00:00"),
+            self._fill(2, "SHORT", "CLOSE", "2", "3050", "2026-10-21T02:00:00+00:00"),
+        ]
+        result = trade_pnl(trades, 2, now=now)
+        assert result.source == PNL_SOURCE_UNKNOWN
+        assert result.pnl is None
+
+    def test_unknown_target_is_unknown(self) -> None:
+        now = datetime(2026, 10, 21, 6, 0, tzinfo=UTC)
+        trades = [
+            self._fill(1, "LONG", "OPEN", "1", "3000", "2026-10-21T01:30:00+00:00"),
+        ]
+        result = trade_pnl(trades, 99, now=now)
+        assert result.source == PNL_SOURCE_UNKNOWN
+        assert result.pnl is None

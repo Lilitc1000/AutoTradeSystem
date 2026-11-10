@@ -23,6 +23,7 @@ class FakeBus:
     def __init__(self, events: list[str] | None = None) -> None:
         self.published: list[dict[str, object]] = []
         self.outcomes: list[dict[str, object]] = []
+        self.scoped: list[tuple[str, dict[str, object]]] = []
         self.events = events if events is not None else []
 
     async def publish_order_command(self, payload: dict[str, object]) -> None:
@@ -31,6 +32,16 @@ class FakeBus:
 
     async def publish_outcome(self, payload: dict[str, object]) -> None:
         self.outcomes.append(payload)
+
+    async def publish(self, channel: str, payload: dict[str, object]) -> None:
+        self.scoped.append((channel, payload))
+
+
+def _patch_account(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_ensure(*, instance_id, owner_id, runtime_account_id):  # noqa: ANN001, ARG001
+        return runtime_account_id
+
+    monkeypatch.setattr(strategy_core, "ensure_runtime_account", fake_ensure)
 
 
 def _patch_side_effects(monkeypatch: pytest.MonkeyPatch) -> tuple[list, list, list, list]:
@@ -596,3 +607,48 @@ async def test_pending_maintenance_loop_survives_failure(
 
     await supervisor._pending_maintenance_loop()
     assert calls == ["run", "run"]
+
+
+async def test_signal_outcome_carries_owner_and_dual_writes_scoped_channel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F-11：signal.outcome 补实例 owner_id，并双写 owner 作用域频道。"""
+    _patch_side_effects(monkeypatch)
+    _patch_account(monkeypatch)
+    bus = FakeBus()
+    sandbox = FakeSandbox(
+        [{"type": "event", "outcomes": [{"instance_id": "si-out", "status": "EXECUTED"}]}]
+    )
+    await strategy_core.StrategySupervisor()._consume_worker(
+        sandbox,
+        "si-out",
+        bus,
+        False,
+        owner_id=42,
+        runtime_account_id=101,
+    )
+    expected = {"instance_id": "si-out", "status": "EXECUTED", "owner_id": 42}
+    assert bus.outcomes == [expected]  # 全局频道保留给内部消费者
+    assert bus.scoped == [("signal.outcome.owner.42", expected)]
+
+
+async def test_signal_outcome_without_owner_only_publishes_global(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """历史实例 owner 为空：只发全局，不猜测归属、不发作域频道。"""
+    _patch_side_effects(monkeypatch)
+    _patch_account(monkeypatch)
+    bus = FakeBus()
+    sandbox = FakeSandbox(
+        [{"type": "event", "outcomes": [{"instance_id": "si-legacy", "status": "REJECTED"}]}]
+    )
+    await strategy_core.StrategySupervisor()._consume_worker(
+        sandbox,
+        "si-legacy",
+        bus,
+        False,
+        owner_id=None,
+        runtime_account_id=101,
+    )
+    assert bus.outcomes == [{"instance_id": "si-legacy", "status": "REJECTED"}]
+    assert bus.scoped == []

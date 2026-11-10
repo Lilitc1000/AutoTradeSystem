@@ -37,6 +37,10 @@ export interface QuoteSnapshot {
   ts: string;
   last: number | string;
   prev_close?: number | string | null;
+  /** 昨结算价（期货涨跌幅的法定基准；tq_stream 写入，CTP 侧可能缺失）。 */
+  pre_settlement?: number | string | null;
+  /** 昨收（CTP `PreClosePrice` / tq `pre_close`）。 */
+  pre_close?: number | string | null;
   change?: number | null;
   change_pct?: number | null;
   open?: number | string | null;

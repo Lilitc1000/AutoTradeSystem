@@ -26,6 +26,7 @@ import {
   type TrailingMode,
 } from "../api/protective_orders";
 import { useTradeAccountsStore } from "../stores/tradeAccounts";
+import { errorText } from "../lib/errors";
 
 const message = useMessage();
 const accounts = useTradeAccountsStore();
@@ -105,7 +106,8 @@ function formatTime(value: string | null): string {
 }
 
 function accountName(id: number): string {
-  return accounts.accounts.find((item) => item.id === id)?.name ?? `#${id}`;
+  // V18：不展示内部账号 ID；列表尚未加载时给可读兜底。
+  return accounts.accounts.find((item) => item.id === id)?.name ?? "未知账号";
 }
 
 function statusLabel(status: ProtectiveStatus): string {
@@ -331,7 +333,7 @@ onUnmounted(() => {
 
       <n-alert v-if="error" type="error" closable class="page-alert" data-testid="protective-error" @close="error = null">
         <div class="alert-row">
-          <span>{{ error }}</span>
+          <span>{{ errorText(error) }}</span>
           <n-button size="tiny" tertiary data-testid="protective-retry" @click="refresh">重试</n-button>
         </div>
       </n-alert>

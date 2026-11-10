@@ -10,8 +10,10 @@ import KLineChart from "../components/KLineChart.vue";
 import TimeShareChart from "../components/TimeShareChart.vue";
 import OrderBook from "../components/OrderBook.vue";
 import OrderPanel from "../components/OrderPanel.vue";
+import { errorText } from "../lib/errors";
 import { changeClass, fmt, fmtPct, normalizeContract } from "../lib/order";
-import type { TickPoint } from "../stores/market";
+import { buildIntraday } from "../lib/intraday";
+import { num } from "../lib/quote";
 import { currentTradingDay } from "../lib/trading_sessions";
 
 const route = useRoute();
@@ -36,103 +38,38 @@ const barsHint = ref<string | null>(null);
 const quote = computed(() => market.quotes[symbol.value] ?? null);
 const instrument = computed(() => market.instruments.find((i) => i.symbol === symbol.value) ?? null);
 const bars = computed(() => market.bars[`${symbol.value}@${interval.value}`] ?? []);
-/** 当日零点（分时图按定义只显示当日走势，不含往日数据）。 */
 /** 当前（或最近一个）交易日的起止——含夜盘（夜盘归属下一交易日）。 */
 const tradingDay = computed(() => currentTradingDay(symbol.value));
 
-/** 分时数据 + 其所属交易日 0 点（回退到往日时同步变化，供 x 轴定位）。
- * 交易日归属数据驱动：**交易日 = 有日盘的自然日**；夜盘 bar（21:00 后）归属
- * **下一个交易日**——周五晚夜盘 → 下周一，跨周末/节假日天然正确。
- * ⚠️ 勿用"自然日 +1/日历回退"：周五夜盘会被错归到周六、周一漏夜盘。
+/** 分时数据：历史 1m bars 填充到订阅前 + 实时 tick 接续（F-72）。
+ * ⚠️ 不能只画订阅后的 tick——夜盘 21:00 到页面打开前左侧会整段空白。
+ * 交易日/夜盘归属规则在 lib/intraday.ts，与后端 today_closes 同源。
  */
-const intraday = computed<{ points: TickPoint[]; dayStart: number }>(() => {
-  const { start, end } = tradingDay.value;
-  const target0 = currentTradingDay(symbol.value).base; // 当前交易日 0 点
-  // 实时 tick：取当前交易日区间内（订阅起积累的序列）
-  const rawTicks = (market.tickSeries[symbol.value] ?? []).filter((p) => p.ts >= start && p.ts <= end);
-  if (rawTicks.length > 0) {
-    // tick.volume 是快照的**当日累计成交量** → 差分为分钟量（量副图口径）；
-    // avg 优先用 tqsdk 官方当日均价（=累计成交额/累计量），缺失时用
-    // Σ(价×量)/Σ(量) 累计近似（分时均价线 = VWAP，开盘重置）
-    let prevCum: number | null = null;
-    let cumPV = 0;
-    let cumV = 0;
-    const points = rawTicks.map((t) => {
-      const cum = t.volume ?? 0;
-      const vol = prevCum !== null && cum >= prevCum ? cum - prevCum : 0;
-      prevCum = cum;
-      let avg: number | null;
-      if (t.avg !== null && t.avg !== undefined) {
-        avg = t.avg;
-      } else {
-        cumPV += t.price * vol;
-        cumV += vol;
-        avg = cumV > 0 ? cumPV / cumV : null;
-      }
-      return { ...t, volume: vol, avg };
-    });
-    return { points, dayStart: target0 };
-  }
-  const all = [...(market.bars[`${symbol.value}@1m`] ?? []), ...(market.bars[`${symbol.value}@5m`] ?? [])];
-  if (all.length === 0) return { points: [], dayStart: target0 };
-  // 交易日集合 = 有日盘的自然日 ∪ **夜盘归属日**（夜盘归下一个交易日；若新交易日
-  // 刚开夜盘还没有日盘，则 date+1——否则夜盘进行中时今日数据被整段忽略）
-  const midn = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  const dayDates = [
-    ...new Set(
-      all
-        .filter((b) => {
-          const h = new Date(b.ts).getHours();
-          return h >= 3 && h < 21;
-        })
-        .map((b) => midn(new Date(b.ts))),
-    ),
-  ].sort((a, b) => a - b);
-  if (dayDates.length === 0) return { points: [], dayStart: target0 };
-  /** 夜盘 bar 的自然日 → 所属交易日 0 点 */
-  const nightTd = (date: number): number => dayDates.find((x) => x > date) ?? date + 86_400_000;
-  const tdSet = new Set<number>(dayDates);
-  for (const b of all) {
-    const d = new Date(b.ts);
-    if (d.getHours() >= 21) tdSet.add(nightTd(midn(d)));
-  }
-  const tdays = [...tdSet].sort((a, b) => a - b);
-  /** bar 时间戳 → 所属交易日 0 点 */
-  const tdOf = (t: number): number | null => {
-    const d = new Date(t);
-    const date = midn(d);
-    const h = d.getHours();
-    if (h >= 21) return nightTd(date); // 夜盘 → 下一个交易日
-    if (h < 3) return dayDates.find((x) => x >= date) ?? null; // 凌晨延续夜盘 → 当日
-    return dayDates.includes(date) ? date : null;
+const intraday = computed(() =>
+  buildIntraday({
+    symbol: symbol.value,
+    bars1m: market.bars[`${symbol.value}@1m`] ?? [],
+    bars5m: market.bars[`${symbol.value}@5m`] ?? [],
+    ticks: market.tickSeries[symbol.value] ?? [],
+  }),
+);
+
+/** 最高/最低：实时快照优先；快照 high/low 缺失（tq_stream 字段名问题，F-71）
+ * 时回退当前交易日分时序列（1m bars + 订阅后 tick）的极值——真实数据，不补假值。
+ * 往日序列不参与（休市回退到上一交易日时不能冒充今日高低）。
+ */
+const dayExtremes = computed<{ high: number | null; low: number | null }>(() => {
+  const quoteHigh = num(quote.value?.high);
+  const quoteLow = num(quote.value?.low);
+  const highOk = quoteHigh !== null && quoteHigh > 0;
+  const lowOk = quoteLow !== null && quoteLow > 0;
+  if (highOk && lowOk) return { high: quoteHigh, low: quoteLow };
+  const series = intraday.value;
+  const prices = series.dayStart === tradingDay.value.base ? series.points.map((p) => p.price) : [];
+  return {
+    high: highOk ? quoteHigh : prices.length > 0 ? Math.max(...prices) : null,
+    low: lowOk ? quoteLow : prices.length > 0 ? Math.min(...prices) : null,
   };
-  // 目标交易日：优先当前时刻所属交易日（currentTradingDay 已处理 20 点后算次日），
-  // 无数据（休市/尚未开始）时回落到最近一个更早的交易日
-  let target: number = target0;
-  if (!tdays.includes(target)) {
-    const earlier = tdays.filter((d) => d <= target0);
-    if (earlier.length === 0) return { points: [], dayStart: target0 };
-    target = earlier[earlier.length - 1];
-  }
-  const picked = all
-    .filter((b) => tdOf(new Date(b.ts).getTime()) === target)
-    .sort((a, b) => new Date(a.ts).getTime() - new Date(b.ts).getTime());
-  // 分时均价线（VWAP）= 当日累计成交额 ÷ 累计成交量；分钟数据无成交额，
-  // 用 Σ(close×vol)/Σ(vol) 累计近似（每日开盘重置）
-  let cumPV = 0;
-  let cumV = 0;
-  const points = picked.map((b) => {
-    const vol = Number(b.volume) || 0;
-    cumPV += Number(b.close) * vol;
-    cumV += vol;
-    return {
-      ts: new Date(b.ts).getTime(),
-      price: Number(b.close),
-      avg: cumV > 0 ? cumPV / cumV : null,
-      volume: vol,
-    };
-  });
-  return { points, dayStart: target };
 });
 const prevClose = computed(() => {
   if (quote.value?.prev_close !== null && quote.value?.prev_close !== undefined && quote.value.prev_close !== "") {
@@ -146,6 +83,11 @@ const positions = computed(() => account.positions);
 const accountActive = computed(() => tradeAccounts.activeId !== null);
 const noActiveAccount = computed(() => tradeAccounts.loaded && tradeAccounts.activeId === null);
 const accountError = computed(() => account.error);
+/** 用户关闭持仓错误提示后保持关闭；再次失败（error 重新写入）时自动恢复显示。 */
+const accountErrorDismissed = ref(false);
+watch(accountError, (value) => {
+  if (value) accountErrorDismissed.value = false;
+});
 
 async function retryAccount() {
   await tradeAccounts.load();
@@ -224,8 +166,8 @@ onUnmounted(() => {
       </div>
       <div class="qh-stats num text-secondary">
         <span>今开 {{ fmt(quote?.open) }}</span>
-        <span>最高 {{ fmt(quote?.high) }}</span>
-        <span>最低 {{ fmt(quote?.low) }}</span>
+        <span>最高 {{ fmt(dayExtremes.high) }}</span>
+        <span>最低 {{ fmt(dayExtremes.low) }}</span>
         <span>昨收 {{ fmt(prevClose) }}</span>
         <span>成交量 {{ fmt(quote?.volume, 0) }}</span>
         <span>持仓 {{ fmt(quote?.open_interest, 0) }}</span>
@@ -239,9 +181,15 @@ onUnmounted(() => {
         <n-button size="tiny" type="primary" tertiary @click="$router.push('/accounts')">前往交易账号页</n-button>
       </div>
     </n-alert>
-    <n-alert v-else-if="accountError" type="error" data-testid="account-error">
+    <n-alert
+      v-else-if="accountError && !accountErrorDismissed"
+      type="error"
+      closable
+      data-testid="account-error"
+      @close="accountErrorDismissed = true"
+    >
       <div class="guide-row">
-        <span>持仓数据加载失败：{{ accountError }}</span>
+        <span>持仓数据加载失败：{{ errorText(accountError) }}</span>
         <n-button size="tiny" type="primary" tertiary data-testid="account-retry" @click="retryAccount">重试</n-button>
       </div>
     </n-alert>
@@ -272,6 +220,8 @@ onUnmounted(() => {
           :day-start="intraday.dayStart"
           :prev-close="prevClose"
           :symbol="symbol"
+          :bars-points="intraday.barsPoints"
+          :tick-points="intraday.tickPoints"
         />
         <template v-else>
           <KLineChart

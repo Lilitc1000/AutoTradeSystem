@@ -50,8 +50,12 @@ import {
   normalizeEnvironment,
   unknownEnvironmentHint,
 } from "../lib/accountEnvironment";
+import { accountUsage, myActiveAccountId, type AccountUsage } from "../lib/accountUsage";
+import { errorText } from "../lib/errors";
+import { useAccountStore } from "../stores/account";
 import { useAuthStore } from "../stores/auth";
 import { useTradeAccountsStore } from "../stores/tradeAccounts";
+import { useTradingStore } from "../stores/trading";
 
 /** 表单字段 → 中文名（422 校验错误翻译用） */
 const FIELD_LABELS: Record<string, string> = {
@@ -70,7 +74,7 @@ const FIELD_LABELS: Record<string, string> = {
 function friendlyError(e: unknown): string {
   const m = e instanceof Error ? e.message : String(e);
   const m422 = m.match(/422: (.+)$/s);
-  if (!m422) return m;
+  if (!m422) return errorText(e);
   try {
     const detail = JSON.parse(m422[1]).detail as Array<{ loc: string[]; msg: string; type: string }>;
     return detail
@@ -98,13 +102,43 @@ const editingId = ref<number | null>(null);
 /** 编辑前的声明环境：决定是否允许改回“未设置”（后端 patch 的 null 表示不修改）。 */
 const editingEnvironment = ref<AccountEnvironment>("UNKNOWN");
 const store = useTradeAccountsStore();
+const accountStore = useAccountStore();
+const tradingStore = useTradingStore();
 const auth = useAuthStore();
 const message = useMessage();
 const isAdmin = computed(() => auth.user?.role === "admin");
 
-/** SimNow 仿真前置仅交易时段可用；7x24 前置可随时测试。 */
-function isSimulationFront(front: string): boolean {
-  return front.includes(":30001") || front.includes(":30011");
+/** 当前登录用户 id（/me）；缺失时归属未知，不得把 is_active 当“使用中”。 */
+const myId = computed(() => auth.user?.id ?? null);
+/** 归属未知且列表非空：提示刷新，避免误认他人账号为当前使用中。 */
+const ownerUnknown = computed(() => myId.value === null && accounts.value.length > 0);
+/** 我的唯一激活账号：只有它显示“使用中”，他人 active 显示“其他用户使用中”。 */
+const myActiveId = computed(() => myActiveAccountId(accounts.value, myId.value));
+
+function usageOf(row: TradeAccountView): AccountUsage {
+  return accountUsage(row, myId.value, myActiveId.value);
+}
+
+function usageLabel(row: TradeAccountView): string {
+  const usage = usageOf(row);
+  if (usage === "active") return "使用中";
+  if (usage === "other") return "其他用户使用中";
+  if (usage === "unknown") return "归属未知，请刷新";
+  return "未激活";
+}
+
+function usageTagType(row: TradeAccountView): "success" | "info" | "warning" | "default" {
+  const usage = usageOf(row);
+  if (usage === "active") return "success";
+  if (usage === "other") return "info";
+  if (usage === "unknown") return "warning";
+  return "default";
+}
+
+/** /me 失败/超时后重试身份，成功后再刷新账号列表。 */
+async function retryIdentity(): Promise<void> {
+  await auth.retryMe();
+  if (typeof auth.user?.id === "number") await refresh();
 }
 
 function formatTestAt(value: string | null): string {
@@ -170,7 +204,7 @@ async function refresh() {
     accounts.value = (await accountsApi.list()).accounts;
     store.accounts = accounts.value; // 顶栏共享同一份
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
+    error.value = friendlyError(e);
   } finally {
     loading.value = false;
   }
@@ -351,7 +385,8 @@ const switchDataUnavailable = computed(
 const switchCurrentName = computed(() => {
   const id = preflight.value?.current_account_id ?? null;
   if (id === null) return "无激活账号";
-  return accounts.value.find((item) => item.id === id)?.name || `账号 #${id}`;
+  // V18：界面不暴露内部账号 ID；找不到名称时给可操作的兜底文案。
+  return accounts.value.find((item) => item.id === id)?.name || "未知账号（请刷新后重试）";
 });
 
 function resetSwitch() {
@@ -402,6 +437,9 @@ async function performSwitch(stopInstances: boolean) {
   switching.value = true;
   switchError.value = null;
   error.value = null;
+  // W3-02：切换瞬间清空旧账号数据并作废在途请求，SSE 由 store watch 换绑新作用域。
+  accountStore.reset();
+  tradingStore.reset();
   try {
     const result = await accountsApi.activate(target.id, { stop_instances: stopInstances });
     const stopped = result.stopped_instance_ids?.length ?? 0;
@@ -468,7 +506,22 @@ onMounted(refresh);
       data-testid="accounts-error"
       style="margin-bottom: 12px"
       @close="error = null"
-    />
+    >
+      <n-button size="tiny" tertiary data-testid="accounts-error-retry" @click="refresh">重试</n-button>
+    </n-alert>
+
+    <n-alert
+      v-if="ownerUnknown"
+      type="warning"
+      :show-icon="false"
+      data-testid="accounts-owner-unknown"
+      style="margin-bottom: 12px"
+    >
+      无法确认当前用户身份（/me 未返回 id），账号归属未知，暂不标记“使用中”。
+      <n-button text type="primary" size="small" data-testid="accounts-owner-retry" @click="retryIdentity">
+        重试
+      </n-button>
+    </n-alert>
 
     <n-card title="交易账号" style="margin-bottom: 16px">
       <template #header-extra>
@@ -489,8 +542,12 @@ onMounted(refresh);
           <n-space justify="space-between" align="center">
             <n-space vertical size="small">
               <n-space align="center">
-                <n-tag :type="row.is_active ? 'success' : 'default'" size="small">
-                  {{ row.is_active ? "使用中" : "未激活" }}
+                <n-tag
+                  :type="usageTagType(row)"
+                  size="small"
+                  :data-testid="`account-usage-${usageOf(row)}`"
+                >
+                  {{ usageLabel(row) }}
                 </n-tag>
                 <n-tag
                   size="small"
@@ -500,7 +557,6 @@ onMounted(refresh);
                   {{ environmentLabel(row.environment) }}
                 </n-tag>
                 <b>{{ row.name }}</b>
-                <span class="dim">{{ row.broker_id }} / {{ row.user_id }}</span>
               </n-space>
               <span class="dim" data-testid="account-env-effective">{{ effectiveText(row) }}</span>
               <n-alert
@@ -523,10 +579,6 @@ onMounted(refresh);
               >
                 {{ environmentWarningText(row.environment_warning) }}
               </n-alert>
-              <span class="dim">
-                {{ row.trade_front }}
-                <span v-if="isSimulationFront(row.trade_front)"> · 仿真前置（仅交易时段，不代表账号环境）</span>
-              </span>
               <n-space align="center" v-if="row.last_test_ok !== null">
                 <n-tag :type="row.last_test_ok ? 'success' : 'error'" size="small">
                   {{ row.last_test_ok ? "上次测试通过" : "上次测试失败" }}
@@ -547,7 +599,7 @@ onMounted(refresh);
                 连接测试
               </n-button>
               <n-button
-                v-if="!row.is_active"
+                v-if="usageOf(row) === 'inactive'"
                 size="small"
                 type="primary"
                 ghost

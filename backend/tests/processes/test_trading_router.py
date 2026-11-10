@@ -188,13 +188,13 @@ class TestStreamRouter:
         from fastapi import HTTPException
 
         with pytest.raises(HTTPException, match="不允许订阅"):
-            await stream_module.stream(channels="internal.secret")
+            await stream_module.stream(user=_admin(), channels="internal.secret")
 
     async def test_rejects_empty_channels(self) -> None:
         from fastapi import HTTPException
 
         with pytest.raises(HTTPException, match="不能为空"):
-            await stream_module.stream(channels="  ,  ")
+            await stream_module.stream(user=_admin(), channels="  ,  ")
 
     async def test_forwards_redis_message(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """SSE 生成器把 Redis 消息转为 data: JSON 行。"""
@@ -213,7 +213,7 @@ class TestStreamRouter:
                     self._sent = True
                     return {
                         "type": "message",
-                        "channel": f"{settings.redis_key_prefix}:signal.outcome",
+                        "channel": f"{settings.redis_key_prefix}:md.tick.rb",
                         "data": '{"status": "EXECUTED"}',
                     }
                 await asyncio.sleep(0.01)
@@ -222,18 +222,27 @@ class TestStreamRouter:
             async def unsubscribe(self) -> None:
                 return None
 
+            async def aclose(self) -> None:
+                return None
+
         class _FakeRedis:
             def pubsub(self) -> _FakePubsub:
                 return _FakePubsub()
 
+            async def ping(self) -> bool:
+                return True
+
             async def close(self) -> None:
                 return None
 
+            async def aclose(self) -> None:
+                return None
+
         monkeypatch.setattr(stream_module.redis, "from_url", lambda *_a, **_k: _FakeRedis())
-        response = await stream_module.stream(channels="signal.outcome,trade.fill")
+        response = await stream_module.stream(user=_admin(), channels="md.tick.rb")
         line = await response.body_iterator.__anext__()
         payload = json.loads(line.removeprefix("data: ").strip())
-        assert payload["channel"] == "signal.outcome"
+        assert payload["channel"] == "md.tick.rb"
         assert payload["payload"] == {"status": "EXECUTED"}
 
 
@@ -609,3 +618,309 @@ class TestSettlementImportContract:
             "ctp:701",
             "legacy-manual",
         }
+
+
+class TestOpenOrderFilter:
+    """W12-B1-C03：open=true 只返回活动未满量订单；open+status → 422。"""
+
+    async def _seed(self, db: Database) -> None:
+        rows = [
+            ("o-open-pending", "PENDING", "3", "0"),
+            ("o-open-submitted", "SUBMITTED", "2", "1"),
+            ("o-open-partial-full", "PARTIAL", "3", "3"),
+            ("o-filled", "FILLED", "3", "3"),
+            ("o-cancelled", "CANCELLED", "1", "0"),
+        ]
+        async with db.session() as session:
+            for index, (order_id, status, quantity, filled) in enumerate(rows):
+                session.add(
+                    models.Order(
+                        order_id=order_id,
+                        idempotency_key=f"open-k-{index}",
+                        instance_id="i1",
+                        contract="rb2701",
+                        symbol="rb",
+                        direction="LONG",
+                        offset="OPEN",
+                        quantity=Decimal(quantity),
+                        price_type="LIMIT",
+                        limit_price=Decimal("3000"),
+                        status=status,
+                        filled_quantity=Decimal(filled),
+                    )
+                )
+
+    async def test_open_returns_only_active_unfilled(
+        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await self._seed(trading_db)
+        monkeypatch.setattr(trading_module, "database", trading_db)
+        result = await trading_module.list_orders(
+            _admin(), status=None, open=True, instance_id=None, account_id=None, limit=100
+        )
+        assert {order["order_id"] for order in result["orders"]} == {
+            "o-open-pending",
+            "o-open-submitted",
+        }
+        # 响应结构不变（orders/account_id/aggregate）
+        assert set(result) == {"orders", "account_id", "aggregate"}
+
+    async def test_open_with_status_conflict_is_422(
+        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from fastapi import HTTPException
+
+        monkeypatch.setattr(trading_module, "database", trading_db)
+        with pytest.raises(HTTPException) as exc:
+            await trading_module.list_orders(
+                _admin(), status="PENDING", open=True, instance_id=None, limit=100
+            )
+        assert exc.value.status_code == 422
+        assert exc.value.detail["code"] == "ORDER_FILTER_CONFLICT"
+
+    async def test_open_rejects_other_users_account_as_404(
+        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from fastapi import HTTPException
+
+        async with trading_db.session() as session:
+            for user_id in (111, 112):
+                session.add(
+                    models.WebUser(
+                        id=user_id,
+                        username=f"u-{user_id}",
+                        password_hash="x",
+                        role="user",
+                    )
+                )
+            await session.flush()
+            for account_id in (311, 312):
+                session.add(
+                    models.TradeAccount(
+                        id=account_id,
+                        owner_id=111 if account_id == 311 else 112,
+                        name=f"open-acct-{account_id}",
+                        broker_id="9999",
+                        user_id=f"u-{account_id}",
+                        encrypted_password="x",
+                        md_front="tcp://md",
+                        trade_front="tcp://td",
+                    )
+                )
+        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(account_service_module, "database", trading_db)
+        user_a = models.WebUser(id=111, username="u-111", password_hash="x", role="user")
+        with pytest.raises(HTTPException) as exc:
+            await trading_module.list_orders(
+                user_a, status=None, open=True, instance_id=None, account_id=312, limit=100
+            )
+        assert exc.value.status_code == 404
+
+
+class TestTradeDetail:
+    """W12-B1-C06b：单笔成交详情（DB 主键定位，owner/admin 鉴权）。"""
+
+    async def _seed(self, db: Database) -> dict[str, int]:
+        fill_ts = trading_day_start(datetime.now(UTC)) + timedelta(hours=1)
+        async with db.session() as session:
+            for user_id in (111, 112):
+                session.add(
+                    models.WebUser(
+                        id=user_id,
+                        username=f"detail-{user_id}",
+                        password_hash="x",
+                        role="user",
+                    )
+                )
+            await session.flush()
+            for account_id, owner_id in ((311, 111), (312, 112)):
+                session.add(
+                    models.TradeAccount(
+                        id=account_id,
+                        owner_id=owner_id,
+                        name=f"detail-acct-{account_id}",
+                        broker_id="9999",
+                        user_id=f"detail-user-{account_id}",
+                        encrypted_password="x",
+                        md_front="tcp://md",
+                        trade_front=f"tcp://td-{account_id}",
+                    )
+                )
+            await session.flush()
+
+            def _order(order_id: str, account_id: int, **overrides: object) -> models.Order:
+                values: dict[str, object] = {
+                    "order_id": order_id,
+                    "idempotency_key": f"detail-k-{order_id}",
+                    "account_id": account_id,
+                    "instance_id": "detail-i",
+                    "contract": "rb2701",
+                    "symbol": "rb",
+                    "direction": "LONG",
+                    "offset": "OPEN",
+                    "quantity": Decimal("2"),
+                    "price_type": "LIMIT",
+                    "limit_price": Decimal("3000"),
+                    "status": "FILLED",
+                    "filled_quantity": Decimal("2"),
+                    "avg_fill_price": Decimal("3000"),
+                }
+                values.update(overrides)
+                return models.Order(**values)
+
+            open_order = _order("d-open", 311)
+            close_order = _order(
+                "d-close",
+                311,
+                direction="SHORT",
+                offset="CLOSE",
+                quantity=Decimal("1"),
+                filled_quantity=Decimal("1"),
+            )
+            bare_order = _order(
+                "d-bare",
+                311,
+                contract="ag2701",
+                symbol="ag",
+                quantity=Decimal("1"),
+                filled_quantity=Decimal("1"),
+            )
+            other_order = _order("d-other", 312)
+            session.add_all([open_order, close_order, bare_order, other_order])
+            await session.flush()
+
+            trade_open = models.Trade(
+                order_pk=open_order.id,
+                account_id=311,
+                quantity=Decimal("2"),
+                price=Decimal("3000"),
+                trade_id="D-T1",
+                trade_date="20261021",
+                ts=fill_ts,
+            )
+            trade_close = models.Trade(
+                order_pk=close_order.id,
+                account_id=311,
+                quantity=Decimal("1"),
+                price=Decimal("3010"),
+                trade_id="D-T2",
+                trade_date="20261021",
+                ts=fill_ts + timedelta(hours=1),
+            )
+            trade_bare = models.Trade(
+                order_pk=bare_order.id,
+                account_id=311,
+                quantity=Decimal("1"),
+                price=Decimal("5000"),
+                ts=fill_ts,
+            )
+            trade_other = models.Trade(
+                order_pk=other_order.id,
+                account_id=312,
+                quantity=Decimal("2"),
+                price=Decimal("3000"),
+                trade_id="D-T9",
+                trade_date="20261021",
+                ts=fill_ts,
+            )
+            session.add_all([trade_open, trade_close, trade_bare, trade_other])
+            await session.flush()
+            return {
+                "open": int(trade_open.id),
+                "close": int(trade_close.id),
+                "bare": int(trade_bare.id),
+                "other": int(trade_other.id),
+            }
+
+    async def test_close_trade_reports_fifo_pnl_and_fields(
+        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ids = await self._seed(trading_db)
+        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(account_service_module, "database", trading_db)
+        user_a = models.WebUser(
+            id=111, username="detail-111", password_hash="x", role="user"
+        )
+        detail = await trading_module.get_trade_detail(ids["close"], user_a)
+        assert detail["id"] == ids["close"]
+        assert detail["account_id"] == 311
+        assert detail["order_id"] == "d-close"
+        assert detail["instance_id"] == "detail-i"
+        assert detail["symbol"] == "rb"
+        assert detail["contract"] == "rb2701"
+        assert detail["direction"] == "SHORT"
+        assert detail["offset"] == "CLOSE"
+        assert detail["quantity"] == "1"
+        assert detail["price"] == "3010"
+        assert detail["trade_id"] == "D-T2"
+        assert detail["trade_date"] == "20261021"
+        # 开仓 2@3000 → 平 1@3010：FIFO 盈亏 = 10（与 project_trades 同口径）
+        assert detail["pnl"] == "10"
+        assert detail["pnl_source"] == "fifo"
+        assert "pnl" not in detail["unknown_fields"]
+        # W2-07：逐笔手续费不可得（落 0）→ null + unknown_fields
+        assert detail["commission"] is None
+        assert "commission" in detail["unknown_fields"]
+
+    async def test_open_trade_pnl_is_not_applicable(
+        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ids = await self._seed(trading_db)
+        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(account_service_module, "database", trading_db)
+        user_a = models.WebUser(
+            id=111, username="detail-111", password_hash="x", role="user"
+        )
+        detail = await trading_module.get_trade_detail(ids["open"], user_a)
+        assert detail["pnl"] is None
+        assert detail["pnl_source"] == "not_applicable"
+        assert "pnl" not in detail["unknown_fields"]
+
+    async def test_missing_trade_id_and_date_land_in_unknown_fields(
+        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ids = await self._seed(trading_db)
+        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(account_service_module, "database", trading_db)
+        user_a = models.WebUser(
+            id=111, username="detail-111", password_hash="x", role="user"
+        )
+        detail = await trading_module.get_trade_detail(ids["bare"], user_a)
+        assert detail["trade_id"] is None
+        assert detail["trade_date"] is None
+        assert {"trade_id", "trade_date", "commission"} <= set(detail["unknown_fields"])
+
+    async def test_other_users_trade_is_404(
+        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from fastapi import HTTPException
+
+        ids = await self._seed(trading_db)
+        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(account_service_module, "database", trading_db)
+        user_a = models.WebUser(
+            id=111, username="detail-111", password_hash="x", role="user"
+        )
+        with pytest.raises(HTTPException) as exc:
+            await trading_module.get_trade_detail(ids["other"], user_a)
+        assert exc.value.status_code == 404
+        assert exc.value.detail["code"] == "TRADE_NOT_FOUND"
+
+    async def test_missing_trade_is_404(
+        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from fastapi import HTTPException
+
+        monkeypatch.setattr(trading_module, "database", trading_db)
+        with pytest.raises(HTTPException) as exc:
+            await trading_module.get_trade_detail(999999, _admin())
+        assert exc.value.status_code == 404
+
+    async def test_admin_can_read_other_users_trade(
+        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ids = await self._seed(trading_db)
+        monkeypatch.setattr(trading_module, "database", trading_db)
+        detail = await trading_module.get_trade_detail(ids["other"], _admin())
+        assert detail["account_id"] == 312
+        assert detail["order_id"] == "d-other"

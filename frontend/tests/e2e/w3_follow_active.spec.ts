@@ -39,7 +39,7 @@ test.describe("W3-06 保护单跟随激活账号", () => {
     await expect(page.getByTestId("protective-row").filter({ hasText: "rb2701" })).toBeVisible();
     await expect(page.getByTestId("protective-row").filter({ hasText: "hc2701" })).toHaveCount(0);
 
-    await switchViaTopBar(page, b!.name, b!.user_id);
+    await switchViaTopBar(page, b!.name);
     await expect(page.getByTestId("protective-row").filter({ hasText: "hc2701" })).toBeVisible();
     await expect(page.getByTestId("protective-row").filter({ hasText: "rb2701" })).toHaveCount(0);
 
@@ -51,7 +51,7 @@ test.describe("W3-06 保护单跟随激活账号", () => {
     await page.getByRole("button", { name: "创建" }).click();
     await expect(page.getByTestId("protective-row").filter({ hasText: "i2701" })).toBeVisible();
 
-    await switchViaTopBar(page, a!.name, a!.user_id);
+    await switchViaTopBar(page, a!.name);
     await expect(page.getByTestId("protective-row").filter({ hasText: "rb2701" })).toBeVisible();
     await expect(page.getByTestId("protective-row").filter({ hasText: "i2701" })).toHaveCount(0);
   });
@@ -90,7 +90,7 @@ test.describe("W3-07 结算跟随激活账号", () => {
     await expect(page.getByTestId("settlement-row").filter({ hasText: b!.name })).toHaveCount(0);
     await expect(page.getByText(`ctp:${a!.id}`)).toHaveCount(0);
 
-    await switchViaTopBar(page, b!.name, b!.user_id);
+    await switchViaTopBar(page, b!.name);
     await expect(page.getByTestId("settlement-row").filter({ hasText: b!.name })).toBeVisible();
     await expect(page.getByTestId("settlement-row").filter({ hasText: a!.name })).toHaveCount(0);
     await expect(page.getByText(`ctp:${b!.id}`)).toHaveCount(0);

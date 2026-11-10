@@ -654,7 +654,18 @@ class StrategySupervisor(ProcessBase):
                     ts,
                 )
             for outcome in message.get("outcomes") or []:
-                await bus.publish_outcome(dict(outcome))
+                outcome_payload = dict(outcome)
+                # F-11/W12-B1-C02：owner_id 只来自实例归属（父进程从 DB 加载），
+                # 沙箱 worker 无 DB 凭证、不能自行声明归属。全局频道保留给内部
+                # 消费者，同时双写 owner 作用域频道供 SSE 订阅；历史实例
+                # owner 为空时只发全局，不发作域频道。
+                if owner_id is not None:
+                    outcome_payload["owner_id"] = int(owner_id)
+                await bus.publish_outcome(outcome_payload)
+                if owner_id is not None:
+                    await bus.publish(
+                        f"signal.outcome.owner.{int(owner_id)}", outcome_payload
+                    )
             # F-82：缺 final / final 冲突等观测事件只在 worker 内收集，
             # 由父进程统一落 risk_events（沙箱无 DB 凭证）。
             for observation in message.get("observations") or []:

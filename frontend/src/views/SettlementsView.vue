@@ -17,6 +17,7 @@ import {
   useMessage,
 } from "naive-ui";
 import { settlementsApi, type SettlementRecord } from "../api/settlements";
+import { errorText } from "../lib/errors";
 import { useTradeAccountsStore } from "../stores/tradeAccounts";
 
 const message = useMessage();
@@ -184,7 +185,7 @@ onUnmounted(() => {
 
     <n-alert v-if="error" type="error" closable class="page-alert" data-testid="settlements-error" @close="error = null">
       <div class="alert-row">
-        <span>{{ error }}</span>
+        <span>{{ errorText(error) }}</span>
         <n-button size="tiny" tertiary data-testid="settlements-retry" @click="refresh">重试</n-button>
       </div>
     </n-alert>

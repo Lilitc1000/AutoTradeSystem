@@ -5,7 +5,9 @@ import { useRouter } from "vue-router";
 import { NInput, NSpin } from "naive-ui";
 import { useMarketStore } from "../stores/market";
 import Sparkline from "../components/Sparkline.vue";
+import type { InstrumentItem } from "../api/market";
 import { changeClass, fmt, fmtPct } from "../lib/order";
+import { quoteChangePct, quoteLast } from "../lib/quote";
 import { CATEGORY_ORDER, categoryOf, type Category } from "../lib/product_categories";
 
 const market = useMarketStore();
@@ -35,17 +37,39 @@ function _open(symbol: string) {
   void router.push(`/market/${symbol}`);
 }
 
+/** 列表盘中价格：优先实时快照（SSE tick + 5s 批量轮询），无快照才回退日线收盘（F-18）。
+ *  ⚠️ 实时价不能配日线涨幅：快照算不出涨幅时用昨收补算，仍算不出显示 `--`。
+ */
+function liveLast(item: InstrumentItem): number | null {
+  return quoteLast(market.quotes[item.symbol]) ?? item.last_close;
+}
+
+function livePct(item: InstrumentItem): number | null {
+  const quote = market.quotes[item.symbol];
+  if (!quote) return item.change_pct;
+  const pct = quoteChangePct(quote);
+  if (pct !== null) return pct;
+  const last = quoteLast(quote);
+  const base = item.prev_close;
+  if (last === null || base === null || base <= 0) return null;
+  return Math.round(((last - base) / base) * 10_000) / 100;
+}
+
 let _quotePoll: number | null = null;
 
 onMounted(() => {
-  if (market.instruments.length === 0) void market.loadInstruments();
   // 列表页实时轮询（5s）：SSE 只订阅当前品种，列表需轮询兜底；
   // 批量接口一次请求覆盖全部品种（读 Redis 快照，开销极小）。
   const poll = () => {
     const syms = market.instruments.map((i) => i.symbol);
     if (syms.length > 0) void market.loadQuotes(syms);
   };
-  poll();
+  if (market.instruments.length === 0) {
+    // 品种加载完立即拉一次快照，别让首屏空等 5s
+    void market.loadInstruments().then(poll);
+  } else {
+    poll();
+  }
   _quotePoll = window.setInterval(poll, 5000);
 });
 
@@ -76,9 +100,9 @@ onUnmounted(() => {
               <n-tag size="small" :bordered="false" type="info">{{ item.exchange }}</n-tag>
             </div>
             <div class="mc-symbol num text-tertiary">{{ item.symbol }}</div>
-            <div class="mc-price num" :class="changeClass(item.change_pct)">
-              {{ fmt(item.last_close) }}
-              <span class="mc-pct">{{ fmtPct(item.change_pct) }}</span>
+            <div class="mc-price num" :class="changeClass(livePct(item))">
+              {{ fmt(liveLast(item)) }}
+              <span class="mc-pct">{{ fmtPct(livePct(item)) }}</span>
             </div>
             <div class="mc-spark">
               <Sparkline
@@ -87,9 +111,9 @@ onUnmounted(() => {
                 :symbol="item.symbol"
                 :day-start="item.today_closes?.length && item.day_start ? new Date(item.day_start).getTime() : null"
                 :up="
-                  item.change_pct === null || Number(item.change_pct) === 0
+                  livePct(item) === null || livePct(item) === 0
                     ? null
-                    : Number(item.change_pct) > 0
+                    : Number(livePct(item)) > 0
                 "
               />
             </div>

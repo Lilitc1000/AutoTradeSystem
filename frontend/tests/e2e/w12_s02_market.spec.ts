@@ -1,0 +1,265 @@
+/** W12-A / S-02 定向 E2E：行情头部高低、五档列对齐、列表实时价、亮色主题、F-72 夜盘分时左侧。
+ *
+ *  只读行情，不做任何交易写操作；截图落到 backend/data/acceptance/20261110/w12-a-frontend/。
+ *  真实 tick 是否可用取决于当前交易时段：快照 `live=false` 时相关断言按 BLOCKED 跳过，
+ *  不把「无实时行情」误判为前端失败。
+ */
+import { expect, test, type Page } from "@playwright/test";
+import { login } from "./w3_helpers";
+
+const SYMBOL = process.env.S02_SYMBOL ?? "ag";
+const SHOT_DIR = "../backend/data/acceptance/20261110/w12-a-frontend";
+
+/** 1 档深度（SimNow 常态）：mock 单个 quote，避免真实 tick 把档位补回五档。 */
+const ONE_LEVEL_QUOTE = {
+  symbol: SYMBOL,
+  contract: `${SYMBOL}2702`,
+  ts: "2026-11-10T01:17:15",
+  last: "12666",
+  pre_settlement: "12610",
+  change_pct: 0.44,
+  open: "12700",
+  high: "12710",
+  low: "12600",
+  volume: "278235",
+  open_interest: "249137",
+  bids: [["12665", "8"]],
+  asks: [["12667", "23"]],
+  live: true,
+};
+
+/** 禁用 SSE：1 档深度用例只验证盘口颜色，真实 tick 会覆盖 mock 快照。 */
+async function disableSse(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    class SilentEventSource {
+      onopen: (() => void) | null = null;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: (() => void) | null = null;
+      readyState = 1;
+      close(): void {}
+    }
+    Object.defineProperty(window, "EventSource", {
+      configurable: true,
+      writable: true,
+      value: SilentEventSource,
+    });
+  });
+}
+
+function rgbOf(cssVar: string): string {
+  const hex = cssVar.trim().replace("#", "");
+  const full = hex.length === 3 ? hex.split("").map((c) => c + c).join("") : hex;
+  const r = parseInt(full.slice(0, 2), 16);
+  const g = parseInt(full.slice(2, 4), 16);
+  const b = parseInt(full.slice(4, 6), 16);
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
+async function shot(page: Page, name: string): Promise<void> {
+  // 主题切换有 0.18s 过渡、分时图渲染有 500ms 节流：截图前等一拍，避免拍到过渡中间态/空画布
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: `${SHOT_DIR}/${name}.png` });
+}
+
+async function liveQuote(page: Page): Promise<Record<string, unknown> | null> {
+  const resp = await page.request.get(`/api/market/quote?symbol=${SYMBOL}`);
+  if (!resp.ok()) return null;
+  return (await resp.json()) as Record<string, unknown>;
+}
+
+test.describe("S-02 一档深度盘口方向色", () => {
+  test("仅 1 档深度时买盘仍为买盘色（不按 nth-child/档位数量切色）", async ({ page }) => {
+    await disableSse(page);
+    await page.route("**/api/market/quote?symbol=*", (route) =>
+      route.fulfill({ json: ONE_LEVEL_QUOTE }),
+    );
+    await login(page);
+    await page.goto(`/market/${SYMBOL}`);
+    await expect(page.locator(".orderbook")).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator(".ob-row")).toHaveCount(2);
+    await expect(page.locator(".ob-row.ask-row")).toHaveCount(1);
+    await expect(page.locator(".ob-row.bid-row")).toHaveCount(1);
+
+    const colors = await page.evaluate(() => {
+      const root = getComputedStyle(document.documentElement);
+      const colorOf = (selector: string): string => {
+        const el = document.querySelector(selector);
+        return el ? getComputedStyle(el).color : "";
+      };
+      const bgOf = (selector: string): string => {
+        const el = document.querySelector(selector);
+        return el ? getComputedStyle(el).backgroundColor : "";
+      };
+      return {
+        up: root.getPropertyValue("--up"),
+        down: root.getPropertyValue("--down"),
+        ask: colorOf(".ask-row .ob-price"),
+        bid: colorOf(".bid-row .ob-price"),
+        askBar: bgOf(".ask-row .ob-bar"),
+        bidBar: bgOf(".bid-row .ob-bar"),
+      };
+    });
+    const up = rgbOf(colors.up);
+    const down = rgbOf(colors.down);
+    expect(colors.ask).toBe(down);
+    expect(colors.bid).toBe(up);
+    expect(colors.askBar).toContain(down.slice(4, -1));
+    expect(colors.bidBar).toContain(up.slice(4, -1));
+
+    await shot(page, "s02-orderbook-1level-dark");
+  });
+});
+
+test.describe("S-02 行情详情", () => {
+  test("最高/最低有值、五档中间价与档位行同列、价格与涨幅留空格", async ({ page }) => {
+    await login(page);
+    const quote = await liveQuote(page);
+    const live = quote?.live === true;
+
+    await page.goto(`/market/${SYMBOL}`);
+    await expect(page.locator(".chart-card")).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText("五档盘口")).toBeVisible();
+
+    if (live) {
+      // F-71：实时快照在时，最高/最低不得是 --（快照缺失字段要回退当日分时极值）
+      const stats = page.locator(".qh-stats");
+      await expect(stats).not.toContainText("最高 --", { timeout: 15_000 });
+      await expect(stats).not.toContainText("最低 --", { timeout: 15_000 });
+      if (quote?.last !== null && quote?.last !== undefined) {
+        // 实时价每 tick 变化，不能与请求瞬间的值比相等：断言「价格 + 非空涨幅」格式
+        // （同时覆盖「价格与涨幅之间留空格」与 tick 涨幅补算）
+        await expect(page.locator(".qh-price")).toHaveText(/^\d[\d,]*\.\d{2}\s+[+-]\d+\.\d{2}%$/);
+      }
+    }
+
+    // 五档：中间价行与档位行共用列宽（F-70）
+    const priceBox = await page.locator(".ob-row .ob-price").first().boundingBox();
+    const midPriceBox = await page.locator(".ob-last .ob-last-price").boundingBox();
+    const qtyBox = await page.locator(".ob-row .ob-qty").first().boundingBox();
+    const pctBox = await page.locator(".ob-last .ob-pct").boundingBox();
+    expect(priceBox).not.toBeNull();
+    expect(midPriceBox).not.toBeNull();
+    expect(qtyBox).not.toBeNull();
+    expect(pctBox).not.toBeNull();
+    // 价格列同起点
+    expect(Math.abs(midPriceBox!.x - priceBox!.x)).toBeLessThanOrEqual(1);
+    // 量/涨幅列同右边界
+    expect(Math.abs(pctBox!.x + pctBox!.width - (qtyBox!.x + qtyBox!.width))).toBeLessThanOrEqual(1);
+    // 价格与涨幅之间留空格（不粘连）
+    expect(pctBox!.x - (midPriceBox!.x + midPriceBox!.width)).toBeGreaterThanOrEqual(4);
+
+    if (live) {
+      const pct = await page.locator(".ob-last .ob-pct").innerText();
+      expect(pct).not.toBe("--");
+      expect(pct.trim()).toMatch(/%$/);
+    }
+
+    await shot(page, "s02-detail-dark");
+  });
+
+  test("列表盘中价格使用实时快照而非日线收盘（F-18）", async ({ page }) => {
+    await login(page);
+    const instrumentResp = await page.request.get("/api/market/instruments");
+    const instruments = instrumentResp.ok()
+      ? ((await instrumentResp.json()) as { instruments: { symbol: string; last_close: number | null }[] }).instruments
+      : [];
+    const dailyClose = instruments.find((item) => item.symbol === SYMBOL)?.last_close ?? null;
+
+    await page.goto("/market");
+    const search = page.getByPlaceholder("搜索品种代码或名称，如 rb / 螺纹钢");
+    await search.fill(SYMBOL);
+    await expect(page.locator(".market-card").first()).toBeVisible({ timeout: 15_000 });
+    const card = page.locator(".market-card").first();
+    await expect(card.locator(".mc-symbol")).toHaveText(SYMBOL);
+
+    // 列表轮询 5s：每次 poll 重新取当前快照，只要求同量级（盘中价格每 tick 会变，
+    // 不能与某一瞬间的快照比相等）。
+    let liveLast: number | null = null;
+    await expect
+      .poll(
+        async () => {
+          const resp = await page.request.get(`/api/market/quotes?symbols=${SYMBOL}`);
+          if (!resp.ok()) return false;
+          const body = (await resp.json()) as { quotes: Record<string, { last?: string }> };
+          const quote = body.quotes?.[SYMBOL];
+          if (!quote?.last) return false;
+          liveLast = Number(quote.last);
+          const text = await card.locator(".mc-price").innerText();
+          const shown = Number(text.replace(/,/g, "").split(/\s/)[0]);
+          if (!Number.isFinite(shown)) return false;
+          return Math.abs(shown - liveLast) <= Math.max(liveLast * 0.005, 1);
+        },
+        { timeout: 15_000, intervals: [500, 1000, 2000] },
+      )
+      .toBe(true);
+
+    test.skip(liveLast === null, "无实时快照（非交易时段）");
+    // 日线收盘与盘中实时价明显不同时，卡片必须展示实时价（F-18 回归点）
+    if (dailyClose !== null && Math.abs(liveLast! - dailyClose) > Math.abs(liveLast!) * 0.005) {
+      const text = await card.locator(".mc-price").innerText();
+      const shown = Number(text.replace(/,/g, "").split(/\s/)[0]);
+      expect(Math.abs(shown - dailyClose)).toBeGreaterThan(Math.abs(liveLast! - dailyClose) / 2);
+    }
+
+    await shot(page, "s02-market-list");
+  });
+});
+
+test.describe("S-02 F-72 夜盘分时左侧", () => {
+  test("历史 1m bars 填充订阅前时段，tick 接续且不混往日", async ({ page }) => {
+    await login(page);
+    await page.goto(`/market/${SYMBOL}`);
+    await expect(page.locator(".chart-card")).toBeVisible({ timeout: 15_000 });
+    await page.getByRole("button", { name: "分时" }).click();
+
+    const chart = page.getByTestId("timeshare-chart");
+    await expect(chart).toBeVisible();
+    // 至少要有历史 bars（左侧填充），不能只有订阅后的 tick
+    await expect.poll(async () => Number(await chart.getAttribute("data-bars-points")), { timeout: 20_000 }).toBeGreaterThan(0);
+    const barsPoints = Number(await chart.getAttribute("data-bars-points"));
+    // ag 夜盘 21:00 起每根 1m；夜盘 3 小时后应远多于几十根（证明左侧 21:00-订阅前被填充）
+    expect(barsPoints).toBeGreaterThan(60);
+
+    const firstTs = await chart.getAttribute("data-first-ts");
+    const lastTs = await chart.getAttribute("data-last-ts");
+    expect(firstTs).toBeTruthy();
+    expect(lastTs).toBeTruthy();
+    // 首点必须显著早于末点（不是订阅后的一小段）
+    expect(new Date(lastTs!).getTime() - new Date(firstTs!).getTime()).toBeGreaterThan(30 * 60_000);
+    // 夜盘品种：首点是 21:00 开盘（本地 TZ=Asia/Shanghai）
+    expect(new Date(firstTs!).getHours()).toBe(21);
+
+    const quote = await liveQuote(page);
+    if (quote?.live === true) {
+      // 实时 tick 存在时：points 必须由 bars + tick 共同构成
+      await expect.poll(async () => Number(await chart.getAttribute("data-tick-points")), { timeout: 20_000 }).toBeGreaterThan(0);
+      const points = Number(await chart.getAttribute("data-points"));
+      const ticks = Number(await chart.getAttribute("data-tick-points"));
+      expect(points).toBeGreaterThanOrEqual(barsPoints + ticks);
+    }
+
+    await page.waitForTimeout(800); // ECharts 渲染节流 500ms
+    await shot(page, "s02-timeshare-night-dark");
+  });
+});
+
+test.describe("S-02 亮色主题图表", () => {
+  test("K 线/分时坐标轴、网格、提示框随 data-theme 重绘", async ({ page }) => {
+    await login(page);
+    await page.goto(`/market/${SYMBOL}`);
+    await expect(page.locator(".chart-card")).toBeVisible({ timeout: 15_000 });
+    // K 线（默认模式）
+    await expect(page.locator(".kline-dom canvas").first()).toBeVisible();
+    await page.locator(".topbar").getByText("暗色", { exact: true }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    await shot(page, "s02-detail-light-kline");
+
+    await page.getByRole("button", { name: "分时" }).click();
+    await expect(page.getByTestId("timeshare-chart")).toBeVisible();
+    await shot(page, "s02-detail-light-timeshare");
+
+    // 切回暗色，保证后续用例/截图状态一致
+    await page.locator(".topbar").getByText("亮色", { exact: true }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  });
+});

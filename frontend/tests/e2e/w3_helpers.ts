@@ -19,12 +19,22 @@ export async function login(page: Page): Promise<void> {
 
 export interface AccountRow {
   id: number;
+  /** W12-A/S-11：交易上下文要求 owner_id === /me.id；mock 账号需注入。 */
+  owner_id?: number | null;
   name: string;
   broker_id: string;
   user_id: string;
   md_front: string;
   trade_front: string;
   is_active: boolean;
+}
+
+/** 读取真实 /me.id（page.request 不经过 page.route），用于给 mock 账号补 owner_id。 */
+async function fetchMyId(page: Page): Promise<number | null> {
+  const resp = await page.request.get("/api/auth/me");
+  if (!resp.ok()) return null;
+  const body = (await resp.json()) as { id?: number | null };
+  return typeof body.id === "number" ? body.id : null;
 }
 
 export async function listAccounts(page: Page): Promise<AccountRow[]> {
@@ -43,12 +53,12 @@ export function seedAccounts(accounts: AccountRow[]): {
   };
 }
 
-export async function switchViaTopBar(page: Page, name: string, userId: string): Promise<void> {
+export async function switchViaTopBar(page: Page, name: string): Promise<void> {
   await page.getByTestId("account-switcher").click();
-  const label = `${name}（${userId}）`;
+  // S-11：切换器只显示 name（不暴露资金账号）。
   const option = page
-    .getByRole("option", { name: label })
-    .or(page.locator(".n-base-select-option").filter({ hasText: label }));
+    .getByRole("option", { name })
+    .or(page.locator(".n-base-select-option").filter({ hasText: name }));
   await option.first().click();
 }
 
@@ -60,7 +70,8 @@ export async function installAccountsMock(
   page: Page,
   accounts: AccountRow[],
 ): Promise<{ state: AccountRow[] }> {
-  const state = accounts.map((item) => ({ ...item }));
+  const myId = await fetchMyId(page);
+  const state = accounts.map((item) => ({ ...item, owner_id: item.owner_id ?? myId }));
   await page.route("**/api/accounts", async (route) => {
     if (route.request().method() === "GET") {
       return route.fulfill({ json: { accounts: state } });
@@ -78,6 +89,8 @@ export async function installAccountsMock(
 
 export interface MockAccount {
   id: number;
+  /** W12-A/S-11：交易上下文要求 owner_id === /me.id；installMock 会补齐。 */
+  owner_id?: number | null;
   name: string;
   broker_id: string;
   user_id: string;
@@ -188,6 +201,9 @@ function json(route: Route, body: unknown, status = 200): Promise<void> {
 /** 安装交易/行情 mock；未处理的 /api 请求继续走真实后端（登录等）。 */
 export async function installMock(page: Page, state: MockState): Promise<MockHandle> {
   const tradeRequests: string[] = [];
+  // mock 账号是手写 fixture，没有 owner_id；用真实 /me.id 补齐，否则前端按
+  // W12-A/S-11 视为“他人账号”，交易上下文为空（E2E 会全挂）。
+  const myId = await fetchMyId(page);
 
   const buildPositions = (accountId: number) => {
     const rows = state.positionsByAccount[accountId] ?? [];
@@ -253,7 +269,11 @@ export async function installMock(page: Page, state: MockState): Promise<MockHan
     }
 
     if (path === "/api/accounts" && req.method() === "GET") {
-      return json(route, { accounts: state.accounts });
+      const accounts = state.accounts.map((item) => ({
+        ...item,
+        owner_id: item.owner_id ?? myId,
+      }));
+      return json(route, { accounts });
     }
     const activate = /^\/api\/accounts\/(\d+)\/activate$/.exec(path);
     if (activate && req.method() === "POST") {

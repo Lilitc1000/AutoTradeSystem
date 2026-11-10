@@ -34,6 +34,7 @@ import { useAuthStore } from "../stores/auth";
 import { useTradeAccountsStore } from "../stores/tradeAccounts";
 import { boundAccountDisplay } from "../lib/strategyBinding";
 import { humanizePendingText } from "../lib/status_text";
+import { errorText } from "../lib/errors";
 
 const message = useMessage();
 const auth = useAuthStore();
@@ -377,7 +378,10 @@ onUnmounted(() => {
     </div>
 
     <n-alert v-if="error" type="error" closable class="page-alert" @close="error = null">
-      {{ error }}
+      <div class="alert-row">
+        <span>{{ errorText(error) }}</span>
+        <n-button size="tiny" tertiary data-testid="strategies-error-retry" @click="refreshList">重试</n-button>
+      </div>
     </n-alert>
     <n-alert type="info" :bordered="false" class="page-alert">
       策略执行在每实例 bwrap 沙箱内运行（无 DB/Redis/CTP 凭证、无网络）；启动时自动绑定当前激活交易账号，由账号环境决定仿真/实盘，绑定实盘账号还需管理员开通实盘权限。
@@ -610,6 +614,12 @@ onUnmounted(() => {
 }
 .page-alert {
   margin-bottom: 10px;
+}
+.alert-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 .layout {
   display: grid;

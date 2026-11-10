@@ -106,12 +106,12 @@ async function addAccount(
   await expect(page.getByTestId("account-card").filter({ hasText: name })).toBeVisible();
 }
 
-async function switchViaTopBar(page: Page, name: string, userId: string): Promise<void> {
+async function switchViaTopBar(page: Page, name: string): Promise<void> {
   await page.getByTestId("account-switcher").click();
-  const label = `${name}（${userId}）`;
+  // S-11：切换器只显示 name（不暴露资金账号）。
   const option = page
-    .getByRole("option", { name: label })
-    .or(page.locator(".n-base-select-option").filter({ hasText: label }));
+    .getByRole("option", { name })
+    .or(page.locator(".n-base-select-option").filter({ hasText: name }));
   await option.first().click();
 }
 
@@ -188,9 +188,14 @@ test.describe("交易账号：添加与切换", () => {
     const cardB = page.getByTestId("account-card").filter({ hasText: nameB });
     await expect(cardA).toBeVisible();
     await expect(cardB).toBeVisible();
+    // S-11：账号卡片只显示 name/状态/最近测试，不暴露资金账号与前置
+    await expect(cardA).not.toContainText(userIdA);
+    await expect(cardA).not.toContainText("tcp://");
+    await expect(cardB).not.toContainText(userIdB);
+    await expect(cardB).not.toContainText("tcp://");
 
     // 顶栏下拉切换 → 账号页标签应实时跟随（无需刷新）
-    await switchViaTopBar(page, nameB, userIdB);
+    await switchViaTopBar(page, nameB);
     await expect(cardB.getByText("使用中")).toBeVisible();
     await expect(cardA.getByText("未激活")).toBeVisible();
 
@@ -520,6 +525,8 @@ test.describe("交易账号：环境（B-014）", () => {
     await page.getByTestId("account-save").click();
 
     const card = page.getByTestId("account-card").filter({ hasText: name });
+    // 保存是异步的：先等卡片可见再查列表，避免账号尚未落库导致 account=undefined。
+    await expect(card).toBeVisible();
     const account = (await listAccounts(page)).find((a) => a.name === name)!;
     await page.route(/\/api\/accounts\/\d+\/environment$/, (route) =>
       route.fulfill({

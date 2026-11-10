@@ -6,20 +6,31 @@
  *  Wave 3-02：切换前先清空 account/trading store，旧请求由 store epoch 丢弃，
  *  避免“新账号名 + 旧数据”和旧响应覆盖新账号。 */
 import { computed, onMounted, ref } from "vue";
-import { NSelect, useMessage } from "naive-ui";
+import { NButton, NSelect, useMessage } from "naive-ui";
 import { accountsApi } from "../api/accounts";
+import { errorText } from "../lib/errors";
 import { useAccountStore } from "../stores/account";
+import { useAuthStore } from "../stores/auth";
 import { useTradeAccountsStore } from "../stores/tradeAccounts";
 import { useTradingStore } from "../stores/trading";
 
 const store = useTradeAccountsStore();
 const accountStore = useAccountStore();
 const tradingStore = useTradingStore();
+const auth = useAuthStore();
 const switching = ref(false);
 const message = useMessage();
 
 const options = computed(() => store.options);
 const activeId = computed(() => store.activeId);
+/** /me.id 缺失：列表可能有账号但无法判定归属，不能把他人账号当交易上下文。 */
+const identityUnknown = computed(() => store.accounts.length > 0 && store.myId === null);
+
+async function retryIdentity() {
+  if (auth.meStatus === "loading") return;
+  await auth.retryMe();
+  await store.load();
+}
 
 async function onSwitch(id: number) {
   if (switching.value) return;
@@ -34,14 +45,8 @@ async function onSwitch(id: number) {
     window.dispatchEvent(new Event("trade-account-changed"));
     message.success("已切换激活交易账号（交易网关将自动重连）");
   } catch (e) {
-    const text = e instanceof Error ? e.message : String(e);
-    // B-016：默认 activate 在有活动实例时 409；文案已由 API 层取出，
-    // 这里补一句下一步动作，避免用户只看到“被拒绝”。
-    message.error(
-      text.includes("策略实例")
-        ? `${text}；请到“交易账号”页停止实例后切换`
-        : text,
-    );
+    // S-12：切换失败给中文文案 + 下一步，5s 自动消失（不展示 API 原文）。
+    message.error(errorText(e), { duration: 5000 });
     // 切换失败：重新加载账号列表，并让页面恢复原账号数据。
     await store.load();
     window.dispatchEvent(new Event("trade-account-changed"));
@@ -66,6 +71,17 @@ defineExpose({ load: store.load });
     style="width: 200px"
     @update:value="onSwitch"
   />
+  <n-button
+    v-else-if="identityUnknown"
+    text
+    size="tiny"
+    data-testid="account-scope-unknown"
+    :loading="auth.meStatus === 'loading'"
+    :title="auth.meError ?? ''"
+    @click="retryIdentity"
+  >
+    账号归属未知，重试
+  </n-button>
   <span v-else class="no-account" data-testid="account-switcher-empty">未激活交易账号</span>
 </template>
 

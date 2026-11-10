@@ -601,8 +601,8 @@ async def _deny_order_by_permission(
         logger.warning(  # type: ignore[attr-defined]
             "权限拒绝事件落库失败 instance_id=%s: %s", command.instance_id, exc
         )
-    await bus.publish(
-        STATUS_CHANNEL,
+    await _publish_status(
+        bus,
         {
             "contract": command.contract,
             "symbol": command.symbol,
@@ -662,8 +662,8 @@ async def _consume_orders(
             continue
         if allowed is not None and not allowed():
             logger.warning("对账未通过，拒绝报单：%s", command.contract)  # type: ignore[attr-defined]
-            await bus.publish(
-                STATUS_CHANNEL,
+            await _publish_status(
+                bus,
                 {
                     "contract": command.contract,
                     "symbol": command.symbol,
@@ -715,8 +715,8 @@ async def _consume_orders(
                     command.contract,
                     exc,
                 )
-                await bus.publish(
-                    STATUS_CHANNEL,
+                await _publish_status(
+                    bus,
                     {
                         "contract": command.contract,
                         "symbol": command.symbol,
@@ -736,8 +736,8 @@ async def _consume_orders(
                     command.idempotency_key,
                     command.contract,
                 )
-                await bus.publish(
-                    STATUS_CHANNEL,
+                await _publish_status(
+                    bus,
                     {
                         "contract": command.contract,
                         "symbol": command.symbol,
@@ -771,8 +771,8 @@ async def _consume_orders(
                         command.idempotency_key,
                         reject_exc,
                     )
-            await bus.publish(
-                STATUS_CHANNEL,
+            await _publish_status(
+                bus,
                 {
                     "contract": command.contract,
                     "symbol": command.symbol,
@@ -784,8 +784,8 @@ async def _consume_orders(
                 },
             )
             continue
-        await bus.publish(
-            STATUS_CHANNEL,
+        await _publish_status(
+            bus,
             {
                 "contract": command.contract,
                 "symbol": command.symbol,
@@ -865,8 +865,8 @@ async def _consume_cancels(
                 },
                 logger,
             )
-            await bus.publish(
-                STATUS_CHANNEL,
+            await _publish_status(
+                bus,
                 {
                     "order_id": order_id,
                     "account_id": account_id,
@@ -893,8 +893,8 @@ async def _consume_cancels(
             },
             logger,
         )
-        await bus.publish(
-            STATUS_CHANNEL,
+        await _publish_status(
+            bus,
             {
                 "order_id": order_id,
                 "account_id": resolved_account,
@@ -1156,16 +1156,44 @@ class GatewaySession:
 
 
 class _ScopedBus:
-    """给 CtpTradeGateway 的成交回报补 account_id（同进程多账号隔离）。"""
+    """给 CtpTradeGateway 的成交回报补 account_id（同进程多账号隔离）。
+
+    F-11/W12-B1-C02：`trade.fill` 在发布全局频道（内部消费者：FillWriter、
+    strategy_core 仍订阅全局）的同时，双写账号作用域频道
+    `trade.fill.acct.<account_id>` 供 SSE 使用。不改全局频道语义。
+    """
 
     def __init__(self, bus: MessageBus, account_id: int) -> None:
         self._bus = bus
         self._account_id = account_id
 
     async def publish(self, channel: str, payload: dict[str, Any]) -> None:
-        if channel == "trade.fill":
-            payload = {**payload, "account_id": self._account_id}
+        if channel != "trade.fill":
+            await self._bus.publish(channel, payload)
+            return
+        payload = {**payload, "account_id": self._account_id}
         await self._bus.publish(channel, payload)
+        await self._bus.publish(f"{channel}.acct.{self._account_id}", payload)
+
+
+async def _publish_status(bus: Any, payload: dict[str, Any]) -> None:
+    """发布订单状态：全局频道 + 账号作用域频道双写（F-11/W12-B1-C02）。
+
+    全局 `trade.order.status` 保留给内部消费者；SSE 只允许
+    `trade.order.status.acct.<account_id>`。account_id 缺失时只发全局，
+    不猜测账号（fail-closed）。
+    """
+    await bus.publish(STATUS_CHANNEL, payload)
+    account_id = payload.get("account_id")
+    if account_id in (None, ""):
+        return
+    try:
+        scoped_account_id = int(account_id)
+    except (TypeError, ValueError):
+        # 非法账号只影响作用域频道的可见性，不能拖垮全局状态发布
+        logger.warning("订单状态 account_id 非法，跳过作用域双写: %r", account_id)
+        return
+    await bus.publish(f"{STATUS_CHANNEL}.acct.{scoped_account_id}", payload)
 
 
 async def _ensure_not_locked(command: Any) -> None:

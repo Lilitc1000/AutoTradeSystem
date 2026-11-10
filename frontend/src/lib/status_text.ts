@@ -1,7 +1,9 @@
 /** 用户可见状态文案（B-016 / D-16-2）：状态值仍保留英文（API 契约），只在渲染层翻译。
  *
- *  - 策略/实例/日志/信号/订单的 PENDING → “待执行信号”；
- *  - 回测任务的 PENDING → “排队中”（D-16-2=A，与策略信号区分）。
+ *  - 策略信号/待执行队列的 PENDING → “待执行信号”；
+ *  - 回测任务的 PENDING → “排队中”（D-16-2=A，与策略信号区分）；
+ *  - 订单状态机的 PENDING → “待报”（S-01 当前挂单卡；订单已生成待送柜台，
+ *    与信号“待执行”不是同一个概念，禁止复用 pendingSignalLabel）。
  *
  *  禁止把 PENDING 直接渲染给用户；新增状态展示时走本文件映射。
  */
@@ -9,7 +11,7 @@
 export const PENDING_SIGNAL_TEXT = "待执行信号";
 export const BACKTEST_PENDING_TEXT = "排队中";
 
-/** 策略信号/订单状态。 */
+/** 策略信号状态。 */
 export function pendingSignalLabel(status: string): string {
   return status === "PENDING" ? PENDING_SIGNAL_TEXT : status;
 }
@@ -23,4 +25,37 @@ export function backtestStatusLabel(status: string): string {
 export function humanizePendingText(text: string | null | undefined): string {
   if (!text) return "";
   return text.replace(/\bPENDING\b/g, PENDING_SIGNAL_TEXT);
+}
+
+/** 订单状态（后端 OrderStatus）：PENDING 是“待报”，不是信号的“待执行”。 */
+const ORDER_STATUS_TEXT: Record<string, string> = {
+  PENDING: "待报",
+  SUBMITTED: "已报",
+  PARTIAL: "部分成交",
+  FILLED: "已成交",
+  CANCELLED: "已撤销",
+  REJECTED: "已拒绝",
+};
+
+export function orderStatusLabel(status: string): string {
+  return ORDER_STATUS_TEXT[status] ?? status;
+}
+
+/** 订单方向（报单方向，不是持仓方向）。 */
+export function orderDirectionLabel(direction: string): string {
+  if (direction === "LONG") return "多";
+  if (direction === "SHORT") return "空";
+  return direction;
+}
+
+/** 开平标志：与后端 Offset 枚举一一对应。 */
+const ORDER_OFFSET_TEXT: Record<string, string> = {
+  OPEN: "开仓",
+  CLOSE: "平仓",
+  CLOSE_TODAY: "平今",
+  CLOSE_YESTERDAY: "平昨",
+};
+
+export function orderOffsetLabel(offset: string): string {
+  return ORDER_OFFSET_TEXT[offset] ?? offset;
 }

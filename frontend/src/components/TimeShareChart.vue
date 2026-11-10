@@ -7,11 +7,14 @@
 - 下方成交量柱；
 - 十字准线 tooltip（时间/价格/均价/成交量）。
 
-数据：实时 tick 序列（TQSDK 推送，只含当日）+ 回退当日 5m。
+数据：父组件用 lib/intraday.ts 拼好的序列——历史 1m bars 填充到订阅前 +
+实时 tick 接续（F-72）；无 tick 时回退最近交易日 bars。坐标轴/网格/提示框颜色
+随 `data-theme` 重绘（F-43）。
  */
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import * as echarts from "echarts";
-import { fmt } from "../lib/order";
+import { fmt, trendTone } from "../lib/order";
+import { useThemeStore } from "../stores/theme";
 import {
   fmtClock,
   sessionLayout,
@@ -32,13 +35,39 @@ const props = defineProps<{
   symbol: string;
   /** 所属交易日 0 点（epoch ms）——父组件回溯往日时必须传实际数据所属交易日；缺省按当前时刻推算。 */
   dayStart?: number;
+  /** 历史 1m bars 贡献点数（F-72 左侧填充是否生效，E2E 断言用）。 */
+  barsPoints?: number;
+  /** 实时 tick 贡献点数。 */
+  tickPoints?: number;
 }>();
 
 const dom = ref<HTMLDivElement | null>(null);
 let chart: echarts.ECharts | null = null;
+// 主题是全局展示状态（非业务数据）：切换时重绘坐标轴/网格/提示框颜色（F-43）
+const theme = useThemeStore();
 
 const UP = "#f0304a";
 const DOWN = "#0bab77";
+/** 平盘/昨收缺失：灰线灰面积，不得套用红涨绿跌（F-44）。 */
+const FLAT = "#8a8f99";
+
+/** 读取主题 CSS 变量（styles/theme.css 是唯一颜色真相源；getComputedStyle 拿不到时用暗色兜底）。 */
+function _cssVar(name: string, fallback: string): string {
+  const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return value || fallback;
+}
+
+function _colors() {
+  return {
+    axis: _cssVar("--text-tertiary", "#8a8f99"),
+    grid: _cssVar("--border", "#232a35"),
+    tooltipBg: _cssVar("--bg-surface-2", "#1a2029"),
+    tooltipBorder: _cssVar("--border", "#2a3441"),
+    tooltipText: _cssVar("--text-primary", "#c8cdd5"),
+    pointerBg: _cssVar("--text-tertiary", "#6b7484"),
+    pointerText: _cssVar("--bg-surface", "#161b24"),
+  };
+}
 
 function _render() {
   if (!chart) return;
@@ -50,6 +79,7 @@ function _render() {
   // 数据从无到有时 dom 刚从 v-show 隐藏切换出来——先 resize 再渲染，
   // 否则 canvas 尺寸停在隐藏时的 0（表现为只占一部分）。
   chart.resize();
+  const colors = _colors();
   const prices = pts.map((p) => p.price);
   if (props.prevClose !== null) prices.push(props.prevClose);
   const min = Math.min(...prices);
@@ -57,8 +87,11 @@ function _render() {
   const pad = (max - min) * 0.08 || max * 0.003 || 1;
 
   const last = pts[pts.length - 1].price;
-  const up = props.prevClose !== null && last >= props.prevClose;
-  const lineColor = up ? UP : DOWN;
+  const tone = trendTone(last, props.prevClose);
+  const lineColor = tone === "up" ? UP : tone === "down" ? DOWN : FLAT;
+  // 平盘/昨收缺失 → 灰色面积，不能用红/绿暗示方向。
+  const areaBase =
+    tone === "up" ? "rgba(240,48,74,0.22)" : tone === "down" ? "rgba(11,171,119,0.22)" : "rgba(138,143,153,0.18)";
 
   // x 轴用「交易分钟」坐标：各时段首尾相接（休盘被压缩 → 曲线自动连接、不留缺口），
   // 间距按**实际交易时长**比例——夜盘到次日 09:00 不再按真实 12 小时拉长，
@@ -81,6 +114,7 @@ function _render() {
     return;
   }
 
+  if (dom.value) dom.value.dataset.trend = tone;
   chart.setOption(
     {
       animation: false,
@@ -95,7 +129,7 @@ function _render() {
           min: 0,
           max: layout.total,
           axisLabel: {
-            color: "#8a8f99",
+            color: colors.axis,
             fontSize: 10,
             customValues: layout.ticks.map((t) => t.idx),
             formatter: (v: number) => {
@@ -103,7 +137,7 @@ function _render() {
               return t ? t.label : "";
             },
           },
-          axisLine: { lineStyle: { color: "#232a35" } },
+          axisLine: { lineStyle: { color: colors.grid } },
           splitLine: { show: false },
         },
         {
@@ -112,7 +146,7 @@ function _render() {
           min: 0,
           max: layout.total,
           axisLabel: { show: false },
-          axisLine: { lineStyle: { color: "#232a35" } },
+          axisLine: { lineStyle: { color: colors.grid } },
           splitLine: { show: false },
         },
       ],
@@ -122,14 +156,14 @@ function _render() {
           gridIndex: 0,
           min: min - pad,
           max: max + pad,
-          axisLabel: { color: "#8a8f99", fontSize: 10, formatter: (v: number) => fmt(v) },
-          splitLine: { lineStyle: { color: "#232a35", type: "dashed" } },
+          axisLabel: { color: colors.axis, fontSize: 10, formatter: (v: number) => fmt(v) },
+          splitLine: { lineStyle: { color: colors.grid, type: "dashed" } },
           scale: true,
         },
         {
           type: "value",
           gridIndex: 1,
-          axisLabel: { color: "#8a8f99", fontSize: 10 },
+          axisLabel: { color: colors.axis, fontSize: 10 },
           splitLine: { show: false },
         },
       ],
@@ -144,7 +178,7 @@ function _render() {
           lineStyle: { color: lineColor, width: 1.4 },
           areaStyle: {
             color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-              { offset: 0, color: up ? "rgba(240,48,74,0.22)" : "rgba(11,171,119,0.22)" },
+              { offset: 0, color: areaBase },
               { offset: 1, color: "rgba(0,0,0,0)" },
             ]),
           },
@@ -192,10 +226,13 @@ function _render() {
       ],
       tooltip: {
         trigger: "axis",
-        backgroundColor: "#1a2029",
-        borderColor: "#2a3441",
-        textStyle: { color: "#c8cdd5", fontSize: 11 },
-        axisPointer: { type: "cross", label: { backgroundColor: "#2a3441" } },
+        backgroundColor: colors.tooltipBg,
+        borderColor: colors.tooltipBorder,
+        textStyle: { color: colors.tooltipText, fontSize: 11 },
+        axisPointer: {
+          type: "cross",
+          label: { backgroundColor: colors.pointerBg, color: colors.pointerText },
+        },
         // x 现在是"交易分钟"，需还原成时钟显示
         formatter: (params: unknown) => {
           const arr = Array.isArray(params) ? params : [params];
@@ -219,10 +256,23 @@ function _onResize() {
   chart?.resize();
 }
 
+/** 数据摘要写 dataset（项目既有图表观测方式）：E2E 据此断言 F-72 左侧历史填充。 */
+function _syncDataset() {
+  if (!dom.value) return;
+  const first = props.points[0];
+  const last = props.points[props.points.length - 1];
+  dom.value.dataset.points = String(props.points.length);
+  dom.value.dataset.barsPoints = String(props.barsPoints ?? 0);
+  dom.value.dataset.tickPoints = String(props.tickPoints ?? 0);
+  dom.value.dataset.firstTs = first ? new Date(first.ts).toISOString() : "";
+  dom.value.dataset.lastTs = last ? new Date(last.ts).toISOString() : "";
+}
+
 onMounted(() => {
   if (!dom.value) return;
   chart = echarts.init(dom.value, undefined, { renderer: "canvas" });
   _render();
+  _syncDataset();
   window.addEventListener("resize", _onResize);
 });
 onBeforeUnmount(() => {
@@ -241,14 +291,19 @@ function _renderThrottled() {
     _render();
   }, 500);
 }
-watch(() => props.points, _renderThrottled, { deep: false });
+watch(() => props.points, () => {
+  _syncDataset();
+  _renderThrottled();
+}, { deep: false });
 watch(() => props.prevClose, _renderThrottled);
+// 亮/暗主题切换：坐标轴/网格/提示框颜色随时重绘（F-43）
+watch(() => theme.mode, () => _render());
 </script>
 
 <template>
   <div class="ts-wrap">
     <div v-if="points.length === 0" class="ts-empty text-tertiary">当日分时数据暂缺（非交易时段或数据尚未导入）</div>
-    <div v-show="points.length > 0" ref="dom" class="ts-dom" />
+    <div v-show="points.length > 0" ref="dom" class="ts-dom" data-testid="timeshare-chart" />
   </div>
 </template>
 

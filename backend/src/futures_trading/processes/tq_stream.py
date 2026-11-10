@@ -65,6 +65,12 @@ def _quote_payload(quote: Any, symbol: str) -> dict[str, Any]:
 
     前端消费约定：last/bid1/ask1/pre_close/open/high/low/avg 为标量字符串；
     bids/asks 为 [[price, volume], ...] 买一→买五 / 卖一→卖五。
+
+    F-71：TQSDK ``Quote`` 的当日最高/最低/均价字段名是
+    ``highest`` / ``lowest`` / ``average``（tqsdk 3.10.3 `objs.Quote` 不存在
+    ``high`` / ``low`` / ``avg_price``，取错会全部得到 None → md:last 的快照
+    high/low/avg 恒为 null）。对外 payload 键名保持 CTP 契约的 high/low/avg，
+    消费侧（前端 QuoteSnapshot、trade_gateway._tick_from_snapshot）不变。
     """
 
     def _f(field: str) -> str | None:
@@ -86,13 +92,14 @@ def _quote_payload(quote: Any, symbol: str) -> dict[str, Any]:
         "open_interest": _f("open_interest") or "0",
         "bid1": _f("bid_price1"),
         "ask1": _f("ask_price1"),
-        "pre_close": _f("pre_close") or _f("prev_close"),
+        "pre_close": _f("pre_close"),
         # 昨结算价——期货涨跌幅的法定基准（股票才用昨收）
         "pre_settlement": _f("pre_settlement"),
         "open": _f("open"),
-        "high": _f("high"),
-        "low": _f("low"),
-        "avg": _f("avg_price"),
+        # F-71：TQSDK 字段名 highest/lowest/average，对外契约仍是 high/low/avg
+        "high": _f("highest"),
+        "low": _f("lowest"),
+        "avg": _f("average"),
         "turnover": _f("amount"),
         "bids": bids,
         "asks": asks,

@@ -826,7 +826,41 @@ async def test_scoped_bus_keeps_delayed_fill_account_id() -> None:
     await scoped.publish("trade.fill", {"order_id": "old-order"})
     await scoped.publish("trade.order.status", {"status": "FILLED"})
     assert parent.published[0][1]["account_id"] == 7
-    assert "account_id" not in parent.published[1][1]
+    assert "account_id" not in parent.published[2][1]
+
+
+async def test_scoped_bus_dual_writes_account_scoped_fill() -> None:
+    """F-11：trade.fill 全局频道保留给内部消费者，同时双写账号作用域频道。"""
+    parent = _CaptureBus()
+    scoped = _ScopedBus(parent, 7)  # type: ignore[arg-type]
+    await scoped.publish("trade.fill", {"order_id": "o-1", "status": "FILLED"})
+    assert [channel for channel, _ in parent.published] == [
+        "trade.fill",
+        "trade.fill.acct.7",
+    ]
+    assert parent.published[0][1] == {"order_id": "o-1", "status": "FILLED", "account_id": 7}
+    assert parent.published[1][1] == parent.published[0][1]
+
+
+async def test_publish_status_dual_writes_account_scoped_channel() -> None:
+    """F-11：trade.order.status 双写账号作用域频道；缺 account_id 只发全局。"""
+    bus = FakeBus()
+    await tg_module._publish_status(
+        bus, {"order_id": "o-1", "account_id": 7, "status": "FILLED"}
+    )
+    assert [channel for channel, _ in bus.published] == [
+        "trade.order.status",
+        "trade.order.status.acct.7",
+    ]
+    assert bus.published[0][1] == bus.published[1][1]
+
+    bus_without_account = FakeBus()
+    await tg_module._publish_status(
+        bus_without_account, {"order_id": "o-2", "status": "ERROR"}
+    )
+    assert [channel for channel, _ in bus_without_account.published] == [
+        "trade.order.status"
+    ]
 
 
 class _StopGateway:

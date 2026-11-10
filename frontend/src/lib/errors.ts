@@ -1,0 +1,184 @@
+/** 错误文案统一映射（S-12）：API 原文只作调试信息，界面展示中文主文案 + 下一步。
+ *
+ *  API 层错误格式不统一（见 docs/agents/frontend.md §4）：
+ *  - 大多数域：`API <path> -> <status>: <detail>`（detail 可能是字符串/对象/422 数组）
+ *  - 下单：直接取后端 `detail` 字符串
+ *  - 网络失败：`TypeError: Failed to fetch`
+ *  这里只做展示层翻译，不改变 store/API 抛错语义，也不吞掉原文。
+ */
+
+export interface ErrorInfo {
+  /** 面向用户的主文案（中文，不含 API 路径/状态码/JSON）。 */
+  title: string;
+  /** 下一步动作；没有合适建议时为 null。 */
+  hint: string | null;
+  /** 原始错误消息，仅用于 title 属性/调试，不直接展示。 */
+  raw: string;
+  /** HTTP 状态码；非 HTTP 错误为 null。 */
+  status: number | null;
+  /** 后端错误码（新版 `{detail:{code,message}}` 结构）。 */
+  code: string | null;
+}
+
+const API_RE = /API\s+(\S+)\s+->\s+(\d{3})(?:\s*:\s*([\s\S]*))?/;
+const CJK_RE = /[\u4e00-\u9fa5]/;
+const NETWORK_RE =
+  /failed to fetch|networkerror|network error|load failed|fetch failed|econnrefused|etimedout|timed out|timeout/i;
+const MAX_DETAIL = 160;
+
+function _clean(text: string | null | undefined): string {
+  return (text ?? "").replace(/\s+/g, " ").trim();
+}
+
+function _clip(text: string): string {
+  return text.length > MAX_DETAIL ? `${text.slice(0, MAX_DETAIL)}…` : text;
+}
+
+/** 从 API 的 detail 原文里取可展示的 message/code；解析失败按纯文本处理。 */
+function _extractDetail(detailRaw: string): { message: string; code: string | null } {
+  const text = detailRaw.trim();
+  if (!text) return { message: "", code: null };
+  if (!text.startsWith("{") && !text.startsWith("[")) {
+    return { message: text, code: null };
+  }
+  try {
+    const body = JSON.parse(text) as unknown;
+    const detail = (body as { detail?: unknown } | null)?.detail ?? body;
+    const outerCode =
+      body && typeof body === "object" && typeof (body as { code?: unknown }).code === "string"
+        ? (body as { code: string }).code
+        : null;
+    if (typeof detail === "string") return { message: detail, code: outerCode };
+    if (Array.isArray(detail)) {
+      // FastAPI 422：保留 msg，字段名交给页面自己的字段翻译（如 AccountsView）。
+      const parts = detail
+        .map((item) => {
+          if (item && typeof item === "object") {
+            const msg = (item as { msg?: unknown }).msg;
+            if (typeof msg === "string") return msg;
+          }
+          return null;
+        })
+        .filter((item): item is string => item !== null);
+      return { message: parts.join("；"), code: outerCode };
+    }
+    if (detail && typeof detail === "object") {
+      const nested = detail as { message?: unknown; code?: unknown };
+      return {
+        message: typeof nested.message === "string" ? nested.message : "",
+        code: typeof nested.code === "string" ? nested.code : outerCode,
+      };
+    }
+  } catch {
+    // detail 不是 JSON：按原文处理（可能本身就是中文业务提示）
+  }
+  return { message: text, code: null };
+}
+
+function _businessHint(message: string): string | null {
+  if (/可平量不足|可平数量不足|可用持仓不足|平仓数量/.test(message)) {
+    return "请刷新持仓，按柜台可平数量调整后重试";
+  }
+  if (/未激活交易账号|未登录交易账号/.test(message)) {
+    return "请先在“交易账号”页激活账号";
+  }
+  if (/柜台同步中|快照不可用|对账未通过/.test(message)) {
+    return "请稍候刷新持仓后重试";
+  }
+  if (/策略实例|实例运行|运行中的实例/.test(message)) {
+    return "请先到“交易账号”页停止运行中的实例后重试";
+  }
+  if (/密码/.test(message)) {
+    return "请重新输入后重试";
+  }
+  if (/权限/.test(message)) {
+    return "请联系管理员确认权限";
+  }
+  if (/重复|已存在|冲突/.test(message)) {
+    return "请刷新页面确认当前状态后重试";
+  }
+  return null;
+}
+
+function _statusFallback(status: number, path: string): { title: string; hint: string | null } {
+  switch (status) {
+    case 401:
+      if (/\/login$|\/bootstrap$/.test(path)) {
+        return { title: "用户名或密码错误", hint: "请检查用户名和密码后重试" };
+      }
+      return { title: "登录状态已失效", hint: "请重新登录后重试" };
+    case 403:
+      return { title: "没有权限执行该操作", hint: "请联系管理员确认权限" };
+    case 404:
+      return { title: "请求的数据不存在或无权访问", hint: "请刷新页面后重试" };
+    case 409:
+      return { title: "操作与当前状态冲突", hint: "请刷新页面确认当前状态后重试" };
+    case 422:
+      return { title: "提交内容有误", hint: "请检查必填项与格式后重试" };
+    case 429:
+      return { title: "操作太频繁", hint: "请稍候再试" };
+    default:
+      if (status >= 500) {
+        return { title: "服务暂时不可用", hint: "请稍后重试；若持续失败请联系管理员" };
+      }
+      return { title: "操作未完成", hint: "请重试；若持续失败请联系管理员" };
+  }
+}
+
+/** 把任意异常/错误字符串转成可展示的中文文案 + 下一步。 */
+export function parseError(error: unknown, fallback = "操作失败，请重试"): ErrorInfo {
+  const raw = error instanceof Error ? error.message : String(error ?? "");
+  const text = _clean(raw);
+
+  const matched = API_RE.exec(text);
+  if (matched) {
+    const path = matched[1] ?? "";
+    const status = Number(matched[2]);
+    const detail = _extractDetail(matched[3] ?? "");
+    const fallbackInfo = _statusFallback(status, path);
+    const message = _clean(detail.message);
+    // 后端中文业务提示优先（如“可平量不足…”）；英文/技术 detail 用状态码兜底文案。
+    const title = message && CJK_RE.test(message) ? _clip(message) : fallbackInfo.title;
+    const isLoginPath = /\/login$|\/bootstrap$/.test(path);
+    // 登录 401 的下一步固定为“检查用户名和密码”，不被通用“密码”关键词覆盖。
+    const hint = isLoginPath && status === 401
+      ? fallbackInfo.hint
+      : _businessHint(message || title) ?? fallbackInfo.hint;
+    return { title, hint, raw, status, code: detail.code };
+  }
+
+  if (NETWORK_RE.test(text)) {
+    return {
+      title: "无法连接服务器",
+      hint: "请检查网络或稍后重试",
+      raw,
+      status: null,
+      code: null,
+    };
+  }
+
+  if (text && CJK_RE.test(text)) {
+    const title = _clip(text);
+    return {
+      title,
+      hint: _businessHint(title),
+      raw,
+      status: null,
+      code: null,
+    };
+  }
+
+  return {
+    title: fallback,
+    hint: "请重试；若持续失败请联系管理员",
+    raw,
+    status: null,
+    code: null,
+  };
+}
+
+/** 一句话错误文案（主文案 + 下一步），用于页面 n-alert/message 直接展示。 */
+export function errorText(error: unknown, fallback?: string): string {
+  const info = parseError(error, fallback);
+  return info.hint ? `${info.title}；${info.hint}` : info.title;
+}

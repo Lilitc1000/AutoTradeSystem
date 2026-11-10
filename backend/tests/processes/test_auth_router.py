@@ -140,7 +140,14 @@ class TestCurrentUser:
         token = create_access_token("admin", "admin")
         user = await auth_module.get_current_user(_request_with_cookie(token))
         result = await auth_module.me(user)
-        assert result == {"username": "admin", "role": "admin", "live_enabled": False}
+        # W12-B1-C01：/me 必须带 id（前端据此判定资源归属与 owner 作用域订阅）
+        assert result == {
+            "id": int(user.id),
+            "username": "admin",
+            "role": "admin",
+            "live_enabled": False,
+        }
+        assert isinstance(result["id"], int)
 
     async def test_no_cookie_rejected(self, seeded_db: Database) -> None:
         with pytest.raises(HTTPException, match="未登录") as exc_info:

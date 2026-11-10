@@ -1,10 +1,12 @@
-"""tq_stream 落盘与去重逻辑单测（F-88 / F-89）。"""
+"""tq_stream 落盘与去重逻辑单测（F-88 / F-89 / F-71）。"""
 
 from __future__ import annotations
 
 from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pandas as pd
 import pytest
@@ -14,6 +16,7 @@ from futures_trading.processes.tq_stream import (
     _bar_payload,
     _collect_persist_rows,
     _is_new_bar,
+    _quote_payload,
     _to_beijing,
 )
 
@@ -365,3 +368,95 @@ class TestFinalSemantics:
             ("2026-10-22 09:02:00", False),
         ]
 
+
+def _quote(**overrides: Any) -> SimpleNamespace:
+    """TQSDK Quote 替身：字段名照抄 tqsdk 3.10.3 `objs.Quote`（F-71）。"""
+    fields: dict[str, Any] = {
+        "datetime": "2026-11-10 01:32:42.000000",
+        "last_price": 12677.0,
+        "highest": 12750.0,
+        "lowest": 12619.0,
+        "open": 12700.0,
+        "average": 12688.5,
+        "volume": 282311,
+        "amount": 3.5e11,
+        "open_interest": 200000,
+        "pre_close": 12650.0,
+        "pre_settlement": 12610.0,
+        "underlying_symbol": "SHFE.ag2701",
+        "bid_price1": 12676.0,
+        "bid_volume1": 3,
+        "ask_price1": 12678.0,
+        "ask_volume1": 5,
+    }
+    fields.update(overrides)
+    return SimpleNamespace(**fields)
+
+
+class TestQuotePayloadFieldMapping:
+    """F-71：快照 high/low/avg 必须来自 TQSDK highest/lowest/average。"""
+
+    def test_maps_highest_lowest_average_to_payload_high_low_avg(self) -> None:
+        payload = _quote_payload(_quote(), "ag")
+        assert payload["high"] == "12750.0"
+        assert payload["low"] == "12619.0"
+        assert payload["avg"] == "12688.5"
+        # 对外键名保持 CTP 契约；TQSDK 原字段名不泄露给消费侧
+        for raw_key in ("highest", "lowest", "average"):
+            assert raw_key not in payload
+
+    def test_missing_fields_stay_null_without_faking(self) -> None:
+        """字段缺失/NaN 时保持 None，不用 open/last 等推导伪造高低。"""
+        payload = _quote_payload(
+            _quote(highest=float("nan"), lowest=None, average=float("nan")), "ag"
+        )
+        assert payload["high"] is None
+        assert payload["low"] is None
+        assert payload["avg"] is None
+
+    def test_other_quote_fields_remain_unchanged(self) -> None:
+        """回归锚点：只改 high/low/avg 映射，其余 tick 契约字段不动。"""
+        payload = _quote_payload(_quote(), "ag")
+        assert payload["symbol"] == "ag"
+        assert payload["last"] == "12677.0"
+        assert payload["open"] == "12700.0"
+        assert payload["pre_settlement"] == "12610.0"
+        assert payload["pre_close"] == "12650.0"
+        assert payload["volume"] == "282311"
+        assert payload["contract"] == "SHFE.ag2701"
+        assert payload["bids"] == [["12676.0", "3"]]
+        assert payload["asks"] == [["12678.0", "5"]]
+
+    def test_tqsdk_quote_class_still_exposes_mapped_fields(self) -> None:
+        """TQSDK 升级若改名，此锚点立即失败（F-71 根因防回归）。"""
+        objs = pytest.importorskip("tqsdk.objs")
+        quote = objs.Quote(None)
+        for field in ("highest", "lowest", "average", "pre_settlement", "pre_close"):
+            assert hasattr(quote, field), field
+        for obsolete in ("high", "low", "avg_price", "prev_close"):
+            assert not hasattr(quote, obsolete), obsolete
+
+
+class TestCtpQuotePayloadCompatibility:
+    """旧 CTP 快照路径字段名不变（tq_stream 与 md_gateway 双写同一 md:last）。"""
+
+    def test_ctp_tick_payload_has_high_low_avg(self) -> None:
+        from futures_trading.trading.infrastructure.ctp import mapping
+
+        tick = mapping.ctp_depth_to_tick(
+            {
+                "LastPrice": "3505",
+                "Volume": "100",
+                "OpenInterest": "999",
+                "HighestPrice": "3510",
+                "LowestPrice": "3490",
+                "AveragePrice": "3502.5",
+                "UpdateTime": "09:35:00",
+                "UpdateMillisec": 500,
+            },
+            symbol="rb",
+        )
+        payload = mapping.tick_to_payload(tick)
+        assert payload["high"] == "3510"
+        assert payload["low"] == "3490"
+        assert payload["avg"] == "3502.5"

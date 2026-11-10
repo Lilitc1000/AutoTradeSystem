@@ -1,13 +1,18 @@
-/** 交易域 store：REST 快照 + SSE 实时流（信号/成交）。
+/** 交易域 store：REST 快照 + SSE 实时流（策略信号）。
  *
  *  Wave 3：与 account store 相同的账号上下文/epoch 规则——无 activeId 不发
  *  交易类请求，切换/退出清空，旧响应丢弃。
+ *  W12-A（F-11/C02）：SSE 只订阅 owner 作用域频道 `signal.outcome.owner.<me.id>`，
+ *  全局 `signal.outcome` 仅供后端内部消费者，订阅会被 400 拒绝；登出/切换
+ *  owner 时必须重建或停止，旧 owner 的残留帧丢弃。
  */
 
 import { defineStore } from "pinia";
-import { ref } from "vue";
+import { ref, watch } from "vue";
 import { api } from "../api/client";
-import { subscribeStream } from "../api/stream";
+import { ordersApi } from "../api/orders";
+import { subscribeStream, type StreamError } from "../api/stream";
+import { useAuthStore } from "./auth";
 import { useTradeAccountsStore } from "./tradeAccounts";
 import type { AccountSummary, HeartbeatEntry, Order, Position, StreamMessage, Trade } from "../api/types";
 
@@ -18,12 +23,15 @@ export const useTradingStore = defineStore("trading", () => {
   const summary = ref<AccountSummary | null>(null);
   const heartbeats = ref<Record<string, HeartbeatEntry | null>>({});
   const signalFeed = ref<Record<string, unknown>[]>([]);
-  const fillFeed = ref<Record<string, unknown>[]>([]);
   const loading = ref(false);
   const error = ref<string | null>(null);
+  /** SSE 连接错误（可重试）；400/404 时 retryable=false，需用户手动重试。 */
+  const streamError = ref<StreamError | null>(null);
   const accountId = ref<number | null>(null);
   let _reqSeq = 0;
   let _unsubscribe: (() => void) | null = null;
+  let _streaming = false;
+  let _streamOwnerId: number | null = null;
 
   function _clearData() {
     positions.value = [];
@@ -32,7 +40,6 @@ export const useTradingStore = defineStore("trading", () => {
     summary.value = null;
     heartbeats.value = {};
     signalFeed.value = [];
-    fillFeed.value = [];
   }
 
   function reset() {
@@ -41,6 +48,7 @@ export const useTradingStore = defineStore("trading", () => {
     _clearData();
     loading.value = false;
     error.value = null;
+    streamError.value = null;
   }
 
   async function refresh() {
@@ -59,7 +67,7 @@ export const useTradingStore = defineStore("trading", () => {
     try {
       const [pos, ord, trd, sum, hb] = await Promise.all([
         api.positions(activeId),
-        api.orders(undefined, activeId),
+        ordersApi.list(activeId),
         api.trades(activeId),
         api.accountSummary(activeId),
         api.heartbeat(),
@@ -78,27 +86,67 @@ export const useTradingStore = defineStore("trading", () => {
     }
   }
 
-  function _handle(msg: StreamMessage) {
-    if (msg.channel === "signal.outcome" && msg.payload) {
-      signalFeed.value.unshift(msg.payload);
-      if (signalFeed.value.length > 100) signalFeed.value.pop();
-    } else if (msg.channel === "trade.fill" && msg.payload) {
-      fillFeed.value.unshift(msg.payload);
-      if (fillFeed.value.length > 100) fillFeed.value.pop();
-    }
+  function _handleSignal(payload: Record<string, unknown>) {
+    signalFeed.value.unshift(payload);
+    if (signalFeed.value.length > 100) signalFeed.value.pop();
   }
 
-  function startStream() {
-    if (_unsubscribe) return;
-    _unsubscribe = subscribeStream(["signal.outcome", "trade.fill", "md.bar.rb"], {
-      onMessage: _handle,
+  /** 按当前登录用户重建 owner 作用域订阅；旧 EventSource 先关闭。 */
+  function _openStream(ownerId: number | null) {
+    _unsubscribe?.();
+    _unsubscribe = null;
+    _streamOwnerId = ownerId;
+    streamError.value = null;
+    if (ownerId === null) return;
+    const channel = `signal.outcome.owner.${ownerId}`;
+    _unsubscribe = subscribeStream([channel], {
+      onMessage: (msg: StreamMessage) => {
+        // 旧 owner 的残留帧/无关帧丢弃（EventSource 关闭前可能仍有 in-flight 消息）
+        if (msg.channel !== channel || _streamOwnerId !== ownerId || !msg.payload) return;
+        _handleSignal(msg.payload);
+      },
+      // 旧连接的迟到错误不得覆盖新 owner 的连接状态
+      onError: (err) => {
+        if (_streamOwnerId === ownerId) streamError.value = err;
+      },
+      onOpen: () => {
+        if (_streamOwnerId === ownerId) streamError.value = null;
+      },
     });
   }
 
+  /** 手动重试 SSE（400/404 后 subscribeStream 已停止自动重连）。 */
+  function retryStream() {
+    if (!_streaming) {
+      startStream();
+      return;
+    }
+    streamError.value = null;
+    _openStream(useAuthStore().user?.id ?? null);
+  }
+
+  function startStream() {
+    if (_streaming) return;
+    _streaming = true;
+    _openStream(useAuthStore().user?.id ?? null);
+  }
+
   function stopStream() {
+    _streaming = false;
+    _streamOwnerId = null;
+    streamError.value = null;
     _unsubscribe?.();
     _unsubscribe = null;
   }
+
+  // 登录后补 /me 或切换用户时，owner 作用域必须跟随重建；未 startStream 时不动作。
+  watch(
+    () => useAuthStore().user?.id ?? null,
+    (ownerId) => {
+      if (!_streaming || _streamOwnerId === ownerId) return;
+      _openStream(ownerId);
+    },
+  );
 
   return {
     positions,
@@ -107,13 +155,14 @@ export const useTradingStore = defineStore("trading", () => {
     summary,
     heartbeats,
     signalFeed,
-    fillFeed,
     loading,
     error,
+    streamError,
     accountId,
     refresh,
     reset,
     startStream,
     stopStream,
+    retryStream,
   };
 });

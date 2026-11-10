@@ -349,6 +349,45 @@ class Order(Base):
     )
 
 
+class OrderAmendIntent(Base):
+    """改单单飞租约（W12-B1-C05）：同一订单同一时刻只允许一个 amend。
+
+    互斥必须由数据库保证（api_dashboard 可能多 worker/多进程），进程内锁无效：
+
+    - 部分唯一索引 ``uq_order_amend_intents_active`` 只约束 ``status='ACTIVE'``
+      的行 → 并发 INSERT 只有一个能成功，冲突方返回 409 ``ORDER_AMEND_IN_PROGRESS``；
+    - 行保留终态（REPLACED / CANCEL_NOT_CONFIRMED / TERMINAL / FAILED）
+      便于追溯，不影响后续抢占；
+    - ``expires_at`` 是进程崩溃的兜底：下一次抢占先用条件 UPDATE 把过期
+      ACTIVE 行置 EXPIRED，再 INSERT，最长阻塞一个租约周期。
+    """
+
+    __tablename__ = "order_amend_intents"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    order_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    account_id: Mapped[int | None] = mapped_column(
+        ForeignKey("trade_accounts.id", ondelete="SET NULL"), nullable=True
+    )
+    actor: Mapped[str] = mapped_column(String(64), nullable=False)
+    new_signal_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="ACTIVE")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (
+        # 普通唯一键无法只约束 ACTIVE 行，必须部分唯一索引（同 trades P1-1）。
+        Index(
+            "uq_order_amend_intents_active",
+            "order_id",
+            unique=True,
+            postgresql_where=text("status = 'ACTIVE'"),
+        ),
+        Index("ix_order_amend_intents_order_created", "order_id", "created_at"),
+    )
+
+
 class Trade(Base):
     """成交回报（append-only，来自柜台，不可篡改）。
 
@@ -596,6 +635,7 @@ __all__ = [
     "StrategyPendingSignal",
     "Signal",
     "Order",
+    "OrderAmendIntent",
     "Trade",
     "Position",
     "RiskEvent",

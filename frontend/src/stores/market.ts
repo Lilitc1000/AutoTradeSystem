@@ -4,6 +4,7 @@ import { defineStore } from "pinia";
 import { ref } from "vue";
 import { marketApi, quotesBatch, type BarRow, type InstrumentItem, type QuoteSnapshot } from "../api/market";
 import { subscribeStream } from "../api/stream";
+import { num, quoteBase, quoteChangePct } from "../lib/quote";
 import { setNightOverride } from "../lib/trading_sessions";
 
 export interface TickPoint {
@@ -81,7 +82,27 @@ export const useMarketStore = defineStore("market", () => {
       onMessage: (msg) => {
         if (msg.channel !== `md.tick.${symbol}` || !msg.payload) return;
         const tick = msg.payload as unknown as QuoteSnapshot;
-        quotes.value = { ...quotes.value, [symbol]: { ...tick, live: true } };
+        const prev = quotes.value[symbol];
+        // SSE tick 不带 change_pct（tq 的 high/low/avg 也常为 null）——沿用上次快照
+        // 的可用基准/极值后自行补算涨跌幅（F-71/S-02）。只用真实字段，不伪造。
+        const merged: QuoteSnapshot = { ...tick, live: true };
+        merged.pre_settlement ??= prev?.pre_settlement ?? null;
+        merged.prev_close ??= prev?.prev_close ?? null;
+        merged.pre_close ??= prev?.pre_close ?? null;
+        merged.open ??= prev?.open ?? null;
+        merged.high ??= prev?.high ?? null;
+        merged.low ??= prev?.low ?? null;
+        merged.avg ??= prev?.avg ?? null;
+        if (merged.change_pct === null || merged.change_pct === undefined) {
+          const pct = quoteChangePct(merged);
+          if (pct !== null) merged.change_pct = pct;
+        }
+        if (merged.change === null || merged.change === undefined) {
+          const base = quoteBase(merged);
+          const latest = num(merged.last);
+          if (base !== null && latest !== null) merged.change = latest - base;
+        }
+        quotes.value = { ...quotes.value, [symbol]: merged };
         const point: TickPoint = {
           ts: Date.parse(String(tick.ts)) || Date.now(),
           price: Number(tick.last),

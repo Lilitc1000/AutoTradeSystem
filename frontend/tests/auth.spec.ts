@@ -87,6 +87,62 @@ describe("auth store", () => {
     expect(resolveGuardTarget("/dashboard", { ready: auth.ready, authenticated: auth.user !== null, needsSetup: auth.needsSetup })).toBeNull();
   });
 
+  it("login 后 /me 挂起 → ≤5s 超时，登录不永久 loading 且暴露可重试状态", async () => {
+    vi.useFakeTimers();
+    try {
+      fetchImpl = async (url, init) => {
+        if (url.endsWith("/api/auth/login")) {
+          return new Response(JSON.stringify({ username: "admin", role: "admin" }), { status: 200 });
+        }
+        if (url.endsWith("/api/auth/me")) {
+          return new Promise<Response>((_, reject) => {
+            init?.signal?.addEventListener("abort", () =>
+              reject(new DOMException("Aborted", "AbortError")),
+            );
+          });
+        }
+        return new Response("{}", { status: 200 });
+      };
+      const auth = useAuthStore();
+      const pending = auth.login("admin", "pw");
+      // 先让 login 进入 _hydrateMe 注册 5s 定时器，再推进到超时
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(5000);
+      // /me 超时不得让 login 永远 pending
+      await expect(pending).resolves.toBeUndefined();
+      expect(auth.user?.id).toBeNull();
+      expect(auth.meStatus).toBe("error");
+      expect(auth.meError).toContain("超时");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("login 后 /me 失败 → 归属未知；retryMe 成功后恢复 id", async () => {
+    let meCalls = 0;
+    fetchImpl = async (url) => {
+      if (url.endsWith("/api/auth/login")) {
+        return new Response(JSON.stringify({ username: "admin", role: "admin" }), { status: 200 });
+      }
+      if (url.endsWith("/api/auth/me")) {
+        meCalls += 1;
+        if (meCalls === 1) return new Response("boom", { status: 500 });
+        return new Response(JSON.stringify({ id: 7, username: "admin", role: "admin" }), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    };
+    const auth = useAuthStore();
+    await auth.login("admin", "pw");
+    expect(auth.user?.id).toBeNull();
+    expect(auth.meStatus).toBe("error");
+    expect(auth.meError).toContain("500");
+
+    await auth.retryMe();
+    expect(auth.user?.id).toBe(7);
+    expect(auth.meStatus).toBe("ready");
+    expect(auth.meError).toBeNull();
+  });
+
   it("login 401 → 抛错并记录 error", async () => {
     fetchImpl = async () => new Response("用户名或密码错误", { status: 401 });
     const auth = useAuthStore();
@@ -113,6 +169,39 @@ describe("auth store", () => {
     await auth.login("admin", "pw");
     await auth.logout();
     expect(auth.user).toBeNull();
+  });
+
+  it("logout 作废在途 /me：迟到响应不得把 user 写回（路由守卫保持未登录）", async () => {
+    let resolveMe: ((resp: Response) => void) | null = null;
+    fetchImpl = async (url) => {
+      if (url.endsWith("/api/auth/login")) {
+        return new Response(JSON.stringify({ username: "admin", role: "admin" }), { status: 200 });
+      }
+      if (url.endsWith("/api/auth/me")) {
+        // 模拟慢 /me：logout 之后才返回，且 mock 不响应 abort（最坏情况）
+        return new Promise<Response>((resolve) => {
+          resolveMe = resolve;
+        });
+      }
+      return new Response("{}", { status: 200 });
+    };
+    const auth = useAuthStore();
+    const loginPending = auth.login("admin", "pw");
+    await vi.waitFor(() => expect(resolveMe).not.toBeNull());
+
+    await auth.logout();
+    resolveMe!(new Response(JSON.stringify({ id: 7, username: "admin", role: "admin" }), { status: 200 }));
+    await loginPending;
+
+    expect(auth.user).toBeNull();
+    expect(auth.meStatus).toBe("idle");
+    expect(
+      resolveGuardTarget("/dashboard", {
+        ready: auth.ready,
+        authenticated: auth.user !== null,
+        needsSetup: auth.needsSetup,
+      }),
+    ).toBe("/login");
   });
 });
 

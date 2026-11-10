@@ -6,10 +6,12 @@
  */
 import { computed, ref, watch } from "vue";
 import { NAlert, NButton, NCard, NDialog, NInputNumber, NTag } from "naive-ui";
+import ErrorNotice from "./ErrorNotice.vue";
 import SourceBadge from "./SourceBadge.vue";
 import type { QuoteSnapshot } from "../api/market";
 import type { Position } from "../api/types";
 import { placeManualOrder } from "../api/manual_order";
+import { errorText } from "../lib/errors";
 import {
   ORDER_ACTION_LABELS,
   PRICE_TYPE_LABELS,
@@ -166,11 +168,12 @@ function _submit(action: OrderAction) {
 async function _confirm() {
   if (!pending.value || submitting.value) return;
   if (!props.accountActive) {
-    errorMsg.value = "未激活交易账号，无法下单；请先在交易账号页激活";
+    errorMsg.value = "未激活交易账号，无法下单";
     pending.value = null;
     return;
   }
   if (!_applyCloseLimit(pending.value.action)) {
+    errorMsg.value = "平仓数量超过可平量，请调整数量后重试";
     pending.value = null;
     return;
   }
@@ -201,6 +204,12 @@ async function _confirm() {
   }
 }
 
+/** 提交中禁止取消/关闭确认框，避免“请求未返回但提示已消失”。 */
+function _cancelConfirm() {
+  if (submitting.value) return;
+  pending.value = null;
+}
+
 function _adjust(delta: number) {
   quantity.value = Math.max(1, quantity.value + delta);
 }
@@ -224,11 +233,18 @@ function _adjust(delta: number) {
     <n-alert
       v-else-if="positionsError"
       type="error"
-      :title="`持仓数据加载失败：${positionsError}`"
+      :title="`持仓数据加载失败：${errorText(positionsError)}`"
       style="margin-bottom: 10px"
       data-testid="order-positions-error"
     />
-    <n-alert v-if="errorMsg" type="error" :title="errorMsg" style="margin-bottom: 10px" data-testid="order-error" />
+    <!-- 提交类错误：5s 自动消失；提交中禁关闭。 -->
+    <ErrorNotice
+      :message="errorMsg"
+      :auto-dismiss-ms="5000"
+      :busy="submitting"
+      data-testid="order-error"
+      @close="errorMsg = null"
+    />
     <n-alert v-if="resultMsg" type="success" :title="resultMsg" style="margin-bottom: 10px" />
 
     <div class="op-contract">
@@ -334,9 +350,13 @@ function _adjust(delta: number) {
       :content="pending.summary"
       positive-text="确认提交"
       negative-text="取消"
+      :mask-closable="!submitting"
+      :close-on-esc="!submitting"
+      :positive-button-props="{ loading: submitting }"
+      :negative-button-props="{ disabled: submitting }"
       @positive-click="_confirm"
-      @negative-click="pending = null"
-      @close="pending = null"
+      @negative-click="_cancelConfirm"
+      @close="_cancelConfirm"
     />
   </n-card>
 </template>

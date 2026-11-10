@@ -62,7 +62,8 @@ test.describe("登录后主流程", () => {
   test("总览：未登录交易账号 → 显示引导；已登录 → 显示账号信息", async ({ page }) => {
     await login(page);
     await page.goto("/dashboard");
-    const guide = page.getByText(/尚未登录交易账号/);
+    // 文案对齐当前总览空态（原断言 /尚未登录交易账号/ 已过期）。
+    const guide = page.getByText(/未激活交易账号——资金/);
     const info = page.getByText(/当前交易账号/);
     // 两种状态二选一可见（取决于环境是否有激活账号）
     await expect(guide.or(info).first()).toBeVisible({ timeout: 10_000 });
