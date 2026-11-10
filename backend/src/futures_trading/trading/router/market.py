@@ -68,6 +68,43 @@ def _ensure_change_fields(payload: dict[str, Any]) -> None:
 # 昨结算缓存：{symbol: (交易日, VWAP)}——列表页每 5s 轮询，避免每次全表计算
 _SETTLE_CACHE: dict[str, tuple[str, float]] = {}
 
+# C18 流动性分组：近 20 个交易日日线成交额均值（close × volume × multiplier）。
+# 阈值 50 亿 / 10 亿 / 5 亿 / 2 亿；低于 2 亿为 LOW，数据不足为 UNKNOWN。
+LIQUIDITY_BASIS = "avg_turnover_20d"
+LIQUIDITY_TIERS: tuple[tuple[Decimal, str], ...] = (
+    (Decimal("5000000000"), "HIGH"),
+    (Decimal("1000000000"), "MEDIUM"),
+    (Decimal("500000000"), "TIER_500K"),
+    (Decimal("200000000"), "TIER_100K"),
+)
+LIQUIDITY_WINDOW_DAYS = 20
+
+
+def _liquidity_tier(df: pd.DataFrame | None, multiplier: Decimal) -> str:
+    """按近 20 个交易日日均成交额分组；数据不足/异常降级 UNKNOWN（不 500）。"""
+    if df is None or df.empty or multiplier <= 0:
+        return "UNKNOWN"
+    try:
+        recent = df.sort_values("ts").tail(LIQUIDITY_WINDOW_DAYS)
+        turnovers: list[Decimal] = []
+        for close, volume in zip(recent["close"].tolist(), recent["volume"].tolist(), strict=True):
+            try:
+                value = Decimal(str(close)) * Decimal(str(volume)) * multiplier
+            except ArithmeticError:
+                continue
+            if value.is_finite() and value > 0:
+                turnovers.append(value)
+        if len(turnovers) < LIQUIDITY_WINDOW_DAYS:
+            return "UNKNOWN"
+        average = sum(turnovers) / Decimal(LIQUIDITY_WINDOW_DAYS)
+    except (KeyError, TypeError, ValueError):  # noqa: BLE001 - 行情缺失只降级 UNKNOWN，不能拖垮列表
+        return "UNKNOWN"
+    for threshold, tier in LIQUIDITY_TIERS:
+        if average >= threshold:
+            return tier
+    return "LOW"
+
+
 
 def _prev_settlement(symbol: str, prev_day: str) -> float | None:
     """上一交易日的结算价近似 = 该日 1m 的成交量加权均价（VWAP）。
@@ -211,6 +248,8 @@ async def list_instruments() -> dict[str, Any]:
                 "multiplier": str(instrument.multiplier),
                 "tick_size": str(instrument.tick_size),
                 "margin_rate": str(instrument.margin_rate),
+                "liquidity_tier": _liquidity_tier(df, instrument.multiplier),
+                "liquidity_basis": LIQUIDITY_BASIS,
                 "last_close": last_close,
                 "prev_close": prev_close,
                 "change_pct": change_pct,

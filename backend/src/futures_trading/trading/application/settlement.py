@@ -308,11 +308,14 @@ def _parse_ctp_positions(lines: list[str], start: int) -> list[SettlementPositio
     return rows
 
 
-def parse_ctp_settlement(text: str) -> dict[str, Any]:
+def parse_ctp_settlement(
+    text: str, *, default_date: datetime | None = None
+) -> dict[str, Any]:
     """解析 CTP/期货公司标准文本结算单。
 
     解析资金汇总和持仓明细；成交/平仓明细暂不导入（成交由 trades 维护）。
-    返回 date/equity/cash/positions，供 import_settlement 使用。
+    返回 date/equity/cash/positions，供 import_settlement 使用。文本未带日期时
+    使用 ``default_date``（C20 import-auto 的显式 date），最后才回退当前时间。
     """
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
     lines = normalized.split("\n")
@@ -320,7 +323,7 @@ def parse_ctp_settlement(text: str) -> dict[str, Any]:
     if date_text:
         day = datetime.strptime(date_text.group(1), "%Y%m%d").replace(tzinfo=ZoneInfo("Asia/Shanghai"))
     else:
-        day = datetime.now(ZoneInfo("Asia/Shanghai"))
+        day = default_date or datetime.now(ZoneInfo("Asia/Shanghai"))
     equity = _number(r"客户权益\s*Client Equity\s*[：:]\s*(" + _NUM + r")", normalized)
     if equity is None:
         equity = _number(r"客户权益\s*[：:]\s*(" + _NUM + r")", normalized)
@@ -343,6 +346,42 @@ def parse_ctp_settlement(text: str) -> dict[str, Any]:
     }
 
 
+def parse_settlement_auto(
+    text: str,
+    *,
+    default_date: datetime | None = None,
+    default_source: str | None = None,
+) -> dict[str, Any] | None:
+    """自动识别 CTP 标准文本或归一化 CSV（C20）。
+
+    返回 ``{"format": "ctp", "date", "equity", "cash", "positions"}`` 或
+    ``{"format": "csv", "groups"}``；无法识别返回 ``None``（调用方映射
+    ``SETTLEMENT_FORMAT_UNRECOGNIZED``）。不在这里写库，便于复用现有解析器
+    的幂等/审计路径。
+    """
+    stripped = text.strip()
+    if not stripped:
+        return None
+    looks_ctp = (
+        "|" in stripped
+        or "客户权益" in stripped
+        or "持仓明细" in stripped
+        or "Position Detail" in stripped
+    )
+    if looks_ctp:
+        parsed = parse_ctp_settlement(stripped, default_date=default_date)
+        if parsed["equity"] is not None or parsed["positions"]:
+            return {"format": "ctp", **parsed}
+    groups = parse_settlement_csv(
+        stripped,
+        default_date=default_date,
+        default_source=default_source or "broker",
+    )
+    if groups:
+        return {"format": "csv", "groups": groups}
+    return None
+
+
 def should_snapshot(now: datetime) -> bool:
     """日终结算快照时间：北京时间 15:05 后。"""
     local = now.astimezone(ZoneInfo("Asia/Shanghai"))
@@ -354,6 +393,7 @@ __all__ = [
     "diff_positions",
     "import_settlement",
     "parse_ctp_settlement",
+    "parse_settlement_auto",
     "parse_settlement_csv",
     "should_snapshot",
 ]

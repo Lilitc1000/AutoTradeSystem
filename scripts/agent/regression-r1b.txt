@@ -12,3 +12,7 @@ tests/processes/test_strategy_core_account_binding.py
 tests/processes/test_tq_stream.py
 tests/processes/test_strategy_core_pending.py
 tests/processes/test_strategies_router.py
+tests/processes/test_backtest_router.py
+tests/processes/test_settlement_equity_router.py
+tests/processes/test_market_router.py
+tests/processes/test_protective_orders_router.py

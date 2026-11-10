@@ -81,8 +81,8 @@
    对外暴露的 action 不加下划线。
 4. 后端字段保持 snake_case 原样，不转 camelCase（`api/types.ts:3-16`、`ManualOrderIn`）；
    仅前端自造类型用 camelCase（`TickPoint`）。
-5. 测试文件：单测 `tests/<模块>.spec.ts`；E2E `tests/e2e/<域>.spec.ts`，Wave 回归用 `w3_` 前缀
-   （`w3_account_context.spec.ts`）；`data-testid` 用 kebab-case（`account-switcher`、
+5. 测试文件：单测 `tests/<模块>.spec.ts`；E2E `tests/e2e/<场景>.spec.ts`，用场景/领域名，不使用任务号或 Wave 前缀
+   （`account_context.spec.ts`）；`data-testid` 用 kebab-case（`account-switcher`、
    `order-error`、`accounts-retry`）。
 
 ### 3. 注释与 TS 类型风格
@@ -128,7 +128,7 @@
 3. E2E 配置固定：`testDir=./tests/e2e`、`workers=1`（共享临时账号，改密用例串行）、
    `baseURL=http://127.0.0.1:8673`、不起 `webServer`（`playwright.config.ts:5-16`）；
    凭据来自 `E2E_USERNAME/E2E_PASSWORD`，缺失时用例 `test.skip`
-   （`tests/e2e/w3_helpers.ts:8-12`）。
+   （`tests/e2e/e2e_helpers.ts:8-12`）。
 4. 类型检查门禁：R2 = `bash scripts/agent/test.sh r2`（vue-tsc 退出码 0）+ 指定 E2E 全绿
    （见 `docs/agents/test.md` R2）；本地最简即 `npx vue-tsc -b`，`npm run build` 已串联该步骤
    （`frontend/package.json`）。

@@ -1020,11 +1020,15 @@ class CtpTradeGateway(OrderPort):
         self._positions = list(rows)
         return list(rows)
 
-    def _reconciliation_snapshot_sync(self) -> dict[str, list[dict[str, Any]]]:
-        """同步查询柜台委托/成交/持仓（供对账与重启同步复用）。
+    def _reconciliation_snapshot_sync(self) -> dict[str, Any]:
+        """同步查询柜台委托/成交/持仓 + 资金 TradingDay（供对账与重启同步复用）。
 
-        W2-11：三类查询逐项记录发起/完成与数量，日志可证明不是只查持仓；
+        W2-11：查询逐项记录发起/完成与数量，日志可证明不是只查持仓；
         任一查询超时/ErrorID!=0 直接抛错，由调用方保持 fail-closed。
+
+        资金查询只为取 ``TradingDay``（柜台当前交易日）：成交快照的
+        ``TradeDate`` 是单笔成交所属日，不能代表当前交易日（SimNow 7x24
+        快照可能保留上一交易日成交），对账口径必须用 TradingDay。
         """
         account = self.config.user_id
         logger.info("柜台查询发起：ReqQryOrder（account=%s）", account)
@@ -1050,16 +1054,34 @@ class CtpTradeGateway(OrderPort):
             len(positions),
             account,
         )
-        return {"positions": positions, "orders": orders, "trades": trades}
+        logger.info("柜台查询发起：ReqQryTradingAccount（account=%s）", account)
+        account_rows = self._query("query_account", ACCOUNT, ACCOUNT_DONE)
+        trading_day = ""
+        for row in account_rows:
+            trading_day = str(row.get("TradingDay") or "").strip()
+            if trading_day:
+                break
+        logger.info(
+            "柜台查询完成：ReqQryTradingAccount 返回 %d 行，TradingDay=%s（account=%s）",
+            len(account_rows),
+            trading_day or "<空>",
+            account,
+        )
+        return {
+            "positions": positions,
+            "orders": orders,
+            "trades": trades,
+            "trading_day": trading_day,
+        }
 
-    async def reconciliation_snapshot(self) -> dict[str, list[dict[str, Any]]]:
-        """查询柜台持仓/委托/成交快照（对账用，独立查询队列）。"""
+    async def reconciliation_snapshot(self) -> dict[str, Any]:
+        """查询柜台持仓/委托/成交快照 + 当前交易日（对账用，独立查询队列）。"""
         if not self.ready:
             raise RuntimeError("交易会话未就绪")
         return await asyncio.to_thread(self._reconciliation_snapshot_sync)
 
-    async def sync_state(self) -> dict[str, list[dict[str, Any]]]:
-        """主动拉取柜台三类快照（重启/重连修复通道的查询步骤）。
+    async def sync_state(self) -> dict[str, Any]:
+        """主动拉取柜台四类快照（重启/重连修复通道的查询步骤）。
 
         本方法只查询，不写本地账本——应用修复由 application 层
         ``apply_broker_snapshot`` 完成（W2-11 复用同一入口）。

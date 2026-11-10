@@ -1,4 +1,15 @@
-/** 保护单 API：止损/止盈/移动止损，owner/account 隔离。 */
+/** 保护单 API：止损/止盈（W12-B1-C07/C08/C09），owner/account 隔离。
+ *
+ *  契约要点（docs/features/wave-12-scene.md §8.1.6）：
+ *  - C07 创建：必须有对应方向持仓（409 NO_POSITION）、触发价按 tick 对齐
+ *    （422 PRICE_NOT_ALIGNED_TICK）、相对均价越界（422 TRIGGER_PRICE_OUT_OF_RANGE）；
+ *    移动止损已下线，新请求不再传 trailing 字段（旧行为 422 TRAILING_DEPRECATED）。
+ *  - C08 单条改价：仅 ARMED 可改；旧 trailing 行只读（409 TRAILING_LEGACY_READONLY）。
+ *  - C09 OCO 组改价：同一事务更新全部 ARMED 腿（409 OCO_NOT_EDITABLE）。
+ *
+ *  错误体为 `{detail:{code,message,context}}`：这里保留 detail 原文（含 JSON），
+ *  由 lib/errors.errorText 解析中文 message/code；页面不得直接展示 API 原文。
+ */
 
 export type ProtectiveKind = "STOP_LOSS" | "TAKE_PROFIT";
 export type ProtectiveStatus =
@@ -8,7 +19,7 @@ export type ProtectiveStatus =
   | "FILLED"
   | "CANCELLED"
   | "REJECTED";
-export type TrailingMode = "NONE" | "TICKS" | "PERCENT";
+export type TrailingMode = "NONE" | "TICKS" | "PERCENT" | "ATR";
 
 export interface ProtectiveOrderView {
   id: number;
@@ -24,7 +35,8 @@ export interface ProtectiveOrderView {
   trigger_price: string;
   trigger_when: "LTE" | "GTE";
   quantity: string;
-  trailing_mode: TrailingMode | "ATR";
+  /** 旧数据可能仍为 TICKS/PERCENT/ATR：只读可撤，不可编辑。 */
+  trailing_mode: TrailingMode;
   trail_distance: string | null;
   trail_reference: string | null;
   oco_group: string | null;
@@ -43,39 +55,44 @@ export interface ProtectiveCreatePayload {
   symbol?: string;
   position_direction: "LONG" | "SHORT";
   kind: ProtectiveKind;
+  /** 字符串保精度（契约 §8.1.1）。 */
   trigger_price: string;
   quantity: string;
   instance_id?: string | null;
   parent_order_id?: string | null;
-  trailing_mode?: TrailingMode;
-  trail_distance?: string | null;
+  /** 仅 OCO 成组创建时传入；单腿为空。 */
   oco_group?: string | null;
 }
 
 export interface ProtectivePatchPayload {
   trigger_price?: string;
   quantity?: string;
-  trailing_mode?: TrailingMode;
-  trail_distance?: string | null;
 }
 
+export interface OcoUpdatePayload {
+  stop_loss_price?: string;
+  take_profit_price?: string;
+}
+
+export interface OcoUpdateResult {
+  oco_group: string;
+  updated: ProtectiveOrderView[];
+  legs: ProtectiveOrderView[];
+}
+
+const BASE = "/api/protective-orders";
+
 async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const resp = await fetch(`/api/protective-orders${path}`, {
+  const resp = await fetch(`${BASE}${path}`, {
     method,
     credentials: "include",
-    headers: body ? { "Content-Type": "application/json" } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
+    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (!resp.ok) {
+    // detail 可能是字符串或 {code,message,context} 对象；原样交给 errorText 解析。
     const detail = await resp.text();
-    let message = `API ${path} -> ${resp.status}: ${detail.slice(0, 200)}`;
-    try {
-      const parsed = JSON.parse(detail) as { detail?: unknown };
-      if (typeof parsed.detail === "string") message = parsed.detail;
-    } catch {
-      // keep raw detail
-    }
-    throw new Error(message);
+    throw new Error(`API ${BASE}${path} -> ${resp.status}: ${detail.slice(0, 300)}`);
   }
   return (await resp.json()) as T;
 }
@@ -90,7 +107,11 @@ export const protectiveOrdersApi = {
   },
   create: (payload: ProtectiveCreatePayload) =>
     req<ProtectiveOrderView>("POST", "", payload),
+  /** C08：单条改触发价/数量（仅 ARMED、非旧 trailing）。 */
   update: (id: number, payload: ProtectivePatchPayload) =>
     req<ProtectiveOrderView>("PATCH", `/${id}`, payload),
+  /** C09：OCO 组改价（同一事务；至少一项且必须产生变化）。 */
+  updateOco: (ocoGroup: string, payload: OcoUpdatePayload) =>
+    req<OcoUpdateResult>("PATCH", `/oco/${encodeURIComponent(ocoGroup)}`, payload),
   cancel: (id: number) => req<ProtectiveOrderView>("POST", `/${id}/cancel`),
 };

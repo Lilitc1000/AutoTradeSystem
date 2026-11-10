@@ -1,9 +1,11 @@
-/** 回测 API：任务/进度/报告/权益。cookie 会话同源携带。 */
+/** 回测 API：任务/进度/报告/权益/分页成交。cookie 会话同源携带。 */
 
 export interface BacktestRunSummary {
   run_id: string;
   owner_id: number | null;
   strategy_id: string;
+  /** W12-B1-C16：策略展示名（内置策略/历史任务可能为 null）。 */
+  strategy_name: string | null;
   param_version: number;
   universe: string[];
   interval_minutes: number;
@@ -26,6 +28,20 @@ export interface BacktestTrade {
   commission: string;
   pnl: string | null;
   ts: string;
+}
+
+export interface BacktestTradePage {
+  run_id: string;
+  total: number;
+  trades: BacktestTrade[];
+}
+
+export interface BacktestRunQuery {
+  limit?: number;
+  /** W12-B1-C16：普通用户强制 mine；admin 默认 mine。 */
+  scope?: "mine" | "all";
+  /** admin 指定 owner 时只查该用户。 */
+  owner_id?: number | null;
 }
 
 export interface BacktestReport {
@@ -116,12 +132,23 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
 }
 
 export const backtestApi = {
-  runs: (limit = 50) => req<{ runs: BacktestRunSummary[] }>("GET", `/runs?limit=${limit}`),
+  runs: (query: BacktestRunQuery = {}) => {
+    const params = new URLSearchParams({ limit: String(query.limit ?? 50) });
+    if (query.scope) params.set("scope", query.scope);
+    if (query.owner_id) params.set("owner_id", String(query.owner_id));
+    return req<{ runs: BacktestRunSummary[] }>("GET", `/runs?${params.toString()}`);
+  },
   create: (payload: BacktestJobPayload) => req<{ run_id: string; status: string }>("POST", "/jobs", payload),
   scan: (payload: BacktestJobPayload & { grid: Record<string, unknown[]> }) =>
     req<ScanResponse>("POST", "/scan", payload),
   run: (runId: string) => req<BacktestRunSummary>("GET", `/runs/${encodeURIComponent(runId)}`),
   cancel: (runId: string) => req<{ run_id: string; status: string }>("POST", `/runs/${encodeURIComponent(runId)}/cancel`),
+  /** W12-B1-C17：交易明细分页（limit 上限 500）。 */
+  trades: (runId: string, offset = 0, limit = 200) =>
+    req<BacktestTradePage>(
+      "GET",
+      `/runs/${encodeURIComponent(runId)}/trades?offset=${offset}&limit=${limit}`,
+    ),
   report: (runId: string) =>
     req<{ run_id: string; status: string; error: string | null; report: BacktestReport | null; trades: BacktestTrade[] }>(
       "GET",

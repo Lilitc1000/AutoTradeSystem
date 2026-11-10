@@ -19,7 +19,9 @@ import {
   useMessage,
 } from "naive-ui";
 import OpenOrdersCard from "../components/OpenOrdersCard.vue";
+import OrderConfirmModal from "../components/OrderConfirmModal.vue";
 import SourceBadge from "../components/SourceBadge.vue";
+import TradeDetailModal from "../components/TradeDetailModal.vue";
 import { errorText, parseError } from "../lib/errors";
 import type { StreamError } from "../api/stream";
 import { useAccountStore } from "../stores/account";
@@ -30,7 +32,7 @@ import { placeManualOrder } from "../api/manual_order";
 import { ordersApi } from "../api/orders";
 import { buildAmendPayload, changeClass, fmt } from "../lib/order";
 import { orderDirectionLabel, orderOffsetLabel, orderStatusLabel } from "../lib/status_text";
-import type { Order, Position } from "../api/types";
+import type { Order, Position, Trade } from "../api/types";
 
 const account = useAccountStore();
 const market = useMarketStore();
@@ -41,7 +43,13 @@ const message = useMessage();
 
 const summary = computed(() => account.summary);
 const positions = computed(() => account.positions);
+/** 行内平仓确认：提交中按钮 loading（F-02：必须与详情页走同一确认框）。 */
 const closing = ref<string | null>(null);
+const closePending = ref<(Position & { last: number | null }) | null>(null);
+const closeSubmitting = ref(false);
+const closeError = ref<string | null>(null);
+const tradeDetailOpen = ref(false);
+const tradeDetailId = ref<number | null>(null);
 
 const hasAccount = computed(() => tradeAccounts.activeId !== null);
 const tradeAccount = computed(() => tradeAccounts.active);
@@ -93,27 +101,42 @@ function riskText(): string {
   return `${(Number(ratio) * 100).toFixed(1)}%`;
 }
 
-/** 成交动态（S-01）：只含成交，不混入挂单/撤单（挂单归当前挂单卡）。
- *  成交详情弹窗与 K 线标记归 S-07，本卡暂不做点击。 */
-interface FeedItem {
-  contract?: string;
-  symbol?: string;
-  detail: string;
-  ts: string;
+/** 成交动态（S-01/S-07）：只含成交，不混入挂单/撤单（挂单归当前挂单卡）。
+ *  A 已接线的 `trade.fill` SSE 由 account store 消费并刷新 trades，这里只消费结果。
+ *  行点击打开 C06b 详情，与 K 线买卖点共用同一个 TradeDetailModal。 */
+const recentFeed = computed<Trade[]>(() => account.trades.slice(0, 8));
+/** V13 三态：首屏加载中不显示“暂无成交”，避免空白卡误导。 */
+const feedLoading = computed(
+  () => (account.status === "loading" || account.status === "idle") && recentFeed.value.length === 0,
+);
+
+function openTradeDetail(trade: Trade) {
+  if (!Number.isFinite(trade.id)) return;
+  tradeDetailId.value = trade.id;
+  tradeDetailOpen.value = true;
 }
 
-const recentFeed = computed<FeedItem[]>(() => {
-  const orderById = new Map(account.orders.map((o) => [o.id, o]));
-  return account.trades.slice(0, 8).map((t) => {
-    const order = orderById.get(t.order_pk);
-    return {
-      contract: order?.contract,
-      symbol: order?.symbol,
-      detail: `${fmt(t.quantity, 0)} 手 @ ${fmt(t.price)}`,
-      ts: t.ts,
-    };
-  });
-});
+/** 成交行方向：开仓按报单方向显示买卖，平仓显示平多/平空（V17 中文）。 */
+function feedAction(trade: Trade): string {
+  const close = trade.offset === "CLOSE" || trade.offset === "CLOSE_TODAY" || trade.offset === "CLOSE_YESTERDAY";
+  if (close) {
+    if (trade.direction === "SHORT") return "平多";
+    if (trade.direction === "LONG") return "平空";
+    return "平仓";
+  }
+  if (trade.direction === "LONG") return "买多";
+  if (trade.direction === "SHORT") return "卖空";
+  return orderOffsetLabel(trade.offset ?? "");
+}
+
+/** 成交动作色：开仓买红卖绿，平仓灰（与 K 线买卖点同色系，V21）。 */
+function feedActionClass(trade: Trade): string {
+  const close = trade.offset === "CLOSE" || trade.offset === "CLOSE_TODAY" || trade.offset === "CLOSE_YESTERDAY";
+  if (close) return "text-flat";
+  if (trade.direction === "LONG") return "text-up";
+  if (trade.direction === "SHORT") return "text-down";
+  return "";
+}
 
 /** 品种元数据（乘数/保证金率）。 */
 const meta = computed(() => {
@@ -201,12 +224,43 @@ const positionColumns = [
   },
 ];
 
-async function _closePosition(row: Position & { last: number | null }) {
-  if (closing.value) return;
+/** F-02：行内平仓必须先走与详情页相同的确认框（不再单击直接报单）。 */
+function _closePosition(row: Position & { last: number | null }) {
+  if (closing.value !== null || closeSubmitting.value) return;
+  closePending.value = row;
+  closeError.value = null;
+}
+
+const closeTitle = computed(() =>
+  closePending.value === null
+    ? "平仓确认"
+    : closePending.value.direction === "LONG"
+      ? "平多确认"
+      : "平空确认",
+);
+
+const closeSummary = computed(() => {
+  const row = closePending.value;
+  if (row === null) return "";
+  const action = row.direction === "LONG" ? "平多" : "平空";
+  return `${row.contract} ${action} ${fmt(row.quantity, 0)} 手 @ 市价（按对手价成交）`;
+});
+
+function _cancelClose() {
+  if (closeSubmitting.value) return;
+  closePending.value = null;
+  closeError.value = null;
+}
+
+async function _confirmClose() {
+  const row = closePending.value;
+  if (row === null || closeSubmitting.value) return;
+  closeSubmitting.value = true;
   closing.value = row.contract;
+  closeError.value = null;
   try {
     // 平多 → direction=SHORT（direction 是报单方向，不是持仓方向）；
-    // 可平量/今昨仓由后端柜台快照裁决，409 原样展示。
+    // 可平量/今昨仓由后端柜台快照裁决，失败文案由 errorText 给下一步。
     await placeManualOrder({
       contract: row.contract,
       direction: row.direction === "LONG" ? "SHORT" : "LONG",
@@ -215,11 +269,13 @@ async function _closePosition(row: Position & { last: number | null }) {
       price_type: "MARKET",
     });
     message.success(`已提交平仓：${row.contract}`);
+    closePending.value = null;
     await account.refresh();
   } catch (e) {
-    // S-12：平仓失败给友好文案与下一步，5s 自动消失（不用 API 原文）。
-    message.error(errorText(e), { duration: 5000 });
+    // 失败保留确认框与真实状态（V20），错误显示在弹窗内
+    closeError.value = errorText(e);
   } finally {
+    closeSubmitting.value = false;
     closing.value = null;
   }
 }
@@ -436,6 +492,11 @@ function onAccountChanged() {
   amending.value = false;
   confirmState.value = null;
   closeAmend();
+  // 行内平仓确认与成交详情都属于旧账号上下文，切换时关闭
+  closePending.value = null;
+  closeError.value = null;
+  tradeDetailOpen.value = false;
+  tradeDetailId.value = null;
   void refreshData();
 }
 
@@ -629,17 +690,34 @@ onUnmounted(() => {
         />
       </div>
 
-      <!-- 成交动态（S-01）：只含成交，不混入挂单/撤单 -->
-      <n-card class="card" size="small" title="成交动态">
+      <!-- 成交动态（S-01/S-07）：只含成交，不混入挂单/撤单；行点击打开成交详情 -->
+      <n-card class="card" size="small" title="成交动态" data-testid="trade-feed">
         <n-space vertical :size="8">
-          <div v-for="(item, i) in recentFeed" :key="i" class="feed-row">
+          <button
+            v-for="item in recentFeed"
+            :key="item.id"
+            type="button"
+            class="feed-row"
+            data-testid="trade-feed-row"
+            :aria-label="`成交详情 ${item.contract ?? item.symbol ?? ''} ${feedAction(item)}`"
+            @click="openTradeDetail(item)"
+          >
             <n-tag size="small" :bordered="false" type="success">成交</n-tag>
-            <span class="num">{{ item.contract ?? item.symbol }}</span>
-            <span class="text-secondary">{{ item.detail }}</span>
+            <span class="num">{{ item.contract ?? item.symbol ?? "未知合约" }}</span>
+            <span class="feed-action" :class="feedActionClass(item)">{{ feedAction(item) }}</span>
+            <span class="num text-secondary">{{ fmt(item.quantity, 0) }} 手 @ {{ fmt(item.price) }}</span>
             <span class="num text-tertiary feed-time">{{ fmtTime(item.ts) }}</span>
-          </div>
-          <span v-if="!hasAccount" class="text-tertiary">未激活交易账号</span>
-          <span v-else-if="recentFeed.length === 0" class="text-tertiary">暂无成交</span>
+          </button>
+          <span v-if="!hasAccount" class="text-tertiary" data-testid="trade-feed-empty">未激活交易账号</span>
+          <span v-else-if="feedLoading" class="text-tertiary feed-state" data-testid="trade-feed-loading">
+            <n-spin :size="14" />
+            成交加载中…
+          </span>
+          <span v-else-if="dataFailed && recentFeed.length === 0" class="text-tertiary feed-state" data-testid="trade-feed-error">
+            成交加载失败，请重试
+            <n-button size="tiny" tertiary type="primary" data-testid="trade-feed-retry" @click="retry">重试</n-button>
+          </span>
+          <span v-else-if="recentFeed.length === 0" class="text-tertiary" data-testid="trade-feed-empty">暂无成交</span>
         </n-space>
       </n-card>
     </div>
@@ -744,6 +822,23 @@ onUnmounted(() => {
         </div>
       </n-space>
     </n-modal>
+
+    <!-- F-02：总览行内平仓与详情页共用同一确认框（teleport + 居中） -->
+    <OrderConfirmModal
+      :show="closePending !== null"
+      :title="closeTitle"
+      :summary="closeSummary"
+      :submitting="closeSubmitting"
+      :error="closeError"
+      destructive
+      positive-text="确认平仓"
+      @confirm="_confirmClose"
+      @cancel="_cancelClose"
+      @dismiss-error="closeError = null"
+    />
+
+    <!-- S-07：成交动态点击打开详情（与 K 线买卖点同一组件） -->
+    <TradeDetailModal v-model:show="tradeDetailOpen" :trade-id="tradeDetailId" />
   </div>
 </template>
 
@@ -794,7 +889,33 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 8px;
+  width: 100%;
+  padding: 4px 6px;
   font-size: 12px;
+  font-family: inherit;
+  text-align: left;
+  color: inherit;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition: var(--transition);
+}
+.feed-row:hover {
+  background: var(--bg-surface-2);
+  border-color: var(--border);
+}
+.feed-row:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+.feed-action {
+  font-weight: 600;
+}
+.feed-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 .feed-time {
   margin-left: auto;

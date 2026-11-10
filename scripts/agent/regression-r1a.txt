@@ -24,3 +24,6 @@ tests/persistence/test_account_scope_downgrade.py
 tests/persistence/test_order_amend_intents_migration.py
 tests/persistence/test_strategy_mode_migration.py
 tests/persistence/test_strategy_instance_account_migration.py
+tests/application/test_equity_curve.py
+tests/persistence/test_strategy_current_version_migration.py
+tests/application/test_protective_orders_oco.py

@@ -1,0 +1,388 @@
+"""保护单路由（W12-B1-C07/C08/C09）：HTTP 状态码与错误码映射。
+
+直接调用路由函数（测试环境无 httpx）；断言 ``HTTPException.detail`` 的
+``code`` 与契约 §8.1.6 一致，并确认失败时数据库值不变。
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Any
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import select
+
+from futures_trading.common.security import hash_password
+from futures_trading.trading.application import protective_order_service as service
+from futures_trading.trading.infrastructure.persistence.database import Database
+from futures_trading.trading.infrastructure.persistence.models import (
+    Order,
+    ProtectiveOrder,
+    Trade,
+    TradeAccount,
+    WebUser,
+)
+from futures_trading.trading.router import protective_orders as router_module
+
+pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture
+async def router_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
+    monkeypatch.setattr(service, "database", db)
+
+    async def _snapshot(_account_id: int) -> tuple[list[dict[str, Any]], str, str]:
+        return [
+            {"InstrumentID": "rb2701", "PosiDirection": "2", "Position": "2"}
+        ], service.SNAPSHOT_OK, ""
+
+    monkeypatch.setattr(service, "_broker_position_snapshot", _snapshot)
+    return db
+
+
+async def _seed(db: Database) -> tuple[WebUser, WebUser, int, int]:
+    async with db.session() as session:
+        a = WebUser(username="po-router-a", password_hash=hash_password("password8"), role="user")
+        b = WebUser(username="po-router-b", password_hash=hash_password("password8"), role="user")
+        session.add_all([a, b])
+        await session.flush()
+        ca = TradeAccount(
+            owner_id=a.id, name="router-A", broker_id="9999", user_id="po-router-a",
+            encrypted_password="x", app_id="", encrypted_auth_code="",
+            md_front="tcp://a", trade_front="tcp://a",
+        )
+        cb = TradeAccount(
+            owner_id=b.id, name="router-B", broker_id="9999", user_id="po-router-b",
+            encrypted_password="x", app_id="", encrypted_auth_code="",
+            md_front="tcp://b", trade_front="tcp://b",
+        )
+        session.add_all([ca, cb])
+        await session.flush()
+        order = Order(
+            order_id="po-router-open", idempotency_key="po-router-open",
+            account_id=ca.id, instance_id="manual", contract="rb2701", symbol="rb",
+            direction="LONG", offset="OPEN", quantity=Decimal("2"),
+            price_type="LIMIT", limit_price=Decimal("3100"), status="FILLED",
+            filled_quantity=Decimal("2"),
+        )
+        session.add(order)
+        await session.flush()
+        session.add(
+            Trade(
+                order_pk=order.id, account_id=ca.id, quantity=Decimal("2"),
+                price=Decimal("3100"), trade_id="PO-R-T1",
+                ts=datetime(2026, 11, 9, tzinfo=UTC),
+            )
+        )
+        await session.flush()
+        # 直接从 identity map 取已持久化对象，避免 detached 属性访问问题。
+        return a, b, int(ca.id), int(cb.id)
+
+
+def _payload(**overrides: Any) -> router_module.ProtectiveCreate:
+    values: dict[str, Any] = {
+        "account_id": 0,
+        "contract": "rb2701",
+        "symbol": "rb",
+        "position_direction": "LONG",
+        "kind": "STOP_LOSS",
+        "trigger_price": Decimal("3000"),
+        "quantity": Decimal("1"),
+    }
+    values.update(overrides)
+    return router_module.ProtectiveCreate(**values)
+
+
+def _detail_code(exc: HTTPException) -> str:
+    detail = exc.detail
+    assert isinstance(detail, dict)
+    return str(detail.get("code"))
+
+
+class TestCreateContract:
+    async def test_no_position_is_409(
+        self, router_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a, _b, ca, _cb = await _seed(router_db)
+
+        async def _empty(_account_id: int) -> tuple[list[dict[str, Any]], str, str]:
+            return [], service.SNAPSHOT_OK, ""
+
+        monkeypatch.setattr(service, "_broker_position_snapshot", _empty)
+        with pytest.raises(HTTPException) as exc:
+            await router_module.create(_payload(account_id=ca), a)
+        assert exc.value.status_code == 409
+        assert _detail_code(exc.value) == "NO_POSITION"
+
+    async def test_snapshot_unavailable_is_404(
+        self, router_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a, _b, ca, _cb = await _seed(router_db)
+
+        async def _stale(_account_id: int) -> tuple[list[dict[str, Any]], str, str]:
+            return [], service.SNAPSHOT_STALE, "快照已过期"
+
+        monkeypatch.setattr(service, "_broker_position_snapshot", _stale)
+        with pytest.raises(HTTPException) as exc:
+            await router_module.create(_payload(account_id=ca), a)
+        assert exc.value.status_code == 404
+        assert _detail_code(exc.value) == "POSITION_UNAVAILABLE"
+
+    async def test_unaligned_tick_is_422(self, router_db: Database) -> None:
+        a, _b, ca, _cb = await _seed(router_db)
+        with pytest.raises(HTTPException) as exc:
+            await router_module.create(
+                _payload(account_id=ca, trigger_price=Decimal("3000.5")), a
+            )
+        assert exc.value.status_code == 422
+        assert _detail_code(exc.value) == "PRICE_NOT_ALIGNED_TICK"
+
+    async def test_trailing_deprecated_is_422(self, router_db: Database) -> None:
+        a, _b, ca, _cb = await _seed(router_db)
+        with pytest.raises(HTTPException) as exc:
+            await router_module.create(
+                _payload(
+                    account_id=ca,
+                    trailing_mode="TICKS",
+                    trail_distance=Decimal("10"),
+                ),
+                a,
+            )
+        assert exc.value.status_code == 422
+        assert _detail_code(exc.value) == "TRAILING_DEPRECATED"
+
+    async def test_other_owner_account_is_404(self, router_db: Database) -> None:
+        a, _b, _ca, cb = await _seed(router_db)
+        with pytest.raises(HTTPException) as exc:
+            await router_module.create(_payload(account_id=cb), a)
+        assert exc.value.status_code == 404
+        assert isinstance(exc.value.detail, str)
+
+    async def test_symbol_contract_mismatch_is_422(self, router_db: Database) -> None:
+        """symbol 必须由 contract 推导；客户端伪造 symbol 一律 422。"""
+        a, _b, ca, _cb = await _seed(router_db)
+        with pytest.raises(HTTPException) as exc:
+            await router_module.create(
+                _payload(account_id=ca, contract="rb2701", symbol="au"), a
+            )
+        assert exc.value.status_code == 422
+        assert "symbol" in str(exc.value.detail)
+
+
+class TestPatchContract:
+    async def test_non_armed_is_409(self, router_db: Database) -> None:
+        a, _b, ca, _cb = await _seed(router_db)
+        created = await router_module.create(_payload(account_id=ca), a)
+        async with router_db.session() as session:
+            row = await session.get(ProtectiveOrder, created["id"])
+            assert row is not None
+            row.status = "CANCELLED"
+        with pytest.raises(HTTPException) as exc:
+            await router_module.patch(
+                created["id"],
+                router_module.ProtectivePatch(trigger_price=Decimal("3010")),
+                a,
+            )
+        assert exc.value.status_code == 409
+        assert _detail_code(exc.value) == "PROTECTIVE_NOT_ARMED"
+
+    async def test_patch_success_reads_back(self, router_db: Database) -> None:
+        a, _b, ca, _cb = await _seed(router_db)
+        created = await router_module.create(_payload(account_id=ca), a)
+        updated = await router_module.patch(
+            created["id"],
+            router_module.ProtectivePatch(trigger_price=Decimal("3010")),
+            a,
+        )
+        assert updated["trigger_price"] == "3010"
+
+
+class TestStrategyManagedGuard:
+    """C08/C09：策略维护单在 API 层锁死，手工单不受影响。"""
+
+    async def test_patch_strategy_managed_is_409(self, router_db: Database) -> None:
+        a, _b, ca, _cb = await _seed(router_db)
+        created = await router_module.create(_payload(account_id=ca), a)
+        async with router_db.session() as session:
+            row = await session.get(ProtectiveOrder, created["id"])
+            assert row is not None
+            row.instance_id = "strat-rb-1"
+        with pytest.raises(HTTPException) as exc:
+            await router_module.patch(
+                created["id"],
+                router_module.ProtectivePatch(trigger_price=Decimal("3010")),
+                a,
+            )
+        assert exc.value.status_code == 409
+        assert _detail_code(exc.value) == "PROTECTIVE_STRATEGY_MANAGED"
+        detail = exc.value.detail
+        assert isinstance(detail, dict)
+        assert detail["context"]["instance_ids"] == ["strat-rb-1"]
+        async with router_db.session() as session:
+            db_row = await session.get(ProtectiveOrder, created["id"])
+            assert db_row is not None
+            assert db_row.trigger_price == Decimal("3000")
+
+    async def test_manual_still_updates(self, router_db: Database) -> None:
+        """对照：手工单（instance_id 为空）仍可改价。"""
+        a, _b, ca, _cb = await _seed(router_db)
+        created = await router_module.create(_payload(account_id=ca), a)
+        assert created["instance_id"] is None
+        updated = await router_module.patch(
+            created["id"],
+            router_module.ProtectivePatch(trigger_price=Decimal("3010")),
+            a,
+        )
+        assert updated["trigger_price"] == "3010"
+
+    async def test_oco_mixed_group_is_409(self, router_db: Database) -> None:
+        a, _b, ca, _cb = await _seed(router_db)
+        await router_module.create(
+            _payload(account_id=ca, oco_group="oco-mixed"), a
+        )
+        await router_module.create(
+            _payload(
+                account_id=ca,
+                kind="TAKE_PROFIT",
+                trigger_price=Decimal("3200"),
+                oco_group="oco-mixed",
+            ),
+            a,
+        )
+        async with router_db.session() as session:
+            take_row = (
+                await session.execute(
+                    select(ProtectiveOrder).where(
+                        ProtectiveOrder.oco_group == "oco-mixed",
+                        ProtectiveOrder.kind == "TAKE_PROFIT",
+                    )
+                )
+            ).scalar_one()
+            take_row.instance_id = "strat-oco"
+        with pytest.raises(HTTPException) as exc:
+            await router_module.patch_oco(
+                "oco-mixed",
+                router_module.OcoPatch(
+                    stop_loss_price="3010", take_profit_price="3190"
+                ),
+                a,
+            )
+        assert exc.value.status_code == 409
+        assert _detail_code(exc.value) == "PROTECTIVE_STRATEGY_MANAGED"
+        detail = exc.value.detail
+        assert isinstance(detail, dict)
+        assert detail["context"]["oco_group"] == "oco-mixed"
+        async with router_db.session() as session:
+            rows = (
+                await session.execute(
+                    select(ProtectiveOrder).where(
+                        ProtectiveOrder.oco_group == "oco-mixed"
+                    )
+                )
+            ).scalars().all()
+        assert {row.kind: row.trigger_price for row in rows} == {
+            "STOP_LOSS": Decimal("3000"),
+            "TAKE_PROFIT": Decimal("3200"),
+        }
+
+
+class TestOcoContract:
+    async def test_oco_success_shape(self, router_db: Database) -> None:
+        a, _b, ca, _cb = await _seed(router_db)
+        stop = await router_module.create(_payload(account_id=ca), a)
+        take = await router_module.create(
+            _payload(
+                account_id=ca,
+                kind="TAKE_PROFIT",
+                trigger_price=Decimal("3200"),
+                oco_group="oco-router",
+            ),
+            a,
+        )
+        async with router_db.session() as session:
+            stop_row = await session.get(ProtectiveOrder, stop["id"])
+            assert stop_row is not None
+            stop_row.oco_group = "oco-router"
+        result = await router_module.patch_oco(
+            "oco-router",
+            router_module.OcoPatch(
+                stop_loss_price="3010", take_profit_price="3190"
+            ),
+            a,
+        )
+        assert result["oco_group"] == "oco-router"
+        assert {row["kind"] for row in result["legs"]} == {"STOP_LOSS", "TAKE_PROFIT"}
+        prices = {row["kind"]: row["trigger_price"] for row in result["legs"]}
+        assert prices == {"STOP_LOSS": "3010", "TAKE_PROFIT": "3190"}
+        assert take["oco_group"] == "oco-router"
+
+    async def test_oco_other_owner_is_404(self, router_db: Database) -> None:
+        a, b, ca, _cb = await _seed(router_db)
+        await router_module.create(
+            _payload(account_id=ca, oco_group="oco-own"), a
+        )
+        with pytest.raises(HTTPException) as exc:
+            await router_module.patch_oco(
+                "oco-own",
+                router_module.OcoPatch(stop_loss_price="2990"),
+                b,
+            )
+        assert exc.value.status_code == 404
+        assert _detail_code(exc.value) == "OCO_NOT_FOUND"
+
+    async def test_oco_empty_payload_is_422(self, router_db: Database) -> None:
+        a, _b, _ca, _cb = await _seed(router_db)
+        with pytest.raises(HTTPException) as exc:
+            await router_module.patch_oco("oco-any", router_module.OcoPatch(), a)
+        assert exc.value.status_code == 422
+        assert _detail_code(exc.value) == "OCO_NO_CHANGE"
+
+    async def test_oco_invalid_price_format_is_422(self, router_db: Database) -> None:
+        a, _b, _ca, _cb = await _seed(router_db)
+        with pytest.raises(HTTPException) as exc:
+            await router_module.patch_oco(
+                "oco-any", router_module.OcoPatch(stop_loss_price="abc"), a
+            )
+        assert exc.value.status_code == 422
+        assert _detail_code(exc.value) == "OCO_PRICE_INVALID"
+
+    async def test_oco_non_armed_rolls_back(self, router_db: Database) -> None:
+        a, _b, ca, _cb = await _seed(router_db)
+        stop = await router_module.create(
+            _payload(account_id=ca, oco_group="oco-rb"), a
+        )
+        await router_module.create(
+            _payload(
+                account_id=ca,
+                kind="TAKE_PROFIT",
+                trigger_price=Decimal("3200"),
+                oco_group="oco-rb",
+            ),
+            a,
+        )
+        async with router_db.session() as session:
+            take_row = (
+                await session.execute(
+                    select(ProtectiveOrder).where(
+                        ProtectiveOrder.oco_group == "oco-rb",
+                        ProtectiveOrder.kind == "TAKE_PROFIT",
+                    )
+                )
+            ).scalar_one()
+            take_row.status = "CANCELLED"
+        with pytest.raises(HTTPException) as exc:
+            await router_module.patch_oco(
+                "oco-rb",
+                router_module.OcoPatch(
+                    stop_loss_price="3010", take_profit_price="3190"
+                ),
+                a,
+            )
+        assert exc.value.status_code == 409
+        assert _detail_code(exc.value) == "OCO_NOT_EDITABLE"
+        async with router_db.session() as session:
+            stop_row = await session.get(ProtectiveOrder, stop["id"])
+            assert stop_row is not None
+            assert stop_row.trigger_price == Decimal("3000")

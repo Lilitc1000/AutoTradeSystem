@@ -42,6 +42,17 @@ export interface Trade {
   price: string;
   commission: string;
   ts: string;
+  /** C06：列表项补充的订单维度字段（历史/无订单行可能为 null）。 */
+  account_id?: number | null;
+  order_id?: string | null;
+  instance_id?: string | null;
+  symbol?: string | null;
+  contract?: string | null;
+  direction?: "LONG" | "SHORT" | null;
+  offset?: string | null;
+  pnl?: string | null;
+  trade_id?: string | null;
+  trade_date?: string | null;
 }
 
 export interface AccountSummary {

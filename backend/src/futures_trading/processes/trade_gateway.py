@@ -156,6 +156,53 @@ def _symbol_of(contract: str) -> str:
     return "".join(ch for ch in contract if not ch.isdigit())
 
 
+def _normalize_contract(contract: str) -> str:
+    """合约归一化：tq_stream 形如 ``SHFE.rb2701``，执行侧只认 ``rb2701``。"""
+    value = str(contract).strip()
+    return value.split(".")[-1] if "." in value else value
+
+
+def _current_main_contract(symbol: str) -> str:
+    """当前主力合约（main_contracts 配置）；无法确认时返回空串。
+
+    不能用 ``get_instrument(symbol).contract``：注册表的 contract 是
+    ``{symbol}9999`` 静态占位，恒不等于真实合约，会把无 contract 的
+    payload 全部误判为非主力。``resolve()`` 的兜底占位同样不视为主力。
+    """
+    if not symbol:
+        return ""
+    try:
+        # 延迟导入：main_contract_service 依赖 pandas，避免进程启动即加载。
+        from ..trading.application.main_contract_service import resolve as resolve_main
+
+        resolved = _normalize_contract(resolve_main(symbol))
+    except Exception:  # noqa: BLE001 - 解析失败按“合约不可确认”降级
+        return ""
+    if not resolved or resolved == f"{symbol}9999":
+        return ""
+    return resolved
+
+
+def _tick_from_payload(payload: dict[str, Any], contract: str) -> Tick | None:
+    """md 快照 payload → Tick；字段缺失/非法/价格为 0 返回 None。"""
+    try:
+        ts = datetime.fromisoformat(str(payload["ts"]))
+        last = Decimal(str(payload.get("last", "0")))
+        if last <= 0:
+            return None
+        return Tick(
+            symbol=contract,
+            ts=ts,
+            last_price=Price(last),
+            volume=Quantity(Decimal(str(payload.get("volume", "0") or 0))),
+            open_interest=Quantity(Decimal(str(payload.get("open_interest", "0") or 0))),
+            bid_price=Price(Decimal(str(payload["bid1"]))) if payload.get("bid1") else None,
+            ask_price=Price(Decimal(str(payload["ask1"]))) if payload.get("ask1") else None,
+        )
+    except (KeyError, ValueError, ArithmeticError, TypeError):
+        return None
+
+
 def _payload_to_command(payload: dict[str, object]) -> OrderCommand:
     """总线 JSON → OrderCommand（协议见 bus.py：trade.order）。"""
 
@@ -916,17 +963,38 @@ async def _consume_cancels(
 
 
 def _first_broker_trade_date(rows: list[dict[str, Any]]) -> str | None:
-    """柜台成交快照的首个非空 TradeDate（P0-3）。
+    """柜台成交快照的首个非空 TradeDate（P0-3 回退路径）。
 
     7x24 SimNow 返回的 TradeDate 可能是虚拟交易日（如 20261102），与本地
     自然日不同；对账必须以柜台交易日为准，不能再用 ``datetime.now()``
     的自然日过滤本地成交（否则本地当日成交恒为 0，trade_diffs 永久非空）。
+
+    注意：单个成交的 TradeDate 不代表“柜台当前交易日”。331 事件（2026-11-11）
+    中 09:20 的成交快照仍返回 11-10 夜盘成交（TradeDate=20261110），若据此
+    过滤会连 11-10 日盘成交一起纳入，而柜台不返回它们 → 对账永久失败。
+    因此仅在 ``_reconcile_trade_date`` 拿不到资金快照 TradingDay 时回退。
     """
     for row in rows:
         text = str(row.get("TradeDate") or "").strip()
         if text:
             return text
     return None
+
+
+def _reconcile_trade_date(
+    snapshot: dict[str, Any], broker_trade_rows: list[dict[str, Any]]
+) -> str | None:
+    """成交对账的柜台交易日口径：资金快照 TradingDay 优先（P0-3 修正）。
+
+    柜台资金快照的 ``TradingDay`` 才是“当前交易日”；成交快照的
+    ``TradeDate`` 是单笔成交所属日，可能停留在上一交易日（SimNow）。
+    拿不到 TradingDay 时保持旧回退（成交快照首个 TradeDate），
+    绝不因缺字段而缩小对账范围（fail-closed）。
+    """
+    trading_day = str(snapshot.get("trading_day") or "").strip()
+    if trading_day:
+        return trading_day
+    return _first_broker_trade_date(broker_trade_rows)
 
 
 async def _local_snapshot(
@@ -936,8 +1004,9 @@ async def _local_snapshot(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """读取指定账号的本地委托/成交，并从成交投影持仓。
 
-    ``trade_date`` 非空（柜台成交快照的 TradeDate）时返回全部成交，交由
-    ``compare_trades`` 按柜台交易日过滤；为空时回退旧行为（本地自然日过滤）。
+    ``trade_date`` 非空（柜台当前交易日 TradingDay）时返回全部可识别成交，
+    交由 ``compare_trades`` 按柜台交易日过滤；为空时回退旧行为（本地自然日
+    过滤）。不能用成交快照的 TradeDate 当口径：那只是单笔成交所属日。
     """
     async with database.session() as session:
         trade_stmt = select(Trade, Order).join(Order, Trade.order_pk == Order.id).order_by(Trade.ts)
@@ -971,7 +1040,8 @@ async def _local_snapshot(
             "offset": order.offset,
             "quantity": str(trade.quantity),
             "price": str(trade.price),
-            # P0-3：对账按 CTP TradeDate 过滤；空值由 compare_trades 回退交易日起点。
+            # P0-3：本地 trade_date 来自 CTP 成交 TradeDate，用于匹配柜台交易日；
+            # 空值由 compare_trades 回退交易日起点。
             "trade_date": trade.trade_date,
             # 历史成交的 trade_id/trade_date 都为空时无法与柜台成交做任何
             # 归属判断（Wave 1-A 之前的旧数据），不计入柜台交易日对账。
@@ -1344,6 +1414,8 @@ class TradeGateway(ProcessBase):
         self._resync_retries: dict[int, int] = {}
         # 保护单等待/行情过期日志限频（key -> monotonic 时间戳）。
         self._log_throttled_at: dict[str, float] = {}
+        # W12-B1-C07：保护单行情合约不匹配的限频（日志 + risk_events）。
+        self._contract_mismatch_logged_at: dict[str, float] = {}
         # P0-C：rearm 失败退避/最大重试（protective row.id -> 次数/下次允许时间）。
         self._protective_rearm_attempts: dict[int, int] = {}
         self._protective_rearm_after: dict[int, float] = {}
@@ -1366,9 +1438,9 @@ class TradeGateway(ProcessBase):
         """
         try:
             snapshot = await gateway.reconciliation_snapshot()  # type: ignore[attr-defined]
-            # P0-3：以柜台成交快照的 TradeDate 为对账口径；为空则回退旧的自然日过滤。
+            # P0-3：对账口径 = 柜台资金快照 TradingDay；成交 TradeDate 仅作回退。
             broker_trade_rows = list(snapshot["trades"])
-            trade_date = _first_broker_trade_date(broker_trade_rows)
+            trade_date = _reconcile_trade_date(snapshot, broker_trade_rows)
             if trade_date is None and broker_trade_rows:
                 self.logger.warning("柜台成交快照缺少 TradeDate，回退本地自然日过滤")
             local_positions, local_orders, local_trades = await _local_snapshot(
@@ -1499,28 +1571,98 @@ class TradeGateway(ProcessBase):
                 return
             await asyncio.sleep(0.1)
 
-    def _tick_from_snapshot(self, contract: str) -> Tick | None:
-        symbol = _symbol_of(contract)
+    def _quote_payload(self, symbol: str) -> dict[str, Any] | None:
+        """读取 ``md:last:{symbol}`` 快照 payload（唯一行情源，F-83 不新增源）。"""
         raw = self._quote_redis.get(f"{settings.redis_key_prefix}:md:last:{symbol}")
         if not raw:
             return None
         try:
             payload = json.loads(raw)
-            ts = datetime.fromisoformat(str(payload["ts"]))
-            last = Decimal(str(payload.get("last", "0")))
-            if last <= 0:
-                return None
-            return Tick(
-                symbol=contract,
-                ts=ts,
-                last_price=Price(last),
-                volume=Quantity(Decimal(str(payload.get("volume", "0") or 0))),
-                open_interest=Quantity(Decimal(str(payload.get("open_interest", "0") or 0))),
-                bid_price=Price(Decimal(str(payload["bid1"]))) if payload.get("bid1") else None,
-                ask_price=Price(Decimal(str(payload["ask1"]))) if payload.get("ask1") else None,
-            )
-        except (KeyError, ValueError, ArithmeticError, TypeError):
+        except (TypeError, ValueError):
             return None
+        return payload if isinstance(payload, dict) else None
+
+    def _tick_from_snapshot(self, contract: str) -> Tick | None:
+        payload = self._quote_payload(_symbol_of(contract))
+        if payload is None:
+            return None
+        return _tick_from_payload(payload, contract)
+
+    def _protective_tick(self, row: Any) -> Tick | None:
+        """保护单专用行情：合约级确认 + 过期判定（契约 §8.1.6）。
+
+        - payload 带 ``contract``（tq_stream）：归一化后必须等于保护单合约；
+        - payload 无 ``contract``（CTP 旧发布端）：仅当保护单合约等于
+          ``main_contract_service.resolve(symbol)`` 的当前主力才允许触发；
+        - 否则视为合约不可确认，本轮延后并写限频 P1 风险事件；
+        - 行情缺失/无法解析同样延后并限频告警，绝不用旧价或主力价代替。
+        过期（120s）检查由调用方 ``_check_protectives`` 统一执行。
+        """
+        normalized = _normalize_contract(str(row.contract))
+        symbol = _symbol_of(normalized)
+        quote_key = f"{settings.redis_key_prefix}:md:last:{symbol}"
+        payload = self._quote_payload(symbol)
+        if payload is None:
+            self._log_throttled(
+                f"protective-quote-missing:{normalized}",
+                "保护单 %s 行情缺失（%s），本轮延后",
+                row.protective_id,
+                quote_key,
+                level=logging.WARNING,
+            )
+            return None
+        seen = str(payload.get("contract") or "").strip()
+        if seen:
+            if _normalize_contract(seen) != normalized:
+                self._note_contract_mismatch(row, seen)
+                return None
+        else:
+            main_contract = _current_main_contract(symbol)
+            if normalized != main_contract:
+                self._note_contract_mismatch(row, "")
+                return None
+        tick = _tick_from_payload(payload, normalized)
+        if tick is None:
+            self._log_throttled(
+                f"protective-quote-invalid:{normalized}",
+                "保护单 %s 行情快照不可解析（%s），本轮延后",
+                row.protective_id,
+                quote_key,
+                level=logging.WARNING,
+            )
+        return tick
+
+    def _note_contract_mismatch(self, row: Any, seen_contract: str) -> None:
+        """合约不匹配：限频日志 + 限频 P1 风险事件（不触发、不改状态）。"""
+        key = f"contract-mismatch:{row.protective_id}"
+        now = time.monotonic()
+        last = self._contract_mismatch_logged_at.get(key, 0.0)
+        if now - last < PROTECTIVE_LOG_INTERVAL_SECONDS:
+            return
+        self._contract_mismatch_logged_at[key] = now
+        self.logger.warning(
+            "保护单 %s 行情合约不匹配（期望 %s，收到 %s），本轮延后",
+            row.protective_id,
+            row.contract,
+            seen_contract or "<无 contract>",
+        )
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:  # pragma: no cover - 仅在无事件循环的同步调试路径
+            return
+        loop.create_task(
+            self._persist_risk_event(
+                "PROTECTIVE_CONTRACT_MISMATCH",
+                {
+                    "protective_id": row.protective_id,
+                    "account_id": row.account_id,
+                    "expected_contract": row.contract,
+                    "seen_contract": seen_contract or "<missing>",
+                },
+                severity="P1",
+                instance_id=row.instance_id,
+            )
+        )
 
     async def _run(self) -> None:
         bus = MessageBus()
@@ -2418,9 +2560,10 @@ class TradeGateway(ProcessBase):
                     snapshot,
                     account_id=session.account_id,
                 )
-            # P0-3：柜台 7x24 虚拟交易日的 TradeDate 才是成交对账口径。
+            # P0-3：柜台资金快照 TradingDay 才是成交对账口径；成交 TradeDate
+            # 只是单笔所属日（SimNow 快照可能保留上一交易日成交）。
             broker_trade_rows = list(snapshot["trades"])
-            trade_date = _first_broker_trade_date(broker_trade_rows)
+            trade_date = _reconcile_trade_date(snapshot, broker_trade_rows)
             if trade_date is None and broker_trade_rows:
                 self.logger.warning(
                     "账号 %s 柜台成交快照缺少 TradeDate，回退本地自然日过滤",
@@ -2668,16 +2811,19 @@ class TradeGateway(ProcessBase):
             # 触发会把 ARMED 误标 REJECTED，等于丢失止损。
             if not bool(getattr(session.gateway, "ready", True)):
                 continue
-            tick = self._tick_from_snapshot(row.contract)
+            # 契约 §8.1.6：只认 md:last:{symbol}，且合约必须可确认；否则延后。
+            tick = self._protective_tick(row)
             if tick is None:
                 continue
             if self._tick_stale(tick):
-                # P2：同一合约的过期行情日志限频，避免每单每秒刷 info。
+                # P2：同一合约的过期行情日志限频；W12-B 起与“行情缺失”统一
+                # 用 WARNING，避免保护单长期无法触发却按 info 静默。
                 self._log_throttled(
                     f"tick-stale:{row.contract}",
                     "保护单 %s 行情快照过期（%s），本轮延后",
                     row.protective_id,
                     tick.ts,
+                    level=logging.WARNING,
                 )
                 continue
             last = Decimal(str(tick.last_price))

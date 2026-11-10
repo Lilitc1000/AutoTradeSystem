@@ -1381,7 +1381,7 @@ class TestQueryChannelIsolation:
     async def test_reconciliation_snapshot_uses_query_queue(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """对账三类查询都从独立队列取响应（不依赖实时消费者）。"""
+        """对账四类查询都从独立队列取响应（不依赖实时消费者）。"""
         _install_fake_mp(monkeypatch)
         _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
         _fake_worker.query_reply_on_cmd = {
@@ -1396,6 +1396,10 @@ class TestQueryChannelIsolation:
             "query_position": [
                 {"type": A.POSITION, "data": {"InstrumentID": "rb2701", "Position": "1"}},
                 {"type": A.POSITION_DONE},
+            ],
+            "query_account": [
+                {"type": A.ACCOUNT, "data": {"TradingDay": "20261111", "Balance": "100000.00"}},
+                {"type": A.ACCOUNT_DONE},
             ],
         }
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
@@ -1405,12 +1409,13 @@ class TestQueryChannelIsolation:
         assert snapshot["orders"][0]["OrderRef"] == "101"
         assert snapshot["trades"][0]["TradeID"] == "T1"
         assert snapshot["positions"][0]["Position"] == "1"
+        assert snapshot["trading_day"] == "20261111"
         await gw.stop()
 
-    async def test_reconciliation_snapshot_logs_three_queries_with_counts(
+    async def test_reconciliation_snapshot_logs_queries_with_counts(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """W2-11：日志必须逐项证明三类查询发起/完成及数量。"""
+        """W2-11：日志必须逐项证明查询发起/完成及数量（含柜台交易日）。"""
         _install_fake_mp(monkeypatch)
         _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
         _fake_worker.query_reply_on_cmd = {
@@ -1426,6 +1431,10 @@ class TestQueryChannelIsolation:
                 {"type": A.POSITION, "data": {"InstrumentID": "rb2701", "Position": "1"}},
                 {"type": A.POSITION_DONE},
             ],
+            "query_account": [
+                {"type": A.ACCOUNT, "data": {"TradingDay": "20261111", "Balance": "100000.00"}},
+                {"type": A.ACCOUNT_DONE},
+            ],
         }
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
         gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
@@ -1433,12 +1442,13 @@ class TestQueryChannelIsolation:
         with caplog.at_level("INFO", logger=A.__name__):
             await gw.reconciliation_snapshot()
         text = "\n".join(record.getMessage() for record in caplog.records)
-        for query in ("ReqQryOrder", "ReqQryTrade", "ReqQryInvestorPosition"):
+        for query in ("ReqQryOrder", "ReqQryTrade", "ReqQryInvestorPosition", "ReqQryTradingAccount"):
             assert f"柜台查询发起：{query}" in text
             assert f"柜台查询完成：{query}" in text
         assert "ReqQryOrder 返回 1 笔" in text
         assert "ReqQryTrade 返回 1 笔" in text
         assert "ReqQryInvestorPosition 返回 1 行" in text
+        assert "TradingDay=20261111" in text
         await gw.stop()
 
 

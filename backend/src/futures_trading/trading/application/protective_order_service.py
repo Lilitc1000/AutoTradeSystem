@@ -1,11 +1,21 @@
 """平台级保护单服务（M4-G-1：表/状态机/API）。
 
 保护单只减仓；止损与止盈共用同一状态机。执行触发由 trade_gateway 后续接入，
-本模块先保证归属、触发价、数量、移动止损参数和状态合法。
+本模块先保证归属、触发价、数量、状态合法。
+
+W12-B（契约 §8.1.6 C07/C08/C09）在此补充：
+- 新建/改价前必须确认该账号该合约存在对应方向持仓（柜台快照优先，快照不可用
+  fail-closed），并按 tick_size 与持仓均价校验触发价；
+- 移动止损已下线（R-08）：新请求 ``trailing_mode != NONE`` 一律 422，
+  旧 trailing 行只读、可撤、不迁移；
+- OCO 组改价在同一事务内完成，任一腿非 ARMED 即整体回滚；
+- 策略维护的保护单（``instance_id`` 非空）禁止人工改价（C08/C09），
+  只有内部显式传 ``allow_strategy_managed=True`` 才可更新。
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -16,6 +26,9 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...common.errors import ValidationError
+from ...common.instrument_registry import get_instrument
+from ...common.settings import settings
+from ...common.types import ZERO
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import (
     AuditLog,
@@ -25,15 +38,68 @@ from ..infrastructure.persistence.models import (
     Trade,
     TradeAccount,
 )
+from .projections import project_trades
 
 KINDS = ("STOP_LOSS", "TAKE_PROFIT")
 STATUSES = ("ARMED", "TRIGGERED", "EXECUTING", "FILLED", "CANCELLED", "REJECTED")
 TRAILING_MODES = ("NONE", "TICKS", "PERCENT", "ATR")
 ACTIVE_STATUSES = ("ARMED", "TRIGGERED", "EXECUTING")
 
+# 柜台持仓快照 TTL/新鲜度阈值：与 manual_order 的平仓校验保持一致（W2-13）。
+BROKER_SNAPSHOT_MAX_AGE_SECONDS = 180.0
+BROKER_SNAPSHOT_FUTURE_TOLERANCE_SECONDS = 5.0
+# 快照状态（与 lock_guard/manual_order 同义）；ok 之外一律 fail-closed。
+SNAPSHOT_OK = "ok"
+SNAPSHOT_MISSING = "missing"
+SNAPSHOT_UNRELIABLE = "unreliable"
+SNAPSHOT_STALE = "stale"
+
+
+class ProtectiveError(Exception):
+    """保护单业务错误（带 HTTP 状态码与稳定错误码）。
+
+    路由层映射为 ``{"detail": {"code", "message", "context"}}``（契约 §8.1.1）；
+    与 ``KeyError``（404 不存在/越权）和 ``ValidationError``（旧 422 字符串）区分。
+    """
+
+    def __init__(
+        self, status_code: int, code: str, message: str, **context: Any
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+        self.message = message
+        self.context = context
+
 
 def _fmt(value: Decimal | None) -> str | None:
     return str(value) if value is not None else None
+
+
+def _ensure_not_strategy_managed(
+    rows: list[ProtectiveOrder], *, allow_strategy_managed: bool, **context: Any
+) -> None:
+    """C08/C09：策略维护的保护单（``instance_id`` 非空）不允许人工改价。
+
+    策略维护单的价格由策略代码（成交后 ``upsert_bracket_from_fill`` /
+    策略自身重算）推进，人工改价会与策略下一次重算冲突。API 路由一律使用
+    默认 ``allow_strategy_managed=False``；未来策略内部更新路径若存在，必须
+    在 service 层显式传 ``True``，不得从请求参数透传。
+
+    当前仓库没有内部调用 ``update_protective_order`` / ``update_oco_group``
+    的策略路径（均只有路由调用），因此本参数目前只服务于测试与未来扩展。
+    """
+    if allow_strategy_managed:
+        return
+    managed = [row for row in rows if row.instance_id]
+    if managed:
+        raise ProtectiveError(
+            409,
+            "PROTECTIVE_STRATEGY_MANAGED",
+            "该保护单由策略维护，价格由策略自动更新，不接受人工修改",
+            instance_ids=sorted({str(row.instance_id) for row in managed}),
+            **context,
+        )
 
 
 def _view(row: ProtectiveOrder) -> dict[str, Any]:
@@ -98,6 +164,79 @@ def _validate(
         raise ValidationError("启用移动止损时 trail_distance 必须为正")
 
 
+def _normalize_contract(contract: str) -> str:
+    """合约归一化：tq_stream 形如 ``SHFE.rb2701``，柜台/订单只认 ``rb2701``。"""
+    value = str(contract).strip()
+    return value.split(".")[-1] if "." in value else value
+
+
+def _tick_size(symbol: str) -> Decimal:
+    """品种最小变动价位；注册表缺失时 422（不允许用 1 蒙混过关）。"""
+    try:
+        instrument = get_instrument(symbol)
+    except KeyError as exc:
+        raise ProtectiveError(
+            422, "INSTRUMENT_UNKNOWN", f"品种 {symbol} 缺少合约元数据，无法校验触发价"
+        ) from exc
+    return Decimal(str(instrument.tick_size))
+
+
+def _check_tick_alignment(trigger_price: Decimal, tick_size: Decimal) -> None:
+    """触发价必须落在 tick_size 整数倍上（W12-B1-C07，422）。"""
+    if tick_size <= 0:
+        raise ProtectiveError(422, "INSTRUMENT_UNKNOWN", "tick_size 非法，无法校验触发价")
+    ticks = trigger_price / tick_size
+    if ticks != ticks.to_integral_value():
+        raise ProtectiveError(
+            422,
+            "PRICE_NOT_ALIGNED_TICK",
+            f"触发价 {trigger_price} 未按最小变动价位 {tick_size} 对齐",
+            trigger_price=str(trigger_price),
+            tick_size=str(tick_size),
+        )
+
+
+def _check_trigger_range(
+    *,
+    position_direction: str,
+    kind: str,
+    trigger_price: Decimal,
+    avg_price: Decimal,
+    tick_size: Decimal,
+) -> None:
+    """触发价相对持仓均价的边界（W12-B1-C07，422）。
+
+    多头：止损 ≤ 均价−1 tick；止盈 ≥ 均价+1 tick。空头反向。
+    边界严格按“1 tick”计算，恰好等于均价 ± 1 tick 视为合法。
+    """
+    lower = avg_price - tick_size
+    upper = avg_price + tick_size
+    if position_direction == "LONG":
+        invalid = (
+            kind == "STOP_LOSS" and trigger_price > lower
+        ) or (kind == "TAKE_PROFIT" and trigger_price < upper)
+    else:
+        invalid = (
+            kind == "STOP_LOSS" and trigger_price < upper
+        ) or (kind == "TAKE_PROFIT" and trigger_price > lower)
+    if invalid:
+        relation = "≤ 均价−1tick" if kind == "STOP_LOSS" else "≥ 均价+1tick"
+        if position_direction == "SHORT":
+            relation = "≥ 均价+1tick" if kind == "STOP_LOSS" else "≤ 均价−1tick"
+        raise ProtectiveError(
+            422,
+            "TRIGGER_PRICE_OUT_OF_RANGE",
+            (
+                f"{'多头' if position_direction == 'LONG' else '空头'}"
+                f"{'止损' if kind == 'STOP_LOSS' else '止盈'}触发价必须{relation}"
+                f"（均价 {avg_price}，tick {tick_size}）"
+            ),
+            trigger_price=str(trigger_price),
+            avg_price=str(avg_price),
+            tick_size=str(tick_size),
+        )
+
+
 async def _account(session: Any, account_id: int, owner_id: int, is_admin: bool) -> TradeAccount:
     account = cast(TradeAccount | None, await session.get(TradeAccount, account_id))
     if account is None:
@@ -105,6 +244,173 @@ async def _account(session: Any, account_id: int, owner_id: int, is_admin: bool)
     if not is_admin and account.owner_id != owner_id:
         raise KeyError(f"交易账号 {account_id} 不存在")
     return account
+
+
+async def _broker_position_snapshot(
+    account_id: int,
+) -> tuple[list[dict[str, Any]], str, str]:
+    """读取柜台持仓快照并校验可用性（``ok`` 之外一律 fail-closed）。
+
+    返回 ``(positions, state, detail)``。规则与 ``manual_order._broker_positions``
+    对齐：快照必须 ok=true、checked_at 新鲜（180s）、账号级对账 ok。
+    后台 API 不直连 CTP，避免创建第二个交易会话。
+    """
+    import redis.asyncio as redis  # noqa: PLC0415 - 仅本函数需要
+
+    client = redis.from_url(settings.redis_url, decode_responses=True)
+    try:
+        raw = await client.get(
+            f"{settings.redis_key_prefix}:trade:broker_positions:{account_id}"
+        )
+        if not raw:
+            return [], SNAPSHOT_MISSING, "没有柜台持仓快照（同步尚未完成或已过期）"
+        try:
+            payload = json.loads(raw)
+        except (TypeError, ValueError):
+            return [], SNAPSHOT_UNRELIABLE, "柜台持仓快照损坏"
+        if not isinstance(payload, dict) or payload.get("ok") is not True:
+            return [], SNAPSHOT_UNRELIABLE, "柜台对账未通过或快照不完整"
+        try:
+            checked_at = datetime.fromisoformat(str(payload.get("checked_at")))
+        except (TypeError, ValueError):
+            return [], SNAPSHOT_UNRELIABLE, "快照缺少有效 checked_at"
+        if checked_at.tzinfo is None:
+            checked_at = checked_at.replace(tzinfo=UTC)
+        age = (datetime.now(UTC) - checked_at).total_seconds()
+        if age > BROKER_SNAPSHOT_MAX_AGE_SECONDS:
+            return (
+                [],
+                SNAPSHOT_STALE,
+                f"快照已过期 {age:.0f}s（阈值 {BROKER_SNAPSHOT_MAX_AGE_SECONDS:.0f}s）",
+            )
+        if age < -BROKER_SNAPSHOT_FUTURE_TOLERANCE_SECONDS:
+            return [], SNAPSHOT_STALE, "快照时间在未来（时钟异常）"
+        reconcile_raw = await client.get(
+            f"{settings.redis_key_prefix}:trade:reconcile:{account_id}"
+        )
+        if not reconcile_raw:
+            return [], SNAPSHOT_UNRELIABLE, "最近对账状态不可用"
+        try:
+            reconcile_payload = json.loads(reconcile_raw)
+        except (TypeError, ValueError):
+            return [], SNAPSHOT_UNRELIABLE, "最近对账状态损坏"
+        if not isinstance(reconcile_payload, dict) or reconcile_payload.get("ok") is not True:
+            return [], SNAPSHOT_UNRELIABLE, "柜台对账未通过"
+        positions = [
+            row for row in (payload.get("positions") or []) if isinstance(row, dict)
+        ]
+        return positions, SNAPSHOT_OK, ""
+    except Exception as exc:  # noqa: BLE001 - Redis 异常同样 fail-closed
+        return [], SNAPSHOT_MISSING, f"柜台持仓快照读取失败: {exc}"
+    finally:
+        await client.aclose()
+
+
+async def _local_avg_price(
+    session: Any, account_id: int, contract: str, direction: str
+) -> Decimal | None:
+    """本账号该合约该方向的持仓均价（trades 投影；柜台快照无均价字段）。
+
+    ``project_trades`` 按实例分组，同一合约同方向可能有多个实例腿；
+    必须合并全部腿后按 ``Σ(qty*avg_price)/Σqty`` 求均价，不能只取首个
+    实例（否则触发价边界校验会锚定错误成本）。
+
+    外部终端开仓等本地无成交的场景返回 None，调用方必须 fail-closed，
+    不得用当前价/主力价代替持仓均价。
+    """
+    result = await session.execute(
+        select(Trade, Order)
+        .join(Order, Trade.order_pk == Order.id)
+        .where(Order.account_id == account_id)
+        .order_by(Trade.ts)
+    )
+    trades = [
+        {
+            "instance_id": order.instance_id,
+            "contract": order.contract,
+            "symbol": order.symbol,
+            "direction": order.direction,
+            "offset": order.offset,
+            "quantity": str(trade.quantity),
+            "price": str(trade.price),
+            "ts": trade.ts.isoformat(),
+        }
+        for trade, order in result.all()
+        if _normalize_contract(str(order.contract)) == contract
+    ]
+    total_quantity = ZERO
+    total_cost = ZERO
+    for position in project_trades(trades).positions:
+        if (
+            _normalize_contract(position.contract) != contract
+            or position.direction != direction
+            or position.avg_price is None
+        ):
+            continue
+        total_quantity += position.quantity
+        total_cost += position.quantity * position.avg_price
+    if total_quantity <= ZERO:
+        return None
+    return total_cost / total_quantity
+
+
+async def _require_position_and_price(
+    session: Any,
+    *,
+    account_id: int,
+    contract: str,
+    symbol: str,
+    position_direction: str,
+    kind: str,
+    trigger_price: Decimal,
+) -> None:
+    """C07/C08 共用：持仓存在性（柜台优先）+ tick 对齐 + 相对均价边界。"""
+    positions, state, detail = await _broker_position_snapshot(account_id)
+    if state != SNAPSHOT_OK:
+        raise ProtectiveError(
+            404,
+            "POSITION_UNAVAILABLE",
+            f"柜台持仓快照不可用（{detail}），已拒绝保护单操作；请等待对账恢复后重试",
+            account_id=account_id,
+            contract=contract,
+            state=state,
+        )
+    wanted = "SHORT" if str(position_direction).upper() == "SHORT" else "LONG"
+    matched = [
+        row
+        for row in positions
+        if _normalize_contract(str(row.get("InstrumentID", ""))) == contract
+        and ("SHORT" if str(row.get("PosiDirection", "2")) == "3" else "LONG") == wanted
+        and Decimal(str(row.get("Position", "0") or "0")) > 0
+    ]
+    if not matched:
+        raise ProtectiveError(
+            409,
+            "NO_POSITION",
+            f"账号 {account_id} 合约 {contract} 没有{wanted}持仓，不能创建/修改保护单",
+            account_id=account_id,
+            contract=contract,
+            position_direction=wanted,
+        )
+    tick = _tick_size(symbol)
+    _check_tick_alignment(trigger_price, tick)
+    avg_price = await _local_avg_price(session, account_id, contract, wanted)
+    if avg_price is None:
+        raise ProtectiveError(
+            404,
+            "POSITION_AVG_UNAVAILABLE",
+            "无法确认持仓均价（本地无该合约成交投影），已拒绝保护单操作",
+            account_id=account_id,
+            contract=contract,
+            position_direction=wanted,
+        )
+    _check_trigger_range(
+        position_direction=wanted,
+        kind=kind,
+        trigger_price=trigger_price,
+        avg_price=avg_price,
+        tick_size=tick,
+    )
 
 
 async def create_protective_order(
@@ -125,10 +431,28 @@ async def create_protective_order(
     oco_group: str | None = None,
     created_by: str = "system",
 ) -> dict[str, Any]:
-    contract = str(contract).strip()
-    symbol = str(symbol).strip() or "".join(ch for ch in contract if not ch.isdigit())
+    contract = _normalize_contract(contract)
     if not contract:
         raise ValidationError("合约不能为空")
+    # W12-B：symbol 决定 tick_size 与 SHFE 平今/平昨分支，不能由客户端
+    # 任意指定；一律从 contract 推导，客户端传入时仅校验一致。
+    derived_symbol = "".join(ch for ch in contract if not ch.isdigit())
+    supplied_symbol = str(symbol).strip()
+    if supplied_symbol and supplied_symbol != derived_symbol:
+        raise ValidationError(
+            f"symbol({supplied_symbol}) 与 contract({contract}) 不一致，"
+            f"应为 {derived_symbol}"
+        )
+    symbol = derived_symbol
+    # W12-B1-C07：移动止损已下线（R-08/UI 入口已删）。新请求一律拒绝；
+    # 旧 trailing 数据仍可读、可撤、不迁移。
+    if trailing_mode not in (None, "NONE"):
+        raise ProtectiveError(
+            422,
+            "TRAILING_DEPRECATED",
+            "移动止损已下线，请改为手动更新止损价",
+            trailing_mode=trailing_mode,
+        )
     _validate(
         position_direction=position_direction,
         kind=kind,
@@ -139,6 +463,15 @@ async def create_protective_order(
     )
     async with database.session() as session:
         account = await _account(session, account_id, owner_id, is_admin)
+        await _require_position_and_price(
+            session,
+            account_id=account_id,
+            contract=contract,
+            symbol=symbol,
+            position_direction=position_direction,
+            kind=kind,
+            trigger_price=trigger_price,
+        )
         if instance_id:
             instance = (
                 await session.execute(
@@ -236,43 +569,232 @@ async def update_protective_order(
     trailing_mode: str | None = None,
     trail_distance: Decimal | None = None,
     actor: str = "system",
+    allow_strategy_managed: bool = False,
 ) -> dict[str, Any]:
     async with database.session() as session:
         row = await _get(session, protective_id, owner_id, is_admin)
+        # W12-B1-C08：策略维护单只读（API 锁死）；内部策略路径需显式放行。
+        _ensure_not_strategy_managed(
+            [row],
+            allow_strategy_managed=allow_strategy_managed,
+            protective_id=row.protective_id,
+        )
+        # W12-B1-C08：旧 trailing 行保留可读/可撤，但不再提供编辑能力；
+        # 不迁移、不级联修改。
+        if row.trailing_mode != "NONE":
+            raise ProtectiveError(
+                409,
+                "TRAILING_LEGACY_READONLY",
+                "该保护单使用已下线的移动止损，只可查看或撤销，不能再修改",
+                protective_id=row.protective_id,
+            )
         if row.status != "ARMED":
-            raise ValidationError(f"保护单状态 {row.status} 不能修改")
+            raise ProtectiveError(
+                409,
+                "PROTECTIVE_NOT_ARMED",
+                f"保护单状态 {row.status} 不能修改（仅 ARMED 可编辑）",
+                protective_id=row.protective_id,
+                status=row.status,
+            )
+        if trailing_mode not in (None, "NONE") or trail_distance is not None:
+            raise ProtectiveError(
+                422,
+                "TRAILING_DEPRECATED",
+                "移动止损已下线，请改为手动更新止损价",
+                protective_id=row.protective_id,
+            )
         next_price = row.trigger_price if trigger_price is None else trigger_price
         next_qty = row.quantity if quantity is None else quantity
-        next_mode = row.trailing_mode if trailing_mode is None else trailing_mode
-        next_distance = row.trail_distance if trail_distance is None else trail_distance
         _validate(
             position_direction=row.position_direction,
             kind=row.kind,
             trigger_price=next_price,
             quantity=next_qty,
-            trailing_mode=next_mode,
-            trail_distance=next_distance,
+            trailing_mode=row.trailing_mode,
+            trail_distance=row.trail_distance,
         )
-        if row.trailing_mode != "NONE":
-            if row.position_direction == "LONG" and next_price < row.trigger_price:
-                raise ValidationError("多头移动止损只能上移")
-            if row.position_direction == "SHORT" and next_price > row.trigger_price:
-                raise ValidationError("空头移动止损只能下移")
+        if trigger_price is not None:
+            await _require_position_and_price(
+                session,
+                account_id=row.account_id,
+                contract=_normalize_contract(row.contract),
+                symbol=row.symbol or "".join(
+                    ch for ch in row.contract if not ch.isdigit()
+                ),
+                position_direction=row.position_direction,
+                kind=row.kind,
+                trigger_price=trigger_price,
+            )
         row.trigger_price = next_price
         row.quantity = next_qty
-        row.trailing_mode = next_mode
-        row.trail_distance = next_distance
         row.trigger_when = _trigger_when(row.position_direction, row.kind)
         row.updated_at = datetime.now(UTC)
         session.add(
             AuditLog(
                 action="protective.update",
                 actor=actor,
-                detail={"protective_id": row.protective_id, "account_id": row.account_id},
+                detail={
+                    "protective_id": row.protective_id,
+                    "account_id": row.account_id,
+                    "trigger_price": str(next_price),
+                    "quantity": str(next_qty),
+                },
             )
         )
         await session.flush()
         return _view(row)
+
+
+async def update_oco_group(
+    oco_group: str,
+    *,
+    owner_id: int,
+    is_admin: bool = False,
+    stop_loss_price: Decimal | None = None,
+    take_profit_price: Decimal | None = None,
+    actor: str = "system",
+    allow_strategy_managed: bool = False,
+) -> dict[str, Any]:
+    """OCO 组改价（W12-B1-C09）：同一事务更新组内全部 ARMED 腿。
+
+    任一腿由策略维护（``instance_id`` 非空）、任一腿非 ARMED、或组内存在
+    旧 trailing 只读腿 → 409，整体回滚（含策略维护锁，不允许“改手工腿、
+    跳过策略腿”的部分更新）；组不存在/越权 → 404（不泄露存在性）；
+    价格校验同 C07/C08。
+    """
+    if stop_loss_price is None and take_profit_price is None:
+        raise ProtectiveError(
+            422, "OCO_NO_CHANGE", "至少提供止损价或止盈价并产生实际变化"
+        )
+    requested: dict[str, Decimal] = {}
+    if stop_loss_price is not None:
+        requested["STOP_LOSS"] = stop_loss_price
+    if take_profit_price is not None:
+        requested["TAKE_PROFIT"] = take_profit_price
+    group = str(oco_group).strip()
+    if not group:
+        # 契约 §8.1.1：本批新增端点统一 {code,message,context} 错误体。
+        raise ProtectiveError(404, "OCO_NOT_FOUND", "OCO 组不存在", oco_group="")
+    async with database.session() as session:
+        rows = list(
+            (
+                await session.execute(
+                    select(ProtectiveOrder)
+                    .where(
+                        ProtectiveOrder.oco_group == group,
+                        ProtectiveOrder.kind.in_(KINDS),
+                    )
+                    .order_by(ProtectiveOrder.id)
+                    .with_for_update()
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if not rows:
+            raise ProtectiveError(
+                404, "OCO_NOT_FOUND", "OCO 组不存在", oco_group=group
+            )
+        if not is_admin and any(int(row.owner_id) != int(owner_id) for row in rows):
+            # 越权与不存在同码，不泄露他人 OCO 组存在性（§8.1.2）。
+            raise ProtectiveError(
+                404, "OCO_NOT_FOUND", "OCO 组不存在", oco_group=group
+            )
+        # W12-B1-C09：混合组（任一脚为策略维护）整组拒绝，避免只改手工腿
+        # 造成 OCO 两腿价格由不同来源维护。
+        _ensure_not_strategy_managed(
+            rows,
+            allow_strategy_managed=allow_strategy_managed,
+            oco_group=group,
+        )
+        non_armed = [row for row in rows if row.status != "ARMED"]
+        if non_armed:
+            raise ProtectiveError(
+                409,
+                "OCO_NOT_EDITABLE",
+                "OCO 组内存在已触发/已撤销的腿，整组不可编辑",
+                oco_group=group,
+                statuses=sorted({row.status for row in non_armed}),
+            )
+        legacy = [row for row in rows if row.trailing_mode != "NONE"]
+        if legacy:
+            raise ProtectiveError(
+                409,
+                "TRAILING_LEGACY_READONLY",
+                "OCO 组包含已下线的移动止损腿，只可查看或撤销，不能再修改",
+                oco_group=group,
+            )
+        for kind, price in requested.items():
+            if not any(row.kind == kind for row in rows):
+                raise ProtectiveError(
+                    422,
+                    "OCO_LEG_MISSING",
+                    f"OCO 组 {group} 没有 {kind} 腿，无法更新该价格",
+                    oco_group=group,
+                    kind=kind,
+                )
+            if price <= 0:
+                raise ProtectiveError(
+                    422, "OCO_NO_CHANGE", "触发价必须为正", oco_group=group, kind=kind
+                )
+        # 先完成全部校验，再统一写；任何一条失败都整体回滚。
+        unchanged = all(
+            all(
+                row.trigger_price == price
+                for row in rows
+                if row.kind == kind
+            )
+            for kind, price in requested.items()
+        )
+        if unchanged:
+            raise ProtectiveError(
+                422,
+                "OCO_NO_CHANGE",
+                "止损价/止盈价与当前值相同，未产生变化",
+                oco_group=group,
+            )
+        for kind, price in requested.items():
+            for row in rows:
+                if row.kind != kind:
+                    continue
+                await _require_position_and_price(
+                    session,
+                    account_id=row.account_id,
+                    contract=_normalize_contract(row.contract),
+                    symbol=row.symbol or "".join(
+                        ch for ch in row.contract if not ch.isdigit()
+                    ),
+                    position_direction=row.position_direction,
+                    kind=row.kind,
+                    trigger_price=price,
+                )
+        updated: list[dict[str, Any]] = []
+        now = datetime.now(UTC)
+        for kind, price in requested.items():
+            for row in rows:
+                if row.kind != kind:
+                    continue
+                row.trigger_price = price
+                row.trigger_when = _trigger_when(row.position_direction, row.kind)
+                row.updated_at = now
+                updated.append(_view(row))
+        session.add(
+            AuditLog(
+                action="protective.oco.update",
+                actor=actor,
+                detail={
+                    "oco_group": group,
+                    "protective_ids": [row.protective_id for row in rows],
+                    "changes": {kind: str(price) for kind, price in requested.items()},
+                },
+            )
+        )
+        await session.flush()
+        return {
+            "oco_group": group,
+            "updated": updated,
+            "legs": [_view(row) for row in rows],
+        }
 
 
 async def _upsert_bracket(
@@ -700,11 +1222,13 @@ async def protective_order_statuses(
 __all__ = [
     "ACTIVE_STATUSES",
     "KINDS",
+    "ProtectiveError",
     "STATUSES",
     "TRAILING_MODES",
     "cancel_protective_order",
     "create_protective_order",
     "advance_trailing_stop",
+    "update_oco_group",
     "claim_triggered",
     "list_armed_protective_orders",
     "list_protective_orders",

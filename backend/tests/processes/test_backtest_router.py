@@ -1,0 +1,302 @@
+"""W12-C1 回测路由：C16 列表归属/strategy_name、C17 成交分页、C19 默认版本。"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from decimal import Decimal
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import select
+
+from futures_trading.trading.application import backtest_service, strategy_service
+from futures_trading.trading.infrastructure.persistence import models
+from futures_trading.trading.infrastructure.persistence.database import Database
+from futures_trading.trading.router import backtest
+
+pytestmark = pytest.mark.asyncio
+
+CODE = """
+from futures_trading.strategy_sdk import Strategy, Context, Bar
+
+class Demo(Strategy):
+    name = "demo"
+    def on_bar(self, ctx: Context, bar: Bar) -> None:
+        pass
+"""
+
+
+def _user(user_id: int, role: str = "user") -> SimpleNamespace:
+    return SimpleNamespace(id=user_id, username=f"u{user_id}", role=role, live_enabled=False)
+
+
+def _wire(monkeypatch: pytest.MonkeyPatch, db: Database) -> None:
+    monkeypatch.setattr(backtest, "database", db)
+    monkeypatch.setattr(backtest_service, "database", db)
+    monkeypatch.setattr(strategy_service, "database", db)
+
+
+async def _list(
+    user: SimpleNamespace,
+    *,
+    limit: int = 20,
+    scope: str = "mine",
+    owner_id: int | None = None,
+) -> dict[str, object]:
+    """直接调用路由时补齐 FastAPI Query 默认值。"""
+    return await backtest.list_runs(
+        user, limit=limit, scope=scope, owner_id=owner_id
+    )
+
+
+async def _trades(
+    run_id: str,
+    user: SimpleNamespace,
+    *,
+    offset: int = 0,
+    limit: int = 200,
+) -> dict[str, object]:
+    return await backtest.list_run_trades(run_id, user, offset=offset, limit=limit)
+
+
+async def _seed_runs(db: Database) -> None:
+    async with db.session() as session:
+        for user_id in (8101, 8102, 8103):
+            session.add(
+                models.WebUser(
+                    id=user_id,
+                    username=f"bt-{user_id}",
+                    password_hash="x",
+                    role="admin" if user_id == 8103 else "user",
+                )
+            )
+        await session.flush()
+        now = datetime(2026, 11, 10, tzinfo=UTC)
+        session.add_all(
+            [
+                models.BacktestRun(
+                    run_id="bt-user-a",
+                    owner_id=8101,
+                    strategy_id="stg-a",
+                    param_version=2,
+                    universe=["rb"],
+                    interval_minutes=1440,
+                    start_date=now,
+                    end_date=now,
+                    status="SUCCEEDED",
+                    request={"strategy_name": "Alpha"},
+                ),
+                models.BacktestRun(
+                    run_id="bt-user-b",
+                    owner_id=8102,
+                    strategy_id="TREND_ATR",
+                    param_version=1,
+                    universe=["hc"],
+                    interval_minutes=1440,
+                    start_date=now,
+                    end_date=now,
+                    status="SUCCEEDED",
+                    request=None,
+                ),
+            ]
+        )
+        run_pk = int(
+            (
+                await session.execute(
+                    select(models.BacktestRun.id).where(
+                        models.BacktestRun.run_id == "bt-user-a"
+                    )
+                )
+            ).scalar_one()
+        )
+        # 三笔成交：验证分页 total 与 ts 顺序。
+        session.add_all(
+            [
+                models.BacktestTrade(
+                    run_pk=run_pk,
+                    symbol="rb",
+                    contract="rb2701",
+                    direction="LONG",
+                    offset="OPEN",
+                    quantity=Decimal("1"),
+                    price=Decimal("3000"),
+                    commission=Decimal("1"),
+                    ts=now.replace(hour=10),
+                ),
+                models.BacktestTrade(
+                    run_pk=run_pk,
+                    symbol="rb",
+                    contract="rb2701",
+                    direction="LONG",
+                    offset="CLOSE",
+                    quantity=Decimal("1"),
+                    price=Decimal("3010"),
+                    pnl=Decimal("10"),
+                    ts=now.replace(hour=11),
+                ),
+                models.BacktestTrade(
+                    run_pk=run_pk,
+                    symbol="rb",
+                    contract="rb2701",
+                    direction="LONG",
+                    offset="OPEN",
+                    quantity=Decimal("1"),
+                    price=Decimal("3020"),
+                    ts=now.replace(hour=12),
+                ),
+            ]
+        )
+
+
+class TestListRuns:
+    async def test_normal_user_sees_only_own(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await _seed_runs(db)
+        _wire(monkeypatch, db)
+        result = await _list(_user(8101))
+        assert [run["run_id"] for run in result["runs"]] == ["bt-user-a"]
+        assert result["runs"][0]["strategy_name"] == "Alpha"
+
+    async def test_normal_user_scope_all_is_403(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await _seed_runs(db)
+        _wire(monkeypatch, db)
+        with pytest.raises(HTTPException) as exc:
+            await _list(_user(8101), scope="all")
+        assert exc.value.status_code == 403
+
+    async def test_normal_user_other_owner_is_403(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await _seed_runs(db)
+        _wire(monkeypatch, db)
+        with pytest.raises(HTTPException) as exc:
+            await _list(_user(8101), owner_id=8102)
+        assert exc.value.status_code == 403
+
+    async def test_admin_defaults_to_mine_and_scope_all_expands(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await _seed_runs(db)
+        _wire(monkeypatch, db)
+        admin = _user(8103, "admin")
+        mine = await _list(admin)
+        assert mine["runs"] == []
+        all_runs = await _list(admin, scope="all")
+        assert {run["run_id"] for run in all_runs["runs"]} == {"bt-user-a", "bt-user-b"}
+        assert next(run for run in all_runs["runs"] if run["run_id"] == "bt-user-b")[
+            "strategy_name"
+        ] is None
+
+    async def test_admin_owner_filter_and_missing_owner_404(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await _seed_runs(db)
+        _wire(monkeypatch, db)
+        admin = _user(8103, "admin")
+        result = await _list(admin, owner_id=8102)
+        assert [run["run_id"] for run in result["runs"]] == ["bt-user-b"]
+        with pytest.raises(HTTPException) as exc:
+            await _list(admin, owner_id=999999)
+        assert exc.value.status_code == 404
+
+
+class TestRunTrades:
+    async def test_pagination_total_and_order(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await _seed_runs(db)
+        _wire(monkeypatch, db)
+        page = await _trades("bt-user-a", _user(8101), offset=1, limit=1)
+        assert page["run_id"] == "bt-user-a"
+        assert page["total"] == 3
+        assert len(page["trades"]) == 1
+        assert page["trades"][0]["offset"] == "CLOSE"
+        assert Decimal(page["trades"][0]["pnl"]) == Decimal("10")
+
+    async def test_other_user_is_404(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
+        await _seed_runs(db)
+        _wire(monkeypatch, db)
+        with pytest.raises(HTTPException) as exc:
+            await _trades("bt-user-a", _user(8102))
+        assert exc.value.status_code == 404
+        assert exc.value.detail["code"] == "BACKTEST_RUN_NOT_FOUND"
+
+    async def test_missing_run_is_404(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
+        await _seed_runs(db)
+        _wire(monkeypatch, db)
+        with pytest.raises(HTTPException) as exc:
+            await _trades("bt-none", _user(8101))
+        assert exc.value.status_code == 404
+
+
+class TestCreateJobDefaultVersion:
+    async def _seed_strategy(self, db: Database) -> tuple[SimpleNamespace, str]:
+        async with db.session() as session:
+            user = models.WebUser(
+                username="bt-owner", password_hash="x", role="user"
+            )
+            session.add(user)
+            await session.flush()
+            user_id = int(user.id)
+        strategy = await strategy_service.create_strategy(
+            name="c19", code=CODE, owner_id=user_id, is_admin=False
+        )
+        await strategy_service.add_version(
+            strategy["strategy_id"], code=CODE, owner_id=user_id, is_admin=False
+        )
+        return _user(user_id), strategy["strategy_id"]
+
+    async def test_missing_version_uses_current_version(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _wire(monkeypatch, db)
+        user, strategy_id = await self._seed_strategy(db)
+        captured: dict[str, object] = {}
+
+        async def _fake_create(spec: Any, *, owner_id: int, enforce_quota: bool) -> str:
+            del owner_id, enforce_quota
+            captured["version"] = spec.strategy_version
+            return "bt-fake"
+
+        async def _noop(_run_id: str) -> None:
+            return None
+
+        async def _noop_audit(*_args: object, **_kwargs: object) -> None:
+            return None
+
+        monkeypatch.setattr(backtest, "create_run", _fake_create)
+        monkeypatch.setattr(backtest, "enqueue", _noop)
+        monkeypatch.setattr(backtest, "record_audit", _noop_audit)
+
+        result = await backtest.create_job(
+            backtest.JobRequest(
+                symbols=["rb"],
+                strategy_id=strategy_id,
+                signal_intervals=["15m"],
+            ),
+            user,
+        )
+        assert result["run_id"] == "bt-fake"
+        assert captured["version"] == 2
+
+    async def test_explicit_missing_version_is_422(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _wire(monkeypatch, db)
+        user, strategy_id = await self._seed_strategy(db)
+        with pytest.raises(HTTPException) as exc:
+            await backtest.create_job(
+                backtest.JobRequest(
+                    symbols=["rb"],
+                    strategy_id=strategy_id,
+                    strategy_version=99,
+                    signal_intervals=["15m"],
+                ),
+                user,
+            )
+        assert exc.value.status_code == 422

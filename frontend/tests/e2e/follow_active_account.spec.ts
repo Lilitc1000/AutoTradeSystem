@@ -11,7 +11,7 @@ import {
   seedAccounts,
   switchViaTopBar,
   type AccountRow,
-} from "./w3_helpers";
+} from "./e2e_helpers";
 
 let a: AccountRow | undefined;
 let b: AccountRow | undefined;

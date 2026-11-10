@@ -399,6 +399,88 @@ def test_empty_broker_trade_date_keeps_legacy_unfiltered_behavior() -> None:
     assert compare_trades(local, broker) == ()
 
 
+def test_previous_day_snapshot_trades_cannot_block_current_day() -> None:
+    """331 复现：当前交易日 20261111，柜台成交快照残留 20261110 的成交。
+
+    成交快照的 TradeDate 只是单笔所属日；若拿它当对账口径，本地 11-10
+    日盘的 IF/rb 成交会被一起纳入，而柜台快照不返回它们 → 永久 diff。
+    按资金快照 TradingDay=20261111 过滤后两侧都为空，成交对账必须通过。
+    """
+    broker = [
+        BrokerTrade(
+            "199", "13218", "sc2612", "LONG", "OPEN", Decimal("1"), "20261110"
+        )
+    ]
+    report = reconcile(
+        local_positions=[],
+        broker_positions=[],
+        local_orders=[],
+        broker_orders=[],
+        local_trades=[
+            _local_trade(trade_date="20261110", ts="2026-11-10T05:35:15+00:00"),
+            _local_trade(trade_date="20261110", ts="2026-11-10T13:05:14+00:00"),
+        ],
+        broker_trades=broker,
+        trade_date="20261111",
+    )
+    assert report.ok
+    assert report.trade_diffs == ()
+
+
+def test_current_trading_day_night_session_trade_matches() -> None:
+    """当交易日夜盘（北京 11-10 21:05，归属 20261111）必须计入且能匹配。"""
+    broker = [
+        BrokerTrade(
+            "199", "13218", "rb2701", "LONG", "OPEN", Decimal("1"), "20261111"
+        )
+    ]
+    diffs = compare_trades(
+        [_local_trade(trade_date="20261111", ts="2026-11-10T13:05:14+00:00")],
+        broker,
+        trade_date="20261111",
+    )
+    assert diffs == ()
+
+
+def test_null_trade_date_cross_day_night_session_uses_day_start_boundary() -> None:
+    """trade_date NULL 时按交易日起点（前一日 21:00）判定跨日夜盘归属。"""
+    broker = [
+        BrokerTrade(
+            "199", "13218", "rb2701", "LONG", "OPEN", Decimal("1"), "20261111"
+        )
+    ]
+    # 北京 11-10 21:00 整 = 20261111 交易日起点 → 计入
+    inside = compare_trades(
+        [_local_trade(trade_date=None, ts="2026-11-10T13:00:00+00:00")],
+        broker,
+        trade_date="20261111",
+    )
+    assert inside == ()
+    # 北京 11-10 20:59 早于起点 1 分钟 → 不属于 20261111，不能计入
+    outside = compare_trades(
+        [_local_trade(trade_date=None, ts="2026-11-10T12:59:00+00:00")],
+        broker,
+        trade_date="20261111",
+    )
+    assert len(outside) == 1
+    assert "本地=0" in outside[0]
+
+
+def test_history_trade_date_not_swept_into_current_day() -> None:
+    """历史交易日成交（本地/柜台同为 20261110）不能混入 20261111 对账。"""
+    broker = [
+        BrokerTrade(
+            "215510", "215510", "rb2701", "LONG", "OPEN", Decimal("1"), "20261110"
+        )
+    ]
+    diffs = compare_trades(
+        [_local_trade(trade_date="20261110", ts="2026-11-10T05:35:15+00:00")],
+        broker,
+        trade_date="20261111",
+    )
+    assert diffs == ()
+
+
 def test_marked_legacy_duplicate_rows_do_not_block_order_reconcile() -> None:
     """P0-4：已标记 legacy_duplicate 的遗留重复行不阻断活动委托对账。"""
     local = [

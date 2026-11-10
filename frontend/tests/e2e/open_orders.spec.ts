@@ -15,7 +15,7 @@ import {
   login,
   mockAccount,
   switchViaTopBar,
-} from "./w3_helpers";
+} from "./e2e_helpers";
 
 const A = mockAccount(101, "E2E-OPEN-A", true);
 const B = mockAccount(102, "E2E-OPEN-B", false);
@@ -215,7 +215,7 @@ async function installOrdersMock(page: Page): Promise<OrdersMockState> {
       });
     }
 
-    // 其余（下单 POST 等）交回 w3_helpers 的通用 mock
+    // 其余（下单 POST 等）交回 e2e_helpers 的通用 mock
     return route.fallback();
   });
 

@@ -11,7 +11,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from ...common.errors import ValidationError
 from ..application.backtest_service import (
@@ -26,7 +26,7 @@ from ..application.backtest_service import (
 from ..application.strategy_service import get_strategy, record_audit
 from ..infrastructure.backtest.backtest_store import load_equity_curve
 from ..infrastructure.persistence.database import database
-from ..infrastructure.persistence.models import BacktestRun, BacktestTrade
+from ..infrastructure.persistence.models import BacktestRun, BacktestTrade, WebUser
 from ..infrastructure.scanner import grid_scan
 from .auth import CurrentUser
 
@@ -62,6 +62,14 @@ def _can_see(run: BacktestRun, user: CurrentUser) -> bool:
     return _is_admin(user) or run.owner_id == user.id
 
 
+def _error(status_code: int, code: str, message: str, **context: object) -> HTTPException:
+    """新端点统一错误体（B1 §8.1.1）：detail={code,message,context}。"""
+    return HTTPException(
+        status_code=status_code,
+        detail={"code": code, "message": message, "context": dict(context)},
+    )
+
+
 @router.post("/jobs", status_code=202)
 async def create_job(req: JobRequest, user: CurrentUser) -> dict[str, object]:
     """创建后台回测任务；立即返回 run_id，前端轮询状态/进度。"""
@@ -73,12 +81,23 @@ async def create_job(req: JobRequest, user: CurrentUser) -> dict[str, object]:
             strategy = await get_strategy(
                 req.strategy_id, owner_id=user.id, is_admin=_is_admin(user)
             )
+            # C19：未显式指定版本时取策略 current_version；显式版本不存在仍 422。
+            requested_version = req.strategy_version
+            if requested_version is None:
+                requested_version = strategy.get("current_version")
+                if requested_version is None:
+                    versions = strategy.get("versions") or []
+                    requested_version = max(
+                        (int(item["version"]) for item in versions), default=None
+                    )
+                if requested_version is None:
+                    raise ValidationError(f"策略 {req.strategy_id} 没有可用版本")
             version = next(
-                (item for item in strategy["versions"] if item["version"] == req.strategy_version),
+                (item for item in strategy["versions"] if item["version"] == requested_version),
                 None,
             )
             if version is None:
-                raise ValidationError(f"策略 {req.strategy_id} 不存在版本 {req.strategy_version}")
+                raise ValidationError(f"策略 {req.strategy_id} 不存在版本 {requested_version}")
             raw["strategy_code"] = version["code"]
             raw["strategy_name"] = strategy.get("name", "")
             raw["strategy_version"] = version["version"]
@@ -134,12 +153,37 @@ async def create_scan(req: ScanRequest, user: CurrentUser) -> dict[str, Any]:
 
 @router.get("/runs")
 async def list_runs(
-    user: CurrentUser, limit: int = Query(default=20, ge=1, le=200)
+    user: CurrentUser,
+    limit: int = Query(default=20, ge=1, le=200),
+    scope: str = Query(default="mine", pattern="^(mine|all)$"),
+    owner_id: int | None = Query(default=None, ge=1),
 ) -> dict[str, Any]:
+    """回测任务列表（C16）：普通用户强制 mine；admin 默认 mine。
+
+    ``scope=all`` 仅管理员可用；``owner_id`` 显式指定目标 owner（admin 可查他人，
+    普通用户只能指定自己）。归属判定与详情保持一致（越权/不存在均 404）。
+    """
+    is_admin = _is_admin(user)
+    if scope == "all" and not is_admin:
+        raise HTTPException(status_code=403, detail="仅管理员可查看全部回测任务")
+
+    if owner_id is not None:
+        if not is_admin and owner_id != user.id:
+            raise HTTPException(status_code=403, detail="无权查看其他用户的回测任务")
+        if is_admin:
+            async with database.session() as session:
+                if await session.get(WebUser, owner_id) is None:
+                    raise HTTPException(status_code=404, detail=f"用户 {owner_id} 不存在")
+        target_owner: int | None = owner_id
+    elif scope == "all":
+        target_owner = None
+    else:
+        target_owner = user.id
+
     async with database.session() as session:
         stmt = select(BacktestRun).order_by(BacktestRun.created_at.desc()).limit(limit)
-        if not _is_admin(user):
-            stmt = stmt.where(BacktestRun.owner_id == user.id)
+        if target_owner is not None:
+            stmt = stmt.where(BacktestRun.owner_id == target_owner)
         result = await session.execute(stmt)
         runs = result.scalars().all()
         items: list[dict[str, Any]] = []
@@ -169,6 +213,54 @@ async def get_run(run_id: str, user: CurrentUser) -> dict[str, Any]:
         return _run_summary(run, progress)
 
 
+@router.get("/runs/{run_id}/trades")
+async def list_run_trades(
+    run_id: str,
+    user: CurrentUser,
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=200, ge=1, le=500),
+) -> dict[str, Any]:
+    """回测成交明细分页（C17）：``{run_id,total,trades}``，鉴权同 run（越权 404）。"""
+    async with database.session() as session:
+        run = (
+            await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))
+        ).scalar_one_or_none()
+        if run is None or not _can_see(run, user):
+            raise _error(
+                404,
+                "BACKTEST_RUN_NOT_FOUND",
+                f"回测任务 {run_id} 不存在",
+                run_id=run_id,
+            )
+        total = int(
+            (
+                await session.execute(
+                    select(func.count(BacktestTrade.id)).where(
+                        BacktestTrade.run_pk == run.id
+                    )
+                )
+            ).scalar_one()
+        )
+        rows = (
+            (
+                await session.execute(
+                    select(BacktestTrade)
+                    .where(BacktestTrade.run_pk == run.id)
+                    .order_by(BacktestTrade.ts, BacktestTrade.id)
+                    .offset(offset)
+                    .limit(limit)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return {
+            "run_id": run.run_id,
+            "total": total,
+            "trades": [_trade_dict(trade) for trade in rows],
+        }
+
+
 @router.post("/runs/{run_id}/cancel")
 async def cancel_run(run_id: str, user: CurrentUser) -> dict[str, Any]:
     async with database.session() as session:
@@ -195,20 +287,7 @@ async def get_report(run_id: str, user: CurrentUser) -> dict[str, Any]:
         trades_result = await session.execute(
             select(BacktestTrade).where(BacktestTrade.run_pk == run.id).order_by(BacktestTrade.ts)
         )
-        trades = [
-            {
-                "symbol": t.symbol,
-                "contract": t.contract,
-                "direction": t.direction,
-                "offset": t.offset,
-                "quantity": str(t.quantity),
-                "price": str(t.price),
-                "commission": str(t.commission),
-                "pnl": str(t.pnl) if t.pnl is not None else None,
-                "ts": t.ts.isoformat(),
-            }
-            for t in trades_result.scalars().all()
-        ]
+        trades = [_trade_dict(t) for t in trades_result.scalars().all()]
         return {
             "run_id": run.run_id,
             "status": run.status,
@@ -239,11 +318,29 @@ async def get_equity(
         return {"run_id": run_id, "points": points}
 
 
+def _trade_dict(t: BacktestTrade) -> dict[str, Any]:
+    """BacktestTrade 响应字段（报告与 C17 分页共用，不新增未冻结指标）。"""
+    return {
+        "symbol": t.symbol,
+        "contract": t.contract,
+        "direction": t.direction,
+        "offset": t.offset,
+        "quantity": str(t.quantity),
+        "price": str(t.price),
+        "commission": str(t.commission),
+        "pnl": str(t.pnl) if t.pnl is not None else None,
+        "ts": t.ts.isoformat(),
+    }
+
+
 def _run_summary(run: BacktestRun, progress: int) -> dict[str, Any]:
+    request = run.request if isinstance(run.request, dict) else {}
+    strategy_name = request.get("strategy_name") or None
     return {
         "run_id": run.run_id,
         "owner_id": run.owner_id,
         "strategy_id": run.strategy_id,
+        "strategy_name": strategy_name,
         "param_version": run.param_version,
         "universe": run.universe,
         "interval_minutes": run.interval_minutes,

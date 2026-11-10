@@ -1,7 +1,7 @@
 /** Wave 3 E2E（W3-01～W3-05）：账号上下文、切换竞态、三态、来源/新鲜度、可平量。
  *
  *  交易/行情接口全部 mock，不依赖 SimNow 真实凭证；W3-06/07 见
- *  w3_follow_active.spec.ts（使用 E2E seed 账号）。
+ *  follow_active_account.spec.ts（使用 E2E seed 账号）。
  */
 import { expect, test } from "@playwright/test";
 import {
@@ -11,7 +11,7 @@ import {
   mockAccount,
   switchViaTopBar,
   tradeRequestPaths,
-} from "./w3_helpers";
+} from "./e2e_helpers";
 
 const A = mockAccount(101, "E2E-MOCK-A", true);
 const B = mockAccount(102, "E2E-MOCK-B", false);
@@ -228,8 +228,12 @@ test.describe("W3-05 可平量以后端为准", () => {
     await expect(page.getByText("平多确认")).toBeVisible();
     await page.getByRole("button", { name: "确认提交" }).click();
 
-    await expect(page.getByTestId("order-error")).toContainText("柜台同步中/快照不可用");
-    await expect(page.getByTestId("order-error")).not.toContainText("API /");
+    // W12-B：提交失败在 OrderConfirmModal 内展示（弹窗保留可重试/取消），
+    // 不再是面板顶部 order-error；文案仍是中文业务提示 + 下一步，API 原文不上屏。
+    const orderError = page.getByTestId("order-confirm-error");
+    await expect(orderError).toContainText("柜台同步中/快照不可用");
+    await expect(orderError).toContainText("请稍候刷新持仓");
+    await expect(orderError).not.toContainText("API /");
     expect(mock.state.lastOrderBody).toMatchObject({
       contract: "rb2701",
       direction: "SHORT",

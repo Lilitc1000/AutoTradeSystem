@@ -2,7 +2,7 @@
 /** 品种详情页（P1）：行情头部 + 分时/K线（周期/主副指标）+ 五档 + 下单面板。 */
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
-import { NAlert, NButton, NSpace, NTag } from "naive-ui";
+import { NAlert, NButton, NSpace, NTag, useMessage } from "naive-ui";
 import { useAccountStore } from "../stores/account";
 import { useMarketStore } from "../stores/market";
 import { useTradeAccountsStore } from "../stores/tradeAccounts";
@@ -10,13 +10,28 @@ import KLineChart from "../components/KLineChart.vue";
 import TimeShareChart from "../components/TimeShareChart.vue";
 import OrderBook from "../components/OrderBook.vue";
 import OrderPanel from "../components/OrderPanel.vue";
+import TradeDetailModal from "../components/TradeDetailModal.vue";
+import ProtectiveOrderModal from "../components/ProtectiveOrderModal.vue";
+import OrderConfirmModal from "../components/OrderConfirmModal.vue";
+import { tradesApi, type TradeListItem } from "../api/trades";
+import { protectiveOrdersApi, type ProtectiveOrderView } from "../api/protective_orders";
 import { errorText } from "../lib/errors";
 import { changeClass, fmt, fmtPct, normalizeContract } from "../lib/order";
 import { buildIntraday } from "../lib/intraday";
 import { num } from "../lib/quote";
 import { currentTradingDay } from "../lib/trading_sessions";
+import { buildTradeMarkers, type ChartMarker } from "../lib/trade_markers";
+import {
+  alignToTick,
+  canEditProtectivePrice,
+  positionSummaryFor,
+  validateTriggerPrice,
+  type ProtectiveDragPayload,
+  type ProtectiveLine,
+} from "../lib/protective";
 
 const route = useRoute();
+const message = useMessage();
 const market = useMarketStore();
 const account = useAccountStore();
 const tradeAccounts = useTradeAccountsStore();
@@ -81,6 +96,218 @@ const prevClose = computed(() => {
 /** 该品种持仓（下单面板可平量用）：后端 positions 已柜台快照优先。 */
 const positions = computed(() => account.positions);
 const accountActive = computed(() => tradeAccounts.activeId !== null);
+
+// ---- S-07 成交标记 / 详情 ----------------------------------------------
+/** 当前账号最近成交（limit 500）：按品种过滤后对齐到当前周期 bar。
+ *  不带 start/end：后端把无时区时间当 UTC 解释，与 bars 的本地 naive 时间会错位。 */
+const tradeRows = ref<TradeListItem[]>([]);
+const tradeMarkerError = ref<string | null>(null);
+const tradeDetailOpen = ref(false);
+const tradeDetailId = ref<number | null>(null);
+let _tradeSeq = 0;
+
+const markers = computed<ChartMarker[]>(() =>
+  buildTradeMarkers(bars.value, tradeRows.value, symbol.value),
+);
+
+async function loadTradeMarkers() {
+  const accountId = tradeAccounts.activeId;
+  const rows = bars.value;
+  if (accountId === null || rows.length === 0) {
+    _tradeSeq += 1;
+    tradeRows.value = [];
+    tradeMarkerError.value = null;
+    return;
+  }
+  const seq = ++_tradeSeq;
+  try {
+    const resp = await tradesApi.list({ account_id: accountId, limit: 500 });
+    if (seq !== _tradeSeq) return;
+    tradeRows.value = resp.trades.filter((trade) => trade.symbol === symbol.value);
+    tradeMarkerError.value = null;
+  } catch (e) {
+    if (seq !== _tradeSeq) return;
+    tradeRows.value = [];
+    tradeMarkerError.value = errorText(e);
+  }
+}
+
+function openTradeDetail(marker: ChartMarker) {
+  if (typeof marker.trade_pk !== "number") return;
+  tradeDetailId.value = marker.trade_pk;
+  tradeDetailOpen.value = true;
+}
+
+// ---- S-05 保护单：工具栏入口 + K 线止损/止盈线拖线 ------------------------
+const protectiveRows = ref<ProtectiveOrderView[]>([]);
+const protectiveError = ref<string | null>(null);
+const protectiveModalOpen = ref(false);
+/** 拖线取消/越界/失败后递增：让 KLineChart 按真实价格重绘（回弹）。 */
+const protectiveRevision = ref(0);
+const dragConfirmOpen = ref(false);
+const dragSubmitting = ref(false);
+const dragError = ref<string | null>(null);
+const dragPending = ref<{ row: ProtectiveOrderView; price: number } | null>(null);
+let _protectiveSeq = 0;
+
+async function loadProtectiveOrders() {
+  const accountId = tradeAccounts.activeId;
+  if (accountId === null) {
+    _protectiveSeq += 1;
+    protectiveRows.value = [];
+    protectiveError.value = null;
+    return;
+  }
+  const seq = ++_protectiveSeq;
+  try {
+    const resp = await protectiveOrdersApi.list({ account_id: accountId });
+    if (seq !== _protectiveSeq) return;
+    protectiveRows.value = resp.protective_orders;
+    protectiveError.value = null;
+  } catch (e) {
+    if (seq !== _protectiveSeq) return;
+    protectiveRows.value = [];
+    protectiveError.value = errorText(e);
+  }
+}
+
+/** 当前合约、保护中且非旧 trailing 的保护单 → K 线止盈/止损线。
+ *  editable 与保护单列表 canEditPrice 共用 canEditProtectivePrice：
+ *  策略维护单（instance_id 非空）在图上同样只读，禁止拖动/二次确认/PATCH。 */
+const protectiveLines = computed<ProtectiveLine[]>(() =>
+  protectiveRows.value
+    .filter(
+      (row) =>
+        row.status === "ARMED" &&
+        row.contract === activeContract.value &&
+        Number(row.trigger_price) > 0,
+    )
+    .map((row) => ({
+      id: row.id,
+      contract: row.contract,
+      kind: row.kind,
+      trigger_price: Number(row.trigger_price),
+      quantity: Number(row.quantity),
+      direction: row.position_direction,
+      oco_group: row.oco_group,
+      editable: canEditProtectivePrice(row),
+    })),
+);
+const protectiveCount = computed(() => protectiveLines.value.length);
+const tickSize = computed(() => {
+  const value = Number(instrument.value?.tick_size ?? 0);
+  return Number.isFinite(value) && value > 0 ? value : 0;
+});
+
+const dragSummary = computed(() => {
+  const pending = dragPending.value;
+  if (!pending) return "";
+  const { row, price } = pending;
+  const label = row.kind === "STOP_LOSS" ? "止损价" : "止盈价";
+  const direction = row.position_direction === "LONG" ? "多头" : "空头";
+  return `${row.contract} ${direction}${label}：${row.trigger_price} → ${price}（${fmt(row.quantity, 0)} 手）`;
+});
+
+function openProtectiveModal() {
+  if (tradeAccounts.activeId === null) {
+    message.warning("未激活交易账号，无法创建保护单");
+    return;
+  }
+  protectiveModalOpen.value = true;
+}
+
+function onProtectiveCreated() {
+  void loadProtectiveOrders();
+}
+
+/** 拖线松手：只读保护单直接回弹；tick 对齐 → 相对均价边界校验 → 二次确认（V23）。 */
+function onProtectiveDrag(payload: ProtectiveDragPayload) {
+  const row = protectiveRows.value.find((item) => item.id === payload.id);
+  if (!row) return;
+  // fail-closed：策略维护/旧 trailing/非 ARMED 一律不进入确认与 PATCH。
+  // 图上的 lock 是 UX 层，父组件这一步才是请求前的最终闸门。
+  if (!canEditProtectivePrice(row)) {
+    protectiveRevision.value += 1;
+    return;
+  }
+  if (!(tickSize.value > 0)) {
+    message.error("合约元数据未加载，无法校验触发价");
+    protectiveRevision.value += 1;
+    return;
+  }
+  const price = alignToTick(payload.price, tickSize.value);
+  const position = positionSummaryFor(positions.value, row.contract);
+  const problem = validateTriggerPrice({
+    direction: row.position_direction,
+    kind: row.kind,
+    price,
+    avgPrice: position?.avg_price ?? null,
+    tickSize: tickSize.value,
+  });
+  if (problem) {
+    // 越界禁止确认：直接回弹到真实价格并说明原因
+    message.error(problem);
+    protectiveRevision.value += 1;
+    return;
+  }
+  dragPending.value = { row, price };
+  dragError.value = null;
+  dragConfirmOpen.value = true;
+}
+
+async function confirmProtectiveDrag() {
+  const pending = dragPending.value;
+  if (!pending || dragSubmitting.value) return;
+  // 二次确认期间列表可能刷新（例如策略接管该单）：提交前再判定一次。
+  if (!canEditProtectivePrice(pending.row)) {
+    dragConfirmOpen.value = false;
+    dragPending.value = null;
+    protectiveRevision.value += 1;
+    return;
+  }
+  // 账号切换后旧账号的 PATCH 响应不得写回新账号列表/弹窗。
+  const accountId = tradeAccounts.activeId;
+  dragSubmitting.value = true;
+  dragError.value = null;
+  try {
+    // C08：成功立即读回新值（用响应替换本地行，再刷新兜底）
+    const updated = await protectiveOrdersApi.update(pending.row.id, {
+      trigger_price: String(pending.price),
+    });
+    if (tradeAccounts.activeId !== accountId) return;
+    protectiveRows.value = protectiveRows.value.map((row) =>
+      row.id === updated.id ? updated : row,
+    );
+    message.success(`${pending.row.kind === "STOP_LOSS" ? "止损价" : "止盈价"}已更新`);
+    dragConfirmOpen.value = false;
+    dragPending.value = null;
+    await loadProtectiveOrders();
+  } catch (e) {
+    if (tradeAccounts.activeId !== accountId) return;
+    // 失败保留旧值：PATCH 未生效，重绘回 props 中的真实价格
+    dragError.value = `未生效：${errorText(e)}`;
+    protectiveRevision.value += 1;
+  } finally {
+    dragSubmitting.value = false;
+  }
+}
+
+function cancelProtectiveDrag() {
+  dragConfirmOpen.value = false;
+  dragPending.value = null;
+  protectiveRevision.value += 1;
+}
+
+/** 账号切换：关闭保护单弹窗/拖线确认框，清空待确认价格与旧账号错误。 */
+function _resetProtectiveOnAccountChange() {
+  protectiveModalOpen.value = false;
+  dragConfirmOpen.value = false;
+  dragPending.value = null;
+  dragError.value = null;
+  protectiveRows.value = [];
+  protectiveError.value = null;
+}
+
 const noActiveAccount = computed(() => tradeAccounts.loaded && tradeAccounts.activeId === null);
 const accountError = computed(() => account.error);
 /** 用户关闭持仓错误提示后保持关闭；再次失败（error 重新写入）时自动恢复显示。 */
@@ -92,6 +319,7 @@ watch(accountError, (value) => {
 async function retryAccount() {
   await tradeAccounts.load();
   await account.refresh();
+  await loadProtectiveOrders();
 }
 
 /** 当前真实合约：优先行情快照 contract，其次品种当前持仓，最后回退 2701。 */
@@ -124,6 +352,7 @@ async function _load() {
   // 只有 5m 时量柱会 5 分钟一根）
   if (interval.value !== "1m") await market.loadBars(symbol.value, "1m");
   barsHint.value = result?.bars.length === 0 ? (result.hint ?? "暂无数据") : null;
+  await loadProtectiveOrders();
 }
 
 watch(interval, async () => {
@@ -132,11 +361,30 @@ watch(interval, async () => {
 });
 watch(symbol, () => {
   market.watchSymbol(symbol.value);
+  tradeDetailOpen.value = false;
+  tradeDetailId.value = null;
   void _load();
 });
 
+// 当前周期 bars 变化/切换账号 → 成交标记重取（按当前周期 bar 对齐）
+watch([bars, () => tradeAccounts.activeId], () => {
+  void loadTradeMarkers();
+});
+// 切换账号 → 保护单列表必须跟随；关闭弹窗并丢弃旧账号待确认价格/错误（U4）。
+watch(
+  () => tradeAccounts.activeId,
+  () => {
+    _resetProtectiveOnAccountChange();
+    void loadProtectiveOrders();
+  },
+);
+
 function onAccountChanged() {
+  tradeDetailOpen.value = false;
+  tradeDetailId.value = null;
+  _resetProtectiveOnAccountChange();
   void account.refresh();
+  void loadProtectiveOrders();
 }
 
 onMounted(() => {
@@ -212,6 +460,18 @@ onUnmounted(() => {
               {{ p.label }}
             </button>
           </div>
+          <div class="toolbar-actions">
+            <span v-if="protectiveCount > 0" class="toolbar-note num">保护中 {{ protectiveCount }}</span>
+            <n-button
+              size="tiny"
+              data-testid="protective-entry"
+              :disabled="tradeAccounts.activeId === null"
+              :title="tradeAccounts.activeId === null ? '未激活交易账号' : '为当前持仓创建止损/止盈保护单'"
+              @click="openProtectiveModal"
+            >
+              保护单
+            </n-button>
+          </div>
         </div>
 
         <TimeShareChart
@@ -224,12 +484,29 @@ onUnmounted(() => {
           :tick-points="intraday.tickPoints"
         />
         <template v-else>
+          <div v-if="tradeMarkerError" class="chart-mark-error" data-testid="chart-marker-error">
+            <span>成交标记加载失败：{{ tradeMarkerError }}</span>
+            <n-button size="tiny" tertiary type="primary" data-testid="chart-marker-retry" @click="loadTradeMarkers">
+              重试
+            </n-button>
+          </div>
+          <div v-if="protectiveError" class="chart-mark-error" data-testid="protective-lines-error">
+            <span>保护单加载失败：{{ protectiveError }}</span>
+            <n-button size="tiny" tertiary type="primary" data-testid="protective-lines-retry" @click="loadProtectiveOrders">
+              重试
+            </n-button>
+          </div>
           <KLineChart
             v-if="bars.length > 0"
             :bars="bars"
             :symbol="symbol"
             :interval="interval"
             :positions="positionLines"
+            :markers="markers"
+            :protective-lines="protectiveLines"
+            :protective-revision="protectiveRevision"
+            @marker-click="openTradeDetail"
+            @protective-drag="onProtectiveDrag"
           />
           <div v-else class="chart-empty text-tertiary">
             {{ barsHint ?? "加载中…" }}
@@ -261,6 +538,33 @@ onUnmounted(() => {
         </n-space>
       </div>
     </div>
+
+    <!-- S-07：K 线买卖点与总览成交动态共用同一成交详情 -->
+    <TradeDetailModal v-model:show="tradeDetailOpen" :trade-id="tradeDetailId" />
+
+    <!-- S-05：保护单弹窗只做表单（K 线拖线在本页完成）；不显示账号名 -->
+    <ProtectiveOrderModal
+      v-model:show="protectiveModalOpen"
+      :account-id="tradeAccounts.activeId"
+      :positions="positions"
+      :instruments="market.instruments"
+      :default-symbol="symbol"
+      :default-contract="activeContract"
+      @created="onProtectiveCreated"
+    />
+    <!-- S-05：拖线松手二次确认（对象 + 动作 + 旧价→新价） -->
+    <OrderConfirmModal
+      v-model:show="dragConfirmOpen"
+      title="确认更新触发价"
+      :summary="dragSummary"
+      :submitting="dragSubmitting"
+      :error="dragError"
+      positive-text="确认更新"
+      test-id="protective-drag-confirm"
+      @confirm="confirmProtectiveDrag"
+      @cancel="cancelProtectiveDrag"
+      @dismiss-error="dragError = null"
+    />
   </div>
 </template>
 
@@ -336,6 +640,16 @@ onUnmounted(() => {
   display: flex;
   gap: 4px;
 }
+.toolbar-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.toolbar-note {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
 .mode-switch button,
 .period-chips button {
   padding: 3px 10px;
@@ -359,6 +673,19 @@ onUnmounted(() => {
   justify-content: center;
   height: 460px;
   font-size: 13px;
+}
+.chart-mark-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--text-down);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
 }
 .side-rail {
   display: flex;

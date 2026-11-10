@@ -5,7 +5,7 @@
  *  登录仍走 E2E 播种账号。
  */
 import { expect, test, type Page } from "@playwright/test";
-import { login } from "./w3_helpers";
+import { login } from "./e2e_helpers";
 
 const BRIEF = {
   id: 1,

@@ -11,7 +11,7 @@
  *  v10 数据 API：setDataLoader({getBars}) 供数；resetData() 重取；
  *  symbol/period 须先于 loader 设置（否则 loader 不触发）。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { NSelect, NTag } from "naive-ui";
 import { dispose as klineDispose, init, registerOverlay, type KLineData, type Period } from "klinecharts";
 import { loadParams, loadParamsRemote, saveParamsRemote, resetParams, DEFAULT_PARAMS, PARAM_FIELDS, type IndicatorParams } from "../lib/indicatorParams";
@@ -20,6 +20,9 @@ import { loadParams, loadParamsRemote, saveParamsRemote, resetParams, DEFAULT_PA
 import { NButton, NInput } from "naive-ui";
 import type { BarRow } from "../api/market";
 import { boll, ema, fmtValue, last, macd, kdj, rsi, sma } from "../lib/indicators";
+import { fmt } from "../lib/order";
+import { tradeMarkerLabel, tradeMarkerTone, type ChartMarker } from "../lib/trade_markers";
+import type { ProtectiveDragPayload, ProtectiveLine } from "../lib/protective";
 import { useThemeStore } from "../stores/theme";
 
 const props = defineProps<{
@@ -30,17 +33,21 @@ const props = defineProps<{
   positions?: { contract: string; avg_price: number; volume: number; direction: "long" | "short" }[];
   /** 图表首次加载/切换任务时定位到的时间戳（回测标注用）。 */
   focusTs?: number | string | null;
-  /** 回测买卖/平仓标记。 */
-  markers?: {
-    ts: string;
-    price: number | string;
-    side: string;
-    offset: string;
-    label?: string;
-    contract?: string;
-    pnl?: string | null;
-    reason?: string | null;
-  }[];
+  /** 回测买卖/平仓标记 + S-07 成交标记。 */
+  markers?: ChartMarker[];
+  /** S-05：当前合约的止损/止盈线（ARMED；editable=false 时只读）。 */
+  protectiveLines?: ProtectiveLine[];
+  /** 拖线取消/越界/更新失败后递增：强制按 props 重绘，恢复真实价格。 */
+  protectiveRevision?: number;
+  /** 初始主图指标；默认 MA（行情详情沿用）。回测页传 []，避免未解释的黄线（R-18）。 */
+  initialOverlay?: Overlay[];
+}>();
+
+const emit = defineEmits<{
+  /** 点击成交标记：父组件打开统一成交详情弹窗。 */
+  "marker-click": [marker: ChartMarker];
+  /** S-05：止损/止盈线拖动松手（父组件做 tick 对齐、越界校验与二次确认）。 */
+  "protective-drag": [payload: ProtectiveDragPayload];
 }>();
 
 const OVERLAYS = ["MA", "EMA", "BOLL"] as const;
@@ -49,7 +56,7 @@ type Overlay = (typeof OVERLAYS)[number];
 type Stack = (typeof STACKS)[number];
 
 /** 主图指标：多选叠加（空数组 = 不叠加任何均线）。 */
-const overlay = ref<Overlay[]>(["MA"]);
+const overlay = ref<Overlay[]>(props.initialOverlay ?? ["MA"]);
 /** 副图指标：单选，可清空（null = 不显示副图）。 */
 const stack = ref<Stack | null>("MACD");
 const dom = ref<HTMLDivElement | null>(null);
@@ -62,9 +69,12 @@ const showParamModal = ref(false);
 const paramDraft = ref<Record<string, string>>({});
 let chart: ReturnType<typeof init> | null = null;
 let dataRef: KLineData[] = [];
+let _resizeObserver: ResizeObserver | null = null;
 
 const UP = "#f0304a";
 const DOWN = "#0bab77";
+/** 持仓线蓝虚线（ui 已批准基线：持仓蓝 / 止损红 / 止盈绿）。 */
+const ACCENT = "#2f7cf6";
 
 const overlayOptions = OVERLAYS.map((o) => ({ label: o, value: o }));
 const stackOptions = [{ label: "无", value: "" }, ...STACKS.map((s) => ({ label: s, value: s }))];
@@ -296,6 +306,8 @@ function _applyIndicators() {
     chart.createIndicator({ name, calcParams: _calcParams(name), paneId: "candle_pane" }, false);
   }
   if (stack.value) chart.createIndicator({ name: stack.value, calcParams: _calcParams(stack.value) }, true);
+  // 副图增减会改变主 pane 高度 → 标记热区需要重新换算
+  void nextTick(_updateHotspots);
 }
 
 /** 持仓成本线（期货软件标配）：开仓均价画水平线 + 手数/方向标签。 */
@@ -320,6 +332,91 @@ function _applyPositions() {
   if (dom.value) dom.value.dataset.positionLines = String(applied);
 }
 
+/** S-05：止损/止盈线（整宽虚线 + 左侧标签；可拖动的松手后抛给页面确认）。 */
+function _protectiveLabel(line: ProtectiveLine): string {
+  const name = line.kind === "STOP_LOSS" ? "止损" : "止盈";
+  const quantity = Number.isFinite(line.quantity) && line.quantity > 0 ? ` · ${line.quantity}手` : "";
+  return `${name} ${line.trigger_price}${quantity}`;
+}
+
+function _applyProtectiveLines() {
+  if (!chart) return;
+  for (const ov of chart.getOverlays({ name: "protectiveLine" })) {
+    chart.removeOverlay({ id: ov.id });
+  }
+  const firstTs = props.bars.length > 0 ? new Date(props.bars[0].ts).getTime() : NaN;
+  if (!Number.isFinite(firstTs)) return;
+  let applied = 0;
+  for (const line of props.protectiveLines ?? []) {
+    if (!(line.trigger_price > 0)) continue;
+    chart.createOverlay({
+      name: "protectiveLine",
+      id: `protective-${line.id}`,
+      // 只读保护线（旧 trailing / 策略维护）：锁定后不响应拖动事件
+      lock: !line.editable,
+      mode: "normal",
+      points: [{ timestamp: firstTs, value: line.trigger_price }],
+      extendData: {
+        label: _protectiveLabel(line),
+        color: line.kind === "STOP_LOSS" ? UP : DOWN,
+        editable: line.editable,
+      },
+      onPressedMoveEnd: (event) => {
+        if (!line.editable) return;
+        const point = event.overlay.points[0];
+        const price = Number(point?.value);
+        if (!Number.isFinite(price)) return;
+        emit("protective-drag", {
+          id: line.id,
+          contract: line.contract,
+          kind: line.kind,
+          price,
+        });
+      },
+    });
+    applied += 1;
+  }
+  if (dom.value) dom.value.dataset.protectiveLines = String(applied);
+  void nextTick(_updateProtectivePoints);
+}
+
+/** 暴露保护线的像素坐标（E2E 拖拽定位用；坐标相对 `.kline-dom`，格式 `id:x,y;...`）。
+ *  - `data-protective-points` 只含可编辑线（拖动锚点）；
+ *  - `data-protective-readonly-points` 含只读线（旧 trailing / 策略维护），
+ *    仅供 E2E 验证「拖了也不弹确认」。
+ *  仅作测试锚点，不参与渲染/交互。 */
+function _updateProtectivePoints() {
+  const c = chart;
+  const el = dom.value;
+  if (!el) return;
+  if (!c || props.bars.length === 0) {
+    el.dataset.protectivePoints = "";
+    el.dataset.protectiveReadonlyPoints = "";
+    return;
+  }
+  const firstTs = new Date(props.bars[0].ts).getTime();
+  if (!Number.isFinite(firstTs)) {
+    el.dataset.protectivePoints = "";
+    el.dataset.protectiveReadonlyPoints = "";
+    return;
+  }
+  const editable: string[] = [];
+  const readonly: string[] = [];
+  for (const line of props.protectiveLines ?? []) {
+    if (!(line.trigger_price > 0)) continue;
+    // convertToPixel 返回单点/数组 union（库未按入参收窄），单点调用后收窄。
+    const raw = c.convertToPixel({ timestamp: firstTs, value: line.trigger_price }, { paneId: "candle_pane" });
+    const point = (Array.isArray(raw) ? raw[0] : raw) as { x?: number; y?: number } | undefined;
+    const x = Number(point?.x);
+    const y = Number(point?.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    (line.editable ? editable : readonly).push(`${line.id}:${Math.round(x)},${Math.round(y)}`);
+  }
+  el.dataset.protectivePoints = editable.join(";");
+  el.dataset.protectiveReadonlyPoints = readonly.join(";");
+  el.dataset.protectiveRevision = String(props.protectiveRevision ?? 0);
+}
+
 function _applyData() {
   dataRef = _data();
   if (chart) chart.resetData(); // 重新走 getBars('init')
@@ -339,7 +436,65 @@ function _focusOn(ts: number | null) {
   if (ts !== null) chart?.scrollToTimestamp(ts, 0);
 }
 
-/** 回测买卖/平仓标记：文字 + 圆点，避免密集时遮住 K 线。 */
+// 平仓/平盘灰、换月橙（V21：买红卖绿平灰；文字统一白）
+const FLAT = "#8a8f99";
+const ROLL = "#e8a13a";
+
+/** 标记色：买卖按方向，平仓灰，换月橙（与 lib/trade_markers 的 tone 同源）。 */
+function _markerColor(marker: ChartMarker): string {
+  const tone = tradeMarkerTone(marker.side, marker.offset);
+  if (tone === "up") return UP;
+  if (tone === "down") return DOWN;
+  if (tone === "flat") return FLAT;
+  return ROLL;
+}
+
+function _markerLabel(marker: ChartMarker): string {
+  return marker.label ?? tradeMarkerLabel(marker.side, marker.offset);
+}
+
+/** 可点击热区：canvas 负责视觉，透明 HTML 热区负责点击/hover 摘要。
+ *  仅 `trade_pk` 标记生成热区——回测/换月标记不改变交互。 */
+interface MarkerHotspot {
+  key: string;
+  marker: ChartMarker;
+  x: number;
+  y: number;
+}
+
+const hotspots = ref<MarkerHotspot[]>([]);
+const hoverMarker = ref<MarkerHotspot | null>(null);
+
+function _updateHotspots() {
+  const c = chart;
+  if (!c) {
+    hotspots.value = [];
+    return;
+  }
+  const next: MarkerHotspot[] = [];
+  for (const marker of props.markers ?? []) {
+    const pk = marker.trade_pk;
+    if (typeof pk !== "number") continue;
+    const ts = new Date(marker.ts).getTime();
+    const price = Number(marker.price);
+    if (!Number.isFinite(ts) || !Number.isFinite(price)) continue;
+    // convertToPixel 的返回类型是单点/数组 union（库没按入参收窄），单点调用后收窄
+    const raw = c.convertToPixel({ timestamp: ts, value: price }, { paneId: "candle_pane" });
+    const point = (Array.isArray(raw) ? raw[0] : raw) as { x?: number; y?: number } | undefined;
+    const x = Number(point?.x);
+    const y = Number(point?.y);
+    // 画布外（滚动到历史区间）不需要热区
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    next.push({ key: `${pk}-${ts}`, marker, x, y });
+  }
+  hotspots.value = next;
+  if (hoverMarker.value) {
+    const still = next.find((item) => item.key === hoverMarker.value?.key);
+    hoverMarker.value = still ?? null;
+  }
+}
+
+/** 回测买卖/平仓/换月标记：文字 + 圆点，避免密集时遮住 K 线。 */
 function _applyMarkers() {
   if (!chart) return;
   for (const ov of chart.getOverlays({ name: "tradeMarker" })) chart.removeOverlay({ id: ov.id });
@@ -347,9 +502,6 @@ function _applyMarkers() {
     const price = Number(marker.price);
     const ts = new Date(marker.ts).getTime();
     if (!Number.isFinite(price) || !Number.isFinite(ts)) continue;
-    const isOpen = marker.offset === "OPEN";
-    const isLong = marker.side === "LONG";
-    const color = isOpen ? (isLong ? UP : DOWN) : "#e8a13a";
     chart.createOverlay({
       name: "tradeMarker",
       id: `marker-${index}-${ts}`,
@@ -358,11 +510,13 @@ function _applyMarkers() {
       points: [{ timestamp: ts, value: price }],
       extendData: {
         ...marker,
-        label: marker.label ?? (isOpen ? (isLong ? "B" : "S") : "平"),
-        color,
+        label: _markerLabel(marker),
+        color: _markerColor(marker),
       },
     });
   }
+  // 坐标换算依赖图表完成布局：下一帧再算热区位置
+  void nextTick(_updateHotspots);
 }
 
 onMounted(async () => {
@@ -399,7 +553,8 @@ onMounted(async () => {
             align: "center",
             baseline: "bottom",
           },
-          styles: { color: data.color, size: 11, weight: "bold", family: "monospace" },
+          // 文字统一白色（V21）；颜色只落在圆点上，避免亮/暗主题下文字对比度不足
+          styles: { color: "#ffffff", size: 11, weight: "bold", family: "monospace" },
         },
       ];
     },
@@ -423,11 +578,40 @@ onMounted(async () => {
               { x: bounding.width, y: point.y },
             ],
           },
-          styles: { style: "dashed", color: "#e8a13a", size: 1 },
+          styles: { style: "dashed", color: ACCENT, size: 1 },
         },
         {
           type: "text",
           attrs: { x: 8, y: point.y - 5, text, align: "left", baseline: "bottom" },
+          styles: { color: "#ffffff", size: 11, weight: "bold", family: "monospace" },
+        },
+      ];
+    },
+  });
+  registerOverlay({
+    name: "protectiveLine",
+    totalStep: 1,
+    needDefaultPointFigure: false,
+    needDefaultXAxisFigure: false,
+    needDefaultYAxisFigure: false,
+    createPointFigures: ({ coordinates, bounding, overlay }) => {
+      const point = coordinates[0];
+      if (!point) return [];
+      const data = overlay.extendData as { label: string; color: string; editable: boolean };
+      return [
+        {
+          type: "line",
+          attrs: {
+            coordinates: [
+              { x: 0, y: point.y },
+              { x: bounding.width, y: point.y },
+            ],
+          },
+          styles: { style: "dashed", color: data.color, size: 1 },
+        },
+        {
+          type: "text",
+          attrs: { x: 8, y: point.y - 5, text: data.label, align: "left", baseline: "bottom" },
           styles: { color: "#ffffff", size: 11, weight: "bold", family: "monospace" },
         },
       ];
@@ -467,8 +651,23 @@ onMounted(async () => {
     },
   });
   chart = c;
+  // 缩放/滚动后 x 轴范围变化：标记热区跟随重算（成交标记点击不能错位）
+  c.subscribeAction("onVisibleRangeChange", () => {
+    _updateHotspots();
+    _updateProtectivePoints();
+  });
+  if (typeof ResizeObserver !== "undefined") {
+    _resizeObserver = new ResizeObserver(() => {
+      _updateHotspots();
+      _updateProtectivePoints();
+    });
+    _resizeObserver.observe(dom.value);
+  }
   _applyIndicators();
   _applyPositions();
+  _applyProtectiveLines();
+  // 首次挂载时 props.markers 可能已就绪（watch 不会再触发）：补画一次
+  _applyMarkers();
 });
 
 watch(() => props.bars, _applyData, { deep: true });
@@ -482,13 +681,23 @@ watch(() => props.interval, () => {
 });
 watch(overlay, _applyIndicators, { deep: true });
 watch(() => props.positions, _applyPositions, { deep: true });
+watch(
+  [() => props.protectiveLines, () => props.protectiveRevision],
+  _applyProtectiveLines,
+  { deep: true },
+);
 watch(stack, _applyIndicators);
 // 亮/暗主题切换：klinecharts 样式整体重设（坐标轴/网格/文字，F-43）
 watch(() => theme.mode, () => chart?.setStyles(_styles()));
 
 onBeforeUnmount(() => {
+  _resizeObserver?.disconnect();
+  _resizeObserver = null;
+  chart?.unsubscribeAction("onVisibleRangeChange", _updateHotspots);
   if (dom.value) klineDispose(dom.value);
   chart = null;
+  hotspots.value = [];
+  hoverMarker.value = null;
 });
 </script>
 
@@ -532,7 +741,43 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- 图表主区（klinecharts：副指标面板原生共用横轴） -->
-    <div ref="dom" class="kline-dom" />
+    <div class="kline-chart-stage">
+      <div ref="dom" class="kline-dom" />
+      <!-- 成交标记热区（透明）：canvas 只负责视觉，点击/hover 用 HTML 保证可访问与可测 -->
+      <div class="marker-layer">
+        <button
+          v-for="spot in hotspots"
+          :key="spot.key"
+          type="button"
+          class="marker-hotspot"
+          :style="{ left: `${spot.x}px`, top: `${spot.y}px` }"
+          :data-testid="`kline-trade-marker-${spot.marker.trade_pk}`"
+          :aria-label="`成交标记 ${spot.marker.label ?? _markerLabel(spot.marker)} ${spot.marker.contract ?? ''} @${fmt(spot.marker.price)}`"
+          @mouseenter="hoverMarker = spot"
+          @mouseleave="hoverMarker = null"
+          @click="emit('marker-click', spot.marker)"
+        />
+        <div
+          v-if="hoverMarker"
+          class="marker-tip"
+          :style="{ left: `${hoverMarker.x}px`, top: `${hoverMarker.y - 8}px` }"
+        >
+          <div class="marker-tip-title">
+            {{ hoverMarker.marker.label ?? _markerLabel(hoverMarker.marker) }}
+            <span class="num">{{ hoverMarker.marker.contract }}</span>
+          </div>
+          <div class="marker-tip-line num">
+            @ {{ fmt(hoverMarker.marker.price) }}
+            <template v-if="hoverMarker.marker.pnl !== null && hoverMarker.marker.pnl !== undefined">
+              · 盈亏 {{ fmt(hoverMarker.marker.pnl) }}
+            </template>
+          </div>
+          <div v-if="hoverMarker.marker.reason" class="marker-tip-reason">
+            {{ hoverMarker.marker.reason }}
+          </div>
+        </div>
+      </div>
+    </div>
 
     <!-- 副指标工具条：位于图表区域之下（不遮挡绘图区） -->
     <div class="kline-toolbar kline-subtoolbar">
@@ -687,8 +932,58 @@ onBeforeUnmount(() => {
   margin-left: auto;
   font-size: 12px;
 }
+.kline-chart-stage {
+  position: relative;
+  width: 100%;
+}
 .kline-dom {
   width: 100%;
   height: 460px;
+}
+.marker-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+.marker-hotspot {
+  position: absolute;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  transform: translate(-50%, -50%);
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.marker-hotspot:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+}
+.marker-tip {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  padding: 6px 8px;
+  border: 1px solid var(--border, #2a2d34);
+  border-radius: var(--radius-md, 6px);
+  background: var(--bg-surface-2, #1a2029);
+  color: var(--text-primary, #c8cdd5);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 3;
+}
+.marker-tip-title {
+  font-weight: 600;
+}
+.marker-tip-line {
+  color: var(--text-secondary, #aab2bf);
+}
+.marker-tip-reason {
+  color: var(--text-tertiary, #8a8f99);
 }
 </style>

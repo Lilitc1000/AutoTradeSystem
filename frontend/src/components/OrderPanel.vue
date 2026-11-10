@@ -5,8 +5,9 @@
  *  平多/平空是两条独立路径；仅 BROKER 权威快照时按对应方向可平量禁用与限量（F-01/W3-05）。
  */
 import { computed, ref, watch } from "vue";
-import { NAlert, NButton, NCard, NDialog, NInputNumber, NTag } from "naive-ui";
+import { NAlert, NButton, NCard, NInputNumber, NTag } from "naive-ui";
 import ErrorNotice from "./ErrorNotice.vue";
+import OrderConfirmModal from "./OrderConfirmModal.vue";
 import SourceBadge from "./SourceBadge.vue";
 import type { QuoteSnapshot } from "../api/market";
 import type { Position } from "../api/types";
@@ -52,12 +53,15 @@ const props = withDefaults(
   },
 );
 
-const priceType = ref<PriceType>("OPPONENT");
+/** S-04：首次进入默认市价（wave-12 §7.1）；切换平多/平空不重置，沿用当前选择。 */
+const priceType = ref<PriceType>("MARKET");
 const quantity = ref(1);
 const submitting = ref(false);
 const errorMsg = ref<string | null>(null);
 const resultMsg = ref<string | null>(null);
 const pending = ref<{ action: OrderAction; summary: string } | null>(null);
+/** 确认框内错误（V20：提交失败必须显示在弹窗内，不能只留在面板顶部）。 */
+const confirmError = ref<string | null>(null);
 
 const priceTypes: PriceType[] = ["OPPONENT", "LIMIT", "MARKET", "LAST"];
 
@@ -67,7 +71,6 @@ const lastPrice = computed(() => (props.quote ? Number(props.quote.last) : null)
 const manualPrice = ref<number | null>(null);
 const stopLossPrice = ref<number | null>(null);
 const takeProfitPrice = ref<number | null>(null);
-const trailingTicks = ref<number | null>(null);
 watch(
   () => [props.contract, lastPrice.value] as const,
   () => {
@@ -75,6 +78,12 @@ watch(
   },
   { immediate: true },
 );
+
+/** 数量只允许正整数（R-07）：输入框清空/小数/越界都在这里归一。 */
+watch(quantity, (value) => {
+  const next = Number.isInteger(value) ? Math.min(1000, Math.max(1, value)) : 1;
+  if (next !== value) quantity.value = next;
+});
 
 const closeable = computed(() => closeableOf(props.positions, props.contract));
 
@@ -125,9 +134,11 @@ function _closeTitle(action: OrderAction): string {
   const label = ORDER_ACTION_LABELS[action];
   const direction = action === "CLOSE_LONG" ? "卖出报单 direction=SHORT" : "买入报单 direction=LONG";
   const limit = _closeableLimit(action);
-  return limit === null
-    ? `${label}（${direction}）；无可信柜台可平量，提交后以柜台校验为准`
-    : `${label}（${direction}）；柜台可平 ${limit} 手`;
+  if (limit === null) return `${label}（${direction}）；无可信柜台可平量，提交后以柜台校验为准`;
+  if (limit <= 0) {
+    return `${label} 不可用：柜台可平 ${action === "CLOSE_LONG" ? "多" : "空"}仓为 0`;
+  }
+  return `${label}（${direction}）；柜台可平 ${limit} 手`;
 }
 
 function _summary(action: OrderAction): string {
@@ -162,23 +173,23 @@ function _submit(action: OrderAction) {
     return;
   }
   errorMsg.value = null;
+  confirmError.value = null;
   pending.value = { action, summary: _summary(action) };
 }
 
 async function _confirm() {
   if (!pending.value || submitting.value) return;
   if (!props.accountActive) {
-    errorMsg.value = "未激活交易账号，无法下单";
-    pending.value = null;
+    confirmError.value = "未激活交易账号，无法下单；请先在“交易账号”页激活账号";
     return;
   }
   if (!_applyCloseLimit(pending.value.action)) {
-    errorMsg.value = "平仓数量超过可平量，请调整数量后重试";
-    pending.value = null;
+    confirmError.value = "柜台可平量为 0，请刷新持仓或调整数量后重试";
     return;
   }
   submitting.value = true;
   errorMsg.value = null;
+  confirmError.value = null;
   try {
     const payload = buildOrderPayload({
       contract: props.contract,
@@ -189,18 +200,20 @@ async function _confirm() {
       quantity: quantity.value,
       stopLossPrice: stopLossPrice.value,
       takeProfitPrice: takeProfitPrice.value,
-      trailingTicks: trailingTicks.value,
     });
     const result = await placeManualOrder(payload);
     const plans = (result.plans as { offset: string; quantity: string }[] | undefined) ?? [];
     resultMsg.value = plans.length > 1
       ? `已拆单提交：${plans.map((p) => `${p.offset}×${p.quantity}`).join(" + ")}`
       : "已提交，执行结果见成交回流";
+    // 成功才关闭；失败保留弹窗，错误显示在弹窗内（V20）
+    pending.value = null;
+    confirmError.value = null;
   } catch (e) {
-    errorMsg.value = e instanceof Error ? e.message : String(e);
+    // S-12：中文主文案 + 下一步；API 原文只作调试，不展示
+    confirmError.value = errorText(e);
   } finally {
     submitting.value = false;
-    pending.value = null;
   }
 }
 
@@ -208,10 +221,13 @@ async function _confirm() {
 function _cancelConfirm() {
   if (submitting.value) return;
   pending.value = null;
+  confirmError.value = null;
 }
 
+/** 数量快捷：−10/−5/+5/+10，结果钳制在 1–1000 的整数（R-07）。 */
 function _adjust(delta: number) {
-  quantity.value = Math.max(1, quantity.value + delta);
+  const base = Number.isFinite(quantity.value) ? Math.trunc(quantity.value) : 1;
+  quantity.value = Math.min(1000, Math.max(1, base + delta));
 }
 </script>
 
@@ -293,8 +309,6 @@ function _adjust(delta: number) {
     <n-input-number v-model:value="stopLossPrice" :min="0" :step="1" size="small" style="width: 100%" placeholder="不设置止损" />
     <div class="op-label">止盈价（可选）</div>
     <n-input-number v-model:value="takeProfitPrice" :min="0" :step="1" size="small" style="width: 100%" placeholder="不设置止盈" />
-    <div class="op-label">移动止损（tick，可选）</div>
-    <n-input-number v-model:value="trailingTicks" :min="0" :step="1" size="small" style="width: 100%" placeholder="例如 10；需先设置初始止损" />
 
     <div class="op-label">
       数量（手）
@@ -313,10 +327,49 @@ function _adjust(delta: number) {
       </span>
     </div>
     <div class="op-qty">
-      <n-button size="small" @click="_adjust(-1)" :disabled="quantity <= 1">−</n-button>
-      <n-input-number v-model:value="quantity" :min="1" :max="1000" size="small" style="flex: 1" />
-      <n-button size="small" @click="_adjust(1)">+</n-button>
-      <n-button v-for="q in [5, 10]" :key="q" size="small" @click="quantity = q">{{ q }}</n-button>
+      <n-button
+        size="small"
+        :disabled="quantity <= 1"
+        data-testid="order-qty-minus10"
+        @click="_adjust(-10)"
+      >
+        −10
+      </n-button>
+      <n-button
+        size="small"
+        :disabled="quantity <= 1"
+        data-testid="order-qty-minus5"
+        @click="_adjust(-5)"
+      >
+        −5
+      </n-button>
+      <!-- precision=0：输入框层面就拒绝小数；watch 再归一空值/越界（R-07） -->
+      <n-input-number
+        v-model:value="quantity"
+        :min="1"
+        :max="1000"
+        :precision="0"
+        :step="1"
+        size="small"
+        style="flex: 1 1 80px; min-width: 76px"
+        data-testid="order-quantity"
+      />
+      <n-button
+        size="small"
+        :disabled="quantity >= 1000"
+        data-testid="order-qty-plus5"
+        @click="_adjust(5)"
+      >
+        +5
+      </n-button>
+      <n-button
+        size="small"
+        :disabled="quantity >= 1000"
+        data-testid="order-qty-plus10"
+        @click="_adjust(10)"
+      >
+        +10
+      </n-button>
     </div>
 
     <div class="op-actions">
@@ -342,21 +395,17 @@ function _adjust(delta: number) {
       </button>
     </div>
 
-    <n-dialog
-      v-if="pending"
-      :show="!!pending"
-      preset="dialog"
+    <OrderConfirmModal
+      :show="pending !== null"
       :title="pending ? `${ORDER_ACTION_LABELS[pending.action]}确认` : '下单确认'"
-      :content="pending.summary"
+      :summary="pending?.summary ?? ''"
+      :submitting="submitting"
+      :error="confirmError"
+      :destructive="pending?.action === 'CLOSE_LONG' || pending?.action === 'CLOSE_SHORT'"
       positive-text="确认提交"
-      negative-text="取消"
-      :mask-closable="!submitting"
-      :close-on-esc="!submitting"
-      :positive-button-props="{ loading: submitting }"
-      :negative-button-props="{ disabled: submitting }"
-      @positive-click="_confirm"
-      @negative-click="_cancelConfirm"
-      @close="_cancelConfirm"
+      @confirm="_confirm"
+      @cancel="_cancelConfirm"
+      @dismiss-error="confirmError = null"
     />
   </n-card>
 </template>
@@ -432,7 +481,14 @@ function _adjust(delta: number) {
 }
 .op-qty {
   display: flex;
+  align-items: center;
   gap: 4px;
+  flex-wrap: wrap;
+}
+/* 侧栏宽度有限：四个快捷按钮压缩内边距，保证 1280 首屏不换行 */
+.op-qty :deep(.n-button) {
+  padding-left: 6px;
+  padding-right: 6px;
 }
 .op-actions {
   display: grid;

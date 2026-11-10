@@ -1,0 +1,234 @@
+/** 保护单纯函数（W12-B / S-05 / S-06）：tick 对齐、触发价边界、合约分组、OCO 组。
+ *
+ *  约束来源：
+ *  - C07/C08/C09：触发价必须按 `tick_size` 对齐；多头止损 ≤ 均价−1tick、
+ *    止盈 ≥ 均价+1tick，空头反向（422 PRICE_NOT_ALIGNED_TICK / TRIGGER_PRICE_OUT_OF_RANGE）；
+ *  - S-05：合约按品种分组下拉、方向由持仓自动带出、无持仓禁建、数量整数；
+ *  - ui 基线 V23：K 线止损/止盈线按 tick 对齐、可拖动、松手二次确认、越界禁止。
+ *
+ *  纯函数，无 Vue/DOM 依赖；边界校验与后端同口径（前端只做预防，最终以后端为准）。
+ */
+
+import type { InstrumentItem } from "../api/market";
+import type { ProtectiveKind } from "../api/protective_orders";
+import type { Position } from "../api/types";
+import { fmt } from "./order";
+
+/** 保护单价格是否允许人工编辑（唯一判定，列表按钮与 K 线拖线共用）。
+ *
+ *  只读三种情况：
+ *  - 非 ARMED（已触发/已撤销/已成交/失败）；
+ *  - 旧 trailing 数据（trailing_mode ≠ NONE，新数据一律 NONE）；
+ *  - 策略维护的保护单（instance_id 非空，价格由策略重算，人工改价会冲突）。
+ *
+ *  ⚠️ 两处入口必须同源：曾经 K 线只判断 trailing_mode，策略单在列表只读、
+ *  在图上却能拖动改价（W12-B P1）。
+ */
+export function canEditProtectivePrice(row: {
+  status: string;
+  trailing_mode: string;
+  instance_id?: string | null;
+}): boolean {
+  return row.status === "ARMED" && row.trailing_mode === "NONE" && !row.instance_id;
+}
+
+/** K 线止盈/止损线（W12-B / S-05）；editable 由 canEditProtectivePrice 判定。 */
+export interface ProtectiveLine {
+  id: number;
+  contract: string;
+  kind: ProtectiveKind;
+  trigger_price: number;
+  quantity: number;
+  direction: "LONG" | "SHORT";
+  oco_group: string | null;
+  editable: boolean;
+}
+
+/** K 线拖线松手后抛出的候选价格（父组件做 tick 对齐/越界校验/二次确认）。 */
+export interface ProtectiveDragPayload {
+  id: number;
+  contract: string;
+  kind: ProtectiveKind;
+  price: number;
+}
+
+/** 合约代码 → 品种代码（`rb2701` → `rb`；行情合约可能带交易所前缀）。 */
+export function symbolOfContract(contract: string): string {
+  const text = contract.trim();
+  const bare = text.includes(".") ? text.slice(text.lastIndexOf(".") + 1) : text;
+  return bare.replace(/[0-9]+$/, "") || bare;
+}
+
+/** tick_size 的小数位（0.5 → 1；0.02 → 2；1 → 0）。非法值按 2 位兜底。 */
+export function tickPrecision(tickSize: string | number | null | undefined): number {
+  const value = Number(tickSize);
+  if (!Number.isFinite(value) || value <= 0) return 2;
+  const text = String(value);
+  const dot = text.indexOf(".");
+  if (dot < 0) return 0;
+  // 浮点 toString 可能带长尾（0.30000000000000004），最多取 6 位
+  return Math.min(6, text.length - dot - 1);
+}
+
+/** 对齐到最近的 tick 整数倍（用于松手后规范化拖动价格）。 */
+export function alignToTick(price: number, tickSize: number): number {
+  if (!Number.isFinite(price) || !Number.isFinite(tickSize) || tickSize <= 0) return price;
+  const ticks = Math.round(price / tickSize);
+  return Number((ticks * tickSize).toFixed(tickPrecision(tickSize)));
+}
+
+/** 是否已在 tick 网格上（浮点容差 1e-9）。 */
+export function isAlignedToTick(price: number, tickSize: number): boolean {
+  if (!Number.isFinite(price) || !Number.isFinite(tickSize) || tickSize <= 0) return false;
+  return Math.abs(alignToTick(price, tickSize) - price) < 1e-9;
+}
+
+export interface TriggerBounds {
+  /** 允许的最小触发价；null = 该方向无下限。 */
+  min: number | null;
+  /** 允许的最大触发价；null = 该方向无上限。 */
+  max: number | null;
+}
+
+/** 触发价相对持仓均价的边界（与 C07/C08 后端口径一致）。 */
+export function triggerBounds(
+  direction: "LONG" | "SHORT",
+  kind: ProtectiveKind,
+  avgPrice: number | null,
+  tickSize: number,
+): TriggerBounds {
+  if (
+    avgPrice === null ||
+    !Number.isFinite(avgPrice) ||
+    avgPrice <= 0 ||
+    !Number.isFinite(tickSize) ||
+    tickSize <= 0
+  ) {
+    return { min: null, max: null };
+  }
+  const lower = alignToTick(avgPrice - tickSize, tickSize);
+  const upper = alignToTick(avgPrice + tickSize, tickSize);
+  if (direction === "LONG") {
+    return kind === "STOP_LOSS" ? { min: null, max: lower } : { min: upper, max: null };
+  }
+  return kind === "STOP_LOSS" ? { min: upper, max: null } : { min: null, max: lower };
+}
+
+/** 触发价校验：正数 → tick 对齐 → 相对均价边界。返回中文错误（就近字段展示）或 null。 */
+export function validateTriggerPrice(params: {
+  direction: "LONG" | "SHORT";
+  kind: ProtectiveKind;
+  price: number | null;
+  avgPrice: number | null;
+  tickSize: number;
+}): string | null {
+  const { direction, kind, price, avgPrice, tickSize } = params;
+  if (price === null || !Number.isFinite(price) || price <= 0) return "触发价必须为正数";
+  if (!Number.isFinite(tickSize) || tickSize <= 0) return "缺少最小变动价位，无法校验触发价";
+  if (!isAlignedToTick(price, tickSize)) {
+    return `触发价需按最小变动价位 ${tickSize} 对齐`;
+  }
+  if (avgPrice === null || !Number.isFinite(avgPrice) || avgPrice <= 0) return null;
+  const bounds = triggerBounds(direction, kind, avgPrice, tickSize);
+  const side = direction === "LONG" ? "多头" : "空头";
+  const label = kind === "STOP_LOSS" ? "止损" : "止盈";
+  if (bounds.max !== null && price > bounds.max + 1e-9) {
+    return `${side}${label}触发价需 ≤ 持仓均价−1tick（${fmt(bounds.max, tickPrecision(tickSize))}）`;
+  }
+  if (bounds.min !== null && price < bounds.min - 1e-9) {
+    return `${side}${label}触发价需 ≥ 持仓均价+1tick（${fmt(bounds.min, tickPrecision(tickSize))}）`;
+  }
+  return null;
+}
+
+/** 数量校验：整数、≥1、且不超过该方向持仓量（保护单只减仓）。 */
+export function validateProtectiveQuantity(
+  quantity: number | null,
+  positionQuantity: number,
+): string | null {
+  if (quantity === null || !Number.isFinite(quantity) || !Number.isInteger(quantity) || quantity <= 0) {
+    return "数量必须为正整数";
+  }
+  if (Number.isFinite(positionQuantity) && positionQuantity > 0 && quantity > positionQuantity) {
+    return `数量不能超过该方向持仓（${positionQuantity} 手）`;
+  }
+  return null;
+}
+
+export interface ContractPosition {
+  contract: string;
+  symbol: string;
+  direction: "LONG" | "SHORT";
+  quantity: number;
+  avg_price: number | null;
+}
+
+/** 某合约的持仓摘要（同合约多空并存时取第一行方向；防御性聚合同方向数量）。 */
+export function positionSummaryFor(positions: Position[], contract: string): ContractPosition | null {
+  const rows = positions.filter((row) => row.contract === contract && Number(row.quantity) > 0);
+  if (rows.length === 0) return null;
+  const head = rows[0];
+  const quantity = rows
+    .filter((row) => row.direction === head.direction)
+    .reduce((sum, row) => sum + Number(row.quantity || 0), 0);
+  const avg = head.avg_price === null || head.avg_price === "" ? null : Number(head.avg_price);
+  return {
+    contract: head.contract,
+    symbol: head.symbol || symbolOfContract(head.contract),
+    direction: head.direction,
+    quantity,
+    avg_price: avg !== null && Number.isFinite(avg) ? avg : null,
+  };
+}
+
+export type ContractGroupOption = {
+  type: "group";
+  key: string;
+  label: string;
+  children: { label: string; value: string }[];
+};
+
+/** 合约下拉：按品种分组，只列当前账号有持仓的合约（无持仓禁建保护单）。
+ *
+ *  后端没有“全部月份合约”列表接口，保护单又必须基于持仓——用持仓合约是
+ *  唯一真实且不会误导用户的数据源（不发明接口）。
+ */
+export function buildContractOptions(
+  positions: Position[],
+  instruments: InstrumentItem[],
+): ContractGroupOption[] {
+  const bySymbol = new Map<string, Position[]>();
+  for (const position of positions) {
+    const quantity = Number(position.quantity);
+    if (!position.contract || !Number.isFinite(quantity) || quantity <= 0) continue;
+    const symbol = position.symbol || symbolOfContract(position.contract);
+    const list = bySymbol.get(symbol) ?? [];
+    // 同合约多空并存时只保留第一行（锁仓被出口规则禁止，正常不会出现）
+    if (!list.some((row) => row.contract === position.contract)) list.push(position);
+    bySymbol.set(symbol, list);
+  }
+  return [...bySymbol.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([symbol, rows]) => {
+      const name = instruments.find((item) => item.symbol === symbol)?.name ?? symbol;
+      return {
+        type: "group" as const,
+        key: `g:${symbol}`,
+        label: `${name} · ${symbol}`,
+        children: rows
+          .sort((a, b) => a.contract.localeCompare(b.contract))
+          .map((row) => ({
+            label: `${row.contract} · ${row.direction === "LONG" ? "多" : "空"} ${fmt(row.quantity, 0)} 手`,
+            value: row.contract,
+          })),
+      };
+    });
+}
+
+/** 前端生成 OCO 组编号（服务端只存字符串，不解析格式）。 */
+export function newOcoGroup(now = Date.now(), rand = Math.random): string {
+  const suffix = Math.floor(rand() * 1_000_000)
+    .toString(36)
+    .padStart(4, "0");
+  return `oco-${now.toString(36)}-${suffix}`;
+}

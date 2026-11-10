@@ -185,18 +185,18 @@ describe("OrderPanel 平仓方向（F-01）", () => {
     orderApi.placeManualOrder.mockResolvedValue({});
     const wrapper = mountPanel([position("LONG", "1")], { positionSource: "LOCAL" });
 
-    const quick = wrapper.findAll(".op-qty button").find((item) => item.text() === "5");
+    const quick = wrapper.findAll(".op-qty button").find((item) => item.text() === "+5");
     expect(quick).toBeDefined();
     await quick!.trigger("click");
     await wrapper.get('[data-testid="order-close-long"]').trigger("click");
-    expect(bodyText()).toContain("平多 5 手");
+    expect(bodyText()).toContain("平多 6 手");
 
     await confirmDialog();
     expect(orderApi.placeManualOrder).toHaveBeenCalledWith(
       expect.objectContaining({
         direction: "SHORT",
         offset: "CLOSE",
-        quantity: 5,
+        quantity: 6,
       }),
     );
     wrapper.unmount();
@@ -206,7 +206,7 @@ describe("OrderPanel 平仓方向（F-01）", () => {
     orderApi.placeManualOrder.mockResolvedValue({});
     const wrapper = mountPanel([position("LONG", "3")]);
 
-    const quick = wrapper.findAll(".op-qty button").find((item) => item.text() === "5");
+    const quick = wrapper.findAll(".op-qty button").find((item) => item.text() === "+5");
     expect(quick).toBeDefined();
     await quick!.trigger("click");
     await wrapper.get('[data-testid="order-close-long"]').trigger("click");
@@ -220,6 +220,114 @@ describe("OrderPanel 平仓方向（F-01）", () => {
         quantity: 3,
       }),
     );
+    wrapper.unmount();
+  });
+});
+
+describe("OrderPanel 数量快捷与确认框（S-03/S-04）", () => {
+  it("首次进入默认市价；切换平多/平空沿用当前价型；无移动止损入口", async () => {
+    orderApi.placeManualOrder.mockResolvedValue({});
+    const wrapper = mountPanel([position("LONG", "2"), position("SHORT", "2")]);
+
+    const priceTypeButtons = wrapper.findAll(".op-pt");
+    const activeLabel = priceTypeButtons.find((item) => item.classes().includes("active"))?.text();
+    expect(activeLabel).toBe("市价");
+    expect(bodyText()).not.toContain("移动止损");
+
+    // 默认市价：平多确认摘要与 payload 均为市价
+    await wrapper.get('[data-testid="order-close-long"]').trigger("click");
+    expect(bodyText()).toContain("平多 1 手");
+    expect(bodyText()).toContain("市价（对手价追单）");
+    await confirmDialog();
+    expect(orderApi.placeManualOrder).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        direction: "SHORT",
+        offset: "CLOSE",
+        price_type: "MARKET",
+      }),
+    );
+    const marketCall = orderApi.placeManualOrder.mock.calls[orderApi.placeManualOrder.mock.calls.length - 1];
+    const marketPayload = marketCall?.[0] as Record<string, unknown>;
+    expect(marketPayload).not.toHaveProperty("trailing_mode");
+    expect(marketPayload).not.toHaveProperty("trail_distance");
+
+    // 手动切到对价后，平多 → 取消 → 平空仍沿用对价
+    const opponent = priceTypeButtons.find((item) => item.text() === "对价");
+    await opponent!.trigger("click");
+    await wrapper.get('[data-testid="order-close-long"]').trigger("click");
+    expect(bodyText()).toContain("平多 1 手 @ 3,080.00（对价）");
+    bodyButton("取消").click();
+    await flushPromises();
+
+    await wrapper.get('[data-testid="order-close-short"]').trigger("click");
+    expect(bodyText()).toContain("平空 1 手 @ 3,081.00（对价）");
+    await confirmDialog();
+    expect(orderApi.placeManualOrder).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        direction: "LONG",
+        offset: "CLOSE",
+        price_type: "LIMIT",
+        limit_price: "3081",
+      }),
+    );
+    wrapper.unmount();
+  });
+
+  it("数量快捷为 −10/−5/+5/+10，且不会低于 1", async () => {
+    const wrapper = mountPanel([position("LONG", "30")]);
+    // 过滤 n-input-number 内部无文本的步进按钮
+    const buttons = wrapper
+      .findAll(".op-qty button")
+      .filter((item) => item.text().length > 0);
+    expect(buttons.map((item) => item.text())).toEqual(["−10", "−5", "+5", "+10"]);
+    // 初始 1 手：减号不可用
+    expect(buttons[0].attributes("disabled")).toBeDefined();
+    expect(buttons[1].attributes("disabled")).toBeDefined();
+    await buttons[2].trigger("click"); // +5 → 6
+    await buttons[0].trigger("click"); // −10 → 1（钳制）
+    await wrapper.get('[data-testid="order-close-long"]').trigger("click");
+    expect(bodyText()).toContain("平多 1 手");
+    wrapper.unmount();
+  });
+
+  it("提交失败：错误显示在确认框内、不展示 API 原文、弹窗保持打开", async () => {
+    orderApi.placeManualOrder.mockRejectedValue(
+      new Error("API /api/trading/orders -> 409: 可平量不足（柜台可平 0 手）"),
+    );
+    const wrapper = mountPanel([position("LONG", "2")]);
+
+    await wrapper.get('[data-testid="order-close-long"]').trigger("click");
+    await confirmDialog();
+
+    expect(bodyText()).toContain("平多确认");
+    expect(bodyText()).toContain("可平量不足");
+    expect(bodyText()).toContain("请刷新持仓");
+    expect(bodyText()).not.toContain("API /api/trading/orders");
+    wrapper.unmount();
+  });
+
+  it("提交中禁止关闭与重复提交", async () => {
+    let resolveOrder!: (value: unknown) => void;
+    orderApi.placeManualOrder.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveOrder = resolve;
+        }),
+    );
+    const wrapper = mountPanel([position("LONG", "2")]);
+
+    await wrapper.get('[data-testid="order-close-long"]').trigger("click");
+    await confirmDialog();
+    expect(orderApi.placeManualOrder).toHaveBeenCalledTimes(1);
+
+    // 提交中再点确认：不得重复发请求；取消按钮禁用
+    bodyButton("确认提交").click();
+    await flushPromises();
+    expect(orderApi.placeManualOrder).toHaveBeenCalledTimes(1);
+    expect(bodyButton("取消").disabled).toBe(true);
+
+    resolveOrder({});
+    await flushPromises();
     wrapper.unmount();
   });
 });

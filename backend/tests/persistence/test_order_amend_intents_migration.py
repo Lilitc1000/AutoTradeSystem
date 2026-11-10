@@ -6,7 +6,7 @@
    ``status = 'ACTIVE'``（非 ACTIVE 终态行不参与互斥）；
 2. 同一 order_id 只能有一个 ACTIVE：第二个 ACTIVE 触发唯一约束冲突，
    ACTIVE + 非 ACTIVE 及多个非 ACTIVE 可共存；
-3. ``downgrade -1`` 删除表与全部索引，再 ``upgrade head`` 可重建。
+3. ``downgrade`` 到 c0 之前删除表与全部索引，再 ``upgrade head`` 可重建。
 
 所有用例只在 ``_test`` 库执行（``resolve_test_db_url`` 拒绝非测试库），
 结束后恢复 head 并清理测试行；不触碰 dev 库。
@@ -33,7 +33,7 @@ pytestmark = pytest.mark.db
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 
-_REVISION = "c0a1b2c3d4e5"
+_REVISION = "c1d2e3f4a5b6"
 _PREVIOUS_REVISION = "b016a2b3c4d5"
 _TABLE = "order_amend_intents"
 _ACTIVE_INDEX = "uq_order_amend_intents_active"
@@ -208,16 +208,16 @@ async def test_active_partial_unique_index_enforces_single_active_per_order(
     await _insert_intent(url, order_id=f"{_TEST_ORDER_ID}-other", status="ACTIVE")
 
 
-async def test_downgrade_minus_one_drops_table_and_upgrade_recreates(
+async def test_downgrade_to_previous_drops_table_and_upgrade_recreates(
     alembic_env: str,
 ) -> None:
-    """downgrade -1 删表/索引，upgrade head 重建且不保留运行期锁状态。"""
+    """downgrade 到 c0 之前删表/索引，upgrade head 重建且不保留运行期锁状态。"""
     url = alembic_env
     assert await _version(url) == _REVISION
     await _insert_intent(url, order_id=_TEST_ORDER_ID, status="ACTIVE")
 
-    # 当前 head 就是 c0a1b2c3d4e5；-1 即回滚本迁移。
-    _alembic("downgrade", "-1", url=url)
+    # 后续迁移已叠加到 c0 之上，必须显式降级到 c0 的前一版本才能回滚本迁移。
+    _alembic("downgrade", _PREVIOUS_REVISION, url=url)
 
     assert await _version(url) == _PREVIOUS_REVISION
     assert not await _table_exists(url, _TABLE)

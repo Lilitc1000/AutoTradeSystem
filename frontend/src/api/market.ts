@@ -1,5 +1,8 @@
 /** 行情 API（P1）：品种列表 / K 线 / 实时快照。cookie 会话同源携带。 */
 
+/** W12-B1-C18 流动性分组。 */
+export type LiquidityTier = "HIGH" | "MEDIUM" | "TIER_100K" | "TIER_500K" | "LOW" | "UNKNOWN";
+
 export interface InstrumentItem {
   symbol: string;
   name: string;
@@ -7,6 +10,9 @@ export interface InstrumentItem {
   multiplier: string;
   tick_size: string;
   margin_rate?: string;
+  /** W12-B1-C18：近 20 日日均成交额分组（缺失降级 UNKNOWN）。 */
+  liquidity_tier?: LiquidityTier;
+  liquidity_basis?: string;
   last_close: number | null;
   prev_close: number | null;
   change_pct: number | null;

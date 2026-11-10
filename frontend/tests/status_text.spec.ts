@@ -19,10 +19,13 @@ describe("PENDING 用户文案", () => {
     expect(pendingSignalLabel("FILLED")).toBe("FILLED");
   });
 
-  it("回测任务 PENDING 显示排队中（D-16-2=A）", () => {
+  it("回测任务 PENDING 显示排队中（D-16-2=A），其余状态中文（S-09）", () => {
     expect(backtestStatusLabel("PENDING")).toBe("排队中");
     expect(BACKTEST_PENDING_TEXT).toBe("排队中");
-    expect(backtestStatusLabel("RUNNING")).toBe("RUNNING");
+    expect(backtestStatusLabel("RUNNING")).toBe("运行中");
+    expect(backtestStatusLabel("SUCCEEDED")).toBe("已完成");
+    expect(backtestStatusLabel("FAILED")).toBe("失败");
+    expect(backtestStatusLabel("CANCELLED")).toBe("已取消");
   });
 
   it("日志自由文本中的 PENDING token 统一替换", () => {

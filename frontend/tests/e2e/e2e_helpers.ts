@@ -142,6 +142,16 @@ export interface MockState {
   orderPostStatus: number | null;
   orderPostDetail: string;
   lastOrderBody: Record<string, unknown> | null;
+  /** W12-B S-05/S-06：保护单 mock（默认空）。 */
+  protectiveOrders: MockProtectiveRow[];
+  protectivePostStatus: number | null;
+  protectivePostDetail: unknown;
+  protectivePatchStatus: number | null;
+  protectivePatchDetail: unknown;
+  lastProtectiveCreate: Record<string, unknown> | null;
+  lastProtectivePatch: Record<string, unknown> | null;
+  lastProtectiveOcoPatch: Record<string, unknown> | null;
+  protectiveSeq: number;
 }
 
 export function defaultMockState(accounts: MockAccount[]): MockState {
@@ -161,6 +171,15 @@ export function defaultMockState(accounts: MockAccount[]): MockState {
     orderPostStatus: null,
     orderPostDetail: "柜台同步中/快照不可用（snapshot_stale），已拒绝平仓",
     lastOrderBody: null,
+    protectiveOrders: [],
+    protectivePostStatus: null,
+    protectivePostDetail: null,
+    protectivePatchStatus: null,
+    protectivePatchDetail: null,
+    lastProtectiveCreate: null,
+    lastProtectivePatch: null,
+    lastProtectiveOcoPatch: null,
+    protectiveSeq: 0,
   };
 }
 
@@ -168,6 +187,68 @@ export interface MockHandle {
   state: MockState;
   tradeRequests: string[];
   positionsCallsFor: (accountId: number) => string[];
+}
+
+export interface MockProtectiveRow {
+  id: number;
+  protective_id: string;
+  owner_id: number;
+  account_id: number;
+  instance_id: string | null;
+  parent_order_id: string | null;
+  contract: string;
+  symbol: string;
+  position_direction: "LONG" | "SHORT";
+  kind: "STOP_LOSS" | "TAKE_PROFIT";
+  trigger_price: string;
+  trigger_when: "LTE" | "GTE";
+  quantity: string;
+  trailing_mode: "NONE" | "TICKS" | "PERCENT" | "ATR";
+  trail_distance: string | null;
+  trail_reference: string | null;
+  oco_group: string | null;
+  status: "ARMED" | "TRIGGERED" | "EXECUTING" | "FILLED" | "CANCELLED" | "REJECTED";
+  created_by: string;
+  triggered_at: string | null;
+  executed_order_id: string | null;
+  error: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** 保护单 fixture（S-05/S-06 E2E）：默认 rb2701 多头止损 ARMED。 */
+export function mockProtectiveRow(overrides: Partial<MockProtectiveRow> = {}): MockProtectiveRow {
+  const kind = overrides.kind ?? "STOP_LOSS";
+  const direction = overrides.position_direction ?? "LONG";
+  const triggerWhen =
+    direction === "LONG" ? (kind === "STOP_LOSS" ? "LTE" : "GTE") : kind === "STOP_LOSS" ? "GTE" : "LTE";
+  return {
+    id: 1,
+    protective_id: "po-e2e-1",
+    owner_id: 1,
+    account_id: 101,
+    instance_id: null,
+    parent_order_id: null,
+    contract: "rb2701",
+    symbol: "rb",
+    position_direction: direction,
+    kind,
+    trigger_price: "2900",
+    trigger_when: triggerWhen,
+    quantity: "1",
+    trailing_mode: "NONE",
+    trail_distance: null,
+    trail_reference: null,
+    oco_group: null,
+    status: "ARMED",
+    created_by: "e2e",
+    triggered_at: null,
+    executed_order_id: null,
+    error: null,
+    created_at: "2026-01-01T09:00:00",
+    updated_at: "2026-01-01T09:00:00",
+    ...overrides,
+  };
 }
 
 const QUOTE = {
@@ -322,7 +403,90 @@ export async function installMock(page: Page, state: MockState): Promise<MockHan
 
     if (path === "/api/trading/trades") return json(route, { trades: [] });
     if (path === "/api/trading/heartbeat") return json(route, { heartbeats: {} });
-    if (path === "/api/protective-orders") return json(route, { protective_orders: [] });
+    if (path === "/api/protective-orders") {
+      if (req.method() === "GET") {
+        const accountId = Number(url.searchParams.get("account_id"));
+        const rows = Number.isFinite(accountId)
+          ? state.protectiveOrders.filter((row) => row.account_id === accountId)
+          : state.protectiveOrders;
+        return json(route, { protective_orders: rows });
+      }
+      if (req.method() === "POST") {
+        const body = (req.postDataJSON() as Record<string, unknown>) ?? {};
+        state.lastProtectiveCreate = body;
+        if (state.protectivePostStatus !== null) {
+          return json(route, state.protectivePostDetail, state.protectivePostStatus);
+        }
+        state.protectiveSeq += 1;
+        const row = mockProtectiveRow({
+          id: state.protectiveSeq,
+          protective_id: `po-e2e-${state.protectiveSeq}`,
+          account_id: Number(body.account_id ?? 101),
+          contract: String(body.contract ?? ""),
+          symbol: String(body.symbol ?? ""),
+          position_direction: (body.position_direction as "LONG" | "SHORT") ?? "LONG",
+          kind: (body.kind as "STOP_LOSS" | "TAKE_PROFIT") ?? "STOP_LOSS",
+          trigger_price: String(body.trigger_price ?? "0"),
+          quantity: String(body.quantity ?? "1"),
+          oco_group: typeof body.oco_group === "string" ? body.oco_group : null,
+        });
+        state.protectiveOrders.push(row);
+        return json(route, row);
+      }
+    }
+
+    const ocoPatch = /^\/api\/protective-orders\/oco\/(.+)$/.exec(path);
+    if (ocoPatch && req.method() === "PATCH") {
+      const body = (req.postDataJSON() as Record<string, unknown>) ?? {};
+      state.lastProtectiveOcoPatch = body;
+      if (state.protectivePatchStatus !== null) {
+        return json(route, state.protectivePatchDetail, state.protectivePatchStatus);
+      }
+      const group = decodeURIComponent(ocoPatch[1]);
+      const legs = state.protectiveOrders.filter((item) => item.oco_group === group);
+      if (legs.length === 0) {
+        return json(
+          route,
+          { detail: { code: "OCO_NOT_FOUND", message: "OCO 组不存在", context: {} } },
+          404,
+        );
+      }
+      const updated: MockProtectiveRow[] = [];
+      for (const leg of legs) {
+        if (leg.kind === "STOP_LOSS" && typeof body.stop_loss_price === "string") {
+          leg.trigger_price = body.stop_loss_price;
+          updated.push(leg);
+        }
+        if (leg.kind === "TAKE_PROFIT" && typeof body.take_profit_price === "string") {
+          leg.trigger_price = body.take_profit_price;
+          updated.push(leg);
+        }
+      }
+      return json(route, { oco_group: group, updated, legs });
+    }
+
+    const poPatch = /^\/api\/protective-orders\/(\d+)$/.exec(path);
+    if (poPatch && req.method() === "PATCH") {
+      const body = (req.postDataJSON() as Record<string, unknown>) ?? {};
+      state.lastProtectivePatch = body;
+      if (state.protectivePatchStatus !== null) {
+        return json(route, state.protectivePatchDetail, state.protectivePatchStatus);
+      }
+      const row = state.protectiveOrders.find((item) => item.id === Number(poPatch[1]));
+      if (!row) return json(route, { detail: "保护单不存在" }, 404);
+      if (typeof body.trigger_price === "string") row.trigger_price = body.trigger_price;
+      if (typeof body.quantity === "string") row.quantity = body.quantity;
+      row.updated_at = new Date().toISOString();
+      return json(route, row);
+    }
+
+    const poCancel = /^\/api\/protective-orders\/(\d+)\/cancel$/.exec(path);
+    if (poCancel && req.method() === "POST") {
+      const row = state.protectiveOrders.find((item) => item.id === Number(poCancel[1]));
+      if (!row) return json(route, { detail: "保护单不存在" }, 404);
+      row.status = "CANCELLED";
+      return json(route, row);
+    }
     if (path === "/api/trading/settlements") {
       return json(route, {
         settlements: [],

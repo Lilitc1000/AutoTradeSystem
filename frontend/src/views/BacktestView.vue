@@ -1,56 +1,198 @@
+/** 回测工作台（S-09 / W12-C1）：列表 / 详情分离、schema 参数表单、分页成交、K 线买卖点。
+ *
+ *  关键约束：
+ *  - 列表默认 `scope=mine`（admin 也不混显他人，C16）；admin 可切“全部/指定用户”；
+ *  - 例行轮询（2.5s）静默：不置 loading、不抢焦点；首次/手动刷新才显示 spinner；
+ *  - 详情异步加载使用序号丢弃旧响应（F-85）；分页成交走 C17，K 线标记用报告全量成交；
+ *  - 新建弹窗 620 单列，品种用分组树（HIGH/MEDIUM 默认选），参数按版本 schema
+ *    渲染表单（禁止手写 JSON）；错误显示在弹窗内（V20）。
+ */
 <script setup lang="ts">
-/** 回测工作台（M4-C2）：任务列表 / 用户策略多周期回测 / 报告与 K 线标注。 */
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import * as echarts from "echarts";
 import {
   NAlert,
   NButton,
   NCard,
   NCheckbox,
+  NCollapse,
+  NCollapseItem,
   NEmpty,
   NForm,
   NFormItem,
   NInput,
+  NInputNumber,
   NModal,
+  NPagination,
   NSelect,
   NSpace,
   NSpin,
+  NSwitch,
+  NTabPane,
+  NTabs,
   NTag,
+  NTreeSelect,
   useMessage,
 } from "naive-ui";
+import type { SelectOption, TreeSelectOption } from "naive-ui";
 import {
   backtestApi,
   type BacktestReport,
+  type BacktestRunQuery,
   type BacktestRunSummary,
   type BacktestTrade,
   type EquityPoint,
   type ScanResult,
 } from "../api/backtest";
-import { marketApi, type BarRow } from "../api/market";
-import { strategiesApi, type StrategyBrief, type StrategyDetail } from "../api/strategies";
+import { marketApi, type BarRow, type InstrumentItem } from "../api/market";
+import { strategiesApi, type StrategyBrief, type StrategyDetail, type StrategyVersion } from "../api/strategies";
+import { usersApi, type UserView } from "../api/users";
 import { backtestStatusLabel } from "../lib/status_text";
 import { errorText } from "../lib/errors";
+import {
+  buildInstrumentTree,
+  defaultLiquiditySymbols,
+  symbolsFromTreeKeys,
+  treeKeysFromSymbols,
+} from "../lib/instrumentGroups";
+import {
+  buildParamFields,
+  buildParamValues,
+  validateParamValues,
+  type ParamField,
+} from "../lib/paramsSchema";
+import { alignTradeTsToBar, tradeMarkerLabel } from "../lib/trade_markers";
 import KLineChart from "../components/KLineChart.vue";
+import { useAuthStore } from "../stores/auth";
+import { useThemeStore } from "../stores/theme";
 
 const message = useMessage();
+const auth = useAuthStore();
+const theme = useThemeStore();
+const isAdmin = computed(() => auth.user?.role === "admin");
+
+/* ---------------- 列表 ---------------- */
+
 const runs = ref<BacktestRunSummary[]>([]);
 const loading = ref(false);
-const error = ref<string | null>(null);
+const listError = ref<string | null>(null);
+const scope = ref<string>("mine");
+const adminUsers = ref<UserView[]>([]);
+const ownerId = ref<number | null>(null);
 const selectedRunId = ref<string | null>(null);
+let _listSeq = 0;
+let _detailSeq = 0;
+
+const scopeOptions = [
+  { label: "我的", value: "mine" },
+  { label: "全部", value: "all" },
+  { label: "指定用户", value: "owner" },
+];
+
+const ownerOptions = computed(() =>
+  adminUsers.value.map((item) => ({ label: item.username, value: item.id })),
+);
+
+function _runsQuery(): BacktestRunQuery {
+  if (isAdmin.value) {
+    if (scope.value === "all") return { limit: 50, scope: "all" };
+    if (scope.value === "owner" && ownerId.value !== null) {
+      return { limit: 50, owner_id: ownerId.value };
+    }
+  }
+  // 普通用户强制 mine；admin 默认 mine（C16）
+  return { limit: 50, scope: "mine" };
+}
+
+async function refreshRuns(options: { silent?: boolean } = {}) {
+  const seq = ++_listSeq;
+  if (!options.silent) loading.value = true;
+  try {
+    const resp = await backtestApi.runs(_runsQuery());
+    if (seq !== _listSeq) return;
+    runs.value = resp.runs;
+    listError.value = null;
+  } catch (e) {
+    if (seq !== _listSeq) return;
+    // 轮询失败且已有数据时不打断用户；首载/手动刷新失败要显式提示
+    if (!options.silent || runs.value.length === 0) {
+      listError.value = errorText(e);
+    }
+  } finally {
+    if (seq === _listSeq && !options.silent) loading.value = false;
+  }
+}
+
+async function loadAdminUsers() {
+  if (!isAdmin.value || adminUsers.value.length > 0) return;
+  try {
+    adminUsers.value = (await usersApi.list()).users;
+  } catch {
+    adminUsers.value = [];
+  }
+}
+
+async function onScopeChange(next: string | number | null) {
+  const value = String(next ?? "mine");
+  if (!["mine", "all", "owner"].includes(value)) return;
+  scope.value = value;
+  if (value === "owner") {
+    await loadAdminUsers();
+    if (ownerId.value === null) ownerId.value = adminUsers.value[0]?.id ?? null;
+  }
+  if (value !== "owner") ownerId.value = null;
+  runs.value = [];
+  selectedRunId.value = null;
+  clearDetail();
+  await refreshRuns();
+}
+
+async function onOwnerChange(next: number | string | null) {
+  ownerId.value = typeof next === "number" ? next : next === null ? null : Number(next) || null;
+  runs.value = [];
+  selectedRunId.value = null;
+  clearDetail();
+  await refreshRuns();
+}
+
+/* ---------------- 详情 ---------------- */
+
 const run = ref<BacktestRunSummary | null>(null);
 const report = ref<BacktestReport | null>(null);
-const trades = ref<BacktestTrade[]>([]);
+/** 报告全量成交：仅用于 K 线买卖点标注 + 导出（列表分页展示走 C17）。 */
+const allTrades = ref<BacktestTrade[]>([]);
 const equity = ref<EquityPoint[]>([]);
 const bars = ref<BarRow[]>([]);
 const chartSymbol = ref("");
 const chartInterval = ref("day");
 const detailLoading = ref(false);
+const detailError = ref<string | null>(null);
+const detailTab = ref("trades");
+const chartLoading = ref(false);
+const chartError = ref<string | null>(null);
+let _chartSeq = 0;
+
+const tradePage = ref(1);
+const tradePageSize = ref(200);
+const tradeTotal = ref(0);
+const tradeItems = ref<BacktestTrade[]>([]);
+const tradesLoading = ref(false);
+const tradesError = ref<string | null>(null);
+let _tradeSeq = 0;
+
+const cancelTarget = ref<BacktestRunSummary | null>(null);
+const cancelOpen = ref(false);
+const cancelling = ref(false);
+
 const compareIds = ref<string[]>([]);
 const compareOpen = ref(false);
 const compareLoading = ref(false);
+const compareError = ref<string | null>(null);
 const compareReports = ref<{ run: BacktestRunSummary; report: BacktestReport | null }[]>([]);
+
 const scanOpen = ref(false);
 const scanLoading = ref(false);
+const scanError = ref<string | null>(null);
 const scanResults = ref<ScanResult[]>([]);
 const scanGrid = ref<Record<string, string[]>>({});
 const scanForm = reactive({
@@ -62,36 +204,17 @@ const scanForm = reactive({
   riskPct: "0.01",
   stopMultiplier: "2",
 });
+
 const equityDom = ref<HTMLDivElement | null>(null);
 let equityChart: echarts.ECharts | null = null;
 let pollTimer: number | null = null;
 
-const strategies = ref<StrategyBrief[]>([]);
-const strategyDetail = ref<StrategyDetail | null>(null);
-const strategyOptions = computed(() => [
-  { label: "内置趋势策略（TREND_ATR）", value: "" },
-  ...strategies.value.map((item) => ({ label: `${item.name || item.strategy_id}`, value: item.strategy_id })),
-]);
-const versionOptions = computed(() =>
-  (strategyDetail.value?.versions ?? []).map((item) => ({
-    label: `v${item.version}${item.changelog ? ` · ${item.changelog}` : ""}`,
-    value: item.version,
-  })),
-);
-
-const createOpen = ref(false);
-const createForm = reactive({
-  strategyId: "",
-  version: 1,
-  symbols: "rb",
-  signalIntervals: "15m,60m",
-  executionInterval: "1m",
-  interval: "day",
-  capital: "1000000",
-  riskPct: "0.01",
-  stopMultiplier: "2",
-  params: "{}",
-});
+function strategyLabel(item: BacktestRunSummary | null): string {
+  if (!item) return "-";
+  if (item.strategy_name) return item.strategy_name;
+  if (item.strategy_id && item.strategy_id !== "TREND_ATR") return item.strategy_id;
+  return "内置趋势策略";
+}
 
 const selectedMeta = computed(() => {
   const cfg = report.value?.config ?? {};
@@ -114,13 +237,20 @@ const symbols = computed(() => {
 });
 
 const isBuiltinRun = computed(() => run.value?.strategy_id === "TREND_ATR");
+const isRunning = (item: BacktestRunSummary | null): boolean =>
+  item !== null && ["PENDING", "RUNNING"].includes(item.status);
+
+function reportMetric(key: string): string | number | null {
+  const value = report.value?.metrics?.[key];
+  return value === undefined ? null : value;
+}
 
 const compareRows = computed(() => {
   const rows = compareReports.value;
-  const val = (report: BacktestReport | null, key: string) => {
-    if (!report) return "-";
-    const value = report.metrics[key];
-    return value === undefined ? "-" : String(value);
+  const val = (item: BacktestReport | null, key: string) => {
+    if (!item) return "-";
+    const value = item.metrics[key];
+    return value === undefined || value === null ? "-" : String(value);
   };
   const metricRow = (label: string, key: string, suffix = "") => ({
     label,
@@ -142,8 +272,8 @@ const compareRows = computed(() => {
   ];
 });
 
-function reportValueMissing(report: BacktestReport | null, key: string): boolean {
-  return !report || report.metrics[key] === undefined || report.metrics[key] === null;
+function reportValueMissing(item: BacktestReport | null, key: string): boolean {
+  return !item || item.metrics[key] === undefined || item.metrics[key] === null;
 }
 
 const statusType = (status: string): "default" | "success" | "warning" | "error" | "info" => {
@@ -167,18 +297,23 @@ function fmtNum(value: string | number | null | undefined, digits = 2): string {
   return Number.isFinite(n) ? n.toLocaleString("zh-CN", { maximumFractionDigits: digits }) : String(value);
 }
 
-function metricClass(value: string | number | undefined): string {
+function metricClass(value: string | number | null | undefined): string {
+  if (value === null || value === undefined || value === "") return "";
   const n = Number(value);
   if (!Number.isFinite(n) || n === 0) return "";
   return n > 0 ? "text-up" : "text-down";
 }
 
 function offsetLabel(offset: string): string {
-  return offset === "OPEN" ? "开" : "平";
+  if (offset === "OPEN") return "开仓";
+  if (offset === "CLOSE") return "平仓";
+  if (offset === "CLOSE_TODAY") return "平今";
+  if (offset === "CLOSE_YESTERDAY") return "平昨";
+  return offset;
 }
 
 function sideLabel(direction: string): string {
-  return direction === "LONG" ? "多" : "空";
+  return direction === "LONG" ? "多" : direction === "SHORT" ? "空" : direction;
 }
 
 function intervalFromMinutes(minutes: number): string {
@@ -187,6 +322,338 @@ function intervalFromMinutes(minutes: number): string {
   if (minutes === 60) return "60m";
   return `${minutes}m`;
 }
+
+/* ---------------- 选择 / 取消 ---------------- */
+
+async function selectRun(runId: string) {
+  // 点击当前任务也重新加载详情：报告失败后可直接再点一次重试（无需先切走）。
+  const changed = selectedRunId.value !== runId;
+  selectedRunId.value = runId;
+  if (changed) {
+    tradePage.value = 1;
+    // 切换任务先清空：新任务首包失败时，旧标题/指标/曲线绝不能继续冒充新任务。
+    clearDetail();
+  }
+  await loadDetail();
+}
+
+/** 顶部刷新：列表与当前详情一起重载；仅手动触发，轮询仍走静默路径。 */
+async function manualRefresh() {
+  await refreshRuns();
+  if (selectedRunId.value) await loadDetail();
+}
+
+function clearDetail() {
+  _detailSeq += 1;
+  _tradeSeq += 1;
+  _chartSeq += 1;
+  run.value = null;
+  report.value = null;
+  allTrades.value = [];
+  equity.value = [];
+  bars.value = [];
+  tradeItems.value = [];
+  tradeTotal.value = 0;
+  detailError.value = null;
+  chartError.value = null;
+  tradesError.value = null;
+}
+
+function askCancel(item: BacktestRunSummary) {
+  cancelTarget.value = item;
+  cancelOpen.value = true;
+}
+
+function closeCancel() {
+  if (cancelling.value) return;
+  cancelOpen.value = false;
+  cancelTarget.value = null;
+}
+
+async function confirmCancel() {
+  const target = cancelTarget.value;
+  if (!target || cancelling.value) return;
+  cancelling.value = true;
+  try {
+    await backtestApi.cancel(target.run_id);
+    message.success("已提交取消，任务将在检查点停止");
+    cancelOpen.value = false;
+    cancelTarget.value = null;
+    await refreshRuns();
+    if (selectedRunId.value === target.run_id) await loadDetail();
+  } catch (e) {
+    cancelOpen.value = false;
+    message.error(errorText(e));
+  } finally {
+    cancelling.value = false;
+  }
+}
+
+/* ---------------- 详情加载 ---------------- */
+
+async function loadDetail() {
+  const runId = selectedRunId.value;
+  if (!runId) return;
+  const seq = ++_detailSeq;
+  detailLoading.value = true;
+  detailError.value = null;
+  chartError.value = null;
+  // 重载当前任务/手动刷新不重置分页（切换任务时 selectRun 已重置到第 1 页）。
+  const page = Math.max(1, tradePage.value);
+  const offset = (page - 1) * tradePageSize.value;
+  try {
+    const runResp = await backtestApi.run(runId);
+    if (seq !== _detailSeq) return;
+    run.value = runResp;
+
+    // 报告/分页/权益并发；单点失败不拖垮整页（F-27）
+    const [reportResult, tradesResult, equityResult] = await Promise.allSettled([
+      backtestApi.report(runId),
+      backtestApi.trades(runId, offset, tradePageSize.value),
+      backtestApi.equity(runId, 2000),
+    ]);
+    if (seq !== _detailSeq) return;
+
+    if (reportResult.status === "fulfilled") {
+      report.value = reportResult.value.report;
+      allTrades.value = reportResult.value.trades;
+    } else {
+      report.value = null;
+      allTrades.value = [];
+      detailError.value = errorText(reportResult.reason, "回测报告加载失败");
+    }
+    if (tradesResult.status === "fulfilled") {
+      tradeItems.value = tradesResult.value.trades;
+      tradeTotal.value = tradesResult.value.total;
+      tradesError.value = null;
+    } else {
+      tradeItems.value = [];
+      tradeTotal.value = 0;
+      tradesError.value = errorText(tradesResult.reason, "交易明细加载失败");
+    }
+    if (equityResult.status === "fulfilled") {
+      equity.value = equityResult.value.points;
+    } else {
+      equity.value = [];
+    }
+
+    if (runResp.universe.length && !runResp.universe.includes(chartSymbol.value)) {
+      chartSymbol.value = runResp.universe[0];
+    }
+    await nextTick();
+    drawEquity();
+    if (detailTab.value === "chart") await loadChart();
+  } catch (e) {
+    if (seq !== _detailSeq) return;
+    detailError.value = errorText(e, "回测详情加载失败");
+  } finally {
+    if (seq === _detailSeq) detailLoading.value = false;
+  }
+}
+
+async function loadTradePage(page: number) {
+  const runId = selectedRunId.value;
+  if (!runId) return;
+  const seq = ++_tradeSeq;
+  tradesLoading.value = true;
+  tradesError.value = null;
+  const offset = Math.max(0, (page - 1) * tradePageSize.value);
+  try {
+    const resp = await backtestApi.trades(runId, offset, tradePageSize.value);
+    if (seq !== _tradeSeq) return;
+    tradeItems.value = resp.trades;
+    tradeTotal.value = resp.total;
+  } catch (e) {
+    if (seq !== _tradeSeq) return;
+    tradesError.value = errorText(e, "交易明细加载失败");
+  } finally {
+    if (seq === _tradeSeq) tradesLoading.value = false;
+  }
+}
+
+function onTradePageSize(next: number) {
+  tradePageSize.value = next;
+  tradePage.value = 1;
+  void loadTradePage(1);
+}
+
+async function onTabChange(next: string | number) {
+  detailTab.value = String(next);
+  if (detailTab.value === "chart" && bars.value.length === 0) await loadChart();
+}
+
+const chartIntervalOptions = [
+  { label: "日线", value: "day" },
+  { label: "60m", value: "60m" },
+  { label: "15m", value: "15m" },
+  { label: "1m", value: "1m" },
+];
+
+async function loadChart() {
+  const symbol = chartSymbol.value || symbols.value[0];
+  if (!symbol) return;
+  const seq = ++_chartSeq;
+  chartLoading.value = true;
+  chartError.value = null;
+  try {
+    const resp = await marketApi.bars(symbol, chartInterval.value, 5000);
+    if (seq !== _chartSeq) return;
+    bars.value = resp.bars;
+  } catch (e) {
+    if (seq !== _chartSeq) return;
+    bars.value = [];
+    chartError.value = errorText(e, "K 线加载失败");
+  } finally {
+    if (seq === _chartSeq) chartLoading.value = false;
+  }
+}
+
+const rollEvents = computed(() => report.value?.config.roll_events ?? []);
+
+function rollSourceLabel(event: { source?: string; mapping_override?: string }): string {
+  if (event.mapping_override) return "mapping 例外";
+  if (event.source === "tqsdk") return "tqsdk 边界价";
+  return "TDX";
+}
+
+function rollSourceType(event: { source?: string; mapping_override?: string }): "default" | "warning" | "info" {
+  if (event.mapping_override) return "warning";
+  if (event.source === "tqsdk") return "info";
+  return "default";
+}
+
+/** 买卖点：复用 S-07 的 bar 对齐（夜盘/跨周期不会吸附错 bar），
+ *  颜色由 KLineChart 的 tradeMarkerTone 决定（买红/卖绿/平灰/换月橙），
+ *  文字统一白色；平多/平空由 label 区分。 */
+const markers = computed(() => {
+  const symbol = chartSymbol.value;
+  const out: {
+    ts: string;
+    price: number | string;
+    side: string;
+    offset: string;
+    label: string;
+    contract: string;
+    pnl: string | null;
+    reason: string;
+  }[] = [];
+  for (const trade of allTrades.value) {
+    if (symbol && trade.symbol !== symbol) continue;
+    if (!trade.price) continue;
+    const ts = alignTradeTsToBar(bars.value, trade.ts);
+    if (ts === null) continue;
+    out.push({
+      ts,
+      price: trade.price,
+      side: trade.direction,
+      offset: trade.offset,
+      label: tradeMarkerLabel(trade.direction, trade.offset),
+      contract: trade.contract,
+      pnl: trade.pnl,
+      reason: trade.offset === "OPEN" ? "开仓" : "平仓",
+    });
+  }
+  for (const event of rollEvents.value) {
+    if (symbol && event.symbol !== symbol) continue;
+    const ts = alignTradeTsToBar(bars.value, event.ts);
+    if (ts === null) continue;
+    out.push({
+      ts,
+      price: event.old_price,
+      side: "ROLL",
+      offset: "ROLL",
+      label: event.mapping_override ? "例" : event.source === "tqsdk" ? "T" : "换",
+      contract: `${event.old_contract}->${event.new_contract}`,
+      pnl: null,
+      reason: `${rollSourceLabel(event)} 换月 ${event.old_contract} → ${event.new_contract}`,
+    });
+  }
+  out.sort((a, b) => new Date(a.ts).getTime() - new Date(b.ts).getTime());
+  return out;
+});
+
+const focusTs = computed(() => markers.value[0]?.ts ?? null);
+
+/* ---------------- 权益曲线 ---------------- */
+
+/** 读取主题 CSS 变量（styles/theme.css 是唯一颜色真相源；拿不到时用暗色兜底）。 */
+function _cssVar(name: string, fallback: string): string {
+  const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return value || fallback;
+}
+
+/** 坐标轴/网格/线/提示框颜色全部来自主题变量，亮暗切换时随 data-theme 重绘（V24）。 */
+function _equityColors() {
+  return {
+    axis: _cssVar("--text-tertiary", "#8a8f99"),
+    border: _cssVar("--border", "#232a35"),
+    line: _cssVar("--accent", "#4c9aff"),
+    area: _cssVar("--accent-soft", "rgba(76,154,255,0.12)"),
+    tooltipBg: _cssVar("--bg-surface-2", "#1d2430"),
+    tooltipBorder: _cssVar("--border", "#2a3441"),
+    tooltipText: _cssVar("--text-primary", "#e8ebf0"),
+  };
+}
+
+function drawEquity() {
+  if (!equityDom.value) return;
+  if (!equityChart || equityChart.getDom() !== equityDom.value) {
+    equityChart?.dispose();
+    equityChart = echarts.init(equityDom.value);
+  }
+  const colors = _equityColors();
+  const points = equity.value.map((p) => [new Date(p.ts).getTime(), Number(p.equity)]);
+  equityChart.setOption(
+    {
+      backgroundColor: "transparent",
+      grid: { left: 64, right: 18, top: 20, bottom: 30 },
+      tooltip: {
+        trigger: "axis",
+        backgroundColor: colors.tooltipBg,
+        borderColor: colors.tooltipBorder,
+        textStyle: { color: colors.tooltipText, fontSize: 11 },
+        axisPointer: { lineStyle: { color: colors.axis } },
+        valueFormatter: (value: unknown) =>
+          Number(value).toLocaleString("zh-CN", { maximumFractionDigits: 2 }),
+      },
+      xAxis: {
+        type: "time",
+        axisLabel: { color: colors.axis, fontSize: 10 },
+        axisLine: { lineStyle: { color: colors.border } },
+        splitLine: { show: false },
+      },
+      yAxis: {
+        type: "value",
+        scale: true,
+        axisLabel: { color: colors.axis, fontSize: 10 },
+        splitLine: { lineStyle: { color: colors.border, type: "dashed" } },
+      },
+      series: [
+        {
+          type: "line",
+          showSymbol: false,
+          data: points,
+          lineStyle: { width: 1.5, color: colors.line },
+          areaStyle: { color: colors.area },
+        },
+      ],
+    },
+    true,
+  );
+  equityChart.resize();
+}
+
+// 亮/暗主题切换：读取新 CSS 变量后整体重绘（V24；ECharts 不会自动响应变量变化）。
+watch(() => theme.mode, async () => {
+  await nextTick();
+  drawEquity();
+});
+
+function resizeEquity() {
+  equityChart?.resize();
+}
+
+/* ---------------- 对比 / 导出 / 扫描 ---------------- */
 
 function toggleCompare(runId: string, checked: boolean) {
   if (checked) {
@@ -207,60 +674,26 @@ async function openCompare() {
   }
   compareOpen.value = true;
   compareLoading.value = true;
+  compareError.value = null;
   try {
     const rows: { run: BacktestRunSummary; report: BacktestReport | null }[] = [];
-    for (const runId of compareIds.value) {
-      const summary = runs.value.find((item) => item.run_id === runId);
-      if (!summary) continue;
-      const resp = await backtestApi.report(runId);
-      rows.push({ run: summary, report: resp.report });
+    const results = await Promise.allSettled(
+      compareIds.value.map(async (runId) => {
+        const summary = runs.value.find((item) => item.run_id === runId);
+        if (!summary) return null;
+        const resp = await backtestApi.report(runId);
+        return { run: summary, report: resp.report };
+      }),
+    );
+    for (const result of results) {
+      if (result.status === "fulfilled" && result.value) rows.push(result.value);
     }
     compareReports.value = rows;
+    if (rows.length < 2) compareError.value = "部分任务报告不可用，已跳过";
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
+    compareError.value = errorText(e, "对比加载失败");
   } finally {
     compareLoading.value = false;
-  }
-}
-
-function openScan() {
-  if (!run.value || !isBuiltinRun.value) return;
-  scanForm.symbols = (run.value.universe ?? []).join(",");
-  scanForm.interval = intervalFromMinutes(run.value.interval_minutes);
-  scanForm.params = JSON.stringify(report.value?.config?.params ?? {}, null, 2);
-  scanForm.grid = '{"fast_window": [5, 10, 20]}';
-  scanForm.capital = String(report.value?.config?.initial_capital ?? "1000000");
-  scanForm.riskPct = String(report.value?.config?.risk_per_trade_pct ?? "0.01");
-  scanForm.stopMultiplier = "2";
-  scanResults.value = [];
-  scanGrid.value = {};
-  error.value = null;
-  scanOpen.value = true;
-}
-
-async function submitScan() {
-  error.value = null;
-  try {
-    const grid = parseJson(scanForm.grid) as Record<string, unknown>;
-    if (!Object.keys(grid).length) throw new Error("扫描参数不能为空");
-    const payload = {
-      symbols: splitList(scanForm.symbols),
-      interval: scanForm.interval,
-      params: parseJson(scanForm.params),
-      initial_capital: scanForm.capital,
-      risk_per_trade_pct: scanForm.riskPct,
-      stop_multiplier: scanForm.stopMultiplier,
-      grid,
-    };
-    scanLoading.value = true;
-    const result = await backtestApi.scan(payload as never);
-    scanGrid.value = result.grid;
-    scanResults.value = result.results;
-    message.success(`扫描完成：${result.results.length} 组参数`);
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
-  } finally {
-    scanLoading.value = false;
   }
 }
 
@@ -277,7 +710,7 @@ function exportReport() {
   if (!run.value) return;
   download(
     `${run.value.run_id}.json`,
-    JSON.stringify({ run: run.value, report: report.value, trades: trades.value, equity: equity.value }, null, 2),
+    JSON.stringify({ run: run.value, report: report.value, trades: allTrades.value, equity: equity.value }, null, 2),
     "application/json",
   );
 }
@@ -287,60 +720,25 @@ function exportTradesCsv() {
   const head = ["ts", "symbol", "contract", "direction", "offset", "quantity", "price", "commission", "pnl"];
   const quote = (value: string | null) => `"${String(value ?? "").replaceAll('"', '""')}"`;
   const lines = [head.join(",")];
-  for (const trade of trades.value) {
+  for (const trade of allTrades.value) {
     lines.push(head.map((key) => quote(String(trade[key as keyof BacktestTrade] ?? ""))).join(","));
   }
   download(`${run.value.run_id}-trades.csv`, `\uFEFF${lines.join("\n")}`, "text/csv;charset=utf-8");
 }
 
-/* ---------------- 列表 / 新建 ---------------- */
-
-async function refreshRuns() {
-  loading.value = true;
-  try {
-    runs.value = (await backtestApi.runs()).runs;
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
-  } finally {
-    loading.value = false;
-  }
-}
-
-async function loadStrategies() {
-  try {
-    strategies.value = (await strategiesApi.list()).strategies;
-  } catch {
-    strategies.value = [];
-  }
-}
-
-async function onStrategyChange(value: string) {
-  strategyDetail.value = null;
-  createForm.strategyId = value;
-  if (!value) return;
-  try {
-    strategyDetail.value = await strategiesApi.get(value);
-    const latest = strategyDetail.value.versions[strategyDetail.value.versions.length - 1];
-    createForm.version = latest?.version ?? 1;
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
-  }
-}
-
-function openCreate() {
-  createForm.strategyId = "";
-  createForm.version = 1;
-  createForm.symbols = "rb";
-  createForm.signalIntervals = "15m,60m";
-  createForm.executionInterval = "1m";
-  createForm.interval = "day";
-  createForm.capital = "1000000";
-  createForm.riskPct = "0.01";
-  createForm.stopMultiplier = "2";
-  createForm.params = "{}";
-  strategyDetail.value = null;
-  error.value = null;
-  createOpen.value = true;
+function openScan() {
+  if (!run.value || !isBuiltinRun.value) return;
+  scanForm.symbols = (run.value.universe ?? []).join(",");
+  scanForm.interval = intervalFromMinutes(run.value.interval_minutes);
+  scanForm.params = JSON.stringify(report.value?.config?.params ?? {}, null, 2);
+  scanForm.grid = '{"fast_window": [5, 10, 20]}';
+  scanForm.capital = String(report.value?.config?.initial_capital ?? "1000000");
+  scanForm.riskPct = String(report.value?.config?.risk_per_trade_pct ?? "0.01");
+  scanForm.stopMultiplier = "2";
+  scanResults.value = [];
+  scanGrid.value = {};
+  scanError.value = null;
+  scanOpen.value = true;
 }
 
 function parseJson(text: string): Record<string, unknown> {
@@ -354,27 +752,244 @@ function parseJson(text: string): Record<string, unknown> {
   }
 }
 
-function splitList(text: string): string[] {
-  return text
-    .split(/[,，\s]+/)
-    .map((item) => item.trim())
-    .filter(Boolean);
+async function submitScan() {
+  if (scanLoading.value) return;
+  scanError.value = null;
+  try {
+    const grid = parseJson(scanForm.grid);
+    if (!Object.keys(grid).length) throw new Error("扫描参数不能为空");
+    const payload = {
+      symbols: scanForm.symbols.split(/[,，\s]+/).filter(Boolean),
+      interval: scanForm.interval,
+      params: parseJson(scanForm.params),
+      initial_capital: scanForm.capital,
+      risk_per_trade_pct: scanForm.riskPct,
+      stop_multiplier: scanForm.stopMultiplier,
+      grid,
+    };
+    scanLoading.value = true;
+    const result = await backtestApi.scan(payload as never);
+    scanGrid.value = result.grid;
+    scanResults.value = result.results;
+    message.success(`扫描完成：${result.results.length} 组参数`);
+  } catch (e) {
+    scanError.value = errorText(e, "参数扫描失败");
+  } finally {
+    scanLoading.value = false;
+  }
+}
+
+/* ---------------- 新建回测 ---------------- */
+
+const createOpen = ref(false);
+const creating = ref(false);
+const createError = ref<string | null>(null);
+const strategies = ref<StrategyBrief[]>([]);
+const strategiesLoading = ref(false);
+const strategiesError = ref<string | null>(null);
+const strategyDetail = ref<StrategyDetail | null>(null);
+const instruments = ref<InstrumentItem[]>([]);
+const instrumentsLoading = ref(false);
+const instrumentsError = ref<string | null>(null);
+const instrumentTree = computed<TreeSelectOption[]>(
+  () => buildInstrumentTree(instruments.value) as unknown as TreeSelectOption[],
+);
+
+const createForm = reactive({
+  strategyId: "",
+  version: null as number | null,
+  symbolKeys: [] as string[],
+  signalIntervals: ["15m", "60m"] as string[],
+  executionInterval: "1m",
+  interval: "day",
+  capital: "1000000",
+  riskPct: "0.01",
+  stopMultiplier: "2",
+  paramValues: {} as Record<string, unknown>,
+});
+
+const strategyOptions = computed(() => [
+  { label: "内置趋势策略（TREND_ATR）", value: "" },
+  ...strategies.value.map((item) => ({ label: item.name || item.strategy_id, value: item.strategy_id })),
+]);
+
+const versionOptions = computed(() =>
+  (strategyDetail.value?.versions ?? []).map((item) => ({
+    label: `v${item.version}${item.changelog ? ` · ${item.changelog}` : ""}`,
+    value: item.version,
+  })),
+);
+
+const selectedVersion = computed<StrategyVersion | null>(() => {
+  const versions = strategyDetail.value?.versions ?? [];
+  if (!versions.length) return null;
+  return versions.find((item) => item.version === createForm.version) ?? versions[versions.length - 1];
+});
+
+/** 参数表单只按所选版本的 schema 渲染（不展示 JSON 文本域）。 */
+const createFields = computed<ParamField[]>(() => {
+  if (!createForm.strategyId) return [];
+  return buildParamFields(selectedVersion.value?.params_schema ?? {});
+});
+
+const signalIntervalOptions = ["1m", "5m", "15m", "30m", "60m", "4h", "day"].map((value) => ({
+  label: value,
+  value,
+}));
+
+const executionIntervalOptions = [
+  { label: "1m", value: "1m" },
+  { label: "3m", value: "3m" },
+  { label: "5m", value: "5m" },
+];
+
+const builtinIntervalOptions = [
+  { label: "日线", value: "day" },
+  { label: "15m", value: "15m" },
+  { label: "1m", value: "1m" },
+];
+
+async function loadStrategies() {
+  if (strategiesLoading.value) return;
+  strategiesLoading.value = true;
+  strategiesError.value = null;
+  try {
+    strategies.value = (await strategiesApi.list()).strategies;
+  } catch (e) {
+    strategiesError.value = errorText(e, "策略列表加载失败");
+  } finally {
+    strategiesLoading.value = false;
+  }
+}
+
+async function loadInstruments() {
+  if (instrumentsLoading.value) return;
+  instrumentsLoading.value = true;
+  instrumentsError.value = null;
+  try {
+    const resp = await marketApi.instruments();
+    instruments.value = resp.instruments;
+    // 默认只勾高/中流动性；已有用户选择时不覆盖
+    if (createForm.symbolKeys.length === 0) {
+      createForm.symbolKeys = treeKeysFromSymbols(defaultLiquiditySymbols(instruments.value));
+    }
+  } catch (e) {
+    instrumentsError.value = errorText(e, "品种列表加载失败，请重试");
+  } finally {
+    instrumentsLoading.value = false;
+  }
+}
+
+function openCreate() {
+  createForm.strategyId = "";
+  createForm.version = null;
+  createForm.symbolKeys = [];
+  createForm.signalIntervals = ["15m", "60m"];
+  createForm.executionInterval = "1m";
+  createForm.interval = "day";
+  createForm.capital = "1000000";
+  createForm.riskPct = "0.01";
+  createForm.stopMultiplier = "2";
+  createForm.paramValues = {};
+  strategyDetail.value = null;
+  createError.value = null;
+  createOpen.value = true;
+  if (strategies.value.length === 0 && !strategiesLoading.value) void loadStrategies();
+  if (instruments.value.length === 0 && !instrumentsLoading.value) void loadInstruments();
+}
+
+async function onStrategyChange(value: string | number | null) {
+  const strategyId = value === null ? "" : String(value);
+  createForm.strategyId = strategyId;
+  createForm.version = null;
+  createForm.paramValues = {};
+  strategyDetail.value = null;
+  createError.value = null;
+  if (!strategyId) return;
+  try {
+    const detail = await strategiesApi.get(strategyId);
+    strategyDetail.value = detail;
+    const latest = detail.versions[detail.versions.length - 1];
+    createForm.version = latest?.version ?? null;
+  } catch (e) {
+    createError.value = errorText(e, "策略详情加载失败");
+  }
+}
+
+function onVersionChange(value: string | number | null) {
+  createForm.version = typeof value === "number" ? value : null;
+  createForm.paramValues = {};
+}
+
+function paramValue(field: ParamField): unknown {
+  const raw = createForm.paramValues[field.key];
+  return raw !== undefined ? raw : field.defaultValue;
+}
+
+function numberValue(field: ParamField): number | null {
+  const raw = paramValue(field);
+  if (raw === null || raw === undefined || raw === "") return null;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function textValue(field: ParamField): string {
+  const raw = paramValue(field);
+  return raw === null || raw === undefined ? "" : String(raw);
+}
+
+function setParam(key: string, value: unknown) {
+  createForm.paramValues = { ...createForm.paramValues, [key]: value };
+}
+
+/** schema enum → Naive UI Select 选项（lib 类型与组件联合类型不共享，显式收窄）。 */
+function paramOptions(field: ParamField): SelectOption[] {
+  return field.options as SelectOption[];
+}
+
+function validateCreate(): string | null {
+  const symbolList = symbolsFromTreeKeys(createForm.symbolKeys);
+  if (symbolList.length === 0) return "请至少选择一个品种";
+  const capital = Number(createForm.capital);
+  if (!Number.isFinite(capital) || capital <= 0) return "初始资金必须大于 0";
+  const risk = Number(createForm.riskPct);
+  if (!Number.isFinite(risk) || risk <= 0 || risk > 1) return "单笔风险比例需在 0~1 之间";
+  const stop = Number(createForm.stopMultiplier);
+  if (!Number.isFinite(stop) || stop <= 0) return "止损倍数必须大于 0";
+  if (createForm.strategyId) {
+    if (createForm.version === null) return "请选择策略版本";
+    if (createForm.signalIntervals.length === 0) return "用户策略回测必须选择至少一个信号周期";
+    const params = buildParamValues(createFields.value, selectedVersion.value?.params, createForm.paramValues);
+    const paramError = validateParamValues(createFields.value, params);
+    if (paramError) return paramError;
+  }
+  return null;
 }
 
 async function submitCreate() {
-  error.value = null;
+  if (creating.value) return;
+  createError.value = null;
+  const invalid = validateCreate();
+  if (invalid) {
+    createError.value = invalid;
+    return;
+  }
+  creating.value = true;
   try {
+    const params = createForm.strategyId
+      ? buildParamValues(createFields.value, selectedVersion.value?.params, createForm.paramValues)
+      : {};
     const payload: Record<string, unknown> = {
-      symbols: splitList(createForm.symbols),
+      symbols: symbolsFromTreeKeys(createForm.symbolKeys),
       initial_capital: createForm.capital,
-      params: parseJson(createForm.params),
+      params,
       risk_per_trade_pct: createForm.riskPct,
       stop_multiplier: createForm.stopMultiplier,
     };
     if (createForm.strategyId) {
       payload.strategy_id = createForm.strategyId;
       payload.strategy_version = createForm.version;
-      payload.signal_intervals = splitList(createForm.signalIntervals);
+      payload.signal_intervals = createForm.signalIntervals;
       payload.execution_interval = createForm.executionInterval;
     } else {
       payload.interval = createForm.interval;
@@ -385,194 +1000,36 @@ async function submitCreate() {
     await refreshRuns();
     await selectRun(result.run_id);
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
-  }
-}
-
-/* ---------------- 详情 ---------------- */
-
-async function selectRun(runId: string) {
-  selectedRunId.value = runId;
-  await loadDetail();
-}
-
-async function loadDetail() {
-  if (!selectedRunId.value) return;
-  detailLoading.value = true;
-  try {
-    run.value = await backtestApi.run(selectedRunId.value);
-    const reportResp = await backtestApi.report(selectedRunId.value);
-    report.value = reportResp.report;
-    trades.value = reportResp.trades;
-    if (run.value.universe.length && !run.value.universe.includes(chartSymbol.value)) {
-      chartSymbol.value = run.value.universe[0];
-    }
-    const eq = await backtestApi.equity(selectedRunId.value, 2000);
-    equity.value = eq.points;
-    await loadChart();
-    await nextTick();
-    drawEquity();
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
+    createError.value = errorText(e, "回测任务提交失败");
   } finally {
-    detailLoading.value = false;
+    creating.value = false;
   }
 }
 
-const chartIntervalOptions = [
-  { label: "日线", value: "day" },
-  { label: "60m", value: "60m" },
-  { label: "15m", value: "15m" },
-  { label: "1m", value: "1m" },
-];
-
-async function loadChart() {
-  const symbol = chartSymbol.value || symbols.value[0];
-  if (!symbol) return;
-  try {
-    const resp = await marketApi.bars(symbol, chartInterval.value, 5000);
-    bars.value = resp.bars;
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
-    bars.value = [];
-  }
-}
-
-/** 把成交时间映射到图表周期 bar 起点，便于在 K 线上定位。 */
-function bucketTs(ts: string, interval: string): string {
-  const d = new Date(ts);
-  if (interval === "day") {
-    return new Date(d.getFullYear(), d.getMonth(), d.getDate()).toISOString();
-  }
-  if (interval.endsWith("h")) {
-    const h = Number(interval.slice(0, -1));
-    d.setMinutes(0, 0, 0);
-    d.setHours(Math.floor(d.getHours() / h) * h);
-    return d.toISOString();
-  }
-  const m = Number(interval.replace("m", ""));
-  d.setSeconds(0, 0);
-  d.setMinutes(Math.floor(d.getMinutes() / m) * m);
-  return d.toISOString();
-}
-
-const rollEvents = computed(() => report.value?.config.roll_events ?? []);
-
-function rollSourceLabel(event: { source?: string; mapping_override?: string }): string {
-  if (event.mapping_override) return "mapping 例外";
-  if (event.source === "tqsdk") return "tqsdk 边界价";
-  return "TDX";
-}
-
-function rollSourceType(event: { source?: string; mapping_override?: string }): "default" | "warning" | "info" {
-  if (event.mapping_override) return "warning";
-  if (event.source === "tqsdk") return "info";
-  return "default";
-}
-
-const markers = computed(() => {
-  const barSet = new Set(bars.value.map((b) => new Date(b.ts).getTime()));
-  const tradeMarkers = trades.value
-    .filter((trade) => !chartSymbol.value || trade.symbol === chartSymbol.value)
-    .map((trade) => {
-      const ts = bucketTs(trade.ts, chartInterval.value);
-      return {
-      ts,
-      price: trade.price,
-      side: trade.direction,
-      offset: trade.offset,
-      contract: trade.contract,
-      pnl: trade.pnl,
-        reason: trade.offset === "OPEN" ? "开仓" : "平仓",
-        label: trade.offset === "OPEN" ? (trade.direction === "LONG" ? "B" : "S") : "平",
-      };
-    });
-  const rollMarkers = (report.value?.config.roll_events ?? [])
-    .filter((event) => event.symbol === chartSymbol.value)
-    .map((event) => ({
-      ts: bucketTs(event.ts, chartInterval.value),
-      price: event.old_price,
-      side: "ROLL",
-      offset: "ROLL",
-      contract: `${event.old_contract}->${event.new_contract}`,
-      pnl: null,
-      reason: `${event.mapping_override ? "mapping 例外" : event.source === "tqsdk" ? "tqsdk 边界价" : "TDX"} 换月 ${event.old_contract} -> ${event.new_contract}`,
-      label: event.mapping_override ? "例" : event.source === "tqsdk" ? "T" : "换",
-    }));
-  return [...tradeMarkers, ...rollMarkers].filter((marker) =>
-    barSet.has(new Date(marker.ts).getTime()),
-  );
-});
-
-const focusTs = computed(() => markers.value[0]?.ts ?? null);
-
-async function cancelRun() {
-  if (!selectedRunId.value) return;
-  try {
-    await backtestApi.cancel(selectedRunId.value);
-    message.success("已提交取消");
-    await refreshRuns();
-    await loadDetail();
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
-  }
-}
-
-/* ---------------- 权益曲线 ---------------- */
-
-function drawEquity() {
-  if (!equityDom.value) return;
-  if (!equityChart) equityChart = echarts.init(equityDom.value);
-  const points = equity.value.map((p) => [new Date(p.ts).getTime(), Number(p.equity)]);
-  equityChart.setOption(
-    {
-      backgroundColor: "transparent",
-      grid: { left: 64, right: 18, top: 20, bottom: 30 },
-      tooltip: { trigger: "axis" },
-      xAxis: {
-        type: "time",
-        axisLabel: { color: "#8a8f99", fontSize: 10 },
-        axisLine: { lineStyle: { color: "#2a3441" } },
-      },
-      yAxis: {
-        type: "value",
-        scale: true,
-        axisLabel: { color: "#8a8f99", fontSize: 10 },
-        splitLine: { lineStyle: { color: "#232a35", type: "dashed" } },
-      },
-      series: [
-        {
-          type: "line",
-          showSymbol: false,
-          data: points,
-          lineStyle: { width: 1.5, color: "#4c9aff" },
-          areaStyle: { color: "rgba(76,154,255,0.12)" },
-        },
-      ],
-    },
-    true,
-  );
-  equityChart.resize();
-}
-
-function resizeEquity() {
-  equityChart?.resize();
-}
+/* ---------------- 生命周期 ---------------- */
 
 onMounted(async () => {
-  await Promise.all([refreshRuns(), loadStrategies()]);
+  await Promise.all([refreshRuns(), isAdmin.value ? loadAdminUsers() : Promise.resolve()]);
+  // 例行轮询静默（V14）：无 spinner/布局位移
   pollTimer = window.setInterval(async () => {
-    await refreshRuns();
+    await refreshRuns({ silent: true });
     const current = selectedRunId.value;
     if (!current) return;
     const item = runs.value.find((row) => row.run_id === current);
     if (!item) return;
     const previousStatus = run.value?.status;
     run.value = item;
-    if (["PENDING", "RUNNING"].includes(item.status)) {
-      const eq = await backtestApi.equity(current, 2000);
-      equity.value = eq.points;
-      drawEquity();
+    if (isRunning(item) && detailTab.value !== "chart") {
+      try {
+        const eq = await backtestApi.equity(current, 2000);
+        if (selectedRunId.value === current) {
+          equity.value = eq.points;
+          await nextTick();
+          drawEquity();
+        }
+      } catch {
+        // 轮询权益失败不影响主流程
+      }
     } else if (previousStatus && previousStatus !== item.status) {
       await loadDetail();
     }
@@ -597,27 +1054,52 @@ onBeforeUnmount(() => {
       </div>
       <n-space>
         <n-button size="small" :disabled="compareIds.length < 2" @click="openCompare">对比{{ compareIds.length ? ` ${compareIds.length}` : "" }}</n-button>
-        <n-button size="small" @click="refreshRuns">刷新</n-button>
-        <n-button size="small" type="primary" @click="openCreate">新建回测</n-button>
+        <n-button size="small" :loading="loading" data-testid="backtest-refresh" @click="manualRefresh">刷新</n-button>
+        <n-button size="small" type="primary" data-testid="backtest-create" @click="openCreate">新建回测</n-button>
       </n-space>
     </div>
 
-    <n-alert v-if="error" type="error" closable class="page-alert" @close="error = null">
+    <n-alert v-if="listError" type="error" closable class="page-alert" data-testid="backtest-list-error" @close="listError = null">
       <div class="alert-row">
-        <span>{{ errorText(error) }}</span>
-        <n-button size="tiny" tertiary data-testid="backtest-error-retry" @click="refreshRuns">重试</n-button>
+        <span>{{ listError }}</span>
+        <n-button size="tiny" tertiary data-testid="backtest-error-retry" @click="refreshRuns()">重试</n-button>
       </div>
     </n-alert>
 
     <div class="layout">
       <n-card class="list-card" title="任务">
+        <template #header-extra>
+          <n-space v-if="isAdmin" :size="6">
+            <n-select
+              :value="scope"
+              :options="scopeOptions"
+              size="tiny"
+              style="width: 96px"
+              data-testid="backtest-scope"
+              @update:value="onScopeChange"
+            />
+            <n-select
+              v-if="scope === 'owner'"
+              :value="ownerId"
+              :options="ownerOptions"
+              size="tiny"
+              style="width: 116px"
+              placeholder="选择用户"
+              data-testid="backtest-owner"
+              @update:value="onOwnerChange"
+            />
+          </n-space>
+        </template>
         <n-spin :show="loading">
-          <div v-if="runs.length === 0 && !loading" class="empty-block"><n-empty description="还没有回测任务" /></div>
+          <div v-if="runs.length === 0 && !loading" class="empty-block">
+            <n-empty description="还没有回测任务" />
+          </div>
           <div
             v-for="item in runs"
             :key="item.run_id"
             class="run-item"
             :class="{ active: item.run_id === selectedRunId }"
+            data-testid="backtest-run-row"
             @click="selectRun(item.run_id)"
           >
             <div class="run-head">
@@ -628,30 +1110,56 @@ onBeforeUnmount(() => {
                   @click.stop
                   @update:checked="(checked: boolean) => toggleCompare(item.run_id, checked)"
                 />
-                <span class="run-id num">{{ item.run_id }}</span>
+                <span class="run-name">{{ strategyLabel(item) }}</span>
               </span>
               <n-tag size="small" :bordered="false" :type="statusType(item.status)">{{ backtestStatusLabel(item.status) }}</n-tag>
             </div>
-            <div class="run-meta num">{{ (item.universe || []).join(", ") }} · {{ item.progress }}%</div>
-            <div class="run-meta">{{ fmtTime(item.created_at) }}</div>
+            <div class="run-meta num">
+              {{ (item.universe || []).join(", ") || "-" }} · {{ item.progress }}%
+            </div>
+            <div class="run-foot">
+              <span class="run-meta num run-id-line" :title="item.run_id">
+                {{ fmtTime(item.created_at) }} · {{ item.run_id }}
+              </span>
+              <n-button
+                v-if="item.status === 'PENDING' || item.status === 'RUNNING'"
+                size="tiny"
+                tertiary
+                type="error"
+                data-testid="backtest-run-cancel"
+                @click.stop="askCancel(item)"
+              >
+                取消
+              </n-button>
+            </div>
           </div>
         </n-spin>
       </n-card>
 
-      <n-card class="detail-card">
-        <div v-if="!run" class="empty-block"><n-empty description="选择左侧任务查看报告" /></div>
+      <n-card class="detail-card" data-testid="backtest-detail-card">
+        <div v-if="!run && !detailLoading && !detailError" class="empty-block"><n-empty description="选择左侧任务查看报告" /></div>
         <n-spin v-else :show="detailLoading">
+          <!-- 详情首包失败（run=null）也必须露出错误与重试，不能被空态吞掉 -->
+          <n-alert v-if="detailError" type="error" :bordered="false" class="page-alert" data-testid="backtest-detail-error">
+            <div class="alert-row">
+              <span>{{ detailError }}</span>
+              <n-button size="tiny" tertiary data-testid="backtest-detail-retry" @click="loadDetail">重试</n-button>
+            </div>
+          </n-alert>
+          <template v-if="run">
           <div class="detail-head">
-            <div>
-              <div class="detail-title num">{{ run.run_id }}</div>
-              <div class="strategy-meta">{{ selectedMeta.strategyName }} · {{ (run.universe || []).join(", ") }}</div>
+            <div class="detail-head-main">
+              <div class="detail-title">{{ strategyLabel(run) }}</div>
+              <div class="strategy-meta num">
+                {{ run.run_id }} · {{ (run.universe || []).join(", ") }} · v{{ run.param_version }} · {{ fmtTime(run.created_at) }}
+              </div>
             </div>
             <n-space>
-              <n-tag v-if="run.status === 'RUNNING' || run.status === 'PENDING'" size="small" :bordered="false" type="warning">{{ run.progress }}%</n-tag>
+              <n-tag v-if="isRunning(run)" size="small" :bordered="false" type="warning">{{ run.progress }}%</n-tag>
               <n-button v-if="report" size="small" @click="exportReport">导出 JSON</n-button>
-              <n-button v-if="trades.length" size="small" @click="exportTradesCsv">导出 CSV</n-button>
+              <n-button v-if="allTrades.length" size="small" @click="exportTradesCsv">导出 CSV</n-button>
               <n-button v-if="isBuiltinRun && report" size="small" @click="openScan">参数扫描</n-button>
-              <n-button v-if="run.status === 'RUNNING' || run.status === 'PENDING'" size="small" type="error" @click="cancelRun">取消</n-button>
+              <n-button v-if="isRunning(run)" size="small" type="error" data-testid="backtest-detail-cancel" @click="askCancel(run)">取消</n-button>
             </n-space>
           </div>
 
@@ -666,12 +1174,12 @@ onBeforeUnmount(() => {
             其中 {{ selectedMeta.rollMappingExceptions }} 个是显式接受的 vendor mapping 例外，换月日期/合约口径需留意。
           </n-alert>
 
-          <div v-if="report" class="metrics">
-            <div class="metric"><div class="metric-label">总收益</div><div class="metric-value num" :class="metricClass(report.metrics.total_return_pct)">{{ fmtNum(report.metrics.total_return_pct) }}%</div></div>
-            <div class="metric"><div class="metric-label">最大回撤</div><div class="metric-value num text-down">{{ fmtNum(report.metrics.max_drawdown_pct) }}%</div></div>
-            <div class="metric"><div class="metric-label">夏普</div><div class="metric-value num">{{ fmtNum(report.metrics.sharpe, 3) }}</div></div>
-            <div class="metric"><div class="metric-label">胜率</div><div class="metric-value num">{{ fmtNum(report.metrics.win_rate_pct) }}%</div></div>
-            <div class="metric"><div class="metric-label">交易</div><div class="metric-value num">{{ fmtNum(report.metrics.trade_count, 0) }}</div></div>
+          <div class="metrics">
+            <div class="metric"><div class="metric-label">总收益</div><div class="metric-value num" :class="metricClass(reportMetric('total_return_pct'))">{{ fmtNum(reportMetric('total_return_pct')) }}%</div></div>
+            <div class="metric"><div class="metric-label">最大回撤</div><div class="metric-value num text-down">{{ fmtNum(reportMetric('max_drawdown_pct')) }}%</div></div>
+            <div class="metric"><div class="metric-label">夏普</div><div class="metric-value num">{{ fmtNum(reportMetric('sharpe'), 3) }}</div></div>
+            <div class="metric"><div class="metric-label">胜率</div><div class="metric-value num">{{ fmtNum(reportMetric('win_rate_pct')) }}%</div></div>
+            <div class="metric"><div class="metric-label">交易</div><div class="metric-value num">{{ fmtNum(reportMetric('trade_count'), 0) }}</div></div>
             <div class="metric"><div class="metric-label">换月</div><div class="metric-value num">{{ selectedMeta.rollCount }}</div></div>
           </div>
 
@@ -680,112 +1188,277 @@ onBeforeUnmount(() => {
               <span class="section-label">权益曲线</span>
               <span class="chart-note">执行周期 {{ selectedMeta.executionInterval }} · 信号周期 {{ selectedMeta.signalIntervals.join(" / ") || "-" }} · 换月 {{ selectedMeta.rollAdjust }}</span>
             </div>
-            <div ref="equityDom" class="equity-dom" />
+            <div v-if="equity.length" ref="equityDom" class="equity-dom" />
+            <n-empty v-else description="暂无权益数据（任务完成后显示）" class="chart-empty" />
           </div>
 
-          <div class="chart-block">
-            <div class="chart-head">
-              <span class="section-label">K 线 / 买卖点</span>
-              <n-space>
-                <n-select v-model:value="chartSymbol" :options="symbols.map((s) => ({ label: s, value: s }))" size="tiny" style="width: 100px" @update:value="loadChart" />
-                <n-select v-model:value="chartInterval" :options="chartIntervalOptions" size="tiny" style="width: 82px" @update:value="loadChart" />
-              </n-space>
-            </div>
-            <KLineChart
-              :bars="bars"
-              :symbol="chartSymbol || symbols[0]"
-              :interval="chartInterval"
-              :markers="markers"
-              :focus-ts="focusTs"
-            />
-          </div>
+          <n-tabs :value="detailTab" type="line" class="detail-tabs" @update:value="onTabChange">
+            <n-tab-pane name="trades" tab="交易明细">
+              <div class="trades-head">
+                <span class="chart-note num" data-testid="backtest-trades-total">共 {{ tradeTotal }} 笔</span>
+              </div>
+              <n-alert v-if="tradesError" type="error" :bordered="false" class="page-alert">
+                <div class="alert-row">
+                  <span>{{ tradesError }}</span>
+                  <n-button size="tiny" tertiary @click="loadTradePage(tradePage)">重试</n-button>
+                </div>
+              </n-alert>
+              <div v-if="tradeItems.length" class="trade-table">
+                <div class="trade-row trade-head-row">
+                  <span>时间</span><span>品种/合约</span><span>方向</span><span>开平</span><span>手数</span><span>价格</span><span>手续费</span><span>盈亏</span>
+                </div>
+                <div v-for="(trade, index) in tradeItems" :key="`${trade.ts}-${index}`" class="trade-row" data-testid="backtest-trade-row">
+                  <span class="num">{{ fmtTime(trade.ts) }}</span>
+                  <span class="num">{{ trade.symbol }} / {{ trade.contract }}</span>
+                  <span>{{ sideLabel(trade.direction) }}</span>
+                  <span>{{ offsetLabel(trade.offset) }}</span>
+                  <span class="num">{{ fmtNum(trade.quantity, 0) }}</span>
+                  <span class="num">{{ fmtNum(trade.price, 2) }}</span>
+                  <span class="num">{{ fmtNum(trade.commission) }}</span>
+                  <span class="num" :class="metricClass(trade.pnl)">{{ fmtNum(trade.pnl) }}</span>
+                </div>
+              </div>
+              <n-spin v-else :show="tradesLoading">
+                <n-empty description="暂无成交记录" class="chart-empty" />
+              </n-spin>
+              <div class="trade-pager">
+                <n-pagination
+                  v-model:page="tradePage"
+                  v-model:page-size="tradePageSize"
+                  size="small"
+                  :item-count="tradeTotal"
+                  :page-sizes="[100, 200, 500]"
+                  show-size-picker
+                  @update:page="loadTradePage"
+                  @update:page-size="onTradePageSize"
+                />
+              </div>
+            </n-tab-pane>
 
-          <template v-if="rollEvents.length">
-            <div class="section-head">
-              <span class="section-label">换月事件</span>
-              <span class="chart-note num">{{ rollEvents.length }} 次</span>
-            </div>
-            <div class="roll-table">
-              <div class="roll-row roll-head-row">
-                <span>时间</span><span>品种</span><span>旧合约 → 新合约</span><span>旧价</span><span>新价</span><span>来源</span>
+            <n-tab-pane name="chart" tab="K 线买卖点">
+              <div class="chart-head">
+                <span class="chart-note">
+                  买卖点按当前周期定位；买红、卖绿、平仓灰（平多/平空区分），文字白色
+                </span>
+                <n-space>
+                  <n-select
+                    v-model:value="chartSymbol"
+                    :options="symbols.map((s) => ({ label: s, value: s }))"
+                    size="tiny"
+                    style="width: 100px"
+                    @update:value="loadChart"
+                  />
+                  <n-select v-model:value="chartInterval" :options="chartIntervalOptions" size="tiny" style="width: 82px" @update:value="loadChart" />
+                </n-space>
               </div>
-              <div v-for="(event, index) in rollEvents" :key="`${event.symbol}-${event.ts}-${index}`" class="roll-row">
-                <span class="num">{{ fmtTime(event.ts) }}</span>
-                <span class="num">{{ event.symbol }}</span>
-                <span class="num">{{ event.old_contract }} → {{ event.new_contract }}</span>
-                <span class="num">{{ fmtNum(event.old_price, 2) }}</span>
-                <span class="num">{{ fmtNum(event.new_price, 2) }}</span>
-                <n-tag size="tiny" :bordered="false" :type="rollSourceType(event)">{{ rollSourceLabel(event) }}</n-tag>
+              <n-alert v-if="chartError" type="error" :bordered="false" class="page-alert">{{ chartError }}</n-alert>
+              <div class="marker-legend">
+                <span class="legend-item"><i class="legend-dot legend-buy" />买（开多）</span>
+                <span class="legend-item"><i class="legend-dot legend-sell" />卖（开空）</span>
+                <span class="legend-item"><i class="legend-dot legend-flat" />平多 / 平空</span>
+                <span class="legend-item"><i class="legend-dot legend-roll" />换月</span>
+                <span class="chart-note">默认不叠加均线（可手动开启）</span>
               </div>
-            </div>
+              <n-spin :show="chartLoading">
+                <KLineChart
+                  v-if="bars.length"
+                  :bars="bars"
+                  :symbol="chartSymbol || symbols[0]"
+                  :interval="chartInterval"
+                  :markers="markers"
+                  :focus-ts="focusTs"
+                  :initial-overlay="[]"
+                />
+                <n-empty v-else description="当前周期暂无 K 线数据" class="chart-empty" />
+              </n-spin>
+            </n-tab-pane>
+          </n-tabs>
+
+          <n-collapse v-if="rollEvents.length" class="roll-collapse">
+            <n-collapse-item :title="`换月事件（${rollEvents.length}）`" name="rolls">
+              <div class="roll-table">
+                <div class="roll-row roll-head-row">
+                  <span>时间</span><span>品种</span><span>旧合约 → 新合约</span><span>旧价</span><span>新价</span><span>来源</span>
+                </div>
+                <div v-for="(event, index) in rollEvents" :key="`${event.symbol}-${event.ts}-${index}`" class="roll-row">
+                  <span class="num">{{ fmtTime(event.ts) }}</span>
+                  <span class="num">{{ event.symbol }}</span>
+                  <span class="num">{{ event.old_contract }} → {{ event.new_contract }}</span>
+                  <span class="num">{{ fmtNum(event.old_price, 2) }}</span>
+                  <span class="num">{{ fmtNum(event.new_price, 2) }}</span>
+                  <n-tag size="tiny" :bordered="false" :type="rollSourceType(event)">{{ rollSourceLabel(event) }}</n-tag>
+                </div>
+              </div>
+            </n-collapse-item>
+          </n-collapse>
           </template>
-
-          <div class="section-head">
-            <span class="section-label">交易明细</span>
-            <span class="chart-note num">{{ trades.length }} 笔</span>
-          </div>
-          <div class="trade-table">
-            <div class="trade-row trade-head-row">
-              <span>时间</span><span>品种/合约</span><span>方向</span><span>开平</span><span>手数</span><span>价格</span><span>手续费</span><span>盈亏</span>
-            </div>
-            <div v-for="(trade, index) in trades" :key="`${trade.ts}-${index}`" class="trade-row">
-              <span class="num">{{ fmtTime(trade.ts) }}</span>
-              <span class="num">{{ trade.symbol }} / {{ trade.contract }}</span>
-              <span>{{ sideLabel(trade.direction) }}</span>
-              <span>{{ offsetLabel(trade.offset) }}</span>
-              <span class="num">{{ fmtNum(trade.quantity, 0) }}</span>
-              <span class="num">{{ fmtNum(trade.price, 2) }}</span>
-              <span class="num">{{ fmtNum(trade.commission) }}</span>
-              <span class="num" :class="metricClass(trade.pnl ?? undefined)">{{ fmtNum(trade.pnl) }}</span>
-            </div>
-          </div>
+          <!-- 首包请求进行中：保持占位，不闪“选择左侧任务”空态 -->
+          <div v-else-if="!detailError" class="detail-loading-placeholder" />
         </n-spin>
       </n-card>
     </div>
 
-    <n-modal v-model:show="createOpen" preset="card" title="新建回测" class="modal-card">
-      <n-form label-placement="top" size="small">
-        <n-form-item label="策略">
-          <n-select :value="createForm.strategyId" :options="strategyOptions" @update:value="onStrategyChange" />
+    <n-modal
+      v-model:show="createOpen"
+      preset="card"
+      title="新建回测"
+      style="width: 620px; max-width: 94vw"
+      :content-style="{ maxHeight: 'calc(100vh - 220px)', overflowY: 'auto' }"
+      data-testid="backtest-create-modal"
+      :mask-closable="!creating"
+      :close-on-esc="!creating"
+      :closable="!creating"
+    >
+      <n-alert v-if="createError" type="error" :bordered="false" class="page-alert" data-testid="backtest-create-error">
+        {{ createError }}
+      </n-alert>
+      <n-form label-placement="top" size="small" class="create-form">
+        <n-form-item label="策略" required>
+          <n-select
+            :value="createForm.strategyId"
+            :options="strategyOptions"
+            :loading="strategiesLoading"
+            data-testid="backtest-strategy-select"
+            @update:value="onStrategyChange"
+          />
         </n-form-item>
-        <n-form-item v-if="createForm.strategyId" label="策略版本">
-          <n-select v-model:value="createForm.version" :options="versionOptions" />
+        <n-alert v-if="strategiesError" type="warning" :bordered="false" class="page-alert">{{ strategiesError }}</n-alert>
+
+        <n-form-item v-if="createForm.strategyId" label="策略版本" required>
+          <n-select
+            :value="createForm.version"
+            :options="versionOptions"
+            placeholder="选择版本"
+            data-testid="backtest-version-select"
+            @update:value="onVersionChange"
+          />
         </n-form-item>
-        <n-form-item label="品种（逗号分隔）">
-          <n-input v-model:value="createForm.symbols" placeholder="rb, hc, i" />
+
+        <n-form-item label="品种" required>
+          <div class="field-block">
+            <n-tree-select
+              v-model:value="createForm.symbolKeys"
+              :options="instrumentTree"
+              multiple
+              checkable
+              check-strategy="child"
+              default-expand-all
+              filterable
+              :loading="instrumentsLoading"
+              placeholder="按流动性分组选择品种"
+              data-testid="backtest-instrument-select"
+              style="width: 100%"
+            />
+            <div v-if="instrumentsError" class="field-error">
+              {{ instrumentsError }}
+              <n-button size="tiny" tertiary @click="loadInstruments">重试</n-button>
+            </div>
+            <div v-else class="field-hint">高/中流动性默认勾选；分组标题可全选，全部品种均可手动勾选。</div>
+          </div>
         </n-form-item>
-        <n-form-item v-if="createForm.strategyId" label="信号周期（逗号分隔）">
-          <n-input v-model:value="createForm.signalIntervals" placeholder="15m, 60m" />
+
+        <template v-if="!createForm.strategyId">
+          <n-form-item label="周期" required>
+            <n-select v-model:value="createForm.interval" :options="builtinIntervalOptions" />
+          </n-form-item>
+        </template>
+        <template v-else>
+          <n-form-item label="信号周期" required>
+            <n-select v-model:value="createForm.signalIntervals" multiple :options="signalIntervalOptions" placeholder="至少选择一个信号周期" />
+          </n-form-item>
+          <n-form-item label="执行周期">
+            <n-select v-model:value="createForm.executionInterval" :options="executionIntervalOptions" />
+          </n-form-item>
+        </template>
+
+        <n-form-item label="初始资金" required>
+          <n-input v-model:value="createForm.capital" placeholder="1000000" />
         </n-form-item>
-        <n-form-item v-if="createForm.strategyId" label="执行周期">
-          <n-select v-model:value="createForm.executionInterval" :options="[{ label: '1m', value: '1m' }, { label: '3m', value: '3m' }, { label: '5m', value: '5m' }]" />
+        <n-form-item label="单笔风险比例" required>
+          <div class="field-block">
+            <n-input v-model:value="createForm.riskPct" placeholder="0.01" data-testid="backtest-risk-pct" />
+            <div class="field-hint">每笔交易允许亏损的账户权益占比，取值 0~1（如 0.01 = 1%）。</div>
+          </div>
         </n-form-item>
-        <n-form-item v-else label="周期">
-          <n-select v-model:value="createForm.interval" :options="[{ label: '日线', value: 'day' }, { label: '15m', value: '15m' }, { label: '1m', value: '1m' }]" />
+        <n-form-item label="止损倍数" required>
+          <div class="field-block">
+            <n-input v-model:value="createForm.stopMultiplier" placeholder="2" data-testid="backtest-stop-multiplier" />
+            <div class="field-hint">止损距离 = ATR × 倍数，倍数越大止损越宽松。</div>
+          </div>
         </n-form-item>
-        <n-form-item label="初始资金">
-          <n-input v-model:value="createForm.capital" />
-        </n-form-item>
-        <n-form-item label="单笔风险比例 / 止损倍数">
-          <n-space>
-            <n-input v-model:value="createForm.riskPct" style="width: 120px" />
-            <n-input v-model:value="createForm.stopMultiplier" style="width: 120px" />
-          </n-space>
-        </n-form-item>
-        <n-form-item label="参数（JSON，可选）">
-          <n-input v-model:value="createForm.params" type="textarea" :autosize="{ minRows: 3, maxRows: 8 }" />
-        </n-form-item>
+
+        <template v-if="createForm.strategyId">
+          <div class="section-label param-title">策略参数（按版本 schema）</div>
+          <div v-if="createFields.length" class="param-form" data-testid="backtest-param-form">
+            <n-form-item v-for="field in createFields" :key="field.key" :label="field.label">
+              <div class="field-block">
+                <n-select
+                  v-if="field.type === 'enum'"
+                  :value="paramValue(field) as string | number | null"
+                  :options="paramOptions(field)"
+                  @update:value="(value: string | number | null) => setParam(field.key, value)"
+                />
+                <n-switch
+                  v-else-if="field.type === 'bool'"
+                  :value="Boolean(paramValue(field))"
+                  @update:value="(value: boolean) => setParam(field.key, value)"
+                />
+                <n-input-number
+                  v-else-if="field.type === 'int' || field.type === 'float'"
+                  :value="numberValue(field)"
+                  :min="field.min ?? undefined"
+                  :max="field.max ?? undefined"
+                  :step="field.step ?? undefined"
+                  :precision="field.type === 'int' ? 0 : undefined"
+                  style="width: 100%"
+                  @update:value="(value: number | null) => setParam(field.key, value)"
+                />
+                <n-input
+                  v-else
+                  :value="textValue(field)"
+                  @update:value="(value: string) => setParam(field.key, value)"
+                />
+                <div v-if="field.description" class="field-hint">{{ field.description }}</div>
+              </div>
+            </n-form-item>
+          </div>
+          <div v-else class="param-empty">该版本未声明参数 schema，将使用版本默认参数。</div>
+        </template>
       </n-form>
       <template #footer>
         <n-space justify="end">
-          <n-button size="small" @click="createOpen = false">取消</n-button>
-          <n-button size="small" type="primary" @click="submitCreate">提交回测</n-button>
+          <n-button size="small" :disabled="creating" @click="createOpen = false">取消</n-button>
+          <n-button size="small" type="primary" :loading="creating" data-testid="backtest-create-submit" @click="submitCreate">提交回测</n-button>
         </n-space>
       </template>
     </n-modal>
 
-    <n-modal v-model:show="compareOpen" preset="card" title="回测对比" class="compare-modal">
+    <n-modal
+      v-model:show="cancelOpen"
+      preset="card"
+      title="取消回测任务"
+      style="width: 480px; max-width: 94vw"
+      data-testid="backtest-cancel-modal"
+      :mask-closable="!cancelling"
+      :close-on-esc="!cancelling"
+      :closable="!cancelling"
+    >
+      <div class="confirm-body">
+        <p>确定取消回测任务 <span class="num">{{ cancelTarget?.run_id }}</span>？</p>
+        <p class="muted">{{ cancelTarget ? strategyLabel(cancelTarget) : "" }} · {{ (cancelTarget?.universe || []).join(", ") }}</p>
+        <p class="muted">取消提交后任务会在检查点停止，已完成部分不会回滚。</p>
+      </div>
+      <template #footer>
+        <n-space justify="end">
+          <n-button size="small" :disabled="cancelling" @click="closeCancel">保留任务</n-button>
+          <n-button size="small" type="error" :loading="cancelling" data-testid="backtest-cancel-confirm" @click="confirmCancel">确认取消</n-button>
+        </n-space>
+      </template>
+    </n-modal>
+
+    <n-modal v-model:show="compareOpen" preset="card" title="回测对比" style="width: 860px; max-width: 96vw">
       <n-spin :show="compareLoading">
+        <n-alert v-if="compareError" type="warning" :bordered="false" class="page-alert">{{ compareError }}</n-alert>
         <div v-if="compareReports.length < 2" class="empty-block"><n-empty description="至少选择 2 个已完成任务" /></div>
         <div v-else class="compare-table">
           <div
@@ -810,14 +1483,15 @@ onBeforeUnmount(() => {
           >
             <span>策略 / 版本</span>
             <span v-for="row in compareReports" :key="`meta-${row.run.run_id}`" class="num">
-              {{ row.run.strategy_id }} / v{{ row.run.param_version }}
+              {{ strategyLabel(row.run) }} / v{{ row.run.param_version }}
             </span>
           </div>
         </div>
       </n-spin>
     </n-modal>
 
-    <n-modal v-model:show="scanOpen" preset="card" title="参数扫描（内置策略）" class="modal-card">
+    <n-modal v-model:show="scanOpen" preset="card" title="参数扫描（内置策略）" style="width: 620px; max-width: 94vw" class="modal-card">
+      <n-alert v-if="scanError" type="error" :bordered="false" class="page-alert">{{ scanError }}</n-alert>
       <n-form label-placement="top" size="small">
         <n-form-item label="品种（逗号分隔）">
           <n-input v-model:value="scanForm.symbols" />
@@ -870,7 +1544,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .backtest { padding: 4px 0 24px; }
 .page-head { display: flex; align-items: flex-end; justify-content: space-between; margin-bottom: 12px; }
-.page-title { font-size: 18px; font-weight: 600; }
+.page-title { font-size: 20px; font-weight: 600; }
 .page-sub { margin-top: 4px; font-size: 12px; color: var(--text-tertiary); }
 .page-alert { margin-bottom: 10px; }
 .alert-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
@@ -879,40 +1553,58 @@ onBeforeUnmount(() => {
 .run-item { padding: 9px 10px; border-radius: 8px; cursor: pointer; border: 1px solid transparent; margin-bottom: 4px; }
 .run-item:hover { background: var(--bg-hover); }
 .run-item.active { background: var(--accent-soft); border-color: var(--accent); }
-.run-head { display: flex; justify-content: space-between; gap: 8px; }
-.run-id { font-size: 12px; font-weight: 600; }
+.run-head { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+.run-head-left { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.run-name { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .run-meta { margin-top: 3px; font-size: 11px; color: var(--text-tertiary); }
-.detail-head { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 8px; }
-.detail-title { font-size: 15px; font-weight: 600; }
+.run-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.run-id-line { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trades-head { display: flex; justify-content: flex-end; padding: 4px 0 6px; }
+.detail-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.detail-head-main { min-width: 0; }
+.detail-title { font-size: 16px; font-weight: 600; }
 .strategy-meta { margin-top: 4px; font-size: 12px; color: var(--text-tertiary); }
 .metrics { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin: 12px 0; }
-.metric { padding: 9px 10px; border: 1px solid var(--border); border-radius: 8px; min-width: 0; }
+.metric { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; min-width: 0; }
 .metric-label { font-size: 11px; color: var(--text-tertiary); }
-.metric-value { margin-top: 4px; font-size: 17px; font-weight: 600; }
+.metric-value { margin-top: 4px; font-size: 24px; font-weight: 600; white-space: nowrap; }
 .chart-block { margin-top: 14px; }
-.chart-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.chart-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .section-label { font-size: 12px; color: var(--text-secondary); }
 .chart-note { font-size: 11px; color: var(--text-tertiary); }
 .equity-dom { width: 100%; height: 220px; }
-.section-head { display: flex; align-items: center; justify-content: space-between; margin: 16px 0 8px; }
-.trade-table { border-top: 1px solid var(--border); }
-.roll-table { border-top: 1px solid var(--border); }
+.chart-empty { padding: 28px 0; }
+.detail-tabs { margin-top: 16px; }
+.trade-table { border-top: 1px solid var(--border); overflow-x: auto; }
+.roll-table { border-top: 1px solid var(--border); overflow-x: auto; }
 .roll-row { display: grid; grid-template-columns: 1.1fr .6fr 1.6fr .8fr .8fr 1.1fr; gap: 8px; padding: 7px 4px; border-bottom: 1px solid var(--border); font-size: 12px; align-items: center; min-width: 700px; }
 .roll-head-row { color: var(--text-tertiary); font-size: 11px; }
-.trade-row { display: grid; grid-template-columns: 1.2fr 1.3fr .6fr .6fr .6fr .9fr .9fr .9fr; gap: 8px; padding: 7px 4px; border-bottom: 1px solid var(--border); font-size: 12px; }
+.trade-row { display: grid; grid-template-columns: 1.2fr 1.3fr .6fr .8fr .6fr .9fr .9fr .9fr; gap: 8px; padding: 8px 4px; border-bottom: 1px solid var(--border); font-size: 12px; min-width: 820px; }
 .trade-head-row { color: var(--text-tertiary); font-size: 11px; }
+.trade-pager { display: flex; justify-content: flex-end; margin-top: 10px; }
+.roll-collapse { margin-top: 14px; }
 .empty-block { padding: 40px 0; }
-.modal-card { width: 620px; max-width: 94vw; }
+.detail-loading-placeholder { min-height: 200px; }
 .num { font-variant-numeric: tabular-nums; }
-@media (max-width: 1100px) { .metrics { grid-template-columns: repeat(3, 1fr); } }
-@media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
-.run-head-left { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.trade-table { overflow-x: auto; }
-.trade-row { min-width: 760px; }
-.compare-modal { width: 860px; max-width: 96vw; }
+.marker-legend { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; margin: 4px 0 8px; font-size: 11px; color: var(--text-secondary); }
+.legend-item { display: inline-flex; align-items: center; gap: 5px; }
+.legend-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
+.legend-buy { background: var(--up); }
+.legend-sell { background: var(--down); }
+.legend-flat { background: var(--flat); }
+.legend-roll { background: var(--warn); }
+.create-form .param-title { margin: 6px 0 4px; }
+.param-empty { padding: 10px 12px; border: 1px dashed var(--border); border-radius: 8px; color: var(--text-tertiary); font-size: 12px; }
+.field-hint { margin-top: 4px; font-size: 11px; color: var(--text-tertiary); }
+.field-block { width: 100%; }
+.field-error { margin-top: 4px; font-size: 11px; color: var(--danger, #f0304a); display: flex; align-items: center; gap: 8px; }
+.confirm-body p { margin: 0 0 8px; font-size: 13px; }
+.confirm-body .muted { color: var(--text-tertiary); font-size: 12px; }
 .compare-table, .scan-table { overflow-x: auto; }
 .compare-row, .scan-row { display: grid; gap: 8px; padding: 8px 4px; border-bottom: 1px solid var(--border); font-size: 12px; align-items: center; min-width: 620px; }
 .compare-head, .scan-head { color: var(--text-tertiary); font-size: 11px; }
 .scan-row { grid-template-columns: minmax(220px, 1.6fr) repeat(4, 1fr); }
 .scan-hint { padding: 18px 0; color: var(--text-tertiary); font-size: 12px; }
+@media (max-width: 1100px) { .metrics { grid-template-columns: repeat(3, 1fr); } }
+@media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
 </style>

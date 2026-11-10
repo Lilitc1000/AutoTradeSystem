@@ -222,8 +222,8 @@
 | 编号 | 端点 | 契约要点 | 错误 | 鉴权/归属 | DB/migration | 场景/批次 |
 |---|---|---|---|---|---|---|
 | W12-B1-C07 | `POST /api/protective-orders`（变更校验） | 创建前必须确认该账号该合约存在对应方向持仓（柜台快照优先）；无持仓 409 `NO_POSITION`。触发价按 `tick_size` 对齐（422 `PRICE_NOT_ALIGNED_TICK`）；多头止损 ≤ 持仓均价−1 tick、止盈 ≥ 均价+1 tick，空头反向（422 `TRIGGER_PRICE_OUT_OF_RANGE`）。`trailing_mode != "NONE"` 的新建请求 422 `TRAILING_DEPRECATED`（UI 入口已删；旧数据不报错、不迁移）。 | 404 账号/持仓不可用；409；422 | `owner_id` 或 admin | 无 | S-05/S-06 / B |
-| W12-B1-C08 | `PATCH /api/protective-orders/{protective_id}`（变更） | 仅 `ARMED` 可改；`trigger_price` 同样按 tick 与持仓相对价校验；成功立即读回新值，失败保留旧值并返回错误（前端提示“未生效”）。旧行 `trailing_mode != NONE` 可读、可撤，但不再提供编辑入口。 | 404/409/422 | 同 C07 | 无 | S-06 / B |
-| W12-B1-C09 | `PATCH /api/protective-orders/oco/{oco_group}`（新增） | 请求 `{stop_loss_price?: str, take_profit_price?: str}`，至少一项且必须产生变化。在**同一 DB 事务**内更新该组全部 `ARMED` 的 `STOP_LOSS`/`TAKE_PROFIT` 腿；任一脚非 ARMED → 409 `OCO_NOT_EDITABLE`；组不存在/无权限 404；价格校验同 C07/C08。响应 `{oco_group, updated:[...], legs:[...]}`；审计 `protective.oco.update`。 | 404/409/422 | 同 C07 | 无 | S-05/S-06 / B |
+| W12-B1-C08 | `PATCH /api/protective-orders/{protective_id}`（变更） | 仅 `ARMED` 可改；策略维护（`instance_id` 非空）→ 409 `PROTECTIVE_STRATEGY_MANAGED`；`trigger_price` 按 tick 与持仓相对价校验；成功读回，失败保留旧值；旧 trailing 可读可撤不可编辑。 | 404/409/422 | 同 C07 | 无 | S-06 / B |
+| W12-B1-C09 | `PATCH /api/protective-orders/oco/{oco_group}`（新增） | 同事务更新全部 ARMED 腿；组内任一腿策略维护 → 409 `PROTECTIVE_STRATEGY_MANAGED` 且整组不更新；任一非 ARMED → 409 `OCO_NOT_EDITABLE`；组不存在/越权 404；价格同 C07/C08；审计 `protective.oco.update`。 | 404/409/422 | 同 C07 | 无 | S-05/S-06 / B |
 
 **合约级行情来源边界（契约级约束，不是新 API）**：保护单触发与触发后的市价平仓，行情只允许取 `md:last:{symbol}`，并按下述规则确认合约：
 
@@ -639,3 +639,17 @@ total_ratio_after = total_margin_after / capital_slice
 - **318 4097 根因**：318 为 7×24 前置 `40001`，仅服务 16:00–次日 09:00；09:10 后属窗口关闭，不是 F-114/代码失败。日盘探针已默认 331。
 - **UI 追溯验收**：A UI 返工完成。UsersView 4 弹窗错误移入弹窗内且提交中禁遮罩/ESC/关闭；侧栏去掉 P1；分时平盘/缺失昨收灰色；改单确认补合约/方向/开平/数量/价格；挂单卡首次 loading。ui 签收 + test 独立复验 PASS（`w12-a-ui-acceptance/`）；F-72 外部 tick BLOCKED。账号删除确认、账号列表行化、admin 跨 owner 切换移出 A，列入后续 UI 债。
 - **探针记录**：`ats-probes/logs/20261110/{signal,dual-write,day-trade}/`；项目仓库不保存探针脚本。
+
+## 10. B/C1 执行与直接真实验收（2026-11-11）
+
+- **代码状态**：B/C1 已提交 `c374bdd`；trade_diff 修复（资金快照 TradingDay 对账口径）与本文档同批 amend。
+- **门禁**：B/C1 后端 reviewer、UI、test、最终 R0 1483 通过。
+- **B-002**：331 rb2701 LONG 1 手实际开仓 FILLED（均价 3043），系统平仓 FILLED（均价 3042），最终 0 仓/0 活动单。
+- **B-006 CFFEX/INE**：331 IF2612 开仓 FILLED（4037.2）/平仓 FILLED（4038）；sc2612 INE 开仓 FILLED（606）/平仓 FILLED（605.5）；最终 0 仓。
+- **S-05/S-06 保护单**：331 rb2701 LONG 1 手均价 3046；STOP_LOSS 3044 **真实触发 FILLED**，TAKE_PROFIT 3048 **OCO 自动 CANCELLED**；保护单自动平仓订单 FILLED；单腿 PATCH 与 OCO 整组 PATCH 均 200 并读回；最终 0 仓/0 保护单。
+- **当前状态**：331 positions=[]、活动单 0、ARMED 保护单 0；318 active。
+- **B-012/双写**：tick/信号 PASS；331 `trade.order.status.acct` 3 条 + `trade.fill.acct` 2 条，全局同数，正式双写捕获 PASS。
+- **C1**：migration、C16–C21、前端 E2E 7/7、旧 backtest 1/1；不依赖开盘。
+- **E2E 命名**：已去掉任务号前缀，改为场景名。
+- **历史 A1 设计页**：引用迁移后删除，git 历史保留。
+- **证据**：`backend/data/acceptance/20261111/protective-trigger-direct/`、`b-c1-gate/`、`b-c1-final-r0/`、`w12-b-backend/`、`w12-c1-backend/`、`w12-c1-frontend/`、`w12-b-frontend/`。

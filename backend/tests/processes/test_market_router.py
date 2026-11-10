@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from decimal import Decimal
 
 import pandas as pd
 import pytest
@@ -341,3 +342,41 @@ class TestPrevSettlement:
 
         assert market_module._prev_settlement("rb", "2026-10-23") is None
         assert calls["n"] == 2
+
+
+class TestLiquidityTier:
+    """C18：近 20 日 close × volume × multiplier 日均成交额分组。"""
+
+    def _df(self, close: float, volume: float, days: int = 20) -> pd.DataFrame:
+        return pd.DataFrame(
+            {
+                "symbol": ["rb"] * days,
+                "interval_minutes": [1440] * days,
+                "ts": pd.to_datetime(
+                    [f"2026-10-{day:02d}" for day in range(1, days + 1)]
+                ),
+                "close": [close] * days,
+                "volume": [volume] * days,
+            }
+        )
+
+    def test_thresholds_are_inclusive(self) -> None:
+        multiplier = 10
+        # 20 日日均 = close × volume × 10
+        assert market_module._liquidity_tier(self._df(5000, 100000), Decimal(multiplier)) == "HIGH"
+        assert market_module._liquidity_tier(self._df(1000, 100000), Decimal(multiplier)) == "MEDIUM"
+        assert market_module._liquidity_tier(self._df(500, 100000), Decimal(multiplier)) == "TIER_500K"
+        assert market_module._liquidity_tier(self._df(200, 100000), Decimal(multiplier)) == "TIER_100K"
+        assert market_module._liquidity_tier(self._df(100, 100000), Decimal(multiplier)) == "LOW"
+
+    def test_insufficient_or_missing_data_is_unknown(self) -> None:
+        assert market_module._liquidity_tier(None, Decimal("10")) == "UNKNOWN"
+        assert market_module._liquidity_tier(self._df(5000, 100000, days=19), Decimal("10")) == "UNKNOWN"
+        empty = pd.DataFrame({"ts": [], "close": [], "volume": []})
+        assert market_module._liquidity_tier(empty, Decimal("10")) == "UNKNOWN"
+
+    def test_invalid_rows_do_not_break_list(self) -> None:
+        df = self._df(5000, 100000)
+        df.loc[0, "close"] = float("nan")
+        # 19 个有效日 → UNKNOWN（不因 NaN 抛 500）。
+        assert market_module._liquidity_tier(df, Decimal("10")) == "UNKNOWN"

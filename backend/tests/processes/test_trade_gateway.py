@@ -748,6 +748,21 @@ async def test_local_snapshot_returns_three_tuple(
     assert orders[0]["session_id"] == 10
 
 
+def test_reconcile_trade_date_prefers_account_trading_day() -> None:
+    """331 事故：成交快照残留 11-10 成交时，口径必须取资金快照 TradingDay。"""
+    snapshot = {"trading_day": "20261111"}
+    rows = [{"InstrumentID": "sc2612", "TradeDate": "20261110"}]
+    assert tg_module._reconcile_trade_date(snapshot, rows) == "20261111"
+
+
+def test_reconcile_trade_date_falls_back_to_snapshot_trade_date() -> None:
+    """资金快照缺 TradingDay（旧 worker）时回退成交快照，不能凭空缩小范围。"""
+    assert (
+        tg_module._reconcile_trade_date({}, [{"TradeDate": "20261110"}]) == "20261110"
+    )
+    assert tg_module._reconcile_trade_date({}, []) is None
+
+
 class _RestoreGateway:
     def __init__(self) -> None:
         self.restored: list[dict[str, Any]] = []
@@ -1576,7 +1591,7 @@ async def test_protective_triggers_when_reconciled_false_and_is_idempotent(
     gateway = TradeGateway([], dry_run=True)
     monkeypatch.setattr(
         gateway,
-        "_tick_from_snapshot",
+        "_protective_tick",
         lambda _contract: Tick(
             symbol="rb",
             ts=datetime.now(UTC),
@@ -1677,7 +1692,7 @@ async def test_protective_instance_waits_for_resync_then_triggers_when_reconcile
     gateway = TradeGateway([], dry_run=True)
     monkeypatch.setattr(
         gateway,
-        "_tick_from_snapshot",
+        "_protective_tick",
         lambda _contract: Tick(
             symbol="rb",
             ts=datetime.now(UTC),
@@ -1730,7 +1745,7 @@ async def test_protective_position_query_failure_delays_instead_of_rejecting(
     gateway = TradeGateway([], dry_run=True)
     monkeypatch.setattr(
         gateway,
-        "_tick_from_snapshot",
+        "_protective_tick",
         lambda _contract: Tick(
             symbol="rb",
             ts=datetime.now(UTC),
@@ -2015,7 +2030,7 @@ async def test_failed_resync_blocks_periodic_reconcile_and_protective_stays_arme
     gateway = TradeGateway([], dry_run=True)
     monkeypatch.setattr(
         gateway,
-        "_tick_from_snapshot",
+        "_protective_tick",
         lambda _contract: Tick(
             symbol="rb",
             ts=datetime.now(UTC),
@@ -2354,7 +2369,7 @@ async def test_protective_partial_fill_rearms_remaining_until_fully_closed(
     gateway = TradeGateway([], dry_run=True)
     monkeypatch.setattr(
         gateway,
-        "_tick_from_snapshot",
+        "_protective_tick",
         lambda _contract: Tick(
             symbol="rb",
             ts=datetime.now(UTC),
@@ -2402,7 +2417,7 @@ async def test_protective_plan_failure_keeps_remaining_armed_and_records_error(
     gateway = TradeGateway([], dry_run=True)
     monkeypatch.setattr(
         gateway,
-        "_tick_from_snapshot",
+        "_protective_tick",
         lambda _contract: Tick(
             symbol="rb",
             ts=datetime.now(UTC),
@@ -2447,7 +2462,7 @@ async def test_protective_execution_receives_trigger_tick(
     gateway = TradeGateway([], dry_run=True)
     monkeypatch.setattr(
         gateway,
-        "_tick_from_snapshot",
+        "_protective_tick",
         lambda _contract: Tick(
             symbol="rb",
             ts=datetime.now(UTC),
@@ -2489,7 +2504,7 @@ async def test_protective_stale_tick_defers_without_submitting(
     )
     monkeypatch.setattr(
         gateway,
-        "_tick_from_snapshot",
+        "_protective_tick",
         lambda _contract: Tick(
             symbol="rb",
             ts=stale_ts,
@@ -2697,7 +2712,7 @@ async def test_resync_stall_alert_is_written_once_and_logs_are_throttled(
     monkeypatch.setattr(gateway, "logger", recorder)
     monkeypatch.setattr(
         gateway,
-        "_tick_from_snapshot",
+        "_protective_tick",
         lambda _contract: Tick(
             symbol="rb",
             ts=datetime.now(),
@@ -2748,7 +2763,7 @@ async def test_protective_unconfirmed_zero_fill_rearms_and_records_risk_event(
     gateway = TradeGateway([], dry_run=True)
     monkeypatch.setattr(
         gateway,
-        "_tick_from_snapshot",
+        "_protective_tick",
         lambda _contract: Tick(
             symbol="rb",
             ts=datetime.now(),
@@ -2810,7 +2825,7 @@ async def test_protective_zero_fill_incomplete_rearms_instead_of_rejecting(
     gateway = TradeGateway([], dry_run=True)
     monkeypatch.setattr(
         gateway,
-        "_tick_from_snapshot",
+        "_protective_tick",
         lambda _contract: Tick(
             symbol="rb",
             ts=datetime.now(),
@@ -2873,7 +2888,7 @@ async def test_protective_explicit_counter_rejection_marks_rejected(
     gateway = TradeGateway([], dry_run=True)
     monkeypatch.setattr(
         gateway,
-        "_tick_from_snapshot",
+        "_protective_tick",
         lambda _contract: Tick(
             symbol="rb",
             ts=datetime.now(),
@@ -2947,7 +2962,7 @@ async def test_protective_execution_uses_own_fill_when_other_batch_closes(
     gateway = TradeGateway([], dry_run=True)
     monkeypatch.setattr(
         gateway,
-        "_tick_from_snapshot",
+        "_protective_tick",
         lambda _contract: Tick(
             symbol="rb",
             ts=datetime.now(),
@@ -2991,7 +3006,7 @@ async def test_protective_execution_uses_own_fill_when_other_batch_opens(
     gateway = TradeGateway([], dry_run=True)
     monkeypatch.setattr(
         gateway,
-        "_tick_from_snapshot",
+        "_protective_tick",
         lambda _contract: Tick(
             symbol="rb",
             ts=datetime.now(),
@@ -3033,7 +3048,7 @@ async def test_protective_execution_holds_executing_when_fill_projection_incompl
     gateway = TradeGateway([], dry_run=True)
     monkeypatch.setattr(
         gateway,
-        "_tick_from_snapshot",
+        "_protective_tick",
         lambda _contract: Tick(
             symbol="rb",
             ts=datetime.now(),
@@ -3088,7 +3103,7 @@ async def test_protective_rearm_blocked_when_residual_order_cancel_unconfirmed(
     gateway = TradeGateway([], dry_run=True)
     monkeypatch.setattr(
         gateway,
-        "_tick_from_snapshot",
+        "_protective_tick",
         lambda _contract: Tick(
             symbol="rb",
             ts=datetime.now(),
@@ -3155,7 +3170,7 @@ async def test_protective_rearm_cooldown_prevents_per_second_retry(
     gateway = TradeGateway([], dry_run=True)
     monkeypatch.setattr(
         gateway,
-        "_tick_from_snapshot",
+        "_protective_tick",
         lambda _contract: Tick(
             symbol="rb",
             ts=datetime.now(),
@@ -3209,7 +3224,7 @@ async def test_protective_rearm_exhausted_keeps_executing_and_writes_p0(
     gateway = TradeGateway([], dry_run=True)
     monkeypatch.setattr(
         gateway,
-        "_tick_from_snapshot",
+        "_protective_tick",
         lambda _contract: Tick(
             symbol="rb",
             ts=datetime.now(),

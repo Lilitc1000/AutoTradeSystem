@@ -334,6 +334,104 @@ PNL_SOURCE_NOT_APPLICABLE = "not_applicable"
 
 
 @dataclass(frozen=True)
+class RealizedClose:
+    """账户级 FIFO 平仓成交（C21 指标的交易级输入）。"""
+
+    contract: str
+    direction: str
+    offset: str
+    quantity: Decimal
+    price: Decimal
+    pnl: Decimal
+    ts: datetime | None
+
+
+def close_trade_pnls(
+    trades: list[dict[str, object]],
+    now: datetime | None = None,
+) -> list[RealizedClose]:
+    """按**合约**重放成交，返回每笔平仓成交的 FIFO（今昨）盈亏。
+
+    与 ``trade_pnl``/``project_trades`` 共用 ``_Leg`` 成本结转口径，但分组键
+    是合约而非实例：结算权益曲线按账号统计，策略实例切换不应让同账号同
+    合约的开平仓失去配对。只返回 ``offset != OPEN`` 且实际有可平量的成交；
+    开仓单（含反手开仓）不进入交易级统计。
+    """
+    now = now or datetime.now(UTC)
+    now_day = trading_day_start(now)
+    ordered = _ordered_trades(trades, now_day)
+    groups: dict[str, dict[str, _Leg]] = {}
+    group_day: dict[str, datetime] = {}
+    out: list[RealizedClose] = []
+    for trade in ordered:
+        contract = str(trade.get("contract") or "")
+        if not contract:
+            continue
+        direction = str(trade.get("direction") or "LONG").upper()
+        offset = str(trade.get("offset") or "OPEN").upper()
+        quantity = _dec(trade.get("quantity"))
+        price = _dec(trade.get("price"))
+        if quantity <= ZERO:
+            continue
+        legs = groups.setdefault(contract, {"LONG": _Leg(), "SHORT": _Leg()})
+        ts = _parse_ts(trade.get("ts"))
+        trade_day = trading_day_start(ts) if ts is not None else (
+            _trade_date_start(trade.get("trade_date")) or now_day
+        )
+        last_day = group_day.get(contract)
+        if last_day is None or trade_day > last_day:
+            if last_day is not None:
+                for leg in legs.values():
+                    leg.rollover()
+            group_day[contract] = trade_day
+
+        if offset == "OPEN":
+            # 反手开仓会抵消反向腿，但本函数只输出平仓成交（C06b 口径：
+            # 开仓单 pnl 不适用），因此这里只维护持仓。
+            if direction == "LONG":
+                if legs["SHORT"].quantity > ZERO:
+                    offset_qty = min(quantity, legs["SHORT"].quantity)
+                    legs["SHORT"].reduce(offset_qty)
+                    quantity -= offset_qty
+                if quantity > ZERO:
+                    legs["LONG"].add(quantity, price, True)
+            else:
+                if legs["LONG"].quantity > ZERO:
+                    offset_qty = min(quantity, legs["LONG"].quantity)
+                    legs["LONG"].reduce(offset_qty)
+                    quantity -= offset_qty
+                if quantity > ZERO:
+                    legs["SHORT"].add(quantity, price, True)
+            continue
+
+        leg = legs["LONG"] if direction == "SHORT" else legs["SHORT"]
+        if offset == "CLOSE_TODAY":
+            available = leg.today
+        elif offset == "CLOSE_YESTERDAY":
+            available = leg.yesterday
+        else:
+            available = leg.quantity
+        closed = min(quantity, available)
+        if closed <= ZERO:
+            continue
+        cost = leg.reduce(closed, offset=offset)
+        pnl = price * closed - cost if leg is legs["LONG"] else cost - price * closed
+        out.append(
+            RealizedClose(
+                contract=contract,
+                direction=direction,
+                offset=offset,
+                quantity=closed,
+                price=price,
+                pnl=pnl,
+                ts=ts,
+            )
+        )
+    return out
+
+
+
+@dataclass(frozen=True)
 class TradePnl:
     """单笔成交的平仓盈亏（C06b 成交详情）。
 

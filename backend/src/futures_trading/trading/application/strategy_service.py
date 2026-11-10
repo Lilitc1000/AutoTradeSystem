@@ -113,6 +113,7 @@ async def create_strategy(
             universe=symbols,
             code=code,
             params_schema=params_schema or {},
+            current_version=1,
             status="READY",
         )
         session.add(strategy)
@@ -173,6 +174,9 @@ async def add_version(
         session.add(version)
         strategy.code = code
         strategy.params_schema = params_schema or {}
+        # 维持既有语义：add_version 已把顶层 code/params_schema 更新为最新版本，
+        # 当前版本指针同步跟随；C2 的显式切换端点/UI 不在本批范围。
+        strategy.current_version = next_version
         strategy.status = "READY"
         await session.flush()
         all_versions = (
@@ -917,6 +921,8 @@ def _strategy_brief(row: Strategy) -> dict[str, Any]:
 
 def _strategy_dict(row: Strategy, versions: list[StrategyVersion]) -> dict[str, Any]:
     data = _strategy_brief(row)
+    # C1-0 的默认版本指针；C19 未显式指定版本时据此回测。
+    data["current_version"] = row.current_version
     data["code"] = row.code or ""
     data["params_schema"] = row.params_schema or {}
     data["versions"] = [

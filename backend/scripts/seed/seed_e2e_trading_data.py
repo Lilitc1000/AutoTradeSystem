@@ -28,7 +28,6 @@ from sqlalchemy import delete, select, update
 
 from futures_trading.common.settings import settings
 from futures_trading.trading.application.account_service import AccountService
-from futures_trading.trading.application.protective_order_service import create_protective_order
 from futures_trading.trading.application.settlement import import_settlement
 from futures_trading.trading.infrastructure.persistence.database import database
 from futures_trading.trading.infrastructure.persistence.models import (
@@ -110,19 +109,29 @@ async def _seed_protective(session, user: WebUser, account: TradeAccount, contra
     ).scalars().first()
     if existing is not None:
         return
-    await create_protective_order(
-        account_id=account.id,
-        contract=contract,
-        symbol="".join(ch for ch in contract if not ch.isdigit()),
-        position_direction="LONG",
-        kind="STOP_LOSS",
-        # 远离现价的止损，避免 trade_gateway 在 E2E 期间触发。
-        trigger_price=Decimal("1"),
-        quantity=Decimal("1"),
-        owner_id=user.id,
-        is_admin=True,
-        created_by=user.username,
+    # W12-B1-C07 起 API 会校验柜台持仓/持仓均价；E2E 假账号没有真实持仓，
+    # 这里作为测试夹具直接写库（与清理逻辑一样，不绕过生产业务校验）。
+    from uuid import uuid4
+
+    session.add(
+        ProtectiveOrder(
+            protective_id=f"po-{uuid4().hex[:12]}",
+            owner_id=user.id,
+            account_id=account.id,
+            contract=contract,
+            symbol="".join(ch for ch in contract if not ch.isdigit()),
+            position_direction="LONG",
+            kind="STOP_LOSS",
+            # 远离现价的止损，避免 trade_gateway 在 E2E 期间触发。
+            trigger_price=Decimal("1"),
+            trigger_when="LTE",
+            quantity=Decimal("1"),
+            trailing_mode="NONE",
+            status="ARMED",
+            created_by=user.username,
+        )
     )
+    await session.flush()
 
 
 async def _seed_settlement(account: TradeAccount) -> None:

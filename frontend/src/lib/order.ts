@@ -76,7 +76,6 @@ export function buildOrderPayload(params: {
   quantity: number;
   stopLossPrice?: number | null;
   takeProfitPrice?: number | null;
-  trailingTicks?: number | null;
 }): ManualOrderIn {
   const { contract, action, priceType, quote, manualPrice, quantity } = params;
   const isClose = action === "CLOSE_LONG" || action === "CLOSE_SHORT";
@@ -101,10 +100,6 @@ export function buildOrderPayload(params: {
   }
   if (!isClose && params.takeProfitPrice != null) {
     payload.take_profit_price = String(params.takeProfitPrice);
-  }
-  if (!isClose && params.trailingTicks != null && params.trailingTicks > 0) {
-    payload.trailing_mode = "TICKS";
-    payload.trail_distance = String(params.trailingTicks);
   }
   return payload;
 }

@@ -85,6 +85,9 @@ class Strategy(Base):
     universe: Mapped[list] = mapped_column(JSONB, nullable=False)
     code: Mapped[str | None] = mapped_column(Text, nullable=True)
     params_schema: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    # W12-C1-0：默认版本指针（新建实例/回测默认值）；不改变运行中实例已绑版本。
+    # 历史行由 migration 回填 MAX(version)，新建策略在 create_strategy 写首版。
+    current_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="DRAFT")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
@@ -153,6 +156,9 @@ class StrategyInstance(Base):
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="STOPPED")
     subscriptions: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
     state: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    # W12-C1-0 / R-10：启动时冻结的策略级保证金风控配置。
+    # 历史实例为 NULL（不回填），读取方必须按“未冻结”处理而非“无上限”。
+    risk_limits: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     capital_slice: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
     slice_peak: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
     daily_pnl: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal("0"))

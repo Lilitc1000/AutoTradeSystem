@@ -1,6 +1,6 @@
 /** W12-A / S-12 定向 E2E：404、登录失败、SSE 错误、登出竞态、平仓失败文案。
  *
- *  平仓失败用 w3_helpers 的 mock 交易接口（不依赖真实柜台）；SSE 错误用
+ *  平仓失败用 e2e_helpers 的 mock 交易接口（不依赖真实柜台）；SSE 错误用
  *  page.route 返回 401，验证前端停止重连并引导重新登录。
  */
 import { expect, test } from "@playwright/test";
@@ -11,7 +11,7 @@ import {
   mockAccount,
   USERNAME,
   PASSWORD,
-} from "./w3_helpers";
+} from "./e2e_helpers";
 
 test.describe("S-12 404", () => {
   test("未知路径在外壳内显示图标/文案/当前路径，可返回总览", async ({ page }) => {
@@ -100,13 +100,18 @@ test.describe("S-12 平仓失败", () => {
 
     await page.goto("/dashboard");
     await expect(page.getByText("rb2701")).toBeVisible();
+    // F-02：行内平仓先走确认框，失败在弹窗内给下一步（V20），5s 自动消失（V19）
     await page.getByRole("button", { name: "平仓" }).first().click();
+    await page.getByRole("button", { name: "确认平仓" }).click();
 
-    const message = page.locator(".n-message").filter({ hasText: "可平量不足" });
-    await expect(message).toBeVisible();
-    await expect(message).toContainText("请刷新持仓");
-    await expect(message).not.toContainText("API /trading");
-    await expect(message).toBeHidden({ timeout: 8_000 });
+    const error = page.getByTestId("order-confirm-error");
+    await expect(error).toBeVisible();
+    await expect(error).toContainText("可平量不足");
+    await expect(error).toContainText("请刷新持仓");
+    await expect(error).not.toContainText("API /trading");
+    await expect(error).toBeHidden({ timeout: 8_000 });
+    // 失败保留确认框与真实状态，用户可改数量/重试或取消
+    await expect(page.getByTestId("order-confirm-modal")).toBeVisible();
   });
 });
 

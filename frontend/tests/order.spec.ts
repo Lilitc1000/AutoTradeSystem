@@ -152,7 +152,7 @@ describe("buildOrderPayload", () => {
     expect(closeShort.limit_price).toBe("3081");
   });
 
-  it("平仓不携带开仓保护价", () => {
+  it("平仓不携带开仓保护价；下单请求不含已下线的移动止损字段", () => {
     const payload = buildOrderPayload({
       contract: "rb2701",
       action: "CLOSE_LONG",
@@ -162,11 +162,12 @@ describe("buildOrderPayload", () => {
       quantity: 1,
       stopLossPrice: 3000,
       takeProfitPrice: 3200,
-      trailingTicks: 10,
     });
     expect(payload.stop_loss_price).toBeUndefined();
     expect(payload.take_profit_price).toBeUndefined();
-    expect(payload.trail_distance).toBeUndefined();
+    // S-06：移动止损已下线，payload 类型与运行时都不得再出现 trailing 字段。
+    expect(payload).not.toHaveProperty("trailing_mode");
+    expect(payload).not.toHaveProperty("trail_distance");
   });
 
   it("挂价取手输价", () => {

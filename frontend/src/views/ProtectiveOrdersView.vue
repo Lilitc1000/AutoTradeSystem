@@ -1,6 +1,16 @@
 <script setup lang="ts">
-/** 保护单管理（M4-G）：止损/止盈/移动止损的统一视图。 */
-import { computed, onMounted, onUnmounted, reactive, ref } from "vue";
+/** 保护单管理（W12-B / S-05 / S-06）：止损/止盈 + OCO 组改价。
+ *
+ *  S-06 规则（docs/features/wave-12-scene.md §7.2 / §8.1.6）：
+ *  - 移动止损入口/参数已删除；旧 trailing 数据只读展示、可撤不可编辑；
+ *  - ARMED 行提供“更新止损价/止盈价”：二次确认后 PATCH（C08），成功读回新值，
+ *    失败保留旧值并提示“未生效”（不得把失败伪装成成功）；
+ *  - OCO 组（C09）：组内 ARMED 腿可在同一事务内更新止损/止盈价；
+ *  - 策略生成的保护单（instance_id 非空）价格由策略维护，页面只读（可撤销）。
+ *
+ *  新建入口复用 ProtectiveOrderModal（S-05 同一表单，不重复造轮子）。
+ */
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import {
   NAlert,
   NButton,
@@ -8,7 +18,6 @@ import {
   NEmpty,
   NForm,
   NFormItem,
-  NInput,
   NInputNumber,
   NModal,
   NSelect,
@@ -19,29 +28,34 @@ import {
 } from "naive-ui";
 import {
   protectiveOrdersApi,
-  type ProtectiveCreatePayload,
   type ProtectiveKind,
   type ProtectiveOrderView,
   type ProtectiveStatus,
-  type TrailingMode,
 } from "../api/protective_orders";
+import ProtectiveOrderModal from "../components/ProtectiveOrderModal.vue";
+import OrderConfirmModal from "../components/OrderConfirmModal.vue";
 import { useTradeAccountsStore } from "../stores/tradeAccounts";
+import { useAccountStore } from "../stores/account";
+import { useMarketStore } from "../stores/market";
 import { errorText } from "../lib/errors";
+import { fmt } from "../lib/order";
+import { alignToTick, canEditProtectivePrice, tickPrecision, validateTriggerPrice } from "../lib/protective";
 
 const message = useMessage();
 const accounts = useTradeAccountsStore();
+const account = useAccountStore();
+const market = useMarketStore();
+
 const rows = ref<ProtectiveOrderView[]>([]);
 const loading = ref(false);
-const saving = ref(false);
 const error = ref<string | null>(null);
 const filterStatus = ref<ProtectiveStatus | null>(null);
 const filterKind = ref<ProtectiveKind | null>(null);
 const showCreate = ref(false);
-const showEdit = ref(false);
-const editing = ref<ProtectiveOrderView | null>(null);
+/** F-99：账号切换/连续刷新的请求序号；旧响应绝不写回新账号列表。 */
+let _listSeq = 0;
 
 const activeId = computed(() => accounts.activeId);
-const activeAccount = computed(() => accounts.active);
 const noActiveAccount = computed(() => accounts.loaded && accounts.activeId === null);
 
 const statusOptions = [
@@ -55,15 +69,6 @@ const statusOptions = [
 const kindOptions = [
   { label: "止损", value: "STOP_LOSS" },
   { label: "止盈", value: "TAKE_PROFIT" },
-];
-const directionOptions = [
-  { label: "多头持仓", value: "LONG" },
-  { label: "空头持仓", value: "SHORT" },
-];
-const trailingOptions: { label: string; value: TrailingMode }[] = [
-  { label: "不移动", value: "NONE" },
-  { label: "按 tick", value: "TICKS" },
-  { label: "按百分比", value: "PERCENT" },
 ];
 
 const filtered = computed(() =>
@@ -81,33 +86,12 @@ const stats = computed(() => ({
   failed: rows.value.filter((row) => row.status === "REJECTED").length,
 }));
 
-const form = reactive({
-  contract: "",
-  position_direction: "LONG" as "LONG" | "SHORT",
-  kind: "STOP_LOSS" as ProtectiveKind,
-  trigger_price: null as number | null,
-  quantity: 1,
-  trailing_mode: "NONE" as TrailingMode,
-  trail_distance: null as number | null,
-});
-const editForm = reactive({
-  trigger_price: null as number | null,
-  quantity: 1,
-  trailing_mode: "NONE" as TrailingMode,
-  trail_distance: null as number | null,
-});
-
 function formatTime(value: string | null): string {
   if (!value) return "—";
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return value;
   const p = (n: number) => String(n).padStart(2, "0");
   return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
-}
-
-function accountName(id: number): string {
-  // V18：不展示内部账号 ID；列表尚未加载时给可读兜底。
-  return accounts.accounts.find((item) => item.id === id)?.name ?? "未知账号";
 }
 
 function statusLabel(status: ProtectiveStatus): string {
@@ -138,23 +122,55 @@ function directionLabel(direction: string): string {
   return direction === "LONG" ? "多" : "空";
 }
 
+/** 旧 trailing 数据只读展示（不可编辑；新数据一律 NONE）。 */
 function trailingLabel(row: ProtectiveOrderView): string {
   if (row.trailing_mode === "NONE") return "—";
-  if (row.trailing_mode === "PERCENT") return `${row.trail_distance ?? "—"}%`;
-  return `${row.trail_distance ?? "—"} tick`;
+  if (row.trailing_mode === "PERCENT") return `旧数据 · ${row.trail_distance ?? "—"}%`;
+  return `旧数据 · ${row.trail_distance ?? "—"} tick`;
+}
+
+function isLegacyTrailing(row: ProtectiveOrderView): boolean {
+  return row.trailing_mode !== "NONE";
+}
+
+/** 价格编辑入口：仅 ARMED、非旧 trailing、且非策略生成（与 K 线拖线同源）。 */
+function canEditPrice(row: ProtectiveOrderView): boolean {
+  return canEditProtectivePrice(row);
+}
+
+function canCancel(row: ProtectiveOrderView): boolean {
+  return row.status === "ARMED";
+}
+
+/** OCO 组只在组内第一行显示“更新 OCO 组”，避免重复入口。 */
+function isOcoHead(row: ProtectiveOrderView): boolean {
+  if (!row.oco_group) return false;
+  const first = rows.value.find((item) => item.oco_group === row.oco_group);
+  return first?.id === row.id;
+}
+
+/** OCO 组可编辑：组头可编辑，且组内全部腿同样可编辑（同源判定）。 */
+function ocoEditable(row: ProtectiveOrderView): boolean {
+  if (!row.oco_group || !canEditProtectivePrice(row)) return false;
+  const legs = rows.value.filter((item) => item.oco_group === row.oco_group);
+  return legs.every((item) => canEditProtectivePrice(item));
 }
 
 async function refresh() {
+  // 与总览/结算一致：seq 作废旧请求；再校验 activeId 防止旧账号响应落到新账号。
+  const seq = ++_listSeq;
   loading.value = true;
   error.value = null;
   if (!accounts.loaded) await accounts.load();
+  if (seq !== _listSeq) return;
   if (accounts.error) {
     rows.value = [];
-    error.value = `交易账号加载失败：${accounts.error}`;
+    error.value = `交易账号加载失败：${errorText(accounts.error)}`;
     loading.value = false;
     return;
   }
   const accountId = accounts.activeId;
+  if (seq !== _listSeq) return;
   // W3-06：无激活账号不发列表请求，直接空态（不得回退 accounts[0]）。
   if (accountId === null) {
     rows.value = [];
@@ -162,21 +178,33 @@ async function refresh() {
     return;
   }
   try {
-    rows.value = (await protectiveOrdersApi.list({ account_id: accountId })).protective_orders;
+    // 并发展开持仓/品种元数据：更新触发价需要均价与 tick 做预校验（后端仍兜底）。
+    const [list] = await Promise.all([
+      protectiveOrdersApi.list({ account_id: accountId }),
+      account.refresh(),
+      market.instruments.length === 0 ? market.loadInstruments() : Promise.resolve(),
+    ]);
+    if (seq !== _listSeq || accounts.activeId !== accountId) return;
+    rows.value = list.protective_orders;
   } catch (e) {
+    if (seq !== _listSeq || accounts.activeId !== accountId) return;
     // W3-03：失败不静默保留旧数据，清空并展示错误 + 重试。
     rows.value = [];
     error.value = e instanceof Error ? e.message : String(e);
   } finally {
-    loading.value = false;
+    if (seq === _listSeq && accounts.activeId === accountId) loading.value = false;
   }
 }
 
 function onAccountChanged() {
-  // 切换瞬间清空旧账号行，再按新 activeId 拉取。
+  // 先作废在途响应，再清空旧账号行并按新 activeId 拉取。
+  _listSeq += 1;
   rows.value = [];
   showCreate.value = false;
-  showEdit.value = false;
+  showUpdate.value = false;
+  showOco.value = false;
+  confirmOpen.value = false;
+  pending.value = null;
   error.value = null;
   void refresh();
 }
@@ -187,116 +215,283 @@ function openCreate() {
     error.value = "未激活交易账号，无法创建保护单";
     return;
   }
-  Object.assign(form, {
-    contract: "",
-    position_direction: "LONG",
-    kind: "STOP_LOSS",
-    trigger_price: null,
-    quantity: 1,
-    trailing_mode: "NONE",
-    trail_distance: null,
-  });
   showCreate.value = true;
 }
 
-async function submitCreate() {
-  error.value = null;
-  // W3-06：创建请求必须绑定当前激活账号，不允许手动切到其他账号。
-  const accountId = activeId.value;
-  if (accountId === null) {
-    error.value = "未激活交易账号，无法创建保护单";
-    return;
-  }
-  if (!form.contract.trim()) {
-    error.value = "请填写合约";
-    return;
-  }
-  if (!form.trigger_price || form.trigger_price <= 0 || form.quantity <= 0) {
-    error.value = "触发价和数量必须为正";
-    return;
-  }
-  if (form.trailing_mode !== "NONE" && form.kind !== "STOP_LOSS") {
-    error.value = "移动止损只能用于止损";
-    return;
-  }
-  if (form.trailing_mode !== "NONE" && (!form.trail_distance || form.trail_distance <= 0)) {
-    error.value = "请填写移动止损距离";
-    return;
-  }
-  saving.value = true;
-  try {
-    const payload: ProtectiveCreatePayload = {
-      account_id: accountId,
-      contract: form.contract.trim(),
-      position_direction: form.position_direction,
-      kind: form.kind,
-      trigger_price: String(form.trigger_price),
-      quantity: String(form.quantity),
-      trailing_mode: form.trailing_mode,
-      trail_distance: form.trailing_mode === "NONE" ? null : String(form.trail_distance),
-    };
-    await protectiveOrdersApi.create(payload);
-    showCreate.value = false;
-    message.success("保护单已创建");
-    await refresh();
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
-  } finally {
-    saving.value = false;
-  }
+async function onCreated() {
+  await refresh();
 }
 
-function openEdit(row: ProtectiveOrderView) {
-  editing.value = row;
-  Object.assign(editForm, {
-    trigger_price: Number(row.trigger_price),
-    quantity: Number(row.quantity),
-    trailing_mode: row.trailing_mode === "ATR" ? "NONE" : row.trailing_mode,
-    trail_distance: row.trail_distance === null ? null : Number(row.trail_distance),
+function tickSizeFor(symbol: string): number {
+  const value = Number(market.instruments.find((item) => item.symbol === symbol)?.tick_size ?? 0);
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/** 持仓均价（按合约+方向；缺失时后端 C08 兜底）。 */
+function avgPriceFor(contract: string, direction: "LONG" | "SHORT"): number | null {
+  const matches = account.positions.filter(
+    (row) =>
+      row.contract === contract &&
+      row.direction === direction &&
+      Number(row.quantity) > 0 &&
+      row.avg_price !== null &&
+      row.avg_price !== "",
+  );
+  if (matches.length === 0) return null;
+  const avg = Number(matches[0].avg_price);
+  return Number.isFinite(avg) ? avg : null;
+}
+
+function symbolOf(row: ProtectiveOrderView): string {
+  return row.symbol || row.contract.replace(/[0-9]+$/, "");
+}
+
+function replaceRow(updated: ProtectiveOrderView) {
+  rows.value = rows.value.map((row) => (row.id === updated.id ? updated : row));
+}
+
+// ---- S-06 单腿更新止损/止盈价 -------------------------------------------
+const showUpdate = ref(false);
+const updateRow = ref<ProtectiveOrderView | null>(null);
+const updatePrice = ref<number | null>(null);
+const updateFieldError = ref<string | null>(null);
+
+const updateTickSize = computed(() => {
+  const row = updateRow.value;
+  return row ? tickSizeFor(symbolOf(row)) : 0;
+});
+const updatePrecision = computed(() => tickPrecision(updateTickSize.value || 1));
+const updatePriceHint = computed(() => {
+  const row = updateRow.value;
+  if (!row) return "";
+  const avg = avgPriceFor(row.contract, row.position_direction);
+  if (avg === null) return "持仓均价不可用，提交后由后端校验触发价";
+  const tick = updateTickSize.value;
+  const bound =
+    row.kind === "STOP_LOSS"
+      ? row.position_direction === "LONG"
+        ? `≤ ${fmt(avg - tick, updatePrecision.value)}`
+        : `≥ ${fmt(avg + tick, updatePrecision.value)}`
+      : row.position_direction === "LONG"
+        ? `≥ ${fmt(avg + tick, updatePrecision.value)}`
+        : `≤ ${fmt(avg - tick, updatePrecision.value)}`;
+  return `持仓均价 ${fmt(avg)}；${row.position_direction === "LONG" ? "多头" : "空头"}${kindLabel(row.kind)}触发价需 ${bound}`;
+});
+
+function openUpdate(row: ProtectiveOrderView) {
+  if (!canEditPrice(row)) return;
+  updateRow.value = row;
+  updatePrice.value = Number(row.trigger_price);
+  updateFieldError.value = null;
+  showUpdate.value = true;
+}
+
+function requestUpdate() {
+  const row = updateRow.value;
+  if (!row) return;
+  updateFieldError.value = null;
+  const tick = updateTickSize.value;
+  if (tick <= 0) {
+    updateFieldError.value = "合约元数据未加载，无法校验触发价；请刷新后重试";
+    return;
+  }
+  const price = alignToTick(Number(updatePrice.value), tick);
+  const problem = validateTriggerPrice({
+    direction: row.position_direction,
+    kind: row.kind,
+    price,
+    avgPrice: avgPriceFor(row.contract, row.position_direction),
+    tickSize: tick,
   });
-  error.value = null;
-  showEdit.value = true;
+  if (problem) {
+    updateFieldError.value = problem;
+    return;
+  }
+  if (price === Number(row.trigger_price)) {
+    updateFieldError.value = "新触发价与当前值相同";
+    return;
+  }
+  pending.value = {
+    kind: "single",
+    row,
+    price,
+    summary: `${row.contract} ${directionLabel(row.position_direction)}头${kindLabel(row.kind)}价：${row.trigger_price} → ${price}（${fmt(row.quantity, 0)} 手）`,
+  };
+  showUpdate.value = false;
+  confirmError.value = null;
+  confirmOpen.value = true;
 }
 
-async function submitEdit() {
-  if (!editing.value) return;
-  error.value = null;
-  if (!editForm.trigger_price || editForm.trigger_price <= 0 || editForm.quantity <= 0) {
-    error.value = "触发价和数量必须为正";
+// ---- C09 OCO 组改价 -----------------------------------------------------
+const showOco = ref(false);
+const ocoGroup = ref<string | null>(null);
+const ocoLegs = ref<ProtectiveOrderView[]>([]);
+const ocoStop = ref<number | null>(null);
+const ocoTake = ref<number | null>(null);
+const ocoError = ref<string | null>(null);
+
+const ocoTickSize = computed(() => {
+  const leg = ocoLegs.value[0];
+  return leg ? tickSizeFor(symbolOf(leg)) : 0;
+});
+const ocoPrecision = computed(() => tickPrecision(ocoTickSize.value || 1));
+const ocoStopLeg = computed(() => ocoLegs.value.find((row) => row.kind === "STOP_LOSS") ?? null);
+const ocoTakeLeg = computed(() => ocoLegs.value.find((row) => row.kind === "TAKE_PROFIT") ?? null);
+
+function openOco(row: ProtectiveOrderView) {
+  if (!row.oco_group || !canEditProtectivePrice(row)) return;
+  const legs = rows.value.filter((item) => item.oco_group === row.oco_group);
+  // 组内任一腿只读（策略维护/旧 trailing/非 ARMED）则整组不进入改价。
+  if (!legs.every((item) => canEditProtectivePrice(item))) return;
+  ocoGroup.value = row.oco_group;
+  ocoLegs.value = legs;
+  ocoStop.value = legs.find((item) => item.kind === "STOP_LOSS")
+    ? Number(legs.find((item) => item.kind === "STOP_LOSS")?.trigger_price)
+    : null;
+  ocoTake.value = legs.find((item) => item.kind === "TAKE_PROFIT")
+    ? Number(legs.find((item) => item.kind === "TAKE_PROFIT")?.trigger_price)
+    : null;
+  ocoError.value = null;
+  showOco.value = true;
+}
+
+function requestOcoUpdate() {
+  const group = ocoGroup.value;
+  if (!group) return;
+  ocoError.value = null;
+  const tick = ocoTickSize.value;
+  if (tick <= 0) {
+    ocoError.value = "合约元数据未加载，无法校验触发价；请刷新后重试";
     return;
   }
-  if (editForm.trailing_mode !== "NONE" && (!editForm.trail_distance || editForm.trail_distance <= 0)) {
-    error.value = "请填写移动止损距离";
-    return;
-  }
-  saving.value = true;
-  try {
-    await protectiveOrdersApi.update(editing.value.id, {
-      trigger_price: String(editForm.trigger_price),
-      quantity: String(editForm.quantity),
-      trailing_mode: editForm.trailing_mode,
-      trail_distance: editForm.trailing_mode === "NONE" ? null : String(editForm.trail_distance),
+  const changes: { stop?: number; take?: number } = {};
+  const stopLeg = ocoStopLeg.value;
+  const takeLeg = ocoTakeLeg.value;
+  if (stopLeg) {
+    const price = alignToTick(Number(ocoStop.value), tick);
+    const problem = validateTriggerPrice({
+      direction: stopLeg.position_direction,
+      kind: "STOP_LOSS",
+      price,
+      avgPrice: avgPriceFor(stopLeg.contract, stopLeg.position_direction),
+      tickSize: tick,
     });
-    showEdit.value = false;
-    message.success("保护单已更新");
+    if (problem) {
+      ocoError.value = `止损价：${problem}`;
+      return;
+    }
+    if (price !== Number(stopLeg.trigger_price)) changes.stop = price;
+  }
+  if (takeLeg) {
+    const price = alignToTick(Number(ocoTake.value), tick);
+    const problem = validateTriggerPrice({
+      direction: takeLeg.position_direction,
+      kind: "TAKE_PROFIT",
+      price,
+      avgPrice: avgPriceFor(takeLeg.contract, takeLeg.position_direction),
+      tickSize: tick,
+    });
+    if (problem) {
+      ocoError.value = `止盈价：${problem}`;
+      return;
+    }
+    if (price !== Number(takeLeg.trigger_price)) changes.take = price;
+  }
+  if (changes.stop === undefined && changes.take === undefined) {
+    ocoError.value = "止损价/止盈价均未变化";
+    return;
+  }
+  const parts: string[] = [];
+  if (changes.stop !== undefined && stopLeg) {
+    parts.push(`止损 ${stopLeg.trigger_price} → ${changes.stop}`);
+  }
+  if (changes.take !== undefined && takeLeg) {
+    parts.push(`止盈 ${takeLeg.trigger_price} → ${changes.take}`);
+  }
+  pending.value = {
+    kind: "oco",
+    group,
+    stop: changes.stop,
+    take: changes.take,
+    summary: `OCO 组 ${group}（${ocoLegs.value[0]?.contract ?? ""}）：${parts.join("；")}`,
+  };
+  showOco.value = false;
+  confirmError.value = null;
+  confirmOpen.value = true;
+}
+
+// ---- 二次确认 + PATCH ---------------------------------------------------
+type PendingChange =
+  | { kind: "single"; row: ProtectiveOrderView; price: number; summary: string }
+  | { kind: "oco"; group: string; stop?: number; take?: number; summary: string }
+  | { kind: "cancel"; row: ProtectiveOrderView; summary: string };
+
+const pending = ref<PendingChange | null>(null);
+const confirmOpen = ref(false);
+const confirmError = ref<string | null>(null);
+const submitting = ref(false);
+
+const confirmSummary = computed(() => pending.value?.summary ?? "");
+const confirmTitle = computed(() =>
+  pending.value?.kind === "cancel" ? "确认撤销保护单" : "确认更新触发价",
+);
+const confirmPositiveText = computed(() =>
+  pending.value?.kind === "cancel" ? "确认撤销" : "确认更新",
+);
+const confirmDestructive = computed(() => pending.value?.kind === "cancel");
+
+async function confirmChange() {
+  const change = pending.value;
+  if (!change || submitting.value) return;
+  submitting.value = true;
+  confirmError.value = null;
+  try {
+    if (change.kind === "single") {
+      // C08：成功立即读回新值（响应替换本地行，再 refresh 兜底）
+      const updated = await protectiveOrdersApi.update(change.row.id, {
+        trigger_price: String(change.price),
+      });
+      replaceRow(updated);
+    } else if (change.kind === "oco") {
+      // C09：同一事务更新组内全部 ARMED 腿；响应含 updated/legs
+      const payload: { stop_loss_price?: string; take_profit_price?: string } = {};
+      if (change.stop !== undefined) payload.stop_loss_price = String(change.stop);
+      if (change.take !== undefined) payload.take_profit_price = String(change.take);
+      const result = await protectiveOrdersApi.updateOco(change.group, payload);
+      for (const row of result.updated) replaceRow(row);
+    } else {
+      await protectiveOrdersApi.cancel(change.row.id);
+    }
+    message.success(change.kind === "cancel" ? "已撤销保护单" : "触发价已更新");
+    confirmOpen.value = false;
+    pending.value = null;
     await refresh();
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
+    // 失败保留旧值：改价提示“未生效”，撤销提示“撤销未生效”；均重新读回真实数据。
+    const prefix = change.kind === "cancel" ? "撤销未生效" : "未生效";
+    confirmError.value = `${prefix}：${errorText(e)}`;
+    await refresh();
   } finally {
-    saving.value = false;
+    submitting.value = false;
   }
 }
 
-async function cancel(row: ProtectiveOrderView) {
-  if (!window.confirm(`撤销 ${row.contract} 的${kindLabel(row.kind)}保护单？`)) return;
+function requestCancel(row: ProtectiveOrderView) {
+  if (!canCancel(row)) return;
+  pending.value = {
+    kind: "cancel",
+    row,
+    summary: `撤销保护单 ${row.contract} · ${directionLabel(row.position_direction)}头${kindLabel(row.kind)} · ${fmt(row.quantity, 0)} 手`,
+  };
   error.value = null;
-  try {
-    await protectiveOrdersApi.cancel(row.id);
-    message.success("已撤销");
-    await refresh();
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
-  }
+  confirmError.value = null;
+  confirmOpen.value = true;
+}
+
+function cancelChange() {
+  confirmOpen.value = false;
+  pending.value = null;
+  confirmError.value = null;
 }
 
 onMounted(() => {
@@ -314,7 +509,7 @@ onUnmounted(() => {
       <div class="page-head">
         <div>
           <div class="page-title">保护单</div>
-          <div class="page-sub">止损 / 止盈 / 移动止损 · 只减仓 · OCO · 账户与策略实例隔离</div>
+          <div class="page-sub">止损 / 止盈 · 只减仓 · OCO · 账户与策略实例隔离</div>
         </div>
         <n-space>
           <n-button size="small" @click="refresh">刷新</n-button>
@@ -367,12 +562,12 @@ onUnmounted(() => {
             <thead>
               <tr>
                 <th>状态</th>
-                <th>合约 / 账号</th>
+                <th>合约</th>
                 <th>方向</th>
                 <th>类型</th>
                 <th>触发条件</th>
                 <th>数量</th>
-                <th>移动止损</th>
+                <th>跟踪止损（旧数据）</th>
                 <th>来源</th>
                 <th>创建时间</th>
                 <th class="actions">操作</th>
@@ -385,10 +580,7 @@ onUnmounted(() => {
                     {{ statusLabel(row.status) }}
                   </n-tag>
                 </td>
-                <td>
-                  <div class="contract">{{ row.contract }}</div>
-                  <div class="dim">{{ accountName(row.account_id) }}</div>
-                </td>
+                <td class="contract">{{ row.contract }}</td>
                 <td><span :class="row.position_direction === 'LONG' ? 'up' : 'down'">{{ directionLabel(row.position_direction) }}</span></td>
                 <td>
                   <n-tag size="small" :bordered="false" :type="row.kind === 'STOP_LOSS' ? 'warning' : 'success'">
@@ -400,16 +592,46 @@ onUnmounted(() => {
                   <span v-if="row.trail_reference" class="dim"> / 参考 {{ row.trail_reference }}</span>
                 </td>
                 <td class="num">{{ row.quantity }}</td>
-                <td>{{ trailingLabel(row) }}</td>
+                <td :class="{ dim: isLegacyTrailing(row) }">{{ trailingLabel(row) }}</td>
                 <td class="dim">
                   {{ row.instance_id ? `策略 ${row.instance_id}` : "手动" }}
-                  <div v-if="row.oco_group" class="dim">OCO</div>
+                  <div v-if="row.oco_group" class="dim">OCO 组</div>
                 </td>
                 <td class="dim">{{ formatTime(row.created_at) }}</td>
                 <td class="actions">
                   <n-space :size="4" justify="end">
-                    <n-button v-if="row.status === 'ARMED'" size="tiny" @click="openEdit(row)">编辑</n-button>
-                    <n-button v-if="row.status === 'ARMED'" size="tiny" type="error" tertiary @click="cancel(row)">撤销</n-button>
+                    <n-button
+                      v-if="canEditPrice(row)"
+                      size="tiny"
+                      data-testid="protective-update-price"
+                      @click="openUpdate(row)"
+                    >
+                      更新{{ kindLabel(row.kind) }}价
+                    </n-button>
+                    <n-button
+                      v-if="ocoEditable(row) && isOcoHead(row)"
+                      size="tiny"
+                      data-testid="protective-update-oco"
+                      @click="openOco(row)"
+                    >
+                      更新 OCO 组
+                    </n-button>
+                    <n-tag
+                      v-if="row.status === 'ARMED' && isLegacyTrailing(row)"
+                      size="small"
+                      :bordered="false"
+                      data-testid="protective-legacy-readonly"
+                    >
+                      只读
+                    </n-tag>
+                    <n-tag
+                      v-if="row.status === 'ARMED' && row.instance_id && !isLegacyTrailing(row)"
+                      size="small"
+                      :bordered="false"
+                    >
+                      策略维护
+                    </n-tag>
+                    <n-button v-if="canCancel(row)" size="tiny" type="error" tertiary data-testid="protective-cancel" @click="requestCancel(row)">撤销</n-button>
                     <span v-if="row.error" class="error-hint" :title="row.error">失败信息</span>
                   </n-space>
                 </td>
@@ -419,75 +641,115 @@ onUnmounted(() => {
         </div>
       </n-card>
 
-      <n-modal v-model:show="showCreate" preset="card" title="新建保护单" class="modal-card">
+      <!-- S-05：新建保护单（与详情页同一表单组件；弹窗只做表单，不显示账号名） -->
+      <ProtectiveOrderModal
+        v-model:show="showCreate"
+        :account-id="activeId"
+        :positions="account.positions"
+        :instruments="market.instruments"
+        @created="onCreated"
+      />
+
+      <!-- S-06：更新单腿触发价 -->
+      <n-modal
+        v-model:show="showUpdate"
+        preset="card"
+        title="更新触发价"
+        :style="{ width: '480px', maxWidth: '94vw' }"
+      >
         <n-form label-placement="top" size="small">
-          <n-form-item label="交易账号">
-            <span class="account-fixed" data-testid="protective-create-account">
-              {{ activeAccount?.name ?? "未激活交易账号" }}
+          <n-form-item label="合约 / 类型">
+            <span class="readonly-value num" data-testid="protective-update-target">
+              {{ updateRow?.contract }} · {{ updateRow ? directionLabel(updateRow.position_direction) : "" }}头{{
+                updateRow ? kindLabel(updateRow.kind) : ""
+              }}
             </span>
           </n-form-item>
-          <div class="form-grid">
-            <n-form-item label="合约">
-              <n-input v-model:value="form.contract" placeholder="如 rb2701" />
-            </n-form-item>
-            <n-form-item label="持仓方向">
-              <n-select v-model:value="form.position_direction" :options="directionOptions" />
-            </n-form-item>
-            <n-form-item label="类型">
-              <n-select v-model:value="form.kind" :options="kindOptions" />
-            </n-form-item>
-            <n-form-item label="触发价">
-              <n-input-number v-model:value="form.trigger_price" :min="0" :step="1" style="width: 100%" placeholder="触发价格" />
-            </n-form-item>
-            <n-form-item label="数量（手）">
-              <n-input-number v-model:value="form.quantity" :min="1" style="width: 100%" />
-            </n-form-item>
-            <n-form-item label="移动止损">
-              <n-select v-model:value="form.trailing_mode" :options="trailingOptions" :disabled="form.kind !== 'STOP_LOSS'" />
-            </n-form-item>
-            <n-form-item v-if="form.trailing_mode !== 'NONE'" label="移动距离">
-              <n-input-number v-model:value="form.trail_distance" :min="0" :step="1" style="width: 100%" placeholder="tick 或百分比" />
-            </n-form-item>
-          </div>
-          <div class="hint">止损/止盈只能减少持仓；移动止损只支持止损，且只朝有利方向移动。</div>
+          <n-form-item label="当前触发价">
+            <span class="readonly-value num">{{ updateRow?.trigger_price ?? "--" }}</span>
+          </n-form-item>
+          <n-form-item
+            label="新触发价"
+            required
+            :feedback="updateFieldError ?? undefined"
+            :validation-status="updateFieldError ? 'error' : undefined"
+          >
+            <n-input-number
+              v-model:value="updatePrice"
+              :min="0"
+              :step="updateTickSize || 1"
+              :precision="updatePrecision"
+              style="width: 100%"
+              data-testid="protective-update-input"
+            />
+          </n-form-item>
+          <div class="form-hint">{{ updatePriceHint }}</div>
         </n-form>
         <template #footer>
           <n-space justify="end">
-            <n-button @click="showCreate = false">取消</n-button>
-            <n-button type="primary" :loading="saving" @click="submitCreate">创建</n-button>
+            <n-button @click="showUpdate = false">取消</n-button>
+            <n-button type="primary" data-testid="protective-update-next" @click="requestUpdate">下一步</n-button>
           </n-space>
         </template>
       </n-modal>
 
-      <n-modal v-model:show="showEdit" preset="card" title="编辑保护单" class="modal-card">
+      <!-- S-06 / C09：OCO 组改价 -->
+      <n-modal
+        v-model:show="showOco"
+        preset="card"
+        title="更新 OCO 组价格"
+        :style="{ width: '480px', maxWidth: '94vw' }"
+      >
         <n-form label-placement="top" size="small">
-          <div class="form-grid">
-            <n-form-item label="触发价">
-              <n-input-number v-model:value="editForm.trigger_price" :min="0" :step="1" style="width: 100%" />
-            </n-form-item>
-            <n-form-item label="数量（手）">
-              <n-input-number v-model:value="editForm.quantity" :min="1" style="width: 100%" />
-            </n-form-item>
-            <n-form-item label="移动止损">
-              <n-select
-                v-model:value="editForm.trailing_mode"
-                :options="trailingOptions"
-                :disabled="editing?.kind !== 'STOP_LOSS'"
-              />
-            </n-form-item>
-            <n-form-item v-if="editForm.trailing_mode !== 'NONE'" label="移动距离">
-              <n-input-number v-model:value="editForm.trail_distance" :min="0" :step="1" style="width: 100%" />
-            </n-form-item>
-          </div>
-          <div class="hint">已触发或已撤销的保护单不能修改。</div>
+          <n-form-item label="OCO 组">
+            <span class="readonly-value num">{{ ocoGroup }}</span>
+          </n-form-item>
+          <n-form-item v-if="ocoStopLeg" label="止损价" required>
+            <n-input-number
+              v-model:value="ocoStop"
+              :min="0"
+              :step="ocoTickSize || 1"
+              :precision="ocoPrecision"
+              style="width: 100%"
+              data-testid="protective-oco-stop"
+            />
+            <div class="form-hint">当前 {{ ocoStopLeg.trigger_price }}</div>
+          </n-form-item>
+          <n-form-item v-if="ocoTakeLeg" label="止盈价" required>
+            <n-input-number
+              v-model:value="ocoTake"
+              :min="0"
+              :step="ocoTickSize || 1"
+              :precision="ocoPrecision"
+              style="width: 100%"
+              data-testid="protective-oco-take"
+            />
+            <div class="form-hint">当前 {{ ocoTakeLeg.trigger_price }}</div>
+          </n-form-item>
+          <n-alert v-if="ocoError" type="error" class="modal-alert" data-testid="protective-oco-error">{{ ocoError }}</n-alert>
         </n-form>
         <template #footer>
           <n-space justify="end">
-            <n-button @click="showEdit = false">取消</n-button>
-            <n-button type="primary" :loading="saving" @click="submitEdit">保存</n-button>
+            <n-button @click="showOco = false">取消</n-button>
+            <n-button type="primary" data-testid="protective-oco-next" @click="requestOcoUpdate">下一步</n-button>
           </n-space>
         </template>
       </n-modal>
+
+      <!-- 二次确认（V12：对象 + 动作 + 旧价→新价/撤销对象；失败保留旧值并提示未生效） -->
+      <OrderConfirmModal
+        v-model:show="confirmOpen"
+        :title="confirmTitle"
+        :summary="confirmSummary"
+        :submitting="submitting"
+        :error="confirmError"
+        :positive-text="confirmPositiveText"
+        :destructive="confirmDestructive"
+        test-id="protective-confirm"
+        @confirm="confirmChange"
+        @cancel="cancelChange"
+        @dismiss-error="confirmError = null"
+      />
     </div>
   </n-spin>
 </template>
@@ -499,7 +761,7 @@ onUnmounted(() => {
 .page-sub { margin-top: 4px; font-size: 12px; color: var(--text-tertiary); }
 .page-alert { margin-bottom: 10px; }
 .alert-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.account-fixed { font-size: 13px; color: var(--text-primary); }
+.readonly-value { font-size: 13px; color: var(--text-primary); }
 .metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
 .metric { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-surface); }
 .metric-label { font-size: 11px; color: var(--text-tertiary); }
@@ -522,12 +784,10 @@ onUnmounted(() => {
 .down { color: var(--down); }
 .error-hint { color: var(--down); font-size: 11px; cursor: help; }
 .empty-block { padding: 48px 0; }
-.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
-.hint { color: var(--text-tertiary); font-size: 11px; line-height: 1.6; }
-.modal-card { width: 620px; max-width: 94vw; }
+.form-hint { margin-top: 4px; color: var(--text-tertiary); font-size: 11px; line-height: 1.6; }
+.modal-alert { margin-top: 10px; }
 @media (max-width: 760px) {
   .page-head { align-items: flex-start; gap: 8px; flex-direction: column; }
   .metrics { grid-template-columns: repeat(2, 1fr); }
-  .form-grid { grid-template-columns: 1fr; }
 }
 </style>

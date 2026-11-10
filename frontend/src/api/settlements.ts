@@ -29,6 +29,45 @@ export interface SettlementResult {
   cash?: Record<string, string>;
 }
 
+/** W12-B1-C20：自动识别格式导入的响应。 */
+export type SettlementFormat = "ctp" | "csv";
+
+export interface SettlementAutoResult {
+  imported: number;
+  format: SettlementFormat;
+  results: SettlementResult[];
+}
+
+/** W12-B1-C21：12 项指标固定顺序（null = 数据不足）。 */
+export interface SettlementMetrics {
+  total_return: string | null;
+  annual_return: string | null;
+  max_drawdown: string | null;
+  max_drawdown_duration_days: number | null;
+  sharpe: string | null;
+  sortino: string | null;
+  calmar: string | null;
+  profit_factor: string | null;
+  win_rate: string | null;
+  expectancy: string | null;
+  trade_count: number | null;
+  max_consecutive_losses: number | null;
+}
+
+export interface SettlementEquityPoint {
+  date: string;
+  equity: string;
+}
+
+export interface SettlementEquityCurve {
+  account_id: number;
+  range: { start: string | null; end: string | null };
+  points: SettlementEquityPoint[];
+  metrics: SettlementMetrics;
+  missing: { days_without_equity: number; insufficient_points: boolean };
+  metrics_source: string;
+}
+
 async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
   const resp = await fetch(`/api/trading${path}`, {
     method,
@@ -73,4 +112,24 @@ export const settlementsApi = {
       source,
       account_id: accountId,
     }),
+  /** W12-B1-C20：前端读取文件文本后提交，不做 multipart。 */
+  importAuto: (payload: {
+    text: string;
+    account_id: number;
+    source?: string | null;
+    date?: string | null;
+  }) =>
+    req<SettlementAutoResult>("POST", "/settlements/import-auto", {
+      text: payload.text,
+      account_id: payload.account_id,
+      source: payload.source || null,
+      date: payload.date || null,
+    }),
+  /** W12-B1-C21：结算权益曲线 + 12 项指标（后端 empyrical 计算）。 */
+  equityCurve: (accountId: number, start?: string | null, end?: string | null) => {
+    const query = new URLSearchParams({ account_id: String(accountId) });
+    if (start) query.set("start", start);
+    if (end) query.set("end", end);
+    return req<SettlementEquityCurve>("GET", `/settlements/equity-curve?${query.toString()}`);
+  },
 };

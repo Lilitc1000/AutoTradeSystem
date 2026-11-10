@@ -37,9 +37,10 @@ test.describe("行情与下单面板", () => {
     const priceInput = page.locator(".order-panel .n-input-number input").first();
     await priceInput.fill("3000");
     await page.getByRole("button", { name: "买多" }).click();
-    await expect(page.getByText("下单确认")).toBeVisible();
+    // 确认框标题按动作命名（买多确认），不再使用笼统的“下单确认”
+    await expect(page.getByText("买多确认")).toBeVisible();
     await page.getByRole("button", { name: "取消" }).click();
-    await expect(page.getByText("下单确认")).toBeHidden();
+    await expect(page.getByText("买多确认")).toBeHidden();
   });
 
   test("分时 / K线切换与周期工具栏", async ({ page }) => {

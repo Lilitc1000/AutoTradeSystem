@@ -19,7 +19,7 @@ import json
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from uuid import uuid4
@@ -34,6 +34,7 @@ from ...common.settings import settings
 from ...common.types import ZERO, Price, Quantity
 from ..application.account_service import AccountService
 from ..application.dtos import OrderCommand
+from ..application.equity_curve import build_equity_curve
 from ..application.projections import (
     PNL_SOURCE_UNKNOWN,
     DerivedPosition,
@@ -45,6 +46,7 @@ from ..application.settlement import (
     SettlementPosition,
     import_settlement,
     parse_ctp_settlement,
+    parse_settlement_auto,
     parse_settlement_csv,
 )
 from ..application.strategy_service import record_audit
@@ -110,6 +112,16 @@ def _trade_not_found(trade_pk: int) -> HTTPException:
             "message": f"成交 {trade_pk} 不存在",
             "context": {"trade_pk": trade_pk},
         },
+    )
+
+
+def _api_error(
+    status_code: int, code: str, message: str, **context: object
+) -> HTTPException:
+    """本批新增端点统一错误体（W12-B1 §8.1.1）。"""
+    return HTTPException(
+        status_code=status_code,
+        detail={"code": code, "message": message, "context": dict(context)},
     )
 
 
@@ -1435,6 +1447,15 @@ class SettlementImportIn(BaseModel):
     cash: dict[str, Decimal] = Field(default_factory=dict)
 
 
+class SettlementAutoIn(BaseModel):
+    """C20 import-auto：前端读取文件文本后提交，不做 multipart。"""
+
+    text: str = Field(min_length=1)
+    account_id: int = Field(description="结算单所属交易账号（必填）")
+    source: str | None = Field(default=None, min_length=1, max_length=32)
+    date: datetime | None = None
+
+
 async def _ensure_account_exists(account_id: int) -> None:
     async with _session() as session:
         if await session.get(TradeAccount, account_id) is None:
@@ -1570,6 +1591,150 @@ async def list_settlements(
         "account_id": account_id,
         "aggregate": account_id is None,
     }
+
+
+async def _require_account_or_404(account_id: int) -> None:
+    async with _session() as session:
+        if await session.get(TradeAccount, account_id) is None:
+            raise _api_error(
+                404,
+                "ACCOUNT_NOT_FOUND",
+                f"交易账号 {account_id} 不存在",
+                account_id=account_id,
+            )
+
+
+@router.post("/settlements/import-auto")
+async def import_settlement_auto_api(
+    payload: SettlementAutoIn, user: CurrentUser
+) -> dict[str, object]:
+    """自动识别 CTP/CSV 并导入结算单（W12-B1-C20，仅管理员）。
+
+    复用现有 CTP/CSV 解析与 ``import_settlement``（幂等覆盖、持仓对账、
+    审计）；失败按契约返回 ``SETTLEMENT_EMPTY/FORMAT_UNRECOGNIZED/PARSE_FAILED``。
+    不做 multipart：前端读取文件文本后提交本端点。
+    """
+    if not _is_admin(user):
+        raise _api_error(403, "ADMIN_REQUIRED", "仅管理员可导入结算单")
+    if not payload.text.strip():
+        raise _api_error(422, "SETTLEMENT_EMPTY", "结算单内容为空")
+    await _require_account_or_404(payload.account_id)
+    try:
+        parsed = parse_settlement_auto(
+            payload.text,
+            default_date=payload.date,
+            default_source=payload.source,
+        )
+    except (ValueError, ArithmeticError) as exc:
+        raise _api_error(
+            422,
+            "SETTLEMENT_PARSE_FAILED",
+            f"结算单解析失败：{exc}",
+            account_id=payload.account_id,
+        ) from exc
+    if parsed is None:
+        raise _api_error(
+            422,
+            "SETTLEMENT_FORMAT_UNRECOGNIZED",
+            "无法识别结算单格式（支持 CTP 标准文本或归一化 CSV）",
+            account_id=payload.account_id,
+        )
+
+    results: list[dict[str, object]] = []
+    if parsed["format"] == "ctp":
+        result = await import_settlement(
+            date=parsed["date"],
+            source=payload.source or "ctp",
+            account_id=payload.account_id,
+            positions=parsed["positions"],
+            equity=parsed["equity"],
+            cash=parsed["cash"],
+        )
+        results.append(result)
+        await record_audit(
+            "settlement.import",
+            user.username,
+            {
+                "date": result["date"],
+                "source": result["source"],
+                "ok": result["ok"],
+                "position_diffs": len(result["position_diffs"]),
+                "format": "ctp",
+            },
+        )
+    else:
+        for group in parsed["groups"]:
+            result = await import_settlement(
+                date=group["date"],
+                source=group["source"],
+                account_id=payload.account_id,
+                positions=group["positions"],
+            )
+            results.append(result)
+            await record_audit(
+                "settlement.import",
+                user.username,
+                {
+                    "date": result["date"],
+                    "source": result["source"],
+                    "ok": result["ok"],
+                    "position_diffs": len(result["position_diffs"]),
+                    "format": "csv",
+                },
+            )
+    return {
+        "imported": len(results),
+        "format": parsed["format"],
+        "results": results,
+    }
+
+
+def _parse_iso_day(value: str | None, field: str) -> date | None:
+    if value in (None, ""):
+        return None
+    try:
+        return date.fromisoformat(value)
+    except ValueError as exc:
+        raise _api_error(
+            422,
+            "SETTLEMENT_DATE_INVALID",
+            f"{field} 日期格式非法，应为 YYYY-MM-DD",
+            field=field,
+        ) from exc
+
+
+@router.get("/settlements/equity-curve")
+async def settlement_equity_curve(
+    user: CurrentUser,
+    account_id: int = Query(ge=1),
+    start: str | None = None,
+    end: str | None = None,
+) -> dict[str, Any]:
+    """结算权益曲线 + 12 项指标（W12-B1-C21）。
+
+    权益只取 ``settlements.diff_summary.equity``，不插值；数据不足返回
+    200 + null 指标 + ``missing`` 标注。普通用户越权与不存在统一 404。
+    """
+    async with _session() as session:
+        account = await session.get(TradeAccount, account_id)
+    if account is None or (not _is_admin(user) and account.owner_id != user.id):
+        raise _api_error(
+            404,
+            "ACCOUNT_NOT_FOUND",
+            f"交易账号 {account_id} 不存在",
+            account_id=account_id,
+        )
+    start_day = _parse_iso_day(start, "start")
+    end_day = _parse_iso_day(end, "end")
+    if start_day is not None and end_day is not None and start_day > end_day:
+        raise _api_error(
+            422,
+            "SETTLEMENT_DATE_RANGE",
+            "start 不能晚于 end",
+            start=start_day.isoformat(),
+            end=end_day.isoformat(),
+        )
+    return await build_equity_curve(account_id, start=start_day, end=end_day)
 
 
 def _reconcile_status_from_payload(payload: dict[str, Any] | None) -> dict[str, Any]:

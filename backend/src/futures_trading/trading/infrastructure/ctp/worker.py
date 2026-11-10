@@ -158,7 +158,15 @@ _ACTION_FIELDS = (
     "ActionFlag",
     "RequestID",
 )
-_ACCOUNT_FIELDS = ("Available", "Balance", "CurrMargin", "PositionProfit", "CloseProfit")
+# TradingDay：柜台当前交易日，成交对账口径的唯一权威来源（见 P0-3 修复）。
+_ACCOUNT_FIELDS = (
+    "TradingDay",
+    "Available",
+    "Balance",
+    "CurrMargin",
+    "PositionProfit",
+    "CloseProfit",
+)
 _POSITION_FIELDS = (
     "InstrumentID",
     "PosiDirection",

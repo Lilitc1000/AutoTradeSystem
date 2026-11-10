@@ -5,7 +5,7 @@
  *  不把「无实时行情」误判为前端失败。
  */
 import { expect, test, type Page } from "@playwright/test";
-import { login } from "./w3_helpers";
+import { login } from "./e2e_helpers";
 
 const SYMBOL = process.env.S02_SYMBOL ?? "ag";
 const SHOT_DIR = "../backend/data/acceptance/20261110/w12-a-frontend";

@@ -17,6 +17,6 @@ test("保护单管理页加载", async ({ page }) => {
   await login(page);
   await page.goto("/protective-orders");
   await expect(page.locator("h1.page-title")).toHaveText("保护单");
-  await expect(page.getByText("止损 / 止盈 / 移动止损")).toBeVisible();
+  await expect(page.getByText("止损 / 止盈 · 只减仓 · OCO")).toBeVisible();
   await expect(page.getByRole("button", { name: "新建保护单" })).toBeVisible();
 });

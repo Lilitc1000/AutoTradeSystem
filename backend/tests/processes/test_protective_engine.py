@@ -13,6 +13,7 @@ from futures_trading.common.security import hash_password
 from futures_trading.common.types import Price, Quantity
 from futures_trading.processes import trade_gateway as tg_module
 from futures_trading.processes.trade_gateway import GatewaySession, TradeGateway
+from futures_trading.trading.application import main_contract_service
 from futures_trading.trading.application import protective_order_service as po_service
 from futures_trading.trading.application.dtos import OrderCommand, Tick
 from futures_trading.trading.infrastructure.persistence.database import Database
@@ -146,7 +147,7 @@ async def test_stop_triggers_close_and_cancels_oco(
     gateway = TradeGateway([], dry_run=True)
     monkeypatch.setattr(
         gateway,
-        "_tick_from_snapshot",
+        "_protective_tick",
         lambda _contract: Tick(
             symbol="rb",
             ts=datetime.now(UTC),
@@ -167,3 +168,220 @@ async def test_stop_triggers_close_and_cancels_oco(
         rows = (await db_session.execute(select(ProtectiveOrder))).scalars().all()
     statuses = {row.kind: row.status for row in rows}
     assert statuses == {"STOP_LOSS": "FILLED", "TAKE_PROFIT": "CANCELLED"}
+
+
+# ---------------------------------------------------------------- W12-B 行情合约边界
+
+
+def _session_for(owner_id: int, account_id: int) -> GatewaySession:
+    return GatewaySession(
+        account_id=account_id,
+        owner_id=owner_id,
+        user_id="engine",
+        gateway=_Gateway(),
+        executor=_Executor(),
+        reconciled=True,
+        active=True,
+    )
+
+
+async def _assert_no_trigger(db: Database) -> None:
+    async with db.session() as db_session:
+        rows = (await db_session.execute(select(ProtectiveOrder))).scalars().all()
+    assert {row.status for row in rows} == {"ARMED"}
+
+
+class _RecordingLogger:
+    """记录 trade_gateway 限频日志，验证“不静默”语义。"""
+
+    def __init__(self) -> None:
+        self.records: list[tuple[int, str]] = []
+
+    def log(self, level: int, message: str, *args: Any) -> None:
+        self.records.append((level, message % args))
+
+    def info(self, message: str, *args: Any) -> None:
+        self.records.append((20, message % args))
+
+    def warning(self, message: str, *args: Any) -> None:
+        self.records.append((30, message % args))
+
+    def error(self, message: str, *args: Any) -> None:
+        self.records.append((40, message % args))
+
+
+async def test_missing_quote_warns_and_is_throttled(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """行情缺失不能静默：WARNING 限频告警，且不触发、不改变状态。"""
+    monkeypatch.setattr(po_service, "database", db)
+    owner_id, account_id = await _seed(db)
+    session = _session_for(owner_id, account_id)
+    gateway = TradeGateway([], dry_run=True)
+    recorder = _RecordingLogger()
+    gateway.logger = recorder  # type: ignore[assignment]
+    executor = session.executor
+    monkeypatch.setattr(gateway, "_quote_payload", lambda _symbol: None)
+    try:
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()
+    assert executor.commands == []
+    await _assert_no_trigger(db)
+    warnings = [text for level, text in recorder.records if level >= 30]
+    assert len(warnings) == 1, warnings
+    assert "行情缺失" in warnings[0]
+
+
+async def _wait_risk_event(db: Database, rule: str) -> None:
+    import asyncio
+
+    from futures_trading.trading.infrastructure.persistence.models import RiskEvent
+
+    for _ in range(50):
+        async with db.session() as db_session:
+            count = (
+                await db_session.execute(
+                    select(RiskEvent.id).where(RiskEvent.rule == rule)
+                )
+            ).scalars().all()
+        if count:
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError(f"未写入风险事件 {rule}")
+
+
+async def test_contract_mismatch_defers_and_writes_risk_event(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """payload contract 与保护单合约不一致：不触发、保持 ARMED、P1 告警。"""
+    monkeypatch.setattr(po_service, "database", db)
+    monkeypatch.setattr(tg_module, "database", db)
+    owner_id, account_id = await _seed(db)
+    session = _session_for(owner_id, account_id)
+    gateway = TradeGateway([], dry_run=True)
+    executor = session.executor
+    monkeypatch.setattr(
+        gateway,
+        "_quote_payload",
+        lambda _symbol: {
+            "ts": datetime.now().isoformat(),
+            "last": "2990",
+            "contract": "SHFE.rb2705",
+        },
+    )
+    try:
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await _wait_risk_event(db, "PROTECTIVE_CONTRACT_MISMATCH")
+    finally:
+        gateway._quote_redis.close()
+    assert executor.commands == []
+    await _assert_no_trigger(db)
+
+
+async def test_missing_contract_main_quote_triggers(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """payload 无 contract 且保护单即当前主力（resolve 结果）：允许触发。"""
+    monkeypatch.setattr(po_service, "database", db)
+    monkeypatch.setattr(tg_module, "database", db)
+    monkeypatch.setattr(main_contract_service, "resolve", lambda _symbol: "rb2701")
+    owner_id, account_id = await _seed(db)
+    session = _session_for(owner_id, account_id)
+    gateway = TradeGateway([], dry_run=True)
+    executor = session.executor
+    monkeypatch.setattr(
+        gateway,
+        "_quote_payload",
+        lambda _symbol: {"ts": datetime.now().isoformat(), "last": "2990"},
+    )
+    try:
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()
+    assert len(executor.commands) == 1
+    assert executor.commands[0].contract == "rb2701"
+
+
+async def test_missing_contract_non_main_defers(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """payload 无 contract 且保护单不是当前主力：合约不可确认，延后。"""
+    monkeypatch.setattr(po_service, "database", db)
+    monkeypatch.setattr(tg_module, "database", db)
+    monkeypatch.setattr(main_contract_service, "resolve", lambda _symbol: "rb2705")
+    owner_id, account_id = await _seed(db)
+    session = _session_for(owner_id, account_id)
+    gateway = TradeGateway([], dry_run=True)
+    executor = session.executor
+    monkeypatch.setattr(
+        gateway,
+        "_quote_payload",
+        lambda _symbol: {"ts": datetime.now().isoformat(), "last": "2990"},
+    )
+    try:
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await _wait_risk_event(db, "PROTECTIVE_CONTRACT_MISMATCH")
+    finally:
+        gateway._quote_redis.close()
+    assert executor.commands == []
+    await _assert_no_trigger(db)
+
+
+async def test_stale_quote_defers_without_trigger(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """行情超过 120s：延后保持 ARMED，不得用旧价触发。"""
+    from datetime import timedelta
+
+    monkeypatch.setattr(po_service, "database", db)
+    owner_id, account_id = await _seed(db)
+    session = _session_for(owner_id, account_id)
+    gateway = TradeGateway([], dry_run=True)
+    recorder = _RecordingLogger()
+    gateway.logger = recorder  # type: ignore[assignment]
+    executor = session.executor
+    stale_ts = (datetime.now() - timedelta(seconds=200)).isoformat()
+    monkeypatch.setattr(
+        gateway,
+        "_quote_payload",
+        lambda _symbol: {
+            "ts": stale_ts,
+            "last": "2990",
+            "contract": "SHFE.rb2701",
+        },
+    )
+    try:
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()
+    assert executor.commands == []
+    await _assert_no_trigger(db)
+    warnings = [text for level, text in recorder.records if level >= 30]
+    assert any("过期" in text for text in warnings), warnings
+
+
+async def test_contract_matched_quote_triggers(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """payload contract 带交易所前缀时归一化匹配，正常触发。"""
+    monkeypatch.setattr(po_service, "database", db)
+    owner_id, account_id = await _seed(db)
+    session = _session_for(owner_id, account_id)
+    gateway = TradeGateway([], dry_run=True)
+    executor = session.executor
+    monkeypatch.setattr(
+        gateway,
+        "_quote_payload",
+        lambda _symbol: {
+            "ts": datetime.now().isoformat(),
+            "last": "2990",
+            "contract": "SHFE.rb2701",
+        },
+    )
+    try:
+        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()
+    assert len(executor.commands) == 1

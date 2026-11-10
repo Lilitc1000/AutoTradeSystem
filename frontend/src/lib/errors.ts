@@ -75,6 +75,25 @@ function _extractDetail(detailRaw: string): { message: string; code: string | nu
   return { message: text, code: null };
 }
 
+/** 新版结构化错误码 → 下一步建议（保护单 C07–C09 等）。
+ *  文案回答“下一步怎么办”，code 比中文关键词更稳定。 */
+const CODE_HINTS: Record<string, string> = {
+  NO_POSITION: "请确认该账号该合约存在对应方向持仓后再试",
+  POSITION_UNAVAILABLE: "请等待柜台对账恢复后重试",
+  POSITION_AVG_UNAVAILABLE: "请等待持仓投影同步后重试",
+  INSTRUMENT_UNKNOWN: "该品种缺少合约元数据，请联系管理员",
+  PRICE_NOT_ALIGNED_TICK: "请按最小变动价位（tick）填写触发价",
+  TRIGGER_PRICE_OUT_OF_RANGE: "请按持仓均价调整触发价：多头止损需低于均价、止盈需高于均价",
+  TRAILING_DEPRECATED: "移动止损已下线，请改为手动更新止损价",
+  TRAILING_LEGACY_READONLY: "该保护单使用已下线的移动止损，只能查看或撤销",
+  PROTECTIVE_NOT_ARMED: "仅“保护中”的保护单可修改，请刷新确认状态",
+  OCO_NOT_EDITABLE: "OCO 组内已有触发或撤销的腿，请刷新后确认",
+  OCO_NOT_FOUND: "OCO 组不存在或已被撤销，请刷新列表",
+  OCO_NO_CHANGE: "请先修改价格再提交",
+  OCO_PRICE_INVALID: "请填写有效的触发价",
+  OCO_LEG_MISSING: "OCO 组缺少该类型的腿，请刷新后确认",
+};
+
 function _businessHint(message: string): string | null {
   if (/可平量不足|可平数量不足|可用持仓不足|平仓数量/.test(message)) {
     return "请刷新持仓，按柜台可平数量调整后重试";
@@ -141,9 +160,12 @@ export function parseError(error: unknown, fallback = "操作失败，请重试"
     const title = message && CJK_RE.test(message) ? _clip(message) : fallbackInfo.title;
     const isLoginPath = /\/login$|\/bootstrap$/.test(path);
     // 登录 401 的下一步固定为“检查用户名和密码”，不被通用“密码”关键词覆盖。
-    const hint = isLoginPath && status === 401
-      ? fallbackInfo.hint
-      : _businessHint(message || title) ?? fallbackInfo.hint;
+    const hint =
+      isLoginPath && status === 401
+        ? fallbackInfo.hint
+        : (detail.code ? CODE_HINTS[detail.code] : undefined) ??
+          _businessHint(message || title) ??
+          fallbackInfo.hint;
     return { title, hint, raw, status, code: detail.code };
   }
 

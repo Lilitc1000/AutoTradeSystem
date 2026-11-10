@@ -16,9 +16,17 @@ export function pendingSignalLabel(status: string): string {
   return status === "PENDING" ? PENDING_SIGNAL_TEXT : status;
 }
 
-/** 回测任务状态。 */
+/** 回测任务状态（PENDING 与策略信号区分；S-09 列表一律中文）。 */
+const BACKTEST_STATUS_TEXT: Record<string, string> = {
+  PENDING: BACKTEST_PENDING_TEXT,
+  RUNNING: "运行中",
+  SUCCEEDED: "已完成",
+  FAILED: "失败",
+  CANCELLED: "已取消",
+};
+
 export function backtestStatusLabel(status: string): string {
-  return status === "PENDING" ? BACKTEST_PENDING_TEXT : status;
+  return BACKTEST_STATUS_TEXT[status] ?? status;
 }
 
 /** 日志/错误等自由文本里的 PENDING 英文 token → 用户文案。 */
