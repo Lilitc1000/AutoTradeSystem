@@ -306,13 +306,13 @@
 {
   "risk": {
     "max_symbol_margin_pct": "0.30",
-    "max_total_margin_pct": "0.80"
+    "max_total_margin_pct": "0.90"
   }
 }
 ```
 
 - 键缺失 = 使用默认值；键值为 `null` = **显式关闭**该上限；键值为十进制字符串 = 启用。
-- 默认值：`max_symbol_margin_pct="0.30"`、`max_total_margin_pct="0.80"`。依据：与现有 `PortfolioConstraints` 的单品种/总分配量级一致（0.20/0.80），但 R-10 是保证金占用而非名义敞口，故单品种放宽到 30%；用户可按策略覆盖。
+- 默认值：`max_symbol_margin_pct="0.30"`、`max_total_margin_pct="0.90"`。依据：与现有 `PortfolioConstraints` 的单品种/总分配量级一致（0.20/0.80），但 R-10 是保证金占用而非名义敞口，故单品种放宽到 30%；总持仓按用户 2026-11-11 决策提高到 90%。策略版本可覆盖两个参数；手工单不适用 R-10。
 - 校验：`Decimal`，范围 `(0, 1]`，最多 6 位小数；`"0"`、负数、`>1`、非数字、未知键 → 422 `RISK_CONFIG_INVALID`，版本不落库。
 - `params_schema.risk` 由后端**保留并覆盖**为只读 schema（不由策略代码定义）；覆盖时写审计 `strategy.risk_schema_reserved`，不静默篡改用户代码。
 - 保存入口：现有 `POST /api/strategies/{id}/versions` 的 `params` 内携带 `risk`；不新增顶层字段，避免两套配置。
@@ -321,7 +321,7 @@
 
 1. 实例创建时绑定 `strategy_version_pk`（现有语义）；启动 `start_instance` 在同一事务读取该版本 `params.risk`，校验后写入 `strategy_instances.risk_limits`（新增列，JSONB）：
    ```json
-   {"max_symbol_margin_pct":"0.30","max_total_margin_pct":"0.80","source_version":3,"defaults_applied":false,"frozen_at":"2026-11-09T10:00:00+08:00"}
+   {"max_symbol_margin_pct":"0.30","max_total_margin_pct":"0.90","source_version":3,"defaults_applied":false,"frozen_at":"2026-11-09T10:00:00+08:00"}
    ```
 2. 配置非法/读取失败 → 启动失败（422 `RISK_CONFIG_INVALID`），实例保持 `STOPPED`，不进入 `STARTING`。
 3. `STARTING/RECOVERING/RUNNING` 的重复 start 幂等，不重写 `risk_limits`。
@@ -435,7 +435,7 @@ total_ratio_after = total_margin_after / capital_slice
 11. **INV-R10-11 拒绝不占幂等键**：R-10 在 `reserve` 之前；被拒指令可安全重试。
 12. **INV-R10-12 拒绝必可追溯**：每次拒绝同时写 `risk_events` 与 `audit_log`，含完整计算输入。
 13. **INV-R10-13 配置合法才可运行**：非法配置 422，版本不落库、实例不启动。
-14. **INV-R10-14 默认与关闭可区分**：键缺失=默认（30%/80%），键为 null=关闭，0 非法。
+14. **INV-R10-14 默认与关闭可区分**：键缺失=默认（30%/90%），键为 null=关闭，0 非法。
 15. **INV-R10-15 不跨实例串算**：按 `instance_id` + 账号归因；A 实例超限不影响 B 实例。
 16. **INV-R10-16 行情合约一致**：市价估值必须确认快照合约与委托合约一致或委托合约为注册主力；否则拒绝。
 
@@ -458,11 +458,11 @@ total_ratio_after = total_margin_after / capital_slice
 |---|---|---|---|
 | R10-A1 | 恰好等于单品种上限 | 构造 `capital_slice=1,000,000`、单品种占用恰好 300,000、上限 0.30，下开仓单 | 委托进入出口并生成订单（不被 R-10 拒） |
 | R10-A2 | 超 1 个最小单位拒绝 | 同上，占用 300,000.01（ratio=0.30000001）；断言 `trade.order.status=ERROR` 且 `error_code=R10_SYMBOL_MARGIN` | 拒绝、无 CTP 报单、审计存在 |
-| R10-A3 | 多品种合计超总上限 | 两品种各 25%，第三单使 total=80.000001% | `R10_TOTAL_MARGIN` 拒绝 |
+| R10-A3 | 多品种合计超总上限 | 两品种各 30%，第三单使 total=90.000001% | `R10_TOTAL_MARGIN` 拒绝 |
 | R10-A4 | 无行情 fail-closed | 市价开仓单、删除 `md:last:{symbol}` | `R10_DATA_UNAVAILABLE` 拒绝 + `risk_events` |
 | R10-A5 | 行情过期 fail-closed | `md:last.ts` 早于 120s | 同上 |
 | R10-A6 | 保证金率/乘数缺失 | 构造无元数据 symbol（或 mock `get_instrument` 抛 KeyError） | `R10_DATA_UNAVAILABLE` 拒绝 |
-| R10-A7 | 未超限不误拒 | total=79.999999% | 放行 |
+| R10-A7 | 未超限不误拒 | total=89.999999% | 放行 |
 | R10-A8 | 平仓豁免 | 占用 95% 时下 CLOSE/CLOSE_TODAY | 不被 R-10 拒（可进入既有平仓校验） |
 | R10-A9 | 手工/策略边界 | 同一账号占用 90%：手工 OPEN 放行；策略实例 OPEN 被拒 | 手工不被 R-10 误拒；策略被拒；二者共用出口代码 |
 | R10-A10 | 拒绝不占幂等键 | 被拒后用同一 `signal_id` 重试（先降低占用） | 第二次可正常执行，无 `DUPLICATE_ORDER` |
@@ -471,14 +471,14 @@ total_ratio_after = total_margin_after / capital_slice
 | R10-A13 | 审计完整性 | 触发 A2 后查库 | `risk_events(rule=R10_SYMBOL_MARGIN)` 与 `audit_log(action=strategy.order.risk_rejected)` 均存在，detail 含 ratio/limit/分子/分母 |
 | R10-A14 | 多实例隔离 | A 实例超限、B 实例未超限，同账号 | B 正常下单；A 拒绝 |
 | R10-A15 | status 字段 | 触发 A2/A3/A4 | `trade.order.status` 含 `status=ERROR,error_code,risk_rule,risk_detail,msg` |
-| R10-A16 | 默认值生效 | 旧版本无 `params.risk` 启动实例 | `risk_limits` 为 0.30/0.80 且生效 |
+| R10-A16 | 默认值生效 | 旧版本无 `params.risk` 启动实例 | `risk_limits` 为 0.30/0.90 且生效 |
 
 **执行入口**：后端定向 pytest（新增 `tests/test_risk_margin_guard.py` 等，加入 `scripts/agent/regression-r1a.txt`）→ `bash scripts/agent/test.sh r1a`；批次门禁 `bash scripts/agent/test.sh r0`；S-08 E2E 用 `bash scripts/test/run_e2e.sh npx playwright test tests/e2e/strategies.spec.ts`（新增 spec 由 test 建）；DB 证据用 `SELECT rule,severity,detail FROM risk_events WHERE rule LIKE 'R10_%' ORDER BY id DESC LIMIT 5;` 与 `SELECT action,detail FROM audit_log WHERE action='strategy.order.risk_rejected' ORDER BY id DESC LIMIT 5;`。
 
 #### 8.2.11 风险与缓解
 
 - **保证金率为近似值**：`instrument_registry` 的 `margin_rate` 是估算（§8.5 #6），可能偏松/偏紧。缓解：审计与 UI 标注“估算”；上限可配置；后续接入柜台真实保证金率时只替换数据源，不改裁决逻辑。
-- **默认启用可能拒绝旧策略**：旧版本无配置时按 30%/80% 生效。缓解：发布说明；需要兼容可显式设 `null`；不允许“无配置即放行”（违反 fail-closed）。
+- **默认启用可能拒绝旧策略**：旧版本无配置时按 30%/90% 生效。缓解：发布说明；需要兼容可显式设 `null`；不允许“无配置即放行”（违反 fail-closed）。
 - **市价单依赖行情**：无行情即拒绝，可能影响开盘瞬时下单。缓解：与保护单同口径（120s）；错误文案提示等待行情恢复；这是设计接受的保守取舍。
 
 ### 8.3 批次落地
@@ -550,7 +550,7 @@ total_ratio_after = total_margin_after / capital_slice
 
 | 编号 | 待决事项 | 默认执行 | 若用户否决的最小变更 |
 |---|---|---|---|
-| Q-B1-1 | R-10 默认阈值 30%/80% 是否符合预期 | 按默认交付；可在策略版本覆盖；`null` 关闭 | 只改默认常量/文档，不改裁决逻辑（≤0.5 天） |
+| Q-B1-1 | R-10 默认阈值 30%/90% 是否符合预期 | 用户 2026-11-11 确认 30%/90%；策略版本可覆盖两个参数；手工单不限制 | 只改默认常量/文档，不改裁决逻辑（≤0.5 天） |
 | Q-B1-2 | 是否也要“账号级”保证金上限（覆盖手工单+多策略合计） | 本轮不做；R-10 仅策略实例 | **另立批次/设计**：新增账号风控配置、分母=账号权益、手工单守卫；预估 +1–2 天，需新 migration 与高风险 reviewer；不塞进 C2 |
 
 ### 8.5 事实校正表
@@ -590,7 +590,7 @@ total_ratio_after = total_margin_after / capital_slice
 
 #### 8.6.2 仍需用户决策
 
-- Q-B1-1 默认阈值 30%/80%（可改，不阻塞）。
+- Q-B1-1 默认阈值 30%/90%（用户 2026-11-11 已确认；策略可改，手工不限制）。
 - Q-B1-2 是否新增“账号级”保证金上限覆盖手工单（默认不做；若做另立批次）。
 - 除上述两项外，**B1 无阻塞项**；可直接进入 A 批次。
 
@@ -642,8 +642,8 @@ total_ratio_after = total_margin_after / capital_slice
 
 ## 10. B/C1 执行与直接真实验收（2026-11-11）
 
-- **代码状态**：B/C1 已提交 `c374bdd`；trade_diff 修复（资金快照 TradingDay 对账口径）与本文档同批 amend。
-- **门禁**：B/C1 后端 reviewer、UI、test、最终 R0 1483 通过。
+- **代码状态**：B/C1 最终已提交 `7210f1d`（`f5f4d36`/`c374bdd` 为过程提交，不作最终 hash）；trade_diff 修复随批次提交。
+- **门禁**：B/C1 后端 reviewer、UI、test、最终 **R0 1489 passed**。
 - **B-002**：331 rb2701 LONG 1 手实际开仓 FILLED（均价 3043），系统平仓 FILLED（均价 3042），最终 0 仓/0 活动单。
 - **B-006 CFFEX/INE**：331 IF2612 开仓 FILLED（4037.2）/平仓 FILLED（4038）；sc2612 INE 开仓 FILLED（606）/平仓 FILLED（605.5）；最终 0 仓。
 - **S-05/S-06 保护单**：331 rb2701 LONG 1 手均价 3046；STOP_LOSS 3044 **真实触发 FILLED**，TAKE_PROFIT 3048 **OCO 自动 CANCELLED**；保护单自动平仓订单 FILLED；单腿 PATCH 与 OCO 整组 PATCH 均 200 并读回；最终 0 仓/0 保护单。
@@ -653,3 +653,12 @@ total_ratio_after = total_margin_after / capital_slice
 - **E2E 命名**：已去掉任务号前缀，改为场景名。
 - **历史 A1 设计页**：引用迁移后删除，git 历史保留。
 - **证据**：`backend/data/acceptance/20261111/protective-trigger-direct/`、`b-c1-gate/`、`b-c1-final-r0/`、`w12-b-backend/`、`w12-c1-backend/`、`w12-c1-frontend/`、`w12-b-frontend/`。
+
+## 11. C2 执行记录（2026-11-11）
+
+- **状态**：**DONE**——功能/UI/test PASS，代码已提交 `e0cf3d1`；D 批未开始。
+- **R-10**：默认单品种保证金占比 **30%**、总持仓占比 **90%**；策略版本可覆盖两个参数；手工单不受 R-10 限制；设计页已按此修改（§8.2 默认值已正确，保持不变）。
+- **门禁**：backend 定向 **85 passed**；r1a **495** / r1b **392**；正式 E2E `strategies.spec.ts + strategies-risk.spec.ts` **8 passed**；新增 `frontend/tests/e2e/strategies-risk.spec.ts`（4 用例）。
+- **UI 复签**：5 个 P1 闭环 PASS；P2 D1/D2/D3（STOPPED toast/说明、USER 类型英文）仅记录、不阻塞，已入 `backlog.md` UI 债。
+- **S-08/R-01/R-09/R-10**：实现与验收 PASS，已提交 `e0cf3d1`，状态 DONE；D 批复验。
+- **D 批**：未开始；内容为全量门禁 + 12 场景复验。
