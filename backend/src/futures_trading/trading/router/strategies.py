@@ -1,6 +1,7 @@
-"""策略库/版本/实例 API（M4-B 基础）。
+"""策略库/版本/实例 API（M4-B 基础 + W12-C2 C10–C15）。
 
 代码只做语法/导入白名单校验；真正执行在 strategy supervisor/runner。
+R-10 风控配置随版本 ``params.risk`` 保存，路由只做入参/错误状态码映射。
 """
 
 from __future__ import annotations
@@ -9,21 +10,30 @@ from decimal import Decimal
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from ...common.errors import ValidationError
 from ...strategy_sdk import code_hash, validate_strategy_code
+from ..application.margin_risk import RiskConfigError
 from ..application.strategy_service import (
+    StrategyContractError,
     add_version,
     create_instance,
     create_strategy,
+    delete_strategy,
+    delete_version,
     get_strategy,
     list_instances,
     list_logs,
     list_strategies,
+    owner_exists,
     record_audit,
     start_instance,
+    start_strategy_instances,
     stop_instance,
+    stop_strategy_instances,
+    switch_current_version,
 )
 from .auth import CurrentUser
 
@@ -45,6 +55,10 @@ class VersionCreate(BaseModel):
     changelog: str = ""
 
 
+class VersionSwitch(BaseModel):
+    version: int = Field(ge=1)
+
+
 class CodeValidate(BaseModel):
     code: str = Field(min_length=1)
 
@@ -56,6 +70,29 @@ class InstanceCreate(BaseModel):
     capital_slice: Decimal = Decimal("1000000")
 
 
+def _admin(user: object) -> bool:
+    return str(getattr(user, "role", "")) == "admin"
+
+
+def _error(
+    status_code: int, code: str, message: str, **context: object
+) -> HTTPException:
+    """新增端点统一错误体（§8.1.1）：detail={code,message,context}。"""
+    return HTTPException(
+        status_code=status_code,
+        detail={"code": code, "message": message, "context": dict(context)},
+    )
+
+
+def _contract_error(exc: StrategyContractError) -> HTTPException:
+    return _error(exc.status_code, exc.code, exc.message, **exc.context)
+
+
+def _not_found() -> HTTPException:
+    """不存在与越权统一 404（不泄露资源存在性）。"""
+    return _error(404, "STRATEGY_NOT_FOUND", "策略不存在或无权访问")
+
+
 @router.post("/validate")
 async def validate_code(payload: CodeValidate) -> dict[str, Any]:
     try:
@@ -63,10 +100,6 @@ async def validate_code(payload: CodeValidate) -> dict[str, Any]:
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"ok": True, "code_hash": code_hash(payload.code)}
-
-
-def _admin(user: object) -> bool:
-    return str(getattr(user, "role", "")) == "admin"
 
 
 @router.post("")
@@ -80,18 +113,41 @@ async def create(payload: StrategyCreate, user: CurrentUser) -> dict[str, Any]:
             params=payload.params,
             owner_id=user.id,
             is_admin=_admin(user),
+            actor_name=user.username,
         )
+    except RiskConfigError as exc:
+        raise _error(422, exc.code, exc.message, **exc.context) from exc
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    await record_audit("strategy.create", user.username, {"strategy_id": result["strategy_id"]})
+    await record_audit(
+        "strategy.create", user.username, {"strategy_id": result["strategy_id"]}
+    )
     return result
 
 
 @router.get("")
-async def list_all(user: CurrentUser) -> dict[str, Any]:
-    return {
-        "strategies": await list_strategies(owner_id=user.id, is_admin=_admin(user))
-    }
+async def list_all(
+    user: CurrentUser,
+    scope: str = "mine",
+    owner_id: int | None = None,
+) -> dict[str, Any]:
+    """C10：普通用户强制 mine；admin 默认 mine，``scope=all`` 或 ``owner_id`` 才扩展。"""
+    if scope not in ("mine", "all"):
+        raise _error(422, "INVALID_SCOPE", "scope 只能是 mine 或 all")
+    is_admin = _admin(user)
+    if scope == "all" and not is_admin:
+        raise _error(403, "SCOPE_FORBIDDEN", "只有管理员可以查看全部策略")
+    if not is_admin:
+        return {
+            "strategies": await list_strategies(owner_id=user.id)
+        }
+    if owner_id is not None:
+        if not await owner_exists(owner_id):
+            raise _error(404, "OWNER_NOT_FOUND", "指定用户不存在")
+        return {"strategies": await list_strategies(owner_id=owner_id)}
+    if scope == "all":
+        return {"strategies": await list_strategies(all_owners=True)}
+    return {"strategies": await list_strategies(owner_id=user.id)}
 
 
 @router.get("/instances")
@@ -110,6 +166,8 @@ async def start(instance_id: str, user: CurrentUser) -> dict[str, Any]:
             actor_name=user.username,
             is_admin=_admin(user),
         )
+    except StrategyContractError as exc:
+        raise _contract_error(exc) from exc
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -148,7 +206,7 @@ async def detail(strategy_id: str, user: CurrentUser) -> dict[str, Any]:
             strategy_id, owner_id=user.id, is_admin=_admin(user)
         )
     except ValidationError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise _not_found() from exc
 
 
 @router.post("/{strategy_id}/versions")
@@ -164,13 +222,122 @@ async def new_version(
             changelog=payload.changelog,
             owner_id=user.id,
             is_admin=_admin(user),
+            actor_name=user.username,
         )
+    except RiskConfigError as exc:
+        raise _error(422, exc.code, exc.message, **exc.context) from exc
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     await record_audit(
-        "strategy.version", user.username, {"strategy_id": strategy_id, "version": len(result["versions"])}
+        "strategy.version",
+        user.username,
+        {"strategy_id": strategy_id, "version": len(result["versions"])},
     )
     return result
+
+
+@router.put("/{strategy_id}/current-version")
+async def switch_version(
+    strategy_id: str, payload: VersionSwitch, user: CurrentUser
+) -> dict[str, Any]:
+    """C12：切换默认版本指针（运行中实例需先停止）。"""
+    try:
+        return await switch_current_version(
+            strategy_id,
+            version=payload.version,
+            owner_id=user.id,
+            is_admin=_admin(user),
+            actor_name=user.username,
+        )
+    except StrategyContractError as exc:
+        raise _contract_error(exc) from exc
+    except ValidationError as exc:
+        raise _not_found() from exc
+
+
+@router.delete("/{strategy_id}/versions/{version}")
+async def remove_version(
+    strategy_id: str, version: int, user: CurrentUser
+) -> dict[str, Any]:
+    """C13：删除未被实例/回测引用的版本。"""
+    try:
+        return await delete_version(
+            strategy_id,
+            version=version,
+            owner_id=user.id,
+            is_admin=_admin(user),
+            actor_name=user.username,
+        )
+    except StrategyContractError as exc:
+        raise _contract_error(exc) from exc
+    except ValidationError as exc:
+        raise _not_found() from exc
+
+
+@router.delete("/{strategy_id}")
+async def remove_strategy(strategy_id: str, user: CurrentUser) -> dict[str, Any]:
+    """C14：显式检查实例/回测引用后删除策略。"""
+    try:
+        return await delete_strategy(
+            strategy_id,
+            owner_id=user.id,
+            is_admin=_admin(user),
+            actor_name=user.username,
+        )
+    except StrategyContractError as exc:
+        raise _contract_error(exc) from exc
+    except ValidationError as exc:
+        raise _not_found() from exc
+
+
+async def _bulk_result(
+    strategy_id: str,
+    user: CurrentUser,
+    *,
+    start: bool,
+) -> Any:
+    runner = start_strategy_instances if start else stop_strategy_instances
+    try:
+        result = await runner(
+            strategy_id,
+            actor_id=user.id,
+            actor_name=user.username,
+            is_admin=_admin(user),
+        )
+    except StrategyContractError as exc:
+        raise _contract_error(exc) from exc
+    except ValidationError as exc:
+        raise _not_found() from exc
+    if not result["results"]:
+        raise _error(
+            409,
+            "ALL_INSTANCES_FAILED",
+            "全部实例操作失败",
+            results=result["results"],
+            failed=result["failed"],
+        )
+    if result["failed"]:
+        return JSONResponse(
+            status_code=207,
+            content={
+                "ok": False,
+                "results": result["results"],
+                "failed": result["failed"],
+            },
+        )
+    return {"results": result["results"]}
+
+
+@router.post("/{strategy_id}/start")
+async def start_all(strategy_id: str, user: CurrentUser) -> Any:
+    """C15：批量启动该策略全部实例（部分失败 207）。"""
+    return await _bulk_result(strategy_id, user, start=True)
+
+
+@router.post("/{strategy_id}/stop")
+async def stop_all(strategy_id: str, user: CurrentUser) -> Any:
+    """C15：批量停止该策略全部实例（部分失败 207）。"""
+    return await _bulk_result(strategy_id, user, start=False)
 
 
 @router.post("/{strategy_id}/instances")

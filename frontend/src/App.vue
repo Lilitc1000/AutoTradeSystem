@@ -45,6 +45,7 @@ const TITLES: Record<string, string> = {
   market: "行情中心",
   symbol: "行情详情",
   strategies: "策略库",
+  "strategy-detail": "策略详情",
   "protective-orders": "保护单",
   backtest: "回测",
   settlements: "结算",

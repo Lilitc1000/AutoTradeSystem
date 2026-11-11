@@ -1,13 +1,35 @@
-/** 策略库 API：策略/版本/实例/日志。cookie 会话同源携带。 */
+/** 策略库 API：策略/版本/实例/日志（W12-C2 C10–C15）。
+ *
+ *  契约真相源：`GET /api/strategies` 系列（`docs/features/wave-12-scene.md §8.1.7`）。
+ *  - 列表 `GET /api/strategies?scope=mine|all&owner_id=`；admin 默认 mine。
+ *  - 错误体为 `{detail:{code,message,context}}`：保留 code 供页面做中文映射，
+ *    不把 API 原文直接展示给用户。
+ */
+
+export interface InstanceSummary {
+  total: number;
+  running: number;
+  mixed: boolean;
+  status: "running" | "stopped" | "mixed";
+}
 
 export interface StrategyBrief {
   id: number;
   strategy_id: string;
+  /** C10/C11：归属用户；username 由后端补充用于展示，不直接显示数字 ID。 */
+  owner_id?: number | null;
+  owner_username?: string | null;
   name: string;
   type: string;
   universe: string[];
   status: string;
   created_at: string;
+  /** C10：当前默认版本指针；无版本时为 null。 */
+  current_version?: number | null;
+  /** C10：该策略全部实例的聚合状态。 */
+  instance_summary?: InstanceSummary;
+  /** C10：以最新版本创建时间派生。 */
+  updated_at?: string;
 }
 
 export interface StrategyVersion {
@@ -20,10 +42,22 @@ export interface StrategyVersion {
   created_at: string;
 }
 
+/** §8.2.2：生效上限；null = 显式关闭该维度。 */
+export interface RiskLimits {
+  max_symbol_margin_pct: string | null;
+  max_total_margin_pct: string | null;
+}
+
 export interface StrategyDetail extends StrategyBrief {
   code: string;
   params_schema: Record<string, unknown>;
   versions: StrategyVersion[];
+  /** C11：顶层 code/params_schema 与 current_version 对应。 */
+  current_version?: number | null;
+  risk_limits?: RiskLimits;
+  risk_source?: "version" | "default";
+  /** C11：任一实例 STARTING/RECOVERING/RUNNING 时为 false（风控只读）。 */
+  risk_editable?: boolean;
 }
 
 export interface StrategyInstance {
@@ -42,6 +76,8 @@ export interface StrategyInstance {
   slice_peak: string;
   daily_pnl: string;
   state: Record<string, unknown>;
+  /** §8.2.7：实例启动时冻结的 R-10 配置（只读；null = 从未启动）。 */
+  risk_limits?: Record<string, unknown> | null;
   last_bar_ts: string | null;
   last_heartbeat_at: string | null;
   last_error: string | null;
@@ -76,6 +112,91 @@ export interface StrategyInstancePayload {
   capital_slice: string;
 }
 
+export interface StrategyListOptions {
+  /** 普通用户只能 mine；admin 默认 mine，`all` 才全量。 */
+  scope?: "mine" | "all";
+  /** admin 指定用户；普通用户传了也会被后端忽略。 */
+  owner_id?: number | null;
+}
+
+/** C15：批量启停结果；部分失败为 207 `{ok:false, results, failed}`。 */
+export interface StrategyBulkFailure {
+  instance_id: string;
+  code: string;
+  message: string;
+}
+
+export interface StrategyBulkResult {
+  ok?: boolean;
+  results: { instance_id: string; status: string }[];
+  failed?: StrategyBulkFailure[];
+}
+
+/** C10–C15 结构化错误：code 用于页面中文映射，message 为后端中文业务提示。 */
+export class StrategyApiError extends Error {
+  readonly status: number;
+  readonly code: string | null;
+  readonly context: Record<string, unknown> | null;
+
+  constructor(
+    message: string,
+    status: number,
+    code: string | null = null,
+    context: Record<string, unknown> | null = null,
+  ) {
+    super(message);
+    this.name = "StrategyApiError";
+    this.status = status;
+    this.code = code;
+    this.context = context;
+  }
+}
+
+function _errorMessage(text: string, status: number, path: string): {
+  message: string;
+  code: string | null;
+  context: Record<string, unknown> | null;
+} {
+  const fallback = `API ${path} -> ${status}: ${text.slice(0, 300)}`;
+  try {
+    const body = JSON.parse(text) as { detail?: unknown };
+    const detail = body.detail;
+    if (typeof detail === "string") {
+      return { message: detail, code: null, context: null };
+    }
+    if (detail && typeof detail === "object" && !Array.isArray(detail)) {
+      const structured = detail as {
+        code?: unknown;
+        message?: unknown;
+        context?: unknown;
+      };
+      return {
+        message:
+          typeof structured.message === "string" ? structured.message : fallback,
+        code: typeof structured.code === "string" ? structured.code : null,
+        context:
+          structured.context && typeof structured.context === "object"
+            ? (structured.context as Record<string, unknown>)
+            : null,
+      };
+    }
+    if (Array.isArray(detail)) {
+      // FastAPI 422 字段错误：保留 msg，交页面翻译。
+      const parts = detail
+        .map((item) =>
+          item && typeof item === "object" && typeof (item as { msg?: unknown }).msg === "string"
+            ? ((item as { msg: string }).msg)
+            : null,
+        )
+        .filter((item): item is string => item !== null);
+      return { message: parts.join("；") || fallback, code: null, context: null };
+    }
+  } catch {
+    // 非 JSON：保留原文
+  }
+  return { message: fallback, code: null, context: null };
+}
+
 async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
   const resp = await fetch(`/api/strategies${path}`, {
     method,
@@ -85,20 +206,31 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
   });
   if (!resp.ok) {
     const text = await resp.text();
-    let message = `API ${path} -> ${resp.status}: ${text.slice(0, 300)}`;
-    try {
-      const data = JSON.parse(text) as { detail?: unknown };
-      if (typeof data.detail === "string") message = data.detail;
-    } catch {
-      // 保留原文
-    }
-    throw new Error(message);
+    const parsed = _errorMessage(text, resp.status, path);
+    throw new StrategyApiError(
+      parsed.message,
+      resp.status,
+      parsed.code,
+      parsed.context,
+    );
   }
   return (await resp.json()) as T;
 }
 
+function _listQuery(options?: StrategyListOptions): string {
+  if (!options) return "";
+  const params = new URLSearchParams();
+  if (options.scope) params.set("scope", options.scope);
+  if (options.owner_id !== undefined && options.owner_id !== null) {
+    params.set("owner_id", String(options.owner_id));
+  }
+  const query = params.toString();
+  return query ? `?${query}` : "";
+}
+
 export const strategiesApi = {
-  list: () => req<{ strategies: StrategyBrief[] }>("GET", ""),
+  list: (options?: StrategyListOptions) =>
+    req<{ strategies: StrategyBrief[] }>("GET", _listQuery(options)),
   get: (strategyId: string) => req<StrategyDetail>("GET", `/${encodeURIComponent(strategyId)}`),
   create: (payload: StrategyCreatePayload) => req<StrategyDetail>("POST", "", payload),
   addVersion: (strategyId: string, payload: StrategyVersionPayload) =>
@@ -117,4 +249,23 @@ export const strategiesApi = {
       "GET",
       `/instances/${encodeURIComponent(instanceId)}/logs?limit=${limit}`,
     ),
+  /** C12：切换默认版本（运行中实例返回 409 INSTANCE_RUNNING）。 */
+  switchVersion: (strategyId: string, version: number) =>
+    req<StrategyDetail>("PUT", `/${encodeURIComponent(strategyId)}/current-version`, {
+      version,
+    }),
+  /** C13：删除版本（被实例/回测引用/当前版本/最后一版返回 409）。 */
+  deleteVersion: (strategyId: string, version: number) =>
+    req<{ ok: boolean }>(
+      "DELETE",
+      `/${encodeURIComponent(strategyId)}/versions/${version}`,
+    ),
+  /** C14：删除策略（有实例/回测记录返回 409）。 */
+  deleteStrategy: (strategyId: string) =>
+    req<{ ok: boolean }>("DELETE", `/${encodeURIComponent(strategyId)}`),
+  /** C15：批量启动/停止该策略全部实例；部分失败 207 `ok:false`。 */
+  startStrategy: (strategyId: string) =>
+    req<StrategyBulkResult>("POST", `/${encodeURIComponent(strategyId)}/start`),
+  stopStrategy: (strategyId: string) =>
+    req<StrategyBulkResult>("POST", `/${encodeURIComponent(strategyId)}/stop`),
 };

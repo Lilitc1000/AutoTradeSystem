@@ -1,11 +1,14 @@
 <script setup lang="ts">
-/** 策略库（M4-C1）：代码/版本、实例启停、运行日志。
+/** 策略库列表（S-08）：策略名、品种/周期摘要、运行状态、更新时间、启停、详情。
  *
- *  B-016：实例不再由用户选择 SIM/LIVE —— 启动时绑定 owner 当前激活交易账号，
- *  由账号环境决定仿真/实盘。无激活账号允许创建 STOPPED，仅启动被拒；
- *  实例展示“绑定账号 + 环境”或“未绑定”，历史 mode 一律忽略。
+ *  列表/详情分离：本页只负责列表 + 新建策略，详情在 `StrategyDetailView.vue`
+ *  （`/strategies/:strategyId`）。
+ *  - 运行状态来自 C10 `instance_summary`（本地实例聚合兜底）；
+ *  - admin 默认只看自己的策略，可切换“全部/指定用户”（C10 scope/owner_id）；
+ *  - 列表启停调用 C15 批量端点；无实例时禁用并提示。
  */
 import { computed, onMounted, onUnmounted, reactive, ref } from "vue";
+import { useRouter } from "vue-router";
 import {
   NAlert,
   NButton,
@@ -18,40 +21,180 @@ import {
   NSelect,
   NSpace,
   NSpin,
-  NTabPane,
-  NTabs,
   NTag,
   useMessage,
 } from "naive-ui";
 import {
   strategiesApi,
   type StrategyBrief,
-  type StrategyDetail,
   type StrategyInstance,
-  type StrategyLogItem,
+  type StrategyListOptions,
 } from "../api/strategies";
+import { usersApi, type UserView } from "../api/users";
 import { useAuthStore } from "../stores/auth";
 import { useTradeAccountsStore } from "../stores/tradeAccounts";
-import { boundAccountDisplay } from "../lib/strategyBinding";
-import { humanizePendingText } from "../lib/status_text";
 import { errorText } from "../lib/errors";
+import {
+  instancesOf,
+  runStateLabel,
+  runStateOf,
+  strategySummaryText,
+  type StrategyRunState,
+} from "../lib/strategy_display";
 
+const router = useRouter();
 const message = useMessage();
 const auth = useAuthStore();
 const tradeAccounts = useTradeAccountsStore();
+
 const loading = ref(false);
 const error = ref<string | null>(null);
 const list = ref<StrategyBrief[]>([]);
-const detail = ref<StrategyDetail | null>(null);
 const instances = ref<StrategyInstance[]>([]);
-const selectedId = ref<string | null>(null);
-const tab = ref<"code" | "instances">("code");
+const busyStrategy = ref<string | null>(null);
 
-const currentInstances = computed(() =>
-  detail.value
-    ? instances.value.filter((item) => item.strategy_pk === detail.value?.id)
-    : [],
+const isAdmin = computed(() => auth.user?.role === "admin");
+const hasActiveAccount = computed(() => tradeAccounts.activeId !== null);
+
+/* ---------------- 数据加载 ---------------- */
+
+const scope = ref<string>("mine");
+const ownerId = ref<number | null>(null);
+const adminUsers = ref<UserView[]>([]);
+
+const listOptions = computed<StrategyListOptions | undefined>(() => {
+  if (!isAdmin.value) return undefined;
+  if (scope.value === "all") return { scope: "all" };
+  if (scope.value === "owner" && ownerId.value !== null) {
+    return { owner_id: ownerId.value };
+  }
+  // 默认 mine：不传 query，保持普通用户与既有调用同路径。
+  return undefined;
+});
+
+const scopeOptions = [
+  { label: "我的", value: "mine" },
+  { label: "指定用户", value: "owner" },
+  { label: "全部", value: "all" },
+];
+
+const ownerOptions = computed(() =>
+  adminUsers.value.map((item) => ({ label: item.username, value: item.id })),
 );
+
+/** 与 BacktestView 对齐：用户名下拉，不手输数字 ID。 */
+async function loadAdminUsers() {
+  if (!isAdmin.value || adminUsers.value.length > 0) return;
+  try {
+    adminUsers.value = (await usersApi.list()).users;
+  } catch {
+    adminUsers.value = [];
+  }
+}
+
+async function onScopeChange(next: string | number | null) {
+  const value = String(next ?? "mine");
+  if (!["mine", "all", "owner"].includes(value)) return;
+  scope.value = value;
+  if (value === "owner") {
+    await loadAdminUsers();
+    if (ownerId.value === null) ownerId.value = adminUsers.value[0]?.id ?? null;
+  } else {
+    ownerId.value = null;
+  }
+  await refresh();
+}
+
+async function onOwnerChange(next: number | string | null) {
+  ownerId.value = typeof next === "number" ? next : next === null ? null : Number(next) || null;
+  await refresh();
+}
+
+async function refresh() {
+  loading.value = true;
+  error.value = null;
+  try {
+    const [nextList, nextInstances] = await Promise.all([
+      strategiesApi.list(listOptions.value),
+      strategiesApi.instances(),
+    ]);
+    list.value = nextList.strategies;
+    instances.value = nextInstances.instances;
+  } catch (e) {
+    error.value = errorText(e);
+  } finally {
+    loading.value = false;
+  }
+}
+
+/* ---------------- 行展示 ---------------- */
+
+function itemInstances(item: StrategyBrief): StrategyInstance[] {
+  return instancesOf(instances.value, item.id);
+}
+
+function itemSummary(item: StrategyBrief) {
+  return runStateOf(item.instance_summary, itemInstances(item));
+}
+
+function itemSummaryText(item: StrategyBrief): string {
+  return strategySummaryText(item.universe, itemInstances(item));
+}
+
+function runTagType(state: StrategyRunState): "success" | "warning" | "default" {
+  if (state === "running") return "success";
+  if (state === "mixed") return "warning";
+  return "default";
+}
+
+function fmtTime(value: string | null | undefined): string {
+  if (!value) return "-";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(
+    date.getMinutes(),
+  )}:${pad(date.getSeconds())}`;
+}
+
+function openDetail(item: StrategyBrief) {
+  void router.push(`/strategies/${encodeURIComponent(item.strategy_id)}`);
+}
+
+/* ---------------- 批量启停 ---------------- */
+
+async function toggleStrategy(item: StrategyBrief, action: "start" | "stop") {
+  if (busyStrategy.value) return;
+  if (action === "start" && !hasActiveAccount.value && !isAdmin.value) {
+    message.warning("请先创建并激活交易账号");
+    return;
+  }
+  busyStrategy.value = item.strategy_id;
+  error.value = null;
+  try {
+    const result =
+      action === "start"
+        ? await strategiesApi.startStrategy(item.strategy_id)
+        : await strategiesApi.stopStrategy(item.strategy_id);
+    const failed = result.failed ?? [];
+    if (failed.length) {
+      error.value = `部分实例操作失败：${failed
+        .map((failure) => `${failure.instance_id}（${failure.message || failure.code}）`)
+        .join("；")}`;
+    } else {
+      message.success(
+        action === "start" ? "已提交启动该策略全部实例" : "已停止该策略全部实例",
+      );
+    }
+    await refresh();
+  } catch (e) {
+    error.value = errorText(e);
+  } finally {
+    busyStrategy.value = null;
+  }
+}
+
+/* ---------------- 新建策略 ---------------- */
 
 const DEFAULT_CODE = [
   "from futures_trading.strategy_sdk import Strategy, Context, Bar",
@@ -66,47 +209,9 @@ const DEFAULT_CODE = [
   '            ctx.buy("rb", reason="demo")',
 ].join("\n");
 
-/* ---------------- 列表/详情 ---------------- */
-
-async function refreshList() {
-  loading.value = true;
-  error.value = null;
-  try {
-    list.value = (await strategiesApi.list()).strategies;
-    if (!selectedId.value && list.value.length) {
-      await selectStrategy(list.value[0].strategy_id);
-    } else if (selectedId.value && !list.value.some((item) => item.strategy_id === selectedId.value)) {
-      selectedId.value = null;
-      detail.value = null;
-    }
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
-  } finally {
-    loading.value = false;
-  }
-}
-
-async function refreshInstances() {
-  try {
-    instances.value = (await strategiesApi.instances()).instances;
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
-  }
-}
-
-async function selectStrategy(strategyId: string) {
-  selectedId.value = strategyId;
-  error.value = null;
-  try {
-    detail.value = await strategiesApi.get(strategyId);
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
-  }
-}
-
-/* ---------------- 新建策略 ---------------- */
-
 const createOpen = ref(false);
+const createBusy = ref(false);
+const createError = ref<string | null>(null);
 const createForm = reactive({
   name: "",
   universe: "rb",
@@ -121,7 +226,7 @@ function openCreate() {
   createForm.schema = "{}";
   createForm.params = "{}";
   createForm.code = DEFAULT_CODE;
-  error.value = null;
+  createError.value = null;
   createOpen.value = true;
 }
 
@@ -139,7 +244,8 @@ function parseJson(text: string, label: string): Record<string, unknown> {
 }
 
 async function submitCreate() {
-  error.value = null;
+  if (createBusy.value) return;
+  createError.value = null;
   try {
     if (!createForm.name.trim()) throw new Error("请填写策略名称");
     if (!createForm.code.trim()) throw new Error("策略代码不能为空");
@@ -147,6 +253,7 @@ async function submitCreate() {
       .split(/[,，\s]+/)
       .map((item) => item.trim())
       .filter(Boolean);
+    createBusy.value = true;
     const created = await strategiesApi.create({
       name: createForm.name.trim(),
       code: createForm.code,
@@ -156,212 +263,30 @@ async function submitCreate() {
     });
     createOpen.value = false;
     message.success("策略已创建，版本 1 已冻结");
-    await refreshList();
-    await selectStrategy(created.strategy_id);
+    await router.push(`/strategies/${encodeURIComponent(created.strategy_id)}`);
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
-  }
-}
-
-/* ---------------- 新版本 ---------------- */
-
-const versionOpen = ref(false);
-const versionForm = reactive({
-  schema: "{}",
-  params: "{}",
-  changelog: "",
-  code: "",
-});
-
-function openVersion() {
-  if (!detail.value) return;
-  const latest = detail.value.versions[detail.value.versions.length - 1];
-  versionForm.code = detail.value.code || latest?.code || DEFAULT_CODE;
-  versionForm.schema = JSON.stringify(detail.value.params_schema ?? latest?.params_schema ?? {}, null, 2);
-  versionForm.params = JSON.stringify(latest?.params ?? {}, null, 2);
-  versionForm.changelog = "";
-  error.value = null;
-  versionOpen.value = true;
-}
-
-async function submitVersion() {
-  if (!detail.value) return;
-  error.value = null;
-  try {
-    await strategiesApi.addVersion(detail.value.strategy_id, {
-      code: versionForm.code,
-      params_schema: parseJson(versionForm.schema, "参数 schema"),
-      params: parseJson(versionForm.params, "参数"),
-      changelog: versionForm.changelog,
-    });
-    versionOpen.value = false;
-    message.success("新版本已保存");
-    await selectStrategy(detail.value.strategy_id);
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
-  }
-}
-
-/* ---------------- 实例 ---------------- */
-
-const instanceOpen = ref(false);
-const instanceForm = reactive({
-  version: 1,
-  subscriptions: "rb@15m",
-  capital: "1000000",
-});
-
-const versionOptions = computed(() =>
-  (detail.value?.versions ?? []).map((item) => ({
-    label: `v${item.version}${item.changelog ? ` · ${item.changelog}` : ""}`,
-    value: item.version,
-  })),
-);
-
-function openInstance() {
-  if (!detail.value) return;
-  const latest = detail.value.versions[detail.value.versions.length - 1];
-  instanceForm.version = latest?.version ?? 1;
-  instanceForm.subscriptions = "rb@15m";
-  instanceForm.capital = "1000000";
-  error.value = null;
-  instanceOpen.value = true;
-}
-
-function parseSubscriptions(text: string): { symbol: string; interval: string }[] {
-  const items = text
-    .split(/[,，\s]+/)
-    .map((item) => item.trim())
-    .filter(Boolean)
-    .map((item) => {
-      const [symbol, interval] = item.split("@");
-      if (!symbol || !interval) throw new Error(`订阅格式应为 symbol@interval：${item}`);
-      return { symbol, interval };
-    });
-  if (!items.length) throw new Error("至少填写一个订阅");
-  return items;
-}
-
-async function submitInstance() {
-  if (!detail.value) return;
-  error.value = null;
-  try {
-    const capital = Number(instanceForm.capital);
-    if (!Number.isFinite(capital) || capital <= 0) throw new Error("资金切片必须为正数");
-    await strategiesApi.createInstance(detail.value.strategy_id, {
-      version: instanceForm.version,
-      subscriptions: parseSubscriptions(instanceForm.subscriptions),
-      capital_slice: String(capital),
-    });
-    instanceOpen.value = false;
-    tab.value = "instances";
-    message.success("实例已创建（STOPPED）；启动后绑定当前激活交易账号");
-    await refreshInstances();
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
-  }
-}
-
-const ACTIVE_STATUSES = ["RUNNING", "STARTING", "RECOVERING"];
-
-function isActiveStatus(status: string): boolean {
-  return ACTIVE_STATUSES.includes(status);
-}
-
-const busyInstance = ref<string | null>(null);
-
-/** 普通用户无激活账号时，启动必然被后端拒绝；先给可读提示，避免无谓请求。
- *  管理员可代启动他人实例（绑定实例 owner 的 active），不能按自己的账号提前拦截。 */
-const hasActiveAccount = computed(() => tradeAccounts.activeId !== null);
-const isAdmin = computed(() => auth.user?.role === "admin");
-
-async function toggleInstance(inst: StrategyInstance) {
-  if (busyInstance.value) return;
-  if (!isActiveStatus(inst.status) && !hasActiveAccount.value && !isAdmin.value) {
-    message.warning("请先创建并激活交易账号");
-    return;
-  }
-  busyInstance.value = inst.instance_id;
-  error.value = null;
-  try {
-    if (isActiveStatus(inst.status)) {
-      await strategiesApi.stop(inst.instance_id);
-      message.success("实例已停止");
-    } else {
-      await strategiesApi.start(inst.instance_id);
-      message.success("实例已提交启动，绑定当前激活交易账号");
-    }
-    await refreshInstances();
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
+    createError.value = errorText(e);
   } finally {
-    busyInstance.value = null;
+    createBusy.value = false;
   }
 }
 
-/* ---------------- 日志 ---------------- */
-
-const logsOpen = ref(false);
-const logsInstance = ref<StrategyInstance | null>(null);
-const logs = ref<StrategyLogItem[]>([]);
-const logsLoading = ref(false);
-
-async function openLogs(inst: StrategyInstance) {
-  logsInstance.value = inst;
-  logsOpen.value = true;
-  logsLoading.value = true;
-  logs.value = [];
-  try {
-    logs.value = (await strategiesApi.logs(inst.instance_id)).logs;
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
-  } finally {
-    logsLoading.value = false;
-  }
-}
-
-/* ---------------- 展示辅助 ---------------- */
-
-function fmtTime(value: string | null | undefined): string {
-  if (!value) return "-";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
-}
-
-function statusType(status: string): "default" | "success" | "warning" | "error" | "info" {
-  if (status === "RUNNING") return "success";
-  if (status === "STARTING" || status === "RECOVERING") return "warning";
-  if (status === "FAILED" || status === "ERROR") return "error";
-  if (status === "STOPPED") return "default";
-  return "info";
-}
-
-function subscriptionsText(inst: StrategyInstance): string {
-  return (inst.subscriptions ?? []).map((item) => `${item.symbol}@${item.interval}`).join(" / ");
-}
-
-/** 绑定账号展示：账号名 + 环境快照；账号不可见时按 id 兜底，未绑定单独提示。 */
-function binding(inst: StrategyInstance) {
-  return boundAccountDisplay(inst, tradeAccounts.accounts);
-}
-
-/** 顶栏/账号页切换 active 后实例可能已被停止，刷新列表与账号映射。 */
-function onAccountChanged() {
-  void refreshInstances();
-  void tradeAccounts.load();
-}
+/* ---------------- 生命周期 ---------------- */
 
 onMounted(async () => {
   window.addEventListener("trade-account-changed", onAccountChanged);
   if (!tradeAccounts.loaded) await tradeAccounts.load();
-  await Promise.all([refreshList(), refreshInstances()]);
+  await refresh();
 });
 
 onUnmounted(() => {
   window.removeEventListener("trade-account-changed", onAccountChanged);
 });
+
+function onAccountChanged() {
+  void refresh();
+  void tradeAccounts.load();
+}
 </script>
 
 <template>
@@ -369,18 +294,18 @@ onUnmounted(() => {
     <div class="page-head">
       <div>
         <div class="page-title">策略库</div>
-        <div class="page-sub">代码/版本/订阅/实例；运行日志可回溯恢复事件</div>
+        <div class="page-sub">策略列表 · 启停、查看详情、管理版本与保证金风控</div>
       </div>
       <n-space>
-        <n-button size="small" @click="refreshList">刷新</n-button>
+        <n-button size="small" :loading="loading" @click="refresh">刷新</n-button>
         <n-button size="small" type="primary" @click="openCreate">新建策略</n-button>
       </n-space>
     </div>
 
     <n-alert v-if="error" type="error" closable class="page-alert" @close="error = null">
       <div class="alert-row">
-        <span>{{ errorText(error) }}</span>
-        <n-button size="tiny" tertiary data-testid="strategies-error-retry" @click="refreshList">重试</n-button>
+        <span>{{ error }}</span>
+        <n-button size="tiny" tertiary data-testid="strategies-error-retry" @click="refresh">重试</n-button>
       </div>
     </n-alert>
     <n-alert type="info" :bordered="false" class="page-alert">
@@ -396,115 +321,98 @@ onUnmounted(() => {
       当前没有激活的交易账号：可以先创建实例，但启动前请先创建并激活交易账号。
     </n-alert>
 
-    <div class="layout">
-      <n-card class="list-card" title="策略">
-        <n-spin :show="loading">
-          <div v-if="list.length === 0 && !loading" class="empty-block">
-            <n-empty description="还没有策略" />
+    <n-card class="list-card">
+      <div v-if="isAdmin" class="filters">
+        <span class="filter-label">范围</span>
+        <n-select
+          :value="scope"
+          :options="scopeOptions"
+          size="small"
+          class="scope-select"
+          data-testid="strategies-scope"
+          @update:value="onScopeChange"
+        />
+        <template v-if="scope === 'owner'">
+          <n-select
+            :value="ownerId"
+            :options="ownerOptions"
+            size="small"
+            class="owner-select"
+            placeholder="选择用户"
+            data-testid="strategies-owner"
+            @update:value="onOwnerChange"
+          />
+          <span v-if="ownerOptions.length === 0" class="filter-hint">暂无可选用户</span>
+        </template>
+      </div>
+
+      <n-spin :show="loading">
+        <n-empty v-if="list.length === 0 && !loading" description="还没有策略" class="empty-block" />
+        <div class="strategy-table">
+          <div class="strategy-head-row">
+            <span>策略</span>
+            <span>品种 / 周期</span>
+            <span>运行状态</span>
+            <span>更新时间</span>
+            <span class="actions-head">操作</span>
           </div>
           <div
             v-for="item in list"
             :key="item.strategy_id"
-            class="strategy-item"
-            :class="{ active: item.strategy_id === selectedId }"
-            @click="selectStrategy(item.strategy_id)"
+            class="strategy-row strategy-item"
+            data-testid="strategy-item"
+            @click="openDetail(item)"
           >
-            <div class="strategy-item-head">
-              <span class="strategy-name">{{ item.name || item.strategy_id }}</span>
-              <n-tag size="small" :bordered="false" :type="statusType(item.status)">{{ item.status }}</n-tag>
+            <div class="strategy-name-cell">
+              <div class="strategy-name">{{ item.name || item.strategy_id }}</div>
+              <div class="strategy-id num">{{ item.strategy_id }} · {{ item.type }}</div>
             </div>
-            <div class="strategy-meta num">{{ item.strategy_id }} · {{ (item.universe || []).join(", ") || "未绑定品种" }}</div>
+            <div class="strategy-summary num">{{ itemSummaryText(item) }}</div>
+            <div class="strategy-state">
+              <n-tag :bordered="false" :type="runTagType(itemSummary(item).status)">
+                {{ runStateLabel(itemSummary(item).status) }}
+              </n-tag>
+              <span class="state-count num">{{ itemSummary(item).running }}/{{ itemSummary(item).total }}</span>
+            </div>
+            <div class="strategy-updated num">{{ fmtTime(item.updated_at ?? item.created_at) }}</div>
+            <div class="strategy-actions" @click.stop>
+              <template v-if="itemSummary(item).total === 0">
+                <n-button size="tiny" disabled title="该策略没有实例">无实例</n-button>
+              </template>
+              <template v-else>
+                <n-button
+                  v-if="itemSummary(item).status !== 'running'"
+                  size="tiny"
+                  type="primary"
+                  :loading="busyStrategy === item.strategy_id"
+                  @click="toggleStrategy(item, 'start')"
+                >
+                  启动
+                </n-button>
+                <n-button
+                  v-if="itemSummary(item).status !== 'stopped'"
+                  size="tiny"
+                  type="error"
+                  tertiary
+                  :loading="busyStrategy === item.strategy_id"
+                  @click="toggleStrategy(item, 'stop')"
+                >
+                  停止
+                </n-button>
+              </template>
+              <n-button size="tiny" @click="openDetail(item)">详情</n-button>
+            </div>
           </div>
-        </n-spin>
-      </n-card>
-
-      <n-card class="detail-card">
-        <div v-if="!detail" class="empty-block">
-          <n-empty description="选择左侧策略查看详情" />
         </div>
-        <template v-else>
-          <div class="detail-head">
-            <div>
-              <div class="detail-title">{{ detail.name }}</div>
-              <div class="strategy-meta num">{{ detail.strategy_id }} · {{ detail.type }}</div>
-            </div>
-            <n-space>
-              <n-button size="small" @click="openVersion">保存新版本</n-button>
-              <n-button size="small" type="primary" @click="openInstance">新建实例</n-button>
-            </n-space>
-          </div>
+      </n-spin>
+    </n-card>
 
-          <n-tabs v-model:value="tab" type="line">
-            <n-tab-pane name="code" tab="代码 / 版本">
-              <div class="code-head">
-                <span class="section-label">当前代码</span>
-                <n-tag size="small" :bordered="false">{{ detail.versions.length }} 个版本</n-tag>
-              </div>
-              <pre class="code-block">{{ detail.code }}</pre>
-              <div class="version-list">
-                <div v-for="version in [...detail.versions].reverse()" :key="version.version" class="version-row">
-                  <div class="version-main">
-                    <span class="version-tag">v{{ version.version }}</span>
-                    <span class="version-log">{{ version.changelog || "无说明" }}</span>
-                  </div>
-                  <span class="version-meta num">{{ version.code_hash?.slice(0, 12) ?? "-" }} · {{ fmtTime(version.created_at) }}</span>
-                </div>
-              </div>
-            </n-tab-pane>
-
-            <n-tab-pane name="instances" tab="运行实例">
-              <div v-if="currentInstances.length === 0" class="empty-block">
-                <n-empty description="还没有运行实例" />
-              </div>
-              <div v-for="inst in currentInstances" :key="inst.instance_id" class="instance-row">
-                <div class="instance-main">
-                  <div class="instance-title">
-                    <span class="num">{{ inst.instance_id }}</span>
-                    <n-tag size="small" :bordered="false" :type="statusType(inst.status)">{{ inst.status }}</n-tag>
-                    <n-tag
-                      v-if="binding(inst).environment"
-                      size="small"
-                      :bordered="false"
-                      :type="binding(inst).tagType"
-                      data-testid="instance-env-tag"
-                    >
-                      {{ binding(inst).environmentLabel }}
-                    </n-tag>
-                    <span
-                      class="instance-binding"
-                      :class="{ 'instance-binding-empty': !binding(inst).bound }"
-                      data-testid="instance-binding"
-                    >
-                      {{ binding(inst).bound ? `绑定 ${binding(inst).label}` : "未绑定账号" }}
-                    </span>
-                  </div>
-                  <div class="instance-meta">
-                    <span>v{{ inst.param_version }}</span>
-                    <span>{{ subscriptionsText(inst) }}</span>
-                    <span class="num">资金 {{ inst.capital_slice }}</span>
-                    <span>最近 bar {{ fmtTime(inst.last_bar_ts) }}</span>
-                  </div>
-                  <div v-if="inst.last_error" class="instance-error">{{ humanizePendingText(inst.last_error) }}</div>
-                </div>
-                <n-space>
-                  <n-button size="tiny" @click="openLogs(inst)">日志</n-button>
-                  <n-button
-                    size="tiny"
-                    :type="isActiveStatus(inst.status) ? 'error' : 'primary'"
-                    :loading="busyInstance === inst.instance_id"
-                    @click="toggleInstance(inst)"
-                  >
-                    {{ isActiveStatus(inst.status) ? "停止" : "启动" }}
-                  </n-button>
-                </n-space>
-              </div>
-            </n-tab-pane>
-          </n-tabs>
-        </template>
-      </n-card>
-    </div>
-
-    <n-modal v-model:show="createOpen" preset="card" title="新建策略" class="modal-card">
+    <n-modal
+      v-model:show="createOpen"
+      preset="card"
+      title="新建策略"
+      :style="{ width: '720px' }"
+    >
       <n-form label-placement="top" size="small">
         <n-form-item label="策略名称">
           <n-input v-model:value="createForm.name" placeholder="例如：15m 趋势 + 60m 过滤" />
@@ -519,76 +427,23 @@ onUnmounted(() => {
           <n-input v-model:value="createForm.params" type="textarea" :autosize="{ minRows: 2, maxRows: 6 }" />
         </n-form-item>
         <n-form-item label="策略代码">
-          <n-input v-model:value="createForm.code" type="textarea" :autosize="{ minRows: 14, maxRows: 26 }" class="code-input" />
+          <n-input
+            v-model:value="createForm.code"
+            type="textarea"
+            :autosize="{ minRows: 14, maxRows: 26 }"
+            class="code-input"
+          />
         </n-form-item>
       </n-form>
+      <n-alert v-if="createError" type="error" :bordered="false" class="create-error">
+        {{ createError }}
+      </n-alert>
       <template #footer>
         <n-space justify="end">
           <n-button size="small" @click="createOpen = false">取消</n-button>
-          <n-button size="small" type="primary" @click="submitCreate">创建</n-button>
+          <n-button size="small" type="primary" :loading="createBusy" @click="submitCreate">创建</n-button>
         </n-space>
       </template>
-    </n-modal>
-
-    <n-modal v-model:show="versionOpen" preset="card" title="保存新版本" class="modal-card">
-      <n-form label-placement="top" size="small">
-        <n-form-item label="策略代码">
-          <n-input v-model:value="versionForm.code" type="textarea" :autosize="{ minRows: 16, maxRows: 30 }" class="code-input" />
-        </n-form-item>
-        <n-form-item label="参数 schema（JSON）">
-          <n-input v-model:value="versionForm.schema" type="textarea" :autosize="{ minRows: 2, maxRows: 6 }" />
-        </n-form-item>
-        <n-form-item label="参数（JSON）">
-          <n-input v-model:value="versionForm.params" type="textarea" :autosize="{ minRows: 2, maxRows: 6 }" />
-        </n-form-item>
-        <n-form-item label="变更说明">
-          <n-input v-model:value="versionForm.changelog" placeholder="例如：增加 60m 过滤" />
-        </n-form-item>
-      </n-form>
-      <template #footer>
-        <n-space justify="end">
-          <n-button size="small" @click="versionOpen = false">取消</n-button>
-          <n-button size="small" type="primary" @click="submitVersion">保存版本</n-button>
-        </n-space>
-      </template>
-    </n-modal>
-
-    <n-modal v-model:show="instanceOpen" preset="card" title="新建运行实例" class="modal-card">
-      <n-form label-placement="top" size="small">
-        <n-form-item label="策略版本">
-          <n-select v-model:value="instanceForm.version" :options="versionOptions" />
-        </n-form-item>
-        <n-form-item label="订阅（symbol@interval，逗号分隔）">
-          <n-input v-model:value="instanceForm.subscriptions" placeholder="rb@15m, rb@60m" />
-        </n-form-item>
-        <n-form-item label="资金切片">
-          <n-input v-model:value="instanceForm.capital" placeholder="1000000" />
-        </n-form-item>
-        <n-alert type="info" :bordered="false" data-testid="instance-binding-hint">
-          创建后为 STOPPED，不校验交易账号；启动时自动绑定当前激活交易账号，由账号环境决定仿真/实盘。
-        </n-alert>
-      </n-form>
-      <template #footer>
-        <n-space justify="end">
-          <n-button size="small" @click="instanceOpen = false">取消</n-button>
-          <n-button size="small" type="primary" @click="submitInstance">创建实例</n-button>
-        </n-space>
-      </template>
-    </n-modal>
-
-    <n-modal v-model:show="logsOpen" preset="card" :title="`运行日志 · ${logsInstance?.instance_id ?? ''}`" class="modal-card logs-card">
-      <n-spin :show="logsLoading">
-        <div v-if="logs.length === 0 && !logsLoading" class="empty-block">
-          <n-empty description="暂无日志" />
-        </div>
-        <div v-for="(log, index) in logs" :key="`${log.ts}-${index}`" class="log-row">
-          <span class="log-time num">{{ fmtTime(log.ts) }}</span>
-          <n-tag size="small" :bordered="false" :type="log.level === 'ERROR' ? 'error' : log.level === 'WARNING' ? 'warning' : 'info'">
-            {{ log.level }}
-          </n-tag>
-          <span class="log-message">{{ humanizePendingText(log.message) }}</span>
-        </div>
-      </n-spin>
     </n-modal>
   </div>
 </template>
@@ -621,34 +476,54 @@ onUnmounted(() => {
   justify-content: space-between;
   gap: 12px;
 }
-.layout {
-  display: grid;
-  grid-template-columns: 280px minmax(0, 1fr);
-  gap: 12px;
+.list-card {
+  min-height: 420px;
 }
-.list-card,
-.detail-card {
-  min-height: 520px;
-}
-.strategy-item {
-  padding: 10px;
-  border-radius: 8px;
-  cursor: pointer;
-  border: 1px solid transparent;
-  margin-bottom: 4px;
-}
-.strategy-item:hover {
-  background: var(--bg-hover);
-}
-.strategy-item.active {
-  background: var(--accent-soft);
-  border-color: var(--accent);
-}
-.strategy-item-head {
+.filters {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
+  margin-bottom: 10px;
+}
+.filter-label {
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.scope-select {
+  width: 130px;
+}
+.owner-select {
+  width: 150px;
+}
+.filter-hint {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.strategy-table {
+  display: flex;
+  flex-direction: column;
+}
+.strategy-head-row,
+.strategy-row {
+  display: grid;
+  grid-template-columns: minmax(180px, 1.4fr) minmax(140px, 1fr) 120px 130px minmax(180px, auto);
+  align-items: center;
+  gap: 12px;
+}
+.strategy-head-row {
+  padding: 6px 10px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  border-bottom: 1px solid var(--border);
+}
+.strategy-row {
+  padding: 10px;
+  border-bottom: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.strategy-row:hover {
+  background: var(--bg-hover);
 }
 .strategy-name {
   font-size: 13px;
@@ -657,154 +532,61 @@ onUnmounted(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.strategy-meta {
-  margin-top: 4px;
+.strategy-id {
+  margin-top: 2px;
   font-size: 11px;
   color: var(--text-tertiary);
 }
-.detail-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  margin-bottom: 8px;
-}
-.detail-title {
-  font-size: 16px;
-  font-weight: 600;
-}
-.section-label {
+.strategy-summary {
   font-size: 12px;
   color: var(--text-secondary);
 }
-.code-head {
+.strategy-state {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  margin: 6px 0 8px;
+  gap: 6px;
 }
-.code-block {
-  max-height: 340px;
-  overflow: auto;
-  margin: 0;
-  padding: 12px;
-  border-radius: 8px;
-  background: #0e131a;
-  color: #c8d3e0;
-  font-size: 12px;
-  line-height: 1.55;
-  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
-}
-.version-list {
-  margin-top: 12px;
-  border-top: 1px solid var(--border);
-}
-.version-row {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 0;
-  border-bottom: 1px solid var(--border);
-}
-.version-main {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.version-tag {
-  font-family: monospace;
-  font-size: 12px;
-  color: var(--accent);
-}
-.version-log {
-  font-size: 12px;
-  color: var(--text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.version-meta {
-  flex-shrink: 0;
+.state-count {
   font-size: 11px;
   color: var(--text-tertiary);
 }
-.instance-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--border);
+.strategy-updated {
+  font-size: 12px;
+  color: var(--text-tertiary);
 }
-.instance-main {
-  min-width: 0;
-}
-.instance-title {
+.strategy-actions {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
+  gap: 6px;
+  justify-content: flex-end;
   flex-wrap: wrap;
 }
-.instance-meta {
-  display: flex;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin-top: 4px;
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-.instance-binding {
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-.instance-binding-empty {
-  color: var(--text-tertiary);
-}
-.instance-error {
-  margin-top: 4px;
-  font-size: 11px;
-  color: #e05c5c;
+.actions-head {
+  text-align: right;
 }
 .empty-block {
-  padding: 40px 0;
+  padding: 60px 0;
 }
-.modal-card {
-  width: 720px;
-  max-width: 94vw;
-}
-.logs-card {
-  width: 820px;
+.create-error {
+  margin-top: 8px;
 }
 .code-input :deep(textarea) {
-  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.5;
-}
-.log-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 7px 0;
-  border-bottom: 1px solid var(--border);
-  font-size: 12px;
-}
-.log-time {
-  flex-shrink: 0;
-  color: var(--text-tertiary);
-  font-size: 11px;
-}
-.log-message {
-  color: var(--text-secondary);
-  white-space: pre-wrap;
-  word-break: break-word;
 }
 .num {
   font-variant-numeric: tabular-nums;
 }
-@media (max-width: 900px) {
-  .layout {
+@media (max-width: 1000px) {
+  .strategy-head-row {
+    display: none;
+  }
+  .strategy-row {
     grid-template-columns: 1fr;
+    gap: 6px;
+  }
+  .strategy-actions {
+    justify-content: flex-start;
   }
 }
 </style>

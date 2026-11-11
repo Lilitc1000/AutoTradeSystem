@@ -104,8 +104,8 @@ function _businessHint(message: string): string | null {
   if (/柜台同步中|快照不可用|对账未通过/.test(message)) {
     return "请稍候刷新持仓后重试";
   }
-  if (/策略实例|实例运行|运行中的实例/.test(message)) {
-    return "请先到“交易账号”页停止运行中的实例后重试";
+  if (/策略实例|实例运行|运行中的实例|运行中实例/.test(message)) {
+    return "请先停止运行中的策略实例后重试";
   }
   if (/密码/.test(message)) {
     return "请重新输入后重试";

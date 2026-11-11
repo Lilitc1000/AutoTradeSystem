@@ -35,6 +35,20 @@ export function humanizePendingText(text: string | null | undefined): string {
   return text.replace(/\bPENDING\b/g, PENDING_SIGNAL_TEXT);
 }
 
+/** 策略实例状态（C15）：用户可见文案，禁止直接渲染 BACKEND 枚举。 */
+const STRATEGY_INSTANCE_STATUS_TEXT: Record<string, string> = {
+  RUNNING: "运行中",
+  STARTING: "启动中",
+  RECOVERING: "恢复中",
+  STOPPED: "已停止",
+  FAILED: "失败",
+  ERROR: "失败",
+};
+
+export function strategyInstanceStatusLabel(status: string): string {
+  return STRATEGY_INSTANCE_STATUS_TEXT[status] ?? status;
+}
+
 /** 订单状态（后端 OrderStatus）：PENDING 是“待报”，不是信号的“待执行”。 */
 const ORDER_STATUS_TEXT: Record<string, string> = {
   PENDING: "待报",

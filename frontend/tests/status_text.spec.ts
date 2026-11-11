@@ -10,6 +10,7 @@ import {
   orderOffsetLabel,
   orderStatusLabel,
   pendingSignalLabel,
+  strategyInstanceStatusLabel,
 } from "../src/lib/status_text";
 
 describe("PENDING 用户文案", () => {
@@ -26,6 +27,15 @@ describe("PENDING 用户文案", () => {
     expect(backtestStatusLabel("SUCCEEDED")).toBe("已完成");
     expect(backtestStatusLabel("FAILED")).toBe("失败");
     expect(backtestStatusLabel("CANCELLED")).toBe("已取消");
+  });
+
+  it("策略实例状态显示中文（S-08）", () => {
+    expect(strategyInstanceStatusLabel("RUNNING")).toBe("运行中");
+    expect(strategyInstanceStatusLabel("STARTING")).toBe("启动中");
+    expect(strategyInstanceStatusLabel("RECOVERING")).toBe("恢复中");
+    expect(strategyInstanceStatusLabel("STOPPED")).toBe("已停止");
+    expect(strategyInstanceStatusLabel("FAILED")).toBe("失败");
+    expect(strategyInstanceStatusLabel("SOMETHING_NEW")).toBe("SOMETHING_NEW");
   });
 
   it("日志自由文本中的 PENDING token 统一替换", () => {

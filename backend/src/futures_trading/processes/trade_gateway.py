@@ -51,6 +51,13 @@ from ..trading.application.broker_sync import (
 )
 from ..trading.application.dtos import OrderCommand, Tick
 from ..trading.application.lock_guard import ensure_no_locked_position
+from ..trading.application.margin_risk import (
+    R10_AUDIT_ACTION,
+    MarginDenial,
+    RiskDataUnavailable,
+    data_unavailable_denial,
+    evaluate_open_margin,
+)
 from ..trading.application.order_projection import (
     RESERVATION_REASON,
     claim_order_idempotency,
@@ -100,6 +107,7 @@ from ..trading.infrastructure.persistence.models import (
     Order,
     RiskEvent,
     StrategyInstance,
+    StrategyLog,
     Trade,
     TradeAccount,
     WebUser,
@@ -663,6 +671,106 @@ async def _deny_order_by_permission(
     )
 
 
+async def _deny_order_by_margin(
+    bus: MessageBus,
+    command: OrderCommand,
+    denial: MarginDenial,
+    logger: object,
+) -> None:
+    """R-10 拒绝：不投递 CTP、不占幂等键；写风险事件/审计/策略日志并回 ERROR。
+
+    INV-R10-12：每次拒绝必须同时落 ``risk_events`` 与 ``audit_log``；落库失败
+    只告警，拒绝结果不回退（§8.2.9）。
+    """
+    detail = dict(denial.detail)
+    detail.setdefault("instance_id", command.instance_id)
+    detail.setdefault("account_id", command.account_id)
+    detail.setdefault("contract", command.contract)
+    detail.setdefault("signal_id", command.signal_id)
+    detail.setdefault("source", ORDER_CHANNEL)
+    try:
+        async with database.session() as session:
+            session.add(
+                RiskEvent(
+                    rule=denial.error_code,
+                    severity="P1",
+                    instance_id=command.instance_id or None,
+                    detail=detail,
+                )
+            )
+            session.add(
+                AuditLog(
+                    action=R10_AUDIT_ACTION,
+                    actor="trade_gateway",
+                    detail=detail,
+                )
+            )
+            if command.instance_id:
+                session.add(
+                    StrategyLog(
+                        instance_id=command.instance_id,
+                        level="WARNING",
+                        message=denial.message,
+                    )
+                )
+    except Exception as exc:  # noqa: BLE001 - 拒绝结果优先，审计失败只告警
+        logger.warning(  # type: ignore[attr-defined]
+            "R-10 拒绝事件落库失败 instance_id=%s: %s", command.instance_id, exc
+        )
+    try:
+        await _publish_status(
+            bus,
+            {
+                "contract": command.contract,
+                "symbol": command.symbol,
+                "instance_id": command.instance_id,
+                "signal_id": command.signal_id,
+                "account_id": command.account_id,
+                "idempotency_key": command.idempotency_key,
+                "status": "ERROR",
+                "error_code": denial.error_code,
+                "risk_rule": denial.error_code,
+                "risk_detail": detail,
+                "msg": denial.message,
+            },
+        )
+    except Exception as exc:  # noqa: BLE001 - 发布失败不得退出订单消费循环
+        logger.warning(  # type: ignore[attr-defined]
+            "R-10 拒绝状态发布失败 instance_id=%s: %s", command.instance_id, exc
+        )
+
+
+async def _order_margin_check(
+    command: OrderCommand,
+    *,
+    quote_payload: Callable[[str], dict[str, Any] | None],
+    main_contract: Callable[[str], str],
+) -> MarginDenial | None:
+    """生产 R-10 守卫：只评估策略 OPEN；手工单/平仓单直接放行（§8.4.2）。"""
+    if command.instance_id in ("", "manual"):
+        return None
+    if str(command.offset) != "OPEN":
+        return None
+    try:
+        async with database.session() as session:
+            return await evaluate_open_margin(
+                command,
+                session,
+                quote_payload=quote_payload,
+                main_contract=main_contract,
+            )
+    except RiskDataUnavailable as exc:
+        return data_unavailable_denial(command, exc.reason)
+    except Exception as exc:  # noqa: BLE001 - DB/查询异常必须 fail-closed
+        logger.warning(
+            "R-10 评估异常，拒绝报单 instance_id=%s contract=%s: %s",
+            command.instance_id,
+            command.contract,
+            exc,
+        )
+        return data_unavailable_denial(command, "风控查询异常")
+
+
 async def _consume_orders(
     executor: object,
     bus: MessageBus,
@@ -675,12 +783,18 @@ async def _consume_orders(
     reject: Callable[[OrderCommand, str, bool], Awaitable[None]] | None = None,
     permission_check: Callable[[OrderCommand], Awaitable[OrderPermissionDenial | None]]
     | None = None,
+    margin_check: Callable[[OrderCommand], Awaitable[MarginDenial | None]]
+    | None = None,
 ) -> None:
     """订阅 trade.order → 执行 → 结果发 trade.order.status。
 
     ``permission_check``（F-87）：报单前校验实例/账号 owner 的用户权限；
     返回拒绝原因即不下柜台，写 P0 风险事件/审计并回 ERROR 回执。查库异常
     按 DB 不可用 fail-closed 拒绝（INV-87-3）。
+
+    ``margin_check``（W12-C2 R-10）：权限校验之后、幂等占位之前评估策略
+    OPEN 的保证金占用；拒绝不占幂等键（INV-R10-11），写 risk_events/audit_log
+    并回 ERROR（含 error_code/risk_rule/risk_detail）。异常按 fail-closed 拒绝。
 
     ``reserve``（F-82）：下单前按 ``idempotency_key`` 做 DB 原子占位。
     返回 False 表示重复指令——不下发柜台，回执 ``DUPLICATE_ORDER:`` 并写
@@ -752,6 +866,36 @@ async def _consume_orders(
                     denied.detail.get("environment_warning"),
                 )
                 await _deny_order_by_permission(bus, command, denied, logger)
+                continue
+        if margin_check is not None:
+            try:
+                margin_denied = await margin_check(command)
+            except Exception as exc:  # noqa: BLE001 - 守卫异常必须 fail-closed
+                logger.error(  # type: ignore[attr-defined]
+                    "R-10 守卫异常，拒绝报单 instance_id=%s contract=%s: %s",
+                    command.instance_id,
+                    command.contract,
+                    exc,
+                )
+                margin_denied = data_unavailable_denial(
+                    command, f"风控评估异常: {exc}"
+                )
+            if margin_denied is not None:
+                logger.warning(  # type: ignore[attr-defined]
+                    "拒绝报单: R-10 %s instance_id=%s account_id=%s symbol=%s",
+                    margin_denied.error_code,
+                    command.instance_id,
+                    command.account_id,
+                    command.symbol,
+                )
+                try:
+                    await _deny_order_by_margin(bus, command, margin_denied, logger)
+                except Exception as exc:  # noqa: BLE001 - 拒绝回执不得退出消费循环
+                    logger.error(  # type: ignore[attr-defined]
+                        "R-10 拒绝回执异常，继续消费 instance_id=%s: %s",
+                        command.instance_id,
+                        exc,
+                    )
                 continue
         if reserve is not None:
             try:
@@ -1767,6 +1911,11 @@ class TradeGateway(ProcessBase):
                         reserve=_reserve_order,
                         reject=_reject_order,
                         permission_check=_order_permission_denied,
+                        margin_check=lambda cmd: _order_margin_check(
+                            cmd,
+                            quote_payload=self._quote_payload,
+                            main_contract=_current_main_contract,
+                        ),
                     ),
                     name="orders",
                 )

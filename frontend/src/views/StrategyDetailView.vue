@@ -1,0 +1,1488 @@
+<script setup lang="ts">
+/** 策略详情（S-08）：左侧历史版本、中间代码/参数编辑、右侧检查/保存/启停 + R-10 风控。
+ *
+ *  契约：`GET /api/strategies/{id}`（C11）、版本切换/删除（C12/C13）、
+ *  批量启停（C15）、删除策略（C14）；R-10 配置随版本 `params.risk` 保存。
+ *  - 列表/详情分离：本页只负责单个策略，列表页在 `StrategiesView.vue`。
+ *  - 运行中（任一实例 STARTING/RECOVERING/RUNNING）禁止编辑/切换/删除版本；
+ *    `risk_editable=false` 时风控只读并提示“停止实例后可修改”。
+ *  - 保存/校验失败只在表单内展示中文文案，不显示 API 原文。
+ */
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
+import {
+  NAlert,
+  NButton,
+  NCard,
+  NDivider,
+  NEmpty,
+  NForm,
+  NFormItem,
+  NInput,
+  NInputNumber,
+  NModal,
+  NSelect,
+  NSpace,
+  NSpin,
+  NSwitch,
+  NTabPane,
+  NTabs,
+  NTag,
+  useMessage,
+  type SelectOption,
+} from "naive-ui";
+import {
+  StrategyApiError,
+  strategiesApi,
+  type StrategyDetail,
+  type StrategyInstance,
+  type StrategyLogItem,
+} from "../api/strategies";
+import RiskLimitForm from "../components/RiskLimitForm.vue";
+import { boundAccountDisplay } from "../lib/strategyBinding";
+import { humanizePendingText, strategyInstanceStatusLabel } from "../lib/status_text";
+import { errorText } from "../lib/errors";
+import {
+  buildParamFields,
+  buildParamValues,
+  validateParamValues,
+  type ParamField,
+} from "../lib/paramsSchema";
+import {
+  riskConfigErrorText,
+  riskFormFromLimits,
+  riskFormFromParams,
+  riskPayload,
+  validateRiskForm,
+  type RiskFormValue,
+} from "../lib/risk_limits";
+import {
+  instancesOf,
+  isActiveInstanceStatus,
+  runStateLabel,
+  runStateOf,
+  strategySummaryText,
+  type StrategyRunState,
+} from "../lib/strategy_display";
+import { useAuthStore } from "../stores/auth";
+import { useTradeAccountsStore } from "../stores/tradeAccounts";
+
+const route = useRoute();
+const router = useRouter();
+const message = useMessage();
+const auth = useAuthStore();
+const tradeAccounts = useTradeAccountsStore();
+
+const strategyId = computed(() => String(route.params.strategyId ?? ""));
+const loading = ref(false);
+const error = ref<string | null>(null);
+const detail = ref<StrategyDetail | null>(null);
+const instances = ref<StrategyInstance[]>([]);
+const selectedVersion = ref<number | null>(null);
+const editorTab = ref<"params" | "code" | "instances">("params");
+
+const editor = reactive({
+  code: "",
+  schemaText: "{}",
+  changelog: "",
+  paramValues: {} as Record<string, unknown>,
+});
+const riskForm = ref<RiskFormValue>(riskFormFromParams(null));
+const formError = ref<string | null>(null);
+const riskError = ref<string | null>(null);
+const checkResult = ref<{ ok: boolean; text: string } | null>(null);
+const actionError = ref<string | null>(null);
+const instanceError = ref<string | null>(null);
+const logsError = ref<string | null>(null);
+const busy = ref<"" | "check" | "save" | "switch" | "delete" | "delete-strategy" | "start" | "stop">("");
+
+/** 破坏性操作统一确认弹窗（禁止 window.confirm）。 */
+interface ConfirmState {
+  kind: "switch" | "delete-version" | "delete-strategy";
+  title: string;
+  version: number | null;
+  confirmText: string;
+}
+const confirmState = ref<ConfirmState | null>(null);
+const confirmBusy = ref(false);
+const confirmError = ref<string | null>(null);
+
+/* ---------------- 版本/运行态 ---------------- */
+
+const versions = computed(() => detail.value?.versions ?? []);
+const currentVersion = computed(() => {
+  const explicit = detail.value?.current_version;
+  if (explicit !== null && explicit !== undefined) return explicit;
+  return versions.value[versions.value.length - 1]?.version ?? null;
+});
+const selected = computed(
+  () =>
+    versions.value.find((item) => item.version === selectedVersion.value) ??
+    versions.value.find((item) => item.version === currentVersion.value) ??
+    null,
+);
+const strategyInstances = computed(() =>
+  instancesOf(instances.value, detail.value?.id),
+);
+const summary = computed(() =>
+  runStateOf(detail.value?.instance_summary, strategyInstances.value),
+);
+const running = computed(
+  () => detail.value?.risk_editable === false || summary.value.running > 0,
+);
+const riskEditable = computed(() => detail.value?.risk_editable ?? !running.value);
+const canModifyVersion = computed(() => !running.value);
+const summaryText = computed(() =>
+  strategySummaryText(detail.value?.universe, strategyInstances.value),
+);
+
+/* ---------------- 编辑态 ---------------- */
+
+const schemaParsed = computed<{
+  schema: Record<string, unknown>;
+  error: string | null;
+}>(() => {
+  try {
+    const value = JSON.parse(editor.schemaText) as unknown;
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      return { schema: {}, error: "参数 schema 必须是 JSON 对象" };
+    }
+    return { schema: value as Record<string, unknown>, error: null };
+  } catch (e) {
+    return {
+      schema: {},
+      error: `参数 schema 解析失败：${e instanceof Error ? e.message : String(e)}`,
+    };
+  }
+});
+const paramFields = computed(() => buildParamFields(schemaParsed.value.schema));
+
+function loadEditor() {
+  const version = selected.value;
+  formError.value = null;
+  riskError.value = null;
+  checkResult.value = null;
+  if (!version) {
+    editor.code = "";
+    editor.schemaText = "{}";
+    editor.paramValues = {};
+    editor.changelog = "";
+    riskForm.value = riskFormFromParams(null);
+    return;
+  }
+  editor.code = version.code ?? "";
+  editor.schemaText = JSON.stringify(version.params_schema ?? {}, null, 2);
+  editor.changelog = "";
+  editor.paramValues = {};
+  const isCurrent = version.version === currentVersion.value;
+  riskForm.value =
+    isCurrent && detail.value?.risk_limits
+      ? riskFormFromLimits(detail.value.risk_limits)
+      : riskFormFromParams(version.params);
+}
+
+function applyDetail(next: StrategyDetail, preferred?: number | null) {
+  detail.value = next;
+  const target =
+    preferred ?? next.current_version ?? next.versions[next.versions.length - 1]?.version ?? null;
+  selectedVersion.value = next.versions.some((item) => item.version === target)
+    ? target
+    : (next.versions[next.versions.length - 1]?.version ?? null);
+  loadEditor();
+}
+
+function selectVersion(version: number) {
+  if (selectedVersion.value === version) return;
+  selectedVersion.value = version;
+  loadEditor();
+}
+
+function fieldValue(field: ParamField): unknown {
+  if (editor.paramValues[field.key] !== undefined) {
+    return editor.paramValues[field.key];
+  }
+  const base = selected.value?.params?.[field.key];
+  return base !== undefined ? base : field.defaultValue;
+}
+
+function setFieldValue(key: string, value: unknown) {
+  editor.paramValues = { ...editor.paramValues, [key]: value };
+}
+
+function numberFieldValue(field: ParamField): number | null {
+  const value = fieldValue(field);
+  if (value === null || value === undefined || value === "") return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function boolFieldValue(field: ParamField): boolean {
+  return Boolean(fieldValue(field));
+}
+
+function selectFieldValue(field: ParamField): string | number | null {
+  const value = fieldValue(field);
+  return typeof value === "string" || typeof value === "number" ? value : null;
+}
+
+function stringFieldValue(field: ParamField): string {
+  const value = fieldValue(field);
+  return value === null || value === undefined ? "" : String(value);
+}
+
+function setNumberField(field: ParamField, value: number | null) {
+  setFieldValue(field.key, value);
+}
+
+function setBoolField(field: ParamField, value: boolean) {
+  setFieldValue(field.key, value);
+}
+
+function setSelectField(field: ParamField, value: string | number | null) {
+  setFieldValue(field.key, value);
+}
+
+/** ParamOption → Naive UI SelectOption（结构一致，仅做类型收窄）。 */
+function selectOptions(field: ParamField): SelectOption[] {
+  return field.options.map((option) => ({
+    label: option.label,
+    value: option.value,
+  }));
+}
+
+function onRiskUpdate(value: RiskFormValue) {
+  riskForm.value = value;
+  riskError.value = null;
+}
+
+/* ---------------- 加载 ---------------- */
+
+async function load() {
+  if (!strategyId.value) return;
+  loading.value = true;
+  error.value = null;
+  try {
+    const [nextDetail, nextInstances] = await Promise.all([
+      strategiesApi.get(strategyId.value),
+      strategiesApi.instances(),
+    ]);
+    instances.value = nextInstances.instances;
+    applyDetail(nextDetail, selectedVersion.value);
+  } catch (e) {
+    error.value = errorText(e);
+  } finally {
+    loading.value = false;
+  }
+}
+
+async function refreshInstances() {
+  try {
+    instances.value = (await strategiesApi.instances()).instances;
+  } catch (e) {
+    actionError.value = errorText(e);
+  }
+}
+
+/** 启停后只刷新详情字段，保留未保存的编辑内容。 */
+async function refreshDetailOnly() {
+  if (!detail.value) return;
+  try {
+    const next = await strategiesApi.get(detail.value.strategy_id);
+    detail.value = next;
+    if (
+      selectedVersion.value !== null &&
+      !next.versions.some((item) => item.version === selectedVersion.value)
+    ) {
+      selectedVersion.value = next.current_version ?? null;
+      loadEditor();
+    }
+  } catch (e) {
+    actionError.value = errorText(e);
+  }
+}
+
+/* ---------------- 版本操作（统一内容型确认弹窗） ---------------- */
+
+const confirmOpen = computed({
+  get: () => confirmState.value !== null,
+  set: (value: boolean) => {
+    if (!value) closeConfirm();
+  },
+});
+
+const confirmTitle = computed(() => confirmState.value?.title ?? "请确认");
+const confirmConsequence = computed(() => {
+  const kind = confirmState.value?.kind;
+  if (kind === "switch") {
+    return "切换只影响新建实例与详情默认版本；运行中实例仍沿用已绑版本，不会自动切换。";
+  }
+  if (kind === "delete-version") {
+    return "删除后不可恢复；被实例或回测记录引用的版本会被后端拒绝删除。";
+  }
+  return "删除后不可恢复；策略仍有实例或回测记录时会被后端拒绝删除。";
+});
+function requestSwitchVersion(version: number) {
+  if (!detail.value || busy.value) return;
+  if (running.value) {
+    message.warning("存在运行中实例，请先停止实例再切换版本");
+    return;
+  }
+  confirmError.value = null;
+  confirmState.value = {
+    kind: "switch",
+    title: "切换当前版本",
+    version,
+    confirmText: "确认切换",
+  };
+}
+
+function requestDeleteVersion(version: number) {
+  if (!detail.value || busy.value) return;
+  if (running.value) {
+    message.warning("存在运行中实例，请先停止实例再删除版本");
+    return;
+  }
+  confirmError.value = null;
+  confirmState.value = {
+    kind: "delete-version",
+    title: "删除版本",
+    version,
+    confirmText: "删除版本",
+  };
+}
+
+function requestDeleteStrategy() {
+  if (!detail.value || busy.value) return;
+  confirmError.value = null;
+  confirmState.value = {
+    kind: "delete-strategy",
+    title: "删除策略",
+    version: null,
+    confirmText: "删除策略",
+  };
+}
+
+function closeConfirm() {
+  if (confirmBusy.value) return;
+  confirmState.value = null;
+  confirmError.value = null;
+}
+
+async function runConfirm() {
+  const state = confirmState.value;
+  if (!state || confirmBusy.value || !detail.value) return;
+  confirmBusy.value = true;
+  confirmError.value = null;
+  try {
+    if (state.kind === "switch" && state.version !== null) {
+      busy.value = "switch";
+      const next = await strategiesApi.switchVersion(detail.value.strategy_id, state.version);
+      applyDetail(next, state.version);
+      message.success(`当前版本已切换为 v${state.version}`);
+    } else if (state.kind === "delete-version" && state.version !== null) {
+      busy.value = "delete";
+      await strategiesApi.deleteVersion(detail.value.strategy_id, state.version);
+      message.success(`v${state.version} 已删除`);
+      await load();
+    } else if (state.kind === "delete-strategy") {
+      busy.value = "delete-strategy";
+      await strategiesApi.deleteStrategy(detail.value.strategy_id);
+      message.success("策略已删除");
+      confirmState.value = null;
+      await router.push("/strategies");
+      return;
+    }
+    confirmState.value = null;
+  } catch (e) {
+    confirmError.value = errorText(e);
+  } finally {
+    confirmBusy.value = false;
+    busy.value = "";
+  }
+}
+
+/* ---------------- 检查 / 保存 ---------------- */
+
+async function checkCode() {
+  if (busy.value) return;
+  checkResult.value = null;
+  busy.value = "check";
+  try {
+    const result = await strategiesApi.validate(editor.code);
+    checkResult.value = {
+      ok: true,
+      text: `检查通过（code_hash ${result.code_hash.slice(0, 12)}）。仅做语法与导入白名单校验，未执行代码。`,
+    };
+  } catch (e) {
+    checkResult.value = { ok: false, text: errorText(e) };
+  } finally {
+    busy.value = "";
+  }
+}
+
+async function saveVersion() {
+  if (!detail.value || !selected.value || busy.value) return;
+  if (!canModifyVersion.value) {
+    message.warning("运行中实例存在，请先停止实例再保存新版本");
+    return;
+  }
+  formError.value = null;
+  riskError.value = null;
+
+  if (schemaParsed.value.error) {
+    formError.value = schemaParsed.value.error;
+    editorTab.value = "code";
+    return;
+  }
+  const fields = paramFields.value;
+  const values = buildParamValues(fields, selected.value.params, editor.paramValues);
+  const paramMessage = validateParamValues(fields, values);
+  if (paramMessage) {
+    formError.value = paramMessage;
+    editorTab.value = "params";
+    return;
+  }
+  const riskMessage = riskEditable.value ? validateRiskForm(riskForm.value) : null;
+  if (riskMessage) {
+    riskError.value = riskMessage;
+    return;
+  }
+
+  const params: Record<string, unknown> = { ...values };
+  // 风控随版本保存；关闭维度提交 null（§8.2.2）。运行中只读时不改动版本已有 risk。
+  if (riskEditable.value) params.risk = riskPayload(riskForm.value);
+
+  busy.value = "save";
+  try {
+    const next = await strategiesApi.addVersion(detail.value.strategy_id, {
+      code: editor.code,
+      params_schema: schemaParsed.value.schema,
+      params,
+      changelog: editor.changelog.trim(),
+    });
+    applyDetail(next, next.current_version ?? null);
+    message.success("新版本已保存，并设为当前版本");
+  } catch (e) {
+    if (e instanceof StrategyApiError && e.code === "RISK_CONFIG_INVALID") {
+      riskError.value = riskConfigErrorText(e.code) ?? errorText(e);
+    } else {
+      formError.value = errorText(e);
+      editorTab.value = "params";
+    }
+  } finally {
+    busy.value = "";
+  }
+}
+
+/* ---------------- 实例启停 ---------------- */
+
+const busyInstance = ref<string | null>(null);
+const hasActiveAccount = computed(() => tradeAccounts.activeId !== null);
+const isAdmin = computed(() => auth.user?.role === "admin");
+
+async function toggleStrategy(action: "start" | "stop") {
+  if (!detail.value || busy.value) return;
+  if (action === "start" && !hasActiveAccount.value && !isAdmin.value) {
+    message.warning("请先创建并激活交易账号");
+    return;
+  }
+  actionError.value = null;
+  busy.value = action;
+  try {
+    const result =
+      action === "start"
+        ? await strategiesApi.startStrategy(detail.value.strategy_id)
+        : await strategiesApi.stopStrategy(detail.value.strategy_id);
+    const failed = result.failed ?? [];
+    if (failed.length) {
+      actionError.value = `部分实例操作失败：${failed
+        .map((item) => `${item.instance_id}（${item.message || item.code}）`)
+        .join("；")}`;
+    } else {
+      message.success(action === "start" ? "已提交启动全部实例" : "已停止全部实例");
+    }
+    await Promise.all([refreshInstances(), refreshDetailOnly()]);
+  } catch (e) {
+    actionError.value = errorText(e);
+  } finally {
+    busy.value = "";
+  }
+}
+
+async function toggleInstance(inst: StrategyInstance) {
+  if (busyInstance.value) return;
+  if (!isActiveInstanceStatus(inst.status) && !hasActiveAccount.value && !isAdmin.value) {
+    message.warning("请先创建并激活交易账号");
+    return;
+  }
+  busyInstance.value = inst.instance_id;
+  actionError.value = null;
+  try {
+    if (isActiveInstanceStatus(inst.status)) {
+      await strategiesApi.stop(inst.instance_id);
+      message.success("实例已停止");
+    } else {
+      await strategiesApi.start(inst.instance_id);
+      message.success("实例已提交启动，绑定当前激活交易账号");
+    }
+    await Promise.all([refreshInstances(), refreshDetailOnly()]);
+  } catch (e) {
+    actionError.value = errorText(e);
+  } finally {
+    busyInstance.value = null;
+  }
+}
+
+/* ---------------- 新建实例 ---------------- */
+
+const instanceOpen = ref(false);
+const instanceForm = reactive({
+  version: 1,
+  subscriptions: "rb@15m",
+  capital: "1000000",
+});
+
+const versionOptions = computed(() =>
+  versions.value.map((item) => ({
+    label: `v${item.version}${item.changelog ? ` · ${item.changelog}` : ""}`,
+    value: item.version,
+  })),
+);
+
+function openInstance() {
+  if (!detail.value) return;
+  // C12/§8.1.7：新建实例默认绑定 current_version；用户仍可在弹窗内改选其他版本。
+  instanceForm.version =
+    currentVersion.value ?? versions.value[versions.value.length - 1]?.version ?? 1;
+  instanceForm.subscriptions = "rb@15m";
+  instanceForm.capital = "1000000";
+  instanceError.value = null;
+  instanceOpen.value = true;
+}
+
+function parseSubscriptions(text: string): { symbol: string; interval: string }[] {
+  const items = text
+    .split(/[,，\s]+/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .map((item) => {
+      const [symbol, interval] = item.split("@");
+      if (!symbol || !interval) throw new Error(`订阅格式应为 symbol@interval：${item}`);
+      return { symbol, interval };
+    });
+  if (!items.length) throw new Error("至少填写一个订阅");
+  return items;
+}
+
+const instanceBusy = ref(false);
+
+async function submitInstance() {
+  if (!detail.value || instanceBusy.value) return;
+  instanceError.value = null;
+  instanceBusy.value = true;
+  try {
+    const capital = Number(instanceForm.capital);
+    if (!Number.isFinite(capital) || capital <= 0) throw new Error("资金切片必须为正数");
+    await strategiesApi.createInstance(detail.value.strategy_id, {
+      version: instanceForm.version,
+      subscriptions: parseSubscriptions(instanceForm.subscriptions),
+      capital_slice: String(capital),
+    });
+    instanceOpen.value = false;
+    editorTab.value = "instances";
+    message.success("实例已创建（STOPPED）；启动后绑定当前激活交易账号");
+    await Promise.all([refreshInstances(), refreshDetailOnly()]);
+  } catch (e) {
+    instanceError.value = errorText(e);
+  } finally {
+    instanceBusy.value = false;
+  }
+}
+
+/* ---------------- 日志 ---------------- */
+
+const logsOpen = ref(false);
+const logsInstance = ref<StrategyInstance | null>(null);
+const logs = ref<StrategyLogItem[]>([]);
+const logsLoading = ref(false);
+
+function onInstanceModalClosed() {
+  instanceError.value = null;
+}
+
+async function loadLogs(inst: StrategyInstance) {
+  logsLoading.value = true;
+  logsError.value = null;
+  try {
+    logs.value = (await strategiesApi.logs(inst.instance_id)).logs;
+  } catch (e) {
+    logs.value = [];
+    logsError.value = errorText(e);
+  } finally {
+    logsLoading.value = false;
+  }
+}
+
+async function openLogs(inst: StrategyInstance) {
+  logsInstance.value = inst;
+  logsOpen.value = true;
+  logs.value = [];
+  logsError.value = null;
+  await loadLogs(inst);
+}
+
+function retryLogs() {
+  if (logsInstance.value) void loadLogs(logsInstance.value);
+}
+
+function onLogsModalClosed() {
+  logsError.value = null;
+}
+
+/* ---------------- 展示辅助 ---------------- */
+
+function fmtTime(value: string | null | undefined): string {
+  if (!value) return "-";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(
+    date.getMinutes(),
+  )}:${pad(date.getSeconds())}`;
+}
+
+/** 归属展示：不显示数字 ID；本人显示“我的策略”，admin 看他人显示 username。 */
+const ownerText = computed(() => {
+  const item = detail.value;
+  if (!item) return "";
+  const selfId = auth.user?.id ?? null;
+  if (item.owner_id !== null && item.owner_id !== undefined && item.owner_id === selfId) {
+    return "我的策略";
+  }
+  if (item.owner_username) return item.owner_username;
+  if (item.owner_id === null || item.owner_id === undefined) {
+    return isAdmin.value ? "" : "我的策略";
+  }
+  return "其他用户";
+});
+
+const ownerConfirmText = computed(() => ownerText.value || "未知归属");
+
+function statusType(status: string): "default" | "success" | "warning" | "error" | "info" {
+  if (status === "RUNNING") return "success";
+  if (status === "STARTING" || status === "RECOVERING") return "warning";
+  if (status === "FAILED" || status === "ERROR") return "error";
+  if (status === "STOPPED") return "default";
+  return "info";
+}
+
+function runTagType(state: StrategyRunState): "success" | "warning" | "default" {
+  if (state === "running") return "success";
+  if (state === "mixed") return "warning";
+  return "default";
+}
+
+function subscriptionsText(inst: StrategyInstance): string {
+  return (inst.subscriptions ?? []).map((item) => `${item.symbol}@${item.interval}`).join(" / ");
+}
+
+/** 实例启动时冻结的 R-10 上限（只读）。 */
+function frozenRiskText(inst: StrategyInstance): string {
+  const raw = inst.risk_limits;
+  if (!raw) return "风控未冻结";
+  const fmt = (value: unknown): string => {
+    if (value === null) return "关闭";
+    const number = Number(value);
+    return Number.isFinite(number) ? `${Math.round(number * 10000) / 100}%` : "—";
+  };
+  return `风控 ${fmt(raw.max_symbol_margin_pct)} / ${fmt(raw.max_total_margin_pct)}`;
+}
+
+function binding(inst: StrategyInstance) {
+  return boundAccountDisplay(inst, tradeAccounts.accounts);
+}
+
+function onAccountChanged() {
+  void refreshInstances();
+  void tradeAccounts.load();
+}
+
+onMounted(async () => {
+  window.addEventListener("trade-account-changed", onAccountChanged);
+  if (!tradeAccounts.loaded) await tradeAccounts.load();
+  await load();
+});
+
+onUnmounted(() => {
+  window.removeEventListener("trade-account-changed", onAccountChanged);
+});
+
+watch(strategyId, () => {
+  selectedVersion.value = null;
+  void load();
+});
+</script>
+
+<template>
+  <div class="strategy-detail">
+    <div class="page-head">
+      <div class="head-left">
+        <n-button size="small" quaternary data-testid="back-to-strategies" @click="router.push('/strategies')">
+          ← 策略库
+        </n-button>
+        <div>
+          <div class="page-title">{{ detail?.name ?? strategyId }}</div>
+          <div class="page-sub num">
+            {{ detail?.strategy_id ?? strategyId }} · {{ summaryText }}
+            <template v-if="ownerText"> · 归属：{{ ownerText }}</template>
+            <template v-if="detail?.updated_at"> · 更新于 {{ fmtTime(detail.updated_at) }}</template>
+          </div>
+        </div>
+      </div>
+      <n-space align="center" :size="8">
+        <n-tag :bordered="false" :type="runTagType(summary.status)" data-testid="strategy-run-state">
+          {{ runStateLabel(summary.status) }} · {{ summary.running }}/{{ summary.total }}
+        </n-tag>
+        <n-button size="small" :loading="loading" @click="load">刷新</n-button>
+      </n-space>
+    </div>
+
+    <n-alert v-if="error" type="error" closable class="page-alert" @close="error = null">
+      <div class="alert-row">
+        <span>{{ error }}</span>
+        <n-button size="tiny" tertiary data-testid="detail-error-retry" @click="load">重试</n-button>
+      </div>
+    </n-alert>
+
+    <n-spin :show="loading">
+      <div v-if="!detail && !loading" class="empty-block">
+        <n-empty description="策略不存在或无权访问" />
+      </div>
+
+      <div v-else-if="detail" class="detail-layout">
+        <!-- 左：历史版本 -->
+        <n-card class="versions-card" title="历史版本">
+          <div class="version-list">
+            <div
+              v-for="version in [...versions].reverse()"
+              :key="version.version"
+              class="version-row"
+              :class="{ active: version.version === selectedVersion }"
+              data-testid="version-row"
+              @click="selectVersion(version.version)"
+            >
+              <div class="version-head">
+                <span class="version-tag num">v{{ version.version }}</span>
+                <n-tag v-if="version.version === currentVersion" size="tiny" type="success" :bordered="false">
+                  当前
+                </n-tag>
+                <n-tag v-if="version.version === selectedVersion" size="tiny" :bordered="false">查看中</n-tag>
+              </div>
+              <div class="version-log">{{ version.changelog || "无说明" }}</div>
+              <div class="version-meta num">{{ fmtTime(version.created_at) }}</div>
+              <div v-if="version.version !== currentVersion" class="version-actions">
+                <n-button
+                  size="tiny"
+                  :disabled="running || busy !== ''"
+                  @click.stop="requestSwitchVersion(version.version)"
+                >
+                  设为当前
+                </n-button>
+                <n-button
+                  size="tiny"
+                  type="error"
+                  tertiary
+                  :disabled="running || busy !== ''"
+                  @click.stop="requestDeleteVersion(version.version)"
+                >
+                  删除
+                </n-button>
+              </div>
+            </div>
+            <n-empty v-if="versions.length === 0" description="暂无版本" />
+          </div>
+          <n-alert v-if="running" type="info" :bordered="false" class="version-hint">
+            运行中实例存在：禁止切换/删除版本，请先停止实例。
+          </n-alert>
+        </n-card>
+
+        <!-- 中：代码 / 参数 / 实例 -->
+        <n-card class="editor-card">
+          <div class="editor-head">
+            <div>
+              <span class="editor-title">v{{ selected?.version ?? "-" }}</span>
+              <span v-if="selected?.version === currentVersion" class="editor-sub">当前版本</span>
+              <span v-else class="editor-sub">历史版本（保存将创建新版本）</span>
+            </div>
+            <span class="editor-meta num">{{ selected?.code_hash?.slice(0, 12) ?? "-" }}</span>
+          </div>
+
+          <n-alert v-if="!canModifyVersion" type="info" :bordered="false" class="editor-alert">
+            该策略存在运行中实例：代码、参数与风控只读；停止实例后可编辑并保存新版本。
+          </n-alert>
+          <n-alert v-if="formError" type="error" closable :bordered="false" class="editor-alert" @close="formError = null">
+            {{ formError }}
+          </n-alert>
+
+          <n-tabs v-model:value="editorTab" type="line">
+            <n-tab-pane name="params" tab="参数">
+              <n-form label-placement="top" size="small">
+                <n-empty v-if="paramFields.length === 0" description="该版本未声明可表单化参数" />
+                <n-form-item v-for="field in paramFields" :key="field.key" :label="field.label">
+                  <n-input-number
+                    v-if="field.type === 'int' || field.type === 'float'"
+                    :value="numberFieldValue(field)"
+                    :min="field.min ?? undefined"
+                    :max="field.max ?? undefined"
+                    :step="field.step ?? 1"
+                    :precision="field.type === 'float' ? undefined : 0"
+                    :disabled="!canModifyVersion"
+                    class="param-input"
+                    @update:value="(value: number | null) => setNumberField(field, value)"
+                  />
+                  <n-switch
+                    v-else-if="field.type === 'bool'"
+                    :value="boolFieldValue(field)"
+                    :disabled="!canModifyVersion"
+                    @update:value="(value: boolean) => setBoolField(field, value)"
+                  />
+                  <n-select
+                    v-else-if="field.type === 'enum'"
+                    :value="selectFieldValue(field)"
+                    :options="selectOptions(field)"
+                    :disabled="!canModifyVersion"
+                    @update:value="(value: string | number | null) => setSelectField(field, value)"
+                  />
+                  <n-input
+                    v-else
+                    :value="stringFieldValue(field)"
+                    :disabled="!canModifyVersion"
+                    @update:value="(value: string) => setFieldValue(field.key, value)"
+                  />
+                  <div v-if="field.description" class="field-desc">{{ field.description }}</div>
+                </n-form-item>
+              </n-form>
+              <div class="params-foot">
+                <span>参数由版本 schema 驱动；保存新版本时随版本冻结。</span>
+                <n-button size="tiny" tertiary @click="editorTab = 'code'">编辑源码 / schema</n-button>
+              </div>
+            </n-tab-pane>
+
+            <n-tab-pane name="code" tab="源码">
+              <div class="code-head">
+                <span class="section-label">单文件策略代码</span>
+                <span class="section-hint">仅语法/导入白名单检查，不执行代码</span>
+              </div>
+              <n-input
+                v-model:value="editor.code"
+                type="textarea"
+                class="code-input"
+                :disabled="!canModifyVersion"
+                :autosize="{ minRows: 20, maxRows: 34 }"
+                data-testid="strategy-code"
+              />
+              <n-form-item label="参数 schema（JSON）" class="schema-item">
+                <n-input
+                  v-model:value="editor.schemaText"
+                  type="textarea"
+                  class="schema-input"
+                  :disabled="!canModifyVersion"
+                  :autosize="{ minRows: 3, maxRows: 8 }"
+                />
+              </n-form-item>
+              <n-alert v-if="schemaParsed.error" type="error" :bordered="false">
+                {{ schemaParsed.error }}
+              </n-alert>
+            </n-tab-pane>
+
+            <n-tab-pane name="instances" tab="运行实例">
+              <div class="instance-head">
+                <span class="section-label">共 {{ strategyInstances.length }} 个实例</span>
+                <span class="section-hint">启停与日志见右栏/实例行</span>
+              </div>
+              <n-empty v-if="strategyInstances.length === 0" description="还没有运行实例" />
+              <div
+                v-for="inst in strategyInstances"
+                :key="inst.instance_id"
+                class="instance-row"
+              >
+                <div class="instance-main">
+                  <div class="instance-title">
+                    <span class="num">{{ inst.instance_id }}</span>
+                    <n-tag size="small" :bordered="false" :type="statusType(inst.status)">{{ strategyInstanceStatusLabel(inst.status) }}</n-tag>
+                    <n-tag
+                      v-if="binding(inst).environment"
+                      size="small"
+                      :bordered="false"
+                      :type="binding(inst).tagType"
+                      data-testid="instance-env-tag"
+                    >
+                      {{ binding(inst).environmentLabel }}
+                    </n-tag>
+                    <span
+                      class="instance-binding"
+                      :class="{ 'instance-binding-empty': !binding(inst).bound }"
+                      data-testid="instance-binding"
+                    >
+                      {{ binding(inst).bound ? `绑定 ${binding(inst).label}` : "未绑定账号" }}
+                    </span>
+                  </div>
+                  <div class="instance-meta">
+                    <span>v{{ inst.param_version }}</span>
+                    <span>{{ subscriptionsText(inst) }}</span>
+                    <span class="num">资金 {{ inst.capital_slice }}</span>
+                    <span class="num">{{ frozenRiskText(inst) }}</span>
+                    <span>最近 bar {{ fmtTime(inst.last_bar_ts) }}</span>
+                  </div>
+                  <div v-if="inst.last_error" class="instance-error">{{ humanizePendingText(inst.last_error) }}</div>
+                </div>
+                <n-space>
+                  <n-button size="tiny" @click="openLogs(inst)">日志</n-button>
+                  <n-button
+                    size="tiny"
+                    :type="isActiveInstanceStatus(inst.status) ? 'error' : 'primary'"
+                    :loading="busyInstance === inst.instance_id"
+                    @click="toggleInstance(inst)"
+                  >
+                    {{ isActiveInstanceStatus(inst.status) ? "停止" : "启动" }}
+                  </n-button>
+                </n-space>
+              </div>
+            </n-tab-pane>
+          </n-tabs>
+        </n-card>
+
+        <!-- 右：操作 + R-10 风控 -->
+        <div class="side-column">
+          <n-card class="actions-card" title="操作">
+            <div class="action-meta">
+              <span>当前版本 <b class="num">v{{ currentVersion ?? "-" }}</b></span>
+              <span>实例 <b class="num">{{ summary.running }}/{{ summary.total }}</b></span>
+            </div>
+
+            <n-space vertical :size="8">
+              <n-button
+                block
+                secondary
+                :loading="busy === 'check'"
+                :disabled="busy !== ''"
+                @click="checkCode"
+              >
+                检查代码
+              </n-button>
+              <n-alert
+                v-if="checkResult"
+                :type="checkResult.ok ? 'success' : 'error'"
+                :bordered="false"
+              >
+                {{ checkResult.text }}
+              </n-alert>
+              <n-button
+                block
+                type="primary"
+                :loading="busy === 'save'"
+                :disabled="!canModifyVersion || !!schemaParsed.error || busy !== ''"
+                @click="saveVersion"
+              >
+                保存新版本
+              </n-button>
+              <template v-if="strategyInstances.length > 0">
+                <n-button
+                  v-if="summary.status !== 'running'"
+                  block
+                  type="primary"
+                  :loading="busy === 'start'"
+                  :disabled="busy !== ''"
+                  @click="toggleStrategy('start')"
+                >
+                  启动全部实例
+                </n-button>
+                <n-button
+                  v-if="summary.status !== 'stopped'"
+                  block
+                  type="error"
+                  :loading="busy === 'stop'"
+                  :disabled="busy !== ''"
+                  @click="toggleStrategy('stop')"
+                >
+                  停止全部实例
+                </n-button>
+              </template>
+              <n-alert v-else type="info" :bordered="false">
+                该策略没有实例，请先新建实例再启动。
+              </n-alert>
+              <n-button block secondary :disabled="busy !== ''" @click="openInstance">新建实例</n-button>
+            </n-space>
+
+            <n-alert
+              v-if="actionError"
+              type="error"
+              closable
+              :bordered="false"
+              class="action-alert"
+              @close="actionError = null"
+            >
+              {{ actionError }}
+            </n-alert>
+
+            <n-divider />
+            <n-button
+              block
+              type="error"
+              tertiary
+              :loading="busy === 'delete-strategy'"
+              :disabled="busy !== ''"
+              @click="requestDeleteStrategy"
+            >
+              删除策略
+            </n-button>
+          </n-card>
+
+          <n-card class="risk-card">
+            <RiskLimitForm
+              :form="riskForm"
+              :editable="riskEditable && canModifyVersion"
+              :source="selected?.version === currentVersion ? (detail.risk_source ?? null) : null"
+              :error="riskError"
+              @update:form="onRiskUpdate"
+            />
+          </n-card>
+        </div>
+      </div>
+    </n-spin>
+
+    <n-modal
+      v-model:show="instanceOpen"
+      preset="card"
+      title="新建运行实例"
+      :style="{ width: '520px' }"
+      @after-leave="onInstanceModalClosed"
+    >
+      <n-form label-placement="top" size="small">
+        <n-form-item label="策略版本">
+          <n-select v-model:value="instanceForm.version" :options="versionOptions" />
+        </n-form-item>
+        <n-form-item label="订阅（symbol@interval，逗号分隔）">
+          <n-input v-model:value="instanceForm.subscriptions" placeholder="rb@15m, rb@60m" />
+        </n-form-item>
+        <n-form-item label="资金切片">
+          <n-input v-model:value="instanceForm.capital" placeholder="1000000" />
+        </n-form-item>
+        <n-alert type="info" :bordered="false" data-testid="instance-binding-hint">
+          创建后为 STOPPED，不校验交易账号；启动时自动绑定当前激活交易账号，由账号环境决定仿真/实盘。
+        </n-alert>
+        <n-alert
+          v-if="instanceError"
+          type="error"
+          :bordered="false"
+          class="form-alert"
+          data-testid="instance-create-error"
+        >
+          {{ instanceError }}
+        </n-alert>
+      </n-form>
+      <template #footer>
+        <n-space justify="end">
+          <n-button size="small" @click="instanceOpen = false">取消</n-button>
+          <n-button
+            size="small"
+            type="primary"
+            :loading="instanceBusy"
+            :disabled="instanceBusy || busy !== ''"
+            @click="submitInstance"
+          >
+            创建实例
+          </n-button>
+        </n-space>
+      </template>
+    </n-modal>
+
+    <n-modal
+      v-model:show="logsOpen"
+      preset="card"
+      :title="`运行日志 · ${logsInstance?.instance_id ?? ''}`"
+      :style="{ width: '820px' }"
+      @after-leave="onLogsModalClosed"
+    >
+      <n-spin :show="logsLoading">
+        <n-alert v-if="logsError" type="error" :bordered="false" class="form-alert" data-testid="logs-error">
+          <div class="alert-row">
+            <span>{{ logsError }}</span>
+            <n-button size="tiny" tertiary @click="retryLogs">重试</n-button>
+          </div>
+        </n-alert>
+        <n-empty v-else-if="logs.length === 0 && !logsLoading" description="暂无日志" />
+        <div v-for="(log, index) in logs" :key="`${log.ts}-${index}`" class="log-row">
+          <span class="log-time num">{{ fmtTime(log.ts) }}</span>
+          <n-tag
+            size="small"
+            :bordered="false"
+            :type="log.level === 'ERROR' ? 'error' : log.level === 'WARNING' ? 'warning' : 'info'"
+          >
+            {{ log.level }}
+          </n-tag>
+          <span class="log-message">{{ humanizePendingText(log.message) }}</span>
+        </div>
+      </n-spin>
+    </n-modal>
+
+    <n-modal
+      v-model:show="confirmOpen"
+      preset="card"
+      :title="confirmTitle"
+      :style="{ width: '540px' }"
+      :mask-closable="!confirmBusy"
+      :close-on-esc="!confirmBusy"
+      :closable="!confirmBusy"
+      data-testid="confirm-dialog"
+    >
+      <div class="confirm-body">
+        <div class="confirm-row">
+          <span class="confirm-label">策略</span>
+          <span class="confirm-value">{{ detail?.name ?? "-" }}</span>
+        </div>
+        <div class="confirm-row">
+          <span class="confirm-label">归属</span>
+          <span class="confirm-value">{{ ownerConfirmText }}</span>
+        </div>
+        <div
+          v-if="confirmState?.version !== null && confirmState?.version !== undefined"
+          class="confirm-row"
+        >
+          <span class="confirm-label">版本</span>
+          <span class="confirm-value num">v{{ confirmState?.version }}</span>
+        </div>
+        <p class="confirm-consequence">{{ confirmConsequence }}</p>
+        <n-alert
+          v-if="confirmError"
+          type="error"
+          :bordered="false"
+          class="confirm-error"
+          data-testid="confirm-error"
+        >
+          {{ confirmError }}
+        </n-alert>
+      </div>
+      <template #footer>
+        <n-space justify="end">
+          <n-button
+            size="small"
+            :disabled="confirmBusy"
+            data-testid="confirm-cancel"
+            @click="closeConfirm"
+          >
+            取消
+          </n-button>
+          <n-button
+            size="small"
+            type="error"
+            :loading="confirmBusy"
+            :disabled="confirmBusy"
+            data-testid="confirm-accept"
+            @click="runConfirm"
+          >
+            {{ confirmState?.confirmText ?? "确认" }}
+          </n-button>
+        </n-space>
+      </template>
+    </n-modal>
+  </div>
+</template>
+
+<style scoped>
+.strategy-detail {
+  padding: 4px 0 24px;
+}
+.page-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.head-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.page-title {
+  font-size: 18px;
+  font-weight: 600;
+}
+.page-sub {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.page-alert {
+  margin-bottom: 10px;
+}
+.alert-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.detail-layout {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr) 300px;
+  gap: 12px;
+  align-items: start;
+}
+.versions-card,
+.editor-card,
+.actions-card,
+.risk-card {
+  min-width: 0;
+}
+.side-column {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.version-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 560px;
+  overflow: auto;
+}
+.version-row {
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  cursor: pointer;
+}
+.version-row:hover {
+  background: var(--bg-hover);
+}
+.version-row.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.version-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.version-tag {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--accent);
+}
+.version-log {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.version-meta {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.version-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+.version-hint {
+  margin-top: 8px;
+}
+.editor-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.editor-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+.editor-sub {
+  margin-left: 8px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.editor-meta {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.editor-alert {
+  margin-bottom: 8px;
+}
+.param-input {
+  width: 220px;
+}
+.field-desc {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.params-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+.section-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.section-hint {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.code-input :deep(textarea) {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.schema-item {
+  margin-top: 10px;
+}
+.schema-input :deep(textarea) {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.instance-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+.instance-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+.instance-main {
+  min-width: 0;
+}
+.instance-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  flex-wrap: wrap;
+}
+.instance-meta {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.instance-binding {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.instance-binding-empty {
+  color: var(--text-tertiary);
+}
+.instance-error {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--up);
+}
+.action-meta {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.action-alert {
+  margin-top: 10px;
+}
+.form-alert {
+  margin-top: 8px;
+}
+.confirm-body {
+  font-size: 13px;
+}
+.confirm-row {
+  display: flex;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+.confirm-label {
+  flex: 0 0 44px;
+  color: var(--text-tertiary);
+}
+.confirm-value {
+  min-width: 0;
+  color: var(--text-primary);
+  word-break: break-all;
+}
+.confirm-consequence {
+  margin: 10px 0 0;
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+.confirm-error {
+  margin-top: 10px;
+}
+.empty-block {
+  padding: 60px 0;
+}
+.log-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+.log-time {
+  flex-shrink: 0;
+  color: var(--text-tertiary);
+  font-size: 11px;
+}
+.log-message {
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.num {
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 1180px) {
+  .detail-layout {
+    grid-template-columns: 200px minmax(0, 1fr);
+  }
+  .side-column {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+@media (max-width: 860px) {
+  .detail-layout {
+    grid-template-columns: 1fr;
+  }
+  .side-column {
+    grid-template-columns: 1fr;
+  }
+}
+</style>

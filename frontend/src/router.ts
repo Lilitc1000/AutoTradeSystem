@@ -10,6 +10,12 @@ const routes = [
   { path: "/market", name: "market", component: () => import("./views/MarketView.vue") },
   { path: "/market/:symbol", name: "symbol", component: () => import("./views/SymbolView.vue") },
   { path: "/strategies", name: "strategies", component: () => import("./views/StrategiesView.vue") },
+  // S-08：列表/详情分离；详情承载历史版本、代码/参数编辑与 R-10 风控。
+  {
+    path: "/strategies/:strategyId",
+    name: "strategy-detail",
+    component: () => import("./views/StrategyDetailView.vue"),
+  },
   { path: "/backtest", name: "backtest", component: () => import("./views/BacktestView.vue") },
   { path: "/settlements", name: "settlements", component: () => import("./views/SettlementsView.vue") },
   // /manual 已移除：下单统一在品种详情页（/market/:symbol）内嵌面板完成
