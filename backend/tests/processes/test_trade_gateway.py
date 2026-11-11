@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import queue
 import time
 from datetime import UTC, datetime, timedelta
@@ -16,6 +17,7 @@ from sqlalchemy import func, select
 
 from futures_trading.common.security import hash_password
 from futures_trading.common.types import Price, Quantity
+from futures_trading.processes import base as process_base
 from futures_trading.processes import trade_gateway as tg_module
 from futures_trading.processes.trade_gateway import (
     INACTIVE_DRAIN_SECONDS,
@@ -736,13 +738,14 @@ async def _seed_lock_position(db: Database, *, direction: str = "LONG") -> int:
         return int(account.id)
 
 
-async def test_local_snapshot_returns_three_tuple(
+async def test_local_snapshot_returns_order_triplet_fields(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """W1-04：_local_snapshot 必须带出 order_ref/front_id/session_id。"""
     monkeypatch.setattr(tg_module, "database", db)
     account_id = await _seed_lock_position(db)
-    _positions, orders, _trades = await tg_module._local_snapshot(account_id)
+    _positions, orders, _trades, skipped = await tg_module._local_snapshot(account_id)
+    assert skipped == 0
     assert orders[0]["order_ref"] == "555"
     assert orders[0]["front_id"] == 9
     assert orders[0]["session_id"] == 10
@@ -3784,9 +3787,11 @@ async def test_local_snapshot_returns_trade_date_and_skips_natural_day_filter(
     await _seed_trade_with_date(
         db, account_id, trade_date=trade_date, ts=ts, trade_id="TR-LOCAL-DATE"
     )
-    _positions, _orders, legacy_trades = await tg_module._local_snapshot(account_id)
+    _positions, _orders, legacy_trades, _skipped = await tg_module._local_snapshot(
+        account_id
+    )
     assert legacy_trades == []  # 旧逻辑：两天前的成交不在“当前自然日”
-    _positions, _orders, trades = await tg_module._local_snapshot(
+    _positions, _orders, trades, _skipped = await tg_module._local_snapshot(
         account_id, trade_date=trade_date
     )
     assert len(trades) == 1
@@ -3909,10 +3914,184 @@ async def test_local_snapshot_skips_unidentifiable_legacy_trades(
         db, account_id, trade_date=trade_date, ts=ts, trade_id="TR-IDENTIFIED"
     )
     await _seed_unidentified_trade(db, account_id, ts=ts)
-    _positions, _orders, trades = await tg_module._local_snapshot(
+    _positions, _orders, trades, skipped = await tg_module._local_snapshot(
         account_id, trade_date=trade_date
     )
     assert [trade["trade_id"] for trade in trades] == ["TR-IDENTIFIED"]
+    assert skipped == 1
+
+
+# ---- 周期对账日志节流：60s 循环不重复刷屏，fail-closed 语义不变 ----
+
+_RECONCILE_LOG_LOGGER = "trade_gateway"
+
+
+def _reconcile_ok_snapshot(trade_date: str, *, quantity: str = "2") -> dict[str, Any]:
+    """与 _seed_trade_with_date 本地投影一致的柜台快照（对账通过）。"""
+    return {
+        "positions": [
+            {
+                "InstrumentID": "rb2701",
+                "PosiDirection": "2",
+                "Position": quantity,
+                "TodayPosition": "0",
+                "YdPosition": quantity,
+            }
+        ],
+        "orders": [],
+        "trades": [
+            {
+                "OrderRef": "999",
+                "InstrumentID": "rb2701",
+                "TradeID": "TR-LOG",
+                "Volume": quantity,
+                "Price": "3000",
+                "Direction": "0",
+                "OffsetFlag": "0",
+                "TradeDate": trade_date,
+                "TradeTime": "16:36:00",
+            }
+        ],
+    }
+
+
+async def _reconcile_logging_session(
+    db: Database,
+    monkeypatch: pytest.MonkeyPatch,
+    snapshot: dict[str, Any],
+) -> tuple[int, Any, GatewaySession, TradeGateway]:
+    """建好账号/本地成交/对账会话与 gateway，供日志节流用例复用。"""
+    monkeypatch.setattr(tg_module, "database", db)
+    # setup_logging 会清空 root handlers（含 caplog 的捕获 handler），
+    # 这里只保留按进程名取 logger 的行为，让 caplog 能捕获周期对账日志。
+    monkeypatch.setattr(process_base, "setup_logging", logging.getLogger)
+    await _silence_redis(monkeypatch)
+    account_id = await _seed_resync_account(db)
+    fake = _ResyncGateway(snapshot)
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=None,
+        user_id="u",
+        gateway=fake,
+        executor=None,
+        reconciled=False,
+        epoch=fake.session_epoch,
+        resync_complete=True,
+        active=True,
+    )
+    gateway = TradeGateway([], dry_run=True)
+    return account_id, fake, session, gateway
+
+
+async def test_reconcile_success_log_once_per_trade_day(
+    db: Database, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """同一交易日连续两次成功对账只输出一次汇总（60s 循环不刷屏）。"""
+    trade_date, ts = _old_trade_day()
+    account_id, _fake, session, gateway = await _reconcile_logging_session(
+        db, monkeypatch, _reconcile_ok_snapshot(trade_date)
+    )
+    await _seed_trade_with_date(
+        db, account_id, trade_date=trade_date, ts=ts, trade_id="TR-LOG"
+    )
+    try:
+        with caplog.at_level("INFO", logger=_RECONCILE_LOG_LOGGER):
+            await gateway._reconcile_session(session)  # noqa: SLF001
+            await gateway._reconcile_session(session)  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()
+    messages = [record.getMessage() for record in caplog.records]
+    assert sum("CTP 对账通过" in message for message in messages) == 1
+    assert session.reconciled is True
+
+
+async def test_reconcile_success_log_repeats_after_trade_day_rolls(
+    db: Database, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """跨交易日重置节流：新交易日再次成功会输出新的首轮汇总。"""
+    trade_date, ts = _old_trade_day()
+    snapshot = _reconcile_ok_snapshot(trade_date)
+    account_id, fake, session, gateway = await _reconcile_logging_session(
+        db, monkeypatch, snapshot
+    )
+    await _seed_trade_with_date(
+        db, account_id, trade_date=trade_date, ts=ts, trade_id="TR-LOG"
+    )
+    next_day = (datetime.strptime(trade_date, "%Y%m%d") + timedelta(days=1)).strftime(
+        "%Y%m%d"
+    )
+    next_snapshot = _reconcile_ok_snapshot(trade_date)
+    next_snapshot["trading_day"] = next_day
+    try:
+        with caplog.at_level("INFO", logger=_RECONCILE_LOG_LOGGER):
+            await gateway._reconcile_session(session)  # noqa: SLF001
+            fake._snapshot = next_snapshot  # noqa: SLF001
+            await gateway._reconcile_session(session)  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()
+    messages = [record.getMessage() for record in caplog.records]
+    assert sum("CTP 对账通过" in message for message in messages) == 2
+    assert session.reconciled is True
+
+
+async def test_reconcile_failure_log_once_until_diff_changes_then_recovery(
+    db: Database, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """成功→失败→同差异持续失败→差异变化→恢复：失败按签名输出、恢复一次。"""
+    trade_date, ts = _old_trade_day()
+    ok_snapshot = _reconcile_ok_snapshot(trade_date)
+    account_id, fake, session, gateway = await _reconcile_logging_session(
+        db, monkeypatch, ok_snapshot
+    )
+    await _seed_trade_with_date(
+        db, account_id, trade_date=trade_date, ts=ts, trade_id="TR-LOG"
+    )
+    failing = _reconcile_ok_snapshot(trade_date)
+    failing["positions"][0]["Position"] = "1"
+    try:
+        with caplog.at_level("INFO", logger=_RECONCILE_LOG_LOGGER):
+            await gateway._reconcile_session(session)  # noqa: SLF001
+            fake._snapshot = failing  # noqa: SLF001
+            await gateway._reconcile_session(session)  # noqa: SLF001
+            await gateway._reconcile_session(session)  # noqa: SLF001 同差异
+            changed = _reconcile_ok_snapshot(trade_date)
+            changed["positions"][0]["Position"] = "0"
+            fake._snapshot = changed  # noqa: SLF001
+            await gateway._reconcile_session(session)  # noqa: SLF001 差异变化
+            fake._snapshot = _reconcile_ok_snapshot(trade_date)  # noqa: SLF001
+            await gateway._reconcile_session(session)  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()
+    messages = [record.getMessage() for record in caplog.records]
+    assert sum("CTP 对账未通过" in message for message in messages) == 2
+    assert sum("CTP 对账恢复通过" in message for message in messages) == 1
+    assert session.reconciled is True
+
+
+async def test_reconcile_legacy_skip_log_once_per_trade_day(
+    db: Database, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """同交易日 legacy 历史成交跳过提示只输出一次（未来同类数据不刷屏）。"""
+    trade_date, ts = _old_trade_day()
+    # 柜台持仓 3 手 = 可识别成交 2 手 + legacy 投影 1 手；成交快照只对齐
+    # 可识别的那笔（legacy 按设计被排除，不参与成交对账）。
+    snapshot = _reconcile_ok_snapshot(trade_date, quantity="3")
+    snapshot["trades"][0]["Volume"] = "2"
+    account_id, _fake, session, gateway = await _reconcile_logging_session(
+        db, monkeypatch, snapshot
+    )
+    await _seed_trade_with_date(
+        db, account_id, trade_date=trade_date, ts=ts, trade_id="TR-LOG"
+    )
+    await _seed_unidentified_trade(db, account_id, ts=ts)
+    try:
+        with caplog.at_level("INFO", logger=_RECONCILE_LOG_LOGGER):
+            await gateway._reconcile_session(session)  # noqa: SLF001
+            await gateway._reconcile_session(session)  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()
+    messages = [record.getMessage() for record in caplog.records]
+    assert sum("对账跳过" in message for message in messages) == 1
 
 
 # ---- B7：周期对账把柜台撤单终态落 CANCELLED ----
