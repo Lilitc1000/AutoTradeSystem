@@ -13,12 +13,19 @@
 # 端口：2223=SSH(ats.py)  8000=api_dashboard  8673=frontend(M3)  5432=PG  6379=Redis
 # 注意：2223/5432/6379 与 doc_process_studio 的 devcontainer（2222）错开，可并行运行。
 
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "3"
+
 services:
   app:
     build:
       context: ..
       dockerfile: .devcontainer/Dockerfile
     privileged: true
+    logging: *default-logging
     depends_on:
       db:
         condition: service_healthy
@@ -47,6 +54,7 @@ services:
 
   md_gateway:
     image: devcontainer-app:latest
+    logging: *default-logging
     depends_on:
       app:
         condition: service_started
@@ -72,6 +80,7 @@ services:
 
   tq_stream:
     image: devcontainer-app:latest
+    logging: *default-logging
     depends_on:
       app:
         condition: service_started
@@ -105,6 +114,7 @@ services:
 
   maintenance:
     image: devcontainer-app:latest
+    logging: *default-logging
     depends_on:
       app:
         condition: service_started
@@ -126,6 +136,7 @@ services:
 
   backtest_worker:
     image: devcontainer-app:latest
+    logging: *default-logging
     depends_on:
       app:
         condition: service_started
@@ -156,6 +167,7 @@ services:
 
   strategy_core:
     image: devcontainer-app:latest
+    logging: *default-logging
     depends_on:
       db:
         condition: service_healthy
@@ -188,6 +200,7 @@ services:
 
   db:
     image: postgres:16-alpine
+    logging: *default-logging
     restart: always
     environment:
       TZ: Asia/Shanghai
@@ -207,6 +220,7 @@ services:
 
   redis:
     image: redis:7-alpine
+    logging: *default-logging
     restart: always
     environment:
       - TZ=Asia/Shanghai
@@ -224,6 +238,7 @@ services:
 
   api_dashboard:
     image: devcontainer-app:latest
+    logging: *default-logging
     depends_on:
       app:
         condition: service_started
@@ -249,6 +264,7 @@ services:
 
   frontend:
     image: devcontainer-app:latest
+    logging: *default-logging
     depends_on:
       api_dashboard:
         condition: service_started
@@ -275,6 +291,7 @@ services:
     # 浏览器/系统依赖已固化在官方 Playwright 镜像里，避免 app 镜像膨胀。
     # 版本必须与 frontend/package.json 的 @playwright/test 一致。
     image: mcr.microsoft.com/playwright:v1.64.1-jammy
+    logging: *default-logging
     profiles: ["e2e"]
     depends_on:
       frontend:
@@ -298,6 +315,7 @@ services:
     # 不再自持 CTP 连接，两者同开不会双连柜台：
     #   docker compose --profile trade up -d trade_gateway
     image: devcontainer-app:latest
+    logging: *default-logging
     profiles: ["trade"]
     depends_on:
       redis:
