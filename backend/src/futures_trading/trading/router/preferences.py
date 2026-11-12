@@ -5,6 +5,9 @@
 - POST /api/preferences/tq-credentials   加密保存 TQSDK 凭据（Fernet，密文入 system_secrets）
 - GET  /api/preferences/tq-credentials   读取状态（脱敏——只回 has_credentials + 掩码）
 
+TQ 凭据是**全局资源**（tq_stream/fetch_tq 共用，非 per-user）：写入仅管理员
+（F-12，普通用户 403），读取保持登录用户可用的脱敏状态。
+
 TQSDK 凭据加密存储：Fernet（common.crypto，SETTINGS_ENCRYPTION_KEY）加密后
 密文写入 .devcontainer/.env 的 TQ_USER/TQ_PASS（gitignore）——与 trade_accounts
 同体系；tq_stream/fetch_tq 的凭据加载链（环境变量 → .env）不变。
@@ -154,9 +157,15 @@ class TqCredentials(BaseModel):
 @router.post("/tq-credentials")
 async def save_tq_credentials(
     body: TqCredentials,
-    _user: CurrentUser,  # 鉴权保护（Depends 注入）
+    user: CurrentUser,  # 鉴权保护（Depends 注入）
 ) -> dict[str, Any]:
-    """加密保存 TQSDK 凭据（Fernet 密文入 .env；.env 已 gitignore）。"""
+    """加密保存 TQSDK 凭据（Fernet 密文入 .env；.env 已 gitignore）。
+
+    F-12：凭据是全局资源（所有用户共用 tq_stream），只有管理员可改写；
+    普通用户 403（与 users/trading 的管理员接口口径一致）。
+    """
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="仅管理员可修改全局 TQSDK 凭据")
     if not is_configured():
         raise HTTPException(500, "加密服务未配置（SETTINGS_ENCRYPTION_KEY 缺失）")
     _write_env_credentials(body.user, body.password)

@@ -427,7 +427,8 @@ async def start_instance(
       ``strategy.start_rejected`` 审计；
     - 环境由 ``effective_environment(bound_account.environment)`` 推导并写快照，
       LIVE 且非管理员要求 owner ``live_enabled=true``；
-    - 实盘配额按“绑定 LIVE 账号的活动实例数”在启动时校验（D-16-8）。
+    - 实盘配额按“绑定 LIVE 账号的活动实例数”在启动时校验（D-16-8）；
+      F-102=A：管理员同样受 ``max_live_instances`` 限制，不允许在运行时跳过。
 
     F-87 / D-87-5：对 owner 行取 ``FOR SHARE``，与用户禁用/撤销的
     ``FOR UPDATE`` 串行；``web_users`` 行锁与 per-user 配额 advisory lock
@@ -504,7 +505,7 @@ async def start_instance(
                 },
             )
             raise ValidationError("实盘权限已关闭，不能启动绑定实盘账号的实例；请联系管理员")
-        if instance.owner_id is not None and not is_admin:
+        if instance.owner_id is not None:
             try:
                 await ensure_instance_start(
                     session, instance.owner_id, environment=environment

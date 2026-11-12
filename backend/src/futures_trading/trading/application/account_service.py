@@ -15,6 +15,7 @@ import logging
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from sqlalchemy import func, select, update
@@ -22,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...common.crypto import decrypt, encrypt
 from ...common.errors import ValidationError
+from ...common.types import ZERO
 from ..infrastructure.ctp.field_limits import validate_ctp_config, validate_ctp_fields
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import (
@@ -38,6 +40,7 @@ from .account_environment import (
     environment_warning,
     normalize_environment,
 )
+from .broker_snapshot import read_broker_position_snapshot
 from .pending_signal_service import (
     CANCEL_ACCOUNT_INACTIVE,
     CANCEL_INSTANCE_STOPPED,
@@ -227,10 +230,40 @@ async def _stop_instances_for_switch(
     return instance_ids
 
 
-async def _count_account_positions(
+async def _count_broker_positions(account_id: int) -> tuple[bool, int]:
+    """按柜台持仓快照统计持仓行数；快照不可用或行数据非法时返回 ``(False, 0)``。
+
+    口径与 ``GET /api/trading/positions`` 的 BROKER 分支一致：快照存在且可
+    解析即视为可用，只统计 ``Position > 0`` 的行（同合约多方向各计一行）。
+    """
+    rows_by_account, _checked_at, _ok, available, error = (
+        await read_broker_position_snapshot([account_id])
+    )
+    if not available:
+        if error is not None:
+            logger.warning("切换预检柜台持仓快照不可用 account=%s：%s", account_id, error)
+        return False, 0
+    count = 0
+    for row in rows_by_account.get(account_id, []):
+        try:
+            quantity = Decimal(str(row.get("Position", "0") or "0"))
+        except (InvalidOperation, ValueError):
+            # 行数据非法时整批视为不可用，不能少计后当成“持仓数”上报。
+            logger.warning(
+                "切换预检柜台持仓行数量非法 account=%s contract=%s",
+                account_id,
+                row.get("InstrumentID"),
+            )
+            return False, 0
+        if quantity > ZERO:
+            count += 1
+    return True, count
+
+
+async def _count_local_positions(
     session: AsyncSession, account_id: int
 ) -> tuple[bool, int]:
-    """按本地成交投影统计该账号当前持仓（与 /api/trading/positions 的 LOCAL 口径一致）。"""
+    """按本地成交投影统计该账号当前持仓（LOCAL 口径，柜台不可用时兜底）。"""
     try:
         async with session.begin_nested():
             rows = (
@@ -260,8 +293,26 @@ async def _count_account_positions(
                 count += 1
         return True, count
     except Exception as exc:  # noqa: BLE001 - 预检数据不可用不阻断切换
-        logger.warning("切换预检持仓查询失败 account=%s：%s", account_id, exc)
+        logger.warning("切换预检本地持仓查询失败 account=%s：%s", account_id, exc)
         return False, 0
+
+
+async def _count_account_positions(
+    session: AsyncSession, account_id: int
+) -> tuple[bool, int]:
+    """预检持仓计数：柜台快照优先，不可用时回退本地成交投影。
+
+    柜台口径与 ``GET /api/trading/positions?account_id=...`` 的 BROKER 一致。
+    回退本地时 ``available`` 保持 False，避免把“柜台数据不可用”报成
+    ``0 + available=True``（F-10 真实验收：318 柜台有 2 仓却报 0）。
+    """
+    broker_available, broker_count = await _count_broker_positions(account_id)
+    if broker_available:
+        return True, broker_count
+    local_available, local_count = await _count_local_positions(session, account_id)
+    if not local_available:
+        return False, 0
+    return False, local_count
 
 
 async def _count_account_orders(session: AsyncSession, account_id: int) -> tuple[bool, int]:
@@ -728,8 +779,10 @@ class AccountService:
     ) -> dict[str, Any]:
         """只读切换预检：活动实例 + 当前账号持仓/挂单数（D-16-5=A）。
 
-        持仓/挂单计数与 ``GET /api/trading`` 的本地投影口径一致；查询失败只
-        把对应 ``*_available`` 置 False，不阻断切换（INV-16-8/旧数据提示）。
+        持仓计数优先柜台快照（与 ``GET /api/trading/positions`` 的 BROKER
+        口径一致）；快照不可用时回退本地成交投影并把 ``positions_available``
+        置 False。挂单计数取本地订单表。查询失败只影响对应 ``*_available``，
+        不阻断切换（INV-16-8/旧数据提示）。
         """
         async with _session() as session:
             target = await session.get(TradeAccount, target_account_id)

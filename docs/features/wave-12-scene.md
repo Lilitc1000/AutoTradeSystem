@@ -656,9 +656,21 @@ total_ratio_after = total_margin_after / capital_slice
 
 ## 11. C2 执行记录（2026-11-11）
 
-- **状态**：**DONE**——功能/UI/test PASS，代码已提交 `e0cf3d1`；D 批未开始。
+- **状态**：**DONE**——功能/UI/test PASS，代码已提交 `e0cf3d1`；该时点 D 批未开始（后续见 §12 W12-D 门禁 PASS）。
 - **R-10**：默认单品种保证金占比 **30%**、总持仓占比 **90%**；策略版本可覆盖两个参数；手工单不受 R-10 限制；设计页已按此修改（§8.2 默认值已正确，保持不变）。
 - **门禁**：backend 定向 **85 passed**；r1a **495** / r1b **392**；正式 E2E `strategies.spec.ts + strategies-risk.spec.ts` **8 passed**；新增 `frontend/tests/e2e/strategies-risk.spec.ts`（4 用例）。
 - **UI 复签**：5 个 P1 闭环 PASS；P2 D1/D2/D3（STOPPED toast/说明、USER 类型英文）仅记录、不阻塞，已入 `backlog.md` UI 债。
 - **S-08/R-01/R-09/R-10**：实现与验收 PASS，已提交 `e0cf3d1`，状态 DONE；D 批复验。
-- **D 批**：未开始；内容为全量门禁 + 12 场景复验。
+- **D 批**：C2 提交时未开始（后续见 §12：W12-D 全量门禁 PASS）；内容为全量门禁 + 12 场景复验。
+
+## 12. W12-D 全量门禁 + F-10 人工平仓异步（2026-11-12）
+
+- **W12-D 状态**：**DONE（门禁）**。R0 **1661 passed**、R1b **421 passed**；全量 E2E **96 passed**。
+- **原 BLOCKED 项**：2 项 `market_quotes`（114/160）已在非交易时段外复跑 **PASS**；**F-72 复跑 TIME-BLOCKED**——21:00 刚开盘时历史 1m bars 不足 60 根导致失败，属时段前置，非 F-10/产品代码失败，待 23:00 或数据充足后复跑，**不写成 PASS**。
+- **F-10 人工平仓异步**：**DONE/PASS**（UI/任务/定向 E2E PASS + 真实 CTP PASS）。
+  - 已实现：`manual_close_tasks/legs/attempts`；`POST /api/trading/close-tasks` 202；网关后台 5 次真实失败 / 30 分钟总时限；任务完全隐藏；失败仅 toast 品种+剩余手数；不自动撤单；持仓表 4 列 + 后端 `float_pnl`；定向 E2E 4 passed。
+  - **真实 CTP（2026-11-12）**：SimNow 331 实盘仿真 rb2701 开 1 手 @3027 **FILLED** → `POST /api/trading/close-tasks` **202** → 平仓 **FILLED @3025** → 331 持仓 1→0，任务 **COMPLETED**；重复提交 409 `CLOSE_NOT_AVAILABLE`，无第二笔委托；不自动撤单；清理后 318 active。
+  - **switch-preflight 修复后真实验证**：318 有 2 个 BROKER 持仓时返回 2/available=true。
+  - **UI 签收 PASS**；证据 `backend/data/acceptance/20261112/f10-real-ctp/`、`f10-ui/`、`f10/`。
+- **本地遗留已修（工作区未提交）**：UI P2、F-22/23/24/25/28/98/99/101/107、F-07/08/12/13/14/31/32/56/60/P2-07/08/15 等；待 D 批复验后提交。
+- **仍外部/设计**：B-013（F-114 窗口边界）BLOCKED；B-007/B-008 BLOCKED；F-100/F-103 本地 DEFERRED、云部署前升 OPEN；F-80 行情源改造设计；F-97 待 D 批复核、F-102 待 D 批复验；F-03 仍 OPEN；F-09 已按 B 口径实现（真实 CTP 只减仓路径已随 F-10 验证，PARTIAL 仅指 F-09 文档口径收尾）。

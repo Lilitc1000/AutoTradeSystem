@@ -37,6 +37,7 @@ import {
   type StrategyDetail,
   type StrategyInstance,
   type StrategyLogItem,
+  type StrategyVersion,
 } from "../api/strategies";
 import RiskLimitForm from "../components/RiskLimitForm.vue";
 import { boundAccountDisplay } from "../lib/strategyBinding";
@@ -257,8 +258,14 @@ function onRiskUpdate(value: RiskFormValue) {
 
 /* ---------------- 加载 ---------------- */
 
+/** F-23：切换策略/刷新时用序号丢弃旧响应，避免 A 的迟到详情覆盖后选中的 B。 */
+let _detailSeq = 0;
+let _instancesSeq = 0;
+
 async function load() {
   if (!strategyId.value) return;
+  const detailSeq = ++_detailSeq;
+  const instancesSeq = ++_instancesSeq;
   loading.value = true;
   error.value = null;
   try {
@@ -266,19 +273,25 @@ async function load() {
       strategiesApi.get(strategyId.value),
       strategiesApi.instances(),
     ]);
-    instances.value = nextInstances.instances;
+    if (detailSeq !== _detailSeq) return;
+    if (instancesSeq === _instancesSeq) instances.value = nextInstances.instances;
     applyDetail(nextDetail, selectedVersion.value);
   } catch (e) {
+    if (detailSeq !== _detailSeq) return;
     error.value = errorText(e);
   } finally {
-    loading.value = false;
+    if (detailSeq === _detailSeq) loading.value = false;
   }
 }
 
 async function refreshInstances() {
+  const seq = ++_instancesSeq;
   try {
-    instances.value = (await strategiesApi.instances()).instances;
+    const next = await strategiesApi.instances();
+    if (seq !== _instancesSeq) return;
+    instances.value = next.instances;
   } catch (e) {
+    if (seq !== _instancesSeq) return;
     actionError.value = errorText(e);
   }
 }
@@ -286,8 +299,10 @@ async function refreshInstances() {
 /** 启停后只刷新详情字段，保留未保存的编辑内容。 */
 async function refreshDetailOnly() {
   if (!detail.value) return;
+  const seq = ++_detailSeq;
   try {
     const next = await strategiesApi.get(detail.value.strategy_id);
+    if (seq !== _detailSeq) return;
     detail.value = next;
     if (
       selectedVersion.value !== null &&
@@ -297,6 +312,7 @@ async function refreshDetailOnly() {
       loadEditor();
     }
   } catch (e) {
+    if (seq !== _detailSeq) return;
     actionError.value = errorText(e);
   }
 }
@@ -366,6 +382,20 @@ function closeConfirm() {
   if (confirmBusy.value) return;
   confirmState.value = null;
   confirmError.value = null;
+}
+
+/* ---------------- 历史版本代码预览（F-25，只读，不改变版本切换语义） ---------------- */
+
+const codePreviewVersion = ref<StrategyVersion | null>(null);
+const codePreviewOpen = computed({
+  get: () => codePreviewVersion.value !== null,
+  set: (value: boolean) => {
+    if (!value) codePreviewVersion.value = null;
+  },
+});
+
+function openCodePreview(version: StrategyVersion) {
+  codePreviewVersion.value = version;
 }
 
 async function runConfirm() {
@@ -510,7 +540,13 @@ async function toggleStrategy(action: "start" | "stop") {
 }
 
 async function toggleInstance(inst: StrategyInstance) {
-  if (busyInstance.value) return;
+  if (busyInstance.value) {
+    // F-24：按钮已禁用；若从其他入口触发，给出明确提示而不是静默 return。
+    if (busyInstance.value !== inst.instance_id) {
+      message.warning("正在处理其他实例，请稍候");
+    }
+    return;
+  }
   if (!isActiveInstanceStatus(inst.status) && !hasActiveAccount.value && !isAdmin.value) {
     message.warning("请先创建并激活交易账号");
     return;
@@ -590,7 +626,7 @@ async function submitInstance() {
     });
     instanceOpen.value = false;
     editorTab.value = "instances";
-    message.success("实例已创建（STOPPED）；启动后绑定当前激活交易账号");
+    message.success("实例已创建，当前为已停止状态；启动后绑定当前激活交易账号");
     await Promise.all([refreshInstances(), refreshDetailOnly()]);
   } catch (e) {
     instanceError.value = errorText(e);
@@ -718,7 +754,16 @@ onUnmounted(() => {
 });
 
 watch(strategyId, () => {
+  // 切换策略立即作废旧请求并清空旧详情，避免 A 的详情在 B 页面继续显示。
+  _detailSeq += 1;
+  _instancesSeq += 1;
   selectedVersion.value = null;
+  detail.value = null;
+  instances.value = [];
+  codePreviewVersion.value = null;
+  error.value = null;
+  formError.value = null;
+  actionError.value = null;
   void load();
 });
 </script>
@@ -777,6 +822,16 @@ watch(strategyId, () => {
                   当前
                 </n-tag>
                 <n-tag v-if="version.version === selectedVersion" size="tiny" :bordered="false">查看中</n-tag>
+                <n-button
+                  size="tiny"
+                  text
+                  type="primary"
+                  class="version-code-btn"
+                  data-testid="version-code-preview"
+                  @click.stop="openCodePreview(version)"
+                >
+                  代码
+                </n-button>
               </div>
               <div class="version-log">{{ version.changelog || "无说明" }}</div>
               <div class="version-meta num">{{ fmtTime(version.created_at) }}</div>
@@ -942,6 +997,8 @@ watch(strategyId, () => {
                     size="tiny"
                     :type="isActiveInstanceStatus(inst.status) ? 'error' : 'primary'"
                     :loading="busyInstance === inst.instance_id"
+                    :disabled="busyInstance !== null || busy !== ''"
+                    :title="busyInstance !== null || busy !== '' ? '正在处理其他操作，请稍候' : undefined"
                     @click="toggleInstance(inst)"
                   >
                     {{ isActiveInstanceStatus(inst.status) ? "停止" : "启动" }}
@@ -1069,7 +1126,7 @@ watch(strategyId, () => {
           <n-input v-model:value="instanceForm.capital" placeholder="1000000" />
         </n-form-item>
         <n-alert type="info" :bordered="false" data-testid="instance-binding-hint">
-          创建后为 STOPPED，不校验交易账号；启动时自动绑定当前激活交易账号，由账号环境决定仿真/实盘。
+          创建后默认为已停止状态，不校验交易账号；启动时自动绑定当前激活交易账号，由账号环境决定仿真/实盘。
         </n-alert>
         <n-alert
           v-if="instanceError"
@@ -1124,6 +1181,30 @@ watch(strategyId, () => {
           <span class="log-message">{{ humanizePendingText(log.message) }}</span>
         </div>
       </n-spin>
+    </n-modal>
+
+    <n-modal
+      v-model:show="codePreviewOpen"
+      preset="card"
+      :title="`v${codePreviewVersion?.version ?? '-'} 源码`"
+      :style="{ width: '760px' }"
+    >
+      <div class="code-preview-meta num">
+        {{ fmtTime(codePreviewVersion?.created_at) }} · {{ codePreviewVersion?.code_hash?.slice(0, 12) ?? "-" }}
+      </div>
+      <n-input
+        :value="codePreviewVersion?.code ?? ''"
+        type="textarea"
+        readonly
+        class="code-input"
+        :autosize="{ minRows: 16, maxRows: 30 }"
+        data-testid="version-code-content"
+      />
+      <template #footer>
+        <n-space justify="end">
+          <n-button size="small" @click="codePreviewVersion = null">关闭</n-button>
+        </n-space>
+      </template>
     </n-modal>
 
     <n-modal
@@ -1281,6 +1362,14 @@ watch(strategyId, () => {
 }
 .version-meta {
   margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.version-code-btn {
+  margin-left: auto;
+}
+.code-preview-meta {
+  margin-bottom: 6px;
   font-size: 11px;
   color: var(--text-tertiary);
 }

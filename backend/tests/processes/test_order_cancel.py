@@ -493,10 +493,30 @@ async def test_consume_cancel_refreshes_order_refs_before_cancel(
     assert session.executor.cancelled == ["o-refresh"]
 
 
+async def test_consume_cancel_allows_unreconciled_after_resync(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F-09=B：对账未通过但 resync 完成时，撤单（降风险）仍放行。"""
+    monkeypatch.setattr(tg_module, "database", db)
+    account_id = await _seed_account(db, owner_id=None, name="gateway-reduce-only")
+    await _seed_order(db, account_id=account_id, order_id="o-reduce-only")
+    session = _FakeCancelSession(account_id, reconciled=False)
+    router = _router({account_id: session})
+    bus = _FakeConsumeBus(
+        [(CANCEL_CHANNEL, _cancel_payload("o-reduce-only", account_id))]
+    )
+
+    await _consume_cancels(router, bus, tg_module.logger)
+
+    assert session.executor.cancelled == ["o-reduce-only"]
+    statuses = await _status_payloads(bus)
+    assert statuses[0]["status"] == "CANCEL_REQUESTED"
+
+
 @pytest.mark.parametrize(
     ("kwargs", "message", "label"),
     [
-        ({"reconciled": False}, "对账未通过", "unreconciled"),
+        ({"reconciled": False, "resync_complete": False}, "重启同步未完成", "resync-blocked"),
         ({"active": False}, "已停用", "inactive"),
         ({"resync_complete": False}, "重启同步未完成", "resync-pending"),
         ({"epoch": 1, "gateway_epoch": 2}, "会话已重建", "epoch-changed"),

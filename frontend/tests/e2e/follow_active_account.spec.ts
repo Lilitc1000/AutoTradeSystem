@@ -16,6 +16,70 @@ import {
 let a: AccountRow | undefined;
 let b: AccountRow | undefined;
 
+/** 保护单创建弹窗要求“当前账号有持仓”，而 seed 假账号不能连柜台。
+ *  这里只 mock 交易数据接口（账号列表仍由 installAccountsMock 控制），
+ *  不创建/激活真实 SIM 账号，避免 trade_gateway 起 CTP worker 刷 error_id=4。
+ */
+async function installCreatePositionMock(page: Page, accountId: number): Promise<void> {
+  const position = {
+    id: 0,
+    instance_id: "broker",
+    contract: "hc2701",
+    symbol: "hc",
+    direction: "LONG",
+    quantity: "1",
+    today_quantity: "1",
+    yesterday_quantity: "0",
+    avg_price: "3000",
+    updated_at: new Date().toISOString(),
+    account_id: accountId,
+    source: "LOCAL",
+  };
+  await page.route("**/api/trading/positions**", async (route) => {
+    const id = Number(new URL(route.request().url()).searchParams.get("account_id"));
+    const positions = id === accountId ? [position] : [];
+    await route.fulfill({
+      json: {
+        positions,
+        local_positions: positions,
+        broker_positions: [],
+        source: "LOCAL",
+        broker_available: false,
+        broker_ok: false,
+        broker_checked_at: null,
+        account_id: id,
+        aggregate: false,
+      },
+    });
+  });
+  await page.route("**/api/trading/account-summary**", (route) =>
+    route.fulfill({
+      json: {
+        equity: "111111",
+        realized: "0",
+        unrealized: "0",
+        margin_used: "0",
+        available: "111111",
+        risk_ratio: "0",
+        position_count: 1,
+        initial_capital: "1000000",
+        pnl_date: null,
+        estimated: false,
+        source: "LOCAL",
+        broker_checked_at: null,
+        account_id: accountId,
+        aggregate: false,
+        pnl_scope: "account",
+        daily_pnl_available: true,
+        pnl_instances: 1,
+        pnl_account_id: accountId,
+      },
+    }),
+  );
+  await page.route("**/api/trading/trades**", (route) => route.fulfill({ json: { trades: [] } }));
+  await page.route("**/api/trading/orders**", (route) => route.fulfill({ json: { orders: [] } }));
+}
+
 async function prepare(page: Page): Promise<void> {
   await login(page);
   const accounts = await listAccounts(page);
@@ -27,6 +91,7 @@ async function prepare(page: Page): Promise<void> {
     { ...a!, is_active: true },
     { ...b!, is_active: false },
   ]);
+  await installCreatePositionMock(page, b!.id);
 }
 
 test.describe("W3-06 保护单跟随激活账号", () => {
@@ -43,17 +108,36 @@ test.describe("W3-06 保护单跟随激活账号", () => {
     await expect(page.getByTestId("protective-row").filter({ hasText: "hc2701" })).toBeVisible();
     await expect(page.getByTestId("protective-row").filter({ hasText: "rb2701" })).toHaveCount(0);
 
-    // 创建弹窗账号固定为激活账号 B，提交后列表仍只含 B 的数据。
+    // 当前 UI 的创建弹窗不显示账号名（S-05 定稿），改用提交体 account_id
+    // 验证“创建跟随激活账号 B”；POST 走 mock，避免对假账号触发柜台校验/残留。
+    let createBody: Record<string, unknown> | null = null;
+    await page.route("**/api/protective-orders**", async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      createBody = (route.request().postDataJSON() as Record<string, unknown>) ?? {};
+      await route.fulfill({
+        json: {
+          id: 999001,
+          protective_id: "po-e2e-create",
+          account_id: b!.id,
+          contract: "hc2701",
+          status: "ARMED",
+        },
+      });
+    });
     await page.getByTestId("protective-create").click();
-    await expect(page.getByTestId("protective-create-account")).toContainText(b!.name);
-    await page.getByPlaceholder("如 rb2701").fill("i2701");
-    await page.getByPlaceholder("触发价格").fill("1");
-    await page.getByRole("button", { name: "创建" }).click();
-    await expect(page.getByTestId("protective-row").filter({ hasText: "i2701" })).toBeVisible();
+    await page.getByTestId("protective-contract").click();
+    await page.locator(".n-base-select-option").filter({ hasText: "hc2701" }).click();
+    await page.getByTestId("protective-price").locator("input").fill("1");
+    await page.getByTestId("protective-submit").click();
+    await expect.poll(() => createBody?.account_id).toBe(b!.id);
+
+    // 列表仍只含 B 的真实 seed 行；A 的行不因创建/切换而串入。
+    await expect(page.getByTestId("protective-row").filter({ hasText: "hc2701" })).toBeVisible();
+    await expect(page.getByTestId("protective-row").filter({ hasText: "rb2701" })).toHaveCount(0);
 
     await switchViaTopBar(page, a!.name);
     await expect(page.getByTestId("protective-row").filter({ hasText: "rb2701" })).toBeVisible();
-    await expect(page.getByTestId("protective-row").filter({ hasText: "i2701" })).toHaveCount(0);
+    await expect(page.getByTestId("protective-row").filter({ hasText: "hc2701" })).toHaveCount(0);
   });
 
   test("无激活账号：空态 + 创建禁用 + 不发列表请求", async ({ page }) => {
@@ -96,21 +180,26 @@ test.describe("W3-07 结算跟随激活账号", () => {
     await expect(page.getByText(`ctp:${b!.id}`)).toHaveCount(0);
 
     await page.getByTestId("settlements-import").click();
+    const modal = page.getByTestId("settlements-import-modal");
     await expect(page.getByTestId("settlements-import-account")).toContainText(b!.name);
 
     let importBody: Record<string, unknown> | null = null;
-    await page.route("**/api/trading/settlements/import-csv", async (route) => {
+    await page.route("**/api/trading/settlements/import-auto", async (route) => {
       importBody = route.request().postDataJSON() as Record<string, unknown>;
-      await route.fulfill({ json: { imported: 1, results: [] } });
+      await route.fulfill({ json: { imported: 1, format: "csv", results: [] } });
     });
 
-    const modal = page.locator(".n-modal").filter({ hasText: "导入结算单" });
-    await modal.locator(".n-base-selection").first().click();
-    await page.getByText("CSV（中英文表头）", { exact: true }).click();
-    await page
-      .getByPlaceholder("粘贴 CTP 结算单文本或 CSV 内容")
-      .fill("date,contract,direction,quantity,avg_price\n2026-01-16,rb2701,LONG,1,3000");
-    await modal.getByRole("button", { name: "导入", exact: true }).click();
+    // 导入已改为文件/文本自动识别：无格式下拉、无粘贴框，上传文件即提交文本。
+    await modal.getByTestId("settlements-import-file-input").setInputFiles({
+      name: "e2e-settlement.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from(
+        "date,contract,direction,quantity,avg_price\n2026-01-16,rb2701,LONG,1,3000",
+        "utf-8",
+      ),
+    });
+    await expect(modal).toContainText("e2e-settlement.csv");
+    await modal.getByTestId("settlements-import-submit").click();
     await expect.poll(() => importBody?.account_id).toBe(b!.id);
   });
 

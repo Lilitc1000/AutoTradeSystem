@@ -175,6 +175,9 @@ _POSITION_FIELDS = (
     "TodayPosition",
     "PositionCost",
     "UseMargin",
+    # F10 §7.5：逐持仓浮动盈亏是持仓表浮盈浮亏的柜台权威值；缺失时
+    # 由 API 用快照均价 + 后端行情计算并标 DERIVED（不得前端本地计算）。
+    "PositionProfit",
 )
 
 

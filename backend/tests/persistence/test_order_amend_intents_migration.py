@@ -146,7 +146,8 @@ async def test_upgrade_head_creates_lease_table_and_active_partial_index(
 ) -> None:
     """表/索引齐备，唯一索引只在 ACTIVE 行上生效（谓词不含终态）。"""
     url = alembic_env
-    assert await _version(url) == _REVISION
+    # 后续迁移会继续叠加到本 revision 之上，不断言具体 head（只确认已升级）。
+    assert await _version(url) is not None
     assert await _table_exists(url, _TABLE)
 
     columns = await _fetch_all(
@@ -213,7 +214,7 @@ async def test_downgrade_to_previous_drops_table_and_upgrade_recreates(
 ) -> None:
     """downgrade 到 c0 之前删表/索引，upgrade head 重建且不保留运行期锁状态。"""
     url = alembic_env
-    assert await _version(url) == _REVISION
+    assert await _version(url) is not None
     await _insert_intent(url, order_id=_TEST_ORDER_ID, status="ACTIVE")
 
     # 后续迁移已叠加到 c0 之上，必须显式降级到 c0 的前一版本才能回滚本迁移。
@@ -225,7 +226,7 @@ async def test_downgrade_to_previous_drops_table_and_upgrade_recreates(
 
     _alembic("upgrade", "head", url=url)
 
-    assert await _version(url) == _REVISION
+    assert await _version(url) != _PREVIOUS_REVISION
     assert await _table_exists(url, _TABLE)
     indexes = await _index_defs(url)
     assert _ACTIVE_INDEX in indexes

@@ -60,14 +60,22 @@ def _command(quantity: str = "10", price_type: PriceType = PriceType.LIMIT) -> O
 
 
 class FakeOrderPort:
-    """按 fill_plan 模拟每轮成交数量（None=全成交）。"""
+    """按 fill_plan 模拟每轮成交数量（None=全成交）。
 
-    def __init__(self, fill_plan: list[str] | None = None) -> None:
+    撤单模拟真实 CTP 的异步确认：``cancel`` 只登记请求，请求后的下一次
+    ``query`` 仍为非终态（执行器据此写撤单来源标记），再下一次才进入终态。
+    """
+
+    def __init__(
+        self, fill_plan: list[str] | None = None, *, cancel_settle_queries: int = 2
+    ) -> None:
         self.fill_plan = fill_plan
         self.submitted: list[OrderCommand] = []
         self.cancelled: list[str] = []
         self.orders: dict[str, Order] = {}
         self._seq = 0
+        self._cancel_settle_queries = cancel_settle_queries
+        self._pending_cancel: dict[str, int] = {}
 
     def submit(self, command: OrderCommand) -> Order:
         self._seq += 1
@@ -102,12 +110,23 @@ class FakeOrderPort:
     def cancel(self, order_id: str) -> Order:
         order = self.orders[order_id]
         if not order.is_final:
-            order.cancel()
+            self._pending_cancel[order_id] = 0
         self.cancelled.append(order_id)
         return order
 
     def query(self, order_id: str) -> Order | None:
-        return self.orders.get(order_id)
+        order = self.orders.get(order_id)
+        if order is None:
+            return None
+        pending = self._pending_cancel.get(order_id)
+        if pending is not None and not order.is_final:
+            pending += 1
+            if pending >= self._cancel_settle_queries:
+                order.cancel()
+                self._pending_cancel.pop(order_id, None)
+            else:
+                self._pending_cancel[order_id] = pending
+        return order
 
 
 def _service(port: FakeOrderPort, config: ExecutionConfig | None = None) -> ExecutionService:
@@ -128,6 +147,29 @@ class TestExecute:
         assert result.completed is True
         assert result.attempts == 1
         assert not port.cancelled  # 一次成交完，无需撤单
+
+    @pytest.mark.asyncio
+    async def test_chase_cancel_marks_executor_cancel_source(self) -> None:
+        """INV-F10-24：执行器自身追价撤单必须落可辨识标记（order_id）。"""
+        port = FakeOrderPort(fill_plan=["2", "8"])
+        config = ExecutionConfig(timeout_seconds=0.01, poll_interval=0.001)
+        marked: list[str] = []
+
+        async def _mark(order_id: str) -> None:
+            marked.append(order_id)
+
+        service = ExecutionService(
+            order_port=port,
+            tick_provider=lambda _contract: _tick(),
+            instruments={"rb": _instrument()},
+            config=config,
+            cancel_marker=_mark,
+        )
+        result = await service.execute(_command(price_type=PriceType.MARKET))
+        assert result.completed is True
+        # 只标记执行器真正撤掉的订单，且与 OrderPort.cancel 的对象一致。
+        assert marked == port.cancelled
+        assert len(marked) == 1
 
     @pytest.mark.asyncio
     async def test_partial_then_chase(self) -> None:
@@ -395,7 +437,74 @@ class NeverFinalCancelPort(FakeOrderPort):
         return order
 
 
+class ExternalCancelBeforeChasePort(FakeOrderPort):
+    """第一轮等待成交期间用户撤单已到账：执行器必须停止追价。"""
+
+    def query(self, order_id: str) -> Order | None:
+        order = self.orders.get(order_id)
+        if order is not None and not order.is_final:
+            order.cancel()
+        return order
+
+
+class LateExternalCancelPort(FakeOrderPort):
+    """投影滞后：执行器发出撤单请求时外部撤单才在本地投影生效。"""
+
+    def cancel(self, order_id: str) -> Order:
+        order = self.orders[order_id]
+        self.cancelled.append(order_id)
+        # 柜台已无此单（外部先撤），撤单请求只是空转；投影在本次请求时追平。
+        if not order.is_final:
+            order.cancel()
+        return order
+
+
 class TestCancelConfirmation:
+    @pytest.mark.asyncio
+    async def test_external_cancel_stops_chasing(self) -> None:
+        """外部撤单已到账：不再调用撤单、不写标记、不重报下一轮。"""
+        port = ExternalCancelBeforeChasePort(fill_plan=["2", "8"])
+        marked: list[str] = []
+
+        async def _mark(order_id: str) -> None:
+            marked.append(order_id)
+
+        service = ExecutionService(
+            order_port=port,
+            tick_provider=lambda _contract: _tick(),
+            instruments={"rb": _instrument()},
+            config=ExecutionConfig(timeout_seconds=0.01, poll_interval=0.001),
+            cancel_marker=_mark,
+        )
+        result = await service.execute(_command(price_type=PriceType.MARKET))
+        assert len(port.submitted) == 1
+        assert port.cancelled == []
+        assert marked == []
+        assert result.filled == Quantity(Decimal("2"))
+        assert result.completed is False
+
+    @pytest.mark.asyncio
+    async def test_external_cancel_does_not_write_executor_marker(self) -> None:
+        """投影滞后下外部撤单先生效：即使发出撤单请求也不得误标来源。"""
+        port = LateExternalCancelPort(fill_plan=["2", "8"])
+        marked: list[str] = []
+
+        async def _mark(order_id: str) -> None:
+            marked.append(order_id)
+
+        service = ExecutionService(
+            order_port=port,
+            tick_provider=lambda _contract: _tick(),
+            instruments={"rb": _instrument()},
+            config=ExecutionConfig(timeout_seconds=0.01, poll_interval=0.001),
+            cancel_marker=_mark,
+        )
+        result = await service.execute(_command(price_type=PriceType.MARKET))
+        assert len(port.submitted) == 1
+        assert port.cancelled == ["o1"]  # 执行器确实发出过撤单请求
+        assert marked == []  # 但外部撤单不得写成 order.cancel.executor
+        assert result.completed is False
+
     @pytest.mark.asyncio
     async def test_late_fill_before_cancel_confirmation_is_not_overfilled(self) -> None:
         """撤单后等终态再重发：迟到成交计入累计，第二轮只补剩余 5 手。"""

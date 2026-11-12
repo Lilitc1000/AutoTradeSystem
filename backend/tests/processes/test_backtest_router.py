@@ -300,3 +300,15 @@ class TestCreateJobDefaultVersion:
                 user,
             )
         assert exc.value.status_code == 422
+
+
+class TestScanPermissions:
+    async def test_normal_user_scan_is_403(self) -> None:
+        """F-60：权限拒绝必须是 403，不能把权限错误伪装成 422 参数错误。"""
+        with pytest.raises(HTTPException) as exc:
+            await backtest.create_scan(
+                backtest.ScanRequest(symbols=["rb"], grid={"fast_window": [5, 10]}),
+                _user(8301),
+            )
+        assert exc.value.status_code == 403
+        assert "仅管理员" in str(exc.value.detail)

@@ -521,6 +521,7 @@ onUnmounted(() => {
           <OrderBook :quote="quote" />
         </div>
         <OrderPanel
+          :key="tradeAccounts.activeId ?? 'none'"
           :contract="activeContract"
           :quote="quote"
           :positions="positions"
@@ -530,6 +531,7 @@ onUnmounted(() => {
           :positions-loading="account.loading"
           :positions-error="account.error"
           compact
+          @close-submitted="account.refreshAfterClose"
         />
         <n-space class="rail-hint" :size="4">
           <span class="text-tertiary" style="font-size: 11px">

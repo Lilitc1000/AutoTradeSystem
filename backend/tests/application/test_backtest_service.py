@@ -143,3 +143,88 @@ class TestContractMap:
         mapping = MainContractMap({"rb": {"2026-01-05": "RBL8", "2026-01-06": "rb2610"}})
         assert mapping.contract_for("rb", date(2026, 1, 5)) is None
         assert mapping.contract_for("rb", date(2026, 1, 6)) == "rb2610"
+
+
+class TestRecoverOrphanPending:
+    """F-15：PG PENDING 但 Redis 队列无消息的孤儿任务必须在启动时接管。"""
+
+    async def _seed(self, db, run_id: str, *, created_at: datetime, **kwargs) -> None:
+        from futures_trading.trading.infrastructure.persistence.models import BacktestRun
+
+        async with db.session() as session:
+            session.add(
+                BacktestRun(
+                    run_id=run_id,
+                    strategy_id="TREND_ATR",
+                    param_version=1,
+                    universe=["rb"],
+                    interval_minutes=1440,
+                    start_date=created_at,
+                    end_date=created_at,
+                    status="PENDING",
+                    created_at=created_at,
+                    request={"symbols": ["rb"], "interval": "day"},
+                    **kwargs,
+                )
+            )
+
+    async def test_recovers_only_stale_unquoted_pending(
+        self, db, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from futures_trading.trading.application import backtest_service as service
+
+        monkeypatch.setattr(service, "database", db)
+        now = datetime(2026, 11, 12, 10, 0, tzinfo=UTC)
+        old = now - timedelta(minutes=120)
+        await self._seed(db, "orphan", created_at=old)
+        await self._seed(db, "queued", created_at=old)
+        await self._seed(db, "fresh", created_at=now)
+        await self._seed(db, "cancelled", created_at=old, cancel_requested=True)
+
+        requeue = await service.recover_pending_not_queued(
+            queued={"queued"}, now=now
+        )
+        assert requeue == ["orphan"]
+
+        from sqlalchemy import select
+
+        from futures_trading.trading.infrastructure.persistence.models import BacktestRun
+
+        async with db.session() as session:
+            rows = {
+                row.run_id: row
+                for row in (await session.execute(select(BacktestRun))).scalars().all()
+            }
+        assert rows["orphan"].status == "PENDING"
+        assert rows["orphan"].retry_count == 1
+        assert "未入队" in (rows["orphan"].error or "")
+        assert rows["queued"].retry_count == 0
+        assert rows["fresh"].retry_count == 0
+        assert rows["cancelled"].status == "CANCELLED"
+
+    async def test_retry_limit_marks_failed(
+        self, db, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from futures_trading.trading.application import backtest_service as service
+
+        monkeypatch.setattr(service, "database", db)
+        now = datetime(2026, 11, 12, 10, 0, tzinfo=UTC)
+        await self._seed(
+            db,
+            "exhausted",
+            created_at=now - timedelta(minutes=120),
+            retry_count=service.MAX_RETRIES,
+        )
+        assert await service.recover_pending_not_queued(queued=set(), now=now) == []
+
+        from sqlalchemy import select
+
+        from futures_trading.trading.infrastructure.persistence.models import BacktestRun
+
+        async with db.session() as session:
+            row = (
+                await session.execute(
+                    select(BacktestRun).where(BacktestRun.run_id == "exhausted")
+                )
+            ).scalar_one()
+        assert row.status == "FAILED"

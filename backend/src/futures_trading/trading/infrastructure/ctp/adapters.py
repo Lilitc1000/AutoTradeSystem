@@ -996,8 +996,11 @@ class CtpTradeGateway(OrderPort):
             raise RuntimeError("柜台资金查询返回空快照")
         data = rows[-1]
         self._account = dict(data)
-        # Balance = 客户权益；Available = 可用资金。两者语义不同，不能混用。
-        self._balance = Decimal(str(data.get("Balance", data.get("Available", "0")) or "0"))
+        # Balance = 客户权益；Available = 可用资金。P2-08：缺失 Balance 时
+        # 只保留上次已知 Balance，绝不回落 Available 冒充权益。
+        balance = data.get("Balance")
+        if balance not in (None, ""):
+            self._balance = Decimal(str(balance))
         return dict(self._account)
 
     def balance_snapshot(self) -> Money:
@@ -1005,9 +1008,14 @@ class CtpTradeGateway(OrderPort):
 
         W2-05：旧实现返回 Available（可用资金），展示的 equity 偏小；
         可用资金请用 ``available_snapshot`` 或 ``account_snapshot()["Available"]``。
+        P2-08：Balance 缺失时抛错（fail-closed），不得静默回落 Available
+        或 0；调用方不得写结算权益。
         """
         account = self.account_snapshot()
-        return Money(Decimal(str(account.get("Balance", self._balance) or "0")))
+        raw = account.get("Balance")
+        if raw in (None, ""):
+            raise RuntimeError("柜台资金快照缺少 Balance（客户权益），拒绝用 Available 代替")
+        return Money(Decimal(str(raw)))
 
     def available_snapshot(self) -> Money:
         """查询可用资金 Available（同步，10 秒超时）。"""
@@ -1191,9 +1199,10 @@ class CtpTradeGateway(OrderPort):
                 if pTradingAccount is None:
                     return
                 payload = _field_to_dict(pTradingAccount)
-                available = payload.get("Available")
-                if available not in (None, ""):
-                    owner._balance = Decimal(str(available))
+                # P2-08：Balance 才是客户权益；缺失时不得用 Available 冒充。
+                balance = payload.get("Balance")
+                if balance not in (None, ""):
+                    owner._balance = Decimal(str(balance))
                 if bIsLast:
                     owner._account_waiter.set()
 
@@ -1595,9 +1604,14 @@ class CtpTradeGateway(OrderPort):
         )
 
     def _on_account(self, payload: dict[str, Any]) -> None:
-        """资金快照回报（balance_snapshot 等待它）。"""
+        """资金快照回报（balance_snapshot 等待它）。
+
+        P2-08：Balance 缺失时保留上次已知值，不用 Available 冒充客户权益。
+        """
         self._account = dict(payload)
-        self._balance = Decimal(str(payload.get("Balance", payload.get("Available", "0")) or "0"))
+        balance = payload.get("Balance")
+        if balance not in (None, ""):
+            self._balance = Decimal(str(balance))
         self._account_waiter.set()
 
 

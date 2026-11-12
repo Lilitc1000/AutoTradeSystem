@@ -727,7 +727,8 @@ function exportTradesCsv() {
 }
 
 function openScan() {
-  if (!run.value || !isBuiltinRun.value) return;
+  // F-28：只对 admin 开放；普通用户不应看到入口（后端仍会 422 兜底）。
+  if (!isAdmin.value || !run.value || !isBuiltinRun.value) return;
   scanForm.symbols = (run.value.universe ?? []).join(",");
   scanForm.interval = intervalFromMinutes(run.value.interval_minutes);
   scanForm.params = JSON.stringify(report.value?.config?.params ?? {}, null, 2);
@@ -788,6 +789,8 @@ const strategies = ref<StrategyBrief[]>([]);
 const strategiesLoading = ref(false);
 const strategiesError = ref<string | null>(null);
 const strategyDetail = ref<StrategyDetail | null>(null);
+/** F-101：新建弹窗快速切换策略时，旧策略详情/版本响应不得覆盖新选择。 */
+let _strategyDetailSeq = 0;
 const instruments = ref<InstrumentItem[]>([]);
 const instrumentsLoading = ref(false);
 const instrumentsError = ref<string | null>(null);
@@ -881,6 +884,8 @@ async function loadInstruments() {
 }
 
 function openCreate() {
+  // 打开弹窗/重新选择内置策略时作废在途的策略详情请求。
+  _strategyDetailSeq += 1;
   createForm.strategyId = "";
   createForm.version = null;
   createForm.symbolKeys = [];
@@ -900,6 +905,8 @@ function openCreate() {
 
 async function onStrategyChange(value: string | number | null) {
   const strategyId = value === null ? "" : String(value);
+  // 每次切换都推进序号：切到内置策略也要作废上一个用户策略的在途请求。
+  const seq = ++_strategyDetailSeq;
   createForm.strategyId = strategyId;
   createForm.version = null;
   createForm.paramValues = {};
@@ -908,10 +915,12 @@ async function onStrategyChange(value: string | number | null) {
   if (!strategyId) return;
   try {
     const detail = await strategiesApi.get(strategyId);
+    if (seq !== _strategyDetailSeq || createForm.strategyId !== strategyId) return;
     strategyDetail.value = detail;
     const latest = detail.versions[detail.versions.length - 1];
     createForm.version = latest?.version ?? null;
   } catch (e) {
+    if (seq !== _strategyDetailSeq || createForm.strategyId !== strategyId) return;
     createError.value = errorText(e, "策略详情加载失败");
   }
 }
@@ -1158,7 +1167,7 @@ onBeforeUnmount(() => {
               <n-tag v-if="isRunning(run)" size="small" :bordered="false" type="warning">{{ run.progress }}%</n-tag>
               <n-button v-if="report" size="small" @click="exportReport">导出 JSON</n-button>
               <n-button v-if="allTrades.length" size="small" @click="exportTradesCsv">导出 CSV</n-button>
-              <n-button v-if="isBuiltinRun && report" size="small" @click="openScan">参数扫描</n-button>
+              <n-button v-if="isBuiltinRun && report && isAdmin" size="small" @click="openScan">参数扫描</n-button>
               <n-button v-if="isRunning(run)" size="small" type="error" data-testid="backtest-detail-cancel" @click="askCancel(run)">取消</n-button>
             </n-space>
           </div>

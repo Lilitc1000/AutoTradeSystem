@@ -765,6 +765,7 @@ async def apply_broker_snapshot(
         by_ref: dict[str, list[str]] = {}
         by_ref_unbound: dict[str, list[str]] = {}
         active_order_ids: set[str] = set()
+        status_by_order_id: dict[str, str] = {}
         unbound_no_ref: dict[
             tuple[str, str, str, Decimal], list[tuple[str, datetime | None]]
         ] = {}
@@ -773,6 +774,7 @@ async def apply_broker_snapshot(
                 # P0-4：已合并的遗留重复行不参与快照映射，否则同一三件套
                 # 会命中重复行，真正的 manual 行永远得不到状态更新。
                 continue
+            status_by_order_id[str(row.order_id)] = str(row.status or "").upper()
             ref = str(row.order_ref) if row.order_ref else ""
             is_active = str(row.status or "").upper() in _ACTIVE_ORDER_STATUSES
             if is_active:
@@ -802,6 +804,7 @@ async def apply_broker_snapshot(
                 by_ref_unbound.setdefault(ref, []).append(row.order_id)
 
         snapshot_refs: dict[str, list[str]] = {}
+        audited_cancelled: set[str] = set()
         for raw in raw_orders:
             order_id, external = _resolve_order_id(
                 raw,
@@ -822,7 +825,34 @@ async def apply_broker_snapshot(
             if record is None:
                 stats["skipped"] += 1
                 continue
+            before_status = status_by_order_id.get(str(order_id))
             await upsert_order(session, record)
+            # P2-07：重启同步的快照 upsert 同样可能把活动单置 CANCELLED；
+            # 周期对账路径的 apply_cancelled_orders_from_snapshot 有审计，
+            # 这里补齐同一 action，保证两条路径都可追溯。
+            if (
+                str(record.get("status") or "").upper() == "CANCELLED"
+                and before_status in _ACTIVE_ORDER_STATUSES
+                and str(order_id) not in audited_cancelled
+            ):
+                session.add(
+                    AuditLog(
+                        action="order.cancelled_from_broker_snapshot",
+                        actor="trade_gateway",
+                        detail={
+                            "order_id": order_id,
+                            "account_id": account_id,
+                            "contract": record.get("contract"),
+                            "order_ref": record.get("order_ref"),
+                            "front_id": record.get("front_id"),
+                            "session_id": record.get("session_id"),
+                            "before_status": before_status,
+                            "after_status": "CANCELLED",
+                            "path": "resync_snapshot",
+                        },
+                    )
+                )
+                audited_cancelled.add(str(order_id))
             stats["orders"] += 1
             ref = str(raw.get("OrderRef") or "").strip()
             front_id = _int(raw.get("FrontID"))

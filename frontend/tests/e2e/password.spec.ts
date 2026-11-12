@@ -33,5 +33,8 @@ test("修改密码后用新密码登录，再改回原密码", async ({ page }) 
 
   await changePassword(page, NEW_PASSWORD, PASSWORD!);
   await page.getByRole("button", { name: "退出" }).click();
+  // 等 logout 完成（URL 变化发生在 POST /auth/logout 之后）；否则紧接着的
+  // goto("/login") 会中断在途登出，cookie 未清而被守卫弹回 /dashboard。
+  await expect(page).toHaveURL(/\/login/);
   await login(page, PASSWORD!);
 });

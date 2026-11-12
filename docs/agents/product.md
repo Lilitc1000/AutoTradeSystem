@@ -56,20 +56,21 @@
 - **W12-B/C1（2026-11-11）**：代码、后端 reviewer、UI、test、最终 **R0 1489 passed**；保护单策略维护 C08/C09 后端锁死 409 `PROTECTIVE_STRATEGY_MANAGED`；**最终已提交 `7210f1d`**（`f5f4d36`/`c374bdd` 为过程提交，不作最终 hash）；B-002/B-006 CFFEX+INE 实际开平、保护单止损触发/OCO 改价、B-012 双写均通过；331 最终 0 仓。
   - **真实链路**：331 已清 0 仓；B-002/B-006/B-012 均完成。
   - **保护单 API 冒烟**：早期两次因 SimNow 不撮合 BLOCKED，后随 S-05/S-06 真实触发验收闭环。
-- **W12-C2（2026-11-11）**：**DONE——功能/UI/test PASS；已提交 `e0cf3d1`；D 批未开始**。
+- **W12-C2（2026-11-11）**：**DONE——功能/UI/test PASS；已提交 `e0cf3d1`**。
   - **R-10**：默认单品种 30%/总持仓 90%；策略版本可覆盖两个参数；手工单不受 R-10 限制；设计页已改。
   - **门禁**：backend 定向 85 passed；r1a 495 / r1b 392；正式 E2E `strategies.spec.ts + strategies-risk.spec.ts` 8 passed；新增 `frontend/tests/e2e/strategies-risk.spec.ts`。
   - **UI 复签**：5 个 P1 闭环；P2 D1/D2/D3（STOPPED toast/说明、USER 类型英文）仅记录不阻塞，已入 `backlog.md` UI 债。
-  - **D 批**：未开始；D 批为全量门禁 + 12 场景复验。
+- **W12-D（2026-11-12）**：**DONE（门禁）**——R0 **1661 passed**、R1b **421 passed**、全量 E2E **96 passed**；2 项 `market_quotes`（114/160）后续已 PASS；**F-72 复跑 TIME-BLOCKED**（21:00 历史 1m bars 不足 60 根，时段前置，待 23:00/数据充足复跑，不写成 PASS）；本地遗留修复在工作区、未提交。
+- **F-10 人工平仓异步（2026-11-12）**：**DONE/PASS**——SimNow 331 实盘仿真 rb2701 开 1 手 @3027 FILLED → `POST /api/trading/close-tasks` 202 → 平仓 FILLED @3025，持仓 1→0、任务 COMPLETED；重复提交 409 `CLOSE_NOT_AVAILABLE` 无第二笔委托；不自动撤单；清理后 318 active；switch-preflight 修复后 318 有 2 个 BROKER 持仓时返回 2/available=true；定向 E2E 4 passed、UI 签收 PASS；证据 `backend/data/acceptance/20261112/f10-real-ctp/`、`f10-ui/`、`f10/`。
 - **维护提交（非 12 场景主线）**：`ea4a306` 对账日志节流、`d69ef71` 日志轮转。
 - **B-013（F-114 窗口边界）**：保持 BLOCKED，现在不测；B-007/B-008 继续 BLOCKED。
 - **AuthCode 必填（2026-11-08）**：交易账号 CTP `auth_code` 新建必填；编辑省略/None 不修改，显式空/空白拒绝（不可清空）；前端新建必填、编辑留空不修改。
 - **已固化需求决策（2026-11-08）**：策略/版本/回测归属系统用户；回测不要求账号；策略实例不选模式、启动绑定激活账号（账号环境决定仿真/实盘）；每用户单 active；受控切换账号（先停实例→取消 PENDING→切 active→重启）；旧账号持仓/挂单留存并强提示；PENDING 中文化“待执行信号”；SHADOW 用户入口删除、内部 BACKTEST；无 active 账号允许创建实例（STOPPED）但启动拒绝、回测不受限（D-16-3=A）；账号 `environment` 创建后不可变，误标仅 admin 在无绑定实例时纠正并审计。需求与验收见 `inventory.md §8.3.1/§8.6`。
-- **已闭环（DONE，证据见 `baseline-findings.md §0`）**：B-001/B-010/B-011/B-014/B-015/B-016；F-01/F-11/F-71/F-72/F-78/F-81/F-82/F-87/F-88/F-89/F-90～F-96/F-104～F-106/F-108/F-113/F-114（链路）/F-115。
+- **已闭环（DONE，证据见 `baseline-findings.md §0`）**：B-001/B-010/B-011/B-014/B-015/B-016；F-01/F-10/F-11/F-71/F-72/F-78/F-81/F-82/F-87/F-88/F-89/F-90～F-96/F-104～F-106/F-108/F-113/F-114（链路）/F-115。
 - **STATUS 口径**：`DONE` 有证据并签收、移出 backlog；`PARTIAL` 代码/门禁过但真实链路或清场待定；`BLOCKED` 外部条件（写触发）；`DEFERRED` 非当前 12 场景/B/C1/D 范围；`SUPERSEDED` 有替代项；`OPEN` 当前真实待办。禁止“待裁决/待修复/待验证”单独作状态。
 - **当前仍 OPEN/BLOCKED 的主队列**（Top，详见 `backlog.md`）：
   1. **清场与真实链路**：B-002/B-006/B-012 已 DONE；B-013（BLOCKED，F-114 窗口边界 T3）保持 BLOCKED，现在不测。
-  2. **D 批复验**：C2 已提交 `e0cf3d1`（DONE）；下一步进 D 批（全量门禁 + 12 场景复验），D 批未开始。
+  2. **D 批复验**：W12-D 全量门禁已 PASS（R0 1661、R1b 421、E2E 96，F-10 真实 CTP PASS）；`market_quotes` 114/160 已 PASS；F-72 复跑 TIME-BLOCKED（21:00 bars 不足，待 23:00/数据充足）；剩余 PARTIAL 项按 D 批复验清单继续。
   3. **云上 P0**：F-100 部署安全基线、F-103 云端口暴露（owner=ops，触发=云部署前）。
   4. **交易/行情 P1**：F-80 `md:last` 双写（owner=backend，触发=行情源改造设计）；F-83 合约级行情已 W12-B 提交 `7210f1d`、331 真实触发 PASS（DONE）。
   5. **前端数据/竞态 P1**：F-97/F-98/F-99/F-101/F-102（owner=backend/frontend，触发=复验确认或 D 批）。
@@ -77,7 +78,7 @@
   7. **运维/数据 P2**：E-06/E-07、G-01/G-03、P2-01～P2-12（非当前阻塞）。
   8. **文档冲突 K-01/K-03～K-09**（owner=对应角色，收尾修正；K-02 已 CLOSED）。
 - **DEFERRED（非当前阻塞，写触发）**：B-005 综合 soak（触发=12 场景 D 批冻结后）；F-17（触发=B-005）；F-38 全局 401；S-08 策略详情历史账号追溯（如需要另立需求）。
-- **其他遗留**：`git push origin dev` 未推送；**C2 已提交 `e0cf3d1`**（D 批未开始）；账号删除确认/账号列表行化/admin 跨 owner 切换、C2 UI P2 D1/D2/D3 列为 UI 债（wave §9/§10、backlog §3）。
+- **其他遗留**：`git push origin dev` 未推送；**C2 已提交 `e0cf3d1`**（W12-D 门禁已 PASS）；账号删除确认/账号列表行化/admin 跨 owner 切换、C2 UI P2 D1/D2/D3 列为 UI 债（wave §9/§10、backlog §3）。
 
 ## 需求转写补充（通用格式见全局 product agent）
 
@@ -115,7 +116,7 @@
 | 集成批次 B（代码修复） | F-114/F-78/F-87 修复；R0 867 通过（注意与 backlog §4.1「批次 B 体验」区分） | ✅ 2026-11-08（F-87/F-78 后续 B-011/B-012 PASS；F-114 仅窗口边界 BLOCKED） |
 | W12-A 12 场景基础包 | S-01/S-02/S-11/S-12 + F-11/F-71/F-72；C05 并发租约 | ✅ 2026-11-10（`6d66773`，UI 签收） |
 | W12-B/C1 交易包 + 回测结算 | S-03～S-07、S-09/S-10；保护单/OCO/amend/成交详情/回测结算 | ✅ 2026-11-11（`7210f1d`，R0 1489；真实链路 B-002/B-006/B-012 PASS，331 清场） |
-| W12-C2 + D | S-08 + R-10；全量门禁 + 12 场景复验 | C2 DONE（`e0cf3d1`，2026-11-11 功能/UI/test PASS）；D 未开始 |
+| W12-C2 + D | S-08 + R-10；全量门禁 + 12 场景复验 | C2 DONE（`e0cf3d1`，2026-11-11 功能/UI/test PASS）；**W12-D 门禁 DONE**（R0 1661、R1b 421、E2E 96，2026-11-12）；F-10 真实 CTP PASS；F-72 复跑 TIME-BLOCKED |
 
 ## 重大架构决策（产品级，变更前需重新评估）
 

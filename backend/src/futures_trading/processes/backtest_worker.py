@@ -21,6 +21,7 @@ from ..trading.application.backtest_service import (
     finish_run,
     mark_cancelled,
     recover_interrupted,
+    recover_pending_not_queued,
     run_job,
     run_sandboxed_strategy_job,
 )
@@ -34,6 +35,13 @@ class BacktestWorker(ProcessBase):
     async def _run(self) -> None:
         assert self._redis is not None
         requeue = await recover_interrupted()
+        # F-15：RUNNING 重排后还可能有 PG PENDING 但队列消息丢失的孤儿任务
+        # （BRPOP 后崩溃/Redis 重启），启动时一并接管；队列里已有的不重复入队。
+        queued = {str(item) for item in await self._redis.lrange(QUEUE_KEY, 0, -1)}
+        orphaned = await recover_pending_not_queued(
+            queued=queued, skip=set(requeue)
+        )
+        requeue.extend(orphaned)
         for run_id in requeue:
             await enqueue(run_id)
         if requeue:

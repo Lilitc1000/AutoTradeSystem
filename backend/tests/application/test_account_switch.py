@@ -5,12 +5,14 @@
 - stop_instances=true 时同事务停实例 + 取消 PENDING（含 EXECUTING）+ 切 active，
   不自动重启；
 - 目标已 active 幂等，不要求停实例；
-- switch-preflight 只读返回活动实例与旧账号持仓/挂单数；
+- switch-preflight 只读返回活动实例与旧账号持仓/挂单数（持仓柜台快照优先，
+  快照不可用时回退本地投影且 positions_available=False）；
 - 删除 active 账号前先停绑定实例并取消 PENDING。
 """
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -18,6 +20,7 @@ import pytest
 from sqlalchemy import select
 
 from futures_trading.common.security import hash_password
+from futures_trading.common.settings import settings
 from futures_trading.trading.application import (
     account_service as account_service_module,
 )
@@ -54,6 +57,56 @@ async def services(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     monkeypatch.setattr(quota_service, "database", db)
     monkeypatch.setattr(pending_signal_service, "database", db)
     return db
+
+
+class _FakeRedis:
+    """只实现预检用到的 GET；避免单测依赖真实 Redis 中的运行态快照。"""
+
+    def __init__(self, data: dict[str, str]) -> None:
+        self._data = data
+
+    async def get(self, key: str) -> str | None:
+        return self._data.get(key)
+
+    async def aclose(self) -> None:
+        return None
+
+
+class _BrokenRedis(_FakeRedis):
+    async def get(self, key: str) -> str | None:  # noqa: ARG002
+        raise RuntimeError("redis down")
+
+
+def _install_broker_snapshots(
+    monkeypatch: pytest.MonkeyPatch,
+    snapshots: dict[int, str | None],
+    *,
+    broken: bool = False,
+) -> None:
+    """注入柜台持仓快照（``None`` 表示无该账号快照）。"""
+    import redis.asyncio as redis_async
+
+    prefix = settings.redis_key_prefix
+    data = {
+        f"{prefix}:trade:broker_positions:{account_id}": raw
+        for account_id, raw in snapshots.items()
+        if raw is not None
+    }
+    fake = _BrokenRedis(data) if broken else _FakeRedis(data)
+    monkeypatch.setattr(redis_async, "from_url", lambda *_a, **_k: fake)
+
+
+def _broker_payload(*positions: dict[str, str]) -> str:
+    return json.dumps(
+        {
+            "account_id": 101,
+            "checked_at": "2026-11-12T10:00:00+08:00",
+            "ok": True,
+            "positions": list(positions),
+            "account": {},
+        },
+        ensure_ascii=False,
+    )
 
 
 async def _seed_user(
@@ -448,6 +501,11 @@ class TestRouterContract:
 
 
 class TestSwitchPreflight:
+    @pytest.fixture(autouse=True)
+    def _no_broker_snapshot(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """默认无柜台快照，避免单测读到开发环境 Redis 中的运行态数据。"""
+        _install_broker_snapshots(monkeypatch, {})
+
     async def test_counts_instances_orders_and_positions_read_only(
         self, services: Database
     ) -> None:
@@ -482,13 +540,104 @@ class TestSwitchPreflight:
         ]
         assert result["current_positions_count"] == 1
         assert result["current_orders_count"] == 1
-        assert result["positions_available"] is True
+        # 无柜台快照：回退本地投影，但必须显式标注不可用（不能伪装成权威口径）。
+        assert result["positions_available"] is False
         assert result["orders_available"] is True
 
         # 只读：active/实例/PENDING 均不变。
         assert await _active_id(services, user.id) == 101
         assert (await _get_instance(services)).status == "RUNNING"
         assert [row.status for row in await _pending(services)] == ["PENDING"]
+
+    async def test_prefers_broker_positions_over_empty_local_projection(
+        self, services: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """F-10：柜台有 2 条持仓、本地无成交时，预检必须报 2 而非 0。"""
+        user = await _seed_user(services)
+        await _seed_account(services, 101, owner_id=user.id, environment="SIM", is_active=True)
+        await _seed_account(services, 102, owner_id=user.id, environment="SIM", is_active=False)
+        _install_broker_snapshots(
+            monkeypatch,
+            {
+                101: _broker_payload(
+                    {
+                        "InstrumentID": "rb2701",
+                        "PosiDirection": "2",
+                        "Position": "2",
+                        "TodayPosition": "2",
+                        "YdPosition": "0",
+                    },
+                    {
+                        "InstrumentID": "rb2705",
+                        "PosiDirection": "3",
+                        "Position": "1",
+                        "TodayPosition": "1",
+                        "YdPosition": "0",
+                    },
+                    # 零持仓行不计数。
+                    {
+                        "InstrumentID": "IF2612",
+                        "PosiDirection": "2",
+                        "Position": "0",
+                        "TodayPosition": "0",
+                        "YdPosition": "0",
+                    },
+                )
+            },
+        )
+
+        result = await AccountService().switch_preflight(
+            102, owner_id=user.id, is_admin=False
+        )
+        assert result["current_positions_count"] == 2
+        assert result["positions_available"] is True
+
+    async def test_falls_back_to_local_projection_when_snapshot_missing(
+        self, services: Database
+    ) -> None:
+        """柜台无快照时回退本地投影计数，但 positions_available 必须为 False。"""
+        user = await _seed_user(services)
+        await _seed_account(services, 101, owner_id=user.id, environment="SIM", is_active=True)
+        await _seed_account(services, 102, owner_id=user.id, environment="SIM", is_active=False)
+        await _seed_order(services, account_id=101, suffix="local-pos", status="FILLED")
+
+        result = await AccountService().switch_preflight(
+            102, owner_id=user.id, is_admin=False
+        )
+        assert result["current_positions_count"] == 1
+        assert result["positions_available"] is False
+
+    async def test_corrupt_snapshot_is_not_reported_as_zero_available(
+        self, services: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """损坏快照不得返回“0 且 available=True”；本地也无仓时为 0 + False。"""
+        user = await _seed_user(services)
+        await _seed_account(services, 101, owner_id=user.id, environment="SIM", is_active=True)
+        await _seed_account(services, 102, owner_id=user.id, environment="SIM", is_active=False)
+        _install_broker_snapshots(monkeypatch, {101: "{not-json"})
+
+        result = await AccountService().switch_preflight(
+            102, owner_id=user.id, is_admin=False
+        )
+        assert result["current_positions_count"] == 0
+        assert result["positions_available"] is False
+
+    async def test_redis_unavailable_falls_back_without_500(
+        self, services: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Redis 不可用只让 positions_available=False，不抛 500、不阻断切换。"""
+        user = await _seed_user(services)
+        await _seed_account(services, 101, owner_id=user.id, environment="SIM", is_active=True)
+        await _seed_account(services, 102, owner_id=user.id, environment="SIM", is_active=False)
+        _install_broker_snapshots(monkeypatch, {}, broken=True)
+
+        result = await AccountService().switch_preflight(
+            102, owner_id=user.id, is_admin=False
+        )
+        assert result["current_account_id"] == 101
+        assert result["target_account_id"] == 102
+        assert result["current_positions_count"] == 0
+        assert result["positions_available"] is False
 
     async def test_no_active_account_skips_old_account_counts(
         self, services: Database

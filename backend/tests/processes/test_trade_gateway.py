@@ -626,19 +626,53 @@ async def test_account_router_rejects_missing_or_unreconciled() -> None:
     router = _AccountRouter(sessions, lambda _s: asyncio.sleep(0))
     with pytest.raises(RuntimeError, match="缺少 account_id"):
         await router.execute(_payload_to_command(PAYLOAD))
+    # F-09=B：对账未通过只阻断新开仓（只减仓动作放行，见后续用例）。
     with pytest.raises(RuntimeError, match="对账未通过"):
-        await router.execute(_payload_to_command({**PAYLOAD, "account_id": 7}))
+        await router.execute(
+            _payload_to_command({**PAYLOAD, "account_id": 7, "offset": "OPEN"})
+        )
 
 
 async def test_account_router_isolates_reconciled_state() -> None:
     """W2-09：A 对账失败只拒绝 A，B 仍可按自身状态报单。"""
     sessions = {7: _RouterSession(7, reconciled=False), 8: _RouterSession(8, reconciled=True)}
     router = _AccountRouter(sessions, lambda _s: asyncio.sleep(0))
+    open_payload = {**PAYLOAD, "offset": "OPEN"}
     with pytest.raises(RuntimeError, match="交易账号 7 对账未通过"):
-        await router.execute(_payload_to_command({**PAYLOAD, "account_id": 7}))
-    await router.execute(_payload_to_command({**PAYLOAD, "account_id": 8}))
+        await router.execute(_payload_to_command({**open_payload, "account_id": 7}))
+    await router.execute(_payload_to_command({**open_payload, "account_id": 8}))
     assert sessions[7].executed == []
     assert len(sessions[8].executed) == 1
+
+
+async def test_account_router_allows_reduce_only_when_unreconciled() -> None:
+    """F-09=B：reconciled=False 但 resync 完成时，平仓类只减仓指令放行。"""
+    session = _RouterSession(7, reconciled=False)
+    router = _AccountRouter({7: session}, lambda _s: asyncio.sleep(0))
+    with pytest.raises(RuntimeError, match="对账未通过"):
+        await router.execute(
+            _payload_to_command({**PAYLOAD, "account_id": 7, "offset": "OPEN"})
+        )
+    for offset in ("CLOSE", "CLOSE_TODAY", "CLOSE_YESTERDAY"):
+        await router.execute(
+            _payload_to_command({**PAYLOAD, "account_id": 7, "offset": offset})
+        )
+    assert [str(item.offset) for item in session.executed] == [
+        "CLOSE",
+        "CLOSE_TODAY",
+        "CLOSE_YESTERDAY",
+    ]
+
+
+async def test_account_router_rejects_reduce_only_when_resync_incomplete() -> None:
+    """F-09：只减仓不得绕过 resync 门控。"""
+    session = _RouterSession(7, reconciled=False, resync_complete=False)
+    router = _AccountRouter({7: session}, lambda _s: asyncio.sleep(0))
+    with pytest.raises(RuntimeError, match="重启同步未完成"):
+        await router.execute(
+            _payload_to_command({**PAYLOAD, "account_id": 7, "offset": "CLOSE"})
+        )
+    assert session.executed == []
 
 
 async def test_account_router_rejects_draining_account() -> None:

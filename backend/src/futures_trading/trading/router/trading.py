@@ -20,7 +20,7 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 from uuid import uuid4
 
@@ -33,8 +33,10 @@ from ...common.instrument_registry import get_instrument, known_symbols
 from ...common.settings import settings
 from ...common.types import ZERO, Price, Quantity
 from ..application.account_service import AccountService
+from ..application.broker_snapshot import read_broker_position_snapshot
 from ..application.dtos import OrderCommand
 from ..application.equity_curve import build_equity_curve
+from ..application.margin_risk import R10_TICK_MAX_AGE_SECONDS
 from ..application.projections import (
     PNL_SOURCE_UNKNOWN,
     DerivedPosition,
@@ -210,37 +212,120 @@ async def _load_trade_dicts(account_ids: list[int] | None = None) -> list[dict[s
     return trades
 
 
+# F10 §7.5：持仓浮盈浮亏来源。BROKER=柜台逐持仓 PositionProfit；
+# DERIVED=后端用快照均价 + 后端行情（唯一行情源 md:last）计算；None=不可得，
+# 前端显示 --（不得回退 0、不得用本地 tick 兜底）。
+FLOAT_PNL_SOURCE_BROKER = "BROKER"
+FLOAT_PNL_SOURCE_DERIVED = "DERIVED"
+
+
+def _optional_decimal(value: Any) -> Decimal | None:
+    """宽松解析柜台数值字段；缺失/非法/非有限一律 None（绝不按 0 兜底）。"""
+    if value is None or value == "":
+        return None
+    try:
+        parsed = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
+    return parsed if parsed.is_finite() else None
+
+
+def _contract_key(contract: str) -> str:
+    """统一合约键：去掉交易所前缀（SHFE.rb2701 → rb2701）。"""
+    value = str(contract).strip()
+    return value.split(".")[-1] if "." in value else value
+
+
+def _quote_last_for_position(
+    payload: dict[str, Any] | None, contract: str
+) -> Decimal | None:
+    """md:last 最新价；合约不可确认或过期即不可用（INV-R10-16 同口径）。"""
+    if not payload:
+        return None
+    try:
+        ts = datetime.fromisoformat(str(payload.get("ts")))
+    except (TypeError, ValueError):
+        return None
+    if ts.tzinfo is not None:
+        ts = ts.astimezone().replace(tzinfo=None)
+    if abs((datetime.now() - ts).total_seconds()) > R10_TICK_MAX_AGE_SECONDS:
+        return None
+    seen = str(payload.get("contract") or "").strip()
+    if not seen or _contract_key(seen) != _contract_key(contract):
+        return None
+    last = _optional_decimal(payload.get("last"))
+    if last is None or last <= ZERO:
+        return None
+    return last
+
+
+def _derived_float_pnl(
+    *,
+    direction: str,
+    quantity: Decimal,
+    avg_price: Decimal | None,
+    multiplier: Decimal | None,
+    quote: dict[str, Any] | None,
+    contract: str,
+) -> Decimal | None:
+    """后端计算浮动盈亏：方向 × (最新价 − 快照均价) × 数量 × 乘数。"""
+    if avg_price is None or multiplier is None or multiplier <= ZERO or quantity <= ZERO:
+        return None
+    last = _quote_last_for_position(quote, contract)
+    if last is None:
+        return None
+    sign = Decimal("1") if direction == "LONG" else Decimal("-1")
+    return (last - avg_price) * quantity * multiplier * sign
+
+
+async def _read_quote_snapshot(client: Any, symbol: str) -> dict[str, Any] | None:
+    """读取 md:last 行情快照；失败只让 DERIVED 浮盈为 null，不拖垮持仓。"""
+    try:
+        raw = await client.get(f"{settings.redis_key_prefix}:md:last:{symbol}")
+        if not raw:
+            return None
+        payload = json.loads(raw)
+    except Exception:  # noqa: BLE001 - 行情不可用时降级为 null，不伪造
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
 async def _broker_position_snapshot(
     account_ids: list[int] | None,
-) -> tuple[list[dict[str, Any]], str | None, bool, bool]:
-    """读取 trade_gateway 写入的柜台持仓快照 → (positions, checked_at, ok, available)。
+) -> tuple[list[dict[str, Any]], str | None, bool, bool, str | None]:
+    """读取 trade_gateway 写入的柜台持仓快照 → (positions, checked_at, ok, available, error)。
 
     注意：API 不直接持有 CTP 会话；trade_gateway 是唯一交易连接。
+    ``error`` 为显式不可用原因：快照 JSON 损坏或 Redis 不可用时，绝不能
+    返回 ``source=BROKER, positions=[]``（F-08：会把"快照损坏"显示成"无持仓"）。
+    fail-closed 视为不可用，由调用方回退本地投影并明确标注 broker_error。
     """
-    if not account_ids:
-        return [], None, False, False
+    (
+        rows_by_account,
+        checked_at,
+        ok,
+        available,
+        error,
+    ) = await read_broker_position_snapshot(account_ids)
+    if error is not None:
+        return [], checked_at, False, False, error
+    out: list[dict[str, Any]] = []
+    if not rows_by_account:
+        return out, checked_at, ok, available, None
     import redis.asyncio as redis
 
     client = redis.from_url(settings.redis_url, decode_responses=True)
-    out: list[dict[str, Any]] = []
-    checked_at: str | None = None
-    ok = True
-    available = False
+    # F10 §7.5：同一品种的行情快照在一次读取内复用，避免逐行重复 GET。
+    quotes: dict[str, dict[str, Any] | None] = {}
+
+    async def _quote(symbol: str) -> dict[str, Any] | None:
+        if symbol not in quotes:
+            quotes[symbol] = await _read_quote_snapshot(client, symbol)
+        return quotes[symbol]
+
     try:
-        for account_id in account_ids:
-            raw = await client.get(
-                f"{settings.redis_key_prefix}:trade:broker_positions:{account_id}"
-            )
-            if not raw:
-                continue
-            available = True
-            try:
-                payload = json.loads(raw)
-            except json.JSONDecodeError:
-                continue
-            checked_at = max(checked_at or "", str(payload.get("checked_at") or "")) or None
-            ok = ok and bool(payload.get("ok"))
-            for row in payload.get("positions") or []:
+        for account_id, rows in rows_by_account.items():
+            for row in rows:
                 quantity = Decimal(str(row.get("Position", "0") or "0"))
                 if quantity <= 0:
                     continue
@@ -248,13 +333,35 @@ async def _broker_position_snapshot(
                 symbol = "".join(ch for ch in contract if not ch.isdigit())
                 direction = "SHORT" if str(row.get("PosiDirection", "2")) == "3" else "LONG"
                 avg: Decimal | None = None
-                cost = Decimal(str(row.get("PositionCost", "0") or "0"))
+                multiplier: Decimal | None = None
+                cost = _optional_decimal(row.get("PositionCost"))
                 try:
                     instrument = get_instrument(symbol, contract)
-                    if cost != 0 and quantity > 0 and instrument.multiplier > 0:
-                        avg = abs(cost) / (quantity * instrument.multiplier)
                 except KeyError:
-                    pass
+                    instrument = None
+                if instrument is not None:
+                    multiplier = instrument.multiplier
+                    if cost is not None and cost != ZERO and quantity > ZERO and multiplier > ZERO:
+                        avg = abs(cost) / (quantity * multiplier)
+                # 柜台逐持仓 PositionProfit 优先；缺失/非法才走后端 DERIVED。
+                broker_profit = _optional_decimal(row.get("PositionProfit"))
+                float_pnl: Decimal | None
+                float_pnl_source: str | None
+                if broker_profit is not None:
+                    float_pnl = broker_profit
+                    float_pnl_source = FLOAT_PNL_SOURCE_BROKER
+                else:
+                    float_pnl = _derived_float_pnl(
+                        direction=direction,
+                        quantity=quantity,
+                        avg_price=avg,
+                        multiplier=multiplier,
+                        quote=await _quote(symbol),
+                        contract=contract,
+                    )
+                    float_pnl_source = (
+                        FLOAT_PNL_SOURCE_DERIVED if float_pnl is not None else None
+                    )
                 out.append(
                     {
                         "id": 0,
@@ -267,15 +374,17 @@ async def _broker_position_snapshot(
                         "today_quantity": _fmt(Decimal(str(row.get("TodayPosition", "0") or "0"))),
                         "yesterday_quantity": _fmt(Decimal(str(row.get("YdPosition", "0") or "0"))),
                         "avg_price": _fmt(avg),
-                        "updated_at": payload.get("checked_at"),
+                        "float_pnl": _fmt(float_pnl),
+                        "float_pnl_source": float_pnl_source,
+                        "updated_at": checked_at,
                         "source": "BROKER",
                     }
                 )
-    except Exception:  # noqa: BLE001 - Redis 不可用时回退本地投影
-        return [], None, False, False
+    except Exception:  # noqa: BLE001 - 行情/行解析异常时回退本地投影并显式标注
+        return [], None, False, False, "redis_unavailable"
     finally:
         await client.aclose()
-    return out, checked_at, ok, available
+    return out, checked_at, ok, available, None
 
 
 async def _broker_account_snapshot(account_id: int) -> tuple[dict[str, Any] | None, str | None]:
@@ -309,6 +418,10 @@ def _position_to_dict(position: DerivedPosition) -> dict[str, Any]:
         "today_quantity": _fmt(position.today_quantity),
         "yesterday_quantity": _fmt(position.yesterday_quantity),
         "avg_price": _fmt(position.avg_price),
+        # F10 §7.5：本地成交投影不是柜台快照，不参与浮盈计算；显式 null
+        # 让前端显示 --，不得用本地行情/0 兜底。
+        "float_pnl": None,
+        "float_pnl_source": None,
         "updated_at": None,
         "source": "LOCAL",
     }
@@ -338,6 +451,7 @@ async def list_positions(
     checked_at: str | None = None
     broker_ok = False
     broker_available = False
+    broker_error: str | None = None
     if instance_id is None:
         if target_ids is None:
             async with _session() as session:
@@ -346,7 +460,13 @@ async def list_positions(
                 )
         else:
             snapshot_ids = target_ids
-        broker, checked_at, broker_ok, broker_available = await _broker_position_snapshot(snapshot_ids)
+        (
+            broker,
+            checked_at,
+            broker_ok,
+            broker_available,
+            broker_error,
+        ) = await _broker_position_snapshot(snapshot_ids)
     # 柜台快照存在时以柜台为账户持仓权威；本地投影保留给实例归因/诊断。
     positions = broker if broker_available else local
     return {
@@ -356,6 +476,7 @@ async def list_positions(
         "source": "BROKER" if broker_available else "LOCAL",
         "broker_available": broker_available,
         "broker_ok": broker_ok,
+        "broker_error": broker_error,
         "broker_checked_at": checked_at,
         "account_id": account_id,
         # account_id=None 表示管理员/多账号全量视图（显式标注，不当作单账号口径）。
@@ -1377,11 +1498,16 @@ async def account_summary(user: CurrentUser, account_id: int | None = None) -> d
     if account_id is not None:
         broker_account, broker_checked_at = await _broker_account_snapshot(account_id)
     source = "LOCAL"
+    equity_source = "LOCAL"
     if broker_account:
         source = "BROKER"
         # W2-05：equity = 客户权益 Balance；available 才是 Available。
+        # P2-08：Balance 缺失时不得回落 Available（可用资金不是权益）；保留
+        # 本地日切/估算值并用 equity_source=LOCAL 显式标注缺失。
         balance_raw = broker_account.get("Balance")
-        equity = Decimal(str(balance_raw)) if balance_raw not in (None, "") else equity
+        if balance_raw not in (None, ""):
+            equity = Decimal(str(balance_raw))
+            equity_source = "BROKER"
         available_raw = broker_account.get("Available")
         available = (
             Decimal(str(available_raw))
@@ -1397,6 +1523,7 @@ async def account_summary(user: CurrentUser, account_id: int | None = None) -> d
     risk = margin_used / equity if equity > Decimal("0") else Decimal("0")
     return {
         "equity": _fmt(equity),
+        "equity_source": equity_source,
         "realized": _fmt(realized),
         "unrealized": _fmt(unrealized),
         "margin_used": _fmt(margin_used),
@@ -1409,7 +1536,7 @@ async def account_summary(user: CurrentUser, account_id: int | None = None) -> d
         "pnl_instances": len(usable_pnl),
         "pnl_scope": "account" if account_id is not None else "aggregate",
         "daily_pnl_available": bool(usable_pnl),
-        "estimated": source == "LOCAL" and not usable_pnl,  # true = 无柜台日切的本地估算
+        "estimated": equity_source == "LOCAL" and not usable_pnl,  # true = 无柜台权益的本地估算
         "source": source,
         "broker_checked_at": broker_checked_at,
         "account_id": account_id,
@@ -1553,6 +1680,7 @@ async def import_settlement_csv(payload: SettlementCsvIn, user: CurrentUser) -> 
             source=group["source"],
             account_id=payload.account_id,
             positions=group["positions"],
+            equity=group.get("equity"),
         )
         results.append(result)
         await record_audit(
@@ -1669,6 +1797,7 @@ async def import_settlement_auto_api(
                 source=group["source"],
                 account_id=payload.account_id,
                 positions=group["positions"],
+                equity=group.get("equity"),
             )
             results.append(result)
             await record_audit(

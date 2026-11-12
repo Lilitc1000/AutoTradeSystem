@@ -36,6 +36,7 @@ from ..trading.router.accounts import router as accounts_router
 from ..trading.router.auth import get_current_user
 from ..trading.router.auth import router as auth_router
 from ..trading.router.backtest import router as backtest_router
+from ..trading.router.close_tasks import router as close_tasks_router
 from ..trading.router.error_handlers import validation_exception_handler
 from ..trading.router.manual_order import router as manual_order_router
 from ..trading.router.market import router as market_router
@@ -81,6 +82,8 @@ app.include_router(auth_router)
 app.include_router(backtest_router, dependencies=[Depends(get_current_user)])
 app.include_router(accounts_router, dependencies=[Depends(get_current_user)])
 app.include_router(manual_order_router, dependencies=[Depends(get_current_user)])
+# F-10 A：任务创建/内部查询/取消；不接入用户 UI。
+app.include_router(close_tasks_router, dependencies=[Depends(get_current_user)])
 app.include_router(trading_router, dependencies=[Depends(get_current_user)])
 app.include_router(market_router, dependencies=[Depends(get_current_user)])
 app.include_router(preferences_router, dependencies=[Depends(get_current_user)])

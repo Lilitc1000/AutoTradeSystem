@@ -284,6 +284,7 @@ class TestUsers:
             "user.delete",
         ]
         assert all("password" not in str(row.detail).lower() for row in rows)
+        assert all(row.actor == admin.username for row in rows)
 
     async def test_delete_user_with_strategy_cascades(self, services: Database) -> None:
         admin = await _seed_admin(services)
@@ -428,6 +429,41 @@ class TestQuotas:
                 actor_name=user.username,
                 is_admin=False,
             )
+
+    async def test_admin_live_instance_quota_is_not_bypassed(
+        self, services: Database
+    ) -> None:
+        """F-102=A：admin 也受 max_live_instances 限制，运行时不跳过配额。"""
+        admin = await _seed_admin(services, "root-admin")
+        async with services.session() as session:
+            session.add(UserQuota(user_id=admin.id, max_live_instances=1))
+        await _seed_account(services, 7003, owner_id=admin.id, environment="LIVE")
+        # 第一条活动 LIVE 实例，占满 admin 的实盘配额。
+        await _seed_instance(
+            services,
+            admin.id,
+            instance_id="admin-live-1",
+            account_id=7003,
+            environment="LIVE",
+            status="RUNNING",
+        )
+        await _seed_instance(
+            services,
+            admin.id,
+            instance_id="admin-live-2",
+            environment="LIVE",
+            status="STOPPED",
+        )
+
+        with pytest.raises(ValidationError, match="实盘实例数"):
+            await strategy_service.start_instance(
+                "admin-live-2",
+                actor_id=admin.id,
+                actor_name=admin.username,
+                is_admin=True,
+            )
+        instances = await _instances(services)
+        assert instances["admin-live-2"].status == "STOPPED"
 
     async def test_instance_symbol_quota_deduplicates_symbols(
         self, services: Database

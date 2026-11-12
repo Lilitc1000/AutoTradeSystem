@@ -62,5 +62,21 @@ class Settings(BaseSettings):
     # 账户估算初始资金（P1：本地估算口径的起点；ATS_INITIAL_CAPITAL 可覆盖）
     initial_capital: Decimal = Decimal("1000000")
 
+    # F-10 人工平仓异步任务（F10-A 只落契约；执行器 F10-B）。
+    # feature flag 默认关闭：旧端点 POST /api/trading/orders 仍走同步路径，
+    # F10-C 切换后由该开关回滚一个版本（设计 §7.4）。
+    manual_close_async_enabled: bool = False
+    # 同一任务真实失败（RETRYABLE）上限；WAIT/UNKNOWN 不计失败次数。
+    manual_close_max_retryable_failures: int = 5
+    # 总时限自创建起算，等待开盘/会话/网络恢复也计入（用户决策）。
+    manual_close_deadline_minutes: int = 30
+    # 退避序列（秒）：WAIT 与 RETRYABLE 分开，执行器加 ±20% 抖动（F10-B）。
+    manual_close_wait_backoff_seconds: tuple[int, ...] = (2, 5, 10, 30, 60, 120, 300)
+    manual_close_retry_backoff_seconds: tuple[int, ...] = (2, 4, 8, 16, 30, 60)
+    # 任务租约/轮询/成交后即时快照节流（F10-B 使用）。
+    manual_close_lease_seconds: int = 60
+    manual_close_poll_seconds: int = 5
+    manual_close_fill_snapshot_min_interval_seconds: float = 1.0
+
 
 settings = Settings()

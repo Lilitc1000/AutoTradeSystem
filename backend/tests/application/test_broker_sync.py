@@ -1552,3 +1552,57 @@ async def test_external_submitted_order_snapshot_is_created_submitted(
             )
         ).scalars().one()
     assert order.status == "SUBMITTED"
+
+
+async def test_resync_snapshot_cancellation_writes_audit(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P2-07：重启同步（apply_broker_snapshot）把活动单置 CANCELLED 必须审计。"""
+    monkeypatch.setattr(broker_sync_module, "database", db)
+    account_id = await _seed_account(db)
+    await _seed_order(
+        db,
+        account_id=account_id,
+        order_id="manual-resync-stale",
+        order_ref="799708665",
+        front_id=1,
+        session_id=907630615,
+        quantity="1",
+    )
+    await apply_broker_snapshot(
+        {
+            "positions": [],
+            "orders": [
+                _order_snapshot(
+                    OrderRef="799708665",
+                    FrontID="1",
+                    SessionID="907630615",
+                    OrderStatus="5",
+                    OrderSubmitStatus="3",
+                    VolumeTotalOriginal="1",
+                    VolumeTraded="0",
+                )
+            ],
+            "trades": [],
+        },
+        account_id=account_id,
+    )
+    async with db.session() as session:
+        order = (
+            await session.execute(
+                select(models.Order).where(
+                    models.Order.order_id == "manual-resync-stale"
+                )
+            )
+        ).scalars().one()
+        audits = (
+            await session.execute(
+                select(models.AuditLog).where(
+                    models.AuditLog.action == "order.cancelled_from_broker_snapshot"
+                )
+            )
+        ).scalars().all()
+    assert order.status == "CANCELLED"
+    assert len(audits) == 1
+    assert audits[0].detail["path"] == "resync_snapshot"
+    assert audits[0].detail["before_status"] == "SUBMITTED"

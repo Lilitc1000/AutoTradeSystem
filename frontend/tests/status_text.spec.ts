@@ -11,6 +11,7 @@ import {
   orderStatusLabel,
   pendingSignalLabel,
   strategyInstanceStatusLabel,
+  strategyTypeLabel,
 } from "../src/lib/status_text";
 
 describe("PENDING 用户文案", () => {
@@ -36,6 +37,13 @@ describe("PENDING 用户文案", () => {
     expect(strategyInstanceStatusLabel("STOPPED")).toBe("已停止");
     expect(strategyInstanceStatusLabel("FAILED")).toBe("失败");
     expect(strategyInstanceStatusLabel("SOMETHING_NEW")).toBe("SOMETHING_NEW");
+  });
+
+  it("策略类型不直接展示 USER 等枚举（U-14）", () => {
+    expect(strategyTypeLabel("USER")).toBe("用户策略");
+    expect(strategyTypeLabel("SYSTEM")).toBe("系统策略");
+    expect(strategyTypeLabel("BUILTIN")).toBe("系统策略");
+    expect(strategyTypeLabel("SOMETHING_NEW")).toBe("SOMETHING_NEW");
   });
 
   it("日志自由文本中的 PENDING token 统一替换", () => {

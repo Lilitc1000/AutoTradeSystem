@@ -127,6 +127,8 @@ interface MockPositionRow {
   contract: string;
   direction: "LONG" | "SHORT";
   quantity: string;
+  /** F-10：后端权威浮盈浮亏；缺省 null（前端显示 --，不得本地推算）。 */
+  float_pnl?: string | null;
 }
 
 export interface MockState {
@@ -142,6 +144,14 @@ export interface MockState {
   orderPostStatus: number | null;
   orderPostDetail: string;
   lastOrderBody: Record<string, unknown> | null;
+  /** F-10：平仓任务创建/终态 mock（不渲染任务信息，只验证 toast/刷新）。 */
+  closeTaskPostStatus: number | null;
+  closeTaskPostDetail: unknown;
+  lastCloseTaskBody: Record<string, unknown> | null;
+  closeTaskDetailStatus: string;
+  closeTaskResultRemaining: string | null;
+  closeTaskGets: string[];
+  closeTaskSeq: number;
   /** W12-B S-05/S-06：保护单 mock（默认空）。 */
   protectiveOrders: MockProtectiveRow[];
   protectivePostStatus: number | null;
@@ -171,6 +181,13 @@ export function defaultMockState(accounts: MockAccount[]): MockState {
     orderPostStatus: null,
     orderPostDetail: "柜台同步中/快照不可用（snapshot_stale），已拒绝平仓",
     lastOrderBody: null,
+    closeTaskPostStatus: null,
+    closeTaskPostDetail: null,
+    lastCloseTaskBody: null,
+    closeTaskDetailStatus: "RUNNING",
+    closeTaskResultRemaining: null,
+    closeTaskGets: [],
+    closeTaskSeq: 0,
     protectiveOrders: [],
     protectivePostStatus: null,
     protectivePostDetail: null,
@@ -301,6 +318,9 @@ export async function installMock(page: Page, state: MockState): Promise<MockHan
       updated_at: state.checkedAt,
       account_id: accountId,
       source: state.source,
+      // F-10：后端权威浮盈；mock 未提供时为 null（前端必须显示 --）。
+      float_pnl: row.float_pnl ?? null,
+      float_pnl_source: row.float_pnl ? "BROKER" : null,
     }));
     return {
       positions,
@@ -399,6 +419,45 @@ export async function installMock(page: Page, state: MockState): Promise<MockHan
         return json(route, { plans: [] });
       }
       return json(route, { orders: [] });
+    }
+
+    // F-10：平仓任务（202 受理 + 终态查询）；UI 不渲染任何任务字段。
+    if (path === "/api/trading/close-tasks" && req.method() === "POST") {
+      state.lastCloseTaskBody = (req.postDataJSON() as Record<string, unknown>) ?? null;
+      if (state.closeTaskPostStatus !== null) {
+        return json(route, state.closeTaskPostDetail, state.closeTaskPostStatus);
+      }
+      state.closeTaskSeq += 1;
+      return json(
+        route,
+        {
+          accepted: true,
+          task_id: `e2e-close-${state.closeTaskSeq}`,
+          status: "PENDING",
+          plan_state: "PLANNED",
+          contract: String(state.lastCloseTaskBody?.contract ?? "rb2701"),
+          legs: [],
+          note: "已受理，后台自动处理",
+        },
+        202,
+      );
+    }
+    const closeTaskDetail = /^\/api\/trading\/close-tasks\/([^/]+)$/.exec(path);
+    if (closeTaskDetail && req.method() === "GET") {
+      state.closeTaskGets.push(closeTaskDetail[1]);
+      const terminal = ["MANUAL_REQUIRED", "COMPLETED", "CANCELLED"].includes(
+        state.closeTaskDetailStatus,
+      );
+      return json(route, {
+        status: state.closeTaskDetailStatus,
+        result: terminal
+          ? {
+              contract: String(state.lastCloseTaskBody?.contract ?? "rb2701"),
+              remaining: state.closeTaskResultRemaining,
+              terminal_status: state.closeTaskDetailStatus,
+            }
+          : null,
+      });
     }
 
     if (path === "/api/trading/trades") return json(route, { trades: [] });

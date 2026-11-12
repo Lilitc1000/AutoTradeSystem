@@ -124,13 +124,13 @@ test.describe("S-03/S-04 确认框与数量", () => {
     await page.getByTestId("order-close-short").click();
     await expect(modal).toContainText("平空 1 手 @ 3,000.00（对价）");
     await page.getByRole("button", { name: "确认提交" }).click();
-    await expect.poll(() => mock.state.lastOrderBody).toMatchObject({
+    await expect.poll(() => mock.state.lastCloseTaskBody).toMatchObject({
       direction: "LONG",
       offset: "CLOSE",
       price_type: "LIMIT",
       limit_price: "3000",
     });
-    await expect(modal).toBeHidden({ timeout: 10_000 });
+    await expect(modal).toBeHidden({ timeout: 1000 });
     await shot(page, "s04-price-type-persists");
   });
 
@@ -138,54 +138,65 @@ test.describe("S-03/S-04 确认框与数量", () => {
     await openSymbol(page);
     const closeShort = page.getByTestId("order-close-short");
     await expect(closeShort).toBeDisabled();
-    await expect(closeShort).toHaveAttribute("title", /可平 空仓为 0/);
+    await expect(closeShort).toHaveAttribute("title", /当前方向无可平持仓/);
     // 平多可用
     await expect(page.getByTestId("order-close-long")).toBeEnabled();
   });
 
-  test("提交中禁止关闭/重复提交", async ({ page }) => {
+  test("确认后立即关闭、不等待后端；无 loading/任务/可平量文案", async ({ page }) => {
     await openSymbol(page);
     let release!: () => void;
     const posts: unknown[] = [];
     // 后注册的路由优先：拦 POST 挂起，GET/其它 fallback 给 installMock
-    await page.route("**/api/trading/orders", async (route) => {
+    await page.route("**/api/trading/close-tasks", async (route) => {
       if (route.request().method() !== "POST") return route.fallback();
       posts.push(route.request().postDataJSON());
       await new Promise<void>((resolve) => {
         release = resolve;
       });
-      return route.fulfill({ json: { plans: [] } });
+      return route.fulfill({
+        status: 202,
+        json: {
+          accepted: true,
+          task_id: "e2e-close-hold",
+          status: "PENDING",
+          plan_state: "PLANNED",
+          contract: "rb2701",
+          legs: [],
+        },
+      });
     });
 
     await page.getByTestId("order-close-long").click();
-    await page.getByRole("button", { name: "确认提交" }).click();
-    await expect.poll(() => posts.length).toBe(1);
-
-    // 提交中再次点击确认/Esc：不得重复请求，也不得关闭；取消按钮禁用
-    await page.getByRole("button", { name: "确认提交" }).click();
-    await page.keyboard.press("Escape");
     await expect(page.getByTestId("order-confirm-modal")).toBeVisible();
-    await expect(page.getByRole("button", { name: "取消" })).toBeDisabled();
+    await page.getByRole("button", { name: "确认提交" }).click();
+
+    // F-10：HTTP 未返回，弹窗已关闭；页面不阻塞、无任务态文案
+    await expect(page.getByTestId("order-confirm-modal")).toBeHidden({ timeout: 1000 });
     expect(posts.length).toBe(1);
+    await expect(page.getByText("平仓中")).toHaveCount(0);
+    await expect(page.getByText("可平量")).toHaveCount(0);
+    await expect(page.getByTestId("order-close-long")).toBeEnabled();
 
     release();
-    await expect(page.getByTestId("order-confirm-modal")).toBeHidden({ timeout: 10_000 });
   });
 
-  test("提交失败：错误在确认框内，给下一步且不展示 API 原文", async ({ page }) => {
+  test("提交失败只 toast（品种 + 剩余手数），不展示 API 原文、不重开弹窗", async ({ page }) => {
     const mock = await openSymbol(page);
-    mock.state.orderPostStatus = 409;
-    mock.state.orderPostDetail = "柜台同步中/快照不可用（snapshot_stale），已拒绝平仓";
+    mock.state.closeTaskPostStatus = 400;
+    mock.state.closeTaskPostDetail = {
+      detail: {
+        code: "CLOSE_INSUFFICIENT",
+        message: "可平量不足：rb2701 LONG 柜台可平 0 手",
+        context: { contract: "rb2701", remaining: "0" },
+      },
+    };
 
     await page.getByTestId("order-close-long").click();
     await page.getByRole("button", { name: "确认提交" }).click();
 
-    const error = page.getByTestId("order-confirm-error");
-    await expect(error).toBeVisible();
-    await expect(error).toContainText("柜台同步中");
-    await expect(error).toContainText("请稍候刷新持仓后重试");
-    // 失败保留确认框与真实状态；不出现 API 原文
-    await expect(page.getByTestId("order-confirm-modal")).toBeVisible();
+    await expect(page.getByText("rb2701 平仓失败，剩余 0 手")).toBeVisible({ timeout: 5000 });
+    await expect(page.getByTestId("order-confirm-modal")).toBeHidden({ timeout: 1000 });
     await expect(page.getByText(/API \/api\/trading/)).toHaveCount(0);
   });
 });
@@ -208,14 +219,14 @@ test.describe("S-04 总览行内平仓（F-02）", () => {
     await expect(modal).toContainText("2 手");
 
     await page.getByRole("button", { name: "确认平仓" }).click();
-    await expect.poll(() => mock.state.lastOrderBody).not.toBeNull();
-    expect(mock.state.lastOrderBody).toMatchObject({
+    await expect.poll(() => mock.state.lastCloseTaskBody).not.toBeNull();
+    expect(mock.state.lastCloseTaskBody).toMatchObject({
       contract: "rb2701",
       direction: "SHORT",
       offset: "CLOSE",
       quantity: 2,
       price_type: "MARKET",
     });
-    await expect(modal).toBeHidden({ timeout: 10_000 });
+    await expect(modal).toBeHidden({ timeout: 1000 });
   });
 });

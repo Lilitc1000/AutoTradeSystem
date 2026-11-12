@@ -619,6 +619,220 @@ class ProtectiveOrder(Base):
     )
 
 
+# ---------------------------------------------------------------- 人工平仓任务（F-10）
+# F10-A 只落契约与持久化；执行器（claim/attempt/成交汇总）在 F10-B 实现。
+# 状态集合必须与设计 §3 一致：任务/leg/attempt 三层状态机，任务唯一索引只覆盖
+# 活跃态，终态行保留以便审计与结果查询。
+MANUAL_CLOSE_TASK_STATUSES = (
+    "PENDING",
+    "RUNNING",
+    "RETRY_WAIT",
+    "MANUAL_REQUIRED",
+    "COMPLETED",
+    "CANCELLED",
+)
+MANUAL_CLOSE_ACTIVE_TASK_STATUSES = ("PENDING", "RUNNING", "RETRY_WAIT")
+MANUAL_CLOSE_LEG_STATUSES = (
+    "PLANNED",
+    "READY",
+    "SUBMITTING",
+    "ACTIVE",
+    "PARTIAL",
+    "FILLED",
+    "RETRY_WAIT",
+    "MANUAL_REQUIRED",
+    "CANCELLED",
+)
+MANUAL_CLOSE_ATTEMPT_STATUSES = (
+    "PUBLISHING",
+    "SUBMITTED",
+    "FILLED",
+    "PARTIAL",
+    "REJECTED",
+    "UNKNOWN",
+)
+MANUAL_CLOSE_PLAN_STATES = ("UNPLANNED", "PLANNED")
+
+# 任务数量列（设计 §12.1 指定 numeric(18,4)；与订单 QTY 的 20,4 不同，
+# 避免改变既有订单表精度语义）。
+MC_QTY = Numeric(18, 4)
+
+
+class ManualCloseTask(Base):
+    """人工平仓异步任务（F-10）：一次用户平仓请求 = 一个可恢复任务。
+
+    不变量：
+    - 同一 ``account_id + contract + position_direction`` 最多一个活跃任务
+      （部分唯一索引，只覆盖 PENDING/RUNNING/RETRY_WAIT）；
+    - ``client_request_id`` 全局唯一，双击/网络重试返回同一 task；
+    - ``total_planned <= requested_quantity``、``total_filled <= total_planned``；
+    - ``deadline_at`` 从创建起算（含 WAIT 时间），到点由执行器转人工（F10-B）。
+    """
+
+    __tablename__ = "manual_close_tasks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    task_id: Mapped[str] = mapped_column(String(32), nullable=False, unique=True)
+    client_request_id: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)
+    account_id: Mapped[int | None] = mapped_column(
+        ForeignKey("trade_accounts.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    # 创建时快照：账号可能被删除/转移，任务归属仍按创建者隔离查询。
+    owner_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    actor: Mapped[str] = mapped_column(String(64), nullable=False)
+    contract: Mapped[str] = mapped_column(String(32), nullable=False)
+    symbol: Mapped[str] = mapped_column(String(32), nullable=False)
+    close_direction: Mapped[str] = mapped_column(String(8), nullable=False)
+    position_direction: Mapped[str] = mapped_column(String(8), nullable=False)
+    # 用户原始 offset（F10-B 补）：UNPLANNED 任务首次实时查询后必须按显式桶
+    # 规划，不能靠 legs/audit 反推。旧行默认 CLOSE。
+    requested_offset: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="CLOSE", server_default="CLOSE"
+    )
+    requested_quantity: Mapped[Decimal] = mapped_column(MC_QTY, nullable=False)
+    price_type: Mapped[str] = mapped_column(String(8), nullable=False)
+    limit_price: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="PENDING")
+    plan_state: Mapped[str] = mapped_column(String(16), nullable=False, default="UNPLANNED")
+    total_planned: Mapped[Decimal] = mapped_column(MC_QTY, nullable=False, default=Decimal("0"))
+    total_filled: Mapped[Decimal] = mapped_column(MC_QTY, nullable=False, default=Decimal("0"))
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    retryable_failure_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    wait_round_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    next_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    result_remaining: Mapped[Decimal | None] = mapped_column(MC_QTY, nullable=True)
+    result_remaining_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    last_error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    broker_snapshot_checked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    lease_owner: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("requested_quantity > 0", name="requested"),
+        CheckConstraint(
+            "total_planned >= 0 AND total_planned <= requested_quantity",
+            name="planned",
+        ),
+        CheckConstraint(
+            "total_filled >= 0 AND total_filled <= total_planned",
+            name="filled",
+        ),
+        # INV-F10-04：活跃任务唯一。account_id 为 NULL 的历史任务不参与互斥
+        # （PostgreSQL NULL 不冲突），创建流程已拒绝无账号任务。
+        Index(
+            "uq_manual_close_tasks_active",
+            "account_id",
+            "contract",
+            "position_direction",
+            unique=True,
+            postgresql_where=text("status IN ('PENDING','RUNNING','RETRY_WAIT')"),
+        ),
+        Index("ix_manual_close_tasks_status_next_retry", "status", "next_retry_at"),
+        Index("ix_manual_close_tasks_account_created", "account_id", "created_at"),
+    )
+
+
+class ManualCloseLeg(Base):
+    """任务拆单腿（F-10）：SHFE 先昨后今，非 SHFE 单 CLOSE 腿。
+
+    legs 一旦有 attempt 禁止重写计划；只能减少/转移（F10-B 执行器负责）。
+    ``last_signal_id`` 由 F10-B 在首次提交时写入，格式 ``f10-{task[:8]}-L{leg_no}``。
+    """
+
+    __tablename__ = "manual_close_legs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    task_id: Mapped[int] = mapped_column(
+        ForeignKey("manual_close_tasks.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    leg_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    offset: Mapped[str] = mapped_column(String(16), nullable=False)
+    planned_quantity: Mapped[Decimal] = mapped_column(MC_QTY, nullable=False)
+    filled_quantity: Mapped[Decimal] = mapped_column(MC_QTY, nullable=False, default=Decimal("0"))
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="PLANNED")
+    current_attempt_no: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_order_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_signal_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    last_error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    next_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+    __table_args__ = (
+        UniqueConstraint("task_id", "leg_no", name="uq_manual_close_legs_task_leg"),
+        CheckConstraint("planned_quantity > 0", name="planned"),
+        CheckConstraint(
+            "filled_quantity >= 0 AND filled_quantity <= planned_quantity",
+            name="filled",
+        ),
+    )
+
+
+class ManualCloseAttempt(Base):
+    """任务报单尝试（F-10 协调/审计表，不是成交账本）。
+
+    完整追价轮次仍从 ``orders`` 按 ``signal_id`` 查询；本表只记录每次任务级
+    attempt 的主订单与幂等键。``idempotency_key`` 唯一是出口幂等的第三道闸
+    （F10-B 直接执行前必须显式 claim）。
+    """
+
+    __tablename__ = "manual_close_attempts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    task_id: Mapped[int] = mapped_column(
+        ForeignKey("manual_close_tasks.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    leg_id: Mapped[int] = mapped_column(
+        ForeignKey("manual_close_legs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    attempt_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    signal_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    round_id: Mapped[str] = mapped_column(String(16), nullable=False)
+    order_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="PUBLISHING")
+    requested_quantity: Mapped[Decimal] = mapped_column(MC_QTY, nullable=False)
+    filled_quantity: Mapped[Decimal] = mapped_column(MC_QTY, nullable=False, default=Decimal("0"))
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+    __table_args__ = (
+        UniqueConstraint("leg_id", "attempt_no", name="uq_manual_close_attempts_leg_attempt"),
+        # INV-F10-05：同一 leg 最多一个未决 attempt。PUBLISHING=已写记录未提交；
+        # SUBMITTED=已交柜台未终态；UNKNOWN=结果未知。PARTIAL 是已解析的部分
+        # 成交态，不参与互斥（否则无法为剩余量创建下一 attempt）。
+        Index(
+            "uq_manual_close_attempts_leg_unresolved",
+            "leg_id",
+            unique=True,
+            postgresql_where=text("status IN ('PUBLISHING','SUBMITTED','UNKNOWN')"),
+        ),
+        CheckConstraint("attempt_no > 0", name="attempt_no"),
+        CheckConstraint("requested_quantity > 0", name="requested"),
+        CheckConstraint(
+            "filled_quantity >= 0 AND filled_quantity <= requested_quantity",
+            name="filled",
+        ),
+    )
+
+
 # ---------------------------------------------------------------- 审计
 class AuditLog(Base):
     """参数切换、风控修改、手工干预（append-only）。"""
@@ -654,6 +868,9 @@ __all__ = [
     "WebUser",
     "UserQuota",
     "ProtectiveOrder",
+    "ManualCloseTask",
+    "ManualCloseLeg",
+    "ManualCloseAttempt",
 ]
 
 

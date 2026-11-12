@@ -89,29 +89,32 @@ for (const item of [
 }
 
 test.describe("S-12 平仓失败", () => {
-  test("可平量不足：给下一步、不显示 API 原文、5s 自动消失", async ({ page }) => {
+  test("可平量不足：只 toast 品种 + 剩余手数，不显示 API 原文、5s 自动消失", async ({ page }) => {
     await login(page);
     // 等登录后的真实 dashboard 请求收尾，再安装 mock 并整页重载
     await page.waitForTimeout(500);
     const mock = await installMock(page, defaultMockState([mockAccount(101, "E2E-MOCK-A", true)]));
     mock.state.positionsByAccount[101] = [{ contract: "rb2701", direction: "LONG", quantity: "2" }];
-    mock.state.orderPostStatus = 409;
-    mock.state.orderPostDetail = "可平量不足：rb2701 LONG 柜台可平 0 手，本次平 2 手";
+    mock.state.closeTaskPostStatus = 400;
+    mock.state.closeTaskPostDetail = {
+      detail: {
+        code: "CLOSE_INSUFFICIENT",
+        message: "可平量不足：rb2701 LONG 柜台可平 0 手，本次平 2 手",
+        context: { contract: "rb2701", remaining: "0" },
+      },
+    };
 
     await page.goto("/dashboard");
     await expect(page.getByText("rb2701")).toBeVisible();
-    // F-02：行内平仓先走确认框，失败在弹窗内给下一步（V20），5s 自动消失（V19）
+    // F-10：行内平仓确认后立即关闭，失败只 toast（不重开弹窗、不展示 API 原文）
     await page.getByRole("button", { name: "平仓" }).first().click();
     await page.getByRole("button", { name: "确认平仓" }).click();
 
-    const error = page.getByTestId("order-confirm-error");
-    await expect(error).toBeVisible();
-    await expect(error).toContainText("可平量不足");
-    await expect(error).toContainText("请刷新持仓");
-    await expect(error).not.toContainText("API /trading");
-    await expect(error).toBeHidden({ timeout: 8_000 });
-    // 失败保留确认框与真实状态，用户可改数量/重试或取消
-    await expect(page.getByTestId("order-confirm-modal")).toBeVisible();
+    const toast = page.getByText("rb2701 平仓失败，剩余 0 手");
+    await expect(toast).toBeVisible({ timeout: 5000 });
+    await expect(toast).toBeHidden({ timeout: 8_000 });
+    await expect(page.getByTestId("order-confirm-modal")).toBeHidden();
+    await expect(page.getByText(/API \/api\/trading/)).toHaveCount(0);
   });
 });
 

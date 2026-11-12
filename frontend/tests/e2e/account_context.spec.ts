@@ -76,7 +76,7 @@ test.describe("W3-01 账户上下文强制化", () => {
     await expect(page.getByTestId("settlements-import")).toBeEnabled();
 
     await page.goto("/market/rb");
-    await expect(page.getByTestId("order-closeable")).toContainText("多 1");
+    await expect(page.getByTestId("order-position-source")).toContainText("CTP 柜台");
 
     const requests = tradeRequestPaths(mock);
     expect(requests.length).toBeGreaterThan(0);
@@ -209,32 +209,36 @@ test.describe("W3-04 来源与新鲜度", () => {
 });
 
 test.describe("W3-05 可平量以后端为准", () => {
-  test("本地投影 0、柜台有仓时按钮可用；平多 direction=SHORT；409 原样展示", async ({ page }) => {
+  test("柜台有仓时按钮可用；平多 direction=SHORT；失败只 toast 剩余手数", async ({ page }) => {
     await login(page);
     const mock = await installMock(page, defaultMockState([A, B]));
     mock.state.source = "BROKER";
     mock.state.positionsByAccount[101] = [{ contract: "rb2701", direction: "LONG", quantity: "1" }];
 
     await page.goto("/market/rb");
-    await expect(page.getByTestId("order-closeable")).toContainText("多 1");
-    await expect(page.getByTestId("order-closeable")).toContainText("CTP 柜台");
+    await expect(page.getByTestId("order-position-source")).toContainText("CTP 柜台");
+    // F-10：面板不再展示可平量数字
+    await expect(page.getByText("可平量")).toHaveCount(0);
 
     const closeButton = page.getByTestId("order-close-long");
     await expect(closeButton).toBeEnabled();
-    mock.state.orderPostStatus = 409;
-    mock.state.orderPostDetail =
-      "柜台同步中/快照不可用（snapshot_stale），已拒绝平仓；请等待柜台对账恢复后重试";
+    mock.state.closeTaskPostStatus = 400;
+    mock.state.closeTaskPostDetail = {
+      detail: {
+        code: "CLOSE_INSUFFICIENT",
+        message: "可平量不足：rb2701 LONG 柜台可平 0 手",
+        context: { contract: "rb2701", remaining: "0" },
+      },
+    };
     await closeButton.click();
     await expect(page.getByText("平多确认")).toBeVisible();
     await page.getByRole("button", { name: "确认提交" }).click();
 
-    // W12-B：提交失败在 OrderConfirmModal 内展示（弹窗保留可重试/取消），
-    // 不再是面板顶部 order-error；文案仍是中文业务提示 + 下一步，API 原文不上屏。
-    const orderError = page.getByTestId("order-confirm-error");
-    await expect(orderError).toContainText("柜台同步中/快照不可用");
-    await expect(orderError).toContainText("请稍候刷新持仓");
-    await expect(orderError).not.toContainText("API /");
-    expect(mock.state.lastOrderBody).toMatchObject({
+    // F-10：失败只 toast（品种 + 剩余手数），弹窗已关闭，API 原文不上屏
+    await expect(page.getByText("rb2701 平仓失败，剩余 0 手")).toBeVisible({ timeout: 5000 });
+    await expect(page.getByTestId("order-confirm-modal")).toBeHidden({ timeout: 1000 });
+    await expect(page.getByText(/API \/api\/trading/)).toHaveCount(0);
+    expect(mock.state.lastCloseTaskBody).toMatchObject({
       contract: "rb2701",
       direction: "SHORT",
       offset: "CLOSE",

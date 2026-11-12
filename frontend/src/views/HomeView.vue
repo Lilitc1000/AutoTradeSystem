@@ -2,7 +2,10 @@
 /** 交易主页（P1）：资金六项 + 持仓表（行内平仓）+ 当前挂单（S-01）+ 成交动态。
  *  Wave 3：账号上下文强制、loading/empty/error 三态、来源/新鲜度统一展示。
  *  W12-A/S-01：当前挂单只消费后端 `orders?open=true`（前端不自行筛活动单）；
- *  撤单/改价改量均二次确认，失败文案走 errorText（504/502 有专门补偿提示）。 */
+ *  撤单/改价改量均二次确认，失败文案走 errorText（504/502 有专门补偿提示）。
+ *  F-10：人工平仓异步——确认后立即关闭、后台处理；持仓表只显示后端权威
+ *  合约/方向/数量/浮盈浮亏，任务信息不进 DOM。
+ */
 import { computed, h, onMounted, onUnmounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import {
@@ -25,17 +28,24 @@ import TradeDetailModal from "../components/TradeDetailModal.vue";
 import { errorText, parseError } from "../lib/errors";
 import type { StreamError } from "../api/stream";
 import { useAccountStore } from "../stores/account";
-import { useMarketStore } from "../stores/market";
 import { useTradeAccountsStore } from "../stores/tradeAccounts";
 import { useTradingStore } from "../stores/trading";
-import { placeManualOrder } from "../api/manual_order";
+import { closeTaskApi, trackCloseTask, type CloseTaskTracker } from "../api/manual_close";
 import { ordersApi } from "../api/orders";
 import { buildAmendPayload, changeClass, fmt } from "../lib/order";
+import {
+  CLOSE_TOAST_DURATION_MS,
+  closeDebounceKey,
+  closeErrorToast,
+  closeFailureText,
+  newClientRequestId,
+  withinCloseDebounce,
+} from "../lib/manual_close";
+import { POSITION_COLUMN_TITLES, positionPnlClass, positionPnlText } from "../lib/position_table";
 import { orderDirectionLabel, orderOffsetLabel, orderStatusLabel } from "../lib/status_text";
 import type { Order, Position, Trade } from "../api/types";
 
 const account = useAccountStore();
-const market = useMarketStore();
 const tradeAccounts = useTradeAccountsStore();
 const trading = useTradingStore();
 const router = useRouter();
@@ -43,13 +53,17 @@ const message = useMessage();
 
 const summary = computed(() => account.summary);
 const positions = computed(() => account.positions);
-/** 行内平仓确认：提交中按钮 loading（F-02：必须与详情页走同一确认框）。 */
-const closing = ref<string | null>(null);
-const closePending = ref<(Position & { last: number | null }) | null>(null);
-const closeSubmitting = ref(false);
-const closeError = ref<string | null>(null);
+/** 行内平仓确认框：只展示当前持仓/方向/数量；确认后立即关闭（F-10）。 */
+const closePending = ref<Position | null>(null);
+/** client_request_id 在打开确认框时生成，提交时原样携带（双击/网络重试幂等）。 */
+const closeRequestId = ref<string | null>(null);
 const tradeDetailOpen = ref(false);
 const tradeDetailId = ref<number | null>(null);
+/** 体验层去抖（<1s）+ 终态跟踪器；真正防重由后台活跃任务/在途委托拦截。 */
+const _lastCloseAt = new Map<string, number>();
+const _closeTrackers = new Set<CloseTaskTracker>();
+/** 账号/页面上下文 epoch：切账号或卸载后在途 create 返回，不得再挂 tracker/弹旧 toast。 */
+let _closeEpoch = 0;
 
 const hasAccount = computed(() => tradeAccounts.activeId !== null);
 const tradeAccount = computed(() => tradeAccounts.active);
@@ -138,33 +152,8 @@ function feedActionClass(trade: Trade): string {
   return "";
 }
 
-/** 品种元数据（乘数/保证金率）。 */
-const meta = computed(() => {
-  const map: Record<string, { multiplier: number; marginRate: number }> = {};
-  for (const item of market.instruments) {
-    map[item.symbol] = { multiplier: Number(item.multiplier) || 1, marginRate: Number(item.margin_rate) || 0.1 };
-  }
-  return map;
-});
-
-/** 持仓 enriched：现价/浮动盈亏/保证金（展示辅助，非账本权威）。 */
-const enriched = computed(() =>
-  positions.value.map((p) => {
-    const m = meta.value[p.symbol];
-    const quote = market.quotes[p.symbol];
-    const last = quote ? Number(quote.last) : null;
-    const avg = p.avg_price !== null ? Number(p.avg_price) : null;
-    const qty = Number(p.quantity) || 0;
-    const multiplier = m?.multiplier ?? 1;
-    const marginRate = m?.marginRate ?? 0.1;
-    const pnl = last !== null && avg !== null ? (last - avg) * qty * multiplier * (p.direction === "LONG" ? 1 : -1) : null;
-    const margin = last !== null ? qty * last * multiplier * marginRate : null;
-    return { ...p, last, pnl, margin };
-  }),
-);
-
 /** 点击持仓行进入对应品种详情；行内平仓按钮不触发跳转。 */
-function positionRowProps(row: (typeof enriched.value)[number]) {
+function positionRowProps(row: Position) {
   return {
     style: "cursor: pointer;",
     onClick: (event: MouseEvent) => {
@@ -175,60 +164,55 @@ function positionRowProps(row: (typeof enriched.value)[number]) {
   };
 }
 
+/** F-10 §8.2：数据列只保留合约/方向/持仓数量/浮盈浮亏 + 无状态的行内平仓。 */
 const positionColumns = [
   {
-    title: "合约",
+    title: POSITION_COLUMN_TITLES[0],
     key: "contract",
-    render: (row: (typeof enriched.value)[number]) => h(
-      "span",
-      { class: "num" },
-      row.contract,
-    ),
+    render: (row: Position) => h("span", { class: "num", "data-testid": "position-contract" }, row.contract),
   },
   {
-    title: "方向",
+    title: POSITION_COLUMN_TITLES[1],
     key: "direction",
-    render: (row: (typeof enriched.value)[number]) =>
+    render: (row: Position) =>
       h(NTag, { type: row.direction === "LONG" ? "error" : "success", size: "small", bordered: false }, () => (row.direction === "LONG" ? "多" : "空")),
   },
-  { title: "手数", key: "quantity", render: (row: (typeof enriched.value)[number]) => h("span", { class: "num" }, fmt(row.quantity, 0)) },
   {
-    title: "今/昨",
-    key: "split",
-    render: (row: (typeof enriched.value)[number]) =>
-      h("span", { class: "num text-secondary" }, `${fmt(row.today_quantity, 0)} / ${fmt(row.yesterday_quantity, 0)}`),
+    title: POSITION_COLUMN_TITLES[2],
+    key: "quantity",
+    render: (row: Position) =>
+      h("span", { class: "num", "data-testid": "position-quantity" }, fmt(row.quantity, 0)),
   },
-  { title: "均价", key: "avg_price", render: (row: (typeof enriched.value)[number]) => h("span", { class: "num" }, fmt(row.avg_price)) },
-  { title: "最新价", key: "last", render: (row: (typeof enriched.value)[number]) => h("span", { class: "num" }, fmt(row.last)) },
   {
-    title: "浮动盈亏",
-    key: "pnl",
-    render: (row: (typeof enriched.value)[number]) =>
-      h("span", { class: `num ${row.pnl === null ? "" : row.pnl > 0 ? "text-up" : row.pnl < 0 ? "text-down" : ""}` }, fmt(row.pnl)),
+    title: POSITION_COLUMN_TITLES[3],
+    key: "float_pnl",
+    render: (row: Position) =>
+      h(
+        "span",
+        { class: `num ${positionPnlClass(row)}`, "data-testid": "position-pnl" },
+        positionPnlText(row),
+      ),
   },
-  { title: "保证金", key: "margin", render: (row: (typeof enriched.value)[number]) => h("span", { class: "num text-secondary" }, fmt(row.margin)) },
   {
-    title: "操作",
+    title: POSITION_COLUMN_TITLES[4],
     key: "actions",
-    render: (row: (typeof enriched.value)[number]) =>
+    render: (row: Position) =>
       h(
         NButton,
         {
           size: "tiny",
           tertiary: true,
-          loading: closing.value === row.contract,
-          onClick: () => void _closePosition(row),
+          onClick: () => _closePosition(row),
         },
         () => "平仓",
       ),
   },
 ];
 
-/** F-02：行内平仓必须先走与详情页相同的确认框（不再单击直接报单）。 */
-function _closePosition(row: Position & { last: number | null }) {
-  if (closing.value !== null || closeSubmitting.value) return;
+/** F-02/F-10：行内平仓先走与详情页相同的确认框；确认后立即关闭、后台提交。 */
+function _closePosition(row: Position) {
   closePending.value = row;
-  closeError.value = null;
+  closeRequestId.value = newClientRequestId();
 }
 
 const closeTitle = computed(() =>
@@ -247,41 +231,65 @@ const closeSummary = computed(() => {
 });
 
 function _cancelClose() {
-  if (closeSubmitting.value) return;
   closePending.value = null;
-  closeError.value = null;
+  closeRequestId.value = null;
 }
 
-async function _confirmClose() {
+/** 确认即关闭（不 await HTTP）：后续创建请求在后台完成，失败只用 toast。 */
+function _confirmClose() {
   const row = closePending.value;
-  if (row === null || closeSubmitting.value) return;
-  closeSubmitting.value = true;
-  closing.value = row.contract;
-  closeError.value = null;
+  if (row === null) return;
+  const requestId = closeRequestId.value;
+  closePending.value = null;
+  closeRequestId.value = null;
+  void _submitClose(row, requestId);
+}
+
+async function _submitClose(row: Position, requestId: string | null) {
+  const epoch = _closeEpoch;
+  const direction = row.direction === "LONG" ? "SHORT" : "LONG";
+  const key = closeDebounceKey(row.contract, direction);
+  const now = Date.now();
+  if (withinCloseDebounce(_lastCloseAt.get(key), now)) return;
+  _lastCloseAt.set(key, now);
   try {
-    // 平多 → direction=SHORT（direction 是报单方向，不是持仓方向）；
-    // 可平量/今昨仓由后端柜台快照裁决，失败文案由 errorText 给下一步。
-    await placeManualOrder({
+    // 平多 → direction=SHORT（direction 是报单方向，不是持仓方向）
+    const accepted = await closeTaskApi.create({
       contract: row.contract,
-      direction: row.direction === "LONG" ? "SHORT" : "LONG",
+      direction,
       offset: "CLOSE",
       quantity: Math.trunc(Number(row.quantity)),
       price_type: "MARKET",
+      // 兜底仅覆盖非正常路径（正常都由确认框携带）；不改变“打开时生成”的语义。
+      client_request_id: requestId ?? newClientRequestId(),
     });
-    message.success(`已提交平仓：${row.contract}`);
-    closePending.value = null;
-    await account.refresh();
+    // 切账号/卸载后返回的旧 create：不再跟踪，也不刷新新上下文。
+    if (epoch !== _closeEpoch) return;
+    const tracker = trackCloseTask(accepted, (contract, remaining) => {
+      if (epoch !== _closeEpoch) return;
+      message.error(closeFailureText(contract, remaining), { duration: CLOSE_TOAST_DURATION_MS });
+    });
+    _closeTrackers.add(tracker);
+    account.refreshAfterClose();
   } catch (e) {
-    // 失败保留确认框与真实状态（V20），错误显示在弹窗内
-    closeError.value = errorText(e);
-  } finally {
-    closeSubmitting.value = false;
-    closing.value = null;
+    // 旧账号上下文的失败不再打扰新账号。
+    if (epoch !== _closeEpoch) return;
+    const toast = closeErrorToast(e, row.contract);
+    if (toast.type === "warning") {
+      message.warning(toast.text, { duration: CLOSE_TOAST_DURATION_MS });
+    } else {
+      message.error(toast.text, { duration: CLOSE_TOAST_DURATION_MS });
+    }
   }
 }
 
-function _symbols() {
-  return [...new Set(positions.value.map((p) => p.symbol))];
+function _stopCloseTrackers() {
+  // 先作废旧上下文，避免在途 create 返回后又把 tracker 加回 Set。
+  _closeEpoch += 1;
+  for (const tracker of _closeTrackers) tracker.stop();
+  _closeTrackers.clear();
+  _lastCloseAt.clear();
+  closeRequestId.value = null;
 }
 
 /** 时间按项目惯例（MM-DD HH:mm）显示，与保护单/回测列表一致。 */
@@ -492,9 +500,9 @@ function onAccountChanged() {
   amending.value = false;
   confirmState.value = null;
   closeAmend();
-  // 行内平仓确认与成交详情都属于旧账号上下文，切换时关闭
+  // 行内平仓确认/终态跟踪与成交详情都属于旧账号上下文，切换时关闭
   closePending.value = null;
-  closeError.value = null;
+  _stopCloseTrackers();
   tradeDetailOpen.value = false;
   tradeDetailId.value = null;
   void refreshData();
@@ -502,7 +510,6 @@ function onAccountChanged() {
 
 async function refreshData() {
   await account.refresh();
-  for (const symbol of _symbols()) void market.refreshQuote(symbol);
 }
 
 async function retry() {
@@ -512,16 +519,16 @@ async function retry() {
 
 onMounted(async () => {
   await tradeAccounts.load();
-  await Promise.all([account.refresh(), market.loadInstruments()]);
+  await account.refresh();
   account.startStream();
   // W12-A/B-012：策略信号按 owner 作用域订阅（store 内幂等，重复挂载不会重复订阅）。
   trading.startStream();
-  for (const symbol of _symbols()) void market.refreshQuote(symbol);
   window.addEventListener("trade-account-changed", onAccountChanged);
 });
 onUnmounted(() => {
-  // 页面卸载：旧撤单轮询作废，避免离开页面后继续打接口。
+  // 页面卸载：旧撤单轮询/平仓终态跟踪作废，避免离开页面后继续打接口。
   _pollToken += 1;
+  _stopCloseTrackers();
   account.stopStream();
   trading.stopStream();
   window.removeEventListener("trade-account-changed", onAccountChanged);
@@ -656,19 +663,19 @@ onUnmounted(() => {
           <n-spin :show="account.loading">
             <n-empty v-if="!hasAccount" description="未激活交易账号" data-testid="positions-empty" />
             <n-empty
-              v-else-if="dataFailed && enriched.length === 0"
+              v-else-if="dataFailed && positions.length === 0"
               description="持仓数据加载失败，请重试"
               data-testid="positions-error-empty"
             />
             <n-empty
-              v-else-if="account.status === 'ready' && enriched.length === 0"
+              v-else-if="account.status === 'ready' && positions.length === 0"
               description="暂无持仓"
               data-testid="positions-empty"
             />
             <n-data-table
               v-else
               :columns="positionColumns"
-              :data="enriched"
+              :data="positions"
               :row-props="positionRowProps"
               :bordered="false"
               size="small"
@@ -823,18 +830,15 @@ onUnmounted(() => {
       </n-space>
     </n-modal>
 
-    <!-- F-02：总览行内平仓与详情页共用同一确认框（teleport + 居中） -->
+    <!-- F-02/F-10：总览行内平仓与详情页共用同一确认框；确认后立即关闭，后台处理 -->
     <OrderConfirmModal
       :show="closePending !== null"
       :title="closeTitle"
       :summary="closeSummary"
-      :submitting="closeSubmitting"
-      :error="closeError"
       destructive
       positive-text="确认平仓"
       @confirm="_confirmClose"
       @cancel="_cancelClose"
-      @dismiss-error="closeError = null"
     />
 
     <!-- S-07：成交动态点击打开详情（与 K 线买卖点同一组件） -->

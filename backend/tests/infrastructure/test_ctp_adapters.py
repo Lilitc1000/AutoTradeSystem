@@ -1217,7 +1217,10 @@ class TestCtpTradeGateway:
 
 
 class TestCtpAccount:
-    async def test_balance_and_positions_via_gateway(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_account_balance_requires_balance_not_available(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """P2-08：Balance 缺失时不得回落 Available；权益查询 fail-closed。"""
         _install_fake_mp(monkeypatch)
         # worker 收到查询指令后把响应写独立查询队列（W1-07）
         _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
@@ -1232,7 +1235,10 @@ class TestCtpAccount:
         gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
         await gw.start()
         account = A.CtpAccount(gw)
-        assert Decimal(account.balance()) == Decimal("123456.78")
+        with pytest.raises(RuntimeError, match="Balance"):
+            account.balance()
+        # 原始资金快照保留 Availability，但绝不冒充 Balance
+        assert "Balance" not in gw.account_snapshot()
         assert account.positions() == []
         await gw.stop()
 
@@ -1269,6 +1275,7 @@ class TestQueryChannelIsolation:
                         "Position": "3",
                         "TodayPosition": "3",
                         "YdPosition": "0",
+                        "PositionProfit": "-120.5",
                     },
                 },
                 {"type": A.POSITION_DONE},
@@ -1286,6 +1293,8 @@ class TestQueryChannelIsolation:
         for _ in range(20):
             rows = await asyncio.to_thread(gw.position_snapshot)
             assert [row["Position"] for row in rows] == ["3"]
+            # F10 §7.5：adapter 原样透传柜台逐持仓浮盈，供 API 标 BROKER。
+            assert rows[0]["PositionProfit"] == "-120.5"
         await gw.stop()
 
     async def test_query_timeout_is_not_empty_snapshot(

@@ -83,7 +83,7 @@ async def trading_db():
 class TestTradingRouter:
     async def test_list_positions(self, trading_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         async def _no_broker(*_args):
-            return [], None, False, False
+            return [], None, False, False, None
 
         monkeypatch.setattr(trading_module, "database", trading_db)
         monkeypatch.setattr(trading_module, "_broker_position_snapshot", _no_broker)
@@ -94,6 +94,9 @@ class TestTradingRouter:
         assert pos["quantity"] == "3"  # Decimal → str 保精度
         assert pos["direction"] == "LONG"
         assert pos["today_quantity"] == "3"  # P1 今夕拆分（成交落在今桶）
+        # F10 §7.5：本地投影不是柜台快照，浮盈不得伪造 → 显式 null。
+        assert pos["float_pnl"] is None
+        assert pos["float_pnl_source"] is None
         assert result["source"] == "LOCAL"
 
     async def test_list_positions_prefers_broker_snapshot(
@@ -105,10 +108,12 @@ class TestTradingRouter:
                     "id": 0, "account_id": 1, "instance_id": "broker",
                     "contract": "IF2612", "symbol": "IF", "direction": "LONG",
                     "quantity": "1", "today_quantity": "1", "yesterday_quantity": "0",
-                    "avg_price": "3980", "updated_at": "2026-11-03T17:00:00+08:00",
+                    "avg_price": "3980", "float_pnl": "-2400.5",
+                    "float_pnl_source": "BROKER",
+                    "updated_at": "2026-11-03T17:00:00+08:00",
                     "source": "BROKER",
                 }],
-                "2026-11-03T17:00:00+08:00", True, True,
+                "2026-11-03T17:00:00+08:00", True, True, None,
             )
 
         monkeypatch.setattr(trading_module, "database", trading_db)
@@ -116,6 +121,9 @@ class TestTradingRouter:
         result = await trading_module.list_positions(_admin(), account_id=1)
         assert result["source"] == "BROKER"
         assert result["positions"][0]["contract"] == "IF2612"
+        # F10 §7.5：API 原样输出后端权威浮盈来源。
+        assert result["positions"][0]["float_pnl"] == "-2400.5"
+        assert result["positions"][0]["float_pnl_source"] == "BROKER"
         assert result["broker_ok"] is True
         assert result["account_id"] == 1
 
@@ -330,7 +338,7 @@ class TestAccountIsolation:
         monkeypatch.setattr(account_service_module, "database", trading_db)
 
         async def _no_broker(*_args):
-            return [], None, False, False
+            return [], None, False, False, None
 
         def _user(user_id: int) -> models.WebUser:
             return models.WebUser(
@@ -484,6 +492,43 @@ class TestAccountSummaryAggregation:
         assert result["daily_pnl_available"] is True
         assert result["aggregate"] is False
 
+    async def test_balance_missing_does_not_fall_back_to_available(
+        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """P2-08：Balance 缺失时保留本地权益并显式标注，不用 Available 冒充。"""
+        await self._seed(trading_db)
+        monkeypatch.setattr(trading_module, "database", trading_db)
+
+        async def _broker_no_balance(_account_id: int):
+            return ({"Available": "900000", "CurrMargin": "10000"}, "2026-11-04T10:00:00+08:00")
+
+        monkeypatch.setattr(
+            trading_module, "_broker_account_snapshot", _broker_no_balance
+        )
+        result = await trading_module.account_summary(_admin(), account_id=501)
+        assert result["equity"] == "120000"  # 本地日切聚合，不是 Available
+        assert result["equity_source"] == "LOCAL"
+        assert result["source"] == "BROKER"
+        assert result["estimated"] is False  # 有可用本地日切，不是盲目估算
+
+    async def test_balance_present_marks_broker_equity_source(
+        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await self._seed(trading_db)
+        monkeypatch.setattr(trading_module, "database", trading_db)
+
+        async def _broker_balance(_account_id: int):
+            return (
+                {"Balance": "130000", "Available": "900000", "CurrMargin": "10000"},
+                "2026-11-04T10:00:00+08:00",
+            )
+
+        monkeypatch.setattr(trading_module, "_broker_account_snapshot", _broker_balance)
+        result = await trading_module.account_summary(_admin(), account_id=501)
+        assert result["equity"] == "130000"
+        assert result["equity_source"] == "BROKER"
+        assert result["available"] == "900000"
+
 
 class TestTradeAccountAttribution:
     """P1-2：订单 A + 成交 B 的不一致历史行不得同时出现在 A/B。"""
@@ -540,7 +585,7 @@ class TestTradeAccountAttribution:
         monkeypatch.setattr(trading_module, "database", trading_db)
 
         async def _no_broker(*_args):
-            return [], None, False, False
+            return [], None, False, False, None
 
         async def _no_broker_account(_account_id: int):
             return None, None
@@ -924,3 +969,253 @@ class TestTradeDetail:
         detail = await trading_module.get_trade_detail(ids["other"], _admin())
         assert detail["account_id"] == 312
         assert detail["order_id"] == "d-other"
+
+
+class TestBrokerSnapshotCorruption:
+    """F-08：快照 JSON 损坏不得伪装成 BROKER 空持仓。"""
+
+    async def test_corrupt_snapshot_is_explicitly_unavailable(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class _FakeRedis:
+            async def get(self, key: str) -> str | None:  # noqa: ARG002
+                return "{not-json"
+
+            async def aclose(self) -> None:
+                return None
+
+        import redis.asyncio as redis_async
+
+        monkeypatch.setattr(redis_async, "from_url", lambda *_a, **_k: _FakeRedis())
+        positions, checked_at, ok, available, error = (
+            await trading_module._broker_position_snapshot([1])
+        )
+        assert positions == []
+        assert checked_at is None
+        assert ok is False
+        assert available is False
+        assert error == "corrupt_snapshot"
+
+    async def test_list_positions_falls_back_with_explicit_error(
+        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def _corrupt(*_args):
+            return [], None, False, False, "corrupt_snapshot"
+
+        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_module, "_broker_position_snapshot", _corrupt)
+        result = await trading_module.list_positions(_admin())
+        assert result["source"] == "LOCAL"
+        assert result["broker_available"] is False
+        assert result["broker_ok"] is False
+        assert result["broker_error"] == "corrupt_snapshot"
+        # 展示本地投影，绝不返回 BROKER 空持仓
+        assert result["positions"] == result["local_positions"]
+        assert result["positions"]
+
+
+class TestPositionFloatPnl:
+    """F10 §7.5：浮盈浮亏后端权威（柜台 PositionProfit 优先，缺失 DERIVED/null）。"""
+
+    @staticmethod
+    def _install_redis(
+        monkeypatch: pytest.MonkeyPatch, *, payload: str, quote: str | None = None
+    ) -> None:
+        class _FakeRedis:
+            def __init__(self, data: dict[str, str]) -> None:
+                self.data = data
+
+            async def get(self, key: str) -> str | None:
+                return self.data.get(key)
+
+            async def aclose(self) -> None:
+                return None
+
+        prefix = settings.redis_key_prefix
+        data = {f"{prefix}:trade:broker_positions:1": payload}
+        if quote is not None:
+            data[f"{prefix}:md:last:rb"] = quote
+        fake = _FakeRedis(data)
+        import redis.asyncio as redis_async
+
+        monkeypatch.setattr(redis_async, "from_url", lambda *_a, **_k: fake)
+
+    @staticmethod
+    def _payload(*rows: dict[str, str]) -> str:
+        return json.dumps(
+            {
+                "account_id": 1,
+                "checked_at": "2026-11-12T10:00:00+08:00",
+                "ok": True,
+                "positions": list(rows),
+                "account": {},
+            },
+            ensure_ascii=False,
+        )
+
+    @staticmethod
+    def _quote(*, last: str = "3600", contract: str = "SHFE.rb2701") -> str:
+        return json.dumps(
+            {
+                "symbol": "rb",
+                "contract": contract,
+                "ts": datetime.now().isoformat(),
+                "last": last,
+            },
+            ensure_ascii=False,
+        )
+
+    async def test_broker_position_profit_wins_over_derived(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """柜台字段存在即原样输出，即使行情可得也不重算。"""
+        self._install_redis(
+            monkeypatch,
+            payload=self._payload(
+                {
+                    "InstrumentID": "rb2701",
+                    "PosiDirection": "2",
+                    "Position": "2",
+                    "PositionCost": "70000",
+                    "PositionProfit": "-120.5",
+                }
+            ),
+            quote=self._quote(last="9999"),
+        )
+        positions = (await trading_module._broker_position_snapshot([1]))[0]
+        assert positions[0]["float_pnl"] == "-120.5"
+        assert positions[0]["float_pnl_source"] == "BROKER"
+
+    async def test_broker_zero_profit_is_not_treated_as_missing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """柜台真实 0 是合法值，不得当作缺失去 DERIVED。"""
+        self._install_redis(
+            monkeypatch,
+            payload=self._payload(
+                {
+                    "InstrumentID": "rb2701",
+                    "PosiDirection": "2",
+                    "Position": "1",
+                    "PositionCost": "35000",
+                    "PositionProfit": "0",
+                }
+            ),
+            quote=self._quote(last="3600"),
+        )
+        positions = (await trading_module._broker_position_snapshot([1]))[0]
+        assert positions[0]["float_pnl"] == "0"
+        assert positions[0]["float_pnl_source"] == "BROKER"
+
+    async def test_missing_broker_profit_derives_long_from_avg_and_quote(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """缺失时用快照均价 + 后端 md:last：((3600-3500)*2*10)=2000。"""
+        self._install_redis(
+            monkeypatch,
+            payload=self._payload(
+                {
+                    "InstrumentID": "rb2701",
+                    "PosiDirection": "2",
+                    "Position": "2",
+                    "PositionCost": "70000",
+                }
+            ),
+            quote=self._quote(),
+        )
+        positions = (await trading_module._broker_position_snapshot([1]))[0]
+        assert positions[0]["avg_price"] == "3500"
+        assert positions[0]["float_pnl"] == "2000"
+        assert positions[0]["float_pnl_source"] == "DERIVED"
+
+    async def test_missing_broker_profit_derives_short_sign(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """空头方向取反：((3600-3500)*2*10)*-1=-2000。"""
+        self._install_redis(
+            monkeypatch,
+            payload=self._payload(
+                {
+                    "InstrumentID": "rb2701",
+                    "PosiDirection": "3",
+                    "Position": "2",
+                    "PositionCost": "70000",
+                }
+            ),
+            quote=self._quote(),
+        )
+        positions = (await trading_module._broker_position_snapshot([1]))[0]
+        assert positions[0]["float_pnl"] == "-2000"
+        assert positions[0]["float_pnl_source"] == "DERIVED"
+
+    async def test_missing_quote_returns_null_not_zero(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """无后端行情 → null/null，前端显示 --；绝不伪造 0。"""
+        self._install_redis(
+            monkeypatch,
+            payload=self._payload(
+                {
+                    "InstrumentID": "rb2701",
+                    "PosiDirection": "2",
+                    "Position": "2",
+                    "PositionCost": "70000",
+                }
+            ),
+        )
+        positions = (await trading_module._broker_position_snapshot([1]))[0]
+        assert positions[0]["float_pnl"] is None
+        assert positions[0]["float_pnl_source"] is None
+
+    async def test_stale_or_mismatched_quote_is_unavailable(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """行情过期/合约不一致均不可用于 DERIVED（INV-R10-16 同口径）。"""
+        payload = self._payload(
+            {
+                "InstrumentID": "rb2701",
+                "PosiDirection": "2",
+                "Position": "2",
+                "PositionCost": "70000",
+            }
+        )
+        stale = json.dumps(
+            {
+                "symbol": "rb",
+                "contract": "SHFE.rb2701",
+                "ts": (datetime.now() - timedelta(seconds=300)).isoformat(),
+                "last": "3600",
+            },
+            ensure_ascii=False,
+        )
+        self._install_redis(monkeypatch, payload=payload, quote=stale)
+        positions = (await trading_module._broker_position_snapshot([1]))[0]
+        assert positions[0]["float_pnl"] is None
+        assert positions[0]["float_pnl_source"] is None
+
+        self._install_redis(
+            monkeypatch, payload=payload, quote=self._quote(contract="SHFE.rb2705")
+        )
+        positions = (await trading_module._broker_position_snapshot([1]))[0]
+        assert positions[0]["float_pnl"] is None
+        assert positions[0]["float_pnl_source"] is None
+
+    async def test_invalid_broker_profit_falls_back_to_null(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """柜台字段非法且无行情 → null/null，不抛错、不按 0 处理。"""
+        self._install_redis(
+            monkeypatch,
+            payload=self._payload(
+                {
+                    "InstrumentID": "rb2701",
+                    "PosiDirection": "2",
+                    "Position": "2",
+                    "PositionCost": "70000",
+                    "PositionProfit": "not-a-number",
+                }
+            ),
+        )
+        positions = (await trading_module._broker_position_snapshot([1]))[0]
+        assert positions[0]["float_pnl"] is None
+        assert positions[0]["float_pnl_source"] is None

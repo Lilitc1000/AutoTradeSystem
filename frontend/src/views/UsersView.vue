@@ -225,7 +225,7 @@ onMounted(refresh);
       <n-button size="tiny" tertiary data-testid="users-error-retry" @click="refresh">重试</n-button>
     </n-alert>
 
-    <n-card title="用户管理" style="margin-bottom: 16px">
+    <n-card title="账号列表" style="margin-bottom: 16px">
       <template #header-extra>
         <n-button type="primary" size="small" data-testid="user-create" @click="openCreate">新建用户</n-button>
       </template>
@@ -281,7 +281,6 @@ onMounted(refresh);
                 <n-button
                   size="tiny"
                   type="error"
-                  tertiary
                   data-testid="user-delete"
                   :disabled="user.role === 'admin' && adminCount <= 1"
                   @click="remove(user)"

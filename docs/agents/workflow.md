@@ -60,6 +60,9 @@
 - 每批最多 2 轮修复；第 2 轮后只修 P0 阻塞，其余记录并汇报。
 - P0 跳过必须用户书面同意；外部依赖不可得记 BLOCKED/EXEMPT，不判代码失败。
 - 批次门禁：reviewer 通过（高风险）+ test 通过 + ui 签收（涉及 UI 的批次）+ 无 P0 回归 + 证据落盘。
+- UI 影响默认按变更面判定：改动 `frontend/src/views`、`components`、样式、用户可见文案/交互
+  即为 `REQUIRED`；只有 ui 书面判定“无视觉/交互变化”才可 `SKIP`。frontend reviewer 与 E2E
+  不能替代 ui 签收；缺 ui 证据时批次状态只能是 `PARTIAL`，不能 DONE。
 - 范围失控熔断：同一目标第 3 轮仍未收敛、改动文件数/耗时明显翻倍 → 停实现，回 architect
   重划批次；不要在失控状态继续硬改。
 

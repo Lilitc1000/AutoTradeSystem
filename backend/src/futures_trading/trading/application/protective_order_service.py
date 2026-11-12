@@ -994,8 +994,12 @@ async def list_stuck_protective_orders(account_id: int | None = None) -> list[Pr
         )
 
 
-async def claim_triggered(protective_id: int) -> bool:
-    """原子抢占 ARMED→TRIGGERED；返回是否由当前 worker 抢到。"""
+async def claim_triggered(protective_id: int, *, actor: str = "trade_gateway") -> bool:
+    """原子抢占 ARMED→TRIGGERED；返回是否由当前 worker 抢到。
+
+    F-07：自动状态变更必须落 audit_log（触发 + OCO 兄弟撤销），
+    与状态写入同一事务，审计失败则整体回滚。
+    """
     async with database.session() as session:
         row = await _get(session, protective_id, 0, True)
         if row.status != "ARMED":
@@ -1003,6 +1007,7 @@ async def claim_triggered(protective_id: int) -> bool:
         row.status = "TRIGGERED"
         row.triggered_at = datetime.now(UTC)
         row.updated_at = datetime.now(UTC)
+        cancelled_siblings: list[str] = []
         if row.oco_group:
             siblings = (
                 await session.execute(
@@ -1016,17 +1021,50 @@ async def claim_triggered(protective_id: int) -> bool:
             for sibling in siblings:
                 sibling.status = "CANCELLED"
                 sibling.updated_at = datetime.now(UTC)
+                cancelled_siblings.append(sibling.protective_id)
+                session.add(
+                    AuditLog(
+                        action="protective.oco.cancel",
+                        actor=actor,
+                        detail={
+                            "protective_id": sibling.protective_id,
+                            "account_id": sibling.account_id,
+                            "oco_group": row.oco_group,
+                            "triggered_protective_id": row.protective_id,
+                            "before_status": "ARMED",
+                            "after_status": "CANCELLED",
+                        },
+                    )
+                )
+        session.add(
+            AuditLog(
+                action="protective.trigger",
+                actor=actor,
+                detail={
+                    "protective_id": row.protective_id,
+                    "account_id": row.account_id,
+                    "oco_group": row.oco_group,
+                    "before_status": "ARMED",
+                    "after_status": "TRIGGERED",
+                    "oco_cancelled": cancelled_siblings,
+                },
+            )
+        )
         await session.flush()
         return True
 
 
 async def rearm_protective(
-    protective_id: int, *, quantity: Decimal, error: str | None = None
+    protective_id: int,
+    *,
+    quantity: Decimal,
+    error: str | None = None,
+    actor: str = "trade_gateway",
 ) -> None:
     """部分成交后把剩余量重新武装（保留剩余仓位保护）。
 
     只在保护单仍处于触发执行链路（TRIGGERED/EXECUTING）时生效；若已被
-    其它 worker 置为终态则不覆盖。数量必须为正（调用方保证）。
+    其它 worker 置为终态则不覆盖。F-07：实际 rearm 写 audit_log。
     """
     if quantity <= 0:
         return
@@ -1034,24 +1072,62 @@ async def rearm_protective(
         row = await _get(session, protective_id, 0, True)
         if row.status not in {"TRIGGERED", "EXECUTING"}:
             return
+        before = row.status
         row.status = "ARMED"
         row.quantity = quantity
         row.error = error
         row.updated_at = datetime.now(UTC)
+        session.add(
+            AuditLog(
+                action="protective.rearm",
+                actor=actor,
+                detail={
+                    "protective_id": row.protective_id,
+                    "account_id": row.account_id,
+                    "before_status": before,
+                    "after_status": "ARMED",
+                    "quantity": str(quantity),
+                    "error": error,
+                },
+            )
+        )
         await session.flush()
 
 
 async def mark_triggered_result(
-    protective_id: int, *, status: str, order_id: str | None = None, error: str | None = None
+    protective_id: int,
+    *,
+    status: str,
+    order_id: str | None = None,
+    error: str | None = None,
+    actor: str = "trade_gateway",
 ) -> None:
     if status not in {"EXECUTING", "FILLED", "REJECTED", "CANCELLED"}:
         raise ValidationError(f"非法保护单结果状态：{status}")
     async with database.session() as session:
         row = await _get(session, protective_id, 0, True)
+        before = row.status
         row.status = status
         row.executed_order_id = order_id or row.executed_order_id
         row.error = error
         row.updated_at = datetime.now(UTC)
+        # F-07：FILLED/REJECTED/EXECUTING 等自动结果变更写审计；重复写同状态
+        # 不重复审计（幂等）。
+        if before != status:
+            session.add(
+                AuditLog(
+                    action="protective.result",
+                    actor=actor,
+                    detail={
+                        "protective_id": row.protective_id,
+                        "account_id": row.account_id,
+                        "before_status": before,
+                        "after_status": status,
+                        "executed_order_id": row.executed_order_id,
+                        "error": error,
+                    },
+                )
+            )
         await session.flush()
 
 

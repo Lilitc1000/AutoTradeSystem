@@ -128,7 +128,8 @@ async def ensure_instance_start(
     """启动绑定账号后的实盘实例配额（B-016 / D-16-8）。
 
     语义从“LIVE 实例创建数”改为“绑定 LIVE 账号的活动实例数”：只有
-    ``environment=LIVE`` 才校验；SIM 不占用实盘配额。管理员在调用方直接绕过。
+    ``environment=LIVE`` 才校验；SIM 不占用实盘配额。F-102=A：调用方不得
+    因管理员身份跳过本校验（admin 的配额仍由 ``user_quotas`` 显式配置）。
     """
     env = str(environment or "").strip().upper()
     if env not in {"SIM", "LIVE"}:

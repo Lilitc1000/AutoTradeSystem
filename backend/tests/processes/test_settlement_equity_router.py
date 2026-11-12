@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import select
 
 from futures_trading.trading.application import equity_curve as equity_module
 from futures_trading.trading.application import settlement as settlement_module
@@ -27,6 +28,7 @@ CTP_TEXT = """日期 Date：20261103
 """
 
 CSV_TEXT = "合约,方向,持仓量,均价,日期\nrb2701,LONG,2,3044,2026-11-03\n"
+CSV_WITH_EQUITY = "合约,方向,持仓量,权益,日期\nrb2701,多,2,1000000.00,2026-11-03\n"
 
 
 def _admin() -> SimpleNamespace:
@@ -97,6 +99,35 @@ class TestImportAuto:
         assert result["format"] == "csv"
         assert result["imported"] == 1
         assert result["results"][0]["source"] == "broker"
+
+    async def test_csv_equity_is_imported(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """F-31：CSV 权益列必须传入 import，而不是固定为缺失。"""
+        await _seed_accounts(db)
+        _wire(monkeypatch, db)
+        auto = await trading_module.import_settlement_auto_api(
+            trading_module.SettlementAutoIn(text=CSV_WITH_EQUITY, account_id=92001),
+            _admin(),
+        )
+        assert auto["results"][0]["equity"] == "1000000.00"
+
+        direct = await trading_module.import_settlement_csv(
+            trading_module.SettlementCsvIn(text=CSV_WITH_EQUITY, account_id=92001),
+            _admin(),
+        )
+        assert direct["results"][0]["equity"] == "1000000.00"
+
+        async with db.session() as session:
+            rows = (
+                await session.execute(
+                    select(models.Settlement).where(
+                        models.Settlement.account_id == 92001
+                    )
+                )
+            ).scalars().all()
+        # 同 (account_id, date, source) 幂等覆盖：自动/直接导入都写同一行。
+        assert [row.diff_summary["equity"] for row in rows] == ["1000000.00"]
 
     async def test_unrecognized_and_empty_payload(
         self, db: Database, monkeypatch: pytest.MonkeyPatch

@@ -42,6 +42,8 @@ export const useAccountStore = defineStore("account", () => {
   let _reqSeq = 0;
   let _unsub: (() => void) | null = null;
   let _poll: ReturnType<typeof setInterval> | null = null;
+  /** 成交/提交后的补刷新定时器（F-10）：柜台快照可能滞后，静默补拉 1–2 次。 */
+  let _burstTimers = new Set<ReturnType<typeof setTimeout>>();
   let _streaming = false;
   /** 当前 SSE 订阅所属账号；用于丢弃切换前的 in-flight 帧。 */
   let _streamAccountId: number | null = null;
@@ -64,12 +66,35 @@ export const useAccountStore = defineStore("account", () => {
   /** 切换账号/退出登录：立即清空 + 作废在途请求（epoch 防护）。 */
   function reset() {
     _reqSeq += 1;
+    _clearBurstTimers();
     accountId.value = null;
     _clearData();
     loading.value = false;
     error.value = null;
     streamError.value = null;
     status.value = "idle";
+  }
+
+  function _clearBurstTimers() {
+    for (const timer of _burstTimers) clearTimeout(timer);
+    _burstTimers = new Set();
+  }
+
+  /** 静默补刷新：柜台快照在成交后可能晚于 SSE 事件，按延迟补拉（幂等）。 */
+  function _scheduleBurst(delays: number[]) {
+    for (const delay of delays) {
+      const timer = setTimeout(() => {
+        _burstTimers.delete(timer);
+        void refresh({ silent: true });
+      }, delay);
+      _burstTimers.add(timer);
+    }
+  }
+
+  /** 人工平仓提交后：立即 + 1s/2s 静默刷新，确保成交后持仓数量及时回落。 */
+  function refreshAfterClose() {
+    void refresh({ silent: true });
+    _scheduleBurst([1000, 2000]);
   }
 
   /** 拉取交易快照。
@@ -168,7 +193,9 @@ export const useAccountStore = defineStore("account", () => {
         // 账号已切换/旧作用域残留帧：丢弃，不能触发新账号刷新
         if (_streamAccountId !== activeId) return;
         if (msg.channel !== fillChannel && msg.channel !== statusChannel) return;
+        // F-10 §8.3：成交事件到达后补 300ms/1.5s 静默刷新，覆盖柜台快照滞后。
         void refresh({ silent: true });
+        _scheduleBurst([300, 1500]);
       },
       // 旧连接的迟到错误不得覆盖新账号的连接状态
       onError: (err) => {
@@ -205,6 +232,7 @@ export const useAccountStore = defineStore("account", () => {
     streamError.value = null;
     _unsub?.();
     _unsub = null;
+    _clearBurstTimers();
     if (_poll !== null) {
       clearInterval(_poll);
       _poll = null;
@@ -242,6 +270,7 @@ export const useAccountStore = defineStore("account", () => {
     status,
     accountId,
     refresh,
+    refreshAfterClose,
     reset,
     startStream,
     stopStream,

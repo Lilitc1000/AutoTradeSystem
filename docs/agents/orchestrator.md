@@ -28,6 +28,9 @@
 ## 任务列表纪律（强制）
 
 - **每个用户请求/批次开始先写/刷新任务列表**；不能只在脑内或上下文里记。
+- **涉及用户可见界面的批次**：任务列表必须新建独立 `ui` 签收项；没有这一行视为计划不完整。
+  涉及 `frontend/src/views`、`components`、样式、用户可见文案/交互时，UI 影响默认
+  `REQUIRED`；只有 ui 明确书面判断“无视觉/交互变化”才可记 `SKIP` 并写理由。
 - **派发前**把当前任务标 `in_progress`；**子 agent 回报后**立即更新 `completed`/`pending`，
   再决定下一步。
 - **每次向用户汇报前**核对三处一致：任务列表、`docs/features/baseline-findings.md` active 表、
@@ -77,6 +80,7 @@
 8. 输出格式（精简，不复述背景）
 9. commit/push 授权（默认无）
 10. 是否触发 product gate：需求语义、用户可见行为、优先级、验收标准变化 → 先派 product；实现缺陷/技术基建不走 product
+11. **UI 影响判定**：`REQUIRED` / `SKIP`；`REQUIRED` 必须写明本轮需要 ui 签收，且批次结束前附证据路径；不得只写“测试通过”代替
 
 ## 评审环节规则（防无限 review）
 
@@ -109,7 +113,12 @@
 - 只改本批范围；P1/P2 记录，不带入下一批。
 - 每批最多 2 轮修复；第 2 轮后只修 P0 阻塞，其余记录并汇报。
 - P0 跳过必须用户书面同意；外部依赖不可得记 BLOCKED/EXEMPT，不判代码失败。
-- 批次门禁：reviewer 通过（高风险）+ test 通过 + 无 P0 回归 + 证据落盘。
+- 批次门禁：reviewer 通过（高风险）+ test 通过 + **ui 签收（UI 影响为 REQUIRED 时）** +
+  无 P0 回归 + 证据落盘。
+- **DONE 的硬定义**：代码/测试/评审证据之外，UI 批次必须有 ui 的签收结论与证据路径；
+  frontend reviewer、vue-tsc、E2E 都不能替代 ui 签收。缺 ui 签收时批次只能记 `PARTIAL`。
+- **UI 漏项恢复**：发现 UI 签收遗漏，立即把批次从 PASS/DONE 回退为 `PARTIAL`，补 ui 验收；
+  ui 提出的 P1 修复后只复验 delta，不重开全站。不得用“再补一条提醒”代替状态回退。
 - 验收阶段：先读基线（baseline-id/commit/active 项）与冻结窗口；变更按实现缺陷/标准缺陷/
   需求变更/UX 摩擦分类派发；非 P0 不带入当前验收。
 - 验收结束：派 product 按 `workflow.md §6.4` 做知识提炼，过程文档删除，git 保留。

@@ -33,6 +33,13 @@ const groups = computed<{ name: Category; items: typeof filtered.value }[]>(() =
   return CATEGORY_ORDER.filter((c) => map.has(c)).map((c) => ({ name: c, items: map.get(c)! }));
 });
 
+/** U-10：结果计数随搜索联动（无搜索时展示全量）。 */
+const countText = computed(() => {
+  const total = market.instruments.length;
+  if (!keyword.value.trim()) return `共 ${total} 个品种`;
+  return `匹配 ${filtered.value.length} / 共 ${total} 个品种`;
+});
+
 function _open(symbol: string) {
   void router.push(`/market/${symbol}`);
 }
@@ -83,7 +90,7 @@ onUnmounted(() => {
     <div class="market-toolbar">
       <n-input v-model:value="keyword" placeholder="搜索品种代码或名称，如 rb / 螺纹钢" clearable style="max-width: 360px" />
       <span class="text-tertiary" style="font-size: 12px">
-        共 {{ market.instruments.length }} 个品种 · 走势预览为当日分时
+        {{ countText }} · 走势预览为当日分时
       </span>
     </div>
 

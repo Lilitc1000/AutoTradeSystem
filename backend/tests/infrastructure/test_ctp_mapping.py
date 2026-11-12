@@ -186,6 +186,27 @@ class TestReportMapping:
         )
         assert "Commission" not in snapshot
 
+    def test_worker_position_fields_include_position_profit(self) -> None:
+        """F10 §7.5：逐持仓 PositionProfit 是浮盈浮亏的柜台权威来源。"""
+        assert "PositionProfit" in worker._POSITION_FIELDS
+        snapshot = worker._snapshot(
+            SimpleNamespace(
+                InstrumentID="rb2701",
+                Position="2",
+                PositionCost="70000",
+                PositionProfit="-120.5",
+            ),
+            worker._POSITION_FIELDS,
+        )
+        assert snapshot["PositionProfit"] == "-120.5"
+        assert snapshot["PositionCost"] == "70000"
+        # 柜台未提供该字段时 snapshot 不补键、不伪造 0（API 侧走 DERIVED/null）。
+        missing = worker._snapshot(
+            SimpleNamespace(InstrumentID="rb2701", Position="2"),
+            worker._POSITION_FIELDS,
+        )
+        assert "PositionProfit" not in missing
+
     def test_depth_to_tick(self) -> None:
         tick = mapping.ctp_depth_to_tick(
             {

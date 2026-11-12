@@ -3,16 +3,29 @@
  *  价型解析与 payload 构造在 lib/order.ts（纯函数，单测覆盖）。
  *  平仓走后端自动拆分（先开先平）——UI 不暴露今夕概念；
  *  平多/平空是两条独立路径；仅 BROKER 权威快照时按对应方向可平量禁用与限量（F-01/W3-05）。
+ *
+ *  F-10：平仓改为异步任务——确认后立即关闭弹窗、不 loading、不 await；
+ *  失败只在 toast 提示品种 + 剩余手数，任务 ID/状态/重试次数不进入 UI。
+ *  开仓保持原同步路径（不改契约）。
  */
-import { computed, ref, watch } from "vue";
-import { NAlert, NButton, NCard, NInputNumber, NTag } from "naive-ui";
+import { onBeforeUnmount, computed, ref, watch } from "vue";
+import { NAlert, NButton, NCard, NInputNumber, NTag, useMessage } from "naive-ui";
 import ErrorNotice from "./ErrorNotice.vue";
 import OrderConfirmModal from "./OrderConfirmModal.vue";
 import SourceBadge from "./SourceBadge.vue";
 import type { QuoteSnapshot } from "../api/market";
 import type { Position } from "../api/types";
 import { placeManualOrder } from "../api/manual_order";
+import { closeTaskApi, trackCloseTask, type CloseTaskTracker } from "../api/manual_close";
 import { errorText } from "../lib/errors";
+import {
+  CLOSE_TOAST_DURATION_MS,
+  closeDebounceKey,
+  closeErrorToast,
+  closeFailureText,
+  newClientRequestId,
+  withinCloseDebounce,
+} from "../lib/manual_close";
 import {
   ORDER_ACTION_LABELS,
   PRICE_TYPE_LABELS,
@@ -53,15 +66,34 @@ const props = withDefaults(
   },
 );
 
+const emit = defineEmits<{
+  /** 平仓任务已受理：父页面据此触发静默补刷新（不携带任务信息）。 */
+  "close-submitted": [];
+}>();
+
+const message = useMessage();
+
 /** S-04：首次进入默认市价（wave-12 §7.1）；切换平多/平空不重置，沿用当前选择。 */
 const priceType = ref<PriceType>("MARKET");
 const quantity = ref(1);
 const submitting = ref(false);
 const errorMsg = ref<string | null>(null);
 const resultMsg = ref<string | null>(null);
-const pending = ref<{ action: OrderAction; summary: string } | null>(null);
+/** F-10：client_request_id 在打开确认框时生成，提交时原样携带（双击/网络重试幂等）。 */
+const pending = ref<{ action: OrderAction; summary: string; requestId: string | null } | null>(null);
 /** 确认框内错误（V20：提交失败必须显示在弹窗内，不能只留在面板顶部）。 */
 const confirmError = ref<string | null>(null);
+/** F-10：平仓体验层去抖（<1s）与终态跟踪器（仅用于失败 toast，不渲染）。 */
+const _lastCloseAt = new Map<string, number>();
+const _closeTrackers = new Set<CloseTaskTracker>();
+/** 上下文 epoch：组件卸载（SymbolView 切账号会重建面板）后在途 create 不得再挂 tracker/弹旧 toast。 */
+let _closeEpoch = 0;
+
+onBeforeUnmount(() => {
+  _closeEpoch += 1;
+  for (const tracker of _closeTrackers) tracker.stop();
+  _closeTrackers.clear();
+});
 
 const priceTypes: PriceType[] = ["OPPONENT", "LIMIT", "MARKET", "LAST"];
 
@@ -129,16 +161,16 @@ function _applyCloseLimit(action: OrderAction): boolean {
   return true;
 }
 
-/** 平仓按钮提示：仅 BROKER 快照展示“柜台可平”，其余交后端校验。 */
+/** 平仓按钮提示：不展示可平数量（F-10 用户口径），只在不可用时说明原因。 */
 function _closeTitle(action: OrderAction): string {
   const label = ORDER_ACTION_LABELS[action];
   const direction = action === "CLOSE_LONG" ? "卖出报单 direction=SHORT" : "买入报单 direction=LONG";
   const limit = _closeableLimit(action);
-  if (limit === null) return `${label}（${direction}）；无可信柜台可平量，提交后以柜台校验为准`;
+  if (limit === null) return `${label}（${direction}）`;
   if (limit <= 0) {
-    return `${label} 不可用：柜台可平 ${action === "CLOSE_LONG" ? "多" : "空"}仓为 0`;
+    return `${label} 不可用：当前方向无可平持仓`;
   }
-  return `${label}（${direction}）；柜台可平 ${limit} 手`;
+  return `${label}（${direction}）`;
 }
 
 function _summary(action: OrderAction): string {
@@ -153,12 +185,18 @@ function _summary(action: OrderAction): string {
 }
 
 function _submit(action: OrderAction) {
+  const isClose = action === "CLOSE_LONG" || action === "CLOSE_SHORT";
   if (!props.accountActive) {
-    errorMsg.value = "未激活交易账号，无法下单；请先在交易账号页激活";
+    const text = "未激活交易账号，无法下单；请先在交易账号页激活";
+    if (isClose) message.error(text, { duration: CLOSE_TOAST_DURATION_MS });
+    else errorMsg.value = text;
     return;
   }
   if (submitting.value) return;
-  if (!_applyCloseLimit(action)) return;
+  if (!_applyCloseLimit(action)) {
+    if (isClose) message.error(closeFailureText(props.contract, "0"), { duration: CLOSE_TOAST_DURATION_MS });
+    return;
+  }
   const validation = validateOrder({
     action,
     quantity: quantity.value,
@@ -169,31 +207,46 @@ function _submit(action: OrderAction) {
     contract: props.contract,
   });
   if (validation) {
-    errorMsg.value = validation;
+    if (isClose) message.error(validation, { duration: CLOSE_TOAST_DURATION_MS });
+    else errorMsg.value = validation;
     return;
   }
   errorMsg.value = null;
   confirmError.value = null;
-  pending.value = { action, summary: _summary(action) };
+  pending.value = {
+    action,
+    summary: _summary(action),
+    // 确认框打开即固定幂等键：后续提交/重试复用，不每次提交新生成。
+    requestId: isClose ? newClientRequestId() : null,
+  };
 }
 
-async function _confirm() {
-  if (!pending.value || submitting.value) return;
-  if (!props.accountActive) {
-    confirmError.value = "未激活交易账号，无法下单；请先在“交易账号”页激活账号";
+function _confirm() {
+  const current = pending.value;
+  if (!current || submitting.value) return;
+  if (current.action === "CLOSE_LONG" || current.action === "CLOSE_SHORT") {
+    // F-10：确认即关闭，不等 HTTP；同步复核失败也只 toast，不重新打开弹窗。
+    pending.value = null;
+    confirmError.value = null;
+    void _submitCloseAsync(current.action, current.requestId);
     return;
   }
-  if (!_applyCloseLimit(pending.value.action)) {
-    confirmError.value = "柜台可平量为 0，请刷新持仓或调整数量后重试";
+  if (!props.accountActive) {
+    confirmError.value = "未激活交易账号，无法下单；请先在“交易账号”页激活账号";
     return;
   }
   submitting.value = true;
   errorMsg.value = null;
   confirmError.value = null;
+  void _submitOpen(current.action);
+}
+
+/** 开仓：保持原同步契约（await 结果；失败在弹窗内展示）。 */
+async function _submitOpen(action: OrderAction) {
   try {
     const payload = buildOrderPayload({
       contract: props.contract,
-      action: pending.value.action,
+      action,
       priceType: priceType.value,
       quote: props.quote,
       manualPrice: manualPrice.value,
@@ -214,6 +267,63 @@ async function _confirm() {
     confirmError.value = errorText(e);
   } finally {
     submitting.value = false;
+  }
+}
+
+/** 平仓：fire-and-forget；失败/处理中只 toast（品种 + 剩余手数），不渲染任务信息。
+ *  requestId 由打开确认框时生成，提交时原样携带。 */
+async function _submitCloseAsync(action: OrderAction, requestId: string | null) {
+  const epoch = _closeEpoch;
+  if (!props.accountActive) {
+    message.error("未激活交易账号，无法平仓；请先在“交易账号”页激活账号", {
+      duration: CLOSE_TOAST_DURATION_MS,
+    });
+    return;
+  }
+  if (!_applyCloseLimit(action)) {
+    message.error(closeFailureText(props.contract, "0"), { duration: CLOSE_TOAST_DURATION_MS });
+    return;
+  }
+  const payload = buildOrderPayload({
+    contract: props.contract,
+    action,
+    priceType: priceType.value,
+    quote: props.quote,
+    manualPrice: manualPrice.value,
+    quantity: quantity.value,
+  });
+  const key = closeDebounceKey(payload.contract, payload.direction);
+  const now = Date.now();
+  if (withinCloseDebounce(_lastCloseAt.get(key), now)) return;
+  _lastCloseAt.set(key, now);
+  try {
+    const accepted = await closeTaskApi.create({
+      contract: payload.contract,
+      direction: payload.direction,
+      offset: "CLOSE",
+      quantity: payload.quantity,
+      price_type: payload.price_type,
+      limit_price: payload.limit_price ?? null,
+      // 兜底仅覆盖非正常路径（正常都由确认框携带）；不改变“打开时生成”的语义。
+      client_request_id: requestId ?? newClientRequestId(),
+    });
+    // 卸载/切账号后返回的旧 create：不再启动轮询，也不刷新旧上下文。
+    if (epoch !== _closeEpoch) return;
+    const tracker = trackCloseTask(accepted, (contract, remaining) => {
+      if (epoch !== _closeEpoch) return;
+      message.error(closeFailureText(contract, remaining), { duration: CLOSE_TOAST_DURATION_MS });
+    });
+    _closeTrackers.add(tracker);
+    emit("close-submitted");
+  } catch (e) {
+    // 旧上下文的失败不再打扰新账号。
+    if (epoch !== _closeEpoch) return;
+    const toast = closeErrorToast(e, props.contract);
+    if (toast.type === "warning") {
+      message.warning(toast.text, { duration: CLOSE_TOAST_DURATION_MS });
+    } else {
+      message.error(toast.text, { duration: CLOSE_TOAST_DURATION_MS });
+    }
   }
 }
 
@@ -312,18 +422,15 @@ function _adjust(delta: number) {
 
     <div class="op-label">
       数量（手）
-      <span v-if="accountActive" class="op-closeable" data-testid="order-closeable">
-        <template v-if="positionsLoading">可平量加载中…</template>
-        <template v-else>
-          可平：多 {{ closeable.long }} / 空 {{ closeable.short }}
-          <SourceBadge
-            :source="positionSource"
-            :checked-at="brokerCheckedAt"
-            broker-label="CTP 柜台"
-            local-label="本地投影"
-            :failed="!!positionsError"
-          />
-        </template>
+      <!-- F-10：不展示可平数量，只保留来源标识（持仓仍以后端为准）。 -->
+      <span v-if="accountActive" class="op-position-source" data-testid="order-position-source">
+        <SourceBadge
+          :source="positionSource"
+          :checked-at="brokerCheckedAt"
+          broker-label="CTP 柜台"
+          local-label="本地投影"
+          :failed="!!positionsError"
+        />
       </span>
     </div>
     <div class="op-qty">
@@ -438,10 +545,10 @@ function _adjust(delta: number) {
   margin: 10px 0 4px;
 }
 .op-askbid,
-.op-closeable {
+.op-position-source {
   color: var(--text-tertiary);
 }
-.op-closeable {
+.op-position-source {
   display: inline-flex;
   align-items: center;
   justify-content: flex-end;

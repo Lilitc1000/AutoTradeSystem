@@ -13,12 +13,25 @@ const form = reactive({ username: "", password: "", passwordConfirm: "" });
 const submitting = ref(false);
 const errorMsg = ref<string | null>(null);
 
+/** F-107：确认密码框的 Enter 可绕过按钮 disabled，提交前必须再次校验。 */
+function validate(): string | null {
+  if (!form.username.trim()) return "请填写管理员用户名";
+  if (form.password.length < 8) return "密码至少 8 位";
+  if (form.password !== form.passwordConfirm) return "两次输入的密码不一致";
+  return null;
+}
+
 async function submit() {
   if (submitting.value) return;
-  submitting.value = true;
   errorMsg.value = null;
+  const invalid = validate();
+  if (invalid) {
+    errorMsg.value = invalid;
+    return;
+  }
+  submitting.value = true;
   try {
-    await auth.setup(form.username, form.password, form.passwordConfirm);
+    await auth.setup(form.username.trim(), form.password, form.passwordConfirm);
     void router.push("/dashboard");
   } catch (e) {
     errorMsg.value = e instanceof Error ? e.message : String(e);

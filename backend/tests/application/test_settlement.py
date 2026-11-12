@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import select
@@ -9,6 +10,7 @@ from sqlalchemy import select
 from futures_trading.trading.application import settlement as settlement_module
 from futures_trading.trading.application.settlement import (
     SettlementPosition,
+    _cst_day_start,
     diff_positions,
     parse_ctp_settlement,
     parse_settlement_csv,
@@ -51,6 +53,56 @@ def test_parse_csv_and_snapshot_window() -> None:
     assert groups[0]["positions"][0].quantity == Decimal("2")
     assert should_snapshot(datetime(2026, 11, 3, 7, 5, tzinfo=UTC))  # 15:05 CST
     assert not should_snapshot(datetime(2026, 11, 3, 7, 4, tzinfo=UTC))
+
+
+def test_parse_csv_direction_aliases() -> None:
+    """F-56：中文“多/空”与英文别名必须正确映射，不得都落到 SHORT。"""
+    groups = parse_settlement_csv(
+        "合约,方向,持仓量\nrb2701,多,2\nrb2701,空,1\nhc2701,LONG,1\nhc2701,SELL,1\n"
+    )
+    directions = {
+        (item.contract, item.direction): item.quantity
+        for item in groups[0]["positions"]
+    }
+    assert directions == {
+        ("rb2701", "LONG"): Decimal("2"),
+        ("rb2701", "SHORT"): Decimal("1"),
+        ("hc2701", "LONG"): Decimal("1"),
+        ("hc2701", "SHORT"): Decimal("1"),
+    }
+
+
+def test_parse_csv_carries_equity_per_group() -> None:
+    """F-31：CSV 的权益列必须随分组返回，供 import 写入 diff_summary。"""
+    groups = parse_settlement_csv(
+        "合约,方向,持仓量,权益,日期,来源\n"
+        "rb2701,LONG,2,1000000.00,2026-11-03,broker\n"
+        "rb2701,多,1,1000000.00,2026-11-03,broker\n"
+        "hc2701,LONG,1,,2026-11-03,other\n"
+    )
+    by_source = {group["source"]: group for group in groups}
+    assert by_source["broker"]["equity"] == Decimal("1000000.00")
+    # 无权益列的行组不产生 0，保持 None（未知）
+    assert by_source["other"]["equity"] is None
+
+
+def test_csv_without_date_uses_cst_natural_day(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F-32：北京时间 00:00–07:59 无日期导入不得落到前一日。"""
+    cst = ZoneInfo("Asia/Shanghai")
+    # 北京 11-04 07:30 = UTC 11-03 23:30，旧实现取 UTC 日期会落 11-03。
+    assert _cst_day_start(datetime(2026, 11, 4, 7, 30, tzinfo=cst)).date().isoformat() == (
+        "2026-11-04"
+    )
+    monkeypatch.setattr(
+        settlement_module,
+        "_cst_day_start",
+        lambda: datetime(2026, 11, 4, tzinfo=cst),
+    )
+    groups = parse_settlement_csv("合约,方向,持仓量\nrb2701,多,1\n")
+    day = groups[0]["date"]
+    assert day.astimezone(cst).date().isoformat() == "2026-11-04"
 
 
 def test_parse_ctp_text_summary_and_position_table() -> None:

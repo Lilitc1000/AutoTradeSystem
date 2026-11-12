@@ -1,15 +1,22 @@
-"""鉴权 API 测试（P0）：首启引导 / 登录 / 会话依赖 / 登出。
+"""鉴权 API 测试（P0）：首启引导 / 登录 / 会话依赖 / 登出 / 改密与审计。
 
 路由即 async 函数——直接调用验证（不绕 HTTP 栈）；Response/Request 手工
 构造（FastAPI 注入的同款对象）。真 PG 由 db fixture 提供（未设置
 ATS_TEST_DATABASE_URL / DATABASE_URL 时自动跳过）。
+
+F-13/F-14/F-107 覆盖：bootstrap 密码 ≥8、并发只成功一次、鉴权动作写
+audit_log 且不含密码明文。
 """
 
 from __future__ import annotations
 
+import asyncio
+from typing import Any
+
 import pytest
 from fastapi import HTTPException, Request, Response
-from sqlalchemy import select
+from pydantic import ValidationError
+from sqlalchemy import func, select
 
 from futures_trading.common.security import create_access_token, hash_password
 from futures_trading.trading.infrastructure.persistence import models
@@ -34,6 +41,25 @@ async def seeded_db(auth_db: Database) -> Database:
     async with auth_db.session() as session:
         session.add(models.WebUser(username="admin", password_hash=hash_password(SEEDED_PASSWORD)))
     return auth_db
+
+
+async def _audits(db: Database) -> list[models.AuditLog]:
+    async with db.session() as session:
+        return list(
+            (await session.execute(select(models.AuditLog).order_by(models.AuditLog.id)))
+            .scalars()
+            .all()
+        )
+
+
+def _assert_no_secret(detail: dict[str, Any], *secrets: str) -> None:
+    """审计 detail 不得含密码类字段，也不得出现任何密码/token 值。"""
+    keys = {str(key).lower() for key in detail}
+    assert not any("password" in key or "authcode" in key for key in keys)
+    text = str(detail).lower()
+    for secret in secrets:
+        assert secret.lower() not in text
+
 
 
 def _request_with_cookie(token: str | None) -> Request:
@@ -88,6 +114,55 @@ class TestBootstrap:
                 response,
             )
 
+    async def test_password_shorter_than_8_rejected(self, auth_db: Database) -> None:
+        """F-107：bootstrap 密码策略与前端 /setup 一致（≥8）。"""
+        with pytest.raises(ValidationError):
+            auth_module.BootstrapIn(username="boss", password="short", password_confirm="short")
+        async with auth_db.session() as session:
+            count = (
+                await session.execute(select(func.count()).select_from(models.WebUser))
+            ).scalar_one()
+        assert count == 0
+
+    async def test_concurrent_bootstrap_creates_single_admin(self, auth_db: Database) -> None:
+        """F-13：Enter 连按/并发 bootstrap 只允许一次成功，其余 409。"""
+        password = "pw123456"
+
+        async def _attempt(username: str) -> dict[str, Any] | HTTPException:
+            try:
+                return await auth_module.bootstrap(
+                    auth_module.BootstrapIn(
+                        username=username, password=password, password_confirm=password
+                    ),
+                    Response(),
+                )
+            except HTTPException as exc:
+                return exc
+
+        results = await asyncio.gather(_attempt("boss-a"), _attempt("boss-b"))
+        successes = [row for row in results if isinstance(row, dict)]
+        rejected = [row for row in results if isinstance(row, HTTPException)]
+        assert len(successes) == 1
+        assert len(rejected) == 1
+        assert rejected[0].status_code == 409
+        async with auth_db.session() as session:
+            count = (
+                await session.execute(select(func.count()).select_from(models.WebUser))
+            ).scalar_one()
+        assert count == 1
+
+    async def test_bootstrap_is_audited_without_password(self, auth_db: Database) -> None:
+        password = "pw123456"
+        await auth_module.bootstrap(
+            auth_module.BootstrapIn(username="boss", password=password, password_confirm=password),
+            Response(),
+        )
+        rows = await _audits(auth_db)
+        assert [row.action for row in rows] == ["auth.bootstrap"]
+        assert rows[0].actor == "system"
+        assert rows[0].detail["username"] == "boss"
+        _assert_no_secret(rows[0].detail, password)
+
 
 class TestLogin:
     async def test_login_success_sets_cookie(self, seeded_db: Database) -> None:
@@ -97,18 +172,31 @@ class TestLogin:
         )
         assert result == {"username": "admin", "role": "admin"}
         assert "ats_session=" in response.headers.get("set-cookie", "")
+        rows = await _audits(seeded_db)
+        assert [row.action for row in rows] == ["auth.login"]
+        assert rows[0].actor == "admin"
+        _assert_no_secret(rows[0].detail, SEEDED_PASSWORD)
 
     async def test_login_wrong_password(self, seeded_db: Database) -> None:
         response = Response()
         with pytest.raises(HTTPException, match="用户名或密码错误") as exc_info:
             await auth_module.login(auth_module.CredentialsIn(username="admin", password="nope"), response)
         assert exc_info.value.status_code == 401
+        rows = await _audits(seeded_db)
+        assert [row.action for row in rows] == ["auth.login_failed"]
+        assert rows[0].actor == "admin"
+        assert rows[0].detail["reason"] == "invalid_credentials"
+        _assert_no_secret(rows[0].detail, "nope")
 
     async def test_login_unknown_user(self, seeded_db: Database) -> None:
         response = Response()
         with pytest.raises(HTTPException) as exc_info:
             await auth_module.login(auth_module.CredentialsIn(username="ghost", password="nope"), response)
         assert exc_info.value.status_code == 401  # 不泄露用户存在性
+        rows = await _audits(seeded_db)
+        assert [row.action for row in rows] == ["auth.login_failed"]
+        assert rows[0].actor == "ghost"  # 记录提交的用户名，便于排查撞库
+        assert rows[0].detail["user_id"] is None
 
     async def test_login_rejects_disabled_user(self, seeded_db: Database) -> None:
         async with seeded_db.session() as session:
@@ -124,6 +212,9 @@ class TestLogin:
                 Response(),
             )
         assert exc_info.value.status_code == 401
+        rows = await _audits(seeded_db)
+        assert [row.action for row in rows] == ["auth.login_failed"]
+        assert rows[0].detail["reason"] == "disabled"
 
     async def test_login_rejects_when_zero_users(self, auth_db: Database) -> None:
         """未初始化时登录一律 401（前端应先走 /setup）。"""
@@ -199,9 +290,71 @@ class TestCurrentUser:
 
 
 class TestLogout:
-    async def test_logout_clears_cookie(self) -> None:
+    async def test_logout_clears_cookie(self, auth_db: Database) -> None:
         response = Response()
-        result = await auth_module.logout(response)
+        result = await auth_module.logout(_request_with_cookie(None), response)
         assert result == {"ok": True}
         set_cookie = response.headers.get("set-cookie", "")
         assert "ats_session=" in set_cookie  # Max-Age=0 清除
+        rows = await _audits(auth_db)
+        assert [row.action for row in rows] == ["auth.logout"]
+        assert rows[0].actor == "anonymous"
+        assert rows[0].detail["had_session"] is False
+
+    async def test_logout_with_session_is_audited(self, auth_db: Database) -> None:
+        token = create_access_token("admin", "admin")
+        response = Response()
+        await auth_module.logout(_request_with_cookie(token), response)
+        rows = await _audits(auth_db)
+        assert rows[0].action == "auth.logout"
+        assert rows[0].actor == "admin"
+        assert rows[0].detail["had_session"] is True
+        _assert_no_secret(rows[0].detail, token)
+
+
+class TestChangePassword:
+    async def _user(self, db: Database) -> models.WebUser:
+        async with db.session() as session:
+            return (
+                await session.execute(
+                    select(models.WebUser).where(models.WebUser.username == "admin")
+                )
+            ).scalar_one()
+
+    async def test_change_password_is_audited_and_bumps_token_version(
+        self, seeded_db: Database
+    ) -> None:
+        user = await self._user(seeded_db)
+        new_password = "newpassword8"
+        result = await auth_module.change_password(
+            auth_module.PasswordChangeIn(
+                old_password=SEEDED_PASSWORD, new_password=new_password
+            ),
+            user,
+            Response(),
+        )
+        assert result == {"ok": True}
+        async with seeded_db.session() as session:
+            row = await session.get(models.WebUser, user.id)
+        assert row is not None
+        assert int(row.token_version) == 1
+        audits = await _audits(seeded_db)
+        assert [item.action for item in audits] == ["auth.password_change"]
+        assert audits[0].actor == "admin"
+        _assert_no_secret(audits[0].detail, SEEDED_PASSWORD, new_password)
+
+    async def test_wrong_old_password_is_rejected_and_audited(self, seeded_db: Database) -> None:
+        user = await self._user(seeded_db)
+        with pytest.raises(HTTPException, match="当前密码不正确") as exc_info:
+            await auth_module.change_password(
+                auth_module.PasswordChangeIn(
+                    old_password="wrong-old", new_password="newpassword8"
+                ),
+                user,
+                Response(),
+            )
+        assert exc_info.value.status_code == 400
+        audits = await _audits(seeded_db)
+        assert [item.action for item in audits] == ["auth.password_change_failed"]
+        assert audits[0].detail["reason"] == "old_password_mismatch"
+        _assert_no_secret(audits[0].detail, "wrong-old")

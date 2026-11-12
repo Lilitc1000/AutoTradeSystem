@@ -34,6 +34,7 @@ import { usersApi, type UserView } from "../api/users";
 import { useAuthStore } from "../stores/auth";
 import { useTradeAccountsStore } from "../stores/tradeAccounts";
 import { errorText } from "../lib/errors";
+import { strategyTypeLabel } from "../lib/status_text";
 import {
   instancesOf,
   runStateLabel,
@@ -365,7 +366,7 @@ function onAccountChanged() {
           >
             <div class="strategy-name-cell">
               <div class="strategy-name">{{ item.name || item.strategy_id }}</div>
-              <div class="strategy-id num">{{ item.strategy_id }} · {{ item.type }}</div>
+              <div class="strategy-id num">{{ item.strategy_id }} · {{ strategyTypeLabel(item.type) }}</div>
             </div>
             <div class="strategy-summary num">{{ itemSummaryText(item) }}</div>
             <div class="strategy-state">

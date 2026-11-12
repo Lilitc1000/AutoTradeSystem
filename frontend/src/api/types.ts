@@ -13,6 +13,9 @@ export interface Position {
   updated_at: string | null;
   account_id?: number | null;
   source?: "LOCAL" | "BROKER";
+  /** F-10：后端权威浮盈浮亏（BROKER=逐持仓柜台字段；DERIVED=后端均价+行情；null=不可得）。 */
+  float_pnl?: string | null;
+  float_pnl_source?: "BROKER" | "DERIVED" | null;
 }
 
 export interface Order {

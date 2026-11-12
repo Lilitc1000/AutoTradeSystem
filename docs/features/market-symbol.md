@@ -1,17 +1,18 @@
 # 行情详情页（/market/:symbol）功能基线
-状态：技术处置 23/23 已归类，剩余 7 待场景确认/待复验
+状态：2026-11-12 按当前代码事实更新；S-02/S-04 已 DONE；F-10 平仓改为异步任务（DONE/PASS，真实 CTP 2026-11-12 验证）；F-03 仍 OPEN
 
 ## 功能描述
 
-`/market/:symbol` 是单个品种的交易工作台：上方是行情头部，中部是分时/K 线图（K 线可叠加当前品种持仓成本线），右侧是五档盘口与下单面板。页面本身不提供订单列表或撤单入口；开仓与平多通过 `OrderPanel` 提交到统一交易出口，平空需从总览持仓行内平仓（当前行为）。
+`/market/:symbol` 是单个品种的交易工作台：上方是行情头部，中部是分时/K 线图（K 线可叠加当前品种持仓成本线），右侧是五档盘口与下单面板。页面本身不提供订单列表或撤单入口；开仓（买多/卖空）与平仓（平多/平空）均通过 `OrderPanel` 提交：开仓同步走统一交易出口，平仓创建后台任务（202）。
 
 **数据来源**
 
 - 品种元数据：`GET /api/market/instruments`（注册表 + 日线 Parquet），取名称、交易所、乘数、最小变动价位、保证金率、昨收。
 - 实时行情：`GET /api/market/quote?symbol=` 读取 Redis `md:last:{symbol}`（TTL 600s）；无快照时回落日线最新收盘并返回 `live=false`。前端同时订阅 `/api/stream?channels=md.tick.{symbol}`，并每 10s 轮询一次快照。
 - K 线/分时：`GET /api/market/bars?symbol=&interval=&limit=`；`day` 读日线 Parquet，分钟周期优先读对应周期 Parquet，缺失时用 5m 重采样；页面额外加载 1m 作为分时回退数据。分时按交易日归属（夜盘归下一交易日）。
-- 持仓/可平量：`GET /api/trading/positions?account_id=<activeId>`；`source=BROKER` 时来自 Redis `trade:broker_positions:{account_id}`（trade_gateway 周期写入，TTL 180s），否则回退本地 `trades` 投影（`source=LOCAL`）。返回 `broker_ok`、`broker_checked_at`、`local_positions`、`broker_positions`。
-- 下单：`POST /api/trading/orders`，服务端写 `audit_log`（action=`manual_order`），再发布 Redis `trade.order` 由 trade_gateway 执行；平仓前服务端还会校验 `trade:broker_positions:{account_id}` 与 `trade:reconcile:{account_id}` 的新鲜度/对账状态，失败返回 409。
+- 持仓/可平量：`GET /api/trading/positions?account_id=<activeId>`；`source=BROKER` 时来自 Redis `trade:broker_positions:{account_id}`（trade_gateway 周期写入，TTL 180s），否则回退本地 `trades` 投影（`source=LOCAL`）。返回 `broker_ok`、`broker_checked_at`、`local_positions`、`broker_positions`；每行含后端权威 `float_pnl`/`float_pnl_source`（本页不展示浮盈，仅用于权威口径）。
+- 开仓：`POST /api/trading/orders`（`OPEN`），服务端写 `audit_log`（action=`manual_order`），再发布 Redis `trade.order` 由 trade_gateway 执行，返回 200 `accepted=true`。
+- 平仓：`POST /api/trading/close-tasks`，秒回 `202` 并创建后台隐藏任务；前端确认框立即关闭，失败只 toast `{contract} 平仓失败，剩余 {n} 手`，处理中为 `{contract} 平仓处理中`；任务不自动撤单。
 - 保护单：开仓时可附带 `stop_loss_price`/`take_profit_price`/`trailing_mode`；成交后由后端写入 `protective_orders`（同时设置止损+止盈时生成 OCO），在 `/protective-orders` 查看。
 - 账号上下文：`GET /api/accounts`（tradeAccounts store）决定 `activeId`；无 `activeId` 时不下发交易类请求。
 
@@ -37,7 +38,7 @@
 | 10 | 依次切换价格类型“对价/挂价/市价/最新”。 | 对价显示卖一（买多视角）；挂价出现可编辑输入框；市价显示“市价（出口按对手价转换）”；最新显示最新价；无行情时对价/最新不可用并提示“无行情，对价不可用”/“无最新价”。 | ⬜ 待场景确认（价型切换未实测） |
 | 11 | 调整数量：点“−”/“+”、输入框、5/10 快捷键。 | 最小 1、最大 1000；数量为 1 时“−”禁用；输入非法值被组件约束。 | ❌ FAIL（R-07/F-75：5/10 语义不明、只有加没有减） |
 | 12 | 设置止损价/止盈价/移动止损（可选），点“买多”或“卖空”。 | 弹出“下单确认”，内容含合约、动作、手数、价格、价型；点“取消”不提交；点“确认提交”后按钮进入提交中，成功显示“已提交，执行结果见成交回流”或拆单提示；失败显示后端错误。 | ✅（D-06，待确认） |
-| 13 | 点“平仓”。 | 弹出确认框；当前 `OrderPanel` 的“平仓”固定报 `direction=SHORT`、`offset=CLOSE`（只平多），数量为面板数量；空头持仓没有对应的“平空”按钮，需从总览持仓行内平仓（当前行为，见已知限制）；可平量不足/快照不可用/对账失败时原样展示后端 409/400 错误；前端不以本地持仓拦截平仓。 | ❌（拆分：D-05 ❌ 错误提示持久；D-06 ✅ 提交不可取消；待修） |
+| 13 | 点“平多”/“平空”。 | 打开居中二次确认框，确认后立即关闭（不阻塞页面），后台创建 `POST /api/trading/close-tasks` 任务（202）；平多报 `SHORT`、平空报 `LONG`，`offset=CLOSE`，数量为面板数量（默认 1 手）；仅 BROKER 权威快照时按对应方向可平量禁用/限量；可平不足返回 400、处理中/失败返回 409/400，均只 toast 品种+剩余手数；不显示任务信息；不自动撤单。 | ✅ PASS（E2E 4 passed + 真实 CTP：331 rb2701 开 1 手 @3027 → 平仓 FILLED @3025） |
 | 14 | 在本页寻找订单列表或“撤单”按钮。 | 当前页面没有订单列表/撤单入口；提交结果只能看提示，订单状态需到总览“实时动态”或调 `POST /api/trading/orders/{order_id}/cancel`（页面未接入），详见已知限制。 | ❌（D-02；期望：成交详情弹窗 + 当前品种 K 线买卖标记；待确认） |
 | 15 | 有当前品种持仓时查看 K 线。 | 图上显示持仓成本线，标签“多/空 N 手 @均价”；分时模式不显示持仓线（当前行为）。 | ❌（D-02；期望：成交详情弹窗 + 当前品种 K 线买卖标记；待确认） |
 | 16 | 顶栏切换交易账号。 | 页面不跳转；持仓/可平量/持仓线刷新为新账号；旧账号持仓不残留；切换失败时提示错误并恢复原账号数据。 | ⬜ 待场景确认（切账号刷新未实测） |
@@ -46,16 +47,17 @@
 | 19 | 开仓时同时填写止损价和止盈价并成交后，到 `/protective-orders` 查看。 | 生成对应的止损/止盈保护单，来源显示“手动”，同一父单的止损+止盈显示 OCO；本页无独立“新建保护单”按钮。 | ⏸ BLOCKED（需真实成交，B-002/E-03 交易窗口） |
 | 20 | 普通用户/管理员分别登录查看。 | 普通用户只能看到本人账号的持仓；管理员可见全部账号，但顶栏 `activeId` 取列表中第一个 `is_active`，可能不是当前 owner 的账号（见已知限制）。 | ✅ PASS（多用户读隔离 PASS；P2-01 admin activeId 见已知限制） |
 | 21 | 卖空或平仓时观察确认弹窗中的价格。 | 当前实现显示卖一价（买多视角），与实际报单使用的买一价可能不同（当前行为，见已知限制）。 | ✅ PASS（记录现状：确认弹窗显示卖一价，见已知限制） |
-| 22 | 平仓时填写止损/止盈/移动止损。 | 这些输入被页面忽略，不会随平仓单提交（当前行为，见已知限制）。 | ✅ PASS（记录现状：平仓时保护参数被忽略，见已知限制） |
+| 22 | 平仓时填写止损/止盈/移动止损。 | 这些输入被页面忽略，不会随平仓任务提交（保护参数只能随开仓单设置）。 | ✅ PASS（设计行为） |
 | 23 | 持有与当前行情主力不同的合约（换月场景）时查看下单面板。 | “可平：多/空”按行情 `contract` 计算，持仓合约的可平量显示为 0；点“平仓”会向行情合约报单并可能返回可平量不足，旧合约无法在本页平仓（当前行为，见已知限制）。 | ❌ FAIL（F-03：可平量按行情合约计算，换月无法平旧合约） |
 
 ## 已知限制/例外
 
 - **SimNow 深度降级**：SimNow/部分时段常只提供一档深度，五档盘口按实际档位渲染并显示“当前数据源仅提供 N 档深度…”；不补假数据，属数据源能力限制。
 - **行情回退**：Redis 无 `md:last:{symbol}` 时行情回落日线收盘并标 `live=false`；页面只通过“无实时标签”和五档区提示表达，头部没有额外的“非实时”文案（`OrderBook.vue:23-33`）。
-- **平仓按钮只支持平多**：`OrderPanel` 的“平仓”固定 `direction=SHORT`、`offset=CLOSE`（按钮 title 也写“平多”），空头持仓在本页无法平仓；总览行内平仓会按持仓方向计算 `LONG`/`SHORT`，可平空（`OrderPanel.vue:262-269`、`lib/order.ts:86-88`、`HomeView.vue:178-190`）。
-- **无订单列表/撤单入口**：本页与全站前端都没有订单/成交列表页，撤单 API `POST /api/trading/orders/{order_id}/cancel` 未接入 UI；B-001 真实撤单 `202→CANCELLED` 为 BLOCKED(SimNow 时段)，本轮不重复判 ❌。
-- **真实平仓链路**：B-002 真实探针建仓→系统平仓为 BLOCKED(SimNow 时段)；B-006 CFFEX/INE 正式时段复测为 BLOCKED(时段)，非交易时段失败不计代码错误；两项本轮不重复判 ❌。
+- **平多/平空均已接入**：`OrderPanel` 提供“平多”“平空”两个独立入口，按持仓方向报单；平仓创建后台任务（202），确认框确认后立即关闭。
+- **平仓任务完全隐藏（F-10）**：页面不显示任务 ID、重试次数、子单或“平仓中”；失败只 toast 品种+剩余手数；不自动撤单，遗留挂单到总览“当前挂单”处理。真实 CTP 平仓任务 2026-11-12 已 PASS（DONE）。
+- **无独立订单列表/撤单入口**：本页与全站前端都没有订单/成交列表页；撤单在总览“当前挂单”卡内完成。
+- **F-03（OPEN）**：`activeContract` 仍优先行情 `contract`（其次持仓、最后 `2701`）；持仓合约与行情主力不一致（换月）时，可平量按行情合约计算为 0，平仓会打到行情合约而非持仓合约。当前未修，按 OPEN 保留。
 - **P2-01 admin 多 owner `activeId`**：`tradeAccounts.activeId` 取账号列表第一个 `is_active`，admin 可能显示/下单到其他 owner 账号；本轮不重复判 ❌。
 - **P2-02 下单 POST 无 `account_id`**：服务端按当前用户激活账号执行，admin/多账号场景账号不可控；本轮不重复判 ❌。
 - **P2-03 请求无客户端超时**：下单、持仓、行情请求挂起时按钮可能长时间 loading；本轮不重复判 ❌。

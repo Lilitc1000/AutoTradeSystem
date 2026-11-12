@@ -26,8 +26,9 @@
 | B-008 | 云端权限与配置验证 | BLOCKED | ops | 有云 VM | 验证 bwrap `SYS_ADMIN+seccomp=unconfined`；单实盘 2C8G 优先 |
 | B-012 | F-78 前端 E2E/运行态 | DONE | frontend/test | — | **PASS**：tick 6s/无前缀、真实 signal.outcome、331 `trade.order.status.acct` 3 条 + `trade.fill.acct` 2 条双写捕获 |
 | B-013 | F-114 CTP 认证失败自愈 T3 | BLOCKED | backend/test | 真实交易窗口（非服务窗口 4097 后窗口恢复） | 认证失败 7/8 后 session/worker 主动重建、epoch 不冻结；代码/链路已 PASS，仅窗口边界待复现 |
+| F-10 | 人工平仓异步任务真实 CTP 验收 | DONE | backend/test | — | **PASS**：2026-11-12 SimNow 331 实盘仿真 rb2701 开 1 手 @3027 FILLED → `POST /api/trading/close-tasks` 202 → 平仓 FILLED @3025 → 331 持仓 1→0，任务 COMPLETED；重复提交 409 `CLOSE_NOT_AVAILABLE` 无第二笔委托；不自动撤单；清理后 318 active。switch-preflight 修复后 318 有 2 个 BROKER 持仓时返回 2/available=true。F-10 定向 E2E 4 passed、UI 签收 PASS。证据 `backend/data/acceptance/20261112/f10-real-ctp/`、`f10-ui/`、`f10/`；永久口径见 `inventory.md §8.7`、`system-trading.md` 第 31–36 条 |
 
-> 已移出本表（DONE，证据见 `baseline-findings.md §0`）：B-001（真实撤单 PASS）、B-010（F-88/F-89 真实行情 PASS）、B-011（F-87 运行态 PASS）、B-014（账号环境/手动单 PASS）、B-015（SHADOW 移除/BACKTEST PASS）、B-016（绑定/受控切换 PASS）。
+> 已移出本表（DONE，证据见 `baseline-findings.md §0`）：B-001（真实撤单 PASS）、B-010（F-88/F-89 真实行情 PASS）、B-011（F-87 运行态 PASS）、B-014（账号环境/手动单 PASS）、B-015（SHADOW 移除/BACKTEST PASS）、B-016（绑定/受控切换 PASS）、F-10（人工平仓异步真实 CTP PASS，证据 `20261112/f10-real-ctp/`）。
 
 ## 2. P2 优化（不阻塞主账本）
 
@@ -39,8 +40,8 @@
 | P2-04 | B9 拒单 `reject_reason` 为空 | 审计/展示信息不足 | 从 StatusMsg/错误回报补齐 |
 | P2-05 | B10 `InsertTime` 与本地差约 6.5 分钟 | 时间核对偏差 | 确认 7x24 虚拟时间口径，必要时记录来源 |
 | P2-06 | B11 重启瞬态 `ok=false` | 重启窗口短暂阻断 | 已自动恢复；观察是否需要抑制瞬态告警 |
-| P2-07 | B12 重启 CANCELLED 无 audit_log | 审计缺口 | 重启同步置 CANCELLED 时补审计 |
-| P2-08 | Balance 缺失回落 Available | 权益口径边界 | 缺失时显式未知，不回落可用资金 |
+| P2-07 | B12 重启 CANCELLED 无 audit_log | 审计缺口 | **工作区已修**，待 D 批复验/提交 |
+| P2-08 | Balance 缺失回落 Available | 权益口径边界 | **工作区已修**（缺失显式未知，不回落可用资金），待 D 批复验/提交 |
 | P2-09 | 保护单用品种级行情而非合约级 | 跨月价差可能影响触发价 | **SUPERSEDED**：并入 F-83（合约级行情，B 批代码门禁已过，真实触发 BLOCKED）；本行不再单列 |
 | P2-10 | `DailyPnl`/`Settlement` NULL 唯一键 | 历史 NULL 行并发重复风险 | OPEN(owner=backend)：补部分唯一索引（低优先级，非当前阻塞） |
 | P2-11 | `accounts.spec.ts:515` admin 环境纠正用例 | 保存后立即 `listAccounts` 偶发取不到新账号，导致 undefined 竞态 | OPEN(owner=frontend)：保存后先等卡片可见再查列表；E2E 已改名 `account_context.spec.ts`，复跑验证 |
@@ -64,9 +65,9 @@
 | U-09 | 保护单/结算数值小数位过多（如触发价 `1.00000000`、数量 `1.0000`） | 数值展示应按字段/品种统一精度，避免 Decimal 原样透出 | DONE(B 批已提交 `7210f1d`；S-05/S-06 复验) |
 | U-10 | 市场搜索空态大面积留白，顶部“共 86 个品种”不随搜索变化 | 空态布局应占满内容区或给出引导；结果计数应随筛选联动 | OPEN(owner=frontend；非当前 12 场景阻塞) |
 | U-11 | 用户管理“删除”按钮暗色下对比偏低；顶栏与卡片双标题“用户管理”冗余 | 操作按钮对比度需达可辨识标准；页面标题层级应去重 | OPEN(owner=ui/frontend；非当前 12 场景阻塞) |
-| U-12 | C2 策略页：实例 STOPPED 时 toast/状态说明为英文 | 状态/提示文案应统一中文、面向用户；与 S-12 错误反馈规范一致 | OPEN(owner=frontend；C2 UI P2 债，非阻塞；随 D 批复验后统一清理) |
-| U-13 | C2 策略页：创建策略成功 toast 仍显示 `STOPPED` 英文状态 | 成功提示用中文语义，不直接暴露内部状态枚举 | OPEN(owner=frontend；C2 UI P2 债，非阻塞) |
-| U-14 | C2 策略页：策略类型 `USER` 显示为英文 | 类型标签中文化（用户策略/系统策略），不暴露枚举 | OPEN(owner=frontend；C2 UI P2 债，非阻塞) |
+| U-12 | C2 策略页：实例 STOPPED 时 toast/状态说明为英文 | 状态/提示文案应统一中文、面向用户；与 S-12 错误反馈规范一致 | PARTIAL(工作区已中文化；待 D 批复验/提交) |
+| U-13 | C2 策略页：创建策略成功 toast 仍显示 `STOPPED` 英文状态 | 成功提示用中文语义，不直接暴露内部状态枚举 | PARTIAL(工作区已中文化；待 D 批复验/提交) |
+| U-14 | C2 策略页：策略类型 `USER` 显示为英文 | 类型标签中文化（用户策略/系统策略），不暴露枚举 | PARTIAL(工作区已中文化；待 D 批复验/提交) |
 
 ## 4. 验收发现的需求变更（待 product 转写；验收期不改代码）
 
@@ -98,7 +99,7 @@
 
 ## 4.1 R 需求实施批次（设计已通过 2026-11-07）
 
-> 原则：设计已通过，按批次实现；批次 A/A1 已闭环，**W12-A 已提交 `6d66773`**；**W12-B/C1 最终已提交 `7210f1d`（R0 1489），真实链路已直测通过**；**W12-C2 功能/UI/test PASS 且已提交 `e0cf3d1`**，D 批未开始。批次间可并行，批次内按优先级串行。
+> 原则：设计已通过，按批次实现；批次 A/A1 已闭环，**W12-A 已提交 `6d66773`**；**W12-B/C1 最终已提交 `7210f1d`（R0 1489），真实链路已直测通过**；**W12-C2 功能/UI/test PASS 且已提交 `e0cf3d1`**；**W12-D 全量门禁 PASS（R0 1661、R1b 421、E2E 96 passed/2 BLOCKED）**，本地遗留修复未提交。批次间可并行，批次内按优先级串行。
 > 标记：🎨 = 需 ui 设计稿；🏛 = 需 architect 设计页；⚙ = 后端/前端局部修复，无需设计稿。
 > 统一验收门禁：前端 `npx vue-tsc -b` + `bash scripts/test/run_e2e.sh`；后端对应 pytest；交易/行情类需真实或仿真证据，环境不可得记 BLOCKED。
 > **本表只保留未完成项**；已 DONE 条目（F-01/F-78/F-81/F-82/F-87/F-88/F-89/F-90～F-96/F-104～F-106/F-108）已移出，证据见 `baseline-findings.md §0` 与 git。
@@ -109,13 +110,13 @@
 |---|---|---|---|---|---|---|
 | F-65 | 确认框在视口外 | 确认弹窗 teleport 到 body 并垂直居中，任何常见视口完整可见 | 非目标：不改下单/平仓表单字段；依赖：无 | 1280×720 视口下确认框完整可见（截图/视频），E2E 断言元素在视口内 | P1 | DONE：W12-B 已提交 `7210f1d`；E2E 断言确认框在视口内 |
 | F-83 | 保护单用品种级行情 | 保护单触发/平仓改用持仓合约级行情 | 非目标：不做全品种合约行情订阅改造（先覆盖持仓合约）；依赖：行情源设计 | 非主力合约持仓的保护单按合约价触发；平仓追价不偏离合约行情；给出仿真/模拟证据 | P1 | DONE：W12-B 已提交 `7210f1d`；331 rb STOP 3044 合约级真实触发 PASS |
-| F-97 | 总览浮盈/保证金前端自算 | 浮盈/保证金以后端权威快照为准；缺失时显式“未知/估算”并标来源 | 非目标：不改持仓/权益口径本身；依赖：后端 positions 补 `unrealized_pnl`/`margin` | 总览浮盈与 `/api/trading/positions` 同源同值；缺失显示“未知”而非 0；截图 + E2E | P1 | OPEN(owner=backend/frontend；触发=12 场景复验批次排期) |
+| F-97 | 总览浮盈/保证金前端自算 | 浮盈/保证金以后端权威快照为准；缺失时显式“未知/估算”并标来源 | 非目标：不改持仓/权益口径本身；依赖：后端 positions 补权威字段/资金摘要标识（持仓行 `float_pnl` 已落地） | 总览持仓行与 `/api/trading/positions` 同源同值；缺失显示“未知”而非 0；截图 + E2E | P1 | OPEN(owner=backend/frontend；持仓行已收口，资金摘要待 D 批复核/后续整改) |
 | F-98 | 结算账号切换竞态 | `refresh()` 加请求序号/`AbortController`，旧账号在途响应丢弃 | 非目标：不改结算接口与页面结构；依赖：无 | E2E 快速切换两账号，最终列表为新账号数据、无旧数据闪现；`vue-tsc` 通过 | P1 | OPEN(owner=frontend；C1 页面已改，待 reviewer 确认是否覆盖) |
 | F-99 | 保护单账号切换竞态 | 保护单列表加请求序号/取消，旧账号响应丢弃 | 非目标：不改保护单接口；依赖：无 | E2E 快速切换账号，列表只显示新账号保护单；`vue-tsc` 通过 | P1 | OPEN(owner=frontend；B 页面已改，待 reviewer 确认是否覆盖) |
-| F-100 | 部署安全基线 | 移除硬编码 `vscode:vscode`；禁 root 密码登录；收敛 NOPASSWD sudo；去掉 `privileged`；SSH 端口绑 127.0.0.1/受控网段 | 非目标：不改 compose 服务拓扑与开发流程；依赖：ops 部署安全基线 + 用户密钥 | `grep -rE "PermitRootLogin yes\|vscode:vscode" .devcontainer` 为空；`docker inspect` `Privileged=false`；2223 仅绑 localhost/受控网段 | P0（云上）/P1 | OPEN(owner=ops；触发=云部署前) |
+| F-100 | 部署安全基线 | 移除硬编码 `vscode:vscode`；禁 root 密码登录；收敛 NOPASSWD sudo；去掉 `privileged`；SSH 端口绑 127.0.0.1/受控网段 | 非目标：不改 compose 服务拓扑与开发流程；依赖：ops 部署安全基线 + 用户密钥 | `grep -rE "PermitRootLogin yes\|vscode:vscode" .devcontainer` 为空；`docker inspect` `Privileged=false`；2223 仅绑 localhost/受控网段 | P0（云上）/P1 | DEFERRED(本地；云部署前升 OPEN；owner=ops) |
 | F-101 | 回测策略版本竞态 | 新建回测快速切换策略时，旧策略详情/版本响应不得覆盖新选择 | 非目标：不改回测接口；依赖：无 | E2E 快速 A→B 切换后，提交 strategy_id 与 version 均属于 B；`vue-tsc` 通过 | P1 | OPEN(owner=frontend；C1 回测页已改，待 reviewer 确认是否覆盖) |
 | F-102 | 策略重复提交 / Admin 实盘实例双开 | 策略创建/新版本/建实例加提交锁；后端对实盘账号实例加唯一约束/幂等，admin 不跳过活跃实例上限 | 非目标：不改策略语义；依赖：后端唯一约束/配额校验 | 双击创建只产生一个实例；admin 不能创建第二个同配置的实盘账号实例；E2E + pytest | P1 | PARTIAL(owner=backend/frontend；W12-C2 已提交 `e0cf3d1`，待 D 批复验) |
-| F-103 | 云端口暴露公网 | 云部署 profile 将 5432/6379/8000/8673 绑 127.0.0.1 或去掉 ports，仅受控反代 | 非目标：不改本机开发网络；依赖：ops 云部署基线 | 云上 `ss -ltnp` 无 0.0.0.0 的 DB/Redis/API/前端监听 | P1（云上 P0） | OPEN(owner=ops；触发=云部署前) |
+| F-103 | 云端口暴露公网 | 云部署 profile 将 5432/6379/8000/8673 绑 127.0.0.1 或去掉 ports，仅受控反代 | 非目标：不改本机开发网络；依赖：ops 云部署基线 | 云上 `ss -ltnp` 无 0.0.0.0 的 DB/Redis/API/前端监听 | P1（云上 P0） | DEFERRED(本地；云部署前升 OPEN；owner=ops) |
 | F-107 | Setup 提交绕过校验 | `submit()` 首行 in-flight guard，提交前 valid 复核；后端 bootstrap 密码策略同步 ≥8（并入 F-13） | 非目标：不改首启流程；依赖：F-13 | Enter 连按只发一次；弱口令被前后端拒绝；E2E | P1 | OPEN(owner=frontend/backend；非当前 12 场景阻塞) |
 
 ### 批次 A1：已闭环（2026-11-08）

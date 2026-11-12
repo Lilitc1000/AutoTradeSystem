@@ -124,7 +124,7 @@ async def create_job(req: JobRequest, user: CurrentUser) -> dict[str, object]:
 async def create_scan(req: ScanRequest, user: CurrentUser) -> dict[str, Any]:
     """参数扫描（同步）；后续可复用任务队列拆成多个子任务。"""
     if not _is_admin(user):
-        raise HTTPException(status_code=422, detail="当前版本仅管理员可使用参数扫描")
+        raise HTTPException(status_code=403, detail="当前版本仅管理员可使用参数扫描")
     if req.strategy_id:
         raise HTTPException(status_code=422, detail="参数扫描暂只支持内置趋势策略")
     try:

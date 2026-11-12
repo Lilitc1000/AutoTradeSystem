@@ -12,7 +12,7 @@ import subprocess
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -42,6 +42,9 @@ from .strategy_runtime import StrategyRuntime
 QUEUE_KEY = f"{settings.redis_key_prefix}:backtest:jobs"
 _KEY_TTL = 7 * 24 * 3600
 MAX_RETRIES = 3
+# F-15：刚创建的任务在 create_run→enqueue 之间短暂为 PENDING/未入队；
+# 启动扫描只接管超过该宽限期的孤儿 PENDING，避免与 API 正常入队竞争。
+ORPHAN_PENDING_GRACE_SECONDS = 60
 
 
 def _key(kind: str, run_id: str) -> str:
@@ -384,6 +387,54 @@ async def recover_interrupted() -> list[str]:
     return requeue
 
 
+async def recover_pending_not_queued(
+    *,
+    queued: set[str],
+    skip: set[str] | None = None,
+    now: datetime | None = None,
+) -> list[str]:
+    """F-15：启动时接管“PG 是 PENDING、Redis 队列里却没有消息”的孤儿任务。
+
+    BRPOP 弹出后崩溃、Redis 重启/flush 会让任务永久卡 PENDING；这里按
+    ``created_at`` 超过宽限期的 PENDING 重新入队（取消的直接 CANCELLED，
+    重试超限的 FAILED）。``queued`` 是当前队列内容，``skip`` 是本轮已由
+    ``recover_interrupted`` 处理过的 run_id，避免重复累计 retry_count。
+    """
+    queued_ids = set(queued)
+    skipped = set(skip or ())
+    stamp = now or datetime.now(UTC)
+    cutoff = stamp - timedelta(seconds=ORPHAN_PENDING_GRACE_SECONDS)
+    requeue: list[str] = []
+    async with database.session() as session:
+        runs = (
+            await session.execute(
+                select(BacktestRun).where(
+                    BacktestRun.status == "PENDING",
+                    BacktestRun.created_at <= cutoff,
+                )
+            )
+        ).scalars().all()
+        for run in runs:
+            if run.run_id in queued_ids or run.run_id in skipped:
+                continue
+            if run.cancel_requested:
+                run.status = "CANCELLED"
+                run.finished_at = stamp
+                continue
+            if run.retry_count >= MAX_RETRIES:
+                run.status = "FAILED"
+                run.error = f"任务未入队且自动重试已达 {MAX_RETRIES} 次"
+                run.finished_at = stamp
+                continue
+            run.retry_count += 1
+            run.progress = 0
+            run.error = (
+                f"worker 启动发现未入队 PENDING，自动重试 {run.retry_count}/{MAX_RETRIES}"
+            )
+            requeue.append(run.run_id)
+    return requeue
+
+
 def run_job(run_id: str, raw: dict[str, Any]) -> BacktestReport:
     """同步执行一次回测（worker 线程内）；进度/取消写 Redis。"""
     spec = BacktestJobSpec.from_dict(raw)
@@ -623,6 +674,7 @@ __all__ = [
     "mark_cancelled",
     "read_progress",
     "recover_interrupted",
+    "recover_pending_not_queued",
     "request_cancel",
     "run_job",
     "run_sandboxed_strategy_job",

@@ -1,5 +1,5 @@
 # 修改密码（/password）功能基线
-状态：技术处置 12/12 已归类，剩余 6 待场景确认/待复验
+状态：2026-11-12 按当前代码/验收进度更新；F-34 已修（W12-A S-12 PASS：友好文案 + 5s 自动消失）；F-14 改密审计工作区已修、待 D 批复验；F-38 保持 DEFERRED
 
 ## 功能描述
 
@@ -12,7 +12,7 @@
 - 改密接口：`POST /api/auth/change-password`，请求 `{old_password, new_password}`（`frontend/src/api/auth.ts:32-36`；后端 `trading/router/auth.py:175-196`）。
 - 校验规则：前端要求旧密码非空、新密码至少 8 位、两次输入一致、且新密码不等于旧密码（`PasswordView.vue:14-20`）；后端校验旧密码（错误 400“当前密码不正确”，`auth.py:182-183`）、新密码长度 8–128（Pydantic，`auth.py:54`）、新旧不同（相同 422“新密码不能与当前密码相同”，`auth.py:184-185`）。
 - 会话失效：改密成功后 `password_hash` 更新、`token_version + 1`，并重新下发 `ats_session` cookie（`auth.py:187-196`）；其他使用旧 `token_version` 的会话在 `get_current_user` 校验时 401（`auth.py:80-81`）。
-- 错误呈现：`authApi` 对非 2xx 响应直接抛出 `API <path> -> <status>: <响应文本>`（`auth.ts:19`），页面用 error alert 显示整串（`PasswordView.vue:46`）。
+- 错误呈现：页面用 `ErrorNotice` 展示友好中文文案（不显示 API 路径/状态码/JSON 原文），5s 自动消失、可手动关闭（`PasswordView.vue:46-52`、`components/ErrorNotice.vue`）。
 
 **页面联动**
 
@@ -24,12 +24,12 @@
 
 | # | 操作 | 预期 | 用户判定 |
 |---|---|---|---|
-| 1 | 登录后点击顶栏“改密”。 | 进入 `/password`，卡片标题“修改密码”，右上显示当前登录用户名；表单为当前密码、新密码、确认新密码（`App.vue:100`、`PasswordView.vue:40-85`）。 | ❌（D-03；期望：只显示用户/账号名称，不显示 ID/资金账号/前置；待确认） |
+| 1 | 登录后点击顶栏“改密”。 | 进入 `/password`，卡片标题“修改密码”，右上只显示当前登录用户名（不显示用户 ID、资金账号或前置）；表单为当前密码、新密码、确认新密码（`App.vue:100`、`PasswordView.vue:40-85`）。 | ✅（D-03 旧口径已更新：仅显示名称，不暴露 ID/资金账号/前置） |
 | 2 | 三个输入框都为空。 | “确认修改”按钮禁用（旧密码为空且新密码不足 8 位）（`PasswordView.vue:14-20`、`78`）。 | ⬜ 待场景确认（按钮禁用态未实测） |
 | 3 | 只输入 7 位新密码。 | 按钮禁用，并显示行内提示“新密码至少 8 位”（`PasswordView.vue:79`）。 | ⬜ 待场景确认（7 位提示未实测） |
 | 4 | 两次输入的新密码不一致。 | 按钮禁用，并显示行内提示“两次输入不一致”（`PasswordView.vue:80`）。 | ⬜ 待场景确认（不一致提示未实测） |
 | 5 | 新密码与当前密码相同（其余合法）。 | 按钮禁用，页面没有单独提示说明原因（前端 `valid` 要求新旧不同，`PasswordView.vue:19`）。 | ⬜ 待场景确认（新旧相同无提示未实测） |
-| 6 | 输入错误的当前密码和合法新密码后提交。 | 提交按钮 loading 结束，页面出现 error alert，当前文本包含 `API /change-password -> 400: {"detail":"当前密码不正确"}` 原文；表单内容保留，可重试（`auth.py:182-183`、`auth.ts:19`、`PasswordView.vue:32-33`、`46`）。 | ⏸（D-05；期望：错误提示 5–8s 自动消失/可关闭，文案友好；待确认） |
+| 6 | 输入错误的当前密码和合法新密码后提交。 | 提交按钮 loading 结束，页面显示友好中文错误（如“当前密码不正确”），不出现 API 路径/状态码/JSON 原文；提示 5s 自动消失、可关闭；表单内容保留，可重试（`auth.py:267-273`、`PasswordView.vue:46-52`、`components/ErrorNotice.vue`）。 | ✅（F-34 已修，W12-A `6d66773` S-12 PASS；友好文案 + 5s） |
 | 7 | 输入正确的当前密码和合法新密码后提交。 | 出现 success alert“密码已更新（下次登录使用新密码）”；三个输入框清空；页面停留在 `/password`，不自动登出或跳转（`PasswordView.vue:27-31`、`47`）。 | ⬜ 待场景确认（改密成功提示未实测） |
 | 8 | 改密成功后继续在当前页面或切换到其他页面操作。 | 当前浏览器会话仍有效（后端已换发新 cookie），不需要立即重新登录（`auth.py:187-195`）。 | ✅ PASS（代码走查：改密后换发新 cookie，当前会话有效；K-06） |
 | 9 | 在另一个浏览器/隐身窗口用同一账号保持旧会话，完成改密后回到旧窗口操作。 | 旧窗口下一次请求 401；刷新页面后回到 `/login`，需用新密码重新登录（`auth.py:80-81`；`docs/agents/test.md`：改密后旧会话 401 属预期）。 | ✅ PASS（auth.py token_version+1 + test.md：旧会话 401 属预期） |
@@ -39,10 +39,10 @@
 
 ## 已知限制/例外
 
-- **错误提示展示 API 原文**：`authApi` 抛出的字符串包含接口路径、HTTP 状态和响应 JSON（`frontend/src/api/auth.ts:19`），页面原样展示（`PasswordView.vue:46`）。用户看到的不是纯中文原因；疑似 UX 缺陷。
+- **错误提示已友好化（F-34）**：改密失败不再展示含接口路径/HTTP 状态/响应 JSON 的原文，改为 `ErrorNotice` 友好中文文案，5s 自动消失、可手动关闭；W12-A `6d66773` S-12 PASS。
 - **成功文案与当前会话状态不完全一致**：提示“下次登录使用新密码”，但当前会话已换发新 cookie、无需重新登录；真正失效的是其他旧会话（`auth.py:190-195`）。
-- **无全局 401 跳转**：旧会话失效后，页面请求只抛错并显示，不会自动跳登录；需要用户刷新页面触发引导探活（`stores/auth.ts:14-29`）。
+- **无全局 401 跳转（F-38，DEFERRED）**：旧会话失效后，页面请求只抛错并显示，不会自动跳登录；需要用户刷新页面触发引导探活（`stores/auth.ts:14-29`）。本期后置，不重复判 ❌。
 - **密码规则只有长度与“新旧不同”**：无大小写/数字/符号组合、字典、历史密码限制（`auth.py:54`；`PasswordView.vue:17-19`）。
-- **改密不写审计**：`change_password` 未记录 `audit_log`；管理员在 `/users` 重置密码会记录 `user.reset_password`（`user_service.py:194-199`），两者审计不一致。
+- **改密审计（F-14）**：自助改密成功写 `auth.password_change`，旧密码错误写 `auth.password_change_failed`（详情只记用户与原因，不含密码）；管理员在 `/users` 重置密码仍写 `user.reset_password`。**工作区已修、未提交，待 D 批复验。**（`router/auth.py:12-13、259-290`、`user_service.py:194-199`）
 - **无 CSRF token**：会话为 httpOnly + `SameSite=Strict` cookie（`auth.py:99-113`），依赖同源/单机部署前提；不是 JWT header 模式。
 - **P2-03 无客户端超时**：改密请求可能长时间挂起。本轮不重复判 ❌（P2-03 已登记）。

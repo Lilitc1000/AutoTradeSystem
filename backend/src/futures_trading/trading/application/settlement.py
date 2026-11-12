@@ -33,9 +33,16 @@ def _dec(value: object) -> Decimal:
         return Decimal("0")
 
 
+_LONG_ALIASES = frozenset({"LONG", "多", "买", "BUY", "B", "0"})
+
+
 def _direction(value: object) -> str:
-    text = str(value or "").upper()
-    return "LONG" if text in {"LONG", "买", "BUY", "0"} else "SHORT"
+    """方向别名归一化（F-56）：中文“多/空”不得静默落到 SHORT。
+
+    未知值保持历史兼容行为（SHORT），避免旧结算单因无法识别整批失败。
+    """
+    text = str(value or "").strip().upper()
+    return "LONG" if text in _LONG_ALIASES else "SHORT"
 
 
 def _aggregate(rows: list[dict[str, Any]]) -> dict[tuple[str, str], Decimal]:
@@ -139,6 +146,18 @@ def _parse_day(text: str, fallback: datetime) -> datetime:
     return datetime.fromisoformat(text)
 
 
+def _cst_day_start(now: datetime | None = None) -> datetime:
+    """当前北京时间的自然日零点（F-32）。
+
+    CSV 未带日期且表单未填日期时，必须按 Asia/Shanghai 取当天；直接
+    ``datetime.now(UTC)`` 会让北京时间 00:00–07:59 落到 UTC 前一日，
+    结算行整体错一天。
+    """
+    moment = now or datetime.now(ZoneInfo("Asia/Shanghai"))
+    local = moment.astimezone(ZoneInfo("Asia/Shanghai"))
+    return local.replace(hour=0, minute=0, second=0, microsecond=0)
+
+
 def parse_settlement_csv(
     text: str,
     *,
@@ -149,10 +168,12 @@ def parse_settlement_csv(
 
     支持英文表头 contract/direction/quantity/avg_price/date/source/equity
     及中文别名 合约/方向/持仓量/均价/日期/来源/权益。
+    每组携带行内 ``equity``（F-31）：同一组多行时取最后一个非空值。
     """
-    fallback = default_date or datetime.now(UTC)
+    fallback = default_date or _cst_day_start()
     reader = csv.DictReader(io.StringIO(text.lstrip("\ufeff")))
     groups: dict[tuple[datetime, str], list[SettlementPosition]] = defaultdict(list)
+    equities: dict[tuple[datetime, str], Decimal] = {}
     for row in reader:
         contract = _column(row, "contract")
         if not contract:
@@ -164,7 +185,8 @@ def parse_settlement_csv(
         avg_text = _column(row, "avg_price")
         day = _parse_day(_column(row, "date"), fallback)
         source = _column(row, "source") or default_source
-        groups[(day, source)].append(
+        key = (day, source)
+        groups[key].append(
             SettlementPosition(
                 contract=contract,
                 direction=direction,
@@ -172,8 +194,16 @@ def parse_settlement_csv(
                 avg_price=Decimal(avg_text) if avg_text else None,
             )
         )
+        equity_text = _column(row, "equity")
+        if equity_text:
+            equities[key] = Decimal(equity_text)
     return [
-        {"date": day, "source": source, "positions": positions}
+        {
+            "date": day,
+            "source": source,
+            "positions": positions,
+            "equity": equities.get((day, source)),
+        }
         for (day, source), positions in groups.items()
     ]
 
@@ -276,7 +306,7 @@ def _parse_ctp_positions(lines: list[str], start: int) -> list[SettlementPositio
             if not contract:
                 continue
             side = data.get("B/S") or data.get("买/卖") or data.get("方向") or ""
-            direction = "LONG" if side.strip() in {"买", "Buy", "B", "LONG"} else "SHORT"
+            direction = _direction(side)
             quantity = next(
                 (
                     _dec(data[key])

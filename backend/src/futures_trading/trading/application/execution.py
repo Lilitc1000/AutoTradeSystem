@@ -20,7 +20,7 @@ import asyncio
 import logging
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any
@@ -98,6 +98,7 @@ class ExecutionService:
         config: ExecutionConfig | None = None,
         *,
         overfill_sink: Callable[[dict[str, Any]], None] | None = None,
+        cancel_marker: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
         self.orders = order_port
         self.ticks = tick_provider
@@ -106,6 +107,10 @@ class ExecutionService:
         # 超量兜底：订单/成交落库层（refresh_order_fill）会写 P0 风险事件，
         # 执行层额外提供可选回调（不引入 application → infrastructure 依赖）。
         self._overfill_sink = overfill_sink
+        # INV-F10-24：执行器自身追价撤单必须留下可辨识标记，人工平仓 runner
+        # 才能区分“执行器撤单可重试”与“用户/外部撤单不重报”。标记落库由
+        # 装配层注入（trade_gateway），回测/单测默认不写任何 DB。
+        self._cancel_marker = cancel_marker
         # F-82：记录“已真正交给 OrderPort 提交”的幂等键。出口占位行只有在
         # 未提交柜台时才允许置 REJECTED；已提交但执行期异常的订单必须保持
         # PENDING 等投影/对账，绝不能误判为废单。有界防常驻进程内存增长。
@@ -229,7 +234,11 @@ class ExecutionService:
     def _cancel_and_wait_sync(
         self, order: Order, *, execution_id: str = "", attempt: int = 0
     ) -> bool:
-        """撤单并等待终态/撤单确认；返回 False 表示不能安全重发。"""
+        """撤单并等待终态/撤单确认；返回 False 表示不能安全重发。
+
+        同步路径在事件循环外，无法 await 落库，因此不写
+        ``order.cancel.executor`` 标记；实盘人工平仓/保护单均走异步入口。
+        """
         current = self.orders.query(order.order_id) or order
         if current.is_final:
             logger.info(
@@ -619,12 +628,44 @@ class ExecutionService:
                 return last
             await asyncio.sleep(self.config.poll_interval)
 
+    async def _mark_cancel(self, order_id: str) -> None:
+        """落“执行器自身追价撤单”标记；失败只告警，不中断追单。
+
+        标记是人工平仓 runner 的来源辨识依据（INV-F10-24）：缺失时 runner
+        会把零成交 CANCELLED 按外部接管保守处理（转人工、不重报）。
+        同步追单路径（``_cancel_and_wait_sync``）在事件循环外，无法 await
+        落库；实盘人工平仓/保护单均走本异步入口。
+        """
+        if self._cancel_marker is None:
+            return
+        try:
+            await self._cancel_marker(order_id)
+        except Exception:  # noqa: BLE001 - 标记失败不得影响撤单/追单结果
+            logger.exception("执行器撤单标记写入失败 order_id=%s", order_id)
+
     async def _cancel_and_wait(
         self, order: Order, *, execution_id: str = "", attempt: int = 0
     ) -> bool:
-        """撤单并等待终态/撤单确认；返回 False 表示不能安全重发。"""
+        """撤单并等待终态/撤单确认；返回 False 表示不能安全重发。
+
+        INV-F10-24：进入时订单已终态 CANCELLED 只可能是任务之外的外部撤单
+        （执行器自身撤单一定发生在本次调用内），必须停止追价，避免把用户
+        撤单当成“未成交可重试”。只有撤单请求发出后订单仍非终态，才确认
+        是本次执行器撤销并写 ``order.cancel.executor``；投影滞后导致外部
+        撤单先生效时不得误标。
+        """
         current = self.orders.query(order.order_id) or order
         if current.is_final:
+            if current.status is OrderStatus.CANCELLED:
+                logger.warning(
+                    "订单已由外部撤销，停止追单 reason=external_cancel "
+                    "execution_id=%s attempt=%d order_id=%s filled=%s",
+                    execution_id,
+                    attempt,
+                    order.order_id,
+                    current.filled_quantity,
+                )
+                return False
             logger.info(
                 "无需撤单：订单已终态 execution_id=%s attempt=%d order_id=%s "
                 "status=%s filled=%s",
@@ -658,6 +699,32 @@ class ExecutionService:
                 exc,
             )
             return False
+        # 投影滞后保护：外部撤单可能先于本次请求在本地投影生效，此时
+        # ``cancel()`` 只是空转。请求后订单仍非终态才确认撤单由本次执行器
+        # 发起并写标记；直接终态则不得写 ``order.cancel.executor``。
+        after = self.orders.query(order.order_id) or order
+        if after.is_final:
+            if after.status is OrderStatus.CANCELLED:
+                logger.warning(
+                    "撤单请求前订单已被外部撤销，停止追单 reason=external_cancel "
+                    "execution_id=%s attempt=%d order_id=%s filled=%s",
+                    execution_id,
+                    attempt,
+                    order.order_id,
+                    after.filled_quantity,
+                )
+                return False
+            logger.info(
+                "撤单请求后订单已终态，不写执行器撤单标记 execution_id=%s "
+                "attempt=%d order_id=%s status=%s filled=%s",
+                execution_id,
+                attempt,
+                order.order_id,
+                after.status,
+                after.filled_quantity,
+            )
+            return True
+        await self._mark_cancel(order.order_id)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self.config.cancel_confirm_seconds
         while True:

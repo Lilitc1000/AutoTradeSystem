@@ -34,6 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import AuditLog, Order, RiskEvent, Trade
+from .dtos import OrderCommand
 
 logger = logging.getLogger(__name__)
 
@@ -173,7 +174,9 @@ def _order_values(record: dict[str, Any]) -> dict[str, Any]:
 async def upsert_order(session: AsyncSession, record: dict[str, Any]) -> int:
     """按 order_id 幂等 upsert 订单投影，返回主键。"""
     values = _order_values(record)
-    stmt = pg_insert(Order).values(**values)
+    # on_conflict_* 返回 ReturningInsert/Insert 的具体子类，覆盖初始 Insert
+    # 类型会让 mypy 报 assignment；与 claim_order_idempotency 一致显式 Any。
+    stmt: Any = pg_insert(Order).values(**values)
     excluded = stmt.excluded
     stmt = stmt.on_conflict_do_update(
         index_elements=[Order.order_id],
@@ -247,7 +250,7 @@ async def insert_trade_if_new(
     去重——普通 (account_id, trade_id) 唯一键对 NULL 不生效，必须显式指定
     部分索引作为冲突目标（P1-1）。
     """
-    stmt = pg_insert(Trade).values(
+    stmt: Any = pg_insert(Trade).values(
         order_pk=order_pk,
         account_id=account_id,
         quantity=quantity,
@@ -352,6 +355,41 @@ async def refresh_order_fill(
             )
     await session.execute(update(Order).where(Order.id == order_pk).values(**values))
     return total
+
+
+def command_reservation_record(command: OrderCommand) -> dict[str, Any]:
+    """订单占位记录（F-82）：order_id 与 adapters.submit 的公式保持一致。
+
+    供 trade.order 消费循环与 F-10 人工平仓任务执行器共用，避免两套
+    占位/幂等公式漂移（任务执行器绕过总线直接执行，必须显式占位）。
+    """
+    return {
+        "order_id": f"{command.instance_id}-{command.idempotency_key}",
+        "idempotency_key": command.idempotency_key,
+        "account_id": command.account_id,
+        "instance_id": command.instance_id,
+        "signal_id": command.signal_id,
+        "contract": command.contract,
+        "symbol": command.symbol,
+        "direction": str(command.direction),
+        "offset": str(command.offset),
+        "quantity": str(command.quantity),
+        "price_type": str(command.price_type),
+        "limit_price": str(command.limit_price) if command.limit_price is not None else None,
+        "status": "PENDING",
+        # F-82：占位标记——对账据此跳过“尚未下发柜台、无 OrderRef”的内部行。
+        "reject_reason": RESERVATION_REASON,
+        "stop_loss_price": (
+            str(command.stop_loss_price) if command.stop_loss_price is not None else None
+        ),
+        "take_profit_price": (
+            str(command.take_profit_price) if command.take_profit_price is not None else None
+        ),
+        "trailing_mode": command.trailing_mode,
+        "trail_distance": (
+            str(command.trail_distance) if command.trail_distance is not None else None
+        ),
+    }
 
 
 async def claim_order_idempotency(record: dict[str, Any]) -> bool:
@@ -482,6 +520,7 @@ __all__ = [
     "RESERVATION_REASON",
     "RESERVATION_REJECTED_PREFIX",
     "claim_order_idempotency",
+    "command_reservation_record",
     "insert_trade_if_new",
     "persist_order_record",
     "refresh_order_fill",

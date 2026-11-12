@@ -49,6 +49,17 @@ export function strategyInstanceStatusLabel(status: string): string {
   return STRATEGY_INSTANCE_STATUS_TEXT[status] ?? status;
 }
 
+/** 策略类型（策略库 `type`）：USER/SYSTEM 是内部枚举，页面只展示中文语义。 */
+const STRATEGY_TYPE_TEXT: Record<string, string> = {
+  USER: "用户策略",
+  SYSTEM: "系统策略",
+  BUILTIN: "系统策略",
+};
+
+export function strategyTypeLabel(type: string): string {
+  return STRATEGY_TYPE_TEXT[type] ?? type;
+}
+
 /** 订单状态（后端 OrderStatus）：PENDING 是“待报”，不是信号的“待执行”。 */
 const ORDER_STATUS_TEXT: Record<string, string> = {
   PENDING: "待报",
