@@ -20,7 +20,7 @@
 - **CLOSED**：commit + 定向回归/证据 + 原复现消失 + reviewer 复核，四者齐备。
 - **SUPERSEDED**：被新方案替代并写明替代项；不再作为待办。
 - **禁止**：把真实链路待清场（B-002/B-006/B-012）或待 reviewer 确认项（F-97～F-99/F-101）写成 DONE/CLOSED；待确认项保持 OPEN 并标「待 reviewer 确认」，不得猜 DONE。
-- **当前计数（2026-11-12，W12-D 后，F-10 真实 CTP PASS）**：OPEN **20** / DEFERRED **46** / PARTIAL **11** / CLOSED **44** / SUPERSEDED **5**（BLOCKED 条目见 `backlog.md`：B-007/B-008/B-013；F-10 已转 CLOSED/DONE）。
+- **当前计数（2026-11-12，W12-D 复跑后，F-10/F-03 PASS）**：OPEN **19** / DEFERRED **46** / PARTIAL **11** / CLOSED **45** / SUPERSEDED **5**（BLOCKED 条目见 `backlog.md`：B-007/B-008/B-013；F-10、F-03 已转 CLOSED/DONE）。
 
 ## 0. 验收基线（active，单一真相源）
 
@@ -33,10 +33,10 @@
   - **真实链路直测**：B-002 rb、B-006 CFFEX/INE 实际开/平仓 FILLED；S-05/S-06 rb 止损真实触发、OCO 兄弟撤销、单腿/OCO 改价通过；331 最终 0 仓/0 单/0 保护单，318 active。B-012 双写 3 status/2 fill 捕获 PASS。
   - **探针**：day/protective exit 1 来自旧快照/中断，不是交易失败；f114 今日无效；B-012 正式双写已捕获。
   - **W12-C2**：**DONE**（已提交 `e0cf3d1`；2026-11-11 功能/UI/test PASS）；R-10 默认 30%/90%，策略版本可覆盖，手工单不限制；backend 定向 85、r1a 495 / r1b 392、正式 E2E 8 passed（新增 `strategies-risk.spec.ts`）；ui 复签 5 P1 闭环，P2 D1/D2/D3 仅记录。C2 相关 F 项仍 PARTIAL 仅指 D 批复验，不影响 C2 批次完成。
-  - **W12-D（2026-11-12）**：R0 **1661 passed**、R1b **421 passed**；全量 E2E **96 passed**，2 项 `market_quotes`（114/160）后续已 PASS；**F-72 复跑 TIME-BLOCKED**（21:00 历史 1m bars 不足 60 根，时段前置，待 23:00/数据充足复跑，不写成 PASS）。本地遗留修复（UI P2、F-22/23/24/25/28/98/99/101/107、F-07/08/12/13/14/31/32/56/60/P2-07/08/15 等）在工作区已修、reviewer 通过但**未提交**。
+  - **W12-D（2026-11-12）**：R0 **1661 passed**、R1b **421 passed**；全量 E2E **96 passed**，2 项 `market_quotes`（114/160）后续已 PASS；**F-72 夜盘分时复跑 PASS**（2026-11-12 22:08，1 passed；21:00 时 bars 不足的 TIME-BLOCKED 已解除）。本地遗留修复（UI P2、F-22/23/24/25/28/98/99/101/107、F-07/08/12/13/14/31/32/56/60/P2-07/08/15 等）已随 W12-D 门禁提交 `021a050`（后端）与 `83f3832`（前端）落地。
   - **F-10（2026-11-12，真实 CTP PASS → DONE）**：人工平仓异步任务实现（三表/`POST /api/trading/close-tasks` 202、后台 5 次/30 分钟、任务完全隐藏、持仓表 4 列/后端 `float_pnl`、失败仅 toast、不自动撤单）之外，SimNow 331 实盘仿真完成真实链路：rb2701 开 1 手 @3027 FILLED → 平仓任务 202 → 平仓 FILLED @3025 → 331 持仓 1→0、任务 COMPLETED；重复提交 409 `CLOSE_NOT_AVAILABLE` 无第二笔委托；不自动撤单；清理后 318 active。switch-preflight 修复后 318 有 2 个 BROKER 持仓时返回 2/available=true。F-10 定向 E2E 4 passed、UI 签收 PASS；证据 `backend/data/acceptance/20261112/f10-real-ctp/`、`f10-ui/`、`f10/`。
 - **规则**：active 状态只在本表维护；backlog 只放未完成/阻塞；变更按实现缺陷/验收标准缺陷/需求变更/UX 摩擦分类，旧项标 `SUPERSEDED`。**本表 `PASS`/`RESOLVED` 与 `DONE` 等价（有证据/已签收）**；PARTIAL/BLOCKED 必须带剩余条件。
-- **当前计数（2026-11-12，W12-D 后，F-10 PASS）**：本文件 OPEN **20** / DEFERRED **46** / PARTIAL **11** / CLOSED **44** / SUPERSEDED **5**；分流口径见「当前范围」小节；B-002/B-006/B-012 已完成；真实链路证据见 `20261111/`、`20261112/`。
+- **当前计数（2026-11-12，W12-D 复跑后，F-10/F-03 PASS）**：本文件 OPEN **19** / DEFERRED **46** / PARTIAL **11** / CLOSED **45** / SUPERSEDED **5**；分流口径见「当前范围」小节；B-002/B-006/B-012 已完成；真实链路证据见 `20261111/`、`20261112/`。
 - **需求语义**：F-82 PENDING/跳空、F-87 权限语义、F-88/F-89 优先级见 `inventory.md §八`；策略归属/实例绑定账号/受控切换见 `inventory.md §8.6`（本节不重复）。
 
 | 项 | 状态 | 证据/commit | owner | 备注 |
@@ -76,7 +76,7 @@
 | W12-B 交易包（S-03～S-07） | **DONE** | `7210f1d`；B-002/B-006 CFFEX+INE 实盘 SIM 开平、保护单止损触发/OCO、B-012 双写 | backend/frontend/test | 331 最终 0 仓；B-012 双写 3 status/2 fill |
 | W12-C1 回测/结算（S-09/S-10） | **DONE** | `7210f1d`；C1 前端 E2E 7/7、旧回测 1/1、R0 1489 | backend/frontend/test | B-007 专有格式仍 BLOCKED |
 | W12-C2 策略/版本/启停 + R-10（S-08） | **DONE** | 已提交 `e0cf3d1`；功能/UI/test PASS；backend 定向 85、r1a 495 / r1b 392、正式 E2E 8 passed（新增 `strategies-risk.spec.ts`）；R-10 默认 30%/90%、策略版本可覆盖、手工单不限制 | backend/frontend/ui/test | D 批复验；P2 D1/D2/D3 仅记录 |
-| W12-D 全量门禁 + 12 场景复验 | **DONE（门禁）** | R0 1661 passed、R1b 421 passed；全量 E2E 96 passed；2 项 `market_quotes` 非交易时段 BLOCKED（后续 114/160 已 PASS）；F-72 复跑 TIME-BLOCKED（21:00 历史 1m bars 不足 60 根，时段前置） | test/frontend/backend | F-10 真实 CTP 已 PASS（见下行） |
+| W12-D 全量门禁 + 12 场景复验 | **DONE（门禁）** | 已提交 `021a050`（后端门禁与 F-10）＋`83f3832`（前端总览/F-03）；R0 1661 passed、R1b 421 passed；全量 E2E 96 passed；2 项 `market_quotes` 非交易时段 BLOCKED（后续 114/160 已 PASS）；F-72 夜盘分时 2026-11-12 22:08 复跑 **PASS**（1 passed，TIME-BLOCKED 解除），D 批无已知 E2E 失败 | test/frontend/backend | F-10 真实 CTP 已 PASS（见下行）；F-03 已提交（见下行） |
 | F-10 人工平仓异步任务 | **DONE** | 三表/202 API、5 次/30 分钟、任务隐藏、持仓 4 列/后端浮盈、失败 toast、不自动撤单、定向 E2E 4 passed；**真实 CTP PASS**：331 rb2701 开 1 手 @3027 FILLED → 平仓 202 → FILLED @3025，持仓 1→0、任务 COMPLETED，重复提交 409 `CLOSE_NOT_AVAILABLE` 无第二笔委托，清理后 318 active；switch-preflight 修复后 318 两持仓返回 2/available=true；UI 签收 PASS | backend/frontend/test | 证据 `20261112/f10-real-ctp/`、`f10-ui/`、`f10/` |
 
 ### 影响矩阵（后续变更按此重跑）
@@ -117,6 +117,8 @@
 | v19 | 2026-11-12 | C2 提交确认 | S-08/R-10/W12-C2 状态 | C2 代码已提交 `e0cf3d1`（`feat(trading): 完成12场景C2策略与保证金风控`）；W12-C2 全账本状态 PARTIAL → DONE；C2 相关 F 项保留 PARTIAL，仅指 D 批复验，不阻塞 C2 批次完成 | 未改代码、未 commit；D 批当时未开始（后续见 v20/W12-D） |
 | v20 | 2026-11-12 | W12-D 门禁 + F-10 账本 | W12-D/F-09/F-10 | W12-D R0 1661、R1b 421、E2E 96 passed（2 项行情非交易时段 BLOCKED）；F-10 人工平仓异步任务实现并定向 E2E 4 passed，状态 OPEN→PARTIAL（真实 CTP 待验）；F-09 按 B 口径实现，OPEN→PARTIAL；F-10 设计页永久规则沉淀到 `system-trading.md`/`inventory.md §8.7`/`backlog.md` 后删除 | 未改代码、未 commit；剩余 BLOCKED 见 backlog |
 | v21 | 2026-11-12 | F-10 真实 CTP PASS | F-10/W12-D/F-72 | F-10 PARTIAL→DONE（≈CLOSED）：SimNow 331 rb2701 开 1 手 @3027 FILLED → `close-tasks` 202 → 平仓 FILLED @3025，持仓 1→0、任务 COMPLETED，重复提交 409 `CLOSE_NOT_AVAILABLE` 无第二笔委托，不自动撤单，清理后 318 active；switch-preflight 修复后 318 两持仓返回 2/available=true；定向 E2E 4 passed、UI 签收 PASS。计数 PARTIAL 12→11、CLOSED 43→44；W12-D 两项 `market_quotes`（114/160）已 PASS，F-72 复跑 TIME-BLOCKED（21:00 bars 不足，不判失败，待 23:00/数据充足复跑） | 仅文档回填、未改代码/DB/容器、未 commit |
+| v22 | 2026-11-12 | 总览持仓只读 + F-03 修复（工作区） | F-02/F-03/S-04 | 总览持仓表移除行内平仓/操作列，4 列只读，点击行进入详情；平仓只在详情页 `OrderPanel`（F-10 异步不变）。F-03：平仓按实际持仓合约（`heldContractsOf`/`closeContracts`），多合约可显式选择、确认时固定；开仓仍按行情合约；不显示可平量数字。`vue-tsc` 通过、全量 Vitest 250 passed、定向 E2E 15 passed；证据 `backend/data/acceptance/20261112/dashboard-no-inline-close/`。F-03 保持 OPEN（工作区已修、**未提交**），不计 CLOSED/DONE | 仅文档回填、未改代码/DB/容器、未 commit |
+| v23 | 2026-11-12 | W12-D 复跑收口 + F-03 提交 | F-72/F-03/W12-D | F-72 夜盘分时于 22:08 复跑 **PASS**（1 passed），21:00 bars 不足的 TIME-BLOCKED 解除；W12-D 无已知 E2E 失败，`market_quotes` 114/160 已 PASS。F-03 提交 `83f3832`（总览只读 4 列、无行内平仓、点击行进详情；详情页按持仓合约平仓、多合约可选、确认固定；开仓不变），状态 OPEN→CLOSED/DONE；W12-D 遗留修复已随 `021a050`（后端）/`83f3832`（前端）提交。计数 OPEN 20→19、CLOSED 44→45 | 仅文档回填、未改代码/DB/容器、未 commit |
 
 ## A. 高优先级（资金 / 权限 / 数据）
 
@@ -124,7 +126,7 @@
 |---|---|---|---|---|
 | F-01 | market-symbol | 详情页“平仓”固定 `direction=SHORT, offset=CLOSE`，只平多；空头持仓在本页无平仓入口。**用户已明确认定为严重 BUG** | `OrderPanel.vue:262-269`、`lib/order.ts:86-88` | CLOSED(A1 修复；commit 见 git log) |
 | F-02 | dashboard | 持仓行“平仓”无二次确认，单击立即市价平整行持仓；与详情页确认弹窗不一致 | `HomeView.vue:161-198` | CLOSED(W12-B S-04 已提交 `7210f1d`；E2E) |
-| F-03 | market-symbol | 合约优先用行情 `contract`，持仓合约与主力不一致时按行情合约计算可平量（可能为 0），平仓打到错误合约 | `SymbolView.vue:156-162` | OPEN(owner=frontend/backend；触发=S-04 复验时核对可平量按持仓合约) |
+| F-03 | market-symbol | 合约优先用行情 `contract`，持仓合约与主力不一致时按行情合约计算可平量（可能为 0），平仓打到错误合约 | `backend/data/acceptance/20261112/dashboard-no-inline-close/`、commit `83f3832` | CLOSED(commit `83f3832`；平仓按实际持仓合约 `heldContractsOf`/`closeContracts`，多合约可显式选择、确认时固定，开仓仍按行情合约，不显示可平量数字；总览只读、无行内平仓；`vue-tsc` 通过 + 全量 Vitest 250 passed + 定向 E2E 15 passed) |
 | F-04 | accounts | 删除交易账号无二次确认；级联删除保护单，并把 orders/trades 的 `account_id` 置空，审计断链 | `AccountsView.vue:170-179`、`models.py:199-201,254-256,428-430` | DEFERRED(owner=frontend；非当前 12 场景；账号删除二次确认属 UI 债；触发=账号管理 UI 债/审计整改批次) |
 | F-05 | users | 删除用户会级联删除其全部交易账号与保护单；普通用户因此看不到自己的历史成交/订单 | `UsersView.vue:198-208`、`models.py:509-511,425-429`、`trading.py:316-345` | DEFERRED(owner=product/backend；删除用户级联语义；触发=账号/用户生命周期需求立项，非当前阻塞) |
 | F-06 | protective-orders | 创建保护单不校验合约是否存在、是否有对应持仓、数量是否超过持仓；可能创建“看起来有保护但不可执行”的单 | `protective_order_service.py:110-190` | CLOSED(W12-B C07 无持仓 409；已提交 `7210f1d`) |

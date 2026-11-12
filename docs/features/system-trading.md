@@ -36,7 +36,7 @@
 - `trade_gateway` 是**唯一交易出口**：人工开仓与策略单经 Redis `trade.order` 进入，不由 API 直连 CTP；保护单触发与 F-10 人工平仓任务均由该进程执行。人工平仓任务不经过 `trade.order` 总线：网关 `_manual_close_loop` 按 DB 任务/租约领取，直接调用 `session.executor.execute`（只减仓路径）。
 - `api_dashboard` 的 lifespan 启动 `FillWriter`（`trade.fill → orders/trades`）与 `BarAccumulator`；`FillWriter` 停机期间 pub/sub 成交会丢，由 trade_gateway 重启同步补拉。
 - `strategy_core` 每 60 秒调用日切，北京时间 21:00 后才写 `DailyPnl`；`maintenance` 每日 16:30 只做行情补缺、周期聚合、生命周期清理与数据校验，**不写 `DailyPnl`、不做交易结算**。
-- 页面关系：`/market/:symbol` 下单面板与 `/dashboard` 行内平仓创建人工平仓任务（`close-tasks`）；开仓仍调用人工下单 API；`/protective-orders` 展示/管理保护单；`/settlements` 展示/导入结算单；`/accounts` 决定当前激活账号。页面自身的操作/展示条目见对应 `docs/features/*.md`，本文件不重复。
+- 页面关系：`/market/:symbol` 下单面板创建人工平仓任务（`close-tasks`），平仓按实际持仓合约（F-03 已提交 `83f3832`）；`/dashboard` 持仓表只读、点击行进入品种详情（无行内平仓）；开仓仍调用人工下单 API；`/protective-orders` 展示/管理保护单；`/settlements` 展示/导入结算单；`/accounts` 决定当前激活账号。页面自身的操作/展示条目见对应 `docs/features/*.md`，本文件不重复。
 
 ### 证据约定
 
