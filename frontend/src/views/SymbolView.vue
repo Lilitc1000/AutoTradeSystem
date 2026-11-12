@@ -16,7 +16,7 @@ import OrderConfirmModal from "../components/OrderConfirmModal.vue";
 import { tradesApi, type TradeListItem } from "../api/trades";
 import { protectiveOrdersApi, type ProtectiveOrderView } from "../api/protective_orders";
 import { errorText } from "../lib/errors";
-import { changeClass, fmt, fmtPct, normalizeContract } from "../lib/order";
+import { changeClass, fmt, fmtPct, heldContractsOf, normalizeContract } from "../lib/order";
 import { buildIntraday } from "../lib/intraday";
 import { num } from "../lib/quote";
 import { currentTradingDay } from "../lib/trading_sessions";
@@ -322,6 +322,10 @@ async function retryAccount() {
   await loadProtectiveOrders();
 }
 
+/** 当前品种实际持仓合约（数量>0，按持仓量降序）：平仓只打这些合约（F-03）。
+ *  行情主力在换月时可能已切到新合约，不能拿来覆盖持仓合约。 */
+const closeContracts = computed(() => heldContractsOf(positions.value, symbol.value));
+
 /** 当前真实合约：优先行情快照 contract，其次品种当前持仓，最后回退 2701。 */
 const activeContract = computed(() => {
   const quoted = normalizeContract(quote.value?.contract);
@@ -525,6 +529,7 @@ onUnmounted(() => {
           :contract="activeContract"
           :quote="quote"
           :positions="positions"
+          :close-contracts="closeContracts"
           :account-active="accountActive"
           :position-source="account.positionSource"
           :broker-checked-at="account.brokerCheckedAt"

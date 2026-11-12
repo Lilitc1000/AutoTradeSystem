@@ -5,7 +5,7 @@
  *  - 数量 −10/−5/+5/+10 + 直接输入，整数归一（R-07）；
  *  - 平多/平空双入口、可平量为 0 禁用并说明；
  *  - 提交中禁关闭/重复；失败在确认框内给友好文案与下一步（S-12）；
- *  - 总览行内平仓走同一确认框（F-02）。
+ *  - 总览持仓只读、点击行进入品种详情（平仓唯一入口在详情页）。
  *
  *  真实下单/平仓链路属外部 BLOCKED（B-002/B-006），不在本 spec 覆盖。
  */
@@ -201,32 +201,27 @@ test.describe("S-03/S-04 确认框与数量", () => {
   });
 });
 
-test.describe("S-04 总览行内平仓（F-02）", () => {
-  test("行内平仓走同一确认框，确认后按持仓方向提交", async ({ page }) => {
+test.describe("S-04 总览持仓入口（平仓在详情页）", () => {
+  test("总览持仓只读；点击持仓行进入品种详情，由下单面板平仓", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 720 });
     await login(page);
     await page.waitForTimeout(1000);
-    const mock = await installMock(page, stateWithRb());
+    await installMock(page, stateWithRb());
     await page.goto("/dashboard");
 
     await expect(page.getByText("当前持仓", { exact: true })).toBeVisible({ timeout: 15_000 });
-    await page.getByRole("button", { name: "平仓", exact: true }).click();
+    await expect(page.getByTestId("position-contract")).toBeVisible();
+    // 总览持仓表只有 4 个数据列，不再提供行内“平仓”操作
+    const headers = (await page.locator(".n-data-table th").allTextContents()).map((text) =>
+      text.trim(),
+    );
+    expect(headers).toEqual(["合约", "方向", "持仓数量", "浮盈浮亏"]);
+    await expect(page.getByRole("button", { name: "平仓", exact: true })).toHaveCount(0);
 
-    const modal = page.getByTestId("order-confirm-modal");
-    await expect(modal).toBeVisible();
-    await expect(modal).toContainText("平多");
-    await expect(modal).toContainText("rb2701");
-    await expect(modal).toContainText("2 手");
-
-    await page.getByRole("button", { name: "确认平仓" }).click();
-    await expect.poll(() => mock.state.lastCloseTaskBody).not.toBeNull();
-    expect(mock.state.lastCloseTaskBody).toMatchObject({
-      contract: "rb2701",
-      direction: "SHORT",
-      offset: "CLOSE",
-      quantity: 2,
-      price_type: "MARKET",
-    });
-    await expect(modal).toBeHidden({ timeout: 1000 });
+    // 点击持仓行进入详情；平仓入口在下单面板
+    await page.locator(".n-data-table tbody tr").filter({ hasText: "rb2701" }).click();
+    await expect(page).toHaveURL(/\/market\/rb/);
+    await expect(page.getByTestId("order-close-long")).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId("order-close-long")).toBeEnabled();
   });
 });

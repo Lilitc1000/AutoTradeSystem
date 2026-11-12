@@ -104,6 +104,32 @@ export function buildOrderPayload(params: {
   return payload;
 }
 
+/** 合约代码 → 品种代码（`rb2701` → `rb`；带交易所前缀也能处理）。 */
+function _symbolOfContract(contract: string): string {
+  const bare = normalizeContract(contract) ?? contract;
+  return bare.replace(/\d+$/, "") || bare;
+}
+
+/** 当前品种下实际有持仓的合约（数量 > 0），按总持仓量降序、同量按合约字典序。
+ *
+ *  F-03：详情页行情 `contract` 是主力合约，换月/持仓合约与主力不一致时不能用来平仓。
+ *  平仓合约只能从这里取；无持仓返回空数组（调用方决定回退策略，不在此猜测）。 */
+export function heldContractsOf(
+  positions: { contract: string; symbol?: string; quantity: string | number }[],
+  symbol: string,
+): string[] {
+  const totals = new Map<string, number>();
+  for (const position of positions) {
+    const quantity = Number(position.quantity);
+    if (!position.contract || !Number.isFinite(quantity) || quantity <= 0) continue;
+    if ((position.symbol || _symbolOfContract(position.contract)) !== symbol) continue;
+    totals.set(position.contract, (totals.get(position.contract) ?? 0) + quantity);
+  }
+  return [...totals.entries()]
+    .sort(([a, qtyA], [b, qtyB]) => qtyB - qtyA || a.localeCompare(b))
+    .map(([contract]) => contract);
+}
+
 /** 可平量展示聚合（数据必须来自后端 positions，柜台快照优先）。
  *  仅当来源为 BROKER 且快照可用时，才作为平多/平空的可用性与数量边界（F-01）；
  *  LOCAL/刷新失败时不得据此拦截，由后端 409 兜底（W3-05）。 */

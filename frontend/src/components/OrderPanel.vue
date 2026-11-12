@@ -7,9 +7,11 @@
  *  F-10：平仓改为异步任务——确认后立即关闭弹窗、不 loading、不 await；
  *  失败只在 toast 提示品种 + 剩余手数，任务 ID/状态/重试次数不进入 UI。
  *  开仓保持原同步路径（不改契约）。
+ *  F-03：平仓只能提交到当前品种的实际持仓合约——行情主力换月后 contract 与持仓
+ *  合约可能不一致，禁止用行情 contract 覆盖；开仓仍按行情/当前合约。
  */
 import { onBeforeUnmount, computed, ref, watch } from "vue";
-import { NAlert, NButton, NCard, NInputNumber, NTag, useMessage } from "naive-ui";
+import { NAlert, NButton, NCard, NInputNumber, NSelect, NTag, useMessage } from "naive-ui";
 import ErrorNotice from "./ErrorNotice.vue";
 import OrderConfirmModal from "./OrderConfirmModal.vue";
 import SourceBadge from "./SourceBadge.vue";
@@ -55,6 +57,9 @@ const props = withDefaults(
     brokerCheckedAt?: string | null;
     positionsLoading?: boolean;
     positionsError?: string | null;
+    /** F-03：当前品种实际持仓合约（数量>0，按持仓量降序）。平仓只提交到这些合约；
+     *  为空表示无持仓合约信息，回退到面板合约并由后端拒绝（沿用 W3-05，不在前端猜）。 */
+    closeContracts?: string[];
   }>(),
   {
     compact: false,
@@ -63,6 +68,7 @@ const props = withDefaults(
     brokerCheckedAt: null,
     positionsLoading: false,
     positionsError: null,
+    closeContracts: () => [],
   },
 );
 
@@ -80,7 +86,12 @@ const submitting = ref(false);
 const errorMsg = ref<string | null>(null);
 const resultMsg = ref<string | null>(null);
 /** F-10：client_request_id 在打开确认框时生成，提交时原样携带（双击/网络重试幂等）。 */
-const pending = ref<{ action: OrderAction; summary: string; requestId: string | null } | null>(null);
+const pending = ref<{
+  action: OrderAction;
+  contract: string;
+  summary: string;
+  requestId: string | null;
+} | null>(null);
 /** 确认框内错误（V20：提交失败必须显示在弹窗内，不能只留在面板顶部）。 */
 const confirmError = ref<string | null>(null);
 /** F-10：平仓体验层去抖（<1s）与终态跟踪器（仅用于失败 toast，不渲染）。 */
@@ -117,7 +128,37 @@ watch(quantity, (value) => {
   if (next !== value) quantity.value = next;
 });
 
-const closeable = computed(() => closeableOf(props.positions, props.contract));
+/** F-03：平仓合约池只来自实际持仓；无持仓合约信息时回退到面板合约（后端拒绝兜底）。
+ *  开仓永远用 props.contract，不受这里影响。 */
+const closeContractPool = computed<string[]>(() => {
+  const held = props.closeContracts ?? [];
+  return held.length > 0 ? held : [props.contract];
+});
+const closeContract = ref<string>(closeContractPool.value[0] ?? props.contract);
+const closeContractOptions = computed(() =>
+  closeContractPool.value.map((contract) => ({ label: contract, value: contract })),
+);
+/** 换月（行情主力 ≠ 持仓合约）或多合约持仓时才展示，常规场景不增加视觉噪音。 */
+const showCloseContract = computed(
+  () => closeContractPool.value.length > 1 || closeContract.value !== props.contract,
+);
+// 持仓刷新后：原选择仍有效就保留；持仓合约消失则切到当前池首项，绝不回落到行情主力。
+watch(
+  () => [props.closeContracts, props.contract] as const,
+  () => {
+    const pool = closeContractPool.value;
+    if (pool.includes(closeContract.value)) return;
+    closeContract.value = pool[0] ?? props.contract;
+  },
+);
+
+/** F-03：平仓动作的目标合约；开仓仍按行情/当前合约。 */
+function _contractFor(action: OrderAction): string {
+  const isClose = action === "CLOSE_LONG" || action === "CLOSE_SHORT";
+  return isClose ? closeContract.value : props.contract;
+}
+
+const closeable = computed(() => closeableOf(props.positions, closeContract.value));
 
 /** 可用于平仓限制的可平量：仅柜台权威快照（BROKER 且刷新未失败）。
  *  LOCAL/接口失败时返回 null——不得用本地投影禁用或截断平仓，交后端 409 兜底（W3-05）。 */
@@ -143,18 +184,20 @@ function _orderPrice(action: OrderAction): number | null {
 /** 面板委托价展示（买多视角）。 */
 const displayPrice = computed(() => _orderPrice("OPEN_LONG"));
 
-/** 平仓方向的可平量边界；非柜台权威快照或开仓返回 null（不做前端限制）。 */
-function _closeableLimit(action: OrderAction): number | null {
-  if (brokerCloseable.value === null) return null;
-  if (action === "CLOSE_LONG") return brokerCloseable.value.long;
-  if (action === "CLOSE_SHORT") return brokerCloseable.value.short;
+/** 平仓方向的可平量边界；非柜台权威快照或开仓返回 null（不做前端限制）。
+ *  contract 显式传入：提交阶段按确认框固定的合约计算，不受确认期间持仓刷新影响。 */
+function _closeableLimit(action: OrderAction, contract = closeContract.value): number | null {
+  if (props.positionSource !== "BROKER" || props.positionsError) return null;
+  const limits = closeableOf(props.positions, contract);
+  if (action === "CLOSE_LONG") return limits.long;
+  if (action === "CLOSE_SHORT") return limits.short;
   return null;
 }
 
 /** 平仓数量不得超过对应方向可平量；返回是否仍可提交。
  *  开仓/非 BROKER 不限额；可平量为 0 时按钮已禁用，这里兜底防 Enter/程序化调用。 */
-function _applyCloseLimit(action: OrderAction): boolean {
-  const limit = _closeableLimit(action);
+function _applyCloseLimit(action: OrderAction, contract = closeContract.value): boolean {
+  const limit = _closeableLimit(action, contract);
   if (limit === null) return true;
   if (limit <= 0) return false;
   if (quantity.value > limit) quantity.value = limit;
@@ -181,11 +224,12 @@ function _summary(action: OrderAction): string {
       : rawPrice !== null
         ? fmt(rawPrice)
         : "--";
-  return `${props.contract} ${ORDER_ACTION_LABELS[action]} ${quantity.value} 手 @ ${price}（${PRICE_TYPE_LABELS[priceType.value]}）`;
+  return `${_contractFor(action)} ${ORDER_ACTION_LABELS[action]} ${quantity.value} 手 @ ${price}（${PRICE_TYPE_LABELS[priceType.value]}）`;
 }
 
 function _submit(action: OrderAction) {
   const isClose = action === "CLOSE_LONG" || action === "CLOSE_SHORT";
+  const contract = _contractFor(action);
   if (!props.accountActive) {
     const text = "未激活交易账号，无法下单；请先在交易账号页激活";
     if (isClose) message.error(text, { duration: CLOSE_TOAST_DURATION_MS });
@@ -194,7 +238,7 @@ function _submit(action: OrderAction) {
   }
   if (submitting.value) return;
   if (!_applyCloseLimit(action)) {
-    if (isClose) message.error(closeFailureText(props.contract, "0"), { duration: CLOSE_TOAST_DURATION_MS });
+    if (isClose) message.error(closeFailureText(contract, "0"), { duration: CLOSE_TOAST_DURATION_MS });
     return;
   }
   const validation = validateOrder({
@@ -204,7 +248,7 @@ function _submit(action: OrderAction) {
     manualPrice: manualPrice.value,
     quote: props.quote,
     positions: props.positions,
-    contract: props.contract,
+    contract,
   });
   if (validation) {
     if (isClose) message.error(validation, { duration: CLOSE_TOAST_DURATION_MS });
@@ -215,6 +259,8 @@ function _submit(action: OrderAction) {
   confirmError.value = null;
   pending.value = {
     action,
+    // F-03：打开确认框即固定目标合约（持仓刷新/行情换月不得改变用户正在确认的合约）。
+    contract,
     summary: _summary(action),
     // 确认框打开即固定幂等键：后续提交/重试复用，不每次提交新生成。
     requestId: isClose ? newClientRequestId() : null,
@@ -228,7 +274,7 @@ function _confirm() {
     // F-10：确认即关闭，不等 HTTP；同步复核失败也只 toast，不重新打开弹窗。
     pending.value = null;
     confirmError.value = null;
-    void _submitCloseAsync(current.action, current.requestId);
+    void _submitCloseAsync(current.action, current.requestId, current.contract);
     return;
   }
   if (!props.accountActive) {
@@ -238,14 +284,15 @@ function _confirm() {
   submitting.value = true;
   errorMsg.value = null;
   confirmError.value = null;
-  void _submitOpen(current.action);
+  void _submitOpen(current.action, current.contract);
 }
 
-/** 开仓：保持原同步契约（await 结果；失败在弹窗内展示）。 */
-async function _submitOpen(action: OrderAction) {
+/** 开仓：保持原同步契约（await 结果；失败在弹窗内展示）。
+ *  合约在打开确认框时固定（避免行情换月改变已确认的报单）。 */
+async function _submitOpen(action: OrderAction, contract: string) {
   try {
     const payload = buildOrderPayload({
-      contract: props.contract,
+      contract,
       action,
       priceType: priceType.value,
       quote: props.quote,
@@ -271,8 +318,12 @@ async function _submitOpen(action: OrderAction) {
 }
 
 /** 平仓：fire-and-forget；失败/处理中只 toast（品种 + 剩余手数），不渲染任务信息。
- *  requestId 由打开确认框时生成，提交时原样携带。 */
-async function _submitCloseAsync(action: OrderAction, requestId: string | null) {
+ *  requestId/contract 由打开确认框时固定，提交时原样携带（F-03/F-10）。 */
+async function _submitCloseAsync(
+  action: OrderAction,
+  requestId: string | null,
+  contract: string,
+) {
   const epoch = _closeEpoch;
   if (!props.accountActive) {
     message.error("未激活交易账号，无法平仓；请先在“交易账号”页激活账号", {
@@ -280,12 +331,12 @@ async function _submitCloseAsync(action: OrderAction, requestId: string | null) 
     });
     return;
   }
-  if (!_applyCloseLimit(action)) {
-    message.error(closeFailureText(props.contract, "0"), { duration: CLOSE_TOAST_DURATION_MS });
+  if (!_applyCloseLimit(action, contract)) {
+    message.error(closeFailureText(contract, "0"), { duration: CLOSE_TOAST_DURATION_MS });
     return;
   }
   const payload = buildOrderPayload({
-    contract: props.contract,
+    contract,
     action,
     priceType: priceType.value,
     quote: props.quote,
@@ -318,7 +369,7 @@ async function _submitCloseAsync(action: OrderAction, requestId: string | null) 
   } catch (e) {
     // 旧上下文的失败不再打扰新账号。
     if (epoch !== _closeEpoch) return;
-    const toast = closeErrorToast(e, props.contract);
+    const toast = closeErrorToast(e, contract);
     if (toast.type === "warning") {
       message.warning(toast.text, { duration: CLOSE_TOAST_DURATION_MS });
     } else {
@@ -479,6 +530,20 @@ function _adjust(delta: number) {
       </n-button>
     </div>
 
+    <div v-if="showCloseContract" class="op-label op-close-contract">
+      <span>平仓合约</span>
+      <!-- F-03：平仓只能落在实际持仓合约上；多合约时由用户明确选择。 -->
+      <n-select
+        v-if="closeContractOptions.length > 1"
+        v-model:value="closeContract"
+        :options="closeContractOptions"
+        size="tiny"
+        style="width: 132px"
+        data-testid="order-close-contract"
+      />
+      <span v-else class="num" data-testid="order-close-contract">{{ closeContract }}</span>
+    </div>
+
     <div class="op-actions">
       <button class="op-btn op-buy" :disabled="submitting || !accountActive" @click="_submit('OPEN_LONG')">买多</button>
       <button class="op-btn op-sell" :disabled="submitting || !accountActive" @click="_submit('OPEN_SHORT')">卖空</button>
@@ -547,6 +612,13 @@ function _adjust(delta: number) {
 .op-askbid,
 .op-position-source {
   color: var(--text-tertiary);
+}
+.op-close-contract {
+  align-items: center;
+}
+.op-close-contract .num {
+  font-weight: 600;
+  color: var(--text-primary);
 }
 .op-position-source {
   display: inline-flex;

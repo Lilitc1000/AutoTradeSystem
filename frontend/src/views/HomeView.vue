@@ -1,10 +1,10 @@
 <script setup lang="ts">
-/** 交易主页（P1）：资金六项 + 持仓表（行内平仓）+ 当前挂单（S-01）+ 成交动态。
+/** 交易主页（P1）：资金六项 + 持仓表 + 当前挂单（S-01）+ 成交动态。
  *  Wave 3：账号上下文强制、loading/empty/error 三态、来源/新鲜度统一展示。
  *  W12-A/S-01：当前挂单只消费后端 `orders?open=true`（前端不自行筛活动单）；
  *  撤单/改价改量均二次确认，失败文案走 errorText（504/502 有专门补偿提示）。
- *  F-10：人工平仓异步——确认后立即关闭、后台处理；持仓表只显示后端权威
- *  合约/方向/数量/浮盈浮亏，任务信息不进 DOM。
+ *  F-10：总览持仓只读——仅展示后端权威合约/方向/数量/浮盈浮亏；点击行进入品种详情，
+ *  平仓统一在详情页 OrderPanel 完成（异步 F-10 逻辑不在总览重复实现）。
  */
 import { computed, h, onMounted, onUnmounted, ref } from "vue";
 import { useRouter } from "vue-router";
@@ -22,7 +22,6 @@ import {
   useMessage,
 } from "naive-ui";
 import OpenOrdersCard from "../components/OpenOrdersCard.vue";
-import OrderConfirmModal from "../components/OrderConfirmModal.vue";
 import SourceBadge from "../components/SourceBadge.vue";
 import TradeDetailModal from "../components/TradeDetailModal.vue";
 import { errorText, parseError } from "../lib/errors";
@@ -30,17 +29,8 @@ import type { StreamError } from "../api/stream";
 import { useAccountStore } from "../stores/account";
 import { useTradeAccountsStore } from "../stores/tradeAccounts";
 import { useTradingStore } from "../stores/trading";
-import { closeTaskApi, trackCloseTask, type CloseTaskTracker } from "../api/manual_close";
 import { ordersApi } from "../api/orders";
 import { buildAmendPayload, changeClass, fmt } from "../lib/order";
-import {
-  CLOSE_TOAST_DURATION_MS,
-  closeDebounceKey,
-  closeErrorToast,
-  closeFailureText,
-  newClientRequestId,
-  withinCloseDebounce,
-} from "../lib/manual_close";
 import { POSITION_COLUMN_TITLES, positionPnlClass, positionPnlText } from "../lib/position_table";
 import { orderDirectionLabel, orderOffsetLabel, orderStatusLabel } from "../lib/status_text";
 import type { Order, Position, Trade } from "../api/types";
@@ -53,17 +43,8 @@ const message = useMessage();
 
 const summary = computed(() => account.summary);
 const positions = computed(() => account.positions);
-/** 行内平仓确认框：只展示当前持仓/方向/数量；确认后立即关闭（F-10）。 */
-const closePending = ref<Position | null>(null);
-/** client_request_id 在打开确认框时生成，提交时原样携带（双击/网络重试幂等）。 */
-const closeRequestId = ref<string | null>(null);
 const tradeDetailOpen = ref(false);
 const tradeDetailId = ref<number | null>(null);
-/** 体验层去抖（<1s）+ 终态跟踪器；真正防重由后台活跃任务/在途委托拦截。 */
-const _lastCloseAt = new Map<string, number>();
-const _closeTrackers = new Set<CloseTaskTracker>();
-/** 账号/页面上下文 epoch：切账号或卸载后在途 create 返回，不得再挂 tracker/弹旧 toast。 */
-let _closeEpoch = 0;
 
 const hasAccount = computed(() => tradeAccounts.activeId !== null);
 const tradeAccount = computed(() => tradeAccounts.active);
@@ -152,19 +133,17 @@ function feedActionClass(trade: Trade): string {
   return "";
 }
 
-/** 点击持仓行进入对应品种详情；行内平仓按钮不触发跳转。 */
+/** 点击持仓行进入对应品种详情；平仓入口只在详情页 OrderPanel。 */
 function positionRowProps(row: Position) {
   return {
     style: "cursor: pointer;",
-    onClick: (event: MouseEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (target?.closest("button")) return;
+    onClick: () => {
       void router.push(`/market/${encodeURIComponent(row.symbol)}`);
     },
   };
 }
 
-/** F-10 §8.2：数据列只保留合约/方向/持仓数量/浮盈浮亏 + 无状态的行内平仓。 */
+/** F-10 §8.2：只保留合约/方向/持仓数量/浮盈浮亏 4 个数据列，不提供行内操作。 */
 const positionColumns = [
   {
     title: POSITION_COLUMN_TITLES[0],
@@ -193,104 +172,7 @@ const positionColumns = [
         positionPnlText(row),
       ),
   },
-  {
-    title: POSITION_COLUMN_TITLES[4],
-    key: "actions",
-    render: (row: Position) =>
-      h(
-        NButton,
-        {
-          size: "tiny",
-          tertiary: true,
-          onClick: () => _closePosition(row),
-        },
-        () => "平仓",
-      ),
-  },
 ];
-
-/** F-02/F-10：行内平仓先走与详情页相同的确认框；确认后立即关闭、后台提交。 */
-function _closePosition(row: Position) {
-  closePending.value = row;
-  closeRequestId.value = newClientRequestId();
-}
-
-const closeTitle = computed(() =>
-  closePending.value === null
-    ? "平仓确认"
-    : closePending.value.direction === "LONG"
-      ? "平多确认"
-      : "平空确认",
-);
-
-const closeSummary = computed(() => {
-  const row = closePending.value;
-  if (row === null) return "";
-  const action = row.direction === "LONG" ? "平多" : "平空";
-  return `${row.contract} ${action} ${fmt(row.quantity, 0)} 手 @ 市价（按对手价成交）`;
-});
-
-function _cancelClose() {
-  closePending.value = null;
-  closeRequestId.value = null;
-}
-
-/** 确认即关闭（不 await HTTP）：后续创建请求在后台完成，失败只用 toast。 */
-function _confirmClose() {
-  const row = closePending.value;
-  if (row === null) return;
-  const requestId = closeRequestId.value;
-  closePending.value = null;
-  closeRequestId.value = null;
-  void _submitClose(row, requestId);
-}
-
-async function _submitClose(row: Position, requestId: string | null) {
-  const epoch = _closeEpoch;
-  const direction = row.direction === "LONG" ? "SHORT" : "LONG";
-  const key = closeDebounceKey(row.contract, direction);
-  const now = Date.now();
-  if (withinCloseDebounce(_lastCloseAt.get(key), now)) return;
-  _lastCloseAt.set(key, now);
-  try {
-    // 平多 → direction=SHORT（direction 是报单方向，不是持仓方向）
-    const accepted = await closeTaskApi.create({
-      contract: row.contract,
-      direction,
-      offset: "CLOSE",
-      quantity: Math.trunc(Number(row.quantity)),
-      price_type: "MARKET",
-      // 兜底仅覆盖非正常路径（正常都由确认框携带）；不改变“打开时生成”的语义。
-      client_request_id: requestId ?? newClientRequestId(),
-    });
-    // 切账号/卸载后返回的旧 create：不再跟踪，也不刷新新上下文。
-    if (epoch !== _closeEpoch) return;
-    const tracker = trackCloseTask(accepted, (contract, remaining) => {
-      if (epoch !== _closeEpoch) return;
-      message.error(closeFailureText(contract, remaining), { duration: CLOSE_TOAST_DURATION_MS });
-    });
-    _closeTrackers.add(tracker);
-    account.refreshAfterClose();
-  } catch (e) {
-    // 旧账号上下文的失败不再打扰新账号。
-    if (epoch !== _closeEpoch) return;
-    const toast = closeErrorToast(e, row.contract);
-    if (toast.type === "warning") {
-      message.warning(toast.text, { duration: CLOSE_TOAST_DURATION_MS });
-    } else {
-      message.error(toast.text, { duration: CLOSE_TOAST_DURATION_MS });
-    }
-  }
-}
-
-function _stopCloseTrackers() {
-  // 先作废旧上下文，避免在途 create 返回后又把 tracker 加回 Set。
-  _closeEpoch += 1;
-  for (const tracker of _closeTrackers) tracker.stop();
-  _closeTrackers.clear();
-  _lastCloseAt.clear();
-  closeRequestId.value = null;
-}
 
 /** 时间按项目惯例（MM-DD HH:mm）显示，与保护单/回测列表一致。 */
 function fmtTime(value: string | null | undefined): string {
@@ -500,9 +382,7 @@ function onAccountChanged() {
   amending.value = false;
   confirmState.value = null;
   closeAmend();
-  // 行内平仓确认/终态跟踪与成交详情都属于旧账号上下文，切换时关闭
-  closePending.value = null;
-  _stopCloseTrackers();
+  // 成交详情属于旧账号上下文，切换时关闭
   tradeDetailOpen.value = false;
   tradeDetailId.value = null;
   void refreshData();
@@ -526,9 +406,8 @@ onMounted(async () => {
   window.addEventListener("trade-account-changed", onAccountChanged);
 });
 onUnmounted(() => {
-  // 页面卸载：旧撤单轮询/平仓终态跟踪作废，避免离开页面后继续打接口。
+  // 页面卸载：旧撤单轮询作废，避免离开页面后继续打接口。
   _pollToken += 1;
-  _stopCloseTrackers();
   account.stopStream();
   trading.stopStream();
   window.removeEventListener("trade-account-changed", onAccountChanged);
@@ -829,17 +708,6 @@ onUnmounted(() => {
         </div>
       </n-space>
     </n-modal>
-
-    <!-- F-02/F-10：总览行内平仓与详情页共用同一确认框；确认后立即关闭，后台处理 -->
-    <OrderConfirmModal
-      :show="closePending !== null"
-      :title="closeTitle"
-      :summary="closeSummary"
-      destructive
-      positive-text="确认平仓"
-      @confirm="_confirmClose"
-      @cancel="_cancelClose"
-    />
 
     <!-- S-07：成交动态点击打开详情（与 K 线买卖点同一组件） -->
     <TradeDetailModal v-model:show="tradeDetailOpen" :trade-id="tradeDetailId" />

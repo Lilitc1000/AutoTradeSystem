@@ -8,6 +8,7 @@ import {
   closeableOf,
   fmt,
   fmtPct,
+  heldContractsOf,
   resolveOpponentPrice,
   topOfBook,
   trendTone,
@@ -317,5 +318,37 @@ describe("指标计算", () => {
       expect(v).toBeGreaterThanOrEqual(0);
       expect(v).toBeLessThanOrEqual(100);
     }
+  });
+});
+
+describe("持仓合约解析（F-03）", () => {
+  const positions = [
+    { contract: "rb2610", symbol: "rb", direction: "LONG", quantity: "2" },
+    { contract: "rb2701", symbol: "rb", direction: "LONG", quantity: "3" },
+    { contract: "rb2701", symbol: "rb", direction: "SHORT", quantity: "1" },
+    { contract: "hc2701", symbol: "hc", direction: "LONG", quantity: "5" },
+    { contract: "rb2609", symbol: "rb", direction: "LONG", quantity: "0" },
+  ];
+
+  it("只取当前品种数量>0 的合约，按总持仓量降序去重", () => {
+    expect(heldContractsOf(positions, "rb")).toEqual(["rb2701", "rb2610"]);
+    expect(heldContractsOf(positions, "hc")).toEqual(["hc2701"]);
+  });
+
+  it("无持仓返回空数组（不猜测行情主力合约）", () => {
+    expect(heldContractsOf(positions, "i")).toEqual([]);
+    expect(heldContractsOf([], "rb")).toEqual([]);
+  });
+
+  it("symbol 缺失时按合约代码推导，带交易所前缀也能识别", () => {
+    expect(
+      heldContractsOf(
+        [
+          { contract: "SHFE.rb2610", quantity: "2" },
+          { contract: "rb2701", quantity: "1" },
+        ],
+        "rb",
+      ),
+    ).toEqual(["SHFE.rb2610", "rb2701"]);
   });
 });

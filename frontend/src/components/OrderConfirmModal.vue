@@ -5,7 +5,7 @@
  *    卡片里会渲染到视口外）；480px 宽，1280×720 首屏完整可见；
  *  - 提交中禁止关闭/ESC/遮罩/重复点击；失败错误在弹窗内展示（V20），
  *    文案由调用方用 lib/errors 翻译（不得塞 API 原文）；
- *  - 只做展示与事件，不直接调 API：OrderPanel 与总览行内平仓共用同一组件。
+ *  - 只做展示与事件，不直接调 API：OrderPanel 与保护单等交易确认共用同一组件。
  */
 <script setup lang="ts">
 import { onBeforeUnmount, watch } from "vue";

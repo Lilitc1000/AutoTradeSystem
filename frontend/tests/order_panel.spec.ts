@@ -1,8 +1,8 @@
-/** 下单面板组件测试（F-01/F-10）：平多/平空两条路径、可平量禁用、数量边界。
- *  F-10：平仓改为异步任务——确认后弹窗立即关闭、不 loading；失败只 toast。
- *  只 mock 平仓 API 与 message，断言真实提交 payload，不依赖柜台。 */
+/** 下单面板组件测试（F-01/F-03/F-10）：平多/平空两条路径、可平量禁用、数量边界、
+ *  平仓按实际持仓合约提交（行情主力换月不得覆盖）。 */
 
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
+import { NSelect } from "naive-ui";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import OrderPanel from "../src/components/OrderPanel.vue";
 import OrderConfirmModal from "../src/components/OrderConfirmModal.vue";
@@ -11,6 +11,7 @@ import type { QuoteSnapshot } from "../src/api/market";
 import type { Position } from "../src/api/types";
 
 const closeApi = vi.hoisted(() => ({ create: vi.fn(), get: vi.fn() }));
+const manualOrderApi = vi.hoisted(() => ({ placeManualOrder: vi.fn() }));
 const messageMock = vi.hoisted(() => ({
   success: vi.fn(),
   error: vi.fn(),
@@ -25,6 +26,10 @@ vi.mock("../src/api/manual_close", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/api/manual_close")>();
   return { ...actual, closeTaskApi: closeApi };
 });
+
+vi.mock("../src/api/manual_order", () => ({
+  placeManualOrder: manualOrderApi.placeManualOrder,
+}));
 
 vi.mock("../src/lib/manual_close", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/lib/manual_close")>();
@@ -49,11 +54,15 @@ const QUOTE: QuoteSnapshot = {
   live: true,
 };
 
-function position(direction: "LONG" | "SHORT", quantity: string): Position {
+function position(
+  direction: "LONG" | "SHORT",
+  quantity: string,
+  contract = "rb2701",
+): Position {
   return {
     id: 1,
     instance_id: "broker",
-    contract: "rb2701",
+    contract,
     symbol: "rb",
     direction,
     quantity,
@@ -67,7 +76,11 @@ function position(direction: "LONG" | "SHORT", quantity: string): Position {
 
 function mountPanel(
   positions: Position[],
-  options: { positionSource?: "LOCAL" | "BROKER"; positionsError?: string | null } = {},
+  options: {
+    positionSource?: "LOCAL" | "BROKER";
+    positionsError?: string | null;
+    closeContracts?: string[];
+  } = {},
 ): VueWrapper {
   return mount(OrderPanel, {
     attachTo: document.body,
@@ -78,6 +91,7 @@ function mountPanel(
       accountActive: true,
       positionSource: options.positionSource ?? "BROKER",
       positionsError: options.positionsError ?? null,
+      closeContracts: options.closeContracts ?? [],
     },
   });
 }
@@ -108,6 +122,7 @@ afterEach(() => {
   document.body.innerHTML = "";
   closeApi.create.mockReset();
   closeApi.get.mockReset();
+  manualOrderApi.placeManualOrder.mockReset();
   messageMock.success.mockReset();
   messageMock.error.mockReset();
   messageMock.warning.mockReset();
@@ -471,6 +486,142 @@ describe("OrderPanel 数量快捷与确认框（S-03/S-04）", () => {
     await buy!.trigger("click");
     expect(bodyText()).toContain("买多确认");
     expect(closeApi.create).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+});
+
+describe("OrderPanel 平仓合约（F-03）", () => {
+  it("行情主力与持仓合约不一致时，平多提交到持仓合约而不是行情合约", async () => {
+    closeApi.create.mockResolvedValue({ task_id: "c1", contract: "rb2610", status: "PENDING" });
+    // 行情 contract=rb2701（mountPanel 默认），当前品种实际持仓在 rb2610
+    const wrapper = mountPanel([position("LONG", "2", "rb2610")], {
+      closeContracts: ["rb2610"],
+    });
+
+    expect(wrapper.find('[data-testid="order-close-contract"]').exists()).toBe(true);
+    expect(wrapper.get('[data-testid="order-close-contract"]').text()).toContain("rb2610");
+
+    await wrapper.get('[data-testid="order-close-long"]').trigger("click");
+    expect(bodyText()).toContain("rb2610 平多");
+    expect(bodyText()).not.toContain("rb2701 平多");
+
+    await confirmDialog();
+    expect(closeApi.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        contract: "rb2610",
+        direction: "SHORT",
+        offset: "CLOSE",
+        quantity: 1,
+      }),
+    );
+    wrapper.unmount();
+  });
+
+  it("平空同样提交到持仓合约", async () => {
+    closeApi.create.mockResolvedValue({ task_id: "c2", contract: "rb2610", status: "PENDING" });
+    const wrapper = mountPanel([position("SHORT", "2", "rb2610")], {
+      closeContracts: ["rb2610"],
+    });
+
+    await wrapper.get('[data-testid="order-close-short"]').trigger("click");
+    expect(bodyText()).toContain("rb2610 平空");
+
+    await confirmDialog();
+    expect(closeApi.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        contract: "rb2610",
+        direction: "LONG",
+        offset: "CLOSE",
+      }),
+    );
+    wrapper.unmount();
+  });
+
+  it("开仓仍按行情/当前合约提交，不受持仓合约影响", async () => {
+    manualOrderApi.placeManualOrder.mockResolvedValue({});
+    const wrapper = mountPanel([position("LONG", "2", "rb2610")], {
+      closeContracts: ["rb2610"],
+    });
+
+    const buy = wrapper.findAll(".op-btn").find((item) => item.text() === "买多");
+    await buy!.trigger("click");
+    expect(bodyText()).toContain("rb2701 买多");
+    bodyButton("确认提交").click();
+    await flushPromises();
+
+    expect(manualOrderApi.placeManualOrder).toHaveBeenCalledWith(
+      expect.objectContaining({
+        contract: "rb2701",
+        direction: "LONG",
+        offset: "OPEN",
+      }),
+    );
+    wrapper.unmount();
+  });
+
+  it("多合约持仓时默认按持仓量最大合约，可切换后提交对应合约", async () => {
+    closeApi.create.mockResolvedValue({ task_id: "c3", contract: "rb2610", status: "PENDING" });
+    const wrapper = mountPanel(
+      [position("LONG", "5", "rb2701"), position("LONG", "2", "rb2610")],
+      { closeContracts: ["rb2701", "rb2610"] },
+    );
+
+    // 默认取池首（持仓量最大）
+    await wrapper.get('[data-testid="order-close-long"]').trigger("click");
+    expect(bodyText()).toContain("rb2701 平多");
+    bodyButton("取消").click();
+    await flushPromises();
+
+    const select = wrapper.findComponent(NSelect);
+    expect(select.exists()).toBe(true);
+    select.vm.$emit("update:value", "rb2610");
+    await flushPromises();
+
+    await wrapper.get('[data-testid="order-close-long"]').trigger("click");
+    expect(bodyText()).toContain("rb2610 平多");
+    await confirmDialog();
+    expect(closeApi.create).toHaveBeenCalledWith(
+      expect.objectContaining({ contract: "rb2610", direction: "SHORT", offset: "CLOSE" }),
+    );
+    wrapper.unmount();
+  });
+
+  it("按选中持仓合约计算可平量：选中合约无该方向持仓时按钮禁用", async () => {
+    const wrapper = mountPanel(
+      [position("LONG", "2", "rb2610"), position("SHORT", "1", "rb2701")],
+      { closeContracts: ["rb2610", "rb2701"] },
+    );
+
+    // 默认 rb2610（只有多单）：平多可用，平空禁用
+    expect(wrapper.get('[data-testid="order-close-long"]').attributes("disabled")).toBeUndefined();
+    expect(wrapper.get('[data-testid="order-close-short"]').attributes("disabled")).toBeDefined();
+
+    wrapper.findComponent(NSelect).vm.$emit("update:value", "rb2701");
+    await flushPromises();
+
+    // 切到 rb2701（只有空单）：平空可用，平多禁用
+    expect(wrapper.get('[data-testid="order-close-long"]').attributes("disabled")).toBeDefined();
+    expect(wrapper.get('[data-testid="order-close-short"]').attributes("disabled")).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it("确认框打开后持仓刷新/行情换月不会改变已确认的平仓合约", async () => {
+    closeApi.create.mockResolvedValue({ task_id: "c4", contract: "rb2610", status: "PENDING" });
+    const wrapper = mountPanel([position("LONG", "2", "rb2610")], {
+      closeContracts: ["rb2610"],
+    });
+
+    await wrapper.get('[data-testid="order-close-long"]').trigger("click");
+    expect(confirmModal(wrapper).props("show")).toBe(true);
+
+    // 确认期间持仓刷新为另一个合约、行情主力也变化
+    await wrapper.setProps({ closeContracts: ["rb2701"] });
+    await flushPromises();
+
+    await confirmDialog();
+    expect(closeApi.create).toHaveBeenCalledWith(
+      expect.objectContaining({ contract: "rb2610" }),
+    );
     wrapper.unmount();
   });
 });

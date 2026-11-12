@@ -1,4 +1,4 @@
-/** F-10 持仓表口径：只保留 4 个数据列 + 操作；浮盈浮亏只读后端字段。 */
+/** F-10 持仓表口径：只保留 4 个数据列（无操作列）；浮盈浮亏只读后端字段。 */
 
 import { describe, expect, it } from "vitest";
 import {
@@ -8,8 +8,9 @@ import {
 } from "../src/lib/position_table";
 
 describe("持仓表列裁剪", () => {
-  it("只暴露合约/方向/持仓数量/浮盈浮亏 + 行内平仓", () => {
-    expect(POSITION_COLUMN_TITLES).toEqual(["合约", "方向", "持仓数量", "浮盈浮亏", "操作"]);
+  it("只暴露合约/方向/持仓数量/浮盈浮亏，不含操作列", () => {
+    expect(POSITION_COLUMN_TITLES).toEqual(["合约", "方向", "持仓数量", "浮盈浮亏"]);
+    expect(POSITION_COLUMN_TITLES).not.toContain("操作");
     expect(POSITION_COLUMN_TITLES).not.toContain("今/昨");
     expect(POSITION_COLUMN_TITLES).not.toContain("均价");
     expect(POSITION_COLUMN_TITLES).not.toContain("最新价");
