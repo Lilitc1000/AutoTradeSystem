@@ -246,15 +246,19 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 - 换月：`roll_events.json` 948 verified；mapping 例外走 `backend/config/roll_mapping_overrides.json` 显式配置，不写死 Python
 - 覆盖率限制（**不可修**）：bb/wr/RS/fb 分钟缺失；日线高低价约 2.3% 品种·日未被覆盖；2024-10-25 等缺口
 - 盘后 SOP：`merge_exec2.py` → `scripts/data/import_tdx.py --intervals 1m --full-replace` → `scripts/data/build_intervals.py --replace`（必须 full-replace/replace，防错行残留）
-- 定时任务（maintenance，`RUN_AT=(16,30)` **每天**执行，代码不判断交易日）：pause tq_stream →
+- 定时任务（maintenance，**每天 16:30 触发** `RUN_AT=(16,30)`，可用 `ATS_MAINTENANCE_RUN_AT` 覆盖）：
+  先 `is_trading_day` 判交易日——**非交易日只记 `skipped_non_trading_day` 并整条跳过**（不 pause/补缺/校验）；
+  交易日历不可用（无缓存且刷新失败）fail-closed 跳过当天（K-04）。交易日流程：pause tq_stream →
   `scripts/data/backfill.py --with-secondary`（只补 day/1m + 次主连 L7 的 1m，子进程
-  `fetch_exhq.py --only-today`）→ resume → `build_intervals.py` → `lifecycle.py --interval min1 --days 7 --apply`
-  → `verify_data.py --cross`；其余周期由本地聚合
-- lifecycle 清理的是 `data/bars/min1`（保留 7 天），**不清理 `1m` 主历史**；`maintenance.py`、`lifecycle.py`
-  文档字符串里的“tick/1m 清理”是旧描述，以 `--interval min1` 的实际调用为准
+  `fetch_exhq.py --only-today`）→ resume → `verify_data.py --future-only` 门禁（未来日期即中止后续）
+  → `build_intervals.py` → `lifecycle.py --interval min1 --days 7 --apply` → `verify_data.py --cross`；
+  backfill 或 future 门禁失败会跳过 build/lifecycle，不继续在异常数据上派生/清理；其余周期由本地聚合
+- lifecycle 清理的是 `data/bars/min1`（保留 7 天），**不清理 `1m` 主历史**；`lifecycle.py` 模块 docstring
+  与 argparse 描述里的“tick/1m 短期保留”是旧文案（**代码注释债，owner=backend**），以
+  `--interval min1` 的实际调用为准（K-05/F-21）
 - tq_stream 启动配置：默认 **33 品种 × 1m/5m/15m/60m**（compose 的 `TQ_SYMBOLS` / `TQ_INTERVALS` 可覆盖；
   脚本自身 argparse 默认仅 `1m,5m`）；运行中按 `md.subscribe` 按需追加品种/周期（实测快照品种数可到 35）
-- 行情分源（F-80，工作区）：`md:last:{symbol}` 语义为 **TQ-only**；CTP 只写账号级
+- 行情分源（F-80，已提交 `4dfdb60`）：`md:last:{symbol}` 语义为 **TQ-only**；CTP 只写账号级
   `md:ctp:last:{account_id}:{contract}`；读端统一 `QuoteSnapshotReader`，LIVE 无 CTP 即
   `quote_unavailable` fail-closed，禁止 TQ/日线/旧价替代；账号级 **CTP 服务窗口**来自
   `trade_accounts.ctp_session_profile`（`STANDARD`/`SIMNOW_7X24`），**同时门控行情与交易连接**：
@@ -313,8 +317,8 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   写入用 per-user advisory lock（计数+插入同事务）
 - 安全闸门：禁用立即 401；改密/重置递增 `token_version` 使旧 JWT 失效；
   最后一名可用管理员不可禁用/降级/删除；删除用户级联清理策略/版本/实例/回测任务
-- 注意 `router/auth.py::change_password` 的 docstring 仍写“旧会话仍有效——P4 待办”，与代码
-  `token_version += 1` 冲突；以代码行为为准（K-06，只记录，不改代码）
+- 注意 `router/auth.py::change_password` 的 docstring 已与代码一致（改密/rehash 递增 `token_version`，
+  旧 JWT 立即失效），不存在“旧会话仍有效”的遗留描述（K-06，2026-11-13 核对）
 
 ### 账户隔离与多账号路由
 - `trade_accounts.owner_id` 每 owner 独立激活；`trade_gateway` 同进程按 `account_id` 路由
@@ -339,9 +343,11 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 - 订单身份用 `FrontID+SessionID+OrderRef` 三件套；禁止用 `order_id[-12:]` 对账/撤单。
 - 订单生命周期由 trade_gateway 投影落库；FillWriter 只补成交量/均价/状态，不覆盖委托量。
 - `account_id` 全链路（订单/成交/日切/结算/策略恢复/对账状态）；`equity=Balance`，`available=Available`。
-- 保护单数量 = 父单累计成交量 − 本单已平量。对账未通过时 `_AccountRouter._session_for` 拒绝
-  **所有经它路由的报单与撤单**（含普通平仓/撤单），不是“只拦新开仓”；保护单触发路径绕过 router
-  直接调 `session.executor.execute`，只减仓保护单仍会执行（F-09 的差异以此为准）。
+- 保护单数量 = 父单累计成交量 − 本单已平量。对账未通过时 `_AccountRouter._session_for` 按
+  **F-09 决策 B** 门控：`reconciled=False` 只阻断**新开仓/非减仓**报单；**只减仓**动作（平仓/平今/平昨、
+  撤单）在 `resync_complete=True` 时放行，避免对账差异导致无法降风险。账号未激活、epoch 不一致、
+  resync 未完成仍一律拒绝（不得借“只减仓”绕过同步与账号门控）。保护单触发路径与 F-10 人工平仓
+  任务绕过 router 直接调 `session.executor.execute`，只减仓且实时持仓可信时放行。
 - 7x24 SimNow 虚拟交易日：今昨仓展示以柜台快照为准，本地投影差异只告警不阻断。
 
 ## 改造纪律（2026-11-07）
@@ -390,10 +396,10 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 | 用 SimNow 7x24 的 TradeDate 分今昨仓 | 它是虚拟交易日；今昨仓不一致只降级 warning，总持仓不一致才阻断对账 | 2026-11-04 |
 | 用 `_chase_price` 处理用户 LIMIT 单 | LIMIT 必须原价提交，只有 MARKET/OPPONENT/LAST 才追价 | 2026-11-04 |
 | 以为 tq_stream 只订阅 33 品种 1m/5m | compose 启动配置是 33 品种 × 1m/5m/15m/60m（`TQ_SYMBOLS`/`TQ_INTERVALS` 可覆盖），运行中按 `md.subscribe` 追加；脚本 argparse 默认才是 `1m,5m`（K-03） | 2026-11-06 |
-| 以为 maintenance 只在交易日执行 | `RUN_AT=(16,30)` 每天执行，不判断交易日（含周末/节假日）（K-04） | 2026-11-06 |
+| 以为 maintenance 每天都会执行维护 | `RUN_AT=(16,30)` 每天 16:30 触发，但先 `is_trading_day`：非交易日整条跳过，日历不可用 fail-closed（K-04） | 2026-11-13 |
 | 以为 lifecycle 清理 1m 主历史 | 只清 `data/bars/min1`（保留 7 天），`1m` 主历史不动；ops.md 的磁盘清理预期不成立（K-05/F-21） | 2026-11-06 |
-| 以为对账失败只阻断新开仓 | `_AccountRouter` 拒绝所有经它路由的报单/撤单（含普通平仓）；保护单绕过 router 仍可执行（K-07/F-09） | 2026-11-06 |
-| 以为改密后旧会话仍有效 | `auth.py` docstring 过时；代码 `token_version+1` 使旧 JWT 失效（K-06，只记录不改代码） | 2026-11-06 |
+| 以为对账失败阻断所有报单 | F-09=B：`_AccountRouter` 只阻断新开仓/非减仓；只减仓（平仓/撤单）在 `resync_complete` 后放行，resync 未完成仍拒（K-07） | 2026-11-13 |
+| 以为改密后旧会话仍有效 | 代码 `token_version+1` 使旧 JWT 立即失效，`auth.py` docstring 已同步（K-06） | 2026-11-13 |
 | 以为项目运行 Python 3.13 | 镜像/`pyproject.toml`/mypy/ruff 均为 3.12；AGENTS 技术栈 3.13 待修（K-02），CTP 必须 3.12 | 2026-11-06 |
 | 以为 NewType 运行时会转换 Price/Quantity | 运行时不做转换；测试断言用 `Decimal(str(...))`，否则字符串/Decimal 比较失真 | 2026-11-07 |
 | 以为 TTS 1009 只缺 ExchangeID | 实测 SHFE 今仓用 close='1' 两方向都 1009，改 close_today='3' 即成功；先查今昨 offset，勿重复补字段 | 2026-11-07 |

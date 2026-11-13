@@ -109,14 +109,45 @@ describe("MarketView 列表状态", () => {
     expect(wrapper.find('[data-testid="market-no-match"]').exists()).toBe(false);
 
     await wrapper.get("input").setValue("zzz");
-    expect(wrapper.get('[data-testid="market-no-match"]').text()).toBe("未找到匹配品种");
+    expect(wrapper.get('[data-testid="market-no-match"]').text()).toContain("未找到匹配品种");
     expect(wrapper.find('[data-testid="market-empty"]').exists()).toBe(false);
+  });
+
+  it("搜索计数随筛选联动，空态可一键清除搜索（U-10）", async () => {
+    const list = [
+      instrument({ symbol: "rb", name: "螺纹钢" }),
+      instrument({ symbol: "hc", name: "热卷" }),
+    ];
+    instrumentsHandler = async () => jsonResponse({ instruments: list });
+    const wrapper = await mountView();
+
+    const count = () => wrapper.get('[data-testid="market-count"]').text();
+    expect(count()).toContain("共 2 个品种");
+    expect(wrapper.findAll(".market-card")).toHaveLength(2);
+
+    await wrapper.get("input").setValue("rb");
+    expect(count()).toContain("匹配 1 / 共 2 个品种");
+    expect(wrapper.findAll(".market-card")).toHaveLength(1);
+
+    await wrapper.get("input").setValue("zzz");
+    expect(count()).toContain("匹配 0 / 共 2 个品种");
+    const empty = wrapper.get('[data-testid="market-no-match"]');
+    expect(empty.text()).toContain("未找到匹配品种");
+    expect(empty.text()).toContain("试试品种代码");
+
+    await wrapper.get('[data-testid="market-clear-search"]').trigger("click");
+    expect(count()).toContain("共 2 个品种");
+    expect(wrapper.findAll(".market-card")).toHaveLength(2);
+    expect(wrapper.find('[data-testid="market-no-match"]').exists()).toBe(false);
   });
 
   it("无品种（无错误）显示暂无可交易品种，不显示搜索无结果", async () => {
     const wrapper = await mountView();
 
-    expect(wrapper.get('[data-testid="market-empty"]').text()).toContain("暂无可交易品种");
+    const empty = wrapper.get('[data-testid="market-empty"]');
+    expect(empty.text()).toContain("暂无可交易品种");
+    expect(empty.text()).toContain("请确认行情服务已启动");
+    expect(wrapper.find('[data-testid="market-empty-retry"]').exists()).toBe(true);
     expect(wrapper.find('[data-testid="market-no-match"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="market-error"]').exists()).toBe(false);
   });

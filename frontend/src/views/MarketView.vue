@@ -103,7 +103,7 @@ onUnmounted(() => {
   <div class="market-page">
     <div class="market-toolbar">
       <n-input v-model:value="keyword" placeholder="搜索品种代码或名称，如 rb / 螺纹钢" clearable style="max-width: 360px" />
-      <span class="text-tertiary" style="font-size: 12px">
+      <span class="text-tertiary" style="font-size: 12px" data-testid="market-count">
         {{ countText }} · 走势预览为当日分时；价格/涨幅仅取实时快照，无行情显示 --
       </span>
     </div>
@@ -158,10 +158,18 @@ onUnmounted(() => {
         class="market-empty text-tertiary"
         data-testid="market-empty"
       >
-        暂无可交易品种
+        <div class="market-empty-title">暂无可交易品种</div>
+        <div class="market-empty-hint">请确认行情服务已启动，或稍后重新加载</div>
+        <n-button size="small" data-testid="market-empty-retry" @click="retryInstruments">
+          重新加载
+        </n-button>
       </div>
       <div v-else-if="emptyNoMatch" class="market-empty text-tertiary" data-testid="market-no-match">
-        未找到匹配品种
+        <div class="market-empty-title">未找到匹配品种</div>
+        <div class="market-empty-hint">试试品种代码（如 rb）或中文名称（如 螺纹钢）</div>
+        <n-button size="small" data-testid="market-clear-search" @click="keyword = ''">
+          清除搜索
+        </n-button>
       </div>
     </n-spin>
   </div>
@@ -243,8 +251,26 @@ onUnmounted(() => {
   margin-top: 8px;
 }
 .market-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 300px;
+  padding: 32px 16px;
   text-align: center;
-  padding: 40px 0;
   font-size: 13px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+}
+.market-empty-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.market-empty-hint {
+  font-size: 12px;
+  color: var(--text-tertiary);
 }
 </style>

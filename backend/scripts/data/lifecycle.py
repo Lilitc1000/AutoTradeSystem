@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""行情数据生命周期管理：tick/1m 只保留最近 N 天，长期只留 bar（可聚合大周期）。
+"""行情数据生命周期管理：min1 聚合层只保留最近 N 天，长期保留 5m 及更大周期 bar。
 
 背景：
-- tick（或 1m）数据量约为 bar 的 100~200 倍（5.4 万条/品种/天 vs 450 根/天）；
+- min1 聚合层数据量约为大周期 bar 的 100~200 倍（5.4 万条/品种/天 vs 450 根/天）；
 - 用户的策略不交易 3 分钟以下的 K 线，更大周期（3m/5m/15m/60m/4h）
-  统一由 1m 或 5m bar 重采样得到（resample_bars，墙钟分桶，与行情软件一致）；
-- 因此 tick/1m 只需短期保留（盘中策略调试/复盘），到期清理即可。
+  统一由 5m 或更大周期 bar 重采样得到（resample_bars，墙钟分桶，与行情软件一致）；
+- 因此本脚本只裁剪 ``data/bars/min1`` 聚合层，不清理 1m 主历史 ``data/bars/1m``。
 
 用法（容器内）：
     python scripts/data/lifecycle.py --interval min1 --days 7           # 预览
@@ -52,8 +52,8 @@ def prune(interval: str, days: int, symbols: list[str], *, apply: bool) -> dict[
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="行情数据生命周期（tick/1m 短期保留）")
-    parser.add_argument("--interval", default="min1", help="要裁剪的周期（默认 min1/tick 层）")
+    parser = argparse.ArgumentParser(description="行情数据生命周期（min1 聚合层短期保留）")
+    parser.add_argument("--interval", default="min1", help="要裁剪的周期（默认 min1 聚合层；不清理 1m 主历史）")
     parser.add_argument("--days", type=int, default=7, help="保留最近 N 天（默认 7）")
     parser.add_argument("--symbols", default="", help="逗号分隔品种（默认全部）")
     parser.add_argument("--apply", action="store_true", help="实际写入（默认仅预览）")

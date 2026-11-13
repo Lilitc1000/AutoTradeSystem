@@ -458,7 +458,7 @@ async def get_bars(
             "interval": interval,
             "bars": [],
             "source": "none",
-            "hint": "分钟数据由 fetch_tq.py 导入（每日 16:30 定时增量）；该品种/周期暂无数据",
+            "hint": "分钟数据由 scripts/data/fetch_tq.py 导入（每日 16:30 定时增量）；该品种/周期暂无数据",
         }
     df = resample_bars(hist5, minutes) if minutes != 5 else hist5
     tail = df.sort_values("ts").tail(limit)

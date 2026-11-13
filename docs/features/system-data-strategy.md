@@ -75,9 +75,9 @@
 - **B-005 最终综合 soak 未执行（TODO）**：要求代码冻结后覆盖多实例/沙箱、worker 崩溃恢复、网关重启对账、日切/结算、心跳/内存；当前没有执行记录和证据，不能与 B-004 互相替代。
 - **P2-09 保护单行情（已 SUPERSEDED）**：F-83 改为合约级确认，F-80 起保护单经 `QuoteSnapshotReader` 取执行源（LIVE 只读本账号 `md:ctp:last:{account_id}:{contract}`，SIM 读 TQ/整体切 CTP）；不再用品种级价格替代执行。本行只保留历史编号。
 - **F-80 行情分源与 CTP 服务窗口**：`md:last` 语义是 TQ-only，CTP 只写账号级 `md:ctp:last:{account_id}:{contract}`；应用读行情统一经 `QuoteSnapshotReader`，LIVE 无 CTP 行情 `quote_unavailable` 并 fail-closed，禁止用 TQ/日线/旧价替代。账号 **CTP 服务窗口**来自 `trade_accounts.ctp_session_profile`（`STANDARD`/`SIMNOW_7X24`），**同时控制行情与交易连接**：`SIMNOW_7X24` 两网关都仅 16:00–次日 09:00 服务，窗口外 `md_gateway` pause、`trade_gateway` 不启动/不重连并 INFO 下次开启；`STANDARD` 行情标准时段、交易常连；**不按账号名/前置地址/env 猜测**。永久口径见 `inventory.md §8.8/§8.9`。已提交 `4dfdb60`；F-18 13:30 PASS、B-013 16:00 PASS。
-- **tq_stream 订阅数量与角色卡不一致（知识冲突）**：`docs/agents/backend.md` 写「常驻订阅 33 品种 1m/5m」；当前启动配置为 33 品种 × 1m/5m/15m/60m，运行中通过 `md.subscribe` 按需追加（日志显示 35 quote + 136 kline，Redis 有 35 个 `md:last`）。本文件按代码与运行行为记录，建议主 agent 沉淀修正角色卡。
-- **maintenance 每日执行而非仅交易日（知识冲突）**：`maintenance.py` 的 `RUN_AT=(16,30)` 没有交易日/节假日判断，每天都会执行；角色卡写的「每日 16:30（交易日）」不准确。周末/节假日跑 backfill/verify 属现状，不应误判为异常。
-- **lifecycle 清理的是 `min1` 而非 `1m`（知识冲突）**：`maintenance.py:82` 执行 `lifecycle.py --interval min1 --days 7 --apply`，`backend/data/bars/min1` 是 CTP 实时积累目录；`backend/data/bars/1m` 的历史不受生命周期清理。当前日志「保留总计 0 根」是因为 min1 没有数据。`docs/agents/ops.md` 的「lifecycle 只清 tick/1m 旧数据」表述需要修正。
+- **tq_stream 订阅数量与角色卡（K-03，2026-11-13 已收口）**：`docs/agents/backend.md` 已改为「启动配置 33 品种 × 1m/5m/15m/60m，运行中按 `md.subscribe` 追加（可到 35 个快照），脚本 argparse 默认才是 1m/5m」，与本文件记录一致。
+- **maintenance 触发与交易日（K-04，2026-11-13 已收口）**：`maintenance.py` 的 `RUN_AT=(16,30)` 每天 16:30 触发，但 `daily_maintenance` 先 `is_trading_day`：非交易日只记 `skipped_non_trading_day` 并整条跳过，日历不可用 fail-closed。角色卡已同步，不再写“不判断交易日”。
+- **lifecycle 清理的是 `min1` 而非 `1m`（K-05，2026-11-13 已收口）**：`maintenance.py` 执行 `lifecycle.py --interval min1 --days 7 --apply`，`backend/data/bars/1m` 主历史不受生命周期清理；`ops.md` 已修正。`lifecycle.py` 模块 docstring/argparse 的“tick/1m 短期保留”仍是旧文案（**代码注释债，owner=backend**）。
 - **回测沙箱内存上限是 2048MB，不是 512MB**：`backtest_service.py:540` 的 `run_sandboxed_strategy_job` 显式使用 `SandboxLimits(memory_mb=2048)`；512MB 是策略实例 `SandboxProcess` 的默认值。两者 CPU 上限同为 1800 秒。回测沙箱还只读挂载 `DATA_ROOT`，无网络。
 - **策略实例 CPU 上限是累计 CPU 时间**：`SandboxLimits.cpu_seconds=1800` 通过 `RLIMIT_CPU` 生效；长期运行实例的累计 CPU 达到上限会被内核终止，再由 supervisor 按退避恢复。B-004 soak 未执行，当前没有 24 小时累计 CPU 是否足够的证据（不判代码失败，标待验证）。
 - **没有代码热更新、服务端导出、历史回测删除**：保存新版本不会影响运行实例（需要新建实例）；回测导出只在前端基于已加载数据生成；后端没有回测删除/批量清理路由。页面基线已记录 UI 侧行为，本文件只说明后台能力边界。

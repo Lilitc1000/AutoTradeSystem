@@ -111,9 +111,9 @@
 
 ### 运维与数据
 
-- **对账状态 TTL 与新鲜度阈值不一致**：`trade:reconcile:<id>` 与 `block` 键 TTL 120s（`trade_gateway.py:526-537`），而手动平仓快照阈值是 180s（`manual_order.py:60-63`）；键消失后同样 fail-closed，180s 阈值实际只能覆盖存在期。`ops.md:68` 写的“TTL 180s”与代码不一致（以代码为准）。
+- **对账状态 TTL 与平仓快照阈值不同（120s vs 180s，设计如此）**：`trade:reconcile:<id>` 与 `block` 键 TTL 120s（`trade_gateway.py` `_write_reconcile_status`），手动平仓快照阈值 180s（`manual_order.py`）；键消失后同样 fail-closed，180s 只能覆盖快照存在期。`ops.md` 已按 120s/180s 区分修正（K-01 已收口）。
 - **`/healthz` 覆盖不全**：只检查 db/redis + 4 个进程心跳；`tq_stream`、`maintenance`、`api_dashboard` 不在心跳列表；无外部告警通道（`api_dashboard.py:49、89-112`）。
-- **maintenance 每天执行，未判断交易日**：模块 docstring 写“每日 16:30（交易日）”，实际 `main()` 只按 16:30 循环，不判断节假日/周末；`FETCH_INTERVALS` 常量与 `backfill.py --with-secondary` 的实际取数范围也不完全一致（`maintenance.py:3-10、26-38、71-85`；`backfill.py:174-199`）。
+- **maintenance 每天触发但按交易日执行**：`RUN_AT=(16,30)` 每天触发；`daily_maintenance` 先 `is_trading_day`，非交易日只记 `skipped_non_trading_day` 并整条跳过、日历不可用 fail-closed（`maintenance.py`，K-04 已收口）。`FETCH_INTERVALS` 常量与 `backfill.py --with-secondary` 的取数范围仍不完全一致（`backfill.py:174-199`）。
 - **无自动备份/无恢复演练**：DB 只在迁移/修复前手工 `pg_dump`；`backend/data/bars/`、`backend/data/backtest/` 无备份；Redis AOF 不能恢复 pub/sub 丢单（`test.md:121-122`、`ops.md:114`）。
 - **append-only 无 DB 强制**：仅代码约定；`soak_m4f2.py` 清理会删除自身 `audit_log` 行，修复脚本可改历史订单/成交（`soak_m4f2.py:125-135`、`models.py:1-10`）。
 - **重启置 CANCELLED 审计（P2-07，工作区已修）**：重启同步把订单置 CANCELLED 时补写 `audit_log`；待 D 批复验/提交。
