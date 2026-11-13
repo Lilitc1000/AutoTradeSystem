@@ -131,7 +131,7 @@
 | 场景 | 本轮必须实现项 | 明确后置项 | 外部 BLOCKED 条件 | 通过判定 |
 |---|---|---|---|---|
 | **S-01** 登录/切换账号 | 身份展示（用户只显示 `username`，交易账号只显示 `name`，禁 `#ID`/资金账号/前置）；切换账号后资金/持仓/行情/挂单跟随；SSE 实时（tick ≤6s）；**成交动态**只含成交、状态中文、可点详情（R-15）；当前挂单卡（R-19）撤单/改价/改量，`open` 由后端查询过滤 | 开平配对聚合视图；动态历史分页；改价/改量失败补偿文案细化 | 真实成交/订单事件（无真实事件时用注入 fixture 验 UI，真实事件记 BLOCKED） | `vue-tsc` + E2E 断言身份字段不出现、切换后数据变更、SSE 6s 内、动态不含挂单/撤单；后端 pytest 覆盖 `GET /orders?open`。**B-012 信号前端缺口归 S-07/R-15，不新开 F** |
-| **S-02** 行情/五档/K 线 | tick、五档价格/涨幅对齐、最高最低有值、价格与涨幅留空格、亮色主题刻度/网格、夜盘分时左侧（F-72） | 行情源架构改造（F-80）已另行在工作区完成（未 commit，见 `inventory.md §8.8/§8.9`），不改变 S-02 本轮验收判据 | 夜盘跨日真实 tick（时窗不可得时 BLOCKED） | E2E + 截图；夜盘项在真实时窗复测或记 BLOCKED |
+| **S-02** 行情/五档/K 线 | tick、五档价格/涨幅对齐、最高最低有值、价格与涨幅留空格、亮色主题刻度/网格、夜盘分时左侧（F-72） | 行情源架构改造（F-80）已提交 `4dfdb60`（见 `inventory.md §8.8/§8.9`），不改变 S-02 本轮验收判据 | 夜盘跨日真实 tick（时窗不可得时 BLOCKED） | E2E + 截图；夜盘项在真实时窗复测或记 BLOCKED |
 | **S-03** 开仓 | 确认框 teleport+居中、首屏可见（F-65）；数量 `−10/−5/+5/+10` 且整数（R-07）；失败提示友好并给下一步（配合 S-12）；提交中禁重复 | 数量模板/记忆；算法单 | 真实下单 B-002（撮合不活跃）/B-006（时段） | E2E 断言 1280×720 视口内确认框完整可见、数量越界/非法被拦截；提交至报单前链路；真实成交 BLOCKED |
 | **S-04** 平仓 | 平多/平空双入口；平仓按**实际持仓合约**（`heldContractsOf`/`closeContracts`，多合约可显式选择、确认时固定），开仓仍按行情合约；**不显示可平量数字**（F-10 用户口径）；数量快捷且整数；确认框居中（F-65）；总览持仓只读、无行内平仓，平仓只在详情页；F-01 回归；**默认 1 手（可改）**、**价格类型沿用页面当前选择，首次市价（可改）** | 整行默认数量；对价/可挂价等新价格类型（现无则不新增）；总览行内平仓已定移除（2026-11-12） | 真实平仓 B-002/B-006 | 后端 pytest（F-01）+ E2E（平空可用、平仓合约正确/多合约选择、不显示可平量、确认框在视口内）；真实平仓 BLOCKED 有记录 |
 | **S-05** 保护单 | 不显示账号名、每行一字段、合约下拉；OCO 成组且可更新止损/止盈价；K 线拖线+二次确认+按 tick 精度；无持仓禁建；入口在品种详情页工具栏；F-83 合约级行情用于触发/平仓 | 条件单/算法单 | 真实触发（时段/撮合） | 创建/OCO 组更新/撤销 E2E + 后端 pytest；真实触发 BLOCKED |
@@ -575,7 +575,7 @@ total_ratio_after = total_margin_after / capital_slice
 | F-B1-9 | S-08/S-11 要求 admin 不混显他人 | `strategy_service.list_strategies` 对 admin 不过滤；`backtest._can_see` admin 全可见 | C10/C16 的“默认 mine”是行为变更，前端需同步筛选 | 以需求为准（实现 C10/C16） |
 | F-B1-10 | 文档写 `GET /orders?open` | `trading.py:316-343` 只有 `status` 过滤，无 `open` | C03 待实现 | 以代码为准 |
 | F-B1-11 | 文档要求改价/改量、单笔详情、OCO 组更新 | 代码无 amend、无单笔详情、无 OCO 组端点；保护单 create 未校验持仓/相对价（`protective_order_service.py:110-180`） | C05/C06b/C07–C09 待实现 | 以代码为准 |
-| F-B1-12 | 文档要求合约级行情触发（F-83） | 当时 `trade_gateway._tick_from_snapshot` 用 `_symbol_of(contract)` 读 `md:last:{symbol}`；F-83 已改合约级确认，F-80 起经 `QuoteSnapshotReader` 选源（LIVE 本账号 CTP） | §8.1.6 的合约确认边界；永久口径见 `inventory.md §8.8` | 已闭环（B 批 F-83 PASS；F-80 分源工作区未 commit） |
+| F-B1-12 | 文档要求合约级行情触发（F-83） | 当时 `trade_gateway._tick_from_snapshot` 用 `_symbol_of(contract)` 读 `md:last:{symbol}`；F-83 已改合约级确认，F-80 起经 `QuoteSnapshotReader` 选源（LIVE 本账号 CTP） | §8.1.6 的合约确认边界；永久口径见 `inventory.md §8.8` | 已闭环（B 批 F-83 PASS；F-80 分源已提交 `4dfdb60`） |
 | F-B1-13 | 文档要求结算权益曲线/指标 | 代码只有 CTP/CSV 文本导入与列表；`equity` 存于 `settlements.diff_summary.equity`（`settlement.py:200-223`）；无 equity-curve/metrics/import-auto | C20/C21 待实现；指标需新依赖 | 以代码为准 |
 | F-B1-14 | R-08/S-06 要求删除移动止损入口/参数 | `protective_orders.py` 仍接收 `trailing_mode/trail_distance`；`ProtectiveOrder` 列保留；`trade_gateway` 仍有 `advance_trailing_stop` | 本轮删 UI 入口与新请求传参（C07 对非 NONE 新请求 422）；旧数据不迁移、可读可撤；不做列删除 migration | 以设计 C07 为准（代码保留兼容，UI/新请求收敛） |
 | F-B1-15 | 设计初稿曾考虑把 R-10 冻结写入 `strategy_instances.state` | `save_state`（`strategy_service.py:787-800`）整体覆盖 `state`，会冲掉风控快照 | 必须用新增列 `strategy_instances.risk_limits`（§8.2.7） | 以代码为准 |
@@ -683,4 +683,4 @@ total_ratio_after = total_margin_after / capital_slice
   - 门禁：前端 `vue-tsc` 通过、全量 Vitest **250 passed**、定向 E2E **15 passed**；截图/断言证据 `backend/data/acceptance/20261112/dashboard-no-inline-close/`。
   - **已提交 `83f3832`；F-03 CLOSED/DONE。**
 - **本地遗留已修**：UI P2、F-22/23/24/25/28/98/99/101/107、F-07/08/12/13/14/31/32/56/60/P2-07/08/15 等已随 `021a050`（后端）/`83f3832`（前端）提交。
-- **仍外部/设计**：B-013（F-114 窗口边界）BLOCKED；B-007/B-008 BLOCKED；F-100/F-103 本地 DEFERRED、云部署前升 OPEN；**F-80 行情分源代码/定向测试工作区完成、reviewer 严重项修复中、未 commit**（`inventory.md §8.8/§8.9`；F-18 13:30、B-013 16:00）；F-97 待 D 批复核、F-102 待 D 批复验；**F-03 已提交 `83f3832`（CLOSED/DONE）**（平仓按实际持仓合约、不显示可平量；总览无行内平仓）；F-09 已按 B 口径实现（真实 CTP 只减仓路径已随 F-10 验证，PARTIAL 仅指 F-09 文档口径收尾）。
+- **仍外部/设计**：B-013（F-114 窗口边界）DONE/PASS；B-007/B-008 BLOCKED；F-100/F-103 本地 DEFERRED、云部署前升 OPEN；**F-80 已提交 `4dfdb60`，reviewer/UI PASS；F-18 13:30、B-013 16:00 PASS**（`inventory.md §8.8/§8.9`）；F-97 待 D 批复核、F-102 待 D 批复验；**F-03 已提交 `83f3832`（CLOSED/DONE）**（平仓按实际持仓合约、不显示可平量；总览无行内平仓）；F-09 已按 B 口径实现（真实 CTP 只减仓路径已随 F-10 验证，PARTIAL 仅指 F-09 文档口径收尾）。

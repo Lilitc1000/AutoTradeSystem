@@ -1,5 +1,5 @@
 # 交易账号（/accounts）功能基线
-状态：2026-11-13 按当前代码事实更新；S-11/B-014/B-016 已 DONE（W12-A `6d66773`）；F-50 已闭环；**F-80-D 新增账号 CTP 服务窗口 `ctp_session_profile`（migration `b9c0d1e2f3a4` 已执行；代码工作区完成、未 commit；318 已显式 `SIMNOW_7X24`）**；F-04 删除二次确认仍 OPEN/DEFERRED
+状态：2026-11-13 按当前代码事实更新；S-11/B-014/B-016 已 DONE（W12-A `6d66773`）；F-50 已闭环；**F-80-D 新增账号 CTP 服务窗口 `ctp_session_profile`（migration `b9c0d1e2f3a4` 已执行；已提交 `4dfdb60`；318 已显式 `SIMNOW_7X24`）**；F-04 删除二次确认仍 OPEN/DEFERRED
 
 ## 功能描述
 

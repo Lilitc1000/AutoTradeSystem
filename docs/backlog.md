@@ -25,7 +25,7 @@
 | B-007 | 结算单 Excel / 券商专有格式 | BLOCKED | backend/product | 拿到真实券商结算单样例 | CTP 标准文本已支持；专有格式按样例适配；不判代码失败 |
 | B-008 | 云端权限与配置验证 | BLOCKED | ops | 有云 VM | 验证 bwrap `SYS_ADMIN+seccomp=unconfined`；单实盘 2C8G 优先 |
 | B-012 | F-78 前端 E2E/运行态 | DONE | frontend/test | — | **PASS**：tick 6s/无前缀、真实 signal.outcome、331 `trade.order.status.acct` 3 条 + `trade.fill.acct` 2 条双写捕获 |
-| B-013 | F-114 CTP 认证失败自愈 T3 | BLOCKED | backend/test | 真实交易窗口（非服务窗口 4097 后窗口恢复） | 认证失败 7/8 后 session/worker 主动重建、epoch 不冻结；代码/链路已 PASS，仅窗口边界待复现 |
+| B-013 | F-114 CTP 认证失败自愈 T3 | DONE | backend/test | — | **PASS**：2026-11-13 16:00 窗口恢复；trade 自动重建并完成柜台查询/对账，md 恢复 CTP tick；证据 `backend/data/acceptance/20261113/b013/` |
 | F-10 | 人工平仓异步任务真实 CTP 验收 | DONE | backend/test | — | **PASS**：2026-11-12 SimNow 331 实盘仿真 rb2701 开 1 手 @3027 FILLED → `POST /api/trading/close-tasks` 202 → 平仓 FILLED @3025 → 331 持仓 1→0，任务 COMPLETED；重复提交 409 `CLOSE_NOT_AVAILABLE` 无第二笔委托；不自动撤单；清理后 318 active。switch-preflight 修复后 318 有 2 个 BROKER 持仓时返回 2/available=true。F-10 定向 E2E 4 passed、UI 签收 PASS。证据 `backend/data/acceptance/20261112/f10-real-ctp/`、`f10-ui/`、`f10/`；永久口径见 `inventory.md §8.7`、`system-trading.md` 第 31–36 条 |
 
 > 已移出本表（DONE，证据见 `baseline-findings.md §0`）：B-001（真实撤单 PASS）、B-010（F-88/F-89 真实行情 PASS）、B-011（F-87 运行态 PASS）、B-014（账号环境/手动单 PASS）、B-015（SHADOW 移除/BACKTEST PASS）、B-016（绑定/受控切换 PASS）、F-10（人工平仓异步真实 CTP PASS，证据 `20261112/f10-real-ctp/`）。
@@ -168,7 +168,7 @@
 > 覆盖核对：R-01～R-19 均已在批次中归属；**R-05 SUPERSEDED**（由 R-08 取代）。
 > **2026-11-08 新决策**：B-015/B-016 已完成并验收（见 `baseline-findings.md §0`）；需求语义见 `inventory.md §8.6`，此处不重复。
 > 批次 A 已覆盖 2026-11-07 §5.1 两轮扫描新增 P0/P1；其中 F-87～F-96、F-104～F-108 已闭环并移出，未完成项见本章批次 A 表。
-> 未纳入本批的 P1：**F-11 已 PASS（W12-A）**；**F-80 行情分源与执行隔离** PARTIAL(owner=backend；代码/定向测试工作区完成，reviewer 仍有严重项修复中，**未 commit**；永久口径 `inventory.md §8.8/§8.9`；触发=reviewer 修复收口 + 提交 + F-18 13:30/窗口态复验)；E-04 已由 F-114 代码修复，窗口边界 BLOCKED(B-013)。P2 项见 §2。
+> 未纳入本批的 P1：**F-11 已 PASS（W12-A）**；**F-80 行情分源与执行隔离** DONE(owner=backend；已提交 `4dfdb60`，reviewer/UI PASS；F-18 13:30 PASS；B-013 16:00 PASS；永久口径 `inventory.md §8.8/§8.9`)；E-04 已由 F-114 修复并随 B-013 窗口复验闭环。P2 项见 §2。
 
 ## 6. 工程治理（待排期，2026-11-07）
 
@@ -188,7 +188,7 @@
 | F-ID | 来源 | 级别 | 建议批次 | 状态 |
 |---|---|---|---|---|
 | F-109 | F-01 review：确认框摘要可能落后于最终 payload；可平量降 0 时静默关闭 | P2 | A2 | OPEN(owner=frontend；触发=批次 A2/后续排期，非当前阻塞) |
-| F-114 | 318 事件：CTP 认证失败 7/8 后 session/worker 不主动重建，epoch 冻结；非服务窗口 4097 后窗口恢复也不自愈 | P1 | A2 | PARTIAL/BLOCKED：代码 `854efbe`、链路 PASS；窗口边界 T3 BLOCKED(B-013，真实交易窗口) |
+| F-114 | 318 事件：CTP 认证失败 7/8 后 session/worker 不主动重建，epoch 冻结；非服务窗口 4097 后窗口恢复也不自愈 | P1 | A2 | DONE：代码 `854efbe`、链路 PASS；B-013 16:00 窗口恢复 PASS |
 
 > 已 DONE 并移出：F-113（交易时段单测 PASS）、F-115（UserID 长度功能/部署 PASS）；证据见 `baseline-findings.md §0`。
 

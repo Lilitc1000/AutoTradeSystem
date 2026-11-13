@@ -111,7 +111,7 @@
 - **F-03（2026-11-12，DONE）**：详情页平仓改为按实际持仓合约（`heldContractsOf`/`closeContracts`），多合约可显式选择、确认时固定；开仓仍按行情合约；不再显示可平量数字。总览移除行内平仓、持仓只读。前端 `vue-tsc` 通过、全量 Vitest 250 passed、定向 E2E 15 passed；证据 `20261112/dashboard-no-inline-close/`。**已提交 `83f3832`。**
 - 331 残留 rb/IF/sc 三仓且 trade_diff fail-closed；09:20 清 rb、09:35 清 IF、21:05 清 sc；清场前 B-002/B-006/B-012 不关闭。
 - 保护单真实 API 冒烟两次因 SimNow 不撮合 BLOCKED；不能用假账号替代。
-- B-001/B-010/B-011/B-014/B-015/B-016 已 DONE 并移出 backlog；B-003 EXEMPT；B-005 DEFERRED；B-007/B-008/B-013 BLOCKED；B-004 SUPERSEDED。
+- B-001/B-010/B-011/B-014/B-015/B-016 已 DONE 并移出 backlog；B-003 EXEMPT；B-005 DEFERRED；B-007/B-008 BLOCKED；B-013 DONE（16:00 窗口恢复 PASS）；B-004 SUPERSEDED。
 - F-81（backfill 路径）、F-87/F-78/F-114（代码/链路）、F-88/F-89（真实行情）均已 PASS 或仅剩窗口边界；active 状态以 `baseline-findings.md §0` 为准。
 - soak B-005 未执行（DEFERRED，D 批冻结后）；`/setup` 当前环境条件不可得；E-06/E-07 为 P2 运维项（OPEN，非当前阻塞）。
 
@@ -424,7 +424,7 @@
 
 > 来源：F-80 临时设计页（已删除）与代码/定向测试事实；本文是唯一长期口径，`system-trading.md`
 > 「执行行情源（F-80）」、`system-data-strategy.md`、`market.md`、`market-symbol.md` 只保留摘要。
-> 状态：**代码/定向测试在工作区完成，reviewer 仍有严重项修复中，未 commit**。
+> 状态：**已提交 `4dfdb60`；reviewer/UI PASS；F-18 13:30、B-013 16:00 PASS**。
 
 **需求（用户 2026-11-12 已定，不再重开）**
 
@@ -462,7 +462,7 @@
 - 前端：`frontend/tests/ctp_session_profile.spec.ts`；E2E `market-source.spec.ts`（6 项 mock）。
 - 关键断言：LIVE 仅 TQ 可用 → `unavailable` 且不返回 TQ 价；CTP 1 档不补；基准缺失 `--`；
   LIVE 停 CTP 时开仓/保护单/R-10 fail-closed；两源写点各一处。
-- 运行态：F-18 行情列表实时化待 13:30；LIVE/CTP 运行态与窗口边界见 §8.9 与 B-013。
+- 运行态：F-18 行情列表实时化 13:30 PASS；LIVE/CTP 窗口边界 B-013 16:00 PASS。
 
 ### 8.9 账号 CTP 服务窗口 `ctp_session_profile`（永久口径，2026-11-13 固化）
 
@@ -499,6 +499,6 @@
   FROM trade_accounts WHERE is_active;` 核对 318。
 - 运行态：窗口外（如日盘）`docker logs devcontainer-md_gateway-1` 无持续 4097、出现 pause；
   `docker logs devcontainer-trade_gateway-1` 出现「下次窗口开启」INFO 且无重连刷屏；
-  窗口恢复后自动 resume/建连；**B-013 窗口边界待 16:00 复验**。
+  窗口恢复后自动 resume/建连；**B-013 16:00 窗口恢复 PASS**。
 
 **非目标**：不做多账号并行行情会话；不做按前置/账号自动识别；不在迁移中替用户猜测窗口。
