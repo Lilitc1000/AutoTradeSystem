@@ -1,5 +1,8 @@
 /** 鉴权 API：httpOnly cookie 会话（同源自动携带—— credentials: "include"）。
- *  前端 JS 读不到 token，只能经 /me 探知会话状态（防 XSS 窃取）。 */
+ *  前端 JS 读不到 token，只能经 /me 探知会话状态（防 XSS 窃取）。
+ *  /me 由 auth store 传入 AbortSignal（登出/超时作废在途请求），底层统一走 apiFetch。 */
+
+import { apiFetch } from "./client";
 
 /** /me 响应：`id` 是资源归属判定的唯一依据（W12-B1-C01）。
  *  login/bootstrap 响应不含 id，store 会在登录后补一次 /me；补失败时 id=null。 */
@@ -19,13 +22,7 @@ async function req<T>(
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<T> {
-  const resp = await fetch(`/api/auth${path}`, {
-    method,
-    credentials: "include",
-    headers: body ? { "Content-Type": "application/json" } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
-    signal,
-  });
+  const resp = await apiFetch(`/api/auth${path}`, { method, body, signal });
   if (!resp.ok) {
     const detail = await resp.text();
     throw new Error(`API ${path} -> ${resp.status}: ${detail.slice(0, 200)}`);

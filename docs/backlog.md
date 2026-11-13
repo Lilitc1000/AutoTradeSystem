@@ -36,7 +36,7 @@
 |---|---|---|---|
 | P2-01 | admin 多 owner `activeId` 取第一个 `is_active` | admin 可能显示/下单到其他 owner 账号 | 后端补“当前用户激活账号”接口；下单 POST 显式 `account_id` |
 | P2-02 | 下单 POST 无 `account_id` 字段 | admin/多账号场景下单账号不可控 | 契约增加 `account_id` 或后端校验归属 |
-| P2-03 | 前端请求挂起无客户端超时 | 页面可能长时间 loading | 增加请求超时/取消 |
+| P2-03 | 前端请求挂起无客户端超时 | 页面可能长时间 loading | DONE：统一 `apiFetch`，默认 15s，长请求 60s/豁免，支持调用方 AbortSignal；Vitest 9 passed |
 | P2-04 | B9 拒单 `reject_reason` 为空 | 审计/展示信息不足 | 从 StatusMsg/错误回报补齐 |
 | P2-05 | B10 `InsertTime` 与本地差约 6.5 分钟 | 时间核对偏差 | 确认 7x24 虚拟时间口径，必要时记录来源 |
 | P2-06 | B11 重启瞬态 `ok=false` | 重启窗口短暂阻断 | 已自动恢复；观察是否需要抑制瞬态告警 |
@@ -44,7 +44,7 @@
 | P2-08 | Balance 缺失回落 Available | 权益口径边界 | **工作区已修**（缺失显式未知，不回落可用资金），待 D 批复验/提交 |
 | P2-09 | 保护单用品种级行情而非合约级 | 跨月价差可能影响触发价 | **SUPERSEDED/CLOSED**：并入 F-83（合约级行情已提交 `7210f1d`，331 rb STOP 3044 真实触发 PASS）；F-80 起保护单经 `QuoteSnapshotReader` 取执行源。本行不再单列 |
 | P2-10 | `DailyPnl`/`Settlement` NULL 唯一键 | 历史 NULL 行并发重复风险 | OPEN(owner=backend)：补部分唯一索引（低优先级，非当前阻塞） |
-| P2-11 | `accounts.spec.ts:515` admin 环境纠正用例 | 保存后立即 `listAccounts` 偶发取不到新账号，导致 undefined 竞态 | OPEN(owner=frontend)：保存后先等卡片可见再查列表；E2E 已改名 `account_context.spec.ts`，复跑验证 |
+| P2-11 | `accounts.spec.ts:515` admin 环境纠正用例 | 保存后立即 `listAccounts` 偶发取不到新账号，导致 undefined 竞态 | DONE：`expect.poll` 等真实列表落库；环境纠正 E2E 6/6（repeat 3） |
 | P2-12 | TDX/ExHq 历史 `contract` 大小写混存 | 历史行精确比较可能漏匹配（F-105 遗留） | OPEN(owner=backend；低优先级，非当前 12 场景阻塞) |
 
 ## 3. UX 摩擦日志（走查/日常使用中的体验问题；提炼后进 ui.md「UX 设计规范」）
@@ -60,7 +60,7 @@
 | U-04 | “界面所有的e2e_数字的显示也有点奇怪…应该按照用户名去显示的”；确认“交易账号也是如此，因为交易账号有设置名称的，只显示名称就可以” | **身份展示规范**：界面禁止展示用户 ID；用户账号直接显示 `username`（不显示 `#ID`）；交易账号只显示 `trade_accounts.name`，不显示资金账号、前置地址、broker_id/user_id。当前 `web_users` 已有 `id`（主键）与 `username`（唯一），不是表结构缺失；问题是 `/me` 未返回 `id`、前端 `TradeAccountView` 未声明 `owner_id`，无法判断“我的账号”。 | DONE(W12-A S-11 PASS；证据 wave §9) |
 | U-05 | “没有页面的地方我觉得可以加个页面不存在之类的标识让用户知道” | **错误路由**：路由表无 catch-all；已登录访问未知路径时外壳保留、内容区空白、标题回退默认值。正确范式：渲染明确的 404 页面（“页面不存在”+当前路径提示），并提供返回总览/上一页入口。 | DONE(W12-A S-12 PASS) |
 | U-06 | “页面上的error toast应该要显示完一段时间后就消失，不然一直存在界面然后用户又做其它操作它还存在就很奇怪”；补充场景：平仓数量与当前持仓不一致时的错误提示不会自动消失 | **反馈生命周期**：提交类操作失败提示应自动消失（建议 5–8s）；阻断性错误（未激活账号、对账失败、数据不可用）可保留为可关闭的持久提示；开始新操作前清理旧错误，避免旧错误与新操作状态并存。当前实现不统一：总览行内平仓用 `message.error`（默认短时），详情页 `OrderPanel.vue:184` 的 `errorMsg` 是持久 `n-alert`，后者即用户看到的“不消失”场景；登录失败同样是持久 `n-alert`（实测 3 秒后仍可见）且显示 API 原文 `API /login -> 401: {...}`。 | DONE(W12-A S-12 PASS) |
-| U-07 | “有些按了就loading的东西如果可以加取消就尽量加取消，然后轮询这种机制也不要让界面有loading的图标，尽量保持静默刷新” | **可取消与静默刷新**：轮询不得显示 spinner/刷新图标、不得引发布局位移（与 U-01 同类）；长耗时操作需提供取消或超时。已核对的现状与目标：① `/accounts` 连接测试 `POST /api/accounts/{id}/test` 无取消/超时；② `/backtest` 参数扫描 `POST /api/backtest/scan` 为同步请求、无取消/进度；③ `/strategies` 运行日志 `GET .../logs` 无取消/超时；④ 回测运行任务已有“取消”（`POST /api/backtest/runs/{id}/cancel`），但无二次确认；⑤ 请求层 `api/client.ts` 全部裸 `fetch`，无 AbortController/超时（P2-03）；⑥ 下单/平仓提交属交易语义，不提供“取消请求”，提交后只能走撤单。 | PARTIAL(B/C1 已做回测轮询静默/取消二次确认/回测结算模式，已提交 `7210f1d`；请求层超时仍 OPEN=frontend) |
+| U-07 | “有些按了就loading的东西如果可以加取消就尽量加取消，然后轮询这种机制也不要让界面有loading的图标，尽量保持静默刷新” | **可取消与静默刷新**：轮询不得显示 spinner/刷新图标、不得引发布局位移（与 U-01 同类）；长耗时操作需提供取消或超时。已核对的现状与目标：① `/accounts` 连接测试 `POST /api/accounts/{id}/test` 无取消/超时；② `/backtest` 参数扫描 `POST /api/backtest/scan` 为同步请求、无取消/进度；③ `/strategies` 运行日志 `GET .../logs` 无取消/超时；④ 回测运行任务已有“取消”（`POST /api/backtest/runs/{id}/cancel`），但无二次确认；⑤ 请求层已统一 `apiFetch`，默认超时/AbortSignal（P2-03 DONE；页面取消按钮仍属 U-07）；⑥ 下单/平仓提交属交易语义，不提供“取消请求”，提交后只能走撤单。 | PARTIAL(B/C1 已做回测轮询静默/取消二次确认/回测结算模式；P2-03 请求层超时已 DONE；页面级取消按钮仍待接) |
 | U-08 | 结算对账通过（差异 0）仍显示红色 | 状态色语义应区分“涨跌”与“业务状态”；对账通过/差异应使用中性或语义色，不沿用红涨绿跌 | DONE(C1 已提交 `7210f1d`；S-10 复验) |
 | U-09 | 保护单/结算数值小数位过多（如触发价 `1.00000000`、数量 `1.0000`） | 数值展示应按字段/品种统一精度，避免 Decimal 原样透出 | DONE(B 批已提交 `7210f1d`；S-05/S-06 复验) |
 | U-10 | 市场搜索空态大面积留白，顶部“共 86 个品种”不随搜索变化 | 空态布局应占满内容区或给出引导；结果计数应随筛选联动 | DONE：D 批后 UX 收口；空态/计数测试通过 |

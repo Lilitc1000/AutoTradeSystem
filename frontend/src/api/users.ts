@@ -1,5 +1,7 @@
 /** 用户管理 API（M4-F-1，仅管理员；普通用户可读自己的配额）。 */
 
+import { apiFetch } from "./client";
+
 export interface UserQuota {
   max_strategies: number;
   max_versions_per_strategy: number;
@@ -37,12 +39,7 @@ export interface UserPatchPayload {
 }
 
 async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const resp = await fetch(`/api/users${path}`, {
-    method,
-    credentials: "include",
-    headers: body ? { "Content-Type": "application/json" } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
-  });
+  const resp = await apiFetch(`/api/users${path}`, { method, body });
   if (!resp.ok) {
     const detail = await resp.text();
     let message = `API ${path} -> ${resp.status}: ${detail.slice(0, 200)}`;

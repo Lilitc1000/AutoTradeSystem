@@ -1,6 +1,8 @@
 /** 手动下单 API：POST /api/trading/orders → trade.order（交易出口执行）。
  *  P0：credentials: "include"——httpOnly cookie 会话。 */
 
+import { apiFetch } from "./client";
+
 export interface ManualOrderIn {
   contract: string;
   direction: "LONG" | "SHORT";
@@ -27,12 +29,7 @@ export interface OrderStatusEvent {
 }
 
 export async function placeManualOrder(payload: ManualOrderIn): Promise<Record<string, unknown>> {
-  const resp = await fetch("/api/trading/orders", {
-    method: "POST",
-    credentials: "include",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
+  const resp = await apiFetch("/api/trading/orders", { method: "POST", body: payload });
   const body = await resp.json();
   if (!resp.ok) {
     throw new Error(String(body?.detail ?? `下单失败 HTTP ${resp.status}`));

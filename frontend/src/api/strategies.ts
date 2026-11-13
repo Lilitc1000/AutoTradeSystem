@@ -6,6 +6,8 @@
  *    不把 API 原文直接展示给用户。
  */
 
+import { apiFetch, LONG_REQUEST_TIMEOUT_MS } from "./client";
+
 export interface InstanceSummary {
   total: number;
   running: number;
@@ -197,12 +199,17 @@ function _errorMessage(text: string, status: number, path: string): {
   return { message: fallback, code: null, context: null };
 }
 
-async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const resp = await fetch(`/api/strategies${path}`, {
+async function req<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  options: { signal?: AbortSignal; timeoutMs?: number | null } = {},
+): Promise<T> {
+  const resp = await apiFetch(`/api/strategies${path}`, {
     method,
-    credentials: "include",
-    headers: body ? { "Content-Type": "application/json" } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
+    body,
+    signal: options.signal,
+    timeoutMs: options.timeoutMs,
   });
   if (!resp.ok) {
     const text = await resp.text();
@@ -232,11 +239,20 @@ export const strategiesApi = {
   list: (options?: StrategyListOptions) =>
     req<{ strategies: StrategyBrief[] }>("GET", _listQuery(options)),
   get: (strategyId: string) => req<StrategyDetail>("GET", `/${encodeURIComponent(strategyId)}`),
-  create: (payload: StrategyCreatePayload) => req<StrategyDetail>("POST", "", payload),
+  create: (payload: StrategyCreatePayload) =>
+    req<StrategyDetail>("POST", "", payload, { timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
+  /** 保存版本会编译/校验策略代码，属长请求。 */
   addVersion: (strategyId: string, payload: StrategyVersionPayload) =>
-    req<StrategyDetail>("POST", `/${encodeURIComponent(strategyId)}/versions`, payload),
+    req<StrategyDetail>("POST", `/${encodeURIComponent(strategyId)}/versions`, payload, {
+      timeoutMs: LONG_REQUEST_TIMEOUT_MS,
+    }),
   validate: (code: string) =>
-    req<{ ok: boolean; code_hash: string }>("POST", "/validate", { code }),
+    req<{ ok: boolean; code_hash: string }>(
+      "POST",
+      "/validate",
+      { code },
+      { timeoutMs: LONG_REQUEST_TIMEOUT_MS },
+    ),
   instances: () => req<{ instances: StrategyInstance[] }>("GET", "/instances"),
   createInstance: (strategyId: string, payload: StrategyInstancePayload) =>
     req<StrategyInstance>("POST", `/${encodeURIComponent(strategyId)}/instances`, payload),

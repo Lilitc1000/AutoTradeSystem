@@ -11,6 +11,8 @@
  *  由 lib/errors.errorText 解析中文 message/code；页面不得直接展示 API 原文。
  */
 
+import { apiFetch } from "./client";
+
 export type ProtectiveKind = "STOP_LOSS" | "TAKE_PROFIT";
 export type ProtectiveStatus =
   | "ARMED"
@@ -82,13 +84,13 @@ export interface OcoUpdateResult {
 
 const BASE = "/api/protective-orders";
 
-async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const resp = await fetch(`${BASE}${path}`, {
-    method,
-    credentials: "include",
-    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+async function req<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
+  const resp = await apiFetch(`${BASE}${path}`, { method, body, signal });
   if (!resp.ok) {
     // detail 可能是字符串或 {code,message,context} 对象；原样交给 errorText 解析。
     const detail = await resp.text();

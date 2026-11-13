@@ -1,5 +1,7 @@
 /** 行情 API（P1）：品种列表 / K 线 / 实时快照。cookie 会话同源携带。 */
 
+import { apiFetch } from "./client";
+
 /** W12-B1-C18 流动性分组。 */
 export type LiquidityTier = "HIGH" | "MEDIUM" | "TIER_100K" | "TIER_500K" | "LOW" | "UNKNOWN";
 
@@ -105,8 +107,8 @@ export interface QuoteSnapshot {
   live: boolean;
 }
 
-async function req<T>(path: string): Promise<T> {
-  const resp = await fetch(`/api/market${path}`, { credentials: "include" });
+async function req<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const resp = await apiFetch(`/api/market${path}`, { signal });
   if (!resp.ok) {
     const detail = await resp.text();
     throw new Error(`API ${path} -> ${resp.status}: ${detail.slice(0, 200)}`);
@@ -114,8 +116,14 @@ async function req<T>(path: string): Promise<T> {
   return (await resp.json()) as T;
 }
 
-export async function quotesBatch(symbols: string[]): Promise<Record<string, QuoteSnapshot>> {
-  const r = await fetch(`/api/market/quotes?symbols=${encodeURIComponent(symbols.join(","))}`);
+export async function quotesBatch(
+  symbols: string[],
+  signal?: AbortSignal,
+): Promise<Record<string, QuoteSnapshot>> {
+  const r = await apiFetch(
+    `/api/market/quotes?symbols=${encodeURIComponent(symbols.join(","))}`,
+    { signal },
+  );
   if (!r.ok) throw new Error(`quotes ${r.status}`);
   const data = (await r.json()) as { quotes: Record<string, QuoteSnapshot> };
   return data.quotes;

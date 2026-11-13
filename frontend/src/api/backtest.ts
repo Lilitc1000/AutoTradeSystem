@@ -1,4 +1,8 @@
-/** 回测 API：任务/进度/报告/权益/分页成交。cookie 会话同源携带。 */
+/** 回测 API：任务/进度/报告/权益/分页成交。cookie 会话同源携带。
+ *  参数扫描是同步长请求（整批网格在后端跑完才返回），显式豁免客户端超时；
+ *  其余请求走统一 15s 超时，避免页面永久 loading。 */
+
+import { apiFetch } from "./client";
 
 export interface BacktestRunSummary {
   run_id: string;
@@ -110,12 +114,17 @@ export interface ScanResponse {
   results: ScanResult[];
 }
 
-async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const resp = await fetch(`/api/backtest${path}`, {
+async function req<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  options: { signal?: AbortSignal; timeoutMs?: number | null } = {},
+): Promise<T> {
+  const resp = await apiFetch(`/api/backtest${path}`, {
     method,
-    credentials: "include",
-    headers: body ? { "Content-Type": "application/json" } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
+    body,
+    signal: options.signal,
+    timeoutMs: options.timeoutMs,
   });
   if (!resp.ok) {
     const text = await resp.text();
@@ -139,8 +148,10 @@ export const backtestApi = {
     return req<{ runs: BacktestRunSummary[] }>("GET", `/runs?${params.toString()}`);
   },
   create: (payload: BacktestJobPayload) => req<{ run_id: string; status: string }>("POST", "/jobs", payload),
-  scan: (payload: BacktestJobPayload & { grid: Record<string, unknown[]> }) =>
-    req<ScanResponse>("POST", "/scan", payload),
+  /** 同步扫描可能持续数分钟；timeoutMs=null 由页面/后端任务生命周期兜底，
+   *  不能因 15s 客户端超时把仍在计算的任务误判为失败。 */
+  scan: (payload: BacktestJobPayload & { grid: Record<string, unknown[]> }, signal?: AbortSignal) =>
+    req<ScanResponse>("POST", "/scan", payload, { signal, timeoutMs: null }),
   run: (runId: string) => req<BacktestRunSummary>("GET", `/runs/${encodeURIComponent(runId)}`),
   cancel: (runId: string) => req<{ run_id: string; status: string }>("POST", `/runs/${encodeURIComponent(runId)}/cancel`),
   /** W12-B1-C17：交易明细分页（limit 上限 500）。 */

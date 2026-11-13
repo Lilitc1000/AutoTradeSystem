@@ -7,6 +7,8 @@
  *    不写入 DOM / URL / localStorage。
  */
 
+import { apiFetch } from "./client";
+
 export interface CloseTaskIn {
   contract: string;
   /** 报单方向：平多 SHORT / 平空 LONG（与 ManualOrderIn 一致）。 */
@@ -104,12 +106,7 @@ async function _errorFromResponse(resp: Response): Promise<CloseTaskError> {
 }
 
 async function _req<T>(method: "GET" | "POST", path = "", body?: unknown): Promise<T> {
-  const resp = await fetch(`${BASE}${path}`, {
-    method,
-    credentials: "include",
-    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  const resp = await apiFetch(`${BASE}${path}`, { method, body });
   if (!resp.ok) throw await _errorFromResponse(resp);
   return (await resp.json()) as T;
 }

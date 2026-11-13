@@ -6,6 +6,7 @@
  *  为只读，权限判定仍以服务端为准。 */
 
 import type { CtpSessionProfile } from "../lib/ctpSessionProfile";
+import { apiFetch, LONG_REQUEST_TIMEOUT_MS } from "./client";
 
 export type { CtpSessionProfile };
 
@@ -86,12 +87,17 @@ export interface ActivateAccountResult extends TradeAccountView {
   stopped_instance_ids?: string[];
 }
 
-async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const resp = await fetch(`/api/accounts${path}`, {
+async function req<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  options: { signal?: AbortSignal; timeoutMs?: number | null } = {},
+): Promise<T> {
+  const resp = await apiFetch(`/api/accounts${path}`, {
     method,
-    credentials: "include",
-    headers: body ? { "Content-Type": "application/json" } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
+    body,
+    signal: options.signal,
+    timeoutMs: options.timeoutMs,
   });
   if (!resp.ok) {
     const detail = await resp.text();
@@ -126,5 +132,9 @@ export const accountsApi = {
   switchPreflight: (id: number) => req<SwitchPreflight>("GET", `/${id}/switch-preflight`),
   activate: (id: number, options: ActivateOptions = {}) =>
     req<ActivateAccountResult>("POST", `/${id}/activate`, options),
-  test: (id: number) => req<{ ok: boolean; msg: string }>("POST", `/${id}/test`),
+  /** CTP 连接测试会同步登录柜台，允许超过默认 15s，但仍保留 60s 兜底。 */
+  test: (id: number) =>
+    req<{ ok: boolean; msg: string }>("POST", `/${id}/test`, undefined, {
+      timeoutMs: LONG_REQUEST_TIMEOUT_MS,
+    }),
 };

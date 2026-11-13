@@ -10,6 +10,8 @@
  *  转成 `API <path> -> <status>: <detail>`，交 lib/errors 翻译（不展示原文）。
  */
 
+import { apiFetch } from "./client";
+
 const BASE = "/api/trading/trades";
 
 export interface TradeListItem {
@@ -68,8 +70,8 @@ export interface TradeListQuery {
   limit?: number;
 }
 
-async function req<T>(path: string, init?: RequestInit): Promise<T> {
-  const resp = await fetch(`${BASE}${path}`, { credentials: "include", ...init });
+async function req<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const resp = await apiFetch(`${BASE}${path}`, { signal });
   if (!resp.ok) {
     const detail = await resp.text();
     throw new Error(`API ${BASE}${path} -> ${resp.status}: ${detail.slice(0, 300)}`);

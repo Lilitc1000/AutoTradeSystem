@@ -64,6 +64,21 @@ async function listAccounts(page: Page): Promise<AccountRow[]> {
   return (await resp.json()).accounts as AccountRow[];
 }
 
+/** 保存/纠正后列表刷新是异步的：等 /api/accounts 真正出现目标账号再取，
+ *  避免 `find(...)!` 在账号尚未落库时变成 undefined 竞态（P2-11）。
+ *  坚持查真实接口（page.request 不走 page.route），不用 mock 掩盖落库/纠正失败。 */
+async function waitForAccount(page: Page, name: string): Promise<AccountRow> {
+  await expect
+    .poll(async () => (await listAccounts(page)).some((a) => a.name === name), {
+      message: `账号 ${name} 未出现在 /api/accounts`,
+      timeout: 10_000,
+    })
+    .toBe(true);
+  const account = (await listAccounts(page)).find((a) => a.name === name);
+  if (!account) throw new Error(`账号 ${name} 在列表刷新后消失`);
+  return account;
+}
+
 function field(page: Page, testId: string) {
   return page.getByTestId(testId).locator("input");
 }
@@ -466,7 +481,7 @@ test.describe("交易账号：环境（B-014）", () => {
     await expect(card.getByTestId("account-env-tag")).toContainText("仿真");
     await expect(card.getByTestId("account-env-effective")).toContainText("实际按仿真校验");
 
-    const created = (await listAccounts(page)).find((a) => a.name === name)!;
+    const created = await waitForAccount(page, name);
     expect(created.environment).toBe("SIM");
     expect(created.effective_environment).toBe("SIM");
 
@@ -486,7 +501,7 @@ test.describe("交易账号：环境（B-014）", () => {
     expect(request.postDataJSON()).not.toHaveProperty("environment");
     await expect(card.getByTestId("account-env-tag")).toContainText("仿真");
 
-    const unchanged = (await listAccounts(page)).find((a) => a.name === name)!;
+    const unchanged = await waitForAccount(page, name);
     expect(unchanged.environment).toBe("SIM");
   });
 
@@ -498,8 +513,10 @@ test.describe("交易账号：环境（B-014）", () => {
     await page.getByTestId("account-save").click();
 
     const card = page.getByTestId("account-card").filter({ hasText: name });
+    // 保存是异步的：先等卡片可见，再从真实列表接口确认账号已落库（P2-11）。
+    await expect(card).toBeVisible();
     await expect(card.getByTestId("account-env-tag")).toContainText("未设置");
-    const account = (await listAccounts(page)).find((a) => a.name === name)!;
+    const account = await waitForAccount(page, name);
 
     await card.getByTestId("account-correct-environment").click();
     const modal = page.locator(".n-modal").filter({ hasText: "纠正账号环境" });
@@ -528,8 +545,15 @@ test.describe("交易账号：环境（B-014）", () => {
     await expect(card.getByTestId("account-env-tag")).toContainText("实盘");
     await expect(card.getByTestId("account-env-effective")).toContainText("实际按实盘校验");
 
-    const corrected = (await listAccounts(page)).find((a) => a.name === name)!;
-    expect(corrected.environment).toBe("LIVE");
+    // 纠正保存同样走异步刷新：轮询真实列表，直到 environment 落为 LIVE。
+    await expect
+      .poll(async () => (await waitForAccount(page, name)).environment, {
+        message: `账号 ${name} 环境未纠正为 LIVE`,
+        timeout: 10_000,
+      })
+      .toBe("LIVE");
+    const corrected = await waitForAccount(page, name);
+    expect(corrected.effective_environment).toBe("LIVE");
   });
 
   test("admin 纠正环境：有绑定实例时 409 可读错误留在弹窗内", async ({ page }) => {
@@ -540,9 +564,9 @@ test.describe("交易账号：环境（B-014）", () => {
     await page.getByTestId("account-save").click();
 
     const card = page.getByTestId("account-card").filter({ hasText: name });
-    // 保存是异步的：先等卡片可见再查列表，避免账号尚未落库导致 account=undefined。
+    // 保存是异步的：先等卡片可见，再从真实列表接口确认账号已落库（P2-11）。
     await expect(card).toBeVisible();
-    const account = (await listAccounts(page)).find((a) => a.name === name)!;
+    const account = await waitForAccount(page, name);
     await page.route(/\/api\/accounts\/\d+\/environment$/, (route) =>
       route.fulfill({
         status: 409,
@@ -603,7 +627,7 @@ test.describe("交易账号：环境（B-014）", () => {
     await expect(card.getByTestId("account-env-tag")).toContainText("仿真");
     await expect(card.getByTestId("account-env-warning")).toContainText("9999");
 
-    const created = (await listAccounts(page)).find((a) => a.name === name)!;
+    const created = await waitForAccount(page, name);
     expect(created.environment).toBe("SIM");
     expect(created.effective_environment).toBe("SIM");
     expect(created.environment_warning).toBe("BROKER_NOT_IN_SIM_HINTS");

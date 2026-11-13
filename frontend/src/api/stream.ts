@@ -10,6 +10,7 @@
  * 网络抖动时 EventSource 处于 CONNECTING，交给浏览器原生重连，只上报错误。
  */
 
+import { apiFetch } from "./client";
 import type { StreamMessage } from "./types";
 
 export type StreamErrorKind = "scope" | "unavailable" | "network";
@@ -94,11 +95,12 @@ export function subscribeStream(channels: string[], handlers: StreamHandlers): (
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
     try {
-      const resp = await fetch(url, {
+      const resp = await apiFetch(url, {
         method: "GET",
-        credentials: "include",
         headers: { Accept: "text/event-stream" },
         signal: controller.signal,
+        // SSE 探测自己控制 3s；不能套用常规 15s 默认超时。
+        timeoutMs: null,
       });
       controller.abort();
       return resp.status;

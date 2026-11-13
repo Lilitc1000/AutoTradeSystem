@@ -11,6 +11,7 @@
  *  页面不得直接展示 API 原文（S-12）。
  */
 
+import { apiFetch } from "./client";
 import type { Order } from "./types";
 
 export interface OrdersResponse {
@@ -55,13 +56,13 @@ export interface AmendOrderResult {
 
 const BASE = "/api/trading/orders";
 
-async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const resp = await fetch(`${BASE}${path}`, {
-    method,
-    credentials: "include",
-    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+async function req<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
+  const resp = await apiFetch(`${BASE}${path}`, { method, body, signal });
   if (!resp.ok) {
     // 与 api/accounts.ts 同模板：detail 原文截断保留，供 errorText 解析中文/错误码。
     const detail = await resp.text();

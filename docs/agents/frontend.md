@@ -62,7 +62,7 @@
    是否该做成 store，而不是组件内部拉取。
 3. **API 按域一文件**：`api/<domain>.ts` 导出 `xxxApi` 对象 + `XxxView/XxxPayload` 接口，
    本文件自带 `req()` 封装（`api/accounts.ts:31-61`、`api/strategies.ts:76-117`）。
-   目前**没有共享 HTTP client**，新域沿用本文件封装，不跨域 import 别人的 `req`。
+   统一使用 `api/client.ts` 的 `apiFetch` / `apiRequest`：默认 15s 超时，长请求可 `timeoutMs` 调整或 `null` 豁免，调用方 `AbortSignal` 会合并；新域不得再写裸 `fetch`。
 4. **lib 只放纯函数**：无 Vue/DOM/store 依赖、可直接单测（`lib/order.ts:1-2`、
    `lib/freshness.ts:1-36`、`lib/indicators.ts:1-2`）。格式化、指标、交易时段、订单构造归此层。
 5. **已知例外（勿照抄成规范）**：`api/market.ts:64-69` 的 `quotesBatch`、

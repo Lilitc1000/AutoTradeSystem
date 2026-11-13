@@ -1,4 +1,7 @@
-/** 结算 API：导入 CTP/CSV 结算单、查询对账记录。 */
+/** 结算 API：导入 CTP/CSV 结算单、查询对账记录。
+ *  导入属长请求（上传解析），显式放宽到 LONG_REQUEST_TIMEOUT_MS。 */
+
+import { apiFetch, LONG_REQUEST_TIMEOUT_MS } from "./client";
 export interface SettlementDiff {
   ok: boolean;
   position_diffs: string[];
@@ -68,12 +71,17 @@ export interface SettlementEquityCurve {
   metrics_source: string;
 }
 
-async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const resp = await fetch(`/api/trading${path}`, {
+async function req<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  options: { signal?: AbortSignal; timeoutMs?: number | null } = {},
+): Promise<T> {
+  const resp = await apiFetch(`/api/trading${path}`, {
     method,
-    credentials: "include",
-    headers: body ? { "Content-Type": "application/json" } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
+    body,
+    signal: options.signal,
+    timeoutMs: options.timeoutMs,
   });
   if (!resp.ok) {
     const text = await resp.text();
@@ -100,18 +108,28 @@ export const settlementsApi = {
   },
   /** Wave 2-A：导入必须带 account_id（后端必填）。 */
   importCsv: (text: string, source: string, accountId: number, date?: string) =>
-    req<{ imported: number; results: SettlementResult[] }>("POST", "/settlements/import-csv", {
-      text,
-      source,
-      account_id: accountId,
-      date: date || null,
-    }),
+    req<{ imported: number; results: SettlementResult[] }>(
+      "POST",
+      "/settlements/import-csv",
+      {
+        text,
+        source,
+        account_id: accountId,
+        date: date || null,
+      },
+      { timeoutMs: LONG_REQUEST_TIMEOUT_MS },
+    ),
   importCtp: (text: string, source: string, accountId: number) =>
-    req<SettlementResult>("POST", "/settlements/import-ctp", {
-      text,
-      source,
-      account_id: accountId,
-    }),
+    req<SettlementResult>(
+      "POST",
+      "/settlements/import-ctp",
+      {
+        text,
+        source,
+        account_id: accountId,
+      },
+      { timeoutMs: LONG_REQUEST_TIMEOUT_MS },
+    ),
   /** W12-B1-C20：前端读取文件文本后提交，不做 multipart。 */
   importAuto: (payload: {
     text: string;
@@ -119,12 +137,17 @@ export const settlementsApi = {
     source?: string | null;
     date?: string | null;
   }) =>
-    req<SettlementAutoResult>("POST", "/settlements/import-auto", {
-      text: payload.text,
-      account_id: payload.account_id,
-      source: payload.source || null,
-      date: payload.date || null,
-    }),
+    req<SettlementAutoResult>(
+      "POST",
+      "/settlements/import-auto",
+      {
+        text: payload.text,
+        account_id: payload.account_id,
+        source: payload.source || null,
+        date: payload.date || null,
+      },
+      { timeoutMs: LONG_REQUEST_TIMEOUT_MS },
+    ),
   /** W12-B1-C21：结算权益曲线 + 12 项指标（后端 empyrical 计算）。 */
   equityCurve: (accountId: number, start?: string | null, end?: string | null) => {
     const query = new URLSearchParams({ account_id: String(accountId) });
