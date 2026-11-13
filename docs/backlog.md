@@ -26,6 +26,7 @@
 | B-008 | 云端权限与配置验证 | BLOCKED | ops | 有云 VM | 验证 bwrap `SYS_ADMIN+seccomp=unconfined`；单实盘 2C8G 优先 |
 | B-012 | F-78 前端 E2E/运行态 | DONE | frontend/test | — | **PASS**：tick 6s/无前缀、真实 signal.outcome、331 `trade.order.status.acct` 3 条 + `trade.fill.acct` 2 条双写捕获 |
 | B-013 | F-114 CTP 认证失败自愈 T3 | DONE | backend/test | — | **PASS**：2026-11-13 16:00 窗口恢复；trade 自动重建并完成柜台查询/对账，md 恢复 CTP tick；证据 `backend/data/acceptance/20261113/b013/` |
+| B-017 | W-MA-F 真实券商双账号多会话验收 | DEFERRED（非当前阻塞） | backend/test | 接入两个真实券商账号后 | SimNow 双账号可先验 retained/保护单/切换；真实券商需验证多 CTP 会话上限、权限、跨账号隔离；不判代码失败 |
 | F-10 | 人工平仓异步任务真实 CTP 验收 | DONE | backend/test | — | **PASS**：2026-11-12 SimNow 331 实盘仿真 rb2701 开 1 手 @3027 FILLED → `POST /api/trading/close-tasks` 202 → 平仓 FILLED @3025 → 331 持仓 1→0，任务 COMPLETED；重复提交 409 `CLOSE_NOT_AVAILABLE` 无第二笔委托；不自动撤单；清理后 318 active。switch-preflight 修复后 318 有 2 个 BROKER 持仓时返回 2/available=true。F-10 定向 E2E 4 passed、UI 签收 PASS。证据 `backend/data/acceptance/20261112/f10-real-ctp/`、`f10-ui/`、`f10/`；永久口径见 `inventory.md §8.7`、`system-trading.md` 第 31–36 条 |
 
 > 已移出本表（DONE，证据见 `baseline-findings.md §0`）：B-001（真实撤单 PASS）、B-010（F-88/F-89 真实行情 PASS）、B-011（F-87 运行态 PASS）、B-014（账号环境/手动单 PASS）、B-015（SHADOW 移除/BACKTEST PASS）、B-016（绑定/受控切换 PASS）、F-10（人工平仓异步真实 CTP PASS，证据 `20261112/f10-real-ctp/`）。

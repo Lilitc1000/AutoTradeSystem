@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -230,3 +231,68 @@ async def test_runtime_config_failure_keeps_existing_session(
         assert session.active is True
     finally:
         gateway._quote_redis.close()
+
+
+async def _run_hard_close(
+    monkeypatch: pytest.MonkeyPatch, *, snapshot: Any
+) -> tuple[list[tuple[str, dict[str, Any]]], list[tuple[str, dict[str, Any]]], list[int], bool]:
+    gateway = TradeGateway([], dry_run=True)
+    session = _session(202, active=False)
+    session.retained = True
+    sessions = {202: session}
+    risks: list[tuple[str, dict[str, Any]]] = []
+    audits: list[tuple[str, dict[str, Any]]] = []
+    cancelled: list[int] = []
+
+    async def runtime_configs() -> list[dict[str, Any]]:
+        gateway._runtime_snapshot = snapshot  # noqa: SLF001
+        return []
+
+    async def fake_risk(
+        rule: str, detail: dict[str, Any], *, severity: str = "P1"
+    ) -> None:
+        risks.append((rule, {**detail, "severity": severity}))
+
+    async def fake_audit(account_id: int, action: str, detail: dict[str, Any]) -> None:
+        audits.append((action, {"account_id": account_id, **detail}))
+
+    async def fake_cancel(account_id: int) -> None:
+        cancelled.append(account_id)
+
+    monkeypatch.setattr(gateway, "_active_configs", runtime_configs)
+    monkeypatch.setattr(gateway, "_persist_risk_event", fake_risk)
+    monkeypatch.setattr(gateway, "_audit_account_runtime", fake_audit)
+    monkeypatch.setattr(gateway, "_cancel_account_pending", fake_cancel)
+    try:
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # type: ignore[arg-type]
+        return risks, audits, cancelled, session.gateway.stopped
+    finally:
+        gateway._quote_redis.close()
+
+
+async def test_disabled_owner_session_is_hard_closed_without_drain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """disabled owner 立即关闭 retained 会话，不进入 300s drain。"""
+    snapshot = SimpleNamespace(disabled_ids=(202,), known_ids=(201, 202))
+    risks, audits, cancelled, stopped = await _run_hard_close(
+        monkeypatch, snapshot=snapshot
+    )
+    assert stopped is True
+    assert cancelled == [202]
+    assert [rule for rule, _ in risks] == ["ACCOUNT_RETAINED_HARD_CLOSED"]
+    assert risks[0][1]["reason"] == "OWNER_DISABLED"
+    assert [action for action, _ in audits] == ["account.hard_closed"]
+
+
+async def test_deleted_account_session_is_hard_closed_without_drain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """账号已从 trade_accounts 删除：立即关闭，不等待延迟回报窗口。"""
+    snapshot = SimpleNamespace(disabled_ids=(), known_ids=(201,))
+    risks, _audits, cancelled, stopped = await _run_hard_close(
+        monkeypatch, snapshot=snapshot
+    )
+    assert stopped is True
+    assert cancelled == [202]
+    assert risks[0][1]["reason"] == "ACCOUNT_DELETED"

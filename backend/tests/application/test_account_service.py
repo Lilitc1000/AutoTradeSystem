@@ -13,8 +13,8 @@ from sqlalchemy import select
 from futures_trading.common import crypto
 from futures_trading.common.errors import ValidationError
 from futures_trading.common.security import hash_password
+from futures_trading.trading.application import account_runtime, pending_signal_service
 from futures_trading.trading.application import account_service as account_service_module
-from futures_trading.trading.application import pending_signal_service
 from futures_trading.trading.application.account_service import (
     AccountEnvironmentLockedError,
     AccountService,
@@ -51,8 +51,24 @@ async def db(monkeypatch: pytest.MonkeyPatch):
     database = Database(url)
     async with database.engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-    # account 激活/删除会联动取消 PENDING，必须一起指向测试库。
+    # account 激活/删除会联动取消 PENDING/运行态判定，必须一起指向测试库。
     monkeypatch.setattr(pending_signal_service, "database", database)
+    monkeypatch.setattr(account_runtime, "database", database)
+
+    async def no_broker_positions(
+        account_ids: list[int],
+    ) -> tuple[dict[int, list[dict[str, object]]], str, bool, bool, None]:
+        return (
+            {int(account_id): [] for account_id in account_ids},
+            datetime.now(UTC).isoformat(),
+            True,
+            True,
+            None,
+        )
+
+    monkeypatch.setattr(
+        account_runtime, "read_broker_position_snapshot", no_broker_positions
+    )
     yield database
     async with database.engine.begin() as conn:
         for table in reversed(Base.metadata.sorted_tables):

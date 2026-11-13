@@ -116,7 +116,9 @@ def _transitions(runtime: StrategyRuntime) -> list[dict]:
     return [op for op in runtime.drain_pending_ops() if op.get("op") == "transition"]
 
 
-def _pending_payload(*, intent_hint: str, pending_id: str = "pnd-drain") -> dict:
+def _pending_payload(
+    *, intent_hint: str, pending_id: str = "pnd-drain", direction: str = "LONG"
+) -> dict:
     return {
         "pending_id": pending_id,
         "signal_id": pending_id,
@@ -124,7 +126,7 @@ def _pending_payload(*, intent_hint: str, pending_id: str = "pnd-drain") -> dict
         "symbol": "rb",
         "contract": "rb2510",
         "interval_minutes": 15,
-        "direction": "LONG",
+        "direction": direction,
         "intent_hint": intent_hint,
         "signal_ts": SIGNAL_TS.isoformat(),
         "signal_bar_close": "3500",
@@ -215,3 +217,37 @@ def test_non_draining_runtime_still_creates_pending() -> None:
 
     assert len(runtime.pending) == 1
     assert next(iter(runtime.pending.values())).intent_hint == "OPEN"
+
+
+def test_draining_executes_lowercase_close_pending() -> None:
+    """历史 data 可能写 close/Close：归一后仍按减仓执行。"""
+    runtime = _runtime(
+        NOOP_CODE,
+        draining=True,
+        pending=[
+            _pending_payload(
+                intent_hint="close", pending_id="pnd-lower-close", direction="SHORT"
+            )
+        ],
+    )
+    runtime.preload({("rb", 15): _history()})
+    runtime.restore_positions(
+        [
+            {
+                "symbol": "rb",
+                "contract": "rb2510",
+                "direction": "LONG",
+                "quantity": "1",
+                "avg_price": "3400",
+                "today_quantity": "1",
+                "yesterday_quantity": "0",
+            }
+        ]
+    )
+    runtime.start()
+
+    runtime.on_bar(_bar(EXEC_TS, open_="3501", high="3510", low="3495", close="3505"))
+
+    orders = runtime.drain_orders()
+    assert len(orders) == 1
+    assert orders[0].direction is Direction.SHORT

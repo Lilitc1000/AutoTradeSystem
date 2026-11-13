@@ -17,12 +17,38 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from typing import Any
 
 from ...common.settings import settings
 
 BROKER_SNAPSHOT_CORRUPT = "corrupt_snapshot"
 BROKER_SNAPSHOT_REDIS_UNAVAILABLE = "redis_unavailable"
+# 与 broker_position_snapshot 的可用性口径一致：trade_gateway 每 60s 刷新，
+# Redis TTL 180s；未来 30s 容差用于时钟轻微漂移。
+BROKER_SNAPSHOT_MAX_AGE_SECONDS = 180.0
+BROKER_SNAPSHOT_FUTURE_TOLERANCE_SECONDS = 30.0
+
+
+def snapshot_is_fresh(
+    checked_at: str | None, *, now: datetime | None = None
+) -> bool:
+    """``checked_at`` 是否可解析、未过期、未显著超前；缺失一律视为不新鲜。"""
+    if not checked_at:
+        return False
+    try:
+        value = datetime.fromisoformat(str(checked_at))
+    except (TypeError, ValueError):
+        return False
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    moment = now or datetime.now(UTC)
+    age = (moment - value).total_seconds()
+    return (
+        -BROKER_SNAPSHOT_FUTURE_TOLERANCE_SECONDS
+        <= age
+        <= BROKER_SNAPSHOT_MAX_AGE_SECONDS
+    )
 
 
 async def read_broker_position_snapshot(

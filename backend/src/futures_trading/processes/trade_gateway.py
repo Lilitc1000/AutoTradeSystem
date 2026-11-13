@@ -1871,17 +1871,14 @@ class TradeGateway(ProcessBase):
         # 缺失按 LIVE fail-closed（禁止默认 SIM/回退 TQ）。capability 与快照
         # 共用同一同步连接：session_down 必须在执行链优先于快照新鲜度。
         self._account_environments: dict[int, str] = {}
+        # W-MA 收口：最近一次 runtime_configs 附带的运行态快照（用于识别
+        # owner disabled / 账号已删除并立即硬关闭 retained 会话）。
+        self._runtime_snapshot: Any = None
         # F80-D：SIMNOW_7X24 账号窗口外"未启动/不重连"日志去重（每段关闭期一条）。
         self._ctp_window_closed_logged: set[int] = set()
         self._quote_reader = QuoteSnapshotReader(
             sync_client=self._quote_redis, capability_client=self._quote_redis
         )
-
-    async def _wait_changed(self, bus: MessageBus) -> None:
-        """等待激活账号变更广播（trade.account）——收到即结束当前连接会话。"""
-        async for _channel, payload in bus.subscribe("trade.account"):
-            self.logger.info("收到账号变更广播：%s —— 准备重连", payload)
-            return
 
     async def _reconcile_once(
         self, gateway: object, *, account_id: int | None = None
@@ -2304,7 +2301,9 @@ class TradeGateway(ProcessBase):
         """
         from ..trading.application.account_service import AccountService  # noqa: PLC0415
 
-        configs = await AccountService().runtime_configs()
+        configs, self._runtime_snapshot = (
+            await AccountService().runtime_configs_with_state()
+        )
         if configs:
             return configs
         # 迁移期兼容：数据库没有激活账号时，沿用 .env 的 SimNow 配置。
@@ -2343,12 +2342,14 @@ class TradeGateway(ProcessBase):
         from ..trading.application.execution import ExecutionService  # noqa: PLC0415
         from ..trading.infrastructure.ctp.adapters import CtpConfig, CtpTradeGateway  # noqa: PLC0415
 
+        self._runtime_snapshot = None
         try:
             configs = await self._active_configs()
         except Exception as exc:  # noqa: BLE001 - 判定失败必须保留现有会话
             # INV-MA-5：查询失败不得当成“无账号”关闭会话；下一轮（5s）重试。
             self.logger.warning("账号运行态判定失败，保留现有交易会话：%s", exc)
             return
+        runtime_snapshot = self._runtime_snapshot
         active_ids = {
             int(item["account_id"])
             for item in configs
@@ -2362,7 +2363,15 @@ class TradeGateway(ProcessBase):
         now = asyncio.get_running_loop().time()
         for account_id, session in list(sessions.items()):
             if account_id not in runtime_ids:
-                # 无 retained 敞口/账号不存在：此时才开始 300s 延迟回报窗口。
+                # W-MA 收口：disabled owner / 已删除账号必须立即硬关闭，不能与
+                # “无敞口 300s drain”共用（否则保护单在该窗口内失去执行通道）。
+                hard_reason = self._hard_closed_reason(runtime_snapshot, account_id)
+                if hard_reason is not None:
+                    await self._hard_close_session(
+                        sessions, account_id, session, hard_reason
+                    )
+                    continue
+                # 无 retained 敞口：此时才开始 300s 延迟回报窗口。
                 if session.active or session.retained:
                     previous_reasons = tuple(session.retained_reasons)
                     session.active = False
@@ -2552,6 +2561,75 @@ class TradeGateway(ProcessBase):
                 session.owner_id,
                 session.user_id,
                 session.reconciled,
+            )
+
+    @staticmethod
+    def _hard_closed_reason(runtime_snapshot: Any, account_id: int) -> str | None:
+        """账号已禁用/删除 → 返回硬关闭原因；否则 None（走 300s drain）。"""
+        if runtime_snapshot is None:
+            return None
+        if int(account_id) in runtime_snapshot.disabled_ids:
+            return "OWNER_DISABLED"
+        if int(account_id) not in runtime_snapshot.known_ids:
+            return "ACCOUNT_DELETED"
+        return None
+
+    async def _hard_close_session(
+        self,
+        sessions: dict[int, GatewaySession],
+        account_id: int,
+        session: GatewaySession,
+        reason: str,
+    ) -> None:
+        """立即关闭 disabled/deleted 账号的 retained 会话（不等 300s drain）。
+
+        retained 不再成立时保护单/减仓必须马上失去执行通道并显式告警；同时取消
+        该账号残余 ACTIVE PENDING，避免账号恢复后旧意图被执行。
+        """
+        self.logger.error(
+            "账号 %s 运行态=%s：retained 不再成立，立即关闭交易会话（不进入 drain）",
+            account_id,
+            reason,
+        )
+        await self._cancel_account_pending(account_id)
+        with contextlib.suppress(Exception):
+            await session.gateway.stop()
+        sessions.pop(account_id, None)
+        self._account_environments.pop(account_id, None)
+        self._resync_pending.discard(account_id)
+        self._resync_retries.pop(account_id, None)
+        stale_task = self._resync_tasks.pop(account_id, None)
+        if stale_task is not None:
+            stale_task.cancel()
+        await self._persist_risk_event(
+            "ACCOUNT_RETAINED_HARD_CLOSED",
+            {"account_id": account_id, "reason": reason, "source": "trade_gateway"},
+            severity="P1",
+        )
+        await self._audit_account_runtime(
+            account_id,
+            "account.hard_closed",
+            {"reason": reason, "source": "trade_gateway"},
+        )
+
+    async def _cancel_account_pending(self, account_id: int) -> None:
+        """取消该账号残余 ACTIVE PENDING；失败只告警（巡检兜底）。"""
+        from ..trading.application.pending_signal_service import (  # noqa: PLC0415
+            CANCEL_ACCOUNT_INACTIVE,
+            cancel_pending_for_account_in_session,
+        )
+
+        try:
+            async with database.session() as db_session:
+                await cancel_pending_for_account_in_session(
+                    db_session,
+                    account_id,
+                    reason=f"{CANCEL_ACCOUNT_INACTIVE}（账号已禁用/删除）",
+                    actor="trade_gateway",
+                )
+        except Exception as exc:  # noqa: BLE001 - 强制关闭已生效，PENDING 交巡检
+            self.logger.warning(
+                "账号 %s 硬关闭时取消 PENDING 失败（巡检兜底）：%s", account_id, exc
             )
 
     def _record_order_projection(self, record: dict[str, Any]) -> None:

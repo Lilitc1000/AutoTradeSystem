@@ -32,7 +32,10 @@ from futures_trading.trading.application import (
     quota_service,
     strategy_service,
 )
+from futures_trading.trading.application.account_runtime import AccountRuntimeSnapshot
 from futures_trading.trading.application.account_service import (
+    AccountCapacityError,
+    AccountRuntimeUnavailableError,
     AccountService,
     ActiveInstancesRunningError,
 )
@@ -68,7 +71,7 @@ async def services(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
         # retained 判定不依赖真实 Redis；预检测试仍通过 redis_async patch 注入快照。
         return (
             {int(account_id): [] for account_id in account_ids},
-            "2026-11-12T10:00:00+08:00",
+            datetime.now(UTC).isoformat(),
             True,
             True,
             None,
@@ -121,7 +124,7 @@ def _broker_payload(*positions: dict[str, str]) -> str:
     return json.dumps(
         {
             "account_id": 101,
-            "checked_at": "2026-11-12T10:00:00+08:00",
+            "checked_at": datetime.now(UTC).isoformat(),
             "ok": True,
             "positions": list(positions),
             "account": {},
@@ -778,3 +781,149 @@ class TestDeleteAccount:
             "si-switch-old",
         ]
         assert cleared[0].detail["active_instance_ids"] == ["si-switch"]
+
+
+class TestSwitchCapacityGuard:
+    async def test_activate_rejects_when_capacity_exceeded(
+        self, services: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        user = await _seed_user(services)
+        await _seed_account(services, 101, owner_id=user.id, environment="SIM", is_active=True)
+        await _seed_account(services, 102, owner_id=user.id, environment="SIM", is_active=False)
+        await _seed_instance(
+            services,
+            owner_id=user.id,
+            account_id=101,
+            environment="SIM",
+            status="RUNNING",
+        )
+        snapshot = AccountRuntimeSnapshot(
+            active_ids=(101,),
+            retained_ids=(101, 201, 202, 203),
+            accounts_available=True,
+            known_ids=(101, 102, 201, 202, 203),
+        )
+
+        class _FakeRegistry:
+            async def snapshot(self, **_kwargs):
+                return snapshot
+
+        monkeypatch.setattr(
+            account_service_module, "AccountRuntimeRegistry", lambda: _FakeRegistry()
+        )
+        with pytest.raises(AccountCapacityError, match="超过上限"):
+            await AccountService().activate(
+                102, owner_id=user.id, is_admin=False, stop_instances=True
+            )
+        # 事务回滚：active 与实例状态都不变。
+        assert await _active_id(services, user.id) == 101
+        assert (await _get_instance(services)).status == "RUNNING"
+
+    async def test_activate_rejects_when_runtime_unavailable(
+        self, services: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        user = await _seed_user(services)
+        await _seed_account(services, 101, owner_id=user.id, environment="SIM", is_active=True)
+        await _seed_account(services, 102, owner_id=user.id, environment="SIM", is_active=False)
+        snapshot = AccountRuntimeSnapshot(accounts_available=False)
+
+        class _FakeRegistry:
+            async def snapshot(self, **_kwargs):
+                return snapshot
+
+        monkeypatch.setattr(
+            account_service_module, "AccountRuntimeRegistry", lambda: _FakeRegistry()
+        )
+        with pytest.raises(AccountRuntimeUnavailableError):
+            await AccountService().activate(102, owner_id=user.id, is_admin=False)
+        assert await _active_id(services, user.id) == 101
+
+    async def test_router_maps_capacity_and_unknown_to_409_422(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from types import SimpleNamespace
+
+        from fastapi import HTTPException
+
+        from futures_trading.trading.router import accounts
+
+        current = SimpleNamespace(id=1, role="user", username="u", live_enabled=True)
+
+        async def capacity(*_a, **_k):
+            raise AccountCapacityError(5, 4)
+
+        monkeypatch.setattr(accounts._service, "activate", capacity)
+        with pytest.raises(HTTPException) as exc_info:
+            await accounts.activate_account(102, current, None)
+        assert exc_info.value.status_code == 409
+        assert exc_info.value.detail["blocked_reason"] == "MD_CAPACITY"
+
+        async def unavailable(*_a, **_k):
+            raise AccountRuntimeUnavailableError()
+
+        monkeypatch.setattr(accounts._service, "activate", unavailable)
+        with pytest.raises(HTTPException) as exc_info:
+            await accounts.activate_account(102, current, None)
+        assert exc_info.value.status_code == 422
+        assert exc_info.value.detail["blocked_reason"] == "UNKNOWN"
+
+
+class TestPreflightRuntimeUnavailable:
+    async def test_unknown_runtime_blocks_capacity_instead_of_underestimating(
+        self, services: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        user = await _seed_user(services)
+        await _seed_account(services, 101, owner_id=user.id, environment="SIM", is_active=True)
+        await _seed_account(services, 102, owner_id=user.id, environment="SIM", is_active=False)
+        snapshot = AccountRuntimeSnapshot(accounts_available=False)
+
+        class _FakeRegistry:
+            async def snapshot(self, **_kwargs):
+                return snapshot
+
+        monkeypatch.setattr(
+            account_service_module, "AccountRuntimeRegistry", lambda: _FakeRegistry()
+        )
+        result = await AccountService().switch_preflight(
+            102, owner_id=user.id, is_admin=False
+        )
+        assert result["blocked_reason"] == "UNKNOWN"
+        assert result["capacity_ok"] is False
+        assert result["projected_md_sessions"] is None
+        assert result["retained_after_switch"] is True
+
+
+class TestPreflightSnapshotGuard:
+    async def test_unusable_broker_snapshot_is_not_reported_as_zero_available(
+        self, services: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        user = await _seed_user(services)
+        await _seed_account(services, 101, owner_id=user.id, environment="SIM", is_active=True)
+        await _seed_account(services, 102, owner_id=user.id, environment="SIM", is_active=False)
+        _install_broker_snapshots(
+            monkeypatch,
+            {
+                101: json.dumps(
+                    {
+                        "account_id": 101,
+                        "checked_at": datetime.now(UTC).isoformat(),
+                        "ok": False,
+                        "positions": [
+                            {
+                                "InstrumentID": "rb2701",
+                                "PosiDirection": "2",
+                                "Position": "2",
+                            }
+                        ],
+                    },
+                    ensure_ascii=False,
+                )
+            },
+        )
+
+        result = await AccountService().switch_preflight(
+            102, owner_id=user.id, is_admin=False
+        )
+
+        assert result["positions_available"] is False
+        assert result["current_positions_count"] == 0

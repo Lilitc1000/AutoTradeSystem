@@ -1,9 +1,20 @@
 # 多账号在线执行（active + retained）设计页
 
-> 状态：**W-MA-A/B/C/D 已实现（2026-11-14，待 reviewer）；W-MA-E/F 待实施**
+> 状态：**W-MA-A/B/C/D 已实现 + 收口完成（2026-11-14，待 reviewer）；W-MA-E/F 待实施**
 > 裁决记录（用户 2026-11-13）：切换不阻塞于旧账号敞口；旧实例转 DRAINING；
 > **旧账号未执行的 OPEN/UNKNOWN PENDING 切换时取消/不执行**，CLOSE 减仓意图与
 > 保护单继续；文档口径以本页 §16-Q1/Q2 为准。
+>
+> W-MA 收口（2026-11-14，reviewer 一般项）：
+> - switch_preflight 运行态判定失败 → `blocked_reason=UNKNOWN`、`capacity_ok=false`、
+>   `projected_md_sessions=null`，禁止用“只知道 target”的低估放行；
+> - `activate()` 服务端复核 owner 与 md 会话容量：超限 409（`MD_CAPACITY`）、
+>   判定失败 422（`UNKNOWN`），不只依赖前端预检；
+> - disabled owner / 已删除账号的 retained 会话立即硬关闭（取消残余 PENDING +
+>   P1 风险事件 + 审计），**不**与无敞口 300s drain 共用；
+> - `intent_hint` 全链路大小写/空白归一（CLOSE/close/空值），历史小写行按 CLOSE；
+> - 切换预检与 retained 判定要求柜台快照 `ok=true` 且 `checked_at` 新鲜（180s），
+>   否则按“不可用/未知”保守处理，避免过期空 positions fail-open。
 > 上游真相：`AGENTS.md`、`inventory.md §8.8/§8.9`、F-80 已提交代码（`4dfdb60`）、
 > 用户 2026-11-13 目标（active 默认、旧账号有敞口不阻塞切换、TQ 仅展示/信号/研究、LIVE 执行只认 CTP、不需新建行情账号）
 > 本设计页生命周期：闭环后由 product 沉淀永久口径到 `inventory.md`/角色卡并删除本文件，git 历史保留。
@@ -240,7 +251,7 @@ MdGateway（单进程）
 | md 会话创建失败 | 该账号 `session_down`；其他账号不受影响；指数退避重试；写风险事件 | 日志 + capability |
 | md 会话数超上限 | 不建新会话；不关旧会话；ERROR + `MD_SESSION_CAPACITY`；`switch_preflight` 阻断 | 日志 + 风险事件 + API |
 | 切换并发/重复 | owner/账号行锁 + 幂等返回（已 active 直接返回，不重复停实例/不重复审计） | 单测 + 审计唯一性 |
-| 账号被禁用（owner disabled）/删除 | retained 不成立：强制关会话、取消该账号 ACTIVE PENDING、P0/P1 事件 | `user_service` 既有链路 + 审计 |
+| 账号被禁用（owner disabled）/删除 | retained 不成立：**立即**强制关会话、取消该账号 ACTIVE PENDING、P0/P1 事件；不进入 300s drain（2026-11-14 收口） | `user_service` 既有链路 + 审计 + `account.hard_closed` |
 | 旧账号凭证失效（登录失败） | 会话保持重试 + P1；LIVE 保护单延后；**不**切换为 TQ/静默 | 日志 + 风险事件 |
 | 网关进程重启 | 从 DB+柜台快照重建 active+retained；DRAINING 实例恢复并继续消费 PENDING；重建失败保守保留并告警 | 重启日志 + 会话计数 |
 | TQ 断流 | 展示/信号降级（现有）；执行不受影响（LIVE 只 CTP）；DRAINING 实例如需行情则延后/过期，不伪造 | 现有指标 |
@@ -369,7 +380,7 @@ MdGateway（单进程）
 | Q3 | DRAINING 实例是否计入 `max_live_instances` 配额？ | 不计入（不能开新仓），但计入总资源与展示 | 配额/UI |
 | Q4 | retained 最长存活策略：永久保留直到敞口清零，还是 N 天后强告警/阻断新切换？ | 不自动关闭；按天告警；容量不足时阻断新切换 | 运维 |
 | Q5 | 回切旧账号时 DRAINING 实例是否自动恢复 RUNNING？ | 不自动（避免自动开仓），用户手动启动 | 交互 |
-| Q6 | md 会话上限默认值（4）与超限时是「阻断切换」还是「允许切换但新账号行情不可用」？ | 阻断切换（fail-closed） | 容量 |
+| Q6 | md 会话上限默认值（4）与超限时是「阻断切换」还是「允许切换但新账号行情不可用」？ | **已裁决/已实现（2026-11-14）**：阻断切换（fail-closed）。预检 `blocked_reason=MD_CAPACITY/UNKNOWN`；`activate` 服务端复核超限 409、判定失败 422 | 容量 |
 | Q7 | 账号删除时仍有持仓/保护单：是否阻断删除？当前不阻断 | 建议阻断（fail-closed），另立需求 | 安全 |
 | Q8 | `strategy_instances.status` 是否加 DB check 约束（含 DRAINING）？ | 本期不加（零迁移），仅应用层常量 | 迁移 |
 

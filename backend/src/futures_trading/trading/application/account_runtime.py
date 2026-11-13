@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from ...common.types import ZERO
 from ..infrastructure.persistence.database import database
@@ -36,7 +36,7 @@ from ..infrastructure.persistence.models import (
     TradeAccount,
     WebUser,
 )
-from .broker_snapshot import read_broker_position_snapshot
+from .broker_snapshot import read_broker_position_snapshot, snapshot_is_fresh
 from .pending_signal_service import ACTIVE_PENDING_STATUSES, ONLINE_INSTANCE_STATUSES
 
 logger = logging.getLogger(__name__)
@@ -71,6 +71,10 @@ class AccountRuntimeSnapshot:
     unavailable_sources: tuple[str, ...] = ()
     # 账号清单查询是否成功；失败时调用方不得据此关闭现有会话。
     accounts_available: bool = True
+    # 账号表当前存在的全部 id；会话 id 不在其中 = 账号已删除（立即硬关闭）。
+    known_ids: tuple[int, ...] = ()
+    # owner 已禁用的账号；不得作为 active/retained，会话必须立即关闭。
+    disabled_ids: tuple[int, ...] = ()
 
     def is_active(self, account_id: int) -> bool:
         return int(account_id) in self.active_ids
@@ -116,10 +120,11 @@ async def _load_account_rows() -> list[_AccountRow]:
 
 async def _load_broker_position_ids(account_ids: set[int]) -> tuple[set[int], bool]:
     """柜台持仓快照命中的账号；无快照账号视为未知（返回 available=False）。"""
-    rows_by_account, _checked_at, _ok, _available, error = (
+    rows_by_account, checked_at, ok, _available, error = (
         await read_broker_position_snapshot(sorted(account_ids))
     )
-    if error is not None:
+    # ok=false / 过期快照不能证明“无持仓”，按未知处理（fail-safe 保留会话）。
+    if error is not None or not ok or not snapshot_is_fresh(checked_at):
         return set(), False
     hit: set[int] = set()
     for account_id, rows in rows_by_account.items():
@@ -186,7 +191,12 @@ async def _load_pending_ids(account_ids: set[int]) -> set[int]:
                 .where(
                     StrategyPendingSignal.account_id.in_(sorted(account_ids)),
                     StrategyPendingSignal.status.in_(ACTIVE_PENDING_STATUSES),
-                    StrategyPendingSignal.intent_hint == "CLOSE",
+                    func.upper(
+                        func.trim(
+                            func.coalesce(StrategyPendingSignal.intent_hint, "")
+                        )
+                    )
+                    == "CLOSE",
                     StrategyInstance.status.in_(ONLINE_INSTANCE_STATUSES),
                 )
                 .distinct()
@@ -262,8 +272,15 @@ class AccountRuntimeRegistry:
                 accounts_available=False,
             )
 
+        disabled_ids = {
+            row.id
+            for row in rows
+            if str(row.owner_status or "").lower() == "disabled"
+        }
         active_ids = {
-            row.id for row in rows if row.is_active and row.id not in assumed
+            row.id
+            for row in rows
+            if row.is_active and row.id not in assumed and row.id not in disabled_ids
         }
         # active 账号永远 retained（任务裁决：会话不得因切换关闭）。
         retained_ids: set[int] = set(active_ids)
@@ -337,6 +354,8 @@ class AccountRuntimeRegistry:
             reasons={key: tuple(value) for key, value in reasons.items()},
             unavailable_sources=tuple(sorted(set(unavailable))),
             accounts_available=True,
+            known_ids=tuple(sorted(row.id for row in rows)),
+            disabled_ids=tuple(sorted(disabled_ids)),
         )
 
     async def _load_or_unavailable(

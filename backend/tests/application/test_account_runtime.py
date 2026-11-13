@@ -10,10 +10,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
+from sqlalchemy import update
 
 from futures_trading.common.security import hash_password
 from futures_trading.trading.application import account_runtime, pending_signal_service
@@ -32,6 +33,7 @@ from futures_trading.trading.infrastructure.persistence.models import (
     ProtectiveOrder,
     Strategy,
     StrategyInstance,
+    StrategyPendingSignal,
     TradeAccount,
     WebUser,
 )
@@ -52,7 +54,7 @@ async def runtime_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
         # 柜台快照“可用且无持仓”，避免 Redis 缺失时 POSITION 未知掩盖其它来源。
         return (
             {int(account_id): [] for account_id in account_ids},
-            "2026-11-13T10:00:00+08:00",
+            datetime.now(UTC).isoformat(),
             True,
             True,
             None,
@@ -359,6 +361,66 @@ async def test_owner_disabled_is_not_retained(runtime_db: Database) -> None:
 
     snapshot = await AccountRuntimeRegistry().snapshot()
 
-    # active 永远 retained；disabled owner 的非 active 账号不构成 retained。
-    assert snapshot.active_ids == (201,)
-    assert 202 not in snapshot.retained_ids
+    # W-MA 收口（INV-MA-13）：disabled owner 的账号不能作为 active/retained，
+    # 交易/行情会话必须由网关立即硬关闭（不再等 300s drain）。
+    assert snapshot.active_ids == ()
+    assert snapshot.retained_ids == ()
+    assert 201 in snapshot.disabled_ids
+    assert 202 in snapshot.disabled_ids
+
+
+async def test_lowercase_close_pending_retains_inactive_account(
+    runtime_db: Database,
+) -> None:
+    """历史 intent_hint='close' 仍应让旧账号 retained（不能被小写漏判）。"""
+    owner_id = await _seed_user(runtime_db, username="runtime-lower-close")
+    await _seed_account(runtime_db, 201, owner_id=owner_id, is_active=True)
+    await _seed_account(runtime_db, 202, owner_id=owner_id, is_active=False)
+    await _seed_instance(
+        runtime_db, instance_id="i-202", owner_id=owner_id, account_id=202
+    )
+    await _seed_pending(
+        instance_id="i-202",
+        owner_id=owner_id,
+        account_id=202,
+        pending_id="sig-close",
+        intent_hint="CLOSE",
+    )
+    async with runtime_db.session() as session:
+        await session.execute(
+            update(StrategyPendingSignal)
+            .where(StrategyPendingSignal.signal_id == "sig-close")
+            .values(intent_hint="close")
+        )
+
+    snapshot = await AccountRuntimeRegistry().snapshot()
+
+    assert 202 in snapshot.retained_ids
+    assert RETAINED_PENDING in snapshot.reasons[202]
+
+
+async def test_unusable_broker_snapshot_is_not_treated_as_flat(
+    runtime_db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """快照 ok=false/过期时不能把空 positions 当成“无持仓”（fail-safe 保留）。"""
+    owner_id = await _seed_user(runtime_db, username="runtime-stale-broker")
+    await _seed_account(runtime_db, 201, owner_id=owner_id, is_active=True)
+    await _seed_account(runtime_db, 202, owner_id=owner_id, is_active=False)
+
+    async def fake_snapshot(
+        account_ids: list[int],
+    ) -> tuple[dict[int, list[dict[str, object]]], str, bool, bool, None]:
+        return (
+            {int(account_id): [] for account_id in account_ids},
+            datetime.now(UTC).isoformat(),
+            False,
+            True,
+            None,
+        )
+
+    monkeypatch.setattr(account_runtime, "read_broker_position_snapshot", fake_snapshot)
+
+    snapshot = await AccountRuntimeRegistry().snapshot()
+
+    assert 202 in snapshot.retained_ids
+    assert RETAINED_POSITION in snapshot.reasons[202]

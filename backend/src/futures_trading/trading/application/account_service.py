@@ -49,8 +49,9 @@ from .account_environment import (
 )
 from .account_runtime import (
     AccountRuntimeRegistry,
+    AccountRuntimeSnapshot,
 )
-from .broker_snapshot import read_broker_position_snapshot
+from .broker_snapshot import read_broker_position_snapshot, snapshot_is_fresh
 from .pending_signal_service import (
     CANCEL_ACCOUNT_INACTIVE,
     CANCEL_INSTANCE_STOPPED,
@@ -90,6 +91,25 @@ class ActiveInstancesRunningError(Exception):
         super().__init__(
             f"有 {len(self.instance_ids)} 个策略实例正在运行，请先停止后再切换交易账号"
         )
+
+
+class AccountCapacityError(Exception):
+    """切换后行情会话数将超过 ``md_max_accounts``（服务端复核，fail-closed）。"""
+
+    def __init__(self, projected: int, max_accounts: int) -> None:
+        self.projected = int(projected)
+        self.max_accounts = int(max_accounts)
+        super().__init__(
+            f"切换后需保留 {self.projected} 个行情会话，超过上限 {self.max_accounts}；"
+            "请先处理旧账号敞口或调整容量配置"
+        )
+
+
+class AccountRuntimeUnavailableError(Exception):
+    """运行态判定不可用，无法安全确认 retained 会话数（禁止放行切换）。"""
+
+    def __init__(self) -> None:
+        super().__init__("账号运行态判定不可用，无法确认切换后的会话容量；请稍后重试")
 
 # 连接测试等待上限（秒）——与 CtpTradeGateway._drain_until_ready 一致
 _TEST_TIMEOUT = 25
@@ -281,18 +301,45 @@ async def _drain_instances_for_switch(
     return instance_ids
 
 
+async def _ensure_switch_capacity(
+    previous_account_ids: Sequence[int], target_account_id: int
+) -> None:
+    """切换前服务端复核 active∪retained 会话数；判定失败/超限均 fail-closed。"""
+    try:
+        snapshot = await AccountRuntimeRegistry().snapshot(
+            force=True, assume_inactive={int(value) for value in previous_account_ids}
+        )
+    except Exception as exc:  # noqa: BLE001 - 判定失败不得放行切换
+        raise AccountRuntimeUnavailableError() from exc
+    if not snapshot.accounts_available:
+        raise AccountRuntimeUnavailableError()
+    projected = set(snapshot.retained_ids) | {int(target_account_id)}
+    if len(projected) > settings.md_max_accounts:
+        raise AccountCapacityError(len(projected), settings.md_max_accounts)
+
+
 async def _count_broker_positions(account_id: int) -> tuple[bool, int]:
     """按柜台持仓快照统计持仓行数；快照不可用或行数据非法时返回 ``(False, 0)``。
 
     口径与 ``GET /api/trading/positions`` 的 BROKER 分支一致：快照存在且可
     解析即视为可用，只统计 ``Position > 0`` 的行（同合约多方向各计一行）。
     """
-    rows_by_account, _checked_at, _ok, available, error = (
+    rows_by_account, checked_at, ok, available, error = (
         await read_broker_position_snapshot([account_id])
     )
-    if not available:
+    if not available or error is not None:
         if error is not None:
             logger.warning("切换预检柜台持仓快照不可用 account=%s：%s", account_id, error)
+        return False, 0
+    if not ok:
+        logger.warning("切换预检柜台持仓快照 ok=false account=%s：不当作 0 持仓", account_id)
+        return False, 0
+    if not snapshot_is_fresh(checked_at):
+        logger.warning(
+            "切换预检柜台持仓快照过期/时间非法 account=%s checked_at=%s",
+            account_id,
+            checked_at,
+        )
         return False, 0
     count = 0
     for row in rows_by_account.get(account_id, []):
@@ -831,6 +878,8 @@ class AccountService:
             row = await session.get(TradeAccount, account_id, with_for_update=True)
             if row is None:  # 并发删除
                 raise KeyError(f"账号不存在: {account_id}")
+            # 锁后再次复核归属（防止并发转移账号绕过前置校验）。
+            _ensure_access(row, owner_id, is_admin)
             if bool(row.is_active):
                 view = _to_view(row)
             else:
@@ -891,6 +940,8 @@ class AccountService:
                     .scalars()
                     .all()
                 ]
+                # W-MA 收口：服务端复核切换后的行情会话容量（不能只靠前端预检）。
+                await _ensure_switch_capacity(previous_account_ids, account_id)
                 await session.execute(
                     update(TradeAccount).where(owner_filter).values(is_active=False)
                 )
@@ -1030,11 +1081,19 @@ class AccountService:
                 )
             current_id = int(current_account_id) if current_account_id is not None else None
             snapshot = await self._runtime_snapshot_with_assumed_inactive(current_id)
-            if snapshot is None:
-                # 判定不可用：预检按“切换后旧账号仍保留”保守展示，不误报可安全关闭。
+            runtime_available = bool(
+                snapshot is not None and snapshot.accounts_available
+            )
+            if not runtime_available:
+                # 判定不可用：预检按“切换后旧账号仍保留”保守展示，容量未知即阻断，
+                # 绝不用“只知道 target”的低估值放行（reviewer 一般项 1）。
                 retained_after_switch = current_id is not None
                 retained_reasons: list[str] = []
+                projected_md_sessions: int | None = None
+                capacity_ok = False
+                blocked_reason: str | None = "UNKNOWN"
             else:
+                assert snapshot is not None
                 retained_after_switch = (
                     current_id is not None and snapshot.is_retained(current_id)
                 )
@@ -1043,16 +1102,14 @@ class AccountService:
                     if current_id is not None
                     else []
                 )
-            projected_ids = (
-                set(snapshot.retained_ids) if snapshot is not None else set()
-            ) | {target_account_id}
-            projected_md_sessions = len(projected_ids)
-            capacity_ok = projected_md_sessions <= settings.md_max_accounts
-            blocked_reason: str | None = None
+                projected_ids = set(snapshot.retained_ids) | {target_account_id}
+                projected_md_sessions = len(projected_ids)
+                capacity_ok = projected_md_sessions <= settings.md_max_accounts
+                blocked_reason = None
+                if not capacity_ok:
+                    blocked_reason = "MD_CAPACITY"
             if str(owner_status or "").lower() == "disabled":
                 blocked_reason = "OWNER_DISABLED"
-            elif not capacity_ok:
-                blocked_reason = "MD_CAPACITY"
             return {
                 "current_account_id": current_id,
                 "target_account_id": target_account_id,
@@ -1136,7 +1193,14 @@ class AccountService:
         return [_account_config(row, is_active=True, retained_reasons=()) for row in rows]
 
     async def runtime_configs(self) -> list[dict[str, Any]]:
-        """active ∪ retained 账号 → 供 trade_gateway 建立/保留执行会话。
+        """active ∪ retained 账号 → 供 trade_gateway 建立/保留执行会话。"""
+        configs, _snapshot = await self.runtime_configs_with_state()
+        return configs
+
+    async def runtime_configs_with_state(
+        self,
+    ) -> tuple[list[dict[str, Any]], AccountRuntimeSnapshot]:
+        """返回配置 + 同一次运行态快照（供网关识别 disabled/deleted 账号）。
 
         ``is_active=False`` 的会话是 retained：只允许平仓/撤单/保护/对账，禁止
         新开仓。运行态判定失败时抛错，调用方必须保留现有会话而不是当成无账号
@@ -1147,7 +1211,7 @@ class AccountService:
             raise RuntimeError("账号运行态判定失败，保留现有交易会话")
         account_ids = sorted(set(snapshot.retained_ids) | set(snapshot.active_ids))
         if not account_ids:
-            return []
+            return [], snapshot
         async with _session() as session:
             rows = (
                 await session.execute(
@@ -1156,14 +1220,17 @@ class AccountService:
                     .order_by(TradeAccount.id)
                 )
             ).scalars().all()
-        return [
-            _account_config(
-                row,
-                is_active=int(row.id) in snapshot.active_ids,
-                retained_reasons=snapshot.reasons_for(int(row.id)),
-            )
-            for row in rows
-        ]
+        return (
+            [
+                _account_config(
+                    row,
+                    is_active=int(row.id) in snapshot.active_ids,
+                    retained_reasons=snapshot.reasons_for(int(row.id)),
+                )
+                for row in rows
+            ],
+            snapshot,
+        )
 
     # ---- 连接测试 ----
 

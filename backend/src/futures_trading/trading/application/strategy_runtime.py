@@ -85,6 +85,11 @@ RISK_PENDING_REJECTED = "PENDING_REJECTED"
 RISK_PENDING_DRAINING_OPEN = "PENDING_DRAINING_OPEN"
 
 
+def _is_close_intent(value: Any) -> bool:
+    """统一 intent_hint 大小写/空白（历史行可能是 close/Close）。"""
+    return str(value or "").strip().upper() == "CLOSE"
+
+
 def _positive_decimal(value: Any) -> Decimal | None:
     """解析正数配置；非法/非有限/<=0 返回 None（交由下一优先级兜底）。"""
     if value is None or value == "":
@@ -253,7 +258,7 @@ def _pending_from_payload(payload: Mapping[str, Any]) -> _PendingSignal:
             if payload.get("trail_distance") not in (None, "")
             else None
         ),
-        intent_hint=str(payload.get("intent_hint") or "UNKNOWN"),
+        intent_hint=str(payload.get("intent_hint") or "UNKNOWN").strip().upper(),
         account_id=int(payload["account_id"]) if payload.get("account_id") else None,
         strategy_version_pk=(
             int(payload["strategy_version_pk"])
@@ -1145,7 +1150,7 @@ class StrategyRuntime:
             if self._pending_expired(pending):
                 self._expire_pending(pending)
                 continue
-            if self.draining and pending.intent_hint != "CLOSE":
+            if self.draining and not _is_close_intent(pending.intent_hint):
                 # 切换时 OPEN/UNKNOWN PENDING 应已被取消；残留记录不得执行。
                 self._discard_pending(
                     pending,

@@ -8,10 +8,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
+from sqlalchemy import update
 
 from futures_trading.common.security import hash_password
 from futures_trading.trading.application import account_runtime, pending_signal_service
@@ -45,7 +46,7 @@ async def pending_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     ) -> tuple[dict[int, list[dict[str, object]]], str, bool, bool, None]:
         return (
             {int(account_id): [] for account_id in account_ids},
-            "2026-11-13T10:00:00+08:00",
+            datetime.now(UTC).isoformat(),
             True,
             True,
             None,
@@ -303,3 +304,48 @@ async def test_inactive_sweep_is_conservative_when_registry_unavailable(
 
     # 判定失败 → retained_ids=None → 非 active 账号保守保留（不误取消）。
     assert await _pending_status(pending_db, "i-202") == {"sig-open": "PENDING"}
+
+
+async def test_lowercase_intent_hint_is_kept_as_close(pending_db: Database) -> None:
+    """历史行 intent_hint='close' 必须按 CLOSE 处理（不取消）。"""
+    owner_id = await _seed_owner(pending_db)
+    await _seed_account(pending_db, 201, owner_id=owner_id, is_active=True)
+    await _seed_account(pending_db, 202, owner_id=owner_id, is_active=False)
+    await _seed_instance(
+        pending_db, instance_id="i-202", owner_id=owner_id, account_id=202
+    )
+    await _seed_pending(
+        instance_id="i-202",
+        owner_id=owner_id,
+        account_id=202,
+        pending_id="sig-open",
+        intent_hint="OPEN",
+        contract="rb2510",
+    )
+    await _seed_pending(
+        instance_id="i-202",
+        owner_id=owner_id,
+        account_id=202,
+        pending_id="sig-close",
+        intent_hint="CLOSE",
+        contract="rb2605",
+    )
+    async with pending_db.session() as session:
+        await session.execute(
+            update(StrategyPendingSignal)
+            .where(StrategyPendingSignal.signal_id == "sig-close")
+            .values(intent_hint="close")
+        )
+        await session.execute(
+            update(StrategyPendingSignal)
+            .where(StrategyPendingSignal.signal_id == "sig-open")
+            .values(intent_hint=" open ")
+        )
+
+    cancelled = await cancel_open_pending_for_account(202)
+
+    assert {item["signal_id"] for item in cancelled} == {"sig-open"}
+    assert await _pending_status(pending_db, "i-202") == {
+        "sig-open": "CANCELLED",
+        "sig-close": "PENDING",
+    }

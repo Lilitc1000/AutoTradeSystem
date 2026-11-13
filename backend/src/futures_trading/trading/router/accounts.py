@@ -18,7 +18,9 @@ from sqlalchemy.exc import IntegrityError
 
 from ...common.errors import ValidationError
 from ..application.account_service import (
+    AccountCapacityError,
     AccountEnvironmentLockedError,
+    AccountRuntimeUnavailableError,
     AccountService,
     ActiveInstancesRunningError,
 )
@@ -251,6 +253,21 @@ async def activate_account(
                 "message": str(exc),
                 "active_instance_ids": exc.instance_ids,
             },
+        ) from exc
+    except AccountCapacityError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": str(exc),
+                "projected_md_sessions": exc.projected,
+                "max_accounts": exc.max_accounts,
+                "blocked_reason": "MD_CAPACITY",
+            },
+        ) from exc
+    except AccountRuntimeUnavailableError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"message": str(exc), "blocked_reason": "UNKNOWN"},
         ) from exc
     if not activated.get("changed"):
         # 目标已是 active：幂等返回，不重复广播（避免“无切换却停实例/断线重连”）。

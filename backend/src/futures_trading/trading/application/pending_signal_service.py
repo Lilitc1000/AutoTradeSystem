@@ -175,7 +175,7 @@ def pending_row_to_payload(row: StrategyPendingSignal) -> dict[str, Any]:
         "contract": row.contract,
         "interval_minutes": row.interval_minutes,
         "direction": row.direction,
-        "intent_hint": row.intent_hint,
+        "intent_hint": str(row.intent_hint or "UNKNOWN").strip().upper(),
         "signal_ts": _naive(row.signal_ts),
         "signal_bar_close": Decimal(row.signal_bar_close),
         "atr14_at_signal": (
@@ -220,7 +220,7 @@ def normalize_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
         "contract": str(payload["contract"]),
         "interval_minutes": int(payload["interval_minutes"]),
         "direction": str(payload["direction"]),
-        "intent_hint": str(payload.get("intent_hint") or "UNKNOWN"),
+        "intent_hint": str(payload.get("intent_hint") or "UNKNOWN").strip().upper(),
         "signal_ts": _datetime(payload["signal_ts"]),
         "signal_bar_close": signal_bar_close,
         "atr14_at_signal": atr,
@@ -1084,7 +1084,9 @@ async def cancel_open_pending_for_account_in_session(
                     or_(
                         StrategyPendingSignal.intent_hint.is_(None),
                         func.upper(
-                            func.coalesce(StrategyPendingSignal.intent_hint, "")
+                            func.trim(
+                                func.coalesce(StrategyPendingSignal.intent_hint, "")
+                            )
                         )
                         != "CLOSE",
                     ),
@@ -1269,7 +1271,7 @@ def _inactive_reason(row: Any, *, retained_ids: set[int] | None = None) -> str |
         return None
     if int(row.account_id) in retained_ids:
         # retained 只允许减仓意图；OPEN/UNKNOWN 不得继续执行。
-        if str(row.intent_hint or "").upper() != "CLOSE":
+        if str(row.intent_hint or "").strip().upper() != "CLOSE":
             return CANCEL_ACCOUNT_RETAINED_OPEN
         return None
     return CANCEL_ACCOUNT_INACTIVE
