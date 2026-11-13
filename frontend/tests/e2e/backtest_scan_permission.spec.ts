@@ -1,0 +1,107 @@
+/** 回测参数扫描入口角色可见性 E2E（F-28）。
+ *
+ *  真实 Chromium + 真实登录会话（E2E 播种账号），只对业务接口做 route mock
+ *  （回测列表/详情/报告），不依赖真实回测数据。
+ *
+ *  - 参数扫描入口仅 admin 可见；
+ *  - 普通用户用 /me 角色 mock（真实播种账号仍为 admin）。
+ */
+import { expect, test, type Page } from "@playwright/test";
+import { login } from "./e2e_helpers";
+
+const RUN = {
+  run_id: "bt-e2e-f28",
+  owner_id: 1,
+  strategy_id: "TREND_ATR",
+  strategy_name: null,
+  param_version: 1,
+  universe: ["rb"],
+  interval_minutes: 1440,
+  status: "SUCCEEDED",
+  progress: 100,
+  retry_count: 0,
+  error: null,
+  created_at: "2026-11-13T02:00:00",
+  started_at: "2026-11-13T02:00:00",
+  finished_at: "2026-11-13T02:05:00",
+};
+
+const REPORT = {
+  run_id: RUN.run_id,
+  status: "SUCCEEDED",
+  error: null,
+  report: {
+    run_id: RUN.run_id,
+    config: { strategy_type: "TREND_ATR" },
+    metrics: {
+      total_return_pct: 1.2,
+      max_drawdown_pct: -0.4,
+      sharpe: 1.1,
+      win_rate_pct: 55,
+      trade_count: 2,
+    },
+    signal_stats: {},
+  },
+  trades: [],
+};
+
+/** 回测页最小 mock：列表/详情/报告/分页/权益；GT 其他请求继续走真实后端。 */
+async function installBacktestMock(page: Page): Promise<void> {
+  await page.route(/\/api\/backtest\/runs(\?.*)?$/, (route) =>
+    route.fulfill({ json: { runs: [RUN] } }),
+  );
+  await page.route(/\/api\/backtest\/runs\/bt-e2e-f28$/, (route) =>
+    route.fulfill({ json: RUN }),
+  );
+  await page.route(/\/api\/backtest\/reports\/bt-e2e-f28$/, (route) =>
+    route.fulfill({ json: REPORT }),
+  );
+  await page.route(/\/api\/backtest\/runs\/bt-e2e-f28\/trades/, (route) =>
+    route.fulfill({ json: { run_id: RUN.run_id, total: 0, trades: [] } }),
+  );
+  await page.route(/\/api\/backtest\/runs\/bt-e2e-f28\/equity/, (route) =>
+    route.fulfill({ json: { run_id: RUN.run_id, points: [] } }),
+  );
+}
+
+/** 选中内置策略任务并等待报告渲染完成（导出按钮出现 = report 已就绪）。 */
+async function openBuiltinRun(page: Page): Promise<void> {
+  await page.goto("/backtest");
+  const row = page.getByTestId("backtest-run-row").filter({ hasText: RUN.run_id });
+  await expect(row).toBeVisible();
+  await row.click();
+  await expect(page.getByRole("button", { name: "导出 JSON" })).toBeVisible();
+}
+
+test.describe("F-28 参数扫描入口角色可见性", () => {
+  test("普通用户看不到扫描按钮（同页数据/admin 可见作对照）", async ({ page }) => {
+    test.setTimeout(45_000);
+    await login(page);
+    // 播种账号本身是 admin：登录后完整导航前把 /me 换成普通用户，验证真实前端角色分支。
+    await page.route("**/api/auth/me", (route) =>
+      route.fulfill({
+        json: { id: 1, username: "e2e_role_user", role: "user", live_enabled: false },
+      }),
+    );
+    await installBacktestMock(page);
+
+    await openBuiltinRun(page);
+    // 防假绿：报告已渲染成功（导出按钮可见）但扫描入口必须不存在。
+    await expect(page.getByTestId("backtest-scan")).toHaveCount(0);
+    await expect(page.getByTestId("backtest-scope")).toHaveCount(0);
+  });
+
+  test("admin 选中内置策略任务可见扫描按钮", async ({ page }) => {
+    test.setTimeout(45_000);
+    await login(page);
+    await installBacktestMock(page);
+
+    await openBuiltinRun(page);
+    const scan = page.getByTestId("backtest-scan");
+    await expect(scan).toBeVisible();
+    await scan.click();
+    await expect(
+      page.getByRole("heading", { name: "参数扫描（内置策略）", exact: true }),
+    ).toBeVisible();
+  });
+});
