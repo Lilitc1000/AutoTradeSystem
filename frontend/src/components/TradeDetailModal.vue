@@ -241,7 +241,7 @@ watch(
   display: flex;
   justify-content: flex-end;
 }
-@media (max-width: 720px) {
+@media (max-width: 760px) {
   .detail-grid {
     grid-template-columns: 1fr;
   }

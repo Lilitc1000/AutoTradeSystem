@@ -221,80 +221,87 @@ onMounted(refresh);
 
 <template>
   <n-spin :show="loading">
+    <div class="page-head">
+      <div>
+        <div class="page-title">用户列表</div>
+        <div class="page-sub">用户、角色、实盘授权与配额</div>
+      </div>
+      <n-button type="primary" size="small" data-testid="user-create" @click="openCreate">新建用户</n-button>
+    </div>
+
     <n-alert v-if="error" type="error" :title="error" closable style="margin-bottom: 12px" @close="error = null">
       <n-button size="tiny" tertiary data-testid="users-error-retry" @click="refresh">重试</n-button>
     </n-alert>
 
-    <n-card title="账号列表" style="margin-bottom: 16px">
-      <template #header-extra>
-        <n-button type="primary" size="small" data-testid="user-create" @click="openCreate">新建用户</n-button>
-      </template>
+    <n-card style="margin-bottom: var(--page-gap)">
       <div class="hint">
         管理员可管理所有用户；普通用户只能看到自己的策略、实例与回测。禁用后旧会话立即失效。
         实盘授权控制绑定实盘账号的策略实例启动/手动报单；仿真账号不受影响（仍要求账号状态正常）。
         不替代 M4-F-2 沙箱和 M4-F-3 账户隔离。
       </div>
 
-      <table class="user-table">
-        <thead>
-          <tr>
-            <th>用户</th>
-            <th>角色</th>
-            <th>状态</th>
-            <th>实盘</th>
-            <th>配额</th>
-            <th>最近登录</th>
-            <th class="actions">操作</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="user in users" :key="user.id" data-testid="user-row" :data-user-name="user.username">
-            <td>
-              <b>{{ user.username }}</b>
-              <div class="dim">创建于 {{ formatAt(user.created_at) }}</div>
-            </td>
-            <td>
-              <n-tag size="small" :type="user.role === 'admin' ? 'warning' : 'default'">
-                {{ user.role === "admin" ? "管理员" : "普通用户" }}
-              </n-tag>
-            </td>
-            <td>
-              <n-tag size="small" :type="user.status === 'active' ? 'success' : 'error'">
-                {{ user.status === "active" ? "正常" : "禁用" }}
-              </n-tag>
-            </td>
-            <td>
-              <n-tag size="small" :type="user.live_enabled ? 'info' : 'default'">
-                {{ user.live_enabled ? "已开通" : "未开通" }}
-              </n-tag>
-            </td>
-            <td class="quota-cell">
-              策略 {{ user.quota.max_strategies }} / 实例 {{ user.quota.max_instances }}
-              / 实盘 {{ user.quota.max_live_instances }} / 日回测 {{ user.quota.max_daily_backtests }}
-            </td>
-            <td class="dim">{{ formatAt(user.last_login_at) }}</td>
-            <td>
-              <n-space :size="6" justify="end">
-                <n-button size="tiny" data-testid="user-edit" @click="openEdit(user)">权限</n-button>
-                <n-button size="tiny" data-testid="user-quota" @click="openQuota(user)">配额</n-button>
-                <n-button size="tiny" data-testid="user-reset" @click="openPassword(user)">重置密码</n-button>
-                <n-button
-                  size="tiny"
-                  type="error"
-                  data-testid="user-delete"
-                  :disabled="user.role === 'admin' && adminCount <= 1"
-                  @click="remove(user)"
-                >
-                  删除
-                </n-button>
-              </n-space>
-            </td>
-          </tr>
-          <tr v-if="users.length === 0">
-            <td colspan="7" class="empty">暂无用户</td>
-          </tr>
-        </tbody>
-      </table>
+      <div class="table-wrap">
+        <table class="user-table">
+          <thead>
+            <tr>
+              <th>用户</th>
+              <th>角色</th>
+              <th>状态</th>
+              <th>实盘</th>
+              <th>配额</th>
+              <th>最近登录</th>
+              <th class="actions">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="user in users" :key="user.id" data-testid="user-row" :data-user-name="user.username">
+              <td>
+                <b>{{ user.username }}</b>
+                <div class="dim">创建于 {{ formatAt(user.created_at) }}</div>
+              </td>
+              <td>
+                <n-tag size="small" :type="user.role === 'admin' ? 'warning' : 'default'">
+                  {{ user.role === "admin" ? "管理员" : "普通用户" }}
+                </n-tag>
+              </td>
+              <td>
+                <n-tag size="small" :type="user.status === 'active' ? 'success' : 'error'">
+                  {{ user.status === "active" ? "正常" : "禁用" }}
+                </n-tag>
+              </td>
+              <td>
+                <n-tag size="small" :type="user.live_enabled ? 'info' : 'default'">
+                  {{ user.live_enabled ? "已开通" : "未开通" }}
+                </n-tag>
+              </td>
+              <td class="quota-cell">
+                策略 {{ user.quota.max_strategies }} / 实例 {{ user.quota.max_instances }}
+                / 实盘 {{ user.quota.max_live_instances }} / 日回测 {{ user.quota.max_daily_backtests }}
+              </td>
+              <td class="dim">{{ formatAt(user.last_login_at) }}</td>
+              <td>
+                <n-space :size="6" justify="end">
+                  <n-button size="tiny" data-testid="user-edit" @click="openEdit(user)">权限</n-button>
+                  <n-button size="tiny" data-testid="user-quota" @click="openQuota(user)">配额</n-button>
+                  <n-button size="tiny" data-testid="user-reset" @click="openPassword(user)">重置密码</n-button>
+                  <n-button
+                    size="tiny"
+                    type="error"
+                    data-testid="user-delete"
+                    :disabled="user.role === 'admin' && adminCount <= 1"
+                    @click="remove(user)"
+                  >
+                    删除
+                  </n-button>
+                </n-space>
+              </td>
+            </tr>
+            <tr v-if="users.length === 0">
+              <td colspan="7" class="empty">暂无用户</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </n-card>
 
     <!-- 4 个弹窗：提交中禁止遮罩/ESC/关闭按钮关闭（V9），失败不丢错误（V20）。 -->
@@ -302,7 +309,7 @@ onMounted(refresh);
       v-model:show="showCreate"
       preset="card"
       title="新建用户"
-      style="width: 480px"
+      style="width: var(--modal-w-sm); max-width: var(--modal-viewport-cap)"
       data-testid="user-create-modal"
       :mask-closable="!saving"
       :close-on-esc="!saving"
@@ -330,7 +337,7 @@ onMounted(refresh);
       v-model:show="showEdit"
       preset="card"
       title="用户权限"
-      style="width: 480px"
+      style="width: var(--modal-w-sm); max-width: var(--modal-viewport-cap)"
       data-testid="user-edit-modal"
       :mask-closable="!saving"
       :close-on-esc="!saving"
@@ -358,7 +365,7 @@ onMounted(refresh);
       v-model:show="showQuota"
       preset="card"
       title="配额设置"
-      style="width: 520px"
+      style="width: var(--modal-w-md); max-width: var(--modal-viewport-cap)"
       data-testid="user-quota-modal"
       :mask-closable="!saving"
       :close-on-esc="!saving"
@@ -383,7 +390,7 @@ onMounted(refresh);
       v-model:show="showPassword"
       preset="card"
       title="重置密码"
-      style="width: 420px"
+      style="width: var(--modal-w-sm); max-width: var(--modal-viewport-cap)"
       data-testid="user-password-modal"
       :mask-closable="!saving"
       :close-on-esc="!saving"
@@ -408,14 +415,33 @@ onMounted(refresh);
 </template>
 
 <style scoped>
+.page-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  margin-bottom: var(--page-gap);
+}
+.page-title {
+  font-size: var(--page-title-size);
+  font-weight: 600;
+}
+.page-sub {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
 .hint {
   margin-bottom: 12px;
   color: var(--text-secondary);
   font-size: 12px;
   line-height: 1.6;
 }
+.table-wrap {
+  overflow-x: auto;
+}
 .user-table {
   width: 100%;
+  min-width: 900px;
   border-collapse: collapse;
   font-size: 13px;
 }
@@ -434,12 +460,24 @@ onMounted(refresh);
 .user-table .actions {
   text-align: right;
 }
+/* ≤900：表格在容器内横滚，操作列固定在右侧，避免用户必须拖到最右才能操作。
+   背景必须不透明，否则横滚时下方单元格会透出；左侧内阴影作为粘住的分隔线。 */
+@media (max-width: 900px) {
+  .user-table th.actions,
+  .user-table td:last-child:not(.empty) {
+    position: sticky;
+    right: 0;
+    background: var(--bg-surface);
+    box-shadow: inset 1px 0 0 var(--border);
+  }
+}
 .user-table .quota-cell {
   color: var(--text-secondary);
   font-size: 12px;
   max-width: 300px;
 }
 .user-table .empty {
+  height: 360px;
   text-align: center;
   padding: 28px;
   color: var(--text-tertiary);
@@ -456,5 +494,8 @@ onMounted(refresh);
 }
 .foot {
   margin-top: 8px;
+}
+@media (max-width: 760px) {
+  .page-head { align-items: flex-start; flex-direction: column; gap: 8px; }
 }
 </style>

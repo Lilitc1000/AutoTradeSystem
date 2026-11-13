@@ -268,7 +268,7 @@ async function submit() {
     :show="show"
     preset="card"
     title="新建保护单"
-    :style="{ width: '520px', maxWidth: '94vw' }"
+    :style="{ width: 'var(--modal-w-md)', maxWidth: 'var(--modal-viewport-cap)' }"
     :mask-closable="!saving"
     :close-on-esc="!saving"
     :closable="!saving"

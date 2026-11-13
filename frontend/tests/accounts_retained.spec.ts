@@ -313,3 +313,24 @@ describe("切换确认文案与 activate 载荷", () => {
     expect(vi.mocked(fetch).mock.calls.filter(([url]) => url === "/api/accounts").length).toBeGreaterThan(1);
   });
 });
+
+describe("账号弹窗宽度（U-15）", () => {
+  it("切换/纠正弹窗统一使用 --modal-w-md 档位", async () => {
+    // 有敞口才会弹确认框（无风险直接切换）。
+    preflightResponse = preflight({ current_positions_count: 2 });
+    const view = mountView();
+    await settle();
+
+    await openSwitch(view);
+    expect(body("account-switch-modal")?.getAttribute("style")).toContain("var(--modal-w-md)");
+
+    body("account-switch-cancel")?.click();
+    await settle();
+
+    await view
+      .get('[data-account-id="3"] [data-testid="account-correct-environment"]')
+      .trigger("click");
+    await settle();
+    expect(body("account-correct-modal")?.getAttribute("style")).toContain("var(--modal-w-md)");
+  });
+});

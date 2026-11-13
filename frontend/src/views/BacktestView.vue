@@ -1495,7 +1495,7 @@ onBeforeUnmount(() => {
       </template>
     </n-modal>
 
-    <n-modal v-model:show="compareOpen" preset="card" title="回测对比" style="width: 860px; max-width: 96vw">
+    <n-modal v-model:show="compareOpen" preset="card" title="回测对比" style="width: var(--modal-w-lg); max-width: var(--modal-viewport-cap)">
       <n-spin :show="compareLoading">
         <n-alert v-if="compareError" type="warning" :bordered="false" class="page-alert">{{ compareError }}</n-alert>
         <div v-if="compareReports.length < 2" class="empty-block"><n-empty description="至少选择 2 个已完成任务" /></div>
@@ -1600,11 +1600,11 @@ onBeforeUnmount(() => {
 <style scoped>
 .backtest { padding: 4px 0 24px; }
 .page-head { display: flex; align-items: flex-end; justify-content: space-between; margin-bottom: 12px; }
-.page-title { font-size: 20px; font-weight: 600; }
+.page-title { font-size: var(--page-title-size); font-weight: 600; }
 .page-sub { margin-top: 4px; font-size: 12px; color: var(--text-tertiary); }
 .page-alert { margin-bottom: 10px; }
 .alert-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.layout { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 12px; }
+.layout { display: grid; grid-template-columns: var(--col-rail) minmax(0, 1fr); gap: var(--page-gap); }
 .list-card, .detail-card { min-height: 560px; }
 .run-item { padding: 9px 10px; border-radius: 8px; cursor: pointer; border: 1px solid transparent; margin-bottom: 4px; }
 .run-item:hover { background: var(--bg-hover); }
@@ -1639,7 +1639,14 @@ onBeforeUnmount(() => {
 .trade-head-row { color: var(--text-tertiary); font-size: 11px; }
 .trade-pager { display: flex; justify-content: flex-end; margin-top: 10px; }
 .roll-collapse { margin-top: 14px; }
-.empty-block { padding: 40px 0; }
+.list-card .empty-block,
+.detail-card .empty-block {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 320px;
+  padding: 24px 0;
+}
 .detail-loading-placeholder { min-height: 200px; }
 .num { font-variant-numeric: tabular-nums; }
 .marker-legend { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; margin: 4px 0 8px; font-size: 11px; color: var(--text-secondary); }
@@ -1661,6 +1668,10 @@ onBeforeUnmount(() => {
 .compare-head, .scan-head { color: var(--text-tertiary); font-size: 11px; }
 .scan-row { grid-template-columns: minmax(220px, 1.6fr) repeat(4, 1fr); }
 .scan-hint { padding: 18px 0; color: var(--text-tertiary); font-size: 12px; }
-@media (max-width: 1100px) { .metrics { grid-template-columns: repeat(3, 1fr); } }
-@media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+@media (max-width: 1100px) { .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 900px) { .layout { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 760px) {
+  .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .page-head { align-items: flex-start; flex-direction: column; gap: 8px; }
+}
 </style>

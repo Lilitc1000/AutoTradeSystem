@@ -363,4 +363,9 @@ const details = computed(() =>
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
+@media (max-width: 760px) {
+  .recon-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 </style>

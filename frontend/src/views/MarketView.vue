@@ -179,12 +179,12 @@ onUnmounted(() => {
 .market-page {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--page-gap);
 }
 .market-toolbar {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: var(--page-gap);
 }
 .market-error-row {
   display: flex;
@@ -193,7 +193,7 @@ onUnmounted(() => {
   gap: 12px;
 }
 .market-group {
-  margin-bottom: 18px;
+  margin-bottom: 16px;
 }
 .market-group-head {
   display: flex;
@@ -208,7 +208,7 @@ onUnmounted(() => {
 }
 .market-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(var(--card-grid-min), 1fr));
   gap: 12px;
 }
 .market-card {
@@ -255,8 +255,8 @@ onUnmounted(() => {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 10px;
-  min-height: 300px;
+  gap: var(--metric-gap);
+  min-height: max(360px, calc(100vh - var(--topbar-h) - 140px));
   padding: 32px 16px;
   text-align: center;
   font-size: 13px;

@@ -43,7 +43,7 @@ async function submit() {
 
 <template>
   <div class="setup-wrap">
-    <n-card title="初始化管理员账号" style="width: 380px">
+    <n-card title="初始化管理员账号" style="width: min(380px, 94vw)">
       <template #header-extra>
         <span class="dim">首次启用</span>
       </template>

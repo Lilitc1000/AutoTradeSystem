@@ -41,7 +41,7 @@ async function submit() {
 
 <template>
   <div class="pwd-wrap">
-    <n-card title="修改密码" style="width: 420px">
+    <n-card title="修改密码" style="width: min(380px, 94vw)">
       <template #header-extra>
         <span class="dim">{{ auth.user?.username ?? "" }}</span>
       </template>
@@ -96,7 +96,7 @@ async function submit() {
 .pwd-wrap {
   display: flex;
   justify-content: center;
-  padding-top: 6vh;
+  padding-top: 12vh;
 }
 .dim {
   color: var(--text-tertiary);

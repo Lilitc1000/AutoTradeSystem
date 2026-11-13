@@ -668,16 +668,16 @@ onUnmounted(() => {
             <span class="num text-secondary">{{ fmt(item.quantity, 0) }} 手 @ {{ fmt(item.price) }}</span>
             <span class="num text-tertiary feed-time">{{ fmtTime(item.ts) }}</span>
           </button>
-          <span v-if="!hasAccount" class="text-tertiary" data-testid="trade-feed-empty">未激活交易账号</span>
-          <span v-else-if="feedLoading" class="text-tertiary feed-state" data-testid="trade-feed-loading">
+          <span v-if="!hasAccount" class="text-tertiary feed-empty" data-testid="trade-feed-empty">未激活交易账号</span>
+          <span v-else-if="feedLoading" class="text-tertiary feed-state feed-empty" data-testid="trade-feed-loading">
             <n-spin :size="14" />
             成交加载中…
           </span>
-          <span v-else-if="dataFailed && recentFeed.length === 0" class="text-tertiary feed-state" data-testid="trade-feed-error">
+          <span v-else-if="dataFailed && recentFeed.length === 0" class="text-tertiary feed-state feed-empty" data-testid="trade-feed-error">
             成交加载失败，请重试
             <n-button size="tiny" tertiary type="primary" data-testid="trade-feed-retry" @click="retry">重试</n-button>
           </span>
-          <span v-else-if="recentFeed.length === 0" class="text-tertiary" data-testid="trade-feed-empty">暂无成交</span>
+          <span v-else-if="recentFeed.length === 0" class="text-tertiary feed-empty" data-testid="trade-feed-empty">暂无成交</span>
         </n-space>
       </n-card>
     </div>
@@ -711,7 +711,7 @@ onUnmounted(() => {
       v-model:show="amendOpen"
       preset="card"
       title="改价/改量"
-      :style="{ width: '480px' }"
+      :style="{ width: 'var(--modal-w-sm)', maxWidth: 'var(--modal-viewport-cap)' }"
       :mask-closable="!amending"
       :close-on-esc="!amending"
       :closable="!amending"
@@ -792,12 +792,12 @@ onUnmounted(() => {
 .home {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--page-gap);
 }
 .metrics {
   display: grid;
-  grid-template-columns: repeat(6, 1fr);
-  gap: 10px;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: var(--metric-gap);
 }
 .metric {
   background: var(--bg-surface);
@@ -828,8 +828,8 @@ onUnmounted(() => {
 }
 .home-grid {
   display: grid;
-  grid-template-columns: 1fr 340px;
-  gap: 12px;
+  grid-template-columns: minmax(0, 1fr) var(--col-workbench);
+  gap: var(--page-gap);
   align-items: start;
 }
 .home-stack {
@@ -931,6 +931,17 @@ onUnmounted(() => {
   min-width: 96px;
   color: var(--text-secondary);
 }
+/* B2：空态在卡片内居中并保留最小高度，避免无数据时整块塌陷。 */
+.home :deep(.n-empty) {
+  min-height: 180px;
+  justify-content: center;
+}
+.feed-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 160px;
+}
 .account-guide .guide-row {
   display: flex;
   align-items: center;
@@ -939,10 +950,15 @@ onUnmounted(() => {
 }
 @media (max-width: 1100px) {
   .metrics {
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .home-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 760px) {
+  .metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 </style>

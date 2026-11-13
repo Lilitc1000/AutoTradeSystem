@@ -718,6 +718,34 @@ onMounted(() => {
 
 <template>
   <n-spin :show="loading">
+    <div class="page-head">
+      <div>
+        <div class="page-title">账号列表</div>
+        <div class="page-sub">CTP 交易账号、环境与受控切换</div>
+      </div>
+      <n-space align="center" :size="8">
+        <!-- P2-01：owner 筛选只对 admin 可见；普通用户固定自有范围。 -->
+        <n-select
+          v-if="isAdmin && myId !== null"
+          :value="ownerFilterValue"
+          :options="scope.options"
+          size="small"
+          style="width: 190px"
+          data-testid="account-owner-filter"
+          @update:value="onOwnerScopeChange"
+        />
+        <n-button
+          v-if="canCreate"
+          type="primary"
+          size="small"
+          data-testid="account-create"
+          @click="openCreate"
+        >
+          添加账号
+        </n-button>
+      </n-space>
+    </div>
+
     <n-alert
       v-if="error"
       type="error"
@@ -751,34 +779,11 @@ onMounted(() => {
       :error="reconcileError"
       :account-names="reconcileAccountNames"
       :scope-label="reconcileScopeLabel"
-      style="margin-bottom: 16px"
+      style="margin-bottom: var(--page-gap)"
       @refresh="refreshReconciliation"
     />
 
-    <n-card title="交易账号" style="margin-bottom: 16px">
-      <template #header-extra>
-        <n-space align="center" :size="8">
-          <!-- P2-01：owner 筛选只对 admin 可见；普通用户固定自有范围。 -->
-          <n-select
-            v-if="isAdmin && myId !== null"
-            :value="ownerFilterValue"
-            :options="scope.options"
-            size="small"
-            style="width: 190px"
-            data-testid="account-owner-filter"
-            @update:value="onOwnerScopeChange"
-          />
-          <n-button
-            v-if="canCreate"
-            type="primary"
-            size="small"
-            data-testid="account-create"
-            @click="openCreate"
-          >
-            添加账号
-          </n-button>
-        </n-space>
-      </template>
+    <n-card style="margin-bottom: var(--page-gap)">
       <n-space vertical>
         <n-card
           v-for="row in accounts"
@@ -907,7 +912,7 @@ onMounted(() => {
       </n-space>
     </n-card>
 
-    <n-card v-if="showForm" :title="editingId !== null ? '编辑账号' : '添加账号'">
+    <n-card v-if="showForm" class="form-card" :title="editingId !== null ? '编辑账号' : '添加账号'">
       <n-form label-placement="left" label-width="110">
         <n-form-item label="名称">
           <n-input
@@ -921,34 +926,38 @@ onMounted(() => {
         </n-form-item>
         <n-form-item label="账号环境">
           <template v-if="editingId === null">
-            <n-select
-              :value="form.environment"
-              :options="environmentOptions"
-              data-testid="account-environment"
-              @update:value="onEnvironmentChange"
-            />
-            <span class="form-hint dim">
-              环境由账号所有者创建时显式选择，系统不按前置地址或 BrokerID 自动判断；未设置按实盘 fail-closed 校验。创建后不可修改。选择仿真前请确认该账号确为仿真柜台（常见 SimNow/TTS）。
-            </span>
-            <n-alert
-              v-if="formUnknownHint"
-              type="warning"
-              :bordered="false"
-              :show-icon="false"
-              class="env-form-alert"
-              data-testid="account-env-form-unknown"
-            >
-              {{ formUnknownHint }}
-            </n-alert>
-            <n-alert
-              v-if="formBrokerWarning"
-              type="warning"
-              :bordered="false"
-              class="env-form-alert"
-              data-testid="account-env-form-warning"
-            >
-              {{ formBrokerWarning }}（可继续保存，系统仍按仿真校验）
-            </n-alert>
+            <!-- 控件、说明、告警必须纵向堆叠：n-form-item 内容区是 flex 行，
+                 同层放置会被挤成并排窄列（U-15 760 下尤其明显）。 -->
+            <div class="field-stack">
+              <n-select
+                :value="form.environment"
+                :options="environmentOptions"
+                data-testid="account-environment"
+                @update:value="onEnvironmentChange"
+              />
+              <span class="form-hint dim">
+                环境由账号所有者创建时显式选择，系统不按前置地址或 BrokerID 自动判断；未设置按实盘 fail-closed 校验。创建后不可修改。选择仿真前请确认该账号确为仿真柜台（常见 SimNow/TTS）。
+              </span>
+              <n-alert
+                v-if="formUnknownHint"
+                type="warning"
+                :bordered="false"
+                :show-icon="false"
+                class="env-form-alert"
+                data-testid="account-env-form-unknown"
+              >
+                {{ formUnknownHint }}
+              </n-alert>
+              <n-alert
+                v-if="formBrokerWarning"
+                type="warning"
+                :bordered="false"
+                class="env-form-alert"
+                data-testid="account-env-form-warning"
+              >
+                {{ formBrokerWarning }}（可继续保存，系统仍按仿真校验）
+              </n-alert>
+            </div>
           </template>
           <template v-else>
             <n-space align="center">
@@ -966,16 +975,18 @@ onMounted(() => {
           </template>
         </n-form-item>
         <n-form-item label="CTP 服务窗口">
-          <n-select
-            :value="form.ctp_session_profile"
-            :options="ctpSessionProfileOptions"
-            data-testid="account-ctp-session-select"
-            @update:value="onCtpSessionProfileChange"
-          />
-          <span class="form-hint dim" data-testid="account-ctp-session-hint">
-            {{ CTP_SESSION_PROFILE_HINT }}
-            {{ ctpSessionProfileDescription(form.ctp_session_profile) }}
-          </span>
+          <div class="field-stack">
+            <n-select
+              :value="form.ctp_session_profile"
+              :options="ctpSessionProfileOptions"
+              data-testid="account-ctp-session-select"
+              @update:value="onCtpSessionProfileChange"
+            />
+            <span class="form-hint dim" data-testid="account-ctp-session-hint">
+              {{ CTP_SESSION_PROFILE_HINT }}
+              {{ ctpSessionProfileDescription(form.ctp_session_profile) }}
+            </span>
+          </div>
         </n-form-item>
         <n-form-item label="投资者账号">
           <n-input
@@ -1014,14 +1025,16 @@ onMounted(() => {
           <n-input v-model:value="form.md_front" placeholder="tcp://..." data-testid="account-md-front" />
         </n-form-item>
         <n-form-item label="交易前置">
-          <n-input
-            v-model:value="form.trade_front"
-            placeholder="tcp://..."
-            data-testid="account-trade-front"
-          />
-          <span class="form-hint dim">
-            SimNow 仿真 30011/30001 仅交易时段可用；随时测试请用 7x24（40011/40001）
-          </span>
+          <div class="field-stack">
+            <n-input
+              v-model:value="form.trade_front"
+              placeholder="tcp://..."
+              data-testid="account-trade-front"
+            />
+            <span class="form-hint dim">
+              SimNow 仿真 30011/30001 仅交易时段可用；随时测试请用 7x24（40011/40001）
+            </span>
+          </div>
         </n-form-item>
         <n-form-item>
           <n-space>
@@ -1038,11 +1051,11 @@ onMounted(() => {
       :show="switchOpen"
       preset="card"
       title="切换交易账号"
-      style="width: 520px"
+      style="width: var(--modal-w-md); max-width: var(--modal-viewport-cap)"
       data-testid="account-switch-modal"
       @update:show="(value: boolean) => (value ? (switchOpen = true) : closeSwitch())"
     >
-      <n-space vertical :size="10">
+      <n-space vertical :size="12">
         <n-alert
           v-if="switchError"
           key="switch-error"
@@ -1174,11 +1187,11 @@ onMounted(() => {
       :show="correctOpen"
       preset="card"
       title="纠正账号环境"
-      style="width: 520px"
+      style="width: var(--modal-w-md); max-width: var(--modal-viewport-cap)"
       data-testid="account-correct-modal"
       @update:show="(value: boolean) => (value ? (correctOpen = true) : closeCorrection())"
     >
-      <n-space vertical :size="10">
+      <n-space vertical :size="12">
         <n-alert
           v-if="correctError"
           type="error"
@@ -1233,6 +1246,27 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.page-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  margin-bottom: var(--page-gap);
+}
+.page-title {
+  font-size: var(--page-title-size);
+  font-weight: 600;
+}
+.page-sub {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.form-card {
+  max-width: 620px;
+}
+@media (max-width: 760px) {
+  .page-head { align-items: flex-start; flex-direction: column; gap: 8px; }
+}
 .dim {
   color: #888;
   font-size: 12px;
@@ -1241,6 +1275,23 @@ onMounted(() => {
   display: block;
   width: 100%;
   margin-top: 4px;
+}
+/* 环境 / CTP 服务窗口：控件独占一行，说明与告警在其下方纵向铺满整行。
+   n-form-item 内容区默认是 flex 行，直接放 select + hint + alert 会被并排压缩。 */
+.field-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+.field-stack :deep(.n-select) {
+  width: 100%;
+}
+.field-stack .form-hint,
+.field-stack .env-form-alert {
+  margin-top: 0;
 }
 .env-warning {
   font-size: 12px;

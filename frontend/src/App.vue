@@ -227,13 +227,26 @@ async function logout() {
   color: var(--text-secondary);
 }
 .content {
-  padding: 16px 20px;
-  max-width: 1440px;
+  padding: var(--content-pad-y) var(--content-pad-x);
+  max-width: var(--content-max-w);
   width: 100%;
   margin: 0 auto;
 }
 .auth-area {
   min-height: 100vh;
   background: var(--bg-page);
+}
+/* U-15 ≤760：标题不换行；用户名在窄屏让位给账号切换与操作按钮（不折叠侧栏）。 */
+@media (max-width: 760px) {
+  .topbar {
+    padding: 0 12px;
+  }
+  .page-title {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+  .username {
+    display: none;
+  }
 }
 </style>

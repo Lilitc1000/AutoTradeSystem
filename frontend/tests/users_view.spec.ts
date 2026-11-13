@@ -66,20 +66,33 @@ function mountView() {
   );
 }
 
+async function settle(): Promise<void> {
+  await flushPromises();
+  // NModal 需要一帧才 teleport 到 body。
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await flushPromises();
+}
+
+function modalStyle(testId: string): string {
+  const el = document.body.querySelector(`[data-testid="${testId}"]`);
+  return el?.getAttribute("style") ?? "";
+}
+
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);
 });
 
 afterEach(() => {
+  document.body.innerHTML = "";
   vi.unstubAllGlobals();
 });
 
 describe("用户管理页标题与危险操作（U-11）", () => {
-  it("卡片标题为「账号列表」，不重复顶栏的「用户管理」", async () => {
+  it("卡片标题为「用户列表」，不重复顶栏的「用户管理」", async () => {
     const wrapper = mountView();
     await flushPromises();
 
-    expect(wrapper.text()).toContain("账号列表");
+    expect(wrapper.text()).toContain("用户列表");
     // 顶栏 H1「用户管理」由 App.vue 渲染；页面内不得再出现同名标题。
     expect(wrapper.find("h1").exists()).toBe(false);
     expect(wrapper.text()).not.toContain("用户管理");
@@ -101,5 +114,28 @@ describe("用户管理页标题与危险操作（U-11）", () => {
     // 仅剩 1 个管理员时，删除管理员入口禁用（防误删最后一个管理员）。
     const adminDelete = rows[1].get('[data-testid="user-delete"]');
     expect(adminDelete.attributes("disabled")).toBeDefined();
+  });
+});
+
+describe("用户弹窗宽度（U-15）", () => {
+  it("新建/权限/配额/重置密码使用统一宽度档位", async () => {
+    const wrapper = mountView();
+    await settle();
+
+    await wrapper.get('[data-testid="user-create"]').trigger("click");
+    await settle();
+    expect(modalStyle("user-create-modal")).toContain("var(--modal-w-sm)");
+
+    await wrapper.get('[data-testid="user-edit"]').trigger("click");
+    await settle();
+    expect(modalStyle("user-edit-modal")).toContain("var(--modal-w-sm)");
+
+    await wrapper.get('[data-testid="user-quota"]').trigger("click");
+    await settle();
+    expect(modalStyle("user-quota-modal")).toContain("var(--modal-w-md)");
+
+    await wrapper.get('[data-testid="user-reset"]').trigger("click");
+    await settle();
+    expect(modalStyle("user-password-modal")).toContain("var(--modal-w-sm)");
   });
 });

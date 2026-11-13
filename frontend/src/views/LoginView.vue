@@ -30,7 +30,7 @@ async function submit() {
 
 <template>
   <div class="login-wrap">
-    <n-card title="ATS 交易工作台" style="width: 380px">
+    <n-card title="ATS 交易工作台" style="width: min(380px, 94vw)">
       <template #header-extra>
         <span class="dim">请登录</span>
       </template>

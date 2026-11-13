@@ -408,11 +408,12 @@ function onAccountChanged() {
       </n-spin>
     </n-card>
 
+    <!-- U-15 例外：内容型弹窗 720–820 档，代码编辑区取 720 下界，避免挤占代码横向空间。 -->
     <n-modal
       v-model:show="createOpen"
       preset="card"
       title="新建策略"
-      :style="{ width: '720px' }"
+      :style="{ width: '720px', maxWidth: 'var(--modal-viewport-cap)' }"
     >
       <n-form label-placement="top" size="small">
         <n-form-item label="策略名称">
@@ -460,7 +461,7 @@ function onAccountChanged() {
   margin-bottom: 12px;
 }
 .page-title {
-  font-size: 18px;
+  font-size: var(--page-title-size);
   font-weight: 600;
 }
 .page-sub {
@@ -469,7 +470,7 @@ function onAccountChanged() {
   color: var(--text-tertiary);
 }
 .page-alert {
-  margin-bottom: 10px;
+  margin-bottom: var(--page-gap);
 }
 .alert-row {
   display: flex;
@@ -484,7 +485,7 @@ function onAccountChanged() {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 10px;
+  margin-bottom: var(--page-gap);
 }
 .filter-label {
   font-size: 12px;
@@ -565,7 +566,12 @@ function onAccountChanged() {
   text-align: right;
 }
 .empty-block {
-  padding: 60px 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* U-15：列表空态最小高度取 360–400 档，低于 360 会显得塌陷。 */
+  min-height: 380px;
+  padding: 24px 0;
 }
 .create-error {
   margin-top: 8px;
@@ -578,7 +584,10 @@ function onAccountChanged() {
 .num {
   font-variant-numeric: tabular-nums;
 }
-@media (max-width: 1000px) {
+@media (max-width: 760px) {
+  .page-head { align-items: flex-start; flex-direction: column; gap: 8px; }
+}
+@media (max-width: 900px) {
   .strategy-head-row {
     display: none;
   }

@@ -23,7 +23,8 @@ const currentPath = computed(() => route.fullPath);
 
 <style scoped>
 .not-found {
-  min-height: calc(100vh - var(--topbar-h) - 64px);
+  min-height: calc(100vh - var(--topbar-h) - 2 * var(--content-pad-y));
+  width: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -46,7 +47,7 @@ const currentPath = computed(() => route.fullPath);
 }
 .nf-title {
   margin: 0;
-  font-size: 18px;
+  font-size: var(--page-title-size);
   font-weight: 600;
 }
 .nf-path {

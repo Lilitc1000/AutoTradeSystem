@@ -791,9 +791,9 @@ onUnmounted(() => {
 <style scoped>
 .protective-page { padding: 4px 0 24px; }
 .page-head { display: flex; align-items: flex-end; justify-content: space-between; margin-bottom: 12px; }
-.page-title { font-size: 18px; font-weight: 600; }
+.page-title { font-size: var(--page-title-size); font-weight: 600; }
 .page-sub { margin-top: 4px; font-size: 12px; color: var(--text-tertiary); }
-.page-alert { margin-bottom: 10px; }
+.page-alert { margin-bottom: var(--page-gap); }
 .alert-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .readonly-value { font-size: 13px; color: var(--text-primary); }
 .metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
@@ -817,11 +817,21 @@ onUnmounted(() => {
 .up { color: var(--up); }
 .down { color: var(--down); }
 .error-hint { color: var(--down); font-size: 11px; cursor: help; }
-.empty-block { padding: 48px 0; }
+.empty-block {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* U-15：列表空态最小高度取 360–400 档。 */
+  min-height: 380px;
+  padding: 24px 0;
+}
 .form-hint { margin-top: 4px; color: var(--text-tertiary); font-size: 11px; line-height: 1.6; }
-.modal-alert { margin-top: 10px; }
+.modal-alert { margin-top: var(--page-gap); }
+@media (max-width: 1100px) {
+  .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
 @media (max-width: 760px) {
   .page-head { align-items: flex-start; gap: 8px; flex-direction: column; }
-  .metrics { grid-template-columns: repeat(2, 1fr); }
+  .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 </style>

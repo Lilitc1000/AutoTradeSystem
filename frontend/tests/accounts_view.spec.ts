@@ -203,3 +203,19 @@ describe("AccountsView 连接测试取消（U-07）", () => {
     expect(wrapper.find('[data-testid="accounts-error"]').exists()).toBe(false);
   });
 });
+
+describe("AccountsView 表单字段纵向堆叠（U-15）", () => {
+  it("交易前置的说明位于控件下方同一 .field-stack，760 下不被并排挤压", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+
+    await wrapper.get('[data-testid="account-create"]').trigger("click");
+
+    const input = wrapper.get('[data-testid="account-trade-front"]');
+    const stack = input.element.parentElement;
+    expect(stack?.classList.contains("field-stack")).toBe(true);
+    // 控件与 hint 是兄弟节点（纵向），不是 n-form-item 默认的横向并排。
+    expect(input.element.nextElementSibling?.classList.contains("form-hint")).toBe(true);
+    expect(stack?.querySelector(".form-hint")?.textContent).toContain("7x24");
+  });
+});

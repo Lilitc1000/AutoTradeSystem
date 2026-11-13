@@ -22,9 +22,23 @@
   --accent-soft: rgba(47, 124, 246, 0.12);
   --warn: #e8a13a;
 
-  /* 布局 */
+  /* 布局（U-15 令牌：新增代码只引用这里的档位，勿自造 10/14px 等间距） */
   --sidebar-w: 208px;
   --topbar-h: 52px;
+  --content-max-w: 1440px;
+  --content-pad-y: 16px;
+  --content-pad-x: 20px;
+  --page-gap: 12px;
+  --metric-gap: 8px;
+  --col-rail: 300px;
+  --col-workbench: 340px;
+  --col-strategy-nav: 220px;
+  --card-grid-min: 220px;
+  --page-title-size: 20px;
+  --modal-w-sm: 480px;
+  --modal-w-md: 620px;
+  --modal-w-lg: 820px;
+  --modal-viewport-cap: 94vw;
   --radius-md: 8px;
   --radius-lg: 12px;
 

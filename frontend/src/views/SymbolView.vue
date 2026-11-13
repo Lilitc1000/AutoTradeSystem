@@ -666,8 +666,8 @@ onUnmounted(() => {
 }
 .symbol-grid {
   display: grid;
-  grid-template-columns: 1fr 300px;
-  gap: 12px;
+  grid-template-columns: minmax(0, 1fr) var(--col-rail);
+  gap: var(--page-gap);
   align-items: start;
 }
 .chart-card {
@@ -680,7 +680,7 @@ onUnmounted(() => {
 .chart-toolbar {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
   margin-bottom: 10px;
 }
 .mode-switch,
@@ -753,7 +753,7 @@ onUnmounted(() => {
 }
 @media (max-width: 1100px) {
   .symbol-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 </style>

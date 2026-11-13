@@ -1136,7 +1136,7 @@ watch(strategyId, () => {
       v-model:show="instanceOpen"
       preset="card"
       title="新建运行实例"
-      :style="{ width: '520px' }"
+      :style="{ width: 'var(--modal-w-sm)', maxWidth: 'var(--modal-viewport-cap)' }"
       @after-leave="onInstanceModalClosed"
     >
       <n-form label-placement="top" size="small">
@@ -1182,7 +1182,7 @@ watch(strategyId, () => {
       v-model:show="logsOpen"
       preset="card"
       :title="`运行日志 · ${logsInstance?.instance_id ?? ''}`"
-      :style="{ width: '820px' }"
+      :style="{ width: 'var(--modal-w-lg)', maxWidth: 'var(--modal-viewport-cap)' }"
       @after-leave="onLogsModalClosed"
     >
       <template #header-extra>
@@ -1222,7 +1222,7 @@ watch(strategyId, () => {
       v-model:show="codePreviewOpen"
       preset="card"
       :title="`v${codePreviewVersion?.version ?? '-'} 源码`"
-      :style="{ width: '760px' }"
+      :style="{ width: 'var(--modal-w-lg)', maxWidth: 'var(--modal-viewport-cap)' }"
     >
       <div class="code-preview-meta num">
         {{ fmtTime(codePreviewVersion?.created_at) }} · {{ codePreviewVersion?.code_hash?.slice(0, 12) ?? "-" }}
@@ -1246,7 +1246,7 @@ watch(strategyId, () => {
       v-model:show="confirmOpen"
       preset="card"
       :title="confirmTitle"
-      :style="{ width: '540px' }"
+      :style="{ width: 'var(--modal-w-sm)', maxWidth: 'var(--modal-viewport-cap)' }"
       :mask-closable="!confirmBusy"
       :close-on-esc="!confirmBusy"
       :closable="!confirmBusy"
@@ -1322,7 +1322,7 @@ watch(strategyId, () => {
   gap: 8px;
 }
 .page-title {
-  font-size: 18px;
+  font-size: var(--page-title-size);
   font-weight: 600;
 }
 .page-sub {
@@ -1341,8 +1341,8 @@ watch(strategyId, () => {
 }
 .detail-layout {
   display: grid;
-  grid-template-columns: 220px minmax(0, 1fr) 300px;
-  gap: 12px;
+  grid-template-columns: var(--col-strategy-nav) minmax(0, 1fr) var(--col-rail);
+  gap: var(--page-gap);
   align-items: start;
 }
 .versions-card,
@@ -1591,7 +1591,7 @@ watch(strategyId, () => {
 .num {
   font-variant-numeric: tabular-nums;
 }
-@media (max-width: 1180px) {
+@media (max-width: 1100px) {
   .detail-layout {
     grid-template-columns: 200px minmax(0, 1fr);
   }
@@ -1601,7 +1601,10 @@ watch(strategyId, () => {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
 }
-@media (max-width: 860px) {
+@media (max-width: 760px) {
+  .page-head { align-items: flex-start; flex-direction: column; gap: 8px; }
+}
+@media (max-width: 900px) {
   .detail-layout {
     grid-template-columns: 1fr;
   }
