@@ -131,11 +131,34 @@ def _is_admin(user: CurrentUser) -> bool:
 
 
 @router.get("")
-async def list_accounts(user: CurrentUser) -> dict[str, Any]:
+async def list_accounts(
+    user: CurrentUser,
+    # 不用 Query(...)：路由被测试直接调用时默认值必须是真正的 None。
+    owner_id: int | None = None,
+) -> dict[str, Any]:
+    """交易账号列表（P2-01）：默认只看自己的账号；管理员显式 owner_id 才看他人。
+
+    返回 ``owner_id``/``owner_name``/``scope`` 作为筛选上下文；普通用户传
+    ``owner_id`` 一律 403（不静默忽略，避免误以为筛选生效）。
+    """
+    if owner_id is not None and not _is_admin(user):
+        raise HTTPException(status_code=403, detail="仅管理员可按 owner_id 查看他人交易账号")
+    target_owner = owner_id if owner_id is not None else getattr(user, "id", None)
+    if target_owner is None:
+        # 测试替身用户可能无主键：返回空范围，绝不放大成全量。
+        return {"accounts": [], "owner_id": None, "owner_name": None, "scope": "self"}
+    owner_name = await _service.get_owner_name(int(target_owner))
+    if owner_id is not None and owner_name is None:
+        raise HTTPException(status_code=404, detail=f"用户 {owner_id} 不存在")
     return {
         "accounts": await _service.list_accounts(
-            owner_id=user.id, is_admin=_is_admin(user)
-        )
+            owner_id=user.id,
+            is_admin=_is_admin(user),
+            owner_filter=int(target_owner),
+        ),
+        "owner_id": int(target_owner),
+        "owner_name": owner_name,
+        "scope": "owner" if owner_id is not None else "self",
     }
 
 

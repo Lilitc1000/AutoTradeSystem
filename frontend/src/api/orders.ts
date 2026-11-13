@@ -17,6 +17,9 @@ import type { Order } from "./types";
 export interface OrdersResponse {
   orders: Order[];
   account_id?: number | null;
+  /** P2-01：默认 self；owner_id 为显式 owner 视图（仅 admin）。 */
+  owner_id?: number | null;
+  scope?: "self" | "owner" | "account" | "aggregate";
   aggregate?: boolean;
 }
 
@@ -77,19 +80,34 @@ function _query(params: Record<string, string>): string {
 }
 
 export const ordersApi = {
-  /** 订单列表（默认最新 100 条；用于轮询撤单/改单后的终态）。 */
-  list: (accountId?: number | null) =>
+  /** 订单列表（默认最新 100 条；用于轮询撤单/改单后的终态）。
+   *  显式 ownerId 时按 owner 聚合（仅 admin）；否则按当前用户自有范围。 */
+  list: (accountId?: number | null, ownerId?: number | null, aggregate = false) =>
     req<OrdersResponse>(
       "GET",
-      _query(accountId != null ? { account_id: String(accountId) } : {}),
+      _query(
+        accountId != null
+          ? { account_id: String(accountId) }
+          : ownerId != null
+            ? { owner_id: String(ownerId) }
+            : aggregate
+              ? { aggregate: "true" }
+              : {},
+      ),
     ),
   /** 当前挂单（C03）：活动单过滤由后端完成。 */
-  open: (accountId?: number | null) =>
+  open: (accountId?: number | null, ownerId?: number | null, aggregate = false) =>
     req<OrdersResponse>(
       "GET",
       _query({
         open: "true",
-        ...(accountId != null ? { account_id: String(accountId) } : {}),
+        ...(accountId != null
+          ? { account_id: String(accountId) }
+          : ownerId != null
+            ? { owner_id: String(ownerId) }
+            : aggregate
+              ? { aggregate: "true" }
+              : {}),
       }),
     ),
   /** 撤单（C04）：202 后由调用方轮询 list 至 CANCELLED。 */

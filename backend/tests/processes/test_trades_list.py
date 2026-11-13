@@ -170,13 +170,13 @@ async def test_list_trades_contract_filter(
     _wire(monkeypatch, db)
 
     result = await trading_module.list_trades(
-        _admin(), account_id=None, contract="rb2701", limit=100
+        _admin(), account_id=None, contract="rb2701", aggregate=True, limit=100
     )
     assert {item["contract"] for item in result["trades"]} == {"rb2701"}
     assert {item["trade_id"] for item in result["trades"]} == {"L-T1", "L-T2"}
 
     empty = await trading_module.list_trades(
-        _admin(), account_id=None, contract="rb9999", limit=100
+        _admin(), account_id=None, contract="rb9999", aggregate=True, limit=100
     )
     assert empty["trades"] == []
 
@@ -190,7 +190,7 @@ async def test_list_trades_time_range_is_inclusive(
     start = (BASE_TS + timedelta(hours=1)).isoformat()
     end = (BASE_TS + timedelta(hours=2)).isoformat()
     result = await trading_module.list_trades(
-        _admin(), account_id=None, start=start, end=end, limit=100
+        _admin(), account_id=None, start=start, end=end, aggregate=True, limit=100
     )
     assert [item["trade_id"] for item in result["trades"]] == ["L-T3", "L-T2"]
 

@@ -16,7 +16,10 @@ export interface PositionsResponse {
   broker_ok: boolean;
   broker_checked_at: string | null;
   account_id: number | null;
-  /** account_id 为空时后端返回本人全部账号视图。 */
+  /** P2-01：默认 scope=self；owner_id 为显式 owner 视图。 */
+  owner_id?: number | null;
+  scope?: "self" | "owner" | "account" | "aggregate";
+  /** 只有显式 aggregate=true 才为真（admin 身份不再隐含全量）。 */
   aggregate?: boolean;
 }
 
@@ -147,18 +150,28 @@ async function get<T>(path: string): Promise<T> {
   return (await resp.json()) as T;
 }
 
+/** 列表查询作用域：account_id 单账号 / owner_id 单 owner（仅 admin）/ 都不传=自有。 */
+function _scopeQuery(
+  accountId?: number | null,
+  ownerId?: number | null,
+  aggregate = false,
+): string {
+  const query = new URLSearchParams();
+  if (accountId != null) query.set("account_id", String(accountId));
+  else if (ownerId != null) query.set("owner_id", String(ownerId));
+  else if (aggregate) query.set("aggregate", "true");
+  const text = query.toString();
+  return text ? `?${text}` : "";
+}
+
 export const api = {
-  positions: (accountId?: number | null) =>
-    get<PositionsResponse>(
-      `/trading/positions${accountId != null ? `?account_id=${accountId}` : ""}`,
-    ),
-  trades: (accountId?: number | null) =>
-    get<{ trades: Trade[] }>(
-      `/trading/trades${accountId != null ? `?account_id=${accountId}` : ""}`,
-    ),
-  accountSummary: (accountId?: number | null) =>
+  positions: (accountId?: number | null, ownerId?: number | null, aggregate = false) =>
+    get<PositionsResponse>(`/trading/positions${_scopeQuery(accountId, ownerId, aggregate)}`),
+  trades: (accountId?: number | null, ownerId?: number | null, aggregate = false) =>
+    get<{ trades: Trade[] }>(`/trading/trades${_scopeQuery(accountId, ownerId, aggregate)}`),
+  accountSummary: (accountId?: number | null, ownerId?: number | null, aggregate = false) =>
     get<AccountSummary>(
-      `/trading/account-summary${accountId != null ? `?account_id=${accountId}` : ""}`,
+      `/trading/account-summary${_scopeQuery(accountId, ownerId, aggregate)}`,
     ),
   heartbeat: () => get<{ heartbeats: Record<string, HeartbeatEntry | null> }>("/trading/heartbeat"),
   healthz: () => get<Record<string, unknown>>("/healthz"),

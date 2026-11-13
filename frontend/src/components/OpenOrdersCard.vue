@@ -7,7 +7,7 @@
  *  入口规则（W12-B1-C05）：改价/改量仅 manual + PENDING/SUBMITTED + LIMIT；
  *  PARTIAL/策略单不提供入口（只能撤单）。撤单对全部活动单开放（含 PARTIAL）。
  */
-import { h } from "vue";
+import { computed, h } from "vue";
 import { NButton, NCard, NDataTable, NEmpty, NSpin, NTag } from "naive-ui";
 import type { DataTableColumns } from "naive-ui";
 import type { Order } from "../api/types";
@@ -29,6 +29,8 @@ const props = defineProps<{
   cancellingId: string | null;
   /** 手动刷新按钮 loading。 */
   loading: boolean;
+  /** P2-01：只读查看他人 owner 时隐藏撤单/改单入口。 */
+  readOnly?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -67,7 +69,8 @@ function _fmtTime(value: string | null): string {
   return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-const columns: DataTableColumns<Order> = [
+const columns = computed<DataTableColumns<Order>>(() => {
+  const base: DataTableColumns<Order> = [
   {
     title: "合约",
     key: "contract",
@@ -116,6 +119,10 @@ const columns: DataTableColumns<Order> = [
     key: "created_at",
     render: (row) => h("span", { class: "num text-tertiary" }, _fmtTime(row.created_at)),
   },
+  ];
+  if (props.readOnly) return base;
+  return [
+    ...base,
   {
     title: "操作",
     key: "actions",
@@ -150,7 +157,8 @@ const columns: DataTableColumns<Order> = [
         ),
       ]),
   },
-];
+  ];
+});
 </script>
 
 <template>

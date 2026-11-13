@@ -97,14 +97,31 @@ async function req<T>(
   return (await resp.json()) as T;
 }
 
+export interface SettlementListQuery {
+  /** 单账号视图（本人默认）。 */
+  accountId?: number | null;
+  /** owner 聚合视图（仅 admin，只读）；与 accountId 互斥。 */
+  ownerId?: number | null;
+  /** admin 显式跨 owner 全量；与 accountId/ownerId 互斥。 */
+  aggregate?: boolean;
+  limit?: number;
+}
+
 export const settlementsApi = {
-  /** Wave 2-A：结算查询必须显式绑定账号；无 account_id 后端会返回全部账号。 */
-  list: (accountId: number, limit = 50) => {
-    const query = new URLSearchParams({ account_id: String(accountId), limit: String(limit) });
-    return req<{ settlements: SettlementRecord[]; account_id: number; aggregate: boolean }>(
-      "GET",
-      `/settlements?${query.toString()}`,
-    );
+  /** P2-01：默认按本人账号；admin 只读查看他人时传 ownerId 聚合该 owner。 */
+  list: (params: SettlementListQuery = {}) => {
+    const query = new URLSearchParams();
+    if (params.accountId != null) query.set("account_id", String(params.accountId));
+    else if (params.ownerId != null) query.set("owner_id", String(params.ownerId));
+    else if (params.aggregate) query.set("aggregate", "true");
+    query.set("limit", String(params.limit ?? 50));
+    return req<{
+      settlements: SettlementRecord[];
+      account_id: number | null;
+      owner_id?: number | null;
+      scope?: "self" | "owner" | "account" | "aggregate";
+      aggregate: boolean;
+    }>("GET", `/settlements?${query.toString()}`);
   },
   /** Wave 2-A：导入必须带 account_id（后端必填）。 */
   importCsv: (text: string, source: string, accountId: number, date?: string) =>

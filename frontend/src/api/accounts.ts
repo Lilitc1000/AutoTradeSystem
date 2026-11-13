@@ -110,6 +110,20 @@ export interface ActivateOptions {
   stop_instances?: boolean;
 }
 
+export interface AccountListOptions {
+  /** 显式按 owner 过滤（仅 admin 使用）；省略 = 后端默认只返回当前用户自己的账号。
+   *  普通用户不得传该参数——owner 范围由服务端按会话裁决。 */
+  ownerId?: number | null;
+}
+
+/** P2-01 列表响应：owner_id/owner_name/scope 是本批新增的筛选上下文。 */
+export interface AccountListResponse {
+  accounts: TradeAccountView[];
+  owner_id?: number | null;
+  owner_name?: string | null;
+  scope?: "self" | "owner";
+}
+
 /** activate 响应 = 账号视图 + 本次切换的运行态变化；changed=false 表示幂等未切换。
  *
  *  W-MA-E 兼容：W-MA-A 之前返回 `stopped_instance_ids`（实例被停止），
@@ -160,7 +174,15 @@ async function req<T>(
 }
 
 export const accountsApi = {
-  list: () => req<{ accounts: TradeAccountView[] }>("GET", ""),
+  /** 默认不传 owner_id：服务端只返回当前用户账号（P2-01）；
+   *  admin 查看他人账号时必须显式传 owner_id。 */
+  list: (options: AccountListOptions = {}) => {
+    const query =
+      options.ownerId !== null && options.ownerId !== undefined
+        ? `?owner_id=${encodeURIComponent(String(options.ownerId))}`
+        : "";
+    return req<AccountListResponse>("GET", query);
+  },
   create: (payload: AccountPayload) => req<TradeAccountView>("POST", "", payload),
   update: (id: number, payload: AccountUpdatePayload) =>
     req<TradeAccountView>("PUT", `/${id}`, payload),

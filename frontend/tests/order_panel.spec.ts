@@ -88,6 +88,7 @@ function mountPanel(
     closeContracts?: string[];
     quote?: QuoteSnapshot | null;
     environment?: "LIVE" | "SIM" | null;
+    accountId?: number | null;
   } = {},
 ): VueWrapper {
   return mount(OrderPanel, {
@@ -97,7 +98,7 @@ function mountPanel(
       quote: options.quote === undefined ? QUOTE : options.quote,
       environment: options.environment ?? null,
       positions,
-      accountActive: true,
+      accountId: options.accountId === undefined ? 1 : options.accountId,
       positionSource: options.positionSource ?? "BROKER",
       positionsError: options.positionsError ?? null,
       closeContracts: options.closeContracts ?? [],
@@ -715,6 +716,54 @@ describe("OrderPanel 实盘行情门（F80-C2）", () => {
       environment: "LIVE",
     });
     expect(wrapper.get('[data-testid="order-open-long"]').attributes("disabled")).toBeDefined();
+    wrapper.unmount();
+  });
+});
+
+describe("OrderPanel 显式交易账号（P2-02）", () => {
+  it("开仓提交必须携带当前激活 account_id", async () => {
+    manualOrderApi.placeManualOrder.mockResolvedValue({ plans: [] });
+    const wrapper = mountPanel([position("LONG", "2")], { accountId: 42 });
+
+    const buy = wrapper.findAll(".op-btn").find((item) => item.text() === "买多");
+    await buy!.trigger("click");
+    expect(bodyText()).toContain("买多确认");
+    await confirmDialog();
+
+    expect(manualOrderApi.placeManualOrder).toHaveBeenCalledWith(
+      expect.objectContaining({ account_id: 42, contract: "rb2701" }),
+    );
+    wrapper.unmount();
+  });
+
+  it("平仓提交必须携带当前激活 account_id", async () => {
+    closeApi.create.mockResolvedValue({ task_id: "t-acc", contract: "rb2701", status: "PENDING" });
+    const wrapper = mountPanel([position("LONG", "2")], { accountId: 7 });
+
+    await wrapper.get('[data-testid="order-close-long"]').trigger("click");
+    await confirmDialog();
+
+    expect(closeApi.create).toHaveBeenCalledWith(
+      expect.objectContaining({ account_id: 7, contract: "rb2701" }),
+    );
+    wrapper.unmount();
+  });
+
+  it("无账号：提示并禁用全部下单入口，不发起任何请求", async () => {
+    const wrapper = mountPanel([], { accountId: null, positionSource: "LOCAL" });
+
+    expect(wrapper.get('[data-testid="order-no-account"]').text()).toContain("未激活交易账号");
+    expect(wrapper.get('[data-testid="order-no-account"]').text()).toContain("前往交易账号页");
+    for (const id of ["order-open-long", "order-open-short", "order-close-long", "order-close-short"]) {
+      expect(wrapper.get(`[data-testid="${id}"]`).attributes("disabled")).toBeDefined();
+    }
+
+    await wrapper.get('[data-testid="order-open-long"]').trigger("click");
+    await wrapper.get('[data-testid="order-close-long"]').trigger("click");
+    await flushPromises();
+
+    expect(manualOrderApi.placeManualOrder).not.toHaveBeenCalled();
+    expect(closeApi.create).not.toHaveBeenCalled();
     wrapper.unmount();
   });
 });

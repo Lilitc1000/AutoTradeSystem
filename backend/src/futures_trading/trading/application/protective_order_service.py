@@ -517,14 +517,22 @@ async def list_protective_orders(
     is_admin: bool = False,
     account_id: int | None = None,
     status: str | None = None,
+    owner_filter: int | None = None,
 ) -> list[dict[str, Any]]:
+    """保护单列表；``owner_filter`` 由路由层传入（管理员默认只看自己）。
+
+    普通用户固定按 ``owner_id`` 隔离；管理员不传 ``owner_filter`` 时为全量
+    （服务层保留原语义，列表 API 的默认收窄在路由层决定）。显式
+    ``account_id`` 一律校验存在性，普通用户还要求归属自己。
+    """
     async with database.session() as session:
         stmt = select(ProtectiveOrder).order_by(ProtectiveOrder.id.desc())
         if not is_admin:
             stmt = stmt.where(ProtectiveOrder.owner_id == owner_id)
+        elif owner_filter is not None:
+            stmt = stmt.where(ProtectiveOrder.owner_id == owner_filter)
         if account_id is not None:
-            if not is_admin:
-                await _account(session, account_id, owner_id, False)
+            await _account(session, account_id, owner_id, is_admin)
             stmt = stmt.where(ProtectiveOrder.account_id == account_id)
         if status:
             stmt = stmt.where(ProtectiveOrder.status == status.upper())

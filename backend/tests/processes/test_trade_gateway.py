@@ -303,6 +303,7 @@ async def test_manual_protective_fields_survive_bus_to_fill_writer(
     monkeypatch.setattr(manual_module, "ensure_no_locked_position", no_lock)
     await manual_module.place_manual_order(
         manual_module.ManualOrderIn(
+            account_id=account_id,
             contract="rb2701",
             direction="LONG",
             offset="OPEN",

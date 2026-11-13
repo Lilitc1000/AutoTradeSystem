@@ -5,6 +5,7 @@ import { useRoute } from "vue-router";
 import { NAlert, NButton, NSpace, NTag, useMessage } from "naive-ui";
 import { useAccountStore } from "../stores/account";
 import { useMarketStore } from "../stores/market";
+import { useOwnerScopeStore } from "../stores/ownerScope";
 import { useTradeAccountsStore } from "../stores/tradeAccounts";
 import KLineChart from "../components/KLineChart.vue";
 import TimeShareChart from "../components/TimeShareChart.vue";
@@ -42,6 +43,9 @@ const message = useMessage();
 const market = useMarketStore();
 const account = useAccountStore();
 const tradeAccounts = useTradeAccountsStore();
+const ownerScope = useOwnerScopeStore();
+/** P2-01：查看他人 owner 时交易页只读，禁止下单/保护单写；数据仍可查看。 */
+const readOnly = computed(() => ownerScope.viewingOther);
 
 const symbol = computed(() => String(route.params.symbol ?? "rb"));
 const PERIODS = [
@@ -97,7 +101,6 @@ const openBlockedReason = computed(() => liveOpenBlockedReason(quote.value, envi
 
 /** 该品种持仓（下单面板可平量用）：后端 positions 已柜台快照优先。 */
 const positions = computed(() => account.positions);
-const accountActive = computed(() => tradeAccounts.activeId !== null);
 
 // ---- S-07 成交标记 / 详情 ----------------------------------------------
 /** 当前账号最近成交（limit 500）：按品种过滤后对齐到当前周期 bar。
@@ -115,7 +118,7 @@ const markers = computed<ChartMarker[]>(() =>
 async function loadTradeMarkers() {
   const accountId = tradeAccounts.activeId;
   const rows = bars.value;
-  if (accountId === null || rows.length === 0) {
+  if (readOnly.value || accountId === null || rows.length === 0) {
     _tradeSeq += 1;
     tradeRows.value = [];
     tradeMarkerError.value = null;
@@ -154,7 +157,7 @@ let _protectiveSeq = 0;
 
 async function loadProtectiveOrders() {
   const accountId = tradeAccounts.activeId;
-  if (accountId === null) {
+  if (readOnly.value || accountId === null) {
     _protectiveSeq += 1;
     protectiveRows.value = [];
     protectiveError.value = null;
@@ -211,6 +214,10 @@ const dragSummary = computed(() => {
 });
 
 function openProtectiveModal() {
+  if (readOnly.value) {
+    message.warning("正在只读查看他人账号，不能创建保护单；请先返回我的账号");
+    return;
+  }
   if (tradeAccounts.activeId === null) {
     message.warning("未激活交易账号，无法创建保护单");
     return;
@@ -315,7 +322,9 @@ function _resetProtectiveOnAccountChange() {
   protectiveError.value = null;
 }
 
-const noActiveAccount = computed(() => tradeAccounts.loaded && tradeAccounts.activeId === null);
+const noActiveAccount = computed(
+  () => !readOnly.value && tradeAccounts.loaded && tradeAccounts.activeId === null,
+);
 const accountError = computed(() => account.error);
 /** 用户关闭持仓错误提示后保持关闭；再次失败（error 重新写入）时自动恢复显示。 */
 const accountErrorDismissed = ref(false);
@@ -391,6 +400,11 @@ watch(
     void loadProtectiveOrders();
     void market.refreshQuote(symbol.value);
   },
+);
+
+watch(
+  () => ownerScope.ownerId,
+  () => onAccountChanged(),
 );
 
 function onAccountChanged() {
@@ -479,11 +493,13 @@ onUnmounted(() => {
             <n-button
               size="tiny"
               data-testid="protective-entry"
-              :disabled="tradeAccounts.activeId === null || !!openBlockedReason"
+              :disabled="readOnly || tradeAccounts.activeId === null || !!openBlockedReason"
               :title="
-                tradeAccounts.activeId === null
-                  ? '未激活交易账号'
-                  : (openBlockedReason ?? '为当前持仓创建止损/止盈保护单')
+                readOnly
+                  ? '只读查看他人账号，不能创建保护单'
+                  : tradeAccounts.activeId === null
+                    ? '未激活交易账号'
+                    : (openBlockedReason ?? '为当前持仓创建止损/止盈保护单')
               "
               @click="openProtectiveModal"
             >
@@ -538,13 +554,23 @@ onUnmounted(() => {
           <div class="rail-title">五档盘口</div>
           <OrderBook :quote="quote" />
         </div>
+        <n-alert
+          v-if="readOnly"
+          type="info"
+          :bordered="false"
+          data-testid="symbol-owner-readonly"
+          style="margin-bottom: 10px"
+        >
+          正在查看 {{ ownerScope.ownerName ?? "他人账号" }}（只读）：交易操作已禁用，请先返回我的账号。
+        </n-alert>
         <OrderPanel
+          v-else
           :key="tradeAccounts.activeId ?? 'none'"
           :contract="activeContract"
           :quote="quote"
           :positions="positions"
           :close-contracts="closeContracts"
-          :account-active="accountActive"
+          :account-id="tradeAccounts.activeId"
           :position-source="account.positionSource"
           :broker-checked-at="account.brokerCheckedAt"
           :positions-loading="account.loading"

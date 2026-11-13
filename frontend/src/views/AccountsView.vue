@@ -18,6 +18,11 @@
  *  - 容量（MD_CAPACITY）或 owner 禁用：阻断切换并给中文下一步（W-MA-E）；
  *  - 旧后端响应（stopped_instance_ids / 无 retained_after_switch）按旧语义兼容展示。
  *  不自动重启实例，也不迁移/撤销旧账号持仓与挂单。
+ *
+ *  P2-01：admin 默认只看自己的账号；owner 筛选（仅 admin）显式切换查看他人账号。
+ *  - 默认请求不带 owner_id（服务端默认自有）；筛选他人时显式传 owner_id；
+ *  - 普通用户不渲染 owner 筛选，也不传 owner_id；
+ *  - 后端尚未支持 owner_id 时，前端按 owner_id 字段做同口径过滤兜底，避免混显。
  */
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import {
@@ -81,6 +86,7 @@ import {
 } from "../lib/ctpSessionProfile";
 import { useAccountStore } from "../stores/account";
 import { useAuthStore } from "../stores/auth";
+import { useOwnerScopeStore } from "../stores/ownerScope";
 import { useTradeAccountsStore } from "../stores/tradeAccounts";
 import { useTradingStore } from "../stores/trading";
 
@@ -154,6 +160,27 @@ const ownerUnknown = computed(() => myId.value === null && accounts.value.length
 /** 我的唯一激活账号：只有它显示“使用中”，他人 active 显示“其他用户使用中”。 */
 const myActiveId = computed(() => myActiveAccountId(accounts.value, myId.value));
 
+/* ---------------- P2-01 owner 作用域（共享 store，仅 admin） ---------------- */
+
+const scope = useOwnerScopeStore();
+/** 快速切换 owner 时丢弃旧响应，避免“新筛选 + 旧列表”。 */
+let _refreshSeq = 0;
+/** 是否正在查看自己的账号（仅此范围允许“设为使用”）。 */
+const viewingOwn = computed(() => !scope.viewingOther);
+/** 新建账号只能落在当前用户；admin 查看他人时隐藏入口，避免创建后不可见。
+ *  普通用户没有 owner 筛选，始终可创建（后端仍按会话 user.id 落归属）。 */
+const canCreate = computed(() => (isAdmin.value ? viewingOwn.value : true));
+/** 下拉值：本人用 myId 表示（store.ownerId=null 等价于本人）。 */
+const ownerFilterValue = computed(() => scope.ownerId ?? myId.value);
+/** 空态文案：区分“自己还没账号”和“该 owner 没账号”。 */
+const emptyText = computed(() =>
+  viewingOwn.value ? "暂无账号——添加 SimNow 账号开始" : "该用户暂无交易账号",
+);
+
+function onOwnerScopeChange(value: number): void {
+  void scope.select(value);
+}
+
 function usageOf(row: TradeAccountView): AccountUsage {
   return accountUsage(row, myId.value, myActiveId.value);
 }
@@ -193,15 +220,28 @@ function effectiveText(row: TradeAccountView): string {
   return `实际按${effectiveLabel(row)}校验${suffix}`;
 }
 
-// 顶栏切换器改的是共享 store；账号页用本地 ref 渲染，需跟随同步，
-// 否则顶栏切换后“使用中”标签要刷新页面才更新。
+// 顶栏切换器改的是共享 store；账号页按自己的 owner 作用域重新拉取，
+// 不能直接复制 store.accounts——那会把 admin 的“我的账号”视图覆盖成全量列表。
 watch(
-  () => store.accounts,
-  (value) => {
-    accounts.value = value;
+  () => store.activeId,
+  () => {
+    void refresh();
   },
-  { deep: true },
 );
+// 账号页/全局筛选切换 owner：清空旧列表再按新作用域拉取。
+watch(
+  () => scope.ownerId,
+  () => {
+    accounts.value = [];
+    error.value = null;
+    void refresh();
+  },
+);
+// /me 迟到成功：加载 owner 候选（普通用户 store 内部直接忽略）。
+watch(myId, (id) => {
+  if (id === null) return;
+  void scope.loadUsers();
+});
 
 type AccountForm = Omit<AccountPayload, "environment" | "ctp_session_profile"> & {
   environment: AccountEnvironment;
@@ -243,15 +283,26 @@ function onCtpSessionProfileChange(value: string | number | null): void {
 }
 
 async function refresh() {
+  const seq = ++_refreshSeq;
   loading.value = true;
   error.value = null;
+  // 本人默认不传 owner_id（服务端默认自有）；admin 显式查看他人时才传。
+  const ownerId = scope.ownerId;
   try {
-    accounts.value = (await accountsApi.list()).accounts;
-    store.accounts = accounts.value; // 顶栏共享同一份
+    const response = await accountsApi.list(ownerId !== null ? { ownerId } : {});
+    if (seq !== _refreshSeq) return;
+    // 后端已按 owner 收窄；这里再按同一口径过滤，防止旧响应混入其他 owner。
+    accounts.value =
+      ownerId !== null
+        ? response.accounts.filter((row) => row.owner_id === ownerId)
+        : response.accounts;
+    // 不把筛选结果写回顶栏 store：store 始终是“我的账号”，筛选他人不得影响交易上下文。
   } catch (e) {
+    if (seq !== _refreshSeq) return;
+    accounts.value = [];
     error.value = friendlyError(e);
   } finally {
-    loading.value = false;
+    if (seq === _refreshSeq) loading.value = false;
   }
 }
 
@@ -587,7 +638,10 @@ function cancelTest() {
   _testController?.abort();
 }
 
-onMounted(refresh);
+onMounted(() => {
+  void scope.loadUsers();
+  void refresh();
+});
 </script>
 
 <template>
@@ -619,9 +673,27 @@ onMounted(refresh);
 
     <n-card title="交易账号" style="margin-bottom: 16px">
       <template #header-extra>
-        <n-button type="primary" size="small" data-testid="account-create" @click="openCreate">
-          添加账号
-        </n-button>
+        <n-space align="center" :size="8">
+          <!-- P2-01：owner 筛选只对 admin 可见；普通用户固定自有范围。 -->
+          <n-select
+            v-if="isAdmin && myId !== null"
+            :value="ownerFilterValue"
+            :options="scope.options"
+            size="small"
+            style="width: 190px"
+            data-testid="account-owner-filter"
+            @update:value="onOwnerScopeChange"
+          />
+          <n-button
+            v-if="canCreate"
+            type="primary"
+            size="small"
+            data-testid="account-create"
+            @click="openCreate"
+          >
+            添加账号
+          </n-button>
+        </n-space>
       </template>
       <n-space vertical>
         <n-card
@@ -714,8 +786,9 @@ onMounted(refresh);
               >
                 取消测试
               </n-button>
+              <!-- 只能把自己的账号设为使用；查看他人账号时只读，避免 activate 404。 -->
               <n-button
-                v-if="usageOf(row) === 'inactive'"
+                v-if="usageOf(row) === 'inactive' && row.owner_id === myId"
                 size="small"
                 type="primary"
                 ghost
@@ -746,7 +819,7 @@ onMounted(refresh);
             </n-space>
           </n-space>
         </n-card>
-        <n-empty v-if="accounts.length === 0" description="暂无账号——添加 SimNow 账号开始" />
+        <n-empty v-if="accounts.length === 0" :description="emptyText" />
       </n-space>
     </n-card>
 

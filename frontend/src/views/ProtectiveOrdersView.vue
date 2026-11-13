@@ -10,7 +10,7 @@
  *
  *  新建入口复用 ProtectiveOrderModal（S-05 同一表单，不重复造轮子）。
  */
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import {
   NAlert,
   NButton,
@@ -36,6 +36,7 @@ import ProtectiveOrderModal from "../components/ProtectiveOrderModal.vue";
 import OrderConfirmModal from "../components/OrderConfirmModal.vue";
 import { useTradeAccountsStore } from "../stores/tradeAccounts";
 import { useAccountStore } from "../stores/account";
+import { useOwnerScopeStore } from "../stores/ownerScope";
 import { useMarketStore } from "../stores/market";
 import { errorText } from "../lib/errors";
 import { fmt } from "../lib/order";
@@ -44,7 +45,12 @@ import { alignToTick, canEditProtectivePrice, tickPrecision, validateTriggerPric
 const message = useMessage();
 const accounts = useTradeAccountsStore();
 const account = useAccountStore();
+const ownerScope = useOwnerScopeStore();
 const market = useMarketStore();
+/** P2-01：查看他人 owner 时只读，禁止新建/改价/撤销（后端仍兜底）。 */
+const viewingOther = computed(() => ownerScope.viewingOther);
+const readOnly = computed(() => ownerScope.viewingOther);
+const hasScope = computed(() => viewingOther.value || accounts.activeId !== null);
 
 const rows = ref<ProtectiveOrderView[]>([]);
 const loading = ref(false);
@@ -56,7 +62,9 @@ const showCreate = ref(false);
 let _listSeq = 0;
 
 const activeId = computed(() => accounts.activeId);
-const noActiveAccount = computed(() => accounts.loaded && accounts.activeId === null);
+const noActiveAccount = computed(
+  () => !viewingOther.value && accounts.loaded && accounts.activeId === null,
+);
 
 const statusOptions = [
   { label: "保护中", value: "ARMED" },
@@ -135,10 +143,12 @@ function isLegacyTrailing(row: ProtectiveOrderView): boolean {
 
 /** 价格编辑入口：仅 ARMED、非旧 trailing、且非策略生成（与 K 线拖线同源）。 */
 function canEditPrice(row: ProtectiveOrderView): boolean {
+  if (readOnly.value) return false;
   return canEditProtectivePrice(row);
 }
 
 function canCancel(row: ProtectiveOrderView): boolean {
+  if (readOnly.value) return false;
   return row.status === "ARMED";
 }
 
@@ -151,6 +161,7 @@ function isOcoHead(row: ProtectiveOrderView): boolean {
 
 /** OCO 组可编辑：组头可编辑，且组内全部腿同样可编辑（同源判定）。 */
 function ocoEditable(row: ProtectiveOrderView): boolean {
+  if (readOnly.value) return false;
   if (!row.oco_group || !canEditProtectivePrice(row)) return false;
   const legs = rows.value.filter((item) => item.oco_group === row.oco_group);
   return legs.every((item) => canEditProtectivePrice(item));
@@ -170,9 +181,10 @@ async function refresh() {
     return;
   }
   const accountId = accounts.activeId;
+  const ownerId = viewingOther.value ? ownerScope.ownerId : null;
   if (seq !== _listSeq) return;
-  // W3-06：无激活账号不发列表请求，直接空态（不得回退 accounts[0]）。
-  if (accountId === null) {
+  // W3-06：本人无激活账号不发列表请求；查看他人时按 owner 聚合（只读）。
+  if (ownerId === null && accountId === null) {
     rows.value = [];
     loading.value = false;
     return;
@@ -180,7 +192,9 @@ async function refresh() {
   try {
     // 并发展开持仓/品种元数据：更新触发价需要均价与 tick 做预校验（后端仍兜底）。
     const [list] = await Promise.all([
-      protectiveOrdersApi.list({ account_id: accountId }),
+      protectiveOrdersApi.list(
+        ownerId !== null ? { owner_id: ownerId } : { account_id: accountId as number },
+      ),
       account.refresh(),
       market.instruments.length === 0 ? market.loadInstruments() : Promise.resolve(),
     ]);
@@ -211,6 +225,10 @@ function onAccountChanged() {
 
 function openCreate() {
   error.value = null;
+  if (readOnly.value) {
+    error.value = "正在只读查看他人账号，不能新建保护单；请先返回我的账号";
+    return;
+  }
   if (activeId.value === null) {
     error.value = "未激活交易账号，无法创建保护单";
     return;
@@ -339,6 +357,7 @@ const ocoStopLeg = computed(() => ocoLegs.value.find((row) => row.kind === "STOP
 const ocoTakeLeg = computed(() => ocoLegs.value.find((row) => row.kind === "TAKE_PROFIT") ?? null);
 
 function openOco(row: ProtectiveOrderView) {
+  if (readOnly.value) return;
   if (!row.oco_group || !canEditProtectivePrice(row)) return;
   const legs = rows.value.filter((item) => item.oco_group === row.oco_group);
   // 组内任一腿只读（策略维护/旧 trailing/非 ARMED）则整组不进入改价。
@@ -494,6 +513,11 @@ function cancelChange() {
   confirmError.value = null;
 }
 
+watch(
+  () => ownerScope.ownerId,
+  () => onAccountChanged(),
+);
+
 onMounted(() => {
   void refresh();
   window.addEventListener("trade-account-changed", onAccountChanged);
@@ -517,14 +541,24 @@ onUnmounted(() => {
             size="small"
             type="primary"
             data-testid="protective-create"
-            :disabled="activeId === null"
-            :title="activeId === null ? '未激活交易账号' : '为当前激活账号创建保护单'"
+            :disabled="activeId === null || readOnly"
+            :title="readOnly ? '只读查看他人账号，不能新建保护单' : activeId === null ? '未激活交易账号' : '为当前激活账号创建保护单'"
             @click="openCreate"
           >
             新建保护单
           </n-button>
         </n-space>
       </div>
+
+      <n-alert
+        v-if="readOnly"
+        type="info"
+        :bordered="false"
+        class="page-alert"
+        data-testid="protective-owner-readonly"
+      >
+        正在查看 {{ ownerScope.ownerName ?? "他人账号" }}（只读）：保护单按该用户全部账号汇总，不能新建、改价或撤销。
+      </n-alert>
 
       <n-alert v-if="error" type="error" closable class="page-alert" data-testid="protective-error" @close="error = null">
         <div class="alert-row">
@@ -534,10 +568,10 @@ onUnmounted(() => {
       </n-alert>
 
       <div class="metrics">
-        <div class="metric"><div class="metric-label">保护中</div><div class="metric-value num">{{ activeId === null ? "--" : stats.armed }}</div></div>
-        <div class="metric"><div class="metric-label">执行中</div><div class="metric-value num warn">{{ activeId === null ? "--" : stats.triggered }}</div></div>
-        <div class="metric"><div class="metric-label">已平仓</div><div class="metric-value num up">{{ activeId === null ? "--" : stats.closed }}</div></div>
-        <div class="metric"><div class="metric-label">失败</div><div class="metric-value num down">{{ activeId === null ? "--" : stats.failed }}</div></div>
+        <div class="metric"><div class="metric-label">保护中</div><div class="metric-value num">{{ !hasScope ? "--" : stats.armed }}</div></div>
+        <div class="metric"><div class="metric-label">执行中</div><div class="metric-value num warn">{{ !hasScope ? "--" : stats.triggered }}</div></div>
+        <div class="metric"><div class="metric-label">已平仓</div><div class="metric-value num up">{{ !hasScope ? "--" : stats.closed }}</div></div>
+        <div class="metric"><div class="metric-label">失败</div><div class="metric-value num down">{{ !hasScope ? "--" : stats.failed }}</div></div>
       </div>
 
       <n-card size="small" class="list-card">

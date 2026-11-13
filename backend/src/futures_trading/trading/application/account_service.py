@@ -491,14 +491,34 @@ class AccountService:
     # ---- CRUD ----
 
     async def list_accounts(
-        self, *, owner_id: int | None = None, is_admin: bool = True
+        self,
+        *,
+        owner_id: int | None = None,
+        is_admin: bool = True,
+        owner_filter: int | None = None,
     ) -> list[dict[str, Any]]:
+        """账号列表（含 owner 名称）。
+
+        ``owner_filter`` 显式按 owner 收窄（管理员默认看全部）；普通用户固定
+        只看 ``owner_id`` 自己的账号。P2-01 的“管理员默认只看自己”由路由层
+        传入 ``owner_filter`` 决定，不改本服务的既有全量语义。
+        """
         async with _session() as session:
-            stmt = select(TradeAccount).order_by(TradeAccount.id)
-            if not is_admin:
+            stmt = (
+                select(TradeAccount, WebUser.username)
+                .outerjoin(WebUser, WebUser.id == TradeAccount.owner_id)
+                .order_by(TradeAccount.id)
+            )
+            if owner_filter is not None:
+                stmt = stmt.where(TradeAccount.owner_id == owner_filter)
+            elif not is_admin:
                 stmt = stmt.where(TradeAccount.owner_id == owner_id)
-            rows = (await session.execute(stmt)).scalars().all()
-        views = [_to_view(r) for r in rows]
+            rows = (await session.execute(stmt)).all()
+        views: list[dict[str, Any]] = []
+        for row, owner_name in rows:
+            view = _to_view(row)
+            view["owner_name"] = owner_name
+            views.append(view)
         snapshot = await self._runtime_snapshot()
         for view in views:
             account_id = int(view["id"])
@@ -521,6 +541,13 @@ class AccountService:
             view["retained_reasons"] = reasons
             view["runtime_state_available"] = snapshot.accounts_available
         return views
+
+    @staticmethod
+    async def get_owner_name(owner_id: int) -> str | None:
+        """owner 用户名（列表筛选上下文）；用户不存在返回 None。"""
+        async with _session() as session:
+            row = await session.get(WebUser, int(owner_id))
+        return str(row.username) if row is not None else None
 
     @staticmethod
     async def _runtime_snapshot() -> Any:

@@ -21,6 +21,8 @@ from ..application.protective_order_service import (
     update_oco_group,
     update_protective_order,
 )
+from ..infrastructure.persistence.database import database
+from .account_scope import resolve_account_scope
 from .auth import CurrentUser
 
 router = APIRouter(prefix="/api/protective-orders", tags=["protective-orders"])
@@ -98,18 +100,39 @@ def _parse_price(value: str | None, field_name: str) -> Decimal | None:
 async def list_all(
     user: CurrentUser,
     account_id: int | None = None,
+    owner_id: int | None = None,
+    aggregate: bool = False,
     status: str | None = None,
 ) -> dict[str, Any]:
+    """保护单列表；P2-01：默认只看自己的，显式 account_id/owner_id/aggregate 才扩围。"""
+    scope = await resolve_account_scope(
+        user,
+        account_id=account_id,
+        owner_id=owner_id,
+        aggregate=aggregate,
+        db=database,
+    )
     try:
         rows = await list_protective_orders(
             owner_id=user.id,
             is_admin=_admin(user),
-            account_id=account_id,
+            account_id=scope["account_id"],
             status=status,
+            owner_filter=(
+                scope["owner_id"]
+                if scope["scope"] in ("self", "owner")
+                else None
+            ),
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return {"protective_orders": rows}
+    return {
+        "protective_orders": rows,
+        "account_id": scope["account_id"],
+        "owner_id": scope["owner_id"],
+        "scope": scope["scope"],
+        "aggregate": scope["aggregate"],
+    }
 
 
 @router.post("")

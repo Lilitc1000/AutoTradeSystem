@@ -125,6 +125,7 @@ describe("closeTaskApi", () => {
         { status: 202 },
       );
     const result = await closeTaskApi.create({
+      account_id: 9,
       contract: "rb2701",
       direction: "SHORT",
       offset: "CLOSE",
@@ -137,6 +138,7 @@ describe("closeTaskApi", () => {
     expect(calls[0]?.url).toBe("/api/trading/close-tasks");
     expect(calls[0]?.init?.method).toBe("POST");
     expect(JSON.parse(String(calls[0]?.init?.body))).toMatchObject({
+      account_id: 9,
       contract: "rb2701",
       direction: "SHORT",
       offset: "CLOSE",
@@ -159,7 +161,7 @@ describe("closeTaskApi", () => {
         { status: 400 },
       );
     await expect(
-      closeTaskApi.create({ contract: "rb2701", direction: "SHORT", quantity: 3 }),
+      closeTaskApi.create({ account_id: 9, contract: "rb2701", direction: "SHORT", quantity: 3 }),
     ).rejects.toMatchObject({
       name: "CloseTaskError",
       status: 400,

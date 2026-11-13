@@ -188,3 +188,23 @@ describe("W-MA-E 切换预检/激活 API", () => {
     expect(result.draining_instance_ids).toBeUndefined();
   });
 });
+
+describe("账号列表 owner 作用域（P2-01）", () => {
+  it("默认不传 owner_id：由服务端返回当前用户自有账号", async () => {
+    impl = async () => new Response(JSON.stringify({ accounts: [] }), { status: 200 });
+    await accountsApi.list();
+    expect(calls[0].url).toBe("/api/accounts");
+  });
+
+  it("admin 显式筛选时携带 owner_id 查询参数", async () => {
+    impl = async () => new Response(JSON.stringify({ accounts: [] }), { status: 200 });
+    await accountsApi.list({ ownerId: 42 });
+    expect(calls[0].url).toBe("/api/accounts?owner_id=42");
+  });
+
+  it("ownerId 为 null 等同默认自有范围，不发送空参数", async () => {
+    impl = async () => new Response(JSON.stringify({ accounts: [] }), { status: 200 });
+    await accountsApi.list({ ownerId: null });
+    expect(calls[0].url).toBe("/api/accounts");
+  });
+});

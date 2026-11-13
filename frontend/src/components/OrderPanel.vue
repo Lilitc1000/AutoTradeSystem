@@ -9,6 +9,8 @@
  *  开仓保持原同步路径（不改契约）。
  *  F-03：平仓只能提交到当前品种的实际持仓合约——行情主力换月后 contract 与持仓
  *  合约可能不一致，禁止用行情 contract 覆盖；开仓仍按行情/当前合约。
+ *  P2-02：手动开仓/平仓都必须显式携带当前激活 account_id；无账号时禁用并提示，
+ *  不再依赖后端“当前用户激活账号”的隐式推断。
  */
 import { onBeforeUnmount, computed, ref, watch } from "vue";
 import { NAlert, NButton, NCard, NInputNumber, NSelect, NTag, useMessage } from "naive-ui";
@@ -59,8 +61,8 @@ const props = withDefaults(
     positions: Position[];
     /** 紧凑模式（详情页侧栏） */
     compact?: boolean;
-    /** 是否已激活交易账号（W3-01：无 activeId 禁止下单） */
-    accountActive?: boolean;
+    /** 当前激活交易账号 id（P2-02：下单必须显式携带；null = 无账号，禁止下单）。 */
+    accountId?: number | null;
     /** 可平量来源（W3-04：BROKER/LOCAL 不得混淆） */
     positionSource?: "LOCAL" | "BROKER";
     brokerCheckedAt?: string | null;
@@ -74,7 +76,7 @@ const props = withDefaults(
   }>(),
   {
     compact: false,
-    accountActive: true,
+    accountId: null,
     positionSource: "LOCAL",
     brokerCheckedAt: null,
     positionsLoading: false,
@@ -90,6 +92,13 @@ const emit = defineEmits<{
 }>();
 
 const message = useMessage();
+
+/** 交易上下文是否可用：必须有明确的 account_id（P2-02），不做隐式推断。 */
+const hasAccount = computed(
+  () => typeof props.accountId === "number" && Number.isInteger(props.accountId) && props.accountId > 0,
+);
+/** 提交时必须带出的账号 id；无账号时为 null（所有提交入口都先复核）。 */
+const submitAccountId = computed(() => (hasAccount.value ? (props.accountId as number) : null));
 
 /** S-04：首次进入默认市价（wave-12 §7.1）；切换平多/平空不重置，沿用当前选择。 */
 const priceType = ref<PriceType>("MARKET");
@@ -256,7 +265,7 @@ function _summary(action: OrderAction): string {
 function _submit(action: OrderAction) {
   const isClose = action === "CLOSE_LONG" || action === "CLOSE_SHORT";
   const contract = _contractFor(action);
-  if (!props.accountActive) {
+  if (!hasAccount.value) {
     const text = "未激活交易账号，无法下单；请先在交易账号页激活";
     if (isClose) message.error(text, { duration: CLOSE_TOAST_DURATION_MS });
     else errorMsg.value = text;
@@ -308,7 +317,8 @@ function _confirm() {
     void _submitCloseAsync(current.action, current.requestId, current.contract);
     return;
   }
-  if (!props.accountActive) {
+  if (!hasAccount.value) {
+    // P2-02：账号在确认期间失效（切换/退出）→ 不提交，错误留在弹窗内。
     confirmError.value = "未激活交易账号，无法下单；请先在“交易账号”页激活账号";
     return;
   }
@@ -330,17 +340,26 @@ function _confirm() {
 /** 开仓：保持原同步契约（await 结果；失败在弹窗内展示）。
  *  合约在打开确认框时固定（避免行情换月改变已确认的报单）。 */
 async function _submitOpen(action: OrderAction, contract: string) {
+  const accountId = submitAccountId.value;
+  if (accountId === null) {
+    confirmError.value = "未激活交易账号，无法下单；请先在“交易账号”页激活账号";
+    return;
+  }
   try {
-    const payload = buildOrderPayload({
-      contract,
-      action,
-      priceType: priceType.value,
-      quote: props.quote,
-      manualPrice: manualPrice.value,
-      quantity: quantity.value,
-      stopLossPrice: stopLossPrice.value,
-      takeProfitPrice: takeProfitPrice.value,
-    });
+    const payload = {
+      ...buildOrderPayload({
+        contract,
+        action,
+        priceType: priceType.value,
+        quote: props.quote,
+        manualPrice: manualPrice.value,
+        quantity: quantity.value,
+        stopLossPrice: stopLossPrice.value,
+        takeProfitPrice: takeProfitPrice.value,
+      }),
+      // P2-02：显式账号，后端不再按“当前用户激活账号”隐式推断。
+      account_id: accountId,
+    };
     const result = await placeManualOrder(payload);
     const plans = (result.plans as { offset: string; quantity: string }[] | undefined) ?? [];
     resultMsg.value = plans.length > 1
@@ -365,7 +384,8 @@ async function _submitCloseAsync(
   contract: string,
 ) {
   const epoch = _closeEpoch;
-  if (!props.accountActive) {
+  const accountId = submitAccountId.value;
+  if (accountId === null) {
     message.error("未激活交易账号，无法平仓；请先在“交易账号”页激活账号", {
       duration: CLOSE_TOAST_DURATION_MS,
     });
@@ -389,6 +409,8 @@ async function _submitCloseAsync(
   _lastCloseAt.set(key, now);
   try {
     const accepted = await closeTaskApi.create({
+      // P2-02：人工平仓同样显式携带当前激活账号。
+      account_id: accountId,
       contract: payload.contract,
       direction: payload.direction,
       offset: "CLOSE",
@@ -439,7 +461,7 @@ function _adjust(delta: number) {
     </template>
 
     <n-alert
-      v-if="!accountActive"
+      v-if="!hasAccount"
       type="warning"
       title="未激活交易账号，无法下单"
       style="margin-bottom: 10px"
@@ -523,7 +545,7 @@ function _adjust(delta: number) {
     <div class="op-label">
       数量（手）
       <!-- F-10：不展示可平数量，只保留来源标识（持仓仍以后端为准）。 -->
-      <span v-if="accountActive" class="op-position-source" data-testid="order-position-source">
+      <span v-if="hasAccount" class="op-position-source" data-testid="order-position-source">
         <SourceBadge
           :source="positionSource"
           :checked-at="brokerCheckedAt"
@@ -596,7 +618,7 @@ function _adjust(delta: number) {
     <div class="op-actions">
       <button
         class="op-btn op-buy"
-        :disabled="submitting || !accountActive || !!openBlockedReason"
+        :disabled="submitting || !hasAccount || !!openBlockedReason"
         :title="openBlockedReason ?? undefined"
         data-testid="order-open-long"
         @click="_submit('OPEN_LONG')"
@@ -605,7 +627,7 @@ function _adjust(delta: number) {
       </button>
       <button
         class="op-btn op-sell"
-        :disabled="submitting || !accountActive || !!openBlockedReason"
+        :disabled="submitting || !hasAccount || !!openBlockedReason"
         :title="openBlockedReason ?? undefined"
         data-testid="order-open-short"
         @click="_submit('OPEN_SHORT')"
@@ -614,7 +636,7 @@ function _adjust(delta: number) {
       </button>
       <button
         class="op-btn op-close"
-        :disabled="submitting || !accountActive || (brokerCloseable !== null && brokerCloseable.long <= 0)"
+        :disabled="submitting || !hasAccount || (brokerCloseable !== null && brokerCloseable.long <= 0)"
         :title="_closeTitle('CLOSE_LONG')"
         data-testid="order-close-long"
         @click="_submit('CLOSE_LONG')"
@@ -623,7 +645,7 @@ function _adjust(delta: number) {
       </button>
       <button
         class="op-btn op-close"
-        :disabled="submitting || !accountActive || (brokerCloseable !== null && brokerCloseable.short <= 0)"
+        :disabled="submitting || !hasAccount || (brokerCloseable !== null && brokerCloseable.short <= 0)"
         :title="_closeTitle('CLOSE_SHORT')"
         data-testid="order-close-short"
         @click="_submit('CLOSE_SHORT')"

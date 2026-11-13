@@ -36,6 +36,9 @@ export interface TradeListItem {
 export interface TradeListResponse {
   trades: TradeListItem[];
   account_id: number | null;
+  /** P2-01：默认 self；owner_id 为显式 owner 视图（仅 admin）。 */
+  owner_id?: number | null;
+  scope?: "self" | "owner" | "account" | "aggregate";
   aggregate: boolean;
 }
 
@@ -61,8 +64,12 @@ export interface TradeDetail {
 }
 
 export interface TradeListQuery {
-  /** 缺省由后端按当前用户全部账号返回；显式传当前激活账号避免 admin 歧义。 */
+  /** 缺省由后端按当前用户自有账号返回；显式传当前激活账号避免 admin 歧义。 */
   account_id?: number | null;
+  /** 显式 owner 聚合（仅 admin，只读）；与 account_id 互斥。 */
+  owner_id?: number | null;
+  /** admin 显式请求跨 owner 全量（与 account_id/owner_id 互斥）。 */
+  aggregate?: boolean;
   /** 按合约过滤（K 线标记可选；当前前端按品种在客户端过滤）。 */
   contract?: string | null;
   start?: string | null;
@@ -94,6 +101,8 @@ export const tradesApi = {
     req<TradeListResponse>(
       _query({
         account_id: query.account_id != null ? String(query.account_id) : undefined,
+        owner_id: query.owner_id != null ? String(query.owner_id) : undefined,
+        aggregate: query.aggregate ? "true" : undefined,
         contract: query.contract ?? undefined,
         start: query.start ?? undefined,
         end: query.end ?? undefined,

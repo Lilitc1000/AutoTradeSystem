@@ -73,6 +73,7 @@ from ..infrastructure.persistence.models import (
     Trade,
     TradeAccount,
 )
+from .account_scope import resolve_account_scope
 from .auth import CurrentUser
 
 router = APIRouter(prefix="/api/trading", tags=["trading"])
@@ -86,16 +87,20 @@ def _fmt(value: Decimal | None) -> str | None:
     return format(value.normalize(), "f")
 
 
+def _is_admin(user: CurrentUser) -> bool:
+    return user.role == "admin"
+
+
 async def _owned_account_ids(user: CurrentUser) -> list[int] | None:
-    """普通用户 → 自己的账号 ids；管理员 → None（不过滤）。"""
-    if user.role == "admin":
+    """当前用户自有账号 ids；管理员 → None（可跨账号）。
+
+    仅用于**单条资源**（撤单/改单/成交详情）的归属校验；列表接口的默认
+    范围见 ``resolve_account_scope``（P2-01：管理员默认也只看自有账号）。
+    """
+    if _is_admin(user):
         return None
     rows = await AccountService().list_accounts(owner_id=user.id, is_admin=False)
     return [int(row["id"]) for row in rows]
-
-
-def _is_admin(user: CurrentUser) -> bool:
-    return user.role == "admin"
 
 
 def _row_to_dict(row: Any) -> dict[str, Any]:
@@ -496,15 +501,22 @@ async def list_positions(
     user: CurrentUser,
     instance_id: str | None = None,
     account_id: int | None = None,
+    owner_id: int | None = None,
+    aggregate: bool = False,
 ) -> dict[str, object]:
-    """当前持仓：默认展示柜台上报仓位，缺失柜台快照时回退本地成交投影。"""
-    owned = await _owned_account_ids(user)
-    if account_id is not None:
-        if owned is not None and account_id not in owned:
-            raise HTTPException(status_code=404, detail=f"交易账号 {account_id} 不存在")
-        target_ids: list[int] | None = [account_id]
-    else:
-        target_ids = owned
+    """当前持仓：默认展示柜台上报仓位，缺失柜台快照时回退本地成交投影。
+
+    P2-01：默认只聚合当前用户自有账号；显式 ``account_id``/``owner_id``
+    才扩到他人，``aggregate=true`` 才请求跨 owner 全量。
+    """
+    scope = await resolve_account_scope(
+        user,
+        account_id=account_id,
+        owner_id=owner_id,
+        aggregate=aggregate,
+        db=database,
+    )
+    target_ids = scope["account_ids"]
     projection = project_trades(await _load_trade_dicts(target_ids))
     local = [
         _position_to_dict(p)
@@ -542,9 +554,11 @@ async def list_positions(
         "broker_ok": broker_ok,
         "broker_error": broker_error,
         "broker_checked_at": checked_at,
-        "account_id": account_id,
-        # account_id=None 表示管理员/多账号全量视图（显式标注，不当作单账号口径）。
-        "aggregate": account_id is None,
+        "account_id": scope["account_id"],
+        "owner_id": scope["owner_id"],
+        "scope": scope["scope"],
+        # P2-01：aggregate 只在显式 aggregate=true 时为真，admin 身份不再隐含全量。
+        "aggregate": scope["aggregate"],
     }
 
 
@@ -556,9 +570,13 @@ async def list_orders(
     open: bool = False,
     instance_id: str | None = None,
     account_id: int | None = None,
+    owner_id: int | None = None,
+    aggregate: bool = False,
     limit: int = Query(default=100, ge=1, le=500),
 ) -> dict[str, object]:
     """订单列表（默认最新 100 条，可按账号/状态/实例/活动态过滤）。
+
+    P2-01：默认只查当前用户自有账号；``owner_id``/``aggregate`` 需管理员显式传入。
 
     W12-B1-C03：``open=true`` 只返回 ``PENDING/SUBMITTED/PARTIAL`` 且
     ``filled_quantity < quantity`` 的订单；与 ``status`` 同时使用语义冲突，
@@ -574,11 +592,14 @@ async def list_orders(
                 "context": {"open": open, "status": status},
             },
         )
-    account_ids = await _owned_account_ids(user)
-    if account_id is not None:
-        if account_ids is not None and account_id not in account_ids:
-            raise HTTPException(status_code=404, detail=f"交易账号 {account_id} 不存在")
-        account_ids = [account_id]
+    scope = await resolve_account_scope(
+        user,
+        account_id=account_id,
+        owner_id=owner_id,
+        aggregate=aggregate,
+        db=database,
+    )
+    account_ids = scope["account_ids"]
     async with _session() as session:
         stmt = select(Order).order_by(Order.created_at.desc()).limit(limit)
         if account_ids is not None:
@@ -595,8 +616,10 @@ async def list_orders(
         rows = (await session.execute(stmt)).scalars().all()
     return {
         "orders": [_row_to_dict(r) for r in rows],
-        "account_id": account_id,
-        "aggregate": account_id is None,
+        "account_id": scope["account_id"],
+        "owner_id": scope["owner_id"],
+        "scope": scope["scope"],
+        "aggregate": scope["aggregate"],
     }
 
 
@@ -1328,6 +1351,8 @@ async def _trade_pnl_map(rows: list[tuple[Trade, Order]]) -> dict[int, str | Non
 async def list_trades(
     user: CurrentUser,
     account_id: int | None = None,
+    owner_id: int | None = None,
+    aggregate: bool = False,
     # 不用 Query(None)：路由被测试直接调用时默认值必须是真正的 None/str。
     contract: str | None = None,
     start: str | None = None,
@@ -1336,16 +1361,21 @@ async def list_trades(
 ) -> dict[str, object]:
     """成交明细（append-only，最新在前；可按账号/合约/时间范围过滤）。
 
+    P2-01：默认只查当前用户自有账号；``owner_id``/``aggregate`` 需管理员显式传入。
+
     W12-B1-C06：列表项在既有字段上补充订单维度
     ``order_id/instance_id/symbol/contract/direction/offset`` 与 FIFO
     ``pnl``（不可算为 null）；新增 ``contract``/``start``/``end`` 用于
     K 线按范围取标记。既有字段与排序（``ts DESC``）不变。
     """
-    account_ids = await _owned_account_ids(user)
-    if account_id is not None:
-        if account_ids is not None and account_id not in account_ids:
-            raise HTTPException(status_code=404, detail=f"交易账号 {account_id} 不存在")
-        account_ids = [account_id]
+    scope = await resolve_account_scope(
+        user,
+        account_id=account_id,
+        owner_id=owner_id,
+        aggregate=aggregate,
+        db=database,
+    )
+    account_ids = scope["account_ids"]
     start_at = _trade_time_bound(start, "start")
     end_at = _trade_time_bound(end, "end")
     if start_at is not None and end_at is not None and start_at > end_at:
@@ -1402,8 +1432,10 @@ async def list_trades(
         trades.append(item)
     return {
         "trades": trades,
-        "account_id": account_id,
-        "aggregate": account_id is None,
+        "account_id": scope["account_id"],
+        "owner_id": scope["owner_id"],
+        "scope": scope["scope"],
+        "aggregate": scope["aggregate"],
     }
 
 
@@ -1506,16 +1538,27 @@ async def list_signals(
 
 
 @router.get("/account-summary")
-async def account_summary(user: CurrentUser, account_id: int | None = None) -> dict[str, object]:
-    """账户摘要：优先柜台资金快照，缺失时回退本地估算。"""
-    account_ids = await _owned_account_ids(user)
-    if account_id is not None:
-        if account_ids is not None and account_id not in account_ids:
-            raise HTTPException(status_code=404, detail=f"交易账号 {account_id} 不存在")
-        account_ids = [account_id]
-    trades = await _load_trade_dicts(account_ids)
+async def account_summary(
+    user: CurrentUser,
+    account_id: int | None = None,
+    owner_id: int | None = None,
+    aggregate: bool = False,
+) -> dict[str, object]:
+    """账户摘要：优先柜台资金快照，缺失时回退本地估算。
+
+    P2-01：默认只汇总当前用户自有账号；``aggregate=true`` 才跨 owner 全量。
+    """
+    scope = await resolve_account_scope(
+        user,
+        account_id=account_id,
+        owner_id=owner_id,
+        aggregate=aggregate,
+        db=database,
+    )
+    scoped_account_id = scope["account_id"]
+    trades = await _load_trade_dicts(scope["account_ids"])
     projection = project_trades(trades)
-    prices = await _last_prices(account_id)
+    prices = await _last_prices(scoped_account_id)
     estimate = estimate_account(
         projection,
         prices,
@@ -1525,14 +1568,14 @@ async def account_summary(user: CurrentUser, account_id: int | None = None) -> d
 
     async with _session() as session:
         pnl_rows: list[DailyPnl] = []
-        if account_id is not None:
+        if scoped_account_id is not None:
             # P1-6：账号明确时聚合该账号下所有实例的最新日切快照。
             # 不能用任意单行（某个实例）冒充实账号汇总。
             rows = (
                 (
                     await session.execute(
                         select(DailyPnl)
-                        .where(DailyPnl.account_id == account_id)
+                        .where(DailyPnl.account_id == scoped_account_id)
                         .order_by(DailyPnl.instance_id, DailyPnl.date.desc())
                     )
                 )
@@ -1543,8 +1586,8 @@ async def account_summary(user: CurrentUser, account_id: int | None = None) -> d
             for row in rows:
                 latest.setdefault(row.instance_id, row)
             pnl_rows = list(latest.values())
-        # account_id=None 是全量/多账号视图：日切快照不可用，绝不拿单行
-        # 冒充“汇总”；相关字段置空并由 aggregate/pnl_scope 显式标注。
+        # 无明确 account_id 时（自有账号汇总/显式 aggregate）：日切快照不可用，
+        # 绝不拿单行冒充“汇总”；相关字段置空并由 scope/pnl_scope 显式标注。
 
     equity = estimate.equity
     realized = estimate.realized
@@ -1559,8 +1602,10 @@ async def account_summary(user: CurrentUser, account_id: int | None = None) -> d
         pnl_date = max(row.date for row in usable_pnl)
     broker_account: dict[str, Any] | None = None
     broker_checked_at: str | None = None
-    if account_id is not None:
-        broker_account, broker_checked_at = await _broker_account_snapshot(account_id)
+    if scoped_account_id is not None:
+        broker_account, broker_checked_at = await _broker_account_snapshot(
+            scoped_account_id
+        )
     # F-97：五项资金指标逐字段标明来源，柜台快照缺失字段显式回落并标记，
     # 不再用 0 冒充缺失值，也不让前端自行估算。
     #   BROKER    = 柜台字段（Balance/CloseProfit/PositionProfit/CurrMargin/Available）
@@ -1636,15 +1681,22 @@ async def account_summary(user: CurrentUser, account_id: int | None = None) -> d
         "position_count": len(projection.positions),
         "initial_capital": _fmt(Decimal(str(settings.initial_capital))),
         "pnl_date": pnl_date.isoformat() if pnl_date else None,
-        "pnl_account_id": account_id if usable_pnl else None,
+        "pnl_account_id": scoped_account_id if usable_pnl else None,
         "pnl_instances": len(usable_pnl),
-        "pnl_scope": "account" if account_id is not None else "aggregate",
+        # P2-01：account=单账号；owned=自有账号汇总（默认）；aggregate=显式全量。
+        "pnl_scope": (
+            "account"
+            if scoped_account_id is not None
+            else ("aggregate" if scope["aggregate"] else "owned")
+        ),
         "daily_pnl_available": bool(usable_pnl),
         "estimated": equity_source == "LOCAL" and not usable_pnl,  # true = 无柜台权益的本地估算
         "source": source,
         "broker_checked_at": broker_checked_at,
-        "account_id": account_id,
-        "aggregate": account_id is None,
+        "account_id": scoped_account_id,
+        "owner_id": scope["owner_id"],
+        "scope": scope["scope"],
+        "aggregate": scope["aggregate"],
     }
 
 
@@ -1804,24 +1856,32 @@ async def import_settlement_csv(payload: SettlementCsvIn, user: CurrentUser) -> 
 async def list_settlements(
     user: CurrentUser,
     account_id: int | None = None,
+    owner_id: int | None = None,
+    aggregate: bool = False,
     limit: int = Query(default=50, ge=1, le=200),
 ) -> dict[str, object]:
-    account_ids = await _owned_account_ids(user)
-    if account_id is not None:
-        if account_ids is not None and account_id not in account_ids:
-            raise HTTPException(status_code=404, detail=f"交易账号 {account_id} 不存在")
-        account_ids = [account_id]
+    """结算单列表；P2-01 默认只查当前用户自有账号（显式全量才含 NULL 归属行）。"""
+    scope = await resolve_account_scope(
+        user,
+        account_id=account_id,
+        owner_id=owner_id,
+        aggregate=aggregate,
+        db=database,
+    )
+    account_ids = scope["account_ids"]
     async with _session() as session:
         stmt = select(Settlement)
         if account_ids is not None:
-            # 普通用户只能看自己账号；历史 NULL 归属行不返回（不猜归属）。
+            # 非显式全量时只返回范围内账号；历史 NULL 归属行不返回（不猜归属）。
             stmt = stmt.where(Settlement.account_id.in_(account_ids))
         stmt = stmt.order_by(Settlement.date.desc()).limit(limit)
         rows = (await session.execute(stmt)).scalars().all()
     return {
         "settlements": [_row_to_dict(row) for row in rows],
-        "account_id": account_id,
-        "aggregate": account_id is None,
+        "account_id": scope["account_id"],
+        "owner_id": scope["owner_id"],
+        "scope": scope["scope"],
+        "aggregate": scope["aggregate"],
     }
 
 
@@ -1981,12 +2041,17 @@ def _reconcile_status_from_payload(payload: dict[str, Any] | None) -> dict[str, 
 
 @router.get("/reconciliation")
 async def reconciliation_status(
-    user: CurrentUser, account_id: int | None = None
+    user: CurrentUser,
+    account_id: int | None = None,
+    owner_id: int | None = None,
+    aggregate: bool = False,
 ) -> dict[str, object]:
     """交易出口最近一次 CTP 对账结果（W2-09：按账号隔离）。
 
     有 account_id 时只读 ``trade:reconcile:<account_id>``；旧全局键仅当
     账号键不存在时兼容读取并标注 ``legacy=true``，不作为唯一判定来源。
+    P2-01：默认只读取当前用户自有账号（管理员），显式 ``owner_id``/``aggregate``
+    才扩到他人/全量。
     """
     if not _is_admin(user):
         raise HTTPException(status_code=403, detail="仅管理员可查看对账状态")
@@ -1999,10 +2064,12 @@ async def reconciliation_status(
     try:
         if account_id is not None:
             async with _session() as session:
-                if await session.get(TradeAccount, account_id) is None:
-                    raise HTTPException(
-                        status_code=404, detail=f"交易账号 {account_id} 不存在"
-                    )
+                row = await session.get(TradeAccount, account_id)
+            if row is None:
+                raise HTTPException(
+                    status_code=404, detail=f"交易账号 {account_id} 不存在"
+                )
+            owner_context = int(row.owner_id) if row.owner_id is not None else None
             raw = await client.get(f"{legacy_key}:{account_id}")
             source = "account"
             if raw is None:
@@ -2015,18 +2082,43 @@ async def reconciliation_status(
                     "checked_at": None,
                     "diffs": [],
                     "account_id": account_id,
+                    "owner_id": owner_context,
+                    "scope": "account",
+                    "aggregate": False,
                     "source": source,
                 }
             payload = _reconcile_status_from_payload(json.loads(raw))
-            payload.update({"account_id": account_id, "source": source})
+            payload.update(
+                {
+                    "account_id": account_id,
+                    "owner_id": owner_context,
+                    "scope": "account",
+                    "aggregate": False,
+                    "source": source,
+                }
+            )
             return payload
 
-        async with _session() as session:
-            account_ids = list(
-                (await session.execute(select(TradeAccount.id).order_by(TradeAccount.id)))
-                .scalars()
-                .all()
-            )
+        scope = await resolve_account_scope(
+            user,
+            account_id=None,
+            owner_id=owner_id,
+            aggregate=aggregate,
+            db=database,
+        )
+        if scope["account_ids"] is None:
+            async with _session() as session:
+                account_ids = list(
+                    (
+                        await session.execute(
+                            select(TradeAccount.id).order_by(TradeAccount.id)
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+        else:
+            account_ids = list(scope["account_ids"])
         accounts: dict[str, Any] = {}
         for target in account_ids:
             raw = await client.get(f"{legacy_key}:{target}")
@@ -2043,6 +2135,9 @@ async def reconciliation_status(
                 "diffs": [],
                 "account_id": None,
                 "accounts": accounts,
+                "owner_id": scope["owner_id"],
+                "scope": scope["scope"],
+                "aggregate": scope["aggregate"],
                 "source": "account",
             }
         return {
@@ -2068,6 +2163,9 @@ async def reconciliation_status(
             ],
             "account_id": None,
             "accounts": accounts,
+            "owner_id": scope["owner_id"],
+            "scope": scope["scope"],
+            "aggregate": scope["aggregate"],
             "legacy": (
                 _reconcile_status_from_payload(json.loads(legacy_raw))
                 if legacy_raw

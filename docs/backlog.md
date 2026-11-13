@@ -35,8 +35,8 @@
 
 | ID | 项 | 影响 | 下一步 |
 |---|---|---|---|
-| P2-01 | admin 多 owner `activeId` 取第一个 `is_active` | admin 可能显示/下单到其他 owner 账号 | 后端补“当前用户激活账号”接口；下单 POST 显式 `account_id` |
-| P2-02 | 下单 POST 无 `account_id` 字段 | admin/多账号场景下单账号不可控 | 契约增加 `account_id` 或后端校验归属 |
+| P2-01 | admin 多 owner `activeId` 取第一个 `is_active` | admin 可能显示/下单到其他 owner 账号 | DONE：admin 默认只看自己账号；显式 owner_id 筛选；查看他人只读 |
+| P2-02 | 下单 POST 无 `account_id` 字段 | admin/多账号场景下单账号不可控 | DONE：`account_id` 必填；普通用户只能自有，admin 显式指定并校验存在；前端显式携带 |
 | P2-03 | 前端请求挂起无客户端超时 | 页面可能长时间 loading | DONE：统一 `apiFetch`，默认 15s，长请求 60s/豁免，支持调用方 AbortSignal；Vitest 9 passed |
 | P2-04 | B9 拒单 `reject_reason` 为空 | 审计/展示信息不足 | DONE：StatusMsg/ErrorID/ErrorMsg 统一补非空原因，迟到真实原因可覆盖占位 |
 | P2-05 | B10 `InsertTime` 与本地差约 6.5 分钟 | 时间核对偏差 | 确认 7x24 虚拟时间口径，必要时记录来源 |
@@ -69,6 +69,7 @@
 | U-12 | C2 策略页：实例 STOPPED 时 toast/状态说明为英文 | 状态/提示文案应统一中文、面向用户；与 S-12 错误反馈规范一致 | DONE：中文状态/提示回归断言通过 |
 | U-13 | C2 策略页：创建策略成功 toast 仍显示 `STOPPED` 英文状态 | 成功提示用中文语义，不直接暴露内部状态枚举 | DONE：中文状态/提示回归断言通过 |
 | U-14 | C2 策略页：策略类型 `USER` 显示为英文 | 类型标签中文化（用户策略/系统策略），不暴露枚举 | DONE：中文状态/提示回归断言通过 |
+| U-15 | 不同页面布局/断点/留白不统一 | 需要全局布局规范：栅格、间距、断点、内容区占满、窄屏策略 | OPEN(owner=ui；另立全局布局规范批次；当前仅事实文档化，不改布局) |
 
 ## 4. 验收发现的需求变更（待 product 转写；验收期不改代码）
 

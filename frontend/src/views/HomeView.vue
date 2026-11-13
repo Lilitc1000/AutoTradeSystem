@@ -6,7 +6,7 @@
  *  F-10：总览持仓只读——仅展示后端权威合约/方向/数量/浮盈浮亏；点击行进入品种详情，
  *  平仓统一在详情页 OrderPanel 完成（异步 F-10 逻辑不在总览重复实现）。
  */
-import { computed, h, onMounted, onUnmounted, ref } from "vue";
+import { computed, h, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import {
   NAlert,
@@ -28,6 +28,7 @@ import { errorText, parseError } from "../lib/errors";
 import { snapshotTimeLabel } from "../lib/freshness";
 import type { StreamError } from "../api/stream";
 import { useAccountStore } from "../stores/account";
+import { useOwnerScopeStore } from "../stores/ownerScope";
 import { useTradeAccountsStore } from "../stores/tradeAccounts";
 import { useTradingStore } from "../stores/trading";
 import { ordersApi } from "../api/orders";
@@ -43,6 +44,7 @@ import type { Order, Position, Trade } from "../api/types";
 
 const account = useAccountStore();
 const tradeAccounts = useTradeAccountsStore();
+const ownerScope = useOwnerScopeStore();
 const trading = useTradingStore();
 const router = useRouter();
 const message = useMessage();
@@ -52,10 +54,14 @@ const positions = computed(() => account.positions);
 const tradeDetailOpen = ref(false);
 const tradeDetailId = ref<number | null>(null);
 
-const hasAccount = computed(() => tradeAccounts.activeId !== null);
-const tradeAccount = computed(() => tradeAccounts.active);
+/** P2-01：查看他人 owner 时为只读；数据范围来自 owner_id 聚合，不是本人 active。 */
+const readOnly = computed(() => ownerScope.viewingOther);
+const hasAccount = computed(() => readOnly.value || tradeAccounts.activeId !== null);
+const tradeAccount = computed(() => (readOnly.value ? null : tradeAccounts.active));
 const accountsLoading = computed(() => !tradeAccounts.loaded && !tradeAccounts.error);
-const noActiveAccount = computed(() => tradeAccounts.loaded && tradeAccounts.activeId === null);
+const noActiveAccount = computed(
+  () => !readOnly.value && tradeAccounts.loaded && tradeAccounts.activeId === null,
+);
 const accountsError = computed(() => tradeAccounts.error);
 /** 资金/持仓数据错误（账号列表错误由 account.refresh 转成同一字段）。 */
 const accountError = computed(() => account.error);
@@ -255,6 +261,10 @@ const confirmContent = computed(() => {
 
 function askCancel(order: Order) {
   if (cancellingId.value !== null || amending.value) return;
+  if (readOnly.value) {
+    message.warning("正在只读查看他人账号，不能撤单");
+    return;
+  }
   confirmState.value = { kind: "cancel", order };
 }
 
@@ -332,6 +342,10 @@ async function _pollCancelled(orderId: string, startedAccount: number | null, to
 
 function openAmend(order: Order) {
   if (cancellingId.value !== null || amending.value) return;
+  if (readOnly.value) {
+    message.warning("正在只读查看他人账号，不能改单");
+    return;
+  }
   amendTarget.value = order;
   amendPrice.value = order.limit_price === null ? null : Number(order.limit_price);
   amendQuantity.value = Math.trunc(Number(order.quantity));
@@ -398,7 +412,7 @@ async function _submitAmend(order: Order) {
 }
 
 function onAccountChanged() {
-  // W3-02：切换账号立即作废旧轮询并关闭改单/确认弹窗（新上下文不继承旧单）。
+  // W3-02：切换账号/owner 作用域立即作废旧轮询并关闭改单/确认弹窗（新上下文不继承旧单）。
   _pollToken += 1;
   cancellingId.value = null;
   amending.value = false;
@@ -418,6 +432,12 @@ async function retry() {
   await tradeAccounts.load();
   await refreshData();
 }
+
+// P2-01：账号页/顶栏切换 owner 作用域后，Home 数据必须跟随；不改变 active 账号。
+watch(
+  () => ownerScope.ownerId,
+  () => onAccountChanged(),
+);
 
 onMounted(async () => {
   await tradeAccounts.load();
@@ -447,6 +467,15 @@ onUnmounted(() => {
         <span>交易账号加载失败：{{ errorText(accountsError) }}</span>
         <n-button size="tiny" type="primary" tertiary data-testid="accounts-retry" @click="retry">重试</n-button>
       </div>
+    </n-alert>
+    <n-alert
+      v-else-if="readOnly"
+      type="info"
+      :bordered="false"
+      class="account-guide"
+      data-testid="owner-readonly-banner"
+    >
+      正在查看 {{ ownerScope.ownerName ?? "他人账号" }}（只读）：数据为该用户全部账号汇总，不能下单、撤单、改单。
     </n-alert>
     <n-alert v-else-if="noActiveAccount" type="warning" class="account-guide" data-testid="no-active-account">
       <div class="guide-row">
@@ -614,6 +643,7 @@ onUnmounted(() => {
           :error="openOrdersError"
           :cancelling-id="cancellingId"
           :loading="account.loading || account.status === 'idle'"
+          :read-only="readOnly"
           @cancel="askCancel"
           @amend="openAmend"
           @refresh="refreshOrders"

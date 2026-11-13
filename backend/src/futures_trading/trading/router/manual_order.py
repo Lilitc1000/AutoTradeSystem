@@ -34,7 +34,6 @@ from ..application.account_environment import (
     environment_warning,
     normalize_environment,
 )
-from ..application.account_service import AccountService
 from ..application.broker_position_snapshot import (
     BROKER_SNAPSHOT_FUTURE_TOLERANCE_SECONDS as BROKER_SNAPSHOT_FUTURE_TOLERANCE_SECONDS,
 )
@@ -81,6 +80,9 @@ logger = logging.getLogger(__name__)
 
 
 class ManualOrderIn(BaseModel):
+    # P2-02：account_id 必填——不再隐式落到“当前激活账号”，避免管理员/多账号
+    # 场景把单下到非预期账号。普通用户必须归属自己，admin 必须显式指定且存在。
+    account_id: int = Field(gt=0, description="交易账号（必填；普通用户须归属自己）")
     contract: str = Field(min_length=1, max_length=32, description="合约代码，如 rb2701")
     direction: str = Field(pattern="^(LONG|SHORT)$")
     offset: str = Field(
@@ -149,8 +151,26 @@ def _log_close_position_diagnostics(
         )
 
 
-async def _account_environment_context(
-    account_id: int | None,
+def _is_admin(user: CurrentUser) -> bool:
+    return getattr(user, "role", None) == "admin"
+
+
+async def _load_order_account(user: CurrentUser, account_id: int) -> TradeAccount:
+    """校验下单账号归属（P2-02）：普通用户必须自有，admin 只要求账号存在。
+
+    越权与不存在统一 404，避免泄露他人账号是否存在。
+    """
+    async with database.session() as session:
+        row = await session.get(TradeAccount, int(account_id))
+    if row is None or (
+        not _is_admin(user) and int(row.owner_id or 0) != int(getattr(user, "id", 0) or 0)
+    ):
+        raise HTTPException(status_code=404, detail=f"交易账号 {account_id} 不存在")
+    return row
+
+
+def _environment_context(
+    row: TradeAccount,
 ) -> tuple[str | None, str | None, str | None, str | None, int | None]:
     """受理时账号环境快照（INV-87-15 放行审计）。
 
@@ -158,18 +178,10 @@ async def _account_environment_context(
     ``live_check`` 是快照语义（本单按 LIVE 是否要求 live_enabled），不代表已通过；
     出口仍会重新读库判定。
     """
-    if account_id is None:
-        return None, None, None, None, None
-    async with database.session() as session:
-        row = await session.get(TradeAccount, account_id)
-    if row is None:
-        return None, None, None, None, None
     raw = normalize_environment(row.environment)
     effective = effective_environment(raw)
     warning = environment_warning(raw, row.broker_id)
-    live_check = (
-        "SIM_NOT_REQUIRED" if effective == ENVIRONMENT_SIM else "LIVE_REQUIRED"
-    )
+    live_check = "SIM_NOT_REQUIRED" if effective == ENVIRONMENT_SIM else "LIVE_REQUIRED"
     return raw, effective, warning, live_check, row.owner_id
 
 
@@ -187,14 +199,9 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
     if payload.price_type == "MARKET" and payload.limit_price is not None:
         raise HTTPException(status_code=400, detail="市价单不带限价（由出口侧按对手价转换）")
 
-    # 测试里的轻量 user 可能无主键；真实登录用户必须先有本用户激活账号。
-    account_id = (
-        await AccountService().get_active_id(owner_id=user.id)
-        if getattr(user, "id", None) is not None
-        else None
-    )
-    if getattr(user, "id", None) is not None and account_id is None:
-        raise HTTPException(status_code=409, detail="当前用户没有激活交易账号，请先在交易账号页激活")
+    # 1.5) P2-02：账号必须显式指定；普通用户自有、admin 只校验存在。
+    account = await _load_order_account(user, payload.account_id)
+    account_id = int(account.id)
 
     if payload.offset != "OPEN" and (
         payload.stop_loss_price is not None
@@ -210,7 +217,7 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
 
     direction = Direction(payload.direction)
 
-    # 1.5) 决策 B：应用层禁止锁仓——已有反向持仓时拒绝反向开仓（平仓放行）。
+    # 1.6) 决策 B：应用层禁止锁仓——已有反向持仓时拒绝反向开仓（平仓放行）。
     if payload.offset == "OPEN":
         try:
             await ensure_no_locked_position(
@@ -297,7 +304,7 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
         environment_warning_value,
         live_check,
         account_owner_id,
-    ) = await _account_environment_context(account_id)
+    ) = _environment_context(account)
 
     # 3) 审计先行（P0）：人工干预全量留痕，actor=当前登录用户；
     #    审计失败即拒绝下单——不可追溯的人工单比拒绝更危险。

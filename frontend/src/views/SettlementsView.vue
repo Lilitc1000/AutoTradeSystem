@@ -45,14 +45,19 @@ import {
   type SettlementMetricKey,
 } from "../lib/settlementMetrics";
 import { useAuthStore } from "../stores/auth";
+import { useOwnerScopeStore } from "../stores/ownerScope";
 import { useTradeAccountsStore } from "../stores/tradeAccounts";
 import { useThemeStore } from "../stores/theme";
 
 const message = useMessage();
 const auth = useAuthStore();
 const accounts = useTradeAccountsStore();
+const ownerScope = useOwnerScopeStore();
 const theme = useThemeStore();
 const isAdmin = computed(() => auth.user?.role === "admin");
+/** P2-01：查看他人 owner 时只读，不允许导入；列表按 owner 聚合。 */
+const viewingOther = computed(() => ownerScope.viewingOther);
+const readOnly = computed(() => ownerScope.viewingOther);
 
 const records = ref<SettlementRecord[]>([]);
 const loading = ref(false);
@@ -85,7 +90,9 @@ const form = reactive({
 
 const activeId = computed(() => accounts.activeId);
 const activeAccount = computed(() => accounts.active);
-const noActiveAccount = computed(() => accounts.loaded && accounts.activeId === null);
+const noActiveAccount = computed(
+  () => !viewingOther.value && accounts.loaded && accounts.activeId === null,
+);
 
 const sourceOptions = [
   { label: "SimNow", value: "simnow" },
@@ -152,8 +159,9 @@ async function refresh(options: { selectLatest?: boolean } = {}) {
     return;
   }
   const accountId = accounts.activeId;
-  // W3-07：无激活账号不发结算请求，显示空态。
-  if (accountId === null) {
+  const ownerId = viewingOther.value ? ownerScope.ownerId : null;
+  // W3-07：本人无激活账号不发结算请求；查看他人时按 owner 聚合（只读）。
+  if (ownerId === null && accountId === null) {
     records.value = [];
     selected.value = null;
     equityCurve.value = null;
@@ -161,7 +169,9 @@ async function refresh(options: { selectLatest?: boolean } = {}) {
     return;
   }
   try {
-    const resp = await settlementsApi.list(accountId);
+    const resp = await settlementsApi.list(
+      ownerId !== null ? { ownerId } : { accountId: accountId as number },
+    );
     if (seq !== _listSeq) return;
     records.value = resp.settlements;
     if (options.selectLatest) {
@@ -215,7 +225,8 @@ function rangeParams(): { start?: string; end?: string } {
 }
 
 async function loadEquityCurve() {
-  const accountId = accounts.activeId;
+  // 权益曲线仍要求单账号：他人 owner 取 active（否则首个）账号，无账号则空态。
+  const accountId = viewingOther.value ? ownerScope.scopedAccountId : accounts.activeId;
   const seq = ++_equitySeq;
   if (accountId === null) {
     equityCurve.value = null;
@@ -349,6 +360,10 @@ function resizeEquity() {
 /* ---------------- 导入 ---------------- */
 
 function openImport() {
+  if (readOnly.value) {
+    error.value = "正在只读查看他人账号，不能导入结算单；请先返回我的账号";
+    return;
+  }
   if (activeId.value === null) {
     error.value = "未激活交易账号，无法导入结算单";
     return;
@@ -445,6 +460,18 @@ async function submitImport() {
 
 /* ---------------- 生命周期 ---------------- */
 
+watch(
+  () => ownerScope.ownerId,
+  () => onAccountChanged(),
+);
+// owner 账号列表异步返回后，权益曲线（仍要求单账号）才能确定落点账号。
+watch(
+  () => ownerScope.scopedAccountId,
+  (accountId) => {
+    if (viewingOther.value && accountId !== null) void loadEquityCurve();
+  },
+);
+
 onMounted(() => {
   void refresh();
   window.addEventListener("trade-account-changed", onAccountChanged);
@@ -471,14 +498,24 @@ onUnmounted(() => {
           size="small"
           type="primary"
           data-testid="settlements-import"
-          :disabled="activeId === null || !isAdmin"
-          :title="activeId === null ? '未激活交易账号' : isAdmin ? '导入到当前激活账号' : '仅管理员可导入结算单'"
+          :disabled="activeId === null || !isAdmin || readOnly"
+          :title="readOnly ? '只读查看他人账号，不能导入' : activeId === null ? '未激活交易账号' : isAdmin ? '导入到当前激活账号' : '仅管理员可导入结算单'"
           @click="openImport"
         >
           导入结算单
         </n-button>
       </n-space>
     </div>
+
+    <n-alert
+      v-if="readOnly"
+      type="info"
+      :bordered="false"
+      class="page-alert"
+      data-testid="settlements-owner-readonly"
+    >
+      正在查看 {{ ownerScope.ownerName ?? "他人账号" }}（只读）：结算记录按该用户全部账号汇总，不能导入。权益曲线使用该用户当前激活账号。
+    </n-alert>
 
     <n-alert v-if="error" type="error" closable class="page-alert" data-testid="settlements-error" @close="error = null">
       <div class="alert-row">
@@ -491,14 +528,14 @@ onUnmounted(() => {
       <n-card class="list-card" title="结算记录">
         <n-spin :show="loading">
           <div v-if="noActiveAccount" class="empty-block" data-testid="no-active-account">
-            <n-empty description="未激活交易账号，无法查看结算记录">
+            <n-empty :description="viewingOther ? '该用户暂无交易账号' : '未激活交易账号，无法查看结算记录'">
               <template #extra>
                 <n-button size="small" type="primary" tertiary @click="$router.push('/accounts')">前往交易账号页</n-button>
               </template>
             </n-empty>
           </div>
           <div v-else-if="records.length === 0 && !loading" class="empty-block">
-            <n-empty description="当前账号还没有结算记录" />
+            <n-empty :description="viewingOther ? '该用户还没有结算记录' : '当前账号还没有结算记录'" />
           </div>
           <div
             v-for="row in records"

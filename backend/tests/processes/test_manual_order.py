@@ -70,11 +70,10 @@ def _use_broker(
     monkeypatch.setattr(manual_module, "_broker_positions", broker)
 
 
-def _use_active_account(monkeypatch: pytest.MonkeyPatch, account_id: int = 1) -> None:
-    async def active_id(_self, owner_id: int | None = None) -> int:  # noqa: ARG001
-        return account_id
-
-    monkeypatch.setattr(manual_module.AccountService, "get_active_id", active_id)
+def _manual_order(**kwargs: Any) -> manual_module.ManualOrderIn:
+    """构造手动单；P2-02 起 account_id 必填，默认用测试账号 1。"""
+    kwargs.setdefault("account_id", 1)
+    return manual_module.ManualOrderIn(**kwargs)
 
 
 class FakeBus:
@@ -126,7 +125,16 @@ def fake_bus(monkeypatch: pytest.MonkeyPatch) -> FakeBus:
 @pytest.fixture
 def fake_db(monkeypatch: pytest.MonkeyPatch) -> FakeDatabase:
     db = FakeDatabase()
+    # P2-02：下单必须显式账号；替身库预置测试账号 1（owner 也是 1）。
+    db.accounts[1] = _fake_account(1)
     monkeypatch.setattr(manual_module, "database", db)
+
+    # 锁仓校验属于真 DB 用例（TestManualLockGuard）；替身库场景直接放行，
+    # 避免 lock_guard 的模块级 database 连接池跨事件循环复用。
+    async def _allow(**_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(manual_module, "ensure_no_locked_position", _allow)
     return db
 
 
@@ -258,7 +266,7 @@ async def test_place_order_publishes_command(
     fake_bus: FakeBus, fake_db: FakeDatabase, fake_user: models.WebUser
 ) -> None:
     result = await manual_module.place_manual_order(
-        manual_module.ManualOrderIn(
+        _manual_order(
             contract="rb2701", direction="LONG", offset="OPEN", quantity=2, limit_price=Decimal("3067")
         ),
         fake_user,
@@ -276,7 +284,7 @@ async def test_manual_orders_get_unique_signal_ids(
     fake_bus: FakeBus, fake_db: FakeDatabase, fake_user: models.WebUser
 ) -> None:
     """两笔完全相同的人工单必须生成不同 signal_id——否则幂等键冲突被出口丢弃。"""
-    payload = manual_module.ManualOrderIn(
+    payload = _manual_order(
         contract="rb2701", direction="LONG", offset="OPEN", quantity=1, limit_price=Decimal("3067")
     )
     await manual_module.place_manual_order(payload, fake_user)
@@ -299,7 +307,7 @@ async def test_manual_signal_id_fits_orders_column(
     旧实现 ``manual-{uuid4().hex}`` 为 39 字符，提交投影 INSERT 直接失败，
     三件套/挂单状态全部丢失（W1-03/05/06 根因）。
     """
-    payload = manual_module.ManualOrderIn(
+    payload = _manual_order(
         contract="rb2701", direction="LONG", offset="OPEN", quantity=1, limit_price=Decimal("3067")
     )
     await manual_module.place_manual_order(payload, fake_user)
@@ -316,7 +324,7 @@ async def test_manual_order_writes_audit_log(
 ) -> None:
     """P0：人工下单全量审计，actor=当前登录用户（此前仅文档承诺、代码未落）。"""
     await manual_module.place_manual_order(
-        manual_module.ManualOrderIn(
+        _manual_order(
             contract="rb2701", direction="SHORT", offset="OPEN", quantity=3, limit_price=Decimal("3067")
         ),
         fake_user,
@@ -340,12 +348,12 @@ async def test_manual_order_audit_records_sim_environment_with_broker_warning(
 ) -> None:
     """B-014：放行审计记录环境判定依据；broker 非提示集合只警告不阻断。"""
     fake_user.id = 1
-    _use_active_account(monkeypatch, 7)
     _skip_lock_check(monkeypatch)
     fake_db.accounts[7] = _fake_account(7, environment="SIM", broker_id="8888")
 
     await manual_module.place_manual_order(
-        manual_module.ManualOrderIn(
+        _manual_order(
+            account_id=7,
             contract="rb2701", direction="LONG", offset="OPEN", quantity=1, limit_price=Decimal("3067")
         ),
         fake_user,
@@ -368,12 +376,12 @@ async def test_manual_order_audit_records_unknown_as_live(
 ) -> None:
     """B-014：未分类账号的放行审计必须体现 UNKNOWN 按 LIVE 处理。"""
     fake_user.id = 1
-    _use_active_account(monkeypatch, 7)
     _skip_lock_check(monkeypatch)
     fake_db.accounts[7] = _fake_account(7, environment="UNKNOWN", broker_id="9999")
 
     await manual_module.place_manual_order(
-        manual_module.ManualOrderIn(
+        _manual_order(
+            account_id=7,
             contract="rb2701", direction="LONG", offset="OPEN", quantity=1, limit_price=Decimal("3067")
         ),
         fake_user,
@@ -398,7 +406,7 @@ async def test_close_today_passes_through(
     W2-13：显式平今也必须先有可用柜台快照，并按柜台今仓校验。
     """
     fake_user.id = 1
-    _use_active_account(monkeypatch, 7)
+    fake_db.accounts[7] = _fake_account(7)
     _use_broker(monkeypatch, _snapshot(_broker_position(today="1", yesterday="0")))
 
     async def local_positions(_account_id: int | None) -> list[DerivedPosition]:
@@ -406,7 +414,8 @@ async def test_close_today_passes_through(
 
     monkeypatch.setattr(manual_module, "_account_positions", local_positions)
     await manual_module.place_manual_order(
-        manual_module.ManualOrderIn(
+        _manual_order(
+            account_id=7,
             contract="rb2701",
             direction="SHORT",
             offset="CLOSE_TODAY",
@@ -426,7 +435,7 @@ async def test_unknown_contract_rejected(fake_bus: FakeBus, fake_db: FakeDatabas
 
     with pytest.raises(HTTPException, match="未知合约"):
         await manual_module.place_manual_order(
-            manual_module.ManualOrderIn(contract="zz9999", direction="LONG", quantity=1, limit_price=Decimal("1")),
+            _manual_order(contract="zz9999", direction="LONG", quantity=1, limit_price=Decimal("1")),
             fake_user,
         )
     assert fake_bus.published == []
@@ -440,7 +449,7 @@ async def test_limit_without_price_rejected(
 
     with pytest.raises(HTTPException, match="限价单必须提供"):
         await manual_module.place_manual_order(
-            manual_module.ManualOrderIn(contract="rb2701", direction="LONG", quantity=1),
+            _manual_order(contract="rb2701", direction="LONG", quantity=1),
             fake_user,
         )
     assert fake_bus.published == []
@@ -452,7 +461,7 @@ async def test_market_with_price_rejected(fake_bus: FakeBus, fake_db: FakeDataba
 
     with pytest.raises(HTTPException, match="市价单不带限价"):
         await manual_module.place_manual_order(
-            manual_module.ManualOrderIn(
+            _manual_order(
                 contract="rb2701",
                 direction="LONG",
                 quantity=1,
@@ -615,6 +624,21 @@ class TestBrokerSnapshotFreshness:
         assert "对账状态不可用" in snapshot.detail
 
 
+@pytest.fixture
+async def owner_account(db: Database) -> int:
+    """P2-02：close-split 用例的下单账号 1（owner=1，与调用方 user.id 一致）。"""
+    async with db.session() as session:
+        session.add(
+            models.WebUser(
+                id=1, username="manual-owner", password_hash="x", role="user"
+            )
+        )
+        await session.flush()
+        session.add(_fake_account(1))
+        await session.flush()
+    return 1
+
+
 class TestCloseAutoSplit:
     """P1：offset=CLOSE 自动拆分（先开先平；SHFE 拆平昨+平今）。
 
@@ -622,12 +646,16 @@ class TestCloseAutoSplit:
     """
 
     @pytest.fixture
-    def wired(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> FakeBus:
+    def wired(
+        self,
+        db: Database,
+        owner_account: int,  # noqa: ARG002 - 确保下单账号 1 已落库
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> FakeBus:
         """真 PG（审计落库）+ FakeBus + 可用柜台快照（默认空仓）。"""
         monkeypatch.setattr(manual_module, "database", db)
         bus = FakeBus()
         monkeypatch.setattr(manual_module, "MessageBus", lambda *_a, **_k: bus)
-        _use_active_account(monkeypatch, 1)
         _use_broker(monkeypatch, _snapshot())
         return bus
 
@@ -641,7 +669,7 @@ class TestCloseAutoSplit:
             _snapshot(_broker_position(today="1", yesterday="2")),
         )
         result = await manual_module.place_manual_order(
-            manual_module.ManualOrderIn(
+            _manual_order(
                 contract="rb2701", direction="SHORT", offset="CLOSE", quantity=3, limit_price=Decimal("3067")
             ),
             models.WebUser(id=1, username="admin", password_hash="x"),
@@ -674,7 +702,7 @@ class TestCloseAutoSplit:
             _snapshot(_broker_position(contract="i2701", today="1", yesterday="2")),
         )
         result = await manual_module.place_manual_order(
-            manual_module.ManualOrderIn(
+            _manual_order(
                 contract="i2701", direction="SHORT", offset="CLOSE", quantity=3, limit_price=Decimal("800")
             ),
             models.WebUser(id=1, username="admin", password_hash="x"),
@@ -695,7 +723,7 @@ class TestCloseAutoSplit:
         )
         with pytest.raises(HTTPException, match="可平量不足") as exc_info:
             await manual_module.place_manual_order(
-                manual_module.ManualOrderIn(
+                _manual_order(
                     contract="rb2701", direction="SHORT", offset="CLOSE", quantity=5, limit_price=Decimal("3067")
                 ),
                 models.WebUser(id=1, username="admin", password_hash="x"),
@@ -713,7 +741,7 @@ class TestCloseAutoSplit:
         _use_broker(monkeypatch, _snapshot())
         with pytest.raises(HTTPException, match="可平量不足"):
             await manual_module.place_manual_order(
-                manual_module.ManualOrderIn(
+                _manual_order(
                     contract="rb2701", direction="SHORT", offset="CLOSE", quantity=1, limit_price=Decimal("3067")
                 ),
                 models.WebUser(id=1, username="admin", password_hash="x"),
@@ -729,7 +757,7 @@ class TestCloseAutoSplit:
             _snapshot(_broker_position(today="1", yesterday="2")),
         )
         result = await manual_module.place_manual_order(
-            manual_module.ManualOrderIn(
+            _manual_order(
                 contract="rb2701", direction="SHORT", offset="CLOSE", quantity=3, limit_price=Decimal("3067")
             ),
             models.WebUser(id=1, username="admin", password_hash="x"),
@@ -751,7 +779,7 @@ class TestCloseAutoSplit:
         )
         with pytest.raises(HTTPException, match="柜台可平 1 手") as exc_info:
             await manual_module.place_manual_order(
-                manual_module.ManualOrderIn(
+                _manual_order(
                     contract="rb2701", direction="SHORT", offset="CLOSE", quantity=2, limit_price=Decimal("3067")
                 ),
                 models.WebUser(id=1, username="admin", password_hash="x"),
@@ -775,7 +803,7 @@ class TestCloseAutoSplit:
         )
         with pytest.raises(HTTPException) as exc_info:
             await manual_module.place_manual_order(
-                manual_module.ManualOrderIn(
+                _manual_order(
                     contract="rb2701", direction="SHORT", offset="CLOSE", quantity=1, limit_price=Decimal("3067")
                 ),
                 models.WebUser(id=1, username="admin", password_hash="x"),
@@ -800,7 +828,7 @@ class TestCloseAutoSplit:
         )
         with pytest.raises(HTTPException) as exc_info:
             await manual_module.place_manual_order(
-                manual_module.ManualOrderIn(
+                _manual_order(
                     contract="rb2701", direction="SHORT", offset="CLOSE", quantity=1, limit_price=Decimal("3067")
                 ),
                 models.WebUser(id=1, username="admin", password_hash="x"),
@@ -826,7 +854,7 @@ class TestCloseAutoSplit:
         )
         with pytest.raises(HTTPException) as exc_info:
             await manual_module.place_manual_order(
-                manual_module.ManualOrderIn(
+                _manual_order(
                     contract="rb2701", direction="SHORT", offset="CLOSE", quantity=1, limit_price=Decimal("3067")
                 ),
                 models.WebUser(id=1, username="admin", password_hash="x"),
@@ -847,7 +875,7 @@ class TestCloseAutoSplit:
         )
         with pytest.raises(HTTPException, match="今仓可平 1 手"):
             await manual_module.place_manual_order(
-                manual_module.ManualOrderIn(
+                _manual_order(
                     contract="rb2701", direction="SHORT", offset="CLOSE_TODAY", quantity=2,
                     limit_price=Decimal("3067"),
                 ),
@@ -855,7 +883,7 @@ class TestCloseAutoSplit:
             )
         assert wired.published == []
         await manual_module.place_manual_order(
-            manual_module.ManualOrderIn(
+            _manual_order(
                 contract="rb2701", direction="SHORT", offset="CLOSE_TODAY", quantity=1,
                 limit_price=Decimal("3067"),
             ),
@@ -875,7 +903,7 @@ class TestCloseAutoSplit:
         )
         with pytest.raises(HTTPException, match="昨仓可平 2 手"):
             await manual_module.place_manual_order(
-                manual_module.ManualOrderIn(
+                _manual_order(
                     contract="rb2701", direction="SHORT", offset="CLOSE_YESTERDAY", quantity=3,
                     limit_price=Decimal("3067"),
                 ),
@@ -883,7 +911,7 @@ class TestCloseAutoSplit:
             )
         assert wired.published == []
         await manual_module.place_manual_order(
-            manual_module.ManualOrderIn(
+            _manual_order(
                 contract="rb2701", direction="SHORT", offset="CLOSE_YESTERDAY", quantity=2,
                 limit_price=Decimal("3067"),
             ),
@@ -910,19 +938,15 @@ class TestManualLockGuard:
         return bus
 
     async def test_opposite_open_rejected(
-        self, wired: FakeBus, db: Database, monkeypatch: pytest.MonkeyPatch
+        self, wired: FakeBus, db: Database
     ) -> None:
         from fastapi import HTTPException
 
         account_id, user = await _seed_account_position(db, direction="LONG", quantity="2")
-
-        async def active_id(_self, owner_id=None):  # noqa: ARG001
-            return account_id
-
-        monkeypatch.setattr(manual_module.AccountService, "get_active_id", active_id)
         with pytest.raises(HTTPException) as exc_info:
             await manual_module.place_manual_order(
-                manual_module.ManualOrderIn(
+                _manual_order(
+                    account_id=account_id,
                     contract="rb2701", direction="SHORT", offset="OPEN", quantity=1,
                     limit_price=Decimal("3000"),
                 ),
@@ -937,17 +961,13 @@ class TestManualLockGuard:
         self, wired: FakeBus, db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         account_id, user = await _seed_account_position(db, direction="LONG", quantity="2")
-
-        async def active_id(_self, owner_id=None):  # noqa: ARG001
-            return account_id
-
-        monkeypatch.setattr(manual_module.AccountService, "get_active_id", active_id)
         _use_broker(
             monkeypatch,
             _snapshot(_broker_position(direction="LONG", today="0", yesterday="2")),
         )
         result = await manual_module.place_manual_order(
-            manual_module.ManualOrderIn(
+            _manual_order(
+                account_id=account_id,
                 contract="rb2701", direction="SHORT", offset="CLOSE", quantity=1,
                 limit_price=Decimal("3000"),
             ),
@@ -958,16 +978,12 @@ class TestManualLockGuard:
         assert wired.published
 
     async def test_same_direction_open_allowed(
-        self, wired: FakeBus, db: Database, monkeypatch: pytest.MonkeyPatch
+        self, wired: FakeBus, db: Database
     ) -> None:
         account_id, user = await _seed_account_position(db, direction="LONG", quantity="2")
-
-        async def active_id(_self, owner_id=None):  # noqa: ARG001
-            return account_id
-
-        monkeypatch.setattr(manual_module.AccountService, "get_active_id", active_id)
         result = await manual_module.place_manual_order(
-            manual_module.ManualOrderIn(
+            _manual_order(
+                account_id=account_id,
                 contract="rb2701", direction="LONG", offset="OPEN", quantity=1,
                 limit_price=Decimal("3000"),
             ),

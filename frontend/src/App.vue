@@ -7,6 +7,7 @@ import { NButton, NConfigProvider, NMessageProvider, NSpace, NTag } from "naive-
 import AccountSwitcher from "./components/AccountSwitcher.vue";
 import { useAccountStore } from "./stores/account";
 import { useAuthStore } from "./stores/auth";
+import { useOwnerScopeStore } from "./stores/ownerScope";
 import { useThemeStore } from "./stores/theme";
 import { useTradeAccountsStore } from "./stores/tradeAccounts";
 import { useTradingStore } from "./stores/trading";
@@ -18,6 +19,7 @@ const theme = useThemeStore();
 const accountStore = useAccountStore();
 const tradingStore = useTradingStore();
 const tradeAccounts = useTradeAccountsStore();
+const ownerScope = useOwnerScopeStore();
 
 const isAuthPage = computed(() => route.name === "login" || route.name === "setup");
 
@@ -65,6 +67,7 @@ async function logout() {
   tradingStore.stopStream();
   tradingStore.reset();
   tradeAccounts.reset();
+  ownerScope.reset();
   await auth.logout();
   void router.push("/login");
 }
@@ -95,6 +98,16 @@ async function logout() {
             <h1 class="page-title">{{ pageTitle }}</h1>
             <n-space align="center" :size="12">
               <AccountSwitcher />
+              <n-button
+                v-if="ownerScope.viewingOther"
+                size="tiny"
+                type="warning"
+                tertiary
+                data-testid="owner-scope-readonly"
+                @click="ownerScope.select(null)"
+              >
+                只读查看 {{ ownerScope.ownerName ?? "他人账号" }} · 返回我的账号
+              </n-button>
               <n-tag :bordered="false" size="small" :type="theme.mode === 'dark' ? 'info' : 'default'" style="cursor: pointer" @click="theme.toggle">
                 {{ theme.mode === "dark" ? "暗色" : "亮色" }}
               </n-tag>

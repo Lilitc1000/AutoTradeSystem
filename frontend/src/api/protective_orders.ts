@@ -99,13 +99,33 @@ async function req<T>(
   return (await resp.json()) as T;
 }
 
+export interface ProtectiveListParams {
+  /** 单账号视图。 */
+  account_id?: number | null;
+  /** owner 聚合视图（仅 admin，只读）；与 account_id 互斥。 */
+  owner_id?: number | null;
+  /** admin 显式全量（与 account_id/owner_id 互斥）。 */
+  aggregate?: boolean;
+  status?: string;
+}
+
+export interface ProtectiveListResponse {
+  protective_orders: ProtectiveOrderView[];
+  account_id?: number | null;
+  owner_id?: number | null;
+  scope?: "self" | "owner" | "account" | "aggregate";
+  aggregate?: boolean;
+}
+
 export const protectiveOrdersApi = {
-  list: (params?: { account_id?: number; status?: string }) => {
+  list: (params?: ProtectiveListParams) => {
     const query = new URLSearchParams();
     if (params?.account_id != null) query.set("account_id", String(params.account_id));
+    else if (params?.owner_id != null) query.set("owner_id", String(params.owner_id));
+    if (params?.aggregate) query.set("aggregate", "true");
     if (params?.status) query.set("status", params.status);
     const suffix = query.toString() ? `?${query.toString()}` : "";
-    return req<{ protective_orders: ProtectiveOrderView[] }>("GET", suffix);
+    return req<ProtectiveListResponse>("GET", suffix);
   },
   create: (payload: ProtectiveCreatePayload) =>
     req<ProtectiveOrderView>("POST", "", payload),

@@ -11,6 +11,7 @@
 import { defineStore } from "pinia";
 import { ref, watch } from "vue";
 import { useTradeAccountsStore } from "./tradeAccounts";
+import { useOwnerScopeStore } from "./ownerScope";
 import { api } from "../api/client";
 import { ordersApi } from "../api/orders";
 import { subscribeStream, type StreamError } from "../api/stream";
@@ -40,14 +41,18 @@ export const useAccountStore = defineStore("account", () => {
   /** SSE 连接错误（可重试）；400/404 时 retryable=false，需用户手动重试。 */
   const streamError = ref<StreamError | null>(null);
   const status = ref<AccountDataStatus>("idle");
-  /** 当前数据所属账号；null = 尚未加载/已清空。 */
+  /** 当前数据所属账号；null = 尚未加载/已清空（或 owner 聚合视图）。 */
   const accountId = ref<number | null>(null);
+  /** 当前数据所属 owner；null = 本人账号视图。P2-01 只读他人视图用。 */
+  const viewOwnerId = ref<number | null>(null);
   let _reqSeq = 0;
   let _unsub: (() => void) | null = null;
   let _poll: ReturnType<typeof setInterval> | null = null;
   /** 成交/提交后的补刷新定时器（F-10）：柜台快照可能滞后，静默补拉 1–2 次。 */
   let _burstTimers = new Set<ReturnType<typeof setTimeout>>();
   let _streaming = false;
+  /** 当前数据作用域键（account:<id> / owner:<id>）；scope 变化必须清空旧数据。 */
+  let _dataKey: string | null = null;
   /** 当前 SSE 订阅所属账号；用于丢弃切换前的 in-flight 帧。 */
   let _streamAccountId: number | null = null;
 
@@ -72,6 +77,8 @@ export const useAccountStore = defineStore("account", () => {
     _reqSeq += 1;
     _clearBurstTimers();
     accountId.value = null;
+    viewOwnerId.value = null;
+    _dataKey = null;
     _clearData();
     loading.value = false;
     error.value = null;
@@ -116,11 +123,15 @@ export const useAccountStore = defineStore("account", () => {
       if (!silent) loading.value = false;
       return;
     }
+    const ownerScope = useOwnerScopeStore();
+    const viewingOther = ownerScope.viewingOther;
+    const scopeOwnerId = viewingOther ? ownerScope.ownerId : null;
     const activeId = tradeAccounts.activeId;
-    if (activeId === null) {
+    if (!viewingOther && activeId === null) {
       // W3-01：无激活账号不发交易类请求；W3-02：清空旧账号数据。
       _reqSeq += 1;
       accountId.value = null;
+      _dataKey = null;
       _clearData();
       if (!silent) loading.value = false;
       error.value = null;
@@ -128,8 +139,12 @@ export const useAccountStore = defineStore("account", () => {
       return;
     }
 
-    if (accountId.value !== activeId) _clearData();
-    accountId.value = activeId;
+    // 账号切换 / owner 作用域切换：先清空，再按新作用域请求（旧响应由 seq 丢弃）。
+    const dataKey = viewingOther ? `owner:${scopeOwnerId}` : `account:${activeId}`;
+    if (_dataKey !== dataKey) _clearData();
+    _dataKey = dataKey;
+    accountId.value = viewingOther ? null : activeId;
+    viewOwnerId.value = scopeOwnerId;
     const seq = ++_reqSeq;
     if (!silent) {
       loading.value = true;
@@ -138,7 +153,7 @@ export const useAccountStore = defineStore("account", () => {
     error.value = null;
     try {
       // 挂单失败隔离：不得让 orders?open 的失败把资金/持仓一起判成 error。
-      const openResult = ordersApi.open(activeId).then(
+      const openResult = ordersApi.open(viewingOther ? null : activeId, scopeOwnerId).then(
         (resp) => ({ ok: true as const, orders: resp.orders }),
         (e: unknown) => ({
           ok: false as const,
@@ -146,10 +161,10 @@ export const useAccountStore = defineStore("account", () => {
         }),
       );
       const [pos, sum, ord, trd, openRes] = await Promise.all([
-        api.positions(activeId),
-        api.accountSummary(activeId),
-        ordersApi.list(activeId),
-        api.trades(activeId),
+        api.positions(viewingOther ? null : activeId, scopeOwnerId),
+        api.accountSummary(viewingOther ? null : activeId, scopeOwnerId),
+        ordersApi.list(viewingOther ? null : activeId, scopeOwnerId),
+        api.trades(viewingOther ? null : activeId, scopeOwnerId),
         openResult,
       ]);
       if (seq !== _reqSeq) return; // 旧账号/旧请求响应：丢弃
@@ -188,8 +203,14 @@ export const useAccountStore = defineStore("account", () => {
   function _openStream(activeId: number | null) {
     _unsub?.();
     _unsub = null;
-    _streamAccountId = activeId;
     streamError.value = null;
+    // P2-01：查看他人 owner 时没有跨账号 SSE（且只读），仅靠轮询刷新。
+    // 必须先清空 _streamAccountId，否则切回本人时会被误判为“已订阅”。
+    if (useOwnerScopeStore().viewingOther) {
+      _streamAccountId = null;
+      return;
+    }
+    _streamAccountId = activeId;
     if (activeId === null) return;
     const fillChannel = `trade.fill.acct.${activeId}`;
     const statusChannel = `trade.order.status.acct.${activeId}`;
@@ -249,9 +270,18 @@ export const useAccountStore = defineStore("account", () => {
   // 数据清空由切换动作（AccountSwitcher / AccountsView）在调 activate 前完成，
   // 这里只换绑订阅，避免与切换后的 refresh 抢跑把新数据再清掉。
   watch(
-    () => useTradeAccountsStore().activeId,
-    (activeId) => {
-      if (!_streaming || _streamAccountId === activeId) return;
+    () => [useTradeAccountsStore().activeId, useOwnerScopeStore().ownerId] as const,
+    ([activeId, ownerId]) => {
+      if (!_streaming) return;
+      if (ownerId !== null) {
+        // 切到他人 owner：关闭本人账号 SSE 频道，只保留轮询兜底。
+        _unsub?.();
+        _unsub = null;
+        _streamAccountId = null;
+        streamError.value = null;
+        return;
+      }
+      if (_streamAccountId === activeId) return;
       _openStream(activeId);
     },
   );
@@ -275,6 +305,7 @@ export const useAccountStore = defineStore("account", () => {
     streamError,
     status,
     accountId,
+    viewOwnerId,
     refresh,
     refreshAfterClose,
     reset,

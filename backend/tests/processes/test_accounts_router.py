@@ -1,0 +1,225 @@
+"""交易账号列表与手动下单的归属范围 API 测试（P2-01 / P2-02）。
+
+覆盖：
+- 管理员默认只看自己账号（无自有账号时为空），显式 ``owner_id`` 才看他人；
+- 普通用户不能使用 ``owner_id``（403），越权账号统一 404；
+- 手动下单 ``account_id`` 必填（缺失 Pydantic 422）、非自有 404、
+  管理员指定不存在账号 404、自有账号可正常受理。
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from typing import Any
+
+import pytest
+from fastapi import HTTPException
+from pydantic import ValidationError as PydanticValidationError
+
+from futures_trading.trading.application import account_service as account_service_module
+from futures_trading.trading.infrastructure.persistence import models
+from futures_trading.trading.infrastructure.persistence.database import Database
+from futures_trading.trading.router import accounts as accounts_module
+from futures_trading.trading.router import manual_order as manual_module
+
+pytestmark = pytest.mark.asyncio
+
+
+def _admin(owner_id: int = 1) -> models.WebUser:
+    return models.WebUser(
+        id=owner_id, username=f"admin-{owner_id}", password_hash="x", role="admin"
+    )
+
+
+def _user(owner_id: int) -> models.WebUser:
+    return models.WebUser(
+        id=owner_id, username=f"user-{owner_id}", password_hash="x", role="user"
+    )
+
+
+def _account(account_id: int, owner_id: int) -> models.TradeAccount:
+    return models.TradeAccount(
+        id=account_id,
+        owner_id=owner_id,
+        name=f"acct-{account_id}",
+        broker_id="9999",
+        user_id=f"ctp-{account_id}",
+        encrypted_password="x",
+        app_id="",
+        encrypted_auth_code="",
+        md_front="tcp://md",
+        trade_front=f"tcp://td-{account_id}",
+    )
+
+
+async def _seed(db: Database, *, admin_accounts: tuple[int, ...] = (11,)) -> None:
+    """管理员 1 + 普通用户 2；默认给管理员 11、给普通用户 12。"""
+    async with db.session() as session:
+        session.add_all(
+            [
+                models.WebUser(
+                    id=1, username="admin-1", password_hash="x", role="admin"
+                ),
+                models.WebUser(id=2, username="user-2", password_hash="x", role="user"),
+            ]
+        )
+        await session.flush()
+        for account_id in admin_accounts:
+            session.add(_account(account_id, 1))
+        session.add(_account(12, 2))
+        await session.flush()
+
+
+@pytest.fixture
+async def accounts_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
+    """真 PG + 账号服务绑定 + 运行态快照降级（不触 Redis）。"""
+    monkeypatch.setattr(account_service_module, "database", db)
+    monkeypatch.setattr(manual_module, "database", db)
+
+    async def _no_snapshot() -> Any:
+        return None
+
+    monkeypatch.setattr(
+        accounts_module.AccountService, "_runtime_snapshot", staticmethod(_no_snapshot)
+    )
+    return db
+
+
+class TestAccountsListScope:
+    async def test_admin_defaults_to_own_accounts(
+        self, accounts_db: Database
+    ) -> None:
+        await _seed(accounts_db)
+        result = await accounts_module.list_accounts(_admin())
+        assert [row["id"] for row in result["accounts"]] == [11]
+        assert result["owner_id"] == 1
+        assert result["owner_name"] == "admin-1"
+        assert result["scope"] == "self"
+
+    async def test_admin_without_own_accounts_gets_empty_list(
+        self, accounts_db: Database
+    ) -> None:
+        """管理员没有自有账号时默认空集合，不放大成全部账号。"""
+        await _seed(accounts_db, admin_accounts=())
+        result = await accounts_module.list_accounts(_admin())
+        assert result["accounts"] == []
+        assert result["owner_id"] == 1
+        assert result["owner_name"] == "admin-1"
+        assert result["scope"] == "self"
+
+    async def test_admin_explicit_owner_filter_sees_other_owner(
+        self, accounts_db: Database
+    ) -> None:
+        await _seed(accounts_db)
+        result = await accounts_module.list_accounts(_admin(), owner_id=2)
+        assert [row["id"] for row in result["accounts"]] == [12]
+        assert result["accounts"][0]["owner_name"] == "user-2"
+        assert result["owner_id"] == 2
+        assert result["owner_name"] == "user-2"
+        assert result["scope"] == "owner"
+
+    async def test_admin_unknown_owner_is_404(self, accounts_db: Database) -> None:
+        await _seed(accounts_db)
+        with pytest.raises(HTTPException) as exc:
+            await accounts_module.list_accounts(_admin(), owner_id=999)
+        assert exc.value.status_code == 404
+
+    async def test_normal_user_defaults_to_own_accounts(
+        self, accounts_db: Database
+    ) -> None:
+        await _seed(accounts_db)
+        result = await accounts_module.list_accounts(_user(2))
+        assert [row["id"] for row in result["accounts"]] == [12]
+        assert result["owner_id"] == 2
+        assert result["owner_name"] == "user-2"
+        assert result["scope"] == "self"
+
+    async def test_normal_user_owner_filter_is_403(
+        self, accounts_db: Database
+    ) -> None:
+        await _seed(accounts_db)
+        with pytest.raises(HTTPException) as exc:
+            await accounts_module.list_accounts(_user(2), owner_id=1)
+        assert exc.value.status_code == 403
+
+
+class TestManualOrderAccountScope:
+    async def test_missing_account_id_is_422(self) -> None:
+        """P2-02：account_id 必填，缺失即 Pydantic 422（不再回落到激活账号）。"""
+        with pytest.raises(PydanticValidationError):
+            manual_module.ManualOrderIn(
+                contract="rb2701",
+                direction="LONG",
+                offset="OPEN",
+                quantity=1,
+                limit_price=Decimal("3000"),
+            )
+
+    async def test_normal_user_other_account_is_404(
+        self, accounts_db: Database
+    ) -> None:
+        await _seed(accounts_db)
+        with pytest.raises(HTTPException) as exc:
+            await manual_module.place_manual_order(
+                manual_module.ManualOrderIn(
+                    account_id=11,
+                    contract="rb2701",
+                    direction="LONG",
+                    offset="OPEN",
+                    quantity=1,
+                    limit_price=Decimal("3000"),
+                ),
+                _user(2),
+            )
+        assert exc.value.status_code == 404
+
+    async def test_admin_unknown_account_is_404(
+        self, accounts_db: Database
+    ) -> None:
+        await _seed(accounts_db)
+        with pytest.raises(HTTPException) as exc:
+            await manual_module.place_manual_order(
+                manual_module.ManualOrderIn(
+                    account_id=999,
+                    contract="rb2701",
+                    direction="LONG",
+                    offset="OPEN",
+                    quantity=1,
+                    limit_price=Decimal("3000"),
+                ),
+                _admin(),
+            )
+        assert exc.value.status_code == 404
+
+    async def test_normal_user_own_account_accepted(
+        self, accounts_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await _seed(accounts_db)
+        published: list[dict[str, Any]] = []
+
+        class _Bus:
+            async def publish_order_command(self, payload: dict[str, Any]) -> None:
+                published.append(payload)
+
+            async def close(self) -> None:
+                return None
+
+        async def _allow(**_kwargs: Any) -> None:
+            return None
+
+        monkeypatch.setattr(manual_module, "MessageBus", lambda *_a, **_k: _Bus())
+        monkeypatch.setattr(manual_module, "ensure_no_locked_position", _allow)
+        result = await manual_module.place_manual_order(
+            manual_module.ManualOrderIn(
+                account_id=12,
+                contract="rb2701",
+                direction="LONG",
+                offset="OPEN",
+                quantity=1,
+                limit_price=Decimal("3000"),
+            ),
+            _user(2),
+        )
+        assert result["accepted"] is True
+        assert published[0]["account_id"] == 12
+        assert published[0]["quantity"] == "1"

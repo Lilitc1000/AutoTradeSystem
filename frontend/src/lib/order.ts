@@ -79,7 +79,7 @@ export function buildOrderPayload(params: {
   quantity: number;
   stopLossPrice?: number | null;
   takeProfitPrice?: number | null;
-}): ManualOrderIn {
+}): Omit<ManualOrderIn, "account_id"> {
   const { contract, action, priceType, quote, manualPrice, quantity } = params;
   const isClose = action === "CLOSE_LONG" || action === "CLOSE_SHORT";
   const isBuy = isBuyAction(action);
@@ -90,7 +90,7 @@ export function buildOrderPayload(params: {
   else if (priceType === "LIMIT") limitPrice = manualPrice;
   else if (priceType === "LAST") limitPrice = _num(quote?.last);
   // MARKET → null（后端出口转换）
-  const payload: ManualOrderIn = {
+  const payload: Omit<ManualOrderIn, "account_id"> = {
     contract,
     direction,
     offset,

@@ -87,9 +87,12 @@ export interface AccountSummary {
   source?: "LOCAL" | "BROKER";
   broker_checked_at?: string | null;
   account_id?: number | null;
-  /** Wave 2-A：account_id 为空时后端返回全量视图（aggregate=true），前端不得依赖缺省。 */
+  /** P2-01：默认 self；owner_id 为显式 owner 视图。 */
+  owner_id?: number | null;
+  scope?: "self" | "owner" | "account" | "aggregate";
+  /** 只有显式 aggregate=true 才为真（admin 身份不再隐含全量）。 */
   aggregate?: boolean;
-  pnl_scope?: "account" | "aggregate";
+  pnl_scope?: "account" | "owned" | "aggregate";
   daily_pnl_available?: boolean;
   pnl_instances?: number;
   pnl_account_id?: number | null;
