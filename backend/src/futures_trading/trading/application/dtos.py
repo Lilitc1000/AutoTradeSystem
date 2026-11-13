@@ -16,9 +16,10 @@ class Tick:
     """一笔行情快照（CTP DepthMarketData / 回放源）。
 
     P1 行情中心扩展（全部可选，回放/回测源不填）：
-    - 当日 OHLC / 昨收 / 均价 / 成交额——分时图与行情头用；
+    - 当日 OHLC / 昨收 / 昨结算 / 均价 / 成交额——分时图与行情头用；
     - bids/asks 五档盘口（买一→买五 / 卖一→卖五，(价格, 挂单量)）——
       五档盘口组件用；CTP 缺失档位以哨兵值表示，映射层已过滤。
+    - ``pre_settlement`` 是 F80 涨跌幅的唯一基准（LIVE 只认 CTP 同源值）。
     策略链（BarAggregator / ExecutionService）只读 last_price / volume /
     open_interest / bid_price / ask_price，不受影响。
     """
@@ -30,6 +31,7 @@ class Tick:
     open_interest: Quantity = Quantity(ZERO)
     bid_price: Price | None = None
     ask_price: Price | None = None
+    pre_settlement: Price | None = None
     pre_close: Price | None = None
     open_price: Price | None = None
     high_price: Price | None = None

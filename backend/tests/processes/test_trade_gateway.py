@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import queue
 import time
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -35,6 +37,7 @@ from futures_trading.trading.application import account_service as account_servi
 from futures_trading.trading.application import broker_sync as broker_sync_module
 from futures_trading.trading.application import fill_writer as fill_writer_module
 from futures_trading.trading.application import lock_guard
+from futures_trading.trading.application import margin_risk as margin_risk_module
 from futures_trading.trading.application import order_projection as order_projection_module
 from futures_trading.trading.application import protective_order_service as po_service
 from futures_trading.trading.application import settlement as settlement_module
@@ -45,6 +48,12 @@ from futures_trading.trading.application.order_projection import RESERVATION_REA
 from futures_trading.trading.application.reconciliation import compare_orders
 from futures_trading.trading.domain.model.order import Direction, Offset, PriceType
 from futures_trading.trading.infrastructure.ctp import adapters as adapters_module
+from futures_trading.trading.infrastructure.market_data import (
+    QuoteQuality,
+    QuoteSnapshot,
+    QuoteSnapshotReader,
+    QuoteUnavailableReason,
+)
 from futures_trading.trading.infrastructure.messaging.bus_order_port import command_to_payload
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
@@ -521,7 +530,7 @@ async def test_idempotency_reservation_rejected_on_router_refusal(
     """F-82 严重级：Router 前置拒绝（未连接/对账失败/账号停用）同样置终态。"""
     monkeypatch.setattr(order_projection_module, "database", db)
 
-    async def no_prepare(_symbol: str) -> None:
+    async def no_prepare(_symbol: str, _account_id: int | None = None) -> None:
         return None
 
     router = _AccountRouter({}, no_prepare)
@@ -610,7 +619,7 @@ async def test_account_router_routes_by_account_id() -> None:
     sessions = {7: _RouterSession(7), 8: _RouterSession(8)}
     prepared: list[str] = []
 
-    async def prepare(symbol: str) -> None:
+    async def prepare(symbol: str, _account_id: int | None = None) -> None:
         prepared.append(symbol)
 
     router = _AccountRouter(sessions, prepare)
@@ -623,7 +632,7 @@ async def test_account_router_routes_by_account_id() -> None:
 
 async def test_account_router_rejects_missing_or_unreconciled() -> None:
     sessions = {7: _RouterSession(7, reconciled=False)}
-    router = _AccountRouter(sessions, lambda _s: asyncio.sleep(0))
+    router = _AccountRouter(sessions, lambda _s, _a=None: asyncio.sleep(0))
     with pytest.raises(RuntimeError, match="缺少 account_id"):
         await router.execute(_payload_to_command(PAYLOAD))
     # F-09=B：对账未通过只阻断新开仓（只减仓动作放行，见后续用例）。
@@ -636,7 +645,7 @@ async def test_account_router_rejects_missing_or_unreconciled() -> None:
 async def test_account_router_isolates_reconciled_state() -> None:
     """W2-09：A 对账失败只拒绝 A，B 仍可按自身状态报单。"""
     sessions = {7: _RouterSession(7, reconciled=False), 8: _RouterSession(8, reconciled=True)}
-    router = _AccountRouter(sessions, lambda _s: asyncio.sleep(0))
+    router = _AccountRouter(sessions, lambda _s, _a=None: asyncio.sleep(0))
     open_payload = {**PAYLOAD, "offset": "OPEN"}
     with pytest.raises(RuntimeError, match="交易账号 7 对账未通过"):
         await router.execute(_payload_to_command({**open_payload, "account_id": 7}))
@@ -648,7 +657,7 @@ async def test_account_router_isolates_reconciled_state() -> None:
 async def test_account_router_allows_reduce_only_when_unreconciled() -> None:
     """F-09=B：reconciled=False 但 resync 完成时，平仓类只减仓指令放行。"""
     session = _RouterSession(7, reconciled=False)
-    router = _AccountRouter({7: session}, lambda _s: asyncio.sleep(0))
+    router = _AccountRouter({7: session}, lambda _s, _a=None: asyncio.sleep(0))
     with pytest.raises(RuntimeError, match="对账未通过"):
         await router.execute(
             _payload_to_command({**PAYLOAD, "account_id": 7, "offset": "OPEN"})
@@ -667,7 +676,7 @@ async def test_account_router_allows_reduce_only_when_unreconciled() -> None:
 async def test_account_router_rejects_reduce_only_when_resync_incomplete() -> None:
     """F-09：只减仓不得绕过 resync 门控。"""
     session = _RouterSession(7, reconciled=False, resync_complete=False)
-    router = _AccountRouter({7: session}, lambda _s: asyncio.sleep(0))
+    router = _AccountRouter({7: session}, lambda _s, _a=None: asyncio.sleep(0))
     with pytest.raises(RuntimeError, match="重启同步未完成"):
         await router.execute(
             _payload_to_command({**PAYLOAD, "account_id": 7, "offset": "CLOSE"})
@@ -678,7 +687,7 @@ async def test_account_router_rejects_reduce_only_when_resync_incomplete() -> No
 async def test_account_router_rejects_draining_account() -> None:
     session = _RouterSession(7)
     session.active = False
-    router = _AccountRouter({7: session}, lambda _s: asyncio.sleep(0))
+    router = _AccountRouter({7: session}, lambda _s, _a=None: asyncio.sleep(0))
     with pytest.raises(RuntimeError, match="已停用"):
         await router.execute(_payload_to_command({**PAYLOAD, "account_id": 7}))
 
@@ -846,7 +855,7 @@ async def test_strategy_router_rejects_locked_open_and_allows_close(
     session = _RouterSession(account_id)
     router = _AccountRouter(
         {account_id: session},
-        lambda _s: asyncio.sleep(0),
+        lambda _s, _a=None: asyncio.sleep(0),
         lock_check=_ensure_not_locked,
     )
     open_short = _payload_to_command(
@@ -1410,7 +1419,7 @@ async def test_router_rejects_old_reconciled_after_session_restart() -> None:
     session = _RouterSession(7)
     session.gateway = type("_EpochGateway", (), {"session_epoch": 2})()
     session.epoch = 1
-    router = _AccountRouter({7: session}, lambda _s: asyncio.sleep(0))
+    router = _AccountRouter({7: session}, lambda _s, _a=None: asyncio.sleep(0))
     with pytest.raises(RuntimeError, match="会话已重建"):
         await router.execute(_payload_to_command({**PAYLOAD, "account_id": 7}))
     assert session.executed == []
@@ -1654,7 +1663,7 @@ async def test_protective_triggers_when_reconciled_false_and_is_idempotent(
     assert row.executed_order_id == "protective-po-w1-09"
 
     # 解耦只针对保护单：同一 session 的普通开仓仍被对账门控拒绝
-    router = _AccountRouter({account_id: session}, lambda _s: asyncio.sleep(0))
+    router = _AccountRouter({account_id: session}, lambda _s, _a=None: asyncio.sleep(0))
     with pytest.raises(RuntimeError, match="对账未通过"):
         await router.execute(
             _payload_to_command(
@@ -1849,8 +1858,165 @@ async def test_sync_sessions_runs_full_resync_on_first_connect(
     assert [trade.trade_id for trade in trades] == ["TR-1"]
 
 
-# ---- P1-2：启动窗口先订阅再连 CTP ----
+# ---- F80-D：CTP 服务窗口（trade_gateway）----
 
+
+class _WindowGateway:
+    """窗口门控测试用的交易会话替身（记录 start/stop）。"""
+
+    session_epoch = 0
+
+    def __init__(self) -> None:
+        self.started = False
+        self.stopped = False
+
+    async def start(self) -> None:
+        self.started = True
+
+    async def stop(self) -> None:
+        self.stopped = True
+
+
+def _window_config(profile: str = "SIMNOW_7X24") -> dict[str, Any]:
+    return {
+        "account_id": 318,
+        "owner_id": None,
+        "environment": "SIM",
+        "ctp_session_profile": profile,
+        "user_id": "window-user",
+        "broker_id": "9999",
+        "password": "x",
+        "app_id": "",
+        "auth_code": "",
+        "md_front": "tcp://a",
+        "trade_front": "tcp://a",
+    }
+
+
+def _patch_window_gateway(
+    monkeypatch: pytest.MonkeyPatch,
+    gateway: TradeGateway,
+) -> list[_WindowGateway]:
+    """替换 CTP 网关工厂并跳过首连 resync（窗口测试不建真实 PG 行）。"""
+    created: list[_WindowGateway] = []
+
+    def factory(*_args: Any, **_kwargs: Any) -> _WindowGateway:
+        item = _WindowGateway()
+        created.append(item)
+        return item
+
+    async def skip_resync(_session: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(adapters_module, "CtpTradeGateway", factory)
+    monkeypatch.setattr(gateway, "_resync_session", skip_resync)
+    return created
+
+
+async def test_sync_sessions_does_not_start_simnow_7x24_outside_service_window(
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    """F80-D：SIMNOW_7X24 窗口外不启动交易 worker，只打一条含下次窗口的 INFO。"""
+    gateway = TradeGateway([], dry_run=True)
+    async def active_configs() -> list[dict[str, Any]]:
+        return [_window_config()]
+
+    monkeypatch.setattr(gateway, "_active_configs", active_configs)
+    monkeypatch.setattr(
+        tg_module, "trade_connection_allowed", lambda *_a, **_k: False
+    )
+    created = _patch_window_gateway(monkeypatch, gateway)
+    sessions: dict[int, GatewaySession] = {}
+    try:
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # noqa: SLF001
+        # 5s 周期重复调用不得刷屏：同一关闭期只记录一次。
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()
+
+    assert sessions == {}
+    assert created == []
+    output = capfd.readouterr().out
+    assert output.count("不在 CTP 服务窗口") == 1
+    assert "SIMNOW_7X24" in output
+    assert "下次窗口开启" in output
+
+
+async def test_sync_sessions_stops_existing_session_outside_service_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """窗口外已有会话：主动停止交易 worker（不重连），避免持续 4097。"""
+    gateway = TradeGateway([], dry_run=True)
+    fake_gateway = _WindowGateway()
+    session = GatewaySession(
+        account_id=318,
+        owner_id=None,
+        user_id="window-user",
+        gateway=fake_gateway,
+        executor=None,
+    )
+    sessions = {318: session}
+
+    async def active_configs() -> list[dict[str, Any]]:
+        return [_window_config()]
+
+    monkeypatch.setattr(gateway, "_active_configs", active_configs)
+    monkeypatch.setattr(
+        tg_module, "trade_connection_allowed", lambda *_a, **_k: False
+    )
+    _patch_window_gateway(monkeypatch, gateway)
+    try:
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()
+
+    assert sessions == {}
+    assert fake_gateway.stopped is True
+
+
+async def test_sync_sessions_recovers_simnow_7x24_when_window_reopens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """窗口关闭 → 停止/不启动；窗口恢复后下一个 5s 周期自动重新建连。"""
+    gateway = TradeGateway([], dry_run=True)
+    state = {"allowed": False}
+
+    async def active_configs() -> list[dict[str, Any]]:
+        return [_window_config()]
+
+    monkeypatch.setattr(gateway, "_active_configs", active_configs)
+    monkeypatch.setattr(
+        tg_module,
+        "trade_connection_allowed",
+        lambda *_a, **_k: state["allowed"],
+    )
+    created = _patch_window_gateway(monkeypatch, gateway)
+    sessions: dict[int, GatewaySession] = {}
+    try:
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # noqa: SLF001
+        assert sessions == {}
+        assert created == []
+
+        state["allowed"] = True
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # noqa: SLF001
+        assert 318 in sessions
+        assert sessions[318].gateway.started is True
+
+        state["allowed"] = False
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # noqa: SLF001
+        assert 318 not in sessions
+        assert created[0].stopped is True
+
+        state["allowed"] = True
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # noqa: SLF001
+        assert 318 in sessions
+        assert len(created) == 2
+    finally:
+        gateway._quote_redis.close()
+
+
+# ---- P1-2：启动窗口先订阅再连 CTP ----
 
 class _LiveBus:
     """可动态投递的消息总线替身（模拟 Redis pub/sub，无回放）。"""
@@ -1895,7 +2061,7 @@ async def test_order_consumer_starts_before_ctp_connect(
     events: list[str] = []
     executor = FakeExecutor()
 
-    async def no_prepare(_symbol: str) -> None:
+    async def no_prepare(_symbol: str, _account_id: int | None = None) -> None:
         return None
 
     async def no_refresh(_session: Any) -> None:
@@ -2096,7 +2262,7 @@ async def test_failed_resync_blocks_periodic_reconcile_and_protective_stays_arme
     assert row.error is None
 
     # 普通新开仓仍被拒绝
-    router = _AccountRouter({account_id: session}, lambda _s: asyncio.sleep(0))
+    router = _AccountRouter({account_id: session}, lambda _s, _a=None: asyncio.sleep(0))
     with pytest.raises(RuntimeError, match="对账未通过"):
         await router.execute(
             _payload_to_command(
@@ -2141,7 +2307,7 @@ async def test_failed_resync_retries_until_success_and_router_allows(
             await asyncio.sleep(0.01)
         assert session.resync_complete is True
         assert session.reconciled is True
-        router = _AccountRouter(sessions, lambda _s: asyncio.sleep(0))
+        router = _AccountRouter(sessions, lambda _s, _a=None: asyncio.sleep(0))
         await router.execute(
             _payload_to_command({**PAYLOAD, "account_id": account_id})
         )
@@ -2697,7 +2863,7 @@ async def test_account_router_missing_resync_flag_fails_closed() -> None:
     """P2：resync_complete 字段缺失时按 False fail-closed，不得默认放行。"""
     session = _RouterSession(7)
     del session.resync_complete
-    router = _AccountRouter({7: session}, lambda _s: asyncio.sleep(0))
+    router = _AccountRouter({7: session}, lambda _s, _a=None: asyncio.sleep(0))
     with pytest.raises(RuntimeError, match="重启同步未完成"):
         await router.execute(_payload_to_command({**PAYLOAD, "account_id": 7}))
     assert session.executed == []
@@ -4840,3 +5006,422 @@ class TestOrderPermission:
 
         assert executor.calls == []
         assert "数据库不可用" in str(bus.published[0][1]["msg"])
+
+
+# ---------------------------------------------------------------- F80-B 行情选源
+class _QuoteRedis:
+    """trade_gateway 同步 Redis 替身：只实现 get，并记录读取 key。"""
+
+    def __init__(self, values: dict[str, Any] | None = None) -> None:
+        self.values = dict(values or {})
+        self.reads: list[str] = []
+
+    def get(self, key: str) -> str | None:
+        self.reads.append(key)
+        return self.values.get(key)
+
+
+def _quote_gateway(
+    values: dict[str, Any] | None, environments: dict[int, str]
+) -> TradeGateway:
+    gateway = TradeGateway([], dry_run=True)
+    gateway._account_environments = dict(environments)  # noqa: SLF001
+    gateway._quote_reader = QuoteSnapshotReader(  # noqa: SLF001
+        prefix="autotrade", sync_client=_QuoteRedis(values)
+    )
+    return gateway
+
+
+def _tq_quote(
+    *, contract: str = "SHFE.rb2701", last: str = "3000", ts: str | None = None
+) -> dict[str, Any]:
+    return {
+        "symbol": "rb",
+        "contract": contract,
+        "source": "tq",
+        "ts": ts or datetime.now().isoformat(),
+        "last": last,
+        "pre_settlement": "2900",
+        "volume": "10",
+        "open_interest": "20",
+        "bids": [["2999", "1"]],
+        "asks": [["3001", "1"]],
+    }
+
+
+def _ctp_quote(
+    *,
+    account_id: int = 331,
+    contract: str = "rb2701",
+    last: str = "4000",
+    ts: str | None = None,
+) -> dict[str, Any]:
+    return {
+        "symbol": "rb",
+        "contract": contract,
+        "account_id": account_id,
+        "source": "ctp",
+        "ts": ts or datetime.now().isoformat(),
+        "last": last,
+        "pre_settlement": "3900",
+        "volume": "10",
+        "open_interest": "20",
+        "bids": [["3999", "1"]],
+        "asks": [["4001", "1"]],
+    }
+
+
+def _tq_key() -> str:
+    return "autotrade:md:last:rb"
+
+
+def _ctp_key(account_id: int = 331) -> str:
+    return f"autotrade:md:ctp:last:{account_id}:rb2701"
+
+
+def test_live_tick_and_payload_never_fall_back_to_tq() -> None:
+    """F80-B2：LIVE 无 CTP 时执行 Tick/payload 均为 None，即使 TQ 快照有效。"""
+    gateway = _quote_gateway({_tq_key(): json.dumps(_tq_quote())}, {331: "LIVE"})
+
+    assert gateway._tick_from_snapshot("rb2701", 331) is None  # noqa: SLF001
+    assert gateway._quote_payload("rb", "rb2701", 331) is None  # noqa: SLF001
+
+
+def test_live_tick_uses_only_own_account_ctp_quote() -> None:
+    """F80-B1：LIVE 执行 Tick 来自本账号 CTP 快照。"""
+    gateway = _quote_gateway({_ctp_key(): json.dumps(_ctp_quote())}, {331: "LIVE"})
+
+    tick = gateway._tick_from_snapshot("rb2701", 331)  # noqa: SLF001
+    assert tick is not None
+    assert tick.last_price == Decimal("4000")
+    assert tick.symbol == "rb2701"
+    payload = gateway._quote_payload("rb", "rb2701", 331)  # noqa: SLF001
+    assert payload is not None
+    assert payload["source"] == "ctp"
+
+
+def test_sim_tick_reads_tq_snapshot() -> None:
+    """F80-B3：SIM 执行 Tick 读 TQ 品种快照。"""
+    gateway = _quote_gateway({_tq_key(): json.dumps(_tq_quote())}, {331: "SIM"})
+
+    tick = gateway._tick_from_snapshot("rb2701", 331)  # noqa: SLF001
+    assert tick is not None
+    assert tick.last_price == Decimal("3000")
+
+
+def test_ctp_quote_is_account_isolated() -> None:
+    """INV-80-2：A 账号快照不能被 B 账号读取，payload 账号不符也拒绝。"""
+    gateway = _quote_gateway(
+        {
+            _ctp_key(332): json.dumps(_ctp_quote(account_id=332)),
+            _ctp_key(331): json.dumps(_ctp_quote(account_id=332)),
+        },
+        {331: "LIVE", 332: "LIVE"},
+    )
+
+    assert gateway._tick_from_snapshot("rb2701", 331) is None  # noqa: SLF001
+    tick = gateway._tick_from_snapshot("rb2701", 332)  # noqa: SLF001
+    assert tick is not None
+    assert tick.last_price == Decimal("4000")
+
+
+def test_protective_tick_never_falls_back_to_tq_in_live() -> None:
+    """F80-B8 前置：LIVE 保护单无 CTP 时不读 TQ，返回 None 等待延后。"""
+    gateway = _quote_gateway({_tq_key(): json.dumps(_tq_quote())}, {331: "LIVE"})
+    row = SimpleNamespace(
+        contract="rb2701",
+        account_id=331,
+        protective_id="po-f80b",
+        instance_id=None,
+    )
+
+    assert gateway._protective_tick(row) is None  # noqa: SLF001
+
+
+async def test_order_margin_check_binds_quote_to_command_account(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F80-B9 前置：R-10 的行情读取必须带委托账号，且沿用 reader 不回退 TQ。"""
+
+    class _SessionCtx:
+        async def __aenter__(self) -> object:
+            return object()
+
+        async def __aexit__(self, *_exc: object) -> bool:
+            return False
+
+    class _Database:
+        def session(self) -> _SessionCtx:
+            return _SessionCtx()
+
+    calls: list[int | None] = []
+
+    async def _fake_evaluate(
+        _command: OrderCommand,
+        _session: object,
+        *,
+        quote_payload: Any,
+        main_contract: Any,
+    ) -> None:
+        del main_contract
+        quote_payload("rb", "rb2701")
+        return None
+
+    monkeypatch.setattr(tg_module, "database", _Database())
+    monkeypatch.setattr(tg_module, "evaluate_open_margin", _fake_evaluate)
+
+    def _quote(
+        _symbol: str, _contract: str, account_id: int | None = None
+    ) -> dict[str, Any]:
+        calls.append(account_id)
+        return _ctp_quote()
+
+    command = _payload_to_command({**PAYLOAD, "offset": "OPEN", "account_id": 331})
+    denial = await tg_module._order_margin_check(
+        command,
+        quote_payload=_quote,
+        main_contract=lambda _symbol: "rb2701",
+    )
+
+    assert denial is None
+    assert calls == [331]
+
+
+def test_r10_quote_missing_raises_for_live_without_ctp() -> None:
+    """F80-B9：LIVE 无 CTP 时 R-10 拿到 None 必须拒绝，而不是按 TQ 价放行。"""
+    gateway = _quote_gateway({_tq_key(): json.dumps(_tq_quote())}, {331: "LIVE"})
+
+    with pytest.raises(margin_risk_module.RiskDataUnavailable, match="行情快照缺失"):
+        margin_risk_module._quote_last(  # noqa: SLF001
+            gateway._quote_payload("rb", "rb2701", 331),  # noqa: SLF001
+            symbol="rb",
+            contract="rb2701",
+            main_contract=lambda _symbol: "rb2701",
+            now=datetime.now(),
+        )
+
+
+# ---------------------------------------------------------------- F80 执行行情门
+def _quote_snapshot(
+    *,
+    quality: QuoteQuality,
+    reason: QuoteUnavailableReason | None = None,
+    environment: str = "LIVE",
+) -> QuoteSnapshot:
+    available = quality not in (QuoteQuality.UNAVAILABLE,)
+    return QuoteSnapshot(
+        account_id=331,
+        environment=environment,
+        symbol="rb",
+        contract="rb2701",
+        ts=datetime.now() if available else None,
+        last=Decimal("4000") if available else None,
+        pre_settlement=Decimal("3900") if available else None,
+        source="ctp" if environment == "LIVE" else "tq",
+        quality=quality,
+        reason=reason,
+    )
+
+
+class TestExecutionQuoteGate:
+    """F80 §10.1：所有 OPEN（含手工单）必须先拿本账号执行源快照。"""
+
+    async def test_live_open_with_executable_quote_passes(self) -> None:
+        command = _payload_to_command(
+            {**PAYLOAD, "offset": "OPEN", "account_id": 331}
+        )
+        calls: list[tuple[str, str | None, int | None]] = []
+
+        def _read(symbol: str, contract: str | None, account_id: int | None) -> QuoteSnapshot:
+            calls.append((symbol, contract, account_id))
+            return _quote_snapshot(quality=QuoteQuality.EXECUTABLE)
+
+        denial = await tg_module._order_quote_check(  # noqa: SLF001
+            command,
+            read_quote=_read,
+            environment_for=lambda _account_id: "LIVE",
+        )
+
+        assert denial is None
+        assert calls == [("rb", "rb2701", 331)]
+
+    async def test_live_open_without_ctp_quote_is_rejected(self) -> None:
+        """F80-B2：LIVE 无 CTP → QUOTE_UNAVAILABLE，附 reason/account/capability。"""
+        command = _payload_to_command(
+            {**PAYLOAD, "offset": "OPEN", "account_id": 331}
+        )
+        denial = await tg_module._order_quote_check(  # noqa: SLF001
+            command,
+            read_quote=lambda *_args: _quote_snapshot(
+                quality=QuoteQuality.UNAVAILABLE,
+                reason=QuoteUnavailableReason.CTP_NO_TICK,
+            ),
+            environment_for=lambda _account_id: "LIVE",
+        )
+
+        assert denial is not None
+        assert denial.reason_code == "QUOTE_UNAVAILABLE"
+        assert denial.detail["reason"] == "CTP_NO_TICK"
+        assert denial.detail["environment"] == "LIVE"
+        assert denial.detail["account_id"] == 331
+        assert denial.detail["expected_quality"] == "executable"
+
+    async def test_manual_open_order_is_gated_too(self) -> None:
+        """手工单不经过 R-10，但同样不得绕过 LIVE 执行行情门。"""
+        command = _payload_to_command(
+            {
+                **PAYLOAD,
+                "instance_id": "manual",
+                "offset": "OPEN",
+                "account_id": 331,
+            }
+        )
+        calls: list[str] = []
+
+        def _read(symbol: str, *_args: object) -> QuoteSnapshot:
+            calls.append(symbol)
+            return _quote_snapshot(
+                quality=QuoteQuality.UNAVAILABLE,
+                reason=QuoteUnavailableReason.CTP_SESSION_UNAVAILABLE,
+            )
+
+        denial = await tg_module._order_quote_check(  # noqa: SLF001
+            command,
+            read_quote=_read,
+            environment_for=lambda _account_id: "LIVE",
+        )
+
+        assert calls == ["rb"]
+        assert denial is not None
+        assert denial.detail["reason"] == "CTP_SESSION_UNAVAILABLE"
+
+    async def test_close_order_does_not_require_quote(self) -> None:
+        """平仓/撤单不依赖行情，行情门不得阻断降风险动作。"""
+        command = _payload_to_command({**PAYLOAD, "offset": "CLOSE_TODAY"})
+        calls: list[str] = []
+
+        def _read(symbol: str, *_args: object) -> QuoteSnapshot:
+            calls.append(symbol)
+            return _quote_snapshot(quality=QuoteQuality.UNAVAILABLE)
+
+        denial = await tg_module._order_quote_check(  # noqa: SLF001
+            command,
+            read_quote=_read,
+            environment_for=lambda _account_id: "LIVE",
+        )
+
+        assert denial is None
+        assert calls == []
+
+    async def test_sim_requires_sim_executable_and_ensures_symbol(self) -> None:
+        """SIM 只认 sim_executable；执行前先按需订阅并等待 TQ。"""
+        command = _payload_to_command(
+            {**PAYLOAD, "offset": "OPEN", "account_id": 331}
+        )
+        ensured: list[tuple[str, int | None]] = []
+
+        async def _ensure(symbol: str, account_id: int | None) -> None:
+            ensured.append((symbol, account_id))
+
+        denial = await tg_module._order_quote_check(  # noqa: SLF001
+            command,
+            read_quote=lambda *_args: _quote_snapshot(
+                quality=QuoteQuality.SIM_EXECUTABLE, environment="SIM"
+            ),
+            environment_for=lambda _account_id: "SIM",
+            ensure_symbol=_ensure,
+        )
+
+        assert denial is None
+        assert ensured == [("rb", 331)]
+
+        wrong = await tg_module._order_quote_check(  # noqa: SLF001
+            command,
+            read_quote=lambda *_args: _quote_snapshot(
+                quality=QuoteQuality.EXECUTABLE, environment="SIM"
+            ),
+            environment_for=lambda _account_id: "SIM",
+        )
+        assert wrong is not None
+        assert wrong.detail["expected_quality"] == "sim_executable"
+
+    async def test_quote_read_exception_is_fail_closed(self) -> None:
+        command = _payload_to_command(
+            {**PAYLOAD, "offset": "OPEN", "account_id": 331}
+        )
+
+        def _read(*_args: object) -> QuoteSnapshot:
+            raise RuntimeError("redis down")
+
+        denial = await tg_module._order_quote_check(  # noqa: SLF001
+            command,
+            read_quote=_read,
+            environment_for=lambda _account_id: "LIVE",
+        )
+
+        assert denial is not None
+        assert denial.detail["reason"] == "REDIS_UNAVAILABLE"
+
+
+class TestExecutionQuoteGateConsume:
+    """出口消费链路：行情门拒绝不下柜台，写 risk_events/audit 并回 ERROR。"""
+
+    async def test_live_open_quote_unavailable_writes_risk_event(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(tg_module, "database", db)
+        payload = {
+            **PAYLOAD,
+            "instance_id": "manual",
+            "offset": "OPEN",
+            "account_id": 331,
+        }
+
+        async def _quote_check(_command: OrderCommand) -> Any:
+            return tg_module.ExecutionQuoteDenial(
+                "QUOTE_UNAVAILABLE",
+                "执行行情不可用（CTP_NO_TICK）",
+                {
+                    "reason": "CTP_NO_TICK",
+                    "environment": "LIVE",
+                    "account_id": 331,
+                    "contract": "rb2701",
+                    "symbol": "rb",
+                    "capability": None,
+                },
+            )
+
+        executor = FakeExecutor()
+        bus = FakeBus([("trade.order", payload)])
+        logger = __import__("logging").getLogger("test")
+
+        await _consume_orders(executor, bus, logger, quote_check=_quote_check)
+
+        assert executor.calls == []
+        channel, published = bus.published[0]
+        assert channel == "trade.order.status"
+        assert published["status"] == "ERROR"
+        assert published["error_code"] == "QUOTE_UNAVAILABLE"
+        assert published["risk_rule"] == "QUOTE_UNAVAILABLE"
+        assert published["account_id"] == 331
+
+        async with db.session() as session:
+            risks = (
+                await session.execute(
+                    select(models.RiskEvent).where(
+                        models.RiskEvent.rule == "QUOTE_UNAVAILABLE"
+                    )
+                )
+            ).scalars().all()
+            audits = (
+                await session.execute(
+                    select(models.AuditLog).where(
+                        models.AuditLog.action == "trade.order.quote_rejected"
+                    )
+                )
+            ).scalars().all()
+        assert len(risks) == 1
+        assert risks[0].severity == "P1"
+        assert risks[0].detail["reason"] == "CTP_NO_TICK"
+        assert risks[0].detail["account_id"] == 331
+        assert len(audits) == 1

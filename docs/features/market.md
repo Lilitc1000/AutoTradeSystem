@@ -1,5 +1,5 @@
 # 行情中心（/market）功能基线
-状态：2026-11-12 按当前代码事实更新；S-02 已 DONE（W12-A `6d66773`）；U-10 搜索计数已修；F-19/F-38 仍 OPEN/DEFERRED
+状态：2026-11-13 按当前代码事实更新；S-02 已 DONE（W12-A `6d66773`）；U-10 搜索计数已修；**F-80-C2 行情来源/质量展示工作区完成（未 commit）**；F-18 列表实时化工作区已修、**待 13:30 运行态复验**；F-19/F-38 仍 OPEN/DEFERRED
 
 ## 功能描述
 
@@ -8,9 +8,10 @@
 **数据来源**
 
 - 品种列表：`GET /api/market/instruments`（`MarketView.vue:41` → `stores/market.ts:28`）。后端按注册表 `known_symbols()`（内置 + 目录并集，排序后返回）遍历，读日线 Parquet；每条返回 `symbol`/`name`/`exchange`/`multiplier`/`tick_size`/`margin_rate`/`last_close`/`prev_close`/`change_pct`/`closes`/`today_closes`/`today_ts`/`day_start`/`has_night`/`has_minute`。
-- 价格与涨跌幅：`last_close` 是日线最后一根收盘；`change_pct` 以昨结算价为基准，缺失时回落昨收盘（`backend/.../router/market.py:119-127`）。两者均来自落盘日线，不是 Redis 实时快照。
-- 迷你走势：优先 `today_closes` + `today_ts` + `day_start`（当日 5m 分时，按交易日归属、含夜盘），否则回退 `closes`（最近 30 根日线）；渲染组件 `Sparkline.vue`。`up` 由 `change_pct` 决定（红涨绿跌、平盘灰）。
-- 报价轮询：`GET /api/market/quotes?symbols=`（批量读 Redis `md:last:{symbol}` 快照，最多 100 个品种，`market.py:215-236`）；`MarketView.vue:40-50` 每 5s 调用一次并写入 `market.quotes`。当前卡片模板只渲染 `instruments` 的 `last_close`/`change_pct`（`MarketView.vue:79-81`），没有读取 `market.quotes`。
+- 价格与涨跌幅：卡片价格/涨跌幅**只取实时快照**（`market.quotes`，由 `GET /api/market/quotes` 批量读取并每 5s 轮询），无快照显示 `--`；涨跌幅只按快照同源 `pre_settlement` 计算，缺失显示 `--`，**不再回退日线 `last_close`/`prev_close`**（F-80-C2/F-18）。顶部计数仍来自 `instruments`。
+- 迷你走势：优先 `today_closes` + `today_ts` + `day_start`（当日 5m 分时，按交易日归属、含夜盘），否则回退 `closes`（最近 30 根日线）；渲染组件 `Sparkline.vue`。`up` 由涨跌幅决定（红涨绿跌、平盘灰）。
+- 报价轮询：`GET /api/market/quotes?symbols=`（经 `QuoteSnapshotReader` 按账号环境选源，最多 100 个品种）；`MarketView.vue` 每 5s 调用一次并写入 `market.quotes`。SIM/无账号展示走 TQ，LIVE 只走当前账号 CTP；LIVE 无 CTP 时该品种不进入 `quotes`，卡片显示 `--` + 「行情不可用」徽标，不混排 TQ 价格。
+- 行情来源徽标：卡片按快照 `source/quality/environment` 显示「CTP 实盘 / CTP 仿真 / TQ 仿真 / TQ 研究 / 行情不可用 / 已过期」（`QuoteSourceBadge.vue`）；不可用/研究/过期不冒充实时价。
 - 实时流：本页不订阅 `/api/stream`（列表页无 SSE），SSE 只在详情页/总览使用。
 - 板块：`lib/product_categories.ts` 的静态映射，9 个板块固定顺序，未收录品种归「其他」；组内顺序沿用接口返回的代码排序，没有二次排序。
 - 页面联动：点击卡片 `router.push('/market/<symbol>')`（`MarketView.vue:34-36`、`73`）；`has_night` 会写入 `lib/trading_sessions` 的夜盘表，供迷你走势与详情分时共用（`stores/market.ts:35-38`）；`/dashboard` 持仓行也可进入同一详情页。
@@ -25,10 +26,10 @@
 
 | # | 操作 | 预期 | 用户判定 |
 |---|---|---|---|
-| 1 | 登录后打开 `/market`。 | 顶部搜索框 + 文案「共 N 个品种 · 走势预览为当日分时」（有搜索词时「匹配 M / 共 N 个品种」）；下方按板块分组的卡片网格；每卡显示名称、交易所 tag、代码、最新价、带符号涨跌幅、迷你走势（`GET /api/market/instruments`）。 | ✅ PASS（PR-08 截图/S-02：卡片与分组正常；U-10 计数联动） |
+| 1 | 登录后打开 `/market`。 | 顶部搜索框 + 文案「共 N 个品种 · 走势预览为当日分时；价格/涨幅仅取实时快照，无行情显示 --」（有搜索词时「匹配 M / 共 N 个品种」）；下方按板块分组的卡片网格；每卡显示名称、交易所 tag、代码、最新价、带符号涨跌幅、来源徽标、迷你走势（`GET /api/market/instruments` + 5s `GET /api/market/quotes`）。 | ✅ PASS（PR-08 截图/S-02：卡片与分组正常；U-10 计数联动；F-80-C2 徽标已接） |
 | 2 | 首次进入时观察加载过程。 | 整页 `n-spin` 遮罩，卡片区暂不渲染；没有骨架屏或分板块占位；加载完成后 spinner 消失（`MarketView.vue:66`）。 | ⬜ 待场景确认（首屏 spinner 未实测） |
 | 3 | 模拟品种列表接口失败（停 API、断网或让接口 500）。 | 页面没有错误文案或重试按钮；spinner 结束后显示「未找到匹配品种」（即使没有输入搜索词），看起来像搜索无结果（当前行为，见已知限制）。刷新浏览器可重试。 | ❌ FAIL（F-19：加载失败与搜索无命中共用文案、无重试） |
-| 4 | 查看没有日线数据的品种卡片。 | 最新价与涨跌幅显示「--」，迷你走势位置显示「--」；卡片仍保留名称/交易所/代码（`fmt`/`fmtPct` 对 null 返回 `--`）。 | ⬜ 待场景确认（无日线卡片 `--` 未实测） |
+| 4 | 查看没有实时行情/快照的品种卡片。 | 最新价与涨跌幅显示「--」，显示「行情不可用」徽标；迷你走势位置显示「--」或日线走势；卡片仍保留名称/交易所/代码（`quoteDisplayLast`/`quoteChangePct` 对无有效快照返回 null）。 | ⬜ 待场景确认（F-18 运行态待 13:30；无行情卡片 `--` 未实测） |
 | 5 | 在搜索框输入 `rb`。 | 列表按代码过滤且不区分大小写；只保留代码包含 `rb` 的品种；分组与组计数同步减少；清空输入恢复全部品种（`MarketView.vue:15-21`）。 | ⬜ 待场景确认（代码搜索未实测） |
 | 6 | 在搜索框输入 `螺纹钢`，再输入带前后空格的代码。 | 名称包含关键词的品种被保留（名称匹配区分大小写，中文名不受影响）；代码匹配前会 `trim`；清空后恢复。 | ⬜ 待场景确认（名称/空格搜索未实测） |
 | 7 | 输入一个不存在的关键词（如 `zzzz`）。 | 卡片区清空，显示居中提示「未找到匹配品种」；顶部计数随搜索联动，显示「匹配 0 / 共 N 个品种」。 | ✅ PASS（U-10 已修：计数随搜索联动） |
@@ -37,8 +38,8 @@
 | 10 | 查看有当日分时的品种迷你走势。 | 走势优先使用 `today_closes` 并按交易分钟定位；交易日只走了一部分时曲线只占左侧一段；夜盘数据归属下一交易日、不被自然日零点截断；颜色与涨跌幅同源（涨红、跌绿、平灰）。 | ⬜ 待场景确认（当日分时迷你走势未实测） |
 | 11 | 查看没有当日分时、只有日线历史的品种迷你走势。 | 回退到 `closes` 最近 30 根日线，点在 x 轴均匀分布（不按交易分钟）；颜色仍由 `change_pct` 决定（`Sparkline.vue:28-41`）。 | ⬜ 待场景确认（日线回退走势未实测） |
 | 12 | 点击任一品种卡片。 | 跳转到 `/market/<symbol>` 详情页，详情页显示该品种；不打开新标签页；列表页状态（搜索词）在返回时由浏览器历史保留（组件重新挂载时搜索词重置）。 | ⬜ 待场景确认（卡片跳转未实测） |
-| 13 | 停留在列表页等待约 5 秒。 | 前端每 5s 请求 `/api/market/quotes`；卡片上的价格与涨跌幅**不变化**（模板未消费 `market.quotes`），也没有「更新中」提示；只有重新加载页面才会重新请求 `instruments`（当前行为，见已知限制）。 | ✅（D-06，待确认） |
-| 14 | 模拟 Redis 不可用、行情网关停止或 quotes 接口失败。 | 5s 轮询静默失败（`stores/market.ts:50-52` 的 catch 为空），页面无错误提示、无重试按钮；卡片继续显示上一次 `instruments` 数据；恢复后轮询自动继续，但卡片仍不显示实时快照。 | ✅（D-06，待确认） |
+| 13 | 停留在列表页等待约 5 秒。 | 前端每 5s 请求 `/api/market/quotes`；**有实时快照的卡片价格与涨跌幅随快照更新**，来源徽标同步；没有快照的卡片保持 `--`，没有「更新中」提示。 | 🟡 工作区已修（F-18/F-80-C2），待 13:30 运行态复验 |
+| 14 | 模拟 Redis 不可用、行情网关停止或 quotes 接口失败。 | 5s 轮询静默失败（catch 为空），页面无错误提示、无重试按钮；卡片显示上一次快照或 `--`，不回落日线价格冒充实时；恢复后轮询自动继续。 | 🟡 工作区已修，待 13:30 运行态复验 |
 | 15 | 未登录直接访问 `/market`，或会话过期后刷新。 | 未登录被路由守卫重定向到 `/login`；会话过期时接口返回 401，当前页面不显示错误、列表进入空态「未找到匹配品种」（当前行为，见已知限制）。 | ❌ FAIL（F-38：会话过期无跳转，列表进空态） |
 | 16 | 分别用普通用户与管理员登录查看。 | 两者看到相同品种列表与相同数据；没有 owner/账号过滤；顶栏账号切换不影响本页（本页不发交易类请求）。 | ✅ PASS（代码走查：行情列表不按 owner 隔离） |
 | 17 | 在本页寻找刷新、排序、订阅入口或写操作。 | 当前没有手动刷新按钮、没有排序控件、没有「订阅/取消订阅」入口，也没有任何写操作；页面只保留搜索与点击进入详情（当前行为）。 | ✅ PASS（记录现状：无刷新/排序/订阅/写操作） |
@@ -46,7 +47,8 @@
 
 ## 已知限制/例外
 
-- **卡片价格不随实时快照更新**：5s 轮询把 `GET /api/market/quotes` 的结果写入 `market.quotes`，但卡片模板只读 `instruments` 的 `last_close`/`change_pct`；盘中卡片显示的是日线最近收盘，不是实时价（`MarketView.vue:79-81`、`stores/market.ts:45-53`）。走查时不要按「实时行情列表」预期判 ✅。
+- **列表价格只认实时快照（F-18 已修，待运行态复验）**：5s 轮询把 `GET /api/market/quotes` 的结果写入 `market.quotes`，卡片用 `quoteDisplayLast`/`quoteChangePct` 渲染；无快照即 `--`，不再回退 `instruments.last_close`/`change_pct`。涨跌幅只认同源 `pre_settlement`，缺失 `--`。代码/单测在工作区完成（未 commit）；**运行态复验待 13:30**（依赖 `tq_stream` 新进程写入 `source`/`depth_levels`；旧进程会令 reader 判 `INVALID_PAYLOAD`）。
+- **行情来源不混排**：LIVE 只展示本账号 CTP 快照；SIM/无账号展示 TQ。TQ `research_only` 可展示但徽标必须标注「TQ 研究」，不可执行；`unavailable`/`stale` 不显示为实时价。F-80-C2 的 mock E2E（`market-source.spec.ts`，6 项）与截图 `backend/data/acceptance/20261112/f80-c2-ui/` 已覆盖不可用、SIM TQ、基准缺失、1 档不补、过期、列表无行情。
 - **加载失败无错误提示/无重试**：`stores/market.ts` 把错误写入 `error`，但 `MarketView.vue` 没有渲染该字段；接口失败与搜索无命中共用「未找到匹配品种」，用户无法区分（`MarketView.vue:66`、`99-101`）。
 - **轮询失败静默**：quotes 批量请求失败直接吞掉，只有下一次轮询自动重试；没有新鲜度标识或「刷新失败」提示（`stores/market.ts:50-52`）。
 - **无排序/分页/手动刷新**：分组顺序与组内顺序固定；所有品种一次性渲染，没有分页或虚拟滚动；刷新只能重载页面。

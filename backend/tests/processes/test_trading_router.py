@@ -189,6 +189,84 @@ class TestAccountSummaryBalance:
         assert result["equity"] != result["available"]
         assert result["source"] == "BROKER"
         assert result["risk_ratio"] == "0.1"
+        # F-97：五项均有柜台字段时逐字段标 BROKER。
+        assert result["field_sources"] == {
+            "equity": "BROKER",
+            "realized": "BROKER",
+            "unrealized": "BROKER",
+            "margin_used": "BROKER",
+            "available": "BROKER",
+        }
+        assert result["estimated_fields"] == []
+
+    async def test_missing_broker_fields_fall_back_explicitly(
+        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """F-97：柜台缺 CloseProfit/PositionProfit/CurrMargin 时不得静默写 0。"""
+        async with trading_db.session() as session:
+            session.add(
+                models.TradeAccount(
+                    id=318,
+                    name="summary-acct",
+                    broker_id="9999",
+                    user_id="summary-user",
+                    encrypted_password="x",
+                    md_front="tcp://md",
+                    trade_front="tcp://td",
+                )
+            )
+            await session.flush()
+            session.add(
+                models.DailyPnl(
+                    account_id=318,
+                    instance_id="i1",
+                    date=datetime(2026, 10, 21, tzinfo=UTC),
+                    realized=Decimal("1200"),
+                    unrealized=Decimal("-300"),
+                    equity=Decimal("101900"),
+                )
+            )
+        monkeypatch.setattr(trading_module, "database", trading_db)
+
+        async def _broker_account(_account_id: int):
+            # 仅 Balance/Available 可用，其余字段缺失。
+            return (
+                {"Balance": "100000.00", "Available": "80000.00"},
+                "2026-11-04T10:00:00+08:00",
+            )
+
+        monkeypatch.setattr(trading_module, "_broker_account_snapshot", _broker_account)
+        result = await trading_module.account_summary(_admin(), account_id=318)
+        assert result["equity"] == "100000"
+        assert result["realized"] == "1200"  # 日切回退，不是 0
+        assert result["unrealized"] == "-300"
+        assert result["field_sources"]["realized"] == "DAILY_PNL"
+        assert result["field_sources"]["unrealized"] == "DAILY_PNL"
+        assert result["field_sources"]["available"] == "BROKER"
+        assert "margin_used" in result["estimated_fields"]
+
+    async def test_missing_available_is_derived_not_zero(
+        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """F-97：Available 缺失时用 Balance-CurrMargin 派生并标 DERIVED。"""
+        monkeypatch.setattr(trading_module, "database", trading_db)
+
+        async def _broker_account(_account_id: int):
+            return (
+                {
+                    "Balance": "100000.00",
+                    "CurrMargin": "10000.00",
+                    "CloseProfit": "1200.00",
+                    "PositionProfit": "-300.00",
+                },
+                "2026-11-04T10:00:00+08:00",
+            )
+
+        monkeypatch.setattr(trading_module, "_broker_account_snapshot", _broker_account)
+        result = await trading_module.account_summary(_admin(), account_id=318)
+        assert result["available"] == "90000"
+        assert result["field_sources"]["available"] == "DERIVED"
+        assert result["estimated_fields"] == []
 
 
 class TestStreamRouter:
@@ -1017,6 +1095,15 @@ class TestBrokerSnapshotCorruption:
 class TestPositionFloatPnl:
     """F10 §7.5：浮盈浮亏后端权威（柜台 PositionProfit 优先，缺失 DERIVED/null）。"""
 
+    @pytest.fixture(autouse=True)
+    def _quote_environment(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """F80-B：展示选源按 SIM 读 TQ，避免测试访问真实 DB 导致跨事件循环连接。"""
+
+        async def _sim(_account_id: int | None) -> str:
+            return "SIM"
+
+        monkeypatch.setattr(trading_module, "_account_environment", _sim)
+
     @staticmethod
     def _install_redis(
         monkeypatch: pytest.MonkeyPatch, *, payload: str, quote: str | None = None
@@ -1059,6 +1146,7 @@ class TestPositionFloatPnl:
             {
                 "symbol": "rb",
                 "contract": contract,
+                "source": "tq",
                 "ts": datetime.now().isoformat(),
                 "last": last,
             },
@@ -1183,6 +1271,7 @@ class TestPositionFloatPnl:
             {
                 "symbol": "rb",
                 "contract": "SHFE.rb2701",
+                "source": "tq",
                 "ts": (datetime.now() - timedelta(seconds=300)).isoformat(),
                 "last": "3600",
             },

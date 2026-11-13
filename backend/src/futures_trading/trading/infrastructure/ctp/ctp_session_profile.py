@@ -1,0 +1,129 @@
+"""CTP 账号级服务窗口 profile（F80-D）。
+
+SimNow 7x24 前置只在 **16:00–次日 09:00** 提供服务。使用该前置的账号必须
+按「CTP 服务窗口」门控：行情（md_gateway）与交易（trade_gateway）在窗口外
+都不建连/不重连，否则会持续得到 CTP 4097，且窗口恢复后也可能不自愈。
+
+profile 是 ``trade_accounts.ctp_session_profile`` 的正式账号配置（STANDARD /
+SIMNOW_7X24），由账号 CRUD API 维护，md_gateway 与 trade_gateway 共用。
+未配置/空值/历史非法值一律回落 ``STANDARD``（现网行为），不得按账号名
+或前置地址在运行时猜测。
+
+两类调用方的窗口语义不同，刻意分成两个函数：
+
+- 行情：``STANDARD`` 沿用通用宽窗口 ``in_trading_window``（避免休市 4097），
+  ``SIMNOW_7X24`` 用固定前置服务窗口；
+- 交易：``STANDARD`` 沿用既有常连行为（不受窗口限制，避免误伤现有账号），
+  只有 ``SIMNOW_7X24`` 才按前置服务窗口门控。
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Iterable
+from datetime import datetime, timedelta
+from enum import StrEnum
+
+from ..trading_sessions import in_trading_window
+
+logger = logging.getLogger(__name__)
+
+# SimNow 7x24 前置服务窗口：16:00 起，次日 09:00 止（半开区间）。
+SIMNOW_7X24_OPEN_MINUTES = 16 * 60
+SIMNOW_7X24_CLOSE_MINUTES = 9 * 60
+
+
+class CtpSessionProfile(StrEnum):
+    """账号级 CTP 服务窗口类型。"""
+
+    STANDARD = "STANDARD"
+    SIMNOW_7X24 = "SIMNOW_7X24"
+
+
+DEFAULT_PROFILE = CtpSessionProfile.STANDARD
+
+
+def parse_ctp_session_profile(value: object) -> CtpSessionProfile:
+    """严格解析账号 profile（API/service 校验口径）。
+
+    ``None``/空白视为未配置 → STANDARD；其他非法值抛 ``ValueError``，由
+    调用方映射成 422。大小写与首尾空白归一化，例如 ``" simnow_7x24 "``。
+    """
+    if value is None:
+        return DEFAULT_PROFILE
+    text = str(value).strip()
+    if not text:
+        return DEFAULT_PROFILE
+    try:
+        return CtpSessionProfile(text.upper())
+    except ValueError as exc:
+        raise ValueError("CTP 服务窗口 profile 仅支持 STANDARD / SIMNOW_7X24") from exc
+
+
+def ctp_session_profile_or_default(value: object) -> CtpSessionProfile:
+    """宽松读取（DB 行/旧配置）：未知值回落 STANDARD 并记录告警。"""
+    try:
+        return parse_ctp_session_profile(value)
+    except ValueError:
+        logger.warning("未知 CTP 服务窗口 profile=%r，按默认 STANDARD 处理", value)
+        return DEFAULT_PROFILE
+
+
+def in_ctp_service_window(
+    profile: CtpSessionProfile, now: datetime | None = None
+) -> bool:
+    """是否处于 CTP 前置服务窗口（naive 北京本地时间，禁止 +8/tz 转换）。
+
+    - ``SIMNOW_7X24``：每天 ``[16:00, 次日 09:00)``，不区分周末/节假日；
+    - ``STANDARD``：无固定前置窗口，返回 True（由调用方决定行情/交易口径）。
+    """
+    if profile is not CtpSessionProfile.SIMNOW_7X24:
+        return True
+    moment = now or datetime.now()
+    minutes = moment.hour * 60 + moment.minute
+    return minutes >= SIMNOW_7X24_OPEN_MINUTES or minutes < SIMNOW_7X24_CLOSE_MINUTES
+
+
+def in_market_session_window(
+    profile: CtpSessionProfile,
+    symbols: Iterable[str],
+    now: datetime | None = None,
+) -> bool:
+    """行情连接窗口（md_gateway 用）。
+
+    ``SIMNOW_7X24`` 用固定前置服务窗口；``STANDARD`` 沿用通用宽窗口
+    ``in_trading_window``（既有行为，不误伤现有账号）。
+    """
+    if profile is CtpSessionProfile.SIMNOW_7X24:
+        return in_ctp_service_window(profile, now)
+    return in_trading_window(symbols, now)
+
+
+def trade_connection_allowed(
+    profile: CtpSessionProfile, now: datetime | None = None
+) -> bool:
+    """交易 worker 是否允许建连（trade_gateway 用）。
+
+    ``STANDARD`` 沿用既有常连行为（始终 True）；只有 ``SIMNOW_7X24`` 在
+    前置服务窗口外禁止启动/重连。
+    """
+    return in_ctp_service_window(profile, now)
+
+
+def next_ctp_service_open(
+    profile: CtpSessionProfile, now: datetime | None = None
+) -> datetime:
+    """下一次 CTP 服务窗口开启时刻（用于窗口外日志）。
+
+    ``SIMNOW_7X24``：窗口内返回次日 16:00，窗口外返回当天 16:00；
+    ``STANDARD`` 无固定窗口，直接返回当前时刻。
+    """
+    moment = now or datetime.now()
+    if profile is not CtpSessionProfile.SIMNOW_7X24:
+        return moment
+    minutes = moment.hour * 60 + moment.minute
+    opens_today = minutes >= SIMNOW_7X24_CLOSE_MINUTES and (
+        minutes < SIMNOW_7X24_OPEN_MINUTES
+    )
+    anchor = moment if opens_today else moment + timedelta(days=1)
+    return anchor.replace(hour=16, minute=0, second=0, microsecond=0)

@@ -132,7 +132,7 @@ class FakeOrderPort:
 def _service(port: FakeOrderPort, config: ExecutionConfig | None = None) -> ExecutionService:
     return ExecutionService(
         order_port=port,
-        tick_provider=lambda _contract: _tick(),
+        tick_provider=lambda _contract, _account_id=None: _tick(),
         instruments={"rb": _instrument()},
         config=config,
     )
@@ -160,7 +160,7 @@ class TestExecute:
 
         service = ExecutionService(
             order_port=port,
-            tick_provider=lambda _contract: _tick(),
+            tick_provider=lambda _contract, _account_id=None: _tick(),
             instruments={"rb": _instrument()},
             config=config,
             cancel_marker=_mark,
@@ -257,7 +257,7 @@ class TestExecute:
         port = FakeOrderPort()
         service = ExecutionService(
             order_port=port,
-            tick_provider=lambda _contract: None,
+            tick_provider=lambda _contract, _account_id=None: None,
             instruments={"rb": _instrument()},
         )
         result = await service.execute(_command("5"))
@@ -321,7 +321,7 @@ class TestLimitNotChased:
         config = ExecutionConfig(timeout_seconds=0.01, poll_interval=0.001)
         command = replace(_command("1"), limit_price=Price(Decimal("2900")))
         service = ExecutionService(
-            port, lambda _c: _tick(), {"rb": _instrument()}, config
+            port, lambda _c, _a=None: _tick(), {"rb": _instrument()}, config
         )
         order = service.submit(command)
         assert len(port.submitted) == 1
@@ -354,7 +354,7 @@ class TestSyncSubmitAsOrderPort:
     def test_submit_chases_and_returns_order(self) -> None:
         port = FakeOrderPort(fill_plan=["2", "8"])
         config = ExecutionConfig(timeout_seconds=0.01, poll_interval=0.001)
-        service = ExecutionService(port, lambda _c: _tick(), {"rb": _instrument()}, config)
+        service = ExecutionService(port, lambda _c, _a=None: _tick(), {"rb": _instrument()}, config)
         order = service.submit(_command("10", price_type=PriceType.MARKET))
         # 追单是多笔订单：submit 返回最后一轮（OrderPort 语义），
         # 总成交 = 各轮累计（2 + 8）
@@ -366,7 +366,7 @@ class TestSyncSubmitAsOrderPort:
     def test_sync_market_chases_with_limit_orders(self) -> None:
         """W2-06：同步路径的 MARKET 也必须落成 LIMIT 追价（不能真发市价单）。"""
         port = FakeOrderPort(fill_plan=["10"])
-        service = ExecutionService(port, lambda _c: _tick(), {"rb": _instrument()})
+        service = ExecutionService(port, lambda _c, _a=None: _tick(), {"rb": _instrument()})
         service.submit(_command(price_type=PriceType.MARKET))
         assert port.submitted[0].price_type is PriceType.LIMIT
         assert Decimal(port.submitted[0].limit_price or 0) == Decimal("3086")
@@ -374,7 +374,7 @@ class TestSyncSubmitAsOrderPort:
     def test_submit_delegates_cancel_and_query(self) -> None:
         port = FakeOrderPort(fill_plan=["2"])  # 只成 2 手，非终态
         config = ExecutionConfig(timeout_seconds=0.01, poll_interval=0.001)
-        service = ExecutionService(port, lambda _c: _tick(), {"rb": _instrument()}, config)
+        service = ExecutionService(port, lambda _c, _a=None: _tick(), {"rb": _instrument()}, config)
         order = service.submit(_command("5", price_type=PriceType.MARKET))
         assert service.query(order.order_id) is order
         service.cancel(order.order_id)  # 委托给内部 port
@@ -471,7 +471,7 @@ class TestCancelConfirmation:
 
         service = ExecutionService(
             order_port=port,
-            tick_provider=lambda _contract: _tick(),
+            tick_provider=lambda _contract, _account_id=None: _tick(),
             instruments={"rb": _instrument()},
             config=ExecutionConfig(timeout_seconds=0.01, poll_interval=0.001),
             cancel_marker=_mark,
@@ -494,7 +494,7 @@ class TestCancelConfirmation:
 
         service = ExecutionService(
             order_port=port,
-            tick_provider=lambda _contract: _tick(),
+            tick_provider=lambda _contract, _account_id=None: _tick(),
             instruments={"rb": _instrument()},
             config=ExecutionConfig(timeout_seconds=0.01, poll_interval=0.001),
             cancel_marker=_mark,
@@ -548,7 +548,7 @@ class TestCancelConfirmation:
             max_attempts=3,
         )
         service = ExecutionService(
-            port, lambda _c: _tick(), {"rb": _instrument()}, config
+            port, lambda _c, _a=None: _tick(), {"rb": _instrument()}, config
         )
         service.submit(_command("10", price_type=PriceType.MARKET))
         assert len(port.submitted) == 2
@@ -563,7 +563,7 @@ class TestCancelConfirmation:
         seen: list[dict[str, str]] = []
         service = ExecutionService(
             port,
-            lambda _c: _tick(),
+            lambda _c, _a=None: _tick(),
             {"rb": _instrument()},
             overfill_sink=seen.append,
         )

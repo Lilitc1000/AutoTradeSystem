@@ -392,13 +392,15 @@ async def recover_pending_not_queued(
     queued: set[str],
     skip: set[str] | None = None,
     now: datetime | None = None,
+    reason: str = "worker 启动发现未入队 PENDING",
 ) -> list[str]:
-    """F-15：启动时接管“PG 是 PENDING、Redis 队列里却没有消息”的孤儿任务。
+    """F-15：接管“PG 是 PENDING、Redis 队列里却没有消息”的孤儿任务。
 
-    BRPOP 弹出后崩溃、Redis 重启/flush 会让任务永久卡 PENDING；这里按
-    ``created_at`` 超过宽限期的 PENDING 重新入队（取消的直接 CANCELLED，
-    重试超限的 FAILED）。``queued`` 是当前队列内容，``skip`` 是本轮已由
-    ``recover_interrupted`` 处理过的 run_id，避免重复累计 retry_count。
+    启动与运行期巡检共用：BRPOP 弹出后崩溃、Redis 重启/flush 会让任务永久
+    卡 PENDING；这里按 ``created_at`` 超过宽限期的 PENDING 重新入队（取消的
+    直接 CANCELLED，重试超限的 FAILED）。``queued`` 是当前队列内容，``skip``
+    是本轮已由 ``recover_interrupted`` 处理过的 run_id，避免重复累计
+    retry_count；``reason`` 只影响写回的错误文案，便于区分启动/巡检来源。
     """
     queued_ids = set(queued)
     skipped = set(skip or ())
@@ -428,9 +430,7 @@ async def recover_pending_not_queued(
                 continue
             run.retry_count += 1
             run.progress = 0
-            run.error = (
-                f"worker 启动发现未入队 PENDING，自动重试 {run.retry_count}/{MAX_RETRIES}"
-            )
+            run.error = f"{reason}，自动重试 {run.retry_count}/{MAX_RETRIES}"
             requeue.append(run.run_id)
     return requeue
 

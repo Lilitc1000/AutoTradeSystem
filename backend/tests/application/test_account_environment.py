@@ -108,3 +108,34 @@ def test_account_in_rejects_invalid_environment(value: str) -> None:
 def test_account_patch_normalizes_and_omits_unset() -> None:
     assert AccountPatch(environment="sim").environment == "SIM"
     assert AccountPatch().model_dump(exclude_unset=True) == {}
+
+
+# ---------------------------------------------------------------- F80-D 行情窗口 profile
+
+
+def test_account_in_ctp_session_profile_defaults_standard() -> None:
+    assert AccountIn(**_account_in_payload()).ctp_session_profile == "STANDARD"
+
+
+def test_account_in_normalizes_ctp_session_profile_case() -> None:
+    assert (
+        AccountIn(**_account_in_payload(ctp_session_profile=" simnow_7x24 ")).ctp_session_profile
+        == "SIMNOW_7X24"
+    )
+
+
+@pytest.mark.parametrize("value", ["GUESSED", "7X24", "", "   "])
+def test_account_in_rejects_invalid_ctp_session_profile(value: str) -> None:
+    with pytest.raises(ValidationError):
+        AccountIn(**_account_in_payload(ctp_session_profile=value))
+
+
+def test_account_patch_accepts_ctp_session_profile_and_keeps_others_unset() -> None:
+    patch = AccountPatch(ctp_session_profile="simnow_7x24")
+    assert patch.ctp_session_profile == "SIMNOW_7X24"
+    assert patch.model_dump(exclude_unset=True) == {"ctp_session_profile": "SIMNOW_7X24"}
+
+
+def test_account_patch_rejects_invalid_ctp_session_profile() -> None:
+    with pytest.raises(ValidationError):
+        AccountPatch(ctp_session_profile="GUESSED")

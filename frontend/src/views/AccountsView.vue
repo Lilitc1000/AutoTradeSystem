@@ -21,6 +21,7 @@ import {
   NAlert,
   NButton,
   NCard,
+  NEmpty,
   NForm,
   NFormItem,
   NInput,
@@ -52,6 +53,15 @@ import {
 } from "../lib/accountEnvironment";
 import { accountUsage, myActiveAccountId, type AccountUsage } from "../lib/accountUsage";
 import { errorText } from "../lib/errors";
+import {
+  DEFAULT_CTP_SESSION_PROFILE,
+  CTP_SESSION_PROFILE_HINT,
+  CTP_SESSION_PROFILE_OPTIONS,
+  ctpSessionProfileDescription,
+  ctpSessionProfileLabel,
+  normalizeCtpSessionProfile,
+  type CtpSessionProfile,
+} from "../lib/ctpSessionProfile";
 import { useAccountStore } from "../stores/account";
 import { useAuthStore } from "../stores/auth";
 import { useTradeAccountsStore } from "../stores/tradeAccounts";
@@ -62,6 +72,7 @@ const FIELD_LABELS: Record<string, string> = {
   name: "账号名称",
   broker_id: "BrokerID",
   environment: "账号环境",
+  ctp_session_profile: "CTP 服务窗口",
   user_id: "资金账号",
   password: "交易密码",
   auth_code: "认证码",
@@ -70,18 +81,27 @@ const FIELD_LABELS: Record<string, string> = {
   trade_front: "交易前置",
 };
 
-/** FastAPI 422 detail → 一句话人话（如「账号名称」至少 1 个字符）。 */
+/** FastAPI 422 detail → 一句话人话（如「账号名称」至少 1 个字符）。
+ *  任何无法解析的错误都走 errorText 的中文兜底，不把 API 路径/JSON 原文展示给用户。 */
 function friendlyError(e: unknown): string {
   const m = e instanceof Error ? e.message : String(e);
   const m422 = m.match(/422: (.+)$/s);
   if (!m422) return errorText(e);
   try {
-    const detail = JSON.parse(m422[1]).detail as Array<{ loc: string[]; msg: string; type: string }>;
+    const detail = JSON.parse(m422[1]).detail as unknown;
+    if (!Array.isArray(detail)) return errorText(e);
     return detail
-      .map((d) => {
-        const field = String(d.loc[d.loc.length - 1]);
+      .map((item) => {
+        const d = item as { loc?: unknown; msg?: unknown };
+        const loc = Array.isArray(d.loc) ? d.loc.map(String) : [];
+        const field = loc[loc.length - 1] ?? "";
+        if (field === "ctp_session_profile") {
+          // 后端 Pydantic 的 literal_error / Field required 统一译成可操作的中文，
+          // 不展示 “Input should be 'STANDARD' or 'SIMNOW_7X24'” 这类英文原文。
+          return "CTP 服务窗口只能选择「标准日盘/夜盘」或「SimNow 7×24（16:00–次日 09:00）」";
+        }
         const label = FIELD_LABELS[field] ?? field;
-        const msg = d.msg
+        const msg = String(d.msg ?? "")
           .replace("String should have at least 1 character", "不能为空")
           .replace("String should have at most", "长度不能超过")
           .replace("Field required", "必填");
@@ -89,7 +109,7 @@ function friendlyError(e: unknown): string {
       })
       .join("；");
   } catch {
-    return m;
+    return errorText(e);
   }
 }
 
@@ -169,12 +189,16 @@ watch(
   { deep: true },
 );
 
-type AccountForm = Omit<AccountPayload, "environment"> & { environment: AccountEnvironment };
+type AccountForm = Omit<AccountPayload, "environment" | "ctp_session_profile"> & {
+  environment: AccountEnvironment;
+  ctp_session_profile: CtpSessionProfile;
+};
 
 const form = reactive<AccountForm>({
   name: "",
   broker_id: "9999",
   environment: "UNKNOWN",
+  ctp_session_profile: DEFAULT_CTP_SESSION_PROFILE,
   user_id: "",
   password: "",
   auth_code: "0000000000000000",
@@ -190,11 +214,18 @@ const environmentOptions: Array<{ label: string; value: AccountEnvironment }> = 
   { label: "实盘（真实资金）", value: "LIVE" },
 ];
 
+/** CTP 服务窗口创建/编辑均可选；同时影响行情与交易网关连接时段，不改变交易环境/权限。 */
+const ctpSessionProfileOptions = CTP_SESSION_PROFILE_OPTIONS.map((option) => ({ ...option }));
+
 const formUnknownHint = computed(() => unknownEnvironmentHint(form.environment));
 const formBrokerWarning = computed(() => brokerHintWarning(form.environment, form.broker_id));
 
 function onEnvironmentChange(value: string | number | null): void {
   form.environment = normalizeEnvironment(value);
+}
+
+function onCtpSessionProfileChange(value: string | number | null): void {
+  form.ctp_session_profile = normalizeCtpSessionProfile(value);
 }
 
 async function refresh() {
@@ -215,7 +246,9 @@ function openCreate() {
   editingEnvironment.value = "UNKNOWN";
   error.value = null;
   Object.assign(form, {
-    name: "", broker_id: "9999", environment: "UNKNOWN", user_id: "", password: "",
+    name: "", broker_id: "9999", environment: "UNKNOWN",
+    ctp_session_profile: DEFAULT_CTP_SESSION_PROFILE,
+    user_id: "", password: "",
     auth_code: "0000000000000000", app_id: "simnow_client_test",
     md_front: "tcp://182.254.243.31:30011", trade_front: "tcp://182.254.243.31:30001",
   });
@@ -231,6 +264,7 @@ function openEdit(row: TradeAccountView) {
     name: row.name,
     broker_id: row.broker_id,
     environment: editingEnvironment.value,
+    ctp_session_profile: normalizeCtpSessionProfile(row.ctp_session_profile),
     user_id: row.user_id,
     password: "",
     auth_code: "",
@@ -266,6 +300,7 @@ async function save() {
       const patch: AccountUpdatePayload = {
         name: form.name,
         broker_id: form.broker_id,
+        ctp_session_profile: form.ctp_session_profile,
         user_id: form.user_id,
         password: form.password,
         auth_code: form.auth_code,
@@ -282,6 +317,7 @@ async function save() {
       const payload: AccountPayload = {
         name: form.name,
         broker_id: form.broker_id,
+        ctp_session_profile: form.ctp_session_profile,
         user_id: form.user_id,
         password: form.password,
         auth_code: form.auth_code,
@@ -559,6 +595,9 @@ onMounted(refresh);
                 <b>{{ row.name }}</b>
               </n-space>
               <span class="dim" data-testid="account-env-effective">{{ effectiveText(row) }}</span>
+              <span class="dim" data-testid="account-ctp-session">
+                CTP 服务窗口：{{ ctpSessionProfileLabel(row.ctp_session_profile) }}
+              </span>
               <n-alert
                 v-if="unknownEnvironmentHint(row.environment)"
                 type="warning"
@@ -691,6 +730,18 @@ onMounted(refresh);
               </span>
             </n-space>
           </template>
+        </n-form-item>
+        <n-form-item label="CTP 服务窗口">
+          <n-select
+            :value="form.ctp_session_profile"
+            :options="ctpSessionProfileOptions"
+            data-testid="account-ctp-session-select"
+            @update:value="onCtpSessionProfileChange"
+          />
+          <span class="form-hint dim" data-testid="account-ctp-session-hint">
+            {{ CTP_SESSION_PROFILE_HINT }}
+            {{ ctpSessionProfileDescription(form.ctp_session_profile) }}
+          </span>
         </n-form-item>
         <n-form-item label="投资者账号">
           <n-input

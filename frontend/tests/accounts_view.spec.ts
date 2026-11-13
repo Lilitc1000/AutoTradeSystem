@@ -1,0 +1,162 @@
+/** AccountsView 表单集成：CTP 服务窗口默认值/编辑回填/提交与 422 中文错误（F80-D）。
+ *
+ *  只覆盖组件与 API 载荷衔接；真实下拉交互由 tests/e2e/accounts.spec.ts 覆盖。
+ *  Naive UI 依赖 ResizeObserver，jsdom 未实现，需在测试前补桩。
+ */
+
+import { flushPromises, mount } from "@vue/test-utils";
+import { NMessageProvider, NSelect } from "naive-ui";
+import { createPinia } from "pinia";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { TradeAccountView } from "../src/api/accounts";
+import AccountsView from "../src/views/AccountsView.vue";
+
+class ResizeObserverStub {
+  observe(): void {}
+  unobserve(): void {}
+  disconnect(): void {}
+}
+
+type FetchCall = { url: string; method: string; body: unknown };
+
+const account: TradeAccountView = {
+  id: 7,
+  owner_id: 1,
+  name: "旧账号",
+  broker_id: "9999",
+  environment: "SIM",
+  effective_environment: "SIM",
+  environment_warning: null,
+  ctp_session_profile: "SIMNOW_7X24",
+  user_id: "user7",
+  app_id: "simnow_client_test",
+  md_front: "tcp://md",
+  trade_front: "tcp://trade",
+  is_active: false,
+  has_auth_code: true,
+  last_test_ok: null,
+  last_test_at: null,
+  last_test_msg: null,
+  created_at: "2026-11-13T00:00:00",
+};
+
+let calls: FetchCall[] = [];
+let saveResponse: () => Response;
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function mountView() {
+  return mount(
+    {
+      components: { AccountsView, NMessageProvider },
+      template: `<n-message-provider><AccountsView /></n-message-provider>`,
+    },
+    { global: { plugins: [createPinia()] } },
+  );
+}
+
+async function fillRequired(wrapper: ReturnType<typeof mountView>): Promise<void> {
+  await wrapper.get('[data-testid="account-name"] input').setValue("新账号");
+  await wrapper.get('[data-testid="account-user-id"] input').setValue("user8");
+  await wrapper.get('[data-testid="account-password"] input').setValue("pass123");
+}
+
+function mdSessionSelect(wrapper: ReturnType<typeof mountView>) {
+  return wrapper
+    .findAllComponents(NSelect)
+    .find((item) => item.attributes("data-testid") === "account-ctp-session-select")!;
+}
+
+beforeEach(() => {
+  vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+  calls = [];
+  saveResponse = () => jsonResponse({ ...account, id: 8 });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      calls.push({
+        url,
+        method,
+        body: init?.body ? JSON.parse(String(init.body)) : null,
+      });
+      if (method === "GET") return jsonResponse({ accounts: [account] });
+      return saveResponse();
+    }),
+  );
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("AccountsView：CTP 服务窗口", () => {
+  it("新建默认 STANDARD，提交时携带枚举", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+
+    await wrapper.get('[data-testid="account-create"]').trigger("click");
+    expect(mdSessionSelect(wrapper).props("value")).toBe("STANDARD");
+    expect(wrapper.get('[data-testid="account-ctp-session-hint"]').text()).toContain(
+      "不改变交易环境",
+    );
+
+    await fillRequired(wrapper);
+    await wrapper.get('[data-testid="account-save"]').trigger("click");
+    await flushPromises();
+
+    const create = calls.find((call) => call.method === "POST");
+    expect(create?.body).toMatchObject({ ctp_session_profile: "STANDARD" });
+  });
+
+  it("编辑回填当前值，并可改为 SIMNOW_7X24 提交", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+
+    await wrapper.get('[data-testid="account-edit"]').trigger("click");
+    const select = mdSessionSelect(wrapper);
+    expect(select.props("value")).toBe("SIMNOW_7X24");
+
+    select.vm.$emit("update:value", "SIMNOW_7X24");
+    await flushPromises();
+    await wrapper.get('[data-testid="account-save"]').trigger("click");
+    await flushPromises();
+
+    const update = calls.find((call) => call.method === "PUT");
+    expect(update?.url).toBe("/api/accounts/7");
+    expect(update?.body).toMatchObject({ ctp_session_profile: "SIMNOW_7X24" });
+    expect(update?.body).not.toHaveProperty("environment");
+  });
+
+  it("422 非法 CTP 服务窗口显示中文说明，不展示 API 原文", async () => {
+    saveResponse = () =>
+      jsonResponse(
+        {
+          detail: [
+            {
+              loc: ["body", "ctp_session_profile"],
+              msg: "Input should be 'STANDARD' or 'SIMNOW_7X24'",
+              type: "literal_error",
+            },
+          ],
+        },
+        422,
+      );
+    const wrapper = mountView();
+    await flushPromises();
+
+    await wrapper.get('[data-testid="account-edit"]').trigger("click");
+    await wrapper.get('[data-testid="account-save"]').trigger("click");
+    await flushPromises();
+
+    const alert = wrapper.get('[data-testid="accounts-error"]');
+    expect(alert.text()).toContain("CTP 服务窗口只能选择");
+    expect(alert.text()).not.toContain("Input should be");
+    expect(alert.text()).not.toContain("API /");
+  });
+});

@@ -7,7 +7,7 @@ bars/quote 的 Parquet 读写用 tmp_path 打补丁（不碰 repo/data）；
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import datetime
 from decimal import Decimal
 
 import pandas as pd
@@ -165,6 +165,8 @@ class TestQuote:
         parquet_store.save_bars(_day_df(), "rb", "day")
 
         class _FakeBus:
+            client = None  # 不注入 capability；reader 走默认 F80-B 原因
+
             async def get_quote_snapshot(self, symbol: str):
                 return None
 
@@ -172,24 +174,38 @@ class TestQuote:
                 return None
 
         monkeypatch.setattr(market_module, "MessageBus", _FakeBus)
-        result = await market_module.get_quote(symbol="rb")
+        result = await market_module.get_quote(user=None, symbol="rb")
         assert result["live"] is False
         assert result["last"] == 2950.0
         assert result["prev_close"] == 2940.0
-        assert result["change_pct"] == round(10 / 2940 * 100, 2)
+        # INV-80-7：日线只有收盘价，无同源昨结算 → 不得产生涨跌幅。
+        assert result["change"] is None
+        assert result["change_pct"] is None
+        assert result["change_base_source"] is None
+        assert result["change_unavailable_reason"] == "PRE_SETTLEMENT_MISSING"
+        assert result["source"] == "parquet-day"
+        assert result["quality"] == "stale"
         assert result["bids"] == []
 
-    async def test_quote_live_snapshot(self, fake_store: None, tmp_path, monkeypatch) -> None:
+    async def test_quote_no_active_account_returns_tq_research(
+        self, fake_store: None, tmp_path, monkeypatch
+    ) -> None:
+        """无 active 账号：TQ 快照只作 research_only 展示，涨跌幅只用 pre_settlement。"""
         snapshot = {
             "symbol": "rb",
-            "ts": datetime(2026, 10, 21, 6, 0, tzinfo=UTC).isoformat(),
+            "contract": "SHFE.rb2701",
+            "source": "tq",
+            "ts": datetime.now().isoformat(),
             "last": "3079",
-            "prev_close": "3067",
+            "pre_settlement": "3067",
+            "pre_close": "3000",
             "bids": [["3078", "50"], ["3077", "30"]],
             "asks": [["3080", "20"]],
         }
 
         class _FakeBus:
+            client = None  # 不注入 capability；reader 走默认 F80-B 原因
+
             async def get_quote_snapshot(self, symbol: str):
                 return snapshot
 
@@ -197,15 +213,20 @@ class TestQuote:
                 return None
 
         monkeypatch.setattr(market_module, "MessageBus", _FakeBus)
-        result = await market_module.get_quote(symbol="rb")
-        assert result["live"] is True
+        result = await market_module.get_quote(user=None, symbol="rb")
+        assert result["source"] == "tq"
+        assert result["quality"] == "research_only"
+        assert result["live"] is False
         assert result["last"] == "3079"
-        assert result["bids"] == [["3078", "50"], ["3077", "30"]]
+        assert result["change_base_source"] == "tq"
+        assert result["change_pct"] == round((3079 - 3067) / 3067 * 100, 2)
 
     async def test_quote_no_data_404(self, fake_store: None, tmp_path, monkeypatch) -> None:
         from fastapi import HTTPException
 
         class _FakeBus:
+            client = None  # 不注入 capability；reader 走默认 F80-B 原因
+
             async def get_quote_snapshot(self, symbol: str):
                 return None
 
@@ -214,7 +235,140 @@ class TestQuote:
 
         monkeypatch.setattr(market_module, "MessageBus", _FakeBus)
         with pytest.raises(HTTPException, match="暂无任何行情数据"):
-            await market_module.get_quote(symbol="rb")
+            await market_module.get_quote(user=None, symbol="rb")
+
+
+class TestQuoteSourceSelection:
+    """F80-B：LIVE 只读 CTP、不回落 TQ；SIM 读 TQ（整体选源，不拼接字段）。"""
+
+    @staticmethod
+    def _tq_payload(*, last: str = "3000", contract: str = "SHFE.rb2701") -> dict:
+        return {
+            "symbol": "rb",
+            "contract": contract,
+            "source": "tq",
+            "ts": datetime.now().isoformat(),
+            "last": last,
+            "pre_settlement": "2900",
+            "bids": [["2999", "1"], ["2998", "2"], ["2997", "3"], ["2996", "4"], ["2995", "5"]],
+            "asks": [["3001", "1"], ["3002", "2"], ["3003", "3"], ["3004", "4"], ["3005", "5"]],
+        }
+
+    @staticmethod
+    def _ctp_payload(*, last: str = "4000") -> dict:
+        return {
+            "symbol": "rb",
+            "contract": "rb2701",
+            "account_id": 331,
+            "source": "ctp",
+            "ts": datetime.now().isoformat(),
+            "last": last,
+            "pre_settlement": "3900",
+            "bids": [["3999", "7"]],
+            "asks": [["4001", "8"]],
+        }
+
+    class _Bus:
+        def __init__(self, tq: dict | None, ctp: dict | None) -> None:
+            self.tq = tq
+            self.ctp = ctp
+            self.client = None  # 不注入 capability（F80-B 选源断言）
+
+        async def get_quote_snapshot(self, _symbol: str):
+            return self.tq
+
+        async def get_ctp_quote_snapshot(self, _account_id: int, _contract: str):
+            return self.ctp
+
+        async def close(self) -> None:
+            return None
+
+    async def test_live_prefers_ctp_and_ignores_tq(
+        self, fake_store: None, tmp_path, monkeypatch
+    ) -> None:
+        async def _ctx(_user, _account_id):
+            return 331, "LIVE"
+
+        monkeypatch.setattr(market_module, "_resolve_quote_context", _ctx)
+        monkeypatch.setattr(
+            market_module, "MessageBus", lambda: self._Bus(self._tq_payload(), self._ctp_payload())
+        )
+        result = await market_module.get_quote(user=None, symbol="rb")
+        assert result["source"] == "ctp"
+        assert result["environment"] == "LIVE"
+        assert result["account_id"] == 331
+        assert result["last"] == "4000"
+        assert result["pre_settlement"] == "3900"
+        assert result["depth_levels"] == 1
+        assert result["bids"] == [["3999", "7"]]
+        assert result["change_base_source"] == "ctp"
+
+    async def test_live_without_ctp_is_unavailable_without_tq_fallback(
+        self, fake_store: None, tmp_path, monkeypatch
+    ) -> None:
+        async def _ctx(_user, _account_id):
+            return 331, "LIVE"
+
+        monkeypatch.setattr(market_module, "_resolve_quote_context", _ctx)
+        monkeypatch.setattr(
+            market_module, "MessageBus", lambda: self._Bus(self._tq_payload(), None)
+        )
+        result = await market_module.get_quote(user=None, symbol="rb")
+        assert result["quality"] == "unavailable"
+        assert result["last"] is None
+        assert result["quote_unavailable_reason"] == "CTP_NO_TICK"
+        assert result["change_pct"] is None
+
+    async def test_sim_reads_tq(self, fake_store: None, tmp_path, monkeypatch) -> None:
+        async def _ctx(_user, _account_id):
+            return 331, "SIM"
+
+        monkeypatch.setattr(market_module, "_resolve_quote_context", _ctx)
+        monkeypatch.setattr(
+            market_module, "MessageBus", lambda: self._Bus(self._tq_payload(), None)
+        )
+        result = await market_module.get_quote(user=None, symbol="rb")
+        assert result["source"] == "tq"
+        assert result["environment"] == "SIM"
+        assert result["last"] == "3000"
+        assert result["depth_levels"] == 5
+
+    async def test_batch_quotes_keeps_unavailable_items_with_source_quality(
+        self, fake_store: None, tmp_path, monkeypatch
+    ) -> None:
+        """F80 §9.1：批量接口每项独立 source/quality，不可用也不能静默丢项。"""
+
+        class _BatchBus:
+            client = None
+
+            async def get_quote_snapshot(self, _symbol: str):
+                return None
+
+            async def get_ctp_quote_snapshot(self, _account_id: int, _contract: str):
+                return None
+
+            async def close(self) -> None:
+                return None
+
+        async def _ctx(_user, _account_id):
+            return 331, "LIVE"
+
+        monkeypatch.setattr(market_module, "_resolve_quote_context", _ctx)
+        monkeypatch.setattr(market_module, "MessageBus", _BatchBus)
+
+        result = await market_module.batch_quotes(
+            user=None, symbols="rb,cu", contract="rb2701", account_id=None
+        )
+
+        assert set(result["quotes"]) == {"rb", "cu"}
+        for symbol, item in result["quotes"].items():
+            assert item["symbol"] == symbol
+            assert item["source"] == "ctp"
+            assert item["quality"] == "unavailable"
+            assert item["available"] is False
+            assert item["last"] is None
+            assert item["quote_unavailable_reason"] == "CTP_NO_TICK"
+            assert item["change_pct"] is None
 
 
 class TestResample:

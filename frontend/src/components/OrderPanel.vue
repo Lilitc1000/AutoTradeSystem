@@ -15,7 +15,8 @@ import { NAlert, NButton, NCard, NInputNumber, NSelect, NTag, useMessage } from 
 import ErrorNotice from "./ErrorNotice.vue";
 import OrderConfirmModal from "./OrderConfirmModal.vue";
 import SourceBadge from "./SourceBadge.vue";
-import type { QuoteSnapshot } from "../api/market";
+import QuoteSourceBadge from "./QuoteSourceBadge.vue";
+import type { QuoteEnvironment, QuoteSnapshot } from "../api/market";
 import type { Position } from "../api/types";
 import { placeManualOrder } from "../api/manual_order";
 import { closeTaskApi, trackCloseTask, type CloseTaskTracker } from "../api/manual_close";
@@ -32,8 +33,10 @@ import {
   ORDER_ACTION_LABELS,
   PRICE_TYPE_LABELS,
   buildOrderPayload,
+  changeClass,
   closeableOf,
   fmt,
+  fmtPct,
   isBuyAction,
   resolveOpponentPrice,
   topOfBook,
@@ -41,6 +44,12 @@ import {
   type OrderAction,
   type PriceType,
 } from "../lib/order";
+import {
+  liveOpenBlockedReason,
+  quoteChangePct,
+  quoteDisplayLast,
+  quotePriceVisible,
+} from "../lib/quote";
 
 const props = withDefaults(
   defineProps<{
@@ -60,6 +69,8 @@ const props = withDefaults(
     /** F-03：当前品种实际持仓合约（数量>0，按持仓量降序）。平仓只提交到这些合约；
      *  为空表示无持仓合约信息，回退到面板合约并由后端拒绝（沿用 W3-05，不在前端猜）。 */
     closeContracts?: string[];
+    /** F80-C2：当前激活账号的 effective_environment；quote 未带 environment 时兜底展示。 */
+    environment?: QuoteEnvironment | null;
   }>(),
   {
     compact: false,
@@ -69,6 +80,7 @@ const props = withDefaults(
     positionsLoading: false,
     positionsError: null,
     closeContracts: () => [],
+    environment: null,
   },
 );
 
@@ -109,7 +121,20 @@ onBeforeUnmount(() => {
 const priceTypes: PriceType[] = ["OPPONENT", "LIMIT", "MARKET", "LAST"];
 
 const topBook = computed(() => topOfBook(props.quote));
-const lastPrice = computed(() => (props.quote ? Number(props.quote.last) : null));
+const lastPrice = computed(() => quoteDisplayLast(props.quote));
+const priceVisible = computed(() => quotePriceVisible(props.quote));
+const quoteChange = computed(() => quoteChangePct(props.quote));
+
+/** F80-C2：LIVE 且行情不可执行时，前端阻断开仓/保护单/R-10 入口（后端仍 fail-closed）。
+ *  平仓入口保留，但必须提示「需实时柜台校验」——平仓是否允许由后端/Q-4 裁决。 */
+const openBlockedReason = computed(() =>
+  liveOpenBlockedReason(props.quote, props.environment),
+);
+/** 平仓提示：仅在实盘行情不可执行时出现（SIM 无此要求）。 */
+const closeQuoteNote = computed<string | null>(() => {
+  if (!openBlockedReason.value) return null;
+  return "平仓仍可提交，但需实时柜台校验，后端可能以行情不可用拒绝";
+});
 
 const manualPrice = ref<number | null>(null);
 const stopLossPrice = ref<number | null>(null);
@@ -204,16 +229,17 @@ function _applyCloseLimit(action: OrderAction, contract = closeContract.value): 
   return true;
 }
 
-/** 平仓按钮提示：不展示可平数量（F-10 用户口径），只在不可用时说明原因。 */
+/** 平仓按钮提示：不展示可平数量（F-10 用户口径），只在不可用时说明原因。
+ *  F80：实盘行情不可执行时追加「需实时柜台校验」提示（平仓入口保留）。 */
 function _closeTitle(action: OrderAction): string {
   const label = ORDER_ACTION_LABELS[action];
   const direction = action === "CLOSE_LONG" ? "卖出报单 direction=SHORT" : "买入报单 direction=LONG";
   const limit = _closeableLimit(action);
-  if (limit === null) return `${label}（${direction}）`;
-  if (limit <= 0) {
-    return `${label} 不可用：当前方向无可平持仓`;
-  }
-  return `${label}（${direction}）`;
+  let text: string;
+  if (limit === null) text = `${label}（${direction}）`;
+  else if (limit <= 0) text = `${label} 不可用：当前方向无可平持仓`;
+  else text = `${label}（${direction}）`;
+  return closeQuoteNote.value ? `${text}；${closeQuoteNote.value}` : text;
 }
 
 function _summary(action: OrderAction): string {
@@ -234,6 +260,11 @@ function _submit(action: OrderAction) {
     const text = "未激活交易账号，无法下单；请先在交易账号页激活";
     if (isClose) message.error(text, { duration: CLOSE_TOAST_DURATION_MS });
     else errorMsg.value = text;
+    return;
+  }
+  // F80：实盘行情不可执行时开仓入口 fail-closed（确认框回车路径同样在 _confirm 复核）。
+  if (!isClose && openBlockedReason.value) {
+    errorMsg.value = openBlockedReason.value;
     return;
   }
   if (submitting.value) return;
@@ -279,6 +310,15 @@ function _confirm() {
   }
   if (!props.accountActive) {
     confirmError.value = "未激活交易账号，无法下单；请先在“交易账号”页激活账号";
+    return;
+  }
+  // F-107 + F80：按钮 disabled 不阻止确认框回车直调，提交前必须复核行情门。
+  // naive-ui dialog 的 positive-click 会触发一次关闭，因此这里把原因落到面板错误
+  // （confirmError 会随弹窗一起消失，用户看不到）。
+  if (openBlockedReason.value) {
+    pending.value = null;
+    confirmError.value = null;
+    errorMsg.value = openBlockedReason.value;
     return;
   }
   submitting.value = true;
@@ -414,6 +454,16 @@ function _adjust(delta: number) {
       style="margin-bottom: 10px"
       data-testid="order-positions-error"
     />
+    <!-- F80-C2：实盘行情不可执行 → 开仓/保护单/R-10 前端入口阻断；平仓保留并提示柜台校验 -->
+    <n-alert
+      v-if="openBlockedReason"
+      type="warning"
+      :title="openBlockedReason"
+      style="margin-bottom: 10px"
+      data-testid="order-quote-blocked"
+    >
+      <span v-if="closeQuoteNote" class="op-quote-note">{{ closeQuoteNote }}</span>
+    </n-alert>
     <!-- 提交类错误：5s 自动消失；提交中禁关闭。 -->
     <ErrorNotice
       :message="errorMsg"
@@ -426,13 +476,12 @@ function _adjust(delta: number) {
 
     <div class="op-contract">
       <span class="op-contract-code num">{{ contract }}</span>
-      <span class="op-contract-quote num" v-if="quote">
-        最新 <b :class="Number(quote.change_pct ?? 0) > 0 ? 'text-up' : Number(quote.change_pct ?? 0) < 0 ? 'text-down' : 'text-flat'">{{ fmt(quote.last) }}</b>
-        <span :class="Number(quote.change_pct ?? 0) > 0 ? 'text-up' : Number(quote.change_pct ?? 0) < 0 ? 'text-down' : 'text-flat'">
-          {{ quote.change_pct !== null && quote.change_pct !== undefined ? `${Number(quote.change_pct) > 0 ? "+" : ""}${Number(quote.change_pct).toFixed(2)}%` : "" }}
-        </span>
+      <QuoteSourceBadge :quote="quote" compact :empty-label="'暂无行情'" />
+      <span class="op-contract-quote num" v-if="priceVisible">
+        最新 <b :class="changeClass(quoteChange)">{{ fmt(lastPrice) }}</b>
+        <span :class="changeClass(quoteChange)">{{ fmtPct(quoteChange) }}</span>
       </span>
-      <span v-else class="text-tertiary">暂无行情</span>
+      <span v-else class="text-tertiary">无实时行情</span>
     </div>
 
     <div class="op-label">价格类型</div>
@@ -450,7 +499,7 @@ function _adjust(delta: number) {
 
     <div class="op-label">
       委托价
-      <span class="op-askbid num" v-if="topBook.bid !== null || topBook.ask !== null">
+      <span class="op-askbid num" v-if="priceVisible && (topBook.bid !== null || topBook.ask !== null)">
         买一 {{ fmt(topBook.bid) }} / 卖一 {{ fmt(topBook.ask) }}
       </span>
     </div>
@@ -545,8 +594,24 @@ function _adjust(delta: number) {
     </div>
 
     <div class="op-actions">
-      <button class="op-btn op-buy" :disabled="submitting || !accountActive" @click="_submit('OPEN_LONG')">买多</button>
-      <button class="op-btn op-sell" :disabled="submitting || !accountActive" @click="_submit('OPEN_SHORT')">卖空</button>
+      <button
+        class="op-btn op-buy"
+        :disabled="submitting || !accountActive || !!openBlockedReason"
+        :title="openBlockedReason ?? undefined"
+        data-testid="order-open-long"
+        @click="_submit('OPEN_LONG')"
+      >
+        买多
+      </button>
+      <button
+        class="op-btn op-sell"
+        :disabled="submitting || !accountActive || !!openBlockedReason"
+        :title="openBlockedReason ?? undefined"
+        data-testid="order-open-short"
+        @click="_submit('OPEN_SHORT')"
+      >
+        卖空
+      </button>
       <button
         class="op-btn op-close"
         :disabled="submitting || !accountActive || (brokerCloseable !== null && brokerCloseable.long <= 0)"
@@ -593,6 +658,10 @@ function _adjust(delta: number) {
   align-items: baseline;
   gap: 10px;
   margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+.op-quote-note {
+  font-size: 12px;
 }
 .op-contract-code {
   font-size: 15px;

@@ -11,7 +11,7 @@
 - 创建：`POST /api/protective-orders`，写 `protective_orders` 与 `audit_log`（action=`protective.create`）；初始状态 `ARMED`，`trigger_when` 由持仓方向+类型决定（多止损 `LTE`、多止盈 `GTE`，空反之）。
 - 编辑：`PATCH /api/protective-orders/{id}`，仅 `ARMED` 可改触发价/数量/止损价；写 `audit_log`（action=`protective.update`）；策略维护的保护单后端锁死 409 `PROTECTIVE_STRATEGY_MANAGED`。
 - 撤销：`POST /api/protective-orders/{id}/cancel`，仅 `ARMED` 可撤；状态改 `CANCELLED` 并写 `audit_log`（action=`protective.cancel`）。
-- 触发执行：trade_gateway 的 `_protective_loop` 每 1s 扫描 `ARMED` 单；行情取 Redis `md:last:{symbol}`（品种级快照，不是合约级），要求 tick 不超过 120s、账号会话 ready、持仓数据可信；满足触发条件后原子抢占 `ARMED→TRIGGERED`，OCO 同组兄弟单置 `CANCELLED`，再经 ExecutionService 平仓，状态进入 `EXECUTING`，最终 `FILLED`/`REJECTED`，部分成交/撤单未确认时剩余量可重新 `ARMED`。
+- 触发执行：trade_gateway 的 `_protective_loop` 每 1s 扫描 `ARMED` 单；行情经 `QuoteSnapshotReader` 取执行源（SIM 读 TQ `md:last:{symbol}` 或整体切 CTP；LIVE 只读本账号 `md:ctp:last:{account_id}:{contract}`），要求快照不超过 120s、合约归一化后匹配、账号会话 ready、持仓数据可信；LIVE 无 CTP 行情只延后、不得用 TQ/品种价触发。满足触发条件后原子抢占 `ARMED→TRIGGERED`，OCO 同组兄弟单置 `CANCELLED`，再经 ExecutionService 平仓，状态进入 `EXECUTING`，最终 `FILLED`/`REJECTED`，部分成交/撤单未确认时剩余量可重新 `ARMED`。
 - 移动止损已移除（`TRAILING_DEPRECATED`）；用户通过“更新止损价”PATCH 手动调整，只朝有利方向。
 - 来源与隔离：列表按 owner 过滤（admin 例外）；页面只请求当前 `activeId` 的保护单；开仓单同时带止损+止盈时，后端 `_upsert_bracket` 自动生成 OCO 保护单，来源列显示“手动”或“策略 <instance_id>”。
 
@@ -52,7 +52,7 @@
 
 - **无暂停/恢复**：页面只有新建/编辑/撤销，状态机只有 `ARMED`/`TRIGGERED`/`EXECUTING`/`FILLED`/`CANCELLED`/`REJECTED`，没有 `PAUSED`；派发要求中的“暂停/恢复”当前无实现，不能生成对应基线条目（`protective_order_service.py:30-32`、`ProtectiveOrdersView.vue:46-53`、`409-411`）。
 - **无自动刷新/SSE**：页面只在挂载、手动刷新、账号切换时拉列表；保护单触发后需手动刷新才可见（`ProtectiveOrdersView.vue`）。
-- **触发行情为品种级**：trade_gateway 从 Redis `md:last:{symbol}` 取最新价，不是合约级行情；跨月价差可能影响触发价（P2-09），本轮不重复判 ❌。
+- **触发行情为合约级**（F-83 已 CLOSED）：F-80 起经 `QuoteSnapshotReader` 取执行源并按合约归一化确认；LIVE 只读本账号 CTP、SIM 读 TQ/整体切 CTP，不再用品种级价格替代执行。
 - **触发前置条件**：tick 超过 120s、账号会话未 ready、持仓数据不可信时，保护单保持 `ARMED` 并延后，页面不展示延后原因（`trade_gateway.py:2034-2096`、`106`）。
 - **创建校验与数量边界**：创建/改价前校验品种元数据（未知品种 422 `INSTRUMENT_UNKNOWN`）、对应方向持仓（柜台快照优先，快照不可用 fail-closed）、触发价 tick 对齐与相对持仓均价边界；无持仓 409 `NO_POSITION`（F-06 已随 C07 闭环）。数量后端只校验为正，不校验是否超过持仓：超过部分在触发时按柜台持仓截断；前端新建弹窗有“≤持仓”提示。
 - **OCO 只能自动生成**：页面没有 `oco_group` 输入；只有开仓同时设置止损+止盈时由 `_upsert_bracket` 生成 OCO，列表只读展示。

@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import asyncio
 import traceback
+from datetime import UTC, datetime
+from time import monotonic
 
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
+from ..common.settings import settings
 from ..trading.application.backtest_service import (
     QUEUE_KEY,
     claim_run,
@@ -27,6 +30,12 @@ from ..trading.application.backtest_service import (
 )
 from ..trading.infrastructure.backtest.engine import BacktestCancelled
 from .base import ProcessBase
+
+# F-15：运行期孤儿巡检周期 + 多 worker 互斥锁。锁 TTL 覆盖一轮巡检，
+# 进程崩溃时自然过期；正常完成/失败主动释放，避免与正常入队/取消互抢。
+ORPHAN_SWEEP_INTERVAL_SECONDS = 300
+ORPHAN_SWEEP_LOCK_SECONDS = 120
+ORPHAN_SWEEP_LOCK_KEY = f"{settings.redis_key_prefix}:backtest:orphan_sweep"
 
 
 class BacktestWorker(ProcessBase):
@@ -48,7 +57,14 @@ class BacktestWorker(ProcessBase):
             self.logger.warning("发现 %d 个中断任务，已自动重排", len(requeue))
         self.logger.info("回测 worker 就绪，等待 %s", QUEUE_KEY)
 
+        next_sweep = monotonic() + ORPHAN_SWEEP_INTERVAL_SECONDS
         while not self.stopped:
+            # F-15：启动恢复只覆盖进程重启时刻；运行期 Redis 重启/flush 或
+            # BRPOP 后异常仍会产生孤儿 PENDING，因此周期巡检复用同一接管逻辑。
+            # 巡检异常只告警，不阻塞正常取任务。
+            if monotonic() >= next_sweep:
+                await self._sweep_orphans_guarded()
+                next_sweep = monotonic() + ORPHAN_SWEEP_INTERVAL_SECONDS
             try:
                 item = await self._redis.brpop(QUEUE_KEY, timeout=5)
             except RedisTimeoutError:
@@ -91,6 +107,61 @@ class BacktestWorker(ProcessBase):
                 self.logger.error("回测 %s 失败: %s", run_id, exc)
             else:
                 self.logger.info("回测 %s 完成，状态 %s", run_id, status)
+
+    async def sweep_orphan_pending(
+        self, *, now: datetime | None = None
+    ) -> list[str]:
+        """F-15 运行期巡检：接管 PG PENDING 但队列中无消息的孤儿任务。
+
+        与正常入队/取消/多 worker 的互斥：
+        - Redis 短锁保证同一时刻只有一个 worker 巡检（retry_count 只累计一次）；
+        - ``recover_pending_not_queued`` 只处理超过宽限期的 PENDING，刚创建、
+          正在入队的任务不会被误判；
+        - 入队前再读一次队列，取消/正常入队已处理的 run_id 不重复入队。
+        """
+        assert self._redis is not None
+        acquired = await self._redis.set(
+            ORPHAN_SWEEP_LOCK_KEY,
+            self.name,
+            nx=True,
+            ex=ORPHAN_SWEEP_LOCK_SECONDS,
+        )
+        if not acquired:
+            return []
+        try:
+            queued = {
+                str(item) for item in await self._redis.lrange(QUEUE_KEY, 0, -1)
+            }
+            requeue = await recover_pending_not_queued(
+                queued=queued,
+                now=now or datetime.now(UTC),
+                reason="回测 worker 巡检发现未入队 PENDING",
+            )
+            if not requeue:
+                return []
+            current = {
+                str(item) for item in await self._redis.lrange(QUEUE_KEY, 0, -1)
+            }
+            pending = [run_id for run_id in requeue if run_id not in current]
+            for run_id in pending:
+                await enqueue(run_id)
+            if pending:
+                self.logger.warning(
+                    "巡检发现 %d 个孤儿回测任务，已重新入队", len(pending)
+                )
+            return pending
+        finally:
+            try:
+                await self._redis.delete(ORPHAN_SWEEP_LOCK_KEY)
+            except Exception as exc:  # noqa: BLE001 - 释放失败由 TTL 兜底
+                self.logger.warning("释放回测孤儿巡检锁失败: %s", exc)
+
+    async def _sweep_orphans_guarded(self) -> None:
+        """巡检异常隔离：Redis/DB 抖动不能让 worker 主循环退出。"""
+        try:
+            await self.sweep_orphan_pending()
+        except Exception as exc:  # noqa: BLE001 - 巡检失败不阻塞正常回测
+            self.logger.warning("回测孤儿巡检失败: %s", exc)
 
 
 def main() -> None:

@@ -59,6 +59,21 @@ class Settings(BaseSettings):
     web_session_days: int = 7  # 会话有效期（天）
     web_cookie_secure: bool = False  # 反代终止 TLS 后改 True（HTTPS only cookie）
 
+    # F80-C1：CTP 行情动态订阅/退订（docs/features/inventory.md §8.8）。
+    # 引用归零后先宽限保留，期间重新引用则取消退订；保护单/持仓来源不计入宽限例外——
+    # 它们本身就让引用非空（硬保留）。
+    md_ctp_unsub_grace_seconds: int = 300
+    # 订阅成功后等待该合约首 tick 的探测窗口；超时按交易时段区分 no_tick / market_closed。
+    md_ctp_first_tick_timeout_seconds: int = 15
+    # MANUAL_VIEW 短租时长：到期未续租即视为不再需要该合约。
+    md_ctp_manual_view_ttl_seconds: int = 60
+    # 持久来源（持仓/策略/保护单/未完成委托）的周期重扫间隔。
+    md_ctp_sync_interval_seconds: int = 15
+    # 能力探测结果缓存（Redis）TTL；状态键本身无 TTL、显式维护。
+    md_ctp_capability_ttl_seconds: int = 3600
+    # 冷启动/排障用初始订阅合约（逗号分隔）。生产默认空：只按实际需求动态订阅。
+    md_ctp_bootstrap_contracts: str = ""
+
     # 账户估算初始资金（P1：本地估算口径的起点；ATS_INITIAL_CAPITAL 可覆盖）
     initial_capital: Decimal = Decimal("1000000")
 

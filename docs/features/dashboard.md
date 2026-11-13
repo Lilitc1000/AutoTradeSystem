@@ -13,7 +13,7 @@
 **数据来源**
 
 - 账号上下文：`GET /api/accounts`（tradeAccounts store）；`activeId` 决定后续请求的 `account_id`。无 `activeId` 时不发交易类请求，资金/持仓/动态进入空态。
-- 资金摘要：`GET /api/trading/account-summary?account_id=`；`source=BROKER` 时权益/可用/保证金/已实现/浮盈来自 Redis `trade:broker_positions:{account_id}` 中的柜台资金快照（`Balance`/`Available`/`CurrMargin`/`CloseProfit`/`PositionProfit`），`source=LOCAL` 时用 `trades` 投影 + Redis `md:last:{symbol}`/日线收盘估算；日切快照来自 `daily_pnl`。
+- 资金摘要：`GET /api/trading/account-summary?account_id=`；`source=BROKER` 时权益/可用/保证金/已实现/浮盈来自 Redis `trade:broker_positions:{account_id}` 中的柜台资金快照（`Balance`/`Available`/`CurrMargin`/`CloseProfit`/`PositionProfit`），`source=LOCAL` 时用 `trades` 投影 + `QuoteSnapshotReader` 快照（SIM TQ `md:last:{symbol}`；LIVE 只读本账号 `md:ctp:last:{account_id}:{contract}`）/日线收盘估算（日线仅静态展示，不产生涨跌幅）；日切快照来自 `daily_pnl`。
 - 持仓：`GET /api/trading/positions?account_id=`；`source=BROKER` 时来自 Redis `trade:broker_positions:{account_id}`（`broker_ok`、`broker_checked_at`），否则回退 `trades` 投影（`source=LOCAL`）。每行带后端权威 `float_pnl` 与 `float_pnl_source`（`BROKER`=逐持仓柜台 `PositionProfit`；`DERIVED`=后端按快照均价+后端行情计算；`null`=不可得，显示 `--`）。
 - 订单/成交：`GET /api/trading/orders?account_id=&open=true&limit=100` 取当前挂单；`GET /api/trading/trades?account_id=&limit=100`；实时动态只取最近成交，不混入挂单/撤单。
 - 实时更新：订阅作用域频道 `trade.fill.acct.<id>` / `trade.order.status.acct.<id>`；成交/订单状态到达后静默刷新账户数据，另有 300ms/1.5s 补刷新与 15s 兜底轮询（`stores/account.ts`）。轮询静默，不显示 spinner。

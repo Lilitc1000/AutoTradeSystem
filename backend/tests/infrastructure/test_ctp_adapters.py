@@ -55,6 +55,7 @@ class FakeBus:
         self.fills: list[dict[str, Any]] = []
         self.ticks: list[dict[str, Any]] = []
         self.snapshots: list[tuple[str, dict[str, Any]]] = []
+        self.ctp_snapshots: list[tuple[int, str, dict[str, Any]]] = []
 
     async def publish_bar(self, payload: dict[str, Any]) -> None:
         self.bars.append(payload)
@@ -64,6 +65,11 @@ class FakeBus:
 
     async def save_quote_snapshot(self, symbol: str, payload: dict[str, Any]) -> None:
         self.snapshots.append((symbol, payload))
+
+    async def save_ctp_quote_snapshot(
+        self, account_id: int, contract: str, payload: dict[str, Any]
+    ) -> None:
+        self.ctp_snapshots.append((account_id, contract, payload))
 
     async def publish(self, channel: str, payload: dict[str, Any]) -> None:
         if channel == "trade.fill":
@@ -441,7 +447,9 @@ class TestCtpMarketData:
         ]
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
         bus = FakeBus()
-        md = A.CtpMarketData(A.CtpConfig(), bus, {"rb": _instrument()}, interval_minutes=1)
+        md = A.CtpMarketData(
+            A.CtpConfig(account_id=331), bus, {"rb": _instrument()}, interval_minutes=1
+        )
         md.subscribe(["rb"])
         await md.start()
         for _ in range(80):
@@ -454,8 +462,38 @@ class TestCtpMarketData:
         # P1：tick 同时上总线 + 写 Redis 快照（行情中心实时数据源）
         assert len(bus.ticks) == 3
         assert bus.ticks[-1]["symbol"] == "rb"
-        assert len(bus.snapshots) == 3
-        assert bus.snapshots[-1][0] == "rb"
+        # F80-A：CTP 快照按账号 + 合约写 md:ctp:last，绝不写 TQ 的 md:last
+        assert bus.snapshots == []
+        assert len(bus.ctp_snapshots) == 3
+        assert bus.ctp_snapshots[-1][0] == 331
+        assert bus.ctp_snapshots[-1][1] == "rb"
+        assert bus.ctp_snapshots[-1][2]["source"] == "ctp"
+        assert bus.ctp_snapshots[-1][2]["account_id"] == 331
+        await md.stop()
+
+    async def test_pause_then_resume_resubscribes_current_contracts(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """F80-D：窗口外 pause 停 worker；恢复后按当前订阅集合重新订阅。"""
+        _install_fake_mp(monkeypatch)
+        _reset_fake_worker([{"type": A.READY, "trading_day": "20260101"}])
+        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        md = A.CtpMarketData(
+            A.CtpConfig(),
+            FakeBus(),
+            {"rb": _instrument("rb"), "cu": _instrument("cu")},
+        )
+        md.subscribe(["rb"])
+        await md.start()
+        assert _fake_worker.calls[0][0] == ["rb"]
+
+        assert await md.pause() is True
+        assert md._worker is None  # noqa: SLF001
+
+        # 窗口外控制通道仍可追加需求，恢复时必须一并重订
+        md.subscribe_contracts(["cu2601"])
+        assert await md.resume() is True
+        assert _fake_worker.calls[-1][0] == ["rb", "cu2601"]
         await md.stop()
 
 
@@ -825,7 +863,7 @@ class TestCtpTradeGateway:
         gw = A.CtpTradeGateway(A.CtpConfig(), bus)
         await gw.start()
 
-        def tick(_contract: str) -> Tick:
+        def tick(_contract: str, _account_id: int | None = None) -> Tick:
             return Tick(
                 symbol="rb2601",
                 ts=datetime.now(UTC),

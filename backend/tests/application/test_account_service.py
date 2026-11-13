@@ -1087,3 +1087,107 @@ class TestAccountRouterCtpFieldLimits:
             app.exception_handlers.get(RequestValidationError)
             is validation_exception_handler
         )
+
+
+class TestCtpSessionProfile:
+    """F80-D：行情窗口 profile 的持久化、更新与 active account 下发。"""
+
+    async def test_create_defaults_to_standard(self, service: AccountService) -> None:
+        created = await service.create_account(_payload())
+        assert created["ctp_session_profile"] == "STANDARD"
+
+    async def test_create_and_update_explicit_profile(
+        self, service: AccountService
+    ) -> None:
+        created = await service.create_account(
+            _payload(user_id="md-7x24", ctp_session_profile="SIMNOW_7X24")
+        )
+        assert created["ctp_session_profile"] == "SIMNOW_7X24"
+
+        updated = await service.update_account(
+            created["id"], {"ctp_session_profile": " standard "}
+        )
+        assert updated["ctp_session_profile"] == "STANDARD"
+
+        configs = await service.active_configs()
+        mine = [row for row in configs if row["account_id"] == created["id"]]
+        assert mine[0]["ctp_session_profile"] == "STANDARD"
+
+    async def test_invalid_profile_is_rejected_on_create_and_update(
+        self, service: AccountService
+    ) -> None:
+        with pytest.raises(ValidationError, match="STANDARD / SIMNOW_7X24"):
+            await service.create_account(
+                _payload(user_id="md-bad", ctp_session_profile="GUESSED")
+            )
+        created = await service.create_account(_payload(user_id="md-ok"))
+        with pytest.raises(ValidationError, match="STANDARD / SIMNOW_7X24"):
+            await service.update_account(
+                created["id"], {"ctp_session_profile": "GUESSED"}
+            )
+        listed = await service.list_accounts()
+        assert [row for row in listed if row["id"] == created["id"]][0][
+            "ctp_session_profile"
+        ] == "STANDARD"
+
+    async def test_non_owner_cannot_update_profile(
+        self, service: AccountService, db: Database
+    ) -> None:
+        async with db.session() as session:
+            owner = WebUser(
+                username="md-owner",
+                password_hash=hash_password("password8"),
+                role="user",
+            )
+            other = WebUser(
+                username="md-other",
+                password_hash=hash_password("password8"),
+                role="user",
+            )
+            session.add_all([owner, other])
+            await session.flush()
+            owner_id, other_id = int(owner.id), int(other.id)
+        created = await service.create_account(
+            _payload(user_id="md-own"), owner_id=owner_id
+        )
+        with pytest.raises(KeyError, match="账号不存在"):
+            await service.update_account(
+                created["id"],
+                {"ctp_session_profile": "SIMNOW_7X24"},
+                owner_id=other_id,
+                is_admin=False,
+            )
+        # admin 不受 owner 限制（沿用现有账号编辑规则）。
+        updated = await service.update_account(
+            created["id"],
+            {"ctp_session_profile": "SIMNOW_7X24"},
+            owner_id=other_id,
+            is_admin=True,
+        )
+        assert updated["ctp_session_profile"] == "SIMNOW_7X24"
+
+
+class TestCtpSessionProfileRouter:
+    """非法 profile 在 Pydantic 入口直接 422；不触碰 DB。"""
+
+    @staticmethod
+    async def _call(app: Any, method: str, path: str, body: Any) -> tuple[int, str]:
+        return await TestAccountRouterCtpFieldLimits._call(  # noqa: SLF001
+            app, method, path, body
+        )
+
+    async def test_create_invalid_profile_is_422(self) -> None:
+        app = TestAccountRouterCtpFieldLimits._app()  # noqa: SLF001
+        body = _payload(ctp_session_profile="GUESSED")
+        status, text = await self._call(app, "POST", "/api/accounts", body)
+        assert status == 422
+        assert "ctp_session_profile" in text
+        assert body["password"] not in text
+
+    async def test_update_invalid_profile_is_422(self) -> None:
+        app = TestAccountRouterCtpFieldLimits._app()  # noqa: SLF001
+        status, text = await self._call(
+            app, "PUT", "/api/accounts/1", {"ctp_session_profile": "GUESSED"}
+        )
+        assert status == 422
+        assert "ctp_session_profile" in text

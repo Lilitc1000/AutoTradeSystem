@@ -895,6 +895,12 @@ class TradeAccount(Base):
     environment: Mapped[str] = mapped_column(
         String(8), nullable=False, default="UNKNOWN", server_default="UNKNOWN"
     )
+    # F80-D：账号级 CTP 服务窗口 profile（STANDARD / SIMNOW_7X24）。由
+    # md_gateway 与 trade_gateway 共用（窗口外不建连/不重连）；不参与交易
+    # 环境/权限判定；默认 STANDARD。
+    ctp_session_profile: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="STANDARD", server_default="STANDARD"
+    )
     user_id: Mapped[str] = mapped_column(String(32), nullable=False)
     encrypted_password: Mapped[str] = mapped_column(Text, nullable=False)
     app_id: Mapped[str] = mapped_column(String(32), nullable=False, default="simnow_client_test")
@@ -913,6 +919,10 @@ class TradeAccount(Base):
         CheckConstraint(
             "environment IN ('LIVE','SIM','UNKNOWN')",
             name="ck_trade_accounts_environment",
+        ),
+        CheckConstraint(
+            "ctp_session_profile IN ('STANDARD','SIMNOW_7X24')",
+            name="ck_trade_accounts_ctp_session_profile",
         ),
         Index("ix_trade_accounts_active", "is_active"),
     )

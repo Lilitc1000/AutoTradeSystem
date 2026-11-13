@@ -1,13 +1,16 @@
-/** 五档盘口（F-70）：中间价行与档位行必须同一套三列结构（标签/价格/量列）。 */
+/** 五档盘口（F-70/F80-C2）：档位行与中间价行同一套三列结构；档数只认当前源。 */
 import { describe, expect, it } from "vitest";
 import { mount } from "@vue/test-utils";
 import OrderBook from "../src/components/OrderBook.vue";
 import type { QuoteSnapshot } from "../src/api/market";
 
+/** 快照时间必须贴近 now：展示层按 ts 降级（>60s 延迟、>600s 过期），固定旧时间会误判过期。 */
+const TS = new Date().toISOString();
+
 const QUOTE: QuoteSnapshot = {
   symbol: "ag",
   contract: "ag2702",
-  ts: "2026-11-10T01:17:15",
+  ts: TS,
   last: "12666",
   pre_settlement: "12610",
   change_pct: -0.44,
@@ -16,6 +19,10 @@ const QUOTE: QuoteSnapshot = {
   low: "12600",
   volume: "278235",
   open_interest: "249137",
+  source: "ctp",
+  quality: "executable",
+  environment: "LIVE",
+  depth_levels: 5,
   bids: [
     ["12665", "8"],
     ["12664", "10"],
@@ -56,28 +63,53 @@ describe("OrderBook 五档", () => {
     expect(wrapper.find(".ob-last .ob-last-price").classes()).toContain("text-down");
   });
 
-  it("涨幅缺失显示 --，不补假数据", () => {
-    const wrapper = mount(OrderBook, { props: { quote: { ...QUOTE, change_pct: null } } });
+  it("基准缺失时涨幅为 --（不用昨收回退）", () => {
+    const wrapper = mount(OrderBook, {
+      props: { quote: { ...QUOTE, pre_settlement: null, prev_close: "12600" } },
+    });
     expect(wrapper.find(".ob-last .ob-pct").text()).toBe("--");
     expect(wrapper.find(".ob-last .ob-pct").classes()).toContain("text-flat");
   });
 
-  it("1 档深度：ask/bid 行用显式类，买盘不再依赖行号/档位数量着卖盘色", () => {
+  it("1 档深度：只渲染 1 档真实档位，其余占位 --（不补 TQ 五档）", () => {
     const wrapper = mount(OrderBook, {
       props: {
-        quote: { ...QUOTE, asks: [["12667", "23"]], bids: [["12665", "8"]] },
+        quote: {
+          ...QUOTE,
+          depth_levels: 1,
+          asks: [["12667", "23"]],
+          bids: [["12665", "8"]],
+        },
       },
     });
     const rows = wrapper.findAll(".ob-row");
-    expect(rows).toHaveLength(2);
-    expect(rows[0].classes()).toContain("ask-row");
-    expect(rows[0].classes()).not.toContain("bid-row");
-    expect(rows[1].classes()).toContain("bid-row");
-    expect(rows[1].classes()).not.toContain("ask-row");
-    // 方向色由行类 CSS 承担（不再用模板 text-up/text-down），1 档买盘仍归属 bid-row
-    expect(rows[0].find(".ob-price").classes()).not.toContain("text-up");
-    expect(rows[1].find(".ob-price").classes()).not.toContain("text-down");
-    expect(rows[1].find(".ob-bar").exists()).toBe(true);
+    // 固定 5 档网格：不足档位用占位行保持列对齐
+    expect(rows).toHaveLength(10);
+    const placeholders = wrapper.findAll(".ob-placeholder");
+    expect(placeholders).toHaveLength(8);
+
+    const askRows = wrapper.findAll(".ob-row.ask-row");
+    const bidRows = wrapper.findAll(".ob-row.bid-row");
+    expect(askRows).toHaveLength(5);
+    expect(bidRows).toHaveLength(5);
+    // 卖1（最后一行卖档）/买1（第一行买档）有真实价，其余 --
+    expect(askRows[4].find(".ob-price").text()).toBe("12,667.00");
+    expect(askRows[0].find(".ob-price").text()).toBe("--");
+    expect(bidRows[0].find(".ob-price").text()).toBe("12,665.00");
+    expect(bidRows[1].find(".ob-price").text()).toBe("--");
+    // 方向色由行类 CSS 承担，1 档买盘仍归属 bid-row
+    expect(askRows[4].find(".ob-price").classes()).not.toContain("text-up");
+    expect(bidRows[0].find(".ob-price").classes()).not.toContain("text-down");
+    expect(bidRows[0].find(".ob-bar").exists()).toBe(true);
+    // 说明：不跨源补档
+    expect(wrapper.get('[data-testid="orderbook-note"]').text()).toContain("仅 1 档");
+  });
+
+  it("depth_levels 与实际数组不一致时取实际档位（不超出真实数据）", () => {
+    const wrapper = mount(OrderBook, {
+      props: { quote: { ...QUOTE, depth_levels: 5, bids: [["12665", "8"]], asks: [["12667", "23"]] } },
+    });
+    expect(wrapper.findAll(".ob-placeholder")).toHaveLength(8);
   });
 
   it("5 档深度：每一行都带对应方向类（不按第 7 行切色）", () => {
@@ -91,5 +123,35 @@ describe("OrderBook 五档", () => {
       expect(row.classes()).toContain("bid-row");
       expect(row.classes()).not.toContain("ask-row");
     }
+  });
+
+  it("行情不可用：价格与涨幅 --，不渲染任何档位，说明原因", () => {
+    const wrapper = mount(OrderBook, {
+      props: {
+        quote: {
+          ...QUOTE,
+          quality: "unavailable",
+          quote_unavailable_reason: "CTP_NO_TICK",
+        },
+      },
+    });
+    expect(wrapper.find(".ob-last .ob-last-price").text()).toBe("--");
+    expect(wrapper.find(".ob-last .ob-pct").text()).toBe("--");
+    expect(wrapper.findAll(".ob-row")).toHaveLength(0);
+    expect(wrapper.get('[data-testid="orderbook-note"]').text()).toContain("无盘口");
+  });
+
+  it("无快照（quote=null）：显示「暂无行情」占位，不渲染档位", () => {
+    const wrapper = mount(OrderBook, { props: { quote: null } });
+    expect(wrapper.get('[data-testid="orderbook-empty"]').text()).toBe("暂无行情");
+    expect(wrapper.findAll(".ob-row")).toHaveLength(0);
+  });
+
+  it("无盘口（levels=0）：显示无盘口说明", () => {
+    const wrapper = mount(OrderBook, {
+      props: { quote: { ...QUOTE, depth_levels: 0, bids: [], asks: [] } },
+    });
+    expect(wrapper.findAll(".ob-row")).toHaveLength(0);
+    expect(wrapper.get('[data-testid="orderbook-note"]').text()).toContain("无盘口深度");
   });
 });

@@ -56,8 +56,12 @@ async def _quota_or_default(session: AsyncSession, user_id: int) -> dict[str, in
     return _quota_dict(row)
 
 
-async def _lock_user_quota(session: AsyncSession, user_id: int) -> None:
-    """事务级 advisory lock；同用户配额写入串行化，提交/回滚自动释放。"""
+async def lock_user_quota(session: AsyncSession, user_id: int) -> None:
+    """事务级 advisory lock；同用户配额/重复提交写入串行化，提交/回滚自动释放。
+
+    配额校验与策略创建/新版本/建实例的幂等检查共用同一锁，保证
+    “查重 + 插入”在同一事务内串行，避免并发双击突破防护（F-102）。
+    """
     await session.execute(
         text("SELECT pg_advisory_xact_lock(:ns, :uid)"),
         {"ns": _QUOTA_LOCK_NS, "uid": int(user_id)},
@@ -69,7 +73,7 @@ def _exceeded(resource: str, current: int, limit: int) -> ValidationError:
 
 
 async def ensure_strategy_create(session: AsyncSession, user_id: int) -> None:
-    await _lock_user_quota(session, user_id)
+    await lock_user_quota(session, user_id)
     quota = await _quota_or_default(session, user_id)
     count = (
         await session.execute(
@@ -83,7 +87,7 @@ async def ensure_strategy_create(session: AsyncSession, user_id: int) -> None:
 async def ensure_version_create(
     session: AsyncSession, user_id: int, strategy_pk: int
 ) -> None:
-    await _lock_user_quota(session, user_id)
+    await lock_user_quota(session, user_id)
     quota = await _quota_or_default(session, user_id)
     count = (
         await session.execute(
@@ -107,7 +111,7 @@ async def ensure_instance_create(
     创建时实例尚未绑定账号，无法判定 SIM/LIVE；``max_live_instances`` 移到
     ``ensure_instance_start``，在启动绑定账号后校验。
     """
-    await _lock_user_quota(session, user_id)
+    await lock_user_quota(session, user_id)
     quota = await _quota_or_default(session, user_id)
     if symbols > quota["max_symbols_per_instance"]:
         raise _exceeded("单实例订阅品种数", symbols, quota["max_symbols_per_instance"])
@@ -136,7 +140,7 @@ async def ensure_instance_start(
         raise ValidationError("执行环境必须是 SIM/LIVE")
     if env != "LIVE":
         return
-    await _lock_user_quota(session, user_id)
+    await lock_user_quota(session, user_id)
     quota = await _quota_or_default(session, user_id)
     live = (
         await session.execute(
@@ -156,7 +160,7 @@ async def ensure_instance_start(
 
 async def ensure_backtest_create(session: AsyncSession, user_id: int) -> None:
     """按北京时间自然日统计回测任务创建数。"""
-    await _lock_user_quota(session, user_id)
+    await lock_user_quota(session, user_id)
     local_now = datetime.now(ZoneInfo("Asia/Shanghai"))
     local_start = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
     start = local_start.astimezone(UTC)
@@ -179,6 +183,7 @@ __all__ = [
     "ensure_instance_create",
     "ensure_instance_start",
     "ensure_strategy_create",
+    "lock_user_quota",
     "ensure_version_create",
     "get_quota",
 ]

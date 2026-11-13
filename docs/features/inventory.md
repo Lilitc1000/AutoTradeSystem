@@ -419,3 +419,86 @@
 **非目标**
 
 - 不把开仓改异步；不做任务管理 UI/任务历史/持久通知；不做自动撤单、自动反向、批量平仓；不做无限重试/跨交易时段延长；不新增 CTP 会话；不改变 `ExecutionService` 追价算法。
+
+### 8.8 F-80 行情分源与执行隔离（永久口径，2026-11-13 固化）
+
+> 来源：F-80 临时设计页（已删除）与代码/定向测试事实；本文是唯一长期口径，`system-trading.md`
+> 「执行行情源（F-80）」、`system-data-strategy.md`、`market.md`、`market-symbol.md` 只保留摘要。
+> 状态：**代码/定向测试在工作区完成，reviewer 仍有严重项修复中，未 commit**。
+
+**需求（用户 2026-11-12 已定，不再重开）**
+
+1. **按环境分源**：SIM/研究以 TQ 为主、CTP 仿真可用时整体兜底；LIVE 只以**当前 active 账号的
+   CTP 行情**为执行源；TQ 在 LIVE 只用于研究/回测/历史/非执行展示。
+2. **LIVE 无 CTP 行情 = `quote_unavailable`**：开仓、保护单触发、R-10 一律 fail-closed；
+   不得用 TQ、日线、`pre_close`、旧 tick、品种级价或其他合约价替代执行。
+3. **key 分离**：`{prefix}:md:last:{symbol}` **只由 `tq_stream` 写**，语义为 **TQ-only**
+   （品种级，历史键名保留）；`{prefix}:md:ctp:last:{account_id}:{contract}` **只由 `md_gateway` 写**
+   （账号+合约级）。两键互不覆盖、禁止双写；CTP 快照不得跨账号读取。
+4. **单源完整性**：一份快照的价格、`ts`、`pre_settlement`、盘口、`contract` 必须同源；
+   **禁止字段级跨源拼接**，也不存在 `base_source` 混合视图。
+5. **涨跌幅基准**：只取当前快照同源 `pre_settlement`；缺失显示 `--`/`change_pct=null`，
+   不用 `pre_close`/日线/另一源补。
+6. **盘口**：柜台返回几档显示几档（`depth.levels` 与 `len(bids/asks)` 一致），不拿 TQ 补档。
+7. **读端统一**：应用（API/交易网关/保护单/R-10）只能经 `QuoteSnapshotReader` 读取；
+   交易链路不得直读 Redis key。响应/SSE 必须带 `source/quality/environment`（CTP 另带 `account_id`）。
+8. **动态订阅**：CTP 按持仓/策略/保护单/未完成委托/手动查看动态订阅，引用归零宽限 300s 后退订；
+   **持仓与 ARMED 保护单为硬保留**，退订不得伤害执行；能力以首 tick 探测（`no_tick`/
+   `market_closed`/`denied`/`session_down`），不假设账号有某交易所行情。
+9. **单账号会话限制（当前实现）**：`md_gateway` 启动时只解析**一个 active 账号**建立 CTP 行情会话
+   （compose/`--symbols` 仅冷启动 bootstrap，开发态 `rb2701`）；多账号并行行情会话不在本轮。
+
+**非目标**
+
+- 不做 LIVE 用 TQ 兜底执行；不做跨源字段合并；不新增 TQ 按合约 key；
+- 不改 R-10 阈值（120s/保证金比例）、保护单状态机与触发条件；不改 `md.bar`/策略/回测语义；
+- 不做 CTP 全市场预订阅、不假设未探测的交易所行情；不做 `md:last` 改名。
+
+**验收指针（test 消费）**
+
+- 后端定向：`test_quote_snapshot_reader.py`、`test_quote_reader_capability.py`、
+  `test_ctp_quote_keys.py`、`test_ctp_md_worker.py`、`test_ctp_subscription_manager.py`、
+  `test_ctp_subscription_registry.py`、`test_md_gateway.py`（均已纳入 R1）。
+- 前端：`frontend/tests/ctp_session_profile.spec.ts`；E2E `market-source.spec.ts`（6 项 mock）。
+- 关键断言：LIVE 仅 TQ 可用 → `unavailable` 且不返回 TQ 价；CTP 1 档不补；基准缺失 `--`；
+  LIVE 停 CTP 时开仓/保护单/R-10 fail-closed；两源写点各一处。
+- 运行态：F-18 行情列表实时化待 13:30；LIVE/CTP 运行态与窗口边界见 §8.9 与 B-013。
+
+### 8.9 账号 CTP 服务窗口 `ctp_session_profile`（永久口径，2026-11-13 固化）
+
+> 来源：migration `a8b9c0d1e2f3`（新增列）与 `b9c0d1e2f3a4`（rename）、
+> `trading/infrastructure/ctp/ctp_session_profile.py`、`processes/md_gateway.py`、
+> `processes/trade_gateway.py`；本文是唯一长期口径。
+
+**需求**
+
+1. **账号字段，不猜**：CTP 服务窗口是 `trade_accounts.ctp_session_profile` 的显式配置，取值
+   `STANDARD`（默认）或 `SIMNOW_7X24`（每天 **16:00–次日 09:00**，不区分周末/节假日）。
+   **禁止按账号名、资金账号、前置地址或 env 映射猜测 7x24**。
+2. **同时门控行情与交易**：该字段是 CTP 前置服务窗口，`md_gateway` 与 `trade_gateway` 共用；
+   不参与交易环境/权限/`live_enabled` 判定。
+   - 行情：`SIMNOW_7X24` 用 16:00–次日 09:00；`STANDARD` 沿用标准日盘/夜盘时段（`in_trading_window`）。
+   - 交易：`SIMNOW_7X24` 窗口外**不启动、不重连** trade worker，已有会话主动 stop，循环内打
+     INFO「下次窗口开启 …」；窗口恢复自动建连。`STANDARD` 交易常连（不受窗口限制）。
+3. **CRUD 口径**：创建默认 `STANDARD`，可显式选 `SIMNOW_7X24`；创建/编辑均可改；非法值 422。
+4. **门控行为**：窗口外 `md_gateway` 主动 `pause()`（不启动/停止连接，避免前置关闭后反复重连刷 4097），
+   每 60s 复查，窗口恢复后 `resume()` 重建订阅；`CTP_MD_SESSION_GATE=1` 只是行情门控总开关
+   （=0 可关闭行情门控，不改变交易侧窗口判断）。
+5. **迁移事实**：`a8b9c0d1e2f3` 首次新增该账号窗口列（默认 `STANDARD`）+ 取值约束；
+   `b9c0d1e2f3a4` 已执行，将列与约束正式 rename 为 `ctp_session_profile` /
+   `ck_trade_accounts_ctp_session_profile`（数据不变，不回填、不按账号名/前置猜测）。
+6. **当前环境**：318 已显式设为 `SIMNOW_7X24`；`md_gateway` 已重启，窗口外 pause 行为已生效；
+   20 项 E2E 通过。
+
+**验收指针**
+
+- 后端定向：`test_ctp_session_profile.py`、`test_ctp_session_profile_migration.py`、
+  `test_md_gateway.py`（窗口外 pause/恢复 resume）、`test_trade_gateway.py`（窗口外不启动/不重连）；
+  均已纳入 R1。
+- API/DB：`GET /api/accounts` 返回 `ctp_session_profile`；建/改非法值 422；`SELECT id,ctp_session_profile
+  FROM trade_accounts WHERE is_active;` 核对 318。
+- 运行态：窗口外（如日盘）`docker logs devcontainer-md_gateway-1` 无持续 4097、出现 pause；
+  `docker logs devcontainer-trade_gateway-1` 出现「下次窗口开启」INFO 且无重连刷屏；
+  窗口恢复后自动 resume/建连；**B-013 窗口边界待 16:00 复验**。
+
+**非目标**：不做多账号并行行情会话；不做按前置/账号自动识别；不在迁移中替用户猜测窗口。

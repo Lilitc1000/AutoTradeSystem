@@ -10,6 +10,7 @@ import KLineChart from "../components/KLineChart.vue";
 import TimeShareChart from "../components/TimeShareChart.vue";
 import OrderBook from "../components/OrderBook.vue";
 import OrderPanel from "../components/OrderPanel.vue";
+import QuoteSourceBadge from "../components/QuoteSourceBadge.vue";
 import TradeDetailModal from "../components/TradeDetailModal.vue";
 import ProtectiveOrderModal from "../components/ProtectiveOrderModal.vue";
 import OrderConfirmModal from "../components/OrderConfirmModal.vue";
@@ -18,8 +19,14 @@ import { protectiveOrdersApi, type ProtectiveOrderView } from "../api/protective
 import { errorText } from "../lib/errors";
 import { changeClass, fmt, fmtPct, heldContractsOf, normalizeContract } from "../lib/order";
 import { buildIntraday } from "../lib/intraday";
-import { num } from "../lib/quote";
-import { currentTradingDay } from "../lib/trading_sessions";
+import {
+  liveOpenBlockedReason,
+  num,
+  quoteBase,
+  quoteChangePct,
+  quoteDisplayLast,
+  quotePriceVisible,
+} from "../lib/quote";
 import { buildTradeMarkers, type ChartMarker } from "../lib/trade_markers";
 import {
   alignToTick,
@@ -53,8 +60,6 @@ const barsHint = ref<string | null>(null);
 const quote = computed(() => market.quotes[symbol.value] ?? null);
 const instrument = computed(() => market.instruments.find((i) => i.symbol === symbol.value) ?? null);
 const bars = computed(() => market.bars[`${symbol.value}@${interval.value}`] ?? []);
-/** 当前（或最近一个）交易日的起止——含夜盘（夜盘归属下一交易日）。 */
-const tradingDay = computed(() => currentTradingDay(symbol.value));
 
 /** 分时数据：历史 1m bars 填充到订阅前 + 实时 tick 接续（F-72）。
  * ⚠️ 不能只画订阅后的 tick——夜盘 21:00 到页面打开前左侧会整段空白。
@@ -69,29 +74,26 @@ const intraday = computed(() =>
   }),
 );
 
-/** 最高/最低：实时快照优先；快照 high/low 缺失（tq_stream 字段名问题，F-71）
- * 时回退当前交易日分时序列（1m bars + 订阅后 tick）的极值——真实数据，不补假值。
- * 往日序列不参与（休市回退到上一交易日时不能冒充今日高低）。
- */
-const dayExtremes = computed<{ high: number | null; low: number | null }>(() => {
-  const quoteHigh = num(quote.value?.high);
-  const quoteLow = num(quote.value?.low);
-  const highOk = quoteHigh !== null && quoteHigh > 0;
-  const lowOk = quoteLow !== null && quoteLow > 0;
-  if (highOk && lowOk) return { high: quoteHigh, low: quoteLow };
-  const series = intraday.value;
-  const prices = series.dayStart === tradingDay.value.base ? series.points.map((p) => p.price) : [];
-  return {
-    high: highOk ? quoteHigh : prices.length > 0 ? Math.max(...prices) : null,
-    low: lowOk ? quoteLow : prices.length > 0 ? Math.min(...prices) : null,
-  };
-});
-const prevClose = computed(() => {
-  if (quote.value?.prev_close !== null && quote.value?.prev_close !== undefined && quote.value.prev_close !== "") {
-    return Number(quote.value.prev_close);
-  }
-  return instrument.value?.prev_close ?? null;
-});
+/** 行情展示口径（F80-C2）：价格/涨跌幅/基准全部来自当前快照，不跨源、不回退历史。 */
+const quotePrice = computed(() => quoteDisplayLast(quote.value));
+const quotePct = computed(() => quoteChangePct(quote.value));
+/** 头部统一门禁：行情不可展示（LIVE unavailable/无来源）时所有字段一律 `--`，
+ *  禁止「价格 -- 但今开/成交量仍是旧值」的混排；缺失时不得用历史 bars 冒充今日。 */
+const quoteVisible = computed(() => quotePriceVisible(quote.value));
+const quoteOpen = computed(() => (quoteVisible.value ? num(quote.value?.open) : null));
+const quoteHigh = computed(() => (quoteVisible.value ? num(quote.value?.high) : null));
+const quoteLow = computed(() => (quoteVisible.value ? num(quote.value?.low) : null));
+/** 涨跌基准 = 同源昨结算；不可展示/缺失均显示 `--`（INV-80-7，不回退昨收/日线）。 */
+const quoteBaseValue = computed(() => (quoteVisible.value ? quoteBase(quote.value) : null));
+const quoteVolume = computed(() => (quoteVisible.value ? num(quote.value?.volume) : null));
+const quoteOpenInterest = computed(() =>
+  quoteVisible.value ? num(quote.value?.open_interest) : null,
+);
+
+/** F80-C2：LIVE 行情不可执行 → 保护单/开仓入口阻断（OrderPanel 内部同一判定）。
+ *  环境优先取行情响应（后端按 active 账号判定），缺失时用账号 effective_environment 兜底。 */
+const environment = computed(() => tradeAccounts.active?.effective_environment ?? null);
+const openBlockedReason = computed(() => liveOpenBlockedReason(quote.value, environment.value));
 
 /** 该品种持仓（下单面板可平量用）：后端 positions 已柜台快照优先。 */
 const positions = computed(() => account.positions);
@@ -211,6 +213,11 @@ const dragSummary = computed(() => {
 function openProtectiveModal() {
   if (tradeAccounts.activeId === null) {
     message.warning("未激活交易账号，无法创建保护单");
+    return;
+  }
+  // F80：按钮已禁用；这里兜底拦截程序化调用（实盘行情不可执行时保护单延后）。
+  if (openBlockedReason.value) {
+    message.warning(openBlockedReason.value);
     return;
   }
   protectiveModalOpen.value = true;
@@ -375,11 +382,14 @@ watch([bars, () => tradeAccounts.activeId], () => {
   void loadTradeMarkers();
 });
 // 切换账号 → 保护单列表必须跟随；关闭弹窗并丢弃旧账号待确认价格/错误（U4）。
+// 行情 store 已同步清空旧账号的 quotes/tickSeries，这里立即拉新账号当前品种，
+// 避免等 10s 兜底轮询；旧账号在途响应由 store epoch 丢弃。
 watch(
   () => tradeAccounts.activeId,
   () => {
     _resetProtectiveOnAccountChange();
     void loadProtectiveOrders();
+    void market.refreshQuote(symbol.value);
   },
 );
 
@@ -410,19 +420,19 @@ onUnmounted(() => {
         <span class="qh-name">{{ instrument?.name ?? symbol }}</span>
         <n-tag size="small" :bordered="false" type="info">{{ instrument?.exchange ?? "--" }}</n-tag>
         <span class="qh-symbol num text-tertiary">{{ symbol }}</span>
-        <n-tag v-if="quote?.live" size="small" :bordered="false" type="success" style="margin-left: 4px">实时</n-tag>
+        <QuoteSourceBadge :quote="quote" />
       </div>
-      <div class="qh-price num" :class="changeClass(quote?.change_pct !== null && quote?.change_pct !== undefined ? Number(quote.change_pct) : null)">
-        {{ fmt(quote?.last) }}
-        <span class="qh-pct">{{ fmtPct(quote?.change_pct !== null && quote?.change_pct !== undefined ? Number(quote.change_pct) : null) }}</span>
+      <div class="qh-price num" :class="changeClass(quotePct)" data-testid="quote-price">
+        {{ fmt(quotePrice) }}
+        <span class="qh-pct" data-testid="quote-change-pct">{{ fmtPct(quotePct) }}</span>
       </div>
       <div class="qh-stats num text-secondary">
-        <span>今开 {{ fmt(quote?.open) }}</span>
-        <span>最高 {{ fmt(dayExtremes.high) }}</span>
-        <span>最低 {{ fmt(dayExtremes.low) }}</span>
-        <span>昨收 {{ fmt(prevClose) }}</span>
-        <span>成交量 {{ fmt(quote?.volume, 0) }}</span>
-        <span>持仓 {{ fmt(quote?.open_interest, 0) }}</span>
+        <span data-testid="quote-open">今开 {{ fmt(quoteOpen) }}</span>
+        <span data-testid="quote-high">最高 {{ fmt(quoteHigh) }}</span>
+        <span data-testid="quote-low">最低 {{ fmt(quoteLow) }}</span>
+        <span data-testid="quote-base">昨结算 {{ fmt(quoteBaseValue) }}</span>
+        <span data-testid="quote-volume">成交量 {{ fmt(quoteVolume, 0) }}</span>
+        <span data-testid="quote-open-interest">持仓 {{ fmt(quoteOpenInterest, 0) }}</span>
       </div>
     </div>
 
@@ -469,8 +479,12 @@ onUnmounted(() => {
             <n-button
               size="tiny"
               data-testid="protective-entry"
-              :disabled="tradeAccounts.activeId === null"
-              :title="tradeAccounts.activeId === null ? '未激活交易账号' : '为当前持仓创建止损/止盈保护单'"
+              :disabled="tradeAccounts.activeId === null || !!openBlockedReason"
+              :title="
+                tradeAccounts.activeId === null
+                  ? '未激活交易账号'
+                  : (openBlockedReason ?? '为当前持仓创建止损/止盈保护单')
+              "
               @click="openProtectiveModal"
             >
               保护单
@@ -482,7 +496,7 @@ onUnmounted(() => {
           v-if="chartMode === 'timeshare'"
           :points="intraday.points"
           :day-start="intraday.dayStart"
-          :prev-close="prevClose"
+          :prev-close="quoteBaseValue"
           :symbol="symbol"
           :bars-points="intraday.barsPoints"
           :tick-points="intraday.tickPoints"
@@ -535,6 +549,7 @@ onUnmounted(() => {
           :broker-checked-at="account.brokerCheckedAt"
           :positions-loading="account.loading"
           :positions-error="account.error"
+          :environment="environment"
           compact
           @close-submitted="account.refreshAfterClose"
         />

@@ -378,6 +378,116 @@ class TestQuotas:
         assert sum(not isinstance(item, Exception) for item in results) == 1
         assert sum(isinstance(item, ValidationError) for item in results) == 1
 
+    async def test_double_click_strategy_create_returns_same_strategy(
+        self, services: Database
+    ) -> None:
+        """F-102：同内容双击创建只产生一条策略。"""
+        user = await _seed_user(services)
+        first, second = await asyncio.gather(
+            strategy_service.create_strategy(
+                name="double", code=CODE, owner_id=user.id, is_admin=False
+            ),
+            strategy_service.create_strategy(
+                name="double", code=CODE, owner_id=user.id, is_admin=False
+            ),
+        )
+        assert first["strategy_id"] == second["strategy_id"]
+        async with services.session() as session:
+            count = (
+                await session.execute(
+                    select(Strategy).where(Strategy.owner_id == user.id)
+                )
+            ).scalars().all()
+        assert len(count) == 1
+
+    async def test_double_click_add_version_returns_same_version(
+        self, services: Database
+    ) -> None:
+        """F-102：同内容双击新增版本只产生一个不可变版本。"""
+        user = await _seed_user(services)
+        strategy = await strategy_service.create_strategy(
+            name="double-version", code=CODE, owner_id=user.id, is_admin=False
+        )
+        first, second = await asyncio.gather(
+            strategy_service.add_version(
+                strategy["strategy_id"],
+                code=CODE,
+                params={"fast_window": 5},
+                owner_id=user.id,
+                is_admin=False,
+            ),
+            strategy_service.add_version(
+                strategy["strategy_id"],
+                code=CODE,
+                params={"fast_window": 5},
+                owner_id=user.id,
+                is_admin=False,
+            ),
+        )
+        assert first["current_version"] == second["current_version"] == 2
+        assert len(first["versions"]) == len(second["versions"]) == 2
+
+    async def test_double_click_instance_create_returns_same_instance(
+        self, services: Database
+    ) -> None:
+        """F-102：同配置双击建实例只产生一个 STOPPED 实例。"""
+        user = await _seed_user(services)
+        strategy = await strategy_service.create_strategy(
+            name="double-instance", code=CODE, owner_id=user.id, is_admin=False
+        )
+        first, second = await asyncio.gather(
+            strategy_service.create_instance(
+                strategy["strategy_id"],
+                version=1,
+                subscriptions=["rb@15m"],
+                owner_id=user.id,
+                is_admin=False,
+            ),
+            strategy_service.create_instance(
+                strategy["strategy_id"],
+                version=1,
+                subscriptions=["rb@15m"],
+                owner_id=user.id,
+                is_admin=False,
+            ),
+        )
+        assert first["instance_id"] == second["instance_id"]
+        async with services.session() as session:
+            rows = (
+                await session.execute(
+                    select(StrategyInstance).where(
+                        StrategyInstance.owner_id == user.id
+                    )
+                )
+            ).scalars().all()
+        assert len(rows) == 1
+
+    async def test_admin_double_click_instance_create_is_idempotent(
+        self, services: Database
+    ) -> None:
+        """F-102：admin 跳过配额也不得因双击建出两个同配置实例。"""
+        admin = await _seed_admin(services, "double-admin")
+        strategy = await strategy_service.create_strategy(
+            name="admin-double", code=CODE, owner_id=admin.id, is_admin=True
+        )
+        first, second = await asyncio.gather(
+            strategy_service.create_instance(
+                strategy["strategy_id"],
+                version=1,
+                subscriptions=["rb@15m"],
+                owner_id=admin.id,
+                is_admin=True,
+            ),
+            strategy_service.create_instance(
+                strategy["strategy_id"],
+                version=1,
+                subscriptions=["rb@15m"],
+                owner_id=admin.id,
+                is_admin=True,
+            ),
+        )
+        assert first["instance_id"] == second["instance_id"]
+
     async def test_version_quota_blocks_new_version(self, services: Database) -> None:
         user = await _seed_user(services, max_versions_per_strategy=1)
         strategy = await strategy_service.create_strategy(

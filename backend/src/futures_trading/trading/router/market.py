@@ -1,14 +1,17 @@
 """行情 API（P1）：品种列表 / K 线数据 / 实时快照。
 
 数据来源分层：
-- 实时：Redis 快照键 md:last:{symbol}（md_gateway CTP 适配器写，TTL 600s）
-  ——含五档/昨收/OHLC；无快照（非交易时段/未订阅）时回落日线收盘并标 live=false。
+- 实时：F80-B 起统一经 ``QuoteSnapshotReader`` 选源——SIM/研究读 TQ
+  ``md:last:{symbol}``，LIVE 只读当前 active 账号的 CTP
+  ``md:ctp:last:{account_id}:{contract}``；响应带 source/quality/environment，
+  LIVE 无 CTP 时显式 ``quote_unavailable``，绝不用 TQ/日线冒充（INV-80-5/6）。
 - K 线：day 直读 Parquet（akshare 日线，10 年级）；分钟周期优先专属历史
   Parquet（fetch_history 新浪源）+ min1 实时积累尾部合并（见 bar_accumulator）。
 """
 
 from __future__ import annotations
 
+import logging
 from decimal import Decimal
 from typing import Any
 
@@ -17,11 +20,21 @@ import pandas as pd
 from fastapi import APIRouter, HTTPException, Query
 
 from ...common.instrument_registry import get_instrument, known_symbols
+from ..application.account_environment import ENVIRONMENT_LIVE, effective_environment
+from ..application.account_service import AccountService
+from ..application.main_contract_service import resolve as resolve_main_contract
+from ..infrastructure.market_data.quote_reader import (
+    QuotePurpose,
+    QuoteSnapshotReader,
+    QuoteUnavailableReason,
+)
 from ..infrastructure.messaging.bus import MessageBus
 from ..infrastructure.parquet_store import list_symbols, load_bars_df, resample_bars
 from ..infrastructure.trading_sessions import static_has_night
+from .auth import CurrentUser
 
 router = APIRouter(prefix="/api/market", tags=["market"])
+logger = logging.getLogger(__name__)
 
 # 前端周期选项 → 分钟数（day 走日线文件；其余由 min1 重采样）
 INTERVAL_MINUTES: dict[str, int] = {
@@ -45,24 +58,65 @@ def _f(value: object) -> float | None:
         return None
 
 
-def _ensure_change_fields(payload: dict[str, Any]) -> None:
-    """实时快照补算 change/change_pct。
+def _apply_quote_change(payload: dict[str, Any]) -> None:
+    """按快照同源 ``pre_settlement`` 计算涨跌幅（INV-80-7）。
 
-    ⚠️ 期货涨跌幅基准是**昨结算价**（不是股票那套"昨收盘"）：
-    商品期货结算价 = 当日成交量加权均价（中金所为最后一小时加权），
-    交易所规则明确"涨跌停板以上一交易日结算价为基准"（中期协/期货公司口径）。
-    故优先用 pre_settlement，缺失才回退 prev_close。
+    ⚠️ 期货涨跌幅基准是**昨结算价**（不是股票那套"昨收盘"）。F80-B 起
+    禁止用 ``pre_close``/``prev_close``/日线兜底；基准缺失时
+    ``change_pct=null`` 并带 ``change_unavailable_reason``。
     """
-    if payload.get("change_pct") is not None:
-        return
     last = _f(payload.get("last"))
-    base = _f(payload.get("prev_settlement")) or _f(payload.get("pre_settlement"))
+    base = _f(payload.get("pre_settlement"))
+    payload["change_base_source"] = (
+        payload.get("source") if base not in (None, 0) else None
+    )
     if base in (None, 0):
-        base = _f(payload.get("prev_close")) or _f(payload.get("pre_close"))
-    if last is None or base in (None, 0):
+        payload["change"] = None
+        payload["change_pct"] = None
+        payload["change_unavailable_reason"] = (
+            QuoteUnavailableReason.PRE_SETTLEMENT_MISSING.value
+            if last is not None
+            else None
+        )
+        return
+    if last is None:
+        payload["change"] = None
+        payload["change_pct"] = None
+        payload["change_unavailable_reason"] = None
         return
     payload["change"] = last - base
     payload["change_pct"] = round((last - base) / base * 100, 2)
+    payload["change_unavailable_reason"] = None
+
+
+async def _resolve_quote_context(
+    user: Any, account_id: int | None
+) -> tuple[int | None, str | None]:
+    """解析行情读取的账号上下文：显式账号必须属于本人；默认取当前 active 账号。
+
+    无账号返回 ``(None, None)``——展示按“无 active 账号”处理（TQ research_only），
+    执行链由 reader 以 NO_ACTIVE_ACCOUNT fail-closed。
+    """
+    if user is None and account_id is None:
+        return None, None
+    try:
+        service = AccountService()
+        owner_id = int(user.id) if user is not None else None
+        is_admin = bool(user is not None and user.role == "admin")
+        if account_id is not None:
+            for row in await service.list_accounts(owner_id=owner_id, is_admin=is_admin):
+                if int(row["id"]) == int(account_id):
+                    return int(account_id), str(row["effective_environment"])
+            raise HTTPException(status_code=404, detail=f"交易账号 {account_id} 不存在")
+        account = await service.get_active_account(owner_id=owner_id)
+        if account is None:
+            return None, None
+        return int(account.id), effective_environment(account.environment)
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 - 展示上下文不可得时降级为无账号，不 500
+        logger.warning("行情账号上下文解析失败（按无 active 账号处理）: %s", exc)
+        return None, None
 
 
 # 昨结算缓存：{symbol: (交易日, VWAP)}——列表页每 5s 轮询，避免每次全表计算
@@ -265,18 +319,35 @@ async def list_instruments() -> dict[str, Any]:
 
 
 @router.get("/quotes")
-async def batch_quotes(symbols: str = Query(..., description="逗号分隔品种，最多 100 个")) -> dict[str, Any]:
-    """批量行情快照（行情列表页轮询用——一次读多个品种的 Redis 快照）。"""
-    from ..infrastructure.messaging.bus import MessageBus
-
+async def batch_quotes(
+    user: CurrentUser,
+    symbols: str = Query(..., description="逗号分隔品种，最多 100 个"),
+    contract: str | None = Query(default=None, description="可选：统一指定合约"),
+    account_id: int | None = None,
+) -> dict[str, Any]:
+    """批量行情快照：每项独立 source/quality，不用整体 source 覆盖品种。"""
     wanted = [s for s in symbols.split(",") if s][:100]
+    resolved_account, environment = await _resolve_quote_context(user, account_id)
     bus = MessageBus()
+    # capability 与快照同源读取：session_down 优先于快照新鲜度（F80-C1）。
+    reader = QuoteSnapshotReader(bus=bus, capability_client=bus.client)
     out: dict[str, Any] = {}
     try:
         for symbol in wanted:
-            snap = await bus.get_quote_snapshot(symbol)
-            if snap is not None:
-                out[symbol] = snap
+            symbol_contract = contract or resolve_main_contract(symbol)
+            snap = await reader.read_async(
+                environment=environment or ENVIRONMENT_LIVE,
+                account_id=resolved_account,
+                symbol=symbol,
+                contract=symbol_contract,
+                purpose=QuotePurpose.DISPLAY,
+            )
+            # F80 §9.1：批量接口每项独立 source/quality；不可用也必须返回
+            # 该项（quality=unavailable + reason），不能静默丢品种让前端
+            # 误以为“没有这个合约”。
+            payload = snap.to_payload()
+            _apply_quote_change(payload)
+            out[symbol] = payload
     finally:
         await bus.close()
     return {"quotes": out}
@@ -413,30 +484,46 @@ def _rows(df: Any) -> list[dict[str, Any]]:
 
 
 @router.get("/quote")
-async def get_quote(symbol: str) -> dict[str, Any]:
-    """实时行情快照：Redis 快照优先；缺失回落日线收盘（live=false）。"""
+async def get_quote(
+    user: CurrentUser,
+    symbol: str,
+    contract: str | None = None,
+    account_id: int | None = None,
+) -> dict[str, Any]:
+    """实时行情快照：统一 reader 选源；LIVE 无 CTP 不回落 TQ/日线。"""
     try:
         get_instrument(symbol)
     except KeyError as exc:
         raise HTTPException(status_code=400, detail=f"未知品种: {symbol}") from exc
 
+    resolved_account, environment = await _resolve_quote_context(user, account_id)
     bus = MessageBus()
+    reader = QuoteSnapshotReader(bus=bus, capability_client=bus.client)
     try:
-        snapshot = await bus.get_quote_snapshot(symbol)
+        snapshot = await reader.read_async(
+            environment=environment or ENVIRONMENT_LIVE,
+            account_id=resolved_account,
+            symbol=symbol,
+            contract=contract or resolve_main_contract(symbol),
+            purpose=QuotePurpose.DISPLAY,
+        )
     finally:
         await bus.close()
-    if snapshot is not None:
-        snapshot["live"] = True
-        # CTP/SimNow 快照常缺昨收（DepthMarketData 字段裁剪）——用日线最新
-        # 收盘补（今日盘中 = 昨日收盘价），保证涨跌幅可算
-        if snapshot.get("pre_close") is None and snapshot.get("prev_close") is None:
-            df = load_bars_df(symbol, "day")
-            if df is not None and not df.empty:
-                snapshot["prev_close"] = _f(df["close"].iloc[-1])
-        _ensure_change_fields(snapshot)
-        return snapshot
+    if snapshot.reason is QuoteUnavailableReason.REDIS_UNAVAILABLE:
+        raise HTTPException(status_code=503, detail="行情服务暂不可用")
+    if snapshot.available:
+        payload = snapshot.to_payload()
+        _apply_quote_change(payload)
+        return payload
+    if environment == ENVIRONMENT_LIVE and resolved_account is not None:
+        # LIVE 有 active 账号但 CTP 行情不可用：显式不可用，绝不用 TQ/日线顶替。
+        payload = snapshot.to_payload()
+        _apply_quote_change(payload)
+        return payload
 
-    # 回落：日线最新收盘（静态，标注非实时）
+    # 无 active 账号或 SIM 且 TQ 缺失：回落日线最新收盘（静态展示，非执行源）。
+    # INV-80-7：日线只有收盘价，没有同源 pre_settlement，**不得**计算涨跌幅；
+    # 否则前端会把“昨收基准”当成期货昨结算，LIVE/SIM 口径都会失真。
     df = load_bars_df(symbol, "day")
     if df is None or df.empty:
         raise HTTPException(status_code=404, detail=f"品种 {symbol} 暂无任何行情数据")
@@ -444,19 +531,18 @@ async def get_quote(symbol: str) -> dict[str, Any]:
     prev = df.iloc[-2] if len(df) >= 2 else None
     last_close = _f(last["close"])
     prev_close = _f(prev["close"]) if prev is not None else None
-    change = (last_close - prev_close) if (last_close is not None and prev_close is not None) else None
-    change_pct = (
-        round(change / prev_close * 100, 2)
-        if change is not None and prev_close not in (None, 0)
-        else None
-    )
     return {
         "symbol": symbol,
         "ts": str(last["ts"]),
         "last": last_close,
+        # 仅作静态参考；不产生 change/change_pct（日线不是昨结算）。
         "prev_close": prev_close,
-        "change": change,
-        "change_pct": change_pct,
+        "change": None,
+        "change_pct": None,
+        "change_base_source": None,
+        "change_unavailable_reason": QuoteUnavailableReason.PRE_SETTLEMENT_MISSING.value,
+        "source": "parquet-day",
+        "quality": "stale",
         "open": _f(last["open"]),
         "high": _f(last["high"]),
         "low": _f(last["low"]),

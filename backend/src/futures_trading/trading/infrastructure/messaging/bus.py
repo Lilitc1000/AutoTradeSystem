@@ -17,8 +17,10 @@
 - signal.outcome     SignalOutcome（观测：每个信号的最终归宿）
 - trade.account      {"account_id","user_id","broker_id"} 激活账号变更（P2 热切换）
 
-P1 快照键：md:last:{symbol}（SET ex 600）——行情 API 的实时快照来源
-（pub/sub 只推给在线订阅者，REST 查询需要可读取的最新值）。
+行情快照键（F80-A 起按源隔离，禁止双写同一 key）：
+- md:last:{symbol}：**仅 tq_stream** 写入的 TQ 快照；
+- md:ctp:last:{account_id}:{contract}：**仅 md_gateway** 写入的 CTP 账号级快照。
+（pub/sub 只推给在线订阅者，REST 查询需要可读取的最新值。）
 """
 
 from __future__ import annotations
@@ -31,9 +33,30 @@ import redis.asyncio as redis
 
 from ....common.settings import settings
 
+# 行情快照 TTL：超时未更新即视为行情中断（docs/agents/backend.md §6）。
+# TQ 与 CTP 共用同一时效；改常量时两侧一起生效。
+_QUOTE_SNAPSHOT_TTL_SECONDS = 600
+
 
 def _dumps(payload: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False, default=str)
+
+
+def _require_account_id(account_id: int | None) -> int:
+    """CTP 快照键必须带合法账号：无账号上下文一律 fail-closed。"""
+    if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
+        raise ValueError(f"CTP 行情快照必须带合法 account_id，收到 {account_id!r}")
+    return account_id
+
+
+def _require_contract(contract: str | None) -> str:
+    """CTP 快照键必须带实际合约（禁止空串/None 生成裸 key）。"""
+    if not isinstance(contract, str):
+        raise ValueError(f"CTP 行情快照必须带合法 contract，收到 {contract!r}")
+    value = contract.strip()
+    if not value or len(value) > 64 or ":" in value:
+        raise ValueError(f"CTP 行情快照必须带合法 contract，收到 {contract!r}")
+    return value
 
 
 class MessageBus:
@@ -86,11 +109,54 @@ class MessageBus:
     # ---- 行情快照（P1：REST 可读的实时最新值）----
 
     async def save_quote_snapshot(self, symbol: str, payload: dict[str, Any]) -> None:
-        """写最新行情快照（TTL 600s——超时未更新即视为行情中断）。"""
-        await self.client.set(self.channel(f"md:last:{symbol}"), _dumps(payload), ex=600)
+        """写 TQ 行情快照（md:last，TTL 600s）。**仅 tq_stream 调用**。
+
+        F80-A：语义收敛为 TQ-only；CTP 必须走 ``save_ctp_quote_snapshot``，
+        禁止双写同一 key（后写覆盖先写会丢 pre_settlement/OHLC/盘口）。
+        """
+        await self.client.set(
+            self.channel(f"md:last:{symbol}"), _dumps(payload), ex=_QUOTE_SNAPSHOT_TTL_SECONDS
+        )
 
     async def get_quote_snapshot(self, symbol: str) -> dict[str, Any] | None:
         raw = await self.client.get(self.channel(f"md:last:{symbol}"))
+        if not raw:
+            return None
+        try:
+            payload: dict[str, Any] = json.loads(raw)
+        except json.JSONDecodeError:
+            return None
+        return payload
+
+    def ctp_quote_key(self, account_id: int, contract: str) -> str:
+        """CTP 快照键：``{prefix}:md:ctp:last:{account_id}:{contract}``。
+
+        account_id/contract 非法直接抛 ValueError（调用方 fail-closed），
+        绝不用 None/0 生成跨账号共享的裸 key。
+        """
+        account = _require_account_id(account_id)
+        code = _require_contract(contract)
+        return self.channel(f"md:ctp:last:{account}:{code}")
+
+    async def save_ctp_quote_snapshot(
+        self, account_id: int, contract: str, payload: dict[str, Any]
+    ) -> None:
+        """写 CTP 账号级行情快照（TTL 600s）。**仅 md_gateway 调用**。"""
+        await self.client.set(
+            self.ctp_quote_key(account_id, contract),
+            _dumps(payload),
+            ex=_QUOTE_SNAPSHOT_TTL_SECONDS,
+        )
+
+    async def get_ctp_quote_snapshot(
+        self, account_id: int, contract: str
+    ) -> dict[str, Any] | None:
+        """读指定账号的 CTP 行情快照；key 非法或 JSON 损坏返回 None。"""
+        try:
+            key = self.ctp_quote_key(account_id, contract)
+        except ValueError:
+            return None
+        raw = await self.client.get(key)
         if not raw:
             return None
         try:

@@ -1,11 +1,26 @@
-/** 行情 store（P1）：品种列表 / K 线 / 实时快照（Redis 快照 + SSE tick 双通道）。 */
+/** 行情 store（P1）：品种列表 / K 线 / 实时快照（Redis 快照 + SSE tick 双通道）。
+ *
+ * 账号上下文不变量（F80）：quotes/tickSeries 与 active 账号的行情环境绑定；
+ * activeId 变化，或 activeId 不变但生效环境变化（SIM↔LIVE），都必须同步清空并用
+ * epoch 丢弃在途 REST 响应、重建 SSE，禁止「新上下文 + 旧行情」。
+ * bars/instruments 是历史行情与合约元数据，与账号无关，不随切换清空。
+ */
 
 import { defineStore } from "pinia";
-import { ref } from "vue";
-import { marketApi, quotesBatch, type BarRow, type InstrumentItem, type QuoteSnapshot } from "../api/market";
+import { ref, watch } from "vue";
+import {
+  marketApi,
+  quotesBatch,
+  type BarRow,
+  type InstrumentItem,
+  type QuoteEnvironment,
+  type QuoteSnapshot,
+} from "../api/market";
 import { subscribeStream } from "../api/stream";
-import { num, quoteBase, quoteChangePct } from "../lib/quote";
+import { mergeTickQuote, quoteChangePct } from "../lib/quote";
+import { effectiveEnvironment } from "../lib/accountEnvironment";
 import { setNightOverride } from "../lib/trading_sessions";
+import { useTradeAccountsStore } from "./tradeAccounts";
 
 export interface TickPoint {
   ts: number;
@@ -25,6 +40,41 @@ export const useMarketStore = defineStore("market", () => {
   const error = ref<string | null>(null);
   let _unsub: (() => void) | null = null;
   let _poll: number | null = null;
+  /** 当前订阅的品种（账号切换时据此重建 SSE 连接）。 */
+  let _watchedSymbol: string | null = null;
+  /** 订阅代际：stopWatch/重建后递增，旧连接迟到帧一律丢弃。 */
+  let _watchSeq = 0;
+  /** 账号上下文 epoch：切换账号即递增，在途行情响应（旧账号环境/来源）一律丢弃。 */
+  let _epoch = 0;
+
+  /** 当前账号实际行情环境：effective_environment 优先，缺失按声明 environment 推导。
+   *  UNKNOWN/缺失时返回 null（不猜），交 tick 自身环境兜底。 */
+  function _activeEnvironment(): QuoteEnvironment | null {
+    const active = useTradeAccountsStore().active;
+    if (!active) return null;
+    const raw = active.effective_environment ?? active.environment ?? null;
+    return raw === null ? null : effectiveEnvironment(raw);
+  }
+
+  /** 账号上下文变化：同步清空旧行情并作废在途请求/旧订阅。
+   *  除 activeId 外，activeId 不变但环境 SIM→LIVE（管理员纠正/后端生效）同样要
+   *  清空并按新环境重判——否则旧 SIM 的 TQ 主报价会残留到 LIVE。
+   *  flush:"sync" 保证赋值瞬间完成清空，后续 refreshQuote/loadQuotes 一定拿到
+   *  新 epoch，不依赖事件/页面 watch 的触发时序。 */
+  function _resetForAccountChange() {
+    _epoch += 1;
+    quotes.value = {};
+    tickSeries.value = {};
+    // 旧账号/旧环境的 SSE 连接必须停掉；仍在看详情页时用新上下文重连。
+    const watching = _watchedSymbol;
+    if (watching !== null) watchSymbol(watching);
+  }
+
+  watch(
+    [() => useTradeAccountsStore().activeId, _activeEnvironment],
+    _resetForAccountChange,
+    { flush: "sync" },
+  );
 
   async function loadInstruments() {
     loading.value = true;
@@ -42,14 +92,25 @@ export const useMarketStore = defineStore("market", () => {
     }
   }
 
-  /** 批量刷新行情快照（行情列表页轮询用——一次请求覆盖全部品种）。 */
+  /** 批量刷新行情快照（行情列表页轮询用——一次请求覆盖全部品种）。
+   *  F80：后端对不可用品种可能返回 unavailable 条目，也可能直接省略；无论哪种，
+   *  本次请求未返回的品种都必须从 quotes 移除，否则旧快照会一直显示为「实时」
+   *  ——历史数据不得伪装实时。 */
   async function loadQuotes(symbols: string[]) {
     if (symbols.length === 0) return;
+    const epoch = _epoch;
     try {
       const map = await quotesBatch(symbols);
-      quotes.value = { ...quotes.value, ...map };
+      // 账号已切换：旧账号的批量快照不得合并进新账号（即使只是部分 symbol）。
+      if (epoch !== _epoch) return;
+      const next: Record<string, QuoteSnapshot> = { ...quotes.value };
+      for (const symbol of symbols) {
+        if (map[symbol]) next[symbol] = map[symbol];
+        else delete next[symbol];
+      }
+      quotes.value = next;
     } catch {
-      // 轮询失败静默（下次重试）
+      // 轮询失败静默（下次重试）；旧快照由展示层按 ts 降级为延迟/过期，不冒充实时。
     }
   }
 
@@ -67,10 +128,14 @@ export const useMarketStore = defineStore("market", () => {
   }
 
   async function refreshQuote(symbol: string) {
+    const epoch = _epoch;
     try {
       const quote = await marketApi.quote(symbol);
+      // 账号切换前发出的请求：来源/环境/quality 都属于旧账号，不能覆盖新账号快照。
+      if (epoch !== _epoch) return;
       quotes.value = { ...quotes.value, [symbol]: quote };
     } catch (e) {
+      if (epoch !== _epoch) return;
       error.value = e instanceof Error ? e.message : String(e);
     }
   }
@@ -78,29 +143,38 @@ export const useMarketStore = defineStore("market", () => {
   /** 实时 tick 订阅（md.tick.{symbol}）——快照增量更新 + 分时序列积累。 */
   function watchSymbol(symbol: string) {
     stopWatch();
+    _watchedSymbol = symbol;
+    const epoch = _epoch;
+    const seq = ++_watchSeq;
     _unsub = subscribeStream([`md.tick.${symbol}`], {
       onMessage: (msg) => {
+        // 旧订阅（切品种/切账号重建）的迟到帧：不得写进当前账号/品种。
+        if (seq !== _watchSeq) return;
+        // 账号已切换（epoch 变化）后旧连接的迟到帧：同样丢弃。
+        if (epoch !== _epoch) return;
         if (msg.channel !== `md.tick.${symbol}` || !msg.payload) return;
+        const tradeAccounts = useTradeAccountsStore();
+        const activeId = tradeAccounts.activeId;
         const tick = msg.payload as unknown as QuoteSnapshot;
-        const prev = quotes.value[symbol];
-        // SSE tick 不带 change_pct（tq 的 high/low/avg 也常为 null）——沿用上次快照
-        // 的可用基准/极值后自行补算涨跌幅（F-71/S-02）。只用真实字段，不伪造。
-        const merged: QuoteSnapshot = { ...tick, live: true };
-        merged.pre_settlement ??= prev?.pre_settlement ?? null;
-        merged.prev_close ??= prev?.prev_close ?? null;
-        merged.pre_close ??= prev?.pre_close ?? null;
-        merged.open ??= prev?.open ?? null;
-        merged.high ??= prev?.high ?? null;
-        merged.low ??= prev?.low ?? null;
-        merged.avg ??= prev?.avg ?? null;
+        // 账号隔离：tick 带其他账号 id（含无 active 账号时）直接拒绝。
+        if (
+          tick.account_id !== null &&
+          tick.account_id !== undefined &&
+          tick.account_id !== activeId
+        ) {
+          return;
+        }
+        // F80：按 source 分流——TQ tick 不得覆盖 CTP 主报价；两源不同即整块切换，
+        // 不跨源续接基准/盘口（INV-80-4/11）。合并规则在 lib/quote.mergeTickQuote（单测覆盖）。
+        const { quote: merged, accept } = mergeTickQuote(quotes.value[symbol], tick, {
+          environment: _activeEnvironment(),
+          accountId: activeId,
+        });
+        if (!accept) return;
+        // tick 不带 change_pct：仅在同源快照下用同源 pre_settlement 补算，缺失保持 null。
         if (merged.change_pct === null || merged.change_pct === undefined) {
           const pct = quoteChangePct(merged);
           if (pct !== null) merged.change_pct = pct;
-        }
-        if (merged.change === null || merged.change === undefined) {
-          const base = quoteBase(merged);
-          const latest = num(merged.last);
-          if (base !== null && latest !== null) merged.change = latest - base;
         }
         quotes.value = { ...quotes.value, [symbol]: merged };
         const point: TickPoint = {
@@ -120,6 +194,8 @@ export const useMarketStore = defineStore("market", () => {
   function stopWatch() {
     _unsub?.();
     _unsub = null;
+    _watchedSymbol = null;
+    _watchSeq += 1;
     if (_poll !== null) {
       window.clearInterval(_poll);
       _poll = null;

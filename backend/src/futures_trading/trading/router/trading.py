@@ -32,10 +32,12 @@ from sqlalchemy.exc import IntegrityError
 from ...common.instrument_registry import get_instrument, known_symbols
 from ...common.settings import settings
 from ...common.types import ZERO, Price, Quantity
+from ..application.account_environment import effective_environment
 from ..application.account_service import AccountService
 from ..application.broker_snapshot import read_broker_position_snapshot
 from ..application.dtos import OrderCommand
 from ..application.equity_curve import build_equity_curve
+from ..application.main_contract_service import resolve as resolve_main_contract
 from ..application.margin_risk import R10_TICK_MAX_AGE_SECONDS
 from ..application.projections import (
     PNL_SOURCE_UNKNOWN,
@@ -53,6 +55,10 @@ from ..application.settlement import (
 )
 from ..application.strategy_service import record_audit
 from ..domain.model.order import Direction, Offset, PriceType
+from ..infrastructure.market_data.quote_reader import (
+    QuotePurpose,
+    QuoteSnapshotReader,
+)
 from ..infrastructure.messaging.bus import MessageBus
 from ..infrastructure.messaging.bus_order_port import command_to_payload
 from ..infrastructure.parquet_store import load_bars_df
@@ -159,19 +165,41 @@ def _instrument_params() -> dict[str, tuple[Decimal, Decimal]]:
     return params
 
 
-async def _last_prices() -> dict[str, Decimal]:
-    """最新价：Redis 快照优先，回落日线收盘（估算浮动盈亏用）。"""
+async def _account_environment(account_id: int | None) -> str | None:
+    """账号环境（展示选源用）；无账号/查库失败返回 None（按无 active 账号处理）。"""
+    if account_id is None:
+        return None
+    try:
+        async with _session() as session:
+            row = await session.get(TradeAccount, int(account_id))
+    except Exception as exc:  # noqa: BLE001 - 展示选源失败降级为无账号，不拖垮接口
+        logger.warning("读取账号 %s 环境失败（展示按无 active 账号处理）: %s", account_id, exc)
+        return None
+    return effective_environment(row.environment) if row is not None else None
+
+
+async def _last_prices(account_id: int | None = None) -> dict[str, Decimal]:
+    """最新价（仅展示/估算）：reader 选源；快照不可用时回落日线静态收盘。
+
+    LIVE 账号不会把 TQ 快照当成最新价（reader 只返回 CTP）；日线回落只用于
+    静态估算，不产生涨跌幅、不进入 R-10/保护单（设计 §10.4）。
+    """
     prices: dict[str, Decimal] = {}
+    environment = await _account_environment(account_id)
     bus = MessageBus()
+    reader = QuoteSnapshotReader(bus=bus, capability_client=bus.client)
     try:
         for symbol in known_symbols():
-            snapshot = await bus.get_quote_snapshot(symbol)
-            if snapshot is not None and snapshot.get("last"):
-                try:
-                    prices[symbol] = Decimal(str(snapshot["last"]))
-                    continue
-                except ArithmeticError:
-                    pass
+            snapshot = await reader.read_async(
+                environment=environment or "LIVE",
+                account_id=account_id,
+                symbol=symbol,
+                contract=resolve_main_contract(symbol),
+                purpose=QuotePurpose.DISPLAY,
+            )
+            if snapshot.available and snapshot.last is not None:
+                prices[symbol] = snapshot.last
+                continue
             df = load_bars_df(symbol, "day")
             if df is not None and not df.empty:
                 prices[symbol] = Decimal(str(df["close"].iloc[-1]))
@@ -213,7 +241,7 @@ async def _load_trade_dicts(account_ids: list[int] | None = None) -> list[dict[s
 
 
 # F10 §7.5：持仓浮盈浮亏来源。BROKER=柜台逐持仓 PositionProfit；
-# DERIVED=后端用快照均价 + 后端行情（唯一行情源 md:last）计算；None=不可得，
+# DERIVED=后端用快照均价 + 后端行情（F80-B reader 按环境选源）计算；None=不可得，
 # 前端显示 --（不得回退 0、不得用本地 tick 兜底）。
 FLOAT_PNL_SOURCE_BROKER = "BROKER"
 FLOAT_PNL_SOURCE_DERIVED = "DERIVED"
@@ -239,7 +267,7 @@ def _contract_key(contract: str) -> str:
 def _quote_last_for_position(
     payload: dict[str, Any] | None, contract: str
 ) -> Decimal | None:
-    """md:last 最新价；合约不可确认或过期即不可用（INV-R10-16 同口径）。"""
+    """展示行情快照最新价；合约不可确认或过期即不可用（INV-R10-16 同口径）。"""
     if not payload:
         return None
     try:
@@ -278,16 +306,28 @@ def _derived_float_pnl(
     return (last - avg_price) * quantity * multiplier * sign
 
 
-async def _read_quote_snapshot(client: Any, symbol: str) -> dict[str, Any] | None:
-    """读取 md:last 行情快照；失败只让 DERIVED 浮盈为 null，不拖垮持仓。"""
+async def _read_quote_snapshot(
+    reader: QuoteSnapshotReader,
+    *,
+    symbol: str,
+    contract: str,
+    account_id: int | None,
+    environment: str | None,
+) -> dict[str, Any] | None:
+    """展示用行情快照（经 reader）；不可用返回 None，只让 DERIVED 浮盈为 null。"""
     try:
-        raw = await client.get(f"{settings.redis_key_prefix}:md:last:{symbol}")
-        if not raw:
-            return None
-        payload = json.loads(raw)
+        snapshot = await reader.read_async(
+            environment=environment or "LIVE",
+            account_id=account_id,
+            symbol=symbol,
+            contract=contract,
+            purpose=QuotePurpose.DISPLAY,
+        )
     except Exception:  # noqa: BLE001 - 行情不可用时降级为 null，不伪造
         return None
-    return payload if isinstance(payload, dict) else None
+    if not snapshot.available:
+        return None
+    return snapshot.to_payload()
 
 
 async def _broker_position_snapshot(
@@ -315,13 +355,24 @@ async def _broker_position_snapshot(
     import redis.asyncio as redis
 
     client = redis.from_url(settings.redis_url, decode_responses=True)
-    # F10 §7.5：同一品种的行情快照在一次读取内复用，避免逐行重复 GET。
-    quotes: dict[str, dict[str, Any] | None] = {}
+    reader = QuoteSnapshotReader(async_client=client, capability_client=client)
+    # F10 §7.5：同一账号/合约的行情快照在一次读取内复用，避免逐行重复 GET。
+    quotes: dict[tuple[int | None, str], dict[str, Any] | None] = {}
+    environments: dict[int, str | None] = {}
 
-    async def _quote(symbol: str) -> dict[str, Any] | None:
-        if symbol not in quotes:
-            quotes[symbol] = await _read_quote_snapshot(client, symbol)
-        return quotes[symbol]
+    async def _quote(account_id: int, symbol: str, contract: str) -> dict[str, Any] | None:
+        key = (account_id, contract)
+        if key not in quotes:
+            if account_id not in environments:
+                environments[account_id] = await _account_environment(account_id)
+            quotes[key] = await _read_quote_snapshot(
+                reader,
+                symbol=symbol,
+                contract=contract,
+                account_id=account_id,
+                environment=environments[account_id],
+            )
+        return quotes[key]
 
     try:
         for account_id, rows in rows_by_account.items():
@@ -356,7 +407,7 @@ async def _broker_position_snapshot(
                         quantity=quantity,
                         avg_price=avg,
                         multiplier=multiplier,
-                        quote=await _quote(symbol),
+                        quote=await _quote(account_id, symbol, contract),
                         contract=contract,
                     )
                     float_pnl_source = (
@@ -385,6 +436,19 @@ async def _broker_position_snapshot(
     finally:
         await client.aclose()
     return out, checked_at, ok, available, None
+
+
+def _broker_decimal(account: dict[str, Any], *keys: str) -> Decimal | None:
+    """读取柜台资金字段；缺失/空/非法一律返回 None（不得用 0 冒充缺失）。"""
+    for key in keys:
+        raw = account.get(key)
+        if raw in (None, ""):
+            continue
+        try:
+            return Decimal(str(raw))
+        except (InvalidOperation, ValueError):
+            continue
+    return None
 
 
 async def _broker_account_snapshot(account_id: int) -> tuple[dict[str, Any] | None, str | None]:
@@ -1451,7 +1515,7 @@ async def account_summary(user: CurrentUser, account_id: int | None = None) -> d
         account_ids = [account_id]
     trades = await _load_trade_dicts(account_ids)
     projection = project_trades(trades)
-    prices = await _last_prices()
+    prices = await _last_prices(account_id)
     estimate = estimate_account(
         projection,
         prices,
@@ -1497,30 +1561,67 @@ async def account_summary(user: CurrentUser, account_id: int | None = None) -> d
     broker_checked_at: str | None = None
     if account_id is not None:
         broker_account, broker_checked_at = await _broker_account_snapshot(account_id)
+    # F-97：五项资金指标逐字段标明来源，柜台快照缺失字段显式回落并标记，
+    # 不再用 0 冒充缺失值，也不让前端自行估算。
+    #   BROKER    = 柜台字段（Balance/CloseProfit/PositionProfit/CurrMargin/Available）
+    #   DAILY_PNL = 本地日切快照
+    #   DERIVED   = 由柜台权威值算术推导（如 Available 缺失时 Balance - CurrMargin）
+    #   ESTIMATE  = 本地行情/资金估算
+    daily_source = "DAILY_PNL" if usable_pnl else "ESTIMATE"
+    margin_used = estimate.margin_used
+    field_sources: dict[str, str] = {
+        "equity": daily_source,
+        "realized": daily_source,
+        "unrealized": daily_source,
+        "margin_used": "ESTIMATE",
+    }
     source = "LOCAL"
-    equity_source = "LOCAL"
     if broker_account:
         source = "BROKER"
         # W2-05：equity = 客户权益 Balance；available 才是 Available。
         # P2-08：Balance 缺失时不得回落 Available（可用资金不是权益）；保留
-        # 本地日切/估算值并用 equity_source=LOCAL 显式标注缺失。
-        balance_raw = broker_account.get("Balance")
-        if balance_raw not in (None, ""):
-            equity = Decimal(str(balance_raw))
-            equity_source = "BROKER"
-        available_raw = broker_account.get("Available")
-        available = (
-            Decimal(str(available_raw))
-            if available_raw not in (None, "")
-            else equity - estimate.margin_used
+        # 本地日切/估算值并用 field_sources 显式标注缺失。
+        balance = _broker_decimal(broker_account, "Balance")
+        if balance is not None:
+            equity = balance
+            field_sources["equity"] = "BROKER"
+        close_profit = _broker_decimal(broker_account, "CloseProfit")
+        if close_profit is not None:
+            realized = close_profit
+            field_sources["realized"] = "BROKER"
+        position_profit = _broker_decimal(broker_account, "PositionProfit")
+        if position_profit is not None:
+            unrealized = position_profit
+            field_sources["unrealized"] = "BROKER"
+        curr_margin = _broker_decimal(broker_account, "CurrMargin")
+        if curr_margin is not None:
+            margin_used = curr_margin
+            field_sources["margin_used"] = "BROKER"
+        available_broker = _broker_decimal(broker_account, "Available")
+        if available_broker is not None:
+            available = available_broker
+            field_sources["available"] = "BROKER"
+        else:
+            available = equity - margin_used
+            field_sources["available"] = (
+                "DERIVED"
+                if field_sources["equity"] == "BROKER"
+                and field_sources["margin_used"] == "BROKER"
+                else "ESTIMATE"
+            )
+        equity_source = (
+            "BROKER" if field_sources["equity"] == "BROKER" else "LOCAL"
         )
-        margin_used = Decimal(str(broker_account.get("CurrMargin") or "0"))
-        realized = Decimal(str(broker_account.get("CloseProfit") or "0"))
-        unrealized = Decimal(str(broker_account.get("PositionProfit") or "0"))
     else:
-        available = equity - estimate.margin_used
-        margin_used = estimate.margin_used
-    risk = margin_used / equity if equity > Decimal("0") else Decimal("0")
+        available = equity - margin_used
+        field_sources["available"] = (
+            "DERIVED" if field_sources["equity"] == "DAILY_PNL" else "ESTIMATE"
+        )
+        equity_source = "LOCAL"
+    estimated_fields = [
+        name for name, origin in field_sources.items() if origin == "ESTIMATE"
+    ]
+    risk = margin_used / equity if equity > Decimal("0") else None
     return {
         "equity": _fmt(equity),
         "equity_source": equity_source,
@@ -1529,6 +1630,9 @@ async def account_summary(user: CurrentUser, account_id: int | None = None) -> d
         "margin_used": _fmt(margin_used),
         "available": _fmt(available),
         "risk_ratio": _fmt(risk),
+        # F-97：逐字段来源/估算标记，前端按字段展示而不是整体猜口径。
+        "field_sources": field_sources,
+        "estimated_fields": estimated_fields,
         "position_count": len(projection.positions),
         "initial_capital": _fmt(Decimal(str(settings.initial_capital))),
         "pnl_date": pnl_date.isoformat() if pnl_date else None,

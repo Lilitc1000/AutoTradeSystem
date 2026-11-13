@@ -132,8 +132,11 @@ backend/src/futures_trading/
   账号保存必须被拒（fail-closed）。
 - Redis key 统一 `{settings.redis_key_prefix}:<域>:<名词>[:<id>]`，默认前缀 `autotrade`。既有模式：
   `autotrade:trade:reconcile:<account_id>`、`autotrade:trade:reconcile:block:<account_id>`、
-  `autotrade:trade:broker_positions:<account_id>`、`autotrade:md:last:<symbol>`、
+  `autotrade:trade:broker_positions:<account_id>`、`autotrade:md:last:<symbol>`（**TQ-only**，只由 `tq_stream` 写）、
+  `autotrade:md:ctp:last:<account_id>:<contract>`（账号+合约级 CTP，只由 `md_gateway` 写）、
+  `autotrade:md:ctp:{want|subs}:<account_id>`、`autotrade:md:ctp:capability:<account_id>:<contract>`、
   `autotrade:proc:<name>:hb`、`autotrade:backtest:{progress|cancel}:<run_id>`。
+  行情分源口径见 `inventory.md §8.8/§8.9`；**两键禁止双写，应用读行情统一经 `QuoteSnapshotReader`，不得直读 key**。
 - TTL 用代码常量并注释依据：对账状态 120s、柜台持仓快照 180s、行情快照 600s、进程心跳 15s；
   key 必须有 TTL 或明确清理，避免无限增长。
 - 业务常量/映射放模块顶部大写常量或 `backend/config/*.json`（如 `config/roll_mapping_overrides.json`），
@@ -251,6 +254,12 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   文档字符串里的“tick/1m 清理”是旧描述，以 `--interval min1` 的实际调用为准
 - tq_stream 启动配置：默认 **33 品种 × 1m/5m/15m/60m**（compose 的 `TQ_SYMBOLS` / `TQ_INTERVALS` 可覆盖；
   脚本自身 argparse 默认仅 `1m,5m`）；运行中按 `md.subscribe` 按需追加品种/周期（实测快照品种数可到 35）
+- 行情分源（F-80，工作区）：`md:last:{symbol}` 语义为 **TQ-only**；CTP 只写账号级
+  `md:ctp:last:{account_id}:{contract}`；读端统一 `QuoteSnapshotReader`，LIVE 无 CTP 即
+  `quote_unavailable` fail-closed，禁止 TQ/日线/旧价替代；账号级 **CTP 服务窗口**来自
+  `trade_accounts.ctp_session_profile`（`STANDARD`/`SIMNOW_7X24`），**同时门控行情与交易连接**：
+  `SIMNOW_7X24` 两网关都仅 16:00–次日 09:00，窗口外 trade 不启动/不重连并 INFO 下次开启；
+  `STANDARD` 行情标准日盘/夜盘时段、交易常连；**不按账号名/前置/env 猜测**
 
 ## CTP / 交易（踩坑定论）
 
@@ -361,7 +370,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 | 排查 parquet PermissionError | 已用临时文件 + os.replace 原子写根治 | — |
 | 问该用哪种 K 线时间标准 | tqsdk START，全链路一致 | — |
 | 查 SimNow 认证失败 63 | 先看 AuthCode 是否为 16 个 0 | — |
-| 休市时 md_gateway 4097 刷屏 | 已加时段门控；OpenCTP 7x24 可设 `CTP_MD_SESSION_GATE=0` | — |
+| 休市时 md_gateway/trade_gateway 4097 刷屏 | 不要按账号名/前置/env 猜 7x24；窗口是 `trade_accounts.ctp_session_profile`（`SIMNOW_7X24`=16:00–次日 09:00，行情+交易同门控），窗口外 md 主动 pause、trade 不启动/不重连并 INFO 下次开启，窗口恢复后自动 resume；`STANDARD` 行情标准时段/交易常连；`CTP_MD_SESSION_GATE=0` 只是关闭行情门控的排障开关（`inventory.md §8.9`） | 2026-11-13 |
 | 想 TTS 账号直连当前镜像 | 当前镜像仍是官方 CTP .so，TTS 需独立 .so/镜像 | — |
 | TDX glob 前缀污染 | `47#T*` 会命中 TF/TL/TS，按品种精确过滤 | — |
 | pd.to_datetime 报错 | 需 year/month/day/hour/minute 列名 | — |

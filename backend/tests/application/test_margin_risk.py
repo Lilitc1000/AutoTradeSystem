@@ -264,7 +264,7 @@ def _cmd(
     )
 
 
-def _no_quote(_symbol: str) -> dict[str, object] | None:
+def _no_quote(_symbol: str, _contract: str | None = None) -> dict[str, object] | None:
     return None
 
 
@@ -362,7 +362,7 @@ async def test_stale_quote_fails_closed(db: Database) -> None:
         await _evaluate(
             db,
             _cmd(instance_id, price_type=PriceType.MARKET),
-            quote=lambda _s: stale,
+            quote=lambda _s, _c=None: stale,
         )
 
 
@@ -378,7 +378,7 @@ async def test_quote_contract_mismatch_fails_closed(db: Database) -> None:
         await _evaluate(
             db,
             _cmd(instance_id, price_type=PriceType.MARKET),
-            quote=lambda _s: quote,
+            quote=lambda _s, _c=None: quote,
         )
 
 
@@ -559,7 +559,7 @@ async def test_invalid_quote_last_fails_closed(db: Database, last: str) -> None:
         await _evaluate(
             db,
             _cmd(instance_id, price_type=PriceType.MARKET),
-            quote=lambda _s: quote,
+            quote=lambda _s, _c=None: quote,
         )
 
 

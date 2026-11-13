@@ -103,6 +103,9 @@ def _quote_payload(quote: Any, symbol: str) -> dict[str, Any]:
         "turnover": _f("amount"),
         "bids": bids,
         "asks": asks,
+        # F80-A：md:last 语义收敛为 TQ-only；source 供读端/前端区分来源。
+        "source": "tq",
+        "depth_levels": min(len(bids), len(asks)),
         "contract": getattr(quote, "underlying_symbol", "") or symbol,
     }
 

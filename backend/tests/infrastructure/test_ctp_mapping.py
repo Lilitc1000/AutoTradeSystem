@@ -5,6 +5,8 @@ from __future__ import annotations
 from decimal import Decimal
 from types import SimpleNamespace
 
+import pytest
+
 from futures_trading.common.types import Price, Quantity
 from futures_trading.trading.application.dtos import OrderCommand, Tick
 from futures_trading.trading.domain.model.order import Offset, OrderStatus, PriceType
@@ -235,3 +237,83 @@ class TestOffsetMapping:
         assert mapping.offset_to_ctp(Offset.CLOSE_TODAY) == "3"  # SHFE 平今
         assert mapping.offset_to_ctp(Offset.CLOSE_YESTERDAY) == "1"  # SHFE 平昨
         assert mapping.offset_to_ctp(Offset.CLOSE) == "1"  # 通用平仓
+
+
+class TestRealDepthMarketDataField:
+    """F80-A3：用真实 CThostFtdcDepthMarketDataField 覆盖多档与昨结算。
+
+    手工 dict 可能包含 CTP 结构体实际不存在的字段，造成“字段已补”的假绿；
+    本测试按真实 SWIG 结构体赋值 → worker._snapshot → mapping 全链路验证。
+    """
+
+    def test_real_field_carries_pre_settlement_and_five_level_depth(self) -> None:
+        md_api = pytest.importorskip("openctp_ctp.thostmduserapi")
+        field = md_api.CThostFtdcDepthMarketDataField()
+        field.InstrumentID = "rb2701"
+        field.UpdateTime = "09:35:00"
+        field.UpdateMillisec = 500
+        field.LastPrice = 3501.0
+        field.Volume = 12345
+        field.OpenInterest = 999.0
+        field.PreSettlementPrice = 3480.0
+        field.PreClosePrice = 3475.0
+        field.OpenPrice = 3490.0
+        field.HighestPrice = 3520.0
+        field.LowestPrice = 3460.0
+        field.AveragePrice = 3495.5
+        field.BidPrice1 = 3500.0
+        field.BidPrice2 = 3499.0
+        field.BidPrice3 = 3498.0
+        field.BidPrice4 = 3497.0
+        field.BidPrice5 = 3496.0
+        field.BidVolume1 = 11
+        field.BidVolume2 = 12
+        field.BidVolume3 = 13
+        field.BidVolume4 = 14
+        field.BidVolume5 = 15
+        field.AskPrice1 = 3502.0
+        field.AskPrice2 = 3503.0
+        field.AskPrice3 = 3504.0
+        field.AskPrice4 = 3505.0
+        field.AskPrice5 = 3506.0
+        field.AskVolume1 = 21
+        field.AskVolume2 = 22
+        field.AskVolume3 = 23
+        field.AskVolume4 = 24
+        field.AskVolume5 = 25
+
+        snapshot = worker._snapshot(field, worker._FIELDS)  # noqa: SLF001
+        assert snapshot["PreSettlementPrice"] == "3480.0"
+        assert snapshot["PreClosePrice"] == "3475.0"
+        assert snapshot["OpenPrice"] == "3490.0"
+        assert snapshot["HighestPrice"] == "3520.0"
+        assert snapshot["LowestPrice"] == "3460.0"
+        assert snapshot["AveragePrice"] == "3495.5"
+        assert snapshot["BidPrice5"] == "3496.0"
+        assert snapshot["AskVolume5"] == "25"
+
+        tick = mapping.ctp_depth_to_tick(snapshot, symbol="rb")
+        payload = mapping.tick_to_payload(tick)
+
+        assert tick.pre_settlement == Decimal("3480.0")
+        assert tick.pre_close == Decimal("3475.0")
+        assert tick.open_price == Decimal("3490.0")
+        assert tick.high_price == Decimal("3520.0")
+        assert tick.low_price == Decimal("3460.0")
+        assert tick.average_price == Decimal("3495.5")
+        assert payload["pre_settlement"] == "3480.0"
+        assert payload["pre_close"] == "3475.0"
+        assert payload["bids"] == [
+            ["3500.0", "11"],
+            ["3499.0", "12"],
+            ["3498.0", "13"],
+            ["3497.0", "14"],
+            ["3496.0", "15"],
+        ]
+        assert payload["asks"] == [
+            ["3502.0", "21"],
+            ["3503.0", "22"],
+            ["3504.0", "23"],
+            ["3505.0", "24"],
+            ["3506.0", "25"],
+        ]

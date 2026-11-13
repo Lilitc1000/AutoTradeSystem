@@ -27,6 +27,34 @@ export interface InstrumentItem {
   has_minute: boolean;
 }
 
+/** F80-C2：行情来源/质量一等字段（与后端 QuoteSnapshot.to_payload 契约一致）。 */
+export type QuoteSource = "tq" | "ctp";
+export type QuoteEnvironment = "LIVE" | "SIM";
+/** 质量：可执行 / 仿真可执行 / 仅展示 / 研究 / 过期 / 不可用（设计 §7.2）。 */
+export type QuoteQuality =
+  | "executable"
+  | "sim_executable"
+  | "display_only"
+  | "research_only"
+  | "stale"
+  | "unavailable";
+/** quote_unavailable 原因码（设计 §7.4）。未知码按通用文案兜底，不直接展示给用户。 */
+export type QuoteUnavailableReason =
+  | "NO_ACTIVE_ACCOUNT"
+  | "CTP_SESSION_UNAVAILABLE"
+  | "CTP_NOT_SUBSCRIBED"
+  | "CTP_NO_TICK"
+  | "CTP_PERMISSION_DENIED"
+  | "CTP_STALE"
+  | "MARKET_CLOSED"
+  | "CONTRACT_MISMATCH"
+  | "INVALID_PAYLOAD"
+  | "REDIS_UNAVAILABLE"
+  | "TQ_NO_SNAPSHOT"
+  | "TQ_STALE"
+  | "PRE_SETTLEMENT_MISSING"
+  | "DEPTH_UNAVAILABLE";
+
 export interface BarRow {
   ts: string;
   open: number;
@@ -39,26 +67,41 @@ export interface BarRow {
 
 export interface QuoteSnapshot {
   symbol: string;
-  contract?: string;
-  ts: string;
-  last: number | string;
+  contract?: string | null;
+  ts: string | null;
+  last: number | string | null;
+  /** F80：昨收仅作展示参考，**不参与涨跌幅**（INV-80-7）；历史响应可能带此字段。 */
   prev_close?: number | string | null;
-  /** 昨结算价（期货涨跌幅的法定基准；tq_stream 写入，CTP 侧可能缺失）。 */
-  pre_settlement?: number | string | null;
-  /** 昨收（CTP `PreClosePrice` / tq `pre_close`）。 */
   pre_close?: number | string | null;
+  /** 昨结算价（期货涨跌幅的唯一法定基准；与快照同源，缺失即 `--`）。 */
+  pre_settlement?: number | string | null;
   change?: number | null;
   change_pct?: number | null;
+  /** 基准来源：必须等于 source（或 null）；不同源即视为不可算涨跌幅。 */
+  change_base_source?: QuoteSource | null;
+  change_unavailable_reason?: QuoteUnavailableReason | null;
   open?: number | string | null;
   high?: number | string | null;
   low?: number | string | null;
   avg?: number | string | null;
   volume?: number | string | null;
   open_interest?: number | string | null;
+  turnover?: number | string | null;
   bid1?: number | string | null;
   ask1?: number | string | null;
   bids?: [string, string][];
   asks?: [string, string][];
+  /** 实际有效档数（0–5）：CTP 有几档给几档，前端不得跨源补齐。 */
+  depth_levels?: number;
+  /** F80：来源/质量/环境为展示与入口门禁的一等字段。 */
+  source?: QuoteSource | null;
+  quality?: QuoteQuality | null;
+  environment?: QuoteEnvironment | null;
+  account_id?: number | null;
+  available?: boolean;
+  capability?: string | null;
+  age_seconds?: number | null;
+  quote_unavailable_reason?: QuoteUnavailableReason | null;
   live: boolean;
 }
 

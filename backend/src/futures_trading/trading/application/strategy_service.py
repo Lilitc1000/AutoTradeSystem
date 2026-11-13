@@ -9,7 +9,7 @@ from __future__ import annotations
 import copy
 import logging
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, cast
 
@@ -49,10 +49,14 @@ from .quota_service import (
     ensure_instance_start,
     ensure_strategy_create,
     ensure_version_create,
+    lock_user_quota,
 )
 
 ACTIVE_STATUSES = ("STARTING", "RECOVERING", "RUNNING")
 NO_ACTIVE_ACCOUNT_MESSAGE = "请先创建并激活交易账号"
+# F-102：双击/网络重试的重复提交窗口。窗口内同内容的创建请求返回已有
+# 结果，不产生第二条策略/版本/实例；超过窗口仍允许用户有意创建同配置对象。
+DUPLICATE_SUBMIT_WINDOW_SECONDS = 10
 logger = logging.getLogger(__name__)
 
 # R-10：``params.risk`` 由后端保留（§8.2.2）。策略代码/前端 schema 不得定义该键；
@@ -162,8 +166,37 @@ async def create_strategy(
     strategy_id = f"stg-{uuid.uuid4().hex[:12]}"
     symbols = list(dict.fromkeys(universe or []))
     async with database.session() as session:
+        # F-102：admin 虽跳过配额，也必须在同一锁内做重复提交检查，
+        # 否则双击会生成两个同名同代码策略。
+        if owner_id is not None:
+            await lock_user_quota(session, owner_id)
         if owner_id is not None and not is_admin:
             await ensure_strategy_create(session, owner_id)
+        duplicate = await _find_recent_duplicate_strategy(
+            session,
+            owner_id=owner_id,
+            name=name,
+            code=code,
+            now=datetime.now(UTC),
+        )
+        if duplicate is not None:
+            versions = (
+                (
+                    await session.execute(
+                        select(StrategyVersion)
+                        .where(StrategyVersion.strategy_pk == duplicate.id)
+                        .order_by(StrategyVersion.version)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            return _strategy_dict(
+                duplicate,
+                list(versions),
+                risk_editable=not await _has_active_instances(session, duplicate.id),
+                owner_username=await _owner_username(session, duplicate.owner_id),
+            )
         strategy = Strategy(
             strategy_id=strategy_id,
             name=name,
@@ -222,11 +255,13 @@ async def add_version(
     parse_risk_config(params_dict)
     schema, schema_overridden = _reserve_risk_schema(params_schema)
     async with database.session() as session:
-        strategy = await _get_strategy_row(session, strategy_id)
+        # F-102：同一策略的版本追加用行锁串行化；并发双击时后到请求
+        # 能看到先到请求已提交的最新版本，命中下面的重复窗口后直接复用。
+        strategy = await _get_strategy_row(session, strategy_id, for_update=True)
         _ensure_access(strategy.owner_id, owner_id, is_admin)
         if strategy.owner_id is not None and not is_admin:
             await ensure_version_create(session, strategy.owner_id, strategy.id)
-        versions = (
+        latest = (
             (
                 await session.execute(
                     select(StrategyVersion)
@@ -238,7 +273,31 @@ async def add_version(
             .scalars()
             .one_or_none()
         )
-        next_version = (versions.version + 1) if versions else 1
+        if _is_duplicate_version(
+            latest,
+            code=code,
+            params=params_dict,
+            schema=schema,
+            changelog=changelog,
+        ):
+            all_versions = (
+                (
+                    await session.execute(
+                        select(StrategyVersion)
+                        .where(StrategyVersion.strategy_pk == strategy.id)
+                        .order_by(StrategyVersion.version)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            return _strategy_dict(
+                strategy,
+                list(all_versions),
+                risk_editable=not await _has_active_instances(session, strategy.id),
+                owner_username=await _owner_username(session, strategy.owner_id),
+            )
+        next_version = (latest.version + 1) if latest else 1
         version = StrategyVersion(
             strategy_pk=strategy.id,
             version=next_version,
@@ -363,7 +422,8 @@ async def create_instance(
     subs = parse_subscriptions(subscriptions)
     universe = list(dict.fromkeys(item["symbol"] for item in subs))
     async with database.session() as session:
-        strategy = await _get_strategy_row(session, strategy_id)
+        # F-102：策略行锁串行化实例创建，避免双击在“查重 + 插入”之间各建一条。
+        strategy = await _get_strategy_row(session, strategy_id, for_update=True)
         _ensure_access(strategy.owner_id, owner_id, is_admin)
         if strategy.owner_id is not None and not is_admin:
             await ensure_instance_create(
@@ -382,6 +442,17 @@ async def create_instance(
         ).scalar_one_or_none()
         if strategy_version is None:
             raise ValidationError(f"策略 {strategy_id} 不存在版本 {version}")
+        duplicate = await _find_recent_duplicate_instance(
+            session,
+            owner_id=strategy.owner_id,
+            strategy_pk=strategy.id,
+            version=version,
+            subscriptions=subs,
+            capital_slice=capital_slice,
+            now=datetime.now(UTC),
+        )
+        if duplicate is not None:
+            return _instance_dict(duplicate, strategy, strategy_version, params)
         strategy.universe = list(dict.fromkeys([*strategy.universe, *universe]))
         instance = StrategyInstance(
             instance_id=f"si-{uuid.uuid4().hex[:12]}",
@@ -1402,6 +1473,92 @@ async def list_logs(
             }
             for row in rows
         ]
+
+
+async def _find_recent_duplicate_strategy(
+    session: AsyncSession,
+    *,
+    owner_id: int | None,
+    name: str,
+    code: str,
+    now: datetime,
+) -> Strategy | None:
+    """F-102：窗口内同 owner + 同名 + 同代码的策略视为重复提交。"""
+    cutoff = now - timedelta(seconds=DUPLICATE_SUBMIT_WINDOW_SECONDS)
+    stmt = select(Strategy).where(
+        Strategy.name == name,
+        Strategy.code == code,
+        Strategy.created_at >= cutoff,
+    )
+    stmt = (
+        stmt.where(Strategy.owner_id.is_(None))
+        if owner_id is None
+        else stmt.where(Strategy.owner_id == owner_id)
+    )
+    row = (
+        await session.execute(stmt.order_by(Strategy.created_at.desc()).limit(1))
+    ).scalars().first()
+    return cast(Strategy | None, row)
+
+
+def _is_duplicate_version(
+    latest: StrategyVersion | None,
+    *,
+    code: str,
+    params: dict[str, Any],
+    schema: dict[str, Any],
+    changelog: str,
+) -> bool:
+    """F-102：窗口内最新版本内容完全一致 → 双击/重试，不新增版本。
+
+    changelog 也必须一致：同代码不同说明是用户有意追加的版本，不属于重复提交。
+    """
+    if latest is None:
+        return False
+    cutoff = datetime.now(UTC) - timedelta(seconds=DUPLICATE_SUBMIT_WINDOW_SECONDS)
+    created_at = latest.created_at
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=UTC)
+    return (
+        created_at >= cutoff
+        and latest.code_hash == code_hash(code)
+        and latest.params == params
+        and (latest.params_schema or {}) == schema
+        and (latest.changelog or "") == changelog
+    )
+
+
+async def _find_recent_duplicate_instance(
+    session: AsyncSession,
+    *,
+    owner_id: int | None,
+    strategy_pk: int,
+    version: int,
+    subscriptions: list[dict[str, str]],
+    capital_slice: Decimal,
+    now: datetime,
+) -> StrategyInstance | None:
+    """F-102：窗口内同 owner/策略/版本/订阅/资金切片的 STOPPED 实例即重复。"""
+    cutoff = now - timedelta(seconds=DUPLICATE_SUBMIT_WINDOW_SECONDS)
+    stmt = select(StrategyInstance).where(
+        StrategyInstance.strategy_pk == strategy_pk,
+        StrategyInstance.param_version == version,
+        StrategyInstance.subscriptions == subscriptions,
+        StrategyInstance.capital_slice == capital_slice,
+        StrategyInstance.status == "STOPPED",
+        StrategyInstance.created_at >= cutoff,
+    )
+    stmt = (
+        stmt.where(StrategyInstance.owner_id.is_(None))
+        if owner_id is None
+        else stmt.where(StrategyInstance.owner_id == owner_id)
+    )
+    row = (
+        await session.execute(
+            stmt.order_by(StrategyInstance.created_at.desc()).limit(1)
+        )
+    ).scalars().first()
+    return cast(StrategyInstance | None, row)
 
 
 async def _get_strategy_row(

@@ -180,6 +180,12 @@
    tick/成交/订单/信号收不到（F-78）；且后端只校验频道前缀、不按 owner/account 过滤
    （F-11/F-78）。因此 SSE **不能作为权限边界或唯一数据源**，页面必须保留 REST 轮询/刷新兜底；
    修 SSE 后需复测夜盘分时（F-72）。
+6. **行情来源不混排（F-80-C2）**：行情响应带 `source`/`quality`/`environment`，前端按源整块渲染，
+   **禁止用 TQ tick/价格覆盖 CTP 主报价**；`quality=unavailable/stale/research_only` 时价格区显示
+   `--` + 原因，不显示 TQ 价冒充 CTP；涨跌幅只读同源 `pre_settlement`（`quoteBase()` 不得回退
+   `pre_close/prev_close/日线`）；五档按 `depth.levels` 渲染实际档数、不用 TQ 补档；LIVE
+   `quality!=executable` 时禁用开仓（后端仍强制校验）。徽标用 `QuoteSourceBadge`
+   （`CTP 实盘`/`TQ 仿真`/`TQ 研究`/`行情不可用`/`已过期`）。口径见 `inventory.md §8.8`。
 
 ## klinecharts v10（踩坑定论，勿回退）
 

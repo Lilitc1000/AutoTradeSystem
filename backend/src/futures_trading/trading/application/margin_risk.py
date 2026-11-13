@@ -320,7 +320,11 @@ def _quote_last(
     main_contract: Callable[[str], str],
     now: datetime,
 ) -> Decimal:
-    """``md:last`` 最新价：缺失/过期/合约不可确认一律不可用（INV-R10-16）。"""
+    """行情快照最新价：缺失/过期/合约不可确认一律不可用（INV-R10-16）。
+
+    payload 由出口按账号环境经 ``QuoteSnapshotReader`` 注入：LIVE 只可能是本账号
+    CTP 快照，SIM 可能是 TQ 或整体切换后的 CTP；本函数不关心来源，只做判定。
+    """
     if payload is None:
         raise RiskDataUnavailable("行情快照缺失")
     try:
@@ -351,7 +355,7 @@ def _order_price(
     *,
     symbol: str,
     contract: str,
-    quote_payload: Callable[[str], Mapping[str, Any] | None],
+    quote_payload: Callable[[str, str], Mapping[str, Any] | None],
     main_contract: Callable[[str], str],
     now: datetime,
 ) -> tuple[Decimal, str]:
@@ -365,10 +369,10 @@ def _order_price(
             "limit_price",
         )
     last = _quote_last(
-        quote_payload(symbol), symbol=symbol, contract=contract,
+        quote_payload(symbol, contract), symbol=symbol, contract=contract,
         main_contract=main_contract, now=now,
     )
-    return last, "md:last"
+    return last, "quote"
 
 
 def _detail(
@@ -428,7 +432,7 @@ async def evaluate_open_margin(
     command: OrderCommand,
     session: AsyncSession,
     *,
-    quote_payload: Callable[[str], Mapping[str, Any] | None],
+    quote_payload: Callable[[str, str], Mapping[str, Any] | None],
     main_contract: Callable[[str], str],
     now: datetime | None = None,
 ) -> MarginDenial | None:
@@ -564,13 +568,13 @@ async def evaluate_open_margin(
         price_source = "limit_price"
     else:
         price = _quote_last(
-            quote_payload(symbol),
+            quote_payload(symbol, command.contract),
             symbol=symbol,
             contract=command.contract,
             main_contract=main_contract,
             now=now,
         )
-        price_source = "md:last"
+        price_source = "quote"
     multiplier, margin_rate = _instrument_meta(symbol)
     this_margin = _margin(
         price,

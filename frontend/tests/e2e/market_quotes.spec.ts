@@ -8,13 +8,15 @@ import { expect, test, type Page } from "@playwright/test";
 import { login } from "./e2e_helpers";
 
 const SYMBOL = process.env.S02_SYMBOL ?? "ag";
-const SHOT_DIR = "../backend/data/acceptance/20261110/w12-a-frontend";
+const SHOT_DIR = process.env.S02_SHOT_DIR ?? "../backend/data/acceptance/20261110/w12-a-frontend";
 
-/** 1 档深度（SimNow 常态）：mock 单个 quote，避免真实 tick 把档位补回五档。 */
+/** 1 档深度（SimNow 常态）：mock 单个 quote，避免真实 tick 把档位补回五档。
+ *  F80-C2：必须带 source/quality/environment/depth_levels；ts 用当前时间，
+ *  否则展示层按快照时效降级为「已过期」。 */
 const ONE_LEVEL_QUOTE = {
   symbol: SYMBOL,
   contract: `${SYMBOL}2702`,
-  ts: "2026-11-10T01:17:15",
+  ts: new Date().toISOString(),
   last: "12666",
   pre_settlement: "12610",
   change_pct: 0.44,
@@ -25,7 +27,35 @@ const ONE_LEVEL_QUOTE = {
   open_interest: "249137",
   bids: [["12665", "8"]],
   asks: [["12667", "23"]],
+  depth_levels: 1,
+  source: "ctp",
+  quality: "executable",
+  environment: "LIVE",
+  change_base_source: "ctp",
+  quote_unavailable_reason: null,
   live: true,
+};
+
+/** 5 档完整快照：行情头部与五档布局断言不依赖运行态后端是否已部署 F80-B 字段。 */
+const FIVE_LEVEL_QUOTE = {
+  ...ONE_LEVEL_QUOTE,
+  last: "12660",
+  change_pct: 0.4,
+  depth_levels: 5,
+  bids: [
+    ["12659", "8"],
+    ["12658", "10"],
+    ["12657", "21"],
+    ["12656", "10"],
+    ["12655", "17"],
+  ],
+  asks: [
+    ["12661", "23"],
+    ["12662", "13"],
+    ["12663", "8"],
+    ["12664", "16"],
+    ["12665", "19"],
+  ],
 };
 
 /** 禁用 SSE：1 档深度用例只验证盘口颜色，真实 tick 会覆盖 mock 快照。 */
@@ -76,9 +106,12 @@ test.describe("S-02 一档深度盘口方向色", () => {
     await login(page);
     await page.goto(`/market/${SYMBOL}`);
     await expect(page.locator(".orderbook")).toBeVisible({ timeout: 15_000 });
-    await expect(page.locator(".ob-row")).toHaveCount(2);
-    await expect(page.locator(".ob-row.ask-row")).toHaveCount(1);
-    await expect(page.locator(".ob-row.bid-row")).toHaveCount(1);
+    // F80：按实际 depth_levels 渲染固定 5 档网格，不足档位用 -- 占位（不补 TQ 档位）
+    await expect(page.locator(".ob-row")).toHaveCount(10);
+    await expect(page.locator(".ob-row.ask-row")).toHaveCount(5);
+    await expect(page.locator(".ob-row.bid-row")).toHaveCount(5);
+    await expect(page.locator(".ob-row.ob-placeholder")).toHaveCount(8);
+    await expect(page.getByTestId("orderbook-note")).toContainText("仅 1 档");
 
     const colors = await page.evaluate(() => {
       const root = getComputedStyle(document.documentElement);
@@ -112,25 +145,24 @@ test.describe("S-02 一档深度盘口方向色", () => {
 
 test.describe("S-02 行情详情", () => {
   test("最高/最低有值、五档中间价与档位行同列、价格与涨幅留空格", async ({ page }) => {
+    // F80-C2：运行态后端若未部署 source/quality，真实快照会被前端按「静态历史」显示 --。
+    // 本用例只验证头部/五档布局，用真实契约形状的 mock 快照隔离后端版本差异。
+    await disableSse(page);
+    await page.route("**/api/market/quote?symbol=*", (route) =>
+      route.fulfill({ json: FIVE_LEVEL_QUOTE }),
+    );
     await login(page);
-    const quote = await liveQuote(page);
-    const live = quote?.live === true;
-
     await page.goto(`/market/${SYMBOL}`);
     await expect(page.locator(".chart-card")).toBeVisible({ timeout: 15_000 });
     await expect(page.getByText("五档盘口")).toBeVisible();
 
-    if (live) {
-      // F-71：实时快照在时，最高/最低不得是 --（快照缺失字段要回退当日分时极值）
-      const stats = page.locator(".qh-stats");
-      await expect(stats).not.toContainText("最高 --", { timeout: 15_000 });
-      await expect(stats).not.toContainText("最低 --", { timeout: 15_000 });
-      if (quote?.last !== null && quote?.last !== undefined) {
-        // 实时价每 tick 变化，不能与请求瞬间的值比相等：断言「价格 + 非空涨幅」格式
-        // （同时覆盖「价格与涨幅之间留空格」与 tick 涨幅补算）
-        await expect(page.locator(".qh-price")).toHaveText(/^\d[\d,]*\.\d{2}\s+[+-]\d+\.\d{2}%$/);
-      }
-    }
+    // 最高/最低只取快照同源字段（mock 提供 high/low）
+    const stats = page.locator(".qh-stats");
+    await expect(stats).not.toContainText("最高 --", { timeout: 15_000 });
+    await expect(stats).not.toContainText("最低 --", { timeout: 15_000 });
+    // 实时价每 tick 变化，不能与请求瞬间的值比相等：断言「价格 + 非空涨幅」格式
+    // （同时覆盖「价格与涨幅之间留空格」与同源昨结算补算）
+    await expect(page.locator(".qh-price")).toHaveText(/^\d[\d,]*\.\d{2}\s+[+-]\d+\.\d{2}%$/);
 
     // 五档：中间价行与档位行共用列宽（F-70）
     const priceBox = await page.locator(".ob-row .ob-price").first().boundingBox();
@@ -148,11 +180,9 @@ test.describe("S-02 行情详情", () => {
     // 价格与涨幅之间留空格（不粘连）
     expect(pctBox!.x - (midPriceBox!.x + midPriceBox!.width)).toBeGreaterThanOrEqual(4);
 
-    if (live) {
-      const pct = await page.locator(".ob-last .ob-pct").innerText();
-      expect(pct).not.toBe("--");
-      expect(pct.trim()).toMatch(/%$/);
-    }
+    const pct = await page.locator(".ob-last .ob-pct").innerText();
+    expect(pct).not.toBe("--");
+    expect(pct.trim()).toMatch(/%$/);
 
     await shot(page, "s02-detail-dark");
   });
@@ -174,17 +204,27 @@ test.describe("S-02 行情详情", () => {
 
     // 列表轮询 5s：每次 poll 重新取当前快照，只要求同量级（盘中价格每 tick 会变，
     // 不能与某一瞬间的快照比相等）。
+    // F80-C2：运行态后端未部署 source/quality 时，快照没有来源 → 页面按「静态历史」显示 --，
+    // 不得用 last/日线收盘冒充实时；部署后正常比较实时价。
     let liveLast: number | null = null;
+    let hasSource = false;
     await expect
       .poll(
         async () => {
           const resp = await page.request.get(`/api/market/quotes?symbols=${SYMBOL}`);
           if (!resp.ok()) return false;
-          const body = (await resp.json()) as { quotes: Record<string, { last?: string }> };
+          const body = (await resp.json()) as {
+            quotes: Record<string, { last?: string; source?: string; quality?: string }>;
+          };
           const quote = body.quotes?.[SYMBOL];
           if (!quote?.last) return false;
           liveLast = Number(quote.last);
+          hasSource = Boolean(quote.source) && Boolean(quote.quality);
           const text = await card.locator(".mc-price").innerText();
+          if (!hasSource) {
+            // 无来源快照 → 页面必须显示 --（历史数据不得伪装实时）
+            return text.includes("--");
+          }
           const shown = Number(text.replace(/,/g, "").split(/\s/)[0]);
           if (!Number.isFinite(shown)) return false;
           return Math.abs(shown - liveLast) <= Math.max(liveLast * 0.005, 1);
@@ -194,6 +234,7 @@ test.describe("S-02 行情详情", () => {
       .toBe(true);
 
     test.skip(liveLast === null, "无实时快照（非交易时段）");
+    test.skip(!hasSource, "运行态后端未提供 source/quality（F80-B 未部署）：页面按静态历史显示 --");
     // 日线收盘与盘中实时价明显不同时，卡片必须展示实时价（F-18 回归点）
     if (dailyClose !== null && Math.abs(liveLast! - dailyClose) > Math.abs(liveLast!) * 0.005) {
       const text = await card.locator(".mc-price").innerText();

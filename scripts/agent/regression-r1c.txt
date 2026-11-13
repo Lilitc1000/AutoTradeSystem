@@ -6,3 +6,9 @@ tests/infrastructure/test_ctp_worker.py
 tests/infrastructure/test_ctp_close_probe.py
 tests/infrastructure/test_bus_order_port.py
 tests/infrastructure/test_sandbox_protocol.py
+tests/infrastructure/test_ctp_quote_keys.py
+tests/infrastructure/test_ctp_session_profile.py
+tests/infrastructure/test_quote_snapshot_reader.py
+tests/infrastructure/test_ctp_subscription_manager.py
+tests/infrastructure/test_ctp_md_worker.py
+tests/infrastructure/test_quote_reader_capability.py

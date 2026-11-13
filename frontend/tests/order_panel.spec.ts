@@ -41,12 +41,18 @@ vi.mock("naive-ui", async (importOriginal) => {
   return { ...actual, useMessage: () => messageMock };
 });
 
+/** 快照时间贴近 now：展示层按 ts 降级，固定旧时间会被判过期。 */
 const QUOTE: QuoteSnapshot = {
   symbol: "rb",
-  ts: "2026-11-07T09:00:00",
+  contract: "rb2701",
+  ts: new Date().toISOString(),
   last: "3081",
-  prev_close: "3067",
+  pre_settlement: "3067",
   change_pct: 0.46,
+  source: "ctp",
+  quality: "executable",
+  environment: "LIVE",
+  depth_levels: 1,
   bid1: "3080",
   ask1: "3081",
   bids: [["3080", "50"]],
@@ -80,13 +86,16 @@ function mountPanel(
     positionSource?: "LOCAL" | "BROKER";
     positionsError?: string | null;
     closeContracts?: string[];
+    quote?: QuoteSnapshot | null;
+    environment?: "LIVE" | "SIM" | null;
   } = {},
 ): VueWrapper {
   return mount(OrderPanel, {
     attachTo: document.body,
     props: {
       contract: "rb2701",
-      quote: QUOTE,
+      quote: options.quote === undefined ? QUOTE : options.quote,
+      environment: options.environment ?? null,
       positions,
       accountActive: true,
       positionSource: options.positionSource ?? "BROKER",
@@ -622,6 +631,90 @@ describe("OrderPanel 平仓合约（F-03）", () => {
     expect(closeApi.create).toHaveBeenCalledWith(
       expect.objectContaining({ contract: "rb2610" }),
     );
+    wrapper.unmount();
+  });
+});
+
+describe("OrderPanel 实盘行情门（F80-C2）", () => {
+  const UNAVAILABLE: QuoteSnapshot = {
+    ...QUOTE,
+    last: null,
+    quality: "unavailable",
+    quote_unavailable_reason: "CTP_NO_TICK",
+    bids: [],
+    asks: [],
+    depth_levels: 0,
+  };
+
+  it("LIVE 行情不可执行：开仓按钮禁用 + 面板提示原因", () => {
+    const wrapper = mountPanel([position("LONG", "2")], { quote: UNAVAILABLE });
+
+    expect(wrapper.get('[data-testid="order-open-long"]').attributes("disabled")).toBeDefined();
+    expect(wrapper.get('[data-testid="order-open-short"]').attributes("disabled")).toBeDefined();
+    expect(wrapper.get('[data-testid="order-open-long"]').attributes("title")).toContain(
+      "实盘开仓/保护单/R-10 已阻断",
+    );
+    const alert = wrapper.get('[data-testid="order-quote-blocked"]');
+    expect(alert.text()).toContain("CTP 无行情推送");
+    expect(alert.text()).toContain("平仓需实时柜台校验");
+    // 价格不可展示，但必须说明而不是显示旧价
+    expect(wrapper.text()).toContain("无实时行情");
+    wrapper.unmount();
+  });
+
+  it("LIVE 行情不可执行：平仓入口保留（可用性由后端柜台校验兜底）", async () => {
+    closeApi.create.mockResolvedValue({ task_id: "q1", contract: "rb2701", status: "PENDING" });
+    const wrapper = mountPanel([position("LONG", "2")], { quote: UNAVAILABLE });
+
+    const closeLong = wrapper.get('[data-testid="order-close-long"]');
+    expect(closeLong.attributes("disabled")).toBeUndefined();
+    expect(closeLong.attributes("title")).toContain("实时柜台校验");
+
+    await closeLong.trigger("click");
+    expect(bodyText()).toContain("平多确认");
+    await confirmDialog();
+    expect(closeApi.create).toHaveBeenCalledWith(
+      expect.objectContaining({ direction: "SHORT", offset: "CLOSE", price_type: "MARKET" }),
+    );
+    wrapper.unmount();
+  });
+
+  it("确认框打开后行情转为不可执行：回车/确认提交仍被复核拦截", async () => {
+    manualOrderApi.placeManualOrder.mockResolvedValue({});
+    const wrapper = mountPanel([], { quote: QUOTE });
+
+    const buy = wrapper.findAll(".op-btn").find((item) => item.text() === "买多");
+    await buy!.trigger("click");
+    expect(bodyText()).toContain("买多确认");
+
+    // 确认期间行情更新为不可执行（轮询/SSE），确认框内提交必须 fail-closed
+    await wrapper.setProps({ quote: UNAVAILABLE });
+    await flushPromises();
+    bodyButton("确认提交").click();
+    await flushPromises();
+
+    expect(manualOrderApi.placeManualOrder).not.toHaveBeenCalled();
+    // 弹窗已被 positive-click 关闭；原因必须留在面板错误区，不能静默丢弃
+    expect(wrapper.get('[data-testid="order-error"]').text()).toContain("CTP 无行情推送");
+    wrapper.unmount();
+  });
+
+  it("SIM 环境行情不可用不禁用前端入口（展示不可用，后端 fail-closed）", () => {
+    const wrapper = mountPanel([position("LONG", "1")], {
+      quote: { ...UNAVAILABLE, environment: "SIM", quality: "unavailable" },
+      environment: "SIM",
+    });
+    expect(wrapper.get('[data-testid="order-open-long"]').attributes("disabled")).toBeUndefined();
+    expect(wrapper.find('[data-testid="order-quote-blocked"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("environment 缺失时用账号环境兜底判定 LIVE", () => {
+    const wrapper = mountPanel([position("LONG", "1")], {
+      quote: { ...UNAVAILABLE, environment: null },
+      environment: "LIVE",
+    });
+    expect(wrapper.get('[data-testid="order-open-long"]').attributes("disabled")).toBeDefined();
     wrapper.unmount();
   });
 });

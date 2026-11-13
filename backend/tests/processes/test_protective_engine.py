@@ -221,7 +221,9 @@ async def test_missing_quote_warns_and_is_throttled(
     recorder = _RecordingLogger()
     gateway.logger = recorder  # type: ignore[assignment]
     executor = session.executor
-    monkeypatch.setattr(gateway, "_quote_payload", lambda _symbol: None)
+    monkeypatch.setattr(
+        gateway, "_quote_payload", lambda _symbol, _contract=None, _account_id=None: None
+    )
     try:
         await gateway._check_protectives({account_id: session})  # noqa: SLF001
         await gateway._check_protectives({account_id: session})  # noqa: SLF001
@@ -265,7 +267,7 @@ async def test_contract_mismatch_defers_and_writes_risk_event(
     monkeypatch.setattr(
         gateway,
         "_quote_payload",
-        lambda _symbol: {
+        lambda _symbol, _contract=None, _account_id=None: {
             "ts": datetime.now().isoformat(),
             "last": "2990",
             "contract": "SHFE.rb2705",
@@ -294,7 +296,7 @@ async def test_missing_contract_main_quote_triggers(
     monkeypatch.setattr(
         gateway,
         "_quote_payload",
-        lambda _symbol: {"ts": datetime.now().isoformat(), "last": "2990"},
+        lambda _symbol, _contract=None, _account_id=None: {"ts": datetime.now().isoformat(), "last": "2990"},
     )
     try:
         await gateway._check_protectives({account_id: session})  # noqa: SLF001
@@ -318,7 +320,7 @@ async def test_missing_contract_non_main_defers(
     monkeypatch.setattr(
         gateway,
         "_quote_payload",
-        lambda _symbol: {"ts": datetime.now().isoformat(), "last": "2990"},
+        lambda _symbol, _contract=None, _account_id=None: {"ts": datetime.now().isoformat(), "last": "2990"},
     )
     try:
         await gateway._check_protectives({account_id: session})  # noqa: SLF001
@@ -346,7 +348,7 @@ async def test_stale_quote_defers_without_trigger(
     monkeypatch.setattr(
         gateway,
         "_quote_payload",
-        lambda _symbol: {
+        lambda _symbol, _contract=None, _account_id=None: {
             "ts": stale_ts,
             "last": "2990",
             "contract": "SHFE.rb2701",
@@ -374,7 +376,7 @@ async def test_contract_matched_quote_triggers(
     monkeypatch.setattr(
         gateway,
         "_quote_payload",
-        lambda _symbol: {
+        lambda _symbol, _contract=None, _account_id=None: {
             "ts": datetime.now().isoformat(),
             "last": "2990",
             "contract": "SHFE.rb2701",

@@ -1,6 +1,6 @@
 """F-10 迁移验证：manual_close_tasks / legs / attempts（F10-A + F10-B）。
 
-覆盖当前 head ``b7c8d9e0f1a2``：
+覆盖当前 head（含 F80-D 账号窗口 migration）：
 
 1. ``upgrade head`` 后三表、活跃任务部分唯一索引、attempt 未决唯一索引、
    ``requested_offset`` 新列与约束存在；
@@ -34,7 +34,7 @@ from tests.conftest import resolve_test_db_url
 pytestmark = pytest.mark.db
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
-_REVISION = "b7c8d9e0f1a2"
+_REVISION = "b9c0d1e2f3a4"
 _PREVIOUS_REVISION = "f10a2b3c4d5e"
 _BASE_REVISION = "c1d2e3f4a5b6"
 _UNRESOLVED_INDEX = "uq_manual_close_attempts_leg_unresolved"
@@ -232,15 +232,18 @@ async def _ensure_head(url: str) -> None:
     会 DuplicateTable。测试库专用处理：
 
     - 已在 head 且三表齐全：只跑 ``upgrade head``（no-op）；
-    - 版本停在 head/f10a：先 ``downgrade`` 到 c1d，让 alembic 自己删列/表；
-    - 其他落后版本：删除三张新表后由 alembic 重建（其他表不动）。
+    - 三表不齐（后续 migration 可能已推进 alembic head，例如 F80-D）：
+      从当前版本回退到 c1d 再重建，避免只 drop 表后 ``upgrade head`` no-op；
+    - 版本停在 head/f10a：先 ``downgrade`` 到 c1d，让 alembic 自己删列/表。
     """
     current = await _current_revision(url)
     existing = [table for table in _TABLES if await _table_exists(url, table)]
-    if current == _REVISION and len(existing) == len(_TABLES):
+    if len(existing) == len(_TABLES):
         _alembic("upgrade", "head", url=url)
         return
-    if current in (_REVISION, _PREVIOUS_REVISION):
+    if current is not None:
+        # 从当前 revision 回退到 c1d；后续 migration（包括 F80-D）会随
+        # upgrade head 重新应用。仅测试库会走到这里。
         _alembic("downgrade", _BASE_REVISION, url=url)
     else:
         for table in ("manual_close_attempts", "manual_close_legs", "manual_close_tasks"):

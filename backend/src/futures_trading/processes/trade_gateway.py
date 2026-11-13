@@ -40,6 +40,7 @@ from ..common.instrument_registry import get_instrument, known_symbols
 from ..common.settings import settings
 from ..common.types import Price, Quantity
 from ..trading.application.account_environment import (
+    ENVIRONMENT_LIVE,
     ENVIRONMENT_SIM,
     ENVIRONMENT_UNKNOWN,
     effective_environment,
@@ -100,8 +101,21 @@ from ..trading.application.strategy_service import (
 )
 from ..trading.domain.model.instrument import SHFE_LIKE_EXCHANGES
 from ..trading.domain.model.order import Direction, Offset, PriceType
+from ..trading.infrastructure.ctp.ctp_session_profile import (
+    CtpSessionProfile,
+    ctp_session_profile_or_default,
+    next_ctp_service_open,
+    trade_connection_allowed,
+)
 from ..trading.infrastructure.ctp.field_limits import validate_ctp_config
 from ..trading.infrastructure.ctp.mapping import ctp_to_order_status
+from ..trading.infrastructure.market_data.quote_reader import (
+    QuotePurpose,
+    QuoteQuality,
+    QuoteSnapshot,
+    QuoteSnapshotReader,
+    QuoteUnavailableReason,
+)
 from ..trading.infrastructure.messaging.bus import MessageBus
 from ..trading.infrastructure.persistence.database import database
 from ..trading.infrastructure.persistence.models import (
@@ -714,10 +728,167 @@ async def _deny_order_by_margin(
         )
 
 
+QUOTE_UNAVAILABLE = "QUOTE_UNAVAILABLE"
+QUOTE_AUDIT_ACTION = "trade.order.quote_rejected"
+
+
+@dataclass(frozen=True)
+class ExecutionQuoteDenial:
+    """执行行情门拒绝（F80 §10.1）：只允许本账号执行源，不可用即 fail-closed。"""
+
+    reason_code: str
+    message: str
+    detail: dict[str, Any]
+
+
+def _execution_quality(environment: str) -> QuoteQuality:
+    """LIVE 只认 ``executable``，SIM 只认 ``sim_executable``（设计 §7.3）。"""
+    return (
+        QuoteQuality.SIM_EXECUTABLE
+        if environment == ENVIRONMENT_SIM
+        else QuoteQuality.EXECUTABLE
+    )
+
+
+async def _order_quote_check(
+    command: OrderCommand,
+    *,
+    read_quote: Callable[[str, str | None, int | None], QuoteSnapshot],
+    environment_for: Callable[[int | None], str],
+    ensure_symbol: Callable[[str, int | None], Awaitable[None]] | None = None,
+) -> ExecutionQuoteDenial | None:
+    """所有 OPEN（含手工单/未开 R-10 的策略单）的 LIVE 执行行情门。
+
+    - LIVE：必须是本账号 CTP ``executable`` 快照；TQ/日线/旧 tick 永不替代
+      （INV-80-5/6）；``session_down`` 即使快照仍在 TTL 内也会被 reader 置为
+      unavailable；
+    - SIM：``sim_executable``（TQ 主、必要时整体切 CTP）；
+    - 平仓/撤单不依赖行情，不阻断（设计 §10.1）；行情读取异常同样拒绝。
+    """
+    if _is_reduce_only(command):
+        return None
+    environment = environment_for(command.account_id)
+    # SIM 首单可能尚未订阅 TQ：沿用原有按需订阅等待后再判定；LIVE 的
+    # ensure_symbol 直接返回（LIVE 只由 md_gateway 动态订阅 CTP）。
+    if environment == ENVIRONMENT_SIM and ensure_symbol is not None:
+        try:
+            await ensure_symbol(command.symbol, command.account_id)
+        except Exception as exc:  # noqa: BLE001 - 订阅失败仍需 fail-closed 判定行情
+            logger.warning(
+                "SIM 执行前行情订阅失败 symbol=%s account_id=%s: %s",
+                command.symbol,
+                command.account_id,
+                exc,
+            )
+    try:
+        snapshot = read_quote(command.symbol, command.contract, command.account_id)
+    except Exception as exc:  # noqa: BLE001 - 行情读取异常必须拒绝报单
+        detail = {
+            "reason": QuoteUnavailableReason.REDIS_UNAVAILABLE.value,
+            "environment": environment,
+            "account_id": command.account_id,
+            "contract": command.contract,
+            "error": str(exc),
+        }
+        return ExecutionQuoteDenial(
+            QUOTE_UNAVAILABLE,
+            f"执行行情不可用：{detail['reason']}",
+            detail,
+        )
+    expected = _execution_quality(environment)
+    if snapshot.quality is expected:
+        return None
+    reason = (
+        snapshot.reason.value if snapshot.reason is not None else "QUOTE_UNAVAILABLE"
+    )
+    detail = {
+        "reason": reason,
+        "environment": environment,
+        "account_id": command.account_id,
+        "contract": command.contract,
+        "symbol": command.symbol,
+        "source": snapshot.source,
+        "quality": snapshot.quality.value,
+        "capability": snapshot.capability,
+        "age_seconds": snapshot.age_seconds,
+        "expected_quality": expected.value,
+    }
+    return ExecutionQuoteDenial(
+        QUOTE_UNAVAILABLE,
+        f"执行行情不可用（{reason}）：{command.contract} 需要 {expected.value}，实际 {snapshot.quality.value}",
+        detail,
+    )
+
+
+async def _deny_order_by_quote(
+    bus: MessageBus,
+    command: OrderCommand,
+    denial: ExecutionQuoteDenial,
+    logger: object,
+) -> None:
+    """执行行情门拒绝：不下柜台、不占幂等键；写 risk_events/audit_log 并回 ERROR。"""
+    detail = dict(denial.detail)
+    detail.setdefault("instance_id", command.instance_id)
+    detail.setdefault("account_id", command.account_id)
+    detail.setdefault("contract", command.contract)
+    detail.setdefault("signal_id", command.signal_id)
+    detail.setdefault("source", ORDER_CHANNEL)
+    try:
+        async with database.session() as session:
+            session.add(
+                RiskEvent(
+                    rule=QUOTE_UNAVAILABLE,
+                    severity="P1",
+                    instance_id=command.instance_id or None,
+                    detail=detail,
+                )
+            )
+            session.add(
+                AuditLog(
+                    action=QUOTE_AUDIT_ACTION,
+                    actor="trade_gateway",
+                    detail=detail,
+                )
+            )
+            if command.instance_id and command.instance_id not in ("", "manual"):
+                session.add(
+                    StrategyLog(
+                        instance_id=command.instance_id,
+                        level="WARNING",
+                        message=denial.message,
+                    )
+                )
+    except Exception as exc:  # noqa: BLE001 - 拒绝结果优先，审计失败只告警
+        logger.warning(  # type: ignore[attr-defined]
+            "执行行情拒绝事件落库失败 instance_id=%s: %s", command.instance_id, exc
+        )
+    try:
+        await _publish_status(
+            bus,
+            {
+                "contract": command.contract,
+                "symbol": command.symbol,
+                "instance_id": command.instance_id,
+                "signal_id": command.signal_id,
+                "account_id": command.account_id,
+                "idempotency_key": command.idempotency_key,
+                "status": "ERROR",
+                "error_code": denial.reason_code,
+                "risk_rule": denial.reason_code,
+                "risk_detail": detail,
+                "msg": denial.message,
+            },
+        )
+    except Exception as exc:  # noqa: BLE001 - 发布失败不得退出订单消费循环
+        logger.warning(  # type: ignore[attr-defined]
+            "执行行情拒绝状态发布失败 instance_id=%s: %s", command.instance_id, exc
+        )
+
+
 async def _order_margin_check(
     command: OrderCommand,
     *,
-    quote_payload: Callable[[str], dict[str, Any] | None],
+    quote_payload: Callable[[str, str, int | None], dict[str, Any] | None],
     main_contract: Callable[[str], str],
 ) -> MarginDenial | None:
     """生产 R-10 守卫：只评估策略 OPEN；手工单/平仓单直接放行（§8.4.2）。"""
@@ -725,12 +896,22 @@ async def _order_margin_check(
         return None
     if str(command.offset) != "OPEN":
         return None
+    # F80-B：R-10 行情必须绑定委托账号（INV-80-2）。账号不注入时 reader 在
+    # LIVE 只会返回 NO_ACTIVE_ACCOUNT，等于所有市价单 fail-closed；这里只补
+    # 账号维度，不改变 reader 的选源/不回退 TQ 语义。
+    account_id = getattr(command, "account_id", None)
+
+    def _quote_for_account(
+        symbol: str, contract: str
+    ) -> dict[str, Any] | None:
+        return quote_payload(symbol, contract, account_id)
+
     try:
         async with database.session() as session:
             return await evaluate_open_margin(
                 command,
                 session,
-                quote_payload=quote_payload,
+                quote_payload=_quote_for_account,
                 main_contract=main_contract,
             )
     except RiskDataUnavailable as exc:
@@ -752,10 +933,12 @@ async def _consume_orders(
     *,
     dry_run: bool = False,
     allowed: Callable[[], bool] | None = None,
-    prepare: Callable[[str], Awaitable[None]] | None = None,
+    prepare: Callable[[str, int | None], Awaitable[None]] | None = None,
     reserve: Callable[[OrderCommand], Awaitable[bool]] | None = None,
     reject: Callable[[OrderCommand, str, bool], Awaitable[None]] | None = None,
     permission_check: Callable[[OrderCommand], Awaitable[OrderPermissionDenial | None]]
+    | None = None,
+    quote_check: Callable[[OrderCommand], Awaitable[ExecutionQuoteDenial | None]]
     | None = None,
     margin_check: Callable[[OrderCommand], Awaitable[MarginDenial | None]]
     | None = None,
@@ -769,6 +952,11 @@ async def _consume_orders(
     ``margin_check``（W12-C2 R-10）：权限校验之后、幂等占位之前评估策略
     OPEN 的保证金占用；拒绝不占幂等键（INV-R10-11），写 risk_events/audit_log
     并回 ERROR（含 error_code/risk_rule/risk_detail）。异常按 fail-closed 拒绝。
+
+    ``quote_check``（F80 §10.1）：所有 OPEN（含手工单、未开 R-10 的策略单）
+    必须先拿到本账号执行源快照；LIVE 必须是 CTP ``executable``，SIM 必须是
+    ``sim_executable``，否则不下柜台、写 ``risk_events(rule=QUOTE_UNAVAILABLE)``
+    并回 ERROR。平仓/撤单不依赖行情，不在此拦截。
 
     ``reserve``（F-82）：下单前按 ``idempotency_key`` 做 DB 原子占位。
     返回 False 表示重复指令——不下发柜台，回执 ``DUPLICATE_ORDER:`` 并写
@@ -843,6 +1031,46 @@ async def _consume_orders(
                     denied.detail.get("environment_warning"),
                 )
                 await _deny_order_by_permission(bus, command, denied, logger)
+                continue
+        if quote_check is not None:
+            try:
+                quote_denied = await quote_check(command)
+            except Exception as exc:  # noqa: BLE001 - 执行行情门异常必须 fail-closed
+                logger.error(  # type: ignore[attr-defined]
+                    "执行行情门异常，拒绝报单 instance_id=%s contract=%s: %s",
+                    command.instance_id,
+                    command.contract,
+                    exc,
+                )
+                quote_denied = ExecutionQuoteDenial(
+                    QUOTE_UNAVAILABLE,
+                    f"执行行情门异常：{exc}",
+                    {
+                        "reason": QuoteUnavailableReason.REDIS_UNAVAILABLE.value,
+                        "environment": None,
+                        "account_id": command.account_id,
+                        "contract": command.contract,
+                        "error": str(exc),
+                    },
+                )
+            if quote_denied is not None:
+                logger.warning(  # type: ignore[attr-defined]
+                    "拒绝报单: QUOTE_UNAVAILABLE %s instance_id=%s account_id=%s"
+                    " environment=%s reason=%s",
+                    quote_denied.reason_code,
+                    command.instance_id,
+                    command.account_id,
+                    quote_denied.detail.get("environment"),
+                    quote_denied.detail.get("reason"),
+                )
+                try:
+                    await _deny_order_by_quote(bus, command, quote_denied, logger)
+                except Exception as exc:  # noqa: BLE001 - 拒绝回执不得退出消费循环
+                    logger.error(  # type: ignore[attr-defined]
+                        "执行行情拒绝回执异常，继续消费 instance_id=%s: %s",
+                        command.instance_id,
+                        exc,
+                    )
                 continue
         if margin_check is not None:
             try:
@@ -1465,7 +1693,7 @@ class _AccountRouter:
     def __init__(
         self,
         sessions: dict[int, GatewaySession],
-        prepare: Callable[[str], Awaitable[None]],
+        prepare: Callable[[str, int | None], Awaitable[None]],
         *,
         refresh: Callable[[GatewaySession], Awaitable[None]] | None = None,
         lock_check: Callable[[Any], Awaitable[None]] | None = None,
@@ -1533,7 +1761,7 @@ class _AccountRouter:
             await self._refresh(session)
         if self._lock_check is not None:
             await self._lock_check(command)
-        await self._prepare(command.symbol)
+        await self._prepare(command.symbol, getattr(command, "account_id", None))
         return await session.executor.execute(command)
 
     async def cancel(
@@ -1620,6 +1848,15 @@ class TradeGateway(ProcessBase):
         self._snapshot_stale_at: dict[int, float] = {}
         self._quote_redis = redis_sync.Redis.from_url(
             settings.redis_url, decode_responses=True, socket_timeout=0.5
+        )
+        # F80-B/F80-C1：账号环境 + 统一 reader。环境由 _sync_sessions 每轮刷新；
+        # 缺失按 LIVE fail-closed（禁止默认 SIM/回退 TQ）。capability 与快照
+        # 共用同一同步连接：session_down 必须在执行链优先于快照新鲜度。
+        self._account_environments: dict[int, str] = {}
+        # F80-D：SIMNOW_7X24 账号窗口外"未启动/不重连"日志去重（每段关闭期一条）。
+        self._ctp_window_closed_logged: set[int] = set()
+        self._quote_reader = QuoteSnapshotReader(
+            sync_client=self._quote_redis, capability_client=self._quote_redis
         )
 
     async def _wait_changed(self, bus: MessageBus) -> None:
@@ -1762,8 +1999,16 @@ class TradeGateway(ProcessBase):
                 self.logger.warning("日终结算快照失败: %s", exc)
             await asyncio.sleep(60)
 
-    async def _ensure_symbol(self, symbol: str) -> None:
-        """按需请求 tq_stream 订阅品种，并等待 md:last 快照。"""
+    async def _ensure_symbol(
+        self, symbol: str, account_id: int | None = None
+    ) -> None:
+        """按需请求 tq_stream 订阅品种（仅 SIM），并等待 reader 读到执行快照。
+
+        LIVE 的 CTP 动态订阅属 F80-C1；本批不预订阅、也不等待 TQ（LIVE 永不
+        以 TQ 作为执行行情），由 reader 直接返回 quote_unavailable。
+        """
+        if self._account_environment(account_id) == ENVIRONMENT_LIVE:
+            return
         if symbol in self._requested_symbols:
             return
         self._requested_symbols.add(symbol)
@@ -1772,28 +2017,60 @@ class TradeGateway(ProcessBase):
                 "md.subscribe",
                 {"symbols": [symbol], "intervals": ["1m", "5m", "15m", "60m"]},
             )
-        key = f"{settings.redis_key_prefix}:md:last:{symbol}"
+        contract = _current_main_contract(symbol) or None
         for _ in range(20):
-            if self._quote_redis.exists(key):
+            snapshot = self._quote_reader.read_sync(
+                environment=ENVIRONMENT_SIM,
+                account_id=account_id,
+                symbol=symbol,
+                contract=contract,
+                purpose=QuotePurpose.EXECUTION,
+                now=datetime.now(),
+            )
+            if snapshot.available:
                 return
             await asyncio.sleep(0.1)
 
-    def _quote_payload(self, symbol: str) -> dict[str, Any] | None:
-        """读取 ``md:last:{symbol}`` 快照 payload（唯一行情源，F-83 不新增源）。"""
-        raw = self._quote_redis.get(f"{settings.redis_key_prefix}:md:last:{symbol}")
-        if not raw:
-            return None
-        try:
-            payload = json.loads(raw)
-        except (TypeError, ValueError):
-            return None
-        return payload if isinstance(payload, dict) else None
+    def _account_environment(self, account_id: int | None) -> str:
+        """账号环境；未同步/未知一律 LIVE（fail-closed）。"""
+        if account_id is None:
+            return ENVIRONMENT_LIVE
+        return self._account_environments.get(int(account_id), ENVIRONMENT_LIVE)
 
-    def _tick_from_snapshot(self, contract: str) -> Tick | None:
-        payload = self._quote_payload(_symbol_of(contract))
-        if payload is None:
+    def _read_quote(
+        self, symbol: str, contract: str | None, account_id: int | None
+    ) -> QuoteSnapshot:
+        """经统一 reader 读取该账号的执行行情（LIVE 只读本账号 CTP）。"""
+        resolved = contract or _current_main_contract(symbol)
+        return self._quote_reader.read_sync(
+            environment=self._account_environment(account_id),
+            account_id=account_id,
+            symbol=symbol,
+            contract=resolved or None,
+            purpose=QuotePurpose.EXECUTION,
+            now=datetime.now(),
+        )
+
+    def _quote_payload(
+        self, symbol: str, contract: str | None = None, account_id: int | None = None
+    ) -> dict[str, Any] | None:
+        """读取执行快照 payload（reader 选源；LIVE 无 CTP → None）。
+
+        返回原始 payload 而非最终 Tick：保护单/R-10 仍各自做合约/时效/正数校验，
+        避免把 reader 的判定与业务阈值耦合；来源已由 reader 按环境收敛。
+        """
+        snapshot = self._read_quote(symbol, contract, account_id)
+        return dict(snapshot.raw_payload) if snapshot.raw_payload is not None else None
+
+    def _tick_from_snapshot(
+        self, contract: str, account_id: int | None = None
+    ) -> Tick | None:
+        """执行定价 Tick：仅返回可执行快照（LIVE=CTP，SIM=TQ/整体切 CTP）。"""
+        symbol = _symbol_of(contract)
+        snapshot = self._read_quote(symbol, contract, account_id)
+        if not snapshot.executable:
             return None
-        return _tick_from_payload(payload, contract)
+        return _tick_from_payload(snapshot.to_payload(), contract)
 
     def _protective_tick(self, row: Any) -> Tick | None:
         """保护单专用行情：合约级确认 + 过期判定（契约 §8.1.6）。
@@ -1807,8 +2084,12 @@ class TradeGateway(ProcessBase):
         """
         normalized = _normalize_contract(str(row.contract))
         symbol = _symbol_of(normalized)
-        quote_key = f"{settings.redis_key_prefix}:md:last:{symbol}"
-        payload = self._quote_payload(symbol)
+        quote_key = (
+            f"md:ctp:last:{row.account_id}:{normalized}"
+            if self._account_environment(row.account_id) == ENVIRONMENT_LIVE
+            else f"md:last:{symbol}"
+        )
+        payload = self._quote_payload(symbol, normalized, row.account_id)
         if payload is None:
             self._log_throttled(
                 f"protective-quote-missing:{normalized}",
@@ -1875,8 +2156,8 @@ class TradeGateway(ProcessBase):
         bus = MessageBus()
         self._bus = bus
 
-        def tick_provider(contract: str) -> Tick | None:
-            return self._tick_from_snapshot(contract)
+        def tick_provider(contract: str, account_id: int | None = None) -> Tick | None:
+            return self._tick_from_snapshot(contract, account_id)
 
         if self._dry_run:
             self.logger.info(
@@ -1912,6 +2193,12 @@ class TradeGateway(ProcessBase):
                         reserve=_reserve_order,
                         reject=_reject_order,
                         permission_check=_order_permission_denied,
+                        quote_check=lambda cmd: _order_quote_check(
+                            cmd,
+                            read_quote=self._read_quote,
+                            environment_for=self._account_environment,
+                            ensure_symbol=self._ensure_symbol,
+                        ),
                         margin_check=lambda cmd: _order_margin_check(
                             cmd,
                             quote_payload=self._quote_payload,
@@ -2007,6 +2294,10 @@ class TradeGateway(ProcessBase):
             {
                 "account_id": 0,
                 "owner_id": None,
+                # .env 无账号归属：按 UNKNOWN → LIVE fail-closed（F80-B）。
+                "environment": ENVIRONMENT_UNKNOWN,
+                # .env 无账号级窗口配置：标准账号沿用既有常连行为。
+                "ctp_session_profile": CtpSessionProfile.STANDARD.value,
                 "user_id": fallback.user_id,
                 "broker_id": fallback.broker_id,
                 "password": fallback.password,
@@ -2021,7 +2312,7 @@ class TradeGateway(ProcessBase):
         self,
         sessions: dict[int, GatewaySession],
         instruments: dict[str, Any],
-        tick_provider: Callable[[str], Tick | None],
+        tick_provider: Callable[[str, int | None], Tick | None],
         bus: MessageBus,
     ) -> None:
         from ..trading.application.execution import ExecutionService  # noqa: PLC0415
@@ -2045,6 +2336,7 @@ class TradeGateway(ProcessBase):
                     with contextlib.suppress(Exception):
                         await session.gateway.stop()
                     sessions.pop(account_id, None)
+                    self._account_environments.pop(account_id, None)
                     # P2：账号移除后清理 resync 重试/待处理状态，避免残留。
                     self._resync_pending.discard(account_id)
                     self._resync_retries.pop(account_id, None)
@@ -2072,6 +2364,42 @@ class TradeGateway(ProcessBase):
                 self._schedule_resync(account_id, sessions, delay=0)
         for item in configs:
             account_id = int(item["account_id"])
+            self._account_environments[account_id] = effective_environment(
+                item.get("environment")
+            )
+            # F80-D：SIMNOW_7X24 账号只在 CTP 服务窗口（16:00–次日 09:00）内
+            # 建连。窗口外不启动、也不重连交易 worker：已有会话主动 stop，
+            # 否则适配器 supervisor 会持续重建并刷 4097；窗口开启后由本循环
+            # （5s 周期）自动恢复。STANDARD 沿用既有常连行为，不受影响。
+            profile = ctp_session_profile_or_default(item.get("ctp_session_profile"))
+            if not trade_connection_allowed(profile):
+                stale_session = (
+                    sessions.pop(account_id) if account_id in sessions else None
+                )
+                if stale_session is not None:
+                    with contextlib.suppress(Exception):
+                        await stale_session.gateway.stop()
+                    self._account_environments.pop(account_id, None)
+                    self._resync_pending.discard(account_id)
+                    self._resync_retries.pop(account_id, None)
+                    stale_task = self._resync_tasks.pop(account_id, None)
+                    if stale_task is not None:
+                        stale_task.cancel()
+                if account_id not in self._ctp_window_closed_logged:
+                    self._ctp_window_closed_logged.add(account_id)
+                    self.logger.info(
+                        "账号 %s 不在 CTP 服务窗口（profile=%s）：%s；下次窗口开启 %s",
+                        account_id,
+                        profile.value,
+                        (
+                            "已停止交易 worker，等待窗口自动恢复"
+                            if stale_session is not None
+                            else "不启动/不重连交易 worker"
+                        ),
+                        next_ctp_service_open(profile).strftime("%Y-%m-%d %H:%M"),
+                    )
+                continue
+            self._ctp_window_closed_logged.discard(account_id)
             if account_id in sessions:
                 continue
             config_values = {
@@ -2304,7 +2632,7 @@ class TradeGateway(ProcessBase):
         self,
         sessions: dict[int, GatewaySession],
         instruments: dict[str, Any],
-        tick_provider: Callable[[str], Tick | None],
+        tick_provider: Callable[[str, int | None], Tick | None],
         bus: MessageBus,
     ) -> None:
         while not self._stopping:

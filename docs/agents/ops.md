@@ -100,8 +100,15 @@ pg_restore -l /workspace/backend/data/backups/<name>.dump >/dev/null
    容器 Up 时间不是新代码的证据（高频坑）
 2. **行情链路**：tq_stream 订阅与落盘（compose 启动配置 **33 品种 × 1m/5m/15m/60m**，
    `TQ_SYMBOLS`/`TQ_INTERVALS` 可覆盖；运行中经 `md.subscribe` 追加，快照数会增长）；
-   md_gateway 4097 刷屏已加时段门控，休市时段刷屏勿误报（OpenCTP 7x24 可设 `CTP_MD_SESSION_GATE=0`）
+   `md:last:{symbol}` 语义为 **TQ-only**，CTP 写 `md:ctp:last:{account_id}:{contract}`（账号+合约级），
+   两键不得双写；应用统一经 `QuoteSnapshotReader`（`inventory.md §8.8`）。md_gateway 行情连接窗口由
+   active 账号的 `trade_accounts.ctp_session_profile`（**CTP 服务窗口**）决定：`SIMNOW_7X24` 仅
+   16:00–次日 09:00，`STANDARD` 走标准日盘/夜盘时段；**不按账号名/前置/env 猜 7x24**；
+   窗口外主动 pause、恢复 resume 属正常。`CTP_MD_SESSION_GATE=0` 只是关闭行情门控的排障开关
+   （`inventory.md §8.9`）；318 已显式 `SIMNOW_7X24`
 3. **交易链路**：CTP 会话在线（SimNow 7x24 前置只在 16:00–次日 09:00 服务，4097 多为此因）；
+   **交易连接也受同一 `ctp_session_profile` 门控**：`SIMNOW_7X24` 窗口外 trade worker 不启动/不重连，
+   日志 INFO「下次窗口开启 …」，`STANDARD` 交易常连；勿凭前置地址猜；
    对账状态 Redis `autotrade:trade:reconcile:<account_id>` ok=true 且 `checked_at` 新鲜（**TTL 120s**）；
    **180s 是 `trade:broker_positions:<account_id>` 柜台持仓快照的 TTL，也是平仓快照的最大时效**
    （快照必须叠加账号级 reconcile 键的 120s 新鲜度判断，否则对账失败后仍可能放行平仓）；
@@ -240,7 +247,7 @@ PYTHONPATH=src python3 scripts/data/validate_roll_events.py --no-resume  # 需 T
 | 以为 tq_stream 只订阅 33 品种 1m/5m | compose 启动配置是 33 品种 × 1m/5m/15m/60m，运行中按需追加（K-03） | 2026-11-06 |
 | 行情进程长期不重启、代码变更后默认已生效 | tq_stream 等常驻进程不重载模块；代码变更需**维护窗口重启**（如 E-07 tq_stream 仍跑 11-02 代码），夜盘不重启 | 2026-11-06 |
 | 手动合并/清理 318/331 账号历史行 | 架构决策：保留两行不合并不迁移，同一时间只手工激活一行 | 2026-11-05 |
-| 休市时段 4097 当故障报 | 已加时段门控属正常；先看门控配置再判断 | 2026-11-03 |
+| 休市时段 4097 当故障报 | 已加时段门控属正常；CTP 服务窗口来自 active 账号 `ctp_session_profile`（318=`SIMNOW_7X24`，行情+交易同门控），不要按账号名/前置/env 猜；`CTP_MD_SESSION_GATE=0` 仅关闭行情门控排障，不等于放开交易门控（`inventory.md §8.9`） | 2026-11-13 |
 
 ## OpenCTP/TTS test-only profile（2026-11-07）
 

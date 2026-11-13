@@ -350,7 +350,7 @@ async def test_manual_and_close_are_not_evaluated() -> None:
     assert (
         await tg._order_margin_check(
             _command("manual"),
-            quote_payload=lambda _symbol: None,
+            quote_payload=lambda _symbol, _contract=None, _account_id=None: None,
             main_contract=lambda _symbol: "",
         )
         is None
@@ -358,7 +358,7 @@ async def test_manual_and_close_are_not_evaluated() -> None:
     assert (
         await tg._order_margin_check(
             _command("", offset=Offset.CLOSE),
-            quote_payload=lambda _symbol: None,
+            quote_payload=lambda _symbol, _contract=None, _account_id=None: None,
             main_contract=lambda _symbol: "",
         )
         is None
@@ -372,7 +372,7 @@ async def test_order_margin_check_returns_denial_from_db(
     instance_id = await _seed_instance(db)
     denial = await tg._order_margin_check(
         _command(instance_id, price="300000.01"),
-        quote_payload=lambda _symbol: None,
+        quote_payload=lambda _symbol, _contract=None, _account_id=None: None,
         main_contract=lambda _symbol: "",
     )
     assert denial is not None
@@ -394,7 +394,7 @@ async def test_order_margin_check_missing_frozen_config(
         )
     denial = await tg._order_margin_check(
         _command("si-guard"),
-        quote_payload=lambda _symbol: None,
+        quote_payload=lambda _symbol, _contract=None, _account_id=None: None,
         main_contract=lambda _symbol: "",
     )
     assert denial is not None
@@ -409,7 +409,7 @@ async def test_order_margin_check_allows_below_limit(
     assert (
         await tg._order_margin_check(
             _command(instance_id, price="299999"),
-            quote_payload=lambda _symbol: None,
+            quote_payload=lambda _symbol, _contract=None, _account_id=None: None,
             main_contract=lambda _symbol: "",
         )
         is None
@@ -419,7 +419,7 @@ async def test_order_margin_check_allows_below_limit(
 async def _production_margin(command: OrderCommand):
     return await tg._order_margin_check(
         command,
-        quote_payload=lambda _symbol: None,
+        quote_payload=lambda _symbol, _contract=None, _account_id=None: None,
         main_contract=lambda _symbol: "",
     )
 
@@ -493,7 +493,7 @@ async def test_a5_stale_quote_at_gateway(
     }
     denial = await tg._order_margin_check(
         _command(instance_id, price_type=PriceType.MARKET),
-        quote_payload=lambda _symbol: stale,
+        quote_payload=lambda _symbol, _contract=None, _account_id=None: stale,
         main_contract=lambda _symbol: "",
     )
     assert denial is not None
@@ -514,7 +514,7 @@ async def test_a6_missing_metadata_at_gateway(
     monkeypatch.setattr(mr, "get_instrument", _missing)
     denial = await tg._order_margin_check(
         _command(instance_id),
-        quote_payload=lambda _symbol: None,
+        quote_payload=lambda _symbol, _contract=None, _account_id=None: None,
         main_contract=lambda _symbol: "",
     )
     assert denial is not None
@@ -556,7 +556,7 @@ async def test_exact_symbol_limit_passes_at_gateway(
     assert (
         await tg._order_margin_check(
             _command(instance_id, price="300000"),
-            quote_payload=lambda _symbol: None,
+            quote_payload=lambda _symbol, _contract=None, _account_id=None: None,
             main_contract=lambda _symbol: "",
         )
         is None
@@ -571,7 +571,7 @@ async def test_one_unit_over_limit_rejected_at_gateway(
     instance_id = await _seed_instance(db)
     denial = await tg._order_margin_check(
         _command(instance_id, price="300000.01"),
-        quote_payload=lambda _symbol: None,
+        quote_payload=lambda _symbol, _contract=None, _account_id=None: None,
         main_contract=lambda _symbol: "",
     )
     assert denial is not None

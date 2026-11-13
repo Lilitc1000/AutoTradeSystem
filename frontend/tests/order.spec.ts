@@ -52,6 +52,17 @@ describe("order 价型解析", () => {
     expect(topOfBook(null)).toEqual({ bid: null, ask: null });
   });
 
+  it("topOfBook 标量缺失时取同源盘口首档（不拿 last 伪造买一/卖一）", () => {
+    const quote = {
+      ...QUOTE,
+      bid1: null,
+      ask1: null,
+      bids: [["3031", "12"]] as [string, string][],
+      asks: [["3033", "8"]] as [string, string][],
+    };
+    expect(topOfBook(quote)).toEqual({ bid: 3031, ask: 3033 });
+  });
+
   it("对手价：买→卖一，卖→买一", () => {
     expect(resolveOpponentPrice(QUOTE, true)).toBe(3081);
     expect(resolveOpponentPrice(QUOTE, false)).toBe(3080);

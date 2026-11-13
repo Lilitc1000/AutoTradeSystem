@@ -42,7 +42,7 @@
 | P2-06 | B11 重启瞬态 `ok=false` | 重启窗口短暂阻断 | 已自动恢复；观察是否需要抑制瞬态告警 |
 | P2-07 | B12 重启 CANCELLED 无 audit_log | 审计缺口 | **工作区已修**，待 D 批复验/提交 |
 | P2-08 | Balance 缺失回落 Available | 权益口径边界 | **工作区已修**（缺失显式未知，不回落可用资金），待 D 批复验/提交 |
-| P2-09 | 保护单用品种级行情而非合约级 | 跨月价差可能影响触发价 | **SUPERSEDED**：并入 F-83（合约级行情，B 批代码门禁已过，真实触发 BLOCKED）；本行不再单列 |
+| P2-09 | 保护单用品种级行情而非合约级 | 跨月价差可能影响触发价 | **SUPERSEDED/CLOSED**：并入 F-83（合约级行情已提交 `7210f1d`，331 rb STOP 3044 真实触发 PASS）；F-80 起保护单经 `QuoteSnapshotReader` 取执行源。本行不再单列 |
 | P2-10 | `DailyPnl`/`Settlement` NULL 唯一键 | 历史 NULL 行并发重复风险 | OPEN(owner=backend)：补部分唯一索引（低优先级，非当前阻塞） |
 | P2-11 | `accounts.spec.ts:515` admin 环境纠正用例 | 保存后立即 `listAccounts` 偶发取不到新账号，导致 undefined 竞态 | OPEN(owner=frontend)：保存后先等卡片可见再查列表；E2E 已改名 `account_context.spec.ts`，复跑验证 |
 | P2-12 | TDX/ExHq 历史 `contract` 大小写混存 | 历史行精确比较可能漏匹配（F-105 遗留） | OPEN(owner=backend；低优先级，非当前 12 场景阻塞) |
@@ -168,7 +168,7 @@
 > 覆盖核对：R-01～R-19 均已在批次中归属；**R-05 SUPERSEDED**（由 R-08 取代）。
 > **2026-11-08 新决策**：B-015/B-016 已完成并验收（见 `baseline-findings.md §0`）；需求语义见 `inventory.md §8.6`，此处不重复。
 > 批次 A 已覆盖 2026-11-07 §5.1 两轮扫描新增 P0/P1；其中 F-87～F-96、F-104～F-108 已闭环并移出，未完成项见本章批次 A 表。
-> 未纳入本批的 P1：**F-11 已 PASS（W12-A）**；F-80 `md:last` 双写 OPEN(owner=backend；触发=行情源改造设计)；E-04 已由 F-114 代码修复，窗口边界 BLOCKED(B-013)。P2 项见 §2。
+> 未纳入本批的 P1：**F-11 已 PASS（W12-A）**；**F-80 行情分源与执行隔离** PARTIAL(owner=backend；代码/定向测试工作区完成，reviewer 仍有严重项修复中，**未 commit**；永久口径 `inventory.md §8.8/§8.9`；触发=reviewer 修复收口 + 提交 + F-18 13:30/窗口态复验)；E-04 已由 F-114 代码修复，窗口边界 BLOCKED(B-013)。P2 项见 §2。
 
 ## 6. 工程治理（待排期，2026-11-07）
 

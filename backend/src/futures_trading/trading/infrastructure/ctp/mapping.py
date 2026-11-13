@@ -229,6 +229,7 @@ def ctp_depth_to_tick(field: dict[str, Any], symbol: str) -> Tick:
         open_interest=Quantity(Decimal(str(field.get("OpenInterest", 0) or 0))),
         bid_price=_opt_price(field, "BidPrice1"),
         ask_price=_opt_price(field, "AskPrice1"),
+        pre_settlement=_opt_price(field, "PreSettlementPrice"),
         pre_close=_opt_price(field, "PreClosePrice"),
         open_price=_opt_price(field, "OpenPrice"),
         high_price=_opt_price(field, "HighestPrice"),
@@ -243,8 +244,9 @@ def ctp_depth_to_tick(field: dict[str, Any], symbol: str) -> Tick:
 def tick_to_payload(tick: Tick) -> dict[str, Any]:
     """Tick → JSON 安全 dict（Redis 总线 / 快照键通用；Decimal→str）。
 
-    前端消费约定：last/bid1/ask1/pre_close/open/high/low/avg/turnover 为
-    标量字符串；bids/asks 为 [[price, volume], ...] 买一→买五 / 卖一→卖五。
+    前端消费约定：last/bid1/ask1/pre_settlement/pre_close/open/high/low/avg/turnover
+    为标量字符串；bids/asks 为 [[price, volume], ...] 买一→买五 / 卖一→卖五。
+    ``pre_settlement`` 必须与 last 同源（F80 INV-80-4/7），不得由调用方补。
     """
     def _p(value: Decimal | None) -> str | None:
         return None if value is None else str(value)
@@ -257,6 +259,7 @@ def tick_to_payload(tick: Tick) -> dict[str, Any]:
         "open_interest": str(tick.open_interest),
         "bid1": _p(tick.bid_price),
         "ask1": _p(tick.ask_price),
+        "pre_settlement": _p(tick.pre_settlement),
         "pre_close": _p(tick.pre_close),
         "open": _p(tick.open_price),
         "high": _p(tick.high_price),

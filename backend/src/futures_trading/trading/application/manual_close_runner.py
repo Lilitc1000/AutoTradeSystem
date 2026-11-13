@@ -194,7 +194,7 @@ class ManualCloseRunner:
         self,
         sessions: Mapping[int, Any],
         *,
-        tick_provider: Callable[[str], Tick | None],
+        tick_provider: Callable[[str, int | None], Tick | None],
         lease_owner: str | None = None,
         clock: Callable[[], datetime] | None = None,
         on_filled: Callable[[int], Awaitable[Any]] | None = None,
@@ -450,7 +450,7 @@ class ManualCloseRunner:
         # 3) MARKET 语义必须有新鲜行情；LIMIT 原价提交不依赖行情。
         tick = None
         if task.price_type == PriceType.MARKET.value:
-            tick = self._fresh_tick(task.contract)
+            tick = self._fresh_tick(task.contract, task.account_id)
             if tick is None:
                 await self._defer(
                     task,
@@ -544,9 +544,9 @@ class ManualCloseRunner:
             return None
         return await self._query_position(session, task.contract, task.position_direction)
 
-    def _fresh_tick(self, contract: str) -> Tick | None:
+    def _fresh_tick(self, contract: str, account_id: int | None = None) -> Tick | None:
         try:
-            tick = self._tick_provider(contract)
+            tick = self._tick_provider(contract, account_id)
         except Exception:  # noqa: BLE001 - 行情异常不得报单
             return None
         if tick is None:

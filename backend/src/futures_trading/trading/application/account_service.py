@@ -24,6 +24,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ...common.crypto import decrypt, encrypt
 from ...common.errors import ValidationError
 from ...common.types import ZERO
+from ..infrastructure.ctp.ctp_session_profile import (
+    DEFAULT_PROFILE,
+    parse_ctp_session_profile,
+)
 from ..infrastructure.ctp.field_limits import validate_ctp_config, validate_ctp_fields
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import (
@@ -104,6 +108,7 @@ def _to_view(row: TradeAccount) -> dict[str, Any]:
         "environment": normalize_environment(row.environment),
         "effective_environment": effective_environment(row.environment),
         "environment_warning": environment_warning(row.environment, row.broker_id),
+        "ctp_session_profile": row.ctp_session_profile or DEFAULT_PROFILE.value,
         "user_id": row.user_id,
         "app_id": row.app_id,
         "md_front": row.md_front,
@@ -176,6 +181,18 @@ def _require_auth_code(value: Any) -> str:
     if not text.strip():
         raise ValidationError("认证码（auth_code）不能为空")
     return text
+
+
+def _ctp_session_profile_value(value: Any) -> str:
+    """CTP 服务窗口 profile 校验（F80-D）：非法值 422，不静默回落。
+
+    只影响 CTP 行情/交易的建连窗口，不参与账号环境/权限判定；
+    未提交（None/空白）按 STANDARD。
+    """
+    try:
+        return parse_ctp_session_profile(value).value
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from exc
 
 
 def _strip_required(field: str, value: Any) -> str:
@@ -393,6 +410,9 @@ class AccountService:
             name=name,
             broker_id=broker_id,
             environment=normalize_environment(payload.get("environment")),
+            ctp_session_profile=_ctp_session_profile_value(
+                payload.get("ctp_session_profile")
+            ),
             user_id=user_id,
             encrypted_password=encrypt(password),
             app_id=app_id,
@@ -488,6 +508,11 @@ class AccountService:
                 row.encrypted_password = encrypt(password_value)
             if auth_code_text is not None:
                 row.encrypted_auth_code = encrypt(auth_code_text)
+            # F80-D：profile 只影响 CTP 建连窗口；非法值 422，不静默回落。
+            if payload.get("ctp_session_profile") is not None:
+                row.ctp_session_profile = _ctp_session_profile_value(
+                    payload["ctp_session_profile"]
+                )
             # 配置/名称变更后上次测试结果失效——避免旧的“失败”长期挂在卡片上
             row.last_test_ok = None
             row.last_test_at = None
@@ -894,6 +919,12 @@ class AccountService:
             {
                 "account_id": row.id,
                 "owner_id": row.owner_id,
+                # F80-B：行情读端按账号环境选源（LIVE 只读 CTP），必须随账号
+                # 配置一起下发，禁止调用方自行推断环境。
+                "environment": normalize_environment(row.environment),
+                "ctp_session_profile": (
+                    row.ctp_session_profile or DEFAULT_PROFILE.value
+                ),
                 "user_id": row.user_id,
                 "broker_id": row.broker_id,
                 "password": decrypt(row.encrypted_password),

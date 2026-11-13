@@ -42,13 +42,16 @@ function _num(value: unknown): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-/** 取买卖一价（QuoteSnapshot 的 bid1/ask1，可能是字符串）。
+/** 取买卖一价：优先标量 bid1/ask1，其次同源盘口数组首档，最后才回落最新价。
  *
- *  降级：SimNow/非交易时段常无深度档位（bid1/ask1 为空）——此时回落最新价，
- *  避免下单面板显示 "--"（有价却不可用）。调用方可用 depthLevels() 判断是否真五档。 */
+ *  F80：CTP 快照常只给 1 档且可能不给 bid1/ask1 标量——盘口数组首档才是真实买一/卖一；
+ *  最新价兜底仅用于价格型解析，不得用来伪造盘口展示（调用方按 quality 判断可见性）。 */
 export function topOfBook(quote: QuoteSnapshot | null): { bid: number | null; ask: number | null } {
-  const fallback = _num(quote?.last);
-  return { bid: _num(quote?.bid1) ?? fallback, ask: _num(quote?.ask1) ?? fallback };
+  if (!quote) return { bid: null, ask: null };
+  const fallback = _num(quote.last);
+  const bid = _num(quote.bid1) ?? _num(quote.bids?.[0]?.[0]) ?? null;
+  const ask = _num(quote.ask1) ?? _num(quote.asks?.[0]?.[0]) ?? null;
+  return { bid: bid ?? fallback, ask: ask ?? fallback };
 }
 
 /** 是否有真实深度档位（非交易时段/SimNow 只给一档时用于提示）。 */

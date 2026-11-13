@@ -457,7 +457,7 @@ def _runner(
 ) -> ManualCloseRunner:
     return ManualCloseRunner(
         sessions,
-        tick_provider=lambda _contract: None,
+        tick_provider=lambda _contract, _account_id=None: None,
         lease_owner="test-runner",
         clock=clock,
         on_filled=on_filled,

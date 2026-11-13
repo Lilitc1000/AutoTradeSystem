@@ -50,6 +50,10 @@ TRADE_SNAPSHOT_DONE = "trade_snapshot_done"
 QUERY_ERROR = "query_error"  # 柜台查询错误（W2-08 会扩展错误码语义）
 ORDER_ERROR = "order_error"  # 报单被柜台拒绝/错误回报（含 OnRspOrderInsert/OnErrRtnOrderInsert）
 ACTION_ERROR = "action_error"  # 撤单错误回报（OnRspOrderAction/OnErrRtnOrderAction）
+# F80-C1：行情动态订阅/退订结果（子→父）。父进程据此更新 md:ctp:subs 与
+# capability；柜台明确拒绝订阅 ≠ 暂时没有 tick，必须分开记录。
+SUBSCRIBE_RESULT = "subscribe_result"
+UNSUBSCRIBE_RESULT = "unsubscribe_result"
 # F-114：认证/登录失败或就绪超时。worker 上报后主动退出，由父进程监督
 # 协程重建 worker（不能只 return 让会话僵死）。
 AUTH_ERROR = "auth_error"
@@ -68,10 +72,34 @@ _FIELDS = (
     "LastPrice",
     "Volume",
     "OpenInterest",
+    # F80-A3：昨结算/昨收/当日 OHLC/均价是 LIVE 执行与涨跌幅的必需字段。
+    # 缺这些字段时 mapping 只能得到 None，导致“CTP 有快照但无基准”的假象。
+    "PreSettlementPrice",
+    "PreClosePrice",
+    "OpenPrice",
+    "HighestPrice",
+    "LowestPrice",
+    "AveragePrice",
     "BidPrice1",
+    "BidPrice2",
+    "BidPrice3",
+    "BidPrice4",
+    "BidPrice5",
     "AskPrice1",
+    "AskPrice2",
+    "AskPrice3",
+    "AskPrice4",
+    "AskPrice5",
     "BidVolume1",
+    "BidVolume2",
+    "BidVolume3",
+    "BidVolume4",
+    "BidVolume5",
     "AskVolume1",
+    "AskVolume2",
+    "AskVolume3",
+    "AskVolume4",
+    "AskVolume5",
     "Turnover",
 )
 
@@ -608,7 +636,7 @@ def run_ctp_worker(
     import gc
 
     gc.disable()  # 约束 1（md 专用：SWIG 对象析构竞态）
-    _run_md(q, config, contracts, lifetime)
+    _run_md(q, cmd_q, config, contracts, lifetime)
 
 
 def _install_signal_handlers(stop: Any) -> None:
@@ -628,7 +656,13 @@ def _install_signal_handlers(stop: Any) -> None:
     signal.signal(signal.SIGINT, _handler)
 
 
-def _run_md(q: Any, config: Any, contracts: list[str], lifetime: float | None) -> None:
+def _run_md(
+    q: Any,
+    cmd_q: Any,
+    config: Any,
+    contracts: list[str],
+    lifetime: float | None,
+) -> None:
 
     from openctp_ctp.thostmduserapi import (
         CThostFtdcMdApi,
@@ -638,6 +672,11 @@ def _run_md(q: Any, config: Any, contracts: list[str], lifetime: float | None) -
 
 
     logged_in = threading.Event()
+    # F80-C1：worker 侧维护“当前应订阅集合”。断线只清登录态，不清集合；
+    # 重连成功（OnRspUserLogin 再次回调）时按集合全量重订，否则动态追加的
+    # 合约会在断线后永久丢失订阅。
+    subscriptions: set[str] = {str(code) for code in contracts if code}
+    subscriptions_lock = threading.Lock()
     # 约束 2：field 对象预创建（回调线程内构造会 segfault）
     login_field = CThostFtdcReqUserLoginField()
     login_field.BrokerID = config.broker_id
@@ -658,14 +697,53 @@ def _run_md(q: Any, config: Any, contracts: list[str], lifetime: float | None) -
             logged_in.set()
             logger.info("[ctp-worker] 登录成功 TradingDay=%s", getattr(pRspUserLogin, "TradingDay", "?"))
             q.put({"type": READY, "trading_day": str(getattr(pRspUserLogin, "TradingDay", ""))})
-            # 约束 3：bytes list
-            encoded = [c.encode("utf-8") for c in contracts]
-            api.SubscribeMarketData(encoded, len(encoded))
-            logger.info("[ctp-worker] 已订阅 %s", contracts)
+            with subscriptions_lock:
+                current = sorted(subscriptions)
+            if current:
+                # 约束 3：bytes list
+                encoded = [c.encode("utf-8") for c in current]
+                api.SubscribeMarketData(encoded, len(encoded))
+                logger.info("[ctp-worker] 已订阅 %s", current)
 
         def OnRspSubMarketData(self, pSpecific: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool) -> None:
-            if pRspInfo is not None and pRspInfo.ErrorID != 0:
-                logger.error("[ctp-worker] 订阅失败 %s: %s", pRspInfo.ErrorID, pRspInfo.ErrorMsg)
+            error_id = int(getattr(pRspInfo, "ErrorID", 0) or 0) if pRspInfo is not None else 0
+            contract = str(getattr(pSpecific, "InstrumentID", "") or "")
+            q.put(
+                {
+                    "type": SUBSCRIBE_RESULT,
+                    "contract": contract,
+                    "error_id": error_id,
+                    "error_msg": str(getattr(pRspInfo, "ErrorMsg", "") or "") if pRspInfo is not None else "",
+                }
+            )
+            if error_id != 0:
+                logger.error(
+                    "[ctp-worker] 订阅失败 contract=%s %s: %s",
+                    contract,
+                    error_id,
+                    getattr(pRspInfo, "ErrorMsg", ""),
+                )
+
+        def OnRspUnSubMarketData(
+            self, pSpecific: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool
+        ) -> None:
+            error_id = int(getattr(pRspInfo, "ErrorID", 0) or 0) if pRspInfo is not None else 0
+            contract = str(getattr(pSpecific, "InstrumentID", "") or "")
+            q.put(
+                {
+                    "type": UNSUBSCRIBE_RESULT,
+                    "contract": contract,
+                    "error_id": error_id,
+                    "error_msg": str(getattr(pRspInfo, "ErrorMsg", "") or "") if pRspInfo is not None else "",
+                }
+            )
+            if error_id != 0:
+                logger.warning(
+                    "[ctp-worker] 退订失败 contract=%s %s: %s",
+                    contract,
+                    error_id,
+                    getattr(pRspInfo, "ErrorMsg", ""),
+                )
 
         def OnRtnDepthMarketData(self, pDepthMarketData: Any) -> None:
             # 必须显式提取为纯 Python 值：_field_to_dict 可能带回 SwigPyObject，
@@ -674,6 +752,7 @@ def _run_md(q: Any, config: Any, contracts: list[str], lifetime: float | None) -
 
         def OnFrontDisconnected(self, nReason: int) -> None:
             logger.warning("[ctp-worker] 连接断开 reason=%s", nReason)
+            logged_in.clear()
             q.put({"type": DISCONNECTED, "reason": int(nReason)})
 
     api = CThostFtdcMdApi.CreateFtdcMdApi(_clean_flow(config, "flow_md"))
@@ -694,7 +773,31 @@ def _run_md(q: Any, config: Any, contracts: list[str], lifetime: float | None) -
             if deadline is not None and time.time() >= deadline:
                 logger.info("[ctp-worker] 存活期到，主动退出（内存重置）")
                 break
-            time.sleep(0.2)
+            if cmd_q is None or not logged_in.is_set():
+                time.sleep(0.05)
+                continue
+            try:
+                cmd = cmd_q.get_nowait()
+            except Empty:
+                time.sleep(0.05)
+                continue
+            action = cmd.get("action")
+            requested = [str(code) for code in (cmd.get("contracts") or []) if code]
+            codes = [code.encode("utf-8") for code in requested]
+            if not codes:
+                continue
+            if action == "subscribe":
+                # 先记需求再发请求：即使柜台暂时失败，重连后仍会重试；
+                # requested 是 worker 内订阅集合的唯一真相源。
+                with subscriptions_lock:
+                    subscriptions.update(requested)
+                api.SubscribeMarketData(codes, len(codes))
+                logger.info("[ctp-worker] 动态订阅 %s", requested)
+            elif action == "unsubscribe":
+                with subscriptions_lock:
+                    subscriptions.difference_update(requested)
+                api.UnSubscribeMarketData(codes, len(codes))
+                logger.info("[ctp-worker] 动态退订 %s", requested)
     finally:
         api.Release()
         logger.info("[ctp-worker] 已退出")

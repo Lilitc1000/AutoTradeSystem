@@ -42,6 +42,7 @@ type AccountRow = {
   environment: "LIVE" | "SIM" | "UNKNOWN";
   effective_environment: "LIVE" | "SIM";
   environment_warning: string | null;
+  ctp_session_profile: "STANDARD" | "SIMNOW_7X24";
   is_active: boolean;
   has_auth_code: boolean;
 };
@@ -71,6 +72,17 @@ function field(page: Page, testId: string) {
 async function selectEnvironment(page: Page, choice: EnvironmentChoice): Promise<void> {
   const label = choice === "SIM" ? "仿真（SimNow/TTS 等）" : "实盘（真实资金）";
   await page.getByTestId("account-environment").click();
+  const option = page
+    .getByRole("option", { name: label })
+    .or(page.locator(".n-base-select-option").filter({ hasText: label }));
+  await option.first().click();
+}
+
+type CtpSessionChoice = "STANDARD" | "SIMNOW_7X24";
+
+async function selectCtpSessionProfile(page: Page, choice: CtpSessionChoice): Promise<void> {
+  const label = choice === "SIMNOW_7X24" ? "SimNow 7×24（16:00–次日 09:00）" : "标准日盘/夜盘";
+  await page.getByTestId("account-ctp-session-select").click();
   const option = page
     .getByRole("option", { name: label })
     .or(page.locator(".n-base-select-option").filter({ hasText: label }));
@@ -176,6 +188,9 @@ test.describe("交易账号：添加与切换", () => {
   });
 
   test("添加两个账号，顶栏切换 + 账号页设为使用均正确", async ({ page }) => {
+    // 预检若走真实后端，会依赖当前激活账号的持仓/挂单可用性而弹确认框；
+    // 本用例只验证切换后的标签同步，风险确认路径由下方专项用例覆盖。
+    await mockSwitchPreflight(page, { currentAccountId: originalActiveId });
     const nameA = `${PREFIX}-A`;
     const nameB = `${PREFIX}-B`;
     const userIdA = uniqueUserId();
@@ -592,5 +607,109 @@ test.describe("交易账号：环境（B-014）", () => {
     expect(created.environment).toBe("SIM");
     expect(created.effective_environment).toBe("SIM");
     expect(created.environment_warning).toBe("BROKER_NOT_IN_SIM_HINTS");
+  });
+});
+
+test.describe("交易账号：CTP 服务窗口（F80-D）", () => {
+  let originalActiveId: number | null = null;
+
+  test.beforeEach(async ({ page }) => {
+    await login(page);
+    originalActiveId = (await listAccounts(page)).find((a) => a.is_active)?.id ?? null;
+    await page.goto("/accounts");
+    await expect(page.getByRole("heading", { name: "交易账号", level: 1 })).toBeVisible();
+  });
+
+  test.afterEach(async ({ page }) => {
+    if (!USERNAME || !PASSWORD) return;
+    try {
+      const accounts = await listAccounts(page);
+      for (const account of accounts) {
+        if (account.name.startsWith(PREFIX)) {
+          await page.request.delete(`/api/accounts/${account.id}`);
+        }
+      }
+      if (originalActiveId !== null) {
+        await page.request.post(`/api/accounts/${originalActiveId}/activate`, {
+          data: { stop_instances: true },
+        });
+      }
+    } catch {
+      // 清理失败不影响用例结论（下次运行用新前缀）
+    }
+  });
+
+  test("默认标准窗口；编辑可改 SimNow 7×24 并回显当前值", async ({ page }) => {
+    const name = `${PREFIX}-CTP`;
+    const userId = uniqueUserId();
+
+    await page.getByTestId("account-create").click();
+    // 新建默认 STANDARD，并用用户语言说明窗口同时影响行情与交易连接
+    await expect(page.getByTestId("account-ctp-session-select")).toContainText("标准日盘/夜盘");
+    await expect(page.getByTestId("account-ctp-session-hint")).toContainText("不改变交易环境");
+
+    await fillAccountForm(page, name, userId);
+    const createRequest = page.waitForRequest(
+      (req) => req.method() === "POST" && new URL(req.url()).pathname === "/api/accounts",
+    );
+    await page.getByTestId("account-save").click();
+    const createdRequest = await createRequest;
+    expect(createdRequest.postDataJSON()).toMatchObject({ ctp_session_profile: "STANDARD" });
+
+    const card = page.getByTestId("account-card").filter({ hasText: name });
+    await expect(card).toBeVisible();
+    await expect(card.getByTestId("account-ctp-session")).toContainText("标准日盘/夜盘");
+    const created = (await listAccounts(page)).find((a) => a.name === name)!;
+    expect(created.ctp_session_profile).toBe("STANDARD");
+
+    // 编辑：改为 7×24 并提交
+    await card.getByTestId("account-edit").click();
+    await selectCtpSessionProfile(page, "SIMNOW_7X24");
+    const updateRequest = page.waitForRequest(
+      (req) =>
+        req.method() === "PUT" &&
+        new URL(req.url()).pathname === `/api/accounts/${created.id}`,
+    );
+    await page.getByTestId("account-save").click();
+    const updatedRequest = await updateRequest;
+    expect(updatedRequest.postDataJSON()).toMatchObject({ ctp_session_profile: "SIMNOW_7X24" });
+    await expect(card.getByTestId("account-ctp-session")).toContainText("SimNow 7×24");
+
+    const updated = (await listAccounts(page)).find((a) => a.name === name)!;
+    expect(updated.ctp_session_profile).toBe("SIMNOW_7X24");
+
+    // 再次编辑显示当前值，而不是默认项
+    await card.getByTestId("account-edit").click();
+    await expect(page.getByTestId("account-ctp-session-select")).toContainText("SimNow 7×24");
+    await page.getByTestId("account-cancel").click();
+  });
+
+  test("后端拒绝非法 CTP 服务窗口时显示中文说明，不回显 API 原文", async ({ page }) => {
+    const name = `${PREFIX}-CTP-BAD`;
+    await addAccount(page, name, uniqueUserId());
+    const card = page.getByTestId("account-card").filter({ hasText: name });
+    await card.getByTestId("account-edit").click();
+
+    await page.route(/\/api\/accounts\/\d+$/, (route) =>
+      route.fulfill({
+        status: 422,
+        json: {
+          detail: [
+            {
+              loc: ["body", "ctp_session_profile"],
+              msg: "Input should be 'STANDARD' or 'SIMNOW_7X24'",
+              type: "literal_error",
+            },
+          ],
+        },
+      }),
+    );
+
+    await page.getByTestId("account-save").click();
+    const alert = page.getByTestId("accounts-error");
+    await expect(alert).toContainText("CTP 服务窗口只能选择");
+    await expect(alert).not.toContainText("Input should be");
+    await expect(alert).not.toContainText("API /");
+    await expect(alert).not.toContainText("422");
   });
 });

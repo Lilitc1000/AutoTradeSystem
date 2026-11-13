@@ -86,14 +86,15 @@ class ExecutionResult:
 class ExecutionService:
     """追单执行器。
 
-    tick_provider：返回某合约最新行情（Tick）的可调用对象；无行情时返回 None
-    （此时回落用 last_price 或跳过执行——由调用方决定）。
+    tick_provider：``(contract, account_id) -> Tick | None``，返回该账号该合约
+    的最新行情；无行情时返回 None（由调用方决定回落/拒绝）。LIVE 的 provider
+    必须经 ``QuoteSnapshotReader`` 只取本账号 CTP 行情（F80-B）。
     """
 
     def __init__(
         self,
         order_port: OrderPort,
-        tick_provider: Callable[[str], Tick | None],
+        tick_provider: Callable[[str, int | None], Tick | None],
         instruments: dict[str, Instrument],
         config: ExecutionConfig | None = None,
         *,
@@ -356,7 +357,7 @@ class ExecutionService:
         # P0-2：LIMIT + 用户限价是明确的挂单意图，原价提交一次，绝不追价。
         if self._is_resting_limit(command):
             return self._submit_resting_limit_sync(command)
-        tick = self.ticks(command.contract)
+        tick = self.ticks(command.contract, command.account_id)
         reference = self._reference_price(command.direction, tick)
         if reference is None:
             order = self._submit_once_sync(command)
@@ -497,7 +498,7 @@ class ExecutionService:
         if self._is_resting_limit(command):
             return await self._submit_resting_limit(command)
         if tick is None:
-            tick = self.ticks(command.contract)
+            tick = self.ticks(command.contract, command.account_id)
         reference = self._reference_price(command.direction, tick)
         if reference is None:
             # 无行情：无法定价，直接按原指令提交一次（限价/市价由指令决定）
