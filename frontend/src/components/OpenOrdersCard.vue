@@ -18,6 +18,7 @@ import {
   orderOffsetLabel,
   orderStatusLabel,
 } from "../lib/status_text";
+import { brokerOrderTime, localReceiveTime } from "../lib/time_display";
 
 const props = defineProps<{
   orders: Order[];
@@ -60,13 +61,13 @@ function _statusType(status: string): "info" | "warning" | "success" | "default"
   return "default";
 }
 
-/** 时间按项目惯例（MM-DD HH:mm）显示，与保护单/回测列表一致。 */
-function _fmtTime(value: string | null): string {
-  if (!value) return "--";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return value;
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+/** P2-05：柜台时间原样展示（TradingDay + InsertTime，不换算）；本地接收时间按本地时区。 */
+function _brokerTime(row: Order): string {
+  return brokerOrderTime(row.broker_insert_time, row.broker_trading_day);
+}
+
+function _localTime(row: Order): string {
+  return localReceiveTime(row.local_received_at ?? row.created_at);
 }
 
 const columns = computed<DataTableColumns<Order>>(() => {
@@ -115,9 +116,14 @@ const columns = computed<DataTableColumns<Order>>(() => {
       ),
   },
   {
-    title: "时间",
+    title: "柜台时间",
+    key: "broker_insert_time",
+    render: (row) => h("span", { class: "num text-tertiary" }, _brokerTime(row)),
+  },
+  {
+    title: "本地接收时间",
     key: "created_at",
-    render: (row) => h("span", { class: "num text-tertiary" }, _fmtTime(row.created_at)),
+    render: (row) => h("span", { class: "num text-tertiary" }, _localTime(row)),
   },
   ];
   if (props.readOnly) return base;
@@ -208,7 +214,7 @@ const columns = computed<DataTableColumns<Order>>(() => {
       :data="orders"
       :bordered="false"
       size="small"
-      :scroll-x="760"
+      :scroll-x="920"
       :style="{ minHeight: '80px' }"
     />
   </n-card>

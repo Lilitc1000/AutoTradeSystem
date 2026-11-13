@@ -369,6 +369,56 @@ async def test_missing_order_snapshot_creates_marked_placeholder(
     assert trades[0].quantity == Decimal("2")
 
 
+async def test_order_snapshot_persists_broker_times_verbatim(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P2-05：快照的 InsertTime/TradingDay 原样落 orders，不拼日期/不转时区。"""
+    monkeypatch.setattr(broker_sync_module, "database", db)
+    account_id = await _seed_account(db)
+    snapshot = _order_snapshot(
+        OrderRef="9001",
+        FrontID="7",
+        SessionID="8",
+        InsertTime="09:01:02",
+        TradingDay="20261114",
+    )
+    stats = await apply_broker_snapshot(
+        {"positions": [], "orders": [snapshot], "trades": []},
+        account_id=account_id,
+    )
+    assert stats["external_orders"] == 1
+    async with db.session() as session:
+        order = (await session.execute(select(models.Order))).scalars().one()
+    assert order.broker_insert_time == "09:01:02"
+    assert order.broker_trading_day == "20261114"
+
+
+async def test_trade_placeholder_order_keeps_broker_trading_day(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P2-05：成交兜底订单无 InsertTime，但必须原样保留柜台 TradeDate。"""
+    monkeypatch.setattr(broker_sync_module, "database", db)
+    account_id = await _seed_account(db)
+    stats = await apply_broker_snapshot(
+        {
+            "positions": [],
+            "orders": [],
+            "trades": [
+                _trade_snapshot(
+                    OrderRef="901", TradeID="TR-901", Volume="1", TradeDate="20261113"
+                )
+            ],
+        },
+        account_id=account_id,
+    )
+    assert stats["trades"] == 1
+    async with db.session() as session:
+        order = (await session.execute(select(models.Order))).scalars().one()
+    assert order.order_id == "ctp:trade:901"
+    assert order.broker_insert_time is None
+    assert order.broker_trading_day == "20261113"
+
+
 async def test_trade_snapshot_missing_commission_counts_and_warns(
     db: Database, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

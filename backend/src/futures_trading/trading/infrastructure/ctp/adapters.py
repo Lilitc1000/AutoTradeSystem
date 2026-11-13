@@ -1601,6 +1601,12 @@ class CtpTradeGateway(OrderPort):
                 or ""
             )
             protective = self._protective.get(order.order_id, {})
+            # P2-05：柜台报单时间/交易日原样透传（不做日期拼接/时区转换）；
+            # 成交/提交投影没有这两个字段时保持 None，由 upsert 只补齐不覆盖。
+            broker_insert_time = str(
+                payload.get("InsertTime") or payload.get("OrderInsertTime") or ""
+            ).strip() or None
+            broker_trading_day = str(payload.get("TradingDay") or "").strip() or None
             self._record_sink(
                 {
                     "order_id": order.order_id,
@@ -1640,6 +1646,8 @@ class CtpTradeGateway(OrderPort):
                         if protective.get("trail_distance") is not None
                         else None
                     ),
+                    "broker_insert_time": broker_insert_time,
+                    "broker_trading_day": broker_trading_day,
                 }
             )
         except Exception:  # noqa: BLE001 - 投影失败不能中断交易回报处理

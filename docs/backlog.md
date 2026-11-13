@@ -20,14 +20,34 @@
 | B-002 | W3-05 真实探针建仓→系统平仓 | DONE | test/backend | — | **PASS**：331 rb2701 LONG 开仓 FILLED 3043、系统平仓 FILLED 3042；最终 0 仓/0 活动单；证据 `20261111/protective-trigger-direct/` 与 b-c1-gate |
 | B-003 | W2-07 手续费真实汇总 | EXEMPT | backend | 仿真账号提供结算单/资金流水时复核 | `CThostFtdcTradeField` 无 Commission；当前只能 `commission_source=missing` 告警 |
 | B-004 | M4-F-2 24 小时 SHADOW soak | SUPERSEDED | test | — | 替代项：B-005 综合 soak（SHADOW 已由 B-015 移除）；`soak_m4f2.py` 仅历史，不再运行 |
-| B-005 | 最终综合 soak（全链路） | DEFERRED（非当前阻塞） | test/ops | 12 场景 D 批代码冻结后；期间不改交易/行情/风控/账户/migration | 覆盖多实例/沙箱、worker 崩溃恢复、网关重启对账、日切/结算、心跳/内存 |
+| B-005 | 最终综合 soak（全链路，2026-11-14 重定义） | DEFERRED（非当前阻塞） | test/ops | **W-MA-F（SimNow 双账号 + NSight）通过 + 代码冻结**；冻结期间不改交易/行情/风控/账户/migration | **只跑本重定义范围，不跑旧 soak**（B-004/`soak_m4f2.py` 已 SUPERSEDED，仅历史）。范围见 §1.1 |
 | B-006 | CFFEX / INE 正式时段复测 | DONE | test/backend | — | **PASS**：CFFEX IF2612 开/平仓 FILLED、IH? 0 仓；INE sc2612 开/平仓 FILLED；331 最终 0 仓 |
 | B-007 | 结算单 Excel / 券商专有格式 | BLOCKED | backend/product | 拿到真实券商结算单样例 | CTP 标准文本已支持；专有格式按样例适配；不判代码失败 |
 | B-008 | 云端权限与配置验证 | BLOCKED | ops | 有云 VM | 验证 bwrap `SYS_ADMIN+seccomp=unconfined`；单实盘 2C8G 优先 |
 | B-012 | F-78 前端 E2E/运行态 | DONE | frontend/test | — | **PASS**：tick 6s/无前缀、真实 signal.outcome、331 `trade.order.status.acct` 3 条 + `trade.fill.acct` 2 条双写捕获 |
 | B-013 | F-114 CTP 认证失败自愈 T3 | DONE | backend/test | — | **PASS**：2026-11-13 16:00 窗口恢复；trade 自动重建并完成柜台查询/对账，md 恢复 CTP tick；证据 `backend/data/acceptance/20261113/b013/` |
-| B-017 | W-MA-F 真实券商双账号多会话验收 | DEFERRED（非当前阻塞） | backend/test | 接入两个真实券商账号后 | SimNow 双账号可先验 retained/保护单/切换；真实券商需验证多 CTP 会话上限、权限、跨账号隔离；不判代码失败 |
+| B-017 | W-MA-F 多账号真实链路验收（SimNow + 真实券商） | OPEN（SimNow 段）/ DEFERRED（真实券商段） | backend/test | SimNow 段：W-MA 代码冻结 + 16:00–次日 09:00 窗口；真实券商段：接入两个真实券商账号后 | **代码侧**：W-MA-A/B/C/D 已提交 `bcfb99f`、reviewer 一般项收口 `3b9067c`；W-MA-E 前端+Vitest 已完成、E2E mock 待补。**SimNow 段待验**：A/B 双账号切换、retained 保护/减仓/撤单/对账、OPEN 拒绝、md 双会话、断线恢复（设计页 §14.2 W-MA-11～14）。**真实券商段**：多 CTP 会话上限、权限、跨账号隔离；不判代码失败。证据落 `backend/data/acceptance/<日期>/w-ma-11/` |
 | F-10 | 人工平仓异步任务真实 CTP 验收 | DONE | backend/test | — | **PASS**：2026-11-12 SimNow 331 实盘仿真 rb2701 开 1 手 @3027 FILLED → `POST /api/trading/close-tasks` 202 → 平仓 FILLED @3025 → 331 持仓 1→0，任务 COMPLETED；重复提交 409 `CLOSE_NOT_AVAILABLE` 无第二笔委托；不自动撤单；清理后 318 active。switch-preflight 修复后 318 有 2 个 BROKER 持仓时返回 2/available=true。F-10 定向 E2E 4 passed、UI 签收 PASS。证据 `backend/data/acceptance/20261112/f10-real-ctp/`、`f10-ui/`、`f10/`；永久口径见 `inventory.md §8.7`、`system-trading.md` 第 31–36 条 |
+
+### 1.1 B-005 综合 soak 范围（2026-11-14 重定义）
+
+> 触发：**W-MA-F（SimNow 双账号 + NSight）通过 + 代码冻结**。冻结窗口内禁止改交易/行情/风控/账户/migration；任何改动需退出 soak、重新冻结。
+> 原则：只覆盖当前真实架构（F-80 分源 + TQ 全量 86 + W-MA 多账号 retained），**不跑旧 soak**（B-004 SHADOW 24h、`backend/scripts/oneoff/soak_m4f2.py` 仅历史，不执行、不作为证据）。
+
+| # | 覆盖域 | 必须验证 | 判定/证据 |
+|---|---|---|---|
+| SOAK-01 | F-80 行情分源 | `md:last:{symbol}` 仅 `tq_stream` 写；CTP 仅写 `md:ctp:last:{account_id}:{contract}`；`QuoteSnapshotReader` 执行源选择正确；LIVE 无 CTP tick 时开仓/保护单/R-10 均 `quote_unavailable` fail-closed，不回退 TQ/旧价/跨源拼接 | Redis 键写者抽查（grep/日志）+ 定向注入 + 风险事件；长稳期间无跨源字段拼接 |
+| SOAK-02 | TQ 全量 86 品种（`52238d7`） | 86 品种 quote + 86×4 K 线（1m/5m/15m/60m）持续订阅/落盘；内存/RSS、重连、`tq_stream` 崩溃恢复；夜盘/日盘切换无缺口或缺口有记录 | `docker stats` 定时采样、进程启动/RSS、Parquet 落盘新鲜度；RSS 无持续增长；证据落 `backend/data/acceptance/<日期>/b005/` |
+| SOAK-03 | W-MA 多账号/retained | A active、B retained 并存；retained 判定四类来源（POSITION/PROTECTIVE/CLOSE PENDING/未完成委托）；retained 会话不被切换 stop；敞口清零后 300s drain 才关闭；判定失败按 retained=true 保守；账号 disabled/删除硬关闭 + 取消 PENDING | `account.retained`/`account.hard_closed` 审计、`/api/accounts` runtime_state、会话计数；无 OPEN 误放行 |
+| SOAK-04 | CTP 多 md/trade 会话 | 每账号独立 td/md worker 与 `flow_dir`；`MD_MAX_ACCOUNTS`（默认 4）容量上限；超限不挤占旧会话、新账号 `MD_SESSION_CAPACITY` + 切换预检阻断；账号间行情/订单/成交/持仓/对账键不混算 | 进程/目录/键隔离抽查；容量注入测试；A/B 数据不串 |
+| SOAK-05 | 切换与保护单 | 切换后旧账号转 DRAINING：不产新 OPEN、继续消费 CLOSE PENDING 与保护单；切换取消旧账号 OPEN/UNKNOWN PENDING、保留 CLOSE；保护单在 retained 会话真实在线触达；回切不自动 RUNNING；切换原子性与幂等 | 切换前后 PENDING/保护单 SQL、审计、真实保护触发；重复 activate 幂等 |
+| SOAK-06 | fail-closed | 对账未通过阻断报单；retained 账号 OPEN 拒绝；resync 未完成仅 reduce-only；行情/容量/判定异常全部保守拒绝并写限频风险事件；禁止静默降级到 TQ 或关旧会话 | 故障注入 + 日志/`risk_events`；每个拒绝有可解释原因 |
+| SOAK-07 | 重启/断线/对账 | trade/md 网关进程重启、md worker 崩溃、CTP 断线、窗口边界（16:00/09:00）：active+retained 从 DB+柜台快照重建；DRAINING 恢复并继续消费；resync/对账恢复；保护单保持 ARMED 或按规则延后；无重复下单/重复审计 | 重启前后会话/持仓/订单/对账一致；`RESYNC_STALL` 等告警按预期；真实 CTP 窗口内执行 |
+| SOAK-08 | 日切/结算 | 日切、DailyPnl、结算与对账覆盖 active+retained 全部会话；跨交易日（含夜盘）不跳过、不降频到失效；时间口径 `datetime.now()` 本地时间 | 日切前后 SQL/日志/结算快照；跨日无重复或漏记 |
+| SOAK-09 | 长稳观测 | 心跳、内存、CPU、文件句柄、日志轮转、风险事件/告警可观测；`RLIMIT_CPU` 累计 CPU 是否会杀长稳实例（F-17）；掉线/重连次数与原因可追溯 | 周期采样表 + 日志；F-17 给出结论（足够/需调整，按实现缺陷另立） |
+
+- **验收输出**：逐项 PASS/FAIL/BLOCKED + 证据路径；外部时段不可得记 BLOCKED，不判代码失败；P0 跳过需用户书面同意。
+- **非目标**：不替代 W-MA-F 功能验收（B-017 必须先过）；不做真实券商双账号（B-017 真实券商段另列）；不做新功能开发/性能调优；不把旧 soak 结果当证据。
 
 > 已移出本表（DONE，证据见 `baseline-findings.md §0`）：B-001（真实撤单 PASS）、B-010（F-88/F-89 真实行情 PASS）、B-011（F-87 运行态 PASS）、B-014（账号环境/手动单 PASS）、B-015（SHADOW 移除/BACKTEST PASS）、B-016（绑定/受控切换 PASS）、F-10（人工平仓异步真实 CTP PASS，证据 `20261112/f10-real-ctp/`）。
 
@@ -35,11 +55,11 @@
 
 | ID | 项 | 影响 | 下一步 |
 |---|---|---|---|
-| P2-01 | admin 多 owner `activeId` 取第一个 `is_active` | admin 可能显示/下单到其他 owner 账号 | DONE：admin 默认只看自己账号；显式 owner_id 筛选；查看他人只读 |
-| P2-02 | 下单 POST 无 `account_id` 字段 | admin/多账号场景下单账号不可控 | DONE：`account_id` 必填；普通用户只能自有，admin 显式指定并校验存在；前端显式携带 |
+| P2-01 | admin 多 owner `activeId` 取第一个 `is_active` | admin 可能显示/下单到其他 owner 账号 | DONE（`b24836e`）：admin 默认只看自己账号；显式 owner_id 筛选；查看他人只读 |
+| P2-02 | 下单 POST 无 `account_id` 字段 | admin/多账号场景下单账号不可控 | DONE（`b24836e`）：`account_id` 必填；普通用户只能自有，admin 显式指定并校验存在；前端显式携带 |
 | P2-03 | 前端请求挂起无客户端超时 | 页面可能长时间 loading | DONE：统一 `apiFetch`，默认 15s，长请求 60s/豁免，支持调用方 AbortSignal；Vitest 9 passed |
 | P2-04 | B9 拒单 `reject_reason` 为空 | 审计/展示信息不足 | DONE：StatusMsg/ErrorID/ErrorMsg 统一补非空原因，迟到真实原因可覆盖占位 |
-| P2-05 | B10 `InsertTime` 与本地差约 6.5 分钟 | 时间核对偏差 | 确认 7x24 虚拟时间口径，必要时记录来源 |
+| P2-05 | B10 `InsertTime` 与本地差约 6.5 分钟 | 时间核对偏差 | DONE（`fd22c6e`）：订单/成交显示柜台时间 + 本地接收时间；原样落库不换算；migration `a9b0c1d2e3f4` 已执行 |
 | P2-06 | B11 重启瞬态 `ok=false` | 重启窗口短暂阻断 | 观察项：已自动恢复，暂不抑制 |
 | P2-07 | B12 重启 CANCELLED 无 audit_log | 审计缺口 | DONE：已复核，审计/测试通过 |
 | P2-08 | Balance 缺失回落 Available | 权益口径边界 | DONE：已复核，缺 Balance 显式未知不回落 Available |
@@ -120,7 +140,7 @@
 | F-101 | 回测策略版本竞态 | 新建回测快速切换策略时，旧策略详情/版本响应不得覆盖新选择 | 非目标：不改回测接口；依赖：无 | E2E 快速 A→B 切换后，提交 strategy_id 与 version 均属于 B；`vue-tsc` 通过 | P1 | DONE：D 批复验竞态组件测试通过 |
 | F-102 | 策略重复提交 / Admin 实盘实例双开 | 策略创建/新版本/建实例加提交锁；后端对实盘账号实例加唯一约束/幂等，admin 不跳过活跃实例上限 | 非目标：不改策略语义；依赖：后端唯一约束/配额校验 | 双击创建只产生一个实例；admin 不能创建第二个同配置的实盘账号实例；E2E + pytest | P1 | DONE：D 批复验；双击锁 3 passed + admin 配额 pytest 通过 |
 | F-103 | 云端口暴露公网 | 云部署 profile 将 5432/6379/8000/8673 绑 127.0.0.1 或去掉 ports，仅受控反代 | 非目标：不改本机开发网络；依赖：ops 云部署基线 | 云上 `ss -ltnp` 无 0.0.0.0 的 DB/Redis/API/前端监听 | P1（云上 P0） | DEFERRED(本地；云部署前升 OPEN；owner=ops) |
-| F-107 | Setup 提交绕过校验 | `submit()` 首行 in-flight guard，提交前 valid 复核；后端 bootstrap 密码策略同步 ≥8（并入 F-13） | 非目标：不改首启流程；依赖：F-13 | Enter 连按只发一次；弱口令被前后端拒绝；E2E | P1 | OPEN(owner=frontend/backend；非当前 12 场景阻塞) |
+| F-107 | Setup 提交绕过校验 | `submit()` 首行 in-flight guard，提交前 valid 复核；后端 bootstrap 密码策略同步 ≥8（并入 F-13） | 非目标：不改首启流程；依赖：F-13 | Enter 连按只发一次；弱口令被前后端拒绝；E2E | P1 | DONE（`fd22c6e`）：in-flight + valid 复核；Setup 组件测试通过 |
 
 ### 批次 A1：已闭环（2026-11-08）
 
@@ -178,10 +198,10 @@
 
 | ID | 项 | 现状 | 目标 | 状态 |
 |---|---|---|---|---|
-| G-01 | 死代码检测工具 | 后端有 ruff/mypy，前端有 vue-tsc + noUnusedLocals；无 vulture/knip/ESLint 级死代码检查 | 后端引入 vulture；前端引入 knip；先做一次存量审计 | OPEN(owner=backend/frontend；非当前 12 场景阻塞) |
+| G-01 | 死代码检测工具 | 后端有 ruff/mypy，前端有 vue-tsc + noUnusedLocals；无 vulture/knip/ESLint 级死代码检查 | 后端引入 vulture；前端引入 knip；先做一次存量审计 | **本批不做（2026-11-14 评估）**：引入工具会改依赖/配置并产生存量审计 noise，非 12 场景/soak 前置；W-MA 已手工清理 `_wait_changed` 等死代码。触发=soak 后维护窗口另立批次；保持 OPEN(owner=backend/frontend) |
 | G-02 | 改造纪律 | 旧实现可能被保留 | 同一变更内删除被替换的旧函数/类/路由/DTO/store/component/type/test/imports；禁止新旧并行；兼容层须批准+移除期限；批次门禁扫描 | DONE(已写入 workflow/角色卡，2026-11-07) |
-| G-03 | A1 观察项 | tq_stream pause 补写逐根重写 parquet；`depthLevels` 无生产引用 | 批量落盘优化；死导出清理 | OPEN(owner=backend；非当前 12 场景阻塞) |
-| G-04 | 交易测试基建 | R1 缺 6 个交易测试文件；SimNow 318/331 同投资者不能并行起探针；缺行情回放/注入测试 | TTS test-only profile + 自动下载已完成；R1 缺口/回放注入仍待做 | PARTIAL(owner=test；非当前 12 场景阻塞) |
+| G-03 | A1 观察项 | tq_stream pause 补写逐根重写 parquet；`depthLevels` 无生产引用 | 批量落盘优化；死导出清理 | **本批不做（2026-11-14 评估）**：属行情落盘代码，触碰即与 soak 代码冻结冲突；改为 B-005 SOAK-02 观测项（RSS/落盘耗时），不实施。触发=soak 后再评估；保持 OPEN(owner=backend) |
+| G-04 | 交易测试基建 | R1 缺 6 个交易测试文件；SimNow 318/331 同投资者不能并行起探针；缺行情回放/注入测试 | TTS test-only profile + 自动下载已完成；R1 缺口/回放注入仍待做 | **本批不做（2026-11-14 评估）**：R1 缺口可补测试文件、不碰业务代码，但行情回放/注入基建较大，且 B-017/ B-005 需要真实环境而非 mock；建议 W-MA-F 后由 test 另立测试基建批次。保持 PARTIAL(owner=test) |
 
 ## 7. 新发现队列（NEXT-BATCH，2026-11-07）
 
@@ -189,7 +209,7 @@
 
 | F-ID | 来源 | 级别 | 建议批次 | 状态 |
 |---|---|---|---|---|
-| F-109 | F-01 review：确认框摘要可能落后于最终 payload；可平量降 0 时静默关闭 | P2 | A2 | OPEN(owner=frontend；触发=批次 A2/后续排期，非当前阻塞) |
+| F-109 | F-01 review：确认框摘要可能落后于最终 payload；可平量降 0 时静默关闭 | P2 | A2 | DONE（`fd22c6e`）：确认框冻结同源 payload；可平量降 0 可见提示不静默关闭 |
 | F-114 | 318 事件：CTP 认证失败 7/8 后 session/worker 不主动重建，epoch 冻结；非服务窗口 4097 后窗口恢复也不自愈 | P1 | A2 | DONE：代码 `854efbe`、链路 PASS；B-013 16:00 窗口恢复 PASS |
 
 > 已 DONE 并移出：F-113（交易时段单测 PASS）、F-115（UserID 长度功能/部署 PASS）；证据见 `baseline-findings.md §0`。

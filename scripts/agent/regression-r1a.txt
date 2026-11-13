@@ -37,3 +37,5 @@ tests/application/test_manual_close_service.py
 tests/persistence/test_manual_close_migration.py
 tests/processes/test_manual_close_runner.py
 tests/application/test_ctp_subscription_registry.py
+
+tests/persistence/test_broker_order_times_migration.py

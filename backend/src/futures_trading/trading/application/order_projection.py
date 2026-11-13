@@ -111,6 +111,24 @@ def _status_rank(column: Any) -> Any:
     return case(_STATUS_RANK, value=column, else_=0)
 
 
+def _broker_time(value: object, *, max_length: int) -> str | None:
+    """柜台时间字段 → 原样字符串（P2-05）。
+
+    ``InsertTime`` 只有 HH:MM:SS 且没有日期，``TradingDay`` 是 YYYYMMDD；
+    两者都**不做日期拼接/时区转换**（7x24 交易日可能是虚拟交易日）。
+    只去首尾空白并按列长截断，避免脏值让整条订单投影 INSERT 失败。
+    """
+    if value in (None, ""):
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if len(text) <= max_length:
+        return text
+    logger.warning("柜台时间字段超长（%d > %d），已截断写入订单投影: %s", len(text), max_length, text)
+    return text[:max_length]
+
+
 def _order_values(record: dict[str, Any]) -> dict[str, Any]:
     """订单记录 → INSERT 值（缺失字段给安全默认值）。"""
     order_id = str(record.get("order_id") or "").strip()
@@ -166,6 +184,9 @@ def _order_values(record: dict[str, Any]) -> dict[str, Any]:
         "trail_distance": (
             _dec(record["trail_distance"]) if record.get("trail_distance") not in (None, "") else None
         ),
+        # P2-05：柜台时间原样落库；缺失保持 NULL，不做任何时区/日期推断。
+        "broker_insert_time": _broker_time(record.get("broker_insert_time"), max_length=64),
+        "broker_trading_day": _broker_time(record.get("broker_trading_day"), max_length=8),
         "created_at": now,
         "updated_at": now,
     }
@@ -223,6 +244,10 @@ async def upsert_order(session: AsyncSession, record: dict[str, Any]) -> int:
             "take_profit_price": func.coalesce(Order.take_profit_price, excluded.take_profit_price),
             "trailing_mode": func.coalesce(Order.trailing_mode, excluded.trailing_mode),
             "trail_distance": func.coalesce(Order.trail_distance, excluded.trail_distance),
+            # P2-05：柜台报单时间/交易日只在本地缺失时补齐，不覆盖已落库原值
+            # （成交回报没有 InsertTime，迟到回报也不能把柜台时间改成本地时间）。
+            "broker_insert_time": func.coalesce(Order.broker_insert_time, excluded.broker_insert_time),
+            "broker_trading_day": func.coalesce(Order.broker_trading_day, excluded.broker_trading_day),
             "updated_at": excluded.updated_at,
         },
     ).returning(Order.id)

@@ -21,6 +21,7 @@ import QuoteSourceBadge from "./QuoteSourceBadge.vue";
 import type { QuoteEnvironment, QuoteSnapshot } from "../api/market";
 import type { Position } from "../api/types";
 import { placeManualOrder } from "../api/manual_order";
+import type { ManualOrderIn } from "../api/manual_order";
 import { closeTaskApi, trackCloseTask, type CloseTaskTracker } from "../api/manual_close";
 import { errorText } from "../lib/errors";
 import {
@@ -106,15 +107,31 @@ const quantity = ref(1);
 const submitting = ref(false);
 const errorMsg = ref<string | null>(null);
 const resultMsg = ref<string | null>(null);
-/** F-10：client_request_id 在打开确认框时生成，提交时原样携带（双击/网络重试幂等）。 */
+/** F-10：client_request_id 在打开确认框时生成，提交时原样携带（双击/网络重试幂等）。
+ *  F-109：payload 也在打开确认框时冻结——确认框摘要与最终提交必须同源，
+ *  行情/数量在弹窗期间变化不得让摘要落后于实际 payload。 */
 const pending = ref<{
   action: OrderAction;
   contract: string;
   summary: string;
   requestId: string | null;
+  payload: Omit<ManualOrderIn, "account_id">;
 } | null>(null);
 /** 确认框内错误（V20：提交失败必须显示在弹窗内，不能只留在面板顶部）。 */
 const confirmError = ref<string | null>(null);
+/** F-109：确认时复核失败要保留弹窗与错误。NDialog 的 positive-click 会紧接着
+ *  触发一次 update:show(false)→cancel；用该标志吞掉这一次“自动取消”，
+ *  让用户看到提示并重新确认（真正点“取消”时仍会关闭）。 */
+let _keepConfirmOpen = false;
+
+/** F-109：确认复核失败时保留弹窗；只吞掉 NDialog 紧接着的自动 cancel。 */
+function _rejectConfirm(message: string) {
+  confirmError.value = message;
+  _keepConfirmOpen = true;
+  setTimeout(() => {
+    _keepConfirmOpen = false;
+  }, 0);
+}
 /** F-10：平仓体验层去抖（<1s）与终态跟踪器（仅用于失败 toast，不渲染）。 */
 const _lastCloseAt = new Map<string, number>();
 const _closeTrackers = new Set<CloseTaskTracker>();
@@ -251,15 +268,15 @@ function _closeTitle(action: OrderAction): string {
   return closeQuoteNote.value ? `${text}；${closeQuoteNote.value}` : text;
 }
 
-function _summary(action: OrderAction): string {
-  const rawPrice = _orderPrice(action);
+/** F-109：摘要必须由最终 payload 生成，而不是另读一份可变组件状态。 */
+function _summary(action: OrderAction, payload: Omit<ManualOrderIn, "account_id">): string {
   const price =
-    priceType.value === "MARKET"
+    payload.price_type === "MARKET"
       ? "市价（对手价追单）"
-      : rawPrice !== null
-        ? fmt(rawPrice)
+      : payload.limit_price !== null
+        ? fmt(payload.limit_price)
         : "--";
-  return `${_contractFor(action)} ${ORDER_ACTION_LABELS[action]} ${quantity.value} 手 @ ${price}（${PRICE_TYPE_LABELS[priceType.value]}）`;
+  return `${payload.contract} ${ORDER_ACTION_LABELS[action]} ${payload.quantity} 手 @ ${price}（${PRICE_TYPE_LABELS[priceType.value]}）`;
 }
 
 function _submit(action: OrderAction) {
@@ -297,13 +314,25 @@ function _submit(action: OrderAction) {
   }
   errorMsg.value = null;
   confirmError.value = null;
+  // F-109：打开确认框即冻结 payload；摘要由同一 payload 生成，提交时不再读可变状态。
+  const payload = buildOrderPayload({
+    contract,
+    action,
+    priceType: priceType.value,
+    quote: props.quote,
+    manualPrice: manualPrice.value,
+    quantity: quantity.value,
+    stopLossPrice: stopLossPrice.value,
+    takeProfitPrice: takeProfitPrice.value,
+  });
   pending.value = {
     action,
     // F-03：打开确认框即固定目标合约（持仓刷新/行情换月不得改变用户正在确认的合约）。
     contract,
-    summary: _summary(action),
+    summary: _summary(action, payload),
     // 确认框打开即固定幂等键：后续提交/重试复用，不每次提交新生成。
     requestId: isClose ? newClientRequestId() : null,
+    payload,
   };
 }
 
@@ -311,15 +340,33 @@ function _confirm() {
   const current = pending.value;
   if (!current || submitting.value) return;
   if (current.action === "CLOSE_LONG" || current.action === "CLOSE_SHORT") {
-    // F-10：确认即关闭，不等 HTTP；同步复核失败也只 toast，不重新打开弹窗。
+    if (!hasAccount.value) {
+      // P2-02：账号在确认期间失效（切换/退出）→ 不关闭弹窗，提示留在弹窗内。
+      _rejectConfirm("未激活交易账号，无法平仓；请先在“交易账号”页激活账号");
+      return;
+    }
+    // F-109：确认期间可平量可能被持仓刷新降低。这里不静默改量、不静默关闭：
+    // 可平量降到 0 或低于已确认数量时，弹窗保持打开并给出可见提示，由用户重新确认。
+    const limit = _closeableLimit(current.action, current.contract);
+    if (limit !== null) {
+      if (limit <= 0) {
+        _rejectConfirm(`${current.contract} 当前方向已无可平持仓，请刷新持仓后重试`);
+        return;
+      }
+      if (current.payload.quantity > limit) {
+        _rejectConfirm(`${current.contract} 可平持仓已降至 ${limit} 手，请关闭确认框后重新选择数量`);
+        return;
+      }
+    }
+    // F-10：复核通过后确认即关闭，不等 HTTP；失败只 toast。
     pending.value = null;
     confirmError.value = null;
-    void _submitCloseAsync(current.action, current.requestId, current.contract);
+    void _submitCloseAsync(current.action, current.requestId, current.contract, current.payload);
     return;
   }
   if (!hasAccount.value) {
     // P2-02：账号在确认期间失效（切换/退出）→ 不提交，错误留在弹窗内。
-    confirmError.value = "未激活交易账号，无法下单；请先在“交易账号”页激活账号";
+    _rejectConfirm("未激活交易账号，无法下单；请先在“交易账号”页激活账号");
     return;
   }
   // F-107 + F80：按钮 disabled 不阻止确认框回车直调，提交前必须复核行情门。
@@ -334,33 +381,23 @@ function _confirm() {
   submitting.value = true;
   errorMsg.value = null;
   confirmError.value = null;
-  void _submitOpen(current.action, current.contract);
+  void _submitOpen(current.payload);
 }
 
 /** 开仓：保持原同步契约（await 结果；失败在弹窗内展示）。
- *  合约在打开确认框时固定（避免行情换月改变已确认的报单）。 */
-async function _submitOpen(action: OrderAction, contract: string) {
+ *  F-109：payload 已在打开确认框时冻结，确认后不再读行情/数量等可变状态。 */
+async function _submitOpen(payload: Omit<ManualOrderIn, "account_id">) {
   const accountId = submitAccountId.value;
   if (accountId === null) {
     confirmError.value = "未激活交易账号，无法下单；请先在“交易账号”页激活账号";
     return;
   }
   try {
-    const payload = {
-      ...buildOrderPayload({
-        contract,
-        action,
-        priceType: priceType.value,
-        quote: props.quote,
-        manualPrice: manualPrice.value,
-        quantity: quantity.value,
-        stopLossPrice: stopLossPrice.value,
-        takeProfitPrice: takeProfitPrice.value,
-      }),
+    const result = await placeManualOrder({
+      ...payload,
       // P2-02：显式账号，后端不再按“当前用户激活账号”隐式推断。
       account_id: accountId,
-    };
-    const result = await placeManualOrder(payload);
+    });
     const plans = (result.plans as { offset: string; quantity: string }[] | undefined) ?? [];
     resultMsg.value = plans.length > 1
       ? `已拆单提交：${plans.map((p) => `${p.offset}×${p.quantity}`).join(" + ")}`
@@ -377,11 +414,13 @@ async function _submitOpen(action: OrderAction, contract: string) {
 }
 
 /** 平仓：fire-and-forget；失败/处理中只 toast（品种 + 剩余手数），不渲染任务信息。
- *  requestId/contract 由打开确认框时固定，提交时原样携带（F-03/F-10）。 */
+ *  F-109：requestId/contract/payload 均由打开确认框时固定，提交时原样携带；
+ *  确认后到发请求前的极小窗口若可平量再次变化，只提示、不静默改量/关闭。 */
 async function _submitCloseAsync(
   action: OrderAction,
   requestId: string | null,
   contract: string,
+  payload: Omit<ManualOrderIn, "account_id">,
 ) {
   const epoch = _closeEpoch;
   const accountId = submitAccountId.value;
@@ -391,18 +430,21 @@ async function _submitCloseAsync(
     });
     return;
   }
-  if (!_applyCloseLimit(action, contract)) {
-    message.error(closeFailureText(contract, "0"), { duration: CLOSE_TOAST_DURATION_MS });
-    return;
+  const limit = _closeableLimit(action, contract);
+  if (limit !== null) {
+    if (limit <= 0) {
+      message.error(`${contract} 当前方向已无可平持仓，请刷新持仓后重试`, {
+        duration: CLOSE_TOAST_DURATION_MS,
+      });
+      return;
+    }
+    if (payload.quantity > limit) {
+      message.error(`${contract} 可平持仓已降至 ${limit} 手，请重新选择数量`, {
+        duration: CLOSE_TOAST_DURATION_MS,
+      });
+      return;
+    }
   }
-  const payload = buildOrderPayload({
-    contract,
-    action,
-    priceType: priceType.value,
-    quote: props.quote,
-    manualPrice: manualPrice.value,
-    quantity: quantity.value,
-  });
   const key = closeDebounceKey(payload.contract, payload.direction);
   const now = Date.now();
   if (withinCloseDebounce(_lastCloseAt.get(key), now)) return;
@@ -440,9 +482,14 @@ async function _submitCloseAsync(
   }
 }
 
-/** 提交中禁止取消/关闭确认框，避免“请求未返回但提示已消失”。 */
+/** 提交中禁止取消/关闭确认框，避免“请求未返回但提示已消失”。
+ *  F-109：确认复核失败时 NDialog 会紧接一次自动 cancel，此时保留弹窗和错误。 */
 function _cancelConfirm() {
   if (submitting.value) return;
+  if (_keepConfirmOpen) {
+    _keepConfirmOpen = false;
+    return;
+  }
   pending.value = null;
   confirmError.value = null;
 }

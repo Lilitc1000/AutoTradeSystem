@@ -155,7 +155,7 @@ PY
 ### 已登记代码限制（backlog，引用不重复判 ❌）
 
 - **P2-04 拒单 `reject_reason` 为空**：柜台 `OnRtnOrder` 拒单时用 `StatusMsg` 填原因，`StatusMsg` 为空则落库为空；`OnRspOrderInsert/OnErrRtnOrderInsert` 路径会写“CTP 报单错误 …”。当前无法保证每条拒单都有可读原因（`adapters.py:1316-1341, 1380-1408`、`order_projection.py:140`）。
-- **P2-05 `InsertTime` 与本地差约 6.5 分钟**：外部订单按业务键回填要求“活动单 + 时间可验证 + 无三件套”，时间窗为 600s（`broker_sync.py:52, 265-281`）。7x24 SimNow 的 `InsertTime` 与本地 `created_at` 存在约 6.5 分钟偏差，仍可能在窗口内；若偏差扩大或日期候选不匹配，会跳过业务键关联，需要人工/后续修复通道。
+- **P2-05 `InsertTime` 与本地差约 6.5 分钟**：`InsertTime` 是柜台报单时间，`created_at/local_received_at` 是本地接收时间；7x24 SimNow 虚拟时间会造成偏移。已提交 `fd22c6e`：订单/成交同时显示柜台时间与本地接收时间，原样落库不换算；对账时间窗仍为 600s。
 - **P2-07 重启 CANCELLED 无 audit_log**：重启同步路径 `apply_broker_snapshot → upsert_order` 可以把订单置 CANCELLED 而不写审计；周期对账路径 `apply_cancelled_orders_from_snapshot` 才有 `order.cancelled_from_broker_snapshot`。第 23 条验证该缺口，修复前不判为回归。
 - **P2-08 `Balance` 缺失的权益口径**：柜台资金快照缺 `Balance` 时，`account_summary` 保持本地日切/估算权益，`adapters.balance_snapshot()` 内部回落 `_balance`（可能来自 `Available`），结算快照可能把可用资金当权益；展示值可能与柜台不一致（`trading.py:575-596`、`adapters.py:908-931`）。
 - **P2-10 `DailyPnl`/`Settlement` NULL 唯一键**：唯一约束包含 `account_id`，PostgreSQL 对 NULL 不冲突；历史/兼容 NULL 行存在并发重复风险，低优先级；当前 API 新写入均要求 `account_id`，不再产生新的 NULL 归属行（`models.py:330-355`、`settlement.py:181-247`）。

@@ -697,6 +697,36 @@ class TestCtpTradeGateway:
         assert (record["front_id"], record["session_id"]) == (11, 22)
         await gw.stop()
 
+    async def test_order_record_carries_broker_times(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """P2-05：OnRtnOrder 的 InsertTime/TradingDay 原样进入订单投影。"""
+        _install_fake_mp(monkeypatch)
+        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        records: list[dict[str, Any]] = []
+        gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus(), record_sink=records.append)
+        await gw.start()
+        order = gw.submit(_command())
+        ref = gw._order_refs[order.order_id]  # noqa: SLF001
+        gw._on_order(  # noqa: SLF001
+            {
+                "OrderRef": ref,
+                "FrontID": 1,
+                "SessionID": 2,
+                "OrderStatus": "2",
+                "OrderSubmitStatus": "0",
+                "StatusMsg": "",
+                "InsertTime": "09:01:02",
+                "TradingDay": "20261114",
+            }
+        )
+        assert records[-1]["broker_insert_time"] == "09:01:02"
+        assert records[-1]["broker_trading_day"] == "20261114"
+        # 成交回报没有 InsertTime：只带 TradingDay 时不得清空已有报单时间，
+        # 落库侧的“只补齐不覆盖”由 order_projection 保证（此处仅断言值原样透传）。
+        await gw.stop()
+
     async def test_rtn_order_sequence_and_reject_projection(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

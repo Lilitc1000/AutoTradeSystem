@@ -349,6 +349,12 @@ class Order(Base):
     take_profit_price: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
     trailing_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
     trail_distance: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
+    # 柜台报单时间/交易日（P2-05）：原样保存 CTP InsertTime / TradingDay 字符串，
+    # 不做日期拼接或时区转换（InsertTime 只是 HH:MM:SS，没有日期；7x24 的
+    # TradingDay 还可能是虚拟交易日）。本地 created_at 仍是接收/建单时间。
+    # 旧行/外部订单可能为空，API 必须兼容 NULL。
+    broker_insert_time: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    broker_trading_day: Mapped[str | None] = mapped_column(String(8), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 

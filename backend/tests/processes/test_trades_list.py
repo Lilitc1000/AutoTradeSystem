@@ -75,6 +75,8 @@ async def _seed(db: Database) -> dict[str, int]:
                 limit_price=Decimal("3000"),
                 status="FILLED",
                 filled_quantity=Decimal("1"),
+                broker_insert_time="21:00:01",
+                broker_trading_day="20261109",
             )
             session.add(order)
             await session.flush()
@@ -161,6 +163,10 @@ async def test_list_trades_includes_order_fields_and_fifo_pnl(
     assert latest["quantity"] == "1"
     assert latest["price"] == "3010"
     assert latest["account_id"] == 311
+    # P2-05：柜台时间与本地接收时间分开展示；旧/缺失行为 null。
+    assert latest["broker_insert_time"] == "21:00:01"
+    assert latest["broker_trading_day"] == "20261109"
+    assert latest["local_received_at"] == latest["created_at"]
 
 
 async def test_list_trades_contract_filter(
@@ -297,6 +303,10 @@ async def test_list_trades_owner_coalesce_does_not_leak_cross_account(
     assert a["trades"] == []
     assert [item["trade_id"] for item in b["trades"]] == ["C-T1"]
     assert b["trades"][0]["contract"] == "rb2701"
+    # P2-05：旧订单无柜台报单时间 → broker_insert_time 为 null，但键仍返回。
+    assert b["trades"][0]["broker_insert_time"] is None
+    assert b["trades"][0]["broker_trading_day"] == "20261109"
+    assert b["trades"][0]["local_received_at"] is not None
 
 
 async def test_list_trades_item_account_id_uses_coalesce(

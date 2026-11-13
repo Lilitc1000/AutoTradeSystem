@@ -113,7 +113,7 @@
 - 保护单真实 API 冒烟两次因 SimNow 不撮合 BLOCKED；不能用假账号替代。
 - B-001/B-010/B-011/B-014/B-015/B-016 已 DONE 并移出 backlog；B-003 EXEMPT；B-005 DEFERRED；B-007/B-008 BLOCKED；B-013 DONE（16:00 窗口恢复 PASS）；B-004 SUPERSEDED。
 - F-81（backfill 路径）、F-87/F-78/F-114（代码/链路）、F-88/F-89（真实行情）均已 PASS 或仅剩窗口边界；active 状态以 `baseline-findings.md §0` 为准。
-- soak B-005 未执行（DEFERRED，D 批冻结后）；`/setup` 当前环境条件不可得；E-06/E-07 为 P2 运维项（OPEN，非当前阻塞）。
+- soak B-005 未执行（DEFERRED，触发=W-MA-F SimNow+NSight 通过 + 代码冻结；范围 `backlog.md §1.1`，不跑旧 soak）；`/setup` 当前环境条件不可得；E-06/E-07 为 P2 运维项（OPEN，非当前阻塞）。
 
 ## 四、本轮动态验收记录## 四、本轮动态验收记录（开发证据）
 

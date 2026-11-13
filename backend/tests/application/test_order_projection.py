@@ -342,3 +342,40 @@ async def test_reject_order_reservation_sets_terminal_state_only_before_submit(
     assert row.order_ref == "101"
 
 
+async def test_broker_times_are_persisted_verbatim(db: Database) -> None:
+    """P2-05：柜台 InsertTime/TradingDay 原样落库，不拼日期/不转时区。"""
+    await persist_order_record(
+        _record(
+            broker_insert_time="09:01:02",
+            broker_trading_day="20261114",
+        )
+    )
+    async with db.session() as session:
+        row = (await session.execute(select(models.Order))).scalars().one()
+    assert row.broker_insert_time == "09:01:02"
+    assert row.broker_trading_day == "20261114"
+
+
+async def test_later_record_without_broker_times_does_not_clear_them(
+    db: Database,
+) -> None:
+    """成交/迟到回报没有柜台字段时，只能补齐、不能清空已落库原值。"""
+    await persist_order_record(
+        _record(
+            broker_insert_time="09:01:02",
+            broker_trading_day="20261114",
+        )
+    )
+    await persist_order_record(
+        _record(
+            status="FILLED",
+            filled_quantity="3",
+            broker_insert_time=None,
+            broker_trading_day=None,
+        )
+    )
+    async with db.session() as session:
+        row = (await session.execute(select(models.Order))).scalars().one()
+    assert row.status == "FILLED"
+    assert row.broker_insert_time == "09:01:02"
+    assert row.broker_trading_day == "20261114"

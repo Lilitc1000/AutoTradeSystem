@@ -89,6 +89,8 @@ async def trading_db():
             status="FILLED",
             filled_quantity=Decimal("3"),
             avg_fill_price=Decimal("3050"),
+            broker_insert_time="09:01:02",
+            broker_trading_day="20261114",
         )
         session.add(order)
         await session.flush()
@@ -167,7 +169,12 @@ class TestTradingRouter:
             _admin(), status="filled", instance_id=None, aggregate=True, limit=100
         )
         assert len(result["orders"]) == 1
-        assert result["orders"][0]["status"] == "FILLED"
+        order = result["orders"][0]
+        assert order["status"] == "FILLED"
+        # P2-05：订单列表同时返回柜台时间与本地接收时间（旧行 null 兼容）。
+        assert order["broker_insert_time"] == "09:01:02"
+        assert order["broker_trading_day"] == "20261114"
+        assert order["local_received_at"] == order["created_at"]
 
     async def test_account_summary_aggregate_does_not_use_single_row(
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
@@ -1176,6 +1183,10 @@ class TestTradeDetail:
         assert detail["price"] == "3010"
         assert detail["trade_id"] == "D-T2"
         assert detail["trade_date"] == "20261021"
+        # P2-05：详情同样返回柜台时间与本地接收时间（旧订单无报单时间为 null）。
+        assert detail["broker_insert_time"] is None
+        assert detail["broker_trading_day"] == "20261021"
+        assert detail["local_received_at"] is not None
         # 开仓 2@3000 → 平 1@3010：FIFO 盈亏 = 10（与 project_trades 同口径）
         assert detail["pnl"] == "10"
         assert detail["pnl_source"] == "fifo"

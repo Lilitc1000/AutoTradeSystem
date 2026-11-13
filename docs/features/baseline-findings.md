@@ -225,7 +225,7 @@
 | E-05 | 12 个夜盘品种 11-05 分钟数据未来时间戳/重复 | 2026-11-06 复核：86 品种 future=0、跨日 identical=0 | DEFERRED(owner=test；已复核 future=0；触发=夜盘/跨日边界回归) |
 | E-06 | maintenance `verify_data --cross` 报 day/sn 3 根、day/wr 2+4 根 OHLC 异常 | P2；数据质量告警 | DEFERRED(owner=ops/backend；P2 数据质量告警；触发=数据质量批次) |
 | E-07 | tq_stream 仍运行 11-02 代码（本次提交仅影响其 import 的 docstring，无行为差异） | P2；夜盘不重启，建议维护窗口对齐 | DEFERRED(owner=ops；运维 P2；触发=维护窗口重启对齐) |
-| E-08 | B-004 24h 仿真账号实例 soak、B-005 综合 soak 均未执行 | B-004 SUPERSEDED（SHADOW 已移除）；B-005 DEFERRED | **SUPERSEDED / DEFERRED(B-005；触发=D 批冻结后)** |
+| E-08 | B-004 24h 仿真账号实例 soak、B-005 综合 soak 均未执行 | B-004 SUPERSEDED（SHADOW 已移除）；B-005 DEFERRED（2026-11-14 重定义，范围见 `backlog.md §1.1`） | **SUPERSEDED / DEFERRED(B-005；触发=W-MA-F SimNow+NSight 通过 + 代码冻结；不跑旧 soak)** |
 | E-09 | 历史快照：柜台资金 20,499,901.41、持仓 0、挂单 0 | 历史时点记录，非当前 truth | **SUPERSEDED**：331 已于 2026-11-11 清场 0 仓（见 §0） |
 
 ## D. 知识文件与代码冲突（按 AGENTS.md #8 以代码为准）
@@ -294,7 +294,7 @@
 | F-104 | 数据管道（reviewer 补扫） | `build_intervals.py` 默认合并模式把 1m 聚合的 `contract/open_interest` 整列赋给 concat 后历史行；1m 未覆盖/标签不一致的历史行被覆盖为 NaN 或 L8，回测换月/持仓匹配失真 | `build_intervals.py:65-102` | CLOSED(A1 聚合合并修复) |
 | F-105 | 数据管道（reviewer 补扫） | TDX/ExHq 写入的 `contract` 为大写或 L8 连续码（`RB2701`/`RBL8`），`is_contract_of` 只接受小写 symbol+数字；回测永不触发换月 | `import_tdx.py:193,214,318`、`fetch_exhq.py:110`、`instrument.py:113-116` | CLOSED(PASS 单元) |
 | F-106 | 测试脚本（reviewer 补扫） | `seed_e2e_user.py` 默认 `e2e_admin/e2e_admin_123456` 管理员且无库名/env 守卫；共享环境下误运行即产生公开口令 admin | `scripts/seed/seed_e2e_user.py:33-34,55-59` | CLOSED(PASS) |
-| F-107 | setup（reviewer 补扫） | `SetupView.submit()` 无 in-flight guard/valid 复核，确认密码框 Enter 可绕过按钮 disabled；弱口令/重复 bootstrap 请求 | `SetupView.vue:15-26,64,71` | OPEN(owner=frontend/backend；Setup 提交锁；**工作区已修（in-flight guard）**，待 D 批复验/提交) |
+| F-107 | setup（reviewer 补扫） | `SetupView.submit()` 无 in-flight guard/valid 复核，确认密码框 Enter 可绕过按钮 disabled；弱口令/重复 bootstrap 请求 | `SetupView.vue:15-26,64,71` | CLOSED/DONE（`fd22c6e`）：in-flight + valid 复核，Setup 组件测试通过 |
 | F-108 | migration（reviewer 补扫） | `f8a9`/`a3b4` downgrade 直接删除 trades/daily_pnl/settlements/orders 的 `account_id`，不 audit、不备份检查、无显式开关；回滚后归属不可恢复 | `f8a9b0c1d2e3_wave2_account_isolation.py:161-216`、`a3b4c5d6e7f8_account_ownership.py:54-61` | CLOSED(PASS) |
 
 ## 备注

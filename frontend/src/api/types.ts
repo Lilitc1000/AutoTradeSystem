@@ -34,7 +34,14 @@ export interface Order {
   filled_quantity: string;
   avg_fill_price: string | null;
   reject_reason: string | null;
+  /** P2-05：柜台报单时间原样（HH:MM:SS）；缺失为 null/undefined。 */
+  broker_insert_time?: string | null;
+  /** P2-05：柜台交易日原样（YYYYMMDD）；缺失为 null/undefined。 */
+  broker_trading_day?: string | null;
+  /** 本地接收/建单时间（ISO）。 */
   created_at: string;
+  /** P2-05：后端显式命名的本地接收时间（= created_at）；旧响应可能缺失。 */
+  local_received_at?: string | null;
   updated_at: string;
 }
 
@@ -56,6 +63,12 @@ export interface Trade {
   pnl?: string | null;
   trade_id?: string | null;
   trade_date?: string | null;
+  /** P2-05：柜台报单时间/交易日原样（所属订单）；缺失为 null/undefined。 */
+  broker_insert_time?: string | null;
+  broker_trading_day?: string | null;
+  /** P2-05：本地接收时间；旧响应可能缺失。 */
+  local_received_at?: string | null;
+  created_at?: string | null;
 }
 
 /** F-97：后端逐字段来源码（BROKER 柜台 / DAILY_PNL 本地日切 / DERIVED 推导 / ESTIMATE 估算）。 */

@@ -89,7 +89,7 @@ async function submit() {
           <n-button
             type="primary"
             :loading="submitting"
-            :disabled="!form.username || form.password.length < 8 || form.password !== form.passwordConfirm"
+            :disabled="submitting || !form.username || form.password.length < 8 || form.password !== form.passwordConfirm"
             @click="submit"
           >
             创建并登录

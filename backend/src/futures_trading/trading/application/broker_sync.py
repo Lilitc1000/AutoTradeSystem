@@ -334,6 +334,12 @@ def _order_record(
         "order_ref": ref or None,
         "front_id": _int(raw.get("FrontID")) or None,
         "session_id": _int(raw.get("SessionID")) or None,
+        # P2-05：柜台报单时间/交易日原样保存（HH:MM:SS / YYYYMMDD），
+        # 不做日期拼接或时区转换；缺失保持 NULL。
+        "broker_insert_time": str(
+            raw.get("InsertTime") or raw.get("OrderInsertTime") or ""
+        ).strip() or None,
+        "broker_trading_day": str(raw.get("TradingDay") or "").strip() or None,
     }
 
 
@@ -373,6 +379,10 @@ def _external_trade_order_record(
         "order_ref": str(raw.get("OrderRef") or "") or None,
         "front_id": None,
         "session_id": None,
+        # P2-05：成交快照只有 TradeDate（柜台成交日期），没有报单时间；
+        # broker_insert_time 保持 NULL，交易日原样落 TradeDate。
+        "broker_insert_time": None,
+        "broker_trading_day": str(raw.get("TradeDate") or "").strip() or None,
     }
 
 

@@ -767,3 +767,58 @@ describe("OrderPanel 显式交易账号（P2-02）", () => {
     wrapper.unmount();
   });
 });
+
+describe("OrderPanel 确认框摘要与 payload 一致（F-109）", () => {
+  it("确认框打开后行情变化，摘要与最终 payload 仍保持一致", async () => {
+    manualOrderApi.placeManualOrder.mockResolvedValue({ plans: [] });
+    const wrapper = mountPanel([position("LONG", "2")]);
+
+    const opponent = wrapper.findAll(".op-pt").find((item) => item.text() === "对价");
+    await opponent!.trigger("click");
+    const buy = wrapper.findAll(".op-btn").find((item) => item.text() === "买多");
+    await buy!.trigger("click");
+    expect(bodyText()).toContain("买多 1 手 @ 3,081.00（对价）");
+
+    // 确认框打开后行情跳到 3100；提交必须仍使用摘要里的 3081，不得摘要落后 payload。
+    await wrapper.setProps({ quote: { ...QUOTE, ask1: "3100", asks: [["3100", "10"]] } });
+    await confirmDialog();
+
+    expect(manualOrderApi.placeManualOrder).toHaveBeenCalledWith(
+      expect.objectContaining({ price_type: "LIMIT", limit_price: "3081" }),
+    );
+    wrapper.unmount();
+  });
+
+  it("确认期间可平量降为 0：不静默关闭，弹窗内可见提示且不提交", async () => {
+    const wrapper = mountPanel([position("LONG", "2")]);
+
+    await wrapper.get('[data-testid="order-close-long"]').trigger("click");
+    expect(confirmModal(wrapper).props("show")).toBe(true);
+
+    // 持仓刷新后柜台可平量归零
+    await wrapper.setProps({ positions: [] });
+    await confirmDialog();
+
+    expect(confirmModal(wrapper).props("show")).toBe(true);
+    expect(bodyText()).toContain("当前方向已无可平持仓");
+    expect(closeApi.create).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("确认期间可平量低于已确认数量：提示重新选择，不静默改量提交", async () => {
+    const wrapper = mountPanel([position("LONG", "3")]);
+
+    const quick = wrapper.findAll(".op-qty button").find((item) => item.text() === "+5");
+    await quick!.trigger("click");
+    await wrapper.get('[data-testid="order-close-long"]').trigger("click");
+    expect(bodyText()).toContain("平多 3 手");
+
+    await wrapper.setProps({ positions: [position("LONG", "2")] });
+    await confirmDialog();
+
+    expect(confirmModal(wrapper).props("show")).toBe(true);
+    expect(bodyText()).toContain("可平持仓已降至 2 手");
+    expect(closeApi.create).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+});

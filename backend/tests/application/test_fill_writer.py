@@ -418,6 +418,21 @@ async def test_persist_saves_trade_date_and_uses_it_for_ts(
     assert (local.hour, local.minute) == (0, 30)
 
 
+async def test_fill_writes_broker_trading_day_without_clearing_insert_time(
+    writer: FillWriter, db: Database
+) -> None:
+    """P2-05：成交回报补订单柜台交易日，但不覆盖已有报单时间。"""
+    await _seed_submit_projection(db)
+    async with db.session() as session:
+        order = (await session.execute(select(models.Order))).scalars().one()
+        order.broker_insert_time = "09:01:02"
+    await writer.persist(_fill(trade_date="20261103", ts="00:30:00"))
+    async with db.session() as session:
+        order = (await session.execute(select(models.Order))).scalars().one()
+    assert order.broker_trading_day == "20261103"
+    assert order.broker_insert_time == "09:01:02"
+
+
 class TestTradeIdempotencyAcrossAccounts:
     """P1-1：NULL 账号部分唯一索引 + 跨账号同 trade_id 隔离。"""
 

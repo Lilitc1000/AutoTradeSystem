@@ -614,8 +614,16 @@ async def list_orders(
         if instance_id:
             stmt = stmt.where(Order.instance_id == instance_id)
         rows = (await session.execute(stmt)).scalars().all()
+    orders: list[dict[str, Any]] = []
+    for row in rows:
+        item = _row_to_dict(row)
+        # P2-05：显式命名本地接收时间（= orders.created_at，订单建单/首次投影
+        # 接收时间）；柜台报单时间 broker_insert_time/broker_trading_day 原样
+        # 由 row 列输出，旧行为 NULL。
+        item["local_received_at"] = item.get("created_at")
+        orders.append(item)
     return {
-        "orders": [_row_to_dict(r) for r in rows],
+        "orders": orders,
         "account_id": scope["account_id"],
         "owner_id": scope["owner_id"],
         "scope": scope["scope"],
@@ -1427,6 +1435,17 @@ async def list_trades(
                 "direction": order.direction if order is not None else None,
                 "offset": order.offset if order is not None else None,
                 "pnl": pnl_map.get(int(trade.id)),
+                # P2-05：柜台时间与本地接收时间分开展示。
+                # - broker_trading_day：本笔成交的柜台 TradeDate（原样 YYYYMMDD）；
+                # - broker_insert_time：所属订单的柜台报单时间（成交回报本身没有
+                #   InsertTime），缺失/旧行 → null；
+                # - local_received_at：本行落库接收时间（trades.created_at），
+                #   ts 仍是按柜台 TradeDate+TradeTime 解析的成交时间。
+                "broker_insert_time": (
+                    order.broker_insert_time if order is not None else None
+                ),
+                "broker_trading_day": (trade.trade_date or "").strip() or None,
+                "local_received_at": item.get("created_at"),
             }
         )
         trades.append(item)
@@ -1515,6 +1534,15 @@ async def get_trade_detail(trade_pk: int, user: CurrentUser) -> dict[str, object
         "trade_id": trade_id,
         "trade_date": trade_date,
         "ts": trade.ts.isoformat() if isinstance(trade.ts, datetime) else str(trade.ts),
+        # P2-05：柜台时间与本地接收时间分开返回；成交回报无 InsertTime，
+        # broker_insert_time 取所属订单的柜台报单时间（旧行为 null）。
+        "broker_insert_time": order.broker_insert_time,
+        "broker_trading_day": trade_date,
+        "local_received_at": (
+            trade.created_at.isoformat()
+            if isinstance(trade.created_at, datetime)
+            else str(trade.created_at)
+        ),
         "pnl": _fmt(pnl_result.pnl),
         "pnl_source": pnl_result.source,
         "unknown_fields": unknown_fields,

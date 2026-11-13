@@ -45,10 +45,10 @@
 - 策略、策略版本、回测任务归属**系统用户**（`owner_id`），不归属交易账号；回测不需要交易账号
 - 策略实例**不选 SHADOW/SIM/LIVE**：启动时绑定当前激活交易账号，账号只决定执行环境（仿真/实盘）；每用户仅一个 active
 - 无 active 账号时**允许创建策略实例（STOPPED）**，仅“启动”被拒；策略可先用于回测/配置，回测不受账号限制（D-16-3=A）
-- 切换账号受控：运行中先提示停止 → 停实例（取消 PENDING）→ 切换 active → 新账号重启；旧账号持仓/挂单留在旧账号并强提示
+- 切换账号受控（**2026-11-13 裁决覆盖旧“先停实例→取消 PENDING→重启”口径，W-MA**）：切换不再要求先停旧实例；旧实例转 `DRAINING`、旧账号转 retained 继续保护/减仓/撤单/对账，**新单默认走新 active**；切换时取消旧账号未执行 OPEN/UNKNOWN PENDING、**保留 CLOSE** 与保护单；旧账号持仓/挂单留存并强提示；回切不自动恢复 RUNNING
 - 用户可见术语中文：PENDING 显示“待执行信号”；SHADOW 用户入口删除；内部回测模式 BACKTEST（保留 BacktestBroker）
 
-## 当前阶段（2026-11-13）
+## 当前阶段（2026-11-14）
 
 - **阶段**：运行态/真实链路验收 → **12 场景实现与复验**。S-01～S-12 设计已于 2026-11-07 通过（`inventory.md §六`）；范围与默认取舍已于 2026-11-09 冻结（`wave-12-scene.md §7`）；B1 契约与 R-10 设计已冻结（同文件 §8）。**进度真相以 `wave-12-scene.md §9/§10` 与 `baseline-findings.md §0` 为准**，本文件只做阶段摘要。
 - **12 场景加速批次（2026-11-09 用户确认）**：按 B0→B1→A→B→C1→C2→D 推进；**R-10 策略级保证金风控纳入 C2**。
@@ -62,11 +62,14 @@
   - **UI 复签**：5 个 P1 闭环；P2 D1/D2/D3（STOPPED toast/说明、USER 类型英文）仅记录不阻塞，已入 `backlog.md` UI 债。
 - **W12-D（2026-11-12）**：**DONE（门禁）**——R0 **1661 passed**、R1b **421 passed**、全量 E2E **96 passed**；2 项 `market_quotes`（114/160）后续已 PASS；**F-72 夜盘分时 22:08 复跑 PASS**（1 passed，TIME-BLOCKED 解除，D 批无已知 E2E 失败）；本地遗留修复已随 `021a050`（后端）/`83f3832`（前端）提交；**F-03 已提交 `83f3832`（CLOSED/DONE）**。
 - **F-10 人工平仓异步（2026-11-12）**：**DONE/PASS**——SimNow 331 实盘仿真 rb2701 开 1 手 @3027 FILLED → `POST /api/trading/close-tasks` 202 → 平仓 FILLED @3025，持仓 1→0、任务 COMPLETED；重复提交 409 `CLOSE_NOT_AVAILABLE` 无第二笔委托；不自动撤单；清理后 318 active；switch-preflight 修复后 318 有 2 个 BROKER 持仓时返回 2/available=true；定向 E2E 4 passed、UI 签收 PASS；证据 `backend/data/acceptance/20261112/f10-real-ctp/`、`f10-ui/`、`f10/`。
-- **F-80 行情分源与 CTP 服务窗口（2026-11-13，已提交 `4dfdb60`）**：`md:last:{symbol}` 改为 **TQ-only**（只 `tq_stream` 写），CTP 写账号+合约级 `md:ctp:last:{account_id}:{contract}`；应用统一经 `QuoteSnapshotReader` 选源，**LIVE 无 CTP 即 `quote_unavailable` fail-closed**（开仓/保护单/R-10），SIM TQ 主、CTP 整体兜底；单账号行情会话（当前实现）。账号级 **CTP 服务窗口**落到 `trade_accounts.ctp_session_profile`（`STANDARD` / `SIMNOW_7X24`），**同时控制行情与交易连接**：`SIMNOW_7X24` 两网关都仅在 **16:00–次日 09:00** 服务，窗口外 `md_gateway` pause、`trade_gateway` 不启动/不重连并 INFO 下次窗口开启；`STANDARD` 行情走标准日盘/夜盘时段、交易常连。**不按账号名/前置/env 猜测**；migration `b9c0d1e2f3a4` 已执行（列/约束 rename），318 已显式 `SIMNOW_7X24`，20 项 E2E 通过。**reviewer PASS、UI PASS；F-18 13:30 PASS、B-013 16:00 窗口恢复 PASS**；永久口径 `inventory.md §8.8/§8.9`。
+- **F-80 行情分源与 CTP 服务窗口（2026-11-13，已提交 `4dfdb60`）**：`md:last:{symbol}` 改为 **TQ-only**（只 `tq_stream` 写），CTP 写账号+合约级 `md:ctp:last:{account_id}:{contract}`；应用统一经 `QuoteSnapshotReader` 选源，**LIVE 无 CTP 即 `quote_unavailable` fail-closed**（开仓/保护单/R-10），SIM TQ 主、CTP 整体兜底；行情会话已由 **W-MA 升级为多账号 md 会话**（`bcfb99f`，见下）。账号级 **CTP 服务窗口**落到 `trade_accounts.ctp_session_profile`（`STANDARD` / `SIMNOW_7X24`），**同时控制行情与交易连接**：`SIMNOW_7X24` 两网关都仅在 **16:00–次日 09:00** 服务，窗口外 `md_gateway` pause、`trade_gateway` 不启动/不重连并 INFO 下次窗口开启；`STANDARD` 行情走标准日盘/夜盘时段、交易常连。**不按账号名/前置/env 猜测**；migration `b9c0d1e2f3a4` 已执行（列/约束 rename），318 已显式 `SIMNOW_7X24`，20 项 E2E 通过。**reviewer PASS、UI PASS；F-18 13:30 PASS、B-013 16:00 窗口恢复 PASS**；永久口径 `inventory.md §8.8/§8.9`。
+- **W-MA 多账号在线执行（2026-11-14，已提交 `bcfb99f` + 收口 `3b9067c`）**：把账号切换从「断开旧账号」改为 **active（新单默认）+ retained（旧敞口继续在线）并存**。`AccountRuntimeRegistry` 统一判定 retained 四类来源（POSITION / PROTECTIVE / CLOSE PENDING / 未完成委托）；`trade_gateway` 保留 retained 会话（OPEN 拒绝，减仓/撤单/保护/对账放行），旧实例转 `DRAINING` 只消费 CLOSE/保护；`md_gateway` 单进程多账号 CTP md 会话（独立 `flow_dir`/worker/订阅，容量默认 4，超限 fail-closed）；切换取消旧账号 OPEN/UNKNOWN PENDING、保留 CLOSE。reviewer 一般项收口：预检 UNKNOWN fail-closed、activate 服务端复核 owner/容量（409/422）、disabled/删除硬关闭 + P1、`intent_hint` 归一、快照 180s 新鲜度。**状态**：W-MA-A/B/C/D 已实现并提交，W-MA-E 前端+Vitest 完成（E2E mock 待补）；**W-MA-F 真实链路（SimNow 双账号）待验，真实券商段 DEFERRED → B-017**。门禁：R0 1925→1936 passed；前端 389 Vitest passed；后端定向 292/269/273/294/381 passed + ruff。设计页 `docs/features/live-multi-account-execution-design.md`。
+- **TQ 全量 86 品种（2026-11-14，已提交 `52238d7`）**：compose 默认 `TQ_SYMBOLS` 置空 → 回落全部注册品种（86），替代历史 33 品种保守配置。验证：容器重启 86 quote + 344 K 线（86×4）9s 就绪、RSS ~1.0GB、3 分钟无错误；隔离 `tq_stream` 86×4 探针 3/10 分钟、940 quote 10 分钟无错误。影响 F-80/K-03 口径（`backend.md`/`ops.md`/`system-data-strategy.md` 已同步）。
+- **P2-01/P2-02 admin 多账号收口（2026-11-14，已提交 `b24836e`）**：账号/持仓/订单/成交/结算/保护单/摘要默认本人账号；admin 显式 `owner_id` 才看他人且只读（查看他人不切 active、不下单/撤单/改单/保护单写）；`ManualOrderIn`/`CloseTaskIn` 的 `account_id` 必填，前端显式携带。验证：R0 1952 passed；后端定向 377+59 passed + ruff；前端 `vue-tsc` + 414 Vitest passed。U-02 另立 U-15 全局布局规范批次。
 - **维护提交（非 12 场景主线）**：`ea4a306` 对账日志节流、`d69ef71` 日志轮转。
 - **B-013（F-114 窗口边界）**：DONE/PASS（16:00 窗口恢复，trade 对账通过、md CTP tick 恢复）；B-007/B-008 继续 BLOCKED。
 - **AuthCode 必填（2026-11-08）**：交易账号 CTP `auth_code` 新建必填；编辑省略/None 不修改，显式空/空白拒绝（不可清空）；前端新建必填、编辑留空不修改。
-- **已固化需求决策（2026-11-08）**：策略/版本/回测归属系统用户；回测不要求账号；策略实例不选模式、启动绑定激活账号（账号环境决定仿真/实盘）；每用户单 active；受控切换账号（先停实例→取消 PENDING→切 active→重启）；旧账号持仓/挂单留存并强提示；PENDING 中文化“待执行信号”；SHADOW 用户入口删除、内部 BACKTEST；无 active 账号允许创建实例（STOPPED）但启动拒绝、回测不受限（D-16-3=A）；账号 `environment` 创建后不可变，误标仅 admin 在无绑定实例时纠正并审计。需求与验收见 `inventory.md §8.3.1/§8.6`。
+- **已固化需求决策（2026-11-08）**：策略/版本/回测归属系统用户；回测不要求账号；策略实例不选模式、启动绑定激活账号（账号环境决定仿真/实盘）；每用户单 active；受控切换账号（**W-MA 2026-11-13 覆盖**：旧实例转 DRAINING、旧账号 retained，取消 OPEN/UNKNOWN PENDING、保留 CLOSE；新单走新 active；回切不自动 RUNNING）；旧账号持仓/挂单留存并强提示；PENDING 中文化“待执行信号”；SHADOW 用户入口删除、内部 BACKTEST；无 active 账号允许创建实例（STOPPED）但启动拒绝、回测不受限（D-16-3=A）；账号 `environment` 创建后不可变，误标仅 admin 在无绑定实例时纠正并审计。需求与验收见 `inventory.md §8.3.1/§8.6`。
 - **已闭环（DONE，证据见 `baseline-findings.md §0`）**：B-001/B-010/B-011/B-014/B-015/B-016；F-01/F-03/F-10/F-11/F-71/F-72/F-78/F-81/F-82/F-87/F-88/F-89/F-90～F-96/F-104～F-106/F-108/F-113/F-114（链路）/F-115。
 - **STATUS 口径**：`DONE` 有证据并签收、移出 backlog；`PARTIAL` 代码/门禁过但真实链路或清场待定；`BLOCKED` 外部条件（写触发）；`DEFERRED` 非当前 12 场景/B/C1/D 范围；`SUPERSEDED` 有替代项；`OPEN` 当前真实待办。禁止“待裁决/待修复/待验证”单独作状态。
 - **当前仍 OPEN/BLOCKED 的主队列**（Top，详见 `backlog.md`）：
@@ -76,10 +79,11 @@
   4. **交易/行情 P1**：**F-80 行情分源（DONE，owner=backend）**——已提交 `4dfdb60`；reviewer/UI PASS，F-18 13:30、B-013 16:00 均 PASS。F-83 合约级行情已 W12-B 提交 `7210f1d`、331 真实触发 PASS（DONE）。
   5. **前端数据/竞态 P1**：F-97/F-98/F-99/F-101/F-102 已 DONE（D 批复验 PASS）。
   6. **策略/保护单/回测残留**：F-53/F-54/F-31/F-32/F-28/F-15/F-60 已 DONE（D 批复验 PASS）；F-29 已 CLOSED（`7210f1d`）。
-  7. **运维/数据 P2**：E-06/E-07、G-01/G-03、P2-01～P2-12（非当前阻塞）。
+  7. **运维/数据 P2**：E-06/E-07 仍 OPEN；**P2-01/P2-02 已 DONE（`b24836e`）**；P2-03～P2-12 均 DONE/已收口。**G-01/G-03/G-04 本批评估=不做**（理由与触发见 `backlog.md §6`：G-01 需改依赖+存量审计、G-03 触碰行情落盘与冻结冲突、G-04 测试基建较大）。
   8. **文档冲突 K 系列（2026-11-13 已收口）**：K-01/K-03～K-08 文档 CLOSED；K-09/F-48 仅剩 `market.py` 用户可见 hint 代码文案（owner=backend，与代码修改同批次收尾，不阻塞门禁）。
-- **DEFERRED（非当前阻塞，写触发）**：B-005 综合 soak（触发=12 场景 D 批冻结后）；F-17（触发=B-005）；F-38 全局 401；S-08 策略详情历史账号追溯（如需要另立需求）。
-- **其他遗留**：`git push origin dev` 未推送；**C2 已提交 `e0cf3d1`**；**W12-D 门禁与遗留修复已提交 `021a050`（后端）/`83f3832`（前端，含 F-03）**；**F-80 分源已提交 `4dfdb60`（reviewer/UI PASS，F-18/B-013 PASS）**；账号删除确认/账号列表行化/admin 跨 owner 切换、C2 UI P2 D1/D2/D3 列为 UI 债（wave §9/§10、backlog §3）。
+  9. **W-MA-F 真实链路（B-017）**：W-MA-A/B/C/D 已提交、E 前端+Vitest 完成；**SimNow 双账号 retained/切换/保护/断线待验（OPEN，触发=窗口 16:00–09:00）**；真实券商双账号段 DEFERRED（触发=接入两个真实券商账号）。
+- **DEFERRED（非当前阻塞，写触发）**：**B-005 综合 soak（2026-11-14 重定义，触发=W-MA-F SimNow+NSight 通过 + 代码冻结；范围见 `backlog.md §1.1`，只跑新范围、不跑旧 soak）**；F-17（触发=B-005）；F-38 全局 401；S-08 策略详情历史账号追溯（如需要另立需求）。
+- **其他遗留**：`git push origin dev` 未推送；**C2 已提交 `e0cf3d1`**；**W12-D 门禁与遗留修复已提交 `021a050`（后端）/`83f3832`（前端，含 F-03）**；**F-80 分源已提交 `4dfdb60`（reviewer/UI PASS，F-18/B-013 PASS）**；**W-MA 已提交 `bcfb99f` + `3b9067c`**；**TQ 全量 86 已提交 `52238d7`**；**P2-01/02 已提交 `b24836e`**；账号删除确认/账号列表行化/admin 跨 owner 切换、C2 UI P2 D1/D2/D3 列为 UI 债（wave §9/§10、backlog §3）。
 
 ## 需求转写补充（通用格式见全局 product agent）
 
@@ -119,12 +123,15 @@
 | W12-B/C1 交易包 + 回测结算 | S-03～S-07、S-09/S-10；保护单/OCO/amend/成交详情/回测结算 | ✅ 2026-11-11（`7210f1d`，R0 1489；真实链路 B-002/B-006/B-012 PASS，331 清场） |
 | W12-C2 + D | S-08 + R-10；全量门禁 + 12 场景复验 | C2 DONE（`e0cf3d1`，2026-11-11 功能/UI/test PASS）；**W12-D 门禁 DONE**（R0 1661、R1b 421、E2E 96，2026-11-12）；F-10 真实 CTP PASS；F-72 夜盘分时 22:08 复跑 PASS；F-03 总览只读/按持仓合约平仓已提交 `83f3832` |
 | F-80 行情分源 + CTP 服务窗口 | `md:last` TQ-only / CTP 账号+合约键；`QuoteSnapshotReader` 选源与 `quote_unavailable` fail-closed；动态订阅；`ctp_session_profile`（migration `b9c0d1e2f3a4` 已执行，318=`SIMNOW_7X24`；同管行情+交易连接） | ✅ 已提交 `4dfdb60`（2026-11-13）；reviewer/UI PASS；F-18 13:30、B-013 16:00 PASS |
+| W-MA 多账号在线执行 | active + retained 并存；`AccountRuntimeRegistry` 四类判定；trade_gateway 保留会话/OPEN 门控/DRAINING；md_gateway 多账号会话与容量；切换保留 CLOSE、取消 OPEN PENDING | ✅ 代码已提交 `bcfb99f`（2026-11-14）+ reviewer 收口 `3b9067c`；R0 1936、前端 389 Vitest；**W-MA-E E2E mock 待补；W-MA-F 真实链路待验（B-017）** |
+| TQ 全量 86 品种 | compose 默认回落全部注册品种 86；86 quote + 86×4 K 线 | ✅ 已提交 `52238d7`（2026-11-14）；9s 就绪/RSS ~1.0GB/探针无错误 |
+| P2-01/P2-02 admin 多账号收口 | admin 默认自有账号、显式 owner 只读；下单/平仓 `account_id` 必填 | ✅ 已提交 `b24836e`（2026-11-14）；R0 1952、前端 414 Vitest |
 
 ## 重大架构决策（产品级，变更前需重新评估）
 
 - 多用户各自实盘账号（`trade_accounts.owner_id`），不做全局单账号
 - 策略/策略版本/回测任务归属系统用户，不归属交易账号；回测不要求账号，BacktestBroker 仅用于回测
-- 策略实例不设用户可选运行模式：启动绑定当前激活交易账号，账号环境决定仿真/实盘；每用户单 active，切换须先停实例（取消 PENDING）再在新账号重启
+- 策略实例不设用户可选运行模式：启动绑定当前激活交易账号，账号环境决定仿真/实盘；每用户单 active；**切换不再要求先停实例（W-MA 2026-11-13 覆盖）：旧实例转 DRAINING、旧账号 retained，新单走新 active，取消旧账号 OPEN/UNKNOWN PENDING、保留 CLOSE**
 - 账号 `environment` 创建后不可变（owner 仅创建时选择）；误标仅 admin 在账号无任何绑定实例时纠正并审计，绑定实例不会因环境编辑产生 SIM→LIVE
 - 用户代码执行一律走每实例沙箱 worker（bwrap），不放回主进程；失败 fail-closed
 - 阶段推进顺序：用户与配额 → 沙箱 → 账户归属与 live 授权，每步真实环境验证后再进下一步

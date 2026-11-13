@@ -15,6 +15,7 @@ import { tradesApi, type TradeDetail } from "../api/trades";
 import { errorText } from "../lib/errors";
 import { changeClass, fmt } from "../lib/order";
 import { orderDirectionLabel, orderOffsetLabel } from "../lib/status_text";
+import { brokerOrderTime, brokerTradeTime, localReceiveTime } from "../lib/time_display";
 
 const props = defineProps<{
   show: boolean;
@@ -44,14 +45,6 @@ function _text(value: string | null | undefined): string {
 function _num(value: string | null | undefined, digits = 2): string {
   if (value === null || value === undefined || value === "") return "未知";
   return fmt(value, digits);
-}
-
-function _time(value: string | null | undefined): string {
-  if (!value) return "未知";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return value;
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
 function _direction(): string {
@@ -148,7 +141,15 @@ watch(
       </div>
       <div class="detail-item">
         <span class="detail-label">成交时间</span>
-        <span class="detail-value num" data-testid="trade-detail-time">{{ _time(detail.ts) }}</span>
+        <span class="detail-value num" data-testid="trade-detail-time">{{ brokerTradeTime(detail.ts) }}</span>
+      </div>
+      <div class="detail-item">
+        <span class="detail-label">柜台时间</span>
+        <span class="detail-value num" data-testid="trade-detail-broker-time">{{ brokerOrderTime(detail.broker_insert_time, detail.broker_trading_day) }}</span>
+      </div>
+      <div class="detail-item">
+        <span class="detail-label">本地接收时间</span>
+        <span class="detail-value num" data-testid="trade-detail-local-time">{{ localReceiveTime(detail.local_received_at ?? detail.created_at, { seconds: true }) }}</span>
       </div>
       <div class="detail-item">
         <span class="detail-label">成交价</span>

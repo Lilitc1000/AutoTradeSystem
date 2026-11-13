@@ -316,6 +316,9 @@ class FillWriter:
                         "filled_quantity": filled_value,
                         "avg_fill_price": avg if avg > 0 else None,
                         "reject_reason": reject_reason,
+                        # P2-05：成交回报的柜台成交日期（TradeDate 原样）可补订单
+                        # 的 broker_trading_day；成交回报没有 InsertTime，不写报单时间。
+                        "broker_trading_day": trade_date,
                     },
                 )
                 inserted = await insert_trade_if_new(
