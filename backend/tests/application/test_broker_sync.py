@@ -1606,3 +1606,51 @@ async def test_resync_snapshot_cancellation_writes_audit(
     assert len(audits) == 1
     assert audits[0].detail["path"] == "resync_snapshot"
     assert audits[0].detail["before_status"] == "SUBMITTED"
+
+
+async def test_snapshot_reject_without_status_msg_keeps_readable_reason(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P2-04/B9：快照拒单 StatusMsg 为空时落可读占位原因，不留 NULL。"""
+    monkeypatch.setattr(broker_sync_module, "database", db)
+    account_id = await _seed_account(db)
+    await _seed_order(
+        db,
+        account_id=account_id,
+        order_id="manual-resync-rejected",
+        order_ref="799708666",
+        front_id=1,
+        session_id=907630615,
+        quantity="1",
+    )
+    await apply_broker_snapshot(
+        {
+            "positions": [],
+            "orders": [
+                _order_snapshot(
+                    OrderRef="799708666",
+                    FrontID="1",
+                    SessionID="907630615",
+                    OrderStatus="2",
+                    OrderSubmitStatus="4",
+                    StatusMsg="",
+                    VolumeTotalOriginal="1",
+                    VolumeTraded="0",
+                )
+            ],
+            "trades": [],
+        },
+        account_id=account_id,
+    )
+    async with db.session() as session:
+        order = (
+            await session.execute(
+                select(models.Order).where(
+                    models.Order.order_id == "manual-resync-rejected"
+                )
+            )
+        ).scalars().one()
+    assert order.status == "REJECTED"
+    assert order.reject_reason is not None
+    assert "柜台未提供原因" in order.reject_reason
+    assert "OrderSubmitStatus=4" in order.reject_reason

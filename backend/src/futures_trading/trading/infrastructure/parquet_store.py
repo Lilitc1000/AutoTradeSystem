@@ -23,6 +23,11 @@ from ...common.types import ZERO, Price, Quantity
 from ..application.dtos import Bar
 
 DATA_ROOT = Path(__file__).resolve().parents[4] / "data"  # repo/data
+# P2-12：行情 Parquet 的 contract 标签只有一种规范大小写——小写
+# （如 RB2701→rb2701、RBL8→rbl8、KQ.m@CFFEX.IF→kq.m@cffex.if）。
+# 所有写入入口与历史数据修复脚本必须复用 normalize_contract_label，
+# 禁止各脚本自行 upper()/lower() 造成混存。
+CONTRACT_CANONICAL_CASE = "lower"
 BAR_COLUMNS = [
     "symbol",
     "interval_minutes",
@@ -40,6 +45,17 @@ BAR_COLUMNS = [
 def _path(symbol: str, interval: str) -> Path:
     safe = symbol.replace("/", "_")
     return DATA_ROOT / "bars" / interval / f"{safe}.parquet"
+
+
+def normalize_contract_label(value: object) -> str:
+    """contract 标签 → 统一规范（小写字符串，P2-12/F-105）。
+
+    None/空值返回空串；只做 strip + lower，不改变 L7/L8 连续码标识，
+    也不把连续码伪造成可交易真实合约。
+    """
+    if value is None:
+        return ""
+    return str(value).strip().lower()
 
 
 def save_bars(df: pd.DataFrame, symbol: str, interval: str) -> Path:

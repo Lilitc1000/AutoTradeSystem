@@ -132,9 +132,11 @@ export const accountsApi = {
   switchPreflight: (id: number) => req<SwitchPreflight>("GET", `/${id}/switch-preflight`),
   activate: (id: number, options: ActivateOptions = {}) =>
     req<ActivateAccountResult>("POST", `/${id}/activate`, options),
-  /** CTP 连接测试会同步登录柜台，允许超过默认 15s，但仍保留 60s 兜底。 */
-  test: (id: number) =>
+  /** CTP 连接测试会同步登录柜台，允许超过默认 15s，但仍保留 60s 兜底；
+   *  调用方可传 AbortSignal 放弃等待（柜台侧可能仍会完成本次测试）。 */
+  test: (id: number, signal?: AbortSignal) =>
     req<{ ok: boolean; msg: string }>("POST", `/${id}/test`, undefined, {
+      signal,
       timeoutMs: LONG_REQUEST_TIMEOUT_MS,
     }),
 };

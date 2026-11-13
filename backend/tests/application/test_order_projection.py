@@ -113,6 +113,22 @@ class TestOrderProjection:
         assert row.status == "REJECTED"
         assert row.reject_reason == "CTP: 持仓不足"
 
+    async def test_placeholder_reject_reason_can_be_upgraded(self, db: Database) -> None:
+        """P2-04/B9：真实错误回报必须能覆盖先前的占位拒单原因。"""
+        await persist_order_record(
+            _record(
+                status="REJECTED",
+                reject_reason="CTP 拒单（柜台未提供原因；OrderSubmitStatus=4）",
+            )
+        )
+        await persist_order_record(
+            _record(status="REJECTED", reject_reason="CTP 报单错误 31: 资金不足")
+        )
+        async with db.session() as session:
+            row = (await session.execute(select(models.Order))).scalars().one()
+        assert row.status == "REJECTED"
+        assert row.reject_reason == "CTP 报单错误 31: 资金不足"
+
     async def test_triple_tuple_is_filled_when_missing(self, db: Database) -> None:
         await persist_order_record(_record(order_ref=None, front_id=None, session_id=None, status="PENDING"))
         await persist_order_record(_record(status="SUBMITTED"))

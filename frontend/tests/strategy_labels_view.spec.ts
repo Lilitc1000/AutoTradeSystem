@@ -81,10 +81,26 @@ const INSTANCE: StrategyInstance = {
 };
 
 let created = false;
+/** 日志请求实现（默认立即返回空日志）；取消用例用于模拟挂起。 */
+let logsImpl: ((init?: RequestInit) => Promise<Response>) | null = null;
+
+/** 模拟“日志请求无响应”：只由 AbortSignal 中断。 */
+function hangingFetch(init?: RequestInit): Promise<Response> {
+  return new Promise((_resolve, reject) => {
+    const signal = init?.signal;
+    if (!signal) return;
+    const abort = () => reject(new DOMException("Aborted", "AbortError"));
+    if (signal.aborted) abort();
+    else signal.addEventListener("abort", abort, { once: true });
+  });
+}
 
 function fetchStub(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const url = String(input);
   const method = init?.method ?? "GET";
+  if (url.includes("/logs")) {
+    return logsImpl ? logsImpl(init) : Promise.resolve(jsonResponse({ logs: [] }));
+  }
   if (url.includes("/api/accounts")) return Promise.resolve(jsonResponse({ accounts: [] }));
   if (url.includes("/api/strategies/instances")) {
     return Promise.resolve(jsonResponse({ instances: [INSTANCE] }));
@@ -133,6 +149,7 @@ function bodyText(): string {
 
 beforeEach(() => {
   created = false;
+  logsImpl = null;
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);
   vi.stubGlobal("fetch", vi.fn(fetchStub));
 });
@@ -141,6 +158,39 @@ afterEach(() => {
   for (const wrapper of wrappers) wrapper.unmount();
   wrappers = [];
   vi.unstubAllGlobals();
+});
+
+describe("策略日志取消（U-07）", () => {
+  it("日志加载中可取消：中断请求、关闭取消入口、不显示错误", async () => {
+    const signals: AbortSignal[] = [];
+    logsImpl = (init) => {
+      if (init?.signal) signals.push(init.signal);
+      return hangingFetch(init);
+    };
+
+    mountWithProvider(StrategyDetailView);
+    await flushPromises();
+    await flushPromises();
+
+    const tab = Array.from(document.querySelectorAll<HTMLElement>(".n-tabs-tab")).find((item) =>
+      (item.textContent ?? "").includes("运行实例"),
+    );
+    tab!.click();
+    await flushPromises();
+
+    buttonByText(document.querySelector(".instance-row")!, "日志").click();
+    await flushPromises();
+
+    const cancel = document.querySelector<HTMLButtonElement>('[data-testid="logs-cancel"]');
+    expect(cancel).not.toBeNull();
+    cancel!.click();
+    await flushPromises();
+    await flushPromises();
+
+    expect(signals[0]?.aborted).toBe(true);
+    expect(document.querySelector('[data-testid="logs-cancel"]')).toBeNull();
+    expect(document.querySelector('[data-testid="logs-error"]')).toBeNull();
+  });
 });
 
 describe("策略页用户文案（U-12/U-13/U-14）", () => {

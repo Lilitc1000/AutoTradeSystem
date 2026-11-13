@@ -40,6 +40,7 @@ import {
   type StrategyVersion,
 } from "../api/strategies";
 import RiskLimitForm from "../components/RiskLimitForm.vue";
+import { ApiAbortError } from "../api/client";
 import { boundAccountDisplay } from "../lib/strategyBinding";
 import { humanizePendingText, strategyInstanceStatusLabel } from "../lib/status_text";
 import { errorText } from "../lib/errors";
@@ -641,22 +642,42 @@ const logsOpen = ref(false);
 const logsInstance = ref<StrategyInstance | null>(null);
 const logs = ref<StrategyLogItem[]>([]);
 const logsLoading = ref(false);
+/** 日志请求可取消（U-07）：关闭弹窗/重试/组件卸载时放弃在途请求。 */
+let _logsController: AbortController | null = null;
 
 function onInstanceModalClosed() {
   instanceError.value = null;
 }
 
+function _cancelLogs() {
+  _logsController?.abort();
+  _logsController = null;
+}
+
 async function loadLogs(inst: StrategyInstance) {
+  _cancelLogs();
+  const controller = new AbortController();
+  _logsController = controller;
   logsLoading.value = true;
   logsError.value = null;
   try {
-    logs.value = (await strategiesApi.logs(inst.instance_id)).logs;
+    logs.value = (await strategiesApi.logs(inst.instance_id, 200, controller.signal)).logs;
   } catch (e) {
+    if (e instanceof ApiAbortError) return;
     logs.value = [];
     logsError.value = errorText(e);
   } finally {
-    logsLoading.value = false;
+    if (_logsController === controller) {
+      _logsController = null;
+      logsLoading.value = false;
+    }
   }
+}
+
+/** U-07：取消在途日志加载；只读请求，不影响策略实例运行。 */
+function cancelLogs() {
+  _cancelLogs();
+  logsLoading.value = false;
 }
 
 async function openLogs(inst: StrategyInstance) {
@@ -672,6 +693,8 @@ function retryLogs() {
 }
 
 function onLogsModalClosed() {
+  // 关闭弹窗即放弃在途日志请求，避免离开后继续等待长请求。
+  cancelLogs();
   logsError.value = null;
 }
 
@@ -751,6 +774,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   window.removeEventListener("trade-account-changed", onAccountChanged);
+  _cancelLogs();
 });
 
 watch(strategyId, () => {
@@ -1161,6 +1185,17 @@ watch(strategyId, () => {
       :style="{ width: '820px' }"
       @after-leave="onLogsModalClosed"
     >
+      <template #header-extra>
+        <n-button
+          v-if="logsLoading"
+          size="tiny"
+          tertiary
+          data-testid="logs-cancel"
+          @click="cancelLogs"
+        >
+          取消加载
+        </n-button>
+      </template>
       <n-spin :show="logsLoading">
         <n-alert v-if="logsError" type="error" :bordered="false" class="form-alert" data-testid="logs-error">
           <div class="alert-row">

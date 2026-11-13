@@ -209,3 +209,12 @@ describe("HomeView 资金来源标识（F-97）", () => {
     expect(wrapper.get('[data-testid="summary-margin-source"]').text()).toBe("（未知）");
   });
 });
+
+describe("HomeView 静默更新新鲜度（U-01）", () => {
+  it("刷新成功后显示本地「更新于 HH:mm:ss」，不依赖刷新动画表达新鲜度", async () => {
+    const wrapper = await mountView();
+
+    const updated = wrapper.get('[data-testid="summary-updated-at"]');
+    expect(updated.text()).toMatch(/更新于 \d{2}:\d{2}:\d{2}/);
+  });
+});

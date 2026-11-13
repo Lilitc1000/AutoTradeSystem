@@ -40,6 +40,7 @@ import {
   type SwitchPreflight,
   type TradeAccountView,
 } from "../api/accounts";
+import { ApiAbortError } from "../api/client";
 import {
   type AccountEnvironment,
   brokerHintWarning,
@@ -117,6 +118,8 @@ const accounts = ref<TradeAccountView[]>([]);
 const loading = ref(false);
 const error = ref<string | null>(null);
 const testing = ref<number | null>(null); // 正在测试的账号 id
+/** 连接测试在途请求：用户可主动取消等待（U-07），不改变柜台侧语义。 */
+let _testController: AbortController | null = null;
 const showForm = ref(false);
 const editingId = ref<number | null>(null);
 /** 编辑前的声明环境：决定是否允许改回“未设置”（后端 patch 的 null 表示不修改）。 */
@@ -513,20 +516,36 @@ async function remove(row: TradeAccountView) {
 }
 
 async function test(row: TradeAccountView) {
+  if (testing.value !== null) return;
   error.value = null;
   testing.value = row.id;
+  const controller = new AbortController();
+  _testController = controller;
   try {
-    const result = await accountsApi.test(row.id);
+    const result = await accountsApi.test(row.id, controller.signal);
     await refresh();
     await store.load();
     // 测试结果是瞬时动作反馈（toast）；卡片只留“上次测试 + 时间”供回看。
     if (result.ok) message.success(result.msg);
     else message.error(result.msg);
   } catch (e) {
+    if (e instanceof ApiAbortError) {
+      // 取消只放弃前端等待：柜台可能仍在后台完成登录测试，结果以卡片“上次测试”为准。
+      message.info("已取消等待连接测试；柜台可能仍在后台完成本次测试");
+      return;
+    }
     error.value = friendlyError(e);
   } finally {
-    testing.value = null;
+    if (_testController === controller) {
+      _testController = null;
+      testing.value = null;
+    }
   }
+}
+
+/** U-07：取消在途连接测试（仅停止等待，不撤销柜台侧已发起的测试）。 */
+function cancelTest() {
+  _testController?.abort();
 }
 
 onMounted(refresh);
@@ -633,9 +652,19 @@ onMounted(refresh);
                 size="small"
                 data-testid="account-test"
                 :loading="testing === row.id"
+                :disabled="testing !== null && testing !== row.id"
                 @click="test(row)"
               >
                 连接测试
+              </n-button>
+              <n-button
+                v-if="testing === row.id"
+                size="small"
+                tertiary
+                data-testid="account-test-cancel"
+                @click="cancelTest"
+              >
+                取消测试
               </n-button>
               <n-button
                 v-if="usageOf(row) === 'inactive'"

@@ -33,6 +33,9 @@ export const useAccountStore = defineStore("account", () => {
   const openOrdersError = ref<string | null>(null);
   const trades = ref<Trade[]>([]);
   const loading = ref(false);
+  /** 最近一次成功刷新的本地时刻（ISO 字符串）；用于总览“更新于 HH:mm:ss”，
+   *  例行轮询静默更新时只变化这里，不置 loading（U-01/V14）。 */
+  const lastUpdatedAt = ref<string | null>(null);
   const error = ref<string | null>(null);
   /** SSE 连接错误（可重试）；400/404 时 retryable=false，需用户手动重试。 */
   const streamError = ref<StreamError | null>(null);
@@ -61,6 +64,7 @@ export const useAccountStore = defineStore("account", () => {
     openOrders.value = [];
     openOrdersError.value = null;
     trades.value = [];
+    lastUpdatedAt.value = null;
   }
 
   /** 切换账号/退出登录：立即清空 + 作废在途请求（epoch 防护）。 */
@@ -166,6 +170,7 @@ export const useAccountStore = defineStore("account", () => {
         // 保留上次成功数据（同账号），卡片同时标注失败并提供刷新。
         openOrdersError.value = openRes.error;
       }
+      lastUpdatedAt.value = new Date().toISOString();
       status.value = "ready";
     } catch (e) {
       if (seq !== _reqSeq) return;
@@ -265,6 +270,7 @@ export const useAccountStore = defineStore("account", () => {
     openOrdersError,
     trades,
     loading,
+    lastUpdatedAt,
     error,
     streamError,
     status,

@@ -9,6 +9,7 @@ tick_to_payload 输出 JSON 安全 dict（Redis 总线 / 快照键通用）。
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
@@ -135,6 +136,41 @@ def ctp_to_order_status(
         "5": OrderStatus.SUBMITTED,
         "a": OrderStatus.PENDING,
     }.get(ctp_status, OrderStatus.PENDING)
+
+
+# P2-04/B9：柜台 OnRtnOrder 拒单时 StatusMsg 可能为空。拒单必须留下可读、
+# 可区分的占位原因（后续 OnRspOrderInsert/OnErrRtnOrderInsert 带真实
+# ErrorID/ErrorMsg 到达时替换），否则 orders.reject_reason 为 NULL，
+# 审计与 API 展示无法解释拒单。仅用于拒单，不污染正常撤单终态。
+REJECT_REASON_FALLBACK_PREFIX = "CTP 拒单（柜台未提供原因"
+
+
+def reject_reason_from_ctp(payload: Mapping[str, Any]) -> str:
+    """报单/快照字段 → 可读拒单原因（优先 StatusMsg，空则带状态码占位）。"""
+    message = str(payload.get("StatusMsg") or "").strip()
+    if message:
+        return message
+    details = [
+        f"{name}={value}"
+        for name in ("OrderStatus", "OrderSubmitStatus")
+        if (value := str(payload.get(name) or "").strip())
+    ]
+    suffix = f"；{'，'.join(details)}" if details else ""
+    return f"{REJECT_REASON_FALLBACK_PREFIX}{suffix}）"
+
+
+def is_placeholder_reject_reason(reason: Any) -> bool:
+    """是否为空/占位拒单原因（可被真实错误回报替换）。"""
+    text = str(reason or "").strip()
+    return not text or text.startswith(REJECT_REASON_FALLBACK_PREFIX)
+
+
+def ctp_error_reason(label: str, error_id: Any, error_msg: Any) -> str:
+    """CTP 错误回调 → 非空原因（ErrorID/ErrorMsg 任一缺失也可读）。"""
+    message = str(error_msg or "").strip()
+    code = str(error_id).strip() if error_id not in (None, "") else ""
+    head = f"{label} {code}" if code else label
+    return f"{head}: {message}" if message else f"{head}（柜台未提供错误信息）"
 
 
 # ---------------------------------------------------------------- 报单映射

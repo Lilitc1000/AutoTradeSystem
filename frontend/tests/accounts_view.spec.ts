@@ -50,6 +50,17 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
+/** 模拟“柜台连接测试无响应”：只由 AbortSignal 中断。 */
+function hangingFetch(init?: RequestInit): Promise<Response> {
+  return new Promise((_resolve, reject) => {
+    const signal = init?.signal;
+    if (!signal) return;
+    const abort = () => reject(new DOMException("Aborted", "AbortError"));
+    if (signal.aborted) abort();
+    else signal.addEventListener("abort", abort, { once: true });
+  });
+}
+
 function mountView() {
   return mount(
     {
@@ -158,5 +169,37 @@ describe("AccountsView：CTP 服务窗口", () => {
     expect(alert.text()).toContain("CTP 服务窗口只能选择");
     expect(alert.text()).not.toContain("Input should be");
     expect(alert.text()).not.toContain("API /");
+  });
+});
+
+describe("AccountsView 连接测试取消（U-07）", () => {
+  it("测试中可取消等待：中断请求、无错误提示、按钮恢复", async () => {
+    const signals: AbortSignal[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (String(url).endsWith("/test")) {
+          if (init?.signal) signals.push(init.signal);
+          return hangingFetch(init);
+        }
+        return Promise.resolve(jsonResponse({ accounts: [account] }));
+      }),
+    );
+
+    const wrapper = mountView();
+    await flushPromises();
+
+    await wrapper.get('[data-testid="account-test"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-testid="account-test-cancel"]').exists()).toBe(true);
+
+    await wrapper.get('[data-testid="account-test-cancel"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+
+    expect(signals[0]?.aborted).toBe(true);
+    expect(wrapper.find('[data-testid="account-test-cancel"]').exists()).toBe(false);
+    // 取消不是失败：不渲染持久错误，只给瞬时提示。
+    expect(wrapper.find('[data-testid="accounts-error"]').exists()).toBe(false);
   });
 });

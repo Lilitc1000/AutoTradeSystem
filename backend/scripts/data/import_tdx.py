@@ -55,6 +55,7 @@ from futures_trading.trading.infrastructure.parquet_store import (  # noqa: E402
     BAR_COLUMNS,
     _path,
     load_bars_df,
+    normalize_contract_label,
 )
 
 # 通达信协议市场代码 → (交易所前缀, 品种代码大小写)
@@ -85,12 +86,13 @@ INTERVAL_MINUTES = {"1m": 1, "day": 1440}
 
 
 def normalize_contract_tag(value: str) -> str:
-    """TDX 文件名/序列名 → 规范化 contract 标签。
+    """TDX 文件名/序列名 → 规范化 contract 标签（P2-12）。
 
-    统一小写（如 RB2701→rb2701）；L7/L8 连续码保留 L 标识（RBL8→rbl8），
-    不做任何“伪造成真实合约”的转换，是否可交易仍由 is_contract_of 判定。
+    统一走 ``parquet_store.normalize_contract_label``（小写，如 RB2701→rb2701）；
+    L7/L8 连续码保留 L 标识（RBL8→rbl8），不做任何“伪造成真实合约”的转换，
+    是否可交易仍由 is_contract_of 判定。
     """
-    return str(value).strip().lower()
+    return normalize_contract_label(value)
 
 
 def parse_stem(stem: str) -> tuple[str, str, str] | None:

@@ -493,6 +493,15 @@ class DailyPnl(Base):
 
     __table_args__ = (
         UniqueConstraint("account_id", "instance_id", "date", name="uq_daily_pnl_account_instance_date"),
+        # P2-10：PostgreSQL 普通唯一键不约束 NULL——历史 account_id IS NULL
+        # 的行需部分唯一索引，防止并发重复写入同一 instance/date。
+        Index(
+            "uq_daily_pnl_instance_date_null_account",
+            "instance_id",
+            "date",
+            unique=True,
+            postgresql_where=text("account_id IS NULL"),
+        ),
     )
 
 
@@ -516,6 +525,14 @@ class Settlement(Base):
 
     __table_args__ = (
         UniqueConstraint("account_id", "date", "source", name="uq_settlements_account_date_source"),
+        # P2-10：同上，NULL account_id 的历史结算行需部分唯一索引兜底。
+        Index(
+            "uq_settlements_date_source_null_account",
+            "date",
+            "source",
+            unique=True,
+            postgresql_where=text("account_id IS NULL"),
+        ),
     )
 
 

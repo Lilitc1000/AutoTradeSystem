@@ -260,10 +260,12 @@ export const strategiesApi = {
     req<StrategyInstance>("POST", `/instances/${encodeURIComponent(instanceId)}/start`),
   stop: (instanceId: string) =>
     req<StrategyInstance>("POST", `/instances/${encodeURIComponent(instanceId)}/stop`),
-  logs: (instanceId: string, limit = 200) =>
+  logs: (instanceId: string, limit = 200, signal?: AbortSignal) =>
     req<{ logs: StrategyLogItem[] }>(
       "GET",
       `/instances/${encodeURIComponent(instanceId)}/logs?limit=${limit}`,
+      undefined,
+      { signal },
     ),
   /** C12：切换默认版本（运行中实例返回 409 INSTANCE_RUNNING）。 */
   switchVersion: (strategyId: string, version: number) =>

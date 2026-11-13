@@ -26,7 +26,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import case, func, select, update
 
-from ..infrastructure.ctp.mapping import ctp_to_order_status
+from ..infrastructure.ctp.mapping import ctp_to_order_status, reject_reason_from_ctp
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import AuditLog, Order, ProtectiveOrder, Trade
 from .order_projection import insert_trade_if_new, refresh_order_fill, upsert_order
@@ -329,7 +329,7 @@ def _order_record(
         "filled_quantity": filled,
         "avg_fill_price": None,
         "reject_reason": (
-            str(raw.get("StatusMsg") or "") if status == "REJECTED" else None
+            reject_reason_from_ctp(raw) if status == "REJECTED" else None
         ),
         "order_ref": ref or None,
         "front_id": _int(raw.get("FrontID")) or None,

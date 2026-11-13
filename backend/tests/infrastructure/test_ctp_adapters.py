@@ -738,6 +738,169 @@ class TestCtpTradeGateway:
         assert records[-1]["reject_reason"] == "持仓不足"
         await gw.stop()
 
+    async def test_rtn_order_reject_without_status_msg_gets_fallback_reason(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """P2-04/B9：OnRtnOrder 拒单 StatusMsg 为空时不得落空原因。"""
+        _install_fake_mp(monkeypatch)
+        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        records: list[dict[str, Any]] = []
+        gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus(), record_sink=records.append)
+        await gw.start()
+        try:
+            order = gw.submit(_command())
+            ref = gw._order_refs[order.order_id]  # noqa: SLF001
+            gw._on_order(  # noqa: SLF001
+                {
+                    "OrderRef": ref,
+                    "FrontID": 1,
+                    "SessionID": 2,
+                    "OrderStatus": "2",
+                    "OrderSubmitStatus": "4",
+                    "StatusMsg": "",
+                }
+            )
+            assert order.status is OrderStatus.REJECTED
+            reason = str(records[-1]["reject_reason"])
+            assert "柜台未提供原因" in reason
+            assert "OrderStatus=2" in reason
+            assert "OrderSubmitStatus=4" in reason
+        finally:
+            await gw.stop()
+
+    async def test_order_error_upgrades_empty_reject_reason(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """P2-04/B9：先到空 StatusMsg 拒单，真实错误回报必须补齐原因。"""
+        _install_fake_mp(monkeypatch)
+        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        records: list[dict[str, Any]] = []
+        gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus(), record_sink=records.append)
+        await gw.start()
+        try:
+            order = gw.submit(_command())
+            ref = gw._order_refs[order.order_id]  # noqa: SLF001
+            gw._on_order(  # noqa: SLF001
+                {
+                    "OrderRef": ref,
+                    "FrontID": 1,
+                    "SessionID": 2,
+                    "OrderStatus": "2",
+                    "OrderSubmitStatus": "4",
+                    "StatusMsg": "",
+                }
+            )
+            assert "柜台未提供原因" in str(records[-1]["reject_reason"])
+            await gw._handle_report(  # noqa: SLF001
+                {
+                    "type": A.ORDER_ERROR,
+                    "source": "OnRspOrderInsert",
+                    "error_id": 31,
+                    "error_msg": "资金不足",
+                    "data": {"OrderRef": ref, "FrontID": 1, "SessionID": 2},
+                }
+            )
+            assert order.status is OrderStatus.REJECTED
+            assert "资金不足" in str(order.reject_reason)
+            assert order.reject_reason == records[-1]["reject_reason"]
+            assert "柜台未提供原因" not in str(records[-1]["reject_reason"])
+        finally:
+            await gw.stop()
+
+    async def test_order_error_without_error_msg_still_non_empty(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """P2-04/B9：ErrorID 有值但 ErrorMsg 为空时也要可读。"""
+        _install_fake_mp(monkeypatch)
+        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        records: list[dict[str, Any]] = []
+        gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus(), record_sink=records.append)
+        await gw.start()
+        try:
+            order = gw.submit(_command())
+            ref = gw._order_refs[order.order_id]  # noqa: SLF001
+            await gw._handle_report(  # noqa: SLF001
+                {
+                    "type": A.ORDER_ERROR,
+                    "source": "OnErrRtnOrderInsert",
+                    "error_id": 42,
+                    "error_msg": "",
+                    "data": {"OrderRef": ref, "FrontID": 1, "SessionID": 2},
+                }
+            )
+            reason = str(records[-1]["reject_reason"])
+            assert order.status is OrderStatus.REJECTED
+            assert "42" in reason
+            assert "未提供错误信息" in reason
+            assert reason.rstrip().endswith("）")
+        finally:
+            await gw.stop()
+
+    async def test_snapshot_reject_uses_status_msg_reason(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """P2-04/B9：柜台快照拒单同样用 StatusMsg，而不是固定文案。"""
+        _install_fake_mp(monkeypatch)
+        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
+        await gw.start()
+        try:
+            order = gw.submit(_command())
+            gw._apply_status(  # noqa: SLF001
+                order,
+                OrderStatus.REJECTED,
+                {"OrderStatus": "2", "OrderSubmitStatus": "4", "StatusMsg": "持仓不足"},
+            )
+            assert order.status is OrderStatus.REJECTED
+            assert order.reject_reason == "持仓不足"
+        finally:
+            await gw.stop()
+
+    async def test_late_reject_status_does_not_pollute_filled_order(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """P2-04/B9：已 FILLED 的订单收到迟到拒单状态不得写入 reject_reason。"""
+        _install_fake_mp(monkeypatch)
+        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
+        await gw.start()
+        try:
+            order = gw.submit(_command())
+            ref = gw._order_refs[order.order_id]  # noqa: SLF001
+            await gw._on_trade(  # noqa: SLF001
+                {
+                    "OrderRef": ref,
+                    "InstrumentID": "rb2601",
+                    "Volume": "2",
+                    "Price": "3456.5",
+                    "TradeID": "T1",
+                    "TradeDate": "20261104",
+                    "TradeTime": "10:00:00",
+                    "Direction": "0",
+                    "OffsetFlag": "0",
+                }
+            )
+            assert order.status is OrderStatus.FILLED
+            gw._on_order(  # noqa: SLF001
+                {
+                    "OrderRef": ref,
+                    "FrontID": 1,
+                    "SessionID": 2,
+                    "OrderStatus": "2",
+                    "OrderSubmitStatus": "4",
+                    "StatusMsg": "",
+                }
+            )
+            assert order.status is OrderStatus.FILLED
+            assert order.reject_reason is None
+        finally:
+            await gw.stop()
+
     async def test_cancel_returns_cancelled_for_status_4(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

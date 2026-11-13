@@ -77,6 +77,11 @@ _RESTART_BACKOFF_MAX = 60.0
 _BENIGN_CANCEL_ERROR_IDS = frozenset({26})
 _BENIGN_CANCEL_KEYWORDS = ("已全成交", "已撤销", "不能再撤", "不可撤", "已终结")
 
+# P2-04/B9：柜台 OnRtnOrder 拒单时 StatusMsg 可能为空。拒单必须留下可读、
+# 可区分的占位原因（后续 OnRspOrderInsert/OnErrRtnOrderInsert 带真实
+# ErrorID/ErrorMsg 到达时替换），否则 orders.reject_reason 为 NULL，
+# 审计与 API 展示无法解释拒单。纯映射函数在 mapping.py，供 broker_sync 复用。
+
 
 def _is_benign_cancel_error(error_id: Any, error_msg: Any) -> bool:
     """CTP 撤单错误是否为“已终结/不可撤”的正常结果。"""
@@ -1510,7 +1515,7 @@ class CtpTradeGateway(OrderPort):
                     pending_cancel=order.order_id in owner._pending_cancel,
                 )
                 # 状态迁移必须走聚合根的合法路径（非法迁移说明本地状态已过期，跳过）
-                owner._apply_status(order, status)
+                owner._apply_status(order, status, payload)
 
             def OnRspQryTradingAccount(
                 self, pTradingAccount: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool
@@ -1640,15 +1645,23 @@ class CtpTradeGateway(OrderPort):
         except Exception:  # noqa: BLE001 - 投影失败不能中断交易回报处理
             logger.exception("订单投影回报失败: %s", order.order_id)
 
-    def _apply_status(self, order: Order, status: OrderStatus) -> None:
-        """按状态机合法路径推进；非法迁移（本地已过期）忽略。"""
+    def _apply_status(
+        self,
+        order: Order,
+        status: OrderStatus,
+        payload: dict[str, Any] | None = None,
+    ) -> None:
+        """按状态机合法路径推进；非法迁移（本地已过期）忽略。
+
+        P2-04/B9：快照拒单同样优先用 StatusMsg，缺失时落状态码占位原因。
+        """
         try:
             if status is OrderStatus.SUBMITTED and order.status is OrderStatus.PENDING:
                 order.submit()
             elif status is OrderStatus.CANCELLED and not order.is_final:
                 order.cancel()
             elif status is OrderStatus.REJECTED and not order.is_final:
-                order.reject("CTP 回报拒绝")
+                order.reject(mapping.reject_reason_from_ctp(payload or {}))
         except Exception:  # noqa: BLE001 - 非法迁移不致命（状态机已记录原因）
             return
         finally:
@@ -1775,7 +1788,7 @@ class CtpTradeGateway(OrderPort):
             int(payload.get("FrontID") or 0) or None,
             int(payload.get("SessionID") or 0) or None,
         )
-        reason = f"CTP 报单错误 {error_id}: {error_msg}".strip()
+        reason = mapping.ctp_error_reason("CTP 报单错误", error_id, error_msg)
         if order is None:
             logger.warning(
                 "收到无法匹配的报单错误回报（source=%s）：%s data=%s", source, reason, payload
@@ -1786,9 +1799,23 @@ class CtpTradeGateway(OrderPort):
                 order.reject(reason)
             except Exception:  # noqa: BLE001 - 状态机已过期仍需落原因
                 order.reject_reason = reason
+            self._emit_order_record(order, reject_reason=reason)
+        elif order.status is OrderStatus.REJECTED and mapping.is_placeholder_reject_reason(
+            order.reject_reason
+        ):
+            # P2-04/B9：OnRtnOrder 先到且 StatusMsg 为空时只落了占位原因；
+            # 随后到达的真实 ErrorID/ErrorMsg 必须替换占位，不能因终态丢弃。
+            order.reject_reason = reason
+            self._emit_order_record(order, reject_reason=reason)
+            logger.warning(
+                "订单 %s 已拒单，补齐真实拒单原因（source=%s）：%s",
+                order.order_id,
+                source,
+                reason,
+            )
         else:
             logger.warning("订单 %s 已终态仍收到报单错误（source=%s）：%s", order.order_id, source, reason)
-        self._emit_order_record(order)
+            self._emit_order_record(order)
         logger.warning("订单 %s 报单被拒（source=%s）：%s", order.order_id, source, reason)
 
     def _on_action_error(
@@ -1812,7 +1839,7 @@ class CtpTradeGateway(OrderPort):
             int(payload.get("FrontID") or 0) or None,
             int(payload.get("SessionID") or 0) or None,
         )
-        reason = f"CTP 撤单错误 {error_id}: {error_msg}".strip()
+        reason = mapping.ctp_error_reason("CTP 撤单错误", error_id, error_msg)
         if order is None:
             logger.warning(
                 "收到无法匹配的撤单错误回报（source=%s）：%s data=%s", source, reason, payload
@@ -1860,8 +1887,16 @@ class CtpTradeGateway(OrderPort):
             order.submit()
         elif status is OrderStatus.CANCELLED and not order.is_final:
             order.cancel()
-        elif status is OrderStatus.REJECTED and not order.is_final:
-            order.reject(str(payload.get("StatusMsg", "")))
+        elif status is OrderStatus.REJECTED:
+            # P2-04/B9：StatusMsg 为空也要落可读占位原因；若先前的空/占位
+            # 原因收到带 StatusMsg 的回报，则升级为真实原因。
+            reason = mapping.reject_reason_from_ctp(payload)
+            if not order.is_final:
+                order.reject(reason)
+            elif order.status is OrderStatus.REJECTED and mapping.is_placeholder_reject_reason(
+                order.reject_reason
+            ):
+                order.reject_reason = reason
         if order.is_final:
             self._pending_cancel.discard(order.order_id)
         self._emit_order_record(order, payload)

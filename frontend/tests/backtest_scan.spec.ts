@@ -25,6 +25,17 @@ function jsonResponse(body: unknown): Response {
   });
 }
 
+/** 模拟“扫描仍在计算”：只由 AbortSignal 中断。 */
+function hangingFetch(init?: RequestInit): Promise<Response> {
+  return new Promise((_resolve, reject) => {
+    const signal = init?.signal;
+    if (!signal) return;
+    const abort = () => reject(new DOMException("Aborted", "AbortError"));
+    if (signal.aborted) abort();
+    else signal.addEventListener("abort", abort, { once: true });
+  });
+}
+
 const RUN: BacktestRunSummary = {
   run_id: "run-1",
   owner_id: 1,
@@ -51,7 +62,12 @@ const REPORT: BacktestReport = {
 
 let wrappers: ReturnType<typeof mount>[] = [];
 
-async function mountView(role: "admin" | "user") {
+interface MountOptions {
+  /** 参数扫描请求实现（默认立即返回空结果）；测试用于模拟长请求挂起。 */
+  scan?: (init?: RequestInit) => Promise<Response>;
+}
+
+async function mountView(role: "admin" | "user", options: MountOptions = {}) {
   const pinia = createPinia();
   setActivePinia(pinia);
   const auth = useAuthStore();
@@ -60,17 +76,22 @@ async function mountView(role: "admin" | "user") {
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (input: RequestInfo | URL) => {
+    vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url.includes("/api/users")) return jsonResponse({ users: [] });
-      if (url.includes("/reports/")) {
-        return jsonResponse({ run_id: "run-1", status: "SUCCEEDED", error: null, report: REPORT, trades: [] });
+      if (url.includes("/api/users")) return Promise.resolve(jsonResponse({ users: [] }));
+      if (url.includes("/api/backtest/scan")) {
+        return options.scan
+          ? options.scan(init)
+          : Promise.resolve(jsonResponse({ grid: {}, results: [] }));
       }
-      if (url.includes("/trades")) return jsonResponse({ run_id: "run-1", total: 0, trades: [] });
-      if (url.includes("/equity")) return jsonResponse({ run_id: "run-1", points: [] });
-      if (url.includes("/api/backtest/runs/")) return jsonResponse(RUN);
-      if (url.includes("/api/backtest/runs")) return jsonResponse({ runs: [RUN] });
-      return jsonResponse({});
+      if (url.includes("/reports/")) {
+        return Promise.resolve(jsonResponse({ run_id: "run-1", status: "SUCCEEDED", error: null, report: REPORT, trades: [] }));
+      }
+      if (url.includes("/trades")) return Promise.resolve(jsonResponse({ run_id: "run-1", total: 0, trades: [] }));
+      if (url.includes("/equity")) return Promise.resolve(jsonResponse({ run_id: "run-1", points: [] }));
+      if (url.includes("/api/backtest/runs/")) return Promise.resolve(jsonResponse(RUN));
+      if (url.includes("/api/backtest/runs")) return Promise.resolve(jsonResponse({ runs: [RUN] }));
+      return Promise.resolve(jsonResponse({}));
     }),
   );
 
@@ -109,5 +130,35 @@ describe("BacktestView 参数扫描入口（F-28）", () => {
     const wrapper = await mountView("user");
     expect(wrapper.find('[data-testid="backtest-scan"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="backtest-scope"]').exists()).toBe(false);
+  });
+
+  it("扫描中可取消等待：中断长请求并退出 loading（U-07）", async () => {
+    const signals: AbortSignal[] = [];
+    const wrapper = await mountView("admin", {
+      scan: (init) => {
+        if (init?.signal) signals.push(init.signal);
+        return hangingFetch(init);
+      },
+    });
+
+    await wrapper.get('[data-testid="backtest-scan"]').trigger("click");
+    await flushPromises();
+
+    const submit = document.querySelector<HTMLButtonElement>('[data-testid="backtest-scan-submit"]');
+    expect(submit).not.toBeNull();
+    submit!.click();
+    await flushPromises();
+    await flushPromises();
+
+    const cancel = document.querySelector<HTMLButtonElement>('[data-testid="backtest-scan-cancel"]');
+    expect(cancel).not.toBeNull();
+    cancel!.click();
+    await flushPromises();
+    await flushPromises();
+
+    expect(signals[0]?.aborted).toBe(true);
+    expect(document.querySelector('[data-testid="backtest-scan-cancel"]')).toBeNull();
+    // 取消不是失败：不把取消误渲染成扫描失败。
+    expect(document.querySelector(".page-alert")).toBeNull();
   });
 });

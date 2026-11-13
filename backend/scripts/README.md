@@ -41,6 +41,7 @@
 | `repair_legacy_duplicate_orders.py` | P0-4 历史重复订单行修复 | 幂等；只补字段/迁移成交，不删行 |
 | `repair_mislinked_broker_order.py` | B6 柜台快照误关联修复 | 不删账本，可重复执行 |
 | `repair_stale_submitted_orders.py` | B7 把柜台已撤单标记为 CANCELLED | 依据柜台快照，幂等 |
+| `normalize_parquet_contract_case.py` | P2-12 历史 `data/bars` Parquet contract 列统一小写 | 默认 dry-run；`--apply` 前备份 + manifest sha256；`--rollback` 可逆；不碰 `/mnt/d/ds` |
 | `fetch_batched.py` | TQSDK 分批拉取（历史工具） | TQSDK 已退役，新任务优先 `fetch_exhq.py` |
 | `reimport_all.sh` | 全品种 5m 长历史重导 | 一次性运维，执行前确认数据目录 |
 | `soak_m4f2.py` | M4-F-2 SHADOW 长稳 soak | **已失效**：SHADOW 已移除，B-004 已取消；不再运行，由 B-005 综合 soak 覆盖 |

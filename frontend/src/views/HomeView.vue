@@ -25,6 +25,7 @@ import OpenOrdersCard from "../components/OpenOrdersCard.vue";
 import SourceBadge from "../components/SourceBadge.vue";
 import TradeDetailModal from "../components/TradeDetailModal.vue";
 import { errorText, parseError } from "../lib/errors";
+import { snapshotTimeLabel } from "../lib/freshness";
 import type { StreamError } from "../api/stream";
 import { useAccountStore } from "../stores/account";
 import { useTradeAccountsStore } from "../stores/tradeAccounts";
@@ -88,6 +89,14 @@ function handleStreamAction() {
 const hasPositionData = computed(
   () => account.status === "ready" || (account.status === "error" && account.positions.length > 0),
 );
+
+/** 首屏加载才显示遮罩；手动刷新/15s 轮询不遮挡表格（U-01/V14：例行更新静默，
+ *  避免 spinner 遮挡与布局位移；手动刷新由按钮自身 loading 反馈）。 */
+const firstLoad = computed(
+  () => account.lastUpdatedAt === null && (account.status === "idle" || account.status === "loading"),
+);
+/** 数据新鲜度用本地“更新于 HH:mm:ss”表达，不靠刷新动画吸引注意。 */
+const updatedAtLabel = computed(() => snapshotTimeLabel(account.lastUpdatedAt));
 
 /** 无激活账号或数据缺失时统一用 --，不把 0/本地估算冒充真实金额。 */
 function money(value: string | null | undefined): string {
@@ -487,6 +496,9 @@ onUnmounted(() => {
         :failed="dataFailed"
       />
       <span v-if="summary.daily_pnl_available === false" class="source-caption">日切快照不可用</span>
+      <span v-if="account.lastUpdatedAt" class="source-caption num update-time" data-testid="summary-updated-at">
+        更新于 {{ updatedAtLabel }}
+      </span>
     </div>
 
     <!-- 资金六项：无激活账号/缺数据一律 -- -->
@@ -568,9 +580,10 @@ onUnmounted(() => {
             </n-tag>
           </template>
           <template #header-extra>
-            <n-button size="tiny" tertiary :loading="account.loading" @click="retry">刷新</n-button>
+            <!-- U-01：只有手动刷新才点亮按钮 spinner；首屏由表格遮罩表达，轮询完全静默。 -->
+            <n-button size="tiny" tertiary :loading="account.loading && !firstLoad" @click="retry">刷新</n-button>
           </template>
-          <n-spin :show="account.loading">
+          <n-spin :show="firstLoad">
             <n-empty v-if="!hasAccount" description="未激活交易账号" data-testid="positions-empty" />
             <n-empty
               v-else-if="dataFailed && positions.length === 0"
@@ -882,6 +895,11 @@ onUnmounted(() => {
 .source-caption {
   color: var(--text-tertiary);
   font-size: 11px;
+}
+/* U-01：更新时间固定最小宽度，秒数变化不推挤同一行的来源徽标。 */
+.update-time {
+  min-width: 96px;
+  color: var(--text-secondary);
 }
 .account-guide .guide-row {
   display: flex;

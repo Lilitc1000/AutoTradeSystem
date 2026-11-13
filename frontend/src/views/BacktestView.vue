@@ -45,6 +45,7 @@ import {
   type ScanResult,
 } from "../api/backtest";
 import { marketApi, type BarRow, type InstrumentItem } from "../api/market";
+import { ApiAbortError } from "../api/client";
 import { strategiesApi, type StrategyBrief, type StrategyDetail, type StrategyVersion } from "../api/strategies";
 import { usersApi, type UserView } from "../api/users";
 import { backtestStatusLabel } from "../lib/status_text";
@@ -195,6 +196,8 @@ const scanLoading = ref(false);
 const scanError = ref<string | null>(null);
 const scanResults = ref<ScanResult[]>([]);
 const scanGrid = ref<Record<string, string[]>>({});
+/** 参数扫描在途请求：同步长计算可取消等待（U-07），不改变后端任务语义。 */
+let _scanController: AbortController | null = null;
 const scanForm = reactive({
   symbols: "rb",
   interval: "day",
@@ -756,6 +759,7 @@ function parseJson(text: string): Record<string, unknown> {
 async function submitScan() {
   if (scanLoading.value) return;
   scanError.value = null;
+  let controller: AbortController | null = null;
   try {
     const grid = parseJson(scanForm.grid);
     if (!Object.keys(grid).length) throw new Error("扫描参数不能为空");
@@ -769,15 +773,40 @@ async function submitScan() {
       grid,
     };
     scanLoading.value = true;
-    const result = await backtestApi.scan(payload as never);
+    controller = new AbortController();
+    _scanController = controller;
+    const result = await backtestApi.scan(payload as never, controller.signal);
     scanGrid.value = result.grid;
     scanResults.value = result.results;
     message.success(`扫描完成：${result.results.length} 组参数`);
   } catch (e) {
-    scanError.value = errorText(e, "参数扫描失败");
+    if (e instanceof ApiAbortError) {
+      // 取消只停止前端等待：同步扫描可能仍在后端计算，结果不再回填本弹窗。
+      message.info("已取消等待参数扫描；后端可能仍在计算");
+    } else {
+      scanError.value = errorText(e, "参数扫描失败");
+    }
   } finally {
-    scanLoading.value = false;
+    if (_scanController === controller) {
+      _scanController = null;
+      scanLoading.value = false;
+    }
   }
+}
+
+/** U-07：取消在途参数扫描（放弃等待，不改变提交/任务语义）。 */
+function cancelScan() {
+  _scanController?.abort();
+}
+
+/** 关闭弹窗时同步取消在途扫描，避免关闭后仍等长请求。 */
+function closeScan() {
+  cancelScan();
+  scanOpen.value = false;
+}
+
+function onScanShow(value: boolean) {
+  if (!value) cancelScan();
 }
 
 /* ---------------- 新建回测 ---------------- */
@@ -1048,6 +1077,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   if (pollTimer !== null) window.clearInterval(pollTimer);
+  cancelScan();
   window.removeEventListener("resize", resizeEquity);
   equityChart?.dispose();
   equityChart = null;
@@ -1499,7 +1529,7 @@ onBeforeUnmount(() => {
       </n-spin>
     </n-modal>
 
-    <n-modal v-model:show="scanOpen" preset="card" title="参数扫描（内置策略）" style="width: 620px; max-width: 94vw" class="modal-card">
+    <n-modal v-model:show="scanOpen" preset="card" title="参数扫描（内置策略）" style="width: 620px; max-width: 94vw" class="modal-card" @update:show="onScanShow">
       <n-alert v-if="scanError" type="error" :bordered="false" class="page-alert">{{ scanError }}</n-alert>
       <n-form label-placement="top" size="small">
         <n-form-item label="品种（逗号分隔）">
@@ -1542,8 +1572,25 @@ onBeforeUnmount(() => {
       </n-spin>
       <template #footer>
         <n-space justify="end">
-          <n-button size="small" @click="scanOpen = false">关闭</n-button>
-          <n-button size="small" type="primary" :loading="scanLoading" @click="submitScan">开始扫描</n-button>
+          <n-button size="small" data-testid="backtest-scan-close" @click="closeScan">关闭</n-button>
+          <n-button
+            v-if="scanLoading"
+            size="small"
+            type="error"
+            data-testid="backtest-scan-cancel"
+            @click="cancelScan"
+          >
+            取消扫描
+          </n-button>
+          <n-button
+            size="small"
+            type="primary"
+            :loading="scanLoading"
+            data-testid="backtest-scan-submit"
+            @click="submitScan"
+          >
+            开始扫描
+          </n-button>
         </n-space>
       </template>
     </n-modal>

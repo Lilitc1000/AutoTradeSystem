@@ -75,6 +75,47 @@ class TestEnumMapping:
         )
 
 
+class TestRejectReasonMapping:
+    """P2-04/B9：任何拒单路径都必须产出可读、非空原因。"""
+
+    def test_status_msg_preferred(self) -> None:
+        assert (
+            mapping.reject_reason_from_ctp(
+                {"StatusMsg": "持仓不足", "OrderStatus": "2", "OrderSubmitStatus": "4"}
+            )
+            == "持仓不足"
+        )
+
+    def test_empty_status_msg_uses_status_codes(self) -> None:
+        reason = mapping.reject_reason_from_ctp(
+            {"StatusMsg": "", "OrderStatus": "2", "OrderSubmitStatus": "4"}
+        )
+        assert reason.startswith(mapping.REJECT_REASON_FALLBACK_PREFIX)
+        assert "OrderStatus=2" in reason
+        assert "OrderSubmitStatus=4" in reason
+        assert mapping.is_placeholder_reject_reason(reason)
+
+    def test_empty_payload_still_non_empty(self) -> None:
+        reason = mapping.reject_reason_from_ctp({})
+        assert reason == f"{mapping.REJECT_REASON_FALLBACK_PREFIX}）"
+        assert mapping.is_placeholder_reject_reason(reason)
+
+    def test_real_reason_is_not_placeholder(self) -> None:
+        assert not mapping.is_placeholder_reject_reason("资金不足")
+        assert mapping.is_placeholder_reject_reason(None)
+        assert mapping.is_placeholder_reject_reason("")
+
+    def test_error_reason_without_message(self) -> None:
+        reason = mapping.ctp_error_reason("CTP 报单错误", 42, "")
+        assert "42" in reason
+        assert "未提供错误信息" in reason
+        assert not reason.rstrip().endswith(":")
+
+    def test_error_reason_without_code(self) -> None:
+        reason = mapping.ctp_error_reason("CTP 报单错误", None, "资金不足")
+        assert reason == "CTP 报单错误: 资金不足"
+
+
 class TestCommandMapping:
     def test_market_open_long(self) -> None:
         command = OrderCommand(
