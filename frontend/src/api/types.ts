@@ -58,6 +58,16 @@ export interface Trade {
   trade_date?: string | null;
 }
 
+/** F-97：后端逐字段来源码（BROKER 柜台 / DAILY_PNL 本地日切 / DERIVED 推导 / ESTIMATE 估算）。 */
+export type AccountFieldSource = "BROKER" | "DAILY_PNL" | "DERIVED" | "ESTIMATE";
+
+export type AccountSummaryField =
+  | "equity"
+  | "realized"
+  | "unrealized"
+  | "margin_used"
+  | "available";
+
 export interface AccountSummary {
   equity: string;
   realized: string;
@@ -68,7 +78,12 @@ export interface AccountSummary {
   position_count: number;
   initial_capital: string;
   pnl_date: string | null;
+  /** 旧字段：仅表示总权益无柜台快照的本地估算；逐字段口径以 field_sources 为准。 */
   estimated: boolean;
+  /** F-97：五项资金指标逐字段来源；旧响应可能缺失，缺时按 estimated_fields/未知兜底。 */
+  field_sources?: Partial<Record<AccountSummaryField, AccountFieldSource>>;
+  /** F-97：来源为 ESTIMATE 的字段名列表（field_sources 的派生视图）。 */
+  estimated_fields?: AccountSummaryField[];
   source?: "LOCAL" | "BROKER";
   broker_checked_at?: string | null;
   account_id?: number | null;

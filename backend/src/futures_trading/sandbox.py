@@ -2,7 +2,7 @@
 
 安全边界（M4-F-2）：
 - 独立 PID/网络/IPC/UTS 命名空间，无网络；
-- 清空环境变量，仅注入 PYTHONPATH/PATH/HOME/TMPDIR；不传 DB/Redis/CTP 凭证；
+- 清空环境变量，仅注入 PYTHONPATH/PATH/HOME/TMPDIR 与 TZ；不传 DB/Redis/CTP 凭证；
 - 只读挂载源码与 /usr，/tmp 为 tmpfs；用户代码通过 stdin 送入，不落盘；
 - 以容器内 uid 1000 运行、drop capabilities；
 - rlimit + 父进程 watchdog 限制 CPU/内存/进程数/单事件超时；
@@ -29,6 +29,10 @@ logger = logging.getLogger(__name__)
 
 SANDBOX_UID = 1000
 SANDBOX_GID = 1000
+# F-54：bwrap --clearenv 会丢掉容器 TZ，使沙箱内 datetime.now() 回退 UTC，
+# 父进程/DB 却按 Asia/Shanghai 解释，日志与过期判断早 8 小时。沙箱必须显式
+# 继承容器时区约定（AGENTS 硬性约定 #1），不做任何 +8 偏移。
+SANDBOX_TZ = "Asia/Shanghai"
 SANDBOX_SOURCE = Path(__file__).resolve().parent.parent
 SANDBOX_DATA = SANDBOX_SOURCE.parent / "data"
 
@@ -83,6 +87,12 @@ def build_sandbox_command(
     if not source.exists():
         raise SandboxUnavailable(f"沙箱源码目录不存在：{source}")
     py = python or sys.executable
+    # /usr/share/zoneinfo 已随 /usr 只读挂载；再挂 /etc/localtime 作为镜像
+    # 时区配置的兜底，避免 TZ 数据库缺失时回退 UTC。
+    localtime = Path("/etc/localtime")
+    localtime_bind = (
+        ["--ro-bind", str(localtime), "/etc/localtime"] if localtime.exists() else []
+    )
     argv = [
         bwrap,
         "--die-with-parent",
@@ -90,6 +100,7 @@ def build_sandbox_command(
         "--unshare-all",
         "--unshare-net",
         "--clearenv",
+        *localtime_bind,
         "--ro-bind",
         "/usr",
         "/usr",
@@ -125,6 +136,9 @@ def build_sandbox_command(
         "--setenv",
         "PYTHONPATH",
         "/app/src",
+        "--setenv",
+        "TZ",
+        SANDBOX_TZ,
         "--setenv",
         "PYTHONUNBUFFERED",
         "1",
@@ -296,6 +310,7 @@ class SandboxProcess:
 __all__ = [
     "SANDBOX_DATA",
     "SANDBOX_GID",
+    "SANDBOX_TZ",
     "SANDBOX_UID",
     "SandboxError",
     "SandboxLimits",

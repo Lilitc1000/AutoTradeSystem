@@ -31,6 +31,11 @@ import { useTradeAccountsStore } from "../stores/tradeAccounts";
 import { useTradingStore } from "../stores/trading";
 import { ordersApi } from "../api/orders";
 import { buildAmendPayload, changeClass, fmt } from "../lib/order";
+import {
+  fieldSourceLabel,
+  positionPnlSource,
+  summaryFieldSource,
+} from "../lib/field_source";
 import { POSITION_COLUMN_TITLES, positionPnlClass, positionPnlText } from "../lib/position_table";
 import { orderDirectionLabel, orderOffsetLabel, orderStatusLabel } from "../lib/status_text";
 import type { Order, Position, Trade } from "../api/types";
@@ -169,7 +174,15 @@ const positionColumns = [
       h(
         "span",
         { class: `num ${positionPnlClass(row)}`, "data-testid": "position-pnl" },
-        positionPnlText(row),
+        [
+          positionPnlText(row),
+          // F-97：逐行标来源（柜台/估算/未知），前端不使用本地行情推算浮盈。
+          h(
+            "span",
+            { class: "pnl-source", "data-testid": "position-pnl-source" },
+            `（${fieldSourceLabel(positionPnlSource(row))}）`,
+          ),
+        ],
       ),
   },
 ];
@@ -479,7 +492,13 @@ onUnmounted(() => {
     <!-- 资金六项：无激活账号/缺数据一律 -- -->
     <div class="metrics">
       <div class="metric">
-        <div class="metric-label">总权益{{ summary?.estimated ? "（估算）" : "" }}</div>
+        <div class="metric-label">
+          总权益<span
+            v-if="hasAccount && summary"
+            class="metric-source"
+            data-testid="summary-equity-source"
+          >（{{ fieldSourceLabel(summaryFieldSource(summary, "equity", summary.equity)) }}）</span>
+        </div>
         <div class="metric-value num" :class="{ 'text-tertiary': !hasAccount }">{{ money(summary?.equity) }}</div>
       </div>
       <div class="metric">
@@ -487,7 +506,13 @@ onUnmounted(() => {
         <div class="metric-value num" :class="{ 'text-tertiary': !hasAccount }">{{ money(summary?.available) }}</div>
       </div>
       <div class="metric">
-        <div class="metric-label">保证金占用</div>
+        <div class="metric-label">
+          保证金占用<span
+            v-if="hasAccount && summary"
+            class="metric-source"
+            data-testid="summary-margin-source"
+          >（{{ fieldSourceLabel(summaryFieldSource(summary, "margin_used", summary.margin_used)) }}）</span>
+        </div>
         <div class="metric-value num" :class="{ 'text-tertiary': !hasAccount }">{{ money(summary?.margin_used) }}</div>
       </div>
       <div class="metric">
@@ -497,7 +522,13 @@ onUnmounted(() => {
         </div>
       </div>
       <div class="metric">
-        <div class="metric-label">浮动盈亏</div>
+        <div class="metric-label">
+          浮动盈亏<span
+            v-if="hasAccount && summary"
+            class="metric-source"
+            data-testid="summary-unrealized-source"
+          >（{{ fieldSourceLabel(summaryFieldSource(summary, "unrealized", summary.unrealized)) }}）</span>
+        </div>
         <div class="metric-value num" :class="hasAccount ? changeClass(summary?.unrealized ? Number(summary.unrealized) : null) : ''">
           {{ money(summary?.unrealized) }}
         </div>
@@ -739,6 +770,18 @@ onUnmounted(() => {
 .metric-value {
   font-size: 20px;
   font-weight: 600;
+}
+/* F-97：逐字段来源标签，弱化为辅助信息，不抢数值视觉层级。 */
+.metric-source {
+  margin-left: 2px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.pnl-source {
+  margin-left: 4px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-tertiary);
 }
 .home-grid {
   display: grid;

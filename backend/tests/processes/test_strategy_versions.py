@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError as PydanticValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from futures_trading.common.errors import ValidationError
 from futures_trading.common.security import hash_password
@@ -563,6 +563,100 @@ async def test_delete_strategy_reference_protection(services: Database) -> None:
     with pytest.raises(HTTPException) as exc:
         await strategies.remove_strategy(strategy_id, _user_view(user))
     assert exc.value.status_code == 404
+
+
+# ---------------------------------------------------------------- F-53 实例删除
+async def test_delete_instance_running_protection_and_logs_cleanup(
+    services: Database,
+) -> None:
+    """F-53：运行中禁删；越权 404；删除实例同事务清理 strategy_logs。"""
+    owner = await _seed_user(services, "del-instance")
+    other = await _seed_user(services, "del-instance-other")
+    strategy = await _create_strategy(owner)
+    strategy_id = str(strategy["strategy_id"])
+    instance = await strategy_service.create_instance(
+        strategy_id,
+        version=1,
+        subscriptions=["rb@15m"],
+        owner_id=int(owner.id),
+        is_admin=False,
+    )
+    instance_id = str(instance["instance_id"])
+    async with services.session() as session:
+        session.add_all(
+            [
+                models.StrategyLog(
+                    instance_id=instance_id, level="INFO", message="log-1"
+                ),
+                models.StrategyLog(
+                    instance_id=instance_id, level="INFO", message="log-2"
+                ),
+            ]
+        )
+
+    # 越权统一 404，且不泄露实例存在性。
+    with pytest.raises(HTTPException) as exc:
+        await strategies.remove_instance(instance_id, _user_view(other))
+    assert exc.value.status_code == 404
+
+    await _set_instance_status(services, instance_id, "RUNNING")
+    with pytest.raises(HTTPException) as exc:
+        await strategies.remove_instance(instance_id, _user_view(owner))
+    assert exc.value.status_code == 409
+    assert exc.value.detail["code"] == "INSTANCE_RUNNING"
+    async with services.session() as session:
+        assert (
+            await session.execute(
+                select(models.StrategyInstance).where(
+                    models.StrategyInstance.instance_id == instance_id
+                )
+            )
+        ).scalar_one_or_none() is not None
+        assert (
+            await session.execute(
+                select(func.count(models.StrategyLog.id)).where(
+                    models.StrategyLog.instance_id == instance_id
+                )
+            )
+        ).scalar_one() == 2
+
+    await _set_instance_status(services, instance_id, "STOPPED")
+    assert await strategies.remove_instance(instance_id, _user_view(owner)) == {
+        "ok": True
+    }
+    async with services.session() as session:
+        assert (
+            await session.execute(
+                select(models.StrategyInstance).where(
+                    models.StrategyInstance.instance_id == instance_id
+                )
+            )
+        ).scalar_one_or_none() is None
+        assert (
+            await session.execute(
+                select(func.count(models.StrategyLog.id)).where(
+                    models.StrategyLog.instance_id == instance_id
+                )
+            )
+        ).scalar_one() == 0
+        audit = (
+            await session.execute(
+                select(models.AuditLog).where(
+                    models.AuditLog.action == "strategy.instance.delete"
+                )
+            )
+        ).scalar_one()
+        assert audit.detail["instance_id"] == instance_id
+        assert audit.detail["deleted_logs"] == 2
+
+    with pytest.raises(HTTPException) as exc:
+        await strategies.remove_instance(instance_id, _user_view(owner))
+    assert exc.value.status_code == 404
+
+    from futures_trading.processes.api_dashboard import app
+
+    operation = app.openapi()["paths"]["/api/strategies/instances/{instance_id}"]
+    assert "delete" in operation
 
 
 # ---------------------------------------------------------------- C15

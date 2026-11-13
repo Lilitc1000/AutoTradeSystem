@@ -727,7 +727,7 @@ function exportTradesCsv() {
 }
 
 function openScan() {
-  // F-28：只对 admin 开放；普通用户不应看到入口（后端仍会 422 兜底）。
+  // F-28：只对 admin 开放；普通用户不应看到入口（后端 POST /api/backtest/scan 仍以 403 兜底）。
   if (!isAdmin.value || !run.value || !isBuiltinRun.value) return;
   scanForm.symbols = (run.value.universe ?? []).join(",");
   scanForm.interval = intervalFromMinutes(run.value.interval_minutes);
@@ -1167,7 +1167,7 @@ onBeforeUnmount(() => {
               <n-tag v-if="isRunning(run)" size="small" :bordered="false" type="warning">{{ run.progress }}%</n-tag>
               <n-button v-if="report" size="small" @click="exportReport">导出 JSON</n-button>
               <n-button v-if="allTrades.length" size="small" @click="exportTradesCsv">导出 CSV</n-button>
-              <n-button v-if="isBuiltinRun && report && isAdmin" size="small" @click="openScan">参数扫描</n-button>
+              <n-button v-if="isBuiltinRun && report && isAdmin" size="small" data-testid="backtest-scan" @click="openScan">参数扫描</n-button>
               <n-button v-if="isRunning(run)" size="small" type="error" data-testid="backtest-detail-cancel" @click="askCancel(run)">取消</n-button>
             </n-space>
           </div>

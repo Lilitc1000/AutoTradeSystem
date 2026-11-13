@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, cast
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...common.errors import ValidationError
@@ -717,6 +717,60 @@ async def stop_instance(
         return _instance_brief(instance)
 
 
+async def delete_instance(
+    instance_id: str,
+    *,
+    actor_id: int | None = None,
+    actor_name: str = "system",
+    is_admin: bool = True,
+) -> dict[str, Any]:
+    """F-53：删除已停止实例；运行中实例必须先停止。
+
+    ``strategy_logs`` 只有 ``instance_id`` 字符串列、没有外键（见 models），
+    因此不能依赖 DB 级联：在同一事务内按 ``instance_id`` 显式删除日志。
+    历史订单/成交/信号/风险事件是账本与审计，不随实例删除。
+    """
+    async with database.session() as session:
+        instance = await _get_instance_row(session, instance_id, for_update=True)
+        _ensure_access(instance.owner_id, actor_id, is_admin)
+        if instance.status in ACTIVE_STATUSES:
+            raise StrategyContractError(
+                409,
+                "INSTANCE_RUNNING",
+                "实例运行中，请先停止再删除",
+                instance_id=instance_id,
+                status=instance.status,
+            )
+        deleted_logs = int(
+            (
+                await session.execute(
+                    select(func.count(StrategyLog.id)).where(
+                        StrategyLog.instance_id == instance_id
+                    )
+                )
+            ).scalar_one()
+        )
+        await session.execute(
+            delete(StrategyLog).where(StrategyLog.instance_id == instance_id)
+        )
+        session.add(
+            AuditLog(
+                action="strategy.instance.delete",
+                actor=actor_name,
+                detail={
+                    "instance_id": instance_id,
+                    "owner_id": instance.owner_id,
+                    "strategy_pk": instance.strategy_pk,
+                    "param_version": instance.param_version,
+                    "deleted_logs": deleted_logs,
+                },
+            )
+        )
+        await session.delete(instance)
+        await session.flush()
+        return {"ok": True}
+
+
 async def switch_current_version(
     strategy_id: str,
     *,
@@ -797,7 +851,10 @@ async def delete_version(
     is_admin: bool = True,
     actor_name: str = "system",
 ) -> dict[str, Any]:
-    """C13：删除未被引用的版本；不级联实例/回测。"""
+    """C13：删除未被引用的版本；不级联实例/回测。
+
+    ``strategy_logs`` 按实例而非版本关联，删除版本不改动日志。
+    """
     async with database.session() as session:
         strategy = await _get_strategy_row(session, strategy_id, for_update=True)
         _ensure_access(strategy.owner_id, owner_id, is_admin)
@@ -894,7 +951,11 @@ async def delete_strategy(
     is_admin: bool = True,
     actor_name: str = "system",
 ) -> dict[str, Any]:
-    """C14：显式检查实例/回测引用后删除策略与版本（禁止依赖 ORM 级联删实例）。"""
+    """C14：显式检查实例/回测引用后删除策略与版本（禁止依赖 ORM 级联删实例）。
+
+    策略删除要求实例数为 0；``strategy_logs`` 只按 ``instance_id`` 关联，因此
+    新日志已在实例删除时清理，历史孤儿日志无策略归属、保留不动。
+    """
     async with database.session() as session:
         strategy = await _get_strategy_row(session, strategy_id, for_update=True)
         _ensure_access(strategy.owner_id, owner_id, is_admin)

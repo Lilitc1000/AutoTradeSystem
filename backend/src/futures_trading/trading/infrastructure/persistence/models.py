@@ -181,7 +181,11 @@ class StrategyInstance(Base):
 
 
 class StrategyLog(Base):
-    """策略运行日志（用户 on_bar/on_start 的日志、恢复事件）。"""
+    """策略运行日志（用户 on_bar/on_start 的日志、恢复事件）。
+
+    ``instance_id`` 只是字符串列、无 FK；F-53 删除实例时由
+    ``strategy_service.delete_instance`` 同事务显式清理，不能依赖 DB 级联。
+    """
 
     __tablename__ = "strategy_logs"
 

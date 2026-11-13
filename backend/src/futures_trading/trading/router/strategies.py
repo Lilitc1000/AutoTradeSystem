@@ -21,6 +21,7 @@ from ..application.strategy_service import (
     add_version,
     create_instance,
     create_strategy,
+    delete_instance,
     delete_strategy,
     delete_version,
     get_strategy,
@@ -197,6 +198,22 @@ async def logs(instance_id: str, user: CurrentUser, limit: int = 100) -> dict[st
     except ValidationError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"logs": rows}
+
+
+@router.delete("/instances/{instance_id}")
+async def remove_instance(instance_id: str, user: CurrentUser) -> dict[str, Any]:
+    """F-53：删除已停止实例（运行中 409）；同事务清理该实例 strategy_logs。"""
+    try:
+        return await delete_instance(
+            instance_id,
+            actor_id=user.id,
+            actor_name=user.username,
+            is_admin=_admin(user),
+        )
+    except StrategyContractError as exc:
+        raise _contract_error(exc) from exc
+    except ValidationError as exc:
+        raise _not_found() from exc
 
 
 @router.get("/{strategy_id}")
