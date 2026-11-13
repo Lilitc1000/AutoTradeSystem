@@ -34,7 +34,7 @@ from tests.conftest import resolve_test_db_url
 pytestmark = pytest.mark.db
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
-_REVISION = "d2e3f4a5b6c7"
+_REVISION = "a9b0c1d2e3f4"
 _PREVIOUS_REVISION = "f10a2b3c4d5e"
 _BASE_REVISION = "c1d2e3f4a5b6"
 _UNRESOLVED_INDEX = "uq_manual_close_attempts_leg_unresolved"

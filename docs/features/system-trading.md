@@ -155,6 +155,7 @@ PY
 ### 已登记代码限制（backlog，引用不重复判 ❌）
 
 - **P2-04 拒单 `reject_reason` 为空**：柜台 `OnRtnOrder` 拒单时用 `StatusMsg` 填原因，`StatusMsg` 为空则落库为空；`OnRspOrderInsert/OnErrRtnOrderInsert` 路径会写“CTP 报单错误 …”。当前无法保证每条拒单都有可读原因（`adapters.py:1316-1341, 1380-1408`、`order_projection.py:140`）。
+- **对账可观测性与启动预检（`b314ab0`）**：`GET /api/trading/reconciliation` 在旧字段之外返回 `error_class`（NONE/QUERY_UNAVAILABLE/LOCAL_DB/LOCAL_REDIS/SCHEMA_MISMATCH/CONFIG_ERROR/BROKER_DIFF/EXTERNAL_BACKFILL/UNKNOWN）、`last_sync_at`、`last_success_at`、`retry_count`、`next_retry_at`、`external_orders`、`external_trades`、`backfill_stats`；trade_gateway 启动先预检 DB/Redis/关键 schema，失败时写 degraded、退避重试、不建 CTP 会话且不放行开仓。前端账号页有只读对账卡（故障分类/最近成功/重试/补账/差异），没有强制放行入口。fail-closed 不变。reviewer 通过，P2-13 一般项已收口：`next_retry_at` 与周期/预检/resync 实际退避同源；全局 degraded 覆盖账号旧键与聚合；Redis 写失败 pending 补偿；非 dict payload 按 unknown 返回；payload 增加 `block`。
 - **P2-05 `InsertTime` 与本地差约 6.5 分钟**：`InsertTime` 是柜台报单时间，`created_at/local_received_at` 是本地接收时间；7x24 SimNow 虚拟时间会造成偏移。已提交 `fd22c6e`：订单/成交同时显示柜台时间与本地接收时间，原样落库不换算；对账时间窗仍为 600s。
 - **P2-07 重启 CANCELLED 无 audit_log**：重启同步路径 `apply_broker_snapshot → upsert_order` 可以把订单置 CANCELLED 而不写审计；周期对账路径 `apply_cancelled_orders_from_snapshot` 才有 `order.cancelled_from_broker_snapshot`。第 23 条验证该缺口，修复前不判为回归。
 - **P2-08 `Balance` 缺失的权益口径**：柜台资金快照缺 `Balance` 时，`account_summary` 保持本地日切/估算权益，`adapters.balance_snapshot()` 内部回落 `_balance`（可能来自 `Available`），结算快照可能把可用资金当权益；展示值可能与柜台不一致（`trading.py:575-596`、`adapters.py:908-931`）。

@@ -67,6 +67,7 @@
 | P2-10 | `DailyPnl`/`Settlement` NULL 唯一键 | 历史 NULL 行并发重复风险 | DONE：migration `d2e3f4a5b6c7` 已执行，两索引上线 |
 | P2-11 | `accounts.spec.ts:515` admin 环境纠正用例 | 保存后立即 `listAccounts` 偶发取不到新账号，导致 undefined 竞态 | DONE：`expect.poll` 等真实列表落库；环境纠正 E2E 6/6（repeat 3） |
 | P2-12 | TDX/ExHq 历史 `contract` 大小写混存 | 历史行精确比较可能漏匹配（F-105 遗留） | DONE：入口统一 `normalize_contract_label`；历史 184 个 Parquet 仅 contract 规范化，dry-run 0；备份 `data/backups/contract_case/20261113T212507/manifest.json` |
+| P2-13 | 对账可观测性一般项（reviewer `b314ab0`） | ① `next_retry_at` 与实际调度不一致；② 预检 degraded 被账号旧键掩盖；③ Redis 写失败无补偿；④ 非 dict payload 500 | DONE（`bc0c2f4` amend）：周期 60s/预检 10-30s/resync 2-30s 同源；全局 degraded 覆盖单账号+聚合；pending dirty 恢复补写；非 dict 按 unknown |
 
 ## 3. UX 摩擦日志（走查/日常使用中的体验问题；提炼后进 ui.md「UX 设计规范」）
 

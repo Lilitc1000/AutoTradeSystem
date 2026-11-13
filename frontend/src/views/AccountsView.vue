@@ -40,6 +40,7 @@ import {
   NTag,
   useMessage,
 } from "naive-ui";
+import ReconciliationCard from "../components/ReconciliationCard.vue";
 import {
   accountsApi,
   type AccountPayload,
@@ -49,6 +50,10 @@ import {
   type TradeAccountView,
 } from "../api/accounts";
 import { ApiAbortError } from "../api/client";
+import {
+  reconciliationApi,
+  type ReconciliationView,
+} from "../api/reconciliation";
 import {
   type AccountEnvironment,
   brokerHintWarning,
@@ -177,6 +182,56 @@ const emptyText = computed(() =>
   viewingOwn.value ? "暂无账号——添加 SimNow 账号开始" : "该用户暂无交易账号",
 );
 
+/* ---------------- 对账状态（只读；后端当前仅管理员可读） ----------------
+ *
+ *  - 不提供任何“放行/忽略差异”入口；这里只展示后端 fail-closed 结果；
+ *  - owner 作用域与账号列表同口径：本人不带 owner_id，查看他人时显式传；
+ *  - 切换 owner 先清空旧数据，禁止把上一个 owner 的对账结果套到新作用域；
+ *  - 非管理员 403：前端不请求、不渲染（权限真相源在后端）。
+ */
+const reconcile = ref<ReconciliationView | null>(null);
+const reconcileLoading = ref(false);
+const reconcileError = ref<string | null>(null);
+/** 快速切换 owner 时丢弃旧响应，避免“新 owner + 旧对账”。 */
+let _reconcileSeq = 0;
+
+/** 账号 id → 名称（V18：明细里只显示账号名，不显示内部 id）。 */
+const reconcileAccountNames = computed<Record<number, string>>(() => {
+  const names: Record<number, string> = {};
+  for (const row of accounts.value) names[row.id] = row.name;
+  return names;
+});
+
+const reconcileScopeLabel = computed(() =>
+  scope.viewingOther
+    ? `只读查看 ${scope.ownerName ?? "他人账号"} 的账号`
+    : "本人账号",
+);
+
+async function refreshReconciliation(): Promise<void> {
+  if (!isAdmin.value) {
+    _reconcileSeq += 1;
+    reconcile.value = null;
+    reconcileError.value = null;
+    reconcileLoading.value = false;
+    return;
+  }
+  const seq = ++_reconcileSeq;
+  reconcileLoading.value = true;
+  reconcileError.value = null;
+  try {
+    // 不传 account_id：账号页展示当前 owner 的逐账号明细 + 聚合结论。
+    const data = await reconciliationApi.get({ ownerId: scope.ownerId });
+    if (seq !== _reconcileSeq) return;
+    reconcile.value = data;
+  } catch (e) {
+    if (seq !== _reconcileSeq) return;
+    reconcileError.value = errorText(e);
+  } finally {
+    if (seq === _reconcileSeq) reconcileLoading.value = false;
+  }
+}
+
 function onOwnerScopeChange(value: number): void {
   void scope.select(value);
 }
@@ -236,6 +291,23 @@ watch(
     error.value = null;
     void refresh();
   },
+);
+// 对账卡：仅 admin 请求；owner 切换时先清空，避免旧 owner 的对账结果串到新作用域。
+watch(
+  [isAdmin, () => scope.ownerId],
+  ([admin]) => {
+    if (!admin) {
+      _reconcileSeq += 1;
+      reconcile.value = null;
+      reconcileError.value = null;
+      reconcileLoading.value = false;
+      return;
+    }
+    reconcile.value = null;
+    reconcileError.value = null;
+    void refreshReconciliation();
+  },
+  { immediate: true },
 );
 // /me 迟到成功：加载 owner 候选（普通用户 store 内部直接忽略）。
 watch(myId, (id) => {
@@ -670,6 +742,18 @@ onMounted(() => {
         重试
       </n-button>
     </n-alert>
+
+    <!-- 对账状态：只读；后端当前仅管理员可读，非 admin 不请求也不渲染。 -->
+    <ReconciliationCard
+      v-if="isAdmin"
+      :status="reconcile"
+      :loading="reconcileLoading"
+      :error="reconcileError"
+      :account-names="reconcileAccountNames"
+      :scope-label="reconcileScopeLabel"
+      style="margin-bottom: 16px"
+      @refresh="refreshReconciliation"
+    />
 
     <n-card title="交易账号" style="margin-bottom: 16px">
       <template #header-extra>

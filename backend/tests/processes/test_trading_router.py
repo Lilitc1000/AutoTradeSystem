@@ -556,12 +556,185 @@ class TestAccountIsolation:
         # A 失败不影响 B：两个键独立读取
         assert status_b["ok"] is True
 
+        # 旧 payload 没有新字段 → 字段仍返回默认值（向后兼容）
+        for key in (
+            "error_class",
+            "last_sync_at",
+            "last_success_at",
+            "next_retry_at",
+            "external_orders",
+            "external_trades",
+            "backfill_stats",
+        ):
+            assert key in status_a
+            assert status_a[key] is None
+        assert status_a["retry_count"] == 0
+
+        # 新 payload 字段按账号透传（每账号独立）
+        payload_b_new = {
+            **payload_b,
+            "error_class": "EXTERNAL_BACKFILL",
+            "last_sync_at": "2026-11-14T02:00:00+00:00",
+            "last_success_at": "2026-11-14T02:00:00+00:00",
+            "retry_count": 0,
+            "next_retry_at": None,
+            "external_orders": 1,
+            "external_trades": 2,
+            "backfill_stats": {
+                "orders": 1,
+                "external_orders": 1,
+                "trades": 2,
+                "external_trades": 2,
+            },
+        }
+        fake.data[f"{legacy_key}:202"] = json.dumps(payload_b_new, ensure_ascii=False)
+        status_b_new = await trading_module.reconciliation_status(
+            _admin(), account_id=202
+        )
+        assert status_b_new["error_class"] == "EXTERNAL_BACKFILL"
+        assert status_b_new["last_sync_at"] == "2026-11-14T02:00:00+00:00"
+        assert status_b_new["last_success_at"] == "2026-11-14T02:00:00+00:00"
+        assert status_b_new["retry_count"] == 0
+        assert status_b_new["external_orders"] == 1
+        assert status_b_new["external_trades"] == 2
+        assert status_b_new["backfill_stats"]["external_trades"] == 2
+
         # 账号键缺失时才兼容读取旧全局键，并标注 source=legacy
         fake.data.pop(f"{legacy_key}:201")
         fake.data[legacy_key] = json.dumps(payload_b, ensure_ascii=False)
         legacy = await trading_module.reconciliation_status(_admin(), account_id=201)
         assert legacy["source"] == "legacy"
         assert legacy["status"] == "ready"
+        # 旧全局 payload 同样补齐新字段
+        assert legacy["error_class"] is None
+        assert legacy["retry_count"] == 0
+
+        # 聚合视图顶层也带新字段，明细仍逐账号独立
+        aggregate = await trading_module.reconciliation_status(
+            _admin(), account_id=None, owner_id=None, aggregate=True
+        )
+        assert aggregate["accounts"]["202"]["external_trades"] == 2
+        assert aggregate["error_class"] == "EXTERNAL_BACKFILL"
+        assert aggregate["external_trades"] == 2
+        assert aggregate["retry_count"] == 0
+        assert aggregate["backfill_stats"] is None
+        assert aggregate["block"] is False
+
+    async def test_reconciliation_degraded_global_overrides_account_ok(
+        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """P2-13：全局预检 degraded 不能被账号级旧 ok=true 掩盖。"""
+        await self._seed(trading_db)
+        monkeypatch.setattr(trading_module, "database", trading_db)
+        prefix = settings.redis_key_prefix
+        legacy_key = f"{prefix}:trade:reconcile"
+
+        class _FakeRedis:
+            def __init__(self, data: dict[str, str]) -> None:
+                self.data = data
+
+            async def get(self, key: str) -> str | None:
+                return self.data.get(key)
+
+            async def aclose(self) -> None:
+                return None
+
+        degraded = {
+            "ok": False,
+            "status": "degraded",
+            "checked_at": "2026-11-14T02:00:00+00:00",
+            "error": "DB SELECT 1 失败: connection refused",
+            "error_class": "LOCAL_DB",
+            "block": True,
+            "last_sync_at": "2026-11-14T02:00:00+00:00",
+            "last_success_at": None,
+            "retry_count": 1,
+            "next_retry_at": "2026-11-14T02:00:10+00:00",
+            "failures": [
+                {"error_class": "LOCAL_DB", "message": "DB SELECT 1 失败"}
+            ],
+        }
+        account_ok = {
+            "ok": True,
+            "status": "ready",
+            "checked_at": "2026-11-14T01:59:00+00:00",
+            "position_diffs": [],
+            "order_diffs": [],
+            "trade_diffs": [],
+            "error_class": "NONE",
+            "block": False,
+        }
+        fake = _FakeRedis(
+            {
+                f"{legacy_key}:202": json.dumps(account_ok, ensure_ascii=False),
+                legacy_key: json.dumps(degraded, ensure_ascii=False),
+            }
+        )
+        import redis.asyncio as redis_async
+
+        monkeypatch.setattr(redis_async, "from_url", lambda *_a, **_k: fake)
+
+        single = await trading_module.reconciliation_status(_admin(), account_id=202)
+        assert single["ok"] is False
+        assert single["status"] == "degraded"
+        assert single["error_class"] == "LOCAL_DB"
+        assert single["block"] is True
+        assert single["account_id"] == 202
+        assert single["source"] == "account"
+
+        aggregated = await trading_module.reconciliation_status(
+            _admin(), account_id=None, owner_id=None, aggregate=True
+        )
+        assert aggregated["ok"] is False
+        assert aggregated["status"] == "degraded"
+        assert aggregated["error_class"] == "LOCAL_DB"
+        assert aggregated["block"] is True
+        assert aggregated["retry_count"] == 1
+        # 账号明细保留原值（不被改写），但顶层整体已降级
+        assert aggregated["accounts"]["202"]["ok"] is True
+        assert aggregated["legacy"]["status"] == "degraded"
+
+    @pytest.mark.parametrize("raw", ["[]", '"x"', "123", "null", "not-json", ""])
+    async def test_reconciliation_non_dict_payload_returns_unknown(
+        self,
+        trading_db: Database,
+        monkeypatch: pytest.MonkeyPatch,
+        raw: str,
+    ) -> None:
+        """P2-13：Redis 里非 dict/非法 JSON 按 unknown 返回，不 500。"""
+        await self._seed(trading_db)
+        monkeypatch.setattr(trading_module, "database", trading_db)
+        prefix = settings.redis_key_prefix
+        legacy_key = f"{prefix}:trade:reconcile"
+
+        class _FakeRedis:
+            def __init__(self, data: dict[str, str]) -> None:
+                self.data = data
+
+            async def get(self, key: str) -> str | None:
+                return self.data.get(key)
+
+            async def aclose(self) -> None:
+                return None
+
+        fake = _FakeRedis({f"{legacy_key}:202": raw})
+        import redis.asyncio as redis_async
+
+        monkeypatch.setattr(redis_async, "from_url", lambda *_a, **_k: fake)
+
+        status = await trading_module.reconciliation_status(_admin(), account_id=202)
+        assert status["ok"] is False
+        assert status["status"] == "unknown"
+        assert status["error_class"] is None
+        assert status["block"] is None
+        assert status["account_id"] == 202
+
+        # 聚合视图同样不得抛异常/500
+        aggregated = await trading_module.reconciliation_status(
+            _admin(), account_id=None, owner_id=None, aggregate=True
+        )
+        assert aggregated["ok"] is False
+        assert aggregated["status"] in {"unknown", "error"}
 
 
 class TestAccountScopeDefaults:

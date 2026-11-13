@@ -741,6 +741,9 @@ async def apply_broker_snapshot(
         "orders": 0,
         "external_orders": 0,
         "trades": 0,
+        # 外部终端（非本系统）产生的成交：识别到归属外部订单（ctp:* 键）
+        # 即计数，供对账 payload 展示“本轮补账涉及的外部成交数”。
+        "external_trades": 0,
         "duplicates": 0,
         "skipped": 0,
         # 成交补拉是否完整（P0-D）：缺失 TradeID/OrderRef 歧义/占位失败
@@ -940,6 +943,10 @@ async def apply_broker_snapshot(
                 stats["skipped"] += 1
                 stats["trade_skipped"] += 1
                 continue
+            if order_id.startswith("ctp:"):
+                # 外部订单/成交（无本地 order_id）：单独计数，便于对账状态
+                # 区分“本地补账”与“外部终端补账”。
+                stats["external_trades"] += 1
             order_row = (
                 await session.execute(
                     select(Order.id, Order.account_id).where(Order.order_id == order_id)

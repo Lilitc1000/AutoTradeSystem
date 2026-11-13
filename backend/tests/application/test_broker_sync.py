@@ -355,6 +355,9 @@ async def test_missing_order_snapshot_creates_marked_placeholder(
         account_id=account_id,
     )
     assert stats["trades"] == 1
+    # 外部成交（无本地订单 → ctp: 键）单独计数，供对账 payload 展示。
+    assert stats["external_orders"] == 0
+    assert stats["external_trades"] == 1
     async with db.session() as session:
         orders = (await session.execute(select(models.Order))).scalars().all()
         trades = (await session.execute(select(models.Trade))).scalars().all()
@@ -791,6 +794,8 @@ async def test_resync_expands_protective_when_closed_zero_and_parent_fills_grew(
     }
     stats = await apply_broker_snapshot(snapshot, account_id=account_id)
     assert stats["trade_skipped"] == 0
+    # 本地父单的补拉成交不是外部成交。
+    assert stats["external_trades"] == 0
     async with db.session() as session:
         row = (
             await session.execute(
@@ -987,6 +992,7 @@ async def test_full_three_tuple_snapshot_links_trade_and_first_start_reconciles_
         account_id=account_id,
     )
     assert stats["external_orders"] == 1
+    assert stats["external_trades"] == 1
     assert stats["trades"] == 1
     assert stats["skipped"] == 0
 
