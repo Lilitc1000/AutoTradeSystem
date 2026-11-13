@@ -38,10 +38,12 @@ class FakeBus:
 
 
 def _patch_account(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_ensure(*, instance_id, owner_id, runtime_account_id):  # noqa: ANN001, ARG001
-        return runtime_account_id
+    async def fake_check(*args, **kwargs):  # noqa: ANN002, ANN003, ARG001
+        return None
 
-    monkeypatch.setattr(strategy_core, "ensure_runtime_account", fake_ensure)
+    monkeypatch.setattr(
+        strategy_core.StrategySupervisor, "_ensure_account_unchanged", fake_check
+    )
 
 
 def _patch_side_effects(monkeypatch: pytest.MonkeyPatch) -> tuple[list, list, list, list]:

@@ -1,6 +1,7 @@
 # R1b 进程与路由（processes；每行一个 pytest 文件）
 # 实现者改进程/路由/网关相关模块时优先跑本组；R1 全量由 test/门禁跑。
 tests/processes/test_trade_gateway.py
+tests/processes/test_trade_gateway_retained.py
 tests/processes/test_trading_router.py
 tests/processes/test_stream.py
 tests/processes/test_manual_order.py
@@ -11,6 +12,7 @@ tests/processes/test_protective_engine.py
 tests/processes/test_strategy_core_account_binding.py
 tests/processes/test_tq_stream.py
 tests/processes/test_strategy_core_pending.py
+tests/processes/test_strategy_core_draining.py
 tests/processes/test_strategies_router.py
 tests/processes/test_backtest_router.py
 tests/processes/test_backtest_worker.py
@@ -23,3 +25,4 @@ tests/processes/test_margin_guard.py
 tests/processes/test_strategy_versions.py
 tests/processes/test_manual_close_router.py
 tests/processes/test_md_gateway.py
+tests/processes/test_md_gateway_multi_account.py

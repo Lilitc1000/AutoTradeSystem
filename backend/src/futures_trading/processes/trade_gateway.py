@@ -1548,7 +1548,11 @@ async def _write_broker_positions(
 
 @dataclass
 class GatewaySession:
-    """一个激活交易账号的独立 CTP 交易会话。"""
+    """一个执行账号的独立 CTP 交易会话（active 或 retained）。
+
+    W-MA-B：``retained`` 会话虽不再是 active，仍必须在线执行减仓/撤单/保护/
+    对账；只有运行态判定为 false（无任何敞口）后才进入 300s drain 窗口。
+    """
 
     account_id: int
     owner_id: int | None
@@ -1559,6 +1563,11 @@ class GatewaySession:
     settlement_day: str | None = None
     requested_symbols: set[str] = field(default_factory=set)
     active: bool = True
+    # 非 active 但有敞口：不接新开仓，减仓/撤单/保护/对账放行（INV-MA-2/3）。
+    retained: bool = False
+    retained_reasons: tuple[str, ...] = ()
+    retained_since: float | None = None
+    # 仅在 retained=false 后开始计时（无敞口账号的延迟成交回报窗口）。
     deactivated_at: float | None = None
     # 与 gateway.session_epoch 对齐的代数；不一致说明 worker 重启/断线，
     # 旧 reconciled=true 立即失效（W1-08）。
@@ -1706,6 +1715,10 @@ class _AccountRouter:
     def _session_for(self, account_id: Any, *, reduce_only: bool = False) -> GatewaySession:
         """撤单/报单共用的账号会话门控（未激活/同步未完成一律 fail-closed）。
 
+        W-MA-B（INV-MA-2/3）：retained 会话只拒绝 OPEN；平仓/平今/平昨、撤单、
+        保护单触发、人工平仓走 ``reduce_only=True`` 放行。主动停用（未 retained）
+        的会话一律拒绝。
+
         F-09 决策 B：``reconciled=False`` 时只阻断新开仓；只减仓动作
         （平仓/平今/平昨、撤单）在 ``resync_complete=True`` 时放行，避免对账
         差异导致无法降风险。账号未激活、epoch 不一致、resync 未完成仍一律
@@ -1717,7 +1730,12 @@ class _AccountRouter:
         if session is None:
             raise RuntimeError(f"交易账号 {account_id} 未激活或未连接")
         if not session.active:
-            raise RuntimeError(f"交易账号 {account_id} 已停用，拒绝新报单")
+            if not bool(getattr(session, "retained", False)):
+                raise RuntimeError(f"交易账号 {account_id} 已停用，拒绝新报单")
+            if not reduce_only:
+                raise RuntimeError(
+                    f"交易账号 {account_id} 已非激活账号，拒绝新开仓（retained）"
+                )
         # W1-08：worker 重启/断线后 session.reconciled 不能沿用旧 true。
         # 先对齐会话代数，再检查对账结果（reconcile 完成前一律拒绝）。
         gateway = getattr(session, "gateway", None)
@@ -2279,9 +2297,14 @@ class TradeGateway(ProcessBase):
             await bus.close()
 
     async def _active_configs(self) -> list[dict[str, Any]]:
+        """active ∪ retained 账号配置（W-MA-B）。
+
+        方法名保留给既有调用方/测试；语义已从“仅 active”扩展为“需保留会话的
+        账号集合”，每个条目带 ``is_active`` 决定是否接新单。
+        """
         from ..trading.application.account_service import AccountService  # noqa: PLC0415
 
-        configs = await AccountService().active_configs()
+        configs = await AccountService().runtime_configs()
         if configs:
             return configs
         # 迁移期兼容：数据库没有激活账号时，沿用 .env 的 SimNow 配置。
@@ -2305,6 +2328,8 @@ class TradeGateway(ProcessBase):
                 "auth_code": fallback.auth_code,
                 "md_front": fallback.md_front,
                 "trade_front": fallback.trade_front,
+                "is_active": True,
+                "retained_reasons": [],
             }
         ]
 
@@ -2318,18 +2343,42 @@ class TradeGateway(ProcessBase):
         from ..trading.application.execution import ExecutionService  # noqa: PLC0415
         from ..trading.infrastructure.ctp.adapters import CtpConfig, CtpTradeGateway  # noqa: PLC0415
 
-        configs = await self._active_configs()
-        active_ids = {int(item["account_id"]) for item in configs}
+        try:
+            configs = await self._active_configs()
+        except Exception as exc:  # noqa: BLE001 - 判定失败必须保留现有会话
+            # INV-MA-5：查询失败不得当成“无账号”关闭会话；下一轮（5s）重试。
+            self.logger.warning("账号运行态判定失败，保留现有交易会话：%s", exc)
+            return
+        active_ids = {
+            int(item["account_id"])
+            for item in configs
+            if bool(item.get("is_active", True))
+        }
+        runtime_ids = {int(item["account_id"]) for item in configs}
+        retained_reasons = {
+            int(item["account_id"]): tuple(item.get("retained_reasons") or ())
+            for item in configs
+        }
         now = asyncio.get_running_loop().time()
         for account_id, session in list(sessions.items()):
-            if account_id not in active_ids:
-                if session.active:
+            if account_id not in runtime_ids:
+                # 无 retained 敞口/账号不存在：此时才开始 300s 延迟回报窗口。
+                if session.active or session.retained:
+                    previous_reasons = tuple(session.retained_reasons)
                     session.active = False
+                    session.retained = False
+                    session.retained_reasons = ()
+                    session.retained_since = None
                     session.deactivated_at = now
                     self.logger.info(
-                        "账号 %s 已停用，保留旧会话 %.0fs 接收延迟回报；新订单将被拒绝",
+                        "账号 %s 无 retained 敞口，保留旧会话 %.0fs 接收延迟回报；新订单将被拒绝",
                         account_id,
                         INACTIVE_DRAIN_SECONDS,
+                    )
+                    await self._audit_account_runtime(
+                        account_id,
+                        "account.retained_released",
+                        {"reasons": list(previous_reasons), "source": "trade_gateway"},
                     )
                 if now - float(session.deactivated_at or now) >= INACTIVE_DRAIN_SECONDS:
                     self.logger.info("账号 %s 延迟回报窗口结束，断开旧会话", account_id)
@@ -2344,17 +2393,40 @@ class TradeGateway(ProcessBase):
                     if stale_task is not None:
                         stale_task.cancel()
                 continue
-            if not session.active:
-                session.active = True
-                session.deactivated_at = None
-                # P1-6：停用期间柜台可能发生成交/撤单；重新激活必须作废旧
-                # 对账结论并重新做三类查询（W2-12），不得复用 resync_complete=True。
-                session.reconciled = False
-                session.resync_complete = False
-                session.resync_failed_since = None
-                self.logger.info(
-                    "账号 %s 重新激活，作废旧对账结论并重新发起柜台同步", account_id
-                )
+            if account_id in active_ids:
+                if not session.active or session.retained:
+                    session.active = True
+                    session.retained = False
+                    session.retained_reasons = ()
+                    session.retained_since = None
+                    session.deactivated_at = None
+                    # P1-6：停用期间柜台可能发生成交/撤单；重新激活必须作废旧
+                    # 对账结论并重新做三类查询（W2-12），不得复用 resync_complete=True。
+                    session.reconciled = False
+                    session.resync_complete = False
+                    session.resync_failed_since = None
+                    self.logger.info(
+                        "账号 %s 重新激活，作废旧对账结论并重新发起柜台同步", account_id
+                    )
+            else:
+                reasons = retained_reasons.get(account_id, ())
+                if session.active or not session.retained:
+                    session.active = False
+                    session.retained = True
+                    session.retained_since = now
+                    session.deactivated_at = None
+                    # retained 期间柜台可能继续产生成交/撤单，必须保持对账有效。
+                    self.logger.info(
+                        "账号 %s 转为 retained（%s）：保留会话执行减仓/保护/对账，拒绝新开仓",
+                        account_id,
+                        ",".join(reasons) or "UNKNOWN",
+                    )
+                    await self._audit_account_runtime(
+                        account_id,
+                        "account.retained",
+                        {"reasons": list(reasons), "source": "trade_gateway"},
+                    )
+                session.retained_reasons = reasons
             # P0-1：同步失败/作废后无进行中任务时，由周期同步重新发起；
             # 不得永久停在 resync_complete=False 而让保护单一直延后。
             if not session.resync_complete and account_id not in self._resync_tasks:
@@ -2445,6 +2517,7 @@ class TradeGateway(ProcessBase):
                 with contextlib.suppress(Exception):
                     await gateway.stop()
                 continue
+            is_active = account_id in active_ids
             session = GatewaySession(
                 account_id=account_id,
                 owner_id=item.get("owner_id"),
@@ -2459,6 +2532,10 @@ class TradeGateway(ProcessBase):
                     # 人工平仓 runner 据此决定零成交 CANCELLED 是否允许重试。
                     cancel_marker=self._record_executor_cancel,
                 ),
+                active=is_active,
+                retained=not is_active,
+                retained_reasons=retained_reasons.get(account_id, ()) if not is_active else (),
+                retained_since=now if not is_active else None,
                 # 会话代数尚未对齐：首次同步完成前 Router 一律拒绝新单
                 epoch=0,
             )
@@ -2523,6 +2600,22 @@ class TradeGateway(ProcessBase):
                 )
         except Exception as exc:  # noqa: BLE001 - 风险事件失败不影响交易
             self.logger.warning("执行超量风险事件落库失败: %s", exc)
+
+    async def _audit_account_runtime(
+        self, account_id: int, action: str, detail: dict[str, Any]
+    ) -> None:
+        """账号 active/retained 状态审计；落库失败只告警，不影响会话同步。"""
+        try:
+            async with database.session() as session:
+                session.add(
+                    AuditLog(
+                        action=action,
+                        actor="trade_gateway",
+                        detail={"account_id": account_id, **detail},
+                    )
+                )
+        except Exception as exc:  # noqa: BLE001 - 审计失败不得拖垮交易会话
+            self.logger.warning("账号运行态审计落库失败 %s/%s: %s", action, account_id, exc)
 
     async def _persist_risk_event(
         self,
@@ -2722,7 +2815,8 @@ class TradeGateway(ProcessBase):
         if ok:
             self._resync_retries.pop(account_id, None)
             return
-        if not session.active:
+        # retained 会话仍需重连/重同步（保护单与减仓依赖），不能因非 active 放弃。
+        if not session.active and not session.retained:
             return
         if pending:
             # 同步期间又有 READY：旧快照已作废，立即按新会话重跑。
@@ -3320,7 +3414,8 @@ class TradeGateway(ProcessBase):
     async def _settlement_all_loop(self, sessions: dict[int, GatewaySession]) -> None:
         while not self._stopping:
             for session in list(sessions.values()):
-                if not session.active:
+                # INV-MA-12：retained 会话照常做日终快照，不因切换跳过。
+                if not session.active and not session.retained:
                     continue
                 try:
                     await self._settlement_session(session)

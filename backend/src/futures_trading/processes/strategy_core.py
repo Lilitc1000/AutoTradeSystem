@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import logging
 from datetime import datetime
 from decimal import Decimal
 
@@ -18,10 +19,11 @@ from ..common.errors import ValidationError
 from ..common.types import Price, Quantity
 from ..sandbox import SandboxError, SandboxProcess
 from ..sandbox_protocol import bar_to_payload
-from ..trading.application.account_service import AccountService
+from ..trading.application.account_runtime import AccountRuntimeRegistry
 from ..trading.application.day_roll import rollover_daily_pnl
 from ..trading.application.dtos import Bar
 from ..trading.application.pending_signal_service import (
+    DRAINING_STATUS,
     RISK_PENDING_STORE_UNAVAILABLE,
     apply_pending_ops,
     cancel_inactive_pending,
@@ -53,6 +55,8 @@ from ..trading.infrastructure.messaging.bus import MessageBus
 from ..trading.infrastructure.parquet_store import load_bars
 from .base import ProcessBase
 
+logger = logging.getLogger(__name__)
+
 # P0 运行期账号绑定：运行中每 5 秒（或每次下单前）校验激活账号未变化。
 ACCOUNT_CHECK_INTERVAL_SECONDS = 5.0
 ACCOUNT_BINDING_CHANGED_RULE = "STRATEGY_ACCOUNT_BINDING_CHANGED"
@@ -69,7 +73,7 @@ class NoActiveAccountError(RuntimeError):
 
 
 class AccountBindingChanged(RuntimeError):
-    """运行中激活交易账号变化：停止实例，禁止跨账号发单。"""
+    """绑定账号已离线（非 active 且无 retained 敞口）：停止实例，禁止跨账号发单。"""
 
     def __init__(
         self,
@@ -81,8 +85,8 @@ class AccountBindingChanged(RuntimeError):
         self.bound_account_id = bound_account_id
         self.current_account_id = current_account_id
         super().__init__(
-            f"策略实例 {instance_id} 运行期账号已变化"
-            f"（启动绑定 {bound_account_id} → 当前激活 {current_account_id}），已停止实例"
+            f"策略实例 {instance_id} 的绑定账号 {bound_account_id} 已不在线"
+            f"（当前 active={current_account_id}，且无 retained 敞口），已停止实例"
         )
 
 
@@ -103,17 +107,28 @@ async def resolve_runtime_account(
 
 
 async def ensure_runtime_account(
-    *, instance_id: str, owner_id: int | None, runtime_account_id: int | None
-) -> int | None:
-    """运行期校验激活账号未变化；变化抛 AccountBindingChanged。"""
-    current = (
-        await AccountService().get_active_id(owner_id=int(owner_id))
-        if owner_id is not None
-        else None
-    )
-    if current != runtime_account_id:
-        raise AccountBindingChanged(instance_id, runtime_account_id, current)
-    return current
+    *, instance_id: str, runtime_account_id: int | None
+) -> int:
+    """运行期校验绑定账号仍在线（active ∪ retained）；离线抛 AccountBindingChanged。
+
+    W-MA-D：账号切换不再等于“立刻停实例”。旧实例转 DRAINING 后，只要绑定账号
+    仍有持仓/保护单/减仓 PENDING（retained），就继续供减仓/保护使用。
+    运行态判定失败时保守继续（INV-MA-5），不误停正在保护仓位的实例。
+    """
+    if runtime_account_id is None:
+        raise AccountBindingChanged(instance_id, None, None)
+    try:
+        snapshot = await AccountRuntimeRegistry().snapshot(force=True)
+    except Exception as exc:  # noqa: BLE001 - 判定失败不得误停保护中的实例
+        logger.warning("实例 %s 运行态判定失败，保守继续：%s", instance_id, exc)
+        return int(runtime_account_id)
+    if not snapshot.accounts_available:
+        logger.warning("实例 %s 账号清单不可用，保守继续", instance_id)
+        return int(runtime_account_id)
+    account_id = int(runtime_account_id)
+    if not snapshot.is_retained(account_id):
+        raise AccountBindingChanged(instance_id, account_id, None)
+    return account_id
 
 
 def _payload_to_bar(payload: dict) -> Bar:
@@ -277,9 +292,9 @@ class StrategySupervisor(ProcessBase):
             failures.pop(instance_id, None)
             retry_at.pop(instance_id, None)
         except AccountBindingChanged as exc:
-            # P0：账号已切换，实例已置 STOPPED 并写审计/风险事件；
+            # P0：实例绑定账号已离线，实例已置 STOPPED 并写审计/风险事件；
             # 不进入 RECOVERING 重试，避免自动用新账号重启旧持仓策略。
-            self.logger.error("策略实例 %s 因激活账号变更已停止：%s", instance_id, exc)
+            self.logger.error("策略实例 %s 因绑定账号离线已停止：%s", instance_id, exc)
             failures.pop(instance_id, None)
             retry_at.pop(instance_id, None)
             return
@@ -309,8 +324,11 @@ class StrategySupervisor(ProcessBase):
         if payload is None:
             return
         status = str(payload.get("status", "STOPPED"))
-        if status not in {"STARTING", "RECOVERING", "RUNNING"}:
+        if status not in {"STARTING", "RECOVERING", "RUNNING", DRAINING_STATUS}:
             return
+        # W-MA-D：DRAINING 实例继续运行，但不产生新开仓；只消费 CLOSE PENDING/
+        # 保护单。启动时按恢复模式加载持仓与保护，避免重启后丢保护。
+        draining = status == DRAINING_STATUS
         # B-016：执行环境只读启动时快照（由绑定账号 effective_environment 推导），
         # 不读 legacy ``mode``；缺失/非法 fail-closed，不启动沙箱。
         environment = str(payload.get("execution_environment") or "").upper()
@@ -410,7 +428,8 @@ class StrategySupervisor(ProcessBase):
                     "daily_pnl": str(payload.get("daily_pnl", "0")),
                     "state": dict(payload.get("state") or {}),
                     "positions": list(payload.get("positions") or []),
-                    "recovering": recovering,
+                    "recovering": recovering or draining,
+                    "draining": draining,
                     "bars": bars_payload,
                     "pending": pending_rows,
                     "gap_limits": gap_limits,
@@ -427,6 +446,7 @@ class StrategySupervisor(ProcessBase):
                         owner_id=owner_id,
                         runtime_account_id=runtime_account_id,
                         strategy_version_pk=payload.get("strategy_version_pk"),
+                        draining=draining,
                     ),
                     name=f"worker-{instance_id}",
                 ),
@@ -435,7 +455,7 @@ class StrategySupervisor(ProcessBase):
                     name=f"bars-{instance_id}",
                 ),
                 asyncio.create_task(
-                    self._monitor(sandbox, instance_id),
+                    self._monitor(sandbox, instance_id, draining=draining),
                     name=f"monitor-{instance_id}",
                 ),
                 asyncio.create_task(
@@ -467,11 +487,10 @@ class StrategySupervisor(ProcessBase):
         owner_id: int | None,
         runtime_account_id: int | None,
     ) -> None:
-        """P0：激活账号变化 → 写审计/P0 风险事件并停止实例，禁止跨账号发单。"""
+        """绑定账号离线（既非 active 也无 retained 敞口）→ 停止实例并写 P0。"""
         try:
             await ensure_runtime_account(
                 instance_id=instance_id,
-                owner_id=owner_id,
                 runtime_account_id=runtime_account_id,
             )
         except AccountBindingChanged as exc:
@@ -500,6 +519,7 @@ class StrategySupervisor(ProcessBase):
         owner_id: int | None,
         runtime_account_id: int | None,
         strategy_version_pk: int | None = None,
+        draining: bool = False,
     ) -> None:
         # 负值确保首条消息做一次基线校验（loop.time() 起点不保证 > 5s）。
         last_account_check = -ACCOUNT_CHECK_INTERVAL_SECONDS
@@ -676,7 +696,21 @@ class StrategySupervisor(ProcessBase):
                     dict(observation.get("detail") or {}),
                 )
             if kind == "ready":
-                if recovering:
+                if draining:
+                    await log_message(
+                        instance_id,
+                        "实例处于 DRAINING：仅继续执行减仓/保护意图，不产生新开仓",
+                        "INFO",
+                    )
+                    await record_audit(
+                        "strategy.draining_resumed",
+                        "system",
+                        {
+                            "instance_id": instance_id,
+                            "last_bar_ts": message.get("last_bar_ts"),
+                        },
+                    )
+                elif recovering:
                     await log_message(
                         instance_id,
                         "检测到中断，已恢复持仓/状态/历史并进入保护模式",
@@ -687,8 +721,15 @@ class StrategySupervisor(ProcessBase):
                         "system",
                         {"instance_id": instance_id, "last_bar_ts": message.get("last_bar_ts")},
                     )
-                await set_instance_status(instance_id, "RUNNING")
-                self.logger.info("策略实例 %s 已在沙箱运行（恢复=%s）", instance_id, recovering)
+                # DRAINING 是持久状态，不得被 ready 回报覆盖成 RUNNING（INV-MA-11）。
+                if not draining:
+                    await set_instance_status(instance_id, "RUNNING")
+                self.logger.info(
+                    "策略实例 %s 已在沙箱运行（恢复=%s，draining=%s）",
+                    instance_id,
+                    recovering,
+                    draining,
+                )
 
     async def _consume_bars(
         self, sandbox: SandboxProcess, instance_id: str, payload: dict
@@ -723,10 +764,23 @@ class StrategySupervisor(ProcessBase):
                 continue
             await sandbox.send({"type": "fill", "payload": dict(payload)})
 
-    async def _monitor(self, sandbox: SandboxProcess, instance_id: str) -> None:
+    async def _monitor(
+        self, sandbox: SandboxProcess, instance_id: str, *, draining: bool = False
+    ) -> None:
+        """实例状态离开/进入 DRAINING 时重启沙箱，使意图门控与 DB 状态一致。
+
+        - 切换 RUNNING→DRAINING：旧 worker 仍会开仓 → 停止并由 supervisor
+          以 draining=True 重建；
+        - 用户手动 start DRAINING→STARTING/RUNNING：旧 worker 仍禁止开仓 →
+          停止并重建为正常运行；
+        - 其他离线状态（STOPPED/删除）直接停止。
+        """
         while not self.stopped:
             status = await get_instance_status(instance_id)
-            if status not in {"STARTING", "RECOVERING", "RUNNING"}:
+            if status not in {"STARTING", "RECOVERING", "RUNNING", DRAINING_STATUS}:
+                await sandbox.stop()
+                return
+            if (status == DRAINING_STATUS) != draining:
                 await sandbox.stop()
                 return
             await asyncio.sleep(5)

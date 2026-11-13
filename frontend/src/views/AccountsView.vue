@@ -11,9 +11,12 @@
  *  - 有绑定实例时后端 409、非管理员 403，错误渲染在弹窗内。owner 无入口。
  *
  *  B-016：切换前先调只读 switch-preflight。
- *  - 有活动策略实例：阻断式确认，只有显式“停止实例并切换”才传 stop_instances=true；
- *  - 旧账号仍有持仓/挂单：强提示不迁移、切回旧账号处理，不阻断；
- *  - 预检不可用：提示“无法确认，请自行核对”，仍允许切换。
+ *  - 有活动策略实例：阻断式确认，只有显式“让实例转入保护并切换”才传 stop_instances=true；
+ *  - 旧账号仍有持仓/挂单/保护单/待执行减仓信号：强提示不迁移，切换后旧账号转 retained
+ *    继续在线保护（W-MA-A/B），不再提示“切回旧账号自行处理”；
+ *  - 预检不可用：提示“无法确认，请自行核对”，仍允许切换；
+ *  - 容量（MD_CAPACITY）或 owner 禁用：阻断切换并给中文下一步（W-MA-E）；
+ *  - 旧后端响应（stopped_instance_ids / 无 retained_after_switch）按旧语义兼容展示。
  *  不自动重启实例，也不迁移/撤销旧账号持仓与挂单。
  */
 import { computed, onMounted, reactive, ref, watch } from "vue";
@@ -52,7 +55,20 @@ import {
   normalizeEnvironment,
   unknownEnvironmentHint,
 } from "../lib/accountEnvironment";
-import { accountUsage, myActiveAccountId, type AccountUsage } from "../lib/accountUsage";
+import {
+  accountStateDisplay,
+  accountUsage,
+  myActiveAccountId,
+  retainedReasonHint,
+  type AccountStateTagType,
+  type AccountUsage,
+} from "../lib/accountUsage";
+import {
+  activateNotice,
+  retainedAfterSwitch,
+  switchBlockedInfo,
+  switchRetainedText,
+} from "../lib/accountSwitch";
 import { errorText } from "../lib/errors";
 import {
   DEFAULT_CTP_SESSION_PROFILE,
@@ -142,20 +158,15 @@ function usageOf(row: TradeAccountView): AccountUsage {
   return accountUsage(row, myId.value, myActiveId.value);
 }
 
-function usageLabel(row: TradeAccountView): string {
-  const usage = usageOf(row);
-  if (usage === "active") return "使用中";
-  if (usage === "other") return "其他用户使用中";
-  if (usage === "unknown") return "归属未知，请刷新";
-  return "未激活";
+/** 账号状态标签：ACTIVE/归属 使用中、RETAINED 保护中、IDLE 未激活。
+ *  不能只看 is_active——旧账号切换后仍有敞口时仍在线保护（W-MA-A）。 */
+function stateOf(row: TradeAccountView): { label: string; tagType: AccountStateTagType } {
+  return accountStateDisplay(row, usageOf(row));
 }
 
-function usageTagType(row: TradeAccountView): "success" | "info" | "warning" | "default" {
-  const usage = usageOf(row);
-  if (usage === "active") return "success";
-  if (usage === "other") return "info";
-  if (usage === "unknown") return "warning";
-  return "default";
+/** RETAINED 的保护原因（持仓/保护单/待执行信号/未完成委托）；其他状态为空。 */
+function reasonOf(row: TradeAccountView): string | null {
+  return retainedReasonHint(row);
 }
 
 /** /me 失败/超时后重试身份，成功后再刷新账号列表。 */
@@ -416,11 +427,35 @@ const switchError = ref<string | null>(null);
 const switchActiveCount = computed(() => preflight.value?.active_instances.length ?? 0);
 const switchPositions = computed(() => preflight.value?.current_positions_count ?? 0);
 const switchOrders = computed(() => preflight.value?.current_orders_count ?? 0);
+const switchProtective = computed(() => preflight.value?.current_protective_count ?? 0);
+const switchPending = computed(() => preflight.value?.current_pending_count ?? 0);
 const switchDataUnavailable = computed(
   () =>
     !!preflight.value &&
-    (!preflight.value.positions_available || !preflight.value.orders_available),
+    (!preflight.value.positions_available ||
+      !preflight.value.orders_available ||
+      preflight.value.protective_available === false ||
+      preflight.value.pending_available === false),
 );
+/** W-MA-A：容量/owner 禁用才阻断；旧账号敞口不阻断，转在线保护。 */
+const switchBlock = computed(() =>
+  preflight.value ? switchBlockedInfo(preflight.value) : null,
+);
+const switchBlocked = computed(() => switchBlock.value !== null);
+/** 切换后旧账号处理说明（旧响应无该字段时返回 null，不猜测）。 */
+const switchRetainedHint = computed(() =>
+  preflight.value ? switchRetainedText(preflight.value) : null,
+);
+const switchRetained = computed(() =>
+  preflight.value ? retainedAfterSwitch(preflight.value) : false,
+);
+/** capacity_ok 的可见化：旧响应无该字段时不显示，避免伪造容量结论。 */
+const switchCapacityText = computed(() => {
+  const p = preflight.value;
+  if (!p || typeof p.capacity_ok !== "boolean") return null;
+  const projected = typeof p.projected_md_sessions === "number" ? p.projected_md_sessions : "—";
+  return `切换后预计占用 ${projected} 个账号行情会话：${p.capacity_ok ? "容量充足" : "容量不足"}`;
+});
 const switchCurrentName = computed(() => {
   const id = preflight.value?.current_account_id ?? null;
   if (id === null) return "无激活账号";
@@ -450,12 +485,19 @@ async function requestActivate(row: TradeAccountView) {
   try {
     const result = await accountsApi.switchPreflight(row.id);
     preflight.value = result;
+    // 阻断（容量/owner 禁用）必须弹窗解释；有敞口/实例只确认，不阻断。
     const risky =
+      switchBlockedInfo(result) !== null ||
       result.active_instances.length > 0 ||
       result.current_positions_count > 0 ||
       result.current_orders_count > 0 ||
+      (result.current_protective_count ?? 0) > 0 ||
+      (result.current_pending_count ?? 0) > 0 ||
       !result.positions_available ||
-      !result.orders_available;
+      !result.orders_available ||
+      result.protective_available === false ||
+      result.pending_available === false ||
+      retainedAfterSwitch(result);
     if (risky) {
       switchOpen.value = true;
     } else {
@@ -469,10 +511,10 @@ async function requestActivate(row: TradeAccountView) {
   }
 }
 
-/** stopInstances=true 仅由“停止实例并切换”按钮显式触发；切换后不自动重启实例。 */
+/** stopInstances=true 仅由“让实例转入保护并切换”按钮显式触发；切换后不自动重启实例。 */
 async function performSwitch(stopInstances: boolean) {
   const target = switchTarget.value;
-  if (!target || switching.value) return;
+  if (!target || switching.value || switchBlocked.value) return;
   switching.value = true;
   switchError.value = null;
   error.value = null;
@@ -481,17 +523,14 @@ async function performSwitch(stopInstances: boolean) {
   tradingStore.reset();
   try {
     const result = await accountsApi.activate(target.id, { stop_instances: stopInstances });
-    const stopped = result.stopped_instance_ids?.length ?? 0;
+    // W-MA-E 兼容：新后端返回 draining_instance_ids（转保护执行），
+    // 旧后端返回 stopped_instance_ids（已停止）；提示文案由纯函数统一生成。
     switchOpen.value = false;
     resetSwitch();
     await refresh();
     await store.load();
     window.dispatchEvent(new Event("trade-account-changed"));
-    if (stopped > 0) {
-      message.success(`已切换激活交易账号；已停止 ${stopped} 个实例，请在新账号手动启动`);
-    } else {
-      message.success("已切换激活交易账号（交易网关将自动重连）");
-    }
+    message.success(activateNotice(result));
   } catch (e) {
     const text = friendlyError(e);
     // 弹窗内失败留在弹窗内；直接切换失败走页面级错误。
@@ -598,11 +637,12 @@ onMounted(refresh);
             <n-space vertical size="small">
               <n-space align="center">
                 <n-tag
-                  :type="usageTagType(row)"
+                  :type="stateOf(row).tagType"
                   size="small"
-                  :data-testid="`account-usage-${usageOf(row)}`"
+                  data-testid="account-state"
+                  :data-runtime-state="row.runtime_state ?? 'UNKNOWN'"
                 >
-                  {{ usageLabel(row) }}
+                  {{ stateOf(row).label }}
                 </n-tag>
                 <n-tag
                   size="small"
@@ -613,6 +653,14 @@ onMounted(refresh);
                 </n-tag>
                 <b>{{ row.name }}</b>
               </n-space>
+              <span
+                v-if="reasonOf(row)"
+                class="dim"
+                data-testid="account-retained-reasons"
+                :data-runtime-state-available="row.runtime_state_available ?? null"
+              >
+                {{ reasonOf(row) }}
+              </span>
               <span class="dim" data-testid="account-env-effective">{{ effectiveText(row) }}</span>
               <span class="dim" data-testid="account-ctp-session">
                 CTP 服务窗口：{{ ctpSessionProfileLabel(row.ctp_session_profile) }}
@@ -838,63 +886,129 @@ onMounted(refresh);
       @update:show="(value: boolean) => (value ? (switchOpen = true) : closeSwitch())"
     >
       <n-space vertical :size="10">
-        <n-alert v-if="switchError" type="error" :bordered="false" data-testid="account-switch-error">
+        <n-alert
+          v-if="switchError"
+          key="switch-error"
+          type="error"
+          :bordered="false"
+          data-testid="account-switch-error"
+        >
           {{ switchError }}
         </n-alert>
-        <span>
+        <n-alert
+          v-if="switchBlock"
+          key="switch-blocked"
+          type="error"
+          :bordered="false"
+          data-testid="account-switch-blocked"
+        >
+          <b>{{ switchBlock.title }}</b>
+          <div style="margin-top: 4px">{{ switchBlock.hint }}</div>
+        </n-alert>
+        <span key="switch-context">
           即将从 <b>{{ switchCurrentName }}</b> 切换到
-          <b>{{ switchTarget?.name }}</b>。
+          <b>{{ switchTarget?.name }}</b>。切换后，新订单与新策略实例默认使用目标账号；旧账号不会被强制断开。
+        </span>
+        <n-alert
+          key="switch-policy"
+          type="info"
+          :bordered="false"
+          data-testid="account-switch-policy"
+        >
+          切换只影响新订单默认账号：旧账号有敞口时继续在线保护；旧账号未执行的 OPEN 待执行信号会被取消，CLOSE 减仓信号与保护单保留。
+        </n-alert>
+        <span
+          v-if="switchCapacityText"
+          key="switch-capacity"
+          class="dim"
+          data-testid="account-switch-capacity"
+        >
+          {{ switchCapacityText }}
         </span>
         <n-alert
           v-if="switchActiveCount > 0"
+          key="switch-active-instances"
           type="warning"
           :bordered="false"
           data-testid="account-switch-active-instances"
         >
-          有 {{ switchActiveCount }} 个策略实例正在运行。切换将先停止实例并取消待执行信号，之后需在新账号手动启动。
+          有 {{ switchActiveCount }} 个策略实例正在运行。切换后旧实例将转入保护执行（DRAINING）：不再产生新开仓，未执行的 OPEN 待执行信号会被取消；CLOSE 减仓信号与保护单继续执行。之后需在新账号手动启动新实例。
         </n-alert>
         <n-alert
-          v-if="switchPositions > 0 || switchOrders > 0"
-          type="error"
+          v-if="switchPositions > 0 || switchOrders > 0 || switchProtective > 0 || switchPending > 0"
+          key="switch-old-account-data"
+          type="warning"
           :bordered="false"
           data-testid="account-switch-old-account-data"
         >
-          旧账号仍有 {{ switchPositions }} 个持仓 / {{ switchOrders }} 个挂单，不会迁移到新账号；切换后系统不再实时管理旧账号挂单，需切回旧账号自行处理。
+          旧账号仍有 {{ switchPositions }} 个持仓 / {{ switchOrders }} 个挂单<template
+            v-if="switchProtective > 0"
+          > / {{ switchProtective }} 个保护单</template><template v-if="switchPending > 0">
+            / {{ switchPending }} 个待执行减仓信号</template>；不会迁移到新账号，切换后由旧账号继续在线保护（减仓、撤单、对账），无需切回旧账号自行处理。
+        </n-alert>
+        <n-alert
+          v-if="switchRetainedHint"
+          key="switch-retained"
+          :type="switchRetained ? 'warning' : 'info'"
+          :bordered="false"
+          data-testid="account-switch-retained"
+        >
+          {{ switchRetainedHint }}
         </n-alert>
         <n-alert
           v-if="switchDataUnavailable"
+          key="switch-data-unavailable"
           type="warning"
           :bordered="false"
           data-testid="account-switch-data-unavailable"
         >
-          无法确认旧账号持仓/挂单，请自行核对。
+          无法确认旧账号持仓/挂单，请自行核对；保护单与待执行信号也可能存在。
         </n-alert>
       </n-space>
       <template #footer>
         <n-space justify="end">
-          <n-button size="small" data-testid="account-switch-cancel" @click="closeSwitch">
-            取消
-          </n-button>
           <n-button
-            v-if="switchActiveCount > 0"
-            size="small"
-            type="warning"
-            :loading="switching"
-            data-testid="account-switch-stop-instances"
-            @click="performSwitch(true)"
-          >
-            停止实例并切换
-          </n-button>
-          <n-button
-            v-else
+            v-if="switchBlocked"
+            key="blocked-close"
             size="small"
             type="primary"
-            :loading="switching"
-            data-testid="account-switch-confirm"
-            @click="performSwitch(false)"
+            data-testid="account-switch-blocked-close"
+            @click="closeSwitch"
           >
-            仍要切换
+            知道了
           </n-button>
+          <template v-else>
+            <n-button
+              key="cancel"
+              size="small"
+              data-testid="account-switch-cancel"
+              @click="closeSwitch"
+            >
+              取消
+            </n-button>
+            <n-button
+              v-if="switchActiveCount > 0"
+              key="drain-instances"
+              size="small"
+              type="warning"
+              :loading="switching"
+              data-testid="account-switch-stop-instances"
+              @click="performSwitch(true)"
+            >
+              让实例转入保护并切换
+            </n-button>
+            <n-button
+              v-else
+              key="confirm"
+              size="small"
+              type="primary"
+              :loading="switching"
+              data-testid="account-switch-confirm"
+              @click="performSwitch(false)"
+            >
+              仍要切换
+            </n-button>
+          </template>
         </n-space>
       </template>
     </n-modal>

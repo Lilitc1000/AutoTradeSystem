@@ -73,6 +73,9 @@ class Settings(BaseSettings):
     md_ctp_capability_ttl_seconds: int = 3600
     # 冷启动/排障用初始订阅合约（逗号分隔）。生产默认空：只按实际需求动态订阅。
     md_ctp_bootstrap_contracts: str = ""
+    # W-MA-C/Q6：md_gateway 多账号会话上限（active ∪ retained）。超限时不建新
+    # 会话、不关旧会话，切换预检 blocked_reason=MD_CAPACITY（fail-closed）。
+    md_max_accounts: int = 4
 
     # 账户估算初始资金（P1：本地估算口径的起点；ATS_INITIAL_CAPITAL 可覆盖）
     initial_capital: Decimal = Decimal("1000000")

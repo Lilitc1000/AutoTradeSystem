@@ -123,3 +123,68 @@ describe("CTP 服务窗口 ctp_session_profile（F80-D）", () => {
     expect(result.accounts[0].ctp_session_profile).toBe("SIMNOW_7X24");
   });
 });
+
+describe("W-MA-E 切换预检/激活 API", () => {
+  it("switchPreflight 走 GET /{id}/switch-preflight 并保留容量/retained 字段", async () => {
+    impl = async () =>
+      new Response(
+        JSON.stringify({
+          current_account_id: 1,
+          target_account_id: 2,
+          active_instances: [{ instance_id: "si-1", status: "RUNNING" }],
+          current_positions_count: 1,
+          current_orders_count: 2,
+          current_protective_count: 1,
+          current_pending_count: 1,
+          positions_available: true,
+          orders_available: true,
+          protective_available: true,
+          pending_available: true,
+          retained_after_switch: true,
+          retained_reasons: ["POSITION", "OPEN_ORDERS"],
+          projected_md_sessions: 2,
+          capacity_ok: true,
+          blocked_reason: null,
+        }),
+        { status: 200 },
+      );
+    const result = await accountsApi.switchPreflight(2);
+    expect(calls[0].url).toBe("/api/accounts/2/switch-preflight");
+    expect(calls[0].init?.method).toBe("GET");
+    expect(result.retained_after_switch).toBe(true);
+    expect(result.retained_reasons).toEqual(["POSITION", "OPEN_ORDERS"]);
+    expect(result.capacity_ok).toBe(true);
+    expect(result.blocked_reason).toBeNull();
+  });
+
+  it("activate 提交 stop_instances 并解析 draining_instance_ids/retained_previous_ids", async () => {
+    impl = async () =>
+      new Response(
+        JSON.stringify({
+          id: 2,
+          name: "目标账号",
+          changed: true,
+          draining_instance_ids: ["si-1"],
+          retained_previous_ids: [1],
+        }),
+        { status: 200 },
+      );
+    const result = await accountsApi.activate(2, { stop_instances: true });
+    expect(calls[0].url).toBe("/api/accounts/2/activate");
+    expect(calls[0].init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual({ stop_instances: true });
+    expect(result.draining_instance_ids).toEqual(["si-1"]);
+    expect(result.retained_previous_ids).toEqual([1]);
+  });
+
+  it("兼容旧 activate 响应：stopped_instance_ids 原样可读", async () => {
+    impl = async () =>
+      new Response(
+        JSON.stringify({ id: 2, changed: true, stopped_instance_ids: ["si-old"] }),
+        { status: 200 },
+      );
+    const result = await accountsApi.activate(2);
+    expect(result.stopped_instance_ids).toEqual(["si-old"]);
+    expect(result.draining_instance_ids).toBeUndefined();
+  });
+});

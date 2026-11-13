@@ -21,6 +21,7 @@ DB 是 PENDING 的唯一真相，沙箱 ``runtime.pending`` 只是镜像（INV-8
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import Sequence
 from datetime import datetime, timedelta
@@ -50,7 +51,14 @@ from .strategy_runtime import (
     PENDING_EXPIRY_DAYS,
 )
 
+logger = logging.getLogger(__name__)
+
 ACTIVE_PENDING_STATUSES = ("PENDING", "EXECUTING")
+# W-MA-A/B：账号切换后旧实例转 DRAINING（不再产生新 OPEN，但继续消费已落库
+# 减仓/保护）。DRAINING 仍属“在线实例”，其减仓 PENDING 不得被巡检取消；
+# 本批不把它并入 strategy_service.ACTIVE_STATUSES（配额口径属 W-MA-D）。
+DRAINING_STATUS = "DRAINING"
+ONLINE_INSTANCE_STATUSES = ("STARTING", "RECOVERING", "RUNNING", DRAINING_STATUS)
 # 可写入的目标状态：6b 执行态 + 6c 合并/过期/取消态。
 TRANSITION_STATUSES = (
     "EXECUTING",
@@ -85,6 +93,9 @@ CANCEL_USER_DISABLED = "用户已禁用"
 CANCEL_LIVE_DISABLED = "实盘权限已撤销"
 CANCEL_ACCOUNT_INACTIVE = "交易账号已停用/切换"
 CANCEL_ACCOUNT_MISSING = "实例缺少绑定账号"
+# 切换后旧账号为 retained：只允许减仓意图继续；OPEN/UNKNOWN 一律取消
+# （用户 2026-11-13 裁决，覆盖设计页 Q2 的“允许执行”建议）。
+CANCEL_ACCOUNT_RETAINED_OPEN = "交易账号已切换，未执行的开仓意图不执行"
 
 
 def _audit(session: Any, action: str, detail: dict[str, Any], actor: str = "system") -> None:
@@ -1001,19 +1012,6 @@ async def cancel_pending_for_instance_in_session(
     return await _cancel_pending_rows(session, rows, reason=reason, actor=actor)
 
 
-async def cancel_pending_for_account(
-    account_id: int,
-    *,
-    reason: str = CANCEL_ACCOUNT_INACTIVE,
-    actor: str = "system",
-) -> list[dict[str, Any]]:
-    """账号停用/切换/删除 → 取消该账号的全部 ACTIVE PENDING（INV-82-15）。"""
-    async with database.session() as session:
-        return await cancel_pending_for_account_in_session(
-            session, account_id, reason=reason, actor=actor
-        )
-
-
 async def cancel_pending_for_account_in_session(
     session: AsyncSession,
     account_id: int,
@@ -1021,7 +1019,7 @@ async def cancel_pending_for_account_in_session(
     reason: str = CANCEL_ACCOUNT_INACTIVE,
     actor: str = "system",
 ) -> list[dict[str, Any]]:
-    """同事务取消账号 ACTIVE PENDING（删除账号/受控切换原子流程使用）。"""
+    """同事务取消账号 ACTIVE PENDING（删除账号/retained=false 使用）。"""
     rows = (
         (
             await session.execute(
@@ -1036,6 +1034,60 @@ async def cancel_pending_for_account_in_session(
                 ).where(
                     StrategyPendingSignal.account_id == account_id,
                     StrategyPendingSignal.status.in_(ACTIVE_PENDING_STATUSES),
+                )
+            )
+        )
+        .all()
+    )
+    return await _cancel_pending_rows(session, rows, reason=reason, actor=actor)
+
+
+async def cancel_open_pending_for_account(
+    account_id: int,
+    *,
+    reason: str = CANCEL_ACCOUNT_RETAINED_OPEN,
+    actor: str = "system",
+) -> list[dict[str, Any]]:
+    """切换后取消旧账号未执行的 OPEN/UNKNOWN PENDING（保留减仓意图）。
+
+    ``intent_hint='CLOSE'`` 的信号是创建时已判定为减仓，切换后仍由 DRAINING
+    实例执行；其余（OPEN/UNKNOWN，含空值）按开仓 fail-closed 取消。
+    """
+    async with database.session() as session:
+        return await cancel_open_pending_for_account_in_session(
+            session, account_id, reason=reason, actor=actor
+        )
+
+
+async def cancel_open_pending_for_account_in_session(
+    session: AsyncSession,
+    account_id: int,
+    *,
+    reason: str = CANCEL_ACCOUNT_RETAINED_OPEN,
+    actor: str = "system",
+) -> list[dict[str, Any]]:
+    """同事务取消旧账号未执行的非减仓 PENDING（账号切换原子流程使用）。"""
+    rows = (
+        (
+            await session.execute(
+                select(
+                    StrategyPendingSignal.pending_id,
+                    StrategyPendingSignal.instance_id,
+                    StrategyPendingSignal.signal_id,
+                    StrategyPendingSignal.symbol,
+                    StrategyPendingSignal.contract,
+                    StrategyPendingSignal.direction,
+                    StrategyPendingSignal.account_id,
+                ).where(
+                    StrategyPendingSignal.account_id == account_id,
+                    StrategyPendingSignal.status.in_(ACTIVE_PENDING_STATUSES),
+                    or_(
+                        StrategyPendingSignal.intent_hint.is_(None),
+                        func.upper(
+                            func.coalesce(StrategyPendingSignal.intent_hint, "")
+                        )
+                        != "CLOSE",
+                    ),
                 )
             )
         )
@@ -1120,7 +1172,12 @@ async def cancel_inactive_pending(
 
     事件驱动（stop/禁用/切换）已即时取消；本函数覆盖停机期间的状态变化与
     重启后的遗留记录，避免旧权限下挂起的意图在实例重新启动后被执行。
+
+    W-MA-A：账号非 active 但 retained（仍有敞口）时，只保留 ``intent_hint=CLOSE``
+    的减仓 PENDING；OPEN/UNKNOWN 一律取消（retained 禁止开新仓）。运行态判定
+    失败时保守保留，不把“查询失败”当成账号失效。
     """
+    retained_ids = await _load_retained_ids_for_pending()
     async with database.session() as session:
         # 绑定账号用于实时判定执行环境；PENDING 快照账号仅用于判断该账号是否仍可用。
         bound_account = aliased(TradeAccount)
@@ -1133,6 +1190,7 @@ async def cancel_inactive_pending(
                 StrategyPendingSignal.symbol,
                 StrategyPendingSignal.contract,
                 StrategyPendingSignal.direction,
+                StrategyPendingSignal.intent_hint,
                 StrategyPendingSignal.account_id,
                 StrategyInstance.status.label("instance_status"),
                 StrategyInstance.account_id.label("instance_account_id"),
@@ -1158,7 +1216,7 @@ async def cancel_inactive_pending(
 
         cancelled: list[dict[str, Any]] = []
         for row in rows:
-            reason = _inactive_reason(row)
+            reason = _inactive_reason(row, retained_ids=retained_ids)
             if reason is None:
                 continue
             cancelled.extend(
@@ -1167,13 +1225,30 @@ async def cancel_inactive_pending(
     return cancelled
 
 
-def _inactive_reason(row: Any) -> str | None:
+async def _load_retained_ids_for_pending() -> set[int] | None:
+    """巡检用 retained 集合；判定失败返回 None（保守保留非 active 账号意图）。"""
+    from .account_runtime import AccountRuntimeRegistry  # noqa: PLC0415 - 防循环导入
+
+    try:
+        snapshot = await AccountRuntimeRegistry().snapshot()
+    except Exception as exc:  # noqa: BLE001 - 判定失败不得误取消 PENDING
+        logger.warning("PENDING 巡检读取 retained 集合失败，按保守保留处理：%s", exc)
+        return None
+    if not snapshot.accounts_available:
+        return None
+    return set(snapshot.retained_ids)
+
+
+def _inactive_reason(row: Any, *, retained_ids: set[int] | None = None) -> str | None:
     """判定 PENDING 所属实例/用户/账号是否已失效；返回取消原因或 None。
 
     B-016：执行环境按实例绑定账号实时重算（不信任实例上的快照）；无绑定/
     账号缺失按 LIVE fail-closed（INV-16-5/INV-16-9）。
+
+    W-MA-A：``retained_ids`` 为 None 表示运行态判定不可用——非 active 账号
+    保守保留（OPEN 意图也会因账号不再 active 而无法报单，不会造成新敞口）。
     """
-    if str(row.instance_status).upper() not in {"STARTING", "RECOVERING", "RUNNING"}:
+    if str(row.instance_status).upper() not in ONLINE_INSTANCE_STATUSES:
         return CANCEL_INSTANCE_STOPPED
     if row.user_status is not None and str(row.user_status) == "disabled":
         return CANCEL_USER_DISABLED
@@ -1188,18 +1263,28 @@ def _inactive_reason(row: Any) -> str | None:
         and not bool(row.live_enabled)
     ):
         return CANCEL_LIVE_DISABLED
-    if not bool(row.account_active):
-        return CANCEL_ACCOUNT_INACTIVE
-    return None
+    if bool(row.account_active):
+        return None
+    if retained_ids is None:
+        return None
+    if int(row.account_id) in retained_ids:
+        # retained 只允许减仓意图；OPEN/UNKNOWN 不得继续执行。
+        if str(row.intent_hint or "").upper() != "CLOSE":
+            return CANCEL_ACCOUNT_RETAINED_OPEN
+        return None
+    return CANCEL_ACCOUNT_INACTIVE
 
 
 __all__ = [
     "ACTIVE_PENDING_STATUSES",
     "CANCEL_ACCOUNT_INACTIVE",
     "CANCEL_ACCOUNT_MISSING",
+    "CANCEL_ACCOUNT_RETAINED_OPEN",
     "CANCEL_INSTANCE_STOPPED",
     "CANCEL_LIVE_DISABLED",
     "CANCEL_USER_DISABLED",
+    "DRAINING_STATUS",
+    "ONLINE_INSTANCE_STATUSES",
     "RISK_PENDING_ACCOUNT_ISOLATED",
     "RISK_PENDING_CANCELLED",
     "RISK_PENDING_EXPIRED",
@@ -1209,7 +1294,8 @@ __all__ = [
     "TRANSITION_STATUSES",
     "apply_pending_ops",
     "cancel_inactive_pending",
-    "cancel_pending_for_account",
+    "cancel_open_pending_for_account",
+    "cancel_open_pending_for_account_in_session",
     "cancel_pending_for_account_in_session",
     "cancel_pending_for_instance",
     "cancel_pending_for_instance_in_session",

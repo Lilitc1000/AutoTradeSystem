@@ -41,6 +41,7 @@ from .margin_risk import (
 )
 from .pending_signal_service import (
     CANCEL_INSTANCE_STOPPED,
+    DRAINING_STATUS,
     cancel_pending_for_instance_in_session,
 )
 from .projections import project_trades
@@ -53,6 +54,9 @@ from .quota_service import (
 )
 
 ACTIVE_STATUSES = ("STARTING", "RECOVERING", "RUNNING")
+# W-MA-D：在线实例集合 = 正常活动 + 账号切换后的 DRAINING（仍消费减仓/保护）。
+# 配额/“运行中”统计仍只用 ACTIVE_STATUSES（DRAINING 不占新 live 配额，Q3）。
+ONLINE_STATUSES = (*ACTIVE_STATUSES, DRAINING_STATUS)
 NO_ACTIVE_ACCOUNT_MESSAGE = "请先创建并激活交易账号"
 # F-102：双击/网络重试的重复提交窗口。窗口内同内容的创建请求返回已有
 # 结果，不产生第二条策略/版本/实例；超过窗口仍允许用户有意创建同配置对象。
@@ -733,11 +737,11 @@ async def delete_instance(
     async with database.session() as session:
         instance = await _get_instance_row(session, instance_id, for_update=True)
         _ensure_access(instance.owner_id, actor_id, is_admin)
-        if instance.status in ACTIVE_STATUSES:
+        if instance.status in ONLINE_STATUSES:
             raise StrategyContractError(
                 409,
                 "INSTANCE_RUNNING",
-                "实例运行中，请先停止再删除",
+                "实例运行中（含 DRAINING），请先停止再删除",
                 instance_id=instance_id,
                 status=instance.status,
             )
@@ -1121,7 +1125,8 @@ async def stop_instances_by_owner(
 
     - ``owner_id=None`` 只停 owner 缺失的实例（INV-87-7 fail-closed）；
     - ``live_only=True`` 只停 LIVE（关闭 live_enabled，D-87-2）；
-    - 幂等：只处理 STARTING/RECOVERING/RUNNING，已 STOPPED 不重复写审计；
+    - 幂等：只处理在线实例（STARTING/RECOVERING/RUNNING/DRAINING），已 STOPPED
+      不重复写审计；DRAINING 同样必须在权限撤销时停止并取消 PENDING；
     - ``session`` 传入时复用调用方事务（用户更新与停实例原子提交）；
     - 审计/风险事件写入失败不回滚停止结果（INV-87-5），只告警。
     """
@@ -1160,7 +1165,7 @@ async def _stop_instances_by_owner(
         else StrategyInstance.owner_id == owner_id
     )
     stmt = select(StrategyInstance).where(
-        owner_filter, StrategyInstance.status.in_(ACTIVE_STATUSES)
+        owner_filter, StrategyInstance.status.in_(ONLINE_STATUSES)
     )
     rows = list((await session.execute(stmt.with_for_update())).scalars().all())
     if live_only:
@@ -1265,7 +1270,7 @@ async def list_permission_revoked_owners() -> list[dict[str, Any]]:
                 .outerjoin(
                     TradeAccount, TradeAccount.id == StrategyInstance.account_id
                 )
-                .where(StrategyInstance.status.in_(ACTIVE_STATUSES))
+                .where(StrategyInstance.status.in_(ONLINE_STATUSES))
             )
         ).all()
 
@@ -1303,13 +1308,16 @@ async def list_permission_revoked_owners() -> list[dict[str, Any]]:
 
 
 async def get_active_instances() -> list[dict[str, Any]]:
-    """supervisor 启动/巡检时取全部活动实例（M4-F-2 多实例 worker）。"""
+    """supervisor 启动/巡检时取全部在线实例（含 DRAINING）。
+
+    DRAINING 必须被 supervisor 加载，才能继续消费已落库 CLOSE PENDING 与保护单。
+    """
     async with database.session() as session:
         instances = (
             (
                 await session.execute(
                     select(StrategyInstance)
-                    .where(StrategyInstance.status.in_(ACTIVE_STATUSES))
+                    .where(StrategyInstance.status.in_(ONLINE_STATUSES))
                     .order_by(StrategyInstance.updated_at.desc())
                 )
             )
@@ -1863,6 +1871,7 @@ def _instance_dict(
 
 __all__ = [
     "ACTIVE_STATUSES",
+    "ONLINE_STATUSES",
     "RISK_PARAMS_SCHEMA",
     "PERMISSION_ACCOUNT_ENV_UNKNOWN",
     "PERMISSION_LIVE_DISABLED",

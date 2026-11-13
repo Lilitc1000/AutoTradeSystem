@@ -81,6 +81,8 @@ RISK_PENDING_SUPERSEDED = "PENDING_SUPERSEDED"
 RISK_PENDING_EXPIRED = "PENDING_NO_MARKET"
 # 6c：PENDING 重建信号后 pipeline 拒绝/忽略（无订单），必须留审计/风险事件。
 RISK_PENDING_REJECTED = "PENDING_REJECTED"
+# W-MA-D：DRAINING 实例只允许减仓，不执行任何开仓/加仓（含旧 OPEN PENDING）。
+RISK_PENDING_DRAINING_OPEN = "PENDING_DRAINING_OPEN"
 
 
 def _positive_decimal(value: Any) -> Decimal | None:
@@ -324,6 +326,7 @@ class StrategyRuntime:
         pending: Iterable[Mapping[str, Any]] | None = None,
         gap_limits: Mapping[str, Mapping[str, Any]] | None = None,
         runtime_account_id: int | None = None,
+        draining: bool = False,
     ) -> None:
         self.instance_id = instance_id
         self.loaded: LoadedStrategy = load_strategy(strategy_code)
@@ -423,6 +426,9 @@ class StrategyRuntime:
         # INV-82-15：运行期绑定账号（BACKTEST/无绑定账号为 None）。PENDING
         # 执行前必须与快照 account_id 完全一致，禁止跨账号下单。
         self.runtime_account_id = runtime_account_id
+        # W-MA-D：账号切换后的旧实例。不再产生新开仓/加仓意图，只继续执行
+        # 已落库的 CLOSE 减仓 PENDING 与本地保护单。
+        self.draining = bool(draining)
         self._pending_ops: list[dict[str, Any]] = []
         self._executed_pending_this_bar: list[tuple[str, Direction]] = []
         self.load_pending(pending or [])
@@ -863,6 +869,22 @@ class StrategyRuntime:
                     SignalOutcome(signal, "IGNORED", "PENDING_ALREADY_EXECUTED")
                 )
                 continue
+            if self.draining:
+                # W-MA-D/INV-MA-11：DRAINING 只允许平仓，不 park 新 PENDING。
+                intent = self._net_intent(
+                    signal.direction, signal.symbol, contract, Decimal(bar.close)
+                )
+                if intent != "CLOSE":
+                    self.log(
+                        f"DRAINING 实例忽略新开仓/加仓信号 {signal.symbol} {contract} "
+                        f"direction={signal.direction.value} intent={intent}",
+                        "WARNING",
+                        bar.ts,
+                    )
+                    outcomes.append(
+                        SignalOutcome(signal, "IGNORED", "DRAINING_NO_NEW_OPEN")
+                    )
+                    continue
             if park_untradable and not self._is_tradable_moment(signal.symbol, bar):
                 self._park_signal(bar, signal, contract)
                 continue
@@ -1123,6 +1145,26 @@ class StrategyRuntime:
             if self._pending_expired(pending):
                 self._expire_pending(pending)
                 continue
+            if self.draining and pending.intent_hint != "CLOSE":
+                # 切换时 OPEN/UNKNOWN PENDING 应已被取消；残留记录不得执行。
+                self._discard_pending(
+                    pending,
+                    first_price=None,
+                    gap_mode=None,
+                    gap_abs=None,
+                    gap_ratio=None,
+                    risk_rule=RISK_PENDING_DRAINING_OPEN,
+                    reason="实例 DRAINING，不执行开仓/加仓意图",
+                    detail={
+                        "pending_id": pending.pending_id,
+                        "signal_id": pending.signal_id,
+                        "symbol": pending.symbol,
+                        "contract": pending.contract,
+                        "direction": pending.direction.value,
+                        "intent_hint": pending.intent_hint,
+                    },
+                )
+                continue
             # INV-82-15：快照账号必须与运行期绑定账号一致（停机换账号后重启）。
             # 不一致 → 不下单、写风险事件。
             if pending.account_id != self.runtime_account_id:
@@ -1248,6 +1290,19 @@ class StrategyRuntime:
             "threshold": str(threshold),
             "intent": intent,
         }
+        # W-MA-D：执行时重算净敞口；DRAINING 下若已变为开仓/加仓则作废。
+        if self.draining and intent != "CLOSE":
+            self._discard_pending(
+                pending,
+                first_price=first_price,
+                gap_mode=gap_mode,
+                gap_abs=gap_abs,
+                gap_ratio=gap_ratio,
+                risk_rule=RISK_PENDING_DRAINING_OPEN,
+                reason="实例 DRAINING，执行时重算意图非减仓",
+                detail=detail,
+            )
+            return None
         # D-82-9 A：实际裁决为平仓时豁免 gap（风控优先，避免该平不平）。
         if intent != "CLOSE" and exceeded:
             rule = (
@@ -1693,6 +1748,7 @@ __all__ = [
     "RISK_BAR_MISSING_FINAL",
     "RISK_PENDING_ACCOUNT_MISMATCH",
     "RISK_PENDING_CONTRACT_INVALID",
+    "RISK_PENDING_DRAINING_OPEN",
     "RISK_PENDING_EXPIRED",
     "RISK_PENDING_GAP_EXCEEDED",
     "RISK_PENDING_GAP_UNVERIFIABLE",

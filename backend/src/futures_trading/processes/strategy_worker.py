@@ -152,6 +152,7 @@ def main() -> None:
             runtime_account_id=(
                 int(init["account_id"]) if init.get("account_id") is not None else None
             ),
+            draining=bool(init.get("draining", False)),
         )
         bars: dict[tuple[str, int], list[Bar]] = {}
         for item in init.get("bars") or []:

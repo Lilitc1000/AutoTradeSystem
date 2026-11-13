@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...common.crypto import decrypt, encrypt
 from ...common.errors import ValidationError
+from ...common.settings import settings
 from ...common.types import ZERO
 from ..infrastructure.ctp.ctp_session_profile import (
     DEFAULT_PROFILE,
@@ -33,7 +34,9 @@ from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import (
     AuditLog,
     Order,
+    ProtectiveOrder,
     StrategyInstance,
+    StrategyPendingSignal,
     Trade,
     TradeAccount,
     WebUser,
@@ -44,11 +47,15 @@ from .account_environment import (
     environment_warning,
     normalize_environment,
 )
+from .account_runtime import (
+    AccountRuntimeRegistry,
+)
 from .broker_snapshot import read_broker_position_snapshot
 from .pending_signal_service import (
     CANCEL_ACCOUNT_INACTIVE,
     CANCEL_INSTANCE_STOPPED,
-    cancel_pending_for_account,
+    DRAINING_STATUS,
+    cancel_open_pending_for_account,
     cancel_pending_for_account_in_session,
     cancel_pending_for_instance_in_session,
 )
@@ -57,8 +64,8 @@ from .strategy_service import ACTIVE_STATUSES
 
 logger = logging.getLogger(__name__)
 
-# 受控切换停止实例时写入 last_error，便于用户在策略页看到“需手动重启”。
-SWITCH_STOPPED_MESSAGE = "交易账号切换，实例已停止，请在新账号手动重启"
+# 受控切换把旧实例转 DRAINING：不再产生新 OPEN，继续消费已落库减仓意图。
+SWITCH_DRAINING_MESSAGE = "交易账号切换，实例转为 DRAINING，仅继续执行已落库减仓意图"
 ACCOUNT_DELETED_STOPPED_MESSAGE = "交易账号已删除，实例已停止"
 ACTIVE_ORDER_STATUSES = ("PENDING", "SUBMITTED", "PARTIAL")
 
@@ -119,6 +126,33 @@ def _to_view(row: TradeAccount) -> dict[str, Any]:
         "last_test_at": row.last_test_at.isoformat() if row.last_test_at else None,
         "last_test_msg": row.last_test_msg,
         "created_at": row.created_at.isoformat(),
+    }
+
+
+def _account_config(
+    row: TradeAccount,
+    *,
+    is_active: bool,
+    retained_reasons: Sequence[str],
+) -> dict[str, Any]:
+    """账号行 → 网关配置（已解密；凭证只存在于内存，不写日志）。"""
+    return {
+        "account_id": row.id,
+        "owner_id": row.owner_id,
+        # F80-B：行情读端按账号环境选源（LIVE 只读 CTP），必须随账号
+        # 配置一起下发，禁止调用方自行推断环境。
+        "environment": normalize_environment(row.environment),
+        "ctp_session_profile": (row.ctp_session_profile or DEFAULT_PROFILE.value),
+        "user_id": row.user_id,
+        "broker_id": row.broker_id,
+        "password": decrypt(row.encrypted_password),
+        "app_id": row.app_id,
+        "auth_code": decrypt(row.encrypted_auth_code) if row.encrypted_auth_code else "",
+        "md_front": row.md_front,
+        "trade_front": row.trade_front,
+        # W-MA-B：网关据此决定会话是否可接新单；retained 会话不关闭。
+        "is_active": bool(is_active),
+        "retained_reasons": list(retained_reasons),
     }
 
 
@@ -209,29 +243,29 @@ def _strip_required(field: str, value: Any) -> str:
     return text
 
 
-async def _stop_instances_for_switch(
+async def _drain_instances_for_switch(
     session: AsyncSession,
     instances: Sequence[StrategyInstance],
     *,
     actor: str,
     target_account_id: int,
 ) -> list[str]:
-    """受控切换：在同一事务内停止实例 + 取消 ACTIVE PENDING（INV-16-9/14）。"""
+    """受控切换：旧实例转 DRAINING，不取消 PENDING（W-MA-A/B 新决策）。
+
+    - 旧实例不再产生新 OPEN 意图（DRAINING 门控由 strategy_core 消费，W-MA-D）；
+    - 切换提交后仅取消旧账号未执行的 OPEN/UNKNOWN PENDING；
+    - ``intent_hint=CLOSE`` 的减仓 PENDING 保留，由 DRAINING 实例继续执行；
+    - 保护单/平仓/撤单不因切换取消（由 trade_gateway retained 会话承载）。
+    """
     now = datetime.now(UTC)
     instance_ids: list[str] = []
     for instance in instances:
-        instance.status = "STOPPED"
-        instance.last_error = SWITCH_STOPPED_MESSAGE
+        instance.status = DRAINING_STATUS
+        instance.last_error = SWITCH_DRAINING_MESSAGE
         instance.updated_at = now
-        await cancel_pending_for_instance_in_session(
-            session,
-            instance.instance_id,
-            reason=CANCEL_INSTANCE_STOPPED,
-            actor=actor,
-        )
         session.add(
             AuditLog(
-                action="strategy.stop",
+                action="strategy.draining",
                 actor=actor,
                 detail={
                     "instance_id": instance.instance_id,
@@ -332,6 +366,54 @@ async def _count_account_positions(
     return False, local_count
 
 
+async def _count_account_protective(
+    session: AsyncSession, account_id: int
+) -> tuple[bool, int]:
+    """统计该账号在线保护单数（ARMED/TRIGGERED/EXECUTING）。"""
+    try:
+        async with session.begin_nested():
+            count = (
+                await session.execute(
+                    select(func.count())
+                    .select_from(ProtectiveOrder)
+                    .where(
+                        ProtectiveOrder.account_id == account_id,
+                        ProtectiveOrder.status.in_(
+                            ("ARMED", "TRIGGERED", "EXECUTING")
+                        ),
+                    )
+                )
+            ).scalar_one()
+        return True, int(count)
+    except Exception as exc:  # noqa: BLE001 - 预检数据不可用不阻断切换
+        logger.warning("切换预检保护单查询失败 account=%s：%s", account_id, exc)
+        return False, 0
+
+
+async def _count_account_pending(
+    session: AsyncSession, account_id: int
+) -> tuple[bool, int]:
+    """统计该账号 ACTIVE PENDING（PENDING/EXECUTING）。"""
+    try:
+        async with session.begin_nested():
+            count = (
+                await session.execute(
+                    select(func.count())
+                    .select_from(StrategyPendingSignal)
+                    .where(
+                        StrategyPendingSignal.account_id == account_id,
+                        StrategyPendingSignal.status.in_(
+                            ("PENDING", "EXECUTING")
+                        ),
+                    )
+                )
+            ).scalar_one()
+        return True, int(count)
+    except Exception as exc:  # noqa: BLE001 - 预检数据不可用不阻断切换
+        logger.warning("切换预检 PENDING 查询失败 account=%s：%s", account_id, exc)
+        return False, 0
+
+
 async def _count_account_orders(session: AsyncSession, account_id: int) -> tuple[bool, int]:
     """统计该账号活动挂单数（PENDING/SUBMITTED/PARTIAL）。"""
     try:
@@ -369,7 +451,38 @@ class AccountService:
             if not is_admin:
                 stmt = stmt.where(TradeAccount.owner_id == owner_id)
             rows = (await session.execute(stmt)).scalars().all()
-        return [_to_view(r) for r in rows]
+        views = [_to_view(r) for r in rows]
+        snapshot = await self._runtime_snapshot()
+        for view in views:
+            account_id = int(view["id"])
+            if snapshot is None:
+                # 判定不可用：非 active 账号按“保护中”保守展示，绝不显示为空闲。
+                view["runtime_state"] = (
+                    "ACTIVE" if view["is_active"] else "RETAINED"
+                )
+                view["retained_reasons"] = []
+                view["runtime_state_available"] = False
+                continue
+            reasons = list(snapshot.reasons_for(account_id))
+            if snapshot.is_active(account_id):
+                state = "ACTIVE"
+            elif snapshot.is_retained(account_id):
+                state = "RETAINED"
+            else:
+                state = "IDLE"
+            view["runtime_state"] = state
+            view["retained_reasons"] = reasons
+            view["runtime_state_available"] = snapshot.accounts_available
+        return views
+
+    @staticmethod
+    async def _runtime_snapshot() -> Any:
+        """实时运行态快照；查询失败返回 None（调用方按保守口径展示）。"""
+        try:
+            return await AccountRuntimeRegistry().snapshot()
+        except Exception as exc:  # noqa: BLE001 - 展示降级不得让列表 500
+            logger.warning("账号列表运行态判定失败，按保守口径展示：%s", exc)
+            return None
 
     async def create_account(
         self,
@@ -621,10 +734,12 @@ class AccountService:
                 .scalars()
                 .all()
             )
+            # DRAINING 实例同样在线（继续消费减仓意图）：删除账号必须先停止，
+            # 否则 FK SET NULL 后会留下“无绑定但仍在 DRAINING”的半状态。
             active_instances = [
                 instance
                 for instance in instances
-                if instance.status in ACTIVE_STATUSES
+                if instance.status in (*ACTIVE_STATUSES, DRAINING_STATUS)
             ]
             now = datetime.now(UTC)
             for instance in active_instances:
@@ -687,15 +802,18 @@ class AccountService:
     ) -> dict[str, Any]:
         """设为该 owner 的激活账号（原子撤销同 owner 其他）。
 
-        B-016 受控切换（INV-16-8/14）：
+        W-MA-A/B 受控切换（覆盖 B-016 的“停实例 + 取消全部 PENDING”）：
         - 目标已是 active → 幂等返回，不要求停实例、不取消 PENDING/不广播；
         - 有活动实例且 ``stop_instances=false`` → 抛 ``ActiveInstancesRunningError``
           （路由映射 409），active 不变；
-        - ``stop_instances=true`` → 同一事务内停实例 + 取消 ACTIVE PENDING +
-          切 active；任一步失败整批回滚，不自动重启实例。
+        - ``stop_instances=true`` → 同一事务内旧实例转 ``DRAINING`` + 切 active；
+          提交后只取消旧账号未执行的 OPEN/UNKNOWN PENDING，``CLOSE`` 减仓意图与
+          保护单保留（用户 2026-11-13 裁决，设计页 Q2 已同步）；
+        - 任一步失败整批回滚，不自动重启实例。
         """
-        stopped_instance_ids: list[str] = []
+        draining_instance_ids: list[str] = []
         previous_account_ids: list[int] = []
+        retained_previous_ids: list[int] = []
         changed = False
         async with _session() as session:
             row = await session.get(TradeAccount, account_id)
@@ -732,7 +850,9 @@ class AccountService:
                             select(StrategyInstance)
                             .where(
                                 instance_filter,
-                                StrategyInstance.status.in_(ACTIVE_STATUSES),
+                                StrategyInstance.status.in_(
+                                    (*ACTIVE_STATUSES, DRAINING_STATUS)
+                                ),
                             )
                             .with_for_update()
                         )
@@ -740,13 +860,22 @@ class AccountService:
                     .scalars()
                     .all()
                 )
-                if instances and not stop_instances:
+                # 已有 DRAINING 实例不阻塞切换（不再产生新意图），保持原状态。
+                active_instances = [
+                    instance
+                    for instance in instances
+                    if instance.status in ACTIVE_STATUSES
+                ]
+                if active_instances and not stop_instances:
                     raise ActiveInstancesRunningError(
-                        [instance.instance_id for instance in instances]
+                        [instance.instance_id for instance in active_instances]
                     )
-                if instances:
-                    stopped_instance_ids = await _stop_instances_for_switch(
-                        session, instances, actor=actor, target_account_id=account_id
+                if active_instances:
+                    draining_instance_ids = await _drain_instances_for_switch(
+                        session,
+                        active_instances,
+                        actor=actor,
+                        target_account_id=account_id,
                     )
                 previous_account_ids = [
                     int(value)
@@ -774,7 +903,7 @@ class AccountService:
                             "old_account_ids": previous_account_ids,
                             "new_account_id": account_id,
                             "owner_id": target_owner_id,
-                            "stopped_instance_ids": stopped_instance_ids,
+                            "draining_instance_ids": draining_instance_ids,
                             "stop_instances": stop_instances,
                         },
                     )
@@ -782,18 +911,34 @@ class AccountService:
                 changed = True
                 view = _to_view(row)
         if changed:
-            # F-82 A1-6c：账号切换后旧账号 PENDING 不得再被执行（INV-82-15）。
-            # 提交后失败不影响切换结果，30s 巡检兜底。
+            # W-MA-A：切换后旧账号只取消未执行的 OPEN/UNKNOWN PENDING；减仓
+            # PENDING 与保护单继续由 retained/DRAINING 通道执行。提交后失败不影响
+            # 切换结果，巡检兜底。
             for previous_id in previous_account_ids:
                 try:
-                    await cancel_pending_for_account(
-                        previous_id, reason=CANCEL_ACCOUNT_INACTIVE, actor="system"
-                    )
+                    await cancel_open_pending_for_account(previous_id, actor="system")
                 except Exception as exc:  # noqa: BLE001 - 切换已提交，巡检兜底
-                    logger.error("旧账号 %s PENDING 取消失败（巡检兜底）：%s", previous_id, exc)
+                    logger.error(
+                        "旧账号 %s OPEN PENDING 取消失败（巡检兜底）：%s", previous_id, exc
+                    )
+            retained_previous_ids = await self._retained_ids(previous_account_ids)
         view["changed"] = changed
-        view["stopped_instance_ids"] = stopped_instance_ids
+        view["draining_instance_ids"] = draining_instance_ids
+        view["retained_previous_ids"] = retained_previous_ids
         return view
+
+    @staticmethod
+    async def _retained_ids(account_ids: Sequence[int]) -> list[int]:
+        """切换后旧账号中仍 retained 的 id（判定失败返回空，不阻断切换结果）。"""
+        if not account_ids:
+            return []
+        try:
+            snapshot = await AccountRuntimeRegistry().snapshot(force=True)
+        except Exception as exc:  # noqa: BLE001 - 展示信息失败不影响切换
+            logger.warning("切换后 retained 判定失败（不回滚切换）：%s", exc)
+            return []
+        wanted = {int(value) for value in account_ids}
+        return sorted(account_id for account_id in snapshot.retained_ids if account_id in wanted)
 
     async def switch_preflight(
         self,
@@ -841,7 +986,9 @@ class AccountService:
                             select(StrategyInstance)
                             .where(
                                 instance_filter,
-                                StrategyInstance.status.in_(ACTIVE_STATUSES),
+                                StrategyInstance.status.in_(
+                                    (*ACTIVE_STATUSES, DRAINING_STATUS)
+                                ),
                             )
                             .order_by(StrategyInstance.instance_id)
                         )
@@ -850,28 +997,95 @@ class AccountService:
                     .all()
                 )
             ]
+            owner_status = (
+                (
+                    await session.execute(
+                        select(WebUser.status).where(WebUser.id == target_owner_id)
+                    )
+                ).scalar_one_or_none()
+                if target_owner_id is not None
+                else None
+            )
             current_positions_count = 0
             current_orders_count = 0
+            current_protective_count = 0
+            current_pending_count = 0
             positions_available = True
             orders_available = True
+            protective_available = True
+            pending_available = True
             if current_account_id is not None:
+                account_id = int(current_account_id)
                 positions_available, current_positions_count = await _count_account_positions(
-                    session, int(current_account_id)
+                    session, account_id
                 )
                 orders_available, current_orders_count = await _count_account_orders(
-                    session, int(current_account_id)
+                    session, account_id
                 )
+                protective_available, current_protective_count = (
+                    await _count_account_protective(session, account_id)
+                )
+                pending_available, current_pending_count = await _count_account_pending(
+                    session, account_id
+                )
+            current_id = int(current_account_id) if current_account_id is not None else None
+            snapshot = await self._runtime_snapshot_with_assumed_inactive(current_id)
+            if snapshot is None:
+                # 判定不可用：预检按“切换后旧账号仍保留”保守展示，不误报可安全关闭。
+                retained_after_switch = current_id is not None
+                retained_reasons: list[str] = []
+            else:
+                retained_after_switch = (
+                    current_id is not None and snapshot.is_retained(current_id)
+                )
+                retained_reasons = (
+                    list(snapshot.reasons_for(current_id))
+                    if current_id is not None
+                    else []
+                )
+            projected_ids = (
+                set(snapshot.retained_ids) if snapshot is not None else set()
+            ) | {target_account_id}
+            projected_md_sessions = len(projected_ids)
+            capacity_ok = projected_md_sessions <= settings.md_max_accounts
+            blocked_reason: str | None = None
+            if str(owner_status or "").lower() == "disabled":
+                blocked_reason = "OWNER_DISABLED"
+            elif not capacity_ok:
+                blocked_reason = "MD_CAPACITY"
             return {
-                "current_account_id": (
-                    int(current_account_id) if current_account_id is not None else None
-                ),
+                "current_account_id": current_id,
                 "target_account_id": target_account_id,
                 "active_instances": active_instances,
                 "current_positions_count": current_positions_count,
                 "current_orders_count": current_orders_count,
+                "current_protective_count": current_protective_count,
+                "current_pending_count": current_pending_count,
                 "positions_available": positions_available,
                 "orders_available": orders_available,
+                "protective_available": protective_available,
+                "pending_available": pending_available,
+                "retained_after_switch": retained_after_switch,
+                "retained_reasons": retained_reasons,
+                "projected_md_sessions": projected_md_sessions,
+                "capacity_ok": capacity_ok,
+                "blocked_reason": blocked_reason,
             }
+
+    @staticmethod
+    async def _runtime_snapshot_with_assumed_inactive(
+        account_id: int | None,
+    ) -> Any:
+        """预检：把当前账号按“切换后非 active”重新判定 retained。"""
+        if account_id is None:
+            return None
+        try:
+            return await AccountRuntimeRegistry().snapshot(
+                force=True, assume_inactive={account_id}
+            )
+        except Exception as exc:  # noqa: BLE001 - 预检降级不阻断切换
+            logger.warning("切换预检 retained 判定失败：%s", exc)
+            return None
 
     async def get_active_id(self, *, owner_id: int | None = None) -> int | None:
         async with _session() as session:
@@ -906,7 +1120,11 @@ class AccountService:
         }
 
     async def active_configs(self) -> list[dict[str, Any]]:
-        """全部激活账号 → 供 trade_gateway 建立多个账户会话。"""
+        """全部激活账号 → 供行情单账号会话等调用方（active-only）。
+
+        W-MA-C 会把 md 会话升级为 active ∪ retained；交易出口必须使用
+        ``runtime_configs()``，不得用本方法关闭 retained 会话。
+        """
         async with _session() as session:
             rows = (
                 await session.execute(
@@ -915,24 +1133,35 @@ class AccountService:
                     .order_by(TradeAccount.id)
                 )
             ).scalars().all()
+        return [_account_config(row, is_active=True, retained_reasons=()) for row in rows]
+
+    async def runtime_configs(self) -> list[dict[str, Any]]:
+        """active ∪ retained 账号 → 供 trade_gateway 建立/保留执行会话。
+
+        ``is_active=False`` 的会话是 retained：只允许平仓/撤单/保护/对账，禁止
+        新开仓。运行态判定失败时抛错，调用方必须保留现有会话而不是当成无账号
+        （INV-MA-5）。
+        """
+        snapshot = await AccountRuntimeRegistry().snapshot(force=True)
+        if not snapshot.accounts_available:
+            raise RuntimeError("账号运行态判定失败，保留现有交易会话")
+        account_ids = sorted(set(snapshot.retained_ids) | set(snapshot.active_ids))
+        if not account_ids:
+            return []
+        async with _session() as session:
+            rows = (
+                await session.execute(
+                    select(TradeAccount)
+                    .where(TradeAccount.id.in_(account_ids))
+                    .order_by(TradeAccount.id)
+                )
+            ).scalars().all()
         return [
-            {
-                "account_id": row.id,
-                "owner_id": row.owner_id,
-                # F80-B：行情读端按账号环境选源（LIVE 只读 CTP），必须随账号
-                # 配置一起下发，禁止调用方自行推断环境。
-                "environment": normalize_environment(row.environment),
-                "ctp_session_profile": (
-                    row.ctp_session_profile or DEFAULT_PROFILE.value
-                ),
-                "user_id": row.user_id,
-                "broker_id": row.broker_id,
-                "password": decrypt(row.encrypted_password),
-                "app_id": row.app_id,
-                "auth_code": decrypt(row.encrypted_auth_code) if row.encrypted_auth_code else "",
-                "md_front": row.md_front,
-                "trade_front": row.trade_front,
-            }
+            _account_config(
+                row,
+                is_active=int(row.id) in snapshot.active_ids,
+                retained_reasons=snapshot.reasons_for(int(row.id)),
+            )
             for row in rows
         ]
 

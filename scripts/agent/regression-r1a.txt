@@ -12,12 +12,15 @@ tests/application/test_broker_sync.py
 tests/application/test_execution.py
 tests/application/test_strategy_runtime.py
 tests/application/test_strategy_runtime_pending.py
+tests/application/test_strategy_draining.py
 tests/application/test_pending_signal_service.py
 tests/application/test_user_management.py
 tests/application/test_account_service.py
 tests/application/test_account_environment.py
 tests/application/test_strategy_instance_binding.py
 tests/application/test_account_switch.py
+tests/application/test_account_runtime.py
+tests/application/test_pending_signal_retained.py
 tests/persistence/test_pending_signals.py
 tests/persistence/test_account_environment_migration.py
 tests/persistence/test_ctp_session_profile_migration.py

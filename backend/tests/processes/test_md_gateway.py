@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import sys
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -15,7 +14,6 @@ from futures_trading.trading.application.ctp_subscription_registry import (
     CtpSubscriptionRegistry,
     InMemorySubscriptionStore,
 )
-from futures_trading.trading.infrastructure.ctp.adapters import CtpConfig
 from futures_trading.trading.infrastructure.ctp.ctp_session_profile import CtpSessionProfile
 from futures_trading.trading.infrastructure.ctp.subscription_manager import (
     SUBSCRIBE_CHANNEL,
@@ -23,88 +21,6 @@ from futures_trading.trading.infrastructure.ctp.subscription_manager import (
     CtpDemandCollector,
     CtpSubscriptionManager,
 )
-
-
-class _FakeMd:
-    def __init__(self) -> None:
-        self.subscribed: list[str] = []
-
-    def subscribe(self, symbols: list[str]) -> None:
-        self.subscribed = symbols
-
-
-class _LogRecorder:
-    def __init__(self) -> None:
-        self.errors: list[str] = []
-
-    def error(self, msg: str, *args: Any, **_kwargs: Any) -> None:
-        self.errors.append(msg % args if args else msg)
-
-    def info(self, *args: Any, **_kwargs: Any) -> None:
-        pass
-
-    def warning(self, *args: Any, **_kwargs: Any) -> None:
-        pass
-
-
-def _set_ctp_argv(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(sys, "argv", ["md_gateway", "--source", "ctp", "--symbols", "rb2701"])
-
-
-async def _no_config() -> CtpConfig | None:
-    return None
-
-
-def test_ctp_source_without_active_account_does_not_start_worker(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _set_ctp_argv(monkeypatch)
-    monkeypatch.setattr(G, "_resolve_ctp_config", _no_config)
-    recorder = _LogRecorder()
-    monkeypatch.setattr(G, "logger", recorder)
-    created: list[Any] = []
-
-    def _create(*_args: Any, **_kwargs: Any) -> _FakeMd:
-        created.append(_args)
-        return _FakeMd()
-
-    monkeypatch.setattr(G.CtpMarketData, "create", staticmethod(_create))
-
-    G.main()
-
-    assert created == []
-    assert any("fail-closed" in message for message in recorder.errors)
-
-
-def test_ctp_source_passes_active_account_id_to_market_data(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _set_ctp_argv(monkeypatch)
-    config = CtpConfig(account_id=331)
-
-    async def _config() -> CtpConfig:
-        return config
-
-    monkeypatch.setattr(G, "_resolve_ctp_config", _config)
-    created: list[CtpConfig] = []
-    fake_md = _FakeMd()
-
-    def _create(cfg: CtpConfig, *_args: Any, **_kwargs: Any) -> _FakeMd:
-        created.append(cfg)
-        return fake_md
-
-    async def _run(*_args: Any, **_kwargs: Any) -> None:
-        return None
-
-    monkeypatch.setattr(G.CtpMarketData, "create", staticmethod(_create))
-    monkeypatch.setattr(G, "_run_ctp", _run)
-
-    G.main()
-
-    assert len(created) == 1
-    assert created[0].account_id == 331
-    assert fake_md.subscribed == ["rb2701"]
-
 
 # ---------------------------------------------------------------- F80-C1 协调器
 
@@ -356,43 +272,6 @@ async def test_coordinator_collector_failure_does_not_unsubscribe() -> None:
     assert plan.active == (_CONTRACT,)
 
 
-async def test_coordinator_account_switch_with_hard_sources_keeps_session() -> None:
-    """C1 账号切换：仍有持仓/保护单/挂单时拒绝切换，不退订、不丢旧会话行情。"""
-    reader = _SourceReader()
-    coordinator, md, redis, registry = _coordinator(reader)
-    await coordinator.sync_once(now=_NOW)
-
-    reader.active = frozenset({999})
-    await coordinator.sync_once(now=_NOW + timedelta(seconds=15))
-
-    # 硬保留：绝不静默退订，也不把旧账号标成 session_down（旧保护单仍需行情）。
-    assert md.unsubscribed == []
-    assert await registry.want_contracts(_ACCOUNT) == {
-        _CONTRACT: frozenset({"POSITION"})
-    }
-    assert f"{_PREFIX}:md:ctp:capability:{_ACCOUNT}:{_CONTRACT}" not in redis.strings
-    assert coordinator._retired is False  # noqa: SLF001 - 进程继续服务旧账号
-
-
-async def test_coordinator_account_switch_without_hard_sources_retires() -> None:
-    """来源全空：单账号会话才允许退订 + session_down，等待重启切新账号。"""
-    reader = _SourceReader()
-    coordinator, md, redis, registry = _coordinator(reader)
-    await coordinator.sync_once(now=_NOW)
-
-    # 先让注册表看到持仓引用归零（进入宽限），再切走 active 账号。
-    reader.position = frozenset()
-    await coordinator.sync_once(now=_NOW + timedelta(seconds=15))
-    reader.active = frozenset({999})
-    await coordinator.sync_once(now=_NOW + timedelta(seconds=30))
-
-    assert md.unsubscribed == [_CONTRACT]
-    payload = json.loads(redis.strings[f"{_PREFIX}:md:ctp:capability:{_ACCOUNT}:{_CONTRACT}"])
-    assert payload["capability"] == "session_down"
-    assert await registry.want_contracts(_ACCOUNT) == {}
-    assert coordinator._retired is True  # noqa: SLF001 - 主循环可安全结束
-
-
 async def test_coordinator_handle_message_rejects_other_account() -> None:
     """控制通道非本会话账号 → session_down，不发起订阅。"""
     coordinator, md, redis, _registry = _coordinator()
@@ -542,41 +421,6 @@ async def test_run_ctp_resumes_after_window_reopens(
 
     assert md.calls == ["pause", "resume", "stop"]
     assert sleep.calls >= 2
-
-
-@pytest.mark.parametrize(
-    ("account_id", "raw_profile", "expected"),
-    [
-        (318, "SIMNOW_7X24", CtpSessionProfile.SIMNOW_7X24),
-        (331, "STANDARD", CtpSessionProfile.STANDARD),
-        (331, "", CtpSessionProfile.STANDARD),
-    ],
-)
-def test_ctp_source_uses_active_account_profile(
-    monkeypatch: pytest.MonkeyPatch,
-    account_id: int,
-    raw_profile: str,
-    expected: CtpSessionProfile,
-) -> None:
-    """318 读取账号配置 SIMNOW_7X24；331/空值默认 STANDARD，不按账号名猜测。"""
-    _set_ctp_argv(monkeypatch)
-    config = CtpConfig(account_id=account_id, ctp_session_profile=raw_profile)
-
-    async def _config() -> CtpConfig:
-        return config
-
-    monkeypatch.setattr(G, "_resolve_ctp_config", _config)
-    captured: dict[str, Any] = {}
-
-    async def _run(*_args: Any, **kwargs: Any) -> None:
-        captured.update(kwargs)
-
-    monkeypatch.setattr(G, "_run_ctp", _run)
-    monkeypatch.setattr(G.CtpMarketData, "create", staticmethod(lambda *_a, **_k: _FakeMd()))
-
-    G.main()
-
-    assert captured["profile"] == expected
 
 
 async def test_apply_session_state_marks_down_and_reprobes_on_up() -> None:

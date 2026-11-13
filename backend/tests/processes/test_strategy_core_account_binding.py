@@ -44,14 +44,24 @@ class FakeBus:
         self.outcomes.append(payload)
 
 
-def _patch_account(monkeypatch: pytest.MonkeyPatch, account_id: int | None) -> list[int | None]:
-    calls: list[int | None] = []
+def _patch_account(
+    monkeypatch: pytest.MonkeyPatch, retained_ids: set[int]
+) -> list[int]:
+    """运行态判定替身：``retained_ids`` 是 active ∪ retained 的集合。"""
+    calls: list[int] = []
 
-    async def fake_get_active_id(self, *, owner_id: int | None = None):  # noqa: ANN001, ARG001
-        calls.append(owner_id)
-        return account_id
+    class _Snapshot:
+        accounts_available = True
+        active_ids = tuple(sorted(retained_ids))
 
-    monkeypatch.setattr(strategy_core.AccountService, "get_active_id", fake_get_active_id)
+        def is_retained(self, account_id: int) -> bool:
+            calls.append(int(account_id))
+            return int(account_id) in retained_ids
+
+    async def fake_snapshot(self, **_kwargs):  # noqa: ANN001, ANN003, ARG001
+        return _Snapshot()
+
+    monkeypatch.setattr(strategy_core.AccountRuntimeRegistry, "snapshot", fake_snapshot)
     return calls
 
 
@@ -172,7 +182,8 @@ class TestRuntimeAccountChange:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """P0：运行中账号切换 → 停止 + P0 风险事件，旧账号持仓的订单不得发出。"""
-        _patch_account(monkeypatch, 202)  # 当前激活已从 101 切到 202
+        # 当前 active=202，且旧账号 101 已无持仓/保护/减仓 PENDING → 不在线。
+        _patch_account(monkeypatch, {202})
         status_calls, audit_calls, risk_calls, log_calls = _patch_side_effects(monkeypatch)
         sandbox = FakeSandbox(
             [
@@ -201,20 +212,20 @@ class TestRuntimeAccountChange:
             )
         assert bus.published == []  # 订单被丢弃，不用新账号发单
         assert status_calls[-1][1] == "STOPPED"
-        assert "已变化" in str(status_calls[-1][2])
+        assert "已不在线" in str(status_calls[-1][2])
         assert any(action == "strategy.account_binding_changed" for action, *_ in audit_calls)
         assert risk_calls
         assert risk_calls[0][0] == strategy_core.ACCOUNT_BINDING_CHANGED_RULE
         assert risk_calls[0][1] == "P0"
         assert risk_calls[0][2] == "si-sim"
         assert risk_calls[0][3]["bound_account_id"] == 101
-        assert risk_calls[0][3]["current_account_id"] == 202
-        assert any("已变化" in message for _iid, message, _level in log_calls)
+        assert risk_calls[0][3]["current_account_id"] is None
+        assert any("已不在线" in message for _iid, message, _level in log_calls)
 
     async def test_unchanged_account_uses_startup_binding(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _patch_account(monkeypatch, 101)
+        _patch_account(monkeypatch, {101})
         _patch_side_effects(monkeypatch)
         sandbox = FakeSandbox(
             [
@@ -246,7 +257,7 @@ class TestRuntimeAccountChange:
     async def test_idle_account_checks_are_throttled(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        calls = _patch_account(monkeypatch, 101)
+        calls = _patch_account(monkeypatch, {101})
         _patch_side_effects(monkeypatch)
         sandbox = FakeSandbox([{"type": "heartbeat"}, {"type": "heartbeat"}])
         await strategy_core.StrategySupervisor()._consume_worker(
@@ -258,14 +269,14 @@ class TestRuntimeAccountChange:
             runtime_account_id=101,
         )
         # 首条消息做一次基线校验，5 秒内第二条空转消息不重复查询。
-        assert calls == [1]
+        assert calls == [101]
 
 
 async def test_worker_observations_are_persisted_as_risk_events(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """F-82 A1-3：沙箱无 DB，缺 final/冲突观测必须由父进程落 risk_events。"""
-    _patch_account(monkeypatch, 101)
+    _patch_account(monkeypatch, {101})
     _status_calls, _audit_calls, risk_calls, _log_calls = _patch_side_effects(monkeypatch)
     sandbox = FakeSandbox(
         [

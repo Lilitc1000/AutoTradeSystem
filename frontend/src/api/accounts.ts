@@ -13,6 +13,11 @@ export type { CtpSessionProfile };
 export type AccountEnvironment = "LIVE" | "SIM" | "UNKNOWN";
 export type EffectiveEnvironment = "LIVE" | "SIM";
 
+/** W-MA-A 运行态：ACTIVE=使用中，RETAINED=保护中（非 active 仍有敞口），IDLE=空闲。 */
+export type AccountRuntimeState = "ACTIVE" | "RETAINED" | "IDLE";
+/** retained 原因枚举（与后端 account_runtime.py 一致）；未知值由渲染层兜底。 */
+export type RetainedReason = "POSITION" | "PROTECTIVE" | "PENDING" | "OPEN_ORDERS";
+
 export interface TradeAccountView {
   id: number;
   owner_id?: number | null;
@@ -30,6 +35,12 @@ export interface TradeAccountView {
   md_front: string;
   trade_front: string;
   is_active: boolean;
+  /** W-MA-A：后端运行态；旧响应缺失时回退到 is_active 口径。 */
+  runtime_state?: AccountRuntimeState | null;
+  /** RETAINED 的原因（持仓/保护单/待执行减仓信号/未完成委托）。 */
+  retained_reasons?: string[] | null;
+  /** false = 运行态判定查询失败，非 active 账号按“保护中”保守展示。 */
+  runtime_state_available?: boolean | null;
   has_auth_code: boolean;
   last_test_ok: boolean | null;
   last_test_at: string | null;
@@ -64,7 +75,11 @@ export interface EnvironmentCorrectionPayload {
   reason: string;
 }
 
-/** B-016 只读切换预检（D-16-5=A）：活动实例 + 旧账号持仓/挂单数。 */
+/** B-016/W-MA-A 只读切换预检：活动实例 + 旧账号敞口 + md 会话容量。
+ *
+ *  W-MA-E 兼容口径：以下字段均为可选。旧后端响应缺失时，前端按旧口径
+ *  （持仓/挂单/可用性）判断，不得把 undefined 当成“容量不足”阻断切换。
+ */
 export interface SwitchPreflight {
   current_account_id: number | null;
   target_account_id: number;
@@ -74,6 +89,20 @@ export interface SwitchPreflight {
   /** false = 查询失败，前端提示“无法确认，请自行核对”，不阻断切换。 */
   positions_available: boolean;
   orders_available: boolean;
+  /** W-MA-A：旧账号保护单/待执行减仓信号计数；缺失按 0 处理。 */
+  current_protective_count?: number;
+  current_pending_count?: number;
+  protective_available?: boolean;
+  pending_available?: boolean;
+  /** 切换后旧账号是否仍保持在线保护（含原因）。 */
+  retained_after_switch?: boolean;
+  retained_reasons?: string[];
+  /** 切换后预计占用的 md 会话数；只用于容量提示。 */
+  projected_md_sessions?: number;
+  /** false 或 blocked_reason=MD_CAPACITY 时切换必须阻断。 */
+  capacity_ok?: boolean;
+  /** OWNER_DISABLED / MD_CAPACITY；null/缺失表示可切换。 */
+  blocked_reason?: string | null;
 }
 
 export interface ActivateOptions {
@@ -81,10 +110,19 @@ export interface ActivateOptions {
   stop_instances?: boolean;
 }
 
-/** activate 响应 = 账号视图 + 本次停止的实例；changed=false 表示幂等未切换。 */
+/** activate 响应 = 账号视图 + 本次切换的运行态变化；changed=false 表示幂等未切换。
+ *
+ *  W-MA-E 兼容：W-MA-A 之前返回 `stopped_instance_ids`（实例被停止），
+ *  之后返回 `draining_instance_ids`（实例转 DRAINING，继续消费 CLOSE PENDING）。
+ *  两个字段都保留可选，渲染层按优先级取新字段并区分提示文案。
+ */
 export interface ActivateAccountResult extends TradeAccountView {
   changed?: boolean;
+  draining_instance_ids?: string[];
+  /** @deprecated W-MA-A 旧响应；仅用于兼容，新代码读 draining_instance_ids。 */
   stopped_instance_ids?: string[];
+  /** 切换后仍 retained 的旧账号 id。 */
+  retained_previous_ids?: number[];
 }
 
 async function req<T>(

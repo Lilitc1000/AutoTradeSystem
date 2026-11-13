@@ -8,20 +8,26 @@
 CTP 源：连接 → 登录 → 订阅 → tick 聚合 → 发总线（CtpMarketData 封装）。
 
 F80-C1：CTP 行情按“实际引用合约”动态订阅/退订（持仓/策略实例/保护单/
-未完成委托/手动查看）。当前 md_gateway 仍是**单账号会话**：只服务启动时
-解析到的激活账号；其他账号的请求显式标记 ``session_down``，不共享行情。
-账号停用/切换时对旧账号安全退订，持仓/保护单不再有行情时由读端 fail-closed。
+未完成委托/手动查看）。
+
+W-MA-C：单进程多账号会话（active ∪ retained）。每个账号独享
+``CtpConfig.flow_dir`` / ``CtpMarketData`` worker / ``CtpSubscriptionManager`` /
+``CtpSubscriptionRegistry``；账号切换不重建旧会话，retained 账号继续供保护单/
+减仓所需行情。运行态由 ``AccountRuntimeRegistry`` 判定；判定失败保留现有会话。
+容量受 ``settings.md_max_accounts`` 限制：超限不建新会话、不关旧会话。
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import logging
 import os
-import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Any
 
 from ..common.instrument_registry import get_instrument
 from ..common.settings import settings
@@ -59,8 +65,6 @@ logger = logging.getLogger(__name__)
 _INTERVAL_MINUTES = {"min1": 1, "min5": 5, "min15": 15, "day": 1440}
 # F80-D：账号行情窗口复查间隔；窗口外每 60s 检查一次，恢复后自动重建 worker。
 _SESSION_CHECK_SECONDS = 60
-# 窗口关闭日志节流（窗口外可能整夜停留）。
-_SESSION_CLOSED_LOG_INTERVAL_SECONDS = 600
 
 
 class MdGateway(ProcessBase):
@@ -78,13 +82,13 @@ def _symbol_of(contract: str) -> str:
 
 
 class _SubscriptionCoordinator:
-    """F80-C1：按实际引用合约对齐 CTP 订阅（md_gateway 内单账号）。
+    """F80-C1：按实际引用合约对齐单个账号的 CTP 订阅。
 
     - 周期采集 POSITION/STRATEGY/PROTECTIVE/PENDING_ORDER → 注册表；
     - 注册表给出“应保持订阅”与“宽限到期可退订”；
-    - manager 负责状态/能力/控制消息，真正下单/退订走 CtpMarketData；
-    - 账号停用/切换：可失效来源移除后，旧账号全部合约安全退订并标记
-      session_down（单会话无法继续为旧账号供行情，读端 fail-closed）。
+    - manager 负责状态/能力/控制消息，真正下单/退订走 ``CtpMarketData``；
+    - W-MA-C：会话保留/关闭由 ``_MdSessionSupervisor`` 按运行态决定，本类不再
+      因账号不再是 active 自行 retire（retained 账号仍需保护单行情）。
     """
 
     def __init__(
@@ -112,10 +116,18 @@ class _SubscriptionCoordinator:
         )
         self._interval = max(1, int(interval_seconds))
         self._now = now or datetime.now
-        self._retired = False
-        self._multi_account_warned = False
-        # 账号切换被拒（仍有持仓/保护单）的告警限频；避免 15s 同步每轮刷屏。
-        self._log_throttled_at: dict[str, float] = {}
+
+    @property
+    def account_id(self) -> int:
+        return self._account_id
+
+    @property
+    def registry(self) -> CtpSubscriptionRegistry:
+        return self._registry
+
+    @property
+    def manager(self) -> CtpSubscriptionManager:
+        return self._manager
 
     # ---- 周期同步 ----
 
@@ -127,25 +139,10 @@ class _SubscriptionCoordinator:
                 raise
             except Exception as exc:  # noqa: BLE001 - 单轮失败不能杀掉行情网关
                 logger.error("CTP 订阅同步失败（%s），下一轮重试", type(exc).__name__, exc_info=True)
-            if self._retired:
-                return
             await asyncio.sleep(self._interval)
 
     async def sync_once(self, *, now: datetime | None = None) -> None:
         moment = now or self._now()
-        accounts = await self._collector.active_account_ids()
-        if accounts is not None:
-            if self._account_id not in accounts:
-                await self._retire(now=moment)
-                return
-            if len(accounts) > 1 and not self._multi_account_warned:
-                logger.warning(
-                    "存在 %d 个激活交易账号，但 md_gateway 当前为单账号会话（account_id=%s）："
-                    "其余账号行情标记 session_down，需多会话批次支持",
-                    len(accounts),
-                    self._account_id,
-                )
-                self._multi_account_warned = True
 
         # F80-C1：worker 未就绪时控制指令会被 _send_cmd 丢弃（队列/子进程尚未
         # 建立），但 manager 已把状态标成 pending_unsub 且不会重发。启动期
@@ -302,67 +299,6 @@ class _SubscriptionCoordinator:
                 self._account_id, contract, error_id=error_id, error_msg=error_msg
             )
 
-    # ---- 账号停用/切换 ----
-
-    async def _retire(self, *, now: datetime) -> None:
-        """账号停用/切换的安全收敛（单账号会话，不假装支持多账号）。
-
-        硬约束（设计 §8.3/§10.2）：只要仍有 POSITION/PROTECTIVE/PENDING 来源，
-        绝不断开旧会话、绝不退订这些合约，也绝不把会话让给新账号——保持旧
-        账号行情持续供保护单/对账使用，并显式告警等待人工处理。只有所有
-        来源为空时才允许退订并结束本进程（重启后才会切到新账号）。
-        """
-        if self._retired:
-            return
-        result = await self._registry.retire_account(self._account_id, now=now)
-        if not result.close_session:
-            self._refuse_retire_with_open_exposure(result.remaining, now=now)
-            return
-        self._retired = True
-        plan = await self._registry.plan(self._account_id, now=now)
-        contracts = sorted(
-            set(plan.contracts) | set(result.remaining) | set(self._bootstrap)
-        )
-        if contracts:
-            await self._manager.request_unsubscribe(
-                self._account_id,
-                contracts,
-                reason="ACCOUNT_RETIRED",
-                now=now,
-            )
-            # 单账号会话已不属于该账号：无硬来源时才停止实体订阅；
-            # 旧快照由 TTL 过期，读端随后 fail-closed。
-            self._md.unsubscribe_contracts(contracts)
-        await self._manager.mark_session_down(self._account_id, now=now)
-        await self._registry.clear(self._account_id)
-        logger.error(
-            "交易账号 %s 已停用/切换且无持仓/保护单/挂单：md_gateway 单账号会话"
-            "安全退订 %s 个合约；新账号需重启行情网关",
-            self._account_id,
-            len(contracts),
-        )
-
-    def _refuse_retire_with_open_exposure(
-        self, remaining: tuple[str, ...], *, now: datetime
-    ) -> None:
-        """旧账号仍有硬来源：拒绝会话切换，保留旧行情并限频显式告警。"""
-        throttle_key = f"ctp-retire-refused:{self._account_id}"
-        moment = time.monotonic()
-        last = self._log_throttled_at.get(throttle_key)
-        if last is not None and moment - last < 300:
-            return
-        self._log_throttled_at[throttle_key] = moment
-        logger.error(
-            "交易账号 %s 已停用/切换，但仍有 %d 个合约存在持仓/保护单/未完成委托"
-            "（%s）：单账号会话保持旧会话与行情，拒绝切换到新账号，绝不静默退订；"
-            "请先处理旧账号风险敞口后再重启 md_gateway。now=%s",
-            self._account_id,
-            len(remaining),
-            list(remaining),
-            now.isoformat(),
-        )
-
-
 async def _apply_session_state(
     manager: CtpSubscriptionManager,
     account_id: int,
@@ -448,21 +384,378 @@ async def _build_coordinator(
     return coordinator
 
 
-async def _resolve_ctp_config() -> CtpConfig | None:
-    """启动期解析当前激活交易账号（含 account_id）；不可用返回 None。
+@dataclass
+class _MdAccountSession:
+    """单个账号的 CTP 行情会话（worker + coordinator + 生命周期状态）。"""
 
-    用独立事件循环执行一次 DB 查询，随后释放全局 async engine：本进程后续
-    不再使用数据库，避免连接池绑定已关闭的 loop。凭证不打印。
+    account_id: int
+    profile: CtpSessionProfile
+    market_data: Any
+    coordinator: _SubscriptionCoordinator | None
+    contracts: tuple[str, ...]
+    retained: bool = False
+    retained_reasons: tuple[str, ...] = ()
+    worker_started: bool = False
+    last_window_open: bool | None = None
+    tasks: list[asyncio.Task[None]] = field(default_factory=list)
+
+
+class _MdSessionSupervisor:
+    """W-MA-C：单进程多账号 CTP 行情会话监督器。
+
+    - ``runtime_provider`` 返回 active ∪ retained 账号配置（失败返回/抛异常时
+      保留现有会话）；preset 模式（``runtime_provider=None``）只管理预置会话，
+      供单账号兼容入口与单测使用。
+    - 每会话独立 flow_dir/worker/manager/registry；账号切换不重建旧会话。
+    - 容量 ``max_accounts``：超限不建新会话、不关旧会话，写
+      ``MD_SESSION_CAPACITY`` 风险事件。
     """
-    import contextlib
 
-    from ..trading.infrastructure.persistence.database import database
+    def __init__(
+        self,
+        *,
+        bootstrap_contracts: Sequence[str] = (),
+        max_accounts: int | None = None,
+        interval_seconds: int | None = None,
+        runtime_provider: Callable[[], Awaitable[list[dict[str, Any]] | None]] | None = None,
+        market_factory: Callable[..., Any] | None = None,
+        coordinator_factory: Callable[..., Awaitable[Any]] | None = None,
+        config_factory: Callable[[dict[str, Any]], CtpConfig] | None = None,
+        risk_sink: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None,
+        control_bus: Any | None = None,
+    ) -> None:
+        self._bootstrap = tuple(
+            normalize_contract(item) for item in bootstrap_contracts if normalize_contract(item)
+        )
+        self._max_accounts = max(1, int(max_accounts or settings.md_max_accounts))
+        self._interval = max(1, int(interval_seconds or settings.md_ctp_sync_interval_seconds))
+        self._runtime_provider = runtime_provider
+        self._market_factory = market_factory or CtpMarketData.create
+        self._coordinator_factory = coordinator_factory or _build_coordinator
+        self._config_factory = config_factory or self._build_config
+        self._risk_sink = risk_sink or self._persist_risk_event
+        self._control_bus = control_bus
+        self._reject_manager: CtpSubscriptionManager | None = None
+        self._capacity_logged: set[int] = set()
+        self._sessions: dict[int, _MdAccountSession] = {}
 
-    try:
-        return await CtpConfig.from_active_account()
-    finally:
-        with contextlib.suppress(Exception):  # noqa: BLE001 - 仅清理连接池
+    @property
+    def sessions(self) -> dict[int, _MdAccountSession]:
+        return self._sessions
+
+    # ---- 会话生命周期 ----
+
+    async def sync_once(self, *, now: datetime | None = None) -> None:
+        """按运行态增删会话；判定失败/异常时保留现有会话（fail-safe）。"""
+        if self._runtime_provider is None:
+            return
+        moment = now or datetime.now()
+        try:
+            configs = await self._runtime_provider()
+        except Exception as exc:  # noqa: BLE001 - 判定失败必须保留现有会话
+            logger.warning("行情账号运行态判定失败，保留现有会话：%s", exc)
+            return
+        if configs is None:
+            return
+        runtime = {int(item["account_id"]): item for item in configs}
+        for account_id in list(self._sessions):
+            if account_id not in runtime:
+                await self.close_session(account_id, now=moment)
+        for account_id, item in runtime.items():
+            session = self._sessions.get(account_id)
+            if session is not None:
+                # 切换/回切只更新权限标记，不重建 worker（旧会话连续行情）。
+                session.retained = not bool(item.get("is_active", True))
+                session.retained_reasons = tuple(item.get("retained_reasons") or ())
+                self._capacity_logged.discard(account_id)
+                continue
+            if len(self._sessions) >= self._max_accounts:
+                await self._report_capacity(account_id, len(self._sessions))
+                continue
+            await self.start_session(item)
+
+    async def start_session(self, item: dict[str, Any]) -> bool:
+        """为一个账号建立独立会话；单账号失败不影响其他账号。"""
+        account_id = int(item["account_id"])
+        if account_id in self._sessions:
+            return True
+        if len(self._sessions) >= self._max_accounts:
+            await self._report_capacity(account_id, len(self._sessions))
+            return False
+        profile = ctp_session_profile_or_default(item.get("ctp_session_profile"))
+        try:
+            config = self._config_factory(item)
+            config.validate("md")
+        except Exception as exc:  # noqa: BLE001 - 单账号配置错误跳过，不拖垮其他账号
+            logger.error("行情会话配置非法 account=%s：%s", account_id, exc)
+            return False
+        instruments: dict[str, Any] = {}
+        for contract in self._bootstrap:
+            try:
+                instruments[contract] = get_instrument(_symbol_of(contract))
+            except (KeyError, ValueError):
+                logger.warning("行情 bootstrap 合约未注册，跳过：%s", contract)
+        try:
+            market_data = self._market_factory(
+                config,
+                MessageBus(),
+                instruments,
+                interval_minutes=_INTERVAL_MINUTES["min1"],
+            )
+            market_data.subscribe(list(self._bootstrap))
+            coordinator = await self._coordinator_factory(
+                market_data,
+                bootstrap_contracts=self._bootstrap,
+                profile=profile,
+            )
+        except Exception as exc:  # noqa: BLE001 - 单账号失败隔离
+            logger.error("行情会话创建失败 account=%s：%s", account_id, exc)
+            return False
+        session = _MdAccountSession(
+            account_id=account_id,
+            profile=profile,
+            market_data=market_data,
+            coordinator=coordinator,
+            contracts=tuple(self._bootstrap),
+            retained=not bool(item.get("is_active", True)),
+            retained_reasons=tuple(item.get("retained_reasons") or ()),
+        )
+        if coordinator is not None:
+            session.tasks.append(
+                asyncio.create_task(coordinator.run(), name=f"md-subs-{account_id}")
+            )
+        self._sessions[account_id] = session
+        self._capacity_logged.discard(account_id)
+        logger.info(
+            "行情会话已建立 account=%s profile=%s retained=%s contracts=%s",
+            account_id,
+            profile.value,
+            session.retained,
+            list(self._bootstrap),
+        )
+        return True
+
+    async def close_session(self, account_id: int, *, now: datetime | None = None) -> bool:
+        """关闭会话前再由注册表确认无硬来源；仍有剩余时保留并告警。"""
+        session = self._sessions.get(account_id)
+        if session is None:
+            return True
+        moment = now or datetime.now()
+        contracts = set(self._bootstrap) | set(session.contracts)
+        if session.coordinator is not None:
+            result = await session.coordinator.registry.retire_account(account_id, now=moment)
+            if not result.close_session:
+                logger.error(
+                    "行情账号 %s 运行态判定为关闭，但注册表仍有 %d 个硬来源（%s）："
+                    "保留会话（fail-safe）",
+                    account_id,
+                    len(result.remaining),
+                    list(result.remaining),
+                )
+                return False
+            plan = await session.coordinator.registry.plan(account_id, now=moment)
+            contracts |= set(plan.contracts) | set(result.remaining)
+            if contracts:
+                await session.coordinator.manager.request_unsubscribe(
+                    account_id,
+                    sorted(contracts),
+                    reason="ACCOUNT_RETIRED",
+                    now=moment,
+                )
+                session.market_data.unsubscribe_contracts(sorted(contracts))
+            await session.coordinator.manager.mark_session_down(account_id, now=moment)
+            await session.coordinator.registry.clear(account_id)
+        for task in session.tasks:
+            task.cancel()
+        if session.tasks:
+            await asyncio.gather(*session.tasks, return_exceptions=True)
+        with contextlib.suppress(Exception):
+            await session.market_data.stop()
+        with contextlib.suppress(Exception):
+            await session.market_data.bus.close()
+        self._sessions.pop(account_id, None)
+        logger.info(
+            "行情会话已关闭 account=%s（retained=false，退订 %d 个合约）",
+            account_id,
+            len(contracts),
+        )
+        return True
+
+    async def close_all(self) -> None:
+        for account_id in list(self._sessions):
+            await self.close_session(account_id)
+
+    # ---- 窗口门控（每账号独立 profile）----
+
+    async def gate_windows(self) -> None:
+        gate_enabled = os.environ.get("CTP_MD_SESSION_GATE", "1") != "0"
+        for session in list(self._sessions.values()):
+            window_open = not gate_enabled or in_market_session_window(
+                session.profile, session.contracts
+            )
+            if window_open:
+                if not session.worker_started:
+                    await session.market_data.resume()
+                    session.worker_started = True
+                session.last_window_open = True
+                continue
+            # 首次窗口外也调用 pause()（worker 可能由上次进程遗留），之后不重复。
+            if session.last_window_open is not False:
+                await session.market_data.pause()
+                logger.info(
+                    "行情账号 %s 窗口关闭（profile=%s）：worker 已暂停，%ss 后复查",
+                    session.account_id,
+                    session.profile.value,
+                    _SESSION_CHECK_SECONDS,
+                )
+            session.worker_started = False
+            session.last_window_open = False
+
+    # ---- 控制通道（全局单监听，按 account_id 分发）----
+
+    async def listen_control(self) -> None:
+        bus = self._control_bus or MessageBus()
+        while True:
+            try:
+                async for channel, payload in bus.subscribe(
+                    SUBSCRIBE_CHANNEL, UNSUBSCRIBE_CHANNEL
+                ):
+                    await self.handle_control(channel, payload)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - 控制通道断线重连
+                logger.warning("CTP 订阅控制通道异常（%s），1s 后重连", type(exc).__name__)
+                await asyncio.sleep(1)
+
+    async def handle_control(self, channel: str, payload: dict[str, Any]) -> None:
+        try:
+            account_id = int(payload.get("account_id") or 0)
+        except (TypeError, ValueError):
+            return
+        raw_contracts = payload.get("contracts")
+        contracts = (
+            [str(item) for item in raw_contracts if item]
+            if isinstance(raw_contracts, (list, tuple))
+            else []
+        )
+        if not contracts:
+            return
+        session = self._sessions.get(account_id)
+        if session is None or session.coordinator is None:
+            await self._reject_unserved(account_id, contracts)
+            return
+        await session.coordinator.handle_message(channel, payload)
+
+    async def _reject_unserved(self, account_id: int, contracts: list[str]) -> None:
+        if self._reject_manager is None:
+            bus = self._control_bus
+            client = getattr(bus, "client", None)
+            if client is None:
+                return
+            self._reject_manager = CtpSubscriptionManager(
+                client, served_account_id=-1
+            )
+        await self._reject_manager.reject_unserved(account_id, contracts)
+
+    # ---- 主循环 ----
+
+    async def run(self, *, max_runtime_minutes: int = 0) -> None:
+        heartbeat_task = asyncio.create_task(_heartbeat())
+        control_task: asyncio.Task[None] | None = None
+        if self._runtime_provider is not None:
+            control_task = asyncio.create_task(self.listen_control(), name="md-control")
+        loop = asyncio.get_running_loop()
+        started: float | None = None
+        try:
+            while True:
+                if self._runtime_provider is not None:
+                    await self.sync_once()
+                await self.gate_windows()
+                if started is None:
+                    started = loop.time()
+                if (
+                    max_runtime_minutes > 0
+                    and loop.time() - started >= max_runtime_minutes * 60
+                ):
+                    logger.info(
+                        "到达 max_runtime=%d 分钟，主动退出（守护将重启）",
+                        max_runtime_minutes,
+                    )
+                    return
+                await asyncio.sleep(self._interval)
+        finally:
+            if control_task is not None:
+                control_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await control_task
+            await self.close_all()
+            heartbeat_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await heartbeat_task
+            logger.info("CTP 源退出，会话已停止")
+            from ..trading.infrastructure.persistence.database import database  # noqa: PLC0415
+
             await database.dispose()
+
+    # ---- 工厂与告警 ----
+
+    @staticmethod
+    def _build_config(item: dict[str, Any]) -> CtpConfig:
+        account_id = int(item["account_id"])
+        return CtpConfig(
+            broker_id=str(item.get("broker_id") or ""),
+            user_id=str(item.get("user_id") or ""),
+            password=str(item.get("password") or ""),
+            app_id=str(item.get("app_id") or ""),
+            auth_code=str(item.get("auth_code") or ""),
+            md_front=str(item.get("md_front") or ""),
+            trade_front=str(item.get("trade_front") or ""),
+            flow_dir=f"/tmp/futures_ctp_md/{account_id}",
+            account_id=account_id,
+            ctp_session_profile=str(item.get("ctp_session_profile") or "STANDARD"),
+        )
+
+    async def _report_capacity(self, account_id: int, current: int) -> None:
+        if account_id in self._capacity_logged:
+            return
+        self._capacity_logged.add(account_id)
+        logger.error(
+            "行情会话数已达上限 %d：账号 %s 不启动会话、不关闭旧会话（fail-closed）",
+            self._max_accounts,
+            account_id,
+        )
+        await self._risk_sink(
+            "MD_SESSION_CAPACITY",
+            {
+                "account_id": account_id,
+                "current_sessions": current,
+                "max_accounts": self._max_accounts,
+            },
+        )
+
+    @staticmethod
+    async def _persist_risk_event(rule: str, detail: dict[str, Any]) -> None:
+        from ..trading.infrastructure.persistence.database import database  # noqa: PLC0415
+        from ..trading.infrastructure.persistence.models import RiskEvent  # noqa: PLC0415
+
+        try:
+            async with database.session() as session:
+                session.add(
+                    RiskEvent(
+                        rule=rule,
+                        severity="P1",
+                        detail={str(key): str(value) for key, value in detail.items()},
+                    )
+                )
+        except Exception as exc:  # noqa: BLE001 - 风险事件失败不影响行情
+            logger.warning("行情风险事件落库失败 %s：%s", rule, exc)
+
+
+async def _load_runtime_configs() -> list[dict[str, Any]]:
+    """active ∪ retained 账号配置（含解密的行情凭证）。"""
+    from ..trading.application.account_service import AccountService  # noqa: PLC0415
+
+    return await AccountService().runtime_configs()
 
 
 async def _heartbeat() -> None:
@@ -489,77 +782,70 @@ async def _run_ctp(
     profile: CtpSessionProfile = CtpSessionProfile.STANDARD,
     max_runtime_minutes: int = 0,
 ) -> None:
-    """asyncio 部分：运行已创建好的 CtpMarketData（create() 须在主帧先调用）。
+    """单账号兼容入口（测试/手工排障）：用一个预置会话驱动 supervisor。
 
-    F80-D 账号级窗口门控（``CTP_MD_SESSION_GATE=0`` 可关闭）：
-
-    - 窗口外**不启动 worker**；已在运行则 ``pause()`` 主动停止，避免 CTP 前置
-      关闭时每 ~10s 重连刷 4097；
-    - 每 60s 复查一次，窗口恢复后 ``resume()`` 重建 worker；worker 按当前
-      ``_subscribed``（含窗口外动态追加的合约）自动重新订阅；
-    - 窗口判断按账号 profile：``SIMNOW_7X24`` = 16:00–次日 09:00，
-      ``STANDARD`` = 通用 ``in_trading_window``。
+    生产多账号路径见 ``_run_ctp_multi``。单账号部署行为与旧实现等价：
+    一个账号 → 一个会话，窗口外 pause、窗口内 resume，退订/键语义不变。
     """
-    logger.info(
-        "CtpMarketData 就绪（max_runtime=%d 分钟，0=不限，profile=%s）",
-        max_runtime_minutes,
-        profile.value,
+    account_id = int(getattr(md, "snapshot_account_id", None) or 0)
+    supervisor = _MdSessionSupervisor(
+        bootstrap_contracts=symbols,
+        max_accounts=1,
+        interval_seconds=_SESSION_CHECK_SECONDS,
+        runtime_provider=None,
     )
-    heartbeat_task = asyncio.create_task(_heartbeat())
-    coordinator = await _build_coordinator(
-        md, bootstrap_contracts=symbols, profile=profile
+    session = _MdAccountSession(
+        account_id=account_id,
+        profile=profile,
+        market_data=md,
+        coordinator=await _build_coordinator(
+            md, bootstrap_contracts=symbols, profile=profile
+        ),
+        contracts=tuple(symbols),
     )
-    subscription_tasks: list[asyncio.Task[None]] = []
-    if coordinator is not None:
-        subscription_tasks = [
-            asyncio.create_task(coordinator.run()),
-            asyncio.create_task(coordinator.listen_control()),
-        ]
-    gate_enabled = os.environ.get("CTP_MD_SESSION_GATE", "1") != "0"
-    started: float | None = None
-    last_closed_log = 0.0
+    if session.coordinator is not None:
+        session.tasks.append(
+            asyncio.create_task(
+                session.coordinator.run(), name=f"md-subs-{account_id}"
+            )
+        )
+    supervisor.sessions[account_id] = session
+    await supervisor.run(max_runtime_minutes=max_runtime_minutes)
+
+
+async def _run_ctp_multi(
+    contracts: Sequence[str],
+    *,
+    max_runtime_minutes: int = 0,
+    runtime_provider: Callable[[], Awaitable[list[dict[str, Any]] | None]] | None = None,
+) -> None:
+    """生产多账号入口：active ∪ retained，各账号独立 CTP md 会话。"""
+    provider = runtime_provider or _load_runtime_configs
+    supervisor = _MdSessionSupervisor(
+        bootstrap_contracts=contracts,
+        max_accounts=settings.md_max_accounts,
+        runtime_provider=provider,
+    )
     try:
-        while True:
-            window_open = not gate_enabled or in_market_session_window(profile, symbols)
-            if not window_open:
-                paused = await md.pause()
-                now = time.monotonic()
-                if (
-                    last_closed_log == 0.0
-                    or now - last_closed_log >= _SESSION_CLOSED_LOG_INTERVAL_SECONDS
-                ):
-                    logger.info(
-                        "账号行情窗口关闭（profile=%s）：CTP md worker %s，%ss 后复查"
-                        "（CTP_MD_SESSION_GATE=0 可关闭门控）",
-                        profile.value,
-                        "已主动停止" if paused else "未启动",
-                        _SESSION_CHECK_SECONDS,
-                    )
-                    last_closed_log = now
-                await asyncio.sleep(_SESSION_CHECK_SECONDS)
-                continue
-            last_closed_log = 0.0
-            await md.resume()
-            loop = asyncio.get_running_loop()
-            if started is None:
-                started = loop.time()
-            if max_runtime_minutes > 0 and loop.time() - started >= max_runtime_minutes * 60:
-                logger.info("到达 max_runtime=%d 分钟，主动退出（守护将重启）", max_runtime_minutes)
-                return
-            await asyncio.sleep(_SESSION_CHECK_SECONDS)
-    finally:
-        for task in subscription_tasks:
-            task.cancel()
-        if subscription_tasks:
-            await asyncio.gather(*subscription_tasks, return_exceptions=True)
-        heartbeat_task.cancel()
-        logger.info("CTP 源退出，stop() ...")
-        await md.stop()
-        await md.bus.close()
-        # 周期采集合约使用过 DB 连接池：退出时显式释放，避免绑定已关闭 loop。
+        configs = await provider()
+    except Exception as exc:  # noqa: BLE001 - 首次查询失败进入重试循环，不退出
+        logger.warning("行情账号首次查询失败（%s）：进入重试", type(exc).__name__)
+        configs = None
+    if configs is not None and not configs:
+        logger.error(
+            "无可用 active∪retained 交易账号：CTP 行情源 fail-closed，"
+            "不启动 CTP worker、不写行情快照"
+        )
         from ..trading.infrastructure.persistence.database import database  # noqa: PLC0415
 
         await database.dispose()
+        return
+    logger.info(
+        "CTP 源启动（多账号 active∪retained）: bootstrap_contracts=%s max_accounts=%d",
+        list(contracts),
+        settings.md_max_accounts,
+    )
+    await supervisor.run(max_runtime_minutes=max_runtime_minutes)
 
 
 def main() -> None:
@@ -592,44 +878,11 @@ def main() -> None:
             s.strip() for s in settings.md_ctp_bootstrap_contracts.split(",") if s.strip()
         ]
         contracts = list(dict.fromkeys([*symbols, *bootstrap]))
-        # CTP api 创建必须在普通函数帧（main）——SWIG segfault 约束，见 adapters.create
-        # F80-A：CTP 行情写 md:ctp:last:{account_id}:{contract}，必须在启动时解析
-        # 当前激活交易账号；无 active/DB 失败即 fail-closed（不启动 worker、不写快照），
-        # 绝不用 None/0 冒充账号，也不回落 .env（无账号归属）。
-        config = asyncio.run(_resolve_ctp_config())
-        if config is None:
-            logger.error(
-                "无可用激活交易账号：CTP 行情源 fail-closed，不启动 CTP worker、不写行情快照"
-            )
-            return
-        logger.info(
-            "CTP 源启动: account_id=%s bootstrap_contracts=%s interval=%s",
-            config.account_id,
-            contracts,
-            args.interval,
-        )
-        # F80-D：行情窗口 profile 来自 active account 的正式账号配置
-        # （trade_accounts.ctp_session_profile），不再读环境变量映射；
-        # 历史行缺失/未知值由 session_profile_or_default 回落 STANDARD。
-        profile = ctp_session_profile_or_default(config.ctp_session_profile)
-        logger.info(
-            "账号 %s 行情窗口 profile=%s（账号配置）",
-            config.account_id,
-            profile.value,
-        )
-        instruments = {c: get_instrument(_symbol_of(c)) for c in contracts}
-        md = CtpMarketData.create(
-            config,
-            MessageBus(),
-            instruments,
-            interval_minutes=_INTERVAL_MINUTES.get(args.interval, 1),
-        )
-        md.subscribe(contracts)
+        # W-MA-C：多账号 active∪retained；无账号时 _run_ctp_multi fail-closed。
+        # CTP api 在各会话 worker 子进程内创建（spawn），不依赖 main 帧。
         asyncio.run(
-            _run_ctp(
-                md,
+            _run_ctp_multi(
                 contracts,
-                profile=profile,
                 max_runtime_minutes=args.max_runtime_minutes,
             )
         )

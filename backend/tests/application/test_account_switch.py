@@ -22,6 +22,9 @@ from sqlalchemy import select
 from futures_trading.common.security import hash_password
 from futures_trading.common.settings import settings
 from futures_trading.trading.application import (
+    account_runtime as account_runtime_module,
+)
+from futures_trading.trading.application import (
     account_service as account_service_module,
 )
 from futures_trading.trading.application import (
@@ -37,6 +40,7 @@ from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     AuditLog,
     Order,
+    ProtectiveOrder,
     Strategy,
     StrategyInstance,
     StrategyPendingSignal,
@@ -56,6 +60,23 @@ async def services(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     monkeypatch.setattr(strategy_service, "database", db)
     monkeypatch.setattr(quota_service, "database", db)
     monkeypatch.setattr(pending_signal_service, "database", db)
+    monkeypatch.setattr(account_runtime_module, "database", db)
+
+    async def no_broker_positions(
+        account_ids: list[int],
+    ) -> tuple[dict[int, list[dict[str, object]]], str, bool, bool, None]:
+        # retained 判定不依赖真实 Redis；预检测试仍通过 redis_async patch 注入快照。
+        return (
+            {int(account_id): [] for account_id in account_ids},
+            "2026-11-12T10:00:00+08:00",
+            True,
+            True,
+            None,
+        )
+
+    monkeypatch.setattr(
+        account_runtime_module, "read_broker_position_snapshot", no_broker_positions
+    )
     return db
 
 
@@ -221,13 +242,14 @@ async def _seed_pending(
     pending_id: str,
     state: str = "PENDING",
     contract: str = "rb2510",
+    intent_hint: str = "OPEN",
 ) -> None:
     await pending_signal_service.create_pending(
         instance_id=instance_id,
         owner_id=owner_id,
         account_id=account_id,
         strategy_version_pk=None,
-        snapshot=_snapshot(pending_id, contract=contract),
+        snapshot=_snapshot(pending_id, contract=contract, intent_hint=intent_hint),
     )
     if state == "EXECUTING":
         await pending_signal_service.apply_pending_ops(
@@ -243,6 +265,28 @@ async def _seed_pending(
             owner_id=owner_id,
             account_id=account_id,
             strategy_version_pk=None,
+        )
+
+
+async def _seed_protective(
+    db: Database, *, account_id: int, owner_id: int
+) -> None:
+    async with db.session() as session:
+        session.add(
+            ProtectiveOrder(
+                protective_id=f"po-{account_id}",
+                owner_id=owner_id,
+                account_id=account_id,
+                contract="rb2701",
+                symbol="rb",
+                position_direction="LONG",
+                kind="STOP_LOSS",
+                trigger_price=Decimal("2900"),
+                trigger_when="LTE",
+                quantity=Decimal("1"),
+                trailing_mode="NONE",
+                status="ARMED",
+            )
         )
 
 
@@ -351,7 +395,7 @@ class TestControlledSwitch:
         assert (await _get_instance(services)).status == "RUNNING"
         assert [row.status for row in await _pending(services)] == ["PENDING"]
 
-    async def test_stop_instances_stops_cancels_and_switches(
+    async def test_stop_instances_drains_cancels_open_and_switches(
         self, services: Database
     ) -> None:
         user = await _seed_user(services)
@@ -364,6 +408,7 @@ class TestControlledSwitch:
             environment="SIM",
             status="RUNNING",
         )
+        # 减仓意图：切换后必须保留，由 DRAINING 实例继续执行。
         await _seed_pending(
             services,
             instance_id="si-switch",
@@ -371,7 +416,10 @@ class TestControlledSwitch:
             account_id=101,
             pending_id="sig-pending",
             state="PENDING",
+            intent_hint="CLOSE",
         )
+        await _seed_protective(services, account_id=101, owner_id=user.id)
+        # 开仓意图（含 EXECUTING）：切换时取消/不执行，已发订单不撤。
         await _seed_pending(
             services,
             instance_id="si-switch",
@@ -380,22 +428,25 @@ class TestControlledSwitch:
             pending_id="sig-executing",
             state="EXECUTING",
             contract="rb2605",
+            intent_hint="OPEN",
         )
 
         result = await AccountService().activate(
             102, owner_id=user.id, is_admin=False, stop_instances=True, actor="tester"
         )
         assert result["changed"] is True
-        assert result["stopped_instance_ids"] == ["si-switch"]
+        assert result["draining_instance_ids"] == ["si-switch"]
+        # 旧账号仍有 CLOSE PENDING → 交易会话必须 retained（不被 300s 关闭）。
+        assert result["retained_previous_ids"] == [101]
         assert await _active_id(services, user.id) == 102
 
         instance = await _get_instance(services)
-        assert instance.status == "STOPPED"
-        assert instance.last_error == account_service_module.SWITCH_STOPPED_MESSAGE
-        # 不自动重启、不迁移绑定：仍保留最后绑定账号，但状态已停。
+        assert instance.status == "DRAINING"
+        assert instance.last_error == account_service_module.SWITCH_DRAINING_MESSAGE
+        # 不自动重启、不迁移绑定：仍保留最后绑定账号，但状态已转 DRAINING。
         assert instance.account_id == 101
         pending_rows = await _pending(services)
-        assert [row.status for row in pending_rows] == ["CANCELLED", "CANCELLED"]
+        assert [row.status for row in pending_rows] == ["PENDING", "CANCELLED"]
         # 不迁移旧账号数据：PENDING 快照账号仍是旧账号。
         assert {row.account_id for row in pending_rows} == {101}
 
@@ -404,13 +455,24 @@ class TestControlledSwitch:
                 (
                     await session.execute(
                         select(AuditLog.action).where(
-                            AuditLog.action.in_(["account.switch", "strategy.stop"])
+                            AuditLog.action.in_(["account.switch", "strategy.draining"])
                         )
                     )
                 ).scalars().all()
             )
         assert actions.count("account.switch") == 1
-        assert actions.count("strategy.stop") == 1
+        assert actions.count("strategy.draining") == 1
+
+        # 保护单不因切换取消：旧账号 retained 会话继续负责触发/减仓。
+        async with services.session() as session:
+            protective_status = (
+                await session.execute(
+                    select(ProtectiveOrder.status).where(
+                        ProtectiveOrder.account_id == 101
+                    )
+                )
+            ).scalar_one()
+        assert protective_status == "ARMED"
 
     async def test_target_already_active_is_idempotent(self, services: Database) -> None:
         user = await _seed_user(services)
@@ -426,7 +488,7 @@ class TestControlledSwitch:
             101, owner_id=user.id, is_admin=False, stop_instances=True, actor="tester"
         )
         assert result["changed"] is False
-        assert result["stopped_instance_ids"] == []
+        assert result["draining_instance_ids"] == []
         assert (await _get_instance(services)).status == "RUNNING"
 
 
