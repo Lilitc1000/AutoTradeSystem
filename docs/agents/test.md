@@ -98,7 +98,7 @@
 
 - 独立 e2e Playwright 容器执行，app 容器自动播种临时账号
 - **不要**在 frontend 容器临时安装浏览器/系统依赖（容器重建即丢）
-- 现有 spec 在 `frontend/tests/e2e/`（当前 23 个 `*.spec.ts`、131 个 `test()`；数量变化时同步本节）。
+- 现有 spec 在 `frontend/tests/e2e/`（当前 25 个 `*.spec.ts`、136 个 `test()`；数量变化时同步本节）。
   2026-11-13 实测：`find frontend/tests/e2e -name '*.spec.ts' | wc -l` → 23；
   `grep -RhoE '\btest(\.(skip|only|fixme))?\(' frontend/tests/e2e/*.spec.ts | wc -l` → 131。
   W12-C2 新增 `strategies-risk.spec.ts`（4 用例）；正式 E2E 只跑 `strategies.spec.ts + strategies-risk.spec.ts` = 8 passed。
