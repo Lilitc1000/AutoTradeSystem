@@ -98,7 +98,7 @@ pg_restore -l /workspace/backend/data/backups/<name>.dump >/dev/null
 
 1. **容器与进程新鲜度**：`docker compose ps`；**进程启动时间 vs 源码 mtime**——
    容器 Up 时间不是新代码的证据（高频坑）
-2. **行情链路**：tq_stream 订阅与落盘（compose 启动配置 **33 品种 × 1m/5m/15m/60m**，
+2. **行情链路**：tq_stream 订阅与落盘（compose 启动配置 **全部注册品种（当前 86）× 1m/5m/15m/60m**，
    `TQ_SYMBOLS`/`TQ_INTERVALS` 可覆盖；运行中经 `md.subscribe` 追加，快照数会增长）；
    `md:last:{symbol}` 语义为 **TQ-only**，CTP 写 `md:ctp:last:{account_id}:{contract}`（账号+合约级），
    两键不得双写；应用统一经 `QuoteSnapshotReader`（`inventory.md §8.8`）。md_gateway 行情连接窗口由
@@ -244,7 +244,7 @@ PYTHONPATH=src python3 scripts/data/validate_roll_events.py --no-resume  # 需 T
 | 对账 fail-open 窗口放行报单 | 检查账号级 `autotrade:trade:reconcile:<account_id>` 的 `checked_at` 新鲜度（**TTL 120s**）与 `autotrade:trade:reconcile:block:<account_id>`；`broker_positions` 快照 TTL 180s 只是展示快照时限，不能单独作为放行依据 | 2026-11-06 |
 | 以为 lifecycle 会清理 1m 主历史 | 只清 `backend/data/bars/min1`（保留 7 天），`1m` 主历史不动；磁盘增长别等 lifecycle（K-05/F-21） | 2026-11-06 |
 | 以为 healthz 绿 = 全部进程正常 | 只覆盖 db/redis + md_gateway/strategy_core/trade_gateway/backtest_worker；tq_stream/maintenance/api_dashboard 无心跳，须单独查容器与日志（K/F-47） | 2026-11-06 |
-| 以为 tq_stream 只订阅 33 品种 1m/5m | compose 启动配置是 33 品种 × 1m/5m/15m/60m，运行中按需追加（K-03） | 2026-11-06 |
+| 以为 tq_stream 只订阅 33 品种 1m/5m | 2026-11-13 起 compose 默认全部注册品种（86）× 4 周期，运行中按需追加（K-03） | 2026-11-13 |
 | 行情进程长期不重启、代码变更后默认已生效 | tq_stream 等常驻进程不重载模块；代码变更需**维护窗口重启**（如 E-07 tq_stream 仍跑 11-02 代码），夜盘不重启 | 2026-11-06 |
 | 手动合并/清理 318/331 账号历史行 | 架构决策：保留两行不合并不迁移，同一时间只手工激活一行 | 2026-11-05 |
 | 休市时段 4097 当故障报 | 已加时段门控属正常；CTP 服务窗口来自 active 账号 `ctp_session_profile`（318=`SIMNOW_7X24`，行情+交易同门控），不要按账号名/前置/env 猜；`CTP_MD_SESSION_GATE=0` 仅关闭行情门控排障，不等于放开交易门控（`inventory.md §8.9`） | 2026-11-13 |

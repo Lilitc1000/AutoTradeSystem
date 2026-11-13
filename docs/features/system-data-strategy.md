@@ -26,7 +26,7 @@
 
 - `backtest_runs`、`strategies`、`strategy_versions`、`strategy_instances`、`strategy_logs` 当前均无数据；Redis 回测队列长度 0，残留 32 个 `backtest:progress:*` 与 3 个 `backtest:cancel:*`（TTL 7 天）。
 - `md:last:*`（TQ-only）共约 35 个键，TTL 约 594 秒，快照内行情时间为 14:59:59（收盘后值不再变化，键仍由 30 秒兜底刷新）；CTP 快照在 `md:ctp:last:{account_id}:{contract}`（账号+合约级，TTL 600s），两键互不覆盖。
-- `md_gateway` 当前为 CTP 源、仅 `rb2701`，处于非交易时段门控；`tq_stream` 为 35 个 quote/136 个 kline 的订阅状态（启动配置 33 品种 × 4 周期，运行中按需追加）。
+- `md_gateway` 当前为 CTP 源、仅 `rb2701`，处于非交易时段门控；`tq_stream` 为 86 个 quote/344 个 kline 的订阅状态（启动配置全部注册品种 × 4 周期）。
 - `verify_data` 最近一次（11-05 16:32）退出码 1；12 个夜盘品种 11-05 的 1m 数据仍存在 21:41–23:58 的未来时间戳行。
 - B-004 24 小时 soak 未执行；`/tmp/m4f2_soak.log` 只保留 11-03 一次约 14 分钟的短跑记录。
 
@@ -34,7 +34,7 @@
 
 | # | 验证项 | 操作/证据（命令/日志/Redis/SQL/API） | 预期 | 用户判定 |
 |---|---|---|---|---|
-| 1 | tq_stream 订阅范围与落盘周期 | `docker exec devcontainer-tq_stream-1 printenv TQ_SYMBOLS TQ_INTERVALS`；`docker logs --tail 50 devcontainer-tq_stream-1`；`ls -l --time-style=full-iso backend/data/bars/{1m,5m,15m,60m}`；依据 `processes/tq_stream.py:172-229,234-263,392` | 启动配置为 33 个品种 × 1m/5m/15m/60m；启动时每品种每周期预拉 10000 根历史；新 bar 完成/兜底 upsert 时写对应周期 Parquet；day 线不由 tq_stream 写。当前进程启动于 11-03 00:56:33，早于源码 11-03 01:02:21（见已知限制「tq_stream 也运行旧代码」），订阅数量以日志/Redis 为准 | ✅ PASS（运行态 35 quote/136 kline，K-03） |
+| 1 | tq_stream 订阅范围与落盘周期 | `docker exec devcontainer-tq_stream-1 printenv TQ_SYMBOLS TQ_INTERVALS`；`docker logs --tail 50 devcontainer-tq_stream-1`；`ls -l --time-style=full-iso backend/data/bars/{1m,5m,15m,60m}`；依据 `processes/tq_stream.py:172-229,234-263,392` | 启动配置为全部注册品种（当前 86）× 1m/5m/15m/60m；2026-11-13 实测 86 quote + 344 kline，9 秒就绪，RSS 约 1.0GB；启动时每品种每周期预拉 10000 根历史；新 bar 完成/兜底 upsert 时写对应周期 Parquet；day 线不由 tq_stream 写 | ✅ PASS（2026-11-13 全量重启） |
 | 2 | 行情落盘幂等与失败隔离 | 对 `rb` 的 1m 数据做 `duplicated(subset=["ts"]).sum()`（只读 pandas）；`docker logs devcontainer-tq_stream-1 2>&1`（查看是否有「bar 落盘失败」）；依据 `trading/infrastructure/parquet_store.py:append_bars`、`tq_stream.py:234-265` | 同一 `ts` 重复写入被去重，不产生重复 bar；单根落盘失败只记录 warning，不阻断 Redis 推送和主循环；当前 11-05 的 `rb` 1m 重复 ts 为 0 | ✅ PASS（rb 1m dup=0，E-05 复核） |
 | 3 | maintenance 暂停/恢复 tq_stream | `docker logs --tail 120 devcontainer-maintenance-1`；`docker logs devcontainer-tq_stream-1 2>&1`（查看 pause/resume/重新订阅 记录）；依据 `processes/maintenance.py:71-85`、`tq_stream.py:274-317` | 16:30 维护前发布 `pause`，tq_stream 主动关闭 TQSDK 连接等待；backfill 完成后发布 `resume`，重建 quote/kline 订阅并继续推送。11-05 实测 16:29:38 pause、16:30:47 resume、16:30:53 重新订阅完成 35 quote + 136 kline；维护窗口内行情短暂中断属正常 | ✅ PASS（maintenance 日志 16:29:38 pause/16:30:47 resume） |
 | 4 | CTP 服务窗口门控（md_gateway / trade_gateway） | `docker logs --tail 80 devcontainer-md_gateway-1`；`docker logs --tail 80 devcontainer-trade_gateway-1`；`docker exec devcontainer-md_gateway-1 printenv CTP_MD_SESSION_GATE`；`SQL:SELECT id,ctp_session_profile FROM trade_accounts WHERE is_active;`；依据 `processes/md_gateway.py:_run_ctp`、`processes/trade_gateway.py`、`trading/infrastructure/ctp/ctp_session_profile.py` | 窗口来自当前 active 账号的 `ctp_session_profile`，**同时控制行情与交易连接**：行情侧 `STANDARD` 沿用通用宽窗口（日盘 08:55–15:05，夜盘 20:55 起按品种延长），`SIMNOW_7X24` 为每天 16:00–次日 09:00（不区分周末/节假日）；交易侧 `STANDARD` 常连，`SIMNOW_7X24` 窗口外不启动/不重连 trade worker 并 INFO 下次开启。**不再按账号名/前置地址/env 猜测 7x24**；未配置/未知回落 STANDARD。窗口外 `md_gateway` 主动 `pause()` 停止 md worker（不启动/停止连接，避免前置关闭后每 ~10s 重连刷 4097），每 60s 复查并在窗口恢复后 `resume()` 重建订阅；`CTP_MD_SESSION_GATE=1` 为行情门控默认总开关（不影响交易侧判断）。318 已显式 `SIMNOW_7X24`。 | ✅ 已提交 `4dfdb60`；16:00 窗口恢复/B-013 PASS |
@@ -75,7 +75,7 @@
 - **B-005 最终综合 soak 未执行（TODO）**：要求代码冻结后覆盖多实例/沙箱、worker 崩溃恢复、网关重启对账、日切/结算、心跳/内存；当前没有执行记录和证据，不能与 B-004 互相替代。
 - **P2-09 保护单行情（已 SUPERSEDED）**：F-83 改为合约级确认，F-80 起保护单经 `QuoteSnapshotReader` 取执行源（LIVE 只读本账号 `md:ctp:last:{account_id}:{contract}`，SIM 读 TQ/整体切 CTP）；不再用品种级价格替代执行。本行只保留历史编号。
 - **F-80 行情分源与 CTP 服务窗口**：`md:last` 语义是 TQ-only，CTP 只写账号级 `md:ctp:last:{account_id}:{contract}`；应用读行情统一经 `QuoteSnapshotReader`，LIVE 无 CTP 行情 `quote_unavailable` 并 fail-closed，禁止用 TQ/日线/旧价替代。账号 **CTP 服务窗口**来自 `trade_accounts.ctp_session_profile`（`STANDARD`/`SIMNOW_7X24`），**同时控制行情与交易连接**：`SIMNOW_7X24` 两网关都仅 16:00–次日 09:00 服务，窗口外 `md_gateway` pause、`trade_gateway` 不启动/不重连并 INFO 下次开启；`STANDARD` 行情标准时段、交易常连；**不按账号名/前置地址/env 猜测**。永久口径见 `inventory.md §8.8/§8.9`。已提交 `4dfdb60`；F-18 13:30 PASS、B-013 16:00 PASS。
-- **tq_stream 订阅数量与角色卡（K-03，2026-11-13 已收口）**：`docs/agents/backend.md` 已改为「启动配置 33 品种 × 1m/5m/15m/60m，运行中按 `md.subscribe` 追加（可到 35 个快照），脚本 argparse 默认才是 1m/5m」，与本文件记录一致。
+- **tq_stream 订阅数量与角色卡（K-03，2026-11-13 已收口）**：`docs/agents/backend.md` 已改为「启动配置全部注册品种（86）× 1m/5m/15m/60m，运行中按 `md.subscribe` 追加」，与本文件记录一致。
 - **maintenance 触发与交易日（K-04，2026-11-13 已收口）**：`maintenance.py` 的 `RUN_AT=(16,30)` 每天 16:30 触发，但 `daily_maintenance` 先 `is_trading_day`：非交易日只记 `skipped_non_trading_day` 并整条跳过，日历不可用 fail-closed。角色卡已同步，不再写“不判断交易日”。
 - **lifecycle 清理的是 `min1` 而非 `1m`（K-05，2026-11-13 已收口）**：`maintenance.py` 执行 `lifecycle.py --interval min1 --days 7 --apply`，`backend/data/bars/1m` 主历史不受生命周期清理；`ops.md` 已修正。`lifecycle.py` 模块 docstring/argparse 的“tick/1m 短期保留”仍是旧文案（**代码注释债，owner=backend**）。
 - **回测沙箱内存上限是 2048MB，不是 512MB**：`backtest_service.py:540` 的 `run_sandboxed_strategy_job` 显式使用 `SandboxLimits(memory_mb=2048)`；512MB 是策略实例 `SandboxProcess` 的默认值。两者 CPU 上限同为 1800 秒。回测沙箱还只读挂载 `DATA_ROOT`，无网络。

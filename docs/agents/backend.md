@@ -254,10 +254,9 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   → `build_intervals.py` → `lifecycle.py --interval min1 --days 7 --apply` → `verify_data.py --cross`；
   backfill 或 future 门禁失败会跳过 build/lifecycle，不继续在异常数据上派生/清理；其余周期由本地聚合
 - lifecycle 清理的是 `data/bars/min1`（保留 7 天），**不清理 `1m` 主历史**；`lifecycle.py` 模块 docstring
-  与 argparse 描述里的“tick/1m 短期保留”是旧文案（**代码注释债，owner=backend**），以
-  `--interval min1` 的实际调用为准（K-05/F-21）
-- tq_stream 启动配置：默认 **33 品种 × 1m/5m/15m/60m**（compose 的 `TQ_SYMBOLS` / `TQ_INTERVALS` 可覆盖；
-  脚本自身 argparse 默认仅 `1m,5m`）；运行中按 `md.subscribe` 按需追加品种/周期（实测快照品种数可到 35）
+  与 argparse 描述已同步为“min1 聚合层短期保留、1m 主历史不清理”，以 `--interval min1` 的实际调用为准（K-05/F-21）
+- tq_stream 启动配置：默认 **全部注册品种（当前 86）× 1m/5m/15m/60m**（`TQ_SYMBOLS` / `TQ_INTERVALS` 可覆盖；
+  脚本自身 argparse 默认仅 `1m,5m`）；运行中按 `md.subscribe` 按需追加品种/周期。2026-11-13 探针与容器重启验证 86×4 可启动、RSS 约 1.0GB、无错误
 - 行情分源（F-80，已提交 `4dfdb60`）：`md:last:{symbol}` 语义为 **TQ-only**；CTP 只写账号级
   `md:ctp:last:{account_id}:{contract}`；读端统一 `QuoteSnapshotReader`，LIVE 无 CTP 即
   `quote_unavailable` fail-closed，禁止 TQ/日线/旧价替代；账号级 **CTP 服务窗口**来自
@@ -395,7 +394,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 | 想靠 Redis AOF 救 pub/sub 丢单 | pub/sub 无回放语义，AOF 不补齐订阅者停机期间的消息 | 2026-11-04 |
 | 用 SimNow 7x24 的 TradeDate 分今昨仓 | 它是虚拟交易日；今昨仓不一致只降级 warning，总持仓不一致才阻断对账 | 2026-11-04 |
 | 用 `_chase_price` 处理用户 LIMIT 单 | LIMIT 必须原价提交，只有 MARKET/OPPONENT/LAST 才追价 | 2026-11-04 |
-| 以为 tq_stream 只订阅 33 品种 1m/5m | compose 启动配置是 33 品种 × 1m/5m/15m/60m（`TQ_SYMBOLS`/`TQ_INTERVALS` 可覆盖），运行中按 `md.subscribe` 追加；脚本 argparse 默认才是 `1m,5m`（K-03） | 2026-11-06 |
+| 以为 tq_stream 只订阅 33 品种 1m/5m | 2026-11-13 起 compose 默认全部注册品种（86）× 1m/5m/15m/60m（`TQ_SYMBOLS`/`TQ_INTERVALS` 可覆盖），运行中按 `md.subscribe` 追加；脚本 argparse 默认才是 `1m,5m`（K-03） | 2026-11-13 |
 | 以为 maintenance 每天都会执行维护 | `RUN_AT=(16,30)` 每天 16:30 触发，但先 `is_trading_day`：非交易日整条跳过，日历不可用 fail-closed（K-04） | 2026-11-13 |
 | 以为 lifecycle 清理 1m 主历史 | 只清 `data/bars/min1`（保留 7 天），`1m` 主历史不动；ops.md 的磁盘清理预期不成立（K-05/F-21） | 2026-11-06 |
 | 以为对账失败阻断所有报单 | F-09=B：`_AccountRouter` 只阻断新开仓/非减仓；只减仓（平仓/撤单）在 `resync_complete` 后放行，resync 未完成仍拒（K-07） | 2026-11-13 |

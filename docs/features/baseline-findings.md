@@ -234,7 +234,7 @@
 |---|---|---|---|
 | K-01 | `ops.md` 写 reconcile 键 TTL 180s | 账号级 `trade:reconcile:<id>` 实际 120s（`trade_gateway.py:1516` `ex=120`）；180s 是 `broker_positions` 快照 TTL 与平仓快照最大时效 | **CLOSED**（`ops.md` 已写 120s/180s 区分；2026-11-13 对代码复核） |
 | K-02 | `AGENTS.md` 技术栈写 Python 3.13 | 镜像/`pyproject.toml` 基础为 Python 3.12 | **CLOSED**（AGENTS.md 已写 3.12） |
-| K-03 | `backend.md` 写 tq_stream 常驻 33 品种 1m/5m | 实际启动配置 33 品种 × 1m/5m/15m/60m，运行中按需追加至 35 个快照（compose `TQ_INTERVALS` 默认 `1m,5m,15m,60m`；脚本 argparse 默认才是 `1m,5m`） | **CLOSED**（`backend.md`/`ops.md` 已按启动配置修正；2026-11-13 复核 compose） |
+| K-03 | `backend.md` 写 tq_stream 常驻 33 品种 1m/5m | 2026-11-13 起实际默认全部注册品种（86）× 1m/5m/15m/60m；运行中按需追加（脚本 argparse 默认才是 `1m,5m`） | **CLOSED**（`backend.md`/`ops.md` 已按启动配置修正；2026-11-13 全量重启 86 quote/344 kline） |
 | K-04 | `backend.md` 写 maintenance 每天执行、不判断交易日 | **原结论已过期**：`maintenance.py` 在 `2e162f2`（2026-11-09）起先 `is_trading_day`，非交易日整条跳过、日历不可用 fail-closed；`RUN_AT=(16,30)` 只是每天触发时刻 | **CLOSED**（`backend.md` 已改为“每天 16:30 触发 + 交易日判定”；2026-11-13 复核代码） |
 | K-05 | `ops.md` 写 lifecycle 清理 tick/1m | 实际清理 `data/bars/min1`，不清理 `1m` 主历史；`lifecycle.py` 模块 docstring/argparse 的“tick/1m 短期保留”仍是旧文案 | **CLOSED**：代码 docstring/argparse 已改为 min1 聚合层，1m 主历史不清理 |
 | K-06 | `auth.py` docstring 称改密后旧会话仍有效 | 代码实际递增 `token_version`，旧会话失效；`change_password` docstring 已同步为“旧 JWT 立即失效” | **CLOSED**（代码注释已修；`backend.md` 旧“docstring 过时”描述已删；2026-11-13 复核） |

@@ -103,12 +103,12 @@ services:
       - |
         import gc, os, runpy, sys
         gc.disable()
-        # 默认订阅 32 个主力品种（全量 86 个会让 TQSDK 连续合约的 underlying
-        # 解析任务压垮事件循环，实测 20 个稳、86 个崩）；可用 TQ_SYMBOLS 覆盖。
+        # 默认订阅全部注册品种（当前 86 个）；TQ_SYMBOLS 可覆盖。
+        # 2026-11-13 探针：86 品种 × 4 周期完整 tq_stream 可启动并稳定运行。
         # 15m/60m 供用户策略多周期订阅；可用 TQ_INTERVALS 覆盖。
         sys.argv = [
             "tq_stream",
-            "--symbols", os.environ.get("TQ_SYMBOLS", "rb,hc,I,J,JM,AG,CU,AU,AL,ZN,NI,SN,pp,l,v,EG,EB,PG,MA,TA,ru,fu,BU,SC,SP,IF,IC,IH,T,TF,SA,FG,JD"),
+            "--symbols", os.environ.get("TQ_SYMBOLS", ""),
             "--intervals", os.environ.get("TQ_INTERVALS", "1m,5m,15m,60m"),
         ]
         runpy.run_module("futures_trading.processes.tq_stream", run_name="__main__")
