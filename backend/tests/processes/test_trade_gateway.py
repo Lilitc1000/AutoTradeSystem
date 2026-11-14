@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 import queue
 import time
 from datetime import UTC, datetime, timedelta
@@ -19,7 +18,6 @@ from sqlalchemy import func, select
 
 from futures_trading.common.security import hash_password
 from futures_trading.common.types import Price, Quantity
-from futures_trading.processes import base as process_base
 from futures_trading.processes import trade_gateway as tg_module
 from futures_trading.processes.trade_gateway import (
     INACTIVE_DRAIN_SECONDS,
@@ -4668,9 +4666,6 @@ async def _reconcile_logging_session(
 ) -> tuple[int, Any, GatewaySession, TradeGateway]:
     """建好账号/本地成交/对账会话与 gateway，供日志节流用例复用。"""
     monkeypatch.setattr(tg_module, "database", db)
-    # setup_logging 会清空 root handlers（含 caplog 的捕获 handler），
-    # 这里只保留按进程名取 logger 的行为，让 caplog 能捕获周期对账日志。
-    monkeypatch.setattr(process_base, "setup_logging", logging.getLogger)
     await _silence_redis(monkeypatch)
     account_id = await _seed_resync_account(db)
     fake = _ResyncGateway(snapshot)

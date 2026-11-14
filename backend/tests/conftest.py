@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -11,11 +12,38 @@ from pathlib import Path
 
 import pytest
 import pytest_asyncio
+import tqsdk  # noqa: F401  # 见下方“第三方 logging 副作用”说明
 
 from futures_trading.trading.domain.model.instrument import Exchange, Instrument
 from futures_trading.trading.infrastructure.persistence.database import Database
 
+# tqsdk 依赖的 shinny_structlog 在 import 时替换全局 logging.Manager / getLogger
+# （`logging.Logger.manager = Manager(...)`）。若它发生在 ATS/测试 logger 已创建之后，
+# 旧 logger 会变成孤儿（parent 指向旧 root），而 caplog.at_level 设置的是新建的同名
+# logger，日志断言假红且与测试文件顺序相关（R1 中 test_tq_stream 之后必现）。
+# 在测试进程启动时先触发这次性副作用，保证所有 logger 从一开始就在同一 Manager 下。
+
 START = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+def _restore_root_logging() -> Iterator[None]:
+    """保存/恢复 root logger 状态，防止用例间日志配置串味。
+
+    setup_logging 已改为非破坏式（只管理 ATS 自己的 stdout handler），但测试
+    仍可能直接改 root level / logging.disable，或遗留后台任务在后续用例里写
+    handler；统一在用例结束后恢复，避免 caplog 假红与跨文件顺序依赖。
+    """
+    root = logging.getLogger()
+    handlers = root.handlers[:]
+    level = root.level
+    disabled = logging.root.manager.disable
+    try:
+        yield
+    finally:
+        root.handlers[:] = handlers
+        root.setLevel(level)
+        logging.disable(disabled)
 
 
 def _test_holiday_dates() -> list[str]:
