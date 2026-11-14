@@ -91,7 +91,7 @@
 
 | 类型 | 命令 |
 |---|---|
-| 统一入口 | `bash scripts/agent/test.sh <r0/r1/r1a/r1b/r1c/r2/e2e/pytest> ...`（自动检测容器/主机，输出截断） |
+| 统一入口 | `bash scripts/agent/test.sh <r0/r1/r1a/r1b/r1c/mig/r2/e2e/pytest> ...`（自动检测容器/主机，输出截断） |
 | 后端单测 | 见下方 `R0`（本表不重复命令；Windows 侧先 `export MSYS_NO_PATHCONV=1`） |
 | 前端类型检查 | `bash scripts/agent/test.sh r2` |
 | 前端构建 | `cd frontend && npx vite build` |
@@ -120,11 +120,14 @@
 | 层级 | 内容 | 谁跑 / 何时 |
 |---|---|---|
 | T0 | 单文件/专项单测 | 实现者，每完成一个点 |
-| T1a | 受影响模块组（R1a/R1b/R1c） | 实现者，批次完成时，目标 10–30s |
+| T1a | 受影响模块组（R1a/R1b/R1c，迁移走 MIG） | 实现者，批次完成时，目标 10–30s |
 | T1b | R1 全量（R1a+b+c） | test / 批次门禁一次；不要求实现者每次跑 |
-| T2 | 全量 R0 | **提交前/批次门禁一次**；不要 backend 和 test 各跑一遍 |
+| T2 | 全量 R0 | **批次收口/推送前一次**；不要 backend 和 test 各跑一遍 |
 | T3 | 真实 CTP / E2E | test 验收；只验外部不可模拟路径 |
 
+- 开发（实现者）只跑受影响 T0/T1a；test 只跑本批相关项，不默认全量。
+- 全量 R0 仅在批次收口/推送前跑一次；**禁止 R1 + R0 双跑**（R0 已覆盖 R1，双跑是重复劳动）。
+- MIG 单独跑（`test.sh mig`），迁移测试不混入 r1a/R1。
 - `pyproject.toml` 已配置 `addopts=-q`；需要完整摘要时用 `-o addopts=""`，**不要**再叠加 `-q`。
 - 验收证据：命令/退出码、SQL、API JSON、日志、截图/trace；外部阻塞记 BLOCKED/EXEMPT，不判代码失败。
 - 命令统一走 `scripts/agent/test.sh`（见 `scripts/agent/README.md`）；脚本只固定执行方式，不改变本节纪律。
@@ -159,11 +162,13 @@ curl -s -c /tmp/ats_cookies.txt -X POST http://127.0.0.1:8000/api/auth/login \
 | `R1b` | 进程与路由 | `bash scripts/agent/test.sh r1b`（实现者按改动选跑） |
 | `R1c` | 基础设施与适配器 | `bash scripts/agent/test.sh r1c`（实现者按改动选跑） |
 | `R2` | 前端类型检查 + 指定 E2E | `bash scripts/agent/test.sh r2`，再 `bash scripts/agent/test.sh e2e tests/e2e/<spec>.ts` |
-| `MIG` | 迁移验证 | dev 库 `alembic upgrade head && alembic current`；测试库升级；有 downgrade 则测试库验证 `downgrade -1` 后重新升级 |
+| `MIG` | 迁移与降级验证（`persistence/*_migration.py` + 降级测试如 `test_account_scope_downgrade.py`，列表见 `regression-mig.txt`） | `bash scripts/agent/test.sh mig`；另按需做 dev 库 `alembic upgrade head && alembic current`、测试库升级，有 downgrade 则验证 `downgrade -1` 后重新升级 |
 
 - 通过标准：R0/R1 = `0 failed, 0 error`（跳过用例必须列出并说明原因）；R2 = vue-tsc 退出码 0 且指定 E2E 全绿
 - **R1 维护纪律**：新增交易相关测试文件必须同步加入 `scripts/agent/regression-r1a/b/c.txt`
   的对应分组，否则回归是假绿（已踩过）
+- **MIG 维护纪律**：`tests/persistence/*_migration.py` 与降级测试（`test_*_downgrade.py`）统一登记在
+  `scripts/agent/regression-mig.txt`（glob 全量核对），不留在 r1a；新增迁移/降级测试只进 MIG 列表，避免 R1 里重复跑迁移。
 - 真实 CTP 回归（R3）：按 `docs/backlog.md` 或当期项目期文档（若存在）的必测清单执行；SimNow 时段限制见上文，非时段失败不计代码错误
 - 安全铁律：`orders`/`trades`/`audit_log` append-only，不得用 SQL 删真实数据"清理"；
   迁移/破坏性数据操作前必须按 `ops.md「备份与恢复」` 备份并验证可恢复；外部终端与 trade_gateway 避免双会话同时下单

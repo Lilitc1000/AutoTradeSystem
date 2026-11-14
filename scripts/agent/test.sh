@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 统一测试入口：R0 / R1 / R2 / E2E / 自定义 pytest。
+# 统一测试入口：R0 / R1 / MIG / R2 / E2E / 自定义 pytest。
 # 输出自动截断，完整日志落 /tmp/ats-agent/；可用 --evidence 落验收证据。
 #
 # 用法：
@@ -8,6 +8,7 @@
 #   bash scripts/agent/test.sh r1a       # 交易核心与账户
 #   bash scripts/agent/test.sh r1b       # 进程与路由
 #   bash scripts/agent/test.sh r1c       # 基础设施与适配器
+#   bash scripts/agent/test.sh mig       # 迁移验证（persistence 迁移与降级测试）
 #   bash scripts/agent/test.sh r2
 #   bash scripts/agent/test.sh e2e tests/e2e/accounts.spec.ts
 #   bash scripts/agent/test.sh pytest tests/application/test_foo.py -x
@@ -15,7 +16,8 @@
 #
 # 注意：
 #   - R1 分组列表在 scripts/agent/regression-r1a/b/c.txt；新增交易相关测试必须同步。
-#   - 实现者只跑受影响的 r1a/r1b/r1c；R1 全量由 test/门禁跑。
+#   - MIG 列表在 scripts/agent/regression-mig.txt；迁移测试不重复留在 r1a。
+#   - 实现者只跑受影响的 r1a/r1b/r1c；R1 全量由 test/门禁跑；MIG 单独跑。
 #   - 禁止并行运行两个共享 ATS_TEST_DATABASE_URL 的 pytest 套件。
 #   - E2E 需要主机 docker（scripts/test/run_e2e.sh），不能在 app 容器内运行。
 set -euo pipefail
@@ -35,7 +37,7 @@ done
 
 LEVEL="${ARGS[0]:-}"
 if [ -z "$LEVEL" ]; then
-  echo "用法: bash scripts/agent/test.sh <r0|r1|r1a|r1b|r1c|r2|e2e|pytest> [参数...] [--evidence <task>]" >&2
+  echo "用法: bash scripts/agent/test.sh <r0|r1|r1a|r1b|r1c|mig|r2|e2e|pytest> [参数...] [--evidence <task>]" >&2
   exit 2
 fi
 
@@ -51,9 +53,10 @@ case "$LEVEL" in
   r0)
     CMD="cd '$PROJECT_DIR/backend' && PYTHONPATH=src python3 -m pytest tests -o addopts='' -q${EXTRA}"
     ;;
-  r1|r1a|r1b|r1c)
+  r1|r1a|r1b|r1c|mig)
     case "$LEVEL" in
       r1) LIST_FILES=("$R1_DIR/regression-r1a.txt" "$R1_DIR/regression-r1b.txt" "$R1_DIR/regression-r1c.txt") ;;
+      mig) LIST_FILES=("$R1_DIR/regression-mig.txt") ;;
       *) LIST_FILES=("$R1_DIR/regression-${LEVEL}.txt") ;;
     esac
     R1_ARGS=""

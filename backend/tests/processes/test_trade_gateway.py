@@ -2592,6 +2592,18 @@ async def test_order_consumer_starts_before_ctp_connect(
     monkeypatch.setattr(tg_module, "_order_permission_denied", allow_permission)
     monkeypatch.setattr(tg_module, "MessageBus", _LiveBus)
 
+    # 本用例只验"消费者先于 CTP 连接启动"，不验启动预检本身：
+    # 打桩预检直接通过并跳过 degraded 状态写 Redis，避免真实 DB/Redis 探测与
+    # 失败退避（10s×N）造成慢测；预检失败/恢复路径由专用用例覆盖。
+    async def preflight_ok() -> tg_module.StartupPreflight:
+        return tg_module.StartupPreflight(ok=True, checked_at=datetime.now(UTC))
+
+    async def no_write_preflight_status(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(tg_module, "_run_startup_preflight", preflight_ok)
+    monkeypatch.setattr(tg_module, "_write_preflight_status", no_write_preflight_status)
+
     original_consume = tg_module._consume_orders
 
     async def marked_consumer(*args: Any, **kwargs: Any) -> None:

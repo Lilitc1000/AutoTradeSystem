@@ -119,8 +119,12 @@ backend/src/futures_trading/
   **绝不 `drop_all`**（会破坏 alembic 版本表）。
 - 异步测试文件顶部 `pytestmark = pytest.mark.asyncio`（`asyncio_mode = "auto"`）；
   仅测真实 PG 的文件用 `pytestmark = pytest.mark.db`。
+- **测试预算（实现者）**：只跑与本批改动直接相关的 T0 单文件 / T1a 受影响子集；不要每次改动跑 R1 或 R0。
+  R0 全量只在批次收口/推送前由 test/门禁跑一次；R1 不再与 R0 双跑。
 - **纳入 R1 的条件**：涉及订单/成交/持仓/对账/撤单/保护单/日切/结算/策略实盘运行/账号隔离的
-  测试文件，必须同步加入 `scripts/agent/regression-r1.txt`；新增交易测试不加 = 回归假绿。
+  测试文件，必须同步加入 `scripts/agent/regression-r1a/b/c.txt`；新增交易测试不加 = 回归假绿。
+- **迁移测试**：`persistence/*_migration.py` 与 `test_*_downgrade.py` 归 MIG（`scripts/agent/regression-mig.txt`），
+  不留在 R1a；实现者改迁移/DB 时跑 `bash scripts/agent/test.sh mig`。
 - 断言用具体错误类型 + `match=`（`pytest.raises(ValidationError, match="trail_distance")`），
   并断言副作用（DB 行、Redis 键、审计），不只断言日志或返回值。
 

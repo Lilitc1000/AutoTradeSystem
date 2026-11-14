@@ -122,9 +122,11 @@
    `tests/e2e/**`（`vite.config.ts:19-23`）。覆盖纯函数与 store；现有用例用
    `vi.stubGlobal("fetch")`、FakeEventSource，不启动后端（`tests/auth.spec.ts:17-25`、
    `tests/store.spec.ts:40-50`）。
+   **实现者只跑相关单测**（如 `npx vitest run tests/quote.spec.ts`），不要每次改动跑全量 Vitest；
+   全量 Vitest 由批次门禁/test 收口时跑一次。
 2. E2E 入口唯一：`bash scripts/test/run_e2e.sh [npx playwright test tests/e2e/<spec>.ts]`。
    **旧 `scripts/run_e2e.sh` 不存在**；脚本自动播种临时账号、启动独立 Playwright 容器并在
-   结束时清理（`scripts/test/run_e2e.sh:1-59`）。
+   结束时清理（`scripts/test/run_e2e.sh:1-59`）。实现者只跑受影响 spec，不跑全量 E2E。
 3. E2E 配置固定：`testDir=./tests/e2e`、`workers=1`（共享临时账号，改密用例串行）、
    `baseURL=http://127.0.0.1:8673`、不起 `webServer`（`playwright.config.ts:5-16`）；
    凭据来自 `E2E_USERNAME/E2E_PASSWORD`，缺失时用例 `test.skip`

@@ -7,7 +7,7 @@
 
 | 脚本 | 用途 |
 |---|---|
-| `test.sh` | R0 / R1 / R1a / R1b / R1c / R2 / E2E / 自定义 pytest 统一入口，输出自动截断 |
+| `test.sh` | R0 / R1 / R1a / R1b / R1c / MIG / R2 / E2E / 自定义 pytest 统一入口，输出自动截断 |
 | `logs.sh` | 拉容器日志，完整内容落盘，只回显尾部或匹配行 |
 | `evidence.sh` | 创建验收证据目录和 `result.md` 模板，复制证据文件 |
 
@@ -35,6 +35,9 @@ bash scripts/agent/test.sh r1
 bash scripts/agent/test.sh r1a   # 交易核心与账户
 bash scripts/agent/test.sh r1b   # 进程与路由
 bash scripts/agent/test.sh r1c   # 基础设施与适配器
+
+# 迁移验证（persistence 迁移与降级测试，列表见 regression-mig.txt）
+bash scripts/agent/test.sh mig
 
 # 前端类型检查（R2）
 bash scripts/agent/test.sh r2
@@ -68,6 +71,7 @@ bash scripts/agent/evidence.sh add --task wave3-w3-01 --file /tmp/accounts.json
 
 1. R1 分组列表的唯一真相源是 `regression-r1a/b/c.txt`；新增交易相关测试时同步对应分组，
    并更新 `docs/agents/test.md` 的维护纪律（无需在文档里重复列表）。
+   `persistence/*_migration.py` 与降级测试（如 `test_account_scope_downgrade.py`）统一登记 `regression-mig.txt`，由 `mig` 单独跑，不进 r1a。
 2. 实现者只跑受影响的 `r1a/r1b/r1c`；`r1` 全量由 test/门禁跑，避免每次改动 4+ 分钟。
 3. 禁止并行运行两个共享 `ATS_TEST_DATABASE_URL` 的 pytest 套件；需要并行先做 DB 隔离。
 4. 测试命令真相源仍是 `docs/agents/test.md`；本目录只固定执行方式，不新增测试语义。

@@ -24,20 +24,11 @@ tests/application/test_account_switch.py
 tests/application/test_account_runtime.py
 tests/application/test_pending_signal_retained.py
 tests/persistence/test_pending_signals.py
-tests/persistence/test_account_environment_migration.py
-tests/persistence/test_ctp_session_profile_migration.py
-tests/persistence/test_account_scope_downgrade.py
-tests/persistence/test_order_amend_intents_migration.py
-tests/persistence/test_strategy_mode_migration.py
-tests/persistence/test_strategy_instance_account_migration.py
 tests/application/test_equity_curve.py
-tests/persistence/test_strategy_current_version_migration.py
 tests/application/test_protective_orders_oco.py
 tests/application/test_margin_risk.py
 tests/application/test_protective_order_status_audit.py
 tests/application/test_manual_close_service.py
-tests/persistence/test_manual_close_migration.py
 tests/processes/test_manual_close_runner.py
 tests/application/test_ctp_subscription_registry.py
 
-tests/persistence/test_broker_order_times_migration.py
