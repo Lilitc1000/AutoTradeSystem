@@ -41,6 +41,8 @@ test.describe("W3-01 账户上下文强制化", () => {
     await expect(page.getByTestId("protective-create")).toBeDisabled();
 
     await page.goto("/settlements");
+    // 默认 Tab 是“权益”；结算记录空态在“结算记录”Tab 内，先切换再断言（不改业务默认）。
+    await page.locator(".n-tabs-tab").filter({ hasText: "结算记录" }).click();
     await expect(page.getByTestId("no-active-account")).toBeVisible();
     await expect(page.getByTestId("settlements-import")).toBeDisabled();
 

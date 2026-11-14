@@ -199,11 +199,20 @@ export function reconcileRows(
   return [];
 }
 
-/** 账号显示名：界面不暴露内部账号 id（V18），找不到名称时给可操作兜底。 */
+/** 账号显示名：界面不暴露内部账号 id（V18）。
+ *
+ *  - accountId 缺失（响应里根本没有账号信息）：真正的“未知账号”；
+ *  - 名称表未加载完成/加载失败（`namesLoaded=false`）：不能断言账号已删除，
+ *    只显示“账号名待确认”——否则刚进页面就会把已有账号标成已删除；
+ *  - 名称表已加载且 id 仍查不到：才是“已删除账号”，历史对账/对比仍要能归属到它。
+ */
 export function reconcileAccountName(
   accountId: number | null,
   names: Record<number, string>,
+  namesLoaded = false,
 ): string {
   if (accountId === null) return "未知账号";
-  return names[accountId] ?? "未知账号";
+  const hit = names[accountId];
+  if (hit) return hit;
+  return namesLoaded ? "已删除账号" : "账号名待确认";
 }

@@ -34,6 +34,7 @@ import {
   NFormItem,
   NInput,
   NModal,
+  NPopconfirm,
   NSelect,
   NSpace,
   NSpin,
@@ -144,6 +145,9 @@ function friendlyError(e: unknown): string {
 const accounts = ref<TradeAccountView[]>([]);
 const loading = ref(false);
 const error = ref<string | null>(null);
+/** 账号名称表是否已成功加载：对账明细只有在 loaded 后才允许判“已删除账号”，
+ *  否则列表未就绪/加载失败时会把已有账号误标成已删除。 */
+const accountsLoaded = ref(false);
 const testing = ref<number | null>(null); // 正在测试的账号 id
 /** 连接测试在途请求：用户可主动取消等待（U-07），不改变柜台侧语义。 */
 let _testController: AbortController | null = null;
@@ -170,7 +174,8 @@ const myActiveId = computed(() => myActiveAccountId(accounts.value, myId.value))
 const scope = useOwnerScopeStore();
 /** 快速切换 owner 时丢弃旧响应，避免“新筛选 + 旧列表”。 */
 let _refreshSeq = 0;
-/** 是否正在查看自己的账号（仅此范围允许“设为使用”）。 */
+/** 是否正在查看自己的账号：只有本人域允许“设为使用”、编辑、纠正环境、删除；
+ *  查看他人 owner 时整卡只读，函数内另有 guard 兜底。普通用户恒为本人域。 */
 const viewingOwn = computed(() => !scope.viewingOther);
 /** 新建账号只能落在当前用户；admin 查看他人时隐藏入口，避免创建后不可见。
  *  普通用户没有 owner 筛选，始终可创建（后端仍按会话 user.id 落归属）。 */
@@ -358,6 +363,8 @@ async function refresh() {
   const seq = ++_refreshSeq;
   loading.value = true;
   error.value = null;
+  // 重新拉取期间名称表视为未就绪：避免旧作用域名称/缺失 id 被当成“已删除账号”。
+  accountsLoaded.value = false;
   // 本人默认不传 owner_id（服务端默认自有）；admin 显式查看他人时才传。
   const ownerId = scope.ownerId;
   try {
@@ -368,10 +375,12 @@ async function refresh() {
       ownerId !== null
         ? response.accounts.filter((row) => row.owner_id === ownerId)
         : response.accounts;
+    accountsLoaded.value = true;
     // 不把筛选结果写回顶栏 store：store 始终是“我的账号”，筛选他人不得影响交易上下文。
   } catch (e) {
     if (seq !== _refreshSeq) return;
     accounts.value = [];
+    accountsLoaded.value = false;
     error.value = friendlyError(e);
   } finally {
     if (seq === _refreshSeq) loading.value = false;
@@ -393,6 +402,8 @@ function openCreate() {
 }
 
 function openEdit(row: TradeAccountView) {
+  // 只读作用域兜底：查看他人账号时不得打开编辑表单（按钮已隐藏，防程序调用）。
+  if (!viewingOwn.value) return;
   editingId.value = row.id;
   editingEnvironment.value = normalizeEnvironment(row.environment);
   error.value = null;
@@ -496,6 +507,8 @@ function onCorrectionEnvironmentChange(value: string | number | null): void {
 
 /** 仅 admin 调用；owner 不渲染入口，后端也会 403。 */
 function openCorrection(row: TradeAccountView) {
+  // 只读作用域兜底：查看他人账号时连管理员也不得发起纠正（按钮已隐藏，防程序调用）。
+  if (!isAdmin.value || !viewingOwn.value) return;
   const current = normalizeEnvironment(row.environment);
   correctTarget.value = row;
   correctForm.environment = current === "LIVE" ? "LIVE" : "SIM";
@@ -599,6 +612,8 @@ function closeSwitch() {
 
 /** 点“设为使用”：先预检；无风险直接切换，有风险弹确认框。 */
 async function requestActivate(row: TradeAccountView) {
+  // 只读作用域兜底：查看他人账号时不得发起切换（按钮已隐藏，防程序/键盘调用）。
+  if (!viewingOwn.value) return;
   if (row.is_active || switching.value) return;
   error.value = null;
   switchError.value = null;
@@ -667,6 +682,9 @@ async function performSwitch(stopInstances: boolean) {
 }
 
 async function remove(row: TradeAccountView) {
+  // 只读作用域兜底：删除按钮已隐藏，但程序/键盘调用仍不得删除他人账号
+  // （后端也会按 owner 拒绝；这里先在前端拦住，避免误发请求）。
+  if (!viewingOwn.value) return;
   error.value = null;
   try {
     await accountsApi.remove(row.id);
@@ -678,6 +696,8 @@ async function remove(row: TradeAccountView) {
 }
 
 async function test(row: TradeAccountView) {
+  // 只读作用域兜底：连接测试会向柜台发起登录，他人账号一律不得触发（按钮已隐藏，防程序调用）。
+  if (!viewingOwn.value) return;
   if (testing.value !== null) return;
   error.value = null;
   testing.value = row.id;
@@ -778,6 +798,7 @@ onMounted(() => {
       :loading="reconcileLoading"
       :error="reconcileError"
       :account-names="reconcileAccountNames"
+      :account-names-loaded="accountsLoaded"
       :scope-label="reconcileScopeLabel"
       style="margin-bottom: var(--page-gap)"
       @refresh="refreshReconciliation"
@@ -857,7 +878,9 @@ onMounted(() => {
               </n-space>
             </n-space>
             <n-space>
+              <!-- 连接测试会向柜台发起登录：查看他人账号时隐藏，test() 内另有 guard。 -->
               <n-button
+                v-if="viewingOwn"
                 size="small"
                 data-testid="account-test"
                 :loading="testing === row.id"
@@ -887,24 +910,48 @@ onMounted(() => {
               >
                 设为使用
               </n-button>
-              <n-button size="small" data-testid="account-edit" @click="openEdit(row)">编辑</n-button>
               <n-button
-                v-if="isAdmin"
+                v-if="viewingOwn"
+                size="small"
+                data-testid="account-edit"
+                @click="openEdit(row)"
+              >
+                编辑
+              </n-button>
+              <n-button
+                v-if="isAdmin && viewingOwn"
                 size="small"
                 data-testid="account-correct-environment"
                 @click="openCorrection(row)"
               >
                 纠正环境
               </n-button>
-              <n-button
-                size="small"
-                type="error"
-                ghost
-                data-testid="account-delete"
-                @click="remove(row)"
+              <!-- 删除不可撤销：二次确认必须说明停实例、取消 PENDING、清空历史归属。
+                   查看他人账号时整块隐藏，remove() 内另有 guard。 -->
+              <n-popconfirm
+                v-if="viewingOwn"
+                type="warning"
+                :show-icon="true"
+                positive-text="确认删除"
+                negative-text="取消"
+                data-testid="account-delete-popconfirm"
+                @positive-click="remove(row)"
               >
-                删除
-              </n-button>
+                <template #trigger>
+                  <n-button size="small" type="error" ghost data-testid="account-delete">
+                    删除
+                  </n-button>
+                </template>
+                <div class="delete-confirm" data-testid="account-delete-confirm">
+                  <div>删除账号「{{ row.name }}」后将：</div>
+                  <ul>
+                    <li>停止该账号绑定的策略实例（运行中的实例将转入保护并停止）；</li>
+                    <li>取消该账号下所有 PENDING 待执行信号；</li>
+                    <li>清空该账号的历史归属（订单/成交/权益记录不再归属此账号）。</li>
+                  </ul>
+                  <div class="dim">此操作不可撤销，确认删除？</div>
+                </div>
+              </n-popconfirm>
             </n-space>
           </n-space>
         </n-card>
@@ -1299,5 +1346,14 @@ onMounted(() => {
 .env-form-alert {
   width: 100%;
   margin-top: 6px;
+}
+.delete-confirm {
+  max-width: 320px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.delete-confirm ul {
+  margin: 6px 0;
+  padding-left: 18px;
 }
 </style>

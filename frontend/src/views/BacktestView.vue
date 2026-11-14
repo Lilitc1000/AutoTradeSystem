@@ -1,14 +1,19 @@
 /** 回测工作台（S-09 / W12-C1）：列表 / 详情分离、schema 参数表单、分页成交、K 线买卖点。
  *
  *  关键约束：
+ *  - `/backtest` 只渲染任务列表；`/backtest/:runId` 为详情路由（props 驱动同一组件），
+ *    列表点击 push 详情、详情页可返回列表，避免复制加载/轮询/图表逻辑；
  *  - 列表默认 `scope=mine`（admin 也不混显他人，C16）；admin 可切“全部/指定用户”；
  *  - 例行轮询（2.5s）静默：不置 loading、不抢焦点；首次/手动刷新才显示 spinner；
  *  - 详情异步加载使用序号丢弃旧响应（F-85）；分页成交走 C17，K 线标记用报告全量成交；
+ *  - 成交行可点击：切 K 线 Tab、按成交品种加载并定位视窗；成交早于 bar 范围时定位最近
+ *    首根并提示（locateTradeBar），标记仍只画在真实 bar 上；
  *  - 新建弹窗 620 单列，品种用分组树（HIGH/MEDIUM 默认选），参数按版本 schema
  *    渲染表单（禁止手写 JSON）；错误显示在弹窗内（V20）。
  */
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { useRouter } from "vue-router";
 import * as echarts from "echarts";
 import {
   NAlert,
@@ -62,10 +67,17 @@ import {
   validateParamValues,
   type ParamField,
 } from "../lib/paramsSchema";
-import { alignTradeTsToBar, tradeMarkerLabel } from "../lib/trade_markers";
+import { alignTradeTsToBar, locateTradeBar, tradeMarkerLabel } from "../lib/trade_markers";
+import { localReceiveTime } from "../lib/time_display";
 import KLineChart from "../components/KLineChart.vue";
 import { useAuthStore } from "../stores/auth";
 import { useThemeStore } from "../stores/theme";
+
+/** 列表/详情共用同一组件：`/backtest` 为列表页，`/backtest/:runId` 为详情页
+ *  （路由 props 驱动）。这样加载、轮询、导出、K 线等业务逻辑只保留一份。 */
+const props = defineProps<{ runId?: string }>();
+const router = useRouter();
+const detailMode = computed(() => Boolean(props.runId));
 
 const message = useMessage();
 const auth = useAuthStore();
@@ -80,7 +92,8 @@ const listError = ref<string | null>(null);
 const scope = ref<string>("mine");
 const adminUsers = ref<UserView[]>([]);
 const ownerId = ref<number | null>(null);
-const selectedRunId = ref<string | null>(null);
+/** 当前详情由路由参数唯一决定，避免 ref 与 URL 两个真相源。 */
+const selectedRunId = computed(() => props.runId ?? null);
 let _listSeq = 0;
 let _detailSeq = 0;
 
@@ -143,16 +156,12 @@ async function onScopeChange(next: string | number | null) {
   }
   if (value !== "owner") ownerId.value = null;
   runs.value = [];
-  selectedRunId.value = null;
-  clearDetail();
   await refreshRuns();
 }
 
 async function onOwnerChange(next: number | string | null) {
   ownerId.value = typeof next === "number" ? next : next === null ? null : Number(next) || null;
   runs.value = [];
-  selectedRunId.value = null;
-  clearDetail();
   await refreshRuns();
 }
 
@@ -171,6 +180,8 @@ const detailError = ref<string | null>(null);
 const detailTab = ref("trades");
 const chartLoading = ref(false);
 const chartError = ref<string | null>(null);
+/** 成交行点击后要定位的成交（品种 + 时间）；只在当前图表品种一致时生效。 */
+const tradeFocus = ref<{ symbol: string; ts: string } | null>(null);
 let _chartSeq = 0;
 
 const tradePage = ref(1);
@@ -239,6 +250,11 @@ const symbols = computed(() => {
   return universe.length ? universe : ["rb"];
 });
 
+/** 图表实际显示品种：历史任务 universe 为空时 chartSymbol 可能尚未赋值，
+ *  必须回退到当前显示的 symbols[0]。否则标记过滤条件为空，所有品种成交都会
+ *  混画到同一张图（图表本身也按 symbols[0] 渲染）。 */
+const activeChartSymbol = computed(() => chartSymbol.value || symbols.value[0] || "");
+
 const isBuiltinRun = computed(() => run.value?.strategy_id === "TREND_ATR");
 const isRunning = (item: BacktestRunSummary | null): boolean =>
   item !== null && ["PENDING", "RUNNING"].includes(item.status);
@@ -287,11 +303,7 @@ const statusType = (status: string): "default" | "success" | "warning" | "error"
 };
 
 function fmtTime(value: string | null | undefined): string {
-  if (!value) return "-";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return value;
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  return value ? localReceiveTime(value) : "-";
 }
 
 function fmtNum(value: string | number | null | undefined, digits = 2): string {
@@ -328,16 +340,17 @@ function intervalFromMinutes(minutes: number): string {
 
 /* ---------------- 选择 / 取消 ---------------- */
 
-async function selectRun(runId: string) {
-  // 点击当前任务也重新加载详情：报告失败后可直接再点一次重试（无需先切走）。
-  const changed = selectedRunId.value !== runId;
-  selectedRunId.value = runId;
-  if (changed) {
-    tradePage.value = 1;
-    // 切换任务先清空：新任务首包失败时，旧标题/指标/曲线绝不能继续冒充新任务。
-    clearDetail();
+/** 列表点击：路由 push 详情页；已在当前详情时再点 = 原地重试详情。 */
+function openRun(runId: string) {
+  if (props.runId === runId) {
+    void loadDetail();
+    return;
   }
-  await loadDetail();
+  void router.push({ name: "backtest-detail", params: { runId } });
+}
+
+function backToList() {
+  void router.push({ name: "backtest" });
 }
 
 /** 顶部刷新：列表与当前详情一起重载；仅手动触发，轮询仍走静默路径。 */
@@ -357,6 +370,7 @@ function clearDetail() {
   bars.value = [];
   tradeItems.value = [];
   tradeTotal.value = 0;
+  tradeFocus.value = null;
   detailError.value = null;
   chartError.value = null;
   tradesError.value = null;
@@ -440,8 +454,13 @@ async function loadDetail() {
       equity.value = [];
     }
 
-    if (runResp.universe.length && !runResp.universe.includes(chartSymbol.value)) {
-      chartSymbol.value = runResp.universe[0];
+    const universe = runResp.universe ?? [];
+    if (universe.length && !universe.includes(chartSymbol.value)) {
+      chartSymbol.value = universe[0];
+    } else if (!universe.length && !chartSymbol.value) {
+      // 历史任务无 universe：图表/标记按 symbols[0] 回退，下拉也同步选中，
+      // 避免图表已画 rb 而下拉仍为空。
+      chartSymbol.value = symbols.value[0] ?? "";
     }
     await nextTick();
     drawEquity();
@@ -492,8 +511,15 @@ const chartIntervalOptions = [
   { label: "1m", value: "1m" },
 ];
 
+/** 下拉选项以 universe 为准；点击成交时若品种不在 universe（脏数据/历史任务）也要能显示。 */
+const chartSymbolOptions = computed(() => {
+  const list = [...symbols.value];
+  if (chartSymbol.value && !list.includes(chartSymbol.value)) list.push(chartSymbol.value);
+  return list.map((value) => ({ label: value, value }));
+});
+
 async function loadChart() {
-  const symbol = chartSymbol.value || symbols.value[0];
+  const symbol = activeChartSymbol.value;
   if (!symbol) return;
   const seq = ++_chartSeq;
   chartLoading.value = true;
@@ -508,6 +534,31 @@ async function loadChart() {
     chartError.value = errorText(e, "K 线加载失败");
   } finally {
     if (seq === _chartSeq) chartLoading.value = false;
+  }
+}
+
+/** 手动切换品种：清除成交定位，回到按当前品种首个买卖点定位。 */
+function onChartSymbolChange(value: string | number | null) {
+  chartSymbol.value = typeof value === "string" ? value : String(value ?? "");
+  tradeFocus.value = null;
+  void loadChart();
+}
+
+function onChartIntervalChange(value: string | number | null) {
+  chartInterval.value = typeof value === "string" ? value : String(value ?? "day");
+  void loadChart();
+}
+
+/** 成交行点击：切到 K 线 Tab，按成交的品种加载并定位到该成交附近。 */
+async function openTradeOnChart(trade: BacktestTrade) {
+  const symbolChanged = chartSymbol.value !== trade.symbol;
+  tradeFocus.value = { symbol: trade.symbol, ts: trade.ts };
+  chartSymbol.value = trade.symbol;
+  detailTab.value = "chart";
+  if (symbolChanged || bars.value.length === 0) {
+    // 旧品种 bars 不能继续显示在新品种标题下；清空后由 spinner 占位。
+    bars.value = [];
+    await loadChart();
   }
 }
 
@@ -529,7 +580,8 @@ function rollSourceType(event: { source?: string; mapping_override?: string }): 
  *  颜色由 KLineChart 的 tradeMarkerTone 决定（买红/卖绿/平灰/换月橙），
  *  文字统一白色；平多/平空由 label 区分。 */
 const markers = computed(() => {
-  const symbol = chartSymbol.value;
+  // 必须用图表实际显示的品种过滤；空串会跳过过滤，导致多品种成交混画。
+  const symbol = activeChartSymbol.value;
   const out: {
     ts: string;
     price: number | string;
@@ -575,7 +627,25 @@ const markers = computed(() => {
   return out;
 });
 
-const focusTs = computed(() => markers.value[0]?.ts ?? null);
+const focusTs = computed(() => {
+  if (bars.value.length === 0) return null;
+  const focus = tradeFocus.value;
+  // 点击成交后优先定位该成交：范围内对齐到不晚于成交时间的 bar；
+  // 早于首根时定位最近的首根（locateTradeBar，不把标记钉到图内冒充）。
+  if (focus && focus.symbol === activeChartSymbol.value) {
+    return locateTradeBar(bars.value, focus.ts);
+  }
+  return markers.value[0]?.ts ?? null;
+});
+
+/** 所选成交早于当前 K 线范围时的提示：视窗已尽量定位到最近 bar。 */
+const tradeRangeNotice = computed<string | null>(() => {
+  const focus = tradeFocus.value;
+  if (!focus || focus.symbol !== activeChartSymbol.value || bars.value.length === 0) return null;
+  if (!Number.isFinite(Date.parse(focus.ts))) return null;
+  if (alignTradeTsToBar(bars.value, focus.ts) !== null) return null;
+  return `所选成交时间 ${fmtTime(focus.ts)} 早于当前 K 线范围（最早 ${fmtTime(bars.value[0].ts)}），已定位到最近一根 bar；可切换更长周期查看。`;
+});
 
 /* ---------------- 权益曲线 ---------------- */
 
@@ -1036,7 +1106,7 @@ async function submitCreate() {
     createOpen.value = false;
     message.success("回测任务已提交");
     await refreshRuns();
-    await selectRun(result.run_id);
+    void router.push({ name: "backtest-detail", params: { runId: result.run_id } });
   } catch (e) {
     createError.value = errorText(e, "回测任务提交失败");
   } finally {
@@ -1045,6 +1115,18 @@ async function submitCreate() {
 }
 
 /* ---------------- 生命周期 ---------------- */
+
+/** 路由参数是详情选择的唯一入口：push 后（或直接打开详情 URL）加载对应任务；
+ *  切换任务先清空，旧标题/指标/曲线绝不冒充新任务（F-85）。 */
+watch(
+  () => props.runId,
+  (runId) => {
+    tradePage.value = 1;
+    clearDetail();
+    if (runId) void loadDetail();
+  },
+  { immediate: true },
+);
 
 onMounted(async () => {
   await Promise.all([refreshRuns(), isAdmin.value ? loadAdminUsers() : Promise.resolve()]);
@@ -1087,11 +1169,22 @@ onBeforeUnmount(() => {
 <template>
   <div class="backtest">
     <div class="page-head">
-      <div>
-        <div class="page-title">回测</div>
-        <div class="page-sub">用户策略多周期回测 · 1m 执行 · L7/L8 换月</div>
+      <div class="head-left">
+        <n-button
+          v-if="detailMode"
+          size="small"
+          quaternary
+          data-testid="backtest-back"
+          @click="backToList"
+        >
+          ← 回测列表
+        </n-button>
+        <div>
+          <div class="page-title">{{ detailMode ? "回测详情" : "回测" }}</div>
+          <div class="page-sub">用户策略多周期回测 · 1m 执行 · L7/L8 换月</div>
+        </div>
       </div>
-      <n-space>
+      <n-space :size="8" :wrap="false">
         <n-button size="small" :disabled="compareIds.length < 2" @click="openCompare">对比{{ compareIds.length ? ` ${compareIds.length}` : "" }}</n-button>
         <n-button size="small" :loading="loading" data-testid="backtest-refresh" @click="manualRefresh">刷新</n-button>
         <n-button size="small" type="primary" data-testid="backtest-create" @click="openCreate">新建回测</n-button>
@@ -1105,7 +1198,7 @@ onBeforeUnmount(() => {
       </div>
     </n-alert>
 
-    <div class="layout">
+    <div class="layout" :class="{ 'list-only': !detailMode }">
       <n-card class="list-card" title="任务">
         <template #header-extra>
           <n-space v-if="isAdmin" :size="6">
@@ -1139,7 +1232,7 @@ onBeforeUnmount(() => {
             class="run-item"
             :class="{ active: item.run_id === selectedRunId }"
             data-testid="backtest-run-row"
-            @click="selectRun(item.run_id)"
+            @click="openRun(item.run_id)"
           >
             <div class="run-head">
               <span class="run-head-left">
@@ -1175,8 +1268,8 @@ onBeforeUnmount(() => {
         </n-spin>
       </n-card>
 
-      <n-card class="detail-card" data-testid="backtest-detail-card">
-        <div v-if="!run && !detailLoading && !detailError" class="empty-block"><n-empty description="选择左侧任务查看报告" /></div>
+      <n-card v-if="detailMode" class="detail-card" data-testid="backtest-detail-card">
+        <div v-if="!run && !detailLoading && !detailError" class="empty-block"><n-empty description="任务不存在或无权访问" /></div>
         <n-spin v-else :show="detailLoading">
           <!-- 详情首包失败（run=null）也必须露出错误与重试，不能被空态吞掉 -->
           <n-alert v-if="detailError" type="error" :bordered="false" class="page-alert" data-testid="backtest-detail-error">
@@ -1188,18 +1281,26 @@ onBeforeUnmount(() => {
           <template v-if="run">
           <div class="detail-head">
             <div class="detail-head-main">
-              <div class="detail-title">{{ strategyLabel(run) }}</div>
+              <div class="detail-title" :title="strategyLabel(run)">{{ strategyLabel(run) }}</div>
               <div class="strategy-meta num">
-                {{ run.run_id }} · {{ (run.universe || []).join(", ") }} · v{{ run.param_version }} · {{ fmtTime(run.created_at) }}
+                <span class="meta-run" :title="run.run_id">{{ run.run_id }}</span>
+                <span class="meta-dot">·</span>
+                <span class="meta-universe" :title="(run.universe || []).join(', ')">
+                  {{ (run.universe || []).join(", ") || "-" }}
+                </span>
+                <span class="meta-dot">·</span>
+                <span>v{{ run.param_version }}</span>
+                <span class="meta-dot">·</span>
+                <span class="meta-time">{{ fmtTime(run.created_at) }}</span>
               </div>
             </div>
-            <n-space>
+            <div class="detail-actions">
               <n-tag v-if="isRunning(run)" size="small" :bordered="false" type="warning">{{ run.progress }}%</n-tag>
               <n-button v-if="report" size="small" @click="exportReport">导出 JSON</n-button>
               <n-button v-if="allTrades.length" size="small" @click="exportTradesCsv">导出 CSV</n-button>
               <n-button v-if="isBuiltinRun && report && isAdmin" size="small" data-testid="backtest-scan" @click="openScan">参数扫描</n-button>
               <n-button v-if="isRunning(run)" size="small" type="error" data-testid="backtest-detail-cancel" @click="askCancel(run)">取消</n-button>
-            </n-space>
+            </div>
           </div>
 
           <n-alert v-if="run.error" type="error" :bordered="false" class="page-alert">{{ errorText(run.error) }}</n-alert>
@@ -1234,6 +1335,7 @@ onBeforeUnmount(() => {
           <n-tabs :value="detailTab" type="line" class="detail-tabs" @update:value="onTabChange">
             <n-tab-pane name="trades" tab="交易明细">
               <div class="trades-head">
+                <span class="chart-note">点击成交行可在 K 线中定位该笔买卖点</span>
                 <span class="chart-note num" data-testid="backtest-trades-total">共 {{ tradeTotal }} 笔</span>
               </div>
               <n-alert v-if="tradesError" type="error" :bordered="false" class="page-alert">
@@ -1246,7 +1348,18 @@ onBeforeUnmount(() => {
                 <div class="trade-row trade-head-row">
                   <span>时间</span><span>品种/合约</span><span>方向</span><span>开平</span><span>手数</span><span>价格</span><span>手续费</span><span>盈亏</span>
                 </div>
-                <div v-for="(trade, index) in tradeItems" :key="`${trade.ts}-${index}`" class="trade-row" data-testid="backtest-trade-row">
+                <div
+                  v-for="(trade, index) in tradeItems"
+                  :key="`${trade.ts}-${index}`"
+                  class="trade-row trade-row-clickable"
+                  data-testid="backtest-trade-row"
+                  role="button"
+                  tabindex="0"
+                  :title="`查看 ${trade.symbol} ${fmtTime(trade.ts)} 的 K 线买卖点`"
+                  @click="openTradeOnChart(trade)"
+                  @keydown.enter="openTradeOnChart(trade)"
+                  @keydown.space.prevent="openTradeOnChart(trade)"
+                >
                   <span class="num">{{ fmtTime(trade.ts) }}</span>
                   <span class="num">{{ trade.symbol }} / {{ trade.contract }}</span>
                   <span>{{ sideLabel(trade.direction) }}</span>
@@ -1282,15 +1395,24 @@ onBeforeUnmount(() => {
                 <n-space>
                   <n-select
                     v-model:value="chartSymbol"
-                    :options="symbols.map((s) => ({ label: s, value: s }))"
+                    :options="chartSymbolOptions"
                     size="tiny"
                     style="width: 100px"
-                    @update:value="loadChart"
+                    @update:value="onChartSymbolChange"
                   />
-                  <n-select v-model:value="chartInterval" :options="chartIntervalOptions" size="tiny" style="width: 82px" @update:value="loadChart" />
+                  <n-select v-model:value="chartInterval" :options="chartIntervalOptions" size="tiny" style="width: 82px" @update:value="onChartIntervalChange" />
                 </n-space>
               </div>
               <n-alert v-if="chartError" type="error" :bordered="false" class="page-alert">{{ chartError }}</n-alert>
+              <n-alert
+                v-if="tradeRangeNotice"
+                type="info"
+                :bordered="false"
+                class="page-alert"
+                data-testid="backtest-trade-range-note"
+              >
+                {{ tradeRangeNotice }}
+              </n-alert>
               <div class="marker-legend">
                 <span class="legend-item"><i class="legend-dot legend-buy" />买（开多）</span>
                 <span class="legend-item"><i class="legend-dot legend-sell" />卖（开空）</span>
@@ -1302,7 +1424,7 @@ onBeforeUnmount(() => {
                 <KLineChart
                   v-if="bars.length"
                   :bars="bars"
-                  :symbol="chartSymbol || symbols[0]"
+                  :symbol="activeChartSymbol"
                   :interval="chartInterval"
                   :markers="markers"
                   :focus-ts="focusTs"
@@ -1599,12 +1721,14 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .backtest { padding: 4px 0 24px; }
-.page-head { display: flex; align-items: flex-end; justify-content: space-between; margin-bottom: 12px; }
+.page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.head-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .page-title { font-size: var(--page-title-size); font-weight: 600; }
 .page-sub { margin-top: 4px; font-size: 12px; color: var(--text-tertiary); }
 .page-alert { margin-bottom: 10px; }
 .alert-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .layout { display: grid; grid-template-columns: var(--col-rail) minmax(0, 1fr); gap: var(--page-gap); }
+.layout.list-only { grid-template-columns: minmax(0, 1fr); }
 .list-card, .detail-card { min-height: 560px; }
 .run-item { padding: 9px 10px; border-radius: 8px; cursor: pointer; border: 1px solid transparent; margin-bottom: 4px; }
 .run-item:hover { background: var(--bg-hover); }
@@ -1615,11 +1739,16 @@ onBeforeUnmount(() => {
 .run-meta { margin-top: 3px; font-size: 11px; color: var(--text-tertiary); }
 .run-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .run-id-line { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.trades-head { display: flex; justify-content: flex-end; padding: 4px 0 6px; }
-.detail-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
-.detail-head-main { min-width: 0; }
-.detail-title { font-size: 16px; font-weight: 600; }
-.strategy-meta { margin-top: 4px; font-size: 12px; color: var(--text-tertiary); }
+.trades-head { display: flex; justify-content: space-between; gap: 8px; padding: 4px 0 6px; }
+.detail-head { display: flex; align-items: center; flex-wrap: nowrap; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.detail-head-main { flex: 1 1 auto; min-width: 0; }
+.detail-title { font-size: 16px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.strategy-meta { display: flex; align-items: center; min-width: 0; margin-top: 4px; font-size: 12px; color: var(--text-tertiary); white-space: nowrap; }
+.meta-run { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.meta-universe { flex: 0 4 auto; min-width: 0; max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
+.meta-time { flex: 0 0 auto; }
+.meta-dot { flex: 0 0 auto; }
+.detail-actions { display: flex; align-items: center; flex: 0 0 auto; gap: 8px; }
 .metrics { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin: 12px 0; }
 .metric { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; min-width: 0; }
 .metric-label { font-size: 11px; color: var(--text-tertiary); }
@@ -1637,6 +1766,9 @@ onBeforeUnmount(() => {
 .roll-head-row { color: var(--text-tertiary); font-size: 11px; }
 .trade-row { display: grid; grid-template-columns: 1.2fr 1.3fr .6fr .8fr .6fr .9fr .9fr .9fr; gap: 8px; padding: 8px 4px; border-bottom: 1px solid var(--border); font-size: 12px; min-width: 820px; }
 .trade-head-row { color: var(--text-tertiary); font-size: 11px; }
+.trade-row-clickable { cursor: pointer; border-radius: 4px; }
+.trade-row-clickable:hover,
+.trade-row-clickable:focus-visible { background: var(--bg-hover); outline: none; }
 .trade-pager { display: flex; justify-content: flex-end; margin-top: 10px; }
 .roll-collapse { margin-top: 14px; }
 .list-card .empty-block,

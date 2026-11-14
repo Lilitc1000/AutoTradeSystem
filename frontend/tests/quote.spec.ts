@@ -9,6 +9,7 @@ import {
   quoteChangePct,
   quoteDisplayLast,
   quoteDisplayQuality,
+  quoteIsExecutable,
   quoteLast,
   quotePriceVisible,
   quoteReasonText,
@@ -357,5 +358,83 @@ describe("SSE tick 合并（不混源）", () => {
     expect(accept).toBe(true);
     expect(merged.last).toBe("3036");
     expect(merged.pre_settlement).toBe("3031");
+  });
+});
+
+describe("SSE tick 不得升级已锁定的质量", () => {
+  const tickWithoutQuality = {
+    symbol: "rb",
+    ts: "2026-11-13T09:59:55",
+    last: "3035",
+    source: "ctp",
+    live: true,
+  } as QuoteSnapshot;
+
+  const tickExecutable = {
+    ...tickWithoutQuality,
+    quality: "executable",
+  } as QuoteSnapshot;
+
+  it("unavailable 快照：同源 tick 无 quality 或带 executable 都保持不可见", () => {
+    const prev = quote({ quality: "unavailable", last: null });
+    for (const tick of [tickWithoutQuality, tickExecutable]) {
+      const { quote: merged } = mergeTickQuote(prev, tick);
+      expect(merged.quality).toBe("unavailable");
+      expect(quoteDisplayLast(merged, NOW)).toBeNull();
+      expect(quoteSourceBadge(merged, NOW).label).toBe("行情不可用");
+    }
+  });
+
+  it("stale 快照：tick 带 executable 不得回到实时", () => {
+    const prev = quote({ quality: "stale" });
+    const { quote: merged } = mergeTickQuote(prev, tickExecutable);
+    expect(merged.quality).toBe("stale");
+    expect(quoteDisplayQuality(merged, NOW)).toBe("stale");
+    expect(quoteSourceBadge(merged, NOW).label).toBe("已过期");
+  });
+
+  it("research_only 快照：tick 带 executable 不得升级为可执行主报价", () => {
+    const prev = quote({ quality: "research_only", source: "tq", environment: "SIM" });
+    const { quote: merged } = mergeTickQuote(
+      prev,
+      { ...tickExecutable, source: "tq", quality: "sim_executable" } as QuoteSnapshot,
+      { environment: "SIM" },
+    );
+    expect(merged.quality).toBe("research_only");
+    expect(quoteIsExecutable(merged, NOW)).toBe(false);
+    expect(quoteSourceBadge(merged, NOW).label).toBe("TQ 研究");
+  });
+
+  it("跨源 tick 也不能把 unavailable 快照升级为可显示（整块切换保留锁定质量）", () => {
+    const prev = quote({
+      quality: "unavailable",
+      last: null,
+      source: "ctp",
+      environment: "SIM",
+    });
+    const tick = {
+      symbol: "rb",
+      ts: "2026-11-13T09:59:55",
+      last: "9999",
+      source: "tq",
+      quality: "sim_executable",
+      environment: "SIM",
+      live: true,
+    } as QuoteSnapshot;
+    const { quote: merged, accept } = mergeTickQuote(prev, tick, { environment: "SIM" });
+    expect(accept).toBe(true);
+    // 来源可整块切换，但质量锁定到新的 REST 快照为止。
+    expect(merged.source).toBe("tq");
+    expect(merged.quality).toBe("unavailable");
+    expect(quoteDisplayLast(merged, NOW)).toBeNull();
+  });
+
+  it("未锁定质量仍按 tick 质量续接（executable → display_only 可降级）", () => {
+    const prev = quote({ quality: "executable" });
+    const { quote: merged } = mergeTickQuote(prev, {
+      ...tickWithoutQuality,
+      quality: "display_only",
+    } as QuoteSnapshot);
+    expect(merged.quality).toBe("display_only");
   });
 });

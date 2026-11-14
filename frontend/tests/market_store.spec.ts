@@ -262,6 +262,136 @@ describe("market store 在途响应 epoch", () => {
   });
 });
 
+describe("market store 分时序列质量锁定", () => {
+  it.each(["unavailable", "stale", "research_only"] as const)(
+    "REST 快照 quality=%s：accept=true 的 tick 也不追加分时",
+    (quality) => {
+      const market = useMarketStore();
+      market.quotes = {
+        rb: {
+          ...quote("3032"),
+          quality,
+          // research_only 由 TQ 提供；unavailable 无价格。
+          source: quality === "research_only" ? "tq" : "ctp",
+          environment: quality === "research_only" ? "SIM" : "LIVE",
+          last: quality === "unavailable" ? null : "3032",
+        },
+      };
+      market.watchSymbol("rb");
+      const source = FakeEventSource.last!;
+
+      emit(
+        source,
+        tick({
+          last: "9999",
+          quality: "executable",
+          ...(quality === "research_only"
+            ? { source: "tq", quality: "sim_executable", environment: "SIM" }
+            : {}),
+        }),
+      );
+
+      // tick 被采纳（快照字段更新），但质量保持锁定，分时图不得续画价格。
+      expect(market.quotes.rb?.last).toBe("9999");
+      expect(market.quotes.rb?.quality).toBe(quality);
+      expect(market.tickSeries.rb).toBeUndefined();
+    },
+  );
+
+  it.each(["unavailable", "stale", "research_only"] as const)(
+    "refreshQuote 返回 quality=%s：清空该品种旧实时分时并保留 bars",
+    async (quality) => {
+      const locked: QuoteSnapshot = {
+        ...quote("3032"),
+        quality,
+        source: quality === "research_only" ? "tq" : "ctp",
+        environment: quality === "research_only" ? "SIM" : "LIVE",
+        last: quality === "unavailable" ? null : "3032",
+      };
+      vi.stubGlobal("fetch", vi.fn(async () => response(locked)));
+      const market = useMarketStore();
+      market.tickSeries = {
+        rb: [{ ts: 1, price: 3032, avg: null }],
+        hc: [{ ts: 2, price: 3300, avg: null }],
+      };
+      market.bars = {
+        "rb@day": [{ ts: "2026-11-13T09:00:00", open: 1, high: 1, low: 1, close: 1, volume: 1, open_interest: null }],
+      };
+
+      await market.refreshQuote("rb");
+
+      expect(market.quotes.rb?.quality).toBe(quality);
+      // 锁定后旧实时线不得继续显示；其他品种的分时不受影响。
+      expect(market.tickSeries.rb).toBeUndefined();
+      expect(market.tickSeries.hc).toHaveLength(1);
+      // bars 是历史行情，与实时质量无关，必须保留。
+      expect(market.bars["rb@day"]).toHaveLength(1);
+    },
+  );
+
+  it("loadQuotes 快照受限时清空对应品种分时；REST 恢复后 tick 重新积累", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => response({ quotes: { rb: { ...quote("3032"), quality: "stale" } } })),
+    );
+    const market = useMarketStore();
+    market.quotes = { rb: quote("3032") };
+    market.tickSeries = { rb: [{ ts: 1, price: 3032, avg: null }] };
+
+    await market.loadQuotes(["rb"]);
+    expect(market.quotes.rb?.quality).toBe("stale");
+    expect(market.tickSeries.rb).toBeUndefined();
+
+    // 新 REST 快照恢复 executable 后解除锁定，tick 从空序列重新积累。
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => response({ quotes: { rb: quote("3035") } })),
+    );
+    await market.loadQuotes(["rb"]);
+    expect(market.quotes.rb?.quality).toBe("executable");
+
+    market.watchSymbol("rb");
+    emit(FakeEventSource.last!, tick({ ts: "2026-11-13T09:59:56", last: "3036" }));
+    expect(market.tickSeries.rb).toHaveLength(1);
+    expect(market.tickSeries.rb?.[0]).toMatchObject({ price: 3036 });
+  });
+
+  it("tick 把同源质量降级为 stale 时清空已积累的实时分时", () => {
+    const market = useMarketStore();
+    market.quotes = { rb: quote("3032") };
+    market.tickSeries = { rb: [{ ts: 1, price: 3032, avg: null }] };
+    market.watchSymbol("rb");
+
+    emit(FakeEventSource.last!, tick({ quality: "stale" }));
+
+    expect(market.quotes.rb?.quality).toBe("stale");
+    expect(market.tickSeries.rb).toBeUndefined();
+  });
+
+  it("新 REST 快照恢复可执行质量后，tick 才重新追加分时", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => response(quote("3032"))),
+    );
+    const market = useMarketStore();
+    market.quotes = { rb: { ...quote("3032"), quality: "unavailable", last: null } };
+    market.watchSymbol("rb");
+    const source = FakeEventSource.last!;
+
+    emit(source, tick({ last: "9999" }));
+    expect(market.quotes.rb?.quality).toBe("unavailable");
+    expect(market.tickSeries.rb).toBeUndefined();
+
+    // 只有 REST 快照能把质量恢复为 executable。
+    await market.refreshQuote("rb");
+    expect(market.quotes.rb?.quality).toBe("executable");
+
+    emit(source, tick({ ts: "2026-11-13T09:59:56", last: "3035" }));
+    expect(market.tickSeries.rb).toHaveLength(1);
+    expect(market.tickSeries.rb?.[0]).toMatchObject({ price: 3035 });
+  });
+});
+
 describe("market store SSE 账号隔离", () => {
   it("tick 带其他账号 id → 拒绝写入；同账号才写入", () => {
     const market = useMarketStore();

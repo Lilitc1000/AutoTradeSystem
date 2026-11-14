@@ -266,6 +266,24 @@ function _rejected(prev: QuoteSnapshot | null | undefined, tick: QuoteSnapshot):
   return { quote: prev ?? tick, accept: false };
 }
 
+/** 已确认不可展示/研究/过期的质量：SSE tick 不得把它升级为可显示价格。
+ *  只有新的 REST 快照（refreshQuote/loadQuotes 整块替换）可以改变。 */
+const LOCKED_QUOTE_QUALITIES: ReadonlySet<QuoteQuality> = new Set<QuoteQuality>([
+  "unavailable",
+  "stale",
+  "research_only",
+]);
+
+/** 合并 quality：已锁定的快照保留原质量，tick（无 quality 或 executable）都不能升级。 */
+function _mergeQuality(
+  prev: QuoteSnapshot | null | undefined,
+  tick: QuoteSnapshot,
+): QuoteQuality | null {
+  const prevQuality = prev?.quality ?? null;
+  if (prevQuality !== null && LOCKED_QUOTE_QUALITIES.has(prevQuality)) return prevQuality;
+  return tick.quality ?? prevQuality;
+}
+
 /**
  * SSE tick 合并（INV-80-4/11）：禁止 TQ tick 覆盖 CTP 主报价。
  *
@@ -276,7 +294,9 @@ function _rejected(prev: QuoteSnapshot | null | undefined, tick: QuoteSnapshot):
  * - 两源不同（SIM 的 CTP/TQ、或主源从 TQ 切到 CTP）→ **整块切换**：只保留 tick
  *   自身字段，不续接旧源价格/盘口/基准；
  * - 同源 → 允许字段级续接（tick 不带 change_pct/pre_settlement 时沿用同源快照）；
- * - 同源 tick 不带 quality → 沿用现有 quality（tick 不是权限边界，仅展示）。
+ * - 同源 tick 不带 quality → 沿用现有 quality（tick 不是权限边界，仅展示）；
+ * - **质量锁定**：现有快照已是 unavailable/stale/research_only 时，tick 无论
+ *   无 quality 还是带 executable 都不得升级为可显示；只有新的 REST 快照能改变。
  */
 export function mergeTickQuote(
   prev: QuoteSnapshot | null | undefined,
@@ -308,10 +328,11 @@ export function mergeTickQuote(
     const switched: QuoteSnapshot = {
       ...tick,
       live: true,
-      // 环境/账号是会话上下文，不是行情字段，可以沿用；quality 必须由后端重算。
+      // 环境/账号是会话上下文，不是行情字段，可以沿用；quality 由 _mergeQuality
+      // 决定（已锁定不可用的快照不得被跨源 tick 升级）。
       environment: tick.environment ?? prev.environment ?? context.environment ?? null,
       account_id: tick.account_id ?? prev.account_id ?? context.accountId ?? null,
-      quality: tick.quality ?? null,
+      quality: _mergeQuality(prev, tick),
       pre_settlement: tick.pre_settlement ?? null,
       change_pct: null,
       change_base_source: tick.source ?? null,
@@ -323,7 +344,7 @@ export function mergeTickQuote(
     ...(prev ?? {}),
     ...tick,
     live: true,
-    quality: tick.quality ?? prev?.quality ?? null,
+    quality: _mergeQuality(prev, tick),
     environment: tick.environment ?? prev?.environment ?? context.environment ?? null,
     pre_settlement: tick.pre_settlement ?? prev?.pre_settlement ?? null,
   };

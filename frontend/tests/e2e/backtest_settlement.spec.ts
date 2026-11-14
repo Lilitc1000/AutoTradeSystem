@@ -124,6 +124,7 @@ const SETTLEMENT_RECORD = {
 };
 
 const EQUITY_METRICS = {
+  total_pnl: "12345.67",
   total_return: "0.1234",
   annual_return: "0.2",
   max_drawdown: "-0.05",
@@ -565,7 +566,7 @@ test.describe("S-09 新建回测", () => {
 });
 
 test.describe("S-10 结算导入 / 权益曲线 / 指标", () => {
-  test("12 指标卡 + hover 公式 + 缺失 -- + 日期范围 + 文件读取后 import-auto", async ({ page }) => {
+  test("13 指标卡 + hover 公式 + 缺失 -- + 日期范围 + 文件读取后 import-auto", async ({ page }) => {
     test.setTimeout(60_000);
     await page.setViewportSize({ width: 1280, height: 720 });
     await login(page);
@@ -575,9 +576,10 @@ test.describe("S-10 结算导入 / 权益曲线 / 指标", () => {
     await page.goto("/settlements");
 
     await expect(page.getByTestId("settlement-row")).toHaveCount(1, { timeout: 15_000 });
-    // 12 张指标卡；profit_factor 缺失显示 --（不是 0）
-    await expect(page.getByTestId("settlements-metrics").locator(".metric")).toHaveCount(12);
+    // 13 张指标卡；profit_factor 缺失显示 --（不是 0）
+    await expect(page.getByTestId("settlements-metrics").locator(".metric")).toHaveCount(13);
     await expect(page.getByTestId("settlement-metric-profit_factor")).toHaveText(/--/);
+    await expect(page.getByTestId("settlement-metric-total_pnl")).toContainText("+12,345.67");
     await expect(page.getByTestId("settlement-metric-total_return")).toContainText("+12.34%");
     await shot(page, "s10-equity-metrics");
 
@@ -679,6 +681,8 @@ test.describe("S-10 账号切换竞态", () => {
     });
 
     await page.goto("/settlements");
+    // 默认 Tab 是“权益”；结算记录断言前先切到“结算记录”。
+    await page.locator(".n-tabs-tab").filter({ hasText: "结算记录" }).click();
     // 等账号切换器就绪后，在 A 的慢响应返回前切到 B
     await expect(page.getByTestId("account-switcher")).toBeVisible({ timeout: 15_000 });
     await switchViaTopBar(page, "E2E-C1-B");

@@ -17,6 +17,13 @@ const routes = [
     component: () => import("./views/StrategyDetailView.vue"),
   },
   { path: "/backtest", name: "backtest", component: () => import("./views/BacktestView.vue") },
+  // 回测列表/详情独立路由：同一组件由 :runId 驱动（避免复制加载/图表逻辑）。
+  {
+    path: "/backtest/:runId",
+    name: "backtest-detail",
+    component: () => import("./views/BacktestView.vue"),
+    props: true,
+  },
   { path: "/settlements", name: "settlements", component: () => import("./views/SettlementsView.vue") },
   // /manual 已移除：下单统一在品种详情页（/market/:symbol）内嵌面板完成
   { path: "/manual", redirect: "/market" },

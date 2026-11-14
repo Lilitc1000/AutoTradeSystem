@@ -2032,7 +2032,7 @@ async def settlement_equity_curve(
     start: str | None = None,
     end: str | None = None,
 ) -> dict[str, Any]:
-    """结算权益曲线 + 12 项指标（W12-B1-C21）。
+    """结算权益曲线 + 13 项指标（W12-B1-C21）。
 
     权益只取 ``settlements.diff_summary.equity``，不插值；数据不足返回
     200 + null 指标 + ``missing`` 标注。普通用户越权与不存在统一 404。

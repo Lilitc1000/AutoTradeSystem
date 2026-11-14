@@ -422,7 +422,7 @@ function _applyData() {
   if (chart) chart.resetData(); // 重新走 getBars('init')
   _applyPositions();
   _applyMarkers();
-  _focusOn(focusTimestamp());
+  _focusWhenReady(focusTimestamp());
 }
 
 function focusTimestamp(): number | null {
@@ -432,8 +432,29 @@ function focusTimestamp(): number | null {
   return Number.isFinite(ts) ? ts : null;
 }
 
-function _focusOn(ts: number | null) {
-  if (ts !== null) chart?.scrollToTimestamp(ts, 0);
+let _focusRaf = 0;
+
+/** 定位视窗必须在 klinecharts 完成数据装载 + 布局之后。
+ *
+ *  - `resetData()` 的 getBars 回调虽同步写入 dataList，但 `layout()` 是 microtask；
+ *    同步 `scrollToTimestamp` 会按旧/零布局计算距离，视窗不动；
+ *  - 首次挂载时父组件往往已带好 bars（v-if=bars.length），bars watch 不会再触发，
+ *    所以 onMounted 也必须走这里，不能只依赖 watch；
+ *  - dataList 仍为空说明数据没进图表（空 bars/切换中），不猜位置，等下次 bars watch 补。
+ */
+function _focusWhenReady(ts: number | null) {
+  if (_focusRaf) {
+    cancelAnimationFrame(_focusRaf);
+    _focusRaf = 0;
+  }
+  const c = chart;
+  if (ts === null || !c) return;
+  _focusRaf = requestAnimationFrame(() => {
+    _focusRaf = 0;
+    if (chart !== c) return;
+    if (c.getDataList().length === 0) return;
+    c.scrollToTimestamp(ts, 0);
+  });
 }
 
 // 平仓/平盘灰、换月橙（V21：买红卖绿平灰；文字统一白）
@@ -668,11 +689,13 @@ onMounted(async () => {
   _applyProtectiveLines();
   // 首次挂载时 props.markers 可能已就绪（watch 不会再触发）：补画一次
   _applyMarkers();
+  // 首次挂载时 bars/focusTs 往往已就绪（watch 不会再触发）：补定位一次
+  _focusWhenReady(focusTimestamp());
 });
 
 watch(() => props.bars, _applyData, { deep: true });
 watch(() => props.markers, _applyMarkers, { deep: true });
-watch(() => props.focusTs, () => _focusOn(focusTimestamp()));
+watch(() => props.focusTs, () => _focusWhenReady(focusTimestamp()));
 watch(() => props.symbol, () => {
   chart?.setSymbol({ ticker: props.symbol, pricePrecision: 2, volumePrecision: 0 });
 });
@@ -691,6 +714,8 @@ watch(stack, _applyIndicators);
 watch(() => theme.mode, () => chart?.setStyles(_styles()));
 
 onBeforeUnmount(() => {
+  if (_focusRaf) cancelAnimationFrame(_focusRaf);
+  _focusRaf = 0;
   _resizeObserver?.disconnect();
   _resizeObserver = null;
   chart?.unsubscribeAction("onVisibleRangeChange", _updateHotspots);

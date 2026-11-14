@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   alignTradeTsToBar,
   buildTradeMarkers,
+  locateTradeBar,
   tradeMarkerLabel,
   tradeMarkerTone,
 } from "../src/lib/trade_markers";
@@ -31,6 +32,22 @@ describe("alignTradeTsToBar（按当前周期定位）", () => {
   it("空 bars / 非法时间返回 null", () => {
     expect(alignTradeTsToBar([], "2026-11-10T09:01:00")).toBeNull();
     expect(alignTradeTsToBar(BARS, "not-a-time")).toBeNull();
+  });
+});
+
+describe("locateTradeBar（视窗定位，允许早于首根）", () => {
+  it("范围内按不晚于成交时间的 bar 定位", () => {
+    expect(locateTradeBar(BARS, "2026-11-10T09:01:30")).toBe("2026-11-10T09:01:00");
+  });
+
+  it("早于首根时定位最近的首根；晚于末根定位末根", () => {
+    expect(locateTradeBar(BARS, "2026-11-01T09:00:00")).toBe("2026-11-10T09:00:00");
+    expect(locateTradeBar(BARS, "2026-11-11T09:00:00")).toBe("2026-11-10T09:02:00");
+  });
+
+  it("空 bars / 非法时间返回 null（不猜位置）", () => {
+    expect(locateTradeBar([], "2026-11-10T09:01:00")).toBeNull();
+    expect(locateTradeBar(BARS, "not-a-time")).toBeNull();
   });
 });
 

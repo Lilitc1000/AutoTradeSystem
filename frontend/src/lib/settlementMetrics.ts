@@ -1,13 +1,15 @@
 /** 结算指标卡元数据与格式化（S-10/C21）。
  *
- *  12 项指标由后端用 empyrical-reloaded 按日权益 + 平仓成交 FIFO 计算；
+ *  13 项指标由后端用 empyrical-reloaded 按日权益 + 平仓成交 FIFO 计算；
  *  前端只负责展示与 hover 公式说明，不在前端重算/插值。
  *  - null / 非有限数 → `--`（数据不足，不得伪装为 0）；
  *  - 比例类（收益/回撤/胜率）后端返回小数，展示乘 100 加 %；
- *  - 金额/次数/天数按数值格式化并保留等宽。
+ *  - 金额/次数/天数按数值格式化并保留等宽；
+ *  - total_pnl 是新字段：旧后端响应没有它时按缺失显示 `--`，不要自己用曲线末值相减。
  */
 
 export type SettlementMetricKey =
+  | "total_pnl"
   | "total_return"
   | "annual_return"
   | "max_drawdown"
@@ -32,8 +34,16 @@ export interface SettlementMetricMeta {
   formula: string;
 }
 
-/** 固定 12 项与展示顺序（与 C21 METRIC_FIELDS 一致）。 */
+/** 固定 13 项与展示顺序（指标集合与后端 METRIC_FIELDS 一致）。 */
 export const SETTLEMENT_METRICS: SettlementMetricMeta[] = [
+  {
+    key: "total_pnl",
+    label: "总盈亏",
+    kind: "money",
+    digits: 2,
+    formula:
+      "总盈亏 = 期末权益 − 期初权益\n金额口径（元），按区间内首个与最后一个有效权益点计算，缺失日不插值。",
+  },
   {
     key: "total_return",
     label: "累计收益",
@@ -159,7 +169,7 @@ export function formatSettlementMetric(
   return number.toLocaleString("zh-CN", { maximumFractionDigits: 0 });
 }
 
-/** 指标颜色：仅收益/回撤/盈亏比/期望值按正负；其余中性。 */
+/** 指标颜色：仅总盈亏/收益/回撤/盈亏比/期望值按正负；其余中性。 */
 export function settlementMetricClass(
   key: SettlementMetricKey,
   value: string | number | null | undefined,
@@ -167,7 +177,11 @@ export function settlementMetricClass(
   if (value === null || value === undefined || value === "") return "";
   const number = Number(value);
   if (!Number.isFinite(number) || number === 0) return "";
-  if (!["total_return", "annual_return", "max_drawdown", "profit_factor", "expectancy"].includes(key)) {
+  if (
+    !["total_pnl", "total_return", "annual_return", "max_drawdown", "profit_factor", "expectancy"].includes(
+      key,
+    )
+  ) {
     return "";
   }
   return number > 0 ? "text-up" : "text-down";

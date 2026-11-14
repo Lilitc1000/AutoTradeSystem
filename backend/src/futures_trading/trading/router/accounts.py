@@ -24,7 +24,12 @@ from ..application.account_service import (
     AccountService,
     ActiveInstancesRunningError,
 )
+from ..application.account_write_scope import (
+    GLOBAL_SCOPE_ADMIN_ONLY,
+    AccountWriteScopeError,
+)
 from ..infrastructure.messaging.bus import MessageBus
+from .account_scope import resolve_write_scope
 from .auth import CurrentUser
 
 router = APIRouter(prefix="/api/accounts", tags=["accounts"])
@@ -126,6 +131,13 @@ def _not_found(exc: KeyError) -> HTTPException:
     return HTTPException(status_code=404, detail=str(exc))
 
 
+def _scope_denied(exc: AccountWriteScopeError) -> HTTPException:
+    """写 scope 拒绝 → 403（detail 带稳定错误码，前端/脚本可判定）。"""
+    return HTTPException(
+        status_code=403, detail={"code": exc.code, "message": str(exc)}
+    )
+
+
 def _is_admin(user: CurrentUser) -> bool:
     return user.role == "admin"
 
@@ -180,18 +192,25 @@ async def create_account(payload: AccountIn, user: CurrentUser) -> dict[str, Any
 
 @router.put("/{account_id}")
 async def update_account(
-    account_id: int, payload: AccountPatch, user: CurrentUser
+    account_id: int,
+    payload: AccountPatch,
+    user: CurrentUser,
+    owner_id: int | None = None,
+    scope: str | None = None,
 ) -> dict[str, Any]:
+    """编辑账号（B3-C）：默认只能写本人；他人视图/跨 owner 写 fail-closed。"""
+    write_scope = resolve_write_scope(user, owner_id=owner_id, scope=scope)
     try:
         updated: dict[str, Any] = await _service.update_account(
             account_id,
             payload.model_dump(exclude_unset=True),
-            owner_id=user.id,
-            is_admin=_is_admin(user),
+            scope=write_scope,
         )
         return updated
     except KeyError as exc:
         raise _not_found(exc) from exc
+    except AccountWriteScopeError as exc:
+        raise _scope_denied(exc) from exc
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except IntegrityError as exc:
@@ -203,20 +222,36 @@ async def update_account(
 
 @router.patch("/{account_id}/environment")
 async def correct_environment(
-    account_id: int, payload: EnvironmentCorrectIn, user: CurrentUser
+    account_id: int,
+    payload: EnvironmentCorrectIn,
+    user: CurrentUser,
+    owner_id: int | None = None,
+    scope: str | None = None,
 ) -> dict[str, Any]:
-    """管理员纠正账号环境；有绑定实例（任何状态）时 409。"""
-    if not _is_admin(user):
-        raise HTTPException(status_code=403, detail="仅管理员可纠正账号环境")
+    """管理员纠正账号环境；有绑定实例（任何状态）时 409。
+
+    B3-C：仍仅管理员；`owner_id` 视图只读，跨 owner 需显式 `scope=global`。
+    """
+    write_scope = resolve_write_scope(user, owner_id=owner_id, scope=scope)
+    if not write_scope.is_admin:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": GLOBAL_SCOPE_ADMIN_ONLY,
+                "message": "仅管理员可纠正账号环境",
+            },
+        )
     try:
         return await _service.correct_environment(
             account_id,
             payload.environment,
-            is_admin=True,
+            scope=write_scope,
             actor=user.username,
         )
     except KeyError as exc:
         raise _not_found(exc) from exc
+    except AccountWriteScopeError as exc:
+        raise _scope_denied(exc) from exc
     except AccountEnvironmentLockedError as exc:
         raise HTTPException(
             status_code=409,
@@ -226,20 +261,25 @@ async def correct_environment(
                 "instance_count": exc.instance_count,
             },
         ) from exc
-    except PermissionError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.delete("/{account_id}")
-async def delete_account(account_id: int, user: CurrentUser) -> dict[str, Any]:
+async def delete_account(
+    account_id: int,
+    user: CurrentUser,
+    owner_id: int | None = None,
+    scope: str | None = None,
+) -> dict[str, Any]:
+    """删除账号（B3-C）：默认只能删本人；跨 owner 需 admin + scope=global。"""
+    write_scope = resolve_write_scope(user, owner_id=owner_id, scope=scope)
     try:
-        await _service.delete_account(
-            account_id, owner_id=user.id, is_admin=_is_admin(user)
-        )
+        await _service.delete_account(account_id, scope=write_scope)
     except KeyError as exc:
         raise _not_found(exc) from exc
+    except AccountWriteScopeError as exc:
+        raise _scope_denied(exc) from exc
     return {"deleted": account_id}
 
 
@@ -256,19 +296,29 @@ async def switch_preflight(account_id: int, user: CurrentUser) -> dict[str, Any]
 
 @router.post("/{account_id}/activate")
 async def activate_account(
-    account_id: int, user: CurrentUser, payload: ActivateIn | None = None
+    account_id: int,
+    user: CurrentUser,
+    payload: ActivateIn | None = None,
+    owner_id: int | None = None,
+    scope: str | None = None,
 ) -> dict[str, Any]:
-    """设为该用户激活账号；有活动实例时默认 409，显式 stop_instances 才切换。"""
+    """设为该用户激活账号；有活动实例时默认 409，显式 stop_instances 才切换。
+
+    B3-C：admin 设他人账号为激活同样需显式 `scope=global`；预检/容量/取消
+    PENDING 均按目标账号 owner 执行（不切到 actor 自己的 owner）。
+    """
+    write_scope = resolve_write_scope(user, owner_id=owner_id, scope=scope)
     try:
         activated: dict[str, Any] = await _service.activate(
             account_id,
-            owner_id=user.id,
-            is_admin=_is_admin(user),
+            scope=write_scope,
             stop_instances=bool(payload and payload.stop_instances),
             actor=user.username,
         )
     except KeyError as exc:
         raise _not_found(exc) from exc
+    except AccountWriteScopeError as exc:
+        raise _scope_denied(exc) from exc
     except ActiveInstancesRunningError as exc:
         raise HTTPException(
             status_code=409,
@@ -315,15 +365,26 @@ async def activate_account(
 
 
 @router.post("/{account_id}/test")
-async def test_account(account_id: int, user: CurrentUser) -> dict[str, Any]:
-    """连接测试（同步等待 worker 就绪，约 5-25 秒）。"""
+async def test_account(
+    account_id: int,
+    user: CurrentUser,
+    owner_id: int | None = None,
+    scope: str | None = None,
+) -> dict[str, Any]:
+    """连接测试（同步等待 worker 就绪，约 5-25 秒）。
+
+    B3-C：test 会起 worker 并写 `last_test_*`，按写操作校验 scope。
+    """
+    write_scope = resolve_write_scope(user, owner_id=owner_id, scope=scope)
     try:
         result: dict[str, Any] = await _service.test_connection(
-            account_id, owner_id=user.id, is_admin=_is_admin(user)
+            account_id, scope=write_scope
         )
         return result
     except KeyError as exc:
         raise _not_found(exc) from exc
+    except AccountWriteScopeError as exc:
+        raise _scope_denied(exc) from exc
     except ValidationError as exc:
         # 历史数据可能已有超长字段：明确 422，不能把配置问题变成 500。
         raise HTTPException(status_code=422, detail=str(exc)) from exc

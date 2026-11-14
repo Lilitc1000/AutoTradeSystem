@@ -7,6 +7,7 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { NMessageProvider } from "naive-ui";
 import { createPinia, setActivePinia } from "pinia";
+import { createMemoryHistory, createRouter } from "vue-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BacktestReport, BacktestRunSummary } from "../src/api/backtest";
 import { useAuthStore } from "../src/stores/auth";
@@ -95,22 +96,23 @@ async function mountView(role: "admin" | "user", options: MountOptions = {}) {
     }),
   );
 
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: "/backtest", component: { template: "<div />" } }],
+  });
+  await router.push("/backtest");
   const wrapper = mount(
     {
       components: { BacktestView, NMessageProvider },
-      template: `<n-message-provider><BacktestView /></n-message-provider>`,
+      template: `<n-message-provider><BacktestView run-id="run-1" /></n-message-provider>`,
     },
-    { global: { plugins: [pinia] } },
+    { global: { plugins: [pinia, router] } },
   );
   wrappers.push(wrapper);
   await flushPromises();
   await flushPromises();
 
-  // 选中内置策略任务，让详情区渲染；扫描入口的显示条件才可被验证。
-  const row = wrapper.get('[data-testid="backtest-run-row"]');
-  await row.trigger("click");
-  await flushPromises();
-  await flushPromises();
+  // run-id 由路由 props 注入（/backtest/:runId），详情与扫描入口直接渲染。
   return wrapper;
 }
 

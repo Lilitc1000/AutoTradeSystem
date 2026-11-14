@@ -14,6 +14,7 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { NMessageProvider, NSelect } from "naive-ui";
 import { createPinia, setActivePinia } from "pinia";
+import { createMemoryHistory, createRouter } from "vue-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuthStore } from "../src/stores/auth";
 import BacktestView from "../src/views/BacktestView.vue";
@@ -176,12 +177,17 @@ async function mountView() {
   setActivePinia(pinia);
   const auth = useAuthStore();
   auth.user = { id: 1, username: "e2e", role: "user" };
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: "/backtest", component: { template: "<div />" } }],
+  });
+  await router.push("/backtest");
   const wrapper = mount(
     {
       components: { BacktestView, NMessageProvider },
       template: `<n-message-provider><BacktestView /></n-message-provider>`,
     },
-    { global: { plugins: [pinia] } },
+    { global: { plugins: [pinia, router] } },
   );
   wrappers.push(wrapper);
   await flushPromises();

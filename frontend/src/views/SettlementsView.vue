@@ -1,9 +1,10 @@
-/** 结算工作台（S-10 / W12-C1）：手动文件导入 + 按日权益曲线 + 12 项指标。
+/** 结算工作台（S-10 / W12-C1）：手动文件导入 + 按日权益曲线 + 13 项指标。
  *
  *  关键约束：
  *  - 文件只在浏览器读取文本，再调 `import-auto`（不做 multipart，C20）；
  *  - 指标/曲线全部由后端 C21 计算：前端只展示 + hover 公式，缺失显示 `--`，
  *    数据不足显示空态/缺失提示，禁止插值或伪造；
+ *  - 顶部 tabs：权益（日期范围 + 指标 + 曲线）、结算记录（列表 + 详情/对账）；
  *  - 无激活账号时不发结算/权益请求，显示空态（W3-07）；
  *  - 账号切换与日期范围请求使用序号丢弃旧响应；例行刷新静默。
  */
@@ -25,6 +26,8 @@ import {
   NSelect,
   NSpace,
   NSpin,
+  NTabPane,
+  NTabs,
   NTag,
   NTooltip,
   useMessage,
@@ -63,6 +66,8 @@ const records = ref<SettlementRecord[]>([]);
 const loading = ref(false);
 const error = ref<string | null>(null);
 const selected = ref<SettlementRecord | null>(null);
+/** 顶部 tab：权益（默认）与结算记录；导入成功后自动切到记录页看结果。 */
+const activeTab = ref<"equity" | "records">("equity");
 
 const equityCurve = ref<SettlementEquityCurve | null>(null);
 const equityLoading = ref(false);
@@ -93,6 +98,13 @@ const activeAccount = computed(() => accounts.active);
 const noActiveAccount = computed(
   () => !viewingOther.value && accounts.loaded && accounts.activeId === null,
 );
+/** 权益曲线必须落到单账号：本人用激活账号，查看他人用 owner 的落点账号。 */
+const equityNoAccount = computed(() => {
+  if (viewingOther.value) {
+    return ownerScope.scopedAccountId === null && !ownerScope.loadingAccounts;
+  }
+  return noActiveAccount.value;
+});
 
 const sourceOptions = [
   { label: "SimNow", value: "simnow" },
@@ -353,6 +365,13 @@ watch(() => theme.mode, async () => {
   drawEquity();
 });
 
+// tab 切换回来时图表容器刚从隐藏恢复，按新尺寸重绘，避免 0 宽/旧尺寸。
+watch(activeTab, async (tab) => {
+  if (tab !== "equity") return;
+  await nextTick();
+  drawEquity();
+});
+
 function resizeEquity() {
   equityChart?.resize();
 }
@@ -451,6 +470,8 @@ async function submitImport() {
     importResult.value = result;
     message.success(`已导入 ${result.imported} 组，识别格式：${formatLabel(result.format)}`);
     await refresh({ selectLatest: true });
+    // 导入后用户要看的是新记录与对账结果，切到记录 tab（权益指标仍可在权益 tab 查看）。
+    activeTab.value = "records";
   } catch (e) {
     importError.value = errorText(e, "结算单导入失败");
   } finally {
@@ -490,7 +511,7 @@ onUnmounted(() => {
     <div class="page-head">
       <div>
         <div class="page-title">结算</div>
-        <div class="page-sub">结算单文件导入 · 对账差异 · 按日权益曲线与 12 项指标</div>
+        <div class="page-sub">结算单文件导入 · 对账差异 · 按日权益曲线与 13 项指标</div>
       </div>
       <n-space>
         <n-button size="small" :loading="loading" @click="refresh()">刷新</n-button>
@@ -524,163 +545,194 @@ onUnmounted(() => {
       </div>
     </n-alert>
 
-    <div class="layout">
-      <n-card class="list-card" title="结算记录">
-        <n-spin :show="loading">
-          <div v-if="noActiveAccount" class="empty-block" data-testid="no-active-account">
-            <n-empty :description="viewingOther ? '该用户暂无交易账号' : '未激活交易账号，无法查看结算记录'">
+    <!-- display-directive="show"：两个 tab 保留 DOM，切换不重置列表/图表，既有 testid 仍可查询。 -->
+    <n-tabs
+      v-model:value="activeTab"
+      type="line"
+      class="settle-tabs"
+      data-testid="settlements-tabs"
+    >
+      <n-tab-pane name="equity" tab="权益" display-directive="show">
+        <n-card class="equity-card">
+          <div v-if="equityNoAccount" class="empty-block" data-testid="settlements-equity-no-account">
+            <n-empty :description="viewingOther ? '该用户暂无交易账号' : '未激活交易账号，无法查看权益曲线'">
               <template #extra>
-                <n-button size="small" type="primary" tertiary @click="$router.push('/accounts')">前往交易账号页</n-button>
+                <n-button
+                  v-if="!viewingOther"
+                  size="small"
+                  type="primary"
+                  tertiary
+                  @click="$router.push('/accounts')"
+                >
+                  前往交易账号页
+                </n-button>
               </template>
             </n-empty>
           </div>
-          <div v-else-if="records.length === 0 && !loading" class="empty-block">
-            <n-empty :description="viewingOther ? '该用户还没有结算记录' : '当前账号还没有结算记录'" />
-          </div>
-          <div
-            v-for="row in records"
-            :key="row.id"
-            class="record"
-            :class="{ active: row.id === selected?.id }"
-            data-testid="settlement-row"
-            @click="selected = row"
-          >
-            <div class="record-head">
-              <span class="num">{{ fmtDate(row.date) }}</span>
-              <n-tag size="tiny" :bordered="false" :type="row.diff_summary.ok ? 'success' : 'error'">
-                {{ row.diff_summary.ok ? "通过" : "差异" }}
-              </n-tag>
-            </div>
-            <div class="record-meta">{{ sourceLabel(row.source) }} · 持仓 {{ row.diff_summary.settlement_position_count ?? 0 }}</div>
-            <div class="record-meta">导入 {{ fmtTime(row.imported_at) }}</div>
-          </div>
-        </n-spin>
-      </n-card>
-
-      <n-card class="detail-card">
-        <n-empty
-          v-if="!selected"
-          :description="noActiveAccount ? '未激活交易账号' : '选择一条结算记录查看详情'"
-        />
-        <template v-else>
-          <div class="detail-head">
-            <div>
-              <div class="detail-title">{{ fmtDate(selected.date) }} · {{ sourceLabel(selected.source) }}</div>
-              <div class="detail-meta">
-                导入时间 {{ fmtTime(selected.imported_at) }}
-                <template v-if="equityCurve?.range.start && equityCurve?.range.end">
-                  · 曲线范围 {{ equityCurve.range.start }} ~ {{ equityCurve.range.end }}
-                </template>
+          <template v-else>
+            <n-alert v-if="equityError" type="error" :bordered="false" class="page-alert" data-testid="settlements-equity-error">
+              <div class="alert-row">
+                <span>{{ equityError }}</span>
+                <n-button size="tiny" tertiary @click="loadEquityCurve">重试</n-button>
               </div>
+            </n-alert>
+            <n-alert
+              v-if="equityCurve?.missing.insufficient_points"
+              type="info"
+              :bordered="false"
+              class="page-alert"
+              data-testid="settlements-insufficient"
+            >
+              有效权益点不足 2 天，收益/回撤/夏普等曲线类指标暂不可用。
+            </n-alert>
+            <n-alert
+              v-if="(equityCurve?.missing.days_without_equity ?? 0) > 0"
+              type="warning"
+              :bordered="false"
+              class="page-alert"
+              data-testid="settlements-missing-days"
+            >
+              区间内有 {{ equityCurve?.missing.days_without_equity }} 天缺少结算权益（未插值，仅参与缺失统计）。
+            </n-alert>
+
+            <div class="range-bar">
+              <span class="section-label">日期范围</span>
+              <n-space :size="8" align="center">
+                <n-select
+                  v-model:value="rangePreset"
+                  :options="rangeOptions"
+                  size="small"
+                  style="width: 112px"
+                  data-testid="settlements-range"
+                  @update:value="onRangeChange"
+                />
+                <n-date-picker
+                  v-if="rangePreset === 'custom'"
+                  :value="customRange"
+                  type="daterange"
+                  size="small"
+                  clearable
+                  style="width: 250px"
+                  @update:value="onCustomRangeChange"
+                />
+              </n-space>
             </div>
-            <n-tag :bordered="false" :type="selected.diff_summary.ok ? 'success' : 'error'">
-              {{ selected.diff_summary.ok ? "对账通过" : "存在差异" }}
-            </n-tag>
-          </div>
 
-          <n-alert v-if="equityError" type="error" :bordered="false" class="page-alert" data-testid="settlements-equity-error">
-            <div class="alert-row">
-              <span>{{ equityError }}</span>
-              <n-button size="tiny" tertiary @click="loadEquityCurve">重试</n-button>
-            </div>
-          </n-alert>
-          <n-alert
-            v-if="equityCurve?.missing.insufficient_points"
-            type="info"
-            :bordered="false"
-            class="page-alert"
-            data-testid="settlements-insufficient"
-          >
-            有效权益点不足 2 天，收益/回撤/夏普等曲线类指标暂不可用。
-          </n-alert>
-          <n-alert
-            v-if="(equityCurve?.missing.days_without_equity ?? 0) > 0"
-            type="warning"
-            :bordered="false"
-            class="page-alert"
-            data-testid="settlements-missing-days"
-          >
-            区间内有 {{ equityCurve?.missing.days_without_equity }} 天缺少结算权益（未插值，仅参与缺失统计）。
-          </n-alert>
-
-          <div class="range-bar">
-            <span class="section-label">日期范围</span>
-            <n-space :size="8" align="center">
-              <n-select
-                v-model:value="rangePreset"
-                :options="rangeOptions"
-                size="small"
-                style="width: 112px"
-                data-testid="settlements-range"
-                @update:value="onRangeChange"
-              />
-              <n-date-picker
-                v-if="rangePreset === 'custom'"
-                :value="customRange"
-                type="daterange"
-                size="small"
-                clearable
-                style="width: 250px"
-                @update:value="onCustomRangeChange"
-              />
-            </n-space>
-          </div>
-
-          <n-spin :show="equityLoading">
-            <div class="metrics" data-testid="settlements-metrics">
-              <n-tooltip v-for="metric in SETTLEMENT_METRICS" :key="metric.key" placement="top" :delay="200">
-                <template #trigger>
-                  <div class="metric" :data-testid="`settlement-metric-${metric.key}`">
-                    <div class="metric-label">{{ metricLabel(metric.key) }}</div>
-                    <div class="metric-value num" :class="settlementMetricClass(metric.key, metricValue(metric.key))">
-                      {{ metricText(metric.key) }}
+            <n-spin :show="equityLoading">
+              <div class="metrics" data-testid="settlements-metrics">
+                <n-tooltip v-for="metric in SETTLEMENT_METRICS" :key="metric.key" placement="top" :delay="200">
+                  <template #trigger>
+                    <div class="metric" :data-testid="`settlement-metric-${metric.key}`">
+                      <div class="metric-label">{{ metricLabel(metric.key) }}</div>
+                      <div class="metric-value num" :class="settlementMetricClass(metric.key, metricValue(metric.key))">
+                        {{ metricText(metric.key) }}
+                      </div>
                     </div>
-                  </div>
-                </template>
-                <div class="metric-formula">{{ metricFormula(metric.key) }}</div>
-              </n-tooltip>
-            </div>
-
-            <div class="chart-head">
-              <span class="section-label">按日权益曲线</span>
-              <span class="chart-note">仅使用结算单中的客户权益 · 缺失日不插值 · 指标由后端计算</span>
-            </div>
-            <div v-if="(equityCurve?.points.length ?? 0) > 0" ref="equityDom" class="equity-dom" data-testid="settlements-equity-chart" />
-            <n-empty
-              v-else
-              class="chart-empty"
-              description="暂无按日权益数据（需要导入包含“客户权益”的结算单）"
-              data-testid="settlements-equity-empty"
-            />
-          </n-spin>
-
-          <n-collapse class="detail-collapse">
-            <n-collapse-item title="结算详情（对账差异 / 资金）" name="detail">
-              <div class="metrics sub-metrics">
-                <div class="metric"><div class="metric-label">结算权益</div><div class="metric-value small num">{{ selected.diff_summary.equity ?? "--" }}</div></div>
-                <div class="metric"><div class="metric-label">本地持仓</div><div class="metric-value small num">{{ selected.diff_summary.local_position_count ?? "--" }}</div></div>
-                <div class="metric"><div class="metric-label">结算持仓</div><div class="metric-value small num">{{ selected.diff_summary.settlement_position_count ?? "--" }}</div></div>
-                <div class="metric"><div class="metric-label">差异</div><div class="metric-value small num" :class="selectedDiff.length ? 'text-up' : 'text-flat'">{{ selectedDiff.length }}</div></div>
+                  </template>
+                  <div class="metric-formula">{{ metricFormula(metric.key) }}</div>
+                </n-tooltip>
               </div>
 
-              <div class="section-label">资金</div>
-              <div class="cash-list">
-                <span v-for="(value, key) in selected.diff_summary.cash ?? {}" :key="key" class="cash-item num">
-                  {{ key }}: {{ value }}
+              <div class="chart-head">
+                <span class="section-label">按日权益曲线</span>
+                <span class="chart-note">
+                  仅使用结算单中的客户权益 · 缺失日不插值 · 指标由后端计算
+                  <template v-if="equityCurve?.range.start && equityCurve?.range.end">
+                    · 曲线范围 {{ equityCurve.range.start }} ~ {{ equityCurve.range.end }}
+                  </template>
                 </span>
-                <span v-if="!Object.keys(selected.diff_summary.cash ?? {}).length" class="muted">无资金字段</span>
+              </div>
+              <div v-if="(equityCurve?.points.length ?? 0) > 0" ref="equityDom" class="equity-dom" data-testid="settlements-equity-chart" />
+              <n-empty
+                v-else
+                class="chart-empty"
+                description="暂无按日权益数据（需要导入包含“客户权益”的结算单）"
+                data-testid="settlements-equity-empty"
+              />
+            </n-spin>
+          </template>
+        </n-card>
+      </n-tab-pane>
+
+      <n-tab-pane name="records" tab="结算记录" display-directive="show">
+        <div class="layout">
+          <n-card class="list-card" title="结算记录">
+            <n-spin :show="loading">
+              <div v-if="noActiveAccount" class="empty-block" data-testid="no-active-account">
+                <n-empty :description="viewingOther ? '该用户暂无交易账号' : '未激活交易账号，无法查看结算记录'">
+                  <template #extra>
+                    <n-button size="small" type="primary" tertiary @click="$router.push('/accounts')">前往交易账号页</n-button>
+                  </template>
+                </n-empty>
+              </div>
+              <div v-else-if="records.length === 0 && !loading" class="empty-block">
+                <n-empty :description="viewingOther ? '该用户还没有结算记录' : '当前账号还没有结算记录'" />
+              </div>
+              <div
+                v-for="row in records"
+                :key="row.id"
+                class="record"
+                :class="{ active: row.id === selected?.id }"
+                data-testid="settlement-row"
+                @click="selected = row"
+              >
+                <div class="record-head">
+                  <span class="num">{{ fmtDate(row.date) }}</span>
+                  <n-tag size="tiny" :bordered="false" :type="row.diff_summary.ok ? 'success' : 'error'">
+                    {{ row.diff_summary.ok ? "通过" : "差异" }}
+                  </n-tag>
+                </div>
+                <div class="record-meta">{{ sourceLabel(row.source) }} · 持仓 {{ row.diff_summary.settlement_position_count ?? 0 }}</div>
+                <div class="record-meta">导入 {{ fmtTime(row.imported_at) }}</div>
+              </div>
+            </n-spin>
+          </n-card>
+
+          <n-card class="detail-card">
+            <n-empty
+              v-if="!selected"
+              :description="noActiveAccount ? '未激活交易账号' : '选择一条结算记录查看详情'"
+            />
+            <template v-else>
+              <div class="detail-head">
+                <div>
+                  <div class="detail-title">{{ fmtDate(selected.date) }} · {{ sourceLabel(selected.source) }}</div>
+                  <div class="detail-meta">导入时间 {{ fmtTime(selected.imported_at) }}</div>
+                </div>
+                <n-tag :bordered="false" :type="selected.diff_summary.ok ? 'success' : 'error'">
+                  {{ selected.diff_summary.ok ? "对账通过" : "存在差异" }}
+                </n-tag>
               </div>
 
-              <div class="section-label">持仓差异</div>
-              <div v-if="selectedDiff.length" class="diff-list">
-                <div v-for="(diff, index) in selectedDiff" :key="index" class="diff-item">{{ diff }}</div>
-              </div>
-              <n-empty v-else description="本地持仓与结算持仓一致" />
-            </n-collapse-item>
-          </n-collapse>
-        </template>
-      </n-card>
-    </div>
+              <n-collapse class="detail-collapse">
+                <n-collapse-item title="结算详情（对账差异 / 资金）" name="detail">
+                  <div class="metrics sub-metrics">
+                    <div class="metric"><div class="metric-label">结算权益</div><div class="metric-value small num">{{ selected.diff_summary.equity ?? "--" }}</div></div>
+                    <div class="metric"><div class="metric-label">本地持仓</div><div class="metric-value small num">{{ selected.diff_summary.local_position_count ?? "--" }}</div></div>
+                    <div class="metric"><div class="metric-label">结算持仓</div><div class="metric-value small num">{{ selected.diff_summary.settlement_position_count ?? "--" }}</div></div>
+                    <div class="metric"><div class="metric-label">差异</div><div class="metric-value small num" :class="selectedDiff.length ? 'text-up' : 'text-flat'">{{ selectedDiff.length }}</div></div>
+                  </div>
+
+                  <div class="section-label">资金</div>
+                  <div class="cash-list">
+                    <span v-for="(value, key) in selected.diff_summary.cash ?? {}" :key="key" class="cash-item num">
+                      {{ key }}: {{ value }}
+                    </span>
+                    <span v-if="!Object.keys(selected.diff_summary.cash ?? {}).length" class="muted">无资金字段</span>
+                  </div>
+
+                  <div class="section-label">持仓差异</div>
+                  <div v-if="selectedDiff.length" class="diff-list">
+                    <div v-for="(diff, index) in selectedDiff" :key="index" class="diff-item">{{ diff }}</div>
+                  </div>
+                  <n-empty v-else description="本地持仓与结算持仓一致" />
+                </n-collapse-item>
+              </n-collapse>
+            </template>
+          </n-card>
+        </div>
+      </n-tab-pane>
+    </n-tabs>
 
     <n-modal
       v-model:show="importOpen"
@@ -793,6 +845,9 @@ onUnmounted(() => {
 .account-fixed { font-size: 13px; color: var(--text-primary); }
 .layout { display: grid; grid-template-columns: var(--col-rail) minmax(0, 1fr); gap: var(--page-gap); }
 .list-card, .detail-card { min-height: 540px; }
+.settle-tabs { margin-top: 2px; }
+.settle-tabs :deep(.n-tabs-nav) { margin-bottom: 12px; }
+.equity-card { min-height: 540px; }
 .record { padding: 9px 10px; border-radius: 8px; cursor: pointer; border: 1px solid transparent; margin-bottom: 4px; }
 .record:hover { background: var(--bg-hover); }
 .record.active { background: var(--accent-soft); border-color: var(--accent); }

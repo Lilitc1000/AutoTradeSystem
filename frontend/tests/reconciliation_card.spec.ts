@@ -28,6 +28,7 @@ function mountCard(props: {
   loading?: boolean;
   error?: string | null;
   accountNames?: Record<number, string>;
+  accountNamesLoaded?: boolean;
   scopeLabel?: string;
 }) {
   return mount(ReconciliationCard, { props });
@@ -205,5 +206,40 @@ describe("对账状态卡：三态与聚合明细", () => {
     expect(wrapper.get('[data-testid="reconciliation-scope"]').text()).toBe(
       "只读查看 alice 的账号",
     );
+  });
+
+  it("历史账号已删除：名称表已加载且 accountId 有值但名称缺失才显示已删除账号", () => {
+    const wrapper = mountCard({
+      status: status({
+        accounts: {
+          "9": status({ account_id: 9, status: "ready", ok: true }),
+        },
+      }),
+      accountNames: {},
+      accountNamesLoaded: true,
+    });
+
+    const rows = wrapper.findAll('[data-testid="reconciliation-account"]');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].text()).toContain("已删除账号");
+    expect(rows[0].text()).not.toContain("未知账号");
+    // 不暴露内部账号 id。
+    expect(rows[0].text()).not.toContain("9");
+  });
+
+  it("账号列表未加载完成/加载失败：已有账号不得显示为已删除账号", () => {
+    const wrapper = mountCard({
+      status: status({
+        accounts: {
+          "9": status({ account_id: 9, status: "ready", ok: true }),
+        },
+      }),
+      accountNames: {},
+      accountNamesLoaded: false,
+    });
+
+    const row = wrapper.get('[data-testid="reconciliation-account"]');
+    expect(row.text()).not.toContain("已删除账号");
+    expect(row.text()).toContain("账号名待确认");
   });
 });

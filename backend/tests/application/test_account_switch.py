@@ -39,6 +39,7 @@ from futures_trading.trading.application.account_service import (
     AccountService,
     ActiveInstancesRunningError,
 )
+from futures_trading.trading.application.account_write_scope import WriteScope
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     AuditLog,
@@ -54,6 +55,11 @@ from futures_trading.trading.infrastructure.persistence.models import (
 from tests.support.replay import BrokerPositionEvent, broker_position_payload
 
 pytestmark = pytest.mark.asyncio
+
+
+def _user_scope(user: WebUser) -> WriteScope:
+    """普通用户 self 写作用域（B3-C）：只能写本人账号。"""
+    return WriteScope(mode="self", actor_id=int(user.id), actor_role=str(user.role))
 
 SIGNAL_TS = datetime(2026, 1, 5, 14, 45)
 
@@ -393,7 +399,7 @@ class TestControlledSwitch:
             pending_id="sig-keep",
         )
         with pytest.raises(ActiveInstancesRunningError) as exc_info:
-            await AccountService().activate(102, owner_id=user.id, is_admin=False)
+            await AccountService().activate(102, scope=_user_scope(user))
         assert exc_info.value.instance_ids == ["si-switch"]
         assert await _active_id(services, user.id) == 101
         assert (await _get_instance(services)).status == "RUNNING"
@@ -436,7 +442,7 @@ class TestControlledSwitch:
         )
 
         result = await AccountService().activate(
-            102, owner_id=user.id, is_admin=False, stop_instances=True, actor="tester"
+            102, scope=_user_scope(user), stop_instances=True, actor="tester"
         )
         assert result["changed"] is True
         assert result["draining_instance_ids"] == ["si-switch"]
@@ -489,7 +495,7 @@ class TestControlledSwitch:
             status="RUNNING",
         )
         result = await AccountService().activate(
-            101, owner_id=user.id, is_admin=False, stop_instances=True, actor="tester"
+            101, scope=_user_scope(user), stop_instances=True, actor="tester"
         )
         assert result["changed"] is False
         assert result["draining_instance_ids"] == []
@@ -777,7 +783,7 @@ class TestDeleteAccount:
             state="EXECUTING",
         )
 
-        await AccountService().delete_account(101, owner_id=user.id, is_admin=False)
+        await AccountService().delete_account(101, scope=_user_scope(user))
 
         instance = await _get_instance(services)
         assert instance.status == "STOPPED"
@@ -842,7 +848,7 @@ class TestSwitchCapacityGuard:
         )
         with pytest.raises(AccountCapacityError, match="超过上限"):
             await AccountService().activate(
-                102, owner_id=user.id, is_admin=False, stop_instances=True
+                102, scope=_user_scope(user), stop_instances=True
             )
         # 事务回滚：active 与实例状态都不变。
         assert await _active_id(services, user.id) == 101
@@ -864,7 +870,7 @@ class TestSwitchCapacityGuard:
             account_service_module, "AccountRuntimeRegistry", lambda: _FakeRegistry()
         )
         with pytest.raises(AccountRuntimeUnavailableError):
-            await AccountService().activate(102, owner_id=user.id, is_admin=False)
+            await AccountService().activate(102, scope=_user_scope(user))
         assert await _active_id(services, user.id) == 101
 
     async def test_router_maps_capacity_and_unknown_to_409_422(

@@ -11,7 +11,7 @@
 实时 tick 接续（F-72）；无 tick 时回退最近交易日 bars。坐标轴/网格/提示框颜色
 随 `data-theme` 重绘（F-43）。
  */
-import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import * as echarts from "echarts";
 import { fmt, trendTone } from "../lib/order";
 import { useThemeStore } from "../stores/theme";
@@ -43,6 +43,8 @@ const props = defineProps<{
 
 const dom = ref<HTMLDivElement | null>(null);
 let chart: echarts.ECharts | null = null;
+/** 监听容器尺寸：v-show 从隐藏切回可见时 canvas 会停在 0×0，靠这里补 resize。 */
+let _resizeObserver: ResizeObserver | null = null;
 // 主题是全局展示状态（非业务数据）：切换时重绘坐标轴/网格/提示框颜色（F-43）
 const theme = useThemeStore();
 
@@ -69,16 +71,38 @@ function _colors() {
   };
 }
 
+/** 确保 chart 已绑定到 DOM：挂载时容器可能还是 v-show 隐藏/尚未布局，
+ *  但 echarts.init 仍可调用；真正尺寸由 resize（ResizeObserver/显式调用）补齐。
+ *  chart 为空时必须补 init，否则数据先到（watch 早于 onMounted）会直接 return 不渲染。 */
+function _ensureChart(): boolean {
+  if (chart) return true;
+  if (!dom.value) return false;
+  chart = echarts.init(dom.value, undefined, { renderer: "canvas" });
+  return true;
+}
+
+/** 监听容器尺寸变化（隐藏→可见、窗口/布局变化）：只调整画布，不重建数据。 */
+function _observeResize(): void {
+  if (_resizeObserver || !dom.value || typeof ResizeObserver === "undefined") return;
+  _resizeObserver = new ResizeObserver(() => {
+    chart?.resize();
+  });
+  _resizeObserver.observe(dom.value);
+}
+
 function _render() {
-  if (!chart) return;
+  // 数据可能早于 onMounted 到达；chart 为空时补 init，避免只更新 dataset 不画图。
+  if (!_ensureChart()) return;
+  const instance = chart;
+  if (!instance) return;
   const pts = props.points;
   if (pts.length === 0) {
-    chart.clear();
+    instance.clear();
     return;
   }
   // 数据从无到有时 dom 刚从 v-show 隐藏切换出来——先 resize 再渲染，
   // 否则 canvas 尺寸停在隐藏时的 0（表现为只占一部分）。
-  chart.resize();
+  instance.resize();
   const colors = _colors();
   const prices = pts.map((p) => p.price);
   if (props.prevClose !== null) prices.push(props.prevClose);
@@ -110,12 +134,12 @@ function _render() {
     .filter((e) => e.x !== null)
     .sort((a, b) => (a.x as number) - (b.x as number));
   if (mapped.length === 0) {
-    chart.clear();
+    instance.clear();
     return;
   }
 
   if (dom.value) dom.value.dataset.trend = tone;
-  chart.setOption(
+  instance.setOption(
     {
       animation: false,
       grid: [
@@ -268,22 +292,30 @@ function _syncDataset() {
   dom.value.dataset.lastTs = last ? new Date(last.ts).toISOString() : "";
 }
 
+/** 渲染节流定时器：卸载时必须清理，避免对已 dispose 的实例 setOption。 */
+let _renderTimer: number | null = null;
+
 onMounted(() => {
-  if (!dom.value) return;
-  chart = echarts.init(dom.value, undefined, { renderer: "canvas" });
-  _render();
+  _ensureChart();
+  _observeResize();
   _syncDataset();
+  _render();
   window.addEventListener("resize", _onResize);
 });
 onBeforeUnmount(() => {
   window.removeEventListener("resize", _onResize);
+  _resizeObserver?.disconnect();
+  _resizeObserver = null;
+  if (_renderTimer !== null) {
+    window.clearTimeout(_renderTimer);
+    _renderTimer = null;
+  }
   chart?.dispose();
   chart = null;
 });
 
 // 渲染节流：tick 推送高频（约 2 次/秒），全量 setOption 会拖累交互——
 // 500ms 批量渲染一次（人眼无感，交互流畅度显著提升）。
-let _renderTimer: number | null = null;
 function _renderThrottled() {
   if (_renderTimer !== null) return;
   _renderTimer = window.setTimeout(() => {
@@ -291,10 +323,32 @@ function _renderThrottled() {
     _render();
   }, 500);
 }
-watch(() => props.points, () => {
-  _syncDataset();
-  _renderThrottled();
-}, { deep: false });
+
+/** 已有过数据：用于区分“空→有数据”的首次渲染（必须立即渲染且先 resize）。 */
+let _hasRendered = false;
+
+watch(
+  () => props.points,
+  async () => {
+    // 关键：v-show 从隐藏切回可见时，必须等 DOM 更新后再 init/resize；
+    // 否则 echarts 拿到的仍是 display:none 时的 0×0 容器，canvas 不显示。
+    await nextTick();
+    _syncDataset();
+    _ensureChart();
+    _observeResize();
+    if (props.points.length > 0) {
+      // 显式 resize 先于设置 option；ResizeObserver 只作布局后续变化的兜底。
+      chart?.resize();
+    }
+    if (props.points.length === 0 || !_hasRendered) {
+      _hasRendered = props.points.length > 0;
+      _render();
+      return;
+    }
+    _renderThrottled();
+  },
+  { deep: false },
+);
 watch(() => props.prevClose, _renderThrottled);
 // 亮/暗主题切换：坐标轴/网格/提示框颜色随时重绘（F-43）
 watch(() => theme.mode, () => _render());

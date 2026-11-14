@@ -31,6 +31,13 @@ export interface TickPoint {
 
 const TICK_SERIES_CAP = 3000;
 
+/** 分时序列锁定质量：REST 快照不可用/过期/研究时，SSE tick 即使被合并采纳，
+ *  也不得再向 tickSeries 追加价格（否则分时图会用过期/研究 tick 续画，伪装实时）。
+ *  锁定口径与 lib/quote.mergeTickQuote 的质量锁定一致；只有新的 REST 快照能解除。 */
+function _intradayBlocked(quality: QuoteSnapshot["quality"]): boolean {
+  return quality === "unavailable" || quality === "stale" || quality === "research_only";
+}
+
 export const useMarketStore = defineStore("market", () => {
   const instruments = ref<InstrumentItem[]>([]);
   const quotes = ref<Record<string, QuoteSnapshot>>({});
@@ -54,6 +61,16 @@ export const useMarketStore = defineStore("market", () => {
     if (!active) return null;
     const raw = active.effective_environment ?? active.environment ?? null;
     return raw === null ? null : effectiveEnvironment(raw);
+  }
+
+  /** 丢弃某品种已积累的实时分时点（bars 历史不受影响）。
+   *  REST 质量转为不可用/过期/研究时，旧实时线不得继续显示；质量恢复后由后续
+   *  REST 快照解除锁定，tick 会从空序列重新积累。 */
+  function _dropTickSeries(symbol: string) {
+    if (!(symbol in tickSeries.value)) return;
+    const next = { ...tickSeries.value };
+    delete next[symbol];
+    tickSeries.value = next;
   }
 
   /** 账号上下文变化：同步清空旧行情并作废在途请求/旧订阅。
@@ -105,8 +122,16 @@ export const useMarketStore = defineStore("market", () => {
       if (epoch !== _epoch) return;
       const next: Record<string, QuoteSnapshot> = { ...quotes.value };
       for (const symbol of symbols) {
-        if (map[symbol]) next[symbol] = map[symbol];
-        else delete next[symbol];
+        const snapshot = map[symbol];
+        if (snapshot) {
+          next[symbol] = snapshot;
+          // 本轮快照不可用/过期/研究：清掉旧实时分时，避免锁定后仍画旧 tick 线。
+          if (_intradayBlocked(snapshot.quality)) _dropTickSeries(symbol);
+        } else {
+          delete next[symbol];
+          // 后端省略条目同样代表该品种本轮不可用，旧分时不得伪装实时。
+          _dropTickSeries(symbol);
+        }
       }
       quotes.value = next;
     } catch {
@@ -133,6 +158,8 @@ export const useMarketStore = defineStore("market", () => {
       const quote = await marketApi.quote(symbol);
       // 账号切换前发出的请求：来源/环境/quality 都属于旧账号，不能覆盖新账号快照。
       if (epoch !== _epoch) return;
+      // REST 质量锁定：旧实时分时点必须清空（bars 历史保留），不显示为实时线。
+      if (_intradayBlocked(quote.quality)) _dropTickSeries(symbol);
       quotes.value = { ...quotes.value, [symbol]: quote };
     } catch (e) {
       if (epoch !== _epoch) return;
@@ -177,6 +204,13 @@ export const useMarketStore = defineStore("market", () => {
           if (pct !== null) merged.change_pct = pct;
         }
         quotes.value = { ...quotes.value, [symbol]: merged };
+        // F80-C2：REST 快照已锁定不可用/过期/研究时，tick 即使 accept=true 也不能
+        // 续画分时图；质量只能由新的 REST 快照恢复，之后 tick 才重新计入序列。
+        // 同时丢弃锁定前积累的旧实时点，避免锁定后仍显示旧线（bars 历史保留）。
+        if (_intradayBlocked(merged.quality)) {
+          _dropTickSeries(symbol);
+          return;
+        }
         const point: TickPoint = {
           ts: Date.parse(String(tick.ts)) || Date.now(),
           price: Number(tick.last),

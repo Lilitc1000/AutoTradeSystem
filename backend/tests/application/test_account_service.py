@@ -19,6 +19,7 @@ from futures_trading.trading.application.account_service import (
     AccountEnvironmentLockedError,
     AccountService,
 )
+from futures_trading.trading.application.account_write_scope import WriteScope
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     AuditLog,
@@ -123,6 +124,16 @@ def _install_fake_mp(monkeypatch: pytest.MonkeyPatch) -> None:
     import multiprocessing
 
     monkeypatch.setattr(multiprocessing, "get_context", lambda _name: _FakeCtx())
+
+
+def _self_scope(actor_id: int | None, role: str = "user") -> WriteScope:
+    """普通用户/管理员本人的 self 写作用域（B3-C）。"""
+    return WriteScope(mode="self", actor_id=actor_id, actor_role=role)
+
+
+def _global_scope(actor_id: int = 999) -> WriteScope:
+    """管理员显式全局写作用域（B3-C）。"""
+    return WriteScope(mode="global", actor_id=actor_id, actor_role="admin")
 
 
 def _payload(**overrides: Any) -> dict[str, Any]:
@@ -332,13 +343,12 @@ class TestAccountEnvironment:
             await session.flush()
             owner_id = owner.id
         created = await service.create_account(_payload(), owner_id=owner_id)
-        for is_admin in (False, True):
+        for scope in (_self_scope(owner_id), _global_scope()):
             with pytest.raises(ValidationError, match="环境不可通过普通编辑修改"):
                 await service.update_account(
                     created["id"],
                     {"environment": "SIM"},
-                    owner_id=owner_id,
-                    is_admin=is_admin,
+                    scope=scope,
                 )
         view = await service.list_accounts(owner_id=owner_id, is_admin=False)
         assert view[0]["environment"] == "UNKNOWN"
@@ -364,7 +374,7 @@ class TestAccountEnvironment:
         created = await service.create_account(_payload())
         with pytest.raises(PermissionError, match="仅管理员"):
             await service.correct_environment(
-                created["id"], "SIM", is_admin=False, actor="owner"
+                created["id"], "SIM", scope=_self_scope(actor_id=1), actor="owner"
             )
 
     async def test_correct_environment_rejected_when_any_instance_bound(
@@ -410,7 +420,7 @@ class TestAccountEnvironment:
             )
         with pytest.raises(AccountEnvironmentLockedError) as exc_info:
             await service.correct_environment(
-                created["id"], "LIVE", is_admin=True, actor="admin"
+                created["id"], "LIVE", scope=_global_scope(), actor="admin"
             )
         assert exc_info.value.instance_count == 1
         listed = await service.list_accounts(owner_id=owner_id, is_admin=False)
@@ -421,7 +431,7 @@ class TestAccountEnvironment:
     ) -> None:
         created = await service.create_account(_payload(), actor="owner")
         corrected = await service.correct_environment(
-            created["id"], "SIM", is_admin=True, actor="admin"
+            created["id"], "SIM", scope=_global_scope(), actor="admin"
         )
         assert corrected["environment"] == "SIM"
         assert corrected["effective_environment"] == "SIM"
@@ -443,7 +453,7 @@ class TestAccountEnvironment:
         created = await service.create_account(_payload())
         with pytest.raises(ValidationError, match="SIM 或 LIVE"):
             await service.correct_environment(
-                created["id"], "UNKNOWN", is_admin=True, actor="admin"
+                created["id"], "UNKNOWN", scope=_global_scope(), actor="admin"
             )
 
 
@@ -508,7 +518,9 @@ class TestEnvironmentRouter:
                 )
             )
         with pytest.raises(HTTPException) as exc_info:
-            await accounts.correct_environment(created["id"], payload, admin_user)
+            await accounts.correct_environment(
+                created["id"], payload, admin_user, scope="global"
+            )
         assert exc_info.value.status_code == 409
         assert exc_info.value.detail["instance_count"] == 1
 
@@ -527,6 +539,7 @@ class TestEnvironmentRouter:
             created["id"],
             accounts.EnvironmentCorrectIn(environment="SIM"),
             admin_user,
+            scope="global",
         )
         assert result["environment"] == "SIM"
         assert result["effective_environment"] == "SIM"
@@ -552,10 +565,10 @@ class TestOwnership:
         assert (await service.get_active_id(owner_id=bid)) == acct_b["id"]
         with pytest.raises(KeyError):
             await service.update_account(
-                acct_b["id"], {"name": "hijack"}, owner_id=aid, is_admin=False
+                acct_b["id"], {"name": "hijack"}, scope=_self_scope(aid)
             )
         with pytest.raises(KeyError):
-            await service.delete_account(acct_b["id"], owner_id=aid, is_admin=False)
+            await service.delete_account(acct_b["id"], scope=_self_scope(aid))
 
     async def test_admin_can_see_all_accounts(self, service: AccountService, db: Database) -> None:
         async with db.session() as session:
@@ -1170,15 +1183,13 @@ class TestCtpSessionProfile:
             await service.update_account(
                 created["id"],
                 {"ctp_session_profile": "SIMNOW_7X24"},
-                owner_id=other_id,
-                is_admin=False,
+                scope=_self_scope(other_id),
             )
-        # admin 不受 owner 限制（沿用现有账号编辑规则）。
+        # admin 跨 owner 写必须显式 global scope（B3-C）。
         updated = await service.update_account(
             created["id"],
             {"ctp_session_profile": "SIMNOW_7X24"},
-            owner_id=other_id,
-            is_admin=True,
+            scope=_global_scope(),
         )
         assert updated["ctp_session_profile"] == "SIMNOW_7X24"
 

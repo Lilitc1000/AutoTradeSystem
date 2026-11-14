@@ -82,6 +82,21 @@ export function alignTradeTsToBar(
   return hit ?? bars[bars.length - 1].ts;
 }
 
+/** 成交时间 → 视窗定位 bar：早于第一根时取最近的第一根（只用于视窗定位，
+ *  不用于画标记——标记仍用 `alignTradeTsToBar`，避免把范围外成交钉在图内冒充）。
+ *  晚于最后一根归最后一根；空 bars / 非法时间返回 null。 */
+export function locateTradeBar(
+  bars: TradeMarkerBar[],
+  tradeTs: string,
+): string | null {
+  if (bars.length === 0) return null;
+  const target = _time(tradeTs);
+  if (!Number.isFinite(target)) return null;
+  const first = _time(bars[0].ts);
+  if (Number.isFinite(first) && target < first) return bars[0].ts;
+  return alignTradeTsToBar(bars, tradeTs);
+}
+
 /** 开平/方向 → 标记文字；平多=卖出平多（direction=SHORT），平空=买入平空。 */
 export function tradeMarkerLabel(direction: string | null | undefined, offset: string | null | undefined): string {
   const isClose = offset === "CLOSE" || offset === "CLOSE_TODAY" || offset === "CLOSE_YESTERDAY";

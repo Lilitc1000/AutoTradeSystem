@@ -51,6 +51,11 @@ from .account_runtime import (
     AccountRuntimeRegistry,
     AccountRuntimeSnapshot,
 )
+from .account_write_scope import (
+    GLOBAL_SCOPE_ADMIN_ONLY,
+    AccountWriteScopeError,
+    WriteScope,
+)
 from .broker_snapshot import read_broker_position_snapshot, snapshot_is_fresh
 from .pending_signal_service import (
     CANCEL_ACCOUNT_INACTIVE,
@@ -199,10 +204,44 @@ def _environment_audit_detail(
 
 
 def _ensure_access(row: TradeAccount, owner_id: int | None, is_admin: bool) -> None:
+    """只读接口/只读预检的归属校验：admin 可看任意账号。
+
+    写操作禁止使用本函数（admin 会直接放行），必须走 ``_ensure_write_scope``。
+    """
     if is_admin:
         return
     if row.owner_id is None or row.owner_id != owner_id:
         raise KeyError(f"账号不存在: {row.id}")
+
+
+def _ensure_write_scope(scope: WriteScope | None, row: TradeAccount) -> None:
+    """账号写操作 owner scope 校验（B3-C）。
+
+    ``scope=None`` 只允许进程内部系统调用（如创建账号后的自动激活），
+    HTTP 写接口必须显式解析 scope 后传入；普通用户越权仍抛 ``KeyError``
+    保持 404 口径。
+
+    锁内二次复核必须用 ``session.get(..., populate_existing=True)`` 重新读取：
+    ``Session.get`` 命中 identity map 时默认直接返回缓存（连 SQL 都不发），
+    否则锁与复核都会落空（B3-C reviewer 一般项）。
+    """
+    if scope is None:
+        return
+    scope.ensure_can_write(row.owner_id, account_id=int(row.id))
+
+
+async def _ensure_test_scope(account_id: int, *, scope: WriteScope | None) -> None:
+    """连接测试的写 scope 预检：必须在冷却等待/启动 worker 之前 fail-closed。
+
+    B3-C：test 有 worker/DB 副作用，他人账号/越权请求不应被
+    ``_PROBE_COOLDOWN`` 拖住数十秒才返回 403/404，也不能先起 worker。
+    探测结束写 ``last_test_*`` 前仍会再次复核（防探测期间并发转移）。
+    """
+    async with _session() as session:
+        row = await session.get(TradeAccount, account_id)
+        if row is None:
+            raise KeyError(f"账号不存在: {account_id}")
+        _ensure_write_scope(scope, row)
 
 
 # 必填文本字段：strip 后为空一律拒绝（F-115 复审：`" "` 会写坏 CTP 配置）。
@@ -650,14 +689,26 @@ class AccountService:
         account_id: int,
         payload: dict[str, Any],
         *,
-        owner_id: int | None = None,
-        is_admin: bool = True,
+        scope: WriteScope | None = None,
     ) -> dict[str, Any]:
         async with _session() as session:
             row = await session.get(TradeAccount, account_id)
             if row is None:
                 raise KeyError(f"账号不存在: {account_id}")
-            _ensure_access(row, owner_id, is_admin)
+            _ensure_write_scope(scope, row)
+            # B3-C：写权限检查后必须在锁内二次复核归属，防止并发转移/删除
+            # 让“检查时属于自己、写入时已属他人”的窗口放行。
+            # populate_existing=True：必须是真正的 SELECT ... FOR UPDATE，
+            # 不能命中 identity map 直接返回旧归属。
+            row = await session.get(
+                TradeAccount,
+                account_id,
+                with_for_update=True,
+                populate_existing=True,
+            )
+            if row is None:
+                raise KeyError(f"账号不存在: {account_id}")
+            _ensure_write_scope(scope, row)
             # 用户确认：environment 不可通过普通编辑修改（owner/admin 都不行），
             # 只能走 admin-only 环境纠正接口。旧表单回显当前值属于 no-op，允许通过。
             if "environment" in payload:
@@ -714,7 +765,7 @@ class AccountService:
         account_id: int,
         environment: str,
         *,
-        is_admin: bool,
+        scope: WriteScope,
         actor: str = "system",
     ) -> dict[str, Any]:
         """管理员纠正账号环境（owner 不可调用，普通 PATCH 也不可修改）。
@@ -722,9 +773,14 @@ class AccountService:
         仅当账号没有任何绑定实例（``strategy_instances.account_id``，任何状态）
         时允许；有绑定返回明确错误，避免修改正在/曾经运行实例的环境快照。
         审计包含 actor/old/new/effective/broker/warning/instance_count。
+
+        B3-C：这是写操作——普通用户 403；``owner_id`` 只读视图 403；
+        跨 owner 仅 ``scope=global`` 的 admin 可写，global 不绕过“无绑定实例”。
         """
-        if not is_admin:
-            raise PermissionError("仅管理员可纠正账号环境")
+        if not scope.is_admin:
+            raise AccountWriteScopeError(
+                GLOBAL_SCOPE_ADMIN_ONLY, "仅管理员可纠正账号环境"
+            )
         new_environment = normalize_environment(environment)
         if new_environment not in {"SIM", "LIVE"}:
             raise ValidationError("环境纠正只能选择 SIM 或 LIVE")
@@ -732,15 +788,23 @@ class AccountService:
             row = await session.get(TradeAccount, account_id)
             if row is None:
                 raise KeyError(f"账号不存在: {account_id}")
+            _ensure_write_scope(scope, row)
             # 锁序：先 web_users（与 start_instance 的 FOR SHARE 串行），再账号行，
             # 防止“计数 0 → 并发 start 绑定 → 环境被改写”的竞态。
             if row.owner_id is not None:
                 await session.execute(
                     select(WebUser).where(WebUser.id == row.owner_id).with_for_update()
                 )
-            row = await session.get(TradeAccount, account_id, with_for_update=True)
+            row = await session.get(
+                TradeAccount,
+                account_id,
+                with_for_update=True,
+                populate_existing=True,
+            )
             if row is None:
                 raise KeyError(f"账号不存在: {account_id}")
+            # 锁内复核：并发转移/删除后不得继续用旧归属放行。
+            _ensure_write_scope(scope, row)
             instance_count = int(
                 (
                     await session.execute(
@@ -776,25 +840,32 @@ class AccountService:
             return _to_view(row)
 
     async def delete_account(
-        self, account_id: int, *, owner_id: int | None = None, is_admin: bool = True
+        self, account_id: int, *, scope: WriteScope | None = None
     ) -> None:
         """删除账号（D-16-9=A）：先在同一事务内停实例/取消 PENDING，再删除。
 
         FK ``ON DELETE SET NULL`` 只影响历史列；运行中的实例必须在删除前
         显式 STOPPED，避免出现“实例无绑定但仍在跑”的半状态。
+        B3-C：锁前/锁内两次 owner scope 校验，反悔即回滚，不产生删除副作用。
         """
         async with _session() as session:
             row = await session.get(TradeAccount, account_id)
             if row is None:
                 raise KeyError(f"账号不存在: {account_id}")
-            _ensure_access(row, owner_id, is_admin)
+            _ensure_write_scope(scope, row)
             if row.owner_id is not None:
                 await session.execute(
                     select(WebUser).where(WebUser.id == row.owner_id).with_for_update()
                 )
-            row = await session.get(TradeAccount, account_id, with_for_update=True)
+            row = await session.get(
+                TradeAccount,
+                account_id,
+                with_for_update=True,
+                populate_existing=True,
+            )
             if row is None:
                 return
+            _ensure_write_scope(scope, row)
             # 记录该 account_id 下全部实例（不仅 ACTIVE）：删除后 FK SET NULL
             # 会清空所有绑定，审计必须覆盖每个被清空的历史归属。
             instances = list(
@@ -869,8 +940,7 @@ class AccountService:
         self,
         account_id: int,
         *,
-        owner_id: int | None = None,
-        is_admin: bool = True,
+        scope: WriteScope | None = None,
         stop_instances: bool = False,
         actor: str = "system",
     ) -> dict[str, Any]:
@@ -893,7 +963,7 @@ class AccountService:
             row = await session.get(TradeAccount, account_id)
             if row is None:
                 raise KeyError(f"账号不存在: {account_id}")
-            _ensure_access(row, owner_id, is_admin)
+            _ensure_write_scope(scope, row)
             target_owner_id = row.owner_id
             # 锁序与 start_instance 一致：先 web_users，再 trade_accounts。
             if target_owner_id is not None:
@@ -902,11 +972,16 @@ class AccountService:
                     .where(WebUser.id == target_owner_id)
                     .with_for_update()
                 )
-            row = await session.get(TradeAccount, account_id, with_for_update=True)
+            row = await session.get(
+                TradeAccount,
+                account_id,
+                with_for_update=True,
+                populate_existing=True,
+            )
             if row is None:  # 并发删除
                 raise KeyError(f"账号不存在: {account_id}")
             # 锁后再次复核归属（防止并发转移账号绕过前置校验）。
-            _ensure_access(row, owner_id, is_admin)
+            _ensure_write_scope(scope, row)
             if bool(row.is_active):
                 view = _to_view(row)
             else:
@@ -1262,7 +1337,7 @@ class AccountService:
     # ---- 连接测试 ----
 
     async def test_connection(
-        self, account_id: int, *, owner_id: int | None = None, is_admin: bool = True
+        self, account_id: int, *, scope: WriteScope | None = None
     ) -> dict[str, Any]:
         """起一次性 td worker 验证凭证（READY=认证+登录+结算单确认全过）。
 
@@ -1272,19 +1347,21 @@ class AccountService:
         偶发 SIGSEGV(-11)：上一个 CTP 会话未完全释放就起新 worker 会撞
         （密集重试必然遇到）——等一会儿重试一次再下结论，避免把时序问题
         误报成"凭证错误"。
+
+        B3-C：test 有 worker/DB 副作用，归为写操作；探测期间账号可能被
+        并发转移/删除，写 ``last_test_*`` 前必须再次复核 scope（失败即不落库）。
+        scope 预检必须先于冷却等待：越权/不存在立即 403/404，不等 worker 窗口。
         """
-        ok, msg, worker = await self._probe_once(
-            account_id, owner_id=owner_id, is_admin=is_admin
-        )
+        await _ensure_test_scope(account_id, scope=scope)
+        ok, msg, worker = await self._probe_once(account_id, scope=scope)
         if not ok and getattr(worker, "exitcode", None) == -11:
             await asyncio.sleep(_RETRY_DELAY)
-            ok, msg, worker = await self._probe_once(
-                account_id, owner_id=owner_id, is_admin=is_admin
-            )
+            ok, msg, worker = await self._probe_once(account_id, scope=scope)
 
         async with _session() as session:
             row = await session.get(TradeAccount, account_id)
             if row is not None:
+                _ensure_write_scope(scope, row)
                 row.last_test_ok = ok
                 row.last_test_at = datetime.now(UTC)
                 row.last_test_msg = msg
@@ -1292,7 +1369,7 @@ class AccountService:
         return {"ok": ok, "msg": msg}
 
     async def _probe_once(
-        self, account_id: int, *, owner_id: int | None = None, is_admin: bool = True
+        self, account_id: int, *, scope: WriteScope | None = None
     ) -> tuple[bool, str, Any]:
         """单次探测：起 worker → 等 READY → 收尾。返回 (ok, msg, worker)。
 
@@ -1313,7 +1390,7 @@ class AccountService:
             row = await session.get(TradeAccount, account_id)
             if row is None:
                 raise KeyError(f"账号不存在: {account_id}")
-            _ensure_access(row, owner_id, is_admin)
+            _ensure_write_scope(scope, row)
             config = {
                 "broker_id": row.broker_id,
                 "user_id": row.user_id,

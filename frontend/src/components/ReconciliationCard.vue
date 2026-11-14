@@ -34,8 +34,12 @@ const props = withDefaults(
     status: ReconciliationView | null;
     loading?: boolean;
     error?: string | null;
-    /** 账号 id → 显示名；缺失时显示“未知账号”。 */
+    /** 账号 id → 显示名；名称表未加载完成/失败时不得断言“已删除账号”，
+     *  只有 `accountNamesLoaded=true` 且 id 确实缺失才显示“已删除账号”；
+     *  无 id 才是“未知账号”。 */
     accountNames?: Record<number, string>;
+    /** 账号名称表是否已成功加载（页面传入；列表未就绪时 false）。 */
+    accountNamesLoaded?: boolean;
     /** 当前作用域说明（本人 / 只读查看某用户），由页面提供，组件不猜。 */
     scopeLabel?: string;
   }>(),
@@ -43,6 +47,7 @@ const props = withDefaults(
     loading: false,
     error: null,
     accountNames: () => ({}),
+    accountNamesLoaded: false,
     scopeLabel: "",
   },
 );
@@ -72,7 +77,11 @@ const details = computed(() =>
     const rowState = reconcileState(row.status);
     return {
       key: `${row.accountId ?? "unknown"}-${index}`,
-      name: reconcileAccountName(row.accountId, props.accountNames),
+      name: reconcileAccountName(
+        row.accountId,
+        props.accountNames,
+        props.accountNamesLoaded,
+      ),
       hasData: row.status !== null,
       stateLabel: reconcileStateLabel(rowState),
       tagType: reconcileStateTagType(rowState),

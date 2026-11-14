@@ -41,8 +41,10 @@ export interface SettlementAutoResult {
   results: SettlementResult[];
 }
 
-/** W12-B1-C21：12 项指标固定顺序（null = 数据不足）。 */
+/** W12-B1-C21：13 项指标固定顺序（null = 数据不足）；total_pnl 旧后端可能缺失。 */
 export interface SettlementMetrics {
+  /** 总盈亏（金额 = 期末权益 − 期初权益）；旧响应无该字段。 */
+  total_pnl?: string | null;
   total_return: string | null;
   annual_return: string | null;
   max_drawdown: string | null;

@@ -6,14 +6,21 @@
   **不插值、不从前值填充**；同一天多来源时取 ``imported_at`` 最新的一条。
 - 资金曲线类指标由 ``empyrical-reloaded`` 计算：日频、年度化 252 天、
   无风险利率 0；数据点数不足时返回 None，并在 ``missing`` 中标注。
+- ``total_pnl`` 为总盈亏金额 = 期末权益 − 期初权益（与曲线同源，Q10 口径 A），
+  保留 2 位小数；不足 2 个权益点或为空时返回 None。
 - 交易级指标（胜率/盈亏比/期望值/交易次数/最大连续亏损）按账号的平仓
   成交 FIFO（今昨）口径，与成交详情 C06b 共用 ``close_trade_pnls``。
+  区间过滤按**交易日归属**（21:00 界，夜盘归次日）而非自然日——区间首日
+  21:00 后的夜盘成交属于该交易日，必须计入；权益点仍按结算日过滤。
+- 期望值/盈亏比是金额类指标，需要合约乘数。任一成交的品种乘数未知时
+  返回 None（前端显示 ``--``），不得用 1 冒充金额；胜率/交易次数/连续
+  亏损只依赖盈亏符号，不受乘数未知影响。
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -25,16 +32,19 @@ from sqlalchemy import func, select
 from ...common.instrument_registry import get_instrument
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import Order, Settlement, Trade
-from .projections import RealizedClose, close_trade_pnls
+from .projections import RealizedClose, close_trade_pnls, trading_day_start
 
 ANNUALIZATION = 252
 _RISK_FREE = 0.0
 _QUANT = Decimal("0.000001")
+# 金额类指标（total_pnl）按货币 2 位小数展示，与结算金额口径一致。
+_MONEY_QUANT = Decimal("0.01")
 # 结算日期是自然日（导入时按北京时间零点写库，DB 存 UTC）；取日期必须转回
 # 北京时间，否则 CST 00:00 会退到 UTC 前一日，权益点整体错一天。
 _CST = ZoneInfo("Asia/Shanghai")
 METRIC_FIELDS: tuple[str, ...] = (
     "total_return",
+    "total_pnl",
     "annual_return",
     "max_drawdown",
     "max_drawdown_duration_days",
@@ -75,12 +85,17 @@ def _equity_metrics(series: EquitySeries) -> dict[str, Any]:
     if len(equities) < 2:
         return empty
 
+    # 总盈亏金额只依赖首尾权益（不插值、不累加交易级盈亏），Q10 口径 A。
+    total_pnl = (equities[-1] - equities[0]).quantize(
+        _MONEY_QUANT, rounding=ROUND_HALF_UP
+    )
+
     returns: list[float] = []
     for previous, current in zip(equities[:-1], equities[1:], strict=True):
         if previous > 0:
             returns.append(float(current / previous - 1))
     if not returns:
-        return empty
+        return {**empty, "total_pnl": total_pnl}
     array = np.asarray(returns, dtype=float)
 
     # 最大回撤持续期（自然日）：峰值到恢复/区间末的最大长度。
@@ -97,6 +112,7 @@ def _equity_metrics(series: EquitySeries) -> dict[str, Any]:
 
     return {
         "total_return": _ratio(empyrical.cum_returns_final(array)),
+        "total_pnl": total_pnl,
         "annual_return": _ratio(
             empyrical.annual_return(array, period="daily", annualization=ANNUALIZATION)
         ),
@@ -131,14 +147,28 @@ def _equity_metrics(series: EquitySeries) -> dict[str, Any]:
     }
 
 
-def _multiplier(contract: str) -> Decimal:
+def _multiplier(contract: str) -> Decimal | None:
+    """合约乘数；品种未注册/乘数非法返回 None（不猜、不用 1 冒充）。"""
     symbol = "".join(ch for ch in contract if not ch.isdigit())
     try:
-        return get_instrument(symbol).multiplier
+        multiplier = get_instrument(symbol).multiplier
     except KeyError:
-        # 未注册品种不影响交易级指标：按每点 1 元计，仅用于胜率/盈亏比等
-        # 相对指标；期望值会偏小，故不臆造乘数。
-        return Decimal("1")
+        return None
+    if multiplier <= 0:
+        return None
+    return multiplier
+
+
+def _trading_day(moment: datetime) -> date:
+    """成交自然时间 → 所属交易日日期（21:00 界，夜盘归次日）。
+
+    复用 ``trading_day_start``：它返回交易日起点（21:00，UTC aware）；
+    起点本身落在前一自然日，+1 天即该交易日日盘自然日，作为交易日标签。
+    例（CST）：11-02 21:30 / 11-03 01:00 / 11-03 10:00 → 11-03；
+    11-03 21:30 → 11-04。
+    """
+    boundary = trading_day_start(moment).astimezone(_CST).date()
+    return boundary + timedelta(days=1)
 
 
 def _trade_metrics(closed: list[RealizedClose]) -> dict[str, Any]:
@@ -150,29 +180,46 @@ def _trade_metrics(closed: list[RealizedClose]) -> dict[str, Any]:
             "trade_count": None,
             "max_consecutive_losses": None,
         }
-    amounts = [item.pnl * _multiplier(item.contract) for item in closed]
-    wins = [value for value in amounts if value > 0]
-    losses = [value for value in amounts if value < 0]
-    gross_profit = sum(wins, Decimal("0"))
-    gross_loss = -sum(losses, Decimal("0"))
-    total = sum(amounts, Decimal("0"))
+    multipliers = [_multiplier(item.contract) for item in closed]
+    # 金额类指标（期望值/盈亏比）跨品种求和必须乘合约乘数。任一乘数未知
+    # 时不得按 1 元/点计算（会让期望值严重偏小、盈亏比跨品种失真）；
+    # 直接置 None（前端显示 --），不臆造金额。
+    amounts = (
+        [
+            item.pnl * multiplier
+            for item, multiplier in zip(closed, multipliers, strict=True)
+            if multiplier is not None
+        ]
+        if all(multiplier is not None for multiplier in multipliers)
+        else None
+    )
+    # 胜率/连续亏损只看单笔盈亏符号；合约乘数为正，乘数未知不影响符号。
+    signs = [item.pnl for item in closed]
+    wins = [value for value in signs if value > 0]
     max_streak = 0
     streak = 0
-    for value in amounts:
+    for value in signs:
         if value < 0:
             streak += 1
             max_streak = max(max_streak, streak)
         else:
             streak = 0
-    return {
-        "profit_factor": (
-            _ratio(gross_profit / gross_loss) if gross_loss > 0 else None
-        ),
-        "win_rate": _ratio(Decimal(len(wins)) / Decimal(len(amounts))),
-        "expectancy": _ratio(total / Decimal(len(amounts))),
-        "trade_count": len(amounts),
+    metrics: dict[str, Any] = {
+        "profit_factor": None,
+        "win_rate": _ratio(Decimal(len(wins)) / Decimal(len(signs))),
+        "expectancy": None,
+        "trade_count": len(closed),
         "max_consecutive_losses": max_streak,
     }
+    if amounts is not None:
+        gross_profit = sum((value for value in amounts if value > 0), Decimal("0"))
+        gross_loss = -sum((value for value in amounts if value < 0), Decimal("0"))
+        total = sum(amounts, Decimal("0"))
+        metrics["profit_factor"] = (
+            _ratio(gross_profit / gross_loss) if gross_loss > 0 else None
+        )
+        metrics["expectancy"] = _ratio(total / Decimal(len(amounts)))
+    return metrics
 
 
 def _serialize(value: Any) -> Any:
@@ -248,7 +295,9 @@ async def build_equity_curve(
 
     trade_rows: list[dict[str, object]] = []
     for trade, order in rows:
-        day = trade.ts.astimezone(_CST).date()
+        # 交易级区间按交易日归属过滤：21:00 后的夜盘成交属于次日交易日，
+        # 区间首日夜盘必须计入（按自然日过滤会把它挡在区间外导致开平失配）。
+        day = _trading_day(trade.ts)
         if effective_start is not None and day < effective_start:
             continue
         if effective_end is not None and day > effective_end:

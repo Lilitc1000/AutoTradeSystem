@@ -178,9 +178,15 @@ describe("时间与聚合明细", () => {
     expect(reconcileRows(null)).toEqual([]);
   });
 
-  it("账号名缺失时给可操作兜底，不显示内部 id", () => {
-    expect(reconcileAccountName(1, { 1: "主账号" })).toBe("主账号");
-    expect(reconcileAccountName(2, { 1: "主账号" })).toBe("未知账号");
-    expect(reconcileAccountName(null, {})).toBe("未知账号");
+  it("名称表已加载且 id 缺失按已删除账号；未加载完成不得断言已删除；无 id 才是未知账号", () => {
+    expect(reconcileAccountName(1, { 1: "主账号" }, true)).toBe("主账号");
+    // 历史对账/对比仍在，但账号已删除：要能归属，不能笼统显示“未知”。
+    expect(reconcileAccountName(2, { 1: "主账号" }, true)).toBe("已删除账号");
+    expect(reconcileAccountName(null, {}, true)).toBe("未知账号");
+    // 列表未加载/加载失败（默认 false）：已有账号名缺失不能被当成删除。
+    expect(reconcileAccountName(2, {}, false)).toBe("账号名待确认");
+    expect(reconcileAccountName(2, { 1: "主账号" })).toBe("账号名待确认");
+    // 名称命中时与 loaded 无关。
+    expect(reconcileAccountName(1, { 1: "主账号" }, false)).toBe("主账号");
   });
 });

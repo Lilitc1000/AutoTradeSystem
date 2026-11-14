@@ -167,6 +167,8 @@ test.describe("W3-07 结算跟随激活账号", () => {
   test.beforeEach(async ({ page }) => {
     await prepare(page);
     await page.goto("/settlements");
+    // 默认 Tab 是“权益”；结算列表/空态在“结算记录”Tab 内（业务默认不改）。
+    await page.locator(".n-tabs-tab").filter({ hasText: "结算记录" }).click();
   });
 
   test("A/B 结算隔离；source 显示账号名；导入绑定 activeId", async ({ page }) => {
@@ -220,6 +222,8 @@ test.describe("W3-07 结算跟随激活账号", () => {
     });
 
     await page.goto("/settlements");
+    // beforeEach 已切过一次，但本用例重新 goto 后 Tab 回到默认“权益”，需再切。
+    await page.locator(".n-tabs-tab").filter({ hasText: "结算记录" }).click();
     await expect(page.getByTestId("no-active-account")).toBeVisible();
     await expect(page.getByTestId("settlements-import")).toBeDisabled();
     expect(settlementRequests).toBe(0);

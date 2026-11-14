@@ -50,6 +50,7 @@ const TITLES: Record<string, string> = {
   "strategy-detail": "策略详情",
   "protective-orders": "保护单",
   backtest: "回测",
+  "backtest-detail": "回测详情",
   settlements: "结算",
   manual: "行情中心",
   accounts: "交易账号",
