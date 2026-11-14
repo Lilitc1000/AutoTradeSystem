@@ -5,7 +5,7 @@
 
 ### 外壳结构
 
-- 非登录/首启页由 `App.vue` 渲染统一外壳：左侧固定侧栏（品牌“ATS 交易工作台”、导航、底部“AutoTradeSystem · P1”）+ 右侧主区（sticky 顶栏 + 内容区）。布局令牌、断点、内容区占满与留白规则统一见 `docs/agents/ui.md`「全局布局规范（U-15）」（侧栏 208 / 顶栏 52 / 内容最大宽 1440，断点仅 760/900/1100；`App.vue:137,215,231,240`；`styles/theme.css:26-28`）。
+- 非登录/首启页由 `App.vue` 渲染统一外壳：左侧固定侧栏（品牌“ATS 交易工作台”、导航、底部“AutoTradeSystem · P1”）+ 右侧主区（sticky 顶栏 + 内容区）。布局令牌、断点、内容区占满与留白规则统一见 `docs/agents/ui.md`「全局布局规范（U-15）」，**本文件不复述具体数值**；外壳代码 `App.vue:137,215,231,240`，令牌定义 `styles/theme.css:26-28`。
 - `/login`、`/setup` 不套外壳：`isAuthPage` 按 `route.name` 判断，直接渲染 `router-view`（`App.vue:22、74-76`）。
 - 顶栏标题由 `route.name` 映射 `TITLES`：`dashboard/trading` → 总览、`market` → 行情中心、`symbol` → 行情详情、`strategies` → 策略库、`protective-orders` → 保护单、`backtest` → 回测、`settlements` → 结算、`manual` → 行情中心、`accounts` → 交易账号、`users` → 用户管理、`password` → 修改密码；未命中回退“ATS 交易工作台”（`App.vue:42-57`）。
 - 顶栏右侧固定五项：交易账号切换器、主题切换标签、当前用户名、改密按钮、退出按钮（`App.vue:92-103`）。

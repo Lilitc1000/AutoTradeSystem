@@ -90,7 +90,7 @@
 | U-12 | C2 策略页：实例 STOPPED 时 toast/状态说明为英文 | 状态/提示文案应统一中文、面向用户；与 S-12 错误反馈规范一致 | DONE：中文状态/提示回归断言通过 |
 | U-13 | C2 策略页：创建策略成功 toast 仍显示 `STOPPED` 英文状态 | 成功提示用中文语义，不直接暴露内部状态枚举 | DONE：中文状态/提示回归断言通过 |
 | U-14 | C2 策略页：策略类型 `USER` 显示为英文 | 类型标签中文化（用户策略/系统策略），不暴露枚举 | DONE：中文状态/提示回归断言通过 |
-| U-15 | 不同页面布局/断点/留白不统一 | 需要全局布局规范：栅格、间距、断点、内容区占满、窄屏策略 | DONE（`2a15cb7`）：B0 令牌化 + B1 760/900/1100 断点 + B2 标题/间距/空态/页头/表单/404；P2 已收口；规范已提炼到 `docs/agents/ui.md`「全局布局规范（U-15）」；两栏列表 540/560 为规范例外；原 spec/audit 临时页已删除 |
+| U-15 | 不同页面布局/断点/留白不统一 | 需要全局布局规范：栅格、间距、断点、内容区占满、窄屏策略 | DONE（`2a15cb7`；`ecd9e0b` 补 E2E）：B0/B1/B2 已实施，P2 已收口；规范与例外**唯一维护在** `docs/agents/ui.md`「全局布局规范（U-15）」，本行不再复述 |
 
 ## 4. 验收发现的需求变更（待 product 转写；验收期不改代码）
 
@@ -201,8 +201,8 @@
 |---|---|---|---|---|
 | G-01 | 死代码检测工具 | 后端有 ruff/mypy，前端有 vue-tsc + noUnusedLocals；无 vulture/knip/ESLint 级死代码检查 | 后端引入 vulture；前端引入 knip；先做一次存量审计 | **本批不做（2026-11-14 评估）**：引入工具会改依赖/配置并产生存量审计 noise，非 12 场景/soak 前置；W-MA 已手工清理 `_wait_changed` 等死代码。触发=soak 后维护窗口另立批次；保持 OPEN(owner=backend/frontend) |
 | G-02 | 改造纪律 | 旧实现可能被保留 | 同一变更内删除被替换的旧函数/类/路由/DTO/store/component/type/test/imports；禁止新旧并行；兼容层须批准+移除期限；批次门禁扫描 | DONE(已写入 workflow/角色卡，2026-11-07) |
-| G-03 | A1 观察项 | tq_stream pause 补写逐根重写 parquet；`depthLevels` 无生产引用 | 批量落盘优化；死导出清理 | **本批不做（2026-11-14 评估）**：属行情落盘代码，触碰即与 soak 代码冻结冲突；改为 B-005 SOAK-02 观测项（RSS/落盘耗时），不实施。触发=soak 后再评估；保持 OPEN(owner=backend) |
-| G-04 | 交易测试基建 | ① R1 清单缺口；② 318/331 同投资者不能并行探针；③ 缺行情/柜台事件回放注入 | A R1 补齐 `test_order.py`（r1a 642 passed）；B 新增 tests/support/replay（tick/订单/成交/持仓/断线重连）+ 3 离线场景 66 passed；C 第二测试账号 NSight/TTS；D 真实 CTP 多会话/断线验收 | PARTIAL(owner=test)：A/B DONE；C 依赖 NSight/TTS；D 属真实链路，待 W-MA-F。R1 全量仍有既有 caplog 顺序耦合 8 假红，需另立修复 |
+| G-03 | A1 观察项 | tq_stream pause 补写逐根重写 parquet；`depthLevels` 无生产引用 | 批量落盘优化；死导出清理 | **PARTIAL(owner=backend/test；唯一账本在本行)**：代码/离线 DONE——`9a40762` 按 (symbol, interval) 批量 append final、启动从 Parquet 最后 row group 恢复水位并回补 pause/重启缺口、`ATS_TICK_FORMING` 秒级 1m forming（默认关，不落盘）；旧 `depthLevels` 死导出已随 `4dfdb60` 改为生产字段 `depth_levels`（`git log -S` 可查）。离线验证：定向 133 passed、R0 2045 passed、86 品种 60s 合成压测通过。**剩余**：周一真实 TQ 灰度验证 pause/restart/86 品种落盘与水位（触发=周一交易窗口/维护窗口）；不判代码失败 |
+| G-04 | 交易测试基建 | ① R1 清单缺口；② 318/331 同投资者不能并行探针；③ 缺行情/柜台事件回放注入 | A R1 补齐 `test_order.py`（r1a 642 passed）；B 新增 tests/support/replay（tick/订单/成交/持仓/断线重连）+ 3 离线场景 66 passed；C 第二测试账号 NSight/TTS；D 真实 CTP 多会话/断线验收 | **PARTIAL(owner=test；唯一账本在本行)**：A/B **DONE**——`12f04d2` 补齐 R1 清单与 `tests/support/replay.py`；R1 caplog 顺序耦合 8 假红**已修**——`5ecf89f` 非破坏式日志配置 + conftest 隔离，r1 1413 passed / 0 failed、r1c 238 passed（删除旧“8 假红待修”）。**剩余**：C 依赖 NSight/TTS；D 真实 CTP 多会话/断线验收待 W-MA-F（B-017） |
 
 ## 7. 新发现队列（NEXT-BATCH，2026-11-07）
 

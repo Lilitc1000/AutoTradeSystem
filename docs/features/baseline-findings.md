@@ -65,11 +65,11 @@
 | F-106 seed 弱口令守卫 | **PASS** | 无默认口令；e2e_ 前缀/强口令/显式库授权；37+ tests；E2E 12 | backend/test | 指定账号 W3 清理 |
 | F-108 migration downgrade | **PASS** | 有数据默认拒绝、blocked audit、双开关+备份确认、空库可降级；6 迁移测试 | backend/test | r1a 含迁移测试 |
 | B-009 TTS 1009 | **RESOLVED(探针级)** | `/tmp/opencode/tts-test/evidence-1009-20261107-054019/` | test | 探针级 RESOLVED；TTS 仅测试 |
-| G-04a TTS test-only profile | **PASS** | `e45fcaa`；构建/登录/隔离验证 | ops | G-04 其余 R1/回放仍进行中 |
+| G-04a TTS test-only profile | **PASS** | `e45fcaa`（历史提交，不在当前 HEAD 祖先链）；构建/登录/隔离验证 | ops | G-04 A/B 已 DONE（`12f04d2`）；R1 caplog 假红已修（`5ecf89f`）；C 依赖 NSight/TTS，D 待 W-MA-F（唯一账本 `backlog.md §6`） |
 | F-114 CTP 认证失败自愈 | **DONE/PASS** | 15:53 认证失败→15:55 自动重建 epoch；2026-11-13 16:00 窗口恢复 trade 对账通过、md tick 恢复 | backend/test | B-013 窗口边界 PASS |
-| F-78 SSE 前缀 | **PASS** | 浏览器 EventSource 真实 tick 1.76s；channel=md.tick.rb 无前缀；B-012 补测 tick 174ms/裸频道 0 | backend/test | 前端信号接线已补；真实 signal.outcome PASS（探针 18:12）；真实成交/订单待 B-002/B-006 复核 |
+| F-78 SSE 前缀 | **PASS** | 浏览器 EventSource 真实 tick 1.76s；channel=md.tick.rb 无前缀；B-012 补测 tick 174ms/裸频道 0 | backend/test | 前端信号接线已补；真实 signal.outcome PASS（探针 18:12）；真实成交/订单已由 B-002/B-006 复核（`7210f1d`） |
 | F-87 权限撤销运行态 | **PASS** | 禁用/关 live/出口拒绝/审计/PENDING + 真实 no-op worker：149ms STOPPED、446ms 进程消失 | backend/test | bwrap defunct P2；有 PENDING 的真实禁用路径仍 N/A |
-| F-11 SSE 跨用户越权 | **PASS** | 作用域频道 + 双写；未登录 401、越权 404、全局交易频道 400；双用户/真实 Redis 隔离 37+150 tests；331 实盘 `trade.fill.acct` 2 条 PASS | backend/frontend/test | 真实双写已验证；真实成交/订单仍需 B-002/B-006 平仓复核 |
+| F-11 SSE 跨用户越权 | **PASS** | 作用域频道 + 双写；未登录 401、越权 404、全局交易频道 400；双用户/真实 Redis 隔离 37+150 tests；331 实盘 `trade.fill.acct` 2 条 PASS | backend/frontend/test | 真实双写已验证；真实成交/订单已由 B-002/B-006 复核（`7210f1d`） |
 | F-71 最高/最低空 | **PASS** | TQSDK `highest/lowest/average` 映射修正；真实 Redis ag `high=12762 low=12609 avg=12687` | backend/test | F-80 已改为 `md:last` TQ-only（已提交 `4dfdb60`） |
 | F-72 夜盘分时左侧 | **PASS** | 21:00 起 1m bars 填充 + tick 接续；S-02 E2E/截图 | frontend/test | 跨零点 02:30 未单独回放 |
 | R-20 策略归属/实例绑定 active 账号 | **DONE（已实现并验收）** | 用户决策 2026-11-08；实现 `ce1d9eb`；B-015/B-016 PASS；需求 `inventory.md §8.6` | backend/test | 策略/版本/回测归属用户、回测不要求账号；实例绑定 active 账号、受控切换；SHADOW 用户入口删除、内部 BACKTEST；PENDING 显示“待执行信号”；无账号允许创建 STOPPED、启动拒绝，回测不受限；D-16 其余按推荐，详见 `inventory.md §8.6` |
@@ -127,6 +127,7 @@
 | v29 | 2026-11-13 | UX/P2/文档债收口 | U-10/U-11/U-12/U-13/U-14/K-05/K-09/F-48 | U-10 空态/计数、U-11 删除按钮/标题、U-12～U-14 中文状态补回归断言；K-05 lifecycle 代码文案、K-09/F-48 market hint 修正；计数 DEFERRED 38→36、CLOSED 68→70 | 仅 UX/文档/文案；未改 DB/容器 |
 | v28 | 2026-11-13 | K 系列文档收口（逐项对代码事实） | K-01/K-03～K-09、F-09、F-48 | K-01/03/04/05/06/07/08 **CLOSED**：`ops.md`（reconcile 120s vs 180s、lifecycle min1）、`backend.md`（tq_stream 33×4 周期、maintenance 交易日判定、对账 F-09=B、K-06 docstring 已同步）、`ui.md`（新增布局/紧凑模式事实小节）按代码修正。**K-04 原结论已过期**：代码自 `2e162f2`（2026-11-09）起先 `is_trading_day`，非交易日跳过。K-05 残留 `lifecycle.py` docstring/argparse 旧文案为代码注释债（owner=backend）；K-09/F-48 行号 338→461、代码 hint 未改，保持 DEFERRED；F-09 由 PARTIAL→CLOSED（`reduce_only` 门控 + 单测 + F-10 真实 CTP） | 仅文档修改，未改代码/DB/容器、未 commit；计数 OPEN 8 / DEFERRED 38 / PARTIAL 7 / CLOSED 68 |
 | v30 | 2026-11-14 | D 批提交事实回填（文档核对） | F-07/F-08/F-12/F-13/F-14/F-22～F-25/F-56 | 逐项对代码与 `021a050` 提交验证：保护单自动审计、损坏快照显式不可用、tq 凭据写 admin、bootstrap ≥8+advisory lock、鉴权/账号审计、strategies 刷新/竞态/按钮/版本代码、CSV 多空别名均已落地并有定向测试；6 项 OPEN + 4 项 PARTIAL → CLOSED。计数 UPDATE OPEN 8→2、PARTIAL 7→1（表内枚举）、CLOSED 70→80；F-30 保持 PARTIAL | 仅 docs 修改，未改代码/DB/容器、未 commit |
+| v31 | 2026-11-14 | G-03/G-04 状态回填 + 文档去重 + hash 校验 | G-03/G-04/U-15 | G-03 → **PARTIAL**：`9a40762` 代码/离线 DONE（按 (symbol, interval) 批量 append final、启动从 Parquet 最后 row group 恢复水位并回补 pause/重启缺口、`ATS_TICK_FORMING` 秒级 1m forming；旧 `depthLevels` 死导出已随 `4dfdb60` 改为生产字段 `depth_levels`），剩余周一真实 TQ pause/restart/86 验证。G-04 → **PARTIAL**：A/B DONE（`12f04d2` R1 清单 + `tests/support/replay.py`）；R1 caplog 8 假红已修（`5ecf89f`，r1 1413 passed / 0 failed、r1c 238 passed）；C 依赖 NSight/TTS、D 待 W-MA-F。U-15 规则唯一维护在 `docs/agents/ui.md`，backlog/global-shell/baseline-plan 只引用不复述。<br>**文档 hash 校验**（`git merge-base --is-ancestor`）：`9a40762`/`b43a313`/`12f04d2`/`5ecf89f`/`2a15cb7`/`ecd9e0b` 等均在当前 HEAD 祖先链；`f5f4d36`/`c374bdd` 为已标注过程提交，`09e822d`/`ce003c1`/`e45fcaa` 为历史提交，均**不在当前 HEAD 祖先链**（语义不变，当前账本以 `7210f1d`/`9a40762` 为准）；`a8b9c0d1e2f3` 等为 migration revision id，非 commit hash，不参与校验 | 仅 docs 修改，未改代码/DB/容器、未 commit；计数不变（G 项不在 F 计数表内） |
 
 ## A. 高优先级（资金 / 权限 / 数据）
 
@@ -266,7 +267,7 @@
 
 | ID | 来源 | 现象与影响 | 证据 | 状态 |
 |---|---|---|---|---|
-| F-78 | 全局实时链路 | SSE 订阅无前缀频道（`stream.py:63`），发布端发到 `autotrade:*`（`bus.py:51`/`tq_stream.py:187`）；实测 6s 内无前缀频道 0 条、`autotrade:md.tick.*` 54 条；前端 tick/成交/订单/信号全部收不到，退化为轮询 | `stream.py:63`、`bus.py:51`、tech-review `sse-prefix-evidence.txt` | CLOSED(B-012 tick/信号/双写 PASS；真实成交复核归 B-002/B-006) |
+| F-78 | 全局实时链路 | SSE 订阅无前缀频道（`stream.py:63`），发布端发到 `autotrade:*`（`bus.py:51`/`tq_stream.py:187`）；实测 6s 内无前缀频道 0 条、`autotrade:md.tick.*` 54 条；前端 tick/成交/订单/信号全部收不到，退化为轮询 | `stream.py:63`、`bus.py:51`、tech-review `sse-prefix-evidence.txt` | CLOSED(B-012 tick/信号/双写 PASS；真实成交/订单已由 B-002/B-006 复核 `7210f1d`) |
 | F-79 | market | 周五夜盘 forming 日 K 缺失：`market.py:248-257` 周末修正只改 `target` 未改 `td`，周五 21:00 后 `grp` 为空，日线最后一根停在 11-05 | `market.py:248-257` | DEFERRED(owner=backend；P2 行情 forming 日K；触发=行情数据批次) |
 | F-80 | 行情 | md_gateway CTP 与 tq_stream 同时写 `md:last`，字段交替覆盖；pre_settlement/pre_close 可能丢失，影响涨跌幅基准 | `bus.py`、`tq_stream.py`、`ctp/adapters.py`；永久口径 `inventory.md §8.8/§8.9` | CLOSED/DONE：`md:last` TQ-only、CTP 写账号+合约键；`QuoteSnapshotReader` 选源；已提交 `4dfdb60`，reviewer/UI PASS；F-18/B-013 PASS |
 | F-81 | 数据管道 | maintenance backfill 路径错误：`backend/scripts/data/backfill.py:203-204` 以 `cwd=parents[1]` 再执行 `scripts/data/fetch_exhq.py`，实际变成 `scripts/scripts/...`；子进程退出码 2，写入 0，但 `missed=0` 绕过失败判定，maintenance 误记 OK；全部 81 品种 day 停在 11-05 | `backend-remaining-20261106-2231/22-24,37` | CLOSED(PASS；backfill 路径/失败判定) |
@@ -316,7 +317,7 @@
 | F-88 | 落盘字段缺失 | 读新 1m Parquet OI=0 | A1 修复提交（见 git log） | B-010 真实夜盘：1m/5m/15m/60m OI>0（`20261109/f88-f89-night/`） | reviewer 通过 | **CLOSED** | B-010 PASS；60m 21:00 完整 |
 | F-89 | 去重键共用 | forming 后完成 bar 丢失 | A1 修复提交（见 git log） | B-010：10min 583 发布；rb/ag final ts 与 Parquet 一致无缺口；forming 转换单测 | reviewer 通过 | **CLOSED** | B-010 PASS；forming 转换由单测覆盖 |
 | F-104 | 聚合合并覆盖历史列 | 历史行 contract/OI 被清空 | A1 修复提交（见 git log） | backend/data/acceptance/20261107/a1-test/pytest.log | reviewer 通过 | CLOSED | 代码+单测+review+commit；历史行保留验证通过 |
-| F-82 | 报单幂等缺失 | 同 signal_id/bar.ts 重复注入 | 39c88dc, 288a6ee；active §0 记 `ce003c1` | R0 824; f82-t3; f82-idempotency; 生产 migration e2f3 | reviewer 通过 | CLOSED | 同 key 双发只 1 单；生产库已升级；`ce003c1` 为最终修复提交 |
+| F-82 | 报单幂等缺失 | 同 signal_id/bar.ts 重复注入 | 39c88dc, 288a6ee；active §0 记 `ce003c1`（历史提交，不在当前 HEAD 祖先链） | R0 824; f82-t3; f82-idempotency; 生产 migration e2f3 | reviewer 通过 | CLOSED | 同 key 双发只 1 单；生产库已升级；`ce003c1` 为历史修复提交；当前账本 hash 以 `7210f1d` 为准 |
 | F-87 | 权限撤销未联动运行态 | 禁用用户后 LIVE 仍报单 | `fea5c83` | B-011 真实 no-op worker：149ms STOPPED、446ms 进程消失；出口拒绝/审计/PENDING | reviewer 通过 | **CLOSED** | B-011 PASS；手动单按账号环境（B-014 PASS）；有 PENDING 的真实禁用路径 N/A |
 | F-78 | SSE 频道前缀不一致 | 6s 内无前缀频道 0 条 | `7310150` | B-012：tick 6s/无前缀/信号接线/真实 signal.outcome/双写 PASS | reviewer 通过 | **CLOSED** | B-012 代码/信号/真实双写 PASS；B-002/B-006 真实成交已复核（`7210f1d`） |
 | F-114 | CTP 认证失败后 session 不重建 | 认证失败 7/8 后 epoch 冻结 | `854efbe` | 链路 PASS：16:00 窗口恢复 trade 对账通过、md tick 恢复 | B-013 PASS | **DONE/PASS** | 窗口边界已复现并自愈 |

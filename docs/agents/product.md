@@ -79,7 +79,7 @@
   4. **交易/行情 P1**：**F-80 行情分源（DONE，owner=backend）**——已提交 `4dfdb60`；reviewer/UI PASS，F-18 13:30、B-013 16:00 均 PASS。F-83 合约级行情已 W12-B 提交 `7210f1d`、331 真实触发 PASS（DONE）。
   5. **前端数据/竞态 P1**：F-97/F-98/F-99/F-101/F-102 已 DONE（D 批复验 PASS）。
   6. **策略/保护单/回测残留**：F-53/F-54/F-31/F-32/F-28/F-15/F-60 已 DONE（D 批复验 PASS）；F-29 已 CLOSED（`7210f1d`）。
-  7. **运维/数据 P2**：E-06/E-07 仍 OPEN；**P2-01/P2-02 已 DONE（`b24836e`）**；P2-03～P2-12 均 DONE/已收口。**G-01/G-03/G-04 本批评估=不做**（理由与触发见 `backlog.md §6`：G-01 需改依赖+存量审计、G-03 触碰行情落盘与冻结冲突、G-04 测试基建较大）。
+  7. **运维/数据 P2**：E-06/E-07 仍 OPEN；**P2-01/P2-02 已 DONE（`b24836e`）**；P2-03～P2-12 均 DONE/已收口。**G-01 本批不做**（OPEN：需改依赖+存量审计，触发=soak 后维护窗口）；**G-03 PARTIAL**（`9a40762` 代码/离线 DONE：批量落盘、启动水位、`ATS_TICK_FORMING` 秒级 forming；剩余周一真实 TQ pause/restart/86 验证）；**G-04 PARTIAL**（A/B DONE `12f04d2`；R1 caplog 8 假红已修 `5ecf89f`；C 依赖 NSight/TTS、D 待 W-MA-F）。G 项**唯一账本在 `backlog.md §6`**，本处只做摘要。
   8. **文档冲突 K 系列（2026-11-13 已收口）**：K-01/K-03～K-08 文档 CLOSED；K-09/F-48 仅剩 `market.py` 用户可见 hint 代码文案（owner=backend，与代码修改同批次收尾，不阻塞门禁）。
   9. **W-MA-F 真实链路（B-017）**：W-MA-A/B/C/D 已提交、E 前端+Vitest 完成；**SimNow 双账号 retained/切换/保护/断线待验（OPEN，触发=窗口 16:00–09:00）**；真实券商双账号段 DEFERRED（触发=接入两个真实券商账号）。
 - **DEFERRED（非当前阻塞，写触发）**：**B-005 综合 soak（2026-11-14 重定义，触发=W-MA-F SimNow+NSight 通过 + 代码冻结；范围见 `backlog.md §1.1`，只跑新范围、不跑旧 soak）**；F-17（触发=B-005）；F-38 全局 401；S-08 策略详情历史账号追溯（如需要另立需求）。
