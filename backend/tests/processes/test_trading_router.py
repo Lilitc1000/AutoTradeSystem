@@ -1053,6 +1053,169 @@ class TestTradeAccountAttribution:
         assert summary_b["position_count"] == 1
 
 
+class TestSettlementAggregateScope:
+    """R-17.3：本人 aggregate 总视图；admin 全量仍显式；不泄露他人。"""
+
+    async def _seed(self, db: Database) -> None:
+        async with db.session() as session:
+            for user_id in (9101, 9102):
+                session.add(
+                    models.WebUser(
+                        id=user_id,
+                        username=f"settle-user-{user_id}",
+                        password_hash="x",
+                        role="user",
+                    )
+                )
+            await session.flush()
+            session.add_all(
+                [
+                    models.TradeAccount(
+                        id=910,
+                        owner_id=9101,
+                        name="acct-910",
+                        broker_id="9999",
+                        user_id="u-910",
+                        encrypted_password="x",
+                        md_front="tcp://md",
+                        trade_front="tcp://td-910",
+                        is_active=True,
+                    ),
+                    # 停用/历史账号：本人总视图必须仍能列出其结算记录。
+                    models.TradeAccount(
+                        id=911,
+                        owner_id=9101,
+                        name="acct-911",
+                        broker_id="9999",
+                        user_id="u-911",
+                        encrypted_password="x",
+                        md_front="tcp://md",
+                        trade_front="tcp://td-911",
+                        is_active=False,
+                    ),
+                    models.TradeAccount(
+                        id=912,
+                        owner_id=9102,
+                        name="acct-912",
+                        broker_id="9999",
+                        user_id="u-912",
+                        encrypted_password="x",
+                        md_front="tcp://md",
+                        trade_front="tcp://td-912",
+                        is_active=True,
+                    ),
+                ]
+            )
+            await session.flush()
+            session.add_all(
+                [
+                    models.Settlement(
+                        account_id=910,
+                        date=datetime(2026, 11, 2, tzinfo=UTC),
+                        source="ctp:910",
+                        diff_summary={"ok": True},
+                    ),
+                    models.Settlement(
+                        account_id=911,
+                        date=datetime(2026, 11, 2, tzinfo=UTC),
+                        source="ctp:911",
+                        diff_summary={"ok": True},
+                    ),
+                    models.Settlement(
+                        account_id=912,
+                        date=datetime(2026, 11, 2, tzinfo=UTC),
+                        source="ctp:912",
+                        diff_summary={"ok": True},
+                    ),
+                    # 账号已删/无法归属的历史行（FK SET NULL 后的形态）。
+                    models.Settlement(
+                        account_id=None,
+                        date=datetime(2026, 11, 2, tzinfo=UTC),
+                        source="legacy",
+                        diff_summary={"legacy_all_accounts": True},
+                    ),
+                ]
+            )
+
+    async def test_normal_user_aggregate_covers_all_own_accounts(
+        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await self._seed(trading_db)
+        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(account_service_module, "database", trading_db)
+        user_a = models.WebUser(
+            id=9101, username="settle-user-9101", password_hash="x", role="user"
+        )
+
+        result = await trading_module.list_settlements(
+            user_a, aggregate=True, limit=50
+        )
+
+        assert result["aggregate"] is True
+        assert result["scope"] == "self"
+        assert result["account_id"] is None
+        assert result["owner_id"] == 9101
+        by_source = {row["source"]: row for row in result["settlements"]}
+        # 本人两个账号（含停用历史账号）；不含他人与 NULL 归属历史行。
+        assert set(by_source) == {"ctp:910", "ctp:911"}
+        assert by_source["ctp:910"]["account_id"] == 910
+        assert by_source["ctp:910"]["account_name"] == "acct-910"
+        assert by_source["ctp:911"]["account_name"] == "acct-911"
+
+    async def test_normal_user_aggregate_rejects_other_scope(
+        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from fastapi import HTTPException
+
+        await self._seed(trading_db)
+        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(account_service_module, "database", trading_db)
+        user_a = models.WebUser(
+            id=9101, username="settle-user-9101", password_hash="x", role="user"
+        )
+
+        with pytest.raises(HTTPException) as exc:
+            await trading_module.list_settlements(
+                user_a, aggregate=True, account_id=910, limit=50
+            )
+        assert exc.value.status_code == 422
+
+        with pytest.raises(HTTPException) as exc:
+            await trading_module.list_settlements(
+                user_a, aggregate=True, owner_id=9102, limit=50
+            )
+        assert exc.value.status_code == 403
+
+    async def test_admin_aggregate_includes_legacy_null_row(
+        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await self._seed(trading_db)
+        monkeypatch.setattr(trading_module, "database", trading_db)
+
+        result = await trading_module.list_settlements(
+            _admin(), aggregate=True, limit=50
+        )
+        assert result["scope"] == "aggregate"
+        by_source = {row["source"]: row for row in result["settlements"]}
+        assert set(by_source) == {"ctp:910", "ctp:911", "ctp:912", "legacy"}
+        assert by_source["ctp:912"]["account_name"] == "acct-912"
+        # 历史已删账号：account_name 为 null（前端显示“已删除”），不报错。
+        assert by_source["legacy"]["account_id"] is None
+        assert by_source["legacy"]["account_name"] is None
+
+    async def test_admin_owner_filter_unchanged(
+        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await self._seed(trading_db)
+        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(account_service_module, "database", trading_db)
+
+        result = await trading_module.list_settlements(
+            _admin(), owner_id=9102, limit=50
+        )
+        assert [row["source"] for row in result["settlements"]] == ["ctp:912"]
+
+
 class TestSettlementImportContract:
     """P1-4：新导入强制 account_id；历史 NULL 行只兼容读取。"""
 

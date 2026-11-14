@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 from futures_trading.trading.application.dtos import Bar
+from futures_trading.trading.application.roll import RollBook, RollEvent
 from futures_trading.trading.application.strategy_backtest import (
     MultiPeriodBacktestConfig,
     MultiPeriodBacktestEngine,
@@ -257,3 +258,53 @@ class TestRollStats:
             "roll_tqsdk": 0,
             "roll_mapping_exceptions": 0,
         }
+
+
+class TestRollScopedRange:
+    """B6：区间裁剪后复权只依赖区间内后续事件，无需保留区间前基准。"""
+
+    def _book(self) -> RollBook:
+        return RollBook(
+            {
+                "rb": [
+                    RollEvent(
+                        symbol="rb",
+                        ts=BASE - timedelta(days=16),
+                        old_contract="rb2510",
+                        new_contract="rb2601",
+                        old_price=Decimal("3000"),
+                        new_price=Decimal("3100"),
+                    ),
+                    RollEvent(
+                        symbol="rb",
+                        ts=BASE + timedelta(minutes=30),
+                        old_contract="rb2601",
+                        new_contract="rb2605",
+                        old_price=Decimal("3100"),
+                        new_price=Decimal("3110"),
+                    ),
+                ]
+            }
+        )
+
+    def test_within_drops_events_outside_days(self) -> None:
+        book = self._book()
+        scoped = book.within(date(2026, 1, 5), date(2026, 1, 6))
+        assert [event.ts for event in scoped.events("rb")] == [BASE + timedelta(minutes=30)]
+        assert scoped.stats(["rb"])["roll_count"] == 1
+
+    def test_without_range_keeps_full_history(self) -> None:
+        book = self._book()
+        assert book.within(None, None) is book
+        assert book.stats(["rb"])["roll_count"] == 2
+
+    def test_adjust_uses_only_later_in_range_events(self) -> None:
+        bars = [
+            _bar(15, BASE, "3000", "rb2601"),
+            _bar(15, BASE + timedelta(minutes=30), "3100", "rb2605"),
+        ]
+        scoped = self._book().within(date(2026, 1, 5), date(2026, 1, 6))
+        adjusted = scoped.adjust_bars(bars, mode="difference")
+        # 只加区间内后续换月 gap 10；区间前 gap 100 已被自然挡在 event.ts > bar.ts 之外
+        assert adjusted[0].close == Decimal("3010")
+        assert adjusted[1].close == Decimal("3100")

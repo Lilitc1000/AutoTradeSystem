@@ -14,6 +14,8 @@ export interface SettlementDiff {
 export interface SettlementRecord {
   id: number;
   account_id: number | null;
+  /** R-17.3：账号名称（本人总视图/管理员全量展示）；账号已删或历史行为 null。 */
+  account_name: string | null;
   date: string;
   source: string;
   diff_summary: SettlementDiff;
@@ -104,7 +106,7 @@ export interface SettlementListQuery {
   accountId?: number | null;
   /** owner 聚合视图（仅 admin，只读）；与 accountId 互斥。 */
   ownerId?: number | null;
-  /** admin 显式跨 owner 全量；与 accountId/ownerId 互斥。 */
+  /** 本人全部账号总视图（普通用户只覆盖本人；admin 语义为全量）。 */
   aggregate?: boolean;
   limit?: number;
 }

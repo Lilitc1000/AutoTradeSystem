@@ -60,6 +60,8 @@ const RUN: BacktestRunSummary = {
   retry_count: 0,
   error: null,
   created_at: "2026-11-13T02:00:00",
+  start_date: "2026-11-09T00:00:00",
+  end_date: "2026-11-13T00:00:00",
   started_at: "2026-11-13T02:00:00",
   finished_at: "2026-11-13T02:05:00",
 };
@@ -189,6 +191,23 @@ describe("回测列表 / 详情独立路由", () => {
     expect(head.find(".detail-actions").exists()).toBe(true);
     // 按钮不随 universe 文本伸缩（CSS flex:0 0 auto）
     expect(head.findAll(".detail-actions button").length).toBeGreaterThan(0);
+  });
+
+  it("R-11.3/11.5：列表与详情显示实际区间；摘要条 5 项主指标，原 6 指标卡保留", async () => {
+    const { wrapper } = await mountAt("/backtest");
+    expect(wrapper.get('[data-testid="backtest-run-range"]').text()).toContain(
+      "2026-11-09 ~ 2026-11-13",
+    );
+
+    const { wrapper: detail } = await mountAt("/backtest/run-1");
+    const summary = detail.get('[data-testid="backtest-summary"]');
+    expect(summary.findAll(".summary-item")).toHaveLength(5);
+    expect(summary.get('[data-testid="backtest-summary-range"]').text()).toContain(
+      "区间 2026-11-09 ~ 2026-11-13",
+    );
+    expect(summary.get('[data-testid="backtest-summary-rolls"]').text()).toContain("换月 0");
+    // 压缩摘要不替换既有指标卡（E2E 对 .metric 数量有断言）。
+    expect(detail.findAll(".metrics .metric")).toHaveLength(6);
   });
 });
 

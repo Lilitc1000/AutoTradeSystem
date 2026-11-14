@@ -18,6 +18,10 @@ export interface BacktestRunSummary {
   retry_count: number;
   error: string | null;
   created_at: string;
+  /** R-11.3：后端实际回测区间（ISO datetime）。创建时=创建时刻，完成后=权益首尾；
+   *  旧后端可能缺字段，渲染层仍需兜底 `--`。 */
+  start_date: string | null;
+  end_date: string | null;
   started_at: string | null;
   finished_at: string | null;
 }
@@ -94,6 +98,9 @@ export interface BacktestJobPayload {
   risk_per_trade_pct?: string;
   stop_multiplier?: string;
   initial_capital?: string;
+  /** R-11.3：可选自然日区间（YYYY-MM-DD，含起止）；null = 全部历史。 */
+  start_date?: string | null;
+  end_date?: string | null;
 }
 
 export interface EquityPoint {

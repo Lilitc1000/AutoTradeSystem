@@ -1,12 +1,14 @@
 # 结算（/settlements）功能基线
 
 > **需求状态以 `docs/features/requirements/current.md`（`v2 FROZEN 2026-11-14`）为准**（相关条目：R-17 等）。
-> 2026-11-15 回写：**R-17.1（总盈亏）/R-17.2（两 Tab）已 VERIFIED_DONE**；R-17.3（本人多账号总视图）仍 MISSING；
+> 2026-11-15 回写：**R-17.1（总盈亏）/R-17.2（两 Tab）已 VERIFIED_DONE**；**B6 后 R-17.3（本人多账号总视图）亦 VERIFIED_DONE**（普通用户总视图仅本人现存账号；已删除账号历史仅 admin 全量可见；真实 API 12/12 + 真实页面 + E2E）；
 > R-17.4/17.5/17.6 仍 IMPLEMENTED_UNVERIFIED（明细/权益曲线已有真实后端证据，文件导入与日期预设切换未验）。
 > 本文只描述当前行为与证据，不标需求 DONE/PARTIAL；历史验收记录见 git。
 
-> 当前代码事实（2026-11-15 更新）：页面已改为「权益 / 结算记录」两 Tab（B2 真实浏览器）；
-> 指标含 `total_pnl` 共 13 项；指标按交易日归日（B3.5，`c5d4fc5`）；文件导入仍只有 mock 证据。
+> 当前代码事实（2026-11-15 B6 后）：页面已改为「权益 / 结算记录」两 Tab（B2 真实浏览器）；
+> 指标含 `total_pnl` 共 13 项；指标按交易日归日（B3.5，`c5d4fc5`）；
+> 「结算记录」Tab 支持「当前账号 / 全部账号」切换，本人总视图 `aggregate=true`（B6，`cbe27c5`）；
+> 文件导入仍只有 mock 证据。
 
 ## 功能描述
 
@@ -14,8 +16,9 @@
 
 **数据来源**
 
-- 账号上下文：`useTradeAccountsStore` 的 `activeId` / `active`；无激活账号时整页显示空态。切换账号会触发 `trade-account-changed` 事件，页面用请求序号（`_listSeq`/`_equitySeq`）作废旧响应后重新请求。
-- 记录列表：`GET /api/trading/settlements?account_id=<activeId>&limit=50`。普通用户只能查询本人账号，指定他人账号返回 404；管理员不过滤。返回 `id`、`account_id`、`date`、`source`、`diff_summary`、`imported_at`。
+- 账号上下文：`useTradeAccountsStore` 的 `activeId` / `active`；无激活账号时单账号视图显示空态，但「全部账号」总视图仍可查询（不依赖 `activeId`）。切换账号会触发 `trade-account-changed` 事件，页面用请求序号（`_listSeq`/`_equitySeq`）作废旧响应后重新请求。
+- 记录列表：`GET /api/trading/settlements?account_id=<activeId>&limit=50`。普通用户只能查询本人账号，指定他人账号返回 404；管理员不过滤。返回 `id`、`account_id`、`account_name`、`date`、`source`、`diff_summary`、`imported_at`。
+- R-17.3 总视图：本人可在“当前账号 / 全部账号”间切换；全部账号请求 `aggregate=true` 且不带 `account_id`，无需激活账号，响应 `scope=self`、`owner_id=本人`、`account_id=null`，每条带 `account_name`。**普通用户 aggregate 只按本人账号 id 过滤，返回本人现存账号（含停用）的记录；`account_id=NULL` 的历史行不返回**（无 owner 快照，不能安全归属）。管理员 `aggregate=true` 才是全量，可能返回 `account_id`/`account_name` 均为 `null` 的历史行，前端在确有该行时显示“已删除账号”；不新增迁移，历史 NULL 行保持原样。`aggregate=true` 与 `account_id` 同传 → 422「aggregate 不能与 account_id/owner_id 同时使用」；普通用户带 `owner_id` → 403。B6/b6-retest 证据：`backend/data/acceptance/20261115/b6{,-retest}/`（真实 API 12/12、真实页面、E2E B6-3）。
 - 自动导入：`POST /api/trading/settlements/import-auto`，请求 `{text, account_id, source?, date?}`；后端识别 CTP 文本或 CSV 并统一落库。仅管理员，非管理员 403。
 - 日权益曲线：`GET /api/trading/settlements/equity-curve?account_id=&start=&end=`，返回 `points`、**13 项 `metrics`（12 指标 + `total_pnl`）**、`missing`、`metrics_source`；前端用 echarts 渲染，颜色取主题变量；`total_pnl` = 期末权益 − 期初权益，缺失为 null；指标日期按交易日归日（周五/节前夜盘归下一交易日，日历不可用时 warning 回退 21:00 口径）。
 - CSV 解析：支持中英文表头（`contract/合约`、`direction/方向`、`quantity/持仓量/手数`、`avg_price/均价`、`date/日期`、`source/来源`、`equity/权益`）；方向别名含“多/空/买/卖”；每组携带行内/表头 `equity`（缺失为 null）。
@@ -34,7 +37,7 @@
 | # | 操作 | 预期 | 现状与证据 |
 |---|---|---|---|
 | 1 | 管理员登录后从侧栏进入 `/settlements`。 | 显示“结算”标题、副标题；顶部「权益 / 结算记录」两个 Tab；「权益」Tab 有日期范围、13 项指标与权益曲线；「结算记录」Tab 左侧记录列表、右侧详情，有记录时自动选中第一条。 | 2026-11-15 B2 真实浏览器：`tabs=["权益","结算记录"]`（`04/05` 截图）。 |
-| 2 | 当前无激活交易账号时打开页面。 | 列表区显示“未激活交易账号，无法查看结算记录”和“前往交易账号页”按钮；“导入结算单”按钮禁用并提示“未激活交易账号”（`SettlementsView.vue:176-177`、`195-201`）。 | 现状如左侧所述；未激活空态未实测。 |
+| 2 | 当前无激活交易账号时打开页面。 | 「当前账号」视图显示“未激活交易账号，无法查看结算记录”和“前往交易账号页”按钮；“导入结算单”按钮禁用并提示“未激活交易账号”（`SettlementsView.vue`）；**切到「全部账号」后按 `aggregate=true` 正常返回本人全部账号记录**（不依赖 `activeId`）。 | B6：无激活账号时切「全部账号」可用（Vitest 断言）；真实页面 `ui/08-settlements-aggregate.png`、`ui/09-settlements-back-to-account.png`。 |
 | 3 | 当前账号没有任何结算记录。 | 列表区显示“当前账号还没有结算记录”；若已有激活账号，“导入结算单”按钮可点击（`SettlementsView.vue:202-204`）。 | 现状如左侧所述；无结算记录态未实测。 |
 | 4 | 模拟结算列表接口失败（断网/后端 500）。 | 列表清空、右侧详情清空，顶部出现可关闭的 error alert，文案为接口错误，旁边有“重试”按钮；点“重试”重新请求（`SettlementsView.vue:95-102`、`185-190`）。 | 现状如左侧所述；D-05 反馈待确认。 |
 | 5 | 交易账号列表加载失败。 | 顶部 error 显示“交易账号加载失败：…”，列表清空，不展示旧账号的结算记录；点“重试”重新加载账号与结算（`SettlementsView.vue:70-80`）。 | 现状如左侧所述；账号列表失败未实测。 |
@@ -64,11 +67,13 @@
 - **导入失败错误在弹窗内**：`importError` 渲染于导入弹窗内（`data-testid=settlements-import-error`），不再被遮罩挡住。
 - **差异数颜色已按业务语义**：详情“差异”在对账通过（差异 0）时为灰色 `text-flat`，存在差异时为红色 `text-up`（F-33）。
 - **成功 toast 文案**：导入成功 toast 为“已导入 N 组，识别格式：CTP 标准文本/CSV”，不再拼接 ISO 日期原文。
-- **P2-01 admin 多 owner `activeId`（2026-11-15 已收口）**：账号写接口按 owner scope fail-closed（admin 无 scope 写他人 403、`?owner_id=` 只读、`scope=global` 显式允许）；前端查看他人 owner 时隐藏写入口。结算查询/导入仍绑定 `activeId`，本人多账号汇总（R-17.3）未实现。
+- **P2-01 admin 多 owner `activeId`（2026-11-15 已收口）**：账号写接口按 owner scope fail-closed（admin 无 scope 写他人 403、`?owner_id=` 只读、`scope=global` 显式允许）；前端查看他人 owner 时隐藏写入口。结算导入仍绑定 `activeId`；本人多账号汇总（R-17.3）已提供 aggregate 总视图，口径见“数据来源”。
 - **请求超时**：导入/刷新请求统一 15s 超时/`AbortSignal`，挂起会超时并显示友好中文错误（P2-03，`cb05621`）；页面级取消按钮仍属 U-07。
-- **P2-10 结算 NULL 唯一键**：历史 `account_id=NULL` 的结算行不参与按账号查询；本页总是显式传 `account_id`，不会展示这些行；并发写 NULL 行的重复风险仅涉及历史/兼容数据。
+- **P2-10 结算 NULL 唯一键**：历史 `account_id=NULL` 的结算行不参与按账号查询；普通用户 `aggregate=true` 也只按本人账号 id 过滤，不返回这些行。只有管理员显式 `aggregate=true` 的全量视图会返回 NULL 行（`account_name=null`，前端显示“已删除账号”）；不新增迁移。并发写 NULL 行的重复风险仅涉及历史/兼容数据。
 - **列表固定 50 条**：`limit=50`，无分页、搜索、排序；“刷新”按钮重新请求当前激活账号（`settlements.ts:55-61`）。
 - **对账是导入时快照**：`diff_summary` 在导入瞬间计算，之后本地成交变化不会自动重算历史记录，列表标签可能滞后。
 - **覆盖无提示**：同 `(account_id,date,source)` 重复导入覆盖旧记录且 toast 不说明；手工来源（如 `simnow`）与自动快照来源（`ctp:<id>`）不同，同日可能并存两条。
-- **无激活账号不聚合查询**：页面不会回退到“本人全部账号/全部结算”，只显示空态；这是 `W3-07` 的现状行为（`SettlementsView.vue:81-88`）。
+- **无激活账号不聚合查询（单账号视图）**：单账号视图不会回退到聚合查询，只显示空态（`W3-07`）；切到“全部账号”总视图后可正常查询，不依赖 `activeId`（`SettlementsView.vue`）。
+- **总视图同样固定 50 条**：`aggregate=true` 仍受 `limit=50` 限制，跨账号合并后无分页/排序，账号多时可能看不到更早记录。
+- **总视图口径易被误解为“应含已删账号历史”**：2026-11-15 早间 B6 首轮曾按“普通用户也应看到 `account_id=NULL` 行”判 FAIL，随后按 `current.md` R-17.3 现行契约（NULL 行不返回、仅 admin 全量可见）复验 PASS。产品口径若变更，必须先在 `current.md` 改需求，再改代码与验收标准，不得让验收脚本自行解释。
 - **权限入口不一致**：侧栏对普通用户隐藏“结算”，但路由可达且页面展示导入按钮；最终由后端 403 拦截（`App.vue:24-37`、`trading.py:693-696`）。

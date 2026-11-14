@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from fastapi import HTTPException
+from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy import select
 
 from futures_trading.trading.application import backtest_service, strategy_service
@@ -159,6 +160,9 @@ class TestListRuns:
         result = await _list(_user(8101))
         assert [run["run_id"] for run in result["runs"]] == ["bt-user-a"]
         assert result["runs"][0]["strategy_name"] == "Alpha"
+        # R-11.3：列表摘要暴露实际区间（此处创建时落 now）。
+        assert result["runs"][0]["start_date"] == datetime(2026, 11, 10, tzinfo=UTC).isoformat()
+        assert result["runs"][0]["end_date"] == datetime(2026, 11, 10, tzinfo=UTC).isoformat()
 
     async def test_normal_user_scope_all_is_403(
         self, db: Database, monkeypatch: pytest.MonkeyPatch
@@ -302,6 +306,38 @@ class TestCreateJobDefaultVersion:
         assert exc.value.status_code == 422
 
 
+class TestRunDetailSummary:
+    async def test_detail_exposes_actual_range(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await _seed_runs(db)
+        _wire(monkeypatch, db)
+        detail = await backtest.get_run("bt-user-a", _user(8101))
+        assert detail["start_date"] == datetime(2026, 11, 10, tzinfo=UTC).isoformat()
+        assert detail["end_date"] == datetime(2026, 11, 10, tzinfo=UTC).isoformat()
+
+
+class TestCreateJobDateRange:
+    """R-11.3：日期格式非法/顺序颠倒必须在创建前拒绝。"""
+
+    async def test_invalid_iso_date_is_pydantic_422(self) -> None:
+        with pytest.raises(PydanticValidationError):
+            backtest.JobRequest(symbols=["rb"], start_date="2026-13-01")
+
+    async def test_start_after_end_is_422(self) -> None:
+        with pytest.raises(HTTPException) as exc:
+            await backtest.create_job(
+                backtest.JobRequest(
+                    symbols=["rb"],
+                    start_date=date(2026, 1, 10),
+                    end_date=date(2026, 1, 5),
+                ),
+                _user(8101),
+            )
+        assert exc.value.status_code == 422
+        assert "起始日期不能晚于结束日期" in str(exc.value.detail)
+
+
 class TestScanPermissions:
     async def test_normal_user_scan_is_403(self) -> None:
         """F-60：权限拒绝必须是 403，不能把权限错误伪装成 422 参数错误。"""
@@ -312,3 +348,18 @@ class TestScanPermissions:
             )
         assert exc.value.status_code == 403
         assert "仅管理员" in str(exc.value.detail)
+
+    async def test_scan_date_range_is_422(self) -> None:
+        """R-11.3：本轮只扩回测任务；扫描日期范围留待 B6.5。"""
+        with pytest.raises(HTTPException) as exc:
+            await backtest.create_scan(
+                backtest.ScanRequest(
+                    symbols=["rb"],
+                    grid={"fast_window": [5, 10]},
+                    start_date=date(2026, 1, 1),
+                    end_date=date(2026, 1, 31),
+                ),
+                _user(8301, "admin"),
+            )
+        assert exc.value.status_code == 422
+        assert "扫描暂不支持日期范围" in str(exc.value.detail)

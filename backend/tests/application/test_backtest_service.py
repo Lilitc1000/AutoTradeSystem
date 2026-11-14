@@ -2,18 +2,40 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+import json
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 
 import pandas as pd
 import pytest
 
 from futures_trading.common.errors import ValidationError
+from futures_trading.common.types import ZERO, Price, Quantity
+from futures_trading.trading.application import backtest_service
 from futures_trading.trading.application.backtest_service import BacktestJobSpec
+from futures_trading.trading.application.dtos import Bar
+from futures_trading.trading.application.roll import RollEvent
+from futures_trading.trading.application.runner import BacktestReport
+from futures_trading.trading.application.strategy_runtime import StrategyRuntime
 from futures_trading.trading.infrastructure.backtest import backtest_store
 from futures_trading.trading.infrastructure.parquet_store import df_to_bars
 
 START = datetime(2026, 1, 5, tzinfo=UTC)
+
+
+def _bar(ts: datetime) -> Bar:
+    return Bar(
+        symbol="rb",
+        interval_minutes=1440,
+        ts=ts,
+        open=Price(Decimal("100")),
+        high=Price(Decimal("101")),
+        low=Price(Decimal("99")),
+        close=Price(Decimal("100")),
+        volume=Quantity(Decimal("10")),
+        open_interest=Quantity(ZERO),
+    )
 
 
 class TestJobSpec:
@@ -63,6 +85,223 @@ class TestJobSpec:
         spec = BacktestJobSpec.from_dict({"symbols": ["NOT_A_SYMBOL"], "interval": "day"})
         with pytest.raises(ValidationError, match="无 day 历史数据"):
             spec.validate()
+
+
+class TestDateRange:
+    """R-11.3：可选起止日期（ISO date，自然日含边界）。"""
+
+    def test_from_dict_parses_and_serializes_dates(self) -> None:
+        spec = BacktestJobSpec.from_dict(
+            {
+                "symbols": ["rb"],
+                "start_date": "2026-01-05",
+                "end_date": "2026-01-10",
+            }
+        )
+        assert spec.start_date == date(2026, 1, 5)
+        assert spec.end_date == date(2026, 1, 10)
+        payload = spec.to_dict()
+        assert payload["start_date"] == "2026-01-05"
+        assert payload["end_date"] == "2026-01-10"
+
+    def test_invalid_date_format_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="start_date 日期格式非法"):
+            BacktestJobSpec.from_dict({"symbols": ["rb"], "start_date": "2026-13-01"})
+
+    def test_start_after_end_rejected(self) -> None:
+        spec = BacktestJobSpec.from_dict(
+            {
+                "symbols": ["rb"],
+                "start_date": "2026-01-10",
+                "end_date": "2026-01-05",
+            }
+        )
+        with pytest.raises(ValidationError, match="起始日期不能晚于结束日期"):
+            spec.validate()
+
+    def test_no_dates_keeps_all_bars(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        bars = [_bar(START + timedelta(days=offset)) for offset in range(5)]
+        monkeypatch.setattr(backtest_service, "load_bars", lambda *_: bars)
+        spec = BacktestJobSpec.from_dict({"symbols": ["rb"]})
+        _config, loaded, _instruments = backtest_service.load_inputs(spec)
+        assert loaded["rb"] == bars
+
+    def test_filter_includes_start_and_end_days(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        bars = [_bar(START + timedelta(days=offset)) for offset in range(5)]
+        monkeypatch.setattr(backtest_service, "load_bars", lambda *_: bars)
+        spec = BacktestJobSpec.from_dict(
+            {
+                "symbols": ["rb"],
+                "start_date": "2026-01-06",
+                "end_date": "2026-01-08",
+            }
+        )
+        _config, loaded, _instruments = backtest_service.load_inputs(spec)
+        assert [bar.ts.date() for bar in loaded["rb"]] == [
+            date(2026, 1, 6),
+            date(2026, 1, 7),
+            date(2026, 1, 8),
+        ]
+
+    def test_open_ended_start_filters_tail(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        bars = [_bar(START + timedelta(days=offset)) for offset in range(5)]
+        monkeypatch.setattr(backtest_service, "load_bars", lambda *_: bars)
+        spec = BacktestJobSpec.from_dict(
+            {"symbols": ["rb"], "start_date": "2026-01-08"}
+        )
+        _config, loaded, _instruments = backtest_service.load_inputs(spec)
+        assert [bar.ts.date() for bar in loaded["rb"]] == [
+            date(2026, 1, 8),
+            date(2026, 1, 9),
+        ]
+
+    def test_empty_range_rejected(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        bars = [_bar(START)]
+        monkeypatch.setattr(backtest_service, "load_bars", lambda *_: bars)
+        spec = BacktestJobSpec.from_dict(
+            {
+                "symbols": ["rb"],
+                "start_date": "2026-02-01",
+                "end_date": "2026-02-10",
+            }
+        )
+        with pytest.raises(ValidationError, match="内无 day 历史数据"):
+            backtest_service.load_inputs(spec)
+
+    def test_single_bar_range_rejected(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        bars = [_bar(START)]
+        monkeypatch.setattr(backtest_service, "load_bars", lambda *_: bars)
+        spec = BacktestJobSpec.from_dict(
+            {
+                "symbols": ["rb"],
+                "start_date": "2026-01-05",
+                "end_date": "2026-01-05",
+            }
+        )
+        with pytest.raises(ValidationError, match="不足"):
+            backtest_service.load_inputs(spec)
+
+
+class TestStrategyJobRollRange:
+    """B6：区间回测只执行/统计区间内换月，无区间保持全历史。"""
+
+    CODE = '''
+from futures_trading.strategy_sdk import Strategy, Context, Bar
+
+class Demo(Strategy):
+    def on_bar(self, ctx: Context, bar: Bar) -> None:
+        if ctx.position("rb") is None:
+            ctx.buy("rb", reason="entry")
+'''
+    BASE = datetime(2026, 1, 5, 9, tzinfo=UTC)
+
+    def _bars(self, interval_minutes: int, count: int) -> list[Bar]:
+        return [
+            Bar(
+                symbol="rb",
+                interval_minutes=interval_minutes,
+                ts=self.BASE + timedelta(minutes=interval_minutes * index),
+                open=Price(Decimal("3500")),
+                high=Price(Decimal("3505")),
+                low=Price(Decimal("3495")),
+                close=Price(Decimal("3500")),
+                volume=Quantity(Decimal("10")),
+                open_interest=Quantity(ZERO),
+            )
+            for index in range(count)
+        ]
+
+    def _roll_payload(self) -> dict[str, list[dict[str, str]]]:
+        def event(ts: str, old_price: str, new_price: str) -> dict[str, str]:
+            return {
+                "ts": ts,
+                "old_contract": "rb2510",
+                "new_contract": "rb2605",
+                "old_price": old_price,
+                "new_price": new_price,
+            }
+
+        return {
+            "rb": [
+                event("2025-12-20T09:30:00+00:00", "3400", "3500"),
+                event("2026-01-05T09:30:00+00:00", "3500", "3510"),
+                event("2026-01-10T09:30:00+00:00", "3510", "3520"),
+            ]
+        }
+
+    def _run(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        start: str | None = None,
+        end: str | None = None,
+    ) -> tuple[BacktestReport, list[datetime]]:
+        (tmp_path / "roll_events.json").write_text(
+            json.dumps(self._roll_payload()), encoding="utf-8"
+        )
+        bars_by_interval = {"15m": self._bars(15, 4), "1m": self._bars(1, 60)}
+        monkeypatch.setattr(backtest_service, "DATA_ROOT", tmp_path)
+        monkeypatch.setattr(
+            backtest_service, "load_bars", lambda _symbol, interval: bars_by_interval[interval]
+        )
+        monkeypatch.setattr(backtest_service, "load_contract_map", lambda: None)
+        seen: list[datetime] = []
+
+        def spy_roll_position(_self: StrategyRuntime, event: RollEvent) -> int:
+            seen.append(event.ts)
+            return 0
+
+        monkeypatch.setattr(StrategyRuntime, "roll_position", spy_roll_position)
+        raw: dict[str, object] = {
+            "symbols": ["rb"],
+            "strategy_code": self.CODE,
+            "signal_intervals": ["15m"],
+            "execution_interval": "1m",
+        }
+        if start is not None:
+            raw["start_date"] = start
+        if end is not None:
+            raw["end_date"] = end
+        spec = BacktestJobSpec.from_dict(raw)
+        report = backtest_service._run_strategy_job(  # noqa: SLF001 - 定向验证区间裁剪
+            "run-roll-range",
+            spec,
+            progress_callback=lambda _pct: None,
+            cancel_check=lambda: False,
+        )
+        return report, seen
+
+    def test_short_range_skips_rolls_outside_range(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        report, seen = self._run(
+            tmp_path, monkeypatch, start="2026-01-05", end="2026-01-06"
+        )
+        in_range = datetime(2026, 1, 5, 9, 30, tzinfo=UTC)
+        # 区间前换月不得在首根 bar 被批量执行
+        assert seen == [in_range]
+        # 统计也只含区间内事件
+        assert report.config["roll_count"] == 1
+        assert [row["ts"] for row in report.config["roll_events"]] == [in_range.isoformat()]
+
+    def test_no_range_keeps_full_roll_history(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        report, seen = self._run(tmp_path, monkeypatch)
+        assert report.config["roll_count"] == 3
+        assert len(report.config["roll_events"]) == 3
+        # 无区间时仍按原逻辑执行首根 bar 前的换月；区间后事件不在时间轴内
+        assert seen == [
+            datetime(2025, 12, 20, 9, 30, tzinfo=UTC),
+            datetime(2026, 1, 5, 9, 30, tzinfo=UTC),
+        ]
 
 
 class TestEquityStore:

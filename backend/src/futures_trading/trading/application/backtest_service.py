@@ -12,7 +12,7 @@ import subprocess
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -33,6 +33,7 @@ from ..infrastructure.contract_chain import load_contract_map
 from ..infrastructure.parquet_store import DATA_ROOT, list_symbols, load_bars
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import BacktestRun, BacktestTrade
+from .dtos import Bar
 from .quota_service import ensure_backtest_create
 from .roll import RollBook
 from .runner import BacktestReport, run_backtest
@@ -72,6 +73,18 @@ def _interval_minutes(interval: str) -> int:
     return int(interval.removesuffix("m"))
 
 
+def _parse_optional_date(value: object, field: str) -> date | None:
+    """请求中的可选 ISO 日期（YYYY-MM-DD）；空值 → None，非法 → ValidationError。"""
+    if value in (None, ""):
+        return None
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return value
+    try:
+        return date.fromisoformat(str(value))
+    except ValueError as exc:
+        raise ValidationError(f"{field} 日期格式非法，应为 YYYY-MM-DD") from exc
+
+
 @dataclass(frozen=True)
 class BacktestJobSpec:
     """一次回测请求的不可变快照。"""
@@ -88,6 +101,9 @@ class BacktestJobSpec:
     strategy_code: str | None = None
     signal_intervals: tuple[str, ...] = ()
     execution_interval: str = "1m"
+    # R-11.3：可选回测日期范围（自然日、含起止）；None 表示沿用全部历史。
+    start_date: date | None = None
+    end_date: date | None = None
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> BacktestJobSpec:
@@ -108,6 +124,8 @@ class BacktestJobSpec:
                 strategy_code=raw.get("strategy_code"),
                 signal_intervals=tuple(str(x) for x in (raw.get("signal_intervals") or [])),
                 execution_interval=str(raw.get("execution_interval") or "1m"),
+                start_date=_parse_optional_date(raw.get("start_date"), "start_date"),
+                end_date=_parse_optional_date(raw.get("end_date"), "end_date"),
             )
         except (ArithmeticError, TypeError, ValueError) as exc:
             raise ValidationError(f"回测参数格式错误：{exc}") from exc
@@ -126,6 +144,8 @@ class BacktestJobSpec:
             "strategy_code": self.strategy_code,
             "signal_intervals": list(self.signal_intervals),
             "execution_interval": self.execution_interval,
+            "start_date": self.start_date.isoformat() if self.start_date else None,
+            "end_date": self.end_date.isoformat() if self.end_date else None,
         }
 
     def interval_minutes(self) -> int:
@@ -136,6 +156,8 @@ class BacktestJobSpec:
 
     def validate(self) -> None:
         """创建任务时做轻量校验：参数有效、品种有数据、注册表存在。"""
+        if self.start_date and self.end_date and self.start_date > self.end_date:
+            raise ValidationError("起始日期不能晚于结束日期")
         if self.initial_capital <= 0:
             raise ValidationError("初始资金必须为正")
         if not (Decimal("0") < self.risk_per_trade_pct <= Decimal("1")):
@@ -168,15 +190,63 @@ class BacktestJobSpec:
                 raise ValidationError(f"未注册品种：{symbol}") from exc
 
 
+def _date_range_label(spec: BacktestJobSpec) -> str:
+    if spec.start_date and spec.end_date:
+        return f"{spec.start_date.isoformat()} 至 {spec.end_date.isoformat()}"
+    if spec.start_date:
+        return f"{spec.start_date.isoformat()} 起"
+    return f"{spec.end_date.isoformat()} 前" if spec.end_date else "全部历史"
+
+
+def _filter_bars_by_day(
+    bars: list[Bar], start: date | None, end: date | None
+) -> list[Bar]:
+    """按 ``bar.ts`` 的自然日过滤（含起止日，R-11.3）；无日期不过滤。"""
+    if start is None and end is None:
+        return bars
+    return [
+        bar
+        for bar in bars
+        if (start is None or bar.ts.date() >= start)
+        and (end is None or bar.ts.date() <= end)
+    ]
+
+
+# R-11.3：过滤后至少 2 根才能形成“本根出信号 → 下一根 open 成交”的可运行区间。
+MIN_BARS_IN_RANGE = 2
+
+
+def _load_range_bars(
+    symbol: str,
+    interval: str,
+    spec: BacktestJobSpec,
+    *,
+    data_label: str = "历史数据",
+) -> list[Bar]:
+    """读取并按 spec 日期范围过滤；无数据/不足给明确 ValidationError。"""
+    loaded = load_bars(symbol, interval)
+    if not loaded:
+        raise ValidationError(f"品种 {symbol} 无 {interval} {data_label}")
+    if spec.start_date is None and spec.end_date is None:
+        return loaded
+    span = _date_range_label(spec)
+    filtered = _filter_bars_by_day(loaded, spec.start_date, spec.end_date)
+    if not filtered:
+        raise ValidationError(f"品种 {symbol} 在 {span} 内无 {interval} {data_label}")
+    if len(filtered) < MIN_BARS_IN_RANGE:
+        raise ValidationError(
+            f"品种 {symbol} 在 {span} 内 {interval} {data_label}不足"
+            f"（{len(filtered)} 根，至少需要 {MIN_BARS_IN_RANGE} 根）"
+        )
+    return filtered
+
+
 def load_inputs(spec: BacktestJobSpec) -> tuple[BacktestConfig, dict[str, list], dict[str, Any]]:
     """加载行情/合约元数据并构建回测配置（worker 线程内执行）。"""
     bars: dict[str, list] = {}
     instruments: dict[str, Any] = {}
     for symbol in spec.symbols:
-        loaded = load_bars(symbol, spec.interval)
-        if not loaded:
-            raise ValidationError(f"品种 {symbol} 无 {spec.interval} 历史数据")
-        bars[symbol] = loaded
+        bars[symbol] = _load_range_bars(symbol, spec.interval, spec)
         instruments[symbol] = get_instrument(symbol)
     config = BacktestConfig(
         strategy_type=StrategyType.TREND_ATR,
@@ -495,16 +565,13 @@ def _run_strategy_job(
     )
     signal_bars: dict[tuple[str, int], list] = {}
     for symbol, interval in subscriptions:
-        bars = load_bars(symbol, interval)
-        if not bars:
-            raise ValidationError(f"品种 {symbol} 无 {interval} 历史数据")
+        bars = _load_range_bars(symbol, interval, spec)
         signal_bars[(symbol, _interval_minutes(interval))] = bars
     execution_bars: dict[str, list] = {}
     for symbol in spec.symbols:
-        bars = load_bars(symbol, spec.execution_interval)
-        if not bars:
-            raise ValidationError(f"品种 {symbol} 无 {spec.execution_interval} 执行数据")
-        execution_bars[symbol] = bars
+        execution_bars[symbol] = _load_range_bars(
+            symbol, spec.execution_interval, spec, data_label="执行数据"
+        )
 
     validated_path = DATA_ROOT / "roll_events_validated.json"
     events_path = validated_path if validated_path.exists() else DATA_ROOT / "roll_events.json"
@@ -512,6 +579,10 @@ def _run_strategy_job(
         roll_book = RollBook.load(events_path)
     except ValidationError:
         roll_book = RollBook({})
+    # R-11.3：限定日期区间时只保留区间内换月，避免历史换月在首根 bar 被批量
+    # 执行并 pause，同时让 roll_count/roll_events 统计与回测区间一致；
+    # adjust_bars 只用区间内后续事件（区间前事件不会 > 区间内 bar.ts），无需保留基准。
+    roll_book = roll_book.within(spec.start_date, spec.end_date)
     try:
         contract_map = load_contract_map()
     except ValidationError:

@@ -10,6 +10,10 @@
  *    首根并提示（locateTradeBar），标记仍只画在真实 bar 上；
  *  - 新建弹窗 620 单列，品种用分组树（HIGH/MEDIUM 默认选），参数按版本 schema
  *    渲染表单（禁止手写 JSON）；错误显示在弹窗内（V20）。
+ *  - R-11.3：新建可选起止日期（YYYY-MM-DD，含起止），逆序阻止提交并中文提示；
+ *    列表/详情只展示后端实际 `start_date/end_date` 的完整日期，缺失 `--`；
+ *  - R-11.5（Q12=A）：详情顶部摘要条只保留总收益/回撤/夏普/胜率/交易数一行主指标，
+ *    换月等次要信息收进 tooltip；原 6 张指标卡保留（`.metric` 结构与数量不变）。
  */
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
@@ -22,6 +26,7 @@ import {
   NCheckbox,
   NCollapse,
   NCollapseItem,
+  NDatePicker,
   NEmpty,
   NForm,
   NFormItem,
@@ -36,6 +41,7 @@ import {
   NTabPane,
   NTabs,
   NTag,
+  NTooltip,
   NTreeSelect,
   useMessage,
 } from "naive-ui";
@@ -69,6 +75,7 @@ import {
 } from "../lib/paramsSchema";
 import { alignTradeTsToBar, locateTradeBar, tradeMarkerLabel } from "../lib/trade_markers";
 import { localReceiveTime } from "../lib/time_display";
+import { formatRunRange, validateDateRange } from "../lib/backtest_display";
 import KLineChart from "../components/KLineChart.vue";
 import { useAuthStore } from "../stores/auth";
 import { useThemeStore } from "../stores/theme";
@@ -908,7 +915,23 @@ const createForm = reactive({
   riskPct: "0.01",
   stopMultiplier: "2",
   paramValues: {} as Record<string, unknown>,
+  /** R-11.3：YYYY-MM-DD（NDatePicker formatted-value），null = 全部历史。 */
+  startDate: null as string | null,
+  endDate: null as string | null,
 });
+
+/** 逆序时即时提示；提交时 validateCreate 也会再拦一次（按钮 disabled 不阻止回显）。 */
+const createDateError = computed(() =>
+  validateDateRange(createForm.startDate, createForm.endDate),
+);
+
+function onStartDateChange(value: string | [string, string] | null) {
+  createForm.startDate = Array.isArray(value) ? (value[0] ?? null) : value;
+}
+
+function onEndDateChange(value: string | [string, string] | null) {
+  createForm.endDate = Array.isArray(value) ? (value[0] ?? null) : value;
+}
 
 const strategyOptions = computed(() => [
   { label: "内置趋势策略（TREND_ATR）", value: "" },
@@ -995,6 +1018,8 @@ function openCreate() {
   createForm.riskPct = "0.01";
   createForm.stopMultiplier = "2";
   createForm.paramValues = {};
+  createForm.startDate = null;
+  createForm.endDate = null;
   strategyDetail.value = null;
   createError.value = null;
   createOpen.value = true;
@@ -1064,6 +1089,8 @@ function validateCreate(): string | null {
   if (!Number.isFinite(risk) || risk <= 0 || risk > 1) return "单笔风险比例需在 0~1 之间";
   const stop = Number(createForm.stopMultiplier);
   if (!Number.isFinite(stop) || stop <= 0) return "止损倍数必须大于 0";
+  const dateError = validateDateRange(createForm.startDate, createForm.endDate);
+  if (dateError) return dateError;
   if (createForm.strategyId) {
     if (createForm.version === null) return "请选择策略版本";
     if (createForm.signalIntervals.length === 0) return "用户策略回测必须选择至少一个信号周期";
@@ -1093,6 +1120,9 @@ async function submitCreate() {
       params,
       risk_per_trade_pct: createForm.riskPct,
       stop_multiplier: createForm.stopMultiplier,
+      // R-11.3：始终显式发送；null 表示沿用全部历史（后端按可选日期解析）。
+      start_date: createForm.startDate || null,
+      end_date: createForm.endDate || null,
     };
     if (createForm.strategyId) {
       payload.strategy_id = createForm.strategyId;
@@ -1249,6 +1279,9 @@ onBeforeUnmount(() => {
             <div class="run-meta num">
               {{ (item.universe || []).join(", ") || "-" }} · {{ item.progress }}%
             </div>
+            <div class="run-meta num" data-testid="backtest-run-range">
+              区间 {{ formatRunRange(item.start_date, item.end_date) }}
+            </div>
             <div class="run-foot">
               <span class="run-meta num run-id-line" :title="item.run_id">
                 {{ fmtTime(item.created_at) }} · {{ item.run_id }}
@@ -1313,6 +1346,47 @@ onBeforeUnmount(() => {
           <n-alert v-if="selectedMeta.rollMappingExceptions > 0" type="warning" :bordered="false" class="page-alert">
             其中 {{ selectedMeta.rollMappingExceptions }} 个是显式接受的 vendor mapping 例外，换月日期/合约口径需留意。
           </n-alert>
+
+          <!-- R-11.5（Q12=A）：一行主指标 + 次要信息 tooltip；原 6 指标卡保留。 -->
+          <div class="summary-strip" data-testid="backtest-summary">
+            <div class="summary-main">
+              <span class="summary-item">
+                <span class="summary-label">总收益</span>
+                <span class="summary-value num" :class="metricClass(reportMetric('total_return_pct'))">{{ fmtNum(reportMetric('total_return_pct')) }}%</span>
+              </span>
+              <span class="summary-item">
+                <span class="summary-label">最大回撤</span>
+                <span class="summary-value num text-down">{{ fmtNum(reportMetric('max_drawdown_pct')) }}%</span>
+              </span>
+              <span class="summary-item">
+                <span class="summary-label">夏普</span>
+                <span class="summary-value num">{{ fmtNum(reportMetric('sharpe'), 3) }}</span>
+              </span>
+              <span class="summary-item">
+                <span class="summary-label">胜率</span>
+                <span class="summary-value num">{{ fmtNum(reportMetric('win_rate_pct')) }}%</span>
+              </span>
+              <span class="summary-item">
+                <span class="summary-label">交易数</span>
+                <span class="summary-value num">{{ fmtNum(reportMetric('trade_count'), 0) }}</span>
+              </span>
+            </div>
+            <div class="summary-extra">
+              <span class="summary-range num" data-testid="backtest-summary-range">
+                区间 {{ formatRunRange(run.start_date, run.end_date) }}
+              </span>
+              <n-tooltip trigger="hover" placement="top">
+                <template #trigger>
+                  <span class="summary-secondary num" data-testid="backtest-summary-rolls">换月 {{ selectedMeta.rollCount }}</span>
+                </template>
+                <div class="summary-tooltip">
+                  <div>已验证 {{ selectedMeta.rollVerified }} · 未验证 {{ selectedMeta.rollUnverified }}</div>
+                  <div>tqsdk 边界价 {{ selectedMeta.rollTqsdk }} · mapping 例外 {{ selectedMeta.rollMappingExceptions }}</div>
+                  <div>复权方式 {{ selectedMeta.rollAdjust }}</div>
+                </div>
+              </n-tooltip>
+            </div>
+          </div>
 
           <div class="metrics">
             <div class="metric"><div class="metric-label">总收益</div><div class="metric-value num" :class="metricClass(reportMetric('total_return_pct'))">{{ fmtNum(reportMetric('total_return_pct')) }}%</div></div>
@@ -1532,6 +1606,36 @@ onBeforeUnmount(() => {
           </n-form-item>
         </template>
 
+        <n-form-item label="回测区间（可选）">
+          <div class="field-block">
+            <div class="date-range">
+              <n-date-picker
+                :formatted-value="createForm.startDate"
+                type="date"
+                value-format="yyyy-MM-dd"
+                placeholder="开始日期"
+                clearable
+                style="width: 100%"
+                data-testid="backtest-start-date"
+                @update:formatted-value="onStartDateChange"
+              />
+              <span class="date-sep">至</span>
+              <n-date-picker
+                :formatted-value="createForm.endDate"
+                type="date"
+                value-format="yyyy-MM-dd"
+                placeholder="结束日期"
+                clearable
+                style="width: 100%"
+                data-testid="backtest-end-date"
+                @update:formatted-value="onEndDateChange"
+              />
+            </div>
+            <div v-if="createDateError" class="field-error" data-testid="backtest-date-error">{{ createDateError }}</div>
+            <div v-else class="field-hint">不填则回测全部历史；按自然日含起止，格式 YYYY-MM-DD。</div>
+          </div>
+        </n-form-item>
+
         <n-form-item label="初始资金" required>
           <n-input v-model:value="createForm.capital" placeholder="1000000" />
         </n-form-item>
@@ -1750,6 +1854,15 @@ onBeforeUnmount(() => {
 .meta-dot { flex: 0 0 auto; }
 .detail-actions { display: flex; align-items: center; flex: 0 0 auto; gap: 8px; }
 .metrics { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin: 12px 0; }
+.summary-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: 12px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; }
+.summary-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 16px; min-width: 0; }
+.summary-item { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; white-space: nowrap; }
+.summary-label { font-size: 11px; color: var(--text-tertiary); }
+.summary-value { font-size: 14px; font-weight: 600; }
+.summary-extra { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-left: auto; min-width: 0; }
+.summary-range { font-size: 11px; color: var(--text-tertiary); white-space: nowrap; }
+.summary-secondary { font-size: 11px; color: var(--text-secondary); white-space: nowrap; cursor: default; }
+.summary-tooltip { font-size: 12px; line-height: 1.6; }
 .metric { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; min-width: 0; }
 .metric-label { font-size: 11px; color: var(--text-tertiary); }
 .metric-value { margin-top: 4px; font-size: 24px; font-weight: 600; white-space: nowrap; }
@@ -1789,6 +1902,8 @@ onBeforeUnmount(() => {
 .legend-flat { background: var(--flat); }
 .legend-roll { background: var(--warn); }
 .create-form .param-title { margin: 6px 0 4px; }
+.date-range { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 8px; }
+.date-sep { font-size: 12px; color: var(--text-tertiary); }
 .param-empty { padding: 10px 12px; border: 1px dashed var(--border); border-radius: 8px; color: var(--text-tertiary); font-size: 12px; }
 .field-hint { margin-top: 4px; font-size: 11px; color: var(--text-tertiary); }
 .field-block { width: 100%; }
@@ -1804,6 +1919,8 @@ onBeforeUnmount(() => {
 @media (max-width: 900px) { .layout { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 760px) {
   .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .summary-extra { margin-left: 0; }
+  .summary-value { font-size: 13px; }
   .page-head { align-items: flex-start; flex-direction: column; gap: 8px; }
 }
 </style>

@@ -50,6 +50,8 @@ const RUN: BacktestRunSummary = {
   retry_count: 0,
   error: null,
   created_at: "2026-11-10T02:00:00",
+  start_date: null,
+  end_date: null,
   started_at: "2026-11-10T02:00:00",
   finished_at: "2026-11-10T02:05:00",
 };

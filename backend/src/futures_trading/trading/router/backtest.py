@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
@@ -46,6 +47,9 @@ class JobRequest(BaseModel):
     strategy_version: int | None = None
     signal_intervals: list[str] = Field(default_factory=list)
     execution_interval: str = "1m"
+    # R-11.3：可选自然日区间（ISO date）；空 = 全部历史，与旧行为一致。
+    start_date: date | None = None
+    end_date: date | None = None
 
 
 class ScanRequest(JobRequest):
@@ -125,6 +129,9 @@ async def create_scan(req: ScanRequest, user: CurrentUser) -> dict[str, Any]:
     """参数扫描（同步）；后续可复用任务队列拆成多个子任务。"""
     if not _is_admin(user):
         raise HTTPException(status_code=403, detail="当前版本仅管理员可使用参数扫描")
+    if req.start_date is not None or req.end_date is not None:
+        # R-11.3 本批只扩展回测任务；扫描的日期范围留给 B6.5，显式拒绝而非静默忽略。
+        raise HTTPException(status_code=422, detail="参数扫描暂不支持日期范围")
     if req.strategy_id:
         raise HTTPException(status_code=422, detail="参数扫描暂只支持内置趋势策略")
     try:
@@ -349,6 +356,8 @@ def _run_summary(run: BacktestRun, progress: int) -> dict[str, Any]:
         "retry_count": run.retry_count,
         "error": run.error,
         "created_at": run.created_at.isoformat(),
+        "start_date": run.start_date.isoformat() if run.start_date else None,
+        "end_date": run.end_date.isoformat() if run.end_date else None,
         "started_at": run.started_at.isoformat() if run.started_at else None,
         "finished_at": run.finished_at.isoformat() if run.finished_at else None,
     }

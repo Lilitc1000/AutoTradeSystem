@@ -1881,6 +1881,22 @@ async def import_settlement_csv(payload: SettlementCsvIn, user: CurrentUser) -> 
     return {"imported": len(results), "results": results}
 
 
+async def _account_name_map(session: Any, account_ids: set[int]) -> dict[int, str]:
+    """账号 id → 名称（结算记录展示用）。
+
+    R-17.3：历史已删账号可能没有对应行（或 ``account_id`` 已被 FK 置空），
+    调用方按缺失落 ``None``，由前端显示“已删除”；查询本身不因历史账号报错。
+    """
+    if not account_ids:
+        return {}
+    rows = await session.execute(
+        select(TradeAccount.id, TradeAccount.name).where(
+            TradeAccount.id.in_(account_ids)
+        )
+    )
+    return {int(account_id): str(name) for account_id, name in rows.all()}
+
+
 @router.get("/settlements")
 async def list_settlements(
     user: CurrentUser,
@@ -1889,14 +1905,38 @@ async def list_settlements(
     aggregate: bool = False,
     limit: int = Query(default=50, ge=1, le=200),
 ) -> dict[str, object]:
-    """结算单列表；P2-01 默认只查当前用户自有账号（显式全量才含 NULL 归属行）。"""
-    scope = await resolve_account_scope(
-        user,
-        account_id=account_id,
-        owner_id=owner_id,
-        aggregate=aggregate,
-        db=database,
-    )
+    """结算单列表；P2-01 默认只查当前用户自有账号（显式全量才含 NULL 归属行）。
+
+    R-17.3：普通用户 ``aggregate=true``（不传 ``account_id``）是**本人全部账号**
+    总视图——含已停用/历史账号，但绝不扩到他人；管理员 ``aggregate=true`` 仍是
+    全量，``owner_id`` 仍按 owner 聚合。
+    """
+    is_admin = _is_admin(user)
+    if not is_admin and (owner_id is not None or aggregate):
+        # 普通用户不能跨 owner 查询；aggregate 只允许“本人总视图”。
+        if owner_id is not None:
+            raise HTTPException(
+                status_code=403, detail="普通用户不能跨交易账号或全量查看交易数据"
+            )
+        if account_id is not None:
+            raise HTTPException(
+                status_code=422, detail="aggregate 不能与 account_id/owner_id 同时使用"
+            )
+        scope: dict[str, Any] = {
+            "account_ids": await _owned_account_ids(user),
+            "account_id": None,
+            "owner_id": int(user.id),
+            "scope": "self",
+            "aggregate": True,
+        }
+    else:
+        scope = await resolve_account_scope(
+            user,
+            account_id=account_id,
+            owner_id=owner_id,
+            aggregate=aggregate,
+            db=database,
+        )
     account_ids = scope["account_ids"]
     async with _session() as session:
         stmt = select(Settlement)
@@ -1905,8 +1945,23 @@ async def list_settlements(
             stmt = stmt.where(Settlement.account_id.in_(account_ids))
         stmt = stmt.order_by(Settlement.date.desc()).limit(limit)
         rows = (await session.execute(stmt)).scalars().all()
+        names = await _account_name_map(
+            session,
+            {
+                int(row.account_id)
+                for row in rows
+                if row.account_id is not None
+            },
+        )
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        item = _row_to_dict(row)
+        item["account_name"] = (
+            names.get(int(row.account_id)) if row.account_id is not None else None
+        )
+        items.append(item)
     return {
-        "settlements": [_row_to_dict(row) for row in rows],
+        "settlements": items,
         "account_id": scope["account_id"],
         "owner_id": scope["owner_id"],
         "scope": scope["scope"],

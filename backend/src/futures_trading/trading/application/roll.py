@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -91,6 +91,27 @@ class RollBook:
 
     def events(self, symbol: str) -> list[RollEvent]:
         return list(self._events.get(symbol, []))
+
+    def within(self, start: date | None, end: date | None) -> RollBook:
+        """只保留 ``ts`` 自然日落在 [start, end] 的事件（含起止；None 不限）。
+
+        回测限定日期区间时必须先裁剪：区间前的历史换月不应在区间首根 bar 被
+        批量执行并触发 pause，也不应计入 roll_count 等报告统计。
+        ``adjust_bars`` 只使用 ``event.ts > bar.ts`` 的事件，区间前事件本就不会
+        参与区间内 bar 的后复权，因此无需为复权保留区间前基准事件。
+        """
+        if start is None and end is None:
+            return self
+        filtered = {
+            symbol: [
+                event
+                for event in rows
+                if (start is None or event.ts.date() >= start)
+                and (end is None or event.ts.date() <= end)
+            ]
+            for symbol, rows in self._events.items()
+        }
+        return RollBook(filtered)
 
     def symbols(self) -> list[str]:
         return sorted(self._events)

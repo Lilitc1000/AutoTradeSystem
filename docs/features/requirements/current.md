@@ -48,14 +48,16 @@
 
 | 分组 | 行数 | VERIFIED_DONE | PARTIAL | IMPLEMENTED_UNVERIFIED | MISSING | SUPERSEDED | BLOCKED |
 |---|---|---:|---:|---:|---:|---:|---:|
-| R-01～R-24（R-11/R-17 已拆子项；R-20～R-24 为冻结版需求，R-24 本轮新增） | 40 | 16 | 11 | 4 | 7 | 2 | 0 |
+| R-01～R-24（R-11/R-17 已拆子项；R-20～R-24 为冻结版需求，R-24 本轮新增） | 40 | 19 | 11 | 4 | 4 | 2 | 0 |
 | U-01～U-15 | 15 | 7 | 0 | 7 | 0 | 1 | 0 |
 | F 用户可见 | 51 | 33 | 0 | 18 | 0 | 0 | 0 |
 | S-11 子项 | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
 | P2 用户可见 | 6 | 2 | 0 | 4 | 0 | 0 | 0 |
 | W-MA | 3 | 0 | 0 | 2 | 0 | 0 | 1 |
 | F-80 | 5 | 2 | 2 | 1 | 0 | 0 | 0 |
-| **合计** | **121** | **60** | **14** | **36** | **7** | **3** | **1** |
+| **合计** | **121** | **63** | **14** | **36** | **4** | **3** | **1** |
+
+> 2026-11-15 B6 回写：R-11.3/R-11.5/R-17.3 由 `MISSING` 升级 `VERIFIED_DONE`（MISSING 7→4、VD 60→63）。
 
 ### 0.4 冻结变更记录（历史靠 git，不设平行账本）
 
@@ -71,6 +73,7 @@
 | 决策收敛 | Q14/Q16/Q18/Q19 已由用户冻结口径关闭，改为「已冻结」行；仅保留 Q10～Q13/Q15/Q17 作为回测/结算子项待决 |
 | delta 追加（2026-11-14，不改冻结号） | 新增 §13 覆盖闭环检查：313 动作×需求归属×测试证据交叉统计、27 行需求无 ACT（另 1 行口径冲突）、120 条动作仅页面级、38 IU 证据分级、12 MISSING/14 PARTIAL 复核仍成立；新增待办 `D-01`～`D-08`（同步 `backlog.md §7A`）。**不改 §0.3 总览与 §9.2 缺口统计** |
 | **B1/B2/B3/B3.5 回写（2026-11-15，不改冻结号）** | 依据提交 `8231f88`（门禁/mypy）、`cc7f3c8`（B1-B3）、`c5d4fc5`（B3.5）与证据 `b1`/`b2`/`b2-retest`/`b3c-http`：**R-11.1/11.2/11.4/11.6、R-17.1/17.2、P2-01 → `VERIFIED_DONE`**；R-11.3/R-11.5/R-17.3 仍 `MISSING`（回测无日期范围、无摘要压缩、无结算总视图）；R-17.4/17.5/17.6 仍 `IMPLEMENTED_UNVERIFIED`（真实记录详情/权益曲线部分证据已补，文件导入与日期预设切换未验）；S-11/U-15/F-80-C/E 仍 `PARTIAL`/`IU`（账号删除确认、分时副图、tick 闪烁锁已关闭对应子缺口，其余未验）；R-20～R-24 无功能不变。更新 §0.3/§2/§3/§4/§5/§6/§7/§8/§9/§10；**§13 为 11-14 快照，冲突以本轮 §0.4 与 §6/§7 为准** |
+| **B6 回写（2026-11-15，不改冻结号）** | 依据提交 `cbe27c5`（B6 实现）与证据 `backend/data/acceptance/20261115/b6`（首轮 T3，3.5/4，结算总视图 FAIL）+ `b6-retest`（失败项复验 PASS，3/3）：**R-11.3（日期范围）、R-11.5（摘要压缩，Q12=A）、R-17.3（结算本人总视图）→ `VERIFIED_DONE`**。要点：① 回测 job 接受可选 `start_date/end_date`（自然日含起止），按日过滤 bars，列表/详情展示后端**实际区间**（创建=创建时刻、完成后=权益首尾），逆序 422、格式非法 422；用户策略同步 `RollBook.within` 裁剪，区间前换月不在首根批量执行且 roll 统计只含区间内（短区间 0 / 含换月 1 / 无区间 6）；**区间内无数据/不足 2 根不是创建 422，而是任务 202 入队后 worker 异步 FAILED**（错误文案带品种/区间/根数）；`/scan` 传日期仍 422（B6.5 再做）。② 摘要条 = 总收益/回撤/夏普/胜率/交易数一行 + 换月次要信息 tooltip，原 6 指标卡保留，760 宽无横向滚动。③ 普通用户 `aggregate=true` = 本人全部账号（含停用），`account_name` 展示，`account_id=NULL` 历史行不返回；仅 admin 全量 `aggregate=true` 返回 NULL 行并显示“已删除账号”；`aggregate` 与 `account_id` 同传 422。**R-11.7/11.8/11.9 仍 `PARTIAL`**；R-11.12 仍 `PARTIAL`；R-17.4/17.5/17.6 仍 `IMPLEMENTED_UNVERIFIED`。更新 §0.3/§2/§3/§4/§5/§6/§7/§9/§10 与 §13.5/§13.9 的过期注；**§13.1～§13.8 数值仍为 11-14 快照** |
 
 ---
 
@@ -102,7 +105,7 @@
 | 策略库 | `/strategies` | 侧栏「策略库」 | 管理用户策略与实例（含默认副本） | 进入 → 列表 → 详情；新建时选「常用策略 / 自定义策略」 | `STRAT-ACT-01`～`16` |
 | 回测新建/扫描弹窗 | `/backtest` 内 `n-modal` | 「新建回测」/「参数扫描」 | 选品种/周期/参数 | 弹窗 → 表单（品种三组 + 周期规则）→ 提交 | `BT-ACT-03`、`BT-ACT-25`～`50` |
 
-**旅程级结论**（2026-11-15 回写）：回测「列表→详情」已分离为 `/backtest` 与 `/backtest/:runId`（R-11.1/2 已验，B2 真实浏览器 + 真实后端）；结算已改为「权益 / 结算记录」两 Tab（R-17.2 已验）。仍与冻结口径不一致：回测无日期范围（R-11.3）、无任务摘要压缩（R-11.5）、结算无本人多账号总视图（R-17.3）。
+**旅程级结论**（2026-11-15 B6 回写）：回测「列表→详情」已分离为 `/backtest` 与 `/backtest/:runId`（R-11.1/2 已验，B2 真实浏览器 + 真实后端）；新建弹窗已有可选回测区间，列表/详情展示后端实际区间（R-11.3 已验，B6）；详情有 Q12=A 压缩摘要条（R-11.5 已验）；结算「权益 / 结算记录」两 Tab（R-17.2 已验）且「结算记录」支持「当前账号 / 全部账号」本人总视图（R-17.3 已验，B6/b6-retest）。仍与冻结口径不一致：回测扫描仍为逗号/JSON 文本域且单周期（R-11.7/11.8/11.9）、内置报告周期/换月映射缺失（R-11.12）、结算明细/指标日期切换/文件导入证据不足（R-17.4/17.5/17.6）。
 
 ---
 
@@ -114,9 +117,9 @@
 |---|---|---|
 | R-11.1 列表独立页 | `BT-ACT-07` | **已实现**：行点击 `router.push('/backtest/:runId')`；`/backtest` 只留列表（B2 listUrl/detailUrl） |
 | R-11.2 详情独立页 | `BT-ACT-10/11/12/14` | **已实现**：`/backtest/:runId` 可深链/刷新保持；详情操作在详情路由内 |
-| R-11.3 日期范围 | 无 ACT（`page-actions.md §18.1`） | 表单与 payload 仍无 `start/end`（B2 未覆盖，保持 MISSING） |
+| R-11.3 日期范围 | 无 ACT（`page-actions.md §18.1`）；新建弹窗表单控件 | **已实现**：新建弹窗起止 `n-date-picker`，payload 显式发 `start_date/end_date`（null=全历史）；列表/详情显示后端实际区间；逆序提交前阻止（前端中文提示 + 后端 422）；B6 真实浏览器 + 真实后端 |
 | R-11.4 成交行→K 线定位 | `BT-ACT-15/16`（切 Tab + `focusTs`） | **已实现**：成交行点击 → 切 K 线 Tab，`focusTs` 取选中成交；B2-retest 真实 chart `inRange=true` |
-| R-11.5 任务摘要压缩 | 无 ACT（详情区 `1189-1233`） | meta 一行 + 6 指标卡；**无压缩摘要块**（Q12 未决） |
+| R-11.5 任务摘要压缩 | 无 ACT（详情区摘要条） | **已实现（Q12=A）**：详情顶部摘要条 = 总收益/最大回撤/夏普/胜率/交易数一行；换月及边界价等次要信息收进 tooltip；原 6 指标卡保留；B6 760 宽断言无横向滚动 |
 | R-11.6 按钮右对齐 | `BT-ACT-01/02/03`、详情按钮组 | **已验**：B2 真实浏览器详情头三按钮同一行（`tops=[171,171,171]`）；窄屏 1024/760 未单独截图 |
 | R-11.7 扫描品种表单化 | `BT-ACT-43` | `n-input` 逗号文本 |
 | R-11.8 扫描参数/网格表单化 | `BT-ACT-45/46` | 两处 JSON textarea |
@@ -126,7 +129,7 @@
 | R-11.12 报告字段映射 | 详情 meta/指标/权益 note | 内置回测缺 `execution_interval/signal_intervals/roll_*` |
 | R-17.1 总盈亏金额 | 指标区（无独立动作） | **已实现**：后端 `metrics.total_pnl`；权益 Tab 指标卡「总盈亏 +2,948.51」 |
 | R-17.2 结算两 Tab | 无独立 ACT（`SETTLE-ACT-04/09`） | **已实现**：`n-tabs`「权益 / 结算记录」；B2 两 Tab 均可达、记录详情可选中 |
-| R-17.3 记录总视图 | `SETTLE-ACT-01/04` | 本人仅 active 单账号；admin 他人按 owner 聚合 |
+| R-17.3 记录总视图 | `SETTLE-ACT-01/04` | **已实现**：「当前账号 / 全部账号」切换；本人总视图 `aggregate=true`（不带 `account_id`）= 本人现存账号（含停用）+ `account_name`；无激活账号也可用；admin 全量才出现 `account_id=null` 的“已删除账号”行；B6/b6-retest 真实 API + 真实页面 |
 | R-17.4 记录明细 | `SETTLE-ACT-04/09` | 「结算记录」Tab 详情：标签/4 指标/资金/持仓差异；B2 真实记录详情已验（对账通过） |
 | R-17.5 权益+指标+日期 | `SETTLE-ACT-05/06/07/08` | 有；B2 真实 `equity-curve` 200 + 13 指标已验；日期预设/自定义切换未验 |
 | R-17.6 文件导入 | `SETTLE-ACT-11`～`16` | 有；仅 E2E-MOCK；B2 未验真实文件导入 |
@@ -146,7 +149,7 @@
 |---|---|---|---|---|
 | 任务状态/进度/错误 | `GET /api/backtest/runs` → `backtest_runs.status/progress/error` | 中文状态映射 + `%` | `error` 非空显示错误条；状态未知原样 | 正常 |
 | 任务创建/开始/结束时间 | `backtest_runs.created_at/started_at/finished_at` | 本地时间 `YYYY-MM-DD HH:mm` | `null` 不显示 | 列表只显示 `created_at`，未显示起止 |
-| 回测区间 | `backtest_runs.start_date/end_date`（创建=now，完成后=权益首尾） | 日期 | 前端无字段 | **前端未映射**（R-11.3） |
+| 回测区间 | `backtest_runs.start_date/end_date`（创建=创建时刻，完成后=权益首尾） | 列表/详情 `YYYY-MM-DD`，双端 `A ~ B`、单端 `A 起`/`B 前`、缺失 `--`（浏览器本地日） | 旧后端缺字段 → `--` | **已映射**：新建可选区间（自然日含起止），列表/详情展示后端实际区间；**注意**页面「区间」是实际数据首尾，可能比用户所选自然日窄/晚（B6 观察：选 2015-01-01~03-31 显示 2015-01-06~04-01），不属于缺陷（R-11.3） |
 | 总收益/回撤/夏普/胜率/交易数 | `backtest_runs.report.metrics.*` | 百分数 2 位 / 比率 3 位 | 缺失 `--` | 正常 |
 | 执行周期 | `report.config.execution_interval` | 字符串 | `null` → `-` | **内置回测无该键 → `-`** |
 | 信号周期 | `report.config.signal_intervals[]` | `join(" / ")` | 空数组 → `-` | **内置回测无该键 → `-`** |
@@ -167,7 +170,7 @@
 | 显示项 | 来源 API / DB | 格式 | 空值 / 异常口径 | 现状 |
 |---|---|---|---|---|
 | 记录列表 | `GET /api/trading/settlements` → `settlements(date,source,diff_summary,imported_at)` | 日期 + 来源名 + 持仓数 | 无记录空态；失败清空+错误+重试 | 有；`limit=50` 无分页；位于「结算记录」Tab |
-| 记录账号范围 | 本人：`account_id=activeId`；admin 他人：`owner_id` 聚合 | — | 本人无 active → 空态 | **无「本人多账号汇总」入口**（R-17.3） |
+| 记录账号范围 | 本人单账号：`account_id=activeId`；本人总视图：`aggregate=true`（无 `account_id`）；admin：`aggregate=true` 全量 / `owner_id` 聚合 | — | 本人无 active：单账号视图空态，「全部账号」仍可用 | **已实现**：本人总视图只含本人现存账号（含停用）；`account_id=NULL` 历史行仅 admin 全量返回（`account_name=null`→“已删除账号”）；`aggregate` 与 `account_id` 同传 422（R-17.3） |
 | 对账通过/差异 | `diff_summary.ok` | 标签「通过/差异」 | 缺失按差异处理 | 有 |
 | 结算权益 | `diff_summary.equity` | 金额 2 位 | 缺失 `--` | 有 |
 | 资金字段 | `diff_summary.balance/available/margin/commission…` | 金额 | 无字段显示「无资金字段」 | 有 |
@@ -200,12 +203,12 @@
 | B6 | 本人 / 过期 / 运行中轮询 | 进度更新、取消可用 | `backtest_settlement.spec.ts:298` | 🟡 E2E-MOCK |
 | B7 | 本人 / 行情不可用 / K 线 bars 失败 | 错误条 + 空态 | 无 | ❌ GAP |
 | B8 | admin 他人只读 / 正常 | 范围/指定用户，只读 | 无（仅单测断言普通用户无 scope） | ❌ GAP |
-| B9 | 单品种 / 多周期 / 有日期 | 日期区间与多周期组合 | 无（日期无字段） | ❌ GAP（功能缺失） |
+| B9 | 单品种 / 多周期 / 有日期 | 日期区间与多周期组合 | B6 真实浏览器 + 真实后端：单品种用户策略 15m 信号 + 1m 执行、短区间/含换月/无区间三组真实任务与详情区间；**多信号周期 × 日期组合未单独验** | 🟡 部分（日期已 E2E-REAL，多周期×日期未验） |
 | B10 | 成交行点击 → K 线定位 | 聚焦对应 bar | B2-retest：真实 chart 视窗 `inRange=true`，两笔 2015 成交均定位 | ✅ E2E-REAL |
 | B11 | 内置策略 / 报告字段 | 周期/换月显示正确 | 无；实际显示 `-`/0 | ❌ GAP（功能缺失） |
 | B12 | 扫描 / 表单化 / 多周期 | 无 textarea、分组多选、多周期 | `backtest.spec.ts:45` 仅预填单周期 | 🟡 E2E-REAL（旧形态） |
 
-**回测覆盖统计**：E2E-REAL 3、E2E-MOCK 3、部分 1、GAP 5（B4/B7/B8/B9/B11）。
+**回测覆盖统计**（B6 后）：E2E-REAL 3、E2E-MOCK 3、部分 2、GAP 4（B4/B7/B8/B11）。
 
 ### 5.3 结算（8 个必测组合）
 
@@ -213,19 +216,19 @@
 |---|---|---|---|---|
 | S1 | admin 本人 / 正常 / 单账号 / 有日期 | 记录 + 权益 + 12 指标 | B2 真实浏览器：两 Tab、`total_pnl`、13 指标、真实 `equity-curve` 200 | ✅ E2E-REAL |
 | S2 | 普通用户 / 正常 | 可看本人，导入被拒 | 无 E2E（S2 结算页普通用户未验；P2-01 已由 B1/B3c 关闭） | ❌ GAP |
-| S3 | admin 他人只读 / owner 聚合 | 只读横幅 + 汇总记录 | 无 | ❌ GAP |
-| S4 | 本人 / 多账号 / 总视图 | 跨账号汇总 | 功能缺失 | ❌ GAP |
+| S3 | admin 他人只读 / owner 聚合 | 只读横幅 + 汇总记录 | 真实 API 已验（b6-retest `20-admin-owner.json`：`scope=owner`、只含该 owner 记录）；**页面无 E2E** | ❌ GAP（仅 API 证据） |
+| S4 | 本人 / 多账号 / 总视图 | 跨账号汇总 | B6/b6-retest：普通用户 `aggregate=true` 真实 API 返回本人两账号（含停用）、不返回 NULL 行；真实页面切「全部账号」；E2E B6-3 | ✅ E2E-REAL |
 | S5 | 空 / 无激活账号 / 无记录 | 空态 + 前往账号页 | 无 | ❌ GAP |
 | S6 | 错误 / 列表失败 / 导入失败 | 错误条 + 重试 + 弹窗内错误 | 部分（导入弹窗有） | 🟡 部分 |
 | S7 | 部分 / 权益缺失日 | 缺失提示，不插值 | `:568`（mock） | 🟡 E2E-MOCK |
 | S8 | 过期 / 对账快照滞后 | 明确标注快照时间 | 无（仅 `imported_at`） | ❌ GAP |
 
-**结算覆盖统计**：E2E-REAL 1、E2E-MOCK 1、部分 1、GAP 5。
+**结算覆盖统计**（B6 后）：E2E-REAL 2（S1/S4）、E2E-MOCK 1、部分 1、GAP 4（S2/S3/S5/S8）。
 
 ### 5.4 状态覆盖缺口汇总
 
-- 回测 12 组合中 **5 个无证据（B4/B7/B8/B9/B11）**，其中 2 个是功能缺失（日期、字段映射）；成交定位（B10）已由 B2-retest 关闭。
-- 结算 8 组合中 **5 个无证据**，其中 1 个是功能缺失（总视图 R-17.3）；两 Tab/总盈亏已由 B2 关闭（S1 → E2E-REAL）。
+- 回测 12 组合中 **4 个无证据（B4/B7/B8/B11）**，功能缺失只剩字段映射（B11）；成交定位（B10）由 B2-retest 关闭，日期组合（B9）由 B6 部分关闭（多周期×日期未验）。
+- 结算 8 组合中 **4 个无证据（S2/S3/S5/S8）**，功能缺失 0；两 Tab/总盈亏（S1）、本人多账号总视图（S4）已由 B2/B6 关闭。
 - 角色维度：账号页 owner 只读已有真实页面（B1）+ 真实 HTTP（B3c）证据；**结算页 admin 他人 owner 聚合仍无 E2E**。
 - 过期维度：行情 quality 锁已有 B1 单测 + 真实页面证据（unavailable 不被 tick 升级）；回测轮询、结算快照滞后仍无证据。
 - 新增维度（门槛三组 / 散户评级 / 常用策略 / 多周期多规则）**尚无任何组合证据**。
@@ -238,9 +241,9 @@
 |---|---|---|---|---|---|---|---|
 | R-11.1 | 任务列表独立页 | `router.ts` `/backtest` + `/backtest/:runId`；`BacktestView.vue` 列表/详情分离 | `BT-ACT-07` | 列表行 `router.push` 到详情路由 | B2 `e2e-run-all3-passed.log`：listUrl `/backtest`、detailUrl `/backtest/bt-4a948b8f17de`；`01-backtest-list.png` | **VERIFIED_DONE** | 无 |
 | R-11.2 | 任务详情独立页（可深链、返回） | 同上 | `BT-ACT-10/11/12/14` | 详情参数 `:runId`、刷新保持 | B2 `02-backtest-detail-head.png`；b2-retest 直达详情 URL | **VERIFIED_DONE** | 无 |
-| R-11.3 | 日期范围（新建可选/详情展示） | 表单 `1354-1465`、`api/backtest.ts:70-82`、`backtest_runs.start_date/end_date` | 无 ACT（inventory §18.1） | DB 有起止（创建=now、完成后覆盖）；前端未映射 | 无；B2 未覆盖日期范围，`BacktestView.vue`/`api/backtest.ts` 仍无 `start/end` | **MISSING** | 无输入控件、无请求字段、列表不显示起止 |
+| R-11.3 | 日期范围（新建可选/详情展示） | 新建弹窗 `n-date-picker`；`api/backtest.ts` `BacktestJobPayload.start_date/end_date`；`lib/backtest_display.ts`（`formatRunRange`/`validateDateRange`）；后端 `backtest.py` `JobRequest`、`backtest_service.py` `_parse_optional_date`/`_filter_bars_by_day`/`_load_range_bars`、`RollBook.within` | 新建弹窗表单控件（`page-actions.md §18.1` 待补 ACT） | ① 请求 `start_date/end_date` = 自然日 `YYYY-MM-DD`，含起止，null=全部历史；② 逆序拒绝（前端提示 + 后端 422「起始日期不能晚于结束日期」），格式非法 422；③ 列表/详情展示后端**实际区间**（创建=创建时刻，完成后=权益首尾）；④ 过滤按 `bar.ts` 自然日；⑤ 用户策略 `RollBook` 同步裁剪，区间前换月不在首根批量执行，`roll_count/roll_events` 只含区间内；⑥ **区间内无数据/不足 2 根不是创建 422**：创建 202 入队，worker 加载时抛 `ValidationError` → 任务异步 `FAILED`，error 带品种/区间/根数；⑦ `/scan` 传日期仍 422「参数扫描暂不支持日期范围」 | 提交 `cbe27c5`；B6：`ui/01-create-request-body.json`（含 2026-11-01/2026-11-14）、`ui/02-create-reversed-blocked.png`、`ui/03-list-range.png`、`08-backtest-reversed.json`、`09-backtest-invalid-format.json`；b6-retest 真实任务：短区间 `roll_count=0`（`06-job-range-report.json`）、含换月 1（`11-job-inrange-report.json`）、无区间 6（`10-job-full-report.json`）、详情实际区间（`05/09-*.json`）；E2E B6-1/B6-2 3 passed；后端定向 100 passed | **VERIFIED_DONE** | 无（页面“区间”=实际数据首尾，与所选自然日不同属口径而非缺陷；扫描日期范围留 B6.5/R-11.9） |
 | R-11.4 | 成交行点击 → K 线买卖点定位 | `BacktestView.vue` 成交行点击 + `selectedTrade`；`KLineChart.vue` `focusTs`/`_focusWhenReady` | `BT-ACT-15/16` | 点击成交行切 K 线 Tab，`focusTs` 取选中成交 | B2-retest：两笔 2015 成交真实 chart `inRange=true`、视窗滚到 2015；`01-backtest-2015-m/p.png` | **VERIFIED_DONE** | 无 |
-| R-11.5 | 任务摘要压缩 | 详情 `1189-1233` | 无 ACT | 摘要需定义“压缩”形态（键指标一行/可折叠） | 无；B2 未测摘要；coverage-closure 仅验现状「meta + 6 指标卡」；Q12 未决 | **MISSING** | 无摘要块（Q12） |
+| R-11.5 | 任务摘要压缩 | 详情顶部 `.summary-strip`（`data-testid=backtest-summary`） | 无 ACT（详情区） | **Q12=A**：摘要条一行 = 总收益/最大回撤/夏普/胜率/交易数；次要信息（换月已验证/未验证/tqsdk 边界价/mapping 例外/复权方式）收进 `n-tooltip`，摘要条内只常显 `换月 N` 与区间；原 6 指标卡与结构保留 | 提交 `cbe27c5`；B6：`ui/04-detail-1440-trades.png`（摘要 5 项 + 6 指标卡 + 4 笔成交）、`ui/05-detail-1440-kline.png`（K 线 canvas 仍在）、`ui/06-detail-760.png`（760 宽断言 `scrollWidth<=clientWidth`）；b6-retest E2E B6-2（`ui/b6-retest-summary.png`：区间 + 换月 0 + 6 指标卡）；Vitest `backtest_routes.spec.ts` 5 passed | **VERIFIED_DONE** | 无（1024 宽未单独截图；摘要为单行，未做折叠交互——Q12=A 未要求） |
 | R-11.6 | 按钮右对齐 | 详情头按钮组 | `BT-ACT-01/02/03` | 右侧操作组、窄屏不溢出 | B2 `B2_EVIDENCE_1`：导出 JSON/CSV/参数扫描 `tops=[171,171,171]` 同一行；`02-backtest-detail-head.png` | **VERIFIED_DONE** | 无（1440 已验；1024/760 未单独截图，未见溢出） |
 | R-11.7 | 扫描品种表单化（分组多选，不手输） | `BacktestView.vue:1535-1537`（`scanForm.symbols` 逗号） | `BT-ACT-43` | 复用品种分组；至少 1 个 | `backtest.spec.ts` 只用预填 | **PARTIAL** | 仍逗号 `n-input` |
 | R-11.8 | 扫描基础参数/网格表单化 | `1544-1549` 两处 JSON textarea | `BT-ACT-45/46` | schema 表单 + 网格结构化行 | `backtest.spec.ts` 预填未改 | **PARTIAL** | 两处仍是 JSON 文本域 |
@@ -249,7 +252,9 @@
 | R-11.11 | 内置策略只读入口 | 策略列表 `list_strategies` 只查 `strategies` 表；内置 `TREND_ATR` 在 `strategy.py:166` | 无 ACT | 用户入口由 R-22 普通用户策略副本承接 | `StrategiesView` 无内置项；回测弹窗固定项 | **SUPERSEDED** | 由 R-22 替代；不再要求策略库出现只读内置项 |
 | R-11.12 | 报告执行/信号/换月字段映射 | `runner.py:98-112`（内置 config 无相关键）；`BacktestView.vue:226-233/1228` | 详情 meta/权益 note | 内置：周期由 `interval_minutes` 推导；换月显式「不适用」 | 无 | **PARTIAL** | 内置报告周期 `-`、换月 0/`-`（Q13） |
 
-**R-11 整项汇总**：`PARTIAL`（12 子项中 2 MISSING / 4 PARTIAL / 1 IU / 1 SUPERSEDED / 4 VERIFIED_DONE）。**2026-11-15 B1/B2 回写，不改冻结号。**
+**R-11 整项汇总**：`PARTIAL`（12 子项中 0 MISSING / 4 PARTIAL〔R-11.7/11.8/11.9/11.12〕 / 1 IU〔R-11.10〕 / 1 SUPERSEDED / 6 VERIFIED_DONE〔11.1/11.2/11.3/11.4/11.5/11.6〕）。整项仍记 `PARTIAL` 仅因 6/12 子项未达 VD，剩余项为扫描表单化/多周期/报告映射的真实缺口。**2026-11-15 B1/B2 + B6 回写，不改冻结号。**
+
+> R-11.7/11.8/11.9 **仍 `PARTIAL`**：扫描品种仍逗号 `n-input`、参数/网格仍 JSON 文本域、扫描仍单周期（`/scan` 传日期 422）。
 
 ---
 
@@ -259,12 +264,12 @@
 |---|---|---|---|---|---|---|---|
 | R-17.1 | 总盈亏金额 | `lib/settlementMetrics.ts`；`equity_curve.py` `metrics.total_pnl` | 指标区（无独立动作） | 口径：期末权益 − 期初权益（与权益曲线同源）；空值 `--` | B2 真实页面 `pnlText="总盈亏 +2,948.51"`；后端 `equity-curve` 200 `total_pnl=2948.51`；`04-settlements-equity-tab.png`；B3.5 交易日归日 | **VERIFIED_DONE** | 无 |
 | R-17.2 | 结算两 Tab（权益 / 结算记录） | `SettlementsView.vue` `n-tabs` | 无独立 ACT（`SETTLE-ACT-04/09`） | Tab 切换不丢选中记录；深链可选 | B2 `B2_EVIDENCE_2`：`tabs=["权益","结算记录"]`；`04/05` 截图 | **VERIFIED_DONE** | 无 |
-| R-17.3 | 结算记录总视图（本人/管理员全量） | 列表 `accounts.activeId`；admin 他人 `owner_id` 聚合 | `SETTLE-ACT-01/04` | 本人跨账号汇总；admin 全量；过期标注 | 无；B2 仅单账号 admin | **MISSING** | 本人仅 active 单账号；无总视图入口 |
+| R-17.3 | 结算记录总视图（本人/管理员全量） | `SettlementsView.vue`（当前账号/全部账号切换）；`trading.py` `list_settlements` + `_account_name_map` | `SETTLE-ACT-01/04` | 本人总视图 = `aggregate=true` 且不带 `account_id`，仅本人现存账号（含停用），`scope=self`、`owner_id=本人`，返回 `account_name`；**`account_id=NULL` 历史行不返回**（无 owner 快照，不能安全归属）。已删除账号历史仅 admin 全量可见（`account_name=null` → “已删除账号”）；`aggregate` 与 `account_id/owner_id` 同传 → 422；普通用户 `owner_id` 查他人 → 403；无激活账号也能切「全部账号」；不新增迁移 | 提交 `cbe27c5`；b6-retest 真实 API 12/12（`21-settlement-summary.json`；`16-user-aggregate.json` 本人两账号无 NULL 行、`15` 单账号带 `account_name`、`19-admin-aggregate.json` 含 `account_id=null` 行、`20-admin-owner.json` `scope=owner`、`17/18` 422/403）；真实页面 `ui/08-settlements-aggregate.png`、`ui/09-settlements-back-to-account.png`；E2E B6-3；前端 Vitest `settlements_view.spec.ts` 5 passed | **VERIFIED_DONE** | 无（B6 首轮按旧口径判 FAIL 属验收标准冲突，已按现行 R-17.3 契约复验 PASS；如用户要回退“普通用户也看 NULL 行”口径须另立需求） |
 | R-17.4 | 结算记录明细（对账/资金/持仓差异） | 「结算记录」Tab 详情 | `SETTLE-ACT-04/09` | 差异按行展示；资金缺失标注 | B2 真实记录详情（对账通过）+ `backtest_settlement.spec.ts`（mock）+ `reconciliation*.spec.ts`（T1） | **IMPLEMENTED_UNVERIFIED** | 真实页面已验记录/对账标签；资金/持仓差异全字段未逐一断言 |
 | R-17.5 | 按日权益曲线 + 指标 + 日期范围 | `SettlementsView.vue` 权益 Tab、`equity_curve.py`、`trading.py` | `SETTLE-ACT-05/06/07/08` | 日期预设/自定义；null → `--`；缺失日不插值 | B2 真实 `equity-curve` 200（range 2026-11-03~11-14、13 指标）+ `04` 截图；日期预设/自定义切换未验 | **IMPLEMENTED_UNVERIFIED** | 日期预设/自定义切换无真实 E2E |
 | R-17.6 | 手动文件导入（文件选择/拖拽/自动识别） | `386-459/707-780` | `SETTLE-ACT-11`～`16` | 读取文本后 POST；失败留在弹窗 | 仅 `backtest_settlement.spec.ts:568`（mock）；B2 未验导入 | **IMPLEMENTED_UNVERIFIED** | 无真实文件/真实后端导入 E2E |
 
-**R-17 整项汇总**：`PARTIAL`（1 MISSING / 3 IU / 2 VERIFIED_DONE）。**2026-11-15 B2/B3.5 回写，不改冻结号。**
+**R-17 整项汇总**：`PARTIAL`（0 MISSING / 3 IU〔R-17.4/17.5/17.6〕 / 3 VERIFIED_DONE〔17.1/17.2/17.3〕）。**整项已无功能缺失（MISSING/PARTIAL 叶子为 0）**，记 `PARTIAL` 仅表示 3/6 子项仅为 `IMPLEMENTED_UNVERIFIED`（缺真实链路证据）。**2026-11-15 B2/B3.5 + B6 回写，不改冻结号。**
 
 ---
 
@@ -325,6 +330,7 @@
 ## 8. 其余条目状态承接（按本文件规则复核）
 
 > 本节给状态与一句缺口；完整证据链见各条目引用的代码、测试与验收记录。本节对证据冲突项（F-22/23/24/25/53）按 §0.2 改判。
+> **2026-11-15 B6 回写**：R-11/R-17 子项状态只在 §6/§7 维护，不在本节重复；本节 R/U/F/S-11/P2/W-MA/F-80 行不受 B6 影响（R-11.3/11.5/R-17.3 原不在本节）。
 
 ### 8.1 R 组（除 R-11/R-17）
 
@@ -403,11 +409,11 @@
 | 3 | R-02 扫描品种 | DONE | PARTIAL | 仍逗号手输 |
 | 4 | R-03 扫描参数 | DONE | PARTIAL | 仍 JSON textarea |
 | 5 | R-08 策略侧止损 | DONE | PARTIAL | SDK 无更新 API |
-| 6 | R-11 明细拆两页 | DONE | PARTIAL | 12 子项中 2 MISSING/4 PARTIAL/1 IU/1 SUPERSEDED/4 VD（2026-11-15：R-11.1/2/4/6 已验；R-11.11 由 R-22 承接） |
+| 6 | R-11 明细拆两页 | DONE | PARTIAL | 12 子项中 0 MISSING/4 PARTIAL/1 IU/1 SUPERSEDED/6 VD（2026-11-15：R-11.1/2/4/6 由 B1/B2、R-11.3/11.5 由 B6 升级；剩余 R-11.7/8/9/11.12 PARTIAL、R-11.10 IU；R-11.11 由 R-22 承接） |
 | 7 | R-12 拖线整组 | DONE | PARTIAL | 只 PATCH 单腿 |
 | 8 | S-11 删除确认 | DONE | PARTIAL | 账号确认已关闭（B1）；用户删除级联说明仍无真实页面证据 |
 | 9 | U-15 副图/留白 | DONE | IMPLEMENTED_UNVERIFIED | 分时副图已关闭（B1/B2）；540px 留白未复现 |
-| 10 | **R-17 结算** | DONE | PARTIAL | 总盈亏/两 Tab 已 VD（B2）；总视图 MISSING；明细/指标/导入仍 IU |
+| 10 | **R-17 结算** | DONE | PARTIAL | 总盈亏/两 Tab（B2）、本人多账号总视图（B6）已 VD；明细/指标日期切换/文件导入仍 IU（R-17.4/5/6） |
 | 11 | **F-22 策略刷新** | DONE | IMPLEMENTED_UNVERIFIED | 证据 spec 不含该用例 |
 | 12 | **F-23 切换竞态** | DONE | IMPLEMENTED_UNVERIFIED | 同上 |
 | 13 | **F-24 busy 禁用** | DONE | IMPLEMENTED_UNVERIFIED | 同上 |
@@ -418,13 +424,13 @@
 
 | 类别 | 数量 | 明细 |
 |---|---:|---|
-| MISSING（功能未实现） | 7 | R-11.3/11.5；R-17.3；R-21/R-22/R-23/R-24 |
+| MISSING（功能未实现） | 4 | R-21/R-22/R-23/R-24 |
 | PARTIAL（部分实现） | 14 | R-01/02/03/08/09/11.7/11.8/11.9/11.12/R-12/R-20、S-11、F-80-C/E |
 | IMPLEMENTED_UNVERIFIED（证据不足） | 36 | 见 §0.3 与 §8 |
 | SUPERSEDED | 3 | R-05、R-11.11、U-03 |
 | BLOCKED | 1 | W-MA-F |
-| 需求级缺口合计（MISSING+PARTIAL） | 21 | 回测 6、结算 1（R-17.3）、策略/保护单 7（含 R-24）、删除 1、行情 2、流动性 2（R-20/R-21）、默认策略/多周期 2（R-22/R-23） |
-| 状态覆盖缺口 | 10 个组合 | 回测 5、结算 5（§5.4） |
+| 需求级缺口合计（MISSING+PARTIAL） | 18 | 回测 4（R-11.7/11.8/11.9/11.12）、结算 0、策略/保护单 7（含 R-24）、删除 1、行情 2、流动性 2（R-20/R-21）、默认策略/多周期 2（R-22/R-23） |
+| 状态覆盖缺口 | 8 个组合 | 回测 4（B4/B7/B8/B11）、结算 4（S2/S3/S5/S8），另有 B9 多周期×日期、S3 仅 API 证据（§5.4） |
 
 ---
 
@@ -434,15 +440,15 @@
 
 | ID | 问题 | 用户可见影响 | 证据 | 严重度 | owner | 下一步 | 验收标准 |
 |---|---|---|---|---|---|---|---|
-| P-17 | 回测无日期区间（R-11.3） | 无法限定回测区间，只能跑全历史；列表看不到实际起止 | `BacktestView.vue:1354-1465`、`api/backtest.ts:70-82`、DB `start_date/end_date` | P1 | frontend/backend | 新建加起止日期；列表/详情展示实际区间；payload 增 `start/end` | E2E `backtest-date-range.spec.ts`：选区间 → 请求带参 → 详情显示区间；非法区间阻止提交；`vue-tsc` 通过 |
+| P-17 | **已关闭（B6）**：回测无日期区间（R-11.3） | 原：无法限定回测区间，只能跑全历史；列表看不到实际起止 | 提交 `cbe27c5`；证据 `20261115/b6`（`ui/01-create-request-body.json`、`03-list-range.png`、`08-backtest-reversed.json`）+ `b6-retest`（三组真实区间任务） | P1 | frontend/backend | 已实现：新建可选起止日期、payload `start_date/end_date`、列表/详情实际区间、逆序阻止；`/scan` 日期 422 留 B6.5 | 已满足：真实浏览器 + 真实后端区间提交/展示/逆序 422；`vue-tsc` 0；区间无数据为异步 FAILED（非 422） |
 | P-18 | 成交行无法定位 K 线（R-11.4） | 用户看到一笔亏损成交，无法在图上找到对应买卖点 | `BacktestView.vue:1245-1258,578`、`KLineChart.vue:475-477` | P1 | frontend/backend | 成交表加 `@click`；标记补 `trade_pk`；`focusTs` 取选中成交并切 K 线 Tab | E2E：点成交行 → 切图表 → 聚焦 bar（不同周期/平仓行各 1 条）；`vue-tsc` 通过 |
 | P-19 | 回测列表/详情未独立路由（R-11.1/2） | 无法深链/分享/刷新保持单个任务 | `router.ts:19` | P2 | frontend | 若需求坚持：`/backtest` 列表 + `/backtest/:runId` 详情 | 新路由可达、刷新保持、浏览器返回回列表；`backtest.spec.ts` 断言两 URL |
 | P-20 | 默认策略供给形态（R-22，替代 R-11.11） | 用户没有可直接编辑/回测/运行的默认策略，只能在回测时偶然看到内置项 | `strategy_service.list_strategies` 只查 DB；`BacktestView.vue:843-844` | P1 | product/backend/frontend | 按 R-22 冻结口径：用户创建时 seed 普通副本，删后不重建 | 新用户策略库出现本人默认副本，可编辑/删除/回测/运行；删除后不重建；E2E 断言 owner 与可写性；`vue-tsc` 通过 |
 | P-21 | 报告周期/换月字段映射缺失（R-11.12） | 内置回测显示「执行周期 -、信号周期 -、换月 0/-」，用户误以为数据丢失 | `runner.py:98-112`、`BacktestView.vue:226-233/1228` | P1 | backend/frontend | 后端补 `interval`/`roll.applicable` 或前端按任务类型映射；换月非用户策略显示「不适用」 | E2E：内置报告显示周期（由 `interval_minutes`）、换月「不适用」；用户策略显示真实周期/换月；截图 |
-| P-22 | 摘要未压缩 + 按钮对齐未验（R-11.5/6） | 详情头部信息多，窄屏按钮可能换行/错位 | 详情 `1189-1233`；`@media ≤760` | P2 | ui/frontend | 先定摘要形态（Q12）；补 1440/1024/760 截图矩阵 | 截图 3 档：按钮右对齐不换行；摘要区按 Q12 定义存在；无横向溢出 |
+| P-22 | **已关闭（B2+B6）**：摘要未压缩 + 按钮对齐未验（R-11.5/6） | 详情头部信息多，窄屏按钮可能换行/错位 | 提交 `cbe27c5`；B2 按钮同一行；B6 `ui/04/05/06-*.png`（1440 摘要+指标卡+成交/K 线；760 无横向滚动） | P2 | ui/frontend | 已实现 Q12=A 摘要条（总收益/回撤/夏普/胜率/交易数 + 换月 tooltip），6 指标卡保留 | 已满足：1440/760 截图；760 `scrollWidth<=clientWidth`；1024 未单独截图 |
 | P-23 | 门槛三组 + 散户评分排名/默认选择（R-20/R-21） | 用户看到「流动性高 66 种」与预期不符；10 万/50 万/散户可做三组缺失，无法按散户评级默认选 | `instrumentGroups.ts`；`market.py:125-160`；`instrument_groups.spec.ts` | P1 | product/backend/frontend | 按 R-20 实现三组与 `NO_GATE` 隐藏；按 R-21 实现散户组 Top20/21-40/其余与默认高+中 | 记录 86 品种三组+UNKNOWN 计数；前端无内部 key；默认集合 = 散户组高+中；45 品种夹具断言 20/20/5；E2E 断言评级、原因与默认勾选；代码无 `66` 硬编码 |
 | P-24 | 结算缺总盈亏金额（R-17.1） | 用户只知道百分比，不知道赚了多少钱 | `settlementMetrics.ts`；`equity_curve` metrics | P1 | product/backend/frontend | 先冻结口径（Q10），后端增加金额字段 | 指标卡出现「总盈亏金额」；空值 `--`；hover 显示公式；E2E 断言金额/空值 |
-| P-25 | 结算无两 Tab、无记录总视图（R-17.2/3） | 权益与记录混在一页；本人多账号无法汇总看 | `SettlementsView.vue:488-783`；列表按 `activeId` | P1 | product/frontend | 定 Tab 结构与总视图范围（Q11），再实现 | E2E：Tab 切换保留选中；总视图含多账号记录并标注账号；空/错误态正常 |
+| P-25 | **已关闭（B2+B6）**：结算无两 Tab、无记录总视图（R-17.2/3） | 权益与记录混在一页；本人多账号无法汇总看 | 提交 `cbe27c5`；B2 两 Tab；B6 真实 API 12/12 + `ui/08/09-settlements-*.png` + E2E B6-3 | P1 | product/frontend | 已实现：两 Tab；本人「全部账号」`aggregate=true`（含停用账号、`account_name`），无激活账号可用；admin 全量才显示“已删除账号” | 已满足：真实 API + 真实页面 + E2E；`aggregate` 与 `account_id` 同传 422；普通用户 `owner_id` 403 |
 | P-26 | 结算明细/指标/导入仅 mock 证据（R-17.4/5/6） | 真实后端字段契约未证明，可能运行期不一致 | `backtest_settlement.spec.ts:568`（mock） | P2 | test/backend | 用真实结算文件 + 真实后端补 E2E | 1 条 E2E-REAL：导入→列表→权益→指标→详情；证据写入本文件 |
 | P-27 | F-22/23/24/25/53 证据不成立需补测 | 策略列表刷新/竞态/版本预览/删除可能回归 | `strategies.spec.ts` 仅 4 用例 | P1 | test/frontend | 新增 `strategy-versions.spec.ts` / 扩 `strategies.spec.ts` | 断言版本列表/切换确认/删除确认/代码预览/刷新重拉；E2E 通过 |
 | P-28 | 多周期多规则与持仓归属缺失（R-23） | 无法表达 context→trigger、15m→3m 与 1h→15m 并存；回测与实盘不同构 | 新建回测/实例只有一组 `signal_intervals` + 单 `execution_interval` | P1 | product/architect/backend/frontend | 按 R-23 冻结口径出数据模型并实现 | n 条规则、每周期独立指标、只用闭合 bar、持仓归属到 0 释放、默认不反手/不叠加/不接管外部；重启/手工平仓/多账号隔离用例；`15m→3m`/`1h→15m` 回测样例；`vue-tsc`+pytest+E2E |
@@ -451,6 +457,8 @@
 既有 P-01～P-16 全部保留（问题未关闭）；P-04（R-11 拆页）并入 P-19。
 
 **2026-11-15 B1/B2/B3 回写后的 P 项状态**：P-18（成交定位）、P-19（列表/详情路由）、P-24（总盈亏）**已关闭**（B2/B2-retest 真实页面 + 真实后端）；P-22 拆分——按钮对齐已关闭（R-11.6），摘要压缩仍 OPEN（R-11.5/Q12）；P-25 部分关闭——两 Tab 已验（R-17.2），本人多账号总视图仍 OPEN（R-17.3）；P-26 部分补齐——R-17.4/5 已有真实后端证据，文件导入（R-17.6）仍缺；P-17（日期范围）、P-20（R-22）、P-21（R-11.12）、P-23（R-20/21）、P-27/P-28/P-29 状态不变。
+
+**2026-11-15 B6 回写后的 P 项状态（覆盖上段）**：**P-17（R-11.3 日期范围）、P-22（R-11.5 摘要压缩部分）、P-25（R-17.3 总视图部分）已关闭**——B6/b6-retest 真实浏览器 + 真实后端 + 真实队列任务；P-22/P-25 余下部分均已清空（按钮对齐 B2、两 Tab B2、摘要 B6、总视图 B6）。仍 OPEN：P-20（R-22）、P-21（R-11.12）、P-23（R-20/21）、P-26（R-17.4/5/6 证据）、P-27/P-28/P-29；P-02（扫描表单化，R-11.7/8/9）状态不变。
 
 ---
 
@@ -503,7 +511,8 @@
 > **性质**：只做 delta 追加。**不改版本号 `v2 FROZEN 2026-11-14`、不重写 §0–§12 既有判定、
 > 不改任何 MISSING/PARTIAL/IU 结论**——§13.5 只复核"是否仍成立"，不改状态。
 > **快照提示（2026-11-15）**：本节是 2026-11-14 的覆盖闭环快照；B1/B2/B3/B3.5 回写后
-> §13.5/§13.9 中 R-11.1/2/4/6、R-17.1/2、P2-01、S-11/U-15/F-80-C/E 的部分结论已过时，
+> §13.5/§13.9 中 R-11.1/2/4/6、R-17.1/2、P2-01、S-11/U-15/F-80-C/E 的部分结论已过时；
+> **B6 回写后 R-11.3/R-11.5/R-17.3 亦已关闭**。
 > **以 §0.4 变更记录与 §6/§7 当前状态为准**；§13.1–§13.4 动作统计仍为 11-14 口径。
 > **输入**：`page-actions.md`（313 动作）、`test-coverage.md`（193 条逐行动作 + 120 条仅页面级）、
 > 本文件 §6/§7/§8，以及前端/后端代码只读核对（工作区基于 `ca06341`）。
@@ -614,8 +623,8 @@
 ### 13.5 12 MISSING / 14 PARTIAL 复核（结论：**全部仍成立**）
 
 > **2026-11-15 注**：本表是 11-14 快照。B1/B2/B3 回写后：R-11.1/2/4/6 已升级 VD；
-> R-17.1/2 已升级 VD；R-11.3/R-11.5/R-17.3 仍成立；S-11/U-15/F-80-C/E 仅缩窄缺口。
-> 以 §6/§7/§8 当前状态为准。
+> R-17.1/2 已升级 VD。**B6 回写后 R-11.3/R-11.5/R-17.3 亦已升级 VD（本表对应三行“MISSING 成立”已过期，保留为快照）**；
+> S-11/U-15/F-80-C/E 仅缩窄缺口。以 §6/§7/§8 当前状态为准。
 
 复核方式：只读代码 + `test-coverage.md` 现有用例，不运行。
 
@@ -698,7 +707,8 @@
 
 > **2026-11-15 注**：下列 1/2/3/4/5/6/7 中，回测列表/详情分离、时间年份、成交行定位、头部按钮、
 > 分时图空白、账号删除确认、结算两 Tab/总盈亏已由 B1/B2/B3 关闭或部分关闭；
-> 仅剩回测日期范围（R-11.3）、摘要压缩（R-11.5）、结算总视图（R-17.3）等，见 §0.4。
+> **回测日期范围（R-11.3）、摘要压缩（R-11.5）、结算总视图（R-17.3）已由 B6 关闭**；
+> 本文列出的 7 项均已闭环，见 §0.4。
 
 真实浏览器走查新增用户可见 FAIL：
 

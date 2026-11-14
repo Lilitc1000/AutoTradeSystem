@@ -6,6 +6,10 @@
  *    数据不足显示空态/缺失提示，禁止插值或伪造；
  *  - 顶部 tabs：权益（日期范围 + 指标 + 曲线）、结算记录（列表 + 详情/对账）；
  *  - 无激活账号时不发结算/权益请求，显示空态（W3-07）；
+ *  - R-17.3：本人在“当前账号 / 全部账号”间切换总视图；全部账号请求 aggregate=true
+ *    且不带 account_id。普通用户的总视图只含本人现存账号（后端不返回 account_id=NULL
+ *    的历史行，无 owner 快照不能安全归属）；只有 admin 全量才可能出现 account_name=null，
+ *    此时按“已删除账号”展示。admin 查看他人 owner 时保持 owner_id 聚合现状，不渲染该切换；
  *  - 账号切换与日期范围请求使用序号丢弃旧响应；例行刷新静默。
  */
 <script setup lang="ts">
@@ -68,6 +72,12 @@ const error = ref<string | null>(null);
 const selected = ref<SettlementRecord | null>(null);
 /** 顶部 tab：权益（默认）与结算记录；导入成功后自动切到记录页看结果。 */
 const activeTab = ref<"equity" | "records">("equity");
+/** R-17.3：本人记录视图口径（当前账号 / 全部账号）；owner 只读视图忽略此值。 */
+const listScope = ref<"account" | "all">("account");
+const listScopeOptions = [
+  { label: "当前账号", value: "account" },
+  { label: "全部账号", value: "all" },
+];
 
 const equityCurve = ref<SettlementEquityCurve | null>(null);
 const equityLoading = ref(false);
@@ -98,6 +108,10 @@ const activeAccount = computed(() => accounts.active);
 const noActiveAccount = computed(
   () => !viewingOther.value && accounts.loaded && accounts.activeId === null,
 );
+/** 全部账号视图不依赖激活账号；只有单账号视图才因无激活账号进入空态。 */
+const aggregateView = computed(() => listScope.value === "all" && !viewingOther.value);
+const showAccountName = computed(() => aggregateView.value);
+const noAccountEmpty = computed(() => noActiveAccount.value && !aggregateView.value);
 /** 权益曲线必须落到单账号：本人用激活账号，查看他人用 owner 的落点账号。 */
 const equityNoAccount = computed(() => {
   if (viewingOther.value) {
@@ -149,6 +163,13 @@ function sourceLabel(source: string): string {
   return accounts.accounts.find((item) => item.id === id)?.name ?? "CTP 柜台";
 }
 
+/** R-17.3：总视图行内的账号名称。
+ *  只对实际返回的行兜底：account_name=null（admin 全量的历史/已删账号行）显示“已删除账号”；
+ *  普通用户 aggregate 不返回 NULL 行，页面也不承诺展示这类行。 */
+function accountLabel(row: SettlementRecord): string {
+  return row.account_name ? row.account_name : "已删除账号";
+}
+
 function formatLabel(format: SettlementFormat): string {
   return format === "ctp" ? "CTP 标准文本" : "归一化 CSV";
 }
@@ -172,8 +193,10 @@ async function refresh(options: { selectLatest?: boolean } = {}) {
   }
   const accountId = accounts.activeId;
   const ownerId = viewingOther.value ? ownerScope.ownerId : null;
-  // W3-07：本人无激活账号不发结算请求；查看他人时按 owner 聚合（只读）。
-  if (ownerId === null && accountId === null) {
+  const aggregate = aggregateView.value;
+  // W3-07：本人单账号视图无激活账号不发结算请求；全部账号视图不需要 activeId；
+  // 查看他人时按 owner 聚合（只读）。
+  if (ownerId === null && accountId === null && !aggregate) {
     records.value = [];
     selected.value = null;
     equityCurve.value = null;
@@ -182,7 +205,11 @@ async function refresh(options: { selectLatest?: boolean } = {}) {
   }
   try {
     const resp = await settlementsApi.list(
-      ownerId !== null ? { ownerId } : { accountId: accountId as number },
+      ownerId !== null
+        ? { ownerId }
+        : aggregate
+          ? { aggregate: true }
+          : { accountId: accountId as number },
     );
     if (seq !== _listSeq) return;
     records.value = resp.settlements;
@@ -216,6 +243,18 @@ function onAccountChanged() {
   equityCurve.value = null;
   error.value = null;
   equityError.value = null;
+  void refresh();
+}
+
+/** R-17.3：切换本人记录口径；旧请求序号作废，避免旧响应覆盖新视图。 */
+function onListScopeChange(next: string | number | null) {
+  const value: "account" | "all" = next === "all" ? "all" : "account";
+  if (value === listScope.value) return;
+  listScope.value = value;
+  _listSeq += 1;
+  records.value = [];
+  selected.value = null;
+  error.value = null;
   void refresh();
 }
 
@@ -511,7 +550,7 @@ onUnmounted(() => {
     <div class="page-head">
       <div>
         <div class="page-title">结算</div>
-        <div class="page-sub">结算单文件导入 · 对账差异 · 按日权益曲线与 13 项指标</div>
+        <div class="page-sub">结算单文件导入 · 对账差异 · 按日权益曲线与 13 项指标 · 可汇总本人全部账号</div>
       </div>
       <n-space>
         <n-button size="small" :loading="loading" @click="refresh()">刷新</n-button>
@@ -657,8 +696,18 @@ onUnmounted(() => {
       <n-tab-pane name="records" tab="结算记录" display-directive="show">
         <div class="layout">
           <n-card class="list-card" title="结算记录">
+            <template v-if="!viewingOther" #header-extra>
+              <n-select
+                :value="listScope"
+                :options="listScopeOptions"
+                size="tiny"
+                style="width: 108px"
+                data-testid="settlements-scope"
+                @update:value="onListScopeChange"
+              />
+            </template>
             <n-spin :show="loading">
-              <div v-if="noActiveAccount" class="empty-block" data-testid="no-active-account">
+              <div v-if="noAccountEmpty" class="empty-block" data-testid="no-active-account">
                 <n-empty :description="viewingOther ? '该用户暂无交易账号' : '未激活交易账号，无法查看结算记录'">
                   <template #extra>
                     <n-button size="small" type="primary" tertiary @click="$router.push('/accounts')">前往交易账号页</n-button>
@@ -666,7 +715,15 @@ onUnmounted(() => {
                 </n-empty>
               </div>
               <div v-else-if="records.length === 0 && !loading" class="empty-block">
-                <n-empty :description="viewingOther ? '该用户还没有结算记录' : '当前账号还没有结算记录'" />
+                <n-empty
+                  :description="
+                    viewingOther
+                      ? '该用户还没有结算记录'
+                      : aggregateView
+                        ? '全部账号还没有结算记录'
+                        : '当前账号还没有结算记录'
+                  "
+                />
               </div>
               <div
                 v-for="row in records"
@@ -682,7 +739,12 @@ onUnmounted(() => {
                     {{ row.diff_summary.ok ? "通过" : "差异" }}
                   </n-tag>
                 </div>
-                <div class="record-meta">{{ sourceLabel(row.source) }} · 持仓 {{ row.diff_summary.settlement_position_count ?? 0 }}</div>
+                <div class="record-meta">
+                  <!-- 总视图显示后端 account_name；单账号/owner 视图保持 source 映射现状。 -->
+                  <span v-if="showAccountName" data-testid="settlement-account">{{ accountLabel(row) }}</span>
+                  <span v-else>{{ sourceLabel(row.source) }}</span>
+                  · 持仓 {{ row.diff_summary.settlement_position_count ?? 0 }}
+                </div>
                 <div class="record-meta">导入 {{ fmtTime(row.imported_at) }}</div>
               </div>
             </n-spin>
@@ -691,13 +753,16 @@ onUnmounted(() => {
           <n-card class="detail-card">
             <n-empty
               v-if="!selected"
-              :description="noActiveAccount ? '未激活交易账号' : '选择一条结算记录查看详情'"
+              :description="noAccountEmpty ? '未激活交易账号' : '选择一条结算记录查看详情'"
             />
             <template v-else>
               <div class="detail-head">
                 <div>
                   <div class="detail-title">{{ fmtDate(selected.date) }} · {{ sourceLabel(selected.source) }}</div>
-                  <div class="detail-meta">导入时间 {{ fmtTime(selected.imported_at) }}</div>
+                  <div class="detail-meta">
+                    <template v-if="showAccountName">账号 {{ accountLabel(selected) }} · </template>
+                    导入时间 {{ fmtTime(selected.imported_at) }}
+                  </div>
                 </div>
                 <n-tag :bordered="false" :type="selected.diff_summary.ok ? 'success' : 'error'">
                   {{ selected.diff_summary.ok ? "对账通过" : "存在差异" }}
