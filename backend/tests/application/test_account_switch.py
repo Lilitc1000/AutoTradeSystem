@@ -13,7 +13,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -51,6 +51,7 @@ from futures_trading.trading.infrastructure.persistence.models import (
     TradeAccount,
     WebUser,
 )
+from tests.support.replay import BrokerPositionEvent, broker_position_payload
 
 pytestmark = pytest.mark.asyncio
 
@@ -685,6 +686,34 @@ class TestSwitchPreflight:
             102, owner_id=user.id, is_admin=False
         )
         assert result["current_positions_count"] == 0
+        assert result["positions_available"] is False
+
+    async def test_stale_broker_snapshot_fails_closed(
+        self, services: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """G-04B：断线后快照停更（超过 180s）不得当成权威 0 仓。
+
+        预检必须回退本地投影并显式 ``positions_available=False``，为切换
+        决策保留“柜台数据不可用”的信号；夹具仅注入 stale 快照内容。
+        """
+        user = await _seed_user(services)
+        await _seed_account(services, 101, owner_id=user.id, environment="SIM", is_active=True)
+        await _seed_account(services, 102, owner_id=user.id, environment="SIM", is_active=False)
+        await _seed_order(services, account_id=101, suffix="stale-pos", status="FILLED")
+        _install_broker_snapshots(
+            monkeypatch,
+            {
+                101: broker_position_payload(
+                    [BrokerPositionEvent("rb2701", "LONG", "2", today="2").to_ctp()],
+                    checked_at=datetime.now(UTC) - timedelta(seconds=200),
+                )
+            },
+        )
+
+        result = await AccountService().switch_preflight(
+            102, owner_id=user.id, is_admin=False
+        )
+        assert result["current_positions_count"] == 1
         assert result["positions_available"] is False
 
     async def test_redis_unavailable_falls_back_without_500(

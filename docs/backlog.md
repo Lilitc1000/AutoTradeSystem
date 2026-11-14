@@ -202,7 +202,7 @@
 | G-01 | 死代码检测工具 | 后端有 ruff/mypy，前端有 vue-tsc + noUnusedLocals；无 vulture/knip/ESLint 级死代码检查 | 后端引入 vulture；前端引入 knip；先做一次存量审计 | **本批不做（2026-11-14 评估）**：引入工具会改依赖/配置并产生存量审计 noise，非 12 场景/soak 前置；W-MA 已手工清理 `_wait_changed` 等死代码。触发=soak 后维护窗口另立批次；保持 OPEN(owner=backend/frontend) |
 | G-02 | 改造纪律 | 旧实现可能被保留 | 同一变更内删除被替换的旧函数/类/路由/DTO/store/component/type/test/imports；禁止新旧并行；兼容层须批准+移除期限；批次门禁扫描 | DONE(已写入 workflow/角色卡，2026-11-07) |
 | G-03 | A1 观察项 | tq_stream pause 补写逐根重写 parquet；`depthLevels` 无生产引用 | 批量落盘优化；死导出清理 | **本批不做（2026-11-14 评估）**：属行情落盘代码，触碰即与 soak 代码冻结冲突；改为 B-005 SOAK-02 观测项（RSS/落盘耗时），不实施。触发=soak 后再评估；保持 OPEN(owner=backend) |
-| G-04 | 交易测试基建 | ① R1 清单缺口（2026-11-14 重扫仅 `tests/domain/test_order.py` 未纳入，历史“缺 6 个”已过期）；② 318/331 同投资者不能并行探针；③ 缺行情/柜台事件回放注入 | A 补 R1 清单（现在可做）；B 回放/注入夹具（可离线做，真实链路后验）；C 第二测试账号（NSight/TTS，W-MA-F 使用）；D 保护/对账/切换离线场景 | PARTIAL(owner=test)：A/B 可先做；C 依赖测试账号；不阻塞对账与布局验收（U-15 已完成）。真实 CTP 验收等 W-MA-F |
+| G-04 | 交易测试基建 | ① R1 清单缺口；② 318/331 同投资者不能并行探针；③ 缺行情/柜台事件回放注入 | A R1 补齐 `test_order.py`（r1a 642 passed）；B 新增 tests/support/replay（tick/订单/成交/持仓/断线重连）+ 3 离线场景 66 passed；C 第二测试账号 NSight/TTS；D 真实 CTP 多会话/断线验收 | PARTIAL(owner=test)：A/B DONE；C 依赖 NSight/TTS；D 属真实链路，待 W-MA-F。R1 全量仍有既有 caplog 顺序耦合 8 假红，需另立修复 |
 
 ## 7. 新发现队列（NEXT-BATCH，2026-11-07）
 

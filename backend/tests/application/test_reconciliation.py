@@ -15,6 +15,7 @@ from futures_trading.trading.application.reconciliation import (
     compare_trades,
     reconcile,
 )
+from tests.support.replay import BrokerEventReplay, BrokerOrderEvent, BrokerPositionEvent, BrokerTradeEvent
 
 
 def _local_pos(contract="rb2601", direction="LONG", qty="2", today="1", yesterday="1"):
@@ -568,3 +569,72 @@ def test_locally_cancelled_order_is_consistent_with_broker_raw_status_5() -> Non
             )
         ],
     ) == ("柜台活动委托本地不存在 FrontID=1 SessionID=555763164 OrderRef=794339301 rb2601",)
+
+
+def test_broker_event_replay_surfaces_late_fill_after_reconnect() -> None:
+    """G-04B：断线期间柜台成交、重连补拉后对账必须发现本地投影缺失。
+
+    基线事件双侧一致 → ``ok``；``reconnect(catch_up_trades=...)`` 只把补拉
+    成交放进柜台侧，本地仍缺这笔成交 → 对账只能报成交差异，不能误报持仓/
+    委托差异，也不能把补拉事件自动写成本地投影（不掩盖业务缺口）。
+    """
+    replay = BrokerEventReplay(
+        orders=[
+            BrokerOrderEvent(
+                order_ref="1001",
+                contract="rb2601",
+                quantity="2",
+                filled="1",
+                local_status="SUBMITTED",
+            )
+        ],
+        trades=[
+            BrokerTradeEvent(
+                trade_id="T1",
+                order_ref="1001",
+                contract="rb2601",
+                quantity="1",
+                trade_date="20261102",
+            )
+        ],
+        positions=[
+            BrokerPositionEvent("rb2601", "LONG", "2", today="1", yesterday="1")
+        ],
+    )
+
+    baseline = reconcile(
+        local_positions=replay.local_positions(),
+        broker_positions=replay.broker_positions(),
+        local_orders=replay.local_orders(),
+        broker_orders=replay.broker_orders(),
+        local_trades=replay.local_trades(),
+        broker_trades=replay.broker_trades(),
+        trade_date="20261102",
+    )
+    assert baseline.ok
+
+    replay.disconnect()
+    replay.reconnect(
+        catch_up_trades=[
+            BrokerTradeEvent(
+                trade_id="T2",
+                order_ref="1001",
+                contract="rb2601",
+                quantity="1",
+                trade_date="20261102",
+            )
+        ]
+    )
+    after_reconnect = reconcile(
+        local_positions=replay.local_positions(),
+        broker_positions=replay.broker_positions(),
+        local_orders=replay.local_orders(),
+        broker_orders=replay.broker_orders(),
+        local_trades=replay.local_trades(),
+        broker_trades=replay.broker_trades(),
+        trade_date="20261102",
+    )
+    assert not after_reconnect.ok
+    assert after_reconnect.position_diffs == ()
+    assert after_reconnect.order_diffs == ()
+    assert any("成交数量不一致" in diff for diff in after_reconnect.trade_diffs)

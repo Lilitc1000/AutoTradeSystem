@@ -1,5 +1,6 @@
-# R1a 交易核心与账户（application + persistence；每行一个 pytest 文件）
+# R1a 交易核心与账户（domain + application + persistence；每行一个 pytest 文件）
 # 实现者改交易/账户/策略相关模块时优先跑本组；R1 全量由 test/门禁跑。
+tests/domain/test_order.py
 tests/application/test_fill_writer.py
 tests/application/test_projections.py
 tests/application/test_reconciliation.py
