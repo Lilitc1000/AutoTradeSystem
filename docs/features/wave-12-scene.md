@@ -683,4 +683,4 @@ total_ratio_after = total_margin_after / capital_slice
   - 门禁：前端 `vue-tsc` 通过、全量 Vitest **250 passed**、定向 E2E **15 passed**；截图/断言证据 `backend/data/acceptance/20261112/dashboard-no-inline-close/`。
   - **已提交 `83f3832`；F-03 CLOSED/DONE。**
 - **本地遗留已修**：UI P2、F-22/23/24/25/28/98/99/101/107、F-07/08/12/13/14/31/32/56/60/P2-07/08/15 等已随 `021a050`（后端）/`83f3832`（前端）提交。
-- **仍外部/设计**：B-013（F-114 窗口边界）DONE/PASS；B-007/B-008 BLOCKED；F-100/F-103 本地 DEFERRED、云部署前升 OPEN；**F-80 已提交 `4dfdb60`，reviewer/UI PASS；F-18 13:30、B-013 16:00 PASS**（`inventory.md §8.8/§8.9`）；F-97 待 D 批复核、F-102 待 D 批复验；**F-03 已提交 `83f3832`（CLOSED/DONE）**（平仓按实际持仓合约、不显示可平量；总览无行内平仓）；F-09 已按 B 口径实现（真实 CTP 只减仓路径已随 F-10 验证；**2026-11-13 K-07 文档口径已统一，F-09 CLOSED**）。
+- **仍外部/设计**：B-013（F-114 窗口边界）DONE/PASS；B-007/B-008 BLOCKED；F-100/F-103 本地 DEFERRED、云部署前升 OPEN；**F-80 已提交 `4dfdb60`，reviewer/UI PASS；F-18 13:30、B-013 16:00 PASS**（`inventory.md §8.8/§8.9`）；F-97/F-102 已随 D 批 `021a050` PASS；**F-03 已提交 `83f3832`（CLOSED/DONE）**（平仓按实际持仓合约、不显示可平量；总览无行内平仓）；F-09 已按 B 口径实现（真实 CTP 只减仓路径已随 F-10 验证；**2026-11-13 K-07 文档口径已统一，F-09 CLOSED**）。

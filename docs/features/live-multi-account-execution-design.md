@@ -1,6 +1,6 @@
 # 多账号在线执行（active + retained）设计页
 
-> 状态：**W-MA-A/B/C/D 已实现 + 收口完成（2026-11-14，待 reviewer）；W-MA-E/F 待实施**
+> 状态：**W-MA-A/B/C/D/E 已实现并签收；W-MA-F 真实链路待验（B-017）**（2026-11-14）
 > 裁决记录（用户 2026-11-13）：切换不阻塞于旧账号敞口；旧实例转 DRAINING；
 > **旧账号未执行的 OPEN/UNKNOWN PENDING 切换时取消/不执行**，CLOSE 减仓意图与
 > 保护单继续；文档口径以本页 §16-Q1/Q2 为准。
@@ -295,7 +295,7 @@ MdGateway（单进程）
 ### 11.4 测试与脚本
 
 - 新增/修改：`tests/application/test_account_runtime.py`、`test_pending_signal_retained.py`、`tests/processes/test_trade_gateway_retained.py`、`test_md_gateway_multi_account.py`、`test_strategy_draining.py`；同步 `scripts/agent/regression-r1a/b/c.txt`。
-- E2E：`frontend/tests/e2e/accounts-retained.spec.ts`（mock）。
+- E2E：`frontend/tests/e2e/accounts_retained.spec.ts`（mock）。
 
 ---
 
@@ -317,7 +317,7 @@ MdGateway（单进程）
 | **W-MA-B** 交易会话保留 | `trade_gateway` 状态机、Router OPEN 门控、drain 语义收窄、审计/风险事件 | A | ✅ 已实现 2026-11-13：`tests/processes/test_trade_gateway_retained.py` + `test_trade_gateway.py` 通过；B 不关闭、OPEN 拒、平仓/撤单/保护放行 |
 | **W-MA-C** 行情多会话 | `md_gateway` supervisor、每账号 worker/flow_dir、控制分发、容量、窗口按会话 | A | ✅ 已实现 2026-11-13：`_MdSessionSupervisor` + `_run_ctp_multi`；`tests/processes/test_md_gateway_multi_account.py`、`test_md_gateway.py` 通过；单账号兼容入口 `_run_ctp` 保留 |
 | **W-MA-D** 策略 DRAINING | `strategy_core`/`strategy_service`/PENDING 执行门控、重启恢复、配额口径 | A、B | ✅ 已实现 2026-11-14：`StrategyRuntime(draining=True)` 忽略新 OPEN、执行 CLOSE；`ONLINE_STATUSES` 加载/巡检 DRAINING；ready 不覆盖 RUNNING；DRAINING 不占 live 配额；`tests/application/test_strategy_draining.py`、`tests/processes/test_strategy_core_draining.py` 通过 |
-| **W-MA-E** 前端与 E2E | 账号卡片/切换文案/状态枚举、E2E mock | A | `npx vue-tsc -b` 通过；`accounts-retained.spec.ts` 通过；既有账号 E2E 回归 |
+| **W-MA-E** 前端与 E2E | 账号卡片/切换文案/状态枚举、E2E mock | A | `npx vue-tsc -b` 通过；`accounts_retained.spec.ts` 通过；既有账号 E2E 回归 |
 | **W-MA-F** 真实 CTP 验收 | A/B 账号真实切换、持仓/挂单/保护单/断线/窗口 | B、C、D、E | §14 真实链路项 PASS 或外部条件 BLOCKED 有证据；R0 一次 |
 
 依赖说明：C 可与 B 并行（不同文件），D 必须等 B 的 Router 语义冻结；E 只依赖 A 的 API 字段。

@@ -1,5 +1,5 @@
 # 登录（/login）功能基线
-状态：2026-11-12 按当前代码/验收进度更新；F-34 已修（W12-A S-12 PASS：友好文案 + 5s 自动消失）；F-14 登录审计工作区已修、待 D 批复验；F-38 保持 DEFERRED
+状态：2026-11-14 按当前代码/验收进度更新；F-34 已修（W12-A S-12 PASS：友好文案 + 5s 自动消失）；F-14 登录审计已随 D 批提交（`021a050`，审计单测覆盖）；P2-03 请求超时已 DONE（`cb05621`）；F-38 保持 DEFERRED
 
 ## 功能描述
 
@@ -39,18 +39,18 @@
 | 11 | 点击顶栏“退出”。 | 清空交易域 store 并调用 logout，回到 `/login`；再次访问业务页仍被重定向 `/login`（`App.vue:59-64`、`auth.py:168-171`）。 | ✅ PASS（App.vue：退出停流清 store 后回 /login） |
 | 12 | 模拟会话过期/被禁用/改密后旧会话，在业务页继续操作。 | 接口返回 401，页面显示错误但不自动跳登录；刷新页面后 `bootstrap` 调 `/me` 失败，守卫回 `/login`（`stores/auth.ts:14-29`、`router.ts:30-39`）。 | ⏸ DEFERRED（F-38：全局 401 跳转本期后置，不重复判 ❌） |
 | 13 | 点击密码框右侧眼睛图标。 | 密码在掩码/明文之间切换；用户名字段不掩码（`LoginView.vue:46-53`）。 | ⬜ 待场景确认（密码明文切换未实测） |
-| 14 | 登录请求挂起（慢网/后端无响应）。 | 按钮持续 loading，没有客户端超时或取消入口；页面停留当前状态（P2-03）（`LoginView.vue:15-26`、`56-63`）。 | ❌（D-06；期望：长操作可取消/超时，轮询静默无 loading；待确认） |
+| 14 | 登录请求挂起（慢网/后端无响应）。 | 请求层统一 15s 超时/`AbortSignal`（P2-03 DONE，`cb05621`）；等待期间按钮 loading，超时后显示友好中文错误，不暴露 API 原文（`LoginView.vue:15-26`、`56-63`；`api/client.ts`）。 | ✅ PASS（P2-03 超时；F-34 友好错误） |
 | 15 | 查找“忘记密码/注册/第三方登录”入口。 | 页面没有这些入口；忘记密码需管理员在 `/users` 重置（`LoginView.vue:29-68`）。 | ✅ PASS（记录现状：无忘记密码/注册/第三方入口） |
 
 ## 已知限制/例外
 
 - **错误提示已友好化（F-34）**：登录失败不再展示 `API /login -> 401: {...}` 原文，改为 `ErrorNotice` 友好中文文案，5s 自动消失、可手动关闭；W12-A `6d66773` S-12 PASS。
-- **登录审计（F-14）**：登录成功写 `auth.login`、失败写 `auth.login_failed`、登出写 `auth.logout`（失败路径用独立事务，`router/auth.py:12-13、135-161、223-256`）。**工作区已修、未提交，待 D 批复验。** detail 只记用户名与原因，不含密码/令牌。
+- **登录审计（F-14）**：登录成功写 `auth.login`、失败写 `auth.login_failed`、登出写 `auth.logout`（失败路径用独立事务，`router/auth.py:12-13、135-161、223-256`）。**已随 D 批提交 `021a050`；`test_auth_router.py` 审计单测覆盖。** detail 只记用户名与原因，不含密码/令牌。
 - **无登录失败次数限制/验证码/锁定**：`POST /api/auth/login` 只做 PBKDF2 校验与状态检查（`auth.py:150-165`），没有限流或失败计数；暴力破解防护依赖网络边界/反代（当前代码内未实现）。
 - **无“记住我”**：会话固定按 `web_session_days`（默认 7 天，`settings.py:59`）；`secure` 默认 false（HTTP 环境），生产反代需设置 `web_cookie_secure`（`settings.py:60`）。
 - **登录后固定去 `/dashboard`**：未登录访问业务页不携带 redirect 参数，登录后不会回到原页面（`router.ts:30-39`、`LoginView.vue:20`）。
 - **无全局 401 跳转（F-38，DEFERRED）**：各 API 封装直接抛错（`api/client.ts:19-21`、`api/auth.ts:19`、`api/users.ts:55`、`api/settlements.ts:48`），页面显示错误；只有刷新页面触发 `bootstrap` 才会回登录页（`stores/auth.ts:14-29`）。本期后置，不重复判 ❌。
 - **首启引导依赖 `/status`**：`needs_setup=true` 时访问 `/login` 会被守卫送到 `/setup`；当前环境 `GET /api/auth/status` 返回 `{"needs_setup": false}`（2026-11-05 实测 200），该分支不可触发，详见 `setup.md`。
 - **`last_login_at` 为 UTC 存储**：登录时写 `datetime.now(UTC)`（`auth.py:162`），`/users` 页面按浏览器本地时间格式化显示（`UsersView.vue:77-82`）。
-- **P2-03 无客户端超时**：登录请求可能长时间挂起。本轮不重复判 ❌（P2-03 已登记）。
+- **P2-03 已 DONE（`cb05621`）**：`api/client.ts` 统一 15s 超时/`AbortSignal`，登录请求挂起会超时并显示友好中文错误。
 - **登录密码与交易账号密码分离**：本页只改 Web 登录密码；CTP/SimNow 密码由 `/accounts` 的加密存储管理，两者互不影响（`docs/agents/backend.md`「多用户与配额」「账户隔离与多账号路由」）。

@@ -26,7 +26,7 @@
 | B-008 | 云端权限与配置验证 | BLOCKED | ops | 有云 VM | 验证 bwrap `SYS_ADMIN+seccomp=unconfined`；单实盘 2C8G 优先 |
 | B-012 | F-78 前端 E2E/运行态 | DONE | frontend/test | — | **PASS**：tick 6s/无前缀、真实 signal.outcome、331 `trade.order.status.acct` 3 条 + `trade.fill.acct` 2 条双写捕获 |
 | B-013 | F-114 CTP 认证失败自愈 T3 | DONE | backend/test | — | **PASS**：2026-11-13 16:00 窗口恢复；trade 自动重建并完成柜台查询/对账，md 恢复 CTP tick；证据 `backend/data/acceptance/20261113/b013/` |
-| B-017 | W-MA-F 多账号真实链路验收（SimNow + 真实券商） | OPEN（SimNow 段）/ DEFERRED（真实券商段） | backend/test | SimNow 段：W-MA 代码冻结 + 16:00–次日 09:00 窗口；真实券商段：接入两个真实券商账号后 | **代码侧**：W-MA-A/B/C/D 已提交 `bcfb99f`、reviewer 一般项收口 `3b9067c`；W-MA-E 前端+Vitest 已完成、E2E mock 待补。**SimNow 段待验**：A/B 双账号切换、retained 保护/减仓/撤单/对账、OPEN 拒绝、md 双会话、断线恢复（设计页 §14.2 W-MA-11～14）。**真实券商段**：多 CTP 会话上限、权限、跨账号隔离；不判代码失败。证据落 `backend/data/acceptance/<日期>/w-ma-11/` |
+| B-017 | W-MA-F 多账号真实链路验收（SimNow + 真实券商） | OPEN（SimNow 段）/ DEFERRED（真实券商段） | backend/test | SimNow 段：W-MA 代码冻结 + 16:00–次日 09:00 窗口；真实券商段：接入两个真实券商账号后 | **代码侧**：W-MA-A/B/C/D 已提交 `bcfb99f`、reviewer 一般项收口 `3b9067c`；W-MA-E 前端+Vitest+E2E mock 已完成（`ecd9e0b`；`accounts_retained`/`accounts_switch_retained`）。**SimNow 段待验**：A/B 双账号切换、retained 保护/减仓/撤单/对账、OPEN 拒绝、md 双会话、断线恢复（设计页 §14.2 W-MA-11～14）。**真实券商段**：多 CTP 会话上限、权限、跨账号隔离；不判代码失败。证据落 `backend/data/acceptance/<日期>/w-ma-11/` |
 | F-10 | 人工平仓异步任务真实 CTP 验收 | DONE | backend/test | — | **PASS**：2026-11-12 SimNow 331 实盘仿真 rb2701 开 1 手 @3027 FILLED → `POST /api/trading/close-tasks` 202 → 平仓 FILLED @3025 → 331 持仓 1→0，任务 COMPLETED；重复提交 409 `CLOSE_NOT_AVAILABLE` 无第二笔委托；不自动撤单；清理后 318 active。switch-preflight 修复后 318 有 2 个 BROKER 持仓时返回 2/available=true。F-10 定向 E2E 4 passed、UI 签收 PASS。证据 `backend/data/acceptance/20261112/f10-real-ctp/`、`f10-ui/`、`f10/`；永久口径见 `inventory.md §8.7`、`system-trading.md` 第 31–36 条 |
 
 ### 1.1 B-005 综合 soak 范围（2026-11-14 重定义）
@@ -59,7 +59,7 @@
 | P2-02 | 下单 POST 无 `account_id` 字段 | admin/多账号场景下单账号不可控 | DONE（`b24836e`）：`account_id` 必填；普通用户只能自有，admin 显式指定并校验存在；前端显式携带 |
 | P2-03 | 前端请求挂起无客户端超时 | 页面可能长时间 loading | DONE：统一 `apiFetch`，默认 15s，长请求 60s/豁免，支持调用方 AbortSignal；Vitest 9 passed |
 | P2-04 | B9 拒单 `reject_reason` 为空 | 审计/展示信息不足 | DONE：StatusMsg/ErrorID/ErrorMsg 统一补非空原因，迟到真实原因可覆盖占位 |
-| P2-05 | B10 `InsertTime` 与本地差约 6.5 分钟 | 时间核对偏差 | DONE（`fd22c6e`）：订单/成交显示柜台时间 + 本地接收时间；原样落库不换算；migration `a9b0c1d2e3f4` 已执行 |
+| P2-05 | B10 `InsertTime` 与本地差约 6.5 分钟 | 时间核对偏差 | DONE（`b292c15`）：订单/成交显示柜台时间 + 本地接收时间；原样落库不换算；migration `a9b0c1d2e3f4` 已执行 |
 | P2-06 | B11 重启瞬态 `ok=false` | 重启窗口短暂阻断 | 观察项：已自动恢复，暂不抑制 |
 | P2-07 | B12 重启 CANCELLED 无 audit_log | 审计缺口 | DONE：已复核，审计/测试通过 |
 | P2-08 | Balance 缺失回落 Available | 权益口径边界 | DONE：已复核，缺 Balance 显式未知不回落 Available |
@@ -67,7 +67,7 @@
 | P2-10 | `DailyPnl`/`Settlement` NULL 唯一键 | 历史 NULL 行并发重复风险 | DONE：migration `d2e3f4a5b6c7` 已执行，两索引上线 |
 | P2-11 | `accounts.spec.ts:515` admin 环境纠正用例 | 保存后立即 `listAccounts` 偶发取不到新账号，导致 undefined 竞态 | DONE：`expect.poll` 等真实列表落库；环境纠正 E2E 6/6（repeat 3） |
 | P2-12 | TDX/ExHq 历史 `contract` 大小写混存 | 历史行精确比较可能漏匹配（F-105 遗留） | DONE：入口统一 `normalize_contract_label`；历史 184 个 Parquet 仅 contract 规范化，dry-run 0；备份 `data/backups/contract_case/20261113T212507/manifest.json` |
-| P2-13 | 对账可观测性一般项（reviewer `b314ab0`） | ① `next_retry_at` 与实际调度不一致；② 预检 degraded 被账号旧键掩盖；③ Redis 写失败无补偿；④ 非 dict payload 500 | DONE（`bc0c2f4` amend）：周期 60s/预检 10-30s/resync 2-30s 同源；全局 degraded 覆盖单账号+聚合；pending dirty 恢复补写；非 dict 按 unknown |
+| P2-13 | 对账可观测性一般项（reviewer `31df2ab`） | ① `next_retry_at` 与实际调度不一致；② 预检 degraded 被账号旧键掩盖；③ Redis 写失败无补偿；④ 非 dict payload 500 | DONE（`31df2ab`）：周期 60s/预检 10-30s/resync 2-30s 同源；全局 degraded 覆盖单账号+聚合；pending dirty 恢复补写；非 dict 按 unknown |
 
 ## 3. UX 摩擦日志（走查/日常使用中的体验问题；提炼后进 ui.md「UX 设计规范」）
 
@@ -77,7 +77,7 @@
 | ID | 现象（用户原话级） | 翻译（违反的体验原则 / 正确范式） | 状态 |
 |---|---|---|---|
 | U-01 | 总览持仓隔十几秒出现刷新图标然后刷新，例行刷新抢注意力、观感跳动 | 例行数据轮询应**静默更新**：不引起布局位移、不抢焦点，新鲜度用"最后更新时间"表达；持仓页的「来源标签 + 对账时间」已是正确范式，总览页未沿用 | DONE：轮询静默 + 最后更新时间；Vitest 通过 |
-| U-02 | “不同分辨率下这个布局好像不一样，而且我不明白为什么市场具体品种K线图那里那个侧边栏为什么有一段空间空了出来，K线图也是，就是这个UI布局很奇怪…至少不能让界面有一些奇怪的空白空间未占满吧” | **布局一致性与空间利用**：页面应使用统一栅格，内容区占满可用空间，留白必须有布局语义（分组/间距），不得出现未解释的空洞；sticky 侧栏在长页面需保证背景/边界连续。已确认实际浏览器无明显空白，fullPage 截图会放大 sticky 侧栏伪影；`SymbolView` 在 `<=1100px` 单列、1280 三栏属现状。1024 不是重点分辨率。 **2026-11-13 仅文档收口**：当前布局事实（外壳/间距/各页断点/内容区占满）已写入 `docs/agents/ui.md`；全局统一栅格/断点规范已由 U-15 落地（`4787687`），本项诉求由 U-15 覆盖。 | DONE(由 U-15 覆盖；规范已落 `ui.md`「全局布局规范（U-15）」) |
+| U-02 | “不同分辨率下这个布局好像不一样，而且我不明白为什么市场具体品种K线图那里那个侧边栏为什么有一段空间空了出来，K线图也是，就是这个UI布局很奇怪…至少不能让界面有一些奇怪的空白空间未占满吧” | **布局一致性与空间利用**：页面应使用统一栅格，内容区占满可用空间，留白必须有布局语义（分组/间距），不得出现未解释的空洞；sticky 侧栏在长页面需保证背景/边界连续。已确认实际浏览器无明显空白，fullPage 截图会放大 sticky 侧栏伪影；`SymbolView` 在 `<=1100px` 单列、1280 三栏属现状。1024 不是重点分辨率。 **2026-11-13 仅文档收口**：当前布局事实（外壳/间距/各页断点/内容区占满）已写入 `docs/agents/ui.md`；全局统一栅格/断点规范已由 U-15 落地（`2a15cb7`），本项诉求由 U-15 覆盖。 | DONE(由 U-15 覆盖；规范已落 `ui.md`「全局布局规范（U-15）」) |
 | U-03 | “实时动态的显示我觉得有没有可能去设计一个详情呢，因为这是成交记录，我还是希望看到这个品种成交时我是在哪里开仓哪里平仓，具体是在什么时间开平仓的” | **成交可追溯性**：每笔成交需可下钻详情（品种、方向、开平、成交时间、价格、手数、订单号、手续费/盈亏），详情以弹窗承载；当前“实时动态”只取最近 6 条成交摘要，无详情入口。用户进一步确认：当前打开哪个品种的 K 线图，就在该图上标注这个品种的成交买卖点（按成交时间定位对应周期的 K 线，按成交价定位价格轴位置；悬浮显示摘要，点击标记打开同一成交详情）；按品种聚合的开平配对视图作为后续增强（改动较大，后续讨论）。后端现有 `/trades`、`/orders` 列表，无单笔详情接口。 | SUPERSEDED(并入 R-06/R-15；B 批已提交 `7210f1d`) |
 | U-04 | “界面所有的e2e_数字的显示也有点奇怪…应该按照用户名去显示的”；确认“交易账号也是如此，因为交易账号有设置名称的，只显示名称就可以” | **身份展示规范**：界面禁止展示用户 ID；用户账号直接显示 `username`（不显示 `#ID`）；交易账号只显示 `trade_accounts.name`，不显示资金账号、前置地址、broker_id/user_id。当前 `web_users` 已有 `id`（主键）与 `username`（唯一），不是表结构缺失；问题是 `/me` 未返回 `id`、前端 `TradeAccountView` 未声明 `owner_id`，无法判断“我的账号”。 | DONE(W12-A S-11 PASS；证据 wave §9) |
 | U-05 | “没有页面的地方我觉得可以加个页面不存在之类的标识让用户知道” | **错误路由**：路由表无 catch-all；已登录访问未知路径时外壳保留、内容区空白、标题回退默认值。正确范式：渲染明确的 404 页面（“页面不存在”+当前路径提示），并提供返回总览/上一页入口。 | DONE(W12-A S-12 PASS) |
@@ -90,7 +90,7 @@
 | U-12 | C2 策略页：实例 STOPPED 时 toast/状态说明为英文 | 状态/提示文案应统一中文、面向用户；与 S-12 错误反馈规范一致 | DONE：中文状态/提示回归断言通过 |
 | U-13 | C2 策略页：创建策略成功 toast 仍显示 `STOPPED` 英文状态 | 成功提示用中文语义，不直接暴露内部状态枚举 | DONE：中文状态/提示回归断言通过 |
 | U-14 | C2 策略页：策略类型 `USER` 显示为英文 | 类型标签中文化（用户策略/系统策略），不暴露枚举 | DONE：中文状态/提示回归断言通过 |
-| U-15 | 不同页面布局/断点/留白不统一 | 需要全局布局规范：栅格、间距、断点、内容区占满、窄屏策略 | DONE（`4787687`）：B0 令牌化 + B1 760/900/1100 断点 + B2 标题/间距/空态/页头/表单/404；P2 已收口；规范已提炼到 `docs/agents/ui.md`「全局布局规范（U-15）」；两栏列表 540/560 为规范例外；原 spec/audit 临时页已删除 |
+| U-15 | 不同页面布局/断点/留白不统一 | 需要全局布局规范：栅格、间距、断点、内容区占满、窄屏策略 | DONE（`2a15cb7`）：B0 令牌化 + B1 760/900/1100 断点 + B2 标题/间距/空态/页头/表单/404；P2 已收口；规范已提炼到 `docs/agents/ui.md`「全局布局规范（U-15）」；两栏列表 540/560 为规范例外；原 spec/audit 临时页已删除 |
 
 ## 4. 验收发现的需求变更（待 product 转写；验收期不改代码）
 
@@ -141,7 +141,7 @@
 | F-101 | 回测策略版本竞态 | 新建回测快速切换策略时，旧策略详情/版本响应不得覆盖新选择 | 非目标：不改回测接口；依赖：无 | E2E 快速 A→B 切换后，提交 strategy_id 与 version 均属于 B；`vue-tsc` 通过 | P1 | DONE：D 批复验竞态组件测试通过 |
 | F-102 | 策略重复提交 / Admin 实盘实例双开 | 策略创建/新版本/建实例加提交锁；后端对实盘账号实例加唯一约束/幂等，admin 不跳过活跃实例上限 | 非目标：不改策略语义；依赖：后端唯一约束/配额校验 | 双击创建只产生一个实例；admin 不能创建第二个同配置的实盘账号实例；E2E + pytest | P1 | DONE：D 批复验；双击锁 3 passed + admin 配额 pytest 通过 |
 | F-103 | 云端口暴露公网 | 云部署 profile 将 5432/6379/8000/8673 绑 127.0.0.1 或去掉 ports，仅受控反代 | 非目标：不改本机开发网络；依赖：ops 云部署基线 | 云上 `ss -ltnp` 无 0.0.0.0 的 DB/Redis/API/前端监听 | P1（云上 P0） | DEFERRED(本地；云部署前升 OPEN；owner=ops) |
-| F-107 | Setup 提交绕过校验 | `submit()` 首行 in-flight guard，提交前 valid 复核；后端 bootstrap 密码策略同步 ≥8（并入 F-13） | 非目标：不改首启流程；依赖：F-13 | Enter 连按只发一次；弱口令被前后端拒绝；E2E | P1 | DONE（`fd22c6e`）：in-flight + valid 复核；Setup 组件测试通过 |
+| F-107 | Setup 提交绕过校验 | `submit()` 首行 in-flight guard，提交前 valid 复核；后端 bootstrap 密码策略同步 ≥8（并入 F-13） | 非目标：不改首启流程；依赖：F-13 | Enter 连按只发一次；弱口令被前后端拒绝；E2E | P1 | DONE（`b292c15`）：in-flight + valid 复核；Setup 组件测试通过 |
 
 ### 批次 A1：已闭环（2026-11-08）
 
@@ -210,7 +210,7 @@
 
 | F-ID | 来源 | 级别 | 建议批次 | 状态 |
 |---|---|---|---|---|
-| F-109 | F-01 review：确认框摘要可能落后于最终 payload；可平量降 0 时静默关闭 | P2 | A2 | DONE（`fd22c6e`）：确认框冻结同源 payload；可平量降 0 可见提示不静默关闭 |
+| F-109 | F-01 review：确认框摘要可能落后于最终 payload；可平量降 0 时静默关闭 | P2 | A2 | DONE（`b292c15`）：确认框冻结同源 payload；可平量降 0 可见提示不静默关闭 |
 | F-114 | 318 事件：CTP 认证失败 7/8 后 session/worker 不主动重建，epoch 冻结；非服务窗口 4097 后窗口恢复也不自愈 | P1 | A2 | DONE：代码 `854efbe`、链路 PASS；B-013 16:00 窗口恢复 PASS |
 
 > 已 DONE 并移出：F-113（交易时段单测 PASS）、F-115（UserID 长度功能/部署 PASS）；证据见 `baseline-findings.md §0`。
