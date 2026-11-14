@@ -4,6 +4,7 @@ tests/processes/test_trade_gateway.py
 tests/processes/test_trade_gateway_retained.py
 tests/processes/test_trading_router.py
 tests/processes/test_accounts_router.py
+tests/processes/test_accounts_write_scope.py
 tests/processes/test_stream.py
 tests/processes/test_manual_order.py
 tests/processes/test_order_cancel.py

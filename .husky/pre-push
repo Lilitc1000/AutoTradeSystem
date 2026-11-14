@@ -1,34 +1,77 @@
 #!/usr/bin/env bash
-# pre-push：推送前全量测试（保险闸——容器优先，本机兜底，都没有则警告不阻塞）
+# pre-push：推送前全量测试 + 类型检查（保险闸——容器优先，本机兜底；
+#           无可用环境时明确警告并继续，但不允许静默跳过）
 #
 # 为什么放 pre-push 而不是 pre-commit：全量 pytest ~20s，放提交时会太吵；
 # 推送是代码离开本机的最后关口，值得跑一遍。
+# mypy 与 pre-commit 的检查保持一致，推送前再兜一次类型门禁。
 
 set -u
 
-cd "" || exit 1
+cd "$(git rev-parse --show-toplevel)" || exit 1
 
 CONTAINER="devcontainer-app-1"
 container_running() {
-    docker info >/dev/null 2>&1 && docker ps --format '{{.Names}}' 2>/dev/null | grep -qx ""
+    docker info >/dev/null 2>&1 && docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$CONTAINER"
 }
 
 if container_running; then
     # docker.exe 不支持 UNC 工作目录——先切本地盘
     case "$PWD" in //*) cd /tmp 2>/dev/null || cd / ;; esac
+
     echo "[gate] 后端全量测试（容器内 pytest）..."
-    if ! docker exec "" bash -c 'cd /workspace/backend && PYTHONPATH=src python3 -m pytest tests -q'; then
+    if ! docker exec -w /workspace/backend "$CONTAINER" \
+        bash -c 'PYTHONPATH=src python3 -m pytest tests -q'; then
         echo "[gate] 测试未通过，推送被阻止"
         exit 1
     fi
-elif command -v pytest >/dev/null 2>&1 && python3 -c 'import futures_trading' 2>/dev/null; then
-    echo "[gate] 后端全量测试（本机 pytest）..."
-    if ! (cd backend && PYTHONPATH=src python3 -m pytest tests -q); then
-        echo "[gate] 测试未通过，推送被阻止"
+
+    echo "[gate] 后端类型检查（容器内 mypy src）..."
+    if ! docker exec -w /workspace/backend "$CONTAINER" python3 -m mypy src; then
+        echo "[gate] 类型检查未通过，推送被阻止"
         exit 1
     fi
 else
-    echo "[gate][warn] 无测试环境（容器未运行/本机无依赖），跳过全量测试——请自行确认"
+    ran_pytest=0
+    ran_mypy=0
+
+    if command -v pytest >/dev/null 2>&1 && python3 -c 'import futures_trading' 2>/dev/null; then
+        echo "[gate] 后端全量测试（本机 pytest）..."
+        if ! (cd backend && PYTHONPATH=src python3 -m pytest tests -q); then
+            echo "[gate] 测试未通过，推送被阻止"
+            exit 1
+        fi
+        ran_pytest=1
+    elif python3 -c 'import pytest' 2>/dev/null && python3 -c 'import futures_trading' 2>/dev/null; then
+        echo "[gate] 后端全量测试（本机 pytest，python -m）..."
+        if ! (cd backend && PYTHONPATH=src python3 -m pytest tests -q); then
+            echo "[gate] 测试未通过，推送被阻止"
+            exit 1
+        fi
+        ran_pytest=1
+    fi
+
+    if command -v mypy >/dev/null 2>&1; then
+        echo "[gate] 后端类型检查（本机 mypy src）..."
+        if ! (cd backend && mypy src); then
+            echo "[gate] 类型检查未通过，推送被阻止"
+            exit 1
+        fi
+        ran_mypy=1
+    elif python3 -c 'import mypy' 2>/dev/null; then
+        echo "[gate] 后端类型检查（本机 mypy src，python -m）..."
+        if ! (cd backend && python3 -m mypy src); then
+            echo "[gate] 类型检查未通过，推送被阻止"
+            exit 1
+        fi
+        ran_mypy=1
+    fi
+
+    if [ "$ran_pytest" -eq 0 ] || [ "$ran_mypy" -eq 0 ]; then
+        [ "$ran_pytest" -eq 0 ] && echo "[gate][warn] 无测试环境（容器未运行/本机无 pytest 依赖），未执行全量测试"
+        [ "$ran_mypy" -eq 0 ] && echo "[gate][warn] 无 mypy 环境（容器未运行/本机未装），未执行类型检查"
+        echo "[gate][warn] 推送继续，但上述门禁未验证——请自行确认（本机请用 devcontainer 或安装依赖）"
+    fi
 fi
 
 exit 0

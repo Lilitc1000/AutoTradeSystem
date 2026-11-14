@@ -19,7 +19,7 @@ import json
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any, cast
+from typing import Any, TypedDict, cast
 from uuid import uuid4
 
 from sqlalchemy import func, select
@@ -805,6 +805,23 @@ async def update_oco_group(
         }
 
 
+class _UpsertBracketValues(TypedDict):
+    """``_upsert_bracket`` 的关键字参数；避免 ``**dict[str, object]`` 丢失类型。"""
+
+    parent_order_id: str
+    account_id: int
+    instance_id: str | None
+    contract: str
+    symbol: str
+    direction: str
+    quantity: Decimal
+    stop_loss_price: Decimal | None
+    take_profit_price: Decimal | None
+    trailing_mode: str
+    trail_distance: Decimal | None
+    quantity_by_kind: Mapping[str, Decimal] | None
+
+
 async def _upsert_bracket(
     session: AsyncSession,
     *,
@@ -904,7 +921,7 @@ async def upsert_bracket_from_fill(
     """
     if quantity <= 0 or (stop_loss_price is None and take_profit_price is None):
         return
-    values = {
+    values: _UpsertBracketValues = {
         "parent_order_id": parent_order_id,
         "account_id": account_id,
         "instance_id": instance_id,

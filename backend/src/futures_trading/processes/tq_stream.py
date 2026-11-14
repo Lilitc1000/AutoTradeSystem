@@ -39,7 +39,7 @@ import time
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
@@ -52,6 +52,11 @@ from futures_trading.trading.infrastructure.parquet_store import (  # noqa: E402
     latest_ts,
 )
 
+if TYPE_CHECKING:
+    import pandas as pd
+
+    from futures_trading.common.settings import Settings
+
 logger = logging.getLogger("tq_stream")
 
 
@@ -59,7 +64,7 @@ class _AlarmBreak(Exception):
     """alarm 中断 wait_update（非错误——用于定期检查控制信号）。"""
 
 
-def _alarm_break(_signum, _frame):
+def _alarm_break(_signum: int, _frame: Any) -> None:
     raise _AlarmBreak()
 
 # 周期 → 秒数
@@ -122,7 +127,7 @@ def _quote_payload(quote: Any, symbol: str) -> dict[str, Any]:
     }
 
 
-def _to_beijing(value: Any):
+def _to_beijing(value: Any) -> pd.Timestamp:
     """TQSDK datetime（UTC 纳秒）→ 北京时间 naive datetime。
 
     TQSDK 的 kline datetime 列是 unix epoch 纳秒（UTC）——直接 pd.Timestamp
@@ -179,12 +184,12 @@ def _bar_from_row(
         symbol=symbol,
         interval_minutes=interval_minutes,
         ts=_to_beijing(row["datetime"]).to_pydatetime(),
-        open=Price(str(row["open"])),
-        high=Price(str(row["high"])),
-        low=Price(str(row["low"])),
-        close=Price(str(row["close"])),
-        volume=Quantity(str(row["volume"])),
-        open_interest=Quantity(_opt(row.get("close_oi")) or "0"),
+        open=Price(Decimal(str(row["open"]))),
+        high=Price(Decimal(str(row["high"]))),
+        low=Price(Decimal(str(row["low"]))),
+        close=Price(Decimal(str(row["close"]))),
+        volume=Quantity(Decimal(str(row["volume"]))),
+        open_interest=Quantity(Decimal(_opt(row.get("close_oi")) or "0")),
         contract=contract,
         final=final,
     )
@@ -472,7 +477,7 @@ def _load_credentials() -> tuple[str, str]:
     return "", ""
 
 
-def _settings():
+def _settings() -> Settings:
     from futures_trading.common.settings import settings
 
     return settings
@@ -502,7 +507,7 @@ def run(symbols: list[str], intervals: list[str]) -> int:
     ps = r.pubsub()
     ps.subscribe(channel("maintenance:control"), channel("md.subscribe"))
 
-    def _wait_resume(pubsub) -> None:
+    def _wait_resume(pubsub: Any) -> None:
         while True:
             msg = pubsub.get_message(timeout=1.0)
             if msg is not None and msg.get("data") == "resume":
@@ -734,8 +739,8 @@ def main() -> int:
     # 大小写不敏感匹配：注册表的品种有大小写之分（rb 小写、TA 大写），
     # 配置里写错大小写会被静默跳过（实测 33 个只订阅到 16 个）
     by_lower = {s.lower(): s for s in known}
-    wanted = []
-    skipped = []
+    wanted: list[str] = []
+    skipped: list[str] = []
     for raw in args.symbols.split(","):
         s = raw.strip()
         if not s:

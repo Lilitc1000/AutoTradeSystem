@@ -22,9 +22,10 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..infrastructure.persistence.models import Order, Trade
@@ -180,11 +181,13 @@ async def find_legacy_duplicates(
         matches = business_matches
         # 同一业务键多笔候选时，用时间差收敛；无法唯一确定则不猜。
         if len(matches) > 1:
-            timed = [
+            timed_with_delta = [
                 (row, _seconds_between(row.created_at, external.created_at))
                 for row in matches
             ]
-            timed = [(row, delta) for row, delta in timed if delta is not None]
+            timed: list[tuple[Order, float]] = [
+                (row, delta) for row, delta in timed_with_delta if delta is not None
+            ]
             timed.sort(key=lambda item: item[1] or 0.0)
             in_window = [
                 (row, delta)
@@ -330,12 +333,16 @@ async def apply_legacy_repair(
             manual.updated_at = datetime.now(UTC)
             # 迁移外部行成交到 manual 行（账本行保留，不删除）
             moved = (
-                await session.execute(
-                    update(Trade)
-                    .where(Trade.order_pk == external.id)
-                    .values(order_pk=manual.id)
-                )
-            ).rowcount or 0
+                cast(
+                    CursorResult[Any],
+                    await session.execute(
+                        update(Trade)
+                        .where(Trade.order_pk == external.id)
+                        .values(order_pk=manual.id)
+                    ),
+                ).rowcount
+                or 0
+            )
             stats["trades_moved"] += int(moved)
             await refresh_order_fill(session, int(manual.id))
             stats["linked"] += 1

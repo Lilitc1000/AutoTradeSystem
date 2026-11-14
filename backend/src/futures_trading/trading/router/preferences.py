@@ -16,6 +16,7 @@ TQSDK 凭据加密存储：Fernet（common.crypto，SETTINGS_ENCRYPTION_KEY）�
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
@@ -36,11 +37,9 @@ ALLOWED_KEYS = {"indicator_params", "default_interval", "theme"}
 _ENV_PATH = None  # 延迟解析（容器路径 /workspace/.devcontainer/.env）
 
 
-def _env_path():
+def _env_path() -> Path:
     global _ENV_PATH
     if _ENV_PATH is None:
-        from pathlib import Path
-
         # src/futures_trading/trading/router/preferences.py → repo 根 .devcontainer/.env
         _ENV_PATH = Path(__file__).resolve().parents[5] / ".devcontainer" / ".env"
     return _ENV_PATH

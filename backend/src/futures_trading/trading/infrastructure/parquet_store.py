@@ -18,6 +18,7 @@ import os
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
+from typing import cast
 
 import pandas as pd
 
@@ -212,7 +213,7 @@ def latest_ts(symbol: str, interval: str) -> datetime | None:
     ts = pd.to_datetime(pd.Series(values)).max()
     if pd.isna(ts):
         return None
-    return ts.to_pydatetime()
+    return cast(datetime, ts.to_pydatetime())
 
 
 def bars_to_df(bars: list[Bar]) -> pd.DataFrame:

@@ -277,9 +277,9 @@ class CtpMarketData(MarketDataPort):
         # F80-A：无 account_id 上下文时只告警一次，避免每 tick 刷屏。
         self._missing_account_warned = False
         # F80-C1：动态订阅/退订与能力探测（md_gateway 注入）。
-        # tick_listener(contract) 在每笔合约匹配 tick 时回调；subscription_listener
+        # tick_listener(contract, epoch) 在每笔合约匹配 tick 时回调；subscription_listener
         # (contract, action, ok, error_id, error_msg) 在柜台订阅/退订结果回来时回调。
-        self._tick_listener: Callable[[str], Any] | None = None
+        self._tick_listener: Callable[[str, int], Any] | None = None
         self._subscription_listener: Callable[[str, str, bool, int, str], Any] | None = None
         # session_listener(state: "up"|"down")：worker 登录就绪/柜台断线回调。
         # md_gateway 用它把 capability 置 session_down，避免读到 TTL 内的旧快照
@@ -346,7 +346,7 @@ class CtpMarketData(MarketDataPort):
     def set_listeners(
         self,
         *,
-        tick: Callable[[str], Any] | None = None,
+        tick: Callable[[str, int], Any] | None = None,
         subscription: Callable[[str, str, bool, int, str], Any] | None = None,
         session: Callable[[str], Any] | None = None,
     ) -> None:

@@ -226,7 +226,6 @@ async def import_settlement(
     """
     legacy_all_accounts = account_id is None
     if legacy_all_accounts:
-        diffs: list[str] = []
         summary: dict[str, Any] = {
             "ok": False,
             "account_id": None,

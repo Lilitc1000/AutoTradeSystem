@@ -826,7 +826,9 @@ async def _order_quote_check(
     try:
         snapshot = read_quote(command.symbol, command.contract, command.account_id)
     except Exception as exc:  # noqa: BLE001 - 行情读取异常必须拒绝报单
-        detail = {
+        # 显式标注：两个分支的 detail 值类型不同（int/str/None/float），
+        # 不能由第一处赋值把变量窄化成 str | int | None。
+        detail: dict[str, Any] = {
             "reason": QuoteUnavailableReason.REDIS_UNAVAILABLE.value,
             "environment": environment,
             "account_id": command.account_id,
@@ -1196,7 +1198,7 @@ async def _consume_orders(
                 continue
         try:
             if prepare is not None:
-                await prepare(command.symbol)
+                await prepare(command.symbol, command.account_id)
             result = await executor.execute(command)  # type: ignore[attr-defined]
         except Exception as exc:  # noqa: BLE001 - 单笔失败不拖垮出口
             logger.exception("指令执行异常: %s", exc)  # type: ignore[attr-defined]
@@ -2852,20 +2854,27 @@ class TradeGateway(ProcessBase):
                 self.logger.error("交易账号 %s 配置非法，跳过连接：%s", account_id, exc)
                 continue
             scoped = _ScopedBus(bus, account_id)
+
+            # 一个进程内多账号共享记录写点，必须补 account_id（M8/Wave 2
+            # 读链路按账号隔离的前提；本批先保证新订单行带账号）。
+            # 用具名闭包而非 lambda：默认参数在定义时绑定当前账号，
+            # 同时可标注类型（mypy 无法推断带默认参数的 lambda）。
+            def _record_sink(record: dict[str, Any], aid: int = account_id) -> None:
+                self._record_order_projection({**record, "account_id": aid})
+
+            # worker 重启/断线重连：立即 fail-closed 并触发柜台三类查询修复
+            # （W1-08；W2-11 复用同一 _resync_session 入口）。
+            def _on_session_reset(
+                aid: int = account_id, table: dict[int, GatewaySession] = sessions
+            ) -> None:
+                self._schedule_resync(aid, table)
+
             gateway = CtpTradeGateway(
                 ctp_config,
                 scoped,
                 instruments,
-                # 一个进程内多账号共享记录写点，必须补 account_id（M8/Wave 2
-                # 读链路按账号隔离的前提；本批先保证新订单行带账号）。
-                record_sink=lambda record, aid=account_id: self._record_order_projection(
-                    {**record, "account_id": aid}
-                ),
-                # worker 重启/断线重连：立即 fail-closed 并触发柜台三类查询修复
-                # （W1-08；W2-11 复用同一 _resync_session 入口）。
-                on_session_reset=lambda aid=account_id, table=sessions: self._schedule_resync(
-                    aid, table
-                ),
+                record_sink=_record_sink,
+                on_session_reset=_on_session_reset,
             )
             try:
                 await gateway.start()
@@ -3195,9 +3204,15 @@ class TradeGateway(ProcessBase):
             self._delayed_resync(session, delay), name=f"resync-{account_id}"
         )
         self._resync_tasks[account_id] = task
-        task.add_done_callback(
-            lambda t, aid=account_id, table=sessions: self._resync_done(aid, table, t)  # noqa: B023
-        )
+
+        def _on_resync_done(
+            t: asyncio.Task[Any],
+            aid: int = account_id,
+            table: dict[int, GatewaySession] = sessions,
+        ) -> None:
+            self._resync_done(aid, table, t)
+
+        task.add_done_callback(_on_resync_done)
 
     async def _delayed_resync(self, session: GatewaySession, delay: float) -> bool:
         if delay > 0:

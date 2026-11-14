@@ -40,6 +40,19 @@ if [ -n "$backend_files" ]; then
     else
         echo "[gate][warn] 无 ruff 环境（容器未运行/本机未装），跳过 ruff 检查——请自行确认"
     fi
+
+    echo "[gate] mypy 类型检查（backend: mypy src）"
+    if container_running; then
+        # docker.exe 不支持 UNC 工作目录（Windows git 通道实踩）——先切本地盘
+        case "$PWD" in //*) cd /tmp 2>/dev/null || cd / ;; esac
+        docker exec -w /workspace/backend "$CONTAINER" python3 -m mypy src || status=1
+    elif command -v mypy >/dev/null 2>&1; then
+        (cd backend && mypy src) || status=1
+    elif python3 -c 'import mypy' 2>/dev/null; then
+        (cd backend && python3 -m mypy src) || status=1
+    else
+        echo "[gate][warn] 无 mypy 环境（容器未运行/本机未装），跳过类型检查——请自行确认"
+    fi
 fi
 
 if [ -n "$frontend_files" ]; then

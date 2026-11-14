@@ -64,10 +64,10 @@ async def rollover_daily_pnl(now: datetime | None = None) -> dict[str, Any]:
         ).all()
         accounts_by_instance: dict[str, set[int]] = defaultdict(set)
         latest_account: dict[str, int | None] = {}
-        for instance_id, account_id in order_rows:
-            latest_account[instance_id] = account_id
-            if account_id is not None:
-                accounts_by_instance[instance_id].add(int(account_id))
+        for instance_id, row_account_id in order_rows:
+            latest_account[instance_id] = row_account_id
+            if row_account_id is not None:
+                accounts_by_instance[instance_id].add(int(row_account_id))
         active_by_owner = {
             owner_id: int(account_id)
             for owner_id, account_id in (

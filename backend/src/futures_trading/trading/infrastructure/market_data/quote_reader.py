@@ -22,7 +22,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
-from typing import Any
+from typing import Any, cast
 
 from ....common.settings import settings
 
@@ -577,9 +577,9 @@ def select_quote(
         # 无有效候选：优先暴露第一个允许源的失败原因（TQ 优先仅限 SIM/研究）。
         reason = QuoteUnavailableReason.INVALID_PAYLOAD
         for source in allowed:
-            item = parsed.get(source)
-            if item is not None and item.reason is not None:
-                reason = item.reason
+            parsed_item = parsed.get(source)
+            if parsed_item is not None and parsed_item.reason is not None:
+                reason = parsed_item.reason
                 break
         return _unavailable(
             environment=env,
@@ -695,7 +695,7 @@ class QuoteSnapshotReader:
             self._sync_client = redis_sync.Redis.from_url(
                 settings.redis_url, decode_responses=True, socket_timeout=0.5
             )
-        return self._sync_client.get(key)
+        return cast("str | None", self._sync_client.get(key))
 
     # ---- F80-C1 capability（可选注入，不改变默认读取路径）----
 
@@ -804,19 +804,21 @@ class QuoteSnapshotReader:
             )
         if snapshot.available:
             return replace(snapshot, capability=capability)
-        reason = snapshot.reason
-        if reason in (
+        snapshot_reason: QuoteUnavailableReason | None = snapshot.reason
+        if snapshot_reason in (
             None,
             QuoteUnavailableReason.CTP_NO_TICK,
             QuoteUnavailableReason.CTP_NOT_SUBSCRIBED,
         ):
             if capability == "unknown" and state == "unsubscribed":
-                reason = QuoteUnavailableReason.CTP_NOT_SUBSCRIBED
+                snapshot_reason = QuoteUnavailableReason.CTP_NOT_SUBSCRIBED
             elif capability == "unknown":
-                reason = QuoteUnavailableReason.CTP_NO_TICK
+                snapshot_reason = QuoteUnavailableReason.CTP_NO_TICK
+            elif snapshot_reason is None:
+                snapshot_reason = _CAPABILITY_REASONS.get(capability)
             else:
-                reason = _CAPABILITY_REASONS.get(capability, reason)
-        return replace(snapshot, capability=capability, reason=reason)
+                snapshot_reason = _CAPABILITY_REASONS.get(capability, snapshot_reason)
+        return replace(snapshot, capability=capability, reason=snapshot_reason)
 
     @staticmethod
     def _load(raw: Any) -> Mapping[str, Any] | None:
@@ -937,7 +939,7 @@ class QuoteSnapshotReader:
                     )
                 )
                 continue
-            if not valid_account or not resolved:
+            if not valid_account or not resolved or account_id is None:
                 candidates.append(
                     QuoteCandidate(
                         SOURCE_CTP,
@@ -1019,7 +1021,7 @@ class QuoteSnapshotReader:
                     )
                 )
                 continue
-            if not valid_account or not resolved:
+            if not valid_account or not resolved or account_id is None:
                 candidates.append(
                     QuoteCandidate(
                         SOURCE_CTP,

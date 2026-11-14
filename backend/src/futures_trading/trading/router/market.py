@@ -228,8 +228,8 @@ async def list_instruments() -> dict[str, Any]:
                 base = prev_close
             if last_close is not None and base not in (None, 0):
                 change_pct = round((last_close - base) / base * 100, 2)
-            closes = [_f(c) for c in df["close"].tail(30).tolist()]
-            closes = [c for c in closes if c is not None]
+            raw_closes = [_f(c) for c in df["close"].tail(30).tolist()]
+            closes = [c for c in raw_closes if c is not None]
         # 当日分时收盘序列（列表走势预览 + 分时图同源）
         # ⚠️ 必须按**交易日**取（含夜盘）：夜盘发生在前一自然日 21:00 起，
         # 按自然日零点截取会漏掉夜盘 → 列表走势与详情分时图不一致。
@@ -288,8 +288,8 @@ async def list_instruments() -> dict[str, Any]:
                 pick = target if (tdays == target).any() else (prior[-1] if len(prior) else None)
                 if pick is not None and (target - pick) <= pd.Timedelta(days=10):
                     picked = df5.loc[tdays == pick].sort_values("ts")
-                    today_closes = [_f(c) for c in picked["close"].tolist()]
-                    today_closes = [c for c in today_closes if c is not None]
+                    raw_today_closes = [_f(c) for c in picked["close"].tolist()]
+                    today_closes = [c for c in raw_today_closes if c is not None]
                     today_ts = [str(t) for t in picked["ts"].tolist()]
                     day_start_iso = str(pick)  # 交易日 0 点
         if has_night is None:
