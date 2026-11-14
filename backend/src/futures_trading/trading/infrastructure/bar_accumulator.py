@@ -1,9 +1,12 @@
 """分钟 K 线积累协程（P1）：md.bar.* → min1 Parquet 增量落盘。
 
 背景：akshare 分钟线接口已失效（2026-10 实测 sina 返回空 DataFrame），
-分钟历史改由**实时行情积累**——CTP md_gateway 以 min1 聚合发布
-md.bar.{symbol}，本协程落盘（ts 去重）；其余周期（3m/5m/15m/30m/60m/4h）
-由 market API 从 min1 重采样派生。
+分钟历史改由**实时行情积累**——CTP md_gateway / TQ tq_stream（ATS_TICK_FORMING
+开启时每秒）以 min1 聚合发布 md.bar.{symbol}，本协程落盘（ts 去重）；
+其余周期（3m/5m/15m/30m/60m/4h）由 market API 从 min1 重采样派生。
+
+只落 final（``final is True``）：forming bar（秒级展示用）不写磁盘，
+避免未定稿 OHLCV 污染历史；缺 final 字段按非终态处理（fail-closed）。
 
 为什么放在 api_dashboard：openctp 的 C++ 扩展与 pandas 的 C 运行时
 同进程会 segfault（md_gateway 铁律）——api_dashboard 无 CTP 扩展，
@@ -47,6 +50,10 @@ class BarAccumulator:
                     if key not in self._warned:
                         self._warned.add(key)
                         logger.info("忽略非 1 分钟 bar（%s interval=%s）", channel, interval_minutes)
+                    continue
+                # 只落 final：秒级 forming 只服务展示，落盘会污染历史 OHLCV；
+                # 缺 final 字段（旧发布端/坏消息）按非终态 fail-closed。
+                if payload.get("final") is not True:
                     continue
                 bar = payload_to_bar(payload)
                 if bar is None:

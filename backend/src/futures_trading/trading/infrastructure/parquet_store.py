@@ -13,7 +13,9 @@ P1 扩展：
 
 from __future__ import annotations
 
+import logging
 import os
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -21,6 +23,8 @@ import pandas as pd
 
 from ...common.types import ZERO, Price, Quantity
 from ..application.dtos import Bar
+
+logger = logging.getLogger(__name__)
 
 DATA_ROOT = Path(__file__).resolve().parents[4] / "data"  # repo/data
 # P2-12：行情 Parquet 的 contract 标签只有一种规范大小写——小写
@@ -180,6 +184,37 @@ def load_bars(symbol: str, interval: str) -> list[Bar] | None:
     )
 
 
+def latest_ts(symbol: str, interval: str) -> datetime | None:
+    """读取某 (symbol, interval) 的最后一根 bar 时间（启动水位恢复用）。
+
+    G-03：tq_stream 重启后据此初始化 last_closed_ts，补写停机/暂停期间的
+    缺口。只读**最后一个 row group** 的 ts 列（1m 主历史可达数百万行，整列
+    反序列化会把 tq_stream 启动拖到分钟级、且期间无法 wait_update 保活）；
+    文件按 ts 升序写入，最后一组即最新。文件缺失/损坏/空表返回 None
+    （调用方按“无历史”处理，不阻塞启动）。
+    """
+    path = _path(symbol, interval)
+    if not path.exists():
+        return None
+    try:
+        import pyarrow.parquet as pq
+
+        parquet = pq.ParquetFile(path)
+        metadata = parquet.metadata
+        if metadata is None or metadata.num_row_groups == 0:
+            return None
+        table = parquet.read_row_group(metadata.num_row_groups - 1, columns=["ts"])
+        values = table.column("ts").to_pylist()
+    except Exception:  # noqa: BLE001 - 文件损坏按无历史处理，不能让启动失败
+        return None
+    if not values:
+        return None
+    ts = pd.to_datetime(pd.Series(values)).max()
+    if pd.isna(ts):
+        return None
+    return ts.to_pydatetime()
+
+
 def bars_to_df(bars: list[Bar]) -> pd.DataFrame:
     """domain Bar 列表 → DataFrame（与磁盘格式一致）。"""
     return pd.DataFrame(
@@ -224,8 +259,8 @@ def payload_to_bar(payload: dict[str, object]) -> Bar | None:
 def append_bars(new_bars: list[Bar], symbol: str, interval: str) -> int:
     """增量追加（按 ts 去重，保留后到值）——实时 bar 落盘。
 
-    返回新增根数。单写者假设（api_dashboard 单实例）；写坏不抛（调用方
-    记录日志继续）——积累是增强功能，不能拖垮 API 进程。
+    返回新增根数。单写者假设（api_dashboard 单实例）；写坏不抛，只
+    ``logger.warning`` 后返回 0——积累是增强功能，不能拖垮调用方进程。
     """
     if not new_bars:
         return 0
@@ -252,7 +287,12 @@ def append_bars(new_bars: list[Bar], symbol: str, interval: str) -> int:
             if tmp.exists():
                 tmp.unlink(missing_ok=True)
         return max(added, 0)
-    except Exception:  # noqa: BLE001  # 落盘失败不拖垮调用方
+    except Exception as exc:  # noqa: BLE001  # 落盘失败不拖垮调用方
+        # 只记录品种/周期与截断后的异常文本，不打印 bar 内容（避免日志膨胀；
+        # 调用方按返回 0 视为本次未新增）
+        logger.warning(
+            "parquet 增量落盘失败 %s %s: %s", symbol, interval, str(exc)[:120]
+        )
         return 0
 
 

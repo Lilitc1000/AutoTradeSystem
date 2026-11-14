@@ -80,6 +80,12 @@ class Settings(BaseSettings):
     # 账户估算初始资金（P1：本地估算口径的起点；ATS_INITIAL_CAPITAL 可覆盖）
     initial_capital: Decimal = Decimal("1000000")
 
+    # 秒级 1m forming（ATS_TICK_FORMING）：tq_stream 用 TQ quote 变化喂
+    # BarAggregator，每秒发布 md.bar.{symbol} 的 1m forming（final=false）。
+    # 默认关闭＝回退到旧逻辑（forming 走 TQ kline、30s 周期）；开启后 1m final
+    # 仍以 TQ kline 为准，forming 只做展示、不落盘。
+    ats_tick_forming: bool = False
+
     # F-10 人工平仓异步任务（F10-A 只落契约；执行器 F10-B）。
     # feature flag 默认关闭：旧端点 POST /api/trading/orders 仍走同步路径，
     # F10-C 切换后由该开关回滚一个版本（设计 §7.4）。
