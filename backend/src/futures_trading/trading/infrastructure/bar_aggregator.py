@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 
@@ -66,6 +67,17 @@ class BarAggregator:
     def flush(self) -> Bar | None:
         """强制闭合当前周期（收盘/停机时用）。"""
         return self._close_current()
+
+    def snapshot(self) -> Bar | None:
+        """只读返回当前未闭合的 forming bar（``final=False``），不闭合、不重置。
+
+        供秒级展示/监控读取；返回独立快照，不改变 ``on_tick`` / ``flush`` 的
+        聚合状态。尚未收到任何 tick 时返回 None。
+        """
+        bar = self._close_current()
+        if bar is None:
+            return None
+        return replace(bar, final=False)
 
     def _close_current(self) -> Bar | None:
         if self._bucket is None or self._open is None or self._close is None:
