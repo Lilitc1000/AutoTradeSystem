@@ -6,13 +6,17 @@
 
 判定口径（docs/features/live-multi-account-execution-design.md §5）：
 
-- POSITION：柜台持仓快照 ∪ 本地 ``positions``（经实例绑定账号）；
+- POSITION：柜台持仓快照确认有敞口 ∪ 本地 ``positions``（经实例绑定账号）；
 - PROTECTIVE：``protective_orders`` 的 ARMED/TRIGGERED/EXECUTING；
 - PENDING：``strategy_pending_signals`` 的 PENDING/EXECUTING 且实例未 STOPPED；
 - OPEN_ORDERS：``orders`` 未终态。
 
-任一来源查询异常时该类按“可能有”处理（retained=true），并记录
-``unavailable_sources``；禁止把查询失败当成“无敞口”关闭会话（INV-MA-5）。
+W-MA 修订（2026-11-14，331 无快照每 30s 4097）：非 active 账号只有在
+“已确认敞口”或“存在本地证据”时才 retained。柜台快照缺失/不可用、以及
+单个来源查询异常，都不再作为 retained 的充分条件——它们只能阻止把该来源
+当成“确认无敞口”，不能反向证明“有敞口”。无快照且无本地证据的非 active
+账号归 IDLE（API 展示口径），不建立 CTP 会话。账号清单本身查询失败仍返回
+``accounts_available=False``，调用方不得据此关闭现有会话（INV-MA-5）。
 """
 
 from __future__ import annotations
@@ -119,11 +123,16 @@ async def _load_account_rows() -> list[_AccountRow]:
 
 
 async def _load_broker_position_ids(account_ids: set[int]) -> tuple[set[int], bool]:
-    """柜台持仓快照命中的账号；无快照账号视为未知（返回 available=False）。"""
+    """柜台持仓快照确认有敞口的账号 + 快照是否完整可用。
+
+    返回 ``(hit, complete)``：``hit`` 是快照中 ``Position > 0`` 的账号；
+    ``complete`` 表示快照 ok/新鲜且覆盖全部账号。快照缺失或不可用只说明
+    “无法确认无持仓”，不作为 retained 证据（W-MA 修订），否则 inactive
+    无快照账号会被误判为可能有持仓并持续启动 CTP 会话。
+    """
     rows_by_account, checked_at, ok, _available, error = (
         await read_broker_position_snapshot(sorted(account_ids))
     )
-    # ok=false / 过期快照不能证明“无持仓”，按未知处理（fail-safe 保留会话）。
     if error is not None or not ok or not snapshot_is_fresh(checked_at):
         return set(), False
     hit: set[int] = set()
@@ -136,7 +145,7 @@ async def _load_broker_position_ids(account_ids: set[int]) -> tuple[set[int], bo
                 return set(), False
             if quantity > ZERO:
                 hit.add(int(account_id))
-    # 任一账号没有快照都无法证明“无持仓”，按未知处理（fail-safe）。
+    # 缺快照的账号无法确认敞口，但也不能因此反向保留（见函数 docstring）。
     missing = set(account_ids) - set(rows_by_account)
     return hit, not missing
 
@@ -224,8 +233,8 @@ class AccountRuntimeRegistry:
     """判定 active/retained 集合（trade_gateway / md_gateway / API 共用）。
 
     ``cache_ttl`` 只用于 API 等高频只读调用；网关按自身同步周期调用时传 0，
-    避免缓存掩盖刚发生的切换。查询失败不返回空集合冒充“无敞口”，而是把
-    失败来源记入 ``unavailable_sources`` 并按不可能为空处理。
+    避免缓存掩盖刚发生的切换。单个来源查询失败/快照缺失记入
+    ``unavailable_sources`` 仅供排障，不再把它当成“可能有敞口”而保留账号。
     """
 
     def __init__(self, *, cache_ttl: float = 0.0) -> None:
@@ -296,12 +305,18 @@ class AccountRuntimeRegistry:
             and str(row.owner_status or "").lower() != "disabled"
         }
         if candidates:
-            position_ids, position_known = await self._load_or_unavailable(
+            broker_snapshot = await self._load_or_unavailable(
                 SOURCE_POSITION,
                 _load_broker_position_ids,
                 candidates,
                 unavailable,
             )
+            position_ids: set[int] = set()
+            if broker_snapshot is not None:
+                position_ids, snapshot_complete = broker_snapshot
+                if not snapshot_complete:
+                    # 快照缺失/不可用只记录来源用于排障，不构成 retained 证据。
+                    unavailable.append(SOURCE_POSITION)
             local_position_ids = await self._load_or_unavailable(
                 SOURCE_POSITION,
                 _load_local_position_ids,
@@ -330,19 +345,17 @@ class AccountRuntimeRegistry:
                 unavailable,
                 default=set(),
             )
-            # 柜台快照缺失或任一 POSITION 来源失败，都不能证明“无持仓”。
-            position_unknown = not bool(position_known) or SOURCE_POSITION in unavailable
-            failed_sources = set(unavailable)
             for account_id in candidates:
                 account_reasons: list[str] = []
-                if position_unknown or account_id in position_ids or account_id in local_position_ids:
+                # 只有“已确认柜台敞口”或本地证据才构成 retained；来源不可用
+                # 不再单独保留账号（W-MA 修订，避免 inactive 无快照账号刷 4097）。
+                if account_id in position_ids or account_id in local_position_ids:
                     account_reasons.append(RETAINED_POSITION)
-                # INV-MA-5：来源查询失败按该类“可能有”处理，不能当成“无敞口”。
-                if SOURCE_PROTECTIVE in failed_sources or account_id in protective_ids:
+                if account_id in protective_ids:
                     account_reasons.append(RETAINED_PROTECTIVE)
-                if SOURCE_PENDING in failed_sources or account_id in pending_ids:
+                if account_id in pending_ids:
                     account_reasons.append(RETAINED_PENDING)
-                if SOURCE_OPEN_ORDERS in failed_sources or account_id in order_ids:
+                if account_id in order_ids:
                     account_reasons.append(RETAINED_OPEN_ORDERS)
                 if account_reasons:
                     retained_ids.add(account_id)
@@ -367,10 +380,11 @@ class AccountRuntimeRegistry:
         *,
         default: Any = None,
     ) -> Any:
-        """执行单项来源查询；异常记入 unavailable 并按“可能有”返回。
+        """执行单项来源查询；异常记入 unavailable 并返回默认值。
 
-        POSITION 使用 ``default=None`` 表示“未知”；其余来源返回空集合，
-        但来源失败已在 ``unavailable`` 中标记，调用方必须保守保留账号。
+        POSITION 使用 ``default=None`` 表示“未知”；其余来源返回空集合。
+        来源失败只影响是否能把该来源当成“确认无敞口”，不再自动保留账号
+        （W-MA 修订）；调用方仍可从其它成功来源取得本地证据。
         """
         try:
             return await loader(account_ids)
@@ -385,7 +399,11 @@ class AccountRuntimeRegistry:
         if now - last < _WARN_INTERVAL_SECONDS:
             return
         self._warn_at[source] = now
-        logger.warning("账号运行态判定来源 %s 查询失败（按 retained 保守处理）：%s", source, exc)
+        logger.warning(
+            "账号运行态判定来源 %s 查询失败（记录不可用，仅按其它来源证据判定）：%s",
+            source,
+            exc,
+        )
 
 
 __all__ = [

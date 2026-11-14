@@ -1655,7 +1655,11 @@ class TestQueryChannelIsolation:
     async def test_reconciliation_snapshot_logs_queries_with_counts(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """W2-11：日志必须逐项证明查询发起/完成及数量（含柜台交易日）。"""
+        """W2-11：DEBUG 日志逐项证明查询发起/完成及数量（含柜台交易日）。
+
+        发起/完成明细已从 INFO 降为 DEBUG（每 30s 每账号刷屏）；错误仍走
+        ERROR/WARNING，由 _query 抛错后上层记录。
+        """
         _install_fake_mp(monkeypatch)
         _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
         _fake_worker.query_reply_on_cmd = {
@@ -1679,7 +1683,7 @@ class TestQueryChannelIsolation:
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
         gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
         await gw.start()
-        with caplog.at_level("INFO", logger=A.__name__):
+        with caplog.at_level("DEBUG", logger=A.__name__):
             await gw.reconciliation_snapshot()
         text = "\n".join(record.getMessage() for record in caplog.records)
         for query in ("ReqQryOrder", "ReqQryTrade", "ReqQryInvestorPosition", "ReqQryTradingAccount"):

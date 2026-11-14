@@ -32,5 +32,18 @@ if ! python3 -c 'import futures_trading' > /dev/null 2>&1; then
         || echo "[startup] editable 注册失败（不影响容器存活，跑 verify_env.sh 排查）" >> "$LOG_DIR/startup.log"
 fi
 
+
+# 测试库日志降噪：约束/幂等测试会产生 ERROR server log，但属于测试预期。
+# 仅对 autotrade_test 设置 log_min_messages=fatal；生产库保持默认。
+if command -v psql > /dev/null 2>&1 && [ -f /workspace/.devcontainer/.env ]; then
+    set -a
+    . /workspace/.devcontainer/.env
+    set +a
+    PGPASSWORD="${POSTGRES_PASSWORD}" psql -h db -U "${POSTGRES_USER:-autotrade}" -d postgres \
+        -c "ALTER DATABASE ${POSTGRES_DB:-autotrade}_test SET log_min_messages = 'fatal'" \
+        >> "$LOG_DIR/startup.log" 2>&1 \
+        || echo "[startup] 测试库日志级别设置失败（不影响容器存活）" >> "$LOG_DIR/startup.log"
+fi
+
 # 保持前台（PID 1 不得退出）
 exec tail -f /dev/null

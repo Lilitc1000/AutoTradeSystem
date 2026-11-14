@@ -4,7 +4,9 @@
 - active 账号永远 retained；
 - 四类 retained 来源（POSITION/PROTECTIVE/PENDING/OPEN_ORDERS）各自命中；
 - OPEN/UNKNOWN PENDING 不构成 retained（切换时会被取消）；
-- 任一来源查询失败 → 该来源按“可能有”保守保留（INV-MA-5）；
+- 非 active 无柜台快照且无本地证据 → IDLE，不因来源不可用而 retained
+  （W-MA 修订，331 场景）；
+- 来源查询异常不再单独保留账号；active 或其它来源有本地证据时仍保留；
 - 账号清单查询失败 → accounts_available=False，调用方不得关闭现有会话。
 """
 
@@ -314,9 +316,10 @@ async def test_open_orders_source_retains_inactive_account(runtime_db: Database)
     assert snapshot.reasons[202] == (RETAINED_OPEN_ORDERS,)
 
 
-async def test_source_failure_is_retained_fail_safe(
+async def test_source_failure_alone_does_not_retain_inactive(
     runtime_db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """来源查询异常本身不是 retained 证据（W-MA 修订）。"""
     owner_id = await _seed_user(runtime_db)
     await _seed_account(runtime_db, 201, owner_id=owner_id, is_active=True)
     await _seed_account(runtime_db, 202, owner_id=owner_id, is_active=False)
@@ -328,9 +331,100 @@ async def test_source_failure_is_retained_fail_safe(
 
     snapshot = await AccountRuntimeRegistry().snapshot()
 
-    assert 202 in snapshot.retained_ids
-    assert snapshot.reasons[202] == (RETAINED_PROTECTIVE,)
+    assert 202 not in snapshot.retained_ids
+    assert 201 in snapshot.retained_ids
+    assert snapshot.reasons[201] == ("ACTIVE",)
     assert SOURCE_PROTECTIVE in snapshot.unavailable_sources
+
+
+async def test_source_failure_still_keeps_active_and_local_evidence(
+    runtime_db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """来源异常时，active 与其它来源的本地证据仍必须保留。"""
+    owner_id = await _seed_user(runtime_db, username="runtime-source-failure")
+    await _seed_account(runtime_db, 201, owner_id=owner_id, is_active=True)
+    await _seed_account(runtime_db, 202, owner_id=owner_id, is_active=False)
+    await _seed_instance(
+        runtime_db, instance_id="i-202", owner_id=owner_id, account_id=202
+    )
+    await _seed_local_position(runtime_db, instance_id="i-202")
+
+    async def broken(_account_ids: set[int]) -> set[int]:
+        raise RuntimeError("protective table unavailable")
+
+    monkeypatch.setattr(account_runtime, "_load_protective_ids", broken)
+
+    snapshot = await AccountRuntimeRegistry().snapshot()
+
+    assert 201 in snapshot.retained_ids
+    assert snapshot.reasons[201] == ("ACTIVE",)
+    assert 202 in snapshot.retained_ids
+    assert snapshot.reasons[202] == (RETAINED_POSITION,)
+    assert SOURCE_PROTECTIVE in snapshot.unavailable_sources
+
+
+async def test_inactive_without_broker_snapshot_and_no_local_evidence_is_idle(
+    runtime_db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """331 场景：inactive STANDARD 无柜台快照且无本地证据 → 不 retained。"""
+    owner_id = await _seed_user(runtime_db, username="runtime-331")
+    await _seed_account(runtime_db, 201, owner_id=owner_id, is_active=True)
+    await _seed_account(runtime_db, 331, owner_id=owner_id, is_active=False)
+
+    async def only_active_snapshot(
+        account_ids: list[int],
+    ) -> tuple[dict[int, list[dict[str, object]]], str, bool, bool, None]:
+        # 331 从未连过 CTP，Redis 没有它的柜台持仓快照；201 快照可用且为空。
+        return (
+            {account_id: [] for account_id in account_ids if int(account_id) == 201},
+            datetime.now(UTC).isoformat(),
+            True,
+            True,
+            None,
+        )
+
+    monkeypatch.setattr(
+        account_runtime, "read_broker_position_snapshot", only_active_snapshot
+    )
+
+    snapshot = await AccountRuntimeRegistry().snapshot()
+
+    assert 331 not in snapshot.retained_ids
+    assert snapshot.reasons_for(331) == ()
+    assert "POSITION" in snapshot.unavailable_sources
+
+
+async def test_broker_position_snapshot_retains_inactive_account(
+    runtime_db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """柜台快照确认有敞口 → inactive 账号必须 retained。"""
+    owner_id = await _seed_user(runtime_db, username="runtime-broker-hit")
+    await _seed_account(runtime_db, 201, owner_id=owner_id, is_active=True)
+    await _seed_account(runtime_db, 202, owner_id=owner_id, is_active=False)
+
+    async def broker_hit(
+        account_ids: list[int],
+    ) -> tuple[dict[int, list[dict[str, object]]], str, bool, bool, None]:
+        return (
+            {
+                int(account_id): (
+                    [{"Position": "2"}] if int(account_id) == 202 else []
+                )
+                for account_id in account_ids
+            },
+            datetime.now(UTC).isoformat(),
+            True,
+            True,
+            None,
+        )
+
+    monkeypatch.setattr(account_runtime, "read_broker_position_snapshot", broker_hit)
+
+    snapshot = await AccountRuntimeRegistry().snapshot()
+
+    assert 202 in snapshot.retained_ids
+    assert snapshot.reasons[202] == (RETAINED_POSITION,)
+    assert "POSITION" not in snapshot.unavailable_sources
 
 
 async def test_account_query_failure_reports_unavailable(
@@ -399,10 +493,10 @@ async def test_lowercase_close_pending_retains_inactive_account(
     assert RETAINED_PENDING in snapshot.reasons[202]
 
 
-async def test_unusable_broker_snapshot_is_not_treated_as_flat(
+async def test_unusable_broker_snapshot_does_not_retain_without_evidence(
     runtime_db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """快照 ok=false/过期时不能把空 positions 当成“无持仓”（fail-safe 保留）。"""
+    """快照 ok=false/过期不再单独构成 retained（W-MA 修订）。"""
     owner_id = await _seed_user(runtime_db, username="runtime-stale-broker")
     await _seed_account(runtime_db, 201, owner_id=owner_id, is_active=True)
     await _seed_account(runtime_db, 202, owner_id=owner_id, is_active=False)
@@ -422,5 +516,39 @@ async def test_unusable_broker_snapshot_is_not_treated_as_flat(
 
     snapshot = await AccountRuntimeRegistry().snapshot()
 
+    assert 202 not in snapshot.retained_ids
+    assert 201 in snapshot.retained_ids
+    assert snapshot.reasons[201] == ("ACTIVE",)
+    assert "POSITION" in snapshot.unavailable_sources
+
+
+async def test_unusable_broker_snapshot_keeps_account_with_local_evidence(
+    runtime_db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """快照不可用时，有本地持仓证据的 inactive 账号仍 retained。"""
+    owner_id = await _seed_user(runtime_db, username="runtime-stale-local")
+    await _seed_account(runtime_db, 201, owner_id=owner_id, is_active=True)
+    await _seed_account(runtime_db, 202, owner_id=owner_id, is_active=False)
+    await _seed_instance(
+        runtime_db, instance_id="i-202", owner_id=owner_id, account_id=202
+    )
+    await _seed_local_position(runtime_db, instance_id="i-202")
+
+    async def fake_snapshot(
+        account_ids: list[int],
+    ) -> tuple[dict[int, list[dict[str, object]]], str, bool, bool, None]:
+        return (
+            {int(account_id): [] for account_id in account_ids},
+            datetime.now(UTC).isoformat(),
+            False,
+            True,
+            None,
+        )
+
+    monkeypatch.setattr(account_runtime, "read_broker_position_snapshot", fake_snapshot)
+
+    snapshot = await AccountRuntimeRegistry().snapshot()
+
     assert 202 in snapshot.retained_ids
-    assert RETAINED_POSITION in snapshot.reasons[202]
+    assert snapshot.reasons[202] == (RETAINED_POSITION,)
+    assert "POSITION" in snapshot.unavailable_sources

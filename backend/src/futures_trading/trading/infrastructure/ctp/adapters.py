@@ -656,7 +656,7 @@ class CtpMarketData(MarketDataPort):
                 tick = mapping.ctp_depth_to_tick(payload, symbol=contract)
                 owner._tick_count += 1
                 if owner._tick_count % 20 == 1:
-                    logger.info(
+                    logger.debug(
                         "CTP tick 流: %s 第 %d 笔 last=%s",
                         contract,
                         owner._tick_count,
@@ -777,7 +777,7 @@ class CtpMarketData(MarketDataPort):
         tick = mapping.ctp_depth_to_tick(payload, symbol=symbol)
         self._tick_count += 1
         if self._tick_count % 20 == 1:
-            logger.info(
+            logger.debug(
                 "CTP tick 流: %s 第 %d 笔 last=%s", contract, self._tick_count, payload.get("LastPrice")
             )
         agg = self._aggregators.get(symbol)
@@ -1363,37 +1363,39 @@ class CtpTradeGateway(OrderPort):
         快照可能保留上一交易日成交），对账口径必须用 TradingDay。
         """
         account = self.config.user_id
-        logger.info("柜台查询发起：ReqQryOrder（account=%s）", account)
+        # 每轮对账（每账号 30s）都会发起四类查询；发起/完成明细只用于排障，
+        # 放 DEBUG 避免刷屏。失败仍由 _query 抛错并由上层记 ERROR/WARNING。
+        logger.debug("柜台查询发起：ReqQryOrder（account=%s）", account)
         orders = self._query(
             "query_order",
             ORDER_SNAPSHOT,
             ORDER_SNAPSHOT_DONE,
             values={"BrokerID": self.config.broker_id, "InvestorID": self.config.user_id},
         )
-        logger.info("柜台查询完成：ReqQryOrder 返回 %d 笔（account=%s）", len(orders), account)
-        logger.info("柜台查询发起：ReqQryTrade（account=%s）", account)
+        logger.debug("柜台查询完成：ReqQryOrder 返回 %d 笔（account=%s）", len(orders), account)
+        logger.debug("柜台查询发起：ReqQryTrade（account=%s）", account)
         trades = self._query(
             "query_trade",
             TRADE_SNAPSHOT,
             TRADE_SNAPSHOT_DONE,
             values={"BrokerID": self.config.broker_id, "InvestorID": self.config.user_id},
         )
-        logger.info("柜台查询完成：ReqQryTrade 返回 %d 笔（account=%s）", len(trades), account)
-        logger.info("柜台查询发起：ReqQryInvestorPosition（account=%s）", account)
+        logger.debug("柜台查询完成：ReqQryTrade 返回 %d 笔（account=%s）", len(trades), account)
+        logger.debug("柜台查询发起：ReqQryInvestorPosition（account=%s）", account)
         positions = self._query("query_position", POSITION, POSITION_DONE)
-        logger.info(
+        logger.debug(
             "柜台查询完成：ReqQryInvestorPosition 返回 %d 行（account=%s）",
             len(positions),
             account,
         )
-        logger.info("柜台查询发起：ReqQryTradingAccount（account=%s）", account)
+        logger.debug("柜台查询发起：ReqQryTradingAccount（account=%s）", account)
         account_rows = self._query("query_account", ACCOUNT, ACCOUNT_DONE)
         trading_day = ""
         for row in account_rows:
             trading_day = str(row.get("TradingDay") or "").strip()
             if trading_day:
                 break
-        logger.info(
+        logger.debug(
             "柜台查询完成：ReqQryTradingAccount 返回 %d 行，TradingDay=%s（account=%s）",
             len(account_rows),
             trading_day or "<空>",
