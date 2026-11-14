@@ -1,7 +1,8 @@
-# 页面/动作测试覆盖与动作验收清单（供矩阵 v2）
+# 页面/动作测试覆盖与动作验收清单（供 v2 FROZEN 矩阵）
 
 > **性质**：test 角色只读验证产物。未改业务代码/DB/容器，未运行全量 E2E，未 commit。
-> **基线**：`a7163a4 docs(trading): 建立需求实现矩阵v1冻结候选`（2026-11-14）。
+> **需求状态基线**：`docs/features/requirements/current.md` `v2 FROZEN 2026-11-14`；
+> 本文只作动作→测试覆盖的**证据输入**，不定义需求状态。
 > **动作 ID 来源**：`docs/features/requirements/page-actions.md`（同日生成，规则 `<页面简称>-ACT-<两位序号>`；
 > 该文件本身未提交）。本文不再自造页面动作前缀，直接沿用其 ID；inventory 未编号的展示态/缺失动作，
 > 用 `*-STATE-*` / `*-MISSING-*` 明确标注为补充项。
@@ -45,7 +46,7 @@
 
 - `page-actions.md` 就是矩阵 v2 的页面动作清单：共 313 条，ID 规则
   `<页面简称>-ACT-<两位序号>`（如 `BT-ACT-07`、`SYMBOL-ACT-06`、`STRATD-ACT-19`、`ACCT-ACT-12`）。
-- 本文重点四页**逐条沿用这些 ID**；每条附「现有测试」「断言范围」「判定」「缺口」「v1 锚点」。
+- 本文重点四页**逐条沿用这些 ID**；每条附「现有测试」「断言范围」「判定」「缺口」「矩阵锚点」。
 - 以下动作在 inventory 中**没有 ID**，因为代码中不存在该交互（inventory §18 已判 MISSING）：
   - 回测日期区间：本文补 `BT-ACT-MISSING-01`；
   - 回测成交行点击定位 K 线：本文补 `BT-ACT-MISSING-02`。
@@ -84,7 +85,7 @@
 `tests/backtest_scan.spec.ts`、`tests/backtest_strategy_race.spec.ts`、`tests/instrument_groups.spec.ts`、
 `tests/params_schema.spec.ts`、`tests/trade_markers.spec.ts`。
 
-| 动作 ID | 动作 | 现有测试 | 断言范围 | 判定 | 缺口 | v1 锚点 |
+| 动作 ID | 动作 | 现有测试 | 断言范围 | 判定 | 缺口 | 矩阵锚点 |
 |---|---|---|---|---|---|---|
 | BT-ACT-01 | 顶部「对比 N」 | `e2e/backtest.spec.ts:45` | 勾选 2 条 → “对比 2” → 弹窗总收益行 | `E2E-REAL` | 少于 2 条 disabled、超过 3 条警告、部分报告缺失未测 | S-09 |
 | BT-ACT-02 | 顶部「刷新」 | 无 | — | `GAP` | 未测刷新后列表+当前详情同时重载/失败 | F-26 |
@@ -164,7 +165,7 @@
 `e2e/trade_detail.spec.ts`、`e2e/order_confirm.spec.ts`、`e2e/manual-close-async.spec.ts`、
 `e2e/protective_order_workflow.spec.ts`。
 
-| 动作 ID | 动作 | 现有测试 | 断言范围 | 判定 | 缺口 | v1 锚点 |
+| 动作 ID | 动作 | 现有测试 | 断言范围 | 判定 | 缺口 | 矩阵锚点 |
 |---|---|---|---|---|---|---|
 | SYMBOL-ACT-01 | 「分时」模式 | `e2e/workbench.spec.ts:60`；`e2e/market_quotes.spec.ts:249` | 按钮 active；分时图可见；夜盘 bars 填充/tick 接续（dataset） | `E2E-REAL` | 右侧 tick 断言依赖交易时段；无 tick 空态未测 | S-02/F-72 |
 | SYMBOL-ACT-02 | 「K线」模式 | `e2e/workbench.spec.ts:60` | 切回 K 线按钮 active；日线按钮可见 | `E2E-REAL` | 无 bars 空态/加载失败未测 | S-02 |
@@ -245,7 +246,7 @@
 
 ### 4.1 策略列表 `/strategies`（STRAT-ACT-01～16）
 
-| 动作 ID | 动作 | 现有测试 | 断言范围 | 判定 | 缺口 | v1 锚点 |
+| 动作 ID | 动作 | 现有测试 | 断言范围 | 判定 | 缺口 | 矩阵锚点 |
 |---|---|---|---|---|---|---|
 | STRAT-ACT-01 | 「刷新」 | 无 | — | `GAP` | 刷新列表+实例、失败错误条未测 | F-22 |
 | STRAT-ACT-02 | 「新建策略」 | `e2e/strategies_submit_guard.spec.ts:68` | 打开弹窗 | `E2E-MOCK` | 默认代码/表单重置未断言 | S-08 |
@@ -266,7 +267,7 @@
 
 ### 4.2 策略详情 `/strategies/:strategyId`（STRATD-ACT-01～42）
 
-| 动作 ID | 动作 | 现有测试 | 断言范围 | 判定 | 缺口 | v1 锚点 |
+| 动作 ID | 动作 | 现有测试 | 断言范围 | 判定 | 缺口 | 矩阵锚点 |
 |---|---|---|---|---|---|---|
 | STRATD-ACT-01 | 「← 策略库」 | 无 | — | `GAP` | 返回列表未测 | S-08 |
 | STRATD-ACT-02 | 「刷新」 | 无 | — | `GAP` | 详情+实例重载/失败未测 | F-22 |
@@ -317,7 +318,7 @@
 - **版本操作全链路零测试**：`STRATD-ACT-04~07`（切换/预览/删除）与 `STRATD-ACT-23`（删除策略）没有任何用例。
 - **实例启停只测“被拒”**：`STRATD-ACT-20/21/29` 的成功启动/停止、批量、部分失败均无测试；创建实例的主路径覆盖相对好。
 - **风控 R-10 是详情页唯一 E2E-REAL 路径**：`strategies-risk.spec.ts` 通过真实策略 API 保存/读回，证据最可靠。
-- **矩阵 v1 证据冲突**：F-22/F-23/F-24/F-25/F-53 引用 `strategies.spec.ts`，但该 spec 当前只有 4 个实例绑定用例，
+- **早期矩阵证据冲突**：F-22/F-23/F-24/F-25/F-53 引用 `strategies.spec.ts`，但该 spec 当前只有 4 个实例绑定用例，
   不包含列表刷新、竞态、版本预览、删除 API 断言；v2 应降级或补测。
 
 ---
@@ -330,7 +331,7 @@
 `tests/accounts_retained.spec.ts`、`tests/accounts_reconciliation.spec.ts`、`tests/account_usage.spec.ts`、
 `tests/account_switch.spec.ts`、`tests/ctp_session_profile.spec.ts`。
 
-| 动作 ID | 动作 | 现有测试 | 断言范围 | 判定 | 缺口 | v1 锚点 |
+| 动作 ID | 动作 | 现有测试 | 断言范围 | 判定 | 缺口 | 矩阵锚点 |
 |---|---|---|---|---|---|---|
 | ACCT-ACT-01 | admin「owner 筛选」 | `tests/accounts_owner_scope.spec.ts`；`e2e/accounts_retained.spec.ts:67` | 默认不带 owner_id；筛选带 owner_id 且只显示该 owner；普通用户无筛选 | `E2E-MOCK` | 真实多 owner 后端数据未验 | P2-01 |
 | ACCT-ACT-02 | 「添加账号」 | `e2e/accounts.spec.ts:205`；`e2e/accounts_retained.spec.ts:67` | 打开表单；他人 owner 查看时隐藏 | `E2E-REAL` | 普通用户首次开户空态未测 | S-11 |
@@ -407,7 +408,7 @@
 
 ### 7.1 P1（核心动作无证据或功能缺失）
 
-| # | 动作 ID | 类型 | 现状 | 对应 v1 |
+| # | 动作 ID | 类型 | 现状 | 对应矩阵条目 |
 |---|---|---|---|---|
 | 1 | `ACCT-ACT-12` | 功能缺失 + 无确认测试 | 直接 `DELETE`；E2E 断言直接消失 | S-11/P-06 |
 | 2 | `SYMBOL-STATE-02` | 仅数据层 T1 | 无副图/成交量柱 UI 断言 | U-15/P-08 |
@@ -469,7 +470,7 @@
 
 ## 9. 证据冲突与经验教训
 
-1. **矩阵 v1 的 F-22/F-23/F-24/F-25/F-53 证据指向不成立**：
+1. **早期矩阵的 F-22/F-23/F-24/F-25/F-53 证据指向不成立**：
    `requirements/current.md` 多行把 `strategies.spec.ts` 作为列表刷新、竞态、版本代码预览、
    删除 API 的 E2E 证据；但当前 `frontend/tests/e2e/strategies.spec.ts` 只有“实例绑定账号”4 个用例。
    v2 应降级或补测，不能继续引用。

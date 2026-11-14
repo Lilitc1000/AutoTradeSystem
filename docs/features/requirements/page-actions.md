@@ -637,5 +637,5 @@
 
 - 本次只读审计**未修改任何代码**、未运行 E2E、未 commit、未 push。
 - 新增文件仅：`docs/features/requirements/page-actions.md`。
-- 审计基线：`a7163a4 docs(trading): 建立需求实现矩阵v1冻结候选`。
+- 需求状态基线：`docs/features/requirements/current.md` `v2 FROZEN 2026-11-14`（本文为页面/动作静态审计证据）。
 - 统计口径：动作条目 313 条；页面/外壳 15 个；组件 15 个；静态可确认缺口 14 条；无法静态确认项 16 条。

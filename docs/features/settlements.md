@@ -1,6 +1,7 @@
 # 结算（/settlements）功能基线
 
-> **需求状态以 `docs/features/requirements/current.md` 为准**（相关条目：R-17 等）。
+> **需求状态以 `docs/features/requirements/current.md`（`v2 FROZEN 2026-11-14`）为准**（相关条目：R-17 等）。
+> 结算 R-17 子项保持 MISSING/PARTIAL（3 MISSING / 3 IU），不因旧 DONE 改判。
 > 本文只描述当前行为与证据，不标需求 DONE/PARTIAL；历史验收记录见 git。
 
 > 当前代码事实（2026-11-14 更新）：结算文件导入与自动识别、权益曲线与 12 指标已接；F-31/F-32/F-33/F-56 已复验。

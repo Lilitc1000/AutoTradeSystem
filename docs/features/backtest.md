@@ -1,6 +1,9 @@
 # 回测（/backtest）功能基线
 
-> **需求状态以 `docs/features/requirements/current.md` 为准**（相关条目：R-11/R-17/R-20/R-21/R-23 等）。
+> **需求状态以 `docs/features/requirements/current.md`（`v2 FROZEN 2026-11-14`）为准**
+> （相关条目：R-11/R-17/R-20/R-21/R-23 等）。回测 R-11 子项保持 MISSING/PARTIAL，不因旧 DONE 改判。
+> 冻结口径：品种选择按门槛三组（10 万 / 50 万 / 散户可做）、默认散户组高+中、前端不显示 `NO_GATE`；
+> 多周期为多规则 `context→trigger`、每周期独立指标/ATR、只用闭合 bar、持仓归属开仓规则（见 current.md §7.1）。
 > 本文只描述当前行为与证据，不标需求 DONE/PARTIAL；历史验收记录见 git。
 
 > 当前代码事实（2026-11-14 更新）：S-09/W12-C1 的页面与接口已落地；F-28/F-60 已复验。
@@ -17,7 +20,7 @@
 - 取消：`POST /api/backtest/runs/{run_id}/cancel`；`PENDING` 直接置 `CANCELLED` 并移出队列；`RUNNING` 只写 Redis 取消标记，worker 在检查点退出（`backtest_service.py:241-262`）。
 - 参数扫描：`POST /api/backtest/scan`；同步执行，仅管理员、仅内置趋势策略、最多 2 个参数（`backtest.py:104-132`）。
 - 策略下拉：`GET /api/strategies`；选择用户策略后 `GET /api/strategies/{strategy_id}` 取版本，提交时携带 `strategy_id`/`strategy_version`/`signal_intervals`/`execution_interval`（`BacktestView.vue:315-326`）。
-- 品种分组：`GET /api/market/instruments` 的 `liquidity_tier` 六档，前端 `lib/instrumentGroups.ts` 分组；散户资格 `retail_eligible` 尚未实现（见矩阵 R-21）。
+- 品种分组：`GET /api/market/instruments` 的 `liquidity_tier` 六档，前端 `lib/instrumentGroups.ts` 分组；散户组评分/排名尚未实现（见矩阵 R-20/R-21）。
 - K 线：`GET /api/market/bars?symbol=&interval=&limit=5000`（`BacktestView.vue:427-437`）；买卖点由 `trades` + 换月事件映射到 bar 起点，只有当前 K 线已加载对应 bar 时才渲染（`BacktestView.vue:471-503`、`KLineChart.vue:332-356`）。
 - 轮询：页面每 2.5s 刷新任务列表；选中任务为 `PENDING`/`RUNNING` 时同步刷新权益曲线，任务状态变化时重新加载详情（`BacktestView.vue:560-577`）。
 - 权限与配额：普通用户每日回测任务数默认 20，超限 422；管理员绕过配额；扫描仅管理员；非本人任务返回 404（`quota_service.py:145-153`、`backtest.py:61-63`）。

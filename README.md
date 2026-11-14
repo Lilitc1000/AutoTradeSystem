@@ -9,6 +9,7 @@
 |---|---|
 | AI 协作工作流 / 项目卡（任何 agent 必读） | [AGENTS.md](AGENTS.md) |
 | 各角色注意事项（产品/后端/前端/测试） | [docs/agents/](docs/agents/) |
+| 需求实现矩阵（唯一需求状态源，`v2 FROZEN 2026-11-14`） | [docs/features/requirements/current.md](docs/features/requirements/current.md) |
 | 脚本入口（测试/日志/证据/开发环境） | [scripts/README.md](scripts/README.md) |
 | 快速上手（环境/命令/提交规范） | [AGENTS.md](AGENTS.md) |
 | 历史决策、验收记录、里程碑过程 | git 历史 |

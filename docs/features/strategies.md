@@ -1,6 +1,9 @@
 # 策略库（/strategies）功能基线
 
-> **需求状态以 `docs/features/requirements/current.md` 为准**（相关条目：R-01/R-09/R-22/R-23 等）。
+> **需求状态以 `docs/features/requirements/current.md`（`v2 FROZEN 2026-11-14`）为准**
+> （相关条目：R-01/R-09/R-22/R-23/R-24）。
+> 冻结口径：新建策略双入口（常用策略只表单 / 自定义 CodeMirror6 + `PARAM_SCHEMA`，显示 label 不显示 key，禁止 JSON）；
+> 默认策略在用户创建时 seed 普通副本，可编辑/删除/回测/运行，删后不重建（详见 current.md §7.1）。
 > 本文只描述当前行为与证据，不标需求 DONE/PARTIAL；历史验收记录见 git。
 
 > 当前代码事实（2026-11-12 更新）：列表与详情已分离（`StrategiesView` + `StrategyDetailView`），
