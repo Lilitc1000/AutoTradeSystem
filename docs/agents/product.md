@@ -145,6 +145,14 @@
 - 行情按环境/用途分源：LIVE 执行只认当前 active 账号的 CTP 行情，TQ 仅研究/回测/历史/非执行展示；LIVE 无 CTP 即 `quote_unavailable` fail-closed，禁止 TQ/日线/旧价替代；`md:last` 为 TQ-only，CTP 快照按账号+合约隔离，禁止跨源字段拼接（永久口径 `inventory.md §8.8`）
 - 账号 **CTP 服务窗口**是账号字段 `trade_accounts.ctp_session_profile`（`STANDARD` / `SIMNOW_7X24`），由使用者在创建/编辑时显式选择，**不按账号名/前置地址/env 猜测**；**同时控制 CTP 行情与交易连接**：`SIMNOW_7X24` 两网关都仅 16:00–次日 09:00 服务，窗口外交易不启动/不重连并 INFO 下次开启；`STANDARD` 行情标准日盘/夜盘时段、交易常连。不参与交易环境/权限判定（`inventory.md §8.9`）
 
+## 需求矩阵职责（2026-11-14）
+
+- 维护 `docs/features/requirements/current.md`（唯一需求状态源）和稳定索引 `README.md`。
+- 需求原子化，禁止场景 DONE 掩盖子需求；E2E-MOCK 不得标 VERIFIED_DONE。
+- 变更按新 ID/版本处理；冻结后只做 delta，不重写全量矩阵。
+- `baseline-findings.md` 只作历史证据，不写 active 状态。
+- 发布结束归档 `current.md` 到 `requirements/archive/`，长期规则提炼到 workflow/角色卡。
+
 ## 本角色维护职责
 
 - **里程碑验收完成后**：① 在「里程碑总账」追加一行（阶段/内容/状态/日期）；

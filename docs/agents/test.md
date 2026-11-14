@@ -29,6 +29,9 @@
 - 派发指令必须写明测试层级；不得默认全量。
 - 复用已有证据；修复后只重跑本项 + 受影响回归。
 
+- 当前发布期验收以 `docs/features/requirements/current.md` 叶子项为单位；只有 test 可标 `VERIFIED_DONE`。
+- E2E-MOCK 不能作为 VERIFIED_DONE 证据；用户可见需求必须有真实页面/截图/操作证据。
+
 ## 验收判定与证据
 
 - 判定：PASS / FAIL / SKIP / BLOCKED / EXEMPT；每条附证据（命令/退出码、日志、SQL、API JSON、截图）。

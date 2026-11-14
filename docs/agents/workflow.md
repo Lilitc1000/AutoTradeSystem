@@ -111,8 +111,14 @@
 
 - **baseline**：`baseline-id`、`commit`、`frozen` 日期、当前 active 验收项。
 - **active 项**：每条含状态（PASS/FAIL/BLOCKED/EXEMPT/SUPERSEDED）、证据路径、owner。
-- **单一真相源**：active 状态只在当期验收文档（如 `baseline-findings.md`）维护；
-  backlog 只放未完成/阻塞；product.md 只放阶段与里程碑；不要三处重复描述。
+- **单一真相源**：当前发布期需求状态只在 `docs/features/requirements/current.md` 维护；
+  稳定入口 `docs/features/requirements/README.md`；`baseline-findings.md` 降级为历史账本，
+  backlog 只放未完成/阻塞；product.md 只放阶段与优先级；不要多处重复 DONE。
+- **需求原子化**：场景/批次 DONE 不能代表子需求 DONE；矩阵按叶子需求判定。
+  DONE 必须有代码入口、测试、真实页面路径、截图/E2E；E2E-MOCK 最高只能
+  `IMPLEMENTED_UNVERIFIED`。实现者不能自宣完成，test 验收后才能 `VERIFIED_DONE`。
+- **矩阵生命周期**：`current.md` 冻结后只做 delta；新问题进 delta/backlog，
+  新需求新 ID/版本；不因单条发现重写全量矩阵。发布结束归档到 `requirements/archive/`。
 - **变更分类**（先分类再动手）：
   1. 实现缺陷 → 回派实现角色，不改验收标准，只补回归用例。
   2. 验收标准缺陷 → product 更新标准版本，test 重验受影响项。

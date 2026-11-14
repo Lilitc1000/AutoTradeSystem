@@ -33,7 +33,7 @@
   `REQUIRED`；只有 ui 明确书面判断“无视觉/交互变化”才可记 `SKIP` 并写理由。
 - **派发前**把当前任务标 `in_progress`；**子 agent 回报后**立即更新 `completed`/`pending`，
   再决定下一步。
-- **每次向用户汇报前**核对三处一致：任务列表、`docs/features/baseline-findings.md` active 表、
+- **每次向用户汇报前**核对三处一致：任务列表、`docs/features/requirements/current.md`、
   `docs/backlog.md`；未完成项不得只留在上下文里。
 - 新会话/上下文压缩后先读最新任务列表；缺失则用 active 表 + backlog 重建。
 - 任务列表是**会话执行视图**，真相源仍是 active baseline/product；列表更新不能替代账本。
