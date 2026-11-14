@@ -440,7 +440,8 @@ class TestAccountEnvironment:
         audits = await self._audits(db, created["id"])
         changes = [row for row in audits if row.detail["reason"] == "admin_correction"]
         assert len(changes) == 1
-        assert changes[0].actor == "admin"
+        # B3.5：写审计 actor 用 WriteScope 的 role:id（用户名可变，id 稳定）。
+        assert changes[0].actor == "admin:999"
         detail = changes[0].detail
         assert detail["old_environment"] == "UNKNOWN"
         assert detail["new_environment"] == "SIM"
@@ -448,6 +449,11 @@ class TestAccountEnvironment:
         assert detail["broker_id"] == "9999"
         assert detail["environment_warning"] is None
         assert detail["instance_count"] == 0
+        assert detail["scope_mode"] == "global"
+        assert detail["view_owner_id"] is None
+        assert detail["actor_id"] == 999
+        assert detail["actor_role"] == "admin"
+        assert detail["cross_owner"] is True
 
     async def test_correct_environment_rejects_unknown(self, service: AccountService) -> None:
         created = await service.create_account(_payload())

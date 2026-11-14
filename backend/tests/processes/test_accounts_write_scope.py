@@ -12,12 +12,15 @@
 - 读接口（列表 ``owner_id`` / switch-preflight）不受影响；
 - service 层普通用户越权 404、admin 跨 owner 无 scope 拒绝；
 - 锁内复核使用 ``populate_existing=True`` 的刷新读取（真发 FOR UPDATE、刷新归属）；
-- test 的 scope 拒绝先于 ``_PROBE_COOLDOWN`` 等待（越权不等 worker 窗口）。
+- test 的 scope 拒绝先于 ``_PROBE_COOLDOWN`` 等待（越权不等 worker 窗口）；
+- B3.5：update/delete/test 成功写审计、activate/environment 补 scope 字段、
+  拒绝请求写 ``account.write_denied``（失败不改变 403/404）。
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import queue as queue_module
 import time
 from datetime import UTC, datetime
@@ -25,8 +28,8 @@ from typing import Any
 
 import pytest
 from cryptography.fernet import Fernet
-from fastapi import HTTPException
-from sqlalchemy import event
+from fastapi import HTTPException, Request
+from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from futures_trading.common import crypto
@@ -44,6 +47,7 @@ from futures_trading.trading.application.account_write_scope import (
 )
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
+    AuditLog,
     TradeAccount,
     WebUser,
 )
@@ -53,6 +57,15 @@ pytestmark = pytest.mark.asyncio
 
 # 账号写接口：全部必须走 owner scope 校验。
 WRITE_KINDS = ("update", "delete", "test", "activate", "environment")
+
+# 与真实路由一致的 method/path（拒绝审计 detail 断言用）。
+_WRITE_REQUESTS: dict[str, tuple[str, str]] = {
+    "update": ("PUT", "/api/accounts/{account_id}"),
+    "delete": ("DELETE", "/api/accounts/{account_id}"),
+    "test": ("POST", "/api/accounts/{account_id}/test"),
+    "activate": ("POST", "/api/accounts/{account_id}/activate"),
+    "environment": ("PATCH", "/api/accounts/{account_id}/environment"),
+}
 
 _PROBE_CALLS: dict[str, list[int]] = {"account_ids": []}
 
@@ -223,6 +236,44 @@ async def _active_ids(db: Database) -> set[int]:
     }
 
 
+async def _audit_rows(db: Database, action: str) -> list[dict[str, Any]]:
+    """读取指定 action 的审计（脱离 session 的普通 dict，避免懒加载）。"""
+    async with db.session() as session:
+        rows = (
+            (
+                await session.execute(
+                    select(AuditLog)
+                    .where(AuditLog.action == action)
+                    .order_by(AuditLog.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return [
+            {"actor": row.actor, "detail": dict(row.detail)} for row in rows
+        ]
+
+
+def _assert_scope_detail(
+    detail: dict[str, Any],
+    *,
+    owner_id: int | None,
+    mode: str,
+    actor_id: int,
+    actor_role: str,
+    cross_owner: bool,
+    view_owner_id: int | None = None,
+) -> None:
+    """B3.5 审计 detail 的公共 scope 字段断言。"""
+    assert detail["owner_id"] == owner_id
+    assert detail["scope_mode"] == mode
+    assert detail["view_owner_id"] == view_owner_id
+    assert detail["actor_id"] == actor_id
+    assert detail["actor_role"] == actor_role
+    assert detail["cross_owner"] is cross_owner
+
+
 @pytest.fixture
 async def accounts_db(
     db: Database, monkeypatch: pytest.MonkeyPatch
@@ -271,6 +322,8 @@ async def _invoke(
     environment: str = "LIVE",
 ) -> dict[str, Any]:
     """按接口类型调用账号写接口（与 FastAPI 路由同签名）。"""
+    method, path_template = _WRITE_REQUESTS[kind]
+    request = _http_request(method, path_template.format(account_id=account_id))
     if kind == "update":
         return await accounts_module.update_account(
             account_id,
@@ -278,18 +331,19 @@ async def _invoke(
             user,
             owner_id=owner_id,
             scope=scope,
+            request=request,
         )
     if kind == "delete":
         return await accounts_module.delete_account(
-            account_id, user, owner_id=owner_id, scope=scope
+            account_id, user, owner_id=owner_id, scope=scope, request=request
         )
     if kind == "test":
         return await accounts_module.test_account(
-            account_id, user, owner_id=owner_id, scope=scope
+            account_id, user, owner_id=owner_id, scope=scope, request=request
         )
     if kind == "activate":
         return await accounts_module.activate_account(
-            account_id, user, None, owner_id=owner_id, scope=scope
+            account_id, user, None, owner_id=owner_id, scope=scope, request=request
         )
     if kind == "environment":
         return await accounts_module.correct_environment(
@@ -298,8 +352,14 @@ async def _invoke(
             user,
             owner_id=owner_id,
             scope=scope,
+            request=request,
         )
     raise AssertionError(f"未知写接口: {kind}")
+
+
+def _http_request(method: str, path: str) -> Request:
+    """直接调用路由函数时注入的最小 Request（只供审计取 method/path）。"""
+    return Request({"type": "http", "method": method, "path": path, "headers": []})
 
 
 def _code(exc: pytest.ExceptionInfo[HTTPException]) -> str | None:
@@ -582,6 +642,372 @@ class TestServiceScope:
     async def test_service_global_scope_requires_admin_role(self) -> None:
         with pytest.raises(ValueError, match="仅管理员"):
             WriteScope(mode="global", actor_id=2, actor_role="user")
+
+
+class TestSuccessAudit:
+    """B3.5：update/delete/test 成功写审计；detail 不含凭证。"""
+
+    async def test_update_writes_audit_without_secret_values(
+        self, accounts_db: Database
+    ) -> None:
+        await accounts_module.update_account(
+            12,
+            accounts_module.AccountPatch(
+                name="改名",
+                password="n3w-s3cret",
+                auth_code="1234567890123456",
+            ),
+            _user(),
+            request=_http_request("PUT", "/api/accounts/12"),
+        )
+        rows = await _audit_rows(accounts_db, "account.updated")
+        assert len(rows) == 1
+        assert rows[0]["actor"] == "user:2"
+        detail = rows[0]["detail"]
+        assert detail["account_id"] == 12
+        _assert_scope_detail(
+            detail,
+            owner_id=2,
+            mode="self",
+            actor_id=2,
+            actor_role="user",
+            cross_owner=False,
+        )
+        assert detail["changed_fields"] == ["name", "password", "auth_code"]
+        assert detail["password_changed"] is True
+        assert detail["auth_code_changed"] is True
+        dumped = json.dumps(detail, ensure_ascii=False)
+        assert "n3w-s3cret" not in dumped
+        assert "1234567890123456" not in dumped
+        # 成功写不得产生拒绝审计。
+        assert await _audit_rows(accounts_db, "account.write_denied") == []
+
+    async def test_delete_writes_audit_with_owner_and_instances(
+        self, accounts_db: Database
+    ) -> None:
+        await accounts_module.delete_account(
+            12, _user(), request=_http_request("DELETE", "/api/accounts/12")
+        )
+        rows = await _audit_rows(accounts_db, "account.deleted")
+        assert len(rows) == 1
+        assert rows[0]["actor"] == "user:2"
+        detail = rows[0]["detail"]
+        assert detail["account_id"] == 12
+        _assert_scope_detail(
+            detail,
+            owner_id=2,
+            mode="self",
+            actor_id=2,
+            actor_role="user",
+            cross_owner=False,
+        )
+        assert detail["deleted_name"] == "acct-12"
+        assert detail["instances_cleared"] == []
+        assert detail["active_instances_stopped"] == []
+
+    async def test_test_writes_audit_with_result_summary(
+        self, accounts_db: Database
+    ) -> None:
+        await accounts_module.test_account(
+            12, _user(), request=_http_request("POST", "/api/accounts/12/test")
+        )
+        rows = await _audit_rows(accounts_db, "account.tested")
+        assert len(rows) == 1
+        assert rows[0]["actor"] == "user:2"
+        detail = rows[0]["detail"]
+        assert detail["account_id"] == 12
+        _assert_scope_detail(
+            detail,
+            owner_id=2,
+            mode="self",
+            actor_id=2,
+            actor_role="user",
+            cross_owner=False,
+        )
+        assert detail["ok"] is True
+        assert "认证" in detail["msg"]
+        assert len(detail["msg"]) <= 200
+
+    async def test_global_update_audits_cross_owner(self, accounts_db: Database) -> None:
+        await _invoke("update", 12, _admin(), scope="global")
+        detail = (await _audit_rows(accounts_db, "account.updated"))[0]["detail"]
+        assert detail["account_id"] == 12
+        _assert_scope_detail(
+            detail,
+            owner_id=2,
+            mode="global",
+            actor_id=1,
+            actor_role="admin",
+            cross_owner=True,
+        )
+
+    async def test_activate_existing_audit_has_scope_fields(
+        self, accounts_db: Database
+    ) -> None:
+        await _invoke("activate", 14, _admin(), scope="global")
+        rows = await _audit_rows(accounts_db, "account.switch")
+        assert len(rows) == 1
+        assert rows[0]["actor"] == "admin:1"
+        detail = rows[0]["detail"]
+        assert detail["new_account_id"] == 14
+        _assert_scope_detail(
+            detail,
+            owner_id=2,
+            mode="global",
+            actor_id=1,
+            actor_role="admin",
+            cross_owner=True,
+        )
+
+    async def test_environment_existing_audit_has_scope_fields(
+        self, accounts_db: Database
+    ) -> None:
+        await _invoke("environment", 12, _admin(), scope="global")
+        rows = await _audit_rows(accounts_db, "account.environment_changed")
+        corrections = [
+            row for row in rows if row["detail"].get("reason") == "admin_correction"
+        ]
+        assert len(corrections) == 1
+        assert corrections[0]["actor"] == "admin:1"
+        detail = corrections[0]["detail"]
+        assert detail["new_environment"] == "LIVE"
+        _assert_scope_detail(
+            detail,
+            owner_id=2,
+            mode="global",
+            actor_id=1,
+            actor_role="admin",
+            cross_owner=True,
+        )
+
+
+class TestWriteDeniedAudit:
+    """B3.5：被 scope 拒绝的写请求写 ``account.write_denied``（不含凭证）。"""
+
+    @pytest.mark.parametrize("kind", WRITE_KINDS)
+    async def test_all_write_endpoints_audit_denied(
+        self, accounts_db: Database, kind: str
+    ) -> None:
+        with pytest.raises(HTTPException) as exc:
+            await _invoke(kind, 12, _admin())
+        assert exc.value.status_code == 403
+        rows = await _audit_rows(accounts_db, "account.write_denied")
+        assert len(rows) == 1
+        detail = rows[0]["detail"]
+        assert detail["operation"] == kind
+        assert detail["reason"] == CROSS_OWNER_SCOPE_REQUIRED
+        assert detail["account_id"] == 12
+        method, path_template = _WRITE_REQUESTS[kind]
+        assert detail["method"] == method
+        assert detail["path"] == path_template.format(account_id=12)
+
+    async def test_admin_cross_owner_denied_is_audited(
+        self, accounts_db: Database
+    ) -> None:
+        with pytest.raises(HTTPException) as exc:
+            await _invoke("update", 12, _admin())
+        assert exc.value.status_code == 403
+        rows = await _audit_rows(accounts_db, "account.write_denied")
+        assert len(rows) == 1
+        assert rows[0]["actor"] == "admin:1"
+        detail = rows[0]["detail"]
+        assert detail["account_id"] == 12
+        assert detail["target_owner_id"] == 2
+        assert detail["operation"] == "update"
+        assert detail["reason"] == CROSS_OWNER_SCOPE_REQUIRED
+        assert detail["method"] == "PUT"
+        assert detail["path"] == "/api/accounts/12"
+        _assert_scope_detail(
+            detail,
+            owner_id=2,
+            mode="self",
+            actor_id=1,
+            actor_role="admin",
+            cross_owner=True,
+        )
+
+    async def test_owner_view_denied_is_audited(self, accounts_db: Database) -> None:
+        with pytest.raises(HTTPException) as exc:
+            await _invoke("delete", 12, _admin(), owner_id=2)
+        assert exc.value.status_code == 403
+        detail = (await _audit_rows(accounts_db, "account.write_denied"))[0]["detail"]
+        assert detail["operation"] == "delete"
+        assert detail["reason"] == READ_ONLY_OWNER_SCOPE
+        _assert_scope_detail(
+            detail,
+            owner_id=2,
+            mode="self",
+            actor_id=1,
+            actor_role="admin",
+            cross_owner=True,
+            view_owner_id=2,
+        )
+
+    async def test_normal_user_other_account_404_is_audited(
+        self, accounts_db: Database
+    ) -> None:
+        with pytest.raises(HTTPException) as exc:
+            await _invoke("test", 11, _user())
+        assert exc.value.status_code == 404
+        assert _PROBE_CALLS["account_ids"] == []
+        detail = (await _audit_rows(accounts_db, "account.write_denied"))[0]["detail"]
+        assert detail["operation"] == "test"
+        assert detail["reason"] == accounts_module.ACCOUNT_DENIED_NOT_FOUND
+        assert detail["method"] == "POST"
+        assert detail["path"] == "/api/accounts/11/test"
+        _assert_scope_detail(
+            detail,
+            owner_id=1,
+            mode="self",
+            actor_id=2,
+            actor_role="user",
+            cross_owner=True,
+        )
+
+    async def test_normal_user_owner_id_403_is_audited(
+        self, accounts_db: Database
+    ) -> None:
+        """reviewer 一般项：resolve_write_scope 的 403 也写拒绝审计。"""
+        with pytest.raises(HTTPException) as exc:
+            await _invoke("update", 12, _user(), owner_id=2)
+        assert exc.value.status_code == 403
+        assert _code(exc) == GLOBAL_SCOPE_ADMIN_ONLY
+
+        rows = await _audit_rows(accounts_db, "account.write_denied")
+        assert len(rows) == 1
+        assert rows[0]["actor"] == "user:2"
+        detail = rows[0]["detail"]
+        assert detail["account_id"] == 12
+        assert detail["operation"] == "update"
+        assert detail["reason"] == GLOBAL_SCOPE_ADMIN_ONLY
+        assert detail["method"] == "PUT"
+        assert detail["path"] == "/api/accounts/12"
+        _assert_scope_detail(
+            detail,
+            owner_id=2,
+            mode="self",
+            actor_id=2,
+            actor_role="user",
+            cross_owner=False,
+            view_owner_id=2,
+        )
+
+    async def test_normal_user_global_scope_403_is_audited(
+        self, accounts_db: Database
+    ) -> None:
+        with pytest.raises(HTTPException) as exc:
+            await _invoke("delete", 12, _user(), scope="global")
+        assert exc.value.status_code == 403
+        assert _code(exc) == GLOBAL_SCOPE_ADMIN_ONLY
+
+        rows = await _audit_rows(accounts_db, "account.write_denied")
+        assert len(rows) == 1
+        assert rows[0]["actor"] == "user:2"
+        detail = rows[0]["detail"]
+        assert detail["operation"] == "delete"
+        assert detail["reason"] == GLOBAL_SCOPE_ADMIN_ONLY
+        assert detail["method"] == "DELETE"
+        assert detail["path"] == "/api/accounts/12"
+
+    async def test_owner_id_with_scope_422_is_audited(
+        self, accounts_db: Database
+    ) -> None:
+        """reviewer 一般项：owner_id 与 scope 冲突的 422 也写拒绝审计。"""
+        with pytest.raises(HTTPException) as exc:
+            await _invoke("update", 12, _admin(), owner_id=2, scope="global")
+        assert exc.value.status_code == 422
+        assert _code(exc) == SCOPE_CONFLICT
+
+        rows = await _audit_rows(accounts_db, "account.write_denied")
+        assert len(rows) == 1
+        assert rows[0]["actor"] == "admin:1"
+        detail = rows[0]["detail"]
+        assert detail["account_id"] == 12
+        assert detail["operation"] == "update"
+        assert detail["reason"] == SCOPE_CONFLICT
+        assert detail["method"] == "PUT"
+        assert detail["path"] == "/api/accounts/12"
+        _assert_scope_detail(
+            detail,
+            owner_id=2,
+            mode="self",
+            actor_id=1,
+            actor_role="admin",
+            cross_owner=True,
+            view_owner_id=2,
+        )
+
+    async def test_environment_router_admin_only_403_is_audited(
+        self, accounts_db: Database
+    ) -> None:
+        """reviewer 一般项：environment 路由层 403 也写拒绝审计。"""
+        with pytest.raises(HTTPException) as exc:
+            await _invoke("environment", 12, _user())
+        assert exc.value.status_code == 403
+        assert _code(exc) == GLOBAL_SCOPE_ADMIN_ONLY
+
+        rows = await _audit_rows(accounts_db, "account.write_denied")
+        assert len(rows) == 1
+        assert rows[0]["actor"] == "user:2"
+        detail = rows[0]["detail"]
+        assert detail["operation"] == "environment"
+        assert detail["reason"] == GLOBAL_SCOPE_ADMIN_ONLY
+        assert detail["method"] == "PATCH"
+        assert detail["path"] == "/api/accounts/12/environment"
+        _assert_scope_detail(
+            detail,
+            owner_id=2,
+            mode="self",
+            actor_id=2,
+            actor_role="user",
+            cross_owner=False,
+        )
+
+    async def test_denied_audit_does_not_contain_secret_values(
+        self, accounts_db: Database
+    ) -> None:
+        with pytest.raises(HTTPException):
+            await accounts_module.update_account(
+                12,
+                accounts_module.AccountPatch(
+                    name="越权改名",
+                    password="denied-secret",
+                    auth_code="9999888877776666",
+                ),
+                _admin(),
+                request=_http_request("PUT", "/api/accounts/12"),
+            )
+        detail = (await _audit_rows(accounts_db, "account.write_denied"))[0]["detail"]
+        dumped = json.dumps(detail, ensure_ascii=False)
+        assert "denied-secret" not in dumped
+        assert "9999888877776666" not in dumped
+
+    async def test_denied_audit_failure_does_not_change_status(
+        self, accounts_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def _broken_audit(**kwargs: Any) -> None:
+            raise RuntimeError("audit store down")
+
+        monkeypatch.setattr(
+            accounts_module, "record_account_write_denied", _broken_audit
+        )
+        with pytest.raises(HTTPException) as forbidden:
+            await _invoke("update", 12, _admin())
+        assert forbidden.value.status_code == 403
+        assert _code(forbidden) == CROSS_OWNER_SCOPE_REQUIRED
+
+        with pytest.raises(HTTPException) as not_found:
+            await _invoke("delete", 11, _user())
+        assert not_found.value.status_code == 404
+
+        # scope 解析阶段（403/422）的审计失败同样不得改变状态码。
+        with pytest.raises(HTTPException) as owner_forbidden:
+            await _invoke("update", 12, _user(), owner_id=2)
+        assert owner_forbidden.value.status_code == 403
+
+        with pytest.raises(HTTPException) as conflict:
+            await _invoke("update", 12, _admin(), owner_id=2, scope="global")
+        assert conflict.value.status_code == 422
 
 
 class TestLockedRecheckRefreshingGet:

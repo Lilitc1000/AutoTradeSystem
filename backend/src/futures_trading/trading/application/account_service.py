@@ -6,6 +6,8 @@
 - 激活账号唯一（设激活即原子撤销其他）
 - B-014：``environment`` 显式三态（LIVE/SIM/UNKNOWN）；创建/变更写
   ``account.environment_changed`` 审计，视图返回只读 effective/warning。
+- B3.5：账号写操作成功/拒绝均审计（``account.updated`` / ``deleted`` /
+  ``tested`` / ``write_denied``），detail 只含归属/作用域/字段名，不含凭证。
 """
 
 from __future__ import annotations
@@ -122,6 +124,7 @@ _TEST_LIFETIME = 40  # worker 存活上限（兜底自杀）
 _RETRY_DELAY = 60  # SIGSEGV 后等会话释放再重试（秒）——柜台侧会话注销约 1-2 分钟
 _PROBE_COOLDOWN = 60  # 两次探测之间的最小间隔（CTP 会话释放窗口，柜台侧 1-2 分钟）
 _LAST_PROBE_END = 0.0  # 上次探测结束时刻（进程内节流）
+_AUDIT_MSG_LIMIT = 200  # 连接测试审计只留结果摘要，避免细节膨胀/夹带凭证
 
 
 @asynccontextmanager
@@ -181,6 +184,31 @@ def _account_config(
     }
 
 
+def _scope_actor(scope: WriteScope | None, fallback: str = "system") -> str:
+    """WriteScope → 审计 actor（``role:id``，用户名变更不影响归因）。
+
+    B3.5：新增/收紧的账号写审计统一用稳定 actor；``scope=None`` 仅出现在
+    进程内部调用（如创建账号后的自动激活），沿用调用方传入的 fallback。
+    """
+    if scope is None or scope.actor_id is None:
+        return fallback
+    return f"{scope.actor_role or 'unknown'}:{scope.actor_id}"
+
+
+def _write_scope_audit_fields(
+    scope: WriteScope | None, *, target_owner_id: int | None
+) -> dict[str, Any]:
+    """审计 detail 的写作用域字段（B3-C：scope/actor/跨 owner 标记）。"""
+    actor_id = scope.actor_id if scope is not None else None
+    return {
+        "scope_mode": scope.mode if scope is not None else "system",
+        "view_owner_id": scope.view_owner_id if scope is not None else None,
+        "actor_id": actor_id,
+        "actor_role": scope.actor_role if scope is not None else "system",
+        "cross_owner": bool(scope is not None and target_owner_id != actor_id),
+    }
+
+
 def _environment_audit_detail(
     row: TradeAccount,
     *,
@@ -188,9 +216,13 @@ def _environment_audit_detail(
     new: str,
     reason: str,
     instance_count: int = 0,
+    scope: WriteScope | None = None,
 ) -> dict[str, Any]:
-    """环境创建/变更审计 detail（INV-87-15：可追溯 actor/账号/新旧值与警告）。"""
-    return {
+    """环境创建/变更审计 detail（INV-87-15：可追溯 actor/账号/新旧值与警告）。
+
+    ``scope`` 只在管理员环境纠正（写接口）传入，创建路径保持原 detail。
+    """
+    detail: dict[str, Any] = {
         "account_id": row.id,
         "owner_id": row.owner_id,
         "old_environment": old,
@@ -201,6 +233,48 @@ def _environment_audit_detail(
         "instance_count": instance_count,
         "reason": reason,
     }
+    if scope is not None:
+        detail.update(_write_scope_audit_fields(scope, target_owner_id=row.owner_id))
+    return detail
+
+
+async def record_account_write_denied(
+    *,
+    scope: WriteScope | None,
+    account_id: int,
+    reason: str,
+    operation: str,
+    method: str | None = None,
+    path: str | None = None,
+) -> None:
+    """记录被 owner scope 拒绝的账号写请求（``account.write_denied``）。
+
+    路由层捕获 ``AccountWriteScopeError``/``KeyError`` 或 scope 解析失败
+    （403/422）后调用；detail 只含归属/作用域、原因码与路由 method/path
+    （不含 query、密码、auth_code 或请求 payload）。审计失败由调用方尽力
+    处理，绝不改变原 403/404/422。
+    """
+    async with _session() as session:
+        row = await session.get(TradeAccount, account_id)
+        target_owner_id = row.owner_id if row is not None else None
+        session.add(
+            AuditLog(
+                action="account.write_denied",
+                actor=_scope_actor(scope),
+                detail={
+                    **_write_scope_audit_fields(
+                        scope, target_owner_id=target_owner_id
+                    ),
+                    "account_id": account_id,
+                    "owner_id": target_owner_id,
+                    "target_owner_id": target_owner_id,
+                    "reason": reason,
+                    "operation": operation,
+                    "method": method,
+                    "path": path,
+                },
+            )
+        )
 
 
 def _ensure_access(row: TradeAccount, owner_id: int | None, is_admin: bool) -> None:
@@ -740,22 +814,51 @@ class AccountService:
                 auth_code_text = _require_auth_code(auth_code_value)
                 pending_ctp["auth_code"] = auth_code_text
             validate_ctp_fields(pending_ctp)
+            changed_fields: list[str] = []
             for field, value in updates.items():
+                if getattr(row, field) != value:
+                    changed_fields.append(field)
                 setattr(row, field, value)
-            if isinstance(password_value, str) and password_value != "":
+            password_changed = (
+                isinstance(password_value, str) and password_value != ""
+            )
+            if password_changed and isinstance(password_value, str):
                 row.encrypted_password = encrypt(password_value)
+                changed_fields.append("password")
+            auth_code_changed = auth_code_text is not None
             if auth_code_text is not None:
                 row.encrypted_auth_code = encrypt(auth_code_text)
+                changed_fields.append("auth_code")
             # F80-D：profile 只影响 CTP 建连窗口；非法值 422，不静默回落。
             if payload.get("ctp_session_profile") is not None:
-                row.ctp_session_profile = _ctp_session_profile_value(
+                new_profile = _ctp_session_profile_value(
                     payload["ctp_session_profile"]
                 )
+                if row.ctp_session_profile != new_profile:
+                    changed_fields.append("ctp_session_profile")
+                row.ctp_session_profile = new_profile
             # 配置/名称变更后上次测试结果失效——避免旧的“失败”长期挂在卡片上
             row.last_test_ok = None
             row.last_test_at = None
             row.last_test_msg = None
             row.updated_at = datetime.now(UTC)
+            # B3.5：成功写与业务同事务提交；detail 只记字段名与布尔，不含值。
+            session.add(
+                AuditLog(
+                    action="account.updated",
+                    actor=_scope_actor(scope),
+                    detail={
+                        **_write_scope_audit_fields(
+                            scope, target_owner_id=row.owner_id
+                        ),
+                        "account_id": account_id,
+                        "owner_id": row.owner_id,
+                        "changed_fields": changed_fields,
+                        "password_changed": password_changed,
+                        "auth_code_changed": auth_code_changed,
+                    },
+                )
+            )
             await session.commit()
             await session.refresh(row)
             return _to_view(row)
@@ -825,13 +928,14 @@ class AccountService:
             session.add(
                 AuditLog(
                     action="account.environment_changed",
-                    actor=actor,
+                    actor=_scope_actor(scope, fallback=actor),
                     detail=_environment_audit_detail(
                         row,
                         old=old_environment,
                         new=new_environment,
                         reason="admin_correction",
                         instance_count=0,
+                        scope=scope,
                     ),
                 )
             )
@@ -931,6 +1035,27 @@ class AccountService:
             # 否则 FK SET NULL 后记录变成无账号历史行，无法再被安全执行。
             await cancel_pending_for_account_in_session(
                 session, account_id, reason=CANCEL_ACCOUNT_INACTIVE, actor="system"
+            )
+            # B3.5：删除成功审计与业务删除同事务提交；只记 id/名称/实例清单。
+            session.add(
+                AuditLog(
+                    action="account.deleted",
+                    actor=_scope_actor(scope),
+                    detail={
+                        **_write_scope_audit_fields(
+                            scope, target_owner_id=row.owner_id
+                        ),
+                        "account_id": account_id,
+                        "owner_id": row.owner_id,
+                        "deleted_name": row.name,
+                        "instances_cleared": [
+                            instance.instance_id for instance in instances
+                        ],
+                        "active_instances_stopped": [
+                            instance.instance_id for instance in active_instances
+                        ],
+                    },
+                )
             )
             await session.flush()
             await session.delete(row)
@@ -1051,13 +1176,16 @@ class AccountService:
                 session.add(
                     AuditLog(
                         action="account.switch",
-                        actor=actor,
+                        actor=_scope_actor(scope, fallback=actor),
                         detail={
                             "old_account_ids": previous_account_ids,
                             "new_account_id": account_id,
                             "owner_id": target_owner_id,
                             "draining_instance_ids": draining_instance_ids,
                             "stop_instances": stop_instances,
+                            **_write_scope_audit_fields(
+                                scope, target_owner_id=target_owner_id
+                            ),
                         },
                     )
                 )
@@ -1365,6 +1493,22 @@ class AccountService:
                 row.last_test_ok = ok
                 row.last_test_at = datetime.now(UTC)
                 row.last_test_msg = msg
+                # B3.5：测试结果与审计同事务；msg 截断且不含凭证。
+                session.add(
+                    AuditLog(
+                        action="account.tested",
+                        actor=_scope_actor(scope),
+                        detail={
+                            **_write_scope_audit_fields(
+                                scope, target_owner_id=row.owner_id
+                            ),
+                            "account_id": account_id,
+                            "owner_id": row.owner_id,
+                            "ok": ok,
+                            "msg": msg[:_AUDIT_MSG_LIMIT],
+                        },
+                    )
+                )
                 await session.commit()
         return {"ok": ok, "msg": msg}
 

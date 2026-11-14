@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
@@ -30,9 +31,16 @@ import numpy as np
 from sqlalchemy import func, select
 
 from ...common.instrument_registry import get_instrument
+from ...common.trading_calendar import (
+    TradingCalendarError,
+    is_trading_day,
+    next_trading_day,
+)
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import Order, Settlement, Trade
 from .projections import RealizedClose, close_trade_pnls, trading_day_start
+
+logger = logging.getLogger(__name__)
 
 ANNUALIZATION = 252
 _RISK_FREE = 0.0
@@ -160,15 +168,29 @@ def _multiplier(contract: str) -> Decimal | None:
 
 
 def _trading_day(moment: datetime) -> date:
-    """成交自然时间 → 所属交易日日期（21:00 界，夜盘归次日）。
+    """成交自然时间 → 所属交易日日期（21:00 界 + 交易日历校正）。
 
     复用 ``trading_day_start``：它返回交易日起点（21:00，UTC aware）；
     起点本身落在前一自然日，+1 天即该交易日日盘自然日，作为交易日标签。
+    周五夜盘/节假日前夜还要用交易日历推进到下一个真实交易日：
     例（CST）：11-02 21:30 / 11-03 01:00 / 11-03 10:00 → 11-03；
-    11-03 21:30 → 11-04。
+    11-03 21:30 → 11-04；周五 11-06 21:30 → 下周一 11-09；
+    节前 09-30 21:30 → 节后首个交易日 10-08。
+
+    日历不可用（无缓存且刷新失败/越界）时记录 warning 并回退原 21:00
+    口径（不阻断权益 API）；日历正常时普通夜盘结果与原口径一致。
     """
     boundary = trading_day_start(moment).astimezone(_CST).date()
-    return boundary + timedelta(days=1)
+    candidate = boundary + timedelta(days=1)
+    try:
+        if is_trading_day(candidate):
+            return candidate
+        return next_trading_day(candidate)
+    except TradingCalendarError as exc:
+        logger.warning(
+            "交易日历不可用，权益交易日回退 21:00 口径（%s）：%s", candidate, exc
+        )
+        return candidate
 
 
 def _trade_metrics(closed: list[RealizedClose]) -> dict[str, Any]:

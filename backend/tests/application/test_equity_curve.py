@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+import logging
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
 
+from futures_trading.common.trading_calendar import TradingCalendarError
 from futures_trading.trading.application import equity_curve as equity_module
 from futures_trading.trading.application.equity_curve import (
     METRIC_FIELDS,
     EquitySeries,
     _equity_metrics,
     _trade_metrics,
+    _trading_day,
     build_equity_curve,
 )
 from futures_trading.trading.application.projections import (
@@ -23,6 +26,34 @@ from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 
 ACCOUNT_ID = 71001
+
+# 2026 国庆假期（10-01 ~ 10-07）：用于节前夜盘归入节后首个交易日的断言。
+_HOLIDAYS = frozenset(date(2026, 10, day) for day in range(1, 8))
+
+
+def _install_fixed_calendar(
+    monkeypatch: pytest.MonkeyPatch, holidays: frozenset[date] = _HOLIDAYS
+) -> None:
+    """把权益模块的交易日历替换为固定节假日集合，不读本地缓存/不触网。"""
+
+    def _is_trading_day(day: date | datetime, **_kwargs: object) -> bool:
+        target = day.date() if isinstance(day, datetime) else day
+        return target.weekday() < 5 and target not in holidays
+
+    def _next_trading_day(day: date | datetime, **_kwargs: object) -> date:
+        current = (day.date() if isinstance(day, datetime) else day) + timedelta(days=1)
+        while current.weekday() >= 5 or current in holidays:
+            current += timedelta(days=1)
+        return current
+
+    monkeypatch.setattr(equity_module, "is_trading_day", _is_trading_day)
+    monkeypatch.setattr(equity_module, "next_trading_day", _next_trading_day)
+
+
+@pytest.fixture(autouse=True)
+def _fixed_trading_calendar(monkeypatch: pytest.MonkeyPatch) -> None:
+    """权益测试统一使用本地固定日历，避免依赖 data/ 缓存或真实网络。"""
+    _install_fixed_calendar(monkeypatch)
 
 
 def _trade(
@@ -56,6 +87,36 @@ def test_close_trade_pnls_close_today_without_today_position_is_ignored() -> Non
     ]
     # 11-03 的今日仓为 0（开仓在上一交易日），平今不可配对 → 不产生平仓成交。
     assert close_trade_pnls(trades) == []
+
+
+def test_trading_day_normal_night_session_unchanged() -> None:
+    # 2026-11-10 周二 21:30 CST → 11-11（固定日历命中，与 21:00 口径一致）。
+    assert _trading_day(datetime(2026, 11, 10, 13, 30, tzinfo=UTC)) == date(2026, 11, 11)
+
+
+def test_trading_day_friday_night_rolls_to_next_monday() -> None:
+    # 2026-11-06 周五 21:30 CST：21:00 界的 +1 天是周六，必须推进到周一。
+    assert _trading_day(datetime(2026, 11, 6, 13, 30, tzinfo=UTC)) == date(2026, 11, 9)
+
+
+def test_trading_day_pre_holiday_night_rolls_to_next_trading_day() -> None:
+    # 2026-09-30 周三（国庆前夜）21:30 CST → 节后首个交易日 10-08。
+    assert _trading_day(datetime(2026, 9, 30, 13, 30, tzinfo=UTC)) == date(2026, 10, 8)
+
+
+def test_trading_day_falls_back_to_2100_when_calendar_unavailable(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def _unavailable(_day: object, **_kwargs: object) -> bool:
+        raise TradingCalendarError("缓存缺失且刷新失败")
+
+    monkeypatch.setattr(equity_module, "is_trading_day", _unavailable)
+    with caplog.at_level(logging.WARNING, logger=equity_module.__name__):
+        # 周五 21:30 → 回退旧口径的周六（不阻断调用方，由 test 断言降级行为）。
+        assert _trading_day(
+            datetime(2026, 11, 6, 13, 30, tzinfo=UTC)
+        ) == date(2026, 11, 7)
+    assert "交易日历不可用" in caplog.text
 
 
 def _close(contract: str, pnl: str) -> RealizedClose:
@@ -331,6 +392,27 @@ async def test_build_equity_curve_trade_range_follows_trading_day(
     )
     assert both["metrics"]["trade_count"] == 2
     assert Decimal(both["metrics"]["expectancy"]) == Decimal("100.000000")
+
+
+async def test_build_equity_curve_degrades_when_calendar_unavailable(
+    db: Database,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """交易日历不可用不得阻断权益 API：回退 21:00 口径，普通夜盘结果不变。"""
+    await _seed_night_session(db)
+    monkeypatch.setattr(equity_module, "database", db)
+
+    def _unavailable(_day: object, **_kwargs: object) -> bool:
+        raise TradingCalendarError("缓存缺失且刷新失败")
+
+    monkeypatch.setattr(equity_module, "is_trading_day", _unavailable)
+    with caplog.at_level(logging.WARNING, logger=equity_module.__name__):
+        result = await build_equity_curve(
+            ACCOUNT_ID, start=date(2026, 11, 3), end=date(2026, 11, 3)
+        )
+    assert result["metrics"]["trade_count"] == 1
+    assert "交易日历不可用" in caplog.text
 
 
 async def test_build_equity_curve_uses_settlements_without_interpolation(

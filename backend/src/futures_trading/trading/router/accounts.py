@@ -10,9 +10,10 @@ F-115：CTP 字段（含 password/auth_code）的必填/长度校验统一由 se
 
 from __future__ import annotations
 
-from typing import Any, Literal
+import logging
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.exc import IntegrityError
 
@@ -23,10 +24,12 @@ from ..application.account_service import (
     AccountRuntimeUnavailableError,
     AccountService,
     ActiveInstancesRunningError,
+    record_account_write_denied,
 )
 from ..application.account_write_scope import (
     GLOBAL_SCOPE_ADMIN_ONLY,
     AccountWriteScopeError,
+    WriteScope,
 )
 from ..infrastructure.messaging.bus import MessageBus
 from .account_scope import resolve_write_scope
@@ -34,7 +37,26 @@ from .auth import CurrentUser
 
 router = APIRouter(prefix="/api/accounts", tags=["accounts"])
 
+logger = logging.getLogger(__name__)
+
 _service: AccountService = AccountService()
+
+# 拒绝审计原因码：KeyError 既可能是账号不存在，也可能是普通用户越权
+# （service 按 404 口径合并处理，不泄露账号归属）。
+ACCOUNT_DENIED_NOT_FOUND = "ACCOUNT_NOT_FOUND_OR_FORBIDDEN"
+# 防御性兜底：resolve_write_scope 若抛出无 code 的 HTTPException 仍可审计。
+WRITE_SCOPE_DENIED = "WRITE_SCOPE_DENIED"
+
+
+async def _audit_request(request: Request) -> Request:
+    """把 Request 显式做成依赖，供拒绝审计记录 method/path。
+
+    路由被测试/脚本直接调用时不必构造 Request，默认 None 即可。
+    """
+    return request
+
+
+AuditRequest = Annotated[Request | None, Depends(_audit_request)]
 
 _EnvironmentChoice = Literal["LIVE", "SIM"]
 _SessionProfileChoice = Literal["STANDARD", "SIMNOW_7X24"]
@@ -138,6 +160,81 @@ def _scope_denied(exc: AccountWriteScopeError) -> HTTPException:
     )
 
 
+async def _write_denied_audit(
+    *,
+    scope: WriteScope | None,
+    account_id: int,
+    reason: str,
+    operation: str,
+    request: Request | None = None,
+) -> None:
+    """B3.5：拒绝请求尽力写 ``account.write_denied``，失败只告警。
+
+    拒绝审计是旁路：任何失败都不得把原 403/404/422 变成 5xx，也不得影响
+    业务回滚。只记录路由 method/path（不含 query/payload），不落请求凭证。
+    """
+    try:
+        await record_account_write_denied(
+            scope=scope,
+            account_id=account_id,
+            reason=reason,
+            operation=operation,
+            method=request.method if request is not None else None,
+            path=request.url.path if request is not None else None,
+        )
+    except Exception as exc:  # noqa: BLE001 - 拒绝审计失败不得改变 403/404/422
+        logger.warning(
+            "账号写拒绝审计失败（不影响响应） account=%s operation=%s：%s",
+            account_id,
+            operation,
+            exc,
+        )
+
+
+def _audit_scope_for(user: CurrentUser, owner_id: int | None) -> WriteScope:
+    """scope 解析失败时构造仅用于归因的 self scope（不参与业务判定）。"""
+    actor_id = int(user.id) if getattr(user, "id", None) is not None else None
+    return WriteScope(
+        mode="self",
+        actor_id=actor_id,
+        actor_role=str(getattr(user, "role", "") or ""),
+        view_owner_id=owner_id,
+    )
+
+
+def _http_error_code(exc: HTTPException) -> str:
+    """从路由层 HTTPException.detail 提取稳定错误码（无则兜底）。"""
+    detail = exc.detail
+    if isinstance(detail, dict):
+        code = detail.get("code")
+        if isinstance(code, str):
+            return code
+    return WRITE_SCOPE_DENIED
+
+
+async def _resolve_write_scope_audited(
+    user: CurrentUser,
+    *,
+    owner_id: int | None,
+    scope: str | None,
+    account_id: int,
+    operation: str,
+    request: Request | None,
+) -> WriteScope:
+    """解析写作用域；普通用户越权 403 / 参数冲突 422 也尽力写拒绝审计。"""
+    try:
+        return resolve_write_scope(user, owner_id=owner_id, scope=scope)
+    except HTTPException as exc:
+        await _write_denied_audit(
+            scope=_audit_scope_for(user, owner_id),
+            account_id=account_id,
+            reason=_http_error_code(exc),
+            operation=operation,
+            request=request,
+        )
+        raise
+
+
 def _is_admin(user: CurrentUser) -> bool:
     return user.role == "admin"
 
@@ -197,9 +294,17 @@ async def update_account(
     user: CurrentUser,
     owner_id: int | None = None,
     scope: str | None = None,
+    request: AuditRequest = None,
 ) -> dict[str, Any]:
     """编辑账号（B3-C）：默认只能写本人；他人视图/跨 owner 写 fail-closed。"""
-    write_scope = resolve_write_scope(user, owner_id=owner_id, scope=scope)
+    write_scope = await _resolve_write_scope_audited(
+        user,
+        owner_id=owner_id,
+        scope=scope,
+        account_id=account_id,
+        operation="update",
+        request=request,
+    )
     try:
         updated: dict[str, Any] = await _service.update_account(
             account_id,
@@ -208,8 +313,22 @@ async def update_account(
         )
         return updated
     except KeyError as exc:
+        await _write_denied_audit(
+            scope=write_scope,
+            account_id=account_id,
+            reason=ACCOUNT_DENIED_NOT_FOUND,
+            operation="update",
+            request=request,
+        )
         raise _not_found(exc) from exc
     except AccountWriteScopeError as exc:
+        await _write_denied_audit(
+            scope=write_scope,
+            account_id=account_id,
+            reason=exc.code,
+            operation="update",
+            request=request,
+        )
         raise _scope_denied(exc) from exc
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -227,13 +346,28 @@ async def correct_environment(
     user: CurrentUser,
     owner_id: int | None = None,
     scope: str | None = None,
+    request: AuditRequest = None,
 ) -> dict[str, Any]:
     """管理员纠正账号环境；有绑定实例（任何状态）时 409。
 
     B3-C：仍仅管理员；`owner_id` 视图只读，跨 owner 需显式 `scope=global`。
     """
-    write_scope = resolve_write_scope(user, owner_id=owner_id, scope=scope)
+    write_scope = await _resolve_write_scope_audited(
+        user,
+        owner_id=owner_id,
+        scope=scope,
+        account_id=account_id,
+        operation="environment",
+        request=request,
+    )
     if not write_scope.is_admin:
+        await _write_denied_audit(
+            scope=write_scope,
+            account_id=account_id,
+            reason=GLOBAL_SCOPE_ADMIN_ONLY,
+            operation="environment",
+            request=request,
+        )
         raise HTTPException(
             status_code=403,
             detail={
@@ -249,8 +383,22 @@ async def correct_environment(
             actor=user.username,
         )
     except KeyError as exc:
+        await _write_denied_audit(
+            scope=write_scope,
+            account_id=account_id,
+            reason=ACCOUNT_DENIED_NOT_FOUND,
+            operation="environment",
+            request=request,
+        )
         raise _not_found(exc) from exc
     except AccountWriteScopeError as exc:
+        await _write_denied_audit(
+            scope=write_scope,
+            account_id=account_id,
+            reason=exc.code,
+            operation="environment",
+            request=request,
+        )
         raise _scope_denied(exc) from exc
     except AccountEnvironmentLockedError as exc:
         raise HTTPException(
@@ -271,14 +419,36 @@ async def delete_account(
     user: CurrentUser,
     owner_id: int | None = None,
     scope: str | None = None,
+    request: AuditRequest = None,
 ) -> dict[str, Any]:
     """删除账号（B3-C）：默认只能删本人；跨 owner 需 admin + scope=global。"""
-    write_scope = resolve_write_scope(user, owner_id=owner_id, scope=scope)
+    write_scope = await _resolve_write_scope_audited(
+        user,
+        owner_id=owner_id,
+        scope=scope,
+        account_id=account_id,
+        operation="delete",
+        request=request,
+    )
     try:
         await _service.delete_account(account_id, scope=write_scope)
     except KeyError as exc:
+        await _write_denied_audit(
+            scope=write_scope,
+            account_id=account_id,
+            reason=ACCOUNT_DENIED_NOT_FOUND,
+            operation="delete",
+            request=request,
+        )
         raise _not_found(exc) from exc
     except AccountWriteScopeError as exc:
+        await _write_denied_audit(
+            scope=write_scope,
+            account_id=account_id,
+            reason=exc.code,
+            operation="delete",
+            request=request,
+        )
         raise _scope_denied(exc) from exc
     return {"deleted": account_id}
 
@@ -301,13 +471,21 @@ async def activate_account(
     payload: ActivateIn | None = None,
     owner_id: int | None = None,
     scope: str | None = None,
+    request: AuditRequest = None,
 ) -> dict[str, Any]:
     """设为该用户激活账号；有活动实例时默认 409，显式 stop_instances 才切换。
 
     B3-C：admin 设他人账号为激活同样需显式 `scope=global`；预检/容量/取消
     PENDING 均按目标账号 owner 执行（不切到 actor 自己的 owner）。
     """
-    write_scope = resolve_write_scope(user, owner_id=owner_id, scope=scope)
+    write_scope = await _resolve_write_scope_audited(
+        user,
+        owner_id=owner_id,
+        scope=scope,
+        account_id=account_id,
+        operation="activate",
+        request=request,
+    )
     try:
         activated: dict[str, Any] = await _service.activate(
             account_id,
@@ -316,8 +494,22 @@ async def activate_account(
             actor=user.username,
         )
     except KeyError as exc:
+        await _write_denied_audit(
+            scope=write_scope,
+            account_id=account_id,
+            reason=ACCOUNT_DENIED_NOT_FOUND,
+            operation="activate",
+            request=request,
+        )
         raise _not_found(exc) from exc
     except AccountWriteScopeError as exc:
+        await _write_denied_audit(
+            scope=write_scope,
+            account_id=account_id,
+            reason=exc.code,
+            operation="activate",
+            request=request,
+        )
         raise _scope_denied(exc) from exc
     except ActiveInstancesRunningError as exc:
         raise HTTPException(
@@ -370,20 +562,42 @@ async def test_account(
     user: CurrentUser,
     owner_id: int | None = None,
     scope: str | None = None,
+    request: AuditRequest = None,
 ) -> dict[str, Any]:
     """连接测试（同步等待 worker 就绪，约 5-25 秒）。
 
     B3-C：test 会起 worker 并写 `last_test_*`，按写操作校验 scope。
     """
-    write_scope = resolve_write_scope(user, owner_id=owner_id, scope=scope)
+    write_scope = await _resolve_write_scope_audited(
+        user,
+        owner_id=owner_id,
+        scope=scope,
+        account_id=account_id,
+        operation="test",
+        request=request,
+    )
     try:
         result: dict[str, Any] = await _service.test_connection(
             account_id, scope=write_scope
         )
         return result
     except KeyError as exc:
+        await _write_denied_audit(
+            scope=write_scope,
+            account_id=account_id,
+            reason=ACCOUNT_DENIED_NOT_FOUND,
+            operation="test",
+            request=request,
+        )
         raise _not_found(exc) from exc
     except AccountWriteScopeError as exc:
+        await _write_denied_audit(
+            scope=write_scope,
+            account_id=account_id,
+            reason=exc.code,
+            operation="test",
+            request=request,
+        )
         raise _scope_denied(exc) from exc
     except ValidationError as exc:
         # 历史数据可能已有超长字段：明确 422，不能把配置问题变成 500。
