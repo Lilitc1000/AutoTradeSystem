@@ -1,21 +1,23 @@
 # 结算（/settlements）功能基线
 
 > **需求状态以 `docs/features/requirements/current.md`（`v2 FROZEN 2026-11-14`）为准**（相关条目：R-17 等）。
-> 结算 R-17 子项保持 MISSING/PARTIAL（3 MISSING / 3 IU），不因旧 DONE 改判。
+> 2026-11-15 回写：**R-17.1（总盈亏）/R-17.2（两 Tab）已 VERIFIED_DONE**；R-17.3（本人多账号总视图）仍 MISSING；
+> R-17.4/17.5/17.6 仍 IMPLEMENTED_UNVERIFIED（明细/权益曲线已有真实后端证据，文件导入与日期预设切换未验）。
 > 本文只描述当前行为与证据，不标需求 DONE/PARTIAL；历史验收记录见 git。
 
-> 当前代码事实（2026-11-14 更新）：结算文件导入与自动识别、权益曲线与 12 指标已接；F-31/F-32/F-33/F-56 已复验。
+> 当前代码事实（2026-11-15 更新）：页面已改为「权益 / 结算记录」两 Tab（B2 真实浏览器）；
+> 指标含 `total_pnl` 共 13 项；指标按交易日归日（B3.5，`c5d4fc5`）；文件导入仍只有 mock 证据。
 
 ## 功能描述
 
-`/settlements` 是结算工作台：以当前激活交易账号为上下文，左侧展示结算记录列表，右侧展示选中记录的对账详情；上半区为按日期范围的**日权益曲线 + 12 项指标**（hover 显示公式），下半区为记录与差异。支持上传 CTP 标准文本/中英文 CSV 结算单（前端读取文本后提交，后端**自动识别格式**），并展示日终自动快照（来源 `ctp:<account_id>`）。页面自身只做查询与导入，不触发下单或持仓变更。
+`/settlements` 是结算工作台：以当前激活交易账号为上下文，顶部为「权益 / 结算记录」两个 Tab。「权益」Tab 展示日期范围 + **日权益曲线 + 13 项指标（含总盈亏，hover 显示公式）**；「结算记录」Tab 左侧为记录列表、右侧为选中记录的对账详情/差异。支持上传 CTP 标准文本/中英文 CSV 结算单（前端读取文本后提交，后端**自动识别格式**），并展示日终自动快照（来源 `ctp:<account_id>`）。页面自身只做查询与导入，不触发下单或持仓变更。
 
 **数据来源**
 
 - 账号上下文：`useTradeAccountsStore` 的 `activeId` / `active`；无激活账号时整页显示空态。切换账号会触发 `trade-account-changed` 事件，页面用请求序号（`_listSeq`/`_equitySeq`）作废旧响应后重新请求。
 - 记录列表：`GET /api/trading/settlements?account_id=<activeId>&limit=50`。普通用户只能查询本人账号，指定他人账号返回 404；管理员不过滤。返回 `id`、`account_id`、`date`、`source`、`diff_summary`、`imported_at`。
 - 自动导入：`POST /api/trading/settlements/import-auto`，请求 `{text, account_id, source?, date?}`；后端识别 CTP 文本或 CSV 并统一落库。仅管理员，非管理员 403。
-- 日权益曲线：`GET /api/trading/settlements/equity-curve?account_id=&start=&end=`，返回 `points`、12 项 `metrics`（不足为 null）、`missing`、`metrics_source`；前端用 echarts 渲染，颜色取主题变量。
+- 日权益曲线：`GET /api/trading/settlements/equity-curve?account_id=&start=&end=`，返回 `points`、**13 项 `metrics`（12 指标 + `total_pnl`）**、`missing`、`metrics_source`；前端用 echarts 渲染，颜色取主题变量；`total_pnl` = 期末权益 − 期初权益，缺失为 null；指标日期按交易日归日（周五/节前夜盘归下一交易日，日历不可用时 warning 回退 21:00 口径）。
 - CSV 解析：支持中英文表头（`contract/合约`、`direction/方向`、`quantity/持仓量/手数`、`avg_price/均价`、`date/日期`、`source/来源`、`equity/权益`）；方向别名含“多/空/买/卖”；每组携带行内/表头 `equity`（缺失为 null）。
 - CSV 缺日期：先用行内 `date`，再用表单日期，仍为空时按 **Asia/Shanghai 当天**回退（不再用 UTC `now`）。
 - 对账：`import_settlement` 用本地成交投影聚合出的持仓与导入持仓比较，结果写入 `settlements.diff_summary`（`ok`、`position_diffs`、`local_position_count`、`settlement_position_count`、`equity`、`cash`）；同一 `(account_id, date, source)` 覆盖更新。
@@ -31,7 +33,7 @@
 
 | # | 操作 | 预期 | 现状与证据 |
 |---|---|---|---|
-| 1 | 管理员登录后从侧栏进入 `/settlements`。 | 显示“结算”标题、副标题“CTP / 券商结算单导入 · 持仓与权益对账 · 日终快照”；左侧“结算记录”卡片，右侧详情卡片；有记录时自动选中第一条（`SettlementsView.vue:89-94`、`164-263`）。 | 现状如左侧所述；页面结构未实测。 |
+| 1 | 管理员登录后从侧栏进入 `/settlements`。 | 显示“结算”标题、副标题；顶部「权益 / 结算记录」两个 Tab；「权益」Tab 有日期范围、13 项指标与权益曲线；「结算记录」Tab 左侧记录列表、右侧详情，有记录时自动选中第一条。 | 2026-11-15 B2 真实浏览器：`tabs=["权益","结算记录"]`（`04/05` 截图）。 |
 | 2 | 当前无激活交易账号时打开页面。 | 列表区显示“未激活交易账号，无法查看结算记录”和“前往交易账号页”按钮；“导入结算单”按钮禁用并提示“未激活交易账号”（`SettlementsView.vue:176-177`、`195-201`）。 | 现状如左侧所述；未激活空态未实测。 |
 | 3 | 当前账号没有任何结算记录。 | 列表区显示“当前账号还没有结算记录”；若已有激活账号，“导入结算单”按钮可点击（`SettlementsView.vue:202-204`）。 | 现状如左侧所述；无结算记录态未实测。 |
 | 4 | 模拟结算列表接口失败（断网/后端 500）。 | 列表清空、右侧详情清空，顶部出现可关闭的 error alert，文案为接口错误，旁边有“重试”按钮；点“重试”重新请求（`SettlementsView.vue:95-102`、`185-190`）。 | 现状如左侧所述；D-05 反馈待确认。 |
@@ -62,7 +64,7 @@
 - **导入失败错误在弹窗内**：`importError` 渲染于导入弹窗内（`data-testid=settlements-import-error`），不再被遮罩挡住。
 - **差异数颜色已按业务语义**：详情“差异”在对账通过（差异 0）时为灰色 `text-flat`，存在差异时为红色 `text-up`（F-33）。
 - **成功 toast 文案**：导入成功 toast 为“已导入 N 组，识别格式：CTP 标准文本/CSV”，不再拼接 ISO 日期原文。
-- **P2-01 admin 多 owner `activeId`**：结算查询/导入绑定 `activeId`；管理员顶栏 `activeId` 取账号列表第一个 `is_active`，可能是其他 owner 的账号。
+- **P2-01 admin 多 owner `activeId`（2026-11-15 已收口）**：账号写接口按 owner scope fail-closed（admin 无 scope 写他人 403、`?owner_id=` 只读、`scope=global` 显式允许）；前端查看他人 owner 时隐藏写入口。结算查询/导入仍绑定 `activeId`，本人多账号汇总（R-17.3）未实现。
 - **请求超时**：导入/刷新请求统一 15s 超时/`AbortSignal`，挂起会超时并显示友好中文错误（P2-03，`cb05621`）；页面级取消按钮仍属 U-07。
 - **P2-10 结算 NULL 唯一键**：历史 `account_id=NULL` 的结算行不参与按账号查询；本页总是显式传 `account_id`，不会展示这些行；并发写 NULL 行的重复风险仅涉及历史/兼容数据。
 - **列表固定 50 条**：`limit=50`，无分页、搜索、排序；“刷新”按钮重新请求当前激活账号（`settlements.ts:55-61`）。
