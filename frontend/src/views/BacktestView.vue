@@ -8,15 +8,16 @@
  *  - 详情异步加载使用序号丢弃旧响应（F-85）；分页成交走 C17，K 线标记用报告全量成交；
  *  - 成交行可点击：切 K 线 Tab、按成交品种加载并定位视窗；成交早于 bar 范围时定位最近
  *    首根并提示（locateTradeBar），标记仍只画在真实 bar 上；
- *  - 新建弹窗 620 单列，品种用分组树（HIGH/MEDIUM 默认选），参数按版本 schema
- *    渲染表单（禁止手写 JSON）；错误显示在弹窗内（V20）。
+ *  - 新建弹窗 620 单列，品种用适当性分组树（50 万/10 万门槛 + 散户可做 + 数据不足，
+ *    散户组高/中评级默认选，B7/R-21），参数按版本 schema 渲染表单（禁止手写 JSON）；
+ *    错误显示在弹窗内（V20）。
  *  - R-11.3：新建可选起止日期（YYYY-MM-DD，含起止），逆序阻止提交并中文提示；
  *    列表/详情只展示后端实际 `start_date/end_date` 的完整日期，缺失 `--`；
  *  - R-11.5（Q12=A）：详情顶部摘要条只保留总收益/回撤/夏普/胜率/交易数一行主指标，
  *    换月等次要信息收进 tooltip；原 6 张指标卡保留（`.metric` 结构与数量不变）。
  */
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { computed, h, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import * as echarts from "echarts";
 import {
@@ -55,7 +56,13 @@ import {
   type EquityPoint,
   type ScanResult,
 } from "../api/backtest";
-import { marketApi, type BarRow, type InstrumentItem } from "../api/market";
+import {
+  marketApi,
+  type BarRow,
+  type InstrumentItem,
+  type LiquidityMeta,
+  type RetailGrade,
+} from "../api/market";
 import { ApiAbortError } from "../api/client";
 import { strategiesApi, type StrategyBrief, type StrategyDetail, type StrategyVersion } from "../api/strategies";
 import { usersApi, type UserView } from "../api/users";
@@ -63,9 +70,11 @@ import { backtestStatusLabel } from "../lib/status_text";
 import { errorText } from "../lib/errors";
 import {
   buildInstrumentTree,
+  buildLiquidityNotice,
   defaultLiquiditySymbols,
   symbolsFromTreeKeys,
   treeKeysFromSymbols,
+  type InstrumentTreeNode,
 } from "../lib/instrumentGroups";
 import {
   buildParamFields,
@@ -979,9 +988,38 @@ let _strategyDetailSeq = 0;
 const instruments = ref<InstrumentItem[]>([]);
 const instrumentsLoading = ref(false);
 const instrumentsError = ref<string | null>(null);
+/** B7：流动性元信息（旧后端缺省 null）；stale 时提示手动选择。 */
+const liquidityMeta = ref<LiquidityMeta | null>(null);
+const liquidityNotice = computed(() => buildLiquidityNotice(liquidityMeta.value));
 const instrumentTree = computed<TreeSelectOption[]>(
-  () => buildInstrumentTree(instruments.value) as unknown as TreeSelectOption[],
+  () =>
+    buildInstrumentTree(instruments.value, liquidityMeta.value) as unknown as TreeSelectOption[],
 );
+
+/** 散户评级徽标配色：高=成功、中=警告、低=默认；UNKNOWN 不出徽标。 */
+function _gradeTagType(grade: RetailGrade): "success" | "warning" | "default" {
+  if (grade === "HIGH") return "success";
+  if (grade === "MEDIUM") return "warning";
+  return "default";
+}
+
+/**
+ * 品种树叶子渲染：分组标题原样；散户组叶子追加高/中/低徽标。
+ * tooltip 用原生 `title`（中文原因），避免 n-tree-select 浮层被弹窗遮挡。
+ */
+function renderInstrumentLabel({ option }: { option: TreeSelectOption }) {
+  const node = option as unknown as InstrumentTreeNode;
+  const label = node.hint ? h("span", { title: node.hint }, node.label) : node.label;
+  if (!node.grade || node.grade === "UNKNOWN") return label;
+  return h("span", { class: "instrument-label" }, [
+    label,
+    h(
+      NTag,
+      { size: "tiny", bordered: false, type: _gradeTagType(node.grade) },
+      { default: () => node.gradeLabel },
+    ),
+  ]);
+}
 
 const createForm = reactive({
   strategyId: "",
@@ -1073,9 +1111,13 @@ async function loadInstruments() {
   try {
     const resp = await marketApi.instruments();
     instruments.value = resp.instruments;
-    // 默认只勾高/中流动性；已有用户选择时不覆盖
+    liquidityMeta.value = resp.liquidity_meta ?? null;
+    // 默认勾选散户组高 + 中（后端 default_symbols 权威）；旧响应回退高/中流动性。
+    // 已有用户选择时不覆盖；stale 时后端给空集合 → 保持空并提示手动选择。
     if (createForm.symbolKeys.length === 0) {
-      createForm.symbolKeys = treeKeysFromSymbols(defaultLiquiditySymbols(instruments.value));
+      createForm.symbolKeys = treeKeysFromSymbols(
+        defaultLiquiditySymbols(instruments.value, liquidityMeta.value),
+      );
     }
   } catch (e) {
     instrumentsError.value = errorText(e, "品种列表加载失败，请重试");
@@ -1103,7 +1145,14 @@ function openCreate() {
   createError.value = null;
   createOpen.value = true;
   if (strategies.value.length === 0 && !strategiesLoading.value) void loadStrategies();
-  if (instruments.value.length === 0 && !instrumentsLoading.value) void loadInstruments();
+  if (instruments.value.length === 0 && !instrumentsLoading.value) {
+    void loadInstruments();
+  } else if (instruments.value.length > 0) {
+    // 品种已缓存时不会再走 loadInstruments：这里补默认勾选，避免二次打开弹窗时默认丢失。
+    createForm.symbolKeys = treeKeysFromSymbols(
+      defaultLiquiditySymbols(instruments.value, liquidityMeta.value),
+    );
+  }
 }
 
 async function onStrategyChange(value: string | number | null) {
@@ -1653,13 +1702,14 @@ onBeforeUnmount(() => {
             <n-tree-select
               v-model:value="createForm.symbolKeys"
               :options="instrumentTree"
+              :render-label="renderInstrumentLabel"
               multiple
               checkable
               check-strategy="child"
               default-expand-all
               filterable
               :loading="instrumentsLoading"
-              placeholder="按流动性分组选择品种"
+              placeholder="按交易所门槛 / 散户可做分组选择品种"
               data-testid="backtest-instrument-select"
               style="width: 100%"
             />
@@ -1667,7 +1717,19 @@ onBeforeUnmount(() => {
               {{ instrumentsError }}
               <n-button size="tiny" tertiary @click="loadInstruments">重试</n-button>
             </div>
-            <div v-else class="field-hint">高/中流动性默认勾选；分组标题可全选，全部品种均可手动勾选。</div>
+            <n-alert
+              v-if="liquidityNotice"
+              type="warning"
+              :bordered="false"
+              closable
+              class="liquidity-notice"
+              data-testid="backtest-liquidity-notice"
+            >
+              {{ liquidityNotice }}
+            </n-alert>
+            <div v-if="!instrumentsError" class="field-hint">
+              散户组高/中评级默认勾选；50 万/10 万门槛组不参与默认排名。分组标题可全选，全部品种均可手动勾选。
+            </div>
           </div>
         </n-form-item>
 
@@ -1842,13 +1904,14 @@ onBeforeUnmount(() => {
             <n-tree-select
               v-model:value="scanForm.symbolKeys"
               :options="instrumentTree"
+              :render-label="renderInstrumentLabel"
               multiple
               checkable
               check-strategy="child"
               default-expand-all
               filterable
               :loading="instrumentsLoading"
-              placeholder="按流动性分组选择品种"
+              placeholder="按交易所门槛 / 散户可做分组选择品种"
               data-testid="backtest-scan-instruments"
               style="width: 100%"
             />
@@ -1863,6 +1926,16 @@ onBeforeUnmount(() => {
               {{ instrumentsError }}
               <n-button size="tiny" tertiary @click="loadInstruments">重试</n-button>
             </div>
+            <n-alert
+              v-if="liquidityNotice"
+              type="warning"
+              :bordered="false"
+              closable
+              class="liquidity-notice"
+              data-testid="backtest-scan-liquidity-notice"
+            >
+              {{ liquidityNotice }}
+            </n-alert>
           </div>
         </n-form-item>
         <n-form-item label="信号周期" required>
@@ -2100,6 +2173,8 @@ onBeforeUnmount(() => {
 .date-sep { font-size: 12px; color: var(--text-tertiary); }
 .param-empty { padding: 10px 12px; border: 1px dashed var(--border); border-radius: 8px; color: var(--text-tertiary); font-size: 12px; }
 .field-hint { margin-top: 4px; font-size: 11px; color: var(--text-tertiary); }
+.liquidity-notice { margin-top: 6px; }
+.instrument-label { display: inline-flex; align-items: center; gap: 6px; }
 .field-block { width: 100%; }
 .field-error { margin-top: 4px; font-size: 11px; color: var(--danger, #f0304a); display: flex; align-items: center; gap: 8px; }
 .scan-symbol-actions { display: flex; align-items: center; gap: 10px; margin-top: 6px; flex-wrap: wrap; }

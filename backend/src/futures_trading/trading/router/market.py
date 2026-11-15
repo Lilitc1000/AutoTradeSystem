@@ -19,6 +19,15 @@ import numpy as np
 import pandas as pd
 from fastapi import APIRouter, HTTPException, Query
 
+from ...common.instrument_eligibility import (
+    RETAIL_HIGH_MAX_RANK,
+    RETAIL_MEDIUM_MAX_RANK,
+    EligibilityGroup,
+    LiquidityEntry,
+    assess_liquidity,
+    classify_exchange_eligibility,
+    eligibility_metadata,
+)
 from ...common.instrument_registry import get_instrument, known_symbols
 from ..application.account_environment import ENVIRONMENT_LIVE, effective_environment
 from ..application.account_service import AccountService
@@ -122,22 +131,17 @@ async def _resolve_quote_context(
 # 昨结算缓存：{symbol: (交易日, VWAP)}——列表页每 5s 轮询，避免每次全表计算
 _SETTLE_CACHE: dict[str, tuple[str, float]] = {}
 
-# C18 流动性分组：近 20 个交易日日线成交额均值（close × volume × multiplier）。
-# 阈值 50 亿 / 10 亿 / 5 亿 / 2 亿；低于 2 亿为 LOW，数据不足为 UNKNOWN。
+# R-20/R-21 流动性口径：交易所适当性门槛分组（硬编码映射）+ 散户组评分排名。
+# 成交额均值只用于「散户可做」组内排名，**不**用于推导门槛；门槛映射集中在
+# common/instrument_eligibility.py，禁止用保证金率反推。
 LIQUIDITY_BASIS = "avg_turnover_20d"
-LIQUIDITY_TIERS: tuple[tuple[Decimal, str], ...] = (
-    (Decimal("5000000000"), "HIGH"),
-    (Decimal("1000000000"), "MEDIUM"),
-    (Decimal("500000000"), "TIER_500K"),
-    (Decimal("200000000"), "TIER_100K"),
-)
 LIQUIDITY_WINDOW_DAYS = 20
 
 
-def _liquidity_tier(df: pd.DataFrame | None, multiplier: Decimal) -> str:
-    """按近 20 个交易日日均成交额分组；数据不足/异常降级 UNKNOWN（不 500）。"""
+def _avg_turnover_20d(df: pd.DataFrame | None, multiplier: Decimal) -> Decimal | None:
+    """近 20 个交易日日均成交额（close × volume × multiplier）；数据不足返回 None。"""
     if df is None or df.empty or multiplier <= 0:
-        return "UNKNOWN"
+        return None
     try:
         recent = df.sort_values("ts").tail(LIQUIDITY_WINDOW_DAYS)
         turnovers: list[Decimal] = []
@@ -149,14 +153,10 @@ def _liquidity_tier(df: pd.DataFrame | None, multiplier: Decimal) -> str:
             if value.is_finite() and value > 0:
                 turnovers.append(value)
         if len(turnovers) < LIQUIDITY_WINDOW_DAYS:
-            return "UNKNOWN"
-        average = sum(turnovers) / Decimal(LIQUIDITY_WINDOW_DAYS)
-    except (KeyError, TypeError, ValueError):  # noqa: BLE001 - 行情缺失只降级 UNKNOWN，不能拖垮列表
-        return "UNKNOWN"
-    for threshold, tier in LIQUIDITY_TIERS:
-        if average >= threshold:
-            return tier
-    return "LOW"
+            return None
+        return sum(turnovers) / Decimal(LIQUIDITY_WINDOW_DAYS)
+    except (KeyError, TypeError, ValueError):  # noqa: BLE001 - 行情缺失只降级 None，不能拖垮列表
+        return None
 
 
 
@@ -207,9 +207,14 @@ def _prev_settlement(symbol: str, prev_day: str) -> float | None:
 
 @router.get("/instruments")
 async def list_instruments() -> dict[str, Any]:
-    """主力合约列表：注册表元数据 + 日线最新收盘/涨跌幅/30 日收盘序列（列表页预览用）。"""
+    """主力合约列表：注册表元数据 + 日线收盘/涨跌幅 + 门槛三组/散户评级。
+
+    分组依据是交易所适当性硬编码映射（R-20），不是保证金公式；散户组的
+    ``retail_grade/retail_rank`` 只按 20 日日均成交额在组内排名（R-21）。
+    """
     minute_symbols = set(list_symbols("min1"))
-    items: list[dict[str, Any]] = []
+    drafts: list[dict[str, Any]] = []
+    liquidity_entries: list[LiquidityEntry] = []
     for symbol in known_symbols():
         instrument = get_instrument(symbol)
         last_close = None
@@ -294,7 +299,14 @@ async def list_instruments() -> dict[str, Any]:
                     day_start_iso = str(pick)  # 交易日 0 点
         if has_night is None:
             has_night = static_has_night(symbol)
-        items.append(
+        group = classify_exchange_eligibility(symbol)
+        score = (
+            _avg_turnover_20d(df, instrument.multiplier)
+            if group is EligibilityGroup.NO_GATE
+            else None
+        )
+        liquidity_entries.append(LiquidityEntry(symbol=symbol, group=group, score=score))
+        drafts.append(
             {
                 "symbol": symbol,
                 "name": instrument.name,
@@ -302,8 +314,6 @@ async def list_instruments() -> dict[str, Any]:
                 "multiplier": str(instrument.multiplier),
                 "tick_size": str(instrument.tick_size),
                 "margin_rate": str(instrument.margin_rate),
-                "liquidity_tier": _liquidity_tier(df, instrument.multiplier),
-                "liquidity_basis": LIQUIDITY_BASIS,
                 "last_close": last_close,
                 "prev_close": prev_close,
                 "change_pct": change_pct,
@@ -315,7 +325,41 @@ async def list_instruments() -> dict[str, Any]:
                 "has_minute": symbol in minute_symbols,
             }
         )
-    return {"instruments": items}
+
+    assessments = assess_liquidity(liquidity_entries)
+    score_by_symbol = {entry.symbol: entry.score for entry in liquidity_entries}
+    items: list[dict[str, Any]] = []
+    for draft in drafts:
+        symbol = str(draft["symbol"])
+        assessment = assessments[symbol]
+        draft.update(
+            {
+                "liquidity_group": assessment.public_group,
+                "liquidity_group_label": assessment.group_label,
+                "retail_score": _f(score_by_symbol[symbol]),
+                "retail_rank": assessment.retail_rank,
+                "retail_grade": assessment.retail_grade,
+                "retail_grade_label": assessment.retail_grade_label,
+                "retail_reason": assessment.retail_reason,
+                "default_selected": assessment.default_selected,
+                # 兼容旧前端：六档字段保留，语义映射见 instrument_eligibility。
+                "liquidity_tier": assessment.legacy_tier,
+                "liquidity_basis": LIQUIDITY_BASIS,
+            }
+        )
+        items.append(draft)
+    return {
+        "instruments": items,
+        "liquidity_meta": {
+            "score_basis": LIQUIDITY_BASIS,
+            "score_window_days": LIQUIDITY_WINDOW_DAYS,
+            "rank_scope": "RETAIL",
+            "high_max_rank": RETAIL_HIGH_MAX_RANK,
+            "medium_max_rank": RETAIL_MEDIUM_MAX_RANK,
+            "default_symbols": [item["symbol"] for item in items if item["default_selected"]],
+            "mapping": eligibility_metadata(),
+        },
+    }
 
 
 @router.get("/quotes")

@@ -6,6 +6,7 @@ bars/quote 的 Parquet 读写用 tmp_path 打补丁（不碰 repo/data）；
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from datetime import datetime
 from decimal import Decimal
@@ -75,6 +76,25 @@ def fake_store(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(parquet_store, "DATA_ROOT", data_root)
     monkeypatch.setattr(market_module, "load_bars_df", parquet_store.load_bars_df)
     monkeypatch.setattr(market_module, "list_symbols", parquet_store.list_symbols)
+
+
+def _liquidity_day_df(
+    symbol: str = "rb", close: float = 3000.0, volume: float = 1000.0, days: int = 20
+) -> pd.DataFrame:
+    """构造足够 20 个交易日的日线，供散户组评分排名使用。"""
+    return pd.DataFrame(
+        {
+            "symbol": [symbol] * days,
+            "interval_minutes": [1440] * days,
+            "ts": pd.date_range("2026-09-01", periods=days, freq="D"),
+            "open": [close - 5] * days,
+            "high": [close + 8] * days,
+            "low": [close - 9] * days,
+            "close": [close] * days,
+            "volume": [volume] * days,
+            "open_interest": [5000.0] * days,
+        }
+    )
 
 
 def _5m_df():
@@ -158,6 +178,71 @@ class TestInstruments:
         assert rb["prev_close"] == 2940.0
         assert rb["change_pct"] == round(10 / 2940 * 100, 2)
         assert rb["has_minute"] is False
+
+    async def test_instruments_expose_threshold_groups_and_retail_default(
+        self, fake_store: None, tmp_path
+    ) -> None:
+        """R-20/R-21：三组对外值 + 旧六档兼容 + 散户组默认选择。"""
+        parquet_store.save_bars(_liquidity_day_df("rb"), "rb", "day")
+        result = await market_module.list_instruments()
+        items = {item["symbol"]: item for item in result["instruments"]}
+
+        rb = items["rb"]
+        assert rb["liquidity_group"] == "RETAIL"
+        assert rb["liquidity_group_label"] == "散户可做"
+        assert rb["retail_rank"] == 1
+        assert rb["retail_grade"] == "HIGH"
+        assert rb["retail_grade_label"] == "高"
+        assert rb["retail_reason"] == "TOP20"
+        assert rb["retail_score"] == 30_000_000.0
+        assert rb["default_selected"] is True
+        assert rb["liquidity_tier"] == "HIGH"
+
+        # 50 万门槛组不参与排名、不默认，旧字段映射 TIER_500K。
+        gate = items["IF"]
+        assert gate["liquidity_group"] == "GATE_500K"
+        assert gate["liquidity_group_label"] == "50 万门槛"
+        assert gate["retail_rank"] is None
+        assert gate["retail_grade"] is None
+        assert gate["retail_reason"] == "NOT_ELIGIBLE"
+        assert gate["default_selected"] is False
+        assert gate["liquidity_tier"] == "TIER_500K"
+
+        # 10 万门槛组同理，旧字段映射 TIER_100K。
+        gate_100 = items["i"]
+        assert gate_100["liquidity_group"] == "GATE_100K"
+        assert gate_100["liquidity_tier"] == "TIER_100K"
+        assert gate_100["default_selected"] is False
+
+        meta = result["liquidity_meta"]
+        assert meta["score_basis"] == "avg_turnover_20d"
+        assert meta["score_window_days"] == 20
+        assert meta["rank_scope"] == "RETAIL"
+        assert meta["high_max_rank"] == 20
+        assert meta["medium_max_rank"] == 40
+        assert meta["default_symbols"] == ["rb"]
+        for row in meta["mapping"]:
+            assert row["source_url"].startswith(("http://", "https://"))
+            assert row["effective_date"] and row["last_verified"]
+
+        # 对外响应不得出现内部枚举 NO_GATE（R-20 INV-B7-L01）。
+        assert "NO_GATE" not in json.dumps(result, ensure_ascii=False)
+
+    async def test_instruments_legacy_tier_still_six_values(
+        self, fake_store: None, tmp_path
+    ) -> None:
+        """旧前端兼容：liquidity_tier 仍是六档之一；数据不足为 UNKNOWN。"""
+        parquet_store.save_bars(_day_df("rb"), "rb", "day")  # 仅 5 日 → 无评分
+        result = await market_module.list_instruments()
+        allowed = {"HIGH", "MEDIUM", "TIER_100K", "TIER_500K", "LOW", "UNKNOWN"}
+        for item in result["instruments"]:
+            assert item["liquidity_tier"] in allowed
+        rb = next(item for item in result["instruments"] if item["symbol"] == "rb")
+        assert rb["liquidity_group"] == "RETAIL"
+        assert rb["retail_grade"] == "UNKNOWN"
+        assert rb["retail_reason"] == "NO_SCORE"
+        assert rb["default_selected"] is False
+        assert result["liquidity_meta"]["default_symbols"] == []
 
 
 class TestQuote:
@@ -498,8 +583,8 @@ class TestPrevSettlement:
         assert calls["n"] == 2
 
 
-class TestLiquidityTier:
-    """C18：近 20 日 close × volume × multiplier 日均成交额分组。"""
+class TestLiquidityScore:
+    """R-21：20 日成交额均值只作散户组评分，不再用来推导门槛六档。"""
 
     def _df(self, close: float, volume: float, days: int = 20) -> pd.DataFrame:
         return pd.DataFrame(
@@ -514,23 +599,21 @@ class TestLiquidityTier:
             }
         )
 
-    def test_thresholds_are_inclusive(self) -> None:
-        multiplier = 10
-        # 20 日日均 = close × volume × 10
-        assert market_module._liquidity_tier(self._df(5000, 100000), Decimal(multiplier)) == "HIGH"
-        assert market_module._liquidity_tier(self._df(1000, 100000), Decimal(multiplier)) == "MEDIUM"
-        assert market_module._liquidity_tier(self._df(500, 100000), Decimal(multiplier)) == "TIER_500K"
-        assert market_module._liquidity_tier(self._df(200, 100000), Decimal(multiplier)) == "TIER_100K"
-        assert market_module._liquidity_tier(self._df(100, 100000), Decimal(multiplier)) == "LOW"
+    def test_average_turnover_uses_close_volume_multiplier(self) -> None:
+        # 5000 × 100000 × 10 = 5e9，20 日均值不变。
+        assert market_module._avg_turnover_20d(
+            self._df(5000, 100000), Decimal("10")
+        ) == Decimal("5000000000")
 
-    def test_insufficient_or_missing_data_is_unknown(self) -> None:
-        assert market_module._liquidity_tier(None, Decimal("10")) == "UNKNOWN"
-        assert market_module._liquidity_tier(self._df(5000, 100000, days=19), Decimal("10")) == "UNKNOWN"
+    def test_insufficient_or_missing_data_returns_none(self) -> None:
+        assert market_module._avg_turnover_20d(None, Decimal("10")) is None
+        assert market_module._avg_turnover_20d(self._df(5000, 100000, days=19), Decimal("10")) is None
         empty = pd.DataFrame({"ts": [], "close": [], "volume": []})
-        assert market_module._liquidity_tier(empty, Decimal("10")) == "UNKNOWN"
+        assert market_module._avg_turnover_20d(empty, Decimal("10")) is None
+        assert market_module._avg_turnover_20d(self._df(5000, 100000), Decimal("0")) is None
 
     def test_invalid_rows_do_not_break_list(self) -> None:
         df = self._df(5000, 100000)
         df.loc[0, "close"] = float("nan")
-        # 19 个有效日 → UNKNOWN（不因 NaN 抛 500）。
-        assert market_module._liquidity_tier(df, Decimal("10")) == "UNKNOWN"
+        # 19 个有效日 → None（不因 NaN 抛 500）。
+        assert market_module._avg_turnover_20d(df, Decimal("10")) is None

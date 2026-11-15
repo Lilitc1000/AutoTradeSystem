@@ -2,8 +2,39 @@
 
 import { apiFetch } from "./client";
 
-/** W12-B1-C18 流动性分组。 */
+/** W12-B1-C18 旧流动性六档（B7 兼容期保留，语义不变；勿用于新分组）。 */
 export type LiquidityTier = "HIGH" | "MEDIUM" | "TIER_100K" | "TIER_500K" | "LOW" | "UNKNOWN";
+
+/** B7/R-20：交易所适当性分组对外值。
+ *  后端内部 `NO_GATE` 一律序列化为 `RETAIL`；前端不接受也不展示内部值。 */
+export type LiquidityGroup = "GATE_500K" | "GATE_100K" | "RETAIL" | "UNKNOWN";
+
+/** B7/R-21：散户组评级；`UNKNOWN` 表示评分缺失（不默认勾选）。 */
+export type RetailGrade = "HIGH" | "MEDIUM" | "LOW" | "UNKNOWN";
+
+/** 散户评级原因码（后端 key，前端映射中文，不直接展示）。 */
+export type RetailReason =
+  | "TOP20"
+  | "RANK_21_40"
+  | "RANK_BEYOND_40"
+  | "NO_SCORE"
+  | "NOT_ELIGIBLE"
+  | "NO_MAPPING";
+
+/** B7：流动性元信息；旧后端无此字段。审计字段（source_url 等）前端不展示。 */
+export interface LiquidityMeta {
+  /** 快照交易日（YYYY-MM-DD）；stale 提示用。 */
+  as_of?: string | null;
+  /** 快照不可用/过期：默认集合为空，需手动选择。 */
+  stale?: boolean;
+  /** NO_SNAPSHOT | STALE | CALENDAR_UNAVAILABLE | MAP_UNAVAILABLE（未知码按通用文案）。 */
+  stale_reason?: string | null;
+  /** 后端权威默认集合（散户组高 + 中）；stale 时为空数组。 */
+  default_symbols?: string[];
+  high_max_rank?: number;
+  medium_max_rank?: number;
+  score_basis?: string;
+}
 
 export interface InstrumentItem {
   symbol: string;
@@ -12,7 +43,18 @@ export interface InstrumentItem {
   multiplier: string;
   tick_size: string;
   margin_rate?: string;
-  /** W12-B1-C18：近 20 日日均成交额分组（缺失降级 UNKNOWN）。 */
+  /** B7/R-20：适当性三组（旧后端缺失 → 前端按 `liquidity_tier` 兼容展示）。 */
+  liquidity_group?: LiquidityGroup | null;
+  liquidity_group_label?: string | null;
+  /** B7/R-21：散户组 20 日日均成交额评分（原值，单位元）。 */
+  retail_score?: number | string | null;
+  retail_rank?: number | null;
+  retail_grade?: RetailGrade | null;
+  retail_grade_label?: string | null;
+  retail_reason?: RetailReason | string | null;
+  /** 仅散户组高/中评级为 true；门槛组恒为 false。 */
+  default_selected?: boolean | null;
+  /** B7 兼容期：旧六档（语义不变），新字段缺失时前端回退它。 */
   liquidity_tier?: LiquidityTier;
   liquidity_basis?: string;
   last_close: number | null;
@@ -130,7 +172,9 @@ export async function quotesBatch(
 }
 
 export const marketApi = {
-  instruments: () => req<{ instruments: InstrumentItem[] }>("/instruments"),
+  /** B7：`liquidity_meta` 仅新后端返回；旧响应缺省时前端按旧 `liquidity_tier` 兼容。 */
+  instruments: () =>
+    req<{ instruments: InstrumentItem[]; liquidity_meta?: LiquidityMeta | null }>("/instruments"),
   bars: (symbol: string, interval: string, limit = 300) =>
     req<{ symbol: string; interval: string; bars: BarRow[]; source: string; hint?: string }>(
       `/bars?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${limit}`,

@@ -20,13 +20,21 @@ async function shot(page: Page, name: string, dir = SHOT_DIR): Promise<void> {
   await page.screenshot({ path: `${dir}/${name}.png` });
 }
 
+/** B7/R-21：三组 + 数据不足；散户组高/中默认勾选，LOW 不默认。 */
 const INSTRUMENTS = [
-  { symbol: "rb", name: "螺纹钢", exchange: "SHFE", multiplier: "10", tick_size: "1", liquidity_tier: "HIGH", last_close: 3000, prev_close: 2990, change_pct: 0.3, has_minute: true },
-  { symbol: "hc", name: "热卷", exchange: "SHFE", multiplier: "10", tick_size: "1", liquidity_tier: "HIGH", last_close: 3100, prev_close: 3090, change_pct: 0.3, has_minute: true },
-  { symbol: "cu", name: "沪铜", exchange: "SHFE", multiplier: "5", tick_size: "10", liquidity_tier: "MEDIUM", last_close: 70000, prev_close: 69900, change_pct: 0.1, has_minute: true },
-  { symbol: "i", name: "铁矿石", exchange: "DCE", multiplier: "100", tick_size: "0.5", liquidity_tier: "LOW", last_close: 800, prev_close: 795, change_pct: 0.6, has_minute: true },
-  { symbol: "xx", name: "无数据品种", exchange: "DCE", multiplier: "10", tick_size: "1", liquidity_tier: "UNKNOWN", last_close: 1, prev_close: 1, change_pct: 0, has_minute: false },
+  { symbol: "rb", name: "螺纹钢", exchange: "SHFE", multiplier: "10", tick_size: "1", liquidity_group: "RETAIL", retail_grade: "HIGH", retail_grade_label: "高", retail_rank: 1, retail_reason: "TOP20", default_selected: true, liquidity_tier: "HIGH", last_close: 3000, prev_close: 2990, change_pct: 0.3, has_minute: true },
+  { symbol: "hc", name: "热卷", exchange: "SHFE", multiplier: "10", tick_size: "1", liquidity_group: "RETAIL", retail_grade: "HIGH", retail_grade_label: "高", retail_rank: 2, retail_reason: "TOP20", default_selected: true, liquidity_tier: "HIGH", last_close: 3100, prev_close: 3090, change_pct: 0.3, has_minute: true },
+  { symbol: "cu", name: "沪铜", exchange: "SHFE", multiplier: "5", tick_size: "10", liquidity_group: "RETAIL", retail_grade: "MEDIUM", retail_grade_label: "中", retail_rank: 21, retail_reason: "RANK_21_40", default_selected: true, liquidity_tier: "MEDIUM", last_close: 70000, prev_close: 69900, change_pct: 0.1, has_minute: true },
+  { symbol: "i", name: "铁矿石", exchange: "DCE", multiplier: "100", tick_size: "0.5", liquidity_group: "RETAIL", retail_grade: "LOW", retail_grade_label: "低", retail_rank: 41, retail_reason: "RANK_BEYOND_40", default_selected: false, liquidity_tier: "LOW", last_close: 800, prev_close: 795, change_pct: 0.6, has_minute: true },
+  { symbol: "xx", name: "无数据品种", exchange: "DCE", multiplier: "10", tick_size: "1", liquidity_group: "UNKNOWN", retail_reason: "NO_MAPPING", default_selected: false, liquidity_tier: "UNKNOWN", last_close: 1, prev_close: 1, change_pct: 0, has_minute: false },
 ];
+
+const LIQUIDITY_META = {
+  as_of: "2026-11-14",
+  stale: false,
+  stale_reason: null,
+  default_symbols: ["rb", "hc", "cu"],
+};
 
 const BARS_DAY = [
   { ts: "2026-11-09T00:00:00", open: 2980, high: 2995, low: 2970, close: 2990, volume: 800, open_interest: 90 },
@@ -195,7 +203,7 @@ async function installBacktestMock(page: Page): Promise<BacktestCalls> {
   });
 
   await page.route("**/api/market/instruments**", (route) =>
-    route.fulfill({ json: { instruments: INSTRUMENTS } }),
+    route.fulfill({ json: { instruments: INSTRUMENTS, liquidity_meta: LIQUIDITY_META } }),
   );
   await page.route("**/api/market/bars**", (route) =>
     route.fulfill({
@@ -521,15 +529,19 @@ test.describe("S-09 新建回测", () => {
     expect(width).toBeGreaterThanOrEqual(560);
     expect(width).toBeLessThanOrEqual(660);
 
-    // 品种树：高/中流动性默认选中，低流动性默认不选
+    // 品种树：散户组高/中评级默认选中（liquidity_meta.default_symbols），LOW 默认不选
     const selector = modal.getByTestId("backtest-instrument-select");
     await expect(selector).toBeVisible();
     await expect(selector).toContainText("rb");
     await expect(selector).toContainText("cu");
-    // 展开分组浮层后按勾选状态断言：HIGH/MEDIUM 已选，LOW 默认不选
+    // 展开分组浮层后按勾选状态断言：高/中已选，LOW 默认不选
     await selector.locator(".n-base-selection").click({ position: { x: 6, y: 6 } });
     const treeMenu = page.locator(".n-tree-select-menu");
     await expect(treeMenu).toBeVisible();
+    await expect(treeMenu).toContainText("散户可做（4）");
+    await expect(treeMenu).toContainText("数据不足（1）");
+    await expect(treeMenu).not.toContainText("NO_GATE");
+    await expect(treeMenu.locator(".n-tree-node").filter({ hasText: "散户可做" })).toHaveCount(1);
     await expect(
       treeMenu.locator(".n-tree-node").filter({ hasText: "rb · 螺纹钢" }).locator(".n-checkbox--checked"),
     ).toHaveCount(1);
