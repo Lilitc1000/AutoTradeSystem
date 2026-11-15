@@ -90,6 +90,21 @@ function fetchStub(input: RequestInfo | URL, init?: RequestInit): Promise<Respon
   if (url.includes("/api/strategies/instances")) {
     return Promise.resolve(jsonResponse({ instances: [] }));
   }
+  if (url.includes("/api/strategies/templates")) {
+    return Promise.resolve(
+      jsonResponse({
+        templates: [
+          {
+            id: "DEFAULT_TREND_ATR",
+            name: "常用趋势策略",
+            description: "默认模板",
+            params_schema: {},
+            default_params: {},
+          },
+        ],
+      }),
+    );
+  }
   if (url.includes("/api/strategies/strat-1")) {
     return Promise.resolve(jsonResponse(DETAIL));
   }
@@ -166,8 +181,11 @@ describe("F-102 双击/双开只提交一次", () => {
     buttonByText("新建策略").click();
     await flushPromises();
 
-    // 新建策略弹窗：填写名称（其余字段有默认值）。
-    const nameInput = document.querySelector<HTMLInputElement>(".n-modal input");
+    // 新建策略弹窗：填写名称（常用模板与品种有默认值）。
+    const nameItem = Array.from(
+      document.querySelectorAll<HTMLElement>(".n-modal .n-form-item"),
+    ).find((item) => (item.textContent ?? "").includes("策略名称"));
+    const nameInput = nameItem?.querySelector<HTMLInputElement>("input") ?? null;
     expect(nameInput).not.toBeNull();
     nameInput!.value = "双击测试策略";
     nameInput!.dispatchEvent(new Event("input", { bubbles: true }));

@@ -32,6 +32,7 @@ from ..infrastructure.persistence.models import (
     TradeAccount,
     WebUser,
 )
+from . import default_strategies
 from .account_environment import effective_environment, environment_warning
 from .margin_risk import (
     RiskConfigError,
@@ -61,6 +62,9 @@ NO_ACTIVE_ACCOUNT_MESSAGE = "请先创建并激活交易账号"
 # F-102：双击/网络重试的重复提交窗口。窗口内同内容的创建请求返回已有
 # 结果，不产生第二条策略/版本/实例；超过窗口仍允许用户有意创建同配置对象。
 DUPLICATE_SUBMIT_WINDOW_SECONDS = 10
+# B7 / R-22：seed 副本的版本 changelog 标记；seed 副本不占用 F-102 新建重复窗口
+# （否则「常用策略」默认名/默认代码会命中刚刚 seed 的副本并错误返回旧参数）。
+SEED_COPY_CHANGELOG = "默认模板副本"
 logger = logging.getLogger(__name__)
 
 # R-10：``params.risk`` 由后端保留（§8.2.2）。策略代码/前端 schema 不得定义该键；
@@ -108,6 +112,173 @@ def _reserve_risk_schema(
     overridden = "risk" in schema and existing != RISK_PARAMS_SCHEMA["risk"]
     schema["risk"] = copy.deepcopy(RISK_PARAMS_SCHEMA["risk"])
     return schema, overridden
+
+
+def _validate_schema_labels(params_schema: dict[str, Any]) -> None:
+    """B7 / R-24 C03：新建策略的每个 schema 字段必须有非空 label 或 title。
+
+    ``risk`` 是系统保留键，前端不渲染、也不要求用户填写显示名。
+    """
+    missing = [
+        str(key)
+        for key, field in params_schema.items()
+        if key != "risk"
+        and (
+            not isinstance(field, dict)
+            or not str(field.get("label") or field.get("title") or "").strip()
+        )
+    ]
+    if missing:
+        raise StrategyContractError(
+            422,
+            "PARAM_SCHEMA_LABEL_REQUIRED",
+            "参数定义缺少显示名称（label/title）",
+            fields=missing,
+        )
+
+
+def _param_type(field: dict[str, Any]) -> str:
+    """归一化 schema 字段类型（与前端 ``normalizeParamType`` 保持一致）。"""
+    raw = str(field.get("type") or "").strip().lower()
+    if raw in {"int", "integer", "long"}:
+        return "int"
+    if raw in {"float", "number", "double", "decimal"}:
+        return "float"
+    if raw in {"bool", "boolean"}:
+        return "bool"
+    if raw in {"enum", "select", "choice", "options"}:
+        return "enum"
+    if raw:
+        return "string"
+    default = field.get("default", field.get("value"))
+    if isinstance(default, bool):
+        return "bool"
+    if isinstance(default, int):
+        return "int"
+    if isinstance(default, float):
+        return "float"
+    return "string"
+
+
+def _enum_token(value: Any) -> str:
+    """枚举值比较口径：布尔转小写字符串，其余 ``str``（前端 Select 会把布尔转字符串）。"""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+def _enum_values(field: dict[str, Any]) -> set[str]:
+    """收集 schema 枚举可选值；兼容 ``options``/``enum``/``choices`` 三种写法。"""
+    raw = field.get("options")
+    if raw is None:
+        raw = field.get("enum")
+    if raw is None:
+        raw = field.get("choices")
+    values: set[str] = set()
+    if isinstance(raw, dict):
+        # 前端 ``normalizeParamOptions`` 对 `{key: label}` 取 key 作为值。
+        values.update(_enum_token(key) for key in raw)
+    elif isinstance(raw, (list, tuple)):
+        for item in raw:
+            if isinstance(item, dict):
+                option = item.get("value", item.get("key"))
+                if option is not None:
+                    values.add(_enum_token(option))
+            elif item is not None:
+                values.add(_enum_token(item))
+    return values
+
+
+def _param_bound(field: dict[str, Any], primary: str, alias: str) -> Any:
+    value = field.get(primary)
+    return field.get(alias) if value is None else value
+
+
+def _param_value_error(field: dict[str, Any], value: Any) -> str | None:
+    """按模板 schema 校验单个参数值；返回中文原因，``None`` = 通过。"""
+    kind = _param_type(field)
+    if kind == "int":
+        if isinstance(value, bool) or not isinstance(value, int):
+            return "必须是整数"
+    elif kind == "float":
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return "必须是数字"
+    elif kind == "bool":
+        if not isinstance(value, bool):
+            return "必须是开/关"
+    elif kind == "enum":
+        options = _enum_values(field)
+        if not options:
+            return "枚举未定义可选值"
+        if _enum_token(value) not in options:
+            return "取值不在可选范围"
+    elif not isinstance(value, str):
+        return "必须是文本"
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        minimum = _param_bound(field, "min", "minimum")
+        maximum = _param_bound(field, "max", "maximum")
+        if (
+            isinstance(minimum, (int, float))
+            and not isinstance(minimum, bool)
+            and value < minimum
+        ):
+            return f"不能小于 {minimum}"
+        if (
+            isinstance(maximum, (int, float))
+            and not isinstance(maximum, bool)
+            and value > maximum
+        ):
+            return f"不能大于 {maximum}"
+    return None
+
+
+def _merge_template_params(
+    template: default_strategies.StrategyTemplate,
+    params: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """模板默认参数 + 表单参数，并按模板 schema 校验。
+
+    - 拒绝模板 schema 外的键（``risk`` 为系统保留例外，交由 ``parse_risk_config``）；
+    - 缺失字段回落 schema ``default``；无默认且 ``required`` 的字段必须由用户提交；
+    - 校验 ``type``（int/float/bool/enum/string）、``min``/``max``；
+    - 任一非法抛 422，策略与版本都不落库。
+    """
+    merged = {**template.default_params, **dict(params or {})}
+    schema = template.params_schema
+    allowed = set(schema) | {"risk"}
+    unknown = sorted(str(key) for key in merged if key not in allowed)
+    if unknown:
+        raise StrategyContractError(
+            422,
+            "PARAM_UNKNOWN_KEY",
+            "参数包含模板未定义的键",
+            fields=unknown,
+        )
+    for key, field in schema.items():
+        if key not in merged and isinstance(field, dict) and "default" in field:
+            merged[key] = field["default"]
+    invalid: dict[str, str] = {}
+    for key, field in schema.items():
+        if not isinstance(field, dict):
+            continue
+        if key not in merged:
+            if field.get("required") is True:
+                invalid[key] = "缺少必填参数"
+            continue
+        reason = _param_value_error(field, merged[key])
+        if reason is not None:
+            invalid[key] = reason
+    if invalid:
+        raise StrategyContractError(
+            422,
+            "PARAM_INVALID",
+            "参数值不符合模板定义",
+            fields=sorted(invalid),
+            reasons=invalid,
+            template_key=template.key,
+        )
+    return merged
+
 # F-87：权限撤销留痕（audit_log.action / risk_events.rule 共用的风险规则名）。
 PERMISSION_REVOKED_RULE = "PERMISSION_REVOKED"
 PERMISSION_USER_DISABLED = "用户已被管理员禁用"
@@ -152,7 +323,8 @@ def parse_subscriptions(raw: list[Any]) -> list[dict[str, str]]:
 async def create_strategy(
     *,
     name: str,
-    code: str,
+    code: str = "",
+    template_key: str | None = None,
     params_schema: dict[str, Any] | None = None,
     universe: list[str] | None = None,
     params: dict[str, Any] | None = None,
@@ -160,11 +332,50 @@ async def create_strategy(
     is_admin: bool = True,
     actor_name: str = "system",
 ) -> dict[str, Any]:
-    """创建策略 + 首版（版本 1）。"""
+    """创建策略 + 首版（版本 1）。
+
+    B7 / R-24：``template_key`` 模式由服务端注入模板 code/schema/默认参数，
+    前端只提交名称/品种/参数；自定义模式沿用 code + params_schema 契约。
+    """
     name = _require_str(name, "策略名称")
+    template_key = str(template_key or "").strip() or None
+    template: default_strategies.StrategyTemplate | None = None
+    source_template_key: str | None = None
+    if template_key is not None:
+        if str(code or "").strip():
+            raise StrategyContractError(
+                422,
+                "TEMPLATE_CODE_CONFLICT",
+                "使用模板创建时不能同时提交策略代码",
+                template_key=template_key,
+            )
+        template = default_strategies.get_template(template_key)
+        if template is None:
+            raise StrategyContractError(
+                422,
+                "TEMPLATE_NOT_FOUND",
+                "策略模板不存在",
+                template_key=template_key,
+            )
+        if not template.enabled:
+            raise StrategyContractError(
+                422,
+                "TEMPLATE_DISABLED",
+                "策略模板已禁用",
+                template_key=template_key,
+            )
+        code = template.code
+        params_schema = template.params_schema
+        params_dict = _merge_template_params(template, params)
+        source_template_key = template.key
+    else:
+        code = str(code or "")
+        if not code.strip():
+            raise ValidationError("策略代码不能为空")
+        params_dict = dict(params or {})
+        _validate_schema_labels(dict(params_schema or {}))
     validate_strategy_code(code)
     # INV-R10-13：首版 params.risk 非法即拒绝，策略/版本都不落库。
-    params_dict = dict(params or {})
     parse_risk_config(params_dict)
     schema, schema_overridden = _reserve_risk_schema(params_schema)
     strategy_id = f"stg-{uuid.uuid4().hex[:12]}"
@@ -195,12 +406,35 @@ async def create_strategy(
                 .scalars()
                 .all()
             )
-            return _strategy_dict(
-                duplicate,
-                list(versions),
-                risk_editable=not await _has_active_instances(session, duplicate.id),
-                owner_username=await _owner_username(session, duplicate.owner_id),
+            seeded_copy = any(
+                version.changelog == SEED_COPY_CHANGELOG for version in versions
             )
+            if not seeded_copy:
+                return _strategy_dict(
+                    duplicate,
+                    list(versions),
+                    risk_editable=not await _has_active_instances(session, duplicate.id),
+                    owner_username=await _owner_username(session, duplicate.owner_id),
+                )
+        if source_template_key is not None and owner_id is not None:
+            # B7 / R-22：同一用户同一模板最多一份副本；seed 副本也占用该约束。
+            existing = (
+                await session.execute(
+                    select(Strategy.id)
+                    .where(
+                        Strategy.owner_id == owner_id,
+                        Strategy.source_template_key == source_template_key,
+                    )
+                    .limit(1)
+                )
+            ).first()
+            if existing is not None:
+                raise StrategyContractError(
+                    409,
+                    "TEMPLATE_INSTANCE_EXISTS",
+                    "你已有该模板策略，请直接编辑或另建自定义策略",
+                    template_key=source_template_key,
+                )
         strategy = Strategy(
             strategy_id=strategy_id,
             name=name,
@@ -211,6 +445,7 @@ async def create_strategy(
             params_schema=schema,
             current_version=1,
             status="READY",
+            source_template_key=source_template_key,
         )
         session.add(strategy)
         await session.flush()
@@ -239,6 +474,89 @@ async def create_strategy(
             risk_editable=True,
             owner_username=await _owner_username(session, strategy.owner_id),
         )
+
+
+async def seed_default_strategy(
+    session: AsyncSession,
+    user: WebUser,
+    *,
+    actor_name: str = "system",
+) -> dict[str, Any] | None:
+    """在用户创建事务内复制默认策略模板（B7 / R-22）。
+
+    幂等双保险：
+    1. ``(owner_id, source_template_key)`` 部分唯一索引；
+    2. ``web_users.default_strategy_seeded_at`` 审计标记——已 seed 的用户
+       即使副本被删除也不会重建（本函数返回 None）。
+    调用方必须把本函数与用户插入放在同一事务；抛错即整体回滚。
+    """
+    template = default_strategies.get_template(default_strategies.DEFAULT_TEMPLATE_KEY)
+    if template is None or not template.enabled:
+        # 模板注册表缺失/禁用属于启动配置错误：用户创建返回 5xx 并整体回滚。
+        raise RuntimeError(
+            "默认策略模板不可用，用户创建已回滚"
+            f"（template_key={default_strategies.DEFAULT_TEMPLATE_KEY}）"
+        )
+    owner_id = int(user.id)
+    # 与配额/重复提交共用 per-user advisory lock；seed 不检查配额（R-22 S07）。
+    await lock_user_quota(session, owner_id)
+    existing = (
+        await session.execute(
+            select(Strategy)
+            .where(
+                Strategy.owner_id == owner_id,
+                Strategy.source_template_key == template.key,
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        if user.default_strategy_seeded_at is None:
+            user.default_strategy_seeded_at = datetime.now(UTC)
+        return _strategy_brief(existing)
+    if user.default_strategy_seeded_at is not None:
+        # 已 seed 过但副本被用户删除：禁止 lazy seed / 重建（INV-B7-S05）。
+        return None
+    schema, _ = _reserve_risk_schema(template.params_schema)
+    strategy = Strategy(
+        strategy_id=f"stg-{uuid.uuid4().hex[:12]}",
+        name=template.name,
+        owner_id=owner_id,
+        type="USER",
+        universe=list(template.default_universe),
+        code=template.code,
+        params_schema=schema,
+        current_version=1,
+        status="READY",
+        source_template_key=template.key,
+    )
+    session.add(strategy)
+    await session.flush()
+    session.add(
+        StrategyVersion(
+            strategy_pk=strategy.id,
+            version=1,
+            params=dict(template.default_params),
+            code=template.code,
+            code_hash=code_hash(template.code),
+            params_schema=schema,
+            changelog=SEED_COPY_CHANGELOG,
+        )
+    )
+    session.add(
+        AuditLog(
+            action="strategy.seed_default",
+            actor=actor_name,
+            detail={
+                "strategy_id": strategy.strategy_id,
+                "owner_id": owner_id,
+                "template_key": template.key,
+            },
+        )
+    )
+    await session.flush()
+    user.default_strategy_seeded_at = datetime.now(UTC)
+    return _strategy_brief(strategy)
 
 
 async def add_version(
@@ -955,10 +1273,13 @@ async def delete_strategy(
     is_admin: bool = True,
     actor_name: str = "system",
 ) -> dict[str, Any]:
-    """C14：显式检查实例/回测引用后删除策略与版本（禁止依赖 ORM 级联删实例）。
+    """C14：显式检查实例/进行中回测后删除策略与版本（禁止依赖 ORM 级联删实例）。
 
-    策略删除要求实例数为 0；``strategy_logs`` 只按 ``instance_id`` 关联，因此
-    新日志已在实例删除时清理，历史孤儿日志无策略归属、保留不动。
+    策略删除要求实例数为 0；B7 / R-22 起只有 PENDING/RUNNING 回测阻塞删除，
+    COMPLETED/SUCCEEDED/FAILED/CANCELLED 等历史回测不阻塞——回测报告已保存
+    策略名与参数快照，删除策略不影响历史报告可读性。
+    ``strategy_logs`` 只按 ``instance_id`` 关联，因此新日志已在实例删除时清理，
+    历史孤儿日志无策略归属、保留不动。
     """
     async with database.session() as session:
         strategy = await _get_strategy_row(session, strategy_id, for_update=True)
@@ -977,18 +1298,21 @@ async def delete_strategy(
                 "该策略仍有实例，请先删除全部实例",
                 strategy_id=strategy_id,
             )
-        has_backtest = (
+        has_active_backtest = (
             await session.execute(
                 select(BacktestRun.id)
-                .where(BacktestRun.strategy_id == strategy.strategy_id)
+                .where(
+                    BacktestRun.strategy_id == strategy.strategy_id,
+                    BacktestRun.status.in_(("PENDING", "RUNNING")),
+                )
                 .limit(1)
             )
         ).first()
-        if has_backtest is not None:
+        if has_active_backtest is not None:
             raise StrategyContractError(
                 409,
                 "STRATEGY_IN_BACKTEST",
-                "该策略仍有回测记录，不能删除",
+                "该策略仍有进行中的回测，请等待完成或取消后再删除",
                 strategy_id=strategy_id,
             )
         session.add(
@@ -1783,6 +2107,7 @@ def _strategy_brief(row: Strategy) -> dict[str, Any]:
         "type": row.type,
         "universe": row.universe,
         "status": row.status,
+        "source_template_key": row.source_template_key,
         "created_at": row.created_at.isoformat(),
     }
 
@@ -1902,6 +2227,7 @@ __all__ = [
     "record_audit",
     "record_risk_event",
     "save_state",
+    "seed_default_strategy",
     "set_instance_status",
     "start_instance",
     "start_strategy_instances",

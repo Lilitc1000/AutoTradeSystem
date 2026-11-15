@@ -1,7 +1,9 @@
-/** 策略参数 schema → 表单字段（S-09/R-03）：禁止让用户手写 JSON。
+/** 策略参数 schema → 表单字段（S-09/R-03/R-24）：禁止让用户手写 JSON。
  *
- *  schema 来自 `GET /api/strategies/{id}` 的 `versions[].params_schema`
- *  （策略代码声明 `{"fast": {"type": "int", "default": 10, "min": 2}}`）。
+ *  schema 来源：
+ *  - `GET /api/strategies/{id}` 的 `versions[].params_schema`（回测/详情参数表单）；
+ *  - `GET /api/strategies/templates`（常用策略模板表单）；
+ *  - 自定义策略的「参数定义行」→ `buildParamSchema()`（R-24，仍不出现 JSON 文本域）。
  *  本文件只做纯转换/校验，不依赖 Vue/DOM，可直接单测。
  *
  *  兼容两类写法（历史策略可能混用）：
@@ -181,4 +183,136 @@ export function validateParamValues(
     }
   }
   return null;
+}
+
+/* ---------------- R-24：自定义策略 PARAM_SCHEMA 定义行 ---------------- */
+
+/** 自定义策略「参数定义」行（表单原始值均为字符串，提交前结构化生成 schema）。
+ *  变量名允许展示：用户需要在代码里引用；参数值表单只显示 label，不显示 key。 */
+export interface ParamDefinitionDraft {
+  key: string;
+  label: string;
+  type: ParamFieldType;
+  defaultValue: string;
+  min: string;
+  max: string;
+  /** 仅 enum 使用：逗号/顿号分隔的选项文本。 */
+  options: string;
+}
+
+export interface ParamSchemaBuildResult {
+  schema: Record<string, unknown>;
+  /** 中文错误；null = 通过。 */
+  error: string | null;
+}
+
+export function emptyParamDefinition(): ParamDefinitionDraft {
+  return { key: "", label: "", type: "int", defaultValue: "", min: "", max: "", options: "" };
+}
+
+const _PARAM_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const _RESERVED_PARAM_KEYS = new Set(["risk"]);
+
+function _splitOptions(text: string): string[] {
+  return text
+    .split(/[,，、]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+/** 定义行 → `params_schema` 对象；任何一行非法都返回第一条中文错误。
+ *  新建路径强制 label 非空（INV-B7-C03），因此参数值表单无需回退显示 key。 */
+export function buildParamSchema(definitions: ParamDefinitionDraft[]): ParamSchemaBuildResult {
+  const schema: Record<string, unknown> = {};
+  const seen = new Set<string>();
+  for (let index = 0; index < definitions.length; index += 1) {
+    const item = definitions[index];
+    const position = `第 ${index + 1} 个参数`;
+    const key = item.key.trim();
+    const label = item.label.trim();
+    if (!key) return { schema: {}, error: `${position}：请填写变量名` };
+    if (!_PARAM_KEY_RE.test(key)) {
+      return {
+        schema: {},
+        error: `${position}：变量名「${key}」不合法，需以字母或下划线开头，只能包含字母、数字、下划线`,
+      };
+    }
+    if (_RESERVED_PARAM_KEYS.has(key.toLowerCase())) {
+      return { schema: {}, error: `${position}：变量名「${key}」为系统保留键，请换一个名称` };
+    }
+    if (seen.has(key)) return { schema: {}, error: `${position}：变量名「${key}」重复` };
+    seen.add(key);
+    if (!label) return { schema: {}, error: `${position}：请填写显示名称（参数表单只显示名称）` };
+
+    const entry: Record<string, unknown> = { type: item.type, label };
+    const defaultText = item.defaultValue.trim();
+    if (item.type === "int" || item.type === "float") {
+      if (defaultText) {
+        const parsed = Number(defaultText);
+        if (!Number.isFinite(parsed)) {
+          return { schema: {}, error: `${position}：默认值「${defaultText}」必须是数字` };
+        }
+        if (item.type === "int" && !Number.isInteger(parsed)) {
+          return { schema: {}, error: `${position}：默认值「${defaultText}」必须是整数` };
+        }
+        entry.default = parsed;
+      }
+      const minText = item.min.trim();
+      const maxText = item.max.trim();
+      const min = minText ? Number(minText) : null;
+      const max = maxText ? Number(maxText) : null;
+      if (minText && !Number.isFinite(min)) {
+        return { schema: {}, error: `${position}：最小值「${minText}」必须是数字` };
+      }
+      if (maxText && !Number.isFinite(max)) {
+        return { schema: {}, error: `${position}：最大值「${maxText}」必须是数字` };
+      }
+      if (min !== null && max !== null && min > max) {
+        return { schema: {}, error: `${position}：最小值不能大于最大值` };
+      }
+      if (min !== null) entry.min = min;
+      if (max !== null) entry.max = max;
+    } else if (item.type === "bool") {
+      if (defaultText) {
+        if (defaultText !== "true" && defaultText !== "false") {
+          return { schema: {}, error: `${position}：布尔默认值只能填写 true 或 false` };
+        }
+        entry.default = defaultText === "true";
+      }
+      if (item.min.trim() || item.max.trim()) {
+        return { schema: {}, error: `${position}：布尔参数不支持最小值/最大值` };
+      }
+    } else if (item.type === "enum") {
+      const options = _splitOptions(item.options);
+      if (options.length === 0) {
+        return { schema: {}, error: `${position}：枚举参数至少需要一个选项` };
+      }
+      entry.options = options;
+      if (defaultText && !options.includes(defaultText)) {
+        return { schema: {}, error: `${position}：默认值「${defaultText}」不在选项中` };
+      }
+      if (defaultText) entry.default = defaultText;
+    } else {
+      if (defaultText) entry.default = defaultText;
+      if (item.min.trim() || item.max.trim()) {
+        return { schema: {}, error: `${position}：文本参数不支持最小值/最大值` };
+      }
+    }
+    schema[key] = entry;
+  }
+  return { schema, error: null };
+}
+
+/** 新建路径（常用模板）要求每个参数都有非空 label/title（INV-B7-C03）。
+ *  历史策略仍允许回退 key；模板缺 label 时前端禁用创建并提示，避免 DOM 暴露内部 key。 */
+export function missingParamLabels(
+  schema: Record<string, unknown> | null | undefined,
+): string[] {
+  const missing: string[] = [];
+  for (const [key, raw] of Object.entries(schema ?? {})) {
+    if (key === "risk") continue;
+    const label = _isPlainObject(raw) ? raw.label ?? raw.title : null;
+    if (typeof label !== "string" || !label.trim()) missing.push(key);
+  }
+  return missing;
 }

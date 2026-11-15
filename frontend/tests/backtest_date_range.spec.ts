@@ -53,6 +53,35 @@ const INSTRUMENTS = {
   ],
 };
 
+const STRATEGY = {
+  id: 1,
+  strategy_id: "strat-1",
+  name: "测试策略",
+  type: "USER",
+  universe: ["rb"],
+  status: "ACTIVE",
+  created_at: "2026-11-13T00:00:00",
+  current_version: 1,
+  source_template_key: "DEFAULT_TREND_ATR",
+};
+
+const DETAIL = {
+  ...STRATEGY,
+  code: "class S: pass",
+  params_schema: {},
+  versions: [
+    {
+      version: 1,
+      params: {},
+      code: "class S: pass",
+      code_hash: null,
+      params_schema: {},
+      changelog: "",
+      created_at: "2026-11-13T00:00:00",
+    },
+  ],
+};
+
 let calls: FetchCall[] = [];
 let wrappers: ReturnType<typeof mount>[] = [];
 
@@ -64,7 +93,13 @@ function fetchStub(input: RequestInfo | URL, init?: RequestInit): Promise<Respon
     method,
     body: init?.body ? JSON.parse(String(init.body)) : null,
   });
-  if (url.includes("/api/strategies")) return Promise.resolve(jsonResponse({ strategies: [] }));
+  if (url.includes("/api/strategies/templates")) {
+    return Promise.resolve(jsonResponse({ templates: [] }));
+  }
+  if (/\/api\/strategies\/strat-1$/.test(url)) return Promise.resolve(jsonResponse(DETAIL));
+  if (url.includes("/api/strategies")) {
+    return Promise.resolve(jsonResponse({ strategies: [STRATEGY] }));
+  }
   if (url.includes("/api/market/instruments")) return Promise.resolve(jsonResponse(INSTRUMENTS));
   if (url.includes("/api/backtest/jobs") && method === "POST") {
     // 故意返回 500：保持弹窗打开，只验证提交载荷/校验拦截。

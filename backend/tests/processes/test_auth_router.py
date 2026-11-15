@@ -96,6 +96,20 @@ class TestBootstrap:
         assert "ats_session=" in set_cookie
         assert "HttpOnly" in set_cookie
         assert "SameSite=strict" in set_cookie
+        async with auth_db.session() as session:
+            user = (
+                await session.execute(
+                    select(models.WebUser).where(models.WebUser.username == "boss")
+                )
+            ).scalar_one()
+            copies = (
+                await session.execute(
+                    select(models.Strategy).where(models.Strategy.owner_id == user.id)
+                )
+            ).scalars().all()
+        assert user.default_strategy_seeded_at is not None
+        assert len(copies) == 1
+        assert copies[0].source_template_key == "DEFAULT_TREND_ATR"
 
     async def test_second_bootstrap_rejected(self, seeded_db: Database) -> None:
         response = Response()
@@ -158,9 +172,10 @@ class TestBootstrap:
             Response(),
         )
         rows = await _audits(auth_db)
-        assert [row.action for row in rows] == ["auth.bootstrap"]
+        assert [row.action for row in rows] == ["auth.bootstrap", "strategy.seed_default"]
         assert rows[0].actor == "system"
         assert rows[0].detail["username"] == "boss"
+        assert rows[1].detail["template_key"] == "DEFAULT_TREND_ATR"
         _assert_no_secret(rows[0].detail, password)
 
 

@@ -3,10 +3,12 @@
 import { describe, expect, it } from "vitest";
 import {
   buildParamFields,
+  buildParamSchema,
   buildParamValues,
   normalizeParamOptions,
   normalizeParamType,
   validateParamValues,
+  type ParamDefinitionDraft,
 } from "../src/lib/paramsSchema";
 
 describe("参数 schema 解析", () => {
@@ -94,5 +96,89 @@ describe("参数提交值与校验", () => {
     expect(validateParamValues(buildParamFields({ note: { type: "string", default: "" } }), { note: " " })).toContain(
       "请填写",
     );
+  });
+});
+
+
+describe("R-24 自定义策略参数定义行 → PARAM_SCHEMA", () => {
+  function draft(patch: Partial<ParamDefinitionDraft>): ParamDefinitionDraft {
+    return {
+      key: "",
+      label: "",
+      type: "int",
+      defaultValue: "",
+      min: "",
+      max: "",
+      options: "",
+      ...patch,
+    };
+  }
+
+  it("结构化生成 schema：类型/默认值/范围/枚举选项，并转成只显示 label 的表单", () => {
+    const result = buildParamSchema([
+      draft({ key: "fast_window", label: "快线周期", defaultValue: "10", min: "2", max: "60" }),
+      draft({ key: "ratio", label: "仓位比例", type: "float", defaultValue: "0.5", min: "0", max: "1" }),
+      draft({ key: "enabled", label: "启用过滤", type: "bool", defaultValue: "true" }),
+      draft({ key: "mode", label: "模式", type: "enum", defaultValue: "trend", options: "trend, range" }),
+      draft({ key: "note", label: "备注", type: "string", defaultValue: "x" }),
+    ]);
+    expect(result.error).toBeNull();
+    expect(result.schema.fast_window).toEqual({
+      type: "int",
+      label: "快线周期",
+      default: 10,
+      min: 2,
+      max: 60,
+    });
+    expect(result.schema.ratio).toMatchObject({ type: "float", default: 0.5 });
+    expect(result.schema.enabled).toMatchObject({ type: "bool", default: true });
+    expect(result.schema.mode).toMatchObject({ type: "enum", options: ["trend", "range"] });
+    expect(result.schema.note).toMatchObject({ type: "string", default: "x" });
+
+    const fields = buildParamFields(result.schema);
+    expect(fields.map((item) => item.label)).toEqual([
+      "快线周期",
+      "仓位比例",
+      "启用过滤",
+      "模式",
+      "备注",
+    ]);
+    expect(fields[0].key).toBe("fast_window");
+  });
+
+  it("缺显示名称给中文提示（新建路径强制 label，参数表单不回退 key）", () => {
+    const result = buildParamSchema([draft({ key: "fast_window", label: " " })]);
+    expect(result.schema).toEqual({});
+    expect(result.error).toContain("请填写显示名称");
+  });
+
+  it("变量名非法/重复/保留键都给中文提示", () => {
+    expect(buildParamSchema([draft({ key: "1bad", label: "甲" })]).error).toContain("不合法");
+    expect(
+      buildParamSchema([
+        draft({ key: "fast", label: "甲" }),
+        draft({ key: "fast", label: "乙" }),
+      ]).error,
+    ).toContain("重复");
+    expect(buildParamSchema([draft({ key: "risk", label: "风控" })]).error).toContain("保留键");
+  });
+
+  it("默认值/范围/枚举校验失败给中文提示", () => {
+    expect(
+      buildParamSchema([draft({ key: "fast", label: "快线", defaultValue: "1.5" })]).error,
+    ).toContain("必须是整数");
+    expect(
+      buildParamSchema([
+        draft({ key: "fast", label: "快线", min: "20", max: "10" }),
+      ]).error,
+    ).toContain("最小值不能大于最大值");
+    expect(
+      buildParamSchema([draft({ key: "mode", label: "模式", type: "enum", options: "" })]).error,
+    ).toContain("至少需要一个选项");
+    expect(
+      buildParamSchema([
+        draft({ key: "mode", label: "模式", type: "enum", defaultValue: "x", options: "a, b" }),
+      ]).error,
+    ).toContain("不在选项中");
   });
 });

@@ -30,6 +30,7 @@ from sqlalchemy import select
 
 from futures_trading.common.security import hash_password
 from futures_trading.common.settings import settings
+from futures_trading.trading.application.strategy_service import seed_default_strategy
 from futures_trading.trading.infrastructure.backtest.backtest_store import equity_path
 from futures_trading.trading.infrastructure.persistence.database import database
 from futures_trading.trading.infrastructure.persistence.models import (
@@ -152,12 +153,17 @@ async def main() -> None:
             return
         assert password is not None  # delete 分支已在上面返回
         if user is None:
-            session.add(WebUser(username=username, password_hash=hash_password(password), role="admin"))
+            user = WebUser(username=username, password_hash=hash_password(password), role="admin")
+            session.add(user)
+            await session.flush()
             action = "created"
         else:
             user.password_hash = hash_password(password)
             user.role = "admin"
             action = "updated"
+        # B7 / R-22 INV-S08：E2E 账号与 create_user/bootstrap 共用同一 seed 服务；
+        # 已 seed 且副本被删除时不会重建（seed 函数内保证）。
+        await seed_default_strategy(session, user, actor_name=username)
     print(f"E2E user {action}: {username}")
 
 

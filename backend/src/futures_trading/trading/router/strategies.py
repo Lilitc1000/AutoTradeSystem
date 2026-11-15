@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from ...common.errors import ValidationError
 from ...strategy_sdk import code_hash, validate_strategy_code
+from ..application.default_strategies import list_template_payloads
 from ..application.margin_risk import RiskConfigError
 from ..application.strategy_service import (
     StrategyContractError,
@@ -42,8 +43,15 @@ router = APIRouter(prefix="/api/strategies", tags=["strategies"])
 
 
 class StrategyCreate(BaseModel):
+    """新建策略：常用模板（template_key）与自定义（code）二选一。
+
+    B7 / R-24：常用模式只提交 name/universe/template_key/params，code 与
+    params_schema 由服务端从模板注入；自定义模式沿用旧契约。
+    """
+
     name: str = Field(min_length=1, max_length=64)
-    code: str = Field(min_length=1)
+    code: str = ""
+    template_key: str | None = Field(default=None, max_length=64)
     params_schema: dict[str, Any] = Field(default_factory=dict)
     universe: list[str] = Field(default_factory=list)
     params: dict[str, Any] = Field(default_factory=dict)
@@ -109,6 +117,7 @@ async def create(payload: StrategyCreate, user: CurrentUser) -> dict[str, Any]:
         result = await create_strategy(
             name=payload.name,
             code=payload.code,
+            template_key=payload.template_key,
             params_schema=payload.params_schema,
             universe=payload.universe,
             params=payload.params,
@@ -116,6 +125,8 @@ async def create(payload: StrategyCreate, user: CurrentUser) -> dict[str, Any]:
             is_admin=_admin(user),
             actor_name=user.username,
         )
+    except StrategyContractError as exc:
+        raise _contract_error(exc) from exc
     except RiskConfigError as exc:
         raise _error(422, exc.code, exc.message, **exc.context) from exc
     except ValidationError as exc:
@@ -214,6 +225,12 @@ async def remove_instance(instance_id: str, user: CurrentUser) -> dict[str, Any]
         raise _contract_error(exc) from exc
     except ValidationError as exc:
         raise _not_found() from exc
+
+
+@router.get("/templates")
+async def templates(_user: CurrentUser) -> dict[str, Any]:
+    """B7 / R-24：常用策略模板元数据（不含 code；登录即可读）。"""
+    return {"templates": list_template_payloads()}
 
 
 @router.get("/{strategy_id}")

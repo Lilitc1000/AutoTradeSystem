@@ -31,4 +31,4 @@ tests/application/test_protective_order_status_audit.py
 tests/application/test_manual_close_service.py
 tests/processes/test_manual_close_runner.py
 tests/application/test_ctp_subscription_registry.py
-
+tests/application/test_default_strategy_seed.py

@@ -6,8 +6,9 @@
 > 默认策略在用户创建时 seed 普通副本，可编辑/删除/回测/运行，删后不重建（详见 current.md §7.1）。
 > 本文只描述当前行为与证据，不标需求 DONE/PARTIAL；历史验收记录见 git。
 
-> 当前代码事实（2026-11-12 更新）：列表与详情已分离（`StrategiesView` + `StrategyDetailView`），
+> 当前代码事实（2026-11-15 更新）：列表与详情已分离（`StrategiesView` + `StrategyDetailView`），
 > 实例不再选择 SHADOW/SIM/LIVE，启动时绑定当前激活交易账号；R-10 默认单品种 30% / 总持仓 90%。
+> **B7.2（`02f9bf9`）已落地 R-22/R-24**：用户创建时 seed 默认策略普通副本（删后不重建）；新建分「常用策略（只表单）/ 自定义策略（CodeMirror 6 + `PARAM_SCHEMA`）」，新建路径无 JSON 输入；删除仅被 `PENDING`/`RUNNING` 回测或实例阻塞，历史回测不阻塞并保留策略名称快照。需求状态见 `current.md §7.1.3/§7.1.5`。
 
 ## 功能描述
 
@@ -15,16 +16,17 @@
 
 **数据来源**
 
-- 策略列表：`GET /api/strategies`（`StrategiesView.vue:59-75` → `api/strategies.ts`）；后端按 `created_at desc` 返回 `id`/`strategy_id`/`name`/`type`/`universe`/`status`/`created_at`；普通用户只看本人，管理员看全部（`strategy_service.py:173-181`）。
+- 策略列表：`GET /api/strategies`（`StrategiesView.vue` → `api/strategies.ts`）；后端按 `created_at desc` 返回 `id`/`strategy_id`/`name`/`type`/`universe`/`status`/`created_at`/`source_template_key`；`source_template_key=DEFAULT_TREND_ATR` 的副本在列表显示「默认」tag；普通用户只看本人，管理员看全部（`strategy_service.py`）。
 - 策略详情：`GET /api/strategies/{strategy_id}`；返回当前 `code`、`params_schema` 与全部 `versions`（每版含 `version`/`params`/`code`/`code_hash`/`params_schema`/`changelog`/`created_at`）。
-- 新建策略：`POST /api/strategies`；服务端 `validate_strategy_code` 做语法/导入白名单校验，写入策略与版本 1（changelog「初始版本」），状态 `READY`。
+- 常用策略模板：`GET /api/strategies/templates`；返回模板 key/名称/说明/参数 schema/默认参数/默认品种/支持周期，**不返回 code**（`default_strategies.py`）。
+- 新建策略：`POST /api/strategies`；常用策略只提交 `strategy_template_key`（服务端注入模板 code/schema/default_params，前端不可伪造 code）；自定义策略提交 `code` + `params_schema`（`PARAM_SCHEMA` 结构化生成）；服务端 `validate_strategy_code` 做语法/导入白名单校验，写入策略与版本 1（changelog「初始版本」），状态 `READY`；缺 label 的 schema 返回 422 `PARAM_SCHEMA_LABEL_REQUIRED`。
 - 新版本：`POST /api/strategies/{strategy_id}/versions`；只增不改，同时更新策略当前 `code`/`params_schema`。
 - 实例列表：`GET /api/strategies/instances`；返回 `instance_id`/`strategy_pk`/`param_version`/`status`/`subscriptions`/`capital_slice`/`last_bar_ts`/`last_heartbeat_at`/`last_error` 等；实例启动时绑定当前激活交易账号，由账号环境决定仿真/实盘，不再由用户选择模式。
 - 新建实例：`POST /api/strategies/{strategy_id}/instances`；实例初始状态 `STOPPED`，版本必须存在，订阅格式 `symbol@interval`，`capital_slice` 必须为正。
 - 启动/停止：`POST /api/strategies/instances/{instance_id}/start|stop`（详情页支持批量）；启动只置 `STARTING`，实际执行由 supervisor 在 2s 巡检窗口内拉起；停止立即置 `STOPPED`，supervisor 下一轮取消沙箱任务。无激活账号时允许创建 STOPPED 实例，但启动被拒。
 - 日志：`GET /api/strategies/instances/{instance_id}/logs?limit=200`；后端按 `ts desc` 返回最近记录（最多 500 条），前端原序展示（最新在上）。
 - 权限与配额：普通用户创建策略/版本/实例受 `quota_service.py` 配额（策略数、单策略版本数、实例数、实盘实例数、订阅品种数）约束；绑定实盘账号的实例还需 `live_enabled`；管理员绕过配额。表单内错误用中文文案展示，不显示 API 原文。
-- 删除：`DELETE /api/strategies/{id}`、`DELETE /api/strategies/{id}/versions/{n}` 与 `DELETE /api/strategies/instances/{id}`；运行中实例禁止切换/删除版本、禁止删除实例（409 `INSTANCE_RUNNING`）；被实例或回测引用的版本/策略由后端拒绝；删除二次确认。
+- 删除：`DELETE /api/strategies/{id}`、`DELETE /api/strategies/{id}/versions/{n}` 与 `DELETE /api/strategies/instances/{id}`；运行中实例禁止切换/删除版本、禁止删除实例（409 `INSTANCE_RUNNING`）；**策略删除只被 `PENDING`/`RUNNING` 回测阻塞（409 `STRATEGY_IN_BACKTEST`），历史 `SUCCEEDED/COMPLETED` 不阻塞；有实例仍阻塞（409 `STRATEGY_HAS_INSTANCES`）**；删除二次确认，历史回测保留策略名称快照；删除后默认副本不重建。
 - 日志归属与删除：`strategy_logs` 只按 `instance_id` 关联且无外键，删除实例时在同一事务内显式清理该实例日志；删除策略/版本不改动日志（删策略要求实例数为 0，历史孤儿日志无策略归属、保留不动）。历史订单/成交/信号/风险事件是账本与审计，不随实例删除。
 - R-10：策略级单品种保证金占比默认 **30%**、总持仓占比默认 **90%**；策略版本可通过 `params.risk` 覆盖；手工单不受 R-10 限制；实例启动时冻结 `risk_limits`，超限报单拒绝并落审计。
 - 恢复：supervisor 重启/巡检时加载 `STARTING`/`RECOVERING`/`RUNNING` 实例；恢复模式只允许保护性平仓，事故写 `strategy_logs` 与 `audit_log`（`strategy_core.py:220-260`、`404-475`）。
@@ -46,8 +48,8 @@
 | 4 | 查看选中策略的详情。 | 详情页显示策略名称、类型（中文）、当前版本；左侧历史版本按 v 倒序，可查看/切换/删除（运行中禁止）；中间代码编辑器展示当前版本代码；右侧展示检查/保存新版本/启停与 R-10 配置；列表 tag 为策略状态（通常 `READY`/中文），不是实例运行状态。 | 现状如左侧所述；W12-C2 实现，D 批复验。 |
 | 5 | 点击左侧另一条策略。 | 进入对应策略详情并重新拉取详情；切换请求带序号/旧响应丢弃，快速连续切换不会被旧响应覆盖；失败在页面内提示。 | 现状如左侧所述；F-23 修复（`021a050`）。 |
 | 6 | 点击右上「刷新」。 | 同时刷新策略列表、当前详情与实例列表；轮询/刷新静默，不出现周期性 spinner。 | 现状如左侧所述；F-22 修复（`021a050`）。 |
-| 7 | 点击「新建策略」，填写名称、品种、schema/参数 JSON、代码后提交。 | 弹窗字段齐全，代码预填示例；「取消」不发请求；名称/代码为空时前端提示；成功后 toast「策略已创建，版本 1 已冻结」，弹窗关闭，列表与详情刷新，版本列表出现 v1「初始版本」（`submitCreate`）。 | 实测：strategy-20261106-0137 创建策略/版本正常。 |
-| 8 | 新建策略时留空名称/代码、JSON 不是对象，或后端校验失败（语法/导入白名单）。 | 错误写入页面级 error alert，弹窗保持打开；弹窗遮罩会挡住顶部错误，用户可能看不到失败原因（当前行为，见已知限制）。 | 现状如左侧所述；D-05 反馈：期望错误提示 5–8s 自动消失/可关闭、文案友好，待确认。 |
+| 7 | 点击「新建策略」，选择「常用策略」或「自定义策略」。 | 顶部二选一：**常用策略只渲染表单**（模板下拉 + 参数中文 label，无代码框、无 JSON 框，服务端注入模板 code/schema）；**自定义策略**用 CodeMirror 6 代码框 + `PARAM_SCHEMA` 结构化参数行（名称/类型/默认值/label），显示 label 不显示 key；「取消」不发请求；成功后 toast「策略已创建，版本 1 已冻结」，弹窗关闭并进入详情，列表与版本刷新。 | B7.2 真实浏览器 + 真实 API：常用/自定义均创建成功；`textarea count 0`、`.cm-editor` 存在、无内部 key（`20261115/b72`）。 |
+| 8 | 新建策略时留空名称/模板/代码、参数定义缺 label，或后端校验失败（语法/导入白名单）。 | 表单内中文提示、弹窗保持打开；自定义参数行缺显示名称提示「请填写变量名」；后端 422 `PARAM_SCHEMA_LABEL_REQUIRED` 显示中文「参数定义缺少显示名称（label/title）」；页面级错误仍可能被弹窗遮罩挡住（已知限制）。 | B7.2 真实浏览器（`ui-create-custom-invalid.png`）+ 真实 API（`api-invalid-schema.json`）。 |
 | 9 | 对选中策略点击「保存新版本」。 | 弹窗预填当前代码、最新版本的参数 JSON 与 schema，changelog 可空；保存成功 toast「新版本已保存」，版本号 +1，当前代码与 `params_schema` 更新，版本列表倒序显示新版本（`openVersion`/`submitVersion`）。 | 实测：strategy-20261106-0137 保存新版本正常。 |
 | 10 | 查看版本语义与配额。 | 历史版本只读、可查看/切换，删除需二次确认；运行中或被实例/回测引用的版本禁止删除；旧实例保持创建时绑定的 `param_version`，不自动跟随新版本；普通用户超配额时后端拒绝并显示中文错误。 | 现状如左侧所述；W12-C2 实现，D 批复验。 |
 | 11 | 点击「新建实例」，选择版本、填写订阅、资金切片后创建。 | 弹窗版本下拉为 vN + changelog；订阅按 `symbol@interval` 逗号分隔；**无 SHADOW/SIM/LIVE 模式选择**，启动时绑定当前激活交易账号；资金切片默认 1000000；成功后提示“实例已创建，点击启动后开始运行”，自动切到「运行实例」tab，新实例状态 `STOPPED`（中文“已停止”）。 | 现状如左侧所述；W12-C2 实现，D 批复验。 |
@@ -59,16 +61,18 @@
 | 17 | 重启 `strategy_core`（或整机重启）后观察已有实例。 | supervisor 自动加载 `STARTING`/`RECOVERING`/`RUNNING` 实例并恢复持仓/状态/历史，恢复模式只允许保护性平仓；日志出现「检测到中断，已恢复持仓/状态/历史并进入保护模式」，审计写 `strategy.recover`；页面不自动刷新（`strategy_core.py:404-475`）。 | 现状如左侧所述；B-005 soak 未跑，重启恢复无证据。 |
 | 18 | 实例运行中在顶栏切换激活交易账号。 | 该实例被置 `STOPPED` 并记 P0 RiskEvent（设计行为），不会用新账号重启旧持仓；页面需刷新才看到 `STOPPED` 与 `last_error`（`AccountBindingChanged` 分支）。 | 现状为设计行为（运行中切账号停实例）；页面不主动提示。 |
 | 19 | 点击实例行「日志」。 | 弹窗打开并 loading，展示最近 200 条日志（时间、级别 tag、消息），最新在上；无日志显示「暂无日志」；请求失败在弹窗内显示中文错误，不再被页面顶部遮罩挡住；请求层 15s 超时（P2-03）；仍无自动刷新、分页或级别过滤。 | 现状如左侧所述；弹窗内错误已接，P2-03 超时已接。 |
-| 20 | 删除策略/版本/实例。 | 详情页提供删除策略/版本/实例入口，二次确认；后端 `DELETE /api/strategies/{id}`、`DELETE .../versions/{n}`、`DELETE /api/strategies/instances/{id}` 可用；运行中实例禁止切换/删除版本、禁止删除实例；被实例/回测引用时后端拒绝并提示；删除实例同时清理其运行日志。 | 现状如左侧所述；F-53 API/入口已接（D 批复验）。 |
-| 21 | 编辑已有策略代码。 | 详情页代码编辑器可编辑，保存即生成新版本（不原地改历史版本）；保存前调用校验，失败在表单内显示中文文案；运行中实例禁止编辑/切换/删除版本。 | 现状如左侧所述；W12-C2 实现，D 批复验。 |
+| 20 | 删除策略/版本/实例。 | 详情页提供删除策略/版本/实例入口，二次确认并提示影响；后端 `DELETE /api/strategies/{id}`、`DELETE .../versions/{n}`、`DELETE /api/strategies/instances/{id}` 可用；运行中实例禁止切换/删除版本、禁止删除实例；**策略被 `PENDING`/`RUNNING` 回测或实例引用时 409 中文提示；历史回测不阻塞，删除后历史记录仍可读且显示策略名称快照**；删除实例同时清理其运行日志。 | B7.2 真实 API：`delete-blocked-pending/running.json`（409）、`delete-completed-ok.json`（200）、`ui-delete-confirm-text.txt`、`history-after-delete.txt`。 |
+| 21 | 编辑已有策略代码。 | 详情页代码编辑器可编辑，保存即生成新版本（不原地改历史版本）；保存前调用校验，失败在表单内显示中文文案；运行中实例禁止编辑/切换/删除版本。 | 现状如左侧所述；**详情编辑器仍是 textarea（R-01/P-01 仍在，B7.2 只把「新建」改成 CodeMirror6）**；W12-C2 实现，D 批复验。 |
 | 22 | 分别用普通用户与管理员登录，并尝试访问他人策略/实例。 | 普通用户只看到本人策略与实例；管理员看到全部策略与实例，但列表不显示 `owner`，无法区分归属；越权访问返回 404/422「无权访问该策略资源」；管理员在「运行实例」tab 也只能看到当前选中策略的实例。 | 现状如左侧所述；多用户隔离/权限走查通过；管理员不显示归属见已知限制。 |
 | 23 | 创建/保存/启动/停止/日志请求挂起。 | 请求层统一 15s 超时/`AbortSignal`，超时显示友好中文错误（P2-03，`cb05621`）；页面级取消按钮仍属 U-07，按钮在请求期间保持 loading。 | 现状如左侧所述；P2-03 超时已接。 |
 | 24 | 查看页面上的配额与实盘授权提示。 | 页面展示策略级 R-10 配置（单品种 30%/总持仓 90%，版本可覆盖）；剩余配额与 `live_enabled` 仍只在提交被拒时给出中文错误；手工单不受 R-10 限制。 | 现状如左侧所述；W12-C2 实现，D 批复验。 |
 
 ## 已知限制/例外
 
-- **删除入口**：策略/版本/实例删除 API 与详情页入口已接（`DELETE /api/strategies/{id}`、`.../versions/{n}`；实例删除于 F-53 补齐），二次确认；运行中实例禁止切换/删除版本、禁止删除实例，被实例/回测引用时后端拒绝。实例删除同事务清理 `strategy_logs`（表无外键，显式清理）；策略/版本删除不改动日志。
-- **代码编辑器 + 新版本**：详情页可编辑代码并保存为新版本，历史版本只读；运行中实例禁止编辑/切换/删除版本；保存前接入校验，失败在表单内显示中文文案。
+- **删除规则（B7.2 更新）**：策略删除只被 `PENDING`/`RUNNING` 回测阻塞（409 `STRATEGY_IN_BACKTEST`）或被实例阻塞（409 `STRATEGY_HAS_INSTANCES`）；**历史 `SUCCEEDED/COMPLETED` 回测不再阻塞删除**，删除确认说明「历史回测记录会保留并继续显示该策略名称」，历史行保留名称快照。版本/实例删除与运行中限制不变；实例删除同事务清理 `strategy_logs`（表无外键，显式清理）；策略/版本删除不改动日志。
+- **代码编辑器 + 新版本**：详情页可编辑代码并保存为新版本，历史版本只读；运行中实例禁止编辑/切换/删除版本；保存前接入校验，失败在表单内显示中文文案。**详情编辑器仍为 textarea（R-01/P-01）；CodeMirror 6 目前只用于「自定义策略」新建弹窗（R-24）**。
+- **默认策略副本（B7.2 / R-22）**：用户创建/bootstrap 时自动 seed 一份 `owner=本人`、`type=USER`、`source_template_key=DEFAULT_TREND_ATR` 的普通副本，列表显示「默认」tag；副本可编辑、删除、回测、运行（仍受配额/账号/R-10/风控约束）；`web_users.default_strategy_seeded_at` 记录已 seed，**删除后刷新/重新登录不重建**。回测新建策略下拉默认选中该副本，不再出现「内置趋势策略（TREND_ATR）」；用户没有任何策略时下拉提示并禁用提交。
+- **常用策略模板（B7.2 / R-24）**：`GET /api/strategies/templates` 返回模板清单（key/名称/说明/参数 schema/默认参数/默认品种/支持周期），**不返回 code**；常用策略创建只提交模板 key，服务端注入 code/schema，前端不得内置模板副本。新增常用策略需在 `default_strategies.py` 注册新模板 key。
 - **刷新/竞态**：右上「刷新」同时刷新列表、当前详情与实例；切换策略带请求序号，旧响应不覆盖新选择；实例启停按钮按实例独立 loading，不再静默 return（F-22/F-23/F-24，`021a050`）。
 - **弹窗内错误**：新建/保存/删除/日志失败在弹窗或表单内显示中文错误，不再被页面顶部 alert 的遮罩挡住。
 - **策略列表状态不是运行状态**：列表 tag 使用策略状态（`READY`/中文），实例运行状态在「运行实例」区展示。

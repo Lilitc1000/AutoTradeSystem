@@ -531,6 +531,8 @@ async def test_delete_strategy_reference_protection(services: Database) -> None:
     assert exc.value.status_code == 409
     assert exc.value.detail["code"] == "STRATEGY_IN_BACKTEST"
 
+    # B7 / R-22：只有 PENDING/RUNNING 阻塞；历史完成回测不阻塞删除，
+    # 报告里的 strategy_name 快照仍保留。
     async with services.session() as session:
         run = (
             await session.execute(
@@ -539,10 +541,21 @@ async def test_delete_strategy_reference_protection(services: Database) -> None:
                 )
             )
         ).scalar_one()
-        await session.delete(run)
+        run.status = "SUCCEEDED"
+        run.report = {"strategy_name": "stg-del-strategy", "summary": {}}
+        await session.flush()
     assert await strategies.remove_strategy(strategy_id, _user_view(user)) == {
         "ok": True
     }
+    async with services.session() as session:
+        kept_run = (
+            await session.execute(
+                select(models.BacktestRun).where(
+                    models.BacktestRun.strategy_id == strategy_id
+                )
+            )
+        ).scalar_one()
+        assert kept_run.report["strategy_name"] == "stg-del-strategy"
     async with services.session() as session:
         assert (
             await session.execute(
@@ -1169,3 +1182,38 @@ async def test_owner_username_null_when_lookup_misses(
     detail = await strategies.detail(strategy_id, _user_view(user))
     assert detail["owner_id"] == int(user.id)
     assert detail["owner_username"] is None
+
+
+@pytest.mark.parametrize("status", ["SUCCEEDED", "COMPLETED", "FAILED", "CANCELLED"])
+async def test_delete_strategy_ignores_finished_backtests(
+    services: Database, status: str
+) -> None:
+    """B7 / R-22：仅 PENDING/RUNNING 阻塞；历史终态回测保留且不阻塞删除。"""
+    user = await _seed_user(services, f"del-finished-{status.lower()}")
+    strategy = await _create_strategy(user)
+    strategy_id = str(strategy["strategy_id"])
+    await _insert_backtest(services, strategy_id=strategy_id, param_version=1)
+    async with services.session() as session:
+        run = (
+            await session.execute(
+                select(models.BacktestRun).where(
+                    models.BacktestRun.strategy_id == strategy_id
+                )
+            )
+        ).scalar_one()
+        run.status = status
+        run.report = {"strategy_name": "finished-snapshot"}
+        await session.flush()
+    assert await strategies.remove_strategy(strategy_id, _user_view(user)) == {
+        "ok": True
+    }
+    async with services.session() as session:
+        kept = (
+            await session.execute(
+                select(models.BacktestRun).where(
+                    models.BacktestRun.strategy_id == strategy_id
+                )
+            )
+        ).scalar_one()
+        assert kept.status == status
+        assert kept.report["strategy_name"] == "finished-snapshot"

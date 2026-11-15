@@ -94,6 +94,11 @@ test("回测：创建 → 列表/报告/权益/K 线 → 对比/导出/参数扫
 
   await page.getByRole("button", { name: "新建回测" }).click();
   await expect(page.getByRole("heading", { name: "新建回测", exact: true })).toBeVisible();
-  await expect(page.getByText("内置趋势策略（TREND_ATR）", { exact: true })).toBeVisible();
+  // R-24/R-22：回测新建只使用用户策略，默认选中本人默认副本；不再提供内置趋势策略入口。
+  const strategySelect = page.getByTestId("backtest-strategy-select");
+  await expect(strategySelect).toBeVisible();
+  await expect(strategySelect).not.toContainText("内置趋势策略（TREND_ATR）");
+  await expect(page.getByTestId("backtest-no-strategy")).toHaveCount(0);
+  await expect(page.getByTestId("backtest-version-select")).toBeVisible();
   await page.getByRole("button", { name: "取消" }).last().click();
 });

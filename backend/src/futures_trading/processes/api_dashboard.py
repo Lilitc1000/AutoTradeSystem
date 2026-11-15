@@ -29,6 +29,7 @@ from sqlalchemy import text
 
 from ..common.instrument_registry import known_symbols
 from ..common.settings import settings
+from ..trading.application.default_strategies import validate_template_registry
 from ..trading.application.fill_writer import FillWriter
 from ..trading.infrastructure.bar_accumulator import BarAccumulator
 from ..trading.infrastructure.persistence.database import database
@@ -54,6 +55,8 @@ WORKER_PROCESSES = ("md_gateway", "strategy_core", "trade_gateway", "backtest_wo
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    # B7 / R-22：默认模板缺失/禁用属于启动配置错误，fail-fast（不静默创建空模板）。
+    validate_template_registry()
     # P1 投影协程（失败不拖垮 API——记录后继续）
     tasks: list[asyncio.Task[None]] = []
     try:

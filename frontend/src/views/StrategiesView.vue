@@ -1,11 +1,14 @@
 <script setup lang="ts">
-/** 策略库列表（S-08）：策略名、品种/周期摘要、运行状态、更新时间、启停、详情。
+/** 策略库列表（S-08/R-22/R-24）：策略名、品种/周期摘要、运行状态、更新时间、启停、详情。
  *
  *  列表/详情分离：本页只负责列表 + 新建策略，详情在 `StrategyDetailView.vue`
  *  （`/strategies/:strategyId`）。
  *  - 运行状态来自 C10 `instance_summary`（本地实例聚合兜底）；
  *  - admin 默认只看自己的策略，可切换“全部/指定用户”（C10 scope/owner_id）；
- *  - 列表启停调用 C15 批量端点；无实例时禁用并提示。
+ *  - 列表启停调用 C15 批量端点；无实例时禁用并提示；
+ *  - R-24 新建双入口：常用策略（模板只读 + label 参数表单）/ 自定义策略
+ *    （CodeMirror6 + 结构化 PARAM_SCHEMA 定义行），全路径无 JSON 文本域；
+ *  - R-22 默认策略是后端 seed 的普通用户策略（`source_template_key`），列表标「默认」。
  */
 import { computed, onMounted, onUnmounted, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
@@ -18,6 +21,8 @@ import {
   NFormItem,
   NInput,
   NModal,
+  NRadioButton,
+  NRadioGroup,
   NSelect,
   NSpace,
   NSpin,
@@ -29,6 +34,7 @@ import {
   type StrategyBrief,
   type StrategyInstance,
   type StrategyListOptions,
+  type StrategyTemplate,
 } from "../api/strategies";
 import { usersApi, type UserView } from "../api/users";
 import { useAuthStore } from "../stores/auth";
@@ -42,6 +48,17 @@ import {
   strategySummaryText,
   type StrategyRunState,
 } from "../lib/strategy_display";
+import {
+  buildParamFields,
+  buildParamSchema,
+  buildParamValues,
+  missingParamLabels,
+  validateParamValues,
+  type ParamDefinitionDraft,
+} from "../lib/paramsSchema";
+import CodeEditor from "../components/CodeEditor.vue";
+import ParamSchemaEditor from "../components/ParamSchemaEditor.vue";
+import StrategyParamForm from "../components/StrategyParamForm.vue";
 
 const router = useRouter();
 const message = useMessage();
@@ -195,73 +212,155 @@ async function toggleStrategy(item: StrategyBrief, action: "start" | "stop") {
   }
 }
 
-/* ---------------- 新建策略 ---------------- */
+/* ---------------- 新建策略（R-24 双入口） ---------------- */
 
-const DEFAULT_CODE = [
+type CreateMode = "template" | "custom";
+
+/** 自定义策略示例：参数 schema 由下方「参数定义」提交，代码内不再写 JSON 字典。 */
+const DEFAULT_CUSTOM_CODE = [
   "from futures_trading.strategy_sdk import Strategy, Context, Bar",
   "",
   "class MyStrategy(Strategy):",
   '    name = "my-strategy"',
   '    supported_intervals = ("15m",)',
-  '    params_schema = {"fast": {"type": "int", "default": 10}}',
   "",
   "    def on_bar(self, ctx: Context, bar: Bar) -> None:",
-  '        if ctx.position("rb") is None:',
-  '            ctx.buy("rb", reason="demo")',
+  "        pass",
 ].join("\n");
 
 const createOpen = ref(false);
 const createBusy = ref(false);
 const createError = ref<string | null>(null);
-const createForm = reactive({
-  name: "",
-  universe: "rb",
-  schema: "{}",
-  params: "{}",
-  code: DEFAULT_CODE,
-});
+const createMode = ref<CreateMode>("template");
+const createForm = reactive({ name: "", universe: "rb" });
 
-function openCreate() {
-  createForm.name = "";
-  createForm.universe = "rb";
-  createForm.schema = "{}";
-  createForm.params = "{}";
-  createForm.code = DEFAULT_CODE;
-  createError.value = null;
-  createOpen.value = true;
+/** 常用策略：清单只来自后端 `/templates`，前端不内置模板。 */
+const templates = ref<StrategyTemplate[]>([]);
+const templatesLoading = ref(false);
+const templatesError = ref<string | null>(null);
+const templateKey = ref("");
+const templateValues = ref<Record<string, unknown>>({});
+
+/** 自定义策略：CodeMirror 代码 + 结构化参数定义行（禁止 JSON 文本域）。 */
+const customCode = ref(DEFAULT_CUSTOM_CODE);
+const customDefinitions = ref<ParamDefinitionDraft[]>([]);
+const customValues = ref<Record<string, unknown>>({});
+
+const templateOptions = computed(() =>
+  templates.value.map((item) => ({ label: item.name || item.id, value: item.id })),
+);
+const selectedTemplate = computed(
+  () => templates.value.find((item) => item.id === templateKey.value) ?? null,
+);
+const templateFields = computed(() =>
+  buildParamFields(selectedTemplate.value?.params_schema ?? {}),
+);
+const templateMissingLabels = computed(() =>
+  missingParamLabels(selectedTemplate.value?.params_schema ?? {}),
+);
+const customSchema = computed(() => buildParamSchema(customDefinitions.value));
+const customFields = computed(() =>
+  customSchema.value.error ? [] : buildParamFields(customSchema.value.schema),
+);
+
+function onTemplateChange(value: string | number | null) {
+  templateKey.value = value === null ? "" : String(value);
+  // 切换模板后参数表单回到新模板默认值，不能携带上一模板的键。
+  const template = templates.value.find((item) => item.id === templateKey.value) ?? null;
+  templateValues.value = { ...(template?.default_params ?? {}) };
 }
 
-function parseJson(text: string, label: string): Record<string, unknown> {
-  if (!text.trim()) return {};
+function onTemplateValueChange(key: string, value: unknown) {
+  templateValues.value = { ...templateValues.value, [key]: value };
+}
+
+function onCustomValueChange(key: string, value: unknown) {
+  customValues.value = { ...customValues.value, [key]: value };
+}
+
+async function loadTemplates(force = false) {
+  if (templatesLoading.value) return;
+  if (!force && templates.value.length > 0) return;
+  templatesLoading.value = true;
+  templatesError.value = null;
   try {
-    const value = JSON.parse(text) as unknown;
-    if (!value || typeof value !== "object" || Array.isArray(value)) {
-      throw new Error(`${label}必须是 JSON 对象`);
+    templates.value = await strategiesApi.templates();
+    if (!templateKey.value && templates.value.length > 0) {
+      onTemplateChange(templates.value[0].id);
     }
-    return value as Record<string, unknown>;
   } catch (e) {
-    throw new Error(`${label}解析失败：${e instanceof Error ? e.message : String(e)}`);
+    templatesError.value = errorText(e, "常用策略模板加载失败");
+  } finally {
+    templatesLoading.value = false;
   }
+}
+
+async function openCreate() {
+  createMode.value = "template";
+  createForm.name = "";
+  createForm.universe = "rb";
+  templateKey.value = "";
+  templateValues.value = {};
+  customCode.value = DEFAULT_CUSTOM_CODE;
+  customDefinitions.value = [];
+  customValues.value = {};
+  createError.value = null;
+  createOpen.value = true;
+  await loadTemplates();
+}
+
+function _universeList(): string[] {
+  return createForm.universe
+    .split(/[,，\s]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
 }
 
 async function submitCreate() {
   if (createBusy.value) return;
   createError.value = null;
   try {
-    if (!createForm.name.trim()) throw new Error("请填写策略名称");
-    if (!createForm.code.trim()) throw new Error("策略代码不能为空");
-    const universe = createForm.universe
-      .split(/[,，\s]+/)
-      .map((item) => item.trim())
-      .filter(Boolean);
-    createBusy.value = true;
-    const created = await strategiesApi.create({
-      name: createForm.name.trim(),
-      code: createForm.code,
-      params_schema: parseJson(createForm.schema, "参数 schema"),
-      universe,
-      params: parseJson(createForm.params, "参数"),
-    });
+    const name = createForm.name.trim();
+    if (!name) throw new Error("请填写策略名称");
+    const universe = _universeList();
+    if (universe.length === 0) throw new Error("请填写至少一个品种");
+
+    let created;
+    if (createMode.value === "template") {
+      const template = selectedTemplate.value;
+      if (!template) throw new Error("请选择常用策略模板");
+      if (templateMissingLabels.value.length > 0) {
+        throw new Error("该模板有参数缺少显示名称，暂时无法创建，请联系管理员");
+      }
+      const params = buildParamValues(
+        templateFields.value,
+        template.default_params,
+        templateValues.value,
+      );
+      const paramError = validateParamValues(templateFields.value, params);
+      if (paramError) throw new Error(paramError);
+      createBusy.value = true;
+      created = await strategiesApi.createFromTemplate({
+        template_key: template.id,
+        name,
+        universe,
+        params,
+      });
+    } else {
+      if (!customCode.value.trim()) throw new Error("策略代码不能为空");
+      if (customSchema.value.error) throw new Error(customSchema.value.error);
+      const params = buildParamValues(customFields.value, {}, customValues.value);
+      const paramError = validateParamValues(customFields.value, params);
+      if (paramError) throw new Error(paramError);
+      createBusy.value = true;
+      created = await strategiesApi.create({
+        name,
+        code: customCode.value,
+        params_schema: customSchema.value.schema,
+        universe,
+        params,
+      });
+    }
     createOpen.value = false;
     message.success("策略已创建，版本 1 已冻结");
     await router.push(`/strategies/${encodeURIComponent(created.strategy_id)}`);
@@ -365,7 +464,18 @@ function onAccountChanged() {
             @click="openDetail(item)"
           >
             <div class="strategy-name-cell">
-              <div class="strategy-name">{{ item.name || item.strategy_id }}</div>
+              <div class="strategy-name-line">
+                <span class="strategy-name">{{ item.name || item.strategy_id }}</span>
+                <n-tag
+                  v-if="item.source_template_key"
+                  size="tiny"
+                  :bordered="false"
+                  type="info"
+                  data-testid="strategy-default-tag"
+                >
+                  默认
+                </n-tag>
+              </div>
               <div class="strategy-id num">{{ item.strategy_id }} · {{ strategyTypeLabel(item.type) }}</div>
             </div>
             <div class="strategy-summary num">{{ itemSummaryText(item) }}</div>
@@ -408,42 +518,131 @@ function onAccountChanged() {
       </n-spin>
     </n-card>
 
-    <!-- U-15 例外：内容型弹窗 720–820 档，代码编辑区取 720 下界，避免挤占代码横向空间。 -->
+    <!-- U-15 例外：内容型弹窗 720–820 档；自定义代码区需要横向空间，取 820。 -->
     <n-modal
       v-model:show="createOpen"
       preset="card"
       title="新建策略"
-      :style="{ width: '720px', maxWidth: 'var(--modal-viewport-cap)' }"
+      :style="{ width: '820px', maxWidth: 'var(--modal-viewport-cap)' }"
+      :mask-closable="!createBusy"
+      :close-on-esc="!createBusy"
+      :closable="!createBusy"
     >
       <n-form label-placement="top" size="small">
+        <n-form-item label="创建方式">
+          <n-radio-group v-model:value="createMode" size="small" data-testid="strategy-create-mode">
+            <n-radio-button value="template">常用策略</n-radio-button>
+            <n-radio-button value="custom">自定义策略</n-radio-button>
+          </n-radio-group>
+        </n-form-item>
+        <div class="mode-hint">
+          常用策略只需选择模板并填写参数；自定义策略使用代码编辑器与参数定义，全程无需手写 JSON。
+        </div>
         <n-form-item label="策略名称">
           <n-input v-model:value="createForm.name" placeholder="例如：15m 趋势 + 60m 过滤" />
         </n-form-item>
         <n-form-item label="品种（逗号分隔）">
           <n-input v-model:value="createForm.universe" placeholder="rb, hc" />
         </n-form-item>
-        <n-form-item label="参数 schema（JSON）">
-          <n-input v-model:value="createForm.schema" type="textarea" :autosize="{ minRows: 2, maxRows: 6 }" />
-        </n-form-item>
-        <n-form-item label="默认参数（JSON）">
-          <n-input v-model:value="createForm.params" type="textarea" :autosize="{ minRows: 2, maxRows: 6 }" />
-        </n-form-item>
-        <n-form-item label="策略代码">
-          <n-input
-            v-model:value="createForm.code"
-            type="textarea"
-            :autosize="{ minRows: 14, maxRows: 26 }"
-            class="code-input"
+
+        <template v-if="createMode === 'template'">
+          <n-form-item label="常用策略" required>
+            <n-select
+              :value="templateKey || null"
+              :options="templateOptions"
+              :loading="templatesLoading"
+              placeholder="选择常用策略模板"
+              data-testid="strategy-template-select"
+              @update:value="onTemplateChange"
+            />
+          </n-form-item>
+          <n-alert v-if="templatesError" type="error" :bordered="false" class="create-error">
+            <div class="alert-row">
+              <span>{{ templatesError }}</span>
+              <n-button size="tiny" tertiary @click="loadTemplates(true)">重试</n-button>
+            </div>
+          </n-alert>
+          <n-alert
+            v-else-if="!templatesLoading && templates.length === 0"
+            type="warning"
+            :bordered="false"
+            class="create-error"
+            data-testid="strategy-templates-empty"
+          >
+            暂无可用常用策略模板，请改用自定义策略或联系管理员。
+          </n-alert>
+          <template v-else-if="selectedTemplate">
+            <div class="template-desc">{{ selectedTemplate.description }}</div>
+            <n-alert
+              v-if="templateMissingLabels.length > 0"
+              type="warning"
+              :bordered="false"
+              class="create-error"
+              data-testid="strategy-template-label-error"
+            >
+              该模板有参数缺少显示名称，暂时无法创建，请联系管理员。
+            </n-alert>
+            <div class="section-label param-title">策略参数</div>
+            <strategy-param-form
+              v-if="templateFields.length"
+              :fields="templateFields"
+              :values="templateValues"
+              @change="onTemplateValueChange"
+            />
+            <div v-else class="param-empty">该模板无需填写参数。</div>
+          </template>
+        </template>
+
+        <template v-else>
+          <n-form-item label="策略代码" required>
+            <code-editor v-model="customCode" height="300px" />
+          </n-form-item>
+          <n-form-item label="参数定义">
+            <div class="field-block">
+              <param-schema-editor v-model="customDefinitions" />
+              <div class="field-hint">
+                变量名供策略代码引用；创建后参数表单只显示「显示名称」，不显示变量名。
+              </div>
+            </div>
+          </n-form-item>
+          <n-alert
+            v-if="customDefinitions.length > 0 && customSchema.error"
+            type="warning"
+            :bordered="false"
+            class="create-error"
+            data-testid="strategy-schema-error"
+          >
+            {{ customSchema.error }}
+          </n-alert>
+          <div class="section-label param-title">参数默认值</div>
+          <strategy-param-form
+            v-if="customFields.length"
+            :fields="customFields"
+            :values="customValues"
+            @change="onCustomValueChange"
           />
-        </n-form-item>
+          <div v-else class="param-empty">尚未添加参数；无参策略可直接创建。</div>
+        </template>
       </n-form>
-      <n-alert v-if="createError" type="error" :bordered="false" class="create-error">
+      <n-alert v-if="createError" type="error" :bordered="false" class="create-error" data-testid="strategy-create-error">
         {{ createError }}
       </n-alert>
       <template #footer>
         <n-space justify="end">
-          <n-button size="small" @click="createOpen = false">取消</n-button>
-          <n-button size="small" type="primary" :loading="createBusy" @click="submitCreate">创建</n-button>
+          <n-button size="small" :disabled="createBusy" @click="createOpen = false">取消</n-button>
+          <n-button
+            size="small"
+            type="primary"
+            :loading="createBusy"
+            :disabled="
+              createMode === 'template' &&
+              (!selectedTemplate || templatesLoading || templateMissingLabels.length > 0)
+            "
+            data-testid="strategy-create-submit"
+            @click="submitCreate"
+          >
+            创建
+          </n-button>
         </n-space>
       </template>
     </n-modal>
@@ -527,6 +726,12 @@ function onAccountChanged() {
 .strategy-row:hover {
   background: var(--bg-hover);
 }
+.strategy-name-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
 .strategy-name {
   font-size: 13px;
   font-weight: 600;
@@ -573,13 +778,43 @@ function onAccountChanged() {
   min-height: 380px;
   padding: 24px 0;
 }
+.mode-hint {
+  margin: -4px 0 12px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.template-desc {
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+.section-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.param-title {
+  margin: 4px 0 8px;
+}
+.param-empty {
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.field-block {
+  width: 100%;
+}
+.field-hint {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
 .create-error {
   margin-top: 8px;
-}
-.code-input :deep(textarea) {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 1.5;
 }
 .num {
   font-variant-numeric: tabular-nums;

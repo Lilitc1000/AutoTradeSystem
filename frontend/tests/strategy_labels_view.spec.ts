@@ -105,6 +105,21 @@ function fetchStub(input: RequestInfo | URL, init?: RequestInit): Promise<Respon
   if (url.includes("/api/strategies/instances")) {
     return Promise.resolve(jsonResponse({ instances: [INSTANCE] }));
   }
+  if (url.includes("/api/strategies/templates")) {
+    return Promise.resolve(
+      jsonResponse({
+        templates: [
+          {
+            id: "DEFAULT_TREND_ATR",
+            name: "常用趋势策略",
+            description: "默认趋势模板",
+            params_schema: { fast: { type: "int", default: 10, label: "快线周期" } },
+            default_params: { fast: 10 },
+          },
+        ],
+      }),
+    );
+  }
   if (method === "POST" && /\/api\/strategies$/.test(url)) {
     created = true;
     return Promise.resolve(jsonResponse({ ...DETAIL, strategy_id: "strat-new" }));
@@ -214,7 +229,10 @@ describe("策略页用户文案（U-12/U-13/U-14）", () => {
     buttonByText(document.body, "新建策略").click();
     await flushPromises();
 
-    const nameInput = document.querySelector<HTMLInputElement>(".n-modal input");
+    const nameItem = Array.from(
+      document.querySelectorAll<HTMLElement>(".n-modal .n-form-item"),
+    ).find((item) => (item.textContent ?? "").includes("策略名称"));
+    const nameInput = nameItem?.querySelector<HTMLInputElement>("input") ?? null;
     expect(nameInput).not.toBeNull();
     nameInput!.value = "文案测试策略";
     nameInput!.dispatchEvent(new Event("input", { bubbles: true }));

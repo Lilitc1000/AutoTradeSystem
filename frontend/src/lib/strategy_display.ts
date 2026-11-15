@@ -8,7 +8,7 @@
  *  纯函数、可直接单测。
  */
 
-import type { InstanceSummary, StrategyInstance } from "../api/strategies";
+import type { InstanceSummary, StrategyBrief, StrategyInstance } from "../api/strategies";
 
 export const ACTIVE_INSTANCE_STATUSES = ["STARTING", "RECOVERING", "RUNNING"] as const;
 
@@ -76,4 +76,13 @@ export function instancesOf(
 ): StrategyInstance[] {
   if (strategyPk === null || strategyPk === undefined) return [];
   return (instances ?? []).filter((item) => item.strategy_pk === strategyPk);
+}
+
+/** R-22/R-24：回测新建默认选中的用户策略。
+ *  优先本人默认副本（`source_template_key` 非空），否则第一条用户策略；
+ *  列表为空时返回空串，页面提示先到策略库创建。 */
+export function defaultStrategyId(strategies: StrategyBrief[] | null | undefined): string {
+  const list = strategies ?? [];
+  const seeded = list.find((item) => Boolean(item.source_template_key));
+  return (seeded ?? list[0])?.strategy_id ?? "";
 }

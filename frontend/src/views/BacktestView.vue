@@ -68,6 +68,7 @@ import { strategiesApi, type StrategyBrief, type StrategyDetail, type StrategyVe
 import { usersApi, type UserView } from "../api/users";
 import { backtestStatusLabel } from "../lib/status_text";
 import { errorText } from "../lib/errors";
+import { defaultStrategyId } from "../lib/strategy_display";
 import {
   buildInstrumentTree,
   buildLiquidityNotice,
@@ -1027,7 +1028,6 @@ const createForm = reactive({
   symbolKeys: [] as string[],
   signalIntervals: ["15m", "60m"] as string[],
   executionInterval: "1m",
-  interval: "day",
   capital: "1000000",
   riskPct: "0.01",
   stopMultiplier: "2",
@@ -1050,10 +1050,15 @@ function onEndDateChange(value: string | [string, string] | null) {
   createForm.endDate = Array.isArray(value) ? (value[0] ?? null) : value;
 }
 
-const strategyOptions = computed(() => [
-  { label: "内置趋势策略（TREND_ATR）", value: "" },
-  ...strategies.value.map((item) => ({ label: item.name || item.strategy_id, value: item.strategy_id })),
-]);
+/** R-22/R-24：策略下拉只列本人用户策略（默认副本就是普通策略），不再提供内置入口。 */
+const strategyOptions = computed(() =>
+  strategies.value.map((item) => ({
+    label: item.source_template_key
+      ? `${item.name || item.strategy_id}（默认）`
+      : item.name || item.strategy_id,
+    value: item.strategy_id,
+  })),
+);
 
 const versionOptions = computed(() =>
   (strategyDetail.value?.versions ?? []).map((item) => ({
@@ -1126,15 +1131,14 @@ async function loadInstruments() {
   }
 }
 
-function openCreate() {
-  // 打开弹窗/重新选择内置策略时作废在途的策略详情请求。
+async function openCreate() {
+  // 打开弹窗时作废在途的策略详情请求（F-101）。
   _strategyDetailSeq += 1;
   createForm.strategyId = "";
   createForm.version = null;
   createForm.symbolKeys = [];
   createForm.signalIntervals = ["15m", "60m"];
   createForm.executionInterval = "1m";
-  createForm.interval = "day";
   createForm.capital = "1000000";
   createForm.riskPct = "0.01";
   createForm.stopMultiplier = "2";
@@ -1144,7 +1148,11 @@ function openCreate() {
   strategyDetail.value = null;
   createError.value = null;
   createOpen.value = true;
-  if (strategies.value.length === 0 && !strategiesLoading.value) void loadStrategies();
+  if (strategies.value.length === 0 && !strategiesLoading.value) await loadStrategies();
+  // R-22：默认选中本人默认副本；没有副本时退回第一条用户策略。
+  // 不 await 详情：品种加载与弹窗交互不能被策略详情请求阻塞（F-101 同源）。
+  const initialStrategy = defaultStrategyId(strategies.value);
+  if (initialStrategy) void onStrategyChange(initialStrategy);
   if (instruments.value.length === 0 && !instrumentsLoading.value) {
     void loadInstruments();
   } else if (instruments.value.length > 0) {
@@ -1157,7 +1165,7 @@ function openCreate() {
 
 async function onStrategyChange(value: string | number | null) {
   const strategyId = value === null ? "" : String(value);
-  // 每次切换都推进序号：切到内置策略也要作废上一个用户策略的在途请求。
+  // 每次切换都推进序号，旧策略详情响应不得覆盖新选择。
   const seq = ++_strategyDetailSeq;
   createForm.strategyId = strategyId;
   createForm.version = null;
@@ -1219,13 +1227,12 @@ function validateCreate(): string | null {
   if (!Number.isFinite(stop) || stop <= 0) return "止损倍数必须大于 0";
   const dateError = validateDateRange(createForm.startDate, createForm.endDate);
   if (dateError) return dateError;
-  if (createForm.strategyId) {
-    if (createForm.version === null) return "请选择策略版本";
-    if (createForm.signalIntervals.length === 0) return "用户策略回测必须选择至少一个信号周期";
-    const params = buildParamValues(createFields.value, selectedVersion.value?.params, createForm.paramValues);
-    const paramError = validateParamValues(createFields.value, params);
-    if (paramError) return paramError;
-  }
+  if (!createForm.strategyId) return "请先在策略库创建策略，再提交回测";
+  if (createForm.version === null) return "请选择策略版本";
+  if (createForm.signalIntervals.length === 0) return "用户策略回测必须选择至少一个信号周期";
+  const params = buildParamValues(createFields.value, selectedVersion.value?.params, createForm.paramValues);
+  const paramError = validateParamValues(createFields.value, params);
+  if (paramError) return paramError;
   return null;
 }
 
@@ -1239,9 +1246,11 @@ async function submitCreate() {
   }
   creating.value = true;
   try {
-    const params = createForm.strategyId
-      ? buildParamValues(createFields.value, selectedVersion.value?.params, createForm.paramValues)
-      : {};
+    const params = buildParamValues(
+      createFields.value,
+      selectedVersion.value?.params,
+      createForm.paramValues,
+    );
     const payload: Record<string, unknown> = {
       symbols: symbolsFromTreeKeys(createForm.symbolKeys),
       initial_capital: createForm.capital,
@@ -1251,15 +1260,12 @@ async function submitCreate() {
       // R-11.3：始终显式发送；null 表示沿用全部历史（后端按可选日期解析）。
       start_date: createForm.startDate || null,
       end_date: createForm.endDate || null,
+      // R-24：回测新建只使用用户策略（默认副本也是普通策略）。
+      strategy_id: createForm.strategyId,
+      strategy_version: createForm.version,
+      signal_intervals: createForm.signalIntervals,
+      execution_interval: createForm.executionInterval,
     };
-    if (createForm.strategyId) {
-      payload.strategy_id = createForm.strategyId;
-      payload.strategy_version = createForm.version;
-      payload.signal_intervals = createForm.signalIntervals;
-      payload.execution_interval = createForm.executionInterval;
-    } else {
-      payload.interval = createForm.interval;
-    }
     const result = await backtestApi.create(payload as never);
     createOpen.value = false;
     message.success("回测任务已提交");
@@ -1678,16 +1684,26 @@ onBeforeUnmount(() => {
       <n-form label-placement="top" size="small" class="create-form">
         <n-form-item label="策略" required>
           <n-select
-            :value="createForm.strategyId"
+            :value="createForm.strategyId || null"
             :options="strategyOptions"
             :loading="strategiesLoading"
+            placeholder="选择用户策略（默认策略在策略库中可编辑）"
             data-testid="backtest-strategy-select"
             @update:value="onStrategyChange"
           />
         </n-form-item>
         <n-alert v-if="strategiesError" type="warning" :bordered="false" class="page-alert">{{ strategiesError }}</n-alert>
+        <n-alert
+          v-else-if="!strategiesLoading && strategies.length === 0"
+          type="warning"
+          :bordered="false"
+          class="page-alert"
+          data-testid="backtest-no-strategy"
+        >
+          还没有可用的用户策略，请先到「策略库」新建策略（新用户的默认策略会出现在列表中）。
+        </n-alert>
 
-        <n-form-item v-if="createForm.strategyId" label="策略版本" required>
+        <n-form-item label="策略版本" required>
           <n-select
             :value="createForm.version"
             :options="versionOptions"
@@ -1733,19 +1749,12 @@ onBeforeUnmount(() => {
           </div>
         </n-form-item>
 
-        <template v-if="!createForm.strategyId">
-          <n-form-item label="周期" required>
-            <n-select v-model:value="createForm.interval" :options="builtinIntervalOptions" />
-          </n-form-item>
-        </template>
-        <template v-else>
-          <n-form-item label="信号周期" required>
-            <n-select v-model:value="createForm.signalIntervals" multiple :options="signalIntervalOptions" placeholder="至少选择一个信号周期" />
-          </n-form-item>
-          <n-form-item label="执行周期">
-            <n-select v-model:value="createForm.executionInterval" :options="executionIntervalOptions" />
-          </n-form-item>
-        </template>
+        <n-form-item label="信号周期" required>
+          <n-select v-model:value="createForm.signalIntervals" multiple :options="signalIntervalOptions" placeholder="至少选择一个信号周期" />
+        </n-form-item>
+        <n-form-item label="执行周期">
+          <n-select v-model:value="createForm.executionInterval" :options="executionIntervalOptions" />
+        </n-form-item>
 
         <n-form-item label="回测区间（可选）">
           <div class="field-block">
@@ -1793,48 +1802,55 @@ onBeforeUnmount(() => {
           </div>
         </n-form-item>
 
-        <template v-if="createForm.strategyId">
-          <div class="section-label param-title">策略参数（按版本 schema）</div>
-          <div v-if="createFields.length" class="param-form" data-testid="backtest-param-form">
-            <n-form-item v-for="field in createFields" :key="field.key" :label="field.label">
-              <div class="field-block">
-                <n-select
-                  v-if="field.type === 'enum'"
-                  :value="paramValue(field) as string | number | null"
-                  :options="paramOptions(field)"
-                  @update:value="(value: string | number | null) => setParam(field.key, value)"
-                />
-                <n-switch
-                  v-else-if="field.type === 'bool'"
-                  :value="Boolean(paramValue(field))"
-                  @update:value="(value: boolean) => setParam(field.key, value)"
-                />
-                <n-input-number
-                  v-else-if="field.type === 'int' || field.type === 'float'"
-                  :value="numberValue(field)"
-                  :min="field.min ?? undefined"
-                  :max="field.max ?? undefined"
-                  :step="field.step ?? undefined"
-                  :precision="field.type === 'int' ? 0 : undefined"
-                  style="width: 100%"
-                  @update:value="(value: number | null) => setParam(field.key, value)"
-                />
-                <n-input
-                  v-else
-                  :value="textValue(field)"
-                  @update:value="(value: string) => setParam(field.key, value)"
-                />
-                <div v-if="field.description" class="field-hint">{{ field.description }}</div>
-              </div>
-            </n-form-item>
-          </div>
-          <div v-else class="param-empty">该版本未声明参数 schema，将使用版本默认参数。</div>
-        </template>
+        <div class="section-label param-title">策略参数（按版本 schema）</div>
+        <div v-if="createFields.length" class="param-form" data-testid="backtest-param-form">
+          <n-form-item v-for="field in createFields" :key="field.key" :label="field.label">
+            <div class="field-block">
+              <n-select
+                v-if="field.type === 'enum'"
+                :value="paramValue(field) as string | number | null"
+                :options="paramOptions(field)"
+                @update:value="(value: string | number | null) => setParam(field.key, value)"
+              />
+              <n-switch
+                v-else-if="field.type === 'bool'"
+                :value="Boolean(paramValue(field))"
+                @update:value="(value: boolean) => setParam(field.key, value)"
+              />
+              <n-input-number
+                v-else-if="field.type === 'int' || field.type === 'float'"
+                :value="numberValue(field)"
+                :min="field.min ?? undefined"
+                :max="field.max ?? undefined"
+                :step="field.step ?? undefined"
+                :precision="field.type === 'int' ? 0 : undefined"
+                style="width: 100%"
+                @update:value="(value: number | null) => setParam(field.key, value)"
+              />
+              <n-input
+                v-else
+                :value="textValue(field)"
+                @update:value="(value: string) => setParam(field.key, value)"
+              />
+              <div v-if="field.description" class="field-hint">{{ field.description }}</div>
+            </div>
+          </n-form-item>
+        </div>
+        <div v-else class="param-empty">该版本未声明参数 schema，将使用版本默认参数。</div>
       </n-form>
       <template #footer>
         <n-space justify="end">
           <n-button size="small" :disabled="creating" @click="createOpen = false">取消</n-button>
-          <n-button size="small" type="primary" :loading="creating" data-testid="backtest-create-submit" @click="submitCreate">提交回测</n-button>
+          <n-button
+            size="small"
+            type="primary"
+            :loading="creating"
+            :disabled="!createForm.strategyId || strategiesLoading"
+            data-testid="backtest-create-submit"
+            @click="submitCreate"
+          >
+            提交回测
+          </n-button>
         </n-space>
       </template>
     </n-modal>

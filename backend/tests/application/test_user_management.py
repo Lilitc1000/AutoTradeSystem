@@ -278,6 +278,7 @@ class TestUsers:
         actions = [row.action for row in rows]
         assert actions == [
             "user.create",
+            "strategy.seed_default",
             "user.update",
             "user.quota",
             "user.reset_password",

@@ -32,6 +32,31 @@ export interface StrategyBrief {
   instance_summary?: InstanceSummary;
   /** C10：以最新版本创建时间派生。 */
   updated_at?: string;
+  /** R-22/R-24：来自常用策略模板的默认副本；直接创建的自定义策略为 null。 */
+  source_template_key?: string | null;
+}
+
+/** R-24：常用策略模板（`GET /api/strategies/templates`）。
+ *  模板是后端单一真相源（INV-B7-S06）：前端不内置模板 code/schema/清单，
+ *  响应也不包含 code，创建时由服务端注入。
+ *  后端注册表字段名为 `key`（`default_strategies.public_dict`）；这里归一化为
+ *  `id` 供选择器使用，同时保留 `key` 以兼容任务契约里的 `id` 写法。 */
+export interface StrategyTemplate {
+  id: string;
+  key?: string;
+  name: string;
+  description: string;
+  params_schema: Record<string, unknown>;
+  default_params: Record<string, unknown>;
+}
+
+interface StrategyTemplateRaw {
+  id?: string;
+  key?: string;
+  name?: string;
+  description?: string;
+  params_schema?: Record<string, unknown>;
+  default_params?: Record<string, unknown>;
 }
 
 export interface StrategyVersion {
@@ -93,10 +118,20 @@ export interface StrategyLogItem {
   message: string;
 }
 
+/** R-24 自定义策略创建：沿用旧契约（code + params_schema + params）。 */
 export interface StrategyCreatePayload {
   name: string;
   code: string;
   params_schema: Record<string, unknown>;
+  universe: string[];
+  params: Record<string, unknown>;
+}
+
+/** R-24 常用策略创建：只传模板 key/名称/品种/参数，code 与 schema 由服务端注入
+ *  （INV-B7-C04；同传 code 会触发 422 TEMPLATE_CODE_CONFLICT）。 */
+export interface StrategyTemplateCreatePayload {
+  template_key: string;
+  name: string;
   universe: string[];
   params: Record<string, unknown>;
 }
@@ -238,8 +273,34 @@ function _listQuery(options?: StrategyListOptions): string {
 export const strategiesApi = {
   list: (options?: StrategyListOptions) =>
     req<{ strategies: StrategyBrief[] }>("GET", _listQuery(options)),
+  /** R-24：常用策略清单只来自后端；兼容直接数组与 `{templates}` 两种包装，
+   *  并把后端 `key`/任务契约 `id` 归一化为同一 `id`。 */
+  templates: async (): Promise<StrategyTemplate[]> => {
+    const resp = await req<{ templates?: StrategyTemplateRaw[] } | StrategyTemplateRaw[]>(
+      "GET",
+      "/templates",
+    );
+    const raw = Array.isArray(resp) ? resp : (resp.templates ?? []);
+    const out: StrategyTemplate[] = [];
+    for (const item of raw) {
+      const id = String(item.key ?? item.id ?? "").trim();
+      if (!id) continue;
+      out.push({
+        id,
+        ...(item.key ? { key: item.key } : {}),
+        name: item.name || id,
+        description: item.description ?? "",
+        params_schema: item.params_schema ?? {},
+        default_params: item.default_params ?? {},
+      });
+    }
+    return out;
+  },
   get: (strategyId: string) => req<StrategyDetail>("GET", `/${encodeURIComponent(strategyId)}`),
   create: (payload: StrategyCreatePayload) =>
+    req<StrategyDetail>("POST", "", payload, { timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
+  /** R-24：常用策略创建（服务端注入模板 code/schema）。 */
+  createFromTemplate: (payload: StrategyTemplateCreatePayload) =>
     req<StrategyDetail>("POST", "", payload, { timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
   /** 保存版本会编译/校验策略代码，属长请求。 */
   addVersion: (strategyId: string, payload: StrategyVersionPayload) =>

@@ -26,6 +26,7 @@ from .strategy_service import (
     PERMISSION_LIVE_DISABLED,
     PERMISSION_USER_DELETED,
     PERMISSION_USER_DISABLED,
+    seed_default_strategy,
     stop_instances_by_owner,
 )
 
@@ -175,6 +176,8 @@ async def create_user(
                 "live_enabled": bool(user.live_enabled),
             },
         )
+        # B7 / R-22 INV-S03：默认副本与用户创建同事务；失败整体回滚（5xx）。
+        await seed_default_strategy(session, user, actor_name=actor_name)
         return _user_dict(user, quota_row)
 
 

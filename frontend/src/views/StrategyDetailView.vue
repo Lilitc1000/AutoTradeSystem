@@ -336,7 +336,8 @@ const confirmConsequence = computed(() => {
   if (kind === "delete-version") {
     return "删除后不可恢复；被实例或回测记录引用的版本会被后端拒绝删除。";
   }
-  return "删除后不可恢复；策略仍有实例或回测记录时会被后端拒绝删除。";
+  // R-22：历史回测不阻塞删除；历史报告保留策略名，实例/进行中回测仍会阻塞。
+  return "删除后不可恢复；历史回测记录会保留，并继续显示该策略名称。策略仍有运行实例时请先停止并删除实例；存在进行中的回测时请先等待完成或取消。";
 });
 function requestSwitchVersion(version: number) {
   if (!detail.value || busy.value) return;

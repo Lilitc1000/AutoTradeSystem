@@ -28,3 +28,4 @@ tests/processes/test_strategy_versions.py
 tests/processes/test_manual_close_router.py
 tests/processes/test_md_gateway.py
 tests/processes/test_md_gateway_multi_account.py
+tests/processes/test_strategy_templates_router.py

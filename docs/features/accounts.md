@@ -3,7 +3,7 @@
 > **需求状态以 `docs/features/requirements/current.md` 为准**（相关条目：S-11/R-13/F-80-D 等）。
 > 本文只描述当前行为与证据，不标需求 DONE/PARTIAL；历史验收记录见 git。
 
-> 当前代码事实（2026-11-15 更新）：账号 CTP 服务窗口 `ctp_session_profile` 已接（migration `b9c0d1e2f3a4` 已执行，已提交 `4dfdb60`，318 已显式 `SIMNOW_7X24`）；**账号删除二次确认已接（B1）**；**他人 owner 写入口隐藏 + 后端 owner/scope fail-closed（B3-C，`cc7f3c8`/`c5d4fc5`）**；F-04 已关闭，用户删除级联说明仍见 `users.md`。
+> 当前代码事实（2026-11-15 更新）：账号 CTP 服务窗口 `ctp_session_profile` 已接（migration `b9c0d1e2f3a4` 已执行，已提交 `4dfdb60`，318 已显式 `SIMNOW_7X24`）；**账号删除二次确认已接（B1）**；**他人 owner 写入口隐藏 + 后端 owner/scope fail-closed（B3-C，`cc7f3c8`/`c5d4fc5`）**；F-04 已关闭，用户删除级联说明仍见 `users.md`。**B7.1（流动性分组）/B7.2（默认策略副本与新建双入口）不改变账号、凭据、环境与切换语义；默认策略副本归属系统用户（`owner_id`），与交易账号无绑定关系 —— 本页无 B7 侧变更。**
 
 ## 功能描述
 
