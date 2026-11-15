@@ -48,16 +48,17 @@
 
 | 分组 | 行数 | VERIFIED_DONE | PARTIAL | IMPLEMENTED_UNVERIFIED | MISSING | SUPERSEDED | BLOCKED |
 |---|---|---:|---:|---:|---:|---:|---:|
-| R-01～R-24（R-11/R-17 已拆子项；R-20～R-24 为冻结版需求，R-24 本轮新增） | 40 | 19 | 11 | 4 | 4 | 2 | 0 |
+| R-01～R-24（R-11/R-17 已拆子项；R-20～R-24 为冻结版需求，R-24 本轮新增） | 40 | 22 | 8 | 4 | 4 | 2 | 0 |
 | U-01～U-15 | 15 | 7 | 0 | 7 | 0 | 1 | 0 |
 | F 用户可见 | 51 | 33 | 0 | 18 | 0 | 0 | 0 |
 | S-11 子项 | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
 | P2 用户可见 | 6 | 2 | 0 | 4 | 0 | 0 | 0 |
 | W-MA | 3 | 0 | 0 | 2 | 0 | 0 | 1 |
 | F-80 | 5 | 2 | 2 | 1 | 0 | 0 | 0 |
-| **合计** | **121** | **63** | **14** | **36** | **4** | **3** | **1** |
+| **合计** | **121** | **66** | **11** | **36** | **4** | **3** | **1** |
 
 > 2026-11-15 B6 回写：R-11.3/R-11.5/R-17.3 由 `MISSING` 升级 `VERIFIED_DONE`（MISSING 7→4、VD 60→63）。
+> 2026-11-15 B6.5 回写：R-11.7/R-11.8、R-02 由 `PARTIAL` 升级 `VERIFIED_DONE`（VD 63→66、PARTIAL 14→11）；R-11.9 仍 `PARTIAL`（明确单信号，多周期扫描留 B8/R-23）；R-03 保持 `PARTIAL`（扫描参数/网格已表单化，策略新建 JSON 归 R-24）。
 
 ### 0.4 冻结变更记录（历史靠 git，不设平行账本）
 
@@ -74,6 +75,7 @@
 | delta 追加（2026-11-14，不改冻结号） | 新增 §13 覆盖闭环检查：313 动作×需求归属×测试证据交叉统计、27 行需求无 ACT（另 1 行口径冲突）、120 条动作仅页面级、38 IU 证据分级、12 MISSING/14 PARTIAL 复核仍成立；新增待办 `D-01`～`D-08`（同步 `backlog.md §7A`）。**不改 §0.3 总览与 §9.2 缺口统计** |
 | **B1/B2/B3/B3.5 回写（2026-11-15，不改冻结号）** | 依据提交 `8231f88`（门禁/mypy）、`cc7f3c8`（B1-B3）、`c5d4fc5`（B3.5）与证据 `b1`/`b2`/`b2-retest`/`b3c-http`：**R-11.1/11.2/11.4/11.6、R-17.1/17.2、P2-01 → `VERIFIED_DONE`**；R-11.3/R-11.5/R-17.3 仍 `MISSING`（回测无日期范围、无摘要压缩、无结算总视图）；R-17.4/17.5/17.6 仍 `IMPLEMENTED_UNVERIFIED`（真实记录详情/权益曲线部分证据已补，文件导入与日期预设切换未验）；S-11/U-15/F-80-C/E 仍 `PARTIAL`/`IU`（账号删除确认、分时副图、tick 闪烁锁已关闭对应子缺口，其余未验）；R-20～R-24 无功能不变。更新 §0.3/§2/§3/§4/§5/§6/§7/§8/§9/§10；**§13 为 11-14 快照，冲突以本轮 §0.4 与 §6/§7 为准** |
 | **B6 回写（2026-11-15，不改冻结号）** | 依据提交 `cbe27c5`（B6 实现）与证据 `backend/data/acceptance/20261115/b6`（首轮 T3，3.5/4，结算总视图 FAIL）+ `b6-retest`（失败项复验 PASS，3/3）：**R-11.3（日期范围）、R-11.5（摘要压缩，Q12=A）、R-17.3（结算本人总视图）→ `VERIFIED_DONE`**。要点：① 回测 job 接受可选 `start_date/end_date`（自然日含起止），按日过滤 bars，列表/详情展示后端**实际区间**（创建=创建时刻、完成后=权益首尾），逆序 422、格式非法 422；用户策略同步 `RollBook.within` 裁剪，区间前换月不在首根批量执行且 roll 统计只含区间内（短区间 0 / 含换月 1 / 无区间 6）；**区间内无数据/不足 2 根不是创建 422，而是任务 202 入队后 worker 异步 FAILED**（错误文案带品种/区间/根数）；`/scan` 传日期仍 422（B6.5 再做）。② 摘要条 = 总收益/回撤/夏普/胜率/交易数一行 + 换月次要信息 tooltip，原 6 指标卡保留，760 宽无横向滚动。③ 普通用户 `aggregate=true` = 本人全部账号（含停用），`account_name` 展示，`account_id=NULL` 历史行不返回；仅 admin 全量 `aggregate=true` 返回 NULL 行并显示“已删除账号”；`aggregate` 与 `account_id` 同传 422。**R-11.7/11.8/11.9 仍 `PARTIAL`**；R-11.12 仍 `PARTIAL`；R-17.4/17.5/17.6 仍 `IMPLEMENTED_UNVERIFIED`。更新 §0.3/§2/§3/§4/§5/§6/§7/§9/§10 与 §13.5/§13.9 的过期注；**§13.1～§13.8 数值仍为 11-14 快照** |
+| **B6.5 回写（2026-11-15，不改冻结号）** | 依据提交 `a69e281`（扫描表单化 + 日期范围）与证据 `backend/data/acceptance/20261115/b65`（真实 API + 真实 Chromium，备注见 `run_notes.txt`）：**R-11.7（扫描品种分组多选）、R-11.8（扫描参数/网格表单化）→ `VERIFIED_DONE`；R-02（回测/扫描品种选择）→ `VERIFIED_DONE`**。要点：① 扫描品种改为复用 `instrumentTree` 的 `n-tree-select checkable`，真实浏览器全选 86 / 清空 0 / 单选 rb 后已选 1；无品种 textarea。② 基础参数为数字表单（加载当前任务 `config.params` 12/34/18），网格为结构化行（默认 1 行，增/删 1↔2，最多 2 参数），值列表不接受 JSON；组合校验 `fast<slow`、`atr>=2`，非法不发请求。③ 扫描弹窗新增可选起止日期，payload 带 `start_date/end_date`；真实 API 覆盖 full/early/recent/startonly/y2016/y2020 均 200 且区间收益/交易数不同，逆序 422「起始日期不能晚于结束日期」，无数据 422「无 day 历史数据」，单根 422。④ 执行周期假控件移除（扫描不受其影响）。⑤ **R-11.9 仍 `PARTIAL`**：本批明确单信号周期（真实浏览器 `signal_interval_multiple=0`、选项无 checkbox），多周期扫描留 B8/R-23。⑥ **R-03 保持 `PARTIAL`**：扫描参数/网格与回测参数/结算文件已表单化，但策略新建的品种仍逗号输入、schema/参数/代码仍 JSON（另由 R-24 承接）。⑦ 回归说明：b65 验收时旧 `backtest.spec.ts` 仍操作已删除的 JSON textarea 而超时，已随 `a69e281` 改为新结构化表单断言（E2E 1 passed）；`regression_backtest_spec_fail.md` 为修复前快照，不作为现存缺口。更新 §0.3/§2/§3/§4/§5/§6/§8/§9/§12；R-17 本轮无变化 |
 
 ---
 
@@ -105,7 +107,7 @@
 | 策略库 | `/strategies` | 侧栏「策略库」 | 管理用户策略与实例（含默认副本） | 进入 → 列表 → 详情；新建时选「常用策略 / 自定义策略」 | `STRAT-ACT-01`～`16` |
 | 回测新建/扫描弹窗 | `/backtest` 内 `n-modal` | 「新建回测」/「参数扫描」 | 选品种/周期/参数 | 弹窗 → 表单（品种三组 + 周期规则）→ 提交 | `BT-ACT-03`、`BT-ACT-25`～`50` |
 
-**旅程级结论**（2026-11-15 B6 回写）：回测「列表→详情」已分离为 `/backtest` 与 `/backtest/:runId`（R-11.1/2 已验，B2 真实浏览器 + 真实后端）；新建弹窗已有可选回测区间，列表/详情展示后端实际区间（R-11.3 已验，B6）；详情有 Q12=A 压缩摘要条（R-11.5 已验）；结算「权益 / 结算记录」两 Tab（R-17.2 已验）且「结算记录」支持「当前账号 / 全部账号」本人总视图（R-17.3 已验，B6/b6-retest）。仍与冻结口径不一致：回测扫描仍为逗号/JSON 文本域且单周期（R-11.7/11.8/11.9）、内置报告周期/换月映射缺失（R-11.12）、结算明细/指标日期切换/文件导入证据不足（R-17.4/17.5/17.6）。
+**旅程级结论**（2026-11-15 B6.5 回写）：回测「列表→详情」已分离为 `/backtest` 与 `/backtest/:runId`（R-11.1/2 已验，B2 真实浏览器 + 真实后端）；新建弹窗已有可选回测区间，列表/详情展示后端实际区间（R-11.3 已验，B6）；**扫描弹窗已改分组多选品种、参数数字表单、结构化网格行与可选日期范围，且不再有 JSON textarea（R-11.7/11.8 已验，B6.5 真实浏览器 + 真实 API）**；详情有 Q12=A 压缩摘要条（R-11.5 已验）；结算「权益 / 结算记录」两 Tab（R-17.2 已验）且「结算记录」支持「当前账号 / 全部账号」本人总视图（R-17.3 已验，B6/b6-retest）。仍与冻结口径不一致：**扫描仍为单信号周期（R-11.9，多周期留 B8/R-23）**、内置报告周期/换月映射缺失（R-11.12）、结算明细/指标日期切换/文件导入证据不足（R-17.4/17.5/17.6）。
 
 ---
 
@@ -117,13 +119,13 @@
 |---|---|---|
 | R-11.1 列表独立页 | `BT-ACT-07` | **已实现**：行点击 `router.push('/backtest/:runId')`；`/backtest` 只留列表（B2 listUrl/detailUrl） |
 | R-11.2 详情独立页 | `BT-ACT-10/11/12/14` | **已实现**：`/backtest/:runId` 可深链/刷新保持；详情操作在详情路由内 |
-| R-11.3 日期范围 | 无 ACT（`page-actions.md §18.1`）；新建弹窗表单控件 | **已实现**：新建弹窗起止 `n-date-picker`，payload 显式发 `start_date/end_date`（null=全历史）；列表/详情显示后端实际区间；逆序提交前阻止（前端中文提示 + 后端 422）；B6 真实浏览器 + 真实后端 |
+| R-11.3 日期范围 | 无 ACT（`page-actions.md §18.1`）；新建/扫描弹窗表单控件 | **已实现**：新建弹窗起止 `n-date-picker`，payload 显式发 `start_date/end_date`（null=全历史）；列表/详情显示后端实际区间；逆序提交前阻止（前端中文提示 + 后端 422）；B6 真实浏览器 + 真实后端；**扫描弹窗同样支持起止日期（B6.5：按日过滤、逆序 422、无数据 422）** |
 | R-11.4 成交行→K 线定位 | `BT-ACT-15/16`（切 Tab + `focusTs`） | **已实现**：成交行点击 → 切 K 线 Tab，`focusTs` 取选中成交；B2-retest 真实 chart `inRange=true` |
 | R-11.5 任务摘要压缩 | 无 ACT（详情区摘要条） | **已实现（Q12=A）**：详情顶部摘要条 = 总收益/最大回撤/夏普/胜率/交易数一行；换月及边界价等次要信息收进 tooltip；原 6 指标卡保留；B6 760 宽断言无横向滚动 |
 | R-11.6 按钮右对齐 | `BT-ACT-01/02/03`、详情按钮组 | **已验**：B2 真实浏览器详情头三按钮同一行（`tops=[171,171,171]`）；窄屏 1024/760 未单独截图 |
-| R-11.7 扫描品种表单化 | `BT-ACT-43` | `n-input` 逗号文本 |
-| R-11.8 扫描参数/网格表单化 | `BT-ACT-45/46` | 两处 JSON textarea |
-| R-11.9 多周期 | `BT-ACT-28/29/30/44` | 新建支持多信号周期；扫描仅单 `interval` |
+| R-11.7 扫描品种表单化 | `BT-ACT-43` | **已实现**：`n-tree-select` 分组多选 + 全选/清空，复用 `instrumentTree`；真实浏览器 86 全选/清空/单选；B6.5 真实 API |
+| R-11.8 扫描参数/网格表单化 | `BT-ACT-45/46` | **已实现**：参数数字表单（load 当前任务 params）；网格结构化行（最多 2 参数，值列表非 JSON）；组合校验 `fast<slow`、`atr>=2`；B6.5 真实浏览器 |
+| R-11.9 多周期 | `BT-ACT-28/29/30/44` | 新建支持多信号周期；**扫描仍单 `interval`（本批明确单信号，多周期留 B8/R-23）** |
 | R-11.10 品种分组展示 | `BT-ACT-27`（品种树） | 现按六档 `liquidity_tier` 分组并显示计数；目标三组 + 散户组评级由 R-20/R-21 定义 |
 | R-11.11 内置策略只读入口 | 无 ACT（策略库列表仅 DB 行） | `SUPERSEDED`：用户入口由 R-22 的普通用户策略副本承接；回测弹窗仍有固定「内置趋势策略（TREND_ATR）」 |
 | R-11.12 报告字段映射 | 详情 meta/指标/权益 note | 内置回测缺 `execution_interval/signal_intervals/roll_*` |
@@ -149,7 +151,7 @@
 |---|---|---|---|---|
 | 任务状态/进度/错误 | `GET /api/backtest/runs` → `backtest_runs.status/progress/error` | 中文状态映射 + `%` | `error` 非空显示错误条；状态未知原样 | 正常 |
 | 任务创建/开始/结束时间 | `backtest_runs.created_at/started_at/finished_at` | 本地时间 `YYYY-MM-DD HH:mm` | `null` 不显示 | 列表只显示 `created_at`，未显示起止 |
-| 回测区间 | `backtest_runs.start_date/end_date`（创建=创建时刻，完成后=权益首尾） | 列表/详情 `YYYY-MM-DD`，双端 `A ~ B`、单端 `A 起`/`B 前`、缺失 `--`（浏览器本地日） | 旧后端缺字段 → `--` | **已映射**：新建可选区间（自然日含起止），列表/详情展示后端实际区间；**注意**页面「区间」是实际数据首尾，可能比用户所选自然日窄/晚（B6 观察：选 2015-01-01~03-31 显示 2015-01-06~04-01），不属于缺陷（R-11.3） |
+| 回测区间 | `backtest_runs.start_date/end_date`（创建=创建时刻，完成后=权益首尾） | 列表/详情 `YYYY-MM-DD`，双端 `A ~ B`、单端 `A 起`/`B 前`、缺失 `--`（浏览器本地日） | 旧后端缺字段 → `--` | **已映射**：新建可选区间（自然日含起止），列表/详情展示后端实际区间；**注意**页面「区间」是实际数据首尾，可能比用户所选自然日窄/晚（B6 观察：选 2015-01-01~03-31 显示 2015-01-06~04-01），不属于缺陷（R-11.3）；**扫描接口同样接受 `start_date/end_date`**（B6.5：按日过滤，逆序 422，无数据/不足 2 根同步 422） |
 | 总收益/回撤/夏普/胜率/交易数 | `backtest_runs.report.metrics.*` | 百分数 2 位 / 比率 3 位 | 缺失 `--` | 正常 |
 | 执行周期 | `report.config.execution_interval` | 字符串 | `null` → `-` | **内置回测无该键 → `-`** |
 | 信号周期 | `report.config.signal_intervals[]` | `join(" / ")` | 空数组 → `-` | **内置回测无该键 → `-`** |
@@ -206,9 +208,9 @@
 | B9 | 单品种 / 多周期 / 有日期 | 日期区间与多周期组合 | B6 真实浏览器 + 真实后端：单品种用户策略 15m 信号 + 1m 执行、短区间/含换月/无区间三组真实任务与详情区间；**多信号周期 × 日期组合未单独验** | 🟡 部分（日期已 E2E-REAL，多周期×日期未验） |
 | B10 | 成交行点击 → K 线定位 | 聚焦对应 bar | B2-retest：真实 chart 视窗 `inRange=true`，两笔 2015 成交均定位 | ✅ E2E-REAL |
 | B11 | 内置策略 / 报告字段 | 周期/换月显示正确 | 无；实际显示 `-`/0 | ❌ GAP（功能缺失） |
-| B12 | 扫描 / 表单化 / 多周期 | 无 textarea、分组多选、多周期 | `backtest.spec.ts:45` 仅预填单周期 | 🟡 E2E-REAL（旧形态） |
+| B12 | 扫描 / 表单化 / 多周期 | 无 textarea、分组多选、多周期 | B6.5 真实浏览器 + 真实 API：品种分组多选（86 全选/清空）、参数数字表单、网格结构化行、可选日期、逆序拦截、结果 3 行；**多周期未实现（明确留 B8/R-23）** | 🟡 部分（表单化 E2E-REAL，多周期缺失） |
 
-**回测覆盖统计**（B6 后）：E2E-REAL 3、E2E-MOCK 3、部分 2、GAP 4（B4/B7/B8/B11）。
+**回测覆盖统计**（B6.5 后）：E2E-REAL 2（B1/B10）、E2E-MOCK 3（B2/B5/B6）、部分 3（B3/B9/B12）、GAP 4（B4/B7/B8/B11）。
 
 ### 5.3 结算（8 个必测组合）
 
@@ -227,7 +229,7 @@
 
 ### 5.4 状态覆盖缺口汇总
 
-- 回测 12 组合中 **4 个无证据（B4/B7/B8/B11）**，功能缺失只剩字段映射（B11）；成交定位（B10）由 B2-retest 关闭，日期组合（B9）由 B6 部分关闭（多周期×日期未验）。
+- 回测 12 组合中 **4 个无证据（B4/B7/B8/B11）**，功能缺失只剩字段映射（B11）；成交定位（B10）由 B2-retest 关闭，日期组合（B9）由 B6 部分关闭（多周期×日期未验）；**扫描组合（B12）由 B6.5 关闭表单化部分，多周期仍缺（R-11.9/R-23）**。
 - 结算 8 组合中 **4 个无证据（S2/S3/S5/S8）**，功能缺失 0；两 Tab/总盈亏（S1）、本人多账号总视图（S4）已由 B2/B6 关闭。
 - 角色维度：账号页 owner 只读已有真实页面（B1）+ 真实 HTTP（B3c）证据；**结算页 admin 他人 owner 聚合仍无 E2E**。
 - 过期维度：行情 quality 锁已有 B1 单测 + 真实页面证据（unavailable 不被 tick 升级）；回测轮询、结算快照滞后仍无证据。
@@ -241,24 +243,26 @@
 |---|---|---|---|---|---|---|---|
 | R-11.1 | 任务列表独立页 | `router.ts` `/backtest` + `/backtest/:runId`；`BacktestView.vue` 列表/详情分离 | `BT-ACT-07` | 列表行 `router.push` 到详情路由 | B2 `e2e-run-all3-passed.log`：listUrl `/backtest`、detailUrl `/backtest/bt-4a948b8f17de`；`01-backtest-list.png` | **VERIFIED_DONE** | 无 |
 | R-11.2 | 任务详情独立页（可深链、返回） | 同上 | `BT-ACT-10/11/12/14` | 详情参数 `:runId`、刷新保持 | B2 `02-backtest-detail-head.png`；b2-retest 直达详情 URL | **VERIFIED_DONE** | 无 |
-| R-11.3 | 日期范围（新建可选/详情展示） | 新建弹窗 `n-date-picker`；`api/backtest.ts` `BacktestJobPayload.start_date/end_date`；`lib/backtest_display.ts`（`formatRunRange`/`validateDateRange`）；后端 `backtest.py` `JobRequest`、`backtest_service.py` `_parse_optional_date`/`_filter_bars_by_day`/`_load_range_bars`、`RollBook.within` | 新建弹窗表单控件（`page-actions.md §18.1` 待补 ACT） | ① 请求 `start_date/end_date` = 自然日 `YYYY-MM-DD`，含起止，null=全部历史；② 逆序拒绝（前端提示 + 后端 422「起始日期不能晚于结束日期」），格式非法 422；③ 列表/详情展示后端**实际区间**（创建=创建时刻，完成后=权益首尾）；④ 过滤按 `bar.ts` 自然日；⑤ 用户策略 `RollBook` 同步裁剪，区间前换月不在首根批量执行，`roll_count/roll_events` 只含区间内；⑥ **区间内无数据/不足 2 根不是创建 422**：创建 202 入队，worker 加载时抛 `ValidationError` → 任务异步 `FAILED`，error 带品种/区间/根数；⑦ `/scan` 传日期仍 422「参数扫描暂不支持日期范围」 | 提交 `cbe27c5`；B6：`ui/01-create-request-body.json`（含 2026-11-01/2026-11-14）、`ui/02-create-reversed-blocked.png`、`ui/03-list-range.png`、`08-backtest-reversed.json`、`09-backtest-invalid-format.json`；b6-retest 真实任务：短区间 `roll_count=0`（`06-job-range-report.json`）、含换月 1（`11-job-inrange-report.json`）、无区间 6（`10-job-full-report.json`）、详情实际区间（`05/09-*.json`）；E2E B6-1/B6-2 3 passed；后端定向 100 passed | **VERIFIED_DONE** | 无（页面“区间”=实际数据首尾，与所选自然日不同属口径而非缺陷；扫描日期范围留 B6.5/R-11.9） |
+| R-11.3 | 日期范围（新建可选/详情展示） | 新建弹窗 `n-date-picker`；`api/backtest.ts` `BacktestJobPayload.start_date/end_date`；`lib/backtest_display.ts`（`formatRunRange`/`validateDateRange`）；后端 `backtest.py` `JobRequest`、`backtest_service.py` `_parse_optional_date`/`_filter_bars_by_day`/`_load_range_bars`、`RollBook.within` | 新建弹窗表单控件（`page-actions.md §18.1` 待补 ACT） | ① 请求 `start_date/end_date` = 自然日 `YYYY-MM-DD`，含起止，null=全部历史；② 逆序拒绝（前端提示 + 后端 422「起始日期不能晚于结束日期」），格式非法 422；③ 列表/详情展示后端**实际区间**（创建=创建时刻，完成后=权益首尾）；④ 过滤按 `bar.ts` 自然日；⑤ 用户策略 `RollBook` 同步裁剪，区间前换月不在首根批量执行，`roll_count/roll_events` 只含区间内；⑥ **区间内无数据/不足 2 根不是创建 422**：创建 202 入队，worker 加载时抛 `ValidationError` → 任务异步 `FAILED`，error 带品种/区间/根数；⑦ **`/scan` 也接受 `start_date/end_date`（B6.5）**：同步扫描按日过滤，逆序 422「起始日期不能晚于结束日期」，区间无数据 422「无 day 历史数据」，不足 2 根 422；执行周期不参与扫描结果 | 提交 `cbe27c5`/`a69e281`；B6：`ui/01-create-request-body.json`（含 2026-11-01/2026-11-14）、`ui/02-create-reversed-blocked.png`、`ui/03-list-range.png`、`08-backtest-reversed.json`、`09-backtest-invalid-format.json`；b6-retest 真实任务：短区间 `roll_count=0`（`06-job-range-report.json`）、含换月 1（`11-job-inrange-report.json`）、无区间 6（`10-job-full-report.json`）、详情实际区间（`05/09-*.json`）；E2E B6-1/B6-2 3 passed；后端定向 100 passed；**B6.5：`20261115/b65/api_scan_{full,early,recent,startonly,y2016,y2020}.json` 均 200 且区间结果不同、`api_scan_reverse/nodata/single` 均 422、`api_status.txt`；真实浏览器 payload 含 `start_date=2016-01-01/end_date=2016-12-31`（`ui_evidence.json`）** | **VERIFIED_DONE** | 无（页面“区间”=实际数据首尾，与所选自然日不同属口径而非缺陷；扫描日期范围已由 B6.5 补齐） |
 | R-11.4 | 成交行点击 → K 线买卖点定位 | `BacktestView.vue` 成交行点击 + `selectedTrade`；`KLineChart.vue` `focusTs`/`_focusWhenReady` | `BT-ACT-15/16` | 点击成交行切 K 线 Tab，`focusTs` 取选中成交 | B2-retest：两笔 2015 成交真实 chart `inRange=true`、视窗滚到 2015；`01-backtest-2015-m/p.png` | **VERIFIED_DONE** | 无 |
 | R-11.5 | 任务摘要压缩 | 详情顶部 `.summary-strip`（`data-testid=backtest-summary`） | 无 ACT（详情区） | **Q12=A**：摘要条一行 = 总收益/最大回撤/夏普/胜率/交易数；次要信息（换月已验证/未验证/tqsdk 边界价/mapping 例外/复权方式）收进 `n-tooltip`，摘要条内只常显 `换月 N` 与区间；原 6 指标卡与结构保留 | 提交 `cbe27c5`；B6：`ui/04-detail-1440-trades.png`（摘要 5 项 + 6 指标卡 + 4 笔成交）、`ui/05-detail-1440-kline.png`（K 线 canvas 仍在）、`ui/06-detail-760.png`（760 宽断言 `scrollWidth<=clientWidth`）；b6-retest E2E B6-2（`ui/b6-retest-summary.png`：区间 + 换月 0 + 6 指标卡）；Vitest `backtest_routes.spec.ts` 5 passed | **VERIFIED_DONE** | 无（1024 宽未单独截图；摘要为单行，未做折叠交互——Q12=A 未要求） |
 | R-11.6 | 按钮右对齐 | 详情头按钮组 | `BT-ACT-01/02/03` | 右侧操作组、窄屏不溢出 | B2 `B2_EVIDENCE_1`：导出 JSON/CSV/参数扫描 `tops=[171,171,171]` 同一行；`02-backtest-detail-head.png` | **VERIFIED_DONE** | 无（1440 已验；1024/760 未单独截图，未见溢出） |
-| R-11.7 | 扫描品种表单化（分组多选，不手输） | `BacktestView.vue:1535-1537`（`scanForm.symbols` 逗号） | `BT-ACT-43` | 复用品种分组；至少 1 个 | `backtest.spec.ts` 只用预填 | **PARTIAL** | 仍逗号 `n-input` |
-| R-11.8 | 扫描基础参数/网格表单化 | `1544-1549` 两处 JSON textarea | `BT-ACT-45/46` | schema 表单 + 网格结构化行 | `backtest.spec.ts` 预填未改 | **PARTIAL** | 两处仍是 JSON 文本域 |
-| R-11.9 | 多周期（信号/执行/扫描/展示） | 新建 `signalIntervals` 多选 + `executionInterval`；扫描 `scanForm.interval` 单值 | `BT-ACT-28/29/30/44` | 扫描需支持多周期；报告需正确映射 | 新建字段零测试；扫描单周期 | **PARTIAL** | 扫描单周期；信号周期字段无 E2E |
+| R-11.7 | 扫描品种表单化（分组多选，不手输） | `frontend/src/lib/backtest_scan.ts`；`BacktestView.vue` 扫描弹窗 `n-tree-select checkable`（复用 `instrumentTree`，全选/清空） | `BT-ACT-43` | 复用品种分组；至少 1 个；不得出现逗号 textarea | 提交 `a69e281`；B6.5 真实 Chromium：`ui_evidence.json` `textarea_count=0`、`select_all_count=86`、清空 0、单选 rb 后已选 1；`ui_scan_result.png`；前端 `backtest_scan.spec.ts` 12 passed；真实 API `symbols:["rb"]` 200；临时验收 E2E 1 passed（已删除），仓库 `backtest.spec.ts` 已改为结构化表单断言 | **VERIFIED_DONE** | 无（分组口径三组/默认选择见 R-20/R-21，不阻塞本条） |
+| R-11.8 | 扫描基础参数/网格表单化 | `lib/backtest_scan.ts`（数字参数、`gridRows`、组合校验）；`BacktestView.vue` 扫描弹窗参数/网格控件 | `BT-ACT-45/46` | schema 表单 + 网格结构化行；值列表不接受 JSON；`fast<slow`、`atr>=2` 非法不发请求；最多 2 参数 | 提交 `a69e281`；B6.5：`ui_evidence.json` `params_loaded={12,34,18}`、网格 1→2→1 行、逆序 `requests_after_reverse=0`、正序 payload 含 `grid.fast_window=[5,10,20]`、真实结果 3 行；`ui_scan_result.png`；Vitest 12 passed；后端 `test_backtest_router.py` 19 passed | **VERIFIED_DONE** | 无（网格仍最多 2 参数，属既有产品约束） |
+| R-11.9 | 多周期（信号/执行/扫描/展示） | 新建 `signalIntervals` 多选 + `executionInterval`；扫描 `scanForm.signalInterval` 单值 | `BT-ACT-28/29/30/44` | 扫描需支持多周期；报告需正确映射 | 新建字段零测试；B6.5 真实浏览器确认扫描信号周期为单选（`signal_interval_multiple=0`、选项无 checkbox），提示「本轮只支持单个信号周期；多周期扫描留待 B8」 | **PARTIAL** | 扫描单周期；多周期信号/执行/扫描/报告映射留 B8/R-23 |
 | R-11.10 | 品种分组展示（门槛三组 + 计数） | `lib/instrumentGroups.ts`；后端 `market.py:125-160` | `BT-ACT-27` | 三组 + 散户组评级；组计数；默认选择由 R-21 定义 | `instrument_groups.spec.ts`（T1）；`backtest_settlement.spec.ts:506`（mock） | **IMPLEMENTED_UNVERIFIED** | 现为六档；无三组/评级/`NO_GATE` 隐藏 |
 | R-11.11 | 内置策略只读入口 | 策略列表 `list_strategies` 只查 `strategies` 表；内置 `TREND_ATR` 在 `strategy.py:166` | 无 ACT | 用户入口由 R-22 普通用户策略副本承接 | `StrategiesView` 无内置项；回测弹窗固定项 | **SUPERSEDED** | 由 R-22 替代；不再要求策略库出现只读内置项 |
 | R-11.12 | 报告执行/信号/换月字段映射 | `runner.py:98-112`（内置 config 无相关键）；`BacktestView.vue:226-233/1228` | 详情 meta/权益 note | 内置：周期由 `interval_minutes` 推导；换月显式「不适用」 | 无 | **PARTIAL** | 内置报告周期 `-`、换月 0/`-`（Q13） |
 
-**R-11 整项汇总**：`PARTIAL`（12 子项中 0 MISSING / 4 PARTIAL〔R-11.7/11.8/11.9/11.12〕 / 1 IU〔R-11.10〕 / 1 SUPERSEDED / 6 VERIFIED_DONE〔11.1/11.2/11.3/11.4/11.5/11.6〕）。整项仍记 `PARTIAL` 仅因 6/12 子项未达 VD，剩余项为扫描表单化/多周期/报告映射的真实缺口。**2026-11-15 B1/B2 + B6 回写，不改冻结号。**
+**R-11 整项汇总**：`PARTIAL`（12 子项中 0 MISSING / 2 PARTIAL〔R-11.9/11.12〕 / 1 IU〔R-11.10〕 / 1 SUPERSEDED / 8 VERIFIED_DONE〔11.1/11.2/11.3/11.4/11.5/11.6/11.7/11.8〕）。整项仍记 `PARTIAL` 仅因 2/12 子项未达 VD，剩余项为多周期扫描/报告映射的真实缺口。**2026-11-15 B1/B2 + B6 + B6.5 回写，不改冻结号。**
 
-> R-11.7/11.8/11.9 **仍 `PARTIAL`**：扫描品种仍逗号 `n-input`、参数/网格仍 JSON 文本域、扫描仍单周期（`/scan` 传日期 422）。
+> R-11.9/11.12 **仍 `PARTIAL`**：扫描仍单信号周期（多周期扫描明确留 B8/R-23）；内置报告缺执行/信号/换月字段映射（Q13）。R-11.7/11.8 的扫描品种逗号/参数 JSON 缺口已由 B6.5 关闭。
 
 ---
 
 ## 7. R-17 子项（结算，6 条 · 冻结时状态不变）
+
+> 2026-11-15 B6.5 回写：本轮只改回测扫描（R-11.7/11.8、R-02），**R-17 六个子项状态无变化**（仍 17.1/17.2/17.3 VD、17.4/17.5/17.6 IU）。
 
 | ID | 需求（用户原话/冻结口径） | 代码入口 | ACT | 语义契约要点 | 证据 | 状态 | 缺口 |
 |---|---|---|---|---|---|---|---|
@@ -331,14 +335,15 @@
 
 > 本节给状态与一句缺口；完整证据链见各条目引用的代码、测试与验收记录。本节对证据冲突项（F-22/23/24/25/53）按 §0.2 改判。
 > **2026-11-15 B6 回写**：R-11/R-17 子项状态只在 §6/§7 维护，不在本节重复；本节 R/U/F/S-11/P2/W-MA/F-80 行不受 B6 影响（R-11.3/11.5/R-17.3 原不在本节）。
+> **2026-11-15 B6.5 回写**：本节 **R-02 升级 `VERIFIED_DONE`**（扫描品种同改分组多选）；**R-03 保持 `PARTIAL`**（扫描参数/网格已表单化，策略新建 JSON/逗号仍存，R-24 承接）。
 
 ### 8.1 R 组（除 R-11/R-17）
 
 | ID | 需求摘要 | 等级 | 状态 | 缺口 |
 |---|---|---|---|---|
 | R-01 | 策略代码编辑器 | T1 | PARTIAL | 仍 textarea（P-01）；自定义策略新建的 CodeMirror6 见 R-24 |
-| R-02 | 回测品种下拉/分组，扫描同样改 | T2-MOCK | PARTIAL | 新建已分组；扫描仍逗号（P-02） |
-| R-03 | 参数/结算输入表单化 | T2-MOCK | PARTIAL | 扫描 JSON/策略品种逗号（P-02） |
+| R-02 | 回测品种下拉/分组，扫描同样改 | T2-REAL | VERIFIED_DONE | 无（新建与扫描均为分组多选，B6.5 真实浏览器 + 真实 API；三组门槛/默认选择口径归 R-20/R-21） |
+| R-03 | 参数/结算输入表单化 | T2-MOCK | PARTIAL | 扫描参数/网格与回测参数、结算文件上传已表单化（B6.5/B6）；**策略新建品种仍逗号输入、schema/参数/代码仍 JSON（由 R-24 承接）**（P-02） |
 | R-04 | 新建弹窗宽度适中 | T2-REAL | VERIFIED_DONE | 620px 断言 |
 | R-05 | 移动止损改为新中枢 | — | SUPERSEDED | 由 R-08 取代 |
 | R-06 | 成交详情 + K 线标记可点 | T3 | VERIFIED_DONE | 配对聚合非目标 |
@@ -398,7 +403,7 @@
 
 ## 9. 假 DONE 与缺口统计
 
-### 9.1 假 DONE（15 条）
+### 9.1 假 DONE（15 条；B6.5 后 14 条，R-02 已关闭）
 
 > 判定：文档曾标 `DONE/PASS`，但核心子项未实现、证据不成立，或只有 mock。
 
@@ -406,10 +411,10 @@
 |---|---|---|---|---|
 | 1 | R-01 编辑器 | DONE | PARTIAL | 高亮/缩进/行号/错误定位 |
 | 2 | R-09 编辑器/运行检查 | DONE | PARTIAL | 同上 + 沙箱 dry-run |
-| 3 | R-02 扫描品种 | DONE | PARTIAL | 仍逗号手输 |
-| 4 | R-03 扫描参数 | DONE | PARTIAL | 仍 JSON textarea |
+| 3 | R-02 扫描品种 | DONE | **VERIFIED_DONE**（B6.5） | 已关闭：扫描品种改分组多选/全选/清空，真实浏览器 + 真实 API；三组门槛/默认选择归 R-20/R-21 |
+| 4 | R-03 扫描参数 | DONE | PARTIAL | 扫描参数/网格已表单化（B6.5）；策略新建品种逗号、schema/参数/代码 JSON 仍存（R-24 承接） |
 | 5 | R-08 策略侧止损 | DONE | PARTIAL | SDK 无更新 API |
-| 6 | R-11 明细拆两页 | DONE | PARTIAL | 12 子项中 0 MISSING/4 PARTIAL/1 IU/1 SUPERSEDED/6 VD（2026-11-15：R-11.1/2/4/6 由 B1/B2、R-11.3/11.5 由 B6 升级；剩余 R-11.7/8/9/11.12 PARTIAL、R-11.10 IU；R-11.11 由 R-22 承接） |
+| 6 | R-11 明细拆两页 | DONE | PARTIAL | 12 子项中 0 MISSING/2 PARTIAL/1 IU/1 SUPERSEDED/8 VD（2026-11-15：R-11.1/2/4/6 由 B1/B2、R-11.3/11.5 由 B6、R-11.7/11.8 由 B6.5 升级；剩余 R-11.9/11.12 PARTIAL、R-11.10 IU；R-11.11 由 R-22 承接） |
 | 7 | R-12 拖线整组 | DONE | PARTIAL | 只 PATCH 单腿 |
 | 8 | S-11 删除确认 | DONE | PARTIAL | 账号确认已关闭（B1）；用户删除级联说明仍无真实页面证据 |
 | 9 | U-15 副图/留白 | DONE | IMPLEMENTED_UNVERIFIED | 分时副图已关闭（B1/B2）；540px 留白未复现 |
@@ -425,11 +430,11 @@
 | 类别 | 数量 | 明细 |
 |---|---:|---|
 | MISSING（功能未实现） | 4 | R-21/R-22/R-23/R-24 |
-| PARTIAL（部分实现） | 14 | R-01/02/03/08/09/11.7/11.8/11.9/11.12/R-12/R-20、S-11、F-80-C/E |
+| PARTIAL（部分实现） | 11 | R-01/03/08/09/11.9/11.12/R-12/R-20、S-11、F-80-C/E |
 | IMPLEMENTED_UNVERIFIED（证据不足） | 36 | 见 §0.3 与 §8 |
 | SUPERSEDED | 3 | R-05、R-11.11、U-03 |
 | BLOCKED | 1 | W-MA-F |
-| 需求级缺口合计（MISSING+PARTIAL） | 18 | 回测 4（R-11.7/11.8/11.9/11.12）、结算 0、策略/保护单 7（含 R-24）、删除 1、行情 2、流动性 2（R-20/R-21）、默认策略/多周期 2（R-22/R-23） |
+| 需求级缺口合计（MISSING+PARTIAL） | 15 | 回测 2（R-11.9/11.12）、结算 0、策略/保护单 6（R-01/03/08/09/R-12/R-24）、删除 1、行情 2、流动性 2（R-20/R-21）、默认策略/多周期 2（R-22/R-23） |
 | 状态覆盖缺口 | 8 个组合 | 回测 4（B4/B7/B8/B11）、结算 4（S2/S3/S5/S8），另有 B9 多周期×日期、S3 仅 API 证据（§5.4） |
 
 ---
@@ -458,7 +463,9 @@
 
 **2026-11-15 B1/B2/B3 回写后的 P 项状态**：P-18（成交定位）、P-19（列表/详情路由）、P-24（总盈亏）**已关闭**（B2/B2-retest 真实页面 + 真实后端）；P-22 拆分——按钮对齐已关闭（R-11.6），摘要压缩仍 OPEN（R-11.5/Q12）；P-25 部分关闭——两 Tab 已验（R-17.2），本人多账号总视图仍 OPEN（R-17.3）；P-26 部分补齐——R-17.4/5 已有真实后端证据，文件导入（R-17.6）仍缺；P-17（日期范围）、P-20（R-22）、P-21（R-11.12）、P-23（R-20/21）、P-27/P-28/P-29 状态不变。
 
-**2026-11-15 B6 回写后的 P 项状态（覆盖上段）**：**P-17（R-11.3 日期范围）、P-22（R-11.5 摘要压缩部分）、P-25（R-17.3 总视图部分）已关闭**——B6/b6-retest 真实浏览器 + 真实后端 + 真实队列任务；P-22/P-25 余下部分均已清空（按钮对齐 B2、两 Tab B2、摘要 B6、总视图 B6）。仍 OPEN：P-20（R-22）、P-21（R-11.12）、P-23（R-20/21）、P-26（R-17.4/5/6 证据）、P-27/P-28/P-29；P-02（扫描表单化，R-11.7/8/9）状态不变。
+**2026-11-15 B6 回写后的 P 项状态（覆盖上段）**：**P-17（R-11.3 日期范围）、P-22（R-11.5 摘要压缩部分）、P-25（R-17.3 总视图部分）已关闭**——B6/b6-retest 真实浏览器 + 真实后端 + 真实队列任务；P-22/P-25 余下部分均已清空（按钮对齐 B2、两 Tab B2、摘要 B6、总视图 B6）。仍 OPEN：P-20（R-22）、P-21（R-11.12）、P-23（R-20/21）、P-26（R-17.4/5/6 证据）、P-27/P-28/P-29。
+
+**2026-11-15 B6.5 回写后的 P 项状态**：**P-02（扫描表单化：品种/参数/网格）已关闭**——R-11.7/11.8 由 `a69e281` + b65 真实浏览器/真实 API 升级 VD；P-02 余下的多周期扫描归 R-11.9（留 B8/R-23），不属 P-02 表单化范围。其他 P 项状态不变。
 
 ---
 
@@ -623,7 +630,8 @@
 ### 13.5 12 MISSING / 14 PARTIAL 复核（结论：**全部仍成立**）
 
 > **2026-11-15 注**：本表是 11-14 快照。B1/B2/B3 回写后：R-11.1/2/4/6 已升级 VD；
-> R-17.1/2 已升级 VD。**B6 回写后 R-11.3/R-11.5/R-17.3 亦已升级 VD（本表对应三行“MISSING 成立”已过期，保留为快照）**；
+> R-17.1/2 已升级 VD。**B6 回写后 R-11.3/R-11.5/R-17.3 亦已升级 VD**；
+> **B6.5 回写后 R-11.7/11.8、R-02 亦已升级 VD（本表对应“PARTIAL 成立”行已过期，保留为快照）**；
 > S-11/U-15/F-80-C/E 仅缩窄缺口。以 §6/§7/§8 当前状态为准。
 
 复核方式：只读代码 + `test-coverage.md` 现有用例，不运行。
@@ -642,7 +650,7 @@
 | R-23 多规则 | 前后端均无 `context_interval`/`trigger_interval`/`adopt_external` | MISSING 成立 |
 | R-24 双入口 | `package.json`/`src` 无 `codemirror`；新建弹窗仍 JSON + textarea | MISSING 成立 |
 | R-01 编辑器 | `StrategyDetailView.vue:957/964` 仍 `type="textarea"` | PARTIAL 成立 |
-| R-02/R-03/R-11.7/11.8 | `scanForm.symbols` 逗号 `n-input`、`scanForm.params/grid` JSON 文本域 | PARTIAL 成立 |
+| R-02/R-03/R-11.7/11.8 | `scanForm.symbols` 逗号 `n-input`、`scanForm.params/grid` JSON 文本域 | PARTIAL 成立（**B6.5 后 R-02/R-11.7/R-11.8 已升级 VD；R-03 仍 PARTIAL**，见 §0.4/§6/§8.1） |
 | R-08 策略侧止损 | 后端有 `update_protective_order`，但 `strategy_sdk.py` 无更新接口 | PARTIAL 成立 |
 | R-09 编辑器/运行检查 | 同 R-01 + 无沙箱 dry-run | PARTIAL 成立 |
 | R-11.9 多周期 | 新建支持多信号周期；扫描仍单 `interval` | PARTIAL 成立 |
@@ -736,6 +744,7 @@
 - **2026-11-15 B1/B2/B3/B3.5 delta**：按 `8231f88`/`cc7f3c8`/`c5d4fc5` 与
   `backend/data/acceptance/20261114/{b1,b2,b2-retest}`、`20261115/b3c-http` 证据，
   更新 §0.3/§2/§3/§4/§5/§6/§7/§8/§9/§10；**§13 仍是 11-14 快照，冲突以 §0.4 与 §6/§7 为准**。
+- **2026-11-15 B6.5 delta**：按 `a69e281` 与 `backend/data/acceptance/20261115/b65` 证据，更新 §0.3/§2/§3/§4/§5/§6/§8/§9/§10/§12；R-11.7/11.8、R-02 → `VERIFIED_DONE`，R-03 保持 `PARTIAL`，R-11.9 保持 `PARTIAL`（多周期扫描留 B8/R-23）。
 - 本文件只做文档重整；`page-actions.md` / `test-coverage.md` 为未提交证据输入，
   合入时需一并提交，避免 ACT ID 悬空。
 - **未改代码/DB/容器，未 commit**。

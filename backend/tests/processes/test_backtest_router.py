@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
@@ -12,7 +12,9 @@ from fastapi import HTTPException
 from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy import select
 
+from futures_trading.common.types import ZERO, Price, Quantity
 from futures_trading.trading.application import backtest_service, strategy_service
+from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import backtest
@@ -349,17 +351,124 @@ class TestScanPermissions:
         assert exc.value.status_code == 403
         assert "仅管理员" in str(exc.value.detail)
 
-    async def test_scan_date_range_is_422(self) -> None:
-        """R-11.3：本轮只扩回测任务；扫描日期范围留待 B6.5。"""
+
+SCAN_START = datetime(2026, 1, 5, tzinfo=UTC)
+
+
+def _scan_bar(ts: datetime) -> Bar:
+    return Bar(
+        symbol="rb",
+        interval_minutes=1440,
+        ts=ts,
+        open=Price(Decimal("100")),
+        high=Price(Decimal("101")),
+        low=Price(Decimal("99")),
+        close=Price(Decimal("100")),
+        volume=Quantity(Decimal("10")),
+        open_interest=Quantity(ZERO),
+    )
+
+
+class TestScanDateRange:
+    """B6.5：扫描与回测任务共用日期范围；同步执行，越界/逆序直接 422。"""
+
+    def _wire_scan(
+        self, monkeypatch: pytest.MonkeyPatch, *, bars: list[Bar]
+    ) -> dict[str, list[Bar]]:
+        """替换行情与扫描引擎，捕获实际传入扫描的 bars。"""
+        monkeypatch.setattr(backtest_service, "list_symbols", lambda _interval: ["rb"])
+        monkeypatch.setattr(backtest_service, "get_instrument", lambda _symbol: object())
+        monkeypatch.setattr(backtest_service, "load_bars", lambda _symbol, _interval: bars)
+        captured: dict[str, list[Bar]] = {}
+
+        def _fake_scan(
+            config: Any,
+            bars_by_symbol: dict[str, list[Bar]],
+            instruments: dict[str, Any],
+            grid: dict[str, list[Any]],
+            *,
+            max_params: int,
+        ) -> list[Any]:
+            del config, instruments, grid
+            assert max_params == 2
+            captured["bars"] = bars_by_symbol["rb"]
+            return []
+
+        monkeypatch.setattr(backtest, "grid_scan", _fake_scan)
+        return captured
+
+    async def test_scan_filters_bars_by_date_range(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        bars = [_scan_bar(SCAN_START + timedelta(days=offset)) for offset in range(5)]
+        captured = self._wire_scan(monkeypatch, bars=bars)
+        result = await backtest.create_scan(
+            backtest.ScanRequest(
+                symbols=["rb"],
+                grid={"fast_window": [5, 10]},
+                start_date=date(2026, 1, 6),
+                end_date=date(2026, 1, 8),
+            ),
+            _user(8301, "admin"),
+        )
+        assert [bar.ts.date() for bar in captured["bars"]] == [
+            date(2026, 1, 6),
+            date(2026, 1, 7),
+            date(2026, 1, 8),
+        ]
+        assert result["grid"] == {"fast_window": ["5", "10"]}
+        assert result["results"] == []
+
+    async def test_scan_without_dates_keeps_all_bars(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        bars = [_scan_bar(SCAN_START + timedelta(days=offset)) for offset in range(5)]
+        captured = self._wire_scan(monkeypatch, bars=bars)
+        await backtest.create_scan(
+            backtest.ScanRequest(symbols=["rb"], grid={"fast_window": [5, 10]}),
+            _user(8301, "admin"),
+        )
+        assert captured["bars"] == bars
+
+    async def test_scan_start_after_end_is_422(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._wire_scan(monkeypatch, bars=[_scan_bar(SCAN_START)])
         with pytest.raises(HTTPException) as exc:
             await backtest.create_scan(
                 backtest.ScanRequest(
                     symbols=["rb"],
                     grid={"fast_window": [5, 10]},
-                    start_date=date(2026, 1, 1),
-                    end_date=date(2026, 1, 31),
+                    start_date=date(2026, 1, 10),
+                    end_date=date(2026, 1, 5),
                 ),
                 _user(8301, "admin"),
             )
         assert exc.value.status_code == 422
-        assert "扫描暂不支持日期范围" in str(exc.value.detail)
+        assert "起始日期不能晚于结束日期" in str(exc.value.detail)
+
+    async def test_scan_range_without_data_is_422(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        bars = [_scan_bar(SCAN_START)]
+        self._wire_scan(monkeypatch, bars=bars)
+        with pytest.raises(HTTPException) as exc:
+            await backtest.create_scan(
+                backtest.ScanRequest(
+                    symbols=["rb"],
+                    grid={"fast_window": [5, 10]},
+                    start_date=date(2026, 2, 1),
+                    end_date=date(2026, 2, 10),
+                ),
+                _user(8301, "admin"),
+            )
+        assert exc.value.status_code == 422
+        assert "内无 day 历史数据" in str(exc.value.detail)
+
+    async def test_scan_invalid_date_format_is_pydantic_422(self) -> None:
+        with pytest.raises(PydanticValidationError):
+            backtest.ScanRequest(
+                symbols=["rb"],
+                grid={"fast_window": [5, 10]},
+                start_date="2026-13-01",
+            )

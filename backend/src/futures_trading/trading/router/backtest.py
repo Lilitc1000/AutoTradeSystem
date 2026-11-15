@@ -53,7 +53,7 @@ class JobRequest(BaseModel):
 
 
 class ScanRequest(JobRequest):
-    """参数扫描请求（最多 2 个参数；同步执行，异步扫描后续补）。"""
+    """参数扫描请求（仅内置趋势策略、最多 2 个参数；同步执行）。"""
 
     grid: dict[str, list[Any]] = Field(min_length=1)
 
@@ -126,12 +126,13 @@ async def create_job(req: JobRequest, user: CurrentUser) -> dict[str, object]:
 
 @router.post("/scan")
 async def create_scan(req: ScanRequest, user: CurrentUser) -> dict[str, Any]:
-    """参数扫描（同步）；后续可复用任务队列拆成多个子任务。"""
+    """参数扫描（同步，仅内置趋势策略、最多 2 个参数）。
+
+    日期范围与回测任务共用语义（自然日含起止，空 = 全部历史）；同步执行，
+    区间内无数据/不足 2 根或起止逆序直接 422。
+    """
     if not _is_admin(user):
         raise HTTPException(status_code=403, detail="当前版本仅管理员可使用参数扫描")
-    if req.start_date is not None or req.end_date is not None:
-        # R-11.3 本批只扩展回测任务；扫描的日期范围留给 B6.5，显式拒绝而非静默忽略。
-        raise HTTPException(status_code=422, detail="参数扫描暂不支持日期范围")
     if req.strategy_id:
         raise HTTPException(status_code=422, detail="参数扫描暂只支持内置趋势策略")
     try:

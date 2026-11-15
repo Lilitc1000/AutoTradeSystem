@@ -103,6 +103,12 @@ export interface BacktestJobPayload {
   end_date?: string | null;
 }
 
+/** B6.5：扫描请求 = 单信号周期 + 结构化参数网格（最多 2 个参数）。
+ *  后端扫描只用信号周期加载 bars，执行周期固定默认值且不参与扫描，因此不发送。 */
+export interface BacktestScanPayload extends Omit<BacktestJobPayload, "execution_interval"> {
+  grid: Record<string, number[]>;
+}
+
 export interface EquityPoint {
   ts: string;
   equity: string;
@@ -157,7 +163,7 @@ export const backtestApi = {
   create: (payload: BacktestJobPayload) => req<{ run_id: string; status: string }>("POST", "/jobs", payload),
   /** 同步扫描可能持续数分钟；timeoutMs=null 由页面/后端任务生命周期兜底，
    *  不能因 15s 客户端超时把仍在计算的任务误判为失败。 */
-  scan: (payload: BacktestJobPayload & { grid: Record<string, unknown[]> }, signal?: AbortSignal) =>
+  scan: (payload: BacktestScanPayload, signal?: AbortSignal) =>
     req<ScanResponse>("POST", "/scan", payload, { signal, timeoutMs: null }),
   run: (runId: string) => req<BacktestRunSummary>("GET", `/runs/${encodeURIComponent(runId)}`),
   cancel: (runId: string) => req<{ run_id: string; status: string }>("POST", `/runs/${encodeURIComponent(runId)}/cancel`),

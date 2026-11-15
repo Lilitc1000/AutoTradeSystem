@@ -73,6 +73,12 @@ import {
   validateParamValues,
   type ParamField,
 } from "../lib/paramsSchema";
+import {
+  BUILTIN_SCAN_PARAM_FIELDS,
+  buildScanPayload,
+  builtinScanParamDefaults,
+  type ScanGridRow,
+} from "../lib/backtest_scan";
 import { alignTradeTsToBar, locateTradeBar, tradeMarkerLabel } from "../lib/trade_markers";
 import { localReceiveTime } from "../lib/time_display";
 import { formatRunRange, validateDateRange } from "../lib/backtest_display";
@@ -216,15 +222,31 @@ const scanResults = ref<ScanResult[]>([]);
 const scanGrid = ref<Record<string, string[]>>({});
 /** 参数扫描在途请求：同步长计算可取消等待（U-07），不改变后端任务语义。 */
 let _scanController: AbortController | null = null;
-const scanForm = reactive({
-  symbols: "rb",
-  interval: "day",
-  params: "{}",
-  grid: '{"fast_window": [5, 10, 20]}',
+interface ScanFormState {
+  symbolKeys: string[];
+  /** R-11.9：本轮扫描只有单信号周期；多信号周期留 B8，不在前端伪装。
+   *  后端扫描不读执行周期，故表单不设该控件（避免假控件）。 */
+  signalInterval: string;
+  paramValues: Record<string, number | null>;
+  gridRows: ScanGridRow[];
+  capital: string;
+  riskPct: string;
+  stopMultiplier: string;
+  startDate: string | null;
+  endDate: string | null;
+}
+const scanForm = reactive<ScanFormState>({
+  symbolKeys: [],
+  signalInterval: "day",
+  paramValues: builtinScanParamDefaults(null),
+  gridRows: [{ key: "fast_window", values: "5, 10, 20" }],
   capital: "1000000",
   riskPct: "0.01",
   stopMultiplier: "2",
+  startDate: null,
+  endDate: null,
 });
+const scanDateError = computed(() => validateDateRange(scanForm.startDate, scanForm.endDate));
 
 const equityDom = ref<HTMLDivElement | null>(null);
 let equityChart: echarts.ECharts | null = null;
@@ -809,50 +831,107 @@ function exportTradesCsv() {
 function openScan() {
   // F-28：只对 admin 开放；普通用户不应看到入口（后端 POST /api/backtest/scan 仍以 403 兜底）。
   if (!isAdmin.value || !run.value || !isBuiltinRun.value) return;
-  scanForm.symbols = (run.value.universe ?? []).join(",");
-  scanForm.interval = intervalFromMinutes(run.value.interval_minutes);
-  scanForm.params = JSON.stringify(report.value?.config?.params ?? {}, null, 2);
-  scanForm.grid = '{"fast_window": [5, 10, 20]}';
-  scanForm.capital = String(report.value?.config?.initial_capital ?? "1000000");
-  scanForm.riskPct = String(report.value?.config?.risk_per_trade_pct ?? "0.01");
-  scanForm.stopMultiplier = "2";
+  const cfg = report.value?.config ?? {};
+  scanForm.symbolKeys = treeKeysFromSymbols(run.value.universe ?? []);
+  scanForm.signalInterval = intervalFromMinutes(run.value.interval_minutes);
+  scanForm.paramValues = builtinScanParamDefaults(cfg.params);
+  scanForm.gridRows = [{ key: "fast_window", values: "5, 10, 20" }];
+  scanForm.capital = String(cfg.initial_capital ?? "1000000");
+  scanForm.riskPct = String(cfg.risk_per_trade_pct ?? "0.01");
+  scanForm.stopMultiplier = String(cfg.stop_multiplier ?? "2");
+  scanForm.startDate = null;
+  scanForm.endDate = null;
   scanResults.value = [];
   scanGrid.value = {};
   scanError.value = null;
   scanOpen.value = true;
+  // 品种树复用市场 instruments；未加载时打开弹窗即拉取，避免空白选择器。
+  if (instruments.value.length === 0 && !instrumentsLoading.value) void loadInstruments();
 }
 
-function parseJson(text: string): Record<string, unknown> {
-  if (!text.trim()) return {};
-  try {
-    const value = JSON.parse(text) as unknown;
-    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("必须是 JSON 对象");
-    return value as Record<string, unknown>;
-  } catch (e) {
-    throw new Error(`参数 JSON 解析失败：${e instanceof Error ? e.message : String(e)}`);
-  }
+function selectAllScanSymbols() {
+  scanForm.symbolKeys = treeKeysFromSymbols(instruments.value.map((item) => item.symbol));
+}
+
+function clearScanSymbols() {
+  scanForm.symbolKeys = [];
+}
+
+function scanParamValue(key: string): number | null {
+  const value = scanForm.paramValues[key];
+  return value === undefined ? null : value;
+}
+
+function setScanParam(key: string, value: number | null) {
+  scanForm.paramValues = { ...scanForm.paramValues, [key]: value };
+}
+
+/** 参数名下拉排除其他行已选参数，避免出现重复网格。 */
+function scanGridKeyOptions(rowIndex: number): SelectOption[] {
+  const used = scanForm.gridRows
+    .filter((_, index) => index !== rowIndex)
+    .map((row) => row.key)
+    .filter(Boolean);
+  return BUILTIN_SCAN_PARAM_FIELDS.filter((field) => !used.includes(field.key)).map(
+    (field) => ({ label: field.label, value: field.key }),
+  );
+}
+
+function addScanGridRow() {
+  if (scanForm.gridRows.length >= 2) return;
+  const used = scanForm.gridRows.map((row) => row.key);
+  const next =
+    BUILTIN_SCAN_PARAM_FIELDS.find((field) => !used.includes(field.key)) ??
+    BUILTIN_SCAN_PARAM_FIELDS[0];
+  scanForm.gridRows = [...scanForm.gridRows, { key: next?.key ?? "", values: "" }];
+}
+
+function removeScanGridRow(index: number) {
+  scanForm.gridRows = scanForm.gridRows.filter((_, rowIndex) => rowIndex !== index);
+}
+
+function setScanGridKey(index: number, value: string | number | null) {
+  const row = scanForm.gridRows[index];
+  if (row) row.key = value === null ? "" : String(value);
+}
+
+function setScanGridValues(index: number, value: string) {
+  const row = scanForm.gridRows[index];
+  if (row) row.values = value;
+}
+
+function onScanStartDateChange(value: string | [string, string] | null) {
+  scanForm.startDate = Array.isArray(value) ? (value[0] ?? null) : value;
+}
+
+function onScanEndDateChange(value: string | [string, string] | null) {
+  scanForm.endDate = Array.isArray(value) ? (value[0] ?? null) : value;
 }
 
 async function submitScan() {
   if (scanLoading.value) return;
   scanError.value = null;
+  const built = buildScanPayload({
+    symbols: symbolsFromTreeKeys(scanForm.symbolKeys),
+    signalInterval: scanForm.signalInterval,
+    params: scanForm.paramValues,
+    gridRows: scanForm.gridRows,
+    capital: scanForm.capital,
+    riskPct: scanForm.riskPct,
+    stopMultiplier: scanForm.stopMultiplier,
+    startDate: scanForm.startDate,
+    endDate: scanForm.endDate,
+  });
+  if (built.error || !built.payload) {
+    scanError.value = built.error ?? "扫描参数无效";
+    return;
+  }
   let controller: AbortController | null = null;
   try {
-    const grid = parseJson(scanForm.grid);
-    if (!Object.keys(grid).length) throw new Error("扫描参数不能为空");
-    const payload = {
-      symbols: scanForm.symbols.split(/[,，\s]+/).filter(Boolean),
-      interval: scanForm.interval,
-      params: parseJson(scanForm.params),
-      initial_capital: scanForm.capital,
-      risk_per_trade_pct: scanForm.riskPct,
-      stop_multiplier: scanForm.stopMultiplier,
-      grid,
-    };
     scanLoading.value = true;
     controller = new AbortController();
     _scanController = controller;
-    const result = await backtestApi.scan(payload as never, controller.signal);
+    const result = await backtestApi.scan(built.payload, controller.signal);
     scanGrid.value = result.grid;
     scanResults.value = result.results;
     message.success(`扫描完成：${result.results.length} 组参数`);
@@ -1755,29 +1834,144 @@ onBeforeUnmount(() => {
       </n-spin>
     </n-modal>
 
-    <n-modal v-model:show="scanOpen" preset="card" title="参数扫描（内置策略）" style="width: 620px; max-width: 94vw" class="modal-card" @update:show="onScanShow">
-      <n-alert v-if="scanError" type="error" :bordered="false" class="page-alert">{{ scanError }}</n-alert>
+    <n-modal v-model:show="scanOpen" preset="card" title="参数扫描（内置策略）" style="width: 620px; max-width: 94vw" class="modal-card" data-testid="backtest-scan-modal" @update:show="onScanShow">
+      <n-alert v-if="scanError" type="error" :bordered="false" class="page-alert" data-testid="backtest-scan-error">{{ scanError }}</n-alert>
       <n-form label-placement="top" size="small">
-        <n-form-item label="品种（逗号分隔）">
-          <n-input v-model:value="scanForm.symbols" />
+        <n-form-item label="品种" required>
+          <div class="field-block">
+            <n-tree-select
+              v-model:value="scanForm.symbolKeys"
+              :options="instrumentTree"
+              multiple
+              checkable
+              check-strategy="child"
+              default-expand-all
+              filterable
+              :loading="instrumentsLoading"
+              placeholder="按流动性分组选择品种"
+              data-testid="backtest-scan-instruments"
+              style="width: 100%"
+            />
+            <div class="scan-symbol-actions">
+              <n-space :size="6">
+                <n-button size="tiny" data-testid="backtest-scan-symbols-all" @click="selectAllScanSymbols">全选</n-button>
+                <n-button size="tiny" data-testid="backtest-scan-symbols-clear" @click="clearScanSymbols">清空</n-button>
+              </n-space>
+              <span class="field-hint">已选 {{ scanForm.symbolKeys.length }} 个；至少选择 1 个</span>
+            </div>
+            <div v-if="instrumentsError" class="field-error">
+              {{ instrumentsError }}
+              <n-button size="tiny" tertiary @click="loadInstruments">重试</n-button>
+            </div>
+          </div>
         </n-form-item>
-        <n-form-item label="周期">
-          <n-select
-            v-model:value="scanForm.interval"
-            :options="[{ label: '日线', value: 'day' }, { label: '15m', value: '15m' }, { label: '1m', value: '1m' }]"
-          />
+        <n-form-item label="信号周期" required>
+          <div class="field-block">
+            <n-select
+              v-model:value="scanForm.signalInterval"
+              :options="builtinIntervalOptions"
+              data-testid="backtest-scan-signal-interval"
+            />
+            <div class="field-hint">本轮只支持单个信号周期；多周期扫描留待 B8。</div>
+          </div>
         </n-form-item>
-        <n-form-item label="基础参数（JSON）">
-          <n-input v-model:value="scanForm.params" type="textarea" :autosize="{ minRows: 3, maxRows: 7 }" />
+        <n-form-item label="回测区间（可选）">
+          <div class="field-block">
+            <div class="date-range">
+              <n-date-picker
+                :formatted-value="scanForm.startDate"
+                type="date"
+                value-format="yyyy-MM-dd"
+                placeholder="开始日期"
+                clearable
+                style="width: 100%"
+                data-testid="backtest-scan-start-date"
+                @update:formatted-value="onScanStartDateChange"
+              />
+              <span class="date-sep">至</span>
+              <n-date-picker
+                :formatted-value="scanForm.endDate"
+                type="date"
+                value-format="yyyy-MM-dd"
+                placeholder="结束日期"
+                clearable
+                style="width: 100%"
+                data-testid="backtest-scan-end-date"
+                @update:formatted-value="onScanEndDateChange"
+              />
+            </div>
+            <div v-if="scanDateError" class="field-error" data-testid="backtest-scan-date-error">{{ scanDateError }}</div>
+            <div v-else class="field-hint">不填则扫描全部历史；按自然日含起止，格式 YYYY-MM-DD。</div>
+          </div>
         </n-form-item>
-        <n-form-item label="扫描网格（JSON，最多 2 个参数）">
-          <n-input v-model:value="scanForm.grid" type="textarea" :autosize="{ minRows: 3, maxRows: 7 }" />
+        <n-form-item label="基础参数（内置 TREND_ATR）">
+          <div class="field-block">
+            <div class="scan-param-grid">
+              <div v-for="field in BUILTIN_SCAN_PARAM_FIELDS" :key="field.key" class="scan-param-item">
+                <span class="scan-param-label">{{ field.label }}</span>
+                <n-input-number
+                  :value="scanParamValue(field.key)"
+                  :min="field.min"
+                  :step="1"
+                  :precision="0"
+                  style="width: 100%"
+                  :data-testid="`backtest-scan-param-${field.key}`"
+                  @update:value="(value: number | null) => setScanParam(field.key, value)"
+                />
+              </div>
+            </div>
+            <div class="field-hint">初值取自当前任务 config.params，缺失时用内置策略默认值。</div>
+          </div>
+        </n-form-item>
+        <n-form-item label="扫描网格（最多 2 个参数）">
+          <div class="field-block">
+            <div
+              v-for="(row, index) in scanForm.gridRows"
+              :key="index"
+              class="scan-grid-row"
+              data-testid="backtest-scan-grid-row"
+            >
+              <n-select
+                :value="row.key"
+                :options="scanGridKeyOptions(index)"
+                placeholder="参数名"
+                :data-testid="`backtest-scan-grid-key-${index}`"
+                @update:value="(value: string | number | null) => setScanGridKey(index, value)"
+              />
+              <n-input
+                :value="row.values"
+                placeholder="值列表，如 5, 10, 20"
+                :data-testid="`backtest-scan-grid-values-${index}`"
+                @update:value="(value: string) => setScanGridValues(index, value)"
+              />
+              <n-button
+                size="tiny"
+                quaternary
+                :disabled="scanForm.gridRows.length <= 1"
+                :data-testid="`backtest-scan-grid-remove-${index}`"
+                @click="removeScanGridRow(index)"
+              >
+                删除
+              </n-button>
+            </div>
+            <div class="scan-grid-actions">
+              <n-button
+                size="tiny"
+                :disabled="scanForm.gridRows.length >= 2"
+                data-testid="backtest-scan-grid-add"
+                @click="addScanGridRow"
+              >
+                + 添加参数
+              </n-button>
+              <span class="field-hint">值用逗号/空格分隔正整数；不接受 JSON 文本。</span>
+            </div>
+          </div>
         </n-form-item>
         <n-form-item label="初始资金 / 风险 / 止损">
           <n-space>
-            <n-input v-model:value="scanForm.capital" style="width: 130px" />
-            <n-input v-model:value="scanForm.riskPct" style="width: 100px" />
-            <n-input v-model:value="scanForm.stopMultiplier" style="width: 100px" />
+            <n-input v-model:value="scanForm.capital" style="width: 130px" data-testid="backtest-scan-capital" />
+            <n-input v-model:value="scanForm.riskPct" style="width: 100px" data-testid="backtest-scan-risk" />
+            <n-input v-model:value="scanForm.stopMultiplier" style="width: 100px" data-testid="backtest-scan-stop" />
           </n-space>
         </n-form-item>
       </n-form>
@@ -1908,6 +2102,11 @@ onBeforeUnmount(() => {
 .field-hint { margin-top: 4px; font-size: 11px; color: var(--text-tertiary); }
 .field-block { width: 100%; }
 .field-error { margin-top: 4px; font-size: 11px; color: var(--danger, #f0304a); display: flex; align-items: center; gap: 8px; }
+.scan-symbol-actions { display: flex; align-items: center; gap: 10px; margin-top: 6px; flex-wrap: wrap; }
+.scan-param-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.scan-param-label { display: block; margin-bottom: 4px; font-size: 11px; color: var(--text-tertiary); }
+.scan-grid-row { display: grid; grid-template-columns: 140px minmax(0, 1fr) auto; gap: 8px; align-items: center; margin-bottom: 6px; }
+.scan-grid-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .confirm-body p { margin: 0 0 8px; font-size: 13px; }
 .confirm-body .muted { color: var(--text-tertiary); font-size: 12px; }
 .compare-table, .scan-table { overflow-x: auto; }

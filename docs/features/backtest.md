@@ -2,29 +2,30 @@
 
 > **需求状态以 `docs/features/requirements/current.md`（`v2 FROZEN 2026-11-14`）为准**
 > （相关条目：R-11/R-17/R-20/R-21/R-23 等）。2026-11-15 回写：**R-11.1/2/4/6 已 VERIFIED_DONE；
-> B6 后 R-11.3（日期范围）/R-11.5（摘要压缩，Q12=A）亦 VERIFIED_DONE**；
-> R-11.7/8/9/11.12 仍 PARTIAL（详见 `current.md §0.4`）。
+> B6 后 R-11.3（日期范围）/R-11.5（摘要压缩，Q12=A）亦 VERIFIED_DONE；
+> B6.5 后 R-11.7（扫描品种分组多选）/R-11.8（扫描参数/网格表单化）及 R-02（回测/扫描品种选择）亦 VERIFIED_DONE**；
+> R-11.9/11.12 仍 PARTIAL（详见 `current.md §0.4`）。
 > 冻结口径：品种选择按门槛三组（10 万 / 50 万 / 散户可做）、默认散户组高+中、前端不显示 `NO_GATE`；
 > 多周期为多规则 `context→trigger`、每周期独立指标/ATR、只用闭合 bar、持仓归属开仓规则（见 current.md §7.1）。
 > 本文只描述当前行为与证据，不标需求 DONE/PARTIAL；历史验收记录见 git。
 
-> 当前代码事实（2026-11-15 B6 后）：`/backtest` 与 `/backtest/:runId` 已分离；成交行可点击定位 K 线；
+> 当前代码事实（2026-11-15 B6.5 后）：`/backtest` 与 `/backtest/:runId` 已分离；成交行可点击定位 K 线；
 > 详情头按钮同一行；新建弹窗有可选起止日期，列表/详情显示后端实际区间；详情顶部有一行压缩摘要条；
-> 扫描仍为逗号/JSON 文本域 + 单周期（R-11.7/8/9 未改）。证据 `20261114/b2*`、`20261115/b6`、`20261115/b6-retest`；
-> 实现提交 `cbe27c5`。
+> **扫描弹窗已表单化：品种分组多选（全选/清空）、参数数字表单、网格结构化行、可选日期范围，无 JSON textarea；仍为单信号周期**。
+> 证据 `20261114/b2*`、`20261115/b6`、`20261115/b6-retest`、`20261115/b65`；实现提交 `cbe27c5`、`a69e281`。
 
 ## 功能描述
 
-`/backtest` 是回测任务列表页：展示当前用户最近的任务（run_id、状态、品种、进度、创建时间），点击任务进入 `/backtest/:runId` 详情页；详情页展示报告摘要、权益曲线、K 线买卖点、换月事件与逐笔交易明细；支持新建回测（内置趋势策略或用户策略多周期）、取消运行中任务、任务对比、内置策略参数扫描，以及导出 JSON/CSV。任务创建只入队并立即返回，实际执行由 `backtest_worker` 完成。
+`/backtest` 是回测任务列表页：展示当前用户最近的任务（run_id、状态、品种、进度、创建时间），点击任务进入 `/backtest/:runId` 详情页；详情页展示报告摘要、权益曲线、K 线买卖点、换月事件与逐笔交易明细；支持新建回测（内置趋势策略或用户策略多周期）、取消运行中任务、任务对比、内置策略参数扫描（表单化，可选日期范围），以及导出 JSON/CSV。任务创建只入队并立即返回，实际执行由 `backtest_worker` 完成。
 
 **数据来源**
 
 - 任务列表：`GET /api/backtest/runs?limit=50`；后端按 `created_at desc` 返回最近任务，普通用户只返回本人，管理员返回全部（`backtest.py:135-153`）；`RUNNING` 任务的 `progress` 实时读 Redis（`backtest_service.py:230-239`）。
 - 新建任务：`POST /api/backtest/jobs` 返回 202 + `{run_id, status: PENDING}`，写入 `backtest_runs` 后 `LPUSH` 到 Redis 队列；`backtest_worker` 执行状态机 `PENDING → RUNNING → SUCCEEDED/FAILED/CANCELLED`（`backtest.py:65-101`、`backtest_service.py:190-238`）。
-- 回测区间（R-11.3）：请求可选 `start_date`/`end_date`（`YYYY-MM-DD` 自然日、含起止；缺省/`null` = 全部历史）。创建时只校验参数与「起 > 止 → 422」；**区间内无数据或不足 2 根 bar 不在创建时拒绝**，任务仍 202 入队，由 worker 抛 `ValidationError` 异步失败（`FAILED`，`error` 含品种、区间与根数）。数据加载按 `bar.ts` 自然日过滤；用户策略同时 `RollBook.within(start, end)` 裁剪，区间前换月不会在区间首根被批量执行，`roll_count`/`roll_events` 只统计区间内事件。`/scan` 传日期仍 422「参数扫描暂不支持日期范围」。列表/详情 `start_date`/`end_date` 为**后端实际区间**（创建时=创建时刻，完成后=权益首尾），前端按浏览器本地日显示 `YYYY-MM-DD`，缺失 `--`（`backtest_display.ts`）。
+- 回测区间（R-11.3）：请求可选 `start_date`/`end_date`（`YYYY-MM-DD` 自然日、含起止；缺省/`null` = 全部历史）。创建时只校验参数与「起 > 止 → 422」；**区间内无数据或不足 2 根 bar 不在创建时拒绝**，任务仍 202 入队，由 worker 抛 `ValidationError` 异步失败（`FAILED`，`error` 含品种、区间与根数）。数据加载按 `bar.ts` 自然日过滤；用户策略同时 `RollBook.within(start, end)` 裁剪，区间前换月不会在区间首根被批量执行，`roll_count`/`roll_events` 只统计区间内事件。**`/scan` 同样接受 `start_date`/`end_date`（B6.5）**：同步扫描按日过滤，逆序 422「起始日期不能晚于结束日期」，区间无数据 422「无 day 历史数据」，不足 2 根 422。列表/详情 `start_date`/`end_date` 为**后端实际区间**（创建时=创建时刻，完成后=权益首尾），前端按浏览器本地日显示 `YYYY-MM-DD`，缺失 `--`（`backtest_display.ts`）。
 - 任务详情：`GET /api/backtest/runs/{run_id}`；报告：`GET /api/backtest/reports/{run_id}`（`report` JSONB 摘要 + `backtest_trades` 明细）；权益：`GET /api/backtest/runs/{run_id}/equity?max_points=2000`（Parquet `backend/data/backtest/{run_id}/equity.parquet`，旧任务回退 `report.equity_curve`）。
 - 取消：`POST /api/backtest/runs/{run_id}/cancel`；`PENDING` 直接置 `CANCELLED` 并移出队列；`RUNNING` 只写 Redis 取消标记，worker 在检查点退出（`backtest_service.py:241-262`）。
-- 参数扫描：`POST /api/backtest/scan`；同步执行，仅管理员、仅内置趋势策略、最多 2 个参数（`backtest.py:104-132`）。
+- 参数扫描：`POST /api/backtest/scan`；同步执行，仅管理员、仅内置趋势策略、最多 2 个参数（`backtest.py:104-132`）；支持可选 `start_date`/`end_date`（B6.5），请求体为结构化字段（`symbols`/`interval`/`params`/`grid`/资金/风险/止损/日期），前端由 `lib/backtest_scan.ts` 生成。
 - 策略下拉：`GET /api/strategies`；选择用户策略后 `GET /api/strategies/{strategy_id}` 取版本，提交时携带 `strategy_id`/`strategy_version`/`signal_intervals`/`execution_interval`（`BacktestView.vue:315-326`）。
 - 品种分组：`GET /api/market/instruments` 的 `liquidity_tier` 六档，前端 `lib/instrumentGroups.ts` 分组；散户组评分/排名尚未实现（见矩阵 R-20/R-21）。
 - 摘要条（R-11.5，Q12=A）：详情顶部 `.summary-strip` 一行显示总收益/最大回撤/夏普/胜率/交易数 + 区间；换月已验证/未验证、tqsdk 边界价、mapping 例外、复权方式收进 tooltip；下方原 6 张指标卡保留。
@@ -45,10 +46,10 @@
 | 1 | 登录后打开 `/backtest`。 | 页头标题「回测」、副标题、右上「对比」「刷新」「新建回测」；任务列表展示最近任务（run_id、状态 tag、品种、进度、创建时间）；点击任务行跳转 `/backtest/:runId`（`BacktestView.vue` 列表/详情分离）。 | 2026-11-15 B2 真实浏览器：listUrl `/backtest`、detailUrl `/backtest/<run_id>`。 |
 | 2 | 当前用户没有任何回测任务。 | 列表区显示「还没有回测任务」；「新建回测」「刷新」仍可用。 | 现状如左侧所述；无任务空态未实测。 |
 | 3 | 模拟任务列表接口失败。 | 页面顶部出现 error alert（可关闭，无重试按钮）；列表保留上一次结果或空态；2.5s 轮询会持续重试并可能反复刷新错误提示（`refreshRuns`、`560-577`）。 | 现状如左侧所述；D-06 反馈待确认。 |
-| 4 | 点击「新建回测」，默认使用内置趋势策略。 | 弹窗字段：策略（默认「内置趋势策略（TREND_ATR）」）、品种（默认 `rb`）、周期（日线/15m/1m）、**回测区间（可选，起/止日期）**、初始资金、单笔风险比例/止损倍数、参数 JSON；选择用户策略后额外出现策略版本、信号周期、执行周期（1m/3m/5m）。 | B6 真实浏览器：日期控件可见、正序提交请求带 `start_date/end_date`（`ui/01-create-request-body.json`）；参数 JSON 表单仍存在（R-02/R-03 另列）。 |
+| 4 | 点击「新建回测」，默认使用内置趋势策略。 | 弹窗字段：策略（默认「内置趋势策略（TREND_ATR）」）、品种（分组树多选，默认高/中流动性）、周期（日线/15m/1m）、**回测区间（可选，起/止日期）**、初始资金、单笔风险比例/止损倍数；选择用户策略后额外出现策略版本、信号周期、执行周期（1m/3m/5m）与**按版本 `params_schema` 渲染的参数表单（无 JSON 文本域）**。 | B6 真实浏览器：日期控件可见、正序提交请求带 `start_date/end_date`（`ui/01-create-request-body.json`）；B6.5 后新建参数为 schema 表单（内置策略无参数表单，使用内置默认）。 |
 | 5 | 起始日期晚于结束日期时提交。 | 表单即时提示「开始日期不能晚于结束日期」，提交按钮不发出 POST；直接调 API 返回 422「起始日期不能晚于结束日期」；日期格式非法 422。 | B6：`ui/02-create-reversed-blocked.png`（无 POST）、`08-backtest-reversed.json`、`09-backtest-invalid-format.json`；b6-retest E2E B6-1 真实 API 422。 |
 | 6 | 填写合法参数提交内置回测。 | `POST /api/backtest/jobs` 返回 202；toast「回测任务已提交」；弹窗关闭、列表刷新并自动选中新任务；新任务状态 `PENDING`、进度 0%，报告区暂为空（`submitCreate`、`selectRun`）。 | 实测：backtest-20261106-0120 提交 202、`RUNNING→SUCCEEDED`。 |
-| 7 | 提交用户策略回测。 | 版本下拉来自策略最新/全部版本；信号周期默认 `15m,60m`；参数 JSON 留空（`{}`）时后端回落到所选版本的默认参数；信号周期留空时后端 422「用户策略回测必须选择至少一个信号周期」，错误显示在页面顶部、弹窗不关闭（可能被遮罩挡住）。 | 实测：backtest-20261106-0120 用户策略回测 16/16 命中 bar。 |
+| 7 | 提交用户策略回测。 | 版本下拉来自策略最新/全部版本；信号周期默认 `15m,60m`；参数按版本 `params_schema` 渲染为表单，未声明 schema 时使用版本默认参数；信号周期留空时后端 422「用户策略回测必须选择至少一个信号周期」，错误显示在页面顶部、弹窗不关闭（可能被遮罩挡住）。 | 实测：backtest-20261106-0120 用户策略回测 16/16 命中 bar。 |
 | 8 | 触发创建校验、每日配额或队列故障。 | 品种为空、资金/风险/止损非法由后端 422；普通用户当日超过 20 个回测任务返回 422；Redis 队列不可用返回 503「回测队列不可用，请稍后重试」；三种错误都写页面顶部 alert，弹窗保持打开（当前行为）。 | 现状如左侧所述；D-05 反馈待确认。 |
 | 9 | 观察运行中任务的进度。 | 列表任务 tag 与行内进度按 2.5s 轮询刷新；选中任务头部显示进度 tag（PENDING/RUNNING）；RUNNING 时权益曲线随轮询增长；页面没有进度条动画、预计剩余时间或开始/结束时间展示（`BacktestView.vue:560-577`、`642-643`）。 | 实测：2.5s 轮询进度刷新正常。 |
 | 10 | 对 `PENDING` 或 `RUNNING` 任务点击「取消」。 | 按钮只在 PENDING/RUNNING 显示；点击无二次确认；toast「已提交取消」；PENDING 立即变 `CANCELLED`，RUNNING 需等 worker 在检查点退出、期间可能仍显示 RUNNING；列表与详情随后刷新（`cancelRun`、`backtest_service.py:241-262`）。 | 现状如左侧所述；D-06 反馈待确认。 |
@@ -60,19 +61,19 @@
 | 16 | 查看交易明细表。 | 列为时间、品种/合约、方向（多/空）、开平（开/平）、手数、价格、手续费、盈亏；按成交时间升序；盈亏红涨绿跌；**点击行切换到 K 线 Tab 并定位该笔成交**；0 笔时只显示表头与「0 笔」，没有单独空态（`BacktestView.vue`）。 | 2026-11-15 B2-retest 真实浏览器点击两行均定位成功。 |
 | 17 | 点击「导出 JSON」。 | 按钮只在 `report` 存在时显示；下载 `<run_id>.json`，内容包含当前 `run` 摘要、`report`、`trades`、`equity` 四个字段；失败任务或报告未加载时按钮不存在（`exportReport`）。 | 现状如左侧所述；导出 JSON 未实测。 |
 | 18 | 点击「导出 CSV」。 | 按钮只在 `trades.length > 0` 时显示；下载 `<run_id>-trades.csv`，UTF-8 BOM，表头为 `ts,symbol,contract,direction,offset,quantity,price,commission,pnl`；只导出交易明细，不含权益曲线（`exportTradesCsv`）。 | 现状如左侧所述；导出 CSV 未实测。 |
-| 19 | 在内置策略成功任务上点击「参数扫描」。 | 按钮只在 `strategy_id=TREND_ATR` 且报告存在时显示；弹窗预填当前任务的品种、周期、基础参数、资金/风险/止损，扫描网格默认 `{"fast_window":[5,10,20]}`；最多 2 个参数；扫描为同步请求，期间按钮 loading、界面等待；结果表显示参数、总收益、最大回撤、夏普、交易数；普通用户点击会被后端 422「当前版本仅管理员可使用参数扫描」，错误显示在页顶、弹窗遮挡（`openScan`/`submitScan`、`backtest.py:104-110`）。 | 现状如左侧所述；D-06 反馈待确认。 |
+| 19 | 在内置策略成功任务上点击「参数扫描」。 | 按钮只在 `strategy_id=TREND_ATR` 且报告存在时显示；弹窗预填当前任务的品种（分组多选，可全选/清空）、信号周期（单选，明确提示多周期留 B8）、基础参数（数字表单，读取当前任务 `config.params`）、资金/风险/止损与可选起止日期；扫描网格为结构化行，默认 1 行 `fast_window=5,10,20`，最多 2 个参数，值用逗号/空格分隔正整数（不接受 JSON）；组合校验 `fast<slow`、`atr>=2`，非法不发请求；扫描为同步请求，期间按钮 loading、可取消等待；结果表显示参数、总收益、最大回撤、夏普、交易数；普通用户点击会被后端 422「当前版本仅管理员可使用参数扫描」，错误显示在页顶、弹窗遮挡（`openScan`/`submitScan`、`backtest.py:104-132`）。 | **B6.5 真实浏览器 + 真实 API**：`ui_evidence.json`（textarea=0、全选 86、参数 12/34/18、网格 1→2→1、逆序 0 请求、正序 payload 带日期与 grid、3 行结果）、`ui_scan_result.png`、`ui_scan_cancel.png`；`20261115/b65/api_scan_*.json` 与 `api_status.txt`（full/early/recent/startonly/y2016/y2020 200，reverse/nodata/single 422）。 |
 | 20 | 勾选 2–3 个任务后点击「对比」。 | 每行左侧 checkbox 勾选；少于 2 个时按钮禁用；超过 3 个时 toast「最多同时对比 3 个任务」；对比弹窗按任务列显示总收益、最大回撤、夏普、胜率、交易数、换月 verified/unverified、策略/版本；缺失指标或未完成任务显示「-」（`toggleCompare`/`openCompare`）。 | 现状如左侧所述；任务对比未实测。 |
 | 21 | 查看历史任务与刷新行为。 | 列表只请求最近 50 条，没有分页、搜索、筛选或删除；更早任务无法从页面打开；选中任务后点击「刷新」或等待轮询，左侧列表刷新但右侧详情保持已加载内容；若选中任务不在最新 50 条内，轮询不再更新其详情（`runs()`、`refreshRuns`）。 | 现状如左侧所述；历史任务/刷新语义未实测。 |
 | 22 | 分别用普通用户与管理员登录，并尝试访问他人任务。 | 普通用户只看到本人任务，非本人任务详情/报告/权益/取消返回 404；管理员看到全部任务；普通用户每日最多 20 个任务（超限 422），管理员不受限；扫描仅管理员（前端按钮按角色隐藏；后端非 admin 返回 403）。 | 现状如左侧所述；F-28/F-60 已复验。 |
 | 23 | 观察轮询与请求挂起。 | 每 2.5s 的 `refreshRuns` 静默刷新，不再把列表 `loading` 置真、不再周期性闪 spinner（F-26）；请求层统一 15s 超时/`AbortSignal`（P2-03，`cb05621`），页面级取消按钮仍属 U-07。 | 现状如左侧所述；F-26/P2-03 已接。 |
-| 24 | 在页面上寻找日期范围、重试、删除入口。 | **起止日期已提供**（新建弹窗，留空=全部历史）；**没有**失败重试按钮、没有删除任务入口；失败任务只能新建。 | B6 已实现日期范围（R-11.3）；重试/删除仍缺口（F-59）。 |
+| 24 | 在页面上寻找日期范围、重试、删除入口。 | **起止日期已提供**（新建弹窗与参数扫描弹窗，留空=全部历史）；**没有**失败重试按钮、没有删除任务入口；失败任务只能新建。 | B6 已实现新建日期范围（R-11.3）；B6.5 已补扫描日期范围；重试/删除仍缺口（F-59）。 |
 
 ## 已知限制/例外
 
 - **任务列表只显示最近 50 条**：前端固定 `limit=50`，没有分页、搜索、按状态筛选或删除；更早任务无法从 UI 打开（`api/backtest.ts` 的 `runs(limit=50)`）。后端支持 `limit` 1–200，但页面未暴露。
 - **区间内无数据 = 异步失败，不是创建失败**：日期区间过滤后无 bar 或不足 2 根时，`POST /api/backtest/jobs` 仍返回 202，任务在 worker 阶段变 `FAILED`，`error` 形如「品种 rb 在 2015-01-01 至 2015-03-31 内无 1m 历史数据」。用户需在列表看到 FAILED 后自行调整区间；页面没有创建前的数据可用性预检。
 - **页面「区间」是实际数据首尾，不等于所选自然日**：创建时显示创建时刻，完成后显示权益首尾（可能因首个交易日/最后 bar 而偏离所选区间，例如选 2015-01-01~03-31 显示 2015-01-06~04-01）。这不是缺陷，前端不做「所选区间」单独回显。
-- **扫描不支持日期范围**：`POST /api/backtest/scan` 携带 `start_date`/`end_date` 返回 422「参数扫描暂不支持日期范围」，前端扫描弹窗也没有日期控件；扫描仍为单周期（R-11.7/8/9 未改，B6.5 范围）。
+- **扫描仍为单信号周期**：扫描弹窗的信号周期是单选，提示「本轮只支持单个信号周期；多周期扫描留待 B8」；多信号周期/执行周期与多规则 `context→trigger` 属 R-11.9/R-23。扫描日期范围、品种分组多选、参数/网格表单化已由 B6.5 补齐。
 - **摘要条不做折叠**：Q12=A 只实现「一行主指标 + 次要信息 tooltip」，没有可折叠展开；1024 宽未单独截图。
 - **取消无确认且不是即时终态**：点击取消立即发请求；`PENDING` 直接 `CANCELLED`，`RUNNING` 只写 Redis 标记，worker 在检查点才退出，期间页面仍可能显示 RUNNING（`backtest_service.py:241-262`）。
 - **worker 重启自动重排**：启动时把遗留 `RUNNING` 任务从零重跑，最多 3 次，超限才 FAILED；页面不展示 `retry_count`，自动重试对用户不可见（`backtest_service.py:353-384`、`MAX_RETRIES=3`）。
@@ -81,7 +82,7 @@
 - **详情加载串行**：`loadDetail` 顺序请求 run → report → equity → bars → 绘图；任一步失败会中断后续（例如 equity 失败后 K 线不再加载），只显示页顶 error（`BacktestView.vue:397-418`）。
 - **图表无空态文案**：权益曲线与 K 线区在无数据时是空坐标轴/空图，没有「暂无数据」提示。
 - **买卖点受成交量窗口限制**：marker 只在当前周期已加载的 bar 上渲染；1m 只加载 5000 根，长历史任务的早期 1m 成交不会出现在图上（`BacktestView.vue:431`、`500-502`）。
-- **扫描同步且仅管理员**：`POST /api/backtest/scan` 同步计算，组合多时前端一直等待；仅内置趋势策略、最多 2 个参数、仅管理员可用；普通用户页面仍显示扫描按钮（`backtest.py:104-110`、`BacktestView.vue:646`）。
+- **扫描同步且仅管理员**：`POST /api/backtest/scan` 同步计算，组合多时前端一直等待（可取消等待，不取消后端计算）；仅内置趋势策略、最多 2 个参数、仅管理员可用；支持可选日期范围（B6.5）；普通用户页面仍显示扫描按钮（`backtest.py:104-132`、`BacktestView.vue:646`）。
 - **导出只覆盖当前已加载数据**：JSON 来自前端 `run/report/trades/equity` 内存值；CSV 只含交易明细；没有服务端导出接口，也没有导出进度/失败提示（`exportReport`/`exportTradesCsv`）。
 - **对比上限 3 且不校验任务状态**：可以勾选 PENDING/RUNNING/FAILED 任务，报告缺失时对比表显示「-」；对比请求串行拉取报告，无取消（`toggleCompare`/`openCompare`）。
 - **普通用户每日配额 20**：按北京时间自然日统计 `BacktestRun`；超限只返回 422，页面不展示剩余额度（`quota_service.py:145-153`）。
