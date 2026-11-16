@@ -8,13 +8,15 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 from futures_trading.common.trading_calendar import TradingCalendarError
 from futures_trading.processes import maintenance
+from futures_trading.processes.maintenance import _check_last_bar_integrity
 
 TRADING_DAY = date(2026, 11, 6)  # 周五
 
@@ -24,11 +26,14 @@ def _isolated_roll_map(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """映射默认指向 tmp 新鲜文件，避免测试依赖仓库真实 data/ 与网络。
 
     映射日期与 TRADING_DAY 一致 → 默认 SKIP；需要触发的用例自行覆盖。
+    末根/末桶完整性默认通过：真实检查会读仓库 data/bars 且依赖当日实盘数据，
+    流程单测只关心门禁分支；检查逻辑本身由 TestLastBarIntegrity 直接测函数。
     """
     path = tmp_path / "main_contract_history.json"
     path.write_text(json.dumps({"rb": {"2026-11-06": "rb2601"}}), encoding="utf-8")
     monkeypatch.setattr(maintenance, "ROLL_MAP_PATH", path)
     monkeypatch.setenv(maintenance.ROLL_MAP_ENV, "1")
+    monkeypatch.setattr(maintenance, "_check_last_bar_integrity", lambda *_a, **_k: [])
 
 
 class FakeRunner:
@@ -503,3 +508,111 @@ class TestRollMapStatusPropagation:
 
         text = "\n".join(rec.getMessage() for rec in caplog.records)
         assert "validate=FAIL" in text
+
+
+class TestLastBarIntegrity:
+    """末根/末桶完整性门禁：1m 末根与全部分钟周期（3m/5m/15m/30m/60m/4h）
+    最后桶缺失必须 fail-closed；day 由 backfill 真实日线提供，不在门禁内。"""
+
+    @staticmethod
+    def _loader(rows: dict[tuple[str, str], list[datetime]]) -> Callable[[str, str], pd.DataFrame]:
+        def load(symbol: str, interval: str) -> pd.DataFrame | None:
+            values = rows.get((symbol, interval))
+            if values is None:
+                return None
+            return pd.DataFrame({"ts": pd.to_datetime(values)})
+
+        return load
+
+    @staticmethod
+    def _complete_last_bucket(day: date = TRADING_DAY) -> dict[tuple[str, str], list[datetime]]:
+        # 1m 覆盖 13:30–14:59（4h 末桶 12:00 的应有分钟从 13:30 起）
+        start = datetime.combine(day, datetime.min.time()).replace(hour=13, minute=30)
+        minutes = [start + timedelta(minutes=i) for i in range(90)]
+        return {
+            ("rb", "1m"): minutes,
+            ("rb", "3m"): [start + timedelta(minutes=i) for i in range(0, 90, 3)],
+            ("rb", "5m"): [start + timedelta(minutes=i) for i in range(0, 90, 5)],
+            ("rb", "15m"): [start + timedelta(minutes=i) for i in range(0, 90, 15)],
+            ("rb", "30m"): [start + timedelta(minutes=i) for i in range(0, 90, 30)],
+            # 60m/4h 按自然时钟对齐：13:00/14:00、08:00/12:00（末桶分别 14:00/12:00）
+            ("rb", "60m"): [start.replace(hour=13, minute=0), start.replace(hour=14, minute=0)],
+            ("rb", "4h"): [start.replace(hour=8, minute=0), start.replace(hour=12, minute=0)],
+        }
+
+    def test_complete_last_bar_and_buckets_pass(self) -> None:
+        problems = _check_last_bar_integrity(
+            TRADING_DAY, symbols=["rb"], loader=self._loader(self._complete_last_bucket())
+        )
+        assert problems == []
+
+    def test_missing_1m_last_bar_is_reported(self) -> None:
+        rows = self._complete_last_bucket()
+        rows[("rb", "1m")] = rows[("rb", "1m")][:-1]  # 缺 14:59
+        problems = _check_last_bar_integrity(
+            TRADING_DAY, symbols=["rb"], loader=self._loader(rows)
+        )
+        assert any("1m 末根" in problem for problem in problems)
+        # 末根缺失会同时让全部分钟周期最后桶缺 1m
+        for interval in maintenance.INTEGRITY_INTERVALS:
+            assert any(f"{interval} 最后桶" in problem for problem in problems)
+
+    @pytest.mark.parametrize("interval", ["3m", "5m", "15m", "30m", "60m", "4h"])
+    def test_missing_interval_last_bucket_is_reported(self, interval: str) -> None:
+        rows = self._complete_last_bucket()
+        rows[("rb", interval)] = rows[("rb", interval)][:-1]
+        problems = _check_last_bar_integrity(
+            TRADING_DAY, symbols=["rb"], loader=self._loader(rows)
+        )
+        assert any(f"{interval} 缺最后桶" in problem for problem in problems)
+        assert not any("1m 末根" in problem for problem in problems)
+
+    def test_missing_1m_data_is_reported(self) -> None:
+        rows = self._complete_last_bucket()
+        rows.pop(("rb", "1m"))
+        problems = _check_last_bar_integrity(
+            TRADING_DAY, symbols=["rb"], loader=self._loader(rows)
+        )
+        assert any("1m 无数据" in problem for problem in problems)
+
+    def test_unknown_symbol_is_skipped(self) -> None:
+        problems = _check_last_bar_integrity(
+            TRADING_DAY, symbols=["zz"], loader=self._loader({})
+        )
+        assert problems == []
+
+    def test_no_source_symbol_is_skipped(self) -> None:
+        """无行情源长期停更品种不得让每日维护误报（与 verify_data 口径一致）。"""
+        problems = _check_last_bar_integrity(
+            TRADING_DAY, symbols=["JR"], loader=self._loader({})
+        )
+        assert problems == []
+
+    def test_integrity_failure_skips_lifecycle_but_keeps_resume(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        monkeypatch.setattr(
+            maintenance,
+            "_check_last_bar_integrity",
+            lambda *_a, **_k: ["rb: 1m 末根 2026-11-06 14:58 早于期望 14:59"],
+        )
+        runner = FakeRunner()
+        actions, control = _control()
+
+        with caplog.at_level(logging.ERROR, logger="maintenance"):
+            ok = maintenance.daily_maintenance(
+                runner=runner, control=control, today=TRADING_DAY
+            )
+
+        assert ok is False
+        # backfill/build 已执行，resume 已被 finally 触发（不受末根门禁影响）
+        assert any("build_intervals.py" in step for step in runner.steps)
+        assert actions == ["pause", "resume"]
+        # 末根缺失不得继续 lifecycle/verify（fail-closed，不在异常数据上清理）
+        assert not any("lifecycle.py" in step for step in runner.steps)
+        assert not any("verify_data.py --cross" in step for step in runner.steps)
+        text = "\n".join(rec.getMessage() for rec in caplog.records)
+        assert "integrity=FAIL" in text
+        assert "1m 末根" in text

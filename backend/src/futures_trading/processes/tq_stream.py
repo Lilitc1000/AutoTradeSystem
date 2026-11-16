@@ -4,28 +4,45 @@
 SimNow/实盘（trade_gateway）。天勤账号本身就是行情源（免费），无需交易账户。
 
   md.tick.{symbol}   实时 tick（五档/OHLC/昨收，与 CTP payload 约定一致）
-  md.bar.{symbol}    K 线（多周期序列；payload 必带 final，true=定稿 false=forming）
-  md:last:{symbol}   行情快照（TTL 600s，REST/前端读取）
+  md.bar.{symbol}    K 线（多周期；payload 必带 final，true=定稿 false=forming）
+  md:last:{symbol}   行情快照（保留到下一交易日，REST/前端读取）
+  md.data_gap.{symbol}  K 线缺口事件（数据层标记，上层据此不评估）
+  autotrade:md:data_gap:{symbol}  缺口标记（Redis string，TTL 7 天）
+  md.bar.final_conflict  TQ final 后到且与 tick 末根不一致的审计事件
+                         （action=overwrite，1m 与大周期按 TQ 覆盖）
 
-秒级 1m forming（ATS_TICK_FORMING=1，默认关闭）：
-- 1m forming 由 TQ quote 变化喂 BarAggregator 聚合，每秒最多发布一次
-  （final=false），用于页面秒级 K 线/价格；不落盘；
-- 1m final 仍以 TQ Kline 1m 为准（分钟边界/下一根/force 兜底），避免
-  aggregator 与 TQ 各写一份 final；
-- 5m/15m/60m 保持 TQ Kline 原逻辑（forming 发布、final 落盘）。
+订阅范围（2026-11-16 改造）：
+- **只向 TQSDK 订阅 86 个 quote + 86 个 1m K 线**，不再订阅多周期 K 线
+  （旧配置数百次 get_kline_serial 受 TQ 限流，pause/restart 需 11–28 分钟）；
+- 3m/5m/15m/30m/60m/4h/day 由 `bar_aggregation.MultiIntervalAggregator` 从
+  1m 本地聚合，按交易时段/午休/夜盘/收盘边界判定桶结束（day 按交易日归属，
+  夜盘归下一交易日），final 落 Parquet、forming 只发布；
+- 1m final 仍以 TQ Kline 为准；1m forming 由 TQ quote→BarAggregator 聚合
+  （ATS_TICK_FORMING=1，默认关闭；关闭时沿用 TQ kline 最后一根 forming）。
+- 收盘末根：session 结束（11:30/15:00/15:15/23:00/01:00/02:30 及小节休息）
+  时按精确 session 表判定 TQ 最后一根是否可补发 final，不再只看
+  `now >= ts + 1m`。ATS_TICK_FORMING 开启时还会 flush tick 聚合兜底末根：
+  同 (symbol, ts) 以 TQ final 优先，tick flush 只补 TQ 未到的末根；TQ 后到且
+  值不同时记录审计并覆盖（1m 与大周期同 ts 覆盖，不产生重复行）。
+- **tick 兜底 = provisional**：tick 聚合出的 1m final 及由其驱动的大周期
+  payload 标记 `provisional=true, source=tick`，策略运行时必须忽略并等 TQ
+  final；一个桶至少 ``MIN_TICK_COVERAGE`` 个实时 tick（启动基准 quote 不算）
+  才允许 flush，不足则保持 forming 并发布 `md.data_gap`（TQ final 到达后清除）。
+  provisional **只发布 Redis 展示，不落 Parquet**（1m 与大周期一致）：
+  Parquet 只写 TQ final / maintenance build，TQ final 缺失时由 backfill 补齐；
+  重启后的策略恢复/回测/启动水位因此不会读到暂定末根。
 
 重要实现说明：
 - **TQSDK 3.x 的同步 API（get_quote_list/get_kline_serial/wait_update）不能
   在 asyncio 协程里调用**——内部跨事件循环桥接会 KeyError/RuntimeError。
   故本进程主体是**同步**风格：TqApi 同步循环 + 同步 Redis 客户端。
-- get_quote_list 一次批量（逐个 get_quote 会每个等满 deadline）；
-  kline 序列同步逐个订阅（未传 data_length，TQSDK 默认 200 根；每个约 3-7 秒，
-  全品种启动通常数分钟；G-03 pause/restart 实测 344 序列重建 11-28 分钟，
-  主要成本是订阅次数/TQ 限流，不是历史根数）。
+- quote 分批订阅（单批失败逐个重试）；1m 序列串行分批订阅，带指数退避；
+  单品种失败只记录并继续（Redis `md:tq:subscribe_failure:{symbol}` + 事件），
+  不拖垮其余品种。`data_length=200` 是 TQ 单序列上限，也是盘中可补缺口上限。
 
 用法（容器内）：
     TQ_USER=xxx TQ_PASS=yyy python3 processes/tq_stream.py --symbols rb,hc,i
-    --symbols 缺省取全部注册品种；--intervals 1m,5m
+    --symbols 缺省取全部注册品种；--intervals 只接受 1m（默认）。
 """
 
 from __future__ import annotations
@@ -37,17 +54,35 @@ import os
 import signal
 import sys
 import time
+from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from futures_trading.common.instrument_registry import get_instrument, known_symbols  # noqa: E402
+from futures_trading.common.settings import persist_bars_enabled  # noqa: E402
 from futures_trading.common.types import Price, Quantity  # noqa: E402
 from futures_trading.trading.application.dtos import Bar, Tick  # noqa: E402
-from futures_trading.trading.infrastructure.bar_aggregator import BarAggregator  # noqa: E402
+from futures_trading.trading.infrastructure.bar_aggregation import (  # noqa: E402
+    AGG_INTERVALS,
+    MultiIntervalAggregator,
+    bucket_final_at,
+    expected_minutes,
+    interval_name,
+    trading_segments,
+)
+from futures_trading.trading.infrastructure.bar_aggregator import (  # noqa: E402
+    BarAggregator,
+    TickCoverage,
+)
+from futures_trading.trading.infrastructure.messaging.bus import (  # noqa: E402
+    QUOTE_SNAPSHOT_TTL_SECONDS,
+)
 from futures_trading.trading.infrastructure.parquet_store import (  # noqa: E402
     append_bars,
     latest_ts,
@@ -68,8 +103,24 @@ class _AlarmBreak(Exception):
 def _alarm_break(_signum: int, _frame: Any) -> None:
     raise _AlarmBreak()
 
-# 周期 → 秒数
-INTERVAL_SECONDS = {"1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "60m": 3600}
+# TQSDK 单序列上限；也是盘中重启后可补的 1m 缺口上限（超窗须 backfill）
+TQ_KLINE_LENGTH = 200
+# 订阅节奏：串行 + 分批日志；TQ 限流时指数退避后重试，单品种失败不中断
+SUBSCRIBE_BATCH_SIZE = 10
+SUBSCRIBE_BATCH_PAUSE_SECONDS = 0.2
+SUBSCRIBE_RETRIES = 3
+SUBSCRIBE_BACKOFF_SECONDS = (2, 4, 8)
+# 运行中重试失败订阅的最小间隔
+SUBSCRIBE_RETRY_INTERVAL_SECONDS = 60
+# 1m 缺口标记 TTL：覆盖一个长假，避免标记过早过期导致上层误评估
+DATA_GAP_TTL_SECONDS = 7 * 24 * 3600
+# 收盘末根 tick flush 探测窗口：session 结束后仍在窗口内检查（幂等守卫防重复）。
+# 主循环 alarm 5s（tick forming 时 1s），窗口只需覆盖一次循环抖动。
+SESSION_FLUSH_GRACE = timedelta(minutes=5)
+
+# tq_stream 只向 TQSDK 订阅 1m；全部页面周期由本地聚合（见 AGG_INTERVALS）
+INTERVAL_SECONDS = {"1m": 60}
+
 
 
 def _opt(value: Any) -> str | None:
@@ -168,6 +219,9 @@ def _bar_payload(
         "volume": str(row.get("volume", "")),
         "open_interest": str(row.get("close_oi", "")),
         "final": bool(final),
+        # TQ kline 才是定稿来源；tick 兜底由 `_payload_from_bar` 单独标记
+        "provisional": False,
+        "source": "tq",
     }
 
 
@@ -177,7 +231,7 @@ def _bar_from_row(
     """TQSDK kline row → 落盘 Bar。
 
     F-88：open_interest 必须取 close_oi，与 `_bar_payload` 发布口径一致；
-    否则实时落盘的 1m/5m/15m/60m OI 恒为 0。NaN/缺失按 0 处理，不写 NaN。
+    否则实时落盘的 1m/大周期 OI 恒为 0。NaN/缺失按 0 处理，不写 NaN。
     F-82：``final`` 仅用于内存语义（Parquet 不落该字段）；默认 True 只服务
     历史/测试构造，实时路径必须显式传。
     """
@@ -241,6 +295,10 @@ def _payload_from_bar(bar: Bar, contract: str) -> dict[str, Any]:
         "volume": str(bar.volume),
         "open_interest": str(bar.open_interest),
         "final": bool(bar.final),
+        # 2026-11-16：tick 兜底的 1m 末根（及由其驱动的大周期）只是暂定终态，
+        # 策略运行时必须忽略；TQ final 后到同 ts 覆盖后 provisional=False。
+        "provisional": bool(bar.provisional),
+        "source": "tick" if bar.provisional else "tq",
     }
 
 
@@ -301,8 +359,9 @@ def _watermark_for(symbol: str, interval: str) -> str | None:
     ts = latest_ts(symbol, interval)
     if ts is None:
         return None
-    # 故意回退一个周期：Parquet 最后一根可能来自旧版实时路径的 forming 写入，
-    # 重写它才能被 TQ kline 的定稿值覆盖（append_bars keep=last）。
+    # 故意回退一个周期：让 Parquet 最后一根重新进入 pending，由 TQ kline
+    # 定稿值重新发布。落盘用 skip_existing：磁盘已有 ts 一律保留（官方 K
+    # 优先），不再用实时值覆盖（S2）；旧版 forming 遗留需 backfill 修复。
     rewind = timedelta(seconds=INTERVAL_SECONDS[interval])
     return _watermark_from_parquet(ts - rewind)
 
@@ -313,7 +372,8 @@ def _load_watermarks(klines: dict[tuple[str, str], Any]) -> dict[tuple[str, str]
     只恢复 ``last_closed_ts``，不设 ``last_final_ts``：Parquet 最后一根可能
     来自旧版实时路径的 forming 写入，若把它当 final 水位，TQ kline 同一根
     将永久补不上定稿值。为此水位**故意回退一个周期**，让最后一根重新进入
-    pending，由 TQ kline 的定稿值覆盖（append_bars 按 ts keep=last）。
+    pending 重新发布；**落盘 skip_existing 保留磁盘已有行**（S2：不覆盖
+    官方 K），旧版 forming 遗留由 backfill 修复。
 
     首次启动无历史（文件缺失/空）的 key 不设水位，保持“只写最后一根完成
     bar”的现状；有历史的 key 按水位补写 pause/重启缺口。
@@ -345,6 +405,154 @@ def _is_new_bar(seen: dict[tuple[str, str], str], key: tuple[str, str], ts: str)
     return True
 
 
+def _session_segment_end(symbol: str, moment: datetime) -> datetime | None:
+    """moment 所在精确 session 段的结束时刻；非交易时刻返回 None。
+
+    以 `bar_aggregation.trading_segments` 的精确 session 表为准：
+    09:01 → 10:15（小节休息）、11:29 → 11:30（午休）、14:59 → 15:00、
+    T 的 15:14 → 15:15、夜盘 22:59 → 23:00 / 00:59 → 01:00 / 02:29 → 02:30。
+    不能用 `bucket_final_at(moment, 1)`：对普通 1m 它总等于 moment+1，无法
+    区分“段内普通分钟”与“段的最后一分钟”。
+    """
+    for lo, hi in trading_segments(symbol, moment, moment + timedelta(days=1)):
+        if lo == moment:
+            return hi
+    return None
+
+
+def _is_session_last_bar(symbol: str, bar_ts: datetime, minutes: int = 1) -> bool:
+    """bar [ts, ts+minutes) 是否恰好结束于一个 session 段结束时刻。
+
+    用于收盘末根 final 兜底：只有段末那根才允许在“等不到下一根”时补发
+    final；断线/停更的中间根保持非 final（宁可该根不决策）。
+    """
+    if minutes <= 0:
+        return False
+    closed_at = bar_ts + timedelta(minutes=minutes)
+    if minutes == 1:
+        end = _session_segment_end(symbol, bar_ts)
+        return end is not None and end == closed_at
+    final_at = bucket_final_at(symbol, bar_ts, minutes)
+    return final_at is not None and final_at == closed_at
+
+
+def _recent_session_end(
+    symbol: str, now: datetime, grace: timedelta = SESSION_FLUSH_GRACE
+) -> datetime | None:
+    """now 之前 grace 窗口内刚结束的 session 段结束时刻（无则 None）。
+
+    多取未来 1 分钟再过滤 `end <= now`，避免 trading_segments 把区间末端
+    裁剪成“伪结束时刻”（如 11:29:30 不应把 11:29:30 当收盘）。
+    """
+    low = now - grace
+    ends = [
+        hi
+        for _lo, hi in trading_segments(symbol, low, now + timedelta(minutes=1))
+        if low <= hi <= now
+    ]
+    return max(ends) if ends else None
+
+
+def _final_values(bar: Bar) -> tuple[Decimal, ...]:
+    """final 去重比较口径：OHLCV + 持仓（不含 contract——tick 聚合无合约）。"""
+    return (
+        Decimal(bar.open),
+        Decimal(bar.high),
+        Decimal(bar.low),
+        Decimal(bar.close),
+        Decimal(bar.volume),
+        Decimal(bar.open_interest),
+    )
+
+
+class TickFinalState:
+    """收盘末根 tick final 的进程内去重/审计状态（只在同步主循环里用）。
+
+    规则：
+    - 同 (symbol, ts) TQ final 优先：TQ 已 final 到该 ts（或更晚）时不再发
+      tick final；
+    - tick flush 只补当段最后一分钟的 1m（`_is_session_last_bar`），无成交
+      品种的旧桶不会被误发；
+    - **覆盖不足不 flush**：由调用方用 `BarAggregator.tick_coverage()` 判定
+      至少 ``MIN_TICK_COVERAGE`` 个实时 tick；不足只上报一次 data_gap，
+      TQ final 后到同 ts 时清除标记（不静默、也不发伪 final）；
+    - 同一 ts 的 tick final 幂等（每个 symbol 只记最后一次已发 ts）；
+    - TQ 后到：tick 兜底块为 provisional；即使值相同也要由调用方重算大周期，
+      清掉 provisional；值不同时额外返回旧 tick bar 供审计。
+    """
+
+    def __init__(self) -> None:
+        self._flushed: dict[str, datetime] = {}
+        self._tq_last: dict[str, datetime] = {}
+        self._tick_bars: dict[tuple[str, datetime], Bar] = {}
+        # symbol → 最近一次覆盖不足的桶（同一 ts 只上报一次）
+        self._insufficient: dict[str, datetime] = {}
+
+    def should_emit(self, bar: Bar) -> bool:
+        """该 tick 1m 是否可发 final（TQ 未到 + 段末 + 未发过）。"""
+        if not _is_session_last_bar(bar.symbol, bar.ts, bar.interval_minutes):
+            return False
+        tq_last = self._tq_last.get(bar.symbol)
+        if tq_last is not None and tq_last >= bar.ts:
+            return False
+        return self._flushed.get(bar.symbol) != bar.ts
+
+    def mark_emitted(self, bar: Bar) -> None:
+        """登记已发的 tick final，并清理两天前的对比记录防内存增长。"""
+        self._flushed[bar.symbol] = bar.ts
+        self._tick_bars[(bar.symbol, bar.ts)] = bar
+        self._insufficient.pop(bar.symbol, None)
+        cutoff = bar.ts - timedelta(days=2)
+        for key in [key for key in self._tick_bars if key[1] < cutoff]:
+            del self._tick_bars[key]
+
+    def should_report_insufficient(self, bar: Bar) -> bool:
+        """覆盖不足的 data_gap 是否尚未上报（同一 symbol+ts 只报一次）。"""
+        return self._insufficient.get(bar.symbol) != bar.ts
+
+    def mark_insufficient(self, bar: Bar) -> None:
+        """登记覆盖不足的桶，避免每次循环重复发布 data_gap。"""
+        self._insufficient[bar.symbol] = bar.ts
+
+    def take_insufficient(self, symbol: str, ts: datetime) -> bool:
+        """TQ final 到达同 ts：取走覆盖不足标记（调用方清除 data_gap）。"""
+        if self._insufficient.get(symbol) == ts:
+            self._insufficient.pop(symbol, None)
+            return True
+        return False
+
+    def note_tq_final(self, bar: Bar) -> Bar | None:
+        """登记 TQ final；若覆盖了值不同的 tick final，返回旧 tick bar。"""
+        current = self._tq_last.get(bar.symbol)
+        if current is None or bar.ts > current:
+            self._tq_last[bar.symbol] = bar.ts
+        prior = self._tick_bars.pop((bar.symbol, bar.ts), None)
+        if prior is not None and _final_values(prior) != _final_values(bar):
+            return prior
+        return None
+
+
+def _queue_persist_bars(
+    pending: dict[tuple[str, str], list[Bar]],
+    symbol: str,
+    interval: str,
+    bars: list[Bar],
+) -> int:
+    """把 TQ 定稿 final 加入落盘队列；provisional 只展示，永不写 Parquet。
+
+    2026-11-16：tick 兜底的 provisional 末根没有 TQ 定稿值，一旦写进
+    Parquet，重启后的策略恢复/回测/启动水位会把暂定 OHLCV 当成历史决策
+    依据。这里统一过滤 ``provisional``（及非 final）；缺失的 TQ final 由
+    backfill/maintenance 补齐，页面继续消费 Redis 里的 provisional 展示。
+    返回实际入队根数。
+    """
+    persistable = [bar for bar in bars if bar.final and not bar.provisional]
+    if not persistable:
+        return 0
+    pending.setdefault((symbol, interval), []).extend(persistable)
+    return len(persistable)
+
+
 def _collect_persist_rows(
     kl: Any,
     *,
@@ -373,8 +581,8 @@ def _collect_persist_rows(
     避免 aggregator 与 TQ 对同一根各写一份 final。
 
     pause/resume 会重建 kline 序列，但 `last_closed_ts` 保留旧水位；此处按
-    水位补写所有未处理完成 bar（append_bars 按 ts 幂等），避免 pause 跨过
-    多个 bar 周期后中间 bar 永久缺失。
+    水位补写所有未处理完成 bar（append_bars skip_existing 只补空白 ts），
+    避免 pause 跨过多个 bar 周期后中间 bar 永久缺失。
     """
     import pandas as pd
 
@@ -414,9 +622,9 @@ def _collect_persist_rows(
         if last_final_ts.get(key) == ts_last:
             return rows
         last_row = _row_mapping(kl, len(kl) - 1)
-        if now is not None and _bar_is_finished(last_row, minutes, now):
-            # 收盘末根/延迟完成：已过 bar 结束时刻但 tqsdk 尚未滚动出下一根，
-            # 此时 OHLCV 已定稿——作为 final 发布一次（30s force 兜底）。
+        if now is not None and _bar_is_finished(key[0], last_row, minutes, now):
+            # 收盘末根/段末：已过 bar 结束时刻且结束时刻是精确 session 段末，
+            # 但 tqsdk 尚未滚动出下一根——此时 OHLCV 已定稿，发布 final 一次。
             last_final_ts[key] = ts_last
             rows.append((last_row, True))
         elif emit_forming and _is_new_bar(last_forming_ts, key, ts_last):
@@ -424,27 +632,211 @@ def _collect_persist_rows(
     return rows
 
 
-def _bar_is_finished(row: Any, minutes: int, now: datetime) -> bool:
-    """bar.ts + interval 是否已到本地时间（仅用于收盘末根 final 兜底）。
+def _bar_is_finished(symbol: str, row: Any, minutes: int, now: datetime) -> bool:
+    """bar 是否已到精确 session 段结束时刻（收盘/午休/小节休息）。
 
-    只使用 bar 自身时间与本地时钟（容器 TZ=Asia/Shanghai），不引入精确
-    session 表（A1-6a）；收盘后没有下一根 bar 时，这是唯一能判定末根
-    已定稿的依据。
-
-    TODO(A1-6a)：本判据只能回答"周期时间已过"，不能区分交易所收盘、
-    午休/小节休息与 tqsdk 断线；断线时停更的末根也会被标 final。精确
-    session 表落地后，应改为"bar.ts+interval 是 session 结束时刻"才补发
-    final，并在无法判定时保持不发布（宁可该根不决策）。
+    只使用 `trading_sessions` 的精确时段表判定 bar 的结束时刻是否恰好是
+    所在交易段的结束；仅凭 `now >= ts + interval` 会在 tqsdk 断线/停更时
+    把中间根误标为 final。未知品种/非交易时段返回 False（宁可该根不决策）。
     """
     if minutes <= 0:
         return False
-    closed_at = _to_beijing(row.get("datetime")).to_pydatetime() + timedelta(minutes=minutes)
-    return bool(now >= closed_at)
+    bar_ts = _to_beijing(row.get("datetime")).to_pydatetime()
+    closed_at = bar_ts + timedelta(minutes=minutes)
+    if now < closed_at:
+        return False
+    return _is_session_last_bar(symbol, bar_ts, minutes)
 
 
 def _tq_symbol(symbol: str) -> str:
     inst = get_instrument(symbol)
     return f"KQ.m@{inst.exchange.value}.{symbol}"
+
+
+# 订阅失败 fallback 用的本地主力合约配置（backend/data/main_contracts.json）。
+# quote 订阅失败时拿不到 underlying_symbol，只能写具体主力合约或空串；
+# 不得回退 KQ.m@ 品种码（下游按具体合约比对/下单会 CONTRACT_MISMATCH）。
+_MAIN_CONTRACT_PATH = Path(__file__).resolve().parents[3] / "data" / "main_contracts.json"
+_MAIN_CONTRACTS: dict[str, str] = {}
+_MAIN_CONTRACTS_MTIME: float | None = None
+
+
+def _configured_main_contract(symbol: str) -> str:
+    """品种 → 本地配置的主力合约；文件缺失/损坏/9999 占位一律返回空串。
+
+    按 mtime 缓存整份配置：主力换月按天，避免每根 1m 重复读文件。
+    """
+    global _MAIN_CONTRACTS_MTIME
+    try:
+        mtime = _MAIN_CONTRACT_PATH.stat().st_mtime
+    except OSError:
+        return ""
+    if mtime != _MAIN_CONTRACTS_MTIME:
+        try:
+            raw = json.loads(_MAIN_CONTRACT_PATH.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return ""
+        contracts = raw.get("contracts", raw) if isinstance(raw, dict) else {}
+        if not isinstance(contracts, dict):
+            return ""
+        _MAIN_CONTRACTS.clear()
+        _MAIN_CONTRACTS.update(
+            {
+                str(key): str(value).strip()
+                for key, value in contracts.items()
+                if value and not str(value).strip().endswith("9999")
+            }
+        )
+        _MAIN_CONTRACTS_MTIME = mtime
+    return _MAIN_CONTRACTS.get(symbol, "")
+
+
+def _resolve_contract(symbol: str, quote: Any) -> str:
+    """quote → 具体主力合约；quote 缺失（订阅失败）时回退本地主力或空串。
+
+    TQSDK ``underlying_symbol`` 形如 SHFE.rb2701；执行侧只认 rb2701。
+    """
+    raw = _opt(getattr(quote, "underlying_symbol", None)) or ""
+    if raw:
+        return raw.split(".")[-1] if "." in raw else raw
+    return _configured_main_contract(symbol)
+
+
+def _normalize_intervals(intervals: list[str]) -> list[str]:
+    """tq_stream 只订阅 1m；请求里的其他周期一律忽略（全部本地聚合）。"""
+    supported = [i for i in intervals if i in INTERVAL_SECONDS]
+    if supported != ["1m"]:
+        logger.warning(
+            "tq_stream 只向 TQSDK 订阅 1m（其余周期本地聚合），忽略配置: %s",
+            ",".join(intervals) or "<empty>",
+        )
+    return ["1m"]
+
+
+def _with_retry[T](action: Callable[[], T], *, what: str) -> T:
+    """同步调用重试：TQ 限流/瞬时错误按 2/4/8s 退避，最终失败抛给调用方。"""
+    last: Exception | None = None
+    for attempt in range(SUBSCRIBE_RETRIES):
+        try:
+            return action()
+        except Exception as exc:  # noqa: BLE001 - 限流/网络错误需重试，最终由调用方隔离
+            last = exc
+            logger.warning(
+                "%s 失败（第 %d/%d 次）：%s",
+                what,
+                attempt + 1,
+                SUBSCRIBE_RETRIES,
+                str(exc)[:100],
+            )
+            if attempt < SUBSCRIBE_RETRIES - 1:
+                time.sleep(SUBSCRIBE_BACKOFF_SECONDS[min(attempt, len(SUBSCRIBE_BACKOFF_SECONDS) - 1)])
+    if last is None:
+        raise RuntimeError(f"{what} 未执行")
+    raise last
+
+
+def _open_kline(api: Any, symbol: str) -> Any:
+    """订阅单品种 1m 序列（显式 data_length=200，缺口上限与之一致）。"""
+    return api.get_kline_serial(
+        _tq_symbol(symbol), INTERVAL_SECONDS["1m"], data_length=TQ_KLINE_LENGTH
+    )
+
+
+def _subscribe_quotes(
+    api: Any,
+    symbols: list[str],
+    on_failure: Callable[[str, str], None] | None = None,
+) -> dict[str, Any]:
+    """分批订阅 quote；单批失败后逐个重试，单品种失败只登记不中断。"""
+    quotes: dict[str, Any] = {}
+    for offset in range(0, len(symbols), SUBSCRIBE_BATCH_SIZE):
+        batch = symbols[offset : offset + SUBSCRIBE_BATCH_SIZE]
+        tq_symbols = [_tq_symbol(symbol) for symbol in batch]
+        try:
+            batch_quotes = _with_retry(
+                partial(api.get_quote_list, tq_symbols),
+                what=f"quote 批量 {offset + 1}-{offset + len(batch)}",
+            )
+            for symbol, quote in zip(batch, batch_quotes, strict=True):
+                quotes[symbol] = quote
+        except Exception as batch_exc:  # noqa: BLE001 - 批量失败降级为逐个订阅
+            logger.warning("批量 quote 失败，逐个重试：%s", str(batch_exc)[:100])
+            for symbol in batch:
+                try:
+                    quotes[symbol] = _with_retry(
+                        partial(api.get_quote, _tq_symbol(symbol)),
+                        what=f"quote {symbol}",
+                    )
+                except Exception as exc:  # noqa: BLE001 - 单品种失败不拖垮全部
+                    if on_failure is not None:
+                        on_failure(symbol, str(exc))
+        logger.info(
+            "quote 订阅进度 %d/%d（成功 %d）",
+            min(offset + len(batch), len(symbols)),
+            len(symbols),
+            len(quotes),
+        )
+    return quotes
+
+
+def _subscribe_klines(
+    api: Any,
+    symbols: list[str],
+    on_failure: Callable[[str, str], None] | None = None,
+) -> dict[tuple[str, str], Any]:
+    """串行分批订阅 1m 序列；每批停顿给 TQ 限流让路，失败品种继续。"""
+    klines: dict[tuple[str, str], Any] = {}
+    t0 = time.time()
+    for index, symbol in enumerate(symbols):
+        try:
+            klines[(symbol, "1m")] = _with_retry(
+                partial(_open_kline, api, symbol),
+                what=f"1m {symbol}",
+            )
+        except Exception as exc:  # noqa: BLE001 - 单品种失败不拖垮全部
+            logger.warning("1m 订阅失败 %s：%s", symbol, str(exc)[:100])
+            if on_failure is not None:
+                on_failure(symbol, str(exc))
+        done = index + 1
+        if done % SUBSCRIBE_BATCH_SIZE == 0 or done == len(symbols):
+            failed = done - len(klines)
+            logger.info(
+                "1m 订阅进度 %d/%d（成功 %d，失败 %d，%.0fs）",
+                done,
+                len(symbols),
+                len(klines),
+                failed,
+                time.time() - t0,
+            )
+            if done < len(symbols):
+                time.sleep(SUBSCRIBE_BATCH_PAUSE_SECONDS)
+    return klines
+
+
+def _detect_startup_gap(
+    symbol: str, latest: datetime | None, first: datetime
+) -> dict[str, Any] | None:
+    """比较 Parquet 1m 水位与 TQ 序列首根，返回超窗缺口标记（无缺口 None）。
+
+    只看交易分钟（`expected_minutes`），周末/午休/夜盘间隔不算缺口；
+    缺口超过 TQ 单序列 200 根时 `needs_backfill=True`，由 backfill 补，
+    本进程不静默跳过——上层读 data_gap 标记后不评估该品种。
+    """
+    if latest is None or first <= latest + timedelta(minutes=1):
+        return None
+    gap_start = latest + timedelta(minutes=1)
+    missing = expected_minutes(symbol, gap_start, first)
+    if not missing:
+        return None
+    return {
+        "symbol": symbol,
+        "interval": "1m",
+        "gap_start": gap_start.isoformat(),
+        "gap_end": first.isoformat(),
+        "missing_minutes": len(missing),
+        "tq_window": TQ_KLINE_LENGTH,
+        "needs_backfill": len(missing) > TQ_KLINE_LENGTH,
+    }
 
 
 def _load_credentials() -> tuple[str, str]:
@@ -493,6 +885,7 @@ def run(symbols: list[str], intervals: list[str]) -> int:
         logger.error("缺少 TQ_USER/TQ_PASS（环境变量或 .devcontainer/.env）")
         return 2
 
+    intervals = _normalize_intervals(intervals)
     settings = _settings()
     r = redis.from_url(settings.redis_url, decode_responses=True)
 
@@ -514,81 +907,406 @@ def run(symbols: list[str], intervals: list[str]) -> int:
             if msg is not None and msg.get("data") == "resume":
                 return
 
-    def _resubscribe() -> None:
-        """重建订阅（pause 后 api 已关闭，重新订阅 quote + kline）。"""
-        for symbol, q in quotes.items():
-            quotes[symbol] = api.get_quote(q.instrument_id)
-        for key in list(klines):
-            symbol, interval = key
-            klines[key] = api.get_kline_serial(_tq_symbol(symbol), INTERVAL_SECONDS[interval])
-        logger.info("重新订阅完成：%d quote + %d kline", len(quotes), len(klines))
+    # 全周期 bar 落盘开关（1m + 聚合出的 3m/5m/15m/30m/60m/4h/day）；
+    # 默认开启，ATS_PERSIST_BARS=0 或兼容旧名 ATS_PERSIST_MIN1=0 关闭。
+    persist = persist_bars_enabled(default=True)
+    tick_forming = bool(settings.ats_tick_forming)
+    # wait_update 无超时参数，周末无行情时会永久阻塞——用 alarm 周期中断，
+    # 保证控制信号（pause/resume）能被及时处理。秒级 forming 需要 1s 节拍。
+    loop_seconds = 1 if tick_forming else 5
 
-    # 阶段 1：quote 批量订阅（一次等待，数秒）
-    tq_symbols = [_tq_symbol(s) for s in symbols]
-    quote_list = api.get_quote_list(tq_symbols)
-    quotes = dict(zip(symbols, quote_list, strict=True))
-    logger.info("quote 订阅完成：%d 个品种", len(quotes))
+    failed_quotes: set[str] = set()
+    failed_klines: set[str] = set()
 
-    # 阶段 2：kline 序列逐个订阅（同步阻塞；默认 200 根/序列，成本主要来自 344 次订阅与 TQ 限流）
+    def _record_failure(symbol: str, reason: str, kind: str) -> None:
+        """订阅失败可观测：Redis 标记 + 事件；不抛异常、不中断批量订阅。"""
+        payload = {
+            "symbol": symbol,
+            "kind": kind,
+            "reason": reason[:200],
+            "source": "tq_stream",
+            "ts": datetime.now().isoformat(),
+        }
+        r.set(
+            channel(f"md:tq:subscribe_failure:{symbol}"),
+            json.dumps(payload, ensure_ascii=False),
+            ex=3600,
+        )
+        publish("md.tq.subscribe_failure", payload)
+
+    def _quote_failure(symbol: str, reason: str) -> None:
+        failed_quotes.add(symbol)
+        _record_failure(symbol, reason, "quote")
+
+    def _kline_failure(symbol: str, reason: str) -> None:
+        failed_klines.add(symbol)
+        _record_failure(symbol, reason, "1m")
+
+    def _mark_data_gap(payload: dict[str, Any], *, source: str) -> None:
+        """数据层缺口标记（上层读到后不评估；补齐前不清除，TTL 7 天）。
+
+        同时写 symbol 级与 symbol+interval 级：清 1m 缺口时不能误删仍存在的
+        各周期缺口标记。
+        """
+        symbol = str(payload["symbol"])
+        interval = str(payload.get("interval", "1m"))
+        event = {**payload, "source": source, "detected_at": datetime.now().isoformat()}
+        serialized = json.dumps(event, ensure_ascii=False, default=str)
+        r.set(
+            channel(f"md:data_gap:{symbol}:{interval}"),
+            serialized,
+            ex=DATA_GAP_TTL_SECONDS,
+        )
+        r.set(
+            channel(f"md:data_gap:{symbol}"),
+            serialized,
+            ex=DATA_GAP_TTL_SECONDS,
+        )
+        publish(f"md.data_gap.{symbol}", event)
+        if payload.get("late_final"):
+            logger.warning(
+                "data_gap（迟到 final 不发布/不落盘）%s %s 桶 %s 结束于 %s",
+                symbol,
+                payload.get("interval", "1m"),
+                payload.get("gap_start"),
+                payload.get("gap_end"),
+            )
+        else:
+            logger.warning(
+                "data_gap %s %s 缺 %s 分钟（needs_backfill=%s）",
+                symbol,
+                payload.get("interval", "1m"),
+                payload.get("missing_minutes"),
+                payload.get("needs_backfill"),
+            )
+
+    def _clear_data_gap(symbol: str, interval: str, *, reason: str) -> None:
+        """清除某周期缺口标记；symbol 级标记仅在无其他周期缺口时删除。"""
+        r.delete(channel(f"md:data_gap:{symbol}:{interval}"))
+        other_keys = [
+            channel(f"md:data_gap:{symbol}:{name}")
+            for name in ("1m", *AGG_INTERVALS)
+            if name != interval
+        ]
+        if not r.exists(*other_keys):
+            r.delete(channel(f"md:data_gap:{symbol}"))
+        publish(
+            "md.data_gap_cleared",
+            {
+                "symbol": symbol,
+                "interval": interval,
+                "reason": reason,
+                "cleared_at": datetime.now().isoformat(),
+            },
+        )
+
+    aggregators: dict[str, MultiIntervalAggregator] = {}
+
+    def _publish_aggregated(
+        symbol: str,
+        contract: str,
+        bars: list[Bar],
+        pending: dict[tuple[str, str], list[Bar]],
+    ) -> None:
+        """发布大周期 final；只有 TQ 定稿才排队落盘（provisional 仅展示）。"""
+        for aggregated in bars:
+            publish(f"md.bar.{symbol}", _payload_from_bar(aggregated, contract))
+            if persist:
+                _queue_persist_bars(
+                    pending,
+                    symbol,
+                    interval_name(aggregated.interval_minutes),
+                    [aggregated],
+                )
+
+    def _record_final_conflict(tick_bar: Bar, tq_bar: Bar) -> None:
+        """TQ final 后到且与 tick 末根不一致：审计并声明按 TQ 覆盖。"""
+        payload = {
+            "symbol": tq_bar.symbol,
+            "ts": tq_bar.ts.isoformat(),
+            "interval_minutes": tq_bar.interval_minutes,
+            "source": "tq",
+            "action": "overwrite",
+            "tick": {
+                "open": str(tick_bar.open),
+                "high": str(tick_bar.high),
+                "low": str(tick_bar.low),
+                "close": str(tick_bar.close),
+                "volume": str(tick_bar.volume),
+                "open_interest": str(tick_bar.open_interest),
+            },
+            "tq": {
+                "open": str(tq_bar.open),
+                "high": str(tq_bar.high),
+                "low": str(tq_bar.low),
+                "close": str(tq_bar.close),
+                "volume": str(tq_bar.volume),
+                "open_interest": str(tq_bar.open_interest),
+            },
+            "detected_at": datetime.now().isoformat(),
+        }
+        publish("md.bar.final_conflict", payload)
+        logger.warning(
+            "TQ final 覆盖 tick 末根 %s %s（值不一致，已审计并按 TQ 覆盖）",
+            tq_bar.symbol,
+            tq_bar.ts.isoformat(),
+        )
+
+    def _contract_for(symbol: str) -> str:
+        """当前具体合约：quote 的 underlying_symbol；订阅失败回退主力或空串。"""
+        return _resolve_contract(symbol, quotes.get(symbol))
+
+    def _ensure_aggregator(symbol: str) -> MultiIntervalAggregator:
+        """每品种一个 1m→大周期聚合器；水位取大周期 Parquet 最新 ts 防重写。"""
+        aggregator = aggregators.get(symbol)
+        if aggregator is None:
+            aggregator = MultiIntervalAggregator(symbol)
+            watermarks: dict[str, datetime] = {}
+            for name in AGG_INTERVALS:
+                ts = latest_ts(symbol, name)
+                if ts is not None:
+                    watermarks[name] = ts
+            aggregator.restore_watermarks(watermarks)
+            aggregators[symbol] = aggregator
+        return aggregator
+
+    def _seed_symbol(symbol: str) -> None:
+        """用启动时 TQ 1m 完成序列补写水位之后的大周期 final（不发布）。
+
+        200 根序列头部必然截断，聚合器只对 1m 完整的桶产出 final（不完整
+        桶只推进水位，不落盘），避免用缺首根/缺分钟的 3m–4h 覆盖官方 K。
+        """
+        kl = klines.get((symbol, "1m"))
+        if kl is None or len(kl) < 2:
+            return
+        contract = _contract_for(symbol)
+        bars = [
+            _bar_from_row(_row_mapping(kl, index), symbol, 1, contract, final=True)
+            for index in range(len(kl) - 1)
+        ]
+        aggregator = _ensure_aggregator(symbol)
+        finals = aggregator.seed(bars)
+        # 启动序列只有 200 根，桶头部缺失是预期截断，不作为盘中缺口标记
+        aggregator.pop_gaps()
+        aggregator.pop_late_bars()
+        if not finals:
+            return
+        grouped: dict[str, list[Bar]] = {}
+        for bar in finals:
+            grouped.setdefault(interval_name(bar.interval_minutes), []).append(bar)
+        if persist:
+            for name, grouped_bars in grouped.items():
+                # skip_existing：磁盘已有官方 K 的 ts 一律保留，seed 只补空白
+                append_bars(grouped_bars, symbol, name, skip_existing=True)
+        logger.info(
+            "启动聚合补写 %s：%s",
+            symbol,
+            {name: len(grouped_bars) for name, grouped_bars in grouped.items()},
+        )
+
+    quotes: dict[str, Any] = {}
     klines: dict[tuple[str, str], Any] = {}
-    t0 = time.time()
-    for i, symbol in enumerate(symbols):
-        tq = _tq_symbol(symbol)
-        for interval in intervals:
-            klines[(symbol, interval)] = api.get_kline_serial(tq, INTERVAL_SECONDS[interval])
-        if i % 10 == 9:
-            logger.info("kline 订阅进度 %d/%d（%.0fs）", i + 1, len(symbols), time.time() - t0)
+    gap_clearable: dict[str, datetime] = {}
+
+    def _check_gap(symbol: str) -> None:
+        """启动/重连后比较 Parquet 1m 水位与 TQ 序列首根，标记可补/超窗缺口。"""
+        kl = klines.get((symbol, "1m"))
+        if kl is None or len(kl) == 0:
+            return
+        latest = latest_ts(symbol, "1m")
+        _clear_stale_tick_insufficient(symbol, latest)
+        startup_gap = _detect_startup_gap(
+            symbol,
+            latest,
+            _to_beijing(kl["datetime"].iloc[0]).to_pydatetime(),
+        )
+        if startup_gap is None:
+            return
+        _mark_data_gap(startup_gap, source="startup")
+        if not startup_gap["needs_backfill"]:
+            gap_clearable[symbol] = datetime.fromisoformat(str(startup_gap["gap_end"]))
+
+    def _clear_stale_tick_insufficient(symbol: str, latest: datetime | None) -> None:
+        """重启对账：tick 覆盖不足的暂行缺口若已被落盘 1m 覆盖，则解除标记。
+
+        tick_insufficient 标记 TTL 7 天；进程在 TQ final 到达前重启时，
+        标记会残留。启动时若 Parquet 1m 水位已覆盖 gap_end，说明缺口已被
+        TQ/回补补齐，继续留着会让上层永久不评估该品种。
+        """
+        raw = r.get(channel(f"md:data_gap:{symbol}:1m"))
+        if not raw or latest is None:
+            return
+        try:
+            payload = json.loads(raw)
+        except ValueError:  # noqa: BLE001 - 坏标记按不存在处理（下次会重写）
+            return
+        if payload.get("source") != "tick_insufficient":
+            return
+        try:
+            gap_end = datetime.fromisoformat(str(payload.get("gap_end")))
+        except ValueError:
+            return
+        if gap_end <= latest:
+            _clear_data_gap(symbol, "1m", reason="restart_reconciled")
+
+    def _resubscribe() -> None:
+        """重建订阅（pause 后 api 已关闭，重新订阅 quote + 1m）。"""
+        wanted = list(dict.fromkeys([*symbols, *quotes, *(s for s, _ in klines)]))
+        new_quotes = _subscribe_quotes(api, wanted, _quote_failure)
+        # 1m 不依赖 quote 成功：quote 失败的品种也继续订阅 K 线（contract 回退
+        # 本地配置的具体主力合约，无配置则为空串——绝不写 KQ.m@ 品种码）
+        new_klines = _subscribe_klines(api, wanted, _kline_failure)
+        quotes.clear()
+        quotes.update(new_quotes)
+        klines.clear()
+        klines.update(new_klines)
+        logger.info("重新订阅完成：%d quote + %d 1m", len(quotes), len(klines))
+        for symbol, _interval in klines:
+            _check_gap(symbol)
+
+    # 阶段 1：quote 分批订阅（单批失败逐个重试，单品种失败不拖垮全部）
+    quotes.update(_subscribe_quotes(api, symbols, _quote_failure))
+    logger.info("quote 订阅完成：%d/%d 个品种", len(quotes), len(symbols))
+
+    # 阶段 2：只订阅 1m（86 次，而非旧 344 次多周期）；串行分批 + 退避重试
+    # quote 单品种失败不影响其 1m 订阅（行情快照缺失但 K 线仍可落盘）
+    klines.update(_subscribe_klines(api, symbols, _kline_failure))
     logger.info(
-        "tq_stream 就绪：%d 品种 × %d 周期（%.0fs）", len(symbols), len(intervals), time.time() - t0
+        "tq_stream 就绪：%d 品种 × 1 周期（1m；3m/5m/15m/30m/60m/4h/day 本地聚合）",
+        len(klines),
     )
 
     last_closed_ts: dict[tuple[str, str], str] = {}
     last_forming_ts: dict[tuple[str, str], str] = {}
     last_final_ts: dict[tuple[str, str], str] = {}
     last_push = 0.0
-    persist = os.getenv("ATS_PERSIST_MIN1", "1") == "1"
-    tick_forming = bool(settings.ats_tick_forming) and "1m" in intervals
-    if settings.ats_tick_forming and "1m" not in intervals:
-        logger.warning("ATS_TICK_FORMING=1 但未订阅 1m（TQ final 无从对齐），秒级 forming 不启用")
-    # wait_update 无超时参数，周末无行情时会永久阻塞——用 alarm 周期中断，
-    # 保证控制信号（pause/resume）能被及时处理。秒级 forming 需要 1s 节拍。
-    loop_seconds = 1 if tick_forming else 5
 
-    # G-03：启动水位从 Parquet 每个 (symbol, interval) 的 max ts 恢复，
-    # 重启后按水位补写停机缺口；无历史的 key 不设水位（只写最后一根完成 bar）。
+    # G-03：启动水位从 Parquet 1m 的 max ts 恢复，重启后按水位补写停机缺口；
+    # 无历史不设水位（只写最后一根完成 bar）。
     last_closed_ts.update(_load_watermarks(klines))
     if last_closed_ts:
-        logger.info("启动水位：%d 个 (品种,周期) 从 Parquet 恢复", len(last_closed_ts))
+        logger.info("启动水位：%d 个 1m 从 Parquet 恢复", len(last_closed_ts))
 
-    def _contract_for(symbol: str) -> str:
-        raw = getattr(quotes.get(symbol), "underlying_symbol", "") or _tq_symbol(symbol)
-        # TQSDK underlying_symbol 形如 SHFE.rb2701；执行侧只认 rb2701。
-        return raw.split(".")[-1] if "." in raw else raw
+    # 启动缺口检测：Parquet 水位落后于 TQ 序列首根且交易分钟 > 0 时标记；
+    # ≤200 根由主循环水位补写，补到 gap_end 后清除标记；超窗 needs_backfill=True
+    # （本批只标记，不执行补拉，由 backfill/maintenance 处理）。
+    for symbol, _interval in klines:
+        _check_gap(symbol)
+
+    # 启动聚合补写：大周期水位之后、TQ 200 根 1m 覆盖的已结束桶
+    for symbol in sorted({symbol for symbol, _interval in klines}):
+        _seed_symbol(symbol)
 
     # 秒级 1m forming：每品种一个 BarAggregator（只产 forming；final 以 TQ
-    # kline 为准，aggregator 闭合的 bar 一律丢弃，避免同一根双写 final）。
+    # 1m 为准，aggregator 闭合的 bar 一律丢弃，避免同一根双写 final）。
     tick_aggs: dict[str, BarAggregator] = (
         {symbol: BarAggregator(symbol, 1) for symbol in quotes} if tick_forming else {}
     )
+    tick_final_state = TickFinalState() if tick_forming else None
     last_final_dt: dict[str, datetime] = {}
     last_forming_sig: dict[str, tuple[Any, ...]] = {}
 
-    def _feed_forming_tick(symbol: str, quote: Any) -> None:
+    def _feed_forming_tick(symbol: str, quote: Any, *, seed: bool = False) -> Bar | None:
+        """喂 tick；返回跨分钟闭合的 1m bar（仅段末才可作为 tick final）。
+
+        ``seed=True`` 只用于启动时建立 volume/OI 基准：可作 forming 初值，
+        但不计入覆盖，避免单条启动快照被当作可发布 final。
+        """
         if not tick_forming or symbol not in tick_aggs:
-            return
+            return None
         tick = _quote_tick(quote, symbol)
-        if tick is not None:
-            tick_aggs[symbol].on_tick(tick)
+        if tick is None:
+            return None
+        return tick_aggs[symbol].on_tick(tick, seed=seed)
+
+    def _emit_tick_final(
+        bar: Bar,
+        pending: dict[tuple[str, str], list[Bar]],
+        coverage: TickCoverage | None,
+        now: datetime,
+    ) -> None:
+        """tick 汇总的 1m provisional final：覆盖足 + TQ 优先 + 段末 + 幂等。
+
+        覆盖不足（启动单 tick / 稀疏品种）不发伪 final：只上报一次 data_gap，
+        等 TQ final 或回补；该桶保持 forming（flush 不重置聚合状态）。
+
+        2026-11-16：provisional 只发布到 Redis 供页面展示，**不排队落盘**
+        （1m 与由它驱动的大周期都一样）。Parquet 只写 TQ final / maintenance
+        build，避免重启后的策略恢复按暂定末根决策；TQ final 缺失时保留
+        data_gap，由 backfill/maintenance 补齐。
+        """
+        if tick_final_state is None or not tick_final_state.should_emit(bar):
+            return
+        if coverage is None or not coverage.is_valid():
+            if tick_final_state.should_report_insufficient(bar):
+                tick_final_state.mark_insufficient(bar)
+                _mark_data_gap(
+                    {
+                        "symbol": bar.symbol,
+                        "interval": "1m",
+                        "gap_start": bar.ts.isoformat(),
+                        "gap_end": (bar.ts + timedelta(minutes=1)).isoformat(),
+                        "missing_minutes": 1,
+                        "tq_window": TQ_KLINE_LENGTH,
+                        "needs_backfill": False,
+                        "ticks": getattr(coverage, "ticks", 0),
+                        "seeded": bool(getattr(coverage, "seeded", False)),
+                    },
+                    source="tick_insufficient",
+                )
+            return
+        tick_final_state.mark_emitted(bar)
+        symbol = bar.symbol
+        contract = _contract_for(symbol)
+        # 暂定终态：策略运行时忽略；只发布展示，不落盘（TQ final 后到同 ts
+        # 覆盖并驱动大周期重算）。pending 不接收 provisional。
+        provisional_bar = replace(bar, final=True, provisional=True)
+        publish(f"md.bar.{symbol}", _payload_from_bar(provisional_bar, contract))
+        last_final_dt[symbol] = bar.ts
+        aggregator = _ensure_aggregator(symbol)
+        _publish_aggregated(
+            symbol,
+            contract,
+            aggregator.on_final(provisional_bar, now=now),
+            pending,
+        )
+        for gap_info in aggregator.pop_gaps():
+            _mark_data_gap(
+                {
+                    "symbol": gap_info.symbol,
+                    "interval": gap_info.interval,
+                    "gap_start": gap_info.bucket_ts.isoformat(),
+                    "gap_end": gap_info.bucket_end.isoformat(),
+                    "missing_minutes": gap_info.missing_minutes,
+                    "late_final": gap_info.late,
+                    "tq_window": TQ_KLINE_LENGTH,
+                    "needs_backfill": False,
+                },
+                source="tick_final",
+            )
+        for late_interval, late_ts in aggregator.pop_late_bars():
+            logger.warning(
+                "迟到 1m 落入已 final 桶（不重写）%s %s %s",
+                symbol,
+                late_interval,
+                late_ts.isoformat(),
+            )
 
     try:
         # 启动即推初值（is_changing 只捕捉变化——不推初值则休市时段前端无行情）
         for symbol, quote in quotes.items():
             payload = _quote_payload(quote, symbol)
             publish(f"md.tick.{symbol}", payload)
-            r.set(channel(f"md:last:{symbol}"), json.dumps(payload, ensure_ascii=False, default=str), ex=600)
-            # 建立 1m 聚合的成交量/持仓基准（否则首秒 forming 的 volume 为 0）
-            _feed_forming_tick(symbol, quote)
+            r.set(
+                channel(f"md:last:{symbol}"),
+                json.dumps(payload, ensure_ascii=False, default=str),
+                ex=QUOTE_SNAPSHOT_TTL_SECONDS,
+            )
+            # 建立 1m 聚合的成交量/持仓基准（否则首秒 forming 的 volume 为 0）；
+            # seed 不计入 tick 覆盖，单条启动快照不得产生可发布 final。
+            _feed_forming_tick(symbol, quote, seed=True)
         last_push = time.time()
+        last_subscribe_retry = 0.0
 
         while True:
             # 控制信号：maintenance 批量拉取前发 pause（本进程主动断开 TQSDK
@@ -611,30 +1329,36 @@ def run(symbols: list[str], intervals: list[str]) -> int:
                     try:
                         request = json.loads(raw_ctrl)
                         wanted = [str(s) for s in request.get("symbols", []) if str(s)]
-                        requested_intervals = [
-                            str(i) for i in request.get("intervals", intervals) if str(i) in INTERVAL_SECONDS
-                        ] or intervals
+                        # 无论请求带什么 intervals，都只订阅 1m（大周期本地聚合）
                         added = 0
                         for symbol in wanted:
                             if symbol in quotes:
                                 continue
                             try:
-                                quotes[symbol] = api.get_quote(_tq_symbol(symbol))
-                            except Exception as exc:  # noqa: BLE001
-                                logger.warning("按需订阅 quote 失败 %s: %s", symbol, str(exc)[:80])
-                                continue
-                            for interval in requested_intervals:
-                                key = (symbol, interval)
-                                klines.setdefault(
-                                    key,
-                                    api.get_kline_serial(_tq_symbol(symbol), INTERVAL_SECONDS[interval]),
+                                quotes[symbol] = _with_retry(
+                                    partial(api.get_quote, _tq_symbol(symbol)),
+                                    what=f"按需 quote {symbol}",
                                 )
-                                if key not in last_closed_ts:
-                                    watermark = _watermark_for(symbol, interval)
-                                    if watermark is not None:
-                                        last_closed_ts[key] = watermark
+                            except Exception as exc:  # noqa: BLE001 - 单品种失败不拖垮
+                                _quote_failure(symbol, str(exc))
+                                continue
+                            try:
+                                klines[(symbol, "1m")] = _with_retry(
+                                    partial(_open_kline, api, symbol),
+                                    what=f"按需 1m {symbol}",
+                                )
+                            except Exception as exc:  # noqa: BLE001 - 单品种失败不拖垮
+                                _kline_failure(symbol, str(exc))
+                                continue
+                            if (symbol, "1m") not in last_closed_ts:
+                                watermark = _watermark_for(symbol, "1m")
+                                if watermark is not None:
+                                    last_closed_ts[(symbol, "1m")] = watermark
                             if tick_forming:
                                 tick_aggs.setdefault(symbol, BarAggregator(symbol, 1))
+                            _seed_symbol(symbol)
+                            failed_quotes.discard(symbol)
+                            failed_klines.discard(symbol)
                             added += 1
                         if added:
                             logger.info("按需订阅完成：%s（%d 个品种）", ",".join(wanted), added)
@@ -652,9 +1376,41 @@ def run(symbols: list[str], intervals: list[str]) -> int:
             finally:
                 signal.alarm(0)
             now = time.time()
+            now_dt = datetime.now()
             force = now - last_push >= 30
+            # 0) 运行中重试失败订阅（每 60s 一次；退避在 _with_retry 内）
+            if (
+                force
+                and (failed_quotes or failed_klines)
+                and now - last_subscribe_retry >= SUBSCRIBE_RETRY_INTERVAL_SECONDS
+            ):
+                last_subscribe_retry = now
+                for symbol in list(failed_klines):
+                    try:
+                        klines[(symbol, "1m")] = _with_retry(
+                            partial(_open_kline, api, symbol),
+                            what=f"重试 1m {symbol}",
+                        )
+                    except Exception:  # noqa: BLE001 - 下次再试，不影响其他品种
+                        continue
+                    failed_klines.discard(symbol)
+                    _ensure_aggregator(symbol)
+                    logger.info("1m 订阅重试成功 %s", symbol)
+                for symbol in list(failed_quotes):
+                    try:
+                        quotes[symbol] = _with_retry(
+                            partial(api.get_quote, _tq_symbol(symbol)),
+                            what=f"重试 quote {symbol}",
+                        )
+                    except Exception:  # noqa: BLE001 - 下次再试，不影响其他品种
+                        continue
+                    failed_quotes.discard(symbol)
+                    if tick_forming:
+                        tick_aggs.setdefault(symbol, BarAggregator(symbol, 1))
+                    logger.info("quote 订阅重试成功 %s", symbol)
             # 1) 行情快照 → md.tick + 快照键（变化即推 + 30s 兜底）；
             #    开启秒级 forming 时把变化喂给 1m 聚合器（不落盘）。
+            tick_closed: list[Bar] = []
             for symbol, quote in quotes.items():
                 changing = api.is_changing(quote)
                 if changing or force:
@@ -663,12 +1419,14 @@ def run(symbols: list[str], intervals: list[str]) -> int:
                     r.set(
                         channel(f"md:last:{symbol}"),
                         json.dumps(payload, ensure_ascii=False, default=str),
-                        ex=600,
+                        ex=QUOTE_SNAPSHOT_TTL_SECONDS,
                     )
                     last_push = now
                 if changing:
-                    _feed_forming_tick(symbol, quote)
-            # 2) 新 bar 检测 + 发布；final 按 (symbol, interval) 批量落盘。
+                    closed = _feed_forming_tick(symbol, quote)
+                    if closed is not None:
+                        tick_closed.append(closed)
+            # 2) 1m 新 bar 检测 + 发布；大周期 final 只能由 1m final 驱动。
             # 注意：is_changing(kl, "datetime") 对 K 线序列的 datetime 列**不触发**
             # （实测 5 分钟 0 次——datetime 列的变化不被 field 级检测捕获），
             # 故按 last_closed_ts 水位判断完成 bar，形成独立于 is_changing 的补写路径。
@@ -676,7 +1434,7 @@ def run(symbols: list[str], intervals: list[str]) -> int:
             for (symbol, interval), kl in klines.items():
                 if len(kl) < 2:
                     continue
-                minutes = INTERVAL_SECONDS[interval] // 60
+                minutes = 1
                 # a) 新 bar 出现 → final（此时它已定稿，值不再变）
                 # b) 兜底：周期性检查**当前最后一根**——收盘最后一根
                 #    （如夜盘 22:59、日盘 14:59）永远不会等来"下一根"触发，
@@ -690,38 +1448,116 @@ def run(symbols: list[str], intervals: list[str]) -> int:
                     last_forming_ts=last_forming_ts,
                     key=(symbol, interval),
                     last_final_ts=last_final_ts,
-                    now=datetime.now(),
+                    now=now_dt,
                     minutes=minutes,
-                    emit_forming=not (tick_forming and interval == "1m"),
+                    emit_forming=not tick_forming,
                 )
                 contract = _contract_for(symbol)
+                aggregator = _ensure_aggregator(symbol)
                 for row, final in rows:
                     publish(
                         f"md.bar.{symbol}",
                         _bar_payload(row, symbol, minutes, contract, final=final),
                     )
                     if not final:
-                        # forming 只发布不落盘；Parquet 只承载定稿数据
+                        # 1m forming：只发布 + 派生大周期 forming，不落盘
+                        forming_bar = _bar_from_row(
+                            row, symbol, minutes, contract, final=False
+                        )
+                        for aggregated in aggregator.on_forming(forming_bar):
+                            publish(
+                                f"md.bar.{symbol}",
+                                _payload_from_bar(aggregated, contract),
+                            )
                         continue
-                    if tick_forming and interval == "1m":
+                    if tick_forming:
                         # 同一分钟的迟到 tick 不得再用 forming 覆盖已 final 的末根
                         last_final_dt[symbol] = _to_beijing(row["datetime"]).to_pydatetime()
+                    bar = _bar_from_row(row, symbol, minutes, contract, final=True)
+                    clear_at = gap_clearable.get(symbol)
+                    if clear_at is not None and bar.ts >= clear_at:
+                        # TQ 200 根窗口已覆盖并补写到 gap_end，解除 1m 标记
+                        _clear_data_gap(symbol, "1m", reason="tq_window_bridged")
+                        gap_clearable.pop(symbol, None)
+                    if tick_final_state is not None and tick_final_state.take_insufficient(
+                        symbol, bar.ts
+                    ):
+                        # tick 覆盖不足的暂行缺口已被 TQ final 补齐
+                        _clear_data_gap(symbol, "1m", reason="tq_final_arrived")
                     if persist:
-                        pending_final.setdefault((symbol, interval), []).append(
-                            _bar_from_row(row, symbol, minutes, contract, final=True)
+                        _queue_persist_bars(pending_final, symbol, "1m", [bar])
+                    # 1m final 已发布/落盘后，才生成并发布大周期 final。
+                    # TQ final 后到：无论值是否相同都重算最近已 final 桶——
+                    # 值相同也要把 tick provisional 清成非 provisional；
+                    # 值不同时另记审计（1m 与大周期同 ts 覆盖，不新增行）。
+                    aggregated_rows = aggregator.on_final(bar, now=now_dt)
+                    if tick_final_state is not None:
+                        prior_tick_bar = tick_final_state.note_tq_final(bar)
+                        if prior_tick_bar is not None:
+                            _record_final_conflict(prior_tick_bar, bar)
+                        aggregated_rows = [
+                            *aggregated_rows,
+                            *aggregator.override_final(bar),
+                        ]
+                    _publish_aggregated(symbol, contract, aggregated_rows, pending_final)
+                    for gap_info in aggregator.pop_gaps():
+                        _mark_data_gap(
+                            {
+                                "symbol": gap_info.symbol,
+                                "interval": gap_info.interval,
+                                "gap_start": gap_info.bucket_ts.isoformat(),
+                                "gap_end": gap_info.bucket_end.isoformat(),
+                                "missing_minutes": gap_info.missing_minutes,
+                                "late_final": gap_info.late,
+                                "tq_window": TQ_KLINE_LENGTH,
+                                "needs_backfill": False,
+                            },
+                            source="aggregation",
                         )
+                    for late_interval, late_ts in aggregator.pop_late_bars():
+                        logger.warning(
+                            "迟到 1m 落入已 final 桶（不重写）%s %s %s",
+                            symbol,
+                            late_interval,
+                            late_ts.isoformat(),
+                        )
+            # 2b) 收盘末根 tick 兜底：TQ 最后一根尚未到达/未滚动时，用 tick
+            #     聚合补 1m **provisional** final，并由它驱动全部大周期 final。
+            #     同 ts 以 TQ final 优先；只在精确 session 段末发；覆盖不足
+            #     （启动单 tick/稀疏品种）不发伪 final，改发 data_gap 并保持 forming。
+            #     provisional 只发布展示，不进入 pending_final：Parquet 只写
+            #     TQ final / maintenance build，缺失部分由 backfill 补齐。
+            if tick_final_state is not None:
+                candidates: list[tuple[Bar, TickCoverage | None]] = [
+                    (bar, tick_aggs[bar.symbol].last_closed_coverage())
+                    for bar in tick_closed
+                    if bar.symbol in tick_aggs
+                ]
+                for symbol, tick_aggregator in tick_aggs.items():
+                    session_end = _recent_session_end(symbol, now_dt)
+                    if session_end is None:
+                        continue
+                    tick_bar = tick_aggregator.flush()
+                    if tick_bar is None or tick_bar.ts + timedelta(minutes=1) != session_end:
+                        # 该品种最后一分钟没有 tick：不能用旧桶伪造收盘末根
+                        continue
+                    candidates.append((tick_bar, tick_aggregator.tick_coverage()))
+                for bar, coverage in candidates:
+                    _emit_tick_final(bar, pending_final, coverage, now_dt)
             # G-03：每 (symbol, interval) 一次批量 append，避免逐根“读整份
-            # Parquet + 写回”；append_bars 按 ts keep=last，同 ts 先 forming
-            # 后 final（本次只写 final）时以容器里的最终定稿值为准。
+            # Parquet + 写回”；skip_existing 保留磁盘已有官方 K，不覆盖。
             for (symbol, interval), bars in pending_final.items():
                 try:
-                    append_bars(bars, symbol, interval)
+                    append_bars(bars, symbol, interval, skip_existing=True)
                 except Exception as exc:  # noqa: BLE001 落盘失败不影响推送
                     logger.warning("bar 落盘失败 %s %s: %s", symbol, interval, str(exc)[:80])
             # 3) 秒级 1m forming（final=false，仅展示；内容无变化不重复发）
             if tick_forming:
                 for symbol, bar in _collect_forming_bars(tick_aggs, last_final_dt, last_forming_sig):
-                    publish(f"md.bar.{symbol}", _payload_from_bar(bar, _contract_for(symbol)))
+                    contract = _contract_for(symbol)
+                    publish(f"md.bar.{symbol}", _payload_from_bar(bar, contract))
+                    for aggregated in _ensure_aggregator(symbol).on_forming(bar):
+                        publish(f"md.bar.{symbol}", _payload_from_bar(aggregated, contract))
     except KeyboardInterrupt:
         logger.info("tq_stream 收到退出信号")
     finally:
@@ -733,7 +1569,11 @@ def run(symbols: list[str], intervals: list[str]) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description="TQSDK 真实行情 → Redis 总线")
     parser.add_argument("--symbols", default="", help="逗号分隔品种（默认全部注册品种）")
-    parser.add_argument("--intervals", default="1m,5m", help="K 线周期")
+    parser.add_argument(
+        "--intervals",
+        default="1m",
+        help="TQ kline 周期；只支持 1m（其余周期本地聚合，传其他值会被忽略）",
+    )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [tq_stream] %(message)s")
     known = sorted(known_symbols())

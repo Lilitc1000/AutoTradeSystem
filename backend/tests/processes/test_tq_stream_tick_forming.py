@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -22,18 +23,26 @@ import pytest
 
 from futures_trading.common.types import Price, Quantity
 from futures_trading.processes.tq_stream import (
+    TickFinalState,
     _bar_from_row,
     _bar_payload,
     _collect_forming_bars,
     _collect_persist_rows,
+    _is_session_last_bar,
     _load_watermarks,
     _payload_from_bar,
+    _queue_persist_bars,
     _quote_tick,
+    _recent_session_end,
     _to_beijing,
     _watermark_from_parquet,
 )
-from futures_trading.trading.application.dtos import Tick
+from futures_trading.trading.application.dtos import Bar, Tick
 from futures_trading.trading.infrastructure import parquet_store
+from futures_trading.trading.infrastructure.bar_aggregation import (
+    MultiIntervalAggregator,
+    interval_name,
+)
 from futures_trading.trading.infrastructure.bar_aggregator import BarAggregator
 
 T0 = datetime(2026, 11, 10, 9, 0, 0)
@@ -500,3 +509,279 @@ class TestTimestampAlignment:
         forming_payload = _payload_from_bar(forming, "rb2701")
 
         assert final_payload["ts"] == forming_payload["ts"] == "2026-11-10T09:00:00"
+
+
+def _minute_bar(
+    ts: datetime,
+    close: int = 3500,
+    *,
+    volume: int = 10,
+    oi: int = 500,
+    symbol: str = "rb",
+    final: bool = True,
+) -> Bar:
+    """构造一根 1m final（测试用；OHLC 与 close 保持简单单调关系）。"""
+    return Bar(
+        symbol=symbol,
+        interval_minutes=1,
+        ts=ts,
+        open=Price(Decimal(str(close - 1))),
+        high=Price(Decimal(str(close + 1))),
+        low=Price(Decimal(str(close - 2))),
+        close=Price(Decimal(str(close))),
+        volume=Quantity(Decimal(volume)),
+        open_interest=Quantity(Decimal(oi)),
+        contract=f"{symbol}2701",
+        final=final,
+    )
+
+
+class TestSessionEndDetection:
+    def test_commodity_day_lunch_and_small_break(self) -> None:
+        assert _is_session_last_bar("rb", datetime(2026, 11, 10, 10, 14))
+        assert not _is_session_last_bar("rb", datetime(2026, 11, 10, 10, 0))
+        assert _is_session_last_bar("rb", datetime(2026, 11, 10, 11, 29))
+        assert not _is_session_last_bar("rb", datetime(2026, 11, 10, 11, 28))
+        assert _is_session_last_bar("rb", datetime(2026, 11, 10, 14, 59))
+        assert not _is_session_last_bar("rb", datetime(2026, 11, 10, 12, 0))
+
+    def test_night_close_tiers_and_friday_cross_midnight(self) -> None:
+        assert _is_session_last_bar("rb", datetime(2026, 11, 10, 22, 59))
+        assert _is_session_last_bar("cu", datetime(2026, 11, 11, 0, 59))
+        assert _is_session_last_bar("ag", datetime(2026, 11, 11, 2, 29))
+        # 周五夜盘跨周六凌晨：仍由周五 anchor 覆盖，不能因周六 weekday>=5 漏判
+        assert _is_session_last_bar("cu", datetime(2026, 11, 14, 0, 59))
+        assert _is_session_last_bar("ag", datetime(2026, 11, 14, 2, 29))
+
+    def test_treasury_and_index_close(self) -> None:
+        assert _is_session_last_bar("T", datetime(2026, 11, 10, 15, 14))
+        assert not _is_session_last_bar("T", datetime(2026, 11, 10, 14, 59))
+        assert _is_session_last_bar("IF", datetime(2026, 11, 10, 14, 59))
+
+    def test_recent_session_end_only_after_actual_close(self) -> None:
+        assert _recent_session_end("rb", datetime(2026, 11, 10, 11, 29, 59)) is None
+        assert _recent_session_end(
+            "rb", datetime(2026, 11, 10, 11, 30, 1)
+        ) == datetime(2026, 11, 10, 11, 30)
+        assert _recent_session_end(
+            "ag", datetime(2026, 11, 11, 2, 30, 5)
+        ) == datetime(2026, 11, 11, 2, 30)
+        # 午休中段没有刚结束的 session，不得反复 flush
+        assert _recent_session_end("rb", datetime(2026, 11, 10, 12, 0)) is None
+
+
+class TestTickFinalDedup:
+    def test_tick_final_only_at_session_end_and_idempotent(self) -> None:
+        state = TickFinalState()
+        mid = _minute_bar(datetime(2026, 11, 10, 11, 28))
+        last = _minute_bar(datetime(2026, 11, 10, 11, 29))
+        assert not state.should_emit(mid)
+        assert state.should_emit(last)
+        state.mark_emitted(last)
+        assert not state.should_emit(last)
+
+    def test_tq_final_first_blocks_tick_flush(self) -> None:
+        state = TickFinalState()
+        state.note_tq_final(_minute_bar(datetime(2026, 11, 10, 14, 59), 3505))
+        assert not state.should_emit(_minute_bar(datetime(2026, 11, 10, 14, 59), 3500))
+
+    def test_tq_final_late_conflict_returns_tick_bar(self) -> None:
+        ts = datetime(2026, 11, 10, 14, 59)
+        tick_bar = _minute_bar(ts, 3500, volume=10)
+        state = TickFinalState()
+        state.mark_emitted(tick_bar)
+        prior = state.note_tq_final(_minute_bar(ts, 3505, volume=12))
+        assert prior is tick_bar
+
+    def test_tq_final_late_same_values_has_no_conflict(self) -> None:
+        ts = datetime(2026, 11, 10, 14, 59)
+        state = TickFinalState()
+        state.mark_emitted(_minute_bar(ts))
+        assert state.note_tq_final(_minute_bar(ts)) is None
+
+    def test_no_trade_symbol_does_not_emit_stale_bucket(self) -> None:
+        agg = BarAggregator("rb", 1)
+        assert agg.flush() is None
+        # 上午有成交、收盘前无成交：flush 只能返回旧桶，不能当收盘末根
+        agg.on_tick(_tick(datetime(2026, 11, 10, 9, 0)))
+        stale = agg.flush()
+        assert stale is not None and stale.ts == datetime(2026, 11, 10, 9, 0)
+        assert not _is_session_last_bar("rb", stale.ts)
+        assert not TickFinalState().should_emit(stale)
+
+
+class TestTickFinalDrivesAggregation:
+    def test_tick_final_finalizes_all_intervals(self) -> None:
+        agg = MultiIntervalAggregator("rb")
+        for minute in range(0, 29):
+            agg.on_final(_minute_bar(datetime(2026, 11, 10, 11, minute), 3500 + minute))
+        rows = agg.on_final(_minute_bar(datetime(2026, 11, 10, 11, 29), 3530))
+        assert {(bar.interval_minutes, bar.ts) for bar in rows} == {
+            (3, datetime(2026, 11, 10, 11, 27)),
+            (5, datetime(2026, 11, 10, 11, 25)),
+            (15, datetime(2026, 11, 10, 11, 15)),
+            (30, datetime(2026, 11, 10, 11, 0)),
+            (60, datetime(2026, 11, 10, 11, 0)),
+        }
+        # day 首根（11-09 21:00）与 4h 08:00 桶缺更早的 1m → S1 不产 final
+        assert all(bar.interval_minutes not in (240, 1440) for bar in rows)
+        assert all(bar.final is True for bar in rows)
+
+    def test_tq_override_reaggregates_same_timestamp(self) -> None:
+        agg = MultiIntervalAggregator("rb")
+        for minute in range(0, 30):
+            agg.on_final(_minute_bar(datetime(2026, 11, 10, 11, minute), 3500 + minute))
+        corrected = _minute_bar(
+            datetime(2026, 11, 10, 11, 29), 3600, volume=99
+        )
+        # 已 final 桶先收到迟到 1m（TQ 后到）：默认不重写
+        assert agg.on_final(corrected) == []
+        rows = agg.override_final(corrected)
+        # 4h 08:00 桶缺更早的 1m 未 final（S1），不在最近定稿窗口
+        assert {bar.interval_minutes for bar in rows} == {3, 5, 15, 30, 60}
+        five = next(bar for bar in rows if bar.interval_minutes == 5)
+        assert Decimal(five.close) == Decimal("3600")
+        # 11:25–11:28 各 10 手 + 覆盖后的 11:29 99 手
+        assert Decimal(five.volume) == Decimal("139")
+        # 已按 TQ 覆盖重算的 3m–60m 不再留迟到记录；4h 缺根未 final（S1），
+        # 水位已推进，因此 11:29 仍登记为 4h 迟到 1m（不重开桶）
+        assert agg.pop_late_bars() == [("4h", datetime(2026, 11, 10, 11, 29))]
+        # 同值覆盖幂等：不再产生新的 final
+        assert agg.override_final(corrected) == []
+
+
+class TestTickInsufficientCoverage:
+    """2026-11-16 review：单 tick 不 final、覆盖不足只上报一次、TQ 到达即清。"""
+
+    def test_single_seed_tick_is_not_a_flushable_final(self) -> None:
+        """重启时唯一一条基准 quote 落在段末桶：保持 forming，覆盖判定为假。"""
+        agg = BarAggregator("rb", 1)
+        agg.on_tick(_tick(datetime(2026, 11, 10, 14, 59)), seed=True)
+        bar = agg.flush()
+        assert bar is not None and bar.ts == datetime(2026, 11, 10, 14, 59)
+        assert _is_session_last_bar("rb", bar.ts)
+        # 状态机认为它是段末候选，但 BarAggregator 覆盖不足 → 调用方不得发 final
+        assert TickFinalState().should_emit(bar)
+        assert not agg.tick_coverage().is_valid()
+
+    def test_two_ticks_at_session_end_allow_flush(self) -> None:
+        agg = BarAggregator("rb", 1)
+        agg.on_tick(_tick(datetime(2026, 11, 10, 14, 59, 0), "3500", volume=1000))
+        agg.on_tick(_tick(datetime(2026, 11, 10, 14, 59, 30), "3502", volume=1004))
+        bar = agg.flush()
+        assert bar is not None and bar.ts == datetime(2026, 11, 10, 14, 59)
+        assert agg.tick_coverage().is_valid()
+        assert Decimal(str(bar.volume)) == Decimal("4")
+
+    def test_insufficient_gap_reported_once_and_cleared_by_tq(self) -> None:
+        state = TickFinalState()
+        last = _minute_bar(datetime(2026, 11, 10, 14, 59))
+        assert state.should_report_insufficient(last)
+        state.mark_insufficient(last)
+        # 同一桶每次循环不再重复刷 data_gap
+        assert not state.should_report_insufficient(last)
+        # TQ final 到达同 ts：取走标记（调用方清 Redis + 发布 cleared）
+        assert state.take_insufficient("rb", last.ts)
+        assert not state.take_insufficient("rb", last.ts)
+
+    def test_tick_final_payload_is_provisional_and_tq_is_not(self) -> None:
+        tick_bar = replace(
+            _minute_bar(datetime(2026, 11, 10, 14, 59)), final=True, provisional=True
+        )
+        payload = _payload_from_bar(tick_bar, "rb2701")
+        assert payload["final"] is True
+        assert payload["provisional"] is True
+        assert payload["source"] == "tick"
+
+        tq_payload = _bar_payload(_row_at("2026-11-10 14:59", 3500.0), "rb", 1, "rb2701", final=True)
+        assert tq_payload["provisional"] is False
+        assert tq_payload["source"] == "tq"
+
+
+class TestProvisionalNotPersisted:
+    """2026-11-16：provisional 只发 Redis 展示，Parquet 只写 TQ final。
+
+    tick 兜底末根没有 TQ 定稿值；写盘会让重启后的策略恢复/回测/启动水位
+    按暂定 OHLCV 决策。缺失的 TQ final 由 backfill/maintenance 补齐。
+    """
+
+    def test_provisional_1m_not_queued(self) -> None:
+        pending: dict[tuple[str, str], list[Bar]] = {}
+        provisional = replace(
+            _minute_bar(datetime(2026, 11, 10, 14, 59)), provisional=True
+        )
+        assert _queue_persist_bars(pending, "rb", "1m", [provisional]) == 0
+        assert pending == {}
+
+    def test_provisional_only_data_not_written_and_not_read_after_restart(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """provisional 不入 pending → 无 Parquet 文件 → 重启 load_bars/水位为空。"""
+        monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
+        pending: dict[tuple[str, str], list[Bar]] = {}
+        provisional = replace(
+            _minute_bar(datetime(2026, 11, 10, 14, 59)), provisional=True
+        )
+        _queue_persist_bars(pending, "rb", "1m", [provisional])
+        for (symbol, interval), bars in pending.items():
+            parquet_store.append_bars(bars, symbol, interval)
+
+        assert not (tmp_path / "bars" / "1m" / "rb.parquet").exists()
+        assert parquet_store.load_bars("rb", "1m") is None
+        assert _load_watermarks({("rb", "1m"): object()}) == {}
+
+    def test_tq_final_1m_is_persisted(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
+        pending: dict[tuple[str, str], list[Bar]] = {}
+        final = _minute_bar(datetime(2026, 11, 10, 14, 59), 3500)
+        assert _queue_persist_bars(pending, "rb", "1m", [final]) == 1
+        for (symbol, interval), bars in pending.items():
+            parquet_store.append_bars(bars, symbol, interval)
+
+        loaded = parquet_store.load_bars("rb", "1m")
+        assert loaded is not None and [bar.ts for bar in loaded] == [final.ts]
+        assert all(bar.provisional is False for bar in loaded)
+        # 重启水位来自 TQ final，而不是 tick provisional
+        assert _load_watermarks({("rb", "1m"): object()}) != {}
+
+    def test_big_intervals_persisted_only_after_tq_final(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """全部大周期由 tick provisional 驱动时只展示；TQ final 覆盖后才落盘。"""
+        monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
+        aggregator = MultiIntervalAggregator("rb")
+        pending: dict[tuple[str, str], list[Bar]] = {}
+
+        # 11:00–11:28 已由 TQ 定稿；仅段末 11:29 是 tick 兜底的 provisional
+        for minute in range(0, 29):
+            aggregator.on_final(
+                _minute_bar(datetime(2026, 11, 10, 11, minute), 3500 + minute)
+            )
+        provisional_last = replace(
+            _minute_bar(datetime(2026, 11, 10, 11, 29), 3529), provisional=True
+        )
+        for bar in aggregator.on_final(provisional_last):
+            assert bar.provisional is True
+            _queue_persist_bars(pending, "rb", interval_name(bar.interval_minutes), [bar])
+        assert pending == {}
+        assert not (tmp_path / "bars").exists()
+
+        # TQ final 后到同 ts：override 重算为正式 final → 才进入落盘队列
+        tq_last = _minute_bar(datetime(2026, 11, 10, 11, 29), 3600)
+        assert aggregator.on_final(tq_last) == []
+        corrected = aggregator.override_final(tq_last)
+        assert {bar.interval_minutes for bar in corrected} == {3, 5, 15, 30, 60}
+        assert all(bar.provisional is False for bar in corrected)
+        for bar in corrected:
+            _queue_persist_bars(pending, "rb", interval_name(bar.interval_minutes), [bar])
+        for (symbol, interval), bars in pending.items():
+            parquet_store.append_bars(bars, symbol, interval)
+
+        for interval in ("3m", "5m", "15m", "30m", "60m"):
+            loaded = parquet_store.load_bars("rb", interval)
+            assert loaded is not None and loaded
+            assert all(bar.provisional is False for bar in loaded)
+        # 4h 08:00 桶缺更早的 1m → S1 未 final，因此没有落盘
+        assert parquet_store.load_bars("rb", "4h") is None

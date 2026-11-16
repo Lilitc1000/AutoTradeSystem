@@ -267,3 +267,13 @@ def is_tradable(symbol: str, moment: datetime) -> bool:
     if not sessions:
         return False
     return any(_contains_half_open(session, moment.time()) for session in sessions)
+
+
+def static_sessions(symbol: str) -> tuple[TradingSession, ...]:
+    """公开入口：返回品种的静态精确 session（未知品种为空元组）。
+
+    本地大周期聚合（`bar_aggregation`）按 session 边界判定桶是否结束：
+    需要区分小节休息（10:15）与收盘（11:30/15:00/夜盘收盘），不能只看
+    自然整点。复用 `_static_sessions`，不新增第二份时段表。
+    """
+    return _static_sessions(symbol)

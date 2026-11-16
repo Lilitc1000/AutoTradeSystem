@@ -13,12 +13,15 @@ tests/processes/test_trades_list.py
 tests/processes/test_protective_engine.py
 tests/processes/test_strategy_core_account_binding.py
 tests/processes/test_tq_stream.py
+tests/processes/test_tq_stream_tick_forming.py
+tests/processes/test_tq_stream_subscription.py
 tests/processes/test_strategy_core_draining.py
 tests/processes/test_strategies_router.py
 tests/processes/test_backtest_router.py
 tests/processes/test_backtest_worker.py
 tests/processes/test_settlement_equity_router.py
 tests/processes/test_market_router.py
+tests/processes/test_main_contract.py
 tests/processes/test_protective_orders_router.py
 tests/processes/test_preferences_router.py
 

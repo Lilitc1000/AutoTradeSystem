@@ -7,6 +7,9 @@
 
 只落 final（``final is True``）：forming bar（秒级展示用）不写磁盘，
 避免未定稿 OHLCV 污染历史；缺 final 字段按非终态处理（fail-closed）。
+``provisional=True``（TQ final 未到时 tick 兜底的暂定终态）同样不落盘，
+只服务页面展示；Parquet 只写 TQ final / maintenance build，缺失部分由
+backfill 补齐，避免重启后的策略恢复/回测读到暂定末根。
 
 为什么放在 api_dashboard：openctp 的 C++ 扩展与 pandas 的 C 运行时
 同进程会 segfault（md_gateway 铁律）——api_dashboard 无 CTP 扩展，
@@ -16,8 +19,8 @@
 from __future__ import annotations
 
 import logging
-import os
 
+from ...common.settings import persist_bars_enabled
 from .messaging.bus import MessageBus
 from .parquet_store import append_bars, payload_to_bar
 
@@ -55,12 +58,17 @@ class BarAccumulator:
                 # 缺 final 字段（旧发布端/坏消息）按非终态 fail-closed。
                 if payload.get("final") is not True:
                     continue
+                # provisional（TQ final 未到、tick 兜底的末根）只发布展示：
+                # 写盘会让重启后的策略恢复/回测按暂定 OHLCV 决策。
+                if payload.get("provisional") is True:
+                    continue
                 bar = payload_to_bar(payload)
                 if bar is None:
                     continue
-                # 落盘开关：默认关闭（SimNow 仿真价与真实市场不同基准，落盘会污染
-                # 真实历史数据；接真实行情源后设 ATS_PERSIST_MIN1=1 开启）
-                if os.getenv("ATS_PERSIST_MIN1", "0") != "1":
+                # 全周期落盘开关（默认关闭：SimNow 仿真价与真实市场不同基准，
+                # 落盘会污染真实历史；接真实行情源后设 ATS_PERSIST_BARS=1 开启，
+                # 旧名 ATS_PERSIST_MIN1 仅作兼容回退）
+                if not persist_bars_enabled(default=False):
                     continue
                 appended = append_bars([bar], bar.symbol, "min1")
                 if appended:

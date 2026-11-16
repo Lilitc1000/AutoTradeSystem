@@ -257,8 +257,18 @@ def payload_to_bar(payload: dict[str, object]) -> Bar | None:
         return None
 
 
-def append_bars(new_bars: list[Bar], symbol: str, interval: str) -> int:
+def append_bars(
+    new_bars: list[Bar],
+    symbol: str,
+    interval: str,
+    *,
+    skip_existing: bool = False,
+) -> int:
     """增量追加（按 ts 去重，保留后到值）——实时 bar 落盘。
+
+    ``skip_existing=True`` 时磁盘上已存在的 ts 一律保留（不覆盖），只写
+    新 ts：实时通道重放的历史 1m/聚合桶不得覆盖 backfill/build 已写的
+    官方 K；同一批 ``new_bars`` 内同 ts 仍取后值（TQ 定稿覆盖 tick 末根）。
 
     返回新增根数。单写者假设（api_dashboard 单实例）；写坏不抛，只
     ``logger.warning`` 后返回 0——积累是增强功能，不能拖垮调用方进程。
@@ -270,6 +280,12 @@ def append_bars(new_bars: list[Bar], symbol: str, interval: str) -> int:
         path = _path(symbol, interval)
         if path.exists():
             existing = pd.read_parquet(path)
+            if skip_existing and "ts" in existing.columns:
+                # parquet 的 ts dtype 可能是 us/ns，统一转换后比较
+                kept_ts = pd.to_datetime(existing["ts"])
+                fresh = fresh[~pd.to_datetime(fresh["ts"]).isin(kept_ts)]
+                if fresh.empty:
+                    return 0
             combined = pd.concat([existing, fresh], ignore_index=True)
         else:
             path.parent.mkdir(parents=True, exist_ok=True)

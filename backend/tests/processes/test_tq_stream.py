@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,14 +11,22 @@ from typing import Any
 import pandas as pd
 import pytest
 
+from futures_trading.common.types import Price, Quantity
+from futures_trading.processes import tq_stream
 from futures_trading.processes.tq_stream import (
     _bar_from_row,
     _bar_payload,
     _collect_persist_rows,
+    _configured_main_contract,
     _is_new_bar,
+    _payload_from_bar,
+    _queue_persist_bars,
     _quote_payload,
+    _resolve_contract,
     _to_beijing,
 )
+from futures_trading.trading.application.dtos import Bar
+from futures_trading.trading.infrastructure.bar_aggregation import interval_name
 
 
 def _row(close_oi: object = 12345.0) -> pd.Series:
@@ -88,6 +96,23 @@ def _kl(pairs: list[tuple[str, float]]) -> pd.DataFrame:
             "close": [p[1] for p in pairs],
         }
     )
+
+
+def _kl_beijing(pairs: list[tuple[str, float]]) -> pd.DataFrame:
+    """按北京时间构造 TQ 纳秒纪元 kline（datetime 为 UTC epoch ns）。"""
+    return pd.DataFrame(
+        {
+            "datetime": [
+                pd.Timestamp(ts, tz="Asia/Shanghai").tz_convert("UTC").value
+                for ts, _ in pairs
+            ],
+            "close": [close for _, close in pairs],
+        }
+    )
+
+
+def _hhmm(row: Any) -> str:
+    return _to_beijing(row["datetime"]).strftime("%H:%M")
 
 
 class TestFormingAndClosedBarDedup:
@@ -287,14 +312,14 @@ class TestFinalSemantics:
             ("2026-10-22 09:01:00", False),
         ]
 
-    def test_closing_last_bar_gets_final_after_bar_end(self) -> None:
-        """收盘末根等不来下一根：过了 bar 结束时刻后 force 周期补发 final。"""
+    def test_session_last_bar_gets_final_after_session_end(self) -> None:
+        """收盘末根等不来下一根：session 段结束后 force 周期补发 final。"""
         last_closed: dict[tuple[str, str], str] = {}
         last_forming: dict[tuple[str, str], str] = {}
         last_final: dict[tuple[str, str], str] = {}
         key = ("rb", "1m")
-        kl = _kl([("2026-10-22 09:00", 3500.0), ("2026-10-22 09:01", 3501.0)])
-        now = _to_beijing(kl["datetime"].iloc[-1]).to_pydatetime() + timedelta(minutes=1)
+        kl = _kl_beijing([("2026-11-10 11:28", 3500.0), ("2026-11-10 11:29", 3501.0)])
+        now = datetime(2026, 11, 10, 11, 30, 1)
 
         rows = _collect_persist_rows(
             kl,
@@ -305,11 +330,12 @@ class TestFinalSemantics:
             last_final_ts=last_final,
             now=now,
             minutes=1,
+            emit_forming=False,
         )
 
-        assert [(str(r["datetime"]), final) for r, final in rows] == [
-            ("2026-10-22 09:00:00", True),
-            ("2026-10-22 09:01:00", True),
+        assert [(_hhmm(r), final) for r, final in rows] == [
+            ("11:28", True),
+            ("11:29", True),
         ]
         # 同一根不得每个 30s 周期重复发 final。
         assert (
@@ -322,9 +348,61 @@ class TestFinalSemantics:
                 last_final_ts=last_final,
                 now=now,
                 minutes=1,
+                emit_forming=False,
             )
             == []
         )
+
+    def test_mid_session_last_bar_waits_for_next_bar(self) -> None:
+        """段内最后一根（如 11:28）不能因“时间已过”被误标 final。"""
+        key = ("rb", "1m")
+        kl = _kl_beijing([("2026-11-10 11:27", 3500.0), ("2026-11-10 11:28", 3501.0)])
+        rows = _collect_persist_rows(
+            kl,
+            force=True,
+            last_closed_ts={key: str(kl["datetime"].iloc[0])},
+            last_forming_ts={},
+            key=key,
+            last_final_ts={},
+            now=datetime(2026, 11, 10, 11, 29, 30),
+            minutes=1,
+            emit_forming=False,
+        )
+        assert rows == []
+
+    @pytest.mark.parametrize(
+        ("symbol", "last_ts", "now"),
+        [
+            ("rb", "2026-11-10 11:29", datetime(2026, 11, 10, 11, 30, 1)),
+            ("rb", "2026-11-10 14:59", datetime(2026, 11, 10, 15, 0, 1)),
+            ("T", "2026-11-10 15:14", datetime(2026, 11, 10, 15, 15, 1)),
+            ("rb", "2026-11-10 22:59", datetime(2026, 11, 10, 23, 0, 1)),
+            ("cu", "2026-11-11 00:59", datetime(2026, 11, 11, 1, 0, 1)),
+            ("ag", "2026-11-11 02:29", datetime(2026, 11, 11, 2, 30, 1)),
+        ],
+    )
+    def test_tq_last_bar_final_at_each_session_close(
+        self, symbol: str, last_ts: str, now: datetime
+    ) -> None:
+        """日盘/午休/夜盘三档/国债收盘：段末最后一根补发 final。"""
+        key = (symbol, "1m")
+        last_dt = datetime.fromisoformat(last_ts)
+        prev_ts = (last_dt - timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M")
+        kl = _kl_beijing([(prev_ts, 3500.0), (last_ts, 3501.0)])
+        rows = _collect_persist_rows(
+            kl,
+            force=True,
+            last_closed_ts={key: str(kl["datetime"].iloc[0])},
+            last_forming_ts={},
+            key=key,
+            last_final_ts={},
+            now=now,
+            minutes=1,
+            emit_forming=False,
+        )
+        assert [(_hhmm(r), final) for r, final in rows] == [
+            (last_dt.strftime("%H:%M"), True)
+        ]
 
     def test_next_closed_bar_still_emitted_after_final_fallback(self) -> None:
         """兜底 final 后 tqsdk 推来下一根：上一根走完成 bar 路径再次 final（内容相同）。"""
@@ -332,8 +410,8 @@ class TestFinalSemantics:
         last_forming: dict[tuple[str, str], str] = {}
         last_final: dict[tuple[str, str], str] = {}
         key = ("rb", "1m")
-        kl = _kl([("2026-10-22 09:00", 3500.0), ("2026-10-22 09:01", 3501.0)])
-        now = _to_beijing(kl["datetime"].iloc[-1]).to_pydatetime() + timedelta(minutes=1)
+        kl = _kl_beijing([("2026-11-10 11:28", 3500.0), ("2026-11-10 11:29", 3501.0)])
+        now = datetime(2026, 11, 10, 11, 30, 1)
         _collect_persist_rows(
             kl,
             force=True,
@@ -343,13 +421,15 @@ class TestFinalSemantics:
             last_final_ts=last_final,
             now=now,
             minutes=1,
+            emit_forming=False,
         )
 
-        kl2 = _kl(
+        # 午后首根 13:30 出现：11:29 已由兜底 final，完成 bar 路径仍按水位补写
+        kl2 = _kl_beijing(
             [
-                ("2026-10-22 09:00", 3500.0),
-                ("2026-10-22 09:01", 3501.0),
-                ("2026-10-22 09:02", 3502.0),
+                ("2026-11-10 11:28", 3500.0),
+                ("2026-11-10 11:29", 3501.0),
+                ("2026-11-10 13:30", 3502.0),
             ]
         )
         rows = _collect_persist_rows(
@@ -359,13 +439,12 @@ class TestFinalSemantics:
             last_forming_ts=last_forming,
             key=key,
             last_final_ts=last_final,
-            # 09:02 的 bar 结束于 09:03，now 停在 09:02:30 → 仍为 forming。
-            now=now + timedelta(seconds=30),
+            now=datetime(2026, 11, 10, 13, 31, 1),
             minutes=1,
+            emit_forming=False,
         )
         assert [(str(r["datetime"]), final) for r, final in rows] == [
-            ("2026-10-22 09:01:00", True),
-            ("2026-10-22 09:02:00", False),
+            (str(kl2["datetime"].iloc[1]), True)
         ]
 
 
@@ -460,3 +539,96 @@ class TestCtpQuotePayloadCompatibility:
         assert payload["high"] == "3510"
         assert payload["low"] == "3490"
         assert payload["avg"] == "3502.5"
+
+
+class TestAllPeriodPayloads:
+    """全部页面周期：payload interval_minutes 与落盘周期名必须与 Bar 一致。"""
+
+    @staticmethod
+    def _bar(minutes: int, ts: datetime, *, provisional: bool = False) -> Bar:
+        return Bar(
+            symbol="rb",
+            interval_minutes=minutes,
+            ts=ts,
+            open=Price(Decimal("3500")),
+            high=Price(Decimal("3510")),
+            low=Price(Decimal("3490")),
+            close=Price(Decimal("3505")),
+            volume=Quantity(Decimal("100")),
+            open_interest=Quantity(Decimal("1000")),
+            contract="rb2701",
+            final=True,
+            provisional=provisional,
+        )
+
+    @pytest.mark.parametrize(
+        ("minutes", "name"),
+        [
+            (3, "3m"),
+            (5, "5m"),
+            (15, "15m"),
+            (30, "30m"),
+            (60, "60m"),
+            (240, "4h"),
+            (1440, "day"),
+        ],
+    )
+    def test_payload_interval_minutes_and_parquet_name(
+        self, minutes: int, name: str
+    ) -> None:
+        payload = _payload_from_bar(self._bar(minutes, datetime(2026, 11, 10)), "rb2701")
+        assert payload["interval_minutes"] == minutes
+        assert payload["final"] is True
+        assert interval_name(minutes) == name
+
+    def test_day_payload_ts_is_trading_day_midnight(self) -> None:
+        payload = _payload_from_bar(self._bar(1440, datetime(2026, 11, 10)), "rb2701")
+        assert payload["ts"] == "2026-11-10T00:00:00"
+
+    def test_day_provisional_final_not_queued(self) -> None:
+        pending: dict[tuple[str, str], list[Bar]] = {}
+        provisional = self._bar(1440, datetime(2026, 11, 10), provisional=True)
+        assert _queue_persist_bars(pending, "rb", interval_name(1440), [provisional]) == 0
+        assert pending == {}
+        final = self._bar(1440, datetime(2026, 11, 10))
+        assert _queue_persist_bars(pending, "rb", interval_name(1440), [final]) == 1
+        assert [bar.ts for bar in pending[("rb", "day")]] == [datetime(2026, 11, 10)]
+
+
+class TestContractFallback:
+    """S3：quote 订阅失败时写具体主力合约或空串，不得写品种码（KQ.m@rb → rb）。"""
+
+    @staticmethod
+    def _isolate_config(
+        monkeypatch: pytest.MonkeyPatch, path: Path
+    ) -> None:
+        monkeypatch.setattr(tq_stream, "_MAIN_CONTRACT_PATH", path)
+        monkeypatch.setattr(tq_stream, "_MAIN_CONTRACTS", {})
+        monkeypatch.setattr(tq_stream, "_MAIN_CONTRACTS_MTIME", None)
+
+    def test_quote_underlying_symbol_is_normalized(self) -> None:
+        quote = SimpleNamespace(underlying_symbol="SHFE.rb2701")
+        assert _resolve_contract("rb", quote) == "rb2701"
+
+    def test_missing_quote_falls_back_to_config_main_contract(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        config = tmp_path / "main_contracts.json"
+        config.write_text('{"contracts": {"rb": "rb2701"}}', encoding="utf-8")
+        self._isolate_config(monkeypatch, config)
+        assert _configured_main_contract("rb") == "rb2701"
+        assert _resolve_contract("rb", None) == "rb2701"
+
+    def test_missing_quote_without_config_returns_empty(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._isolate_config(monkeypatch, tmp_path / "missing.json")
+        assert _resolve_contract("rb", None) == ""
+
+    def test_missing_quote_with_9999_placeholder_returns_empty(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        config = tmp_path / "main_contracts.json"
+        config.write_text('{"contracts": {"rb": "rb9999"}}', encoding="utf-8")
+        self._isolate_config(monkeypatch, config)
+        assert _resolve_contract("rb", None) == ""

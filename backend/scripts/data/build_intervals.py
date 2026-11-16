@@ -1,18 +1,35 @@
 #!/usr/bin/env python3
-"""从 1m 本地生成所有周期（3m/5m/15m/30m/60m/4h）——仅需从 TQSDK 拉 1m+day。
+"""从 1m 本地生成全部分钟级页面周期（3m/5m/15m/30m/60m/4h）——仅需拉 1m+day。
 
-原理：3m/5m/15m/30m/60m/4h 均为 1m 的整数倍——聚合结果数学等价：
+原理：全部周期均为 1m 的整数倍——聚合结果数学等价：
 open=首根 open、high=区间 max、low=区间 min、close=末根 close、volume=求和。
+
+分桶口径与 tq_stream 实时聚合**完全同口径**（硬要求，2026-11-16 起全部
+周期由 1m 本地聚合）：
+- 复用 `bar_aggregation.AGG_INTERVALS` 的周期定义与 session 边界
+  （`bucket_final_at`）判定桶是否属于真实交易段。60m 桶跨 10:15 小节休息、
+  午休/夜盘收盘/无夜盘时段的桶不生成；3m/30m/4h 同样只保留与交易段有交集
+  的桶，桶结束时刻取该桶最后一个交易段结束（不是自然右边界）。
+- day 不在本脚本生成：day 层是 backfill 写入的完整日线（16:30），
+  实时 day 聚合只补当日且带首根完整性守卫。
+- 未知品种没有静态 session 表：回退自然对齐 resample（不能整品种过滤成空
+  文件），与实时 fail-closed 不出大周期的差异只影响未注册品种。
 
 用法：
     python3 scripts/data/build_intervals.py                 # 全品种
     python3 scripts/data/build_intervals.py --symbols rb,i  # 指定品种
+
+合并口径（review S2）：默认保留既有官方分钟 K（同 ts 不从 1m 覆盖），
+1m 聚合只补既有数据没有的空白 ts；1m 缺根桶不得覆盖已有行。`--replace`
+才整文件按 1m 聚合重建（1m 时间约定修正后必须用）。
 """
 
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -20,17 +37,33 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from futures_trading.common.instrument_registry import known_symbols  # noqa: E402
+from futures_trading.trading.infrastructure.bar_aggregation import (  # noqa: E402
+    AGG_INTERVALS,
+    bucket_final_at,
+)
 from futures_trading.trading.infrastructure.parquet_store import (  # noqa: E402
     load_bars_df,
     save_bars,
 )
+from futures_trading.trading.infrastructure.trading_sessions import (  # noqa: E402
+    static_sessions,
+)
 
-# 所有周期均从 1m 直接聚合生成（3m/5m/15m/30m/60m/4h），不再依赖 5m 中转
-# 这样只需从 TQSDK 拉 1m+day，其余周期完全本地生成
-TARGETS_1M = {"3m": 3, "5m": 5, "15m": 15, "30m": 30, "60m": 60, "4h": 240}
+logger = logging.getLogger(__name__)
+
+# 所有分钟周期均从 1m 直接聚合生成（与实时 tq_stream 共用 AGG_INTERVALS）；
+# day 由 backfill 的真实日线提供，不在本脚本生成（避免盘中聚合覆盖历史日线）。
+TARGETS_1M = {
+    name: minutes for name, minutes in AGG_INTERVALS.items() if name != "day"
+}
+# 会话探测基准日：2026-11-09 是周一。`bucket_final_at` 只依赖桶起点的
+# weekday 与时刻（session 表静态），因此可把每个 (weekday, 时:分) 归一到
+# 该基准日，避免对每个历史桶重复计算（每品种至多 7×288 种组合）。
+_SESSION_PROBE_MONDAY = datetime(2026, 11, 9)
 
 
 def _resample(df: pd.DataFrame, minutes: int) -> pd.DataFrame:
+    """自然时钟左对齐分桶聚合（仅用于无 session 表的未知品种 fallback）。"""
     d = df.copy()
     d["ts"] = pd.to_datetime(d["ts"])
     d = d.sort_values("ts").set_index("ts")
@@ -47,11 +80,90 @@ def _resample(df: pd.DataFrame, minutes: int) -> pd.DataFrame:
     return agg
 
 
+def _session_trading_mask(
+    bucket_ts: pd.Series, symbol: str, minutes: int
+) -> pd.Series:
+    """桶起点是否落在真实交易段内（session 边界，与实时聚合同口径）。
+
+    与 `bucket_start` 自然左对齐配合：`bucket_final_at` 返回 None 表示该桶
+    没有任何交易段（午休、收盘后、无夜盘时段），必须整桶丢弃，不能像纯
+    resample 那样把非交易时段的脏 1m 混进桶里。
+    """
+    key = (
+        bucket_ts.dt.day_of_week * 1440
+        + bucket_ts.dt.hour * 60
+        + bucket_ts.dt.minute
+    )
+    trading: dict[int, bool] = {}
+    for value in key.dropna().unique():
+        weekday, minute_of_day = divmod(int(value), 1440)
+        probe = _SESSION_PROBE_MONDAY + timedelta(days=weekday, minutes=minute_of_day)
+        trading[int(value)] = bucket_final_at(symbol, probe, minutes) is not None
+    return key.map(trading).fillna(False).astype(bool)
+
+
+def _empty_agg(columns: tuple[str, ...]) -> pd.DataFrame:
+    """构造与聚合结果同列的空 DataFrame（保持下游合并逻辑可用）。"""
+    return pd.DataFrame({column: pd.Series(dtype="float64") for column in columns})
+
+
+def _aggregate_session(df1: pd.DataFrame, symbol: str, minutes: int) -> pd.DataFrame:
+    """按交易时段分桶聚合分钟周期，与实时 `MultiIntervalAggregator` 同口径。
+
+    - 桶起点：自然左对齐（等价 `bucket_start`）；
+    - 桶有效性：`bucket_final_at`（10:15 小节休息不是 60m 桶结束；午休/
+      收盘/无夜盘时段整桶丢弃）；
+    - 桶内口径与 `aggregate_bucket` 一致：open=首根、high/low 极值、
+      close=末根、volume 求和、open_interest=末根原值（不跳过 NaN）、
+      contract=末根非空值。
+    """
+    d = df1.copy()
+    d["ts"] = pd.to_datetime(d["ts"])
+    d = d.sort_values("ts", kind="stable")
+    d = d[d["ts"].notna()]
+    if d.empty:
+        return _empty_agg(("ts", "open", "high", "low", "close", "volume"))
+    d["_bucket"] = d["ts"].dt.floor(f"{minutes}min")
+    d = d[_session_trading_mask(d["_bucket"], symbol, minutes).to_numpy()]
+    if d.empty:
+        return _empty_agg(("ts", "open", "high", "low", "close", "volume"))
+    grouped = d.groupby("_bucket", sort=True)
+    base = grouped.agg(
+        high=("high", "max"),
+        low=("low", "min"),
+        volume=("volume", "sum"),
+    )
+    head = grouped.head(1).set_index("_bucket").reindex(base.index)
+    tail = grouped.tail(1).set_index("_bucket").reindex(base.index)
+    agg = pd.DataFrame(index=base.index)
+    agg["open"] = head["open"].to_numpy()
+    agg["high"] = base["high"].to_numpy()
+    agg["low"] = base["low"].to_numpy()
+    agg["close"] = tail["close"].to_numpy()
+    agg["volume"] = base["volume"].to_numpy()
+    # OI 取桶内末根原值（实时 aggregate_bucket 用 last.open_interest，
+    # 不按非空值回退）；contract 取桶内最后一个**非空**值（实时用
+    # `if bar.contract` 从后往前找），空串与 NaN 都视为缺失，换月边界一致。
+    if "open_interest" in tail.columns:
+        agg["open_interest"] = tail["open_interest"].to_numpy()
+    if "contract" in d.columns:
+        labels = d["contract"].astype("string").fillna("")
+        candidates = d["contract"].where(labels.str.len() > 0)
+        agg["contract"] = (
+            candidates.groupby(d["_bucket"], sort=True)
+            .last()
+            .reindex(base.index)
+            .to_numpy()
+        )
+    return agg.reset_index().rename(columns={"_bucket": "ts"})
+
+
 def _attach_source_columns(df1: pd.DataFrame, agg: pd.DataFrame, minutes: int) -> pd.DataFrame:
     """把 1m 源行的 contract/open_interest（区间末值）挂到聚合结果上。
 
     F-104：只在 1m 聚合实际覆盖的 ts 上赋值。历史行（1m 未覆盖的 ts）的
     contract/OI 由合并阶段原样保留，不能被整列 reindex 覆盖成 NaN 或连续码。
+    仅用于无 session 表的未知品种 fallback；已知品种由 `_aggregate_session` 直接输出。
     """
     if agg.empty:
         return agg
@@ -92,18 +204,38 @@ def _check_no_nan_overwrite(
             raise ValueError(f"{column} 被 NaN 覆盖（首个 ts={first}），拒绝写入 {column}")
 
 
+def _aggregate_intervals(df1: pd.DataFrame, symbol: str) -> dict[str, pd.DataFrame]:
+    """生成该品种全部目标周期（session 边界周期 + 自然对齐周期）。"""
+    session_aware = bool(static_sessions(symbol))
+    if not session_aware:
+        # 未知品种：没有 session 表就无法判定桶边界。宁可按自然对齐产出数据，
+        # 也不能整品种过滤成空文件（会静默丢历史）；实时聚合对未知品种
+        # fail-closed 不出大周期，此差异只影响未注册品种。
+        logger.warning(
+            "%s: 无静态 session 表，分钟周期回退自然对齐（与实时口径可能不一致）",
+            symbol,
+        )
+    result: dict[str, pd.DataFrame] = {}
+    for interval, minutes in TARGETS_1M.items():
+        if session_aware:
+            result[interval] = _aggregate_session(df1, symbol, minutes)
+        else:
+            result[interval] = _attach_source_columns(df1, _resample(df1, minutes), minutes)
+    return result
+
+
 def build_symbol(symbol: str, replace: bool = False) -> int:
     df1 = load_bars_df(symbol, "1m")
     if df1 is None or df1.empty:
         return 0
     written = 0
     # 从 1m 直接聚合生成所有目标周期
-    for interval, minutes in TARGETS_1M.items():
-        agg = _attach_source_columns(df1, _resample(df1, minutes), minutes)
+    for interval, agg in _aggregate_intervals(df1, symbol).items():
         if agg.empty:
             continue
-        # 与现有数据合并（保留原有长历史，仅用 1m 聚合覆盖同 ts 的近端）；
-        # --replace 时整文件替换（1m 时间约定修正后重建必须用，避免残留旧标签 bar）
+        # S2（review P0）：默认合并 = 既有官方分钟 K 优先，1m 聚合只补
+        # 既有数据没有的 ts。1m 缺根时聚合出的 open/high/low 已失真，绝不
+        # 覆盖已有行；--replace 才按 1m 聚合整文件重建（1m 时间约定修正后）。
         existing = None if replace else load_bars_df(symbol, interval)
         if existing is not None and not existing.empty:
             existing = existing.copy()
@@ -113,23 +245,40 @@ def build_symbol(symbol: str, replace: bool = False) -> int:
                 .drop_duplicates(subset=["ts"], keep="last")
                 .set_index("ts")
             )
-            # agg 优先（同 ts 用 1m 聚合值覆盖），agg 缺失的 contract/OI 用
-            # 历史行回填；1m 未覆盖的 ts 只存在于 existing，原样保留。
-            merged = agg.set_index("ts").combine_first(existing)
+            agg_indexed = agg.set_index("ts")
+            added = int((~agg_indexed.index.isin(existing.index)).sum())
+            kept = int(existing.index.isin(agg_indexed.index).sum())
+            # existing 优先（combine_first 以 existing 为基准），agg 只补空白
+            # ts；既有行的 OHLCV/contract/OI 全部原样保留。
+            merged = existing.combine_first(agg_indexed)
             _check_no_nan_overwrite(existing, merged, ("contract", "open_interest"))
+            logger.info(
+                "%s %s：保留既有 %d 行，补充空白 %d 行", symbol, interval, kept, added
+            )
             agg = merged.reset_index().sort_values("ts").reset_index(drop=True)
+        else:
+            logger.info(
+                "%s %s：%s %d 行",
+                symbol,
+                interval,
+                "--replace 整文件替换" if replace else "无既有数据，写入",
+                len(agg),
+            )
         save_bars(agg, symbol, interval)
         written += 1
     return written
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="从 1m 直接生成所有周期 K 线（3m/5m/15m/30m/60m/4h）")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [build_intervals] %(message)s")
+    parser = argparse.ArgumentParser(
+        description="从 1m 直接生成全部分钟周期 K 线（3m/5m/15m/30m/60m/4h）"
+    )
     parser.add_argument("--symbols", default="", help="逗号分隔品种（默认全品种）")
     parser.add_argument(
         "--replace",
         action="store_true",
-        help="整文件替换（不与现有合并）——1m 时间约定修正后重建必须使用",
+        help="整文件按 1m 聚合替换（默认保留既有官方分钟 K，只补空白 ts）",
     )
     args = parser.parse_args()
     symbols = [s for s in args.symbols.split(",") if s] or known_symbols()

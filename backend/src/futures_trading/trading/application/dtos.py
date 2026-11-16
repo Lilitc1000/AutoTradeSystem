@@ -52,6 +52,11 @@ class Bar:
     - ``None``：实时 payload 缺失 final 字段（旧发布端/坏消息）——按 fail-closed
       视为非终态，策略不决策并写观测事件。
     默认 True 仅服务回测/历史构造；实时入口必须显式传入。
+
+    ``provisional``（2026-11-16 tick 兜底）：TQ final 未到时由 tick 聚合出的
+    1m 末根（及其驱动的大周期）为 ``final=True, provisional=True``——
+    只是展示/落盘兜底的"暂定终态"，**策略/下游不得据此决策**；TQ final
+    后到同 ts 覆盖后 ``provisional=False``。历史/回测/CTP 路径保持 False。
     """
 
     symbol: str
@@ -66,6 +71,7 @@ class Bar:
     contract: str = ""  # 来源合约（多合约拼接数据；实时/min1 为空）——
     # 有默认值故置于无默认字段之后（dataclass 要求）
     final: bool | None = True
+    provisional: bool = False
 
     def __post_init__(self) -> None:
         if self.interval_minutes <= 0:

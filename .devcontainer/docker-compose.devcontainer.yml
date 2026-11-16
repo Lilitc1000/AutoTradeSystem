@@ -76,7 +76,8 @@ services:
       - |
         import gc, sys, runpy
         gc.disable()
-        sys.argv = ["md_gateway", "--source", "ctp", "--symbols", "rb2701", "--interval", "min1"]
+        # 不传 --symbols：完全按动态引用（持仓/策略/保护单/未完成委托/手动查看）订阅。
+        sys.argv = ["md_gateway", "--source", "ctp", "--interval", "min1"]
         runpy.run_module("futures_trading.processes.md_gateway", run_name="__main__")
 
   tq_stream:
@@ -93,6 +94,8 @@ services:
       - TZ=Asia/Shanghai
       - PYTHONPATH=src
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
+      # 秒级 1m forming（仅 tq_stream；默认关闭）
+      - ATS_TICK_FORMING=1
     working_dir: /workspace/backend
     volumes:
       - ..:/workspace:delegated
@@ -104,12 +107,12 @@ services:
         import gc, os, runpy, sys
         gc.disable()
         # 默认订阅全部注册品种（当前 86 个）；TQ_SYMBOLS 可覆盖。
-        # 2026-11-13 探针：86 品种 × 4 周期完整 tq_stream 可启动并稳定运行。
-        # 15m/60m 供用户策略多周期订阅；可用 TQ_INTERVALS 覆盖。
+        # 2026-11-16 起只向 TQ 订阅 quote + 1m（86 个序列）；5m/15m/60m
+        # 由 tq_stream 本地从 1m 聚合（不再有 344 次多周期订阅与限流）。
         sys.argv = [
             "tq_stream",
             "--symbols", os.environ.get("TQ_SYMBOLS", ""),
-            "--intervals", os.environ.get("TQ_INTERVALS", "1m,5m,15m,60m"),
+            "--intervals", os.environ.get("TQ_INTERVALS", "1m"),
         ]
         runpy.run_module("futures_trading.processes.tq_stream", run_name="__main__")
 

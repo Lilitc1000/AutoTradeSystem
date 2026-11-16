@@ -1,7 +1,9 @@
-"""BarAccumulator 落盘纪律：md.bar.* 只写 final，forming/缺 final 不落盘。
+"""BarAccumulator 落盘纪律：md.bar.* 只写 TQ 定稿 final，forming/provisional 不落盘。
 
 tq_stream 开启秒级 forming 后，同一分钟会先发多条 final=false 再发 final=true；
-这里锁定“落盘只认 final”，防止未定稿 OHLCV 污染 min1 历史。
+TQ final 缺失时还会发 final=true、provisional=true 的 tick 兜底末根。
+这里锁定“落盘只认非 provisional 的 final”，防止未定稿 OHLCV 污染 min1 历史，
+也避免重启后的策略恢复/回测读到暂定末根。
 """
 
 from __future__ import annotations
@@ -29,7 +31,9 @@ class FakeBus:
         self.closed = True
 
 
-def _bar_payload(*, final: object, interval: int = 1, close: str = "3500") -> dict[str, Any]:
+def _bar_payload(
+    *, final: object, interval: int = 1, close: str = "3500", provisional: bool = False
+) -> dict[str, Any]:
     return {
         "symbol": "rb",
         "contract": "rb2701",
@@ -42,6 +46,7 @@ def _bar_payload(*, final: object, interval: int = 1, close: str = "3500") -> di
         "volume": "10",
         "open_interest": "500",
         "final": final,
+        "provisional": provisional,
     }
 
 
@@ -53,7 +58,8 @@ async def test_only_final_payload_is_persisted(monkeypatch: pytest.MonkeyPatch) 
         appended.append((symbol, interval, float(bars[0].close)))
         return len(bars)
 
-    monkeypatch.setenv("ATS_PERSIST_MIN1", "1")
+    monkeypatch.delenv("ATS_PERSIST_MIN1", raising=False)
+    monkeypatch.setenv("ATS_PERSIST_BARS", "1")
     monkeypatch.setattr(bar_accumulator, "append_bars", fake_append)
 
     bus = FakeBus(
@@ -61,6 +67,8 @@ async def test_only_final_payload_is_persisted(monkeypatch: pytest.MonkeyPatch) 
             ("md.bar.rb", _bar_payload(final=False, close="3500")),
             ("md.bar.rb", _bar_payload(final=False, close="3501")),
             ("md.bar.rb", _bar_payload(final=True, close="3505")),
+            # tick 兜底的 provisional final=true 只服务页面展示，不得落盘
+            ("md.bar.rb", _bar_payload(final=True, close="7777", provisional=True)),
             ("md.bar.rb", _bar_payload(final=None, close="9999")),
             ("md.bar.rb", _bar_payload(final=True, interval=5, close="8888")),
         ]
@@ -69,3 +77,62 @@ async def test_only_final_payload_is_persisted(monkeypatch: pytest.MonkeyPatch) 
 
     assert appended == [("rb", "min1", 3505.0)]
     assert bus.closed is True
+
+
+def _one_final_message() -> FakeBus:
+    return FakeBus([("md.bar.rb", _bar_payload(final=True, close="3505"))])
+
+
+@pytest.mark.asyncio
+async def test_legacy_persist_min1_env_still_enables(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """旧变量 ATS_PERSIST_MIN1 仍作兼容回退（部署窗口内不能断落盘）。"""
+    appended: list[str] = []
+
+    def fake_append(bars: list[Any], _symbol: str, interval: str) -> int:
+        appended.append(interval)
+        return len(bars)
+
+    monkeypatch.delenv("ATS_PERSIST_BARS", raising=False)
+    monkeypatch.setenv("ATS_PERSIST_MIN1", "1")
+    monkeypatch.setattr(bar_accumulator, "append_bars", fake_append)
+
+    await BarAccumulator(bus=_one_final_message(), symbols=["rb"]).run()
+    assert appended == ["min1"]
+
+
+@pytest.mark.asyncio
+async def test_new_persist_bars_env_wins_over_legacy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ATS_PERSIST_BARS 优先：显式关闭时即使旧变量=1 也不落盘。"""
+    appended: list[str] = []
+
+    def fake_append(bars: list[Any], _symbol: str, interval: str) -> int:
+        appended.append(interval)
+        return len(bars)
+
+    monkeypatch.setenv("ATS_PERSIST_BARS", "0")
+    monkeypatch.setenv("ATS_PERSIST_MIN1", "1")
+    monkeypatch.setattr(bar_accumulator, "append_bars", fake_append)
+
+    await BarAccumulator(bus=_one_final_message(), symbols=["rb"]).run()
+    assert appended == []
+
+
+@pytest.mark.asyncio
+async def test_unset_switches_default_to_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """min1 聚合层默认不落盘（SimNow 仿真价不能污染真实历史）。"""
+    appended: list[str] = []
+
+    def fake_append(bars: list[Any], _symbol: str, interval: str) -> int:
+        appended.append(interval)
+        return len(bars)
+
+    monkeypatch.delenv("ATS_PERSIST_BARS", raising=False)
+    monkeypatch.delenv("ATS_PERSIST_MIN1", raising=False)
+    monkeypatch.setattr(bar_accumulator, "append_bars", fake_append)
+
+    await BarAccumulator(bus=_one_final_message(), symbols=["rb"]).run()
+    assert appended == []

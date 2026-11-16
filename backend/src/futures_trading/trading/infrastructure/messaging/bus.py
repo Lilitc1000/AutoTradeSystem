@@ -33,9 +33,11 @@ import redis.asyncio as redis
 
 from ....common.settings import settings
 
-# 行情快照 TTL：超时未更新即视为行情中断（docs/agents/backend.md §6）。
-# TQ 与 CTP 共用同一时效；改常量时两侧一起生效。
-_QUOTE_SNAPSHOT_TTL_SECONDS = 600
+# 行情快照保留期：收盘后最后一份 TQ/CTP 快照需保留到下一交易日，供
+# ``QuoteQuality.closed`` 展示（周末 + 长假均要覆盖）。
+# 注意：**实时性不靠 Redis TTL 判定**——盘中过期由 QuoteSnapshotReader 按
+# age（120s 执行 / 600s 展示）判 stale；TTL 只约束 Redis 保留时长。
+QUOTE_SNAPSHOT_TTL_SECONDS = 14 * 24 * 3600
 
 
 def _dumps(payload: dict[str, Any]) -> str:
@@ -109,13 +111,13 @@ class MessageBus:
     # ---- 行情快照（P1：REST 可读的实时最新值）----
 
     async def save_quote_snapshot(self, symbol: str, payload: dict[str, Any]) -> None:
-        """写 TQ 行情快照（md:last，TTL 600s）。**仅 tq_stream 调用**。
+        """写 TQ 行情快照（md:last，保留期见 QUOTE_SNAPSHOT_TTL_SECONDS）。**仅 tq_stream 调用**。
 
         F80-A：语义收敛为 TQ-only；CTP 必须走 ``save_ctp_quote_snapshot``，
         禁止双写同一 key（后写覆盖先写会丢 pre_settlement/OHLC/盘口）。
         """
         await self.client.set(
-            self.channel(f"md:last:{symbol}"), _dumps(payload), ex=_QUOTE_SNAPSHOT_TTL_SECONDS
+            self.channel(f"md:last:{symbol}"), _dumps(payload), ex=QUOTE_SNAPSHOT_TTL_SECONDS
         )
 
     async def get_quote_snapshot(self, symbol: str) -> dict[str, Any] | None:
@@ -141,11 +143,11 @@ class MessageBus:
     async def save_ctp_quote_snapshot(
         self, account_id: int, contract: str, payload: dict[str, Any]
     ) -> None:
-        """写 CTP 账号级行情快照（TTL 600s）。**仅 md_gateway 调用**。"""
+        """写 CTP 账号级行情快照（保留期见 QUOTE_SNAPSHOT_TTL_SECONDS）。**仅 md_gateway 调用**。"""
         await self.client.set(
             self.ctp_quote_key(account_id, contract),
             _dumps(payload),
-            ex=_QUOTE_SNAPSHOT_TTL_SECONDS,
+            ex=QUOTE_SNAPSHOT_TTL_SECONDS,
         )
 
     async def get_ctp_quote_snapshot(

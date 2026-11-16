@@ -7,8 +7,12 @@
   `scripts/data/backfill.py --with-secondary` 补缺（day/1m + 次主连 L7 的 1m）→ resume；
   → `verify_data.py --future-only` 门禁：补缺后发现未来日期/占位日立即 FAIL，
   **跳过**后续 build_intervals/lifecycle（防止在异常数据上继续聚合/清理）；
-  → `build_intervals.py` 本地派生大周期 → `lifecycle.py` min1 清理 →
-  `verify_data.py --cross`。任一步失败都记 ERROR，汇总日志明确每步 OK/FAIL。
+  → `build_intervals.py` 由 1m 本地派生全部分钟周期（3m/5m/15m/30m/60m/4h
+  按 session 边界聚合，与实时 `MultiIntervalAggregator` 同口径）→
+  **末根/末桶完整性门禁**（1m 末根与 3m/5m/15m/30m/60m/4h 最后桶缺失即
+  FAIL，跳过 lifecycle/verify）→ `lifecycle.py`
+  min1 清理 → `verify_data.py --cross`。任一步失败都记 ERROR，汇总日志明确
+  每步 OK/FAIL。末根门禁位于 backfill 的 resume 之后，不影响实时推送恢复。
 
 交易日历不可用（无缓存且刷新失败/日期越界）时 fail-closed：记 ERROR 并跳过当天维护，
 不猜“是否交易日”。替代 WorkBuddy 侧定时任务——容器重启自愈（restart: unless-stopped）。
@@ -43,15 +47,32 @@ import tempfile
 import time
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
+from datetime import time as time_of_day
 from pathlib import Path
+
+import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from futures_trading.common.instrument_registry import (  # noqa: E402
+    NO_SOURCE_SYMBOLS,
+    known_symbols,
+)
 from futures_trading.common.trading_calendar import (  # noqa: E402
     TradingCalendarError,
     is_trading_day,
 )
-from futures_trading.trading.infrastructure.parquet_store import DATA_ROOT  # noqa: E402
+from futures_trading.trading.infrastructure.bar_aggregation import (  # noqa: E402
+    bucket_start,
+    expected_minutes,
+)
+from futures_trading.trading.infrastructure.parquet_store import (  # noqa: E402
+    DATA_ROOT,
+    load_bars_df,
+)
+from futures_trading.trading.infrastructure.trading_sessions import (  # noqa: E402
+    static_sessions,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [maintenance] %(message)s")
 logger = logging.getLogger("maintenance")
@@ -60,7 +81,19 @@ DEFAULT_RUN_AT = (16, 30)  # 每日 16:30
 RUN_AT_ENV = "ATS_MAINTENANCE_RUN_AT"
 _RUN_AT_PATTERN = re.compile(r"^(\d{1,2}):(\d{2})$")
 FETCH_INTERVALS = "1m,3m,5m,day"  # 细周期优先（限流砍后段时 1m/3m 已拿到最新）
-# 15m/30m/60m/4h 由本地 5m 聚合生成（数学等价，已交叉验证），1m/3m 由实时落盘积累
+# 3m/5m/15m/30m/60m/4h 由本地 1m 聚合生成（按 session 边界与实时一致），
+# 1m/3m 由实时落盘 + backfill 积累
+# 末根/末桶完整性门禁（backfill + build 之后）：覆盖 build_intervals 产出的
+# **全部**分钟周期。day 不在门禁内——day 由 backfill 的真实日线提供，
+# 16:30 运行时当日日线尚未落盘（不能按 1m 聚合冒充日线）。
+INTEGRITY_INTERVALS = {
+    "3m": 3,
+    "5m": 5,
+    "15m": 15,
+    "30m": 30,
+    "60m": 60,
+    "4h": 240,
+}
 ROLL_MAP_ENV = "ATS_AUTO_ROLL_MAP"
 ROLL_MAP_SCRIPT = "scripts/data/refresh_roll_data.py"
 ROLL_MAP_PATH = DATA_ROOT / "main_contract_history.json"
@@ -232,6 +265,110 @@ def _log_summary(results: dict[str, bool]) -> None:
         logger.error("每日维护失败（%s）", summary)
 
 
+def _day_session_close(symbol: str) -> time_of_day | None:
+    """品种日盘最后交易时刻（session end）；未知品种返回 None。
+
+    只取 start 在 16:00 前的 session（商品 08:55/中金所 09:25），排除夜盘
+    20:55 起的分段。维护默认 16:30 运行时今日夜盘尚未开始，最后一根应是
+    日盘收盘前 1 分钟（rb 14:59、T 15:14）。
+    """
+    ends = [session.end for session in static_sessions(symbol) if session.start.hour < 16]
+    return max(ends) if ends else None
+
+
+def _symbol_last_bar_issues(
+    symbol: str, today: date, loader: Callable[[str, str], pd.DataFrame | None]
+) -> list[str]:
+    """单品种末根/末桶完整性检查；返回问题列表（空 = 完整）。
+
+    - 1m 末根必须覆盖今日日盘收盘前的最后 1 分钟；
+    - 3m/5m/15m/30m/60m/4h 最后桶（起点标注）必须存在，且桶内应有 1m 无缺失
+      （day 不在门禁内：由 backfill 的真实日线提供）。
+    NO_SOURCE 品种（无 ExHq/tqsdk 源、长期停更）跳过，与 verify_data 的
+    日线覆盖口径一致；未知品种（无静态 session）跳过，避免新上市品种误判；
+    读取异常视为问题（fail-closed，不能因为坏文件静默放行）。
+    """
+    if symbol.upper() in NO_SOURCE_SYMBOLS:
+        return []
+    close_at = _day_session_close(symbol)
+    if close_at is None:
+        logger.warning("%s: 无静态 session 表，跳过末根/末桶检查", symbol)
+        return []
+    expected_last = datetime.combine(today, close_at) - timedelta(minutes=1)
+    issues: list[str] = []
+
+    df1 = loader(symbol, "1m")
+    if df1 is None or df1.empty or "ts" not in df1.columns:
+        return [f"{symbol}: 1m 无数据（期望末根 {expected_last}）"]
+    ts1 = pd.to_datetime(df1["ts"])
+    today_ts = ts1[ts1.dt.normalize() == pd.Timestamp(today)]
+    if today_ts.empty:
+        return [f"{symbol}: 1m 今日 {today} 无数据（期望末根 {expected_last}）"]
+    actual_last = today_ts.max().to_pydatetime()
+    if actual_last < expected_last:
+        issues.append(
+            f"{symbol}: 1m 末根 {actual_last:%Y-%m-%d %H:%M} 早于期望 {expected_last:%H:%M}"
+        )
+    actual_minutes = set(pd.to_datetime(today_ts).dt.to_pydatetime())
+
+    for interval, minutes in INTEGRITY_INTERVALS.items():
+        bucket = bucket_start(expected_last, minutes)
+        expected = expected_minutes(symbol, bucket, bucket + timedelta(minutes=minutes))
+        missing = sorted(expected - actual_minutes)
+        if missing:
+            issues.append(
+                f"{symbol}: {interval} 最后桶 {bucket:%H:%M} 缺 1m {len(missing)} 根"
+                f"（首个 {missing[0]:%H:%M}）"
+            )
+        df_interval = loader(symbol, interval)
+        if df_interval is None or df_interval.empty or "ts" not in df_interval.columns:
+            issues.append(f"{symbol}: {interval} 无数据（期望最后桶 {bucket:%H:%M}）")
+            continue
+        interval_ts = pd.to_datetime(df_interval["ts"])
+        if not bool((interval_ts == pd.Timestamp(bucket)).any()):
+            issues.append(f"{symbol}: {interval} 缺最后桶 {bucket:%H:%M}")
+    return issues
+
+
+def _check_last_bar_integrity(
+    today: date,
+    symbols: list[str] | None = None,
+    loader: Callable[[str, str], pd.DataFrame | None] = load_bars_df,
+) -> list[str]:
+    """全部品种的末根/末桶完整性问题（backfill + build 之后调用）。
+
+    symbols/loader 可注入便于单测；单个品种读取异常只记一条问题，不中断
+    其余品种检查。
+    """
+    problems: list[str] = []
+    for symbol in symbols if symbols is not None else known_symbols():
+        try:
+            problems.extend(_symbol_last_bar_issues(symbol, today, loader))
+        except Exception as exc:  # noqa: BLE001 - 单品种坏文件不能拖垮整轮维护
+            problems.append(f"{symbol}: 末根/末桶检查异常 {exc}")
+    return problems
+
+
+def _integrity_gate(today: date) -> bool:
+    """末根/末桶完整性门禁：缺失记 ERROR 并 fail-closed（不影响已完成的 resume）。"""
+    try:
+        problems = _check_last_bar_integrity(today)
+    except Exception as exc:  # noqa: BLE001 - 检查本身异常也必须 fail-closed
+        logger.error("integrity=FAIL 检查异常：%s", exc)
+        return False
+    if problems:
+        for problem in problems[:10]:
+            logger.error("  %s", problem)
+        if len(problems) > 10:
+            logger.error("  ...另有 %d 项未列出", len(problems) - 10)
+        logger.error(
+            "integrity=FAIL（末根/末桶不完整 %d 项）——暂停 lifecycle/verify", len(problems)
+        )
+        return False
+    logger.info("integrity=OK（1m 末根与全部分钟周期最后桶完整）")
+    return True
+
+
 def daily_maintenance(
     runner: Callable[[list[str]], bool] = _run,
     control: Callable[[str], None] = _publish_control,
@@ -275,17 +412,26 @@ def daily_maintenance(
         _log_summary(results)
         logger.info("roll_map=SKIP（核心维护已中止）")
         return False
-    # 5) 大周期由 5m 本地聚合（15m/30m/60m/4h）
+    # 5) 大周期由 1m 本地聚合（3m/5m/15m/30m/60m/4h，按 session 边界，
+    #    与实时 MultiIntervalAggregator 同口径）
     results["build"] = runner(["python3", "scripts/data/build_intervals.py"])
-    # 6) min1 生命周期清理（不清理 1m 主历史）
+    # 6) 末根/末桶完整性门禁（backfill + build 之后）：1m 末根或任一
+    #    分钟周期最后桶缺失即 fail-closed，不在异常派生数据上继续清理。
+    #    resume 已在 backfill 的 finally 中完成，此处失败不影响实时推送恢复。
+    results["integrity"] = _integrity_gate(day)
+    if not results["integrity"]:
+        _log_summary(results)
+        logger.info("roll_map=SKIP（核心维护已中止）")
+        return False
+    # 7) min1 生命周期清理（不清理 1m 主历史）
     results["lifecycle"] = runner(
         ["python3", "scripts/data/lifecycle.py", "--interval", "min1", "--days", "7", "--apply"]
     )
-    # 7) 数据质量自动校验（不依赖人工复查——问题清单进日志）
+    # 8) 数据质量自动校验（不依赖人工复查——问题清单进日志）
     results["verify"] = runner(["python3", "scripts/data/verify_data.py", "--cross"])
     _log_summary(results)
     core_ok = all(results.values())
-    # 8) 换月映射自动刷新（F-94）：只在核心维护成功后执行；失败不影响核心结果
+    # 9) 换月映射自动刷新（F-94）：只在核心维护成功后执行；失败不影响核心结果
     if core_ok:
         _refresh_roll_map(runner, day)
     else:

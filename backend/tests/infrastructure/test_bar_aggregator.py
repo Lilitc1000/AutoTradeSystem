@@ -283,3 +283,47 @@ class TestOutOfOrderAndReplay:
             Quantity(Decimal("507")),
         ]
         assert all(bar.final is True for bar in closed)
+
+
+class TestTickCoverage:
+    """2026-11-16 review：启动基准 quote 不得单独产生 tick final。"""
+
+    def test_seed_tick_alone_is_not_valid_coverage(self) -> None:
+        """重启时唯一一条基准 quote：可建 forming 基准，但覆盖不足以 flush。"""
+        agg = BarAggregator("rb", 1)
+        closed = agg.on_tick(tick(T0, "3500", volume="100", oi="10"), seed=True)
+        assert closed is None
+        coverage = agg.tick_coverage()
+        assert coverage.seeded is True
+        assert coverage.ticks == 0
+        assert not coverage.is_valid()
+        # 展示仍可：forming 不受覆盖门槛影响
+        snapshot = agg.snapshot()
+        assert snapshot is not None and snapshot.final is False
+
+    def test_two_live_ticks_are_valid_coverage(self) -> None:
+        """2 个实时 tick（>= MIN_TICK_COVERAGE）才算明确覆盖、允许 flush。"""
+        agg = BarAggregator("rb", 1)
+        agg.on_tick(tick(T0, "3500", volume="100", oi="10"), seed=True)
+        agg.on_tick(tick(T0 + timedelta(seconds=1), "3501", volume="101", oi="11"))
+        assert not agg.tick_coverage().is_valid()
+
+        agg.on_tick(tick(T0 + timedelta(seconds=2), "3502", volume="102", oi="12"))
+        coverage = agg.tick_coverage()
+        assert coverage.ticks == 2
+        assert coverage.is_valid()
+        bar = agg.flush()
+        assert bar is not None and bar.close == Price(Decimal("3502"))
+
+    def test_crossing_keeps_previous_bucket_coverage(self) -> None:
+        """跨桶后当前桶覆盖已重置，旧桶覆盖由 last_closed_coverage 取回。"""
+        agg = BarAggregator("rb", 1)
+        agg.on_tick(tick(T0, "3500", volume="100", oi="10"), seed=True)
+        agg.on_tick(tick(T0 + timedelta(seconds=1), "3501", volume="101", oi="11"))
+        agg.on_tick(tick(T0 + timedelta(seconds=2), "3502", volume="102", oi="12"))
+        closed = agg.on_tick(tick(T0 + timedelta(minutes=1), "3503", volume="103", oi="13"))
+        assert closed is not None and closed.ts == T0
+        assert agg.last_closed_coverage() is not None
+        assert agg.last_closed_coverage().is_valid()
+        # 新桶重新计数
+        assert agg.tick_coverage().ticks == 1

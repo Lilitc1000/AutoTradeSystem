@@ -1,5 +1,9 @@
 # R1c 基础设施与适配器（infrastructure；每行一个 pytest 文件）
 # 实现者改 CTP/总线/沙箱适配层时优先跑本组；R1 全量由 test/门禁跑。
+tests/infrastructure/test_bar_aggregation.py
+tests/infrastructure/test_parquet_store.py
+tests/infrastructure/test_bar_accumulator.py
+tests/infrastructure/test_bar_aggregator.py
 tests/infrastructure/test_ctp_adapters.py
 tests/infrastructure/test_ctp_mapping.py
 tests/infrastructure/test_ctp_worker.py
