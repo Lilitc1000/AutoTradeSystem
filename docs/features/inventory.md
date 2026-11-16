@@ -425,6 +425,9 @@
 > 来源：F-80 临时设计页（已删除）与代码/定向测试事实；本文是唯一长期口径，`system-trading.md`
 > 「执行行情源（F-80）」、`system-data-strategy.md`、`market.md`、`market-symbol.md` 只保留摘要。
 > 状态：**已提交 `4dfdb60`；reviewer/UI PASS；F-18 13:30、B-013 16:00 PASS**。
+> **2026-11-17 增补（代码未提交）**：tq_stream 只订阅 quote+1m、其余周期本地 session 聚合；快照 TTL 14 天 +
+> `closed` 收盘质量（可展示不可执行，`stale` 仅盘中）；CTP 不发布 `md.bar`；MANUAL_VIEW 默认 60s 短租且前端
+> 30s 续租、无固定 `rb2701` bootstrap；`build_intervals` 默认保留既有官方 K、只补空白 ts。
 
 **需求（用户 2026-11-12 已定，不再重开）**
 
@@ -434,19 +437,26 @@
    不得用 TQ、日线、`pre_close`、旧 tick、品种级价或其他合约价替代执行。
 3. **key 分离**：`{prefix}:md:last:{symbol}` **只由 `tq_stream` 写**，语义为 **TQ-only**
    （品种级，历史键名保留）；`{prefix}:md:ctp:last:{account_id}:{contract}` **只由 `md_gateway` 写**
-   （账号+合约级）。两键互不覆盖、禁止双写；CTP 快照不得跨账号读取。
+   （账号+合约级）。两键互不覆盖、禁止双写；CTP 快照不得跨账号读取。**两键 TTL 均为 14 天**（只约束 Redis
+   保留时长，实时性由 reader 按 age 判定：执行 120s / 展示 600s）。**CTP 源不发布 `md.bar`**：bar 唯一源是
+   `tq_stream`（1m final + 本地聚合），CTP 只发 tick 与账号级快照。
 4. **单源完整性**：一份快照的价格、`ts`、`pre_settlement`、盘口、`contract` 必须同源；
    **禁止字段级跨源拼接**，也不存在 `base_source` 混合视图。
 5. **涨跌幅基准**：只取当前快照同源 `pre_settlement`；缺失显示 `--`/`change_pct=null`，
    不用 `pre_close`/日线/另一源补。
 6. **盘口**：柜台返回几档显示几档（`depth.levels` 与 `len(bids/asks)` 一致），不拿 TQ 补档。
 7. **读端统一**：应用（API/交易网关/保护单/R-10）只能经 `QuoteSnapshotReader` 读取；
-   交易链路不得直读 Redis key。响应/SSE 必须带 `source/quality/environment`（CTP 另带 `account_id`）。
+   交易链路不得直读 Redis key。响应/SSE 必须带 `source/quality/environment/available/executable`
+   （CTP 另带 `account_id`）。
 8. **动态订阅**：CTP 按持仓/策略/保护单/未完成委托/手动查看动态订阅，引用归零宽限 300s 后退订；
    **持仓与 ARMED 保护单为硬保留**，退订不得伤害执行；能力以首 tick 探测（`no_tick`/
-   `market_closed`/`denied`/`session_down`），不假设账号有某交易所行情。
-9. **单账号会话限制（当前实现）**：`md_gateway` 启动时只解析**一个 active 账号**建立 CTP 行情会话
-   （compose/`--symbols` 仅冷启动 bootstrap，开发态 `rb2701`）；多账号并行行情会话已由 W-MA 实现（`bcfb99f` + `3b9067c`），容量默认 4，active∪retained。
+   `market_closed`/`denied`/`session_down`），不假设账号有某交易所行情、无权限如实展示。
+   **手动查看（MANUAL_VIEW）**默认 TTL 60s、前端每 30s 续租，离开即自然过期退订；不替代其他来源。
+9. **收盘语义**：最近一段 session 已结束且无新 tick 时，最后一份同源快照质量 `closed`
+   （`available=true`/`executable=false`，保留 `last`/`pre_settlement`/`change`）；
+   **`stale` 只用于盘中异常停更**，不得用于收盘。`closed` 锁定，残留 executable tick 不得升级为实时。
+10. **单账号会话限制（当前实现）**：`md_gateway` 启动时只解析**一个 active 账号**建立 CTP 行情会话
+    （**不传固定 `--symbols` bootstrap**，期望集合完全由动态注册表决定，`MD_CTP_BOOTSTRAP_CONTRACTS` 仅可选冷启动/排障）；多账号并行行情会话已由 W-MA 实现（`bcfb99f` + `3b9067c`），容量默认 4，active∪retained。
 
 **非目标**
 
@@ -456,9 +466,11 @@
 
 **验收指针（test 消费）**
 
-- 后端定向：`test_quote_snapshot_reader.py`、`test_quote_reader_capability.py`、
+- 后端定向：`test_quote_snapshot_reader.py`（含 TTL/`closed` 分支）、`test_quote_reader_capability.py`、
   `test_ctp_quote_keys.py`、`test_ctp_md_worker.py`、`test_ctp_subscription_manager.py`、
-  `test_ctp_subscription_registry.py`、`test_md_gateway.py`（均已纳入 R1）。
+  `test_ctp_subscription_registry.py`（含 MANUAL_VIEW 短租/续租）、`test_md_gateway.py`、
+  `test_market_router.py`（manual-view 端点）、`test_build_intervals.py`（默认保留既有/`--replace`）、
+  `test_maintenance.py`（末根/末桶门禁）（均已纳入 R1）。
 - 前端：`frontend/tests/ctp_session_profile.spec.ts`；E2E `market-source.spec.ts`（6 项 mock）。
 - 关键断言：LIVE 仅 TQ 可用 → `unavailable` 且不返回 TQ 价；CTP 1 档不补；基准缺失 `--`；
   LIVE 停 CTP 时开仓/保护单/R-10 fail-closed；两源写点各一处。

@@ -141,7 +141,7 @@ backend/src/futures_trading/
   `autotrade:md:ctp:{want|subs}:<account_id>`、`autotrade:md:ctp:capability:<account_id>:<contract>`、
   `autotrade:proc:<name>:hb`、`autotrade:backtest:{progress|cancel}:<run_id>`。
   行情分源口径见 `inventory.md §8.8/§8.9`；**两键禁止双写，应用读行情统一经 `QuoteSnapshotReader`，不得直读 key**。
-- TTL 用代码常量并注释依据：对账状态 120s、柜台持仓快照 180s、行情快照 600s、进程心跳 15s；
+- TTL 用代码常量并注释依据：对账状态 120s、柜台持仓快照 180s、**行情快照 14 天**（`QUOTE_SNAPSHOT_TTL_SECONDS`；只约束 Redis 保留时长，实时性由 `QuoteSnapshotReader` 按 age 判定：执行 120s / 展示 600s）、进程心跳 15s；
   key 必须有 TTL 或明确清理，避免无限增长。
 - 业务常量/映射放模块顶部大写常量或 `backend/config/*.json`（如 `config/roll_mapping_overrides.json`），
   不写死在函数体里。
@@ -249,24 +249,27 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 - 主力连续：以 L8（主连）为准 ≡ tqsdk KQ.m；不能按日选成交量最大拼主力（AP 假跳变 13.7%）；day 锚定拼接保证分钟/日线对应
 - 换月：`roll_events.json` 948 verified；mapping 例外走 `backend/config/roll_mapping_overrides.json` 显式配置，不写死 Python
 - 覆盖率限制（**不可修**）：bb/wr/RS/fb 分钟缺失；日线高低价约 2.3% 品种·日未被覆盖；2024-10-25 等缺口
-- 盘后 SOP：`merge_exec2.py` → `scripts/data/import_tdx.py --intervals 1m --full-replace` → `scripts/data/build_intervals.py --replace`（必须 full-replace/replace，防错行残留）
+- 盘后 SOP：`merge_exec2.py` → `scripts/data/import_tdx.py --intervals 1m --full-replace` → `scripts/data/build_intervals.py --replace`。**`build_intervals.py` 默认是既有官方 K 优先、只补空白 ts**（1m 缺根桶不覆盖已有行），只有 1m 时间约定修正/整库重建才用 `--replace` 整文件按 1m 聚合重建。
 - 定时任务（maintenance，**每天 16:30 触发** `RUN_AT=(16,30)`，可用 `ATS_MAINTENANCE_RUN_AT` 覆盖）：
   先 `is_trading_day` 判交易日——**非交易日只记 `skipped_non_trading_day` 并整条跳过**（不 pause/补缺/校验）；
   交易日历不可用（无缓存且刷新失败）fail-closed 跳过当天（K-04）。交易日流程：pause tq_stream →
   `scripts/data/backfill.py --with-secondary`（只补 day/1m + 次主连 L7 的 1m，子进程
   `fetch_exhq.py --only-today`）→ resume → `verify_data.py --future-only` 门禁（未来日期即中止后续）
-  → `build_intervals.py` → `lifecycle.py --interval min1 --days 7 --apply` → `verify_data.py --cross`；
-  backfill 或 future 门禁失败会跳过 build/lifecycle，不继续在异常数据上派生/清理；其余周期由本地聚合
+  → `build_intervals.py`（1m 按精确 session 分桶聚合 3m/5m/15m/30m/60m/4h，与实时 `MultiIntervalAggregator` 同口径）
+  → **末根/末桶完整性门禁 `_integrity_gate`**（1m 末根与全部分钟周期最后桶缺失即 FAIL，跳过 lifecycle/verify）
+  → `lifecycle.py --interval min1 --days 7 --apply` → `verify_data.py --cross`；
+  backfill 或 future 门禁失败会跳过 build/lifecycle，integrity 失败会跳过 lifecycle/verify，不继续在异常数据上派生/清理；day 由 backfill 真实日线提供，不由 build 聚合
 - lifecycle 清理的是 `data/bars/min1`（保留 7 天），**不清理 `1m` 主历史**；`lifecycle.py` 模块 docstring
   与 argparse 描述已同步为“min1 聚合层短期保留、1m 主历史不清理”，以 `--interval min1` 的实际调用为准（K-05/F-21）
-- tq_stream 启动配置：默认 **全部注册品种（当前 86）× 1m/5m/15m/60m**（`TQ_SYMBOLS` / `TQ_INTERVALS` 可覆盖；
-  脚本自身 argparse 默认仅 `1m,5m`）；运行中按 `md.subscribe` 按需追加品种/周期。2026-11-13 探针与容器重启验证 86×4 可启动、RSS 约 1.0GB、无错误
-- 行情分源（F-80，已提交 `4dfdb60`）：`md:last:{symbol}` 语义为 **TQ-only**；CTP 只写账号级
-  `md:ctp:last:{account_id}:{contract}`；读端统一 `QuoteSnapshotReader`，LIVE 无 CTP 即
-  `quote_unavailable` fail-closed，禁止 TQ/日线/旧价替代；账号级 **CTP 服务窗口**来自
+- tq_stream 启动配置：默认 **全部注册品种（当前 86）× 只订阅 1m**（`TQ_SYMBOLS` 可覆盖；`--intervals` 只接受 1m）。
+  **3m/5m/15m/30m/60m/4h/day 全部由 1m 本地 session 聚合**（`bar_aggregation.MultiIntervalAggregator`：按交易时段/午休/夜盘/收盘边界判桶，day 按交易日归属、夜盘归下一交易日；final 落 Parquet、forming 只发布；tick 兜底末根标 `provisional=true, source=tick` 只发 Redis 不落盘）。
+  不再有 86×4=344 个多周期订阅与 TQ 限流；盘中重启可补 1m 缺口上限 `data_length=200`，超窗须 backfill。`ATS_PERSIST_BARS` 控制全周期落盘（兼容旧名 `ATS_PERSIST_MIN1`）
+- 行情分源（F-80，已提交 `4dfdb60`；2026-11-17 增补）：`md:last:{symbol}` 语义为 **TQ-only**；CTP 只写账号级
+  `md:ctp:last:{account_id}:{contract}`，**CTP 源不发布 `md.bar`**（bar 唯一源 tq_stream，避免 CTP tick 聚合覆盖 TQ final）；读端统一 `QuoteSnapshotReader`，LIVE 无 CTP 即
+  `quote_unavailable` fail-closed，禁止 TQ/日线/旧价替代。**快照 TTL 14 天**；收盘后最后一份同源快照质量 `closed`（`available=true`/`executable=false`，保留 last/pre_settlement/change），`stale` 只用于盘中异常。账号级 **CTP 服务窗口**来自
   `trade_accounts.ctp_session_profile`（`STANDARD`/`SIMNOW_7X24`），**同时门控行情与交易连接**：
   `SIMNOW_7X24` 两网关都仅 16:00–次日 09:00，窗口外 trade 不启动/不重连并 INFO 下次开启；
-  `STANDARD` 行情标准日盘/夜盘时段、交易常连；**不按账号名/前置/env 猜测**
+  `STANDARD` 行情标准日盘/夜盘时段、交易常连；**不按账号名/前置/env 猜测**。CTP 动态订阅来源含持仓/策略/保护单/未完成委托/**MANUAL_VIEW**（手动查看默认 TTL 60s、前端 30s 续租；`POST /api/market/ctp/manual-view`）；**无固定 `rb2701` bootstrap**，`MD_CTP_BOOTSTRAP_CONTRACTS` 仅可选冷启动基线
 
 ## CTP / 交易（踩坑定论）
 
@@ -298,7 +301,8 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 ### 策略 SDK 与实例
 - `futures_trading.strategy_sdk.Strategy + Context`：用户代码只允许标准库 + SDK 导入
 - 实例 = 策略版本 + 订阅（symbol@interval）+ mode + 资金切片；多活动实例并发（每实例一个沙箱 worker）
-- `strategy_core --from-db` 是 supervisor：加载实例/代码/state/持仓，预热历史后订阅 md.bar；
+- `strategy_core --from-db` 是 supervisor：加载实例/代码/state/持仓，预热历史后订阅 md.bar
+  （**bar 唯一源是 tq_stream**；CTP 不发 bar，S3）。须忽略 `provisional=true` 的 tick 兜底末根并等 TQ final；
   崩溃恢复只允许保护性平仓，事故写 strategy_logs + audit_log
 - API：`/api/strategies`（代码/版本/实例/start/stop/logs/validate）
 
@@ -398,7 +402,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 | 想靠 Redis AOF 救 pub/sub 丢单 | pub/sub 无回放语义，AOF 不补齐订阅者停机期间的消息 | 2026-11-04 |
 | 用 SimNow 7x24 的 TradeDate 分今昨仓 | 它是虚拟交易日；今昨仓不一致只降级 warning，总持仓不一致才阻断对账 | 2026-11-04 |
 | 用 `_chase_price` 处理用户 LIMIT 单 | LIMIT 必须原价提交，只有 MARKET/OPPONENT/LAST 才追价 | 2026-11-04 |
-| 以为 tq_stream 只订阅 33 品种 1m/5m | 2026-11-13 起 compose 默认全部注册品种（86）× 1m/5m/15m/60m（`TQ_SYMBOLS`/`TQ_INTERVALS` 可覆盖），运行中按 `md.subscribe` 追加；脚本 argparse 默认才是 `1m,5m`（K-03） | 2026-11-13 |
+| 以为 tq_stream 订阅多周期/只订阅部分品种 | 2026-11-16 起只向 TQSDK 订阅 **quote + 1m**（当前 86 quote + 86 个 1m 序列，`--intervals` 只接受 1m）；3m/5m/15m/30m/60m/4h/day 全部由 1m 本地 session 聚合，不再有 86×4=344 个多周期订阅（K-03） | 2026-11-17 |
 | 以为 maintenance 每天都会执行维护 | `RUN_AT=(16,30)` 每天 16:30 触发，但先 `is_trading_day`：非交易日整条跳过，日历不可用 fail-closed（K-04） | 2026-11-13 |
 | 以为 lifecycle 清理 1m 主历史 | 只清 `data/bars/min1`（保留 7 天），`1m` 主历史不动；ops.md 的磁盘清理预期不成立（K-05/F-21） | 2026-11-06 |
 | 以为对账失败阻断所有报单 | F-09=B：`_AccountRouter` 只阻断新开仓/非减仓；只减仓（平仓/撤单）在 `resync_complete` 后放行，resync 未完成仍拒（K-07） | 2026-11-13 |

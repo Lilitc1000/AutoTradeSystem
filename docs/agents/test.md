@@ -109,6 +109,7 @@
 ## 验收惯例
 
 - 图表/行情类改动用真实 Chromium + 真实数据验证，不要用 mock 数据糊弄
+- **行情链路验收点（2026-11-17 口径）**：① `TQ_INTERVALS` 只有 1m、日志无 344 个多周期订阅，3m/5m/15m/30m/60m/4h 由 1m 本地聚合落盘；② 快照 `TTL` 为 14 天，收盘后 `GET /api/market/quote` 返回 `quality=closed`、`available=true`、`executable=false` 且保留 `last/pre_settlement/change`；盘中停更才是 `stale`；③ CTP 源日志/总线无 `md.bar` 发布（bar 仅 tq_stream）；④ 打开品种详情触发 `POST /api/market/ctp/manual-view` 并按 30s 续租、离开后约 60s 退订，无固定 `rb2701` bootstrap；无权限/无 tick 如实展示原因；⑤ `build_intervals.py` 默认不覆盖既有官方 K（同 ts 保留既有行、只补空白），`--replace` 才整文件重建；⑥ maintenance 16:30 日志出现 integrity 门禁 OK/FAIL，缺失末根时跳过 lifecycle/verify。定向回归见 `regression-r1b.txt`（tq_stream/market_router/main_contract）与 `regression-r1c.txt`（bar_aggregation/parquet_store/bar_accumulator/bar_aggregator）
 - 交易/资金类功能验收后，临时测试账号/策略/审计记录必须清理
   （历史上有外键残留教训；清理工具已覆盖回测任务/成交/权益目录）
 - CTP 真连验收注意交易时段：SimNow 7x24 前置只在 16:00–次日 09:00 服务；

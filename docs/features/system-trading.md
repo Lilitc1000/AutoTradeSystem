@@ -1,5 +1,6 @@
 # 交易链路系统行为基线
 状态：2026-11-14 按当前代码事实更新；W12-D 全量门禁 PASS（R0 1661、R1b 421）；**B-001 真实撤单、B-002 探针建仓→系统平仓、B-006 CFFEX/INE 正式时段均已 PASS**；F-10 人工平仓异步 **DONE/PASS**（UI/任务/定向 E2E PASS + 真实 CTP 2026-11-12 验证）；**F-80 行情源权威与执行隔离：已提交 `4dfdb60`（reviewer/UI PASS）**，永久口径见本文「执行行情源（F-80）」与 `inventory.md §8.8/§8.9`；**P2-01/P2-02 admin 多账号收口 DONE（`b24836e`）、P2-03 请求超时 DONE（`cb05621`）**；**W-MA 多账号在线执行已提交（`bcfb99f`+`3b9067c`），摘要见本文「多账号在线执行（W-MA）」**
+> **2026-11-17 行情链路按当前代码更新（未提交）**：CTP 不发布 `md.bar`；快照 TTL 600s→14 天并新增 `closed` 质量（收盘可展示、不可执行，`stale` 仅盘中）；MANUAL_VIEW 默认 TTL 60s/前端 30s 续租，无固定 `rb2701` bootstrap，无权限如实展示。
 
 > 本文件由 test 角色从代码与运行态 OpenAPI 反向生成（2026-11-05），**描述现状，不描述愿望**。
 > 2026-11-12 更新：人工平仓已改为“受理 202 + 网关后台隐藏任务”，本文件同步现状；
@@ -22,7 +23,7 @@
 8. 风控：锁仓检查、平仓前柜台查询、MARKET 追价、幂等键、fail-closed 语义。
 9. 重启恢复：trade_gateway 重启/断线后的订单/成交/持仓补拉、保护单恢复、重启 `CANCELLED` 审计缺口。
 10. 手续费：`commission_source` 现状与 `B-003 EXEMPT` 的限制。
-11. 执行行情源（F-80）：TQ/CTP 分源、账号级 CTP 快照、`quote_unavailable` fail-closed、动态订阅与账号 **CTP 服务窗口** profile（`trade_accounts.ctp_session_profile`，同管行情+交易连接）。永久规则见 `inventory.md §8.8/§8.9`；旧临时设计页 `f80-md-last-authority-design.md` 已删除。
+11. 执行行情源（F-80）：TQ/CTP 分源、账号级 CTP 快照、`quote_unavailable` fail-closed、快照 TTL 14 天与 `closed` 收盘语义、动态订阅（含 MANUAL_VIEW 短租）与账号 **CTP 服务窗口** profile（`trade_accounts.ctp_session_profile`，同管行情+交易连接）。CTP 不发布 `md.bar`，bar 唯一源 tq_stream。永久规则见 `inventory.md §8.8/§8.9`；旧临时设计页 `f80-md-last-authority-design.md` 已删除。
 12. 多账号在线执行（W-MA）：active + retained 并存、DRAINING 实例、retained 会话 OPEN 门控与只减仓放行、`md_gateway` 多账号行情会话。摘要见本文「多账号在线执行（W-MA）」；完整设计见 `live-multi-account-execution-design.md`，行情分源永久口径见 `inventory.md §8.8/§8.9`。
 
 ### 执行行情源（F-80，2026-11-13）
@@ -30,8 +31,9 @@
 **分源与键**
 
 - `{prefix}:md:last:{symbol}` **只由 `tq_stream` 写**，语义为 TQ-only（品种级，历史键名保留）；payload 含 `source="tq"`、`depth_levels`，`contract` 为当前主力合约。
-- `{prefix}:md:ctp:last:{account_id}:{contract}` **只由 `md_gateway` 写**，是当前 active 账号的合约级 CTP 快照；payload 含 `source="ctp"`、`account_id`、同源 `pre_settlement`/盘口，`depth_levels` 为柜台实际档数。
-- 动态订阅辅助键：`md:ctp:want:{account_id}`（期望集合）、`md:ctp:subs:{account_id}`（订阅状态）、`md:ctp:capability:{account_id}:{contract}`（首 tick 能力探测）；控制频道 `md.ctp.subscribe`/`md.ctp.unsubscribe`。两源禁止双写同一 key、禁止跨账号读 CTP 快照。
+- `{prefix}:md:ctp:last:{account_id}:{contract}` **只由 `md_gateway` 写**，是当前 active 账号的合约级 CTP 快照；payload 含 `source="ctp"`、`account_id`、同源 `pre_settlement`/盘口，`depth_levels` 为柜台实际档数。**CTP 源不发布 `md.bar`**（2026-11-17）：bar 唯一源是 `tq_stream`（1m final + 本地 session 聚合），CTP 只发 `md.tick` 与账号级快照，避免 CTP tick 聚合的 OHLCV 覆盖 TQ final。
+- 动态订阅辅助键：`md:ctp:want:{account_id}`（期望集合）、`md:ctp:subs:{account_id}`（订阅状态）、`md:ctp:capability:{account_id}:{contract}`（首 tick 能力探测）；控制频道 `md.ctp.subscribe`/`md.ctp.unsubscribe`。两源禁止双写同一 key、禁止跨账号读 CTP 快照。**无固定 `rb2701` bootstrap**：compose 的 md_gateway 不传 `--symbols`，期望集合完全由动态注册表决定；`MD_CTP_BOOTSTRAP_CONTRACTS` 只是可选冷启动/排障基线。
+- **手动查看（MANUAL_VIEW）**：`POST /api/market/ctp/manual-view`（`{symbol|contract, ttl?, account_id?}`）向注册表登记短租，默认 TTL 60s（`MD_CTP_MANUAL_VIEW_TTL_SECONDS` 上限 600s），重复请求即续租；前端打开品种详情每 30s 续租，离开/切品种/切账号停止续租后自然过期退订。`MANUAL_VIEW` **不替代**持仓/策略/保护单/未完成委托来源；主力解析失败（`9999` 占位）返回 409 要求显式 `contract`；无权限/无 tick 由能力探测如实返回。
 - 配置项 `MD_CTP_UNSUB_GRACE_SECONDS`/`MD_CTP_FIRST_TICK_TIMEOUT_SECONDS`/`MD_CTP_MANUAL_VIEW_TTL_SECONDS`/`MD_CTP_SYNC_INTERVAL_SECONDS`/`MD_CTP_CAPABILITY_TTL_SECONDS`/`MD_CTP_BOOTSTRAP_CONTRACTS` 只控制订阅/探测行为；**CTP 服务窗口不是 env 配置**（账号字段 `ctp_session_profile`，同管行情+交易），见 §8.9。
 
 **选源（应用只经 `QuoteSnapshotReader`）**
@@ -47,13 +49,14 @@
 - 一份快照的 `last/ts/pre_settlement/盘口/contract` 必须同源；禁止跨源补字段。
 - 涨跌幅基准只取同源 `pre_settlement`；缺失/为 0 → `change_pct=null`、展示 `--`，禁止用 `pre_close`/日线补。
 - 盘口按 `depth_levels` 实际档数返回/渲染；CTP 有几档给几档，禁止用 TQ 补档。
-- 所有行情响应带 `source/quality/environment/account_id`；SSE `md.tick` payload 增 `source/account_id`，前端按源分流、不混排。
+- 所有行情响应带 `source/quality/environment/account_id/available/executable`；SSE `md.tick` payload 增 `source/account_id`，前端按源分流、不混排。
+- **收盘（`closed`，2026-11-17）**：最近一段 session 已结束且无新 tick 时，最后一份同源快照质量置 `closed`——`available=true`、`executable=false`，保留 `last`/`pre_settlement`/`change` 供展示；**`stale` 只用于盘中异常超时**。`closed` 只在非研究用途生效，且不得被残留 executable tick 抬回实时。快照 TTL 14 天（保留到下一交易日/长假后），实时性由 reader 按 age 判定（执行 120s / 展示 600s），不以 Redis TTL 判定新鲜度。
 
 **交易出口 fail-closed**
 
 - `trade_gateway` 仍是唯一交易出口。LIVE 开仓/保护单/R-10 必须拿到本账号 CTP 可执行快照；不可用即拒绝（`QUOTE_UNAVAILABLE`/`R10_DATA_UNAVAILABLE`）或保护单本轮延后保持 ARMED，**不得**用 TQ、日线、旧 tick、其他合约或品种价替代。
 - 撤单不依赖行情；平仓若需系统参考价必须来自执行源（LIVE=CTP）；系统自动平仓在行情不可用时延后，用户显式市价平仓的口径按 Q-4 待确认。
-- 动态订阅来源：持仓/策略实例/ARMED 保护单/未完成委托/手动查看；保护单与持仓为硬保留，引用归零宽限 300s 后才可退订；快照 TTL 600s。能力探测按交易时段区分 `no_tick`/`market_closed`，柜台拒绝记 `denied`；不假设实盘一定有某交易所行情。
+- 动态订阅来源：持仓/策略实例/ARMED 保护单/未完成委托/手动查看；保护单与持仓为硬保留，引用归零宽限 300s 后才可退订；快照 TTL 14 天。手动查看（MANUAL_VIEW）默认 TTL 60s，前端 30s 续租。能力探测按交易时段区分 `no_tick`/`market_closed`，柜台拒绝记 `denied`；不假设实盘一定有某交易所行情，无权限如实展示。
 
 ### 多账号在线执行（W-MA，2026-11-14）
 
@@ -70,7 +73,7 @@
 
 - **PostgreSQL**：`orders`、`trades`、`daily_pnl`、`settlements`、`protective_orders`、`audit_log`、`risk_events`，以及 F-10 的 `manual_close_tasks`、`manual_close_legs`、`manual_close_attempts`。`positions` 表只是可重建快照，API 持仓从柜台快照/`trades` 投影，不读该表。
 - **Redis Pub/Sub**：`trade.order`（下单指令）、`trade.order.cancel`（撤单请求）、`trade.order.status`（执行/撤单结果）、`trade.fill`（成交回报）、`trade.account`（账号变更）。
-- **Redis 快照键**：`{prefix}:trade:broker_positions:<account_id>`（TTL 180s）、`{prefix}:trade:reconcile:<account_id>`（TTL 120s）、`{prefix}:trade:reconcile:block:<account_id>`（TTL 120s）、`{prefix}:md:last:<symbol>`（TQ-only，TTL 600s）、`{prefix}:md:ctp:last:<account_id>:<contract>`（账号级 CTP，TTL 600s）。本项目 `prefix=autotrade`。应用读行情统一经 `QuoteSnapshotReader`，不直读 key。
+- **Redis 快照键**：`{prefix}:trade:broker_positions:<account_id>`（TTL 180s）、`{prefix}:trade:reconcile:<account_id>`（TTL 120s）、`{prefix}:trade:reconcile:block:<account_id>`（TTL 120s）、`{prefix}:md:last:<symbol>`（TQ-only，TTL 14 天）、`{prefix}:md:ctp:last:<account_id>:<contract>`（账号级 CTP，TTL 14 天）。本项目 `prefix=autotrade`。应用读行情统一经 `QuoteSnapshotReader`，不直读 key；**行情 TTL 只管保留时长，实时性由 reader 按 age 判定**。
 - **CTP 柜台**：订单/成交/持仓三家查询（`ReqQryOrder`、`ReqQryTrade`、`ReqQryInvestorPosition`）、资金查询（`ReqQryTradingAccount`）、实时 `OnRtnOrder`/`OnRtnTrade`。
 - **Parquet**：日线收盘用于 `DailyPnl` 的浮动盈亏估算（`backend/data/bars/`）。
 
