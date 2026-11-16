@@ -93,6 +93,8 @@ import { alignTradeTsToBar, locateTradeBar, tradeMarkerLabel } from "../lib/trad
 import { localReceiveTime } from "../lib/time_display";
 import { formatRunRange, validateDateRange } from "../lib/backtest_display";
 import KLineChart from "../components/KLineChart.vue";
+import BacktestTimeline from "../components/BacktestTimeline.vue";
+import type { StrategyStateEvent } from "../api/strategies";
 import { useAuthStore } from "../stores/auth";
 import { useThemeStore } from "../stores/theme";
 
@@ -545,10 +547,33 @@ async function onTabChange(next: string | number) {
 
 const chartIntervalOptions = [
   { label: "日线", value: "day" },
+  { label: "4h", value: "4h" },
   { label: "60m", value: "60m" },
+  { label: "30m", value: "30m" },
   { label: "15m", value: "15m" },
+  { label: "5m", value: "5m" },
+  { label: "3m", value: "3m" },
   { label: "1m", value: "1m" },
 ];
+
+/** 状态时间线条目 → 切 K 线 tab 并按品种/周期定位（信号用 bar 闭合时间）。 */
+async function locateTimelineEvent(event: StrategyStateEvent) {
+  if (!event.symbol) return;
+  const ts = event.bar_close_ts ?? event.ts;
+  if (!ts) return;
+  const timeframe = event.timeframe ?? "";
+  const intervalChanged =
+    Boolean(timeframe) && chartIntervalOptions.some((item) => item.value === timeframe);
+  if (intervalChanged) chartInterval.value = timeframe;
+  const symbolChanged = chartSymbol.value !== event.symbol;
+  chartSymbol.value = event.symbol;
+  tradeFocus.value = { symbol: event.symbol, ts };
+  detailTab.value = "chart";
+  if (symbolChanged || intervalChanged || bars.value.length === 0) {
+    bars.value = [];
+    await loadChart();
+  }
+}
 
 /** 下拉选项以 universe 为准；点击成交时若品种不在 universe（脏数据/历史任务）也要能显示。 */
 const chartSymbolOptions = computed(() => {
@@ -982,6 +1007,7 @@ const creating = ref(false);
 const createError = ref<string | null>(null);
 const strategies = ref<StrategyBrief[]>([]);
 const strategiesLoading = ref(false);
+let _strategiesSeq = 0;
 const strategiesError = ref<string | null>(null);
 const strategyDetail = ref<StrategyDetail | null>(null);
 /** F-101：新建弹窗快速切换策略时，旧策略详情/版本响应不得覆盖新选择。 */
@@ -1061,14 +1087,19 @@ const strategyOptions = computed(() =>
 );
 
 const versionOptions = computed(() =>
-  (strategyDetail.value?.versions ?? []).map((item) => ({
-    label: `v${item.version}${item.changelog ? ` · ${item.changelog}` : ""}`,
-    value: item.version,
-  })),
+  // B8：LEGACY 版本只读，不进入回测版本下拉。
+  (strategyDetail.value?.versions ?? [])
+    .filter((item) => item.runnable !== false)
+    .map((item) => ({
+      label: `v${item.version}${item.changelog ? ` · ${item.changelog}` : ""}`,
+      value: item.version,
+    })),
 );
 
 const selectedVersion = computed<StrategyVersion | null>(() => {
-  const versions = strategyDetail.value?.versions ?? [];
+  const versions = (strategyDetail.value?.versions ?? []).filter(
+    (item) => item.runnable !== false,
+  );
   if (!versions.length) return null;
   return versions.find((item) => item.version === createForm.version) ?? versions[versions.length - 1];
 });
@@ -1101,7 +1132,26 @@ async function loadStrategies() {
   strategiesLoading.value = true;
   strategiesError.value = null;
   try {
-    strategies.value = (await strategiesApi.list()).strategies;
+    const list = (await strategiesApi.list()).strategies;
+    const seq = ++_strategiesSeq;
+    // 先展示列表，避免逐条详情（可能慢/挂起）阻塞回测弹窗。
+    strategies.value = list;
+    // B8：LEGACY 不可创建/重跑回测。列表 brief 目前不带 kind/runnable，
+    // 后台逐条拉详情补全后过滤；详情失败时保留策略，避免误伤正常策略。
+    void Promise.all(
+      list.map(async (item) => {
+        if (item.runnable !== undefined) return item.runnable;
+        try {
+          const detail = await strategiesApi.get(item.strategy_id);
+          return detail.runnable !== false && detail.kind !== "LEGACY";
+        } catch {
+          return true;
+        }
+      }),
+    ).then((runnable) => {
+      if (seq !== _strategiesSeq) return;
+      strategies.value = list.filter((_, index) => runnable[index]);
+    });
   } catch (e) {
     strategiesError.value = errorText(e, "策略列表加载失败");
   } finally {
@@ -1177,7 +1227,7 @@ async function onStrategyChange(value: string | number | null) {
     const detail = await strategiesApi.get(strategyId);
     if (seq !== _strategyDetailSeq || createForm.strategyId !== strategyId) return;
     strategyDetail.value = detail;
-    const latest = detail.versions[detail.versions.length - 1];
+    const latest = [...detail.versions].reverse().find((item) => item.runnable !== false);
     createForm.version = latest?.version ?? null;
   } catch (e) {
     if (seq !== _strategyDetailSeq || createForm.strategyId !== strategyId) return;
@@ -1228,6 +1278,12 @@ function validateCreate(): string | null {
   const dateError = validateDateRange(createForm.startDate, createForm.endDate);
   if (dateError) return dateError;
   if (!createForm.strategyId) return "请先在策略库创建策略，再提交回测";
+  if (
+    strategyDetail.value &&
+    (strategyDetail.value.runnable === false || strategyDetail.value.kind === "LEGACY")
+  ) {
+    return "历史策略，需迁移后运行，不能创建回测";
+  }
   if (createForm.version === null) return "请选择策略版本";
   if (createForm.signalIntervals.length === 0) return "用户策略回测必须选择至少一个信号周期";
   const params = buildParamValues(createFields.value, selectedVersion.value?.params, createForm.paramValues);
@@ -1593,6 +1649,15 @@ onBeforeUnmount(() => {
                   @update:page-size="onTradePageSize"
                 />
               </div>
+            </n-tab-pane>
+
+            <n-tab-pane name="timeline" tab="状态时间线">
+              <backtest-timeline
+                :run-id="run.run_id"
+                :report="report"
+                :symbols="symbols"
+                @locate="locateTimelineEvent"
+              />
             </n-tab-pane>
 
             <n-tab-pane name="chart" tab="K 线买卖点">

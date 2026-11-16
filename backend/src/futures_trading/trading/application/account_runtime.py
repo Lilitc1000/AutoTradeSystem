@@ -8,7 +8,7 @@
 
 - POSITION：柜台持仓快照确认有敞口 ∪ 本地 ``positions``（经实例绑定账号）；
 - PROTECTIVE：``protective_orders`` 的 ARMED/TRIGGERED/EXECUTING；
-- PENDING：``strategy_pending_signals`` 的 PENDING/EXECUTING 且实例未 STOPPED；
+- PENDING：``strategy_order_intents`` 的 CLOSE 意图处于活动态且实例未 STOPPED；
 - OPEN_ORDERS：``orders`` 未终态。
 
 W-MA 修订（2026-11-14，331 无快照每 30s 4097）：非 active 账号只有在
@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 
 from ...common.types import ZERO
 from ..infrastructure.persistence.database import database
@@ -36,12 +36,13 @@ from ..infrastructure.persistence.models import (
     Position,
     ProtectiveOrder,
     StrategyInstance,
-    StrategyPendingSignal,
+    StrategyOrderIntent,
     TradeAccount,
     WebUser,
 )
 from .broker_snapshot import read_broker_position_snapshot, snapshot_is_fresh
-from .pending_signal_service import ACTIVE_PENDING_STATUSES, ONLINE_INSTANCE_STATUSES
+from .strategy_intent_service import INTENT_ACTIVE_STATUSES
+from .strategy_service import ONLINE_STATUSES as ONLINE_INSTANCE_STATUSES
 
 logger = logging.getLogger(__name__)
 
@@ -183,29 +184,24 @@ async def _load_protective_ids(account_ids: set[int]) -> set[int]:
 
 
 async def _load_pending_ids(account_ids: set[int]) -> set[int]:
-    """待执行减仓信号（实例在线）。
+    """待执行减仓意图（实例在线）。
 
-    W-MA-A/B 裁决：切换时旧账号 OPEN/UNKNOWN PENDING 一律取消，只有
-    ``intent_hint=CLOSE`` 需要 retained 通道继续执行；因此这里只算减仓意图。
-    STOPPED 实例的 PENDING 由巡检取消，不算 retained。
+    W-MA-A/B 裁决：切换时旧账号 OPEN intent 一律取消，只有 ``action=CLOSE``
+    需要 retained 通道继续执行；因此这里只算减仓意图。STOPPED 实例的活动
+    intent 由停止路径取消，不算 retained。
     """
     async with database.session() as session:
         rows = (
             await session.execute(
-                select(StrategyPendingSignal.account_id)
+                select(StrategyOrderIntent.account_id)
                 .join(
                     StrategyInstance,
-                    StrategyInstance.instance_id == StrategyPendingSignal.instance_id,
+                    StrategyInstance.instance_id == StrategyOrderIntent.instance_id,
                 )
                 .where(
-                    StrategyPendingSignal.account_id.in_(sorted(account_ids)),
-                    StrategyPendingSignal.status.in_(ACTIVE_PENDING_STATUSES),
-                    func.upper(
-                        func.trim(
-                            func.coalesce(StrategyPendingSignal.intent_hint, "")
-                        )
-                    )
-                    == "CLOSE",
+                    StrategyOrderIntent.account_id.in_(sorted(account_ids)),
+                    StrategyOrderIntent.status.in_(INTENT_ACTIVE_STATUSES),
+                    StrategyOrderIntent.action == "CLOSE",
                     StrategyInstance.status.in_(ONLINE_INSTANCE_STATUSES),
                 )
                 .distinct()

@@ -475,5 +475,10 @@ async def test_downgrade_two_steps_drops_runner_columns_then_tables(
         await _index_definition(url, "manual_close_attempts", _UNRESOLVED_INDEX)
         is not None
     )
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    config = Config()
+    config.set_main_option("script_location", str(BACKEND_DIR / "migrations"))
     current = await _fetch_all(url, "SELECT version_num FROM alembic_version")
-    assert current[0][0] == _REVISION
+    assert current[0][0] in ScriptDirectory.from_config(config).get_heads()

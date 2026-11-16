@@ -28,8 +28,8 @@ from futures_trading.trading.application import (
     account_service as account_service_module,
 )
 from futures_trading.trading.application import (
-    pending_signal_service,
     quota_service,
+    strategy_intent_service,
     strategy_service,
 )
 from futures_trading.trading.application.account_runtime import AccountRuntimeSnapshot
@@ -47,7 +47,7 @@ from futures_trading.trading.infrastructure.persistence.models import (
     ProtectiveOrder,
     Strategy,
     StrategyInstance,
-    StrategyPendingSignal,
+    StrategyOrderIntent,
     Trade,
     TradeAccount,
     WebUser,
@@ -69,8 +69,8 @@ async def services(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     monkeypatch.setattr(account_service_module, "database", db)
     monkeypatch.setattr(strategy_service, "database", db)
     monkeypatch.setattr(quota_service, "database", db)
-    monkeypatch.setattr(pending_signal_service, "database", db)
     monkeypatch.setattr(account_runtime_module, "database", db)
+    monkeypatch.setattr(strategy_intent_service, "database", db)
 
     async def no_broker_positions(
         account_ids: list[int],
@@ -219,62 +219,41 @@ async def _seed_instance(
         )
 
 
-def _snapshot(signal_id: str, **overrides: object) -> dict:
-    data = {
-        "pending_id": f"pnd-{signal_id}",
-        "signal_id": signal_id,
-        "signal_reason": "entry",
-        "symbol": "rb",
-        "contract": "rb2510",
-        "interval_minutes": 15,
-        "direction": "LONG",
-        "intent_hint": "OPEN",
-        "signal_ts": SIGNAL_TS.isoformat(),
-        "signal_bar_close": "3500",
-        "atr14_at_signal": "20",
-        "gap_atr_mult": "1",
-        "gap_pct": "0.005",
-        "stop_loss": "3450",
-        "take_profit": None,
-        "trailing_mode": "NONE",
-        "trail_distance": None,
-    }
-    data.update(overrides)
-    return data
-
-
 async def _seed_pending(
-    db: Database,  # noqa: ARG001 - service 使用 monkeypatch 后的 database
+    db: Database,
     *,
     instance_id: str,
-    owner_id: int,
+    owner_id: int,  # noqa: ARG001 - 仅保留调用点语义，intent 行由实例关联 owner
     account_id: int,
     pending_id: str,
     state: str = "PENDING",
     contract: str = "rb2510",
     intent_hint: str = "OPEN",
+    symbol: str = "rb",
 ) -> None:
-    await pending_signal_service.create_pending(
-        instance_id=instance_id,
-        owner_id=owner_id,
-        account_id=account_id,
-        strategy_version_pk=None,
-        snapshot=_snapshot(pending_id, contract=contract, intent_hint=intent_hint),
-    )
-    if state == "EXECUTING":
-        await pending_signal_service.apply_pending_ops(
-            instance_id,
-            [
-                {
-                    "op": "transition",
-                    "pending_id": f"pnd-{pending_id}",
-                    "status": "EXECUTING",
-                    "reason": "test",
-                }
-            ],
-            owner_id=owner_id,
-            account_id=account_id,
-            strategy_version_pk=None,
+    action = "CLOSE" if intent_hint.strip().upper() == "CLOSE" else "OPEN"
+    now = datetime.now(UTC)
+    async with db.session() as session:
+        session.add(
+            StrategyOrderIntent(
+                intent_id=f"int-{pending_id}",
+                intent_key=f"key-{pending_id}",
+                instance_id=instance_id,
+                account_id=account_id,
+                rule_id="rule-1",
+                symbol=symbol,
+                contract=contract,
+                action=action,
+                direction="LONG",
+                quantity_mode="RISK",
+                requested_lots=None,
+                signal_bar_close_ts=SIGNAL_TS,
+                signal_bar_close=Decimal("3500"),
+                signal_timeframe="15m",
+                execution_timeframe="1m",
+                execution_open_ts=now,
+                status=state,
+            )
         )
 
 
@@ -351,14 +330,16 @@ async def _get_instance(db: Database, instance_id: str = "si-switch") -> Strateg
         ).scalar_one()
 
 
-async def _pending(db: Database, instance_id: str = "si-switch") -> list[StrategyPendingSignal]:
+async def _pending(
+    db: Database, instance_id: str = "si-switch"
+) -> list[StrategyOrderIntent]:
     async with db.session() as session:
         return list(
             (
                 await session.execute(
-                    select(StrategyPendingSignal)
-                    .where(StrategyPendingSignal.instance_id == instance_id)
-                    .order_by(StrategyPendingSignal.id)
+                    select(StrategyOrderIntent)
+                    .where(StrategyOrderIntent.instance_id == instance_id)
+                    .order_by(StrategyOrderIntent.id)
                 )
             )
             .scalars()
@@ -439,6 +420,7 @@ class TestControlledSwitch:
             state="EXECUTING",
             contract="rb2605",
             intent_hint="OPEN",
+            symbol="hc",
         )
 
         result = await AccountService().activate(
@@ -531,6 +513,7 @@ class TestStopCancelsPending:
             pending_id="sig-stop-executing",
             state="EXECUTING",
             contract="rb2605",
+            symbol="hc",
         )
         await strategy_service.stop_instance(
             "si-switch", actor_id=user.id, actor_name=user.username, is_admin=False

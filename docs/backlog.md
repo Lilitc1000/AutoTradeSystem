@@ -55,6 +55,20 @@
 
 > 已移出本表（DONE，证据见 `baseline-findings.md §0`）：B-001（真实撤单 PASS）、B-010（F-88/F-89 真实行情 PASS）、B-011（F-87 运行态 PASS）、B-014（账号环境/手动单 PASS）、B-015（SHADOW 移除/BACKTEST PASS）、B-016（绑定/受控切换 PASS）、F-10（人工平仓异步真实 CTP PASS，证据 `20261112/f10-real-ctp/`）。
 
+### 1.2 B8 批次（Strategy IR / 多周期多运行时，计划中，未开工）
+
+> 需求：`requirements/current.md` R-23.1～R-23.8（父项与子项均 `MISSING`）；契约源：`docs/features/strategy-ir-and-runtime.md`；UI 规格：`docs/agents/b8-strategy-ui-spec.md §10`。
+> 本表只记录批次待办与阻塞，**不承担需求完成状态**；验收编号 `W-B8-01`～`W-B8-64`，证据目录 `backend/data/acceptance/<YYYYMMDD>/b8{a,b,c,d,e}/`。
+> 共同门禁：`ruff check`、`mypy`、受影响 pytest；R0 只在 B8-E 收口跑一次（不双跑）。每批实现前出 1 页设计，reviewer 只审本批 diff（最多 2 轮）。
+
+| 批次 | 范围 | 状态 | owner | 依赖/触发 | 下一步/证据 |
+|---|---|---|---|---|---|
+| B8-A | PLAN/IR v1 契约与编译；validate/expand；PLAN↔IR/CODE 一致性；`strategy_versions`/`strategy_instances` 新列；四个新表与索引；旧版本回填 `LEGACY`；旧 pending 重命名归档；数据覆盖检查；**不切换运行时** | OPEN（未开工） | backend/architect | 无；可与 B8-B 引擎骨架并行 | 先冻结 PLAN/IR JSON Schema 与错误码；交付 W-B8-01～14、58～63 的 API/单测/迁移证据；门禁：受影响 pytest + MIG + ruff/mypy |
+| B8-B | IR 回测运行时：事件时钟/排序、闭合 bar/as-of、per-symbol state、单根执行窗口、ownership、lookahead、`IrBacktestEngine`、timeline Parquet、报告扩展 | OPEN（未开工） | backend/test | B8-A（schema/编译/模型） | 实现 `15m→3m`、`1h→15m`、多品种、OR/NOT 夹具与取消夹具；交付 W-B8-15～36、51 的回测部分；门禁：R1 + 受影响 pytest |
+| B8-C | IR/CODE 实盘运行时；tick 执行时钟；`strategy_order_intents` 单根窗口；ownership 实盘；SDK v2 + 私有属性防护；断线/迟到/恢复；账号切换/DRAINING；状态事件/Redis；风控出口 | OPEN（未开工；**实盘宣称段受 D-B8-01 阻塞**） | backend/ops/test | B8-B；**tick 压测 2026-11-16（D-B8-01）PASS 才可宣称实盘 `next_open`** | 未 PASS 时 LIVE 启动 fail-closed（`EXECUTION_CAPABILITY_UNAVAILABLE`），SIM 合成 tick 受控验证；交付 W-B8-37～41、42～45、52、64；真实 SIM 链路证据或 BLOCKED 记录 |
+| B8-D | state/events/ownership/timeline API；前端 IR 规则/条件树/状态机表格/动作/执行/冷却/参数；CODE PLAN 元数据；常用策略自动 PLAN；预设预览；实例状态面板；回测时间线；LEGACY 只读；未声明；`vue-tsc`/Vitest/E2E | OPEN（未开工） | frontend/ui/test | B8-A + B8-B（timeline）；B8-C 可与 D 并行，实盘面板验收需 C | 交付 W-B8-46～52；E2E 走 `bash scripts/test/run_e2e.sh`；UI 走查按 `b8-strategy-ui-spec.md §10` 八条逐项 |
+| B8-E | 旧实例硬停运与 LEGACY 只读切换；旧 pending 归档/重命名；旧运行时/旧 pending 引用删除；历史回测只读；报告/事件版本兼容；性能/写放大；迁移演练；R-23/R-11.9 回写材料 | OPEN（未开工；**受 D-B8-02 停运窗口阻塞**） | backend/ops/test | B8-B/C/D；**用户确认停运/迁移窗口（D-B8-02）** | 无窗口不执行切换、不宣称 B8 完成；交付 W-B8-53～57；R0（一次）+ R1 + MIG + `vue-tsc` + Vitest + 指定 E2E；验收汇总与产品回写建议 |
+
 ## 2. P2 优化（不阻塞主账本）
 
 | ID | 项 | 影响 | 下一步 |
@@ -127,7 +141,7 @@
 | R-20 | 回测/行情 | 现有六档 `liquidity_tier` 分组，无「散户可做」组；前端会暴露 `TIER_*`/`NO_GATE` 等内部 key | 品种选择器固定三组：10 万门槛 / 50 万门槛 / 散户可做；`NO_GATE` 仅内部使用、前端不显示；数据缺失归 `UNKNOWN`；真实接口统计三组+UNKNOWN 计数（不预设数字） | 已实现（B7.1 `6411535`）：硬编码适当性映射 + 三组树 + `NO_GATE` 隐藏；真实 86 = 9/18/59；matrix R-20/R-11.10=`VERIFIED_DONE` |
 | R-21 | 回测/行情 | 默认只按 HIGH+MEDIUM 勾选，无评分排名 | **仅散户组内**按评分排名：Top20 高、21-40 中、其余低；10/50 组不参与；默认 = 散户组高+中；`UNKNOWN` 不默认；不猜 final list/权重 | 已实现（B7.1 `6411535`）：20 日日均成交额组内排名；真实 HIGH20/MEDIUM20/LOW14/UNKNOWN5，默认 40；matrix R-21=`VERIFIED_DONE`；stale 真实数据分支未验（非阻塞） |
 | R-22 | 策略库 | 策略库只有用户策略/DB 行，默认策略只在回测弹窗以内置项出现 | 用户**创建时** seed 普通策略副本（owner=本人），可编辑/删除/回测/运行；**删后不重建**；不暴露只读内置入口 | 已实现（B7.2 `02f9bf9`）：模板注册表 + 创建 seed 普通副本 + 删除不重建；迁移 `b7d2e3f4a5b6` 已执行主库；matrix R-22=`VERIFIED_DONE` |
-| R-23 | 策略/回测 | 回测/实例只有一组信号周期 + 单执行周期，无法表达每周期独立参数与持仓归属 | 一个策略多规则 `context→trigger`（可同时 15m→3m、1h→15m）；每周期独立指标/ATR；只用闭合 bar；同品种持仓归属开仓规则、平到 0 释放；默认不反手/不叠加/不接管外部持仓 | OPEN：matrix R-23=`MISSING`（无规则列表/持仓归属；B7 未涉及，下一批 B8；owner=product/architect/backend/frontend） |
+| R-23 | 策略/回测 | 回测/实例只有一组信号周期 + 单执行周期，无法表达每周期独立参数与持仓归属；无 PLAN/IR、无执行窗口、无状态事件 | **STRATEGY_PLAN + Strategy IR v1 / CODE**：多规则多周期（同时 15m→3m、1h→15m）；每周期独立指标/ATR；只用闭合 bar/as-of；持仓归属开仓规则、平到 0 释放；默认不反手/不叠加/不接管外部；`next_open` 单根窗口、无 TTL；无旧运行时兼容层 | OPEN：matrix R-23 **拆为 R-23.1～R-23.8，父项与 8 子项均 `MISSING`**（设计已冻结 `docs/features/strategy-ir-and-runtime.md`，实现计划见 §1.2 B8-A～E；B8-C 受 D-B8-01、B8-E 受 D-B8-02 阻塞；owner=product/architect/backend/frontend/test） |
 | R-24 | 策略库 | 新建策略是「代码 + schema/参数 JSON」；无常用策略表单、无 CodeMirror6 | 新建二选一：常用策略（只表单）/ 自定义策略（CodeMirror6 + `PARAM_SCHEMA`）；表单显示 label 不显示 key；禁止 JSON | 已实现（B7.2 `02f9bf9`）：双入口 + CodeMirror6 + `PARAM_SCHEMA` + 无 JSON；matrix R-24=`VERIFIED_DONE` |
 
 ## 4.1 R 需求实施批次（设计已通过 2026-11-07）
@@ -137,6 +151,7 @@
 > 见 matrix R-11.*（0 MISSING / 2 PARTIAL / 1 IU / 1 SUPERSEDED / 8 VD）与 R-17.*（0 MISSING / 3 IU / 3 VD，2026-11-15 B6 回写；B6.5 再升级 R-11.7/11.8）。
 > 原则：设计已通过，按批次实现；批次 A/A1 已闭环，**W12-A 已提交 `6d66773`**；**W12-B/C1 最终已提交 `7210f1d`（R0 1489），真实链路已直测通过**；**W12-C2 功能/UI/test PASS 且已提交 `e0cf3d1`**；**W12-D 全量门禁 PASS（R0 1661、R1b 421、E2E 96 passed；`market_quotes` 114/160 复跑 PASS、F-72 22:08 复跑 PASS）**，本地遗留修复随 `021a050`/`83f3832` 提交。批次间可并行，批次内按优先级串行。
 > **2026-11-15 B7.1/B7.2（`6411535`/`02f9bf9`）**：R-20/R-21（流动性三组 + 散户评级/默认）、R-22（默认副本）、R-24（双入口）已实现并 T3 验收；matrix 对应 `VERIFIED_DONE`；**R-23 多周期多规则仍 MISSING，留 B8**。
+> **2026-11-15 B8/R-23 拆分**：R-23 由单条拆为 R-23.1～R-23.8（父项与子项均 `MISSING`），配置形态改为 `STRATEGY_PLAN + Strategy IR v1 / CODE`；**设计已冻结、实现未开始**，批次与阻塞见 §1.2；本表 R-23 行不再使用 `context→trigger` 作为实现口径。
 > 标记：🎨 = 需 ui 设计稿；🏛 = 需 architect 设计页；⚙ = 后端/前端局部修复，无需设计稿。
 > 统一验收门禁：前端 `npx vue-tsc -b` + `bash scripts/test/run_e2e.sh`；后端对应 pytest；交易/行情类需真实或仿真证据，环境不可得记 BLOCKED。
 > **本表只保留未完成项**；已 DONE 条目（F-01/F-78/F-81/F-82/F-87/F-88/F-89/F-90～F-96/F-104～F-106/F-108）已移出，证据见 `baseline-findings.md §0` 与 git。
@@ -233,7 +248,7 @@
 
 > 来源：313 条 `PAGE-ACT` × 需求归属 × 测试证据交叉检查（`current.md §13`）。
 > 本节只列待办，不改需求状态；需求状态唯一源仍是 `current.md`。
-> **2026-11-15 回写**：R-11.1/2/4/6、R-17.1/2、P2-01 已升级 `VERIFIED_DONE`；**B6 再升级 R-11.3/11.5/R-17.3；B6.5 再升级 R-11.7/11.8、R-02；B7 再升级 R-20/R-21/R-22/R-24 与 R-11.10**（见 `current.md §0.4`，R-23 仍 MISSING）；
+> **2026-11-15 回写**：R-11.1/2/4/6、R-17.1/2、P2-01 已升级 `VERIFIED_DONE`；**B6 再升级 R-11.3/11.5/R-17.3；B6.5 再升级 R-11.7/11.8、R-02；B7 再升级 R-20/R-21/R-22/R-24 与 R-11.10**（见 `current.md §0.4`）；**B8 仅把 R-23 拆为 R-23.1～R-23.8，父项与子项均 `MISSING`，未实现**；
 > 本节 D-09 的 7 项浏览器 FAIL 大部分已关闭，剩余项见 D-09。
 > 统计（11-14 快照，动作层未复算）：动作级闭环 **94/313 = 30.0%**；有测试 112/313；有需求归属 154/313；
 > 120 条动作只有页面级覆盖；81 条逐动作 GAP；**11-14 为 38 IU 中 29 条无有效测试；B6.5 后 IU 36、B7 后 IU 35（D-07）**。

@@ -10,6 +10,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import select
 
 from futures_trading.common.security import hash_password
 from futures_trading.trading.application import strategy_service
@@ -49,6 +50,33 @@ async def _seed_strategy(db: Database) -> tuple[SimpleNamespace, str]:
     strategy = await strategy_service.create_strategy(
         name="router", code=CODE, owner_id=user_id, is_admin=False
     )
+    # B8-A：旧创建路径默认 LEGACY；本文件测实例创建契约，标记为可运行 CODE。
+    async with db.session() as session:
+        version = (
+            await session.execute(
+                select(models.StrategyVersion).where(
+                    models.StrategyVersion.strategy_pk == strategy["id"],
+                    models.StrategyVersion.version == 1,
+                )
+            )
+        ).scalar_one()
+        version.kind = "CODE"
+        version.plan = {
+            "schema_version": 1,
+            "source": "custom_code",
+            "universe": {"mode": "symbols", "symbols": ["rb"]},
+            "timeframes": {"execution": "1m", "evaluation": ["15m"]},
+            "rules": [
+                {
+                    "id": "demo",
+                    "name": "示例",
+                    "summary": "示例规则",
+                    "execution": {"timeframe": "1m", "mode": "next_open"},
+                }
+            ],
+        }
+        version.plan_schema_version = 1
+        version.plan_hash = "a" * 64
     student = SimpleNamespace(
         id=user_id, role="user", live_enabled=False, username="router-user"
     )
@@ -64,7 +92,7 @@ async def test_create_instance_without_active_account_is_stopped(router_db: Data
     user, strategy_id = await _seed_strategy(router_db)
     result = await strategies.new_instance(
         strategy_id,
-        strategies.InstanceCreate(version=1, subscriptions=["rb@15m"]),
+        strategies.InstanceCreate(version=1),
         user,
     )
     assert result["status"] == "STOPPED"
@@ -78,7 +106,7 @@ async def test_old_client_mode_is_ignored(router_db: Database) -> None:
     """旧前端多传 mode 不 422，也不影响新语义。"""
     user, strategy_id = await _seed_strategy(router_db)
     payload = strategies.InstanceCreate.model_validate(
-        {"version": 1, "subscriptions": ["rb@15m"], "mode": "BACKTEST"}
+        {"version": 1, "mode": "BACKTEST"}
     )
     result = await strategies.new_instance(strategy_id, payload, user)
     assert result["status"] == "STOPPED"

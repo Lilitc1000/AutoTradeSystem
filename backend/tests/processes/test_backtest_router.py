@@ -240,6 +240,61 @@ class TestRunTrades:
         assert exc.value.status_code == 404
 
 
+class TestRunTimeline:
+    """B8-B：回测时间线 API（鉴权/参数转发/空结果）。"""
+
+    async def test_timeline_returns_parquet_payload(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await _seed_runs(db)
+        _wire(monkeypatch, db)
+        calls: dict[str, Any] = {}
+
+        def _fake_load(run_id: str, **kwargs: Any) -> dict[str, Any]:
+            calls["run_id"] = run_id
+            calls.update(kwargs)
+            return {"items": [{"seq": 1, "event_type": "CONDITION_TRUE"}], "total": 1, "has_more": False}
+
+        monkeypatch.setattr(backtest, "load_timeline", _fake_load)
+        result = await backtest.get_timeline(
+            "bt-user-a",
+            _user(8101),
+            offset=10,
+            limit=50,
+            symbol="rb",
+            rule_id="s1",
+            event_type="CONDITION_TRUE",
+        )
+        assert result["source"] == "parquet"
+        assert result["total"] == 1
+        assert calls == {
+            "run_id": "bt-user-a",
+            "offset": 10,
+            "limit": 50,
+            "symbol": "rb",
+            "rule_id": "s1",
+            "event_type": "CONDITION_TRUE",
+        }
+
+    async def test_timeline_other_user_is_404(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await _seed_runs(db)
+        _wire(monkeypatch, db)
+        with pytest.raises(HTTPException) as exc:
+            await backtest.get_timeline(
+                "bt-user-a",
+                _user(8102),
+                offset=0,
+                limit=500,
+                symbol=None,
+                rule_id=None,
+                event_type=None,
+            )
+        assert exc.value.status_code == 404
+        assert exc.value.detail["code"] == "BACKTEST_RUN_NOT_FOUND"
+
+
 class TestCreateJobDefaultVersion:
     async def _seed_strategy(self, db: Database) -> tuple[SimpleNamespace, str]:
         async with db.session() as session:
@@ -255,6 +310,33 @@ class TestCreateJobDefaultVersion:
         await strategy_service.add_version(
             strategy["strategy_id"], code=CODE, owner_id=user_id, is_admin=False
         )
+        # B8-A：旧创建路径默认 LEGACY；回测入口要求可运行 CODE 版本。
+        async with db.session() as session:
+            versions = (
+                await session.execute(
+                    select(models.StrategyVersion).where(
+                        models.StrategyVersion.strategy_pk == strategy["id"]
+                    )
+                )
+            ).scalars().all()
+            for version in versions:
+                version.kind = "CODE"
+                version.plan = {
+                    "schema_version": 1,
+                    "source": "custom_code",
+                    "universe": {"mode": "symbols", "symbols": ["rb"]},
+                    "timeframes": {"execution": "1m", "evaluation": ["15m"]},
+                    "rules": [
+                        {
+                            "id": "demo",
+                            "name": "示例",
+                            "summary": "示例规则",
+                            "execution": {"timeframe": "1m", "mode": "next_open"},
+                        }
+                    ],
+                }
+                version.plan_schema_version = 1
+                version.plan_hash = "a" * 64
         return _user(user_id), strategy["strategy_id"]
 
     async def test_missing_version_uses_current_version(
@@ -472,3 +554,104 @@ class TestScanDateRange:
                 grid={"fast_window": [5, 10]},
                 start_date="2026-13-01",
             )
+
+
+class TestCreateJobRuntimeGate:
+    """B8-A：回测入口不得重跑 LEGACY，也不得静默回退 IR 内置回测。"""
+
+    async def _seed(self, db: Database, kind: str) -> tuple[int, str]:
+        async with db.session() as session:
+            user = models.WebUser(username=f"bt-{kind}", password_hash="x", role="user")
+            session.add(user)
+            await session.flush()
+            user_id = int(user.id)
+        strategy = await strategy_service.create_strategy(
+            name=f"gate-{kind}", code=CODE, owner_id=user_id, is_admin=False
+        )
+        if kind == "IR":
+            async with db.session() as session:
+                version = (
+                    await session.execute(
+                        select(models.StrategyVersion).where(
+                            models.StrategyVersion.strategy_pk == strategy["id"]
+                        )
+                    )
+                ).scalar_one()
+                version.kind = "IR"
+                version.plan = {
+                    "schema_version": 1,
+                    "source": "form_generated",
+                    "universe": {"mode": "symbols", "symbols": ["rb"]},
+                    "timeframes": {"execution": "1m", "evaluation": ["15m"]},
+                    "rules": [
+                        {
+                            "id": "demo",
+                            "name": "示例",
+                            "summary": "示例规则",
+                            "execution": {"timeframe": "1m", "mode": "next_open"},
+                        }
+                    ],
+                }
+                version.plan_schema_version = 1
+                version.plan_hash = "a" * 64
+                version.ir = {"schema_version": 1}
+                version.ir_schema_version = 1
+                version.compiled_hash = "b" * 64
+        return user_id, str(strategy["strategy_id"])
+
+    async def test_legacy_version_is_readonly(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _wire(monkeypatch, db)
+        user_id, strategy_id = await self._seed(db, "LEGACY")
+        with pytest.raises(HTTPException) as exc:
+            await backtest.create_job(
+                backtest.JobRequest(
+                    symbols=["rb"],
+                    strategy_id=strategy_id,
+                    signal_intervals=["15m"],
+                ),
+                _user(user_id),
+            )
+        assert exc.value.status_code == 422
+        assert exc.value.detail["code"] == "LEGACY_BACKTEST_READONLY"
+
+    async def test_ir_version_creates_ir_backtest_job(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """B8-B：IR 版本走 IR 引擎；universe/timeframes/execution 取冻结 PLAN。"""
+        _wire(monkeypatch, db)
+        user_id, strategy_id = await self._seed(db, "IR")
+        captured: dict[str, Any] = {}
+
+        async def _fake_create(spec: Any, *, owner_id: int, enforce_quota: bool) -> str:
+            del owner_id, enforce_quota
+            captured["spec"] = spec
+            return "bt-ir-fake"
+
+        async def _noop(_run_id: str) -> None:
+            return None
+
+        async def _noop_audit(*_args: object, **_kwargs: object) -> None:
+            return None
+
+        monkeypatch.setattr(backtest, "create_run", _fake_create)
+        monkeypatch.setattr(backtest, "enqueue", _noop)
+        monkeypatch.setattr(backtest, "record_audit", _noop_audit)
+        result = await backtest.create_job(
+            backtest.JobRequest(
+                symbols=["hc"],  # 请求品种被 PLAN universe 覆盖
+                strategy_id=strategy_id,
+                signal_intervals=["30m"],  # 请求周期被 PLAN 覆盖
+                execution_interval="5m",
+            ),
+            _user(user_id),
+        )
+        assert result["run_id"] == "bt-ir-fake"
+        spec = captured["spec"]
+        assert spec.strategy_kind == "IR"
+        assert spec.plan is not None and spec.ir is not None
+        assert spec.symbols == ("rb",)
+        assert spec.signal_intervals == ("15m",)
+        assert spec.execution_interval == "1m"
+        assert spec.plan_hash == "a" * 64

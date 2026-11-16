@@ -9,6 +9,7 @@
 | `scripts/agent/` | 多 agent 工作流的固定执行入口 | 测试、日志采集、证据落盘 |
 | `scripts/dev/` | 开发环境工具 | 容器连接、环境生成 |
 | `scripts/test/` | 跨端测试入口 | E2E、跨前后端验收 |
+| `scripts/bench/` | 性能/压测入口 | tick 订阅压测（`tick_load.py`） |
 | `backend/scripts/` | 后端领域脚本，依赖 backend 环境 / PYTHONPATH | 数据管道、修复、播种、调试、CTP 探针 |
 | `frontend/` | 无独立 scripts 目录 | 命令见 `frontend/package.json` |
 
@@ -19,6 +20,7 @@
 | `dev/ats.py` | Windows/WSL → devcontainer 的 SSH 统一入口（exec/ls/cat/put/sync） | 开发环境 |
 | `dev/ensure_env.py` | 合并补齐 `.devcontainer/.env`：保留未知键、既有值与换行（LF/CRLF），有变化时先备份为 `.env.bak.<UTC时间戳>`（0600，仅保留最近 5 个）；`--env` 当前仅 `dev` | 开发环境 |
 | `test/run_e2e.sh` | 跨端 E2E：播种临时账号 + 独立 Playwright 容器 | 跨模块测试 |
+| `bench/tick_load.py` | TQ tick 订阅压测：吞吐/间隔/队列/RSS/重连/聚合，支持 `--dry-run` | 压测 |
 | `agent/` | 子 agent 测试/日志/证据固定入口，见 `agent/README.md` | agent 工作流 |
 
 ## 新增脚本决策树

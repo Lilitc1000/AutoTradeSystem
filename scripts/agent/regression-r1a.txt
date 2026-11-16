@@ -1,6 +1,7 @@
 # R1a 交易核心与账户（domain + application + persistence；每行一个 pytest 文件）
 # 实现者改交易/账户/策略相关模块时优先跑本组；R1 全量由 test/门禁跑。
 tests/domain/test_order.py
+tests/domain/test_strategy_ir.py
 tests/application/test_fill_writer.py
 tests/application/test_projections.py
 tests/application/test_reconciliation.py
@@ -15,15 +16,13 @@ tests/application/test_execution.py
 tests/application/test_strategy_runtime.py
 tests/application/test_strategy_runtime_pending.py
 tests/application/test_strategy_draining.py
-tests/application/test_pending_signal_service.py
 tests/application/test_user_management.py
 tests/application/test_account_service.py
 tests/application/test_account_environment.py
 tests/application/test_strategy_instance_binding.py
 tests/application/test_account_switch.py
 tests/application/test_account_runtime.py
-tests/application/test_pending_signal_retained.py
-tests/persistence/test_pending_signals.py
+tests/application/test_strategy_intent_service.py
 tests/application/test_equity_curve.py
 tests/application/test_protective_orders_oco.py
 tests/application/test_margin_risk.py
@@ -32,3 +31,12 @@ tests/application/test_manual_close_service.py
 tests/processes/test_manual_close_runner.py
 tests/application/test_ctp_subscription_registry.py
 tests/application/test_default_strategy_seed.py
+tests/application/test_strategy_ir_validate.py
+tests/application/test_strategy_ir_legacy.py
+tests/application/test_strategy_runtime_retired.py
+tests/application/test_strategy_ir_backtest.py
+tests/application/test_strategy_ir_runtime.py
+tests/application/test_backtest_service_ir.py
+tests/infrastructure/test_timeline_store.py
+tests/application/test_backtest_timeline_isolation.py
+tests/application/test_strategy_state_service.py

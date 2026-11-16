@@ -32,6 +32,9 @@ class BacktestReport:
     trades: list[dict[str, object]] = field(default_factory=list)
     signal_stats: dict[str, int] = field(default_factory=dict)
     created_at: datetime | None = None
+    # B8-B：IR 回测的结构化状态事件（与 strategy_state_events 同 schema）。
+    # 回测只落 timeline.parquet，不写 strategy_state_events，也不进入报告 JSONB。
+    timeline: list[dict[str, object]] = field(default_factory=list)
 
     def to_dict(
         self,

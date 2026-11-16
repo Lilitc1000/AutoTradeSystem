@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
@@ -12,8 +12,8 @@ from sqlalchemy import select
 from futures_trading.common.errors import ValidationError
 from futures_trading.common.security import hash_password, verify_password
 from futures_trading.trading.application import (
-    pending_signal_service,
     quota_service,
+    strategy_intent_service,
     strategy_service,
     user_service,
 )
@@ -23,7 +23,8 @@ from futures_trading.trading.infrastructure.persistence.models import (
     RiskEvent,
     Strategy,
     StrategyInstance,
-    StrategyPendingSignal,
+    StrategyOrderIntent,
+    StrategyVersion,
     TradeAccount,
     UserQuota,
     WebUser,
@@ -42,13 +43,58 @@ class Demo(Strategy):
 """
 
 
+_RUNTIME_PLAN: dict[str, object] = {
+    "schema_version": 1,
+    "source": "custom_code",
+    "universe": {"mode": "symbols", "symbols": ["rb"]},
+    "timeframes": {"execution": "1m", "evaluation": ["15m"]},
+    "rules": [
+        {
+            "id": "demo",
+            "name": "示例",
+            "summary": "示例规则",
+            "execution": {"timeframe": "1m", "mode": "next_open"},
+        }
+    ],
+}
+
+
+async def _mark_code(db: Database, strategy_id: str, version: int = 1) -> None:
+    """B8-A：测试版本标记为可运行 CODE（旧创建路径默认 LEGACY）。"""
+    async with db.session() as session:
+        strategy = (
+            await session.execute(
+                select(Strategy).where(Strategy.strategy_id == strategy_id)
+            )
+        ).scalar_one()
+        row = (
+            await session.execute(
+                select(StrategyVersion).where(
+                    StrategyVersion.strategy_pk == strategy.id,
+                    StrategyVersion.version == version,
+                )
+            )
+        ).scalar_one()
+        row.kind = "CODE"
+        row.plan = dict(_RUNTIME_PLAN)
+        row.plan_schema_version = 1
+        row.plan_hash = "a" * 64
+
+
 @pytest.fixture
 async def services(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     monkeypatch.setattr(user_service, "database", db)
     monkeypatch.setattr(quota_service, "database", db)
     monkeypatch.setattr(strategy_service, "database", db)
-    # 用户禁用/撤销实盘会联动取消 PENDING，必须一起指向测试库。
-    monkeypatch.setattr(pending_signal_service, "database", db)
+    monkeypatch.setattr(strategy_intent_service, "database", db)
+    original_create = strategy_service.create_strategy
+
+    async def create_runnable(**kwargs: object) -> dict[str, object]:
+        result = await original_create(**kwargs)  # type: ignore[arg-type]
+        await _mark_code(db, str(result["strategy_id"]))
+        return result
+
+    monkeypatch.setattr(strategy_service, "create_strategy", create_runnable)
     return db
 
 
@@ -103,11 +149,27 @@ async def _seed_instance(
         )
         session.add(strategy)
         await session.flush()
+        version = StrategyVersion(
+            strategy_pk=strategy.id,
+            version=1,
+            params={},
+            code=CODE,
+            code_hash=f"hash-{instance_id}",
+            params_schema={},
+            changelog="test",
+            kind="CODE",
+            plan=dict(_RUNTIME_PLAN),
+            plan_schema_version=1,
+            plan_hash="a" * 64,
+        )
+        session.add(version)
+        await session.flush()
         session.add(
             StrategyInstance(
                 instance_id=instance_id,
                 owner_id=owner_id,
                 strategy_pk=strategy.id,
+                strategy_version_pk=version.id,
                 param_version=1,
                 mode="SIM",
                 account_id=account_id,
@@ -118,6 +180,11 @@ async def _seed_instance(
                 capital_slice=Decimal("1000000"),
                 slice_peak=Decimal("1000000"),
                 daily_pnl=Decimal("0"),
+                runtime_kind="CODE",
+                plan_snapshot=dict(_RUNTIME_PLAN),
+                plan_schema_version=1,
+                plan_hash="a" * 64,
+                last_event_seq=0,
             )
         )
 
@@ -168,25 +235,35 @@ async def _active_admin_names(db: Database) -> list[str]:
 
 
 async def _seed_pending(
-    db: Database, *, instance_id: str, owner_id: int, pending_id: str = "p-1"
+    db: Database,
+    *,
+    instance_id: str,
+    owner_id: int,  # noqa: ARG001 - intent 行经实例关联 owner
+    pending_id: str = "p-1",
+    account_id: int | None = None,
+    action: str = "OPEN",
 ) -> None:
     now = datetime.now(UTC)
     async with db.session() as session:
         session.add(
-            StrategyPendingSignal(
-                pending_id=pending_id,
+            StrategyOrderIntent(
+                intent_id=f"int-{pending_id}",
+                intent_key=f"key-{pending_id}",
                 instance_id=instance_id,
-                owner_id=owner_id,
-                signal_id=f"sig-{pending_id}",
+                account_id=account_id,
+                rule_id="rule-1",
                 symbol="rb",
                 contract="rb2701",
-                interval_minutes=15,
+                action=action,
                 direction="LONG",
-                signal_ts=now,
+                quantity_mode="RISK",
+                requested_lots=None,
+                signal_bar_close_ts=now,
                 signal_bar_close=Decimal("3000"),
-                gap_atr_mult=Decimal("1"),
-                gap_pct=Decimal("0.005"),
-                expires_at=now + timedelta(days=1),
+                signal_timeframe="15m",
+                execution_timeframe="1m",
+                execution_open_ts=now,
+                status="PENDING",
             )
         )
 
@@ -440,14 +517,12 @@ class TestQuotas:
             strategy_service.create_instance(
                 strategy["strategy_id"],
                 version=1,
-                subscriptions=["rb@15m"],
                 owner_id=user.id,
                 is_admin=False,
             ),
             strategy_service.create_instance(
                 strategy["strategy_id"],
                 version=1,
-                subscriptions=["rb@15m"],
                 owner_id=user.id,
                 is_admin=False,
             ),
@@ -475,14 +550,12 @@ class TestQuotas:
             strategy_service.create_instance(
                 strategy["strategy_id"],
                 version=1,
-                subscriptions=["rb@15m"],
                 owner_id=admin.id,
                 is_admin=True,
             ),
             strategy_service.create_instance(
                 strategy["strategy_id"],
                 version=1,
-                subscriptions=["rb@15m"],
                 owner_id=admin.id,
                 is_admin=True,
             ),
@@ -521,7 +594,6 @@ class TestQuotas:
         instance = await strategy_service.create_instance(
             strategy["strategy_id"],
             version=1,
-            subscriptions=["rb@15m"],
             owner_id=user.id,
             is_admin=False,
         )
@@ -529,7 +601,6 @@ class TestQuotas:
             await strategy_service.create_instance(
                 strategy["strategy_id"],
                 version=1,
-                subscriptions=["rb@15m"],
                 owner_id=user.id,
                 is_admin=False,
             )
@@ -587,19 +658,40 @@ class TestQuotas:
         instance = await strategy_service.create_instance(
             strategy["strategy_id"],
             version=1,
-            subscriptions=["rb@15m", "rb@60m"],
             owner_id=user.id,
             is_admin=False,
         )
+        # B8-D：订阅由 PLAN 推导 = universe × (evaluation ∪ execution)；
+        # 同品种多周期只占一个品种额度。
         assert instance["subscriptions"] == [
             {"symbol": "rb", "interval": "15m"},
-            {"symbol": "rb", "interval": "60m"},
+            {"symbol": "rb", "interval": "1m"},
         ]
+        # 把 PLAN universe 扩到两个品种后，推导订阅将占 2 个品种额度 → 拒绝。
+        async with services.session() as session:
+            strategy_row = (
+                await session.execute(
+                    select(Strategy).where(
+                        Strategy.strategy_id == strategy["strategy_id"]
+                    )
+                )
+            ).scalar_one()
+            version = (
+                await session.execute(
+                    select(StrategyVersion).where(
+                        StrategyVersion.strategy_pk == strategy_row.id,
+                        StrategyVersion.version == 1,
+                    )
+                )
+            ).scalar_one()
+            version.plan = {
+                **dict(version.plan or {}),
+                "universe": {"mode": "symbols", "symbols": ["rb", "hc"]},
+            }
         with pytest.raises(ValidationError, match="单实例订阅品种数"):
             await strategy_service.create_instance(
                 strategy["strategy_id"],
                 version=1,
-                subscriptions=["rb@15m", "hc@15m"],
                 owner_id=user.id,
                 is_admin=False,
             )
@@ -613,7 +705,6 @@ class TestQuotas:
         instance = await strategy_service.create_instance(
             strategy["strategy_id"],
             version=1,
-            subscriptions=["rb@15m"],
             owner_id=user.id,
             is_admin=False,
         )
@@ -627,10 +718,11 @@ class TestQuotas:
         assert started["account_id"] == 7002
         assert started["execution_environment"] == "SIM"
         # M4-F-2：不再限制全局单活动实例；第二个实例也可进入 STARTING。
+        # 不同资金切片避免命中 F-102 重复提交窗口，验证第二个实例也能启动。
         instance2 = await strategy_service.create_instance(
             strategy["strategy_id"],
             version=1,
-            subscriptions=["hc@15m"],
+            capital_slice=Decimal("900000"),
             owner_id=user.id,
             is_admin=False,
         )
@@ -909,28 +1001,29 @@ class TestPermissionRevocation:
         assert stopped == ["si-del"]
         assert "si-del" not in await _instances(services)
         async with services.session() as session:
-            pendings = (
+            intents = (
                 await session.execute(
-                    select(StrategyPendingSignal).where(
-                        StrategyPendingSignal.instance_id == "si-del"
+                    select(StrategyOrderIntent).where(
+                        StrategyOrderIntent.instance_id == "si-del"
                     )
                 )
             ).scalars().all()
             cancelled_audits = (
                 await session.execute(
                     select(AuditLog).where(
-                        AuditLog.action == pending_signal_service.AUDIT_PENDING_CANCELLED
+                        AuditLog.action == strategy_intent_service.AUDIT_INTENT_CANCELLED
                     )
                 )
             ).scalars().all()
             cancelled_risks = (
                 await session.execute(
                     select(RiskEvent).where(
-                        RiskEvent.rule == pending_signal_service.RISK_PENDING_CANCELLED
+                        RiskEvent.rule == strategy_intent_service.RISK_INTENT_CANCELLED
                     )
                 )
             ).scalars().all()
-        assert pendings == []  # 删除用户时 CASCADE 清理
+        # intent 无实例 FK：删除用户后保留 CANCELLED 历史行，不依赖 CASCADE 清理。
+        assert [row.status for row in intents] == ["CANCELLED"]
         assert len(cancelled_audits) == 1
         assert cancelled_audits[0].detail["reason"] == strategy_service.PERMISSION_USER_DELETED
         assert len(cancelled_risks) == 1

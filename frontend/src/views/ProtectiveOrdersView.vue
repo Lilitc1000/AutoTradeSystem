@@ -816,7 +816,7 @@ onUnmounted(() => {
 .dim { color: var(--text-tertiary); font-size: 11px; margin-top: 2px; }
 .up { color: var(--up); }
 .down { color: var(--down); }
-.error-hint { color: var(--down); font-size: 11px; cursor: help; }
+.error-hint { color: var(--error, #e5484d); font-size: 11px; cursor: help; }
 .empty-block {
   display: flex;
   align-items: center;

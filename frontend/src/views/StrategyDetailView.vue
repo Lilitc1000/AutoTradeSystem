@@ -40,7 +40,19 @@ import {
   type StrategyVersion,
 } from "../api/strategies";
 import RiskLimitForm from "../components/RiskLimitForm.vue";
+import InstanceStatePanel from "../components/InstanceStatePanel.vue";
 import { ApiAbortError } from "../api/client";
+import { backtestApi, type BacktestRunSummary } from "../api/backtest";
+import {
+  cooldownText,
+  irActionText,
+  irConditionText,
+  irStateTransitions,
+  planSourceText,
+  TIMEFRAME_LABEL,
+  type IrDisplayAction,
+} from "../lib/strategy_ir";
+import { backtestStatusLabel } from "../lib/status_text";
 import { boundAccountDisplay } from "../lib/strategyBinding";
 import { humanizePendingText, strategyInstanceStatusLabel } from "../lib/status_text";
 import { errorText } from "../lib/errors";
@@ -81,7 +93,7 @@ const error = ref<string | null>(null);
 const detail = ref<StrategyDetail | null>(null);
 const instances = ref<StrategyInstance[]>([]);
 const selectedVersion = ref<number | null>(null);
-const editorTab = ref<"params" | "code" | "instances">("params");
+const editorTab = ref<"rules" | "params" | "code" | "monitor" | "backtest">("rules");
 
 const editor = reactive({
   code: "",
@@ -100,9 +112,11 @@ const busy = ref<"" | "check" | "save" | "switch" | "delete" | "delete-strategy"
 
 /** 破坏性操作统一确认弹窗（禁止 window.confirm）。 */
 interface ConfirmState {
-  kind: "switch" | "delete-version" | "delete-strategy";
+  kind: "switch" | "delete-version" | "delete-strategy" | "stop-instance" | "stop-all";
   title: string;
   version: number | null;
+  /** 停止单实例时的目标；其他操作不用。 */
+  instanceId?: string | null;
   confirmText: string;
 }
 const confirmState = ref<ConfirmState | null>(null);
@@ -133,10 +147,116 @@ const running = computed(
   () => detail.value?.risk_editable === false || summary.value.running > 0,
 );
 const riskEditable = computed(() => detail.value?.risk_editable ?? !running.value);
-const canModifyVersion = computed(() => !running.value);
+// B8-D：IR/CODE 可保存新版本（新契约必须带 PLAN）；LEGACY 只读，运行中只读。
+// 写权限由后端按归属/配额判定（看不到策略即 404）；前端只做运行态只读门禁。
+const canModifyVersion = computed(() => !running.value && !legacy.value);
 const summaryText = computed(() =>
   strategySummaryText(detail.value?.universe, strategyInstances.value),
 );
+
+/* ---------------- B8：规则/契约展示 ---------------- */
+
+const kind = computed(() => detail.value?.kind ?? "LEGACY");
+const legacy = computed(() => detail.value?.runnable === false || kind.value === "LEGACY");
+const kindLabel = computed(() => {
+  if (kind.value === "IR") return "IR 规则";
+  if (kind.value === "CODE") return "自定义代码";
+  return "历史策略";
+});
+const planSource = computed(() => planSourceText(detail.value?.plan_source));
+const ruleChain = computed(() => {
+  const chain = detail.value?.rule_chain ?? [];
+  if (chain.length) return chain;
+  return (detail.value?.rules ?? []).map((rule) => rule.chain).filter((item): item is string => Boolean(item));
+});
+const irRules = computed<Record<string, unknown>[]>(() => {
+  const raw = detail.value?.ir?.rules;
+  return Array.isArray(raw)
+    ? raw.filter((item): item is Record<string, unknown> => typeof item === "object" && item !== null)
+    : [];
+});
+const ruleCards = computed(() => detail.value?.rules ?? []);
+
+function irRuleOf(ruleId: string): Record<string, unknown> | null {
+  return irRules.value.find((item) => String(item.id ?? "") === ruleId) ?? null;
+}
+
+function irActions(rule: Record<string, unknown> | null): IrDisplayAction[] {
+  if (!rule || !Array.isArray(rule.actions)) return [];
+  return rule.actions.map(irActionText);
+}
+
+function irConditions(rule: Record<string, unknown> | null): string {
+  return rule ? irConditionText(rule.conditions) : "—";
+}
+
+function irTimeframes(rule: Record<string, unknown> | null): string {
+  if (!rule || !Array.isArray(rule.timeframes)) return "—";
+  return rule.timeframes.map(String).join(" / ");
+}
+
+function irEvaluateOn(rule: Record<string, unknown> | null): string {
+  if (!rule || !Array.isArray(rule.evaluate_on)) return "—";
+  return rule.evaluate_on.map(String).join(" / ");
+}
+
+function irExecution(rule: Record<string, unknown> | null): string {
+  const execution = rule?.execution;
+  if (!execution || typeof execution !== "object") return "—";
+  const mode = String((execution as Record<string, unknown>).mode ?? "");
+  return mode === "next_open" ? "下一根开盘执行（next_open）" : mode || "—";
+}
+
+function irCooldown(rule: Record<string, unknown> | null): string {
+  return cooldownText(rule?.cooldown);
+}
+
+function actionLabels(types: string[]): string {
+  if (!types.length) return "—";
+  return types.map((type) => irActionText({ type }).text).join(" / ");
+}
+
+/* ---------------- B8：该策略历史回测 ---------------- */
+const executionText = computed(() => {
+  const execution = detail.value?.plan?.timeframes?.execution;
+  if (!execution) return "";
+  return `${execution} 下一根开盘执行（next_open）· 不设等待根数`;
+});
+
+const backtestRuns = ref<BacktestRunSummary[]>([]);
+const backtestLoading = ref(false);
+const backtestError = ref<string | null>(null);
+let _backtestSeq = 0;
+
+async function loadBacktestRuns() {
+  if (!detail.value) return;
+  const seq = ++_backtestSeq;
+  backtestLoading.value = true;
+  backtestError.value = null;
+  try {
+    const resp = await backtestApi.runs({ limit: 200 });
+    if (seq !== _backtestSeq) return;
+    backtestRuns.value = resp.runs.filter((run) => run.strategy_id === detail.value?.strategy_id);
+  } catch (e) {
+    if (seq !== _backtestSeq) return;
+    backtestRuns.value = [];
+    backtestError.value = errorText(e, "该策略回测记录加载失败");
+  } finally {
+    if (seq === _backtestSeq) backtestLoading.value = false;
+  }
+}
+
+function onEditorTab(value: string | number) {
+  if (String(value) === "backtest") void loadBacktestRuns();
+}
+
+function openBacktest(runId: string) {
+  void router.push({ name: "backtest-detail", params: { runId } });
+}
+
+function backtestTime(value: string | null | undefined): string {
+  return fmtTime(value);
+}
 
 /* ---------------- 编辑态 ---------------- */
 
@@ -336,6 +456,10 @@ const confirmConsequence = computed(() => {
   if (kind === "delete-version") {
     return "删除后不可恢复；被实例或回测记录引用的版本会被后端拒绝删除。";
   }
+  if (kind === "stop-instance" || kind === "stop-all") {
+    // 统一停止语义：只停策略运行，不触碰持仓。
+    return "停止只结束策略运行，不会自动平仓；已有持仓请在策略内平仓，或确认保护单后手工处理。";
+  }
   // R-22：历史回测不阻塞删除；历史报告保留策略名，实例/进行中回测仍会阻塞。
   return "删除后不可恢复；历史回测记录会保留，并继续显示该策略名称。策略仍有运行实例时请先停止并删除实例；存在进行中的回测时请先等待完成或取消。";
 });
@@ -377,6 +501,34 @@ function requestDeleteStrategy() {
     title: "删除策略",
     version: null,
     confirmText: "删除策略",
+  };
+}
+
+function requestStopInstance(inst: StrategyInstance) {
+  if (!detail.value || busy.value || busyInstance.value) return;
+  if (!isActiveInstanceStatus(inst.status)) {
+    void startInstance(inst);
+    return;
+  }
+  confirmError.value = null;
+  confirmState.value = {
+    kind: "stop-instance",
+    title: "停止实例",
+    version: null,
+    instanceId: inst.instance_id,
+    confirmText: "停止实例",
+  };
+}
+
+function requestStopAll() {
+  if (!detail.value || busy.value) return;
+  confirmError.value = null;
+  confirmState.value = {
+    kind: "stop-all",
+    title: "停止全部实例",
+    version: null,
+    instanceId: null,
+    confirmText: "停止全部实例",
   };
 }
 
@@ -423,6 +575,25 @@ async function runConfirm() {
       confirmState.value = null;
       await router.push("/strategies");
       return;
+    } else if (state.kind === "stop-instance" && state.instanceId) {
+      busy.value = "stop";
+      await strategiesApi.stop(state.instanceId);
+      message.success("实例已停止，未自动平仓");
+      await Promise.all([refreshInstances(), refreshDetailOnly()]);
+    } else if (state.kind === "stop-all") {
+      busy.value = "stop";
+      const result = await strategiesApi.stopStrategy(detail.value.strategy_id);
+      const failed = result.failed ?? [];
+      if (failed.length) {
+        confirmError.value = `部分实例停止失败：${failed
+          .map((item) => `${item.instance_id}（${item.message || item.code}）`)
+          .join("；")}`;
+        await Promise.all([refreshInstances(), refreshDetailOnly()]);
+        // 保留确认弹窗显示失败原因，便于用户重试/逐个停止。
+        return;
+      }
+      message.success("已停止全部实例，未自动平仓");
+      await Promise.all([refreshInstances(), refreshDetailOnly()]);
     }
     confirmState.value = null;
   } catch (e) {
@@ -455,9 +626,21 @@ async function checkCode() {
 async function saveVersion() {
   if (!detail.value || !selected.value || busy.value) return;
   if (!canModifyVersion.value) {
-    message.warning("运行中实例存在，请先停止实例再保存新版本");
+    message.warning(
+      legacy.value ? "历史策略只读，不能保存新版本" : "运行中实例存在，请先停止实例再保存新版本",
+    );
     return;
   }
+  const version = selected.value;
+  // 历史版本行可能早于 PLAN 落库；仅当前版本可回退到详情顶层快照。
+  const versionPlan =
+    version.plan ??
+    (version.version === currentVersion.value ? (detail.value.plan ?? null) : null);
+  if (!versionPlan) {
+    formError.value = "该版本缺少 STRATEGY_PLAN，不能保存新版本；请通过新建向导创建策略";
+    return;
+  }
+  const versionKind = version.kind ?? "LEGACY";
   formError.value = null;
   riskError.value = null;
 
@@ -467,7 +650,7 @@ async function saveVersion() {
     return;
   }
   const fields = paramFields.value;
-  const values = buildParamValues(fields, selected.value.params, editor.paramValues);
+  const values = buildParamValues(fields, version.params, editor.paramValues);
   const paramMessage = validateParamValues(fields, values);
   if (paramMessage) {
     formError.value = paramMessage;
@@ -484,14 +667,57 @@ async function saveVersion() {
   // 风控随版本保存；关闭维度提交 null（§8.2.2）。运行中只读时不改动版本已有 risk。
   if (riskEditable.value) params.risk = riskPayload(riskForm.value);
 
-  busy.value = "save";
-  try {
-    const next = await strategiesApi.addVersion(detail.value.strategy_id, {
-      code: editor.code,
+  let payload: Parameters<typeof strategiesApi.addVersion>[1];
+  if (versionKind === "IR") {
+    const versionIr =
+      version.ir ??
+      (version.version === currentVersion.value ? (detail.value.ir ?? null) : null);
+    if (!versionIr) {
+      formError.value = "该 IR 版本缺少 IR 本体，不能保存新版本；请通过新建向导创建策略";
+      return;
+    }
+    // IR 新版本：PLAN/IR 必须原样携带；不提交 code。params_schema 以后端 IR 规范化为准。
+    payload = {
+      mode: "IR",
+      plan: versionPlan,
+      ir: versionIr,
+      params,
+      changelog: editor.changelog.trim(),
+    };
+  } else if (versionKind === "CODE") {
+    // B8-D：入口映射来自版本持久化列，禁止按源码类声明顺序推断；
+    // 旧版本未持久化 entrypoints 时只能新建 CODE 版本。
+    const entrypoints = version.code_entrypoints ?? detail.value.code_entrypoints;
+    const ruleIds = versionPlan.rules.map((rule) => rule.id);
+    if (
+      !entrypoints ||
+      !ruleIds.length ||
+      ruleIds.some((id) => !entrypoints[id]) ||
+      Object.keys(entrypoints).length !== ruleIds.length
+    ) {
+      formError.value =
+        "该 CODE 版本缺少可用的代码入口映射（code.entrypoints），不能保存新版本；请新建 CODE 版本";
+      editorTab.value = "code";
+      return;
+    }
+    // CODE 新版本：PLAN + source_code + code.entrypoints（不再发旧 code 字符串）。
+    payload = {
+      mode: "CODE",
+      plan: versionPlan,
+      source_code: editor.code,
+      entrypoints,
       params_schema: schemaParsed.value.schema,
       params,
       changelog: editor.changelog.trim(),
-    });
+    };
+  } else {
+    formError.value = "历史策略只读，不能保存新版本";
+    return;
+  }
+
+  busy.value = "save";
+  try {
+    const next = await strategiesApi.addVersion(detail.value.strategy_id, payload);
     applyDetail(next, next.current_version ?? null);
     message.success("新版本已保存，并设为当前版本");
   } catch (e) {
@@ -512,26 +738,27 @@ const busyInstance = ref<string | null>(null);
 const hasActiveAccount = computed(() => tradeAccounts.activeId !== null);
 const isAdmin = computed(() => auth.user?.role === "admin");
 
-async function toggleStrategy(action: "start" | "stop") {
+async function startStrategyAll() {
   if (!detail.value || busy.value) return;
-  if (action === "start" && !hasActiveAccount.value && !isAdmin.value) {
+  if (legacy.value) {
+    message.warning("历史策略需迁移后运行，不能启动");
+    return;
+  }
+  if (!hasActiveAccount.value && !isAdmin.value) {
     message.warning("请先创建并激活交易账号");
     return;
   }
   actionError.value = null;
-  busy.value = action;
+  busy.value = "start";
   try {
-    const result =
-      action === "start"
-        ? await strategiesApi.startStrategy(detail.value.strategy_id)
-        : await strategiesApi.stopStrategy(detail.value.strategy_id);
+    const result = await strategiesApi.startStrategy(detail.value.strategy_id);
     const failed = result.failed ?? [];
     if (failed.length) {
       actionError.value = `部分实例操作失败：${failed
         .map((item) => `${item.instance_id}（${item.message || item.code}）`)
         .join("；")}`;
     } else {
-      message.success(action === "start" ? "已提交启动全部实例" : "已停止全部实例");
+      message.success("已提交启动全部实例");
     }
     await Promise.all([refreshInstances(), refreshDetailOnly()]);
   } catch (e) {
@@ -541,7 +768,20 @@ async function toggleStrategy(action: "start" | "stop") {
   }
 }
 
-async function toggleInstance(inst: StrategyInstance) {
+/** 启动立即执行；停止统一走确认弹窗（不自动平仓）。 */
+function requestToggleInstance(inst: StrategyInstance) {
+  if (isActiveInstanceStatus(inst.status)) {
+    requestStopInstance(inst);
+    return;
+  }
+  void startInstance(inst);
+}
+
+async function startInstance(inst: StrategyInstance) {
+  if (legacy.value) {
+    message.warning("历史策略需迁移后运行，不能启动");
+    return;
+  }
   if (busyInstance.value) {
     // F-24：按钮已禁用；若从其他入口触发，给出明确提示而不是静默 return。
     if (busyInstance.value !== inst.instance_id) {
@@ -549,20 +789,15 @@ async function toggleInstance(inst: StrategyInstance) {
     }
     return;
   }
-  if (!isActiveInstanceStatus(inst.status) && !hasActiveAccount.value && !isAdmin.value) {
+  if (!hasActiveAccount.value && !isAdmin.value) {
     message.warning("请先创建并激活交易账号");
     return;
   }
   busyInstance.value = inst.instance_id;
   actionError.value = null;
   try {
-    if (isActiveInstanceStatus(inst.status)) {
-      await strategiesApi.stop(inst.instance_id);
-      message.success("实例已停止");
-    } else {
-      await strategiesApi.start(inst.instance_id);
-      message.success("实例已提交启动，绑定当前激活交易账号");
-    }
+    await strategiesApi.start(inst.instance_id);
+    message.success("实例已提交启动，绑定当前激活交易账号");
     await Promise.all([refreshInstances(), refreshDetailOnly()]);
   } catch (e) {
     actionError.value = errorText(e);
@@ -576,9 +811,15 @@ async function toggleInstance(inst: StrategyInstance) {
 const instanceOpen = ref(false);
 const instanceForm = reactive({
   version: 1,
-  subscriptions: "rb@15m",
   capital: "1000000",
 });
+/** 订阅结构化编辑：品种 + 周期下拉，禁止 symbol@interval 逗号文本。 */
+const instanceSubscriptions = ref<SubscriptionDraft[]>([]);
+
+interface SubscriptionDraft {
+  symbol: string;
+  interval: string;
+}
 
 const versionOptions = computed(() =>
   versions.value.map((item) => ({
@@ -587,47 +828,129 @@ const versionOptions = computed(() =>
   })),
 );
 
+/** 实例所选版本的 PLAN（旧版本缺少版本快照时回退详情顶层）。 */
+const instanceVersion = computed(
+  () => versions.value.find((item) => item.version === instanceForm.version) ?? selected.value,
+);
+const instancePlan = computed(() => {
+  const version = instanceVersion.value;
+  const fallback =
+    version && version.version === currentVersion.value ? (detail.value?.plan ?? null) : null;
+  return version?.plan ?? fallback ?? detail.value?.plan ?? null;
+});
+const instanceSymbols = computed(() => {
+  const symbols = instancePlan.value?.universe?.symbols ?? detail.value?.universe ?? [];
+  return [...new Set(symbols.filter(Boolean))];
+});
+const instanceSymbolOptions = computed(() =>
+  instanceSymbols.value.map((symbol) => ({ label: symbol, value: symbol })),
+);
+const instanceIntervals = computed(() => {
+  const evaluation = instancePlan.value?.timeframes?.evaluation ?? [];
+  const values = evaluation.filter(Boolean);
+  return values.length ? [...new Set(values)] : ["15m"];
+});
+const instanceIntervalOptions = computed(() =>
+  instanceIntervals.value.map((value) => ({
+    label: TIMEFRAME_LABEL[value as keyof typeof TIMEFRAME_LABEL] ?? value,
+    value,
+  })),
+);
+
+/**
+ * 按 PLAN universe × 评估周期预填订阅。
+ *
+ * 多周期规则需要每个品种都收到全部评估周期 bar；只填一个 `rb@15m` 会让
+ * 其余品种/周期在运行时缺数据。用户仍可在下方增删行。
+ */
+function prefillSubscriptions() {
+  const symbols = instanceSymbols.value.length ? instanceSymbols.value : ["rb"];
+  const intervals = instanceIntervals.value.length ? instanceIntervals.value : ["15m"];
+  const rows: SubscriptionDraft[] = [];
+  for (const symbol of symbols) {
+    for (const interval of intervals) rows.push({ symbol, interval });
+  }
+  instanceSubscriptions.value = rows;
+}
+
+function addSubscription() {
+  instanceSubscriptions.value = [
+    ...instanceSubscriptions.value,
+    {
+      symbol: instanceSymbols.value[0] ?? "rb",
+      interval: instanceIntervals.value[0] ?? "15m",
+    },
+  ];
+}
+
+function removeSubscription(index: number) {
+  if (instanceSubscriptions.value.length <= 1) return;
+  instanceSubscriptions.value = instanceSubscriptions.value.filter((_, idx) => idx !== index);
+}
+
+function updateSubscription(index: number, patch: Partial<SubscriptionDraft>) {
+  instanceSubscriptions.value = instanceSubscriptions.value.map((row, idx) =>
+    idx === index ? { ...row, ...patch } : row,
+  );
+}
+
+function onInstanceVersionChange(value: string | number | null) {
+  if (typeof value !== "number") return;
+  instanceForm.version = value;
+  prefillSubscriptions();
+}
+
 function openInstance() {
   if (!detail.value) return;
+  if (legacy.value) {
+    message.warning("历史策略需迁移后运行，不能创建实例");
+    return;
+  }
   // C12/§8.1.7：新建实例默认绑定 current_version；用户仍可在弹窗内改选其他版本。
   instanceForm.version =
     currentVersion.value ?? versions.value[versions.value.length - 1]?.version ?? 1;
-  instanceForm.subscriptions = "rb@15m";
   instanceForm.capital = "1000000";
+  prefillSubscriptions();
   instanceError.value = null;
   instanceOpen.value = true;
 }
 
-function parseSubscriptions(text: string): { symbol: string; interval: string }[] {
-  const items = text
-    .split(/[,，\s]+/)
-    .map((item) => item.trim())
-    .filter(Boolean)
-    .map((item) => {
-      const [symbol, interval] = item.split("@");
-      if (!symbol || !interval) throw new Error(`订阅格式应为 symbol@interval：${item}`);
-      return { symbol, interval };
-    });
-  if (!items.length) throw new Error("至少填写一个订阅");
-  return items;
-}
-
 const instanceBusy = ref(false);
+
+function validateSubscriptions(): string | null {
+  if (!instanceSubscriptions.value.length) return "至少需要一个订阅";
+  const seen = new Set<string>();
+  for (const row of instanceSubscriptions.value) {
+    if (!row.symbol || !row.interval) return "订阅品种和周期都不能为空";
+    const key = `${row.symbol}@${row.interval}`;
+    if (seen.has(key)) return `订阅 ${key} 重复`;
+    seen.add(key);
+  }
+  return null;
+}
 
 async function submitInstance() {
   if (!detail.value || instanceBusy.value) return;
   instanceError.value = null;
+  const subError = validateSubscriptions();
+  if (subError) {
+    instanceError.value = subError;
+    return;
+  }
   instanceBusy.value = true;
   try {
     const capital = Number(instanceForm.capital);
     if (!Number.isFinite(capital) || capital <= 0) throw new Error("资金切片必须为正数");
     await strategiesApi.createInstance(detail.value.strategy_id, {
       version: instanceForm.version,
-      subscriptions: parseSubscriptions(instanceForm.subscriptions),
+      subscriptions: instanceSubscriptions.value.map((row) => ({
+        symbol: row.symbol,
+        interval: row.interval,
+      })),
       capital_slice: String(capital),
     });
     instanceOpen.value = false;
-    editorTab.value = "instances";
+    editorTab.value = "monitor";
     message.success("实例已创建，当前为已停止状态；启动后绑定当前激活交易账号");
     await Promise.all([refreshInstances(), refreshDetailOnly()]);
   } catch (e) {
@@ -771,6 +1094,7 @@ onMounted(async () => {
   window.addEventListener("trade-account-changed", onAccountChanged);
   if (!tradeAccounts.loaded) await tradeAccounts.load();
   await load();
+  if (editorTab.value === "backtest") void loadBacktestRuns();
 });
 
 onUnmounted(() => {
@@ -803,9 +1127,13 @@ watch(strategyId, () => {
         <div>
           <div class="page-title">{{ detail?.name ?? strategyId }}</div>
           <div class="page-sub num">
+            <n-tag size="tiny" :bordered="false" :type="legacy ? 'default' : 'info'" data-testid="strategy-kind">
+              {{ kindLabel }}
+            </n-tag>
             {{ detail?.strategy_id ?? strategyId }} · {{ summaryText }}
             <template v-if="ownerText"> · 归属：{{ ownerText }}</template>
             <template v-if="detail?.updated_at"> · 更新于 {{ fmtTime(detail.updated_at) }}</template>
+            <template v-if="detail?.plan_source"> · {{ planSource }}</template>
           </div>
         </div>
       </div>
@@ -822,6 +1150,15 @@ watch(strategyId, () => {
         <span>{{ error }}</span>
         <n-button size="tiny" tertiary data-testid="detail-error-retry" @click="load">重试</n-button>
       </div>
+    </n-alert>
+    <n-alert
+      v-if="legacy"
+      type="warning"
+      :bordered="false"
+      class="page-alert"
+      data-testid="strategy-legacy-banner"
+    >
+      历史策略，需迁移后运行：只读展示历史报告；不能创建实例、启动或重跑回测。
     </n-alert>
 
     <n-spin :show="loading">
@@ -847,6 +1184,7 @@ watch(strategyId, () => {
                   当前
                 </n-tag>
                 <n-tag v-if="version.version === selectedVersion" size="tiny" :bordered="false">查看中</n-tag>
+                <n-tag size="tiny" :bordered="false" type="default">{{ version.kind ?? "LEGACY" }}</n-tag>
                 <n-button
                   size="tiny"
                   text
@@ -897,14 +1235,123 @@ watch(strategyId, () => {
             <span class="editor-meta num">{{ selected?.code_hash?.slice(0, 12) ?? "-" }}</span>
           </div>
 
-          <n-alert v-if="!canModifyVersion" type="info" :bordered="false" class="editor-alert">
+          <n-alert v-if="legacy" type="warning" :bordered="false" class="editor-alert">
+            历史策略（LEGACY）只读：规则、参数与源码仅展示，不提供“用旧运行时试跑”入口。
+          </n-alert>
+          <n-alert v-else-if="running" type="info" :bordered="false" class="editor-alert">
             该策略存在运行中实例：代码、参数与风控只读；停止实例后可编辑并保存新版本。
+          </n-alert>
+          <n-alert v-else-if="kind === 'IR'" type="info" :bordered="false" class="editor-alert">
+            IR 规则/条件/状态机只读；可调整参数后保存新版本（PLAN/IR 随版本冻结）。
+          </n-alert>
+          <n-alert v-else-if="kind === 'CODE'" type="info" :bordered="false" class="editor-alert">
+            可编辑源码与参数并保存新版本；PLAN 元数据随版本冻结，源码入口类与 PLAN 规则按顺序一一对应。
+          </n-alert>
+          <n-alert v-else-if="!canModifyVersion" type="info" :bordered="false" class="editor-alert">
+            该版本为只读快照。
           </n-alert>
           <n-alert v-if="formError" type="error" closable :bordered="false" class="editor-alert" @close="formError = null">
             {{ formError }}
           </n-alert>
 
-          <n-tabs v-model:value="editorTab" type="line">
+          <n-tabs v-model:value="editorTab" type="line" @update:value="onEditorTab">
+            <n-tab-pane name="rules" tab="规则">
+              <div class="rules-tab" data-testid="strategy-rules">
+                <n-alert
+                  v-if="ruleCards.length === 0"
+                  type="info"
+                  :bordered="false"
+                  data-testid="strategy-rules-empty"
+                >
+                  该版本未声明 STRATEGY_PLAN 规则（历史版本只读）。新版本必须同时提供 PLAN 与 IR/CODE。
+                </n-alert>
+
+                <div v-if="ruleChain.length" class="rule-chain">
+                  <div class="chain-label">执行链路（只读）</div>
+                  <div class="chain-line">{{ ruleChain.join(" → ") }}</div>
+                </div>
+
+                <div v-for="card in ruleCards" :key="card.id" class="rule-card" :data-testid="`rule-card-${card.id}`">
+                  <div class="rule-card-head">
+                    <span class="rule-name">{{ card.name }}</span>
+                    <n-tag size="tiny" :bordered="false" :type="card.enabled ? 'success' : 'default'">
+                      {{ card.enabled ? "启用" : "停用" }}
+                    </n-tag>
+                    <span class="rule-id num">{{ card.id }}</span>
+                    <span class="rule-exec num">
+                      {{ card.evaluate_on?.join(" / ") || "—" }} 评估 →
+                      {{ card.execution.timeframe || "—" }} 下一根开盘
+                    </span>
+                  </div>
+                  <div class="rule-summary">{{ card.summary || "—" }}</div>
+                  <div class="rule-meta num">
+                    <span>周期 {{ card.timeframes?.join(" / ") || "—" }}</span>
+                    <span>动作 {{ actionLabels(card.actions) }}</span>
+                    <span v-if="card.state_count !== null && card.state_count !== undefined">状态 {{ card.state_count }}</span>
+                    <span>执行 {{ card.execution.mode }}</span>
+                  </div>
+
+                  <template v-if="kind === 'IR' && irRuleOf(card.id)">
+                    <div class="rule-block">
+                      <div class="block-label">触发条件</div>
+                      <div class="block-text">{{ irConditions(irRuleOf(card.id)) }}</div>
+                    </div>
+                    <div class="rule-block">
+                      <div class="block-label">动作</div>
+                      <div class="block-text">
+                        <span
+                          v-for="(action, index) in irActions(irRuleOf(card.id))"
+                          :key="index"
+                          class="action-chip"
+                        >
+                          {{ action.text }}
+                        </span>
+                        <span v-if="irActions(irRuleOf(card.id)).length === 0">—</span>
+                      </div>
+                    </div>
+                    <div v-if="irStateTransitions(irRuleOf(card.id)).length" class="rule-block">
+                      <div class="block-label">状态 × 转移（表格，无画布）</div>
+                      <div class="state-table">
+                        <div class="state-row state-head">
+                          <span>状态</span><span>转移</span><span>条件</span><span>动作</span>
+                        </div>
+                        <div
+                          v-for="(transition, index) in irStateTransitions(irRuleOf(card.id))"
+                          :key="index"
+                          class="state-row"
+                        >
+                          <span class="num">{{ transition.state }}</span>
+                          <span class="num">{{ transition.to }}</span>
+                          <span>{{ transition.when }}</span>
+                          <span>{{ transition.actions.map((item) => item.text).join(" / ") || "—" }}</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="rule-meta num">
+                      <span>评估周期 {{ irEvaluateOn(irRuleOf(card.id)) }}</span>
+                      <span>引用周期 {{ irTimeframes(irRuleOf(card.id)) }}</span>
+                      <span>执行 {{ irExecution(irRuleOf(card.id)) }}</span>
+                      <span>冷却 {{ irCooldown(irRuleOf(card.id)) }}</span>
+                    </div>
+                  </template>
+
+                  <div v-else-if="kind === 'CODE'" class="rule-block">
+                    <div class="block-label">自定义代码</div>
+                    <div class="block-text">
+                      阶段/原因由代码声明，本页不展示条件/状态机；未声明时监控页显示“未声明”，不伪造。
+                    </div>
+                  </div>
+                </div>
+
+                <div v-if="detail?.plan" class="plan-meta num">
+                  <span>PLAN v{{ detail.plan_schema_version ?? "—" }}</span>
+                  <span>hash {{ detail.plan_hash?.slice(0, 12) ?? "—" }}</span>
+                  <span>{{ planSource }}</span>
+                  <span v-if="detail.compiled_hash">compiled {{ detail.compiled_hash.slice(0, 12) }}</span>
+                </div>
+              </div>
+            </n-tab-pane>
+
             <n-tab-pane name="params" tab="参数">
               <n-form label-placement="top" size="small">
                 <n-empty v-if="paramFields.length === 0" description="该版本未声明可表单化参数" />
@@ -944,7 +1391,9 @@ watch(strategyId, () => {
               </n-form>
               <div class="params-foot">
                 <span>参数由版本 schema 驱动；保存新版本时随版本冻结。</span>
-                <n-button size="tiny" tertiary @click="editorTab = 'code'">编辑源码 / schema</n-button>
+                <n-button v-if="kind !== 'IR'" size="tiny" tertiary @click="editorTab = 'code'">
+                  编辑源码 / schema
+                </n-button>
               </div>
             </n-tab-pane>
 
@@ -961,21 +1410,22 @@ watch(strategyId, () => {
                 :autosize="{ minRows: 20, maxRows: 34 }"
                 data-testid="strategy-code"
               />
-              <n-form-item label="参数 schema（JSON）" class="schema-item">
-                <n-input
-                  v-model:value="editor.schemaText"
-                  type="textarea"
-                  class="schema-input"
-                  :disabled="!canModifyVersion"
-                  :autosize="{ minRows: 3, maxRows: 8 }"
-                />
-              </n-form-item>
+              <div class="schema-list">
+                <div class="schema-list-title">参数定义（随版本冻结，无 JSON 文本域）</div>
+                <n-empty v-if="paramFields.length === 0" description="该版本未声明参数" />
+                <div v-for="field in paramFields" :key="field.key" class="schema-row">
+                  <span class="schema-label">{{ field.label }}</span>
+                  <span class="schema-type num">{{ field.type }}</span>
+                  <span v-if="field.description" class="schema-desc">{{ field.description }}</span>
+                </div>
+                <div class="section-hint">新增/修改参数定义请通过新建策略向导；当前版本编辑只保留已冻结 schema。</div>
+              </div>
               <n-alert v-if="schemaParsed.error" type="error" :bordered="false">
                 {{ schemaParsed.error }}
               </n-alert>
             </n-tab-pane>
 
-            <n-tab-pane name="instances" tab="运行实例">
+            <n-tab-pane name="monitor" tab="实例监控">
               <div class="instance-head">
                 <span class="section-label">共 {{ strategyInstances.length }} 个实例</span>
                 <span class="section-hint">启停与日志见右栏/实例行</span>
@@ -1022,14 +1472,69 @@ watch(strategyId, () => {
                     size="tiny"
                     :type="isActiveInstanceStatus(inst.status) ? 'error' : 'primary'"
                     :loading="busyInstance === inst.instance_id"
-                    :disabled="busyInstance !== null || busy !== ''"
-                    :title="busyInstance !== null || busy !== '' ? '正在处理其他操作，请稍候' : undefined"
-                    @click="toggleInstance(inst)"
+                    :disabled="
+                      busyInstance !== null ||
+                      busy !== '' ||
+                      (legacy && !isActiveInstanceStatus(inst.status))
+                    "
+                    :title="
+                      legacy && !isActiveInstanceStatus(inst.status)
+                        ? '历史策略需迁移后运行'
+                        : busyInstance !== null || busy !== ''
+                          ? '正在处理其他操作，请稍候'
+                          : undefined
+                    "
+                    @click="requestToggleInstance(inst)"
                   >
                     {{ isActiveInstanceStatus(inst.status) ? "停止" : "启动" }}
                   </n-button>
                 </n-space>
               </div>
+              <n-divider />
+              <instance-state-panel
+                :strategy-id="detail.strategy_id"
+                :instances="strategyInstances"
+                :accounts="tradeAccounts.accounts"
+                :execution-text="executionText"
+                @start="startInstance"
+                @stop="requestStopInstance"
+                @logs="openLogs"
+              />
+            </n-tab-pane>
+
+            <n-tab-pane name="backtest" tab="回测">
+              <div class="backtest-head">
+                <span class="section-label">该策略历史回测</span>
+                <n-button size="tiny" :loading="backtestLoading" @click="loadBacktestRuns">刷新</n-button>
+              </div>
+              <n-alert v-if="backtestError" type="error" :bordered="false" class="page-alert">
+                <div class="alert-row">
+                  <span>{{ backtestError }}</span>
+                  <n-button size="tiny" tertiary @click="loadBacktestRuns">重试</n-button>
+                </div>
+              </n-alert>
+              <n-spin :show="backtestLoading">
+                <n-empty
+                  v-if="backtestRuns.length === 0 && !backtestLoading"
+                  description="该策略还没有回测记录"
+                  data-testid="strategy-backtests-empty"
+                />
+                <div
+                  v-for="item in backtestRuns"
+                  :key="item.run_id"
+                  class="backtest-row"
+                  role="button"
+                  tabindex="0"
+                  @click="openBacktest(item.run_id)"
+                  @keydown.enter="openBacktest(item.run_id)"
+                >
+                  <span class="backtest-name">{{ item.strategy_name || item.run_id }}</span>
+                  <n-tag size="small" :bordered="false">{{ backtestStatusLabel(item.status) }}</n-tag>
+                  <span class="num muted">{{ item.progress }}%</span>
+                  <span class="num muted">v{{ item.param_version }}</span>
+                  <span class="num muted">{{ backtestTime(item.created_at) }}</span>
+                </div>
+              </n-spin>
             </n-tab-pane>
           </n-tabs>
         </n-card>
@@ -1047,7 +1552,7 @@ watch(strategyId, () => {
                 block
                 secondary
                 :loading="busy === 'check'"
-                :disabled="busy !== ''"
+                :disabled="busy !== '' || legacy || kind === 'IR'"
                 @click="checkCode"
               >
                 检查代码
@@ -1074,8 +1579,9 @@ watch(strategyId, () => {
                   block
                   type="primary"
                   :loading="busy === 'start'"
-                  :disabled="busy !== ''"
-                  @click="toggleStrategy('start')"
+                  :disabled="busy !== '' || legacy"
+                  :title="legacy ? '历史策略需迁移后运行' : undefined"
+                  @click="startStrategyAll"
                 >
                   启动全部实例
                 </n-button>
@@ -1085,7 +1591,7 @@ watch(strategyId, () => {
                   type="error"
                   :loading="busy === 'stop'"
                   :disabled="busy !== ''"
-                  @click="toggleStrategy('stop')"
+                  @click="requestStopAll"
                 >
                   停止全部实例
                 </n-button>
@@ -1093,7 +1599,15 @@ watch(strategyId, () => {
               <n-alert v-else type="info" :bordered="false">
                 该策略没有实例，请先新建实例再启动。
               </n-alert>
-              <n-button block secondary :disabled="busy !== ''" @click="openInstance">新建实例</n-button>
+              <n-button
+                block
+                secondary
+                :disabled="busy !== '' || legacy"
+                :title="legacy ? '历史策略需迁移后运行' : undefined"
+                @click="openInstance"
+              >
+                新建实例
+              </n-button>
             </n-space>
 
             <n-alert
@@ -1137,18 +1651,69 @@ watch(strategyId, () => {
       v-model:show="instanceOpen"
       preset="card"
       title="新建运行实例"
-      :style="{ width: 'var(--modal-w-sm)', maxWidth: 'var(--modal-viewport-cap)' }"
+      :style="{ width: 'var(--modal-w-md)', maxWidth: 'var(--modal-viewport-cap)' }"
+      :mask-closable="!instanceBusy"
+      :close-on-esc="!instanceBusy"
+      :closable="!instanceBusy"
       @after-leave="onInstanceModalClosed"
     >
       <n-form label-placement="top" size="small">
         <n-form-item label="策略版本">
-          <n-select v-model:value="instanceForm.version" :options="versionOptions" />
+          <n-select
+            :value="instanceForm.version"
+            :options="versionOptions"
+            :disabled="instanceBusy"
+            @update:value="onInstanceVersionChange"
+          />
         </n-form-item>
-        <n-form-item label="订阅（symbol@interval，逗号分隔）">
-          <n-input v-model:value="instanceForm.subscriptions" placeholder="rb@15m, rb@60m" />
+        <n-form-item label="订阅（品种 + 周期，来自 PLAN）">
+          <div class="subscription-block">
+            <div
+              v-for="(row, index) in instanceSubscriptions"
+              :key="`${index}-${row.symbol}-${row.interval}`"
+              class="subscription-row"
+              :data-testid="`instance-subscription-${index}`"
+            >
+              <n-select
+                :value="row.symbol || null"
+                :options="instanceSymbolOptions"
+                size="small"
+                placeholder="品种"
+                :disabled="instanceBusy"
+                class="sub-symbol"
+                @update:value="(value: string) => updateSubscription(index, { symbol: value })"
+              />
+              <n-select
+                :value="row.interval || null"
+                :options="instanceIntervalOptions"
+                size="small"
+                placeholder="周期"
+                :disabled="instanceBusy"
+                class="sub-interval"
+                @update:value="(value: string) => updateSubscription(index, { interval: value })"
+              />
+              <n-button
+                size="tiny"
+                text
+                type="error"
+                :disabled="instanceBusy || instanceSubscriptions.length <= 1"
+                @click="removeSubscription(index)"
+              >
+                移除
+              </n-button>
+            </div>
+            <div class="subscription-actions">
+              <n-button size="tiny" tertiary :disabled="instanceBusy" @click="addSubscription">
+                添加订阅
+              </n-button>
+              <span class="section-hint">
+                默认按 PLAN 品种 × 评估周期预填；不需要的组合可移除。
+              </span>
+            </div>
+          </div>
         </n-form-item>
         <n-form-item label="资金切片">
-          <n-input v-model:value="instanceForm.capital" placeholder="1000000" />
+          <n-input v-model:value="instanceForm.capital" :disabled="instanceBusy" placeholder="1000000" />
         </n-form-item>
         <n-alert type="info" :bordered="false" data-testid="instance-binding-hint">
           创建后默认为已停止状态，不校验交易账号；启动时自动绑定当前激活交易账号，由账号环境决定仿真/实盘。
@@ -1165,7 +1730,7 @@ watch(strategyId, () => {
       </n-form>
       <template #footer>
         <n-space justify="end">
-          <n-button size="small" @click="instanceOpen = false">取消</n-button>
+          <n-button size="small" :disabled="instanceBusy" @click="instanceOpen = false">取消</n-button>
           <n-button
             size="small"
             type="primary"
@@ -1268,6 +1833,10 @@ watch(strategyId, () => {
         >
           <span class="confirm-label">版本</span>
           <span class="confirm-value num">v{{ confirmState?.version }}</span>
+        </div>
+        <div v-if="confirmState?.instanceId" class="confirm-row">
+          <span class="confirm-label">实例</span>
+          <span class="confirm-value num">{{ confirmState.instanceId }}</span>
         </div>
         <p class="confirm-consequence">{{ confirmConsequence }}</p>
         <n-alert
@@ -1527,7 +2096,7 @@ watch(strategyId, () => {
 .instance-error {
   margin-top: 4px;
   font-size: 11px;
-  color: var(--up);
+  color: var(--error, #e5484d);
 }
 .action-meta {
   display: flex;
@@ -1541,6 +2110,31 @@ watch(strategyId, () => {
 }
 .form-alert {
   margin-top: 8px;
+}
+.subscription-block {
+  width: 100%;
+  max-height: 220px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.subscription-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.sub-symbol {
+  width: 160px;
+}
+.sub-interval {
+  width: 150px;
+}
+.subscription-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 .confirm-body {
   font-size: 13px;
@@ -1612,5 +2206,179 @@ watch(strategyId, () => {
   .side-column {
     grid-template-columns: 1fr;
   }
+}
+
+.rules-tab {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.rule-chain {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-surface-2);
+}
+.chain-label {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.chain-line {
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--text-primary);
+  line-height: 1.6;
+  word-break: break-word;
+}
+.rule-card {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.rule-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.rule-name {
+  font-size: 13px;
+  font-weight: 600;
+}
+.rule-id {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.rule-exec {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.rule-summary {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+  word-break: break-word;
+}
+.rule-meta {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.rule-block {
+  margin-top: 8px;
+}
+.block-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.block-text {
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.6;
+  word-break: break-word;
+}
+.action-chip {
+  display: inline-block;
+  margin: 2px 4px 0 0;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.state-table {
+  margin-top: 4px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow-x: auto;
+}
+.state-row {
+  display: grid;
+  grid-template-columns: 120px 100px minmax(200px, 1.6fr) minmax(160px, 1fr);
+  gap: 8px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  min-width: 620px;
+}
+.state-row:last-child {
+  border-bottom: none;
+}
+.state-head {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  background: var(--bg-surface-2);
+}
+.plan-meta {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.backtest-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.backtest-row {
+  display: grid;
+  grid-template-columns: minmax(160px, 1fr) 90px 60px 60px 130px;
+  gap: 8px;
+  align-items: center;
+  padding: 8px;
+  border-bottom: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.backtest-row:hover {
+  background: var(--bg-hover);
+}
+.backtest-name {
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.muted {
+  color: var(--text-tertiary);
+}
+.schema-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+}
+.schema-list-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.schema-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+.schema-label {
+  min-width: 120px;
+  font-weight: 600;
+}
+.schema-type {
+  color: var(--text-tertiary);
+}
+.schema-desc {
+  color: var(--text-secondary);
 }
 </style>

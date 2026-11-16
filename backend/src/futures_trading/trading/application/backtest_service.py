@@ -27,8 +27,12 @@ from ...common.settings import settings
 from ...sandbox import SandboxLimits, build_sandbox_command, sandbox_preexec
 from ...strategy_sdk import load_strategy, validate_strategy_code
 from ..domain.model.strategy import StrategyType
+from ..domain.strategy_contract import StrategyContractViolation
+from ..domain.strategy_ir.validator import validate_ir
+from ..domain.strategy_plan.validator import validate_plan
 from ..infrastructure.backtest.backtest_store import save_equity_curve
 from ..infrastructure.backtest.engine import BacktestCancelled, BacktestConfig
+from ..infrastructure.backtest.timeline_store import delete_timeline, save_timeline
 from ..infrastructure.contract_chain import load_contract_map
 from ..infrastructure.parquet_store import DATA_ROOT, list_symbols, load_bars
 from ..infrastructure.persistence.database import database
@@ -38,6 +42,9 @@ from .quota_service import ensure_backtest_create
 from .roll import RollBook
 from .runner import BacktestReport, run_backtest
 from .strategy_backtest import MultiPeriodBacktestConfig, MultiPeriodBacktestEngine, build_strategy_report
+from .strategy_ir_backtest import IrBacktestConfig, IrBacktestEngine, build_ir_report
+from .strategy_ir_runtime import IrRuntime
+from .strategy_ir_validate import available_data_symbols, missing_data_coverage
 from .strategy_runtime import StrategyRuntime
 
 QUEUE_KEY = f"{settings.redis_key_prefix}:backtest:jobs"
@@ -101,6 +108,12 @@ class BacktestJobSpec:
     strategy_code: str | None = None
     signal_intervals: tuple[str, ...] = ()
     execution_interval: str = "1m"
+    # B8-B：IR 版本回测走独立引擎；LEGACY 不可进入（router 门禁）。
+    strategy_kind: str | None = None
+    plan: dict[str, Any] | None = None
+    ir: dict[str, Any] | None = None
+    plan_hash: str | None = None
+    compiled_hash: str | None = None
     # R-11.3：可选回测日期范围（自然日、含起止）；None 表示沿用全部历史。
     start_date: date | None = None
     end_date: date | None = None
@@ -110,6 +123,7 @@ class BacktestJobSpec:
         symbols = tuple(dict.fromkeys(str(symbol) for symbol in (raw.get("symbols") or [])))
         if not symbols:
             raise ValidationError("回测品种不能为空")
+        kind = raw.get("strategy_kind")
         try:
             return cls(
                 symbols=symbols,
@@ -124,6 +138,11 @@ class BacktestJobSpec:
                 strategy_code=raw.get("strategy_code"),
                 signal_intervals=tuple(str(x) for x in (raw.get("signal_intervals") or [])),
                 execution_interval=str(raw.get("execution_interval") or "1m"),
+                strategy_kind=str(kind).upper() if kind else None,
+                plan=dict(raw["plan"]) if isinstance(raw.get("plan"), dict) else None,
+                ir=dict(raw["ir"]) if isinstance(raw.get("ir"), dict) else None,
+                plan_hash=raw.get("plan_hash") or None,
+                compiled_hash=raw.get("compiled_hash") or None,
                 start_date=_parse_optional_date(raw.get("start_date"), "start_date"),
                 end_date=_parse_optional_date(raw.get("end_date"), "end_date"),
             )
@@ -144,6 +163,11 @@ class BacktestJobSpec:
             "strategy_code": self.strategy_code,
             "signal_intervals": list(self.signal_intervals),
             "execution_interval": self.execution_interval,
+            "strategy_kind": self.strategy_kind,
+            "plan": self.plan,
+            "ir": self.ir,
+            "plan_hash": self.plan_hash,
+            "compiled_hash": self.compiled_hash,
             "start_date": self.start_date.isoformat() if self.start_date else None,
             "end_date": self.end_date.isoformat() if self.end_date else None,
         }
@@ -155,7 +179,7 @@ class BacktestJobSpec:
             raise ValidationError(f"不支持的周期：{self.interval}") from exc
 
     def validate(self) -> None:
-        """创建任务时做轻量校验：参数有效、品种有数据、注册表存在。"""
+        """创建/执行任务时校验：参数有效、数据覆盖、快照 hash 一致。"""
         if self.start_date and self.end_date and self.start_date > self.end_date:
             raise ValidationError("起始日期不能晚于结束日期")
         if self.initial_capital <= 0:
@@ -164,6 +188,15 @@ class BacktestJobSpec:
             raise ValidationError("单笔风险比例必须在 (0, 1] 区间")
         if self.stop_multiplier <= 0:
             raise ValidationError("止损倍数必须为正")
+        if self.strategy_kind == "IR":
+            self._validate_ir_spec()
+            return
+        if self.strategy_kind not in (None, "CODE"):
+            raise StrategyContractViolation(
+                "LEGACY_BACKTEST_READONLY",
+                "只有 IR/CODE 版本可以回测",
+                strategy_kind=self.strategy_kind,
+            )
         intervals = list(self.signal_intervals) or [self.interval]
         if self.execution_interval not in {"1m", "3m", "5m", "15m", "30m", "60m"}:
             raise ValidationError(f"不支持的执行周期：{self.execution_interval}")
@@ -188,6 +221,85 @@ class BacktestJobSpec:
                 get_instrument(symbol)
             except KeyError as exc:
                 raise ValidationError(f"未注册品种：{symbol}") from exc
+
+    def _validate_ir_spec(self) -> None:
+        """IR 快照校验：PLAN↔IR 一致、hash 一致、数据覆盖完整（fail-closed）。"""
+        if self.plan is None or self.ir is None:
+            raise StrategyContractViolation(
+                "IR_INVALID",
+                "IR 回测缺少 PLAN/IR 快照",
+                path="/ir",
+            )
+        plan_result = validate_plan(self.plan, mode="ir")
+        ir_result = validate_ir(self.ir, plan=plan_result.normalized_plan)
+        if not self.plan_hash or not self.compiled_hash:
+            raise StrategyContractViolation(
+                "IR_SNAPSHOT_MISMATCH",
+                "IR 回测缺少 PLAN/IR 快照 hash，拒绝运行",
+                path="/plan_hash",
+            )
+        if self.plan_hash != plan_result.plan_hash:
+            raise StrategyContractViolation(
+                "PLAN_HASH_MISMATCH",
+                "PLAN 快照 hash 与版本不一致，拒绝回测",
+                path="/plan_hash",
+                expected=plan_result.plan_hash,
+                actual=self.plan_hash,
+            )
+        if self.compiled_hash != ir_result.compiled_hash:
+            raise StrategyContractViolation(
+                "IR_SNAPSHOT_MISMATCH",
+                "IR 快照编译 hash 与版本不一致，拒绝回测",
+                path="/compiled_hash",
+                expected=ir_result.compiled_hash,
+                actual=self.compiled_hash,
+            )
+        plan = plan_result.normalized_plan
+        planned_symbols = [str(symbol) for symbol in plan["universe"]["symbols"]]
+        if list(self.symbols) != planned_symbols:
+            raise StrategyContractViolation(
+                "IR_INVALID",
+                "IR 回测品种必须与 PLAN universe 完全一致",
+                path="/symbols",
+                expected=planned_symbols,
+                actual=list(self.symbols),
+            )
+        planned_intervals = {str(tf) for tf in plan["timeframes"]["evaluation"]}
+        if set(self.signal_intervals) != planned_intervals:
+            raise StrategyContractViolation(
+                "IR_INVALID",
+                "IR 回测 evaluation 周期必须与 PLAN 一致",
+                path="/signal_intervals",
+                expected=sorted(planned_intervals),
+                actual=list(self.signal_intervals),
+            )
+        if self.execution_interval != str(plan["timeframes"]["execution"]):
+            raise StrategyContractViolation(
+                "IR_EXECUTION_TIMEFRAME_INVALID",
+                "IR 回测执行周期必须与 PLAN 一致",
+                path="/execution_interval",
+                expected=plan["timeframes"]["execution"],
+                actual=self.execution_interval,
+            )
+        required = ir_result.required_data
+        timeframes = {item["timeframe"] for item in required}
+        available = available_data_symbols(timeframes)
+        missing = missing_data_coverage(required, available)
+        if missing:
+            raise StrategyContractViolation(
+                "IR_DATA_COVERAGE_MISSING",
+                "IR 回测所需行情缺失，不允许静默换周期",
+                missing=missing,
+            )
+        for symbol in planned_symbols:
+            try:
+                get_instrument(symbol)
+            except KeyError as exc:
+                raise StrategyContractViolation(
+                    "IR_REFERENCE_UNKNOWN",
+                    f"未注册品种：{symbol}",
+                    symbol=symbol,
+                ) from exc
 
 
 def _date_range_label(spec: BacktestJobSpec) -> str:
@@ -375,6 +487,8 @@ async def finish_run(run_id: str, report: BacktestReport) -> str:
         run.error = None
         run.finished_at = now
 
+        # B8-B：IR 时间线只落 data/backtest/{run_id}/timeline.parquet（run_job 负责），
+        # 不写 strategy_state_events；实盘事件表不得用 instance_id=run_id 混入回测。
         await session.execute(delete(BacktestTrade).where(BacktestTrade.run_pk == run.id))
         for trade in report.trades:
             session.add(
@@ -520,7 +634,16 @@ def run_job(run_id: str, raw: dict[str, Any]) -> BacktestReport:
         return bool(client.exists(cancel_key))
 
     try:
-        if spec.strategy_code:
+        if spec.strategy_kind == "IR":
+            # 重跑/重排前清理上次时间线；本次失败也不留下旧任务的脏时间线。
+            delete_timeline(run_id)
+            report = _run_ir_job(
+                run_id,
+                spec,
+                progress_callback=on_progress,
+                cancel_check=is_cancelled,
+            )
+        elif spec.strategy_code:
             report = _run_strategy_job(
                 run_id,
                 spec,
@@ -537,6 +660,9 @@ def run_job(run_id: str, raw: dict[str, Any]) -> BacktestReport:
                 progress_callback=on_progress,
                 cancel_check=is_cancelled,
             )
+        if spec.strategy_kind == "IR":
+            # 时间线是回测产物的一部分；空事件也会清理上次重跑的残留文件。
+            save_timeline(run_id, report.timeline)
         save_equity_curve(
             run_id,
             [
@@ -547,6 +673,60 @@ def run_job(run_id: str, raw: dict[str, Any]) -> BacktestReport:
         return report
     finally:
         client.close()
+
+
+def _run_ir_job(
+    run_id: str,
+    spec: BacktestJobSpec,
+    *,
+    progress_callback: Callable[[int], None],
+    cancel_check: Callable[[], bool],
+) -> BacktestReport:
+    """IR v1 回测：多周期多品种事件轴 + 单根执行窗口（B8-B）。"""
+    if spec.plan is None or spec.ir is None:
+        raise ValidationError("IR 回测缺少 PLAN/IR 快照")
+    # worker 重排/重跑时也重新校验快照 hash 与数据覆盖，禁止绕过创建入口。
+    spec.validate()
+    plan_result = validate_plan(spec.plan, mode="ir")
+    plan = plan_result.normalized_plan
+    ir_result = validate_ir(spec.ir, plan=plan)
+    ir = ir_result.normalized_ir
+    bars: dict[tuple[str, str], list[Bar]] = {}
+    instruments: dict[str, Any] = {}
+    for item in ir_result.required_data:
+        symbol = str(item["symbol"])
+        timeframe = str(item["timeframe"])
+        bars[(symbol, timeframe)] = _load_range_bars(
+            symbol, timeframe, spec, data_label=f"{timeframe} 数据"
+        )
+        instruments.setdefault(symbol, get_instrument(symbol))
+    runtime = IrRuntime(
+        instance_id=run_id,
+        ir=ir,
+        plan=plan,
+        bars=bars,
+        instruments=instruments,
+        initial_capital=spec.initial_capital,
+        risk_per_trade_pct=spec.risk_per_trade_pct,
+        lookahead_check=True,
+    )
+    engine = IrBacktestEngine(runtime, bars)
+    result = engine.run(
+        progress_callback=progress_callback,
+        cancel_check=cancel_check,
+    )
+    return build_ir_report(
+        config=IrBacktestConfig(
+            run_id=run_id,
+            plan=plan,
+            ir=ir,
+            strategy_name=spec.strategy_name,
+            initial_capital=spec.initial_capital,
+            risk_per_trade_pct=spec.risk_per_trade_pct,
+            lookahead_check=True,
+        ),
+        result=result,
+    )
 
 
 def _run_strategy_job(

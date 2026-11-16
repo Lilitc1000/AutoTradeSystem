@@ -1,13 +1,7 @@
-/** R-24 新建策略双入口（组件级定向测试）。
+/** B8-D：策略库「新建策略」入口改为全页向导 `/strategies/new`。
  *
- *  覆盖：
- *  - 常用策略：只显示模板选择 + label 参数表单，无 textarea/JSON、不显示内部 key；
- *  - 自定义策略：CodeMirror 编辑器 + 结构化参数定义行，同样无 JSON 文本域；
- *  - 参数定义缺显示名称时给中文提示；
- *  - R-22 默认副本在列表标「默认」，仍按普通用户策略展示；
- *  - `defaultStrategyId` 优先默认副本。
- *
- *  CodeMirror 依赖真实布局，测试用 stub 替换，只断言双入口与 DOM 中无 JSON 输入。
+ *  旧 820px 弹窗（模板 + 自定义双入口）已被向导替换，创建交互见
+ *  `tests/strategy_wizard.spec.ts`；本文件只保留入口跳转与默认策略选择纯函数。
  */
 
 import { flushPromises, mount } from "@vue/test-utils";
@@ -17,22 +11,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import StrategiesView from "../src/views/StrategiesView.vue";
 import { useAuthStore } from "../src/stores/auth";
 import { defaultStrategyId } from "../src/lib/strategy_display";
-import type { StrategyBrief, StrategyTemplate } from "../src/api/strategies";
+import type { StrategyBrief } from "../src/api/strategies";
 
+const push = vi.fn();
 vi.mock("vue-router", () => ({
-  useRouter: () => ({ push: vi.fn() }),
-}));
-
-vi.mock("../src/components/CodeEditor.vue", () => ({
-  default: {
-    name: "CodeEditorStub",
-    props: {
-      modelValue: { type: String, default: "" },
-      readonly: { type: Boolean, default: false },
-      height: { type: String, default: "" },
-    },
-    template: '<div data-testid="code-editor-stub">{{ modelValue }}</div>',
-  },
+  useRouter: () => ({ push }),
 }));
 
 class ResizeObserverStub {
@@ -60,19 +43,13 @@ const BRIEF: StrategyBrief = {
   source_template_key: "DEFAULT_TREND_ATR",
 };
 
-/** 后端实际字段为 `key`（default_strategies.public_dict）；前端归一化为 id。 */
-const TEMPLATE = {
-  key: "DEFAULT_TREND_ATR",
-  name: "常用趋势策略",
-  description: "快慢均线 + ATR 止损",
-  params_schema: {
-    fast_window: { type: "int", default: 10, label: "快线周期", min: 2, max: 60 },
-    mode: { type: "enum", default: "trend", label: "交易模式", options: ["trend", "range"] },
-  },
-  default_params: { fast_window: 12, mode: "trend" },
-} satisfies Omit<StrategyTemplate, "id">;
-
-let wrappers: ReturnType<typeof mount>[] = [];
+const CUSTOM: StrategyBrief = {
+  ...BRIEF,
+  id: 2,
+  strategy_id: "strat-2",
+  name: "自定义策略",
+  source_template_key: null,
+};
 
 function fetchStub(input: RequestInfo | URL): Promise<Response> {
   const url = String(input);
@@ -80,14 +57,13 @@ function fetchStub(input: RequestInfo | URL): Promise<Response> {
   if (url.includes("/api/strategies/instances")) {
     return Promise.resolve(jsonResponse({ instances: [] }));
   }
-  if (url.includes("/api/strategies/templates")) {
-    return Promise.resolve(jsonResponse({ templates: [TEMPLATE] }));
-  }
   if (url.includes("/api/strategies")) {
     return Promise.resolve(jsonResponse({ strategies: [BRIEF] }));
   }
   return Promise.resolve(jsonResponse({}));
 }
+
+let wrappers: ReturnType<typeof mount>[] = [];
 
 function mountView(): ReturnType<typeof mount> {
   const pinia = createPinia();
@@ -104,12 +80,6 @@ function mountView(): ReturnType<typeof mount> {
   return wrapper;
 }
 
-function modal(): HTMLElement {
-  const element = document.querySelector<HTMLElement>(".n-modal");
-  if (!element) throw new Error("新建策略弹窗未打开");
-  return element;
-}
-
 function clickButton(root: ParentNode, text: string) {
   const button = Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find(
     (item) => (item.textContent ?? "").trim() === text,
@@ -118,16 +88,8 @@ function clickButton(root: ParentNode, text: string) {
   button.click();
 }
 
-async function openCreate() {
-  mountView();
-  await flushPromises();
-  await flushPromises();
-  clickButton(document.body, "新建策略");
-  await flushPromises();
-  await flushPromises();
-}
-
 beforeEach(() => {
+  push.mockReset();
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);
   vi.stubGlobal("fetch", vi.fn(fetchStub));
 });
@@ -138,77 +100,22 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("新建策略双入口（R-24）", () => {
-  it("常用策略：模板 + label 参数表单，无 textarea/JSON，不显示内部 key", async () => {
-    await openCreate();
-    const dialog = modal();
-
-    expect(dialog.textContent).toContain("常用策略");
-    expect(dialog.textContent).toContain("自定义策略");
-    expect(dialog.querySelector('[data-testid="strategy-template-select"]')).not.toBeNull();
-    expect(dialog.querySelector('[data-testid="strategy-param-form"]')).not.toBeNull();
-    expect(dialog.textContent).toContain("快线周期");
-    expect(dialog.textContent).toContain("交易模式");
-    expect(dialog.textContent).not.toContain("fast_window");
-    expect(dialog.querySelector("textarea")).toBeNull();
-  });
-
-  it("自定义策略：CodeMirror 编辑器 + 参数定义行，无 JSON 文本域", async () => {
-    await openCreate();
-    const dialog = modal();
-
-    const customTab = Array.from(dialog.querySelectorAll<HTMLElement>(".n-radio-button")).find(
-      (item) => (item.textContent ?? "").trim() === "自定义策略",
-    );
-    expect(customTab).toBeDefined();
-    customTab!.click();
-    await flushPromises();
-
-    expect(dialog.querySelector('[data-testid="code-editor-stub"]')).not.toBeNull();
-    expect(dialog.querySelector('[data-testid="param-schema-editor"]')).not.toBeNull();
-    expect(dialog.querySelector("textarea")).toBeNull();
-  });
-
-  it("参数定义缺显示名称时给中文提示", async () => {
-    await openCreate();
-    const dialog = modal();
-
-    const customTab = Array.from(dialog.querySelectorAll<HTMLElement>(".n-radio-button")).find(
-      (item) => (item.textContent ?? "").trim() === "自定义策略",
-    );
-    customTab!.click();
-    await flushPromises();
-
-    clickButton(dialog, "添加参数");
-    await flushPromises();
-
-    const error = dialog.querySelector('[data-testid="strategy-schema-error"]');
-    expect(error?.textContent).toContain("请填写变量名");
-  });
-
-  it("默认副本在列表标「默认」，仍显示为用户策略", async () => {
+describe("新建策略入口（B8-D）", () => {
+  it("点击「新建策略」跳转全页向导 /strategies/new", async () => {
     mountView();
     await flushPromises();
     await flushPromises();
 
-    const tag = document.querySelector('[data-testid="strategy-default-tag"]');
-    expect(tag?.textContent).toContain("默认");
-    expect(document.body.textContent).toContain("用户策略");
+    clickButton(document.body, "新建策略");
+    expect(push).toHaveBeenCalledWith("/strategies/new");
   });
 });
 
 describe("回测默认策略选择（R-22）", () => {
-  it("优先默认副本，否则第一条用户策略，空列表返回空串", () => {
+  it("优先默认副本，其次第一条；空列表返回空串", () => {
     expect(defaultStrategyId([BRIEF])).toBe("strat-1");
-    const custom: StrategyBrief = {
-      ...BRIEF,
-      id: 2,
-      strategy_id: "strat-2",
-      name: "自定义",
-      source_template_key: null,
-    };
-    expect(defaultStrategyId([custom, BRIEF])).toBe("strat-1");
-    expect(defaultStrategyId([custom])).toBe("strat-2");
+    expect(defaultStrategyId([CUSTOM, BRIEF])).toBe("strat-1");
+    expect(defaultStrategyId([CUSTOM])).toBe("strat-2");
     expect(defaultStrategyId([])).toBe("");
     expect(defaultStrategyId(null)).toBe("");
   });

@@ -19,8 +19,9 @@ SimNow/实盘（trade_gateway）。天勤账号本身就是行情源（免费）
   在 asyncio 协程里调用**——内部跨事件循环桥接会 KeyError/RuntimeError。
   故本进程主体是**同步**风格：TqApi 同步循环 + 同步 Redis 客户端。
 - get_quote_list 一次批量（逐个 get_quote 会每个等满 deadline）；
-  kline 序列同步逐个订阅（10000 根历史一次性拉取，每个约 3-7 秒，
-  全品种启动需要数分钟，之后常驻）。
+  kline 序列同步逐个订阅（未传 data_length，TQSDK 默认 200 根；每个约 3-7 秒，
+  全品种启动通常数分钟；G-03 pause/restart 实测 344 序列重建 11-28 分钟，
+  主要成本是订阅次数/TQ 限流，不是历史根数）。
 
 用法（容器内）：
     TQ_USER=xxx TQ_PASS=yyy python3 processes/tq_stream.py --symbols rb,hc,i
@@ -528,7 +529,7 @@ def run(symbols: list[str], intervals: list[str]) -> int:
     quotes = dict(zip(symbols, quote_list, strict=True))
     logger.info("quote 订阅完成：%d 个品种", len(quotes))
 
-    # 阶段 2：kline 序列逐个订阅（同步阻塞，10000 根历史一次性拉取）
+    # 阶段 2：kline 序列逐个订阅（同步阻塞；默认 200 根/序列，成本主要来自 344 次订阅与 TQ 限流）
     klines: dict[tuple[str, str], Any] = {}
     t0 = time.time()
     for i, symbol in enumerate(symbols):

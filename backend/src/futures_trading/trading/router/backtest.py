@@ -25,7 +25,9 @@ from ..application.backtest_service import (
     request_cancel,
 )
 from ..application.strategy_service import get_strategy, record_audit
+from ..domain.strategy_contract import StrategyContractViolation
 from ..infrastructure.backtest.backtest_store import load_equity_curve
+from ..infrastructure.backtest.timeline_store import load_timeline
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import BacktestRun, BacktestTrade, WebUser
 from ..infrastructure.scanner import grid_scan
@@ -80,8 +82,6 @@ async def create_job(req: JobRequest, user: CurrentUser) -> dict[str, object]:
     try:
         raw = req.model_dump(mode="json")
         if req.strategy_id:
-            if not req.signal_intervals:
-                raise HTTPException(status_code=422, detail="用户策略回测必须选择至少一个信号周期")
             strategy = await get_strategy(
                 req.strategy_id, owner_id=user.id, is_admin=_is_admin(user)
             )
@@ -102,16 +102,58 @@ async def create_job(req: JobRequest, user: CurrentUser) -> dict[str, object]:
             )
             if version is None:
                 raise ValidationError(f"策略 {req.strategy_id} 不存在版本 {requested_version}")
-            raw["strategy_code"] = version["code"]
+            # B8-A 硬切换：LEGACY/NULL 版本只读，不能重跑回测；IR 版本
+            # 由 B8-B 的 IR 引擎执行，绝不静默回退内置趋势回测。
+            kind = version.get("kind")
+            if kind not in ("IR", "CODE") or not version.get("runnable"):
+                raise _error(
+                    422,
+                    "LEGACY_BACKTEST_READONLY",
+                    "历史策略版本只读，不能重跑回测；请迁移为 IR 或 CODE 版本",
+                    strategy_id=req.strategy_id,
+                    strategy_version=version.get("version"),
+                    kind=kind,
+                )
+            raw["strategy_kind"] = kind
             raw["strategy_name"] = strategy.get("name", "")
             raw["strategy_version"] = version["version"]
             raw["params"] = req.params or version.get("params") or {}
-            raw["signal_intervals"] = req.signal_intervals
-            raw["execution_interval"] = req.execution_interval
+            if kind == "IR":
+                # IR 的 universe/timeframes/execution 以冻结快照为准（INV-PLAN-03）；
+                # 请求里的 symbols/signal_intervals 不允许改写执行调度。
+                plan = version.get("plan") or {}
+                timeframes = plan.get("timeframes") if isinstance(plan, dict) else None
+                universe = plan.get("universe") if isinstance(plan, dict) else None
+                raw["plan"] = plan
+                raw["ir"] = version.get("ir")
+                raw["plan_hash"] = version.get("plan_hash")
+                raw["compiled_hash"] = version.get("compiled_hash")
+                if isinstance(universe, dict) and universe.get("symbols"):
+                    raw["symbols"] = list(universe["symbols"])
+                if isinstance(timeframes, dict):
+                    evaluation = list(timeframes.get("evaluation") or [])
+                    raw["signal_intervals"] = evaluation
+                    raw["execution_interval"] = str(timeframes.get("execution") or "1m")
+                    # BacktestRun.interval_minutes 只作展示；IR 以最短评估周期为准。
+                    if evaluation:
+                        raw["interval"] = str(evaluation[0])
+            else:
+                if not req.signal_intervals:
+                    raise _error(
+                        422,
+                        "IR_INVALID",
+                        "CODE 版本回测必须选择至少一个信号周期",
+                        strategy_id=req.strategy_id,
+                    )
+                raw["strategy_code"] = version["code"]
+                raw["signal_intervals"] = req.signal_intervals
+                raw["execution_interval"] = req.execution_interval
         spec = BacktestJobSpec.from_dict(raw)
         run_id = await create_run(
             spec, owner_id=user.id, enforce_quota=not _is_admin(user)
         )
+    except StrategyContractViolation as exc:
+        raise _error(exc.status_code, exc.code, exc.message, path=exc.path, **exc.context) from exc
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -324,6 +366,46 @@ async def get_equity(
             legacy = run.report.get("equity_curve") or []
             points = list(legacy)[-max_points:]
         return {"run_id": run_id, "points": points}
+
+
+@router.get("/runs/{run_id}/timeline")
+async def get_timeline(
+    run_id: str,
+    user: CurrentUser,
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=500, ge=1, le=5000),
+    symbol: str | None = Query(default=None, max_length=32),
+    rule_id: str | None = Query(default=None, max_length=64),
+    event_type: str | None = Query(default=None, max_length=40),
+) -> dict[str, Any]:
+    """B8-B：读取回测状态时间线（Parquet，按 seq 升序，支持 symbol/rule/type 筛选）。
+
+    时间线与 ``strategy_state_events`` 同字段 schema；只有 IR 回测会产出，
+    LEGACY/旧回测返回空集合。
+    """
+    async with database.session() as session:
+        run = (
+            await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))
+        ).scalar_one_or_none()
+        if run is None or not _can_see(run, user):
+            raise _error(
+                404,
+                "BACKTEST_RUN_NOT_FOUND",
+                f"回测任务 {run_id} 不存在",
+                run_id=run_id,
+            )
+    try:
+        payload = load_timeline(
+            run_id,
+            offset=offset,
+            limit=limit,
+            symbol=symbol,
+            rule_id=rule_id,
+            event_type=event_type,
+        )
+    except ValidationError as exc:
+        raise _error(422, "TIMELINE_QUERY_INVALID", str(exc), run_id=run_id) from exc
+    return {"run_id": run_id, "source": "parquet", **payload}
 
 
 def _trade_dict(t: BacktestTrade) -> dict[str, Any]:

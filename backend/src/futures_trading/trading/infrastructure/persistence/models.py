@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -125,6 +126,19 @@ class StrategyVersion(Base):
     params_schema: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     changelog: Mapped[str | None] = mapped_column(Text, nullable=True)
     backtest_ref: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # B8-A：IR v1 版本类型与不可变快照。``kind`` 只由 migration/新创建入口写；
+    # 历史版本统一回填 LEGACY（只读、不可启动/重跑）。
+    kind: Mapped[str] = mapped_column(String(16), nullable=False, default="LEGACY")
+    plan: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    plan_schema_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    plan_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    ir: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    ir_schema_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    compiled_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    preset_ref: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    # B8-D：CODE 入口映射（rule_id → 类名）持久化。不能按源码类声明顺序推断：
+    # 详情/版本与新版复用均只读这一列，缺失即不可启动（fail-closed）。
+    code_entrypoints: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
     strategy: Mapped[Strategy] = relationship(back_populates="versions")
@@ -132,6 +146,7 @@ class StrategyVersion(Base):
     __table_args__ = (
         UniqueConstraint("strategy_pk", "version", name="uq_strategy_versions_strategy_version"),
         CheckConstraint("version >= 1", name="ck_strategy_versions_version"),
+        CheckConstraint("kind IN ('IR', 'CODE', 'LEGACY')", name="ck_strategy_versions_kind"),
     )
 
 
@@ -178,6 +193,17 @@ class StrategyInstance(Base):
     last_bar_ts: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # B8-A：实例创建时冻结的 PLAN/IR 快照与执行调度（运行时只读 runtime_config，
+    # 不解析 PLAN）。LEGACY 实例 runtime_kind='LEGACY'、快照全 null。
+    plan_snapshot: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    plan_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    plan_schema_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    ir_snapshot: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    ir_schema_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    compiled_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_event_seq: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    runtime_kind: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    runtime_config: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
@@ -189,6 +215,10 @@ class StrategyInstance(Base):
         CheckConstraint(
             "execution_environment IN ('SIM','LIVE')",
             name="ck_strategy_instances_exec_env",
+        ),
+        CheckConstraint(
+            "runtime_kind IS NULL OR runtime_kind IN ('IR', 'CODE', 'LEGACY')",
+            name="ck_strategy_instances_runtime_kind",
         ),
     )
 
@@ -212,95 +242,199 @@ class StrategyLog(Base):
     __table_args__ = (Index("ix_strategy_logs_instance_ts", "instance_id", "ts"),)
 
 
-class StrategyPendingSignal(Base):
-    """final 后不可交易的挂起意图（F-82 A1-6b，设计 §1A.4）。
+# ------------------------------------------------ Strategy IR v1 运行态（B8-A 建表；运行时写入）
+class StrategySymbolState(Base):
+    """IR/CODE 实例的 per-(symbol,rule) 状态（设计 §5.3 / INV-MIG-03）。
 
-    DB 是 PENDING 的唯一真相：沙箱 ``runtime.pending`` 只是镜像，父进程
-    负责所有写入。状态机单向：
-
-        PENDING → EXECUTING → EXECUTED
-                ├→ REJECTED（pipeline 拒绝）
-                ├→ DISCARDED（gap/合约校验失败，不重试）
-                └→（6c：EXPIRED/CANCELLED/SUPERSEDED）
-
-    关键约束：
-    - ``signal_id`` 唯一：同一信号重复落库幂等（A1-4 出口幂等键复用）；
-    - ``uq_pending_active`` 部分唯一索引：同一实例同一品种同一合约同一方向
-      同一账号（``COALESCE(account_id, -1)``；NULL 表示无绑定账号的历史记录）至多一个
-      PENDING/EXECUTING（INV-82-15/16；含 contract 允许换月后新合约独立，
-      含账号避免 A 账号在途订单吞掉 B 账号同向意图）；
-    - 快照字段（``signal_bar_close``/``atr14_at_signal``/gap 阈值等）执行时
-      不得重算（INV-82-8）。
+    唯一键 ``(instance_id, symbol, rule_id)``；``rule_id=''`` 仅历史行使用。
+    规则之间的 state 不得互相读取（INV-RT-07）；单品种异常只写该行。
     """
 
-    __tablename__ = "strategy_pending_signals"
+    __tablename__ = "strategy_symbol_states"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    pending_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
-    instance_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
-    owner_id: Mapped[int | None] = mapped_column(
-        ForeignKey("web_users.id", ondelete="CASCADE"), nullable=True
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    instance_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    symbol: Mapped[str] = mapped_column(String(32), nullable=False)
+    rule_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    machine_state: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    phase: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    state: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    last_bars: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    cooldown: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    data_gap: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    error_state: Mapped[str] = mapped_column(String(16), nullable=False, default="NORMAL")
+    last_event_seq: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
     )
-    account_id: Mapped[int | None] = mapped_column(
-        ForeignKey("trade_accounts.id", ondelete="SET NULL"), nullable=True
+
+    __table_args__ = (
+        UniqueConstraint(
+            "instance_id", "symbol", "rule_id", name="uq_strategy_symbol_states_instance_symbol_rule"
+        ),
+        CheckConstraint(
+            "error_state IN ('NORMAL', 'DATA_GAP', 'ERROR', 'PAUSED')",
+            name="ck_strategy_symbol_states_error_state",
+        ),
+        Index("ix_strategy_symbol_states_instance_gap", "instance_id", "data_gap"),
+        Index("ix_strategy_symbol_states_instance_updated", "instance_id", "updated_at"),
     )
-    strategy_version_pk: Mapped[int | None] = mapped_column(
-        ForeignKey("strategy_versions.id", ondelete="SET NULL"), nullable=True
-    )
-    signal_id: Mapped[str] = mapped_column(String(32), nullable=False, unique=True)
-    # 原信号的 reason/ts 必须冻结：Signal.signal_id 由它们确定性生成，
-    # 重建信号时若变化会让 A1-4 出口幂等键失效。
-    signal_reason: Mapped[str] = mapped_column(Text, nullable=False, default="")
+
+
+class StrategyPositionOwnership(Base):
+    """持仓归属（设计 §5.4 / INV-OWN-01～08）。
+
+    活动唯一索引 ``(COALESCE(account_id,-1), symbol) WHERE released_at IS NULL``：
+    PostgreSQL 普通唯一键不约束 NULL，必须部分唯一 + COALESCE（项目既有教训）。
+    ``account_id`` 是快照，故意不加 FK：账号删除后归属历史仍需可追溯。
+    """
+
+    __tablename__ = "strategy_position_ownership"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    instance_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    account_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     symbol: Mapped[str] = mapped_column(String(32), nullable=False)
     contract: Mapped[str] = mapped_column(String(32), nullable=False)
-    interval_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
     direction: Mapped[str] = mapped_column(String(8), nullable=False)
-    # 创建时组合净敞口预判（OPEN/CLOSE/UNKNOWN），仅观测；执行时重算。
-    intent_hint: Mapped[str] = mapped_column(String(16), nullable=False, default="UNKNOWN")
-    signal_ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    signal_bar_close: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
-    # NULL 表示信号时点 ATR14 不可得 → 执行时走 PCT fallback（设计 §1A.7）。
-    atr14_at_signal: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
-    gap_atr_mult: Mapped[Decimal] = mapped_column(GAP, nullable=False)
-    gap_pct: Mapped[Decimal] = mapped_column(GAP, nullable=False)
-    stop_loss: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
-    take_profit: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
-    trailing_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
-    trail_distance: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
-    status: Mapped[str] = mapped_column(String(16), nullable=False, default="PENDING", index=True)
-    first_price: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
-    gap_abs: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
-    gap_ratio: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
-    gap_mode: Mapped[str | None] = mapped_column(String(8), nullable=True)
-    order_ids: Mapped[str | None] = mapped_column(Text, nullable=True)
-    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
-    risk_rule: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    # 无行情兜底上限（D-82-10）：默认 created_at + 10 自然日；6b 只落库，
-    # 过期判定/清理在 6c 实现。
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    rule_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    opened_qty: Mapped[Decimal] = mapped_column(QTY, nullable=False)
+    remaining_qty: Mapped[Decimal] = mapped_column(QTY, nullable=False)
+    acquired_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    release_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
     )
 
     __table_args__ = (
-        CheckConstraint("interval_minutes > 0", name="ck_pending_interval_minutes"),
-        CheckConstraint("gap_atr_mult > 0", name="ck_pending_gap_atr_mult"),
-        CheckConstraint("gap_pct > 0", name="ck_pending_gap_pct"),
-        Index("ix_pending_instance_status", "instance_id", "status"),
+        CheckConstraint("opened_qty > 0", name="ck_strategy_ownership_opened_qty"),
+        CheckConstraint(
+            "remaining_qty >= 0 AND remaining_qty <= opened_qty",
+            name="ck_strategy_ownership_remaining_qty",
+        ),
+        CheckConstraint("direction IN ('LONG', 'SHORT')", name="ck_strategy_ownership_direction"),
         Index(
-            "uq_pending_active",
-            "instance_id",
-            "symbol",
-            "contract",
-            "direction",
+            "uq_strategy_ownership_active",
             text("COALESCE(account_id, -1)"),
+            "symbol",
             unique=True,
-            postgresql_where=text("status IN ('PENDING', 'EXECUTING')"),
+            postgresql_where=text("released_at IS NULL"),
+        ),
+        Index("ix_strategy_ownership_instance_symbol", "instance_id", "symbol"),
+    )
+
+
+class StrategyStateEvent(Base):
+    """IR/CODE 实例结构化状态事件（append-only，设计 §8.1/§8.3）。
+
+    ``seq`` 按实例单调递增、跨重启不重置；唯一键保证重试写同 seq 幂等。
+    ``BAR_EVALUATED`` 默认不落库（写放大），由运行时按开关决定。
+    """
+
+    __tablename__ = "strategy_state_events"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    instance_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    seq: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    event_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    severity: Mapped[str] = mapped_column(String(8), nullable=False, default="INFO")
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    bar_close_ts: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    symbol: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    rule_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    timeframe: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    account_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    schema_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    payload: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+    __table_args__ = (
+        UniqueConstraint("instance_id", "seq", name="uq_strategy_state_events_instance_seq"),
+        CheckConstraint(
+            "severity IN ('INFO', 'WARNING', 'ERROR', 'P0')",
+            name="ck_strategy_state_events_severity",
+        ),
+        CheckConstraint("schema_version >= 1", name="ck_strategy_state_events_schema_version"),
+        Index("ix_strategy_state_events_instance_ts", "instance_id", "ts"),
+        Index("ix_strategy_state_events_instance_symbol_ts", "instance_id", "symbol", "ts"),
+        Index("ix_strategy_state_events_instance_rule_ts", "instance_id", "rule_id", "ts"),
+        Index("ix_strategy_state_events_instance_type_ts", "instance_id", "event_type", "ts"),
+    )
+
+
+class StrategyOrderIntent(Base):
+    """OrderIntent 唯一活动表（设计 §6 / INV-MIG-04）。
+
+    - ``intent_key`` 幂等：同一信号重复创建返回既有记录，不重复下单；
+    - 活动唯一索引 ``(instance_id, symbol, action, COALESCE(account_id,-1))
+      WHERE status IN ('PENDING','EXECUTING','UNKNOWN')``；
+    - **没有 TTL 列**：``execution_open_ts`` 就是 PENDING 的硬截止（下一根执行
+      bar 开盘），v1 不产生 EXPIRED；旧 ``strategy_pending_signals`` 在
+      B8-A migration 中已归档重命名，不存在双写。
+    """
+
+    __tablename__ = "strategy_order_intents"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    intent_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    intent_key: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    instance_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    account_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rule_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    symbol: Mapped[str] = mapped_column(String(32), nullable=False)
+    contract: Mapped[str] = mapped_column(String(32), nullable=False)
+    action: Mapped[str] = mapped_column(String(8), nullable=False)
+    direction: Mapped[str] = mapped_column(String(8), nullable=False)
+    quantity_mode: Mapped[str] = mapped_column(String(16), nullable=False)
+    requested_lots: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    signal_bar_close_ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    signal_bar_close: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
+    signal_timeframe: Mapped[str] = mapped_column(String(8), nullable=False)
+    execution_timeframe: Mapped[str] = mapped_column(String(8), nullable=False)
+    execution_open_ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="PENDING")
+    cancel_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    order_ids: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "action IN ('OPEN', 'CLOSE', 'CANCEL')", name="ck_strategy_intents_action"
+        ),
+        CheckConstraint("direction IN ('LONG', 'SHORT')", name="ck_strategy_intents_direction"),
+        CheckConstraint(
+            "quantity_mode IN ('RISK', 'FIXED', 'ALL')", name="ck_strategy_intents_quantity_mode"
+        ),
+        CheckConstraint(
+            "status IN ('PENDING', 'EXECUTING', 'EXECUTED', 'CANCELLED', 'REJECTED', "
+            "'SUPERSEDED', 'UNKNOWN')",
+            name="ck_strategy_intents_status",
+        ),
+        CheckConstraint(
+            "requested_lots IS NULL OR requested_lots > 0", name="ck_strategy_intents_requested_lots"
         ),
         Index(
-            "ix_pending_expires",
-            "expires_at",
+            "uq_strategy_intent_active",
+            "instance_id",
+            "symbol",
+            "action",
+            text("COALESCE(account_id, -1)"),
+            unique=True,
+            postgresql_where=text("status IN ('PENDING', 'EXECUTING', 'UNKNOWN')"),
+        ),
+        Index("ix_strategy_intents_instance_status", "instance_id", "status"),
+        Index(
+            "ix_strategy_intents_pending_open_ts",
+            "execution_open_ts",
             postgresql_where=text("status = 'PENDING'"),
         ),
     )
@@ -892,7 +1026,6 @@ __all__ = [
     "StrategyVersion",
     "StrategyInstance",
     "StrategyLog",
-    "StrategyPendingSignal",
     "Signal",
     "Order",
     "OrderAmendIntent",

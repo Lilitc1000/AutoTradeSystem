@@ -21,6 +21,11 @@
   --accent: #2f7cf6;
   --accent-soft: rgba(47, 124, 246, 0.12);
   --warn: #e8a13a;
+  /* 语义状态色：成功/错误不复用涨跌色（--up/--down），避免“成功=跌绿”。 */
+  --success: #2f9e62;
+  --success-soft: rgba(47, 158, 98, 0.12);
+  --error: #e5484d;
+  --error-soft: rgba(229, 72, 77, 0.12);
 
   /* 布局（U-15 令牌：新增代码只引用这里的档位，勿自造 10/14px 等间距） */
   --sidebar-w: 208px;

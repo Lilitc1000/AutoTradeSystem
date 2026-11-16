@@ -48,18 +48,19 @@
 
 | 分组 | 行数 | VERIFIED_DONE | PARTIAL | IMPLEMENTED_UNVERIFIED | MISSING | SUPERSEDED | BLOCKED |
 |---|---|---:|---:|---:|---:|---:|---:|
-| R-01～R-24（R-11/R-17 已拆子项；R-20～R-24 为冻结版需求，R-24 本轮新增） | 40 | 27 | 7 | 3 | 1 | 2 | 0 |
+| R-01～R-24（R-11/R-17/R-23 已拆子项；R-20～R-24 为冻结版需求，R-24 本轮新增） | 47 | 27 | 7 | 3 | 8 | 2 | 0 |
 | U-01～U-15 | 15 | 7 | 0 | 7 | 0 | 1 | 0 |
 | F 用户可见 | 51 | 33 | 0 | 18 | 0 | 0 | 0 |
 | S-11 子项 | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
 | P2 用户可见 | 6 | 2 | 0 | 4 | 0 | 0 | 0 |
 | W-MA | 3 | 0 | 0 | 2 | 0 | 0 | 1 |
 | F-80 | 5 | 2 | 2 | 1 | 0 | 0 | 0 |
-| **合计** | **121** | **71** | **10** | **35** | **1** | **3** | **1** |
+| **合计** | **128** | **71** | **10** | **35** | **8** | **3** | **1** |
 
 > 2026-11-15 B6 回写：R-11.3/R-11.5/R-17.3 由 `MISSING` 升级 `VERIFIED_DONE`（MISSING 7→4、VD 60→63）。
 > 2026-11-15 B6.5 回写：R-11.7/R-11.8、R-02 由 `PARTIAL` 升级 `VERIFIED_DONE`（VD 63→66、PARTIAL 14→11）；R-11.9 仍 `PARTIAL`（明确单信号，多周期扫描留 B8/R-23）；R-03 保持 `PARTIAL`（扫描参数/网格已表单化，策略新建 JSON 归 R-24）。
 > 2026-11-15 **B7.1/B7.2 回写**：R-20/R-21/R-22/R-24 与 **R-11.10** 由 `PARTIAL`/`MISSING`/`IMPLEMENTED_UNVERIFIED` 升级 `VERIFIED_DONE`（VD 66→71、PARTIAL 11→10、IU 36→35、MISSING 4→1）；**R-23 多周期多规则仍 `MISSING`**（本批未涉及，留 B8）。R-21 真实数据 stale 分支未验（非阻塞，见 §7.1.2）。
+> 2026-11-15 **B8/R-23 拆分（v3 delta，不改冻结号）**：R-23 按 `docs/features/strategy-ir-and-runtime.md §16.2` 与用户 2026-11-15 指令拆为 **R-23.1～R-23.8**（配置形态由 `context→trigger` 二段式替代为 **STRATEGY_PLAN + Strategy IR v1 / CODE**；旧二段式标 `SUPERSEDED`）。**父项 R-23 与 8 个子项均为 `MISSING`**（计划 B8-A～E，尚未实现）；叶子条目 121→128、MISSING 1→8，其余计数不变。**设计完成不等于实现完成，本 delta 不升级任何子项。**
 
 ### 0.4 冻结变更记录（历史靠 git，不设平行账本）
 
@@ -67,7 +68,7 @@
 |---|---|
 | 版本冻结 | `v2 FROZEN 2026-11-14`：删除旧版本名与旧版候选表述；此后只做 delta |
 | 新增子项 | R-11 拆 12 条（`R-11.1`～`R-11.12`）、R-17 拆 6 条（`R-17.1`～`R-17.6`） |
-| 冻结需求 | R-20（品种筛选门槛分组，前端不显示 `NO_GATE`）、R-21（散户组评分排名与默认选择）、R-22（默认策略普通用户副本，删后不重建）、R-23（多周期多规则 context→trigger）、R-24（新建策略双入口：常用表单 / 自定义 CodeMirror6+`PARAM_SCHEMA`；本轮新增） |
+| 冻结需求 | R-20（品种筛选门槛分组，前端不显示 `NO_GATE`）、R-21（散户组评分排名与默认选择）、R-22（默认策略普通用户副本，删后不重建）、R-23（多周期多规则 `context→trigger`；**配置形态已由 2026-11-15 B8 delta 替代为 PLAN+IR/CODE，实质语义保留**）、R-24（新建策略双入口：常用表单 / 自定义 CodeMirror6+`PARAM_SCHEMA`；本轮新增） |
 | 需求替代 | R-11.11（内置只读策略入口）由 R-22 承接，标 `SUPERSEDED` |
 | 口径替代 | 原「六档 `HIGH/MEDIUM/TIER_100K/TIER_500K/LOW/UNKNOWN` + 默认 HIGH/MEDIUM」口径由 R-20/R-21 的门槛三组 + 散户组评分排名替代；不再保留旧六档需求表述 |
 | 整项降级 | R-17 → `PARTIAL`（3 子项 MISSING）；R-11 保持 `PARTIAL`（5 MISSING / 4 PARTIAL / 2 IU / 1 SUPERSEDED）；**不因旧 DONE 改判**（历史口径；2026-11-15 回写后当前计数见下行） |
@@ -78,6 +79,7 @@
 | **B6 回写（2026-11-15，不改冻结号）** | 依据提交 `cbe27c5`（B6 实现）与证据 `backend/data/acceptance/20261115/b6`（首轮 T3，3.5/4，结算总视图 FAIL）+ `b6-retest`（失败项复验 PASS，3/3）：**R-11.3（日期范围）、R-11.5（摘要压缩，Q12=A）、R-17.3（结算本人总视图）→ `VERIFIED_DONE`**。要点：① 回测 job 接受可选 `start_date/end_date`（自然日含起止），按日过滤 bars，列表/详情展示后端**实际区间**（创建=创建时刻、完成后=权益首尾），逆序 422、格式非法 422；用户策略同步 `RollBook.within` 裁剪，区间前换月不在首根批量执行且 roll 统计只含区间内（短区间 0 / 含换月 1 / 无区间 6）；**区间内无数据/不足 2 根不是创建 422，而是任务 202 入队后 worker 异步 FAILED**（错误文案带品种/区间/根数）；`/scan` 传日期仍 422（B6.5 再做）。② 摘要条 = 总收益/回撤/夏普/胜率/交易数一行 + 换月次要信息 tooltip，原 6 指标卡保留，760 宽无横向滚动。③ 普通用户 `aggregate=true` = 本人全部账号（含停用），`account_name` 展示，`account_id=NULL` 历史行不返回；仅 admin 全量 `aggregate=true` 返回 NULL 行并显示“已删除账号”；`aggregate` 与 `account_id` 同传 422。**R-11.7/11.8/11.9 仍 `PARTIAL`**；R-11.12 仍 `PARTIAL`；R-17.4/17.5/17.6 仍 `IMPLEMENTED_UNVERIFIED`。更新 §0.3/§2/§3/§4/§5/§6/§7/§9/§10 与 §13.5/§13.9 的过期注；**§13.1～§13.8 数值仍为 11-14 快照** |
 | **B6.5 回写（2026-11-15，不改冻结号）** | 依据提交 `a69e281`（扫描表单化 + 日期范围）与证据 `backend/data/acceptance/20261115/b65`（真实 API + 真实 Chromium，备注见 `run_notes.txt`）：**R-11.7（扫描品种分组多选）、R-11.8（扫描参数/网格表单化）→ `VERIFIED_DONE`；R-02（回测/扫描品种选择）→ `VERIFIED_DONE`**。要点：① 扫描品种改为复用 `instrumentTree` 的 `n-tree-select checkable`，真实浏览器全选 86 / 清空 0 / 单选 rb 后已选 1；无品种 textarea。② 基础参数为数字表单（加载当前任务 `config.params` 12/34/18），网格为结构化行（默认 1 行，增/删 1↔2，最多 2 参数），值列表不接受 JSON；组合校验 `fast<slow`、`atr>=2`，非法不发请求。③ 扫描弹窗新增可选起止日期，payload 带 `start_date/end_date`；真实 API 覆盖 full/early/recent/startonly/y2016/y2020 均 200 且区间收益/交易数不同，逆序 422「起始日期不能晚于结束日期」，无数据 422「无 day 历史数据」，单根 422。④ 执行周期假控件移除（扫描不受其影响）。⑤ **R-11.9 仍 `PARTIAL`**：本批明确单信号周期（真实浏览器 `signal_interval_multiple=0`、选项无 checkbox），多周期扫描留 B8/R-23。⑥ **R-03 保持 `PARTIAL`**：扫描参数/网格与回测参数/结算文件已表单化，但策略新建的品种仍逗号输入、schema/参数/代码仍 JSON（另由 R-24 承接）。⑦ 回归说明：b65 验收时旧 `backtest.spec.ts` 仍操作已删除的 JSON textarea 而超时，已随 `a69e281` 改为新结构化表单断言（E2E 1 passed）；`regression_backtest_spec_fail.md` 为修复前快照，不作为现存缺口。更新 §0.3/§2/§3/§4/§5/§6/§8/§9/§12；R-17 本轮无变化 |
 | **B7.1/B7.2 回写（2026-11-15，不改冻结号）** | 依据提交 `6411535`（B7.1 流动性门槛分组）、`02f9bf9`（B7.2 默认策略与双入口）与证据 `backend/data/acceptance/20261115/{b71-real,b72,b71}`：**R-20/R-21/R-22/R-24 与 R-11.10 → `VERIFIED_DONE`；R-23 仍 `MISSING`**。要点：① **R-20/R-21**：新增硬编码交易所适当性映射 `GATE_500K`/`GATE_100K`/`NO_GATE`/`UNKNOWN`（带来源元数据）；API 输出 `liquidity_group`/`liquidity_group_label`/`retail_score`/`retail_rank`/`retail_grade`/`default_selected` 与 `liquidity_meta.default_symbols`，`NO_GATE` 只序列化为 `RETAIL`。真实 86 品种（b71-real，真实 API + 真实 Chromium）：`GATE_500K 9` / `GATE_100K 18` / `RETAIL 59`；散户组内 `HIGH 20` / `MEDIUM 20` / `LOW 14` / `UNKNOWN 5`（无评分 `NO_SCORE` 不参与排名、不默认）；默认勾选 **40**（仅散户高+中，门槛组不默认）；回测新建/扫描品种树均三组 + 计数，DOM 无 `NO_GATE`/`GATE_*`/`TIER_*`/`HIGH/MEDIUM/LOW` 内部值。**真实数据 `liquidity_meta` 无 `stale` 字段，stale 分支只有旧 fixture 证据、未用真实数据验证；散户 `UNKNOWN` 仅有 tooltip 原因、无可见徽标——两项记录为非阻塞口径差（§7.1.2）**。② **R-22**：内置模板注册表 `default_strategies.py`；用户创建/bootstrap/E2E seed 时生成 `owner=本人`、`type=USER`、`source_template_key=DEFAULT_TREND_ATR` 的普通副本，可编辑/删除/回测/运行；`web_users.default_strategy_seeded_at` 标记已 seed，**删除后不重建**；迁移 `b7d2e3f4a5b6` **已在主库执行（`alembic current` = head，备份保留）**。③ **R-24**：`GET /api/strategies/templates`（不返回 code）；常用策略只表单、服务端注入模板 code/schema；自定义策略 `CodeMirror 6`（真实 `.cm-editor`）+ `PARAM_SCHEMA` 结构化参数行；表单显示中文 label、不显示 key；新建路径无 JSON textarea；非法 schema 422 `PARAM_SCHEMA_LABEL_REQUIRED`。④ **删除规则**：仅 `PENDING`/`RUNNING` 回测阻塞（409 `STRATEGY_IN_BACKTEST`），历史 `SUCCEEDED/COMPLETED` 不阻塞；实例仍阻塞（409 `STRATEGY_HAS_INSTANCES`）；历史回测保留策略名称快照（b72 真实 API + 真实 Chromium 4/4）。⑤ 回测新建策略下拉不再有「内置趋势策略（TREND_ATR）」，默认选中用户默认副本；无用户策略时提示并禁用提交。⑥ R-23 本批未实现（无规则列表/持仓归属）。更新 §0.3/§0.4/§2/§3/§4/§4.3/§5/§6/§7/§7.1/§8/§9/§10/§11.3/§12 与 `backlog.md §4/§4.1/§7A`、`docs/features/strategies.md`、`docs/features/accounts.md`、`requirements/README.md`。**未改冻结版本号；未 commit。** |
+| **B8/R-23 拆分 delta（2026-11-15，不改冻结号）** | 依据 `docs/features/strategy-ir-and-runtime.md`（设计页）与用户 2026-11-15 指令「以 STRATEGY_PLAN + Strategy IR v1 / CODE 重写 R-23，替代 context→trigger 二段式」：**R-23 拆为 R-23.1～R-23.8（父项与 8 子项均 `MISSING`）**；`SRC-1114-MTF` 原 context→trigger 口径标 `SUPERSEDED`，新增 `SRC-1115-STRATIR` 记录新指令；§7.1.4 重写为 PLAN+IR/CODE 需求，旧表述保留为 SUPERSEDED 历史。统计：叶子 121→128、MISSING 1→8，VD/PARTIAL/IU/SUPERSEDED/BLOCKED 不变。**本 delta 只做需求拆分与口径冻结，未实现、未升级任何子项；B8-A～E 计划见 `backlog.md §1.2`。** 更新 §0.3/§0.4/§3/§4/§6/§7/§8/§9/§10/§11/§12 与 `docs/agents/b8-strategy-ui-spec.md`、`docs/backlog.md`、`docs/features/{strategies,backtest,market}.md` 顶部引用。**未改代码/DB/容器；未 commit。** |
 
 ---
 
@@ -94,7 +96,8 @@
 | `SRC-WMA` | 切换账号不停旧实例，旧敞口继续保护 | active + retained；取消 OPEN PENDING、保留 CLOSE | `live-multi-account-execution-design.md`；`bcfb99f` | 口径不变；W-MA-F BLOCKED |
 | `SRC-1114-LIQ` | 「流动性门槛分 10 万 / 50 万 / 散户可做；散户组内 Top20 高、21-40 中、其余低；默认选散户组高+中；UNKNOWN 不默认；前端不显示 NO_GATE」 | **门槛三组 + 散户组内评分排名**；10/50 组不参与排名；默认 = 散户组高+中；数据缺失 `UNKNOWN` 不默认；不猜 final list | 本轮用户冻结原话（2026-11-14） | 冻结为 R-20/R-21 |
 | `SRC-1114-STRAT` | 「新建策略分常用策略/自定义策略；常用只表单；自定义 CodeMirror6 + PARAM_SCHEMA；表单显示 label 不显示 key；禁止 JSON；默认策略创建用户时 seed 普通副本，可编辑/删除/回测/运行，删后不重建」 | **双入口 + 默认副本 seed 口径** | 本轮用户冻结原话（2026-11-14） | 冻结为 R-22/R-24 |
-| `SRC-1114-MTF` | 「一个策略多规则 context→trigger，可同时 15m→3m、1h→15m；每周期独立指标/ATR；只用闭合 bar；同品种持仓归属开仓规则，平仓到 0 才释放；默认不反手/不叠加/不接管外部持仓」 | **多周期多规则 + 持仓归属 + 默认保守开关** | 本轮用户冻结原话（2026-11-14） | 冻结为 R-23 |
+| `SRC-1114-MTF` | 「一个策略多规则 context→trigger，可同时 15m→3m、1h→15m；每周期独立指标/ATR；只用闭合 bar；同品种持仓归属开仓规则，平仓到 0 才释放；默认不反手/不叠加/不接管外部持仓」 | 原多周期多规则 + 持仓归属 + 默认保守开关；**配置形态（context→trigger 二段式）已由 `SRC-1115-STRATIR` 替代** | 用户原话（2026-11-14） | 实质验收语义仍由 R-23.1～R-23.8 承接；二段式配置形态标 `SUPERSEDED` |
+| `SRC-1115-STRATIR` | 「重写 B8 设计，以 STRATEGY_PLAN + Strategy IR v1 / CODE 替代旧 context→trigger 二段式；取消 TTL 与兼容层；自定义代码必填 PLAN；实盘 next_open 以 tick 压测为能力门禁」 | **STRATEGY_PLAN + IR/CODE + 单根执行窗口 + 无兼容层** | 用户指令（2026-11-15） | 冻结为 R-23.1～R-23.8；设计页 `docs/features/strategy-ir-and-runtime.md` |
 | `SRC-0914` | 回测报告周期/换月显示 `-`；结算总盈亏缺失；默认策略改普通用户副本 | 以 R-11.12/R-17.1/R-22 子项为验收粒度，不做场景 DONE 覆盖 | 本轮对话原话（无独立文档） | 由 SRC-1114-* 细化；旧「六档 + HIGH/MEDIUM」口径已作废 |
 
 ---
@@ -142,7 +145,14 @@
 | R-20 门槛分组 | `BT-ACT-27` | **已实现（B7.1）**：`GET /api/market/instruments` 返回 `liquidity_group` 三组（`GATE_500K`/`GATE_100K`/`RETAIL`），`NO_GATE` 只序列化为 `RETAIL`；前端树三组 + 计数、无内部 key；真实 86：9/18/59（b71-real） |
 | R-21 散户组评分与默认 | `BT-ACT-03`、`BT-ACT-27` | **已实现（B7.1）**：仅散户组按 20 日日均成交额排名 Top20 高 / 21-40 中 / 其余低；默认 = 散户高+中（真实 40）；`UNKNOWN` 不默认；门槛组不参与排名 |
 | R-22 默认策略副本 | `STRAT-ACT-01`、`STRAT-ACT-16` | **已实现（B7.2）**：用户创建/bootstrap 时 seed `type=USER` 普通副本（`source_template_key=DEFAULT_TREND_ATR`），可编辑/删除/回测/运行；删除后不重建；列表有「默认」tag |
-| R-23 多周期多规则 | `BT-ACT-28/29/30/44`、`STRAT-ACT-12` | **仍 `MISSING`**：只有一组 `signal_intervals` + 单 `execution_interval`；无 context/trigger 规则 |
+| R-23.1 PLAN/IR 契约与编译 | `STRAT-ACT-12`（详情/编辑入口）；validate/expand 无独立页面动作（后端契约） | **`MISSING`（计划 B8-A）**：无 PLAN/IR 编辑器与 validate 入口；现状只有 code/params_schema |
+| R-23.2 多周期多品种运行时 | `BT-ACT-28/29/30`（信号/执行周期）、`STRAT-ACT-12` | **`MISSING`（计划 B8-B/C）**：只有一组 `signal_intervals` + 单 `execution_interval`；无 per-symbol/rule 状态、无闭合 bar as-of |
+| R-23.3 执行语义（trigger≠execution/next_open/无 TTL/异常取消） | `BT-ACT-28/29/30/44`；实盘执行无页面动作（后端） | **`MISSING`（计划 B8-B/C）**：无 OrderIntent 单根执行窗口；无 tick 压测门禁 |
+| R-23.4 持仓归属与保守策略 | `STRAT-ACT-12`（实例状态/归属只读展示） | **`MISSING`（计划 B8-B/C）**：无 ownership 表/展示；无 `reverse/stack/adopt_external` 开关 |
+| R-23.5 自定义代码 SDK/OrderIntent/风控 | `STRAT-ACT-01`（新建自定义策略）、`STRAT-ACT-12` | **`MISSING`（计划 B8-C）**：现有 SDK 仍 `buy/sell/close`，无 SDK v2/私有属性防护/PLAN 入口 |
+| R-23.6 可观测性（状态事件/时间线） | `STRAT-ACT-12`（实例监控）、回测详情时间线（无 ACT） | **`MISSING`（计划 B8-B/C/D）**：无状态事件表/API、无回测时间线 |
+| R-23.7 数据模型/迁移/版本兼容/旧运行时退役 | 无页面动作（后端/迁移/运维） | **`MISSING`（计划 B8-A/E）**：无 `kind/plan/ir` 列、无四个新表、无 LEGACY 只读、旧运行时仍在 |
+| R-23.8 回测/验收样例（15m→3m、1h→15m、多品种、lookahead） | `BT-ACT-28/29/30/44` | **`MISSING`（计划 B8-B/D）**：无 IR 回测引擎、无 lookahead 检查、无规则/时间线报告 |
 | R-24 新建策略双入口 | `STRAT-ACT-01`（新建） | **已实现（B7.2）**：常用策略只表单（服务端注入模板 code/schema）/ 自定义策略 CodeMirror6 + `PARAM_SCHEMA` 结构化参数；label 中文、无 JSON 输入 |
 
 ---
@@ -196,6 +206,22 @@
 | 自定义策略参数 | `PARAM_SCHEMA`（前端 `ParamSchemaEditor` + `paramsSchema.ts`） | 表单显示 `label`/`title`，不显示字段 key；类型 int/float/bool/string | 缺 label → 422 `PARAM_SCHEMA_LABEL_REQUIRED`（中文「参数定义缺少显示名称」）；新建路径无 JSON textarea | **已实现**；CodeMirror6 真实 `.cm-editor` |
 | 删除阻塞 | `DELETE /api/strategies/{id}` | 中文 409 提示 | 仅 `PENDING`/`RUNNING` 回测阻塞（`STRATEGY_IN_BACKTEST`）；实例阻塞（`STRATEGY_HAS_INSTANCES`）；历史 `SUCCEEDED/COMPLETED` 不阻塞 | **已实现**；历史回测保留策略名称快照 |
 | 回测策略下拉 | `GET /api/strategies` | 默认选中用户默认副本并标「默认」 | 无用户策略 → 提示且提交禁用；不再出现「内置趋势策略（TREND_ATR）」 | **已实现**；b72 真实浏览器 |
+
+### 4.4 R-23 Strategy IR/PLAN 运行时契约（**计划，未实现**）
+
+> 本节只冻结「将来必须如何显示/返回」，不代表已实现。实现与验收见 `docs/features/strategy-ir-and-runtime.md` §9/§10 与 `backtest.md`。
+
+| 显示项 | 计划来源 API / DB | 格式 | 空值 / 异常口径 | 现状 |
+|---|---|---|---|---|
+| 版本 kind | `GET /api/strategies/{id}` → `kind` | `IR` / `CODE` / `LEGACY` 中文化（常用策略 / 自定义代码 / 历史策略） | 缺失 → 「未声明」；`LEGACY` 只读 banner | **MISSING**（计划 B8-A/D） |
+| STRATEGY_PLAN 摘要 | `plan` / `plan_snapshot`（`source=form_generated/custom_code`） | 规则名/摘要/执行周期；标注来源 | `plan=null` → 「未声明」；不得据摘要推断执行 | **MISSING**（计划 B8-A/D） |
+| 规则与周期 | `plan_snapshot` + `runtime_config` | 规则 id/名称、评估周期、执行周期 | 缺失 → 「未声明」，不得用单 `signal_intervals` 冒充 | **MISSING**（计划 B8-B/D） |
+| 执行状态 | `strategy_order_intents` + 状态事件 | 待执行/执行中/已成交/已取消 + 取消原因 | 无 intent → 「无」；不得前端推算成交 | **MISSING**（计划 B8-B/C） |
+| 持仓归属 | `strategy_position_ownership` | 规则、合约、方向、剩余数量、获得时间 | 无活动归属 → 空列表（不返回 null 项） | **MISSING**（计划 B8-B/C） |
+| 品种×规则状态 | `GET /api/strategies/instances/{id}/state`（Redis 当前态 + DB 回源） | machine_state/phase/reason/cooldown/data_gap | 未声明字段 `null` + `declared=false` → 「未声明」 | **MISSING**（计划 B8-C/D） |
+| 状态事件/时间线 | `.../events`、`/api/backtest/runs/{id}/timeline` | 分页、按 event_type/symbol/rule 过滤；与成交对齐 | 无事件 → 空态；旧报告显示「旧版本任务无时间线」 | **MISSING**（计划 B8-B/C/D） |
+| 回测报告扩展字段 | `backtest_runs.report.config` | `kind/plan_schema_version/plan_hash/plan_source/ir_schema_version/compiled_hash/rules/lookahead_check/execution_price_source/intent_cancelled_reason` | 缺失 → 「未声明」；不得填 0/false | **MISSING**（计划 B8-B/D） |
+| 隐藏 `LEGACY` 版本 | 详情 `runnable=false`、`plan=null`、`ir=null` | 「历史策略（只读，需迁移）」 | 启动/重跑 → 422 中文提示 | **MISSING**（计划 B8-A/E） |
 
 ---
 
@@ -263,14 +289,15 @@
 | R-11.6 | 按钮右对齐 | 详情头按钮组 | `BT-ACT-01/02/03` | 右侧操作组、窄屏不溢出 | B2 `B2_EVIDENCE_1`：导出 JSON/CSV/参数扫描 `tops=[171,171,171]` 同一行；`02-backtest-detail-head.png` | **VERIFIED_DONE** | 无（1440 已验；1024/760 未单独截图，未见溢出） |
 | R-11.7 | 扫描品种表单化（分组多选，不手输） | `frontend/src/lib/backtest_scan.ts`；`BacktestView.vue` 扫描弹窗 `n-tree-select checkable`（复用 `instrumentTree`，全选/清空） | `BT-ACT-43` | 复用品种分组；至少 1 个；不得出现逗号 textarea | 提交 `a69e281`；B6.5 真实 Chromium：`ui_evidence.json` `textarea_count=0`、`select_all_count=86`、清空 0、单选 rb 后已选 1；`ui_scan_result.png`；前端 `backtest_scan.spec.ts` 12 passed；真实 API `symbols:["rb"]` 200；临时验收 E2E 1 passed（已删除），仓库 `backtest.spec.ts` 已改为结构化表单断言 | **VERIFIED_DONE** | 无（分组口径三组/默认选择见 R-20/R-21，不阻塞本条） |
 | R-11.8 | 扫描基础参数/网格表单化 | `lib/backtest_scan.ts`（数字参数、`gridRows`、组合校验）；`BacktestView.vue` 扫描弹窗参数/网格控件 | `BT-ACT-45/46` | schema 表单 + 网格结构化行；值列表不接受 JSON；`fast<slow`、`atr>=2` 非法不发请求；最多 2 参数 | 提交 `a69e281`；B6.5：`ui_evidence.json` `params_loaded={12,34,18}`、网格 1→2→1 行、逆序 `requests_after_reverse=0`、正序 payload 含 `grid.fast_window=[5,10,20]`、真实结果 3 行；`ui_scan_result.png`；Vitest 12 passed；后端 `test_backtest_router.py` 19 passed | **VERIFIED_DONE** | 无（网格仍最多 2 参数，属既有产品约束） |
-| R-11.9 | 多周期（信号/执行/扫描/展示） | 新建 `signalIntervals` 多选 + `executionInterval`；扫描 `scanForm.signalInterval` 单值 | `BT-ACT-28/29/30/44` | 扫描需支持多周期；报告需正确映射 | 新建字段零测试；B6.5 真实浏览器确认扫描信号周期为单选（`signal_interval_multiple=0`、选项无 checkbox），提示「本轮只支持单个信号周期；多周期扫描留待 B8」 | **PARTIAL** | 扫描单周期；多周期信号/执行/扫描/报告映射留 B8/R-23 |
+| R-11.9 | 多周期（信号/执行/扫描/展示） | 新建 `signalIntervals` 多选 + `executionInterval`；扫描 `scanForm.signalInterval` 单值 | `BT-ACT-28/29/30/44` | 扫描需支持多周期；报告需正确映射 | 新建字段零测试；B6.5 真实浏览器确认扫描信号周期为单选（`signal_interval_multiple=0`、选项无 checkbox），提示「本轮只支持单个信号周期；多周期扫描留待 B8」 | **PARTIAL** | 扫描单周期；多周期信号/执行/扫描/报告映射**由 B8 + R-23.2（运行时）/R-23.8（回测样例）承接，尚未实现**；R-23 已拆 8 子项，见 §7.1.4 |
 | R-11.10 | 品种分组展示（门槛三组 + 计数） | `lib/instrumentGroups.ts`；后端 `market.py` `liquidity_group`/`retail_*`/`liquidity_meta` | `BT-ACT-27` | 三组 + 散户组评级；组计数；默认选择由 R-21 定义 | 提交 `6411535`；b71-real 真实 API + 真实 Chromium：新建/扫描品种树三组标题与计数（50 万（9）/10 万（18）/散户可做（59））、散户评级、默认勾选 40、无内部 key；`instrument_groups.spec.ts`（T1） | **VERIFIED_DONE** | 无（stale 真实数据分支未验、UNKNOWN 无可见徽标，见 §7.1.2，非阻塞） |
 | R-11.11 | 内置策略只读入口 | 策略列表 `list_strategies` 只查 `strategies` 表；内置 `TREND_ATR` 在 `strategy.py:166` | 无 ACT | 用户入口由 R-22 普通用户策略副本承接 | `StrategiesView` 无内置项；回测弹窗固定项 | **SUPERSEDED** | 由 R-22 替代；不再要求策略库出现只读内置项 |
 | R-11.12 | 报告执行/信号/换月字段映射 | `runner.py:98-112`（内置 config 无相关键）；`BacktestView.vue:226-233/1228` | 详情 meta/权益 note | 内置：周期由 `interval_minutes` 推导；换月显式「不适用」 | 无 | **PARTIAL** | 内置报告周期 `-`、换月 0/`-`（Q13） |
 
 **R-11 整项汇总**：`PARTIAL`（12 子项中 0 MISSING / 2 PARTIAL〔R-11.9/11.12〕 / 0 IU / 1 SUPERSEDED / 9 VERIFIED_DONE〔11.1/11.2/11.3/11.4/11.5/11.6/11.7/11.8/11.10〕）。整项仍记 `PARTIAL` 仅因 2/12 子项未达 VD，剩余项为多周期扫描/报告映射的真实缺口。**2026-11-15 B1/B2 + B6 + B6.5 + B7 回写，不改冻结号。**
 
-> R-11.9/11.12 **仍 `PARTIAL`**：扫描仍单信号周期（多周期扫描明确留 B8/R-23）；内置报告缺执行/信号/换月字段映射（Q13）。R-11.7/11.8 的扫描品种逗号/参数 JSON 缺口已由 B6.5 关闭；R-11.10 的六档分组已由 B7.1 关闭。
+> R-11.9/11.12 **仍 `PARTIAL`**：扫描仍单信号周期（多周期扫描承接改为 B8 + R-23.2/R-23.8，见 §7.1.4）；内置报告缺执行/信号/换月字段映射（Q13）。R-11.7/11.8 的扫描品种逗号/参数 JSON 缺口已由 B6.5 关闭；R-11.10 的六档分组已由 B7.1 关闭。
+> **2026-11-15 B8 delta**：R-23 拆为 R-23.1～R-23.8 且全部 `MISSING`；R-11.9 与 R-11.12 的承接子项不变（仍 `PARTIAL`），**不得因设计页完成而改判**。
 
 ---
 
@@ -278,6 +305,7 @@
 
 > 2026-11-15 B6.5 回写：本轮只改回测扫描（R-11.7/11.8、R-02），**R-17 六个子项状态无变化**（仍 17.1/17.2/17.3 VD、17.4/17.5/17.6 IU）。
 > 2026-11-15 **B7 回写**：本批只改流动性分组（R-20/R-21）与策略库（R-22/R-24），**R-17 六个子项状态无变化**（仍 17.1/17.2/17.3 VD、17.4/17.5/17.6 IU）；R-11 仅 R-11.10 升级 VD。
+> 2026-11-15 **B8/R-23 delta**：R-17 六个子项**无变化**；R-23 由单条拆为 8 子项，见 §7.1.4（父项与子项均 `MISSING`，计划 B8-A～E）。
 
 | ID | 需求（用户原话/冻结口径） | 代码入口 | ACT | 语义契约要点 | 证据 | 状态 | 缺口 |
 |---|---|---|---|---|---|---|---|
@@ -330,14 +358,37 @@
 | 非目标 | 不规定副本代码内容/参数/名称（§11.3 D-03）；不决定内置 `TREND_ATR` 是否继续作为回测/扫描内核（Q16 已冻结：保留内核，用户入口走副本） |
 | 关联 | R-11.11 标 `SUPERSEDED`，用户入口由本项承接 |
 
-### 7.1.4 R-23 多周期多规则（context → trigger）
+### 7.1.4 R-23 多周期多规则（STRATEGY_PLAN + Strategy IR v1 / CODE；2026-11-15 v3 delta）
+
+> **口径替代（用户 2026-11-15 指令）**：原「每条规则 = `context → trigger` 二段式」**被替代**为
+> 「**规则 = 多周期条件表达式树 + 命名状态机 + 动作 + 执行/冷却**」，配置载体为 `STRATEGY_PLAN` + `Strategy IR v1`（常用策略）
+> 或 `STRATEGY_PLAN` + 代码（自定义代码）。原 context/trigger 语义由「条件叶子显式 `tf` + `evaluate_on`」表达。
+> **被替代的配置形态标 `SUPERSEDED`，R-23 的实质验收语义（多周期、每周期独立指标、只用闭合 bar、持仓归属、
+> 默认不反手/不叠加/不接管外部、重启/手工平仓/多账号隔离、15m→3m 与 1h→15m 样例）全部保留。**
+> 设计契约见 `docs/features/strategy-ir-and-runtime.md`（本页不写实现，不代表已实现）。
 
 | 项 | 内容 |
 |---|---|
-| 需求 | 一个策略可含**多条规则**，每条为 `context → trigger`；可**同时**存在 `15m → 3m` 与 `1h → 15m`（及其它组合）；**每个周期独立指标/ATR**；信号**只用闭合 bar**；**同品种持仓归属开仓规则**，平仓到 0 才释放；默认**不反手、不叠加、不接管外部持仓**；回测与实盘共用同一配置与 domain 代码 |
-| 现状 | `MISSING`：新建回测/实例只有一组 `signal_intervals` + 单 `execution_interval`，无规则列表、无每周期独立指标、无持仓归属 |
-| 验收 | 1）配置支持 n 条规则，每条独立 context 周期、trigger 周期、指标/ATR 参数；保存后回测与实例读取同一配置；2）回测/实盘同一 domain 代码；trigger 信号只在 trigger 周期闭合 bar 产生，context 只读已闭合 bar，不使用未来 bar；3）持仓归属：同品种多规则时由开仓规则持有；未平到 0 前其他规则不得新开；平到 0 后释放；默认 `reverse=false`、`stack=false`、`adopt_external=false`；4）**重启**：重启后持仓归属与规则状态从 DB + 柜台快照恢复，不重复开仓、不误释放，写审计；5）**手工平仓**：手工/外部平仓到 0 后规则释放；未到 0 保持归属且不重复开仓；6）**多账号隔离**：不同账号同品种互不串仓；账号切换后 retained 持仓不归新账号规则；7）回测样例：`15m→3m`、`1h→15m` 各至少 1 个可复现；报告展示规则、context/trigger 周期、信号来源；8）所需周期数据不足时明确提示，不静默降级；9）单测（对齐/缺数据/归属/重启/手工平仓/多账号）+ 后端 pytest + 回测 E2E（真实后端）通过 |
-| 非目标 | 不定义具体指标/交易规则参数；不做跨品种套利；不承诺任何周期组合盈利；数据结构由 architect 设计，不改变本节语义 |
+| 需求 | 一个策略版本 = **STRATEGY_PLAN（必填，展示/报告/监控，不参与执行）** + 可执行体（`IR` 规则或 `CODE` 自定义代码）。可**同时**存在 `15m→3m`、`1h→15m` 等多规则；**每周期独立指标/ATR**（操作数带 `tf`/params，缓存按 `(symbol,tf)` 隔离）；**只用闭合 bar/as-of**；**同品种持仓归属开仓规则，平到 0 才释放**；默认**不反手、不叠加、不接管外部持仓**（v1 仅允许 false）；执行 **trigger≠execution、`next_open` 单根窗口、无 TTL**；回测/实盘共用同一 IR/事件排序/ownership/intent/风控/事件 schema |
+| 现状 | **父项 `MISSING`；R-23.1～R-23.8 全部 `MISSING`（计划 B8-A～E，未实现）**。代码事实：新建回测/实例仍只有一组 `signal_intervals` + 单 `execution_interval`；无 PLAN/IR、无规则列表、无 per-symbol/rule 状态、无 ownership、无状态事件/时间线；旧 `StrategyRuntime` 仍在线 |
+| 子项拆分 | 见下表（8 项；设计页 §16.2 原建议的 R-23.9「能力门禁与切换」已并入 R-23.3/R-23.7） |
+
+| 子 ID | 需求 | 设计页 | 验收映射 | 状态（计划批次） |
+|---|---|---|---|---|
+| R-23.1 | **IR/PLAN 契约与编译**：PLAN v1 必填与校验、IR v1 schema、条件树/状态机/预设编译、validate/expand、PLAN↔IR/CODE 一致性、错误码 | §4、§3.1/§3.1.1 | W-B8-01～11、58～63 | `MISSING`（B8-A） |
+| R-23.2 | **多周期多品种运行时**：事件排序、闭合 bar/as-of、per-`(symbol,rule)` 独立状态、去重水位、断线/缺数据/恢复、无未来函数 | §5、§3.2 | W-B8-15～22、32～36 | `MISSING`（B8-B/C） |
+| R-23.3 | **执行语义**：trigger≠execution、`next_open`、单根执行窗口、**无多根 TTL**、异常/不可交易/无行情立即取消；**tick 压测能力门禁** | §6、§3.3、INV-EX-09 | W-B8-28～31、64 | `MISSING`（B8-B/C） |
+| R-23.4 | **持仓归属与保守策略**：ownership 生命周期、`CLOSE scope=rule`、`reverse/stack/adopt_external=false`、手工/外部/换月/账号隔离 | §5.4、§3.4 | W-B8-23～27 | `MISSING`（B8-B/C） |
+| R-23.5 | **自定义代码 SDK v2/OrderIntent/风控**：PLAN 必填、SDK v2 只读/意图 API、私有属性防护、沙箱、只经 OrderIntent→风控 | §7、§3.5 | W-B8-37～41、58～63 | `MISSING`（B8-C） |
+| R-23.6 | **可观测性**：状态事件 schema、Redis 当前态、DB 历史、state/events/ownership/timeline API、未声明显示、PLAN 来源标注 | §8、§3.6 | W-B8-34～36、42～45 | `MISSING`（B8-B/C/D） |
+| R-23.7 | **数据模型/迁移/版本兼容/旧运行时退役**：`kind/plan/ir` 列、四个新表、旧 pending 归档、LEGACY 只读、旧实例硬停运、无兼容层 | §9、§3.7、§7.4 | W-B8-12～14、53～55 | `MISSING`（B8-A/E） |
+| R-23.8 | **回测/验收样例**：IR 回测引擎、`15m→3m`、`1h→15m`、多品种、lookahead 检查、报告/时间线 | §15.2/§15.4、§5.7 | W-B8-19～20、51～52 | `MISSING`（B8-B/D） |
+
+| 项 | 内容 |
+|---|---|
+| 验收（父项汇总，可执行） | 1）`POST /api/strategies/plan/validate` 与 `POST /api/strategies/ir/validate` 对合法 PLAN+IR 返回 `valid=true`、稳定 `compiled_hash`；缺 PLAN/未知 schema/规则与入口不一致/true 保守开关均 422 且不写库（W-B8-01～11、58～63）；2）IR 回测中信号只在 `evaluate_on` 周期闭合 bar 产生、执行在下一根执行 bar `open` 成交，执行 bar 缺失/不可交易即 `CANCELLED` 且无 TTL 字段（W-B8-28～31）；3）lookahead 检查 `PASS`，注入未来 bar 时任务 `FAILED`（W-B8-19～20）；4）同品种多规则：开仓规则持有 ownership，未平到 0 其他规则不得新开、反向不反手；手工平到 0 释放、未到 0 保持（W-B8-23～27）；5）多品种：单品种缺口/异常不阻断其他品种（W-B8-21～22）；6）重启从 DB+柜台恢复不重复开仓、恢复只允许保护性平仓（W-B8-33）；7）`GET .../state|events|ownership` 与回测 `timeline` 返回契约字段，未声明为 `null`+`declared=false`（W-B8-34～36、42～45）；8）`LEGACY` 版本启动/重跑 422、历史报告可读（W-B8-12～14、53～55）；9）`15m→3m` 与 `1h→15m` 各 1 个可复现回测样例 + 报告规则/周期/信号来源（W-B8-51）；10）LIVE 实盘启动前 tick 压测 PASS，否则 422 `EXECUTION_CAPABILITY_UNAVAILABLE`，不得降级为 bar 收盘（W-B8-64）；11）单测 + 后端 pytest + 回测 E2E（真实后端）+ 前端 `vue-tsc`/Vitest/指定 E2E 通过 |
+| 非目标 | 不定义具体指标/交易规则参数；不做跨品种套利/净额/期权多腿/HFT；不承诺任何周期组合盈利；不做原始状态机画布；不做多根 TTL/追价；不做旧 pending/旧运行时兼容层；不重跑历史回测；数据结构由 architect 定，但不改变本节语义 |
+| 待确认（阻塞实现派发） | `D-B8-01` 2026-11-16 tick 压测是否 PASS（决定实盘 `next_open` 能否宣称可用，影响 R-23.3/B8-C）；`D-B8-02` 旧实例硬停运与旧代码迁移窗口由谁确认、何时执行（影响 R-23.7/B8-E）。**未裁决前 B8-C 实盘段与 B8-E 不执行，R-23 全部子项保持 `MISSING`。** |
 
 ### 7.1.5 R-24 新建策略双入口（常用策略 / 自定义策略）
 
@@ -357,6 +408,7 @@
 > **2026-11-15 B6 回写**：R-11/R-17 子项状态只在 §6/§7 维护，不在本节重复；本节 R/U/F/S-11/P2/W-MA/F-80 行不受 B6 影响（R-11.3/11.5/R-17.3 原不在本节）。
 > **2026-11-15 B6.5 回写**：本节 **R-02 升级 `VERIFIED_DONE`**（扫描品种同改分组多选）；**R-03 保持 `PARTIAL`**（扫描参数/网格已表单化，策略新建 JSON/逗号仍存，R-24 承接）。
 > **2026-11-15 B7 回写**：**R-20/R-21/R-22/R-24 升级 `VERIFIED_DONE`**，**R-23 保持 `MISSING`**（P-28）；R-03 仍 `PARTIAL`，但其「策略新建 JSON」缺口已由 R-24 关闭，仅余详情编辑器（R-01）。
+> **2026-11-15 B8 delta**：**R-23 拆为 R-23.1～R-23.8，父项与 8 子项均 `MISSING`**（计划 B8-A～E；配置形态改为 PLAN+IR/CODE，旧 context→trigger 标 SUPERSEDED）；本节其余 R/U/F/S-11/P2/W-MA/F-80 行不变。
 
 ### 8.1 R 组（除 R-11/R-17）
 
@@ -382,7 +434,8 @@
 | R-20 | 门槛三组 + 前端不显示 `NO_GATE` | T2-REAL | VERIFIED_DONE | 无（B7.1 真实 API 86：9/18/59；真实浏览器三组树、无内部 key；P-23 关闭） |
 | R-21 | 散户组评分排名与默认选择 | T2-REAL | VERIFIED_DONE | 无（B7.1 真实 86：HIGH20/MEDIUM20/LOW14/UNKNOWN5，默认 40；stale 真实数据分支未验、UNKNOWN 无可见徽标，非阻塞） |
 | R-22 | 默认策略普通副本 | T2-REAL | VERIFIED_DONE | 无（B7.2 真实 API + 浏览器；迁移 `b7d2e3f4a5b6` 已执行主库；P-20 关闭） |
-| R-23 | 多周期多规则 context→trigger | — | MISSING | 无规则列表/持仓归属（P-28；B7 未涉及，留 B8） |
+| R-23 | 多周期多规则（父项，已拆 8 子项） | — | MISSING | 无规则列表/持仓归属；配置形态改为 PLAN+IR/CODE，旧 context→trigger 标 SUPERSEDED（P-28；B8 计划） |
+| R-23.1～R-23.8 | PLAN/IR 编译、多周期多品种运行时、执行语义、ownership、SDK v2、可观测性、迁移/退役、回测样例 | — | MISSING | **8 子项均未实现，计划 B8-A～E；验收映射与批次见 §7.1.4** |
 | R-24 | 新建策略双入口 | T2-REAL | VERIFIED_DONE | 无（B7.2 常用/自定义双入口、CodeMirror6、`PARAM_SCHEMA`、无 JSON；P-29 关闭） |
 
 ### 8.2 U 组
@@ -450,15 +503,16 @@
 
 | 类别 | 数量 | 明细 |
 |---|---:|---|
-| MISSING（功能未实现） | 1 | R-23 |
+| MISSING（功能未实现） | 8 | R-23.1～R-23.8（父项 R-23 继承 `MISSING`；8 子项均计划 B8-A～E） |
 | PARTIAL（部分实现） | 10 | R-01/03/08/09/11.9/11.12/R-12、S-11、F-80-C/E |
 | IMPLEMENTED_UNVERIFIED（证据不足） | 35 | 见 §0.3 与 §8 |
 | SUPERSEDED | 3 | R-05、R-11.11、U-03 |
 | BLOCKED | 1 | W-MA-F |
-| 需求级缺口合计（MISSING+PARTIAL） | 11 | 回测 2（R-11.9/11.12）、结算 0、策略/保护单 5（R-01/03/08/09/R-12）、删除 1（S-11）、行情 2（F-80-C/E）、流动性 0（R-20/R-21 已 VD）、默认策略/多周期 1（R-23） |
+| 需求级缺口合计（MISSING+PARTIAL） | 18 | 回测 2（R-11.9/11.12）、结算 0、策略/保护单 5（R-01/03/08/09/R-12）、删除 1（S-11）、行情 2（F-80-C/E）、流动性 0（R-20/R-21 已 VD）、多周期 8（R-23.1～R-23.8）。**父项聚合口径仍为 11（R-23 记 1 条）** |
 | 状态覆盖缺口 | 8 个组合 | 回测 4（B4/B7/B8/B11）、结算 4（S2/S3/S5/S8），另有 B9 多周期×日期、S3 仅 API 证据（§5.4） |
 
 > 2026-11-15 B7 回写：MISSING 4→1、PARTIAL 11→10、IU 36→35（R-20/R-21/R-22/R-24 与 R-11.10 升级 `VERIFIED_DONE`）；**R-23 仍为唯一 MISSING**。
+> 2026-11-15 **B8/R-23 delta**：MISSING 1→8（R-23 拆为 R-23.1～R-23.8，全部 `MISSING`，计划 B8-A～E）；PARTIAL/IU/VD/SUPERSEDED/BLOCKED 不变。**拆分不改变任何子项的实现状态，设计页完成不计入 DONE。**
 
 ---
 
@@ -479,7 +533,7 @@
 | P-25 | **已关闭（B2+B6）**：结算无两 Tab、无记录总视图（R-17.2/3） | 权益与记录混在一页；本人多账号无法汇总看 | 提交 `cbe27c5`；B2 两 Tab；B6 真实 API 12/12 + `ui/08/09-settlements-*.png` + E2E B6-3 | P1 | product/frontend | 已实现：两 Tab；本人「全部账号」`aggregate=true`（含停用账号、`account_name`），无激活账号可用；admin 全量才显示“已删除账号” | 已满足：真实 API + 真实页面 + E2E；`aggregate` 与 `account_id` 同传 422；普通用户 `owner_id` 403 |
 | P-26 | 结算明细/指标/导入仅 mock 证据（R-17.4/5/6） | 真实后端字段契约未证明，可能运行期不一致 | `backtest_settlement.spec.ts:568`（mock） | P2 | test/backend | 用真实结算文件 + 真实后端补 E2E | 1 条 E2E-REAL：导入→列表→权益→指标→详情；证据写入本文件 |
 | P-27 | F-22/23/24/25/53 证据不成立需补测 | 策略列表刷新/竞态/版本预览/删除可能回归 | `strategies.spec.ts` 仅 4 用例 | P1 | test/frontend | 新增 `strategy-versions.spec.ts` / 扩 `strategies.spec.ts` | 断言版本列表/切换确认/删除确认/代码预览/刷新重拉；E2E 通过 |
-| P-28 | 多周期多规则与持仓归属缺失（R-23） | 无法表达 context→trigger、15m→3m 与 1h→15m 并存；回测与实盘不同构 | 新建回测/实例只有一组 `signal_intervals` + 单 `execution_interval` | P1 | product/architect/backend/frontend | 按 R-23 冻结口径出数据模型并实现 | n 条规则、每周期独立指标、只用闭合 bar、持仓归属到 0 释放、默认不反手/不叠加/不接管外部；重启/手工平仓/多账号隔离用例；`15m→3m`/`1h→15m` 回测样例；`vue-tsc`+pytest+E2E |
+| P-28 | 多周期多规则与持仓归属缺失（R-23，已拆 R-23.1～R-23.8） | 无法表达多规则/多周期并存、每周期独立指标、持仓归属；回测与实盘不同构；无 PLAN/IR、无执行窗口、无状态事件 | 新建回测/实例只有一组 `signal_intervals` + 单 `execution_interval`；设计契约见 `docs/features/strategy-ir-and-runtime.md` | P1 | product/architect/backend/frontend/test | **设计已冻结，实现未开始**：按 B8-A（PLAN/IR/迁移）→ B8-B（回测运行时）→ B8-C（实盘/SDK）→ B8-D（前端/可观测）→ B8-E（退役/切换）推进；B8-C 受 `D-B8-01` tick 压测门禁、B8-E 受 `D-B8-02` 停运窗口阻塞 | 见 §7.1.4 子项验收与 `W-B8-01～64`；父项与 8 子项均保持 `MISSING` 直到 B8-E 证据齐全；不得用单批回测通过冒充 R-23 DONE |
 | P-29 | **已关闭（B7.2）**：新建策略无常用/自定义双入口（R-24） | 原：用户必须手写代码与 JSON | 提交 `02f9bf9`；证据 `20261115/b72`（`ui-create-template.png`、`ui-create-custom-invalid.png`、`ui-create-template-text.txt`、`api-invalid-schema.json`） | P1 | product/ui/frontend/backend | 已实现：常用只表单（服务端注入模板）/ 自定义 CodeMirror6 + `PARAM_SCHEMA`；label 中文、无 JSON | 已满足：真实浏览器 `.cm-editor`、`textarea count 0`、无内部 key；非法 schema 422；`vue-tsc` 0 |
 
 既有 P-01～P-16 全部保留（问题未关闭）；P-04（R-11 拆页）并入 P-19。
@@ -490,7 +544,8 @@
 
 **2026-11-15 B6.5 回写后的 P 项状态**：**P-02（扫描表单化：品种/参数/网格）已关闭**——R-11.7/11.8 由 `a69e281` + b65 真实浏览器/真实 API 升级 VD；P-02 余下的多周期扫描归 R-11.9（留 B8/R-23），不属 P-02 表单化范围。其他 P 项状态不变。
 
-**2026-11-15 B7 回写后的 P 项状态（覆盖上段）**：**P-20（R-22 默认副本）、P-23（R-20/R-21 三组与散户评级）、P-29（R-24 双入口）已关闭**——B7.1/B7.2 真实 API + 真实 Chromium；R-11.10 同步升级 VD。仍 OPEN：**P-28（R-23 多周期多规则，唯一功能级 MISSING）**、P-21（R-11.12）、P-26（R-17.4/5/6 证据）、P-27；P-01/P-03/P-05/P-08/P-16 等既有项不变。
+**2026-11-15 B7 回写后的 P 项状态（覆盖上段）**：**P-20（R-22 默认副本）、P-23（R-20/R-21 三组与散户评级）、P-29（R-24 双入口）已关闭**——B7.1/B7.2 真实 API + 真实 Chromium；R-11.10 同步升级 VD。仍 OPEN：**P-28（R-23 多周期多规则，已拆 8 子项、均 `MISSING`，计划 B8-A～E）**、P-21（R-11.12）、P-26（R-17.4/5/6 证据）、P-27；P-01/P-03/P-05/P-08/P-16 等既有项不变。
+> **2026-11-15 B8 delta**：P-28 只更新为「设计冻结、B8 计划」，**不关闭**；R-23 父项与 R-23.1～R-23.8 仍 `MISSING`，实现/证据未产生前不得改判。
 
 ---
 
@@ -502,7 +557,7 @@
 |---|---|---|---|
 | **Q14** | 流动性分组与默认选择 | 三组：10 万门槛 / 50 万门槛 / 散户可做；仅散户组内 Top20 高、21-40 中、其余低；默认 = 散户组高+中；`UNKNOWN` 不默认；前端不显示 `NO_GATE` | R-20/R-21/P-23 |
 | **Q16** | 内置 `TREND_ATR` 内核 | 保留为回测/扫描内核；用户入口由 R-22 普通副本承接，不暴露只读入口 | R-22 |
-| **Q18** | 多周期配置形态 | 多规则 `context → trigger`，每周期独立指标/ATR；只用闭合 bar；持仓归属开仓规则、平到 0 释放；默认不反手/不叠加/不接管外部 | R-23/P-28 |
+| **Q18** | 多周期配置形态 | **2026-11-15 更新（替代旧 `context→trigger` 二段式，旧形态标 `SUPERSEDED`）**：配置 = `STRATEGY_PLAN`（必填，不参与执行）+ 可执行体（`IR` 多周期条件树 + 命名状态机 + 动作 + 执行/冷却，或 `CODE` + SDK v2）；每周期独立指标/ATR；只用闭合 bar/as-of；持仓归属开仓规则、平到 0 释放；默认不反手/不叠加/不接管外部（v1 仅 false）；执行 `next_open` 单根窗口、无 TTL；取消旧 pending 双表/旧运行时兼容层 | R-23.1～R-23.8/P-28 |
 | **Q19** | 默认副本初始化时机 | 用户创建时 seed；删后不重建 | R-22/P-20 |
 | **Q20** | 新建策略入口 | 常用策略（只表单）/ 自定义策略（CodeMirror6 + `PARAM_SCHEMA`）；label 不显示 key；禁止 JSON | R-24/P-29 |
 
@@ -533,7 +588,7 @@
 | D-01 | 散户评分数据源、权重、阈值、更新频率（交易权限/合约价值/保证金/交易时段/波动）；final list **不猜** | **已由 B7.1 落地（不改冻结语义）**：采用硬编码交易所适当性映射 + 20 日日均成交额组内排名，来源元数据随 `liquidity_meta` 返回；不再阻塞 R-21 | 用户 + architect/backend（后续如需外部评分源另立需求） |
 | D-02 | 多周期数据覆盖：目标品种在 1m/3m/5m/15m/60m/日线的可用历史与缺口 | R-23 回测样例与可复现性 | backend/quant |
 | D-03 | 默认副本/常用策略模板的代码内容、参数、名称、常用策略清单 | **已由 B7.2 落地**：`default_strategies.py` 注册 `DEFAULT_TREND_ATR` 模板（code/params_schema/default_params/默认品种/支持周期），常用策略清单经 `GET /api/strategies/templates` 返回；不再阻塞 R-22/R-24 | 用户 + product（如要新增常用模板按新模板 key 追加） |
-| D-04 | R-23 多周期规则的数据模型与调度实现细节 | 不改变需求语义，只影响实现 | architect |
+| D-04 | R-23 多周期规则的数据模型与调度实现细节 | 不改变需求语义，只影响实现。**设计页 §9 已给出表/列/迁移方案（`strategy_versions`/`strategy_instances` 扩展 + `strategy_symbol_states`/`strategy_position_ownership`/`strategy_order_intents`/`strategy_state_events`），待 architect 确认后关闭；实现仍属 B8-A** | architect |
 | D-05 | Q10～Q13、Q15、Q17 对应回测/结算子项口径 | P-17/P-21/P-22/P-24/P-25 无法升级状态 | 用户 |
 
 > **2026-11-15 B7 注**：D-01/D-03 已落地（硬编码适当性映射 / `DEFAULT_TREND_ATR` 模板），不再是 R-20～R-24 的阻塞；D-02（多周期数据覆盖）与 D-04（R-23 数据模型）仍 OPEN，R-23 未开工。D-05 的历史影响已被 B2/B6 部分关闭（P-17/P-22/P-24/P-25），仅 P-21/Q13 仍 OPEN，本表保留原记录不重写。
@@ -775,6 +830,7 @@
   更新 §0.3/§2/§3/§4/§5/§6/§7/§8/§9/§10；**§13 仍是 11-14 快照，冲突以 §0.4 与 §6/§7 为准**。
 - **2026-11-15 B6.5 delta**：按 `a69e281` 与 `backend/data/acceptance/20261115/b65` 证据，更新 §0.3/§2/§3/§4/§5/§6/§8/§9/§10/§12；R-11.7/11.8、R-02 → `VERIFIED_DONE`，R-03 保持 `PARTIAL`，R-11.9 保持 `PARTIAL`（多周期扫描留 B8/R-23）。
 - **2026-11-15 B7 delta**：按 `6411535`/`02f9bf9` 与 `backend/data/acceptance/20261115/{b71-real,b72,b71}` 证据，更新 §0.3/§0.4/§2/§3/§4/§5/§6/§7/§7.1/§8/§9/§10/§11.3/§12 与 `backlog.md §4/§7A`、`docs/features/strategies.md`；**R-20/R-21/R-22/R-24 与 R-11.10 → `VERIFIED_DONE`，R-23 仍 `MISSING`**。R-21 stale 真实数据分支未验、散户 UNKNOWN 无可见徽标，记录为非阻塞口径差；B7.2 迁移 `b7d2e3f4a5b6` 已在主库执行。**未改冻结版本号；未改代码/DB/容器；未 commit。**
+- **2026-11-15 B8/R-23 拆分 delta**：依据 `docs/features/strategy-ir-and-runtime.md` 与用户 2026-11-15 指令，**R-23 拆为 R-23.1～R-23.8（父项与 8 子项均 `MISSING`，计划 B8-A～E）**，配置形态改为 `STRATEGY_PLAN + Strategy IR v1 / CODE`，旧 `context→trigger` 标 `SUPERSEDED`；更新 §0.3/§0.4/§1/§3/§4/§6/§7/§7.1.4/§8/§9/§10/§11.3/§12 与 `docs/agents/b8-strategy-ui-spec.md`、`docs/backlog.md §1.2`、`docs/features/{strategies,backtest,market}.md` 顶部引用。统计：叶子 121→128、MISSING 1→8；**未升级任何子项，未改代码/DB/容器，未 commit。**
 - 本文件只做文档重整；`page-actions.md` / `test-coverage.md` 为未提交证据输入，
   合入时需一并提交，避免 ACT ID 悬空。
 - **未改代码/DB/容器，未 commit**。

@@ -34,6 +34,9 @@ export interface StrategyBrief {
   updated_at?: string;
   /** R-22/R-24：来自常用策略模板的默认副本；直接创建的自定义策略为 null。 */
   source_template_key?: string | null;
+  /** B8 可运行性提示；列表接口当前不一定返回，页面按需拉详情补齐。 */
+  kind?: StrategyKind;
+  runnable?: boolean;
 }
 
 /** R-24：常用策略模板（`GET /api/strategies/templates`）。
@@ -59,14 +62,63 @@ interface StrategyTemplateRaw {
   default_params?: Record<string, unknown>;
 }
 
+/** B8：版本类型；LEGACY 只读（不可创建实例/回测/启动）。 */
+export type StrategyKind = "IR" | "CODE" | "LEGACY";
+
+/** STRATEGY_PLAN v1：版本级人读契约，不参与执行（INV-PLAN-03）。 */
+export interface StrategyPlanRule {
+  id: string;
+  name: string;
+  summary: string;
+  execution: { timeframe: string; mode: "next_open" };
+}
+
+export interface StrategyPlan {
+  schema_version: number;
+  source: "form_generated" | "custom_code";
+  universe: { mode: "symbols"; symbols: string[] };
+  timeframes: { execution: string; evaluation: string[] };
+  rules: StrategyPlanRule[];
+}
+
+/** B8-D：后端 `_rule_summaries` 的展示摘要；前端不反向解析 PLAN/IR。 */
+export interface StrategyRuleSummary {
+  id: string;
+  name: string;
+  summary: string;
+  enabled: boolean;
+  execution: { timeframe: string | null; mode: string };
+  evaluate_on: string[] | null;
+  timeframes: string[] | null;
+  symbols: string[] | null;
+  actions: string[];
+  state_count: number | null;
+  chain: string | null;
+}
+
 export interface StrategyVersion {
   version: number;
+  /** B8：IR/CODE/LEGACY；旧后端缺省按 LEGACY 处理。 */
+  kind?: StrategyKind;
   params: Record<string, unknown>;
   code: string;
   code_hash: string | null;
   params_schema: Record<string, unknown>;
   changelog: string;
   created_at: string;
+  plan?: StrategyPlan | null;
+  plan_schema_version?: number | null;
+  plan_hash?: string | null;
+  plan_source?: "form_generated" | "custom_code" | null;
+  ir?: Record<string, unknown> | null;
+  ir_schema_version?: number | null;
+  compiled_hash?: string | null;
+  preset_ref?: Record<string, unknown> | null;
+  /** B8-D：CODE 入口映射（rule_id → 类名），后端持久化；IR/LEGACY 为 null。 */
+  code_entrypoints?: Record<string, string> | null;
+  runnable?: boolean;
+  rules?: StrategyRuleSummary[];
+  rule_chain?: string[];
 }
 
 /** §8.2.2：生效上限；null = 显式关闭该维度。 */
@@ -85,6 +137,20 @@ export interface StrategyDetail extends StrategyBrief {
   risk_source?: "version" | "default";
   /** C11：任一实例 STARTING/RECOVERING/RUNNING 时为 false（风控只读）。 */
   risk_editable?: boolean;
+  /** B8：当前版本契约快照；LEGACY 为 null 且 runnable=false。 */
+  kind?: StrategyKind;
+  plan?: StrategyPlan | null;
+  plan_schema_version?: number | null;
+  plan_hash?: string | null;
+  plan_source?: "form_generated" | "custom_code" | null;
+  ir?: Record<string, unknown> | null;
+  ir_schema_version?: number | null;
+  compiled_hash?: string | null;
+  preset_ref?: Record<string, unknown> | null;
+  code_entrypoints?: Record<string, string> | null;
+  runnable?: boolean;
+  rules?: StrategyRuleSummary[];
+  rule_chain?: string[];
 }
 
 export interface StrategyInstance {
@@ -118,17 +184,33 @@ export interface StrategyLogItem {
   message: string;
 }
 
-/** R-24 自定义策略创建：沿用旧契约（code + params_schema + params）。 */
-export interface StrategyCreatePayload {
+/** B8-D：IR 创建（表单生成 PLAN+IR；`mode` 按后端归一化约定用大写）。 */
+export interface StrategyIrCreatePayload {
   name: string;
-  code: string;
-  params_schema: Record<string, unknown>;
+  mode: "IR";
+  plan: StrategyPlan;
+  ir: Record<string, unknown>;
   universe: string[];
+  params_schema?: Record<string, unknown>;
+  params?: Record<string, unknown>;
+}
+
+/** B8-D：自定义代码创建（CODE = PLAN + entrypoints + source_code）。
+ *
+ *  `entrypoints` 在请求体里按契约放在 `code.entrypoints`（key = PLAN rule id），
+ *  由 `createCode()` 统一包装；调用方只传语义上的 entrypoints 映射。
+ */
+export interface StrategyCodeCreatePayload {
+  name: string;
+  mode: "CODE";
+  plan: StrategyPlan;
+  entrypoints: Record<string, string>;
+  source_code: string;
+  params_schema: Record<string, unknown>;
   params: Record<string, unknown>;
 }
 
-/** R-24 常用策略创建：只传模板 key/名称/品种/参数，code 与 schema 由服务端注入
- *  （INV-B7-C04；同传 code 会触发 422 TEMPLATE_CODE_CONFLICT）。 */
+/** 常用模板创建：沿用 R-24；后端为模板注入 code 并按表单自动生成 PLAN（kind=CODE）。 */
 export interface StrategyTemplateCreatePayload {
   template_key: string;
   name: string;
@@ -136,16 +218,35 @@ export interface StrategyTemplateCreatePayload {
   params: Record<string, unknown>;
 }
 
-export interface StrategyVersionPayload {
-  code: string;
+/** B8-D：IR 新版本（PLAN/IR 必填，不得带代码）。 */
+export interface StrategyIrVersionPayload {
+  mode: "IR";
+  plan: StrategyPlan;
+  ir: Record<string, unknown>;
+  /** IR 的 params_schema 以后端规范化为准，前端不重复提交（避免 risk 保留键不一致）。 */
+  params: Record<string, unknown>;
+  changelog: string;
+}
+
+/** B8-D：CODE 新版本（PLAN + source_code + code.entrypoints）。 */
+export interface StrategyCodeVersionPayload {
+  mode: "CODE";
+  plan: StrategyPlan;
+  source_code: string;
+  entrypoints: Record<string, string>;
   params_schema: Record<string, unknown>;
   params: Record<string, unknown>;
   changelog: string;
 }
 
+/** 新契约版本只支持 IR/CODE；LEGACY 只读，不走本类型。 */
+export type StrategyVersionPayload = StrategyIrVersionPayload | StrategyCodeVersionPayload;
+
 export interface StrategyInstancePayload {
   version: number;
-  subscriptions: { symbol: string; interval: string }[];
+  /** B8-D：可省略，由后端按 PLAN universe × (evaluation ∪ execution) 推导；
+   *  显式传入必须与 PLAN 一致，否则 422。 */
+  subscriptions?: { symbol: string; interval: string }[];
   capital_slice: string;
 }
 
@@ -169,23 +270,130 @@ export interface StrategyBulkResult {
   failed?: StrategyBulkFailure[];
 }
 
+/* ---------------- B8-D：状态/事件/校验 ---------------- */
+
+export interface PlanValidateResponse {
+  valid: boolean;
+  normalized_plan: StrategyPlan;
+  plan_hash: string;
+  warnings: { code?: string; message?: string; path?: string }[];
+  required_data?: { symbol: string; timeframe: string }[];
+}
+
+export interface IrValidateResponse extends PlanValidateResponse {
+  normalized_ir: Record<string, unknown>;
+  ir_schema_version?: number;
+  compiled_hash: string;
+  preset_ref?: Record<string, unknown> | null;
+}
+
+/** 每品种单规则状态；字段为 null 表示未声明（declared=false）。 */
+export interface SymbolRuleState {
+  machine_state: string | null;
+  phase: string | null;
+  reason: string | null;
+  error_state: string;
+  data_gap: boolean;
+  last_bars: Record<string, string>;
+  last_event_seq: number;
+  updated_at: string | null;
+}
+
+export interface SymbolOwnership {
+  account_id: number | null;
+  symbol: string;
+  contract: string;
+  rule_id: string;
+  direction: string;
+  opened_qty: string;
+  remaining_qty: string;
+  acquired_at: string | null;
+  release_reason: string | null;
+}
+
+export interface SymbolPosition {
+  contract: string;
+  direction: string;
+  quantity: string;
+  rule_id: string;
+}
+
+export interface SymbolState {
+  ownership: SymbolOwnership | null;
+  position: SymbolPosition | null;
+  data_gap: boolean;
+  last_bars: Record<string, string>;
+  rules: Record<string, SymbolRuleState>;
+  /** 键为 `rule_id.field`；值为 false 表示该字段未声明。 */
+  declared: Record<string, boolean>;
+  updated_at: string | null;
+  /** 单规则品种的便捷字段（多规则时不存在，不得当全局阶段）。 */
+  phase?: string | null;
+  reason?: string | null;
+}
+
+export interface InstanceStateResponse {
+  instance_id: string;
+  strategy_id: string;
+  schema_version: number;
+  status: string;
+  runtime_kind: string | null;
+  plan_source: "form_generated" | "custom_code" | null;
+  last_event_seq: number;
+  heartbeat_at: string | null;
+  updated_at: string | null;
+  source: "redis" | "db";
+  symbols: Record<string, SymbolState>;
+}
+
+export interface StrategyStateEvent {
+  schema_version?: number;
+  instance_id?: string;
+  seq: number;
+  event_type: string;
+  severity: string;
+  ts: string | null;
+  bar_close_ts: string | null;
+  symbol: string | null;
+  rule_id: string | null;
+  timeframe: string | null;
+  account_id?: number | null;
+  payload: Record<string, unknown>;
+  reason: string | null;
+  /** 回测 Parquet 额外列；实盘事件没有。 */
+  machine_state?: string | null;
+  phase?: string | null;
+  intent_id?: string | null;
+  intent_status?: string | null;
+}
+
+export interface InstanceEventsResponse {
+  items: StrategyStateEvent[];
+  has_more: boolean;
+  next_seq: number;
+}
+
 /** C10–C15 结构化错误：code 用于页面中文映射，message 为后端中文业务提示。 */
 export class StrategyApiError extends Error {
   readonly status: number;
   readonly code: string | null;
   readonly context: Record<string, unknown> | null;
+  /** B8-A：JSON Pointer（如 /rules/0/conditions/args/1/left/tf），用于定位字段。 */
+  readonly path: string | null;
 
   constructor(
     message: string,
     status: number,
     code: string | null = null,
     context: Record<string, unknown> | null = null,
+    path: string | null = null,
   ) {
     super(message);
     this.name = "StrategyApiError";
     this.status = status;
     this.code = code;
     this.context = context;
+    this.path = path;
   }
 }
 
@@ -193,19 +401,21 @@ function _errorMessage(text: string, status: number, path: string): {
   message: string;
   code: string | null;
   context: Record<string, unknown> | null;
+  pointer: string | null;
 } {
   const fallback = `API ${path} -> ${status}: ${text.slice(0, 300)}`;
   try {
     const body = JSON.parse(text) as { detail?: unknown };
     const detail = body.detail;
     if (typeof detail === "string") {
-      return { message: detail, code: null, context: null };
+      return { message: detail, code: null, context: null, pointer: null };
     }
     if (detail && typeof detail === "object" && !Array.isArray(detail)) {
       const structured = detail as {
         code?: unknown;
         message?: unknown;
         context?: unknown;
+        path?: unknown;
       };
       return {
         message:
@@ -215,6 +425,7 @@ function _errorMessage(text: string, status: number, path: string): {
           structured.context && typeof structured.context === "object"
             ? (structured.context as Record<string, unknown>)
             : null,
+        pointer: typeof structured.path === "string" ? structured.path : null,
       };
     }
     if (Array.isArray(detail)) {
@@ -226,12 +437,12 @@ function _errorMessage(text: string, status: number, path: string): {
             : null,
         )
         .filter((item): item is string => item !== null);
-      return { message: parts.join("；") || fallback, code: null, context: null };
+      return { message: parts.join("；") || fallback, code: null, context: null, pointer: null };
     }
   } catch {
     // 非 JSON：保留原文
   }
-  return { message: fallback, code: null, context: null };
+  return { message: fallback, code: null, context: null, pointer: null };
 }
 
 async function req<T>(
@@ -254,6 +465,7 @@ async function req<T>(
       resp.status,
       parsed.code,
       parsed.context,
+      parsed.pointer,
     );
   }
   return (await resp.json()) as T;
@@ -297,16 +509,74 @@ export const strategiesApi = {
     return out;
   },
   get: (strategyId: string) => req<StrategyDetail>("GET", `/${encodeURIComponent(strategyId)}`),
-  create: (payload: StrategyCreatePayload) =>
+  /** B8-D：IR 创建（PLAN 必填，前端构造结构化 IR）。 */
+  createIr: (payload: StrategyIrCreatePayload) =>
     req<StrategyDetail>("POST", "", payload, { timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
-  /** R-24：常用策略创建（服务端注入模板 code/schema）。 */
+  /** B8-D：CODE 创建（PLAN + source_code + code.entrypoints）。 */
+  createCode: (payload: StrategyCodeCreatePayload) =>
+    req<StrategyDetail>(
+      "POST",
+      "",
+      {
+        name: payload.name,
+        mode: payload.mode,
+        plan: payload.plan,
+        source_code: payload.source_code,
+        code: { entrypoints: payload.entrypoints },
+        params_schema: payload.params_schema,
+        params: payload.params,
+      },
+      { timeoutMs: LONG_REQUEST_TIMEOUT_MS },
+    ),
+  /** R-24：常用策略创建（服务端注入模板 code/schema，并按表单生成 PLAN）。 */
   createFromTemplate: (payload: StrategyTemplateCreatePayload) =>
     req<StrategyDetail>("POST", "", payload, { timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
-  /** 保存版本会编译/校验策略代码，属长请求。 */
-  addVersion: (strategyId: string, payload: StrategyVersionPayload) =>
-    req<StrategyDetail>("POST", `/${encodeURIComponent(strategyId)}/versions`, payload, {
-      timeoutMs: LONG_REQUEST_TIMEOUT_MS,
-    }),
+  /** B8-A：PLAN 校验（不写库）；CODE 可传 entrypoints 校验 key 集合一致。 */
+  planValidate: (
+    plan: StrategyPlan,
+    mode: "ir" | "custom_code",
+    entrypoints?: Record<string, string>,
+  ) =>
+    req<PlanValidateResponse>(
+      "POST",
+      "/plan/validate",
+      { plan, mode, ...(entrypoints ? { entrypoints } : {}) },
+      { timeoutMs: LONG_REQUEST_TIMEOUT_MS },
+    ),
+  /** B8-A：IR 校验/编译（并校验 PLAN 一致性）。 */
+  irValidate: (plan: StrategyPlan, ir: Record<string, unknown>, paramsSchema?: Record<string, unknown>) =>
+    req<IrValidateResponse>("POST", "/ir/validate", {
+      plan,
+      ir,
+      ...(paramsSchema ? { params_schema: paramsSchema } : {}),
+    }, { timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
+  /** 保存新版本：IR 不发 code；CODE 的 entrypoints 按契约包进 `code.entrypoints`。 */
+  addVersion: (strategyId: string, payload: StrategyVersionPayload) => {
+    const body =
+      payload.mode === "CODE"
+        ? {
+            mode: payload.mode,
+            plan: payload.plan,
+            source_code: payload.source_code,
+            code: { entrypoints: payload.entrypoints },
+            params_schema: payload.params_schema,
+            params: payload.params,
+            changelog: payload.changelog,
+          }
+        : {
+            mode: payload.mode,
+            plan: payload.plan,
+            ir: payload.ir,
+            params: payload.params,
+            changelog: payload.changelog,
+          };
+    return req<StrategyDetail>(
+      "POST",
+      `/${encodeURIComponent(strategyId)}/versions`,
+      body,
+      { timeoutMs: LONG_REQUEST_TIMEOUT_MS },
+    );
+  },
   validate: (code: string) =>
     req<{ ok: boolean; code_hash: string }>(
       "POST",
@@ -315,6 +585,40 @@ export const strategiesApi = {
       { timeoutMs: LONG_REQUEST_TIMEOUT_MS },
     ),
   instances: () => req<{ instances: StrategyInstance[] }>("GET", "/instances"),
+  /** B8-D：实例当前态（每品种/规则的 phase/reason/持仓；缺失字段 declared=false）。 */
+  instanceState: (strategyId: string, instanceId: string, symbol?: string, signal?: AbortSignal) => {
+    const query = symbol ? `?symbol=${encodeURIComponent(symbol)}` : "";
+    return req<InstanceStateResponse>(
+      "GET",
+      `/${encodeURIComponent(strategyId)}/instances/${encodeURIComponent(instanceId)}/state${query}`,
+      undefined,
+      { signal },
+    );
+  },
+  /** B8-D：实例状态事件（按 seq 升序；前端时间线展示时再倒序）。 */
+  instanceEvents: (
+    instanceId: string,
+    options: {
+      symbol?: string;
+      type?: string;
+      limit?: number;
+      sinceSeq?: number;
+      signal?: AbortSignal;
+    } = {},
+  ) => {
+    const params = new URLSearchParams();
+    if (options.symbol) params.set("symbol", options.symbol);
+    if (options.type) params.set("type", options.type);
+    if (options.limit) params.set("limit", String(options.limit));
+    if (options.sinceSeq) params.set("since_seq", String(options.sinceSeq));
+    const query = params.toString();
+    return req<InstanceEventsResponse>(
+      "GET",
+      `/instances/${encodeURIComponent(instanceId)}/events${query ? `?${query}` : ""}`,
+      undefined,
+      { signal: options.signal },
+    );
+  },
   createInstance: (strategyId: string, payload: StrategyInstancePayload) =>
     req<StrategyInstance>("POST", `/${encodeURIComponent(strategyId)}/instances`, payload),
   start: (instanceId: string) =>

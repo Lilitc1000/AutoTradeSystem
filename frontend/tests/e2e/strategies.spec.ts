@@ -91,7 +91,7 @@ const ACCOUNT = {
 async function openInstancesTab(page: Page) {
   await page.goto("/strategies");
   await page.locator(".strategy-item").first().click();
-  await page.locator(".n-tabs-tab").filter({ hasText: "运行实例" }).click();
+  await page.locator(".n-tabs-tab").filter({ hasText: "实例监控" }).click();
 }
 
 test.describe("策略库：实例绑定账号（B-016）", () => {
@@ -105,6 +105,27 @@ test.describe("策略库：实例绑定账号（B-016）", () => {
     );
     await page.route(/\/api\/strategies\/instances$/, (route) =>
       route.fulfill({ json: INSTANCES }),
+    );
+    // B8-D：实例监控 tab 会轮询 state/events；这里返回空态，避免落到真实实例。
+    await page.route(/\/api\/strategies\/trend\/instances\/[^/]+\/state/, (route) =>
+      route.fulfill({
+        json: {
+          instance_id: "bound-1",
+          strategy_id: "trend",
+          schema_version: 1,
+          status: "RUNNING",
+          runtime_kind: "IR",
+          plan_source: "form_generated",
+          last_event_seq: 0,
+          heartbeat_at: null,
+          updated_at: null,
+          source: "db",
+          symbols: {},
+        },
+      }),
+    );
+    await page.route(/\/api\/strategies\/instances\/[^/]+\/events/, (route) =>
+      route.fulfill({ json: { items: [], has_more: false, next_seq: 0 } }),
     );
     await page.route(/\/api\/accounts$/, async (route) => {
       if (route.request().method() === "GET") {

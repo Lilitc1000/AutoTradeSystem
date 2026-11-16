@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://autotrade.local/schemas/strategy_plan_v1.json",
+  "title": "STRATEGY_PLAN v1",
+  "$comment": "契约文档；运行时校验真相源是 domain/strategy_plan/validator.py。PLAN 不参与执行。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "source", "universe", "timeframes", "rules"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "source": {"enum": ["form_generated", "custom_code"]},
+    "universe": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "symbols"],
+      "properties": {
+        "mode": {"const": "symbols"},
+        "symbols": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "timeframes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["execution", "evaluation"],
+      "properties": {
+        "execution": {"enum": ["1m", "3m", "5m", "15m"]},
+        "evaluation": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"enum": ["1m", "3m", "5m", "15m", "30m", "60m", "4h", "day"]}
+        }
+      }
+    },
+    "rules": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "summary", "execution"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^[a-z][a-z0-9_]{1,63}$"},
+          "name": {"type": "string", "minLength": 1, "maxLength": 40},
+          "summary": {"type": "string", "minLength": 1, "maxLength": 500},
+          "execution": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["timeframe", "mode"],
+            "properties": {
+              "timeframe": {"enum": ["1m", "3m", "5m", "15m"]},
+              "mode": {"const": "next_open"}
+            }
+          }
+        }
+      }
+    }
+  }
+}

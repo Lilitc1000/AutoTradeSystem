@@ -9,8 +9,8 @@ from sqlalchemy import func, select
 
 from futures_trading.trading.application import (
     default_strategies,
-    pending_signal_service,
     quota_service,
+    strategy_intent_service,
     strategy_service,
     user_service,
 )
@@ -33,7 +33,7 @@ async def services(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     monkeypatch.setattr(user_service, "database", db)
     monkeypatch.setattr(quota_service, "database", db)
     monkeypatch.setattr(strategy_service, "database", db)
-    monkeypatch.setattr(pending_signal_service, "database", db)
+    monkeypatch.setattr(strategy_intent_service, "database", db)
     return db
 
 

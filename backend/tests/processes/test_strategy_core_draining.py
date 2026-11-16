@@ -22,18 +22,19 @@ from futures_trading.common.security import hash_password
 from futures_trading.processes import strategy_core
 from futures_trading.trading.application import (
     quota_service,
+    strategy_intent_service,
     strategy_service,
 )
-from futures_trading.trading.application.pending_signal_service import (
-    ACTIVE_PENDING_STATUSES,
-    DRAINING_STATUS,
-)
 from futures_trading.trading.application.quota_service import ensure_instance_start
+from futures_trading.trading.application.strategy_intent_service import (
+    INTENT_ACTIVE_STATUSES,
+)
+from futures_trading.trading.application.strategy_service import DRAINING_STATUS
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     Strategy,
     StrategyInstance,
-    StrategyPendingSignal,
+    StrategyOrderIntent,
     TradeAccount,
     WebUser,
 )
@@ -67,6 +68,7 @@ class _FakeBus:
 async def services(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     monkeypatch.setattr(strategy_service, "database", db)
     monkeypatch.setattr(quota_service, "database", db)
+    monkeypatch.setattr(strategy_intent_service, "database", db)
     return db
 
 
@@ -146,29 +148,33 @@ async def _seed_instance(
 
 
 async def _seed_close_pending(
-    db: Database, *, instance_id: str, owner_id: int, account_id: int
+    db: Database,
+    *,
+    instance_id: str,
+    owner_id: int,  # noqa: ARG001 - intent 行经实例关联 owner
+    account_id: int,
 ) -> None:
+    now = datetime(2026, 1, 5, 14, 45)
     async with db.session() as session:
         session.add(
-            StrategyPendingSignal(
-                pending_id=f"pnd-{instance_id}",
-                signal_id=f"sig-{instance_id}",
+            StrategyOrderIntent(
+                intent_id=f"int-{instance_id}",
+                intent_key=f"key-{instance_id}",
                 instance_id=instance_id,
-                owner_id=owner_id,
                 account_id=account_id,
-                signal_reason="exit",
+                rule_id="rule-1",
                 symbol="rb",
                 contract="rb2510",
-                interval_minutes=15,
+                action="CLOSE",
                 direction="SHORT",
-                intent_hint="CLOSE",
-                signal_ts=datetime(2026, 1, 5, 14, 45),
+                quantity_mode="RISK",
+                requested_lots=None,
+                signal_bar_close_ts=now,
                 signal_bar_close=Decimal("3500"),
-                atr14_at_signal=Decimal("20"),
-                gap_atr_mult=Decimal("1"),
-                gap_pct=Decimal("0.005"),
+                signal_timeframe="15m",
+                execution_timeframe="1m",
+                execution_open_ts=now,
                 status="PENDING",
-                expires_at=datetime(2026, 1, 15, 14, 45),
             )
         )
 
@@ -248,7 +254,7 @@ async def test_monitor_restarts_worker_when_draining_flag_changes(
     assert sandbox_old.stopped is True
 
     async def draining(_iid: str) -> str:
-        return DRAINING_STATUS
+        return strategy_service.DRAINING_STATUS
 
     monkeypatch.setattr(strategy_core, "get_instance_status", draining)
     sandbox_manual_start = _FakeSandbox([])
@@ -288,16 +294,16 @@ async def test_permission_revoke_stops_draining_instance(services: Database) -> 
                 )
             )
         ).scalar_one()
-        pending = (
+        intent = (
             await session.execute(
-                select(StrategyPendingSignal).where(
-                    StrategyPendingSignal.instance_id == "si-draining"
+                select(StrategyOrderIntent).where(
+                    StrategyOrderIntent.instance_id == "si-draining"
                 )
             )
         ).scalar_one()
     assert instance.status == "STOPPED"
-    assert pending.status == "CANCELLED"
-    assert pending.status not in ACTIVE_PENDING_STATUSES
+    assert intent.status == "CANCELLED"
+    assert intent.status not in INTENT_ACTIVE_STATUSES
 
 
 async def test_draining_does_not_consume_live_quota(services: Database) -> None:

@@ -2941,7 +2941,7 @@ class TradeGateway(ProcessBase):
         """立即关闭 disabled/deleted 账号的 retained 会话（不等 300s drain）。
 
         retained 不再成立时保护单/减仓必须马上失去执行通道并显式告警；同时取消
-        该账号残余 ACTIVE PENDING，避免账号恢复后旧意图被执行。
+        该账号残余活动 intent，避免账号恢复后旧 intent 被执行。
         """
         self.logger.error(
             "账号 %s 运行态=%s：retained 不再成立，立即关闭交易会话（不进入 drain）",
@@ -2970,23 +2970,23 @@ class TradeGateway(ProcessBase):
         )
 
     async def _cancel_account_pending(self, account_id: int) -> None:
-        """取消该账号残余 ACTIVE PENDING；失败只告警（巡检兜底）。"""
-        from ..trading.application.pending_signal_service import (  # noqa: PLC0415
+        """取消该账号残余活动 intent；失败只告警（巡检兜底）。"""
+        from ..trading.application.strategy_intent_service import (  # noqa: PLC0415
             CANCEL_ACCOUNT_INACTIVE,
-            cancel_pending_for_account_in_session,
+            cancel_intents_for_account_in_session,
         )
 
         try:
             async with database.session() as db_session:
-                await cancel_pending_for_account_in_session(
+                await cancel_intents_for_account_in_session(
                     db_session,
                     account_id,
                     reason=f"{CANCEL_ACCOUNT_INACTIVE}（账号已禁用/删除）",
                     actor="trade_gateway",
                 )
-        except Exception as exc:  # noqa: BLE001 - 强制关闭已生效，PENDING 交巡检
+        except Exception as exc:  # noqa: BLE001 - 强制关闭已生效，intent 交巡检
             self.logger.warning(
-                "账号 %s 硬关闭时取消 PENDING 失败（巡检兜底）：%s", account_id, exc
+                "账号 %s 硬关闭时取消 intent 失败（巡检兜底）：%s", account_id, exc
             )
 
     def _record_order_projection(self, record: dict[str, Any]) -> None:

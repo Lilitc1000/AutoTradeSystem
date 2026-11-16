@@ -3,6 +3,7 @@
  *  其余请求走统一 15s 超时，避免页面永久 loading。 */
 
 import { apiFetch } from "./client";
+import type { StrategyStateEvent } from "./strategies";
 
 export interface BacktestRunSummary {
   run_id: string;
@@ -67,6 +68,18 @@ export interface BacktestReport {
     roll_tdx?: number;
     roll_tqsdk?: number;
     roll_mapping_exceptions?: number;
+    /** B8-B：IR 回测契约标识（旧报告缺省）。 */
+    kind?: string;
+    plan_schema_version?: number;
+    plan_hash?: string;
+    plan_source?: "form_generated" | "custom_code";
+    ir_schema_version?: number;
+    compiled_hash?: string;
+    rules?: { id: string; name: string; summary?: string }[];
+    execution_price_source?: string;
+    intent_cancelled_reason?: string;
+    timeline_summary?: Record<string, unknown>;
+    lookahead_check?: Record<string, unknown>;
     roll_events?: {
       symbol: string;
       ts: string;
@@ -107,6 +120,23 @@ export interface BacktestJobPayload {
  *  后端扫描只用信号周期加载 bars，执行周期固定默认值且不参与扫描，因此不发送。 */
 export interface BacktestScanPayload extends Omit<BacktestJobPayload, "execution_interval"> {
   grid: Record<string, number[]>;
+}
+
+/** B8-B：回测状态时间线（Parquet，与实盘事件同 schema）。 */
+export interface BacktestTimelineResponse {
+  run_id: string;
+  source: "parquet";
+  items: StrategyStateEvent[];
+  total: number;
+  has_more: boolean;
+}
+
+export interface BacktestTimelineQuery {
+  offset?: number;
+  limit?: number;
+  symbol?: string | null;
+  rule_id?: string | null;
+  event_type?: string | null;
 }
 
 export interface EquityPoint {
@@ -183,4 +213,18 @@ export const backtestApi = {
       "GET",
       `/runs/${encodeURIComponent(runId)}/equity?max_points=${maxPoints}`,
     ),
+  /** B8-B：状态时间线分页；旧报告无文件时返回空集合（不报错）。 */
+  timeline: (runId: string, query: BacktestTimelineQuery = {}) => {
+    const params = new URLSearchParams({
+      offset: String(query.offset ?? 0),
+      limit: String(query.limit ?? 500),
+    });
+    if (query.symbol) params.set("symbol", query.symbol);
+    if (query.rule_id) params.set("rule_id", query.rule_id);
+    if (query.event_type) params.set("event_type", query.event_type);
+    return req<BacktestTimelineResponse>(
+      "GET",
+      `/runs/${encodeURIComponent(runId)}/timeline?${params.toString()}`,
+    );
+  },
 };

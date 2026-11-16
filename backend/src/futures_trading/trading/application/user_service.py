@@ -16,12 +16,12 @@ from ...common.errors import ValidationError
 from ...common.security import hash_password
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import AuditLog, UserQuota, WebUser
-from .pending_signal_service import (
+from .quota_service import DEFAULT_QUOTA, QUOTA_FIELDS, _quota_dict
+from .strategy_intent_service import (
     CANCEL_LIVE_DISABLED,
     CANCEL_USER_DISABLED,
-    cancel_pending_for_owner,
+    cancel_intents_for_owner,
 )
-from .quota_service import DEFAULT_QUOTA, QUOTA_FIELDS, _quota_dict
 from .strategy_service import (
     PERMISSION_LIVE_DISABLED,
     PERMISSION_USER_DELETED,
@@ -235,7 +235,7 @@ async def update_user(
                 {"target_user_id": user.id, "username": user.username, **changes},
             )
         result = _user_dict(user, await _get_quota_row(session, user.id))
-    await _cancel_pending_after_user_change(user_id, changes)
+    await _cancel_intents_after_user_change(user_id, changes)
     result["stopped_instances"] = stopped_instances
     return result
 
@@ -266,13 +266,13 @@ async def _stop_instances_for_permission_change(
     )
 
 
-async def _cancel_pending_after_user_change(
+async def _cancel_intents_after_user_change(
     user_id: int, changes: dict[str, Any]
 ) -> None:
-    """F-82 A1-6c / INV-82-12：禁用或撤销实盘权限后取消其 PENDING。
+    """F-82 A1-6c / INV-82-12：禁用或撤销实盘权限后取消其活动 intent。
 
     实例状态已由 F-87 的 ``_stop_instances_for_permission_change`` 在用户
-    事务内停止；这里只取消 PENDING 意图，失败不反向报错，supervisor
+    事务内停止；这里只取消活动 intent，失败不反向报错，supervisor
     巡检会在下一轮兜底。
     """
     if changes.get("status") == "disabled":
@@ -282,11 +282,11 @@ async def _cancel_pending_after_user_change(
     else:
         return
     try:
-        await cancel_pending_for_owner(
+        await cancel_intents_for_owner(
             user_id, reason=reason, live_only=live_only, actor="system"
         )
     except Exception as exc:  # noqa: BLE001 - 用户状态已提交，巡检兜底
-        logger.warning("用户 %s 的 PENDING 取消失败（巡检重试）：%s", user_id, exc)
+        logger.warning("用户 %s 的 intent 取消失败（巡检重试）：%s", user_id, exc)
 
 
 async def reset_password(
@@ -352,8 +352,8 @@ async def delete_user(
             user = await _get_user(session, user_id, for_update=True)
             if _is_active_admin(user) and await _active_admin_count(session) <= 1:
                 raise ValidationError("至少保留一个可用管理员，不能删除最后一个管理员")
-        # F-87 §2.3：删除前在同一事务内停实例、显式取消 PENDING 并留审计；
-        # 实例行随后按 FK CASCADE 删除（PENDING 不能只依赖 CASCADE）。
+        # F-87 §2.3：删除前在同一事务内停实例、显式取消活动 intent 并留审计；
+        # 实例行随后按 FK CASCADE 删除（intent 不能只依赖 CASCADE）。
         stopped_instances = await stop_instances_by_owner(
             user_id,
             reason=PERMISSION_USER_DELETED,
@@ -361,7 +361,7 @@ async def delete_user(
             actor=actor_name,
             session=session,
         )
-        await cancel_pending_for_owner(
+        await cancel_intents_for_owner(
             user_id,
             reason=PERMISSION_USER_DELETED,
             actor=actor_name,

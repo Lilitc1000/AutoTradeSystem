@@ -3,7 +3,8 @@
 覆盖：
 - active 账号永远 retained；
 - 四类 retained 来源（POSITION/PROTECTIVE/PENDING/OPEN_ORDERS）各自命中；
-- OPEN/UNKNOWN PENDING 不构成 retained（切换时会被取消）；
+- 只有 CLOSE intent 构成 retained；OPEN intent 不构成（切换时会被取消）；
+- 运行态判定绝不查询已归档的 ``strategy_pending_signals``；
 - 非 active 无柜台快照且无本地证据 → IDLE，不因来源不可用而 retained
   （W-MA 修订，331 场景）；
 - 来源查询异常不再单独保留账号；active 或其它来源有本地证据时仍保留；
@@ -16,10 +17,10 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import update
+from sqlalchemy import event
 
 from futures_trading.common.security import hash_password
-from futures_trading.trading.application import account_runtime, pending_signal_service
+from futures_trading.trading.application import account_runtime
 from futures_trading.trading.application.account_runtime import (
     RETAINED_OPEN_ORDERS,
     RETAINED_PENDING,
@@ -35,7 +36,7 @@ from futures_trading.trading.infrastructure.persistence.models import (
     ProtectiveOrder,
     Strategy,
     StrategyInstance,
-    StrategyPendingSignal,
+    StrategyOrderIntent,
     TradeAccount,
     WebUser,
 )
@@ -48,7 +49,6 @@ SIGNAL_TS = datetime(2026, 1, 5, 14, 45)
 @pytest.fixture
 async def runtime_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     monkeypatch.setattr(account_runtime, "database", db)
-    monkeypatch.setattr(pending_signal_service, "database", db)
 
     async def fake_snapshot(
         account_ids: list[int],
@@ -195,41 +195,38 @@ async def _seed_open_order(db: Database, *, account_id: int, suffix: str) -> Non
         )
 
 
-async def _seed_pending(
+async def _seed_intent(
+    db: Database,
     *,
     instance_id: str,
-    owner_id: int,
-    account_id: int,
-    pending_id: str,
-    intent_hint: str,
+    account_id: int | None,
+    intent_id: str,
+    action: str,
+    status: str = "PENDING",
 ) -> None:
-    snapshot = {
-        "pending_id": f"pnd-{pending_id}",
-        "signal_id": pending_id,
-        "signal_reason": "entry",
-        "symbol": "rb",
-        "contract": "rb2510",
-        "interval_minutes": 15,
-        "direction": "LONG",
-        "intent_hint": intent_hint,
-        "signal_ts": SIGNAL_TS.isoformat(),
-        "signal_bar_close": "3500",
-        "atr14_at_signal": "20",
-        "gap_atr_mult": "1",
-        "gap_pct": "0.005",
-        "stop_loss": "3450",
-        "take_profit": None,
-        "trailing_mode": "NONE",
-        "trail_distance": None,
-    }
-    inserted = await pending_signal_service.create_pending(
-        instance_id=instance_id,
-        owner_id=owner_id,
-        account_id=account_id,
-        strategy_version_pk=None,
-        snapshot=snapshot,
-    )
-    assert inserted is True
+    now = datetime.now(UTC)
+    async with db.session() as session:
+        session.add(
+            StrategyOrderIntent(
+                intent_id=intent_id,
+                intent_key=f"key-{intent_id}",
+                instance_id=instance_id,
+                account_id=account_id,
+                rule_id="rule-1",
+                symbol="rb",
+                contract="rb2510",
+                action=action,
+                direction="LONG",
+                quantity_mode="RISK",
+                requested_lots=None,
+                signal_bar_close_ts=now,
+                signal_bar_close=Decimal("3500"),
+                signal_timeframe="15m",
+                execution_timeframe="1m",
+                execution_open_ts=now,
+                status=status,
+            )
+        )
 
 
 async def test_active_account_is_always_retained(runtime_db: Database) -> None:
@@ -271,37 +268,95 @@ async def test_protective_source_retains_inactive_account(runtime_db: Database) 
     assert snapshot.reasons[202] == (RETAINED_PROTECTIVE,)
 
 
-async def test_close_pending_retains_but_open_pending_does_not(
+async def test_close_intent_retains_but_open_intent_does_not(
     runtime_db: Database,
 ) -> None:
     owner_id = await _seed_user(runtime_db)
     await _seed_account(runtime_db, 201, owner_id=owner_id, is_active=True)
     await _seed_account(runtime_db, 202, owner_id=owner_id, is_active=False)
     await _seed_instance(runtime_db, instance_id="i-202", owner_id=owner_id, account_id=202)
-    await _seed_pending(
+    await _seed_intent(
+        runtime_db,
         instance_id="i-202",
-        owner_id=owner_id,
         account_id=202,
-        pending_id="sig-close",
-        intent_hint="CLOSE",
+        intent_id="intent-close",
+        action="CLOSE",
     )
 
     snapshot = await AccountRuntimeRegistry().snapshot()
     assert 202 in snapshot.retained_ids
     assert snapshot.reasons[202] == (RETAINED_PENDING,)
 
-    # OPEN 意图在切换时会被取消，不能让它把旧账号永久留在 retained。
+    # OPEN intent 在切换时会被取消，不能让它把旧账号永久留在 retained。
     await _seed_account(runtime_db, 203, owner_id=owner_id, is_active=False)
     await _seed_instance(runtime_db, instance_id="i-203", owner_id=owner_id, account_id=203)
-    await _seed_pending(
+    await _seed_intent(
+        runtime_db,
         instance_id="i-203",
-        owner_id=owner_id,
         account_id=203,
-        pending_id="sig-open",
-        intent_hint="OPEN",
+        intent_id="intent-open",
+        action="OPEN",
     )
     snapshot = await AccountRuntimeRegistry().snapshot()
     assert 203 not in snapshot.retained_ids
+
+
+async def test_inactive_without_any_intent_is_not_retained(
+    runtime_db: Database,
+) -> None:
+    """无 intent 的正常账号只按其它来源判定，不因缺少 intent 报错或 retained。"""
+    owner_id = await _seed_user(runtime_db, username="runtime-no-intent")
+    await _seed_account(runtime_db, 201, owner_id=owner_id, is_active=True)
+    await _seed_account(runtime_db, 202, owner_id=owner_id, is_active=False)
+    await _seed_instance(runtime_db, instance_id="i-202", owner_id=owner_id, account_id=202)
+
+    snapshot = await AccountRuntimeRegistry().snapshot()
+
+    assert snapshot.active_ids == (201,)
+    assert snapshot.retained_ids == (201,)
+    assert snapshot.reasons_for(202) == ()
+    assert "PENDING" not in snapshot.unavailable_sources
+
+
+async def test_runtime_snapshot_never_queries_legacy_pending_table(
+    runtime_db: Database,
+) -> None:
+    """B8：运行态判定只查 ``strategy_order_intents``，不得触碰已归档旧表。"""
+    owner_id = await _seed_user(runtime_db, username="runtime-no-legacy")
+    await _seed_account(runtime_db, 201, owner_id=owner_id, is_active=True)
+    await _seed_account(runtime_db, 202, owner_id=owner_id, is_active=False)
+    await _seed_instance(runtime_db, instance_id="i-202", owner_id=owner_id, account_id=202)
+    await _seed_intent(
+        runtime_db,
+        instance_id="i-202",
+        account_id=202,
+        intent_id="intent-close-legacy-check",
+        action="CLOSE",
+    )
+
+    statements: list[str] = []
+
+    def _capture(
+        _conn: object,
+        _cursor: object,
+        statement: str,
+        _parameters: object,
+        _context: object,
+        _executemany: bool,
+    ) -> None:
+        statements.append(statement)
+
+    sync_engine = runtime_db.engine.sync_engine
+    event.listen(sync_engine, "before_cursor_execute", _capture)
+    try:
+        snapshot = await AccountRuntimeRegistry().snapshot()
+    finally:
+        event.remove(sync_engine, "before_cursor_execute", _capture)
+
+    assert 202 in snapshot.retained_ids
+    assert statements
+    assert all("strategy_pending_signals" not in statement for statement in statements)
+    assert any("strategy_order_intents" in statement for statement in statements)
 
 
 async def test_open_orders_source_retains_inactive_account(runtime_db: Database) -> None:
@@ -461,36 +516,6 @@ async def test_owner_disabled_is_not_retained(runtime_db: Database) -> None:
     assert snapshot.retained_ids == ()
     assert 201 in snapshot.disabled_ids
     assert 202 in snapshot.disabled_ids
-
-
-async def test_lowercase_close_pending_retains_inactive_account(
-    runtime_db: Database,
-) -> None:
-    """历史 intent_hint='close' 仍应让旧账号 retained（不能被小写漏判）。"""
-    owner_id = await _seed_user(runtime_db, username="runtime-lower-close")
-    await _seed_account(runtime_db, 201, owner_id=owner_id, is_active=True)
-    await _seed_account(runtime_db, 202, owner_id=owner_id, is_active=False)
-    await _seed_instance(
-        runtime_db, instance_id="i-202", owner_id=owner_id, account_id=202
-    )
-    await _seed_pending(
-        instance_id="i-202",
-        owner_id=owner_id,
-        account_id=202,
-        pending_id="sig-close",
-        intent_hint="CLOSE",
-    )
-    async with runtime_db.session() as session:
-        await session.execute(
-            update(StrategyPendingSignal)
-            .where(StrategyPendingSignal.signal_id == "sig-close")
-            .values(intent_hint="close")
-        )
-
-    snapshot = await AccountRuntimeRegistry().snapshot()
-
-    assert 202 in snapshot.retained_ids
-    assert RETAINED_PENDING in snapshot.reasons[202]
 
 
 async def test_unusable_broker_snapshot_does_not_retain_without_evidence(

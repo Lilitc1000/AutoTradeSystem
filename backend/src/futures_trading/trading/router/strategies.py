@@ -7,9 +7,9 @@ R-10 风控配置随版本 ``params.risk`` 保存，路由只做入参/错误状
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -17,6 +17,11 @@ from ...common.errors import ValidationError
 from ...strategy_sdk import code_hash, validate_strategy_code
 from ..application.default_strategies import list_template_payloads
 from ..application.margin_risk import RiskConfigError
+from ..application.strategy_ir_validate import (
+    expand_ir_payload,
+    validate_ir_payload,
+    validate_plan_payload,
+)
 from ..application.strategy_service import (
     StrategyContractError,
     add_version,
@@ -25,7 +30,9 @@ from ..application.strategy_service import (
     delete_instance,
     delete_strategy,
     delete_version,
+    get_instance_state,
     get_strategy,
+    list_instance_events,
     list_instances,
     list_logs,
     list_strategies,
@@ -37,20 +44,28 @@ from ..application.strategy_service import (
     stop_strategy_instances,
     switch_current_version,
 )
+from ..domain.strategy_contract import StrategyContractViolation
 from .auth import CurrentUser
 
 router = APIRouter(prefix="/api/strategies", tags=["strategies"])
 
 
 class StrategyCreate(BaseModel):
-    """新建策略：常用模板（template_key）与自定义（code）二选一。
+    """新建策略：B8-D 契约（IR/CODE）与旧模板/代码入口二选一。
 
-    B7 / R-24：常用模式只提交 name/universe/template_key/params，code 与
-    params_schema 由服务端从模板注入；自定义模式沿用旧契约。
+    - ``mode=IR``：``plan + ir``；``mode=CODE``（兼容 ``custom_code``）：
+      ``plan + source_code + code.entrypoints``；
+    - ``template_key``：服务端从模板自动生成 PLAN，前端不提交 PLAN；
+    - 未传 mode 且无 PLAN/IR/代码对象：保留旧 LEGACY 路径（B8-E 退役）。
     """
 
     name: str = Field(min_length=1, max_length=64)
-    code: str = ""
+    mode: str | None = Field(default=None, max_length=32)
+    plan: dict[str, Any] | None = None
+    ir: dict[str, Any] | None = None
+    source_code: str | None = None
+    # 旧路径是源码字符串；B8-D CODE 为 ``{entrypoints: {rule_id: class_name}}``。
+    code: str | dict[str, Any] = ""
     template_key: str | None = Field(default=None, max_length=64)
     params_schema: dict[str, Any] = Field(default_factory=dict)
     universe: list[str] = Field(default_factory=list)
@@ -58,7 +73,13 @@ class StrategyCreate(BaseModel):
 
 
 class VersionCreate(BaseModel):
-    code: str = Field(min_length=1)
+    """新增版本：旧 code 字符串兼容；B8-D 新契约必须带 PLAN。"""
+
+    mode: str | None = Field(default=None, max_length=32)
+    plan: dict[str, Any] | None = None
+    ir: dict[str, Any] | None = None
+    source_code: str | None = None
+    code: str | dict[str, Any] = ""
     params_schema: dict[str, Any] = Field(default_factory=dict)
     params: dict[str, Any] = Field(default_factory=dict)
     changelog: str = ""
@@ -75,22 +96,59 @@ class CodeValidate(BaseModel):
 class InstanceCreate(BaseModel):
     # B-016：不再接收 mode；执行环境由 start_instance 绑定的账号决定。
     version: int = Field(ge=1)
-    subscriptions: list[Any] = Field(min_length=1)
+    # B8-D：可省略，由 PLAN universe × (evaluation ∪ execution) 推导；
+    # 显式传入必须与 PLAN 一致（服务层 422）。
+    subscriptions: list[Any] | None = None
     capital_slice: Decimal = Decimal("1000000")
+
+
+class PlanValidateRequest(BaseModel):
+    """B8-A：PLAN v1 校验（IR/CODE 共用）；``mode`` 决定入口一致性校验。"""
+
+    plan: dict[str, Any] | None = None
+    mode: str = "ir"
+    # CODE 的 code.entrypoints key 集合（可选；缺失只给 warning，不阻断）。
+    entrypoints: list[str] | dict[str, Any] | None = None
+
+
+class IrValidateRequest(BaseModel):
+    """B8-A：IR v1 校验，并校验 PLAN↔IR 的 rule id/universe/timeframes 一致。"""
+
+    plan: dict[str, Any] | None = None
+    ir: dict[str, Any] | None = None
+    params_schema: dict[str, Any] | None = None
+
+
+class IrExpandRequest(BaseModel):
+    """B8-A：预设展开只读预览（不写库）。"""
+
+    stage: dict[str, Any]
+    universe: dict[str, Any] | list[Any]
+    timeframes: dict[str, Any]
+    params_schema: dict[str, Any] | None = None
 
 
 def _admin(user: object) -> bool:
     return str(getattr(user, "role", "")) == "admin"
 
 
-def _error(
-    status_code: int, code: str, message: str, **context: object
-) -> HTTPException:
-    """新增端点统一错误体（§8.1.1）：detail={code,message,context}。"""
-    return HTTPException(
-        status_code=status_code,
-        detail={"code": code, "message": message, "context": dict(context)},
-    )
+def _error(status_code: int, code: str, message: str, **context: object) -> HTTPException:
+    """新增端点统一错误体（§8.1.1）：detail={code,message,path?,context}。
+
+    ``path`` 通过关键字参数传入（JSON Pointer），放入 detail 顶层而不是 context，
+    便于前端直接定位字段；其余关键字统一进 context。
+    """
+    payload = dict(context)
+    path = payload.pop("path", None)
+    detail: dict[str, object] = {"code": code, "message": message, "context": payload}
+    if path is not None:
+        detail["path"] = path
+    return HTTPException(status_code=status_code, detail=detail)
+
+
+def _contract_violation(exc: StrategyContractViolation) -> HTTPException:
+    """PLAN/IR/预设契约错误 → 422 统一错误体（含 JSON Pointer）。"""
+    return _error(exc.status_code, exc.code, exc.message, path=exc.path, **exc.context)
 
 
 def _contract_error(exc: StrategyContractError) -> HTTPException:
@@ -121,12 +179,18 @@ async def create(payload: StrategyCreate, user: CurrentUser) -> dict[str, Any]:
             params_schema=payload.params_schema,
             universe=payload.universe,
             params=payload.params,
+            mode=payload.mode,
+            plan=payload.plan,
+            ir=payload.ir,
+            source_code=payload.source_code,
             owner_id=user.id,
             is_admin=_admin(user),
             actor_name=user.username,
         )
     except StrategyContractError as exc:
         raise _contract_error(exc) from exc
+    except StrategyContractViolation as exc:
+        raise _contract_violation(exc) from exc
     except RiskConfigError as exc:
         raise _error(422, exc.code, exc.message, **exc.context) from exc
     except ValidationError as exc:
@@ -193,6 +257,8 @@ async def stop(instance_id: str, user: CurrentUser) -> dict[str, Any]:
             actor_name=user.username,
             is_admin=_admin(user),
         )
+    except StrategyContractError as exc:
+        raise _contract_error(exc) from exc
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -209,6 +275,38 @@ async def logs(instance_id: str, user: CurrentUser, limit: int = 100) -> dict[st
     except ValidationError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"logs": rows}
+
+
+@router.get("/instances/{instance_id}/events")
+async def instance_events(
+    instance_id: str,
+    user: CurrentUser,
+    symbol: str | None = None,
+    event_type: Annotated[str | None, Query(alias="type")] = None,
+    limit: int = 200,
+    since_seq: int = 0,
+) -> dict[str, Any]:
+    """B8-D：实例状态事件时间线（seq 升序；symbol/type/增量分页）。
+
+    ``event_type`` 的查询参数名为 ``type``（UI 规格 §4 的筛选口径）；空结果返回
+    ``{items: [], has_more: false, next_seq: since_seq}``，不返回 null。
+    """
+    if limit < 1:
+        raise _error(422, "INVALID_LIMIT", "limit 必须为正")
+    if since_seq < 0:
+        raise _error(422, "INVALID_SINCE_SEQ", "since_seq 不能为负")
+    try:
+        return await list_instance_events(
+            instance_id,
+            symbol=symbol or None,
+            event_type=event_type or None,
+            limit=limit,
+            since_seq=since_seq,
+            owner_id=user.id,
+            is_admin=_admin(user),
+        )
+    except ValidationError as exc:
+        raise _not_found() from exc
 
 
 @router.delete("/instances/{instance_id}")
@@ -233,6 +331,72 @@ async def templates(_user: CurrentUser) -> dict[str, Any]:
     return {"templates": list_template_payloads()}
 
 
+@router.get("/{strategy_id}/instances/{instance_id}/state")
+async def instance_state(
+    strategy_id: str,
+    instance_id: str,
+    user: CurrentUser,
+    symbol: str | None = None,
+) -> dict[str, Any]:
+    """B8-D：实例运行监控当前态（每品种 phase/reason/持仓/更新时间）。
+
+    未声明字段返回 ``null`` 且在该品种 ``declared`` 中给 ``false``；不伪造 0/空串。
+    实例必须属于路径中的策略，越权与不存在统一 404（不泄露存在性）。
+    """
+    try:
+        return await get_instance_state(
+            instance_id,
+            strategy_id=strategy_id,
+            symbol=symbol or None,
+            owner_id=user.id,
+            is_admin=_admin(user),
+        )
+    except ValidationError as exc:
+        raise _not_found() from exc
+
+
+@router.post("/plan/validate")
+async def validate_plan_endpoint(payload: PlanValidateRequest, _user: CurrentUser) -> dict[str, Any]:
+    """B8-A：校验 STRATEGY_PLAN v1；不写库。"""
+    if payload.plan is None:
+        raise _error(422, "PLAN_MISSING", "缺少 STRATEGY_PLAN", path="/plan")
+    try:
+        return validate_plan_payload(
+            payload.plan, mode=payload.mode, entrypoints=payload.entrypoints
+        )
+    except StrategyContractViolation as exc:
+        raise _contract_violation(exc) from exc
+
+
+@router.post("/ir/validate")
+async def validate_ir_endpoint(payload: IrValidateRequest, _user: CurrentUser) -> dict[str, Any]:
+    """B8-A：校验/编译 IR v1 并校验 PLAN 一致性；不写库。"""
+    if payload.plan is None:
+        raise _error(422, "PLAN_MISSING", "缺少 STRATEGY_PLAN", path="/plan")
+    if payload.ir is None:
+        raise _error(422, "IR_INVALID", "缺少 IR 本体", path="/ir")
+    try:
+        return validate_ir_payload(
+            payload.plan, payload.ir, params_schema=payload.params_schema
+        )
+    except StrategyContractViolation as exc:
+        raise _contract_violation(exc) from exc
+
+
+@router.post("/ir/expand")
+async def expand_ir_endpoint(payload: IrExpandRequest, _user: CurrentUser) -> dict[str, Any]:
+    """B8-A：预设展开只读预览；不写库。"""
+    try:
+        return expand_ir_payload(
+            stage=payload.stage,
+            universe=payload.universe,
+            timeframes=payload.timeframes,
+            params_schema=payload.params_schema,
+        )
+    except StrategyContractViolation as exc:
+        raise _contract_violation(exc) from exc
+
+
 @router.get("/{strategy_id}")
 async def detail(strategy_id: str, user: CurrentUser) -> dict[str, Any]:
     try:
@@ -254,10 +418,18 @@ async def new_version(
             params_schema=payload.params_schema,
             params=payload.params,
             changelog=payload.changelog,
+            mode=payload.mode,
+            plan=payload.plan,
+            ir=payload.ir,
+            source_code=payload.source_code,
             owner_id=user.id,
             is_admin=_admin(user),
             actor_name=user.username,
         )
+    except StrategyContractError as exc:
+        raise _contract_error(exc) from exc
+    except StrategyContractViolation as exc:
+        raise _contract_violation(exc) from exc
     except RiskConfigError as exc:
         raise _error(422, exc.code, exc.message, **exc.context) from exc
     except ValidationError as exc:
@@ -387,6 +559,8 @@ async def new_instance(
             owner_id=user.id,
             is_admin=_admin(user),
         )
+    except StrategyContractError as exc:
+        raise _contract_error(exc) from exc
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     await record_audit(

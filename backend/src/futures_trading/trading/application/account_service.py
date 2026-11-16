@@ -38,7 +38,7 @@ from ..infrastructure.persistence.models import (
     Order,
     ProtectiveOrder,
     StrategyInstance,
-    StrategyPendingSignal,
+    StrategyOrderIntent,
     Trade,
     TradeAccount,
     WebUser,
@@ -59,16 +59,16 @@ from .account_write_scope import (
     WriteScope,
 )
 from .broker_snapshot import read_broker_position_snapshot, snapshot_is_fresh
-from .pending_signal_service import (
+from .projections import project_trades
+from .strategy_intent_service import (
     CANCEL_ACCOUNT_INACTIVE,
     CANCEL_INSTANCE_STOPPED,
-    DRAINING_STATUS,
-    cancel_open_pending_for_account,
-    cancel_pending_for_account_in_session,
-    cancel_pending_for_instance_in_session,
+    INTENT_ACTIVE_STATUSES,
+    cancel_intents_for_account_in_session,
+    cancel_intents_for_instance_in_session,
+    cancel_open_intents_for_account,
 )
-from .projections import project_trades
-from .strategy_service import ACTIVE_STATUSES
+from .strategy_service import ACTIVE_STATUSES, DRAINING_STATUS
 
 logger = logging.getLogger(__name__)
 
@@ -383,11 +383,11 @@ async def _drain_instances_for_switch(
     actor: str,
     target_account_id: int,
 ) -> list[str]:
-    """受控切换：旧实例转 DRAINING，不取消 PENDING（W-MA-A/B 新决策）。
+    """受控切换：旧实例转 DRAINING，不取消 OPEN intent（W-MA-A/B 新决策）。
 
     - 旧实例不再产生新 OPEN 意图（DRAINING 门控由 strategy_core 消费，W-MA-D）；
-    - 切换提交后仅取消旧账号未执行的 OPEN/UNKNOWN PENDING；
-    - ``intent_hint=CLOSE`` 的减仓 PENDING 保留，由 DRAINING 实例继续执行；
+    - 切换提交后仅取消旧账号未执行的 OPEN intent；
+    - ``action=CLOSE`` 的减仓 intent 保留，由 DRAINING 实例继续执行；
     - 保护单/平仓/撤单不因切换取消（由 trade_gateway retained 会话承载）。
     """
     now = datetime.now(UTC)
@@ -553,24 +553,22 @@ async def _count_account_protective(
 async def _count_account_pending(
     session: AsyncSession, account_id: int
 ) -> tuple[bool, int]:
-    """统计该账号 ACTIVE PENDING（PENDING/EXECUTING）。"""
+    """统计该账号活动 intent（PENDING/EXECUTING/UNKNOWN）。"""
     try:
         async with session.begin_nested():
             count = (
                 await session.execute(
                     select(func.count())
-                    .select_from(StrategyPendingSignal)
+                    .select_from(StrategyOrderIntent)
                     .where(
-                        StrategyPendingSignal.account_id == account_id,
-                        StrategyPendingSignal.status.in_(
-                            ("PENDING", "EXECUTING")
-                        ),
+                        StrategyOrderIntent.account_id == account_id,
+                        StrategyOrderIntent.status.in_(INTENT_ACTIVE_STATUSES),
                     )
                 )
             ).scalar_one()
         return True, int(count)
     except Exception as exc:  # noqa: BLE001 - 预检数据不可用不阻断切换
-        logger.warning("切换预检 PENDING 查询失败 account=%s：%s", account_id, exc)
+        logger.warning("切换预检 intent 查询失败 account=%s：%s", account_id, exc)
         return False, 0
 
 
@@ -995,7 +993,7 @@ class AccountService:
                 instance.status = "STOPPED"
                 instance.last_error = ACCOUNT_DELETED_STOPPED_MESSAGE
                 instance.updated_at = now
-                await cancel_pending_for_instance_in_session(
+                await cancel_intents_for_instance_in_session(
                     session,
                     instance.instance_id,
                     reason=CANCEL_INSTANCE_STOPPED,
@@ -1031,9 +1029,9 @@ class AccountService:
                         },
                     )
                 )
-            # F-82 A1-6c / INV-82-15：删除前取消该账号全部 ACTIVE PENDING；
+            # F-82 A1-6c / INV-82-15：删除前取消该账号全部活动 intent；
             # 否则 FK SET NULL 后记录变成无账号历史行，无法再被安全执行。
-            await cancel_pending_for_account_in_session(
+            await cancel_intents_for_account_in_session(
                 session, account_id, reason=CANCEL_ACCOUNT_INACTIVE, actor="system"
             )
             # B3.5：删除成功审计与业务删除同事务提交；只记 id/名称/实例清单。
@@ -1071,12 +1069,12 @@ class AccountService:
     ) -> dict[str, Any]:
         """设为该 owner 的激活账号（原子撤销同 owner 其他）。
 
-        W-MA-A/B 受控切换（覆盖 B-016 的“停实例 + 取消全部 PENDING”）：
-        - 目标已是 active → 幂等返回，不要求停实例、不取消 PENDING/不广播；
+        W-MA-A/B 受控切换（覆盖 B-016 的“停实例 + 取消全部 intent”）：
+        - 目标已是 active → 幂等返回，不要求停实例、不取消 intent/不广播；
         - 有活动实例且 ``stop_instances=false`` → 抛 ``ActiveInstancesRunningError``
           （路由映射 409），active 不变；
         - ``stop_instances=true`` → 同一事务内旧实例转 ``DRAINING`` + 切 active；
-          提交后只取消旧账号未执行的 OPEN/UNKNOWN PENDING，``CLOSE`` 减仓意图与
+          提交后只取消旧账号未执行的 OPEN intent，``CLOSE`` 减仓意图与
           保护单保留（用户 2026-11-13 裁决，设计页 Q2 已同步）；
         - 任一步失败整批回滚，不自动重启实例。
         """
@@ -1192,15 +1190,15 @@ class AccountService:
                 changed = True
                 view = _to_view(row)
         if changed:
-            # W-MA-A：切换后旧账号只取消未执行的 OPEN/UNKNOWN PENDING；减仓
-            # PENDING 与保护单继续由 retained/DRAINING 通道执行。提交后失败不影响
+            # W-MA-A：切换后旧账号只取消未执行的 OPEN intent；减仓
+            # intent 与保护单继续由 retained/DRAINING 通道执行。提交后失败不影响
             # 切换结果，巡检兜底。
             for previous_id in previous_account_ids:
                 try:
-                    await cancel_open_pending_for_account(previous_id, actor="system")
+                    await cancel_open_intents_for_account(previous_id, actor="system")
                 except Exception as exc:  # noqa: BLE001 - 切换已提交，巡检兜底
                     logger.error(
-                        "旧账号 %s OPEN PENDING 取消失败（巡检兜底）：%s", previous_id, exc
+                        "旧账号 %s OPEN intent 取消失败（巡检兜底）：%s", previous_id, exc
                     )
             retained_previous_ids = await self._retained_ids(previous_account_ids)
         view["changed"] = changed

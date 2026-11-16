@@ -41,6 +41,8 @@ const BRIEF: StrategyBrief = {
 
 const DETAIL: StrategyDetail = {
   ...BRIEF,
+  kind: "CODE",
+  runnable: true,
   code: "class S: pass",
   params_schema: {},
   versions: [
@@ -80,7 +82,6 @@ const INSTANCE: StrategyInstance = {
   updated_at: "2026-11-13T00:00:00",
 };
 
-let created = false;
 /** 日志请求实现（默认立即返回空日志）；取消用例用于模拟挂起。 */
 let logsImpl: ((init?: RequestInit) => Promise<Response>) | null = null;
 
@@ -97,7 +98,6 @@ function hangingFetch(init?: RequestInit): Promise<Response> {
 
 function fetchStub(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const url = String(input);
-  const method = init?.method ?? "GET";
   if (url.includes("/logs")) {
     return logsImpl ? logsImpl(init) : Promise.resolve(jsonResponse({ logs: [] }));
   }
@@ -119,10 +119,6 @@ function fetchStub(input: RequestInfo | URL, init?: RequestInit): Promise<Respon
         ],
       }),
     );
-  }
-  if (method === "POST" && /\/api\/strategies$/.test(url)) {
-    created = true;
-    return Promise.resolve(jsonResponse({ ...DETAIL, strategy_id: "strat-new" }));
   }
   if (url.includes("/api/strategies/strat-1")) return Promise.resolve(jsonResponse(DETAIL));
   if (url.includes("/api/strategies")) {
@@ -163,7 +159,6 @@ function bodyText(): string {
 }
 
 beforeEach(() => {
-  created = false;
   logsImpl = null;
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);
   vi.stubGlobal("fetch", vi.fn(fetchStub));
@@ -188,7 +183,7 @@ describe("策略日志取消（U-07）", () => {
     await flushPromises();
 
     const tab = Array.from(document.querySelectorAll<HTMLElement>(".n-tabs-tab")).find((item) =>
-      (item.textContent ?? "").includes("运行实例"),
+      (item.textContent ?? "").includes("实例监控"),
     );
     tab!.click();
     await flushPromises();
@@ -221,40 +216,13 @@ describe("策略页用户文案（U-12/U-13/U-14）", () => {
     expect(wrapper.text()).not.toContain("STOPPED");
   });
 
-  it("创建成功提示用中文语义，不含 STOPPED 枚举（U-13）", async () => {
-    mountWithProvider(StrategiesView);
-    await flushPromises();
-    await flushPromises();
-
-    buttonByText(document.body, "新建策略").click();
-    await flushPromises();
-
-    const nameItem = Array.from(
-      document.querySelectorAll<HTMLElement>(".n-modal .n-form-item"),
-    ).find((item) => (item.textContent ?? "").includes("策略名称"));
-    const nameInput = nameItem?.querySelector<HTMLInputElement>("input") ?? null;
-    expect(nameInput).not.toBeNull();
-    nameInput!.value = "文案测试策略";
-    nameInput!.dispatchEvent(new Event("input", { bubbles: true }));
-    await flushPromises();
-
-    buttonByText(document.querySelector(".n-modal")!, "创建").click();
-    await flushPromises();
-    await flushPromises();
-
-    expect(created).toBe(true);
-    const text = bodyText();
-    expect(text).toContain("策略已创建，版本 1 已冻结");
-    expect(text).not.toContain("STOPPED");
-  });
-
-  it("详情：运行实例 STOPPED 显示「已停止」（U-12）", async () => {
+  it("详情：实例监控 STOPPED 显示「已停止」（U-12）", async () => {
     mountWithProvider(StrategyDetailView);
     await flushPromises();
     await flushPromises();
 
     const tab = Array.from(document.querySelectorAll<HTMLElement>(".n-tabs-tab")).find((item) =>
-      (item.textContent ?? "").includes("运行实例"),
+      (item.textContent ?? "").includes("实例监控"),
     );
     expect(tab).toBeDefined();
     tab!.click();

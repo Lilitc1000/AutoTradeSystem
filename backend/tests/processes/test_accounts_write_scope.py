@@ -33,7 +33,7 @@ from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from futures_trading.common import crypto
-from futures_trading.trading.application import account_runtime, pending_signal_service
+from futures_trading.trading.application import account_runtime, strategy_intent_service
 from futures_trading.trading.application import account_service as account_service_module
 from futures_trading.trading.application.account_runtime import AccountRuntimeSnapshot
 from futures_trading.trading.application.account_service import AccountService
@@ -280,8 +280,8 @@ async def accounts_db(
 ) -> Database:
     """真 PG + 账号服务绑定 + Fake worker/运行态/广播（不触 Redis/CTP）。"""
     monkeypatch.setattr(account_service_module, "database", db)
-    monkeypatch.setattr(pending_signal_service, "database", db)
     monkeypatch.setattr(account_runtime, "database", db)
+    monkeypatch.setattr(strategy_intent_service, "database", db)
     monkeypatch.setattr(
         account_service_module, "AccountRuntimeRegistry", lambda: _FakeRegistry()
     )

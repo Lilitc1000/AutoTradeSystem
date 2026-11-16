@@ -18,8 +18,8 @@ from sqlalchemy import select
 from futures_trading.common.errors import ValidationError
 from futures_trading.common.security import hash_password
 from futures_trading.trading.application import (
-    pending_signal_service,
     quota_service,
+    strategy_intent_service,
     strategy_service,
 )
 from futures_trading.trading.infrastructure.persistence.database import Database
@@ -27,6 +27,7 @@ from futures_trading.trading.infrastructure.persistence.models import (
     AuditLog,
     Strategy,
     StrategyInstance,
+    StrategyVersion,
     TradeAccount,
     WebUser,
 )
@@ -48,7 +49,7 @@ class Demo(Strategy):
 async def services(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     monkeypatch.setattr(strategy_service, "database", db)
     monkeypatch.setattr(quota_service, "database", db)
-    monkeypatch.setattr(pending_signal_service, "database", db)
+    monkeypatch.setattr(strategy_intent_service, "database", db)
     return db
 
 
@@ -92,11 +93,51 @@ async def _seed_account(
         )
 
 
+_RUNTIME_PLAN: dict[str, object] = {
+    "schema_version": 1,
+    "source": "custom_code",
+    "universe": {"mode": "symbols", "symbols": ["rb"]},
+    "timeframes": {"execution": "1m", "evaluation": ["15m"]},
+    "rules": [
+        {
+            "id": "demo",
+            "name": "示例",
+            "summary": "示例规则",
+            "execution": {"timeframe": "1m", "mode": "next_open"},
+        }
+    ],
+}
+
+
+async def _mark_code(db: Database, strategy_id: str, version: int = 1) -> None:
+    """B8-A：测试版本标记为可运行 CODE（旧创建路径默认 LEGACY）。"""
+    async with db.session() as session:
+        strategy = (
+            await session.execute(
+                select(Strategy).where(Strategy.strategy_id == strategy_id)
+            )
+        ).scalar_one()
+        row = (
+            await session.execute(
+                select(StrategyVersion).where(
+                    StrategyVersion.strategy_pk == strategy.id,
+                    StrategyVersion.version == version,
+                )
+            )
+        ).scalar_one()
+        row.kind = "CODE"
+        row.plan = dict(_RUNTIME_PLAN)
+        row.plan_schema_version = 1
+        row.plan_hash = "a" * 64
+
+
 async def _create_strategy(user: WebUser) -> str:
     result = await strategy_service.create_strategy(
         name="b016", code=CODE, owner_id=user.id, is_admin=False
     )
-    return str(result["strategy_id"])
+    strategy_id = str(result["strategy_id"])
+    await _mark_code(strategy_service.database, strategy_id)
+    return strategy_id
 
 
 async def _get_instance(db: Database, instance_id: str) -> StrategyInstance:
@@ -133,7 +174,6 @@ class TestCreateWithoutAccount:
         instance = await strategy_service.create_instance(
             strategy_id,
             version=1,
-            subscriptions=["rb@15m"],
             owner_id=user.id,
             is_admin=False,
         )
@@ -151,7 +191,6 @@ class TestCreateWithoutAccount:
         instance = await strategy_service.create_instance(
             strategy_id,
             version=1,
-            subscriptions=["rb@15m"],
             owner_id=user.id,
             is_admin=False,
         )
@@ -179,7 +218,6 @@ class TestStartBinding:
         instance = await strategy_service.create_instance(
             strategy_id,
             version=1,
-            subscriptions=["rb@15m"],
             owner_id=user.id,
             is_admin=False,
         )
@@ -207,7 +245,6 @@ class TestStartBinding:
         instance = await strategy_service.create_instance(
             strategy_id,
             version=1,
-            subscriptions=["rb@15m"],
             owner_id=user.id,
             is_admin=False,
         )
@@ -232,7 +269,6 @@ class TestStartBinding:
         instance = await strategy_service.create_instance(
             strategy_id,
             version=1,
-            subscriptions=["rb@15m"],
             owner_id=user.id,
             is_admin=False,
         )
@@ -260,11 +296,27 @@ class TestStartBinding:
             )
             session.add(strategy)
             await session.flush()
+            version = StrategyVersion(
+                strategy_pk=strategy.id,
+                version=1,
+                params={},
+                code=CODE,
+                code_hash="mode-legacy",
+                params_schema={},
+                changelog="test",
+                kind="CODE",
+                plan=dict(_RUNTIME_PLAN),
+                plan_schema_version=1,
+                plan_hash="a" * 64,
+            )
+            session.add(version)
+            await session.flush()
             session.add(
                 StrategyInstance(
                     instance_id="si-mode-legacy",
                     owner_id=user.id,
                     strategy_pk=strategy.id,
+                    strategy_version_pk=version.id,
                     param_version=1,
                     mode="LIVE",  # legacy 脏值，不得参与判定
                     status="STOPPED",
@@ -273,6 +325,11 @@ class TestStartBinding:
                     capital_slice=Decimal("1000000"),
                     slice_peak=Decimal("1000000"),
                     daily_pnl=Decimal("0"),
+                    runtime_kind="CODE",
+                    plan_snapshot=dict(_RUNTIME_PLAN),
+                    plan_schema_version=1,
+                    plan_hash="a" * 64,
+                    last_event_seq=0,
                 )
             )
         started = await strategy_service.start_instance(
@@ -295,7 +352,6 @@ class TestStartBinding:
         instance = await strategy_service.create_instance(
             strategy_id,
             version=1,
-            subscriptions=["rb@15m"],
             owner_id=user.id,
             is_admin=False,
         )
@@ -320,9 +376,10 @@ class TestStartBinding:
         assert second["account_id"] == 805
         assert second["execution_environment"] == "SIM"
 
-    async def test_historical_instance_binds_current_active_on_first_start(
+    async def test_historical_instance_without_runtime_is_retired(
         self, services: Database
     ) -> None:
+        """B8-A 硬切换：无版本/无 runtime 的历史实例不得再启动或绑定账号。"""
         user = await _seed_user(services)
         await _seed_account(services, 807, owner_id=user.id, environment="SIM")
         async with services.session() as session:
@@ -352,11 +409,15 @@ class TestStartBinding:
                     created_at=datetime.now(UTC),
                 )
             )
-        started = await strategy_service.start_instance(
-            "si-historical",
-            actor_id=user.id,
-            actor_name=user.username,
-            is_admin=False,
-        )
-        assert started["account_id"] == 807
-        assert started["bound_at"] is not None
+        with pytest.raises(strategy_service.StrategyContractError) as exc:
+            await strategy_service.start_instance(
+                "si-historical",
+                actor_id=user.id,
+                actor_name=user.username,
+                is_admin=False,
+            )
+        assert exc.value.code == "LEGACY_STRATEGY_RETIRED"
+        row = await _get_instance(services, "si-historical")
+        assert row.status == "STOPPED"
+        assert row.account_id is None
+        assert row.bound_at is None

@@ -10,6 +10,12 @@ const routes = [
   { path: "/market", name: "market", component: () => import("./views/MarketView.vue") },
   { path: "/market/:symbol", name: "symbol", component: () => import("./views/SymbolView.vue") },
   { path: "/strategies", name: "strategies", component: () => import("./views/StrategiesView.vue") },
+  // B8-D：新建策略全页三步向导（必须放在 :strategyId 之前，避免被当成策略 id）。
+  {
+    path: "/strategies/new",
+    name: "strategy-new",
+    component: () => import("./views/StrategyWizardView.vue"),
+  },
   // S-08：列表/详情分离；详情承载历史版本、代码/参数编辑与 R-10 风控。
   {
     path: "/strategies/:strategyId",

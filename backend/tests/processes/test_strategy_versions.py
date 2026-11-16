@@ -38,6 +38,23 @@ class Demo(Strategy):
 
 CODE_V2 = CODE_V1.replace('name = "demo"', 'name = "demo-v2"')
 
+# B8-A：旧 create_strategy/add_version 显式写 LEGACY，不能再建实例/启动；
+# 这些用例聚焦绑定/版本/风险冻结，因此把版本标记为可运行的 CODE 快照。
+_RUNTIME_PLAN: dict[str, object] = {
+    "schema_version": 1,
+    "source": "custom_code",
+    "universe": {"mode": "symbols", "symbols": ["rb"]},
+    "timeframes": {"execution": "1m", "evaluation": ["15m"]},
+    "rules": [
+        {
+            "id": "demo",
+            "name": "示例",
+            "summary": "示例规则",
+            "execution": {"timeframe": "1m", "mode": "next_open"},
+        }
+    ],
+}
+
 
 @pytest.fixture
 async def services(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
@@ -91,13 +108,31 @@ async def _seed_account(db: Database, owner_id: int, account_id: int = 901) -> N
         )
 
 
+async def _mark_code(db: Database, strategy_id: str, version: int) -> None:
+    """把测试版本标记为可运行 CODE（B8-A 旧创建路径默认 LEGACY）。"""
+    pk = await _strategy_pk(db, strategy_id)
+    async with db.session() as session:
+        row = (
+            await session.execute(
+                select(models.StrategyVersion).where(
+                    models.StrategyVersion.strategy_pk == pk,
+                    models.StrategyVersion.version == version,
+                )
+            )
+        ).scalar_one()
+        row.kind = "CODE"
+        row.plan = dict(_RUNTIME_PLAN)
+        row.plan_schema_version = 1
+        row.plan_hash = "a" * 64
+
+
 async def _create_strategy(
     user: models.WebUser,
     *,
     params: dict[str, object] | None = None,
     params_schema: dict[str, object] | None = None,
 ) -> dict[str, object]:
-    return await strategy_service.create_strategy(
+    result = await strategy_service.create_strategy(
         name=f"stg-{user.username}",
         code=CODE_V1,
         params_schema=params_schema,
@@ -106,6 +141,10 @@ async def _create_strategy(
         is_admin=False,
         actor_name=user.username,
     )
+    await _mark_code(
+        strategy_service.database, str(result["strategy_id"]), 1
+    )
+    return result
 
 
 async def _strategy_pk(db: Database, strategy_id: str) -> int:
@@ -160,6 +199,10 @@ async def _insert_version(
                 code_hash=f"hash-{version}",
                 params_schema={"fast": {"type": "int", "default": 10}},
                 changelog="test",
+                kind="CODE",
+                plan=dict(_RUNTIME_PLAN),
+                plan_schema_version=1,
+                plan_hash="a" * 64,
             )
         )
 
@@ -262,7 +305,6 @@ async def test_list_scope_rules_and_instance_summary(services: Database) -> None
     instance = await strategy_service.create_instance(
         str(a_strategy["strategy_id"]),
         version=1,
-        subscriptions=["rb@15m"],
         owner_id=int(alice.id),
         is_admin=False,
     )
@@ -314,10 +356,10 @@ async def test_detail_exposes_effective_risk_and_editable(
     }
     assert detail["risk_source"] == "version"
 
+    await _mark_code(services, strategy_id, 2)
     instance = await strategy_service.create_instance(
         strategy_id,
         version=2,
-        subscriptions=["rb@15m"],
         owner_id=int(user.id),
         is_admin=False,
     )
@@ -409,7 +451,6 @@ async def test_switch_current_version_and_running_guard(
     instance = await strategy_service.create_instance(
         strategy_id,
         version=2,
-        subscriptions=["rb@15m"],
         owner_id=int(user.id),
         is_admin=False,
     )
@@ -442,7 +483,6 @@ async def test_delete_version_reference_protection(services: Database) -> None:
     instance = await strategy_service.create_instance(
         strategy_id,
         version=1,
-        subscriptions=["rb@15m"],
         owner_id=int(user.id),
         is_admin=False,
     )
@@ -506,7 +546,6 @@ async def test_delete_strategy_reference_protection(services: Database) -> None:
     instance = await strategy_service.create_instance(
         strategy_id,
         version=1,
-        subscriptions=["rb@15m"],
         owner_id=int(user.id),
         is_admin=False,
     )
@@ -590,7 +629,6 @@ async def test_delete_instance_running_protection_and_logs_cleanup(
     instance = await strategy_service.create_instance(
         strategy_id,
         version=1,
-        subscriptions=["rb@15m"],
         owner_id=int(owner.id),
         is_admin=False,
     )
@@ -691,7 +729,6 @@ async def test_bulk_start_reports_207_on_partial_failure(
     first = await strategy_service.create_instance(
         strategy_id,
         version=1,
-        subscriptions=["rb@15m"],
         owner_id=int(user.id),
         is_admin=False,
     )
@@ -704,7 +741,6 @@ async def test_bulk_start_reports_207_on_partial_failure(
     second = await strategy_service.create_instance(
         strategy_id,
         version=2,
-        subscriptions=["rb@15m"],
         owner_id=int(user.id),
         is_admin=False,
     )
@@ -757,7 +793,6 @@ async def test_start_freezes_default_and_version_limits(
     instance = await strategy_service.create_instance(
         strategy_id,
         version=1,
-        subscriptions=["rb@15m"],
         owner_id=int(user.id),
         is_admin=False,
     )
@@ -821,7 +856,6 @@ async def test_old_version_without_risk_uses_defaults(services: Database) -> Non
     instance = await strategy_service.create_instance(
         strategy_id,
         version=1,
-        subscriptions=["rb@15m"],
         owner_id=int(user.id),
         is_admin=False,
     )
@@ -855,7 +889,6 @@ async def test_invalid_version_risk_blocks_start_and_keeps_stopped(
     instance = await strategy_service.create_instance(
         strategy_id,
         version=2,
-        subscriptions=["rb@15m"],
         owner_id=int(user.id),
         is_admin=False,
     )
@@ -907,7 +940,6 @@ async def test_recovery_running_with_null_freezes_defaults(
     instance = await strategy_service.create_instance(
         str(strategy["strategy_id"]),
         version=1,
-        subscriptions=["rb@15m"],
         owner_id=int(user.id),
         is_admin=False,
     )
@@ -934,7 +966,6 @@ async def test_recovery_running_keeps_existing_risk_limits(
     instance = await strategy_service.create_instance(
         str(strategy["strategy_id"]),
         version=1,
-        subscriptions=["rb@15m"],
         owner_id=int(user.id),
         is_admin=False,
     )
@@ -965,7 +996,6 @@ async def test_recovery_uses_bound_version_risk(services: Database) -> None:
     instance = await strategy_service.create_instance(
         str(strategy["strategy_id"]),
         version=1,
-        subscriptions=["rb@15m"],
         owner_id=int(user.id),
         is_admin=False,
     )
@@ -989,7 +1019,6 @@ async def test_repeated_start_on_active_with_null_freezes(services: Database) ->
     instance = await strategy_service.create_instance(
         str(strategy["strategy_id"]),
         version=1,
-        subscriptions=["rb@15m"],
         owner_id=int(user.id),
         is_admin=False,
     )
@@ -1021,7 +1050,6 @@ async def test_r10_a12_version_change_does_not_affect_running_or_restart(
     instance = await strategy_service.create_instance(
         strategy_id,
         version=1,
-        subscriptions=["rb@15m"],
         owner_id=int(user.id),
         is_admin=False,
     )
@@ -1079,10 +1107,10 @@ async def test_r10_a12_version_change_does_not_affect_running_or_restart(
     ).risk_limits["max_symbol_margin_pct"] == "0.3"
 
     # 新实例使用当前版本 3（0.40）。
+    await _mark_code(services, strategy_id, 3)
     new_instance = await strategy_service.create_instance(
         strategy_id,
         version=3,
-        subscriptions=["rb@15m"],
         owner_id=int(user.id),
         is_admin=False,
     )
@@ -1108,7 +1136,6 @@ async def test_create_instance_rejects_non_finite_capital_slice(
         await strategy_service.create_instance(
             str(strategy["strategy_id"]),
             version=1,
-            subscriptions=["rb@15m"],
             capital_slice=Decimal(capital),
             owner_id=int(user.id),
             is_admin=False,
@@ -1123,7 +1150,6 @@ async def test_router_decimal_rejects_non_finite_capital_slice(
     with pytest.raises(PydanticValidationError, match="finite number"):
         strategies.InstanceCreate(
             version=1,
-            subscriptions=["rb@15m"],
             capital_slice=Decimal(capital),
         )
 

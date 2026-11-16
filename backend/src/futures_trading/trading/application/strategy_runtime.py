@@ -154,7 +154,8 @@ def _same_bar_values(left: Bar, right: Bar) -> bool:
 
 @dataclass(frozen=True)
 class _PendingSignal:
-    """沙箱内 PENDING 镜像（DB 是唯一真相，见 pending_signal_service）。
+    """沙箱内 PENDING 镜像（旧 worker 内存态；B8 起 DB 唯一活动意图表为
+    ``strategy_order_intents``，旧 pending 表已归档停写）。
 
     执行时除 ``first_price``/gap 证据外不得重算任何快照字段（INV-82-8）。
     """

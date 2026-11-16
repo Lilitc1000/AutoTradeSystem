@@ -16,7 +16,6 @@ import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StrategyDetail } from "../src/api/strategies";
 import { useAuthStore } from "../src/stores/auth";
-import StrategiesView from "../src/views/StrategiesView.vue";
 import StrategyDetailView from "../src/views/StrategyDetailView.vue";
 
 vi.mock("vue-router", () => ({
@@ -41,6 +40,8 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 const DETAIL: StrategyDetail = {
   id: 1,
+  kind: "CODE",
+  runnable: true,
   strategy_id: "strat-1",
   owner_id: 1,
   owner_username: "e2e",
@@ -50,17 +51,34 @@ const DETAIL: StrategyDetail = {
   status: "ACTIVE",
   created_at: "2026-11-13T00:00:00",
   current_version: 1,
-  code: "class S: pass",
+  code: "class S(Strategy):\n    pass",
   params_schema: {},
+  plan: {
+    schema_version: 1,
+    source: "custom_code",
+    universe: { mode: "symbols", symbols: ["rb"] },
+    timeframes: { execution: "1m", evaluation: ["15m"] },
+    rules: [
+      {
+        id: "main",
+        name: "主策略",
+        summary: "主策略",
+        execution: { timeframe: "1m", mode: "next_open" },
+      },
+    ],
+  },
   versions: [
     {
       version: 1,
+      kind: "CODE",
       params: {},
-      code: "class S: pass",
+      code: "class S(Strategy):\n    pass",
       code_hash: null,
       params_schema: {},
       changelog: "",
       created_at: "2026-11-13T00:00:00",
+      plan_source: "custom_code",
+      code_entrypoints: { main: "S" },
     },
   ],
   risk_limits: { max_symbol_margin_pct: "0.30", max_total_margin_pct: "0.90" },
@@ -173,40 +191,20 @@ afterEach(() => {
 });
 
 describe("F-102 双击/双开只提交一次", () => {
-  it("StrategiesView：双击“创建”只发一次创建策略请求", async () => {
-    mountWithProvider(StrategiesView);
-    await flushPromises();
-    await flushPromises();
-
-    buttonByText("新建策略").click();
-    await flushPromises();
-
-    // 新建策略弹窗：填写名称（常用模板与品种有默认值）。
-    const nameItem = Array.from(
-      document.querySelectorAll<HTMLElement>(".n-modal .n-form-item"),
-    ).find((item) => (item.textContent ?? "").includes("策略名称"));
-    const nameInput = nameItem?.querySelector<HTMLInputElement>("input") ?? null;
-    expect(nameInput).not.toBeNull();
-    nameInput!.value = "双击测试策略";
-    nameInput!.dispatchEvent(new Event("input", { bubbles: true }));
-    await flushPromises();
-
-    doubleClick(modalButtonByText("创建"));
-    await flushPromises();
-
-    expect(postCalls("/api/strategies")).toHaveLength(1);
-    expect(postCalls("/api/strategies")[0].body).toMatchObject({ name: "双击测试策略" });
-  });
-
-  it("StrategyDetailView：双击“保存新版本”只发一次创建版本请求", async () => {
+  it("StrategyDetailView：双击“保存新版本”只发一次新契约请求", async () => {
     mountWithProvider(StrategyDetailView);
     await flushPromises();
     await flushPromises();
 
-    doubleClick(buttonByText("保存新版本"));
+    const save = buttonByText("保存新版本");
+    expect(save.disabled).toBe(false);
+    doubleClick(save);
     await flushPromises();
 
     expect(postCalls("/api/strategies/strat-1/versions")).toHaveLength(1);
+    const body = postCalls("/api/strategies/strat-1/versions")[0].body as Record<string, unknown>;
+    expect(body.mode).toBe("CODE");
+    expect(body.code).toEqual({ entrypoints: { main: "S" } });
   });
 
   it("StrategyDetailView：双击弹窗内“创建实例”只发一次建实例请求", async () => {

@@ -1,8 +1,10 @@
 # 行情中心（/market）功能基线
 
 > **需求状态以 `docs/features/requirements/current.md`（`v2 FROZEN 2026-11-14`）为准**
-> （相关条目：R-16/R-20/R-21 等）。冻结口径：门槛三组（10 万 / 50 万 / 散户可做），
+> （相关条目：R-16/R-20/R-21/R-23 等）。冻结口径：门槛三组（10 万 / 50 万 / 散户可做），
 > 仅散户组内 Top20 高、21-40 中、其余低，默认散户组高+中，`UNKNOWN` 不默认，前端不显示 `NO_GATE`。
+> **多周期运行时的行情消费契约见 `docs/features/strategy-ir-and-runtime.md §5.2/§3.2`**：只消费 `final=true` 闭合 bar、
+> 跨周期 as-of、`stale_gap` 超限返回 `UNKNOWN`/`DATA_GAP`；**该运行时尚未实现（R-23 全子项 `MISSING`）**，本页描述的是当前行情行为。
 > 本文只描述当前行为与证据，不标需求 DONE/PARTIAL；历史验收记录见 git。
 
 > 当前代码事实（2026-11-13 更新）：行情分源与来源徽标已接（F-80-C2，`4dfdb60`）；

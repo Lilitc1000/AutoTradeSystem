@@ -4,7 +4,9 @@
 > （相关条目：R-01/R-09/R-22/R-23/R-24）。
 > 冻结口径：新建策略双入口（常用策略只表单 / 自定义 CodeMirror6 + `PARAM_SCHEMA`，显示 label 不显示 key，禁止 JSON）；
 > 默认策略在用户创建时 seed 普通副本，可编辑/删除/回测/运行，删后不重建（详见 current.md §7.1）。
-> 本文只描述当前行为与证据，不标需求 DONE/PARTIAL；历史验收记录见 git。
+> **多周期多规则（R-23）设计契约见 `docs/features/strategy-ir-and-runtime.md`**：`STRATEGY_PLAN` + `Strategy IR v1`（常用策略）
+> 或 `STRATEGY_PLAN` + 代码（自定义代码），替代旧 `context→trigger` 二段式；**尚未实现**，B8 计划见 `docs/backlog.md §1.2`。
+> 本文描述的是**当前**策略库行为（单版本 `code/params_schema`，无 PLAN/IR）；不把设计页当作现状，也不标需求 DONE/PARTIAL。
 
 > 当前代码事实（2026-11-15 更新）：列表与详情已分离（`StrategiesView` + `StrategyDetailView`），
 > 实例不再选择 SHADOW/SIM/LIVE，启动时绑定当前激活交易账号；R-10 默认单品种 30% / 总持仓 90%。
