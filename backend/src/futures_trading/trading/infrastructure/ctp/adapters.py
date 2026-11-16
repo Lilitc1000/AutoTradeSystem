@@ -242,14 +242,20 @@ class CtpConfig:
 
 
 class CtpMarketData(MarketDataPort):
-    """CTP 行情适配器：spi 回调 → BarAggregator → MessageBus.publish_bar。
+    """CTP 行情适配器：worker 回报 → tick/quote 快照（**不发布 md.bar**）。
+
+    S3（2026-11-16 review）：``md.bar.{symbol}`` 的唯一来源是 ``tq_stream``
+    （1m final + 本地聚合）。CTP 是账号级行情，只写 tick 总线与
+    ``md:ctp:last:{account_id}:{contract}`` 快照；同一 channel 混入两源会让
+    策略/页面无法区分定稿源，CTP tick 聚合的 OHLCV 也会覆盖 TQ final。
+    本类的 ``BarAggregator`` 只服务 ``latest_bar`` 端口读法，绝不 publish_bar。
 
     用法（异步）：
         md = CtpMarketData(config, bus, instruments)
         md.subscribe(["rb2601"])
         await md.start()      # 连接、登录、订阅、起消费协程
         ...
-        await md.stop()       # flush 最后一根 + Release
+        await md.stop()       # Release
     """
 
     def __init__(
@@ -594,11 +600,7 @@ class CtpMarketData(MarketDataPort):
         # 主动退出同样让读端立即失效：旧快照不得在 120s 执行时效内被复用。
         await self._notify_session("down")
         if self._consumer is not None:
-            # flush 未闭合的 bar 一并发布
-            for agg in self._aggregators.values():
-                bar = agg.flush()
-                if bar is not None:
-                    await self.bus.publish_bar(_bar_payload(bar, symbol=agg.symbol))
+            # 不 flush/发布 bar：md.bar 唯一源是 tq_stream（S3 不混源）。
             self._queue.put_nowait(None)
             try:
                 await asyncio.wait_for(self._consumer, timeout=5)
@@ -622,67 +624,12 @@ class CtpMarketData(MarketDataPort):
         codes = [s.encode("utf-8") for s in self._subscribed]
         self._api.SubscribeMarketData(codes, len(codes))
 
-    def _make_spi(self, spi_base: type[Any]) -> Any:
-        owner = self
-
-        class _MdSpi(spi_base):  # type: ignore[misc, valid-type]
-            def OnFrontConnected(self) -> None:
-                if owner._api is None:
-                    return
-                field = _to_field(
-                    {
-                        "BrokerID": owner.config.broker_id,
-                        "UserID": owner.config.user_id,
-                        "Password": owner.config.password,
-                    },
-                    _load_ctp()[0].CThostFtdcReqUserLoginField,
-                )
-                owner._api.ReqUserLogin(field, 1)
-
-            def OnRspUserLogin(self, pRspUserLogin: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool) -> None:
-                if pRspInfo is not None and pRspInfo.ErrorID != 0:
-                    return
-                owner._ready.set()
-                # 登录成功后订阅（CTP 线程，普通栈帧，避开 asyncio C 栈）
-                owner._request_subscribe()
-
-            def OnRtnDepthMarketData(self, pDepthMarketData: Any) -> None:
-                payload = _field_to_dict(pDepthMarketData)
-                contract = str(payload.get("InstrumentID", ""))
-                if not contract:
-                    return
-                # 聚合按合约（每合约独立 K 线）；发总线按品种（下游统一）
-                symbol = owner._contract_to_symbol.get(contract, contract)
-                tick = mapping.ctp_depth_to_tick(payload, symbol=contract)
-                owner._tick_count += 1
-                if owner._tick_count % 20 == 1:
-                    logger.debug(
-                        "CTP tick 流: %s 第 %d 笔 last=%s",
-                        contract,
-                        owner._tick_count,
-                        payload.get("LastPrice"),
-                    )
-                agg = owner._aggregators.get(contract)
-                if agg is None:
-                    agg = BarAggregator(contract, owner.interval_minutes)
-                    owner._aggregators[contract] = agg
-                bar = agg.on_tick(tick)
-                if bar is not None and owner._loop is not None:
-                    owner._loop.call_soon_threadsafe(
-                        owner._queue.put_nowait, _bar_payload(bar, symbol=symbol)
-                    )
-
-            def OnRspError(self, pRspInfo: Any, nRequestID: int, bIsLast: bool) -> None:
-                return
-
-        return _MdSpi()
 
     async def _consume(self) -> None:
-        """父进程侧消费：从 worker 子进程队列取消息 → 映射 → 聚合 → 发布。
+        """父进程侧消费：worker 子进程消息 → tick 映射 → 快照/总线。
 
         用协程轮询（get_nowait + sleep）而非阻塞线程取：tick 量小（rb 每秒
         2-4 笔），轮询开销可忽略，且彻底避开阻塞线程挂住事件循环的坑。
-        （聚合与发布都在父进程——worker 崩了不丢 bar 上下文。）
         """
         assert self._mp_queue is not None
         while True:
@@ -780,13 +727,12 @@ class CtpMarketData(MarketDataPort):
             logger.debug(
                 "CTP tick 流: %s 第 %d 笔 last=%s", contract, self._tick_count, payload.get("LastPrice")
             )
+        # 只维护 latest_bar 的端口读法，不发布 md.bar（S3：bar 唯一源 TQ）
         agg = self._aggregators.get(symbol)
         if agg is None:
             agg = BarAggregator(symbol, self.interval_minutes)
             self._aggregators[symbol] = agg
-        bar = agg.on_tick(tick)
-        if bar is not None:
-            await self.bus.publish_bar(_bar_payload(bar, symbol=symbol))
+        agg.on_tick(tick)
         # P1：原始 tick 上总线（五档/OHLC/昨收）+ Redis 快照（行情 API/REST 读取）
         tick_payload = mapping.tick_to_payload(tick)
         tick_payload["contract"] = contract
@@ -2004,27 +1950,6 @@ def _field_to_dict(field: Any) -> dict[str, Any]:
     if field is None:
         return {}
     return {k: getattr(field, k) for k in dir(field) if not k.startswith("_") and not callable(getattr(field, k, None))}
-
-
-def _bar_payload(bar: Bar, symbol: str | None = None) -> dict[str, Any]:
-    """Bar → 总线 payload。symbol 覆盖为品种级（bar.symbol 是合约代码）。
-
-    F-82：CTP 行情只在周期闭合/flush 时发布，属于定稿 bar，必须显式
-    ``final=true``；否则新消费侧会按缺字段 fail-closed 不决策。
-    """
-    return {
-        "symbol": symbol or bar.symbol,
-        "contract": bar.symbol,
-        "interval_minutes": bar.interval_minutes,
-        "ts": bar.ts.isoformat(),
-        "open": str(bar.open),
-        "high": str(bar.high),
-        "low": str(bar.low),
-        "close": str(bar.close),
-        "volume": str(bar.volume),
-        "open_interest": str(bar.open_interest),
-        "final": True,
-    }
 
 
 __all__ = ["CtpConfig", "CtpMarketData", "CtpTradeGateway", "CtpAccount"]

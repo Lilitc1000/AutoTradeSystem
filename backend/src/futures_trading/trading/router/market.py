@@ -12,12 +12,14 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
 import numpy as np
 import pandas as pd
 from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, Field
 
 from ...common.instrument_eligibility import (
     RETAIL_HIGH_MAX_RANK,
@@ -29,16 +31,33 @@ from ...common.instrument_eligibility import (
     eligibility_metadata,
 )
 from ...common.instrument_registry import get_instrument, known_symbols
+from ...common.settings import settings
+from ...common.trading_calendar import TradingCalendarError
 from ..application.account_environment import ENVIRONMENT_LIVE, effective_environment
 from ..application.account_service import AccountService
+from ..application.ctp_subscription_registry import (
+    MANUAL_VIEW,
+    CtpSubscriptionRegistry,
+    SubscriptionDelta,
+    SubscriptionPlan,
+    normalize_contract,
+)
 from ..application.main_contract_service import resolve as resolve_main_contract
+from ..infrastructure.bar_aggregation import day_window, trading_day_start
+from ..infrastructure.ctp.subscription_manager import (
+    SUBSCRIBE_CHANNEL,
+    RedisSubscriptionStore,
+)
 from ..infrastructure.market_data.quote_reader import (
     QuotePurpose,
+    QuoteSnapshot,
     QuoteSnapshotReader,
     QuoteUnavailableReason,
 )
 from ..infrastructure.messaging.bus import MessageBus
 from ..infrastructure.parquet_store import list_symbols, load_bars_df, resample_bars
+from ..infrastructure.persistence.database import database
+from ..infrastructure.persistence.models import TradeAccount
 from ..infrastructure.trading_sessions import static_has_night
 from .auth import CurrentUser
 
@@ -96,6 +115,57 @@ def _apply_quote_change(payload: dict[str, Any]) -> None:
     payload["change"] = last - base
     payload["change_pct"] = round((last - base) / base * 100, 2)
     payload["change_unavailable_reason"] = None
+
+
+def _day_fallback_quote(symbol: str) -> dict[str, Any] | None:
+    """用日线最新收盘构建静态展示快照；无日线返回 None（INV-80-7）。
+
+    single/batch 共用同一实现，保证两条接口的回落字段完全一致。日线只有
+    收盘价、没有同源 ``pre_settlement``，**不得**计算涨跌幅；否则前端会把
+    "昨收基准"当成期货昨结算，LIVE/SIM 口径都会失真。
+    """
+    df = load_bars_df(symbol, "day")
+    if df is None or df.empty:
+        return None
+    last = df.iloc[-1]
+    prev = df.iloc[-2] if len(df) >= 2 else None
+    return {
+        "symbol": symbol,
+        "ts": str(last["ts"]),
+        "last": _f(last["close"]),
+        # 仅作静态参考；不产生 change/change_pct（日线不是昨结算）。
+        "prev_close": _f(prev["close"]) if prev is not None else None,
+        "change": None,
+        "change_pct": None,
+        "change_base_source": None,
+        "change_unavailable_reason": QuoteUnavailableReason.PRE_SETTLEMENT_MISSING.value,
+        "source": "parquet-day",
+        "quality": "stale",
+        "open": _f(last["open"]),
+        "high": _f(last["high"]),
+        "low": _f(last["low"]),
+        "volume": _f(last["volume"]),
+        "open_interest": _f(last.get("open_interest")),
+        "bids": [],
+        "asks": [],
+        "live": False,
+    }
+
+
+def _day_fallback_allowed(
+    snapshot: QuoteSnapshot, *, environment: str | None, account_id: int | None
+) -> bool:
+    """快照不可用时是否允许回落日线：仅非 LIVE（无 active 账号或 SIM）。
+
+    LIVE 有 active 账号必须 fail-closed，绝不回落到 TQ/日线（INV-80-5/6）；
+    ``REDIS_UNAVAILABLE`` 是行情服务本身不可用（single 走 503），batch 也
+    不以日线掩盖，保持该项不可用。
+    """
+    if snapshot.available:
+        return False
+    if snapshot.reason is QuoteUnavailableReason.REDIS_UNAVAILABLE:
+        return False
+    return not (environment == ENVIRONMENT_LIVE and account_id is not None)
 
 
 async def _resolve_quote_context(
@@ -391,6 +461,14 @@ async def batch_quotes(
             # 误以为“没有这个合约”。
             payload = snap.to_payload()
             _apply_quote_change(payload)
+            # 与 /api/market/quote 一致：非 LIVE（无 active 账号或 SIM）且快照
+            # 不可用时逐品种回落日线静态快照；无日线则保留原 unavailable 项。
+            if _day_fallback_allowed(
+                snap, environment=environment, account_id=resolved_account
+            ):
+                fallback = _day_fallback_quote(symbol)
+                if fallback is not None:
+                    payload = fallback
             out[symbol] = payload
     finally:
         await bus.close()
@@ -398,42 +476,49 @@ async def batch_quotes(
 
 
 def _forming_day_bar(symbol: str, day_df: Any) -> Any:
-    """当前交易日的形成中日 K（从 1m 聚合），尚未落盘到 day 层时返回单行 DataFrame。
+    """当前交易日的形成中日 K（从 1m 聚合），day 层尚无该交易日时返回单行 DataFrame。
 
-    交易日归属：日盘/凌晨延续夜盘（03:00-21:00）归自然日；21:00 后夜盘归
-    次一交易日（周五夜盘跨周末修正到周一）。夜盘进行中时该交易日还没有
-    day 层记录（day 层 16:30 才写）——即快期"夜盘画次一交易日日 K"的行为。
+    交易日归属与实时聚合**完全同源**，禁止再按「21 点 +1 天 / 周末 +2」近似：
+    - `trading_day_start` 把最新 1m 映射到所属交易日（21:00 夜盘与跨零点延续
+      归 ``next_trading_day``，周五夜盘归周一、节后首日归开市日）；
+    - `day_window` 给出该交易日的聚合窗口 [start, end)（含前一夜盘；长假前
+      最后交易日当晚无夜盘，窗口从当日日盘首根开始）。
+    夜盘进行中时该交易日还没有 day 层记录（day 层 16:30 才写）——即快期
+    "夜盘画次一交易日日 K"的行为。
     """
     m = load_bars_df(symbol, "1m")
     if m is None or m.empty:
         return None
     m = m.copy()
     m["ts"] = pd.to_datetime(m["ts"])
-    dates = m["ts"].dt.normalize()
-    hours = m["ts"].dt.hour
-    night = hours >= 21
-    td = dates + pd.to_timedelta(np.where(night, 1, 0), unit="D")
-    target = td.max().normalize()
-    weekday = target.dayofweek  # 5=周六 6=周日：周五夜盘跨周末修正到周一
-    if weekday == 5:
-        target += pd.Timedelta(days=2)
-    elif weekday == 6:
-        target += pd.Timedelta(days=1)
-    grp = m[td == target]
+    m = m[m["ts"].notna()]
+    if m.empty:
+        return None
+    try:
+        target = trading_day_start(m["ts"].iloc[-1].to_pydatetime())
+        window = day_window(symbol, target)
+    except TradingCalendarError as exc:
+        # 日历不可用时不猜交易日：宁缺也不画错误的日 K（fail-closed）
+        logger.warning("%s: 交易日历不可用，跳过 forming 日 K：%s", symbol, exc)
+        return None
+    if window is None:
+        return None
+    start, end = pd.Timestamp(window[0]), pd.Timestamp(window[1])
+    grp = m[(m["ts"] >= start) & (m["ts"] < end)].sort_values("ts", kind="stable")
     if grp.empty:
         return None
-    # 覆盖率守卫：组首根必须命中会话起点（夜盘品种 21:00；无夜盘 09:00/09:30）。
+    # 覆盖率守卫：组首根必须命中窗口起点（夜盘 21:00；商品 09:00 / CFFEX 09:30）。
     # 订阅中断/晚开时 open 与 high/low 会失真——宁可缺席也不给错误的日 K
-    # （16:30 backfill 会用 ExHq 完整日线落盘）。盘中短暂断续的中间缺口
+    # （16:30 backfill 会用完整日线落盘）。盘中短暂断续的中间缺口
     # 暂不校验（需逐会话分钟表，后续跟进）。
-    first = grp["ts"].iloc[0]
-    starts_night = bool((grp["ts"].dt.hour >= 21).any())
-    expected_starts = {(21, 0)} if starts_night else {(9, 0), (9, 30)}
-    if (first.hour, first.minute) not in expected_starts:
+    if pd.Timestamp(grp["ts"].iloc[0]) != start:
         return None
-    last_day = pd.to_datetime(day_df["ts"]).max().normalize()
-    if target <= last_day:
+    last_day = pd.to_datetime(day_df["ts"]).max() if len(day_df) else None
+    if last_day is not None and not pd.isna(last_day) and target <= last_day.normalize():
         return None  # 该交易日已由 backfill 落盘（16:30 后），day 层为准
+    contract = grp["contract"].iloc[-1] if "contract" in grp.columns else ""
+    if pd.isna(contract):
+        contract = ""
     return pd.DataFrame(
         [
             {
@@ -446,7 +531,10 @@ def _forming_day_bar(symbol: str, day_df: Any) -> Any:
                 "close": grp["close"].iloc[-1],
                 "volume": pd.to_numeric(grp["volume"], errors="coerce").fillna(0).sum(),
                 "open_interest": grp["open_interest"].iloc[-1] if "open_interest" in grp else 0,
-                "contract": day_df["contract"].iloc[-1],
+                "contract": contract,
+                # forming 日 K 盘中仍会随 1m 更新：显式 final=False，消费侧
+                # （前端 finalizedAfterRest）不得把它登记为已定稿。
+                "final": False,
             }
         ]
     )
@@ -513,6 +601,11 @@ def _rows(df: Any) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for row in df.itertuples(index=False):
         ts = row.ts
+        # 落盘历史默认 final=True；只有 `_forming_day_bar` 显式标记 final=False
+        # （concat 后历史行的该列为 NaN，同样按 final=True）。
+        final = getattr(row, "final", None)
+        if final is None or pd.isna(final):
+            final = True
         rows.append(
             {
                 "ts": ts.isoformat() if hasattr(ts, "isoformat") else str(ts),
@@ -522,6 +615,7 @@ def _rows(df: Any) -> list[dict[str, Any]]:
                 "close": _f(row.close),
                 "volume": _f(row.volume),
                 "open_interest": _f(getattr(row, "open_interest", None)),
+                "final": bool(final),
             }
         )
     return rows
@@ -559,42 +653,141 @@ async def get_quote(
         payload = snapshot.to_payload()
         _apply_quote_change(payload)
         return payload
-    if environment == ENVIRONMENT_LIVE and resolved_account is not None:
+    if not _day_fallback_allowed(
+        snapshot, environment=environment, account_id=resolved_account
+    ):
         # LIVE 有 active 账号但 CTP 行情不可用：显式不可用，绝不用 TQ/日线顶替。
         payload = snapshot.to_payload()
         _apply_quote_change(payload)
         return payload
 
     # 无 active 账号或 SIM 且 TQ 缺失：回落日线最新收盘（静态展示，非执行源）。
-    # INV-80-7：日线只有收盘价，没有同源 pre_settlement，**不得**计算涨跌幅；
-    # 否则前端会把“昨收基准”当成期货昨结算，LIVE/SIM 口径都会失真。
-    df = load_bars_df(symbol, "day")
-    if df is None or df.empty:
+    fallback = _day_fallback_quote(symbol)
+    if fallback is None:
         raise HTTPException(status_code=404, detail=f"品种 {symbol} 暂无任何行情数据")
-    last = df.iloc[-1]
-    prev = df.iloc[-2] if len(df) >= 2 else None
-    last_close = _f(last["close"])
-    prev_close = _f(prev["close"]) if prev is not None else None
+    return fallback
+
+
+class ManualViewIn(BaseModel):
+    """CTP 手动查看请求：``symbol`` 或 ``contract`` 至少一个（都带时须一致）。
+
+    ``ttl`` 是短租秒数；重复请求即续租。手动查看只往注册表加
+    ``MANUAL_VIEW`` 来源，不替代持仓/策略/保护单/未完成委托来源。
+    """
+
+    symbol: str | None = Field(default=None, min_length=1, max_length=16, description="品种代码，如 cu")
+    contract: str | None = Field(default=None, min_length=1, max_length=32, description="合约代码，如 cu2701")
+    ttl: int | None = Field(default=None, gt=0, le=600, description="租约秒数（默认 60；重复请求续租）")
+    account_id: int | None = Field(default=None, gt=0, description="显式账号；缺省用当前用户激活账号")
+
+
+def _contract_symbol(contract: str) -> str:
+    """合约代码 → 品种代码（cu2701 → cu）。"""
+    return "".join(ch for ch in contract if not ch.isdigit())
+
+
+def _manual_view_contract(payload: ManualViewIn) -> tuple[str, str]:
+    """解析手动查看的 (品种, 合约)：显式合约优先，否则按主力合约解析。"""
+    if payload.contract is None and payload.symbol is None:
+        raise HTTPException(status_code=400, detail="symbol 与 contract 至少提供一个")
+    if payload.contract is not None:
+        contract = normalize_contract(payload.contract)
+        symbol = _contract_symbol(contract)
+        if not any(ch.isdigit() for ch in contract):
+            raise HTTPException(
+                status_code=400, detail="contract 需为具体合约（如 cu2701），不能只给品种"
+            )
+        if payload.symbol is not None and payload.symbol != symbol:
+            raise HTTPException(
+                status_code=400,
+                detail=f"symbol({payload.symbol}) 与 contract({contract}) 不一致",
+            )
+    else:
+        symbol = str(payload.symbol)
+        contract = resolve_main_contract(symbol)
+    try:
+        get_instrument(symbol)
+    except KeyError as exc:
+        raise HTTPException(status_code=400, detail=f"未知品种: {symbol}") from exc
+    if not contract or contract.endswith("9999"):
+        # 主力解析失败时 9999 只是占位符，不是可订阅合约（不向柜台发伪合约）。
+        raise HTTPException(
+            status_code=409,
+            detail=f"品种 {symbol} 暂无可用主力合约，请显式指定 contract",
+        )
+    return symbol, contract
+
+
+async def _manual_view_account(user: Any, account_id: int | None) -> int:
+    """手动查看账号：显式账号校验归属（非本人 403）；缺省取当前用户 active 账号。"""
+    owner_id = int(getattr(user, "id", 0) or 0)
+    is_admin = getattr(user, "role", None) == "admin"
+    if account_id is not None:
+        async with database.session() as session:
+            row = await session.get(TradeAccount, int(account_id))
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"交易账号 {account_id} 不存在")
+        if not is_admin and int(row.owner_id or 0) != owner_id:
+            raise HTTPException(status_code=403, detail="只能请求自己名下交易账号的行情")
+        return int(row.id)
+    active = await AccountService().get_active_account(owner_id=owner_id)
+    if active is None:
+        raise HTTPException(
+            status_code=409, detail="当前用户没有激活交易账号，请先激活后再请求行情"
+        )
+    return int(active.id)
+
+
+@router.post("/ctp/manual-view")
+async def request_ctp_manual_view(
+    payload: ManualViewIn, user: CurrentUser
+) -> dict[str, Any]:
+    """登记/续租 CTP 手动查看（``MANUAL_VIEW`` 短租）。
+
+    写 ``md:ctp:want:{account_id}`` 并发布 ``md.ctp.subscribe`` delta：md_gateway
+    的控制通道可立即订阅；即使发布丢失，协调器每轮 ``plan()`` 轮询也会补齐。
+    """
+    symbol, contract = _manual_view_contract(payload)
+    account_id = await _manual_view_account(user, payload.account_id)
+    ttl_seconds = int(payload.ttl or settings.md_ctp_manual_view_ttl_seconds)
+    bus = MessageBus()
+    delta: SubscriptionDelta | None = None
+    plan: SubscriptionPlan | None = None
+    try:
+        registry = CtpSubscriptionRegistry(
+            RedisSubscriptionStore(bus.client),
+            grace_seconds=settings.md_ctp_unsub_grace_seconds,
+            manual_view_ttl_seconds=settings.md_ctp_manual_view_ttl_seconds,
+        )
+        try:
+            delta = await registry.add_manual_view(
+                account_id, contract, ttl_seconds=ttl_seconds
+            )
+            plan = await registry.plan(account_id)
+            if delta.to_subscribe:
+                await bus.publish(
+                    SUBSCRIBE_CHANNEL,
+                    {
+                        "account_id": account_id,
+                        "contracts": list(delta.to_subscribe),
+                        "reason": MANUAL_VIEW,
+                    },
+                )
+        except Exception as exc:  # noqa: BLE001 - Redis 不可用必须 503，不能假成功
+            raise HTTPException(status_code=503, detail="行情订阅服务暂不可用") from exc
+    finally:
+        await bus.close()
+    assert delta is not None and plan is not None
     return {
+        "ok": True,
+        "account_id": account_id,
         "symbol": symbol,
-        "ts": str(last["ts"]),
-        "last": last_close,
-        # 仅作静态参考；不产生 change/change_pct（日线不是昨结算）。
-        "prev_close": prev_close,
-        "change": None,
-        "change_pct": None,
-        "change_base_source": None,
-        "change_unavailable_reason": QuoteUnavailableReason.PRE_SETTLEMENT_MISSING.value,
-        "source": "parquet-day",
-        "quality": "stale",
-        "open": _f(last["open"]),
-        "high": _f(last["high"]),
-        "low": _f(last["low"]),
-        "volume": _f(last["volume"]),
-        "open_interest": _f(last.get("open_interest")),
-        "bids": [],
-        "asks": [],
-        "live": False,
+        "contract": contract,
+        "source": MANUAL_VIEW,
+        "ttl_seconds": ttl_seconds,
+        "expires_at": (datetime.now() + timedelta(seconds=ttl_seconds)).isoformat(),
+        "to_subscribe": list(delta.to_subscribe),
+        "wanted": list(plan.active),
     }
 
 

@@ -134,6 +134,38 @@ async def test_retire_without_hard_sources_allows_session_close() -> None:
     assert await registry.want_contracts(ACCOUNT) == {}
 
 
+async def test_manual_view_renew_extends_ttl_without_duplicate_subscribe() -> None:
+    """重复请求是续租：TTL 从续租时刻重算，不重复订阅、不产生退订。"""
+    registry = _registry(manual_ttl=60, grace=300)
+    first = await registry.add_manual_view(ACCOUNT, "cu2701", now=NOW)
+    renew = await registry.add_manual_view(ACCOUNT, "cu2701", now=NOW + timedelta(seconds=50))
+
+    assert first.to_subscribe == ("cu2701",)
+    assert renew.to_subscribe == ()
+    assert renew.to_unsubscribe == ()
+
+    renewed = await registry.plan(ACCOUNT, now=NOW + timedelta(seconds=100))
+    assert renewed.active == ("cu2701",)  # NOW+50+60 = +110 > +100
+    assert renewed.sources["cu2701"] == frozenset({MANUAL_VIEW})
+
+    expired = await registry.plan(ACCOUNT, now=NOW + timedelta(seconds=111))
+    assert expired.active == ()
+    assert expired.to_unsubscribe == ()
+
+
+async def test_manual_view_does_not_replace_position_source() -> None:
+    """手动查看只是附加来源：租约到期后持仓来源继续保留订阅。"""
+    registry = _registry(manual_ttl=60, grace=0)
+    await registry.update_source(ACCOUNT, POSITION, ["rb2701"], now=NOW)
+    await registry.add_manual_view(ACCOUNT, "rb2701", now=NOW)
+
+    plan = await registry.plan(ACCOUNT, now=NOW + timedelta(seconds=61))
+
+    assert plan.active == ("rb2701",)
+    assert plan.sources["rb2701"] == frozenset({POSITION})
+    assert plan.to_unsubscribe == ()
+
+
 async def test_manual_view_expires_into_grace_not_immediate_unsubscribe() -> None:
     """手动查看过期进入宽限，不当成持仓/保护单的替代来源。"""
     registry = _registry(manual_ttl=60, grace=300)

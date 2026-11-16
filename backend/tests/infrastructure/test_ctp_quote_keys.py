@@ -18,7 +18,10 @@ import pytest
 from futures_trading.processes.tq_stream import _quote_payload
 from futures_trading.trading.domain.model.instrument import Instrument
 from futures_trading.trading.infrastructure.ctp import adapters as A
-from futures_trading.trading.infrastructure.messaging.bus import MessageBus
+from futures_trading.trading.infrastructure.messaging.bus import (
+    QUOTE_SNAPSHOT_TTL_SECONDS,
+    MessageBus,
+)
 
 # ---------------------------------------------------------------- 测试替身
 
@@ -140,7 +143,7 @@ async def test_tq_snapshot_writes_md_last_with_ttl() -> None:
 
     key = "autotrade:md:last:rb"
     assert redis.values[key] == json.dumps(payload, ensure_ascii=False)
-    assert redis.expirations[key] == 600
+    assert redis.expirations[key] == QUOTE_SNAPSHOT_TTL_SECONDS
     assert not any("md:ctp:last" in item for item in redis.values)
 
 
@@ -152,8 +155,13 @@ async def test_ctp_snapshot_writes_account_contract_key_with_ttl() -> None:
 
     key = "autotrade:md:ctp:last:331:rb2701"
     assert redis.values[key] == json.dumps(payload, ensure_ascii=False)
-    assert redis.expirations[key] == 600
+    assert redis.expirations[key] == QUOTE_SNAPSHOT_TTL_SECONDS
     assert "autotrade:md:last:rb2701" not in redis.values
+
+
+def test_snapshot_ttl_keeps_last_tick_across_weekend() -> None:
+    """收盘 CLOSED 语义：快照 TTL 必须覆盖周末/长假到下一交易日。"""
+    assert QUOTE_SNAPSHOT_TTL_SECONDS >= 3 * 24 * 3600
 
 
 async def test_ctp_snapshot_does_not_overwrite_tq_snapshot() -> None:

@@ -234,7 +234,7 @@ def _normalize_contract(contract: str) -> str:
 
 
 def _current_main_contract(symbol: str) -> str:
-    """当前主力合约（main_contracts 配置）；无法确认时返回空串。
+    """当前主力合约（TQ 快照 → 本地配置 → 交易所规则）；无法确认时返回空串。
 
     不能用 ``get_instrument(symbol).contract``：注册表的 contract 是
     ``{symbol}9999`` 静态占位，恒不等于真实合约，会把无 contract 的

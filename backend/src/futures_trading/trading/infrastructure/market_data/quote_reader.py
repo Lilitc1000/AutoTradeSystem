@@ -7,7 +7,10 @@
   ``{prefix}:md:ctp:last:{account_id}:{contract}``；
 - LIVE 缺失/过期/合约不匹配一律 ``quote_unavailable``，绝不回退 TQ/日线/旧价
   （INV-80-5/6）；TQ 在 LIVE 只允许显式 RESEARCH，或“无 active 账号”的展示兜底；
-- 一份快照的价格、时间、昨结算、盘口、合约必须同源（INV-80-4），reader 不做字段级合并。
+- 一份快照的价格、时间、昨结算、盘口、合约必须同源（INV-80-4），reader 不做字段级合并；
+- 收盘后：最近一段 session 已结束且无新 tick 时，最后一份 TQ/CTP 快照质量置为
+  ``closed``（可展示、不可执行），不再按 age 判 stale/unavailable；盘中超时仍按
+  原时效规则处理。
 
 本模块位于 infrastructure：应用/进程只能经 ``QuoteSnapshotReader`` 读快照
 （INV-80-3）；``select_quote`` 是无 I/O 的纯函数，供单测直接覆盖选源规则。
@@ -19,12 +22,13 @@ import json
 import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from typing import Any, cast
 
 from ....common.settings import settings
+from ..bar_aggregation import trading_segments
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +46,8 @@ DEFAULT_STALE_MAX_AGE_SECONDS = 600.0
 DEFAULT_SIM_SWITCH_LAG_SECONDS = 5.0
 # 行情时间超前 now 的容差（防时钟漂移；超过即视为非法快照）。
 FUTURE_TOLERANCE_SECONDS = 5.0
+# 收盘判定回溯窗口：覆盖周末与长假后，仍能定位“最近一个已结束 session”。
+CLOSED_SESSION_LOOKBACK_DAYS = 14
 _MAX_DEPTH_LEVELS = 5
 
 
@@ -54,12 +60,17 @@ class QuotePurpose(StrEnum):
 
 
 class QuoteQuality(StrEnum):
-    """快照质量（响应一等字段，不是调试信息）。"""
+    """快照质量（响应一等字段，不是调试信息）。
+
+    ``closed`` = 收盘后保留的最后一份同源快照：可展示（available=True）但
+    executable=False；盘中超时不会得到该质量，仍按 stale/unavailable 处理。
+    """
 
     EXECUTABLE = "executable"
     SIM_EXECUTABLE = "sim_executable"
     DISPLAY_ONLY = "display_only"
     RESEARCH_ONLY = "research_only"
+    CLOSED = "closed"
     STALE = "stale"
     UNAVAILABLE = "unavailable"
 
@@ -182,7 +193,11 @@ class QuoteCandidate:
 
 @dataclass(frozen=True)
 class QuoteSnapshot:
-    """同源完整的行情快照；不可用时 ``quality=unavailable`` 且价格为 None。"""
+    """同源完整的行情快照；不可用时 ``quality=unavailable`` 且价格为 None。
+
+    ``quality=closed`` 是收盘后保留的最后快照：``available=True`` 供展示，
+    但 ``executable=False``，保持 last/pre_settlement 供涨跌幅计算。
+    """
 
     account_id: int | None
     environment: str
@@ -213,6 +228,7 @@ class QuoteSnapshot:
 
     @property
     def available(self) -> bool:
+        """是否可展示（closed 也属于可展示的收盘快照）。"""
         return self.quality is not QuoteQuality.UNAVAILABLE
 
     @property
@@ -234,6 +250,7 @@ class QuoteSnapshot:
             "source": self.source,
             "quality": self.quality.value,
             "available": self.available,
+            "executable": self.executable,
             "live": self.quality
             in (
                 QuoteQuality.EXECUTABLE,
@@ -391,6 +408,39 @@ def _age_seconds(parsed: _ParsedQuote, now: datetime) -> float:
     return (now - parsed.ts).total_seconds()
 
 
+def _last_closed_segment(
+    symbol: str, now: datetime
+) -> tuple[datetime, datetime] | None:
+    """返回 now 之前最近一个已结束的精确 session 段；盘中/未知品种返回 None。
+
+    - ``now`` 落在任一段内 → 盘中，不能判 closed（盘中无新 tick 必须走 stale）；
+    - 仅用静态 session 表，不判断节假日：节假日宽限期内没有新 tick 的快照
+      仍按 age 判 stale，避免把盘中停更误判为收盘。
+    """
+    segments = trading_segments(
+        symbol,
+        now - timedelta(days=CLOSED_SESSION_LOOKBACK_DAYS),
+        now + timedelta(days=1),
+    )
+    for start, end in segments:
+        if start <= now < end:
+            return None
+    closed = [(start, end) for start, end in segments if end <= now]
+    if not closed:
+        return None
+    return max(closed, key=lambda segment: segment[1])
+
+
+def _in_closed_segment(
+    parsed: _ParsedQuote, segment: tuple[datetime, datetime] | None
+) -> bool:
+    """快照时间是否属于最近一个已结束 session（含收尾秒）。"""
+    if segment is None or parsed.ts is None:
+        return False
+    start, end = segment
+    return start <= parsed.ts <= end
+
+
 def _quality_for(
     *,
     environment: str,
@@ -528,9 +578,16 @@ def select_quote(
             )
             parsed[source] = _failure(source, default_reason, None)
 
+    # 收盘判定只在非研究用途生效：研究快照的语义始终是 research_only。
+    closed_segment = (
+        None if purpose is QuotePurpose.RESEARCH else _last_closed_segment(symbol, now)
+    )
     usable: dict[str, tuple[_ParsedQuote, QuoteQuality]] = {}
     for source, item in parsed.items():
         if not item.valid:
+            continue
+        if _in_closed_segment(item, closed_segment):
+            usable[source] = (item, QuoteQuality.CLOSED)
             continue
         age = _age_seconds(item, now)
         quality = _quality_for(
@@ -555,23 +612,44 @@ def select_quote(
                 ),
             )
 
+    # 盘中/交易时效内的候选优先；只有全部来源都是收盘快照时才展示 closed。
+    live: dict[str, tuple[_ParsedQuote, QuoteQuality]] = {
+        source: value for source, value in usable.items() if value[1] is not QuoteQuality.CLOSED
+    }
+    closed: dict[str, tuple[_ParsedQuote, QuoteQuality]] = {
+        source: value for source, value in usable.items() if value[1] is QuoteQuality.CLOSED
+    }
+
     picked: tuple[_ParsedQuote, QuoteQuality] | None = None
-    if env == ENVIRONMENT_SIM and purpose in (QuotePurpose.EXECUTION, QuotePurpose.DISPLAY):
-        tq = usable.get(SOURCE_TQ)
-        ctp = usable.get(SOURCE_CTP)
-        if tq is not None and (
-            ctp is None
-            or _age_seconds(tq[0], now) <= lag_seconds
+    if live:
+        if env == ENVIRONMENT_SIM and purpose in (
+            QuotePurpose.EXECUTION,
+            QuotePurpose.DISPLAY,
         ):
-            picked = tq
-        elif ctp is not None:
-            picked = ctp
-        elif tq is not None:
-            picked = tq
-    elif env == ENVIRONMENT_LIVE and purpose is QuotePurpose.DISPLAY and account_id is None:
-        picked = usable.get(SOURCE_TQ)
-    else:
-        picked = usable.get(allowed[0])
+            tq = live.get(SOURCE_TQ)
+            ctp = live.get(SOURCE_CTP)
+            if tq is not None and (
+                ctp is None or _age_seconds(tq[0], now) <= lag_seconds
+            ):
+                picked = tq
+            elif ctp is not None:
+                picked = ctp
+            elif tq is not None:
+                picked = tq
+        elif env == ENVIRONMENT_LIVE and purpose is QuotePurpose.DISPLAY and account_id is None:
+            picked = live.get(SOURCE_TQ)
+        else:
+            picked = live.get(allowed[0])
+        if picked is None:
+            # 允许源与候选失配时，退回最“新鲜”的有效候选，绝不返回不可用。
+            picked = min(live.values(), key=lambda value: _age_seconds(value[0], now))
+    elif closed:
+        # 多个来源都只剩收盘快照：取时间最新的一份；同一时刻按允许源顺序
+        # （SIM 为 TQ 优先）打破平局，避免旧 CTP 快照压过今日 TQ 收盘价。
+        picked = max(
+            closed.items(),
+            key=lambda entry: (entry[1][0].ts or now, -allowed.index(entry[0])),
+        )[1]
 
     if picked is None:
         # 无有效候选：优先暴露第一个允许源的失败原因（TQ 优先仅限 SIM/研究）。
@@ -596,8 +674,10 @@ def select_quote(
         env == ENVIRONMENT_LIVE
         and purpose is QuotePurpose.DISPLAY
         and account_id is None
+        and quality is not QuoteQuality.CLOSED
     ):
-        # 无 active 账号的 TQ 只作研究参考，不能标记为实时展示源。
+        # 无 active 账号的 TQ 只作研究参考，不能标记为实时展示源；
+        # 收盘快照本身不可执行，保留 closed 以展示最后收盘价与涨跌幅。
         quality = QuoteQuality.RESEARCH_ONLY
         display_reason = QuoteUnavailableReason.NO_ACTIVE_ACCOUNT
     return _build_snapshot(
@@ -780,6 +860,10 @@ class QuoteSnapshotReader:
         """
         if not capability:
             return snapshot
+        if snapshot.quality is QuoteQuality.CLOSED:
+            # 收盘快照不是执行快照：session_down/market_closed 等会话能力状态
+            # 不影响展示最后收盘价，只附加 capability 便于观测。
+            return replace(snapshot, capability=capability)
         if capability == "session_down":
             return QuoteSnapshotReader._without_quote(
                 snapshot,
@@ -900,6 +984,29 @@ class QuoteSnapshotReader:
         return snapshot
 
     # ---- 对外 API ----
+
+    def read_tq_contract_sync(self, symbol: str) -> str | None:
+        """只读 TQ 快照内的合约代码（供主力合约解析，不做时效/价格校验）。
+
+        为什么要单独出口而不是复用 ``read_sync``：主力合约不因快照过期而改变，
+        收盘后（尤其无夜盘品种 15:00 后）仍需把 ``CZCE.CF701`` 解析成 ``CF701``；
+        ``read_sync`` 会按用途给 stale/closed 且不再保证保留 contract。这里只取
+        结构可信的 TQ 快照合约（source=tq、contract/underlying_symbol 可解析），
+        绝不读取 CTP 账号级 key，也不返回价格/盘口。
+
+        Redis/连接异常向上抛，由调用方决定冷却与回退（把“行情服务挂了”与
+        “该品种没有快照”区分开，避免误把主力合约降级成占位 9999）。
+        """
+        raw = self._get_sync(self.tq_key(symbol))
+        payload = self._load(raw)
+        if payload is None:
+            return None
+        if str(payload.get("source") or "") != SOURCE_TQ:
+            return None
+        return (
+            normalize_contract(payload.get("contract") or payload.get("underlying_symbol"))
+            or None
+        )
 
     def read_sync(
         self,

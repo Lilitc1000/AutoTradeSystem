@@ -1,7 +1,8 @@
 """CTP 适配器测试（Fake openctp 模块，验证回调链与聚合链路，不需真连）。
 
 覆盖：
-- 行情：订阅（bytes list）、tick → BarAggregator → publish_bar（周期切换才发）
+- 行情：订阅（bytes list）、tick → 总线/账号级快照；**绝不发布 md.bar**（S3：
+  bar 唯一源 tq_stream，CTP/TQ 不混源）
 - 报单：认证→登录链、submit → ReqOrderInsert、OnRtnTrade → 成交 + fill 发布
 - 账户：CtpAccount 代理 gateway 的资金/持仓快照
 """
@@ -432,8 +433,10 @@ class TestCtpMarketData:
         _fake_worker.exit_immediately = False
         await md.stop()
 
-    async def test_tick_from_worker_aggregates_and_publishes(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """worker 上报 tick → 父进程聚合 → 跨周期发布 bar。"""
+    async def test_tick_from_worker_publishes_quote_but_no_bar(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """S3：worker tick 只发 tick/快照，绝不发 md.bar（bar 唯一源 tq_stream）。"""
         import asyncio as _asyncio
 
         _install_fake_mp(monkeypatch)
@@ -453,12 +456,11 @@ class TestCtpMarketData:
         md.subscribe(["rb"])
         await md.start()
         for _ in range(80):
-            if bus.bars:
+            if len(bus.ctp_snapshots) >= 3:
                 break
             await _asyncio.sleep(0.02)
-        assert len(bus.bars) == 1
-        assert bus.bars[0]["symbol"] == "rb"
-        assert bus.bars[0]["close"] == "3455"  # 上一根收盘
+        # S3：CTP 不发布 bar，避免与 TQ 的 md.bar 同 channel 混源
+        assert bus.bars == []
         # P1：tick 同时上总线 + 写 Redis 快照（行情中心实时数据源）
         assert len(bus.ticks) == 3
         assert bus.ticks[-1]["symbol"] == "rb"
@@ -469,6 +471,8 @@ class TestCtpMarketData:
         assert bus.ctp_snapshots[-1][1] == "rb"
         assert bus.ctp_snapshots[-1][2]["source"] == "ctp"
         assert bus.ctp_snapshots[-1][2]["account_id"] == 331
+        # latest_bar 端口读法仍可用（内存聚合，未发布总线）
+        assert md.latest_bar("rb", 1) is not None
         await md.stop()
 
     async def test_pause_then_resume_resubscribes_current_contracts(

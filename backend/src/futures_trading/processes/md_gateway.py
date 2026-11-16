@@ -1,11 +1,14 @@
 """md_gateway：行情网关进程。
 
 双源（M2-d：两源均已可用）：
-- replay：Parquet 历史数据回放（影子模式默认源，不需账号）
+- replay：Parquet 历史数据回放（影子模式默认源，不需账号）→ md.bar.{symbol}
 - ctp：CTP 实时行情（SimNow 账号就绪后启用，需交易时段才有 tick）
 
-两源输出完全一致（Redis 总线 md.bar.{symbol}），下游 strategy_core 无感知。
-CTP 源：连接 → 登录 → 订阅 → tick 聚合 → 发总线（CtpMarketData 封装）。
+**bar 唯一源是 tq_stream**（S3，2026-11-16 review）：CTP 源只发
+md.tick.{symbol} + 账号级快照（md:ctp:last），绝不发布 md.bar；replay 源
+仅用于影子/验证，不与实盘 TQ bar 同时运行。同 channel 混源会让下游无法
+区分定稿来源，CTP tick 聚合的 OHLCV 也会覆盖 TQ final。
+CTP 源：连接 → 登录 → 订阅 → tick → 发总线（CtpMarketData 封装）。
 
 F80-C1：CTP 行情按“实际引用合约”动态订阅/退订（持仓/策略实例/保护单/
 未完成委托/手动查看）。
@@ -62,6 +65,7 @@ logger = logging.getLogger(__name__)
 # 保留子进程隔离作为 C++ 崩溃边界，仍建议 ctp 源不主动加载 pandas，
 # replay 源在 main() 内懒加载。
 
+# 仅用于 CtpMarketData 的 latest_bar 端口聚合（CTP 不发布 md.bar）
 _INTERVAL_MINUTES = {"min1": 1, "min5": 5, "min15": 15, "day": 1440}
 # F80-D：账号行情窗口复查间隔；窗口外每 60s 检查一次，恢复后自动重建 worker。
 _SESSION_CHECK_SECONDS = 60
@@ -587,11 +591,39 @@ class _MdSessionSupervisor:
 
     # ---- 窗口门控（每账号独立 profile）----
 
+    async def _window_contracts(self, session: _MdAccountSession) -> tuple[set[str], bool]:
+        """窗口判定用的合约集合（bootstrap ∪ 已订阅 ∪ 注册表 want）。
+
+        无 bootstrap 时若只看启动合约，夜盘会被误判为窗口关闭，worker 永不
+        登录，动态 want（持仓/手动查看）也永远下发不了。第二个返回值表示
+        注册表是否可读：不可读时调用方不得凭不完整集合停掉已启动的 worker。
+        """
+        contracts = set(self._bootstrap) | set(session.contracts)
+        contracts |= set(getattr(session.market_data, "subscribed_contracts", ()) or ())
+        if session.coordinator is None:
+            return contracts, True
+        try:
+            plan = await session.coordinator.registry.plan(session.account_id)
+        except Exception as exc:  # noqa: BLE001 - 注册表不可读只影响窗口判定，不拖垮网关
+            logger.warning(
+                "行情窗口判定读取订阅注册表失败 account=%s：%s",
+                session.account_id,
+                exc,
+            )
+            return contracts, False
+        contracts |= set(plan.contracts)
+        return contracts, True
+
     async def gate_windows(self) -> None:
         gate_enabled = os.environ.get("CTP_MD_SESSION_GATE", "1") != "0"
         for session in list(self._sessions.values()):
+            contracts, registry_readable = await self._window_contracts(session)
+            if not registry_readable and session.worker_started:
+                # 注册表暂不可读不是“窗口关闭”：保留已建立会话，下一轮复查。
+                session.last_window_open = True
+                continue
             window_open = not gate_enabled or in_market_session_window(
-                session.profile, session.contracts
+                session.profile, contracts
             )
             if window_open:
                 if not session.worker_started:
@@ -852,7 +884,11 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     parser = argparse.ArgumentParser(description="行情网关（replay 回放 / ctp 实时）")
     parser.add_argument("--source", default="replay", choices=["replay", "ctp"])
-    parser.add_argument("--symbols", default="rb", help="逗号分隔品种（ctp 源用合约代码，如 rb2601）")
+    parser.add_argument(
+        "--symbols",
+        default="",
+        help="逗号分隔品种/合约（ctp 源留空=完全按动态引用订阅；replay 默认 rb）",
+    )
     parser.add_argument("--interval", default="day")
     parser.add_argument(
         "--mode", default="fast", choices=["realtime", "fast"], help="realtime=按 bar 间隔 sleep；fast=尽快（验证用）"
@@ -872,8 +908,8 @@ def main() -> None:
 
     if args.source == "ctp":
         # F80-C1：--symbols / MD_CTP_BOOTSTRAP_CONTRACTS 只是冷启动/排障用的
-        # 初始订阅；生产期望集合由动态注册表按实际引用注入。compose 暂仍传
-        # rb2701（去固定属 C1 部署项，本批不改容器）。
+        # 可选基线；生产默认不传，期望集合完全由动态注册表按实际引用注入
+        # （持仓/策略/保护单/未完成委托/手动查看）。
         bootstrap = [
             s.strip() for s in settings.md_ctp_bootstrap_contracts.split(",") if s.strip()
         ]
@@ -891,6 +927,8 @@ def main() -> None:
     # replay 源懒加载（pandas 链，见模块头说明）
     from ..trading.infrastructure.replay.replay_market_data import replay  # noqa: PLC0415
 
+    if not symbols:
+        symbols = ["rb"]  # 保持 replay 单品种默认；ctp 源不走这条分支
     for symbol in symbols:
         get_instrument(symbol)  # 注册表校验
     asyncio.run(replay(symbols, args.interval, mode=args.mode, speed=args.speed, start=args.start, end=args.end))

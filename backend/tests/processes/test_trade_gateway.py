@@ -5779,6 +5779,22 @@ class TestExecutionQuoteGate:
         assert denial.detail["account_id"] == 331
         assert denial.detail["expected_quality"] == "executable"
 
+    async def test_closed_quote_never_passes_execution_gate(self) -> None:
+        """收盘快照 available 但非 executable：LIVE 开仓必须被拒。"""
+        command = _payload_to_command(
+            {**PAYLOAD, "offset": "OPEN", "account_id": 331}
+        )
+        denial = await tg_module._order_quote_check(  # noqa: SLF001
+            command,
+            read_quote=lambda *_args: _quote_snapshot(quality=QuoteQuality.CLOSED),
+            environment_for=lambda _account_id: "LIVE",
+        )
+
+        assert denial is not None
+        assert denial.reason_code == "QUOTE_UNAVAILABLE"
+        assert denial.detail["quality"] == "closed"
+        assert denial.detail["expected_quality"] == "executable"
+
     async def test_manual_open_order_is_gated_too(self) -> None:
         """手工单不经过 R-10，但同样不得绕过 LIVE 执行行情门。"""
         command = _payload_to_command(

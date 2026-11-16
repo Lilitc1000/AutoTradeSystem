@@ -101,6 +101,7 @@ def _select(
     purpose: QuotePurpose = QuotePurpose.EXECUTION,
     account_id: int | None = ACCOUNT,
     requested_contract: str | None = CONTRACT,
+    now: datetime = NOW,
 ) -> Any:
     return select_quote(
         candidates,
@@ -109,7 +110,7 @@ def _select(
         symbol="rb",
         requested_contract=requested_contract,
         account_id=account_id,
-        now=NOW,
+        now=now,
     )
 
 
@@ -345,6 +346,113 @@ def test_future_timestamp_is_invalid() -> None:
     assert snapshot.last is None
 
 
+# ---------------------------------------------------------------- 收盘 CLOSED
+
+
+CLOSED_NOW = datetime(2026, 11, 13, 15, 30, 0)
+CLOSE_TS = datetime(2026, 11, 13, 14, 59, 0).isoformat()
+
+
+def test_live_closed_uses_last_ctp_snapshot_without_stale_or_unavailable() -> None:
+    """收盘后：最后 CTP 快照 quality=closed、可展示、不可执行，保留昨结算。"""
+    snapshot = _select(
+        [_ctp(_ctp_payload(ts=CLOSE_TS))],
+        purpose=QuotePurpose.DISPLAY,
+        now=CLOSED_NOW,
+    )
+
+    assert snapshot.source == "ctp"
+    assert snapshot.quality is QuoteQuality.CLOSED
+    assert snapshot.available is True
+    assert snapshot.executable is False
+    assert snapshot.reason is None
+    assert snapshot.last == Decimal("4000")
+    assert snapshot.pre_settlement == Decimal("3900")
+    payload = snapshot.to_payload()
+    assert payload["quality"] == "closed"
+    assert payload["available"] is True
+    assert payload["executable"] is False
+    assert payload["live"] is False
+    assert payload["change_base_source"] == "ctp"
+
+
+def test_sim_closed_prefers_the_freshest_last_snapshot() -> None:
+    """SIM 收盘后两源都只剩 close 快照：取时间最新的一份，不被 5s 滞后规则误切。"""
+    snapshot = _select(
+        [
+            _tq(_tq_payload(ts=CLOSE_TS)),
+            _ctp(_ctp_payload(ts="2026-11-13T14:58:00")),
+        ],
+        environment="SIM",
+        purpose=QuotePurpose.DISPLAY,
+        now=CLOSED_NOW,
+    )
+
+    assert snapshot.source == "tq"
+    assert snapshot.quality is QuoteQuality.CLOSED
+    assert snapshot.executable is False
+    assert snapshot.last == Decimal("3000")
+
+
+def test_sim_closed_falls_back_to_fresher_ctp_close_snapshot() -> None:
+    """TQ 收盘快照更旧时，SIM 展示较新的 CTP 收盘快照。"""
+    snapshot = _select(
+        [
+            _tq(_tq_payload(ts="2026-11-13T14:57:00")),
+            _ctp(_ctp_payload(ts=CLOSE_TS)),
+        ],
+        environment="SIM",
+        purpose=QuotePurpose.DISPLAY,
+        now=CLOSED_NOW,
+    )
+
+    assert snapshot.source == "ctp"
+    assert snapshot.quality is QuoteQuality.CLOSED
+    assert snapshot.last == Decimal("4000")
+
+
+def test_closed_without_pre_settlement_stays_available() -> None:
+    """收盘快照缺昨结算：仍可展示 last，但不可计算涨跌幅（不回落其它基准）。"""
+    snapshot = _select(
+        [_ctp(_ctp_payload(pre_settlement=None, ts=CLOSE_TS))],
+        purpose=QuotePurpose.DISPLAY,
+        now=CLOSED_NOW,
+    )
+
+    assert snapshot.quality is QuoteQuality.CLOSED
+    assert snapshot.available is True
+    payload = snapshot.to_payload()
+    assert payload["pre_settlement"] is None
+    assert payload["change_base_source"] is None
+    assert payload["change_unavailable_reason"] == "PRE_SETTLEMENT_MISSING"
+
+
+def test_intraday_timeout_is_still_stale_not_closed() -> None:
+    """盘中无新 tick 仍是 stale，不得因收盘规则把停更误判为 closed。"""
+    snapshot = _select(
+        [_ctp(_ctp_payload(ts=_ts(-61)))],
+        purpose=QuotePurpose.DISPLAY,
+    )
+
+    assert snapshot.quality is QuoteQuality.STALE
+    assert snapshot.quality is not QuoteQuality.CLOSED
+
+
+def test_live_display_without_account_keeps_closed_quality() -> None:
+    """LIVE 无 active 账号的 TQ 收盘快照：保留 closed（不可执行），不退成研究态。"""
+    snapshot = _select(
+        [_tq(_tq_payload(ts=CLOSE_TS))],
+        purpose=QuotePurpose.DISPLAY,
+        account_id=None,
+        now=CLOSED_NOW,
+    )
+
+    assert snapshot.source == "tq"
+    assert snapshot.quality is QuoteQuality.CLOSED
+    assert snapshot.available is True
+    assert snapshot.executable is False
+
+
 # ---------------------------------------------------------------- 账号隔离
 
 
@@ -460,6 +568,29 @@ def test_reader_sim_reads_tq_symbol_key_and_falls_back_to_ctp() -> None:
     ]
 
 
+def test_reader_sync_returns_closed_from_retained_last_snapshot() -> None:
+    """收盘后 md:last 仍保留最后 tick：reader 直接判 closed，不需要第二条 key。"""
+    redis = _SyncRedis(
+        {f"{PREFIX}:md:last:rb": _dumped(_tq_payload(ts=CLOSE_TS))}
+    )
+    reader = QuoteSnapshotReader(prefix=PREFIX, sync_client=redis)
+
+    snapshot = reader.read_sync(
+        environment="SIM",
+        account_id=ACCOUNT,
+        symbol="rb",
+        contract=CONTRACT,
+        purpose=QuotePurpose.DISPLAY,
+        now=CLOSED_NOW,
+    )
+
+    assert snapshot.quality is QuoteQuality.CLOSED
+    assert snapshot.available is True
+    assert snapshot.executable is False
+    assert snapshot.last == Decimal("3000")
+    assert snapshot.pre_settlement == Decimal("2900")
+
+
 async def test_reader_async_reads_same_keys_and_sources() -> None:
     """异步 API 与同步执行共用同一选源规则与 key 维度。"""
     redis = _AsyncRedis(
@@ -512,3 +643,142 @@ def test_reader_redis_failure_is_explicitly_unavailable() -> None:
     assert snapshot.available is False
     assert snapshot.reason is QuoteUnavailableReason.REDIS_UNAVAILABLE
     assert snapshot.last is None
+
+
+# ---------------------------------------------------------------- 无夜盘品种收盘 + 主力合约
+
+
+NO_NIGHT_NOW = datetime(2026, 11, 16, 22, 0, 0)
+NO_NIGHT_CLOSE_TS = datetime(2026, 11, 16, 14, 59, 59, 997000).isoformat()
+
+
+def _no_night_payload(*, contract: str = "CZCE.CJ701", pre_settlement: str | None = "6455") -> dict[str, Any]:
+    return {
+        "symbol": "CJ",
+        "contract": contract,
+        "source": "tq",
+        "ts": NO_NIGHT_CLOSE_TS,
+        "last": "6175",
+        "pre_settlement": pre_settlement,
+        "bids": [["6170", "8"]],
+        "asks": [["6175", "91"]],
+    }
+
+
+def test_no_night_symbol_closed_keeps_price_and_pre_settlement() -> None:
+    """无夜盘品种（CJ）夜盘时段读最后 TQ 快照：quality=closed，保留价格/昨结算。"""
+    snapshot = select_quote(
+        [QuoteCandidate("tq", _no_night_payload())],
+        environment="SIM",
+        purpose=QuotePurpose.DISPLAY,
+        symbol="CJ",
+        requested_contract="CJ701",
+        account_id=ACCOUNT,
+        now=NO_NIGHT_NOW,
+    )
+
+    assert snapshot.source == "tq"
+    assert snapshot.contract == "CJ701"
+    assert snapshot.quality is QuoteQuality.CLOSED
+    assert snapshot.available is True
+    assert snapshot.executable is False
+    assert snapshot.last == Decimal("6175")
+    assert snapshot.pre_settlement == Decimal("6455")
+
+
+def test_closed_requires_contract_match_not_placeholder() -> None:
+    """contract 请求错误（CJ9999 占位）→ CONTRACT_MISMATCH，不会误判 closed。"""
+    snapshot = select_quote(
+        [QuoteCandidate("tq", _no_night_payload())],
+        environment="SIM",
+        purpose=QuotePurpose.DISPLAY,
+        symbol="CJ",
+        requested_contract="CJ9999",
+        account_id=ACCOUNT,
+        now=NO_NIGHT_NOW,
+    )
+
+    assert snapshot.available is False
+    assert snapshot.reason is QuoteUnavailableReason.CONTRACT_MISMATCH
+    assert snapshot.last is None
+
+
+def test_read_tq_contract_sync_returns_normalized_contract() -> None:
+    """主力解析只读 TQ 品种 key，返回去交易所前缀的合约（不受收盘时效影响）。"""
+    redis = _SyncRedis({f"{PREFIX}:md:last:CJ": _dumped(_no_night_payload())})
+    reader = QuoteSnapshotReader(prefix=PREFIX, sync_client=redis)
+
+    assert reader.read_tq_contract_sync("CJ") == "CJ701"
+    assert redis.reads == [f"{PREFIX}:md:last:CJ"]
+
+
+def test_read_tq_contract_sync_accepts_underlying_symbol_field() -> None:
+    """TQ 快照若只带 underlying_symbol 字段，同样可解析。"""
+    payload = _no_night_payload()
+    payload.pop("contract")
+    payload["underlying_symbol"] = "CZCE.CJ701"
+    redis = _SyncRedis({f"{PREFIX}:md:last:CJ": _dumped(payload)})
+    reader = QuoteSnapshotReader(prefix=PREFIX, sync_client=redis)
+
+    assert reader.read_tq_contract_sync("CJ") == "CJ701"
+
+
+def test_read_tq_contract_sync_rejects_non_tq_or_missing_contract() -> None:
+    ctp_like = _no_night_payload()
+    ctp_like["source"] = "ctp"
+    no_contract = _no_night_payload()
+    no_contract.pop("contract")
+    redis = _SyncRedis(
+        {
+            f"{PREFIX}:md:last:CJ": _dumped(ctp_like),
+            f"{PREFIX}:md:last:AP": _dumped(no_contract),
+            f"{PREFIX}:md:last:jd": "not-json",
+        }
+    )
+    reader = QuoteSnapshotReader(prefix=PREFIX, sync_client=redis)
+
+    assert reader.read_tq_contract_sync("CJ") is None
+    assert reader.read_tq_contract_sync("AP") is None
+    assert reader.read_tq_contract_sync("jd") is None
+
+
+def test_read_tq_contract_sync_propagates_redis_failure() -> None:
+    """Redis 故障必须上抛：调用方据此冷却/回退，不能误当作“没有主力合约”。"""
+    redis = _SyncRedis(error=RuntimeError("redis down"))
+    reader = QuoteSnapshotReader(prefix=PREFIX, sync_client=redis)
+
+    try:
+        reader.read_tq_contract_sync("CJ")
+    except RuntimeError as exc:
+        assert "redis down" in str(exc)
+    else:  # pragma: no cover - 断言失败路径
+        raise AssertionError("Redis 故障应向上抛出")
+
+
+def test_night_symbol_after_night_close_is_closed() -> None:
+    """有夜盘品种（CF）夜盘收盘后：最后一份夜盘快照 quality=closed。"""
+    payload = {
+        "symbol": "CF",
+        "contract": "CZCE.CF701",
+        "source": "tq",
+        "ts": datetime(2026, 11, 16, 22, 59, 59).isoformat(),
+        "last": "15485",
+        "pre_settlement": "15535",
+        "bids": [["15485", "225"]],
+        "asks": [["15490", "221"]],
+    }
+    snapshot = select_quote(
+        [QuoteCandidate("tq", payload)],
+        environment="SIM",
+        purpose=QuotePurpose.DISPLAY,
+        symbol="CF",
+        requested_contract="CF701",
+        account_id=ACCOUNT,
+        now=datetime(2026, 11, 16, 23, 30, 0),
+    )
+
+    assert snapshot.source == "tq"
+    assert snapshot.quality is QuoteQuality.CLOSED
+    assert snapshot.available is True
+    assert snapshot.last == Decimal("15485")
+    assert snapshot.pre_settlement == Decimal("15535")

@@ -10,13 +10,17 @@ import json
 from datetime import datetime
 from typing import Any
 
+import pytest
+
 from futures_trading.trading.infrastructure.market_data import (
+    QuotePurpose,
     QuoteQuality,
     QuoteSnapshotReader,
     QuoteUnavailableReason,
 )
 
 NOW = datetime(2026, 11, 13, 10, 0, 0)
+CLOSED_NOW = datetime(2026, 11, 13, 15, 30, 0)
 PREFIX = "autotrade"
 ACCOUNT = 331
 CONTRACT = "rb2701"
@@ -209,6 +213,43 @@ def test_valid_snapshot_is_tagged_with_capability_without_changing_source() -> N
     assert snapshot.last == 4000
     assert snapshot.pre_settlement == 3900
     assert snapshot.capability == "verified"
+
+
+@pytest.mark.parametrize("capability_name", ["market_closed", "session_down"])
+def test_closed_snapshot_survives_session_capability(capability_name: str) -> None:
+    """收盘后：market_closed/session_down 不得把最后 CTP 快照清成不可用。
+
+    closed 本身不可执行（executable=False），保留它只影响展示；执行门仍会拒绝。
+    """
+    payload = {
+        "symbol": "rb",
+        "contract": CONTRACT,
+        "account_id": ACCOUNT,
+        "source": "ctp",
+        "ts": "2026-11-13T14:59:00",
+        "last": "4000",
+        "pre_settlement": "3900",
+        "bids": [["3999", "1"]],
+        "asks": [["4001", "1"]],
+    }
+    capability = _CapabilityRedis(capability=capability_name, state="pending")
+    reader = _snapshot_reader(capability=capability, snapshot=payload)
+
+    snapshot = reader.read_sync(
+        environment="LIVE",
+        account_id=ACCOUNT,
+        symbol="rb",
+        contract=CONTRACT,
+        purpose=QuotePurpose.DISPLAY,
+        now=CLOSED_NOW,
+    )
+
+    assert snapshot.quality is QuoteQuality.CLOSED
+    assert snapshot.available is True
+    assert snapshot.executable is False
+    assert snapshot.last == 4000
+    assert snapshot.pre_settlement == 3900
+    assert snapshot.capability == capability_name
 
 
 def test_fresh_snapshot_with_session_down_is_unavailable() -> None:

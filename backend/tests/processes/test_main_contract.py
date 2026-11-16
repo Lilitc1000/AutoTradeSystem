@@ -2,20 +2,32 @@
 
 from __future__ import annotations
 
+import time
 from datetime import datetime
 from decimal import Decimal
 
 import pytest
 
+from futures_trading.common.instrument_registry import known_symbols
 from futures_trading.trading.application import main_contract_service as mcs
+
+
+class _NoQuoteReader:
+    """测试默认禁用 Redis：视为“该品种没有 TQ 快照”。"""
+
+    def read_tq_contract_sync(self, _symbol: str) -> str | None:
+        return None
 
 
 @pytest.fixture(autouse=True)
 def isolated_config(tmp_path, monkeypatch) -> None:
-    """每个用例用独立配置文件 + 清空进程缓存。"""
+    """每个用例用独立配置文件 + 清空进程缓存（动态快照读取默认禁用）。"""
     monkeypatch.setattr(mcs, "CONFIG_PATH", tmp_path / "main_contracts.json")
     mcs._cache.clear()
     mcs._loaded = False
+    mcs._live_cache.clear()
+    mcs._live_error_until = 0.0
+    mcs._live_reader = _NoQuoteReader()  # type: ignore[assignment]
 
 
 class TestMainContractResolve:
@@ -32,6 +44,90 @@ class TestMainContractResolve:
 
         with pytest.raises(ValueError, match="必须以 symbol"):
             mcs.update("rb", "hc2701")
+
+
+class _FakeReader:
+    """固定返回（或抛异常）的 TQ 快照合约读取器。"""
+
+    def __init__(self, contract: str | None = None, error: Exception | None = None) -> None:
+        self.contract = contract
+        self.error = error
+        self.calls: list[str] = []
+
+    def read_tq_contract_sync(self, symbol: str) -> str | None:
+        self.calls.append(symbol)
+        if self.error is not None:
+            raise self.error
+        return self.contract
+
+
+class TestDynamicResolve:
+    """2026-11-16 夜盘验收修复：无映射品种不再兜底 9999（CONTRACT_MISMATCH 根因）。"""
+
+    def test_tq_snapshot_contract_beats_stale_config(self, monkeypatch) -> None:
+        """TQ 快照是真实主力：覆盖本地陈旧配置（CF 配置为 5 月合约仍解析 1 月）。"""
+        mcs.update("CF", "CF605")
+        monkeypatch.setattr(mcs, "_live_reader", _FakeReader("CZCE.CF701"))  # type: ignore[arg-type]
+        assert mcs.resolve("CF") == "CF701"
+
+    def test_snapshot_contract_strips_exchange_prefix(self, monkeypatch) -> None:
+        monkeypatch.setattr(mcs, "_live_reader", _FakeReader("CZCE.CJ701"))  # type: ignore[arg-type]
+        assert mcs.resolve("CJ") == "CJ701"
+
+    def test_foreign_or_invalid_snapshot_contract_is_rejected(self, monkeypatch) -> None:
+        """快照合约不属于该品种（污染/串键）→ 忽略，回退规则合约而非占位。"""
+        monkeypatch.setattr(mcs, "_live_reader", _FakeReader("hc2701"))  # type: ignore[arg-type]
+        resolved = mcs.resolve("rb")
+        assert resolved != "rb9999"
+        assert mcs._belongs_to("rb", resolved)
+        assert mcs._live_cache["rb"][1] == ""  # 负缓存，避免每请求重读
+
+    @pytest.mark.parametrize("bad", ["CF9999", "CF60101", "CF", "CF6x1"])
+    def test_illegal_contract_codes_are_not_believed(self, bad: str) -> None:
+        assert mcs._belongs_to("CF", bad) is False
+
+    def test_unmapped_symbol_uses_exchange_rule_not_placeholder(self) -> None:
+        """无配置、无快照的品种（CF/CJ/AP/jd/lh 等）用交易所月份规则兜底。"""
+        for symbol in ("CF", "CJ", "AP", "jd", "lh"):
+            resolved = mcs.resolve(symbol)
+            assert resolved != f"{symbol}9999"
+            assert mcs._belongs_to(symbol, resolved)
+
+    def test_exchange_rule_covers_all_registered_symbols(self) -> None:
+        """规则必须覆盖全部 86 个注册品种（不得只写死 5 个）。"""
+        symbols = known_symbols()
+        assert len(symbols) >= 86
+        for symbol in symbols:
+            contract = mcs.rule_contract(symbol)
+            assert contract, f"{symbol} 无主力月份规则"
+            assert mcs._belongs_to(symbol, contract), (symbol, contract)
+
+    def test_snapshot_contract_cache_ttl_and_refresh(self, monkeypatch) -> None:
+        """TTL 内不重复读 Redis；过期后重新读取（换月 30s 内生效）。"""
+        reader = _FakeReader("CZCE.CF701")
+        monkeypatch.setattr(mcs, "_live_reader", reader)  # type: ignore[arg-type]
+        assert mcs.resolve("CF") == "CF701"
+        assert mcs.resolve("CF") == "CF701"
+        assert reader.calls == ["CF"]
+
+        # 模拟缓存过期且 TQ 已换月
+        reader.contract = "CZCE.CF705"
+        ts, _value = mcs._live_cache["CF"]
+        mcs._live_cache["CF"] = (ts - mcs._LIVE_CACHE_TTL_SECONDS - 1, _value)
+        assert mcs.resolve("CF") == "CF705"
+        assert reader.calls == ["CF", "CF"]
+
+    def test_redis_failure_cools_down_and_falls_back(self, monkeypatch) -> None:
+        """Redis 不可用：回退配置/规则，并进入冷却期（避免每次请求阻塞）。"""
+        reader = _FakeReader(error=RuntimeError("redis down"))
+        monkeypatch.setattr(mcs, "_live_reader", reader)  # type: ignore[arg-type]
+
+        resolved = mcs.resolve("CF")
+        assert resolved != "CF9999"
+        assert mcs._live_error_until > time.monotonic()
+        # 冷却期内不再调用 reader
+        assert mcs.resolve("CF") == resolved
+        assert reader.calls == ["CF"]
 
 
 class TestRollover:

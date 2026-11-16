@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -14,6 +15,7 @@ from futures_trading.trading.application.ctp_subscription_registry import (
     CtpSubscriptionRegistry,
     InMemorySubscriptionStore,
 )
+from futures_trading.trading.infrastructure.ctp.adapters import CtpConfig
 from futures_trading.trading.infrastructure.ctp.ctp_session_profile import CtpSessionProfile
 from futures_trading.trading.infrastructure.ctp.subscription_manager import (
     SUBSCRIBE_CHANNEL,
@@ -241,6 +243,18 @@ async def test_coordinator_bootstrap_contract_is_never_unsubscribed() -> None:
     assert md.unsubscribed == ["cu2701"]
 
 
+async def test_coordinator_subscribes_manual_view_contract() -> None:
+    """MANUAL_VIEW 写入注册表后，协调器下一轮 plan 即订阅（无需 bootstrap）。"""
+    reader = _SourceReader()
+    reader.position = frozenset()
+    coordinator, md, _redis, registry = _coordinator(reader)
+    await registry.add_manual_view(_ACCOUNT, "cu2701", now=_NOW)
+
+    await coordinator.sync_once(now=_NOW)
+
+    assert md.subscribed == ["cu2701"]
+
+
 async def test_coordinator_waits_for_worker_ready_before_applying_plan() -> None:
     """worker 未就绪时不下发订阅/退订（控制指令会被丢弃且状态不再重发）。"""
     reader = _SourceReader()
@@ -317,11 +331,19 @@ class _SilentBus:
 
 
 class _LifecycleMd:
-    """只记录 pause/resume/stop 的 CtpMarketData 替身（不启动真 worker）。"""
+    """只记录 subscribe/pause/resume/stop 的 CtpMarketData 替身（不启动真 worker）。"""
 
     def __init__(self) -> None:
         self.calls: list[str] = []
+        self.subscribed: list[str] = []
         self.bus = _SilentBus()
+
+    @property
+    def subscribed_contracts(self) -> tuple[str, ...]:
+        return tuple(self.subscribed)
+
+    def subscribe(self, contracts: list[str]) -> None:
+        self.subscribed = list(contracts)
 
     async def pause(self) -> bool:
         self.calls.append("pause")
@@ -421,6 +443,44 @@ async def test_run_ctp_resumes_after_window_reopens(
 
     assert md.calls == ["pause", "resume", "stop"]
     assert sleep.calls >= 2
+
+
+async def test_gate_window_uses_dynamic_want_without_bootstrap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """无 bootstrap 时夜盘窗口按注册表 want 判定：手动查看 cu 能拉起 worker。"""
+    md = _LifecycleMd()
+    supervisor = G._MdSessionSupervisor(  # noqa: SLF001 - 被测类
+        bootstrap_contracts=(),
+        max_accounts=1,
+        runtime_provider=None,
+        market_factory=lambda *_a, **_k: md,
+        coordinator_factory=_no_coordinator,
+        config_factory=lambda item: CtpConfig(
+            account_id=int(item["account_id"]),
+            user_id="u",
+            md_front="tcp://md",
+            flow_dir="/tmp/futures_ctp_md/test",
+        ),
+    )
+    assert await supervisor.start_session({"account_id": _ACCOUNT, "is_active": True})
+    assert md.subscribed == []  # 无 bootstrap：不预订阅任何合约
+
+    registry = CtpSubscriptionRegistry(InMemorySubscriptionStore(), now=lambda: _NOW)
+    await registry.add_manual_view(_ACCOUNT, "cu2701", now=_NOW)
+    session = supervisor.sessions[_ACCOUNT]
+    session.coordinator = SimpleNamespace(registry=registry)  # type: ignore[assignment]
+
+    monkeypatch.setattr(
+        G,
+        "in_market_session_window",
+        lambda _profile, contracts: "cu2701" in set(contracts),
+    )
+
+    await supervisor.gate_windows()
+
+    assert "resume" in md.calls
+    assert "pause" not in md.calls
 
 
 async def test_apply_session_state_marks_down_and_reprobes_on_up() -> None:
