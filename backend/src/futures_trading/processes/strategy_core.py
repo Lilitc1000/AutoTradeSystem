@@ -132,6 +132,8 @@ def _payload_to_bar(payload: dict) -> Bar:
         open_interest=Quantity(Decimal(str(payload.get("open_interest", 0)))),
         contract=str(payload.get("contract", "")),
         final=raw_final if isinstance(raw_final, bool) else None,
+        # tick 兜底的暂定终态：透传后在 runtime 侧忽略，等 TQ final
+        provisional=bool(payload.get("provisional", False)),
     )
 
 

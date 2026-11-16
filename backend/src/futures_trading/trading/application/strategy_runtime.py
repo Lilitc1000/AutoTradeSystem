@@ -54,6 +54,8 @@ WATERMARK_STATE_KEY = "__final_watermarks__"
 RISK_BAR_MISSING_FINAL = "BAR_SCHEMA_MISSING_FINAL"
 # 同一 ts 的 final 重发内容不同：保留首个决策，写 P1 风险事件。
 RISK_BAR_FINAL_CONFLICT = "BAR_FINAL_CONFLICT"
+# tick 兜底的 provisional final（TQ 未到）：不决策、不写历史，等 TQ final。
+RISK_BAR_PROVISIONAL_FINAL = "BAR_PROVISIONAL_FINAL"
 
 # ---- F-82 A1-6b：PENDING 与跳空保护（设计 §1A.6/§1A.7）----
 # 策略参数键：params.pending_gap = {"atr_mult": 1.0, "pct": 0.005}
@@ -549,6 +551,13 @@ class StrategyRuntime:
         bar = self._normalize_contract(bar)
         self._maybe_roll_trading_day(bar.ts)
         self._executed_pending_this_bar = []
+        if bar.final is True and bar.provisional:
+            # 2026-11-16：tick 兜底的暂定终态不得驱动决策，也不得进历史
+            # （否则 TQ 缺失时 ATR/信号会读到不完整 OHLCV）。等 TQ final
+            # 同 ts 到达后走正常 final 分支。
+            self._observe_provisional_final(bar)
+            self.last_bar_ts = bar.ts
+            return []
         if bar.final is not True:
             # F-82：forming/缺字段只更新缓存，不调用用户策略。
             if bar.final is None:
@@ -788,6 +797,35 @@ class StrategyRuntime:
             {
                 "rule": RISK_BAR_MISSING_FINAL,
                 "severity": "P1",
+                "detail": {
+                    "symbol": bar.symbol,
+                    "interval_minutes": bar.interval_minutes,
+                    "ts": bar.ts.isoformat(),
+                },
+            }
+        )
+
+    def _observe_provisional_final(self, bar: Bar) -> None:
+        """tick 兜底 provisional final：跳过决策并留观测（每品种每日一次）。"""
+        key = (
+            RISK_BAR_PROVISIONAL_FINAL,
+            bar.symbol,
+            str(bar.interval_minutes),
+            bar.ts.date().isoformat(),
+        )
+        if key in self._observed_keys:
+            return
+        self._observed_keys.add(key)
+        self.log(
+            f"收到 tick 兜底 provisional final，等待 TQ 定稿后再决策："
+            f"{bar.symbol} {bar.interval_minutes}m ts={bar.ts.isoformat()}",
+            "INFO",
+            bar.ts,
+        )
+        self.observations.append(
+            {
+                "rule": RISK_BAR_PROVISIONAL_FINAL,
+                "severity": "P2",
                 "detail": {
                     "symbol": bar.symbol,
                     "interval_minutes": bar.interval_minutes,
@@ -1532,6 +1570,9 @@ class StrategyRuntime:
         return None
 
     def _append(self, bar: Bar) -> None:
+        # tick 兜底的 provisional final 不得进入历史（会污染 ATR/信号）
+        if bar.provisional:
+            return
         key = (bar.symbol, bar.interval_minutes)
         bars = self.bars.setdefault(key, [])
         if bars and bars[-1].ts == bar.ts:

@@ -15,6 +15,7 @@ from futures_trading.trading.application.projections import trading_day_start
 from futures_trading.trading.application.strategy_runtime import (
     RISK_BAR_FINAL_CONFLICT,
     RISK_BAR_MISSING_FINAL,
+    RISK_BAR_PROVISIONAL_FINAL,
     WATERMARK_STATE_KEY,
     StrategyRuntime,
 )
@@ -454,3 +455,33 @@ async def test_load_runtime_payload_filters_positions_by_account(
     assert [(p["contract"], Decimal(p["quantity"])) for p in payload_b["positions"]] == [
         ("rb2701", Decimal("5"))
     ]
+
+
+class TestProvisionalFinal:
+    """2026-11-16 review：tick 兜底 provisional final 不得驱动策略决策。"""
+
+    def test_provisional_final_is_ignored_until_tq_final_arrives(self) -> None:
+        runtime = _runtime(BUY_CODE, mode="SIM")
+        provisional = replace(_bar(), final=True, provisional=True)
+        assert runtime.on_bar(provisional) == []
+        assert runtime.drain_orders() == []
+        # 不写历史、不推进决策水位（否则 TQ 同 ts final 会被当成重复）
+        assert runtime.bars[("rb", 15)] == []
+        assert ("rb", 15) not in runtime.final_watermarks
+        observations = runtime.drain_observations()
+        assert [item["rule"] for item in observations] == [RISK_BAR_PROVISIONAL_FINAL]
+
+        # TQ final 同 ts 到达：正常决策一次
+        tq_final = replace(_bar(), final=True)
+        assert len(runtime.on_bar(tq_final)) == 1
+        assert len(runtime.drain_orders()) == 1
+        assert runtime.bars[("rb", 15)][-1].provisional is False
+
+    def test_provisional_observation_is_deduplicated(self) -> None:
+        runtime = _runtime(BUY_CODE, mode="SIM")
+        bar = replace(_bar(), final=True, provisional=True)
+        runtime.on_bar(bar)
+        runtime.on_bar(bar)
+        assert [item["rule"] for item in runtime.drain_observations()] == [
+            RISK_BAR_PROVISIONAL_FINAL
+        ]

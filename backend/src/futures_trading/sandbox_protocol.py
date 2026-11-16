@@ -25,6 +25,8 @@ def bar_to_payload(bar: Bar) -> dict[str, Any]:
         "contract": bar.contract,
         # F-82：三态透传；None 表示实时 payload 缺失字段（非终态）。
         "final": bar.final,
+        # tick 兜底的暂定终态：策略运行时必须忽略（等 TQ final）
+        "provisional": bar.provisional,
     }
 
 
@@ -43,6 +45,7 @@ def bar_from_payload(payload: dict[str, Any]) -> Bar:
         contract=str(payload.get("contract", "")),
         # 缺字段 → None（fail-closed 非终态）；只有 JSON true/false 才是显式状态。
         final=final if isinstance(final, bool) else None,
+        provisional=bool(payload.get("provisional", False)),
     )
 
 
