@@ -21,6 +21,7 @@ import { NButton, NInput } from "naive-ui";
 import type { BarRow } from "../api/market";
 import { boll, ema, fmtValue, last, macd, kdj, rsi, sma } from "../lib/indicators";
 import { fmt } from "../lib/order";
+import { isRealtimeBarPatch, isTailBarUpdate } from "../lib/realtime_bar";
 import { tradeMarkerLabel, tradeMarkerTone, type ChartMarker } from "../lib/trade_markers";
 import type { ProtectiveDragPayload, ProtectiveLine } from "../lib/protective";
 import { useThemeStore } from "../stores/theme";
@@ -69,6 +70,9 @@ const showParamModal = ref(false);
 const paramDraft = ref<Record<string, string>>({});
 let chart: ReturnType<typeof init> | null = null;
 let dataRef: KLineData[] = [];
+/** klinecharts v10 DataLoader.subscribeBar 回调：实时末根增量更新（不 resetData，
+ *  避免每秒重置缩放/滚动位置）。REST 重载/切周期时由 setDataLoader 重新注册。 */
+let _realtimeBar: ((data: KLineData) => void) | null = null;
 let _resizeObserver: ResizeObserver | null = null;
 
 const UP = "#f0304a";
@@ -87,15 +91,37 @@ function _periodObj(): Period {
   return { type: "minute", span: Number(key.replace("m", "")) };
 }
 
+function _klineData(bar: BarRow): KLineData {
+  return {
+    timestamp: new Date(bar.ts).getTime(),
+    open: bar.open,
+    high: bar.high,
+    low: bar.low,
+    close: bar.close,
+    volume: bar.volume,
+  };
+}
+
 function _data(): KLineData[] {
-  return props.bars.map((b) => ({
-    timestamp: new Date(b.ts).getTime(),
-    open: b.open,
-    high: b.high,
-    low: b.low,
-    close: b.close,
-    volume: b.volume,
-  }));
+  return props.bars.map(_klineData);
+}
+
+/** 实时末根：只把最后一根推给 klinecharts（同 ts 更新/更大 ts 追加），保留视窗。
+ *  返回 false 表示增量通道未就绪（首次挂载/刚 resetData），调用方回退 resetData。 */
+function _pushLastBar(): boolean {
+  if (!_realtimeBar || props.bars.length === 0) return false;
+  const kline = _klineData(props.bars[props.bars.length - 1]);
+  // 只维护 dataRef 的末根（不每秒重建 2 万根对象）；后续 resetData 会再从 props 全量生成。
+  const tail = dataRef[dataRef.length - 1];
+  if (!tail || kline.timestamp > tail.timestamp) dataRef.push(kline);
+  else if (kline.timestamp === tail.timestamp) dataRef[dataRef.length - 1] = kline;
+  _realtimeBar(kline);
+  // 末根价格变化可能移动保护线像素位置/成交标记热区
+  void nextTick(() => {
+    _updateHotspots();
+    _updateProtectivePoints();
+  });
+  return true;
 }
 
 /** 主指标数值：**按指标分组**（MA 一行 / EMA 一行 / BOLL 一行），组内值同行。 */
@@ -668,7 +694,15 @@ onMounted(async () => {
   dataRef = _data();
   c.setDataLoader({
     getBars: ({ callback }) => {
-      callback(dataRef);
+      // 传副本：klinecharts 会直接持有回调数组作为内部 dataList。若共享同一引用，
+      // 实时末根增量更新（push/替换 dataRef）会绕过库的滚动/指标记账。
+      callback(dataRef.slice());
+    },
+    subscribeBar: ({ callback }) => {
+      _realtimeBar = callback;
+    },
+    unsubscribeBar: () => {
+      _realtimeBar = null;
     },
   });
   chart = c;
@@ -693,7 +727,28 @@ onMounted(async () => {
   _focusWhenReady(focusTimestamp());
 });
 
-watch(() => props.bars, _applyData, { deep: true });
+// 实时 forming/final 只改末根或追加一根：走 subscribeBar 增量通道，不重置视窗；
+// REST 重载/切周期会生成全新对象数组，必须 resetData 重新装载。
+// 迟到 final 修改历史根（klinecharts v10 没有历史根增量 API）：不 resetData，
+// 只同步本地 dataRef 等下一次全量重载，避免丢失用户缩放/滚动位置。
+watch(
+  () => props.bars,
+  (next, prev) => {
+    if (prev && isTailBarUpdate(prev, next)) {
+      if (_pushLastBar()) return;
+      // 增量通道尚未就绪（首次挂载竞态）：只能全量装载
+      _applyData();
+      return;
+    }
+    if (prev && isRealtimeBarPatch(prev, next)) {
+      dataRef = _data();
+      // 历史补丁同时带来了新末根：末根仍可增量推送，其余历史等下次重载
+      if (next[next.length - 1] !== prev[prev.length - 1] && _pushLastBar()) return;
+      return;
+    }
+    _applyData();
+  },
+);
 watch(() => props.markers, _applyMarkers, { deep: true });
 watch(() => props.focusTs, () => _focusWhenReady(focusTimestamp()));
 watch(() => props.symbol, () => {
@@ -721,6 +776,7 @@ onBeforeUnmount(() => {
   chart?.unsubscribeAction("onVisibleRangeChange", _updateHotspots);
   if (dom.value) klineDispose(dom.value);
   chart = null;
+  _realtimeBar = null;
   hotspots.value = [];
   hoverMarker.value = null;
 });

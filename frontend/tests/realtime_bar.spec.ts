@@ -1,0 +1,324 @@
+/** 实时 K 线合并纯函数：forming/final 更新规则（不得让 forming 覆盖 final）。 */
+
+import { describe, expect, it } from "vitest";
+import type { BarRow } from "../src/api/market";
+import {
+  applyRealtimeBar,
+  barIntervalKey,
+  BAR_FINALIZED_CAP,
+  BARS_PER_KEY_CAP,
+  capFinalized,
+  finalizedAfterRest,
+  isRealtimeBarPatch,
+  isTailBarUpdate,
+  MAX_BAR_KEYS,
+  mergeBarsAfterRest,
+  realtimeBarRow,
+  type RealtimeBarPayload,
+} from "../src/lib/realtime_bar";
+
+function bar(overrides: Partial<BarRow> = {}): BarRow {
+  return {
+    ts: "2026-11-13T09:30:00",
+    open: 3000,
+    high: 3005,
+    low: 2995,
+    close: 3002,
+    volume: 10,
+    open_interest: 100,
+    ...overrides,
+  };
+}
+
+function payload(overrides: Partial<RealtimeBarPayload> = {}): RealtimeBarPayload {
+  return {
+    symbol: "rb",
+    interval_minutes: 1,
+    ts: "2026-11-13T09:31:00",
+    open: "3002",
+    high: "3008",
+    low: "3000",
+    close: "3006",
+    volume: "12",
+    open_interest: "110",
+    final: false,
+    ...overrides,
+  };
+}
+
+describe("barIntervalKey", () => {
+  it("映射后端 interval_minutes 到前端周期 key", () => {
+    expect(barIntervalKey(1)).toBe("1m");
+    expect(barIntervalKey(3)).toBe("3m");
+    expect(barIntervalKey("5")).toBe("5m");
+    expect(barIntervalKey(15)).toBe("15m");
+    expect(barIntervalKey(30)).toBe("30m");
+    expect(barIntervalKey(60)).toBe("60m");
+    expect(barIntervalKey(240)).toBe("4h");
+    expect(barIntervalKey(1440)).toBe("day");
+  });
+
+  it("未发布周期/非法值返回 null（不猜）", () => {
+    expect(barIntervalKey(2)).toBeNull();
+    expect(barIntervalKey(0)).toBeNull();
+    expect(barIntervalKey(-1)).toBeNull();
+    expect(barIntervalKey("abc")).toBeNull();
+  });
+});
+
+describe("realtimeBarRow", () => {
+  it("字符串数字转数值；缺失 OHLC 返回 null", () => {
+    expect(realtimeBarRow(payload())).toEqual({
+      ts: "2026-11-13T09:31:00",
+      open: 3002,
+      high: 3008,
+      low: 3000,
+      close: 3006,
+      volume: 12,
+      open_interest: 110,
+    });
+    expect(realtimeBarRow(payload({ close: "" }))).toBeNull();
+    expect(realtimeBarRow(payload({ ts: undefined }))).toBeNull();
+  });
+});
+
+describe("applyRealtimeBar", () => {
+  it("没有 REST 历史时不从半根开始画", () => {
+    expect(applyRealtimeBar([], payload())).toBeNull();
+    expect(applyRealtimeBar(undefined, payload())).toBeNull();
+  });
+
+  it("forming 同 ts 更新末根；更大 ts 追加", () => {
+    const bars = [bar()];
+    const same = applyRealtimeBar(bars, payload({ ts: bar().ts, close: "3005" }));
+    expect(same?.bars).toHaveLength(1);
+    expect(same?.bars[0].close).toBe(3005);
+
+    const appended = applyRealtimeBar(bars, payload());
+    expect(appended?.bars).toHaveLength(2);
+    expect(appended?.bars[1].ts).toBe("2026-11-13T09:31:00");
+  });
+
+  it("forming 不得覆盖已 final 的同 ts 末根", () => {
+    const bars = [bar()];
+    const finalized = new Set([bar().ts]);
+    const result = applyRealtimeBar(
+      bars,
+      payload({ ts: bar().ts, close: "9999", final: false }),
+      finalized,
+    );
+    expect(result).toBeNull();
+    expect(bars[0].close).toBe(3002);
+  });
+
+  it("final 替换同 ts（TQ final 覆盖 provisional）并登记定稿", () => {
+    const provisional: BarRow = { ...bar(), close: 3003 };
+    const update = applyRealtimeBar(
+      [provisional],
+      payload({ ts: provisional.ts, close: "3010", final: true }),
+      new Set([provisional.ts]),
+    );
+    expect(update?.bars[0].close).toBe(3010);
+    expect(update?.finalized.has(provisional.ts)).toBe(true);
+
+    // 之后同 ts forming 仍被拒绝
+    expect(
+      applyRealtimeBar(
+        update?.bars,
+        payload({ ts: provisional.ts, close: "1", final: false }),
+        update?.finalized,
+      ),
+    ).toBeNull();
+  });
+
+  it("final 新 ts 追加并登记定稿；更早 ts 丢弃", () => {
+    const bars = [bar({ ts: "2026-11-13T09:30:00" })];
+    const appended = applyRealtimeBar(bars, payload({ final: true }));
+    expect(appended?.bars).toHaveLength(2);
+    expect(appended?.finalized.has("2026-11-13T09:31:00")).toBe(true);
+
+    const late = applyRealtimeBar(
+      bars,
+      payload({ ts: "2026-11-13T09:20:00", close: "1" }),
+      new Set(),
+    );
+    expect(late).toBeNull();
+  });
+
+  it("内容与定稿状态都未变化 → null（避免每秒无意义重绘）", () => {
+    const bars = [bar()];
+    const first = applyRealtimeBar(
+      bars,
+      payload({
+        ts: bar().ts,
+        open: "3000",
+        high: "3005",
+        low: "2995",
+        close: "3002",
+        volume: "10",
+        open_interest: "100",
+      }),
+    );
+    expect(first).toBeNull();
+  });
+});
+
+describe("isTailBarUpdate", () => {
+  it("仅末根替换/追加一根（前面保持同引用）→ true", () => {
+    const first = bar({ ts: "2026-11-13T09:30:00" });
+    const second = bar({ ts: "2026-11-13T09:31:00" });
+    const prev = [first, second];
+    expect(isTailBarUpdate(prev, [first, second, bar({ ts: "2026-11-13T09:32:00" })])).toBe(
+      true,
+    );
+    expect(isTailBarUpdate(prev, [first, { ...second, close: 3003 }])).toBe(true);
+  });
+
+  it("REST 重载/切换周期生成全新对象 → false", () => {
+    const prev = [bar()];
+    expect(isTailBarUpdate(prev, [bar()])).toBe(false);
+    expect(isTailBarUpdate(prev, [])).toBe(false);
+    expect(isTailBarUpdate(prev, [bar(), bar(), bar()])).toBe(false);
+  });
+
+  it("迟到 final 替换历史根（末根未变）→ false，不得误判为末根增量", () => {
+    const first = bar({ ts: "2026-11-13T09:30:00" });
+    const second = bar({ ts: "2026-11-13T09:31:00" });
+    const tail = bar({ ts: "2026-11-13T09:32:00" });
+    const prev = [first, second, tail];
+    const patched = [first, { ...second, close: 3010 }, tail];
+    expect(isTailBarUpdate(prev, patched)).toBe(false);
+  });
+});
+
+describe("isRealtimeBarPatch", () => {
+  it("历史根迟到 final：长度不变且首根同引用 → true（不 resetData）", () => {
+    const first = bar({ ts: "2026-11-13T09:30:00" });
+    const second = bar({ ts: "2026-11-13T09:31:00" });
+    const tail = bar({ ts: "2026-11-13T09:32:00" });
+    expect(isRealtimeBarPatch([first, second, tail], [first, { ...second, close: 3010 }, tail])).toBe(
+      true,
+    );
+  });
+
+  it("REST 全量重载/追加新根 → false（必须 resetData）", () => {
+    const first = bar({ ts: "2026-11-13T09:30:00" });
+    const second = bar({ ts: "2026-11-13T09:31:00" });
+    expect(isRealtimeBarPatch([first, second], [{ ...first }, { ...second }])).toBe(false);
+    expect(isRealtimeBarPatch([first, second], [first, second, bar()])).toBe(false);
+  });
+});
+
+describe("mergeBarsAfterRest", () => {
+  it("旧 REST 响应不得回退 SSE 已追加的末根", () => {
+    const rest = [bar({ ts: "2026-11-13T09:30:00" })];
+    const live = [
+      bar({ ts: "2026-11-13T09:30:00" }),
+      bar({ ts: "2026-11-13T09:31:00", close: 3010 }),
+    ];
+    const merged = mergeBarsAfterRest(rest, live, new Set(), "2026-11-13T09:31:00");
+    expect(merged).toHaveLength(2);
+    expect(merged[1].ts).toBe("2026-11-13T09:31:00");
+  });
+
+  it("REST 落后时同 ts 已 SSE 定稿的根以 live 为准", () => {
+    const rest = [bar({ ts: "2026-11-13T09:30:00", close: 3000 })];
+    const live = [
+      bar({ ts: "2026-11-13T09:30:00", close: 3005 }),
+      bar({ ts: "2026-11-13T09:31:00", close: 3010 }),
+    ];
+    const merged = mergeBarsAfterRest(
+      rest,
+      live,
+      new Set(["2026-11-13T09:30:00"]),
+      "2026-11-13T09:31:00",
+    );
+    expect(merged).toHaveLength(2);
+    expect(merged[0].close).toBe(3005);
+  });
+
+  it("REST 已到 SSE 水位：直接使用 REST，不重复追加", () => {
+    const rest = [
+      bar({ ts: "2026-11-13T09:30:00" }),
+      bar({ ts: "2026-11-13T09:31:00" }),
+    ];
+    const live = [bar({ ts: "2026-11-13T09:30:00" }), bar({ ts: "2026-11-13T09:31:00" })];
+    const merged = mergeBarsAfterRest(rest, live, new Set(), "2026-11-13T09:31:00");
+    expect(merged).toHaveLength(2);
+    expect(merged[0]).toBe(rest[0]);
+    expect(merged[1]).toBe(rest[1]);
+  });
+
+  it("无 live/无水位时返回 REST 副本", () => {
+    const rest = [bar()];
+    expect(mergeBarsAfterRest(rest, undefined)).toEqual(rest);
+    expect(mergeBarsAfterRest(rest, [])).toEqual(rest);
+  });
+});
+
+describe("REST forming 与定稿集合", () => {
+  const DAY_TS = "2026-11-16T00:00:00";
+
+  it("REST day forming（final=false）不登记，SSE 同 ts forming 可更新", () => {
+    const rest: BarRow[] = [
+      bar({ ts: "2026-11-14T00:00:00" }),
+      { ...bar({ ts: DAY_TS }), final: false },
+    ];
+    const finalized = finalizedAfterRest(rest, rest);
+    expect(finalized.has(DAY_TS)).toBe(false);
+
+    const update = applyRealtimeBar(
+      rest,
+      payload({ interval_minutes: 1440, ts: DAY_TS, close: "3105", final: false }),
+      finalized,
+    );
+    expect(update?.bars[update.bars.length - 1].close).toBe(3105);
+  });
+
+  it("REST 官方 final（缺省/true）登记，SSE 同 ts forming 不得覆盖", () => {
+    const rest: BarRow[] = [bar({ ts: DAY_TS })];
+    const finalized = finalizedAfterRest(rest, rest);
+    expect(finalized.has(DAY_TS)).toBe(true);
+
+    expect(
+      applyRealtimeBar(
+        rest,
+        payload({ interval_minutes: 1440, ts: DAY_TS, close: "9999", final: false }),
+        finalized,
+      ),
+    ).toBeNull();
+  });
+});
+
+describe("内存上限与定稿集合", () => {
+  it("REST 合并后只登记最近窗口的 final ts，并保留 SSE 已定稿的新根", () => {
+    const base = Date.parse("2026-11-13T09:00:00");
+    const rest = Array.from({ length: BAR_FINALIZED_CAP + 20 }, (_, i) =>
+      bar({ ts: new Date(base + i * 60_000).toISOString() }),
+    );
+    const liveTail = bar({ ts: new Date(base + rest.length * 60_000).toISOString(), close: 3100 });
+    const merged = [...rest, liveTail];
+    const finalized = finalizedAfterRest(
+      merged,
+      rest,
+      new Set([liveTail.ts, rest[0].ts]),
+    );
+    expect(finalized.size).toBeLessThanOrEqual(BAR_FINALIZED_CAP);
+    expect(finalized.has(liveTail.ts)).toBe(true);
+    // 超出窗口的最旧定稿 ts 被裁掉
+    expect(finalized.has(rest[0].ts)).toBe(false);
+  });
+
+  it("capFinalized 裁剪到固定上限", () => {
+    const input = new Set(Array.from({ length: BAR_FINALIZED_CAP + 5 }, (_, i) => `t${i}`));
+    const capped = capFinalized(input);
+    expect(capped.size).toBe(BAR_FINALIZED_CAP);
+    expect(capped.has("t0")).toBe(false);
+    expect(capped.has(`t${BAR_FINALIZED_CAP + 4}`)).toBe(true);
+  });
+
+  it("内存上限常量与后端默认 limit 对齐", () => {
+    expect(BARS_PER_KEY_CAP).toBe(20_000);
+    expect(MAX_BAR_KEYS).toBeGreaterThanOrEqual(8);
+  });
+});

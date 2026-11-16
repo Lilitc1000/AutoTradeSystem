@@ -17,7 +17,15 @@ import ProtectiveOrderModal from "../components/ProtectiveOrderModal.vue";
 import OrderConfirmModal from "../components/OrderConfirmModal.vue";
 import { tradesApi, type TradeListItem } from "../api/trades";
 import { protectiveOrdersApi, type ProtectiveOrderView } from "../api/protective_orders";
+import { marketApi } from "../api/market";
+import { DEFAULT_INTERVALS, intervalLabel, normalizeIntervals } from "../lib/intervals";
 import { errorText } from "../lib/errors";
+import {
+  MANUAL_VIEW_RENEW_MS,
+  manualViewBadge,
+  parseManualViewResult,
+  type ManualViewState,
+} from "../lib/manual_view";
 import { changeClass, fmt, fmtPct, heldContractsOf, normalizeContract } from "../lib/order";
 import { buildIntraday } from "../lib/intraday";
 import {
@@ -48,16 +56,26 @@ const ownerScope = useOwnerScopeStore();
 const readOnly = computed(() => ownerScope.viewingOther);
 
 const symbol = computed(() => String(route.params.symbol ?? "rb"));
-const PERIODS = [
-  { key: "1m", label: "1分" },
-  { key: "3m", label: "3分" },
-  { key: "5m", label: "5分" },
-  { key: "15m", label: "15分" },
-  { key: "60m", label: "1时" },
-  { key: "4h", label: "4时" },
-  { key: "day", label: "日线" },
-];
+/** 周期列表以后端 `/api/market/intervals` 为准；内置默认含 30m，接口失败不阻断行情。 */
+const periods = ref([...DEFAULT_INTERVALS]);
 const interval = ref("day");
+
+async function loadPeriods() {
+  try {
+    const resp = await marketApi.intervals();
+    const list = normalizeIntervals(resp.intervals);
+    // 空/结构异常：保留内置默认，避免周期按钮整块消失。
+    if (list.length === 0) return;
+    periods.value = list;
+    if (!list.some((item) => item.key === interval.value)) {
+      interval.value = list[list.length - 1].key;
+    }
+  } catch {
+    // 周期选项是辅助数据：失败时静默沿用默认，不覆盖 barsHint/行情错误提示。
+  }
+}
+
+/** 当前周期下看不到的 bars 缓存由 market store 按品种释放（见 onUnmounted/切品种）。 */
 const chartMode = ref<"timeshare" | "kline">("kline");
 const barsHint = ref<string | null>(null);
 
@@ -363,6 +381,68 @@ const positionLines = computed(() =>
     })),
 );
 
+// ---- F80-C1 CTP 手动查看（MANUAL_VIEW）短租 -----------------------------
+/** 打开/切品种后按 active 账号登记 CTP 行情订阅，停留期间每 30s 续租；
+ *  离开/切品种/切账号即停止续租，后端 TTL 60s 后自然退订。
+ *
+ *  纪律：订阅只是行情增强能力——请求失败只影响状态徽标，绝不写入
+ *  barsHint/account.error 或阻断报价/K 线（TQ-only 页面不能因 CTP 失败变白屏）；
+ *  owner 只读/无 active 账号不注册；状态文案不得宣称“实时”。 */
+const manualViewState = ref<ManualViewState>("idle");
+const manualViewReason = ref<string | null>(null);
+const manualViewDisplay = computed(() =>
+  manualViewBadge(manualViewState.value, manualViewReason.value),
+);
+let _manualViewTimer: number | null = null;
+let _manualViewSeq = 0;
+
+/** 停止续租并清空状态；在途响应由序号作废。 */
+function stopManualView() {
+  _manualViewSeq += 1;
+  if (_manualViewTimer !== null) {
+    window.clearInterval(_manualViewTimer);
+    _manualViewTimer = null;
+  }
+  manualViewState.value = "idle";
+  manualViewReason.value = null;
+}
+
+async function _sendManualView() {
+  const accountId = tradeAccounts.activeId;
+  const targetSymbol = symbol.value;
+  if (readOnly.value || accountId === null) return;
+  const seq = ++_manualViewSeq;
+  try {
+    const raw = await marketApi.manualView({ account_id: accountId, symbol: targetSymbol });
+    // 切品种/切账号/离开页面后迟到的响应不得改写新上下文状态。
+    if (seq !== _manualViewSeq) return;
+    if (tradeAccounts.activeId !== accountId || symbol.value !== targetSymbol) return;
+    const parsed = parseManualViewResult(raw);
+    manualViewState.value = parsed.state;
+    manualViewReason.value = parsed.reason;
+  } catch (e) {
+    if (seq !== _manualViewSeq) return;
+    // 只更新订阅状态，不触碰行情错误；下一轮续租会继续尝试。
+    manualViewState.value = "error";
+    manualViewReason.value = errorText(e);
+  }
+}
+
+/** 注册并启动续租；调用前会先停掉旧品种/旧账号的定时器。 */
+function startManualView() {
+  stopManualView();
+  if (readOnly.value || tradeAccounts.activeId === null) return;
+  manualViewState.value = "pending";
+  void _sendManualView();
+  _manualViewTimer = window.setInterval(() => void _sendManualView(), MANUAL_VIEW_RENEW_MS);
+}
+
+/** 只有当前请求（非被丢弃的旧响应）才允许改写空态提示。 */
+function applyBarsHint(result: Awaited<ReturnType<typeof market.loadBars>>) {
+  if (result === null) return;
+  barsHint.value = result.bars.length === 0 ? (result.hint ?? "暂无数据") : null;
+}
+
 async function _load() {
   await tradeAccounts.load();
   await Promise.all([market.refreshQuote(symbol.value), account.refresh()]);
@@ -371,25 +451,35 @@ async function _load() {
   // 1m 一并加载：分时图无实时 tick 时的回退数据源（量副图需逐分钟粒度，
   // 只有 5m 时量柱会 5 分钟一根）
   if (interval.value !== "1m") await market.loadBars(symbol.value, "1m");
-  barsHint.value = result?.bars.length === 0 ? (result.hint ?? "暂无数据") : null;
+  applyBarsHint(result);
   await loadProtectiveOrders();
+  await loadTradeMarkers();
 }
 
 watch(interval, async () => {
   const result = await market.loadBars(symbol.value, interval.value);
-  barsHint.value = result?.bars.length === 0 ? (result.hint ?? "暂无数据") : null;
+  applyBarsHint(result);
+  await loadTradeMarkers();
 });
-watch(symbol, () => {
-  market.watchSymbol(symbol.value);
+watch(symbol, (next, prev) => {
+  // 旧品种的 bars 不再使用：立即释放，避免多品种 × 多周期常驻内存。
+  if (prev && prev !== next) market.releaseSymbol(prev);
+  market.watchSymbol(next);
   tradeDetailOpen.value = false;
   tradeDetailId.value = null;
+  // 旧品种立即停止续租（TTL 到期后后端退订），新品种按当前账号重新登记。
+  startManualView();
   void _load();
 });
 
-// 当前周期 bars 变化/切换账号 → 成交标记重取（按当前周期 bar 对齐）
-watch([bars, () => tradeAccounts.activeId], () => {
-  void loadTradeMarkers();
-});
+// 切换账号 → 成交标记重取。刻意不监听 bars：实时 forming 每秒更新末根，
+// 若跟着重取 500 条成交会变成每秒一次 API 风暴；换周期/品种由 _load 显式重取。
+watch(
+  () => tradeAccounts.activeId,
+  () => {
+    void loadTradeMarkers();
+  },
+);
 // 切换账号 → 保护单列表必须跟随；关闭弹窗并丢弃旧账号待确认价格/错误（U4）。
 // 行情 store 已同步清空旧账号的 quotes/tickSeries，这里立即拉新账号当前品种，
 // 避免等 10s 兜底轮询；旧账号在途响应由 store epoch 丢弃。
@@ -399,6 +489,8 @@ watch(
     _resetProtectiveOnAccountChange();
     void loadProtectiveOrders();
     void market.refreshQuote(symbol.value);
+    // MANUAL_VIEW 是账号级短租：切账号必须先停旧账号续租，再用新账号登记。
+    startManualView();
   },
 );
 
@@ -413,15 +505,23 @@ function onAccountChanged() {
   _resetProtectiveOnAccountChange();
   void account.refresh();
   void loadProtectiveOrders();
+  // owner 切到他人时 readOnly=true，start 内部会直接停止续租。
+  startManualView();
 }
 
 onMounted(() => {
   market.watchSymbol(symbol.value);
+  void loadPeriods();
+  startManualView();
   void _load();
   window.addEventListener("trade-account-changed", onAccountChanged);
 });
 onUnmounted(() => {
   market.stopWatch();
+  // 离开详情页立即停止 MANUAL_VIEW 续租；后端 TTL 60s 后自动退订。
+  stopManualView();
+  // 离开详情页即释放该品种 K 线缓存；下次进入重新 loadBars。
+  market.releaseSymbol(symbol.value);
   window.removeEventListener("trade-account-changed", onAccountChanged);
 });
 </script>
@@ -435,6 +535,17 @@ onUnmounted(() => {
         <n-tag size="small" :bordered="false" type="info">{{ instrument?.exchange ?? "--" }}</n-tag>
         <span class="qh-symbol num text-tertiary">{{ symbol }}</span>
         <QuoteSourceBadge :quote="quote" />
+        <!-- F80-C1：CTP 手动查看订阅状态；只说明订阅登记/权限，不代表实时行情 -->
+        <n-tag
+          v-if="manualViewDisplay"
+          size="tiny"
+          :bordered="false"
+          :type="manualViewDisplay.type"
+          :title="manualViewDisplay.note ?? undefined"
+          data-testid="manual-view-status"
+        >
+          {{ manualViewDisplay.label }}
+        </n-tag>
       </div>
       <div class="qh-price num" :class="changeClass(quotePct)" data-testid="quote-price">
         {{ fmt(quotePrice) }}
@@ -480,12 +591,12 @@ onUnmounted(() => {
           </div>
           <div v-if="chartMode === 'kline'" class="period-chips">
             <button
-              v-for="p in PERIODS"
+              v-for="p in periods"
               :key="p.key"
               :class="{ active: interval === p.key }"
               @click="interval = p.key"
             >
-              {{ p.label }}
+              {{ intervalLabel(p) }}
             </button>
           </div>
           <div class="toolbar-actions">

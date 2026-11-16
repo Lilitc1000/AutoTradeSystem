@@ -14,8 +14,11 @@ import {
   quotePriceVisible,
   quoteReasonText,
   quoteSourceBadge,
+  quoteTsMs,
+  restSnapshotIsCurrent,
 } from "../src/lib/quote";
 import type { QuoteSnapshot } from "../src/api/market";
+import { changeClass } from "../src/lib/order";
 
 const NOW = Date.parse("2026-11-13T10:00:00");
 
@@ -173,6 +176,140 @@ describe("来源徽标", () => {
         NOW,
       ),
     ).toEqual({ label: "CTP 仿真", type: "success" });
+  });
+});
+
+describe("已收盘（closed）", () => {
+  it("保留最近价格、涨跌幅与颜色（红涨绿跌平灰），走势不清空", () => {
+    expect(quoteDisplayQuality(quote({ quality: "closed" }), NOW)).toBe("closed");
+    expect(quotePriceVisible(quote({ quality: "closed" }), NOW)).toBe(true);
+    expect(quoteDisplayLast(quote({ quality: "closed" }), NOW)).toBe(3032);
+    expect(quoteChangePct(quote({ quality: "closed" }), NOW)).toBe(0.03);
+    expect(changeClass(quoteChangePct(quote({ quality: "closed" }), NOW))).toBe("text-up");
+    expect(
+      changeClass(quoteChangePct(quote({ quality: "closed", change_pct: -0.5 }), NOW)),
+    ).toBe("text-down");
+    expect(
+      changeClass(quoteChangePct(quote({ quality: "closed", change_pct: 0 }), NOW)),
+    ).toBe("text-flat");
+    // 后端没给 change_pct 时仍按同源昨结算补算（收盘快照是有效快照）
+    expect(
+      quoteChangePct({ last: "3032", pre_settlement: "3031", source: "ctp", quality: "closed" }, NOW),
+    ).toBe(0.03);
+  });
+
+  it("不按快照时间降级：收盘就是收盘，不变成已过期", () => {
+    expect(
+      quoteDisplayQuality(quote({ quality: "closed", ts: "2026-11-13T09:00:00" }), NOW),
+    ).toBe("closed");
+  });
+
+  it("徽标「已收盘」用中性 default（灰），且不可执行", () => {
+    expect(quoteSourceBadge(quote({ quality: "closed" }), NOW)).toEqual({
+      label: "已收盘",
+      type: "default",
+    });
+    expect(quoteIsExecutable(quote({ quality: "closed" }), NOW)).toBe(false);
+  });
+
+  it("LIVE 下阻断开仓，原因明确是已收盘", () => {
+    const reason = liveOpenBlockedReason(quote({ quality: "closed" }), null, NOW);
+    expect(reason).toContain("已收盘");
+    expect(reason).toContain("平仓需实时柜台校验");
+  });
+
+  it("SSE tick 带 executable 不得把 closed 抬回实时（下单入口安全）", () => {
+    const { quote: merged, accept } = mergeTickQuote(quote({ quality: "closed" }), {
+      symbol: "rb",
+      ts: "2026-11-13T09:59:55",
+      last: "3040",
+      source: "ctp",
+      quality: "executable",
+      live: true,
+    } as QuoteSnapshot);
+    expect(accept).toBe(true);
+    expect(merged.last).toBe("3040");
+    expect(merged.quality).toBe("closed");
+    expect(quoteDisplayQuality(merged, NOW)).toBe("closed");
+    expect(quoteIsExecutable(merged, NOW)).toBe(false);
+    expect(quoteSourceBadge(merged, NOW).label).toBe("已收盘");
+  });
+
+  it("closed 只允许同源 tick：异源 CTP/TQ tick 一律拒绝并保留原源最后值", () => {
+    // REST 已判 TQ 收盘：CTP tick（即使带 executable）不得覆盖最后价/盘口/基准
+    const prevTq = quote({
+      source: "tq",
+      quality: "closed",
+      environment: "SIM",
+      last: "3032",
+      pre_settlement: "3031",
+      bids: [["3031", "12"]],
+      asks: [["3033", "8"]],
+      depth_levels: 1,
+    });
+    const ctpTick = {
+      symbol: "rb",
+      ts: "2026-11-13T09:59:55",
+      last: "9999",
+      pre_settlement: "9998",
+      source: "ctp",
+      quality: "executable",
+      environment: "SIM",
+      live: true,
+    } as QuoteSnapshot;
+    const fromTq = mergeTickQuote(prevTq, ctpTick, { environment: "SIM" });
+    expect(fromTq.accept).toBe(false);
+    expect(fromTq.quote).toBe(prevTq);
+    expect(fromTq.quote.last).toBe("3032");
+    expect(fromTq.quote.source).toBe("tq");
+    expect(fromTq.quote.bids).toEqual([["3031", "12"]]);
+
+    // 反向：CTP closed 不得被 TQ tick 跨源整块切换（SIM 盘中规则不适用于收盘）
+    const prevCtp = quote({ quality: "closed", last: "3032", environment: "SIM" });
+    const tqTick = {
+      symbol: "rb",
+      ts: "2026-11-13T09:59:55",
+      last: "9999",
+      source: "tq",
+      quality: "sim_executable",
+      environment: "SIM",
+      live: true,
+    } as QuoteSnapshot;
+    const fromCtp = mergeTickQuote(prevCtp, tqTick, { environment: "SIM" });
+    expect(fromCtp.accept).toBe(false);
+    expect(fromCtp.quote).toBe(prevCtp);
+    expect(fromCtp.quote.last).toBe("3032");
+    expect(fromCtp.quote.source).toBe("ctp");
+    expect(fromCtp.quote.quality).toBe("closed");
+  });
+
+  it("closed 同源 tick 接受：更新最后值/盘口，质量仍锁定 closed", () => {
+    const prev = quote({ quality: "closed", last: "3032", pre_settlement: "3031" });
+    const tick = {
+      symbol: "rb",
+      ts: "2026-11-13T09:59:58",
+      last: "3034",
+      source: "ctp",
+      bids: [["3033", "5"]],
+      asks: [["3035", "6"]],
+      depth_levels: 1,
+      live: true,
+    } as QuoteSnapshot;
+    const { quote: merged, accept } = mergeTickQuote(prev, tick);
+    expect(accept).toBe(true);
+    expect(merged.last).toBe("3034");
+    expect(merged.bids).toEqual([["3033", "5"]]);
+    expect(merged.quality).toBe("closed");
+    expect(merged.pre_settlement).toBe("3031");
+  });
+
+  it("stale 语义不变：仍「已过期」且无涨跌幅", () => {
+    expect(quoteDisplayQuality(quote({ quality: "stale" }), NOW)).toBe("stale");
+    expect(quoteChangePct(quote({ quality: "stale" }), NOW)).toBeNull();
+    expect(quoteSourceBadge(quote({ quality: "stale" }), NOW)).toEqual({
+      label: "已过期",
+      type: "warning",
+    });
   });
 });
 
@@ -436,5 +573,29 @@ describe("SSE tick 不得升级已锁定的质量", () => {
       quality: "display_only",
     } as QuoteSnapshot);
     expect(merged.quality).toBe("display_only");
+  });
+});
+
+describe("REST 兜底时间单调（旧快照不回退 live tick）", () => {
+  const LAST = Date.parse("2026-11-13T09:59:55");
+
+  it("早于最近行情时间的 REST 快照拒绝；同秒/更新接受", () => {
+    expect(restSnapshotIsCurrent(LAST, "2026-11-13T09:59:50")).toBe(false);
+    expect(restSnapshotIsCurrent(LAST, "2026-11-13T09:59:55")).toBe(true);
+    expect(restSnapshotIsCurrent(LAST, "2026-11-13T10:00:01")).toBe(true);
+  });
+
+  it("缺少时间信息时保守接受（quality 锁定兜底），非法时间同样不猜", () => {
+    expect(restSnapshotIsCurrent(LAST, null)).toBe(true);
+    expect(restSnapshotIsCurrent(LAST, "")).toBe(true);
+    expect(restSnapshotIsCurrent(LAST, "not-a-time")).toBe(true);
+    expect(restSnapshotIsCurrent(null, "2026-11-13T09:00:00")).toBe(true);
+  });
+
+  it("quoteTsMs 解析 ISO/naive 时间，缺失/非法返回 null", () => {
+    expect(quoteTsMs("2026-11-13T09:59:55")).toBe(Date.parse("2026-11-13T09:59:55"));
+    expect(quoteTsMs(null)).toBeNull();
+    expect(quoteTsMs("")).toBeNull();
+    expect(quoteTsMs("bad")).toBeNull();
   });
 });

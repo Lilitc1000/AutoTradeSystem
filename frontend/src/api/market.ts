@@ -74,12 +74,14 @@ export interface InstrumentItem {
 /** F80-C2：行情来源/质量一等字段（与后端 QuoteSnapshot.to_payload 契约一致）。 */
 export type QuoteSource = "tq" | "ctp";
 export type QuoteEnvironment = "LIVE" | "SIM";
-/** 质量：可执行 / 仿真可执行 / 仅展示 / 研究 / 过期 / 不可用（设计 §7.2）。 */
+/** 质量：可执行 / 仿真可执行 / 仅展示 / 研究 / 已收盘 / 过期 / 不可用（设计 §7.2）。
+ *  `closed` 是「已收盘」：价格/涨跌幅/走势保留展示，但不是实时行情、不可执行。 */
 export type QuoteQuality =
   | "executable"
   | "sim_executable"
   | "display_only"
   | "research_only"
+  | "closed"
   | "stale"
   | "unavailable";
 /** quote_unavailable 原因码（设计 §7.4）。未知码按通用文案兜底，不直接展示给用户。 */
@@ -107,6 +109,15 @@ export interface BarRow {
   close: number;
   volume: number;
   open_interest: number | null;
+  /** REST 行默认 final；day forming（从 1m 聚合、盘中仍变化）显式 false，
+   *  前端不得把它登记为已定稿（否则 SSE 同 ts forming 会被锁死）。 */
+  final?: boolean;
+}
+
+/** 后端可用周期（`/api/market/intervals`）；前端不再硬编码周期列表。 */
+export interface MarketInterval {
+  key: string;
+  minutes: number;
 }
 
 export interface QuoteSnapshot {
@@ -149,8 +160,14 @@ export interface QuoteSnapshot {
   live: boolean;
 }
 
-async function req<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const resp = await apiFetch(`/api/market${path}`, { signal });
+interface MarketRequestOptions {
+  signal?: AbortSignal;
+  method?: string;
+  body?: unknown;
+}
+
+async function req<T>(path: string, options: MarketRequestOptions = {}): Promise<T> {
+  const resp = await apiFetch(`/api/market${path}`, options);
   if (!resp.ok) {
     const detail = await resp.text();
     throw new Error(`API ${path} -> ${resp.status}: ${detail.slice(0, 200)}`);
@@ -171,13 +188,22 @@ export async function quotesBatch(
   return data.quotes;
 }
 
+/** F80-C1 手动查看（MANUAL_VIEW）短租响应。
+ *  后端只保证 `(account_id, symbol)` 登记/续租语义，字段可能扩展；前端按
+ *  `lib/manual_view.ts` 做宽容解析，绝不把响应当作实时行情或权限边界。 */
+export type ManualViewResult = Record<string, unknown>;
+
 export const marketApi = {
   /** B7：`liquidity_meta` 仅新后端返回；旧响应缺省时前端按旧 `liquidity_tier` 兼容。 */
   instruments: () =>
     req<{ instruments: InstrumentItem[]; liquidity_meta?: LiquidityMeta | null }>("/instruments"),
+  intervals: () => req<{ intervals: MarketInterval[] }>("/intervals"),
   bars: (symbol: string, interval: string, limit = 300) =>
     req<{ symbol: string; interval: string; bars: BarRow[]; source: string; hint?: string }>(
       `/bars?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${limit}`,
     ),
   quote: (symbol: string) => req<QuoteSnapshot>(`/quote?symbol=${encodeURIComponent(symbol)}`),
+  /** F80-C1：登记/续租当前账号对该品种的 CTP 手动查看需求（后端 TTL 60s，前端 30s 续租）。 */
+  manualView: (payload: { account_id: number; symbol: string }) =>
+    req<ManualViewResult>("/ctp/manual-view", { method: "POST", body: payload }),
 };

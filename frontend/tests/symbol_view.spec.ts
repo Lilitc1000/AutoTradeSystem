@@ -76,6 +76,15 @@ async function mountView() {
       if (url.includes("/api/accounts")) return jsonResponse({ accounts: [] });
       if (url.includes("/api/market/quote")) return jsonResponse(currentQuote);
       if (url.includes("/api/market/instruments")) return jsonResponse({ instruments: [] });
+      if (url.includes("/api/market/intervals")) {
+        return jsonResponse({
+          intervals: [
+            { key: "1m", minutes: 1 },
+            { key: "30m", minutes: 30 },
+            { key: "day", minutes: 1440 },
+          ],
+        });
+      }
       if (url.includes("/api/market/bars")) {
         return jsonResponse({ symbol: "rb", interval: "day", bars: [], source: "tq" });
       }
@@ -155,5 +164,12 @@ describe("SymbolView 头部行情门禁", () => {
     expect(wrapper.get('[data-testid="quote-base"]').text()).toBe("昨结算 3,031.00");
     expect(wrapper.get('[data-testid="quote-volume"]').text()).toBe("成交量 123,456");
     expect(wrapper.get('[data-testid="quote-open-interest"]').text()).toBe("持仓 789,012");
+  });
+
+  it("K 线周期按钮来自后端 /intervals，且包含 30m", async () => {
+    const wrapper = await mountView();
+
+    const labels = wrapper.findAll(".period-chips button").map((button) => button.text());
+    expect(labels).toEqual(["1分", "30分", "日线"]);
   });
 });

@@ -96,6 +96,7 @@ const depthNote = computed<string | null>(() => {
     notes.push(`当前 ${sourceLabel.value} 行情仅 ${levels.value} 档深度（不跨源补档）`);
   }
   if (quality.value === "stale") notes.push("快照已过期，非实时盘口");
+  else if (quality.value === "closed") notes.push("已收盘，盘口为最近行情");
   else if (quality.value === "display_only") notes.push("延迟盘口，非实时执行行情");
   return notes.length > 0 ? notes.join("；") : null;
 });

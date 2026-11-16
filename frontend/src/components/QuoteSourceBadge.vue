@@ -1,9 +1,10 @@
 <script setup lang="ts">
 /** 行情来源/质量徽标（F80-C2 §9.2）：CTP 实盘 / CTP 仿真 / TQ 仿真 / TQ 研究 /
- *  行情不可用 / 已过期；不可用/过期时附原因文案。
+ *  行情不可用 / 已收盘 / 已过期；不可用/过期时附原因文案。
  *
  *  与 SourceBadge.vue 区分：那个是交易数据（持仓/资金）来源，这个是行情快照来源。
- *  徽标只做展示，不改变任何数据；环境/LIVE-SIM 由文案承载，quality 异常时以异常为准。 */
+ *  徽标只做展示，不改变任何数据；环境/LIVE-SIM 由文案承载，quality 异常时以异常为准。
+ *  `closed`（已收盘）保留价格/涨跌幅展示，但绝不标注实时/可执行。 */
 import { computed } from "vue";
 import { NTag } from "naive-ui";
 import type { QuoteSnapshot } from "../api/market";
@@ -34,6 +35,7 @@ const qualityNote = computed<string | null>(() => {
     return quoteReasonText(props.quote.quote_unavailable_reason) ?? "无实时行情";
   }
   if (quality.value === "stale") return "快照已过期，非实时行情";
+  if (quality.value === "closed") return "已收盘，展示最近一次行情";
   if (quality.value === "display_only") return "延迟展示，未达实时时效";
   if (quality.value === "research_only") return "研究数据，不可执行";
   return null;

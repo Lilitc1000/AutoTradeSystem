@@ -28,7 +28,15 @@ const HGT = computed(() => props.height ?? 32);
 const xs = computed<number[] | null>(() => {
   const vals = props.values;
   if (vals.length < 2) return null;
-  if (props.ts && props.symbol && props.dayStart) {
+  // 时间戳必须与数值一一对应且至少两个点；空数组/长度不符时退化均匀分布，
+  // 否则 xs[i] 为 undefined，路径会渲染成 NaN。
+  if (
+    props.ts &&
+    props.ts.length === vals.length &&
+    props.ts.length > 1 &&
+    props.symbol &&
+    props.dayStart
+  ) {
     const layout = sessionLayout(props.symbol);
     const out: number[] = [];
     for (const t of props.ts) {
@@ -50,7 +58,7 @@ const pts = computed(() => {
   const span = max - min || 1;
   const uni = xs.value;
   return vals.map((v, i) => ({
-    x: uni ? uni[i] : (i / (vals.length - 1)) * W.value,
+    x: uni && uni[i] !== undefined ? uni[i] : (i / (vals.length - 1)) * W.value,
     y: h - 2 - ((v - min) / span) * (h - 4),
   }));
 });

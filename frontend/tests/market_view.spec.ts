@@ -1,12 +1,14 @@
 /** MarketView 列表态：加载失败可重试、无品种与搜索无结果文案区分（F80 P1）。 */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { nextTick } from "vue";
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { NMessageProvider } from "naive-ui";
 import MarketView from "../src/views/MarketView.vue";
+import Sparkline from "../src/components/Sparkline.vue";
 import { useMarketStore } from "../src/stores/market";
-import type { InstrumentItem } from "../src/api/market";
+import type { InstrumentItem, QuoteSnapshot } from "../src/api/market";
 
 vi.mock("vue-router", () => ({
   useRouter: () => ({ push: vi.fn() }),
@@ -16,6 +18,37 @@ class ResizeObserverStub {
   observe(): void {}
   unobserve(): void {}
   disconnect(): void {}
+}
+
+class FakeEventSource {
+  static instances: FakeEventSource[] = [];
+  onopen: (() => void) | null = null;
+  onmessage: ((e: MessageEvent) => void) | null = null;
+  onerror: ((e: Event) => void) | null = null;
+  readyState = 0;
+  closed = false;
+  constructor(public url: string) {
+    FakeEventSource.instances.push(this);
+  }
+  close(): void {
+    this.closed = true;
+    this.readyState = 2;
+  }
+}
+
+function liveQuote(overrides: Partial<QuoteSnapshot> = {}): QuoteSnapshot {
+  return {
+    symbol: "rb",
+    ts: new Date().toISOString(),
+    last: "3010",
+    pre_settlement: "3000",
+    change_pct: 0.33,
+    source: "ctp",
+    quality: "executable",
+    environment: "LIVE",
+    live: true,
+    ...overrides,
+  };
 }
 
 function jsonResponse(data: unknown): Response {
@@ -43,6 +76,7 @@ async function mountView() {
   const pinia = createPinia();
   setActivePinia(pinia);
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+  vi.stubGlobal("EventSource", FakeEventSource);
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL) => {
@@ -65,6 +99,9 @@ async function mountView() {
 
 beforeEach(() => {
   instrumentsHandler = async () => jsonResponse({ instruments: [] });
+  FakeEventSource.instances = [];
+  // 手工 mount 的用例也要有 EventSource（列表页会建批量 tick 订阅）。
+  vi.stubGlobal("EventSource", FakeEventSource);
 });
 
 afterEach(() => {
@@ -150,5 +187,50 @@ describe("MarketView 列表状态", () => {
     expect(wrapper.find('[data-testid="market-empty-retry"]').exists()).toBe(true);
     expect(wrapper.find('[data-testid="market-no-match"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="market-error"]').exists()).toBe(false);
+  });
+});
+
+describe("MarketView 实时走势", () => {
+  it("sparkline 使用实时 tickSeries 追加更新，颜色跟随实时涨跌", async () => {
+    const item = instrument({
+      today_closes: [3000, 3002],
+      today_ts: ["2026-11-13T09:00:00", "2026-11-13T09:05:00"],
+    });
+    instrumentsHandler = async () => jsonResponse({ instruments: [item] });
+    const wrapper = await mountView();
+    const market = useMarketStore();
+
+    market.quotes = { rb: liveQuote() };
+    await nextTick();
+    const spark = wrapper.findComponent(Sparkline);
+    expect(spark.props("values")).toEqual([3000, 3002]);
+    expect(spark.props("up")).toBe(true);
+
+    // 实时 tick 到达：历史末尾之后追加，不再只读静态 today_closes
+    market.tickSeries = {
+      rb: [{ ts: Date.parse("2026-11-13T09:06:00"), price: 2990, avg: null }],
+    };
+    await nextTick();
+    expect(spark.props("values")).toEqual([3000, 3002, 2990]);
+    // 颜色仍按实时涨跌幅（正）着色，不按走势最后一点方向
+    expect(spark.props("up")).toBe(true);
+  });
+
+  it("列表页卸载时关闭批量 tick 订阅并清空列表 tickSeries（切页不残留 SSE/内存）", async () => {
+    instrumentsHandler = async () => jsonResponse({ instruments: [instrument()] });
+    const wrapper = await mountView();
+    expect(FakeEventSource.instances.length).toBeGreaterThan(0);
+    const market = useMarketStore();
+    market.tickSeries = {
+      rb: [{ ts: Date.parse("2026-11-13T09:06:00"), price: 2990, avg: null }],
+      other: [{ ts: Date.parse("2026-11-13T09:06:00"), price: 1, avg: null }],
+    };
+
+    wrapper.unmount();
+
+    expect(FakeEventSource.instances.every((source) => source.closed)).toBe(true);
+    // MarketView 订阅的品种被释放；非本页品种不受影响。
+    expect(market.tickSeries.rb).toBeUndefined();
+    expect(market.tickSeries.other).toHaveLength(1);
   });
 });
