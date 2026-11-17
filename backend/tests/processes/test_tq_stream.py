@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -594,6 +595,23 @@ class TestAllPeriodPayloads:
         assert _queue_persist_bars(pending, "rb", interval_name(1440), [final]) == 1
         assert [bar.ts for bar in pending[("rb", "day")]] == [datetime(2026, 11, 10)]
 
+    def test_day_partial_forming_payload_and_not_queued(self) -> None:
+        """缺首根的 day partial forming：payload 显式 partial=true，且不落盘。"""
+        partial = replace(
+            self._bar(1440, datetime(2026, 11, 10)), final=False, partial=True
+        )
+        payload = _payload_from_bar(partial, "rb2701")
+        assert payload["final"] is False
+        assert payload["partial"] is True
+        assert payload["provisional"] is False
+        pending: dict[tuple[str, str], list[Bar]] = {}
+        assert _queue_persist_bars(pending, "rb", interval_name(1440), [partial]) == 0
+        assert pending == {}
+        # 完整 day final：partial=False，可入队落盘
+        final = self._bar(1440, datetime(2026, 11, 10))
+        assert _payload_from_bar(final, "rb2701")["partial"] is False
+        assert _queue_persist_bars(pending, "rb", interval_name(1440), [final]) == 1
+
 
 class TestContractFallback:
     """S3：quote 订阅失败时写具体主力合约或空串，不得写品种码（KQ.m@rb → rb）。"""
@@ -632,3 +650,119 @@ class TestContractFallback:
         config.write_text('{"contracts": {"rb": "rb9999"}}', encoding="utf-8")
         self._isolate_config(monkeypatch, config)
         assert _resolve_contract("rb", None) == ""
+
+
+def _seed_bar(ts: str, close: float, *, interval_minutes: int = 1) -> Bar:
+    """构造 1m seed Bar（TQ final 落盘口径）。"""
+    value = Decimal(str(close))
+    return Bar(
+        symbol="rb",
+        interval_minutes=interval_minutes,
+        ts=datetime.fromisoformat(ts),
+        open=Price(value),
+        high=Price(value + Decimal("2")),
+        low=Price(value - Decimal("2")),
+        close=Price(value),
+        volume=Quantity(Decimal("10")),
+        open_interest=Quantity(Decimal("1000")),
+        contract="rb2701",
+        final=True,
+    )
+
+
+class TestLocalDaySeed:
+    """2026-11-17：启动 day 聚合优先本地完整当日 1m（TQ 200 根会缺夜盘首根）。"""
+
+    def test_local_day_seed_reads_full_window_only(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """窗口外的脏行不得混入；窗口首根（前夜盘 21:00）必须保留。"""
+        from futures_trading.trading.infrastructure import parquet_store
+
+        monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
+        parquet_store.append_bars(
+            [
+                _seed_bar("2026-11-09T20:59:00", 3500),  # 窗口外（20:59 竞价前）
+                _seed_bar("2026-11-09T21:00:00", 3600),  # day 窗口首根
+                _seed_bar("2026-11-09T21:01:00", 3601),
+                _seed_bar("2026-11-10T09:00:00", 3610),
+                _seed_bar("2026-11-10T15:00:00", 3620),  # 窗口外（收盘后）
+            ],
+            "rb",
+            "1m",
+        )
+
+        bars = tq_stream._local_day_seed_bars("rb", now=datetime(2026, 11, 10, 10, 0))
+
+        assert [bar.ts.isoformat() for bar in bars] == [
+            "2026-11-09T21:00:00",
+            "2026-11-09T21:01:00",
+            "2026-11-10T09:00:00",
+        ]
+        assert Decimal(str(bars[0].open)) == Decimal("3600")
+
+    def test_local_day_seed_empty_without_parquet(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        from futures_trading.trading.infrastructure import parquet_store
+
+        monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
+        assert tq_stream._local_day_seed_bars("rb", now=datetime(2026, 11, 10, 10, 0)) == []
+
+    def test_merge_keeps_local_first_bar_and_tq_tail(self) -> None:
+        """本地完整窗口打底，TQ 200 根覆盖同 ts 并补尾部，首根不能被抹掉。"""
+        local = [
+            _seed_bar("2026-11-09T21:00:00", 3600),
+            _seed_bar("2026-11-09T21:01:00", 3601),
+        ]
+        tq = [
+            _seed_bar("2026-11-09T21:01:00", 3605),  # 同 ts：TQ 最新值生效
+            _seed_bar("2026-11-10T09:00:00", 3610),  # 本地缺的尾部
+        ]
+
+        merged = tq_stream._merge_seed_bars(local, tq)
+
+        assert [bar.ts.isoformat() for bar in merged] == [
+            "2026-11-09T21:00:00",
+            "2026-11-09T21:01:00",
+            "2026-11-10T09:00:00",
+        ]
+        assert Decimal(str(merged[0].open)) == Decimal("3600")
+        assert Decimal(str(merged[1].close)) == Decimal("3605")
+
+    def test_seeded_day_forming_is_complete_with_correct_open(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """重启后 SSE day forming 与 REST 1m 聚合同口径：非 partial、open 正确。"""
+        from futures_trading.trading.infrastructure import parquet_store
+
+        monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
+        parquet_store.append_bars(
+            [
+                _seed_bar("2026-11-09T21:00:00", 3600),
+                _seed_bar("2026-11-09T21:01:00", 3610),
+                _seed_bar("2026-11-10T09:00:00", 3620),
+            ],
+            "rb",
+            "1m",
+        )
+        bars = tq_stream._local_day_seed_bars("rb", now=datetime(2026, 11, 10, 10, 0))
+        aggregator = tq_stream.MultiIntervalAggregator("rb", {"day": 1440})
+        aggregator.seed(bars)
+
+        rows = [
+            row
+            for row in aggregator.on_forming(
+                replace(
+                    _seed_bar("2026-11-10T10:00:00", 3630, interval_minutes=1),
+                    final=False,
+                )
+            )
+            if row.interval_minutes == 1440
+        ]
+        assert len(rows) == 1
+        day = rows[0]
+        assert day.ts == datetime(2026, 11, 10, 0, 0)
+        assert day.partial is False  # 首根已在桶内 → 不是 partial
+        assert Decimal(str(day.open)) == Decimal("3600")  # 夜盘首根 open，非 09:00
+        assert Decimal(str(day.high)) == Decimal("3632")
+        assert Decimal(str(day.low)) == Decimal("3598")
+        assert Decimal(str(day.volume)) == Decimal("40")  # 3 根 final + forming

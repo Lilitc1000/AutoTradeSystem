@@ -322,3 +322,141 @@ describe("内存上限与定稿集合", () => {
     expect(MAX_BAR_KEYS).toBeGreaterThanOrEqual(8);
   });
 });
+
+describe("day partial 不得覆盖 REST 完整日 K", () => {
+  const DAY_TS = "2026-11-16T00:00:00";
+
+  it("partial 同 ts 只更新 close，保留 REST 的 open/high/low/volume", () => {
+    const rest: BarRow[] = [
+      {
+        ...bar({ ts: DAY_TS, open: 3000, high: 3100, low: 2950, close: 3050, volume: 100_000 }),
+        final: false,
+      },
+    ];
+    const update = applyRealtimeBar(
+      rest,
+      payload({
+        interval_minutes: 1440,
+        ts: DAY_TS,
+        open: "3500",
+        high: "3510",
+        low: "3490",
+        close: "3060",
+        volume: "200",
+        final: false,
+        partial: true,
+      }),
+      new Set(),
+    );
+
+    expect(update?.bars).toHaveLength(1);
+    const merged = update!.bars[0];
+    expect(merged.close).toBe(3060);
+    expect(merged.open).toBe(3000);
+    expect(merged.high).toBe(3100);
+    expect(merged.low).toBe(2950);
+    expect(merged.volume).toBe(100_000);
+    // REST 行本身完整（不因 SSE partial 被降级标记）
+    expect(merged.partial).toBeUndefined();
+  });
+
+  it("partial 内容（close）无变化 → null，不重复重绘", () => {
+    const rest: BarRow[] = [
+      { ...bar({ ts: DAY_TS, close: 3050 }), final: false },
+    ];
+    expect(
+      applyRealtimeBar(
+        rest,
+        payload({ interval_minutes: 1440, ts: DAY_TS, close: "3050", partial: true, final: false }),
+        new Set(),
+      ),
+    ).toBeNull();
+  });
+
+  it("partial 新根追加并显式标记；即使误带 final 也不登记定稿", () => {
+    const rest: BarRow[] = [bar({ ts: "2026-11-14T00:00:00" })];
+    const update = applyRealtimeBar(
+      rest,
+      payload({
+        interval_minutes: 1440,
+        ts: DAY_TS,
+        open: "3500",
+        high: "3510",
+        low: "3490",
+        close: "3505",
+        final: true,
+        partial: true,
+      }),
+      new Set(),
+    );
+
+    expect(update?.bars).toHaveLength(2);
+    expect(update?.bars[update.bars.length - 1].partial).toBe(true);
+    expect(update?.finalized.has(DAY_TS)).toBe(false);
+  });
+
+  it("REST partial 行不登记定稿；完整 REST 行照常登记", () => {
+    const partialRest: BarRow[] = [{ ...bar({ ts: DAY_TS }), final: false, partial: true }];
+    expect(finalizedAfterRest(partialRest, partialRest).has(DAY_TS)).toBe(false);
+
+    const completeRest: BarRow[] = [{ ...bar({ ts: DAY_TS }), final: false }];
+    expect(finalizedAfterRest(completeRest, completeRest).has(DAY_TS)).toBe(false);
+
+    const finalRest: BarRow[] = [bar({ ts: DAY_TS })];
+    expect(finalizedAfterRest(finalRest, finalRest).has(DAY_TS)).toBe(true);
+  });
+
+  it("已 final 的同 ts 日 K 不被迟到 partial 覆盖", () => {
+    const rest: BarRow[] = [bar({ ts: DAY_TS })];
+    const finalized = finalizedAfterRest(rest, rest);
+    expect(
+      applyRealtimeBar(
+        rest,
+        payload({ interval_minutes: 1440, ts: DAY_TS, close: "9999", partial: true, final: false }),
+        finalized,
+      ),
+    ).toBeNull();
+  });
+});
+
+describe("mergeBarsAfterRest：partial 不覆盖正确日 K", () => {
+  const DAY_TS = "2026-11-16T00:00:00";
+
+  it("REST 同 ts partial 不得回退 SSE 已完整的日 K", () => {
+    const rest: BarRow[] = [
+      {
+        ...bar({ ts: DAY_TS, open: 3500, high: 3518, low: 3490, close: 3510, volume: 40 }),
+        final: false,
+        partial: true,
+      },
+    ];
+    const live: BarRow[] = [
+      bar({ ts: DAY_TS, open: 3600, high: 3650, low: 3590, close: 3640, volume: 100 }),
+    ];
+    const merged = mergeBarsAfterRest(rest, live, new Set(), DAY_TS);
+    expect(merged).toHaveLength(1);
+    expect(merged[0].open).toBe(3600);
+    expect(merged[0].high).toBe(3650);
+    expect(merged[0].volume).toBe(100);
+  });
+
+  it("REST 完整日 K 不被 SSE partial 覆盖", () => {
+    const rest: BarRow[] = [
+      {
+        ...bar({ ts: DAY_TS, open: 3600, high: 3650, low: 3590, close: 3640, volume: 100 }),
+        final: false,
+      },
+    ];
+    const live: BarRow[] = [
+      {
+        ...bar({ ts: DAY_TS, open: 3500, high: 3518, low: 3490, close: 3645, volume: 45 }),
+        final: false,
+        partial: true,
+      },
+    ];
+    const merged = mergeBarsAfterRest(rest, live, new Set(), DAY_TS);
+    expect(merged[0].open).toBe(3600);
+    expect(merged[0].close).toBe(3640);
+    expect(merged[0].volume).toBe(100);
+  });
+});

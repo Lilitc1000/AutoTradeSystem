@@ -27,6 +27,8 @@ def bar_to_payload(bar: Bar) -> dict[str, Any]:
         "final": bar.final,
         # tick 兜底的暂定终态：策略运行时必须忽略（等 TQ final）
         "provisional": bar.provisional,
+        # day 缺首根的 partial forming：只展示，不得落盘/驱动策略
+        "partial": bar.partial,
     }
 
 
@@ -46,6 +48,7 @@ def bar_from_payload(payload: dict[str, Any]) -> Bar:
         # 缺字段 → None（fail-closed 非终态）；只有 JSON true/false 才是显式状态。
         final=final if isinstance(final, bool) else None,
         provisional=bool(payload.get("provisional", False)),
+        partial=bool(payload.get("partial", False)),
     )
 
 

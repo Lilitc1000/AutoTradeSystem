@@ -134,6 +134,8 @@ def _payload_to_bar(payload: dict) -> Bar:
         final=raw_final if isinstance(raw_final, bool) else None,
         # tick 兜底的暂定终态：透传后在 runtime 侧忽略，等 TQ final
         provisional=bool(payload.get("provisional", False)),
+        # day 缺首根的 partial forming：同样只展示、不决策/不写历史
+        partial=bool(payload.get("partial", False)),
     )
 
 

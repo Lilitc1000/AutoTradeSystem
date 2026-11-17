@@ -112,6 +112,9 @@ export interface BarRow {
   /** REST 行默认 final；day forming（从 1m 聚合、盘中仍变化）显式 false，
    *  前端不得把它登记为已定稿（否则 SSE 同 ts forming 会被锁死）。 */
   final?: boolean;
+  /** 仅 day forming 缺窗口首根（夜盘 21:00 / 日盘 09:00）时 true：
+   *  open/high/low/volume 可能失真，只供展示，不能当作完整日 K。 */
+  partial?: boolean;
 }
 
 /** 后端可用周期（`/api/market/intervals`）；前端不再硬编码周期列表。 */

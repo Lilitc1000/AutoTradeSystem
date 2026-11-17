@@ -484,7 +484,8 @@ def _forming_day_bar(symbol: str, day_df: Any) -> Any:
     - `day_window` 给出该交易日的聚合窗口 [start, end)（含前一夜盘；长假前
       最后交易日当晚无夜盘，窗口从当日日盘首根开始）。
     夜盘进行中时该交易日还没有 day 层记录（day 层 16:30 才写）——即快期
-    "夜盘画次一交易日日 K"的行为。
+    "夜盘画次一交易日日 K"的行为。缺窗口首根时仍返回 partial 行
+    （final=False, partial=True），只供展示；官方 day 行始终优先。
     """
     m = load_bars_df(symbol, "1m")
     if m is None or m.empty:
@@ -507,12 +508,12 @@ def _forming_day_bar(symbol: str, day_df: Any) -> Any:
     grp = m[(m["ts"] >= start) & (m["ts"] < end)].sort_values("ts", kind="stable")
     if grp.empty:
         return None
-    # 覆盖率守卫：组首根必须命中窗口起点（夜盘 21:00；商品 09:00 / CFFEX 09:30）。
-    # 订阅中断/晚开时 open 与 high/low 会失真——宁可缺席也不给错误的日 K
-    # （16:30 backfill 会用完整日线落盘）。盘中短暂断续的中间缺口
-    # 暂不校验（需逐会话分钟表，后续跟进）。
-    if pd.Timestamp(grp["ts"].iloc[0]) != start:
-        return None
+    # 覆盖率检查：组首根是否命中窗口起点（夜盘 21:00；商品 09:00 / CFFEX 09:30）。
+    # 缺首根（订阅中断/启动晚于夜盘首根）时 open 与 high/low 会失真，但盘中
+    # 仍返回 **partial** 日 K（final=False, partial=True）让页面日线实时跳动；
+    # 只展示、不驱动策略，16:30 backfill 会用完整日线落盘并以 day 层为准。
+    # 中间缺口暂不校验（需逐会话分钟表，后续跟进）。
+    partial = pd.Timestamp(grp["ts"].iloc[0]) != start
     last_day = pd.to_datetime(day_df["ts"]).max() if len(day_df) else None
     if last_day is not None and not pd.isna(last_day) and target <= last_day.normalize():
         return None  # 该交易日已由 backfill 落盘（16:30 后），day 层为准
@@ -533,8 +534,10 @@ def _forming_day_bar(symbol: str, day_df: Any) -> Any:
                 "open_interest": grp["open_interest"].iloc[-1] if "open_interest" in grp else 0,
                 "contract": contract,
                 # forming 日 K 盘中仍会随 1m 更新：显式 final=False，消费侧
-                # （前端 finalizedAfterRest）不得把它登记为已定稿。
+                # （前端 finalizedAfterRest）不得把它登记为已定稿；缺首根时
+                # 额外标 partial=True，提醒 open/high/low 可能失真。
                 "final": False,
+                "partial": partial,
             }
         ]
     )
@@ -606,6 +609,10 @@ def _rows(df: Any) -> list[dict[str, Any]]:
         final = getattr(row, "final", None)
         if final is None or pd.isna(final):
             final = True
+        # partial 只属于缺首根的 day forming；历史行/其他周期为 False。
+        partial = getattr(row, "partial", None)
+        if partial is None or pd.isna(partial):
+            partial = False
         rows.append(
             {
                 "ts": ts.isoformat() if hasattr(ts, "isoformat") else str(ts),
@@ -616,6 +623,7 @@ def _rows(df: Any) -> list[dict[str, Any]]:
                 "volume": _f(row.volume),
                 "open_interest": _f(getattr(row, "open_interest", None)),
                 "final": bool(final),
+                "partial": bool(partial),
             }
         )
     return rows

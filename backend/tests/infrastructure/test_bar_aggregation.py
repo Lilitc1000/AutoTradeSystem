@@ -198,9 +198,12 @@ class TestMultiIntervalAggregator:
         agg = MultiIntervalAggregator("rb")
         forming = _bar(_at("2026-11-10", 9, 0), 3500, final=False)
         rows = agg.on_forming(forming)
-        # day 首根是前一交易日 21:00（rb 有夜盘），09:00 缺首根 → 不发布 day forming
-        assert {bar.interval_minutes for bar in rows} == {3, 5, 15, 30, 60, 240}
+        # day 首根是前一交易日 21:00（rb 有夜盘），09:00 缺首根 → 仍发 partial forming
+        assert {bar.interval_minutes for bar in rows} == {3, 5, 15, 30, 60, 240, 1440}
         assert all(bar.final is False for bar in rows)
+        day = next(bar for bar in rows if bar.interval_minutes == 1440)
+        assert day.ts == _at("2026-11-10", 0, 0)
+        assert day.partial is True  # 缺首根：只供展示，不落盘/不驱动策略
         assert agg.on_final(_bar(_at("2026-11-10", 9, 0), 3500)) == []
         # forming 同分钟已有 final 后不再覆盖
         agg.on_final(_bar(_at("2026-11-10", 9, 1), 3501))
@@ -503,6 +506,7 @@ class TestDayTradingDayAttribution:
         assert day.close == Price(Decimal("3540"))
         assert Decimal(day.volume) == Decimal("150")
         assert day.final is True and day.provisional is False
+        assert day.partial is False  # 首根完整 → 正式 day final
 
     def test_day_skips_when_first_bar_is_missing(self) -> None:
         agg = MultiIntervalAggregator("rb", {"day": 1440})
@@ -606,17 +610,71 @@ class TestDayTradingDayAttribution:
         assert corrected[0].ts == _at("2026-11-10", 0, 0)
         assert corrected[0].provisional is False
 
-    def test_day_forming_requires_first_bar(self) -> None:
+    def test_day_forming_marks_partial_without_first_bar(self) -> None:
+        """启动晚于夜盘首根：day forming 仍发布（partial=True），只展示不落盘。"""
         agg = MultiIntervalAggregator("rb", {"day": 1440})
-        # 非首根：不发布不完整日 K forming
-        assert agg.on_forming(_bar(_at("2026-11-10", 9, 0), 3500, final=False)) == []
-        day_forming = agg.on_forming(
-            _bar(_at("2026-11-10", 21, 0), 3600, final=False)
+        # 只有日盘 1m：窗口首根 11-09 21:00 缺失 → partial forming
+        rows = agg.on_forming(_bar(_at("2026-11-10", 9, 0), 3500, final=False))
+        assert len(rows) == 1
+        assert rows[0].ts == _at("2026-11-10", 0, 0)
+        assert rows[0].final is False
+        assert rows[0].partial is True
+        # 首根就是当日窗口起点（无夜盘/首根已到）→ 正常 forming，不算 partial
+        agg_if = MultiIntervalAggregator("IF", {"day": 1440})
+        day_forming = agg_if.on_forming(
+            _bar(_at("2026-11-10", 9, 30), 4000, symbol="IF", contract="IF2612", final=False)
         )
-        # 11-10 21:00 属于 11-11 交易日且是首根 → 允许 day forming
         assert len(day_forming) == 1
-        assert day_forming[0].ts == _at("2026-11-11", 0, 0)
         assert day_forming[0].final is False
+        assert day_forming[0].partial is False
+
+    def test_late_start_day_partial_forming_then_final_requires_complete_window(self) -> None:
+        """盘中可发 partial day forming；首根仍缺失时 final 不发布（不落盘）。"""
+        agg = MultiIntervalAggregator("rb", {"day": 1440})
+        # 启动晚于夜盘首根：第一根 1m final 是 11-10 09:00
+        assert [b for b in agg.on_final(_bar(_at("2026-11-10", 9, 0), 3500)) if b.interval_minutes == 1440] == []
+        # 盘中 day forming 可见并实时跳动
+        partial_rows = [
+            b
+            for b in agg.on_forming(_bar(_at("2026-11-10", 9, 1), 3501, final=False))
+            if b.interval_minutes == 1440
+        ]
+        assert len(partial_rows) == 1
+        assert partial_rows[0].final is False and partial_rows[0].partial is True
+        # 收盘时刻首根仍缺失 → final 不发布、桶被放弃（不落盘）
+        assert [
+            b
+            for b in agg.on_final(_bar(_at("2026-11-10", 14, 59), 3540))
+            if b.interval_minutes == 1440
+        ] == []
+        assert agg.pending_buckets() == []
+        # 放弃后不再发布 partial forming
+        assert [
+            b
+            for b in agg.on_forming(_bar(_at("2026-11-10", 14, 58), 3540, final=False))
+            if b.interval_minutes == 1440
+        ] == []
+
+    def test_day_partial_forming_clears_when_first_bar_arrives(self) -> None:
+        """夜盘中首根迟到：partial forming 后首根到达，聚合值随桶更新且 complete。"""
+        agg = MultiIntervalAggregator("rb", {"day": 1440})
+        # 首根 21:00 的 forming 已到 → 非 partial
+        first = [
+            b
+            for b in agg.on_forming(_bar(_at("2026-11-13", 21, 0), 3500, final=False))
+            if b.interval_minutes == 1440
+        ]
+        assert len(first) == 1 and first[0].partial is False
+        # 首根之后继续跳动
+        nxt = [
+            b
+            for b in agg.on_forming(_bar(_at("2026-11-13", 21, 1), 3520, final=False))
+            if b.interval_minutes == 1440
+        ]
+        assert len(nxt) == 1
+        assert nxt[0].ts == _at("2026-11-16", 0, 0)  # 周五夜盘归下周一
+        assert nxt[0].partial is False
+        assert nxt[0].close == Price(Decimal("3520"))
 
 
 class TestProvisionalPropagation:

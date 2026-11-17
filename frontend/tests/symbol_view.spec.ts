@@ -58,6 +58,7 @@ function quote(overrides: Partial<QuoteSnapshot> = {}): QuoteSnapshot {
 }
 
 let currentQuote: QuoteSnapshot;
+let currentBars: Array<Record<string, unknown>> = [];
 
 async function mountView() {
   const pinia = createPinia();
@@ -86,7 +87,7 @@ async function mountView() {
         });
       }
       if (url.includes("/api/market/bars")) {
-        return jsonResponse({ symbol: "rb", interval: "day", bars: [], source: "tq" });
+        return jsonResponse({ symbol: "rb", interval: "day", bars: currentBars, source: "tq" });
       }
       return jsonResponse({});
     }),
@@ -130,6 +131,7 @@ const HEADER_FIELDS = [
 
 beforeEach(() => {
   currentQuote = quote();
+  currentBars = [];
 });
 
 afterEach(() => {
@@ -171,5 +173,36 @@ describe("SymbolView 头部行情门禁", () => {
 
     const labels = wrapper.findAll(".period-chips button").map((button) => button.text());
     expect(labels).toEqual(["1分", "30分", "日线"]);
+  });
+});
+
+describe("日线 partial 提示", () => {
+  const dayBar = (overrides: Record<string, unknown> = {}) => ({
+    ts: "2026-11-16T00:00:00",
+    open: 3500,
+    high: 3518,
+    low: 3490,
+    close: 3510,
+    volume: 40,
+    open_interest: 1000,
+    final: false,
+    ...overrides,
+  });
+
+  it("day forming 缺首根（partial）时显示数据不完整提示", async () => {
+    currentBars = [dayBar({ partial: true })];
+    const wrapper = await mountView();
+
+    expect(wrapper.find('[data-testid="bar-partial-hint"]').exists()).toBe(true);
+  });
+
+  it("完整 day forming / final 不显示 partial 提示", async () => {
+    currentBars = [dayBar()];
+    const wrapper = await mountView();
+    expect(wrapper.find('[data-testid="bar-partial-hint"]').exists()).toBe(false);
+
+    currentBars = [dayBar({ final: true })];
+    const wrapperFinal = await mountView();
+    expect(wrapperFinal.find('[data-testid="bar-partial-hint"]').exists()).toBe(false);
   });
 });

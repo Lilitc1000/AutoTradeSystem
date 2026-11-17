@@ -82,6 +82,12 @@ const barsHint = ref<string | null>(null);
 const quote = computed(() => market.quotes[symbol.value] ?? null);
 const instrument = computed(() => market.instruments.find((i) => i.symbol === symbol.value) ?? null);
 const bars = computed(() => market.bars[`${symbol.value}@${interval.value}`] ?? []);
+/** 末根 partial（后端仅 day 缺窗口首根时标记）：open/high/low/volume 可能失真，
+ *  只能展示，不得当作完整日 K。完整 day final / 官方日线到达后标记消失。 */
+const barPartial = computed(() => {
+  const last = bars.value[bars.value.length - 1];
+  return interval.value === "day" && last?.partial === true;
+});
 
 /** 分时数据：历史 1m bars 填充到订阅前 + 实时 tick 接续（F-72）。
  * ⚠️ 不能只画订阅后的 tick——夜盘 21:00 到页面打开前左侧会整段空白。
@@ -600,6 +606,16 @@ onUnmounted(() => {
             </button>
           </div>
           <div class="toolbar-actions">
+            <n-tag
+              v-if="barPartial"
+              size="tiny"
+              :bordered="false"
+              type="warning"
+              data-testid="bar-partial-hint"
+              title="当日 1m 缺窗口首根，开高低/成交量可能不完整；收盘后由完整日线覆盖"
+            >
+              日线数据不完整
+            </n-tag>
             <span v-if="protectiveCount > 0" class="toolbar-note num">保护中 {{ protectiveCount }}</span>
             <n-button
               size="tiny"

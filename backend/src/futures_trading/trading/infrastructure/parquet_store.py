@@ -96,6 +96,31 @@ def load_bars_df(symbol: str, interval: str) -> pd.DataFrame | None:
     return pd.read_parquet(path)
 
 
+def load_bars_range(
+    symbol: str, interval: str, start: datetime, end: datetime
+) -> pd.DataFrame | None:
+    """读取 [start, end) 内的 bar（下推 row group 过滤，不整份反序列化 1m）。
+
+    启动 seed / 当日聚合只需要最近一个交易日的 1m；1m 主历史可达数百万行，
+    整份 ``load_bars_df`` 会把 tq_stream 启动拖到分钟级。ts 为北京 naive
+    时间，文件按 ts 升序写入，filters 由 pyarrow 下推给 row group。
+    文件缺失/损坏返回 None（调用方按无历史处理，不能拖垮启动）。
+    """
+    path = _path(symbol, interval)
+    if not path.exists():
+        return None
+    try:
+        return pd.read_parquet(
+            path,
+            filters=[("ts", ">=", start), ("ts", "<", end)],
+        )
+    except Exception as exc:  # noqa: BLE001 - 读失败按无历史，不影响启动
+        logger.warning(
+            "parquet 区间读取失败 %s %s: %s", symbol, interval, str(exc)[:120]
+        )
+        return None
+
+
 def list_symbols(interval: str) -> list[str]:
     directory = DATA_ROOT / "bars" / interval
     if not directory.exists():

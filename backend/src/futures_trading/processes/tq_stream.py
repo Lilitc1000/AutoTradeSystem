@@ -66,14 +66,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from futures_trading.common.instrument_registry import get_instrument, known_symbols  # noqa: E402
 from futures_trading.common.settings import persist_bars_enabled  # noqa: E402
+from futures_trading.common.trading_calendar import TradingCalendarError  # noqa: E402
 from futures_trading.common.types import Price, Quantity  # noqa: E402
 from futures_trading.trading.application.dtos import Bar, Tick  # noqa: E402
 from futures_trading.trading.infrastructure.bar_aggregation import (  # noqa: E402
     AGG_INTERVALS,
     MultiIntervalAggregator,
     bucket_final_at,
+    day_window,
     expected_minutes,
     interval_name,
+    trading_day_start,
     trading_segments,
 )
 from futures_trading.trading.infrastructure.bar_aggregator import (  # noqa: E402
@@ -85,7 +88,9 @@ from futures_trading.trading.infrastructure.messaging.bus import (  # noqa: E402
 )
 from futures_trading.trading.infrastructure.parquet_store import (  # noqa: E402
     append_bars,
+    df_to_bars,
     latest_ts,
+    load_bars_range,
 )
 
 if TYPE_CHECKING:
@@ -221,6 +226,7 @@ def _bar_payload(
         "final": bool(final),
         # TQ kline 才是定稿来源；tick 兜底由 `_payload_from_bar` 单独标记
         "provisional": False,
+        "partial": False,
         "source": "tq",
     }
 
@@ -298,6 +304,9 @@ def _payload_from_bar(bar: Bar, contract: str) -> dict[str, Any]:
         # 2026-11-16：tick 兜底的 1m 末根（及由其驱动的大周期）只是暂定终态，
         # 策略运行时必须忽略；TQ final 后到同 ts 覆盖后 provisional=False。
         "provisional": bool(bar.provisional),
+        # 2026-11-17：day 桶缺首根/不完整时的 partial forming（final=False），
+        # 只供页面实时跳动，不落盘、不驱动策略。
+        "partial": bool(bar.partial),
         "source": "tick" if bar.provisional else "tq",
     }
 
@@ -384,6 +393,55 @@ def _load_watermarks(klines: dict[tuple[str, str], Any]) -> dict[tuple[str, str]
         if watermark is not None:
             watermarks[(symbol, interval)] = watermark
     return watermarks
+
+
+def _local_day_seed_bars(symbol: str, *, now: datetime | None = None) -> list[Bar]:
+    """本地 1m Parquet 中当前交易日窗口的已完成 1m（启动聚合 seed 用）。
+
+    为什么需要：TQ 单序列只有 ``TQ_KLINE_LENGTH=200`` 根（约 3.3 小时交易
+    分钟），日盘重启（如 09:00）时序列起点在前一夜盘 22:xx，缺 21:00 首根
+    → day 桶 open/high/volume 失真。本地 1m 由 TQ final 落盘，包含当日完整
+    窗口；启动时优先用它填 day 桶，TQ 200 根只覆盖同 ts 并补尾部。
+
+    只读 ``[day_window_start, min(day_window_end, now))`` 区间（pyarrow
+    row group 下推），不整份反序列化 1m 主历史。交易日历不可用/未知品种
+    session 返回空（fail-closed 到 TQ 序列，day 会按 partial 展示而不是
+    伪装完整）。
+    """
+    moment = now or datetime.now()
+    try:
+        target = trading_day_start(moment)
+        window = day_window(symbol, target)
+    except TradingCalendarError as exc:
+        logger.warning("%s: 交易日历不可用，跳过本地 day seed：%s", symbol, exc)
+        return []
+    if window is None:
+        return []
+    start, end = window[0], min(window[1], moment)
+    if end <= start:
+        return []
+    frame = load_bars_range(symbol, "1m", start, end)
+    if frame is None or frame.empty:
+        return []
+    try:
+        bars = df_to_bars(frame, symbol=symbol, interval_minutes=1)
+    except (TypeError, ValueError) as exc:
+        logger.warning("%s: 本地 1m seed 解析失败：%s", symbol, str(exc)[:120])
+        return []
+    # 脏行（非本窗口 ts/NaT）不得混入 day 桶
+    return [bar for bar in bars if start <= bar.ts < end]
+
+
+def _merge_seed_bars(local: list[Bar], tq: list[Bar]) -> list[Bar]:
+    """合并启动 seed 1m：本地完整当日窗口打底，TQ 200 根覆盖同 ts 并补尾部。
+
+    两者都是 TQ final（本地即由 TQ final 落盘）；同 ts 以 TQ 最新值为准，
+    但不会抹掉本地独有的窗口首根——这正是 day open/high/volume 正确的关键。
+    """
+    merged = {bar.ts: bar for bar in local}
+    for bar in tq:
+        merged[bar.ts] = bar
+    return [merged[ts] for ts in sorted(merged)]
 
 
 def _row_mapping(frame: Any, position: int) -> dict[str, Any]:
@@ -538,15 +596,18 @@ def _queue_persist_bars(
     interval: str,
     bars: list[Bar],
 ) -> int:
-    """把 TQ 定稿 final 加入落盘队列；provisional 只展示，永不写 Parquet。
+    """把 TQ 定稿 final 加入落盘队列；provisional/partial 只展示，永不写 Parquet。
 
     2026-11-16：tick 兜底的 provisional 末根没有 TQ 定稿值，一旦写进
     Parquet，重启后的策略恢复/回测/启动水位会把暂定 OHLCV 当成历史决策
-    依据。这里统一过滤 ``provisional``（及非 final）；缺失的 TQ final 由
+    依据。2026-11-17：day 缺首根的 partial forming 同样不得落盘。这里统一
+    过滤 ``provisional``/``partial``（及非 final）；缺失的 TQ final 由
     backfill/maintenance 补齐，页面继续消费 Redis 里的 provisional 展示。
     返回实际入队根数。
     """
-    persistable = [bar for bar in bars if bar.final and not bar.provisional]
+    persistable = [
+        bar for bar in bars if bar.final and not bar.provisional and not bar.partial
+    ]
     if not persistable:
         return 0
     pending.setdefault((symbol, interval), []).extend(persistable)
@@ -1071,22 +1132,30 @@ def run(symbols: list[str], intervals: list[str]) -> int:
         return aggregator
 
     def _seed_symbol(symbol: str) -> None:
-        """用启动时 TQ 1m 完成序列补写水位之后的大周期 final（不发布）。
+        """用本地当日 1m + 启动 TQ 1m 序列补写水位之后的大周期 final（不发布）。
 
-        200 根序列头部必然截断，聚合器只对 1m 完整的桶产出 final（不完整
-        桶只推进水位，不落盘），避免用缺首根/缺分钟的 3m–4h 覆盖官方 K。
+        本地 1m 窗口优先（见 `_local_day_seed_bars`）：TQ 200 根序列头部必然
+        截断，日盘重启缺前一夜盘首根会让 day open/high/volume 失真；本地完整
+        当日窗口先打进 day 桶，聚合出的 day forming 才与 REST 的 1m 聚合一致。
+        聚合器只对 1m 完整的桶产出 final（不完整桶只推进水位，不落盘），避免
+        用缺首根/缺分钟的 3m–4h 覆盖官方 K。
         """
-        kl = klines.get((symbol, "1m"))
-        if kl is None or len(kl) < 2:
-            return
         contract = _contract_for(symbol)
-        bars = [
-            _bar_from_row(_row_mapping(kl, index), symbol, 1, contract, final=True)
-            for index in range(len(kl) - 1)
-        ]
+        kl = klines.get((symbol, "1m"))
+        tq_bars: list[Bar] = []
+        if kl is not None and len(kl) >= 2:
+            tq_bars = [
+                _bar_from_row(_row_mapping(kl, index), symbol, 1, contract, final=True)
+                for index in range(len(kl) - 1)
+            ]
+        local_bars = _local_day_seed_bars(symbol)
+        bars = _merge_seed_bars(local_bars, tq_bars)
+        if not bars:
+            return
         aggregator = _ensure_aggregator(symbol)
         finals = aggregator.seed(bars)
-        # 启动序列只有 200 根，桶头部缺失是预期截断，不作为盘中缺口标记
+        # seed 只做启动补写：TQ 窗口截断/本地窗口之外缺的桶不作为盘中缺口标记
+        # （实时路径的缺根桶仍由 on_final/on_forming 正常登记 data_gap）。
         aggregator.pop_gaps()
         aggregator.pop_late_bars()
         if not finals:

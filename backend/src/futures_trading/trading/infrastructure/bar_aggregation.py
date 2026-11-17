@@ -21,8 +21,10 @@
   ``provisional`` 时，聚合出的大周期也标记 ``provisional=True``——策略/下游
   不得据此决策；TQ final 后到覆盖同 ts 后由 `override_final` 重算为非 provisional。
 - day 完整性守卫：启动晚于夜盘首根（或数据缺口）时 day 桶首根缺失，
-  open 会失真——该交易日**不发布也不落盘** day final/forming（fail-closed），
-  由 backfill 的完整日线补齐；不完整 day 不会写入 day Parquet 冒充正式日 K。
+  open 会失真——盘中仍发布 ``partial`` forming（``final=False,
+  partial=True``，只展示、不落盘、不驱动策略），让页面日线实时跳动；
+  但 day **final** 仍要求首根完整且到收盘时刻，缺失首根一律不发布/不落盘，
+  由 backfill 的完整日线补齐，不完整 day 不会写入 day Parquet 冒充正式日 K。
 - 非 day 分钟桶完整性守卫（2026-11-17 review S1）：3m/5m/15m/30m/60m/4h
   桶内缺任一应有 1m（含缺首根）时不产出 final、不发布/落盘，只登记
   data_gap 并推进水位；实时路径与启动 seed 同口径（官方分钟 K 由
@@ -38,7 +40,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
@@ -358,7 +360,8 @@ class MultiIntervalAggregator:
     - `override_final` 在 TQ 定稿后到、覆盖同 ts 的 tick 末根时重算最近
       已 final 桶的大周期 final（同 ts 覆盖落盘，由调用方审计 1m 差异）。
     - day 桶跨自然日且必须有首根（夜盘 21:00 / 日盘 09:00/09:30）才定稿：
-      启动截断/缺口导致首根缺失时跳过并标记，避免不完整日 K 落盘。
+      启动截断/缺口导致首根缺失时 final 跳过并标记（不落盘），但 forming
+      仍以 ``partial=True`` 发布供页面实时跳动。
     """
 
     def __init__(
@@ -379,6 +382,9 @@ class MultiIntervalAggregator:
         self._recent_finalized: dict[str, list[tuple[datetime, dict[datetime, Bar]]]] = {}
         # 首根缺失被放弃的 day 桶（保序，限制长度）；同交易日不再重复尝试/告警
         self._abandoned: dict[tuple[str, datetime], None] = {}
+        # 已以 forming 形式见过 day 窗口首根的桶（首根 1m final 可能尚未到达；
+        # 用于避免 forming 已从首根开始跳动却被误标 partial）
+        self._forming_first_seen: dict[tuple[str, datetime], None] = {}
         # 交易日历不可用只告警一次（fail-closed skip day，不拖垮分钟周期）
         self._calendar_warned = False
 
@@ -416,6 +422,7 @@ class MultiIntervalAggregator:
     def _forget_bucket(self, name: str, start: datetime) -> None:
         self._buckets.pop((name, start), None)
         self._forming_sig.pop((name, start), None)
+        self._forming_first_seen.pop((name, start), None)
 
     def _ingest_final(self, bar: Bar) -> None:
         """把 1m final 放入所属大周期桶（已 final 桶只登记迟到，不重开）。"""
@@ -629,7 +636,11 @@ class MultiIntervalAggregator:
         return self._drain(bar.ts + timedelta(minutes=1), now=now)
 
     def on_forming(self, bar: Bar) -> list[Bar]:
-        """实时 1m forming → 返回内容变化的大周期 forming（不落盘）。"""
+        """实时 1m forming → 返回内容变化的大周期 forming（不落盘）。
+
+        day 桶缺窗口首根时仍返回 forming，但显式 ``partial=True``：
+        仅供页面实时跳动，不得落盘或驱动策略；final 仍要求首根完整。
+        """
         if bar.final is True:
             return []
         rows: list[Bar] = []
@@ -644,14 +655,22 @@ class MultiIntervalAggregator:
                 continue
             if (name, start) in self._abandoned:
                 continue
+            key = (name, start)
             bucket = self._buckets.get((name, start), {})
+            partial = False
             if minutes == _DAY_MINUTES:
                 window = self._day_window_for(start)
                 if window is None or not (window[0] <= bar.ts < window[1]):
                     continue
-                # 首根缺失时不发布 day forming：前端会把不完整日 K 当成正式末根
-                if window[0] not in bucket and bar.ts != window[0]:
-                    continue
+                # day 桶跨自然日：启动晚于夜盘/日盘首根时桶首根缺失，open 已
+                # 失真。盘中仍发布 partial forming（final=False, partial=True）
+                # 供页面日线实时跳动——只展示，不落盘、不驱动策略；day final
+                # 仍由 `_drain` 的首根守卫拒绝，等完整日线/收盘/backfill。
+                if bar.ts == window[0]:
+                    # 首根 1m 可能先以 forming 到达（其 final 稍后到），记录后
+                    # 后续 forming 不得再被误标 partial。
+                    self._forming_first_seen[key] = None
+                partial = window[0] not in bucket and key not in self._forming_first_seen
             elif bucket_final_at(self.symbol, start, minutes) is None:
                 continue
             if bucket and bar.ts <= max(bucket):
@@ -663,6 +682,8 @@ class MultiIntervalAggregator:
             )
             if aggregated is None:
                 continue
+            if partial:
+                aggregated = replace(aggregated, partial=True)
             signature = (
                 aggregated.ts,
                 aggregated.open,
@@ -672,7 +693,6 @@ class MultiIntervalAggregator:
                 aggregated.volume,
                 aggregated.open_interest,
             )
-            key = (name, start)
             if self._forming_sig.get(key) == signature:
                 continue
             self._forming_sig[key] = signature

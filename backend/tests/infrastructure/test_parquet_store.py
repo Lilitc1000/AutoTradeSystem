@@ -89,3 +89,38 @@ def test_last_wins_within_same_batch(
         skip_existing=True,
     )
     assert _read(tmp_path)["close"].tolist() == [3501.0]
+
+
+def test_load_bars_range_filters_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """区间读取只返回 [start, end) 的 bar（启动 day seed 不得整份反序列化）。"""
+    monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
+    parquet_store.append_bars(
+        [
+            _bar("2026-11-10T08:55:00", 3400),
+            _bar("2026-11-10T09:00:00", 3500),
+            _bar("2026-11-10T09:05:00", 3505),
+            _bar("2026-11-10T15:00:00", 3600),
+        ],
+        "rb",
+        "5m",
+    )
+    frame = parquet_store.load_bars_range(
+        "rb",
+        "5m",
+        datetime(2026, 11, 10, 9, 0),
+        datetime(2026, 11, 10, 15, 0),
+    )
+    assert frame is not None
+    assert [pd.Timestamp(ts).isoformat() for ts in frame["ts"]] == [
+        "2026-11-10T09:00:00",
+        "2026-11-10T09:05:00",
+    ]
+    # 文件缺失按无历史返回 None，不抛异常
+    assert (
+        parquet_store.load_bars_range(
+            "ag", "5m", datetime(2026, 11, 10), datetime(2026, 11, 11)
+        )
+        is None
+    )

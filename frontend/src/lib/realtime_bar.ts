@@ -13,6 +13,9 @@
  *     forming 值（F-82）。
  *  5. REST 行默认视为 final，但 `final: false`（day forming）不登记定稿——
  *     盘中从 1m 聚合的日 K 仍会被 SSE forming 更新，不能被旧 REST 锁死。
+ *  6. `partial: true`（day 缺窗口首根）只展示：不得覆盖 REST 已有的
+ *     open/high/low/volume（REST 从本地完整 1m 聚合，SSE 启动 seed 可能缺首根），
+ *     同 ts 只接受更实时的 close，并保留 partial 标记给页面提示。
  */
 
 import type { BarRow } from "../api/market";
@@ -50,6 +53,8 @@ export interface RealtimeBarPayload {
   volume?: number | string;
   open_interest?: number | string | null;
   final?: boolean | null;
+  /** true = day forming 缺窗口首根（后端 2026-11-17）：open/high/low/volume 可能失真。 */
+  partial?: boolean | null;
 }
 
 /** 合并结果：`bars`/`finalized` 均为新对象或原引用；null = 本次不改。 */
@@ -92,7 +97,7 @@ export function realtimeBarRow(payload: RealtimeBarPayload): BarRow | null {
   if (!ts || open === null || high === null || low === null || close === null) return null;
   const volume = _num(payload.volume);
   const openInterest = _num(payload.open_interest);
-  return {
+  const row: BarRow = {
     ts,
     open,
     high,
@@ -101,6 +106,9 @@ export function realtimeBarRow(payload: RealtimeBarPayload): BarRow | null {
     volume: volume === null ? 0 : volume,
     open_interest: openInterest,
   };
+  // 只在显式 partial 时带字段：REST/普通 forming 行保持原结构（不污染相等比较）
+  if (payload.partial === true) row.partial = true;
+  return row;
 }
 
 /**
@@ -118,7 +126,9 @@ export function applyRealtimeBar(
   if (!bars || bars.length === 0) return null;
   const incoming = realtimeBarRow(payload);
   if (!incoming) return null;
-  const isFinal = payload.final === true;
+  // partial 是「缺首根」的展示态：即使 payload 误带 final=true，也不得登记定稿。
+  const isPartial = payload.partial === true;
+  const isFinal = payload.final === true && !isPartial;
 
   let index = -1;
   for (let i = bars.length - 1; i >= 0; i -= 1) {
@@ -131,6 +141,16 @@ export function applyRealtimeBar(
   if (index >= 0) {
     const previous = bars[index];
     if (!isFinal && finalized.has(incoming.ts)) return null; // forming 不得覆盖 final
+    if (isPartial) {
+      // day 缺窗口首根：open/high/low/volume 失真，不得覆盖 REST 已有完整
+      // 1m 聚合值；只接受更实时的 close，并保留/继承 partial 标记。
+      const patched: BarRow = { ...previous, close: incoming.close };
+      if (previous.partial === true) patched.partial = true;
+      if (_sameBar(previous, patched)) return null;
+      const next = [...bars];
+      next[index] = patched;
+      return { bars: next, finalized: new Set(finalized) };
+    }
     if (_sameBar(previous, incoming)) {
       // 内容相同：final 首次到达仍需登记（其余字段不触发重绘）。
       if (isFinal && !finalized.has(incoming.ts)) {
@@ -221,19 +241,34 @@ export function mergeBarsAfterRest(
   liveTs: string | null = null,
 ): BarRow[] {
   if (!live || live.length === 0) return [...rest];
-  const restLastMs = rest.length > 0 ? _tsMs(rest[rest.length - 1].ts) : Number.NEGATIVE_INFINITY;
-  const liveLastMs = _tsMs(live[live.length - 1].ts);
+  const restLast = rest.length > 0 ? rest[rest.length - 1] : null;
+  const liveLast = live[live.length - 1];
+  const restLastMs = restLast ? _tsMs(restLast.ts) : Number.NEGATIVE_INFINITY;
+  const liveLastMs = _tsMs(liveLast.ts);
   const waterMs = liveTs === null ? Number.NEGATIVE_INFINITY : _tsMs(liveTs);
+  // REST 同 ts 只是 partial（缺首根失真）、SSE 已给出完整值：不能提前采用 REST。
+  const restPartialStale =
+    restLast !== null &&
+    restLast.ts === liveLast.ts &&
+    restLast.partial === true &&
+    liveLast.partial !== true;
   // REST 已到 SSE 水位（或没有水位但末根不落后）：以 REST 为准。
-  if (Math.max(waterMs, liveLastMs) <= restLastMs) return [...rest];
+  if (Math.max(waterMs, liveLastMs) <= restLastMs && !restPartialStale) {
+    return [...rest];
+  }
 
   const result = [...rest];
   const liveByTs = new Map(live.map((bar) => [bar.ts, bar]));
   // 已 SSE 定稿的同 ts 根优先：避免旧 REST 把 final 收盘价改回旧值。
+  // REST partial（缺首根、OHLCV 失真）而 SSE 同 ts 已完整 → 以 SSE 为准，
+  // 不能让一次 bars 重载把正确日 K 回退成 partial 值。
   for (let i = 0; i < result.length; i += 1) {
     const bar = result[i];
     const liveBar = liveByTs.get(bar.ts);
-    if (liveBar && finalized.has(bar.ts) && !_sameBar(bar, liveBar)) result[i] = liveBar;
+    if (!liveBar || _sameBar(bar, liveBar)) continue;
+    const liveWins =
+      finalized.has(bar.ts) || (bar.partial === true && liveBar.partial !== true);
+    if (liveWins) result[i] = liveBar;
   }
   let lastMs = result.length > 0 ? _tsMs(result[result.length - 1].ts) : restLastMs;
   for (const bar of live) {
@@ -262,6 +297,8 @@ export function finalizedAfterRest(
   const start = Math.max(0, merged.length - BAR_FINALIZED_CAP);
   for (let i = start; i < merged.length; i += 1) {
     const ts = merged[i].ts;
+    // partial（缺首根 day forming）只展示：无论 final 字段如何都不得登记定稿
+    if (merged[i].partial === true) continue;
     if (restFinal.get(ts) === true || previous.has(ts)) result.add(ts);
   }
   return result;

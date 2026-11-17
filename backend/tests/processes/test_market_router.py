@@ -142,6 +142,8 @@ class TestBars:
         assert result["source"] == "parquet"
         assert len(result["bars"]) == 5
         assert result["bars"][-1]["close"] == 2950.0
+        # 纯 day 历史：全部定稿且非 partial
+        assert all(bar["final"] is True and bar["partial"] is False for bar in result["bars"])
 
     async def test_5m_history_resample_15m(self, fake_store: None, tmp_path) -> None:
         """分钟周期统一从 5m 长历史重采样（真实数据；不掺 SimNow 实时）。"""
@@ -230,6 +232,8 @@ class TestFormingDayBar:
         assert last["volume"] == 100.0
         # forming 盘中会随 1m 更新：必须显式 final=false，前端不得登记定稿
         assert last["final"] is False
+        # 首根完整（周五 21:00 已到）→ 不是 partial
+        assert last["partial"] is False
 
     async def test_monday_forming_includes_post_midnight_night(
         self, fake_store: None, tmp_path
@@ -306,10 +310,10 @@ class TestFormingDayBar:
         assert last["open"] == 4000.0
         assert last["volume"] == 30.0
 
-    async def test_missing_window_first_bar_skips_forming(
+    async def test_missing_window_first_bar_returns_partial_forming(
         self, fake_store: None, tmp_path
     ) -> None:
-        """缺窗口首根（启动晚于夜盘）时不给错误日 K：只返回 day 层数据。"""
+        """缺窗口首根（启动晚于夜盘首根）仍返回 partial 日 K，不能返回无日线。"""
         parquet_store.save_bars(_day_df(), "rb", "day")
         parquet_store.save_bars(
             self._intraday_1m(
@@ -324,8 +328,18 @@ class TestFormingDayBar:
 
         result = await market_module.get_bars(symbol="rb", interval="day", limit=10)
 
-        assert len(result["bars"]) == len(_day_df())
-        assert result["bars"][-1]["ts"].startswith("2026-10-05")
+        # day 层 5 行 + 当前交易日 partial forming 1 行（不因首根缺失而缺席）
+        assert len(result["bars"]) == len(_day_df()) + 1
+        last = result["bars"][-1]
+        assert last["ts"].startswith("2026-11-16T00:00")
+        assert last["final"] is False
+        assert last["partial"] is True  # open 可能失真，显式标记 partial
+        assert last["open"] == 3500.0  # 首根可用 1m（21:05）
+        assert last["high"] == 3518.0
+        assert last["volume"] == 40.0
+        # 历史 day 行不受影响：仍为定稿、非 partial
+        assert result["bars"][0]["final"] is True
+        assert result["bars"][0]["partial"] is False
 
     async def test_backfilled_day_row_is_final_and_not_replaced_by_forming(
         self, fake_store: None, tmp_path

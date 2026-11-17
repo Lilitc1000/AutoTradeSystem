@@ -1570,8 +1570,9 @@ class StrategyRuntime:
         return None
 
     def _append(self, bar: Bar) -> None:
-        # tick 兜底的 provisional final 不得进入历史（会污染 ATR/信号）
-        if bar.provisional:
+        # tick 兜底的 provisional final 不得进入历史（会污染 ATR/信号）；
+        # day 缺首根的 partial forming（open 失真）同理只展示，不进历史。
+        if bar.provisional or bar.partial:
             return
         key = (bar.symbol, bar.interval_minutes)
         bars = self.bars.setdefault(key, [])

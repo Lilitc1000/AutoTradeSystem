@@ -57,6 +57,11 @@ class Bar:
     1m 末根（及其驱动的大周期）为 ``final=True, provisional=True``——
     只是展示/落盘兜底的"暂定终态"，**策略/下游不得据此决策**；TQ final
     后到同 ts 覆盖后 ``provisional=False``。历史/回测/CTP 路径保持 False。
+
+    ``partial``（2026-11-17 day forming）：day 桶缺窗口首根/不完整时，盘中
+    仍发布 ``final=False, partial=True`` 的 forming 供页面实时跳动——open
+    可能失真，**不得落盘、不得驱动策略**；final 仍要求首根完整/收盘/
+    backfill。只有 day forming 会置 True，其余周期/历史路径保持 False。
     """
 
     symbol: str
@@ -72,6 +77,7 @@ class Bar:
     # 有默认值故置于无默认字段之后（dataclass 要求）
     final: bool | None = True
     provisional: bool = False
+    partial: bool = False
 
     def __post_init__(self) -> None:
         if self.interval_minutes <= 0:

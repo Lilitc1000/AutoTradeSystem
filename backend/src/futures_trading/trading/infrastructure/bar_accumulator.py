@@ -62,6 +62,9 @@ class BarAccumulator:
                 # 写盘会让重启后的策略恢复/回测按暂定 OHLCV 决策。
                 if payload.get("provisional") is True:
                     continue
+                # day 缺首根的 partial forming（open 失真）同样不得落盘。
+                if payload.get("partial") is True:
+                    continue
                 bar = payload_to_bar(payload)
                 if bar is None:
                     continue
