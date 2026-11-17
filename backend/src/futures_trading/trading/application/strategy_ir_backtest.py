@@ -196,12 +196,16 @@ class IrBacktestEngine:
                 self.runtime.record_equity(current_ts)
             current_ts = event.close_ts
             self.runtime.advance_to(event.close_ts)
-            self.runtime.register_bar(event.bar)
-            if event.kind == "execution":
-                # 执行 bar 只撮合一次；重复投递（同一 final）不会二次成交。
-                self.runtime.on_execution_bar(event.bar)
-            elif event.kind == "signal":
-                self.runtime.on_signal_bar(event.bar, event.rule_id)
+            accepted = self.runtime.register_bar(event.bar)
+            # F-82：register_bar 拒绝的 provisional/partial/非 final bar 不得再
+            # 驱动执行或信号（实盘运行时同样 fail-closed）。重复/迟到但仍是
+            # final 的 bar 保持既有语义，交给 on_* 去重。
+            if accepted or not _is_non_final_bar(event.bar):
+                if event.kind == "execution":
+                    # 执行 bar 只撮合一次；重复投递（同一 final）不会二次成交。
+                    self.runtime.on_execution_bar(event.bar)
+                elif event.kind == "signal":
+                    self.runtime.on_signal_bar(event.bar, event.rule_id)
             result.bars_processed += 1
             if progress_callback is not None:
                 pct = min(100, processed * 100 // total)
@@ -416,6 +420,11 @@ def _report_rules(
 
 def _minutes(bar: Bar) -> timedelta:
     return timedelta(minutes=bar.interval_minutes)
+
+
+def _is_non_final_bar(bar: Bar) -> bool:
+    """F-82 行情门禁：provisional/partial/final!=True 均视为不可决策。"""
+    return bar.provisional or bar.partial or bar.final is not True
 
 
 __all__ = [

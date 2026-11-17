@@ -36,6 +36,8 @@ tests/application/test_strategy_ir_legacy.py
 tests/application/test_strategy_runtime_retired.py
 tests/application/test_strategy_ir_backtest.py
 tests/application/test_strategy_ir_runtime.py
+tests/application/test_strategy_live_runtime.py
+tests/application/test_strategy_live_store.py
 tests/application/test_backtest_service_ir.py
 tests/infrastructure/test_timeline_store.py
 tests/application/test_backtest_timeline_isolation.py
