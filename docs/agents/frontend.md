@@ -192,6 +192,13 @@
    一样是锁定质量：残留 executable tick 不得把它抬回实时，跨源 tick 整条拒绝。徽标用 `QuoteSourceBadge`
    （`CTP 实盘`/`TQ 仿真`/`TQ 研究`/`已收盘`/`行情不可用`/`已过期`）。口径见 `inventory.md §8.8`。
    品种详情打开时前端每 30s 调 `POST /api/market/ctp/manual-view` 续租（后端 TTL 60s），离开/切品种/切账号停止续租。
+7. **day forming `partial` 合并（2026-11-17）**：后端 day 缺窗口首根时 SSE/REST 行带 `partial=true, final=false`，
+   表示 `open/high/low/volume` 可能失真。前端 `lib/realtime_bar.ts` 规则：
+   - `partial` 行**只更新 `close`**，不得覆盖 REST 已加载的完整 OHLCV（REST 从本地完整 1m 聚合，SSE 启动 seed 可能缺首根）；
+   - `partial` 无论 `final` 字段如何都**不得登记 `finalized`**，也不得覆盖已定稿行；
+   - REST 同 ts 为 partial 而 SSE 同 ts 已完整时，以 SSE 为准（`bars` 重载不能把正确日 K 回退成 partial 值）；
+   - 日线末根 partial 时详情页显示「日线数据不完整」warning tag（`data-testid="bar-partial-hint"`），完整 day final/官方日线到达后消失。
+   **13:30 日盘补验 PENDING**：真实盘中验证 partial→完整 final 转换、close 跳动但不污染 OHLCV、tag 消失。
 
 ## klinecharts v10（踩坑定论，勿回退）
 

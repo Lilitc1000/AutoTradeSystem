@@ -14,7 +14,7 @@
 
 - 品种元数据：`GET /api/market/instruments`（注册表 + 日线 Parquet），取名称、交易所、乘数、最小变动价位、保证金率、昨收。
 - 实时行情：`GET /api/market/quote?symbol=` 经 `QuoteSnapshotReader` 按账号环境选源：SIM/研究读 TQ `md:last:{symbol}`，LIVE 只读当前 active 账号的 `md:ctp:last:{account_id}:{contract}`；响应带 `source/quality/environment/account_id`。LIVE 无 CTP 时显式 `quote_unavailable`，价格/涨跌幅显示 `--`，不回退 TQ/日线。前端同时订阅 `/api/stream?channels=md.tick.{symbol}`（payload 带 `source`），并每 10s 轮询快照；同源才续接，不同源整块切换。
-- K 线/分时：`GET /api/market/bars?symbol=&interval=&limit=`；`day` 读日线 Parquet，分钟周期优先读对应周期 Parquet，缺失时用 5m 重采样；页面额外加载 1m 作为分时回退数据。分时按交易日归属（夜盘归下一交易日）。
+- K 线/分时：`GET /api/market/bars?symbol=&interval=&limit=`；`day` 读日线 Parquet，分钟周期优先读对应周期 Parquet，缺失时用 5m 重采样；页面额外加载 1m 作为分时回退数据。分时按交易日归属（夜盘归下一交易日）。**day forming（2026-11-17）**：当日尚未有官方 day 行时，REST 从 1m 聚合返回 `final=false` 的 forming 行；缺窗口首根（夜盘 21:00/日盘首根）时额外 `partial=true`，表示 `open/high/low/volume` 可能失真，只供展示；官方 day 行到达后以官方为准，历史行/其他周期 `partial=false`。
 - 持仓：`GET /api/trading/positions?account_id=<activeId>`；`source=BROKER` 时来自 Redis `trade:broker_positions:{account_id}`（trade_gateway 周期写入，TTL 180s），否则回退本地 `trades` 投影（`source=LOCAL`）。返回 `broker_ok`、`broker_checked_at`、`local_positions`、`broker_positions`；每行含后端权威 `float_pnl`/`float_pnl_source`（本页不展示浮盈，仅用于权威口径）。页面不显示可平量数字，只用持仓判断平仓可用性与合约池。
 - 开仓：`POST /api/trading/orders`（`OPEN`），服务端写 `audit_log`（action=`manual_order`），再发布 Redis `trade.order` 由 trade_gateway 执行，返回 200 `accepted=true`。
 - 平仓：`POST /api/trading/close-tasks`，秒回 `202` 并创建后台隐藏任务；前端确认框立即关闭，失败只 toast `{contract} 平仓失败，剩余 {n} 手`，处理中为 `{contract} 平仓处理中`；任务不自动撤单。
@@ -54,6 +54,7 @@
 | 21 | 卖空或平仓时观察确认弹窗中的价格。 | 当前实现显示卖一价（买多视角），与实际报单使用的买一价可能不同（当前行为，见已知限制）。 | ✅ PASS（记录现状：确认弹窗显示卖一价，见已知限制） |
 | 22 | 平仓时填写止损/止盈/移动止损。 | 这些输入被页面忽略，不会随平仓任务提交（保护参数只能随开仓单设置）。 | ✅ PASS（设计行为） |
 | 23 | 持有与当前行情主力不同的合约（换月场景）时查看下单面板。 | 平仓合约池只来自实际持仓：面板显示“平仓合约”选择（如旧合约），默认选中持仓量最大的合约，确认时固定；平仓可正常落到旧合约。开仓仍按行情/当前合约。页面不显示可平量数字。 | ✅ PASS（F-03 已提交 `83f3832`；定向 E2E 15 passed；证据 `20261112/dashboard-no-inline-close/`） |
+| 24 | 日盘/夜盘盘中查看日线，且当日缺窗口首根（如盘中重启 tq_stream、订阅晚于夜盘 21:00）。 | 日线末根仍随 1m 实时跳动，但 `partial=true`、`final=false`：前端只更新 close，**不覆盖 REST 已加载的 open/high/low/volume**；工具栏显示「日线数据不完整」warning tag；该 partial 行不登记为已定稿。收盘/backfill 产出完整 day final（或官方日线到达）后，partial 标记消失、tag 隐藏，日线恢复完整 OHLCV。 | ⬜ PENDING（2026-11-17 代码未提交；**13:30 日盘补验** partial→final 与 tag 消失） |
 
 ## 已知限制/例外
 
@@ -61,6 +62,7 @@
 - **LIVE 行情不可用是正常状态**：LIVE 只读本账号 CTP 快照，未订阅/无 tick/无权限/过期时返回 `quote_unavailable`，页面显示 `--` + 原因徽标，开仓/保护单/R-10 前端入口禁用（后端仍 fail-closed）；不得用 TQ/日线/旧价替代。SIM 以 TQ 为主，CTP 可用时整体兜底。
 - **打开详情页会动态订阅 CTP（MANUAL_VIEW，2026-11-17）**：页面进入后按当前 active 账号调 `POST /api/market/ctp/manual-view` 登记该品种主力合约，停留期间每 30s 续租；离开/切品种/切账号停止续租，后端租约默认 60s 到期后退订。无固定 `rb2701` bootstrap；无权限/无 tick/会话关闭由能力探测如实显示原因，不冒充有行情。优先用持仓/策略已有订阅来源，`MANUAL_VIEW` 不替代它们。
 - **收盘后为 `closed`（2026-11-17）**：最近一段 session 已结束且无新 tick 时，最后一份同源快照质量 `closed`——保留最近收盘价、同源 `pre_settlement` 涨跌幅与盘口展示，徽标「已收盘」、`executable=false`，开仓/保护单入口禁用；`stale` 只用于盘中异常停更。快照 TTL 14 天，跨周末/长假仍可展示上一交易日收盘。
+- **日线 partial（2026-11-17，13:30 补验 PENDING）**：当日日线由 1m 聚合的 forming 行在盘中随行情变化；若启动晚于窗口首根（夜盘 21:00 / 商品日盘 09:00 / CFFEX 09:30）或存在数据缺口，后端标 `partial=true`，`open/high/low/volume` 可能失真，**只供展示、不落盘、不驱动策略**。前端 `lib/realtime_bar.ts` 对 partial 行只更新 `close`，不覆盖 REST 完整 OHLCV；工具栏显示「日线数据不完整」（`data-testid="bar-partial-hint"`），不把 partial 登记为定稿。完整 day final/官方日线到达后标记与 tag 消失。**待 13:30 日盘真实链路补验。**
 - **行情回退仅限非 LIVE**：无 active 账号或 SIM 且 TQ 无快照时，后端可回落日线静态展示（无 `source/quality`、不用于执行），页面不应把它显示为实时涨跌；LIVE 不回落日线。
 - **平多/平空均已接入**：`OrderPanel` 提供“平多”“平空”两个独立入口；平仓目标合约取自实际持仓合约（`heldContractsOf`/`closeContracts`），多合约持仓时可显式选择，打开确认框即固定；平仓创建后台任务（202），确认框确认后立即关闭；页面不显示可平量数字。
 - **平仓任务完全隐藏（F-10）**：页面不显示任务 ID、重试次数、子单或“平仓中”；失败只 toast 品种+剩余手数；不自动撤单，遗留挂单到总览“当前挂单”处理。真实 CTP 平仓任务 2026-11-12 已 PASS（DONE）。

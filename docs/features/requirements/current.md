@@ -61,7 +61,7 @@
 > 2026-11-15 B6.5 回写：R-11.7/R-11.8、R-02 由 `PARTIAL` 升级 `VERIFIED_DONE`（VD 63→66、PARTIAL 14→11）；R-11.9 仍 `PARTIAL`（明确单信号，多周期扫描留 B8/R-23）；R-03 保持 `PARTIAL`（扫描参数/网格已表单化，策略新建 JSON 归 R-24）。
 > 2026-11-15 **B7.1/B7.2 回写**：R-20/R-21/R-22/R-24 与 **R-11.10** 由 `PARTIAL`/`MISSING`/`IMPLEMENTED_UNVERIFIED` 升级 `VERIFIED_DONE`（VD 66→71、PARTIAL 11→10、IU 36→35、MISSING 4→1）；**R-23 多周期多规则仍 `MISSING`**（本批未涉及，留 B8）。R-21 真实数据 stale 分支未验（非阻塞，见 §7.1.2）。
 > 2026-11-15 **B8/R-23 拆分（v3 delta，不改冻结号）**：R-23 按 `docs/features/strategy-ir-and-runtime.md §16.2` 与用户 2026-11-15 指令拆为 **R-23.1～R-23.8**（配置形态由 `context→trigger` 二段式替代为 **STRATEGY_PLAN + Strategy IR v1 / CODE**；旧二段式标 `SUPERSEDED`）。**父项 R-23 与 8 个子项均为 `MISSING`**（计划 B8-A～E，尚未实现）；叶子条目 121→128、MISSING 1→8，其余计数不变。**设计完成不等于实现完成，本 delta 不升级任何子项。**
-> 2026-11-17 **行情链路 delta（不改冻结号/不改叶子状态）**：`SRC-F80` 口径按当前代码增补——tq_stream 只订阅 quote+1m（其余周期本地 session 聚合）、快照 TTL 14 天 + `closed` 收盘质量（可展示不可执行、`stale` 仅盘中）、CTP 不发 `md.bar`、MANUAL_VIEW 默认 60s 短租且前端 30s 续租且无固定 bootstrap、`build_intervals` 默认保留官方 K 只补空白 + maintenance 末根/末桶门禁。**本 delta 只同步现状口径，不新增/升级任何需求叶子，不改变 §0.3 统计**；实现尚未提交，验收证据待补。
+> 2026-11-17 **行情链路 delta（不改冻结号/不改叶子状态）**：`SRC-F80` 口径按当前代码增补——tq_stream 只订阅 quote+1m（其余周期本地 session 聚合）、快照 TTL 14 天 + `closed` 收盘质量（可展示不可执行、`stale` 仅盘中）、CTP 不发 `md.bar`、MANUAL_VIEW 默认 60s 短租且前端 30s 续租且无固定 bootstrap、`build_intervals` 默认保留官方 K 只补空白 + maintenance 末根/末桶门禁、**day 缺首根盘中发布 `partial=true/final=false` forming（只展示、不落盘、不驱动策略；REST 同口径；前端 partial 只更新 close、不覆盖 REST OHLCV 并显示「日线数据不完整」）**、tq_stream 启动用本地完整当日 1m + TQ 覆盖 seed 避免 day open/high/volume 失真。**本 delta 只同步现状口径，不新增/升级任何需求叶子，不改变 §0.3 统计**；实现尚未提交，验收证据待补（**day partial 待 13:30 日盘补验 PENDING**）。
 
 ### 0.4 冻结变更记录（历史靠 git，不设平行账本）
 

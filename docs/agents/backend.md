@@ -263,6 +263,8 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   与 argparse 描述已同步为“min1 聚合层短期保留、1m 主历史不清理”，以 `--interval min1` 的实际调用为准（K-05/F-21）
 - tq_stream 启动配置：默认 **全部注册品种（当前 86）× 只订阅 1m**（`TQ_SYMBOLS` 可覆盖；`--intervals` 只接受 1m）。
   **3m/5m/15m/30m/60m/4h/day 全部由 1m 本地 session 聚合**（`bar_aggregation.MultiIntervalAggregator`：按交易时段/午休/夜盘/收盘边界判桶，day 按交易日归属、夜盘归下一交易日；final 落 Parquet、forming 只发布；tick 兜底末根标 `provisional=true, source=tick` 只发 Redis 不落盘）。
+  **day 缺首根（2026-11-17）**：启动晚于夜盘 21:00/日盘首根或数据缺口时，盘中仍发布 `partial=true, final=false` 的 day forming——**只展示、不落盘、不驱动策略**（`Bar.partial` 经总线/SDK 透传，`BarAccumulator`/`StrategyRuntime`/落盘队列均过滤）；首根完整且到收盘或 backfill 后才有 day final。REST `/api/market/bars?interval=day` 的 forming 同口径（缺首根 `partial=true, final=false`，官方 day 行始终优先；历史行/其他周期 `partial=false`）。
+  **启动 day seed**：tq_stream 启动时先用本地 1m Parquet 的当前交易日完整窗口（`load_bars_range` 按 ts 下推 `[day_window_start, min(day_window_end, now))`）打底，再与 TQ 200 根 1m 合并——同 ts 以 TQ 最新值覆盖、保留本地独有的窗口首根，避免日盘重启时 day `open/high/volume` 失真；交易日历不可用/无本地窗口则跳过 seed，day 按 partial 展示而不是伪装完整。
   不再有 86×4=344 个多周期订阅与 TQ 限流；盘中重启可补 1m 缺口上限 `data_length=200`，超窗须 backfill。`ATS_PERSIST_BARS` 控制全周期落盘（兼容旧名 `ATS_PERSIST_MIN1`）
 - 行情分源（F-80，已提交 `4dfdb60`；2026-11-17 增补）：`md:last:{symbol}` 语义为 **TQ-only**；CTP 只写账号级
   `md:ctp:last:{account_id}:{contract}`，**CTP 源不发布 `md.bar`**（bar 唯一源 tq_stream，避免 CTP tick 聚合覆盖 TQ final）；读端统一 `QuoteSnapshotReader`，LIVE 无 CTP 即
