@@ -11,6 +11,7 @@ from sqlalchemy import select
 
 from futures_trading.common.errors import ValidationError
 from futures_trading.common.security import hash_password, verify_password
+from futures_trading.common.settings import settings
 from futures_trading.trading.application import (
     quota_service,
     strategy_intent_service,
@@ -581,9 +582,11 @@ class TestQuotas:
             )
 
     async def test_instance_create_quota_and_live_quota_moved_to_start(
-        self, services: Database
+        self, services: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """B-016/D-16-8：创建不校验实盘配额；启动按绑定 LIVE 账号计数。"""
+        # P0：LIVE 启动先过能力门禁；本用例只验证配额顺序。
+        monkeypatch.setattr(settings, "live_execution_capability", "PASS")
         user = await _seed_user(
             services, live_enabled=True, max_instances=1, max_live_instances=0
         )
@@ -613,9 +616,10 @@ class TestQuotas:
             )
 
     async def test_admin_live_instance_quota_is_not_bypassed(
-        self, services: Database
+        self, services: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """F-102=A：admin 也受 max_live_instances 限制，运行时不跳过配额。"""
+        monkeypatch.setattr(settings, "live_execution_capability", "PASS")
         admin = await _seed_admin(services, "root-admin")
         async with services.session() as session:
             session.add(UserQuota(user_id=admin.id, max_live_instances=1))

@@ -68,6 +68,11 @@ from .strategy_intent_service import (
     cancel_intents_for_instance_in_session,
 )
 from .strategy_ir_validate import validate_ir_payload, validate_plan_payload
+from .strategy_live_gate import (
+    CODE_ACCOUNT_ENV_UNKNOWN,
+    CODE_CAPABILITY_UNAVAILABLE,
+    evaluate_live_account_gate,
+)
 from .strategy_runtime_state import delete_runtime_state, read_runtime_state
 
 ACTIVE_STATUSES = ("STARTING", "RECOVERING", "RUNNING")
@@ -1596,6 +1601,48 @@ async def start_instance(
                 },
             )
             raise ValidationError("实盘权限已关闭，不能启动绑定实盘账号的实例；请联系管理员")
+        # B8-C4 P0：API 同步执行启动门禁（环境声明/权限/能力）。LIVE 能力
+        # 未 PASS 或账号环境未声明时立即 422，不能用“先写 STARTING、等
+        # supervisor 再拒绝”的异步窗口放行；supervisor 仍保留同一门禁兜底。
+        if environment == "LIVE":
+            gate = evaluate_live_account_gate(
+                instance_id=instance_id,
+                instance_owner_id=instance.owner_id,
+                declared_environment=environment,
+                account=account,
+                owner=owner,
+            )
+            if not gate.allowed:
+                reason_code = gate.reason_code or CODE_CAPABILITY_UNAVAILABLE
+                if reason_code in (
+                    CODE_ACCOUNT_ENV_UNKNOWN,
+                    CODE_CAPABILITY_UNAVAILABLE,
+                ):
+                    # 环境未知与能力未通过对外统一为不可执行实盘（D-B8-01）。
+                    reason_code = "EXECUTION_CAPABILITY_UNAVAILABLE"
+                reason = gate.reason or "LIVE 实盘启动门禁未通过，拒绝启动"
+                await record_audit(
+                    "strategy.start_rejected",
+                    actor_name,
+                    {
+                        "instance_id": instance_id,
+                        "owner_id": instance.owner_id,
+                        "account_id": int(account.id),
+                        "reason_code": reason_code,
+                        "reason": reason,
+                        "environment": environment,
+                        "gate": "startup",
+                    },
+                )
+                raise StrategyContractError(
+                    422,
+                    reason_code,
+                    reason,
+                    instance_id=instance_id,
+                    account_id=int(account.id),
+                    environment=environment,
+                    gate_detail=gate.detail,
+                )
         if instance.owner_id is not None:
             try:
                 await ensure_instance_start(

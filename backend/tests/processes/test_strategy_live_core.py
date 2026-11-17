@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 
@@ -17,6 +18,7 @@ from futures_trading.processes import strategy_core
 from futures_trading.sandbox_protocol import bar_to_payload
 from futures_trading.trading.application import strategy_live_runtime
 from futures_trading.trading.application.dtos import Bar
+from futures_trading.trading.application.strategy_live_gate import LiveGateResult
 from futures_trading.trading.application.strategy_live_runtime import (
     LateFill,
     LiveIntent,
@@ -89,21 +91,92 @@ async def test_legacy_is_rejected_without_old_runtime(
     assert rejections[-1][1] == "LEGACY_STRATEGY_RETIRED"
 
 
-async def test_live_environment_is_fail_closed(
+async def test_live_environment_without_capability_is_fail_closed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """LIVE 能力门禁未通过：拒绝启动，不降级 SIM/replay。"""
     rejections = _record_rejections(monkeypatch)
+    live = replace(_live(), environment="LIVE")
 
-    async def fake_payload(
-        _instance_id: str, *, account_id: int | None = None  # noqa: ARG001
-    ) -> dict[str, object]:
-        return _payload(runtime_kind="IR", environment="LIVE")
+    async def fake_load(_instance_id: str) -> LiveInstance:
+        return live
 
-    monkeypatch.setattr(strategy_core, "load_runtime_payload", fake_payload)
-    await strategy_core.StrategySupervisor()._run_instance("si-live-core")
+    async def fake_gate(_live: LiveInstance) -> LiveGateResult:
+        return LiveGateResult(
+            allowed=False,
+            environment="LIVE",
+            reason_code=strategy_core.LIVE_DISABLED_CODE,
+            reason="LIVE 实盘运行未启用：tick 能力门禁未通过（D-B8-01）",
+        )
+
+    monkeypatch.setattr(strategy_core, "load_live_instance", fake_load)
+    monkeypatch.setattr(strategy_core, "evaluate_live_gate", fake_gate)
+    await strategy_core.StrategySupervisor()._run_live_instance(
+        "si-live-core", _payload(runtime_kind="IR", environment="LIVE")
+    )
     assert rejections
     assert rejections[-1][1] == strategy_core.LIVE_DISABLED_CODE
     assert "tick 能力门禁" in rejections[-1][2]
+
+
+async def test_live_gate_passes_to_same_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """门禁通过后 LIVE 与 SIM 走同一个 live loop，不产生 SIM 专属分支。"""
+    live = replace(_live(), environment="LIVE")
+    routed: list[tuple[str, bool]] = []
+
+    async def fake_load(_instance_id: str) -> LiveInstance:
+        return live
+
+    async def fake_gate(_live: LiveInstance) -> LiveGateResult:
+        return LiveGateResult(
+            allowed=True,
+            environment="LIVE",
+            retained_only=True,
+            capability_required=True,
+        )
+
+    async def fake_loop(
+        self: strategy_core.StrategySupervisor,  # noqa: ARG001
+        loaded: LiveInstance,
+        *,
+        owner_id: object = None,  # noqa: ARG001
+        external_positions: set[str] | None = None,  # noqa: ARG001
+        retained_only: bool = False,
+    ) -> None:
+        routed.append((loaded.environment, retained_only))
+
+    monkeypatch.setattr(strategy_core, "load_live_instance", fake_load)
+    monkeypatch.setattr(strategy_core, "evaluate_live_gate", fake_gate)
+    monkeypatch.setattr(
+        strategy_core.StrategySupervisor, "_run_live_loop", fake_loop
+    )
+    await strategy_core.StrategySupervisor()._run_live_instance(
+        "si-live-core", _payload(runtime_kind="IR", environment="LIVE")
+    )
+    assert routed == [("LIVE", True)]
+
+
+async def test_payload_environment_mismatch_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rejections = _record_rejections(monkeypatch)
+    live = replace(_live(), environment="LIVE")
+
+    async def fake_load(_instance_id: str) -> LiveInstance:
+        return live
+
+    async def fake_gate(_live: LiveInstance) -> LiveGateResult:
+        return LiveGateResult(allowed=True, environment="LIVE")
+
+    monkeypatch.setattr(strategy_core, "load_live_instance", fake_load)
+    monkeypatch.setattr(strategy_core, "evaluate_live_gate", fake_gate)
+    await strategy_core.StrategySupervisor()._run_live_instance(
+        "si-live-core", _payload(runtime_kind="IR", environment="SIM")
+    )
+    assert rejections
+    assert rejections[-1][1] == "EXECUTION_ENV_MISMATCH"
 
 
 @pytest.mark.parametrize("runtime_kind", ["IR", "CODE"])
@@ -1108,3 +1181,189 @@ async def test_code_sandbox_parent_publishes_trade_order_after_flush(
     # C3 P0：保护单参数必须随报单发布，而不是停在 runtime 内存。
     assert payload["stop_loss_price"] == "3400"
     assert payload["take_profit_price"] == "3600"
+
+
+class _GateRuntime:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str | None, str | None]] = []
+        self.quote_calls: list[tuple[str, str, str | None]] = []
+
+    def set_live_blocked(
+        self,
+        reason: str | None,
+        *,
+        detail: str | None = None,
+        ts: object = None,  # noqa: ARG002 - 保持 runtime 调用签名
+    ) -> bool:
+        self.calls.append((reason, detail))
+        return True
+
+    def set_quote_blocked(
+        self,
+        symbol: str,
+        contract: str,
+        reason: str | None,
+        *,
+        detail: str | None = None,
+        ts: object = None,  # noqa: ARG002 - 保持 runtime 调用签名
+    ) -> bool:
+        self.quote_calls.append((symbol, contract, reason))
+        self.calls.append((reason, detail))
+        return True
+
+
+def _exec_bar() -> Bar:
+    return Bar(
+        symbol="rb",
+        interval_minutes=1,
+        ts=datetime(2026, 1, 5, 9, 0),
+        open=Price(Decimal("3500")),
+        high=Price(Decimal("3505")),
+        low=Price(Decimal("3495")),
+        close=Price(Decimal("3500")),
+        volume=Quantity(Decimal("100")),
+        contract="rb2510",
+        final=True,
+    )
+
+
+async def test_live_execution_gate_blocks_on_quote_then_recovers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime = _GateRuntime()
+    live = replace(_live(), environment="LIVE")
+    audits: list[tuple[str, dict[str, object]]] = []
+
+    async def fake_audit(action: str, _actor: str, detail: dict[str, object]) -> None:
+        audits.append((action, detail))
+
+    async def fake_log(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    state = {"block": True}
+
+    async def fake_quote(**_kwargs: object) -> str | None:
+        return "unavailable:CTP_NO_TICK" if state["block"] else None
+
+    async def fake_session(**_kwargs: object) -> str | None:
+        return None
+
+    monkeypatch.setattr(strategy_core, "live_quote_unavailable_reason", fake_quote)
+    monkeypatch.setattr(strategy_core, "live_trade_session_blocked", fake_session)
+    monkeypatch.setattr(strategy_core, "record_audit", fake_audit)
+    monkeypatch.setattr(strategy_core, "log_message", fake_log)
+    supervisor = strategy_core.StrategySupervisor()
+    assert await supervisor._apply_live_execution_gate(runtime, live, _exec_bar())
+    assert runtime.calls[-1][0] == strategy_core.BLOCK_QUOTE_UNAVAILABLE
+    assert audits[-1][0] == "strategy.live_feed_blocked"
+
+    state["block"] = False
+    assert await supervisor._apply_live_execution_gate(runtime, live, _exec_bar())
+    assert runtime.calls[-1][0] is None
+    assert audits[-1][0] == "strategy.live_feed_recovered"
+
+
+async def test_live_execution_gate_blocks_on_trade_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime = _GateRuntime()
+    live = replace(_live(), environment="LIVE")
+
+    async def fake_quote(**_kwargs: object) -> str | None:
+        return None
+
+    async def fake_session(**_kwargs: object) -> str | None:
+        return "RECONCILE_BLOCKED:QUERY_UNAVAILABLE:timeout"
+
+    async def noop(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr(strategy_core, "live_quote_unavailable_reason", fake_quote)
+    monkeypatch.setattr(strategy_core, "live_trade_session_blocked", fake_session)
+    monkeypatch.setattr(strategy_core, "record_audit", noop)
+    monkeypatch.setattr(strategy_core, "log_message", noop)
+    supervisor = strategy_core.StrategySupervisor()
+    assert await supervisor._apply_live_execution_gate(runtime, live, _exec_bar())
+    assert runtime.calls[-1][0] == strategy_core.BLOCK_TRADE_SESSION_UNAVAILABLE
+
+
+async def test_sim_execution_does_not_touch_live_gates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime = _GateRuntime()
+
+    async def forbidden(**_kwargs: object) -> str | None:
+        raise AssertionError("SIM 不得读取 LIVE 行情/对账门禁")
+
+    monkeypatch.setattr(strategy_core, "live_quote_unavailable_reason", forbidden)
+    monkeypatch.setattr(strategy_core, "live_trade_session_blocked", forbidden)
+    supervisor = strategy_core.StrategySupervisor()
+    assert (
+        await supervisor._apply_live_execution_gate(runtime, _live(), _exec_bar())
+        is False
+    )
+    assert runtime.calls == []
+
+
+async def test_trade_session_gate_precedes_quote(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P0：账号级会话不可用时优先实例级阻断，不再逐品种读行情。"""
+    runtime = _GateRuntime()
+    live = replace(_live(), environment="LIVE")
+    quote_called: list[object] = []
+
+    async def fake_quote(**_kwargs: object) -> str | None:
+        quote_called.append(True)
+        return "unavailable:CTP_NO_TICK"
+
+    async def fake_session(**_kwargs: object) -> str | None:
+        return "RECONCILE_STATUS_MISSING"
+
+    async def noop(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr(strategy_core, "live_quote_unavailable_reason", fake_quote)
+    monkeypatch.setattr(strategy_core, "live_trade_session_blocked", fake_session)
+    monkeypatch.setattr(strategy_core, "record_audit", noop)
+    monkeypatch.setattr(strategy_core, "log_message", noop)
+    supervisor = strategy_core.StrategySupervisor()
+    assert await supervisor._apply_live_execution_gate(runtime, live, _exec_bar())
+    assert runtime.calls[-1][0] == strategy_core.BLOCK_TRADE_SESSION_UNAVAILABLE
+    assert quote_called == []
+    assert runtime.quote_calls == []
+
+
+async def test_quote_gate_is_per_symbol_contract(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P0：单品种行情不可用只阻断该 (symbol, contract)，其它品种正常。"""
+    runtime = _GateRuntime()
+    live = replace(_live(), environment="LIVE")
+    unavailable = {"rb"}
+
+    async def fake_quote(*, symbol: str, **_kwargs: object) -> str | None:
+        return "unavailable:CTP_NO_TICK" if symbol in unavailable else None
+
+    async def fake_session(**_kwargs: object) -> str | None:
+        return None
+
+    async def noop(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr(strategy_core, "live_quote_unavailable_reason", fake_quote)
+    monkeypatch.setattr(strategy_core, "live_trade_session_blocked", fake_session)
+    monkeypatch.setattr(strategy_core, "record_audit", noop)
+    monkeypatch.setattr(strategy_core, "log_message", noop)
+    supervisor = strategy_core.StrategySupervisor()
+    assert await supervisor._apply_live_execution_gate(runtime, live, _exec_bar())
+    assert runtime.quote_calls[-1] == (
+        "rb",
+        "rb2510",
+        strategy_core.BLOCK_QUOTE_UNAVAILABLE,
+    )
+    # 另一个品种行情正常：只清除它自己的阻断，不得复用 rb 的差异。
+    cu_bar = replace(_exec_bar(), symbol="cu", contract="cu2510")
+    unavailable.clear()
+    await supervisor._apply_live_execution_gate(runtime, live, cu_bar)
+    assert runtime.quote_calls[-1] == ("cu", "cu2510", None)

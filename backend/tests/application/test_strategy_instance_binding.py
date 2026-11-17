@@ -17,11 +17,13 @@ from sqlalchemy import select
 
 from futures_trading.common.errors import ValidationError
 from futures_trading.common.security import hash_password
+from futures_trading.common.settings import settings
 from futures_trading.trading.application import (
     quota_service,
     strategy_intent_service,
     strategy_service,
 )
+from futures_trading.trading.application.strategy_service import StrategyContractError
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     AuditLog,
@@ -262,7 +264,11 @@ class TestStartBinding:
         audits = await _audit_actions(services, "strategy.start_rejected")
         assert audits[-1].detail["reason_code"] == "LIVE_DISABLED"
 
-    async def test_binds_live_with_live_enabled(self, services: Database) -> None:
+    async def test_binds_live_with_live_enabled(
+        self, services: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # P0：LIVE 启动必须能力门禁 PASS，API 同步判定与 supervisor 同源。
+        monkeypatch.setattr(settings, "live_execution_capability", "PASS")
         user = await _seed_user(services, live_enabled=True)
         await _seed_account(services, 803, owner_id=user.id, environment="LIVE")
         strategy_id = await _create_strategy(user)
@@ -421,3 +427,56 @@ class TestStartBinding:
         assert row.status == "STOPPED"
         assert row.account_id is None
         assert row.bound_at is None
+
+
+async def test_live_start_without_capability_is_422(
+    services: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P0：LIVE 未 PASS 能力门禁 → API 同步 422，不写 STARTING。"""
+    monkeypatch.setattr(settings, "live_execution_capability", "")
+    user = await _seed_user(services, username="cap-user", live_enabled=True)
+    await _seed_account(services, 805, owner_id=user.id, environment="LIVE")
+    strategy_id = await _create_strategy(user)
+    instance = await strategy_service.create_instance(
+        strategy_id, version=1, owner_id=user.id, is_admin=False
+    )
+    with pytest.raises(StrategyContractError) as caught:
+        await strategy_service.start_instance(
+            instance["instance_id"],
+            actor_id=user.id,
+            actor_name=user.username,
+            is_admin=False,
+        )
+    assert caught.value.status_code == 422
+    assert caught.value.code == "EXECUTION_CAPABILITY_UNAVAILABLE"
+    row = await _get_instance(services, instance["instance_id"])
+    assert row.status == "STOPPED"
+    assert row.account_id is None
+    assert row.execution_environment is None
+    audits = await _audit_actions(services, "strategy.start_rejected")
+    assert audits[-1].detail["reason_code"] == "EXECUTION_CAPABILITY_UNAVAILABLE"
+
+
+async def test_live_start_with_unknown_account_environment_is_422(
+    services: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P0：账号环境未声明（UNKNOWN → effective LIVE）也 422，不得放行实盘。"""
+    monkeypatch.setattr(settings, "live_execution_capability", "PASS")
+    user = await _seed_user(services, username="env-user", live_enabled=True)
+    await _seed_account(services, 806, owner_id=user.id, environment="UNKNOWN")
+    strategy_id = await _create_strategy(user)
+    instance = await strategy_service.create_instance(
+        strategy_id, version=1, owner_id=user.id, is_admin=False
+    )
+    with pytest.raises(StrategyContractError) as caught:
+        await strategy_service.start_instance(
+            instance["instance_id"],
+            actor_id=user.id,
+            actor_name=user.username,
+            is_admin=False,
+        )
+    assert caught.value.status_code == 422
+    assert caught.value.code == "EXECUTION_CAPABILITY_UNAVAILABLE"
+    row = await _get_instance(services, instance["instance_id"])
+    assert row.status == "STOPPED"
+    assert row.account_id is None

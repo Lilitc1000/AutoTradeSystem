@@ -1107,3 +1107,172 @@ class TestCodeSandboxRuntime:
             and event.payload.get("error") == "RuntimeError"
             for event in runtime.events
         )
+
+
+class TestB8C4LiveBlockAndDraining:
+    """B8-C4：DRAINING/链路阻断只取消未执行 OPEN，CLOSE 与恢复语义保留。"""
+
+    def _pending_open(self) -> Any:
+        spec = _spec(ir=_ir())
+        runtime = create_live_runtime(
+            spec, bars={("rb", "1m"): _exec_bars(count=20)}
+        )
+        signal = _bar("rb", 15, BASE, "3500")
+        runtime.register_bar(signal)
+        runtime.on_signal_bar(signal, "s1")
+        intents = [item for item in runtime.intents if item.action == "OPEN"]
+        assert len(intents) == 1
+        assert intents[0].status in {"PENDING", "EXECUTING", "UNKNOWN"}
+        return runtime, intents[0]
+
+    def test_draining_cancels_pending_open_only(self) -> None:
+        runtime, intent = self._pending_open()
+        runtime.set_draining(True)
+        current = {item.intent_key: item for item in runtime.intents}[intent.intent_key]
+        assert current.status == "CANCELLED"
+        assert current.cancel_reason == "DRAINING"
+        assert any(event.event_type == "INTENT_CANCELLED" for event in runtime.events)
+        # 重复设置不得重复取消/写事件。
+        before = len(
+            [event for event in runtime.events if event.event_type == "INTENT_CANCELLED"]
+        )
+        runtime.set_draining(True)
+        after = len(
+            [event for event in runtime.events if event.event_type == "INTENT_CANCELLED"]
+        )
+        assert before == after
+
+    def test_live_block_cancels_open_and_recovers(self) -> None:
+        runtime, intent = self._pending_open()
+        assert runtime.set_live_blocked(
+            "QUOTE_UNAVAILABLE", detail="rb/rb2510: unavailable"
+        )
+        assert runtime.live_block_reason == "QUOTE_UNAVAILABLE"
+        current = {item.intent_key: item for item in runtime.intents}[intent.intent_key]
+        assert current.status == "CANCELLED"
+        assert current.cancel_reason == "QUOTE_UNAVAILABLE"
+        assert any(event.event_type == "DATA_GAP" for event in runtime.events)
+        # 幂等：同一原因重复设置不重复写事件。
+        assert runtime.set_live_blocked("QUOTE_UNAVAILABLE") is False
+        assert runtime.set_live_blocked(None)
+        assert runtime.live_block_reason is None
+        assert any(
+            event.event_type == "DATA_GAP_RECOVERED" for event in runtime.events
+        )
+
+    def test_blocked_signal_does_not_create_open_intent(self) -> None:
+        runtime = create_live_runtime(
+            _spec(ir=_ir()), bars={("rb", "1m"): _exec_bars(count=20)}
+        )
+        runtime.set_live_blocked("DATA_GAP", detail="交易会话不可用")
+        signal = _bar("rb", 15, BASE + timedelta(minutes=15), "3500")
+        runtime.register_bar(signal)
+        runtime.on_signal_bar(signal, "s1")
+        assert [item for item in runtime.intents if item.action == "OPEN"] == []
+        rejected = [
+            event for event in runtime.events if event.event_type == "INTENT_REJECTED"
+        ]
+        assert rejected
+        assert rejected[-1].payload.get("error_code") == "LIVE_FEED_UNAVAILABLE"
+
+    def test_code_book_cancels_pending_open_only(self) -> None:
+        created: list[Any] = []
+
+        def emit(event_type: str, **kwargs: Any) -> None:
+            created.append((event_type, kwargs))
+
+        book = strategy_live_runtime.LiveIntentBook(
+            instance_id="si-book",
+            account_id=7,
+            execution_timeframe="1m",
+            execution_opens={"rb": [BASE, BASE + timedelta(minutes=1)]},
+            emit=emit,
+        )
+        book.enable_live()
+        book.create(
+            rule_id="s1",
+            symbol="rb",
+            contract="rb2510",
+            action="OPEN",
+            direction="LONG",
+            quantity=Decimal("1"),
+            signal_bar_close_ts=BASE,
+            signal_bar_close=Decimal("3500"),
+            signal_timeframe="15m",
+            reason="test",
+        )
+        cancelled = book.cancel_pending_opens("DRAINING", BASE + timedelta(minutes=1))
+        assert len(cancelled) == 1
+        assert cancelled[0].status == "CANCELLED"
+        assert cancelled[0].cancel_reason == "DRAINING"
+        assert book.cancel_pending_opens("DRAINING", BASE) == []
+
+
+class TestB8C4QuoteBlockIsolation:
+    """P0：行情不可用按 (symbol, contract) 隔离，不波及其它品种。"""
+
+    def _two_symbol_runtime(self) -> Any:
+        spec = _spec(
+            plan=_plan(["rb", "cu"]),
+            ir=_ir(symbols=["rb", "cu"], rules=[_rule(symbols=["rb", "cu"])]),
+        )
+        runtime = create_live_runtime(
+            spec,
+            bars={
+                ("rb", "1m"): _exec_bars("rb", count=20),
+                ("cu", "1m"): _exec_bars("cu", count=20),
+            },
+        )
+        for symbol in ("rb", "cu"):
+            signal = _bar(symbol, 15, BASE, "3500")
+            runtime.register_bar(signal)
+            runtime.on_signal_bar(signal, "s1")
+        return runtime
+
+    def test_quote_block_only_cancels_matching_contract(self) -> None:
+        runtime = self._two_symbol_runtime()
+        opens = {item.symbol: item for item in runtime.intents if item.action == "OPEN"}
+        assert set(opens) == {"rb", "cu"}
+        assert runtime.set_quote_blocked(
+            "rb", "rb2510", "QUOTE_UNAVAILABLE", detail="rb/rb2510: unavailable"
+        )
+        current = {
+            item.symbol: item for item in runtime.intents if item.action == "OPEN"
+        }
+        assert current["rb"].status == "CANCELLED"
+        assert current["rb"].cancel_reason == "QUOTE_UNAVAILABLE"
+        # cu 的未执行开仓不受影响。
+        assert current["cu"].status == "PENDING"
+        assert runtime.quote_blocked_reason("rb", "rb2510") == "QUOTE_UNAVAILABLE"
+        assert runtime.quote_blocked_reason("cu", "cu2510") is None
+        assert runtime.live_block_reason == "QUOTE_UNAVAILABLE"
+        assert any(
+            event.event_type == "DATA_GAP"
+            and event.payload.get("scope") == "quote"
+            and event.symbol == "rb"
+            for event in runtime.events
+        )
+        # 恢复只清除该合约；重复/恢复幂等。
+        assert runtime.set_quote_blocked("rb", "rb2510", None)
+        assert runtime.set_quote_blocked("rb", "rb2510", None) is False
+        assert runtime.quote_blocked_reason("rb", "rb2510") is None
+        assert any(
+            event.event_type == "DATA_GAP_RECOVERED"
+            and event.payload.get("scope") == "quote"
+            for event in runtime.events
+        )
+
+    def test_quote_block_does_not_cancel_other_contract_on_same_symbol(self) -> None:
+        spec = _spec(ir=_ir())
+        runtime = create_live_runtime(
+            spec, bars={("rb", "1m"): _exec_bars("rb", count=20)}
+        )
+        signal = _bar("rb", 15, BASE, "3500", contract="rb2510")
+        runtime.register_bar(signal)
+        runtime.on_signal_bar(signal, "s1")
+        assert runtime.set_quote_blocked("rb", "rb2601", "QUOTE_UNAVAILABLE")
+        open_intent = next(
+            item for item in runtime.intents if item.action == "OPEN"
+        )
+        # 阻断的是另一个合约（换月后的合约），当前 intent 不取消。
+        assert open_intent.status == "PENDING"

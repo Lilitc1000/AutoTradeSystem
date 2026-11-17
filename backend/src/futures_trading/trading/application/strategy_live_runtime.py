@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 from bisect import bisect_right
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -76,6 +77,8 @@ from .strategy_ir_runtime import (
     _intent_key,
     _RuleState,
 )
+
+logger = logging.getLogger(__name__)
 
 LIVE_KIND_IR = "IR"
 LIVE_KIND_CODE = "CODE"
@@ -669,6 +672,14 @@ class IrLiveRuntime(IrRuntime):
         }
         self._last_rejected_bar: Bar | None = None
         self._recovering = False
+        # B8-C4：行情/交易会话不可用时的运行期阻断（只减仓）。与 DRAINING
+        # 分开记录，便于产生 DATA_GAP/DATA_GAP_RECOVERED 与保留原因。
+        self._live_block_reason: str | None = None
+        self._live_block_detail: str | None = None
+        # P0：行情不可用按 (symbol, contract) 隔离，避免单品种行情缺失
+        # 取消/阻断其它品种的新开仓；账号级会话/对账才用实例级阻断。
+        self._quote_blocked: dict[tuple[str, str], str] = {}
+        self._quote_blocked_detail: dict[tuple[str, str], str | None] = {}
 
     # ---- live 模式 ----
     def enable_live(self) -> None:
@@ -683,9 +694,186 @@ class IrLiveRuntime(IrRuntime):
     def live_mode(self) -> bool:
         return self._live
 
+    @property
+    def recovering(self) -> bool:
+        """恢复保护期：只允许保护性平仓，禁止新开仓。"""
+        return self._recovering
+
+    @property
+    def live_block_reason(self) -> str | None:
+        """行情/交易链路阻断原因码；None 表示链路可用。
+
+        实例级（账号会话/对账）优先；否则取任一品种级行情阻断用于运行态
+        展示（实际开仓门禁按 ``(symbol, contract)`` 精确判断）。
+        """
+        if self._live_block_reason is not None:
+            return self._live_block_reason
+        for reason in self._quote_blocked.values():
+            return reason
+        return None
+
+    def quote_blocked_reason(self, symbol: str, contract: str) -> str | None:
+        """该 ``(symbol, contract)`` 的行情阻断原因；None = 可用。"""
+        return self._quote_blocked.get((str(symbol), str(contract)))
+
+    def set_quote_blocked(
+        self,
+        symbol: str,
+        contract: str,
+        reason: str | None,
+        *,
+        detail: str | None = None,
+        ts: datetime | None = None,
+    ) -> bool:
+        """按 ``(symbol, contract)`` 阻断/恢复行情；返回状态是否变化。
+
+        P0：单品种行情不可用只能取消同 ``(symbol, contract)`` 的 PENDING
+        OPEN，不得波及其它品种；账号级对账/会话阻断仍走 ``set_live_blocked``。
+        """
+        key = (str(symbol), str(contract))
+        value = reason or None
+        previous = self._quote_blocked.get(key)
+        event_ts = ts or self._watermark or datetime.now()
+        if value is None:
+            if previous is None:
+                return False
+            self._quote_blocked.pop(key, None)
+            self._quote_blocked_detail.pop(key, None)
+            self._emit(
+                "DATA_GAP_RECOVERED",
+                ts=event_ts,
+                symbol=key[0],
+                payload={
+                    "previous_reason": previous,
+                    "contract": key[1],
+                    "scope": "quote",
+                },
+                reason="该合约行情恢复，重新评估信号",
+            )
+            return True
+        if previous == value:
+            self._quote_blocked_detail[key] = detail
+            return False
+        self._quote_blocked[key] = value
+        self._quote_blocked_detail[key] = detail
+        self._cancel_pending_opens(
+            value,
+            event_ts,
+            reason_text=detail or "该合约行情不可用，取消未执行的开仓意图",
+            symbol=key[0],
+            contract=key[1],
+        )
+        self._emit(
+            "DATA_GAP",
+            ts=event_ts,
+            symbol=key[0],
+            severity="WARNING",
+            payload={
+                "reason_code": value,
+                "detail": detail,
+                "contract": key[1],
+                "scope": "quote",
+            },
+            reason=detail or "该合约行情不可用，停止新开仓",
+        )
+        return True
+
+    def _quote_block_reason(self, symbol: str, contract: str) -> str | None:
+        """实例级优先，其次该合约行情阻断。"""
+        if self._live_block_reason is not None:
+            return self._live_block_reason
+        return self._quote_blocked.get((str(symbol), str(contract)))
+
     def set_draining(self, draining: bool) -> None:
-        """DRAINING：只允许减仓/保护，不再产生新 OPEN。"""
-        self._draining = bool(draining)
+        """DRAINING：只允许减仓/保护，不再产生新 OPEN。
+
+        B8-C4：进入 DRAINING 时立即取消尚未执行的 PENDING OPEN（CLOSE 保留），
+        否则切换账号后旧实例仍可能把上一根信号的开仓意图发到旧账号。
+        重复设置幂等，不重复写取消事件。
+        """
+        value = bool(draining)
+        if value == self._draining:
+            return
+        self._draining = value
+        if value:
+            self._cancel_pending_opens(
+                "DRAINING",
+                self._watermark or datetime.now(),
+                reason_text="实例进入 DRAINING，取消未执行的开仓意图（只允许减仓）",
+            )
+
+    def set_live_blocked(
+        self,
+        reason: str | None,
+        *,
+        detail: str | None = None,
+        ts: datetime | None = None,
+    ) -> bool:
+        """行情/交易链路不可用：取消 PENDING OPEN，只保留减仓/保护。
+
+        ``reason`` 为固定取消原因码（``QUOTE_UNAVAILABLE``/``DATA_GAP``），
+        ``detail`` 是人类可读原因。返回是否发生变化（调用方据此 flush/审计）。
+        恢复（``None``）只产生 ``DATA_GAP_RECOVERED``，下一根 bar 重新评估信号；
+        被取消的旧 OPEN 不复活（无 TTL/不追价）。
+        """
+        value = reason or None
+        if value == self._live_block_reason:
+            return False
+        previous = self._live_block_reason
+        self._live_block_reason = value
+        self._live_block_detail = detail
+        event_ts = ts or self._watermark or datetime.now()
+        if value is not None:
+            self._cancel_pending_opens(
+                value,
+                event_ts,
+                reason_text=detail or "行情/交易链路不可用，取消未执行的开仓意图",
+            )
+            self._emit(
+                "DATA_GAP",
+                ts=event_ts,
+                severity="WARNING",
+                payload={"reason_code": value, "detail": detail},
+                reason=detail or "行情/交易链路不可用，停止新开仓",
+            )
+        else:
+            self._emit(
+                "DATA_GAP_RECOVERED",
+                ts=event_ts,
+                payload={"previous_reason": previous},
+                reason="行情/交易链路恢复，重新评估信号",
+            )
+        return True
+
+    def _cancel_pending_opens(
+        self,
+        reason: str,
+        event_ts: datetime,
+        *,
+        reason_text: str | None = None,
+        symbol: str | None = None,
+        contract: str | None = None,
+    ) -> None:
+        """取消 PENDING OPEN；CLOSE/保护意图保留（设计 §6.3）。
+
+        ``symbol/contract`` 非空时只取消该合约的开仓意图（行情 per 合约
+        阻断）；账号级阻断不传，取消全部。
+        """
+        for intent in list(self._pending.values()):
+            if intent.action != "OPEN" or intent.status != "PENDING":
+                continue
+            if symbol is not None and intent.symbol != symbol:
+                continue
+            if contract is not None and intent.contract != contract:
+                continue
+            self._cancel(intent, reason, event_ts)
+        if reason_text is not None:
+            logger.info(
+                "实例 %s 取消未执行 OPEN：%s（%s）",
+                self.instance_id,
+                reason,
+                reason_text,
+            )
 
     def set_external_positions(self, symbols: set[str] | frozenset[str]) -> None:
         """外部/非本策略持仓品种（``adopt_external=false`` 时禁止新开仓）。"""
@@ -966,6 +1154,9 @@ class IrLiveRuntime(IrRuntime):
         ):
             return "MARKET_ABNORMAL"
         if intent.action == "OPEN":
+            blocked = self._quote_block_reason(intent.symbol, intent.contract)
+            if blocked is not None:
+                return blocked
             state = self._states.get(self._state_key(intent.symbol, intent.rule_id))
             if state is not None and state.data_gap:
                 return "DATA_GAP"
@@ -1612,6 +1803,29 @@ class IrLiveRuntime(IrRuntime):
                 )
                 return True
         if str(action.get("type") or "") == "OPEN":
+            blocked = self._quote_block_reason(symbol, str(bar.contract or ""))
+            if blocked is not None:
+                self._emit(
+                    "INTENT_REJECTED",
+                    ts=event_ts,
+                    bar_close_ts=event_ts,
+                    symbol=symbol,
+                    rule_id=str(rule["id"]),
+                    timeframe=tf,
+                    severity="WARNING",
+                    payload={
+                        "action": "OPEN",
+                        "error_code": "LIVE_FEED_UNAVAILABLE",
+                        "reason_code": blocked,
+                        "detail": self._live_block_detail
+                        if self._live_block_reason is not None
+                        else self._quote_blocked_detail.get(
+                            (symbol, str(bar.contract or ""))
+                        ),
+                    },
+                    reason="行情/交易链路不可用，只允许减仓/保护，禁止新开仓",
+                )
+                return True
             if self._recovering or self._draining:
                 error_code = (
                     "RECOVERY_OPEN_BLOCKED"
@@ -2718,6 +2932,32 @@ class LiveIntentBook:
         )
         return intent
 
+    def cancel_pending_opens(
+        self,
+        reason: str,
+        event_ts: datetime,
+        *,
+        symbol: str | None = None,
+        contract: str | None = None,
+    ) -> list[LiveIntent]:
+        """取消 PENDING OPEN（DRAINING/链路不可用）；CLOSE 保留。
+
+        ``symbol/contract`` 非空时只取消该合约（行情 per 合约阻断）。
+        """
+        cancelled: list[LiveIntent] = []
+        for entry in list(self._entries.values()):
+            intent = entry.intent
+            if intent.status != "PENDING" or intent.action != "OPEN":
+                continue
+            if symbol is not None and intent.symbol != symbol:
+                continue
+            if contract is not None and intent.contract != contract:
+                continue
+            result = self.cancel(intent.intent_key, reason, event_ts)
+            if result is not None:
+                cancelled.append(result)
+        return cancelled
+
     def finalize(self) -> None:
         """replay 结束：未到窗口的 PENDING 一律取消，不跨 bar 保留。"""
         for entry in list(self._entries.values()):
@@ -2871,6 +3111,12 @@ class CodeLiveRuntime:
             BAR_REJECT_PROVISIONAL: 0,
             BAR_REJECT_PARTIAL: 0,
         }
+        # B8-C4：与 IR 同口径的行情/交易链路阻断（只减仓）。
+        self._live_block_reason: str | None = None
+        self._live_block_detail: str | None = None
+        # P0：行情不可用按 (symbol, contract) 隔离；账号级会话/对账才实例级。
+        self._quote_blocked: dict[tuple[str, str], str] = {}
+        self._quote_blocked_detail: dict[tuple[str, str], str | None] = {}
 
     # ---- live 模式 ----
     def enable_live(self) -> None:
@@ -2882,9 +3128,129 @@ class CodeLiveRuntime:
     def live_mode(self) -> bool:
         return self._live
 
+    @property
+    def recovering(self) -> bool:
+        return self._recovering
+
+    @property
+    def live_block_reason(self) -> str | None:
+        if self._live_block_reason is not None:
+            return self._live_block_reason
+        for reason in self._quote_blocked.values():
+            return reason
+        return None
+
+    def quote_blocked_reason(self, symbol: str, contract: str) -> str | None:
+        """该 ``(symbol, contract)`` 的行情阻断原因；None = 可用。"""
+        return self._quote_blocked.get((str(symbol), str(contract)))
+
+    def set_quote_blocked(
+        self,
+        symbol: str,
+        contract: str,
+        reason: str | None,
+        *,
+        detail: str | None = None,
+        ts: datetime | None = None,
+    ) -> bool:
+        """按 ``(symbol, contract)`` 阻断/恢复行情；返回状态是否变化。
+
+        P0：只取消同合约的 PENDING OPEN，不阻断其它品种；账号级会话/对账
+        阻断仍用 ``set_live_blocked``。
+        """
+        key = (str(symbol), str(contract))
+        value = reason or None
+        previous = self._quote_blocked.get(key)
+        event_ts = ts or self._watermark or datetime.now()
+        if value is None:
+            if previous is None:
+                return False
+            self._quote_blocked.pop(key, None)
+            self._quote_blocked_detail.pop(key, None)
+            self._emit(
+                "DATA_GAP_RECOVERED",
+                ts=event_ts,
+                symbol=key[0],
+                payload={
+                    "previous_reason": previous,
+                    "contract": key[1],
+                    "scope": "quote",
+                },
+                reason="该合约行情恢复，重新评估信号",
+            )
+            return True
+        if previous == value:
+            self._quote_blocked_detail[key] = detail
+            return False
+        self._quote_blocked[key] = value
+        self._quote_blocked_detail[key] = detail
+        self._book.cancel_pending_opens(
+            value, event_ts, symbol=key[0], contract=key[1]
+        )
+        self._emit(
+            "DATA_GAP",
+            ts=event_ts,
+            symbol=key[0],
+            severity="WARNING",
+            payload={
+                "reason_code": value,
+                "detail": detail,
+                "contract": key[1],
+                "scope": "quote",
+            },
+            reason=detail or "该合约行情不可用，停止新开仓",
+        )
+        return True
+
+    def _quote_block_reason(self, symbol: str, contract: str) -> str | None:
+        """实例级优先，其次该合约行情阻断。"""
+        if self._live_block_reason is not None:
+            return self._live_block_reason
+        return self._quote_blocked.get((str(symbol), str(contract)))
+
     def set_draining(self, draining: bool) -> None:
-        """DRAINING：只允许减仓/保护，不再产生新 OPEN。"""
-        self._draining = bool(draining)
+        """DRAINING：只允许减仓/保护，不再产生新 OPEN（取消 PENDING OPEN）。"""
+        value = bool(draining)
+        if value == self._draining:
+            return
+        self._draining = value
+        if value:
+            self._book.cancel_pending_opens(
+                "DRAINING", self._watermark or datetime.now()
+            )
+
+    def set_live_blocked(
+        self,
+        reason: str | None,
+        *,
+        detail: str | None = None,
+        ts: datetime | None = None,
+    ) -> bool:
+        """行情/交易链路不可用：取消 PENDING OPEN，CLOSE/保护保留。"""
+        value = reason or None
+        if value == self._live_block_reason:
+            return False
+        previous = self._live_block_reason
+        self._live_block_reason = value
+        self._live_block_detail = detail
+        event_ts = ts or self._watermark or datetime.now()
+        if value is not None:
+            self._book.cancel_pending_opens(value, event_ts)
+            self._emit(
+                "DATA_GAP",
+                ts=event_ts,
+                severity="WARNING",
+                payload={"reason_code": value, "detail": detail},
+                reason=detail or "行情/交易链路不可用，停止新开仓",
+            )
+        else:
+            self._emit(
+                "DATA_GAP_RECOVERED",
+                ts=event_ts,
+                payload={"previous_reason": previous},
+                reason="行情/交易链路恢复，重新评估信号",
+            )
+        return True
 
     def set_external_positions(self, symbols: set[str] | frozenset[str]) -> None:
         """外部/非本策略持仓品种（``adopt_external=false`` 时禁止新开仓）。"""
@@ -3050,6 +3416,9 @@ class CodeLiveRuntime:
         ):
             return "MARKET_ABNORMAL"
         if intent.action == "OPEN":
+            blocked = self._quote_block_reason(intent.symbol, intent.contract)
+            if blocked is not None:
+                return blocked
             state = self._states.get((intent.symbol, intent.rule_id))
             if state is not None and bool(state.get("data_gap", False)):
                 return "DATA_GAP"
@@ -3453,6 +3822,29 @@ class CodeLiveRuntime:
             if request.action == "OPEN" or (
                 request.action == "AUTO" and ownership is None
             ):
+                blocked = self._quote_block_reason(symbol, str(bar.contract or ""))
+                if blocked is not None:
+                    self._emit(
+                        "INTENT_REJECTED",
+                        ts=close_ts,
+                        bar_close_ts=close_ts,
+                        symbol=symbol,
+                        rule_id=rule_id,
+                        timeframe=tf,
+                        severity="WARNING",
+                        payload={
+                            "action": "OPEN",
+                            "error_code": "LIVE_FEED_UNAVAILABLE",
+                            "reason_code": blocked,
+                            "detail": self._live_block_detail
+                            if self._live_block_reason is not None
+                            else self._quote_blocked_detail.get(
+                                (symbol, str(bar.contract or ""))
+                            ),
+                        },
+                        reason="行情/交易链路不可用，只允许减仓/保护，禁止新开仓",
+                    )
+                    continue
                 if ownership is not None:
                     self._emit(
                         "POSITION_HELD_BLOCKED",

@@ -1,11 +1,12 @@
-"""B8-C2：IR/CODE 生产 SIM 实例的加载与运行装配（不接真实券商）。
+"""B8-C2/C4：IR/CODE 生产实例的加载与运行装配（SIM/LIVE 同构）。
 
 只给 ``strategy_core`` 新路径读取冻结快照：
 
 - ``load_live_instance`` 按 ``strategy_instances.runtime_kind`` 加载 IR/CODE；
   LEGACY/NULL 一律 ``LEGACY_STRATEGY_RETIRED``（不回退旧运行时）；
-- 环境只允许 ``SIM``；LIVE 由 supervisor 以 ``EXECUTION_CAPABILITY_UNAVAILABLE``
-  fail-closed（tick 能力门禁未通过，不宣称实盘 next_open）；
+- 环境由 supervisor 的 ``strategy_live_gate`` 统一判定：SIM 走受控验证，
+  LIVE 需要账号权限 + CTP 行情 + tick 能力门禁（D-B8-01）全部满足，否则
+  ``EXECUTION_CAPABILITY_UNAVAILABLE`` fail-closed；
 - 不做任何行情/下单 IO；历史预热与 Redis/DB 驱动在 supervisor 内完成。
 """
 
@@ -26,8 +27,8 @@ RUNTIME_ENV_SIM = "SIM"
 RUNTIME_ENV_LIVE = "LIVE"
 LIVE_DISABLED_CODE = "EXECUTION_CAPABILITY_UNAVAILABLE"
 LIVE_DISABLED_MESSAGE = (
-    "LIVE 实盘运行时未启用：tick 能力门禁未通过，next_open 实盘不可用；"
-    "当前仅允许 SIM/replay 受控运行"
+    "LIVE 实盘运行未启用：账号权限或 tick 能力门禁未通过（D-B8-01），"
+    "拒绝启动；不得降级为 SIM/replay 冒充实盘"
 )
 
 

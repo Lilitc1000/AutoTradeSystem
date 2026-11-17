@@ -10,10 +10,16 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import select
 
 from futures_trading.common.security import hash_password
-from futures_trading.trading.application import strategy_service
+from futures_trading.common.settings import settings
+from futures_trading.trading.application import (
+    quota_service,
+    strategy_intent_service,
+    strategy_service,
+)
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import strategies
@@ -34,6 +40,8 @@ class Demo(Strategy):
 @pytest.fixture
 async def router_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     monkeypatch.setattr(strategy_service, "database", db)
+    monkeypatch.setattr(quota_service, "database", db)
+    monkeypatch.setattr(strategy_intent_service, "database", db)
     return db
 
 
@@ -112,3 +120,38 @@ async def test_old_client_mode_is_ignored(router_db: Database) -> None:
     assert result["status"] == "STOPPED"
     assert result["mode"] == "SIM"
     assert result["execution_environment"] is None
+
+
+async def test_start_live_without_capability_returns_422(
+    router_db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P0：start API 同步调用 live gate；能力未 PASS 直接 422。"""
+    monkeypatch.setattr(settings, "live_execution_capability", "")
+    user, strategy_id = await _seed_strategy(router_db)
+    async with router_db.session() as session:
+        owner = await session.get(models.WebUser, user.id)
+        assert owner is not None
+        owner.live_enabled = True
+        session.add(
+            models.TradeAccount(
+                id=901,
+                owner_id=user.id,
+                name="router-live",
+                broker_id="9999",
+                environment="LIVE",
+                ctp_session_profile="STANDARD",
+                user_id="router-live-user",
+                encrypted_password="x",
+                encrypted_auth_code="x",
+                md_front="tcp://md",
+                trade_front="tcp://td",
+                is_active=True,
+            )
+        )
+    created = await strategies.new_instance(
+        strategy_id, strategies.InstanceCreate(version=1), user
+    )
+    with pytest.raises(HTTPException) as caught:
+        await strategies.start(created["instance_id"], user)
+    assert caught.value.status_code == 422
+    assert caught.value.detail["code"] == "EXECUTION_CAPABILITY_UNAVAILABLE"

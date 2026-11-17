@@ -88,6 +88,11 @@ class Settings(BaseSettings):
     # 账户估算初始资金（P1：本地估算口径的起点；ATS_INITIAL_CAPITAL 可覆盖）
     initial_capital: Decimal = Decimal("1000000")
 
+    # B8-C4/D-B8-01：LIVE next_open 能力门禁（tick 压测结论）。只有显式
+    # ``PASS`` 才允许 LIVE 实例启动；空/其它值一律 fail-closed
+    # （EXECUTION_CAPABILITY_UNAVAILABLE），不得用 bar 收盘降级冒充。
+    live_execution_capability: str = ""
+
     # 秒级 1m forming（ATS_TICK_FORMING）：tq_stream 用 TQ quote 变化喂
     # BarAggregator，每秒发布 md.bar.{symbol} 的 1m forming（final=false）。
     # 默认关闭＝回退到旧逻辑（forming 走 TQ kline、30s 周期）；开启后 1m final

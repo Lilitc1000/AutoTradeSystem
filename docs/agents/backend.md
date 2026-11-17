@@ -367,6 +367,45 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   `audit_log(strategy.sdk_private_access)` + `RiskEvent(SDK_PRIVATE_ACCESS, P0)` +
   `STATE_INVALID` 状态事件 + `delete_runtime_state`，**不自动重启**（防崩溃循环）。
 
+### B8-C4 实盘同构与恢复（2026-11-17）
+
+- **SIM/LIVE 同一条执行链**：`strategy_core` 的 `_run_live_loop` 不按环境分叉；
+  `IrLiveRuntime`/`CodeLiveRuntime`、`OrderCommand`、trade_gateway 完全共用。
+  环境差异只在 `strategy_live_gate`：
+  - `evaluate_live_gate`（启动）：绑定账号 `effective_environment` 必须与启动快照
+    一致；LIVE 要求 owner `status=active`、`live_enabled=true`、账号环境显式
+    声明（UNKNOWN 拒绝）、**能力门禁 PASS**。任一不满足 → 实例 STOPPED +
+    `strategy.live_rejected` 审计/风险；不降级 SIM、不回退旧运行时。
+  - 能力门禁真相源 = `settings.live_execution_capability`（`LIVE_EXECUTION_CAPABILITY`），
+    只有显式 `PASS` 才放行；空/其它值一律 `EXECUTION_CAPABILITY_UNAVAILABLE`
+    （D-B8-01 未通过时不得宣称实盘 `next_open`）。
+  - 账号仅 retained（`is_active=false`）→ 允许启动但 `retained_only`：运行时
+    `set_draining(True)`，只减仓/保护。
+- **执行前门禁**（每个执行 bar）：LIVE 用 `QuoteSnapshotReader` 读本账号 CTP 快照，
+  必须 `executable`；并读 `trade:reconcile:<account_id>`，缺失/`block=true`/
+  损坏均视为交易链路不可用。不可用时 `runtime.set_live_blocked(...)` 取消所有
+  PENDING OPEN（CLOSE 保留）、写 `DATA_GAP` 事件 + `strategy.live_feed_blocked`
+  审计；恢复后写 `DATA_GAP_RECOVERED`，下一根 bar 重新评估，**旧 intent 不复活**。
+  SIM 不读这两类门禁，保持受控验证路径。
+- **DRAINING**：`set_draining(True)` 在状态变化时立即取消 PENDING OPEN
+  （`cancel_reason=DRAINING`），CLOSE 保留；monitor 检测到状态变化立即 flush，
+  不等下一根 bar。重复设置幂等。
+- **重启恢复**（`strategy_live_recovery`）：
+  - PENDING → `CANCELLED/RESTART_DROPPED`，不复活、不发单；
+  - EXECUTING/UNKNOWN → 读关联 `orders` 投影：全部终态按累计成交量收敛为
+    `EXECUTED`/`CANCELLED`/`REJECTED`；仍有活动订单/本地订单缺失/无 order_id →
+    保持 `UNKNOWN`（阻止重复开平仓）并向 `trade.order.cancel` 发撤单；
+  - ownership 与柜台持仓快照逐 `(contract,direction)` 比较；LIVE 快照不可用或
+    数量不一致 → 保持恢复保护期（只减仓），monitor 每 30s 复核，一致后才
+    `complete_recovery`；SIM 跳过柜台一致性（仍做 intent 收敛）。
+  - `strategy_core._flush_live` 落库后写 Redis；monitor 每 10s 续写同一结构
+    （`status` 取 DB 权威、`last_error` 取阻断原因），保证 90s TTL 在无 bar
+    时段不过期；实例退出 `delete_runtime_state` 清理。
+- **测试**：`tests/application/test_strategy_live_gate.py`（权限/能力/行情/对账门禁）、
+  `tests/application/test_strategy_live_recovery.py`（收敛矩阵 + 真实 PG 审计）、
+  `tests/application/test_strategy_live_runtime.py::TestB8C4LiveBlockAndDraining`
+  （DRAINING/阻断/恢复）、`tests/processes/test_strategy_live_core.py`（LIVE/SIM
+  分流与门禁注入）。均在 r1a/r1b 回归内。
 
 ### 回测任务化
 - `POST /api/backtest/jobs` 只写 PENDING + Redis 队列即返 202；`backtest_worker` 执行状态机
@@ -482,4 +521,9 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 | 以为默认模板只在 `default_strategies.py` | 迁移 `b7d2e3f4a5b6` 内嵌的 seed 模板 `_TEMPLATE_CODE` 也要同步 SDK v2；否则 downgrade→upgrade 重放时 seed 出旧 `ctx.buy/sell` 副本，`test_default_strategy_migration` 红 | 2026-11-17 |
 | 以为 `ctx.open` 不写 lots 就是 1 手 | 默认 `lots="risk"`，必须同时给 `stop_loss`，否则保存 422；固定手数要显式 `lots=N` | 2026-11-17 |
 | 以为 `"{0.__class__}".format(ctx)` 能读私有属性 | `format/format_map` 调用已被 SDK v2 静态门禁拒绝（422 `SDK_PRIVATE_ACCESS`） | 2026-11-17 |
+| 以为 LIVE 需要另写一套 runtime/gateway | SIM/LIVE 共用 `_run_live_loop` + runtime + OrderCommand + trade_gateway；差异只在 `strategy_live_gate`（启动权限/能力、执行前行情/对账门禁），不得在运行时写 SIM 专属分支 | 2026-11-17 |
+| 以为 tick 能力门禁可以默认放行 | `settings.live_execution_capability` 空/非 `PASS` 一律 `EXECUTION_CAPABILITY_UNAVAILABLE`；D-B8-01 未通过时 LIVE 启动必须 fail-closed | 2026-11-17 |
+| 重启时保留 PENDING intent 或直接全部 CANCELLED | PENDING 一律 `CANCELLED/RESTART_DROPPED`；EXECUTING/UNKNOWN 必须查订单投影/撤单/收敛，无法确认保持 `UNKNOWN` 阻止重复开平仓 | 2026-11-17 |
+| 以为 DRAINING 只阻止新信号就够 | 已 PENDING 的 OPEN 必须立即取消（CLOSE 保留），monitor 检测状态变化即 flush；否则旧账号仍会开仓 | 2026-11-17 |
+| 只在有 bar 时刷新 Redis 当前态 | 无 bar 的收盘/夜盘段 90s TTL 会过期；monitor 每 10s 续写同一结构，`status` 取 DB 权威、`last_error` 写阻断原因 | 2026-11-17 |
 - CTP 认证失败 7/8 后当前 worker 仅 return，不主动重建；非服务窗口 4097 后可能 epoch 冻结、窗口恢复也不自愈（318 事件，2026-11-08）。需后续修复为强制重建 session/worker 或超时兜底重连，不能只靠上层 30s resync。

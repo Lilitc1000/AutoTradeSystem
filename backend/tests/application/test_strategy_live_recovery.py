@@ -1,0 +1,603 @@
+"""B8-C4：重启恢复 intent 收敛与 ownership/柜台一致性。
+
+纯函数覆盖决策矩阵；真实 PG 覆盖 PENDING 不复活、EXECUTING/UNKNOWN 按
+订单投影收敛/撤单、ownership 与柜台一致/不一致。
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from decimal import Decimal
+
+import pytest
+from sqlalchemy import select
+
+from futures_trading.trading.application import strategy_live_recovery as recovery
+from futures_trading.trading.application.broker_position_snapshot import (
+    BrokerPositionSnapshot,
+)
+from futures_trading.trading.application.lock_guard import SNAPSHOT_OK
+from futures_trading.trading.application.projections import DerivedPosition
+from futures_trading.trading.application.strategy_live_recovery import (
+    OrderRecoveryState,
+    decide_intent_recovery,
+    ownership_diffs,
+    recover_instance_intents,
+    split_order_ids,
+)
+from futures_trading.trading.infrastructure.persistence.models import (
+    AuditLog,
+    Order,
+    RiskEvent,
+    StrategyOrderIntent,
+    StrategyPositionOwnership,
+)
+
+
+def _order(
+    order_id: str,
+    *,
+    status: str = "FILLED",
+    quantity: str = "5",
+    filled: str = "5",
+) -> OrderRecoveryState:
+    return OrderRecoveryState(
+        order_id=order_id,
+        status=status,
+        quantity=Decimal(quantity),
+        filled=Decimal(filled),
+    )
+
+
+async def test_split_order_ids_is_stable_and_deduped() -> None:
+    assert split_order_ids(None) == ()
+    assert split_order_ids("a, b,a,,") == ("a", "b")
+
+
+async def test_decide_requires_order_identity() -> None:
+    decision = decide_intent_recovery(
+        intent_id="i1", order_ids=(), orders={}
+    )
+    assert decision.status == "UNKNOWN"
+    assert decision.unresolved is True
+
+
+async def test_decide_active_order_requests_cancel_and_stays_unknown() -> None:
+    decision = decide_intent_recovery(
+        intent_id="i1",
+        order_ids=("o1", "o2"),
+        orders={
+            "o1": _order("o1", status="FILLED", filled="2"),
+            "o2": _order("o2", status="PARTIAL", quantity="3", filled="1"),
+        },
+    )
+    assert decision.status == "UNKNOWN"
+    assert decision.cancel_orders == ("o2",)
+
+
+async def test_decide_missing_local_order_stays_unknown() -> None:
+    decision = decide_intent_recovery(
+        intent_id="i1", order_ids=("o1",), orders={}
+    )
+    assert decision.status == "UNKNOWN"
+    assert decision.cancel_orders == ("o1",)
+
+
+async def test_decide_fully_filled_is_executed() -> None:
+    decision = decide_intent_recovery(
+        intent_id="i1",
+        order_ids=("o1", "o2"),
+        orders={
+            "o1": _order("o1", quantity="2", filled="2"),
+            "o2": _order("o2", quantity="3", filled="3"),
+        },
+    )
+    assert decision.status == "EXECUTED"
+
+
+async def test_decide_partial_then_cancelled_is_cancelled() -> None:
+    decision = decide_intent_recovery(
+        intent_id="i1",
+        order_ids=("o1",),
+        orders={"o1": _order("o1", status="CANCELLED", quantity="5", filled="2")},
+    )
+    assert decision.status == "CANCELLED"
+    assert decision.cancel_reason == recovery.RESTART_RECOVERY_REASON
+
+
+async def test_decide_all_rejected_is_rejected() -> None:
+    decision = decide_intent_recovery(
+        intent_id="i1",
+        order_ids=("o1", "o2"),
+        orders={
+            "o1": _order("o1", status="REJECTED", filled="0"),
+            "o2": _order("o2", status="REJECTED", filled="0"),
+        },
+    )
+    assert decision.status == "REJECTED"
+
+
+def _position(contract: str, direction: str, quantity: str) -> DerivedPosition:
+    value = Decimal(quantity)
+    return DerivedPosition(
+        instance_id="si-recovery",
+        contract=contract,
+        symbol="rb",
+        direction=direction,
+        quantity=value,
+        today_quantity=value,
+        yesterday_quantity=Decimal("0"),
+        avg_price=Decimal("3500"),
+    )
+
+
+async def test_ownership_diffs_flags_unavailable_snapshot() -> None:
+    diffs = ownership_diffs(
+        [("rb", "rb2701", "LONG", Decimal("2"))],
+        [],
+        "missing",
+    )
+    assert diffs == ["BROKER_POSITION_SNAPSHOT_MISSING"]
+
+
+async def test_ownership_diffs_matches_contract_and_direction() -> None:
+    assert (
+        ownership_diffs(
+            [("rb", "rb2701", "LONG", Decimal("2"))],
+            [_position("rb2701", "LONG", "2")],
+            SNAPSHOT_OK,
+        )
+        == []
+    )
+    diffs = ownership_diffs(
+        [("rb", "rb2701", "LONG", Decimal("2"))],
+        [_position("rb2701", "LONG", "1")],
+        SNAPSHOT_OK,
+    )
+    assert diffs
+    assert "ownership=2" in diffs[0]
+
+
+async def test_ownership_diffs_flags_external_and_excess_positions() -> None:
+    """P0：柜台有本实例无归属的持仓（外部/其它策略）必须判差异。
+
+    无 ownership 时也不能直接返回一致；否则外部持仓会与新开仓叠加。
+    """
+    external = ownership_diffs(
+        [],
+        [_position("rb2701", "LONG", "1")],
+        SNAPSHOT_OK,
+    )
+    assert external
+    assert external[0].startswith("EXTERNAL/rb2701/LONG")
+    assert "broker=1" in external[0]
+
+    # 数量多出同样判差异（只减仓），不能因为方向一致就放行。
+    excess = ownership_diffs(
+        [("rb", "rb2701", "LONG", Decimal("2"))],
+        [_position("rb2701", "LONG", "3")],
+        SNAPSHOT_OK,
+    )
+    assert excess
+    assert "ownership=2 broker=3" in excess[0]
+
+
+pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture
+async def recovery_db(db):
+    from futures_trading.trading.infrastructure.persistence.models import (
+        TradeAccount,
+        WebUser,
+    )
+
+    async with db.session() as session:
+        session.add(
+            WebUser(
+                id=1,
+                username="recovery-owner",
+                password_hash="x",
+                role="user",
+                status="active",
+                live_enabled=True,
+            )
+        )
+    async with db.session() as session:
+        session.add(
+            TradeAccount(
+                id=7,
+                owner_id=1,
+                name="recovery-account",
+                broker_id="9999",
+                environment="SIM",
+                ctp_session_profile="STANDARD",
+                user_id="recovery-user",
+                encrypted_password="enc",
+                encrypted_auth_code="enc",
+                md_front="tcp://127.0.0.1:1",
+                trade_front="tcp://127.0.0.1:2",
+                is_active=True,
+            )
+        )
+    async with db.session() as session:
+        session.add(
+            TradeAccount(
+                id=8,
+                owner_id=1,
+                name="recovery-other-account",
+                broker_id="9999",
+                environment="SIM",
+                ctp_session_profile="STANDARD",
+                user_id="recovery-other-user",
+                encrypted_password="enc",
+                encrypted_auth_code="enc",
+                md_front="tcp://127.0.0.1:3",
+                trade_front="tcp://127.0.0.1:4",
+                # 同一 owner 只允许一个 active 账号；其它账号只作历史账本夹具。
+                is_active=False,
+            )
+        )
+    return db
+
+
+def _intent(
+    *,
+    intent_id: str,
+    status: str,
+    action: str = "OPEN",
+    order_ids: str | None = None,
+    account_id: int | None = 7,
+    symbol: str = "rb",
+    contract: str = "rb2701",
+) -> StrategyOrderIntent:
+    return StrategyOrderIntent(
+        intent_id=intent_id,
+        intent_key=f"key-{intent_id}",
+        instance_id="si-recovery",
+        account_id=account_id,
+        rule_id="s1",
+        symbol=symbol,
+        contract=contract,
+        action=action,
+        direction="LONG",
+        quantity_mode="RISK",
+        signal_bar_close_ts=datetime(2026, 1, 5, 9, 15),
+        signal_bar_close=Decimal("3500"),
+        signal_timeframe="15m",
+        execution_timeframe="1m",
+        execution_open_ts=datetime(2026, 1, 5, 9, 16),
+        status=status,
+        order_ids=order_ids,
+    )
+
+
+def _order_row(
+    *,
+    order_id: str,
+    status: str,
+    quantity: str = "5",
+    filled: str = "0",
+    account_id: int = 7,
+) -> Order:
+    return Order(
+        order_id=order_id,
+        idempotency_key=f"idem-{order_id}",
+        account_id=account_id,
+        instance_id="si-recovery",
+        signal_id="intent-1",
+        contract="rb2701",
+        symbol="rb",
+        direction="LONG",
+        offset="OPEN",
+        quantity=Decimal(quantity),
+        price_type="LIMIT",
+        limit_price=Decimal("3500"),
+        status=status,
+        filled_quantity=Decimal(filled),
+    )
+
+
+async def test_recovery_cancels_pending_without_publishing(recovery_db) -> None:
+    published: list[dict[str, object]] = []
+
+    async def publish(payload: dict[str, object]) -> None:
+        published.append(payload)
+
+    async with recovery_db.session() as session:
+        session.add(_intent(intent_id="i-pending", status="PENDING"))
+    async with recovery_db.session() as session:
+        report = await recover_instance_intents(
+            session,
+            instance_id="si-recovery",
+            account_id=7,
+            publish_cancel=publish,
+        )
+    assert report.cancelled_pending == 1
+    assert report.can_trade is True
+    assert published == []
+    async with recovery_db.session() as session:
+        row = (
+            await session.execute(
+                select(StrategyOrderIntent).where(
+                    StrategyOrderIntent.intent_id == "i-pending"
+                )
+            )
+        ).scalar_one()
+        assert row.status == "CANCELLED"
+        assert row.cancel_reason == recovery.RESTART_DROP_REASON
+        audits = (
+            await session.execute(
+                select(AuditLog).where(
+                    AuditLog.action == recovery.AUDIT_INTENT_RECOVERY
+                )
+            )
+        ).scalars().all()
+        assert audits
+
+
+async def test_recovery_ignores_other_account_intents(recovery_db) -> None:
+    """P0：恢复只收敛当前绑定账号；其它账号的 intent/订单不得撤单/收敛。"""
+    published: list[dict[str, object]] = []
+
+    async def publish(payload: dict[str, object]) -> None:
+        published.append(payload)
+
+    async with recovery_db.session() as session:
+        session.add(
+            _intent(
+                intent_id="i-other",
+                status="EXECUTING",
+                order_ids="o-other",
+                account_id=8,
+            )
+        )
+        session.add(
+            _intent(
+                intent_id="i-other-pending",
+                status="PENDING",
+                account_id=8,
+                symbol="cu",
+                contract="cu2701",
+            )
+        )
+        session.add(
+            _order_row(
+                order_id="o-other", status="PARTIAL", filled="1", account_id=8
+            )
+        )
+    async with recovery_db.session() as session:
+        report = await recover_instance_intents(
+            session,
+            instance_id="si-recovery",
+            account_id=7,
+            publish_cancel=publish,
+        )
+    assert report.can_trade is True
+    assert report.unknown == 0
+    assert published == []
+    async with recovery_db.session() as session:
+        rows = (
+            await session.execute(
+                select(StrategyOrderIntent).where(
+                    StrategyOrderIntent.intent_id.in_(
+                        ("i-other", "i-other-pending")
+                    )
+                )
+            )
+        ).scalars().all()
+        assert {row.status for row in rows} == {"EXECUTING", "PENDING"}
+
+
+async def test_recovery_null_account_intent_fail_closed(recovery_db) -> None:
+    """P0：历史 intent 没有 account_id → 不收敛、不撤单，但阻断恢复开仓。"""
+    published: list[dict[str, object]] = []
+
+    async def publish(payload: dict[str, object]) -> None:
+        published.append(payload)
+
+    async with recovery_db.session() as session:
+        session.add(
+            _intent(
+                intent_id="i-null",
+                status="EXECUTING",
+                order_ids="o-null",
+                account_id=None,
+            )
+        )
+        session.add(
+            _order_row(order_id="o-null", status="PARTIAL", filled="1")
+        )
+    async with recovery_db.session() as session:
+        report = await recover_instance_intents(
+            session,
+            instance_id="si-recovery",
+            account_id=7,
+            publish_cancel=publish,
+        )
+    assert report.unknown == 1
+    assert report.can_trade is False
+    assert "i-null" in report.unresolved_intents
+    assert published == []
+    async with recovery_db.session() as session:
+        row = (
+            await session.execute(
+                select(StrategyOrderIntent).where(
+                    StrategyOrderIntent.intent_id == "i-null"
+                )
+            )
+        ).scalar_one()
+        assert row.status == "EXECUTING"
+        risks = (
+            await session.execute(
+                select(RiskEvent).where(
+                    RiskEvent.rule == recovery.RISK_RECOVERY_UNKNOWN
+                )
+            )
+        ).scalars().all()
+        assert risks
+
+
+async def test_recovery_converges_terminal_order(recovery_db) -> None:
+    async with recovery_db.session() as session:
+        session.add(_intent(intent_id="i-done", status="EXECUTING", order_ids="o-done"))
+        session.add(_order_row(order_id="o-done", status="FILLED", filled="5"))
+    async with recovery_db.session() as session:
+        report = await recover_instance_intents(
+            session, instance_id="si-recovery", account_id=7
+        )
+    assert report.executed == 1
+    assert report.can_trade is True
+
+
+async def test_recovery_cancels_active_order_and_stays_unknown(recovery_db) -> None:
+    published: list[dict[str, object]] = []
+
+    async def publish(payload: dict[str, object]) -> None:
+        published.append(payload)
+
+    async with recovery_db.session() as session:
+        session.add(
+            _intent(intent_id="i-active", status="EXECUTING", order_ids="o-active")
+        )
+        session.add(
+            _order_row(order_id="o-active", status="PARTIAL", filled="2")
+        )
+    async with recovery_db.session() as session:
+        report = await recover_instance_intents(
+            session,
+            instance_id="si-recovery",
+            account_id=7,
+            publish_cancel=publish,
+        )
+    assert report.unknown == 1
+    assert report.can_trade is False
+    assert published == [
+        {
+            "order_id": "o-active",
+            "account_id": 7,
+            "actor": "system",
+            "reason": recovery.RESTART_RECOVERY_REASON,
+        }
+    ]
+    async with recovery_db.session() as session:
+        row = (
+            await session.execute(
+                select(StrategyOrderIntent).where(
+                    StrategyOrderIntent.intent_id == "i-active"
+                )
+            )
+        ).scalar_one()
+        assert row.status == "UNKNOWN"
+        risks = (
+            await session.execute(
+                select(RiskEvent).where(RiskEvent.rule == recovery.RISK_RECOVERY_UNKNOWN)
+            )
+        ).scalars().all()
+        assert risks
+
+
+async def test_ownership_consistency_uses_broker_snapshot(recovery_db) -> None:
+    async with recovery_db.session() as session:
+        session.add(
+            StrategyPositionOwnership(
+                instance_id="si-recovery",
+                account_id=7,
+                symbol="rb",
+                contract="rb2701",
+                direction="LONG",
+                rule_id="s1",
+                opened_qty=Decimal("2"),
+                remaining_qty=Decimal("2"),
+                acquired_at=datetime(2026, 1, 5, 9, 16),
+            )
+        )
+    snapshot = BrokerPositionSnapshot(
+        positions=[_position("rb2701", "LONG", "2")],
+        state=SNAPSHOT_OK,
+    )
+    async with recovery_db.session() as session:
+        diffs = await recovery.evaluate_ownership_consistency(
+            session,
+            instance_id="si-recovery",
+            account_id=7,
+            snapshot=snapshot,
+        )
+    assert diffs == []
+    mismatched = BrokerPositionSnapshot(
+        positions=[_position("rb2701", "LONG", "1")],
+        state=SNAPSHOT_OK,
+    )
+    async with recovery_db.session() as session:
+        diffs = await recovery.evaluate_ownership_consistency(
+            session,
+            instance_id="si-recovery",
+            account_id=7,
+            snapshot=mismatched,
+        )
+    assert diffs
+
+
+async def test_ownership_without_rows_still_checks_broker_snapshot(
+    recovery_db,
+) -> None:
+    """P0：本实例没有 ownership 也必须读柜台快照。
+
+    柜台有的持仓对实例来说就是外部持仓（不得放行新开仓）；快照不可用
+    同样必须判差异并保持只减仓，不能因“没有 ownership”直接返回一致。
+    """
+    external = BrokerPositionSnapshot(
+        positions=[_position("rb2701", "LONG", "1")],
+        state=SNAPSHOT_OK,
+    )
+    async with recovery_db.session() as session:
+        diffs = await recovery.evaluate_ownership_consistency(
+            session,
+            instance_id="si-recovery",
+            account_id=7,
+            snapshot=external,
+        )
+    assert diffs
+    assert diffs[0].startswith("EXTERNAL/rb2701/LONG")
+
+    unavailable = BrokerPositionSnapshot(
+        positions=[],
+        state="missing",
+        detail="没有柜台持仓快照",
+    )
+    async with recovery_db.session() as session:
+        diffs = await recovery.evaluate_ownership_consistency(
+            session,
+            instance_id="si-recovery",
+            account_id=7,
+            snapshot=unavailable,
+        )
+    assert diffs == ["BROKER_POSITION_SNAPSHOT_MISSING"]
+
+
+async def test_ownership_query_is_account_scoped(recovery_db) -> None:
+    """P0：其它账号的 ownership 不得参与本账号的一致性判定。"""
+    async with recovery_db.session() as session:
+        session.add(
+            StrategyPositionOwnership(
+                instance_id="si-recovery",
+                account_id=8,
+                symbol="rb",
+                contract="rb2701",
+                direction="LONG",
+                rule_id="s1",
+                opened_qty=Decimal("2"),
+                remaining_qty=Decimal("2"),
+                acquired_at=datetime(2026, 1, 5, 9, 16),
+            )
+        )
+    snapshot = BrokerPositionSnapshot(positions=[], state=SNAPSHOT_OK)
+    async with recovery_db.session() as session:
+        diffs = await recovery.evaluate_ownership_consistency(
+            session,
+            instance_id="si-recovery",
+            account_id=7,
+            snapshot=snapshot,
+        )
+    # 账号 8 的归属不会被当成账号 7 的 ownership；快照为空 → 一致。
+    assert diffs == []
