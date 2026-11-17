@@ -19,6 +19,7 @@ from ..common.errors import ValidationError
 from ..common.types import Price, Quantity
 from ..sandbox import SandboxError, SandboxProcess
 from ..sandbox_protocol import bar_to_payload
+from ..strategy_sdk import SdkPrivateAccessError
 from ..trading.application.account_runtime import AccountRuntimeRegistry
 from ..trading.application.broker_position_snapshot import (
     SNAPSHOT_OK,
@@ -67,8 +68,16 @@ from ..trading.application.strategy_runtime import (
     StrategyRuntimeError,
     _minutes,
 )
+from ..trading.application.strategy_runtime_state import (
+    delete_runtime_state,
+    write_runtime_state,
+)
+from ..trading.application.strategy_runtime_state import (
+    symbols_payload as runtime_symbols_payload,
+)
 from ..trading.application.strategy_service import (
     DRAINING_STATUS,
+    append_state_event,
     get_active_instances,
     get_instance_status,
     heartbeat,
@@ -359,6 +368,44 @@ class StrategySupervisor(ProcessBase):
                 )
             self.logger.warning("策略实例 %s 将在 %.1fs 后重试", instance_id, delay)
 
+    async def _stop_private_access(
+        self,
+        live: LiveInstance,
+        detail: str,
+        *,
+        owner_id: object = None,
+    ) -> None:
+        """SDK v2 运行时命中私有访问：终止实例并留事件/审计（不自动重启）。"""
+        payload = {
+            "instance_id": live.instance_id,
+            "owner_id": owner_id,
+            "account_id": live.account_id,
+            "reason_code": "SDK_PRIVATE_ACCESS",
+            "reason": detail,
+        }
+        self.logger.error("策略实例 %s 命中 SDK 私有访问，终止：%s", live.instance_id, detail)
+        with contextlib.suppress(Exception):
+            await log_message(live.instance_id, f"SDK 私有访问，实例已停止：{detail}", "ERROR")
+        with contextlib.suppress(Exception):
+            await record_audit("strategy.sdk_private_access", "system", payload)
+        with contextlib.suppress(Exception):
+            await record_risk_event(
+                "SDK_PRIVATE_ACCESS", "P0", live.instance_id, payload
+            )
+        with contextlib.suppress(Exception):
+            await append_state_event(
+                live.instance_id,
+                "STATE_INVALID",
+                severity="ERROR",
+                account_id=live.account_id,
+                payload={"error": "SDK_PRIVATE_ACCESS"},
+                reason=detail[:200],
+            )
+        with contextlib.suppress(Exception):
+            await set_instance_status(live.instance_id, "STOPPED", detail)
+        with contextlib.suppress(Exception):
+            await delete_runtime_state(live.instance_id)
+
     async def _reject_live_instance(
         self,
         instance_id: str,
@@ -482,6 +529,7 @@ class StrategySupervisor(ProcessBase):
         """单实例 SIM live 主循环：bar → runtime → 落库 → trade.order → 回执。"""
         bus = MessageBus()
         tasks: list[asyncio.Task] = []
+        runtime: LiveRuntime | None = None
         # C2：记录本任务是否创建了 flush 锁。旧任务结束时若同实例已被新任务
         # 接管（新锁已写入），finally 不得按实例 id 直接 pop 删掉新锁。
         owned_flush_lock = live.instance_id not in self._live_flush_locks
@@ -513,6 +561,11 @@ class StrategySupervisor(ProcessBase):
             runtime.complete_recovery()
             if live.status == DRAINING_STATUS:
                 runtime.set_draining(True)
+            if live.spec.kind == "CODE":
+                # B8-C3：CODE 必须在每实例 bwrap worker 内执行；启动失败
+                # fail-closed（抛 SandboxError → supervisor 退避重试），
+                # 绝不在父进程补执行用户代码。
+                await runtime.start_code_sandbox()
             await self._flush_live(runtime, live)
             self.logger.info(
                 "策略实例 %s 进入 SIM live runtime（%s，品种=%s）",
@@ -561,8 +614,21 @@ class StrategySupervisor(ProcessBase):
             for task in done:
                 task_error = task.exception()
                 if task_error is not None:
+                    if isinstance(task_error, SdkPrivateAccessError):
+                        # INV-SDK-04：运行时命中私有属性访问 → 终止实例，
+                        # 不进入 RECOVERING 自动重启（用户代码需重写）。
+                        await self._stop_private_access(
+                            live, str(task_error), owner_id=owner_id
+                        )
+                        return
                     raise task_error
         finally:
+            if runtime is not None:
+                await runtime.stop_code_sandbox()
+            # B8-C3：实例退出（停止/崩溃/respawn）清理当前态缓存；重启后由
+            # 下一次 flush 从 DB 快照回填，不产生交易事件。
+            with contextlib.suppress(Exception):
+                await delete_runtime_state(live.instance_id)
             for task in tasks:
                 task.cancel()
             if tasks:
@@ -621,7 +687,8 @@ class StrategySupervisor(ProcessBase):
                 handed = runtime.execution_window(bar)
             rule_ids = runtime.rules_for_timeframe(timeframe)
             for rule_id in rule_ids:
-                runtime.on_signal_bar(bar, rule_id)
+                # C3：CODE 在 bwrap worker 内执行；IR 同方法内同步求值。
+                await runtime.evaluate_signal_bar(bar, rule_id)
             intents_after = [
                 (intent.intent_key, intent.status) for intent in runtime.intents
             ]
@@ -1018,6 +1085,31 @@ class StrategySupervisor(ProcessBase):
                     last_event_seq=snapshot.last_event_seq,
                     watermark=snapshot.watermark,
                 )
+            # B8-C3：DB 落库后再刷新 Redis 当前态；缓存失败不影响交易。
+            symbols = sorted(
+                set(live.symbols)
+                | {item.symbol for item in snapshot.ownership}
+                | {item.symbol for item in snapshot.states}
+            )
+            raw_plan_source = live.spec.plan.get("source")
+            plan_source: str | None = (
+                raw_plan_source if isinstance(raw_plan_source, str) else None
+            )
+            await write_runtime_state(
+                instance_id=live.instance_id,
+                status="RUNNING",
+                runtime_kind=live.spec.kind,
+                plan_source=plan_source,
+                last_event_seq=snapshot.last_event_seq,
+                account_id=live.account_id,
+                last_error=None,
+                symbols=runtime_symbols_payload(
+                    snapshot,
+                    symbols=symbols,
+                    rule_ids=getattr(runtime, "rule_ids", ()),
+                    account_id=live.account_id,
+                ),
+            )
             with contextlib.suppress(Exception):
                 await heartbeat(live.instance_id)
         return skipped

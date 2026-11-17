@@ -452,7 +452,7 @@ class TestCodeRuntimeExecution:
         "\n"
         "class S(Strategy):\n"
         "    def on_bar(self, ctx, bar):\n"
-        "        ctx.buy(bar.symbol)\n"
+        "        ctx.open(bar.symbol, \"LONG\", lots=1)\n"
     )
 
     def test_code_intent_handed_once_and_fill_updates_ownership(self) -> None:
@@ -495,7 +495,7 @@ class TestCodeCloseDedup:
         "    def on_bar(self, ctx, bar):\n"
         "        pos = ctx.position(bar.symbol)\n"
         "        if pos is None or pos.is_flat:\n"
-        "            ctx.buy(bar.symbol)\n"
+        "            ctx.open(bar.symbol, \"LONG\", lots=1)\n"
         "        else:\n"
         "            ctx.close(bar.symbol)\n"
     )
@@ -662,6 +662,8 @@ def _live_intent(
     quantity: str = "1",
     contract: str = "rb2510",
     symbol: str = "rb",
+    stop_loss_price: str | None = None,
+    take_profit_price: str | None = None,
 ) -> LiveIntent:
     return LiveIntent(
         intent_id="intent-c2-0001",
@@ -682,6 +684,12 @@ def _live_intent(
         execution_timeframe="1m",
         execution_open_ts=BASE + timedelta(minutes=1),
         status="EXECUTING",
+        stop_loss_price=(
+            Decimal(stop_loss_price) if stop_loss_price is not None else None
+        ),
+        take_profit_price=(
+            Decimal(take_profit_price) if take_profit_price is not None else None
+        ),
     )
 
 
@@ -727,6 +735,20 @@ class TestClosePayloadDirection:
             limit_price=Decimal("3500"),
         )
         assert payload["direction"] == "LONG"
+
+    def test_open_payload_carries_protection_prices(self) -> None:
+        """CODE open 的绝对止损/止盈必须进入 trade.order（成交后建保护单）。"""
+        payload = build_order_payload(
+            _live_intent(
+                action="OPEN",
+                stop_loss_price="3400",
+                take_profit_price="3600",
+            ),
+            account_id=7,
+            limit_price=Decimal("3500"),
+        )
+        assert payload["stop_loss_price"] == "3400"
+        assert payload["take_profit_price"] == "3600"
 
     def test_offset_and_quantity_override_for_shfe_legs(self) -> None:
         payload = build_order_payload(

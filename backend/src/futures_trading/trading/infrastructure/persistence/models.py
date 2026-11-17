@@ -391,6 +391,10 @@ class StrategyOrderIntent(Base):
     direction: Mapped[str] = mapped_column(String(8), nullable=False)
     quantity_mode: Mapped[str] = mapped_column(String(16), nullable=False)
     requested_lots: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # B8-C3：CODE ``ctx.open`` 的绝对止损/止盈价随 intent 落库，供报单与
+    # 保护单链路重放/审计；IR 的相对 stop/take 不写在这里。
+    stop_loss_price: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
+    take_profit_price: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
     signal_bar_close_ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     signal_bar_close: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
     signal_timeframe: Mapped[str] = mapped_column(String(8), nullable=False)

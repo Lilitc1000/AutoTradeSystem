@@ -18,24 +18,42 @@ Redis/CTP/trade_gateway，也不修改旧 ``StrategyRuntime`` 兼容路径。C1 
   恢复后进入 ``recovering``，只允许减仓，直到调用方完成历史重放并
   ``complete_recovery``。这与设计 §5.6「只从 DB 水位 + 历史重放恢复」一致。
 
-安全说明：C1 的 CODE 加载仍在父进程内执行（replay/sandbox 受控路径），
-bwrap worker 与 SDK v2 私有属性防护属于 B8-C2 的范围，本模块不宣称已完成。
+安全说明（B8-C3）：
+- 生产 SIM 的 CODE 由 ``start_code_sandbox`` 在每实例 bwrap worker 内执行，
+  父进程只接收声明动作并独占 DB/Redis/CTP/文件 IO；bwrap 不可用 fail-closed；
+- 同步 replay/受控测试可惰性在父进程加载（``_ensure_entrypoints``），不作为
+  生产入口；
+- SDK v2 私有属性静态校验（保存/启动）与运行时 ``CodeContext`` 防护双重生效，
+  运行期命中由 ``strategy_core`` 终止实例并写事件。
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 from bisect import bisect_right
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_FLOOR, Decimal
 from typing import Any
 
 from ...common.errors import ValidationError
 from ...common.instrument_registry import get_instrument
 from ...common.types import ZERO
-from ...strategy_sdk import Context, PositionView, Strategy, validate_strategy_code
+from ...sandbox import SandboxError, SandboxLimits, SandboxProcess
+from ...sandbox_protocol import bar_to_payload
+from ...strategy_sdk import (
+    CodeContext,
+    IndicatorValue,
+    OrderView,
+    PositionView,
+    SdkPrivateAccessError,
+    Strategy,
+    load_code_entrypoints,
+    strategy_class_names,
+    validate_strategy_code,
+)
 from ..domain.model.instrument import SHFE_LIKE_EXCHANGES, Instrument
 from ..domain.model.signal import Direction
 from ..domain.strategy_contract import (
@@ -43,6 +61,7 @@ from ..domain.strategy_contract import (
     StrategyContractViolation,
     timeframe_minutes,
 )
+from ..domain.strategy_ir.indicators import compute_indicator
 from ..domain.strategy_ir.validator import validate_ir
 from ..domain.strategy_plan.validator import validate_plan
 from ..infrastructure.bar_aggregation import next_interval_open
@@ -76,9 +95,12 @@ ACTIVE_INTENT_STATUSES: tuple[str, ...] = ("PENDING", "EXECUTING", "UNKNOWN")
 # 同 (instance, symbol, action=CLOSE, account) 已有活动 intent 时的阻断事件/原因码。
 CLOSE_IN_FLIGHT = "CLOSE_IN_FLIGHT"
 
-# CODE 路径的默认开仓手数：SDK v1 Signal 不携带 lots（由平台风控统一计算），
-# C1 没有风控出口，sandbox 只验证 intent 生命周期，故固定 1 手并显式记录。
-CODE_DEFAULT_OPEN_LOTS = Decimal("1")
+# B8-C3：CODE 沙箱单事件超时（单根 bar 的用户代码）。超时即终止 worker，
+# 由 supervisor 进入 RECOVERING 重建，不在父进程兜底执行用户代码。
+LIVE_CODE_EVENT_TIMEOUT_SECONDS = 15.0
+# 沙箱启动/ready 超时；bwrap 不可用时 overall fail-closed（不父进程执行）。
+LIVE_CODE_START_TIMEOUT_SECONDS = 20.0
+LIVE_CODE_SANDBOX_LIMITS = SandboxLimits()
 
 _TF_BY_MINUTES: dict[int, str] = {minutes: tf for tf, minutes in TIMEFRAME_MINUTES.items()}
 
@@ -216,7 +238,24 @@ def load_live_spec(
         raise StrategyContractViolation(
             "CODE_INVALID", "CODE 版本缺少策略源码", instance_id=instance_id
         )
-    validate_strategy_code(source_code)
+    try:
+        validate_strategy_code(source_code, sdk_version=2)
+    except SdkPrivateAccessError as exc:
+        raise StrategyContractViolation(
+            "SDK_PRIVATE_ACCESS", str(exc), instance_id=instance_id
+        ) from exc
+    classes = strategy_class_names(source_code)
+    missing = sorted(
+        f"{rule_id}:{class_name}"
+        for rule_id, class_name in entrypoints.items()
+        if class_name not in classes
+    )
+    if missing:
+        raise StrategyContractViolation(
+            "CODE_INVALID",
+            f"code.entrypoints 指向的入口类不存在于源码：{', '.join(missing)}",
+            instance_id=instance_id,
+        )
     plan_result = validate_plan(plan, mode="custom_code", entrypoints=entrypoints)
     actual_code_hash = hashlib.sha256(source_code.encode("utf-8")).hexdigest()
     if expected_code_hash is not None and expected_code_hash != actual_code_hash:
@@ -395,6 +434,11 @@ class LiveIntent:
     reason: str | None = None
     error_code: str | None = None
     order_ids: str | None = None
+    # B8-C3：CODE ``ctx.open`` 的绝对止损/止盈价；随 intent 落库后由
+    # ``build_order_payload`` 写入 OrderCommand，成交时 FillWriter 建保护单。
+    # IR 的 stop/take 是相对距离（在回测/本地保护单内生效），不写到这里。
+    stop_loss_price: Decimal | None = None
+    take_profit_price: Decimal | None = None
 
     @classmethod
     def from_ir(
@@ -646,6 +690,24 @@ class IrLiveRuntime(IrRuntime):
     def set_external_positions(self, symbols: set[str] | frozenset[str]) -> None:
         """外部/非本策略持仓品种（``adopt_external=false`` 时禁止新开仓）。"""
         self._external_positions = {str(symbol) for symbol in symbols}
+
+    @property
+    def rule_ids(self) -> tuple[str, ...]:
+        return tuple(self._rules)
+
+    async def evaluate_signal_bar(self, bar: Bar, rule_id: str) -> None:
+        """生产 SIM 评估入口；IR 在父进程同步求值（无用户代码）。"""
+        self.on_signal_bar(bar, rule_id)
+
+    async def start_code_sandbox(self) -> None:
+        """IR 无用户代码，不需要沙箱（supervisor 统一调用同一接口）。"""
+
+    async def stop_code_sandbox(self) -> None:
+        """IR 无沙箱资源。"""
+
+    @property
+    def sandbox_active(self) -> bool:
+        return False
 
     def rules_for_timeframe(self, timeframe: str) -> tuple[str, ...]:
         """该周期需要评估的规则 id（调用方仍按 symbol 由 on_signal_bar 过滤）。"""
@@ -1977,10 +2039,14 @@ class LiveIntentBook:
         action: str,
         direction: str,
         quantity: Decimal,
+        quantity_mode: str | None = None,
+        requested_lots: int | None = None,
         signal_bar_close_ts: datetime,
         signal_bar_close: Decimal,
         signal_timeframe: str,
         reason: str | None,
+        stop_loss_price: Decimal | None = None,
+        take_profit_price: Decimal | None = None,
     ) -> LiveIntent:
         """创建 intent；``intent_key`` 重复直接返回既有记录（不重复发单）。"""
         key = _intent_key(
@@ -2009,8 +2075,9 @@ class LiveIntentBook:
             action=action,
             direction=direction,
             quantity=Decimal(quantity),
-            quantity_mode="RISK" if action == "OPEN" else "ALL",
-            requested_lots=None,
+            quantity_mode=quantity_mode
+            or ("RISK" if action == "OPEN" else "ALL"),
+            requested_lots=requested_lots,
             signal_bar_close_ts=signal_bar_close_ts,
             signal_bar_close=Decimal(signal_bar_close),
             signal_timeframe=signal_timeframe,
@@ -2018,6 +2085,8 @@ class LiveIntentBook:
             execution_open_ts=execution_open_ts or signal_bar_close_ts,
             status="PENDING",
             reason=reason,
+            stop_loss_price=stop_loss_price,
+            take_profit_price=take_profit_price,
         )
         self._entries[key] = _BookEntry(intent=intent)
         self._active[(symbol, rule_id)] = key
@@ -2033,6 +2102,14 @@ class LiveIntentBook:
                 "action": action,
                 "direction": direction,
                 "quantity": str(quantity),
+                "quantity_mode": intent.quantity_mode,
+                "requested_lots": intent.requested_lots,
+                "stop_loss_price": (
+                    str(stop_loss_price) if stop_loss_price is not None else None
+                ),
+                "take_profit_price": (
+                    str(take_profit_price) if take_profit_price is not None else None
+                ),
                 "intent_key": key,
                 "execution_open_ts": execution_open_ts,
                 "execution_timeframe": self.execution_timeframe,
@@ -2757,11 +2834,27 @@ class CodeLiveRuntime:
             execution_opens=execution_opens,
             emit=self._emit,
         )
-        self._entrypoints = _load_code_entrypoints(spec.code, spec.code_entrypoints)
+        # B8-C3：父进程默认不加载用户代码；同步 replay 惰性加载，生产 SIM
+        # 由 bwrap worker 执行（``start_code_sandbox``）。入口 key 来自版本
+        # 快照，未加载前也能回答 ``rules_for_timeframe``。
+        self._entrypoints: dict[str, Strategy] | None = None
+        self._entrypoint_names = tuple(str(rule) for rule in spec.code_entrypoints)
+        self._sandbox: Any | None = None
+        self._sandbox_timeout = LIVE_CODE_EVENT_TIMEOUT_SECONDS
         self._params = _resolved_params(spec.params, spec.params_schema)
         self._states: dict[tuple[str, str], dict[str, object]] = {}
         self._closed: dict[tuple[str, int], list[Bar]] = {}
         self._decided: dict[tuple[str, str, str], datetime] = {}
+        # SDK v2 指标缓存：同一闭合 bar 重复调用不重复演进状态（与 IR 同源）。
+        self._indicator_states: dict[
+            tuple[str, str, str, tuple[tuple[str, str], ...]], dict[str, object]
+        ] = {}
+        self._indicator_prev: dict[
+            tuple[str, str, str, tuple[tuple[str, str], ...]], Decimal
+        ] = {}
+        self._indicator_cache: dict[
+            tuple[str, str, str, tuple[tuple[str, str], ...]], IndicatorValue
+        ] = {}
         self._started: set[tuple[str, str]] = set()
         self._logs: list[tuple[str, str, datetime]] = []
         self._events: list[IrEvent] = []
@@ -2800,7 +2893,11 @@ class CodeLiveRuntime:
     def rules_for_timeframe(self, timeframe: str) -> tuple[str, ...]:
         if timeframe not in self._evaluation_tfs:
             return ()
-        return tuple(self._entrypoints)
+        return self._entrypoint_names
+
+    @property
+    def rule_ids(self) -> tuple[str, ...]:
+        return self._entrypoint_names
 
     # ---- 只读 ----
     @property
@@ -2884,7 +2981,7 @@ class CodeLiveRuntime:
                 bar_ts = last_bar_ts.get((symbol, timeframe))
                 if bar_ts is None:
                     continue
-                for rule_id in self._entrypoints:
+                for rule_id in self._entrypoint_names:
                     key = (symbol, timeframe, rule_id)
                     previous = self._decided.get(key)
                     if previous is None or bar_ts > previous:
@@ -2981,32 +3078,20 @@ class CodeLiveRuntime:
         return None
 
     def on_signal_bar(self, bar: Bar, rule_id: str) -> None:
-        """评估周期闭合：调用对应入口类，并把信号转成 OrderIntent。"""
-        if bar.final is not True or bar.provisional or bar.partial:
-            return
-        tf = _TF_BY_MINUTES.get(bar.interval_minutes)
-        if tf is None or tf not in self._evaluation_tfs:
-            return
-        if rule_id not in self._entrypoints:
-            return
-        symbol = bar.symbol
-        if symbol not in self._symbols:
+        """评估周期闭合：父进程同步路径（replay/受控测试）。
+
+        生产 SIM 由 :meth:`evaluate_signal_bar` 在 bwrap worker 内执行。
+        """
+        if not self._accept_signal_bar(bar, rule_id):
             return
         close_ts = bar.ts + timedelta(minutes=bar.interval_minutes)
-        decided_key = (symbol, tf, rule_id)
-        previous = self._decided.get(decided_key)
-        if previous is not None and bar.ts <= previous:
-            return
-        self._decided[decided_key] = bar.ts
-        key = (symbol, rule_id)
-        state = self._states.setdefault(key, {})
-        self._ensure_started(rule_id, symbol, bar)
-        self._call_entrypoint(rule_id, symbol, bar, state, close_ts)
+        self._ensure_started(rule_id, bar.symbol, bar)
+        self._call_entrypoint(rule_id, bar.symbol, bar, close_ts)
 
     def replay(self) -> LiveReplayResult:
         """按设计 §5.1 排序回放全部 bar；不撮合，只产生/取消 intent。"""
         events = _build_code_events(
-            self._bars, self._symbols, self._evaluation_tfs, self._execution_tf, self._entrypoints
+            self._bars, self._symbols, self._evaluation_tfs, self._execution_tf, self._entrypoint_names
         )
         processed = 0
         for event in events:
@@ -3206,6 +3291,41 @@ class CodeLiveRuntime:
             )
 
     # ---- 内部 ----
+    def _ensure_entrypoints(self) -> dict[str, Strategy]:
+        """同步 replay 路径惰性加载用户代码（生产 SIM 不调用）。"""
+        if self._entrypoints is None:
+            if self.spec.code is None:
+                raise StrategyContractViolation(
+                    "CODE_INVALID",
+                    "CODE 运行时缺少策略源码",
+                    instance_id=self.spec.instance_id,
+                )
+            self._entrypoints = load_code_entrypoints(
+                self.spec.code,
+                self.spec.code_entrypoints,
+                sdk_version=2,
+            )
+        return self._entrypoints
+
+    def _accept_signal_bar(self, bar: Bar, rule_id: str) -> bool:
+        """评估门禁 + 去重；返回是否应该调用该规则入口。"""
+        if bar.final is not True or bar.provisional or bar.partial:
+            return False
+        tf = _TF_BY_MINUTES.get(bar.interval_minutes)
+        if tf is None or tf not in self._evaluation_tfs:
+            return False
+        if rule_id not in self._entrypoint_names:
+            return False
+        symbol = bar.symbol
+        if symbol not in self._symbols:
+            return False
+        decided_key = (symbol, tf, rule_id)
+        previous = self._decided.get(decided_key)
+        if previous is not None and bar.ts <= previous:
+            return False
+        self._decided[decided_key] = bar.ts
+        return True
+
     def _ensure_started(self, rule_id: str, symbol: str, bar: Bar) -> None:
         key = (symbol, rule_id)
         if key in self._started:
@@ -3213,31 +3333,46 @@ class CodeLiveRuntime:
         self._started.add(key)
         ctx = self._context(rule_id, symbol, bar)
         try:
-            self._entrypoints[rule_id].on_start(ctx)
+            self._ensure_entrypoints()[rule_id].on_start(ctx)
+        except SdkPrivateAccessError:
+            raise
         except Exception as exc:  # noqa: BLE001 - 单 (symbol,rule) 异常不阻断其他品种
             self._state_error(symbol, rule_id, bar, exc)
             return
         # on_start 只做初始化，不产生交易意图（信号只允许在评估 bar 的 on_bar 产生，
         # 否则 execution_open_ts 可能早于信号收盘，破坏 next_open 语义）。
-        state = self._states.setdefault((symbol, rule_id), {})
-        state.update(ctx.state)
 
     def _call_entrypoint(
         self,
         rule_id: str,
         symbol: str,
         bar: Bar,
-        state: dict[str, object],
         close_ts: datetime,
     ) -> None:
+        entrypoint = self._ensure_entrypoints().get(rule_id)
+        if entrypoint is None:
+            return
         ctx = self._context(rule_id, symbol, bar)
         try:
-            self._entrypoints[rule_id].on_bar(ctx, bar)
+            entrypoint.on_bar(ctx, bar)
+        except SdkPrivateAccessError:
+            raise
         except Exception as exc:  # noqa: BLE001 - 单 (symbol,rule) 异常不阻断其他品种
             self._state_error(symbol, rule_id, bar, exc)
             return
-        state.update(ctx.state)
-        self._handle_signals(ctx, symbol, rule_id, bar, close_ts)
+        requests = [
+            _SignalRequest(
+                action=action.action,
+                direction=action.direction,
+                reason=action.reason,
+                intent_id=action.intent_id,
+                lots=action.lots,
+                stop_loss=action.stop_loss,
+                take_profit=action.take_profit,
+            )
+            for action in ctx.actions
+        ]
+        self._handle_requests(requests, symbol, rule_id, bar, close_ts)
 
     def _state_error(
         self, symbol: str, rule_id: str, bar: Bar, exc: Exception
@@ -3256,17 +3391,52 @@ class CodeLiveRuntime:
             reason=str(exc)[:200],
         )
 
-    def _handle_signals(
+    def _handle_requests(
         self,
-        ctx: Context,
+        requests: Sequence[_SignalRequest],
         symbol: str,
         rule_id: str,
         bar: Bar,
         close_ts: datetime,
     ) -> None:
+        """SDK v2 声明动作 → OrderIntent；所有 ownership/风控门禁仍由父进程执行。"""
         tf = _TF_BY_MINUTES.get(bar.interval_minutes) or self._execution_tf
         ownership = self._book.ownership_for(symbol)
-        for signal in ctx.signals:
+        for request in requests:
+            quantity = Decimal("0")
+            quantity_mode = "ALL"
+            requested_lots: int | None = None
+            stop_loss_price: Decimal | None = None
+            take_profit_price: Decimal | None = None
+            if request.error:
+                self._emit(
+                    "INTENT_REJECTED",
+                    ts=close_ts,
+                    bar_close_ts=close_ts,
+                    symbol=symbol,
+                    rule_id=rule_id,
+                    timeframe=tf,
+                    severity="WARNING",
+                    payload={"action": request.action, "error_code": "ACTION_INVALID"},
+                    reason=request.error,
+                )
+                continue
+            if request.action == "CANCEL":
+                self._cancel_request(symbol, rule_id, request.intent_id, close_ts)
+                continue
+            if request.action not in {"AUTO", "OPEN", "CLOSE"}:
+                self._emit(
+                    "INTENT_REJECTED",
+                    ts=close_ts,
+                    bar_close_ts=close_ts,
+                    symbol=symbol,
+                    rule_id=rule_id,
+                    timeframe=tf,
+                    severity="WARNING",
+                    payload={"action": request.action, "error_code": "ACTION_UNKNOWN"},
+                    reason=f"未知动作 {request.action!r}，拒绝创建 intent",
+                )
+                continue
             if symbol in self._external_positions and ownership is None:
                 self._emit(
                     "EXTERNAL_POSITION_BLOCKED",
@@ -3280,41 +3450,84 @@ class CodeLiveRuntime:
                     reason="外部持仓默认不接管（adopt_external=false），禁止新开仓",
                 )
                 continue
-            if ownership is not None and ownership.rule_id != rule_id:
-                self._emit(
-                    "POSITION_HELD_BLOCKED",
-                    ts=close_ts,
-                    bar_close_ts=close_ts,
-                    symbol=symbol,
-                    rule_id=rule_id,
-                    timeframe=tf,
-                    payload={
-                        "owner_rule": ownership.rule_id,
-                        "remaining_qty": str(ownership.remaining_qty),
-                    },
-                    reason="同品种已有活动归属，stack=false 不允许加仓/接管",
-                )
-                continue
-            if ownership is None:
+            if request.action == "OPEN" or (
+                request.action == "AUTO" and ownership is None
+            ):
+                if ownership is not None:
+                    self._emit(
+                        "POSITION_HELD_BLOCKED",
+                        ts=close_ts,
+                        bar_close_ts=close_ts,
+                        symbol=symbol,
+                        rule_id=rule_id,
+                        timeframe=tf,
+                        payload={
+                            "owner_rule": ownership.rule_id,
+                            "remaining_qty": str(ownership.remaining_qty),
+                        },
+                        reason="同品种已有活动归属，stack=false 不允许加仓/接管",
+                    )
+                    continue
+                if request.direction not in ("LONG", "SHORT"):
+                    self._emit(
+                        "INTENT_REJECTED",
+                        ts=close_ts,
+                        bar_close_ts=close_ts,
+                        symbol=symbol,
+                        rule_id=rule_id,
+                        timeframe=tf,
+                        severity="WARNING",
+                        payload={"action": "OPEN", "error_code": "DIRECTION_INVALID"},
+                        reason=f"开仓方向非法：{request.direction!r}",
+                    )
+                    continue
                 action = "OPEN"
-                direction = signal.direction.value
-                quantity = CODE_DEFAULT_OPEN_LOTS
-            elif ownership.direction == signal.direction.value:
-                self._emit(
-                    "POSITION_HELD_BLOCKED",
-                    ts=close_ts,
-                    bar_close_ts=close_ts,
-                    symbol=symbol,
-                    rule_id=rule_id,
-                    timeframe=tf,
-                    payload={"owner_rule": ownership.rule_id},
-                    reason="同方向已有归属，stack=false 不叠加",
+                direction = request.direction
+                resolved = self._resolve_open_quantity(
+                    request, symbol, rule_id, bar, direction, tf, close_ts
                 )
-                continue
+                if resolved is None:
+                    continue
+                quantity, quantity_mode, requested_lots = resolved
+                stop_loss_price = request.stop_loss
+                take_profit_price = request.take_profit
             else:
+                # CLOSE / AUTO(已有反向归属)：只平本规则 ownership。
+                if ownership is None or ownership.rule_id != rule_id:
+                    self._emit(
+                        "INTENT_REJECTED",
+                        ts=close_ts,
+                        bar_close_ts=close_ts,
+                        symbol=symbol,
+                        rule_id=rule_id,
+                        timeframe=tf,
+                        severity="WARNING",
+                        payload={"action": "CLOSE", "error_code": "NO_POSITION"},
+                        reason="没有本规则的活动归属，拒绝平仓 intent",
+                    )
+                    continue
+                if (
+                    request.action == "AUTO"
+                    and ownership.direction == request.direction
+                ):
+                    self._emit(
+                        "POSITION_HELD_BLOCKED",
+                        ts=close_ts,
+                        bar_close_ts=close_ts,
+                        symbol=symbol,
+                        rule_id=rule_id,
+                        timeframe=tf,
+                        payload={"owner_rule": ownership.rule_id},
+                        reason="同方向已有归属，stack=false 不叠加",
+                    )
+                    continue
                 action = "CLOSE"
                 direction = ownership.direction
                 quantity = ownership.remaining_qty
+                quantity_mode = "ALL"
+                requested_lots = None
+                stop_loss_price = None
+                take_profit_price = None
             contract = str(bar.contract or "").strip()
             if not contract:
                 # C2：live 禁止 {symbol}9999 占位；SHFE 平仓无法拆今昨时必须
@@ -3327,10 +3540,7 @@ class CodeLiveRuntime:
                     rule_id=rule_id,
                     timeframe=tf,
                     severity="WARNING",
-                    payload={
-                        "action": action,
-                        "error_code": "CONTRACT_MISSING",
-                    },
+                    payload={"action": action, "error_code": "CONTRACT_MISSING"},
                     reason=(
                         "SHFE 平仓行情缺少合约代码，无法拆今昨，fail-closed 取消"
                         if action == "CLOSE" and _is_shfe_symbol(symbol)
@@ -3419,15 +3629,338 @@ class CodeLiveRuntime:
                 action=action,
                 direction=direction,
                 quantity=quantity,
+                quantity_mode=quantity_mode,
+                requested_lots=requested_lots,
                 signal_bar_close_ts=close_ts,
                 signal_bar_close=Decimal(bar.close),
                 signal_timeframe=tf,
-                reason=signal.reason or None,
+                reason=request.reason or None,
+                stop_loss_price=stop_loss_price,
+                take_profit_price=take_profit_price,
             )
 
-    def _context(self, rule_id: str, symbol: str, bar: Bar) -> Context:
+    def _resolve_open_quantity(
+        self,
+        request: _SignalRequest,
+        symbol: str,
+        rule_id: str,
+        bar: Bar,
+        direction: str,
+        tf: str,
+        close_ts: datetime,
+    ) -> tuple[Decimal, str, int | None] | None:
+        """解析 CODE ``ctx.open`` 的 lots/保护价，返回 (手数, 模式, 固定手数)。
+
+        - ``lots`` 为整数 → ``FIXED``；``"risk"`` → 用 ``stop_loss`` 距离与
+          品种乘数按 ``initial_capital × risk_per_trade_pct`` 计算 ``RISK``；
+        - 不支持/无法计算时写 ``INTENT_REJECTED`` 并返回 ``None``，**绝不**
+          静默回退 1 手（C3 review P0）；
+        - 止损/止盈为绝对价格，方向必须优于信号收盘价，否则拒绝开仓，
+          避免成交后保护单立即触发。
+        """
+        close = Decimal(bar.close)
+
+        def reject(error_code: str, reason: str) -> None:
+            self._emit(
+                "INTENT_REJECTED",
+                ts=close_ts,
+                bar_close_ts=close_ts,
+                symbol=symbol,
+                rule_id=rule_id,
+                timeframe=tf,
+                severity="WARNING",
+                payload={"action": "OPEN", "error_code": error_code},
+                reason=reason,
+            )
+
+        protection_error = _protection_price_error(
+            request.stop_loss, request.take_profit, direction, close
+        )
+        if protection_error is not None:
+            reject("PROTECTION_INVALID", protection_error)
+            return None
+
+        lots: object = request.lots if request.lots is not None else "risk"
+        if isinstance(lots, bool):
+            reject("LOTS_INVALID", "lots 只支持 'risk' 或正整数")
+            return None
+        if isinstance(lots, int):
+            if lots <= 0:
+                reject("LOTS_INVALID", "lots 必须为正整数")
+                return None
+            return Decimal(lots), "FIXED", lots
+        if not (isinstance(lots, str) and lots.strip().lower() == "risk"):
+            reject("LOTS_INVALID", "lots 只支持 'risk' 或正整数")
+            return None
+        stop_loss = request.stop_loss
+        if stop_loss is None:
+            reject(
+                "LOTS_RISK_UNSUPPORTED",
+                "lots='risk' 需要同时提供 stop_loss 才能按风险预算计算手数",
+            )
+            return None
+        try:
+            instrument = get_instrument(symbol, bar.contract or None)
+        except KeyError:
+            reject(
+                "RISK_INSTRUMENT_MISSING",
+                f"品种 {symbol!r} 缺少乘数元数据，无法计算风险手数",
+            )
+            return None
+        per_lot_risk = abs(close - stop_loss) * Decimal(instrument.multiplier)
+        if per_lot_risk <= ZERO:
+            reject("POSITION_SIZE_ZERO", "止损距离为 0，无法计算风险手数")
+            return None
+        risk_pct = Decimal(self.spec.risk_per_trade_pct)
+        if risk_pct <= ZERO:
+            reject("RISK_BUDGET_INVALID", "risk_per_trade_pct 必须为正")
+            return None
+        budget = Decimal(self.spec.initial_capital) * risk_pct
+        lots_value = int(
+            (budget / per_lot_risk).to_integral_value(rounding=ROUND_FLOOR)
+        )
+        return Decimal(max(1, lots_value)), "RISK", None
+
+    def _cancel_request(
+        self,
+        symbol: str,
+        rule_id: str,
+        intent_id: str | None,
+        ts: datetime,
+    ) -> None:
+        """SDK v2 ``cancel``：只取消本规则本品种的 PENDING intent。"""
+        target = None
+        for intent in self._book.pending_intents:
+            if intent.symbol != symbol or intent.rule_id != rule_id:
+                continue
+            if intent_id is not None and intent.intent_id != intent_id:
+                continue
+            target = intent
+            break
+        if target is None:
+            self._emit(
+                "INTENT_REJECTED",
+                ts=ts,
+                bar_close_ts=ts,
+                symbol=symbol,
+                rule_id=rule_id,
+                severity="WARNING",
+                payload={"action": "CANCEL", "error_code": "NO_PENDING_INTENT"},
+                reason="没有可取消的 PENDING intent",
+            )
+            return
+        self._book.cancel(target.intent_key, "ACTION_CANCEL", ts)
+
+    # ---- B8-C3 CODE 沙箱 ----
+    async def start_code_sandbox(self) -> None:
+        """启动每实例 bwrap worker；失败 fail-closed，绝不在父进程执行用户代码。"""
+        if self.spec.kind != LIVE_KIND_CODE or self._sandbox is not None:
+            return
+        sandbox = SandboxProcess(
+            instance_id=self.spec.instance_id,
+            limits=LIVE_CODE_SANDBOX_LIMITS,
+            event_timeout_seconds=self._sandbox_timeout,
+        )
+        try:
+            await sandbox.start(self._sandbox_init_payload())
+            ready = await sandbox.next_message(
+                timeout=LIVE_CODE_START_TIMEOUT_SECONDS
+            )
+        except Exception as exc:  # noqa: BLE001 - 转 SandboxError 供 supervisor 重试
+            await sandbox.close()
+            if isinstance(exc, SandboxError):
+                raise
+            raise SandboxError(f"CODE 沙箱启动失败：{exc}") from exc
+        if ready.get("type") == "error":
+            await sandbox.close()
+            raise SandboxError(f"CODE 沙箱初始化失败：{ready.get('error')}")
+        self._sandbox = sandbox
+
+    async def stop_code_sandbox(self) -> None:
+        sandbox, self._sandbox = self._sandbox, None
+        if sandbox is None:
+            return
+        try:
+            await sandbox.stop()
+        except Exception:  # noqa: BLE001 - 停止失败不拖垮实例退出
+            await sandbox.close()
+
+    @property
+    def sandbox_active(self) -> bool:
+        return self._sandbox is not None
+
+    def _sandbox_init_payload(self) -> dict[str, object]:
+        if self.spec.code is None:
+            raise StrategyContractViolation(
+                "CODE_INVALID", "CODE 运行时缺少策略源码", instance_id=self.spec.instance_id
+            )
+        state = {
+            f"{symbol}|{rule_id}": dict(payload)
+            for (symbol, rule_id), payload in self._states.items()
+        }
+        history = [
+            {
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "bars": [bar_to_payload(bar) for bar in items],
+            }
+            for (symbol, timeframe), items in self._bars.items()
+            if timeframe in self._evaluation_tfs
+        ]
+        return {
+            "instance_id": self.spec.instance_id,
+            "code": self.spec.code,
+            "entrypoints": dict(self.spec.code_entrypoints),
+            "params": dict(self._params),
+            "state": state,
+            "symbols": list(self._symbols),
+            "evaluation_timeframes": list(self._evaluation_tfs),
+            "history": history,
+        }
+
+    async def evaluate_signal_bar(self, bar: Bar, rule_id: str) -> None:
+        """生产 SIM：沙箱存在时在 bwrap worker 内执行；否则走父进程 replay 路径。"""
+        if self._sandbox is None:
+            self.on_signal_bar(bar, rule_id)
+            return
+        if not self._accept_signal_bar(bar, rule_id):
+            return
+        symbol = bar.symbol
+        close_ts = bar.ts + timedelta(minutes=bar.interval_minutes)
+        try:
+            result = await asyncio.wait_for(
+                self._sandbox.request(
+                    {
+                        "type": "bar",
+                        "rule_id": rule_id,
+                        "symbol": symbol,
+                        "bar": bar_to_payload(bar),
+                        "context": self._worker_context(symbol, rule_id),
+                    }
+                ),
+                timeout=self._sandbox_timeout,
+            )
+        except TimeoutError as exc:
+            await self.stop_code_sandbox()
+            raise SandboxError(
+                f"CODE 沙箱执行 {symbol}/{rule_id} 超时 {self._sandbox_timeout:.0f}s，已终止 worker"
+            ) from exc
+        except SandboxError:
+            await self.stop_code_sandbox()
+            raise
+        self._apply_worker_result(rule_id, symbol, bar, close_ts, result)
+
+    def _worker_context(self, symbol: str, rule_id: str) -> dict[str, object]:
+        state = self._states.get((symbol, rule_id), {})
+        positions = [
+            {
+                "symbol": owned_symbol,
+                "contract": owned.contract,
+                "direction": owned.direction,
+                "quantity": str(owned.remaining_qty),
+                "avg_price": "0",
+                "ownership_rule": owned.rule_id,
+            }
+            for owned_symbol, owned in self._book.ownership_view.items()
+        ]
+        orders = [
+            {
+                "intent_id": intent.intent_id,
+                "intent_key": intent.intent_key,
+                "symbol": intent.symbol,
+                "action": intent.action,
+                "direction": intent.direction,
+                "quantity": str(intent.quantity),
+                "status": intent.status,
+                "reason": intent.reason,
+            }
+            for intent in self._book.pending_intents
+        ]
+        return {
+            "positions": positions,
+            "orders": orders,
+            "state": dict(state),
+            "phase": state.get("phase"),
+            "reason": state.get("reason"),
+            "data_gap": bool(state.get("data_gap", False)),
+            "recovering": self._recovering,
+            "draining": self._draining,
+            "external": symbol in self._external_positions,
+            "equity": str(self.spec.initial_capital),
+            "available_margin": str(self.spec.initial_capital),
+        }
+
+    def _apply_worker_result(
+        self,
+        rule_id: str,
+        symbol: str,
+        bar: Bar,
+        close_ts: datetime,
+        result: Mapping[str, object],
+    ) -> None:
+        state = self._states.setdefault((symbol, rule_id), {})
+        worker_state = result.get("state")
+        if isinstance(worker_state, dict):
+            for key, value in worker_state.items():
+                if key in {
+                    "last_bars",
+                    "data_gap",
+                    "machine_state",
+                    "error_state",
+                    "phase",
+                    "reason",
+                }:
+                    continue
+                state[str(key)] = value
+        logs = result.get("logs")
+        if isinstance(logs, list):
+            for item in logs:
+                if isinstance(item, dict):
+                    self._logs.append(
+                        (
+                            str(item.get("level") or "INFO"),
+                            str(item.get("message") or ""),
+                            datetime.now(),
+                        )
+                    )
+        if bool(result.get("private_access")):
+            raise SdkPrivateAccessError(
+                str(result.get("error") or "运行时命中私有属性访问")
+            )
+        phase = result.get("phase")
+        if isinstance(phase, str):
+            previous = state.get("phase")
+            state["phase"] = phase
+            if previous != phase:
+                self._emit(
+                    "PHASE_CHANGED",
+                    ts=close_ts,
+                    bar_close_ts=close_ts,
+                    symbol=symbol,
+                    rule_id=rule_id,
+                    timeframe=_TF_BY_MINUTES.get(bar.interval_minutes),
+                    payload={"from": previous, "to": phase},
+                    reason=str(result.get("reason") or "") or None,
+                )
+        reason = result.get("reason")
+        if isinstance(reason, str):
+            state["reason"] = reason
+        error = result.get("error")
+        if isinstance(error, str) and error:
+            self._state_error(symbol, rule_id, bar, RuntimeError(error))
+            return
+        raw_actions = result.get("actions")
+        requests: list[_SignalRequest] = []
+        if isinstance(raw_actions, list):
+            for item in raw_actions:
+                if not isinstance(item, dict):
+                    continue
+                requests.append(_signal_request(item))
+        self._handle_requests(requests, symbol, rule_id, bar, close_ts)
+
+    def _context(self, rule_id: str, symbol: str, bar: Bar) -> CodeContext:
         access = _CodeContextAccess(self, symbol, rule_id)
-        return Context(
+        return CodeContext(
             runtime=access,
             bar=bar,
             params=self._params,
@@ -3435,7 +3968,6 @@ class CodeLiveRuntime:
             recovering=self._recovering,
             now=datetime.now(),
         )
-
     def _emit(
         self,
         event_type: str,
@@ -3480,8 +4012,101 @@ class CodeLiveRuntime:
         )
 
 
+class _SignalRequest:
+    """SDK v2 动作请求（父进程统一走 ownership/intent/风控）。
+
+    ``lots``/``stop_loss``/``take_profit`` 来自 ``IntentAction``，必须全链路
+    透传到 ``LiveIntent`` 与报单 payload；解析失败时 ``error`` 非空，调用方
+    写 ``INTENT_REJECTED`` 而不是静默丢弃或回退默认手数。
+    """
+
+    __slots__ = (
+        "action",
+        "direction",
+        "reason",
+        "intent_id",
+        "lots",
+        "stop_loss",
+        "take_profit",
+        "error",
+    )
+
+    def __init__(
+        self,
+        *,
+        action: str,
+        direction: str | None = None,
+        reason: str = "",
+        intent_id: str | None = None,
+        lots: str | int | None = None,
+        stop_loss: Decimal | None = None,
+        take_profit: Decimal | None = None,
+        error: str | None = None,
+    ) -> None:
+        self.action = action
+        self.direction = direction
+        self.reason = reason
+        self.intent_id = intent_id
+        self.lots = lots
+        self.stop_loss = stop_loss
+        self.take_profit = take_profit
+        self.error = error
+
+
+def _signal_request(item: Mapping[str, object]) -> _SignalRequest:
+    """把 worker/父进程回传的声明动作解析成 ``_SignalRequest``。
+
+    数值字段非法时把原因放进 ``error``（不抛异常拖垮整根 bar），由
+    ``_handle_requests`` 统一写 ``INTENT_REJECTED`` 事件。
+    """
+    error: str | None = None
+
+    def decimal_field(raw: object, name: str) -> Decimal | None:
+        nonlocal error
+        if raw in (None, ""):
+            return None
+        try:
+            value = Decimal(str(raw))
+        except (ArithmeticError, ValueError):
+            error = error or f"{name} 不是合法数值：{raw!r}"
+            return None
+        if not value.is_finite():
+            error = error or f"{name} 必须是有限数值：{raw!r}"
+            return None
+        return value
+
+    raw_lots = item.get("lots")
+    lots: str | int | None
+    if raw_lots in (None, ""):
+        lots = None
+    elif isinstance(raw_lots, bool):
+        lots = None
+        error = error or "lots 只支持 'risk' 或正整数"
+    elif isinstance(raw_lots, int):
+        lots = raw_lots
+    elif isinstance(raw_lots, str):
+        lots = raw_lots.strip()
+    else:
+        lots = None
+        error = error or "lots 只支持 'risk' 或正整数"
+    return _SignalRequest(
+        action=str(item.get("action") or "").upper(),
+        direction=(
+            str(item["direction"]) if item.get("direction") is not None else None
+        ),
+        reason=str(item.get("reason") or ""),
+        intent_id=(
+            str(item["intent_id"]) if item.get("intent_id") is not None else None
+        ),
+        lots=lots,
+        stop_loss=decimal_field(item.get("stop_loss"), "stop_loss"),
+        take_profit=decimal_field(item.get("take_profit"), "take_profit"),
+        error=error,
+    )
+
+
 class _CodeContextAccess:
-    """SDK Context 的只读访问适配器（C1 仅 replay/sandbox）。"""
+    """SDK v2 Context 的只读访问适配器（父进程 replay/受控路径）。"""
 
     def __init__(self, runtime: CodeLiveRuntime, symbol: str, rule_id: str) -> None:
         self._runtime = runtime
@@ -3492,11 +4117,55 @@ class _CodeContextAccess:
     def instance_id(self) -> str:
         return self._runtime.spec.instance_id
 
+    def _minutes(self, timeframe: str) -> int:
+        if timeframe not in self._runtime._evaluation_tfs:
+            raise ValidationError(f"周期 {timeframe!r} 不在评估周期内")
+        return timeframe_minutes(timeframe)
+
+    def bars(self, symbol: str, timeframe: str, n: int) -> list[Bar]:
+        if symbol not in self._runtime._symbols:
+            raise ValidationError(f"品种 {symbol!r} 不在 PLAN universe")
+        minutes = self._minutes(timeframe)
+        bars = self._runtime._closed.get((symbol, minutes), [])
+        return list(bars[-n:]) if n > 0 else []
+
     def history(self, symbol: str, minutes: int, n: int) -> list[Bar]:
         bars = self._runtime._closed.get((symbol, minutes), [])
         return list(bars[-n:]) if n > 0 else []
 
+    def indicator(
+        self,
+        name: str,
+        symbol: str,
+        timeframe: str,
+        params: Mapping[str, object],
+    ) -> IndicatorValue | None:
+        if symbol not in self._runtime._symbols:
+            raise ValidationError(f"品种 {symbol!r} 不在 PLAN universe")
+        minutes = self._minutes(timeframe)
+        bars = self._runtime._closed.get((symbol, minutes), [])
+        if not bars:
+            return None
+        params_key = tuple(sorted((str(k), str(v)) for k, v in params.items()))
+        key = (symbol, timeframe, name, params_key)
+        close_ts = bars[-1].ts + timedelta(minutes=minutes)
+        cached = self._runtime._indicator_cache.get(key)
+        if cached is not None and cached.bar_close_ts == close_ts:
+            return cached
+        state = self._runtime._indicator_states.setdefault(key, {})
+        value = compute_indicator(name, params, bars, state)
+        if value is None:
+            # 数据不足：不写缓存（下一根继续尝试），返回 None 由 SDK 转 UNKNOWN。
+            return None
+        previous = self._runtime._indicator_prev.get(key)
+        result = IndicatorValue(value=value, prev=previous, bar_close_ts=close_ts)
+        self._runtime._indicator_prev[key] = value
+        self._runtime._indicator_cache[key] = result
+        return result
+
     def position(self, symbol: str) -> PositionView | None:
+        if symbol not in self._runtime._symbols:
+            raise ValidationError(f"品种 {symbol!r} 不在 PLAN universe")
         ownership = self._runtime.ownership_view.get(symbol)
         if ownership is None:
             return None
@@ -3504,20 +4173,71 @@ class _CodeContextAccess:
             symbol=symbol,
             contract=ownership.contract,
             direction=(
-                Direction.LONG
-                if ownership.direction == "LONG"
-                else Direction.SHORT
+                Direction.LONG if ownership.direction == "LONG" else Direction.SHORT
             ),
             quantity=ownership.remaining_qty,
             avg_price=Decimal("0"),
+            ownership_rule=ownership.rule_id,
         )
 
     def positions(self) -> list[PositionView]:
         return [
-            view
-            for symbol in self._runtime.ownership_view
-            if (view := self.position(symbol)) is not None
+            PositionView(
+                symbol=symbol,
+                contract=ownership.contract,
+                direction=(
+                    Direction.LONG
+                    if ownership.direction == "LONG"
+                    else Direction.SHORT
+                ),
+                quantity=ownership.remaining_qty,
+                avg_price=Decimal("0"),
+                ownership_rule=ownership.rule_id,
+            )
+            for symbol, ownership in self._runtime.ownership_view.items()
         ]
+
+    def orders(self) -> list[OrderView]:
+        return [
+            OrderView(
+                intent_id=intent.intent_id,
+                intent_key=intent.intent_key,
+                symbol=intent.symbol,
+                action=intent.action,
+                direction=intent.direction,
+                quantity=intent.quantity,
+                status=intent.status,
+                reason=intent.reason,
+            )
+            for intent in self._runtime.pending_intents
+        ]
+
+    def state(self, symbol: str | None) -> Mapping[str, object]:
+        if symbol is not None and symbol != self._symbol:
+            raise ValidationError("SDK 不能跨品种读取 state")
+        return dict(self._runtime._states.get((self._symbol, self._rule_id), {}))
+
+    def set_phase(self, value: str, symbol: str) -> None:
+        if symbol != self._symbol:
+            raise ValidationError("SDK 不能跨品种写 phase")
+        state = self._runtime._states.setdefault((self._symbol, self._rule_id), {})
+        previous = state.get("phase")
+        state["phase"] = value
+        if previous != value:
+            self._runtime._emit(
+                "PHASE_CHANGED",
+                ts=self._runtime._watermark or datetime.now(),
+                symbol=self._symbol,
+                rule_id=self._rule_id,
+                payload={"from": previous, "to": value},
+                reason=str(state.get("reason") or "") or None,
+            )
+
+    def set_reason(self, value: str, symbol: str) -> None:
+        if symbol != self._symbol:
+            raise ValidationError("SDK 不能跨品种写 reason")
+        state = self._runtime._states.setdefault((self._symbol, self._rule_id), {})
+        state["reason"] = value
 
     @property
     def equity(self) -> Decimal:
@@ -3537,6 +4257,30 @@ class _CodeContextAccess:
 
 
 # ---------------------------------------------------------------- 驱动辅助
+def _protection_price_error(
+    stop_loss: Decimal | None,
+    take_profit: Decimal | None,
+    direction: str,
+    close: Decimal,
+) -> str | None:
+    """CODE 绝对保护价的方向/正数校验（不合法时拒绝开仓，避免立即触发）。"""
+    if stop_loss is not None:
+        if stop_loss <= ZERO:
+            return "stop_loss 必须为正数"
+        if direction == "LONG" and stop_loss >= close:
+            return "多头 stop_loss 必须低于信号收盘价"
+        if direction == "SHORT" and stop_loss <= close:
+            return "空头 stop_loss 必须高于信号收盘价"
+    if take_profit is not None:
+        if take_profit <= ZERO:
+            return "take_profit 必须为正数"
+        if direction == "LONG" and take_profit <= close:
+            return "多头 take_profit 必须高于信号收盘价"
+        if direction == "SHORT" and take_profit >= close:
+            return "空头 take_profit 必须低于信号收盘价"
+    return None
+
+
 def _is_shfe_symbol(symbol: str) -> bool:
     """品种是否 SHFE/INE；元数据缺失按 True（平仓禁止盲发通用 CLOSE）。"""
     try:
@@ -3573,7 +4317,7 @@ def _build_code_events(
     symbols: Sequence[str],
     evaluation_tfs: Sequence[str],
     execution_tf: str,
-    entrypoints: Mapping[str, object],
+    entrypoints: Sequence[str],
 ) -> list[_LiveEvent]:
     """CODE replay 事件轴；排序键与设计 §5.1 一致。"""
     events: list[_LiveEvent] = []
@@ -3616,45 +4360,6 @@ def _build_code_events(
         )
     )
     return events
-
-
-def _load_code_entrypoints(
-    code: str, entrypoints: Mapping[str, str]
-) -> dict[str, Strategy]:
-    """按 ``code.entrypoints`` 类名实例化 CODE 入口；不依赖源码声明顺序。
-
-    C1 在父进程内加载（受控 sandbox 路径）；bwrap 隔离与 SDK v2 私有属性
-    防护不在本批范围。
-    """
-    module_name = "user_strategy_live"
-    validate_strategy_code(code)
-    namespace: dict[str, Any] = {"__name__": module_name}
-    try:
-        exec(compile(code, module_name, "exec"), namespace)  # noqa: S102 - 受控 replay/sandbox 加载
-    except Exception as exc:  # noqa: BLE001 - 用户代码异常转业务错误
-        raise ValidationError(f"策略加载失败：{type(exc).__name__}: {exc}") from exc
-    loaded: dict[str, Strategy] = {}
-    for rule_id, class_name in entrypoints.items():
-        cls = namespace.get(class_name)
-        if (
-            not isinstance(cls, type)
-            or not issubclass(cls, Strategy)
-            or cls is Strategy
-            or getattr(cls, "__module__", None) != module_name
-        ):
-            raise StrategyContractViolation(
-                "CODE_INVALID",
-                f"入口类 {class_name!r} 不存在或不是 Strategy 子类",
-                rule_id=rule_id,
-                class_name=class_name,
-            )
-        try:
-            loaded[rule_id] = cls()
-        except Exception as exc:  # noqa: BLE001 - 用户代码异常转业务错误
-            raise ValidationError(
-                f"策略入口 {class_name} 实例化失败：{type(exc).__name__}: {exc}"
-            ) from exc
-    return loaded
 
 
 def _runtime_config_from_plan(plan: Mapping[str, object]) -> dict[str, object]:
@@ -3775,7 +4480,6 @@ __all__ = [
     "BAR_REJECT_FINAL_MISSING",
     "BAR_REJECT_PARTIAL",
     "BAR_REJECT_PROVISIONAL",
-    "CODE_DEFAULT_OPEN_LOTS",
     "CodeLiveRuntime",
     "DecidedBar",
     "IrLiveRuntime",

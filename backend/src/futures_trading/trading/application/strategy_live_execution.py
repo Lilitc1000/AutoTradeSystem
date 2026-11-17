@@ -115,6 +115,18 @@ def build_order_payload(
         limit_price=Price(limit_price),
         signal_id=intent.intent_id,
         account_id=account_id if account_id is not None else intent.account_id,
+        # B8-C3：CODE ``ctx.open`` 的绝对止损/止盈必须随报单到 trade_gateway，
+        # 成交回报再由 FillWriter 建保护单；不能在下单链路静默丢弃。
+        stop_loss_price=(
+            Price(intent.stop_loss_price)
+            if intent.stop_loss_price is not None
+            else None
+        ),
+        take_profit_price=(
+            Price(intent.take_profit_price)
+            if intent.take_profit_price is not None
+            else None
+        ),
     )
     return command_to_payload(command)
 

@@ -15,10 +15,12 @@ import pytest
 from futures_trading.common.types import Price, Quantity
 from futures_trading.processes import strategy_core
 from futures_trading.sandbox_protocol import bar_to_payload
+from futures_trading.trading.application import strategy_live_runtime
 from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.application.strategy_live_runtime import (
     LateFill,
     LiveIntent,
+    LiveRuntimeSpec,
     create_live_runtime,
     load_live_spec,
 )
@@ -832,3 +834,277 @@ async def test_flush_is_serialized_per_instance(
         supervisor._flush_live(_Runtime(), _live()),  # type: ignore[arg-type]
     )
     assert max_active == 1
+
+
+async def test_private_access_stops_instance_without_restart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """INV-SDK-04：运行时私有访问 → STOPPED + 事件/审计，不进入 RECOVERING。"""
+    calls: dict[str, object] = {}
+
+    async def fake_log(_instance_id: str, message: str, level: str) -> None:
+        calls["log"] = (message, level)
+
+    async def fake_audit(
+        action: str,
+        actor: str,  # noqa: ARG001 - 仅对齐真实签名
+        detail: dict[str, object],
+    ) -> None:
+        calls["audit"] = (action, detail)
+
+    async def fake_risk(
+        code: str,
+        level: str,
+        instance_id: str,
+        detail: dict[str, object],  # noqa: ARG001 - 仅对齐真实签名
+    ) -> None:
+        calls["risk"] = (code, level, instance_id)
+
+    async def fake_event(
+        instance_id: str,  # noqa: ARG001 - 仅对齐真实签名
+        event_type: str,
+        **kwargs: object,
+    ) -> dict[str, object]:
+        calls["event"] = (event_type, kwargs)
+        return {}
+
+    async def fake_status(
+        instance_id: str,  # noqa: ARG001 - 仅对齐真实签名
+        status: str,
+        error: str | None = None,
+    ) -> None:
+        calls["status"] = (status, error)
+
+    async def fake_delete(instance_id: str) -> None:
+        calls["redis_deleted"] = instance_id
+
+    monkeypatch.setattr(strategy_core, "log_message", fake_log)
+    monkeypatch.setattr(strategy_core, "record_audit", fake_audit)
+    monkeypatch.setattr(strategy_core, "record_risk_event", fake_risk)
+    monkeypatch.setattr(strategy_core, "append_state_event", fake_event)
+    monkeypatch.setattr(strategy_core, "set_instance_status", fake_status)
+    monkeypatch.setattr(strategy_core, "delete_runtime_state", fake_delete)
+
+    live = LiveInstance(
+        instance_id="si-private",
+        owner_id=1,
+        account_id=7,
+        environment="SIM",
+        status="RUNNING",
+        spec=LiveRuntimeSpec(
+            instance_id="si-private",
+            kind="IR",
+            plan={},
+            plan_hash="a" * 64,
+            runtime_config={},
+        ),
+        symbols=("rb",),
+        evaluation_timeframes=("3m",),
+        execution_timeframe="1m",
+        capital_slice=Decimal("100000"),
+    )
+    await strategy_core.StrategySupervisor()._stop_private_access(
+        live, "SDK_PRIVATE_ACCESS: ctx._runtime", owner_id=1
+    )
+    assert calls["status"] == ("STOPPED", "SDK_PRIVATE_ACCESS: ctx._runtime")
+    assert calls["audit"][0] == "strategy.sdk_private_access"
+    assert calls["risk"][0] == "SDK_PRIVATE_ACCESS"
+    assert calls["event"][0] == "STATE_INVALID"
+    assert calls["redis_deleted"] == "si-private"
+
+
+# ---------------------------------------------------------------- B8-C3 CODE 沙箱发布边界
+
+_CODE_SOURCE = """
+from futures_trading.strategy_sdk import Strategy
+
+class S(Strategy):
+    def on_bar(self, ctx, bar):
+        ctx.open(bar.symbol, "LONG", lots=1, reason="breakout")
+"""
+
+
+def _live_code_plan() -> dict[str, object]:
+    plan = dict(_live_plan())
+    plan["source"] = "custom_code"
+    return plan
+
+
+class _FakeCodeSandbox:
+    """伪 bwrap worker：只回传 actions；不持有 bus/Redis，无法发布 trade.order。"""
+
+    instances: list[_FakeCodeSandbox] = []
+
+    def __init__(self, **kwargs: object) -> None:
+        self.kwargs = kwargs
+        self.init: dict[str, object] | None = None
+        self.requests: list[dict[str, object]] = []
+        self.stopped = False
+        type(self).instances.append(self)
+
+    async def start(self, payload: dict[str, object]) -> None:
+        self.init = payload
+
+    async def next_message(self, **_kwargs: object) -> dict[str, object]:
+        return {"type": "ready", "entrypoints": ["s1"]}
+
+    async def request(self, payload: dict[str, object]) -> dict[str, object]:
+        self.requests.append(payload)
+        return {
+            "type": "result",
+            "actions": [
+                {
+                    "action": "OPEN",
+                    "symbol": "rb",
+                    "direction": "LONG",
+                    "reason": "breakout",
+                    "lots": 1,
+                    "stop_loss": "3400",
+                    "take_profit": "3600",
+                }
+            ],
+            "state": {},
+            "phase": None,
+            "reason": "breakout",
+            "error": None,
+            "private_access": False,
+            "logs": [],
+        }
+
+    async def stop(self) -> None:
+        self.stopped = True
+
+    async def close(self) -> None:
+        self.stopped = True
+
+
+def _code_spec(instance_id: str) -> LiveRuntimeSpec:
+    return load_live_spec(
+        instance_id=instance_id,
+        kind="CODE",
+        plan=_live_code_plan(),
+        source_code=_CODE_SOURCE,
+        code_entrypoints={"s1": "S"},
+        initial_capital=Decimal("1000000"),
+    )
+
+
+async def test_code_worker_returns_actions_without_publish_channel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CODE worker 只回传 actions；协议里没有报单通道，发布权在父进程。"""
+    _FakeCodeSandbox.instances.clear()
+    monkeypatch.setattr(
+        strategy_live_runtime, "SandboxProcess", _FakeCodeSandbox
+    )
+    spec = _code_spec("si-code-worker")
+    runtime = create_live_runtime(spec, bars={})
+    bus = _FakeBus([])
+    await runtime.start_code_sandbox()
+    sandbox = _FakeCodeSandbox.instances[-1]
+    signal = Bar(
+        symbol="rb",
+        interval_minutes=15,
+        ts=datetime(2026, 1, 5, 9, 0),
+        open=Price(Decimal("3500")),
+        high=Price(Decimal("3505")),
+        low=Price(Decimal("3495")),
+        close=Price(Decimal("3500")),
+        volume=Quantity(Decimal("100")),
+        contract="rb2510",
+        final=True,
+    )
+    assert runtime.register_bar(signal) is True
+    await runtime.evaluate_signal_bar(signal, "s1")
+
+    assert sandbox.requests, "worker 应执行用户代码并回传 action"
+    # 请求只含行情与只读上下文；worker 侧没有总线/凭证，不能自行发布报单。
+    assert set(sandbox.requests[0]) == {"type", "rule_id", "symbol", "bar", "context"}
+    assert not hasattr(sandbox, "publish_order_command")
+    assert bus.published == []
+    assert len(runtime.intents) == 1
+
+
+async def test_code_sandbox_parent_publishes_trade_order_after_flush(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """父进程在落库后发布 trade.order：worker 请求期间 bus 始终为空。"""
+    _FakeCodeSandbox.instances.clear()
+    monkeypatch.setattr(
+        strategy_live_runtime, "SandboxProcess", _FakeCodeSandbox
+    )
+    base = datetime(2026, 1, 5, 9, 0)
+    signal = Bar(
+        symbol="rb",
+        interval_minutes=15,
+        ts=base,
+        open=Price(Decimal("3500")),
+        high=Price(Decimal("3505")),
+        low=Price(Decimal("3495")),
+        close=Price(Decimal("3500")),
+        volume=Quantity(Decimal("100")),
+        contract="rb2510",
+        final=True,
+    )
+    execution = Bar(
+        symbol="rb",
+        interval_minutes=1,
+        ts=base + timedelta(minutes=16),
+        open=Price(Decimal("3502")),
+        high=Price(Decimal("3506")),
+        low=Price(Decimal("3501")),
+        close=Price(Decimal("3504")),
+        volume=Quantity(Decimal("100")),
+        contract="rb2510",
+        final=True,
+    )
+    bus = _FakeBus([bar_to_payload(signal), bar_to_payload(execution)])
+    spec = _code_spec("si-code-parent-publish")
+    live = LiveInstance(
+        instance_id="si-code-parent-publish",
+        owner_id=1,
+        account_id=7,
+        environment="SIM",
+        status="RUNNING",
+        spec=spec,
+        symbols=("rb",),
+        evaluation_timeframes=("15m",),
+        execution_timeframe="1m",
+        capital_slice=Decimal("1000000"),
+    )
+    supervisor = strategy_core.StrategySupervisor()
+    published_at_flush: list[int] = []
+
+    async def fake_flush(_runtime: object, _live_instance: LiveInstance) -> None:
+        published_at_flush.append(len(bus.published))
+
+    async def fake_account(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    async def fake_heartbeat(_instance_id: str) -> None:
+        return None
+
+    monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
+    monkeypatch.setattr(supervisor, "_ensure_account_unchanged", fake_account)
+    monkeypatch.setattr(strategy_core, "heartbeat", fake_heartbeat)
+
+    runtime = create_live_runtime(spec, bars={})
+    runtime.enable_live()
+    await runtime.start_code_sandbox()
+    sandbox = _FakeCodeSandbox.instances[-1]
+    try:
+        await supervisor._consume_live_bars(runtime, live, bus)  # type: ignore[arg-type]
+    finally:
+        await runtime.stop_code_sandbox()
+
+    assert sandbox.requests, "CODE 信号必须在 worker 内执行"
+    # 每次 flush（落库）时尚未发布任何报单；发布只能来自父进程 _publish_live_intents。
+    assert published_at_flush and max(published_at_flush) == 0
+    assert len(bus.published) == 1
+    payload = bus.published[0]
+    assert payload["signal_id"]
+    assert payload["offset"] == "OPEN"
+    assert payload["limit_price"] == "3502"
+    # C3 P0：保护单参数必须随报单发布，而不是停在 runtime 内存。
+    assert payload["stop_loss_price"] == "3400"
+    assert payload["take_profit_price"] == "3600"

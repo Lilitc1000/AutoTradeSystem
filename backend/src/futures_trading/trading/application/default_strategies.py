@@ -21,19 +21,19 @@ DEFAULT_TEMPLATE_KEY = "DEFAULT_TREND_ATR"
 TREND_ATR_CODE = '''
 from decimal import Decimal
 
-from futures_trading.strategy_sdk import Bar, Context, Strategy
+from futures_trading.strategy_sdk import Bar, CodeContext, Strategy
 
 
 class DefaultTrendAtr(Strategy):
-    """默认趋势策略：SMA 交叉开仓 + ATR 固定止损。"""
+    """默认趋势策略：SMA 交叉开仓 + ATR 固定止损（SDK v2）。"""
 
     name = "默认趋势策略"
     supported_intervals = ("15m", "60m")
 
-    def on_start(self, ctx: Context) -> None:
+    def on_start(self, ctx: CodeContext) -> None:
         ctx.log("默认趋势策略启动")
 
-    def on_bar(self, ctx: Context, bar: Bar) -> None:
+    def on_bar(self, ctx: CodeContext, bar: Bar) -> None:
         fast_window = int(ctx.params.get("fast_window", 12))
         slow_window = int(ctx.params.get("slow_window", 34))
         atr_window = int(ctx.params.get("atr_window", 18))
@@ -41,24 +41,26 @@ class DefaultTrendAtr(Strategy):
         if fast_window >= slow_window or atr_window < 2:
             ctx.log("参数非法：fast_window 必须小于 slow_window 且 atr_window >= 2", "WARNING")
             return
-        bars = ctx.history(bar.symbol, bar.interval_minutes, slow_window + 2)
+        timeframe = ctx.interval
+        bars = ctx.bars(bar.symbol, timeframe, slow_window + 2)
         if len(bars) < slow_window + 1:
             return
-        closes = [Decimal(item.close) for item in bars]
+        closes = [Decimal(str(item.close)) for item in bars]
         fast_now = _sma(closes, fast_window)
         fast_prev = _sma(closes[:-1], fast_window)
         slow_now = _sma(closes, slow_window)
         slow_prev = _sma(closes[:-1], slow_window)
-        atr = ctx.atr(bar.symbol, bar.interval_minutes, atr_window)
-        if atr is None or atr <= Decimal("0"):
+        atr_value = ctx.indicator("atr", bar.symbol, timeframe, period=atr_window)
+        if atr_value is None or atr_value.value <= Decimal("0"):
             return
         position = ctx.position(bar.symbol)
         flat = position is None or position.is_flat
-        distance = atr * stop_multiplier
+        distance = atr_value.value * stop_multiplier
+        close = Decimal(str(bar.close))
         if fast_prev <= slow_prev and fast_now > slow_now and flat:
-            ctx.buy(bar.symbol, reason="SMA 金叉", stop_loss=Decimal(bar.close) - distance)
+            ctx.open(bar.symbol, "LONG", reason="SMA 金叉", stop_loss=close - distance)
         elif fast_prev >= slow_prev and fast_now < slow_now and flat:
-            ctx.sell(bar.symbol, reason="SMA 死叉", stop_loss=Decimal(bar.close) + distance)
+            ctx.open(bar.symbol, "SHORT", reason="SMA 死叉", stop_loss=close + distance)
 
 
 def _sma(closes: list[Decimal], period: int) -> Decimal:

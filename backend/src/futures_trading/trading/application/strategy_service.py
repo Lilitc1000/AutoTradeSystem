@@ -6,7 +6,6 @@ M4-B 范围：策略代码托管、不可变版本、参数 schema、单实例�
 
 from __future__ import annotations
 
-import ast
 import copy
 import logging
 import uuid
@@ -20,7 +19,12 @@ from sqlalchemy import and_, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...common.errors import ValidationError
-from ...strategy_sdk import code_hash, validate_strategy_code
+from ...strategy_sdk import (
+    SdkPrivateAccessError,
+    code_hash,
+    strategy_class_names,
+    validate_strategy_code,
+)
 from ..domain.strategy_contract import (
     EXECUTION_TIMEFRAMES,
     SUPPORTED_TIMEFRAMES,
@@ -64,6 +68,7 @@ from .strategy_intent_service import (
     cancel_intents_for_instance_in_session,
 )
 from .strategy_ir_validate import validate_ir_payload, validate_plan_payload
+from .strategy_runtime_state import delete_runtime_state, read_runtime_state
 
 ACTIVE_STATUSES = ("STARTING", "RECOVERING", "RUNNING")
 # W-MA-A/B：账号切换后旧实例转 DRAINING（不再产生新 OPEN，但继续消费已落库
@@ -370,7 +375,7 @@ def _normalize_code_entrypoints(
             path="/code/entrypoints",
         )
     mapped: dict[str, str] = {}
-    classes = _strategy_class_names(source_code)
+    classes = strategy_class_names(source_code)
     for key, raw_name in value.items():
         rule_id = str(key).strip()
         class_name = str(raw_name or "").strip()
@@ -475,7 +480,12 @@ def _prepare_contract(
                 path="/code/entrypoints",
             )
         try:
-            validate_strategy_code(source)
+            # B8-C3：新建 CODE 版本必须满足 SDK v2 安全边界（INV-SDK-05）。
+            validate_strategy_code(source, sdk_version=2)
+        except SdkPrivateAccessError as exc:
+            raise StrategyContractError(
+                422, "SDK_PRIVATE_ACCESS", str(exc), path="/source_code"
+            ) from exc
         except ValidationError as exc:
             raise StrategyContractError(
                 422, "CODE_INVALID", str(exc), path="/source_code"
@@ -507,35 +517,13 @@ def _prepare_contract(
     )
 
 
-def _strategy_class_names(source_code: str) -> set[str]:
-    """从源码 AST 收集 ``Strategy`` 子类名（只读，不执行用户代码）。"""
-    try:
-        tree = ast.parse(source_code)
-    except SyntaxError:
-        return set()
-    names: set[str] = set()
-    for node in tree.body:
-        if not isinstance(node, ast.ClassDef):
-            continue
-        for base in node.bases:
-            name = ""
-            if isinstance(base, ast.Name):
-                name = base.id
-            elif isinstance(base, ast.Attribute):
-                name = base.attr
-            if name == "Strategy":
-                names.add(node.name)
-                break
-    return names
-
-
 def _strategy_class_name(source_code: str) -> str | None:
     """从源码 AST 找唯一策略入口类名（模板创建自动生成 code.entrypoints）。
 
     只读 AST、不执行用户/模板代码；找不到或存在多个 ``Strategy`` 子类返回
     ``None``，模板必须显式声明单一入口，禁止按声明顺序猜测。
     """
-    names = _strategy_class_names(source_code)
+    names = strategy_class_names(source_code)
     return next(iter(names)) if len(names) == 1 else None
 
 
@@ -1746,7 +1734,9 @@ async def stop_instance(
             )
         )
         await session.flush()
-        return _instance_brief(instance)
+    # B8-C3：实例停止后清理 Redis 当前态（超出事务，失败只告警）。
+    await delete_runtime_state(instance_id)
+    return _instance_brief(instance)
 
 
 async def delete_instance(
@@ -1800,7 +1790,9 @@ async def delete_instance(
         )
         await session.delete(instance)
         await session.flush()
-        return {"ok": True}
+    # B8-C3：删除实例后清理 Redis 当前态/seq，避免残留键。
+    await delete_runtime_state(instance_id)
+    return {"ok": True}
 
 
 async def switch_current_version(
@@ -3033,6 +3025,17 @@ def _instance_state_payload(
             item["reason"] = only_rule["reason"]
         symbols[current_symbol] = item
     return {
+        **_state_base_payload(instance, strategy),
+        "source": "db",
+        "symbols": symbols,
+    }
+
+
+def _state_base_payload(
+    instance: StrategyInstance, strategy: Strategy
+) -> dict[str, Any]:
+    """状态 API 顶层元数据（DB 权威）；``symbols`` 由 Redis 或 DB 填充。"""
+    return {
         "instance_id": instance.instance_id,
         "strategy_id": strategy.strategy_id,
         "schema_version": STATE_EVENT_SCHEMA_VERSION,
@@ -3046,8 +3049,29 @@ def _instance_state_payload(
         "last_event_seq": int(instance.last_event_seq or 0),
         "heartbeat_at": _local_iso(instance.last_heartbeat_at),
         "updated_at": _local_iso(instance.updated_at),
-        # B8-C 尚未接 Redis 当前态；本批统一回源 DB，字段保持契约稳定。
-        "source": "db",
+    }
+
+
+def _cached_state_payload(
+    instance: StrategyInstance,
+    strategy: Strategy,
+    cached: dict[str, Any],
+    *,
+    symbol: str | None,
+) -> dict[str, Any]:
+    """Redis 当前态 → 与 DB 同结构的响应（``source=redis``）。
+
+    顶层 status/runtime_kind/心跳仍取 DB（权威）；symbols/phase/position 来自
+    supervisor 最近一次 flush。Redis miss 时调用方回源 DB。
+    """
+    cached_symbols = cached.get("symbols")
+    symbols = dict(cached_symbols) if isinstance(cached_symbols, dict) else {}
+    if symbol is not None:
+        item = symbols.get(symbol)
+        symbols = {symbol: item} if item is not None else {}
+    return {
+        **_state_base_payload(instance, strategy),
+        "source": "redis",
         "symbols": symbols,
     }
 
@@ -3071,6 +3095,17 @@ async def get_instance_state(
             owner_id=owner_id,
             is_admin=is_admin,
         )
+        # B8-C3：优先读 Redis 当前态；miss/损坏/Redis 异常回源 DB（source=db）。
+        cached = await read_runtime_state(instance_id)
+        if cached is not None:
+            cached_symbols = cached.get("symbols")
+            if isinstance(cached_symbols, dict) and (
+                (symbol is None and cached_symbols)
+                or (symbol is not None and symbol in cached_symbols)
+            ):
+                return _cached_state_payload(
+                    instance, strategy, cached, symbol=symbol
+                )
         stmt = select(StrategySymbolState).where(
             StrategySymbolState.instance_id == instance_id
         )

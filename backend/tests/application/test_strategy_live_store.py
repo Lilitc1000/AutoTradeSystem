@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -201,6 +202,33 @@ async def test_persist_intents_is_idempotent_and_keeps_terminal(db: Database) ->
         assert row.cancel_reason == "EXECUTION_BAR_MISSING"
 
 
+async def test_persist_intents_keeps_code_protection_prices(db: Database) -> None:
+    """C3 P0：CODE open 的绝对止损/止盈随 intent 落库，不被静默丢弃。"""
+    intent = replace(
+        _pending_intent(rule_id="s1", intent_key="key-protect", instance_id="si-protect"),
+        quantity_mode="RISK",
+        stop_loss_price=Decimal("3400"),
+        take_profit_price=Decimal("3600"),
+    )
+    async with db.session() as session:
+        assert await persist_intents(session, [intent]) == {
+            "inserted": 1,
+            "updated": 0,
+            "skipped": 0,
+            "skipped_keys": [],
+        }
+    async with db.session() as session:
+        row = (
+            await session.execute(
+                select(StrategyOrderIntent).where(
+                    StrategyOrderIntent.intent_key == "key-protect"
+                )
+            )
+        ).scalar_one()
+        assert Decimal(str(row.stop_loss_price)) == Decimal("3400")
+        assert Decimal(str(row.take_profit_price)) == Decimal("3600")
+
+
 async def test_terminal_intent_is_not_overwritten_by_active_snapshot(db: Database) -> None:
     runtime = _runtime()
     pending = runtime.drain_intents()
@@ -242,9 +270,9 @@ async def test_persist_events_is_idempotent_and_json_safe(db: Database) -> None:
         rows = list(
             (
                 await session.execute(
-                    select(StrategyStateEvent).where(
-                        StrategyStateEvent.instance_id == "si-live-store"
-                    )
+                    select(StrategyStateEvent)
+                    .where(StrategyStateEvent.instance_id == "si-live-store")
+                    .order_by(StrategyStateEvent.seq)
                 )
             )
             .scalars()

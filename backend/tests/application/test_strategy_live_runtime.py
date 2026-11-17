@@ -13,6 +13,9 @@ from typing import Any
 
 import pytest
 
+from futures_trading.sandbox import SandboxError
+from futures_trading.strategy_sdk import SdkPrivateAccessError
+from futures_trading.trading.application import strategy_live_runtime
 from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.application.strategy_live_runtime import (
     BAR_REJECT_FINAL_MISSING,
@@ -263,7 +266,7 @@ class TestLoadingGate:
             "\n"
             "class S(Strategy):\n"
             "    def on_bar(self, ctx, bar):\n"
-            "        ctx.buy(bar.symbol)\n"
+            "        ctx.open(bar.symbol, \"LONG\", lots=1)\n"
         )
         with pytest.raises(StrategyContractViolation) as caught:
             _spec(
@@ -280,7 +283,7 @@ class TestLoadingGate:
             "\n"
             "class S(Strategy):\n"
             "    def on_bar(self, ctx, bar):\n"
-            "        ctx.buy(bar.symbol)\n"
+            "        ctx.open(bar.symbol, \"LONG\", lots=1)\n"
         )
         spec = _spec(
             plan=_plan(source="custom_code"),
@@ -289,14 +292,13 @@ class TestLoadingGate:
             entrypoints={"s1": "S"},
         )
         create_live_runtime(spec, bars={})
-        bad = _spec(
-            plan=_plan(source="custom_code"),
-            kind="CODE",
-            source_code=code,
-            entrypoints={"s1": "Missing"},
-        )
         with pytest.raises(StrategyContractViolation) as caught:
-            create_live_runtime(bad, bars={})
+            _spec(
+                plan=_plan(source="custom_code"),
+                kind="CODE",
+                source_code=code,
+                entrypoints={"s1": "Missing"},
+            )
         assert caught.value.code == "CODE_INVALID"
 
 
@@ -322,7 +324,7 @@ class TestBarGate:
             "\n"
             "class S(Strategy):\n"
             "    def on_bar(self, ctx, bar):\n"
-            "        ctx.buy(bar.symbol)\n"
+            "        ctx.open(bar.symbol, \"LONG\", lots=1)\n"
         )
         spec = _spec(
             plan=_plan(source="custom_code"),
@@ -601,7 +603,7 @@ class TestCodeReplay:
         "class S(Strategy):\n"
         "    def on_bar(self, ctx, bar):\n"
         "        if ctx.position(bar.symbol) is None:\n"
-        "            ctx.buy(bar.symbol)\n"
+        "            ctx.open(bar.symbol, \"LONG\", lots=1)\n"
         "        else:\n"
         "            ctx.close(bar.symbol)\n"
     )
@@ -701,11 +703,11 @@ class TestCodeReplay:
         "\n"
         "class S1(Strategy):\n"
         "    def on_bar(self, ctx, bar):\n"
-        "        ctx.buy(bar.symbol)\n"
+        "        ctx.open(bar.symbol, \"LONG\", lots=1)\n"
         "\n"
         "class S2(Strategy):\n"
         "    def on_bar(self, ctx, bar):\n"
-        "        ctx.buy(bar.symbol)\n"
+        "        ctx.open(bar.symbol, \"LONG\", lots=1)\n"
     )
 
     def _multi_rule_runtime(
@@ -778,3 +780,330 @@ class TestCodeReplay:
         ]
         assert blocked
         assert blocked[-1].payload["owner_intent_key"] == close_intent.intent_key
+
+
+class TestCodeOpenLotsAndProtection:
+    """C3 review P0：CODE ``ctx.open`` 的 lots/stop/take 必须全链路透传。"""
+
+    RISK_CODE = (
+        "from futures_trading.strategy_sdk import Strategy\n"
+        "\n"
+        "class S(Strategy):\n"
+        "    def on_bar(self, ctx, bar):\n"
+        "        if ctx.position(bar.symbol) is None:\n"
+        "            ctx.open(bar.symbol, \"LONG\", stop_loss=3400, take_profit=3600, reason=\"risk\")\n"
+    )
+
+    def _runtime(self, code: str) -> CodeLiveRuntime:
+        signal = _bar("rb", 15, BASE, "3500")
+        spec = _spec(
+            plan=_plan(source="custom_code"),
+            kind="CODE",
+            source_code=code,
+            entrypoints={"s1": "S"},
+        )
+        runtime = create_live_runtime(
+            spec,
+            bars={
+                ("rb", "15m"): [signal],
+                ("rb", "1m"): _exec_bars(count=30),
+            },
+        )
+        assert isinstance(runtime, CodeLiveRuntime)
+        return runtime
+
+    def test_risk_lots_and_protection_are_propagated(self) -> None:
+        runtime = self._runtime(self.RISK_CODE)
+        signal = _bar("rb", 15, BASE, "3500")
+        runtime.register_bar(signal)
+        runtime.on_signal_bar(signal, "s1")
+        intent = runtime.intents[0]
+        # 初始资金 1,000,000 × 1% ÷ (100 点 × 乘数 10) = 10 手。
+        assert intent.quantity == Decimal("10")
+        assert intent.quantity_mode == "RISK"
+        assert intent.requested_lots is None
+        assert intent.stop_loss_price == Decimal("3400")
+        assert intent.take_profit_price == Decimal("3600")
+        created = [
+            event
+            for event in runtime.events
+            if event.event_type == "ACTION_INTENT_CREATED"
+        ]
+        assert created[0].payload["stop_loss_price"] == "3400"
+        assert created[0].payload["take_profit_price"] == "3600"
+
+    def test_fixed_lots_are_not_overridden(self) -> None:
+        code = (
+            "from futures_trading.strategy_sdk import Strategy\n"
+            "\n"
+            "class S(Strategy):\n"
+            "    def on_bar(self, ctx, bar):\n"
+            "        ctx.open(bar.symbol, \"LONG\", lots=3, stop_loss=3400, take_profit=3600)\n"
+        )
+        runtime = self._runtime(code)
+        signal = _bar("rb", 15, BASE, "3500")
+        runtime.register_bar(signal)
+        runtime.on_signal_bar(signal, "s1")
+        intent = runtime.intents[0]
+        assert intent.quantity == Decimal("3")
+        assert intent.quantity_mode == "FIXED"
+        assert intent.requested_lots == 3
+        assert intent.stop_loss_price == Decimal("3400")
+        assert intent.take_profit_price == Decimal("3600")
+
+    def test_risk_without_stop_is_rejected_not_defaulted_to_one_lot(self) -> None:
+        code = (
+            "from futures_trading.strategy_sdk import Strategy\n"
+            "\n"
+            "class S(Strategy):\n"
+            "    def on_bar(self, ctx, bar):\n"
+            "        stop = ctx.params.get(\"stop\")\n"
+            "        ctx.open(bar.symbol, \"LONG\", stop_loss=stop)\n"
+        )
+        runtime = self._runtime(code)
+        signal = _bar("rb", 15, BASE, "3500")
+        runtime.register_bar(signal)
+        runtime.on_signal_bar(signal, "s1")
+        assert runtime.intents == ()
+        rejected = [
+            event
+            for event in runtime.events
+            if event.event_type == "INTENT_REJECTED"
+            and event.payload.get("error_code") == "LOTS_RISK_UNSUPPORTED"
+        ]
+        assert rejected
+
+    def test_default_template_still_creates_and_runs(self) -> None:
+        """默认模板（SMA 金叉 + ATR 止损）在 SDK v2 下仍可创建/运行。"""
+        from futures_trading.trading.application.default_strategies import (
+            TREND_ATR_CODE,
+        )
+
+        # 前 60 根缓慢下跌给 ATR 预热，后 20 根拉升制造均线金叉。
+        closes = [Decimal("3600") - Decimal("1") * index for index in range(60)]
+        closes += [closes[-1] + Decimal("30") * (index + 1) for index in range(20)]
+        bars = [
+            _bar(
+                "rb",
+                15,
+                BASE + timedelta(minutes=15 * index),
+                str(close),
+            )
+            for index, close in enumerate(closes)
+        ]
+        spec = _spec(
+            plan=_plan(source="custom_code"),
+            kind="CODE",
+            source_code=TREND_ATR_CODE,
+            entrypoints={"s1": "DefaultTrendAtr"},
+        )
+        runtime = create_live_runtime(
+            spec,
+            bars={("rb", "15m"): bars, ("rb", "1m"): _exec_bars(count=2000)},
+        )
+        assert isinstance(runtime, CodeLiveRuntime)
+        result = runtime.replay()
+        opens = [intent for intent in result.intents if intent.action == "OPEN"]
+        assert opens, "默认模板应产生开仓 intent"
+        assert opens[0].stop_loss_price is not None
+        assert opens[0].quantity > 0
+
+    def test_invalid_protection_price_rejects_open(self) -> None:
+        code = (
+            "from futures_trading.strategy_sdk import Strategy\n"
+            "\n"
+            "class S(Strategy):\n"
+            "    def on_bar(self, ctx, bar):\n"
+            "        ctx.open(bar.symbol, \"LONG\", lots=1, stop_loss=3600)\n"
+        )
+        runtime = self._runtime(code)
+        signal = _bar("rb", 15, BASE, "3500")
+        runtime.register_bar(signal)
+        runtime.on_signal_bar(signal, "s1")
+        assert runtime.intents == ()
+        rejected = [
+            event
+            for event in runtime.events
+            if event.event_type == "INTENT_REJECTED"
+            and event.payload.get("error_code") == "PROTECTION_INVALID"
+        ]
+        assert rejected
+
+
+class _FakeSandbox:
+    """替身 worker：记录父进程请求，按预置响应回传（不启动 bwrap）。"""
+
+    def __init__(self, **_kwargs: Any) -> None:
+        self.init: dict[str, Any] | None = None
+        self.responses: list[Any] = []
+        self.requests: list[dict[str, Any]] = []
+        self.stopped = False
+
+    async def start(self, payload: dict[str, Any]) -> None:
+        self.init = payload
+
+    async def next_message(self, **_kwargs: Any) -> dict[str, Any]:
+        return {"type": "ready", "entrypoints": ["s1"]}
+
+    async def request(self, payload: dict[str, Any]) -> dict[str, Any]:
+        self.requests.append(payload)
+        response = self.responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+    async def stop(self) -> None:
+        self.stopped = True
+
+    async def close(self) -> None:
+        self.stopped = True
+
+
+def _code_runtime() -> CodeLiveRuntime:
+    signal = _bar("rb", 15, BASE, "3500")
+    spec = _spec(
+        plan=_plan(source="custom_code"),
+        kind="CODE",
+        source_code=TestCodeReplay.CODE,
+        entrypoints={"s1": "S"},
+    )
+    runtime = create_live_runtime(
+        spec, bars={("rb", "15m"): [signal], ("rb", "1m"): _exec_bars(count=30)}
+    )
+    assert isinstance(runtime, CodeLiveRuntime)
+    return runtime
+
+
+class TestCodeSandboxRuntime:
+    @pytest.mark.asyncio
+    async def test_start_payload_has_no_parent_exec_and_roundtrip(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        created: list[_FakeSandbox] = []
+
+        def factory(**kwargs: Any) -> _FakeSandbox:
+            sandbox = _FakeSandbox(**kwargs)
+            sandbox.responses = [
+                {
+                    "type": "result",
+                    "rule_id": "s1",
+                    "symbol": "rb",
+                    "actions": [
+                        {
+                            "action": "OPEN",
+                            "symbol": "rb",
+                            "direction": "LONG",
+                            "reason": "b",
+                            "lots": 1,
+                        }
+                    ],
+                    "logs": [],
+                    "state": {"phase": "ARMED"},
+                    "phase": "ARMED",
+                    "reason": "b",
+                    "error": None,
+                    "private_access": False,
+                }
+            ]
+            created.append(sandbox)
+            return sandbox
+
+        monkeypatch.setattr(strategy_live_runtime, "SandboxProcess", factory)
+        runtime = _code_runtime()
+        await runtime.start_code_sandbox()
+        assert created and created[0].init is not None
+        init = created[0].init
+        assert init["entrypoints"] == {"s1": "S"}
+        assert "class S(Strategy)" in str(init["code"])
+        assert runtime.sandbox_active is True
+
+        signal = _bar("rb", 15, BASE, "3500")
+        runtime.register_bar(signal)
+        await runtime.evaluate_signal_bar(signal, "s1")
+        assert len(runtime.intents) == 1 and runtime.intents[0].action == "OPEN"
+        assert runtime._states[("rb", "s1")]["phase"] == "ARMED"
+        assert any(event.event_type == "PHASE_CHANGED" for event in runtime.events)
+        request = created[0].requests[0]
+        assert request["type"] == "bar" and request["rule_id"] == "s1"
+        assert request["context"]["recovering"] is False
+        await runtime.stop_code_sandbox()
+        assert created[0].stopped is True
+        assert runtime.sandbox_active is False
+
+    @pytest.mark.asyncio
+    async def test_timeout_terminates_worker_and_raises(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sandboxes: list[_FakeSandbox] = []
+
+        def factory(**kwargs: Any) -> _FakeSandbox:
+            sandbox = _FakeSandbox(**kwargs)
+            sandbox.responses = [TimeoutError()]
+            sandboxes.append(sandbox)
+            return sandbox
+
+        monkeypatch.setattr(strategy_live_runtime, "SandboxProcess", factory)
+        runtime = _code_runtime()
+        await runtime.start_code_sandbox()
+        signal = _bar("rb", 15, BASE, "3500")
+        runtime.register_bar(signal)
+        with pytest.raises(SandboxError, match="超时"):
+            await runtime.evaluate_signal_bar(signal, "s1")
+        assert sandboxes[0].stopped is True
+        assert runtime.sandbox_active is False
+
+    @pytest.mark.asyncio
+    async def test_private_access_result_is_fatal(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def factory(**_kwargs: Any) -> _FakeSandbox:
+            sandbox = _FakeSandbox()
+            sandbox.responses = [
+                {
+                    "type": "result",
+                    "actions": [],
+                    "state": {},
+                    "private_access": True,
+                    "error": "SDK_PRIVATE_ACCESS: ctx._runtime",
+                }
+            ]
+            return sandbox
+
+        monkeypatch.setattr(strategy_live_runtime, "SandboxProcess", factory)
+        runtime = _code_runtime()
+        await runtime.start_code_sandbox()
+        signal = _bar("rb", 15, BASE, "3500")
+        runtime.register_bar(signal)
+        with pytest.raises(SdkPrivateAccessError, match="SDK_PRIVATE_ACCESS"):
+            await runtime.evaluate_signal_bar(signal, "s1")
+
+    @pytest.mark.asyncio
+    async def test_user_error_only_affects_symbol_rule(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def factory(**_kwargs: Any) -> _FakeSandbox:
+            sandbox = _FakeSandbox()
+            sandbox.responses = [
+                {
+                    "type": "result",
+                    "actions": [],
+                    "state": {},
+                    "error": "ZeroDivisionError: division by zero",
+                    "private_access": False,
+                }
+            ]
+            return sandbox
+
+        monkeypatch.setattr(strategy_live_runtime, "SandboxProcess", factory)
+        runtime = _code_runtime()
+        await runtime.start_code_sandbox()
+        signal = _bar("rb", 15, BASE, "3500")
+        runtime.register_bar(signal)
+        await runtime.evaluate_signal_bar(signal, "s1")
+        assert runtime.intents == ()
+        assert runtime._states[("rb", "s1")]["error_state"] == "ERROR"
+        assert any(
+            event.event_type == "STATE_INVALID"
+            and event.payload.get("error") == "RuntimeError"
+            for event in runtime.events
+        )

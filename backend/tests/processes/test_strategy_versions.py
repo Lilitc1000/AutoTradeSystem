@@ -1210,6 +1210,130 @@ async def test_owner_username_null_when_lookup_misses(
     assert detail["owner_username"] is None
 
 
+# ---------------------------------------------------------------- B8-C3 私有访问
+
+
+_PRIVATE_ACCESS_CODE = """
+from futures_trading.strategy_sdk import Strategy
+
+class Demo(Strategy):
+    def on_bar(self, ctx, bar):
+        ctx._runtime
+"""
+
+
+async def _owner_strategy_count(db: Database, owner_id: int) -> int:
+    async with db.session() as session:
+        return int(
+            (
+                await session.execute(
+                    select(func.count(models.Strategy.id)).where(
+                        models.Strategy.owner_id == owner_id
+                    )
+                )
+            ).scalar_one()
+        )
+
+
+async def _version_count(db: Database, strategy_id: str) -> int:
+    pk = await _strategy_pk(db, strategy_id)
+    async with db.session() as session:
+        return int(
+            (
+                await session.execute(
+                    select(func.count(models.StrategyVersion.id)).where(
+                        models.StrategyVersion.strategy_pk == pk
+                    )
+                )
+            ).scalar_one()
+        )
+
+
+async def test_create_strategy_private_access_422_and_not_saved(
+    services: Database,
+) -> None:
+    """DB：create_strategy 命中 SDK_PRIVATE_ACCESS 时 422，且策略不落库。"""
+    user = await _seed_user(services, "private-create")
+    with pytest.raises(strategy_service.StrategyContractError) as excinfo:
+        await strategy_service.create_strategy(
+            name="private-create",
+            mode="CODE",
+            plan=dict(_RUNTIME_PLAN),
+            source_code=_PRIVATE_ACCESS_CODE,
+            entrypoints={"demo": "Demo"},
+            owner_id=int(user.id),
+            is_admin=False,
+            actor_name=user.username,
+        )
+    assert excinfo.value.status_code == 422
+    assert excinfo.value.code == "SDK_PRIVATE_ACCESS"
+    assert excinfo.value.context["path"] == "/source_code"
+    assert await _owner_strategy_count(services, int(user.id)) == 0
+
+
+async def test_create_strategy_api_private_access_422(services: Database) -> None:
+    """API：POST /api/strategies 私有访问 → 422 SDK_PRIVATE_ACCESS，且不落库。"""
+    user = await _seed_user(services, "private-create-api")
+    payload = strategies.StrategyCreate(
+        name="private-create-api",
+        mode="CODE",
+        plan=dict(_RUNTIME_PLAN),
+        source_code=_PRIVATE_ACCESS_CODE,
+        code={"entrypoints": {"demo": "Demo"}},
+    )
+    with pytest.raises(HTTPException) as excinfo:
+        await strategies.create(payload, _user_view(user))
+    assert excinfo.value.status_code == 422
+    detail = excinfo.value.detail
+    assert detail["code"] == "SDK_PRIVATE_ACCESS"
+    assert detail["path"] == "/source_code"
+    assert await _owner_strategy_count(services, int(user.id)) == 0
+
+
+async def test_add_version_private_access_422_and_not_saved(
+    services: Database,
+) -> None:
+    """DB：add_version 命中 SDK_PRIVATE_ACCESS 时 422，且版本数不变。"""
+    user = await _seed_user(services, "private-version")
+    created = await _create_strategy(user)
+    strategy_id = str(created["strategy_id"])
+    with pytest.raises(strategy_service.StrategyContractError) as excinfo:
+        await strategy_service.add_version(
+            strategy_id,
+            mode="CODE",
+            plan=dict(_RUNTIME_PLAN),
+            source_code=_PRIVATE_ACCESS_CODE,
+            entrypoints={"demo": "Demo"},
+            owner_id=int(user.id),
+            is_admin=False,
+            actor_name=user.username,
+        )
+    assert excinfo.value.status_code == 422
+    assert excinfo.value.code == "SDK_PRIVATE_ACCESS"
+    assert excinfo.value.context["path"] == "/source_code"
+    assert await _version_count(services, strategy_id) == 1
+
+
+async def test_add_version_api_private_access_422(services: Database) -> None:
+    """API：POST /api/strategies/{id}/versions 私有访问 → 422，且版本数不变。"""
+    user = await _seed_user(services, "private-version-api")
+    created = await _create_strategy(user)
+    strategy_id = str(created["strategy_id"])
+    payload = strategies.VersionCreate(
+        mode="CODE",
+        plan=dict(_RUNTIME_PLAN),
+        source_code=_PRIVATE_ACCESS_CODE,
+        code={"entrypoints": {"demo": "Demo"}},
+    )
+    with pytest.raises(HTTPException) as excinfo:
+        await strategies.new_version(strategy_id, payload, _user_view(user))
+    assert excinfo.value.status_code == 422
+    detail = excinfo.value.detail
+    assert detail["code"] == "SDK_PRIVATE_ACCESS"
+    assert detail["path"] == "/source_code"
+    assert await _version_count(services, strategy_id) == 1
+
+
 @pytest.mark.parametrize("status", ["SUCCEEDED", "COMPLETED", "FAILED", "CANCELLED"])
 async def test_delete_strategy_ignores_finished_backtests(
     services: Database, status: str

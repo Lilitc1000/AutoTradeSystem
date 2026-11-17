@@ -139,9 +139,11 @@ backend/src/futures_trading/
   `autotrade:trade:broker_positions:<account_id>`、`autotrade:md:last:<symbol>`（**TQ-only**，只由 `tq_stream` 写）、
   `autotrade:md:ctp:last:<account_id>:<contract>`（账号+合约级 CTP，只由 `md_gateway` 写）、
   `autotrade:md:ctp:{want|subs}:<account_id>`、`autotrade:md:ctp:capability:<account_id>:<contract>`、
-  `autotrade:proc:<name>:hb`、`autotrade:backtest:{progress|cancel}:<run_id>`。
+  `autotrade:proc:<name>:hb`、`autotrade:backtest:{progress|cancel}:<run_id>`、
+  `autotrade:strategy:runtime:<instance_id>[:symbol:<symbol>|:seq]`（策略运行态缓存，key/TTL 见
+  「SDK v2 与 CODE 沙箱」）。
   行情分源口径见 `inventory.md §8.8/§8.9`；**两键禁止双写，应用读行情统一经 `QuoteSnapshotReader`，不得直读 key**。
-- TTL 用代码常量并注释依据：对账状态 120s、柜台持仓快照 180s、**行情快照 14 天**（`QUOTE_SNAPSHOT_TTL_SECONDS`；只约束 Redis 保留时长，实时性由 `QuoteSnapshotReader` 按 age 判定：执行 120s / 展示 600s）、进程心跳 15s；
+- TTL 用代码常量并注释依据：对账状态 120s、柜台持仓快照 180s、**行情快照 14 天**（`QUOTE_SNAPSHOT_TTL_SECONDS`；只约束 Redis 保留时长，实时性由 `QuoteSnapshotReader` 按 age 判定：执行 120s / 展示 600s）、进程心跳 15s、策略运行态/品种快照 90s（`RUNTIME_STATE_TTL_SECONDS`，seq 键无 TTL）；
   key 必须有 TTL 或明确清理，避免无限增长。
 - 业务常量/映射放模块顶部大写常量或 `backend/config/*.json`（如 `config/roll_mapping_overrides.json`），
   不写死在函数体里。
@@ -308,6 +310,64 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   崩溃恢复只允许保护性平仓，事故写 strategy_logs + audit_log
 - API：`/api/strategies`（代码/版本/实例/start/stop/logs/validate）
 
+### SDK v2 与 CODE 沙箱（B8-C3，2026-11-17）
+
+- **SDK v2 边界**：`strategy_sdk.py` 只允许标准库根模块 + `futures_trading.strategy_sdk`
+  （`ALLOWED_IMPORT_ROOTS`；numpy/pandas 需平台显式加白名单）。CODE 上下文
+  `CodeContext` 只暴露只读视图 `bars/indicator/position/positions/orders/state`
+  （返回 frozen dataclass/tuple/MappingProxy）与声明式动作
+  `open/close/cancel/set_phase/set_reason/log/save_state`，不持有可写 runtime。
+  保存时 `validate_strategy_code(source, sdk_version=2)` 只做 AST 静态校验（不执行用户代码）：
+  禁止 `_` 开头属性、`FORBIDDEN_CALLS`（`getattr/setattr/delattr/eval/exec/compile/open/
+  __import__/globals/locals/vars/breakpoint/input` 等动态/文件入口）与旧 `ctx.buy/sell`。
+  **敏感名门禁**（`SENSITIVE_NAME_REFS`）额外拒绝 `__class__/__bases__/__mro__/__subclasses__/
+  __dict__/__closure__/__globals__/__code__/__builtins__` 与 `object/type/super` 等反射入口——
+  无论作为调用目标、赋值来源、别名还是参数名，出现即拒绝（防 `f = getattr; f(ctx, "_runtime")`）；
+  对 `.format/.format_map` 的调用同样拒绝（`"{0.__class__}".format(ctx)` 可绕过属性访问）。
+  命中私有/动态访问 → 422 `SDK_PRIVATE_ACCESS`（`path=/source_code`），旧 `buy/sell`/lots 违规
+  为 422 `CODE_INVALID`；`create_strategy` 与 `add_version` 共用 `_prepare_contract` 同一门禁，
+  **写库前拒绝**（策略/版本都不落库）。
+- **`ctx.open` 契约（lots/保护价）**：`lots` 只接受 `"risk"` 或正整数（其它值保存 422，
+  运行时 `_check_lots_value` 同样拒绝，不静默按 1 手）；`lots="risk"`（含不写 lots 的默认）
+  **必须同时提供 `stop_loss`**，否则无法计算风险手数，保存即 422，固定手数必须显式 `lots=N`。
+  `stop_loss/take_profit` 是**绝对价格**（不是 ATR/ticks 相对量），可为 `None` 表示不带保护单。
+- **保护价全链路**：`IntentAction.stop_loss/take_profit` → `strategy_order_intents`
+  的 `stop_loss_price/take_profit_price` 列（迁移 `c3f4a5b6c7d8`，`Numeric(20,8)`，Downgrade 时
+  存在非 NULL 行 fail-closed，F-108）→ 父进程 `build_order_payload` 写入 `OrderCommand` →
+  trade_gateway → 成交后 FillWriter 建 OCO 保护单。**任何一段都不得静默丢弃保护价**；
+  IR 的 ATR/TICKS/PERCENT 相对 stop 不写这两列（由 IR runtime 自行折算）。
+- **CODE bwrap 沙箱**：每 CODE 实例一个 `processes/live_sandbox_worker.py`（JSONL 协议
+  init/bar/stop → ready/result/error；`SandboxProcess.request` 单消费者发送并等待响应）；
+  旧的 `strategy_worker` 不再承接 live CODE。`build_sandbox_command(worker_module=...,
+  data_dir=None)` 的 argv 固定：`--die-with-parent/--unshare-all/--unshare-net/--clearenv`、
+  `/usr` + 源码只读挂载、`/tmp` tmpfs、uid/gid 1000、`--cap-drop ALL`；env 只注入 PATH/PYTHONPATH/TZ(Asia/Shanghai)/
+  HOME/TMPDIR/线程数，**不传 DB/Redis/CTP 凭证、不挂 `data/`**（CODE 固定 `data_dir=None`）。
+  bwrap 缺失/启动失败 → `SandboxUnavailable` fail-closed（禁止父进程执行用户代码兜底）。
+  限制：512MB/64 进程/1800s CPU（`SandboxLimits`）、单事件 15s
+  （`LIVE_CODE_EVENT_TIMEOUT_SECONDS`）、启动 20s；超时/崩溃终止 worker 由 supervisor 重建。
+- **报单发布边界**：worker 只回传 `actions`（声明意图），**没有也不得拥有发布
+  `trade.order` 的通道**；父进程 `strategy_core._consume_live_bars` 统一 ownership/风控/
+  执行窗口 → 先 `_flush_live` 落库 → `bus.publish_order_command`。回归断言见
+  `tests/processes/test_strategy_live_core.py`（worker 请求无总线字段 + 父进程发布）与
+  `tests/processes/test_live_sandbox_worker.py`。
+- **运行态 Redis**：`{prefix}:strategy:runtime:<instance_id>`（元数据 hash：status/
+  runtime_kind/plan_source/last_event_seq/heartbeat_at/last_error/account_id/symbols 列表）、
+  `...:runtime:<instance_id>:symbol:<symbol>`（每品种 payload）、`...:runtime:<instance_id>:seq`
+  （最新 seq）。前两者 **TTL 90s**（`RUNTIME_STATE_TTL_SECONDS`，supervisor 每次 flush/心跳刷新）；
+  `seq` 无 TTL，实例停止/删除时 `delete_runtime_state` 统一 DEL。Redis 只是当前态缓存，
+  **DB 权威**；写/读失败只告警，不阻断交易（`strategy_runtime_state.py`）。
+- **state API source**：`GET /api/strategies/{strategy_id}/instances/{instance_id}/state`
+  顶层元数据（status/runtime_kind/plan_source/last_event_seq/heartbeat_at）永远取 DB；
+  `symbols` 优先 Redis（`source=redis`），Redis miss/损坏/异常回源 DB（`source=db`），
+  两种响应结构一致（单规则品种顶层带 phase/reason；多规则阶段按 rule 独立，INV-RT-06）。
+- **私有访问终止**：静态校验是保存门禁，运行时是第二道防线——`CodeContext` 的
+  `__getattribute__/__setattr__` 只放行 `_PUBLIC_API`（`_runtime` 为陷阱 data descriptor，
+  连 `object.__getattribute__(ctx, "_runtime")` 也抛 `SdkPrivateAccessError`）；worker 捕获后
+  返回 `private_access=true` → 父进程 `_stop_private_access`：实例 `STOPPED` + `strategy_logs(ERROR)` +
+  `audit_log(strategy.sdk_private_access)` + `RiskEvent(SDK_PRIVATE_ACCESS, P0)` +
+  `STATE_INVALID` 状态事件 + `delete_runtime_state`，**不自动重启**（防崩溃循环）。
+
+
 ### 回测任务化
 - `POST /api/backtest/jobs` 只写 PENDING + Redis 队列即返 202；`backtest_worker` 执行状态机
   PENDING → RUNNING → SUCCEEDED/FAILED/CANCELLED；进度/取消走 Redis key
@@ -416,4 +476,10 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 | `timeout_seconds` 调小但测试仍慢 | 实际等待下限受 `poll_interval` 支配（默认 0.2s），两者一起缩 | 2026-11-07 |
 | 以为 CLOSE 只靠 `intent_key` 幂等就够 | **C2 冻结不变量**：同 `(instance_id, symbol, action=CLOSE, COALESCE(account_id,-1))` 的 `PENDING/EXECUTING/UNKNOWN` 不得并存。创建/执行 CLOSE 前必须先查 runtime 活动 CLOSE（IR 与 CODE 两条路径都要查）；存在则记 `CLOSE_IN_FLIGHT` 事件并跳过，**不得新建/不得 supersede 已发单旧 CLOSE**；DB 部分唯一索引只是最后兜底（重复平仓只会从这里漏出去） | 2026-11-17 |
 | 让活动唯一索引 `IntegrityError` 冒泡 | `persist_intents` 先查同键活动行预检，再用 savepoint 捕获并发冲突：单条插入回滚、计入 `skipped`、写 `AuditLog(strategy.intent_active_conflict)` + `RiskEvent(INTENT_ACTIVE_CONFLICT)`，**不拖垮 supervisor**；“先落库后发单”顺序不变 | 2026-11-17 |
+| 以为 CODE 沙箱 worker 会/应该自己发布 `trade.order` | worker 只回传 `actions` 声明，没有总线/凭证通道；父进程 `_consume_live_bars` 落库后才发单（断言见 `test_strategy_live_core.py`） | 2026-11-17 |
+| 以为保存时静态校验已彻底拦住私有访问 | 运行时还有第二道防线：`private_access=true` → 实例 STOPPED + RiskEvent P0 + STATE_INVALID + 删除运行态，**不重启**；新增 SDK 能力时两边都要维护 | 2026-11-17 |
+| 以为 state API 的 `symbols` 来自 DB | 顶层元数据取 DB，`symbols` 优先 Redis（`source=redis`）；miss/损坏/异常才回源 DB（`source=db`），Redis 仅是缓存 | 2026-11-17 |
+| 以为默认模板只在 `default_strategies.py` | 迁移 `b7d2e3f4a5b6` 内嵌的 seed 模板 `_TEMPLATE_CODE` 也要同步 SDK v2；否则 downgrade→upgrade 重放时 seed 出旧 `ctx.buy/sell` 副本，`test_default_strategy_migration` 红 | 2026-11-17 |
+| 以为 `ctx.open` 不写 lots 就是 1 手 | 默认 `lots="risk"`，必须同时给 `stop_loss`，否则保存 422；固定手数要显式 `lots=N` | 2026-11-17 |
+| 以为 `"{0.__class__}".format(ctx)` 能读私有属性 | `format/format_map` 调用已被 SDK v2 静态门禁拒绝（422 `SDK_PRIVATE_ACCESS`） | 2026-11-17 |
 - CTP 认证失败 7/8 后当前 worker 仅 return，不主动重建；非服务窗口 4097 后可能 epoch 冻结、窗口恢复也不自愈（318 事件，2026-11-08）。需后续修复为强制重建 session/worker 或超时兜底重连，不能只靠上层 30s resync。

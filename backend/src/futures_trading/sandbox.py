@@ -1,5 +1,8 @@
 """bwrap 沙箱：单实例 worker 的命令构造、资源限制与子进程协议。
 
+B8-C3 起同一套边界同时服务旧 ``strategy_worker`` 与 CODE 的
+``live_sandbox_worker``（请求/响应由 ``SandboxProcess.request`` 承载）。
+
 安全边界（M4-F-2）：
 - 独立 PID/网络/IPC/UTS 命名空间，无网络；
 - 清空环境变量，仅注入 PYTHONPATH/PATH/HOME/TMPDIR 与 TZ；不传 DB/Redis/CTP 凭证；
@@ -173,10 +176,14 @@ class SandboxProcess:
         instance_id: str,
         limits: SandboxLimits | None = None,
         event_timeout_seconds: float = 20.0,
+        worker_module: str = "futures_trading.processes.strategy_worker",
+        data_dir: Path | None = None,
     ) -> None:
         self.instance_id = instance_id
         self.limits = limits or SandboxLimits()
         self.event_timeout_seconds = event_timeout_seconds
+        self.worker_module = worker_module
+        self.data_dir = data_dir
         self._proc: asyncio.subprocess.Process | None = None
         self._reader_task: asyncio.Task | None = None
         self._stderr_task: asyncio.Task | None = None
@@ -188,7 +195,9 @@ class SandboxProcess:
         self._queue: asyncio.Queue[dict[str, Any] | Exception | None] = asyncio.Queue()
 
     async def start(self, init_payload: dict[str, Any]) -> None:
-        argv = build_sandbox_command()
+        argv = build_sandbox_command(
+            worker_module=self.worker_module, data_dir=self.data_dir
+        )
         try:
             self._proc = await asyncio.create_subprocess_exec(
                 *argv,
@@ -223,6 +232,26 @@ class SandboxProcess:
             if isinstance(item, Exception):
                 raise item
             yield item
+
+    async def next_message(self, *, timeout: float | None = None) -> dict[str, Any]:
+        """读取下一条 worker 消息（B8-C3 CODE 请求/响应）。"""
+        try:
+            item = await asyncio.wait_for(self._queue.get(), timeout)
+        except TimeoutError as exc:
+            raise SandboxError(
+                f"策略实例 {self.instance_id} 等待 worker 响应超时"
+                f"（{timeout:.0f}s）" if timeout is not None else "等待 worker 响应超时"
+            ) from exc
+        if item is None:
+            raise SandboxError(f"策略实例 {self.instance_id} 沙箱已关闭")
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    async def request(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """发送一条协议消息并等待下一条响应（单消费者，CODE worker 专用）。"""
+        await self.send(payload)
+        return await self.next_message()
 
     def ensure_healthy(self) -> None:
         if self._pending_since is None:

@@ -43,6 +43,7 @@ from ..domain.strategy_contract import (
     as_decimal,
     timeframe_minutes,
 )
+from ..domain.strategy_ir.indicators import compute_indicator
 from ..infrastructure.backtest.slippage_model import SlippageModel
 from .dtos import Bar
 
@@ -237,7 +238,7 @@ class _IndicatorSeries:
     def append(self, bars: Sequence[Bar]) -> None:
         """按已闭合 bar 顺序追加一根的新值。"""
         bar = bars[-1]
-        value = _compute_indicator(self.name, self.params, bars, self.state)
+        value = compute_indicator(self.name, self.params, bars, self.state)
         self.close_ts.append(bar.ts + timedelta(minutes=self.interval_minutes))
         self.values.append(value)
 
@@ -2151,133 +2152,6 @@ def _indicator_refs(node: Mapping[str, object]) -> list[tuple[str, str, dict[str
         elif kind == "VOLUME_RATIO":
             refs.append((tf, "volume_ma", {"period": _as_int(operand.get("period"))}))
     return refs
-
-
-def _compute_indicator(
-    name: str,
-    params: Mapping[str, object],
-    bars: Sequence[Bar],
-    state: dict[str, object],
-) -> Decimal | None:
-    """计算最新一根 bar 的指标值；lookback 不足返回 ``None``（条件 UNKNOWN）。"""
-    if name == "sma":
-        period = _as_int(params.get("period"))
-        if period <= 0 or len(bars) < period:
-            return None
-        window = [Decimal(bar.close) for bar in bars[-period:]]
-        return sum(window, ZERO) / Decimal(period)
-    if name == "ema":
-        period = _as_int(params.get("period"))
-        if period <= 0:
-            return None
-        close = Decimal(bars[-1].close)
-        previous = state.get("ema")
-        if previous is None:
-            value = close
-        else:
-            alpha = Decimal(2) / Decimal(period + 1)
-            value = alpha * close + (Decimal(1) - alpha) * Decimal(str(previous))
-        state["ema"] = value
-        return value
-    if name == "atr":
-        period = _as_int(params.get("period"))
-        if period <= 0 or len(bars) < 2:
-            return None
-        high = Decimal(bars[-1].high)
-        low = Decimal(bars[-1].low)
-        prev_close = Decimal(bars[-2].close)
-        true_range = max(high - low, abs(high - prev_close), abs(low - prev_close))
-        trs = state.setdefault("trs", [])
-        assert isinstance(trs, list)
-        trs.append(true_range)
-        if len(trs) > period:
-            trs.pop(0)
-        previous = state.get("atr")
-        if previous is not None:
-            value = (Decimal(str(previous)) * Decimal(period - 1) + true_range) / Decimal(period)
-        elif len(trs) == period:
-            value = sum((Decimal(item) for item in trs), ZERO) / Decimal(period)
-        else:
-            return None
-        state["atr"] = value
-        return value
-    if name == "rsi":
-        period = _as_int(params.get("period"))
-        if period <= 0 or len(bars) < 2:
-            return None
-        change = Decimal(bars[-1].close) - Decimal(bars[-2].close)
-        gain = max(change, ZERO)
-        loss = max(-change, ZERO)
-        gains = state.setdefault("gains", [])
-        losses = state.setdefault("losses", [])
-        assert isinstance(gains, list) and isinstance(losses, list)
-        gains.append(gain)
-        losses.append(loss)
-        if len(gains) > period:
-            gains.pop(0)
-            losses.pop(0)
-        avg_gain = state.get("avg_gain")
-        avg_loss = state.get("avg_loss")
-        if avg_gain is None:
-            if len(gains) < period:
-                return None
-            avg_gain = sum((Decimal(item) for item in gains), ZERO) / Decimal(period)
-            avg_loss = sum((Decimal(item) for item in losses), ZERO) / Decimal(period)
-        else:
-            avg_gain = (
-                Decimal(str(avg_gain)) * Decimal(period - 1) + gain
-            ) / Decimal(period)
-            avg_loss = (
-                Decimal(str(avg_loss)) * Decimal(period - 1) + loss
-            ) / Decimal(period)
-        state["avg_gain"] = avg_gain
-        state["avg_loss"] = avg_loss
-        if Decimal(str(avg_loss)) == ZERO:
-            return Decimal("100")
-        rs = Decimal(str(avg_gain)) / Decimal(str(avg_loss))
-        return Decimal("100") - Decimal("100") / (Decimal(1) + rs)
-    if name == "macd":
-        fast = _as_int(params.get("fast"), 12)
-        slow = _as_int(params.get("slow"), 26)
-        close = Decimal(bars[-1].close)
-        fast_ema = _update_ema(state, "fast_ema", close, fast)
-        slow_ema = _update_ema(state, "slow_ema", close, slow)
-        return fast_ema - slow_ema
-    if name == "boll":
-        period = _as_int(params.get("period"))
-        if period <= 0 or len(bars) < period:
-            return None
-        window = [Decimal(bar.close) for bar in bars[-period:]]
-        mean = sum(window, ZERO) / Decimal(period)
-        variance = sum(((item - mean) ** 2 for item in window), ZERO) / Decimal(period)
-        std = variance.sqrt()
-        multiplier = Decimal(str(params.get("std") or 2))
-        band = str(params.get("band") or "middle")
-        if band == "upper":
-            return mean + std * multiplier
-        if band == "lower":
-            return mean - std * multiplier
-        return mean
-    if name == "volume_ma":
-        period = _as_int(params.get("period"))
-        if period <= 0 or len(bars) < period:
-            return None
-        window = [Decimal(bar.volume) for bar in bars[-period:]]
-        return sum(window, ZERO) / Decimal(period)
-    return None
-
-
-def _update_ema(
-    state: dict[str, object], key: str, close: Decimal, period: int
-) -> Decimal:
-    previous = state.get(key)
-    if previous is None:
-        value = close
-    else:
-        alpha = Decimal(2) / Decimal(period + 1)
-        value = alpha * close + (Decimal(1) - alpha) * Decimal(str(previous))
-    state[key] = value
-    return value
 
 
 __all__ = [

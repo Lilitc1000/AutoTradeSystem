@@ -39,6 +39,8 @@ tests/application/test_strategy_ir_runtime.py
 tests/application/test_strategy_live_runtime.py
 tests/application/test_strategy_live_execution.py
 tests/application/test_strategy_live_store.py
+tests/application/test_strategy_sdk_v2.py
+tests/application/test_strategy_runtime_state.py
 tests/application/test_backtest_service_ir.py
 tests/infrastructure/test_timeline_store.py
 tests/application/test_backtest_timeline_isolation.py

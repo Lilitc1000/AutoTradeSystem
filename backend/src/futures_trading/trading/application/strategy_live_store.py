@@ -100,6 +100,8 @@ async def persist_intents(
                             direction=item.direction,
                             quantity_mode=item.quantity_mode,
                             requested_lots=item.requested_lots,
+                            stop_loss_price=item.stop_loss_price,
+                            take_profit_price=item.take_profit_price,
                             signal_bar_close_ts=item.signal_bar_close_ts,
                             signal_bar_close=item.signal_bar_close,
                             signal_timeframe=item.signal_timeframe,
