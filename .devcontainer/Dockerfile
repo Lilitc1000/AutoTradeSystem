@@ -1,7 +1,7 @@
 FROM mcr.microsoft.com/devcontainers/python:3.12-bookworm
 
-# 国内 apt 源（阿里云）
-RUN sed -i 's/deb.debian.org/mirrors.aliyun.com/g' /etc/apt/sources.list.d/debian.sources
+# 国内 apt 源（USTC；2026-11-17 aliyun 镜像站对本网络不可达，切换）
+RUN sed -i 's/deb.debian.org/mirrors.ustc.edu.cn/g' /etc/apt/sources.list.d/debian.sources
 
 RUN DEBIAN_FRONTEND=noninteractive apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -41,7 +41,7 @@ RUN mkdir -p /var/run/sshd /home/vscode/.ssh \
 
 # uv + PyPI 国内镜像
 RUN pip3 install --no-cache-dir uv
-ENV UV_DEFAULT_INDEX_URL=https://mirrors.aliyun.com/pypi/simple \
+ENV UV_DEFAULT_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple \
     UV_LINK_MODE=copy \
     PYTHONUNBUFFERED=1
 
@@ -67,7 +67,7 @@ ENV LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
 COPY backend/pyproject.toml /tmp/pyproject.toml
 RUN cd /tmp \
     && uv pip install --system \
-        --index-url https://mirrors.aliyun.com/pypi/simple/ \
+        --index-url https://pypi.tuna.tsinghua.edu.cn/simple/ \
         -r pyproject.toml --extra ctp --group dev \
     && rm /tmp/pyproject.toml
 
