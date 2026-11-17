@@ -12,7 +12,7 @@ import argparse
 import asyncio
 import contextlib
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 from ..common.errors import ValidationError
@@ -20,8 +20,48 @@ from ..common.types import Price, Quantity
 from ..sandbox import SandboxError, SandboxProcess
 from ..sandbox_protocol import bar_to_payload
 from ..trading.application.account_runtime import AccountRuntimeRegistry
+from ..trading.application.broker_position_snapshot import (
+    SNAPSHOT_OK,
+    read_broker_positions,
+)
 from ..trading.application.day_roll import rollover_daily_pnl
 from ..trading.application.dtos import Bar
+from ..trading.application.projections import DerivedPosition
+from ..trading.application.strategy_intent_service import (
+    cancel_intents_for_instance_in_session,
+)
+from ..trading.application.strategy_live_execution import (
+    STATUS_CANCELLED,
+    STATUS_FILLED,
+    STATUS_PARTIAL,
+    STATUS_REJECTED,
+    build_order_payload,
+    is_shfe_like_contract,
+    order_id_for_payload,
+    parse_order_status,
+    split_close_plans_for_intent,
+)
+from ..trading.application.strategy_live_runtime import (
+    CodeLiveRuntime,
+    IrLiveRuntime,
+    LiveIntent,
+    create_live_runtime,
+)
+from ..trading.application.strategy_live_service import (
+    LIVE_DISABLED_CODE,
+    LIVE_DISABLED_MESSAGE,
+    RUNTIME_ENV_SIM,
+    LiveInstance,
+    load_live_instance,
+)
+from ..trading.application.strategy_live_store import (
+    load_runtime_snapshot,
+    persist_events,
+    persist_intents,
+    persist_ownership,
+    persist_runtime_progress,
+    persist_symbol_states,
+)
 from ..trading.application.strategy_runtime import (
     HISTORY_LIMIT,
     StrategyRuntimeError,
@@ -41,11 +81,36 @@ from ..trading.application.strategy_service import (
     set_instance_status,
     stop_instances_by_owner,
 )
+from ..trading.domain.strategy_contract import (
+    TIMEFRAME_MINUTES,
+    StrategyContractViolation,
+)
 from ..trading.infrastructure.messaging.bus import MessageBus
 from ..trading.infrastructure.parquet_store import load_bars
+from ..trading.infrastructure.persistence.database import database
 from .base import ProcessBase
 
 logger = logging.getLogger(__name__)
+
+_TF_BY_MINUTES: dict[int, str] = {
+    minutes: timeframe for timeframe, minutes in TIMEFRAME_MINUTES.items()
+}
+# 重启时旧的 PENDING/EXECUTING intent 一律不复活（INV-EX-02）；trade_gateway
+# 已提交的订单由柜台/对账处理，不在这里撤单。
+LIVE_RESTART_DROP_REASON = "RESTART_DROPPED"
+LIVE_ACTIVE_STATUSES = {"STARTING", "RECOVERING", "RUNNING", DRAINING_STATUS}
+# C2：LIMIT 未立即成交时 trade_gateway 返回 PARTIAL 并保留挂单；超过该时限
+# 仍无成交/终态回执（trade.fill / status）的 EXECUTING 置 UNKNOWN，禁止
+# 永久 EXECUTING。5 分钟覆盖跨小节/开盘集合竞价后的迟到回报；UNKNOWN 仍
+# 阻止重复开仓，迟到成交仍可回填。
+LIVE_ORDER_ACK_TIMEOUT_SECONDS = 300.0
+LiveRuntime = IrLiveRuntime | CodeLiveRuntime
+
+# C2：intent 因活动唯一索引冲突未落库时必须取消并禁止发单，避免“DB 无行、
+# 柜台有单”导致成交无法回写；风险事件由 persist_intents 同事务的
+# INTENT_ACTIVE_CONFLICT 记录，这里只补运行期取消原因/审计。
+ACTIVE_CLOSE_CONFLICT = "ACTIVE_CLOSE_CONFLICT"
+ACTIVE_INTENT_CONFLICT = "ACTIVE_INTENT_CONFLICT"
 
 # P0 运行期账号绑定：运行中每 5 秒（或每次下单前）校验激活账号未变化。
 ACCOUNT_CHECK_INTERVAL_SECONDS = 5.0
@@ -116,6 +181,16 @@ async def ensure_runtime_account(
     return account_id
 
 
+def _decimal(value: object) -> Decimal | None:
+    """总线 JSON 数值 → Decimal；空/非法返回 None（调用方按缺失处理）。"""
+    if value in (None, ""):
+        return None
+    try:
+        return Decimal(str(value))
+    except ArithmeticError:
+        return None
+
+
 def _payload_to_bar(payload: dict) -> Bar:
     # F-82：三态透传。缺字段/非 bool → None（fail-closed 非终态），
     # 不能默认 True，否则旧发布端的 forming bar 会被当成定稿驱动决策。
@@ -143,6 +218,12 @@ class StrategySupervisor(ProcessBase):
     """从 PG 加载全部活动策略实例，每个实例一个 bwrap 沙箱 worker。"""
 
     name = "strategy_core"
+
+    def __init__(self) -> None:
+        super().__init__()
+        # C2：同一实例的 bar/回执/monitor 协程会并发 flush；每实例一把锁
+        # 串行化“drain + 快照 + 落库”，避免旧快照后写覆盖新状态/复活 FLAT。
+        self._live_flush_locks: dict[str, asyncio.Lock] = {}
 
     async def _rollover_loop(self) -> None:
         while not self.stopped:
@@ -278,13 +359,692 @@ class StrategySupervisor(ProcessBase):
                 )
             self.logger.warning("策略实例 %s 将在 %.1fs 后重试", instance_id, delay)
 
+    async def _reject_live_instance(
+        self,
+        instance_id: str,
+        code: str,
+        message: str,
+        payload: dict[str, object],
+    ) -> None:
+        """新 live 路径 fail-closed：停止实例并写审计/风险事件，不启动旧运行时。"""
+        detail = {
+            "instance_id": instance_id,
+            "owner_id": payload.get("owner_id"),
+            "runtime_kind": payload.get("runtime_kind"),
+            "execution_environment": payload.get("execution_environment"),
+            "reason_code": code,
+            "reason": message,
+        }
+        self.logger.error("%s：%s", instance_id, message)
+        with contextlib.suppress(Exception):
+            await log_message(instance_id, message, "ERROR")
+        with contextlib.suppress(Exception):
+            await record_audit("strategy.live_rejected", "system", detail)
+        with contextlib.suppress(Exception):
+            await record_risk_event(code, "P1", instance_id, detail)
+        with contextlib.suppress(Exception):
+            await set_instance_status(instance_id, "STOPPED", message)
+
+    async def _run_live_instance(
+        self, instance_id: str, payload: dict[str, object]
+    ) -> None:
+        """IR/CODE 生产 SIM 入口（LEGACY 不会进入本函数）。"""
+        environment = str(payload.get("execution_environment") or "").upper()
+        if environment != RUNTIME_ENV_SIM:
+            await self._reject_live_instance(
+                instance_id,
+                LIVE_DISABLED_CODE,
+                LIVE_DISABLED_MESSAGE,
+                payload,
+            )
+            return
+        owner_id = payload.get("owner_id")
+        raw_account_id = payload.get("account_id")
+        bound_account_id = (
+            raw_account_id if isinstance(raw_account_id, int) else None
+        )
+        try:
+            runtime_account_id = await resolve_runtime_account(
+                instance_id=instance_id, bound_account_id=bound_account_id
+            )
+        except NoActiveAccountError as exc:
+            await self._reject_live_instance(
+                instance_id, "NO_ACTIVE_ACCOUNT", str(exc), payload
+            )
+            return
+        try:
+            live = await load_live_instance(instance_id)
+        except (StrategyContractViolation, ValidationError) as exc:
+            code = str(getattr(exc, "code", "LIVE_INSTANCE_INVALID"))
+            await self._reject_live_instance(instance_id, code, str(exc), payload)
+            return
+        if live is None:
+            return
+        if live.account_id != runtime_account_id:
+            await self._reject_live_instance(
+                instance_id,
+                "ACCOUNT_BINDING_CHANGED",
+                "实例绑定账号与运行期账号不一致，拒绝启动",
+                payload,
+            )
+            return
+        if live.environment != RUNTIME_ENV_SIM:
+            await self._reject_live_instance(
+                instance_id,
+                LIVE_DISABLED_CODE,
+                LIVE_DISABLED_MESSAGE,
+                payload,
+            )
+            return
+        if live.status not in LIVE_ACTIVE_STATUSES:
+            return
+        raw_positions = payload.get("positions")
+        external_positions = (
+            {
+                str(item["symbol"])
+                for item in raw_positions
+                if isinstance(item, dict) and item.get("symbol")
+            }
+            if isinstance(raw_positions, list)
+            else set()
+        )
+        await self._run_live_loop(
+            live, owner_id=owner_id, external_positions=external_positions
+        )
+
+    @staticmethod
+    def _load_live_history(live: LiveInstance) -> dict[tuple[str, str], list[Bar]]:
+        """加载实例品种/周期的历史闭合 bar（只预热指标，不产生信号）。"""
+        timeframes = sorted(
+            set(live.evaluation_timeframes) | {live.execution_timeframe}
+        )
+        history: dict[tuple[str, str], list[Bar]] = {}
+        for symbol in live.symbols:
+            for timeframe in timeframes:
+                try:
+                    bars = load_bars(symbol, timeframe)
+                except Exception as exc:  # noqa: BLE001 - 单品种历史失败不阻断启动
+                    logger.warning(
+                        "加载历史失败 %s %s：%s", symbol, timeframe, exc
+                    )
+                    continue
+                if bars:
+                    history[(symbol, timeframe)] = list(bars[-HISTORY_LIMIT:])
+        return history
+
+    async def _run_live_loop(
+        self,
+        live: LiveInstance,
+        *,
+        owner_id: object = None,
+        external_positions: set[str] | None = None,
+    ) -> None:
+        """单实例 SIM live 主循环：bar → runtime → 落库 → trade.order → 回执。"""
+        bus = MessageBus()
+        tasks: list[asyncio.Task] = []
+        # C2：记录本任务是否创建了 flush 锁。旧任务结束时若同实例已被新任务
+        # 接管（新锁已写入），finally 不得按实例 id 直接 pop 删掉新锁。
+        owned_flush_lock = live.instance_id not in self._live_flush_locks
+        flush_lock = self._live_flush_locks.setdefault(
+            live.instance_id, asyncio.Lock()
+        )
+        try:
+            history = self._load_live_history(live)
+            runtime = create_live_runtime(live.spec, bars=history)
+            runtime.enable_live()
+            runtime.set_external_positions(external_positions or set())
+            runtime.seed_history(history)
+            async with database.session() as session:
+                await cancel_intents_for_instance_in_session(
+                    session,
+                    live.instance_id,
+                    reason=LIVE_RESTART_DROP_REASON,
+                    actor="system",
+                )
+                snapshot = await load_runtime_snapshot(
+                    session,
+                    instance_id=live.instance_id,
+                    kind=live.spec.kind,
+                    account_id=live.account_id,
+                )
+            runtime.restore_snapshot(snapshot)
+            # 启动阶段已用历史闭合 bar 预热、并从 DB 恢复状态/ownership/水位；
+            # 不重放历史信号（会重复开仓），此处结束恢复保护期。
+            runtime.complete_recovery()
+            if live.status == DRAINING_STATUS:
+                runtime.set_draining(True)
+            await self._flush_live(runtime, live)
+            self.logger.info(
+                "策略实例 %s 进入 SIM live runtime（%s，品种=%s）",
+                live.instance_id,
+                live.spec.kind,
+                ",".join(live.symbols),
+            )
+            with contextlib.suppress(Exception):
+                await log_message(
+                    live.instance_id,
+                    f"已加载 {live.spec.kind} live runtime（SIM），等待闭合 bar",
+                    "INFO",
+                )
+            with contextlib.suppress(Exception):
+                await record_audit(
+                    "strategy.live_started",
+                    "system",
+                    {
+                        "instance_id": live.instance_id,
+                        "owner_id": owner_id,
+                        "runtime_kind": live.spec.kind,
+                        "environment": live.environment,
+                        "symbols": list(live.symbols),
+                        "last_event_seq": snapshot.last_event_seq,
+                    },
+                )
+            with contextlib.suppress(Exception):
+                await set_instance_status(live.instance_id, "RUNNING")
+            tasks = [
+                asyncio.create_task(
+                    self._consume_live_bars(runtime, live, bus),
+                    name=f"live-bars-{live.instance_id}",
+                ),
+                asyncio.create_task(
+                    self._consume_live_order_status(runtime, live, bus),
+                    name=f"live-status-{live.instance_id}",
+                ),
+                asyncio.create_task(
+                    self._monitor_live(runtime, live),
+                    name=f"live-monitor-{live.instance_id}",
+                ),
+            ]
+            done, _pending = await asyncio.wait(
+                tasks, return_when=asyncio.FIRST_COMPLETED
+            )
+            for task in done:
+                task_error = task.exception()
+                if task_error is not None:
+                    raise task_error
+        finally:
+            for task in tasks:
+                task.cancel()
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+            self._drop_flush_lock(
+                live.instance_id, owned=owned_flush_lock, lock=flush_lock
+            )
+            await bus.close()
+
+    def _drop_flush_lock(
+        self, instance_id: str, *, owned: bool, lock: asyncio.Lock
+    ) -> None:
+        """身份校验：只删除本任务创建且仍是最新引用的锁。
+
+        旧 task 结束时同实例可能已被新 task 接管并写入新锁；按实例 id 直接
+        pop 会删掉新锁，破坏并发 flush 串行化。
+        """
+        if owned and self._live_flush_locks.get(instance_id) is lock:
+            self._live_flush_locks.pop(instance_id, None)
+
+    async def _consume_live_bars(
+        self,
+        runtime: LiveRuntime,
+        live: LiveInstance,
+        bus: MessageBus,
+    ) -> None:
+        allowed = set(live.evaluation_timeframes) | {live.execution_timeframe}
+        channels = [f"md.bar.{symbol}" for symbol in live.symbols]
+        if not channels:
+            return
+        last_hb = 0.0
+        loop = asyncio.get_running_loop()
+        async for _channel, raw in bus.subscribe(*channels):
+            try:
+                bar = _payload_to_bar(raw)
+            except (KeyError, ValueError, ArithmeticError, TypeError):
+                continue
+            timeframe = _TF_BY_MINUTES.get(bar.interval_minutes)
+            if timeframe is None or timeframe not in allowed:
+                continue
+            # final/provisional/partial 门禁在 runtime 内统一执行；forming 只
+            # 更新展示缓存，不允许推进水位/执行/信号。
+            if bar.final is not True or bar.provisional or bar.partial:
+                continue
+            close_ts = bar.ts + timedelta(minutes=bar.interval_minutes)
+            intents_before = [
+                (intent.intent_key, intent.status) for intent in runtime.intents
+            ]
+            runtime.advance_to(close_ts)
+            accepted = runtime.register_bar(bar)
+            if not accepted:
+                continue
+            handed: tuple[LiveIntent, ...] = ()
+            if timeframe == live.execution_timeframe:
+                # 执行窗口必须先于同 close_ts 的信号评估（backtest 同排序）。
+                handed = runtime.execution_window(bar)
+            rule_ids = runtime.rules_for_timeframe(timeframe)
+            for rule_id in rule_ids:
+                runtime.on_signal_bar(bar, rule_id)
+            intents_after = [
+                (intent.intent_key, intent.status) for intent in runtime.intents
+            ]
+            skipped: set[str] = set()
+            if handed or rule_ids or intents_after != intents_before:
+                skipped = await self._flush_live(runtime, live)
+            if handed:
+                await self._ensure_account_unchanged(
+                    live.instance_id, live.owner_id, live.account_id
+                )
+                await self._publish_live_intents(
+                    bus, runtime, live, handed, Decimal(bar.open), skipped=skipped
+                )
+            now = loop.time()
+            if now - last_hb > 10:
+                last_hb = now
+                await heartbeat(live.instance_id)
+
+    async def _publish_live_intents(
+        self,
+        bus: MessageBus,
+        runtime: LiveRuntime,
+        live: LiveInstance,
+        handed: tuple[LiveIntent, ...],
+        limit_price: Decimal,
+        *,
+        skipped: set[str] | None = None,
+    ) -> None:
+        """把执行窗口交出的 intent 转成报单：SHFE 平仓先拆今昨，再落库后发布。
+
+        - 非 SHFE 平仓/开仓：一条 payload；
+        - SHFE/INE 平仓：读柜台持仓快照，按今昨拆 ``CLOSE_YESTERDAY`` +
+          ``CLOSE_TODAY``；快照不可用/可平量不足时 **取消 intent 且不下单**
+          （不发固定 ``CLOSE``，避免柜台按持仓不足拒单/误平昨仓）；
+        - ``skipped`` 是上一次 flush 因活动唯一索引冲突未落库的 intent：
+          **取消执行并写审计，绝不 attach/发单**（DB 无行时发单会导致
+          成交无法回写）；风险事件由 ``persist_intents`` 同事务记录；
+        - 最后统一 flush（取消终态 + ``order_id → intent``）后才发布。
+        """
+        now = datetime.now()
+        payloads: list[tuple[dict[str, object], str]] = []
+        snapshot_loaded = False
+        positions: list[DerivedPosition] = []
+        snapshot_state = ""
+        for intent in handed:
+            if intent.action != "CLOSE" or not is_shfe_like_contract(
+                intent.symbol, intent.contract
+            ):
+                payloads.append(
+                    (
+                        build_order_payload(
+                            intent,
+                            account_id=live.account_id,
+                            limit_price=limit_price,
+                        ),
+                        intent.intent_key,
+                    )
+                )
+                continue
+            if not snapshot_loaded:
+                snapshot = await read_broker_positions(live.account_id)
+                positions = list(snapshot.positions)
+                snapshot_state = snapshot.state
+                snapshot_loaded = True
+            if snapshot_state != SNAPSHOT_OK:
+                runtime.cancel_execution(
+                    intent.intent_key,
+                    f"CLOSE_POSITION_SNAPSHOT_{snapshot_state.upper()}",
+                    ts=now,
+                )
+                continue
+            plans = split_close_plans_for_intent(intent, positions, is_shfe=True)
+            if not plans:
+                runtime.cancel_execution(
+                    intent.intent_key,
+                    "CLOSE_POSITION_INSUFFICIENT",
+                    ts=now,
+                )
+                continue
+            for plan in plans:
+                payloads.append(
+                    (
+                        build_order_payload(
+                            intent,
+                            account_id=live.account_id,
+                            limit_price=limit_price,
+                            offset=plan.offset,
+                            quantity=plan.quantity,
+                        ),
+                        intent.intent_key,
+                    )
+                )
+        # 先落库确认哪些 intent 被活动唯一索引跳过（DB 已有同键活动行）。
+        # 这些 intent 在 DB 里不存在，attach/发单会造成成交无法回写，必须剔除。
+        blocked = set(skipped or ())
+        if blocked:
+            actions = {intent.intent_key: intent.action for intent in runtime.intents}
+            actions.update(
+                {intent.intent_key: intent.action for intent in handed}
+            )
+            for intent_key in sorted(blocked):
+                reason = (
+                    ACTIVE_CLOSE_CONFLICT
+                    if actions.get(intent_key) == "CLOSE"
+                    else ACTIVE_INTENT_CONFLICT
+                )
+                runtime.cancel_execution(intent_key, reason, ts=now)
+                await self._record_live_intent_skipped(live, intent_key, reason)
+            payloads = [
+                (payload, intent_key)
+                for payload, intent_key in payloads
+                if intent_key not in blocked
+            ]
+        for payload, intent_key in payloads:
+            order_id = order_id_for_payload(payload)
+            if order_id:
+                runtime.attach_order(intent_key, order_id, ts=now)
+        # 落库（intent EXECUTING/order_ids/取消终态）后才发布报单。
+        await self._flush_live(runtime, live)
+        for payload, _intent_key in payloads:
+            await bus.publish_order_command(payload)
+
+    async def _record_live_intent_skipped(
+        self, live: LiveInstance, intent_key: str, reason: str
+    ) -> None:
+        """活动索引冲突未发单的运行期审计（风险事件已在 persist_intents 写）。"""
+        detail = {
+            "instance_id": live.instance_id,
+            "account_id": live.account_id,
+            "intent_key": intent_key,
+            "cancel_reason": reason,
+            "published": False,
+        }
+        with contextlib.suppress(Exception):
+            await record_audit(
+                "strategy.live_intent_conflict_skipped", "system", detail
+            )
+
+    async def _consume_live_order_status(
+        self,
+        runtime: LiveRuntime,
+        live: LiveInstance,
+        bus: MessageBus,
+    ) -> None:
+        """订阅订单状态与成交：按 order_id/signal_id 回写 intent 与 ownership。
+
+        - ``trade.order.status``：ERROR→只标记对应订单腿 REJECTED（多腿由
+          runtime 按 ``_OrderLegs`` 收敛）；无 order_id 的 ERROR 不累计、
+          不终结，EXECUTING→UNKNOWN 等 ``trade.fill``/对账/超时；
+          PARTIAL/FILLED→按累计量回填；CANCELLED→回填已成交部分后终结；
+          撤单回执没有 ``instance_id``，按本地已登记的 ``order_id`` 精确
+          匹配（不猜）。
+        - ``trade.fill``：订单累计成交量（``filled_quantity``）按 order_id
+          回填；FILLED/CANCELLED/REJECTED 终态推进 intent，迟到成交不丢。
+        """
+        async for channel, payload in bus.subscribe(
+            "trade.order.status", "trade.fill"
+        ):
+            instance_id = str(payload.get("instance_id") or "")
+            if instance_id and instance_id != live.instance_id:
+                continue
+            now = datetime.now()
+            if channel == "trade.fill":
+                changed = self._apply_trade_fill(runtime, live, dict(payload), now)
+            else:
+                changed = self._apply_order_status(runtime, live, dict(payload), now)
+            # 终态后的迟到成交：runtime 已按 order_id 去重回填 ownership，
+            # 这里落审计/风险（drain 后清空，重复回执不会重复写）。
+            await self._record_late_fills(runtime, live)
+            if changed:
+                await self._flush_live(runtime, live)
+
+    async def _record_late_fills(
+        self, runtime: LiveRuntime, live: LiveInstance
+    ) -> None:
+        """把迟到成交回填写入 audit + risk（开放格式，调用方去重由 runtime 保证）。"""
+        drain = getattr(runtime, "drain_late_fills", None)
+        if drain is None:
+            return
+        for item in drain():
+            detail = {
+                "intent_key": item.intent_key,
+                "order_id": item.order_id,
+                "action": item.action,
+                "symbol": item.symbol,
+                "delta": str(item.delta),
+                "cumulative": str(item.cumulative),
+                "ts": item.ts.isoformat(),
+                "instance_id": live.instance_id,
+                "account_id": live.account_id,
+            }
+            with contextlib.suppress(Exception):
+                await record_audit("strategy.late_fill_applied", "system", detail)
+            with contextlib.suppress(Exception):
+                await record_risk_event(
+                    "LATE_FILL_AFTER_INTENT_TERMINAL",
+                    "P1",
+                    live.instance_id,
+                    detail,
+                )
+
+    def _apply_order_status(
+        self,
+        runtime: LiveRuntime,
+        live: LiveInstance,
+        payload: dict[str, object],
+        now: datetime,
+    ) -> bool:
+        """``trade.order.status`` 回执 → intent 状态/成交。返回是否有变化。"""
+        ack = parse_order_status(payload)
+        if ack is None:
+            return False
+        intent_key = (
+            runtime.order_intent_key(ack.order_id) if ack.order_id else None
+        ) or self._intent_key_for_signal(runtime, ack.signal_id)
+        if intent_key is None:
+            # 撤单回执不带 instance_id/signal_id：属于其它实例时静默跳过。
+            if payload.get("instance_id") or ack.signal_id:
+                self.logger.warning(
+                    "忽略无法匹配 intent 的订单状态 instance=%s order_id=%s signal_id=%s status=%s",
+                    live.instance_id,
+                    ack.order_id,
+                    ack.signal_id,
+                    ack.status,
+                )
+            return False
+        if ack.is_reject:
+            # C2-P0：ERROR 只标记该腿终态，由 runtime 按 _OrderLegs 收敛；
+            # 不能直接 apply_execution_reject 终结整个 intent——SHFE 平仓
+            # 可能一腿报错、另一腿在途/成交。无 order_id 时无法确认是哪条
+            # 腿（重启前订单/撤单回报），不累计成交，EXECUTING→UNKNOWN
+            # 等 trade.fill/对账/超时，避免重复平仓。
+            reason = ack.error_code or ack.message or "ORDER_REJECTED"
+            runtime.apply_order_terminal(
+                intent_key,
+                status=STATUS_REJECTED,
+                cumulative=ack.filled if ack.order_id else Decimal("0"),
+                ts=now,
+                order_id=ack.order_id,
+                reason=reason,
+            )
+            return True
+        if ack.status in {STATUS_FILLED, STATUS_PARTIAL}:
+            if ack.filled <= 0 and ack.status == STATUS_FILLED:
+                # 缺少累计成交量的 FILLED 不虚构成交；留待 trade.fill/超时处理。
+                self.logger.warning(
+                    "FILLED 回执缺少 filled，保持原状态 instance=%s order_id=%s signal_id=%s",
+                    live.instance_id,
+                    ack.order_id,
+                    ack.signal_id,
+                )
+                return False
+            # 单腿 FILLED 不等于整个 intent 完成（SHFE 平仓可能拆两腿）；
+            # 是否终结由 runtime 按聚合累计量判断。
+            if ack.order_id:
+                runtime.apply_order_fill(
+                    intent_key,
+                    order_id=ack.order_id,
+                    cumulative=ack.filled,
+                    ts=now,
+                    complete=False,
+                )
+            else:
+                # C2：无 order_id 的状态回执不得按 intent 累计成交；只把
+                # EXECUTING 标 UNKNOWN，等待 trade.fill 或对账确认。
+                runtime.apply_order_terminal(
+                    intent_key,
+                    status=ack.status,
+                    cumulative=Decimal("0"),
+                    ts=now,
+                    order_id=None,
+                )
+            return True
+        if ack.status == STATUS_CANCELLED:
+            runtime.apply_order_terminal(
+                intent_key,
+                status=STATUS_CANCELLED,
+                cumulative=ack.filled,
+                ts=now,
+                order_id=ack.order_id,
+            )
+            return True
+        return False
+
+    def _apply_trade_fill(
+        self,
+        runtime: LiveRuntime,
+        live: LiveInstance,
+        payload: dict[str, object],
+        now: datetime,
+    ) -> bool:
+        """``trade.fill`` → 按订单累计成交量回填；未知 order_id 不猜。"""
+        order_id = str(payload.get("order_id") or "").strip()
+        if not order_id:
+            return False
+        intent_key = runtime.order_intent_key(order_id)
+        if intent_key is None:
+            self.logger.warning(
+                "忽略未登记订单的成交 instance=%s order_id=%s（重启前订单由对账处理）",
+                live.instance_id,
+                order_id,
+            )
+            return False
+        status = str(payload.get("status") or "").upper()
+        cumulative = _decimal(payload.get("filled_quantity")) or Decimal("0")
+        if status in {STATUS_FILLED, STATUS_CANCELLED, STATUS_REJECTED}:
+            runtime.apply_order_terminal(
+                intent_key,
+                status=status,
+                cumulative=cumulative,
+                ts=now,
+                order_id=order_id,
+            )
+            return True
+        runtime.apply_order_fill(
+            intent_key,
+            order_id=order_id,
+            cumulative=cumulative,
+            ts=now,
+            complete=False,
+        )
+        return True
+
+    @staticmethod
+    def _intent_key_for_signal(runtime: LiveRuntime, signal_id: str) -> str:
+        """trade.order.status 的 signal_id 是 intent_id；回写动作使用 intent_key。"""
+        for intent in runtime.intents:
+            if intent.intent_id == signal_id:
+                return intent.intent_key
+        return signal_id
+
+    async def _monitor_live(self, runtime: LiveRuntime, live: LiveInstance) -> None:
+        while not self.stopped:
+            status = await get_instance_status(live.instance_id)
+            if status not in LIVE_ACTIVE_STATUSES:
+                return
+            runtime.set_draining(status == DRAINING_STATUS)
+            expired = runtime.expire_order_acks(
+                datetime.now(), LIVE_ORDER_ACK_TIMEOUT_SECONDS
+            )
+            if expired:
+                await self._flush_live(runtime, live)
+            await asyncio.sleep(5)
+
+    async def _flush_live(
+        self, runtime: LiveRuntime, live: LiveInstance
+    ) -> set[str]:
+        """先把事件/intent/状态/归属落库，再由调用方发布 trade.order。
+
+        每实例一把锁串行化 drain+snapshot+写库：并发协程若在锁外采集快照，
+        旧快照可能后写覆盖新状态或把已释放 ownership 复活。
+
+        返回因活动唯一索引冲突而 **未落库** 的 ``intent_key`` 集合：调用方
+        必须在发单前剔除这些 intent（DB 无行就发单会导致成交无法回写）。
+        其余 ``IntegrityError``（非活动索引）由 ``persist_intents`` 抛出，
+        不在这里吞掉。
+        """
+        lock = self._live_flush_locks.setdefault(
+            live.instance_id, asyncio.Lock()
+        )
+        skipped: set[str] = set()
+        async with lock:
+            events = runtime.drain_events()
+            intents = runtime.drain_intents()
+            snapshot = runtime.export_snapshot()
+            async with database.session() as session:
+                if events:
+                    await persist_events(
+                        session,
+                        instance_id=live.instance_id,
+                        events=events,
+                        account_id=live.account_id,
+                    )
+                if intents:
+                    result = await persist_intents(session, intents)
+                    skipped = set(result["skipped_keys"])
+                if snapshot.states:
+                    await persist_symbol_states(
+                        session,
+                        instance_id=live.instance_id,
+                        states=snapshot.states,
+                        version=snapshot.last_event_seq,
+                    )
+                await persist_ownership(
+                    session,
+                    instance_id=live.instance_id,
+                    account_id=live.account_id,
+                    active=snapshot.ownership,
+                    version=snapshot.last_event_seq,
+                )
+                await persist_runtime_progress(
+                    session,
+                    instance_id=live.instance_id,
+                    last_event_seq=snapshot.last_event_seq,
+                    watermark=snapshot.watermark,
+                )
+            with contextlib.suppress(Exception):
+                await heartbeat(live.instance_id)
+        return skipped
+
     async def _run_instance(self, instance_id: str) -> None:
         payload = await load_runtime_payload(instance_id)
         if payload is None:
             return
         status = str(payload.get("status", "STOPPED"))
-        if status not in {"STARTING", "RECOVERING", "RUNNING", DRAINING_STATUS}:
+        if status not in LIVE_ACTIVE_STATUSES:
             return
+        runtime_kind = str(payload.get("runtime_kind") or "").strip().upper()
+        if runtime_kind in {"IR", "CODE"}:
+            # B8-C2：IR/CODE 一律走新 live 运行时；旧 sandbox 不再承接。
+            await self._run_live_instance(instance_id, payload)
+            return
+        if runtime_kind == "LEGACY":
+            await self._reject_live_instance(
+                instance_id,
+                "LEGACY_STRATEGY_RETIRED",
+                "历史策略实例只读，不能启动；请迁移为 IR/CODE 版本与实例",
+                payload,
+            )
+            return
+        # runtime_kind 为 NULL 的历史行是 B8-A 迁移前数据；start_instance 已
+        # 禁止启动。B8-E 退役旧路径前保留旧 supervisor 分支，避免在 C2 批
+        # 越界删除旧运行时。
         # W-MA-D：DRAINING 实例继续运行，但不产生新开仓；只消费 CLOSE PENDING/
         # 保护单。启动时按恢复模式加载持仓与保护，避免重启后丢保护。
         draining = status == DRAINING_STATUS

@@ -34,8 +34,9 @@ from typing import Any
 
 from ...common.errors import ValidationError
 from ...common.instrument_registry import get_instrument
+from ...common.types import ZERO
 from ...strategy_sdk import Context, PositionView, Strategy, validate_strategy_code
-from ..domain.model.instrument import Instrument
+from ..domain.model.instrument import SHFE_LIKE_EXCHANGES, Instrument
 from ..domain.model.signal import Direction
 from ..domain.strategy_contract import (
     TIMEFRAME_MINUTES,
@@ -44,6 +45,7 @@ from ..domain.strategy_contract import (
 )
 from ..domain.strategy_ir.validator import validate_ir
 from ..domain.strategy_plan.validator import validate_plan
+from ..infrastructure.bar_aggregation import next_interval_open
 from .dtos import Bar
 from .strategy_ir_backtest import IrBacktestEngine, IrBacktestResult
 from .strategy_ir_runtime import (
@@ -51,6 +53,7 @@ from .strategy_ir_runtime import (
     IrIntent,
     IrOwnership,
     IrRuntime,
+    _bar_close_ts,
     _intent_key,
     _RuleState,
 )
@@ -64,6 +67,14 @@ LIVE_RUNTIME_KINDS: tuple[str, ...] = (LIVE_KIND_IR, LIVE_KIND_CODE)
 BAR_REJECT_FINAL_MISSING = "final_missing"
 BAR_REJECT_PROVISIONAL = "provisional"
 BAR_REJECT_PARTIAL = "partial"
+
+# 活动 intent 状态：与 ``uq_strategy_intent_active`` 部分唯一索引及
+# ``strategy_intent_service.INTENT_ACTIVE_STATUSES`` 一致。CLOSE 去重必须按
+# 这组状态判断，UNKNOWN 也占活动唯一键，漏判会在落库/柜面重复平仓。
+ACTIVE_INTENT_STATUSES: tuple[str, ...] = ("PENDING", "EXECUTING", "UNKNOWN")
+
+# 同 (instance, symbol, action=CLOSE, account) 已有活动 intent 时的阻断事件/原因码。
+CLOSE_IN_FLIGHT = "CLOSE_IN_FLIGHT"
 
 # CODE 路径的默认开仓手数：SDK v1 Signal 不携带 lots（由平台风控统一计算），
 # C1 没有风控出口，sandbox 只验证 intent 生命周期，故固定 1 手并显式记录。
@@ -284,6 +295,8 @@ def load_live_spec_from_snapshot(*, instance: object, version: object) -> LiveRu
     runtime_config = getattr(instance, "runtime_config", None)
     params_schema = getattr(version, "params_schema", None)
     params = getattr(version, "params", None)
+    capital = getattr(instance, "capital_slice", None)
+    initial_capital = Decimal(capital) if capital is not None else Decimal("1000000")
     if kind == LIVE_KIND_IR:
         ir = getattr(instance, "ir_snapshot", None)
         if not isinstance(ir, dict):
@@ -304,6 +317,7 @@ def load_live_spec_from_snapshot(*, instance: object, version: object) -> LiveRu
                 compiled_hash if isinstance(compiled_hash, str) else None
             ),
             account_id=resolved_account,
+            initial_capital=initial_capital,
         )
     code_hash = getattr(version, "code_hash", None)
     return load_live_spec(
@@ -318,6 +332,7 @@ def load_live_spec_from_snapshot(*, instance: object, version: object) -> LiveRu
         expected_plan_hash=resolved_plan_hash,
         expected_code_hash=code_hash if isinstance(code_hash, str) else None,
         account_id=resolved_account,
+        initial_capital=initial_capital,
     )
 
 
@@ -390,6 +405,7 @@ class LiveIntent:
         account_id: int | None,
         cancel_reason: str | None = None,
         error_code: str | None = None,
+        order_ids: str | None = None,
     ) -> LiveIntent:
         """IrRuntime 内存 intent → 持久化快照。"""
         return cls(
@@ -417,6 +433,85 @@ class LiveIntent:
             cancel_reason=cancel_reason,
             reason=intent.reason,
             error_code=error_code,
+            order_ids=order_ids,
+        )
+
+
+TERMINAL_INTENT_STATUSES: tuple[str, ...] = (
+    "EXECUTED",
+    "CANCELLED",
+    "REJECTED",
+    "SUPERSEDED",
+)
+
+
+@dataclass(frozen=True)
+class LateFill:
+    """intent 终态后按 order_id 回填的迟到成交（审计/风险证据）。
+
+    ``delta`` 是本次实际新增成交量（已按订单累计量去重），``cumulative``
+    是该订单的最新累计量。调用方 drain 后写 ``audit_log`` 与 ``risk_events``，
+    同一回执重复投递不会再产生记录。
+    """
+
+    intent_key: str
+    order_id: str | None
+    action: str
+    symbol: str
+    delta: Decimal
+    cumulative: Decimal
+    ts: datetime
+
+
+@dataclass
+class _OrderLegs:
+    """一个 intent 已下发订单腿的累计成交与终态（C2 多腿回执）。
+
+    ``filled`` 按订单累计量取最大值（重复/乱序回执幂等）；``terminal`` 记录
+    每腿终态。单腿终态不能代表整个 intent 终结——SHFE 平仓会拆平昨+平今，
+    只有**所有已下发腿**都有终态时才允许聚合终结。
+    """
+
+    orders: list[str] = field(default_factory=list)
+    filled: dict[str, Decimal] = field(default_factory=dict)
+    terminal: dict[str, str] = field(default_factory=dict)
+
+    def attach(self, order_id: str) -> bool:
+        """登记一条已下发腿；重复登记返回 False（不重复追加）。"""
+        if not order_id or order_id in self.orders:
+            return False
+        self.orders.append(order_id)
+        return True
+
+    def set_filled(self, order_id: str, cumulative: Decimal) -> bool:
+        """按订单累计量单调更新；返回是否新增成交量。"""
+        if order_id not in self.orders:
+            return False
+        value = Decimal(cumulative)
+        previous = self.filled.get(order_id, ZERO)
+        if value <= previous:
+            return False
+        self.filled[order_id] = value
+        return True
+
+    def total(self) -> Decimal:
+        return sum(
+            (self.filled.get(order, ZERO) for order in self.orders), ZERO
+        )
+
+    def mark_terminal(self, order_id: str, status: str) -> None:
+        """记录单腿终态；已有终态不覆盖（先到先得，重复回执幂等）。"""
+        if order_id in self.orders and order_id not in self.terminal:
+            self.terminal[order_id] = status
+
+    def all_terminal(self) -> bool:
+        return bool(self.orders) and all(
+            order in self.terminal for order in self.orders
+        )
+
+    def all_rejected(self) -> bool:
+        return self.all_terminal() and all(
+            self.terminal[order] == "REJECTED" for order in self.orders
         )
 
 
@@ -507,8 +602,21 @@ class IrLiveRuntime(IrRuntime):
         self.spec = spec
         self._bars = {key: list(value) for key, value in bars.items()}
         self._intent_records: dict[str, LiveIntent] = {}
+        self._intent_objects: dict[str, IrIntent] = {}
         self._intent_revisions: dict[str, int] = {}
         self._intent_delivered: dict[str, int] = {}
+        self._executed_qty: dict[str, Decimal] = {}
+        # 订单身份映射：一个 intent 可能拆成多条报单（SHFE 平今/平昨），
+        # 成交回填按 order_id 累计后再聚合到 intent，避免两腿互相覆盖。
+        self._order_legs: dict[str, _OrderLegs] = {}
+        self._order_intent: dict[str, str] = {}
+        self._order_ack_at: dict[str, datetime] = {}
+        self._late_fills: list[LateFill] = []
+        self._released_ownership: list[OwnershipView] = []
+        self._live = False
+        self._draining = False
+        self._external_positions: set[str] = set()
+        self._live_exec_seen: set[tuple[str, datetime]] = set()
         self._event_cursor = 0
         self._rejected_bars: dict[str, int] = {
             BAR_REJECT_FINAL_MISSING: 0,
@@ -517,6 +625,40 @@ class IrLiveRuntime(IrRuntime):
         }
         self._last_rejected_bar: Bar | None = None
         self._recovering = False
+
+    # ---- live 模式 ----
+    def enable_live(self) -> None:
+        """启用生产 SIM 驱动语义（预测下一根执行 bar / 严格单根窗口）。
+
+        ``replay`` 仍走 B8-B 事件与撮合语义；只有 production SIM 驱动在
+        执行 bar 到达时才把 intent 交给 trade_gateway（不在预测时刻提前下单）。
+        """
+        self._live = True
+
+    @property
+    def live_mode(self) -> bool:
+        return self._live
+
+    def set_draining(self, draining: bool) -> None:
+        """DRAINING：只允许减仓/保护，不再产生新 OPEN。"""
+        self._draining = bool(draining)
+
+    def set_external_positions(self, symbols: set[str] | frozenset[str]) -> None:
+        """外部/非本策略持仓品种（``adopt_external=false`` 时禁止新开仓）。"""
+        self._external_positions = {str(symbol) for symbol in symbols}
+
+    def rules_for_timeframe(self, timeframe: str) -> tuple[str, ...]:
+        """该周期需要评估的规则 id（调用方仍按 symbol 由 on_signal_bar 过滤）。"""
+        out: list[str] = []
+        for rule_id, rule in self._rules.items():
+            if not bool(rule.get("enabled", True)):
+                continue
+            evaluate_on = rule.get("evaluate_on")
+            if isinstance(evaluate_on, list) and timeframe in [
+                str(item) for item in evaluate_on
+            ]:
+                out.append(rule_id)
+        return tuple(out)
 
     # ---- 只读观测 ----
     @property
@@ -535,6 +677,11 @@ class IrLiveRuntime(IrRuntime):
     def ownership_view(self) -> dict[str, OwnershipView]:
         """活动 ownership 只读副本（symbol → view；不返回内部可变对象）。"""
         return _ownership_views(self._ownership)
+
+    @property
+    def released_ownership(self) -> tuple[OwnershipView, ...]:
+        """本次运行已释放的 ownership（平到 0 后由落库投影标记 released）。"""
+        return tuple(self._released_ownership)
 
     @property
     def intents(self) -> tuple[LiveIntent, ...]:
@@ -592,11 +739,874 @@ class IrLiveRuntime(IrRuntime):
             return
         super().on_execution_bar(bar)
 
+    # ---- 生产 SIM 驱动（C2）----
+    def seed_history(
+        self, bars: Mapping[tuple[str, str], Sequence[Bar]]
+    ) -> None:
+        """预热历史闭合 bar（只建指标/执行索引，不产生信号或 intent）。
+
+        - 历史 bar 只用于指标窗口与执行窗口索引；不评估条件，避免启动时
+          对历史重复开仓；
+        - 对仍存在的历史 ``final`` bar 逐根登记（拒绝 provisional/partial）；
+        - 记录每个 ``(symbol, tf, rule)`` 的已决策水位，后续同一 bar 重放
+          不会再次决策。
+        """
+        last_close: datetime | None = None
+        last_bar_ts: dict[tuple[str, str], datetime] = {}
+        for (symbol, tf), items in bars.items():
+            for bar in items:
+                if bar_rejection_reason(bar) is not None:
+                    continue
+                super().register_bar(bar)
+                previous_bar_ts = last_bar_ts.get((symbol, tf))
+                if previous_bar_ts is None or bar.ts > previous_bar_ts:
+                    last_bar_ts[(symbol, tf)] = bar.ts
+                close_ts = _bar_close_ts(bar)
+                if last_close is None or close_ts > last_close:
+                    last_close = close_ts
+        for rule_id, rule in self._rules.items():
+            evaluate_on = rule.get("evaluate_on")
+            if not isinstance(evaluate_on, list):
+                continue
+            symbols_value = rule.get("symbols")
+            symbols = (
+                [str(item) for item in symbols_value]
+                if isinstance(symbols_value, list)
+                else self._symbols
+            )
+            for symbol in symbols:
+                for tf in [str(item) for item in evaluate_on]:
+                    bar_ts = last_bar_ts.get((symbol, tf))
+                    if bar_ts is None:
+                        continue
+                    key = (symbol, tf, rule_id)
+                    previous = self._decided.get(key)
+                    if previous is None or bar_ts > previous:
+                        self._decided[key] = bar_ts
+                    state = self._states.get(
+                        self._state_key(symbol, rule_id)
+                    ) or self._new_state(rule, symbol, rule_id)
+                    state.last_bars[tf] = bar_ts
+                    state.last_evaluated_by_tf[tf] = bar_ts
+        if last_close is not None and (
+            self._watermark is None or last_close > self._watermark
+        ):
+            self._watermark = last_close
+
+    def advance_to(self, event_ts: datetime) -> None:
+        """live 水位：缺执行 bar 时立即取消，但在执行 bar 收盘事件上留窗口。
+
+        与回测不同，生产 SIM 的执行 bar 在收盘后才送到；``event_ts`` 等于
+        ``execution_open_ts + 执行周期`` 时说明当前事件正是该执行 bar，不能
+        在 ``execution_window`` 之前取消。严格的单根窗口由调用方先执行窗口、
+        再推进水位保证；这里只在越过 deadline 后取消。
+        """
+        if not self._live:
+            super().advance_to(event_ts)
+            return
+        if self._watermark is None or event_ts > self._watermark:
+            self._watermark = event_ts
+        for intent in list(self._pending.values()):
+            if intent.status != "PENDING":
+                continue
+            deadline = intent.execution_open_ts + timedelta(minutes=self._exec_minutes)
+            if deadline >= event_ts:
+                continue
+            self._cancel(intent, "EXECUTION_BAR_MISSING", event_ts)
+
+    def _next_execution_open(
+        self, symbol: str, signal_close_ts: datetime
+    ) -> datetime | None:
+        """先查真实 bar 序列；live 超出历史后按交易 session 预测下一根开盘。"""
+        opens = self._exec_open_ts.get(symbol) or []
+        index = bisect_right(opens, signal_close_ts)
+        if index < len(opens):
+            return opens[index]
+        if not self._live:
+            return None
+        return next_interval_open(symbol, signal_close_ts, self._exec_minutes)
+
+    def execution_window(self, bar: Bar) -> tuple[LiveIntent, ...]:
+        """把本根执行 bar 的 PENDING intent 交给 trade_gateway（不撮合）。
+
+        只接受完整 final 且非 provisional/partial 的执行 bar；同一个
+        ``(symbol, ts)`` 只处理一次。执行前再次校验数据缺口/归属/行情可交易
+        性，异常立即 ``CANCELLED`` 且不产生 OrderCommand（无 TTL/不追价）。
+
+        返回已完成 PENDING→EXECUTING 转换、应由调用方**先落库再发布**
+        ``trade.order`` 的 intent 快照。
+        """
+        reason = bar_rejection_reason(bar)
+        if reason is not None:
+            self._reject_bar(bar, reason)
+            return ()
+        tf = _TF_BY_MINUTES.get(bar.interval_minutes)
+        if tf != self._execution_tf or bar.symbol not in self._symbols:
+            return ()
+        bar_key = (bar.symbol, bar.ts)
+        if bar_key in self._live_exec_seen:
+            return ()
+        self._live_exec_seen.add(bar_key)
+        self._exec_bar_index[bar.symbol] = (
+            self._exec_bar_index.get(bar.symbol, 0) + 1
+        )
+        handed: list[LiveIntent] = []
+        for intent in list(self._pending.values()):
+            if intent.symbol != bar.symbol or intent.status != "PENDING":
+                continue
+            if intent.execution_open_ts < bar.ts:
+                self._cancel(intent, "EXECUTION_BAR_MISSING", _bar_close_ts(bar))
+                continue
+            if intent.execution_open_ts != bar.ts:
+                continue
+            if bar.ts < intent.signal_bar_close_ts:
+                self._cancel(intent, "EXECUTION_BEFORE_SIGNAL", _bar_close_ts(bar))
+                continue
+            blocked = self._execution_blocked_reason(intent, bar)
+            if blocked is not None:
+                self._cancel(intent, blocked, _bar_close_ts(bar))
+                continue
+            intent.status = "EXECUTING"
+            self._drop_pending(intent)
+            self._emit(
+                "INTENT_EXECUTING",
+                ts=_bar_close_ts(bar),
+                bar_close_ts=_bar_close_ts(bar),
+                symbol=intent.symbol,
+                rule_id=intent.rule_id,
+                timeframe=intent.signal_timeframe,
+                intent=intent,
+                payload={
+                    "action": intent.action,
+                    "direction": intent.direction,
+                    "quantity": str(intent.quantity),
+                    "limit_price": str(bar.open),
+                    "execution_open_ts": bar.ts,
+                    "execution_price_source": "execution_bar_open",
+                    "intent_key": intent.intent_key,
+                },
+                reason=intent.reason,
+            )
+            record = self._intent_records.get(intent.intent_key)
+            if record is not None:
+                handed.append(record)
+        return tuple(handed)
+
+    def _execution_blocked_reason(self, intent: IrIntent, bar: Bar) -> str | None:
+        """执行前校验（与 B8-B ``_execute_intent`` 同口径，不做撮合）。"""
+        if Decimal(bar.volume) <= ZERO or Decimal(bar.open) <= ZERO:
+            return "MARKET_NOT_TRADABLE"
+        if (
+            Decimal(bar.high) <= ZERO
+            or Decimal(bar.low) <= ZERO
+            or Decimal(bar.close) <= ZERO
+            or Decimal(bar.high) < Decimal(bar.low)
+        ):
+            return "MARKET_ABNORMAL"
+        if intent.action == "OPEN":
+            state = self._states.get(self._state_key(intent.symbol, intent.rule_id))
+            if state is not None and state.data_gap:
+                return "DATA_GAP"
+            if (
+                intent.symbol in self._external_positions
+                and intent.symbol not in self._ownership
+            ):
+                return "EXTERNAL_POSITION_BLOCKED"
+            if intent.symbol in self._ownership:
+                return "POSITION_HELD_BLOCKED"
+            if self._active_execution_open(intent.symbol) is not None:
+                return "POSITION_HELD_BLOCKED"
+            return None
+        ownership = self._ownership.get(intent.symbol)
+        if (
+            ownership is None
+            or ownership.rule_id != intent.rule_id
+            or ownership.direction != intent.direction
+        ):
+            return "NO_POSITION"
+        if self._active_close_intent(
+            intent.symbol, exclude_key=intent.intent_key
+        ) is not None:
+            # 执行前二次预检：创建后若出现更早的活动 CLOSE（含 UNKNOWN），
+            # 本条不得再发单，避免同 (instance,symbol,CLOSE,account) 重复平仓。
+            return CLOSE_IN_FLIGHT
+        return None
+
+    def _active_close_intent(
+        self, symbol: str, *, exclude_key: str | None = None
+    ) -> IrIntent | None:
+        """同 symbol 已有活动 CLOSE intent（PENDING/EXECUTING/UNKNOWN）。
+
+        与 ``uq_strategy_intent_active`` 的 ``(instance,symbol,action,account)``
+        口径一致：单实例绑定单账号，account 维度由实例固定。``exclude_key``
+        用于执行窗口排除自身。
+        """
+        for record in self._intent_objects.values():
+            if record.symbol != symbol or record.action != "CLOSE":
+                continue
+            if record.status not in ACTIVE_INTENT_STATUSES:
+                continue
+            if exclude_key is not None and record.intent_key == exclude_key:
+                continue
+            return record
+        return None
+
+    def _active_execution_open(self, symbol: str) -> IrIntent | None:
+        """同 symbol 是否已有 EXECUTING/UNKNOWN 的 OPEN（防重复开仓）。"""
+        for record in self._intent_objects.values():
+            if (
+                record.symbol == symbol
+                and record.action == "OPEN"
+                and record.status in ("EXECUTING", "UNKNOWN")
+            ):
+                return record
+        return None
+
+    def _create_intent(
+        self,
+        *,
+        action: str,
+        direction: str,
+        quantity: Decimal,
+        symbol: str,
+        rule_id: str,
+        bar: Bar,
+        tf: str,
+        event_ts: datetime,
+        reason: str | None,
+        stop: dict[str, object] | None = None,
+        take_profit: dict[str, object] | None = None,
+    ) -> None:
+        """SIM/实盘禁止 ``{symbol}9999`` 占位报单：无合约一律 fail-closed。
+
+        回测仍用 9999 虚拟主力匹配历史 bar；live 发单必须带真实合约，
+        空 contract 时拒绝创建 intent 并告警（SHFE 平仓尤其不能伪造成交）。
+        """
+        if not str(bar.contract or "").strip():
+            self._emit(
+                "INTENT_REJECTED",
+                ts=event_ts,
+                bar_close_ts=event_ts,
+                symbol=symbol,
+                rule_id=rule_id,
+                timeframe=tf,
+                severity="WARNING",
+                payload={
+                    "action": action,
+                    "error_code": "CONTRACT_MISSING",
+                },
+                reason="行情缺少合约代码，禁止用 9999 占位报单",
+            )
+            return
+        super()._create_intent(
+            action=action,
+            direction=direction,
+            quantity=quantity,
+            symbol=symbol,
+            rule_id=rule_id,
+            bar=bar,
+            tf=tf,
+            event_ts=event_ts,
+            reason=reason,
+            stop=stop,
+            take_profit=take_profit,
+        )
+
+    def apply_execution_fill(
+        self,
+        intent_key: str,
+        *,
+        quantity: Decimal,
+        ts: datetime,
+        complete: bool = True,
+        order_id: str | None = None,
+    ) -> LiveIntent | None:
+        """成交回执：按累计成交量幂等更新 intent 与 ownership。
+
+        ``quantity`` 是订单累计成交量（trade.order.status.filled）；同一回执
+        重投不会重复增加归属。OPEN 首次成交建立 ownership；CLOSE 平到 0
+        立即释放（FLAT）。未完成成交保持 ``EXECUTING``，继续等待回执；
+        ``UNKNOWN``（超时未确认）仍接受迟到成交回填，不丢失真实成交。
+
+        **终态后迟到成交**（C2）：intent 已 EXECUTED/CANCELLED/REJECTED 时仍
+        接受按 order_id 的回填（只改 ownership，不改 intent 终态），并记录
+        ``LateFill`` 供调用方写审计/风险；``_executed_qty`` 单调去重，重复
+        回执不会重复回填。
+        """
+        intent = self._intent_objects.get(intent_key)
+        if intent is None:
+            return self._intent_records.get(intent_key)
+        late = intent.status in TERMINAL_INTENT_STATUSES
+        if not late and intent.status not in ("PENDING", "EXECUTING", "UNKNOWN"):
+            return self._intent_records.get(intent_key)
+        if not late:
+            self._order_ack_at[intent_key] = ts
+        cumulative = Decimal(quantity)
+        if cumulative < ZERO:
+            return self._intent_records.get(intent_key)
+        previous = self._executed_qty.get(intent_key, ZERO)
+        delta = cumulative - previous
+        if delta < ZERO:
+            delta = ZERO
+        terminal = (not late) and (complete or cumulative >= intent.quantity)
+        if not late:
+            intent.status = "EXECUTED" if terminal else "EXECUTING"
+        if delta > ZERO:
+            applied = self._apply_ownership_delta(
+                intent, delta=delta, ts=ts, late=late
+            )
+            # 迟到路径把未应用的缺口也推进水位：缺口已发风险事件，重复回执
+            # 不得再次告警/重复记账。
+            self._executed_qty[intent_key] = (
+                max(previous + applied, cumulative)
+                if late
+                else previous + delta
+            )
+            if applied > ZERO:
+                self._emit(
+                    "INTENT_EXECUTED",
+                    ts=ts,
+                    bar_close_ts=ts,
+                    symbol=intent.symbol,
+                    rule_id=intent.rule_id,
+                    timeframe=intent.signal_timeframe,
+                    intent=intent,
+                    severity="WARNING" if late else "INFO",
+                    payload={
+                        "action": intent.action,
+                        "quantity": str(applied),
+                        "cumulative_quantity": str(cumulative),
+                        "execution_price_source": "gateway_fill",
+                        "late_fill": late,
+                        "order_id": order_id,
+                    },
+                    reason=(
+                        "intent 终态后的迟到成交已回填 ownership，需对账确认"
+                        if late
+                        else intent.reason
+                    ),
+                )
+            if late:
+                self._late_fills.append(
+                    LateFill(
+                        intent_key=intent_key,
+                        order_id=order_id,
+                        action=intent.action,
+                        symbol=intent.symbol,
+                        delta=delta,
+                        cumulative=cumulative,
+                        ts=ts,
+                    )
+                )
+        if terminal:
+            self._drop_pending(intent)
+        # 无论是否新增成交都刷新快照（重复 FILLED / 状态推进也要可落库）。
+        previous_record = self._intent_records.get(intent_key)
+        record = LiveIntent.from_ir(
+            intent,
+            instance_id=self.instance_id,
+            account_id=self.spec.account_id,
+            cancel_reason=previous_record.cancel_reason if previous_record else None,
+            error_code=previous_record.error_code if previous_record else None,
+            order_ids=self._order_ids_text(intent_key),
+        )
+        self._intent_records[intent.intent_key] = record
+        self._intent_revisions[intent.intent_key] = (
+            self._intent_revisions.get(intent.intent_key, 0) + 1
+        )
+        return self._intent_records.get(intent_key)
+
+    def _apply_ownership_delta(
+        self, intent: IrIntent, *, delta: Decimal, ts: datetime, late: bool
+    ) -> Decimal:
+        """把本笔新增成交应用到 ownership；返回实际应用量。
+
+        迟到开仓若 ownership 已属于其它 rule，不覆盖（否则会偷走别人的持仓
+        归属），只发风险事件；迟到平仓若 ownership 已释放，按缺口发风险事件，
+        不制造负持仓，也不反向修改已终结的 intent。
+        """
+        if intent.action == "OPEN":
+            ownership = self._ownership.get(intent.symbol)
+            if ownership is not None and ownership.rule_id != intent.rule_id:
+                self._emit(
+                    "LATE_FILL_OWNERSHIP_CONFLICT",
+                    ts=ts,
+                    bar_close_ts=ts,
+                    symbol=intent.symbol,
+                    rule_id=intent.rule_id,
+                    timeframe=intent.signal_timeframe,
+                    intent=intent,
+                    severity="ERROR",
+                    payload={
+                        "owner_rule": ownership.rule_id,
+                        "quantity": str(delta),
+                        "order_ids": self._order_ids_text(intent.intent_key),
+                    },
+                    reason="迟到成交的开仓归属与现有 owner 冲突，未覆盖，需人工对账",
+                )
+                return ZERO
+            if ownership is None:
+                self._ownership[intent.symbol] = IrOwnership(
+                    rule_id=intent.rule_id,
+                    contract=intent.contract,
+                    direction=intent.direction,
+                    opened_qty=delta,
+                    remaining_qty=delta,
+                    acquired_at=ts,
+                )
+                self._emit(
+                    "OWNERSHIP_ACQUIRED",
+                    ts=ts,
+                    bar_close_ts=ts,
+                    symbol=intent.symbol,
+                    rule_id=intent.rule_id,
+                    timeframe=intent.signal_timeframe,
+                    intent=intent,
+                    payload={
+                        "contract": intent.contract,
+                        "direction": intent.direction,
+                        "quantity": str(delta),
+                        "execution_price_source": "gateway_fill",
+                    },
+                    reason=intent.reason,
+                )
+            else:
+                ownership.opened_qty += delta
+                ownership.remaining_qty += delta
+            return delta
+
+        ownership = self._ownership.get(intent.symbol)
+        if ownership is None or ownership.rule_id != intent.rule_id:
+            if late:
+                self._emit(
+                    "LATE_FILL_POSITION_MISSING",
+                    ts=ts,
+                    bar_close_ts=ts,
+                    symbol=intent.symbol,
+                    rule_id=intent.rule_id,
+                    timeframe=intent.signal_timeframe,
+                    intent=intent,
+                    severity="ERROR",
+                    payload={
+                        "quantity": str(delta),
+                        "order_ids": self._order_ids_text(intent.intent_key),
+                    },
+                    reason="迟到平仓成交到达时已无本规则归属，需人工对账",
+                )
+                return ZERO
+            self._cancel(intent, "NO_POSITION", ts)
+            return ZERO
+        close_qty = min(delta, ownership.remaining_qty)
+        if close_qty <= ZERO:
+            if late:
+                self._emit(
+                    "LATE_FILL_POSITION_MISSING",
+                    ts=ts,
+                    bar_close_ts=ts,
+                    symbol=intent.symbol,
+                    rule_id=intent.rule_id,
+                    timeframe=intent.signal_timeframe,
+                    intent=intent,
+                    severity="ERROR",
+                    payload={"quantity": str(delta)},
+                    reason="迟到平仓成交量超出剩余归属，需人工对账",
+                )
+            return ZERO
+        ownership.remaining_qty -= close_qty
+        if ownership.remaining_qty <= ZERO:
+            ownership.remaining_qty = ZERO
+            ownership.released_at = ts
+            ownership.release_reason = "FLAT"
+            released = OwnershipView(
+                symbol=intent.symbol,
+                contract=ownership.contract,
+                rule_id=ownership.rule_id,
+                direction=ownership.direction,
+                opened_qty=ownership.opened_qty,
+                remaining_qty=ZERO,
+                acquired_at=ownership.acquired_at,
+            )
+            self._released_ownership.append(released)
+            self._ownership.pop(intent.symbol, None)
+            self._emit(
+                "OWNERSHIP_RELEASED",
+                ts=ts,
+                bar_close_ts=ts,
+                symbol=intent.symbol,
+                rule_id=intent.rule_id,
+                timeframe=intent.signal_timeframe,
+                intent=intent,
+                payload={
+                    "release_reason": "FLAT",
+                    "contract": intent.contract,
+                },
+                reason="平到 0 释放归属",
+            )
+        return close_qty
+
+    # ---- C2 订单回执（order_id 维度）----
+    def attach_order(
+        self, intent_key: str, order_id: str, *, ts: datetime
+    ) -> LiveIntent | None:
+        """登记 ``order_id → intent``（发布后立即调用，先落库再等回执）。"""
+        intent = self._intent_objects.get(intent_key)
+        if intent is None:
+            return self._intent_records.get(intent_key)
+        legs = self._order_legs.setdefault(intent_key, _OrderLegs())
+        if legs.attach(order_id):
+            self._order_intent[order_id] = intent_key
+        self._order_ack_at[intent_key] = ts
+        record = self._intent_records.get(intent_key)
+        if record is not None:
+            record = replace(record, order_ids=self._order_ids_text(intent_key))
+            self._intent_records[intent_key] = record
+            self._intent_revisions[intent_key] = (
+                self._intent_revisions.get(intent_key, 0) + 1
+            )
+        return self._intent_records.get(intent_key)
+
+    def order_intent_key(self, order_id: str) -> str | None:
+        """``trade.fill.order_id`` → intent_key；未登记返回 None（不猜）。"""
+        return self._order_intent.get(order_id)
+
+    def apply_order_fill(
+        self,
+        intent_key: str,
+        *,
+        order_id: str,
+        cumulative: Decimal,
+        ts: datetime,
+        complete: bool = False,
+    ) -> LiveIntent | None:
+        """按订单累计成交量回填；多腿报单先聚合到 intent 再应用。
+
+        ``trade.fill.filled_quantity`` 是**该订单**累计量，而一个 intent 可能
+        拆成平昨/平今两条订单；直接拿单腿累计当 intent 累计会少算另一腿。
+        未登记的 order_id 不猜（返回原记录）。
+        """
+        legs = self._order_legs.get(intent_key)
+        if legs is None or order_id not in legs.orders:
+            return self._intent_records.get(intent_key)
+        legs.set_filled(order_id, Decimal(cumulative))
+        return self.apply_execution_fill(
+            intent_key,
+            quantity=legs.total(),
+            ts=ts,
+            complete=complete,
+            order_id=order_id,
+        )
+
+    def apply_order_terminal(
+        self,
+        intent_key: str,
+        *,
+        status: str,
+        cumulative: Decimal,
+        ts: datetime,
+        order_id: str | None = None,
+        reason: str | None = None,
+    ) -> LiveIntent | None:
+        """订单终态回执：按腿记录终态，只有全部已下发腿终态才收敛 intent。
+
+        单腿 CANCELLED/REJECTED 不再直接终结整个 intent（SHFE 平仓两腿可能
+        一腿拒一腿成交）；无 ``order_id`` 的回执不按 intent 累计，只把
+        EXECUTING 标 UNKNOWN，等待 ``trade.fill``/对账。``reason`` 仅用于
+        全腿拒单收敛时保留柜台错误码（不改变状态机）。
+        """
+        normalized = str(status).upper()
+        intent = self._intent_objects.get(intent_key)
+        if intent is None:
+            return self._intent_records.get(intent_key)
+        legs = self._order_legs.get(intent_key)
+        if not order_id or legs is None or order_id not in legs.orders:
+            return self._mark_ack_without_order_id(intent, ts)
+        if normalized == "FILLED" and Decimal(cumulative) <= ZERO:
+            # FILLED 但缺累计成交量：不记该腿终态，避免把在途腿误判为
+            # “全部终态且无仓”而提前终结；等 trade.fill/超时 UNKNOWN。
+            return self._intent_records.get(intent_key)
+
+        legs.set_filled(order_id, Decimal(cumulative))
+        legs.mark_terminal(order_id, normalized)
+        record = self.apply_execution_fill(
+            intent_key,
+            quantity=legs.total(),
+            ts=ts,
+            complete=False,
+            order_id=order_id,
+        )
+        intent = self._intent_objects.get(intent_key)
+        if intent is None or intent.status in TERMINAL_INTENT_STATUSES:
+            # 累计量已满足或被并发回执终结：不再二次收敛。
+            return record
+        if not legs.all_terminal():
+            # 还有腿在途：保持 EXECUTING/UNKNOWN，等下一腿终态。
+            return record
+        total = legs.total()
+        if total >= intent.quantity:
+            return record
+        if total <= ZERO and legs.all_rejected():
+            return self.apply_execution_reject(
+                intent_key, reason=reason or "ORDER_REJECTED", ts=ts
+            )
+        return self._finish_unfilled(intent, "ORDER_CANCELLED", ts)
+
+    def _mark_ack_without_order_id(
+        self, intent: IrIntent, ts: datetime
+    ) -> LiveIntent | None:
+        """无 order_id 的状态回执：不累计成交，标 UNKNOWN 等待对账。"""
+        if intent.status != "EXECUTING":
+            return self._intent_records.get(intent.intent_key)
+        intent.status = "UNKNOWN"
+        self._emit(
+            "INTENT_UNKNOWN",
+            ts=ts,
+            bar_close_ts=ts,
+            symbol=intent.symbol,
+            rule_id=intent.rule_id,
+            timeframe=intent.signal_timeframe,
+            severity="WARNING",
+            intent=intent,
+            payload={
+                "action": intent.action,
+                "reason": "ORDER_STATUS_WITHOUT_ORDER_ID",
+                "order_ids": self._order_ids_text(intent.intent_key),
+            },
+            reason="订单状态回执缺少 order_id，不按 intent 累计成交，等待 trade.fill/对账",
+        )
+        return self._intent_records.get(intent.intent_key)
+
+    def drain_late_fills(self) -> list[LateFill]:
+        """取出并清空迟到位回填记录（调用方写 audit/risk，不重复）。"""
+        items = list(self._late_fills)
+        self._late_fills.clear()
+        return items
+
+    def cancel_execution(
+        self, intent_key: str, reason: str, *, ts: datetime
+    ) -> LiveIntent | None:
+        """报单前 fail-closed 取消（未发出任何订单）：EXECUTING → CANCELLED。"""
+        intent = self._intent_objects.get(intent_key)
+        if intent is None:
+            return self._intent_records.get(intent_key)
+        if intent.status not in ("PENDING", "EXECUTING", "UNKNOWN"):
+            return self._intent_records.get(intent_key)
+        intent.status = "CANCELLED"
+        self._drop_pending(intent)
+        self._emit(
+            "INTENT_CANCELLED",
+            ts=ts,
+            bar_close_ts=ts,
+            symbol=intent.symbol,
+            rule_id=intent.rule_id,
+            timeframe=intent.signal_timeframe,
+            severity="WARNING",
+            intent=intent,
+            payload={
+                "action": intent.action,
+                "cancel_reason": reason,
+                "execution_open_ts": intent.execution_open_ts,
+            },
+            reason=reason,
+        )
+        return self._intent_records.get(intent_key)
+
+    def expire_order_acks(
+        self, now: datetime, timeout_seconds: float
+    ) -> tuple[LiveIntent, ...]:
+        """EXECUTING 超过确认时限 → UNKNOWN（不再永久 EXECUTING）。
+
+        LIMIT 挂单可能长期不成交；超时只把 intent 标为 UNKNOWN 并记录事件，
+        不伪造成交、不释放 ownership。UNKNOWN 仍阻止重复开仓，迟到成交
+        回执仍可推进为 EXECUTED。
+        """
+        expired: list[LiveIntent] = []
+        for intent_key, intent in list(self._intent_objects.items()):
+            if intent.status != "EXECUTING":
+                continue
+            since = self._order_ack_at.get(intent_key)
+            if since is None or (now - since).total_seconds() < timeout_seconds:
+                continue
+            intent.status = "UNKNOWN"
+            self._emit(
+                "INTENT_UNKNOWN",
+                ts=now,
+                bar_close_ts=now,
+                symbol=intent.symbol,
+                rule_id=intent.rule_id,
+                timeframe=intent.signal_timeframe,
+                severity="WARNING",
+                intent=intent,
+                payload={
+                    "action": intent.action,
+                    "reason": "ORDER_ACK_TIMEOUT",
+                    "timeout_seconds": timeout_seconds,
+                    "order_ids": self._order_ids_text(intent_key),
+                },
+                reason="订单确认超时，状态置 UNKNOWN（等待迟到成交/人工核对）",
+            )
+            record = self._intent_records.get(intent_key)
+            if record is not None:
+                expired.append(record)
+        return tuple(expired)
+
+    def _finish_unfilled(
+        self, intent: IrIntent, reason: str, ts: datetime
+    ) -> LiveIntent | None:
+        """部分成交/未成交订单被撤/拒后的终态：已成交部分保留，intent 终结。"""
+        if intent.status in ("EXECUTED", "CANCELLED", "REJECTED", "SUPERSEDED"):
+            return self._intent_records.get(intent.intent_key)
+        intent.status = "CANCELLED"
+        self._drop_pending(intent)
+        self._emit(
+            "INTENT_CANCELLED",
+            ts=ts,
+            bar_close_ts=ts,
+            symbol=intent.symbol,
+            rule_id=intent.rule_id,
+            timeframe=intent.signal_timeframe,
+            severity="WARNING",
+            intent=intent,
+            payload={
+                "action": intent.action,
+                "cancel_reason": reason,
+                "execution_open_ts": intent.execution_open_ts,
+            },
+            reason=reason,
+        )
+        return self._intent_records.get(intent.intent_key)
+
+    def _order_ids_text(self, intent_key: str) -> str | None:
+        legs = self._order_legs.get(intent_key)
+        return ",".join(legs.orders) if legs and legs.orders else None
+
+    def apply_execution_reject(
+        self, intent_key: str, *, reason: str, ts: datetime
+    ) -> LiveIntent | None:
+        """柜台/风控拒绝：intent → REJECTED，写状态事件（不重试）。"""
+        intent = self._intent_objects.get(intent_key)
+        if intent is None:
+            return self._intent_records.get(intent_key)
+        if intent.status not in ("PENDING", "EXECUTING", "UNKNOWN"):
+            return self._intent_records.get(intent_key)
+        intent.status = "REJECTED"
+        self._drop_pending(intent)
+        self._emit(
+            "INTENT_REJECTED",
+            ts=ts,
+            bar_close_ts=ts,
+            symbol=intent.symbol,
+            rule_id=intent.rule_id,
+            timeframe=intent.signal_timeframe,
+            severity="WARNING",
+            intent=intent,
+            payload={
+                "action": intent.action,
+                "error_code": reason,
+                "intent_key": intent.intent_key,
+            },
+            reason=reason,
+        )
+        return self._intent_records.get(intent_key)
+
     def _reject_bar(self, bar: Bar, reason: str) -> None:
         self._rejected_bars[reason] = self._rejected_bars.get(reason, 0) + 1
         self._last_rejected_bar = bar
 
-    # ---- intent 投影 ----
+    def _execute_trade_action(
+        self,
+        action: dict[str, object],
+        state: _RuleState,
+        rule: dict[str, object],
+        symbol: str,
+        bar: Bar,
+        tf: str,
+        event_ts: datetime,
+    ) -> bool:
+        """恢复/实盘保护：OPEN 防重复开仓，CLOSE 防重复平仓。
+
+        同 (instance, symbol, CLOSE, account) 已有 PENDING/EXECUTING/UNKNOWN
+        时不再创建新 CLOSE：``create`` 会 SUPERSEDE 同规则旧 intent（哪怕它
+        已 EXECUTING），随后再报单就会重复平仓；活动唯一索引冲突只是最后
+        一道兜底。阻断事件用 ``CLOSE_IN_FLIGHT``，保留原 intent 继续收敛。
+        """
+        if str(action.get("type") or "") == "CLOSE":
+            active_close = self._active_close_intent(symbol)
+            if active_close is not None:
+                self._emit(
+                    CLOSE_IN_FLIGHT,
+                    ts=event_ts,
+                    bar_close_ts=event_ts,
+                    symbol=symbol,
+                    rule_id=str(rule["id"]),
+                    timeframe=tf,
+                    severity="WARNING",
+                    payload={
+                        "action": "CLOSE",
+                        "owner_rule": active_close.rule_id,
+                        "owner_intent_key": active_close.intent_key,
+                        "owner_status": active_close.status,
+                    },
+                    reason="同品种已有活动平仓 intent，不重复平仓",
+                )
+                return True
+        if str(action.get("type") or "") == "OPEN":
+            if self._recovering or self._draining:
+                error_code = (
+                    "RECOVERY_OPEN_BLOCKED"
+                    if self._recovering
+                    else "DRAINING_OPEN_BLOCKED"
+                )
+                reason_text = (
+                    "恢复模式只允许保护性平仓，禁止新开仓"
+                    if self._recovering
+                    else "实例正在 DRAINING，只允许减仓/保护，禁止新开仓"
+                )
+                self._emit(
+                    "INTENT_REJECTED",
+                    ts=event_ts,
+                    bar_close_ts=event_ts,
+                    symbol=symbol,
+                    rule_id=str(rule["id"]),
+                    timeframe=tf,
+                    severity="WARNING",
+                    payload={"action": "OPEN", "error_code": error_code},
+                    reason=reason_text,
+                )
+                return True
+            if symbol in self._external_positions and symbol not in self._ownership:
+                self._emit(
+                    "EXTERNAL_POSITION_BLOCKED",
+                    ts=event_ts,
+                    bar_close_ts=event_ts,
+                    symbol=symbol,
+                    rule_id=str(rule["id"]),
+                    timeframe=tf,
+                    severity="WARNING",
+                    payload={"symbol": symbol},
+                    reason="外部持仓默认不接管（adopt_external=false），禁止新开仓",
+                )
+                return True
+            active = self._active_execution_open(symbol)
+            if active is not None:
+                self._emit(
+                    "POSITION_HELD_BLOCKED",
+                    ts=event_ts,
+                    bar_close_ts=event_ts,
+                    symbol=symbol,
+                    rule_id=str(rule["id"]),
+                    timeframe=tf,
+                    payload={
+                        "owner_rule": active.rule_id,
+                        "owner_intent_key": active.intent_key,
+                        "owner_status": active.status,
+                    },
+                    reason="同品种已有执行中的 OPEN intent，不重复开仓",
+                )
+                return True
+        return super()._execute_trade_action(action, state, rule, symbol, bar, tf, event_ts)
+
+    # ---- 原 C1 恢复/回调 ----
+
     def _emit(
         self,
         event_type: str,
@@ -625,6 +1635,7 @@ class IrLiveRuntime(IrRuntime):
         )
         if intent is None:
             return
+        self._intent_objects[intent.intent_key] = intent
         cancel_reason = None
         error_code = None
         if payload:
@@ -638,40 +1649,12 @@ class IrLiveRuntime(IrRuntime):
             account_id=self.spec.account_id,
             cancel_reason=cancel_reason,
             error_code=error_code,
+            order_ids=self._order_ids_text(intent.intent_key),
         )
         self._intent_records[record.intent_key] = record
         self._intent_revisions[record.intent_key] = (
             self._intent_revisions.get(record.intent_key, 0) + 1
         )
-
-    def _execute_trade_action(
-        self,
-        action: dict[str, object],
-        state: _RuleState,
-        rule: dict[str, object],
-        symbol: str,
-        bar: Bar,
-        tf: str,
-        event_ts: datetime,
-    ) -> bool:
-        """恢复模式只允许减仓：OPEN 直接拒绝并写 ``INTENT_REJECTED``。"""
-        if self._recovering and str(action.get("type") or "") == "OPEN":
-            self._emit(
-                "INTENT_REJECTED",
-                ts=event_ts,
-                bar_close_ts=event_ts,
-                symbol=symbol,
-                rule_id=str(rule["id"]),
-                timeframe=tf,
-                severity="WARNING",
-                payload={
-                    "action": "OPEN",
-                    "error_code": "RECOVERY_OPEN_BLOCKED",
-                },
-                reason="恢复模式只允许保护性平仓，禁止新开仓",
-            )
-            return True
-        return super()._execute_trade_action(action, state, rule, symbol, bar, tf, event_ts)
 
     # ---- replay ----
     def replay(self, **kwargs: Any) -> IrBacktestResult:
@@ -715,8 +1698,21 @@ class IrLiveRuntime(IrRuntime):
         """恢复状态/ownership/去重水位；PENDING intent 与指标缓存不恢复。"""
         if snapshot.instance_id != self.instance_id or snapshot.kind != LIVE_KIND_IR:
             raise ValidationError("恢复快照与运行时实例/kind 不匹配")
-        self._watermark = snapshot.watermark
+        if snapshot.watermark is not None and (
+            self._watermark is None or snapshot.watermark > self._watermark
+        ):
+            self._watermark = snapshot.watermark
         self._seq = snapshot.last_event_seq
+        self._intent_records.clear()
+        self._intent_objects.clear()
+        self._intent_revisions.clear()
+        self._intent_delivered.clear()
+        self._executed_qty.clear()
+        self._order_legs.clear()
+        self._order_intent.clear()
+        self._order_ack_at.clear()
+        self._late_fills.clear()
+        self._live_exec_seen.clear()
         self._states = {}
         for item in snapshot.states:
             rule = self._rules.get(item.rule_id)
@@ -732,10 +1728,11 @@ class IrLiveRuntime(IrRuntime):
             state.error_state = item.error_state
             state.last_condition = item.last_condition
             state.last_evaluated_by_tf = dict(item.last_evaluated_by_tf)
-        self._decided = {
-            (item.symbol, item.timeframe, item.rule_id): item.bar_ts
-            for item in snapshot.decided
-        }
+        for decided in snapshot.decided:
+            key = (decided.symbol, decided.timeframe, decided.rule_id)
+            previous = self._decided.get(key)
+            if previous is None or decided.bar_ts > previous:
+                self._decided[key] = decided.bar_ts
         self._decided_fingerprint = {}
         self._ownership = {
             view.symbol: IrOwnership(
@@ -834,8 +1831,9 @@ class LiveIntentBook:
     """
 
     # 与 DB 活动唯一索引的 status 集合一致（含 UNKNOWN，恢复期不可信任时
-    # 仍应阻止新 OPEN，避免撞索引/重复开仓）。
-    ACTIVE_INTENT_STATUSES: tuple[str, ...] = ("PENDING", "EXECUTING", "UNKNOWN")
+    # 仍应阻止新 OPEN/CLOSE，避免撞索引/重复开平仓）。赋值右侧解析到模块
+    # 常量（类命名空间此时尚未定义同名属性），保持单一来源。
+    ACTIVE_INTENT_STATUSES: tuple[str, ...] = ACTIVE_INTENT_STATUSES
 
     def __init__(
         self,
@@ -861,9 +1859,24 @@ class LiveIntentBook:
         self._entries: dict[str, _BookEntry] = {}
         self._active: dict[tuple[str, str], str] = {}
         self._ownership: dict[str, _OwnershipState] = {}
+        self._released_ownership: list[OwnershipView] = []
+        self._filled_qty: dict[str, Decimal] = {}
+        # 订单身份映射（一个 intent 可能拆多条报单，见 SHFE 平今/平昨）。
+        self._order_legs: dict[str, _OrderLegs] = {}
+        self._order_intent: dict[str, str] = {}
+        self._order_ack_at: dict[str, datetime] = {}
+        self._late_fills: list[LateFill] = []
+        self._live = False
         self._revisions: dict[str, int] = {}
         self._delivered: dict[str, int] = {}
         self._cancelled_reasons: dict[str, int] = {}
+
+    def enable_live(self) -> None:
+        self._live = True
+
+    @property
+    def released_ownership(self) -> tuple[OwnershipView, ...]:
+        return tuple(self._released_ownership)
 
     # ---- 只读 ----
     @property
@@ -933,6 +1946,25 @@ class LiveIntentBook:
                 continue
             if intent.status in self.ACTIVE_INTENT_STATUSES:
                 return intent
+        return None
+
+    def active_close(
+        self, symbol: str, *, exclude_key: str | None = None
+    ) -> LiveIntent | None:
+        """同 symbol 任意 rule 的活动 CLOSE intent（含 UNKNOWN，防重复平仓）。
+
+        与 :meth:`active_open` 同一活动状态集合；``exclude_key`` 供执行窗口
+        排除自身。调用方在创建 CLOSE 与执行 CLOSE 前都必须先查。
+        """
+        for entry in self._entries.values():
+            intent = entry.intent
+            if intent.symbol != symbol or intent.action != "CLOSE":
+                continue
+            if intent.status not in self.ACTIVE_INTENT_STATUSES:
+                continue
+            if exclude_key is not None and intent.intent_key == exclude_key:
+                continue
+            return intent
         return None
 
     # ---- 写入 ----
@@ -1016,7 +2048,11 @@ class LiveIntentBook:
     def next_execution_open(self, symbol: str, signal_close_ts: datetime) -> datetime | None:
         opens = self._exec_opens.get(symbol) or []
         index = bisect_right(opens, signal_close_ts)
-        return opens[index] if index < len(opens) else None
+        if index < len(opens):
+            return opens[index]
+        if not self._live:
+            return None
+        return next_interval_open(symbol, signal_close_ts, self._exec_minutes)
 
     def executable(self, symbol: str, ts: datetime) -> list[LiveIntent]:
         """返回本执行窗口内的 PENDING intent（交给 sandbox executor）。"""
@@ -1031,8 +2067,65 @@ class LiveIntentBook:
             out.append(intent)
         return out
 
-    def expire(self, event_ts: datetime) -> None:
-        """窗口结束仍无成交/拒绝回执 → 取消（不延到第二根）。"""
+    def execution_window(
+        self,
+        symbol: str,
+        bar: Bar,
+        *,
+        blocked: Callable[[LiveIntent], str | None] | None = None,
+    ) -> list[LiveIntent]:
+        """生产 SIM 执行窗口：校验后 PENDING → EXECUTING（不撮合）。
+
+        同一个 ``(symbol, ts)`` 由调用方保证只处理一次；这里再按窗口精确
+        匹配，错过/早于信号/不可交易的 intent 立即取消，不产生命令。
+        """
+        out: list[LiveIntent] = []
+        for key, entry in list(self._entries.items()):
+            intent = entry.intent
+            if intent.symbol != symbol or intent.status != "PENDING":
+                continue
+            if intent.execution_open_ts < bar.ts:
+                self.cancel(key, "EXECUTION_BAR_MISSING", _bar_close_ts(bar))
+                continue
+            if intent.execution_open_ts != bar.ts:
+                continue
+            if bar.ts < intent.signal_bar_close_ts:
+                self.cancel(key, "EXECUTION_BEFORE_SIGNAL", _bar_close_ts(bar))
+                continue
+            reason = blocked(intent) if blocked is not None else None
+            if reason is not None:
+                self.cancel(key, reason, _bar_close_ts(bar))
+                continue
+            entry.handed_at = bar.ts
+            intent = self._set_status(intent, "EXECUTING")
+            self._emit(
+                "INTENT_EXECUTING",
+                ts=_bar_close_ts(bar),
+                bar_close_ts=_bar_close_ts(bar),
+                symbol=intent.symbol,
+                rule_id=intent.rule_id,
+                timeframe=intent.signal_timeframe,
+                payload={
+                    "action": intent.action,
+                    "direction": intent.direction,
+                    "quantity": str(intent.quantity),
+                    "limit_price": str(bar.open),
+                    "execution_open_ts": bar.ts,
+                    "execution_price_source": "execution_bar_open",
+                    "intent_key": intent.intent_key,
+                },
+                reason=intent.reason,
+                intent=intent,
+            )
+            out.append(intent)
+        return out
+
+    def expire(self, event_ts: datetime, *, cancel_at_deadline: bool = True) -> None:
+        """窗口结束仍无成交/拒绝回执 → 取消（不延到第二根）。
+
+        live 模式在 ``execution_open_ts + 执行周期`` 这一刻仍要留给执行窗口
+        （final bar 收盘后才到达），因此 ``cancel_at_deadline=False``。
+        """
         for key, entry in list(self._entries.items()):
             intent = entry.intent
             if intent.status != "PENDING":
@@ -1040,7 +2133,10 @@ class LiveIntentBook:
             deadline = intent.execution_open_ts + timedelta(minutes=self._exec_minutes)
             if deadline > event_ts:
                 continue
-            if deadline == event_ts and event_ts in self._exec_close_ts.get(intent.symbol, set()):
+            if deadline == event_ts and (
+                not cancel_at_deadline
+                or event_ts in self._exec_close_ts.get(intent.symbol, set())
+            ):
                 # 同一时刻的执行 bar 会先被 executable 处理，留给执行窗口。
                 continue
             reason = (
@@ -1056,29 +2152,51 @@ class LiveIntentBook:
         *,
         ts: datetime,
         quantity: Decimal | None = None,
+        complete: bool = True,
+        late: bool = False,
+        order_id: str | None = None,
     ) -> LiveIntent | None:
-        """sandbox 成交回执：更新 intent、ownership；CLOSE 到 0 释放（FLAT）。"""
+        """成交回执：按累计成交量幂等更新 intent/ownership；CLOSE 到 0 释放。
+
+        ``late=True``（intent 已终态后的迟到成交）只回填 ownership，不改终态，
+        并登记 ``LateFill`` 供调用方写审计/风险；累计水位单调去重。
+        """
         entry = self._entries.get(intent_key)
         if entry is None:
             return None
         intent = entry.intent
-        if intent.status != "PENDING":
+        if intent.status in TERMINAL_INTENT_STATUSES:
+            late = True
+        elif intent.status not in ("PENDING", "EXECUTING", "UNKNOWN"):
             return intent
-        fill_qty = Decimal(quantity) if quantity is not None else intent.quantity
-        if fill_qty <= 0:
+        if not late:
+            self._order_ack_at[entry.intent.intent_key] = ts
+        cumulative = Decimal(quantity) if quantity is not None else intent.quantity
+        if cumulative <= 0:
             return intent
-        if intent.action == "OPEN":
-            self._ownership[intent.symbol] = _OwnershipState(
-                symbol=intent.symbol,
-                contract=intent.contract,
-                rule_id=intent.rule_id,
-                direction=intent.direction,
-                opened_qty=fill_qty,
-                remaining_qty=fill_qty,
-                acquired_at=ts,
-            )
-            self._active.pop((intent.symbol, intent.rule_id), None)
-            intent = self._set_status(intent, "EXECUTED")
+        previous = self._filled_qty.get(intent_key, ZERO)
+        delta = cumulative - previous
+        if delta < ZERO:
+            delta = ZERO
+        if delta <= 0:
+            return intent
+        terminal = (not late) and (complete or cumulative >= intent.quantity)
+        price_source = "gateway_fill" if self._live else "sandbox_fill"
+        applied = self._apply_ownership_delta(
+            intent,
+            delta=delta,
+            ts=ts,
+            late=late,
+            price_source=price_source,
+        )
+        self._filled_qty[intent_key] = (
+            max(previous + applied, cumulative) if late else previous + delta
+        )
+        if applied > 0:
+            if not late:
+                intent = self._set_status(
+                    intent, "EXECUTED" if terminal else "EXECUTING"
+                )
             self._emit(
                 "INTENT_EXECUTED",
                 ts=ts,
@@ -1086,54 +2204,145 @@ class LiveIntentBook:
                 symbol=intent.symbol,
                 rule_id=intent.rule_id,
                 timeframe=intent.signal_timeframe,
+                severity="WARNING" if late else "INFO",
                 payload={
-                    "action": "OPEN",
-                    "quantity": str(fill_qty),
-                    "execution_price_source": "sandbox_fill",
+                    "action": intent.action,
+                    "quantity": str(applied),
+                    "cumulative_quantity": str(cumulative),
+                    "execution_price_source": price_source,
+                    "late_fill": late,
+                    "order_id": order_id,
                 },
-                reason=intent.reason,
+                reason=(
+                    "intent 终态后的迟到成交已回填 ownership，需对账确认"
+                    if late
+                    else intent.reason
+                ),
                 intent=intent,
             )
-            self._emit(
-                "OWNERSHIP_ACQUIRED",
-                ts=ts,
-                bar_close_ts=ts,
-                symbol=intent.symbol,
-                rule_id=intent.rule_id,
-                timeframe=intent.signal_timeframe,
-                payload={
-                    "contract": intent.contract,
-                    "direction": intent.direction,
-                    "quantity": str(fill_qty),
-                },
-                reason=intent.reason,
-                intent=intent,
+        if late:
+            self._late_fills.append(
+                LateFill(
+                    intent_key=intent_key,
+                    order_id=order_id,
+                    action=intent.action,
+                    symbol=intent.symbol,
+                    delta=delta,
+                    cumulative=cumulative,
+                    ts=ts,
+                )
             )
-            return intent
+        if terminal:
+            self._active.pop((intent.symbol, intent.rule_id), None)
+        return self._entries[intent_key].intent
+
+    def _apply_ownership_delta(
+        self,
+        intent: LiveIntent,
+        *,
+        delta: Decimal,
+        ts: datetime,
+        late: bool,
+        price_source: str,
+    ) -> Decimal:
+        """按新增成交更新 ownership；迟到冲突不覆盖、不制造负持仓。"""
+        if intent.action == "OPEN":
+            ownership = self._ownership.get(intent.symbol)
+            if ownership is not None and ownership.rule_id != intent.rule_id:
+                self._emit(
+                    "LATE_FILL_OWNERSHIP_CONFLICT",
+                    ts=ts,
+                    bar_close_ts=ts,
+                    symbol=intent.symbol,
+                    rule_id=intent.rule_id,
+                    timeframe=intent.signal_timeframe,
+                    severity="ERROR",
+                    payload={
+                        "owner_rule": ownership.rule_id,
+                        "quantity": str(delta),
+                    },
+                    reason="迟到成交的开仓归属与现有 owner 冲突，未覆盖，需人工对账",
+                    intent=intent,
+                )
+                return ZERO
+            if ownership is None:
+                self._ownership[intent.symbol] = _OwnershipState(
+                    symbol=intent.symbol,
+                    contract=intent.contract,
+                    rule_id=intent.rule_id,
+                    direction=intent.direction,
+                    opened_qty=delta,
+                    remaining_qty=delta,
+                    acquired_at=ts,
+                )
+                self._emit(
+                    "OWNERSHIP_ACQUIRED",
+                    ts=ts,
+                    bar_close_ts=ts,
+                    symbol=intent.symbol,
+                    rule_id=intent.rule_id,
+                    timeframe=intent.signal_timeframe,
+                    payload={
+                        "contract": intent.contract,
+                        "direction": intent.direction,
+                        "quantity": str(delta),
+                        "execution_price_source": price_source,
+                    },
+                    reason=intent.reason,
+                    intent=intent,
+                )
+            else:
+                ownership.opened_qty += delta
+                ownership.remaining_qty += delta
+            return delta
         ownership = self._ownership.get(intent.symbol)
         if ownership is None or ownership.rule_id != intent.rule_id:
-            self.cancel(intent_key, "NO_POSITION", ts)
-            return self._entries[intent_key].intent
-        close_qty = min(fill_qty, ownership.remaining_qty)
+            if late:
+                self._emit(
+                    "LATE_FILL_POSITION_MISSING",
+                    ts=ts,
+                    bar_close_ts=ts,
+                    symbol=intent.symbol,
+                    rule_id=intent.rule_id,
+                    timeframe=intent.signal_timeframe,
+                    severity="ERROR",
+                    payload={"quantity": str(delta)},
+                    reason="迟到平仓成交到达时已无本规则归属，需人工对账",
+                    intent=intent,
+                )
+                return ZERO
+            self.cancel(intent.intent_key, "NO_POSITION", ts)
+            return ZERO
+        close_qty = min(delta, ownership.remaining_qty)
+        if close_qty <= ZERO:
+            if late:
+                self._emit(
+                    "LATE_FILL_POSITION_MISSING",
+                    ts=ts,
+                    bar_close_ts=ts,
+                    symbol=intent.symbol,
+                    rule_id=intent.rule_id,
+                    timeframe=intent.signal_timeframe,
+                    severity="ERROR",
+                    payload={"quantity": str(delta)},
+                    reason="迟到平仓成交量超出剩余归属，需人工对账",
+                    intent=intent,
+                )
+            return ZERO
         ownership.remaining_qty -= close_qty
-        self._active.pop((intent.symbol, intent.rule_id), None)
-        intent = self._set_status(intent, "EXECUTED")
-        self._emit(
-            "INTENT_EXECUTED",
-            ts=ts,
-            bar_close_ts=ts,
-            symbol=intent.symbol,
-            rule_id=intent.rule_id,
-            timeframe=intent.signal_timeframe,
-            payload={
-                "action": "CLOSE",
-                "quantity": str(close_qty),
-                "execution_price_source": "sandbox_fill",
-            },
-            reason=intent.reason,
-            intent=intent,
-        )
-        if ownership.remaining_qty <= 0:
+        if ownership.remaining_qty <= ZERO:
+            ownership.remaining_qty = ZERO
+            self._released_ownership.append(
+                OwnershipView(
+                    symbol=ownership.symbol,
+                    contract=ownership.contract,
+                    rule_id=ownership.rule_id,
+                    direction=ownership.direction,
+                    opened_qty=ownership.opened_qty,
+                    remaining_qty=ZERO,
+                    acquired_at=ownership.acquired_at,
+                )
+            )
             self._ownership.pop(intent.symbol, None)
             self._emit(
                 "OWNERSHIP_RELEASED",
@@ -1146,13 +2355,244 @@ class LiveIntentBook:
                 reason="平到 0 释放归属",
                 intent=intent,
             )
-        return intent
+        return close_qty
+
+    # ---- C2 订单回执（order_id 维度）----
+    def attach_order(
+        self, intent_key: str, order_id: str, *, ts: datetime
+    ) -> LiveIntent | None:
+        """登记 ``order_id → intent``（发布后立即调用，先落库再等回执）。"""
+        entry = self._entries.get(intent_key)
+        if entry is None:
+            return None
+        legs = self._order_legs.setdefault(intent_key, _OrderLegs())
+        if legs.attach(order_id):
+            self._order_intent[order_id] = intent_key
+        self._order_ack_at[intent_key] = ts
+        intent = replace(entry.intent, order_ids=self._order_ids_text(intent_key))
+        self._entries[intent_key] = replace(entry, intent=intent)
+        self._touch(intent)
+        return self._entries[intent_key].intent
+
+    def order_intent_key(self, order_id: str) -> str | None:
+        """``trade.fill.order_id`` → intent_key；未登记返回 None（不猜）。"""
+        return self._order_intent.get(order_id)
+
+    def apply_order_fill(
+        self,
+        intent_key: str,
+        *,
+        order_id: str,
+        cumulative: Decimal,
+        ts: datetime,
+        complete: bool = False,
+    ) -> LiveIntent | None:
+        """按订单累计成交量回填；多腿报单先聚合到 intent 再应用。
+
+        未登记的 order_id 不猜；intent 终态后仍按累计水位去重回填 ownership。
+        """
+        legs = self._order_legs.get(intent_key)
+        if legs is None or order_id not in legs.orders:
+            return self._entries[intent_key].intent if intent_key in self._entries else None
+        legs.set_filled(order_id, Decimal(cumulative))
+        late = (
+            self._entries[intent_key].intent.status in TERMINAL_INTENT_STATUSES
+        )
+        return self.apply_fill(
+            intent_key,
+            ts=ts,
+            quantity=legs.total(),
+            complete=complete,
+            late=late,
+            order_id=order_id,
+        )
+
+    def apply_order_terminal(
+        self,
+        intent_key: str,
+        *,
+        status: str,
+        cumulative: Decimal,
+        ts: datetime,
+        order_id: str | None = None,
+        reason: str | None = None,
+    ) -> LiveIntent | None:
+        """订单终态回执：按腿记录终态，只有全部已下发腿终态才收敛 intent。
+
+        单腿 CANCELLED/REJECTED 不终结整个 intent；无 ``order_id`` 的回执不
+        按 intent 累计，只把 EXECUTING 标 UNKNOWN 等 ``trade.fill``/对账。
+        ``reason`` 仅用于全腿拒单收敛时保留柜台错误码。
+        """
+        normalized = str(status).upper()
+        entry = self._entries.get(intent_key)
+        if entry is None:
+            return None
+        legs = self._order_legs.get(intent_key)
+        if not order_id or legs is None or order_id not in legs.orders:
+            return self._mark_ack_without_order_id(entry.intent, ts)
+        if normalized == "FILLED" and Decimal(cumulative) <= ZERO:
+            # FILLED 缺累计成交量：不记终态，避免提前误判“全部腿完成”。
+            return entry.intent
+        legs.set_filled(order_id, Decimal(cumulative))
+        legs.mark_terminal(order_id, normalized)
+        late = entry.intent.status in TERMINAL_INTENT_STATUSES
+        record = self.apply_fill(
+            intent_key,
+            ts=ts,
+            quantity=legs.total(),
+            complete=False,
+            late=late,
+            order_id=order_id,
+        )
+        current = self._entries.get(intent_key)
+        if current is None or current.intent.status in TERMINAL_INTENT_STATUSES:
+            return record
+        if not legs.all_terminal():
+            return record
+        total = legs.total()
+        if total >= current.intent.quantity:
+            return record
+        if total <= ZERO and legs.all_rejected():
+            return self.apply_reject(
+                intent_key, reason or "ORDER_REJECTED", ts=ts
+            )
+        return self._finish_unfilled(intent_key, "ORDER_CANCELLED", ts)
+
+    def _order_ids_text(self, intent_key: str) -> str | None:
+        legs = self._order_legs.get(intent_key)
+        return ",".join(legs.orders) if legs and legs.orders else None
+
+    def _mark_ack_without_order_id(
+        self, intent: LiveIntent, ts: datetime
+    ) -> LiveIntent | None:
+        """无 order_id 的状态回执：不累计成交，标 UNKNOWN 等待对账。"""
+        if intent.status != "EXECUTING":
+            return self._entries[intent.intent_key].intent
+        intent = self._set_status(intent, "UNKNOWN")
+        self._emit(
+            "INTENT_UNKNOWN",
+            ts=ts,
+            bar_close_ts=ts,
+            symbol=intent.symbol,
+            rule_id=intent.rule_id,
+            timeframe=intent.signal_timeframe,
+            severity="WARNING",
+            payload={
+                "action": intent.action,
+                "reason": "ORDER_STATUS_WITHOUT_ORDER_ID",
+                "order_ids": self._order_ids_text(intent.intent_key),
+            },
+            reason="订单状态回执缺少 order_id，不按 intent 累计成交，等待 trade.fill/对账",
+            intent=intent,
+        )
+        return self._entries[intent.intent_key].intent
+
+    def drain_late_fills(self) -> list[LateFill]:
+        """取出并清空迟到位回填记录（调用方写 audit/risk，不重复）。"""
+        items = list(self._late_fills)
+        self._late_fills.clear()
+        return items
+
+    def cancel_execution(
+        self, intent_key: str, reason: str, *, ts: datetime
+    ) -> LiveIntent | None:
+        """报单前 fail-closed 取消（未发出任何订单）：EXECUTING → CANCELLED。"""
+        entry = self._entries.get(intent_key)
+        if entry is None:
+            return None
+        if entry.intent.status not in ("PENDING", "EXECUTING", "UNKNOWN"):
+            return entry.intent
+        intent = self._set_status(
+            entry.intent, "CANCELLED", cancel_reason=reason
+        )
+        self._active.pop((intent.symbol, intent.rule_id), None)
+        self._cancelled_reasons[reason] = self._cancelled_reasons.get(reason, 0) + 1
+        self._emit(
+            "INTENT_CANCELLED",
+            ts=ts,
+            bar_close_ts=ts,
+            symbol=intent.symbol,
+            rule_id=intent.rule_id,
+            timeframe=intent.signal_timeframe,
+            severity="WARNING",
+            payload={
+                "action": intent.action,
+                "cancel_reason": reason,
+                "execution_open_ts": intent.execution_open_ts,
+            },
+            reason=reason,
+            intent=intent,
+        )
+        return self._entries[intent_key].intent
+
+    def expire_order_acks(
+        self, now: datetime, timeout_seconds: float
+    ) -> tuple[LiveIntent, ...]:
+        """EXECUTING 超过确认时限 → UNKNOWN（不再永久 EXECUTING）。"""
+        expired: list[LiveIntent] = []
+        for intent_key, entry in list(self._entries.items()):
+            if entry.intent.status != "EXECUTING":
+                continue
+            since = self._order_ack_at.get(intent_key)
+            if since is None or (now - since).total_seconds() < timeout_seconds:
+                continue
+            intent = self._set_status(entry.intent, "UNKNOWN")
+            self._emit(
+                "INTENT_UNKNOWN",
+                ts=now,
+                bar_close_ts=now,
+                symbol=intent.symbol,
+                rule_id=intent.rule_id,
+                timeframe=intent.signal_timeframe,
+                severity="WARNING",
+                payload={
+                    "action": intent.action,
+                    "reason": "ORDER_ACK_TIMEOUT",
+                    "timeout_seconds": timeout_seconds,
+                    "order_ids": self._order_ids_text(intent_key),
+                },
+                reason="订单确认超时，状态置 UNKNOWN（等待迟到成交/人工核对）",
+                intent=intent,
+            )
+            expired.append(self._entries[intent_key].intent)
+        return tuple(expired)
+
+    def _finish_unfilled(
+        self, intent_key: str, reason: str, ts: datetime
+    ) -> LiveIntent | None:
+        entry = self._entries.get(intent_key)
+        if entry is None:
+            return None
+        if entry.intent.status in ("EXECUTED", "CANCELLED", "REJECTED", "SUPERSEDED"):
+            return entry.intent
+        intent = self._set_status(
+            entry.intent, "CANCELLED", cancel_reason=reason
+        )
+        self._active.pop((intent.symbol, intent.rule_id), None)
+        self._cancelled_reasons[reason] = self._cancelled_reasons.get(reason, 0) + 1
+        self._emit(
+            "INTENT_CANCELLED",
+            ts=ts,
+            bar_close_ts=ts,
+            symbol=intent.symbol,
+            rule_id=intent.rule_id,
+            timeframe=intent.signal_timeframe,
+            severity="WARNING",
+            payload={
+                "action": intent.action,
+                "cancel_reason": reason,
+                "execution_open_ts": intent.execution_open_ts,
+            },
+            reason=reason,
+            intent=intent,
+        )
+        return self._entries[intent_key].intent
 
     def apply_reject(self, intent_key: str, reason: str, *, ts: datetime) -> LiveIntent | None:
         entry = self._entries.get(intent_key)
         if entry is None:
             return None
-        if entry.intent.status != "PENDING":
+        if entry.intent.status not in ("PENDING", "EXECUTING", "UNKNOWN"):
             return entry.intent
         intent = self._set_status(entry.intent, "REJECTED", error_code=reason)
         self._active.pop((intent.symbol, intent.rule_id), None)
@@ -1329,11 +2769,38 @@ class CodeLiveRuntime:
         self._seq = 0
         self._watermark: datetime | None = None
         self._recovering = False
+        self._live = False
+        self._draining = False
+        self._external_positions: set[str] = set()
+        self._live_exec_seen: set[tuple[str, datetime]] = set()
         self._rejected_bars: dict[str, int] = {
             BAR_REJECT_FINAL_MISSING: 0,
             BAR_REJECT_PROVISIONAL: 0,
             BAR_REJECT_PARTIAL: 0,
         }
+
+    # ---- live 模式 ----
+    def enable_live(self) -> None:
+        """启用生产 SIM 驱动（预测下一根执行 bar / 严格单根窗口）。"""
+        self._live = True
+        self._book.enable_live()
+
+    @property
+    def live_mode(self) -> bool:
+        return self._live
+
+    def set_draining(self, draining: bool) -> None:
+        """DRAINING：只允许减仓/保护，不再产生新 OPEN。"""
+        self._draining = bool(draining)
+
+    def set_external_positions(self, symbols: set[str] | frozenset[str]) -> None:
+        """外部/非本策略持仓品种（``adopt_external=false`` 时禁止新开仓）。"""
+        self._external_positions = {str(symbol) for symbol in symbols}
+
+    def rules_for_timeframe(self, timeframe: str) -> tuple[str, ...]:
+        if timeframe not in self._evaluation_tfs:
+            return ()
+        return tuple(self._entrypoints)
 
     # ---- 只读 ----
     @property
@@ -1368,6 +2835,10 @@ class CodeLiveRuntime:
     def cancelled_reasons(self) -> dict[str, int]:
         return self._book.cancelled_reasons
 
+    @property
+    def released_ownership(self) -> tuple[OwnershipView, ...]:
+        return self._book.released_ownership
+
     def drain_events(self) -> list[IrEvent]:
         events = self._events[self._event_cursor :]
         self._event_cursor = len(self._events)
@@ -1391,10 +2862,55 @@ class CodeLiveRuntime:
         bars.append(bar)
         return True
 
+    def seed_history(
+        self, bars: Mapping[tuple[str, str], Sequence[Bar]]
+    ) -> None:
+        """预热历史闭合 bar：只建缓存/去重水位，不调用 on_bar 产生信号。"""
+        last_close: datetime | None = None
+        last_bar_ts: dict[tuple[str, str], datetime] = {}
+        for (symbol, timeframe), items in bars.items():
+            for bar in items:
+                if bar_rejection_reason(bar) is not None:
+                    continue
+                if self.register_bar(bar):
+                    previous_bar_ts = last_bar_ts.get((symbol, timeframe))
+                    if previous_bar_ts is None or bar.ts > previous_bar_ts:
+                        last_bar_ts[(symbol, timeframe)] = bar.ts
+                close_ts = bar.ts + timedelta(minutes=bar.interval_minutes)
+                if last_close is None or close_ts > last_close:
+                    last_close = close_ts
+        for symbol in self._symbols:
+            for timeframe in self._evaluation_tfs:
+                bar_ts = last_bar_ts.get((symbol, timeframe))
+                if bar_ts is None:
+                    continue
+                for rule_id in self._entrypoints:
+                    key = (symbol, timeframe, rule_id)
+                    previous = self._decided.get(key)
+                    if previous is None or bar_ts > previous:
+                        self._decided[key] = bar_ts
+                    state = self._states.setdefault((symbol, rule_id), {})
+                    existing = state.get("last_bars")
+                    merged: dict[str, datetime] = {}
+                    if isinstance(existing, dict):
+                        merged.update(
+                            {
+                                str(key): value
+                                for key, value in existing.items()
+                                if isinstance(value, datetime)
+                            }
+                        )
+                    merged[timeframe] = bar_ts
+                    state["last_bars"] = merged
+        if last_close is not None and (
+            self._watermark is None or last_close > self._watermark
+        ):
+            self._watermark = last_close
+
     def advance_to(self, event_ts: datetime) -> None:
         if self._watermark is None or event_ts > self._watermark:
             self._watermark = event_ts
-        self._book.expire(event_ts)
+        self._book.expire(event_ts, cancel_at_deadline=not self._live)
 
     def on_execution_bar(self, bar: Bar) -> list[LiveIntent]:
         """执行窗口：把本根执行 bar 的 PENDING intent 交给 sandbox executor。
@@ -1405,6 +2921,64 @@ class CodeLiveRuntime:
         if bar_rejection_reason(bar) is not None:
             return []
         return self._book.executable(bar.symbol, bar.ts)
+
+    def execution_window(self, bar: Bar) -> tuple[LiveIntent, ...]:
+        """生产 SIM 执行窗口：校验后 PENDING → EXECUTING（不撮合）。"""
+        reason = bar_rejection_reason(bar)
+        if reason is not None:
+            self._rejected_bars[reason] += 1
+            return ()
+        tf = _TF_BY_MINUTES.get(bar.interval_minutes)
+        if tf != self._execution_tf or bar.symbol not in self._symbols:
+            return ()
+        key = (bar.symbol, bar.ts)
+        if key in self._live_exec_seen:
+            return ()
+        self._live_exec_seen.add(key)
+        handed = self._book.execution_window(
+            bar.symbol,
+            bar,
+            blocked=lambda intent: self._execution_blocked_reason(intent, bar),
+        )
+        return tuple(handed)
+
+    def _execution_blocked_reason(self, intent: LiveIntent, bar: Bar) -> str | None:
+        if Decimal(bar.volume) <= ZERO or Decimal(bar.open) <= ZERO:
+            return "MARKET_NOT_TRADABLE"
+        if (
+            Decimal(bar.high) <= ZERO
+            or Decimal(bar.low) <= ZERO
+            or Decimal(bar.close) <= ZERO
+            or Decimal(bar.high) < Decimal(bar.low)
+        ):
+            return "MARKET_ABNORMAL"
+        if intent.action == "OPEN":
+            state = self._states.get((intent.symbol, intent.rule_id))
+            if state is not None and bool(state.get("data_gap", False)):
+                return "DATA_GAP"
+            if (
+                intent.symbol in self._external_positions
+                and intent.symbol not in self._book.ownership_view
+            ):
+                return "EXTERNAL_POSITION_BLOCKED"
+            if intent.symbol in self._book.ownership_view:
+                return "POSITION_HELD_BLOCKED"
+            owner = self._book.active_open(intent.symbol)
+            if owner is not None and owner.status != "PENDING":
+                return "POSITION_HELD_BLOCKED"
+            return None
+        ownership = self._book.ownership_for(intent.symbol)
+        if (
+            ownership is None
+            or ownership.rule_id != intent.rule_id
+            or ownership.direction != intent.direction
+        ):
+            return "NO_POSITION"
+        if self._book.active_close(
+            intent.symbol, exclude_key=intent.intent_key
+        ) is not None:
+            return CLOSE_IN_FLIGHT
+        return None
 
     def on_signal_bar(self, bar: Bar, rule_id: str) -> None:
         """评估周期闭合：调用对应入口类，并把信号转成 OrderIntent。"""
@@ -1459,12 +3033,95 @@ class CodeLiveRuntime:
 
     # ---- 外部执行回执（sandbox）----
     def apply_fill(
-        self, intent_key: str, *, ts: datetime, quantity: Decimal | None = None
+        self,
+        intent_key: str,
+        *,
+        ts: datetime,
+        quantity: Decimal | None = None,
+        complete: bool = True,
     ) -> LiveIntent | None:
-        return self._book.apply_fill(intent_key, ts=ts, quantity=quantity)
+        return self._book.apply_fill(
+            intent_key, ts=ts, quantity=quantity, complete=complete
+        )
 
     def apply_reject(self, intent_key: str, reason: str, *, ts: datetime) -> LiveIntent | None:
         return self._book.apply_reject(intent_key, reason, ts=ts)
+
+    def apply_execution_fill(
+        self,
+        intent_key: str,
+        *,
+        quantity: Decimal,
+        ts: datetime,
+        complete: bool = True,
+    ) -> LiveIntent | None:
+        return self._book.apply_fill(
+            intent_key, ts=ts, quantity=quantity, complete=complete
+        )
+
+    def apply_execution_reject(
+        self, intent_key: str, *, reason: str, ts: datetime
+    ) -> LiveIntent | None:
+        return self._book.apply_reject(intent_key, reason, ts=ts)
+
+    # ---- C2 订单回执（order_id 维度）----
+    def attach_order(
+        self, intent_key: str, order_id: str, *, ts: datetime
+    ) -> LiveIntent | None:
+        return self._book.attach_order(intent_key, order_id, ts=ts)
+
+    def order_intent_key(self, order_id: str) -> str | None:
+        return self._book.order_intent_key(order_id)
+
+    def apply_order_fill(
+        self,
+        intent_key: str,
+        *,
+        order_id: str,
+        cumulative: Decimal,
+        ts: datetime,
+        complete: bool = False,
+    ) -> LiveIntent | None:
+        return self._book.apply_order_fill(
+            intent_key,
+            order_id=order_id,
+            cumulative=cumulative,
+            ts=ts,
+            complete=complete,
+        )
+
+    def apply_order_terminal(
+        self,
+        intent_key: str,
+        *,
+        status: str,
+        cumulative: Decimal,
+        ts: datetime,
+        order_id: str | None = None,
+        reason: str | None = None,
+    ) -> LiveIntent | None:
+        return self._book.apply_order_terminal(
+            intent_key,
+            status=status,
+            cumulative=cumulative,
+            ts=ts,
+            order_id=order_id,
+            reason=reason,
+        )
+
+    def cancel_execution(
+        self, intent_key: str, reason: str, *, ts: datetime
+    ) -> LiveIntent | None:
+        return self._book.cancel_execution(intent_key, reason, ts=ts)
+
+    def expire_order_acks(
+        self, now: datetime, timeout_seconds: float
+    ) -> tuple[LiveIntent, ...]:
+        return self._book.expire_order_acks(now, timeout_seconds)
+
+    def drain_late_fills(self) -> list[LateFill]:
+        """取出并清空迟到位回填记录（调用方写 audit/risk，不重复）。"""
+        return self._book.drain_late_fills()
 
     def request_cancel(self, symbol: str, rule_id: str, *, ts: datetime) -> LiveIntent | None:
         """sdk ``cancel`` 的 C1 入口：取消本规则本品种活动 PENDING intent。"""
@@ -1507,16 +3164,21 @@ class CodeLiveRuntime:
         """恢复用户 state/ownership/去重水位；intent 与行情缓存不恢复。"""
         if snapshot.instance_id != self.spec.instance_id or snapshot.kind != LIVE_KIND_CODE:
             raise ValidationError("恢复快照与运行时实例/kind 不匹配")
-        self._watermark = snapshot.watermark
+        if snapshot.watermark is not None and (
+            self._watermark is None or snapshot.watermark > self._watermark
+        ):
+            self._watermark = snapshot.watermark
         self._seq = snapshot.last_event_seq
+        self._live_exec_seen.clear()
         self._states = {
             (item.symbol, item.rule_id): dict(item.user_state)
             for item in snapshot.states
         }
-        self._decided = {
-            (item.symbol, item.timeframe, item.rule_id): item.bar_ts
-            for item in snapshot.decided
-        }
+        for decided in snapshot.decided:
+            key = (decided.symbol, decided.timeframe, decided.rule_id)
+            previous = self._decided.get(key)
+            if previous is None or decided.bar_ts > previous:
+                self._decided[key] = decided.bar_ts
         self._book.restore_ownership(snapshot.ownership)
         self._recovering = True
         if snapshot.watermark is not None:
@@ -1605,6 +3267,19 @@ class CodeLiveRuntime:
         tf = _TF_BY_MINUTES.get(bar.interval_minutes) or self._execution_tf
         ownership = self._book.ownership_for(symbol)
         for signal in ctx.signals:
+            if symbol in self._external_positions and ownership is None:
+                self._emit(
+                    "EXTERNAL_POSITION_BLOCKED",
+                    ts=close_ts,
+                    bar_close_ts=close_ts,
+                    symbol=symbol,
+                    rule_id=rule_id,
+                    timeframe=tf,
+                    severity="WARNING",
+                    payload={"symbol": symbol},
+                    reason="外部持仓默认不接管（adopt_external=false），禁止新开仓",
+                )
+                continue
             if ownership is not None and ownership.rule_id != rule_id:
                 self._emit(
                     "POSITION_HELD_BLOCKED",
@@ -1640,7 +3315,10 @@ class CodeLiveRuntime:
                 action = "CLOSE"
                 direction = ownership.direction
                 quantity = ownership.remaining_qty
-            if self._recovering and action == "OPEN":
+            contract = str(bar.contract or "").strip()
+            if not contract:
+                # C2：live 禁止 {symbol}9999 占位；SHFE 平仓无法拆今昨时必须
+                # fail-closed（不建 intent、不下发固定 CLOSE），并留告警事件。
                 self._emit(
                     "INTENT_REJECTED",
                     ts=close_ts,
@@ -1649,8 +3327,38 @@ class CodeLiveRuntime:
                     rule_id=rule_id,
                     timeframe=tf,
                     severity="WARNING",
-                    payload={"action": "OPEN", "error_code": "RECOVERY_OPEN_BLOCKED"},
-                    reason="恢复模式只允许保护性平仓，禁止新开仓",
+                    payload={
+                        "action": action,
+                        "error_code": "CONTRACT_MISSING",
+                    },
+                    reason=(
+                        "SHFE 平仓行情缺少合约代码，无法拆今昨，fail-closed 取消"
+                        if action == "CLOSE" and _is_shfe_symbol(symbol)
+                        else "行情缺少合约代码，禁止用 9999 占位报单"
+                    ),
+                )
+                continue
+            if (self._recovering or self._draining) and action == "OPEN":
+                error_code = (
+                    "RECOVERY_OPEN_BLOCKED"
+                    if self._recovering
+                    else "DRAINING_OPEN_BLOCKED"
+                )
+                reason_text = (
+                    "恢复模式只允许保护性平仓，禁止新开仓"
+                    if self._recovering
+                    else "实例正在 DRAINING，只允许减仓/保护，禁止新开仓"
+                )
+                self._emit(
+                    "INTENT_REJECTED",
+                    ts=close_ts,
+                    bar_close_ts=close_ts,
+                    symbol=symbol,
+                    rule_id=rule_id,
+                    timeframe=tf,
+                    severity="WARNING",
+                    payload={"action": "OPEN", "error_code": error_code},
+                    reason=reason_text,
                 )
                 continue
             if action == "OPEN":
@@ -1658,7 +3366,10 @@ class CodeLiveRuntime:
                 # strategy_order_intents 活动唯一索引 / max_open_per_symbol=1
                 # 对齐）。同 rule 的旧 intent 交给 book.create 的 SUPERSEDED。
                 owner_intent = self._book.active_open(symbol)
-                if owner_intent is not None and owner_intent.rule_id != rule_id:
+                if owner_intent is not None and (
+                    owner_intent.rule_id != rule_id
+                    or owner_intent.status != "PENDING"
+                ):
                     self._emit(
                         "POSITION_HELD_BLOCKED",
                         ts=close_ts,
@@ -1671,13 +3382,40 @@ class CodeLiveRuntime:
                             "owner_intent_key": owner_intent.intent_key,
                             "owner_status": owner_intent.status,
                         },
-                        reason="同品种已有其他规则的活动 OPEN intent，不重复开仓",
+                        reason=(
+                            "同品种已有其他规则的活动 OPEN intent，不重复开仓"
+                            if owner_intent.rule_id != rule_id
+                            else "本规则已有执行中的 OPEN intent，不重复开仓"
+                        ),
+                    )
+                    continue
+            if action == "CLOSE":
+                # 同 (instance,symbol,CLOSE,account) 只允许一个活动 intent：
+                # 旧 CLOSE 处于 PENDING/EXECUTING/UNKNOWN 时再建新 CLOSE 会
+                # SUPERSEDE 已发单的旧 intent 并重复平仓，必须显式阻断。
+                owner_close = self._book.active_close(symbol)
+                if owner_close is not None:
+                    self._emit(
+                        CLOSE_IN_FLIGHT,
+                        ts=close_ts,
+                        bar_close_ts=close_ts,
+                        symbol=symbol,
+                        rule_id=rule_id,
+                        timeframe=tf,
+                        severity="WARNING",
+                        payload={
+                            "action": "CLOSE",
+                            "owner_rule": owner_close.rule_id,
+                            "owner_intent_key": owner_close.intent_key,
+                            "owner_status": owner_close.status,
+                        },
+                        reason="同品种已有活动平仓 intent，不重复平仓",
                     )
                     continue
             self._book.create(
                 rule_id=rule_id,
                 symbol=symbol,
-                contract=bar.contract or f"{symbol}9999",
+                contract=contract,
                 action=action,
                 direction=direction,
                 quantity=quantity,
@@ -1799,6 +3537,14 @@ class _CodeContextAccess:
 
 
 # ---------------------------------------------------------------- 驱动辅助
+def _is_shfe_symbol(symbol: str) -> bool:
+    """品种是否 SHFE/INE；元数据缺失按 True（平仓禁止盲发通用 CLOSE）。"""
+    try:
+        return get_instrument(symbol).exchange in SHFE_LIKE_EXCHANGES
+    except KeyError:
+        return True
+
+
 def replay_ir(
     runtime: IrLiveRuntime,
     *,
@@ -2037,6 +3783,7 @@ __all__ = [
     "LIVE_KIND_IR",
     "LIVE_KIND_LEGACY",
     "LIVE_RUNTIME_KINDS",
+    "LateFill",
     "LiveIntent",
     "LiveIntentBook",
     "LiveReplayResult",
@@ -2044,6 +3791,7 @@ __all__ = [
     "LiveRuntimeSpec",
     "OwnershipView",
     "SymbolStateSnapshot",
+    "TERMINAL_INTENT_STATUSES",
     "bar_rejection_reason",
     "create_live_runtime",
     "load_live_spec",

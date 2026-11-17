@@ -632,6 +632,23 @@ class TestCodeReplay:
         assert intent.status == "PENDING"
         assert intent.signal_bar_close == Decimal("3500")
 
+    def test_missing_contract_rejects_instead_of_9999(self) -> None:
+        """C2：CODE live 空 contract 不回退 9999，直接 fail-closed 告警。"""
+        from dataclasses import replace
+
+        signal = replace(_bar("rb", 15, BASE, "3500"), contract="")
+        runtime = self._runtime(
+            bars={("rb", "15m"): [signal], ("rb", "1m"): _exec_bars(count=30)}
+        )
+        runtime.register_bar(signal)
+        runtime.on_signal_bar(signal, "s1")
+        assert runtime.intents == ()
+        assert any(
+            event.event_type == "INTENT_REJECTED"
+            and event.payload.get("error_code") == "CONTRACT_MISSING"
+            for event in runtime.events
+        )
+
     def test_code_intent_window_expires_without_executor(self) -> None:
         signal = _bar("rb", 15, BASE, "3500")
         execution = _exec_bars(count=30)
@@ -724,3 +741,40 @@ class TestCodeReplay:
         assert blocked[0].rule_id == "s2"
         assert blocked[0].payload["owner_rule"] == "s1"
         assert blocked[0].payload["owner_intent_key"] == opens[0].intent_key
+
+    def test_second_close_signal_is_blocked_while_close_in_flight(self) -> None:
+        """CODE：CLOSE 处于 PENDING/EXECUTING/UNKNOWN 时不得再建 CLOSE。"""
+        first = _bar("rb", 15, BASE, "3500")
+        second = _bar("rb", 15, BASE + timedelta(minutes=15), "3600")
+        third = _bar("rb", 15, BASE + timedelta(minutes=30), "3700")
+        execution = _exec_bars(count=90)
+        runtime = self._runtime(
+            bars={
+                ("rb", "15m"): [first, second, third],
+                ("rb", "1m"): execution,
+            }
+        )
+        runtime.register_bar(first)
+        runtime.on_signal_bar(first, "s1")
+        open_intent = runtime.pending_intents[0]
+        runtime.apply_fill(open_intent.intent_key, ts=execution[16].ts)
+
+        runtime.register_bar(second)
+        runtime.on_signal_bar(second, "s1")
+        close_intent = runtime.pending_intents[0]
+        assert close_intent.action == "CLOSE"
+
+        runtime.register_bar(third)
+        runtime.on_signal_bar(third, "s1")
+        closes = [
+            intent for intent in runtime.intents if intent.action == "CLOSE"
+        ]
+        assert len(closes) == 1
+        assert closes[0].intent_key == close_intent.intent_key
+        blocked = [
+            event
+            for event in runtime.events
+            if event.event_type == "CLOSE_IN_FLIGHT"
+        ]
+        assert blocked
+        assert blocked[-1].payload["owner_intent_key"] == close_intent.intent_key

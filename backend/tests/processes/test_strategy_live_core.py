@@ -1,0 +1,834 @@
+"""B8-C2：strategy_core 新 live 路径分流与 fail-closed 门禁。
+
+覆盖：IR/CODE 走新运行时；LEGACY 拒绝；LIVE 不启用；无绑定账号拒绝。
+不启动 Redis/DB/沙箱。
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from datetime import datetime, timedelta
+from decimal import Decimal
+
+import pytest
+
+from futures_trading.common.types import Price, Quantity
+from futures_trading.processes import strategy_core
+from futures_trading.sandbox_protocol import bar_to_payload
+from futures_trading.trading.application.dtos import Bar
+from futures_trading.trading.application.strategy_live_runtime import (
+    LateFill,
+    LiveIntent,
+    create_live_runtime,
+    load_live_spec,
+)
+from futures_trading.trading.application.strategy_live_service import LiveInstance
+
+pytestmark = pytest.mark.asyncio
+
+
+def _payload(
+    *,
+    runtime_kind: str | None,
+    environment: str = "SIM",
+    account_id: int | None = 7,
+    status: str = "RUNNING",
+) -> dict[str, object]:
+    return {
+        "instance_id": "si-live-core",
+        "owner_id": 1,
+        "account_id": account_id,
+        "execution_environment": environment,
+        "runtime_kind": runtime_kind,
+        "status": status,
+        "subscriptions": [{"symbol": "rb", "interval": "1m"}],
+    }
+
+
+def _record_rejections(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[str, str, str]]:
+    calls: list[tuple[str, str, str]] = []
+
+    async def fake_reject(
+        self: strategy_core.StrategySupervisor,  # noqa: ARG001
+        instance_id: str,
+        code: str,
+        message: str,
+        payload: dict[str, object],  # noqa: ARG001
+    ) -> None:
+        calls.append((instance_id, code, message))
+
+    monkeypatch.setattr(
+        strategy_core.StrategySupervisor, "_reject_live_instance", fake_reject
+    )
+    return calls
+
+
+async def test_legacy_is_rejected_without_old_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rejections = _record_rejections(monkeypatch)
+
+    async def fake_payload(
+        _instance_id: str, *, account_id: int | None = None  # noqa: ARG001
+    ) -> dict[str, object]:
+        return _payload(runtime_kind="LEGACY")
+
+    async def forbidden_live(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("LEGACY 不得进入新 live 运行时")
+
+    monkeypatch.setattr(strategy_core, "load_runtime_payload", fake_payload)
+    monkeypatch.setattr(
+        strategy_core.StrategySupervisor, "_run_live_instance", forbidden_live
+    )
+    await strategy_core.StrategySupervisor()._run_instance("si-live-core")
+    assert rejections
+    assert rejections[-1][1] == "LEGACY_STRATEGY_RETIRED"
+
+
+async def test_live_environment_is_fail_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rejections = _record_rejections(monkeypatch)
+
+    async def fake_payload(
+        _instance_id: str, *, account_id: int | None = None  # noqa: ARG001
+    ) -> dict[str, object]:
+        return _payload(runtime_kind="IR", environment="LIVE")
+
+    monkeypatch.setattr(strategy_core, "load_runtime_payload", fake_payload)
+    await strategy_core.StrategySupervisor()._run_instance("si-live-core")
+    assert rejections
+    assert rejections[-1][1] == strategy_core.LIVE_DISABLED_CODE
+    assert "tick 能力门禁" in rejections[-1][2]
+
+
+@pytest.mark.parametrize("runtime_kind", ["IR", "CODE"])
+async def test_ir_and_code_route_to_live_runtime(
+    monkeypatch: pytest.MonkeyPatch, runtime_kind: str
+) -> None:
+    routed: list[str] = []
+
+    async def fake_payload(
+        _instance_id: str, *, account_id: int | None = None  # noqa: ARG001
+    ) -> dict[str, object]:
+        return _payload(runtime_kind=runtime_kind)
+
+    async def fake_live(
+        self: strategy_core.StrategySupervisor,  # noqa: ARG001
+        instance_id: str,
+        payload: dict[str, object],
+    ) -> None:
+        routed.append(f"{instance_id}:{payload['runtime_kind']}")
+
+    class _ForbiddenSandbox:
+        def __init__(self, **_kwargs: object) -> None:
+            raise AssertionError("IR/CODE 不得走旧 sandbox 路径")
+
+    monkeypatch.setattr(strategy_core, "load_runtime_payload", fake_payload)
+    monkeypatch.setattr(
+        strategy_core.StrategySupervisor, "_run_live_instance", fake_live
+    )
+    monkeypatch.setattr(strategy_core, "SandboxProcess", _ForbiddenSandbox)
+    await strategy_core.StrategySupervisor()._run_instance("si-live-core")
+    assert routed == [f"si-live-core:{runtime_kind}"]
+
+
+async def test_live_instance_without_binding_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rejections = _record_rejections(monkeypatch)
+
+    async def fake_payload(
+        _instance_id: str, *, account_id: int | None = None  # noqa: ARG001
+    ) -> dict[str, object]:
+        return _payload(runtime_kind="IR", account_id=None)
+
+    monkeypatch.setattr(strategy_core, "load_runtime_payload", fake_payload)
+    await strategy_core.StrategySupervisor()._run_live_instance(
+        "si-live-core", _payload(runtime_kind="IR", account_id=None)
+    )
+    assert rejections
+    assert rejections[-1][1] == "NO_ACTIVE_ACCOUNT"
+
+
+class _FakeBus:
+    def __init__(self, payloads: list[dict[str, object]]) -> None:
+        self._payloads = payloads
+        self.published: list[dict[str, object]] = []
+
+    async def subscribe(
+        self, *_channels: str
+    ) -> AsyncIterator[tuple[str, dict[str, object]]]:
+        for payload in self._payloads:
+            yield "md.bar.rb", payload
+
+    async def publish_order_command(self, payload: dict[str, object]) -> None:
+        self.published.append(payload)
+
+
+def _live_plan() -> dict[str, object]:
+    return {
+        "schema_version": 1,
+        "source": "form_generated",
+        "universe": {"mode": "symbols", "symbols": ["rb"]},
+        "timeframes": {"execution": "1m", "evaluation": ["15m"]},
+        "rules": [
+            {
+                "id": "s1",
+                "name": "s1",
+                "summary": "规则 s1",
+                "execution": {"timeframe": "1m", "mode": "next_open"},
+            }
+        ],
+    }
+
+
+def _live_ir() -> dict[str, object]:
+    return {
+        "schema_version": 1,
+        "universe": {"mode": "symbols", "symbols": ["rb"]},
+        "timeframes": {"execution": "1m", "evaluation": ["15m"]},
+        "rules": [
+            {
+                "id": "s1",
+                "enabled": True,
+                "timeframes": ["15m"],
+                "evaluate_on": ["15m"],
+                "conditions": {
+                    "op": "CMP",
+                    "left": {"kind": "BAR_FIELD", "field": "close", "tf": "15m"},
+                    "cmp": "GT",
+                    "right": {"kind": "CONST", "value": "0"},
+                },
+                "actions": [{"type": "OPEN", "direction": "LONG", "lots": 1}],
+                "execution": {"mode": "next_open"},
+                "cooldown": {
+                    "after_open_bars": 0,
+                    "after_close_bars": 0,
+                    "scope": "entry",
+                },
+                "params": {},
+            }
+        ],
+        "position_policy": {
+            "ownership": "open_rule",
+            "reverse": False,
+            "stack": False,
+            "adopt_external": False,
+            "max_open_per_symbol": 1,
+        },
+    }
+
+
+async def test_live_bar_loop_persists_before_publish(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = datetime(2026, 1, 5, 9, 0)
+    signal = Bar(
+        symbol="rb",
+        interval_minutes=15,
+        ts=base,
+        open=Price(Decimal("3500")),
+        high=Price(Decimal("3505")),
+        low=Price(Decimal("3495")),
+        close=Price(Decimal("3500")),
+        volume=Quantity(Decimal("100")),
+        contract="rb2510",
+        final=True,
+    )
+    execution = Bar(
+        symbol="rb",
+        interval_minutes=1,
+        ts=base + timedelta(minutes=16),
+        open=Price(Decimal("3502")),
+        high=Price(Decimal("3506")),
+        low=Price(Decimal("3501")),
+        close=Price(Decimal("3504")),
+        volume=Quantity(Decimal("100")),
+        contract="rb2510",
+        final=True,
+    )
+    bus = _FakeBus([bar_to_payload(signal), bar_to_payload(execution)])
+    spec = load_live_spec(
+        instance_id="si-live-loop",
+        kind="IR",
+        plan=_live_plan(),
+        ir=_live_ir(),
+        initial_capital=Decimal("1000000"),
+    )
+    live = LiveInstance(
+        instance_id="si-live-loop",
+        owner_id=1,
+        account_id=7,
+        environment="SIM",
+        status="RUNNING",
+        spec=spec,
+        symbols=("rb",),
+        evaluation_timeframes=("15m",),
+        execution_timeframe="1m",
+        capital_slice=Decimal("1000000"),
+    )
+    supervisor = strategy_core.StrategySupervisor()
+    calls: list[str] = []
+
+    async def fake_flush(_runtime: object, _live_instance: LiveInstance) -> None:
+        calls.append("flush")
+
+    async def fake_account(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    async def fake_heartbeat(_instance_id: str) -> None:
+        return None
+
+    monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
+    monkeypatch.setattr(supervisor, "_ensure_account_unchanged", fake_account)
+    monkeypatch.setattr(strategy_core, "heartbeat", fake_heartbeat)
+    runtime = create_live_runtime(spec, bars={})
+    runtime.enable_live()
+    await supervisor._consume_live_bars(runtime, live, bus)  # type: ignore[arg-type]
+
+    assert bus.published, "执行 bar 应发布 trade.order"
+    payload = bus.published[0]
+    assert payload["signal_id"]
+    assert payload["offset"] == "OPEN"
+    assert payload["limit_price"] == "3502"
+    # 信号 bar 一次 flush，执行 bar 在发布前再 flush。
+    assert len(calls) >= 2
+
+
+class _OrderBus:
+    """按给定 (channel, payload) 序列产出的总线；记录发布报单。"""
+
+    def __init__(self, messages: list[tuple[str, dict[str, object]]]) -> None:
+        self._messages = messages
+        self.published: list[dict[str, object]] = []
+
+    async def subscribe(
+        self, *_channels: str
+    ) -> AsyncIterator[tuple[str, dict[str, object]]]:
+        for channel, payload in self._messages:
+            yield channel, payload
+
+    async def publish_order_command(self, payload: dict[str, object]) -> None:
+        self.published.append(payload)
+
+
+class _FakeRuntime:
+    """记录 attach/cancel/回填调用，避免依赖真实策略信号。"""
+
+    def __init__(self) -> None:
+        self.attached: list[tuple[str, str]] = []
+        self.cancelled: list[tuple[str, str]] = []
+        self.order_fills: list[tuple[str, str, str]] = []
+        self.terminals: list[tuple[str, str, str]] = []
+        self.rejects: list[tuple[str, str]] = []
+        self.intents: list[object] = []
+        self.order_map: dict[str, str] = {}
+        self.late_fills: list[LateFill] = []
+
+    def attach_order(
+        self, intent_key: str, order_id: str, *, ts: datetime  # noqa: ARG002
+    ) -> None:
+        self.attached.append((intent_key, order_id))
+        self.order_map[order_id] = intent_key
+
+    def cancel_execution(
+        self, intent_key: str, reason: str, *, ts: datetime  # noqa: ARG002
+    ) -> None:
+        self.cancelled.append((intent_key, reason))
+
+    def order_intent_key(self, order_id: str) -> str | None:
+        return self.order_map.get(order_id)
+
+    def apply_order_fill(
+        self,
+        intent_key: str,
+        *,
+        order_id: str,
+        cumulative: Decimal,
+        ts: datetime,  # noqa: ARG002
+        complete: bool = False,  # noqa: ARG002
+    ) -> None:
+        self.order_fills.append((intent_key, order_id, str(cumulative)))
+
+    def apply_order_terminal(
+        self,
+        intent_key: str,
+        *,
+        status: str,
+        cumulative: Decimal,  # noqa: ARG002
+        ts: datetime,  # noqa: ARG002
+        order_id: str | None = None,
+        reason: str | None = None,  # noqa: ARG002
+    ) -> None:
+        self.terminals.append((intent_key, status, order_id or ""))
+
+    def apply_execution_fill(
+        self, intent_key: str, *, quantity: Decimal, ts: datetime, complete: bool = True  # noqa: ARG002
+    ) -> None:
+        self.order_fills.append((intent_key, "", str(quantity)))
+
+    def apply_execution_reject(
+        self, intent_key: str, *, reason: str, ts: datetime  # noqa: ARG002
+    ) -> None:
+        self.rejects.append((intent_key, reason))
+
+    def expire_order_acks(
+        self, now: datetime, timeout_seconds: float  # noqa: ARG002
+    ) -> tuple[object, ...]:
+        return ()
+
+    def drain_late_fills(self) -> list[LateFill]:
+        items = list(self.late_fills)
+        self.late_fills.clear()
+        return items
+
+
+def _close_intent() -> LiveIntent:
+    return LiveIntent(
+        intent_id="intent-close-1",
+        intent_key="key-close-1",
+        instance_id="si-live-loop",
+        account_id=7,
+        rule_id="s1",
+        symbol="rb",
+        contract="rb2510",
+        action="CLOSE",
+        direction="LONG",
+        quantity=Decimal("2"),
+        quantity_mode="ALL",
+        requested_lots=None,
+        signal_bar_close_ts=datetime(2026, 1, 5, 9, 0),
+        signal_bar_close=Decimal("3500"),
+        signal_timeframe="15m",
+        execution_timeframe="1m",
+        execution_open_ts=datetime(2026, 1, 5, 9, 16),
+        status="EXECUTING",
+    )
+
+
+def _live() -> LiveInstance:
+    spec = load_live_spec(
+        instance_id="si-live-loop",
+        kind="IR",
+        plan=_live_plan(),
+        ir=_live_ir(),
+        initial_capital=Decimal("1000000"),
+    )
+    return LiveInstance(
+        instance_id="si-live-loop",
+        owner_id=1,
+        account_id=7,
+        environment="SIM",
+        status="RUNNING",
+        spec=spec,
+        symbols=("rb",),
+        evaluation_timeframes=("15m",),
+        execution_timeframe="1m",
+        capital_slice=Decimal("1000000"),
+    )
+
+
+async def test_shfe_close_snapshot_missing_fails_closed_without_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P0-2：拿不到今昨明细必须取消 intent，绝不发固定 CLOSE。"""
+    from futures_trading.trading.application.broker_position_snapshot import (
+        BrokerPositionSnapshot,
+    )
+
+    async def fake_snapshot(_account_id: int | None) -> BrokerPositionSnapshot:
+        return BrokerPositionSnapshot([], "missing", detail="no snapshot")
+
+    async def fake_flush(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr(strategy_core, "read_broker_positions", fake_snapshot)
+    bus = _OrderBus([])
+    runtime = _FakeRuntime()
+    supervisor = strategy_core.StrategySupervisor()
+    monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
+    await supervisor._publish_live_intents(
+        bus, runtime, _live(), (_close_intent(),), Decimal("3500")  # type: ignore[arg-type]
+    )
+    assert runtime.cancelled == [
+        ("key-close-1", "CLOSE_POSITION_SNAPSHOT_MISSING")
+    ]
+    assert bus.published == []
+
+
+async def test_shfe_close_splits_yesterday_and_today_before_publish(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P0-2：快照可用时按今昨拆两条报单，并登记两个 order_id。"""
+    from futures_trading.trading.application.broker_position_snapshot import (
+        BrokerPositionSnapshot,
+    )
+    from futures_trading.trading.application.projections import DerivedPosition
+
+    position = DerivedPosition(
+        instance_id="broker",
+        contract="rb2510",
+        symbol="rb",
+        direction="LONG",
+        quantity=Decimal("2"),
+        today_quantity=Decimal("1"),
+        yesterday_quantity=Decimal("1"),
+        avg_price=None,
+    )
+
+    async def fake_snapshot(_account_id: int | None) -> BrokerPositionSnapshot:
+        return BrokerPositionSnapshot([position], "ok")
+
+    async def fake_flush(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr(strategy_core, "read_broker_positions", fake_snapshot)
+    bus = _OrderBus([])
+    runtime = _FakeRuntime()
+    supervisor = strategy_core.StrategySupervisor()
+    monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
+    await supervisor._publish_live_intents(
+        bus, runtime, _live(), (_close_intent(),), Decimal("3500")  # type: ignore[arg-type]
+    )
+    offsets = [payload["offset"] for payload in bus.published]
+    assert offsets == ["CLOSE_YESTERDAY", "CLOSE_TODAY"]
+    assert [payload["direction"] for payload in bus.published] == ["SHORT", "SHORT"]
+    assert [payload["quantity"] for payload in bus.published] == ["1", "1"]
+    assert runtime.cancelled == []
+    assert len(runtime.attached) == 2
+    assert {order_id for _key, order_id in runtime.attached} == {
+        f"si-live-loop-{payload['idempotency_key']}" for payload in bus.published
+    }
+
+
+async def test_skipped_intent_is_cancelled_without_order_or_attach(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """C2-P0：活动索引冲突导致 intent 未落库时，取消执行且绝不 attach/发单。"""
+    from dataclasses import replace
+
+    audited: list[tuple[str, str, dict[str, object]]] = []
+
+    async def fake_flush(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    async def fake_audit(
+        action: str, actor: str, detail: dict[str, object]
+    ) -> None:
+        audited.append((action, actor, detail))
+
+    monkeypatch.setattr(strategy_core, "record_audit", fake_audit)
+    bus = _OrderBus([])
+    runtime = _FakeRuntime()
+    supervisor = strategy_core.StrategySupervisor()
+    monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
+    # 非 SHFE 平仓走单条 payload，避免依赖柜台持仓快照。
+    close = replace(_close_intent(), symbol="m", contract="m2510")
+    await supervisor._publish_live_intents(
+        bus,
+        runtime,
+        _live(),
+        (close,),
+        Decimal("3500"),
+        skipped={"key-close-1"},
+    )
+
+    assert bus.published == []
+    assert runtime.attached == []
+    assert runtime.cancelled == [("key-close-1", "ACTIVE_CLOSE_CONFLICT")]
+    assert audited == [
+        (
+            "strategy.live_intent_conflict_skipped",
+            "system",
+            {
+                "instance_id": "si-live-loop",
+                "account_id": 7,
+                "intent_key": "key-close-1",
+                "cancel_reason": "ACTIVE_CLOSE_CONFLICT",
+                "published": False,
+            },
+        )
+    ]
+
+
+async def test_trade_fill_backfills_registered_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P0-3：trade.fill 按 order_id 累计回填，FILLED 走终态。"""
+    runtime = _FakeRuntime()
+    runtime.order_map["si-live-loop-order-1"] = "key-open-1"
+    bus = _OrderBus(
+        [
+            (
+                "trade.fill",
+                {
+                    "instance_id": "si-live-loop",
+                    "order_id": "si-live-loop-order-1",
+                    "status": "PARTIAL",
+                    "filled_quantity": "0.4",
+                },
+            ),
+            (
+                "trade.fill",
+                {
+                    "instance_id": "si-live-loop",
+                    "order_id": "si-live-loop-order-1",
+                    "status": "FILLED",
+                    "filled_quantity": "1",
+                },
+            ),
+        ]
+    )
+
+    async def fake_flush(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    supervisor = strategy_core.StrategySupervisor()
+    monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
+    await supervisor._consume_live_order_status(  # type: ignore[arg-type]
+        runtime, _live(), bus
+    )
+    assert runtime.order_fills == [("key-open-1", "si-live-loop-order-1", "0.4")]
+    assert runtime.terminals == [
+        ("key-open-1", "FILLED", "si-live-loop-order-1")
+    ]
+
+
+async def test_cancel_status_without_instance_id_matches_by_order_id() -> None:
+    """P0-3：撤单回执不带 instance_id/signal_id，仍能按 order_id 收敛 intent。"""
+    runtime = _FakeRuntime()
+    runtime.order_map["si-live-loop-order-1"] = "key-open-1"
+    supervisor = strategy_core.StrategySupervisor()
+    changed = supervisor._apply_order_status(  # type: ignore[arg-type]
+        runtime,
+        _live(),
+        {"order_id": "si-live-loop-order-1", "status": "CANCELLED"},
+        datetime(2026, 1, 5, 9, 20),
+    )
+    assert changed is True
+    assert runtime.terminals == [
+        ("key-open-1", "CANCELLED", "si-live-loop-order-1")
+    ]
+
+
+async def test_status_without_order_id_does_not_accumulate() -> None:
+    """C2：无 order_id 的 FILLED/PARTIAL 不得按 intent 回填成交。"""
+    runtime = _FakeRuntime()
+    runtime.intents = [_close_intent()]
+    supervisor = strategy_core.StrategySupervisor()
+    changed = supervisor._apply_order_status(  # type: ignore[arg-type]
+        runtime,
+        _live(),
+        {
+            "instance_id": "si-live-loop",
+            "order_id": "",
+            "signal_id": "intent-close-1",
+            "status": "PARTIAL",
+            "filled": "1",
+        },
+        datetime(2026, 1, 5, 9, 20),
+    )
+    assert changed is True
+    assert runtime.order_fills == []
+    assert runtime.terminals == [("key-close-1", "PARTIAL", "")]
+
+
+async def test_error_with_order_id_marks_only_leg_terminal() -> None:
+    """C2-P0：ERROR 带 order_id 只标记该腿，不直接终结整个 intent。"""
+    runtime = _FakeRuntime()
+    runtime.order_map["si-live-loop-leg-1"] = "key-close-1"
+    supervisor = strategy_core.StrategySupervisor()
+    changed = supervisor._apply_order_status(  # type: ignore[arg-type]
+        runtime,
+        _live(),
+        {
+            "instance_id": "si-live-loop",
+            "order_id": "si-live-loop-leg-1",
+            "signal_id": "intent-close-1",
+            "status": "ERROR",
+            "msg": "平仓数量超限",
+        },
+        datetime(2026, 1, 5, 9, 20),
+    )
+    assert changed is True
+    # 只记录该订单腿终态，不得调用 apply_execution_reject 终结整个 intent。
+    assert runtime.rejects == []
+    assert runtime.terminals == [("key-close-1", "REJECTED", "si-live-loop-leg-1")]
+    assert runtime.order_fills == []
+
+
+async def test_error_without_order_id_is_not_intent_reject() -> None:
+    """C2-P0：无 order_id 的 ERROR 不累计、不终结；只交给 runtime 标 UNKNOWN。"""
+    runtime = _FakeRuntime()
+    runtime.intents = [_close_intent()]
+    supervisor = strategy_core.StrategySupervisor()
+    changed = supervisor._apply_order_status(  # type: ignore[arg-type]
+        runtime,
+        _live(),
+        {
+            "instance_id": "si-live-loop",
+            "order_id": "",
+            "signal_id": "intent-close-1",
+            "status": "ERROR",
+            "msg": "CTP 报错且无 OrderRef",
+        },
+        datetime(2026, 1, 5, 9, 20),
+    )
+    assert changed is True
+    # 不得 apply_execution_reject，也不得按 intent 累计任何成交。
+    assert runtime.rejects == []
+    assert runtime.order_fills == []
+    assert runtime.terminals == [("key-close-1", "REJECTED", "")]
+
+
+async def test_late_fill_writes_audit_and_risk_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """C2：终态后的迟到成交写审计/风险，重复回执不重复写。"""
+    runtime = _FakeRuntime()
+    runtime.order_map["si-live-loop-order-1"] = "key-open-1"
+    runtime.late_fills.append(
+        LateFill(
+            intent_key="key-open-1",
+            order_id="si-live-loop-order-1",
+            action="OPEN",
+            symbol="rb",
+            delta=Decimal("0.5"),
+            cumulative=Decimal("1.5"),
+            ts=datetime(2026, 1, 5, 9, 20),
+        )
+    )
+    audited: list[tuple[str, dict[str, object]]] = []
+    risked: list[tuple[str, str, str, dict[str, object]]] = []
+
+    async def fake_audit(action: str, _actor: str, detail: dict[str, object]) -> None:
+        audited.append((action, detail))
+
+    async def fake_risk(
+        rule: str, severity: str, instance_id: str | None, detail: dict[str, object]
+    ) -> None:
+        risked.append((rule, severity, instance_id or "", detail))
+
+    async def fake_flush(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr(strategy_core, "record_audit", fake_audit)
+    monkeypatch.setattr(strategy_core, "record_risk_event", fake_risk)
+    supervisor = strategy_core.StrategySupervisor()
+    monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
+    bus = _OrderBus(
+        [
+            (
+                "trade.fill",
+                {
+                    "instance_id": "si-live-loop",
+                    "order_id": "si-live-loop-order-1",
+                    "status": "FILLED",
+                    "filled_quantity": "1.5",
+                },
+            )
+        ]
+    )
+    await supervisor._consume_live_order_status(  # type: ignore[arg-type]
+        runtime, _live(), bus
+    )
+    assert [item[0] for item in audited] == ["strategy.late_fill_applied"]
+    assert risked and risked[0][0] == "LATE_FILL_AFTER_INTENT_TERMINAL"
+    assert risked[0][1] == "P1"
+    assert audited[0][1]["delta"] == "0.5"
+    # 同一批记录已 drain；再次消费空队列不重复写。
+    await supervisor._consume_live_order_status(  # type: ignore[arg-type]
+        runtime, _live(), _OrderBus([])
+    )
+    assert len(audited) == 1
+    assert len(risked) == 1
+
+
+async def test_flush_lock_is_not_removed_by_stale_task() -> None:
+    """C2：旧 task 结束时不得按实例 id 删掉新 task 的 flush 锁。"""
+    import asyncio
+
+    supervisor = strategy_core.StrategySupervisor()
+    old_lock = asyncio.Lock()
+    new_lock = asyncio.Lock()
+    supervisor._live_flush_locks["si-live-loop"] = old_lock
+    # 本任务自己的锁 → 正常清理。
+    supervisor._drop_flush_lock("si-live-loop", owned=True, lock=old_lock)
+    assert "si-live-loop" not in supervisor._live_flush_locks
+    # 新任务已写入新锁：旧任务（非 owner 或身份不符）都不得删除。
+    supervisor._live_flush_locks["si-live-loop"] = new_lock
+    supervisor._drop_flush_lock("si-live-loop", owned=False, lock=old_lock)
+    assert supervisor._live_flush_locks["si-live-loop"] is new_lock
+    supervisor._drop_flush_lock("si-live-loop", owned=True, lock=old_lock)
+    assert supervisor._live_flush_locks["si-live-loop"] is new_lock
+
+
+async def test_flush_is_serialized_per_instance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P0-4：同一实例的并发 flush 必须串行（旧快照不得后写）。"""
+    import asyncio
+
+    from futures_trading.trading.application.strategy_live_runtime import (
+        LiveRuntimeSnapshot,
+        SymbolStateSnapshot,
+    )
+
+    class _Session:
+        async def __aenter__(self) -> _Session:
+            return self
+
+        async def __aexit__(self, *_args: object) -> bool:
+            return False
+
+    class _Db:
+        def session(self) -> _Session:
+            return _Session()
+
+    class _Runtime:
+        def drain_events(self) -> list[object]:
+            return []
+
+        def drain_intents(self) -> list[object]:
+            return []
+
+        def export_snapshot(self) -> LiveRuntimeSnapshot:
+            return LiveRuntimeSnapshot(
+                instance_id="si-live-loop",
+                kind="IR",
+                last_event_seq=1,
+                watermark=None,
+                states=(SymbolStateSnapshot(symbol="rb", rule_id="s1"),),
+                decided=(),
+                ownership=(),
+            )
+
+    active = 0
+    max_active = 0
+
+    async def slow_persist(*_args: object, **_kwargs: object) -> None:
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        await asyncio.sleep(0.02)
+        active -= 1
+
+    async def fake_heartbeat(_instance_id: str) -> None:
+        return None
+
+    monkeypatch.setattr(strategy_core, "database", _Db())
+    monkeypatch.setattr(strategy_core, "persist_events", slow_persist)
+    monkeypatch.setattr(strategy_core, "persist_intents", slow_persist)
+    monkeypatch.setattr(strategy_core, "persist_symbol_states", slow_persist)
+    monkeypatch.setattr(strategy_core, "persist_ownership", slow_persist)
+    monkeypatch.setattr(strategy_core, "persist_runtime_progress", slow_persist)
+    monkeypatch.setattr(strategy_core, "heartbeat", fake_heartbeat)
+    supervisor = strategy_core.StrategySupervisor()
+    await asyncio.gather(
+        supervisor._flush_live(_Runtime(), _live()),  # type: ignore[arg-type]
+        supervisor._flush_live(_Runtime(), _live()),  # type: ignore[arg-type]
+    )
+    assert max_active == 1

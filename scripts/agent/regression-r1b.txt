@@ -16,6 +16,7 @@ tests/processes/test_tq_stream.py
 tests/processes/test_tq_stream_tick_forming.py
 tests/processes/test_tq_stream_subscription.py
 tests/processes/test_strategy_core_draining.py
+tests/processes/test_strategy_live_core.py
 tests/processes/test_strategies_router.py
 tests/processes/test_backtest_router.py
 tests/processes/test_backtest_worker.py

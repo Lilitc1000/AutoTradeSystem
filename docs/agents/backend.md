@@ -414,4 +414,6 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 | 以为 TTS 1009 只缺 ExchangeID | 实测 SHFE 今仓用 close='1' 两方向都 1009，改 close_today='3' 即成功；先查今昨 offset，勿重复补字段 | 2026-11-07 |
 | 只缩 `_TEST_TIMEOUT` 加快 probe 单测 | 还有模块级 `_PROBE_COOLDOWN` + `_LAST_PROBE_END`；测试里一并 monkeypatch 冷却 | 2026-11-07 |
 | `timeout_seconds` 调小但测试仍慢 | 实际等待下限受 `poll_interval` 支配（默认 0.2s），两者一起缩 | 2026-11-07 |
+| 以为 CLOSE 只靠 `intent_key` 幂等就够 | **C2 冻结不变量**：同 `(instance_id, symbol, action=CLOSE, COALESCE(account_id,-1))` 的 `PENDING/EXECUTING/UNKNOWN` 不得并存。创建/执行 CLOSE 前必须先查 runtime 活动 CLOSE（IR 与 CODE 两条路径都要查）；存在则记 `CLOSE_IN_FLIGHT` 事件并跳过，**不得新建/不得 supersede 已发单旧 CLOSE**；DB 部分唯一索引只是最后兜底（重复平仓只会从这里漏出去） | 2026-11-17 |
+| 让活动唯一索引 `IntegrityError` 冒泡 | `persist_intents` 先查同键活动行预检，再用 savepoint 捕获并发冲突：单条插入回滚、计入 `skipped`、写 `AuditLog(strategy.intent_active_conflict)` + `RiskEvent(INTENT_ACTIVE_CONFLICT)`，**不拖垮 supervisor**；“先落库后发单”顺序不变 | 2026-11-17 |
 - CTP 认证失败 7/8 后当前 worker 仅 return，不主动重建；非服务窗口 4097 后可能 epoch 冻结、窗口恢复也不自愈（318 事件，2026-11-08）。需后续修复为强制重建 session/worker 或超时兜底重连，不能只靠上层 30s resync。

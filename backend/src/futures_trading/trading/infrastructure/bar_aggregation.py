@@ -258,6 +258,52 @@ def _ceil_session_start(value: datetime) -> datetime:
     return value.replace(second=0, microsecond=0)
 
 
+def next_interval_open(
+    symbol: str, after: datetime, interval_minutes: int
+) -> datetime | None:
+    """``after`` 之后最近的 ``interval_minutes`` 周期 bar 开盘（精确 session）。
+
+    只给 live 运行时预测「下一根执行周期开盘」使用；真实执行仍以收到 final
+    bar 为准，不在预测时刻提前下单。按 session 起点对齐周期网格（含集合竞价
+    08:55→09:00 / 20:55→21:00 / 09:25→09:30），跨午夜与午休不产生假开盘。
+
+    节假日没有 final bar：预测时刻不会到达，intent 由后续 bar 水位取消
+    （``EXECUTION_BAR_MISSING``），不在此做交易日历 IO。未知品种/非法周期返回
+    ``None``（fail-closed）；``after`` 必须是 naive 北京本地时间。
+    """
+    if interval_minutes <= 0:
+        return None
+    if after.tzinfo is not None:
+        raise ValueError("next_interval_open 要求 naive 北京本地时间")
+    sessions = static_sessions(symbol)
+    if not sessions:
+        return None
+    first_day = (after - timedelta(days=1)).date()
+    for offset in range(9):
+        day = first_day + timedelta(days=offset)
+        # 周六/周日不作为 session 起点；周五夜盘跨周六凌晨的部分由周五覆盖。
+        if day.weekday() >= 5:
+            continue
+        best: datetime | None = None
+        for session in sessions:
+            seg_start = datetime.combine(day, session.start)
+            seg_end = datetime.combine(day, session.end)
+            if session.end <= session.start:  # 夜盘跨午夜
+                seg_end += timedelta(days=1)
+            cursor = _ceil_session_start(seg_start)
+            while cursor < seg_end:
+                if cursor > after:
+                    # 同一自然日的 session 在 tuple 中夜盘在前、日盘在后；
+                    # 必须取当日最小候选，不能直接返回夜盘。
+                    if best is None or cursor < best:
+                        best = cursor
+                    break
+                cursor += timedelta(minutes=interval_minutes)
+        if best is not None:
+            return best
+    return None
+
+
 def expected_minutes(symbol: str, start: datetime, end: datetime) -> set[datetime]:
     """[start, end) 内应有的 1m bar 起点集合（按 session 精确裁剪）。
 
@@ -726,6 +772,7 @@ __all__ = [
     "expected_minutes",
     "interval_name",
     "missing_minutes",
+    "next_interval_open",
     "trading_day_start",
     "trading_segments",
 ]
