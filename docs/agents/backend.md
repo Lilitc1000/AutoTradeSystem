@@ -275,6 +275,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   `trade_accounts.ctp_session_profile`（`STANDARD`/`SIMNOW_7X24`），**同时门控行情与交易连接**：
   `SIMNOW_7X24` 两网关都仅 16:00–次日 09:00，窗口外 trade 不启动/不重连并 INFO 下次开启；
   `STANDARD` 行情标准日盘/夜盘时段、交易常连；**不按账号名/前置/env 猜测**。CTP 动态订阅来源含持仓/策略/保护单/未完成委托/**MANUAL_VIEW**（手动查看默认 TTL 60s、前端 30s 续租；`POST /api/market/ctp/manual-view`）；**无固定 `rb2701` bootstrap**，`MD_CTP_BOOTSTRAP_CONTRACTS` 仅可选冷启动基线
+- 列表批量行情（2026-11-18，工作区改动未提交）：`tq_stream` 新增单频道 **`md.quotes.batch`**（`_batch_payload`/`QuoteBatchPublisher`）——每 `QUOTE_BATCH_INTERVAL_SECONDS=0.4`（注释口径 200–500ms）汇总全部注册品种一条消息，**内容与上次相同不重发**（收盘/休市/心跳不刷屏），启动 `force=True` 只发一次初值且仍去重；`wait_update(deadline=…)` 取 `min(loop_seconds, 0.4)`，但 1m 聚合/落盘慢路径仍按 1s/5s 节拍，避免 0.4s 唤醒放大 86 品种 pandas 解析。payload 每项为 tick 全字段 + `change/change_pct`（同源 `pre_settlement`）+ `quality/available/executable/live`；**TQ 永不 executable**。质量：**非交易时段（含午休/收盘后）`closed`**、盘中 60s 内 `display_only`、超 60s `stale`、无 last `unavailable`；订阅失败品种输出 `unavailable` 占位保集合稳定。`trading/router/stream.py` 用**精确白名单** `_ALLOWED_MARKET_CHANNELS` 放行（`md.quotes.batch.evil` 等 400 `CHANNEL_NOT_ALLOWED`），不是前缀匹配。
 
 ## CTP / 交易（踩坑定论）
 
@@ -528,6 +529,8 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 | 想靠 Redis AOF 救 pub/sub 丢单 | pub/sub 无回放语义，AOF 不补齐订阅者停机期间的消息 | 2026-11-04 |
 | 用 SimNow 7x24 的 TradeDate 分今昨仓 | 它是虚拟交易日；今昨仓不一致只降级 warning，总持仓不一致才阻断对账 | 2026-11-04 |
 | 用 `_chase_price` 处理用户 LIMIT 单 | LIMIT 必须原价提交，只有 MARKET/OPPONENT/LAST 才追价 | 2026-11-04 |
+| 想给列表页恢复「86 个品种各订阅 md.tick / 20 频道拆连接」 | 列表页只订阅单频道 `md.quotes.batch`（tq_stream 0.4s 汇总、内容去重；SSE 精确白名单）；详情页仍用 `md.tick.{symbol}`+`md.bar.{symbol}`。新增批量频道不要改成前缀放行 | 2026-11-18 |
+| 以为 `md.quotes.batch` 能给 LIVE 列表当主报价 | batch 固定 `source=tq`、`executable=false`；LIVE 下前端 `mergeTickQuote` 整条拒绝，列表权威价格仍靠 5s REST（CTP）。这是 F-80 预期，不是 bug | 2026-11-18 |
 | 以为 tq_stream 订阅多周期/只订阅部分品种 | 2026-11-16 起只向 TQSDK 订阅 **quote + 1m**（当前 86 quote + 86 个 1m 序列，`--intervals` 只接受 1m）；3m/5m/15m/30m/60m/4h/day 全部由 1m 本地 session 聚合，不再有 86×4=344 个多周期订阅（K-03） | 2026-11-17 |
 | 以为 maintenance 每天都会执行维护 | `RUN_AT=(16,30)` 每天 16:30 触发，但先 `is_trading_day`：非交易日整条跳过，日历不可用 fail-closed（K-04） | 2026-11-13 |
 | 以为 lifecycle 清理 1m 主历史 | 只清 `data/bars/min1`（保留 7 天），`1m` 主历史不动；ops.md 的磁盘清理预期不成立（K-05/F-21） | 2026-11-06 |

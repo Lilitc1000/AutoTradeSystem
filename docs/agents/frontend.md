@@ -172,16 +172,19 @@
    同一模板或 `AbortController`；**现状违例**：`SymbolView.vue:187-194`（barsHint 旧响应覆盖，
    F-84）、`BacktestView.vue:397-418`（旧任务详情覆盖，F-85）、`StrategiesView.vue:85-93`（F-23）。
 4. 轮询周期是事实约定：总览交易数据 15s（`stores/account.ts:129`）、行情列表 5s
-   （`MarketView.vue:44-50`）、详情报价 10s（`stores/market.ts:96`）、回测任务 2.5s
+   （`MarketView.vue` 的 `pollQuotes`）、详情报价 10s（`stores/market.ts` 的 `refreshQuote`）、回测任务 2.5s
    （`BacktestView.vue:562-577`）；有 SSE 时轮询只作断线兜底。轮询/静默刷新不要每周期置
-   `loading=true`（F-26 的 spinner 闪烁），用独立 refreshing 标志。
+   `loading=true`（F-26 的 spinner 闪烁），用独立 refreshing 标志。**列表页 5s 轮询不是主通道**：
+   SIM/无账号由 `md.quotes.batch` 实时推送；LIVE 因 batch 是 TQ 源被拒绝，5s REST（CTP）才是唯一来源。
 5. SSE 用 `subscribeStream(channels, handlers)`，返回值是取消函数；组件/`stopStream()` 必须调用
-   （`api/stream.ts:15-25`、`stores/account.ts:119-139`、`SymbolView.vue:200-209`）。同一 store
-   只保留一条连接（`watchSymbol` 先 `stopWatch`，`stores/market.ts:78-97`）。
-   **现状约束**：前端订阅白名单频道（无 `autotrade:` 前缀），发布端发到 `autotrade:*`，当前
-   tick/成交/订单/信号收不到（F-78）；且后端只校验频道前缀、不按 owner/account 过滤
-   （F-11/F-78）。因此 SSE **不能作为权限边界或唯一数据源**，页面必须保留 REST 轮询/刷新兜底；
-   修 SSE 后需复测夜盘分时（F-72）。
+   （`api/stream.ts:15-25`、`stores/account.ts:119-139`、`SymbolView.vue:200-209`）。市场 store 的两档订阅
+   **不要混用**：列表页 `watchQuotes` 只订阅单频道 `md.quotes.batch`（86 品种一条连接，250ms 合并写入、
+   按品种内容签名去重、分时每品种 600 点）；详情页 `watchSymbol` 订阅 `md.tick.{symbol}` + `md.bar.{symbol}`
+   （分时 3000 点）。两者各自 `stop*` 重建，迟到帧靠 `seq`/`epoch` 丢弃；不要再给 86 品种分别订阅 `md.tick`。
+   **历史约束（F-78 已修，B-012 运行态 PASS）**：早期前端订阅物理频道名（带 `autotrade:` 前缀）导致
+   tick/成交/订单/信号收不到；现由后端映射逻辑频道名，前端订阅不带前缀。SSE **仍不能作为权限边界或
+   唯一数据源**（后端按白名单校验频道，但不按 owner/account 过滤），页面必须保留 REST 轮询/刷新兜底；
+   改 SSE 后需复测夜盘分时（F-72）。
 6. **行情来源不混排（F-80-C2）/收盘状态（2026-11-17）**：行情响应带 `source`/`quality`/`environment`，前端按源整块渲染，
    **禁止用 TQ tick/价格覆盖 CTP 主报价**；`quality=unavailable/stale/research_only` 时价格区显示
    `--` + 原因，不显示 TQ 价冒充 CTP；**`quality=closed`（已收盘）例外：保留最近收盘价与同源
@@ -199,6 +202,19 @@
    - REST 同 ts 为 partial 而 SSE 同 ts 已完整时，以 SSE 为准（`bars` 重载不能把正确日 K 回退成 partial 值）；
    - 日线末根 partial 时详情页显示「日线数据不完整」warning tag（`data-testid="bar-partial-hint"`），完整 day final/官方日线到达后消失。
    **13:30 日盘补验 PENDING**：真实盘中验证 partial→完整 final 转换、close 跳动但不污染 OHLCV、tag 消失。
+8. **K 线窗口化与高频渲染（2026-11-18，工作区改动未提交）**：详情页 `KLineChart.vue` 只持有可视窗口——
+   初始 `KLINE_WINDOW_BARS=1500`，滚到最左按 `KLINE_WINDOW_PAGE=750` 前插，`KLINE_WINDOW_MAX=3000` 封顶；
+   全历史留在 `stores/market.ts`（单 key 最多 20k）。窗口计算/二分定位在 `lib/kline_window.ts`、`lib/bar_lookup.ts`。
+   - **末根增量**：forming/final 只走 `subscribeBar`（同 ts 替换/更大 ts 追加），不 `resetData`，保留缩放/滚动；
+     只有切周期、换品种、REST 重载、focus 越界才重置窗口。
+   - **其他周期不失效**：store 的 `bars.value[key]` 必须按 key 原地写（不要 `bars.value = {...}`），
+     否则其他周期的 `md.bar` 会让当前图的 computed 全部重算。
+   - 指标/成交标记/持仓线只算窗口内；成交标记对齐用二分、`SymbolView` 只传最近 3000 根；
+     标记按 `markerSignature` 内容去重，避免每秒新数组重绘 overlay。
+   - 列表页：卡片模型/sparkline 引用缓存 + `v-memo`，价格 250ms、走势 1s；首屏骨架屏，**已有数据时刷新不得遮罩列表**
+     （`n-spin` 会给内容加 `pointer-events:none`，已移除）。
+   - **已知一般项**：迟到 final 落在非末根时，窗口数组/指标会更新但 klinecharts 无历史根增量 API、不 `resetData`，
+     canvas 历史根可能短暂与指标不一致，直到下次全量重载。登记 `backlog.md §2 P2-14`，不要为此改成每帧 `resetData`。
 
 ## klinecharts v10（踩坑定论，勿回退）
 
@@ -212,6 +228,10 @@
   - ❌ 不要按自然日零点截取（漏夜盘）
 - K 线持仓线：用内置 `simpleTag` 或初始化/数据变化时重绘的自定义 overlay
   （勿用 `timestamp=-Infinity` 的一次性 overlay，初始化后不会重绘）
+- K 线数据装载：`getBars` 首次只给尾部窗口，`type:"forward"` 分页；`subscribeBar` 只推末根
+  - ❌ 把 store 全历史（20k）每次映射成 `KLineData` 交给 klinecharts（卡顿主因）
+  - ❌ 每次 `props.bars` 变化 `resetData`（丢缩放/滚动，且抵消末根增量）
+  - ❌ 用 `bars.value = {...bars.value, [key]: ...}` 更新 store（其他周期也会重算当前图）
 - 下单面板用真实 contract（行情 contract 已去交易所前缀），否则非 `2701` 合约平仓按钮失效
 
 ## 图表验证方式
@@ -253,5 +273,7 @@
 | 用 scoped `.modal-card` 控制 `n-modal` 宽度 | `preset="card"` teleport 后 scoped 样式不生效，弹窗实际全宽（F-66）；宽度用内联 `style`/`:style` | 2026-11-06 |
 | 把登录/下单失败改成 `message` 自动消失，或继续回显 API 原文 | 现有登录/下单/改密是持久 `n-alert`；项目无统一错误映射（F-34）。文案须面向用户，API 原文只作调试 | 2026-11-06 |
 | 用 `is_active` 表示「当前用户正在使用」 | 前端直渲后端字段，admin 会混显多 owner 的 active（F-69）；需 owner 视角字段，不要自行加前端推断 | 2026-11-06 |
-| 修 SSE 前依赖 tick/成交实时链路 | 订阅频道无 `autotrade:` 前缀、发布端有；且后端不按 owner 过滤（F-78/F-11）。SSE 不可作权限边界，必须 REST 兜底 | 2026-11-06 |
+| 以为行情列表还要 5s 轮询为主 / 给 86 品种各订阅 `md.tick` | 列表只订阅 `md.quotes.batch` 单频道（250ms 合并、内容去重）；5s REST 只是兜底，LIVE 下才是唯一来源（batch 是 TQ 源被拒） | 2026-11-18 |
+| 详情页 K 线卡顿就去换图表库/加虚拟滚动 | 先做窗口化：尾部 1500、分页 750、上限 3000，全历史留 store；末根走 `subscribeBar`，只有切周期/换品种/REST 重载才 `resetData`；store 按 key 原地写 | 2026-11-18 |
+| 修 SSE 前依赖 tick/成交实时链路 | F-78 已修：后端把物理频道映射为逻辑名，前端订阅不带 `autotrade:` 前缀；不要再按旧前缀问题排查。SSE 仍不可作权限边界（不按 owner/account 过滤），必须 REST 兜底 | 2026-11-06（2026-11-18 更新） |
 | 图表/回测异步加载不加请求序号 | 已出现旧响应覆盖新选择（barsHint/回测详情，F-84/F-85）；新逻辑用 epoch 或 `AbortController` | 2026-11-06 |

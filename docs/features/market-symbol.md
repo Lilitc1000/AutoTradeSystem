@@ -6,6 +6,12 @@
 > 当前代码事实（2026-11-13）：平仓为异步任务（`POST /api/trading/close-tasks` 返回 202）；
 > 平仓按实际持仓合约、不显示可平量数字；F-80-C2 行情分源/不混源展示已提交 `4dfdb60`。
 > **2026-11-18 增补（已提交 `567650a`/`79b2181`）**：打开详情经 `POST /api/market/ctp/manual-view` 动态订阅 CTP（默认 TTL 60s、前端 30s 续租、无固定 `rb2701` bootstrap），离开/切品种自然过期；快照 `closed` 收盘质量可展示不可执行；8 周期（1m/3m/5m/15m/30m/60m/4h/day）末根实时更新，day 缺首根时 REST/SSE `partial=true/final=false` 只展示、前端只更新 close 并显示「日线数据不完整」。真实证据 `20261117/{night-remaining,day-open,day-partial-page,day-partial-final}`；**CTP 退订真实协议路径仍未实测（`error_id=0` 两轮未触发）**。
+>
+> **2026-11-18 K 线窗口化（工作区改动，未提交）**：详情页图表不再把 store 全历史（单 key 最多 20k 根）一次性交给 klinecharts。
+> 初始只装载尾部 **1500** 根；用户滚到最左时按 **750** 根/页向前分页，最多持有 **3000** 根（到上限后不再声明还有更早）；
+> 全历史仍留在 `market` store，早于窗口的成交标记不画。实时 forming/final 只通过 `subscribeBar`
+> 更新/追加**末根**（不 resetData，保留缩放/滚动）；只有切周期、换品种、REST 重载或 focus 越界才重置窗口。
+> store 的 `bars[key]` 改为按 key 原地写，其他周期/品种的 `md.bar` 不会让当前图 computed 失效重算。
 
 ## 功能描述
 
@@ -16,6 +22,7 @@
 - 品种元数据：`GET /api/market/instruments`（注册表 + 日线 Parquet），取名称、交易所、乘数、最小变动价位、保证金率、昨收。
 - 实时行情：`GET /api/market/quote?symbol=` 经 `QuoteSnapshotReader` 按账号环境选源：SIM/研究读 TQ `md:last:{symbol}`，LIVE 只读当前 active 账号的 `md:ctp:last:{account_id}:{contract}`；响应带 `source/quality/environment/account_id`。LIVE 无 CTP 时显式 `quote_unavailable`，价格/涨跌幅显示 `--`，不回退 TQ/日线。前端同时订阅 `/api/stream?channels=md.tick.{symbol}`（payload 带 `source`），并每 10s 轮询快照；同源才续接，不同源整块切换。
 - K 线/分时：`GET /api/market/bars?symbol=&interval=&limit=`；`day` 读日线 Parquet，分钟周期优先读对应周期 Parquet，缺失时用 5m 重采样；页面额外加载 1m 作为分时回退数据。分时按交易日归属（夜盘归下一交易日）。**day forming（2026-11-17）**：当日尚未有官方 day 行时，REST 从 1m 聚合返回 `final=false` 的 forming 行；缺窗口首根（夜盘 21:00/日盘首根）时额外 `partial=true`，表示 `open/high/low/volume` 可能失真，只供展示；官方 day 行到达后以官方为准，历史行/其他周期 `partial=false`。
+- K 线渲染窗口：`KLineChart.vue` 只从 store 取尾部 1500 根（`lib/kline_window.ts`），滚动到最左按 750 根/页前插、上限 3000；顶部指标值/成交标记/持仓线只算窗口内。实时 `md.bar.{symbol}` 由 `subscribeBar` 只更新末根或追加一根，不重置视窗；切周期/换品种/REST 重载/focus 越界才 `resetData`。成交标记对齐用 `lib/bar_lookup.ts` 二分（不再逐根扫描 20k 历史），`SymbolView` 只把最近 3000 根传给标记构建。
 - 持仓：`GET /api/trading/positions?account_id=<activeId>`；`source=BROKER` 时来自 Redis `trade:broker_positions:{account_id}`（trade_gateway 周期写入，TTL 180s），否则回退本地 `trades` 投影（`source=LOCAL`）。返回 `broker_ok`、`broker_checked_at`、`local_positions`、`broker_positions`；每行含后端权威 `float_pnl`/`float_pnl_source`（本页不展示浮盈，仅用于权威口径）。页面不显示可平量数字，只用持仓判断平仓可用性与合约池。
 - 开仓：`POST /api/trading/orders`（`OPEN`），服务端写 `audit_log`（action=`manual_order`），再发布 Redis `trade.order` 由 trade_gateway 执行，返回 200 `accepted=true`。
 - 平仓：`POST /api/trading/close-tasks`，秒回 `202` 并创建后台隐藏任务；前端确认框立即关闭，失败只 toast `{contract} 平仓失败，剩余 {n} 手`，处理中为 `{contract} 平仓处理中`；任务不自动撤单。
@@ -56,6 +63,8 @@
 | 22 | 平仓时填写止损/止盈/移动止损。 | 这些输入被页面忽略，不会随平仓任务提交（保护参数只能随开仓单设置）。 | ✅ PASS（设计行为） |
 | 23 | 持有与当前行情主力不同的合约（换月场景）时查看下单面板。 | 平仓合约池只来自实际持仓：面板显示“平仓合约”选择（如旧合约），默认选中持仓量最大的合约，确认时固定；平仓可正常落到旧合约。开仓仍按行情/当前合约。页面不显示可平量数字。 | ✅ PASS（F-03 已提交 `83f3832`；定向 E2E 15 passed；证据 `20261112/dashboard-no-inline-close/`） |
 | 24 | 日盘/夜盘盘中查看日线，且当日缺窗口首根（如盘中重启 tq_stream、订阅晚于夜盘 21:00）。 | 日线末根仍随 1m 实时跳动，但 `partial=true`、`final=false`：前端只更新 close，**不覆盖 REST 已加载的 open/high/low/volume**；工具栏显示「日线数据不完整」warning tag；该 partial 行不登记为已定稿。收盘/backfill 产出完整 day final（或官方日线到达）后，partial 标记消失、tag 隐藏，日线恢复完整 OHLCV。 | 🟡 部分 PASS（已提交 `daeca3b`/`1ef33c0`）：盘中 partial SSE/API/页面已验（`20261117/day-partial-page`），R1 覆盖已修；修复后逻辑/条件渲染 PASS（`day-partial-final`）；**13:30 实时项因休市待补验，非代码失败** |
+| 25 | 加载 20k 根历史后查看 K 线：滚轮缩放、向左滚到最早、切周期、观察实时末根。 | 首屏只装载尾部 1500 根（`data-window-bars`），向左滚动每次追加 750 根、最多 3000 根，到上限后不再加载；实时末根更新不重置缩放/滚动；切周期按新周期重建窗口；其他周期的 `md.bar` 只更新自己的 store key，不触发当前图重载。顶部指标/成交标记只覆盖窗口内。 | 🟡 工作区改动未提交；`kline_window.spec.ts`、`kline_chart_window.spec.ts`、`bar_lookup.spec.ts` 覆盖；`kline_window_perf.spec.ts` E2E 待跑/待验。 |
+| 26 | 盘中收到一条迟到/修正的历史 `final` bar（非末根）。 | 该 bar 已并入 store 与窗口数组，顶部指标按新窗口值重算；但 klinecharts v10 没有历史根增量 API，图表已装载的历史根**不重绘、也不 resetData**（保视窗），因此指标值与 canvas 历史根可能短暂不一致，直到切周期/换品种/REST 重载。 | 🟡 已知一般项（见已知限制；`backlog.md §2 P2-14`）。 |
 
 ## 已知限制/例外
 
@@ -78,6 +87,8 @@
 - **确认价与报单价不一致**：`displayPrice` 对 `OPPONENT` 固定显示卖一（买多视角），卖空/平仓的确认弹窗也显示卖一，而实际 payload 用买一（`OrderPanel.vue:77-99`）。
 - **平仓时的保护参数被静默忽略**：止损/止盈/移动止损输入对所有动作都显示，但 `buildOrderPayload` 只在 `action !== CLOSE` 时附加（`OrderPanel.vue:229-234`、`lib/order.ts:102-111`）。
 - **行情/K 线错误不可见**：`market.loadBars` 失败返回 `null`，`barsHint` 保持 `null`，图表区停在“加载中…”（`SymbolView.vue:176-190`、`284-286`）；quote 失败时头部显示“--”、五档区空白，无页面级错误。
+- **迟到历史 final 与 canvas 可能短暂不一致（已知一般项，2026-11-18）**：当迟到/修正的 `final` 落在**非末根历史**时，前端会更新 store 与窗口数组、重算顶部指标/成交标记，但 klinecharts v10 无历史根增量 API，为避免丢失用户缩放/滚动位置不执行 `resetData`，已装载的 canvas 历史根仍是旧值。二者在下一次切周期/换品种/REST 重载前可能不一致；不影响交易/风控（执行链不读图表数据）。登记 `backlog.md §2 P2-14`。
+- **K 线窗口只覆盖 3000 根**：图表只持有窗口，成交标记也只画窗口内；早于窗口首根的成交不会吸附显示（与旧行为一致）。需要查看更早成交时靠回测/成交详情时间定位（focus 会把窗口前移）。其他周期数据仍在 store，不受影响。
 - **持仓线仅 K 线模式**：`TimeShareChart` 不接收 `positions`，分时模式不显示持仓成本线；属当前设计。
 - **人工下单不过策略风控**：服务端只做合约注册/方向/开平/手数/限价/锁仓等基础校验，并全量写 `audit_log`；这是“人工优先”的设计行为，不是缺陷。
 - **保护单入口**：本页没有独立“新建保护单”按钮，只能在下单面板附带止损/止盈/移动止损，成交后由后端生成保护单；保护单的查看与撤销在 `/protective-orders`。

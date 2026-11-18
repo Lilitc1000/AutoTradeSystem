@@ -94,6 +94,7 @@
 | P2-11 | `accounts.spec.ts:515` admin 环境纠正用例 | 保存后立即 `listAccounts` 偶发取不到新账号，导致 undefined 竞态 | DONE：`expect.poll` 等真实列表落库；环境纠正 E2E 6/6（repeat 3） |
 | P2-12 | TDX/ExHq 历史 `contract` 大小写混存 | 历史行精确比较可能漏匹配（F-105 遗留） | DONE：入口统一 `normalize_contract_label`；历史 184 个 Parquet 仅 contract 规范化，dry-run 0；备份 `data/backups/contract_case/20261113T212507/manifest.json` |
 | P2-13 | 对账可观测性一般项（reviewer `31df2ab`） | ① `next_retry_at` 与实际调度不一致；② 预检 degraded 被账号旧键掩盖；③ Redis 写失败无补偿；④ 非 dict payload 500 | DONE（`31df2ab`）：周期 60s/预检 10-30s/resync 2-30s 同源；全局 degraded 覆盖单账号+聚合；pending dirty 恢复补写；非 dict 按 unknown |
+| P2-14 | 迟到历史 `final` 在 K 线图不重绘历史根（2026-11-18） | 收盘/断线补发的 `final` 若落在非末根历史，store 与窗口数组已更新、顶部指标/成交标记按新值重算；但 klinecharts v10 无历史根增量 API，为避免丢缩放/滚动不 `resetData`，canvas 历史根仍是旧值，二者在下一次切周期/换品种/REST 重载前可能不一致。不影响交易/风控（执行链不读图表） | OPEN（owner=frontend）：`lib/kline_window.ts`/`KLineChart.vue`；触发=用户需要精确历史指标或出现误解。修复方向：记录"窗口含未重绘历史"标记，在用户空闲/停止缩放后合并一次 `resetData`，或等图表库支持历史根更新；不得改为每帧全量重载 |
 
 ## 3. UX 摩擦日志（走查/日常使用中的体验问题；提炼后进 ui.md「UX 设计规范」）
 
