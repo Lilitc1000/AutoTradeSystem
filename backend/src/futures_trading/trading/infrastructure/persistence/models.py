@@ -288,6 +288,11 @@ class StrategyPositionOwnership(Base):
     活动唯一索引 ``(COALESCE(account_id,-1), symbol) WHERE released_at IS NULL``：
     PostgreSQL 普通唯一键不约束 NULL，必须部分唯一 + COALESCE（项目既有教训）。
     ``account_id`` 是快照，故意不加 FK：账号删除后归属历史仍需可追溯。
+
+    ``reserved_qty``（C5 P0）：发单前的原子占位量。占位行
+    ``remaining_qty=0``（对柜台尚不可见）、``reserved_qty=数量``，靠活动唯一
+    索引让同账号/品种的第二个实例在发单前被阻断；成交后由投影清 0 并写
+    实际持仓，拒单/取消后释放。占位行不得进入重启恢复的活动 ownership。
     """
 
     __tablename__ = "strategy_position_ownership"
@@ -301,6 +306,9 @@ class StrategyPositionOwnership(Base):
     rule_id: Mapped[str] = mapped_column(String(64), nullable=False)
     opened_qty: Mapped[Decimal] = mapped_column(QTY, nullable=False)
     remaining_qty: Mapped[Decimal] = mapped_column(QTY, nullable=False)
+    reserved_qty: Mapped[Decimal] = mapped_column(
+        QTY, nullable=False, default=Decimal("0")
+    )
     acquired_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     release_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
@@ -314,6 +322,10 @@ class StrategyPositionOwnership(Base):
         CheckConstraint(
             "remaining_qty >= 0 AND remaining_qty <= opened_qty",
             name="ck_strategy_ownership_remaining_qty",
+        ),
+        CheckConstraint(
+            "reserved_qty >= 0 AND reserved_qty <= opened_qty",
+            name="ck_strategy_ownership_reserved_qty",
         ),
         CheckConstraint("direction IN ('LONG', 'SHORT')", name="ck_strategy_ownership_direction"),
         Index(

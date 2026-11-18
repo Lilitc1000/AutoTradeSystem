@@ -10,6 +10,8 @@ import json
 from datetime import datetime, timedelta
 from typing import Any
 
+import pytest
+
 from futures_trading.trading.application.ctp_subscription_registry import (
     POSITION,
     PROTECTIVE,
@@ -17,6 +19,7 @@ from futures_trading.trading.application.ctp_subscription_registry import (
     CtpSubscriptionRegistry,
     InMemorySubscriptionStore,
 )
+from futures_trading.trading.infrastructure.ctp import subscription_manager as sm
 from futures_trading.trading.infrastructure.ctp.subscription_manager import (
     SUBSCRIBE_CHANNEL,
     UNSUBSCRIBE_CHANNEL,
@@ -496,3 +499,34 @@ async def test_mark_unsubscribed_syncs_capability_unknown() -> None:
     payload = _capability(redis)
     assert payload["capability"] == "unknown"
     assert payload["state"] == "unsubscribed"
+
+
+# ---------------------------------------------------------------- 主力解析口径
+
+
+def test_default_main_contract_prefers_tq_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """C5 回归：订阅来源的主力解析必须以 TQ 快照为准，而不是陈旧本地配置。
+
+    现场：``main_contracts.json``（2026-10-22）仍是 ag2612，真实主力已是 ag2702；
+    md_gateway 用配置订阅了从未请求的 ag2612，策略实例停止后宽限期又对 ag2612
+    发 REFERENCE_ZERO 退订。解析必须与 REST/trade_gateway 的
+    ``main_contract_service.resolve`` 同口径（TQ 快照优先，配置兜底）。
+    """
+    monkeypatch.setattr(
+        sm, "_tq_snapshot_main_contract", lambda symbol: "ag2702" if symbol == "ag" else ""
+    )
+    monkeypatch.setattr(sm, "_configured_main_contract", lambda _symbol: "ag2612")
+
+    assert sm._default_main_contract("ag") == "ag2702"
+
+
+def test_default_main_contract_falls_back_to_config_without_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """无 TQ 快照（Redis 不可用/未订阅品种）时回退本地配置，保持离线可用。"""
+    monkeypatch.setattr(sm, "_tq_snapshot_main_contract", lambda _symbol: "")
+    monkeypatch.setattr(sm, "_configured_main_contract", lambda _symbol: "ag2612")
+
+    assert sm._default_main_contract("ag") == "ag2612"

@@ -259,13 +259,21 @@ def _ceil_session_start(value: datetime) -> datetime:
 
 
 def next_interval_open(
-    symbol: str, after: datetime, interval_minutes: int
+    symbol: str,
+    after: datetime,
+    interval_minutes: int,
+    *,
+    inclusive: bool = False,
 ) -> datetime | None:
     """``after`` 之后最近的 ``interval_minutes`` 周期 bar 开盘（精确 session）。
 
     只给 live 运行时预测「下一根执行周期开盘」使用；真实执行仍以收到 final
     bar 为准，不在预测时刻提前下单。按 session 起点对齐周期网格（含集合竞价
     08:55→09:00 / 20:55→21:00 / 09:25→09:30），跨午夜与午休不产生假开盘。
+
+    ``inclusive=True`` 时 ``after`` 本身若是合法开盘即返回它：信号周期与执行
+    周期相同时（1m→1m），信号 bar 收盘时刻 ``bar.ts+1m`` 就是紧邻下一根执行
+    bar 的开盘，严格 ``>`` 会跳到再下一根（C5 P0）。
 
     节假日没有 final bar：预测时刻不会到达，intent 由后续 bar 水位取消
     （``EXECUTION_BAR_MISSING``），不在此做交易日历 IO。未知品种/非法周期返回
@@ -292,7 +300,7 @@ def next_interval_open(
                 seg_end += timedelta(days=1)
             cursor = _ceil_session_start(seg_start)
             while cursor < seg_end:
-                if cursor > after:
+                if cursor > after or (inclusive and cursor == after):
                     # 同一自然日的 session 在 tuple 中夜盘在前、日盘在后；
                     # 必须取当日最小候选，不能直接返回夜盘。
                     if best is None or cursor < best:

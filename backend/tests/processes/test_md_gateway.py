@@ -577,6 +577,35 @@ async def test_unsubscribed_registry_residue_is_cleaned_without_ctp_unsubscribe(
     assert md.unsubscribed == []
 
 
+async def test_manual_view_expiry_unsubscribes_only_requested_contract() -> None:
+    """C5 回归：MANUAL_VIEW 过期只退订被请求的手动查看合约。
+
+    现场：手动查看 ag2702（真实主力）过期时，md_gateway 同时对 ag2612 发
+    REFERENCE_ZERO 退订——ag2612 来自陈旧配置解析的策略来源，从未被本次
+    MANUAL_VIEW 请求。这里断言过期流程不产生未请求合约的订阅/退订。
+    """
+    reader = _SourceReader()
+    reader.position = frozenset()
+    coordinator, md, _redis, registry = _coordinator(reader)
+    await registry.add_manual_view(_ACCOUNT, "ag2702", now=_NOW)
+    await coordinator.sync_once(now=_NOW)
+    assert md.subscribed == ["ag2702"]
+
+    # TTL 60s 到期 → 宽限期（300s）内保持订阅，不立即退订。
+    await coordinator.sync_once(now=_NOW + timedelta(seconds=61))
+    assert md.unsubscribed == []
+
+    # 宽限到期：只退订手动查看的 ag2702，绝不出现未被请求的 ag2612。
+    await coordinator.sync_once(now=_NOW + timedelta(seconds=361))
+    assert md.unsubscribed == ["ag2702"]
+    assert "ag2612" not in md.subscribed
+    assert "ag2612" not in md.unsubscribed
+
+    # 成功退订回执（error_id=0）清空注册表，不再重试。
+    await coordinator.on_subscription_result("ag2702", "unsubscribe", True, 0, "CTP:No Error")
+    assert await registry.want_contracts(_ACCOUNT) == {}
+
+
 async def test_subscribed_contract_still_goes_through_ctp_unsubscribe() -> None:
     """真正已订阅的合约仍发 CTP 退订，等 UNSUBSCRIBE_RESULT 再 ack。"""
     reader = _SourceReader()

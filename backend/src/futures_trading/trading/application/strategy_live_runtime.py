@@ -17,6 +17,8 @@ Redis/CTP/trade_gateway，也不修改旧 ``StrategyRuntime`` 兼容路径。C1 
   （只读）与去重水位；**不恢复 PENDING intent、不恢复指标缓存/账户持仓**。
   恢复后进入 ``recovering``，只允许减仓，直到调用方完成历史重放并
   ``complete_recovery``。这与设计 §5.6「只从 DB 水位 + 历史重放恢复」一致。
+- **时序口径**（C5）：运行时内部一律 naive 北京本地时间；入口 bar 与 DB
+  timestamptz 恢复值都先换回本地 naive 再比较，禁止 aware/naive 混比或手写 +8。
 
 安全说明（B8-C3）：
 - 生产 SIM 的 CODE 由 ``start_code_sandbox`` 在每实例 bwrap worker 内执行，
@@ -32,12 +34,13 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from decimal import ROUND_FLOOR, Decimal
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from ...common.errors import ValidationError
 from ...common.instrument_registry import get_instrument
@@ -104,8 +107,46 @@ LIVE_CODE_EVENT_TIMEOUT_SECONDS = 15.0
 # 沙箱启动/ready 超时；bwrap 不可用时 overall fail-closed（不父进程执行）。
 LIVE_CODE_START_TIMEOUT_SECONDS = 20.0
 LIVE_CODE_SANDBOX_LIMITS = SandboxLimits()
+# CODE 必须显式使用 live worker：strategy_worker 是旧 SDK v1 协议，
+# 由它加载 SDK v2 源码会得到 0 个 Strategy 子类（B8-C3 起旧 worker 不再承接 live CODE）。
+LIVE_CODE_WORKER_MODULE = "futures_trading.processes.live_sandbox_worker"
+
+# R-10：``risk`` 是版本级系统保留参数（JSON Schema 风格，含 properties），
+# 不属于 IR 参数白名单。启动时只把 IR 可识别参数交给 validate_ir，risk 原样保留在
+# LiveRuntimeSpec.params/params_schema 供风控冻结/展示；否则真实版本快照启动会 422。
+LIVE_IR_RESERVED_PARAM_SCHEMA_KEYS = frozenset({"risk"})
 
 _TF_BY_MINUTES: dict[int, str] = {minutes: tf for tf, minutes in TIMEFRAME_MINUTES.items()}
+
+# 时序口径（C5）：live 运行时内部一律 naive 北京本地时间（AGENTS #1、K 线 START
+# 约定）。生产 bar 来自 Parquet/tq_stream 本是 naive；测试或 DB timestamptz 来源
+# 可能是 aware。入口统一换回本地 naive，保证 watermark / last_bar_ts / 执行 bar
+# 的比较同口径；``restore_snapshot`` 对 DB 恢复字段再兜底一次。禁止手写 +8。
+LOCAL_TZ = ZoneInfo("Asia/Shanghai")
+
+
+def _local_naive(value: datetime) -> datetime:
+    """aware → 本地 naive；naive 原样返回（视为已是本地时间）。"""
+    if value.tzinfo is None:
+        return value
+    return value.astimezone(LOCAL_TZ).replace(tzinfo=None)
+
+
+def _local_bar(bar: Bar) -> Bar:
+    """bar 时间统一为本地 naive；naive bar 直接返回（零拷贝）。"""
+    if bar.ts.tzinfo is None:
+        return bar
+    return replace(bar, ts=_local_naive(bar.ts))
+
+
+def _ir_accepted_params_schema(schema: Mapping[str, Any]) -> dict[str, Any]:
+    """提取可交给 IR validator 的参数定义（剔除系统保留命名空间 ``risk``）。"""
+    return {
+        name: field
+        for name, field in schema.items()
+        if name not in LIVE_IR_RESERVED_PARAM_SCHEMA_KEYS
+    }
+
 
 # ---------------------------------------------------------------- 规格与加载
 @dataclass(frozen=True)
@@ -194,7 +235,11 @@ def load_live_spec(
                 "IR_INVALID", "IR 版本缺少 IR 本体", instance_id=instance_id
             )
         plan_result = validate_plan(plan, mode="ir")
-        ir_result = validate_ir(ir, plan=plan_result.normalized_plan, params_schema=schema)
+        ir_result = validate_ir(
+            ir,
+            plan=plan_result.normalized_plan,
+            params_schema=_ir_accepted_params_schema(schema),
+        )
         if expected_plan_hash is not None and expected_plan_hash != plan_result.plan_hash:
             raise StrategyContractViolation(
                 "PLAN_HASH_MISMATCH",
@@ -216,6 +261,14 @@ def load_live_spec(
             )
         normalized_plan = _string_dict(plan_result.normalized_plan)
         normalized_ir = _string_dict(ir_result.normalized_ir)
+        # R-10：risk 不参与 IR 校验，但必须原样保留在 spec（启动冻结/展示口径）。
+        params = dict(normalized_ir.get("params") or {})
+        normalized_schema = dict(normalized_ir.get("params_schema") or {})
+        for name in LIVE_IR_RESERVED_PARAM_SCHEMA_KEYS:
+            if name in schema:
+                normalized_schema[name] = schema[name]
+            if name in runtime_params:
+                params[name] = runtime_params[name]
         return LiveRuntimeSpec(
             instance_id=instance_id,
             kind=LIVE_KIND_IR,
@@ -229,8 +282,8 @@ def load_live_spec(
             ir=normalized_ir,
             ir_schema_version=int(normalized_ir.get("schema_version") or 1),
             compiled_hash=ir_result.compiled_hash,
-            params=dict(normalized_ir.get("params") or {}),
-            params_schema=dict(normalized_ir.get("params_schema") or {}),
+            params=params,
+            params_schema=normalized_schema,
             account_id=account_id,
             initial_capital=Decimal(initial_capital),
             risk_per_trade_pct=Decimal(risk_per_trade_pct),
@@ -636,18 +689,23 @@ class IrLiveRuntime(IrRuntime):
             if instruments is not None
             else {symbol: get_instrument(symbol) for symbol in symbols}
         )
+        # C5：历史/执行索引必须与入口 bar 同一时序口径（本地 naive），否则
+        # restore/advance 时 aware 与 naive 比较直接 TypeError。
+        normalized_bars = {
+            key: [_local_bar(bar) for bar in value] for key, value in bars.items()
+        }
         super().__init__(
             instance_id=spec.instance_id,
             ir=spec.ir,
             plan=spec.plan,
-            bars=bars,
+            bars=normalized_bars,
             instruments=resolved,
             initial_capital=spec.initial_capital,
             risk_per_trade_pct=spec.risk_per_trade_pct,
             lookahead_check=True,
         )
         self.spec = spec
-        self._bars = {key: list(value) for key, value in bars.items()}
+        self._bars = {key: list(value) for key, value in normalized_bars.items()}
         self._intent_records: dict[str, LiveIntent] = {}
         self._intent_objects: dict[str, IrIntent] = {}
         self._intent_revisions: dict[str, int] = {}
@@ -733,7 +791,9 @@ class IrLiveRuntime(IrRuntime):
         key = (str(symbol), str(contract))
         value = reason or None
         previous = self._quote_blocked.get(key)
-        event_ts = ts or self._watermark or datetime.now()
+        event_ts = (
+            _local_naive(ts) if ts is not None else (self._watermark or datetime.now())
+        )
         if value is None:
             if previous is None:
                 return False
@@ -822,7 +882,9 @@ class IrLiveRuntime(IrRuntime):
         previous = self._live_block_reason
         self._live_block_reason = value
         self._live_block_detail = detail
-        event_ts = ts or self._watermark or datetime.now()
+        event_ts = (
+            _local_naive(ts) if ts is not None else (self._watermark or datetime.now())
+        )
         if value is not None:
             self._cancel_pending_opens(
                 value,
@@ -963,6 +1025,7 @@ class IrLiveRuntime(IrRuntime):
     # ---- 行情门禁 ----
     def register_bar(self, bar: Bar) -> bool:
         """只接受完整 final bar；provisional/partial/非 final 一律拒绝。"""
+        bar = _local_bar(bar)
         reason = bar_rejection_reason(bar)
         if reason is not None:
             self._reject_bar(bar, reason)
@@ -975,6 +1038,7 @@ class IrLiveRuntime(IrRuntime):
         provisional/partial/非 final bar 直接拒绝，不推进 ``_decided`` /
         ``last_bars`` / 条件求值（F-82：forming 只可展示，不可驱动策略）。
         """
+        bar = _local_bar(bar)
         reason = bar_rejection_reason(bar)
         if reason is not None:
             self._reject_bar(bar, reason)
@@ -983,6 +1047,7 @@ class IrLiveRuntime(IrRuntime):
 
     def on_execution_bar(self, bar: Bar) -> None:
         """执行撮合前再次门禁：provisional/partial 执行 bar 不得成交。"""
+        bar = _local_bar(bar)
         reason = bar_rejection_reason(bar)
         if reason is not None:
             self._reject_bar(bar, reason)
@@ -1004,7 +1069,8 @@ class IrLiveRuntime(IrRuntime):
         last_close: datetime | None = None
         last_bar_ts: dict[tuple[str, str], datetime] = {}
         for (symbol, tf), items in bars.items():
-            for bar in items:
+            for raw_bar in items:
+                bar = _local_bar(raw_bar)
                 if bar_rejection_reason(bar) is not None:
                     continue
                 super().register_bar(bar)
@@ -1054,6 +1120,7 @@ class IrLiveRuntime(IrRuntime):
         if not self._live:
             super().advance_to(event_ts)
             return
+        event_ts = _local_naive(event_ts)
         if self._watermark is None or event_ts > self._watermark:
             self._watermark = event_ts
         for intent in list(self._pending.values()):
@@ -1065,16 +1132,34 @@ class IrLiveRuntime(IrRuntime):
             self._cancel(intent, "EXECUTION_BAR_MISSING", event_ts)
 
     def _next_execution_open(
-        self, symbol: str, signal_close_ts: datetime
+        self,
+        symbol: str,
+        signal_close_ts: datetime,
+        signal_timeframe: str | None = None,
     ) -> datetime | None:
-        """先查真实 bar 序列；live 超出历史后按交易 session 预测下一根开盘。"""
+        """先查真实 bar 序列；live 超出历史后按交易 session 预测下一根开盘。
+
+        C5 P0：1m→1m 时 ``signal_close_ts`` 本身就是紧邻下一根执行 bar 的
+        开盘，必须用 ``>=``/``inclusive``；严格 ``>`` 会跳过一根到
+        ``bar.ts+2m``。跨周期与 3m→3m 保持原严格 ``>`` 口径。
+        """
         opens = self._exec_open_ts.get(symbol) or []
-        index = bisect_right(opens, signal_close_ts)
+        immediate_next_bar = signal_timeframe == self._execution_tf == "1m"
+        index = (
+            bisect_left(opens, signal_close_ts)
+            if immediate_next_bar
+            else bisect_right(opens, signal_close_ts)
+        )
         if index < len(opens):
             return opens[index]
         if not self._live:
             return None
-        return next_interval_open(symbol, signal_close_ts, self._exec_minutes)
+        return next_interval_open(
+            symbol,
+            signal_close_ts,
+            self._exec_minutes,
+            inclusive=immediate_next_bar,
+        )
 
     def execution_window(self, bar: Bar) -> tuple[LiveIntent, ...]:
         """把本根执行 bar 的 PENDING intent 交给 trade_gateway（不撮合）。
@@ -1974,10 +2059,15 @@ class IrLiveRuntime(IrRuntime):
         """恢复状态/ownership/去重水位；PENDING intent 与指标缓存不恢复。"""
         if snapshot.instance_id != self.instance_id or snapshot.kind != LIVE_KIND_IR:
             raise ValidationError("恢复快照与运行时实例/kind 不匹配")
-        if snapshot.watermark is not None and (
-            self._watermark is None or snapshot.watermark > self._watermark
+        # C5：DB timestamptz 读出为 aware，运行时 bar/水位是 naive 本地时间；
+        # 恢复边界统一换回本地 naive，避免 aware/naive 混比 TypeError。
+        watermark = (
+            _local_naive(snapshot.watermark) if snapshot.watermark is not None else None
+        )
+        if watermark is not None and (
+            self._watermark is None or watermark > self._watermark
         ):
-            self._watermark = snapshot.watermark
+            self._watermark = watermark
         self._seq = snapshot.last_event_seq
         self._intent_records.clear()
         self._intent_objects.clear()
@@ -1998,17 +2088,23 @@ class IrLiveRuntime(IrRuntime):
             state.machine_state = item.machine_state
             state.phase = item.phase
             state.reason = item.reason
-            state.last_bars = dict(item.last_bars)
+            state.last_bars = {
+                tf: _local_naive(bar_ts) for tf, bar_ts in item.last_bars.items()
+            }
             state.cooldown = dict(item.cooldown)
             state.data_gap = item.data_gap
             state.error_state = item.error_state
             state.last_condition = item.last_condition
-            state.last_evaluated_by_tf = dict(item.last_evaluated_by_tf)
+            state.last_evaluated_by_tf = {
+                tf: _local_naive(bar_ts)
+                for tf, bar_ts in item.last_evaluated_by_tf.items()
+            }
         for decided in snapshot.decided:
+            bar_ts = _local_naive(decided.bar_ts)
             key = (decided.symbol, decided.timeframe, decided.rule_id)
             previous = self._decided.get(key)
-            if previous is None or decided.bar_ts > previous:
-                self._decided[key] = decided.bar_ts
+            if previous is None or bar_ts > previous:
+                self._decided[key] = bar_ts
         self._decided_fingerprint = {}
         self._ownership = {
             view.symbol: IrOwnership(
@@ -2017,7 +2113,7 @@ class IrLiveRuntime(IrRuntime):
                 direction=view.direction,
                 opened_qty=view.opened_qty,
                 remaining_qty=view.remaining_qty,
-                acquired_at=view.acquired_at,
+                acquired_at=_local_naive(view.acquired_at),
             )
             for view in snapshot.ownership
         }
@@ -2026,15 +2122,13 @@ class IrLiveRuntime(IrRuntime):
         self._positions.clear()
         for symbol, opens in self._exec_open_ts.items():
             self._exec_bar_index[symbol] = (
-                bisect_right(opens, snapshot.watermark)
-                if snapshot.watermark is not None
-                else 0
+                bisect_right(opens, watermark) if watermark is not None else 0
             )
         self._recovering = True
-        if snapshot.watermark is not None:
+        if watermark is not None:
             self._emit(
                 "RECOVERY_STARTED",
-                ts=snapshot.watermark,
+                ts=watermark,
                 payload={
                     "last_event_seq": snapshot.last_event_seq,
                     "pending_intents_dropped": True,
@@ -2047,7 +2141,7 @@ class IrLiveRuntime(IrRuntime):
         if not self._recovering:
             return
         self._recovering = False
-        event_ts = ts or self._watermark
+        event_ts = _local_naive(ts) if ts is not None else self._watermark
         if event_ts is not None:
             self._emit(
                 "RECOVERY_COMPLETED",
@@ -2277,7 +2371,9 @@ class LiveIntentBook:
         active_key = self._active.get((symbol, rule_id))
         if active_key is not None and active_key != key:
             self._transition(active_key, "SUPERSEDED", "新信号取代旧 intent", signal_bar_close_ts)
-        execution_open_ts = self.next_execution_open(symbol, signal_bar_close_ts)
+        execution_open_ts = self.next_execution_open(
+            symbol, signal_bar_close_ts, signal_timeframe
+        )
         intent = LiveIntent(
             intent_id=f"intent-{key[:16]}",
             intent_key=key,
@@ -2336,14 +2432,32 @@ class LiveIntentBook:
             self.cancel(key, "EXECUTION_BAR_MISSING", signal_bar_close_ts)
         return self._entries[key].intent
 
-    def next_execution_open(self, symbol: str, signal_close_ts: datetime) -> datetime | None:
+    def next_execution_open(
+        self,
+        symbol: str,
+        signal_close_ts: datetime,
+        signal_timeframe: str | None = None,
+    ) -> datetime | None:
+        """紧邻信号收盘的执行 bar 开盘；1m→1m 用 ``>=`` 不跳根。"""
         opens = self._exec_opens.get(symbol) or []
-        index = bisect_right(opens, signal_close_ts)
+        immediate_next_bar = (
+            signal_timeframe == self.execution_timeframe == "1m"
+        )
+        index = (
+            bisect_left(opens, signal_close_ts)
+            if immediate_next_bar
+            else bisect_right(opens, signal_close_ts)
+        )
         if index < len(opens):
             return opens[index]
         if not self._live:
             return None
-        return next_interval_open(symbol, signal_close_ts, self._exec_minutes)
+        return next_interval_open(
+            symbol,
+            signal_close_ts,
+            self._exec_minutes,
+            inclusive=immediate_next_bar,
+        )
 
     def executable(self, symbol: str, ts: datetime) -> list[LiveIntent]:
         """返回本执行窗口内的 PENDING intent（交给 sandbox executor）。"""
@@ -3055,7 +3169,10 @@ class CodeLiveRuntime:
                 "CODE_INVALID", "CODE 运行时缺少策略源码", instance_id=spec.instance_id
             )
         self.spec = spec
-        self._bars = {key: list(value) for key, value in bars.items()}
+        # C5：执行窗口索引与入口 bar 必须同一时序口径（本地 naive）。
+        self._bars = {
+            key: [_local_bar(bar) for bar in value] for key, value in bars.items()
+        }
         self._symbols = _plan_symbols(spec.plan)
         self._execution_tf = _runtime_text(
             spec.runtime_config, "execution_timeframe", "execution"
@@ -3161,7 +3278,9 @@ class CodeLiveRuntime:
         key = (str(symbol), str(contract))
         value = reason or None
         previous = self._quote_blocked.get(key)
-        event_ts = ts or self._watermark or datetime.now()
+        event_ts = (
+            _local_naive(ts) if ts is not None else (self._watermark or datetime.now())
+        )
         if value is None:
             if previous is None:
                 return False
@@ -3233,7 +3352,9 @@ class CodeLiveRuntime:
         previous = self._live_block_reason
         self._live_block_reason = value
         self._live_block_detail = detail
-        event_ts = ts or self._watermark or datetime.now()
+        event_ts = (
+            _local_naive(ts) if ts is not None else (self._watermark or datetime.now())
+        )
         if value is not None:
             self._book.cancel_pending_opens(value, event_ts)
             self._emit(
@@ -3313,6 +3434,7 @@ class CodeLiveRuntime:
     # ---- 驱动 ----
     def register_bar(self, bar: Bar) -> bool:
         """只接受完整 final bar；provisional/partial/非 final 一律拒绝。"""
+        bar = _local_bar(bar)
         reason = bar_rejection_reason(bar)
         if reason is not None:
             self._rejected_bars[reason] += 1
@@ -3332,7 +3454,8 @@ class CodeLiveRuntime:
         last_close: datetime | None = None
         last_bar_ts: dict[tuple[str, str], datetime] = {}
         for (symbol, timeframe), items in bars.items():
-            for bar in items:
+            for raw_bar in items:
+                bar = _local_bar(raw_bar)
                 if bar_rejection_reason(bar) is not None:
                     continue
                 if self.register_bar(bar):
@@ -3371,6 +3494,7 @@ class CodeLiveRuntime:
             self._watermark = last_close
 
     def advance_to(self, event_ts: datetime) -> None:
+        event_ts = _local_naive(event_ts)
         if self._watermark is None or event_ts > self._watermark:
             self._watermark = event_ts
         self._book.expire(event_ts, cancel_at_deadline=not self._live)
@@ -3381,12 +3505,14 @@ class CodeLiveRuntime:
         provisional/partial/非 final 执行 bar 不得触发执行窗口（F-82）；
         与信号门禁一致，避免外部驱动绕过 ``register_bar``。
         """
+        bar = _local_bar(bar)
         if bar_rejection_reason(bar) is not None:
             return []
         return self._book.executable(bar.symbol, bar.ts)
 
     def execution_window(self, bar: Bar) -> tuple[LiveIntent, ...]:
         """生产 SIM 执行窗口：校验后 PENDING → EXECUTING（不撮合）。"""
+        bar = _local_bar(bar)
         reason = bar_rejection_reason(bar)
         if reason is not None:
             self._rejected_bars[reason] += 1
@@ -3451,6 +3577,7 @@ class CodeLiveRuntime:
 
         生产 SIM 由 :meth:`evaluate_signal_bar` 在 bwrap worker 内执行。
         """
+        bar = _local_bar(bar)
         if not self._accept_signal_bar(bar, rule_id):
             return
         close_ts = bar.ts + timedelta(minutes=bar.interval_minutes)
@@ -3618,27 +3745,37 @@ class CodeLiveRuntime:
         """恢复用户 state/ownership/去重水位；intent 与行情缓存不恢复。"""
         if snapshot.instance_id != self.spec.instance_id or snapshot.kind != LIVE_KIND_CODE:
             raise ValidationError("恢复快照与运行时实例/kind 不匹配")
-        if snapshot.watermark is not None and (
-            self._watermark is None or snapshot.watermark > self._watermark
+        # C5：DB timestamptz 读出为 aware；统一换回本地 naive 再比较/落内存。
+        watermark = (
+            _local_naive(snapshot.watermark) if snapshot.watermark is not None else None
+        )
+        if watermark is not None and (
+            self._watermark is None or watermark > self._watermark
         ):
-            self._watermark = snapshot.watermark
+            self._watermark = watermark
         self._seq = snapshot.last_event_seq
         self._live_exec_seen.clear()
         self._states = {
-            (item.symbol, item.rule_id): dict(item.user_state)
+            (item.symbol, item.rule_id): self._normalize_user_state(item.user_state)
             for item in snapshot.states
         }
         for decided in snapshot.decided:
+            bar_ts = _local_naive(decided.bar_ts)
             key = (decided.symbol, decided.timeframe, decided.rule_id)
             previous = self._decided.get(key)
-            if previous is None or decided.bar_ts > previous:
-                self._decided[key] = decided.bar_ts
-        self._book.restore_ownership(snapshot.ownership)
+            if previous is None or bar_ts > previous:
+                self._decided[key] = bar_ts
+        self._book.restore_ownership(
+            [
+                replace(view, acquired_at=_local_naive(view.acquired_at))
+                for view in snapshot.ownership
+            ]
+        )
         self._recovering = True
-        if snapshot.watermark is not None:
+        if watermark is not None:
             self._emit(
                 "RECOVERY_STARTED",
-                ts=snapshot.watermark,
+                ts=watermark,
                 payload={
                     "last_event_seq": snapshot.last_event_seq,
                     "pending_intents_dropped": True,
@@ -3646,11 +3783,23 @@ class CodeLiveRuntime:
                 reason="恢复快照只恢复状态/ownership/水位，不恢复 PENDING intent",
             )
 
+    @staticmethod
+    def _normalize_user_state(user_state: Mapping[str, object]) -> dict[str, object]:
+        """用户 state 深拷贝；``last_bars`` 中的时间统一为本地 naive（C5）。"""
+        state = dict(user_state)
+        last_bars = state.get("last_bars")
+        if isinstance(last_bars, Mapping):
+            state["last_bars"] = {
+                str(tf): _local_naive(ts) if isinstance(ts, datetime) else ts
+                for tf, ts in last_bars.items()
+            }
+        return state
+
     def complete_recovery(self, ts: datetime | None = None) -> None:
         if not self._recovering:
             return
         self._recovering = False
-        event_ts = ts or self._watermark
+        event_ts = _local_naive(ts) if ts is not None else self._watermark
         if event_ts is not None:
             self._emit(
                 "RECOVERY_COMPLETED",
@@ -3964,14 +4113,20 @@ class CodeLiveRuntime:
                 )
                 continue
             if action == "OPEN":
-                # 跨 rule 唯一性：同 symbol 只允许一个活动 OPEN（与
-                # strategy_order_intents 活动唯一索引 / max_open_per_symbol=1
-                # 对齐）。同 rule 的旧 intent 交给 book.create 的 SUPERSEDED。
+                # 同 symbol 只允许一个活动 OPEN（与 strategy_order_intents
+                # 活动唯一索引 / max_open_per_symbol=1 对齐），**同 rule 的
+                # PENDING 也不得被新信号 SUPERSEDED**：1m→1m 时每根信号都
+                # 会命中上一根留下的 PENDING，supersede 会让窗口永远追不上
+                # （C5 P0）。必须等待执行窗口完成（PENDING→EXECUTING）或
+                # 成交/取消后再由下一根信号重新评估。
                 owner_intent = self._book.active_open(symbol)
-                if owner_intent is not None and (
-                    owner_intent.rule_id != rule_id
-                    or owner_intent.status != "PENDING"
-                ):
+                if owner_intent is not None:
+                    if owner_intent.rule_id != rule_id:
+                        reason_text = "同品种已有其他规则的活动 OPEN intent，不重复开仓"
+                    elif owner_intent.status == "PENDING":
+                        reason_text = "本规则已有待执行的 OPEN intent，等待执行窗口完成"
+                    else:
+                        reason_text = "本规则已有执行中的 OPEN intent，不重复开仓"
                     self._emit(
                         "POSITION_HELD_BLOCKED",
                         ts=close_ts,
@@ -3984,11 +4139,7 @@ class CodeLiveRuntime:
                             "owner_intent_key": owner_intent.intent_key,
                             "owner_status": owner_intent.status,
                         },
-                        reason=(
-                            "同品种已有其他规则的活动 OPEN intent，不重复开仓"
-                            if owner_intent.rule_id != rule_id
-                            else "本规则已有执行中的 OPEN intent，不重复开仓"
-                        ),
+                        reason=reason_text,
                     )
                     continue
             if action == "CLOSE":
@@ -4152,6 +4303,10 @@ class CodeLiveRuntime:
             instance_id=self.spec.instance_id,
             limits=LIVE_CODE_SANDBOX_LIMITS,
             event_timeout_seconds=self._sandbox_timeout,
+            # B8-C3：必须显式指定 CODE worker；默认值仍是旧 strategy_worker（SDK v1），
+            # 会以 0 个 Strategy 子类初始化失败。
+            worker_module=LIVE_CODE_WORKER_MODULE,
+            data_dir=None,
         )
         try:
             await sandbox.start(self._sandbox_init_payload())
@@ -4212,6 +4367,7 @@ class CodeLiveRuntime:
 
     async def evaluate_signal_bar(self, bar: Bar, rule_id: str) -> None:
         """生产 SIM：沙箱存在时在 bwrap worker 内执行；否则走父进程 replay 路径。"""
+        bar = _local_bar(bar)
         if self._sandbox is None:
             self.on_signal_bar(bar, rule_id)
             return

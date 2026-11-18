@@ -360,6 +360,7 @@ async def test_live_bar_loop_persists_before_publish(
     monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
     monkeypatch.setattr(supervisor, "_ensure_account_unchanged", fake_account)
     monkeypatch.setattr(strategy_core, "heartbeat", fake_heartbeat)
+    _allow_ownership(monkeypatch)
     runtime = create_live_runtime(spec, bars={})
     runtime.enable_live()
     await supervisor._consume_live_bars(runtime, live, bus)  # type: ignore[arg-type]
@@ -373,12 +374,40 @@ async def test_live_bar_loop_persists_before_publish(
     assert len(calls) >= 2
 
 
+class _FakeSessionContext:
+    """replace ``database.session()``：本文件不连 DB。"""
+
+    async def __aenter__(self) -> object:
+        return object()
+
+    async def __aexit__(self, *exc: object) -> bool:
+        return False
+
+
+class _FakeDatabase:
+    def session(self) -> _FakeSessionContext:
+        return _FakeSessionContext()
+
+
+def _allow_ownership(monkeypatch: pytest.MonkeyPatch) -> None:
+    """放行发单前 ownership 预检（本文件不连 DB）。"""
+
+    async def fake_reserve(
+        _session: object, _reservations: object
+    ) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(strategy_core, "database", _FakeDatabase())
+    monkeypatch.setattr(strategy_core, "reserve_open_ownership", fake_reserve)
+
+
 class _OrderBus:
     """按给定 (channel, payload) 序列产出的总线；记录发布报单。"""
 
     def __init__(self, messages: list[tuple[str, dict[str, object]]]) -> None:
         self._messages = messages
         self.published: list[dict[str, object]] = []
+        self.cancels: list[dict[str, object]] = []
 
     async def subscribe(
         self, *_channels: str
@@ -388,6 +417,9 @@ class _OrderBus:
 
     async def publish_order_command(self, payload: dict[str, object]) -> None:
         self.published.append(payload)
+
+    async def publish_order_cancel(self, payload: dict[str, object]) -> None:
+        self.cancels.append(payload)
 
 
 class _FakeRuntime:
@@ -1160,6 +1192,7 @@ async def test_code_sandbox_parent_publishes_trade_order_after_flush(
     monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
     monkeypatch.setattr(supervisor, "_ensure_account_unchanged", fake_account)
     monkeypatch.setattr(strategy_core, "heartbeat", fake_heartbeat)
+    _allow_ownership(monkeypatch)
 
     runtime = create_live_runtime(spec, bars={})
     runtime.enable_live()
@@ -1367,3 +1400,226 @@ async def test_quote_gate_is_per_symbol_contract(
     unavailable.clear()
     await supervisor._apply_live_execution_gate(runtime, live, cu_bar)
     assert runtime.quote_calls[-1] == ("cu", "cu2510", None)
+
+
+# ---------------------------------------------------------------- C5 P0 ownership 并发/恢复
+# 2026-11-18 事故：IR+CODE 同账号同品种并发开仓 → 柜台 2 手、ownership 1 条；
+# SIM 重启又因“非 LIVE”跳过 ownership↔柜台对账。以下锁定核心纪律：
+# ① 发单前占位冲突 → 后到 intent 取消且不发布；② SIM 恢复同样对账，
+# 差异/快照不可用保持只减仓（不重复开仓）。
+
+
+def _open_intent() -> LiveIntent:
+    return LiveIntent(
+        intent_id="intent-open-1",
+        intent_key="key-open-1",
+        instance_id="si-live-loop",
+        account_id=7,
+        rule_id="s1",
+        symbol="rb",
+        contract="rb2510",
+        action="OPEN",
+        direction="LONG",
+        quantity=Decimal("1"),
+        quantity_mode="RISK",
+        requested_lots=1,
+        signal_bar_close_ts=datetime(2026, 1, 5, 9, 0),
+        signal_bar_close=Decimal("3500"),
+        signal_timeframe="15m",
+        execution_timeframe="1m",
+        execution_open_ts=datetime(2026, 1, 5, 9, 16),
+        status="EXECUTING",
+    )
+
+
+async def test_open_publish_blocked_when_symbol_owned_by_other_instance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """发单前 ownership 占位冲突：后到 OPEN 取消且绝不发布 trade.order。"""
+    audits: list[tuple[str, dict[str, object]]] = []
+
+    async def fake_reserve(
+        _session: object, reservations: object
+    ) -> set[str]:
+        return {item.intent_key for item in reservations}  # type: ignore[attr-defined]
+
+    async def fake_audit(action: str, _actor: str, detail: dict[str, object]) -> None:
+        audits.append((action, detail))
+
+    async def fake_flush(*_args: object, **_kwargs: object) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(strategy_core, "database", _FakeDatabase())
+    monkeypatch.setattr(strategy_core, "reserve_open_ownership", fake_reserve)
+    monkeypatch.setattr(strategy_core, "record_audit", fake_audit)
+    supervisor = strategy_core.StrategySupervisor()
+    monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
+    bus = _OrderBus([])
+    runtime = _FakeRuntime()
+
+    await supervisor._publish_live_intents(
+        bus, runtime, _live(), (_open_intent(),), Decimal("3500")  # type: ignore[arg-type]
+    )
+
+    assert runtime.cancelled == [("key-open-1", "OWNERSHIP_CONFLICT")]
+    assert runtime.attached == []
+    assert bus.published == []
+    assert [item[0] for item in audits] == ["strategy.ownership_conflict_skipped"]
+    assert audits[0][1]["published"] is False
+
+
+async def test_open_publish_fails_closed_when_precheck_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """预检/占位自身异常必须 fail-closed：本批 OPEN 不发单并写审计。"""
+    audits: list[str] = []
+
+    async def broken_reserve(_session: object, _items: object) -> set[str]:
+        raise RuntimeError("pg unavailable")
+
+    async def fake_audit(action: str, _actor: str, _detail: dict[str, object]) -> None:
+        audits.append(action)
+
+    async def fake_flush(*_args: object, **_kwargs: object) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(strategy_core, "database", _FakeDatabase())
+    monkeypatch.setattr(strategy_core, "reserve_open_ownership", broken_reserve)
+    monkeypatch.setattr(strategy_core, "record_audit", fake_audit)
+    supervisor = strategy_core.StrategySupervisor()
+    monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
+    bus = _OrderBus([])
+    runtime = _FakeRuntime()
+
+    await supervisor._publish_live_intents(
+        bus, runtime, _live(), (_open_intent(),), Decimal("3500")  # type: ignore[arg-type]
+    )
+
+    assert runtime.cancelled == [("key-open-1", "OWNERSHIP_CONFLICT")]
+    assert bus.published == []
+    assert audits == [
+        "strategy.ownership_precheck_failed",
+        "strategy.ownership_conflict_skipped",
+    ]
+
+
+async def test_sim_recovery_checks_ownership_against_broker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SIM 重启不得跳过 ownership↔柜台对账；差异直接返回（保持只减仓）。"""
+    calls: list[tuple[str, int | None]] = []
+
+    async def fake_consistency(
+        _session: object,
+        *,
+        instance_id: str,
+        account_id: int | None,
+        snapshot: object = None,  # noqa: ARG001 - 与真实签名一致，本用例不用
+    ) -> list[str]:
+        calls.append((instance_id, account_id))
+        return ["ag/ag2702/LONG: ownership=1 broker=2"]
+
+    monkeypatch.setattr(strategy_core, "database", _FakeDatabase())
+    monkeypatch.setattr(
+        strategy_core, "evaluate_ownership_consistency", fake_consistency
+    )
+
+    diffs = await strategy_core.StrategySupervisor()._recovery_ownership_diffs(_live())
+
+    assert calls == [("si-live-loop", 7)]
+    assert diffs == ["ag/ag2702/LONG: ownership=1 broker=2"]
+
+
+def _recovering_runtime() -> object:
+    from futures_trading.trading.application.strategy_live_runtime import (
+        LiveRuntimeSnapshot,
+    )
+
+    runtime = create_live_runtime(_live().spec, bars={})
+    runtime.enable_live()
+    runtime.restore_snapshot(
+        LiveRuntimeSnapshot(
+            instance_id="si-live-loop",
+            kind="IR",
+            last_event_seq=0,
+            watermark=None,
+            states=(),
+            decided=(),
+            ownership=(),
+        )
+    )
+    assert runtime.recovering is True
+    return runtime
+
+
+async def test_recovery_diff_keeps_reduce_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """重启发现 ownership 1 vs 柜台 2：保持恢复保护期，不放行新开仓。"""
+    from futures_trading.trading.application.strategy_live_recovery import (
+        IntentRecoveryReport,
+    )
+
+    async def fake_recover(*_args: object, **_kwargs: object) -> IntentRecoveryReport:
+        return IntentRecoveryReport()
+
+    async def fake_diffs(_live_instance: object) -> list[str]:
+        return ["ag/ag2702/LONG: ownership=1 broker=2"]
+
+    async def fake_flush(*_args: object, **_kwargs: object) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(strategy_core, "database", _FakeDatabase())
+    monkeypatch.setattr(strategy_core, "recover_instance_intents", fake_recover)
+    supervisor = strategy_core.StrategySupervisor()
+    monkeypatch.setattr(supervisor, "_recovery_ownership_diffs", fake_diffs)
+    monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
+    runtime = _recovering_runtime()
+
+    await supervisor._retry_live_recovery(
+        runtime, _live(), _OrderBus([])  # type: ignore[arg-type]
+    )
+
+    assert runtime.recovering is True  # type: ignore[attr-defined]
+
+
+async def test_recovery_completes_only_when_consistent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """订单收敛且 ownership↔柜台一致后才解除恢复保护期（只一次）。"""
+    from futures_trading.trading.application.strategy_live_recovery import (
+        IntentRecoveryReport,
+    )
+
+    audits: list[str] = []
+
+    async def fake_recover(*_args: object, **_kwargs: object) -> IntentRecoveryReport:
+        return IntentRecoveryReport()
+
+    async def fake_diffs(_live_instance: object) -> list[str]:
+        return []
+
+    async def fake_flush(*_args: object, **_kwargs: object) -> set[str]:
+        return set()
+
+    async def fake_audit(action: str, _actor: str, _detail: dict[str, object]) -> None:
+        audits.append(action)
+
+    async def fake_log(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr(strategy_core, "database", _FakeDatabase())
+    monkeypatch.setattr(strategy_core, "recover_instance_intents", fake_recover)
+    monkeypatch.setattr(strategy_core, "record_audit", fake_audit)
+    monkeypatch.setattr(strategy_core, "log_message", fake_log)
+    supervisor = strategy_core.StrategySupervisor()
+    monkeypatch.setattr(supervisor, "_recovery_ownership_diffs", fake_diffs)
+    monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
+    runtime = _recovering_runtime()
+
+    await supervisor._retry_live_recovery(
+        runtime, _live(), _OrderBus([])  # type: ignore[arg-type]
+    )
+
+    assert runtime.recovering is False  # type: ignore[attr-defined]
+    assert audits == ["strategy.recovery_completed"]

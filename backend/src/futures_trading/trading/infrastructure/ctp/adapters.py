@@ -677,7 +677,10 @@ class CtpMarketData(MarketDataPort):
             return
         error_id = int(item.get("error_id") or 0)
         error_msg = str(item.get("error_msg") or "")
-        ok = error_id == 0 and kind == SUBSCRIBE_RESULT
+        # 订阅/退订都以柜台 ErrorID 判定成败：error_id=0（含 "CTP:No Error"）即成功。
+        # 旧实现要求 kind == SUBSCRIBE_RESULT，把成功的退订回执（error_id=0）判成失败，
+        # 触发 mark_unsubscribe_failed → 每轮重试并写回 subscribed+unknown（C5 现场）。
+        ok = error_id == 0
         if kind == SUBSCRIBE_RESULT and error_id != 0:
             logger.error("CTP 订阅被拒 contract=%s error_id=%s: %s", contract, error_id, error_msg or "-")
         elif kind == UNSUBSCRIBE_RESULT and error_id != 0:

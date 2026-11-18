@@ -601,3 +601,230 @@ async def test_ownership_query_is_account_scoped(recovery_db) -> None:
         )
     # 账号 8 的归属不会被当成账号 7 的 ownership；快照为空 → 一致。
     assert diffs == []
+
+
+async def test_ownership_one_vs_broker_two_blocks_recovery(recovery_db) -> None:
+    """C5 P0：SIM 重启时 ownership=1、柜台=2 必须判差异并保持只减仓。
+
+    C5 事故中 SIM 因“非 LIVE”跳过 ownership↔柜台对账，柜台 2 手而
+    ownership 只有 1 条仍报 can_trade=true。该用例锁定数字口径：
+    差异 → recovery payload can_trade=false；快照不可用同样阻断。
+    """
+    async with recovery_db.session() as session:
+        session.add(
+            StrategyPositionOwnership(
+                instance_id="si-own-mismatch",
+                account_id=7,
+                symbol="ag",
+                contract="ag2702",
+                direction="LONG",
+                rule_id="s1",
+                opened_qty=Decimal("1"),
+                remaining_qty=Decimal("1"),
+                acquired_at=datetime(2026, 1, 5, 9, 16),
+            )
+        )
+    broker_two = BrokerPositionSnapshot(
+        positions=[_position("ag2702", "LONG", "2")],
+        state=SNAPSHOT_OK,
+    )
+    async with recovery_db.session() as session:
+        diffs = await recovery.evaluate_ownership_consistency(
+            session,
+            instance_id="si-own-mismatch",
+            account_id=7,
+            snapshot=broker_two,
+        )
+    assert len(diffs) == 1
+    assert diffs[0].startswith("ag/ag2702/LONG: ownership=1.0000 broker=2")
+    payload = recovery.recovery_audit_payload(
+        "si-own-mismatch", recovery.IntentRecoveryReport(), ownership_diffs=diffs
+    )
+    assert payload["ownership_diffs"] == diffs
+    assert payload["can_trade"] is False
+
+    unavailable = BrokerPositionSnapshot(positions=[], state="missing")
+    async with recovery_db.session() as session:
+        diffs_missing = await recovery.evaluate_ownership_consistency(
+            session,
+            instance_id="si-own-mismatch",
+            account_id=7,
+            snapshot=unavailable,
+        )
+    assert diffs_missing == ["BROKER_POSITION_SNAPSHOT_MISSING"]
+    assert (
+        recovery.recovery_audit_payload(
+            "si-own-mismatch",
+            recovery.IntentRecoveryReport(),
+            ownership_diffs=diffs_missing,
+        )["can_trade"]
+        is False
+    )
+
+
+async def test_recovery_open_executed_rebuilds_ownership(recovery_db) -> None:
+    """成交后重启（ownership 未落库）：按订单累计成交重建归属，不重复开仓。"""
+    async with recovery_db.session() as session:
+        session.add(
+            StrategyPositionOwnership(
+                instance_id="si-recovery",
+                account_id=7,
+                symbol="ag",
+                contract="ag2702",
+                direction="LONG",
+                rule_id="s1",
+                opened_qty=Decimal("1"),
+                remaining_qty=Decimal("0"),
+                reserved_qty=Decimal("1"),
+                acquired_at=datetime(2026, 1, 5, 9, 16),
+            )
+        )
+    async with recovery_db.session() as session:
+        session.add(
+            _intent(
+                intent_id="i-open-executed",
+                status="EXECUTING",
+                order_ids="o-open-executed",
+                symbol="ag",
+                contract="ag2702",
+            )
+        )
+    async with recovery_db.session() as session:
+        session.add(
+            _order_row(
+                order_id="o-open-executed",
+                status="FILLED",
+                quantity="1",
+                filled="1",
+            )
+        )
+    async with recovery_db.session() as session:
+        report = await recover_instance_intents(
+            session, instance_id="si-recovery", account_id=7
+        )
+    assert report.executed == 1
+    async with recovery_db.session() as session:
+        rows = list(
+            (
+                await session.execute(
+                    select(StrategyPositionOwnership).where(
+                        StrategyPositionOwnership.instance_id == "si-recovery"
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert len(rows) == 1
+    assert Decimal(rows[0].remaining_qty) == Decimal("1")
+    assert Decimal(rows[0].reserved_qty) == Decimal("0")
+    assert rows[0].released_at is None
+
+
+async def test_recovery_open_rejected_releases_reservation(recovery_db) -> None:
+    """拒单后重启：占位释放（reservation 原因），允许下一根重新评估。"""
+    async with recovery_db.session() as session:
+        session.add(
+            StrategyPositionOwnership(
+                instance_id="si-recovery",
+                account_id=7,
+                symbol="ag",
+                contract="ag2702",
+                direction="LONG",
+                rule_id="s1",
+                opened_qty=Decimal("1"),
+                remaining_qty=Decimal("0"),
+                reserved_qty=Decimal("1"),
+                acquired_at=datetime(2026, 1, 5, 9, 16),
+            )
+        )
+    async with recovery_db.session() as session:
+        session.add(
+            _intent(
+                intent_id="i-open-rejected",
+                status="EXECUTING",
+                order_ids="o-open-rejected",
+                symbol="ag",
+                contract="ag2702",
+            )
+        )
+    async with recovery_db.session() as session:
+        session.add(
+            _order_row(
+                order_id="o-open-rejected",
+                status="REJECTED",
+                quantity="1",
+                filled="0",
+            )
+        )
+    async with recovery_db.session() as session:
+        report = await recover_instance_intents(
+            session, instance_id="si-recovery", account_id=7
+        )
+    assert report.rejected == 1
+    async with recovery_db.session() as session:
+        row = (
+            await session.execute(
+                select(StrategyPositionOwnership).where(
+                    StrategyPositionOwnership.instance_id == "si-recovery"
+                )
+            )
+        ).scalar_one()
+    assert row.released_at is not None
+    assert row.release_reason == recovery.RESERVATION_RELEASE_REASON
+    assert Decimal(row.reserved_qty) == Decimal("0")
+
+
+async def test_recovery_close_filled_reduces_ownership(recovery_db) -> None:
+    """平仓成交后重启：按成交回减 ownership，减到 0 释放 FLAT。"""
+    async with recovery_db.session() as session:
+        session.add(
+            StrategyPositionOwnership(
+                instance_id="si-recovery",
+                account_id=7,
+                symbol="ag",
+                contract="ag2702",
+                direction="LONG",
+                rule_id="s1",
+                opened_qty=Decimal("1"),
+                remaining_qty=Decimal("1"),
+                reserved_qty=Decimal("0"),
+                acquired_at=datetime(2026, 1, 5, 9, 16),
+            )
+        )
+    async with recovery_db.session() as session:
+        session.add(
+            _intent(
+                intent_id="i-close-executed",
+                status="EXECUTING",
+                action="CLOSE",
+                order_ids="o-close-executed",
+                symbol="ag",
+                contract="ag2702",
+            )
+        )
+    async with recovery_db.session() as session:
+        session.add(
+            _order_row(
+                order_id="o-close-executed",
+                status="FILLED",
+                quantity="1",
+                filled="1",
+            )
+        )
+    async with recovery_db.session() as session:
+        report = await recover_instance_intents(
+            session, instance_id="si-recovery", account_id=7
+        )
+    assert report.executed == 1
+    async with recovery_db.session() as session:
+        row = (
+            await session.execute(
+                select(StrategyPositionOwnership).where(
+                    StrategyPositionOwnership.instance_id == "si-recovery"
+                )
+            )
+        ).scalar_one()
+    assert Decimal(row.remaining_qty) == Decimal("0")
+    assert row.released_at is not None
+    assert row.release_reason == "FLAT"

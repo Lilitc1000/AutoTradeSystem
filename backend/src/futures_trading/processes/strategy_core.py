@@ -67,12 +67,15 @@ from ..trading.application.strategy_live_service import (
     load_live_instance,
 )
 from ..trading.application.strategy_live_store import (
+    OWNERSHIP_CONFLICT_REASON,
+    OwnershipReservation,
     load_runtime_snapshot,
     persist_events,
     persist_intents,
     persist_ownership,
     persist_runtime_progress,
     persist_symbol_states,
+    reserve_open_ownership,
 )
 from ..trading.application.strategy_runtime import (
     HISTORY_LIMIT,
@@ -719,13 +722,13 @@ class StrategySupervisor(ProcessBase):
             await bus.close()
 
     async def _recovery_ownership_diffs(self, live: LiveInstance) -> list[str]:
-        """LIVE 重启恢复必须与柜台持仓一致；SIM 保持原受控验证路径。
+        """重启恢复必须与柜台持仓一致（SIM/LIVE 同一口径，C5 P0）。
 
-        检查失败/快照不可用都返回差异（fail-closed → 只减仓），不允许把
-        “查不到柜台”当成一致。
+        不能因为非 LIVE 就跳过：2026-11-18 C5 事故中 SIM 下柜台 2 手、
+        ownership 只有 1 条，重启审计仍报 ``ownership_diffs=[]``。SIM 同样
+        读本账号柜台快照，快照不可用/查询失败/数量差异都返回差异
+        （fail-closed → 保持只减仓，由 monitor 周期复核）。
         """
-        if live.environment != "LIVE":
-            return []
         try:
             async with database.session() as session:
                 return await evaluate_ownership_consistency(
@@ -1044,6 +1047,12 @@ class StrategySupervisor(ProcessBase):
                 for payload, intent_key in payloads
                 if intent_key not in blocked
             ]
+        # C5 P0：剩余 OPEN 必须先按 DB 活动 ownership（account+symbol）原子
+        # 占位，冲突的 intent 直接取消、不报单——否则两个实例的成交会争用
+        # uq_strategy_ownership_active，后到者柜台有仓但 ownership 缺失。
+        payloads = await self._reserve_ownership_before_publish(
+            payloads, handed, runtime, live
+        )
         for payload, intent_key in payloads:
             order_id = order_id_for_payload(payload)
             if order_id:
@@ -1052,6 +1061,81 @@ class StrategySupervisor(ProcessBase):
         await self._flush_live(runtime, live)
         for payload, _intent_key in payloads:
             await bus.publish_order_command(payload)
+
+    async def _reserve_ownership_before_publish(
+        self,
+        payloads: list[tuple[dict[str, object], str]],
+        handed: tuple[LiveIntent, ...],
+        runtime: LiveRuntime,
+        live: LiveInstance,
+    ) -> list[tuple[dict[str, object], str]]:
+        """发单前 ownership 预检/原子占位；返回剔除冲突 OPEN 后的 payload。
+
+        占位键是 ``(account_id, symbol)``（DB 活动唯一索引），与报单顺序固定为
+        “占位 → intent 落库 → 发布 trade.order”。预检/占位自身失败一律
+        fail-closed（本批 OPEN 全部不发单），不允许绕过 DB 直接报单。
+        """
+        by_key = {intent_key for _payload, intent_key in payloads}
+        reservations = [
+            OwnershipReservation(
+                intent_key=intent.intent_key,
+                instance_id=live.instance_id,
+                account_id=live.account_id,
+                symbol=str(intent.symbol),
+                contract=str(intent.contract),
+                direction=str(intent.direction).upper(),
+                rule_id=str(intent.rule_id),
+                quantity=Decimal(intent.quantity),
+            )
+            for intent in handed
+            if intent.action == "OPEN" and intent.intent_key in by_key
+        ]
+        if not reservations:
+            return payloads
+        now = datetime.now()
+        try:
+            async with database.session() as session:
+                blocked = await reserve_open_ownership(session, reservations)
+        except Exception as exc:  # noqa: BLE001 - 预检失败必须 fail-closed，不报单
+            logger.error(
+                "实例 %s ownership 发单前预检失败，本批 OPEN 不发单：%s",
+                live.instance_id,
+                exc,
+            )
+            blocked = {item.intent_key for item in reservations}
+            with contextlib.suppress(Exception):
+                await record_audit(
+                    "strategy.ownership_precheck_failed",
+                    "system",
+                    {
+                        "instance_id": live.instance_id,
+                        "account_id": live.account_id,
+                        "intent_keys": sorted(blocked),
+                        "error": str(exc),
+                        "published": False,
+                    },
+                )
+        if not blocked:
+            return payloads
+        for intent_key in sorted(blocked):
+            runtime.cancel_execution(intent_key, OWNERSHIP_CONFLICT_REASON, ts=now)
+            with contextlib.suppress(Exception):
+                await record_audit(
+                    "strategy.ownership_conflict_skipped",
+                    "system",
+                    {
+                        "instance_id": live.instance_id,
+                        "account_id": live.account_id,
+                        "intent_key": intent_key,
+                        "cancel_reason": OWNERSHIP_CONFLICT_REASON,
+                        "published": False,
+                    },
+                )
+        return [
+            (payload, intent_key)
+            for payload, intent_key in payloads
+            if intent_key not in blocked
+        ]
 
     async def _record_live_intent_skipped(
         self, live: LiveInstance, intent_key: str, reason: str
@@ -1303,10 +1387,12 @@ class StrategySupervisor(ProcessBase):
     async def _retry_live_recovery(
         self, runtime: LiveRuntime, live: LiveInstance, bus: MessageBus
     ) -> None:
-        """恢复保护期周期复核：订单收敛 + LIVE ownership/柜台一致才解除。
+        """恢复保护期周期复核：订单收敛 + ownership/柜台一致才解除。
 
+        SIM/LIVE 同一口径（C5 P0）：快照不可用或数量不一致时保持恢复保护期
+        （只减仓），本函数每 30s 复核，绝不放行新开仓。
         失败不解除、也不新开仓；成功只写一次审计（``RECOVERY_COMPLETED``
-        事件由 runtime 产生）。SIM 启动时已完成恢复，不会进入本分支。
+        事件由 runtime 产生）。
         """
         try:
             async with database.session() as session:

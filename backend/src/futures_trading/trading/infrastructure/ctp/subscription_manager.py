@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -800,13 +801,55 @@ class PersistentSourceReader(Protocol):
     async def pending_order_contracts(self, account_id: int) -> frozenset[str]: ...
 
 
-def _default_main_contract(symbol: str) -> str:
-    """读 ``backend/data/main_contracts.json`` 解析主力合约（不导入 pandas）。
+# TQ 快照主力合约缓存：与 ``main_contract_service.resolve`` 同口径（快照优先、
+# 配置兜底），避免 md_gateway 用陈旧 ``main_contracts.json`` 订阅/退订未请求合约。
+# C5 现场：配置仍是 ag2612、真实主力已是 ag2702；策略实例停止后宽限期对 ag2612
+# 发 REFERENCE_ZERO 退订（本次手工查看只请求了 ag2702）。
+_TQ_MAIN_CONTRACT_TTL_SECONDS = 30.0
+_TQ_MAIN_CONTRACT_ERROR_COOLDOWN_SECONDS = 60.0
+_tq_main_contracts: dict[str, tuple[float, str]] = {}
+_tq_main_contract_reader: Any | None = None
+_tq_main_contract_error_until = 0.0
 
-    ``main_contract_service`` 顶层 import pandas；md_gateway 与 openctp 同进程
-    时应保持轻量，因此这里只读同一份配置文件。缺失/损坏/占位 9999 返回空串，
-    调用方不得用伪合约发起 CTP 订阅。
-    """
+
+def _contract_belongs_to(symbol: str, contract: str) -> bool:
+    """合约代码是否属于该品种且月份合法（防快照/配置污染，fail-closed）。"""
+    code = str(contract or "").split(".")[-1].strip()
+    if not code or not code.upper().startswith(symbol.upper()):
+        return False
+    digits = code[len(symbol):]
+    if not digits.isdigit() or len(digits) not in (3, 4):
+        return False
+    return 1 <= int(digits[-2:]) <= 12
+
+
+def _tq_snapshot_main_contract(symbol: str) -> str:
+    """只读 TQ 快照（``md:last:{symbol}``）里的真实主力合约；异常回退配置。"""
+    global _tq_main_contract_reader, _tq_main_contract_error_until
+    now = time.monotonic()
+    cached = _tq_main_contracts.get(symbol)
+    if cached is not None and now - cached[0] < _TQ_MAIN_CONTRACT_TTL_SECONDS:
+        return cached[1]
+    if now < _tq_main_contract_error_until:
+        return ""
+    if _tq_main_contract_reader is None:
+        from ..market_data.quote_reader import QuoteSnapshotReader  # noqa: PLC0415
+
+        _tq_main_contract_reader = QuoteSnapshotReader()
+    try:
+        contract = str(_tq_main_contract_reader.read_tq_contract_sync(symbol) or "").strip()
+    except Exception as exc:  # noqa: BLE001 - Redis 故障回退配置，不能拖垮订阅同步
+        logger.warning("读取 TQ 快照主力合约失败 symbol=%s: %s", symbol, exc)
+        _tq_main_contract_error_until = now + _TQ_MAIN_CONTRACT_ERROR_COOLDOWN_SECONDS
+        return ""
+    if contract.endswith("9999") or not _contract_belongs_to(symbol, contract):
+        contract = ""
+    _tq_main_contracts[symbol] = (now, contract)
+    return contract
+
+
+def _configured_main_contract(symbol: str) -> str:
+    """读 ``backend/data/main_contracts.json``（离线兜底，不导入 pandas）。"""
     path = Path(__file__).resolve().parents[5] / "data" / "main_contracts.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -819,6 +862,16 @@ def _default_main_contract(symbol: str) -> str:
     if not contract or contract.endswith("9999"):
         return ""
     return contract
+
+
+def _default_main_contract(symbol: str) -> str:
+    """品种 → 当前主力合约：TQ 快照优先，本地配置兜底（与 REST/trade_gateway 同口径）。
+
+    ``main_contract_service`` 顶层 import pandas；md_gateway 与 openctp 同进程
+    时应保持轻量，因此这里直接读同一份快照/配置而不 import 该模块。
+    快照/配置都缺失时返回空串，调用方不得用伪合约发起 CTP 订阅。
+    """
+    return _tq_snapshot_main_contract(symbol) or _configured_main_contract(symbol)
 
 
 class DatabaseSourceReader:

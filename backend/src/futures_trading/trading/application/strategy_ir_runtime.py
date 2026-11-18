@@ -26,7 +26,7 @@
 from __future__ import annotations
 
 import json
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -1746,7 +1746,7 @@ class IrRuntime:
         stop: dict[str, object] | None = None,
         take_profit: dict[str, object] | None = None,
     ) -> None:
-        execution_open_ts = self._next_execution_open(symbol, event_ts)
+        execution_open_ts = self._next_execution_open(symbol, event_ts, tf)
         # 无下一根执行 bar 时仍创建 intent 以保留完整生命周期；用信号 close 作
         # 占位（不参与撮合），并立即 CANCELLED。
         stored_open_ts = execution_open_ts if execution_open_ts is not None else event_ts
@@ -1802,16 +1802,29 @@ class IrRuntime:
             self._cancel(intent, "EXECUTION_BAR_MISSING", event_ts)
 
     def _next_execution_open(
-        self, symbol: str, signal_close_ts: datetime
+        self,
+        symbol: str,
+        signal_close_ts: datetime,
+        signal_timeframe: str | None = None,
     ) -> datetime | None:
         """信号之后紧邻的执行 bar 开盘时刻（按实际 bar 序列，不做分钟整除）。
 
-        必须使用真实执行 bar 的 ``ts`` 序列找 ``ts > signal_close_ts`` 的最近
-        一根：分钟整除会在午休、夜盘、节假日、不连续交易时段产生不存在的
-        开盘时刻，从而误判为“缺 bar”或错误顺延。找不到下一根返回 ``None``。
+        必须使用真实执行 bar 的 ``ts`` 序列找最近一根：分钟整除会在午休、
+        夜盘、节假日、不连续交易时段产生不存在的开盘时刻，从而误判为
+        “缺 bar”或错误顺延。
+
+        C5 P0：1m→1m 时信号 bar 收盘 ``bar.ts+1m`` 就是紧邻下一根执行
+        bar 的开盘，必须用 ``>=``；严格 ``>`` 会跳一根到 ``bar.ts+2m``。
+        跨周期（15m→1m）与 3m→3m 保持原严格 ``>`` 口径，避免改变既有
+        回测/实盘执行时点。找不到下一根返回 ``None``。
         """
         opens = self._exec_open_ts.get(symbol) or []
-        index = bisect_right(opens, signal_close_ts)
+        immediate_next_bar = signal_timeframe == self._execution_tf == "1m"
+        index = (
+            bisect_left(opens, signal_close_ts)
+            if immediate_next_bar
+            else bisect_right(opens, signal_close_ts)
+        )
         if index >= len(opens):
             return None
         return opens[index]

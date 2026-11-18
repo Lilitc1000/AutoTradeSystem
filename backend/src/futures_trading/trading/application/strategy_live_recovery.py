@@ -11,8 +11,9 @@
   - 仍有活动订单/本地订单缺失/无 order_id → 保持 ``UNKNOWN``，向
     trade_gateway 发撤单请求（若有 order_id），并把实例留在恢复保护期
     （只减仓），**绝不重复开平仓**。
-- **ownership 一致性**：LIVE 实例启动/恢复期必须与柜台持仓快照一致；
-  快照不可用、数量不一致都视为不一致 → 只减仓，等待周期重试或人工确认。
+- **ownership 一致性**：启动/恢复期必须与柜台持仓快照一致，SIM 与 LIVE
+  同一口径（C5 P0，SIM 不因非实盘跳过）；快照不可用、数量不一致都视为
+  不一致 → 只减仓，等待周期重试或人工确认。
 
 本模块只做 DB/快照读与显式状态收敛，不启动运行时、不发新单；撤单通过
 调用方注入的 ``publish_cancel`` 走 ``trade.order.cancel``（trade_gateway 是
@@ -24,10 +25,11 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import or_
 
@@ -45,6 +47,12 @@ from .broker_position_snapshot import (
 from .lock_guard import SNAPSHOT_OK
 from .projections import DerivedPosition
 from .strategy_intent_service import INTENT_ACTIVE_STATUSES
+from .strategy_live_store import (
+    ACTIVE_OWNERSHIP_INDEX,
+    AUDIT_OWNERSHIP_CONFLICT,
+    RESERVATION_RELEASE_REASON,
+    RISK_OWNERSHIP_CONFLICT,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -76,13 +84,18 @@ class OrderRecoveryState:
 
 @dataclass(frozen=True)
 class IntentRecoveryDecision:
-    """单个活动 intent 的收敛结论（纯数据，可单测）。"""
+    """单个活动 intent 的收敛结论（纯数据，可单测）。
+
+    ``filled`` 是订单累计成交量：OPEN 成交后重启用它重建/校正 ownership
+    （柜台有仓但本地归属缺失，C5 P0）；CLOSE 成交后用它回减归属。
+    """
 
     intent_id: str
     status: str
     reason: str
     cancel_reason: str | None = None
     cancel_orders: tuple[str, ...] = ()
+    filled: Decimal = Decimal("0")
 
     @property
     def unresolved(self) -> bool:
@@ -157,6 +170,7 @@ def decide_intent_recovery(
             intent_id=intent_id,
             status="EXECUTED",
             reason=f"重启恢复：累计成交 {filled} >= 委托 {target}",
+            filled=filled,
         )
     if target <= 0 and all(
         str(state.status).upper() == "FILLED" for state in states
@@ -165,18 +179,21 @@ def decide_intent_recovery(
             intent_id=intent_id,
             status="EXECUTED",
             reason=f"重启恢复：全部订单 FILLED，累计成交 {filled}",
+            filled=filled,
         )
     if all(str(state.status).upper() == "REJECTED" for state in states):
         return IntentRecoveryDecision(
             intent_id=intent_id,
             status="REJECTED",
             reason="重启恢复：全部订单被柜台拒绝",
+            filled=filled,
         )
     return IntentRecoveryDecision(
         intent_id=intent_id,
         status="CANCELLED",
         reason=f"重启恢复：订单终态，累计成交 {filled}/{target}，不再追单",
         cancel_reason=RESTART_RECOVERY_REASON,
+        filled=filled,
     )
 
 
@@ -250,7 +267,9 @@ async def recover_instance_intents(
         .scalars()
         .all()
     )
-    now = datetime.now()
+    # C5：timestamptz 列统一写 aware UTC；naive datetime.now() 会被 asyncpg
+    # 当成 UTC，造成 8 小时偏移。
+    now = datetime.now(UTC)
     cancelled_pending = executed = cancelled = rejected = unknown = 0
     cancel_requests: list[str] = []
     unresolved: list[str] = []
@@ -340,6 +359,9 @@ async def recover_instance_intents(
         row.cancel_reason = decision.cancel_reason
         row.reason = decision.reason
         row.updated_at = now
+        # C5 P0：成交后重启时 runtime 内存归属已丢失，必须按订单累计成交
+        # 重建/校正 DB ownership；否则柜台有仓而 ownership 缺失/偏大。
+        await _recover_ownership_delta(session, row=row, decision=decision, now=now)
         if decision.status == "EXECUTED":
             executed += 1
         elif decision.status == "REJECTED":
@@ -402,6 +424,137 @@ async def recover_instance_intents(
         cancel_requests=tuple(cancel_requests),
         unresolved_intents=tuple(unresolved),
         details=tuple(details),
+    )
+
+
+async def _recover_ownership_delta(
+    session: AsyncSession,
+    *,
+    row: StrategyOrderIntent,
+    decision: IntentRecoveryDecision,
+    now: datetime,
+) -> None:
+    """按收敛结论校正本实例 ownership（OPEN 建仓 / CLOSE 减仓）。
+
+    - UNKNOWN：状态未确认，保留占位与现状，等下一轮收敛；
+    - OPEN EXECUTED（或部分成交后 CANCELLED）：opened/remaining=累计成交、
+      reserved=0；无占位行时补插（成交后归属缺失是 P0）；
+    - OPEN 无成交终态：释放本实例占位，允许下一根重新评估；
+    - CLOSE 有成交：remaining -= 成交，减到 0 释放（FLAT）；
+    - 补插撞其它实例活动归属：不篡改归属，写 audit + P1 risk（“成交后
+      明确冲突回滚/记录”，绝不静默丢失）。
+    """
+    if row.account_id is None:
+        return
+    action = str(row.action or "").upper()
+    if action not in {"OPEN", "CLOSE"}:
+        return
+    existing = (
+        await session.execute(
+            select(StrategyPositionOwnership).where(
+                StrategyPositionOwnership.instance_id == row.instance_id,
+                StrategyPositionOwnership.account_id == row.account_id,
+                StrategyPositionOwnership.symbol == row.symbol,
+                StrategyPositionOwnership.released_at.is_(None),
+            )
+        )
+    ).scalars().first()
+    filled = Decimal(decision.filled or 0)
+
+    if action == "OPEN":
+        if decision.status == "UNKNOWN":
+            return
+        if filled <= 0:
+            if existing is not None and Decimal(existing.reserved_qty or 0) > 0:
+                existing.remaining_qty = Decimal("0")
+                existing.reserved_qty = Decimal("0")
+                existing.released_at = now
+                existing.release_reason = RESERVATION_RELEASE_REASON
+                existing.updated_at = now
+            return
+        if existing is None:
+            try:
+                async with session.begin_nested():
+                    session.add(
+                        StrategyPositionOwnership(
+                            instance_id=row.instance_id,
+                            account_id=row.account_id,
+                            symbol=row.symbol,
+                            contract=row.contract,
+                            direction=row.direction,
+                            rule_id=row.rule_id,
+                            opened_qty=filled,
+                            remaining_qty=filled,
+                            reserved_qty=Decimal("0"),
+                            acquired_at=now,
+                        )
+                    )
+            except IntegrityError as exc:
+                if not _is_active_ownership_conflict(exc):
+                    raise
+                _record_recovery_ownership_conflict(session, row=row, filled=filled)
+            return
+        existing.opened_qty = filled
+        existing.remaining_qty = filled
+        existing.reserved_qty = Decimal("0")
+        existing.contract = row.contract
+        existing.direction = row.direction
+        existing.rule_id = row.rule_id
+        existing.updated_at = now
+        return
+
+    # CLOSE：只有确认成交才回减，避免把未成交平仓当成已减仓。
+    if decision.status == "UNKNOWN" or filled <= 0 or existing is None:
+        return
+    remaining = Decimal(existing.remaining_qty or 0) - filled
+    if remaining < 0:
+        remaining = Decimal("0")
+    existing.remaining_qty = remaining
+    existing.reserved_qty = Decimal("0")
+    existing.updated_at = now
+    if remaining <= 0:
+        existing.released_at = now
+        existing.release_reason = "FLAT"
+
+
+def _is_active_ownership_conflict(error: IntegrityError) -> bool:
+    """``IntegrityError`` 是否来自 ownership 活动唯一索引。"""
+    orig = getattr(error, "orig", None)
+    diag = getattr(orig, "diag", None)
+    constraint = getattr(diag, "constraint_name", None)
+    if constraint:
+        return str(constraint) == ACTIVE_OWNERSHIP_INDEX
+    return ACTIVE_OWNERSHIP_INDEX in str(orig or error)
+
+
+def _record_recovery_ownership_conflict(
+    session: AsyncSession,
+    *,
+    row: StrategyOrderIntent,
+    filled: Decimal,
+) -> None:
+    """成交后补插归属撞其它实例：不篡改归属，留 P1 证据。"""
+    detail = {
+        "intent_id": row.intent_id,
+        "intent_key": row.intent_key,
+        "instance_id": row.instance_id,
+        "account_id": row.account_id,
+        "symbol": row.symbol,
+        "contract": row.contract,
+        "direction": row.direction,
+        "filled": str(filled),
+        "reason": "RECOVERY_OWNERSHIP_CONFLICT",
+    }
+    session.add(
+        AuditLog(action=AUDIT_OWNERSHIP_CONFLICT, actor="system", detail=detail)
+    )
+    session.add(
+        RiskEvent(
+            rule=RISK_OWNERSHIP_CONFLICT,
+            severity="P1",
+            instance_id=row.instance_id,
+            detail=detail,
+        )
     )
 
 

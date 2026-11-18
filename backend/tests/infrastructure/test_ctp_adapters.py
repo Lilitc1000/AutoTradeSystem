@@ -391,6 +391,35 @@ def _depth(symbol: str, time_str: str, last: str) -> Any:
 
 
 class TestCtpMarketData:
+    async def test_unsubscribe_result_error_id_zero_is_success(self) -> None:
+        """C5 回归：退订回执 error_id=0（CTP:No Error）必须判成功。
+
+        旧实现把 ``ok`` 写死为 ``kind == SUBSCRIBE_RESULT``，成功退订被判失败 →
+        mark_unsubscribe_failed → 每轮重试并把已清理合约写回 subscribed。
+        """
+        md = A.CtpMarketData(A.CtpConfig(account_id=331), FakeBus(), {})
+        seen: list[tuple[str, str, bool, int, str]] = []
+
+        async def listener(
+            contract: str, action: str, ok: bool, error_id: int, error_msg: str
+        ) -> None:
+            seen.append((contract, action, ok, error_id, error_msg))
+
+        md.set_listeners(subscription=listener)
+        await md._on_subscription_result(  # noqa: SLF001 - 被测回执分发
+            A.UNSUBSCRIBE_RESULT,
+            {"contract": "ag2702", "error_id": 0, "error_msg": "CTP:No Error"},
+        )
+        await md._on_subscription_result(  # noqa: SLF001
+            A.UNSUBSCRIBE_RESULT,
+            {"contract": "ag2702", "error_id": 31, "error_msg": "not subscribed"},
+        )
+
+        assert seen == [
+            ("ag2702", "unsubscribe", True, 0, "CTP:No Error"),
+            ("ag2702", "unsubscribe", False, 31, "not subscribed"),
+        ]
+
     async def test_subscribe_before_start_only_records(self) -> None:
         md = A.CtpMarketData(A.CtpConfig(), FakeBus(), {"rb": _instrument()})
         md.subscribe(["rb"])

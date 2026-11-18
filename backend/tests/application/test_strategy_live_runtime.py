@@ -6,14 +6,15 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+import shutil
+from datetime import datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from futures_trading.sandbox import SandboxError
+from futures_trading.sandbox import SandboxError, SandboxUnavailable
 from futures_trading.strategy_sdk import SdkPrivateAccessError
 from futures_trading.trading.application import strategy_live_runtime
 from futures_trading.trading.application.dtos import Bar
@@ -22,6 +23,7 @@ from futures_trading.trading.application.strategy_live_runtime import (
     BAR_REJECT_PARTIAL,
     BAR_REJECT_PROVISIONAL,
     CodeLiveRuntime,
+    IrLiveRuntime,
     create_live_runtime,
     load_live_spec,
     load_live_spec_from_snapshot,
@@ -29,7 +31,9 @@ from futures_trading.trading.application.strategy_live_runtime import (
 )
 from futures_trading.trading.domain.strategy_contract import StrategyContractViolation
 
-BASE = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
+# C5：live 运行时内部统一 naive 北京本地时间（容器 TZ=Asia/Shanghai）；测试
+# 按同一口径构造，避免 aware 时间掩盖生产链路的口径不一致。
+BASE = datetime(2026, 1, 5, 9, 0)
 
 
 def _bar(
@@ -236,6 +240,49 @@ class TestLoadingGate:
         assert loaded.account_id == 7
         assert loaded.compiled_hash == spec.compiled_hash
 
+    def test_ir_start_accepts_real_version_risk_schema(self) -> None:
+        """C5 回归：版本 params_schema 带系统 risk（JSON Schema properties）仍可启动。
+
+        现场：真实 DB 版本快照的 params_schema 由后端注入 ``risk``（type=object、
+        properties/description），旧实现全量交给 IR validator → 422
+        ``不支持的字段：properties``。启动只应把 IR 参数交给 validator，risk 保留在
+        spec 供风控冻结/展示。
+        """
+        from futures_trading.trading.application.strategy_service import RISK_PARAMS_SCHEMA
+
+        spec = _spec(ir=_ir())
+        risk_values = {"max_symbol_margin_pct": "0.3", "max_total_margin_pct": "0.9"}
+        instance = SimpleNamespace(
+            instance_id="si-live-test",
+            runtime_kind="IR",
+            plan_snapshot=spec.plan,
+            plan_hash=spec.plan_hash,
+            ir_snapshot=spec.ir,
+            compiled_hash=spec.compiled_hash,
+            runtime_config=spec.runtime_config,
+            account_id=318,
+            capital_slice=Decimal("1000000"),
+        )
+        version = SimpleNamespace(
+            kind="IR",
+            plan=spec.plan,
+            plan_hash=spec.plan_hash,
+            ir=spec.ir,
+            compiled_hash=spec.compiled_hash,
+            params_schema=RISK_PARAMS_SCHEMA,
+            params={"risk": risk_values},
+        )
+
+        loaded = load_live_spec_from_snapshot(instance=instance, version=version)
+
+        assert loaded.kind == "IR"
+        assert loaded.account_id == 318
+        # risk 原样保留（schema 与值），但不参与 IR 参数校验。
+        assert loaded.params_schema["risk"] == RISK_PARAMS_SCHEMA["risk"]
+        assert loaded.params["risk"] == risk_values
+        runtime = create_live_runtime(loaded, bars={})
+        assert isinstance(runtime, IrLiveRuntime)
+
     def test_snapshot_loader_rejects_legacy_instance(self) -> None:
         instance = SimpleNamespace(instance_id="si-x", runtime_kind="LEGACY")
         version = SimpleNamespace(kind="LEGACY")
@@ -350,6 +397,23 @@ class TestIrReplay:
         assert result.trades[0]["ts"] == BASE + timedelta(minutes=16)
         assert runtime.ownership_view["rb"].rule_id == "s1"
         assert runtime.pending_intents == ()
+
+    def test_1m_signal_to_1m_execution_uses_immediate_next_bar(self) -> None:
+        """C5 P0：IR 与 CODE 同口径，1m→1m 不得跳过 bar.ts+1m。"""
+        execution = _exec_bars(count=10)
+        rule = _rule(
+            timeframes=["1m"],
+            evaluate_on=["1m"],
+            conditions=_condition(tf="1m"),
+        )
+        spec = _spec(
+            plan=_plan(evaluation=["1m"]),
+            ir=_ir(evaluation=["1m"], rules=[rule]),
+        )
+        runtime = create_live_runtime(spec, bars={("rb", "1m"): execution})
+        result = replay_ir(runtime)
+        assert result.trades
+        assert result.trades[0]["ts"] == BASE + timedelta(minutes=1)
 
     def test_15m_signal_to_3m_execution(self) -> None:
         signal = _bar("rb", 15, BASE, "3500")
@@ -608,16 +672,80 @@ class TestCodeReplay:
         "            ctx.close(bar.symbol)\n"
     )
 
-    def _runtime(self, *, bars: dict[tuple[str, str], list[Bar]]) -> CodeLiveRuntime:
+    def _runtime(
+        self,
+        *,
+        bars: dict[tuple[str, str], list[Bar]],
+        plan: dict[str, Any] | None = None,
+        source_code: str | None = None,
+        entrypoints: dict[str, str] | None = None,
+    ) -> CodeLiveRuntime:
         spec = _spec(
-            plan=_plan(source="custom_code"),
+            plan=plan or _plan(source="custom_code"),
             kind="CODE",
-            source_code=self.CODE,
-            entrypoints={"s1": "S"},
+            source_code=source_code or self.CODE,
+            entrypoints=entrypoints or {"s1": "S"},
         )
         runtime = create_live_runtime(spec, bars=bars)
         assert isinstance(runtime, CodeLiveRuntime)
         return runtime
+
+    def test_1m_to_1m_replay_uses_immediate_next_bar(self) -> None:
+        """C5 P0：1m→1m 的 next_open 必须是 bar.ts+1m，不得跳一根。"""
+        runtime = self._runtime(
+            bars={("rb", "1m"): _exec_bars(count=5)},
+            plan=_plan(source="custom_code", evaluation=["1m"]),
+        )
+        result = runtime.replay()
+        opens = [intent for intent in result.intents if intent.action == "OPEN"]
+        assert opens
+        # 第一笔信号 bar 9:00 的执行窗口必须是 9:01，而不是跳一根的 9:02。
+        assert opens[0].execution_open_ts == BASE + timedelta(minutes=1)
+        # replay 的 9:01 执行事件必须命中该窗口（handed 后才会是 MISSED，
+        # 若窗口被算成 9:02 则 9:01 不会 hand）。
+        assert opens[0].cancel_reason == "EXECUTION_WINDOW_MISSED"
+        # 旧 PENDING 存活期间的新信号只能阻断，不得 SUPERSEDE。
+        assert not any(
+            event.event_type == "INTENT_SUPERSEDED" for event in result.events
+        )
+        blocked = [
+            event
+            for event in result.events
+            if event.event_type == "POSITION_HELD_BLOCKED"
+        ]
+        assert blocked
+        assert blocked[0].payload["owner_status"] == "PENDING"
+
+    def test_same_rule_pending_open_is_not_superseded_by_new_signal(self) -> None:
+        """C5 P0：同 rule 已有 PENDING OPEN 时新信号只阻断，不 SUPERSEDE。"""
+        runtime = self._runtime(
+            bars={("rb", "1m"): _exec_bars(count=5)},
+            plan=_plan(source="custom_code", evaluation=["1m"]),
+        )
+        first = _bar("rb", 1, BASE, "3500")
+        second = _bar("rb", 1, BASE + timedelta(minutes=1), "3501")
+        runtime.register_bar(first)
+        runtime.on_signal_bar(first, "s1")
+        pending = runtime.pending_intents[0]
+        assert pending.execution_open_ts == BASE + timedelta(minutes=1)
+
+        runtime.register_bar(second)
+        runtime.on_signal_bar(second, "s1")
+        assert len([item for item in runtime.intents if item.action == "OPEN"]) == 1
+        assert runtime.intents[0].status == "PENDING"
+        assert runtime.intents[0].intent_key == pending.intent_key
+        assert runtime.intents[0].execution_open_ts == BASE + timedelta(minutes=1)
+        assert not any(
+            event.event_type == "INTENT_SUPERSEDED" for event in runtime.events
+        )
+        blocked = [
+            event
+            for event in runtime.events
+            if event.event_type == "POSITION_HELD_BLOCKED"
+        ]
+        assert blocked
+        assert blocked[-1].payload["owner_status"] == "PENDING"
+        assert blocked[-1].payload["owner_intent_key"] == pending.intent_key
 
     def test_code_signal_creates_intent_and_dedups(self) -> None:
         signal = _bar("rb", 15, BASE, "3500")
@@ -933,7 +1061,10 @@ class TestCodeOpenLotsAndProtection:
 class _FakeSandbox:
     """替身 worker：记录父进程请求，按预置响应回传（不启动 bwrap）。"""
 
-    def __init__(self, **_kwargs: Any) -> None:
+    def __init__(self, **kwargs: Any) -> None:
+        self.kwargs = kwargs
+        self.worker_module = kwargs.get("worker_module")
+        self.data_dir = kwargs.get("data_dir")
         self.init: dict[str, Any] | None = None
         self.responses: list[Any] = []
         self.requests: list[dict[str, Any]] = []
@@ -1012,6 +1143,10 @@ class TestCodeSandboxRuntime:
         runtime = _code_runtime()
         await runtime.start_code_sandbox()
         assert created and created[0].init is not None
+        # C5 回归：CODE 启动必须显式使用 live_sandbox_worker，默认旧 strategy_worker
+        # 会以 SDK v1 加载 SDK v2 源码 → 0 个 Strategy 子类。
+        assert created[0].worker_module == "futures_trading.processes.live_sandbox_worker"
+        assert created[0].data_dir is None
         init = created[0].init
         assert init["entrypoints"] == {"s1": "S"}
         assert "class S(Strategy)" in str(init["code"])
@@ -1107,6 +1242,70 @@ class TestCodeSandboxRuntime:
             and event.payload.get("error") == "RuntimeError"
             for event in runtime.events
         )
+
+    @pytest.mark.skipif(shutil.which("bwrap") is None, reason="环境无 bwrap")
+    @pytest.mark.asyncio
+    async def test_code_sandbox_real_bwrap_loads_entrypoints(self) -> None:
+        """C5 真实冒烟：CodeLiveRuntime 用 live worker 启动并执行 SDK v2 入口。
+
+        旧实现落到 ``strategy_worker``（SDK v1）→ 0 个 Strategy 子类、ready 变 error；
+        本测试不 mock SandboxProcess，真实走 bwrap + live_sandbox_worker。
+        """
+        runtime = _code_runtime()
+        try:
+            await runtime.start_code_sandbox()
+        except SandboxUnavailable as exc:
+            pytest.skip(f"环境不支持 bwrap 沙箱：{exc}")
+        try:
+            assert runtime.sandbox_active is True
+            signal = _bar("rb", 15, BASE, "3500")
+            runtime.register_bar(signal)
+            await runtime.evaluate_signal_bar(signal, "s1")
+            assert [item.action for item in runtime.intents] == ["OPEN"]
+        finally:
+            await runtime.stop_code_sandbox()
+
+    @pytest.mark.skipif(shutil.which("bwrap") is None, reason="环境无 bwrap")
+    @pytest.mark.asyncio
+    async def test_code_sandbox_real_bwrap_1m_to_1m_next_bar(self) -> None:
+        """C5 真实 CODE 1m→1m 冒烟：执行窗口紧邻 bar.ts+1m 且不被新信号取代。"""
+        plan = _plan(source="custom_code", evaluation=["1m"])
+        spec = _spec(
+            plan=plan,
+            kind="CODE",
+            source_code=TestCodeReplay.CODE,
+            entrypoints={"s1": "S"},
+        )
+        runtime = create_live_runtime(
+            spec, bars={("rb", "1m"): _exec_bars(count=5)}
+        )
+        assert isinstance(runtime, CodeLiveRuntime)
+        try:
+            await runtime.start_code_sandbox()
+        except SandboxUnavailable as exc:
+            pytest.skip(f"环境不支持 bwrap 沙箱：{exc}")
+        try:
+            first = _bar("rb", 1, BASE, "3500")
+            runtime.register_bar(first)
+            await runtime.evaluate_signal_bar(first, "s1")
+            pending = runtime.pending_intents[0]
+            assert pending.execution_open_ts == BASE + timedelta(minutes=1)
+
+            second = _bar("rb", 1, BASE + timedelta(minutes=1), "3501")
+            runtime.register_bar(second)
+            handed = runtime.execution_window(second)
+            assert [item.intent_key for item in handed] == [pending.intent_key]
+            assert handed[0].status == "EXECUTING"
+
+            # 同一根 1m bar 的新信号不得取代已进入执行窗口的旧 intent。
+            await runtime.evaluate_signal_bar(second, "s1")
+            assert len(runtime.intents) == 1
+            assert runtime.intents[0].status == "EXECUTING"
+            assert not any(
+                event.event_type == "INTENT_SUPERSEDED" for event in runtime.events
+            )
+        finally:
+            await runtime.stop_code_sandbox()
 
 
 class TestB8C4LiveBlockAndDraining:

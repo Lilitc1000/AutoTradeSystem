@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -16,6 +17,7 @@ from sqlalchemy import select
 
 from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.application.strategy_live_runtime import (
+    CodeLiveRuntime,
     IrLiveRuntime,
     LiveIntent,
     OwnershipView,
@@ -25,17 +27,25 @@ from futures_trading.trading.application.strategy_live_runtime import (
 )
 from futures_trading.trading.application.strategy_live_store import (
     AUDIT_INTENT_CONFLICT,
+    AUDIT_OWNERSHIP_CONFLICT,
+    RESERVATION_RELEASE_REASON,
     RISK_INTENT_CONFLICT,
+    RISK_OWNERSHIP_CONFLICT,
+    OwnershipReservation,
     load_runtime_snapshot,
     persist_events,
     persist_intents,
     persist_ownership,
+    persist_runtime_progress,
     persist_symbol_states,
+    reserve_open_ownership,
+    to_local_naive,
 )
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     AuditLog,
     RiskEvent,
+    StrategyInstance,
     StrategyOrderIntent,
     StrategyPositionOwnership,
     StrategyStateEvent,
@@ -766,3 +776,485 @@ async def test_released_ownership_is_not_resurrected_by_stale_snapshot(
     assert len(rows) == 1
     assert rows[0].released_at is not None
     assert rows[0].remaining_qty == Decimal("0")
+
+
+# ---------------------------------------------------------------- C5 冒烟
+# 真实 PG 保存 → 启动 → 首根 bar → flush → 重启恢复：覆盖 timestamptz aware
+# 读出与运行时 naive 本地时间混比导致的两处 P0 崩溃，并验证往返无 8 小时漂移。
+SMOKE_BASE = datetime(2026, 1, 5, 9, 0)  # 本地 naive 日盘开盘
+
+CODE_SMOKE = (
+    "from futures_trading.strategy_sdk import Strategy\n"
+    "\n"
+    "class S(Strategy):\n"
+    "    def on_bar(self, ctx, bar):\n"
+    "        if ctx.position(bar.symbol) is None:\n"
+    "            ctx.open(bar.symbol, \"LONG\", lots=1)\n"
+)
+
+
+def _smoke_payload() -> tuple[Bar, dict[tuple[str, str], list[Bar]]]:
+    """首根 15m 信号（09:15 收盘 09:30）+ 之前的 1m 执行历史。
+
+    历史只到 09:14（水位 09:15），首根信号 bar 才会被当作新 bar；若历史已
+    覆盖到 09:30，运行时会按 LATE_BAR_DROPPED 正确拒绝，冒烟就测不到首根。
+    """
+    signal = _bar("rb", 15, SMOKE_BASE + timedelta(minutes=15), "3500")
+    execution = [
+        _bar("rb", 1, SMOKE_BASE + timedelta(minutes=index), str(3500 + index))
+        for index in range(1, 15)
+    ]
+    return signal, {("rb", "1m"): execution}
+
+
+async def _flush_live_smoke(
+    db: Database, runtime: IrLiveRuntime | CodeLiveRuntime, instance_id: str
+) -> None:
+    """按 ``strategy_core._flush_live`` 的真实顺序落库（真实 PG）。"""
+    events = runtime.drain_events()
+    intents = runtime.drain_intents()
+    snapshot = runtime.export_snapshot()
+    async with db.session() as session:
+        if events:
+            await persist_events(
+                session, instance_id=instance_id, events=events, account_id=7
+            )
+        if intents:
+            await persist_intents(session, intents)
+        if snapshot.states:
+            await persist_symbol_states(
+                session,
+                instance_id=instance_id,
+                states=snapshot.states,
+                version=snapshot.last_event_seq,
+            )
+        await persist_ownership(
+            session,
+            instance_id=instance_id,
+            account_id=7,
+            active=snapshot.ownership,
+            version=snapshot.last_event_seq,
+        )
+        await persist_runtime_progress(
+            session,
+            instance_id=instance_id,
+            last_event_seq=snapshot.last_event_seq,
+            watermark=snapshot.watermark,
+        )
+
+
+async def _instance_last_bar_ts(db: Database, instance_id: str) -> datetime | None:
+    async with db.session() as session:
+        return (
+            await session.execute(
+                select(StrategyInstance.last_bar_ts).where(
+                    StrategyInstance.instance_id == instance_id
+                )
+            )
+        ).scalar_one_or_none()
+
+
+async def test_c5_ir_first_bar_flush_and_restart_roundtrip(db: Database) -> None:
+    """IR：首根 bar 落库后重启，restore/flush 不再 aware/naive 混比崩溃。"""
+    instance_id = "si-c5-ir"
+    await _seed_instance(db, instance_id)
+    signal, history = _smoke_payload()
+    spec = load_live_spec(
+        instance_id=instance_id,
+        kind="IR",
+        plan=_plan(),
+        ir=_ir(),
+        initial_capital=Decimal("1000000"),
+    )
+    runtime = create_live_runtime(spec, bars=history)
+    assert isinstance(runtime, IrLiveRuntime)
+    runtime.enable_live()
+    runtime.seed_history(history)
+    async with db.session() as session:
+        empty = await load_runtime_snapshot(
+            session, instance_id=instance_id, kind="IR", account_id=7
+        )
+    assert empty.watermark is None
+    runtime.restore_snapshot(empty)
+    runtime.complete_recovery()
+
+    close_ts = signal.ts + timedelta(minutes=signal.interval_minutes)
+    runtime.advance_to(close_ts)
+    assert runtime.register_bar(signal) is True
+    await runtime.evaluate_signal_bar(signal, "s1")
+    await _flush_live_smoke(db, runtime, instance_id)
+    # 写库把 naive 本地按 Asia/Shanghai 解释后存 UTC；读回再换回本地 naive，
+    # 值必须与运行时水位完全一致（asyncpg 若把 naive 当 UTC 会出现 +8h）。
+    assert to_local_naive(await _instance_last_bar_ts(db, instance_id)) == close_ts
+
+    restarted = create_live_runtime(spec, bars=history)
+    assert isinstance(restarted, IrLiveRuntime)
+    restarted.enable_live()
+    restarted.seed_history(history)
+    async with db.session() as session:
+        snapshot = await load_runtime_snapshot(
+            session, instance_id=instance_id, kind="IR", account_id=7
+        )
+    assert snapshot.watermark == close_ts
+    restarted.restore_snapshot(snapshot)  # C5 崩溃点 1
+    await _flush_live_smoke(db, restarted, instance_id)  # C5 崩溃点 2
+    assert to_local_naive(await _instance_last_bar_ts(db, instance_id)) == close_ts
+    restarted.complete_recovery()
+
+    # 重启后下一根 bar 必须能推进，不能被错误水位误判为迟到。
+    next_signal = _bar("rb", 15, signal.ts + timedelta(minutes=15), "3600")
+    restarted.advance_to(next_signal.ts + timedelta(minutes=15))
+    assert restarted.register_bar(next_signal) is True
+    assert not any(
+        event.event_type == "LATE_BAR_DROPPED" for event in restarted.events
+    )
+
+
+async def test_c5_code_first_bar_flush_and_restart_roundtrip(db: Database) -> None:
+    """CODE：与 IR 同口径，首根 bar 落库/重启恢复不崩且水位无漂移。"""
+    instance_id = "si-c5-code"
+    await _seed_instance(db, instance_id)
+    signal, history = _smoke_payload()
+    plan = _plan()
+    plan["source"] = "custom_code"
+    spec = load_live_spec(
+        instance_id=instance_id,
+        kind="CODE",
+        plan=plan,
+        source_code=CODE_SMOKE,
+        code_entrypoints={"s1": "S"},
+        initial_capital=Decimal("1000000"),
+    )
+    runtime = create_live_runtime(spec, bars=history)
+    assert isinstance(runtime, CodeLiveRuntime)
+    runtime.enable_live()
+    runtime.seed_history(history)
+    async with db.session() as session:
+        empty = await load_runtime_snapshot(
+            session, instance_id=instance_id, kind="CODE", account_id=7
+        )
+    assert empty.watermark is None
+    runtime.restore_snapshot(empty)
+    runtime.complete_recovery()
+
+    close_ts = signal.ts + timedelta(minutes=signal.interval_minutes)
+    runtime.advance_to(close_ts)
+    assert runtime.register_bar(signal) is True
+    await runtime.evaluate_signal_bar(signal, "s1")
+    await _flush_live_smoke(db, runtime, instance_id)
+    assert to_local_naive(await _instance_last_bar_ts(db, instance_id)) == close_ts
+
+    restarted = create_live_runtime(spec, bars=history)
+    assert isinstance(restarted, CodeLiveRuntime)
+    restarted.enable_live()
+    restarted.seed_history(history)
+    async with db.session() as session:
+        snapshot = await load_runtime_snapshot(
+            session, instance_id=instance_id, kind="CODE", account_id=7
+        )
+    assert snapshot.watermark == close_ts
+    restarted.restore_snapshot(snapshot)
+    await _flush_live_smoke(db, restarted, instance_id)
+    assert to_local_naive(await _instance_last_bar_ts(db, instance_id)) == close_ts
+    restarted.complete_recovery()
+
+    next_signal = _bar("rb", 15, signal.ts + timedelta(minutes=15), "3600")
+    restarted.advance_to(next_signal.ts + timedelta(minutes=15))
+    assert restarted.register_bar(next_signal) is True
+    assert not any(
+        event.event_type == "LATE_BAR_DROPPED" for event in restarted.events
+    )
+
+
+# ---------------------------------------------------------------- C5 P0 ownership 占位
+# 2026-11-18 事故：IR+CODE 同账号同品种并发开仓，订单在 ownership 落库前已
+# 发到柜台，两个成交争用 uq_strategy_ownership_active，后到者无归属。
+# 修复是发单前按 (account, symbol) 原子占位；以下覆盖占位互斥/保留/释放/恢复过滤。
+
+
+def _reservation(
+    intent_key: str,
+    *,
+    instance_id: str,
+    account_id: int | None = 7,
+    symbol: str = "ag",
+    contract: str = "ag2702",
+    direction: str = "LONG",
+    rule_id: str = "s1",
+    quantity: str = "1",
+) -> OwnershipReservation:
+    return OwnershipReservation(
+        intent_key=intent_key,
+        instance_id=instance_id,
+        account_id=account_id,
+        symbol=symbol,
+        contract=contract,
+        direction=direction,
+        rule_id=rule_id,
+        quantity=Decimal(quantity),
+    )
+
+
+async def _reserve(
+    db: Database,
+    key: str,
+    instance_id: str,
+    *,
+    account_id: int | None = 7,
+    symbol: str = "ag",
+) -> set[str]:
+    async with db.session() as session:
+        return await reserve_open_ownership(
+            session,
+            [
+                _reservation(
+                    key,
+                    instance_id=instance_id,
+                    account_id=account_id,
+                    symbol=symbol,
+                )
+            ],
+        )
+
+
+async def test_reserve_open_ownership_allows_only_one_instance(db: Database) -> None:
+    """IR 先占位后，CODE 同账号同品种的发单前预检必须阻断（只一个归属/报单）。"""
+    assert await _reserve(db, "key-ir", "si-ir") == set()
+    assert await _reserve(db, "key-code", "si-code") == {"key-code"}
+
+    async with db.session() as session:
+        rows = list(
+            (await session.execute(select(StrategyPositionOwnership))).scalars().all()
+        )
+    assert len(rows) == 1
+    assert rows[0].instance_id == "si-ir"
+    assert Decimal(rows[0].remaining_qty) == Decimal("0")
+    assert Decimal(rows[0].reserved_qty) == Decimal("1")
+
+    # 阻断必须留证据：audit + risk 各一条（后到实例可定位）。
+    async with db.session() as session:
+        audits = list(
+            (
+                await session.execute(
+                    select(AuditLog).where(
+                        AuditLog.action == AUDIT_OWNERSHIP_CONFLICT
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        risks = list(
+            (
+                await session.execute(
+                    select(RiskEvent).where(
+                        RiskEvent.rule == RISK_OWNERSHIP_CONFLICT
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert len(audits) == 1
+    assert len(risks) == 1
+    assert risks[0].severity == "P1"
+
+
+async def test_reserve_open_ownership_is_atomic_under_concurrency(
+    db: Database,
+) -> None:
+    """两个实例并发占位：唯一索引兜底，恰好一个成功、活动行只有一条。"""
+
+    async def reserve(key: str, instance_id: str) -> set[str]:
+        async with db.session() as session:
+            return await reserve_open_ownership(
+                session, [_reservation(key, instance_id=instance_id)]
+            )
+
+    results = await asyncio.gather(
+        reserve("key-a", "si-a"), reserve("key-b", "si-b")
+    )
+    blocked = [item for item in results if item]
+    assert len(blocked) == 1
+    assert blocked[0] in ({"key-a"}, {"key-b"})
+    async with db.session() as session:
+        active = list(
+            (
+                await session.execute(
+                    select(StrategyPositionOwnership).where(
+                        StrategyPositionOwnership.released_at.is_(None)
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert len(active) == 1
+    assert Decimal(active[0].reserved_qty) == Decimal("1")
+
+
+async def test_reservation_same_instance_is_idempotent(db: Database) -> None:
+    """本实例重复预检不新增行、不重复报单（数量取较大值）。"""
+    assert await _reserve(db, "key-ir", "si-ir") == set()
+    assert await _reserve(db, "key-ir", "si-ir") == set()
+    async with db.session() as session:
+        rows = list(
+            (await session.execute(select(StrategyPositionOwnership))).scalars().all()
+        )
+    assert len(rows) == 1
+    assert Decimal(rows[0].reserved_qty) == Decimal("1")
+
+
+async def test_reservation_without_account_is_blocked(db: Database) -> None:
+    """无绑定账号无法隔离账本，发单前必须 fail-closed 阻断。"""
+    blocked = await _reserve(db, "key-no-account", "si-x", account_id=None)
+    assert blocked == {"key-no-account"}
+    async with db.session() as session:
+        rows = list(
+            (await session.execute(select(StrategyPositionOwnership))).scalars().all()
+        )
+    assert rows == []
+
+
+async def test_reserved_ownership_kept_until_open_intent_terminal(
+    db: Database,
+) -> None:
+    """成交前 flush（runtime 尚无 ownership）不得释放占位；intent 终态后释放。"""
+    await _reserve(db, "key-open", "si-reserve")
+    intent = replace(
+        _pending_intent(
+            rule_id="s1", intent_key="key-open", instance_id="si-reserve"
+        ),
+        symbol="ag",
+        contract="ag2702",
+        status="EXECUTING",
+    )
+    async with db.session() as session:
+        await persist_intents(session, [intent])
+        # runtime 还没有成交归属（active=[]）：占位必须保留。
+        kept = await persist_ownership(
+            session, instance_id="si-reserve", account_id=7, active=[]
+        )
+    assert kept["released"] == 0
+    async with db.session() as session:
+        row = (
+            await session.execute(
+                select(StrategyPositionOwnership).where(
+                    StrategyPositionOwnership.instance_id == "si-reserve"
+                )
+            )
+        ).scalar_one()
+        assert row.released_at is None
+        assert Decimal(row.reserved_qty) == Decimal("1")
+
+    # 拒单/取消 → 活动 OPEN intent 消失，占位释放，允许下一根重新评估。
+    async with db.session() as session:
+        await persist_intents(
+            session,
+            [
+                replace(
+                    intent,
+                    status="CANCELLED",
+                    cancel_reason="REJECTED",
+                )
+            ],
+        )
+        released = await persist_ownership(
+            session, instance_id="si-reserve", account_id=7, active=[]
+        )
+    assert released["released"] == 1
+    async with db.session() as session:
+        row = (
+            await session.execute(
+                select(StrategyPositionOwnership).where(
+                    StrategyPositionOwnership.instance_id == "si-reserve"
+                )
+            )
+        ).scalar_one()
+    assert row.released_at is not None
+    assert Decimal(row.reserved_qty) == Decimal("0")
+    assert row.release_reason == RESERVATION_RELEASE_REASON
+
+
+async def test_fill_clears_reservation_and_records_position(db: Database) -> None:
+    """成交后同一行转为真实归属：remaining>0、reserved 清 0（不重复插入）。"""
+    await _reserve(db, "key-open", "si-fill")
+    async with db.session() as session:
+        result = await persist_ownership(
+            session,
+            instance_id="si-fill",
+            account_id=7,
+            active=[
+                replace(
+                    _ownership_view(),
+                    symbol="ag",
+                    contract="ag2702",
+                )
+            ],
+        )
+    assert result == {"inserted": 0, "updated": 1, "released": 0, "skipped": 0}
+    async with db.session() as session:
+        rows = list(
+            (
+                await session.execute(
+                    select(StrategyPositionOwnership).where(
+                        StrategyPositionOwnership.instance_id == "si-fill"
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert len(rows) == 1
+    assert Decimal(rows[0].remaining_qty) == Decimal("1")
+    assert Decimal(rows[0].reserved_qty) == Decimal("0")
+    assert rows[0].released_at is None
+
+
+async def test_persist_ownership_conflict_is_contained(db: Database) -> None:
+    """并发成交兜底：非占位路径撞活动唯一索引时不抛异常，写 P1 证据并跳过。"""
+    assert await _reserve(db, "key-ir", "si-ir") == set()
+    async with db.session() as session:
+        result = await persist_ownership(
+            session,
+            instance_id="si-code",
+            account_id=7,
+            active=[replace(_ownership_view(), symbol="ag", contract="ag2702")],
+        )
+    assert result["inserted"] == 0
+    assert result["skipped"] == 1
+    async with db.session() as session:
+        rows = list(
+            (
+                await session.execute(
+                    select(StrategyPositionOwnership).where(
+                        StrategyPositionOwnership.instance_id == "si-code"
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        risks = list(
+            (
+                await session.execute(
+                    select(RiskEvent).where(
+                        RiskEvent.rule == RISK_OWNERSHIP_CONFLICT
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert rows == []
+    assert len(risks) == 1
+
+
+async def test_runtime_snapshot_skips_unfilled_reservation(db: Database) -> None:
+    """重启恢复不得把占位当成已有持仓（否则永久阻止开仓）。"""
+    await _reserve(db, "key-open", "si-snapshot")
+    async with db.session() as session:
+        snapshot = await load_runtime_snapshot(
+            session, instance_id="si-snapshot", kind="IR", account_id=7
+        )
+    assert snapshot.ownership == ()
