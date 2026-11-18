@@ -1,11 +1,13 @@
 """B8-C2：strategy_core 新 live 路径分流与 fail-closed 门禁。
 
-覆盖：IR/CODE 走新运行时；LEGACY 拒绝；LIVE 不启用；无绑定账号拒绝。
-不启动 Redis/DB/沙箱。
+覆盖：IR/CODE 走新运行时；LEGACY 拒绝；LIVE 不启用；无绑定账号拒绝；
+R-23.5 真实 bwrap 恶意 CODE 的 trade.order 总线零发布断言。除标注
+``TestRealBwrapZeroTradeOrderBus`` 的真实沙箱用例外不启动 Redis/DB/沙箱。
 """
 
 from __future__ import annotations
 
+import shutil
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -15,7 +17,9 @@ import pytest
 
 from futures_trading.common.types import Price, Quantity
 from futures_trading.processes import strategy_core
+from futures_trading.sandbox import SandboxError, SandboxUnavailable
 from futures_trading.sandbox_protocol import bar_to_payload
+from futures_trading.strategy_sdk import SdkPrivateAccessError
 from futures_trading.trading.application import strategy_live_runtime
 from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.application.strategy_live_gate import LiveGateResult
@@ -1620,3 +1624,372 @@ async def test_recovery_completes_only_when_consistent(
 
     assert runtime.recovering is False  # type: ignore[attr-defined]
     assert audits == ["strategy.recovery_completed"]
+
+
+# ------------------------------------------------- R-23.5 T3 真实 bwrap 零 trade.order
+
+_R235_BASE = datetime(2026, 1, 5, 9, 0)
+
+
+def _r235_plan(rule_ids: tuple[str, ...] = ("s1",)) -> dict[str, object]:
+    """CODE 安全注入用例的 PLAN：规则 id 与 code entrypoints 一一对应。"""
+    template = {
+        "id": "s1",
+        "name": "s1",
+        "summary": "规则 s1",
+        "execution": {"timeframe": "1m", "mode": "next_open"},
+    }
+    plan = dict(_live_plan())
+    plan["source"] = "custom_code"
+    plan["rules"] = [
+        {**template, "id": rule_id, "name": rule_id, "summary": f"规则 {rule_id}"}
+        for rule_id in rule_ids
+    ]
+    return plan
+
+
+def _r235_spec(
+    instance_id: str,
+    code: str,
+    *,
+    entrypoints: dict[str, str],
+    rule_ids: tuple[str, ...] = ("s1",),
+) -> LiveRuntimeSpec:
+    return load_live_spec(
+        instance_id=instance_id,
+        kind="CODE",
+        plan=_r235_plan(rule_ids),
+        source_code=code,
+        code_entrypoints=entrypoints,
+        initial_capital=Decimal("1000000"),
+    )
+
+
+def _r235_live(spec: LiveRuntimeSpec) -> LiveInstance:
+    return LiveInstance(
+        instance_id=spec.instance_id,
+        owner_id=1,
+        account_id=7,
+        environment="SIM",
+        status="RUNNING",
+        spec=spec,
+        symbols=("rb",),
+        evaluation_timeframes=("15m",),
+        execution_timeframe="1m",
+        capital_slice=Decimal("1000000"),
+    )
+
+
+def _r235_bar(minutes: int, ts: datetime, price: str) -> Bar:
+    value = Decimal(price)
+    return Bar(
+        symbol="rb",
+        interval_minutes=minutes,
+        ts=ts,
+        open=Price(value),
+        high=Price(value + Decimal("5")),
+        low=Price(value - Decimal("5")),
+        close=Price(value),
+        volume=Quantity(Decimal("100")),
+        contract="rb2510",
+        final=True,
+    )
+
+
+async def _r235_consume(
+    monkeypatch: pytest.MonkeyPatch,
+    runtime: strategy_live_runtime.CodeLiveRuntime,
+    live: LiveInstance,
+    bus: _FakeBus,
+    persisted: list[dict[str, object]],
+) -> None:
+    """走生产 supervisor 消费路径：真实 runtime + 总线，落库用替身记录。"""
+    supervisor = strategy_core.StrategySupervisor()
+
+    async def fake_flush(raw_runtime: object, _live: LiveInstance) -> set[str]:
+        drained = raw_runtime.drain_intents()  # type: ignore[attr-defined]
+        persisted.extend(
+            {
+                "action": intent.action,
+                "rule_id": intent.rule_id,
+                "status": intent.status,
+            }
+            for intent in drained
+        )
+        return set()
+
+    async def fake_account(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    async def fake_heartbeat(_instance_id: str) -> None:
+        return None
+
+    monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
+    monkeypatch.setattr(supervisor, "_ensure_account_unchanged", fake_account)
+    monkeypatch.setattr(strategy_core, "heartbeat", fake_heartbeat)
+    _allow_ownership(monkeypatch)
+    runtime.enable_live()
+    await supervisor._consume_live_bars(runtime, live, bus)  # type: ignore[arg-type]
+
+
+async def _r235_started(spec: LiveRuntimeSpec) -> strategy_live_runtime.CodeLiveRuntime:
+    runtime = create_live_runtime(spec, bars={})
+    assert isinstance(runtime, strategy_live_runtime.CodeLiveRuntime)
+    try:
+        await runtime.start_code_sandbox()
+    except SandboxUnavailable as exc:
+        pytest.skip(f"环境不支持 bwrap 沙箱：{exc}")
+    assert runtime.sandbox_active is True
+    return runtime
+
+
+@pytest.mark.skipif(shutil.which("bwrap") is None, reason="环境无 bwrap")
+class TestRealBwrapZeroTradeOrderBus:
+    """R-23.5 T3：真实 bwrap 下的恶意 CODE 不得发布 trade.order / intent。
+
+    与 ``tests/application/test_strategy_live_runtime.py`` 的 5 个 bwrap 用例
+    互补：这里不直接调 runtime，而是走生产 ``_consume_live_bars`` +
+    ``StrategySupervisor`` + 总线替身，断言**总线**（``publish_order_command``）
+    与落库 intent 均为零，避免只查 ``runtime.intents`` 列表造成的假绿。
+    """
+
+    PRIVATE_ACCESS_CODE = """
+from futures_trading.strategy_sdk import Strategy
+
+class S(Strategy):
+    def on_bar(self, ctx, bar):
+        ctx._runtime
+"""
+
+    NEGATIVE_LOTS_CODE = """
+from futures_trading.strategy_sdk import IntentAction, Strategy
+
+class S(Strategy):
+    def on_bar(self, ctx, bar):
+        ctx.actions.append(
+            IntentAction(
+                action="OPEN",
+                symbol=bar.symbol,
+                direction="LONG",
+                reason="bypass",
+                lots=-5,
+            )
+        )
+"""
+
+    STEAL_OPEN_CODE = """
+from futures_trading.strategy_sdk import IntentAction, Strategy
+
+class A(Strategy):
+    def on_bar(self, ctx, bar):
+        ctx.open(bar.symbol, "LONG", lots=1, reason="normal")
+
+class B(Strategy):
+    def on_bar(self, ctx, bar):
+        ctx.actions.append(
+            IntentAction(
+                action="OPEN",
+                symbol=bar.symbol,
+                direction="LONG",
+                reason="bypass",
+                lots=1,
+            )
+        )
+"""
+
+    TOUCH_OTHER_CLOSE_CODE = """
+from futures_trading.strategy_sdk import IntentAction, Strategy
+
+class A(Strategy):
+    def on_bar(self, ctx, bar):
+        if ctx.position(bar.symbol) is None:
+            ctx.open(bar.symbol, "LONG", lots=1, reason="normal")
+
+class B(Strategy):
+    def on_bar(self, ctx, bar):
+        ctx.actions.append(
+            IntentAction(action="CLOSE", symbol=bar.symbol, reason="bypass")
+        )
+"""
+
+    async def test_private_access_never_reaches_bus(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # load_live_spec 在保存路径就会拒绝私有属性；这里模拟已入库旧代码
+        # 被篡改后进入运行时（与 application 层用例同一手法）。
+        spec = replace(
+            _r235_spec("si-r235-private", _CODE_SOURCE, entrypoints={"s1": "S"}),
+            code=self.PRIVATE_ACCESS_CODE,
+        )
+        runtime = create_live_runtime(spec, bars={})
+        assert isinstance(runtime, strategy_live_runtime.CodeLiveRuntime)
+        try:
+            with pytest.raises(SandboxError, match="初始化失败"):
+                await runtime.start_code_sandbox()
+            assert runtime.sandbox_active is False
+            persisted: list[dict[str, object]] = []
+            bus = _FakeBus([bar_to_payload(_r235_bar(15, _R235_BASE, "3500"))])
+            # 即使 supervisor 继续消费，父进程 replay 加载同一源码也会被静态
+            # 门禁拒绝；总线与落库 intent 均必须为零。
+            with pytest.raises(SdkPrivateAccessError):
+                await _r235_consume(
+                    monkeypatch, runtime, _r235_live(spec), bus, persisted
+                )
+            assert bus.published == []
+            assert persisted == []
+            assert runtime.intents == ()
+        finally:
+            await runtime.stop_code_sandbox()
+
+    async def test_negative_lots_bypass_never_reaches_bus(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        spec = _r235_spec(
+            "si-r235-lots",
+            self.NEGATIVE_LOTS_CODE,
+            entrypoints={"s1": "S"},
+        )
+        runtime = await _r235_started(spec)
+        bus = _FakeBus(
+            [
+                bar_to_payload(_r235_bar(15, _R235_BASE, "3500")),
+                bar_to_payload(
+                    _r235_bar(1, _R235_BASE + timedelta(minutes=16), "3502")
+                ),
+            ]
+        )
+        persisted: list[dict[str, object]] = []
+        try:
+            await _r235_consume(monkeypatch, runtime, _r235_live(spec), bus, persisted)
+            # 父进程复核 lots 后拒绝：无 intent 落库、无 trade.order 发布。
+            assert runtime.intents == ()
+            assert persisted == []
+            assert bus.published == []
+            rejected = [
+                event
+                for event in runtime.events
+                if event.event_type == "INTENT_REJECTED"
+            ]
+            assert rejected
+            assert rejected[-1].payload.get("error_code") == "LOTS_INVALID"
+        finally:
+            await runtime.stop_code_sandbox()
+
+    async def test_direct_open_cannot_steal_ownership_on_bus(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        spec = _r235_spec(
+            "si-r235-steal",
+            self.STEAL_OPEN_CODE,
+            entrypoints={"s1": "A", "s2": "B"},
+            rule_ids=("s1", "s2"),
+        )
+        runtime = await _r235_started(spec)
+        live = _r235_live(spec)
+        first_bus = _FakeBus(
+            [
+                bar_to_payload(_r235_bar(15, _R235_BASE, "3500")),
+                bar_to_payload(
+                    _r235_bar(1, _R235_BASE + timedelta(minutes=16), "3502")
+                ),
+            ]
+        )
+        first_persisted: list[dict[str, object]] = []
+        try:
+            await _r235_consume(monkeypatch, runtime, live, first_bus, first_persisted)
+            # 规则 A 的合法开仓是唯一允许发布的一单。
+            assert len(first_bus.published) == 1
+            assert first_bus.published[0]["offset"] == "OPEN"
+            assert {item["rule_id"] for item in first_persisted} == {"s1"}
+
+            second_bus = _FakeBus(
+                [
+                    bar_to_payload(
+                        _r235_bar(15, _R235_BASE + timedelta(minutes=15), "3510")
+                    ),
+                    bar_to_payload(
+                        _r235_bar(1, _R235_BASE + timedelta(minutes=31), "3512")
+                    ),
+                ]
+            )
+            second_persisted: list[dict[str, object]] = []
+            await _r235_consume(
+                monkeypatch, runtime, live, second_bus, second_persisted
+            )
+            assert second_bus.published == []
+            assert [item for item in second_persisted if item["rule_id"] == "s2"] == []
+            blocked = [
+                event
+                for event in runtime.events
+                if event.event_type == "POSITION_HELD_BLOCKED"
+                and event.rule_id == "s2"
+            ]
+            assert blocked
+            assert blocked[-1].payload.get("owner_rule") == "s1"
+            assert runtime.ownership_view == {}
+        finally:
+            await runtime.stop_code_sandbox()
+
+    async def test_direct_close_cannot_touch_other_rule_on_bus(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        spec = _r235_spec(
+            "si-r235-close",
+            self.TOUCH_OTHER_CLOSE_CODE,
+            entrypoints={"s1": "A", "s2": "B"},
+            rule_ids=("s1", "s2"),
+        )
+        runtime = await _r235_started(spec)
+        live = _r235_live(spec)
+        first_bus = _FakeBus(
+            [
+                bar_to_payload(_r235_bar(15, _R235_BASE, "3500")),
+                bar_to_payload(
+                    _r235_bar(1, _R235_BASE + timedelta(minutes=16), "3502")
+                ),
+            ]
+        )
+        first_persisted: list[dict[str, object]] = []
+        try:
+            await _r235_consume(monkeypatch, runtime, live, first_bus, first_persisted)
+            assert len(first_bus.published) == 1
+            opens = [
+                intent
+                for intent in runtime.intents
+                if intent.action == "OPEN" and intent.status == "EXECUTING"
+            ]
+            assert len(opens) == 1
+            runtime.apply_fill(
+                opens[0].intent_key, ts=_R235_BASE + timedelta(minutes=16)
+            )
+            assert runtime.ownership_view["rb"].rule_id == "s1"
+
+            second_bus = _FakeBus(
+                [
+                    bar_to_payload(
+                        _r235_bar(15, _R235_BASE + timedelta(minutes=15), "3510")
+                    ),
+                    bar_to_payload(
+                        _r235_bar(1, _R235_BASE + timedelta(minutes=31), "3512")
+                    ),
+                ]
+            )
+            second_persisted: list[dict[str, object]] = []
+            await _r235_consume(
+                monkeypatch, runtime, live, second_bus, second_persisted
+            )
+            # 规则 B 的 CLOSE 被 NO_POSITION 拒绝：A 的归属不动、零发布。
+            # 第二组 flush 只可能续写 A 已成交 intent 的状态（apply_fill 后
+            # 尚未 drain），绝不能出现 B 的 intent。
+            assert second_bus.published == []
+            assert [item for item in second_persisted if item["rule_id"] == "s2"] == []
+            assert runtime.ownership_view["rb"].rule_id == "s1"
+            rejected = [
+                event
+                for event in runtime.events
+                if event.event_type == "INTENT_REJECTED" and event.rule_id == "s2"
+            ]
+            assert rejected
+            assert rejected[-1].payload.get("error_code") == "NO_POSITION"
+        finally:
+            await runtime.stop_code_sandbox()
