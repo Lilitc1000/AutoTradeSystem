@@ -686,6 +686,32 @@ def test_no_night_symbol_closed_keeps_price_and_pre_settlement() -> None:
     assert snapshot.pre_settlement == Decimal("6455")
 
 
+def test_gfex_lc_night_quote_is_closed_not_stale() -> None:
+    """广期所碳酸锂无夜盘：21:00 后读到 14:59 最后 TQ 快照 → closed（不可执行）。
+
+    交易所公告（2026-11 核对）只有日盘 09:00-10:15 / 10:30-11:30 / 13:30-15:00，
+    因此夜盘 TQ 停更不是缺行情，也不能判成 stale（stale 只用于盘中异常）。
+    """
+    payload = _no_night_payload(contract="GFEX.lc2701")
+    payload["symbol"] = "lc"
+    snapshot = select_quote(
+        [QuoteCandidate("tq", payload)],
+        environment="SIM",
+        purpose=QuotePurpose.DISPLAY,
+        symbol="lc",
+        requested_contract="lc2701",
+        account_id=ACCOUNT,
+        now=NO_NIGHT_NOW,
+    )
+
+    assert snapshot.source == "tq"
+    assert snapshot.contract == "lc2701"
+    assert snapshot.quality is QuoteQuality.CLOSED
+    assert snapshot.available is True
+    assert snapshot.executable is False
+    assert snapshot.last == Decimal("6175")
+
+
 def test_closed_requires_contract_match_not_placeholder() -> None:
     """contract 请求错误（CJ9999 占位）→ CONTRACT_MISMATCH，不会误判 closed。"""
     snapshot = select_quote(

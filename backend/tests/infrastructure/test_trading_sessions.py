@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 
 import pytest
 
@@ -11,6 +11,7 @@ from futures_trading.trading.infrastructure.trading_sessions import (
     has_night,
     in_trading_window,
     is_tradable,
+    static_sessions,
 )
 
 
@@ -167,6 +168,34 @@ def test_no_night_products_closed_at_night(symbol: str) -> None:
     assert is_tradable(symbol, _at(*monday, 10, 0)) is True
     assert is_tradable(symbol, _at(*monday, 21, 30)) is False
     assert is_tradable(symbol, _at(*monday, 22, 0)) is False
+
+
+@pytest.mark.parametrize("symbol", ["si", "lc", "ps", "pd", "pt"])
+def test_gfex_products_have_day_sessions_only(symbol: str) -> None:
+    """广期所 si/lc/ps/pd/pt 只有日盘三小节，无夜盘（2026-11 核对交易所公告）。
+
+    广期所官网合约页交易时间：09:00-10:15、10:30-11:30、13:30-15:00；
+    铂/钯上市通知（广期所发〔2025〕360/362 号）明确暂无夜盘交易时段。
+    运行时表现为 TQ 夜盘无 tick、最后成交停在 14:59 → 快照 quality=closed，
+    这是预期行为，不是缺行情。若交易所日后开夜盘，本用例会先红。
+    """
+    sessions = static_sessions(symbol)
+    assert [session.start for session in sessions] == [
+        time(8, 55),
+        time(10, 30),
+        time(13, 30),
+    ]
+    assert all(session.start.hour < 20 for session in sessions)  # 无 20:55 夜盘段
+
+    monday = (2026, 11, 2)
+    assert is_tradable(symbol, _at(*monday, 8, 55)) is True  # 集合竞价归入起点
+    assert is_tradable(symbol, _at(*monday, 10, 15)) is False  # 小节休息
+    assert is_tradable(symbol, _at(*monday, 14, 59)) is True  # TQ 最后一根 tick
+    assert is_tradable(symbol, _at(*monday, 15, 0)) is False  # 日盘收盘
+    assert is_tradable(symbol, _at(*monday, 20, 55)) is False  # 无夜盘集合竞价
+    assert is_tradable(symbol, _at(*monday, 21, 0)) is False
+    assert is_tradable(symbol, _at(*monday, 23, 0)) is False
+    assert is_tradable(symbol, _at(2026, 11, 3, 0, 30)) is False  # 无跨零点延续
 
 
 def test_cy_has_night_until_2300() -> None:

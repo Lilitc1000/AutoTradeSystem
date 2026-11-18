@@ -33,7 +33,10 @@ from ..domain.model.instrument import TradingSession
 NIGHT_0100 = {"cu", "al", "zn", "pb", "ni", "sn", "ss", "ao", "bc", "ad"}
 # 夜盘到次日 02:30（贵金属 + 原油）
 NIGHT_0230 = {"au", "ag", "sc"}
-# 宽窗口无夜盘（冻结 in_trading_window/has_night 既有行为，勿在此扩充）
+# 宽窗口无夜盘（冻结 in_trading_window/has_night 既有行为，勿在此扩充）。
+# 注意：本表不含广期所 si/lc/ps/pd/pt 等无夜盘品种，宽窗口在夜盘仍会返回 True
+# （既有取舍，只影响行情重连门控）；精确 session / 收盘 closed 判定一律看
+# TRADABLE_NO_NIGHT，两者不要互相替代。
 NO_NIGHT = {"IF", "IC", "IH", "IM", "T", "TF", "TS", "TL", "wr", "ec"}
 # 中金所（09:30 开盘；集合竞价 09:25）
 CFFEX = {"IF", "IC", "IH", "IM", "T", "TF", "TS", "TL"}
@@ -62,11 +65,16 @@ TRADABLE_NO_NIGHT = {
     "lr",
     "jr",
     "rs",  # 郑商所：尿素/花生/红枣/苹果/硅铁/锰硅/强麦/普麦/早籼稻/晚籼稻/粳稻/油菜籽
+    # 广期所：工业硅/碳酸锂/多晶硅/钯/铂——官方合约交易时间只有日盘
+    # 09:00-10:15、10:30-11:30、13:30-15:00，交易所未设夜盘（铂/钯上市通知
+    # 广期所发〔2025〕360/362 号亦明确"暂无夜盘交易时段"，2026-11 核对官网合约页）。
+    # 运行时表现为 TQ 夜盘无 tick、最后成交停在 14:59，快照 quality=closed 属预期；
+    # 若交易所日后开夜盘，必须同时改本表、NIGHT_* 档位、前端时段表与固化测试。
     "si",
     "lc",
     "ps",
     "pd",
-    "pt",  # 广期所：工业硅/碳酸锂/多晶硅/钯/铂
+    "pt",
 }
 # 精确表已知商品品种（catalog 当前品种；未单列收盘档位者默认 23:00 夜盘）。
 KNOWN_COMMODITY_SYMBOLS = (
