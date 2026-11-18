@@ -4,11 +4,11 @@
 > 本文只描述当前行为与证据，不标需求 DONE/PARTIAL；历史验收记录见 git。
 
 > 当前代码事实（2026-11-15 更新）：账号 CTP 服务窗口 `ctp_session_profile` 已接（migration `b9c0d1e2f3a4` 已执行，已提交 `4dfdb60`，318 已显式 `SIMNOW_7X24`）；**账号删除二次确认已接（B1）**；**他人 owner 写入口隐藏 + 后端 owner/scope fail-closed（B3-C，`cc7f3c8`/`c5d4fc5`）**；F-04 已关闭，用户删除级联说明仍见 `users.md`。**B7.1（流动性分组）/B7.2（默认策略副本与新建双入口）不改变账号、凭据、环境与切换语义；默认策略副本归属系统用户（`owner_id`），与交易账号无绑定关系 —— 本页无 B7 侧变更。**
-> **2026-11-18 认证开关（`fa9d25f` + 工作区前端，R-25 `IMPLEMENTED_UNVERIFIED`）**：新增账号字段 `auth_required`（默认 `true`）。`true` 时 AppID/AuthCode 必填（SimNow/看穿式认证）；`false` 时两者可为空（NSight 等），空值不加密、不回显，CTP 仍 `ReqAuthenticate` 发空值，**不按 BrokerID 猜测**。编辑省略=不修改；`true→false` 可显式清空；`false→true` 缺值 422。**前端开关已在工作区实现（`AccountsView.vue`、`api/accounts.ts`、`lib/accountAuth.ts`，含 Vitest `accounts_auth_required.spec.ts`），但未提交且无真实浏览器 E2E，故 R-25 记 `IMPLEMENTED_UNVERIFIED`；本文接口契约已按现状更新。**
+> **2026-11-18 认证开关（后端 `fa9d25f` + 前端 `e1108e2`，R-25 `VERIFIED_DONE`）**：新增账号字段 `auth_required`（默认 `true`）。`true` 时 AppID/AuthCode 必填（SimNow/看穿式认证）；`false` 时两者可为空（NSight 等），空值不加密、不回显，CTP 仍 `ReqAuthenticate` 发空值，**不按 BrokerID 猜测**。编辑省略=不修改；`true→false` 可显式清空；`false→true` 缺值 422。**前端开关已提交（`e1108e2`：`AccountsView.vue`、`api/accounts.ts`、`lib/accountAuth.ts` + Vitest `accounts_auth_required.spec.ts`），并通过真实浏览器 E2E 2 passed（`frontend/tests/e2e/accounts.spec.ts` R-25 用例：临时账号 false 创建/编辑回显/false→true 前端拦截 0 PUT/真实后端 422 中文且不写库/恢复原 active），R-25 `VERIFIED_DONE`；本文接口契约已按现状更新。**
 
 ## 功能描述
 
-`/accounts` 管理 CTP/SimNow 交易账号：卡片展示账号名称、声明/生效环境、**CTP 服务窗口**、激活状态（仅本人唯一“使用中”）和最近连接测试结果；支持添加、编辑、删除、连接测试、设为使用、管理员纠正环境。每个 owner 同时只有一个激活账号；首个账号创建后自动激活；切换前先做只读预检（活动实例/持仓/挂单），有活动实例时需显式“停止实例并切换”，成功后广播给 trade_gateway 触发热切换（自动断线重连）。账号 `environment` 创建时选择、创建后不可编辑，误标仅 admin 在账号无绑定实例时可纠正并写审计。账号 **CTP 服务窗口**由 `ctp_session_profile` 显式选择：`STANDARD`（标准日盘/夜盘时段，交易常连）或 `SIMNOW_7X24`（每天 16:00–次日 09:00），**同时控制 CTP 行情与交易连接**：`SIMNOW_7X24` 两网关都仅在窗口内服务，窗口外交易不启动/不重连并 INFO 下次开启；不参与交易环境/权限判定；创建默认 `STANDARD`，创建/编辑均可改，**不按账号名/前置地址/env 猜测**。页面不展示已保存的密码/AuthCode 明文，列表卡片不显示资金账号/前置，只显示“上次测试”结果。账号是否要求 CTP 认证由 `auth_required` 决定（默认要求；关闭后 AppID/AuthCode 可空；前端工作区已加新建/编辑开关、关闭时清空 SimNow 预填、卡片显示「认证必填/可选」，但该前端改动尚未提交）。
+`/accounts` 管理 CTP/SimNow 交易账号：卡片展示账号名称、声明/生效环境、**CTP 服务窗口**、激活状态（仅本人唯一“使用中”）和最近连接测试结果；支持添加、编辑、删除、连接测试、设为使用、管理员纠正环境。每个 owner 同时只有一个激活账号；首个账号创建后自动激活；切换前先做只读预检（活动实例/持仓/挂单），有活动实例时需显式“停止实例并切换”，成功后广播给 trade_gateway 触发热切换（自动断线重连）。账号 `environment` 创建时选择、创建后不可编辑，误标仅 admin 在账号无绑定实例时可纠正并写审计。账号 **CTP 服务窗口**由 `ctp_session_profile` 显式选择：`STANDARD`（标准日盘/夜盘时段，交易常连）或 `SIMNOW_7X24`（每天 16:00–次日 09:00），**同时控制 CTP 行情与交易连接**：`SIMNOW_7X24` 两网关都仅在窗口内服务，窗口外交易不启动/不重连并 INFO 下次开启；不参与交易环境/权限判定；创建默认 `STANDARD`，创建/编辑均可改，**不按账号名/前置地址/env 猜测**。页面不展示已保存的密码/AuthCode 明文，列表卡片不显示资金账号/前置，只显示“上次测试”结果。账号是否要求 CTP 认证由 `auth_required` 决定（默认要求；关闭后 AppID/AuthCode 可空；前端已加新建/编辑开关、关闭时清空 SimNow 预填、卡片显示「认证必填/可选」，已提交 `e1108e2` 并有真实浏览器 E2E）。
 
 **数据来源**
 
@@ -35,7 +35,7 @@
 | 1 | 登录后打开 `/accounts`。 | 显示“交易账号”卡片和“添加账号”按钮；每张卡显示“使用中/未激活/其他用户使用中”、名称、环境标签、生效环境说明、**CTP 服务窗口标签**、上次测试结果/消息/时间（若有）；不显示资金账号/前置。当前仍为卡片布局（2026-11-07 设计确认的“列表行”未实现，记 UI 债）。 | 现状如左侧所述；CTP 服务窗口展示已接（F-80-D `4dfdb60`；`accounts.spec.ts` 已覆盖）；卡片行化仍为 UI 债。 |
 | 2 | 当前没有任何交易账号。 | 显示“暂无账号——添加 SimNow 账号开始”；顶栏显示“未激活交易账号”。 | 现状如左侧所述；F-50 修复空态（`NEmpty` 已导入）。 |
 | 3 | 模拟账号列表接口失败。 | 顶部 error alert 显示错误（可关闭），带“重试”按钮；关闭后仍可点“添加账号”。 | 现状如左侧所述；错误+重试已实现。 |
-| 4 | 点击“添加账号”。 | 表单出现；字段为名称/BrokerID/账号环境/**CTP 服务窗口**/投资者账号/交易密码/AuthCode/AppID/行情前置/交易前置；预填 SimNow 常用默认值；新建时环境可选“未设置/SIM/LIVE”；CTP 服务窗口默认 `STANDARD`，可显式选 `SIMNOW_7X24`。 | 现状如左侧所述；创建表单、B-014 环境选择、F-80-D 服务窗口选择均已接。**`auth_required` 前端开关已在工作区实现（未提交，仅 Vitest），默认开、关闭清空 AppID/AuthCode 预填。** |
+| 4 | 点击“添加账号”。 | 表单出现；字段为名称/BrokerID/账号环境/**CTP 服务窗口**/投资者账号/交易密码/AuthCode/AppID/行情前置/交易前置；预填 SimNow 常用默认值；新建时环境可选“未设置/SIM/LIVE”；CTP 服务窗口默认 `STANDARD`，可显式选 `SIMNOW_7X24`。 | 现状如左侧所述；创建表单、B-014 环境选择、F-80-D 服务窗口选择均已接。**`auth_required` 前端开关已提交（`e1108e2`），默认开、关闭清空 AppID/AuthCode 预填，真实浏览器 E2E 通过。** |
 | 5 | 新建时留空名称、投资者账号、交易密码或 AuthCode。 | 页面 error 提示“请填写：账号名称、资金账号、交易密码、认证码”；不提交（新建 `auth_required=true` 时 AuthCode 必填；`auth_required=false` 经 API 可空）。 | 现状如左侧所述；新建必填校验已实现。**`auth_required=true` 时 AppID/AuthCode 必填；关闭认证时两者可空。** |
 | 6 | 填写合法信息并保存。 | 表单关闭、列表出现新卡片；若是该 owner 首个账号，自动显示“使用中”；顶栏下拉同步；无成功 toast。 | 现状如左侧所述；创建、首账号自动激活走查通过。 |
 | 7 | 新建重复账号（相同 BrokerID/资金账号/交易前置）。 | 返回 409，页面显示中文冲突提示；点“取消”后错误消失。 | 现状如左侧所述；错误已翻译为可读中文。 |
@@ -70,7 +70,7 @@
 - **多账号行情会话**：`md_gateway` 已支持单进程多账号 CTP md 会话（W-MA；容量默认 4，超限 fail-closed）；账号切换后 retained 账号行情会话继续保留；更早的单 active 会话限制已由 W-MA 覆盖。
 - **删除激活账号不自动补位**：删除当前激活账号后不会自动激活其他账号；需要用户手动“设为使用”，否则交易页保持未激活空态。
 - **密码不能清空**：编辑时留空表示“不修改”。AuthCode 的清空受 `auth_required` 控制：`true` 时留空不修改、显式空拒绝；`false` 时显式空可清空。列表不展示 `has_auth_code`，用户无法从页面判断是否已保存 AuthCode。
-- **`auth_required` 前端入口（R-25 IU）**：前端工作区已加开关但**尚未提交**；提交前仍只能经 API 创建/编辑 NSight 式空认证账号；提交后需补真实浏览器 E2E 才可升 VD。
+- **`auth_required` 前端入口（R-25 VD）**：前端开关已提交（`e1108e2`），新建/编辑均可切换；真实浏览器 E2E 2 passed 覆盖 false 创建、编辑回显、false→true 缺值前端拦截与后端 422；无剩余入口缺口。
 - **无分页/搜索**：账号列表一次性渲染全部账号，没有分页、搜索或排序。
 - **测试结果即时反馈**：连接测试结果是 toast + 卡片“上次测试”，刷新页面后 toast 消失，只保留最后一次结果。
 - **账号 CRUD 审计**：账号创建/编辑/删除本身不写 `audit_log`；环境纠正与切换写 `account.environment_changed`/`account.switch` 审计，策略实例停止写 `strategy.stop`。账号普通 CRUD 仍不可从审计表追溯。

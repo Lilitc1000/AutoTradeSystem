@@ -8,7 +8,7 @@
 > 冻结口径：品种选择按门槛三组（10 万 / 50 万 / 散户可做）、默认散户组高+中、前端不显示 `NO_GATE`。
 > **多周期多规则（R-23）设计契约见 `docs/features/strategy-ir-and-runtime.md`**：`STRATEGY_PLAN` + `Strategy IR v1` / `CODE`，
 > 规则 = 多周期条件树 + 命名状态机 + 动作 + 执行/冷却；`next_open` 单根窗口、无 TTL；**旧 `context→trigger` 二段式已标 SUPERSEDED**。
-> **B8-F 收口后 R-23.1/23.7/23.8 `VERIFIED_DONE`、R-23.2～R-23.6 `PARTIAL`**；本文描述的是**当前**回测行为（含 IR 多周期回测），
+> **2026-11-18 收口后 R-23.1/23.6/23.7/23.8 `VERIFIED_DONE`、R-23.2/23.3/23.4/23.5 `PARTIAL`（R-23.3 仅 LIVE 子段 BLOCKED）**；本文描述的是**当前**回测行为（含 IR 多周期回测），
 > 扫描仍为单信号周期（R-11.9/R-23 多周期扫描未实现），不把设计页当作现状。
 
 > 当前代码事实（2026-11-15 B6.5 后）：`/backtest` 与 `/backtest/:runId` 已分离；成交行可点击定位 K 线；

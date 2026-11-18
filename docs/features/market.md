@@ -4,7 +4,7 @@
 > （相关条目：R-16/R-20/R-21/R-23 等）。冻结口径：门槛三组（10 万 / 50 万 / 散户可做），
 > 仅散户组内 Top20 高、21-40 中、其余低，默认散户组高+中，`UNKNOWN` 不默认，前端不显示 `NO_GATE`。
 > **多周期运行时的行情消费契约见 `docs/features/strategy-ir-and-runtime.md §5.2/§3.2`**：只消费 `final=true` 闭合 bar、
-> 跨周期 as-of、`stale_gap` 超限返回 `UNKNOWN`/`DATA_GAP`；**该运行时已实现（R-23.1/23.7/23.8 VD、R-23.2～23.6 PARTIAL）**，本页描述的是当前行情行为。
+> 跨周期 as-of、`stale_gap` 超限返回 `UNKNOWN`/`DATA_GAP`；**该运行时已实现（R-23.1/23.6/23.7/23.8 VD、R-23.2/23.3/23.4/23.5 PARTIAL，R-23.3 仅 LIVE 子段 BLOCKED）**，本页描述的是当前行情行为。
 > 本文只描述当前行为与证据，不标需求 DONE/PARTIAL；历史验收记录见 git。
 
 > 当前代码事实（2026-11-17 更新）：行情分源与来源徽标已接（F-80-C2，`4dfdb60`）；
