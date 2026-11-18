@@ -57,16 +57,16 @@
 
 ### 1.2 B8 批次（Strategy IR / 多周期多运行时，已实现，证据收口中）
 
-> 需求：`requirements/current.md` R-23.1～R-23.8（**2026-11-18 收口后：R-23.1/23.6/23.7/23.8 `VERIFIED_DONE`，R-23.2/23.3/23.4/23.5 `PARTIAL`（R-23.3 仅 LIVE 子段 BLOCKED）**，父项 `PARTIAL`）；契约源：`docs/features/strategy-ir-and-runtime.md`；UI 规格：`docs/agents/b8-strategy-ui-spec.md §10`。
+> 需求：`requirements/current.md` R-23.1～R-23.8（**2026-11-18 夜盘/T3 回写：R-23.1/23.5/23.6/23.7/23.8 `VERIFIED_DONE`，R-23.2/23.3/23.4 `PARTIAL`（R-23.3 仅 LIVE 子段 BLOCKED）**，父项 `PARTIAL`）；契约源：`docs/features/strategy-ir-and-runtime.md`；UI 规格：`docs/agents/b8-strategy-ui-spec.md §10`。
 > 本表只记录批次待办与阻塞，**不承担需求完成状态**；验收编号 `W-B8-01`～`W-B8-64`，证据目录 `backend/data/acceptance/<YYYYMMDD>/b8{a,b,c,d,e,f}/`（实际证据在 `20261116/tick-*`、`20261117/*`、`20261118/{c5-*,b8f}`）。
 > 共同门禁：`ruff check`、`mypy`、受影响 pytest；R0 只在 B8-E 收口跑一次（不双跑）。每批实现前出 1 页设计，reviewer 只审本批 diff（最多 2 轮）。
-> **2026-11-18 回写**：B8-A～E 代码已提交（`3a38a4f`、`f3d446b`、`1254c62`、`62d5279`、`06f3055`、`06c7c50`、`d8f5f8c`、`6c8eb37`）；`D-B8-01` tick 压测 PASS、`D-B8-02` 停运窗口已执行；**B8-F 证据收口已执行（`20261118/b8f`），B8-F-01/02/03 PASS，B8-F-04 保持 BLOCKED（需用户书面决定启用 LIVE）**；**后续轮次已修规则卡 `undefined`（P-31 关闭，R-23.6 VD）并补断线/缺口注入、真实 bwrap 越权证据（R-23.2/23.5 仍 PARTIAL）**。
+> **2026-11-18 回写**：B8-A～E 代码已提交（`3a38a4f`、`f3d446b`、`1254c62`、`62d5279`、`06f3055`、`06c7c50`、`d8f5f8c`、`6c8eb37`）；`D-B8-01` tick 压测 PASS、`D-B8-02` 停运窗口已执行；**B8-F 证据收口已执行（`20261118/b8f`），B8-F-01/02/03 PASS，B8-F-04 保持 BLOCKED（需用户书面决定启用 LIVE）**；后续轮次已修规则卡 `undefined`（P-31 关闭，R-23.6 VD）并补断线/缺口注入、真实 bwrap 越权证据；**本轮 `TestRealBwrapZeroTradeOrderBus` 4 passed（真实 bwrap + 生产 supervisor + 总线替身零发布）→ R-23.5 VD；R-23.2 仍 PARTIAL（bar 缺口注入非真实网络断线）**；R-23.4 夜盘 318 无持仓/无第二 active，未真实下单，保持 PARTIAL。
 
 | 批次 | 范围 | 状态 | owner | 依赖/触发 | 下一步/证据 |
 |---|---|---|---|---|---|
 | B8-A | PLAN/IR v1 契约与编译；validate/expand；PLAN↔IR/CODE 一致性；`strategy_versions`/`strategy_instances` 新列；四个新表与索引；旧版本回填 `LEGACY`；旧 pending 重命名归档；数据覆盖检查；**不切换运行时** | **DONE（代码/迁移/单测 + 真实负路径）** | backend/architect | — | `3a38a4f`+`6c8eb37`；迁移 `b8a1c2d3e4f5`/`e8f9a0b1c2d3`；真实 API 负路径 8 项 422 + expand 回灌 hash 一致（`20261118/b8f/f01`）；R-23.1 VD |
 | B8-B | IR 回测运行时：事件时钟/排序、闭合 bar/as-of、per-symbol state、单根执行窗口、ownership、lookahead、`IrBacktestEngine`、timeline Parquet、报告扩展 | **DONE（真实样例齐全）** | backend/test | — | `20261118/b8f/f02`：rb 15m→3m、rb 60m→15m、rb+IF 双品种，lookahead/execution PASS、timeline 齐全；R-23.8 VD |
-| B8-C | IR/CODE 实盘运行时；tick 执行时钟；`strategy_order_intents` 单根窗口；ownership 实盘；SDK v2 + 私有属性防护；断线/迟到/恢复；账号切换/DRAINING；状态事件/Redis；风控出口 | **SIM 段 PASS；LIVE 段 BLOCKED（外部决策）** | backend/ops/test | LIVE 启用需用户书面决定（B8-F-04） | `20261118/c5-day-final` IR/CODE 1m→1m 并发 ownership/重启对账 PASS；`20261116/tick-*` tick 压测 PASS；`b8f/f04` LIVE 启动 422 `EXECUTION_CAPABILITY_UNAVAILABLE`；本轮新增真实 bwrap 5 用例（越权/抢归属/平他人/篡改状态均零 intent，工作区未提交）；**实盘段未启用，R-23.3 保持 `PARTIAL`（SIM 段 PASS，仅 LIVE 子段 BLOCKED）** |
+| B8-C | IR/CODE 实盘运行时；tick 执行时钟；`strategy_order_intents` 单根窗口；ownership 实盘；SDK v2 + 私有属性防护；断线/迟到/恢复；账号切换/DRAINING；状态事件/Redis；风控出口 | **SIM 段 PASS；LIVE 段 BLOCKED（外部决策）** | backend/ops/test | LIVE 启用需用户书面决定（B8-F-04） | `20261118/c5-day-final` IR/CODE 1m→1m 并发 ownership/重启对账 PASS；`20261116/tick-*` tick 压测 PASS；`b8f/f04` LIVE 启动 422 `EXECUTION_CAPABILITY_UNAVAILABLE`；真实 bwrap 5 用例零 intent；**`TestRealBwrapZeroTradeOrderBus` 4 passed（真实 bwrap + 生产 supervisor，总线替身断言零 `trade.order`/零 intent）→ R-23.5 VD**；**实盘段未启用，R-23.3 保持 `PARTIAL`（SIM 段 PASS，仅 LIVE 子段 BLOCKED）** |
 | B8-D | state/events/ownership/timeline API；前端 IR 规则/条件树/状态机表格/动作/执行/冷却/参数；CODE PLAN 元数据；常用策略自动 PLAN；预设预览；实例状态面板；回测时间线；LEGACY 只读；未声明；`vue-tsc`/Vitest/E2E | **DONE（P-31 已修复，R-23.6 VD）** | frontend/ui/test | — | `3a38a4f` 前端组件 + 真实浏览器规则页/实例面板 2 passed（`b8f/f03`）；`irActionLabels` 回查完整 IR、`irRuleActions` 遍历 `state.on[].actions`，真实浏览器断言 `开多（按风险）` 且无 `undefined`，Vitest 25 passed（工作区） |
 | B8-E | 旧实例硬停运与 LEGACY 只读切换；旧 pending 归档/重命名；旧运行时/旧 pending 引用删除；历史回测只读；报告/事件版本兼容；性能/写放大；迁移演练；R-23/R-11.9 回写材料 | **DONE（LEGACY 真实拒绝已补）** | backend/ops/test | — | `d8f5f8c` 删 `strategy_worker`/旧 pending；LEGACY 启动真实 422 + supervisor 拒绝/审计/RiskEvent、首 IR SIM RUNNING（`b8f/f03`）；R-23.7 VD |
 
@@ -76,8 +76,14 @@
 | B8-F-02 | R-23.2/8 多品种与规定样例 | **DONE/PASS（R-23.2 仍 PARTIAL）** | backend/test | `20261118/b8f/f02`；R-23.8 VD；本轮补 `TestMultiRuleGapRecovery` 3 用例（bar 缺口注入，非真实网络断线），R-23.2 保持 PARTIAL |
 | B8-F-03 | R-23.6/7 前端真实浏览器 + LEGACY 拒绝/首实例运行 | **DONE/PASS（P-31 已修复）** | frontend/test | `20261118/b8f/f03`；R-23.7 VD；R-23.6 已由后续轮次修 `undefined` 并升 VD（真实浏览器断言 + Vitest 25） |
 | B8-F-04 | R-23.3 LIVE 能力门禁启用决策：tick 压测已 PASS，是否设 `live_execution_capability=PASS` 并做真实 LIVE `next_open` | **BLOCKED（需用户书面决定；仅阻塞 R-23.3 的 LIVE 子段，整项需求记 `PARTIAL`）** | 用户/ops | 未决定前保持 422 fail-closed，不宣称实盘可用；真实双账号带仓/实盘段同 BLOCKED |
+| B8-T3-01 | R-23.5 订单总线 T3：恶意 CODE 经生产 supervisor 不发布 `trade.order` | **DONE/PASS（工作区未提交）** | backend/test | `TestRealBwrapZeroTradeOrderBus` 4 passed：真实 bwrap、不 mock `SandboxProcess`，走 `StrategySupervisor._consume_live_bars`；私有属性/负数手数/抢归属/平他人四类均零总线发布、零 intent（总线替身断言零调用）；R-23.5 VD |
 
 ## 2. P2 优化（不阻塞主账本）
+
+> **2026-11-18 关闭移出**：`P2-16`（行情真实盘中高频 tick 性能未取得）已由真实夜盘证据
+> `backend/data/acceptance/20261118/night-live/` **PASS 关闭**——单 `md.quotes.batch` SSE 1 连接、
+> 86 品种、1.62 帧/s、hover p95 1ms、点击 174ms、返回再点 72ms、返回长任务 70ms、
+> K 线窗口 1500/末根实时。**P2-15 仍 OPEN**（同一证据显示返回瞬间长任务 70ms，与基线 62–88ms 同量级）。
 
 | ID | 项 | 影响 | 下一步 |
 |---|---|---|---|
@@ -95,8 +101,7 @@
 | P2-12 | TDX/ExHq 历史 `contract` 大小写混存 | 历史行精确比较可能漏匹配（F-105 遗留） | DONE：入口统一 `normalize_contract_label`；历史 184 个 Parquet 仅 contract 规范化，dry-run 0；备份 `data/backups/contract_case/20261113T212507/manifest.json` |
 | P2-13 | 对账可观测性一般项（reviewer `31df2ab`） | ① `next_retry_at` 与实际调度不一致；② 预检 degraded 被账号旧键掩盖；③ Redis 写失败无补偿；④ 非 dict payload 500 | DONE（`31df2ab`）：周期 60s/预检 10-30s/resync 2-30s 同源；全局 degraded 覆盖单账号+聚合；pending dirty 恢复补写；非 dict 按 unknown |
 | P2-14 | 迟到历史 `final` 在 K 线图不重绘历史根（2026-11-18） | 收盘/断线补发的 `final` 若落在非末根历史，store 与窗口数组已更新、顶部指标/成交标记按新值重算；但 klinecharts v10 无历史根增量 API，为避免丢缩放/滚动不 `resetData`，canvas 历史根仍是旧值，二者在下一次切周期/换品种/REST 重载前可能不一致。不影响交易/风控（执行链不读图表） | OPEN（owner=frontend）：`lib/kline_window.ts`/`KLineChart.vue`；触发=用户需要精确历史指标或出现误解。修复方向：记录"窗口含未重绘历史"标记，在用户空闲/停止缩放后合并一次 `resetData`，或等图表库支持历史根更新；不得改为每帧全量重载 |
-| P2-15 | 行情列表返回瞬间长任务（2026-11-18） | `/market/:symbol` 返回 `/market` 时仍有 62–88ms 长任务（86 卡片缓存重建 + 5 条 SSE 重连的首帧成本）；持续高频 tick 下的卡顿已由 `4a530e5` 明显缓解（点击 746→283ms、hover 98→28ms），非回归 | OPEN（owner=frontend）：`20261118/market-back-lag/summary.md`；触发=用户对返回手感仍不满意。下一步：拆因 SSE 重连/组件挂载/缓存重建，按需优化首帧；不得改回全量重载 |
-| P2-16 | 行情真实盘中高频 tick 性能未取得（2026-11-18） | `market-back-lag` 的真实收盘态可测；盘中 300 msg/s 段为注入模拟（真实约 80 msg/s），不能据此判定真实盘中绝对数值 | BLOCKED（owner=test）：触发=夜盘 21:00–02:30 或次日日盘真实 tick。复测 `market_responsive.spec.ts` + 性能探针，记录 longtask/hover/点击；不判代码失败 |
+| P2-15 | 行情列表返回瞬间长任务（2026-11-18） | `/market/:symbol` 返回 `/market` 时仍有长任务；真实夜盘 `night-live` 实测 **1 次 70ms**（基线收盘/注入 62–88ms），持续高频 tick 的点击/hover 已由 `4a530e5` 明显缓解（夜盘点击 174ms、返回再点 72ms、hover p95 1ms），非回归 | OPEN（owner=frontend）：`20261118/night-live/EVIDENCE.md`、`20261118/market-back-lag/summary.md`；触发=用户对返回手感仍不满意。下一步：拆因 SSE 重连/组件挂载/缓存重建，按需优化首帧；不得改回全量重载 |
 
 ## 3. UX 摩擦日志（走查/日常使用中的体验问题；提炼后进 ui.md「UX 设计规范」）
 
@@ -152,7 +157,7 @@
 | R-20 | 回测/行情 | 现有六档 `liquidity_tier` 分组，无「散户可做」组；前端会暴露 `TIER_*`/`NO_GATE` 等内部 key | 品种选择器固定三组：10 万门槛 / 50 万门槛 / 散户可做；`NO_GATE` 仅内部使用、前端不显示；数据缺失归 `UNKNOWN`；真实接口统计三组+UNKNOWN 计数（不预设数字） | 已实现（B7.1 `6411535`）：硬编码适当性映射 + 三组树 + `NO_GATE` 隐藏；真实 86 = 9/18/59；matrix R-20/R-11.10=`VERIFIED_DONE` |
 | R-21 | 回测/行情 | 默认只按 HIGH+MEDIUM 勾选，无评分排名 | **仅散户组内**按评分排名：Top20 高、21-40 中、其余低；10/50 组不参与；默认 = 散户组高+中；`UNKNOWN` 不默认；不猜 final list/权重 | 已实现（B7.1 `6411535`）：20 日日均成交额组内排名；真实 HIGH20/MEDIUM20/LOW14/UNKNOWN5，默认 40；matrix R-21=`VERIFIED_DONE`；stale 真实数据分支未验（非阻塞） |
 | R-22 | 策略库 | 策略库只有用户策略/DB 行，默认策略只在回测弹窗以内置项出现 | 用户**创建时** seed 普通策略副本（owner=本人），可编辑/删除/回测/运行；**删后不重建**；不暴露只读内置入口 | 已实现（B7.2 `02f9bf9`）：模板注册表 + 创建 seed 普通副本 + 删除不重建；迁移 `b7d2e3f4a5b6` 已执行主库；matrix R-22=`VERIFIED_DONE` |
-| R-23 | 策略/回测 | 回测/实例只有一组信号周期 + 单执行周期，无法表达每周期独立参数与持仓归属；无 PLAN/IR、无执行窗口、无状态事件 | **STRATEGY_PLAN + Strategy IR v1 / CODE**：多规则多周期（同时 15m→3m、1h→15m）；每周期独立指标/ATR；只用闭合 bar/as-of；持仓归属开仓规则、平到 0 释放；默认不反手/不叠加/不接管外部；`next_open` 单根窗口、无 TTL；无旧运行时兼容层 | **B8 已实现，B8-F 收口**：matrix R-23.1/23.6/23.7/23.8=`VERIFIED_DONE`，R-23.2/23.3/23.4/23.5=`PARTIAL`（R-23.3 仅 LIVE 子段 BLOCKED）；证据 `20261118/b8f`、`c5-day-final` 与本轮注入/bwrap 用例；父项仍 `PARTIAL`（LIVE 未启用与剩余证据）；详见 §1.2 |
+| R-23 | 策略/回测 | 回测/实例只有一组信号周期 + 单执行周期，无法表达每周期独立参数与持仓归属；无 PLAN/IR、无执行窗口、无状态事件 | **STRATEGY_PLAN + Strategy IR v1 / CODE**：多规则多周期（同时 15m→3m、1h→15m）；每周期独立指标/ATR；只用闭合 bar/as-of；持仓归属开仓规则、平到 0 释放；默认不反手/不叠加/不接管外部；`next_open` 单根窗口、无 TTL；无旧运行时兼容层 | **B8 已实现，B8-F 收口**：matrix R-23.1/23.5/23.6/23.7/23.8=`VERIFIED_DONE`，R-23.2/23.3/23.4=`PARTIAL`（R-23.3 仅 LIVE 子段 BLOCKED）；证据 `20261118/b8f`、`c5-day-final`、注入/bwrap 用例与 `TestRealBwrapZeroTradeOrderBus` 4 passed；父项仍 `PARTIAL`（LIVE 未启用与剩余证据）；详见 §1.2 |
 | R-24 | 策略库 | 新建策略是「代码 + schema/参数 JSON」；无常用策略表单、无 CodeMirror6 | 新建二选一：常用策略（只表单）/ 自定义策略（CodeMirror6 + `PARAM_SCHEMA`）；表单显示 label 不显示 key；禁止 JSON | 已实现（B7.2 `02f9bf9`）：双入口 + CodeMirror6 + `PARAM_SCHEMA` + 无 JSON；matrix R-24=`VERIFIED_DONE` |
 | R-25 | 账号 | 账号认证码/AuthCode 一律必填，NSight 等非看穿式柜台无法创建空认证账号 | 新增 `auth_required`（默认 true）；false 时 AppID/AuthCode 可空、空值不加密不回显、CTP 仍发空认证；不按 BrokerID 猜测；编辑省略不改、false→true 缺值 422 | 后端 `fa9d25f` + 前端 `e1108e2`；**真实浏览器 E2E 2 passed + Vitest → matrix R-25=`VERIFIED_DONE`；P-30 关闭**（E2E 用例 `frontend/tests/e2e/accounts.spec.ts` 仍在工作区未提交） |
 
@@ -164,7 +169,7 @@
 > 原则：设计已通过，按批次实现；批次 A/A1 已闭环，**W12-A 已提交 `6d66773`**；**W12-B/C1 最终已提交 `7210f1d`（R0 1489），真实链路已直测通过**；**W12-C2 功能/UI/test PASS 且已提交 `e0cf3d1`**；**W12-D 全量门禁 PASS（R0 1661、R1b 421、E2E 96 passed；`market_quotes` 114/160 复跑 PASS、F-72 22:08 复跑 PASS）**，本地遗留修复随 `021a050`/`83f3832` 提交。批次间可并行，批次内按优先级串行。
 > **2026-11-15 B7.1/B7.2（`6411535`/`02f9bf9`）**：R-20/R-21（流动性三组 + 散户评级/默认）、R-22（默认副本）、R-24（双入口）已实现并 T3 验收；matrix 对应 `VERIFIED_DONE`；**R-23 多周期多规则仍 MISSING，留 B8**。
 > **2026-11-15 B8/R-23 拆分**：R-23 由单条拆为 R-23.1～R-23.8（父项与子项均 `MISSING`），配置形态改为 `STRATEGY_PLAN + Strategy IR v1 / CODE`；**设计已冻结、实现未开始**，批次与阻塞见 §1.2；本表 R-23 行不再使用 `context→trigger` 作为实现口径。
-> **2026-11-18 B8-F 收口**：B8-A～E 已实现并提交；B8-F-01/02/03 PASS、F-04 BLOCKED（LIVE 未启用）；**2026-11-18 收口后 matrix R-23.1/23.6/23.7/23.8 `VERIFIED_DONE`，R-23.2/23.3/23.4/23.5 `PARTIAL`（R-23.3 仅 LIVE 子段 BLOCKED，F-04 决策项仍 BLOCKED）**，父项 `PARTIAL`。
+> **2026-11-18 B8-F 收口**：B8-A～E 已实现并提交；B8-F-01/02/03 PASS、F-04 BLOCKED（LIVE 未启用）；**2026-11-18 夜盘/T3 回写后 matrix R-23.1/23.5/23.6/23.7/23.8 `VERIFIED_DONE`，R-23.2/23.3/23.4 `PARTIAL`（R-23.3 仅 LIVE 子段 BLOCKED，F-04 决策项仍 BLOCKED）**，父项 `PARTIAL`。
 > 标记：🎨 = 需 ui 设计稿；🏛 = 需 architect 设计页；⚙ = 后端/前端局部修复，无需设计稿。
 > 统一验收门禁：前端 `npx vue-tsc -b` + `bash scripts/test/run_e2e.sh`；后端对应 pytest；交易/行情类需真实或仿真证据，环境不可得记 BLOCKED。
 > **本表只保留未完成项**；已 DONE 条目（F-01/F-78/F-81/F-82/F-87/F-88/F-89/F-90～F-96/F-104～F-106/F-108）已移出，证据见 `baseline-findings.md §0` 与 git。

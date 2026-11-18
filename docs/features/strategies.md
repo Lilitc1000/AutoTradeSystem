@@ -7,7 +7,7 @@
 > **多周期多规则（R-23）契约见 `docs/features/strategy-ir-and-runtime.md`**：`STRATEGY_PLAN` + `Strategy IR v1`（常用策略）
 > 或 `STRATEGY_PLAN` + 代码（自定义代码，SDK v2），替代旧 `context→trigger` 二段式。
 > **B8-A～E 已于 2026-11-18 实现并提交**（`3a38a4f`/`f3d446b`/`1254c62`/`62d5279`/`06f3055`/`06c7c50`/`d8f5f8c`）：新增 `kind/plan/ir`、四表、IR/CODE live runtime、SDK v2、state/events/ownership/timeline、旧运行时退役。
-> **B8-F 证据收口（2026-11-18）**：**R-23.1/23.6/23.7/23.8 `VERIFIED_DONE`；R-23.2/23.3/23.4/23.5 `PARTIAL`**（R-23.3 仅 LIVE 子段 BLOCKED：LIVE 未启用；另含真实网络断线与单品种缺口、手工释放/换月/隔离、越权动作 T3 订单总线、规则页文案已修复即 P-31 关闭，见 `current.md §7.1.4`）。本文描述**当前**行为，不标需求 DONE。
+> **B8-F 证据收口（2026-11-18）**：**R-23.1/23.5/23.6/23.7/23.8 `VERIFIED_DONE`；R-23.2/23.3/23.4 `PARTIAL`**（R-23.3 仅 LIVE 子段 BLOCKED：LIVE 未启用；另含真实网络断线与单品种缺口、手工释放/换月/隔离；越权动作已由真实 bwrap + T3 总线零发布 4 passed 升 VD；规则页文案已修复即 P-31 关闭，见 `current.md §7.1.4`）。本文描述**当前**行为，不标需求 DONE。
 
 > 当前代码事实（2026-11-15 更新）：列表与详情已分离（`StrategiesView` + `StrategyDetailView`），
 > 实例不再选择 SHADOW/SIM/LIVE，启动时绑定当前激活交易账号；R-10 默认单品种 30% / 总持仓 90%。
