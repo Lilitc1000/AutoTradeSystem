@@ -1475,3 +1475,236 @@ class TestB8C4QuoteBlockIsolation:
         )
         # 阻断的是另一个合约（换月后的合约），当前 intent 不取消。
         assert open_intent.status == "PENDING"
+
+
+@pytest.mark.skipif(shutil.which("bwrap") is None, reason="环境无 bwrap")
+class TestRealBwrapSecurityInjection:
+    """R-23.5：真实 bwrap 注入（绕过 SDK 方法）必须被父进程拒绝且不产生订单。
+
+    CODE 静态门禁只拦私有属性/动态调用；公开的 ``ctx.actions`` 是可变列表，
+    用户可绕过 ``ctx.open`` 的校验直接塞 ``IntentAction``。真实沙箱只回传
+    声明动作，所有 ownership/手数/风控仍由父进程复核——本类用真实 bwrap
+    （不 mock ``SandboxProcess``）证明越权动作会被拒绝、不生成 intent/订单。
+    """
+
+    # 绕过 ctx.open 的 lots 校验，直接构造负数手数的 IntentAction。
+    INJECT_LOTS_CODE = """
+from futures_trading.strategy_sdk import IntentAction, Strategy
+
+class S(Strategy):
+    def on_bar(self, ctx, bar):
+        ctx.actions.append(
+            IntentAction(
+                action="OPEN",
+                symbol=bar.symbol,
+                direction="LONG",
+                reason="bypass",
+                lots=-5,
+            )
+        )
+"""
+
+    # 规则 B 直接注入 OPEN，绕过 ctx.open 尝试抢占规则 A 同品种归属。
+    INJECT_OPEN_CODE = """
+from futures_trading.strategy_sdk import IntentAction, Strategy
+
+class A(Strategy):
+    def on_bar(self, ctx, bar):
+        ctx.open(bar.symbol, "LONG", lots=1, reason="normal")
+
+class B(Strategy):
+    def on_bar(self, ctx, bar):
+        ctx.actions.append(
+            IntentAction(
+                action="OPEN",
+                symbol=bar.symbol,
+                direction="LONG",
+                reason="bypass",
+                lots=1,
+            )
+        )
+"""
+
+    # 规则 B 直接发 CLOSE，尝试平掉规则 A 的归属。
+    INJECT_CLOSE_CODE = """
+from futures_trading.strategy_sdk import IntentAction, Strategy
+
+class A(Strategy):
+    def on_bar(self, ctx, bar):
+        if ctx.position(bar.symbol) is None:
+            ctx.open(bar.symbol, "LONG", lots=1, reason="normal")
+
+class B(Strategy):
+    def on_bar(self, ctx, bar):
+        ctx.actions.append(
+            IntentAction(action="CLOSE", symbol=bar.symbol, reason="bypass")
+        )
+"""
+
+    # 直接写运行态字段（data_gap/machine_state/error_state）尝试伪装状态。
+    INJECT_STATE_CODE = """
+from futures_trading.strategy_sdk import Strategy
+
+class S(Strategy):
+    def on_bar(self, ctx, bar):
+        ctx.save_state(
+            {
+                "data_gap": True,
+                "machine_state": "LONG",
+                "error_state": "ERROR",
+                "custom": "ok",
+            }
+        )
+"""
+
+    async def _started(
+        self,
+        code: str,
+        *,
+        plan: dict[str, Any] | None = None,
+        entrypoints: dict[str, str] | None = None,
+    ) -> CodeLiveRuntime:
+        plan = plan or _plan(source="custom_code")
+        spec = _spec(
+            plan=plan,
+            kind="CODE",
+            source_code=code,
+            entrypoints=entrypoints or {"s1": "S"},
+        )
+        runtime = create_live_runtime(
+            spec, bars={("rb", "1m"): _exec_bars(count=40)}
+        )
+        assert isinstance(runtime, CodeLiveRuntime)
+        try:
+            await runtime.start_code_sandbox()
+        except SandboxUnavailable as exc:
+            pytest.skip(f"环境不支持 bwrap 沙箱：{exc}")
+        return runtime
+
+    # 已保存/被篡改的旧代码可能绕过保存门禁进入运行时；worker 启动时仍会
+    # 执行同一静态校验，私有属性代码必须 fail-closed，不能创建实例。
+    PRIVATE_ACCESS_CODE = """
+from futures_trading.strategy_sdk import Strategy
+
+class S(Strategy):
+    def on_bar(self, ctx, bar):
+        ctx._runtime
+"""
+
+    @pytest.mark.asyncio
+    async def test_real_bwrap_private_access_code_never_starts(self) -> None:
+        from dataclasses import replace
+
+        spec = _spec(
+            plan=_plan(source="custom_code"),
+            kind="CODE",
+            source_code=TestCodeReplay.CODE,
+            entrypoints={"s1": "S"},
+        )
+        runtime = create_live_runtime(
+            replace(spec, code=self.PRIVATE_ACCESS_CODE),
+            bars={("rb", "1m"): _exec_bars(count=20)},
+        )
+        assert isinstance(runtime, CodeLiveRuntime)
+        try:
+            with pytest.raises(SandboxError, match="初始化失败"):
+                await runtime.start_code_sandbox()
+        finally:
+            await runtime.stop_code_sandbox()
+        # 沙箱未激活、没有 intent（因此没有订单可发布）。
+        assert runtime.sandbox_active is False
+        assert runtime.intents == ()
+
+    @pytest.mark.asyncio
+    async def test_real_bwrap_action_injection_cannot_bypass_lots(self) -> None:
+        runtime = await self._started(self.INJECT_LOTS_CODE)
+        try:
+            signal = _bar("rb", 15, BASE, "3500")
+            runtime.register_bar(signal)
+            await runtime.evaluate_signal_bar(signal, "s1")
+            # 父进程复核 lots：拒绝且不创建任何 intent（因此无订单可发布）。
+            assert runtime.intents == ()
+            assert runtime.pending_intents == ()
+            rejected = [
+                event
+                for event in runtime.events
+                if event.event_type == "INTENT_REJECTED"
+            ]
+            assert rejected
+            assert rejected[-1].payload.get("error_code") == "LOTS_INVALID"
+        finally:
+            await runtime.stop_code_sandbox()
+
+    @pytest.mark.asyncio
+    async def test_real_bwrap_direct_open_cannot_steal_ownership(self) -> None:
+        runtime = await self._started(
+            self.INJECT_OPEN_CODE,
+            plan=_plan(rule_ids=["s1", "s2"], source="custom_code"),
+            entrypoints={"s1": "A", "s2": "B"},
+        )
+        try:
+            signal = _bar("rb", 15, BASE, "3500")
+            runtime.register_bar(signal)
+            await runtime.evaluate_signal_bar(signal, "s1")
+            await runtime.evaluate_signal_bar(signal, "s2")
+            pending = runtime.pending_intents
+            assert [intent.rule_id for intent in pending] == ["s1"]
+            blocked = [
+                event
+                for event in runtime.events
+                if event.event_type == "POSITION_HELD_BLOCKED"
+                and event.rule_id == "s2"
+            ]
+            assert blocked
+            assert blocked[-1].payload.get("owner_rule") == "s1"
+        finally:
+            await runtime.stop_code_sandbox()
+
+    @pytest.mark.asyncio
+    async def test_real_bwrap_direct_close_cannot_touch_other_rule(self) -> None:
+        runtime = await self._started(
+            self.INJECT_CLOSE_CODE,
+            plan=_plan(rule_ids=["s1", "s2"], source="custom_code"),
+            entrypoints={"s1": "A", "s2": "B"},
+        )
+        try:
+            execution = _exec_bars(count=40)
+            first = _bar("rb", 15, BASE, "3500")
+            second = _bar("rb", 15, BASE + timedelta(minutes=15), "3510")
+            runtime.register_bar(first)
+            await runtime.evaluate_signal_bar(first, "s1")
+            open_intent = runtime.pending_intents[0]
+            runtime.apply_fill(open_intent.intent_key, ts=execution[16].ts)
+            assert runtime.ownership_view["rb"].rule_id == "s1"
+            # 规则 B 注入 CLOSE：父进程按本规则 ownership 拒绝，A 的仓位不动。
+            runtime.register_bar(second)
+            await runtime.evaluate_signal_bar(second, "s2")
+            assert runtime.ownership_view["rb"].rule_id == "s1"
+            assert runtime.pending_intents == ()
+            rejected = [
+                event
+                for event in runtime.events
+                if event.event_type == "INTENT_REJECTED" and event.rule_id == "s2"
+            ]
+            assert rejected
+            assert rejected[-1].payload.get("error_code") == "NO_POSITION"
+        finally:
+            await runtime.stop_code_sandbox()
+
+    @pytest.mark.asyncio
+    async def test_real_bwrap_state_injection_cannot_flip_runtime_guard(self) -> None:
+        runtime = await self._started(self.INJECT_STATE_CODE)
+        try:
+            signal = _bar("rb", 15, BASE, "3500")
+            runtime.register_bar(signal)
+            await runtime.evaluate_signal_bar(signal, "s1")
+            state = runtime._states[("rb", "s1")]  # noqa: SLF001
+            # data_gap/machine_state/error_state 由父进程/ runtime 独占，
+            # worker 回传值不得覆盖；用户自定义字段仍可保存。
+            assert not bool(state.get("data_gap", False))
+            assert state.get("machine_state") is None
+            assert state.get("error_state") is None
+            assert state.get("custom") == "ok"
+            assert runtime.intents == ()
+        finally:
+            await runtime.stop_code_sandbox()

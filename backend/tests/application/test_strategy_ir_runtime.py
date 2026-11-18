@@ -449,6 +449,226 @@ class TestIsolationAndOwnership:
         assert "rb" not in runtime.ownership
 
 
+class TestMultiRuleGapRecovery:
+    """R-23.2：断线/单品种缺口按 (symbol, rule) 隔离；恢复不补历史、不重复决策。
+
+    用 IR 运行时的事件注入驱动多周期（15m/60m → 1m）多品种（rb/i）多规则：
+    - rb 60m 断线只让引用 60m 的 rule_a 进入 DATA_GAP，不阻断同品种 rule_c
+      与其他品种 rule_b；
+    - 恢复时断线期间的历史 60m bar 视为迟到丢弃（不回溯补决策），第一根新的
+      闭合 60m bar 才恢复；重复 final bar/forming bar 不重复决策。
+    """
+
+    @staticmethod
+    def _register(runtime: IrRuntime, close_ts: datetime, bar: Bar) -> bool:
+        runtime.advance_to(close_ts)
+        return runtime.register_bar(bar)
+
+    def _gap_runtime(self) -> tuple[IrRuntime, dict[str, Bar]]:
+        rb_60 = _bar("rb", 60, BASE, "3500")  # close 10:00
+        rb_15_open = _bar("rb", 15, BASE + timedelta(minutes=60), "3500")  # close 10:15
+        rb_15_gap = _bar("rb", 15, BASE + timedelta(minutes=180), "3500")  # close 12:15
+        rb_15_recover = _bar(
+            "rb", 15, BASE + timedelta(minutes=240), "3500"
+        )  # close 13:15
+        i_15_gap = _bar("i", 15, BASE + timedelta(minutes=180), "800")  # close 12:15
+        execution_rb = _exec_bars("rb", count=300)
+        execution_i = _exec_bars("i", count=300)
+        rules = [
+            _rule(
+                "rule_a",
+                timeframes=["15m", "60m"],
+                evaluate_on=["15m"],
+                conditions=_condition(tf="60m"),
+                actions=[{"type": "SET_PHASE", "value": "TREND"}],
+            ),
+            _rule(
+                "rule_c",
+                timeframes=["15m"],
+                evaluate_on=["15m"],
+                conditions=_condition(tf="15m"),
+                actions=[{"type": "SET_PHASE", "value": "RANGE"}],
+                symbols=["rb"],
+            ),
+            _rule(
+                "rule_b",
+                timeframes=["15m"],
+                evaluate_on=["15m"],
+                conditions=_condition(tf="15m"),
+                actions=[{"type": "OPEN", "direction": "LONG", "lots": 1}],
+                symbols=["i"],
+            ),
+        ]
+        runtime = _runtime(
+            plan=_plan(
+                symbols=["rb", "i"],
+                evaluation=["15m", "60m"],
+                rule_ids=["rule_a", "rule_c", "rule_b"],
+            ),
+            ir=_ir(
+                symbols=["rb", "i"],
+                evaluation=["15m", "60m"],
+                rules=rules,
+            ),
+            bars={
+                ("rb", "60m"): [rb_60],
+                ("rb", "15m"): [rb_15_open, rb_15_gap, rb_15_recover],
+                ("i", "15m"): [i_15_gap],
+                ("rb", "1m"): execution_rb,
+                ("i", "1m"): execution_i,
+            },
+        )
+        bars = {
+            "rb_60": rb_60,
+            "rb_15_open": rb_15_open,
+            "rb_15_gap": rb_15_gap,
+            "rb_15_recover": rb_15_recover,
+            "i_15_gap": i_15_gap,
+            "i_exec": execution_i[196],  # ts 12:16，rb 缺口期间 i 的下一根执行 bar
+        }
+        return runtime, bars
+
+    def _drive_to_gap(self) -> tuple[IrRuntime, dict[str, Bar]]:
+        runtime, bars = self._gap_runtime()
+        # 10:00 注册 60m；10:15 rule_a 用 60m 评估 TRUE，rule_c 用 15m 评估 TRUE。
+        self._register(runtime, BASE + timedelta(minutes=60), bars["rb_60"])
+        self._register(runtime, BASE + timedelta(minutes=75), bars["rb_15_open"])
+        runtime.on_signal_bar(bars["rb_15_open"], "rule_a")
+        runtime.on_signal_bar(bars["rb_15_open"], "rule_c")
+        # 12:15：rb 60m 已超过 2×60m 未更新 → rule_a DATA_GAP；rule_c 与 i 继续。
+        self._register(runtime, BASE + timedelta(minutes=195), bars["rb_15_gap"])
+        runtime.on_signal_bar(bars["rb_15_gap"], "rule_a")
+        runtime.on_signal_bar(bars["rb_15_gap"], "rule_c")
+        self._register(runtime, BASE + timedelta(minutes=195), bars["i_15_gap"])
+        runtime.on_signal_bar(bars["i_15_gap"], "rule_b")
+        # 12:16：i 的 next_open 执行窗口成交，证明缺口没有阻断其他品种。
+        runtime.advance_to(BASE + timedelta(minutes=197))
+        runtime.register_bar(bars["i_exec"])
+        runtime.on_execution_bar(bars["i_exec"])
+        return runtime, bars
+
+    def test_data_gap_is_isolated_per_symbol_and_rule(self) -> None:
+        runtime, _bars = self._drive_to_gap()
+        gaps = [
+            event
+            for event in runtime.events
+            if event.event_type == "DATA_GAP" and event.rule_id == "rule_a"
+        ]
+        assert gaps and gaps[-1].symbol == "rb"
+        assert gaps[-1].ts == BASE + timedelta(minutes=195)
+        # 同品种的另一条规则（只依赖 15m）在缺口时刻仍正常决策。
+        rule_c_at_gap = [
+            event
+            for event in runtime.events
+            if event.event_type == "PHASE_CHANGED"
+            and event.rule_id == "rule_c"
+            and event.ts == BASE + timedelta(minutes=195)
+        ]
+        assert rule_c_at_gap
+        # 缺口规则本身在缺口时刻不执行动作。
+        assert not [
+            event
+            for event in runtime.events
+            if event.event_type == "PHASE_CHANGED"
+            and event.rule_id == "rule_a"
+            and event.ts == BASE + timedelta(minutes=195)
+        ]
+        # 其他品种照常成交。
+        assert [trade["symbol"] for trade in runtime.trades] == ["i"]
+        assert set(runtime.ownership) == {"i"}
+        assert runtime.lookahead_violations == []
+
+    def test_recovery_drops_backfill_history_and_does_not_revive(self) -> None:
+        runtime, bars = self._drive_to_gap()
+        # 断线期间真实发生的 60m bar 在恢复后补推：迟到丢弃，不回溯补决策。
+        late_history = [
+            _bar("rb", 60, BASE + timedelta(minutes=30), "3500"),
+            _bar("rb", 60, BASE + timedelta(minutes=60), "3500"),
+            _bar("rb", 60, BASE + timedelta(minutes=120), "3500"),
+        ]
+        for bar in late_history:
+            assert runtime.register_bar(bar) is False
+        dropped = [
+            event for event in runtime.events if event.event_type == "LATE_BAR_DROPPED"
+        ]
+        assert len(dropped) >= len(late_history)
+        # 迟到 bar 未进入闭合缓存，as-of 只看到断线前与恢复后的真实 bar。
+        assert len(runtime._closed[("rb", "60m")]) == 1  # noqa: SLF001
+        # 恢复后的第一根新闭合 60m bar → 下一根 15m 评估恢复。
+        recover_60 = _bar("rb", 60, BASE + timedelta(minutes=180), "3550")
+        self._register(runtime, BASE + timedelta(minutes=240), recover_60)
+        assert len(runtime._closed[("rb", "60m")]) == 2  # noqa: SLF001
+        self._register(runtime, BASE + timedelta(minutes=255), bars["rb_15_recover"])
+        runtime.on_signal_bar(bars["rb_15_recover"], "rule_a")
+        runtime.on_signal_bar(bars["rb_15_recover"], "rule_c")
+        recovered = [
+            event
+            for event in runtime.events
+            if event.event_type == "DATA_GAP_RECOVERED" and event.rule_id == "rule_a"
+        ]
+        assert recovered and recovered[-1].ts == BASE + timedelta(minutes=255)
+        assert [
+            event
+            for event in runtime.events
+            if event.event_type == "PHASE_CHANGED"
+            and event.rule_id == "rule_a"
+            and event.ts == BASE + timedelta(minutes=255)
+        ]
+        # 去重：重复同一根 final 15m bar 不重复决策/事件。
+        before = len(
+            [
+                event
+                for event in runtime.events
+                if event.event_type == "PHASE_CHANGED" and event.rule_id == "rule_a"
+            ]
+        )
+        assert runtime.register_bar(bars["rb_15_recover"]) is False
+        runtime.on_signal_bar(bars["rb_15_recover"], "rule_a")
+        assert (
+            len(
+                [
+                    event
+                    for event in runtime.events
+                    if event.event_type == "PHASE_CHANGED"
+                    and event.rule_id == "rule_a"
+                ]
+            )
+            == before
+        )
+        # 恢复全程仍无未来函数（as-of 断言全部 close_ts <= event_ts）。
+        assert runtime.lookahead_checks > 0
+        assert runtime.lookahead_violations == []
+
+    def test_recovery_forming_bar_is_not_decided(self) -> None:
+        runtime, _bars = self._drive_to_gap()
+        recover_60 = _bar("rb", 60, BASE + timedelta(minutes=180), "3550")
+        self._register(runtime, BASE + timedelta(minutes=240), recover_60)
+        runtime.advance_to(BASE + timedelta(minutes=270))
+        forming = _bar(
+            "rb", 15, BASE + timedelta(minutes=255), "3500", final=False
+        )
+        assert runtime.register_bar(forming) is False
+        runtime.on_signal_bar(forming, "rule_c")
+        assert not [
+            event
+            for event in runtime.events
+            if event.event_type == "PHASE_CHANGED"
+            and event.rule_id == "rule_c"
+            and event.ts == BASE + timedelta(minutes=270)
+        ]
+        # 同一 ts 的 final 到达后才决策（闭合 bar 语义）。
+        final = _bar("rb", 15, BASE + timedelta(minutes=255), "3500")
+        assert runtime.register_bar(final) is True
+        runtime.on_signal_bar(final, "rule_c")
+        assert [
+            event
+            for event in runtime.events
+            if event.event_type == "PHASE_CHANGED"
+            and event.rule_id == "rule_c"
+            and event.ts == BASE + timedelta(minutes=270)
+        ]
+
+
 class TestManualCloseIntentHandling:
     """手工平仓：按 intent_id 精确取消/替代，写事件，不静默 pop。"""
 
