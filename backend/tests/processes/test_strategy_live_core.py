@@ -197,15 +197,10 @@ async def test_ir_and_code_route_to_live_runtime(
     ) -> None:
         routed.append(f"{instance_id}:{payload['runtime_kind']}")
 
-    class _ForbiddenSandbox:
-        def __init__(self, **_kwargs: object) -> None:
-            raise AssertionError("IR/CODE 不得走旧 sandbox 路径")
-
     monkeypatch.setattr(strategy_core, "load_runtime_payload", fake_payload)
     monkeypatch.setattr(
         strategy_core.StrategySupervisor, "_run_live_instance", fake_live
     )
-    monkeypatch.setattr(strategy_core, "SandboxProcess", _ForbiddenSandbox)
     await strategy_core.StrategySupervisor()._run_instance("si-live-core")
     assert routed == [f"si-live-core:{runtime_kind}"]
 
@@ -358,6 +353,7 @@ async def test_live_bar_loop_persists_before_publish(
         return None
 
     monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
+    # 新 live 路径在执行窗口前做账号 P0 校验；这里用替身跳过 DB 查询。
     monkeypatch.setattr(supervisor, "_ensure_account_unchanged", fake_account)
     monkeypatch.setattr(strategy_core, "heartbeat", fake_heartbeat)
     _allow_ownership(monkeypatch)
@@ -1190,6 +1186,7 @@ async def test_code_sandbox_parent_publishes_trade_order_after_flush(
         return None
 
     monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
+    # 新 live 路径在执行窗口前做账号 P0 校验；这里用替身跳过 DB 查询。
     monkeypatch.setattr(supervisor, "_ensure_account_unchanged", fake_account)
     monkeypatch.setattr(strategy_core, "heartbeat", fake_heartbeat)
     _allow_ownership(monkeypatch)

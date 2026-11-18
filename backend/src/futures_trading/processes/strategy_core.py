@@ -1,7 +1,9 @@
 """strategy_core：策略引擎进程。
 
-作为 supervisor 从 PG 加载活动 StrategyInstance，加载用户策略代码/state/持仓，
-预热历史后订阅 Redis md.bar.*；崩溃由 compose 重启后自动恢复（只恢复，不要求用户重配）。
+作为 supervisor 从 PG 加载活动 StrategyInstance，只接受 IR/CODE（B8-E）：
+冻结快照/持仓/状态预热后订阅 Redis md.bar.*；CODE 每实例一个 bwrap
+``live_sandbox_worker``，IR 在父进程按冻结快照求值。崩溃由 compose 重启后
+自动恢复（只恢复，不要求用户重配）；LEGACY/NULL 只读并停止。
 
 B-015：用户实例只支持 SIM/LIVE；BACKTEST 仅回测内部使用，不写入用户实例。
 """
@@ -18,8 +20,6 @@ from decimal import Decimal
 
 from ..common.errors import ValidationError
 from ..common.types import Price, Quantity
-from ..sandbox import SandboxError, SandboxProcess
-from ..sandbox_protocol import bar_to_payload
 from ..strategy_sdk import SdkPrivateAccessError
 from ..trading.application.account_runtime import AccountRuntimeRegistry
 from ..trading.application.broker_position_snapshot import (
@@ -77,11 +77,7 @@ from ..trading.application.strategy_live_store import (
     persist_symbol_states,
     reserve_open_ownership,
 )
-from ..trading.application.strategy_runtime import (
-    HISTORY_LIMIT,
-    StrategyRuntimeError,
-    _minutes,
-)
+from ..trading.application.strategy_runtime import HISTORY_LIMIT
 from ..trading.application.strategy_runtime_state import (
     delete_runtime_state,
     write_runtime_state,
@@ -100,7 +96,6 @@ from ..trading.application.strategy_service import (
     log_message,
     record_audit,
     record_risk_event,
-    save_state,
     set_instance_status,
     stop_instances_by_owner,
 )
@@ -136,10 +131,8 @@ LiveRuntime = IrLiveRuntime | CodeLiveRuntime
 ACTIVE_CLOSE_CONFLICT = "ACTIVE_CLOSE_CONFLICT"
 ACTIVE_INTENT_CONFLICT = "ACTIVE_INTENT_CONFLICT"
 
-# P0 运行期账号绑定：运行中每 5 秒（或每次下单前）校验激活账号未变化。
-ACCOUNT_CHECK_INTERVAL_SECONDS = 5.0
+# P0 运行期账号绑定：下单/执行窗口前校验订阅账号未离线。
 ACCOUNT_BINDING_CHANGED_RULE = "STRATEGY_ACCOUNT_BINDING_CHANGED"
-
 
 
 class NoActiveAccountError(RuntimeError):
@@ -239,7 +232,7 @@ def _payload_to_bar(payload: dict) -> Bar:
 
 
 class StrategySupervisor(ProcessBase):
-    """从 PG 加载全部活动策略实例，每个实例一个 bwrap 沙箱 worker。"""
+    """从 PG 加载全部活动 IR/CODE 实例（CODE 每实例一个 bwrap worker）。"""
 
     name = "strategy_core"
 
@@ -375,10 +368,7 @@ class StrategySupervisor(ProcessBase):
             failures[instance_id] = count
             delay = min(30.0, 2.0 * (2 ** min(count, 4)))
             retry_at[instance_id] = asyncio.get_running_loop().time() + delay
-            if isinstance(exc, StrategyRuntimeError):
-                self.logger.error("策略实例 %s 运行异常: %s", instance_id, exc)
-            else:
-                self.logger.exception("策略实例 %s 未处理异常: %s", instance_id, exc)
+            self.logger.exception("策略实例 %s 未处理异常: %s", instance_id, exc)
             with contextlib.suppress(Exception):
                 await set_instance_status(instance_id, "RECOVERING", str(exc))
             with contextlib.suppress(Exception):
@@ -643,7 +633,7 @@ class StrategySupervisor(ProcessBase):
                 runtime.set_draining(True)
             if live.spec.kind == "CODE":
                 # B8-C3：CODE 必须在每实例 bwrap worker 内执行；启动失败
-                # fail-closed（抛 SandboxError → supervisor 退避重试），
+                # fail-closed（抛 SandboxUnavailable/SandboxError → supervisor 退避重试），
                 # 绝不在父进程补执行用户代码。
                 await runtime.start_code_sandbox()
             await self._flush_live(runtime, live)
@@ -1534,161 +1524,14 @@ class StrategySupervisor(ProcessBase):
             # B8-C2：IR/CODE 一律走新 live 运行时；旧 sandbox 不再承接。
             await self._run_live_instance(instance_id, payload)
             return
-        if runtime_kind == "LEGACY":
-            await self._reject_live_instance(
-                instance_id,
-                "LEGACY_STRATEGY_RETIRED",
-                "历史策略实例只读，不能启动；请迁移为 IR/CODE 版本与实例",
-                payload,
-            )
-            return
-        # runtime_kind 为 NULL 的历史行是 B8-A 迁移前数据；start_instance 已
-        # 禁止启动。B8-E 退役旧路径前保留旧 supervisor 分支，避免在 C2 批
-        # 越界删除旧运行时。
-        # W-MA-D：DRAINING 实例继续运行，但不产生新开仓；只消费 CLOSE PENDING/
-        # 保护单。启动时按恢复模式加载持仓与保护，避免重启后丢保护。
-        draining = status == DRAINING_STATUS
-        # B-016：执行环境只读启动时快照（由绑定账号 effective_environment 推导），
-        # 不读 legacy ``mode``；缺失/非法 fail-closed，不启动沙箱。
-        environment = str(payload.get("execution_environment") or "").upper()
-        owner_id = payload.get("owner_id")
-        bound_account_id = payload.get("account_id")
-        if environment not in {"SIM", "LIVE"}:
-            message = (
-                f"策略实例 {instance_id} 缺少合法执行环境（{payload.get('execution_environment')!r}），"
-                "拒绝启动；请先停止后在网页重新启动以绑定当前激活账号"
-            )
-            self.logger.error(message)
-            await log_message(instance_id, message, "ERROR")
-            await record_audit(
-                "strategy.unsupported_environment",
-                "system",
-                {
-                    "instance_id": instance_id,
-                    "owner_id": owner_id,
-                    "account_id": bound_account_id,
-                    "execution_environment": payload.get("execution_environment"),
-                },
-            )
-            await set_instance_status(instance_id, "STOPPED", message)
-            return
-        # P0：启动时读取一次持久绑定并写入运行期状态；运行中不再每批解析 active。
-        try:
-            runtime_account_id = await resolve_runtime_account(
-                instance_id=instance_id, bound_account_id=bound_account_id
-            )
-        except NoActiveAccountError as exc:
-            self.logger.error("%s", exc)
-            await log_message(instance_id, str(exc), "ERROR")
-            await record_audit(
-                "strategy.no_active_account",
-                "system",
-                {
-                    "instance_id": instance_id,
-                    "owner_id": owner_id,
-                    "account_id": bound_account_id,
-                    "environment": environment,
-                },
-            )
-            await set_instance_status(instance_id, "STOPPED", str(exc))
-            return
-        # W2-02/P0：用户实例只恢复运行期绑定账号的成交/持仓，A/B 不合并。
-        filtered = await load_runtime_payload(instance_id, account_id=runtime_account_id)
-        if filtered is None:
-            return
-        payload = filtered
-        payload["runtime_account_id"] = runtime_account_id
-        recovering = status in {"RECOVERING", "RUNNING"}
-
-        # B8-A 后旧 pending 表已归档停写；旧 worker 不再加载/清理挂起意图。
-        # 新活动的 intent 表由 B8-C 运行时负责，旧实例入口已 fail-closed。
-        pending_rows: list[dict[str, object]] = []
-        gap_limits: dict[str, object] = {}
-
-        bars_payload: list[dict[str, object]] = []
-        for item in payload.get("subscriptions") or []:
-            symbol = str(item["symbol"])
-            interval = str(item["interval"])
-            bars = load_bars(symbol, interval)
-            if bars:
-                bars_payload.append(
-                    {
-                        "symbol": symbol,
-                        "interval": interval,
-                        "interval_minutes": _minutes(interval),
-                        "bars": [bar_to_payload(bar) for bar in bars[-HISTORY_LIMIT:]],
-                    }
-                )
-            else:
-                await log_message(instance_id, f"无历史行情预热：{symbol} {interval}", "WARNING")
-
-        sandbox = SandboxProcess(instance_id=instance_id)
-        bus = MessageBus()
-        tasks: list[asyncio.Task] = []
-        try:
-            await sandbox.start(
-                {
-                    "instance_id": instance_id,
-                    "strategy_code": str(payload.get("code", "")),
-                    "params": dict(payload.get("params") or {}),
-                    "subscriptions": list(payload.get("subscriptions") or []),
-                    "mode": environment,
-                    "capital_slice": str(payload.get("capital_slice", "1000000")),
-                    "slice_peak": str(payload.get("slice_peak", "1000000")),
-                    "daily_pnl": str(payload.get("daily_pnl", "0")),
-                    "state": dict(payload.get("state") or {}),
-                    "positions": list(payload.get("positions") or []),
-                    "recovering": recovering or draining,
-                    "draining": draining,
-                    "bars": bars_payload,
-                    "pending": pending_rows,
-                    "gap_limits": gap_limits,
-                    "account_id": runtime_account_id,
-                }
-            )
-            tasks = [
-                asyncio.create_task(
-                    self._consume_worker(
-                        sandbox,
-                        instance_id,
-                        bus,
-                        recovering,
-                        owner_id=owner_id,
-                        runtime_account_id=runtime_account_id,
-                        draining=draining,
-                    ),
-                    name=f"worker-{instance_id}",
-                ),
-                asyncio.create_task(
-                    self._consume_bars(sandbox, instance_id, payload),
-                    name=f"bars-{instance_id}",
-                ),
-                asyncio.create_task(
-                    self._monitor(sandbox, instance_id, draining=draining),
-                    name=f"monitor-{instance_id}",
-                ),
-                asyncio.create_task(
-                    self._watchdog(sandbox),
-                    name=f"watchdog-{instance_id}",
-                ),
-                asyncio.create_task(
-                    self._consume_fills(sandbox, instance_id, bus),
-                    name=f"fills-{instance_id}",
-                ),
-            ]
-            done, _pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-            for task in done:
-                task_error = task.exception()
-                if task_error is not None:
-                    raise task_error
-        finally:
-            for task in tasks:
-                task.cancel()
-            if tasks:
-                await asyncio.gather(*tasks, return_exceptions=True)
-            await sandbox.stop()
-            await sandbox.close()
-            await bus.close()
+        # B8-E：LEGACY / NULL（迁移前历史行）一律只读；旧 sandbox supervisor
+        # 已删除，不得回退旧运行时，也不得加载旧 pending。
+        await self._reject_live_instance(
+            instance_id,
+            "LEGACY_STRATEGY_RETIRED",
+            "历史策略实例只读，不能启动；请迁移为 IR/CODE 版本与实例",
+            payload,
+        )
 
     async def _ensure_account_unchanged(
         self,
@@ -1717,191 +1560,6 @@ class StrategySupervisor(ProcessBase):
             )
             await set_instance_status(instance_id, "STOPPED", str(exc))
             raise
-
-    async def _consume_worker(
-        self,
-        sandbox: SandboxProcess,
-        instance_id: str,
-        bus: MessageBus,
-        recovering: bool,
-        *,
-        owner_id: int | None,
-        runtime_account_id: int | None,
-        draining: bool = False,
-    ) -> None:
-        # 负值确保首条消息做一次基线校验（loop.time() 起点不保证 > 5s）。
-        last_account_check = -ACCOUNT_CHECK_INTERVAL_SECONDS
-        async for message in sandbox.messages():
-            kind = str(message.get("type", ""))
-            if kind == "error":
-                raise SandboxError(str(message.get("error", "sandbox worker error")))
-            orders = list(message.get("orders") or [])
-            loop_time = asyncio.get_running_loop().time()
-            # 下单前必须校验；空闲时也周期巡检，账号切换后立即停实例。
-            if orders or loop_time - last_account_check >= ACCOUNT_CHECK_INTERVAL_SECONDS:
-                last_account_check = loop_time
-                await self._ensure_account_unchanged(
-                    instance_id, owner_id, runtime_account_id
-                )
-            if "state" in message:
-                last_bar_ts = (
-                    datetime.fromisoformat(str(message["last_bar_ts"]))
-                    if message.get("last_bar_ts")
-                    else None
-                )
-                try:
-                    await save_state(
-                        instance_id,
-                        dict(message.get("state") or {}),
-                        last_bar_ts,
-                        daily_pnl=Decimal(str(message.get("daily_pnl", "0"))),
-                    )
-                except ValidationError:
-                    # 实例已删除：不再发单/继续消费（fail-closed）。
-                    self.logger.info("实例 %s 已删除，停止保存最终状态", instance_id)
-                    return
-                except Exception as exc:  # noqa: BLE001 - 状态保存失败不中断进程
-                    detail = {"instance_id": instance_id, "error": str(exc)}
-                    self.logger.warning("实例 %s 状态保存失败：%s", instance_id, exc)
-                    with contextlib.suppress(Exception):
-                        await record_risk_event(
-                            "STRATEGY_STATE_SAVE_FAILED", "P1", instance_id, detail
-                        )
-                    with contextlib.suppress(Exception):
-                        await record_audit(
-                            "strategy.state_save_failed", "system", detail
-                        )
-            for order in orders:
-                payload = dict(order)
-                if runtime_account_id is None:
-                    raise AccountBindingChanged(instance_id, None, None)
-                # 只用启动时绑定的账号；旧 pending 表已停写，不再做挂起意图落库。
-                payload["account_id"] = runtime_account_id
-                await bus.publish_order_command(payload)
-            for log in message.get("logs") or []:
-                ts = datetime.fromisoformat(str(log["ts"])) if log.get("ts") else None
-                await log_message(
-                    instance_id,
-                    str(log.get("message", "")),
-                    str(log.get("level", "INFO")),
-                    ts,
-                )
-            for outcome in message.get("outcomes") or []:
-                outcome_payload = dict(outcome)
-                # F-11/W12-B1-C02：owner_id 只来自实例归属（父进程从 DB 加载），
-                # 沙箱 worker 无 DB 凭证、不能自行声明归属。全局频道保留给内部
-                # 消费者，同时双写 owner 作用域频道供 SSE 订阅；历史实例
-                # owner 为空时只发全局，不发作域频道。
-                if owner_id is not None:
-                    outcome_payload["owner_id"] = int(owner_id)
-                await bus.publish_outcome(outcome_payload)
-                if owner_id is not None:
-                    await bus.publish(
-                        f"signal.outcome.owner.{int(owner_id)}", outcome_payload
-                    )
-            # F-82：缺 final / final 冲突等观测事件只在 worker 内收集，
-            # 由父进程统一落 risk_events（沙箱无 DB 凭证）。
-            for observation in message.get("observations") or []:
-                await record_risk_event(
-                    str(observation.get("rule") or "STRATEGY_BAR_PROTOCOL"),
-                    str(observation.get("severity") or "P1"),
-                    instance_id,
-                    dict(observation.get("detail") or {}),
-                )
-            if kind == "ready":
-                if draining:
-                    await log_message(
-                        instance_id,
-                        "实例处于 DRAINING：仅继续执行减仓/保护意图，不产生新开仓",
-                        "INFO",
-                    )
-                    await record_audit(
-                        "strategy.draining_resumed",
-                        "system",
-                        {
-                            "instance_id": instance_id,
-                            "last_bar_ts": message.get("last_bar_ts"),
-                        },
-                    )
-                elif recovering:
-                    await log_message(
-                        instance_id,
-                        "检测到中断，已恢复持仓/状态/历史并进入保护模式",
-                        "WARNING",
-                    )
-                    await record_audit(
-                        "strategy.recover",
-                        "system",
-                        {"instance_id": instance_id, "last_bar_ts": message.get("last_bar_ts")},
-                    )
-                # DRAINING 是持久状态，不得被 ready 回报覆盖成 RUNNING（INV-MA-11）。
-                if not draining:
-                    await set_instance_status(instance_id, "RUNNING")
-                self.logger.info(
-                    "策略实例 %s 已在沙箱运行（恢复=%s，draining=%s）",
-                    instance_id,
-                    recovering,
-                    draining,
-                )
-
-    async def _consume_bars(
-        self, sandbox: SandboxProcess, instance_id: str, payload: dict
-    ) -> None:
-        subscriptions = {
-            (str(item["symbol"]), _minutes(str(item["interval"])))
-            for item in payload.get("subscriptions") or []
-        }
-        symbols = sorted({symbol for symbol, _ in subscriptions})
-        last_hb = 0.0
-        loop = asyncio.get_running_loop()
-        bus = MessageBus()
-        try:
-            async for _channel, raw in bus.subscribe(*[f"md.bar.{s}" for s in symbols]):
-                try:
-                    bar = _payload_to_bar(raw)
-                except (KeyError, ValueError, ArithmeticError):
-                    continue
-                if (bar.symbol, bar.interval_minutes) not in subscriptions:
-                    continue
-                await sandbox.send({"type": "bar", "payload": bar_to_payload(bar)})
-                now = loop.time()
-                if now - last_hb > 10:
-                    last_hb = now
-                    await heartbeat(instance_id)
-        finally:
-            await bus.close()
-
-    async def _consume_fills(self, sandbox: SandboxProcess, instance_id: str, bus: MessageBus) -> None:
-        async for _channel, payload in bus.subscribe("trade.fill"):
-            if str(payload.get("instance_id", "")) != instance_id:
-                continue
-            await sandbox.send({"type": "fill", "payload": dict(payload)})
-
-    async def _monitor(
-        self, sandbox: SandboxProcess, instance_id: str, *, draining: bool = False
-    ) -> None:
-        """实例状态离开/进入 DRAINING 时重启沙箱，使意图门控与 DB 状态一致。
-
-        - 切换 RUNNING→DRAINING：旧 worker 仍会开仓 → 停止并由 supervisor
-          以 draining=True 重建；
-        - 用户手动 start DRAINING→STARTING/RUNNING：旧 worker 仍禁止开仓 →
-          停止并重建为正常运行；
-        - 其他离线状态（STOPPED/删除）直接停止。
-        """
-        while not self.stopped:
-            status = await get_instance_status(instance_id)
-            if status not in {"STARTING", "RECOVERING", "RUNNING", DRAINING_STATUS}:
-                await sandbox.stop()
-                return
-            if (status == DRAINING_STATUS) != draining:
-                await sandbox.stop()
-                return
-            await asyncio.sleep(5)
-
-    async def _watchdog(self, sandbox: SandboxProcess) -> None:
-        while not self.stopped:
-            sandbox.ensure_healthy()
-            await asyncio.sleep(2)
 
 
 def main() -> None:

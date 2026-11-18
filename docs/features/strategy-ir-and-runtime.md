@@ -1050,7 +1050,7 @@ v1 预设清单（实现批可增，但必须有 version）：
 
 ### 9.2 迁移步骤（建议顺序）
 
-**切换前（ops，非 migration）**：停止所有策略实例与 `strategy_core/strategy_worker`；确认无 RUNNING；备份 DB 与策略版本代码。此步是硬切换，不保留旧运行时在线。
+**切换前（ops，非 migration）**：停止所有策略实例与 `strategy_core`（B8-E 后旧 `strategy_worker` 已删除）；确认无 RUNNING；备份 DB 与策略版本代码。此步是硬切换，不保留旧运行时在线。
 
 1. 新增 `strategy_versions.kind/plan/plan_schema_version/plan_hash/ir/ir_schema_version/compiled_hash/preset_ref`；历史行回填 `kind='LEGACY'`、PLAN/IR 全 null。
 2. 新增 `strategy_instances.plan_snapshot/plan_hash/plan_schema_version/ir_snapshot/ir_schema_version/compiled_hash/last_event_seq/runtime_kind/runtime_config`；历史实例 `runtime_kind='LEGACY'`、`last_event_seq=0`、`runtime_config=null`；migration 发现 RUNNING 实例 → 整体 fail-closed。
@@ -1279,7 +1279,7 @@ v1 预设清单（实现批可增，但必须有 version）：
 | `trading/application/backtest_service.py` | 按 kind 选择引擎；PLAN/IR 快照/报告/timeline；LEGACY 只读 | B |
 | `trading/application/strategy_service.py` | PLAN/IR/CODE 创建/版本/实例/启动校验/状态/事件/归属查询；LEGACY 拒绝启动 | A/C |
 | `trading/infrastructure/messaging/` | 可选 `strategy.state` 事件通道/Redis 当前态 | C |
-| `processes/strategy_core.py` / `strategy_worker.py` | IR/SDK worker 协议、intent 回传、恢复、tick 执行时钟 | C |
+| `processes/strategy_core.py` / `live_sandbox_worker.py` | IR/SDK worker 协议、intent 回传、恢复、tick 执行时钟（B8-E 删除旧 `strategy_worker.py`） | C |
 | `processes/backtest_worker.py` / `backtest_sandbox_worker.py` | IR 引擎接入、timeline、lookahead | B |
 | `trading/router/strategies.py` / `backtest.py` | validate/expand/state/events/ownership/timeline | A/B/C |
 | `strategy_sdk.py` | SDK v2、私有属性防护；旧 API 路径删除 | C |
@@ -1366,6 +1366,11 @@ v1 预设清单（实现批可增，但必须有 version）：
 | 独立验收 | 真实浏览器 + 真实后端；不依赖 B8-E。 |
 
 ### B8-E：旧路径退役、切换与全量验收
+
+> **代码退役现状（2026-11-18，未 commit）**：`strategy_core` 旧 sandbox 分支与
+> `processes/strategy_worker.py` 已删除；IR/CODE 之外（含 NULL）一律拒绝启动；
+> 旧 pending 仍只存在归档表且应用零写；`StrategyRuntime` 仅保留给 CODE 回测。
+> 停止旧实例/切换演练与全量验收仍受 D-B8-02 窗口约束，不因本节代码改动宣称 B8 完成。
 
 | 项 | 内容 |
 |---|---|

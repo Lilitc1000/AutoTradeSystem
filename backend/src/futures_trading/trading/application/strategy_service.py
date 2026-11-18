@@ -2411,12 +2411,6 @@ async def get_active_instances() -> list[dict[str, Any]]:
         return result
 
 
-async def get_active_instance() -> dict[str, Any] | None:
-    """兼容旧调用：返回一个活动实例（新 supervisor 用 get_active_instances）。"""
-    rows = await get_active_instances()
-    return rows[0] if rows else None
-
-
 async def load_runtime_payload(
     instance_id: str, *, account_id: int | None = None
 ) -> dict[str, Any] | None:
@@ -2526,21 +2520,6 @@ async def get_instance_status(instance_id: str) -> str | None:
             )
         ).scalar_one_or_none()
         return instance.status if instance else None
-
-
-async def save_state(
-    instance_id: str,
-    state: dict[str, Any],
-    last_bar_ts: datetime | None = None,
-    daily_pnl: Decimal | None = None,
-) -> None:
-    async with database.session() as session:
-        instance = await _get_instance_row(session, instance_id)
-        instance.state = dict(state)
-        instance.last_bar_ts = last_bar_ts or instance.last_bar_ts
-        if daily_pnl is not None:
-            instance.daily_pnl = daily_pnl
-        instance.updated_at = datetime.now(UTC)
 
 
 async def heartbeat(instance_id: str) -> None:
@@ -3577,7 +3556,7 @@ def strategy_version_run_mode(version: StrategyVersion | None) -> str | None:
 
     规则（设计 §11）：``IR`` 必须有 PLAN + IR 快照；``CODE`` 必须有 PLAN + code；
     ``LEGACY``/NULL 或快照缺失一律不可运行。调用方据此 fail-closed（禁止静默
-    回退旧 ``StrategyRuntime``，也不让旧 worker 写已归档的 pending 表）。
+    回退旧 live 运行时，也不让旧 worker 写已归档的 pending 表）。
     """
     if version is None or version.plan is None:
         return None
@@ -3950,7 +3929,6 @@ __all__ = [
     "delete_strategy",
     "ensure_risk_limits_frozen",
     "delete_version",
-    "get_active_instance",
     "get_active_instances",
     "get_instance_state",
     "get_instance_status",
@@ -3967,7 +3945,6 @@ __all__ = [
     "parse_subscriptions",
     "record_audit",
     "record_risk_event",
-    "save_state",
     "seed_default_strategy",
     "set_instance_status",
     "set_symbol_phase",

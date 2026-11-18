@@ -2,10 +2,12 @@
 
 覆盖：
 - supervisor 加载 DRAINING（get_active_instances）；
-- ready 回报不把 DRAINING 覆盖成 RUNNING；
 - 权限巡检/批量停止识别 DRAINING；
 - DRAINING 不占 max_live_instances；
 - 绑定账号 retained 继续、离线停止、判定失败保守继续。
+
+旧 sandbox ``_consume_worker``/``_monitor`` 已随 B8-E 删除，DRAINING 行为由
+新 live runtime 的 ``set_draining``/monitor 测试覆盖。
 """
 
 from __future__ import annotations
@@ -38,30 +40,6 @@ from futures_trading.trading.infrastructure.persistence.models import (
     TradeAccount,
     WebUser,
 )
-
-
-class _FakeSandbox:
-    def __init__(self, messages: list[dict[str, Any]]) -> None:
-        self._messages = messages
-        self.stopped = False
-
-    async def messages(self):
-        for message in self._messages:
-            yield message
-
-    async def stop(self) -> None:
-        self.stopped = True
-
-
-class _FakeBus:
-    async def publish_order_command(self, _payload: dict[str, Any]) -> None:
-        return None
-
-    async def publish_outcome(self, _payload: dict[str, Any]) -> None:
-        return None
-
-    async def publish(self, _channel: str, _payload: dict[str, Any]) -> None:
-        return None
 
 
 @pytest.fixture
@@ -194,74 +172,6 @@ async def test_get_active_instances_includes_draining(services: Database) -> Non
 
     assert [row["instance_id"] for row in rows] == ["si-draining"]
     assert rows[0]["status"] == DRAINING_STATUS
-
-
-async def test_ready_event_does_not_overwrite_draining_status(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    status_calls: list[tuple[str, str]] = []
-    audits: list[tuple[str, dict[str, Any]]] = []
-    logs: list[tuple[str, str, str]] = []
-
-    async def fake_status(instance_id: str, status: str, _error: str | None = None) -> None:
-        status_calls.append((instance_id, status))
-
-    async def fake_audit(action: str, _actor: str, detail: dict[str, Any]) -> None:
-        audits.append((action, detail))
-
-    async def fake_log(
-        instance_id: str, message: str, level: str = "INFO", _ts: Any = None
-    ) -> None:
-        logs.append((instance_id, message, level))
-
-    async def no_account_check(*_args: Any, **_kwargs: Any) -> None:
-        return None
-
-    monkeypatch.setattr(strategy_core, "set_instance_status", fake_status)
-    monkeypatch.setattr(strategy_core, "record_audit", fake_audit)
-    monkeypatch.setattr(strategy_core, "log_message", fake_log)
-    monkeypatch.setattr(
-        strategy_core.StrategySupervisor, "_ensure_account_unchanged", no_account_check
-    )
-
-    await strategy_core.StrategySupervisor()._consume_worker(
-        _FakeSandbox([{"type": "ready", "last_bar_ts": None}]),  # type: ignore[arg-type]
-        "si-draining",
-        _FakeBus(),  # type: ignore[arg-type]
-        False,
-        owner_id=1,
-        runtime_account_id=101,
-        draining=True,
-    )
-
-    assert status_calls == []  # 不得写 RUNNING
-    assert [action for action, _ in audits] == ["strategy.draining_resumed"]
-    assert any("DRAINING" in message for _iid, message, _level in logs)
-
-
-async def test_monitor_restarts_worker_when_draining_flag_changes(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """DB 从 RUNNING 切到 DRAINING（或用户手动启动）时重建沙箱。"""
-    async def running(_iid: str) -> str:
-        return "RUNNING"
-
-    monkeypatch.setattr(strategy_core, "get_instance_status", running)
-    sandbox_old = _FakeSandbox([])
-    await strategy_core.StrategySupervisor()._monitor(
-        sandbox_old, "si-draining", draining=True  # type: ignore[arg-type]
-    )
-    assert sandbox_old.stopped is True
-
-    async def draining(_iid: str) -> str:
-        return strategy_service.DRAINING_STATUS
-
-    monkeypatch.setattr(strategy_core, "get_instance_status", draining)
-    sandbox_manual_start = _FakeSandbox([])
-    await strategy_core.StrategySupervisor()._monitor(
-        sandbox_manual_start, "si-draining", draining=False  # type: ignore[arg-type]
-    )
-    assert sandbox_manual_start.stopped is True
 
 
 async def test_permission_revoke_stops_draining_instance(services: Database) -> None:

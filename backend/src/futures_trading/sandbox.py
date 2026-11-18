@@ -1,7 +1,8 @@
 """bwrap 沙箱：单实例 worker 的命令构造、资源限制与子进程协议。
 
-B8-C3 起同一套边界同时服务旧 ``strategy_worker`` 与 CODE 的
-``live_sandbox_worker``（请求/响应由 ``SandboxProcess.request`` 承载）。
+B8-E 起只服务 IR/CODE 的 ``live_sandbox_worker`` 与回测的
+``backtest_sandbox_worker``（请求/响应由 ``SandboxProcess.request`` 承载）；
+旧 ``strategy_worker``（SDK v1 live 入口）已删除，无默认 worker 可回退。
 
 安全边界（M4-F-2）：
 - 独立 PID/网络/IPC/UTS 命名空间，无网络；
@@ -79,10 +80,10 @@ def sandbox_preexec(limits: SandboxLimits) -> Callable[[], None]:
 def build_sandbox_command(
     *,
     python: str | None = None,
-    worker_module: str = "futures_trading.processes.strategy_worker",
+    worker_module: str,
     data_dir: Path | None = None,
 ) -> list[str]:
-    """构造 bwrap argv；若镜像无 bwrap 由调用方转 SandboxUnavailable。"""
+    """构造 bwrap argv；``worker_module`` 必须显式指定（不允许回退旧 worker）。"""
     bwrap = shutil.which("bwrap") or "/usr/bin/bwrap"
     if not Path(bwrap).exists():
         raise SandboxUnavailable("bwrap 不存在，拒绝直接执行用户策略")
@@ -176,7 +177,7 @@ class SandboxProcess:
         instance_id: str,
         limits: SandboxLimits | None = None,
         event_timeout_seconds: float = 20.0,
-        worker_module: str = "futures_trading.processes.strategy_worker",
+        worker_module: str,
         data_dir: Path | None = None,
     ) -> None:
         self.instance_id = instance_id

@@ -305,10 +305,13 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 
 ### 策略 SDK 与实例
 - `futures_trading.strategy_sdk.Strategy + Context`：用户代码只允许标准库 + SDK 导入
-- 实例 = 策略版本 + 订阅（symbol@interval）+ mode + 资金切片；多活动实例并发（每实例一个沙箱 worker）
-- `strategy_core --from-db` 是 supervisor：加载实例/代码/state/持仓，预热历史后订阅 md.bar
-  （**bar 唯一源是 tq_stream**；CTP 不发 bar，S3）。须忽略 `provisional=true` 的 tick 兜底末根并等 TQ final；
-  崩溃恢复只允许保护性平仓，事故写 strategy_logs + audit_log
+- 实例 = 策略版本 + 订阅（symbol@interval）+ 环境 + 资金切片；**B8-E 起只允许 IR/CODE**；
+  LEGACY/NULL 历史行只读（不可创建实例/启动/重跑回测）
+- `strategy_core --from-db` 是 supervisor：只加载 IR/CODE live 实例（`strategy_live_service`），
+  预热历史后订阅 md.bar（**bar 唯一源是 tq_stream**；CTP 不发 bar，S3）。须忽略
+  `provisional=true` 的 tick 兜底末根并等 TQ final；崩溃恢复只允许保护性平仓，
+  事故写 strategy_logs + audit_log。旧 sandbox supervisor 分支与 `strategy_worker`
+  已删除，不存在 `runtime_kind IS NULL` 回退
 - API：`/api/strategies`（代码/版本/实例/start/stop/logs/validate）
 
 ### SDK v2 与 CODE 沙箱（B8-C3，2026-11-17）
@@ -339,8 +342,9 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   IR 的 ATR/TICKS/PERCENT 相对 stop 不写这两列（由 IR runtime 自行折算）。
 - **CODE bwrap 沙箱**：每 CODE 实例一个 `processes/live_sandbox_worker.py`（JSONL 协议
   init/bar/stop → ready/result/error；`SandboxProcess.request` 单消费者发送并等待响应）；
-  旧的 `strategy_worker` 不再承接 live CODE。`build_sandbox_command(worker_module=...,
-  data_dir=None)` 的 argv 固定：`--die-with-parent/--unshare-all/--unshare-net/--clearenv`、
+  旧 `strategy_worker` 已随 B8-E 删除；`build_sandbox_command(worker_module=...,
+  data_dir=None)` 与 `SandboxProcess(...)` 的 `worker_module` **必须显式传入**，
+  不存在旧 worker 默认值。argv 固定：`--die-with-parent/--unshare-all/--unshare-net/--clearenv`、
   `/usr` + 源码只读挂载、`/tmp` tmpfs、uid/gid 1000、`--cap-drop ALL`；env 只注入 PATH/PYTHONPATH/TZ(Asia/Shanghai)/
   HOME/TMPDIR/线程数，**不传 DB/Redis/CTP 凭证、不挂 `data/`**（CODE 固定 `data_dir=None`）。
   bwrap 缺失/启动失败 → `SandboxUnavailable` fail-closed（禁止父进程执行用户代码兜底）。
@@ -408,9 +412,29 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   （DRAINING/阻断/恢复）、`tests/processes/test_strategy_live_core.py`（LIVE/SIM
   分流与门禁注入）。均在 r1a/r1b 回归内。
 
+### B8-E 旧路径退役（2026-11-18）
+
+- **只保留 IR/CODE live**：`strategy_core._run_instance` 仅将 `runtime_kind in {IR, CODE}`
+  路由到 `_run_live_instance`；`LEGACY` 与迁移前 NULL 一律 `_reject_live_instance`
+  （`LEGACY_STRATEGY_RETIRED`，实例 STOPPED + `strategy.live_rejected` + RiskEvent）。
+  旧 `_consume_worker/_consume_bars/_consume_fills/_monitor/_watchdog` 已删除。
+- **入口删除**：`processes/strategy_worker.py`、`strategy_service.save_state`、
+  `get_active_instance` 兼容壳已删除；沙箱构造不再有默认 worker。`StrategyRuntime`
+  仅保留给 CODE 回测（`backtest_sandbox_worker`），不承接 live。
+- **旧 pending**：`strategy_pending_signals` 已由 B8-A 归档为
+  `strategy_pending_signals_archive`（只读，不 DROP）；应用代码不得查询/双写。
+  live/账号维护只写 `strategy_order_intents`。Redis 无旧 pending key；运行态只用
+  `strategy:runtime:*`，停止/删除由 `delete_runtime_state` 清理。
+- **回归**：`tests/processes/test_strategy_retired_b8e.py`（旧入口不存在 + 无旧表写）、
+  `tests/processes/test_strategy_core_account_binding.py`（LEGACY/NULL 拒绝、IR/CODE 路由、
+  无绑定 fail-closed），均在 r1b；LEGACY 回测拒绝见 `tests/processes/test_backtest_router.py`。
+
 ### 回测任务化
 - `POST /api/backtest/jobs` 只写 PENDING + Redis 队列即返 202；`backtest_worker` 执行状态机
   PENDING → RUNNING → SUCCEEDED/FAILED/CANCELLED；进度/取消走 Redis key
+- `strategy_kind=IR` 走 `IrBacktestEngine`；`CODE` 仍走 `backtest_sandbox_worker` →
+  `_run_strategy_job` → `StrategyRuntime`（回测专用；不再承接 live）；`LEGACY` 在创建与
+  执行入口均 422 `LEGACY_BACKTEST_READONLY`，历史报告只读
 - 启动时遗留 RUNNING 自动重排（从零重跑，最多 3 次，超限才 FAILED）
 - 权益曲线落 `backend/data/backtest/{run_id}/equity.parquet`；报告 JSONB 只存摘要
 
@@ -527,4 +551,6 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 | 重启时保留 PENDING intent 或直接全部 CANCELLED | PENDING 一律 `CANCELLED/RESTART_DROPPED`；EXECUTING/UNKNOWN 必须查订单投影/撤单/收敛，无法确认保持 `UNKNOWN` 阻止重复开平仓 | 2026-11-17 |
 | 以为 DRAINING 只阻止新信号就够 | 已 PENDING 的 OPEN 必须立即取消（CLOSE 保留），monitor 检测状态变化即 flush；否则旧账号仍会开仓 | 2026-11-17 |
 | 只在有 bar 时刷新 Redis 当前态 | 无 bar 的收盘/夜盘段 90s TTL 会过期；monitor 每 10s 续写同一结构，`status` 取 DB 权威、`last_error` 写阻断原因 | 2026-11-17 |
+| 想给 `SandboxProcess`/`build_sandbox_command` 恢复 worker 默认值 | B8-E 已删除旧 `strategy_worker`；`worker_module` 必须显式传（live CODE=`live_sandbox_worker`，回测=`backtest_sandbox_worker`），默认值会让漏传静默回退旧协议 | 2026-11-18 |
+| 以为 `runtime_kind IS NULL` 还能回退旧 supervisor | B8-E 起 IR/CODE 之外（含 NULL）一律 `LEGACY_STRATEGY_RETIRED` 停止实例；旧 `_consume_worker/_consume_bars/_consume_fills/_monitor/_watchdog` 已删除，LEGACY 不可启动/回测 | 2026-11-18 |
 - CTP 认证失败 7/8 后当前 worker 仅 return，不主动重建；非服务窗口 4097 后可能 epoch 冻结、窗口恢复也不自愈（318 事件，2026-11-08）。需后续修复为强制重建 session/worker 或超时兜底重连，不能只靠上层 30s resync。

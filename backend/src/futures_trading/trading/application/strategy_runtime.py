@@ -1,12 +1,14 @@
-"""StrategyRuntime：用户策略的实盘/仿真运行内核（无 IO）。
+"""StrategyRuntime：用户代码（CODE）回测内核（无 IO）。
+
+B8-E 后仅由回测沙箱 ``backtest_sandbox_worker`` → ``_run_strategy_job`` 使用；
+live IR/CODE 走 ``strategy_live_runtime``，旧 ``strategy_worker`` live 入口已删除。
+``LEGACY`` 版本不可启动/不可重跑回测，本类不再承接 live 实例。
 
 职责：
 - 加载用户代码 + 参数，维护多品种/多周期历史；
 - 用 SDK Context 调用 on_bar，收集交易意图；
 - 复用 SignalPipeline（仓位/风控/报单）；
-- 支持从 PG 成交投影恢复持仓，恢复模式只允许保护性平仓。
-
-网络/Redis/PG 由 strategy_supervisor 壳负责，本类可单测。
+- 回测内成交/换月重放与恢复语义。
 """
 
 from __future__ import annotations

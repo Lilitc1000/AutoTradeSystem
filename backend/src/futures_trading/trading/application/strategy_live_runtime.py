@@ -107,8 +107,8 @@ LIVE_CODE_EVENT_TIMEOUT_SECONDS = 15.0
 # 沙箱启动/ready 超时；bwrap 不可用时 overall fail-closed（不父进程执行）。
 LIVE_CODE_START_TIMEOUT_SECONDS = 20.0
 LIVE_CODE_SANDBOX_LIMITS = SandboxLimits()
-# CODE 必须显式使用 live worker：strategy_worker 是旧 SDK v1 协议，
-# 由它加载 SDK v2 源码会得到 0 个 Strategy 子类（B8-C3 起旧 worker 不再承接 live CODE）。
+# CODE 必须显式使用 live worker（SDK v2：旧 strategy_worker 已随 B8-E 删除，
+# 沙箱构造不再提供旧 worker 默认值）。
 LIVE_CODE_WORKER_MODULE = "futures_trading.processes.live_sandbox_worker"
 
 # R-10：``risk`` 是版本级系统保留参数（JSON Schema 风格，含 properties），
@@ -4303,8 +4303,7 @@ class CodeLiveRuntime:
             instance_id=self.spec.instance_id,
             limits=LIVE_CODE_SANDBOX_LIMITS,
             event_timeout_seconds=self._sandbox_timeout,
-            # B8-C3：必须显式指定 CODE worker；默认值仍是旧 strategy_worker（SDK v1），
-            # 会以 0 个 Strategy 子类初始化失败。
+            # B8-C3/E：只允许显式 live CODE worker，不存在旧 worker 默认值。
             worker_module=LIVE_CODE_WORKER_MODULE,
             data_dir=None,
         )

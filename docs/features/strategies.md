@@ -14,7 +14,7 @@
 
 ## 功能描述
 
-`/strategies` 是策略库工作台：列表显示策略与启停状态，点击进入详情；详情展示代码编辑器、不可变版本历史（可查看/切换/删除）与运行实例，支持保存新版本、创建实例、批量启停和查看实例日志。代码执行由 `strategy_core --from-db` supervisor 在每实例 bwrap 沙箱内完成，本页只做管理与状态展示。
+`/strategies` 是策略库工作台：列表显示策略与启停状态，点击进入详情；详情展示代码编辑器、不可变版本历史（可查看/切换/删除）与运行实例，支持保存新版本、创建实例、批量启停和查看实例日志。代码执行由 `strategy_core --from-db` supervisor 加载 IR/CODE 实例：IR 在父进程按冻结快照求值，CODE 每实例一个 bwrap `live_sandbox_worker`；旧 sandbox/`strategy_worker` 入口已在 B8-E 删除，LEGACY 只读。本页只做管理与状态展示。
 
 **数据来源**
 

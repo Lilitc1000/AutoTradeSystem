@@ -1,9 +1,8 @@
-"""P0：策略实例运行期账号绑定与 A/B 持仓隔离。
+"""策略实例账号绑定与 B8-E 旧入口退役。
 
 覆盖：
 - supervisor 只读实例持久绑定账号，不再解析 owner 当前 active（B-016）；
-- 绑定缺失时拒绝启动；运行中账号变化 → 停止实例 + P0 风险事件，且不发单；
-- 空转消息按 5s 节流校验，不再每批 get_active_id；
+- B8-E：LEGACY/NULL 只读拒绝、IR/CODE 只走 live 入口、无绑定账号 fail-closed；
 - ``load_runtime_payload(account_id=...)`` 只加载该账号持仓（A/B 不合并）。
 """
 
@@ -21,48 +20,6 @@ from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.models import WebUser
 
 pytestmark = pytest.mark.asyncio
-
-
-class FakeSandbox:
-    def __init__(self, messages: list[dict[str, object]]) -> None:
-        self._messages = messages
-
-    async def messages(self):
-        for message in self._messages:
-            yield message
-
-
-class FakeBus:
-    def __init__(self) -> None:
-        self.published: list[dict[str, object]] = []
-        self.outcomes: list[dict[str, object]] = []
-
-    async def publish_order_command(self, payload: dict[str, object]) -> None:
-        self.published.append(payload)
-
-    async def publish_outcome(self, payload: dict[str, object]) -> None:
-        self.outcomes.append(payload)
-
-
-def _patch_account(
-    monkeypatch: pytest.MonkeyPatch, retained_ids: set[int]
-) -> list[int]:
-    """运行态判定替身：``retained_ids`` 是 active ∪ retained 的集合。"""
-    calls: list[int] = []
-
-    class _Snapshot:
-        accounts_available = True
-        active_ids = tuple(sorted(retained_ids))
-
-        def is_retained(self, account_id: int) -> bool:
-            calls.append(int(account_id))
-            return int(account_id) in retained_ids
-
-    async def fake_snapshot(self, **_kwargs):  # noqa: ANN001, ANN003, ARG001
-        return _Snapshot()
-
-    monkeypatch.setattr(strategy_core.AccountRuntimeRegistry, "snapshot", fake_snapshot)
-    return calls
 
 
 def _patch_side_effects(
@@ -113,8 +70,8 @@ class TestResolveRuntimeAccount:
     async def test_run_instance_stops_without_binding(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """B-016：没有启动绑定账号时不得进沙箱（fail-closed）。"""
-        status_calls, audit_calls, _risk_calls, log_calls = _patch_side_effects(monkeypatch)
+        """B8-E：IR/CODE 无启动绑定账号时走 live fail-closed，不启旧沙箱。"""
+        status_calls, audit_calls, risk_calls, log_calls = _patch_side_effects(monkeypatch)
 
         async def fake_payload(
             _instance_id: str,
@@ -127,28 +84,23 @@ class TestResolveRuntimeAccount:
                 "account_id": None,
                 "execution_environment": "LIVE",
                 "status": "STARTING",
+                "runtime_kind": "IR",
                 "subscriptions": [{"symbol": "rb", "interval": "15m"}],
             }
 
         monkeypatch.setattr(strategy_core, "load_runtime_payload", fake_payload)
-
-        class _ForbiddenSandbox:
-            def __init__(self, **_kwargs: object) -> None:
-                raise AssertionError("无绑定账号时不得启动沙箱")
-
-        monkeypatch.setattr(strategy_core, "SandboxProcess", _ForbiddenSandbox)
         await strategy_core.StrategySupervisor()._run_instance("si-live")
 
-        assert status_calls
         assert status_calls[-1][1] == "STOPPED"
-        assert "缺少启动绑定" in str(status_calls[-1][2])
-        assert any(action == "strategy.no_active_account" for action, *_ in audit_calls)
+        assert any(action == "strategy.live_rejected" for action, *_ in audit_calls)
+        assert risk_calls[-1][0] == "NO_ACTIVE_ACCOUNT"
         assert any("缺少启动绑定" in message for _iid, message, _level in log_calls)
 
-    async def test_run_instance_stops_without_environment(
+    async def test_run_instance_rejects_legacy_without_old_sandbox(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        status_calls, audit_calls, _risk_calls, _log_calls = _patch_side_effects(monkeypatch)
+        """B8-E：LEGACY/NULL 只读；不得调用旧 sandbox/live runtime。"""
+        status_calls, audit_calls, risk_calls, _log_calls = _patch_side_effects(monkeypatch)
 
         async def fake_payload(
             _instance_id: str,
@@ -156,159 +108,57 @@ class TestResolveRuntimeAccount:
             account_id: int | None = None,  # noqa: ARG001
         ):
             return {
-                "instance_id": "si-bad",
+                "instance_id": "si-legacy",
                 "owner_id": 1,
                 "account_id": 101,
-                "execution_environment": None,
-                "status": "STARTING",
+                "execution_environment": "SIM",
+                "status": "RUNNING",
+                "runtime_kind": None,
                 "subscriptions": [],
             }
 
+        async def forbidden_live(*_args, **_kwargs):  # noqa: ANN002, ANN003
+            raise AssertionError("LEGACY/NULL 不得进入 live runtime")
+
         monkeypatch.setattr(strategy_core, "load_runtime_payload", fake_payload)
-        monkeypatch.setattr(
-            strategy_core,
-            "SandboxProcess",
-            lambda **_kwargs: (_ for _ in ()).throw(AssertionError("不得启动沙箱")),
-        )
-        await strategy_core.StrategySupervisor()._run_instance("si-bad")
+        monkeypatch.setattr(strategy_core.StrategySupervisor, "_run_live_instance", forbidden_live)
+        await strategy_core.StrategySupervisor()._run_instance("si-legacy")
+
         assert status_calls[-1][1] == "STOPPED"
-        assert any(
-            action == "strategy.unsupported_environment" for action, *_ in audit_calls
-        )
+        assert any(action == "strategy.live_rejected" for action, *_ in audit_calls)
+        assert risk_calls[-1][0] == "LEGACY_STRATEGY_RETIRED"
+        assert risk_calls[-1][1] == "P1"
 
-
-class TestRuntimeAccountChange:
-    async def test_account_change_stops_instance_and_drops_orders(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("runtime_kind", ["IR", "CODE"])
+    async def test_run_instance_routes_new_kind_to_live(
+        self, monkeypatch: pytest.MonkeyPatch, runtime_kind: str
     ) -> None:
-        """P0：运行中账号切换 → 停止 + P0 风险事件，旧账号持仓的订单不得发出。"""
-        # 当前 active=202，且旧账号 101 已无持仓/保护/减仓 PENDING → 不在线。
-        _patch_account(monkeypatch, {202})
-        status_calls, audit_calls, risk_calls, log_calls = _patch_side_effects(monkeypatch)
-        sandbox = FakeSandbox(
-            [
-                {
-                    "type": "orders",
-                    "orders": [
-                        {
-                            "contract": "rb2701",
-                            "direction": "LONG",
-                            "offset": "OPEN",
-                            "quantity": 1,
-                        }
-                    ],
-                }
-            ]
-        )
-        bus = FakeBus()
-        with pytest.raises(strategy_core.AccountBindingChanged):
-            await strategy_core.StrategySupervisor()._consume_worker(
-                sandbox,
-                "si-sim",
-                bus,
-                False,
-                owner_id=1,
-                runtime_account_id=101,
-            )
-        assert bus.published == []  # 订单被丢弃，不用新账号发单
-        assert status_calls[-1][1] == "STOPPED"
-        assert "已不在线" in str(status_calls[-1][2])
-        assert any(action == "strategy.account_binding_changed" for action, *_ in audit_calls)
-        assert risk_calls
-        assert risk_calls[0][0] == strategy_core.ACCOUNT_BINDING_CHANGED_RULE
-        assert risk_calls[0][1] == "P0"
-        assert risk_calls[0][2] == "si-sim"
-        assert risk_calls[0][3]["bound_account_id"] == 101
-        assert risk_calls[0][3]["current_account_id"] is None
-        assert any("已不在线" in message for _iid, message, _level in log_calls)
-
-    async def test_unchanged_account_uses_startup_binding(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        _patch_account(monkeypatch, {101})
+        """B8-E：新 IR/CODE 实例仍走唯一 live 入口。"""
         _patch_side_effects(monkeypatch)
-        sandbox = FakeSandbox(
-            [
-                {
-                    "type": "orders",
-                    "orders": [
-                        {
-                            "contract": "rb2701",
-                            "direction": "LONG",
-                            "offset": "OPEN",
-                            "quantity": 1,
-                        }
-                    ],
-                }
-            ]
-        )
-        bus = FakeBus()
-        await strategy_core.StrategySupervisor()._consume_worker(
-            sandbox,
-            "si-sim",
-            bus,
-            False,
-            owner_id=1,
-            runtime_account_id=101,
-        )
-        assert len(bus.published) == 1
-        assert bus.published[0]["account_id"] == 101
+        routed: list[str] = []
 
-    async def test_idle_account_checks_are_throttled(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        calls = _patch_account(monkeypatch, {101})
-        _patch_side_effects(monkeypatch)
-        sandbox = FakeSandbox([{"type": "heartbeat"}, {"type": "heartbeat"}])
-        await strategy_core.StrategySupervisor()._consume_worker(
-            sandbox,
-            "si-sim",
-            FakeBus(),
-            False,
-            owner_id=1,
-            runtime_account_id=101,
-        )
-        # 首条消息做一次基线校验，5 秒内第二条空转消息不重复查询。
-        assert calls == [101]
-
-
-async def test_worker_observations_are_persisted_as_risk_events(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """F-82 A1-3：沙箱无 DB，缺 final/冲突观测必须由父进程落 risk_events。"""
-    _patch_account(monkeypatch, {101})
-    _status_calls, _audit_calls, risk_calls, _log_calls = _patch_side_effects(monkeypatch)
-    sandbox = FakeSandbox(
-        [
-            {
-                "type": "event",
-                "observations": [
-                    {
-                        "rule": "BAR_SCHEMA_MISSING_FINAL",
-                        "severity": "P1",
-                        "detail": {"symbol": "rb", "interval_minutes": 15},
-                    }
-                ],
+        async def fake_payload(
+            _instance_id: str,
+            *,
+            account_id: int | None = None,  # noqa: ARG001
+        ):
+            return {
+                "instance_id": "si-live-core",
+                "owner_id": 1,
+                "account_id": 101,
+                "execution_environment": "SIM",
+                "status": "RUNNING",
+                "runtime_kind": runtime_kind,
+                "subscriptions": [{"symbol": "rb", "interval": "15m"}],
             }
-        ]
-    )
-    await strategy_core.StrategySupervisor()._consume_worker(
-        sandbox,
-        "si-sim",
-        FakeBus(),
-        False,
-        owner_id=1,
-        runtime_account_id=101,
-    )
-    assert risk_calls == [
-        (
-            "BAR_SCHEMA_MISSING_FINAL",
-            "P1",
-            "si-sim",
-            {"symbol": "rb", "interval_minutes": 15},
-        )
-    ]
 
+        async def fake_live(_self, instance_id, payload):  # noqa: ANN001
+            routed.append(f"{instance_id}:{payload['runtime_kind']}")
+
+        monkeypatch.setattr(strategy_core, "load_runtime_payload", fake_payload)
+        monkeypatch.setattr(strategy_core.StrategySupervisor, "_run_live_instance", fake_live)
+        await strategy_core.StrategySupervisor()._run_instance("si-live-core")
+        assert routed == [f"si-live-core:{runtime_kind}"]
 
 
 async def test_load_runtime_payload_does_not_merge_accounts(
