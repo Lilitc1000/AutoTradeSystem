@@ -32,6 +32,9 @@ test("IR 规则页展示条件/状态机/next_open", async ({ page }) => {
   await expect(card).toContainText("上穿");
   await expect(card).toContainText("动作");
   await expect(card).toContainText("开多");
+  // P-31：规则卡动作与状态机表格同源，不得出现 undefined（真实浏览器回归）。
+  await expect(card).toContainText("开多（按风险）");
+  await expect(card).not.toContainText("undefined");
   await expect(card).toContainText("状态 × 转移");
   await expect(card).toContainText("next_open");
   await expect(card).toContainText("冷却");

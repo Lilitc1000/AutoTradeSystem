@@ -1091,12 +1091,25 @@ export function irOperandText(value: unknown): string {
   return "—";
 }
 
+/** OPEN 动作手数文案：`risk` → 按风险；正整数 → N 手。
+ *  摘要接口只给动作类型（无 lots），不能把缺失值渲染成「undefined 手」。 */
+function _lotsText(lots: unknown): string | null {
+  if (lots === "risk") return "按风险";
+  if (typeof lots === "number" && Number.isInteger(lots) && lots > 0) return `${lots} 手`;
+  if (typeof lots === "string") {
+    const value = Number(lots.trim());
+    if (lots.trim() !== "" && Number.isInteger(value) && value > 0) return `${value} 手`;
+  }
+  return null;
+}
+
 export function irActionText(value: unknown): IrDisplayAction {
   if (!_isPlainObject(value)) return { type: "", text: "—" };
   const type = String(value.type ?? "");
   if (type === "OPEN") {
     const direction = value.direction === "SHORT" ? "空" : "多";
-    return { type, text: `开${direction}（${value.lots === "risk" ? "按风险" : `${value.lots} 手`}）` };
+    const lots = _lotsText(value.lots);
+    return { type, text: lots ? `开${direction}（${lots}）` : `开${direction}` };
   }
   if (type === "CLOSE") return { type, text: "平仓（本规则）" };
   if (type === "CANCEL") return { type, text: "撤单（本规则）" };
@@ -1104,6 +1117,43 @@ export function irActionText(value: unknown): IrDisplayAction {
   if (type === "SET_REASON") return { type, text: `原因设为「${String(value.value ?? "")}」` };
   if (type === "NOOP") return { type, text: "观察（不交易）" };
   return { type, text: type || "—" };
+}
+
+/** 规则的全部动作对象（顶层 actions + 状态机各转移 actions），按声明顺序。
+ *  规则摘要接口只给动作类型；需要 lots 等细节时回查完整 IR。 */
+export function irRuleActions(rule: unknown): Record<string, unknown>[] {
+  if (!_isPlainObject(rule)) return [];
+  const actions: Record<string, unknown>[] = [];
+  const push = (value: unknown): void => {
+    if (!Array.isArray(value)) return;
+    for (const item of value) {
+      if (_isPlainObject(item)) actions.push(item);
+    }
+  };
+  push(rule.actions);
+  const machine = rule.state_machine;
+  if (_isPlainObject(machine) && _isPlainObject(machine.states)) {
+    for (const state of Object.values(machine.states)) {
+      if (!_isPlainObject(state) || !Array.isArray(state.on)) continue;
+      // ❌ 不能把 state.on 数组里的转移对象（{to, when, actions}）当动作收集；
+      //    只有转移自身的 actions 才是动作。
+      for (const transition of state.on) {
+        if (_isPlainObject(transition)) push(transition.actions);
+      }
+    }
+  }
+  return actions;
+}
+
+/** 摘要动作类型 → 文案：同类型优先用完整 IR 动作补齐 lots 等细节，
+ *  完整动作缺失时安全降级（如只显示「开多」，不输出 undefined）。 */
+export function irActionLabels(rule: unknown, types: string[]): string[] {
+  const byType = new Map<string, Record<string, unknown>>();
+  for (const action of irRuleActions(rule)) {
+    const type = String(action.type ?? "");
+    if (type && !byType.has(type)) byType.set(type, action);
+  }
+  return types.map((type) => irActionText(byType.get(type) ?? { type }).text);
 }
 
 /** 状态机 → 状态 × 转移表格（无画布）。 */

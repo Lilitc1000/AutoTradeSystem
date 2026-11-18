@@ -335,6 +335,11 @@ describe("策略详情（B8-D）", () => {
     expect(text()).toContain("状态 × 转移（表格，无画布）");
     expect(text()).toContain("开多（按风险）");
     expect(text()).toContain("冷却 开仓后 1 根 / 平仓后 0 根（开仓）");
+    // P-31：规则摘要 actions 只有类型，必须回查 IR 的 lots，不能显示 undefined。
+    const ruleCard = document.querySelector<HTMLElement>('[data-testid="rule-card-main"]');
+    expect(ruleCard).not.toBeNull();
+    expect(ruleCard!.textContent).toContain("动作 开多（按风险）");
+    expect(ruleCard!.textContent).not.toContain("undefined");
   });
 
   it("实例监控 tab：每品种独立阶段，未声明不伪造，持仓显示", async () => {

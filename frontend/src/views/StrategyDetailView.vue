@@ -45,6 +45,7 @@ import { ApiAbortError } from "../api/client";
 import { backtestApi, type BacktestRunSummary } from "../api/backtest";
 import {
   cooldownText,
+  irActionLabels,
   irActionText,
   irConditionText,
   irStateTransitions,
@@ -211,9 +212,11 @@ function irCooldown(rule: Record<string, unknown> | null): string {
   return cooldownText(rule?.cooldown);
 }
 
-function actionLabels(types: string[]): string {
+/** 规则摘要只给动作类型；用完整 IR 回填 lots 等细节，与状态机表格文案一致。
+ *  IR 缺失（CODE/LEGACY）时安全降级，仍不得把 undefined 渲染给用户。 */
+function actionLabels(types: string[], rule: Record<string, unknown> | null): string {
   if (!types.length) return "—";
-  return types.map((type) => irActionText({ type }).text).join(" / ");
+  return irActionLabels(rule, types).join(" / ");
 }
 
 /* ---------------- B8：该策略历史回测 ---------------- */
@@ -1286,7 +1289,7 @@ watch(strategyId, () => {
                   <div class="rule-summary">{{ card.summary || "—" }}</div>
                   <div class="rule-meta num">
                     <span>周期 {{ card.timeframes?.join(" / ") || "—" }}</span>
-                    <span>动作 {{ actionLabels(card.actions) }}</span>
+                    <span>动作 {{ actionLabels(card.actions, irRuleOf(card.id)) }}</span>
                     <span v-if="card.state_count !== null && card.state_count !== undefined">状态 {{ card.state_count }}</span>
                     <span>执行 {{ card.execution.mode }}</span>
                   </div>

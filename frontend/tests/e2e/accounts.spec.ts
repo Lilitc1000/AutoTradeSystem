@@ -37,6 +37,8 @@ type AccountRow = {
   name: string;
   broker_id: string;
   user_id: string;
+  app_id: string;
+  auth_required?: boolean | null;
   md_front: string;
   trade_front: string;
   environment: "LIVE" | "SIM" | "UNKNOWN";
@@ -735,5 +737,168 @@ test.describe("交易账号：CTP 服务窗口（F80-D）", () => {
     await expect(alert).not.toContainText("Input should be");
     await expect(alert).not.toContainText("API /");
     await expect(alert).not.toContainText("422");
+  });
+});
+
+/** R-25：认证开关真实浏览器回归。
+ *
+ *  只创建/删除本用例前缀的临时账号，绝不读写真实 1458 等生产账号；
+ *  数据落到真实后端（page.request 不走 mock），验证前端表单与后端 422 文案。
+ */
+const R25_PREFIX = `E2E-R25-${Date.now()}`;
+
+async function fillAccountWithoutAuth(
+  page: Page,
+  name: string,
+  userId: string,
+): Promise<void> {
+  await field(page, "account-name").fill(name);
+  await field(page, "account-broker-id").fill("9999");
+  await field(page, "account-user-id").fill(userId);
+  await field(page, "account-password").fill("e2e-pass-123");
+  await field(page, "account-md-front").fill("tcp://182.254.243.31:30011");
+  await field(page, "account-trade-front").fill("tcp://182.254.243.31:30001");
+}
+
+test.describe("交易账号：认证开关（R-25）", () => {
+  let originalActiveId: number | null = null;
+
+  test.beforeEach(async ({ page }) => {
+    await login(page);
+    // 新建账号会被后端自动激活（auto_activated）；先记录原激活账号，用例结束恢复，
+    // 避免临时账号污染后续 spec 的激活上下文（同 F80-D）。
+    originalActiveId = (await listAccounts(page)).find((a) => a.is_active)?.id ?? null;
+    await page.goto("/accounts");
+    await expect(page.getByRole("heading", { name: "交易账号", level: 1 })).toBeVisible();
+  });
+
+  test.afterEach(async ({ page }) => {
+    if (!USERNAME || !PASSWORD) return;
+    try {
+      const accounts = await listAccounts(page);
+      for (const account of accounts) {
+        if (account.name.startsWith(R25_PREFIX)) {
+          await page.request.delete(`/api/accounts/${account.id}`);
+        }
+      }
+      if (originalActiveId !== null) {
+        // B-016：E2E 可能残留活动实例；恢复原激活账号时显式允许先停实例。
+        await page.request.post(`/api/accounts/${originalActiveId}/activate`, {
+          data: { stop_instances: true },
+        });
+      }
+    } catch {
+      // 清理失败不影响用例结论（下次运行用新前缀）
+    }
+  });
+
+  test("新建默认认证必填；关闭后 AppID/AuthCode 可空并落库为空", async ({ page }) => {
+    await page.getByTestId("account-create").click();
+    // 新建默认开启（SimNow/看穿式口径）：开关为 true、字段必填且有默认值。
+    await expect(page.getByTestId("account-auth-required")).toHaveAttribute("aria-checked", "true");
+    await expect(page.getByTestId("account-auth-required-hint")).toContainText("必填");
+    await expect(field(page, "account-auth-code")).toHaveValue("0000000000000000");
+    await expect(field(page, "account-app-id")).toHaveValue("simnow_client_test");
+
+    // 关闭认证：清空 SimNow 预填值，必填星号消失，允许空 AppID/AuthCode。
+    await page.getByTestId("account-auth-required").click();
+    await expect(page.getByTestId("account-auth-required")).toHaveAttribute("aria-checked", "false");
+    await expect(page.getByTestId("account-auth-required-hint")).toContainText("可为空");
+    await expect(field(page, "account-auth-code")).toHaveValue("");
+    await expect(field(page, "account-app-id")).toHaveValue("");
+    await expect(
+      page.locator(".n-form-item").filter({ hasText: "AuthCode" }).locator(".n-form-item-label__asterisk"),
+    ).toHaveCount(0);
+
+    const name = `${R25_PREFIX}-NSIGHT`;
+    const userId = uniqueUserId();
+    await fillAccountWithoutAuth(page, name, userId);
+    const createRequest = page.waitForRequest(
+      (req) => req.method() === "POST" && new URL(req.url()).pathname === "/api/accounts",
+    );
+    await page.getByTestId("account-save").click();
+    const request = await createRequest;
+    expect(request.postDataJSON()).toMatchObject({
+      auth_required: false,
+      app_id: "",
+      auth_code: "",
+    });
+
+    const card = page.getByTestId("account-card").filter({ hasText: name });
+    await expect(card).toBeVisible();
+    await expect(card.getByTestId("account-auth-required-tag")).toHaveText("认证可选");
+
+    const created = await waitForAccount(page, name);
+    expect(created.auth_required).toBe(false);
+    expect(created.app_id).toBe("");
+    expect(created.has_auth_code).toBe(false);
+  });
+
+  test("编辑回显关闭状态；打开认证缺值前端中文拦截；真实后端 422 中文提示", async ({ page }) => {
+    const name = `${R25_PREFIX}-EDIT`;
+    const userId = uniqueUserId();
+    await page.getByTestId("account-create").click();
+    await page.getByTestId("account-auth-required").click();
+    await expect(page.getByTestId("account-auth-required")).toHaveAttribute("aria-checked", "false");
+    await fillAccountWithoutAuth(page, name, userId);
+    await page.getByTestId("account-save").click();
+
+    const card = page.getByTestId("account-card").filter({ hasText: name });
+    await expect(card).toBeVisible();
+    const created = await waitForAccount(page, name);
+
+    // 编辑回显：开关保持关闭，AppID/AuthCode 为空且不是必填。
+    await card.getByTestId("account-edit").click();
+    await expect(page.getByTestId("account-auth-required")).toHaveAttribute("aria-checked", "false");
+    await expect(field(page, "account-app-id")).toHaveValue("");
+    await expect(field(page, "account-auth-code")).toHaveValue("");
+    await expect(page.getByTestId("account-auth-required-hint")).toContainText("可为空");
+    await expect(page.getByTestId("account-auth-required-edit-hint")).toContainText("AppID 清空");
+    await expect(
+      page.locator(".n-form-item").filter({ hasText: "AuthCode" }).locator(".n-form-item-label__asterisk"),
+    ).toHaveCount(0);
+
+    // false→true 缺 AppID/AuthCode：前端直接中文提示，不发起 PUT。
+    let putRequests = 0;
+    page.on("request", (req) => {
+      if (
+        req.method() === "PUT" &&
+        new URL(req.url()).pathname === `/api/accounts/${created.id}`
+      ) {
+        putRequests += 1;
+      }
+    });
+    await page.getByTestId("account-auth-required").click();
+    await expect(page.getByTestId("account-auth-required")).toHaveAttribute("aria-checked", "true");
+    await expect(page.getByTestId("account-auth-required-hint")).toContainText("必填");
+    await page.getByTestId("account-save").click();
+    const alert = page.getByTestId("accounts-error");
+    await expect(alert).toContainText("请填写");
+    await expect(alert).toContainText("AppID");
+    await expect(alert).toContainText("认证码");
+    expect(putRequests).toBe(0);
+
+    // 真实后端契约：只改开关、缺 AppID/AuthCode → 422 中文说明（不写入）。
+    const missingAppId = await page.request.put(`/api/accounts/${created.id}`, {
+      data: { auth_required: true },
+    });
+    expect(missingAppId.status()).toBe(422);
+    const missingAppIdBody = (await missingAppId.json()) as { detail: string };
+    expect(missingAppIdBody.detail).toContain("应用标识");
+    expect(missingAppIdBody.detail).toContain("不能为空");
+
+    const missingAuthCode = await page.request.put(`/api/accounts/${created.id}`, {
+      data: { auth_required: true, app_id: "e2e_auth_app" },
+    });
+    expect(missingAuthCode.status()).toBe(422);
+    const missingAuthCodeBody = (await missingAuthCode.json()) as { detail: string };
+    expect(missingAuthCodeBody.detail).toContain("认证码");
+    expect(missingAuthCodeBody.detail).toContain("不能为空");
+
+    // 失败请求不得改变账号：仍是认证可选且 AppID 为空。
+    const unchanged = await waitForAccount(page, name);
+    expect(unchanged.auth_required).toBe(false);
+    expect(unchanged.app_id).toBe("");
+    await page.getByTestId("account-cancel").click();
   });
 });

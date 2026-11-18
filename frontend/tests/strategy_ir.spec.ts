@@ -10,6 +10,9 @@ import {
   conditionText,
   ensureGroupRoot,
   irConditionText,
+  irActionLabels,
+  irActionText,
+  irRuleActions,
   normalizeStageActions,
   operandToIr,
   retargetConditionTf,
@@ -131,6 +134,78 @@ describe("条件树", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ state: "FLAT", to: "stage_2" });
     expect(rows[0].actions[0].text).toBe("阶段设为「观察」");
+  });
+});
+
+describe("动作文案（规则卡与状态机表格同源）", () => {
+  it("lots 缺失不输出 undefined；risk/正整数按中文映射", () => {
+    expect(irActionText({ type: "OPEN" }).text).toBe("开多");
+    expect(irActionText({ type: "OPEN", direction: "SHORT" }).text).toBe("开空");
+    expect(irActionText({ type: "OPEN", lots: "risk" }).text).toBe("开多（按风险）");
+    expect(irActionText({ type: "OPEN", lots: 2 }).text).toBe("开多（2 手）");
+    expect(irActionText({ type: "OPEN", lots: 0 }).text).toBe("开多");
+  });
+
+  it("摘要动作类型从完整 IR 回填 lots，与状态机表格文案一致", () => {
+    const rule = {
+      actions: [
+        { type: "OPEN", direction: "LONG", lots: "risk" },
+        { type: "SET_PHASE", value: "建仓" },
+      ],
+      state_machine: {
+        states: {
+          FLAT: { on: [{ to: "IN_POSITION", actions: [{ type: "CLOSE", scope: "rule" }] }] },
+        },
+      },
+    };
+    // 摘要只给类型；OPEN 必须回到 IR 取 lots=risk，而不是渲染 undefined。
+    expect(irActionLabels(rule, ["OPEN", "SET_PHASE"])).toEqual([
+      "开多（按风险）",
+      "阶段设为「建仓」",
+    ]);
+    expect(irActionLabels(rule, ["CLOSE"])).toEqual(["平仓（本规则）"]);
+    // 完整动作缺失时安全降级（CODE/LEGACY 摘要路径）。
+    expect(irActionLabels(null, ["OPEN"])).toEqual(["开多"]);
+    // 只收集动作本身（顶层 2 + 转移 1），不得把 state.on 的转移对象算作动作。
+    expect(irRuleActions(rule).map((action) => action.type)).toEqual([
+      "OPEN",
+      "SET_PHASE",
+      "CLOSE",
+    ]);
+  });
+
+  it("状态机转移里的 OPEN 带 lots：规则卡文案与状态机表格一致", () => {
+    const rule = {
+      state_machine: {
+        states: {
+          FLAT: {
+            on: [
+              {
+                to: "IN_POSITION",
+                actions: [{ type: "OPEN", direction: "SHORT", lots: 2 }],
+              },
+            ],
+          },
+          IN_POSITION: {
+            on: [{ to: "FLAT", actions: [{ type: "CLOSE", scope: "rule" }] }],
+          },
+        },
+      },
+    };
+    // 转移对象（to/when/actions）不是动作；只有转移的 actions 被收集。
+    expect(irRuleActions(rule)).toEqual([
+      { type: "OPEN", direction: "SHORT", lots: 2 },
+      { type: "CLOSE", scope: "rule" },
+    ]);
+    // 摘要动作类型回填状态机动作的 lots，文案与状态机表格逐条一致。
+    expect(irActionLabels(rule, ["OPEN", "CLOSE"])).toEqual(["开空（2 手）", "平仓（本规则）"]);
+    const rows = irStateTransitions(rule);
+    expect(rows[0].actions.map((action) => action.text)).toEqual(["开空（2 手）"]);
+    expect(rows[1].actions.map((action) => action.text)).toEqual(["平仓（本规则）"]);
+    expect(rows.map((row) => row.actions.map((action) => action.text))).toEqual([
+      irActionLabels(rule, ["OPEN"]),
+      irActionLabels(rule, ["CLOSE"]),
+    ]);
   });
 });
 

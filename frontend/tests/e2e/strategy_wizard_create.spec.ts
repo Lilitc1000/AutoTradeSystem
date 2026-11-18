@@ -73,6 +73,11 @@ test.describe("新建策略向导（真实后端）", () => {
       await expect(page.getByTestId("strategy-kind")).toContainText("IR 规则");
       await expect(page.getByText(/PLAN v1/)).toBeVisible();
       await expect(page.getByTestId("strategy-rules")).toBeVisible();
+      // P-31：规则卡动作复用 IR 的 lots 映射，与状态机表格一致显示「按风险」。
+      const ruleCard = page.getByTestId("rule-card-main");
+      await expect(ruleCard).toBeVisible();
+      await expect(ruleCard).toContainText("开多（按风险）");
+      await expect(ruleCard).not.toContainText("undefined");
     } finally {
       await cleanup(page, id);
     }
