@@ -32,6 +32,9 @@ export interface TradeAccountView {
   ctp_session_profile?: CtpSessionProfile | null;
   user_id: string;
   app_id: string;
+  /** R-25 认证开关：true 时 AppID/AuthCode 必填（SimNow 看穿式），
+   *  false 时可为空（NSight 等）。旧响应缺失按 true 兜底（与后端历史 NULL→true 一致）。 */
+  auth_required?: boolean | null;
   md_front: string;
   trade_front: string;
   is_active: boolean;
@@ -57,7 +60,11 @@ export interface AccountPayload {
   ctp_session_profile?: CtpSessionProfile;
   user_id: string;
   password: string;
+  /** R-25 认证开关；省略时后端默认 true（SimNow/看穿式）。false 时 AppID/AuthCode 可为空。 */
+  auth_required?: boolean;
+  /** 关闭认证时可为空串；空值不加密、不回显。 */
   auth_code: string;
+  /** 关闭认证时可为空串。 */
   app_id: string;
   md_front: string;
   trade_front: string;

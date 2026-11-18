@@ -23,6 +23,12 @@
  *  - 默认请求不带 owner_id（服务端默认自有）；筛选他人时显式传 owner_id；
  *  - 普通用户不渲染 owner 筛选，也不传 owner_id；
  *  - 后端尚未支持 owner_id 时，前端按 owner_id 字段做同口径过滤兜底，避免混显。
+ *
+ *  R-25 账号认证开关（auth_required）：
+ *  - 新建/编辑表单提供开关，默认开启（SimNow 等看穿式认证；AppID/AuthCode 必填）；
+ *  - 关闭后 AppID/AuthCode 可为空（NSight 等），新建时会清空 SimNow 预填值；
+ *  - 编辑回显开关；AppID 清空并保存=清除，AuthCode 留空=不修改；
+ *  - false→true 且库内无认证码时前端提示补填（后端也会 422），不按 BrokerID 猜测。
  */
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import {
@@ -38,6 +44,7 @@ import {
   NSelect,
   NSpace,
   NSpin,
+  NSwitch,
   NTag,
   useMessage,
 } from "naive-ui";
@@ -66,6 +73,12 @@ import {
   normalizeEnvironment,
   unknownEnvironmentHint,
 } from "../lib/accountEnvironment";
+import {
+  authRequiredFormHint,
+  authRequiredLabel,
+  authRequiredTagType,
+  normalizeAuthRequired,
+} from "../lib/accountAuth";
 import {
   accountStateDisplay,
   accountUsage,
@@ -104,6 +117,7 @@ const FIELD_LABELS: Record<string, string> = {
   ctp_session_profile: "CTP 服务窗口",
   user_id: "资金账号",
   password: "交易密码",
+  auth_required: "认证开关",
   auth_code: "认证码",
   app_id: "AppID",
   md_front: "行情前置",
@@ -128,6 +142,9 @@ function friendlyError(e: unknown): string {
           // 后端 Pydantic 的 literal_error / Field required 统一译成可操作的中文，
           // 不展示 “Input should be 'STANDARD' or 'SIMNOW_7X24'” 这类英文原文。
           return "CTP 服务窗口只能选择「标准日盘/夜盘」或「SimNow 7×24（16:00–次日 09:00）」";
+        }
+        if (field === "auth_required") {
+          return "认证开关只能为开或关";
         }
         const label = FIELD_LABELS[field] ?? field;
         const msg = String(d.msg ?? "")
@@ -323,6 +340,8 @@ watch(myId, (id) => {
 type AccountForm = Omit<AccountPayload, "environment" | "ctp_session_profile"> & {
   environment: AccountEnvironment;
   ctp_session_profile: CtpSessionProfile;
+  /** R-25：开关始终显式提交（编辑同值无副作用；省略=后端按旧值）。 */
+  auth_required: boolean;
 };
 
 const form = reactive<AccountForm>({
@@ -332,11 +351,24 @@ const form = reactive<AccountForm>({
   ctp_session_profile: DEFAULT_CTP_SESSION_PROFILE,
   user_id: "",
   password: "",
+  auth_required: true,
   auth_code: "0000000000000000",
   app_id: "simnow_client_test",
   md_front: "tcp://182.254.243.31:30011",
   trade_front: "tcp://182.254.243.31:30001",
 });
+
+/** 编辑前的认证开关与是否已保存认证码：
+ *  - false→true 且库内无认证码时必须补填（否则后端 422）；
+ *  - 原已保存认证码时留空=不修改，不强制重填。 */
+const editingAuthRequired = ref(true);
+const editingHasAuthCode = ref(false);
+/** AuthCode 是否必填：新建且开启认证，或编辑时开启认证但库内尚无认证码。 */
+const authCodeRequired = computed(
+  () =>
+    form.auth_required &&
+    (editingId.value === null || !editingHasAuthCode.value),
+);
 
 /** 环境仅创建时可选；编辑表单只读（纠正走 admin-only 接口）。 */
 const environmentOptions: Array<{ label: string; value: AccountEnvironment }> = [
@@ -357,6 +389,21 @@ function onEnvironmentChange(value: string | number | null): void {
 
 function onCtpSessionProfileChange(value: string | number | null): void {
   form.ctp_session_profile = normalizeCtpSessionProfile(value);
+}
+
+/** R-25 认证开关：新建时关闭认证会清空 SimNow 预填的 AppID/AuthCode，
+ *  避免把默认值误写进 NSight 账号；重新开启且为空时恢复预填。
+ *  编辑时不改回显值——AppID 可清空提交，AuthCode 留空仍表示“不修改”。 */
+function onAuthRequiredChange(value: boolean): void {
+  form.auth_required = value;
+  if (editingId.value !== null) return;
+  if (!value) {
+    if (form.app_id === "simnow_client_test") form.app_id = "";
+    if (form.auth_code === "0000000000000000") form.auth_code = "";
+  } else {
+    if (!form.app_id.trim()) form.app_id = "simnow_client_test";
+    if (!form.auth_code.trim()) form.auth_code = "0000000000000000";
+  }
 }
 
 async function refresh() {
@@ -390,11 +437,14 @@ async function refresh() {
 function openCreate() {
   editingId.value = null;
   editingEnvironment.value = "UNKNOWN";
+  editingAuthRequired.value = true;
+  editingHasAuthCode.value = false;
   error.value = null;
   Object.assign(form, {
     name: "", broker_id: "9999", environment: "UNKNOWN",
     ctp_session_profile: DEFAULT_CTP_SESSION_PROFILE,
     user_id: "", password: "",
+    auth_required: true,
     auth_code: "0000000000000000", app_id: "simnow_client_test",
     md_front: "tcp://182.254.243.31:30011", trade_front: "tcp://182.254.243.31:30001",
   });
@@ -406,6 +456,9 @@ function openEdit(row: TradeAccountView) {
   if (!viewingOwn.value) return;
   editingId.value = row.id;
   editingEnvironment.value = normalizeEnvironment(row.environment);
+  // 旧响应无 auth_required 时按 true 兜底（与后端一致）。
+  editingAuthRequired.value = normalizeAuthRequired(row.auth_required);
+  editingHasAuthCode.value = row.has_auth_code;
   error.value = null;
   // 只回填表单字段：不把 id/只读判定值混进 payload。
   Object.assign(form, {
@@ -415,6 +468,7 @@ function openEdit(row: TradeAccountView) {
     ctp_session_profile: normalizeCtpSessionProfile(row.ctp_session_profile),
     user_id: row.user_id,
     password: "",
+    auth_required: editingAuthRequired.value,
     auth_code: "",
     app_id: row.app_id,
     md_front: row.md_front,
@@ -430,11 +484,19 @@ function closeForm() {
 
 async function save() {
   error.value = null;
-  // 新建时密码/认证码必填（连接测试始终发送 AuthCode，空值不可靠）；
-  // 编辑时密码/认证码留空 = 不修改。
-  const required = editingId.value === null
-    ? (["name", "user_id", "password", "auth_code"] as const)
-    : (["name", "user_id"] as const);
+  // 新建时密码必填；编辑时密码留空 = 不修改。
+  // R-25：AppID/AuthCode 的必填性跟随认证开关——开启认证时新建必填；
+  // 编辑时仅在库内尚无认证码/AppID 为空（如 false→true 或原 NSight 账号）时要求补填。
+  const required: Array<"name" | "user_id" | "password" | "auth_code" | "app_id"> =
+    editingId.value === null ? ["name", "user_id", "password"] : ["name", "user_id"];
+  if (form.auth_required) {
+    if (editingId.value === null) {
+      required.push("auth_code", "app_id");
+    } else {
+      if (!form.app_id.trim()) required.push("app_id");
+      if (!editingHasAuthCode.value) required.push("auth_code");
+    }
+  }
   const missing = required.filter((k) => !form[k].trim());
   if (missing.length) {
     error.value = `请填写：${missing.map((k) => FIELD_LABELS[k]).join("、")}`;
@@ -451,12 +513,15 @@ async function save() {
         ctp_session_profile: form.ctp_session_profile,
         user_id: form.user_id,
         password: form.password,
+        // 显式提交开关：同值无副作用；false→true 时会触发后端补填校验。
+        auth_required: form.auth_required,
         auth_code: form.auth_code,
+        // AppID 可回显编辑：关闭认证时清空即提交空串，由后端落空。
         app_id: form.app_id,
         md_front: form.md_front,
         trade_front: form.trade_front,
       };
-      // 空值不提交：省略 = 不修改。后端对显式空串/纯空白返回 422，
+      // 空值不提交：密码/认证码留空 = 不修改。后端对显式空串/纯空白返回 422，
       // 纯空白视为“留空”；认证码本身可能含前后空格，只用 trim 判断是否留空。
       if (!patch.password) delete patch.password;
       if (!patch.auth_code?.trim()) delete patch.auth_code;
@@ -468,6 +533,8 @@ async function save() {
         ctp_session_profile: form.ctp_session_profile,
         user_id: form.user_id,
         password: form.password,
+        auth_required: form.auth_required,
+        // 关闭认证时空串原样提交（后端归一为空且不加密）。
         auth_code: form.auth_code,
         app_id: form.app_id,
         md_front: form.md_front,
@@ -833,6 +900,15 @@ onMounted(() => {
                 >
                   {{ environmentLabel(row.environment) }}
                 </n-tag>
+                <!-- R-25：认证开关；旧响应缺失按 true（认证必填）展示。 -->
+                <n-tag
+                  size="small"
+                  :type="authRequiredTagType(row.auth_required)"
+                  data-testid="account-auth-required-tag"
+                  :data-auth-required="normalizeAuthRequired(row.auth_required)"
+                >
+                  {{ authRequiredLabel(row.auth_required) }}
+                </n-tag>
                 <b>{{ row.name }}</b>
               </n-space>
               <span
@@ -1051,10 +1127,35 @@ onMounted(() => {
             data-testid="account-password"
           />
         </n-form-item>
-        <n-form-item label="AuthCode" :required="editingId === null">
+        <n-form-item label="需要看穿式认证">
+          <div class="field-stack">
+            <n-switch
+              :value="form.auth_required"
+              data-testid="account-auth-required"
+              @update:value="onAuthRequiredChange"
+            />
+            <span class="form-hint dim" data-testid="account-auth-required-hint">
+              {{ authRequiredFormHint(form.auth_required) }}
+            </span>
+            <span
+              v-if="editingId !== null"
+              class="form-hint dim"
+              data-testid="account-auth-required-edit-hint"
+            >
+              AppID 清空并保存会清除已保存值；AuthCode 留空表示不修改已保存认证码。
+            </span>
+          </div>
+        </n-form-item>
+        <n-form-item label="AuthCode" :required="authCodeRequired">
           <n-input
             v-model:value="form.auth_code"
-            :placeholder="editingId !== null ? '留空则不修改' : 'SimNow 填 0000000000000000'"
+            :placeholder="
+              editingId !== null
+                ? '留空则不修改'
+                : form.auth_required
+                  ? 'SimNow 填 0000000000000000'
+                  : '可留空（已关闭认证）'
+            "
             data-testid="account-auth-code"
           />
           <span
@@ -1065,8 +1166,14 @@ onMounted(() => {
             留空则不修改已保存的认证码；填写则覆盖。
           </span>
         </n-form-item>
-        <n-form-item label="AppID">
-          <n-input v-model:value="form.app_id" data-testid="account-app-id" />
+        <n-form-item label="AppID" :required="form.auth_required">
+          <div class="field-stack">
+            <n-input
+              v-model:value="form.app_id"
+              :placeholder="form.auth_required ? 'simnow_client_test' : '可留空（已关闭认证）'"
+              data-testid="account-app-id"
+            />
+          </div>
         </n-form-item>
         <n-form-item label="行情前置">
           <n-input v-model:value="form.md_front" placeholder="tcp://..." data-testid="account-md-front" />
