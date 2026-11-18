@@ -5,6 +5,7 @@
 >
 > 当前代码事实（2026-11-13）：平仓为异步任务（`POST /api/trading/close-tasks` 返回 202）；
 > 平仓按实际持仓合约、不显示可平量数字；F-80-C2 行情分源/不混源展示已提交 `4dfdb60`。
+> **2026-11-18 增补（已提交 `567650a`/`79b2181`）**：打开详情经 `POST /api/market/ctp/manual-view` 动态订阅 CTP（默认 TTL 60s、前端 30s 续租、无固定 `rb2701` bootstrap），离开/切品种自然过期；快照 `closed` 收盘质量可展示不可执行；8 周期（1m/3m/5m/15m/30m/60m/4h/day）末根实时更新，day 缺首根时 REST/SSE `partial=true/final=false` 只展示、前端只更新 close 并显示「日线数据不完整」。真实证据 `20261117/{night-remaining,day-open,day-partial-page,day-partial-final}`；**CTP 退订真实协议路径仍未实测（`error_id=0` 两轮未触发）**。
 
 ## 功能描述
 
@@ -54,7 +55,7 @@
 | 21 | 卖空或平仓时观察确认弹窗中的价格。 | 当前实现显示卖一价（买多视角），与实际报单使用的买一价可能不同（当前行为，见已知限制）。 | ✅ PASS（记录现状：确认弹窗显示卖一价，见已知限制） |
 | 22 | 平仓时填写止损/止盈/移动止损。 | 这些输入被页面忽略，不会随平仓任务提交（保护参数只能随开仓单设置）。 | ✅ PASS（设计行为） |
 | 23 | 持有与当前行情主力不同的合约（换月场景）时查看下单面板。 | 平仓合约池只来自实际持仓：面板显示“平仓合约”选择（如旧合约），默认选中持仓量最大的合约，确认时固定；平仓可正常落到旧合约。开仓仍按行情/当前合约。页面不显示可平量数字。 | ✅ PASS（F-03 已提交 `83f3832`；定向 E2E 15 passed；证据 `20261112/dashboard-no-inline-close/`） |
-| 24 | 日盘/夜盘盘中查看日线，且当日缺窗口首根（如盘中重启 tq_stream、订阅晚于夜盘 21:00）。 | 日线末根仍随 1m 实时跳动，但 `partial=true`、`final=false`：前端只更新 close，**不覆盖 REST 已加载的 open/high/low/volume**；工具栏显示「日线数据不完整」warning tag；该 partial 行不登记为已定稿。收盘/backfill 产出完整 day final（或官方日线到达）后，partial 标记消失、tag 隐藏，日线恢复完整 OHLCV。 | ⬜ PENDING（2026-11-17 代码未提交；**13:30 日盘补验** partial→final 与 tag 消失） |
+| 24 | 日盘/夜盘盘中查看日线，且当日缺窗口首根（如盘中重启 tq_stream、订阅晚于夜盘 21:00）。 | 日线末根仍随 1m 实时跳动，但 `partial=true`、`final=false`：前端只更新 close，**不覆盖 REST 已加载的 open/high/low/volume**；工具栏显示「日线数据不完整」warning tag；该 partial 行不登记为已定稿。收盘/backfill 产出完整 day final（或官方日线到达）后，partial 标记消失、tag 隐藏，日线恢复完整 OHLCV。 | 🟡 部分 PASS（已提交 `daeca3b`/`1ef33c0`）：盘中 partial SSE/API/页面已验（`20261117/day-partial-page`），R1 覆盖已修；修复后逻辑/条件渲染 PASS（`day-partial-final`）；**13:30 实时项因休市待补验，非代码失败** |
 
 ## 已知限制/例外
 

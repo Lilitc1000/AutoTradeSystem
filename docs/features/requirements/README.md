@@ -23,7 +23,8 @@
   `UNKNOWN` 不默认；前端不显示 `NO_GATE`。
 - 策略：新建双入口（常用策略只表单 / 自定义 CodeMirror6 + `PARAM_SCHEMA`）；表单显示 label 不显示 key；
   禁止 JSON；默认策略在用户创建时 seed 普通副本，删后不重建。
-- 多周期：一个策略多规则 `context→trigger`（如 15m→3m、1h→15m 可并存）；每周期独立指标/ATR；
-  只用闭合 bar；同品种持仓归属开仓规则、平到 0 释放；默认不反手/不叠加/不接管外部持仓。
+- 多周期：一个策略 = `STRATEGY_PLAN` + `Strategy IR`（多规则条件树/状态机）或 `CODE`；每周期独立指标/ATR；
+  只用闭合 bar；同品种持仓归属开仓规则、平到 0 释放；默认不反手/不叠加/不接管外部持仓；执行 `next_open` 单根窗口、无 TTL。
+  **B8-A～E 已实现，R-23.1～R-23.8 仍 `PARTIAL`（证据缺口见 current.md §7.1.4）。**
 - 回测 R-11、结算 R-17 子项按证据逐条判定：**2026-11-15 已回写 R-11.1/2/4/6、R-17.1/17.2、P2-01 为 VERIFIED_DONE；B6 再回写 R-11.3/11.5、R-17.3；B6.5 再回写 R-11.7/11.8、R-02；B7 再回写 R-20/R-21/R-22/R-24 与 R-11.10**；
-  R-11.9/11.12、R-03 仍 PARTIAL，R-23 仍 MISSING，R-17.4/5/6 仍 IU（详见 `current.md §0.4`）。
+  R-11.9/11.12、R-03 仍 PARTIAL，R-17.4/5/6 仍 IU；**R-23.1～R-23.8 已由 MISSING 升 PARTIAL（B8），R-25 新增 PARTIAL（auth_required）**（详见 `current.md §0.4`）。

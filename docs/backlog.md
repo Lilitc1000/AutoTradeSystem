@@ -55,19 +55,27 @@
 
 > 已移出本表（DONE，证据见 `baseline-findings.md §0`）：B-001（真实撤单 PASS）、B-010（F-88/F-89 真实行情 PASS）、B-011（F-87 运行态 PASS）、B-014（账号环境/手动单 PASS）、B-015（SHADOW 移除/BACKTEST PASS）、B-016（绑定/受控切换 PASS）、F-10（人工平仓异步真实 CTP PASS，证据 `20261112/f10-real-ctp/`）。
 
-### 1.2 B8 批次（Strategy IR / 多周期多运行时，计划中，未开工）
+### 1.2 B8 批次（Strategy IR / 多周期多运行时，已实现，证据收口中）
 
-> 需求：`requirements/current.md` R-23.1～R-23.8（父项与子项均 `MISSING`）；契约源：`docs/features/strategy-ir-and-runtime.md`；UI 规格：`docs/agents/b8-strategy-ui-spec.md §10`。
-> 本表只记录批次待办与阻塞，**不承担需求完成状态**；验收编号 `W-B8-01`～`W-B8-64`，证据目录 `backend/data/acceptance/<YYYYMMDD>/b8{a,b,c,d,e}/`。
+> 需求：`requirements/current.md` R-23.1～R-23.8（**2026-11-18 全部 `PARTIAL`**，父项 `PARTIAL`）；契约源：`docs/features/strategy-ir-and-runtime.md`；UI 规格：`docs/agents/b8-strategy-ui-spec.md §10`。
+> 本表只记录批次待办与阻塞，**不承担需求完成状态**；验收编号 `W-B8-01`～`W-B8-64`，证据目录 `backend/data/acceptance/<YYYYMMDD>/b8{a,b,c,d,e}/`（实际证据在 `20261116/tick-*`、`20261117/*`、`20261118/c5-*`）。
 > 共同门禁：`ruff check`、`mypy`、受影响 pytest；R0 只在 B8-E 收口跑一次（不双跑）。每批实现前出 1 页设计，reviewer 只审本批 diff（最多 2 轮）。
+> **2026-11-18 回写**：B8-A～E 代码已提交（`3a38a4f`、`f3d446b`、`1254c62`、`62d5279`、`06f3055`、`06c7c50`、`d8f5f8c`、`6c8eb37`）；`D-B8-01` tick 压测 PASS、`D-B8-02` 停运窗口已执行；B8 不再有实现批次，只剩证据收口。
 
 | 批次 | 范围 | 状态 | owner | 依赖/触发 | 下一步/证据 |
 |---|---|---|---|---|---|
-| B8-A | PLAN/IR v1 契约与编译；validate/expand；PLAN↔IR/CODE 一致性；`strategy_versions`/`strategy_instances` 新列；四个新表与索引；旧版本回填 `LEGACY`；旧 pending 重命名归档；数据覆盖检查；**不切换运行时** | OPEN（未开工） | backend/architect | 无；可与 B8-B 引擎骨架并行 | 先冻结 PLAN/IR JSON Schema 与错误码；交付 W-B8-01～14、58～63 的 API/单测/迁移证据；门禁：受影响 pytest + MIG + ruff/mypy |
-| B8-B | IR 回测运行时：事件时钟/排序、闭合 bar/as-of、per-symbol state、单根执行窗口、ownership、lookahead、`IrBacktestEngine`、timeline Parquet、报告扩展 | OPEN（未开工） | backend/test | B8-A（schema/编译/模型） | 实现 `15m→3m`、`1h→15m`、多品种、OR/NOT 夹具与取消夹具；交付 W-B8-15～36、51 的回测部分；门禁：R1 + 受影响 pytest |
-| B8-C | IR/CODE 实盘运行时；tick 执行时钟；`strategy_order_intents` 单根窗口；ownership 实盘；SDK v2 + 私有属性防护；断线/迟到/恢复；账号切换/DRAINING；状态事件/Redis；风控出口 | OPEN（未开工；**实盘宣称段受 D-B8-01 阻塞**） | backend/ops/test | B8-B；**tick 压测 2026-11-16（D-B8-01）PASS 才可宣称实盘 `next_open`** | 未 PASS 时 LIVE 启动 fail-closed（`EXECUTION_CAPABILITY_UNAVAILABLE`），SIM 合成 tick 受控验证；交付 W-B8-37～41、42～45、52、64；真实 SIM 链路证据或 BLOCKED 记录 |
-| B8-D | state/events/ownership/timeline API；前端 IR 规则/条件树/状态机表格/动作/执行/冷却/参数；CODE PLAN 元数据；常用策略自动 PLAN；预设预览；实例状态面板；回测时间线；LEGACY 只读；未声明；`vue-tsc`/Vitest/E2E | OPEN（未开工） | frontend/ui/test | B8-A + B8-B（timeline）；B8-C 可与 D 并行，实盘面板验收需 C | 交付 W-B8-46～52；E2E 走 `bash scripts/test/run_e2e.sh`；UI 走查按 `b8-strategy-ui-spec.md §10` 八条逐项 |
-| B8-E | 旧实例硬停运与 LEGACY 只读切换；旧 pending 归档/重命名；旧运行时/旧 pending 引用删除；历史回测只读；报告/事件版本兼容；性能/写放大；迁移演练；R-23/R-11.9 回写材料 | OPEN（未开工；**受 D-B8-02 停运窗口阻塞**） | backend/ops/test | B8-B/C/D；**用户确认停运/迁移窗口（D-B8-02）** | 无窗口不执行切换、不宣称 B8 完成；交付 W-B8-53～57；R0（一次）+ R1 + MIG + `vue-tsc` + Vitest + 指定 E2E；验收汇总与产品回写建议 |
+| B8-A | PLAN/IR v1 契约与编译；validate/expand；PLAN↔IR/CODE 一致性；`strategy_versions`/`strategy_instances` 新列；四个新表与索引；旧版本回填 `LEGACY`；旧 pending 重命名归档；数据覆盖检查；**不切换运行时** | **PARTIAL（代码/迁移/单测完成；真实负路径待补）** | backend/architect | — | `3a38a4f`+`6c8eb37`；迁移 `b8a1c2d3e4f5`/`e8f9a0b1c2d3`；真实 validate/create 200（`20261117/day-open`）；**剩余：真实 API 负路径/expand 证据（归 B8-F）** |
+| B8-B | IR 回测运行时：事件时钟/排序、闭合 bar/as-of、per-symbol state、单根执行窗口、ownership、lookahead、`IrBacktestEngine`、timeline Parquet、报告扩展 | **PARTIAL（回测真实，样例不全）** | backend/test | — | 真实 IR 回测 `bt-7d937999e749`/`bt-946bb94f8393` SUCCEEDED、`lookahead_check=PASS`、timeline 352/555（`20261117/day-open`）；**剩余：`15m→3m`/`1h→15m`、多品种真实样例（B8-F）** |
+| B8-C | IR/CODE 实盘运行时；tick 执行时钟；`strategy_order_intents` 单根窗口；ownership 实盘；SDK v2 + 私有属性防护；断线/迟到/恢复；账号切换/DRAINING；状态事件/Redis；风控出口 | **PARTIAL（SIM PASS；LIVE 未启用）** | backend/ops/test | — | `20261118/c5-day-final` IR/CODE 1m→1m 并发 ownership/重启对账 PASS；`20261116/tick-*` tick 压测 PASS；**LIVE 仍 422 `EXECUTION_CAPABILITY_UNAVAILABLE`，实盘段未宣称** |
+| B8-D | state/events/ownership/timeline API；前端 IR 规则/条件树/状态机表格/动作/执行/冷却/参数；CODE PLAN 元数据；常用策略自动 PLAN；预设预览；实例状态面板；回测时间线；LEGACY 只读；未声明；`vue-tsc`/Vitest/E2E | **PARTIAL（代码/单测，缺真实浏览器）** | frontend/ui/test | — | `3a38a4f` 前端组件 + Vitest；**剩余：状态面板/规则编辑器/回测 timeline 真实 E2E-REAL（B8-F）** |
+| B8-E | 旧实例硬停运与 LEGACY 只读切换；旧 pending 归档/重命名；旧运行时/旧 pending 引用删除；历史回测只读；报告/事件版本兼容；性能/写放大；迁移演练；R-23/R-11.9 回写材料 | **PARTIAL（代码/生产切换完成，LEGACY 真实拒绝缺）** | backend/ops/test | — | `d8f5f8c` 删 `strategy_worker`/旧 pending；生产 health/心跳/无旧 worker 已验；**剩余：LEGACY 运行时拒绝 + 首实例运行的真实证据（B8-F）** |
+
+| 剩余证据项 | 内容 | owner | 触发/下一步 |
+|---|---|---|---|
+| B8-F-01 | R-23.1 真实 API 负路径：缺 PLAN/未知 schema/规则不一致/true 保守开关 422、expand 一致性 | backend/test | 用真实 API + 临时策略；证据落 `2026xxxx/b8a/` |
+| B8-F-02 | R-23.2/8 多品种与规定样例：`15m→3m`、`1h→15m` 各 1 个真实回测 + 多品种缺口不阻断 | backend/test | 选覆盖完整品种；报告需含 rules/timeframes/lookahead |
+| B8-F-03 | R-23.6/7 前端真实浏览器 + LEGACY 拒绝/首实例运行 | frontend/test | `run_e2e.sh` 真实后端；LEGACY 实例启动 422 `LEGACY_STRATEGY_RETIRED` + 审计/RiskEvent |
+| B8-F-04 | R-23.3 LIVE 能力门禁启用决策：tick 压测已 PASS，是否设 `live_execution_capability=PASS` 并做真实 LIVE `next_open` | 用户/ops | **需用户书面决定**；未决定前保持 422 fail-closed，不宣称实盘可用 |
 
 ## 2. P2 优化（不阻塞主账本）
 

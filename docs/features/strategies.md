@@ -4,9 +4,10 @@
 > （相关条目：R-01/R-09/R-22/R-23/R-24）。
 > 冻结口径：新建策略双入口（常用策略只表单 / 自定义 CodeMirror6 + `PARAM_SCHEMA`，显示 label 不显示 key，禁止 JSON）；
 > 默认策略在用户创建时 seed 普通副本，可编辑/删除/回测/运行，删后不重建（详见 current.md §7.1）。
-> **多周期多规则（R-23）设计契约见 `docs/features/strategy-ir-and-runtime.md`**：`STRATEGY_PLAN` + `Strategy IR v1`（常用策略）
-> 或 `STRATEGY_PLAN` + 代码（自定义代码），替代旧 `context→trigger` 二段式；**尚未实现**，B8 计划见 `docs/backlog.md §1.2`。
-> 本文描述的是**当前**策略库行为（单版本 `code/params_schema`，无 PLAN/IR）；不把设计页当作现状，也不标需求 DONE/PARTIAL。
+> **多周期多规则（R-23）契约见 `docs/features/strategy-ir-and-runtime.md`**：`STRATEGY_PLAN` + `Strategy IR v1`（常用策略）
+> 或 `STRATEGY_PLAN` + 代码（自定义代码，SDK v2），替代旧 `context→trigger` 二段式。
+> **B8-A～E 已于 2026-11-18 实现并提交**（`3a38a4f`/`f3d446b`/`1254c62`/`62d5279`/`06f3055`/`06c7c50`/`d8f5f8c`）：新增 `kind/plan/ir`、四表、IR/CODE live runtime、SDK v2、state/events/ownership/timeline、旧运行时退役。
+> 需求状态 **R-23.1～R-23.8 仍 `PARTIAL`**（证据缺口见 `current.md §7.1.4`）；本文描述**当前**行为，不标 DONE。
 
 > 当前代码事实（2026-11-15 更新）：列表与详情已分离（`StrategiesView` + `StrategyDetailView`），
 > 实例不再选择 SHADOW/SIM/LIVE，启动时绑定当前激活交易账号；R-10 默认单品种 30% / 总持仓 90%。
@@ -15,6 +16,14 @@
 ## 功能描述
 
 `/strategies` 是策略库工作台：列表显示策略与启停状态，点击进入详情；详情展示代码编辑器、不可变版本历史（可查看/切换/删除）与运行实例，支持保存新版本、创建实例、批量启停和查看实例日志。代码执行由 `strategy_core --from-db` supervisor 加载 IR/CODE 实例：IR 在父进程按冻结快照求值，CODE 每实例一个 bwrap `live_sandbox_worker`；旧 sandbox/`strategy_worker` 入口已在 B8-E 删除，LEGACY 只读。本页只做管理与状态展示。
+
+**B8 当前行为（2026-11-18，已提交）**
+
+- **创建/版本**：`POST /api/strategies` 支持 `mode=IR`（`STRATEGY_PLAN`+`ir`）与 `mode=CODE`（`STRATEGY_PLAN`+`source_code`+`entrypoints`），PLAN 必填；`POST /api/strategies/plan/validate`、`/ir/validate` 返回 `valid/normalized/hash`；`kind=LEGACY` 历史版本只读，启动/重跑回测 422 `LEGACY_BACKTEST_READONLY`。
+- **运行**：`strategy_core` 只路由 `IR`/`CODE` 到 live runtime；`LEGACY`/NULL 一律 `LEGACY_STRATEGY_RETIRED`（实例 STOPPED + 审计 + RiskEvent）。IR 在父进程按冻结快照求值；CODE 每实例一个 bwrap `live_sandbox_worker`（SDK v2，只读/意图 API，私有属性防护）。
+- **执行/归属**：`next_open` 单根执行窗口、无 TTL；`strategy_order_intents` 取消/UNKNOWN、`strategy_position_ownership` 归属；同账号/品种并发开仓只允许一个 ownership，另一个在发单前 `OWNERSHIP_CONFLICT` 阻断；SIM 重启做 ownership↔柜台对账（差异注入已验证）。
+- **可观测**：`GET /api/strategies/instances/{id}/state|events|ownership`；`/api/backtest/runs/{id}/timeline`；前端 `InstanceStatePanel`/`ConditionTreeEditor`/`StageChainEditor`/`BacktestTimeline`；未声明字段 `null`+`declared=false`。
+- **回测**：`kind=IR` 走 `IrBacktestEngine`，报告含 `rules/timeframes/execution_mode/execution_check/lookahead_check/timeline`；`CODE` 仍走回测沙箱；内置策略报告映射（R-11.12）未变。
 
 **数据来源**
 

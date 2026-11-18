@@ -11,7 +11,8 @@
 > **快照 TTL 已改为 14 天并新增 `closed`（已收盘）质量**（收盘保留 last/pre_settlement/change、可展示不可执行；
 > `stale` 只用于盘中异常）；**CTP 不再发布 `md.bar`**（bar 唯一源 tq_stream）；**MANUAL_VIEW** 打开详情页动态订阅 CTP
 > （默认 TTL 60s、前端 30s 续租），无固定 `rb2701` bootstrap。列表实时化已于 13:30 运行态复验；F-19/F-38 仍为缺口。
-> **日线 partial（2026-11-17）**：详情页 `day` 盘中缺窗口首根时后端返回/发布 `partial=true, final=false` forming，只展示、不覆盖完整 OHLCV；本列表页迷你走势走 `today_closes`/日线收盘，不受影响。**13:30 日盘补验 PENDING**。
+> **日线 partial（2026-11-17）**：详情页 `day` 盘中缺窗口首根时后端返回/发布 `partial=true, final=false` forming，只展示、不覆盖完整 OHLCV；本列表页迷你走势走 `today_closes`/日线收盘，不受影响。
+> **2026-11-18 状态**：行情链路已提交 `daeca3b`/`567650a`/`79b2181`/`2a6ff26`/`4b1b836`；真实证据 `20261117/night-remaining`（收盘 `closed` 跨源不被 CTP 残留 tick 覆盖，E2E 1 passed）、`20261117/day-open`（8 周期实时、MANUAL_VIEW、日线末根 FAIL 已修）、`20261117/day-partial-page`（盘中 partial 真实 SSE PASS；R1 页面 OHLC 被 partial 覆盖已随 `1ef33c0` 修）、`20261117/day-partial-final`（修复后逻辑/提示条件渲染 PASS；**13:30 实时项因休市仍待补验，非代码失败**）。
 
 ## 功能描述
 
