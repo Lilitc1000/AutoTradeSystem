@@ -202,7 +202,7 @@
    - REST 同 ts 为 partial 而 SSE 同 ts 已完整时，以 SSE 为准（`bars` 重载不能把正确日 K 回退成 partial 值）；
    - 日线末根 partial 时详情页显示「日线数据不完整」warning tag（`data-testid="bar-partial-hint"`），完整 day final/官方日线到达后消失。
    **13:30 日盘补验 PENDING**：真实盘中验证 partial→完整 final 转换、close 跳动但不污染 OHLCV、tag 消失。
-8. **K 线窗口化与高频渲染（2026-11-18，工作区改动未提交）**：详情页 `KLineChart.vue` 只持有可视窗口——
+8. **K 线窗口化与高频渲染（2026-11-18，已提交 `4a530e5`）**：详情页 `KLineChart.vue` 只持有可视窗口——
    初始 `KLINE_WINDOW_BARS=1500`，滚到最左按 `KLINE_WINDOW_PAGE=750` 前插，`KLINE_WINDOW_MAX=3000` 封顶；
    全历史留在 `stores/market.ts`（单 key 最多 20k）。窗口计算/二分定位在 `lib/kline_window.ts`、`lib/bar_lookup.ts`。
    - **末根增量**：forming/final 只走 `subscribeBar`（同 ts 替换/更大 ts 追加），不 `resetData`，保留缩放/滚动；

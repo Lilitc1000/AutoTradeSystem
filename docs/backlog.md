@@ -30,7 +30,7 @@
 | B-008 | 云端权限与配置验证 | BLOCKED | ops | 有云 VM | 验证 bwrap `SYS_ADMIN+seccomp=unconfined`；单实盘 2C8G 优先 |
 | B-012 | F-78 前端 E2E/运行态 | DONE | frontend/test | — | **PASS**：tick 6s/无前缀、真实 signal.outcome、331 `trade.order.status.acct` 3 条 + `trade.fill.acct` 2 条双写捕获 |
 | B-013 | F-114 CTP 认证失败自愈 T3 | DONE | backend/test | — | **PASS**：2026-11-13 16:00 窗口恢复；trade 自动重建并完成柜台查询/对账，md 恢复 CTP tick；证据 `backend/data/acceptance/20261113/b013/` |
-| B-017 | W-MA-F 多账号真实链路验收（SimNow + 真实券商） | OPEN（SimNow 段）/ DEFERRED（真实券商段） | backend/test | SimNow 段：W-MA 代码冻结 + 16:00–次日 09:00 窗口；真实券商段：接入两个真实券商账号后 | **代码侧**：W-MA-A/B/C/D 已提交 `bcfb99f`、reviewer 一般项收口 `3b9067c`；W-MA-E 前端+Vitest+E2E mock 已完成（`ecd9e0b`；`accounts_retained`/`accounts_switch_retained`）。**SimNow 段待验**：A/B 双账号切换、retained 保护/减仓/撤单/对账、OPEN 拒绝、md 双会话、断线恢复（设计页 §14.2 W-MA-11～14）。**真实券商段**：多 CTP 会话上限、权限、跨账号隔离；不判代码失败。证据落 `backend/data/acceptance/<日期>/w-ma-11/` |
+| B-017 | W-MA-F 多账号真实链路验收（SimNow + 真实券商） | **PARTIAL（双账号切换 PASS；带仓/实盘 BLOCKED；真实券商 DEFERRED）** | backend/test | 带仓段：需真实持仓 + 完整交易窗口；真实券商段：接入两个真实券商账号后 | **双账号切换已验证**：`20261118/intraday-accounts` 318↔1458 真实切换、md 会话建立/退订、1458 CTP tick、行情/持仓按账号隔离、容量 4/preflight OK。**BLOCKED（带仓 retained/保护/减仓/撤单/断线）**：日盘 1458 对账超时、118 窗口关闭，未造仓（未创建实例/未下单，避免真实风险）；不判代码失败。真实券商段 DEFERRED。证据 `20261118/intraday-accounts/` |
 | F-10 | 人工平仓异步任务真实 CTP 验收 | DONE | backend/test | — | **PASS**：2026-11-12 SimNow 331 实盘仿真 rb2701 开 1 手 @3027 FILLED → `POST /api/trading/close-tasks` 202 → 平仓 FILLED @3025 → 331 持仓 1→0，任务 COMPLETED；重复提交 409 `CLOSE_NOT_AVAILABLE` 无第二笔委托；不自动撤单；清理后 318 active。switch-preflight 修复后 318 有 2 个 BROKER 持仓时返回 2/available=true。F-10 定向 E2E 4 passed、UI 签收 PASS。证据 `backend/data/acceptance/20261112/f10-real-ctp/`、`f10-ui/`、`f10/`；永久口径见 `inventory.md §8.7`、`system-trading.md` 第 31–36 条 |
 
 ### 1.1 B-005 综合 soak 范围（2026-11-14 重定义）
@@ -57,25 +57,25 @@
 
 ### 1.2 B8 批次（Strategy IR / 多周期多运行时，已实现，证据收口中）
 
-> 需求：`requirements/current.md` R-23.1～R-23.8（**2026-11-18 全部 `PARTIAL`**，父项 `PARTIAL`）；契约源：`docs/features/strategy-ir-and-runtime.md`；UI 规格：`docs/agents/b8-strategy-ui-spec.md §10`。
-> 本表只记录批次待办与阻塞，**不承担需求完成状态**；验收编号 `W-B8-01`～`W-B8-64`，证据目录 `backend/data/acceptance/<YYYYMMDD>/b8{a,b,c,d,e}/`（实际证据在 `20261116/tick-*`、`20261117/*`、`20261118/c5-*`）。
+> 需求：`requirements/current.md` R-23.1～R-23.8（**2026-11-18 B8-F 收口后：R-23.1/23.7/23.8 `VERIFIED_DONE`，R-23.2～R-23.6 `PARTIAL`**，父项 `PARTIAL`）；契约源：`docs/features/strategy-ir-and-runtime.md`；UI 规格：`docs/agents/b8-strategy-ui-spec.md §10`。
+> 本表只记录批次待办与阻塞，**不承担需求完成状态**；验收编号 `W-B8-01`～`W-B8-64`，证据目录 `backend/data/acceptance/<YYYYMMDD>/b8{a,b,c,d,e,f}/`（实际证据在 `20261116/tick-*`、`20261117/*`、`20261118/{c5-*,b8f}`）。
 > 共同门禁：`ruff check`、`mypy`、受影响 pytest；R0 只在 B8-E 收口跑一次（不双跑）。每批实现前出 1 页设计，reviewer 只审本批 diff（最多 2 轮）。
-> **2026-11-18 回写**：B8-A～E 代码已提交（`3a38a4f`、`f3d446b`、`1254c62`、`62d5279`、`06f3055`、`06c7c50`、`d8f5f8c`、`6c8eb37`）；`D-B8-01` tick 压测 PASS、`D-B8-02` 停运窗口已执行；B8 不再有实现批次，只剩证据收口。
+> **2026-11-18 回写**：B8-A～E 代码已提交（`3a38a4f`、`f3d446b`、`1254c62`、`62d5279`、`06f3055`、`06c7c50`、`d8f5f8c`、`6c8eb37`）；`D-B8-01` tick 压测 PASS、`D-B8-02` 停运窗口已执行；**B8-F 证据收口已执行（`20261118/b8f`），B8-F-01/02/03 PASS，B8-F-04 保持 BLOCKED（需用户书面决定启用 LIVE）**。
 
 | 批次 | 范围 | 状态 | owner | 依赖/触发 | 下一步/证据 |
 |---|---|---|---|---|---|
-| B8-A | PLAN/IR v1 契约与编译；validate/expand；PLAN↔IR/CODE 一致性；`strategy_versions`/`strategy_instances` 新列；四个新表与索引；旧版本回填 `LEGACY`；旧 pending 重命名归档；数据覆盖检查；**不切换运行时** | **PARTIAL（代码/迁移/单测完成；真实负路径待补）** | backend/architect | — | `3a38a4f`+`6c8eb37`；迁移 `b8a1c2d3e4f5`/`e8f9a0b1c2d3`；真实 validate/create 200（`20261117/day-open`）；**剩余：真实 API 负路径/expand 证据（归 B8-F）** |
-| B8-B | IR 回测运行时：事件时钟/排序、闭合 bar/as-of、per-symbol state、单根执行窗口、ownership、lookahead、`IrBacktestEngine`、timeline Parquet、报告扩展 | **PARTIAL（回测真实，样例不全）** | backend/test | — | 真实 IR 回测 `bt-7d937999e749`/`bt-946bb94f8393` SUCCEEDED、`lookahead_check=PASS`、timeline 352/555（`20261117/day-open`）；**剩余：`15m→3m`/`1h→15m`、多品种真实样例（B8-F）** |
-| B8-C | IR/CODE 实盘运行时；tick 执行时钟；`strategy_order_intents` 单根窗口；ownership 实盘；SDK v2 + 私有属性防护；断线/迟到/恢复；账号切换/DRAINING；状态事件/Redis；风控出口 | **PARTIAL（SIM PASS；LIVE 未启用）** | backend/ops/test | — | `20261118/c5-day-final` IR/CODE 1m→1m 并发 ownership/重启对账 PASS；`20261116/tick-*` tick 压测 PASS；**LIVE 仍 422 `EXECUTION_CAPABILITY_UNAVAILABLE`，实盘段未宣称** |
-| B8-D | state/events/ownership/timeline API；前端 IR 规则/条件树/状态机表格/动作/执行/冷却/参数；CODE PLAN 元数据；常用策略自动 PLAN；预设预览；实例状态面板；回测时间线；LEGACY 只读；未声明；`vue-tsc`/Vitest/E2E | **PARTIAL（代码/单测，缺真实浏览器）** | frontend/ui/test | — | `3a38a4f` 前端组件 + Vitest；**剩余：状态面板/规则编辑器/回测 timeline 真实 E2E-REAL（B8-F）** |
-| B8-E | 旧实例硬停运与 LEGACY 只读切换；旧 pending 归档/重命名；旧运行时/旧 pending 引用删除；历史回测只读；报告/事件版本兼容；性能/写放大；迁移演练；R-23/R-11.9 回写材料 | **PARTIAL（代码/生产切换完成，LEGACY 真实拒绝缺）** | backend/ops/test | — | `d8f5f8c` 删 `strategy_worker`/旧 pending；生产 health/心跳/无旧 worker 已验；**剩余：LEGACY 运行时拒绝 + 首实例运行的真实证据（B8-F）** |
+| B8-A | PLAN/IR v1 契约与编译；validate/expand；PLAN↔IR/CODE 一致性；`strategy_versions`/`strategy_instances` 新列；四个新表与索引；旧版本回填 `LEGACY`；旧 pending 重命名归档；数据覆盖检查；**不切换运行时** | **DONE（代码/迁移/单测 + 真实负路径）** | backend/architect | — | `3a38a4f`+`6c8eb37`；迁移 `b8a1c2d3e4f5`/`e8f9a0b1c2d3`；真实 API 负路径 8 项 422 + expand 回灌 hash 一致（`20261118/b8f/f01`）；R-23.1 VD |
+| B8-B | IR 回测运行时：事件时钟/排序、闭合 bar/as-of、per-symbol state、单根执行窗口、ownership、lookahead、`IrBacktestEngine`、timeline Parquet、报告扩展 | **DONE（真实样例齐全）** | backend/test | — | `20261118/b8f/f02`：rb 15m→3m、rb 60m→15m、rb+IF 双品种，lookahead/execution PASS、timeline 齐全；R-23.8 VD |
+| B8-C | IR/CODE 实盘运行时；tick 执行时钟；`strategy_order_intents` 单根窗口；ownership 实盘；SDK v2 + 私有属性防护；断线/迟到/恢复；账号切换/DRAINING；状态事件/Redis；风控出口 | **PARTIAL（SIM PASS；LIVE 未启用）** | backend/ops/test | LIVE 启用需用户书面决定（B8-F-04） | `20261118/c5-day-final` IR/CODE 1m→1m 并发 ownership/重启对账 PASS；`20261116/tick-*` tick 压测 PASS；`b8f/f04` LIVE 启动 422 `EXECUTION_CAPABILITY_UNAVAILABLE`；**实盘段未启用** |
+| B8-D | state/events/ownership/timeline API；前端 IR 规则/条件树/状态机表格/动作/执行/冷却/参数；CODE PLAN 元数据；常用策略自动 PLAN；预设预览；实例状态面板；回测时间线；LEGACY 只读；未声明；`vue-tsc`/Vitest/E2E | **DONE（真实浏览器，附 P2 文案缺陷）** | frontend/ui/test | — | `3a38a4f` 前端组件 + 真实浏览器规则页/实例面板 2 passed（`b8f/f03`）；规则卡动作 `undefined` 记 P-31 |
+| B8-E | 旧实例硬停运与 LEGACY 只读切换；旧 pending 归档/重命名；旧运行时/旧 pending 引用删除；历史回测只读；报告/事件版本兼容；性能/写放大；迁移演练；R-23/R-11.9 回写材料 | **DONE（LEGACY 真实拒绝已补）** | backend/ops/test | — | `d8f5f8c` 删 `strategy_worker`/旧 pending；LEGACY 启动真实 422 + supervisor 拒绝/审计/RiskEvent、首 IR SIM RUNNING（`b8f/f03`）；R-23.7 VD |
 
-| 剩余证据项 | 内容 | owner | 触发/下一步 |
-|---|---|---|---|
-| B8-F-01 | R-23.1 真实 API 负路径：缺 PLAN/未知 schema/规则不一致/true 保守开关 422、expand 一致性 | backend/test | 用真实 API + 临时策略；证据落 `2026xxxx/b8a/` |
-| B8-F-02 | R-23.2/8 多品种与规定样例：`15m→3m`、`1h→15m` 各 1 个真实回测 + 多品种缺口不阻断 | backend/test | 选覆盖完整品种；报告需含 rules/timeframes/lookahead |
-| B8-F-03 | R-23.6/7 前端真实浏览器 + LEGACY 拒绝/首实例运行 | frontend/test | `run_e2e.sh` 真实后端；LEGACY 实例启动 422 `LEGACY_STRATEGY_RETIRED` + 审计/RiskEvent |
-| B8-F-04 | R-23.3 LIVE 能力门禁启用决策：tick 压测已 PASS，是否设 `live_execution_capability=PASS` 并做真实 LIVE `next_open` | 用户/ops | **需用户书面决定**；未决定前保持 422 fail-closed，不宣称实盘可用 |
+| 剩余证据项 | 内容 | 状态 | owner | 触发/下一步 |
+|---|---|---|---|---|
+| B8-F-01 | R-23.1 真实 API 负路径 + expand 一致性 | **DONE/PASS** | backend/test | `20261118/b8f/f01`；R-23.1 VD |
+| B8-F-02 | R-23.2/8 多品种与规定样例 | **DONE/PASS** | backend/test | `20261118/b8f/f02`；R-23.8 VD；R-23.2 仍缺断线/缺口注入，保持 PARTIAL |
+| B8-F-03 | R-23.6/7 前端真实浏览器 + LEGACY 拒绝/首实例运行 | **DONE/PASS（附 UI 文案缺陷）** | frontend/test | `20261118/b8f/f03`；R-23.7 VD；R-23.6 因动作 `undefined` 保持 PARTIAL |
+| B8-F-04 | R-23.3 LIVE 能力门禁启用决策：tick 压测已 PASS，是否设 `live_execution_capability=PASS` 并做真实 LIVE `next_open` | **BLOCKED（需用户书面决定）** | 用户/ops | 未决定前保持 422 fail-closed，不宣称实盘可用；真实双账号带仓/实盘段同 BLOCKED |
 
 ## 2. P2 优化（不阻塞主账本）
 
@@ -95,6 +95,8 @@
 | P2-12 | TDX/ExHq 历史 `contract` 大小写混存 | 历史行精确比较可能漏匹配（F-105 遗留） | DONE：入口统一 `normalize_contract_label`；历史 184 个 Parquet 仅 contract 规范化，dry-run 0；备份 `data/backups/contract_case/20261113T212507/manifest.json` |
 | P2-13 | 对账可观测性一般项（reviewer `31df2ab`） | ① `next_retry_at` 与实际调度不一致；② 预检 degraded 被账号旧键掩盖；③ Redis 写失败无补偿；④ 非 dict payload 500 | DONE（`31df2ab`）：周期 60s/预检 10-30s/resync 2-30s 同源；全局 degraded 覆盖单账号+聚合；pending dirty 恢复补写；非 dict 按 unknown |
 | P2-14 | 迟到历史 `final` 在 K 线图不重绘历史根（2026-11-18） | 收盘/断线补发的 `final` 若落在非末根历史，store 与窗口数组已更新、顶部指标/成交标记按新值重算；但 klinecharts v10 无历史根增量 API，为避免丢缩放/滚动不 `resetData`，canvas 历史根仍是旧值，二者在下一次切周期/换品种/REST 重载前可能不一致。不影响交易/风控（执行链不读图表） | OPEN（owner=frontend）：`lib/kline_window.ts`/`KLineChart.vue`；触发=用户需要精确历史指标或出现误解。修复方向：记录"窗口含未重绘历史"标记，在用户空闲/停止缩放后合并一次 `resetData`，或等图表库支持历史根更新；不得改为每帧全量重载 |
+| P2-15 | 行情列表返回瞬间长任务（2026-11-18） | `/market/:symbol` 返回 `/market` 时仍有 62–88ms 长任务（86 卡片缓存重建 + 5 条 SSE 重连的首帧成本）；持续高频 tick 下的卡顿已由 `4a530e5` 明显缓解（点击 746→283ms、hover 98→28ms），非回归 | OPEN（owner=frontend）：`20261118/market-back-lag/summary.md`；触发=用户对返回手感仍不满意。下一步：拆因 SSE 重连/组件挂载/缓存重建，按需优化首帧；不得改回全量重载 |
+| P2-16 | 行情真实盘中高频 tick 性能未取得（2026-11-18） | `market-back-lag` 的真实收盘态可测；盘中 300 msg/s 段为注入模拟（真实约 80 msg/s），不能据此判定真实盘中绝对数值 | BLOCKED（owner=test）：触发=夜盘 21:00–02:30 或次日日盘真实 tick。复测 `market_responsive.spec.ts` + 性能探针，记录 longtask/hover/点击；不判代码失败 |
 
 ## 3. UX 摩擦日志（走查/日常使用中的体验问题；提炼后进 ui.md「UX 设计规范」）
 
@@ -150,8 +152,9 @@
 | R-20 | 回测/行情 | 现有六档 `liquidity_tier` 分组，无「散户可做」组；前端会暴露 `TIER_*`/`NO_GATE` 等内部 key | 品种选择器固定三组：10 万门槛 / 50 万门槛 / 散户可做；`NO_GATE` 仅内部使用、前端不显示；数据缺失归 `UNKNOWN`；真实接口统计三组+UNKNOWN 计数（不预设数字） | 已实现（B7.1 `6411535`）：硬编码适当性映射 + 三组树 + `NO_GATE` 隐藏；真实 86 = 9/18/59；matrix R-20/R-11.10=`VERIFIED_DONE` |
 | R-21 | 回测/行情 | 默认只按 HIGH+MEDIUM 勾选，无评分排名 | **仅散户组内**按评分排名：Top20 高、21-40 中、其余低；10/50 组不参与；默认 = 散户组高+中；`UNKNOWN` 不默认；不猜 final list/权重 | 已实现（B7.1 `6411535`）：20 日日均成交额组内排名；真实 HIGH20/MEDIUM20/LOW14/UNKNOWN5，默认 40；matrix R-21=`VERIFIED_DONE`；stale 真实数据分支未验（非阻塞） |
 | R-22 | 策略库 | 策略库只有用户策略/DB 行，默认策略只在回测弹窗以内置项出现 | 用户**创建时** seed 普通策略副本（owner=本人），可编辑/删除/回测/运行；**删后不重建**；不暴露只读内置入口 | 已实现（B7.2 `02f9bf9`）：模板注册表 + 创建 seed 普通副本 + 删除不重建；迁移 `b7d2e3f4a5b6` 已执行主库；matrix R-22=`VERIFIED_DONE` |
-| R-23 | 策略/回测 | 回测/实例只有一组信号周期 + 单执行周期，无法表达每周期独立参数与持仓归属；无 PLAN/IR、无执行窗口、无状态事件 | **STRATEGY_PLAN + Strategy IR v1 / CODE**：多规则多周期（同时 15m→3m、1h→15m）；每周期独立指标/ATR；只用闭合 bar/as-of；持仓归属开仓规则、平到 0 释放；默认不反手/不叠加/不接管外部；`next_open` 单根窗口、无 TTL；无旧运行时兼容层 | OPEN：matrix R-23 **拆为 R-23.1～R-23.8，父项与 8 子项均 `MISSING`**（设计已冻结 `docs/features/strategy-ir-and-runtime.md`，实现计划见 §1.2 B8-A～E；B8-C 受 D-B8-01、B8-E 受 D-B8-02 阻塞；owner=product/architect/backend/frontend/test） |
+| R-23 | 策略/回测 | 回测/实例只有一组信号周期 + 单执行周期，无法表达每周期独立参数与持仓归属；无 PLAN/IR、无执行窗口、无状态事件 | **STRATEGY_PLAN + Strategy IR v1 / CODE**：多规则多周期（同时 15m→3m、1h→15m）；每周期独立指标/ATR；只用闭合 bar/as-of；持仓归属开仓规则、平到 0 释放；默认不反手/不叠加/不接管外部；`next_open` 单根窗口、无 TTL；无旧运行时兼容层 | **B8 已实现，B8-F 收口**：matrix R-23.1/23.7/23.8=`VERIFIED_DONE`，R-23.2～23.6=`PARTIAL`；证据 `20261118/b8f`、`c5-day-final`；父项仍 `PARTIAL`（LIVE 未启用与剩余证据）；详见 §1.2 |
 | R-24 | 策略库 | 新建策略是「代码 + schema/参数 JSON」；无常用策略表单、无 CodeMirror6 | 新建二选一：常用策略（只表单）/ 自定义策略（CodeMirror6 + `PARAM_SCHEMA`）；表单显示 label 不显示 key；禁止 JSON | 已实现（B7.2 `02f9bf9`）：双入口 + CodeMirror6 + `PARAM_SCHEMA` + 无 JSON；matrix R-24=`VERIFIED_DONE` |
+| R-25 | 账号 | 账号认证码/AuthCode 一律必填，NSight 等非看穿式柜台无法创建空认证账号 | 新增 `auth_required`（默认 true）；false 时 AppID/AuthCode 可空、空值不加密不回显、CTP 仍发空认证；不按 BrokerID 猜测；编辑省略不改、false→true 缺值 422 | 后端已提交 `fa9d25f`；**前端开关在工作区实现（未提交）+ Vitest，无真实浏览器 E2E → matrix R-25=`IMPLEMENTED_UNVERIFIED`**；待提交并补 E2E 后可升 VD（P-30） |
 
 ## 4.1 R 需求实施批次（设计已通过 2026-11-07）
 
@@ -161,6 +164,7 @@
 > 原则：设计已通过，按批次实现；批次 A/A1 已闭环，**W12-A 已提交 `6d66773`**；**W12-B/C1 最终已提交 `7210f1d`（R0 1489），真实链路已直测通过**；**W12-C2 功能/UI/test PASS 且已提交 `e0cf3d1`**；**W12-D 全量门禁 PASS（R0 1661、R1b 421、E2E 96 passed；`market_quotes` 114/160 复跑 PASS、F-72 22:08 复跑 PASS）**，本地遗留修复随 `021a050`/`83f3832` 提交。批次间可并行，批次内按优先级串行。
 > **2026-11-15 B7.1/B7.2（`6411535`/`02f9bf9`）**：R-20/R-21（流动性三组 + 散户评级/默认）、R-22（默认副本）、R-24（双入口）已实现并 T3 验收；matrix 对应 `VERIFIED_DONE`；**R-23 多周期多规则仍 MISSING，留 B8**。
 > **2026-11-15 B8/R-23 拆分**：R-23 由单条拆为 R-23.1～R-23.8（父项与子项均 `MISSING`），配置形态改为 `STRATEGY_PLAN + Strategy IR v1 / CODE`；**设计已冻结、实现未开始**，批次与阻塞见 §1.2；本表 R-23 行不再使用 `context→trigger` 作为实现口径。
+> **2026-11-18 B8-F 收口**：B8-A～E 已实现并提交；B8-F-01/02/03 PASS、F-04 BLOCKED（LIVE 未启用）；matrix **R-23.1/23.7/23.8 `VERIFIED_DONE`，R-23.2～23.6 `PARTIAL`**，父项 `PARTIAL`。
 > 标记：🎨 = 需 ui 设计稿；🏛 = 需 architect 设计页；⚙ = 后端/前端局部修复，无需设计稿。
 > 统一验收门禁：前端 `npx vue-tsc -b` + `bash scripts/test/run_e2e.sh`；后端对应 pytest；交易/行情类需真实或仿真证据，环境不可得记 BLOCKED。
 > **本表只保留未完成项**；已 DONE 条目（F-01/F-78/F-81/F-82/F-87/F-88/F-89/F-90～F-96/F-104～F-106/F-108）已移出，证据见 `baseline-findings.md §0` 与 git。

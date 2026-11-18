@@ -7,7 +7,7 @@
 > 平仓按实际持仓合约、不显示可平量数字；F-80-C2 行情分源/不混源展示已提交 `4dfdb60`。
 > **2026-11-18 增补（已提交 `567650a`/`79b2181`）**：打开详情经 `POST /api/market/ctp/manual-view` 动态订阅 CTP（默认 TTL 60s、前端 30s 续租、无固定 `rb2701` bootstrap），离开/切品种自然过期；快照 `closed` 收盘质量可展示不可执行；8 周期（1m/3m/5m/15m/30m/60m/4h/day）末根实时更新，day 缺首根时 REST/SSE `partial=true/final=false` 只展示、前端只更新 close 并显示「日线数据不完整」。真实证据 `20261117/{night-remaining,day-open,day-partial-page,day-partial-final}`；**CTP 退订真实协议路径仍未实测（`error_id=0` 两轮未触发）**。
 >
-> **2026-11-18 K 线窗口化（工作区改动，未提交）**：详情页图表不再把 store 全历史（单 key 最多 20k 根）一次性交给 klinecharts。
+> **2026-11-18 K 线窗口化（已提交 `4a530e5`）**：详情页图表不再把 store 全历史（单 key 最多 20k 根）一次性交给 klinecharts。
 > 初始只装载尾部 **1500** 根；用户滚到最左时按 **750** 根/页向前分页，最多持有 **3000** 根（到上限后不再声明还有更早）；
 > 全历史仍留在 `market` store，早于窗口的成交标记不画。实时 forming/final 只通过 `subscribeBar`
 > 更新/追加**末根**（不 resetData，保留缩放/滚动）；只有切周期、换品种、REST 重载或 focus 越界才重置窗口。
@@ -63,7 +63,7 @@
 | 22 | 平仓时填写止损/止盈/移动止损。 | 这些输入被页面忽略，不会随平仓任务提交（保护参数只能随开仓单设置）。 | ✅ PASS（设计行为） |
 | 23 | 持有与当前行情主力不同的合约（换月场景）时查看下单面板。 | 平仓合约池只来自实际持仓：面板显示“平仓合约”选择（如旧合约），默认选中持仓量最大的合约，确认时固定；平仓可正常落到旧合约。开仓仍按行情/当前合约。页面不显示可平量数字。 | ✅ PASS（F-03 已提交 `83f3832`；定向 E2E 15 passed；证据 `20261112/dashboard-no-inline-close/`） |
 | 24 | 日盘/夜盘盘中查看日线，且当日缺窗口首根（如盘中重启 tq_stream、订阅晚于夜盘 21:00）。 | 日线末根仍随 1m 实时跳动，但 `partial=true`、`final=false`：前端只更新 close，**不覆盖 REST 已加载的 open/high/low/volume**；工具栏显示「日线数据不完整」warning tag；该 partial 行不登记为已定稿。收盘/backfill 产出完整 day final（或官方日线到达）后，partial 标记消失、tag 隐藏，日线恢复完整 OHLCV。 | 🟡 部分 PASS（已提交 `daeca3b`/`1ef33c0`）：盘中 partial SSE/API/页面已验（`20261117/day-partial-page`），R1 覆盖已修；修复后逻辑/条件渲染 PASS（`day-partial-final`）；**13:30 实时项因休市待补验，非代码失败** |
-| 25 | 加载 20k 根历史后查看 K 线：滚轮缩放、向左滚到最早、切周期、观察实时末根。 | 首屏只装载尾部 1500 根（`data-window-bars`），向左滚动每次追加 750 根、最多 3000 根，到上限后不再加载；实时末根更新不重置缩放/滚动；切周期按新周期重建窗口；其他周期的 `md.bar` 只更新自己的 store key，不触发当前图重载。顶部指标/成交标记只覆盖窗口内。 | 🟡 工作区改动未提交；`kline_window.spec.ts`、`kline_chart_window.spec.ts`、`bar_lookup.spec.ts` 覆盖；`kline_window_perf.spec.ts` E2E 待跑/待验。 |
+| 25 | 加载 20k 根历史后查看 K 线：滚轮缩放、向左滚到最早、切周期、观察实时末根。 | 首屏只装载尾部 1500 根（`data-window-bars`），向左滚动每次追加 750 根、最多 3000 根，到上限后不再加载；实时末根更新不重置缩放/滚动；切周期按新周期重建窗口；其他周期的 `md.bar` 只更新自己的 store key，不触发当前图重载。顶部指标/成交标记只覆盖窗口内。 | ✅ 已提交 `4a530e5`；`kline_window.spec.ts`、`kline_chart_window.spec.ts`、`bar_lookup.spec.ts` 覆盖；`kline_window_perf.spec.ts` E2E 1 passed；真实盘中高频 tick 性能仍 BLOCKED（`market-back-lag`）。 |
 | 26 | 盘中收到一条迟到/修正的历史 `final` bar（非末根）。 | 该 bar 已并入 store 与窗口数组，顶部指标按新窗口值重算；但 klinecharts v10 没有历史根增量 API，图表已装载的历史根**不重绘、也不 resetData**（保视窗），因此指标值与 canvas 历史根可能短暂不一致，直到切周期/换品种/REST 重载。 | 🟡 已知一般项（见已知限制；`backlog.md §2 P2-14`）。 |
 
 ## 已知限制/例外

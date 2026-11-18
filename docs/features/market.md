@@ -4,7 +4,7 @@
 > （相关条目：R-16/R-20/R-21/R-23 等）。冻结口径：门槛三组（10 万 / 50 万 / 散户可做），
 > 仅散户组内 Top20 高、21-40 中、其余低，默认散户组高+中，`UNKNOWN` 不默认，前端不显示 `NO_GATE`。
 > **多周期运行时的行情消费契约见 `docs/features/strategy-ir-and-runtime.md §5.2/§3.2`**：只消费 `final=true` 闭合 bar、
-> 跨周期 as-of、`stale_gap` 超限返回 `UNKNOWN`/`DATA_GAP`；**该运行时尚未实现（R-23 全子项 `MISSING`）**，本页描述的是当前行情行为。
+> 跨周期 as-of、`stale_gap` 超限返回 `UNKNOWN`/`DATA_GAP`；**该运行时已实现（R-23.1/23.7/23.8 VD、R-23.2～23.6 PARTIAL）**，本页描述的是当前行情行为。
 > 本文只描述当前行为与证据，不标需求 DONE/PARTIAL；历史验收记录见 git。
 
 > 当前代码事实（2026-11-17 更新）：行情分源与来源徽标已接（F-80-C2，`4dfdb60`）；
@@ -14,7 +14,7 @@
 > **日线 partial（2026-11-17）**：详情页 `day` 盘中缺窗口首根时后端返回/发布 `partial=true, final=false` forming，只展示、不覆盖完整 OHLCV；本列表页迷你走势走 `today_closes`/日线收盘，不受影响。
 > **2026-11-18 状态**：行情链路已提交 `daeca3b`/`567650a`/`79b2181`/`2a6ff26`/`4b1b836`；真实证据 `20261117/night-remaining`（收盘 `closed` 跨源不被 CTP 残留 tick 覆盖，E2E 1 passed）、`20261117/day-open`（8 周期实时、MANUAL_VIEW、日线末根 FAIL 已修）、`20261117/day-partial-page`（盘中 partial 真实 SSE PASS；R1 页面 OHLC 被 partial 覆盖已随 `1ef33c0` 修）、`20261117/day-partial-final`（修复后逻辑/提示条件渲染 PASS；**13:30 实时项因休市仍待补验，非代码失败**）。
 >
-> **2026-11-18 列表批量行情（工作区改动，未提交）**：列表页不再为 86 个品种各订阅 `md.tick.{symbol}`
+> **2026-11-18 列表批量行情（已提交 `75e73a1`/`4a530e5`）**：列表页不再为 86 个品种各订阅 `md.tick.{symbol}`
 > （旧实现按 20 频道/连接拆成 5 条 SSE）。改为**单频道 `md.quotes.batch`**：`tq_stream` 每 200–500ms
 > 汇总全品种为一条消息（内容与上次完全相同不重发，启动发一次初值），SSE 连接数恒为 1；
 > 前端按 **250ms 合并窗口**写入 `quotes`/`tickSeries`（窗口内同品种多帧全部按序应用，不丢点），
@@ -23,6 +23,9 @@
 > **LIVE 列表的权威价格仍只来自 REST（CTP）**：batch 固定 `source=tq`，LIVE 下
 > `mergeTickQuote` 一律拒绝 TQ 成为主报价，列表实际由 5s REST（`QuoteSnapshotReader` 选 CTP）刷新；
 > 这是 F-80 分源的预期行为，不是批量行情失效。
+> **性能证据（`20261118/market-back-lag`）**：真实收盘态可用；注入盘中≈300 msg/s 下，修复版点击
+> 746→283ms、返回再点 330→106ms、hover 98→28ms、tick 处理 123→263/s；**真实盘中高频 tick 未取得记 BLOCKED**，
+> 返回瞬间仍有 62–88ms 长任务（`backlog.md §2 P2-15`）。加载期不可点已由骨架替代全页 `n-spin` 消除（`market-click-block`）。
 
 ## 功能描述
 
@@ -51,7 +54,7 @@
 
 | # | 操作 | 预期 | 现状与证据 |
 |---|---|---|---|
-| 1 | 登录后打开 `/market`。 | 顶部搜索框 + 文案「共 N 个品种 · 走势预览为当日分时；价格/涨幅仅取实时快照，无行情显示 --」（有搜索词时「匹配 M / 共 N 个品种」）；下方按板块分组的卡片网格；每卡显示名称、交易所 tag、代码、最新价、带符号涨跌幅、来源徽标、迷你走势（`GET /api/market/instruments` + SSE `md.quotes.batch`，5s `GET /api/market/quotes` 兜底）。 | 现状如左侧所述；PR-08 截图/S-02 已核，U-10 计数联动，F-80-C2 徽标已接；2026-11-18 批量行情改动未提交。 |
+| 1 | 登录后打开 `/market`。 | 顶部搜索框 + 文案「共 N 个品种 · 走势预览为当日分时；价格/涨幅仅取实时快照，无行情显示 --」（有搜索词时「匹配 M / 共 N 个品种」）；下方按板块分组的卡片网格；每卡显示名称、交易所 tag、代码、最新价、带符号涨跌幅、来源徽标、迷你走势（`GET /api/market/instruments` + SSE `md.quotes.batch`，5s `GET /api/market/quotes` 兜底）。 | 现状如左侧所述；PR-08 截图/S-02 已核，U-10 计数联动，F-80-C2 徽标已接；2026-11-18 批量行情已提交 `75e73a1`（后端）/`4a530e5`（前端）。 |
 | 2 | 首次进入时观察加载过程。 | **仅首次无品种时**显示骨架卡（`data-testid="market-loading"`），不渲染真实卡片；数据到达后骨架消失、卡片出现。已有品种时的任何刷新（`loading=true`）都**不再遮罩/禁用列表**，卡片始终可点击（旧 `n-spin` 会给内容加 `pointer-events:none`，已移除）。 | 现状如左侧所述；`market_view.spec.ts` 覆盖首次骨架与慢刷新可点击；`market_responsive.spec.ts` E2E 覆盖。 |
 | 3 | 模拟品种列表接口失败（停 API、断网或让接口 500）。 | 页面没有错误文案或重试按钮；骨架/加载结束后显示「未找到匹配品种」（即使没有输入搜索词），看起来像搜索无结果（当前行为，见已知限制）。刷新浏览器可重试。 | 现状如左侧所述；F-19 记录该缺口。 |
 | 4 | 查看没有实时行情/快照的品种卡片。 | 最新价与涨跌幅显示「--」，显示「行情不可用」徽标；迷你走势位置显示「--」或日线走势；卡片仍保留名称/交易所/代码（`quoteDisplayLast`/`quoteChangePct` 对无有效快照返回 null）。**收盘后**若仍有最后一份同源快照，则显示最近收盘价与涨跌幅 + 「已收盘」徽标（灰、不可执行），不显示为实时。 | 现状如左侧所述；F-18 13:30 复验，无行情卡片 `--` 由 F-80-C2 E2E 覆盖；closed 分支为 2026-11-17 新增。 |
@@ -63,7 +66,7 @@
 | 10 | 查看有当日分时的品种迷你走势。 | 走势优先使用 `today_closes` 并按交易分钟定位；交易日只走了一部分时曲线只占左侧一段；夜盘数据归属下一交易日、不被自然日零点截断；颜色与涨跌幅同源（涨红、跌绿、平灰）。 | 现状如左侧所述；当日分时迷你走势未实测。 |
 | 11 | 查看没有当日分时、只有日线历史的品种迷你走势。 | 回退到 `closes` 最近 30 根日线，点在 x 轴均匀分布（不按交易分钟）；颜色仍由 `change_pct` 决定（`Sparkline.vue:28-41`）。 | 现状如左侧所述；日线回退走势未实测。 |
 | 12 | 点击任一品种卡片。 | 跳转到 `/market/<symbol>` 详情页，详情页显示该品种；不打开新标签页；列表页状态（搜索词）在返回时由浏览器历史保留（组件重新挂载时搜索词重置）。 | 现状如左侧所述；卡片跳转未实测。 |
-| 13 | 停留在列表页，观察盘中价格与走势。 | **SIM/无账号**：`md.quotes.batch` 每 200–500ms 推送全品种汇总，前端 250ms 合并后更新变动品种的价格/涨跌幅/徽标（走势固定 1s 刷新）；整批重发中内容未变的品种不重复写、不重复追加分时点。**LIVE**：TQ batch 被 F-80 拒绝成为主报价，价格实际由 5s `GET /api/market/quotes`（CTP）刷新；无 CTP 时保持 `--` + 「行情不可用」。没有「更新中」提示。 | 现状如左侧所述；F-18 13:30 复验，F-80-C2 已接（`4dfdb60`）；批量行情改动未提交，`market_store.spec.ts`/`quote_batch.spec.ts` 覆盖。 |
+| 13 | 停留在列表页，观察盘中价格与走势。 | **SIM/无账号**：`md.quotes.batch` 每 200–500ms 推送全品种汇总，前端 250ms 合并后更新变动品种的价格/涨跌幅/徽标（走势固定 1s 刷新）；整批重发中内容未变的品种不重复写、不重复追加分时点。**LIVE**：TQ batch 被 F-80 拒绝成为主报价，价格实际由 5s `GET /api/market/quotes`（CTP）刷新；无 CTP 时保持 `--` + 「行情不可用」。没有「更新中」提示。 | 现状如左侧所述；F-18 13:30 复验，F-80-C2 已接（`4dfdb60`）；批量行情已提交 `75e73a1`/`4a530e5`，`market_store.spec.ts`/`quote_batch.spec.ts` 覆盖；性能证据见 `20261118/market-back-lag`。 |
 | 14 | 模拟 Redis 不可用、行情网关停止、SSE 断开或 quotes 接口失败。 | 列表 SSE 断开由 `subscribeStream` 自动重连；5s 轮询静默失败（catch 为空），页面无错误提示、无重试按钮；卡片显示上一次快照或 `--`，不回落日线价格冒充实时；恢复后 SSE/轮询自动继续。批量帧坏结构/订阅外品种整帧或单项忽略，不写行情。 | 现状如左侧所述；F-18 13:30 复验；重连/迟到帧/坏帧由 `market_store.spec.ts` 覆盖。 |
 | 15 | 未登录直接访问 `/market`，或会话过期后刷新。 | 未登录被路由守卫重定向到 `/login`；会话过期时接口返回 401，当前页面不显示错误、列表进入空态「未找到匹配品种」（当前行为，见已知限制）。 | 现状如左侧所述；F-38 记录该缺口。 |
 | 16 | 分别用普通用户与管理员登录查看。 | 两者看到相同品种列表与相同数据；没有 owner/账号过滤；顶栏账号切换不影响本页（本页不发交易类请求）。 | 现状如左侧所述；行情列表不按 owner 隔离。 |
@@ -75,7 +78,7 @@
 ## 已知限制/例外
 
 - **列表价格只认实时快照**：SSE `md.quotes.batch`（SIM/无账号）与 5s REST 批量（兜底；LIVE 唯一有效来源）把快照写入 `market.quotes`，卡片用 `quoteDisplayLast`/`quoteChangePct` 渲染；无有效快照即 `--`，不再回退 `instruments.last_close`/`change_pct`。涨跌幅只认同源 `pre_settlement`，缺失 `--`。F-80 已提交 `4dfdb60`；F-18 13:30 运行态复验通过（依赖 `tq_stream` 新进程写入 `source`/`depth_levels`；旧进程会令 reader 判 `INVALID_PAYLOAD`）。
-- **列表批量行情（`md.quotes.batch`，2026-11-18 工作区改动未提交）**：`tq_stream` 每 0.4s（注释口径 200–500ms）汇总一次，**内容与上次完全相同不重发**（收盘/休市/心跳不刷屏），启动强制发一次初值；单帧含全部注册品种（当前 86），订阅失败品种以 `unavailable` 占位。每项 `quality` 规则：**非交易时段（含午休、收盘后）→ `closed`**（可展示、保留 last/pre_settlement/涨跌、`executable=false`）；交易时段内 60s 内有更新 → `display_only`；超过 60s → `stale`；无最新价 → `unavailable`。TQ 永不 `executable`（`live` 仅表示盘中可展示），LIVE 只认本账号 CTP。
+- **列表批量行情（`md.quotes.batch`，2026-11-18 已提交 `75e73a1`）**：`tq_stream` 每 0.4s（注释口径 200–500ms）汇总一次，**内容与上次完全相同不重发**（收盘/休市/心跳不刷屏），启动强制发一次初值；单帧含全部注册品种（当前 86），订阅失败品种以 `unavailable` 占位。每项 `quality` 规则：**非交易时段（含午休、收盘后）→ `closed`**（可展示、保留 last/pre_settlement/涨跌、`executable=false`）；交易时段内 60s 内有更新 → `display_only`；超过 60s → `stale`；无最新价 → `unavailable`。TQ 永不 `executable`（`live` 仅表示盘中可展示），LIVE 只认本账号 CTP。
 - **列表 SSE 单频道 + REST 兜底**：列表页只订阅 `md.quotes.batch` 一条连接（后端 SSE 白名单对该频道做精确匹配，`md.quotes.batch.evil` 等变形 400）；断线自动重连，5s `GET /api/market/quotes` 始终保留。**LIVE 列表仍靠 REST**：batch 为 TQ 源，`mergeTickQuote` 在 LIVE 环境整条拒绝其成为主报价，价格只能由 REST（CTP）刷新；无 CTP 则 `--` + 「行情不可用」。
 - **列表内存与缓存边界**：批量分时每品种最多 600 点（详情品种 3000）；分时序列驻留品种上限 128，超出按旧序列淘汰；离开列表后序列保留 60s 供返回复用，超时释放；卡片/sparkline 模块级缓存同样 60s；sparkline 1s 节流、卡片按品种引用缓存 + `v-memo`，避免 86 条路径每帧重算。
 - **快照 TTL 14 天、收盘为 `closed` 而非 `stale`（2026-11-17）**：Redis 快照 TTL 为 14 天（覆盖周末/长假），**实时性不靠 TTL**，由 reader 按 age 判定（执行 120s / 展示 600s）。收盘后最后一份同源快照返回 `quality=closed`：`available=true`、`executable=false`，保留 `last`/`pre_settlement`/`change`，前端徽标「已收盘」且保留涨跌幅；盘中无新 tick 超时才是 `stale`（不显示涨跌幅）。`closed` 状态锁定：残留 executable tick 不能把它抬回实时，跨源 tick 整条拒绝。

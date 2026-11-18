@@ -38,6 +38,8 @@
   - **W12-D（2026-11-12）**：R0 **1661 passed**、R1b **421 passed**；全量 E2E **96 passed**，2 项 `market_quotes`（114/160）后续已 PASS；**F-72 夜盘分时复跑 PASS**（2026-11-12 22:08，1 passed；21:00 时 bars 不足的 TIME-BLOCKED 已解除）。本地遗留修复（UI P2、F-22/23/24/25/28/98/99/101/107、F-07/08/12/13/14/31/32/56/60/P2-07/08/15 等）已随 W12-D 门禁提交 `021a050`（后端）与 `83f3832`（前端）落地。
   - **F-10（2026-11-12，真实 CTP PASS → DONE）**：人工平仓异步任务实现（三表/`POST /api/trading/close-tasks` 202、后台 5 次/30 分钟、任务完全隐藏、持仓表 4 列/后端 `float_pnl`、失败仅 toast、不自动撤单）之外，SimNow 331 实盘仿真完成真实链路：rb2701 开 1 手 @3027 FILLED → 平仓任务 202 → 平仓 FILLED @3025 → 331 持仓 1→0、任务 COMPLETED；重复提交 409 `CLOSE_NOT_AVAILABLE` 无第二笔委托；不自动撤单；清理后 318 active。switch-preflight 修复后 318 有 2 个 BROKER 持仓时返回 2/available=true。F-10 定向 E2E 4 passed、UI 签收 PASS；证据 `backend/data/acceptance/20261112/f10-real-ctp/`、`f10-ui/`、`f10/`。
   - **F-80 行情分源（2026-11-13，已提交 `4dfdb60`）**：`md:last` 改为 TQ-only（仅 `tq_stream` 写）；CTP 写账号+合约级 `md:ctp:last:{account_id}:{contract}`；应用统一经 `QuoteSnapshotReader` 选源，LIVE 无 CTP 即 `quote_unavailable` fail-closed（开仓/保护单/R-10）；SIM TQ 主、CTP 整体兜底。账号 **CTP 服务窗口**改为 `trade_accounts.ctp_session_profile`（`STANDARD`/`SIMNOW_7X24`），**同时门控行情与交易连接**：`SIMNOW_7X24` 两网关都仅 16:00–次日 09:00 服务，窗口外 `md_gateway` pause、`trade_gateway` 不启动/不重连并 INFO 下次开启；`STANDARD` 行情标准时段、交易常连；不按名/前置/env 猜测。migration `b9c0d1e2f3a4` 已执行（rename 自 `a8b9c0d1e2f3` 的列/约束），318 已显式 `SIMNOW_7X24`，20 项 E2E 通过。**reviewer/UI PASS；F-18 13:30 PASS、B-013 16:00 窗口恢复 PASS**。永久口径 `inventory.md §8.8/§8.9`。
+  - **B8-F 证据收口（2026-11-18，`20261118/b8f`）**：F-01 真实 API 负路径 8 项 422 + expand hash 一致；F-02 真实回测 rb 15m→3m / 60m→15m / rb+IF 双品种（lookahead/execution PASS、timeline 齐全、next_open 实据）；F-03 LEGACY 启动 422 + supervisor 拒绝/审计/RiskEvent、首 IR SIM RUNNING、真实浏览器 2 passed；F-04 LIVE 启动 422 `EXECUTION_CAPABILITY_UNAVAILABLE`（未启用，需用户书面决定）。结论：R-23.1/23.7/23.8 VD；R-23.2～23.6 PARTIAL；R-25 前端工作区开关转 IU。**证据为真实 API/回测/浏览器，不是提交 hash 或生产 health 替代。**
+  - **行情批量/K线性能（2026-11-18，已提交 `75e73a1`/`4a530e5`）**：单 `md.quotes.batch` + 250ms 合并；K 线 1500/750/3000 窗口；`closed`/MANUAL_VIEW 真实证据 `close-1500`；性能 `market-back-lag`（真实收盘 + 注入盘中，点击 746→283ms、返回再点 330→106ms、hover 98→28ms）。真实盘中 tick 未取得记 BLOCKED；返回瞬时长任务 P2-15。
 - **规则**：active 状态只在本表维护；backlog 只放未完成/阻塞；变更按实现缺陷/验收标准缺陷/需求变更/UX 摩擦分类，旧项标 `SUPERSEDED`。**本表 `PASS`/`RESOLVED` 与 `DONE` 等价（有证据/已签收）**；PARTIAL/BLOCKED 必须带剩余条件。
 - **当前计数（2026-11-14，D 批 `021a050` 回填后）**：本文件 OPEN **2** / DEFERRED **36** / PARTIAL **1**（表内仅 F-30；旧计数差额待核）/ CLOSED **80** / SUPERSEDED **5**；分流口径见「当前范围」小节；B-002/B-006/B-012 已完成；真实链路证据见 `20261111/`、`20261112/`。
 - **需求语义**：F-82 PENDING/跳空、F-87 权限语义、F-88/F-89 优先级见 `inventory.md §八`；策略归属/实例绑定账号/受控切换见 `inventory.md §8.6`（本节不重复）。
@@ -99,6 +101,7 @@
 
 | 版本 | 日期 | 类型 | 影响项 | 处理 | 重验 |
 |---|---|---|---|---|---|
+| v32 | 2026-11-18 | B8-F 证据收口 + 行情性能回写 | R-23.1～R-23.8/R-25/F-80 | `20261118/b8f`：R-23.1/23.7/23.8 VD、R-23.2～23.6 PARTIAL、R-25 转 IU；F-04 LIVE 未启用 BLOCKED；行情 `75e73a1`/`4a530e5` 记录 batch/K线窗口/closed/MANUAL_VIEW，真实盘中 tick BLOCKED | 仅文档回填；未改代码/DB/容器、未 commit |
 | v1 | 2026-11-07 | 基线冻结 | A1/F-82/TTS/CTP | 记录 active 与影响矩阵 | 见上表 |
 | v2 | 2026-11-07 | T3 注入验收 | F-82/F-88/F-89 | 复用 R0/R1；新增隔离注入证据；真实性/生产 migration 保留 BLOCKED | F-82 注入 PASS；其他见上表 |
 | v3 | 2026-11-07 | 真实柜台+migration | F-82 | TTS 7x24 同 key 双发；生产 DB 备份后升级 head | F-82 PASS/CLOSED；F-88/F-89 DEFERRED |
