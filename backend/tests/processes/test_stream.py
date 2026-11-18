@@ -247,6 +247,39 @@ async def test_drops_in_domain_message_outside_whitelist(monkeypatch: pytest.Mon
     assert event["channel"] == "md.tick.rb"
 
 
+async def test_quotes_batch_channel_is_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """列表页批量行情：md.quotes.batch 是精确白名单频道，一条连接可订阅。"""
+    fake = _install_fake_redis(
+        monkeypatch,
+        [
+            {
+                "type": "message",
+                "channel": f"{settings.redis_key_prefix}:md.quotes.batch",
+                "data": '{"type": "quotes.batch", "count": 86, "quotes": {}}',
+            }
+        ],
+    )
+    response = await stream_module.stream(user=_user(101), channels="md.quotes.batch")
+    event = await _first_event(response)
+    assert fake.pubsub_instance.subscribed == (
+        f"{settings.redis_key_prefix}:md.quotes.batch",
+    )
+    assert event["channel"] == "md.quotes.batch"
+    assert event["payload"] == {"type": "quotes.batch", "count": 86, "quotes": {}}
+
+
+@pytest.mark.parametrize(
+    "channel",
+    ["md.quotes", "md.quotes.batch.evil", "md.quotes.bat", "md.quotes.batch.1"],
+)
+async def test_quotes_batch_lookalike_channels_are_rejected(channel: str) -> None:
+    """批量行情只允许精确频道名，前缀变形/后缀伪造一律 400（fail-closed）。"""
+    with pytest.raises(HTTPException) as exc:
+        await stream_module.stream(user=_user(101), channels=channel)
+    assert exc.value.status_code == 400
+    assert exc.value.detail["code"] == "CHANNEL_NOT_ALLOWED"
+
+
 # ---- F-11：全局交易频道一律拒绝（必须使用作用域频道）----
 
 

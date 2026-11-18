@@ -4,6 +4,8 @@
 SimNow/实盘（trade_gateway）。天勤账号本身就是行情源（免费），无需交易账户。
 
   md.tick.{symbol}   实时 tick（五档/OHLC/昨收，与 CTP payload 约定一致）
+  md.quotes.batch    全品种行情汇总（每 200–500ms 一条、内容无变化不重发；
+                     列表页只订阅这一条，详情页仍用 md.tick.{symbol}）
   md.bar.{symbol}    K 线（多周期；payload 必带 final，true=定稿 false=forming）
   md:last:{symbol}   行情快照（保留到下一交易日，REST/前端读取）
   md.data_gap.{symbol}  K 线缺口事件（数据层标记，上层据此不评估）
@@ -51,10 +53,9 @@ import argparse
 import json
 import logging
 import os
-import signal
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -83,6 +84,10 @@ from futures_trading.trading.infrastructure.bar_aggregator import (  # noqa: E40
     BarAggregator,
     TickCoverage,
 )
+from futures_trading.trading.infrastructure.market_data.quote_reader import (  # noqa: E402
+    DEFAULT_DISPLAY_MAX_AGE_SECONDS,
+    QuoteQuality,
+)
 from futures_trading.trading.infrastructure.messaging.bus import (  # noqa: E402
     QUOTE_SNAPSHOT_TTL_SECONDS,
 )
@@ -101,13 +106,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger("tq_stream")
 
 
-class _AlarmBreak(Exception):
-    """alarm 中断 wait_update（非错误——用于定期检查控制信号）。"""
-
-
-def _alarm_break(_signum: int, _frame: Any) -> None:
-    raise _AlarmBreak()
-
 # TQSDK 单序列上限；也是盘中重启后可补的 1m 缺口上限（超窗须 backfill）
 TQ_KLINE_LENGTH = 200
 # 订阅节奏：串行 + 分批日志；TQ 限流时指数退避后重试，单品种失败不中断
@@ -120,11 +118,16 @@ SUBSCRIBE_RETRY_INTERVAL_SECONDS = 60
 # 1m 缺口标记 TTL：覆盖一个长假，避免标记过早过期导致上层误评估
 DATA_GAP_TTL_SECONDS = 7 * 24 * 3600
 # 收盘末根 tick flush 探测窗口：session 结束后仍在窗口内检查（幂等守卫防重复）。
-# 主循环 alarm 5s（tick forming 时 1s），窗口只需覆盖一次循环抖动。
+# 主循环唤醒 5s（tick forming 时 1s），窗口只需覆盖一次循环抖动。
 SESSION_FLUSH_GRACE = timedelta(minutes=5)
 
 # tq_stream 只向 TQSDK 订阅 1m；全部页面周期由本地聚合（见 AGG_INTERVALS）
 INTERVAL_SECONDS = {"1m": 60}
+
+# 全品种行情汇总：列表页只订阅这一条频道，避免 86 条 md.tick 连接/频道放大。
+# 200–500ms 汇总一次；内容与上次完全相同不重发（收盘/休市/心跳不刷屏）。
+QUOTE_BATCH_CHANNEL = "md.quotes.batch"
+QUOTE_BATCH_INTERVAL_SECONDS = 0.4
 
 
 
@@ -182,6 +185,161 @@ def _quote_payload(quote: Any, symbol: str) -> dict[str, Any]:
         "depth_levels": min(len(bids), len(asks)),
         "contract": getattr(quote, "underlying_symbol", "") or symbol,
     }
+
+
+def _decimal_or_none(value: Any) -> Decimal | None:
+    """宽松解析行情字段；空串/非法/非有限一律 None（不得按 0 兜底）。"""
+    if value is None or value == "":
+        return None
+    try:
+        parsed = Decimal(str(value))
+    except (ArithmeticError, ValueError):
+        return None
+    return parsed if parsed.is_finite() else None
+
+
+def _quote_change(last: Any, pre_settlement: Any) -> tuple[float | None, float | None]:
+    """按同源昨结算算涨跌（与 ``router/market._apply_quote_change`` 同口径）。
+
+    期货涨跌幅基准是**昨结算价**，不是昨收盘；基准缺失/为 0 时不给涨跌，
+    绝不用 ``pre_close``/日线兜底（INV-80-7）。
+    """
+    last_value = _decimal_or_none(last)
+    base = _decimal_or_none(pre_settlement)
+    if last_value is None or base is None or base == 0:
+        return None, None
+    delta = last_value - base
+    return float(delta), round(float(delta / base * 100), 2)
+
+
+def _quote_age_seconds(ts: str, now: datetime) -> float | None:
+    """quote 时间戳（北京时间字符串）→ 距 now 的秒数；缺失/非法返回 None。"""
+    if not ts:
+        return None
+    try:
+        parsed = datetime.fromisoformat(ts)
+    except ValueError:
+        return None
+    if parsed.tzinfo is not None:  # 协议层防御：统一为容器本地 naive 时间
+        parsed = parsed.astimezone().replace(tzinfo=None)
+    return (now - parsed).total_seconds()
+
+
+def _in_trading_session(symbol: str, now: datetime) -> bool:
+    """now 是否落在该品种的精确交易时段内（静态 session 表，不查日历）。"""
+    return bool(trading_segments(symbol, now, now + timedelta(seconds=1)))
+
+
+def _quote_quality(symbol: str, payload: Mapping[str, Any], now: datetime) -> QuoteQuality:
+    """批量行情质量：TQ 只作展示源，永不 executable。
+
+    - 非交易时段（含午休/收盘后）→ ``closed``：保留收盘价/昨结算/涨跌供展示；
+    - 交易时段内 60s 内有更新 → ``display_only``；超过 60s → ``stale``；
+    - 无最新价 → ``unavailable``（不伪装成可展示）。
+    """
+    if not payload.get("last"):
+        return QuoteQuality.UNAVAILABLE
+    if not _in_trading_session(symbol, now):
+        return QuoteQuality.CLOSED
+    age = _quote_age_seconds(str(payload.get("ts") or ""), now)
+    if age is None or age > DEFAULT_DISPLAY_MAX_AGE_SECONDS:
+        return QuoteQuality.STALE
+    return QuoteQuality.DISPLAY_ONLY
+
+
+def _batch_quote_entry(symbol: str, quote: Any, now: datetime) -> dict[str, Any]:
+    """单个品种的批量行情项：tick 全字段 + 涨跌 + 质量。
+
+    ``quote is None``（订阅失败品种）仍输出一条 ``unavailable`` 占位，
+    保证列表页的品种集合稳定（与 REST 批量行情同口径：不静默丢品种）。
+    """
+    payload = _quote_payload(quote, symbol)
+    if quote is None:
+        payload["contract"] = ""
+    change, change_pct = _quote_change(payload.get("last"), payload.get("pre_settlement"))
+    quality = _quote_quality(symbol, payload, now)
+    payload.update(
+        {
+            "change": change,
+            "change_pct": change_pct,
+            "quality": quality.value,
+            "available": quality is not QuoteQuality.UNAVAILABLE,
+            # TQ 不是交易执行源（LIVE 只认本账号 CTP 快照），批量行情永远不可执行。
+            "executable": False,
+            "live": quality is QuoteQuality.DISPLAY_ONLY,
+        }
+    )
+    return payload
+
+
+def _batch_payload(
+    quotes: Mapping[str, Any],
+    *,
+    now: datetime,
+    symbols: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """全品种行情汇总 payload（``md.quotes.batch`` 单条频道）。
+
+    ``symbols`` 中的品种即使 quote 订阅失败也输出 unavailable 占位；``quotes``
+    里按需订阅新增的品种一并纳入。顶层 ``ts`` 取本批最新 quote 时间（不用
+    ``datetime.now()``，否则每次节拍都变化，内容去重永远失效）。
+    """
+    codes = list(dict.fromkeys([*(symbols or ()), *quotes]))
+    items = {symbol: _batch_quote_entry(symbol, quotes.get(symbol), now) for symbol in codes}
+    latest_ts = max((str(item.get("ts") or "") for item in items.values()), default="")
+    return {
+        "type": "quotes.batch",
+        "source": "tq",
+        "count": len(items),
+        "ts": latest_ts,
+        "quotes": items,
+    }
+
+
+class QuoteBatchPublisher:
+    """按最小间隔把全品种 quote 汇总为单条 ``md.quotes.batch``。
+
+    - 最小间隔由主循环 wait_update deadline 节拍保障（默认 0.4s，200–500ms）；
+    - 内容与上次发布完全相同则**不重发**（收盘/休市/30s 兜底心跳都不会刷屏）；
+    - ``force=True`` 只用于启动初值，仍然遵守内容去重（不会重复发同一份）。
+    """
+
+    def __init__(
+        self,
+        publish: Callable[[str, dict[str, Any]], None],
+        *,
+        interval_seconds: float = QUOTE_BATCH_INTERVAL_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._publish = publish
+        self._interval = max(interval_seconds, 0.0)
+        self._clock = clock
+        self._last_at: float | None = None
+        self._last_quotes: dict[str, dict[str, Any]] | None = None
+
+    def maybe_publish(
+        self,
+        quotes: Mapping[str, Any],
+        *,
+        now: datetime,
+        symbols: Sequence[str] | None = None,
+        force: bool = False,
+    ) -> bool:
+        """到达节拍且有内容变化时发布一次；返回是否真的发出。"""
+        moment = self._clock()
+        if (
+            not force
+            and self._last_at is not None
+            and moment - self._last_at < self._interval
+        ):
+            return False
+        self._last_at = moment
+        batch = _batch_payload(quotes, now=now, symbols=symbols)
+        if batch["quotes"] == self._last_quotes:
+            return False
+        self._last_quotes = batch["quotes"]
+        self._publish(QUOTE_BATCH_CHANNEL, batch)
+        return True
 
 
 def _to_beijing(value: Any) -> pd.Timestamp:
@@ -956,6 +1114,8 @@ def run(symbols: list[str], intervals: list[str]) -> int:
     def publish(name: str, payload: dict[str, Any]) -> None:
         r.publish(channel(name), json.dumps(payload, ensure_ascii=False, default=str))
 
+    batch_publisher = QuoteBatchPublisher(publish)
+
     api = TqApi(auth=TqAuth(user, pwd))
 
     # 控制频道订阅（maintenance 的 pause/resume + trade_gateway 按需订阅）
@@ -972,9 +1132,12 @@ def run(symbols: list[str], intervals: list[str]) -> int:
     # 默认开启，ATS_PERSIST_BARS=0 或兼容旧名 ATS_PERSIST_MIN1=0 关闭。
     persist = persist_bars_enabled(default=True)
     tick_forming = bool(settings.ats_tick_forming)
-    # wait_update 无超时参数，周末无行情时会永久阻塞——用 alarm 周期中断，
-    # 保证控制信号（pause/resume）能被及时处理。秒级 forming 需要 1s 节拍。
+    # 慢路径节拍：1m 检测/大周期聚合/落盘（秒级 forming 需要 1s）。
+    # wait_update 的 deadline 取它与批量行情间隔的较小值（见下），使
+    # md.quotes.batch 能按 200–500ms 汇总；慢路径仍按本变量触发，避免 0.4s
+    # 唤醒放大 86 品种的 pandas 解析成本。
     loop_seconds = 1 if tick_forming else 5
+    wake_seconds = min(loop_seconds, QUOTE_BATCH_INTERVAL_SECONDS)
 
     failed_quotes: set[str] = set()
     failed_klines: set[str] = set()
@@ -1374,8 +1537,15 @@ def run(symbols: list[str], intervals: list[str]) -> int:
             # 建立 1m 聚合的成交量/持仓基准（否则首秒 forming 的 volume 为 0）；
             # seed 不计入 tick 覆盖，单条启动快照不得产生可发布 final。
             _feed_forming_tick(symbol, quote, seed=True)
+        # 启动初值批量：列表页订阅后立即有完整 86 品种快照（不必等下一次变化）
+        batch_publisher.maybe_publish(
+            quotes, now=datetime.now(), symbols=symbols, force=True
+        )
         last_push = time.time()
+        last_slow = 0.0
         last_subscribe_retry = 0.0
+        # tick 聚合闭合的 1m bar：慢路径可能被跳过，先累积、在 2b) 消费后清空。
+        pending_tick_closed: list[Bar] = []
 
         while True:
             # 控制信号：maintenance 批量拉取前发 pause（本进程主动断开 TQSDK
@@ -1434,19 +1604,15 @@ def run(symbols: list[str], intervals: list[str]) -> int:
                     except Exception as exc:  # noqa: BLE001
                         logger.warning("md.subscribe 解析失败: %s", str(exc)[:100])
 
-            # wait_update 无超时参数，周末无行情时会永久阻塞——用 alarm 周期
-            # 中断，保证控制信号（pause/resume）能被及时处理
-            signal.signal(signal.SIGALRM, _alarm_break)
-            signal.alarm(loop_seconds)
-            try:
-                api.wait_update()
-            except _AlarmBreak:
-                pass
-            finally:
-                signal.alarm(0)
+            # wait_update 在周末无行情时会永久阻塞——用 deadline 周期返回，
+            # 保证控制信号（pause/resume）与批量行情节拍都能被及时处理。
+            # 不用 SIGALRM：0.4s 级信号可能在 wait_update 返回后的任意字节码
+            # 触发，异常没有统一捕获点。
+            api.wait_update(deadline=time.time() + wake_seconds)
             now = time.time()
             now_dt = datetime.now()
             force = now - last_push >= 30
+            slow_due = now - last_slow >= loop_seconds
             # 0) 运行中重试失败订阅（每 60s 一次；退避在 _with_retry 内）
             if (
                 force
@@ -1479,9 +1645,11 @@ def run(symbols: list[str], intervals: list[str]) -> int:
                     logger.info("quote 订阅重试成功 %s", symbol)
             # 1) 行情快照 → md.tick + 快照键（变化即推 + 30s 兜底）；
             #    开启秒级 forming 时把变化喂给 1m 聚合器（不落盘）。
-            tick_closed: list[Bar] = []
+            tick_changed = False
             for symbol, quote in quotes.items():
                 changing = api.is_changing(quote)
+                if changing:
+                    tick_changed = True
                 if changing or force:
                     payload = _quote_payload(quote, symbol)
                     publish(f"md.tick.{symbol}", payload)
@@ -1494,7 +1662,15 @@ def run(symbols: list[str], intervals: list[str]) -> int:
                 if changing:
                     closed = _feed_forming_tick(symbol, quote)
                     if closed is not None:
-                        tick_closed.append(closed)
+                        pending_tick_closed.append(closed)
+            # 1b) 全品种汇总 → 单条 md.quotes.batch：列表页不必订阅 86 个
+            #     md.tick；详情页仍用 md.tick.{symbol}（不变）。内容无变化不发。
+            batch_publisher.maybe_publish(quotes, now=now_dt, symbols=symbols)
+            # 慢路径（1m 检测/大周期聚合/落盘/forming）按原节拍或行情变化触发：
+            # 0.4s 唤醒只服务批量行情，不放大 86 品种的 pandas 行解析成本。
+            if not (slow_due or tick_changed or force):
+                continue
+            last_slow = now
             # 2) 1m 新 bar 检测 + 发布；大周期 final 只能由 1m final 驱动。
             # 注意：is_changing(kl, "datetime") 对 K 线序列的 datetime 列**不触发**
             # （实测 5 分钟 0 次——datetime 列的变化不被 field 级检测捕获），
@@ -1599,7 +1775,7 @@ def run(symbols: list[str], intervals: list[str]) -> int:
             if tick_final_state is not None:
                 candidates: list[tuple[Bar, TickCoverage | None]] = [
                     (bar, tick_aggs[bar.symbol].last_closed_coverage())
-                    for bar in tick_closed
+                    for bar in pending_tick_closed
                     if bar.symbol in tick_aggs
                 ]
                 for symbol, tick_aggregator in tick_aggs.items():
@@ -1613,6 +1789,7 @@ def run(symbols: list[str], intervals: list[str]) -> int:
                     candidates.append((tick_bar, tick_aggregator.tick_coverage()))
                 for bar, coverage in candidates:
                     _emit_tick_final(bar, pending_final, coverage, now_dt)
+                pending_tick_closed.clear()
             # G-03：每 (symbol, interval) 一次批量 append，避免逐根“读整份
             # Parquet + 写回”；skip_existing 保留磁盘已有官方 K，不覆盖。
             for (symbol, interval), bars in pending_final.items():

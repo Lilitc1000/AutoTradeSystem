@@ -10,6 +10,8 @@
   final 重发内容相同时由消费侧去重吞掉，内容不同则保留首个决策并写
   `BAR_FINAL_CONFLICT` 风险事件（不得二次决策）。
 - md.tick.{symbol}   Tick（原始行情，P1 含五档/OHLC/昨收）
+- md.quotes.batch    全品种行情汇总（tq_stream 每 200–500ms 一条，内容无变化
+  不重发；列表页只订阅这一条频道，详情页仍用 ``md.tick.{symbol}``）
 - trade.order        OrderCommand（strategy_core → trade_gateway）
 - trade.order.cancel 撤单请求（api_dashboard → trade_gateway；W1-06）
 - trade.order.status 订单执行/撤单结果（trade_gateway → api_dashboard / SSE）

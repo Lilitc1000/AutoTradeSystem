@@ -9,7 +9,8 @@ F-78 频道契约：对外只使用**逻辑频道名**（如 `md.tick.rb`），�
 同规则）。订阅时映射为物理名，回包 `channel` 再还原为逻辑名，前端零改动。
 
 F-11 隔离（W12-B1-C02）：SSE 只允许两类逻辑频道——
-1. 公共行情 `md.bar.<symbol>` / `md.tick.<symbol>`（F-78 名称不变）；
+1. 公共行情 `md.bar.<symbol>` / `md.tick.<symbol>` / `md.quotes.batch`
+   （F-78 名称不变；批量行情为精确频道，列表页一条连接即可）；
 2. 作用域频道 `trade.fill.acct.<account_id>`、`trade.order.status.acct.<account_id>`、
    `signal.outcome.owner.<owner_id>`。
 全局交易频道（`trade.fill` / `trade.order.status` / `signal.outcome`）仅供内部
@@ -48,6 +49,10 @@ _ALLOWED_MARKET_PREFIXES = (
     "md.tick.",
 )
 
+# 无后缀的公共行情频道（精确匹配）：列表页批量行情，一条连接拿全品种。
+# 用精确集合而非前缀，避免 `md.quotes.batch.evil` 之类被误放行。
+_ALLOWED_MARKET_CHANNELS = frozenset({"md.quotes.batch"})
+
 # 全局交易频道：只允许内部消费者订阅，SSE 必须使用作用域频道
 _GLOBAL_TRADE_CHANNELS = frozenset({"trade.fill", "trade.order.status", "signal.outcome"})
 
@@ -68,7 +73,8 @@ _MAX_CHANNELS = 20
 def _channel_allowed(channel: str) -> bool:
     """逻辑频道是否允许经 SSE 订阅（市场公共频道或作用域交易频道）。"""
     return bool(
-        channel.startswith(_ALLOWED_MARKET_PREFIXES)
+        channel in _ALLOWED_MARKET_CHANNELS
+        or channel.startswith(_ALLOWED_MARKET_PREFIXES)
         or _ACCOUNT_SCOPED_RE.fullmatch(channel)
         or _OWNER_SCOPED_RE.fullmatch(channel)
     )
