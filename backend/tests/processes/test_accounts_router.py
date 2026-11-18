@@ -85,6 +85,62 @@ async def accounts_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database
     return db
 
 
+class TestAccountAuthRequiredContract:
+    """账号认证开关的 API 契约：默认 true，false 时允许空且原样下发 service。"""
+
+    @staticmethod
+    def _create_body(**overrides: Any) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "name": "NSight",
+            "user_id": "u1",
+            "password": "p",
+            "md_front": "tcp://md",
+            "trade_front": "tcp://td",
+        }
+        body.update(overrides)
+        return body
+
+    async def test_create_defaults_to_auth_required_true(self) -> None:
+        model = accounts_module.AccountIn(**self._create_body())
+        assert model.auth_required is True
+        assert model.app_id is None
+        assert model.auth_code is None
+
+    async def test_create_allows_blank_auth_fields_when_disabled(self) -> None:
+        model = accounts_module.AccountIn(
+            **self._create_body(auth_required=False, app_id="", auth_code="")
+        )
+        assert model.auth_required is False
+
+    async def test_patch_omitted_auth_required_means_unchanged(self) -> None:
+        assert accounts_module.AccountPatch().auth_required is None
+        assert accounts_module.AccountPatch(auth_required=False).auth_required is False
+
+    async def test_create_forwards_blank_auth_when_disabled(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        captured: dict[str, Any] = {}
+
+        class _FakeService:
+            async def create_account(
+                self, payload: dict[str, Any], **_kwargs: Any
+            ) -> dict[str, Any]:
+                captured.update(payload)
+                return {"ok": True}
+
+        monkeypatch.setattr(accounts_module, "_service", _FakeService())
+        result = await accounts_module.create_account(
+            accounts_module.AccountIn(
+                **self._create_body(auth_required=False, app_id="", auth_code="")
+            ),
+            _admin(),
+        )
+        assert result == {"ok": True}
+        assert captured["auth_required"] is False
+        assert captured["app_id"] == ""
+        assert captured["auth_code"] == ""
+
+
 class TestAccountsListScope:
     async def test_admin_defaults_to_own_accounts(
         self, accounts_db: Database

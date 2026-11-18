@@ -83,10 +83,20 @@ class AccountIn(BaseModel):
     )
     user_id: str
     password: str = Field(description="交易密码（加密存储，不回显）")
-    # 连接测试始终走 ReqAuthenticate 并发送 AuthCode，空值不可靠：创建必填。
-    # 空串/空白由 service 报可读 422（Pydantic 只负责“缺失即 422”）。
-    auth_code: str = Field(description="看穿式 auth code（必填，加密存储，不回显）")
-    app_id: str = Field(default="simnow_client_test")
+    # 认证开关默认 true（SimNow 等看穿式认证柜台）；NSight 等柜台显式传 false。
+    # 是否必填由 service 按开关校验，Pydantic 只做类型约束（避免回显提交值）。
+    auth_required: bool = Field(
+        default=True,
+        description="认证开关：true 时 AppID/AuthCode 必填；false 时允许为空",
+    )
+    auth_code: str | None = Field(
+        default=None,
+        description="看穿式 auth code（auth_required=true 时必填，加密存储，不回显）",
+    )
+    app_id: str | None = Field(
+        default=None,
+        description="应用标识（auth_required=true 时必填；缺省用 SimNow 默认值）",
+    )
     md_front: str = Field(max_length=128)
     trade_front: str = Field(max_length=128)
 
@@ -133,6 +143,10 @@ class AccountPatch(BaseModel):
     )
     user_id: str | None = None
     password: str | None = None
+    auth_required: bool | None = Field(
+        default=None,
+        description="认证开关：true 时 AppID/AuthCode 必填；false 时允许为空",
+    )
     auth_code: str | None = None
     app_id: str | None = None
     md_front: str | None = None

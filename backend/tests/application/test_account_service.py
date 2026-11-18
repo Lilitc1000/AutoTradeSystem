@@ -617,6 +617,36 @@ class TestConnectionProbe:
         assert listed[0]["last_test_ok"] is True
         assert listed[0]["last_test_msg"]
 
+    async def test_probe_still_runs_with_empty_auth_when_disabled(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """auth_required=false 也真实起 td worker，空 AppID/AuthCode 原样下发（不短路）。"""
+        monkeypatch.setattr(account_service_module, "database", db)
+        _install_fake_mp(monkeypatch)
+        captured: dict[str, Any] = {}
+
+        def fake_runner(  # noqa: PLR0913 - 对齐真 worker 签名
+            q: Any, cmd_q: Any, config: Any, contracts: list[str], lifetime: Any, mode: str
+        ) -> None:
+            import queue as _queue
+
+            captured.update(app_id=config.app_id, auth_code=config.auth_code, mode=mode)
+            q.put({"type": "ready", "front_id": 1, "session_id": 2})
+            try:
+                while True:
+                    cmd_q.get(timeout=0.1)
+            except _queue.Empty:
+                return
+
+        service = AccountService(worker_runner=fake_runner)
+        created = await service.create_account(
+            _payload(auth_required=False, app_id="", auth_code="")
+        )
+        result = await service.test_connection(created["id"])
+        assert result["ok"] is True
+        # td 模式 = 走认证链；空值仍传给 CtpConfig，不因开关跳过 ReqAuthenticate。
+        assert captured == {"app_id": "", "auth_code": "", "mode": "td"}
+
     async def test_worker_dies_marks_failed(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         """Fake worker 直接退出（无 READY）→ 测试失败，带 exitcode 信息。"""
         monkeypatch.setattr(account_service_module, "database", db)
@@ -947,6 +977,153 @@ class TestCtpFieldLimits:
         config = await service.active_config_dict()
         assert config is not None
         assert config["password"] == "old-pass"
+
+
+class TestAuthRequired:
+    """账号级认证开关：默认 true（SimNow），false（NSight）允许空且不按 BrokerID 猜测。"""
+
+    async def test_create_defaults_to_auth_required_true(
+        self, service: AccountService
+    ) -> None:
+        payload = _payload()
+        payload.pop("app_id")
+        view = await service.create_account(payload)
+        assert view["auth_required"] is True
+        assert view["app_id"] == "simnow_client_test"
+
+    @pytest.mark.parametrize(
+        ("field", "label"), [("app_id", "app_id"), ("auth_code", "auth_code")]
+    )
+    @pytest.mark.parametrize("blank", ["", "   "])
+    async def test_create_true_rejects_blank_auth_fields(
+        self, service: AccountService, field: str, label: str, blank: str
+    ) -> None:
+        """auth_required=true（默认）时空/空白 AppID/AuthCode 一律 422 语义且不落库。"""
+        with pytest.raises(ValidationError, match=rf"{label}.*不能为空"):
+            await service.create_account(_payload(**{field: blank}))
+        assert await service.list_accounts() == []
+
+    @pytest.mark.parametrize("blank", ["", "   "])
+    async def test_create_false_allows_blank_auth_fields(
+        self, service: AccountService, db: Database, blank: str
+    ) -> None:
+        """auth_required=false 时允许空值：库内为空串（不加密），配置下发为空。"""
+        view = await service.create_account(
+            _payload(auth_required=False, app_id=blank, auth_code=blank)
+        )
+        assert view["auth_required"] is False
+        assert view["app_id"] == ""
+        assert view["has_auth_code"] is False
+        config = await service.active_config_dict()
+        assert config is not None
+        assert config["app_id"] == ""
+        assert config["auth_code"] == ""
+        async with db.session() as session:
+            row = await session.get(TradeAccount, view["id"])
+            assert row is not None
+            assert row.app_id == ""
+            assert row.encrypted_auth_code == ""
+
+    async def test_create_false_allows_missing_auth_fields(
+        self, service: AccountService
+    ) -> None:
+        payload = _payload(auth_required=False)
+        payload.pop("app_id")
+        payload.pop("auth_code")
+        view = await service.create_account(payload)
+        assert view["auth_required"] is False
+        assert view["app_id"] == ""
+        assert view["has_auth_code"] is False
+
+    async def test_create_false_non_empty_auth_code_is_encrypted_and_masked(
+        self, service: AccountService, db: Database
+    ) -> None:
+        view = await service.create_account(
+            _payload(auth_required=False, app_id="", auth_code="AUTH-CODE")
+        )
+        assert view["auth_required"] is False
+        assert view["has_auth_code"] is True
+        blob = repr(await service.list_accounts())
+        assert "AUTH-CODE" not in blob
+        assert "encrypted" not in blob
+        config = await service.active_config_dict()
+        assert config is not None
+        assert config["auth_code"] == "AUTH-CODE"
+        async with db.session() as session:
+            row = await session.get(TradeAccount, view["id"])
+            assert row is not None
+            assert row.encrypted_auth_code
+            assert row.encrypted_auth_code != "AUTH-CODE"
+
+    @pytest.mark.parametrize("blank", ["", "   "])
+    async def test_update_false_can_clear_auth_fields(
+        self, service: AccountService, db: Database, blank: str
+    ) -> None:
+        created = await service.create_account(_payload(auth_code="AUTH-CODE"))
+        updated = await service.update_account(
+            created["id"],
+            {"auth_required": False, "app_id": blank, "auth_code": blank},
+        )
+        assert updated["auth_required"] is False
+        assert updated["app_id"] == ""
+        assert updated["has_auth_code"] is False
+        config = await service.active_config_dict()
+        assert config is not None
+        assert config["app_id"] == ""
+        assert config["auth_code"] == ""
+        async with db.session() as session:
+            row = await session.get(TradeAccount, created["id"])
+            assert row is not None
+            assert row.encrypted_auth_code == ""
+
+    @pytest.mark.parametrize(
+        ("payload", "match"),
+        [
+            ({"auth_required": True, "app_id": "app-id"}, r"auth_code.*不能为空"),
+            ({"auth_required": True, "auth_code": "AUTH"}, r"app_id.*不能为空"),
+        ],
+    )
+    async def test_update_enabling_auth_requires_existing_values(
+        self, service: AccountService, payload: dict[str, Any], match: str
+    ) -> None:
+        """false → true 必须补齐空字段，否则 422 且不改变开关。"""
+        created = await service.create_account(
+            _payload(auth_required=False, app_id="", auth_code="")
+        )
+        with pytest.raises(ValidationError, match=match):
+            await service.update_account(created["id"], payload)
+        view = (await service.list_accounts())[0]
+        assert view["auth_required"] is False
+        assert view["has_auth_code"] is False
+
+    async def test_update_enabling_auth_with_values_succeeds(
+        self, service: AccountService
+    ) -> None:
+        created = await service.create_account(
+            _payload(auth_required=False, app_id="", auth_code="")
+        )
+        updated = await service.update_account(
+            created["id"],
+            {"auth_required": True, "app_id": "app-id", "auth_code": "AUTH"},
+        )
+        assert updated["auth_required"] is True
+        assert updated["app_id"] == "app-id"
+        assert updated["has_auth_code"] is True
+        config = await service.active_config_dict()
+        assert config is not None
+        assert config["app_id"] == "app-id"
+        assert config["auth_code"] == "AUTH"
+
+    async def test_update_omitted_auth_required_keeps_current(
+        self, service: AccountService
+    ) -> None:
+        created = await service.create_account(
+            _payload(auth_required=False, app_id="", auth_code="")
+        )
+        updated = await service.update_account(created["id"], {"name": "改名"})
+        assert updated["auth_required"] is False
+        assert updated["app_id"] == ""
+        assert updated["has_auth_code"] is False
 
 
 class TestAccountRouterCtpFieldLimits:

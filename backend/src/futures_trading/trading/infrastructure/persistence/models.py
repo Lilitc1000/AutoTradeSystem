@@ -1094,6 +1094,12 @@ class TradeAccount(Base):
     encrypted_password: Mapped[str] = mapped_column(Text, nullable=False)
     app_id: Mapped[str] = mapped_column(String(32), nullable=False, default="simnow_client_test")
     encrypted_auth_code: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    # 账号级认证开关：true（默认，SimNow 等）时 AppID/AuthCode 必填；
+    # false（NSight 等不看穿式认证柜台）时允许为空。开关只决定录入校验，
+    # 连接仍走 ReqAuthenticate 并发送实际值（空值即空串），不按 BrokerID 猜测。
+    auth_required: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
     md_front: Mapped[str] = mapped_column(String(128), nullable=False)
     trade_front: Mapped[str] = mapped_column(String(128), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

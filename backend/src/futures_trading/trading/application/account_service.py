@@ -8,6 +8,9 @@
   ``account.environment_changed`` 审计，视图返回只读 effective/warning。
 - B3.5：账号写操作成功/拒绝均审计（``account.updated`` / ``deleted`` /
   ``tested`` / ``write_denied``），detail 只含归属/作用域/字段名，不含凭证。
+- 认证开关：``auth_required`` 默认 true（SimNow 等看穿式认证柜台），
+  false（NSight 等）时允许 AppID/AuthCode 为空；开关不影响连接链，CTP
+  仍走 ReqAuthenticate 并发送实际值（空值即空串），不按 BrokerID 猜测。
 """
 
 from __future__ import annotations
@@ -145,7 +148,8 @@ def _to_view(row: TradeAccount) -> dict[str, Any]:
         "environment_warning": environment_warning(row.environment, row.broker_id),
         "ctp_session_profile": row.ctp_session_profile or DEFAULT_PROFILE.value,
         "user_id": row.user_id,
-        "app_id": row.app_id,
+        "app_id": row.app_id or "",
+        "auth_required": _auth_required_of(row),
         "md_front": row.md_front,
         "trade_front": row.trade_front,
         "is_active": row.is_active,
@@ -174,7 +178,7 @@ def _account_config(
         "user_id": row.user_id,
         "broker_id": row.broker_id,
         "password": decrypt(row.encrypted_password),
-        "app_id": row.app_id,
+        "app_id": row.app_id or "",
         "auth_code": decrypt(row.encrypted_auth_code) if row.encrypted_auth_code else "",
         "md_front": row.md_front,
         "trade_front": row.trade_front,
@@ -320,6 +324,8 @@ async def _ensure_test_scope(account_id: int, *, scope: WriteScope | None) -> No
 
 # 必填文本字段：strip 后为空一律拒绝（F-115 复审：`" "` 会写坏 CTP 配置）。
 # label 只用于错误文案；错误信息绝不包含提交值本身。
+# app_id 的必填性由 auth_required 决定（关闭认证的 NSight 账号允许为空），
+# 因此不在通用循环里处理，见 _optional_ctp_text。
 _REQUIRED_TEXT_FIELDS: dict[str, str] = {
     "name": "账号名称",
     "broker_id": "经纪商代码（broker_id）",
@@ -338,15 +344,42 @@ _DB_TEXT_LIMITS: dict[str, int] = {
     "trade_front": 128,
 }
 
+# AppID/AuthCode 的错误文案：auth_code 不在 _REQUIRED_TEXT_FIELDS 里
+# （它的必填性随账号开关变化），但错误信息仍需可读标签。
+_CTP_AUTH_FIELD_LABELS: dict[str, str] = {
+    "app_id": "应用标识（app_id）",
+    "auth_code": "认证码（auth_code）",
+}
 
-def _require_auth_code(value: Any) -> str:
-    """auth_code 必填校验：空/空白拒绝，非空保留原值（不 strip）。
 
-    错误只含字段名，不回显提交值（凭证只走环境/加密表，AGENTS #7）。
+def _auth_required_value(value: Any) -> bool:
+    """解析认证开关：None 按默认 true；只接受 bool（字符串 "false" 不静默转义）。"""
+    if value is None:
+        return True
+    if isinstance(value, bool):
+        return value
+    raise ValidationError("认证开关（auth_required）必须为布尔值")
+
+
+def _auth_required_of(row: TradeAccount) -> bool:
+    """读取账号认证开关；列值缺失/NULL 按 true fail-closed（历史行）。"""
+    return True if row.auth_required is None else bool(row.auth_required)
+
+
+def _optional_ctp_text(field: str, value: Any, *, required: bool, strip: bool) -> str:
+    """按认证开关校验 AppID/AuthCode：required 时空值 422，否则归一为空串。
+
+    - ``strip=True`` 用于 app_id；auth_code 不 strip（前后空格可能是值的一部分），
+      但全空白在关闭认证时仍归一为空串，避免无意义空白写库/被加密。
+    - 错误只含字段名，不回显提交值（凭证只走环境/加密表，AGENTS #7）。
     """
     text = "" if value is None else str(value)
+    if strip:
+        text = text.strip()
     if not text.strip():
-        raise ValidationError("认证码（auth_code）不能为空")
+        if required:
+            raise ValidationError(f"{_CTP_AUTH_FIELD_LABELS[field]}不能为空")
+        return ""
     return text
 
 
@@ -678,18 +711,25 @@ class AccountService:
     ) -> dict[str, Any]:
         # F-115：CTP SWIG setter 按 UTF-8 字节限长；服务层是唯一校验口径，
         # 避免绕过 API 的调用把非法账号写库（worker 之后 TypeError 重启）。
-        # 校验用实际写入值（strip 后）；auth_code 必填（连接测试始终发送
-        # AuthCode，空值不可靠），密码不 strip（前后空格可能是密码的一部分），
-        # 空密码拒绝。
+        # 校验用实际写入值（strip 后）；auth_required=true 时 AppID/AuthCode
+        # 必填，false（NSight 等）时空值归一为空串且不加密；密码不 strip
+        # （前后空格可能是密码的一部分），空密码拒绝。
+        auth_required = _auth_required_value(payload.get("auth_required"))
         name = _strip_required("name", payload.get("name"))
         broker_id = _strip_required("broker_id", payload.get("broker_id", "9999"))
         user_id = _strip_required("user_id", payload.get("user_id"))
-        app_id = _strip_required(
-            "app_id", payload.get("app_id", "simnow_client_test")
+        app_id_raw = payload.get("app_id")
+        if app_id_raw is None and auth_required:
+            # 开启认证时保留 SimNow 常用默认；关闭认证时缺省即空（不替用户填）。
+            app_id_raw = "simnow_client_test"
+        app_id = _optional_ctp_text(
+            "app_id", app_id_raw, required=auth_required, strip=True
         )
         md_front = _strip_required("md_front", payload.get("md_front"))
         trade_front = _strip_required("trade_front", payload.get("trade_front"))
-        auth_code = _require_auth_code(payload.get("auth_code"))
+        auth_code = _optional_ctp_text(
+            "auth_code", payload.get("auth_code"), required=auth_required, strip=False
+        )
         password_raw = payload.get("password")
         if not isinstance(password_raw, str) or password_raw == "":
             raise ValidationError("交易密码（password）不能为空")
@@ -714,7 +754,10 @@ class AccountService:
             user_id=user_id,
             encrypted_password=encrypt(password),
             app_id=app_id,
-            encrypted_auth_code=encrypt(auth_code),
+            # 空值直接存空串：避免 encrypt("") 产生非空密文，导致
+            # has_auth_code 误报（F-57）并让“空 = 未配置”语义失真。
+            encrypted_auth_code=encrypt(auth_code) if auth_code else "",
+            auth_required=auth_required,
             md_front=md_front,
             trade_front=trade_front,
         )
@@ -789,14 +832,33 @@ class AccountService:
                     raise ValidationError(
                         "账号环境不可通过普通编辑修改；如需纠正请联系管理员使用环境纠正接口"
                     )
+            # 认证开关：payload 显式提供才修改；None 不修改。历史 NULL 按 true。
+            requested_auth_required = payload.get("auth_required")
+            old_auth_required = _auth_required_of(row)
+            auth_required = (
+                _auth_required_value(requested_auth_required)
+                if requested_auth_required is not None
+                else old_auth_required
+            )
             # F-115：PATCH 显式传入的必填文本字段 strip 后为空一律拒绝；
             # 以前 user_id="" 静默跳过、broker_id="" 却写入空串，语义不一致。
+            # app_id 例外：关闭认证时允许清空，由 _optional_ctp_text 按开关校验。
             updates: dict[str, Any] = {}
             for field in _REQUIRED_TEXT_FIELDS:
+                if field == "app_id":
+                    continue
                 if field in payload and payload[field] is not None:
                     updates[field] = _strip_required(field, payload[field])
-            # 密码空串 = 不修改（表单未填）；auth_code 省略/None = 不修改，
-            # 显式空串/空白 = 拒绝（用户决策：认证码必填，不再支持清空）。
+            app_id_value = payload.get("app_id")
+            if app_id_value is not None:
+                updates["app_id"] = _optional_ctp_text(
+                    "app_id", app_id_value, required=auth_required, strip=True
+                )
+            elif auth_required and not (row.app_id or "").strip():
+                # 只改开关（false → true）但库里的 AppID 为空：必须补填。
+                raise ValidationError("应用标识（app_id）不能为空")
+            # 密码空串 = 不修改（表单未填）；auth_code 省略/None = 不修改。
+            # auth_required=true 时显式空串/空白拒绝；false 时显式空串 = 清空。
             # 两者都不 strip：认证码/密码可能包含有意义的前后空格。
             password_value = payload.get("password")
             auth_code_value = payload.get("auth_code")
@@ -809,14 +871,27 @@ class AccountService:
                 pending_ctp["password"] = password_value
             auth_code_text: str | None = None
             if auth_code_value is not None:
-                auth_code_text = _require_auth_code(auth_code_value)
-                pending_ctp["auth_code"] = auth_code_text
+                auth_code_text = _optional_ctp_text(
+                    "auth_code", auth_code_value, required=auth_required, strip=False
+                )
+                if auth_code_text:
+                    pending_ctp["auth_code"] = auth_code_text
+            elif auth_required:
+                # 只改开关（false → true）但库里的 AuthCode 为空：必须补填。
+                current_auth_code = (
+                    decrypt(row.encrypted_auth_code) if row.encrypted_auth_code else ""
+                )
+                if not current_auth_code.strip():
+                    raise ValidationError("认证码（auth_code）不能为空")
             validate_ctp_fields(pending_ctp)
             changed_fields: list[str] = []
             for field, value in updates.items():
                 if getattr(row, field) != value:
                     changed_fields.append(field)
                 setattr(row, field, value)
+            if auth_required != old_auth_required:
+                changed_fields.append("auth_required")
+            row.auth_required = auth_required
             password_changed = (
                 isinstance(password_value, str) and password_value != ""
             )
@@ -825,7 +900,8 @@ class AccountService:
                 changed_fields.append("password")
             auth_code_changed = auth_code_text is not None
             if auth_code_text is not None:
-                row.encrypted_auth_code = encrypt(auth_code_text)
+                # 关闭认证时显式空串 = 清空；空值不加密（F-57：避免非空密文伪装已配置）。
+                row.encrypted_auth_code = encrypt(auth_code_text) if auth_code_text else ""
                 changed_fields.append("auth_code")
             # F80-D：profile 只影响 CTP 建连窗口；非法值 422，不静默回落。
             if payload.get("ctp_session_profile") is not None:
@@ -1398,7 +1474,7 @@ class AccountService:
             "broker_id": account.broker_id,
             "user_id": account.user_id,
             "password": decrypt(account.encrypted_password),
-            "app_id": account.app_id,
+            "app_id": account.app_id or "",
             "auth_code": decrypt(account.encrypted_auth_code) if account.encrypted_auth_code else "",
             "md_front": account.md_front,
             "trade_front": account.trade_front,
@@ -1537,7 +1613,7 @@ class AccountService:
                 "broker_id": row.broker_id,
                 "user_id": row.user_id,
                 "password": decrypt(row.encrypted_password),
-                "app_id": row.app_id,
+                "app_id": row.app_id or "",
                 "auth_code": decrypt(row.encrypted_auth_code) if row.encrypted_auth_code else "",
                 "md_front": row.md_front,
                 "trade_front": row.trade_front,

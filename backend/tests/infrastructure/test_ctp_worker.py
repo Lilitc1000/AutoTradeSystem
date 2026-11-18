@@ -128,12 +128,14 @@ def _install_fake_trader(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "openctp_ctp.thosttraderapi", module)
 
 
-def _config(tmp_path: Any) -> SimpleNamespace:
+def _config(
+    tmp_path: Any, *, app_id: str = "probe-app", auth_code: str = "0" * 16
+) -> SimpleNamespace:
     return SimpleNamespace(
         broker_id="9999",
         user_id="probe-user",
-        app_id="probe-app",
-        auth_code="0" * 16,
+        app_id=app_id,
+        auth_code=auth_code,
         password="not-a-real-credential",
         trade_front="tcp://127.0.0.1:1",
         flow_dir=str(tmp_path),
@@ -339,6 +341,37 @@ def test_on_rsp_error_without_error_id_does_not_emit_or_raise(monkeypatch: pytes
 
 
 # ---- F-114：认证/登录失败后必须重建（不能只 return 僵死） ----
+
+def test_empty_app_id_and_auth_code_still_authenticate(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """账号关闭认证时 AppID/AuthCode 为空：仍发 ReqAuthenticate 并原样带空值。"""
+    _install_worker_doubles(
+        monkeypatch,
+        on_ready=None,
+        auth_rsp=None,
+        login_rsp=None,
+        silent_auth=False,
+        silent_confirm=False,
+    )
+    q: queue.Queue[dict[str, Any]] = queue.Queue()
+    cmd_q: queue.Queue[dict[str, Any]] = queue.Queue()
+    W._run_td(
+        q,
+        cmd_q,
+        _config(tmp_path, app_id="", auth_code=""),
+        lifetime=0.05,
+    )
+
+    api = _FakeTraderApi.instances[-1]
+    auth_fields = [field for name, field in api.calls if name == "ReqAuthenticate"]
+    assert len(auth_fields) == 1
+    assert auth_fields[0].AppID == ""
+    assert auth_fields[0].AuthCode == ""
+    # 认证链必须继续登录并 READY，不能因空值跳过或短路。
+    assert any(name == "ReqUserLogin" for name, _ in api.calls)
+    assert any(item["type"] == W.READY for item in _drain(q))
+
 
 def test_auth_failure_reports_error_and_exits_worker(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any, caplog: pytest.LogCaptureFixture
