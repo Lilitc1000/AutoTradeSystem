@@ -39,7 +39,7 @@ function _scheduleListCacheIdleCleanup(): void {
 
 <script setup lang="ts">
 /** 行情中心列表（P1）：全部主力合约 + 搜索 + 走势预览，点击进详情页。 */
-import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import { useRouter } from "vue-router";
 import { NAlert, NButton, NInput, NSkeleton, NTag } from "naive-ui";
 import { useMarketStore } from "../stores/market";
@@ -55,6 +55,7 @@ import {
   type MarketCardModel,
 } from "../lib/market_list_cache";
 import { CATEGORY_ORDER, categoryOf, type Category } from "../lib/product_categories";
+import { prefetchSymbolViewWhenIdle } from "../lib/route_prefetch";
 
 const market = useMarketStore();
 const tradeAccounts = useTradeAccountsStore();
@@ -102,8 +103,12 @@ function refreshSparks() {
   sparkData.value = buildSparkMap(market.instruments, market.rawTickSeries(), _listCaches);
 }
 
-/** 品种列表加载/刷新后立即重建走势（首屏不等 1s）；tick 只由定时器驱动。 */
-watch(() => market.instruments, refreshSparks);
+/** 品种列表加载/刷新后立即重建走势（首屏不等 1s）；tick 只由定时器驱动。
+ *  同时在此调度详情模块预取：首屏卡片刻画完再空闲加载 SymbolView。 */
+watch(() => market.instruments, () => {
+  refreshSparks();
+  _scheduleDetailPrefetch();
+});
 
 /** 品种展示模型（价格/涨幅/颜色/走势）按输入引用缓存：
  *  高频 tick 时只重建「快照或走势变化」的那一个品种，未变化卡片复用原对象引用，
@@ -176,8 +181,95 @@ const countText = computed(() => {
   return `匹配 ${filtered.value.length} / 共 ${total} 个品种`;
 });
 
+/** 视口内卡片集合 + 搜索命中：作为 store 分批刷新时的优先集。
+ *  只影响应用顺序（价格最终全部落地），不改变数据正确性。
+ *  IntersectionObserver 不可用（jsdom/旧浏览器）时不设优先级，按入队顺序刷新。 */
+const pageRef = ref<HTMLElement | null>(null);
+const _visibleSymbols = new Set<string>();
+const _observedCards = new WeakSet<Element>();
+let _cardObserver: IntersectionObserver | null = null;
+let _priorityRaf: number | null = null;
+
+function _flushQuotePriority() {
+  const priority = new Set(_visibleSymbols);
+  // 只有搜索时才算「命中优先」：无搜索时全体品种等价，交给入队顺序即可，
+  // 否则优先集等于全集，分批顺序反而失去意义。
+  if (keyword.value.trim()) {
+    for (const model of filtered.value) priority.add(model.item.symbol);
+  }
+  market.setListQuotePriority([...priority]);
+}
+
+function _scheduleQuotePriority() {
+  if (_priorityRaf !== null) return;
+  if (typeof requestAnimationFrame !== "function") {
+    _flushQuotePriority();
+    return;
+  }
+  // 滚动时 IO 可能一次回调多条：合并到一帧，避免反复写 store 优先级。
+  _priorityRaf = requestAnimationFrame(() => {
+    _priorityRaf = null;
+    _flushQuotePriority();
+  });
+}
+
+/** 观察卡片可见性：滚动只更新集合，不触发组件重渲染。 */
+function _observeCards() {
+  if (typeof IntersectionObserver !== "function" || pageRef.value === null) return;
+  if (_cardObserver === null) {
+    _cardObserver = new IntersectionObserver(
+      (entries) => {
+        let changed = false;
+        for (const entry of entries) {
+          const symbol = (entry.target as HTMLElement).dataset.symbol;
+          if (!symbol) continue;
+          if (entry.isIntersecting === _visibleSymbols.has(symbol)) continue;
+          if (entry.isIntersecting) _visibleSymbols.add(symbol);
+          else _visibleSymbols.delete(symbol);
+          changed = true;
+        }
+        if (changed) _scheduleQuotePriority();
+      },
+      // 提前一屏预取：滚动时优先集先于卡片进入视口生效。
+      { rootMargin: "160px 0px" },
+    );
+  }
+  for (const el of pageRef.value.querySelectorAll<HTMLElement>('[data-testid="market-card"]')) {
+    if (_observedCards.has(el)) continue;
+    _observedCards.add(el);
+    _cardObserver.observe(el);
+  }
+}
+
+/** 分组/搜索变化后卡片 DOM 会增删：等 patch 完成再观察新卡片（同一元素只 observe 一次）。 */
+watch(
+  groups,
+  () => {
+    _scheduleQuotePriority();
+    void nextTick(_observeCards);
+  },
+  { flush: "post" },
+);
+
 function _open(symbol: string) {
   void router.push(`/market/${symbol}`);
+}
+
+/** 列表首屏稳定后空闲预取 SymbolView（只调度一次；不改变路由、不阻塞首屏）。
+ *  等已有品种才调度：首次进入等 instruments 到达，返回列表时直接命中；空列表不加载无用模块。 */
+let _prefetchScheduled = false;
+let _cancelPrefetch: (() => void) | null = null;
+
+function _scheduleDetailPrefetch() {
+  if (_prefetchScheduled || market.instruments.length === 0) return;
+  _prefetchScheduled = true;
+  _cancelPrefetch = prefetchSymbolViewWhenIdle();
+}
+
+/** 卡片 pointerenter：用户大概率马上点进详情，共享同一个空闲调度；
+ *  已在加载/已调度时 lib 内 no-op，不会重复 import。 */
+function _prefetchDetailOnHover() {
+  _scheduleDetailPrefetch();
 }
 
 /** 品种列表加载失败：区分「无品种」与「搜索无结果」，并提供重试。 */
@@ -188,32 +280,64 @@ const emptyNoMatch = computed(
   () => !market.loading && market.instruments.length > 0 && filtered.value.length === 0,
 );
 
+/** 卸载标记：`loadInstruments()` 在途时用户可能已离开列表页，其回调
+ *  不得再 `refreshList()` 重建 `watchQuotes`（否则离页后 SSE 连接复活、占用端点）；
+ *  未卸载时正常建连。首屏加载与用户重试共用同一 guard。 */
+let _disposed = false;
+
 async function retryInstruments() {
   await market.loadInstruments();
+  // 重试同样可能跨过离页：await 期间用户已离开列表，则不得重建订阅。
+  if (_disposed) return;
   if (!market.error) refreshList();
 }
 
 onMounted(() => {
+  _disposed = false;
   _activeView = _viewToken;
   // 返回列表：取消空闲清理，直接复用 tickSeries / 卡片模型 / sparkline 缓存。
   _cancelListCacheIdleCleanup();
   // 首屏立即用缓存/已有序列画出走势，不等 1s 节拍。
   refreshSparks();
   if (market.instruments.length === 0) {
-    // 品种加载完立即拉快照 + 建批量行情订阅，别让首屏空等 5s
-    void market.loadInstruments().then(refreshList);
+    // 品种加载完立即拉快照 + 建批量行情订阅，别让首屏空等 5s。
+    // 卸载 guard：await 期间离开页面时不得重建 watchQuotes（onUnmounted 已 stop）。
+    void market.loadInstruments().then(() => {
+      if (_disposed) return;
+      refreshList();
+    });
   } else {
     refreshList();
   }
   _quotePoll = window.setInterval(pollQuotes, 5000);
   _sparkTimer = window.setInterval(refreshSparks, SPARK_REFRESH_MS);
+  _scheduleQuotePriority();
+  void nextTick(_observeCards);
+  // 返回列表时品种已在 store：可立即调度空闲预取（首次进入由 instruments watch 调度）。
+  _scheduleDetailPrefetch();
 });
 
 onUnmounted(() => {
+  _disposed = true;
   if (_activeView === _viewToken) _activeView = null;
+  // 取消尚未触发的预取调度；已开始的 import 不中断（chunk 缓存仍可复用）。
+  // 同时复位调度标记：lib 的取消函数已复位内部 idle 标记，重新进入列表时可再次调度
+  // （成功/失败用尽时 lib 会短路，不会重复 import）。
+  _cancelPrefetch?.();
+  _cancelPrefetch = null;
+  _prefetchScheduled = false;
   // 切页关掉批量行情 SSE（否则持续占用 Redis pubsub/内存），但**保留** tickSeries：
   // 60s 内返回列表可直接复用，避免重建 86 条 sparkline；超时由 store 空闲清理。
   market.stopQuoteWatch();
+  // 优先级只服务本页：离页后清空，避免残留集合影响其他入口的刷新顺序。
+  market.setListQuotePriority([]);
+  if (_priorityRaf !== null && typeof cancelAnimationFrame === "function") {
+    cancelAnimationFrame(_priorityRaf);
+  }
+  _priorityRaf = null;
+  _cardObserver?.disconnect();
+  _cardObserver = null;
+  _visibleSymbols.clear();
   if (_quotePoll !== null) window.clearInterval(_quotePoll);
   if (_sparkTimer !== null) window.clearInterval(_sparkTimer);
   _sparkTimer = null;
@@ -222,7 +346,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="market-page">
+  <div ref="pageRef" class="market-page">
     <div class="market-toolbar">
       <n-input v-model:value="keyword" placeholder="搜索品种代码或名称，如 rb / 螺纹钢" clearable style="max-width: 360px" />
       <span class="text-tertiary" style="font-size: 12px" data-testid="market-count">
@@ -272,6 +396,8 @@ onUnmounted(() => {
             v-memo="[model]"
             class="market-card"
             data-testid="market-card"
+            :data-symbol="model.item.symbol"
+            @pointerenter="_prefetchDetailOnHover"
             @click="_open(model.item.symbol)"
           >
             <div class="mc-head">
@@ -368,6 +494,12 @@ onUnmounted(() => {
   transition: var(--transition);
   /* 显式声明可交互：父级/全局若有 pointer-events:none（如加载遮罩残留）不得波及卡片 */
   pointer-events: auto;
+  /* 86 张卡片只渲染视口附近：跳过屏外卡片的布局/绘制，滚动与高频 tick 不再触发
+   * 全量 layout。整数高度按卡片实际内容约 160px 估，`auto` 让浏览器记住真实尺寸，
+   * 未支持 auto 关键字的浏览器回退到固定估值（不会塌成 0 引起滚动条跳动）。 */
+  content-visibility: auto;
+  contain-intrinsic-size: 160px;
+  contain-intrinsic-size: auto 160px;
 }
 /* hover 必须独立成块、放在 `.market-card` 之后：任何后置的通用卡片规则不得覆盖它 */
 .market-card:hover {

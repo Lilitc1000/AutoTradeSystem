@@ -3,6 +3,8 @@
  * SSE 订阅分两档：
  *  - 列表页：只订阅单频道 `md.quotes.batch`（tq_stream 200–500ms 汇总全品种），
  *    SSE 连接数恒为 1；批量帧按 BULK_TICK_FLUSH_MS 合并，无变化品种不重复写；
+ *    合并窗口到期后**分批**应用（每帧最多 BULK_TICK_MAX_SYMBOLS_PER_FRAME 个品种，
+ *    可见/搜索命中优先），剩余顺延到下一 rAF 帧，避免 86 品种一次写入形成长任务；
  *  - 详情页：仍订阅 `md.tick.{symbol}` + `md.bar.{symbol}`，逐笔即时更新与 K 线。
  *
  * 账号上下文不变量（F80）：quotes/tickSeries 与 active 账号的行情环境绑定；
@@ -46,6 +48,24 @@ import {
 } from "../lib/realtime_bar";
 import { effectiveEnvironment } from "../lib/accountEnvironment";
 import { MARKET_LIST_CACHE_IDLE_MS } from "../lib/market_list_cache";
+import {
+  diagApplied,
+  diagDropped,
+  diagFlush,
+  diagListFlush,
+  diagListPending,
+  diagQueued,
+  diagReceived,
+  resetMarketDiag,
+} from "../lib/market_diag";
+import {
+  isFinalFrame,
+  mergePendingBar,
+  mergePendingTick,
+  pendingBarFrames,
+  type PendingBar,
+  type PendingTick,
+} from "../lib/realtime_queue";
 import { setNightOverride } from "../lib/trading_sessions";
 import { useTradeAccountsStore } from "./tradeAccounts";
 
@@ -66,9 +86,22 @@ const BULK_TICK_SERIES_CAP = 600;
  *  250ms 是「价格文本仍跟手」与「列表重渲染次数」的折中：走势图由 MarketView
  *  单独按 1s 节流刷新（SPARK_REFRESH_MS），不受该窗口影响。 */
 export const BULK_TICK_FLUSH_MS = 250;
+/** 单帧最多应用的列表品种数（16–32 区间）：86 品种一次性同步写入会形成长任务，
+ *  拖住滚动/hover。超出部分顺延到下一 rAF 帧继续（价格最终全部应用，不丢更新）；
+ *  页面通过 `setListQuotePriority` 把当前可见/搜索命中的品种排到前面。 */
+export const BULK_TICK_MAX_SYMBOLS_PER_FRAME = 24;
 /** 分时序列缓存驻留品种数上限：列表 86 品种 + 详情品种仍远低于该值；
  *  超出时按旧序列淘汰，防止长期运行后 tickSeries 无限增长。 */
 export const TICK_SERIES_SYMBOL_CAP = 128;
+/** 详情页实时 bar 默认只处理分时依赖的周期（1m/5m）；当前图表周期由页面补充。
+ *  其他周期的实时帧直接丢弃，切回时由 REST 加载——避免 8 个周期同时增量更新主线程。 */
+export const DEFAULT_REALTIME_INTERVALS: readonly string[] = ["1m", "5m"];
+/** 实时帧合并 flush 的兜底间隔：后台标签页 rAF 不触发，靠该定时器保证数据不积压。 */
+export const REALTIME_FLUSH_FALLBACK_MS = 100;
+/** 单次 flush 最多应用的帧数：超出后丢弃 forming/旧帧，final 与末根顺延到下一帧。 */
+export const REALTIME_FLUSH_MAX_ITEMS = 200;
+/** 单次 flush 的同步预算（ms）：超出即停止应用，避免一帧长任务阻塞交互。 */
+export const REALTIME_FLUSH_BUDGET_MS = 8;
 
 /** 分时序列锁定质量：REST 快照不可用/过期/研究时，SSE tick 即使被合并采纳，
  *  也不得再向 tickSeries 追加价格（否则分时图会用过期/研究 tick 续画，伪装实时）。
@@ -89,8 +122,18 @@ export const useMarketStore = defineStore("market", () => {
   let _poll: number | null = null;
   /** 当前订阅的品种（账号切换时据此重建 SSE 连接）。 */
   let _watchedSymbol: string | null = null;
+  /** 详情页实时帧需要处理的周期集合（当前图表周期 + 1m/5m）；其他周期帧直接丢弃。 */
+  let _watchedIntervals = new Set<string>(DEFAULT_REALTIME_INTERVALS);
   /** 订阅代际：stopWatch/重建后递增，旧连接迟到帧一律丢弃。 */
   let _watchSeq = 0;
+  /** 详情页实时帧合并队列：SSE 回调只入队（按 symbol / 周期保留最新），
+   *  rAF 或 100ms 定时器一次性应用，避免逐帧触发 quotes/tickSeries/bars 的响应式写入。 */
+  let _tickQueue = new Map<string, PendingTick>();
+  let _barQueue = new Map<string, PendingBar>();
+  let _flushRaf: number | null = null;
+  let _flushTimer: number | null = null;
+  /** rAF 是原生 API 还是 setTimeout 桥接（无 rAF 环境/测试替身）。 */
+  let _flushFrameIsRaf = false;
   /** 列表批量订阅（行情中心）：单频道 `md.quotes.batch`，SSE 连接数恒为 1。 */
   let _bulkUnsub: (() => void) | null = null;
   let _bulkSeq = 0;
@@ -101,6 +144,14 @@ export const useMarketStore = defineStore("market", () => {
    *  quotes/tickSeries。只合并「响应式写入时机」，不合并数据本身——分时序列仍逐点保留。 */
   let _bulkTickQueue = new Map<string, QuoteSnapshot[]>();
   let _bulkFlushTimer: number | null = null;
+  /** 分批刷新的下一帧句柄（rAF / 16ms 兜底）：窗口到期后每帧只应用一部分品种。 */
+  let _bulkFlushFrame: number | null = null;
+  /** 上句柄是原生 rAF 还是 setTimeout 桥接（测试替身/后台标签页）。 */
+  let _bulkFlushFrameIsRaf = false;
+  /** 后台标签页 rAF 暂停时的兜底定时器：保证剩余品种仍会被消化，不逐帧积压。 */
+  let _bulkFlushFallback: number | null = null;
+  /** 当前可见/搜索命中的品种：分批时排到前面，先保证用户眼前的价格跟手。 */
+  let _bulkPriority = new Set<string>();
   /** 每品种最近一次入队的行情内容签名：batch 一次变化会重发整批 86 品种，
    *  内容未变的品种不得重复追加分时点/重复写 quotes。账号切换时清空。 */
   const _bulkQuoteSig = new Map<string, string>();
@@ -201,10 +252,12 @@ export const useMarketStore = defineStore("market", () => {
     tickSeries.value = {};
     _lastQuoteMs.clear();
     _bulkQuoteSig.clear();
+    // 旧账号的实时帧不得在新账号上下文里 flush。
+    _clearRealtimeQueues();
     _cancelBulkIdleCleanup();
     // 旧账号/旧环境的 SSE 连接必须停掉；仍在看详情页/行情列表时用新上下文重连。
     const watching = _watchedSymbol;
-    if (watching !== null) watchSymbol(watching);
+    if (watching !== null) watchSymbol(watching, [..._watchedIntervals]);
     const bulk = _watchedQuotes;
     if (bulk !== null) watchQuotes(bulk);
   }
@@ -460,11 +513,204 @@ export const useMarketStore = defineStore("market", () => {
     _touchBarKey(key);
   }
 
+  // ---- 详情页实时帧合并（md.tick / md.bar → 单帧 flush）-------------------
+
+  function _rafFlush(callback: () => void): number {
+    if (typeof requestAnimationFrame === "function") {
+      _flushFrameIsRaf = true;
+      return requestAnimationFrame(() => callback());
+    }
+    _flushFrameIsRaf = false;
+    return window.setTimeout(callback, 16);
+  }
+
+  function _cancelRafFlush(id: number) {
+    if (_flushFrameIsRaf && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(id);
+      return;
+    }
+    window.clearTimeout(id);
+  }
+
+  function _clearFlushHandles() {
+    if (_flushRaf !== null) {
+      _cancelRafFlush(_flushRaf);
+      _flushRaf = null;
+    }
+    if (_flushTimer !== null) {
+      window.clearTimeout(_flushTimer);
+      _flushTimer = null;
+    }
+  }
+
+  function _queuedCount(): number {
+    return _tickQueue.size + _barQueue.size;
+  }
+
+  /** 入队后安排一次 flush：优先 rAF（与渲染同帧），100ms 定时器兜底后台标签页。 */
+  function _scheduleRealtimeFlush() {
+    diagQueued(_queuedCount());
+    if (_flushRaf !== null || _flushTimer !== null) return;
+    _flushRaf = _rafFlush(flushRealtimeQueue);
+    _flushTimer = window.setTimeout(flushRealtimeQueue, REALTIME_FLUSH_FALLBACK_MS);
+  }
+
+  /** 丢弃待 flush 帧与句柄（stopWatch/切账号/重建订阅）：旧上下文帧不得写进新上下文。 */
+  function _clearRealtimeQueues() {
+    _clearFlushHandles();
+    _tickQueue = new Map();
+    _barQueue = new Map();
+    diagQueued(0);
+  }
+
+  function _enqueueTick(symbol: string, tick: QuoteSnapshot) {
+    const result = mergePendingTick(_tickQueue.get(symbol), tick, Date.now());
+    _tickQueue.set(symbol, result.entry);
+    if (result.dropped > 0) diagDropped(result.dropped);
+    _scheduleRealtimeFlush();
+  }
+
+  function _enqueueBar(symbol: string, payload: RealtimeBarPayload) {
+    // 迟到/串线的其他品种帧：不进入队列。
+    if (typeof payload.symbol === "string" && payload.symbol !== symbol) {
+      diagDropped();
+      return;
+    }
+    const interval = barIntervalKey(payload.interval_minutes);
+    if (interval === null) {
+      diagDropped();
+      return;
+    }
+    // 需求：只处理当前图表周期 + 分时依赖的 1m/5m；其他周期切回时由 REST 加载。
+    if (!_watchedIntervals.has(interval)) {
+      diagDropped(1, true);
+      return;
+    }
+    const key = `${symbol}@${interval}`;
+    const result = mergePendingBar(_barQueue.get(key), payload, Date.now());
+    _barQueue.set(key, result.entry);
+    if (result.dropped > 0) diagDropped(result.dropped);
+    _scheduleRealtimeFlush();
+  }
+
+  /**
+   * 应用队列内累积的实时帧（rAF/100ms 定时器或测试显式调用）。
+   *
+   * 预算：单次最多 `REALTIME_FLUSH_MAX_ITEMS` 帧或 `REALTIME_FLUSH_BUDGET_MS` 同步耗时；
+   * 超出时丢弃 forming/旧帧，只把 final 与末根回填到下一帧，防止长任务卡住交互。
+   */
+  function flushRealtimeQueue() {
+    _clearFlushHandles();
+    if (_tickQueue.size === 0 && _barQueue.size === 0) {
+      diagQueued(0);
+      return;
+    }
+    const startedAt = Date.now();
+    const epoch = _epoch;
+    const ticks = _tickQueue;
+    const bars = _barQueue;
+    _tickQueue = new Map();
+    _barQueue = new Map();
+    diagQueued(0);
+    let lag = 0;
+    let applied = 0;
+
+    // 窗口内发生账号切换（watch flush:"sync"）：整批丢弃，不写新上下文。
+    if (epoch !== _epoch) return;
+
+    for (const [symbol, entry] of ticks) {
+      lag = Math.max(lag, startedAt - entry.at);
+      _applyTick(symbol, entry.tick, TICK_SERIES_CAP);
+      applied += 1;
+      diagApplied();
+    }
+
+    // final 优先应用（定稿不能因预算丢弃），其次末根。
+    const jobs: Array<{ key: string; symbol: string; payload: RealtimeBarPayload }> = [];
+    for (const [key, entry] of bars) {
+      lag = Math.max(lag, startedAt - entry.latestAt);
+      const symbol = key.slice(0, key.indexOf("@"));
+      for (const payload of pendingBarFrames(entry)) {
+        jobs.push({ key, symbol, payload });
+      }
+    }
+    jobs.sort(
+      (left, right) =>
+        Number(isFinalFrame(right.payload)) - Number(isFinalFrame(left.payload)),
+    );
+
+    // 只回填「尚未应用」的那部分帧：final 全部保留（同 key 可能连续定稿多根），
+    // 末根也保留；已应用的帧不能整 entry 再塞回队列，否则下一轮会重复应用。
+    const deferred = new Map<
+      string,
+      { latest: RealtimeBarPayload | null; latestAt: number; finals: RealtimeBarPayload[] }
+    >();
+    for (const job of jobs) {
+      const overBudget =
+        applied >= REALTIME_FLUSH_MAX_ITEMS ||
+        Date.now() - startedAt >= REALTIME_FLUSH_BUDGET_MS;
+      if (overBudget) {
+        // final 与末根顺延到下一帧；其余（forming/旧帧）直接丢弃并计数。
+        const entry = bars.get(job.key);
+        if (entry === undefined) {
+          diagDropped();
+          continue;
+        }
+        if (job.payload === entry.latest) {
+          let pending = deferred.get(job.key);
+          if (pending === undefined) {
+            pending = { latest: null, latestAt: entry.latestAt, finals: [] };
+            deferred.set(job.key, pending);
+          }
+          pending.latest = job.payload;
+          continue;
+        }
+        if (isFinalFrame(job.payload)) {
+          let pending = deferred.get(job.key);
+          if (pending === undefined) {
+            pending = { latest: null, latestAt: entry.latestAt, finals: [] };
+            deferred.set(job.key, pending);
+          }
+          pending.finals.push(job.payload);
+          continue;
+        }
+        diagDropped();
+        continue;
+      }
+      _applyBar(job.symbol, job.payload);
+      applied += 1;
+      diagApplied();
+    }
+    if (deferred.size > 0) {
+      for (const [key, pending] of deferred) {
+        const entry = bars.get(key);
+        if (entry === undefined) continue;
+        // latest 未进入 deferred 说明它已在预算内应用；用原末根占位可保留 finals 队列
+        // （pendingBarFrames 会按 ts 去重，重复末根是幂等的）。
+        _barQueue.set(key, {
+          latest: pending.latest ?? entry.latest,
+          latestAt: pending.latestAt,
+          finals: pending.finals,
+        });
+      }
+      // 剩余必须帧（final/末根）顺延到下一帧，不让它们等到下一次 SSE 帧。
+      _scheduleRealtimeFlush();
+    }
+
+    diagFlush(Date.now() - startedAt, lag);
+  }
+
   /** 实时订阅（md.tick.{symbol} + md.bar.{symbol}）：快照/分时增量 + K 线更新。
-   *  后端单连接频道上限 20，这里只有 2 个频道，安全。 */
-  function watchSymbol(symbol: string) {
+   *  后端单连接频道上限 20，这里只有 2 个频道，安全。
+   *  `intervals` = 需要实时处理的周期（页面传当前图表周期 + 1m/5m；缺省仅 1m/5m）。 */
+  function watchSymbol(symbol: string, intervals: readonly string[] = DEFAULT_REALTIME_INTERVALS) {
     stopWatch();
     _watchedSymbol = symbol;
+    _watchedIntervals = new Set(
+      intervals.length > 0 ? intervals : DEFAULT_REALTIME_INTERVALS,
+    );
+    // 重新进入/切换品种：诊断计数从头统计，F12 现场判断当前品种的合并效果。
+    resetMarketDiag();
     const epoch = _epoch;
     const seq = ++_watchSeq;
     const tickChannel = `md.tick.${symbol}`;
@@ -477,15 +723,33 @@ export const useMarketStore = defineStore("market", () => {
         if (epoch !== _epoch) return;
         if (!msg.payload) return;
         if (msg.channel === barChannel) {
-          _applyBar(symbol, msg.payload as unknown as RealtimeBarPayload);
+          // 只入队（轻量），合并后由 flush 统一应用，避免逐帧同步合并。
+          diagReceived();
+          _enqueueBar(symbol, msg.payload as unknown as RealtimeBarPayload);
           return;
         }
         if (msg.channel !== tickChannel) return;
-        _applyTick(symbol, msg.payload as unknown as QuoteSnapshot, TICK_SERIES_CAP);
+        diagReceived();
+        _enqueueTick(symbol, msg.payload as unknown as QuoteSnapshot);
       },
     });
     // SSE 之外的兜底轮询（断线/慢网时保持数据新鲜）
     _poll = window.setInterval(() => void refreshQuote(symbol), 10000);
+  }
+
+  /** 切周期后更新需要实时处理的周期集合（不重建 SSE）。
+   *  已入队但不再需要的周期帧一并丢弃。 */
+  function setWatchIntervals(intervals: readonly string[]) {
+    const next = new Set(intervals.filter((item) => item.length > 0));
+    if (next.size === 0) for (const item of DEFAULT_REALTIME_INTERVALS) next.add(item);
+    _watchedIntervals = next;
+    for (const key of [..._barQueue.keys()]) {
+      const interval = key.slice(key.indexOf("@") + 1);
+      if (next.has(interval)) continue;
+      _barQueue.delete(key);
+      diagDropped(1, true);
+    }
+    diagQueued(_queuedCount());
   }
 
   function stopWatch() {
@@ -493,6 +757,8 @@ export const useMarketStore = defineStore("market", () => {
     _unsub = null;
     _watchedSymbol = null;
     _watchSeq += 1;
+    // 旧订阅的未处理帧一律丢弃：stop 之后 flush 不得再写旧品种/旧账号。
+    _clearRealtimeQueues();
     if (_poll !== null) {
       window.clearInterval(_poll);
       _poll = null;
@@ -525,22 +791,108 @@ export const useMarketStore = defineStore("market", () => {
     );
   }
 
-  /** 应用窗口内累积的批量 tick。退出列表/切账号时由 stopQuoteWatch 直接丢弃，
-   *  不在这里强制 flush（离页后写盘没有意义，反而会在卸载后触发渲染）。 */
+  /** 分批刷新的下一帧：优先 rAF（与渲染同帧），无 rAF 环境退化为 16ms 定时器；
+   *  另设 100ms 兜底——后台标签页 rAF 暂停时继续消化队列，避免每品种帧无限积压。 */
+  function _scheduleBulkFlushFrame() {
+    diagListPending(_bulkTickQueue.size);
+    if (_bulkFlushFrame !== null) return;
+    if (typeof requestAnimationFrame === "function") {
+      _bulkFlushFrameIsRaf = true;
+      _bulkFlushFrame = requestAnimationFrame(() => {
+        _bulkFlushFrame = null;
+        _clearBulkFlushFallback();
+        _flushBulkFrame();
+      });
+    } else {
+      _bulkFlushFrameIsRaf = false;
+      _bulkFlushFrame = window.setTimeout(() => {
+        _bulkFlushFrame = null;
+        _flushBulkFrame();
+      }, 16);
+    }
+    _bulkFlushFallback = window.setTimeout(() => {
+      _bulkFlushFallback = null;
+      _cancelBulkFlushFrame();
+      _flushBulkFrame();
+    }, REALTIME_FLUSH_FALLBACK_MS);
+  }
+
+  function _clearBulkFlushFallback() {
+    if (_bulkFlushFallback === null) return;
+    window.clearTimeout(_bulkFlushFallback);
+    _bulkFlushFallback = null;
+  }
+
+  function _cancelBulkFlushFrame() {
+    _clearBulkFlushFallback();
+    if (_bulkFlushFrame === null) return;
+    if (_bulkFlushFrameIsRaf && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(_bulkFlushFrame);
+    } else {
+      window.clearTimeout(_bulkFlushFrame);
+    }
+    _bulkFlushFrame = null;
+  }
+
+  /** 待应用品种的应用顺序：可见/搜索命中优先，其余保持入队顺序。
+   *  队列长度上限就是品种总数（86），每帧重建顺序的开销可忽略。 */
+  function _bulkFlushOrder(): string[] {
+    if (_bulkPriority.size === 0) return [..._bulkTickQueue.keys()];
+    const priority: string[] = [];
+    const rest: string[] = [];
+    for (const symbol of _bulkTickQueue.keys()) {
+      (_bulkPriority.has(symbol) ? priority : rest).push(symbol);
+    }
+    return priority.concat(rest);
+  }
+
+  /** 应用一帧批量 tick：最多 `BULK_TICK_MAX_SYMBOLS_PER_FRAME` 个品种，
+   *  剩余品种顺延到下一帧继续——价格最终全部应用，窗口内到达的帧不丢。 */
+  function _flushBulkFrame() {
+    if (_bulkTickQueue.size === 0) {
+      diagListPending(0);
+      return;
+    }
+    const startedAt = Date.now();
+    const epoch = _epoch;
+    const order = _bulkFlushOrder();
+    const limit = Math.min(BULK_TICK_MAX_SYMBOLS_PER_FRAME, order.length);
+    for (let i = 0; i < limit; i += 1) {
+      const symbol = order[i];
+      const ticks = _bulkTickQueue.get(symbol);
+      if (ticks === undefined) continue;
+      _bulkTickQueue.delete(symbol);
+      // 窗口内发生账号切换：旧账号帧整批丢弃（watch flush:"sync" 已清空队列，双保险）。
+      if (epoch !== _epoch) {
+        _clearBulkTicks();
+        return;
+      }
+      for (const tick of ticks) _applyBatchTick(symbol, tick);
+    }
+    if (_bulkTickQueue.size > 0) {
+      diagListFlush(Date.now() - startedAt, _bulkTickQueue.size);
+      _scheduleBulkFlushFrame();
+      return;
+    }
+    diagListFlush(Date.now() - startedAt, 0);
+  }
+
+  /** 应用窗口内累积的批量 tick（窗口到期/测试显式调用）。
+   *  退出列表/切账号时由 stopQuoteWatch 直接丢弃，不在这里强制 flush
+   *  （离页后写盘没有意义，反而会在卸载后触发渲染）。 */
   function flushBulkTicks() {
     if (_bulkFlushTimer !== null) {
       window.clearTimeout(_bulkFlushTimer);
       _bulkFlushTimer = null;
     }
-    if (_bulkTickQueue.size === 0) return;
-    const pending = _bulkTickQueue;
-    _bulkTickQueue = new Map();
-    const epoch = _epoch;
-    for (const [symbol, ticks] of pending) {
-      // 窗口内发生账号切换：旧账号帧整批丢弃。
-      if (epoch !== _epoch) return;
-      for (const tick of ticks) _applyBatchTick(symbol, tick);
-    }
+    _cancelBulkFlushFrame();
+    _flushBulkFrame();
+  }
+
+  /** 列表分批优先集：当前可见/搜索命中的品种先刷新（只有列表页调用）。
+   *  空数组表示无特别优先，全部按入队顺序；优先级只影响顺序，不影响正确性。 */
+  function setListQuotePriority(symbols: readonly string[]) {
+    _bulkPriority = new Set(symbols.filter((symbol) => symbol.length > 0));
   }
 
   /** 丢弃待合并帧与定时器（离页/切账号/重建订阅）。 */
@@ -550,6 +902,8 @@ export const useMarketStore = defineStore("market", () => {
       window.clearTimeout(_bulkFlushTimer);
       _bulkFlushTimer = null;
     }
+    _cancelBulkFlushFrame();
+    diagListPending(0);
   }
 
   /** 取消「离开列表后的空闲清理」（返回列表/重建订阅/切账号）。 */
@@ -671,9 +1025,13 @@ export const useMarketStore = defineStore("market", () => {
     refreshQuote,
     releaseSymbol,
     watchSymbol,
+    setWatchIntervals,
+    /** 立即应用待合并的实时帧（测试/诊断；生产由 rAF 或 100ms 定时器触发）。 */
+    flushRealtime: flushRealtimeQueue,
     stopWatch,
     watchQuotes,
     stopQuoteWatch,
+    setListQuotePriority,
     rawTickSeries,
   };
 });

@@ -6,10 +6,13 @@ import { createPinia, setActivePinia } from "pinia";
 import { useAuthStore } from "../src/stores/auth";
 import {
   BULK_TICK_FLUSH_MS,
+  BULK_TICK_MAX_SYMBOLS_PER_FRAME,
+  REALTIME_FLUSH_FALLBACK_MS,
   TICK_SERIES_SYMBOL_CAP,
   useMarketStore,
   type TickPoint,
 } from "../src/stores/market";
+import { marketDiag, resetMarketDiag } from "../src/lib/market_diag";
 import { MARKET_LIST_CACHE_IDLE_MS } from "../src/lib/market_list_cache";
 import { useTradeAccountsStore } from "../src/stores/tradeAccounts";
 import type { QuoteSnapshot } from "../src/api/market";
@@ -73,18 +76,40 @@ class FakeEventSource {
   }
 }
 
-/** 批量 tick 走 100ms 合并窗口：推进假定时器才会真正写入 quotes/tickSeries。 */
+/** 批量 tick 走 250ms 合并窗口：推进假定时器才会真正写入 quotes/tickSeries。 */
 function flushBulkTicks(): void {
   vi.advanceTimersByTime(BULK_TICK_FLUSH_MS);
+}
+
+/** 分批刷新：窗口到期后的第一帧只应用部分品种，剩余由 rAF（假定时器 16ms）续帧。
+ *  推进若干帧把队列清空（86 品种最多 4 帧）。 */
+function flushBulkFrames(): void {
+  for (let i = 0; i < 8; i += 1) vi.advanceTimersByTime(20);
+}
+
+/** 实时帧（md.tick/md.bar）入队后由 rAF/100ms 合并 flush；单测同步推进一次。 */
+function flushRealtime(): void {
+  useMarketStore().flushRealtime();
 }
 
 function emit(source: FakeEventSource, payload: Record<string, unknown>): void {
   source.onmessage?.({
     data: JSON.stringify({ channel: "md.tick.rb", payload }),
   } as MessageEvent);
+  flushRealtime();
 }
 
 function emitChannel(
+  source: FakeEventSource,
+  channel: string,
+  payload: Record<string, unknown>,
+): void {
+  source.onmessage?.({ data: JSON.stringify({ channel, payload }) } as MessageEvent);
+  flushRealtime();
+}
+
+/** 只入队、不 flush：burst 用例断言「回调同步阶段不写状态」。 */
+function emitRaw(
   source: FakeEventSource,
   channel: string,
   payload: Record<string, unknown>,
@@ -707,7 +732,8 @@ describe("market store 实时 K 线（md.bar）", () => {
       "rb@1m": [barRow("2026-11-13T09:30:00", 3000)],
       "rb@day": [barRow("2026-11-12T00:00:00", 2900)],
     };
-    market.watchSymbol("rb");
+    // 当前周期 day + 分时依赖的 1m/5m 才在实时白名单内。
+    market.watchSymbol("rb", ["day", "1m", "5m"]);
     const source = FakeEventSource.last!;
     const currentBefore = market.bars["rb@1m"];
     const dayBefore = market.bars["rb@day"];
@@ -734,7 +760,7 @@ describe("market store 实时 K 线（md.bar）", () => {
     expect(evaluations).toBe(1);
   });
 
-  it("页面全部周期（含 30m）都由 md.bar 增量更新", () => {
+  it("显式声明全部周期时都由 md.bar 增量更新（切周期由页面补充白名单）", () => {
     const market = useMarketStore();
     const periods: [number, string][] = [
       [1, "1m"],
@@ -752,7 +778,7 @@ describe("market store 实时 K 线（md.bar）", () => {
         [barRow("2026-11-13T09:30:00", 3000)],
       ]),
     );
-    market.watchSymbol("rb");
+    market.watchSymbol("rb", periods.map(([, key]) => key));
     const source = FakeEventSource.last!;
 
     for (const [minutes, key] of periods) {
@@ -904,6 +930,118 @@ describe("market store 列表批量行情（md.quotes.batch）", () => {
     expect(FakeEventSource.instances).toHaveLength(1);
     const raw = FakeEventSource.last!.url.split("channels=")[1] ?? "";
     expect(decodeURIComponent(raw)).toBe("md.quotes.batch");
+  });
+
+  it("54 品种批量帧分批应用：单帧最多 24 个品种，剩余下一帧继续且价格不丢", () => {
+    resetMarketDiag();
+    const market = useMarketStore();
+    const symbols = Array.from({ length: 54 }, (_, i) => `s${i}`);
+    market.watchQuotes(symbols);
+    const source = FakeEventSource.last!;
+    const base = Date.parse("2026-11-13T09:00:00");
+    // 每品种窗口内两帧：分批只延后应用，不丢任何一帧。
+    for (const [index, symbol] of symbols.entries()) {
+      emitBatch(source, [
+        batchEntry({ symbol, ts: new Date(base + index * 1000).toISOString(), last: "3000" }),
+      ]);
+      emitBatch(source, [
+        batchEntry({
+          symbol,
+          ts: new Date(base + index * 1000 + 500).toISOString(),
+          last: "3001",
+        }),
+      ]);
+    }
+    expect(market.quotes).toEqual({});
+
+    // 窗口到期只应用第一帧：品种数不超过每帧上限，其余进入待应用队列。
+    flushBulkTicks();
+    expect(Object.keys(market.quotes)).toHaveLength(BULK_TICK_MAX_SYMBOLS_PER_FRAME);
+    expect(marketDiag().listFrames).toBe(1);
+    expect(marketDiag().listPending).toBe(
+      symbols.length - BULK_TICK_MAX_SYMBOLS_PER_FRAME,
+    );
+
+    // 后续 rAF 帧继续应用：价格/分时点最终全部落地，无丢失。
+    flushBulkFrames();
+    expect(Object.keys(market.quotes)).toHaveLength(symbols.length);
+    for (const symbol of symbols) {
+      expect(market.quotes[symbol]?.last).toBe("3001");
+      expect(market.tickSeries[symbol]).toHaveLength(2);
+    }
+    expect(marketDiag().listFrames).toBeGreaterThan(1);
+    expect(marketDiag().listPending).toBe(0);
+    expect(marketDiag().listFlushMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it("可见/搜索命中品种优先：排在订阅顺序末尾也先进第一帧", () => {
+    const market = useMarketStore();
+    const symbols = Array.from({ length: 54 }, (_, i) => `s${i}`);
+    market.watchQuotes(symbols);
+    const source = FakeEventSource.last!;
+    // 页面把视口内（或搜索命中）的品种交给 store 优先刷新。
+    market.setListQuotePriority(["s50", "s51"]);
+    for (const symbol of symbols) {
+      emitBatch(source, [batchEntry({ symbol, last: "3100" })]);
+    }
+
+    flushBulkTicks();
+
+    // 订阅顺序末尾的两只品种已经拿到价格，首批仍留有未应用品种（分批生效）。
+    expect(market.quotes.s50?.last).toBe("3100");
+    expect(market.quotes.s51?.last).toBe("3100");
+    expect(marketDiag().listPending).toBeGreaterThan(0);
+
+    flushBulkFrames();
+    expect(Object.keys(market.quotes)).toHaveLength(symbols.length);
+    expect(marketDiag().listPending).toBe(0);
+  });
+
+  it("后台标签页 rAF 不触发时，100ms 兜底继续消化分批队列", () => {
+    const market = useMarketStore();
+    const symbols = Array.from({ length: 54 }, (_, i) => `s${i}`);
+    market.watchQuotes(symbols);
+    const source = FakeEventSource.last!;
+    for (const symbol of symbols) {
+      emitBatch(source, [batchEntry({ symbol, last: "3300" })]);
+    }
+    // 模拟后台标签页：rAF 永不回调（因此分批剩余只能靠兜底定时器推进）。
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 1);
+    const cancel = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+    try {
+      flushBulkTicks();
+      expect(marketDiag().listPending).toBeGreaterThan(0);
+
+      for (let i = 0; i < 3; i += 1) {
+        vi.advanceTimersByTime(REALTIME_FLUSH_FALLBACK_MS);
+      }
+      expect(Object.keys(market.quotes)).toHaveLength(symbols.length);
+      expect(marketDiag().listPending).toBe(0);
+    } finally {
+      raf.mockRestore();
+      cancel.mockRestore();
+    }
+  });
+
+  it("stopQuoteWatch 丢弃分批剩余并取消后续帧（离页后不再写行情）", () => {
+    const market = useMarketStore();
+    const symbols = Array.from({ length: 54 }, (_, i) => `s${i}`);
+    market.watchQuotes(symbols);
+    const source = FakeEventSource.last!;
+    for (const symbol of symbols) {
+      emitBatch(source, [batchEntry({ symbol, last: "3200" })]);
+    }
+
+    flushBulkTicks();
+    const applied = Object.keys(market.quotes).length;
+    expect(applied).toBe(BULK_TICK_MAX_SYMBOLS_PER_FRAME);
+
+    market.stopQuoteWatch();
+    flushBulkFrames();
+
+    // 离页后不再续帧：剩余品种不得在卸载后写入（避免无意义渲染）。
+    expect(Object.keys(market.quotes)).toHaveLength(applied);
+    expect(marketDiag().listPending).toBe(0);
   });
 
   it("batch 帧在合并窗口内不写入，窗口结束后写入且不丢同品种多帧", () => {
@@ -1179,5 +1317,230 @@ describe("market store 列表批量行情（md.quotes.batch）", () => {
 
     flushBulkTicks();
     expect(market.quotes.hc?.last).toBe("3300");
+  });
+});
+
+describe("market store 详情页高频 burst 合并", () => {
+  it("1000 条 tick：回调只入队，flush 后只应用最新一条（不阻塞主线程）", () => {
+    const market = useMarketStore();
+    market.watchSymbol("rb");
+    const source = FakeEventSource.last!;
+    const base = Date.parse("2026-11-13T09:59:00");
+    for (let index = 0; index < 1000; index += 1) {
+      emitRaw(
+        source,
+        "md.tick.rb",
+        tick({
+          ts: new Date(base + index * 100).toISOString(),
+          last: String(3000 + index),
+        }),
+      );
+    }
+
+    // 同步阶段不得写 quotes/tickSeries：1000 次响应式写入/重渲染正是夜盘卡顿来源。
+    expect(market.quotes.rb).toBeUndefined();
+    expect(market.tickSeries.rb).toBeUndefined();
+    expect(marketDiag().received).toBe(1000);
+    expect(marketDiag().applied).toBe(0);
+
+    market.flushRealtime();
+
+    expect(market.quotes.rb?.last).toBe("3999");
+    expect(market.tickSeries.rb).toHaveLength(1);
+    expect(market.tickSeries.rb?.[0].price).toBe(3999);
+    expect(marketDiag().applied).toBe(1);
+    expect(marketDiag().dropped).toBe(999);
+    expect(marketDiag().lastFlushMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it("1000 条 bar：同 key 只保留最新，final 不被后续 forming 覆盖", () => {
+    const market = useMarketStore();
+    market.bars = { "rb@1m": [barRow("2026-11-13T09:30:00", 3000)] };
+    market.watchSymbol("rb");
+    const source = FakeEventSource.last!;
+
+    for (let index = 0; index < 500; index += 1) {
+      emitRaw(
+        source,
+        "md.bar.rb",
+        barPayload({
+          ts: "2026-11-13T09:31:00",
+          close: String(3001 + (index % 7)),
+        }),
+      );
+    }
+    // 中间到达 final（定稿）
+    emitRaw(
+      source,
+      "md.bar.rb",
+      barPayload({ ts: "2026-11-13T09:31:00", close: "3100", final: true }),
+    );
+    // 后续同 ts forming（异常但必须防御）：不得把定稿末根改回 forming 值
+    for (let index = 0; index < 499; index += 1) {
+      emitRaw(
+        source,
+        "md.bar.rb",
+        barPayload({ ts: "2026-11-13T09:31:00", close: "9999", final: false }),
+      );
+    }
+
+    expect(market.bars["rb@1m"]).toHaveLength(1); // 尚未 flush
+    expect(marketDiag().received).toBe(1000);
+
+    market.flushRealtime();
+
+    expect(market.bars["rb@1m"]).toHaveLength(2);
+    expect(market.bars["rb@1m"][1].close).toBe(3100);
+    expect(marketDiag().applied).toBe(1);
+  });
+
+  it("burst 中 final 之后进入下一根：final 与末根都要保留", () => {
+    const market = useMarketStore();
+    market.bars = { "rb@1m": [barRow("2026-11-13T09:30:00", 3000)] };
+    market.watchSymbol("rb");
+    const source = FakeEventSource.last!;
+
+    emitRaw(
+      source,
+      "md.bar.rb",
+      barPayload({ ts: "2026-11-13T09:31:00", close: "3099", final: false }),
+    );
+    emitRaw(
+      source,
+      "md.bar.rb",
+      barPayload({ ts: "2026-11-13T09:31:00", close: "3100", final: true }),
+    );
+    for (let index = 0; index < 500; index += 1) {
+      emitRaw(
+        source,
+        "md.bar.rb",
+        barPayload({
+          ts: "2026-11-13T09:32:00",
+          close: String(3200 + (index % 5)),
+        }),
+      );
+    }
+
+    market.flushRealtime();
+
+    // 09:30（REST）+ 09:31（final）+ 09:32（末根）
+    expect(market.bars["rb@1m"]).toHaveLength(3);
+    expect(market.bars["rb@1m"][1].close).toBe(3100);
+    expect(market.bars["rb@1m"][2].close).toBe(3204);
+    expect(marketDiag().applied).toBe(2);
+  });
+
+  it("同一窗口连续两根 final：预算超限全部 defer，下一轮两根都应用", () => {
+    const market = useMarketStore();
+    market.bars = { "rb@1m": [barRow("2026-11-13T09:30:00", 3000)] };
+    market.watchSymbol("rb");
+    const source = FakeEventSource.last!;
+
+    emitRaw(
+      source,
+      "md.bar.rb",
+      barPayload({ ts: "2026-11-13T09:31:00", close: "3101", final: true }),
+    );
+    emitRaw(
+      source,
+      "md.bar.rb",
+      barPayload({ ts: "2026-11-13T09:32:00", close: "3102", final: true }),
+    );
+
+    // 首轮 flush：startedAt=1000，之后 Date.now 直接跳到 +100ms → 所有 bar job 超预算。
+    const now = vi.spyOn(Date, "now").mockReturnValueOnce(1_000).mockReturnValue(1_100);
+    try {
+      market.flushRealtime();
+    } finally {
+      now.mockRestore();
+    }
+
+    // 定稿帧不得因预算被丢：两根都留在队列，等下一帧。
+    expect(market.bars["rb@1m"]).toHaveLength(1);
+
+    market.flushRealtime();
+
+    expect(market.bars["rb@1m"].map((row) => row.close)).toEqual([3000, 3101, 3102]);
+  });
+
+  it("100ms 兜底定时器自动 flush（后台标签页 rAF 不触发）", () => {
+    vi.useFakeTimers();
+    try {
+      const market = useMarketStore();
+      market.watchSymbol("rb");
+      const source = FakeEventSource.last!;
+      emitRaw(source, "md.tick.rb", tick({ last: "3040" }));
+      expect(market.quotes.rb).toBeUndefined();
+
+      vi.advanceTimersByTime(REALTIME_FLUSH_FALLBACK_MS);
+
+      expect(market.quotes.rb?.last).toBe("3040");
+      expect(market.tickSeries.rb).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("非当前周期且非分时的 md.bar 帧直接丢弃，不触发 bars 写入", () => {
+    const market = useMarketStore();
+    market.bars = {
+      "rb@1m": [barRow("2026-11-13T09:30:00", 3000)],
+      "rb@3m": [barRow("2026-11-13T09:30:00", 3000)],
+    };
+    market.watchSymbol("rb", ["1m", "5m", "day"]);
+    const source = FakeEventSource.last!;
+    const before = market.bars["rb@3m"];
+
+    emitChannel(
+      source,
+      "md.bar.rb",
+      barPayload({ interval_minutes: 3, ts: "2026-11-13T09:33:00", close: "9" }),
+    );
+
+    expect(market.bars["rb@3m"]).toBe(before);
+    expect(marketDiag().received).toBe(1);
+    expect(marketDiag().droppedInterval).toBe(1);
+  });
+
+  it("切周期只更新白名单，不重建 SSE；旧周期待处理帧被丢弃", () => {
+    const market = useMarketStore();
+    market.bars = {
+      "rb@1m": [barRow("2026-11-13T09:30:00", 3000)],
+      "rb@3m": [barRow("2026-11-13T09:30:00", 3000)],
+    };
+    market.watchSymbol("rb", ["1m", "3m"]);
+    const source = FakeEventSource.last!;
+
+    emitRaw(
+      source,
+      "md.bar.rb",
+      barPayload({ interval_minutes: 3, ts: "2026-11-13T09:33:00", close: "3009" }),
+    );
+    market.setWatchIntervals(["1m"]);
+
+    expect(FakeEventSource.last).toBe(source); // SSE 未重建
+    market.flushRealtime();
+    expect(market.bars["rb@3m"]).toHaveLength(1);
+
+    emitChannel(
+      source,
+      "md.bar.rb",
+      barPayload({ interval_minutes: 3, ts: "2026-11-13T09:36:00", close: "3010" }),
+    );
+    expect(market.bars["rb@3m"]).toHaveLength(1);
+    expect(marketDiag().droppedInterval).toBeGreaterThanOrEqual(2);
+  });
+
+  it("stopWatch 丢弃未 flush 的入队帧（离页/切品种后不得写回）", () => {
+    const market = useMarketStore();
+    market.watchSymbol("rb");
+    const source = FakeEventSource.last!;
+
+    emitRaw(source, "md.tick.rb", tick({ last: "9999" }));
+    market.stopWatch();
+    market.flushRealtime();
+
+    expect(market.quotes).toEqual({});
+    expect(market.tickSeries).toEqual({});
   });
 });

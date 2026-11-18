@@ -17,11 +17,11 @@ import type { BarRow } from "../api/market";
 import { barIndexAtOrBefore } from "./bar_lookup";
 
 /** 初始窗口根数：覆盖常见缩放范围，又远低于 20k 全历史。 */
-export const KLINE_WINDOW_BARS = 1500;
+export const KLINE_WINDOW_BARS = 1000;
 /** 向前分页一页的根数：滚动到最左时追加。 */
-export const KLINE_WINDOW_PAGE = 750;
+export const KLINE_WINDOW_PAGE = 500;
 /** 图表最多持有根数：超过后不再声明「还有更早数据」。 */
-export const KLINE_WINDOW_MAX = 3000;
+export const KLINE_WINDOW_MAX = 2000;
 /** focus 定位时窗口首根在 focus 之前预留的根数（看上下文/成交所在 bar）。 */
 const FOCUS_LEAD_BARS = 200;
 

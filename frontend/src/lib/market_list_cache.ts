@@ -9,6 +9,7 @@
  *    未变化品种复用同一模型对象，模板 `v-memo` 才能整棵子树跳过 patch；
  *  - sparkline 与价格模型分开缓存：调用方按不同频率采集（价格更快、走势 1s），
  *    两者互不触发对方重算；
+ *  - 输出数组也做引用缓存：逐项引用未变时返回同一数组，下游筛选/分组不连锁重算；
  *  - 缓存生命周期由调用方管理：离开列表后保留 `MARKET_LIST_CACHE_IDLE_MS` 再 prune，
  *    返回列表时直接复用，不必重建 86 张卡片与 path。
  */
@@ -48,12 +49,15 @@ interface SparkCacheEntry {
 export interface MarketListCaches {
   cards: Map<string, MarketCardModel>;
   sparks: Map<string, SparkCacheEntry>;
+  /** 上次 `buildMarketCards` 的结果：逐项引用未变时复用同一数组，
+   *  让下游 filtered/groups computed 直接短路，不必因「新数组」连锁重算。 */
+  lastCards: MarketCardModel[] | null;
 }
 
 const EMPTY_TICKS: readonly SparkTick[] = [];
 
 export function createMarketListCaches(): MarketListCaches {
-  return { cards: new Map(), sparks: new Map() };
+  return { cards: new Map(), sparks: new Map(), lastCards: null };
 }
 
 /** 按品种构建 sparkline 数据：只有「序列引用 / 长度 / 末点」变化的品种才重算。
@@ -88,7 +92,9 @@ export function buildSparkMap(
   return out;
 }
 
-/** 按品种构建卡片展示模型：价格/涨幅/颜色未变的品种复用同一对象引用。 */
+/** 按品种构建卡片展示模型：价格/涨幅/颜色未变的品种复用同一对象引用。
+ *  若本次结果与上次逐项引用完全一致，返回上次的数组本身——调用方 computed
+ *  拿到同一引用时下游筛选/分组不会连锁重算。 */
 export function buildMarketCards(
   instruments: readonly InstrumentItem[],
   quotes: Readonly<Record<string, QuoteSnapshot>>,
@@ -117,7 +123,16 @@ export function buildMarketCards(
     caches.cards.set(item.symbol, model);
     out.push(model);
   }
+  const previous = caches.lastCards;
+  if (previous !== null && _sameModels(previous, out)) return previous;
+  caches.lastCards = out;
   return out;
+}
+
+function _sameModels(a: readonly MarketCardModel[], b: readonly MarketCardModel[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
+  return true;
 }
 
 /** 清掉已下线品种的缓存，避免重试/品种变更后缓存无限增长。 */
@@ -128,10 +143,13 @@ export function pruneMarketListCaches(
   const alive = new Set(symbols);
   for (const key of caches.cards.keys()) if (!alive.has(key)) caches.cards.delete(key);
   for (const key of caches.sparks.keys()) if (!alive.has(key)) caches.sparks.delete(key);
+  // 旧结果可能持已下线品种的模型引用：置空让下次 build 重建数组并复用新缓存。
+  caches.lastCards = null;
 }
 
 /** 空闲超时后释放全部缓存（下次进入列表重新按需构建）。 */
 export function clearMarketListCaches(caches: MarketListCaches): void {
   caches.cards.clear();
   caches.sparks.clear();
+  caches.lastCards = null;
 }

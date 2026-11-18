@@ -12,11 +12,18 @@
  *  symbol/period 须先于 loader 设置（否则 loader 不触发）。
  *
  *  性能约束（2026-11 详情页卡顿修复）：
- *  - 图表只持有可视窗口（lib/kline_window，初始 1500 根，滚动分页最多 3000），
+ *  - 图表只持有可视窗口（lib/kline_window，初始 1000 根，滚动分页最多 2000），
  *    不把 20k 全历史映射成 KLineData；全历史仍在 market store；
  *  - forming/final 只更新末根（subscribeBar 增量），只有切周期/换品种/REST 重载
  *    才 resetData；
  *  - 顶部指标值/成交标记只算窗口内（其余周期的 md.bar 不会触发本图重算）。
+ *
+ *  交互降载（2026-11-18）：
+ *  - 可视范围变化（onVisibleRangeChange）用 rAF 合并，每帧最多重算一次坐标；
+ *  - 拖动/滚轮缩放期间（pointerdown→pointerup/150ms idle）完全不换算像素坐标、
+ *    不重建标记 overlay，松手后同步补一次全量（否则每帧 convertToPixel × 数百标记会卡）；
+ *  - mousemove 的 hoverIndex 也走 rAF，避免每个像素写一次响应式；
+ *  - 无成交标记/无保护线时直接跳过热点与坐标换算，不空跑。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { NSelect, NTag } from "naive-ui";
@@ -37,6 +44,7 @@ import {
   olderBarWindow,
 } from "../lib/kline_window";
 import type { ProtectiveDragPayload, ProtectiveLine } from "../lib/protective";
+import { diagInteractionFrame, diagOverlayDeferred } from "../lib/market_diag";
 import { useThemeStore } from "../stores/theme";
 
 const props = defineProps<{
@@ -99,6 +107,30 @@ let _realtimeBar: ((data: KLineData) => void) | null = null;
 let _resizeObserver: ResizeObserver | null = null;
 let _visibleRangeHandler: (() => void) | null = null;
 
+/** —— 交互降载状态（全部非响应式：只是调度手段，不应触发渲染）—— */
+/** 拖动/滚轮缩放进行中：期间只记账，不换算像素坐标。 */
+let _interacting = false;
+/** 松手/停止滚轮后的 idle 定时器（150ms 内再来一次交互则重置）。 */
+let _idleTimer = 0;
+/** 可视范围变化的 rAF 句柄/占位：每帧最多执行一次几何重算。 */
+let _geoRaf = 0;
+let _geoPending = false;
+/** 上一次可视范围变化的时间戳（诊断 maxFrameGap 用；进入交互时归零）。 */
+let _lastRangeAt = 0;
+/** 本次交互期间是否真的发生过可视范围变化（单击不应触发重建）。 */
+let _interactionDirty = false;
+/** 交互期间窗口结构变化（前插/后加分页）：idle 后需重建持仓线/保护线的时间锚点。 */
+let _pendingStructural = false;
+/** mousemove 的 rAF 合并：只保留最新坐标，每帧最多一次 convertFromPixel。 */
+let _hoverRaf = 0;
+let _hoverPending = false;
+let _hoverPoint: { x: number; y: number } | null = null;
+/** 当前 markers 里是否有可点击成交标记：无则热点计算整体跳过。 */
+let _clickableMarkers = false;
+
+/** 交互结束后等待多久视为停止（滚轮是一串瞬时事件，需 debounce）。 */
+const INTERACTION_IDLE_MS = 150;
+
 const UP = "#f0304a";
 const DOWN = "#0bab77";
 /** 持仓线蓝虚线（ui 已批准基线：持仓蓝 / 止损红 / 止盈绿）。 */
@@ -137,11 +169,9 @@ function _pushLastBar(): boolean {
   else if (kline.timestamp === tail.timestamp) dataRef[dataRef.length - 1] = kline;
   else return false; // 比图表末根更早：klinecharts 不会接受，等下一轮窗口同步
   _realtimeBar(kline);
-  // 末根价格变化可能移动保护线像素位置/成交标记热区
-  void nextTick(() => {
-    _updateHotspots();
-    _updateProtectivePoints();
-  });
+  // 末根价格变化可能移动保护线像素位置/成交标记热区；
+  // 与可视范围变化共用 rAF 合并，交互期间则推迟到松手后补算。
+  void nextTick(() => _scheduleGeometryUpdate());
   return true;
 }
 
@@ -172,6 +202,7 @@ function _prepareWindow() {
 
 /** 全量重载窗口（切周期/换品种/REST 重载/focus 越界）：唯一会 resetData 的路径。 */
 function _reloadWindow() {
+  _resetInteraction();
   _prepareWindow();
   const c = chart;
   if (!c) return;
@@ -210,11 +241,17 @@ function _prependOlderWindow(): { bars: KLineData[]; hasMore: boolean } {
   windowBars.value = nextWindow;
   _updateWindowDataset();
   void nextTick(() => {
+    if (_interacting) {
+      // 拖动中分页：推迟 overlay/坐标重建，松手 idle 后补（拖动期间不画标记）
+      _interactionDirty = true;
+      _pendingStructural = true;
+      diagOverlayDeferred();
+      return;
+    }
     _applyMarkers();
     _applyPositions();
     _applyProtectiveLines();
-    _updateHotspots();
-    _updateProtectivePoints();
+    _scheduleGeometryUpdate();
   });
   return { bars: klines, hasMore };
 }
@@ -235,11 +272,16 @@ function _appendNewerWindow(): { bars: KLineData[]; hasMore: boolean } {
   windowBars.value = windowBars.value.concat(newer);
   _updateWindowDataset();
   void nextTick(() => {
+    if (_interacting) {
+      _interactionDirty = true;
+      _pendingStructural = true;
+      diagOverlayDeferred();
+      return;
+    }
     _applyMarkers();
     _applyPositions();
     _applyProtectiveLines();
-    _updateHotspots();
-    _updateProtectivePoints();
+    _scheduleGeometryUpdate();
   });
   return {
     bars: klines,
@@ -291,7 +333,7 @@ function _syncBars(next: BarRow[]) {
 }
 
 /** 主指标数值：**按指标分组**（MA 一行 / EMA 一行 / BOLL 一行），组内值同行。
- *  只算图表窗口（≤ 3000 根），不是 store 的全历史。 */
+ *  只算图表窗口（≤ KLINE_WINDOW_MAX 根），不是 store 的全历史。 */
 const overlayValues = computed(() => {
   const closes = windowBars.value.map((b) => b.close);
   if (closes.length === 0) return [] as { group: string; items: { label: string; value: string }[] }[];
@@ -462,6 +504,57 @@ function doResetParams() {
 /** 鼠标悬停的 K 线索引（null = 未悬停，显示最后一根）。 */
 const hoverIndex = ref<number | null>(null);
 
+/** 用官方 convertFromPixel 把像素换算成 dataIndex（含 bar 间距/价格轴宽/可视区间）。
+ *  注意：onCrosshairChange 的 payload 只有 {x,y,paneId}，没有 dataIndex——不能靠它取索引。 */
+function _applyHover(x: number, y: number) {
+  const c = chart;
+  const el = dom.value;
+  if (!c || !el) return;
+  const res = c.convertFromPixel([{ x, y }]);
+  const pt = (Array.isArray(res) ? res[0] : res) as { dataIndex?: number } | undefined;
+  const idx = pt?.dataIndex;
+  if (typeof idx === "number" && Number.isFinite(idx)) {
+    // dataIndex 是 klinecharts dataList 索引，与窗口数组同步（分页时一起前插）
+    const nextIndex = Math.min(Math.max(Math.round(idx), 0), Math.max(0, windowBars.value.length - 1));
+    if (hoverIndex.value !== nextIndex) hoverIndex.value = nextIndex;
+    const text = String(nextIndex);
+    if (el.dataset.hoverIndex !== text) el.dataset.hoverIndex = text;
+  } else {
+    // 悬停在价格轴/空白区 → 回到最后一根
+    if (hoverIndex.value !== null) hoverIndex.value = null;
+    if (el.dataset.hoverIndex !== "-1") el.dataset.hoverIndex = "-1";
+  }
+}
+
+/** mousemove 每像素触发：只记录最新坐标，合并到下一帧统一换算（自写响应式次数）。 */
+function _onMouseMove(ev: MouseEvent) {
+  const el = dom.value;
+  if (!el) return;
+  const rect = el.getBoundingClientRect();
+  _hoverPoint = { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
+  if (_hoverPending) return;
+  _hoverPending = true;
+  _hoverRaf = requestAnimationFrame(() => {
+    _hoverPending = false;
+    _hoverRaf = 0;
+    const point = _hoverPoint;
+    if (point) _applyHover(point.x, point.y);
+  });
+}
+
+/** 鼠标离开：立即清空（取消未执行的 rAF，不等下一帧）。 */
+function _clearHover() {
+  if (_hoverRaf) {
+    cancelAnimationFrame(_hoverRaf);
+    _hoverRaf = 0;
+  }
+  _hoverPending = false;
+  _hoverPoint = null;
+  if (hoverIndex.value !== null) hoverIndex.value = null;
+  const el = dom.value;
+  if (el && el.dataset.hoverIndex !== "-1") el.dataset.hoverIndex = "-1";
+}
+
 /** 顶部 OHLC 显示：优先鼠标悬停的那根，否则最后一根。
  *  hoverIndex 是 klinecharts dataList 索引；窗口与 dataList 同步（分页时一起前插）。 */
 const lastBar = computed(() => {
@@ -501,8 +594,8 @@ function _applyIndicators() {
     chart.createIndicator({ name, calcParams: _calcParams(name), paneId: "candle_pane" }, false);
   }
   if (stack.value) chart.createIndicator({ name: stack.value, calcParams: _calcParams(stack.value) }, true);
-  // 副图增减会改变主 pane 高度 → 标记热区需要重新换算
-  void nextTick(_updateHotspots);
+  // 副图增减会改变主 pane 高度 → 标记热区需要重新换算（rAF 合并）
+  void nextTick(() => _scheduleGeometryUpdate());
 }
 
 /** 持仓成本线（期货软件标配）：开仓均价画水平线 + 手数/方向标签。 */
@@ -584,9 +677,11 @@ function _updateProtectivePoints() {
   const c = chart;
   const el = dom.value;
   if (!el) return;
-  if (!c || windowBars.value.length === 0) {
-    el.dataset.protectivePoints = "";
-    el.dataset.protectiveReadonlyPoints = "";
+  // 无保护线时直接跳过坐标换算（数据集保持为空即可，不必每帧 convertToPixel）
+  const lines = (props.protectiveLines ?? []).filter((line) => line.trigger_price > 0);
+  if (!c || windowBars.value.length === 0 || lines.length === 0) {
+    if (el.dataset.protectivePoints) el.dataset.protectivePoints = "";
+    if (el.dataset.protectiveReadonlyPoints) el.dataset.protectiveReadonlyPoints = "";
     return;
   }
   const firstTs = new Date(windowBars.value[0].ts).getTime();
@@ -597,8 +692,7 @@ function _updateProtectivePoints() {
   }
   const editable: string[] = [];
   const readonly: string[] = [];
-  for (const line of props.protectiveLines ?? []) {
-    if (!(line.trigger_price > 0)) continue;
+  for (const line of lines) {
     // convertToPixel 返回单点/数组 union（库未按入参收窄），单点调用后收窄。
     const raw = c.convertToPixel({ timestamp: firstTs, value: line.trigger_price }, { paneId: "candle_pane" });
     const point = (Array.isArray(raw) ? raw[0] : raw) as { x?: number; y?: number } | undefined;
@@ -683,10 +777,113 @@ function _windowRangeMs(): { first: number; last: number } | null {
   return { first, last };
 }
 
+/** 可视范围/末根变化后的轻量几何更新：调试锚点 + 成交标记热区 + 保护线像素坐标。 */
+function _runGeometryUpdate() {
+  const range = chart?.getVisibleRange();
+  const el = dom.value;
+  if (range && el) {
+    el.dataset.visibleFrom = String(range.from);
+    el.dataset.visibleTo = String(range.to);
+  }
+  _updateHotspots();
+  _updateProtectivePoints();
+}
+
+/** rAF 合并几何更新：一帧内的多次 onVisibleRangeChange / 末根更新只算一次坐标。
+ *  交互期间不换算（否则拖动时每帧数百次 convertToPixel 会卡），松手后由
+ *  `_scheduleInteractionEnd` 补一次；期间只累加诊断计数。 */
+function _scheduleGeometryUpdate() {
+  if (_interacting) {
+    diagOverlayDeferred();
+    return;
+  }
+  if (_geoPending) return;
+  _geoPending = true;
+  _geoRaf = requestAnimationFrame(() => {
+    _geoPending = false;
+    _geoRaf = 0;
+    _runGeometryUpdate();
+  });
+}
+
+/** 交互结束后的补算：标记 overlay 与热区在拖动期间被推迟，这里补一次。
+ *  持仓/保护线只在窗口结构变化（分页）时重建——保护线拖动松手后不能跳回原价。
+ *  ❌ 不能只排队 rAF：后台标签页的 rAF 会被节流/暂停，且拖动结束恰逢实时帧时
+ *     新 rAF 可能被合并到下一批更新，`data-visible-from/to` 会长时间停在拖动前。
+ *     这里**同步**补算（idle 回调本身已在拖动停止后 150ms 执行）。 */
+function _runDeferredFullUpdate() {
+  _applyMarkers();
+  if (_pendingStructural) {
+    _pendingStructural = false;
+    _applyPositions();
+    _applyProtectiveLines();
+  }
+  _runGeometryUpdate();
+}
+
+/** 进入交互（pointerdown / wheel）：清 idle 定时器，期间不再做坐标换算。 */
+function _enterInteracting() {
+  if (!_interacting) {
+    _interactionDirty = false;
+    _pendingStructural = false;
+  }
+  _interacting = true;
+  _lastRangeAt = 0;
+  if (_idleTimer) {
+    clearTimeout(_idleTimer);
+    _idleTimer = 0;
+  }
+}
+
+/** 交互可能结束（pointerup / 停止滚轮）：150ms 内无新交互则退出并补一次全量。 */
+function _scheduleInteractionEnd() {
+  if (!_interacting) return;
+  if (_idleTimer) clearTimeout(_idleTimer);
+  _idleTimer = window.setTimeout(() => {
+    _idleTimer = 0;
+    if (!_interacting) return;
+    _interacting = false;
+    _lastRangeAt = 0;
+    // 交互停止后必须同步刷新视窗锚点/热区：拖动期间 onVisibleRangeChange 只记账，
+    // 不能指望后续 rAF（后台节流、实时帧合并都会让它延后）。
+    if (_interactionDirty) _runDeferredFullUpdate();
+    else _runGeometryUpdate();
+    _interactionDirty = false;
+    _pendingStructural = false;
+  }, INTERACTION_IDLE_MS);
+}
+
+/** 切周期/换品种/REST 重载：丢弃交互中间态，避免 overlay 永远停在「推迟」分支。 */
+function _resetInteraction() {
+  if (_idleTimer) {
+    clearTimeout(_idleTimer);
+    _idleTimer = 0;
+  }
+  _interacting = false;
+  _interactionDirty = false;
+  _pendingStructural = false;
+  _lastRangeAt = 0;
+}
+
+function _onPointerDown() {
+  _enterInteracting();
+}
+
+function _onPointerUp() {
+  _scheduleInteractionEnd();
+}
+
+function _onWheel() {
+  _enterInteracting();
+  _scheduleInteractionEnd();
+}
+
 function _updateHotspots() {
   const c = chart;
-  if (!c) {
-    hotspots.value = [];
+  // 无成交标记（或都没有 trade_pk）时不做任何坐标换算：热点区必然是空的。
+  if (!c || !_clickableMarkers) {
+    if (hotspots.value.length > 0) hotspots.value = [];
+    if (hoverMarker.value) hoverMarker.value = null;
     return;
   }
   const range = _windowRangeMs();
@@ -719,10 +916,20 @@ function _updateHotspots() {
  *  只画窗口内标记——20k 历史 × 数百成交时不再创建画布外 overlay。 */
 function _applyMarkers() {
   if (!chart) return;
-  _markerSignature = markerSignature(props.markers);
-  for (const ov of chart.getOverlays({ name: "tradeMarker" })) chart.removeOverlay({ id: ov.id });
+  const markers = props.markers ?? [];
+  _markerSignature = markerSignature(markers);
+  // 是否有可点击成交标记：没有时热区计算整体跳过（回调里不再遍历/换算）
+  _clickableMarkers = markers.some((marker) => typeof marker.trade_pk === "number");
+  const existing = chart.getOverlays({ name: "tradeMarker" });
+  if (markers.length === 0) {
+    for (const ov of existing) chart.removeOverlay({ id: ov.id });
+    if (hotspots.value.length > 0) hotspots.value = [];
+    if (hoverMarker.value) hoverMarker.value = null;
+    return;
+  }
+  for (const ov of existing) chart.removeOverlay({ id: ov.id });
   const range = _windowRangeMs();
-  for (const [index, marker] of (props.markers ?? []).entries()) {
+  for (const [index, marker] of markers.entries()) {
     const price = Number(marker.price);
     const ts = new Date(marker.ts).getTime();
     if (!Number.isFinite(price) || !Number.isFinite(ts)) continue;
@@ -741,7 +948,7 @@ function _applyMarkers() {
     });
   }
   // 坐标换算依赖图表完成布局：下一帧再算热区位置
-  void nextTick(_updateHotspots);
+  void nextTick(() => _scheduleGeometryUpdate());
 }
 
 onMounted(async () => {
@@ -842,7 +1049,8 @@ onMounted(async () => {
       ];
     },
   });
-  const c = init(dom.value, { styles: _styles() });
+  const el = dom.value!;
+  const c = init(el, { styles: _styles() });
   if (!c) return;
   // symbol/period 必须先于 dataLoader 设置（v10 loader 触发条件）
   c.setSymbol({ ticker: props.symbol, pricePrecision: 2, volumePrecision: 0 });
@@ -852,27 +1060,16 @@ onMounted(async () => {
   // 显示第 N+1 根的价格。
   // 注意：onCrosshairChange 事件的 payload 只有 {x,y,paneId}（库内部传的是
   // setCrosshair 的入参），没有 dataIndex——不能靠它取索引。
-  dom.value!.addEventListener("mousemove", (ev: MouseEvent) => {
-    const rect = (ev.currentTarget as HTMLElement).getBoundingClientRect();
-    const x = ev.clientX - rect.left;
-    const y = ev.clientY - rect.top;
-    const res = c.convertFromPixel([{ x, y }]);
-    const pt = (Array.isArray(res) ? res[0] : res) as { dataIndex?: number } | undefined;
-    const idx = pt?.dataIndex;
-    if (typeof idx === "number" && Number.isFinite(idx)) {
-      // dataIndex 是 klinecharts dataList 索引，与窗口数组同步（分页时一起前插）
-      const nextIndex = Math.min(Math.max(Math.round(idx), 0), Math.max(0, windowBars.value.length - 1));
-      hoverIndex.value = nextIndex;
-      dom.value!.dataset.hoverIndex = String(nextIndex);
-    } else {
-      hoverIndex.value = null; // 悬停在价格轴/空白区 → 回到最后一根
-      dom.value!.dataset.hoverIndex = "-1";
-    }
-  });
-  dom.value!.addEventListener("mouseleave", () => {
-    hoverIndex.value = null;
-    dom.value!.dataset.hoverIndex = "-1";
-  });
+  // mousemove 每像素触发：只记录最新坐标并合并到一帧，避免逐像素写响应式
+  // （hoverIndex 驱动 OHLC 文本，每个像素重渲染会拖慢拖动/缩放）。
+  el.addEventListener("mousemove", _onMouseMove);
+  el.addEventListener("mouseleave", _clearHover);
+  // 拖动/缩放期间进入交互态：pointerdown 开始，pointerup/150ms idle 结束；
+  // 滚轮是一串瞬时事件，每次 wheel 重置 idle 定时器。
+  el.addEventListener("pointerdown", _onPointerDown);
+  el.addEventListener("wheel", _onWheel, { passive: true });
+  window.addEventListener("pointerup", _onPointerUp);
+  window.addEventListener("pointercancel", _onPointerUp);
   c.setPeriod(_periodObj());
   // 窗口数据必须在 setDataLoader 之前就绪（库会立刻回调 getBars('init')）
   _prepareWindow();
@@ -910,23 +1107,20 @@ onMounted(async () => {
   // 缩放/滚动后 x 轴范围变化：标记热区跟随重算（成交标记点击不能错位）。
   // 命名回调：unsubscribeAction 必须传同一引用才能注销（匿名函数注销不掉）。
   _visibleRangeHandler = () => {
-    // 视窗端点仅作调试/测试锚点：验证滚动分页是否真的把视窗移到窗口最左。
-    const range = chart?.getVisibleRange();
-    const el = dom.value;
-    if (range && el) {
-      el.dataset.visibleFrom = String(range.from);
-      el.dataset.visibleTo = String(range.to);
+    if (_interacting) {
+      // 诊断：交互帧计数与帧间隔（F12 现场判断拖动是否被主线程拖住）；
+      // 只统计拖动/缩放期间，程序化的 reset/定位不算
+      const now = performance.now();
+      diagInteractionFrame(_lastRangeAt > 0 ? now - _lastRangeAt : 0);
+      _lastRangeAt = now;
+      _interactionDirty = true;
     }
-    _updateHotspots();
-    _updateProtectivePoints();
+    _scheduleGeometryUpdate();
   };
   c.subscribeAction("onVisibleRangeChange", _visibleRangeHandler);
   if (typeof ResizeObserver !== "undefined") {
-    _resizeObserver = new ResizeObserver(() => {
-      _updateHotspots();
-      _updateProtectivePoints();
-    });
-    _resizeObserver.observe(dom.value);
+    _resizeObserver = new ResizeObserver(() => _scheduleGeometryUpdate());
+    _resizeObserver.observe(el);
   }
   _applyIndicators();
   _applyPositions();
@@ -940,6 +1134,8 @@ onMounted(async () => {
 // 切周期/换品种先于 bars watch 注册：两者同批更新时，先按新周期重建窗口，
 // bars watch 看到 `_allBars === props.bars` 后不会再重复 resetData。
 watch(() => props.interval, () => {
+  // 切周期会重建窗口/overlay：先退出交互态，避免新的坐标重算被误判为「拖动中」
+  _resetInteraction();
   _prepareWindow();
   const c = chart;
   if (!c) return;
@@ -951,6 +1147,7 @@ watch(() => props.interval, () => {
   _focusWhenReady(focusTimestamp());
 });
 watch(() => props.symbol, () => {
+  _resetInteraction();
   _prepareWindow();
   const c = chart;
   if (!c) return;
@@ -967,8 +1164,14 @@ watch(() => props.symbol, () => {
 // 不再每次对 20k 根做 isTailBarUpdate 全量扫描。
 watch(() => props.bars, _syncBars);
 // 标记按内容签名去重：SymbolView 每秒重算的新数组内容相同时不重建 overlay。
+// 拖动/缩放期间新成交也不重建（推迟到 idle 后补），避免打断交互。
 watch(() => props.markers, (next) => {
   if (markerSignature(next) === _markerSignature) return;
+  if (_interacting) {
+    _interactionDirty = true;
+    diagOverlayDeferred();
+    return;
+  }
   _applyMarkers();
 });
 watch(() => props.focusTs, () => {
@@ -994,11 +1197,28 @@ watch(() => theme.mode, () => chart?.setStyles(_styles()));
 onBeforeUnmount(() => {
   if (_focusRaf) cancelAnimationFrame(_focusRaf);
   _focusRaf = 0;
+  _resetInteraction();
+  if (_geoRaf) cancelAnimationFrame(_geoRaf);
+  _geoRaf = 0;
+  _geoPending = false;
+  if (_hoverRaf) cancelAnimationFrame(_hoverRaf);
+  _hoverRaf = 0;
+  _hoverPending = false;
+  _hoverPoint = null;
+  const el = dom.value;
+  if (el) {
+    el.removeEventListener("mousemove", _onMouseMove);
+    el.removeEventListener("mouseleave", _clearHover);
+    el.removeEventListener("pointerdown", _onPointerDown);
+    el.removeEventListener("wheel", _onWheel);
+  }
+  window.removeEventListener("pointerup", _onPointerUp);
+  window.removeEventListener("pointercancel", _onPointerUp);
   _resizeObserver?.disconnect();
   _resizeObserver = null;
   if (_visibleRangeHandler) chart?.unsubscribeAction("onVisibleRangeChange", _visibleRangeHandler);
   _visibleRangeHandler = null;
-  if (dom.value) klineDispose(dom.value);
+  if (el) klineDispose(el);
   chart = null;
   _realtimeBar = null;
   dataRef = [];

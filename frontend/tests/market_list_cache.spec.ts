@@ -103,6 +103,34 @@ describe("buildMarketCards", () => {
     expect(second[0].up).toBe(true);
   });
 
+  it("逐项引用全都未变时返回同一数组（下游 filtered/groups 不连锁重算）", () => {
+    const caches = createMarketListCaches();
+    const rb = instrument("rb");
+    const hc = instrument("hc");
+    const quotes = { rb: quote("rb", "3010"), hc: quote("hc", "3300") };
+
+    const first = buildMarketCards([rb, hc], quotes, buildSparkMap([rb, hc], {}, caches), caches);
+    // 走势按 1s 刷新会传新的 sparkData 对象，但缓存命中的值引用不变 → 卡片数组复用。
+    const second = buildMarketCards(
+      [rb, hc],
+      quotes,
+      buildSparkMap([rb, hc], {}, caches),
+      caches,
+    );
+    expect(second).toBe(first);
+
+    // 只有 rb 价格变化：返回新数组，未变化的 hc 卡片引用仍保留。
+    const third = buildMarketCards(
+      [rb, hc],
+      { ...quotes, rb: quote("rb", "3020") },
+      buildSparkMap([rb, hc], {}, caches),
+      caches,
+    );
+    expect(third).not.toBe(first);
+    expect(third[0]).not.toBe(first[0]);
+    expect(third[1]).toBe(first[1]);
+  });
+
   it("只有价格变化的品种重建卡片；走势更新同样按品种隔离", () => {
     const caches = createMarketListCaches();
     const rb = instrument("rb");

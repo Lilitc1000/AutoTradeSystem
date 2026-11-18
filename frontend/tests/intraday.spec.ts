@@ -8,7 +8,7 @@
  */
 import { describe, expect, it } from "vitest";
 import type { BarRow } from "../src/api/market";
-import { buildIntraday } from "../src/lib/intraday";
+import { buildIntraday, INTRADAY_BAR_WINDOW } from "../src/lib/intraday";
 
 /** 本地时间 ISO（无时区）——buildIntraday 用本地 getHours 归属时段，时区无关。 */
 function iso(month: number, day: number, hour: number, minute: number): string {
@@ -156,5 +156,40 @@ describe("分时量/均价口径", () => {
     expect(result.points[0].volume).toBe(0);
     expect(result.points[1].volume).toBe(30);
     expect(result.points[1].avg).toBe(12_651);
+  });
+});
+
+describe("分时输入窗口化（夜盘高频不再扫全量 20k）", () => {
+  it("20k 1m bars 只消费最近窗口：当前交易日结果与仅传尾部一致", () => {
+    const now = new Date(2026, 10, 18, 10, 30, 0);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const fmt = (ms: number): string => {
+      const d = new Date(ms);
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:00`;
+    };
+    const end = now.getTime();
+    const all: BarRow[] = Array.from({ length: 20_000 }, (_, index) => {
+      const close = 3000 + (index % 100);
+      return {
+        ts: fmt(end - (20_000 - index) * 60_000),
+        open: close,
+        high: close,
+        low: close,
+        close,
+        volume: 10,
+        open_interest: 1,
+      };
+    });
+
+    const full = buildIntraday({ symbol: "rb", bars1m: all, now });
+    const tail = buildIntraday({
+      symbol: "rb",
+      bars1m: all.slice(-INTRADAY_BAR_WINDOW),
+      now,
+    });
+
+    expect(full.points).toEqual(tail.points);
+    expect(full.dayStart).toBe(tail.dayStart);
+    expect(full.points.length).toBeGreaterThan(0);
   });
 });

@@ -9,6 +9,10 @@ import MarketView from "../src/views/MarketView.vue";
 import Sparkline from "../src/components/Sparkline.vue";
 import { useMarketStore } from "../src/stores/market";
 import { MARKET_LIST_CACHE_IDLE_MS } from "../src/lib/market_list_cache";
+import {
+  isSymbolViewPrefetched,
+  resetSymbolViewPrefetch,
+} from "../src/lib/route_prefetch";
 import type { InstrumentItem, QuoteSnapshot } from "../src/api/market";
 
 const pushMock = vi.hoisted(() => vi.fn());
@@ -17,10 +21,45 @@ vi.mock("vue-router", () => ({
   useRouter: () => ({ push: pushMock }),
 }));
 
+// 首屏空闲预取会动态 import SymbolView：测试替换为轻量组件，避免加载真实图表依赖。
+vi.mock("../src/views/SymbolView.vue", () => ({
+  default: { name: "SymbolViewStub", template: "<div />" },
+}));
+
 class ResizeObserverStub {
   observe(): void {}
   unobserve(): void {}
   disconnect(): void {}
+}
+
+/** IntersectionObserver 替身：jsdom 不实现，手动触发可见性回调模拟滚动。 */
+class IntersectionObserverStub {
+  static instances: IntersectionObserverStub[] = [];
+  elements: Element[] = [];
+  constructor(private callback: IntersectionObserverCallback) {
+    IntersectionObserverStub.instances.push(this);
+  }
+  observe(el: Element): void {
+    this.elements.push(el);
+  }
+  unobserve(el: Element): void {
+    this.elements = this.elements.filter((item) => item !== el);
+  }
+  disconnect(): void {
+    this.elements = [];
+  }
+  takeRecords(): IntersectionObserverEntry[] {
+    return [];
+  }
+  /** 一次滚动：按 visible 判定每个被观察卡片是否进入视口，聚合成一次回调。 */
+  trigger(visible: (el: Element) => boolean): void {
+    this.callback(
+      this.elements.map(
+        (target) => ({ target, isIntersecting: visible(target) }) as IntersectionObserverEntry,
+      ),
+      this as unknown as IntersectionObserver,
+    );
+  }
 }
 
 class FakeEventSource {
@@ -130,6 +169,7 @@ function waitSparkRefresh(): Promise<void> {
 async function mountView(pinia = createPinia()) {
   setActivePinia(pinia);
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+  vi.stubGlobal("IntersectionObserver", IntersectionObserverStub);
   vi.stubGlobal("EventSource", FakeEventSource);
   vi.stubGlobal(
     "fetch",
@@ -155,7 +195,9 @@ async function mountView(pinia = createPinia()) {
 beforeEach(() => {
   instrumentsHandler = async () => jsonResponse({ instruments: [] });
   FakeEventSource.instances = [];
+  IntersectionObserverStub.instances = [];
   pushMock.mockClear();
+  resetSymbolViewPrefetch();
   // 手工 mount 的用例也要有 EventSource（列表页会建批量 tick 订阅）。
   vi.stubGlobal("EventSource", FakeEventSource);
 });
@@ -171,6 +213,7 @@ afterEach(() => {
   }
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  resetSymbolViewPrefetch();
 });
 
 describe("MarketView 列表状态", () => {
@@ -242,6 +285,61 @@ describe("MarketView 列表状态", () => {
     expect(count()).toContain("共 2 个品种");
     expect(wrapper.findAll(".market-card")).toHaveLength(2);
     expect(wrapper.find('[data-testid="market-no-match"]').exists()).toBe(false);
+  });
+
+  it("品种加载在途时卸载：完成回调不得重建 watchQuotes（离页不复活 SSE）", async () => {
+    let resolveInstruments!: (response: Response) => void;
+    instrumentsHandler = () =>
+      new Promise<Response>((resolve) => {
+        resolveInstruments = resolve;
+      });
+
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const market = useMarketStore();
+    const watchSpy = vi.spyOn(market, "watchQuotes");
+
+    const wrapper = await mountView(pinia);
+    // 首屏 loadInstruments 挂起：尚未建立行情订阅。
+    expect(watchSpy).not.toHaveBeenCalled();
+
+    wrapper.unmount();
+    resolveInstruments(jsonResponse({ instruments: [instrument()] }));
+    await flushPromises();
+
+    // 卸载后 then 回调必须被 guard 拦住，否则会重新建 md.quotes.batch 连接。
+    expect(watchSpy).not.toHaveBeenCalled();
+  });
+
+  it("重试请求在途时卸载：完成回调同样不得重建 watchQuotes（离页不复活 SSE）", async () => {
+    // 首屏加载失败：页面出现重试入口，此时尚未建立批量行情订阅。
+    instrumentsHandler = async () =>
+      ({ ok: false, status: 500, text: async () => "boom" }) as Response;
+
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const market = useMarketStore();
+    const watchSpy = vi.spyOn(market, "watchQuotes");
+
+    const wrapper = await mountView(pinia);
+    expect(wrapper.find('[data-testid="market-retry"]').exists()).toBe(true);
+    // 首屏失败后 onMounted 的 then 仍会 refreshList（空品种 → watchQuotes([]) 直接返回），
+    // 这里只关注「重试」路径，清掉挂载阶段的调用记录。
+    watchSpy.mockClear();
+
+    // 用户点重试后请求挂起：期间离页，完成回调不得 refreshList（与首屏加载同一 guard）。
+    let resolveRetry!: (response: Response) => void;
+    instrumentsHandler = () =>
+      new Promise<Response>((resolve) => {
+        resolveRetry = resolve;
+      });
+
+    await wrapper.get('[data-testid="market-retry"]').trigger("click");
+    wrapper.unmount();
+    resolveRetry(jsonResponse({ instruments: [instrument()] }));
+    await flushPromises();
+
+    expect(watchSpy).not.toHaveBeenCalled();
   });
 
   it("无品种（无错误）显示暂无可交易品种，不显示搜索无结果", async () => {
@@ -498,5 +596,123 @@ describe("MarketView 实时走势", () => {
     expect(after).toBe(before);
     expect(after).toEqual([3000, 3002, 2990]);
     second.unmount();
+  });
+});
+
+describe("MarketView 详情模块空闲预取", () => {
+  it("首屏稳定后空闲预取 SymbolView 一次；hover 不重复，点击仍正常跳转", async () => {
+    instrumentsHandler = async () => jsonResponse({ instruments: [instrument()] });
+    const idle = vi.fn((cb: () => void) => {
+      cb();
+      return 1;
+    });
+    vi.stubGlobal("requestIdleCallback", idle);
+    vi.stubGlobal("cancelIdleCallback", vi.fn());
+
+    const wrapper = await mountView();
+    await flushPromises();
+
+    // 品种到达（首屏稳定）后调度一次空闲预取；列表本身无错误、卡片已渲染。
+    expect(idle).toHaveBeenCalledTimes(1);
+    expect(isSymbolViewPrefetched()).toBe(true);
+    expect(wrapper.find('[data-testid="market-error"]').exists()).toBe(false);
+    expect(wrapper.findAll(".market-card")).toHaveLength(1);
+
+    // hover 只共享已有预取（lib 内 no-op），不再新增调度；点击路由不变。
+    const card = wrapper.get(".market-card");
+    await card.trigger("pointerenter");
+    expect(idle).toHaveBeenCalledTimes(1);
+
+    await card.trigger("click");
+    expect(pushMock).toHaveBeenCalledWith("/market/rb");
+  });
+
+  it("返回列表（store 已有品种）挂载即空闲调度，重复挂载不重复 import", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    useMarketStore().instruments = [instrument()];
+    instrumentsHandler = async () => jsonResponse({ instruments: [instrument()] });
+    const idle = vi.fn((cb: () => void) => {
+      cb();
+      return 1;
+    });
+    vi.stubGlobal("requestIdleCallback", idle);
+    vi.stubGlobal("cancelIdleCallback", vi.fn());
+
+    const first = await mountView(pinia);
+    await flushPromises();
+    expect(idle).toHaveBeenCalledTimes(1);
+    expect(isSymbolViewPrefetched()).toBe(true);
+
+    first.unmount();
+    const second = await mountView(pinia);
+    await flushPromises();
+
+    // 模块已预取：返回列表再次挂载不再调度/import。
+    expect(idle).toHaveBeenCalledTimes(1);
+    expect(second.findAll(".market-card")).toHaveLength(1);
+  });
+
+  it("无品种（首屏空/加载失败）不预取无用详情模块", async () => {
+    const idle = vi.fn((cb: () => void) => {
+      cb();
+      return 1;
+    });
+    vi.stubGlobal("requestIdleCallback", idle);
+
+    await mountView();
+    await flushPromises();
+
+    expect(idle).not.toHaveBeenCalled();
+    expect(isSymbolViewPrefetched()).toBe(false);
+  });
+});
+
+describe("MarketView 分批刷新优先集", () => {
+  it("视口内卡片进入 store 优先集，滚出后移出（滚动不重建卡片 DOM）", async () => {
+    const list = [
+      instrument({ symbol: "rb", name: "螺纹钢" }),
+      instrument({ symbol: "hc", name: "热卷" }),
+    ];
+    instrumentsHandler = async () => jsonResponse({ instruments: list });
+    const wrapper = await mountView();
+    const market = useMarketStore();
+    await nextTick();
+    await nextTick();
+
+    const observer = IntersectionObserverStub.instances[0];
+    expect(observer).toBeDefined();
+    expect(observer.elements).toHaveLength(2);
+
+    const setPriority = vi.spyOn(market, "setListQuotePriority");
+    // 滚动：只有 hc 在视口内。
+    observer.trigger((el) => (el as HTMLElement).dataset.symbol === "hc");
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(setPriority).toHaveBeenLastCalledWith(["hc"]);
+
+    // 继续滚动：全部滚出视口后优先集清空（价格仍会按顺序全部落地）。
+    observer.trigger(() => false);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(setPriority).toHaveBeenLastCalledWith([]);
+
+    // v-memo + 引用缓存：滚动只更新优先集，不重建卡片节点。
+    expect(wrapper.findAll(".market-card")).toHaveLength(2);
+  });
+
+  it("搜索命中品种加入优先集（不改变分组与筛选结果）", async () => {
+    const list = [
+      instrument({ symbol: "rb", name: "螺纹钢" }),
+      instrument({ symbol: "hc", name: "热卷" }),
+    ];
+    instrumentsHandler = async () => jsonResponse({ instruments: list });
+    const wrapper = await mountView();
+    const market = useMarketStore();
+    const setPriority = vi.spyOn(market, "setListQuotePriority");
+
+    await wrapper.get("input").setValue("hc");
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    expect(setPriority).toHaveBeenLastCalledWith(["hc"]);
+    expect(wrapper.findAll(".market-card")).toHaveLength(1);
   });
 });

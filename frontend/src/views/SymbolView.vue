@@ -80,6 +80,12 @@ async function loadPeriods() {
 const chartMode = ref<"timeshare" | "kline">("kline");
 const barsHint = ref<string | null>(null);
 
+/** 详情页实时帧只处理「当前图表周期 + 分时依赖的 1m/5m」：其他周期切回时由 REST 加载，
+ *  避免 8 个周期同时增量更新（夜盘每个周期都在推 md.bar）拖慢主线程。 */
+function realtimeIntervals(): string[] {
+  return [...new Set([interval.value, "1m", "5m"])];
+}
+
 const quote = computed(() => market.quotes[symbol.value] ?? null);
 const instrument = computed(() => market.instruments.find((i) => i.symbol === symbol.value) ?? null);
 const bars = computed(() => market.bars[`${symbol.value}@${interval.value}`] ?? []);
@@ -470,6 +476,8 @@ async function _load() {
 }
 
 watch(interval, async () => {
+  // 切周期只调整实时帧白名单，不重建 SSE（其他周期帧直接丢弃，切回时 REST 加载）。
+  market.setWatchIntervals(realtimeIntervals());
   const result = await market.loadBars(symbol.value, interval.value);
   applyBarsHint(result);
   await loadTradeMarkers();
@@ -477,7 +485,7 @@ watch(interval, async () => {
 watch(symbol, (next, prev) => {
   // 旧品种的 bars 不再使用：立即释放，避免多品种 × 多周期常驻内存。
   if (prev && prev !== next) market.releaseSymbol(prev);
-  market.watchSymbol(next);
+  market.watchSymbol(next, realtimeIntervals());
   tradeDetailOpen.value = false;
   tradeDetailId.value = null;
   // 旧品种立即停止续租（TTL 到期后后端退订），新品种按当前账号重新登记。
@@ -523,7 +531,7 @@ function onAccountChanged() {
 }
 
 onMounted(() => {
-  market.watchSymbol(symbol.value);
+  market.watchSymbol(symbol.value, realtimeIntervals());
   void loadPeriods();
   startManualView();
   void _load();

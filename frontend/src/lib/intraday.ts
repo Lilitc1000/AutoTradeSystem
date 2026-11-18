@@ -37,6 +37,17 @@ export interface IntradayResult {
 const MINUTE_MS = 60_000;
 const DAY_MS = 86_400_000;
 
+/** 分时构建只消费最近窗口：1 个交易日 1m 约 500 根，3000 根覆盖夜盘 + 数日回溯。
+ *  store 单 key 可留 20k，但每次 tick 都全量排序/归属计算会拖住主线程（夜盘高频）。 */
+export const INTRADAY_BAR_WINDOW = 3000;
+
+/** 只取尾部窗口：不复制未使用的头部，避免 20k × 每 tick 的扫描/排序。 */
+function _recentBars(bars: readonly BarRow[] | undefined): readonly BarRow[] {
+  if (!bars || bars.length === 0) return [];
+  if (bars.length <= INTRADAY_BAR_WINDOW) return bars;
+  return bars.slice(bars.length - INTRADAY_BAR_WINDOW);
+}
+
 function _midnight(date: Date): number {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
 }
@@ -70,7 +81,10 @@ export function buildIntraday(params: {
   const ticks = [...tickMap.values()].sort((a, b) => a.ts - b.ts);
 
   // 1m 优先；1m 缺失才回退 5m（两者并存时不可合并——同一时段会重复画点）
-  const rawBars = params.bars1m?.length ? params.bars1m : (params.bars5m ?? []);
+  // 输入先切最近窗口：store 可能持有 20k 历史，分时只用尾部。
+  const bars1mWindow = _recentBars(params.bars1m);
+  const rawBars =
+    bars1mWindow.length > 0 ? bars1mWindow : _recentBars(params.bars5m);
   const bars = rawBars
     .map((bar) => ({ ts: _finiteTs(bar.ts), close: Number(bar.close), volume: Number(bar.volume) || 0 }))
     .filter((bar): bar is { ts: number; close: number; volume: number } => bar.ts !== null && Number.isFinite(bar.close))

@@ -282,20 +282,45 @@ test.describe("行情列表响应性（慢加载 / 高频批量行情）", () =>
 test.describe("行情列表 SSE 连接数", () => {
   test("Network 层只请求单频道 md.quotes.batch（不再订阅 86 个 md.tick）", async ({ page }) => {
     await installMarketMocks(page);
-    const streams: string[] = [];
-    page.on("request", (request) => {
-      // 精确匹配 pathname：/src/api/stream.ts 等模块请求不算 SSE。
-      if (new URL(request.url()).pathname === "/api/stream") streams.push(request.url());
+    // 只统计本页面文档内创建的 EventSource：page.on("request") 会把登录后工作台
+    // 断线重连的 SSE 一并计入（signal.outcome.owner.*），导致与列表页断言无关的 flake。
+    await page.addInitScript(() => {
+      interface TrackedWindow extends Window {
+        __atsEsUrls?: string[];
+      }
+      const target = window as TrackedWindow;
+      target.__atsEsUrls = [];
+      const Original = window.EventSource;
+      const Tracked = function (
+        this: unknown,
+        url: string | URL,
+        init?: EventSourceInit,
+      ): EventSource {
+        target.__atsEsUrls?.push(String(url));
+        return new Original(url, init);
+      } as unknown as typeof EventSource;
+      Object.defineProperty(window, "EventSource", {
+        configurable: true,
+        writable: true,
+        value: Tracked,
+      });
     });
     await login(page);
-    // 登录后的工作台 SSE 不计入列表页断言：全页导航到 /market 会重建文档。
-    streams.length = 0;
+    // 全页导航重建文档：登录页/工作台的 EventSource 记录不会带进列表页。
     await page.goto("/market");
     await expect(page.getByTestId("market-card").first()).toBeVisible({ timeout: 10_000 });
 
-    await expect.poll(() => streams.length).toBeGreaterThan(0);
-    const channels = streams.flatMap(
-      (url) => new URL(url).searchParams.get("channels")?.split(",") ?? [],
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => (window as Window & { __atsEsUrls?: string[] }).__atsEsUrls?.length ?? 0,
+        ),
+      )
+      .toBeGreaterThan(0);
+    const channels = await page.evaluate(() =>
+      ((window as Window & { __atsEsUrls?: string[] }).__atsEsUrls ?? []).flatMap(
+        (url) => new URL(url, location.origin).searchParams.get("channels")?.split(",") ?? [],
+      ),
     );
     expect(new Set(channels)).toEqual(new Set(["md.quotes.batch"]));
   });
@@ -396,5 +421,59 @@ test.describe("行情列表 hover / 详情返回缓存", () => {
       .toBe("rgb(47, 124, 246)");
     await back.click();
     await expect(page).toHaveURL(/\/market\/rb$/);
+  });
+});
+
+test.describe("行情中心渲染优化（分批刷新 / content-visibility）", () => {
+  test("屏外卡片跳过布局，滚动后仍可 hover/点击；分批刷新诊断可读", async ({ page }) => {
+    await installQuoteBurst(page);
+    await installMarketMocks(page);
+    await login(page);
+    await page.goto("/market");
+
+    const cards = page.getByTestId("market-card");
+    await expect(cards.first()).toBeVisible({ timeout: 10_000 });
+
+    // 86 卡不全量布局：视口外卡片 content-visibility:auto，并声明固有尺寸占位。
+    const first = cards.first();
+    await expect
+      .poll(() => first.evaluate((el) => getComputedStyle(el).contentVisibility))
+      .toBe("auto");
+    expect(await first.evaluate((el) => getComputedStyle(el).containIntrinsicSize)).not.toBe("");
+
+    // 分批刷新：窗口到期后已执行帧、单帧耗时与待应用品种数都可从诊断读取。
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const diag = (window as Window & { __ATS_MARKET_DIAG__?: { listFrames?: number } })
+            .__ATS_MARKET_DIAG__;
+          return diag?.listFrames ?? 0;
+        }),
+      )
+      .toBeGreaterThan(0);
+    const diag = await page.evaluate(() => {
+      const state = (window as Window & { __ATS_MARKET_DIAG__?: Record<string, unknown> })
+        .__ATS_MARKET_DIAG__;
+      return {
+        frames: state?.listFrames,
+        flushMs: state?.listFlushMs,
+        pending: state?.listPending,
+      };
+    });
+    expect(typeof diag.frames).toBe("number");
+    expect(typeof diag.flushMs).toBe("number");
+    expect(typeof diag.pending).toBe("number");
+
+    // 滚动到屏外品种：卡片进入视口后可 hover/点击，content-visibility 不破坏交互。
+    const lastCard = cards.filter({ hasText: "生猪" });
+    await lastCard.scrollIntoViewIfNeeded();
+    await expect(lastCard).toBeVisible();
+    await lastCard.hover();
+    await expect
+      .poll(() => lastCard.evaluate((el) => getComputedStyle(el).borderColor))
+      .toBe("rgb(47, 124, 246)");
+
+    await lastCard.click();
+    await expect(page).toHaveURL(/\/market\/lh$/);
   });
 });

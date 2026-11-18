@@ -276,7 +276,7 @@ describe("KLineChart 窗口装载（20k 历史）", () => {
 
     const second = forwardPage();
     expect(second.data).toHaveLength(KLINE_WINDOW_PAGE);
-    // 2250 + 750 = 3000 = 上限：不再请求更早数据（避免一路加载回 20k）
+    // 1000 + 500 + 500 = 2000 = 上限：不再请求更早数据（避免一路加载回 20k）
     expect(second.more).toEqual({ forward: false, backward: false });
     await flushPromises();
     expect(Number(dataset(wrapper, "window-bars"))).toBeLessThanOrEqual(KLINE_WINDOW_MAX);
@@ -290,7 +290,7 @@ describe("KLineChart 窗口装载（20k 历史）", () => {
     const wrapper = mountChart({ focusTs: BARS[100].ts });
     await flushPromises();
 
-    // focus 在早期：窗口 [0, 1500)，没有更早数据但后面还有 → backward=true
+    // focus 在早期：窗口 [0, KLINE_WINDOW_BARS)，没有更早数据但后面还有 → backward=true
     expect(chartState.initMore).toEqual({ forward: false, backward: true });
     expect(Number(dataset(wrapper, "window-start"))).toBe(0);
     expect(Number(dataset(wrapper, "window-bars"))).toBe(KLINE_WINDOW_BARS);
