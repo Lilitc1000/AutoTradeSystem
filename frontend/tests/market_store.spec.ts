@@ -1,9 +1,16 @@
 /** market store 单测：账号切换清空行情快照/分时 + 在途响应/SSE 帧隔离（F80）。 */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { computed } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { useAuthStore } from "../src/stores/auth";
-import { useMarketStore } from "../src/stores/market";
+import {
+  BULK_TICK_FLUSH_MS,
+  TICK_SERIES_SYMBOL_CAP,
+  useMarketStore,
+  type TickPoint,
+} from "../src/stores/market";
+import { MARKET_LIST_CACHE_IDLE_MS } from "../src/lib/market_list_cache";
 import { useTradeAccountsStore } from "../src/stores/tradeAccounts";
 import type { QuoteSnapshot } from "../src/api/market";
 import type { TradeAccountView } from "../src/api/accounts";
@@ -66,6 +73,11 @@ class FakeEventSource {
   }
 }
 
+/** 批量 tick 走 100ms 合并窗口：推进假定时器才会真正写入 quotes/tickSeries。 */
+function flushBulkTicks(): void {
+  vi.advanceTimersByTime(BULK_TICK_FLUSH_MS);
+}
+
 function emit(source: FakeEventSource, payload: Record<string, unknown>): void {
   source.onmessage?.({
     data: JSON.stringify({ channel: "md.tick.rb", payload }),
@@ -78,6 +90,40 @@ function emitChannel(
   payload: Record<string, unknown>,
 ): void {
   source.onmessage?.({ data: JSON.stringify({ channel, payload }) } as MessageEvent);
+}
+
+/** 列表批量行情 entry：与 tq_stream `_batch_payload` 字段对齐（TQ 只作展示源）。 */
+function batchEntry(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    symbol: "rb",
+    ts: "2026-11-13T09:59:55",
+    last: "3035",
+    pre_settlement: "3031",
+    change_pct: 0.13,
+    avg: "3033",
+    volume: "100",
+    source: "tq",
+    quality: "display_only",
+    live: true,
+    ...overrides,
+  };
+}
+
+/** 发一条 md.quotes.batch：一帧可含多个品种（后端全品种汇总）。 */
+function emitBatch(
+  source: FakeEventSource,
+  entries: Array<Record<string, unknown>>,
+  overrides: Record<string, unknown> = {},
+): void {
+  const quotes = Object.fromEntries(entries.map((entry) => [String(entry.symbol), entry]));
+  emitChannel(source, "md.quotes.batch", {
+    type: "quotes.batch",
+    source: "tq",
+    count: entries.length,
+    ts: "2026-11-13T09:59:55",
+    quotes,
+    ...overrides,
+  });
 }
 
 function barRow(ts: string, close: number): import("../src/api/market").BarRow {
@@ -244,6 +290,9 @@ describe("market store 账号环境变化（activeId 不变）", () => {
 });
 
 describe("market store REST 兜底不回退 live tick", () => {
+  // 个别用例启用假定时器推进批量合并窗口；断言失败也要恢复，避免污染后续用例。
+  afterEach(() => vi.useRealTimers());
+
   it("refreshQuote 旧快照不得覆盖 SSE 已更新的价格/时间", async () => {
     const market = useMarketStore();
     market.watchSymbol("rb");
@@ -265,10 +314,12 @@ describe("market store REST 兜底不回退 live tick", () => {
   });
 
   it("loadQuotes 批量旧快照不得覆盖 live tick", async () => {
+    vi.useFakeTimers();
     const market = useMarketStore();
     market.watchQuotes(["rb"]);
     const source = FakeEventSource.last!;
-    emitChannel(source, "md.tick.rb", tick({ ts: "2026-11-13T09:59:55", last: "3035" }));
+    emitBatch(source, [batchEntry({ ts: "2026-11-13T09:59:55", last: "3035" })]);
+    flushBulkTicks();
 
     vi.stubGlobal(
       "fetch",
@@ -279,6 +330,7 @@ describe("market store REST 兜底不回退 live tick", () => {
     expect(market.quotes.rb?.last).toBe("3035");
     expect(market.quotes.rb?.ts).toBe("2026-11-13T09:59:55");
     expect(market.tickSeries.rb).toHaveLength(1);
+    vi.useRealTimers();
   });
 
   it("更新的 REST 快照仍可覆盖 tick（按 ts 单调接受）", async () => {
@@ -649,6 +701,39 @@ describe("market store 实时 K 线（md.bar）", () => {
     expect(market.bars["rb@1m"]).toHaveLength(1);
   });
 
+  it("其他周期 md.bar 只写自己的 key：当前周期引用不变、视图不重算", () => {
+    const market = useMarketStore();
+    market.bars = {
+      "rb@1m": [barRow("2026-11-13T09:30:00", 3000)],
+      "rb@day": [barRow("2026-11-12T00:00:00", 2900)],
+    };
+    market.watchSymbol("rb");
+    const source = FakeEventSource.last!;
+    const currentBefore = market.bars["rb@1m"];
+    const dayBefore = market.bars["rb@day"];
+    let evaluations = 0;
+    const currentView = computed(() => {
+      evaluations += 1;
+      return market.bars["rb@1m"];
+    });
+    void currentView.value;
+    expect(evaluations).toBe(1);
+
+    // day 周期帧：只写 rb@day，不整体替换 bars ref
+    emitChannel(
+      source,
+      "md.bar.rb",
+      barPayload({ interval_minutes: 1440, ts: "2026-11-13T00:00:00", close: "2910" }),
+    );
+
+    expect(market.bars["rb@day"]).not.toBe(dayBefore);
+    expect(market.bars["rb@day"]).toHaveLength(2);
+    // 当前周期引用不变（KLineChart 的 props.bars watch 不会触发）且视图不失效
+    expect(market.bars["rb@1m"]).toBe(currentBefore);
+    void currentView.value;
+    expect(evaluations).toBe(1);
+  });
+
   it("页面全部周期（含 30m）都由 md.bar 增量更新", () => {
     const market = useMarketStore();
     const periods: [number, string][] = [
@@ -802,34 +887,121 @@ describe("market store K 线 REST/SSE 竞态与内存", () => {
   });
 });
 
-describe("market store 列表批量 tick", () => {
-  it("按后端单连接 20 频道上限分块（86 品种 → 5 条连接）", () => {
+describe("market store 列表批量行情（md.quotes.batch）", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("86 品种只建一条 SSE 连接，订阅单频道 md.quotes.batch", () => {
     const market = useMarketStore();
     const symbols = Array.from({ length: 86 }, (_, i) => `s${i}`);
     market.watchQuotes(symbols);
 
-    expect(FakeEventSource.instances).toHaveLength(5);
-    for (const source of FakeEventSource.instances) {
-      const raw = source.url.split("channels=")[1] ?? "";
-      const channels = decodeURIComponent(raw).split(",");
-      expect(channels.length).toBeGreaterThan(0);
-      expect(channels.length).toBeLessThanOrEqual(20);
-    }
+    expect(FakeEventSource.instances).toHaveLength(1);
+    const raw = FakeEventSource.last!.url.split("channels=")[1] ?? "";
+    expect(decodeURIComponent(raw)).toBe("md.quotes.batch");
   });
 
-  it("批量 tick 更新对应品种 quotes/tickSeries，其他账号帧丢弃", () => {
+  it("batch 帧在合并窗口内不写入，窗口结束后写入且不丢同品种多帧", () => {
     const market = useMarketStore();
     market.watchQuotes(["rb", "hc"]);
-    expect(FakeEventSource.instances).toHaveLength(1);
+    const source = FakeEventSource.last!;
+    const base = Date.parse("2026-11-13T09:00:00");
+    emitBatch(source, [
+      batchEntry({ symbol: "rb", ts: new Date(base).toISOString(), last: "3000" }),
+      batchEntry({ symbol: "hc", ts: new Date(base).toISOString(), last: "3300" }),
+    ]);
+    emitBatch(source, [
+      batchEntry({ symbol: "rb", ts: new Date(base + 1000).toISOString(), last: "3001" }),
+      batchEntry({ symbol: "hc", ts: new Date(base + 1000).toISOString(), last: "3301" }),
+    ]);
+
+    // 合并窗口内：一条都不写（避免每帧 86 品种触发列表重渲染）。
+    expect(market.quotes).toEqual({});
+    expect(market.tickSeries).toEqual({});
+
+    // 窗口结束后全部写入：分时点逐条保留，价格取各自最后一条。
+    flushBulkTicks();
+    expect(market.tickSeries.rb).toHaveLength(2);
+    expect(market.tickSeries.hc).toHaveLength(2);
+    expect(market.quotes.rb?.last).toBe("3001");
+    expect(market.quotes.hc?.last).toBe("3301");
+  });
+
+  it("帧内未变化品种不重复写（后端整批重发不得重复追加分时点）", () => {
+    const market = useMarketStore();
+    market.watchQuotes(["rb", "hc"]);
+    const source = FakeEventSource.last!;
+    const rb = batchEntry({ symbol: "rb" });
+    emitBatch(source, [rb, batchEntry({ symbol: "hc", last: "3300" })]);
+    flushBulkTicks();
+    const series = market.tickSeries.rb;
+    const quote = market.quotes.rb;
+
+    // 下一批 hc 变化、rb 内容不变：重发整批时 rb 必须原样跳过。
+    emitBatch(source, [
+      rb,
+      batchEntry({ symbol: "hc", ts: "2026-11-13T09:59:56", last: "3301" }),
+    ]);
+    flushBulkTicks();
+
+    expect(market.tickSeries.rb).toBe(series);
+    expect(market.tickSeries.rb).toHaveLength(1);
+    expect(market.quotes.rb).toBe(quote);
+    expect(market.tickSeries.hc).toHaveLength(2);
+  });
+
+  it("订阅列表外的品种与坏帧一律忽略", () => {
+    const market = useMarketStore();
+    market.watchQuotes(["rb"]);
     const source = FakeEventSource.last!;
 
-    emitChannel(source, "md.tick.hc", tick({ symbol: "hc", last: "3300", account_id: 1 }));
-    expect(market.quotes.hc?.last).toBe("3300");
-    expect(market.tickSeries.hc).toHaveLength(1);
+    emitBatch(source, [batchEntry({ symbol: "hc", last: "3300" })]);
+    emitChannel(source, "md.quotes.batch", { type: "quotes.batch", quotes: "bad" });
+    emitChannel(source, "md.tick.rb", tick({ last: "3999" }));
+    flushBulkTicks();
 
-    // 其他账号的 tick 不得写入
-    emitChannel(source, "md.tick.rb", tick({ account_id: 2, last: "9999" }));
+    expect(market.quotes.hc).toBeUndefined();
     expect(market.quotes.rb).toBeUndefined();
+    expect(market.tickSeries).toEqual({});
+  });
+
+  it("batch 的 closed 质量保留最近价与涨跌幅（不是实时，但也不清空走势）", () => {
+    const market = useMarketStore();
+    market.watchQuotes(["rb"]);
+    const source = FakeEventSource.last!;
+
+    emitBatch(source, [
+      batchEntry({ symbol: "rb", quality: "closed", live: false, last: "3510" }),
+    ]);
+    flushBulkTicks();
+
+    expect(market.quotes.rb?.quality).toBe("closed");
+    expect(market.quotes.rb?.last).toBe("3510");
+    expect(market.quotes.rb?.change_pct).toBe(0.13);
+    // closed 不是 stale/unavailable：分时线保留（收盘后仍展示当日走势）。
+    expect(market.tickSeries.rb).toHaveLength(1);
+  });
+
+  it("batch 的 stale 质量清空已积累分时（不得用过期 tick 续画）", () => {
+    const market = useMarketStore();
+    market.watchQuotes(["rb"]);
+    const source = FakeEventSource.last!;
+
+    emitBatch(source, [batchEntry({ symbol: "rb" })]);
+    flushBulkTicks();
+    expect(market.tickSeries.rb).toHaveLength(1);
+
+    emitBatch(source, [
+      batchEntry({ symbol: "rb", ts: "2026-11-13T10:00:10", quality: "stale", live: false }),
+    ]);
+    flushBulkTicks();
+
+    expect(market.quotes.rb?.quality).toBe("stale");
     expect(market.tickSeries.rb).toBeUndefined();
   });
 
@@ -839,29 +1011,35 @@ describe("market store 列表批量 tick", () => {
     const source = FakeEventSource.last!;
     const base = Date.parse("2026-11-13T09:00:00");
     for (let i = 0; i < 620; i += 1) {
-      emitChannel(
-        source,
-        "md.tick.rb",
-        tick({ ts: new Date(base + i * 1000).toISOString(), last: String(3000 + i) }),
-      );
+      emitBatch(source, [
+        batchEntry({
+          symbol: "rb",
+          ts: new Date(base + i * 1000).toISOString(),
+          last: String(3000 + i),
+        }),
+      ]);
     }
+    flushBulkTicks();
     expect(market.tickSeries.rb).toHaveLength(600);
+    expect(market.quotes.rb?.last).toBe("3619");
   });
 
-  it("批量 tick 只更新目标品种，不重建整个 quotes/tickSeries 表", () => {
+  it("只更新目标品种，不重建整个 quotes/tickSeries 表", () => {
     const market = useMarketStore();
     market.watchQuotes(["rb", "hc"]);
     const source = FakeEventSource.last!;
 
-    emitChannel(source, "md.tick.hc", tick({ symbol: "hc", last: "3300" }));
+    emitBatch(source, [batchEntry({ symbol: "hc", last: "3300" })]);
+    flushBulkTicks();
     const quotesRoot = market.quotes;
     const seriesRoot = market.tickSeries;
     const hcSeries = market.tickSeries.hc;
     const hcQuote = market.quotes.hc;
 
-    emitChannel(source, "md.tick.rb", tick({ last: "3035" }));
+    emitBatch(source, [batchEntry({ symbol: "rb" })]);
+    flushBulkTicks();
 
-    // 根对象与未变化品种保持同引用：避免每 tick 全表浅拷贝。
+    // 根对象与未变化品种保持同引用：避免每帧全表浅拷贝。
     expect(market.quotes).toBe(quotesRoot);
     expect(market.tickSeries).toBe(seriesRoot);
     expect(market.tickSeries.hc).toBe(hcSeries);
@@ -873,8 +1051,8 @@ describe("market store 列表批量 tick", () => {
     const market = useMarketStore();
     market.watchQuotes(["rb", "hc"]);
     const source = FakeEventSource.last!;
-    emitChannel(source, "md.tick.rb", tick());
-    emitChannel(source, "md.tick.hc", tick({ symbol: "hc", last: "3300" }));
+    emitBatch(source, [batchEntry({ symbol: "rb" }), batchEntry({ symbol: "hc", last: "3300" })]);
+    flushBulkTicks();
     expect(market.tickSeries.rb).toHaveLength(1);
     expect(market.tickSeries.hc).toHaveLength(1);
 
@@ -882,22 +1060,59 @@ describe("market store 列表批量 tick", () => {
 
     expect(source.closed).toBe(true);
     expect(market.tickSeries).toEqual({});
-    // 关闭后迟到帧不得重新写入
-    emitChannel(source, "md.tick.rb", tick({ last: "9999" }));
+    // 关闭后迟到帧不得重新写入（含待合并队列）
+    emitBatch(source, [batchEntry({ symbol: "rb", last: "9999" })]);
+    flushBulkTicks();
     expect(market.tickSeries).toEqual({});
   });
 
   it("stopQuoteWatch 默认只关连接、不清序列（供订阅重建复用）", () => {
     const market = useMarketStore();
     market.watchQuotes(["rb"]);
-    emitChannel(FakeEventSource.last!, "md.tick.rb", tick());
+    emitBatch(FakeEventSource.last!, [batchEntry()]);
+    flushBulkTicks();
 
     market.stopQuoteWatch();
 
     expect(market.tickSeries.rb).toHaveLength(1);
   });
 
-  it("stopQuoteWatch 关闭全部连接并丢弃迟到帧", () => {
+  it("离开列表后保留 tickSeries，60s 空闲才释放（返回列表不重建 sparkline）", () => {
+    const market = useMarketStore();
+    market.watchQuotes(["rb", "hc"]);
+    const source = FakeEventSource.last!;
+    emitBatch(source, [batchEntry({ symbol: "rb" }), batchEntry({ symbol: "hc", last: "3300" })]);
+    flushBulkTicks();
+
+    market.stopQuoteWatch();
+    expect(market.tickSeries.rb).toHaveLength(1);
+
+    // 空闲窗口内返回列表：重新订阅复用已积累的序列，不从头积累。
+    vi.advanceTimersByTime(MARKET_LIST_CACHE_IDLE_MS - 1);
+    market.watchQuotes(["rb", "hc"]);
+    expect(market.tickSeries.rb).toHaveLength(1);
+    market.stopQuoteWatch();
+
+    // 再次离开后完整过期：列表品种序列释放。
+    vi.advanceTimersByTime(MARKET_LIST_CACHE_IDLE_MS);
+    expect(market.tickSeries.rb).toBeUndefined();
+    expect(market.tickSeries.hc).toBeUndefined();
+  });
+
+  it("tickSeries 驻留品种数超过上限时淘汰旧序列", () => {
+    const market = useMarketStore();
+    const seed: Record<string, TickPoint[]> = {};
+    const total = TICK_SERIES_SYMBOL_CAP + 5;
+    for (let i = 0; i < total; i += 1) seed[`s${i}`] = [{ ts: 1, price: 3000, avg: null }];
+    market.tickSeries = seed;
+
+    market.watchQuotes(["rb"]);
+
+    expect(Object.keys(market.tickSeries).length).toBeLessThanOrEqual(TICK_SERIES_SYMBOL_CAP);
+    expect(market.tickSeries.s0).toBeUndefined();
+  });
+
+  it("stopQuoteWatch 关闭连接并丢弃迟到帧", () => {
     const market = useMarketStore();
     market.watchQuotes(["rb"]);
     const source = FakeEventSource.last!;
@@ -905,7 +1120,8 @@ describe("market store 列表批量 tick", () => {
     market.stopQuoteWatch();
     expect(source.closed).toBe(true);
 
-    emitChannel(source, "md.tick.rb", tick({ last: "9999" }));
+    emitBatch(source, [batchEntry({ last: "9999" })]);
+    flushBulkTicks();
     expect(market.quotes).toEqual({});
     expect(market.tickSeries).toEqual({});
   });
@@ -923,7 +1139,45 @@ describe("market store 列表批量 tick", () => {
     expect(second).not.toBe(first);
     expect(market.quotes).toEqual({});
 
-    emitChannel(second, "md.tick.rb", tick({ account_id: 2, last: "3038" }));
+    emitBatch(second, [batchEntry({ last: "3038" })]);
+    flushBulkTicks();
     expect(market.quotes.rb?.last).toBe("3038");
+  });
+
+  it("切断后 subscribeStream 自动重连，重连后 batch 继续写入", async () => {
+    const market = useMarketStore();
+    market.watchQuotes(["rb"]);
+    const first = FakeEventSource.last!;
+
+    // 模拟 EventSource 进入 CLOSED：subscribeStream 会探测状态码并退避重连。
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({ ok: false, status: 503 }) as Response),
+    );
+    first.readyState = 2;
+    first.onerror?.(new Event("error") as Event);
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    const second = FakeEventSource.last!;
+    expect(second).not.toBe(first);
+    emitBatch(second, [batchEntry({ last: "3042" })]);
+    flushBulkTicks();
+    expect(market.quotes.rb?.last).toBe("3042");
+  });
+
+  it("详情页正在看的品种（_watchedSymbol）优先即时更新，不进入合并队列", () => {
+    const market = useMarketStore();
+    market.watchSymbol("rb");
+    market.watchQuotes(["rb", "hc"]);
+    const bulk = FakeEventSource.last!;
+
+    emitBatch(bulk, [batchEntry({ symbol: "rb", last: "3036" })]);
+    // 当前品种立刻可见（详情页/列表优先级），hc 仍等待合并窗口。
+    expect(market.quotes.rb?.last).toBe("3036");
+    emitBatch(bulk, [batchEntry({ symbol: "hc", last: "3300" })]);
+    expect(market.quotes.hc).toBeUndefined();
+
+    flushBulkTicks();
+    expect(market.quotes.hc?.last).toBe("3300");
   });
 });

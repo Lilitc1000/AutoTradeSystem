@@ -1,0 +1,101 @@
+/** K 线窗口切片纯函数：初始尾窗、focus 定位、向前分页、上限。 */
+
+import { describe, expect, it } from "vitest";
+import {
+  barWindow,
+  focusBarWindow,
+  KLINE_WINDOW_BARS,
+  KLINE_WINDOW_MAX,
+  KLINE_WINDOW_PAGE,
+  olderBarWindow,
+  tailBarWindow,
+} from "../src/lib/kline_window";
+import type { BarRow } from "../src/api/market";
+
+function bars(count: number): BarRow[] {
+  const start = Date.parse("2026-01-01T00:00:00");
+  return Array.from({ length: count }, (_, index) => ({
+    ts: new Date(start + index * 60_000).toISOString(),
+    open: index,
+    high: index + 1,
+    low: index - 1,
+    close: index,
+    volume: 1,
+    open_interest: null,
+  }));
+}
+
+describe("barWindow / tailBarWindow", () => {
+  it("尾部窗口只取最新 N 根，并保留源索引起点", () => {
+    const source = bars(5000);
+    const win = tailBarWindow(source, 1500);
+    expect(win.start).toBe(3500);
+    expect(win.end).toBe(5000);
+    expect(win.bars).toHaveLength(1500);
+    expect(win.bars[0]).toBe(source[3500]);
+    expect(win.bars[1499]).toBe(source[4999]);
+  });
+
+  it("数据少于窗口大小时全取；空数据为空窗口", () => {
+    const small = tailBarWindow(bars(30), 1500);
+    expect(small).toMatchObject({ start: 0, end: 30 });
+    expect(small.bars).toHaveLength(30);
+    expect(tailBarWindow([], 1500)).toMatchObject({ start: 0, end: 0, bars: [] });
+  });
+
+  it("越界索引被夹紧（不产生 undefined 元素）", () => {
+    expect(barWindow(bars(10), -5, 99)).toMatchObject({ start: 0, end: 10 });
+    expect(barWindow(bars(10), 8, 3)).toMatchObject({ start: 8, end: 8, bars: [] });
+  });
+});
+
+describe("focusBarWindow", () => {
+  it("focus 在尾部窗口内时仍用尾部窗口（最新数据可达）", () => {
+    const source = bars(10_000);
+    const win = focusBarWindow(source, Date.parse(source[9_500].ts), 1500);
+    expect(win).toMatchObject({ start: 8500, end: 10_000 });
+  });
+
+  it("focus 更早时窗口前移并包含 focus，且不超过窗口大小", () => {
+    const source = bars(10_000);
+    const win = focusBarWindow(source, Date.parse(source[2_000].ts), 1500);
+    expect(win.bars).toHaveLength(1500);
+    expect(win.start).toBeLessThan(2_000);
+    expect(win.end).toBe(win.start + 1500);
+    expect(Date.parse(win.bars[0].ts)).toBeLessThanOrEqual(Date.parse(source[2_000].ts));
+    expect(Date.parse(win.bars[win.bars.length - 1].ts)).toBeGreaterThanOrEqual(
+      Date.parse(source[2_000].ts),
+    );
+  });
+
+  it("focus 缺失/非法/早于首根时退回尾部窗口", () => {
+    const source = bars(5000);
+    expect(focusBarWindow(source, null, 1500)).toMatchObject({ start: 3500 });
+    expect(focusBarWindow(source, Number.NaN, 1500)).toMatchObject({ start: 3500 });
+    expect(focusBarWindow(source, Date.parse("2000-01-01T00:00:00"), 1500)).toMatchObject({
+      start: 3500,
+    });
+  });
+});
+
+describe("olderBarWindow（滚动分页）", () => {
+  it("从当前窗口起点向前取一页，不重复当前首根", () => {
+    const source = bars(5000);
+    const win = olderBarWindow(source, 3500, 750);
+    expect(win).toMatchObject({ start: 2750, end: 3500 });
+    expect(win.bars).toHaveLength(750);
+    expect(win.bars[749]).toBe(source[3499]);
+  });
+
+  it("到历史首根后返回空窗口（不再声明还有更早数据）", () => {
+    const source = bars(5000);
+    expect(olderBarWindow(source, 0, 750)).toMatchObject({ start: 0, end: 0, bars: [] });
+  });
+
+  it("常量满足「图表只持有约 1000–3000 根」的性能约束", () => {
+    expect(KLINE_WINDOW_BARS).toBeGreaterThanOrEqual(1000);
+    expect(KLINE_WINDOW_BARS).toBeLessThanOrEqual(2000);
+    expect(KLINE_WINDOW_MAX).toBeLessThanOrEqual(3000);
+    expect(KLINE_WINDOW_PAGE).toBeLessThan(KLINE_WINDOW_BARS);
+  });
+});

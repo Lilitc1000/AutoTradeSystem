@@ -36,6 +36,8 @@ const { chartState, chartMock, initMock, disposeMock, registerOverlayMock } = vi
       }),
       resetData: vi.fn(() => runLoader()),
       getDataList: vi.fn(() => chartState.dataList),
+      getBarSpace: vi.fn(() => ({ bar: 6, halfBar: 3, gapBar: 1, halfGapBar: 0 })),
+      getVisibleRange: vi.fn(() => ({ from: 0, to: 10, realFrom: 0, realTo: 10 })),
       scrollToTimestamp: vi.fn(),
       setStyles: vi.fn(),
       subscribeAction: vi.fn(),

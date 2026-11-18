@@ -10,8 +10,15 @@
  *
  *  v10 数据 API：setDataLoader({getBars}) 供数；resetData() 重取；
  *  symbol/period 须先于 loader 设置（否则 loader 不触发）。
+ *
+ *  性能约束（2026-11 详情页卡顿修复）：
+ *  - 图表只持有可视窗口（lib/kline_window，初始 1500 根，滚动分页最多 3000），
+ *    不把 20k 全历史映射成 KLineData；全历史仍在 market store；
+ *  - forming/final 只更新末根（subscribeBar 增量），只有切周期/换品种/REST 重载
+ *    才 resetData；
+ *  - 顶部指标值/成交标记只算窗口内（其余周期的 md.bar 不会触发本图重算）。
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { NSelect, NTag } from "naive-ui";
 import { dispose as klineDispose, init, registerOverlay, type KLineData, type Period } from "klinecharts";
 import { loadParams, loadParamsRemote, saveParamsRemote, resetParams, DEFAULT_PARAMS, PARAM_FIELDS, type IndicatorParams } from "../lib/indicatorParams";
@@ -21,8 +28,14 @@ import { NButton, NInput } from "naive-ui";
 import type { BarRow } from "../api/market";
 import { boll, ema, fmtValue, last, macd, kdj, rsi, sma } from "../lib/indicators";
 import { fmt } from "../lib/order";
-import { isRealtimeBarPatch, isTailBarUpdate } from "../lib/realtime_bar";
-import { tradeMarkerLabel, tradeMarkerTone, type ChartMarker } from "../lib/trade_markers";
+import { markerSignature, tradeMarkerLabel, tradeMarkerTone, type ChartMarker } from "../lib/trade_markers";
+import {
+  focusBarWindow,
+  KLINE_WINDOW_BARS,
+  KLINE_WINDOW_MAX,
+  KLINE_WINDOW_PAGE,
+  olderBarWindow,
+} from "../lib/kline_window";
 import type { ProtectiveDragPayload, ProtectiveLine } from "../lib/protective";
 import { useThemeStore } from "../stores/theme";
 
@@ -69,11 +82,22 @@ const showParamModal = ref(false);
 /** 弹窗编辑草稿（字符串，保存时解析）。 */
 const paramDraft = ref<Record<string, string>>({});
 let chart: ReturnType<typeof init> | null = null;
+/** 图表实际持有（并交给 klinecharts dataList）的窗口数据；与 windowBars 一一对应。 */
 let dataRef: KLineData[] = [];
+/** 当前窗口的原始 bars（只读切片）：指标数值/成交标记都基于它，而不是全历史。 */
+const windowBars = shallowRef<BarRow[]>([]);
+/** 窗口在最近一次 props.bars 中的 [start, end)。 */
+let _winStart = 0;
+let _winEnd = 0;
+/** 最近一次同步给图表的 props.bars 引用（增量判断用，不扫描 20k 根）。 */
+let _allBars: BarRow[] = [];
+/** 已画标记的内容签名：内容未变（SymbolView 每秒重算的新数组）时跳过重绘。 */
+let _markerSignature = "";
 /** klinecharts v10 DataLoader.subscribeBar 回调：实时末根增量更新（不 resetData，
  *  避免每秒重置缩放/滚动位置）。REST 重载/切周期时由 setDataLoader 重新注册。 */
 let _realtimeBar: ((data: KLineData) => void) | null = null;
 let _resizeObserver: ResizeObserver | null = null;
+let _visibleRangeHandler: (() => void) | null = null;
 
 const UP = "#f0304a";
 const DOWN = "#0bab77";
@@ -102,19 +126,16 @@ function _klineData(bar: BarRow): KLineData {
   };
 }
 
-function _data(): KLineData[] {
-  return props.bars.map(_klineData);
-}
-
 /** 实时末根：只把最后一根推给 klinecharts（同 ts 更新/更大 ts 追加），保留视窗。
- *  返回 false 表示增量通道未就绪（首次挂载/刚 resetData），调用方回退 resetData。 */
+ *  返回 false 表示增量通道未就绪（首次挂载/刚 resetData），调用方回退 resetData。
+ *  窗口数组已由 `_syncBars` 同步到末根，这里只维护 dataRef 的末根对象。 */
 function _pushLastBar(): boolean {
-  if (!_realtimeBar || props.bars.length === 0) return false;
-  const kline = _klineData(props.bars[props.bars.length - 1]);
-  // 只维护 dataRef 的末根（不每秒重建 2 万根对象）；后续 resetData 会再从 props 全量生成。
+  if (!_realtimeBar || windowBars.value.length === 0) return false;
+  const kline = _klineData(windowBars.value[windowBars.value.length - 1]);
   const tail = dataRef[dataRef.length - 1];
   if (!tail || kline.timestamp > tail.timestamp) dataRef.push(kline);
   else if (kline.timestamp === tail.timestamp) dataRef[dataRef.length - 1] = kline;
+  else return false; // 比图表末根更早：klinecharts 不会接受，等下一轮窗口同步
   _realtimeBar(kline);
   // 末根价格变化可能移动保护线像素位置/成交标记热区
   void nextTick(() => {
@@ -124,9 +145,155 @@ function _pushLastBar(): boolean {
   return true;
 }
 
-/** 主指标数值：**按指标分组**（MA 一行 / EMA 一行 / BOLL 一行），组内值同行。 */
+/** 更新测试锚点：当前窗口根数/起点/周期（E2E 断言「只持有视窗」用）。 */
+function _updateWindowDataset() {
+  const el = dom.value;
+  if (!el) return;
+  el.dataset.windowBars = String(windowBars.value.length);
+  el.dataset.windowStart = String(_winStart);
+  el.dataset.interval = props.interval;
+  if (chart) el.dataset.barSpace = String(chart.getBarSpace().bar);
+}
+
+/** 计算并准备窗口数据（不触发 resetData）：挂载时 loader 首次 init 也要用。 */
+function _prepareWindow() {
+  const bars = props.bars;
+  // 无 focus → 尾部窗口；focus 在更早区间 → 以 focus 为锚点（保持不超过窗口大小）。
+  const win = focusBarWindow(bars, focusTimestamp(), KLINE_WINDOW_BARS);
+  _allBars = bars;
+  _winStart = win.start;
+  _winEnd = win.end;
+  windowBars.value = win.bars;
+  dataRef = win.bars.map(_klineData);
+  hoverIndex.value = null;
+  if (dom.value) dom.value.dataset.hoverIndex = "-1";
+  _updateWindowDataset();
+}
+
+/** 全量重载窗口（切周期/换品种/REST 重载/focus 越界）：唯一会 resetData 的路径。 */
+function _reloadWindow() {
+  _prepareWindow();
+  const c = chart;
+  if (!c) return;
+  c.resetData(); // 重新走 getBars('init')
+  _applyPositions();
+  _applyMarkers();
+  _applyProtectiveLines();
+  _focusWhenReady(focusTimestamp());
+}
+
+/** 当前窗口是否包含指定时间戳（focus 变化时避免无谓重载）。 */
+function _windowContains(ts: number | null): boolean {
+  const rows = windowBars.value;
+  if (ts === null || rows.length === 0) return false;
+  const first = Date.parse(rows[0].ts);
+  const last = Date.parse(rows[rows.length - 1].ts);
+  return Number.isFinite(first) && Number.isFinite(last) && ts >= first && ts <= last;
+}
+
+/** 向前分页：klinecharts 滚动到最左时回调 getBars({type:"forward"})。
+ *  返回更早一页并按同一顺序前插 windowBars/dataRef（库内部也会 data.concat(dataList)）。 */
+function _prependOlderWindow(): { bars: KLineData[]; hasMore: boolean } {
+  if (_allBars !== props.bars) _allBars = props.bars;
+  // 达到上限后不再扩页（klinecharts 只看 more.forward，这里再兜一层程序化调用）
+  if (_winStart <= 0 || windowBars.value.length >= KLINE_WINDOW_MAX) {
+    return { bars: [], hasMore: false };
+  }
+  const older = olderBarWindow(_allBars, _winStart, KLINE_WINDOW_PAGE);
+  if (older.bars.length === 0) return { bars: [], hasMore: false };
+  const klines = older.bars.map(_klineData);
+  _winStart = older.start;
+  const nextWindow = older.bars.concat(windowBars.value);
+  // 达到上限后不再声明「还有更早」：否则 klinecharts 会一路加载回 20k 全历史。
+  const hasMore = _winStart > 0 && nextWindow.length < KLINE_WINDOW_MAX;
+  dataRef = klines.concat(dataRef);
+  windowBars.value = nextWindow;
+  _updateWindowDataset();
+  void nextTick(() => {
+    _applyMarkers();
+    _applyPositions();
+    _applyProtectiveLines();
+    _updateHotspots();
+    _updateProtectivePoints();
+  });
+  return { bars: klines, hasMore };
+}
+
+/** 向后（更新）分页：仅 focus 窗口不贴尾时可用（回测定位后向右滚动）。
+ *  详情页窗口始终贴尾，由 subscribeBar 维护，不会走这里。 */
+function _appendNewerWindow(): { bars: KLineData[]; hasMore: boolean } {
+  if (_allBars !== props.bars) _allBars = props.bars;
+  if (_winEnd >= _allBars.length || windowBars.value.length >= KLINE_WINDOW_MAX) {
+    return { bars: [], hasMore: false };
+  }
+  const end = Math.min(_allBars.length, _winEnd + KLINE_WINDOW_PAGE);
+  const newer = _allBars.slice(_winEnd, end);
+  if (newer.length === 0) return { bars: [], hasMore: false };
+  const klines = newer.map(_klineData);
+  _winEnd = end;
+  dataRef = dataRef.concat(klines);
+  windowBars.value = windowBars.value.concat(newer);
+  _updateWindowDataset();
+  void nextTick(() => {
+    _applyMarkers();
+    _applyPositions();
+    _applyProtectiveLines();
+    _updateHotspots();
+    _updateProtectivePoints();
+  });
+  return {
+    bars: klines,
+    hasMore: _winEnd < _allBars.length && windowBars.value.length < KLINE_WINDOW_MAX,
+  };
+}
+
+/** props.bars 变化分流：增量（末根 forming/final/追加）不 reset，其余全量重载。
+ *  用首根引用 + 长度判断，避免每秒对 20k 根做 isTailBarUpdate 扫描。 */
+function _syncBars(next: BarRow[]) {
+  const prev = _allBars;
+  if (next === prev) return;
+  if (next.length === 0) {
+    _reloadWindow();
+    return;
+  }
+  const sameHead = prev.length > 0 && prev[0] === next[0];
+  const atTail = _winEnd === prev.length;
+  // 尾部窗口：末根 forming/final 或追加一根 → subscribeBar 增量，保留缩放/滚动
+  if (sameHead && atTail && (next.length === prev.length || next.length === prev.length + 1)) {
+    const prevTail = prev[prev.length - 1];
+    const nextTail = next[next.length - 1];
+    _allBars = next;
+    _winEnd = next.length;
+    windowBars.value =
+      next.length === prev.length
+        ? (next.slice(_winStart, _winEnd) as BarRow[])
+        : [...windowBars.value, nextTail];
+    _updateWindowDataset();
+    if (nextTail !== prevTail && !_pushLastBar()) {
+      // 增量通道尚未就绪（首次挂载竞态）：退化为全量装载
+      _reloadWindow();
+      return;
+    }
+    if (_winEnd - _winStart > KLINE_WINDOW_MAX) {
+      // 长会话（1m 累积）超过上限：回收到尾部窗口，避免图表数据无限增长。
+      // 低频事件（≈数千根之后一次），允许丢一次缩放位置。
+      _reloadWindow();
+    }
+    return;
+  }
+  // focus 窗口不贴尾部（回测定位）：尾部实时更新不在窗口内，只同步引用，不重绘。
+  if (sameHead && next.length >= prev.length && _winEnd < prev.length) {
+    _allBars = next;
+    return;
+  }
+  // REST 重载 / 切周期 / 首根对象变化：全量重载
+  _reloadWindow();
+}
+
+/** 主指标数值：**按指标分组**（MA 一行 / EMA 一行 / BOLL 一行），组内值同行。
+ *  只算图表窗口（≤ 3000 根），不是 store 的全历史。 */
 const overlayValues = computed(() => {
-  const closes = props.bars.map((b) => b.close);
+  const closes = windowBars.value.map((b) => b.close);
   if (closes.length === 0) return [] as { group: string; items: { label: string; value: string }[] }[];
   const groups: { group: string; items: { label: string; value: string }[] }[] = [];
   for (const name of overlay.value) {
@@ -155,11 +322,11 @@ const overlayValues = computed(() => {
   return groups;
 });
 
-/** 副指标头部数值。 */
+/** 副指标头部数值（同样只算图表窗口）。 */
 const stackValues = computed(() => {
-  const closes = props.bars.map((b) => b.close);
-  const highs = props.bars.map((b) => b.high);
-  const lows = props.bars.map((b) => b.low);
+  const closes = windowBars.value.map((b) => b.close);
+  const highs = windowBars.value.map((b) => b.high);
+  const lows = windowBars.value.map((b) => b.low);
   if (!stack.value || closes.length === 0) return [] as { label: string; value: string }[];
   const out: { label: string; value: string }[] = [];
   if (stack.value === "MACD") {
@@ -295,11 +462,13 @@ function doResetParams() {
 /** 鼠标悬停的 K 线索引（null = 未悬停，显示最后一根）。 */
 const hoverIndex = ref<number | null>(null);
 
-/** 顶部 OHLC 显示：优先鼠标悬停的那根，否则最后一根。 */
+/** 顶部 OHLC 显示：优先鼠标悬停的那根，否则最后一根。
+ *  hoverIndex 是 klinecharts dataList 索引；窗口与 dataList 同步（分页时一起前插）。 */
 const lastBar = computed(() => {
-  if (props.bars.length === 0) return null;
+  const rows = windowBars.value;
+  if (rows.length === 0) return null;
   const i = hoverIndex.value;
-  return i !== null && i >= 0 && i < props.bars.length ? props.bars[i] : props.bars[props.bars.length - 1];
+  return i !== null && i >= 0 && i < rows.length ? rows[i] : rows[rows.length - 1];
 });
 const lastBarTs = computed(() => {
   const b = lastBar.value;
@@ -340,7 +509,7 @@ function _applyIndicators() {
 function _applyPositions() {
   if (!chart) return;
   for (const ov of chart.getOverlays({ name: "positionLine" })) chart.removeOverlay({ id: ov.id });
-  const firstTs = props.bars.length > 0 ? new Date(props.bars[0].ts).getTime() : NaN;
+  const firstTs = windowBars.value.length > 0 ? new Date(windowBars.value[0].ts).getTime() : NaN;
   if (!Number.isFinite(firstTs)) return;
   let applied = 0;
   for (const pos of props.positions ?? []) {
@@ -370,7 +539,7 @@ function _applyProtectiveLines() {
   for (const ov of chart.getOverlays({ name: "protectiveLine" })) {
     chart.removeOverlay({ id: ov.id });
   }
-  const firstTs = props.bars.length > 0 ? new Date(props.bars[0].ts).getTime() : NaN;
+  const firstTs = windowBars.value.length > 0 ? new Date(windowBars.value[0].ts).getTime() : NaN;
   if (!Number.isFinite(firstTs)) return;
   let applied = 0;
   for (const line of props.protectiveLines ?? []) {
@@ -415,12 +584,12 @@ function _updateProtectivePoints() {
   const c = chart;
   const el = dom.value;
   if (!el) return;
-  if (!c || props.bars.length === 0) {
+  if (!c || windowBars.value.length === 0) {
     el.dataset.protectivePoints = "";
     el.dataset.protectiveReadonlyPoints = "";
     return;
   }
-  const firstTs = new Date(props.bars[0].ts).getTime();
+  const firstTs = new Date(windowBars.value[0].ts).getTime();
   if (!Number.isFinite(firstTs)) {
     el.dataset.protectivePoints = "";
     el.dataset.protectiveReadonlyPoints = "";
@@ -441,14 +610,6 @@ function _updateProtectivePoints() {
   el.dataset.protectivePoints = editable.join(";");
   el.dataset.protectiveReadonlyPoints = readonly.join(";");
   el.dataset.protectiveRevision = String(props.protectiveRevision ?? 0);
-}
-
-function _applyData() {
-  dataRef = _data();
-  if (chart) chart.resetData(); // 重新走 getBars('init')
-  _applyPositions();
-  _applyMarkers();
-  _focusWhenReady(focusTimestamp());
 }
 
 function focusTimestamp(): number | null {
@@ -512,12 +673,23 @@ interface MarkerHotspot {
 const hotspots = ref<MarkerHotspot[]>([]);
 const hoverMarker = ref<MarkerHotspot | null>(null);
 
+/** 当前窗口的时间范围（ms）；空窗口返回 null。成交标记/热区只处理该范围。 */
+function _windowRangeMs(): { first: number; last: number } | null {
+  const rows = windowBars.value;
+  if (rows.length === 0) return null;
+  const first = Date.parse(rows[0].ts);
+  const last = Date.parse(rows[rows.length - 1].ts);
+  if (!Number.isFinite(first) || !Number.isFinite(last)) return null;
+  return { first, last };
+}
+
 function _updateHotspots() {
   const c = chart;
   if (!c) {
     hotspots.value = [];
     return;
   }
+  const range = _windowRangeMs();
   const next: MarkerHotspot[] = [];
   for (const marker of props.markers ?? []) {
     const pk = marker.trade_pk;
@@ -525,6 +697,8 @@ function _updateHotspots() {
     const ts = new Date(marker.ts).getTime();
     const price = Number(marker.price);
     if (!Number.isFinite(ts) || !Number.isFinite(price)) continue;
+    // 只处理窗口内标记：窗口外标记没有 overlay，convertToPixel 结果不可靠。
+    if (range && (ts < range.first || ts > range.last)) continue;
     // convertToPixel 的返回类型是单点/数组 union（库没按入参收窄），单点调用后收窄
     const raw = c.convertToPixel({ timestamp: ts, value: price }, { paneId: "candle_pane" });
     const point = (Array.isArray(raw) ? raw[0] : raw) as { x?: number; y?: number } | undefined;
@@ -541,14 +715,18 @@ function _updateHotspots() {
   }
 }
 
-/** 回测买卖/平仓/换月标记：文字 + 圆点，避免密集时遮住 K 线。 */
+/** 回测买卖/平仓/换月标记：文字 + 圆点，避免密集时遮住 K 线。
+ *  只画窗口内标记——20k 历史 × 数百成交时不再创建画布外 overlay。 */
 function _applyMarkers() {
   if (!chart) return;
+  _markerSignature = markerSignature(props.markers);
   for (const ov of chart.getOverlays({ name: "tradeMarker" })) chart.removeOverlay({ id: ov.id });
+  const range = _windowRangeMs();
   for (const [index, marker] of (props.markers ?? []).entries()) {
     const price = Number(marker.price);
     const ts = new Date(marker.ts).getTime();
     if (!Number.isFinite(price) || !Number.isFinite(ts)) continue;
+    if (range && (ts < range.first || ts > range.last)) continue;
     chart.createOverlay({
       name: "tradeMarker",
       id: `marker-${index}-${ts}`,
@@ -682,21 +860,43 @@ onMounted(async () => {
     const pt = (Array.isArray(res) ? res[0] : res) as { dataIndex?: number } | undefined;
     const idx = pt?.dataIndex;
     if (typeof idx === "number" && Number.isFinite(idx)) {
-      hoverIndex.value = Math.min(Math.max(Math.round(idx), 0), props.bars.length - 1);
+      // dataIndex 是 klinecharts dataList 索引，与窗口数组同步（分页时一起前插）
+      const nextIndex = Math.min(Math.max(Math.round(idx), 0), Math.max(0, windowBars.value.length - 1));
+      hoverIndex.value = nextIndex;
+      dom.value!.dataset.hoverIndex = String(nextIndex);
     } else {
       hoverIndex.value = null; // 悬停在价格轴/空白区 → 回到最后一根
+      dom.value!.dataset.hoverIndex = "-1";
     }
   });
   dom.value!.addEventListener("mouseleave", () => {
     hoverIndex.value = null;
+    dom.value!.dataset.hoverIndex = "-1";
   });
   c.setPeriod(_periodObj());
-  dataRef = _data();
+  // 窗口数据必须在 setDataLoader 之前就绪（库会立刻回调 getBars('init')）
+  _prepareWindow();
   c.setDataLoader({
-    getBars: ({ callback }) => {
+    getBars: ({ type, callback }) => {
+      if (type === "forward") {
+        // 用户滚到最左：返回更早一页；more.forward 决定是否还能继续加载
+        const older = _prependOlderWindow();
+        callback(older.bars, { forward: older.hasMore, backward: _winEnd < _allBars.length });
+        return;
+      }
+      if (type === "backward") {
+        // 详情页窗口贴尾（图表末根即实时末根，subscribeBar 维护）→ 空；
+        // 回测 focus 窗口不贴尾时可以向右分页。
+        const newer = _appendNewerWindow();
+        callback(newer.bars, { backward: newer.hasMore });
+        return;
+      }
       // 传副本：klinecharts 会直接持有回调数组作为内部 dataList。若共享同一引用，
       // 实时末根增量更新（push/替换 dataRef）会绕过库的滚动/指标记账。
-      callback(dataRef.slice());
+      callback(dataRef.slice(), {
+        forward: _winStart > 0 && windowBars.value.length < KLINE_WINDOW_MAX,
+        backward: _winEnd < _allBars.length,
+      });
     },
     subscribeBar: ({ callback }) => {
       _realtimeBar = callback;
@@ -706,11 +906,21 @@ onMounted(async () => {
     },
   });
   chart = c;
-  // 缩放/滚动后 x 轴范围变化：标记热区跟随重算（成交标记点击不能错位）
-  c.subscribeAction("onVisibleRangeChange", () => {
+  _updateWindowDataset();
+  // 缩放/滚动后 x 轴范围变化：标记热区跟随重算（成交标记点击不能错位）。
+  // 命名回调：unsubscribeAction 必须传同一引用才能注销（匿名函数注销不掉）。
+  _visibleRangeHandler = () => {
+    // 视窗端点仅作调试/测试锚点：验证滚动分页是否真的把视窗移到窗口最左。
+    const range = chart?.getVisibleRange();
+    const el = dom.value;
+    if (range && el) {
+      el.dataset.visibleFrom = String(range.from);
+      el.dataset.visibleTo = String(range.to);
+    }
     _updateHotspots();
     _updateProtectivePoints();
-  });
+  };
+  c.subscribeAction("onVisibleRangeChange", _visibleRangeHandler);
   if (typeof ResizeObserver !== "undefined") {
     _resizeObserver = new ResizeObserver(() => {
       _updateHotspots();
@@ -727,35 +937,48 @@ onMounted(async () => {
   _focusWhenReady(focusTimestamp());
 });
 
-// 实时 forming/final 只改末根或追加一根：走 subscribeBar 增量通道，不重置视窗；
-// REST 重载/切周期会生成全新对象数组，必须 resetData 重新装载。
-// 迟到 final 修改历史根（klinecharts v10 没有历史根增量 API）：不 resetData，
-// 只同步本地 dataRef 等下一次全量重载，避免丢失用户缩放/滚动位置。
-watch(
-  () => props.bars,
-  (next, prev) => {
-    if (prev && isTailBarUpdate(prev, next)) {
-      if (_pushLastBar()) return;
-      // 增量通道尚未就绪（首次挂载竞态）：只能全量装载
-      _applyData();
-      return;
-    }
-    if (prev && isRealtimeBarPatch(prev, next)) {
-      dataRef = _data();
-      // 历史补丁同时带来了新末根：末根仍可增量推送，其余历史等下次重载
-      if (next[next.length - 1] !== prev[prev.length - 1] && _pushLastBar()) return;
-      return;
-    }
-    _applyData();
-  },
-);
-watch(() => props.markers, _applyMarkers, { deep: true });
-watch(() => props.focusTs, () => _focusWhenReady(focusTimestamp()));
-watch(() => props.symbol, () => {
-  chart?.setSymbol({ ticker: props.symbol, pricePrecision: 2, volumePrecision: 0 });
-});
+// 切周期/换品种先于 bars watch 注册：两者同批更新时，先按新周期重建窗口，
+// bars watch 看到 `_allBars === props.bars` 后不会再重复 resetData。
 watch(() => props.interval, () => {
-  chart?.setPeriod(_periodObj());
+  _prepareWindow();
+  const c = chart;
+  if (!c) return;
+  c.setPeriod(_periodObj());
+  _markerSignature = markerSignature(props.markers);
+  _applyPositions();
+  _applyMarkers();
+  _applyProtectiveLines();
+  _focusWhenReady(focusTimestamp());
+});
+watch(() => props.symbol, () => {
+  _prepareWindow();
+  const c = chart;
+  if (!c) return;
+  c.setSymbol({ ticker: props.symbol, pricePrecision: 2, volumePrecision: 0 });
+  _markerSignature = markerSignature(props.markers);
+  _applyPositions();
+  _applyMarkers();
+  _applyProtectiveLines();
+  _focusWhenReady(focusTimestamp());
+});
+
+// 实时 forming/final 只改末根或追加一根：走 subscribeBar 增量通道，不重置视窗；
+// 只有切周期/换品种/REST 重载/focus 越界才 resetData。用首根引用 + 长度判断，
+// 不再每次对 20k 根做 isTailBarUpdate 全量扫描。
+watch(() => props.bars, _syncBars);
+// 标记按内容签名去重：SymbolView 每秒重算的新数组内容相同时不重建 overlay。
+watch(() => props.markers, (next) => {
+  if (markerSignature(next) === _markerSignature) return;
+  _applyMarkers();
+});
+watch(() => props.focusTs, () => {
+  const ts = focusTimestamp();
+  // focus 落在窗口外（回测成交定位）：按 focus 重建窗口，再滚动。
+  if (ts !== null && !_windowContains(ts)) {
+    _reloadWindow();
+    return;
+  }
+  _focusWhenReady(ts);
 });
 watch(overlay, _applyIndicators, { deep: true });
 watch(() => props.positions, _applyPositions, { deep: true });
@@ -773,10 +996,14 @@ onBeforeUnmount(() => {
   _focusRaf = 0;
   _resizeObserver?.disconnect();
   _resizeObserver = null;
-  chart?.unsubscribeAction("onVisibleRangeChange", _updateHotspots);
+  if (_visibleRangeHandler) chart?.unsubscribeAction("onVisibleRangeChange", _visibleRangeHandler);
+  _visibleRangeHandler = null;
   if (dom.value) klineDispose(dom.value);
   chart = null;
   _realtimeBar = null;
+  dataRef = [];
+  windowBars.value = [];
+  _allBars = [];
   hotspots.value = [];
   hoverMarker.value = null;
 });

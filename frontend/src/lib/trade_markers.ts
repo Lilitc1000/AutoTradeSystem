@@ -8,6 +8,8 @@
  *  - 品种过滤在前端完成（C06 只有 contract 过滤，换月后同一品种有多个合约）。
  */
 
+import { barIndexAtOrBefore } from "./bar_lookup";
+
 /** 图表标记通用结构（KLineChart props/emit 与回测/成交标记共用）。 */
 export interface ChartMarker {
   ts: string;
@@ -61,7 +63,8 @@ function _time(value: string): number {
 }
 
 /** 成交时间 → 当前周期 bar 时间（正序 bars；找不到返回 null）。
- *  晚于最后一根（盘中实时成交）归到最后一根。 */
+ *  晚于最后一根（盘中实时成交）归到最后一根。
+ *  二分查找：20k 根历史 × 数百成交时不再逐根扫描（K 线卡顿优化）。 */
 export function alignTradeTsToBar(
   bars: TradeMarkerBar[],
   tradeTs: string,
@@ -69,17 +72,9 @@ export function alignTradeTsToBar(
   if (bars.length === 0) return null;
   const target = _time(tradeTs);
   if (!Number.isFinite(target)) return null;
-  const first = _time(bars[0].ts);
-  if (!Number.isFinite(first) || target < first) return null;
-  let hit: string | null = null;
-  for (const bar of bars) {
-    const ts = _time(bar.ts);
-    if (!Number.isFinite(ts)) continue;
-    if (ts <= target) hit = bar.ts;
-    else break;
-  }
-  // target 晚于全部 bar（实时成交）：落到最后一根，不吸附到未来。
-  return hit ?? bars[bars.length - 1].ts;
+  const index = barIndexAtOrBefore(bars, target);
+  // 目标早于第一根：不画（不能吸附到图外冒充）。
+  return index < 0 ? null : bars[index].ts;
 }
 
 /** 成交时间 → 视窗定位 bar：早于第一根时取最近的第一根（只用于视窗定位，
@@ -159,4 +154,19 @@ export function buildTradeMarkers(
   }
   out.sort((a, b) => (_time(a.ts) || 0) - (_time(b.ts) || 0) || a.trade_pk - b.trade_pk);
   return out;
+}
+
+/** 标记签名：只包含影响绘制的字段，用于跳过「内容未变的每秒新数组」。
+ *  SymbolView 的 markers 随 bars 每次实时更新重算，签名相同则不重建 overlay。 */
+export function markerSignature(markers: readonly ChartMarker[] | null | undefined): string {
+  if (!markers || markers.length === 0) return "";
+  const parts: string[] = [];
+  for (const marker of markers) {
+    parts.push(
+      `${marker.ts}|${marker.price}|${marker.side}|${marker.offset}|${marker.label ?? ""}|${
+        marker.trade_pk ?? ""
+      }|${marker.pnl ?? ""}|${marker.contract ?? ""}|${marker.reason ?? ""}`,
+    );
+  }
+  return parts.join(";");
 }

@@ -1,4 +1,9 @@
-/** 行情 store（P1）：品种列表 / K 线 / 实时快照（Redis 快照 + SSE tick 双通道）。
+/** 行情 store（P1）：品种列表 / K 线 / 实时快照（Redis 快照 + SSE 双通道）。
+ *
+ * SSE 订阅分两档：
+ *  - 列表页：只订阅单频道 `md.quotes.batch`（tq_stream 200–500ms 汇总全品种），
+ *    SSE 连接数恒为 1；批量帧按 BULK_TICK_FLUSH_MS 合并，无变化品种不重复写；
+ *  - 详情页：仍订阅 `md.tick.{symbol}` + `md.bar.{symbol}`，逐笔即时更新与 K 线。
  *
  * 账号上下文不变量（F80）：quotes/tickSeries 与 active 账号的行情环境绑定；
  * activeId 变化，或 activeId 不变但生效环境变化（SIM↔LIVE），都必须同步清空并用
@@ -7,7 +12,7 @@
  */
 
 import { defineStore } from "pinia";
-import { ref, watch } from "vue";
+import { ref, toRaw, watch } from "vue";
 import {
   marketApi,
   quotesBatch,
@@ -24,6 +29,11 @@ import {
   restSnapshotIsCurrent,
 } from "../lib/quote";
 import {
+  parseQuoteBatch,
+  quoteContentKey,
+  QUOTE_BATCH_CHANNEL,
+} from "../lib/quote_batch";
+import {
   applyRealtimeBar,
   barIntervalKey,
   barTsMs,
@@ -35,6 +45,7 @@ import {
   type RealtimeBarPayload,
 } from "../lib/realtime_bar";
 import { effectiveEnvironment } from "../lib/accountEnvironment";
+import { MARKET_LIST_CACHE_IDLE_MS } from "../lib/market_list_cache";
 import { setNightOverride } from "../lib/trading_sessions";
 import { useTradeAccountsStore } from "./tradeAccounts";
 
@@ -45,13 +56,19 @@ export interface TickPoint {
   volume?: number; // 分时成交量副图（tick/bar 均带）
 }
 
-/** 详情页单品种分时序列上限。列表批量订阅与离页清理也必须遵守该上限。 */
+/** 详情页单品种分时序列上限。 */
 export const TICK_SERIES_CAP = 3000;
 /** 列表批量订阅每品种点数上限：86 品种同时实时，内存必须低于详情页单品种序列。 */
 const BULK_TICK_SERIES_CAP = 600;
-/** 单条 SSE 连接最多订阅的 tick 频道数：与后端 stream.py `_MAX_CHANNELS=20` 对齐。
- *  86 个品种会被拆成 5 条连接；一次塞满会被后端 400 拒绝。 */
-export const TICK_CHANNELS_PER_CONNECTION = 20;
+/** 列表批量快照合并窗口（ms）：后端 batch 每 200–500ms 一条，一帧含全品种。
+ *  逐帧写 quotes/tickSeries 会让 86 张卡片跟着刷新；这里只合并「响应式写入时机」，
+ *  不丢数据——窗口内同品种的多帧按到达顺序全部应用。
+ *  250ms 是「价格文本仍跟手」与「列表重渲染次数」的折中：走势图由 MarketView
+ *  单独按 1s 节流刷新（SPARK_REFRESH_MS），不受该窗口影响。 */
+export const BULK_TICK_FLUSH_MS = 250;
+/** 分时序列缓存驻留品种数上限：列表 86 品种 + 详情品种仍远低于该值；
+ *  超出时按旧序列淘汰，防止长期运行后 tickSeries 无限增长。 */
+export const TICK_SERIES_SYMBOL_CAP = 128;
 
 /** 分时序列锁定质量：REST 快照不可用/过期/研究时，SSE tick 即使被合并采纳，
  *  也不得再向 tickSeries 追加价格（否则分时图会用过期/研究 tick 续画，伪装实时）。
@@ -74,10 +91,19 @@ export const useMarketStore = defineStore("market", () => {
   let _watchedSymbol: string | null = null;
   /** 订阅代际：stopWatch/重建后递增，旧连接迟到帧一律丢弃。 */
   let _watchSeq = 0;
-  /** 列表批量 tick 订阅（行情中心）：每条 SSE 连接最多 20 频道。 */
-  let _bulkUnsubs: (() => void)[] = [];
+  /** 列表批量订阅（行情中心）：单频道 `md.quotes.batch`，SSE 连接数恒为 1。 */
+  let _bulkUnsub: (() => void) | null = null;
   let _bulkSeq = 0;
   let _watchedQuotes: string[] | null = null;
+  /** 离开列表后延迟释放分时序列的定时器；期间返回列表可直接复用缓存。 */
+  let _bulkIdleTimer: number | null = null;
+  /** 待合并的批量 tick：按品种保序缓存，BULK_TICK_FLUSH_MS 内到达的帧一次性写入
+   *  quotes/tickSeries。只合并「响应式写入时机」，不合并数据本身——分时序列仍逐点保留。 */
+  let _bulkTickQueue = new Map<string, QuoteSnapshot[]>();
+  let _bulkFlushTimer: number | null = null;
+  /** 每品种最近一次入队的行情内容签名：batch 一次变化会重发整批 86 品种，
+   *  内容未变的品种不得重复追加分时点/重复写 quotes。账号切换时清空。 */
+  const _bulkQuoteSig = new Map<string, string>();
   /** 已定稿 bar 的 ts 集合，key = `${symbol}@${interval}`（forming 不得覆盖 final）。
    *  只保留最近 `BAR_FINALIZED_CAP` 个 ts，避免长期运行无限增长。 */
   const _barFinalized = new Map<string, Set<string>>();
@@ -174,6 +200,8 @@ export const useMarketStore = defineStore("market", () => {
     quotes.value = {};
     tickSeries.value = {};
     _lastQuoteMs.clear();
+    _bulkQuoteSig.clear();
+    _cancelBulkIdleCleanup();
     // 旧账号/旧环境的 SSE 连接必须停掉；仍在看详情页/行情列表时用新上下文重连。
     const watching = _watchedSymbol;
     if (watching !== null) watchSymbol(watching);
@@ -256,11 +284,8 @@ export const useMarketStore = defineStore("market", () => {
     _barRequestSeq.delete(key);
     _barLiveTs.delete(key);
     _barTouched.delete(key);
-    if (key in bars.value) {
-      const next = { ...bars.value };
-      delete next[key];
-      bars.value = next;
-    }
+    // 按 key 删除：整体替换 ref 会让所有读取 bars 的 computed 失效重算。
+    if (key in bars.value) delete bars.value[key];
   }
 
   /** bars key LRU：超过上限时淘汰最久未访问且不属于当前订阅品种的 key。 */
@@ -329,7 +354,8 @@ export const useMarketStore = defineStore("market", () => {
         key,
         finalizedAfterRest(merged, restBars, _barFinalized.get(key)),
       );
-      bars.value = { ...bars.value, [key]: merged };
+      // 按 key 就地写：其他周期/品种的 bars 更新不会让本图 computed 失效。
+      bars.value[key] = merged;
       _touchBarKey(key);
       return { ...result, bars: merged };
     } catch (e) {
@@ -430,7 +456,7 @@ export const useMarketStore = defineStore("market", () => {
         ? update.bars.slice(update.bars.length - BARS_PER_KEY_CAP)
         : update.bars;
     _markBarLiveTs(key, update.bars[update.bars.length - 1]?.ts);
-    bars.value = { ...bars.value, [key]: nextBars };
+    bars.value[key] = nextBars;
     _touchBarKey(key);
   }
 
@@ -473,45 +499,163 @@ export const useMarketStore = defineStore("market", () => {
     }
   }
 
-  /** 行情中心批量 tick 订阅（md.tick.{symbol} × N）。
-   *  按后端单连接 20 频道上限分块，避免一次订阅 86 个频道被 400 拒绝。
-   *  只更新 quotes + tickSeries（列表 sparkline 用），K 线仍由详情页单品种订阅。 */
-  function watchQuotes(symbols: string[]) {
-    stopQuoteWatch();
-    const unique = [...new Set(symbols.filter((symbol) => symbol.length > 0))];
-    if (unique.length === 0) return;
-    _watchedQuotes = unique;
+  /** 批量 tick 入队：同一合并窗口（BULK_TICK_FLUSH_MS）内的帧合并成一次响应式写入。
+   *  同一品种按到达顺序保留全部帧；内容签名与上次相同（后端整批重发中未变化的品种）
+   *  直接跳过，避免重复追加分时点。 */
+  function _enqueueBulkTick(symbol: string, tick: QuoteSnapshot) {
+    const key = quoteContentKey(tick);
+    if (_bulkQuoteSig.get(symbol) === key) return;
+    _bulkQuoteSig.set(symbol, key);
+    const queued = _bulkTickQueue.get(symbol);
+    if (queued === undefined) _bulkTickQueue.set(symbol, [tick]);
+    else queued.push(tick);
+    if (_bulkFlushTimer !== null) return;
+    _bulkFlushTimer = window.setTimeout(flushBulkTicks, BULK_TICK_FLUSH_MS);
+  }
+
+  /** 应用 batch 帧内某一品种的行情：与当前快照内容相同即跳过（双保险——即使签名表
+   *  在离页/重建订阅后为旧值，也不重复写 quotes/tickSeries）。
+   *  详情页正在看的品种优先即时更新，其余列表品种走批量分时上限。 */
+  function _applyBatchTick(symbol: string, tick: QuoteSnapshot) {
+    if (quoteContentKey(quotes.value[symbol]) === quoteContentKey(tick)) return;
+    _applyTick(
+      symbol,
+      tick,
+      symbol === _watchedSymbol ? TICK_SERIES_CAP : BULK_TICK_SERIES_CAP,
+    );
+  }
+
+  /** 应用窗口内累积的批量 tick。退出列表/切账号时由 stopQuoteWatch 直接丢弃，
+   *  不在这里强制 flush（离页后写盘没有意义，反而会在卸载后触发渲染）。 */
+  function flushBulkTicks() {
+    if (_bulkFlushTimer !== null) {
+      window.clearTimeout(_bulkFlushTimer);
+      _bulkFlushTimer = null;
+    }
+    if (_bulkTickQueue.size === 0) return;
+    const pending = _bulkTickQueue;
+    _bulkTickQueue = new Map();
     const epoch = _epoch;
-    const seq = ++_bulkSeq;
-    for (let offset = 0; offset < unique.length; offset += TICK_CHANNELS_PER_CONNECTION) {
-      const chunk = unique.slice(offset, offset + TICK_CHANNELS_PER_CONNECTION);
-      const channels = chunk.map((symbol) => `md.tick.${symbol}`);
-      const unsub = subscribeStream(channels, {
-        onMessage: (msg) => {
-          if (seq !== _bulkSeq || epoch !== _epoch) return;
-          if (!msg.payload) return;
-          const symbol = typeof msg.payload.symbol === "string" ? msg.payload.symbol : "";
-          // 同一连接只收到本 chunk 的频道；仍校验防止迟到/串线帧。
-          if (!chunk.includes(symbol) || msg.channel !== `md.tick.${symbol}`) return;
-          _applyTick(symbol, msg.payload as unknown as QuoteSnapshot, BULK_TICK_SERIES_CAP);
-        },
-      });
-      _bulkUnsubs.push(unsub);
+    for (const [symbol, ticks] of pending) {
+      // 窗口内发生账号切换：旧账号帧整批丢弃。
+      if (epoch !== _epoch) return;
+      for (const tick of ticks) _applyBatchTick(symbol, tick);
     }
   }
 
-  /** 关闭批量 tick 订阅（切页/切账号重建前必须调用）。
-   *  `clearSeries=true` 时同时释放这些品种的实时序列与时间水位（离开行情列表），
-   *  避免 86 品种 tickSeries 常驻内存；详情页正在看的品种由 `_watchedSymbol` 保留。 */
+  /** 丢弃待合并帧与定时器（离页/切账号/重建订阅）。 */
+  function _clearBulkTicks() {
+    _bulkTickQueue = new Map();
+    if (_bulkFlushTimer !== null) {
+      window.clearTimeout(_bulkFlushTimer);
+      _bulkFlushTimer = null;
+    }
+  }
+
+  /** 取消「离开列表后的空闲清理」（返回列表/重建订阅/切账号）。 */
+  function _cancelBulkIdleCleanup() {
+    if (_bulkIdleTimer !== null) {
+      window.clearTimeout(_bulkIdleTimer);
+      _bulkIdleTimer = null;
+    }
+  }
+
+  /** 离开列表：分时序列先保留，MARKET_LIST_CACHE_IDLE_MS 内返回列表可直接复用，
+   *  不必从零重建 86 条 sparkline；超时仍无人观看才释放，避免常驻内存。
+   *  详情页正在看的品种始终保留（由详情页自己的订阅维护）；其余序列一并释放，
+   *  防止多次进出不同列表后缓存跨品种残留。 */
+  function _scheduleBulkIdleCleanup() {
+    _cancelBulkIdleCleanup();
+    _bulkIdleTimer = window.setTimeout(() => {
+      _bulkIdleTimer = null;
+      // 期间已重新订阅（返回列表）：缓存继续复用。
+      if (_watchedQuotes !== null) return;
+      const keep = _watchedSymbol;
+      const stale = Object.keys(tickSeries.value).filter((symbol) => symbol !== keep);
+      _clearTickSeriesFor(stale);
+    }, MARKET_LIST_CACHE_IDLE_MS);
+  }
+
+  /** 分时序列缓存品种上限：超出时淘汰不在本次订阅/详情中的旧品种。 */
+  function _capTickSeriesCache(keepSymbols: readonly string[]) {
+    const keys = Object.keys(tickSeries.value);
+    if (keys.length <= TICK_SERIES_SYMBOL_CAP) return;
+    const keep = new Set(keepSymbols);
+    if (_watchedSymbol !== null) keep.add(_watchedSymbol);
+    const drop: string[] = [];
+    const overflow = keys.length - TICK_SERIES_SYMBOL_CAP;
+    for (const key of keys) {
+      if (drop.length >= overflow) break;
+      if (!keep.has(key)) drop.push(key);
+    }
+    if (drop.length > 0) _clearTickSeriesFor(drop);
+  }
+
+  /** 非响应式读取分时序列：列表 sparkline 按 1s 节流重建时使用。
+   *  若直接读响应式 tickSeries，每个 tick 的 `push` 都会触发 computed 全量重算，
+   *  250ms 的合并窗口就失去意义。返回的是同一个底层对象（不复制）。 */
+  function rawTickSeries(): Record<string, TickPoint[]> {
+    return toRaw(tickSeries.value);
+  }
+
+  /** 行情中心批量行情订阅（单频道 `md.quotes.batch`）。
+   *  86 品种不再各占一条 md.tick 频道/连接：后端把全品种汇总进一条消息，
+   *  前端 SSE 连接数恒为 1（`subscribeStream` 断线自动重连，5s REST 轮询兜底）。
+   *  只更新 quotes + tickSeries（列表 sparkline 用），K 线仍由详情页单品种订阅。
+   *  批量帧按 BULK_TICK_FLUSH_MS 合并，帧内未变化品种按内容签名跳过。 */
+  function watchQuotes(symbols: string[]) {
+    // 重建订阅时保留已积累的分时序列（返回列表/刷新品种复用缓存）。
+    stopQuoteWatch();
+    const unique = [...new Set(symbols.filter((symbol) => symbol.length > 0))];
+    // 空列表不订阅：保留 stopQuoteWatch 调度的空闲清理，缓存仍会按期释放。
+    if (unique.length === 0) return;
+    _cancelBulkIdleCleanup();
+    _watchedQuotes = unique;
+    const watch = new Set(unique);
+    const epoch = _epoch;
+    const seq = ++_bulkSeq;
+    _bulkUnsub = subscribeStream([QUOTE_BATCH_CHANNEL], {
+      onMessage: (msg) => {
+        // 旧订阅（切列表/切账号重建）的迟到帧：不得写进当前上下文。
+        if (seq !== _bulkSeq || epoch !== _epoch) return;
+        if (msg.channel !== QUOTE_BATCH_CHANNEL || !msg.payload) return;
+        const frame = parseQuoteBatch(msg.payload, unique);
+        if (frame === null) return;
+        for (const tick of Object.values(frame.quotes)) {
+          // 只接受当前订阅品种：迟到/串线帧不得污染其他品种的行情。
+          if (!watch.has(tick.symbol)) continue;
+          // 详情页正在看的品种优先即时更新；其余列表品种走合并窗口。
+          if (tick.symbol === _watchedSymbol) {
+            _applyTick(tick.symbol, tick, TICK_SERIES_CAP);
+            continue;
+          }
+          _enqueueBulkTick(tick.symbol, tick);
+        }
+      },
+    });
+    _capTickSeriesCache(unique);
+  }
+
+  /** 关闭批量行情订阅（切页/切账号重建前必须调用）。
+   *  默认保留已积累的实时序列：详情→返回列表时直接复用条数/走势缓存，不重建 86 张卡片；
+   *  空闲 MARKET_LIST_CACHE_IDLE_MS 后由 `_scheduleBulkIdleCleanup` 释放。
+   *  `clearSeries=true` 立即释放（账号切换等确定性场景），详情页品种由 `_watchedSymbol` 保留。 */
   function stopQuoteWatch(options: { clearSeries?: boolean } = {}) {
     const watched = _watchedQuotes;
-    for (const unsub of _bulkUnsubs) unsub();
-    _bulkUnsubs = [];
+    _bulkUnsub?.();
+    _bulkUnsub = null;
     _watchedQuotes = null;
     _bulkSeq += 1;
-    if (!options.clearSeries || watched === null || watched.length === 0) return;
-    const keep = _watchedSymbol;
-    _clearTickSeriesFor(watched.filter((symbol) => symbol !== keep));
+    _clearBulkTicks();
+    if (options.clearSeries) {
+      _cancelBulkIdleCleanup();
+      if (watched !== null && watched.length > 0) {
+        const keep = _watchedSymbol;
+        _clearTickSeriesFor(watched.filter((symbol) => symbol !== keep));
+      }
+      return;
+    }
+    if (watched !== null && watched.length > 0) _scheduleBulkIdleCleanup();
   }
 
   return {
@@ -530,5 +674,6 @@ export const useMarketStore = defineStore("market", () => {
     stopWatch,
     watchQuotes,
     stopQuoteWatch,
+    rawTickSeries,
   };
 });

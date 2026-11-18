@@ -8,10 +8,13 @@ import { NMessageProvider } from "naive-ui";
 import MarketView from "../src/views/MarketView.vue";
 import Sparkline from "../src/components/Sparkline.vue";
 import { useMarketStore } from "../src/stores/market";
+import { MARKET_LIST_CACHE_IDLE_MS } from "../src/lib/market_list_cache";
 import type { InstrumentItem, QuoteSnapshot } from "../src/api/market";
 
+const pushMock = vi.hoisted(() => vi.fn());
+
 vi.mock("vue-router", () => ({
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: pushMock }),
 }));
 
 class ResizeObserverStub {
@@ -34,6 +37,49 @@ class FakeEventSource {
     this.closed = true;
     this.readyState = 2;
   }
+}
+
+function batchEntry(
+  symbol: string,
+  last: string,
+  ts: string,
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    symbol,
+    ts,
+    last,
+    pre_settlement: "3000",
+    change_pct: 0,
+    avg: last,
+    volume: "1",
+    source: "tq",
+    quality: "display_only",
+    live: true,
+    ...overrides,
+  };
+}
+
+/** 发一条列表批量行情帧（md.quotes.batch）：一帧可含多个品种。 */
+function emitBatch(
+  source: FakeEventSource,
+  entries: Array<Record<string, unknown>>,
+  overrides: Record<string, unknown> = {},
+): void {
+  const quotes = Object.fromEntries(entries.map((entry) => [String(entry.symbol), entry]));
+  source.onmessage?.({
+    data: JSON.stringify({
+      channel: "md.quotes.batch",
+      payload: {
+        type: "quotes.batch",
+        source: "tq",
+        count: entries.length,
+        ts: entries[entries.length - 1]?.ts ?? "",
+        quotes,
+        ...overrides,
+      },
+    }),
+  } as MessageEvent);
 }
 
 function liveQuote(overrides: Partial<QuoteSnapshot> = {}): QuoteSnapshot {
@@ -72,8 +118,16 @@ function instrument(overrides: Partial<InstrumentItem> = {}): InstrumentItem {
 
 let instrumentsHandler: () => Promise<Response>;
 
-async function mountView() {
-  const pinia = createPinia();
+/** 所有已挂载实例在用例结束时统一卸载：模块级缓存只允许一个活动实例刷新，
+ *  残留实例的 1s 定时器会污染后续用例的引用断言。 */
+const mounted: Array<{ unmount: () => void }> = [];
+
+/** 等一次 sparkline 刷新节拍（MarketView 内部 1s）。 */
+function waitSparkRefresh(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 1_100));
+}
+
+async function mountView(pinia = createPinia()) {
   setActivePinia(pinia);
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);
   vi.stubGlobal("EventSource", FakeEventSource);
@@ -93,6 +147,7 @@ async function mountView() {
     },
     { global: { plugins: [pinia] } },
   );
+  mounted.push(wrapper);
   await flushPromises();
   return wrapper;
 }
@@ -100,11 +155,21 @@ async function mountView() {
 beforeEach(() => {
   instrumentsHandler = async () => jsonResponse({ instruments: [] });
   FakeEventSource.instances = [];
+  pushMock.mockClear();
   // 手工 mount 的用例也要有 EventSource（列表页会建批量 tick 订阅）。
   vi.stubGlobal("EventSource", FakeEventSource);
 });
 
 afterEach(() => {
+  // 卸载残留实例：停止 1s 走势定时器并注销活动实例，避免跨用例污染引用断言。
+  for (const wrapper of mounted.splice(0)) {
+    try {
+      wrapper.unmount();
+    } catch {
+      // 用例内已卸载
+    }
+  }
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -139,6 +204,7 @@ describe("MarketView 列表状态", () => {
       },
       { global: { plugins: [pinia] } },
     );
+    mounted.push(wrapper);
     await flushPromises();
 
     // 有品种：不显示空态
@@ -190,6 +256,76 @@ describe("MarketView 列表状态", () => {
   });
 });
 
+describe("MarketView 列表响应性（点击不被加载遮罩阻塞）", () => {
+  it("已有品种时慢刷新（loading=true）不遮罩列表，卡片仍可点击进详情", async () => {
+    instrumentsHandler = async () => jsonResponse({ instruments: [instrument()] });
+    const wrapper = await mountView();
+    const market = useMarketStore();
+
+    // 模拟慢 instruments 重试：loading 持续为 true，但已有卡片必须保持可交互。
+    market.loading = true;
+    await nextTick();
+
+    // 不再使用 n-spin 包裹列表（其 spinning 状态会给内容加 pointer-events:none）。
+    expect(wrapper.find(".n-spin-container").exists()).toBe(false);
+    expect(wrapper.find(".n-spin-content--spinning").exists()).toBe(false);
+    expect(wrapper.findAll(".market-card")).toHaveLength(1);
+
+    await wrapper.get(".market-card").trigger("click");
+    expect(pushMock).toHaveBeenCalledWith("/market/rb");
+  });
+
+  it("首次加载无品种才显示骨架；数据到达后骨架消失、卡片出现", async () => {
+    let resolveInstruments!: (value: Response) => void;
+    instrumentsHandler = () =>
+      new Promise<Response>((resolve) => {
+        resolveInstruments = resolve;
+      });
+    const wrapper = await mountView();
+
+    expect(wrapper.find('[data-testid="market-loading"]').exists()).toBe(true);
+    expect(wrapper.find(".n-spin-container").exists()).toBe(false);
+    // 骨架卡不算真实品种卡
+    expect(wrapper.findAll('[data-testid="market-card"]')).toHaveLength(0);
+
+    resolveInstruments(jsonResponse({ instruments: [instrument()] }));
+    await flushPromises();
+
+    expect(wrapper.find('[data-testid="market-loading"]').exists()).toBe(false);
+    expect(wrapper.findAll('[data-testid="market-card"]')).toHaveLength(1);
+  });
+
+  it("高频 tick 到达时点击同步触发路由；合并窗口后价格更新", async () => {
+    const list = [
+      instrument({ symbol: "rb", name: "螺纹钢" }),
+      instrument({ symbol: "hc", name: "热卷", today_closes: [3000, 3002], today_ts: ["2026-11-13T09:00:00", "2026-11-13T09:05:00"] }),
+    ];
+    instrumentsHandler = async () => jsonResponse({ instruments: list });
+    const wrapper = await mountView();
+    const market = useMarketStore();
+    const source = FakeEventSource.instances[FakeEventSource.instances.length - 1];
+
+    // 一个合并窗口内灌入 60 帧（模拟 86 品种高频 tick），列表尚未重渲染。
+    for (let i = 0; i < 60; i += 1) {
+      emitBatch(source, [
+        batchEntry(i % 2 === 0 ? "rb" : "hc", String(3000 + i), "2026-11-13T09:59:55"),
+      ]);
+    }
+    expect(market.quotes).toEqual({});
+
+    // 点击不等待合并窗口，直接路由。
+    await wrapper.get(".market-card").trigger("click");
+    expect(pushMock).toHaveBeenCalledWith("/market/rb");
+
+    // 窗口结束后批量写入（分时点不丢）。
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(market.quotes.rb?.last).toBe("3058");
+    expect(market.quotes.hc?.last).toBe("3059");
+    expect(market.tickSeries.rb?.length).toBe(30);
+    expect(market.tickSeries.hc?.length).toBe(30);
+  });
+});
+
 describe("MarketView 实时走势", () => {
   it("sparkline 使用实时 tickSeries 追加更新，颜色跟随实时涨跌", async () => {
     const item = instrument({
@@ -211,15 +347,93 @@ describe("MarketView 实时走势", () => {
       rb: [{ ts: Date.parse("2026-11-13T09:06:00"), price: 2990, avg: null }],
     };
     await nextTick();
+    // 走势按 1s 节流刷新：tick 合并写入后不会立刻重算 SVG path。
+    expect(spark.props("values")).toEqual([3000, 3002]);
+    await waitSparkRefresh();
     expect(spark.props("values")).toEqual([3000, 3002, 2990]);
     // 颜色仍按实时涨跌幅（正）着色，不按走势最后一点方向
     expect(spark.props("up")).toBe(true);
   });
 
-  it("列表页卸载时关闭批量 tick 订阅并清空列表 tickSeries（切页不残留 SSE/内存）", async () => {
+  it("价格随合并窗口更新，sparkline 降频到 1s（高频 tick 不重算全部 path）", async () => {
+    const item = instrument({
+      today_closes: [3000, 3002],
+      today_ts: ["2026-11-13T09:00:00", "2026-11-13T09:05:00"],
+    });
+    instrumentsHandler = async () => jsonResponse({ instruments: [item] });
+    const wrapper = await mountView();
+    const market = useMarketStore();
+    const spark = wrapper.findComponent(Sparkline);
+    const valuesBefore = spark.props("values");
+
+    // 价格快照更新（250ms 批量窗口的产物）：价格文本立刻更新。
+    market.quotes = { rb: liveQuote({ last: "3066" }) };
+    await nextTick();
+    expect(wrapper.get(".mc-price").text()).toContain("3,066");
+
+    // 同一时刻的 tick 序列变化：1s 节拍内 sparkline 保持原数组引用。
+    market.tickSeries = {
+      rb: [{ ts: Date.parse("2026-11-13T09:06:00"), price: 3066, avg: null }],
+    };
+    await nextTick();
+    expect(spark.props("values")).toBe(valuesBefore);
+
+    await waitSparkRefresh();
+    expect(spark.props("values")).toEqual([3000, 3002, 3066]);
+  });
+
+  it("单品种 tick 只重建该品种 sparkline，未变化品种复用缓存对象", async () => {
+    const rb = instrument({
+      symbol: "rb",
+      name: "螺纹钢",
+      today_closes: [3000, 3002],
+      today_ts: ["2026-11-13T09:00:00", "2026-11-13T09:05:00"],
+    });
+    const hc = instrument({
+      symbol: "hc",
+      name: "热卷",
+      today_closes: [3300, 3302],
+      today_ts: ["2026-11-13T09:00:00", "2026-11-13T09:05:00"],
+    });
+    instrumentsHandler = async () => jsonResponse({ instruments: [rb, hc] });
+    const wrapper = await mountView();
+    const source = FakeEventSource.instances[FakeEventSource.instances.length - 1];
+    const streak = (symbol: string) =>
+      wrapper
+        .findAllComponents(Sparkline)
+        .find((item) => item.props("symbol") === symbol)!;
+
+    const rbValues = streak("rb").props("values");
+    const hcBefore = streak("hc").props("values");
+
+    emitBatch(source, [batchEntry("hc", "3310", "2026-11-13T09:06:00")]);
+    // 先等批量合并窗口（250ms）写入 tickSeries，再等走势刷新节拍（1s）。
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    await waitSparkRefresh();
+
+    // rb 无新 tick：走势数组保持同引用（不因其他品种更新而全量重算）。
+    expect(streak("rb").props("values")).toBe(rbValues);
+    // hc 收到 tick：只重建 hc 的序列。
+    expect(streak("hc").props("values")).not.toBe(hcBefore);
+    expect(streak("hc").props("values")).toContain(3310);
+  });
+
+  it("列表页只建一条 SSE 连接并订阅 md.quotes.batch（86 品种不分块）", async () => {
+    const instruments = Array.from({ length: 86 }, (_, i) =>
+      instrument({ symbol: `s${i}`, name: `品种${i}` }),
+    );
+    instrumentsHandler = async () => jsonResponse({ instruments });
+    await mountView();
+
+    expect(FakeEventSource.instances).toHaveLength(1);
+    const raw = FakeEventSource.instances[0].url.split("channels=")[1] ?? "";
+    expect(decodeURIComponent(raw)).toBe("md.quotes.batch");
+  });
+
+  it("列表页卸载时关闭批量行情订阅，但保留 tickSeries 供返回列表复用", async () => {
     instrumentsHandler = async () => jsonResponse({ instruments: [instrument()] });
     const wrapper = await mountView();
-    expect(FakeEventSource.instances.length).toBeGreaterThan(0);
+    expect(FakeEventSource.instances).toHaveLength(1);
     const market = useMarketStore();
     market.tickSeries = {
       rb: [{ ts: Date.parse("2026-11-13T09:06:00"), price: 2990, avg: null }],
@@ -228,9 +442,61 @@ describe("MarketView 实时走势", () => {
 
     wrapper.unmount();
 
+    // SSE 必须立刻关闭，但序列保留：详情→返回列表不重建 86 条 sparkline。
     expect(FakeEventSource.instances.every((source) => source.closed)).toBe(true);
-    // MarketView 订阅的品种被释放；非本页品种不受影响。
-    expect(market.tickSeries.rb).toBeUndefined();
+    expect(market.tickSeries.rb).toHaveLength(1);
     expect(market.tickSeries.other).toHaveLength(1);
+  });
+
+  it("离开列表 60s 空闲后释放列表 tickSeries（非本页品种仅剩余详情页那个）", async () => {
+    instrumentsHandler = async () => jsonResponse({ instruments: [instrument()] });
+    const wrapper = await mountView();
+    const market = useMarketStore();
+    market.tickSeries = {
+      rb: [{ ts: Date.parse("2026-11-13T09:06:00"), price: 2990, avg: null }],
+    };
+
+    // 空闲清理定时器在 unmount 时才创建，先切假定时器才能精确推进 60s。
+    vi.useFakeTimers();
+    wrapper.unmount();
+    expect(market.tickSeries.rb).toHaveLength(1);
+
+    vi.advanceTimersByTime(MARKET_LIST_CACHE_IDLE_MS);
+    expect(market.tickSeries.rb).toBeUndefined();
+    vi.useRealTimers();
+  });
+
+  it("从详情返回列表：复用 tickSeries / 卡片模型缓存，sparkline 数组引用不变", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const list = [
+      instrument({
+        symbol: "rb",
+        name: "螺纹钢",
+        today_closes: [3000, 3002],
+        today_ts: ["2026-11-13T09:00:00", "2026-11-13T09:05:00"],
+      }),
+    ];
+    instrumentsHandler = async () => jsonResponse({ instruments: list });
+    // 模拟列表/详情期间已积累的实时序列。
+    const ticks = [{ ts: Date.parse("2026-11-13T09:06:00"), price: 2990, avg: null }];
+    useMarketStore().tickSeries = { rb: ticks };
+
+    const first = await mountView(pinia);
+    const before = first.findComponent(Sparkline).props("values");
+    expect(before).toEqual([3000, 3002, 2990]);
+    first.unmount();
+
+    // 模拟返回列表前 store 仍有该品种序列（数组引用不变才会命中缓存）。
+    const market = useMarketStore();
+    market.tickSeries = { ...market.tickSeries, rb: ticks };
+
+    // 返回列表：同一 pinia（store 数据保留）+ 模块级卡片缓存，直接命中同一走势对象，
+    // 不会重新 buildListSparkline / 重算 SVG path。
+    const second = await mountView(pinia);
+    const after = second.findComponent(Sparkline).props("values");
+    expect(after).toBe(before);
+    expect(after).toEqual([3000, 3002, 2990]);
+    second.unmount();
   });
 });

@@ -37,6 +37,7 @@ import {
   quotePriceVisible,
 } from "../lib/quote";
 import { buildTradeMarkers, type ChartMarker } from "../lib/trade_markers";
+import { KLINE_WINDOW_MAX } from "../lib/kline_window";
 import {
   alignToTick,
   canEditProtectivePrice,
@@ -135,8 +136,14 @@ const tradeDetailOpen = ref(false);
 const tradeDetailId = ref<number | null>(null);
 let _tradeSeq = 0;
 
+/** 成交标记只需覆盖图表最大窗口（KLINE_WINDOW_MAX）；把全历史 bars 传进来会让
+ *  每秒实时更新都做 20k × 成交数的对齐扫描，拖慢详情页。 */
+const markerBars = computed(() => {
+  const rows = bars.value;
+  return rows.length > KLINE_WINDOW_MAX ? rows.slice(rows.length - KLINE_WINDOW_MAX) : rows;
+});
 const markers = computed<ChartMarker[]>(() =>
-  buildTradeMarkers(bars.value, tradeRows.value, symbol.value),
+  buildTradeMarkers(markerBars.value, tradeRows.value, symbol.value),
 );
 
 async function loadTradeMarkers() {
