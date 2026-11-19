@@ -1,6 +1,14 @@
 <script setup lang="ts">
 /** 品种详情页（P1）：行情头部 + 分时/K线（周期/主副指标）+ 五档 + 下单面板。 */
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import {
+  computed,
+  onActivated,
+  onDeactivated,
+  onMounted,
+  onUnmounted,
+  ref,
+  watch,
+} from "vue";
 import { useRoute } from "vue-router";
 import { NAlert, NButton, NSpace, NTag, useMessage } from "naive-ui";
 import { useAccountStore } from "../stores/account";
@@ -53,10 +61,27 @@ const market = useMarketStore();
 const account = useAccountStore();
 const tradeAccounts = useTradeAccountsStore();
 const ownerScope = useOwnerScopeStore();
+
+/** KeepAlive include 按组件 name 匹配（路由 name 是 "symbol"，不能用路由名）。 */
+defineOptions({ name: "SymbolView" });
 /** P2-01：查看他人 owner 时交易页只读，禁止下单/保护单写；数据仍可查看。 */
 const readOnly = computed(() => ownerScope.viewingOther);
 
-const symbol = computed(() => String(route.params.symbol ?? "rb"));
+/** 路由里的详情品种：只有仍处于 symbol 路由且带 param 时才算有效。
+ *  KeepAlive 下离开详情（/market）时 `route.params.symbol` 为空，若直接回退默认品种会
+ *  误触发 watchSymbol("rb")/releaseSymbol/手动续租——必须保留最后有效品种。 */
+function _routeSymbol(): string | null {
+  const value = route.params.symbol;
+  return route.name === "symbol" && typeof value === "string" && value.length > 0
+    ? value
+    : null;
+}
+const _lastSymbol = ref(_routeSymbol() ?? "rb");
+const symbol = computed(() => _routeSymbol() ?? _lastSymbol.value);
+// 真切换品种（仍在 symbol 路由）时刷新最后有效值；离开详情不改变它。
+watch(symbol, (next) => {
+  if (next.length > 0) _lastSymbol.value = next;
+});
 /** 周期列表以后端 `/api/market/intervals` 为准；内置默认含 30m，接口失败不阻断行情。 */
 const periods = ref([...DEFAULT_INTERVALS]);
 const interval = ref("day");
@@ -79,6 +104,9 @@ async function loadPeriods() {
 /** 当前周期下看不到的 bars 缓存由 market store 按品种释放（见 onUnmounted/切品种）。 */
 const chartMode = ref<"timeshare" | "kline">("kline");
 const barsHint = ref<string | null>(null);
+/** 图表几何换算暂停（KeepAlive 停用 / 页面隐藏）：KLineChart 据此取消 rAF 并停算坐标，
+ *  恢复时补一次，避免隐藏期间 ResizeObserver 反复触发 convertToPixel。 */
+const chartPaused = ref(false);
 
 /** 详情页实时帧只处理「当前图表周期 + 分时依赖的 1m/5m」：其他周期切回时由 REST 加载，
  *  避免 8 个周期同时增量更新（夜盘每个周期都在推 md.bar）拖慢主线程。 */
@@ -152,13 +180,19 @@ const markers = computed<ChartMarker[]>(() =>
   buildTradeMarkers(markerBars.value, tradeRows.value, symbol.value),
 );
 
+/** 账号切换/重新激活：拉取前同步清空旧账号成交标记（含作废在途请求）。
+ *  不能等新响应返回再覆盖——旧账号标记会在切换瞬间仍画在图上。 */
+function _resetTradeMarkers() {
+  _tradeSeq += 1;
+  tradeRows.value = [];
+  tradeMarkerError.value = null;
+}
+
 async function loadTradeMarkers() {
   const accountId = tradeAccounts.activeId;
   const rows = bars.value;
   if (readOnly.value || accountId === null || rows.length === 0) {
-    _tradeSeq += 1;
-    tradeRows.value = [];
-    tradeMarkerError.value = null;
+    _resetTradeMarkers();
     return;
   }
   const seq = ++_tradeSeq;
@@ -463,31 +497,139 @@ function applyBarsHint(result: Awaited<ReturnType<typeof market.loadBars>>) {
 }
 
 async function _load() {
+  const target = symbol.value;
   await tradeAccounts.load();
-  await Promise.all([market.refreshQuote(symbol.value), account.refresh()]);
+  if (!_isLive() || symbol.value !== target) return;
+  await Promise.all([market.refreshQuote(target), account.refresh()]);
+  if (!_isLive() || symbol.value !== target) return;
   if (instrument.value === null) await market.loadInstruments();
-  const result = await market.loadBars(symbol.value, interval.value);
+  if (!_isLive() || symbol.value !== target) return;
+  const result = await market.loadBars(target, interval.value);
   // 1m 一并加载：分时图无实时 tick 时的回退数据源（量副图需逐分钟粒度，
   // 只有 5m 时量柱会 5 分钟一根）
-  if (interval.value !== "1m") await market.loadBars(symbol.value, "1m");
+  if (!_isLive() || symbol.value !== target) return;
+  if (interval.value !== "1m") await market.loadBars(target, "1m");
   applyBarsHint(result);
   await loadProtectiveOrders();
   await loadTradeMarkers();
 }
 
+// ---- KeepAlive / 页面可见性生命周期 -------------------------------------
+/** 生命周期标记：
+ *  - `_disposed`：真卸载（KeepAlive 淘汰/整页卸载），最终 stop + releaseSymbol；
+ *  - `_active`：详情页当前是否在路由中可见（activated/deactivated）。
+ *  KeepAlive 下离开详情只是 deactivate：保留 bars/K 线 DOM 与 canvas，但必须停
+ *  `watchSymbol`（含 store 内 10s 兜底轮询）、MANUAL_VIEW 续租和图表 rAF/几何换算。
+ *  deactivated 期间任何 watch 回调都不得建订阅/续租，统一等 `_activate` 恢复。 */
+let _disposed = false;
+let _active = false;
+/** 图表暂停原因：KeepAlive 停用 / 页面隐藏；任一为 true 即暂停几何换算。 */
+let _pausedByLifecycle = false;
+let _pausedByVisibility = false;
+
+function _isLive(): boolean {
+  return _active && !_disposed;
+}
+
+function _syncChartPaused() {
+  chartPaused.value = _pausedByLifecycle || _pausedByVisibility;
+}
+
+/** 以当前 document 可见性重置暂停标志：deactivated 期间错过 visible 事件时，
+ *  重新激活仍能正确恢复（否则后台导航后返回详情图表永久停在 paused）。 */
+function _syncVisibilityPaused() {
+  _pausedByVisibility = typeof document !== "undefined" && document.hidden === true;
+}
+
+/** 按需补 bars：deactivated 期间 store 可能因换品种/账号清理/LRU 释放了当前 key。
+ *  bars 仍在（常驻缓存）时直接跳过，避免返回详情时白重载、丢掉 K 线窗口。 */
+async function _ensureBars() {
+  const target = symbol.value;
+  const current = interval.value;
+  if ((market.bars[`${target}@${current}`] ?? []).length === 0) {
+    const result = await market.loadBars(target, current);
+    if (!_isLive() || symbol.value !== target || interval.value !== current) return;
+    applyBarsHint(result);
+  }
+  if (current !== "1m" && (market.bars[`${target}@1m`] ?? []).length === 0) {
+    await market.loadBars(target, "1m");
+  }
+}
+
+/** 激活（首次挂载后 / 从列表返回）：恢复实时订阅、MANUAL_VIEW 续租与缺失数据。 */
+function _activate() {
+  if (_disposed || _active) return;
+  _active = true;
+  _pausedByLifecycle = false;
+  _syncVisibilityPaused();
+  _syncChartPaused();
+  // watchSymbol 内部同时重建 10s 兜底轮询；切周期白名单按当前周期恢复。
+  market.watchSymbol(symbol.value, realtimeIntervals());
+  market.setWatchIntervals(realtimeIntervals());
+  // MANUAL_VIEW 是账号级短租：离开时已停续租，返回后重新登记。
+  startManualView();
+  // 停用期间行情可能过期：补一次快照；bars 仍在时不重载（保留 DOM/窗口）。
+  void market.refreshQuote(symbol.value);
+  if (instrument.value === null) void market.loadInstruments();
+  // 停用期间账号可能已切换：拉取前先清掉旧账号标记，bars 就绪后再按当前账号重取。
+  _resetTradeMarkers();
+  void _ensureBars().then(() => {
+    if (!_isLive()) return;
+    void loadTradeMarkers();
+  });
+  void loadProtectiveOrders();
+}
+
+/** 停用（deactivated）：先强制 flush 已入队 final/末根再停订阅，避免 final 被清队列丢弃。 */
+function _deactivate() {
+  if (!_active) return;
+  _active = false;
+  _pausedByLifecycle = true;
+  _syncChartPaused();
+  // stopWatch 会清空实时队列：force flush 忽略 8ms/200 帧预算，一次性应用全部
+  // final + 末根（forming 已在上游合并），保证连续多根 final 一根都不丢。
+  market.flushRealtime(true);
+  market.stopWatch();
+  // 离开详情立即停 MANUAL_VIEW 续租；后端 TTL 60s 后自动退订。
+  stopManualView();
+}
+
+/** 页面隐藏：暂停图表几何换算/rAF（store 的实时 flush 仍有 100ms 兜底，final 不丢）；
+ *  恢复可见时解除暂停并补一次报价（KLineChart 在 paused=false 时补算一次坐标）。 */
+function _onVisibilityChange() {
+  if (!_isLive()) return;
+  if (document.hidden) {
+    if (_pausedByVisibility) return;
+    _pausedByVisibility = true;
+    _syncChartPaused();
+    return;
+  }
+  if (!_pausedByVisibility) return;
+  _pausedByVisibility = false;
+  _syncChartPaused();
+  void market.refreshQuote(symbol.value);
+}
+
 watch(interval, async () => {
+  // deactivated 期间切周期由 _activate 的 setWatchIntervals 收口，不在此建订阅。
+  if (!_isLive()) return;
   // 切周期只调整实时帧白名单，不重建 SSE（其他周期帧直接丢弃，切回时 REST 加载）。
   market.setWatchIntervals(realtimeIntervals());
-  const result = await market.loadBars(symbol.value, interval.value);
+  const target = symbol.value;
+  const current = interval.value;
+  const result = await market.loadBars(target, current);
+  if (!_isLive() || symbol.value !== target || interval.value !== current) return;
   applyBarsHint(result);
   await loadTradeMarkers();
 });
 watch(symbol, (next, prev) => {
   // 旧品种的 bars 不再使用：立即释放，避免多品种 × 多周期常驻内存。
   if (prev && prev !== next) market.releaseSymbol(prev);
-  market.watchSymbol(next, realtimeIntervals());
   tradeDetailOpen.value = false;
   tradeDetailId.value = null;
+  // 非活动（从列表进入新品种，activated 尚未触发）：不建订阅，等 _activate 统一恢复。
+  if (!_isLive()) return;
+  market.watchSymbol(next, realtimeIntervals());
   // 旧品种立即停止续租（TTL 到期后后端退订），新品种按当前账号重新登记。
   startManualView();
   void _load();
@@ -498,6 +640,9 @@ watch(symbol, (next, prev) => {
 watch(
   () => tradeAccounts.activeId,
   () => {
+    // 即使 deactivated 也要清空：旧账号标记不得留存到返回详情时。
+    _resetTradeMarkers();
+    if (!_isLive()) return;
     void loadTradeMarkers();
   },
 );
@@ -507,6 +652,7 @@ watch(
 watch(
   () => tradeAccounts.activeId,
   () => {
+    if (!_isLive()) return;
     _resetProtectiveOnAccountChange();
     void loadProtectiveOrders();
     void market.refreshQuote(symbol.value);
@@ -524,26 +670,45 @@ function onAccountChanged() {
   tradeDetailOpen.value = false;
   tradeDetailId.value = null;
   _resetProtectiveOnAccountChange();
+  // 账号切换必须先同步清掉旧账号成交标记（含作废在途请求），再决定是否重取。
+  _resetTradeMarkers();
+  // deactivated 时只重置本地状态，不建订阅/请求；返回详情由 _activate 补。
+  if (!_isLive()) return;
   void account.refresh();
   void loadProtectiveOrders();
+  void loadTradeMarkers();
   // owner 切到他人时 readOnly=true，start 内部会直接停止续租。
   startManualView();
 }
 
 onMounted(() => {
-  market.watchSymbol(symbol.value, realtimeIntervals());
+  _disposed = false;
+  window.addEventListener("trade-account-changed", onAccountChanged);
+  document.addEventListener("visibilitychange", _onVisibilityChange);
   void loadPeriods();
+  // 首次挂载即视为活动；随后的 onActivated 因 _active=true 幂等跳过，不重复建 SSE。
+  _active = true;
+  _pausedByLifecycle = false;
+  _syncVisibilityPaused();
+  _syncChartPaused();
+  market.watchSymbol(symbol.value, realtimeIntervals());
   startManualView();
   void _load();
-  window.addEventListener("trade-account-changed", onAccountChanged);
 });
+onActivated(_activate);
+onDeactivated(_deactivate);
 onUnmounted(() => {
+  _disposed = true;
+  _active = false;
+  document.removeEventListener("visibilitychange", _onVisibilityChange);
+  window.removeEventListener("trade-account-changed", onAccountChanged);
+  // 真卸载前同样强制 flush：stopWatch 会清空队列，必须先把 final/末根写进 bars。
+  market.flushRealtime(true);
   market.stopWatch();
   // 离开详情页立即停止 MANUAL_VIEW 续租；后端 TTL 60s 后自动退订。
   stopManualView();
-  // 离开详情页即释放该品种 K 线缓存；下次进入重新 loadBars。
+  // 真卸载才释放该品种 K 线缓存；deactivated 保留 bars/K 线 DOM 供返回复用。
   market.releaseSymbol(symbol.value);
-  window.removeEventListener("trade-account-changed", onAccountChanged);
 });
 </script>
 
@@ -681,6 +846,7 @@ onUnmounted(() => {
             :markers="markers"
             :protective-lines="protectiveLines"
             :protective-revision="protectiveRevision"
+            :paused="chartPaused"
             @marker-click="openTradeDetail"
             @protective-drag="onProtectiveDrag"
           />

@@ -119,7 +119,13 @@ async function logout() {
             </n-space>
           </header>
           <main class="content">
-            <router-view />
+            <!-- 只缓存行情列表/详情：两者往返时保留 DOM/listener/canvas，避免反复重建；
+                 include 用组件 name（不是路由 name），其他页面不缓存（离开即卸载）。 -->
+            <router-view v-slot="{ Component }">
+              <keep-alive :max="2" :include="['MarketView', 'SymbolView']">
+                <component :is="Component" />
+              </keep-alive>
+            </router-view>
           </main>
         </div>
       </div>

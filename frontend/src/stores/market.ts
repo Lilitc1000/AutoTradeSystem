@@ -598,8 +598,13 @@ export const useMarketStore = defineStore("market", () => {
    *
    * 预算：单次最多 `REALTIME_FLUSH_MAX_ITEMS` 帧或 `REALTIME_FLUSH_BUDGET_MS` 同步耗时；
    * 超出时丢弃 forming/旧帧，只把 final 与末根回填到下一帧，防止长任务卡住交互。
+   *
+   * `force=true`：离页/停订阅前的有界强制 flush。忽略帧数与耗时预算，一次性应用
+   * 队列内全部必须帧（每个 key 的 final 列表 + 末根，tick 每品种一条）；队列条目数
+   * 由订阅品种/周期上限约束，因此仍是有界的。用于避免「固定轮数后 stopWatch 把
+   * 顺延的 final 清掉」。
    */
-  function flushRealtimeQueue() {
+  function flushRealtimeQueue(force = false) {
     _clearFlushHandles();
     if (_tickQueue.size === 0 && _barQueue.size === 0) {
       diagQueued(0);
@@ -647,8 +652,9 @@ export const useMarketStore = defineStore("market", () => {
     >();
     for (const job of jobs) {
       const overBudget =
-        applied >= REALTIME_FLUSH_MAX_ITEMS ||
-        Date.now() - startedAt >= REALTIME_FLUSH_BUDGET_MS;
+        !force &&
+        (applied >= REALTIME_FLUSH_MAX_ITEMS ||
+          Date.now() - startedAt >= REALTIME_FLUSH_BUDGET_MS);
       if (overBudget) {
         // final 与末根顺延到下一帧；其余（forming/旧帧）直接丢弃并计数。
         const entry = bars.get(job.key);
@@ -698,6 +704,11 @@ export const useMarketStore = defineStore("market", () => {
     }
 
     diagFlush(Date.now() - startedAt, lag);
+  }
+
+  /** 是否仍有待应用的实时帧（诊断/测试）；离页前用 `flushRealtime(true)` 一次清干净。 */
+  function hasPendingRealtime(): boolean {
+    return _tickQueue.size > 0 || _barQueue.size > 0;
   }
 
   /** 实时订阅（md.tick.{symbol} + md.bar.{symbol}）：快照/分时增量 + K 线更新。
@@ -1026,8 +1037,11 @@ export const useMarketStore = defineStore("market", () => {
     releaseSymbol,
     watchSymbol,
     setWatchIntervals,
-    /** 立即应用待合并的实时帧（测试/诊断；生产由 rAF 或 100ms 定时器触发）。 */
+    /** 立即应用待合并的实时帧（测试/诊断；生产由 rAF 或 100ms 定时器触发）。
+     *  `force=true` 忽略预算，供离页/停订阅前一次性写完全部 final/末根。 */
     flushRealtime: flushRealtimeQueue,
+    /** 是否仍有待应用的实时帧。 */
+    hasPendingRealtime,
     stopWatch,
     watchQuotes,
     stopQuoteWatch,

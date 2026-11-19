@@ -61,6 +61,8 @@ const props = defineProps<{
   protectiveLines?: ProtectiveLine[];
   /** 拖线取消/越界/更新失败后递增：强制按 props 重绘，恢复真实价格。 */
   protectiveRevision?: number;
+  /** 页面被 KeepAlive 停用或标签页隐藏：暂停几何换算/hover rAF，恢复时补一次。 */
+  paused?: boolean;
   /** 初始主图指标；默认 MA（行情详情沿用）。回测页传 []，避免未解释的黄线（R-18）。 */
   initialOverlay?: Overlay[];
 }>();
@@ -115,6 +117,8 @@ let _idleTimer = 0;
 /** 可视范围变化的 rAF 句柄/占位：每帧最多执行一次几何重算。 */
 let _geoRaf = 0;
 let _geoPending = false;
+/** paused 期间是否发生过需要补算的变化（恢复时同步补一次）。 */
+let _geometryPausedDirty = false;
 /** 上一次可视范围变化的时间戳（诊断 maxFrameGap 用；进入交互时归零）。 */
 let _lastRangeAt = 0;
 /** 本次交互期间是否真的发生过可视范围变化（单击不应触发重建）。 */
@@ -528,6 +532,8 @@ function _applyHover(x: number, y: number) {
 
 /** mousemove 每像素触发：只记录最新坐标，合并到下一帧统一换算（自写响应式次数）。 */
 function _onMouseMove(ev: MouseEvent) {
+  // 页面停用/隐藏期间不排 hover 换算（恢复后下一次 mousemove 自然补齐）。
+  if (props.paused) return;
   const el = dom.value;
   if (!el) return;
   const rect = el.getBoundingClientRect();
@@ -791,8 +797,15 @@ function _runGeometryUpdate() {
 
 /** rAF 合并几何更新：一帧内的多次 onVisibleRangeChange / 末根更新只算一次坐标。
  *  交互期间不换算（否则拖动时每帧数百次 convertToPixel 会卡），松手后由
- *  `_scheduleInteractionEnd` 补一次；期间只累加诊断计数。 */
+ *  `_scheduleInteractionEnd` 补一次；期间只累加诊断计数。
+ *  页面被 KeepAlive 停用/标签页隐藏（paused）时同样不换算：只记 dirty，
+ *  恢复可见时由 watch(paused) 同步补一次，避免隐藏期间 ResizeObserver 反复
+ *  convertToPixel 却画不出来。 */
 function _scheduleGeometryUpdate() {
+  if (props.paused) {
+    _geometryPausedDirty = true;
+    return;
+  }
   if (_interacting) {
     diagOverlayDeferred();
     return;
@@ -1191,6 +1204,26 @@ watch(
   { deep: true },
 );
 watch(stack, _applyIndicators);
+/** 停用/隐藏 → 取消未执行的几何与 hover rAF；恢复 → 若期间有变化同步补算一次。 */
+watch(
+  () => props.paused,
+  (paused) => {
+    if (paused) {
+      if (_geoRaf) cancelAnimationFrame(_geoRaf);
+      _geoRaf = 0;
+      _geoPending = false;
+      if (_hoverRaf) cancelAnimationFrame(_hoverRaf);
+      _hoverRaf = 0;
+      _hoverPending = false;
+      _hoverPoint = null;
+      return;
+    }
+    if (!_geometryPausedDirty) return;
+    _geometryPausedDirty = false;
+    // 暂停期间窗口/尺寸/标记可能已变：同步补一次，不依赖下一帧 rAF（恢复瞬间可能被节流）。
+    _runGeometryUpdate();
+  },
+);
 // 亮/暗主题切换：klinecharts 样式整体重设（坐标轴/网格/文字，F-43）
 watch(() => theme.mode, () => chart?.setStyles(_styles()));
 
@@ -1201,6 +1234,7 @@ onBeforeUnmount(() => {
   if (_geoRaf) cancelAnimationFrame(_geoRaf);
   _geoRaf = 0;
   _geoPending = false;
+  _geometryPausedDirty = false;
   if (_hoverRaf) cancelAnimationFrame(_hoverRaf);
   _hoverRaf = 0;
   _hoverPending = false;

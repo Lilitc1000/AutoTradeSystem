@@ -18,6 +18,8 @@ const { chartState, chartMock, initMock, disposeMock, registerOverlayMock } = vi
       },
       barCallback: null as null | ((data: unknown) => void),
       pushes: [] as unknown[],
+      /** onVisibleRangeChange 回调（paused 用例手动触发可视范围变化）。 */
+      rangeHandler: null as null | (() => void),
     };
     const runLoader = () => {
       chartState.loader?.getBars({
@@ -44,7 +46,9 @@ const { chartState, chartMock, initMock, disposeMock, registerOverlayMock } = vi
       getVisibleRange: vi.fn(() => ({ from: 0, to: 10, realFrom: 0, realTo: 10 })),
       scrollToTimestamp: vi.fn(),
       setStyles: vi.fn(),
-      subscribeAction: vi.fn(),
+      subscribeAction: vi.fn((name: string, handler: () => void) => {
+        if (name === "onVisibleRangeChange") chartState.rangeHandler = handler;
+      }),
       unsubscribeAction: vi.fn(),
       removeIndicator: vi.fn(),
       createIndicator: vi.fn(),
@@ -106,6 +110,7 @@ beforeEach(() => {
   chartState.loader = null;
   chartState.barCallback = null;
   chartState.pushes = [];
+  chartState.rangeHandler = null;
   initMock.mockClear();
   disposeMock.mockClear();
   registerOverlayMock.mockClear();
@@ -208,5 +213,26 @@ describe("KLineChart 实时末根增量", () => {
     expect(chartMock.resetData).not.toHaveBeenCalled();
     expect(chartState.pushes).toHaveLength(1);
     expect(chartState.pushes[0]).toMatchObject({ close: 107 });
+  });
+});
+
+describe("KLineChart 页面暂停", () => {
+  it("paused 期间可视范围变化不换算几何；恢复后同步补一次", async () => {
+    const wrapper = mountChart();
+    await flushPromises();
+    const el = wrapper.get(".kline-dom");
+    expect(el.attributes("data-visible-from")).toBe("0");
+
+    // 隐藏/停用期间：可视范围回调只记账，不写 data 锚点。
+    chartMock.getVisibleRange.mockReturnValue({ from: 50, to: 60, realFrom: 50, realTo: 60 });
+    await wrapper.setProps({ paused: true });
+    chartState.rangeHandler?.();
+    await flushPromises();
+    expect(el.attributes("data-visible-from")).toBe("0");
+
+    // 恢复可见：同步补算一次，不依赖下一帧 rAF。
+    await wrapper.setProps({ paused: false });
+    await flushPromises();
+    expect(el.attributes("data-visible-from")).toBe("50");
   });
 });

@@ -1,8 +1,8 @@
 <script lang="ts">
 /** 行情列表缓存（模块作用域，跨组件挂载复用）。
  *
- * 背景：从品种详情返回列表时组件重新挂载。若缓存随组件销毁，86 张卡片模型与
- * sparkline 都要从零重建，返回瞬间会卡一下。这里把缓存放在模块级：
+ * 背景：App 对 MarketView 启用 KeepAlive，正常的「列表↔详情」往返不会重建实例；
+ * 但 KeepAlive 淘汰/整页卸载后重新进入仍会新建实例。缓存放在模块级：
  *  - tickSeries 由 store 保留（离开列表 60s 内不清）；
  *  - 卡片模型 / sparkline 引用缓存由本模块持有，重新挂载直接命中，
  *    未变化卡片的 SVG path 不会重算；
@@ -39,7 +39,17 @@ function _scheduleListCacheIdleCleanup(): void {
 
 <script setup lang="ts">
 /** 行情中心列表（P1）：全部主力合约 + 搜索 + 走势预览，点击进详情页。 */
-import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
+import {
+  computed,
+  nextTick,
+  onActivated,
+  onDeactivated,
+  onMounted,
+  onUnmounted,
+  ref,
+  shallowRef,
+  watch,
+} from "vue";
 import { useRouter } from "vue-router";
 import { NAlert, NButton, NInput, NSkeleton, NTag } from "naive-ui";
 import { useMarketStore } from "../stores/market";
@@ -62,16 +72,22 @@ const tradeAccounts = useTradeAccountsStore();
 const router = useRouter();
 const keyword = ref("");
 
+/** KeepAlive include 按组件 name 匹配（路由 name 是 "market"，不能用路由名）。 */
+defineOptions({ name: "MarketView" });
+
 let _quotePoll: number | null = null;
 
 /** 列表页实时订阅：只订阅单频道 `md.quotes.batch`（后端汇总全品种），SSE 连接数恒为 1。
  *  store 按 250ms 合并批量帧并跳过内容未变化的品种；5s 批量 REST 轮询仍保留作断线兜底。 */
 function subscribeQuotes() {
+  // deactivated 期间不得建订阅（账号切换等 watch 可能晚到）。
+  if (!_isLive()) return;
   market.watchQuotes(market.instruments.map((item) => item.symbol));
 }
 
 /** 批量刷新行情快照（兜底）：一次请求覆盖全部品种（读 Redis 快照，开销极小）。 */
 function pollQuotes() {
+  if (!_isLive()) return;
   const syms = market.instruments.map((i) => i.symbol);
   if (syms.length > 0) void market.loadQuotes(syms);
 }
@@ -83,8 +99,12 @@ function refreshList() {
 }
 
 /** 账号切换：store 已关闭并按新账号重建批量订阅（_resetForAccountChange），
- *  页面只补一次快照，避免重复建连。旧账号在途响应由 store epoch 丢弃。 */
-watch(() => tradeAccounts.activeId, pollQuotes);
+ *  页面只补一次快照，避免重复建连。旧账号在途响应由 store epoch 丢弃。
+ *  deactivated 期间切换账号不发请求，等返回列表由 _activate 补一次。 */
+watch(() => tradeAccounts.activeId, () => {
+  if (!_isLive()) return;
+  pollQuotes();
+});
 
 /** 列表 sparkline 数据：历史 today_closes + 实时 tickSeries 合并（纯函数 + 按品种缓存）。
  *  ⚠️ 不得再直接读 item.today_closes——那是 5m 静态快照，盘中不会随 tick 更新。
@@ -186,7 +206,8 @@ const countText = computed(() => {
  *  IntersectionObserver 不可用（jsdom/旧浏览器）时不设优先级，按入队顺序刷新。 */
 const pageRef = ref<HTMLElement | null>(null);
 const _visibleSymbols = new Set<string>();
-const _observedCards = new WeakSet<Element>();
+/** KeepAlive 下 DOM 常驻：deactivate 时 disconnect 后需清空已观察集合，重新激活才能再次 observe。 */
+let _observedCards = new WeakSet<Element>();
 let _cardObserver: IntersectionObserver | null = null;
 let _priorityRaf: number | null = null;
 
@@ -201,6 +222,7 @@ function _flushQuotePriority() {
 }
 
 function _scheduleQuotePriority() {
+  if (!_isLive()) return;
   if (_priorityRaf !== null) return;
   if (typeof requestAnimationFrame !== "function") {
     _flushQuotePriority();
@@ -215,6 +237,7 @@ function _scheduleQuotePriority() {
 
 /** 观察卡片可见性：滚动只更新集合，不触发组件重渲染。 */
 function _observeCards() {
+  if (!_isLive()) return;
   if (typeof IntersectionObserver !== "function" || pageRef.value === null) return;
   if (_cardObserver === null) {
     _cardObserver = new IntersectionObserver(
@@ -261,6 +284,7 @@ let _prefetchScheduled = false;
 let _cancelPrefetch: (() => void) | null = null;
 
 function _scheduleDetailPrefetch() {
+  if (!_isLive()) return;
   if (_prefetchScheduled || market.instruments.length === 0) return;
   _prefetchScheduled = true;
   _cancelPrefetch = prefetchSymbolViewWhenIdle();
@@ -280,45 +304,84 @@ const emptyNoMatch = computed(
   () => !market.loading && market.instruments.length > 0 && filtered.value.length === 0,
 );
 
-/** 卸载标记：`loadInstruments()` 在途时用户可能已离开列表页，其回调
- *  不得再 `refreshList()` 重建 `watchQuotes`（否则离页后 SSE 连接复活、占用端点）；
- *  未卸载时正常建连。首屏加载与用户重试共用同一 guard。 */
+/** 生命周期标记：
+ *  - `_disposed`：真卸载（KeepAlive 淘汰或整页卸载），之后不得再建任何订阅；
+ *  - `_active`：当前是否在路由中可见（activated/deactivated）。
+ *  KeepAlive 下离开列表只是 deactivate——DOM/模块缓存保留，但 SSE、5s 轮询、1s 走势、
+ *  视口观察与预取都必须停；`loadInstruments()` 等异步回调用 `_isLive()` 判断，
+ *  避免离页后重建 `watchQuotes`（否则 SSE 连接在离开列表后复活）。 */
 let _disposed = false;
+let _active = false;
+/** 页面隐藏（visibilitychange）时暂停 5s 轮询/1s 走势刷新，恢复后补一次。 */
+let _hiddenPaused = false;
 
-async function retryInstruments() {
-  await market.loadInstruments();
-  // 重试同样可能跨过离页：await 期间用户已离开列表，则不得重建订阅。
-  if (_disposed) return;
-  if (!market.error) refreshList();
+function _isLive(): boolean {
+  return _active && !_disposed;
 }
 
-onMounted(() => {
-  _disposed = false;
+function _startTimers() {
+  if (_quotePoll === null) _quotePoll = window.setInterval(pollQuotes, 5000);
+  if (_sparkTimer === null) {
+    _sparkTimer = window.setInterval(refreshSparks, SPARK_REFRESH_MS);
+  }
+}
+
+function _stopTimers() {
+  if (_quotePoll !== null) {
+    window.clearInterval(_quotePoll);
+    _quotePoll = null;
+  }
+  if (_sparkTimer !== null) {
+    window.clearInterval(_sparkTimer);
+    _sparkTimer = null;
+  }
+}
+
+/** 停视口观察与优先集刷新（卡片 DOM 保留；重新激活时重建观察器并重置观察集合）。 */
+function _stopObservers() {
+  if (_priorityRaf !== null && typeof cancelAnimationFrame === "function") {
+    cancelAnimationFrame(_priorityRaf);
+  }
+  _priorityRaf = null;
+  _cardObserver?.disconnect();
+  _cardObserver = null;
+  _observedCards = new WeakSet();
+  _visibleSymbols.clear();
+}
+
+/** 激活（首次挂载后 / 从详情返回）：恢复订阅、轮询与走势节拍，并补一次快照。 */
+function _activate() {
+  if (_disposed || _active) return;
+  _active = true;
+  // 在后台标签页被激活时定时器保持暂停，等 visible 事件再恢复。
+  _hiddenPaused = typeof document !== "undefined" && document.hidden === true;
   _activeView = _viewToken;
   // 返回列表：取消空闲清理，直接复用 tickSeries / 卡片模型 / sparkline 缓存。
   _cancelListCacheIdleCleanup();
-  // 首屏立即用缓存/已有序列画出走势，不等 1s 节拍。
+  // 首屏/返回列表立即用缓存/已有序列画出走势，不等 1s 节拍。
   refreshSparks();
   if (market.instruments.length === 0) {
     // 品种加载完立即拉快照 + 建批量行情订阅，别让首屏空等 5s。
-    // 卸载 guard：await 期间离开页面时不得重建 watchQuotes（onUnmounted 已 stop）。
+    // 异步 guard：await 期间离开列表时不得重建 watchQuotes（onDeactivated 已 stop）。
     void market.loadInstruments().then(() => {
-      if (_disposed) return;
+      if (!_isLive()) return;
       refreshList();
     });
   } else {
     refreshList();
   }
-  _quotePoll = window.setInterval(pollQuotes, 5000);
-  _sparkTimer = window.setInterval(refreshSparks, SPARK_REFRESH_MS);
+  if (!_hiddenPaused) _startTimers();
   _scheduleQuotePriority();
   void nextTick(_observeCards);
   // 返回列表时品种已在 store：可立即调度空闲预取（首次进入由 instruments watch 调度）。
   _scheduleDetailPrefetch();
-});
+}
 
-onUnmounted(() => {
-  _disposed = true;
+/** 停用（deactivated）：停 SSE/定时器/观察器，保留 DOM、卡片模型与 sparkline 缓存。 */
+function _deactivate() {
+  if (!_active) return;
+  _active = false;
+  _hiddenPaused = false;
   if (_activeView === _viewToken) _activeView = null;
   // 取消尚未触发的预取调度；已开始的 import 不中断（chunk 缓存仍可复用）。
   // 同时复位调度标记：lib 的取消函数已复位内部 idle 标记，重新进入列表时可再次调度
@@ -331,16 +394,52 @@ onUnmounted(() => {
   market.stopQuoteWatch();
   // 优先级只服务本页：离页后清空，避免残留集合影响其他入口的刷新顺序。
   market.setListQuotePriority([]);
-  if (_priorityRaf !== null && typeof cancelAnimationFrame === "function") {
-    cancelAnimationFrame(_priorityRaf);
+  _stopObservers();
+  _stopTimers();
+}
+
+async function retryInstruments() {
+  await market.loadInstruments();
+  // 重试同样可能跨过离页：await 期间离开列表则不重建订阅（下次激活会补）。
+  if (!_isLive()) return;
+  if (!market.error) refreshList();
+}
+
+/** 页面隐藏时暂停 sparkline 与 5s 轮询（SSE 继续接收，store 合并窗口保证数据不丢）；
+ *  恢复可见时重启定时器并补一次快照/走势，避免隐藏期间价格停在旧值。 */
+function _onVisibilityChange() {
+  if (!_isLive()) return;
+  if (document.hidden) {
+    if (_hiddenPaused) return;
+    _hiddenPaused = true;
+    _stopTimers();
+    if (_priorityRaf !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(_priorityRaf);
+    }
+    _priorityRaf = null;
+    return;
   }
-  _priorityRaf = null;
-  _cardObserver?.disconnect();
-  _cardObserver = null;
-  _visibleSymbols.clear();
-  if (_quotePoll !== null) window.clearInterval(_quotePoll);
-  if (_sparkTimer !== null) window.clearInterval(_sparkTimer);
-  _sparkTimer = null;
+  if (!_hiddenPaused) return;
+  _hiddenPaused = false;
+  _startTimers();
+  refreshSparks();
+  pollQuotes();
+  _scheduleQuotePriority();
+}
+
+onMounted(() => {
+  _disposed = false;
+  document.addEventListener("visibilitychange", _onVisibilityChange);
+  _activate();
+});
+// KeepAlive 首次挂载后 activated 也会触发：_activate 幂等（_active 已为 true 时跳过），
+// 不会重复建 SSE。之后从详情返回列表走这里恢复订阅/定时器。
+onActivated(_activate);
+onDeactivated(_deactivate);
+onUnmounted(() => {
+  _disposed = true;
+  _deactivate();
+  document.removeEventListener("visibilitychange", _onVisibilityChange);
   _scheduleListCacheIdleCleanup();
 });
 </script>
