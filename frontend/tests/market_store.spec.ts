@@ -1237,6 +1237,24 @@ describe("market store 列表批量行情（md.quotes.batch）", () => {
     expect(market.tickSeries.hc).toBeUndefined();
   });
 
+  it("空闲清理释放 tickSeries 后，返回列表同内容首帧仍重新积累分时点", () => {
+    const market = useMarketStore();
+    market.watchQuotes(["rb"]);
+    emitBatch(FakeEventSource.last!, [batchEntry()]);
+    flushBulkTicks();
+    expect(market.tickSeries.rb).toHaveLength(1);
+
+    market.stopQuoteWatch();
+    vi.advanceTimersByTime(MARKET_LIST_CACHE_IDLE_MS);
+    expect(market.tickSeries.rb).toBeUndefined();
+
+    // 返回列表：后端整批重发的内容与释放前相同，签名表必须已清，否则首帧被跳过。
+    market.watchQuotes(["rb"]);
+    emitBatch(FakeEventSource.last!, [batchEntry()]);
+    flushBulkTicks();
+    expect(market.tickSeries.rb).toHaveLength(1);
+  });
+
   it("tickSeries 驻留品种数超过上限时淘汰旧序列", () => {
     const market = useMarketStore();
     const seed: Record<string, TickPoint[]> = {};
@@ -1542,5 +1560,87 @@ describe("market store 详情页高频 burst 合并", () => {
 
     expect(market.quotes).toEqual({});
     expect(market.tickSeries).toEqual({});
+  });
+});
+
+describe("market store 详情页兜底轮询节奏", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("closed：兜底轮询 10s→30s", async () => {
+    vi.useFakeTimers();
+    const market = useMarketStore();
+    market.quotes = { rb: quote("3032", { quality: "closed", live: false }) };
+    const fetchMock = vi.fn(async () => response(quote("3032", { quality: "closed", live: false })));
+    vi.stubGlobal("fetch", fetchMock);
+
+    market.watchSymbol("rb");
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // 收盘状态未变：下一轮仍保持 30s。
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("unavailable：保持 5s 短恢复间隔，尽快感知行情恢复", async () => {
+    vi.useFakeTimers();
+    const market = useMarketStore();
+    market.quotes = { rb: quote("3032", { quality: "unavailable", live: false }) };
+    const fetchMock = vi.fn(async () =>
+      response(quote("3032", { quality: "unavailable", live: false })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    market.watchSymbol("rb");
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // 仍无行情：下一轮继续 5s，而不是降到 30s。
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("可执行质量：恢复 10s 常规节奏", async () => {
+    vi.useFakeTimers();
+    const market = useMarketStore();
+    market.quotes = { rb: quote("3032") };
+    const fetchMock = vi.fn(async () => response(quote("3032")));
+    vi.stubGlobal("fetch", fetchMock);
+
+    market.watchSymbol("rb");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("closed 快照恢复可执行后，下一轮自动回到 10s", async () => {
+    vi.useFakeTimers();
+    const market = useMarketStore();
+    market.quotes = { rb: quote("3032", { quality: "closed", live: false }) };
+    const fetchMock = vi.fn(async () =>
+      response(quote("3040", { ts: "2026-11-13T10:00:05", quality: "executable" })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    market.watchSymbol("rb");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(market.quotes.rb?.quality).toBe("executable");
+
+    // 恢复后下一轮间隔为 10s（不再是 30s）。
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });

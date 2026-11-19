@@ -15,8 +15,8 @@ import {
 } from "../lib/market_list_cache";
 
 /** sparkline 独立刷新周期：价格文本随 250ms 批量窗口更新，走势降频到 1s，
- *  避免 86 条 SVG path 每秒重算多次。 */
-const SPARK_REFRESH_MS = 1_000;
+ *  避免 86 条 SVG path 每秒重算多次。静市（全 closed/unavailable）降为 5s，
+ *  常量与判定见 `lib/market_cadence.ts`。 */
 
 const _listCaches = createMarketListCaches();
 let _listCacheIdleTimer: number | null = null;
@@ -66,6 +66,13 @@ import {
 } from "../lib/market_list_cache";
 import { CATEGORY_ORDER, categoryOf, type Category } from "../lib/product_categories";
 import { prefetchSymbolViewWhenIdle } from "../lib/route_prefetch";
+import {
+  isQuietMarket,
+  LIST_POLL_MS,
+  LIST_POLL_QUIET_MS,
+  LIST_SPARK_MS,
+  LIST_SPARK_QUIET_MS,
+} from "../lib/market_cadence";
 
 const market = useMarketStore();
 const tradeAccounts = useTradeAccountsStore();
@@ -307,24 +314,50 @@ const emptyNoMatch = computed(
 /** 生命周期标记：
  *  - `_disposed`：真卸载（KeepAlive 淘汰或整页卸载），之后不得再建任何订阅；
  *  - `_active`：当前是否在路由中可见（activated/deactivated）。
- *  KeepAlive 下离开列表只是 deactivate——DOM/模块缓存保留，但 SSE、5s 轮询、1s 走势、
+ *  KeepAlive 下离开列表只是 deactivate——DOM/模块缓存保留，但 SSE、REST 兜底轮询、sparkline、
  *  视口观察与预取都必须停；`loadInstruments()` 等异步回调用 `_isLive()` 判断，
  *  避免离页后重建 `watchQuotes`（否则 SSE 连接在离开列表后复活）。 */
 let _disposed = false;
 let _active = false;
-/** 页面隐藏（visibilitychange）时暂停 5s 轮询/1s 走势刷新，恢复后补一次。 */
+/** 页面隐藏（visibilitychange）时暂停 REST 轮询/sparkline 刷新，恢复后补一次。 */
 let _hiddenPaused = false;
 
 function _isLive(): boolean {
   return _active && !_disposed;
 }
 
+/** 静市：全部订阅品种的快照均为 closed/unavailable。出现 display_only 等任一可展示
+ *  质量即恢复常规节奏。quotes 每 250ms 批量写入一次，computed 只做 86 次字段读取。 */
+const marketQuiet = computed(() =>
+  isQuietMarket(
+    market.quotes,
+    market.instruments.map((item) => item.symbol),
+  ),
+);
+
 function _startTimers() {
-  if (_quotePoll === null) _quotePoll = window.setInterval(pollQuotes, 5000);
+  // 静市降频：spark 1s→5s、REST 兜底 5s→30s；SSE 仍实时接收，不发多余请求/不重算 SVG。
+  const quiet = marketQuiet.value;
+  if (_quotePoll === null) {
+    _quotePoll = window.setInterval(
+      pollQuotes,
+      quiet ? LIST_POLL_QUIET_MS : LIST_POLL_MS,
+    );
+  }
   if (_sparkTimer === null) {
-    _sparkTimer = window.setInterval(refreshSparks, SPARK_REFRESH_MS);
+    _sparkTimer = window.setInterval(
+      refreshSparks,
+      quiet ? LIST_SPARK_QUIET_MS : LIST_SPARK_MS,
+    );
   }
 }
+
+/** 静市状态切换后重建定时器（间隔不同）；隐藏期间不动，恢复可见时按最新状态启动。 */
+watch(marketQuiet, () => {
+  if (!_isLive() || _hiddenPaused) return;
+  _stopTimers();
+  _startTimers();
+});
 
 function _stopTimers() {
   if (_quotePoll !== null) {
@@ -405,7 +438,7 @@ async function retryInstruments() {
   if (!market.error) refreshList();
 }
 
-/** 页面隐藏时暂停 sparkline 与 5s 轮询（SSE 继续接收，store 合并窗口保证数据不丢）；
+/** 页面隐藏时暂停 sparkline 与 REST 轮询（SSE 继续接收，store 合并窗口保证数据不丢）；
  *  恢复可见时重启定时器并补一次快照/走势，避免隐藏期间价格停在旧值。 */
 function _onVisibilityChange() {
   if (!_isLive()) return;

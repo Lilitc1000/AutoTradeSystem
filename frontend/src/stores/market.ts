@@ -48,6 +48,11 @@ import {
 } from "../lib/realtime_bar";
 import { effectiveEnvironment } from "../lib/accountEnvironment";
 import { MARKET_LIST_CACHE_IDLE_MS } from "../lib/market_list_cache";
+import { detailPollDelayMs } from "../lib/market_cadence";
+import type {
+  QuoteBatchWorkerFrameRequest,
+  QuoteBatchWorkerFrameResponse,
+} from "../workers/quoteBatch.worker";
 import {
   diagApplied,
   diagDropped,
@@ -84,7 +89,7 @@ const BULK_TICK_SERIES_CAP = 600;
  *  逐帧写 quotes/tickSeries 会让 86 张卡片跟着刷新；这里只合并「响应式写入时机」，
  *  不丢数据——窗口内同品种的多帧按到达顺序全部应用。
  *  250ms 是「价格文本仍跟手」与「列表重渲染次数」的折中：走势图由 MarketView
- *  单独按 1s 节流刷新（SPARK_REFRESH_MS），不受该窗口影响。 */
+ *  单独按 1s 节流刷新（见 lib/market_cadence.LIST_SPARK_MS），不受该窗口影响。 */
 export const BULK_TICK_FLUSH_MS = 250;
 /** 单帧最多应用的列表品种数（16–32 区间）：86 品种一次性同步写入会形成长任务，
  *  拖住滚动/hover。超出部分顺延到下一 rAF 帧继续（价格最终全部应用，不丢更新）；
@@ -102,6 +107,18 @@ export const REALTIME_FLUSH_FALLBACK_MS = 100;
 export const REALTIME_FLUSH_MAX_ITEMS = 200;
 /** 单次 flush 的同步预算（ms）：超出即停止应用，避免一帧长任务阻塞交互。 */
 export const REALTIME_FLUSH_BUDGET_MS = 8;
+/** batch 解析 Worker 单帧超时：超时即回退主线程（并从当前帧起停用 Worker），行情不丢。 */
+export const QUOTE_WORKER_TIMEOUT_MS = 1_000;
+
+/** batch 帧等待 Worker 响应的上下文：超时/错误时用它回退主线程解析。 */
+interface _QuoteWorkerPending {
+  raw: string;
+  symbols: string[];
+  watch: ReadonlySet<string>;
+  seq: number;
+  epoch: number;
+  timer: number;
+}
 
 /** 分时序列锁定质量：REST 快照不可用/过期/研究时，SSE tick 即使被合并采纳，
  *  也不得再向 tickSeries 追加价格（否则分时图会用过期/研究 tick 续画，伪装实时）。
@@ -155,6 +172,12 @@ export const useMarketStore = defineStore("market", () => {
   /** 每品种最近一次入队的行情内容签名：batch 一次变化会重发整批 86 品种，
    *  内容未变的品种不得重复追加分时点/重复写 quotes。账号切换时清空。 */
   const _bulkQuoteSig = new Map<string, string>();
+  /** batch 解析 Worker（列表页高频帧）。不可用/初始化失败/超时后回退主线程；
+   *  切订阅/切账号/离页必须 terminate，迟到响应不得写回新上下文。 */
+  let _quoteWorker: Worker | null = null;
+  let _quoteWorkerBroken = false;
+  let _quoteWorkerRequestId = 0;
+  let _quoteWorkerPending = new Map<number, _QuoteWorkerPending>();
   /** 已定稿 bar 的 ts 集合，key = `${symbol}@${interval}`（forming 不得覆盖 final）。
    *  只保留最近 `BAR_FINALIZED_CAP` 个 ts，避免长期运行无限增长。 */
   const _barFinalized = new Map<string, Set<string>>();
@@ -234,6 +257,10 @@ export const useMarketStore = defineStore("market", () => {
     let next: Record<string, TickPoint[]> | null = null;
     for (const symbol of symbols) {
       _lastQuoteMs.delete(symbol);
+      // 分时序列已释放：下次回到列表/详情的同内容首帧必须重新积累一个点。
+      // 不同步清签名会被 `_routeBatchTick`/`_enqueueBulkTick` 当作「无变化」跳过，
+      // 表现为返回列表后 sparkline 一直为空。
+      _bulkQuoteSig.delete(symbol);
       if (!(symbol in tickSeries.value)) continue;
       next ??= { ...tickSeries.value };
       delete next[symbol];
@@ -744,8 +771,28 @@ export const useMarketStore = defineStore("market", () => {
         _enqueueTick(symbol, msg.payload as unknown as QuoteSnapshot);
       },
     });
-    // SSE 之外的兜底轮询（断线/慢网时保持数据新鲜）
-    _poll = window.setInterval(() => void refreshQuote(symbol), 10000);
+    // SSE 之外的兜底轮询（断线/慢网时保持数据新鲜）。closed 时降频到 30s，
+    // unavailable 用 5s 短恢复感知；恢复可执行质量后按下一轮自动回到 10s。
+    _startDetailPoll(symbol, seq);
+  }
+
+  /** 详情页兜底轮询：按当前质量决定下一轮间隔（closed 30s、unavailable 5s、常规 10s）。
+   *  用递归 setTimeout 而非固定 setInterval，质量变化无需重建订阅即可生效。 */
+  function _startDetailPoll(symbol: string, seq: number) {
+    if (_poll !== null) {
+      window.clearTimeout(_poll);
+      _poll = null;
+    }
+    const delay = detailPollDelayMs(quotes.value[symbol]?.quality);
+    _poll = window.setTimeout(() => {
+      _poll = null;
+      if (seq !== _watchSeq || _watchedSymbol !== symbol) return;
+      // refreshQuote 内部已吞错；完成后按最新质量重新排下一轮。
+      void refreshQuote(symbol).finally(() => {
+        if (seq !== _watchSeq || _watchedSymbol !== symbol) return;
+        _startDetailPoll(symbol, seq);
+      });
+    }, delay);
   }
 
   /** 切周期后更新需要实时处理的周期集合（不重建 SSE）。
@@ -771,16 +818,18 @@ export const useMarketStore = defineStore("market", () => {
     // 旧订阅的未处理帧一律丢弃：stop 之后 flush 不得再写旧品种/旧账号。
     _clearRealtimeQueues();
     if (_poll !== null) {
-      window.clearInterval(_poll);
+      window.clearTimeout(_poll);
       _poll = null;
     }
   }
 
   /** 批量 tick 入队：同一合并窗口（BULK_TICK_FLUSH_MS）内的帧合并成一次响应式写入。
    *  同一品种按到达顺序保留全部帧；内容签名与上次相同（后端整批重发中未变化的品种）
-   *  直接跳过，避免重复追加分时点。 */
-  function _enqueueBulkTick(symbol: string, tick: QuoteSnapshot) {
-    const key = quoteContentKey(tick);
+   *  直接跳过，避免重复追加分时点。
+   *  `signature`：Worker 已算好的内容签名（compact frame 同批带回），避免主线程重复计算；
+   *  Worker 已按该签名过滤，这里仅用于同步签名表供后续 fallback 去重。 */
+  function _enqueueBulkTick(symbol: string, tick: QuoteSnapshot, signature?: string) {
+    const key = signature ?? quoteContentKey(tick);
     if (_bulkQuoteSig.get(symbol) === key) return;
     _bulkQuoteSig.set(symbol, key);
     const queued = _bulkTickQueue.get(symbol);
@@ -790,11 +839,166 @@ export const useMarketStore = defineStore("market", () => {
     _bulkFlushTimer = window.setTimeout(flushBulkTicks, BULK_TICK_FLUSH_MS);
   }
 
+  /** 详情页正在看的品种优先即时更新；其余列表品种走合并窗口。
+   *  `signature` 来自 Worker compact frame；主线程 fallback 时缺省自行计算。
+   *  Worker 失效回退主线程会拿到「整批未过滤」行情：详情分支必须先与上次签名比较，
+   *  否则同内容会被重复 `_applyTick`，分时图重复累积同一 tick。列表分支的去重
+   *  由 `_enqueueBulkTick` 负责。 */
+  function _routeBatchTick(symbol: string, tick: QuoteSnapshot, signature?: string) {
+    const key = signature ?? quoteContentKey(tick);
+    if (symbol === _watchedSymbol) {
+      if (_bulkQuoteSig.get(symbol) === key) return;
+      _bulkQuoteSig.set(symbol, key);
+      _applyTick(symbol, tick, TICK_SERIES_CAP);
+      return;
+    }
+    _enqueueBulkTick(symbol, tick, key);
+  }
+
+  /** 应用一批已解析的行情：只接受当前订阅品种（迟到/串线帧不污染其他品种）。 */
+  function _applyBatchQuotes(
+    batchQuotes: Record<string, QuoteSnapshot>,
+    watch: ReadonlySet<string>,
+    keys?: Record<string, string>,
+  ) {
+    for (const tick of Object.values(batchQuotes)) {
+      if (!watch.has(tick.symbol)) continue;
+      _routeBatchTick(tick.symbol, tick, keys?.[tick.symbol]);
+    }
+  }
+
+  /** 主线程解析一帧原始 SSE data（无 Worker / Worker 失效/超时的 fallback 路径）。 */
+  function _handleBatchRaw(
+    raw: string,
+    symbols: readonly string[],
+    watch: ReadonlySet<string>,
+    seq: number,
+    epoch: number,
+  ) {
+    if (seq !== _bulkSeq || epoch !== _epoch) return;
+    let message: unknown;
+    try {
+      message = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (typeof message !== "object" || message === null) return;
+    const record = message as Record<string, unknown>;
+    if (record.channel !== QUOTE_BATCH_CHANNEL) return;
+    const frame = parseQuoteBatch(record.payload, symbols);
+    if (frame === null) return;
+    _applyBatchQuotes(frame.quotes, watch);
+  }
+
+  /** 释放 Worker 与全部在途请求（离页/切账号/重建订阅）；不解析 pending。 */
+  function _disposeQuoteWorker() {
+    const worker = _quoteWorker;
+    _quoteWorker = null;
+    if (worker !== null) {
+      // 先摘回调再 terminate：terminate 可能同步触发 error，不得重复回退。
+      worker.onmessage = null;
+      worker.onerror = null;
+      worker.terminate();
+    }
+    for (const pending of _quoteWorkerPending.values()) {
+      window.clearTimeout(pending.timer);
+    }
+    _quoteWorkerPending = new Map();
+  }
+
+  /** Worker 失效：停用并把所有在途帧按到达顺序交主线程解析（行情不丢）。 */
+  function _failQuoteWorker() {
+    const pending = [..._quoteWorkerPending.values()];
+    _disposeQuoteWorker();
+    _quoteWorkerBroken = true;
+    for (const item of pending) {
+      _handleBatchRaw(item.raw, item.symbols, item.watch, item.seq, item.epoch);
+    }
+  }
+
+  function _onQuoteWorkerMessage(event: MessageEvent) {
+    const data = event.data as QuoteBatchWorkerFrameResponse | undefined;
+    if (!data || data.type !== "frame") return;
+    const pending = _quoteWorkerPending.get(data.id);
+    // 已超时/已停止：迟到响应不得写回（该帧已由主线程解析或已随订阅丢弃）。
+    if (pending === undefined) return;
+    _quoteWorkerPending.delete(data.id);
+    window.clearTimeout(pending.timer);
+    if (pending.seq !== _bulkSeq || pending.epoch !== _epoch) return;
+    _applyBatchQuotes(data.quotes ?? {}, pending.watch, data.keys);
+  }
+
+  /** 有 Worker 时把原始帧交给它；否则主线程解析。超时从当前帧起永久回退。 */
+  function _postQuoteWorkerFrame(
+    raw: string,
+    symbols: readonly string[],
+    watch: ReadonlySet<string>,
+    seq: number,
+    epoch: number,
+  ) {
+    const worker = _quoteWorker;
+    if (worker === null) {
+      _handleBatchRaw(raw, symbols, watch, seq, epoch);
+      return;
+    }
+    const id = ++_quoteWorkerRequestId;
+    const request: QuoteBatchWorkerFrameRequest = {
+      type: "frame",
+      id,
+      seq,
+      raw,
+      symbols: [...symbols],
+    };
+    const timer = window.setTimeout(() => {
+      if (!_quoteWorkerPending.has(id)) return;
+      // Worker 卡住：本帧及其之前所有在途帧回退主线程，之后全部走主线程。
+      _failQuoteWorker();
+    }, QUOTE_WORKER_TIMEOUT_MS);
+    _quoteWorkerPending.set(id, {
+      raw,
+      symbols: [...symbols],
+      watch,
+      seq,
+      epoch,
+      timer,
+    });
+    try {
+      worker.postMessage(request);
+    } catch {
+      // 结构化克隆/已终止：同样按 fallback 解析，不得丢这一帧。
+      _failQuoteWorker();
+    }
+  }
+
+  /** 初始化 batch 解析 Worker；不可用/已失效返回 false（调用方走主线程）。 */
+  function _startQuoteWorker(): boolean {
+    if (typeof Worker === "undefined" || _quoteWorkerBroken) return false;
+    try {
+      const worker = new Worker(
+        new URL("../workers/quoteBatch.worker.ts", import.meta.url),
+        { type: "module" },
+      );
+      worker.onmessage = _onQuoteWorkerMessage;
+      worker.onerror = () => _failQuoteWorker();
+      _quoteWorker = worker;
+      return true;
+    } catch {
+      _quoteWorker = null;
+      return false;
+    }
+  }
+
   /** 应用 batch 帧内某一品种的行情：与当前快照内容相同即跳过（双保险——即使签名表
    *  在离页/重建订阅后为旧值，也不重复写 quotes/tickSeries）。
+   *  例外：tickSeries 已被空闲清理释放时必须重新应用，否则返回列表后分时首点永远为空。
    *  详情页正在看的品种优先即时更新，其余列表品种走批量分时上限。 */
   function _applyBatchTick(symbol: string, tick: QuoteSnapshot) {
-    if (quoteContentKey(quotes.value[symbol]) === quoteContentKey(tick)) return;
+    if (
+      tickSeries.value[symbol] !== undefined &&
+      quoteContentKey(quotes.value[symbol]) === quoteContentKey(tick)
+    ) {
+      return;
+    }
     _applyTick(
       symbol,
       tick,
@@ -979,23 +1183,15 @@ export const useMarketStore = defineStore("market", () => {
     const watch = new Set(unique);
     const epoch = _epoch;
     const seq = ++_bulkSeq;
+    // 新订阅允许重新尝试 Worker（上一轮可能因瞬时错误被停用）。
+    _quoteWorkerBroken = false;
+    _startQuoteWorker();
     _bulkUnsub = subscribeStream([QUOTE_BATCH_CHANNEL], {
-      onMessage: (msg) => {
+      // 原始字符串直通：有 Worker 就交给它解析，否则主线程解析，SSE 回调不做 JSON.parse。
+      onRawMessage: (raw) => {
         // 旧订阅（切列表/切账号重建）的迟到帧：不得写进当前上下文。
         if (seq !== _bulkSeq || epoch !== _epoch) return;
-        if (msg.channel !== QUOTE_BATCH_CHANNEL || !msg.payload) return;
-        const frame = parseQuoteBatch(msg.payload, unique);
-        if (frame === null) return;
-        for (const tick of Object.values(frame.quotes)) {
-          // 只接受当前订阅品种：迟到/串线帧不得污染其他品种的行情。
-          if (!watch.has(tick.symbol)) continue;
-          // 详情页正在看的品种优先即时更新；其余列表品种走合并窗口。
-          if (tick.symbol === _watchedSymbol) {
-            _applyTick(tick.symbol, tick, TICK_SERIES_CAP);
-            continue;
-          }
-          _enqueueBulkTick(tick.symbol, tick);
-        }
+        _postQuoteWorkerFrame(raw, unique, watch, seq, epoch);
       },
     });
     _capTickSeriesCache(unique);
@@ -1011,6 +1207,8 @@ export const useMarketStore = defineStore("market", () => {
     _bulkUnsub = null;
     _watchedQuotes = null;
     _bulkSeq += 1;
+    // Worker 属于本次订阅：terminate 并丢弃在途帧，迟到的 compact frame 不得写回。
+    _disposeQuoteWorker();
     _clearBulkTicks();
     if (options.clearSeries) {
       _cancelBulkIdleCleanup();

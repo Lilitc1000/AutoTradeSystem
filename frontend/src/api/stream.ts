@@ -26,7 +26,11 @@ export interface StreamError {
 }
 
 export interface StreamHandlers {
-  onMessage: (msg: StreamMessage) => void;
+  /** 已解析消息（详情页 md.tick/md.bar 等低频频道）。 */
+  onMessage?: (msg: StreamMessage) => void;
+  /** 原始 `data:` 字符串，跳过主线程 JSON.parse（列表高频 batch 交 Worker）。
+   *  提供时优先于 `onMessage`；两者不要同时依赖同一条消息。 */
+  onRawMessage?: (data: string) => void;
   onError?: (err: StreamError) => void;
   /** 连接建立/恢复：调用方据此清除错误状态。 */
   onOpen?: () => void;
@@ -143,8 +147,13 @@ export function subscribeStream(channels: string[], handlers: StreamHandlers): (
       handlers.onOpen?.();
     };
     es.onmessage = (event: MessageEvent) => {
+      // 高频 batch 频道只透传原始字符串，解析交给 Worker/主线程按需处理。
+      if (handlers.onRawMessage) {
+        handlers.onRawMessage(event.data);
+        return;
+      }
       try {
-        handlers.onMessage(JSON.parse(event.data) as StreamMessage);
+        handlers.onMessage?.(JSON.parse(event.data) as StreamMessage);
       } catch {
         // 忽略坏帧（代理缓冲/半包）
       }

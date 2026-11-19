@@ -14,6 +14,12 @@ import {
   resetSymbolViewPrefetch,
 } from "../src/lib/route_prefetch";
 import type { InstrumentItem, QuoteSnapshot } from "../src/api/market";
+import {
+  LIST_POLL_MS,
+  LIST_POLL_QUIET_MS,
+  LIST_SPARK_MS,
+  LIST_SPARK_QUIET_MS,
+} from "../src/lib/market_cadence";
 
 const pushMock = vi.hoisted(() => vi.fn());
 
@@ -714,5 +720,46 @@ describe("MarketView 分批刷新优先集", () => {
 
     expect(setPriority).toHaveBeenLastCalledWith(["hc"]);
     expect(wrapper.findAll(".market-card")).toHaveLength(1);
+  });
+});
+
+describe("MarketView 静市降频", () => {
+  it("仅全 closed 降频；unavailable/display_only 保持常规节奏", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const market = useMarketStore();
+    market.instruments = [instrument()];
+    instrumentsHandler = async () => jsonResponse({ instruments: [instrument()] });
+
+    const spy = vi.spyOn(window, "setInterval");
+    try {
+      await mountView(pinia);
+      const delays = () => spy.mock.calls.map((call) => Number(call[1]));
+
+      // 全 closed：进入静市降频（重建顺序固定：先 poll、后 spark）。
+      spy.mockClear();
+      market.quotes = { rb: liveQuote({ quality: "closed", live: false }) };
+      await nextTick();
+      expect(delays()).toEqual([LIST_POLL_QUIET_MS, LIST_SPARK_QUIET_MS]);
+
+      // 无行情（unavailable）：价格虽不变但随时可能恢复，恢复常规节奏。
+      spy.mockClear();
+      market.quotes = { rb: liveQuote({ quality: "unavailable", live: false }) };
+      await nextTick();
+      expect(delays()).toEqual([LIST_POLL_MS, LIST_SPARK_MS]);
+
+      // 再次收盘后出现可展示质量（display_only）：立即恢复常规节奏。
+      spy.mockClear();
+      market.quotes = { rb: liveQuote({ quality: "closed", live: false }) };
+      await nextTick();
+      expect(delays()).toEqual([LIST_POLL_QUIET_MS, LIST_SPARK_QUIET_MS]);
+
+      spy.mockClear();
+      market.quotes = { rb: liveQuote({ quality: "display_only", source: "tq" }) };
+      await nextTick();
+      expect(delays()).toEqual([LIST_POLL_MS, LIST_SPARK_MS]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
