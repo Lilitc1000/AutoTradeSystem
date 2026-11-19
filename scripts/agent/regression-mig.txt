@@ -15,3 +15,4 @@ tests/persistence/test_strategy_mode_migration.py
 tests/persistence/test_default_strategy_migration.py
 tests/persistence/test_strategy_ir_migration.py
 tests/persistence/test_auth_required_migration.py
+tests/persistence/test_settlement_positions_migration.py

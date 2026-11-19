@@ -132,10 +132,38 @@ def test_standard_market_profile_uses_generic_trading_window(
     )
 
 
-@pytest.mark.parametrize("moment", [_at(*MONDAY, 3, 0), _at(*MONDAY, 12, 0), _at(*MONDAY, 22, 0)])
-def test_standard_trade_profile_keeps_always_connected(moment: datetime) -> None:
-    """交易沿用既有常连行为：STANDARD 不受 CTP 服务窗口限制。"""
-    assert trade_connection_allowed(CtpSessionProfile.STANDARD, moment) is True
+@pytest.mark.parametrize(
+    ("moment", "expected"),
+    [
+        (_at(*MONDAY, 8, 54), False),
+        (_at(*MONDAY, 8, 55), True),  # 日盘宽窗口起点
+        (_at(*MONDAY, 9, 0), True),
+        (_at(*MONDAY, 15, 5), True),  # 日盘宽窗口收盘后回报
+        (_at(*MONDAY, 15, 10), True),  # 交易窗口延到 15:16（国债收盘前）
+        (_at(*MONDAY, 15, 15), True),  # 国债 15:15 收盘仍在窗内
+        (_at(*MONDAY, 15, 16), True),  # 交易窗口日盘上限
+        (_at(*MONDAY, 15, 17), False),  # 超过日盘上限
+        (_at(*MONDAY, 16, 52), False),  # 收盘后~夜盘前
+        (_at(*MONDAY, 20, 54), False),
+        (_at(*MONDAY, 20, 55), True),  # 夜盘宽窗口起点
+        (_at(*MONDAY, 22, 0), True),
+        (_at(2026, 11, 3, 2, 35), True),  # 周二凌晨（周一贵金属夜盘延续）
+        (_at(2026, 11, 3, 2, 36), False),
+        (_at(*SATURDAY, 12, 0), False),
+        (_at(*SATURDAY, 15, 10), False),  # 周末日盘尾盘不放行
+        (_at(2026, 11, 15, 22, 0), False),  # 周日无夜盘
+    ],
+)
+def test_standard_trade_profile_uses_generic_trading_window(
+    moment: datetime, expected: bool
+) -> None:
+    """331 默认 STANDARD：交易连接走通用宽窗口，日盘延到 15:16。
+
+    15:05 后仍放行到 15:16（覆盖国债 15:15 收盘与回报），15:17 起关闭；
+    周六凌晨属周五夜盘延续（in_trading_window 既有语义，仍为 True），
+    本组「周末 false」取周六日盘尾盘/周日夜盘起点。
+    """
+    assert trade_connection_allowed(CtpSessionProfile.STANDARD, moment) is expected
 
 
 @pytest.mark.parametrize(

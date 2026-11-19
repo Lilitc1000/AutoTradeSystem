@@ -679,6 +679,10 @@ class Settlement(Base):
 
     自动快照 source 为 ``ctp:<account_id>``；手工导入可为空 account_id
     （历史/来源无法归属时显式保留 NULL，不参与按账号查询）。
+
+    ``settlement_positions`` 是结算单原始持仓留档（contract/direction/
+    quantity/avg_price），用于以后重算。历史行 NULL 表示 ``source_missing``
+    （当时未留存明细，禁止回填伪造）；新导入即使无持仓也写 ``[]``。
     """
 
     __tablename__ = "settlements"
@@ -690,6 +694,10 @@ class Settlement(Base):
     date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     source: Mapped[str] = mapped_column(String(32), nullable=False)  # simnow / broker / ...
     diff_summary: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    # NULL = source_missing（旧行无原始持仓）；新导入写 [] 或明细列表。
+    settlement_positions: Mapped[list[dict[str, object]] | None] = mapped_column(
+        JSONB, nullable=True
+    )
     imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
     __table_args__ = (

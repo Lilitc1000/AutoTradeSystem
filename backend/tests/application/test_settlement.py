@@ -346,6 +346,122 @@ async def test_import_settlement_diff_uses_account_level_projection(
 
 
 @pytest.mark.asyncio
+@pytest.mark.asyncio
+async def test_import_persists_original_positions(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """结算单原始持仓必须留档（含缺失均价 None），供以后重算。"""
+    await _seed_trade(db, account_id=301, instance_id="si-pos", quantity="2")
+    monkeypatch.setattr(settlement_module, "database", db)
+    day = datetime(2026, 11, 4, 16, 0, tzinfo=UTC)
+    await settlement_module.import_settlement(
+        date=day,
+        source="ctp:301",
+        account_id=301,
+        positions=[
+            SettlementPosition("rb2701", "LONG", Decimal("2"), Decimal("3044.5")),
+            SettlementPosition("hc2701", "SHORT", Decimal("1")),
+        ],
+        equity=Decimal("100000"),
+    )
+    async with db.session() as session:
+        row = (
+            await session.execute(
+                select(models.Settlement).where(models.Settlement.source == "ctp:301")
+            )
+        ).scalar_one()
+    assert row.settlement_positions == [
+        {
+            "contract": "rb2701",
+            "direction": "LONG",
+            "quantity": "2",
+            "avg_price": "3044.5",
+        },
+        {
+            "contract": "hc2701",
+            "direction": "SHORT",
+            "quantity": "1",
+            "avg_price": None,
+        },
+    ]
+
+    # 明确来源无持仓时写 []（区别于旧行 NULL=source_missing），且覆盖不新增行。
+    await settlement_module.import_settlement(
+        date=day, source="ctp:301", account_id=301, positions=[]
+    )
+    async with db.session() as session:
+        rows = (
+            await session.execute(
+                select(models.Settlement).where(models.Settlement.source == "ctp:301")
+            )
+        ).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].settlement_positions == []
+
+
+@pytest.mark.asyncio
+async def test_legacy_settlement_row_keeps_null_source_missing(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """旧行不回填：settlement_positions IS NULL 即 source_missing。"""
+    monkeypatch.setattr(settlement_module, "database", db)
+    async with db.session() as session:
+        session.add(
+            models.Settlement(
+                account_id=None,
+                date=datetime(2026, 11, 5, 16, 0, tzinfo=UTC),
+                source="legacy-null",
+                diff_summary={"ok": False, "reason": "account_id_missing_no_cross_account_diff"},
+            )
+        )
+    async with db.session() as session:
+        row = (
+            await session.execute(
+                select(models.Settlement).where(
+                    models.Settlement.source == "legacy-null"
+                )
+            )
+        ).scalar_one()
+    assert row.settlement_positions is None
+
+
+@pytest.mark.asyncio
+async def test_import_overwrites_positions_idempotently(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """同 (account,date,source) 重复导入覆盖原始持仓，不新增行。"""
+    await _seed_trade(db, account_id=302, instance_id="si-overwrite", quantity="2")
+    monkeypatch.setattr(settlement_module, "database", db)
+    day = datetime(2026, 11, 6, 16, 0, tzinfo=UTC)
+    await settlement_module.import_settlement(
+        date=day,
+        source="ctp:302",
+        account_id=302,
+        positions=[SettlementPosition("rb2701", "LONG", Decimal("2"), Decimal("3044"))],
+    )
+    await settlement_module.import_settlement(
+        date=day,
+        source="ctp:302",
+        account_id=302,
+        positions=[SettlementPosition("rb2701", "LONG", Decimal("1"), Decimal("3050"))],
+    )
+    async with db.session() as session:
+        rows = (
+            await session.execute(
+                select(models.Settlement).where(models.Settlement.source == "ctp:302")
+            )
+        ).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].settlement_positions == [
+        {
+            "contract": "rb2701",
+            "direction": "LONG",
+            "quantity": "1",
+            "avg_price": "3050",
+        }
+    ]
+
+
 async def test_local_positions_uses_coalesce_owner_for_mismatched_trade(
     db, monkeypatch: pytest.MonkeyPatch
 ) -> None:

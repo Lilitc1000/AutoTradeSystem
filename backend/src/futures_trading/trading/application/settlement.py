@@ -62,6 +62,23 @@ class SettlementPosition:
     avg_price: Decimal | None = None
 
 
+def serialize_positions(positions: list[SettlementPosition]) -> list[dict[str, Any]]:
+    """结算单原始持仓 → JSONB 留档。
+
+    Decimal 一律转字符串保精度；缺失均价保持 ``None``，不按对账数据
+    反推或补造（历史记录不伪造）。
+    """
+    return [
+        {
+            "contract": item.contract,
+            "direction": item.direction,
+            "quantity": str(item.quantity),
+            "avg_price": str(item.avg_price) if item.avg_price is not None else None,
+        }
+        for item in positions
+    ]
+
+
 def diff_positions(
     local: list[dict[str, Any]], imported: list[SettlementPosition]
 ) -> tuple[str, ...]:
@@ -261,6 +278,8 @@ async def import_settlement(
             "cash": {k: str(v) for k, v in (cash or {}).items()},
         }
     day = date.astimezone(UTC) if date.tzinfo else date.replace(tzinfo=UTC)
+    # 原始持仓留档：新导入写 [] 或明细；旧行保持 NULL（source_missing）。
+    stored_positions = serialize_positions(positions)
     async with database.session() as session:
         stmt = select(Settlement).where(
             Settlement.date == day, Settlement.source == source
@@ -276,11 +295,13 @@ async def import_settlement(
                 date=day,
                 source=source,
                 diff_summary=summary,
+                settlement_positions=stored_positions,
                 imported_at=datetime.now(UTC),
             )
             session.add(row)
         else:
             row.diff_summary = summary
+            row.settlement_positions = stored_positions
             row.imported_at = datetime.now(UTC)
     return {"date": day.isoformat(), "source": source, "account_id": account_id, **summary}
 

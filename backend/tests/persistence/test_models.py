@@ -19,6 +19,7 @@ from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     Instrument,
     Order,
+    Settlement,
     Signal,
     Strategy,
     StrategyVersion,
@@ -168,3 +169,53 @@ async def test_signal_append(db: Database) -> None:
         signals = result.scalars().all()
         assert len(signals) == 2
         assert any(s.rejected_reason == "R07_DAILY_LOSS_LIMIT" for s in signals)
+
+
+async def test_settlement_positions_nullable_roundtrip(db: Database) -> None:
+    """settlement_positions：新行 JSONB 留档，历史 NULL 表示 source_missing。"""
+    async with db.session() as session:
+        session.add_all(
+            [
+                Settlement(
+                    account_id=None,
+                    date=NOW,
+                    source="roundtrip-with-positions",
+                    diff_summary={"ok": True},
+                    settlement_positions=[
+                        {
+                            "contract": "rb2701",
+                            "direction": "LONG",
+                            "quantity": "2",
+                            "avg_price": "3044.5",
+                        }
+                    ],
+                ),
+                Settlement(
+                    account_id=None,
+                    date=NOW,
+                    source="roundtrip-source-missing",
+                    diff_summary={"ok": False},
+                ),
+            ]
+        )
+    async with db.session() as session:
+        rows = (
+            await session.execute(
+                select(Settlement)
+                .where(
+                    Settlement.source.in_(
+                        ["roundtrip-with-positions", "roundtrip-source-missing"]
+                    )
+                )
+                .order_by(Settlement.source)
+            )
+        ).scalars().all()
+    assert rows[0].settlement_positions is None
+    assert rows[1].settlement_positions == [
+        {
+            "contract": "rb2701",
+            "direction": "LONG",
+            "quantity": "2",
+            "avg_price": "3044.5",
+        }
+    ]

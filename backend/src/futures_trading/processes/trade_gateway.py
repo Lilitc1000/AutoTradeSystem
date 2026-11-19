@@ -2177,7 +2177,7 @@ class TradeGateway(ProcessBase):
         # W-MA 收口：最近一次 runtime_configs 附带的运行态快照（用于识别
         # owner disabled / 账号已删除并立即硬关闭 retained 会话）。
         self._runtime_snapshot: Any = None
-        # F80-D：SIMNOW_7X24 账号窗口外"未启动/不重连"日志去重（每段关闭期一条）。
+        # F80-D：账号不在交易连接窗口时"未启动/不重连"日志去重（每段关闭期一条）。
         self._ctp_window_closed_logged: set[int] = set()
         self._quote_reader = QuoteSnapshotReader(
             sync_client=self._quote_redis, capability_client=self._quote_redis
@@ -2668,7 +2668,7 @@ class TradeGateway(ProcessBase):
                 "owner_id": None,
                 # .env 无账号归属：按 UNKNOWN → LIVE fail-closed（F80-B）。
                 "environment": ENVIRONMENT_UNKNOWN,
-                # .env 无账号级窗口配置：标准账号沿用既有常连行为。
+                # .env 无账号级窗口配置：按 STANDARD，走通用交易宽窗口。
                 "ctp_session_profile": CtpSessionProfile.STANDARD.value,
                 "user_id": fallback.user_id,
                 "broker_id": fallback.broker_id,
@@ -2799,9 +2799,10 @@ class TradeGateway(ProcessBase):
                 item.get("environment")
             )
             # F80-D：SIMNOW_7X24 账号只在 CTP 服务窗口（16:00–次日 09:00）内
-            # 建连。窗口外不启动、也不重连交易 worker：已有会话主动 stop，
-            # 否则适配器 supervisor 会持续重建并刷 4097；窗口开启后由本循环
-            # （5s 周期）自动恢复。STANDARD 沿用既有常连行为，不受影响。
+            # 建连；STANDARD 走通用交易宽窗口（工作日 08:55–15:16、夜盘
+            # 20:55–次日 02:35）。窗口外不启动、也不重连交易 worker：已有
+            # 会话主动 stop，否则适配器 supervisor 会持续重建并刷 4097；
+            # 窗口开启后由本循环（5s 周期）自动恢复。
             profile = ctp_session_profile_or_default(item.get("ctp_session_profile"))
             if not trade_connection_allowed(profile):
                 stale_session = (
@@ -2819,7 +2820,7 @@ class TradeGateway(ProcessBase):
                 if account_id not in self._ctp_window_closed_logged:
                     self._ctp_window_closed_logged.add(account_id)
                     self.logger.info(
-                        "账号 %s 不在 CTP 服务窗口（profile=%s）：%s；下次窗口开启 %s",
+                        "账号 %s 不在交易连接窗口（profile=%s）：%s；下次窗口开启 %s",
                         account_id,
                         profile.value,
                         (

@@ -2348,6 +2348,8 @@ async def test_sync_sessions_runs_full_resync_on_first_connect(
 
     sessions: dict[int, GatewaySession] = {}
     monkeypatch.setattr(gateway, "_active_configs", active_configs)
+    # 本用例验证重启补拉，不验证窗口门控；固定为允许，避免依赖真实时钟。
+    monkeypatch.setattr(tg_module, "trade_connection_allowed", lambda *_a, **_k: True)
     try:
         await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # noqa: SLF001
     finally:
@@ -2442,7 +2444,7 @@ async def test_sync_sessions_does_not_start_simnow_7x24_outside_service_window(
     assert sessions == {}
     assert created == []
     output = capfd.readouterr().out
-    assert output.count("不在 CTP 服务窗口") == 1
+    assert output.count("不在交易连接窗口") == 1
     assert "SIMNOW_7X24" in output
     assert "下次窗口开启" in output
 
@@ -3307,6 +3309,8 @@ async def test_sync_sessions_reschedules_incomplete_resync(
         ]
 
     monkeypatch.setattr(gateway, "_active_configs", active_configs)
+    # 本用例验证 resync 重排，不验证窗口门控；固定为允许，避免依赖真实时钟。
+    monkeypatch.setattr(tg_module, "trade_connection_allowed", lambda *_a, **_k: True)
     try:
         await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # noqa: SLF001
         task = gateway._resync_tasks.get(account_id)  # noqa: SLF001
@@ -4349,6 +4353,8 @@ async def test_account_switch_a_b_a_isolated_and_completes_within_180s(
         ]
 
     monkeypatch.setattr(gateway, "_active_configs", active_configs)
+    # 本用例验证 A→B→A 切换，不验证窗口门控；固定为允许，避免依赖真实时钟。
+    monkeypatch.setattr(tg_module, "trade_connection_allowed", lambda *_a, **_k: True)
     started = time.monotonic()
     try:
         # A → B：A 进入 drain，B 重新激活并补拉

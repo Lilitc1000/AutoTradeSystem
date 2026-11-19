@@ -11,10 +11,10 @@ SIMNOW_7X24），由账号 CRUD API 维护，md_gateway 与 trade_gateway 共用
 
 两类调用方的窗口语义不同，刻意分成两个函数：
 
-- 行情：``STANDARD`` 沿用通用宽窗口 ``in_trading_window``（避免休市 4097），
+- 行情：``STANDARD`` 使用通用宽窗口 ``in_trading_window``（避免休市 4097），
   ``SIMNOW_7X24`` 用固定前置服务窗口；
-- 交易：``STANDARD`` 沿用既有常连行为（不受窗口限制，避免误伤现有账号），
-  只有 ``SIMNOW_7X24`` 才按前置服务窗口门控。
+- 交易：``STANDARD`` 使用通用交易宽窗口（日盘尾盘延到 15:16，不依赖账号
+  symbols），``SIMNOW_7X24`` 用固定前置服务窗口。
 """
 
 from __future__ import annotations
@@ -31,6 +31,15 @@ logger = logging.getLogger(__name__)
 # SimNow 7x24 前置服务窗口：16:00 起，次日 09:00 止（半开区间）。
 SIMNOW_7X24_OPEN_MINUTES = 16 * 60
 SIMNOW_7X24_CLOSE_MINUTES = 9 * 60
+
+# 交易连接宽窗口的探针品种：覆盖全部夜盘档位（rb 23:00 / cu 01:00 / au 02:30），
+# 使 STANDARD 的窗口判定不依赖账号实际 symbols（账号 rows 不带 symbols）。
+TRADE_WINDOW_PROBE_SYMBOLS: tuple[str, ...] = ("rb", "cu", "au")
+
+# 交易专用日盘收盘截止（分钟数）：在 in_trading_window 的 15:05 之后继续放行到
+# 15:16，覆盖 CFFEX 国债 15:15 收盘、收盘集合竞价与成交/结算回报。
+# 只扩交易口径，不改行情公共函数 ``in_trading_window``（行情仍 08:55–15:05）。
+TRADE_WINDOW_DAY_CLOSE_MINUTES = 15 * 60 + 16
 
 
 class CtpSessionProfile(StrEnum):
@@ -104,10 +113,21 @@ def trade_connection_allowed(
 ) -> bool:
     """交易 worker 是否允许建连（trade_gateway 用）。
 
-    ``STANDARD`` 沿用既有常连行为（始终 True）；只有 ``SIMNOW_7X24`` 在
-    前置服务窗口外禁止启动/重连。
+    ``STANDARD`` 使用通用交易宽窗口，用覆盖全部夜盘档位的探针品种，不依赖账号
+    symbols：工作日 ``08:55–15:16``（15:05 后延到 15:16，覆盖国债 15:15 收盘与
+    收盘后回报）、夜盘 ``20:55–次日 02:35``；``SIMNOW_7X24`` 在固定前置服务窗口
+    ``[16:00, 次日 09:00)`` 外禁止启动/重连。
     """
-    return in_ctp_service_window(profile, now)
+    if profile is CtpSessionProfile.SIMNOW_7X24:
+        return in_ctp_service_window(profile, now)
+    moment = now or datetime.now()
+    if in_trading_window(TRADE_WINDOW_PROBE_SYMBOLS, moment):
+        return True
+    minutes = moment.hour * 60 + moment.minute
+    return (
+        moment.weekday() < 5
+        and 15 * 60 + 5 < minutes <= TRADE_WINDOW_DAY_CLOSE_MINUTES
+    )
 
 
 def next_ctp_service_open(
