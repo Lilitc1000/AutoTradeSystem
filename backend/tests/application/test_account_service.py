@@ -23,8 +23,10 @@ from futures_trading.trading.application.account_write_scope import WriteScope
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     AuditLog,
+    Order,
     Strategy,
     StrategyInstance,
+    Trade,
     TradeAccount,
     WebUser,
 )
@@ -1399,3 +1401,79 @@ class TestCtpSessionProfileRouter:
         )
         assert status == 422
         assert "ctp_session_profile" in text
+
+
+async def test_count_local_positions_is_account_level(
+    db: Database, service: AccountService
+) -> None:
+    """切换预检的本地持仓计数按账号级投影：跨实例平仓后不得虚报 N 个持仓。"""
+    view = await service.create_account(
+        _payload(name="count-acct", user_id="count-user")
+    )
+    account_id = int(view["id"])
+    async with db.session() as session:
+        for tag, instance_id in (
+            ("a", "strategy-a"),
+            ("b", "strategy-b"),
+            ("c", "strategy-c"),
+        ):
+            order = Order(
+                order_id=f"count-{tag}",
+                idempotency_key=f"count-{tag}",
+                account_id=account_id,
+                instance_id=instance_id,
+                contract="rb2701",
+                symbol="rb",
+                direction="LONG",
+                offset="OPEN",
+                quantity=Decimal("1"),
+                price_type="LIMIT",
+                limit_price=Decimal("3000"),
+                status="FILLED",
+                filled_quantity=Decimal("1"),
+                avg_fill_price=Decimal("3000"),
+            )
+            session.add(order)
+            await session.flush()
+            session.add(
+                Trade(
+                    order_pk=order.id,
+                    account_id=account_id,
+                    quantity=Decimal("1"),
+                    price=Decimal("3000"),
+                    ts=datetime(2026, 11, 2, 10, 0, tzinfo=UTC),
+                )
+            )
+        close_order = Order(
+            order_id="count-close",
+            idempotency_key="count-close",
+            account_id=account_id,
+            instance_id="manual",
+            contract="rb2701",
+            symbol="rb",
+            direction="SHORT",
+            offset="CLOSE",
+            quantity=Decimal("3"),
+            price_type="LIMIT",
+            limit_price=Decimal("3010"),
+            status="FILLED",
+            filled_quantity=Decimal("3"),
+            avg_fill_price=Decimal("3010"),
+        )
+        session.add(close_order)
+        await session.flush()
+        session.add(
+            Trade(
+                order_pk=close_order.id,
+                account_id=account_id,
+                quantity=Decimal("3"),
+                price=Decimal("3010"),
+                ts=datetime(2026, 11, 2, 10, 5, tzinfo=UTC),
+            )
+        )
+        await session.flush()
+        ok, count = await account_service_module._count_local_positions(
+            session, account_id
+        )
+    assert ok is True
+    assert count == 0

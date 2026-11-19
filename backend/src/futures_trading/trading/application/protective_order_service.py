@@ -38,7 +38,7 @@ from ..infrastructure.persistence.models import (
     Trade,
     TradeAccount,
 )
-from .projections import project_trades
+from .projections import project_account_trades
 
 KINDS = ("STOP_LOSS", "TAKE_PROFIT")
 STATUSES = ("ARMED", "TRIGGERED", "EXECUTING", "FILLED", "CANCELLED", "REJECTED")
@@ -309,24 +309,30 @@ async def _broker_position_snapshot(
 async def _local_avg_price(
     session: Any, account_id: int, contract: str, direction: str
 ) -> Decimal | None:
-    """本账号该合约该方向的持仓均价（trades 投影；柜台快照无均价字段）。
+    """本账号该合约该方向的持仓均价（trades 账号级投影；柜台快照无均价字段）。
 
-    ``project_trades`` 按实例分组，同一合约同方向可能有多个实例腿；
-    必须合并全部腿后按 ``Σ(qty*avg_price)/Σqty`` 求均价，不能只取首个
-    实例（否则触发价边界校验会锚定错误成本）。
+    账号级投影按（账号, 合约）分组并跨实例合并长短腿：保护单平仓实例与
+    开仓策略实例属于同一账户视角，不会被拆成互不相抵的多条腿。取该
+    方向唯一腿的 ``avg_price``（``_Leg`` 已按今昨桶结转成本）即可。
 
     外部终端开仓等本地无成交的场景返回 None，调用方必须 fail-closed，
     不得用当前价/主力价代替持仓均价。
+
+    账号归属与 ``trading._load_trade_dicts`` 同口径：``coalesce(Trade.account_id,
+    Order.account_id)``（成交行账号缺失/不一致时按订单账号归属）。
     """
     result = await session.execute(
         select(Trade, Order)
         .join(Order, Trade.order_pk == Order.id)
-        .where(Order.account_id == account_id)
+        .where(func.coalesce(Trade.account_id, Order.account_id) == account_id)
         .order_by(Trade.ts)
     )
     trades = [
         {
             "instance_id": order.instance_id,
+            "account_id": (
+                trade.account_id if trade.account_id is not None else order.account_id
+            ),
             "contract": order.contract,
             "symbol": order.symbol,
             "direction": order.direction,
@@ -340,7 +346,7 @@ async def _local_avg_price(
     ]
     total_quantity = ZERO
     total_cost = ZERO
-    for position in project_trades(trades).positions:
+    for position in project_account_trades(trades).positions:
         if (
             _normalize_contract(position.contract) != contract
             or position.direction != direction

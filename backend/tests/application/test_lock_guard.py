@@ -231,3 +231,140 @@ async def test_bucket_warning_reconcile_allows_locked_position_detection(
         await ensure_no_locked_position(
             account_id=1, contract="rb2701", direction="SHORT", offset="OPEN"
         )
+
+
+async def _seed_fill(
+    db: Database,
+    account_id: int,
+    *,
+    instance_id: str,
+    direction: str,
+    offset: str,
+    quantity: str,
+    tag: str,
+) -> None:
+    """追加一笔指定实例/方向的成交（订单号按 tag 唯一）。"""
+    async with db.session() as session:
+        order = models.Order(
+            order_id=f"lock-{tag}",
+            idempotency_key=f"lock-{tag}",
+            account_id=account_id,
+            instance_id=instance_id,
+            contract="rb2701",
+            symbol="rb",
+            direction=direction,
+            offset=offset,
+            quantity=Decimal(quantity),
+            price_type="LIMIT",
+            limit_price=Decimal("3000"),
+            status="FILLED",
+            filled_quantity=Decimal(quantity),
+            avg_fill_price=Decimal("3000"),
+        )
+        session.add(order)
+        await session.flush()
+        session.add(
+            models.Trade(
+                order_pk=order.id,
+                quantity=Decimal(quantity),
+                price=Decimal("3000"),
+                ts=datetime.now(UTC),
+            )
+        )
+
+
+async def test_local_positions_nets_cross_instance_for_lock_check(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """柜台缺失时反锁检查用账号级投影：保护单实例平仓后不得残留反向腿。"""
+    monkeypatch.setattr(lock_guard, "database", db)
+
+    async def no_broker(_account_id: int):
+        return [], lock_guard.SNAPSHOT_MISSING
+
+    monkeypatch.setattr(lock_guard, "broker_positions", no_broker)
+    account_id = await _account(db)
+    await _seed_fill(
+        db, account_id, instance_id="strategy-a",
+        direction="LONG", offset="OPEN", quantity="2", tag="a-open",
+    )
+    await _seed_fill(
+        db, account_id, instance_id="protective",
+        direction="SHORT", offset="CLOSE", quantity="2", tag="p-close",
+    )
+    assert await lock_guard.local_positions(account_id) == []
+    # 账户已平仓：反向开仓不应被本地投影误判为锁仓。
+    await ensure_no_locked_position(
+        account_id=account_id, contract="rb2701", direction="SHORT", offset="OPEN"
+    )
+
+
+async def test_local_positions_uses_coalesce_owner_for_mismatched_trade(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """锁仓检查账号过滤用 coalesce(Trade.account_id, Order.account_id)。"""
+    monkeypatch.setattr(lock_guard, "database", db)
+    async with db.session() as session:
+        accounts = []
+        for suffix in ("a", "b"):
+            account = models.TradeAccount(
+                name=f"lock-coalesce-{suffix}",
+                broker_id="9999",
+                user_id=f"lkc-{suffix}-{int(datetime.now(UTC).timestamp())}",
+                encrypted_password="x",
+                app_id="",
+                encrypted_auth_code="",
+                md_front="tcp://a",
+                trade_front="tcp://a",
+            )
+            session.add(account)
+            accounts.append(account)
+        await session.flush()
+        order_owner, trade_owner = (int(account.id) for account in accounts)
+        order = models.Order(
+            order_id="lock-mismatch",
+            idempotency_key="lock-mismatch",
+            account_id=order_owner,
+            instance_id="manual",
+            contract="rb2701",
+            symbol="rb",
+            direction="LONG",
+            offset="OPEN",
+            quantity=Decimal("2"),
+            price_type="LIMIT",
+            limit_price=Decimal("3000"),
+            status="FILLED",
+            filled_quantity=Decimal("2"),
+            avg_fill_price=Decimal("3000"),
+        )
+        session.add(order)
+        await session.flush()
+        session.add(
+            models.Trade(
+                order_pk=order.id,
+                account_id=trade_owner,
+                quantity=Decimal("2"),
+                price=Decimal("3000"),
+                ts=datetime.now(UTC),
+            )
+        )
+        await session.flush()
+
+    assert await lock_guard.local_positions(order_owner) == []
+    positions = await lock_guard.local_positions(trade_owner)
+    assert [(p.contract, p.direction, p.quantity) for p in positions] == [
+        ("rb2701", "LONG", Decimal("2"))
+    ]
+
+    async def no_broker(_account_id: int):
+        return [], lock_guard.SNAPSHOT_MISSING
+
+    monkeypatch.setattr(lock_guard, "broker_positions", no_broker)
+    # 订单账号无持仓 → 反向开仓放行；成交账号持多 2 手 → 反向开仓被拒。
+    await ensure_no_locked_position(
+        account_id=order_owner, contract="rb2701", direction="SHORT", offset="OPEN"
+    )
+    with pytest.raises(LockedPositionError):
+        await ensure_no_locked_position(
+            account_id=trade_owner, contract="rb2701", direction="SHORT", offset="OPEN"
+        )

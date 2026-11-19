@@ -991,3 +991,141 @@ class TestManualLockGuard:
         )
         assert result["accepted"] is True
         assert wired.published
+
+
+async def test_account_positions_nets_cross_instance(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """平仓诊断的本地持仓按账号级投影：保护/手工平仓不得留下反向腿。"""
+    monkeypatch.setattr(manual_module, "database", db)
+    async with db.session() as session:
+        account = models.TradeAccount(
+            name="diag-account",
+            broker_id="9999",
+            user_id=f"diag-{datetime.now(UTC).timestamp()}",
+            encrypted_password="x",
+            app_id="",
+            encrypted_auth_code="",
+            md_front="tcp://a",
+            trade_front="tcp://a",
+        )
+        session.add(account)
+        await session.flush()
+        for tag, instance_id in (
+            ("a", "strategy-a"),
+            ("b", "strategy-b"),
+            ("c", "strategy-c"),
+        ):
+            order = models.Order(
+                order_id=f"diag-{tag}",
+                idempotency_key=f"diag-{tag}",
+                account_id=account.id,
+                instance_id=instance_id,
+                contract="rb2701",
+                symbol="rb",
+                direction="LONG",
+                offset="OPEN",
+                quantity=Decimal("1"),
+                price_type="LIMIT",
+                limit_price=Decimal("3000"),
+                status="FILLED",
+                filled_quantity=Decimal("1"),
+                avg_fill_price=Decimal("3000"),
+            )
+            session.add(order)
+            await session.flush()
+            session.add(
+                models.Trade(
+                    order_pk=order.id,
+                    quantity=Decimal("1"),
+                    price=Decimal("3000"),
+                    ts=datetime(2026, 11, 2, 10, 0, tzinfo=UTC),
+                )
+            )
+        close_order = models.Order(
+            order_id="diag-close",
+            idempotency_key="diag-close",
+            account_id=account.id,
+            instance_id="manual",
+            contract="rb2701",
+            symbol="rb",
+            direction="SHORT",
+            offset="CLOSE",
+            quantity=Decimal("3"),
+            price_type="LIMIT",
+            limit_price=Decimal("3010"),
+            status="FILLED",
+            filled_quantity=Decimal("3"),
+            avg_fill_price=Decimal("3010"),
+        )
+        session.add(close_order)
+        await session.flush()
+        session.add(
+            models.Trade(
+                order_pk=close_order.id,
+                quantity=Decimal("3"),
+                price=Decimal("3010"),
+                ts=datetime(2026, 11, 2, 10, 5, tzinfo=UTC),
+            )
+        )
+        await session.flush()
+        positions = await manual_module._account_positions(int(account.id))
+    assert positions == []
+
+
+async def test_account_positions_uses_coalesce_owner_for_mismatched_trade(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """诊断持仓账号过滤用 coalesce(Trade.account_id, Order.account_id)。"""
+    monkeypatch.setattr(manual_module, "database", db)
+    async with db.session() as session:
+        accounts = []
+        for suffix in ("a", "b"):
+            account = models.TradeAccount(
+                name=f"coalesce-{suffix}",
+                broker_id="9999",
+                user_id=f"coalesce-{suffix}-{datetime.now(UTC).timestamp()}",
+                encrypted_password="x",
+                app_id="",
+                encrypted_auth_code="",
+                md_front="tcp://a",
+                trade_front="tcp://a",
+            )
+            session.add(account)
+            accounts.append(account)
+        await session.flush()
+        order_owner, trade_owner = (int(account.id) for account in accounts)
+        order = models.Order(
+            order_id="manual-mismatch",
+            idempotency_key="manual-mismatch",
+            account_id=order_owner,
+            instance_id="strategy-a",
+            contract="rb2701",
+            symbol="rb",
+            direction="LONG",
+            offset="OPEN",
+            quantity=Decimal("1"),
+            price_type="LIMIT",
+            limit_price=Decimal("3000"),
+            status="FILLED",
+            filled_quantity=Decimal("1"),
+            avg_fill_price=Decimal("3000"),
+        )
+        session.add(order)
+        await session.flush()
+        session.add(
+            models.Trade(
+                order_pk=order.id,
+                account_id=trade_owner,
+                quantity=Decimal("1"),
+                price=Decimal("3000"),
+                ts=datetime(2026, 11, 2, 10, 0, tzinfo=UTC),
+            )
+        )
+        await session.flush()
+
+    assert await manual_module._account_positions(order_owner) == []
+    positions = await manual_module._account_positions(trade_owner)
+    assert [(p.contract, p.direction, p.quantity) for p in positions] == [
+        ("rb2701", "LONG", Decimal("1"))
+    ]

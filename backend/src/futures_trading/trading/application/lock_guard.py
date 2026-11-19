@@ -15,13 +15,13 @@ import logging
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from ...common.settings import settings
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import Order as OrderRow
 from ..infrastructure.persistence.models import Trade
-from .projections import DerivedPosition, project_trades
+from .projections import DerivedPosition, project_account_trades
 
 logger = logging.getLogger(__name__)
 
@@ -90,18 +90,25 @@ async def broker_positions(account_id: int) -> tuple[list[dict[str, Any]], str]:
 
 
 async def local_positions(account_id: int) -> list[DerivedPosition]:
-    """从本地 trades 投影账户级净持仓（跨策略实例）。"""
+    """从本地 trades 投影账户级净持仓（跨策略实例）。
+
+    账号归属与 ``trading._load_trade_dicts`` 同口径：``coalesce(Trade.account_id,
+    Order.account_id)``；成交行账号缺失/不一致时按订单账号归属。
+    """
     async with database.session() as session:
         stmt = (
             select(Trade, OrderRow)
             .join(OrderRow, Trade.order_pk == OrderRow.id)
-            .where(OrderRow.account_id == account_id)
+            .where(func.coalesce(Trade.account_id, OrderRow.account_id) == account_id)
             .order_by(Trade.ts)
         )
         rows = (await session.execute(stmt)).all()
     trades: list[dict[str, object]] = [
         {
             "instance_id": order.instance_id,
+            "account_id": (
+                trade.account_id if trade.account_id is not None else order.account_id
+            ),
             "contract": order.contract,
             "symbol": order.symbol,
             "direction": order.direction,
@@ -112,7 +119,7 @@ async def local_positions(account_id: int) -> list[DerivedPosition]:
         }
         for trade, order in rows
     ]
-    return list(project_trades(trades).positions)
+    return list(project_account_trades(trades).positions)
 
 
 async def ensure_no_locked_position(

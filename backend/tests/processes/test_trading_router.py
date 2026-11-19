@@ -59,6 +59,63 @@ async def _seed_account(
         await session.flush()
 
 
+async def _clear_trade_ledger(db: Database) -> None:
+    """清空 orders/trades（部分用例需要脱离 fixture 的默认种子数据）。"""
+    from sqlalchemy import text
+
+    async with db.engine.begin() as conn:
+        await conn.execute(text("DELETE FROM trades"))
+        await conn.execute(text("DELETE FROM orders"))
+
+
+async def _seed_filled_trade(
+    db: Database,
+    *,
+    account_id: int | None,
+    instance_id: str,
+    ts: datetime,
+    contract: str = "rb2701",
+    symbol: str = "rb",
+    direction: str = "LONG",
+    offset: str = "OPEN",
+    quantity: str = "1",
+    price: str = "3000",
+) -> None:
+    """落一条已成交订单 + 成交（P1 投影口径；account_id 同时写订单与成交）。"""
+    from uuid import uuid4
+
+    suffix = uuid4().hex[:12]
+    async with db.session() as session:
+        order = models.Order(
+            order_id=f"o-{suffix}",
+            idempotency_key=f"k-{suffix}",
+            account_id=account_id,
+            instance_id=instance_id,
+            contract=contract,
+            symbol=symbol,
+            direction=direction,
+            offset=offset,
+            quantity=Decimal(quantity),
+            price_type="LIMIT",
+            limit_price=Decimal(price),
+            status="FILLED",
+            filled_quantity=Decimal(quantity),
+            avg_fill_price=Decimal(price),
+        )
+        session.add(order)
+        await session.flush()
+        session.add(
+            models.Trade(
+                order_pk=order.id,
+                account_id=account_id,
+                quantity=Decimal(quantity),
+                price=Decimal(price),
+                ts=ts,
+            )
+        )
+        await session.commit()
+
+
 @pytest.fixture
 async def trading_db():
     """建表 + 造交易域数据（trades 推导口径）；无 PG 时跳过。"""
@@ -133,6 +190,179 @@ class TestTradingRouter:
         assert pos["float_pnl_source"] is None
         assert result["source"] == "LOCAL"
 
+    async def test_list_positions_local_fallback_is_account_level(
+        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """柜台不可用时 local 兜底用账号级投影：跨实例平仓后不得残留反向腿。"""
+        fill_ts = trading_day_start(datetime.now(UTC)) + timedelta(hours=2)
+        async with trading_db.session() as session:
+            close_order = models.Order(
+                order_id="o-manual-close",
+                idempotency_key="k-manual-close",
+                instance_id="manual",
+                contract="rb2701",
+                symbol="rb",
+                direction="SHORT",
+                offset="CLOSE",
+                quantity=Decimal("3"),
+                price_type="LIMIT",
+                limit_price=Decimal("3060"),
+                status="FILLED",
+                filled_quantity=Decimal("3"),
+                avg_fill_price=Decimal("3060"),
+            )
+            session.add(close_order)
+            await session.flush()
+            session.add(
+                models.Trade(
+                    order_pk=close_order.id,
+                    quantity=Decimal("3"),
+                    price=Decimal("3060"),
+                    ts=fill_ts,
+                )
+            )
+            await session.commit()
+
+        async def _no_broker(*_args):
+            return [], None, False, False, None
+
+        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_module, "_broker_position_snapshot", _no_broker)
+        account_level = await trading_module.list_positions(_admin(), aggregate=True)
+        assert account_level["source"] == "LOCAL"
+        assert account_level["positions"] == []
+        assert account_level["local_positions"] == []
+
+        # 显式 instance_id 保留实例级过滤（兼容实例详情）。
+        instance_level = await trading_module.list_positions(
+            _admin(), instance_id="i1", aggregate=True
+        )
+        assert [(p["instance_id"], p["quantity"]) for p in instance_level["positions"]] == [
+            ("i1", "3")
+        ]
+
+    async def test_list_positions_aggregate_keeps_accounts_separate(
+        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """aggregate 跨账号：318/331 同合约同方向各 1 手 → 两条腿，不合并/不互抵。"""
+        await _clear_trade_ledger(trading_db)
+        await _seed_account(trading_db, 318)
+        await _seed_account(trading_db, 331)
+        fill_ts = trading_day_start(datetime.now(UTC)) + timedelta(hours=2)
+        await _seed_filled_trade(
+            trading_db, account_id=318, instance_id="s318", ts=fill_ts, price="3000"
+        )
+        await _seed_filled_trade(
+            trading_db, account_id=331, instance_id="s331", ts=fill_ts, price="3010"
+        )
+
+        async def _no_broker(*_args):
+            return [], None, False, False, None
+
+        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_module, "_broker_position_snapshot", _no_broker)
+        result = await trading_module.list_positions(_admin(), aggregate=True)
+        assert result["source"] == "LOCAL"
+        assert len(result["local_positions"]) == 2
+        assert [
+            (p["contract"], p["direction"], p["quantity"])
+            for p in result["local_positions"]
+        ] == [("rb2701", "LONG", "1"), ("rb2701", "LONG", "1")]
+        assert [p["avg_price"] for p in result["local_positions"]] == ["3000", "3010"]
+
+        # 单账号视图只回本账号的腿，不与另一账号合并。
+        single = await trading_module.list_positions(_admin(), account_id=318)
+        assert [
+            (p["contract"], p["quantity"], p["avg_price"]) for p in single["positions"]
+        ] == [("rb2701", "1", "3000")]
+
+    async def test_list_positions_single_account_still_nets_across_instances(
+        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """账号级 key 带 account_id 后，单账号跨实例开/平仍净额。"""
+        await _clear_trade_ledger(trading_db)
+        await _seed_account(trading_db, 318)
+        fill_ts = trading_day_start(datetime.now(UTC)) + timedelta(hours=2)
+        await _seed_filled_trade(
+            trading_db, account_id=318, instance_id="s318-open", ts=fill_ts
+        )
+        await _seed_filled_trade(
+            trading_db,
+            account_id=318,
+            instance_id="s318-close",
+            ts=fill_ts + timedelta(minutes=5),
+            direction="SHORT",
+            offset="CLOSE",
+            price="3020",
+        )
+
+        async def _no_broker(*_args):
+            return [], None, False, False, None
+
+        async def _no_broker_account(_account_id: int) -> tuple[None, None]:
+            return None, None
+
+        async def _prices(_account_id: int | None = None) -> dict[str, Decimal]:
+            return {"rb": Decimal("3050")}
+
+        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_module, "_broker_position_snapshot", _no_broker)
+        monkeypatch.setattr(
+            trading_module, "_broker_account_snapshot", _no_broker_account
+        )
+        monkeypatch.setattr(trading_module, "_last_prices", _prices)
+        monkeypatch.setattr(
+            trading_module,
+            "_instrument_params",
+            lambda: {"rb": (Decimal("10"), Decimal("0.1"))},
+        )
+        positions = await trading_module.list_positions(_admin(), account_id=318)
+        assert positions["source"] == "LOCAL"
+        assert positions["positions"] == []
+        assert positions["local_positions"] == []
+
+        summary = await trading_module.account_summary(_admin(), account_id=318)
+        assert summary["position_count"] == 0
+        assert summary["realized"] == "20"  # (3020 - 3000) × 1
+        assert summary["unrealized"] == "0"
+        assert summary["margin_used"] == "0"
+
+    async def test_account_summary_aggregate_keeps_accounts_separate(
+        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """aggregate 摘要不把 318/331 的同合约同方向持仓合并成一条腿。"""
+        await _clear_trade_ledger(trading_db)
+        await _seed_account(trading_db, 318)
+        await _seed_account(trading_db, 331)
+        fill_ts = trading_day_start(datetime.now(UTC)) + timedelta(hours=2)
+        await _seed_filled_trade(
+            trading_db, account_id=318, instance_id="s318", ts=fill_ts, price="3000"
+        )
+        await _seed_filled_trade(
+            trading_db, account_id=331, instance_id="s331", ts=fill_ts, price="3010"
+        )
+
+        async def _no_broker_account(_account_id: int) -> tuple[None, None]:
+            return None, None
+
+        async def _prices(_account_id: int | None = None) -> dict[str, Decimal]:
+            return {"rb": Decimal("3050")}
+
+        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(
+            trading_module, "_broker_account_snapshot", _no_broker_account
+        )
+        monkeypatch.setattr(trading_module, "_last_prices", _prices)
+        monkeypatch.setattr(
+            trading_module,
+            "_instrument_params",
+            lambda: {"rb": (Decimal("10"), Decimal("0.1"))},
+        )
+        result = await trading_module.account_summary(_admin(), aggregate=True)
+        assert result["position_count"] == 2
+        assert result["unrealized"] == "900"  # (50 + 40) × 1 手 × 10
+        assert result["margin_used"] == "6100"  # 3050 × 10 × 0.1 × 2 手
+
     async def test_list_positions_prefers_broker_snapshot(
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -203,6 +433,103 @@ class TestTradingRouter:
         result = await trading_module.account_summary(_admin(), aggregate=True)
         assert result["estimated"] is True
         assert Decimal(result["equity"]) > Decimal("0")
+
+    async def test_account_summary_local_estimate_is_account_level(
+        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """3 实例各开 1 + manual 平 3：本地估算按账号净持仓归零。"""
+        from sqlalchemy import text
+
+        async with trading_db.engine.begin() as conn:
+            await conn.execute(text("DELETE FROM trades"))
+            await conn.execute(text("DELETE FROM orders"))
+        fill_ts = trading_day_start(datetime.now(UTC)) + timedelta(hours=2)
+        async with trading_db.session() as session:
+            for index in range(1, 4):
+                order = models.Order(
+                    order_id=f"o-open-{index}",
+                    idempotency_key=f"k-open-{index}",
+                    instance_id=f"i{index}",
+                    contract="rb2701",
+                    symbol="rb",
+                    direction="LONG",
+                    offset="OPEN",
+                    quantity=Decimal("1"),
+                    price_type="LIMIT",
+                    limit_price=Decimal("3000"),
+                    status="FILLED",
+                    filled_quantity=Decimal("1"),
+                    avg_fill_price=Decimal("3000"),
+                )
+                session.add(order)
+                await session.flush()
+                session.add(
+                    models.Trade(
+                        order_pk=order.id,
+                        quantity=Decimal("1"),
+                        price=Decimal("3000"),
+                        ts=fill_ts,
+                    )
+                )
+            close_order = models.Order(
+                order_id="o-manual-close-summary",
+                idempotency_key="k-manual-close-summary",
+                instance_id="manual",
+                contract="rb2701",
+                symbol="rb",
+                direction="SHORT",
+                offset="CLOSE",
+                quantity=Decimal("3"),
+                price_type="LIMIT",
+                limit_price=Decimal("3050"),
+                status="FILLED",
+                filled_quantity=Decimal("3"),
+                avg_fill_price=Decimal("3050"),
+            )
+            session.add(close_order)
+            await session.flush()
+            session.add(
+                models.Trade(
+                    order_pk=close_order.id,
+                    quantity=Decimal("3"),
+                    price=Decimal("3050"),
+                    ts=fill_ts + timedelta(hours=1),
+                )
+            )
+            await session.commit()
+
+        async def _no_broker_account(_account_id: int) -> tuple[None, None]:
+            return None, None
+
+        async def _prices(_account_id: int | None = None) -> dict[str, Decimal]:
+            return {"rb": Decimal("3050")}
+
+        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(
+            trading_module, "_broker_account_snapshot", _no_broker_account
+        )
+        monkeypatch.setattr(trading_module, "_last_prices", _prices)
+        monkeypatch.setattr(
+            trading_module,
+            "_instrument_params",
+            lambda: {"rb": (Decimal("10"), Decimal("0.1"))},
+        )
+        result = await trading_module.account_summary(_admin(), aggregate=True)
+        assert result["source"] == "LOCAL"
+        # 账号级净持仓为 0：不得残留实例级反向腿的浮盈/保证金。
+        assert result["position_count"] == 0
+        assert result["unrealized"] == "0"
+        assert result["margin_used"] == "0"
+        assert result["risk_ratio"] == "0"
+        assert result["realized"] == "150"  # (3050 - 3000) × 3，账号级 FIFO
+
+        # 实例级接口不变：显式 instance_id 仍返回该实例的本地持仓。
+        instance_view = await trading_module.list_positions(
+            _admin(), instance_id="i1", aggregate=True
+        )
+        assert [
+            (p["instance_id"], p["quantity"]) for p in instance_view["positions"]
+        ] == [("i1", "1")]
 
 
 class TestAccountSummaryBalance:

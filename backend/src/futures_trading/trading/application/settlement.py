@@ -17,11 +17,11 @@ from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import Order, Settlement, Trade
-from .projections import project_trades
+from .projections import project_account_trades
 
 
 def _dec(value: object) -> Decimal:
@@ -86,15 +86,25 @@ def diff_positions(
 
 
 async def _local_positions(account_id: int | None = None) -> list[dict[str, Any]]:
-    """本地持仓投影；给定 account_id 时只读该账号的成交（不跨账号混算）。"""
+    """本地持仓投影（账号级：跨实例净额）；给定 account_id 时只读该账号成交。
+
+    账号归属与 ``trading._load_trade_dicts`` 同口径：``coalesce(Trade.account_id,
+    Order.account_id)``。成交行写错/缺失账号时按订单账号归属，避免「订单 A +
+    成交 B」同时出现在两个账号的净额里。
+    """
     async with database.session() as session:
         stmt = select(Trade, Order).join(Order, Trade.order_pk == Order.id).order_by(Trade.ts)
         if account_id is not None:
-            stmt = stmt.where(Order.account_id == account_id)
+            stmt = stmt.where(
+                func.coalesce(Trade.account_id, Order.account_id) == account_id
+            )
         rows = (await session.execute(stmt)).all()
     trades: list[dict[str, object]] = [
         {
             "instance_id": order.instance_id,
+            "account_id": (
+                trade.account_id if trade.account_id is not None else order.account_id
+            ),
             "contract": order.contract,
             "symbol": order.symbol,
             "direction": order.direction,
@@ -111,7 +121,7 @@ async def _local_positions(account_id: int | None = None) -> list[dict[str, Any]
             "direction": p.direction,
             "quantity": str(p.quantity),
         }
-        for p in project_trades(trades).positions
+        for p in project_account_trades(trades).positions
         if p.quantity > 0
     ]
 

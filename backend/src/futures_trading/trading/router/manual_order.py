@@ -24,7 +24,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from ...common.instrument_registry import get_instrument
 from ...common.types import Price, Quantity
@@ -64,7 +64,7 @@ from ..application.lock_guard import (
 from ..application.projections import (
     DerivedPosition,
     closeable_quantity,
-    project_trades,
+    project_account_trades,
     split_close_plans,
 )
 from ..domain.model.instrument import SHFE_LIKE_EXCHANGES
@@ -100,16 +100,25 @@ class ManualOrderIn(BaseModel):
 
 
 async def _account_positions(account_id: int | None = None) -> list[Any]:
-    """账户级净持仓（跨实例，CTP 视角不分策略实例）。"""
+    """账户级净持仓（跨实例，CTP 视角不分策略实例）。
+
+    账号归属与 ``trading._load_trade_dicts`` 同口径：``coalesce(Trade.account_id,
+    Order.account_id)``，成交行账号缺失/不一致时按订单账号归属。
+    """
     async with database.session() as session:
         stmt = select(Trade, Order).join(Order, Trade.order_pk == Order.id).order_by(Trade.ts)
         if account_id is not None:
-            stmt = stmt.where(Order.account_id == account_id)
+            stmt = stmt.where(
+                func.coalesce(Trade.account_id, Order.account_id) == account_id
+            )
         result = await session.execute(stmt)
         rows = result.all()
     trades: list[dict[str, object]] = [
         {
             "instance_id": order.instance_id,
+            "account_id": (
+                trade.account_id if trade.account_id is not None else order.account_id
+            ),
             "contract": order.contract,
             "symbol": order.symbol,
             "direction": order.direction,
@@ -120,7 +129,7 @@ async def _account_positions(account_id: int | None = None) -> list[Any]:
         }
         for trade, order in rows
     ]
-    return list(project_trades(trades).positions)
+    return list(project_account_trades(trades).positions)
 
 
 def _log_close_position_diagnostics(

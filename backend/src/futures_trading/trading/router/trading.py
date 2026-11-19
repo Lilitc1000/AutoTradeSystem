@@ -43,6 +43,7 @@ from ..application.projections import (
     PNL_SOURCE_UNKNOWN,
     DerivedPosition,
     estimate_account,
+    project_account_trades,
     project_trades,
     trade_pnl,
 )
@@ -220,6 +221,10 @@ async def _load_trade_dicts(account_ids: list[int] | None = None) -> list[dict[s
     P1-2：账号归属以 ``coalesce(Trade.account_id, Order.account_id)`` 为准。
     不能用 OR 匹配两侧——否则「订单 A + 成交 B」这类不一致历史行会同时出现
     在 A、B 两个账号的投影里（跨账号混算）。
+
+    每条 dict 显式带 ``account_id``（同一 coalesce 口径）：账号级投影
+    （``project_account_trades``）按账号 + 合约分组，``aggregate=true``
+    跨账号取数时绝不能把不同账号的同合约持仓合并/互抵。
     """
     async with _session() as session:
         stmt = select(Trade, Order).join(Order, Trade.order_pk == Order.id).order_by(Trade.ts)
@@ -234,6 +239,11 @@ async def _load_trade_dicts(account_ids: list[int] | None = None) -> list[dict[s
         trades.append(
             {
                 "instance_id": order.instance_id,
+                "account_id": (
+                    trade.account_id
+                    if trade.account_id is not None
+                    else order.account_id
+                ),
                 "contract": order.contract,
                 "symbol": order.symbol,
                 "direction": order.direction,
@@ -509,6 +519,10 @@ async def list_positions(
 
     P2-01：默认只聚合当前用户自有账号；显式 ``account_id``/``owner_id``
     才扩到他人，``aggregate=true`` 才请求跨 owner 全量。
+
+    本地兜底口径：无 ``instance_id`` 时用**账号级**投影（跨实例净额，
+    保护单/手工平仓能与开仓策略腿互抵）；显式 ``instance_id`` 保留
+    实例级过滤（诊断/实例详情兼容）。柜台优先的选源不变。
     """
     scope = await resolve_account_scope(
         user,
@@ -518,12 +532,17 @@ async def list_positions(
         db=database,
     )
     target_ids = scope["account_ids"]
-    projection = project_trades(await _load_trade_dicts(target_ids))
-    local = [
-        _position_to_dict(p)
-        for p in projection.positions
-        if not instance_id or p.instance_id == instance_id
-    ]
+    trades = await _load_trade_dicts(target_ids)
+    if instance_id:
+        local = [
+            _position_to_dict(p)
+            for p in project_trades(trades).positions
+            if p.instance_id == instance_id
+        ]
+    else:
+        local = [
+            _position_to_dict(p) for p in project_account_trades(trades).positions
+        ]
     broker: list[dict[str, Any]] = []
     checked_at: str | None = None
     broker_ok = False
@@ -1576,6 +1595,10 @@ async def account_summary(
     """账户摘要：优先柜台资金快照，缺失时回退本地估算。
 
     P2-01：默认只汇总当前用户自有账号；``aggregate=true`` 才跨 owner 全量。
+
+    本地估算用**账号级**投影（账号 + 合约，跨策略实例）：策略实例开仓、
+    保护单/手工平仓分属不同实例时能真正互抵，避免残留腿把浮盈/保证金
+    算成双向。柜台资金快照优先的选源不变。
     """
     scope = await resolve_account_scope(
         user,
@@ -1586,7 +1609,7 @@ async def account_summary(
     )
     scoped_account_id = scope["account_id"]
     trades = await _load_trade_dicts(scope["account_ids"])
-    projection = project_trades(trades)
+    projection = project_account_trades(trades)
     prices = await _last_prices(scoped_account_id)
     estimate = estimate_account(
         projection,

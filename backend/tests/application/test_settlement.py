@@ -261,3 +261,157 @@ async def test_import_without_account_is_legacy_and_never_diffs(
             )
         ).scalars().all()
     assert len(count) == 1
+
+
+async def _seed_extra_trade(
+    db,
+    *,
+    account_id: int,
+    instance_id: str,
+    direction: str,
+    offset: str,
+    quantity: str,
+    tag: str,
+    ts: datetime,
+) -> None:
+    """追加一笔指定实例/方向的成交（订单号按 tag 唯一）。"""
+    async with db.session() as session:
+        order = models.Order(
+            order_id=f"o-{tag}",
+            idempotency_key=f"k-{tag}",
+            account_id=account_id,
+            instance_id=instance_id,
+            contract="rb2701",
+            symbol="rb",
+            direction=direction,
+            offset=offset,
+            quantity=Decimal(quantity),
+            price_type="LIMIT",
+            limit_price=Decimal("3000"),
+            status="FILLED",
+            filled_quantity=Decimal(quantity),
+            avg_fill_price=Decimal("3000"),
+        )
+        session.add(order)
+        await session.flush()
+        session.add(
+            models.Trade(
+                order_pk=order.id,
+                account_id=account_id,
+                quantity=Decimal(quantity),
+                price=Decimal("3000"),
+                trade_id=f"T-{tag}",
+                ts=ts,
+            )
+        )
+
+
+@pytest.mark.asyncio
+async def test_import_settlement_diff_uses_account_level_projection(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """3 实例各开 1 + manual 平 3：账号级 diff 应为空（实例级会报 4 条差异）。"""
+    await _seed_trade(db, account_id=201, instance_id="strategy-a", quantity="1")
+    for tag, instance_id in (("b", "strategy-b"), ("c", "strategy-c")):
+        await _seed_extra_trade(
+            db,
+            account_id=201,
+            instance_id=instance_id,
+            direction="LONG",
+            offset="OPEN",
+            quantity="1",
+            tag=f"201-{tag}",
+            ts=datetime(2026, 11, 2, 10, 1, tzinfo=UTC),
+        )
+    await _seed_extra_trade(
+        db,
+        account_id=201,
+        instance_id="manual",
+        direction="SHORT",
+        offset="CLOSE",
+        quantity="3",
+        tag="201-close",
+        ts=datetime(2026, 11, 2, 10, 3, tzinfo=UTC),
+    )
+    monkeypatch.setattr(settlement_module, "database", db)
+    result = await settlement_module.import_settlement(
+        date=datetime(2026, 11, 2, 16, 0, tzinfo=UTC),
+        source="ctp:201",
+        account_id=201,
+        positions=[],
+    )
+    assert result["ok"] is True
+    assert result["local_position_count"] == 0
+    assert result["position_diffs"] == []
+
+
+@pytest.mark.asyncio
+async def test_local_positions_uses_coalesce_owner_for_mismatched_trade(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P1-2：Trade.account_id 与 Order.account_id 不一致时按 coalesce 归属。
+
+    订单 101 + 成交 102：成交归 102（Trade 优先），101 的结算不得看到该持仓；
+    若按 ``Order.account_id`` 过滤，净额会被错误算到 101。
+    """
+    async with db.session() as session:
+        for account_id in (101, 102):
+            if await session.get(models.TradeAccount, account_id) is None:
+                session.add(
+                    models.TradeAccount(
+                        id=account_id,
+                        name=f"coalesce-acct-{account_id}",
+                        broker_id="9999",
+                        user_id=f"u-coalesce-{account_id}",
+                        encrypted_password="x",
+                        md_front="tcp://md",
+                        trade_front=f"tcp://td-{account_id}",
+                    )
+                )
+        await session.flush()
+        order = models.Order(
+            order_id="o-coalesce",
+            idempotency_key="k-coalesce",
+            account_id=101,
+            instance_id="manual",
+            contract="rb2701",
+            symbol="rb",
+            direction="LONG",
+            offset="OPEN",
+            quantity=Decimal("2"),
+            price_type="LIMIT",
+            limit_price=Decimal("3000"),
+            status="FILLED",
+            filled_quantity=Decimal("2"),
+            avg_fill_price=Decimal("3000"),
+        )
+        session.add(order)
+        await session.flush()
+        session.add(
+            models.Trade(
+                order_pk=order.id,
+                account_id=102,
+                quantity=Decimal("2"),
+                price=Decimal("3000"),
+                trade_id="T-coalesce",
+                ts=datetime(2026, 11, 2, 10, 0, tzinfo=UTC),
+            )
+        )
+
+    monkeypatch.setattr(settlement_module, "database", db)
+    day = datetime(2026, 11, 2, 16, 0, tzinfo=UTC)
+    order_owner = await settlement_module.import_settlement(
+        date=day, source="ctp:101", account_id=101, positions=[]
+    )
+    assert order_owner["local_position_count"] == 0
+    assert order_owner["position_diffs"] == []
+
+    trade_owner = await settlement_module.import_settlement(
+        date=day,
+        source="ctp:102",
+        account_id=102,
+        positions=[SettlementPosition("rb2701", "LONG", Decimal("2"))],
+    )
+    assert trade_owner["local_position_count"] == 1
+    assert trade_owner["position_diffs"] == []
+    assert trade_owner["ok"] is True

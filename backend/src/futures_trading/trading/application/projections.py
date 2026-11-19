@@ -206,17 +206,34 @@ class _Leg:
         return cost
 
 
-def project_trades(
-    trades: list[dict[str, object]],
-    now: datetime | None = None,
-) -> Projection:
-    """trades → 净持仓 + 已实现盈亏。
+# 账号级投影输出的实例标识：账号视角不分策略实例（CTP 层面亦不分）。
+ACCOUNT_LEVEL_INSTANCE_ID = "account"
 
-    trades 元素字段（与 trade.fill payload / PG 行同构）：
-    instance_id / contract / direction / offset / quantity / price / ts。
-    offset: OPEN 开仓；其余（CLOSE/CLOSE_TODAY/CLOSE_YESTERDAY）平仓。
-    平仓盈亏 = (成交价 - 开仓均价) × 数量 × 方向系数，由本函数累计。
+
+def _group_key(
+    trade: dict[str, object], *, account_level: bool
+) -> tuple[str, str]:
+    """投影分组键 → (实例或账号标识, 合约)。
+
+    实例级（默认）按 instance_id 分组，保持 project_trades 的既有语义；
+    账号级把同账号跨实例的成交合并，避免"策略开仓 + 保护/手工平仓"
+    分属不同实例时本地投影残留双向持仓。
     """
+    contract = str(trade.get("contract") or "")
+    if account_level:
+        # 调用方通常已按账号取数；若混入多账号，缺失 account_id 的成交
+        # 视为同一账号，不与其他显式账号互抵。
+        return (str(trade.get("account_id") or ""), contract)
+    return (str(trade.get("instance_id") or "manual"), contract)
+
+
+def _project(
+    trades: list[dict[str, object]],
+    now: datetime | None,
+    *,
+    account_level: bool,
+) -> Projection:
+    """project_trades / project_account_trades 的公共实现（不修改输入）。"""
     now = now or datetime.now(UTC)
     now_day = trading_day_start(now)
     groups: dict[tuple[str, str], dict[str, _Leg]] = {}
@@ -231,7 +248,6 @@ def project_trades(
 
     ordered = _ordered_trades(trades, now_day)
     for trade in ordered:
-        instance_id = str(trade.get("instance_id") or "manual")
         contract = str(trade.get("contract") or "")
         if not contract:
             continue
@@ -241,7 +257,7 @@ def project_trades(
         price = _dec(trade.get("price"))
         if quantity <= ZERO:
             continue
-        key = (instance_id, contract)
+        key = _group_key(trade, account_level=account_level)
         symbols.setdefault(key, str(trade.get("symbol") or "".join(ch for ch in contract if not ch.isdigit())))
         legs = _legs(key)
         ts = _parse_ts(trade.get("ts"))
@@ -308,15 +324,17 @@ def project_trades(
                 leg.rollover()
 
     positions: list[DerivedPosition] = []
-    for (instance_id, contract), legs in groups.items():
+    for (group_id, contract), legs in groups.items():
         for direction, leg in legs.items():
             if leg.quantity <= ZERO:
                 continue
             positions.append(
                 DerivedPosition(
-                    instance_id=instance_id,
+                    instance_id=(
+                        ACCOUNT_LEVEL_INSTANCE_ID if account_level else group_id
+                    ),
                     contract=contract,
-                    symbol=symbols[(instance_id, contract)],
+                    symbol=symbols[(group_id, contract)],
                     direction=direction,
                     quantity=leg.quantity,
                     today_quantity=leg.today,
@@ -326,6 +344,38 @@ def project_trades(
             )
     positions.sort(key=lambda p: (p.contract, p.direction))
     return Projection(positions=tuple(positions), realized_pnl=realized)
+
+
+def project_trades(
+    trades: list[dict[str, object]],
+    now: datetime | None = None,
+) -> Projection:
+    """trades → **实例级**净持仓 + 已实现盈亏（默认口径，语义不变）。
+
+    trades 元素字段（与 trade.fill payload / PG 行同构）：
+    instance_id / contract / direction / offset / quantity / price / ts。
+    offset: OPEN 开仓；其余（CLOSE/CLOSE_TODAY/CLOSE_YESTERDAY）平仓。
+    平仓盈亏 = (成交价 - 开仓均价) × 数量 × 方向系数，由本函数累计。
+    """
+    return _project(trades, now, account_level=False)
+
+
+def project_account_trades(
+    trades: list[dict[str, object]],
+    now: datetime | None = None,
+) -> Projection:
+    """trades → **账号级**净持仓 + 已实现盈亏（账号 + 合约，跨策略实例）。
+
+    与 :func:`project_trades` 共用 ``_Leg`` 成本/今昨桶逻辑，唯一区别是分组
+    键不含 instance_id：同一账号同一合约的多实例成交合并到同一对长短腿，
+    使"策略开仓 + 保护单实例平仓 / 手工平仓"能真正互抵（实例级投影会残留
+    一条反向腿）。方向内多空不互抵，账号之间也不互抵（输入含 account_id
+    时按账号隔离）；调用方一般已按账号取数。
+
+    输出的 ``DerivedPosition.instance_id`` 固定为
+    ``ACCOUNT_LEVEL_INSTANCE_ID``（账号视角不分实例）。不修改输入。
+    """
+    return _project(trades, now, account_level=True)
 
 
 PNL_SOURCE_FIFO = "fifo"
@@ -629,6 +679,7 @@ def estimate_account(
 
 
 __all__ = [
+    "ACCOUNT_LEVEL_INSTANCE_ID",
     "AccountEstimate",
     "DerivedPosition",
     "PNL_SOURCE_FIFO",
@@ -639,6 +690,7 @@ __all__ = [
     "account_positions",
     "closeable_quantity",
     "estimate_account",
+    "project_account_trades",
     "project_trades",
     "split_close_plans",
     "trade_pnl",

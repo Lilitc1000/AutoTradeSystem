@@ -62,7 +62,7 @@ from .account_write_scope import (
     WriteScope,
 )
 from .broker_snapshot import read_broker_position_snapshot, snapshot_is_fresh
-from .projections import project_trades
+from .projections import project_account_trades
 from .strategy_intent_service import (
     CANCEL_ACCOUNT_INACTIVE,
     CANCEL_INSTANCE_STOPPED,
@@ -507,7 +507,7 @@ async def _count_broker_positions(account_id: int) -> tuple[bool, int]:
 async def _count_local_positions(
     session: AsyncSession, account_id: int
 ) -> tuple[bool, int]:
-    """按本地成交投影统计该账号当前持仓（LOCAL 口径，柜台不可用时兜底）。"""
+    """按本地成交**账号级**投影统计该账号当前持仓（LOCAL 口径，柜台不可用时兜底）。"""
     try:
         async with session.begin_nested():
             rows = (
@@ -532,7 +532,7 @@ async def _count_local_positions(
             for trade, order in rows
         ]
         count = 0
-        for item in project_trades(trade_dicts).positions:
+        for item in project_account_trades(trade_dicts).positions:
             if item.quantity > 0:
                 count += 1
         return True, count

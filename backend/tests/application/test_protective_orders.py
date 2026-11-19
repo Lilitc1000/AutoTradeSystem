@@ -303,6 +303,46 @@ class TestProtectiveOrders:
             )
         assert exc.value.code == "TRIGGER_PRICE_OUT_OF_RANGE"
 
+    async def test_local_avg_price_uses_coalesce_owner_for_mismatched_trade(
+        self, holding: Database
+    ) -> None:
+        """账号过滤用 coalesce(Trade.account_id, Order.account_id)：成交账号优先。"""
+        _aid, _bid, ca, cb = await _seed(holding)
+        async with holding.session() as session:
+            order = Order(
+                order_id="po-mismatch",
+                idempotency_key="po-mismatch",
+                account_id=ca,
+                instance_id="manual",
+                contract="ru2701",
+                symbol="ru",
+                direction="LONG",
+                offset="OPEN",
+                quantity=Decimal("1"),
+                price_type="LIMIT",
+                limit_price=Decimal("3200"),
+                status="FILLED",
+                filled_quantity=Decimal("1"),
+                avg_fill_price=Decimal("3200"),
+            )
+            session.add(order)
+            await session.flush()
+            session.add(
+                Trade(
+                    order_pk=order.id,
+                    account_id=cb,
+                    quantity=Decimal("1"),
+                    price=Decimal("3200"),
+                    trade_id="PO-mismatch",
+                    ts=datetime(2026, 11, 9, tzinfo=UTC),
+                )
+            )
+            await session.flush()
+            assert await service._local_avg_price(session, ca, "ru2701", "LONG") is None
+            assert await service._local_avg_price(
+                session, cb, "ru2701", "LONG"
+            ) == Decimal("3200")
+
     async def test_create_derives_symbol_from_contract(self, holding: Database) -> None:
         """symbol 不得由客户端决定：不一致 422，空值从 contract 推导。"""
         aid, _bid, ca, _cb = await _seed(holding)

@@ -11,6 +11,7 @@ from futures_trading.trading.application.projections import (
     PNL_SOURCE_UNKNOWN,
     closeable_quantity,
     estimate_account,
+    project_account_trades,
     project_trades,
     split_close_plans,
     trade_pnl,
@@ -26,8 +27,9 @@ def _trade(
     ts: str,
     contract: str = "rb2701",
     instance_id: str = "manual",
+    account_id: str | None = None,
 ) -> dict[str, object]:
-    return {
+    trade: dict[str, object] = {
         "instance_id": instance_id,
         "contract": contract,
         "symbol": "rb",
@@ -37,6 +39,9 @@ def _trade(
         "price": price,
         "ts": ts,
     }
+    if account_id is not None:
+        trade["account_id"] = account_id
+    return trade
 
 
 class TestTradingDayStart:
@@ -271,6 +276,124 @@ def test_account_aggregation_nets_cross_instance() -> None:
     account = project_trades([{**t, "instance_id": "__account__"} for t in trades])
     assert sum(p.quantity for p in plain.positions) == 1
     assert sum(p.quantity for p in account.positions) == 0
+
+
+class TestProjectAccountTrades:
+    """账号级投影：跨实例净额，且不改变实例级投影的默认语义。"""
+
+    def test_three_instance_opens_and_manual_close_nets_flat(self) -> None:
+        """3 个策略实例各开 1 手 + manual 平 3 手 → 账号级为 0。"""
+        trades = [
+            _trade("LONG", "OPEN", "1", "3000", "2026-11-03T09:00:00+08:00",
+                   instance_id="strategy-a"),
+            _trade("LONG", "OPEN", "1", "3000", "2026-11-03T09:01:00+08:00",
+                   instance_id="strategy-b"),
+            _trade("LONG", "OPEN", "1", "3000", "2026-11-03T09:02:00+08:00",
+                   instance_id="strategy-c"),
+            _trade("SHORT", "CLOSE", "3", "3010", "2026-11-03T09:03:00+08:00",
+                   instance_id="manual"),
+        ]
+        assert project_account_trades(trades).positions == ()
+        # 实例级口径不变：手工平仓单找不到同实例持仓被跳过，3 条开仓腿残留
+        assert len(project_trades(trades).positions) == 3
+
+    def test_strategy_open_and_protective_close_nets_flat(self) -> None:
+        """策略开仓 + 保护单实例平仓（CLOSE_TODAY）→ 账号级为 0。"""
+        trades = [
+            _trade("LONG", "OPEN", "2", "3000", "2026-11-03T09:00:00+08:00",
+                   instance_id="strategy-a"),
+            _trade("SHORT", "CLOSE_TODAY", "2", "3010", "2026-11-03T09:05:00+08:00",
+                   instance_id="protective"),
+        ]
+        assert project_account_trades(trades).positions == ()
+        # 实例级：保护单实例的平仓腿找不到同实例多头，开仓腿残留
+        assert len(project_trades(trades).positions) == 1
+
+    def test_manual_open_and_strategy_close_nets_flat(self) -> None:
+        """手工开仓 + 策略平仓 → 账号级为 0。"""
+        trades = [
+            _trade("LONG", "OPEN", "1", "3000", "2026-11-03T09:00:00+08:00",
+                   instance_id="manual"),
+            _trade("SHORT", "CLOSE", "1", "3020", "2026-11-03T09:10:00+08:00",
+                   instance_id="strategy-a"),
+        ]
+        assert project_account_trades(trades).positions == ()
+        assert len(project_trades(trades).positions) == 1
+
+    def test_long_and_short_are_not_netted_into_one_leg(self) -> None:
+        """不同合约的多空持仓分别保留，不合并成单条净数量。"""
+        trades = [
+            _trade("LONG", "OPEN", "1", "3000", "2026-11-03T09:00:00+08:00",
+                   instance_id="strategy-a"),
+            _trade("SHORT", "OPEN", "1", "2000", "2026-11-03T09:01:00+08:00",
+                   instance_id="strategy-b", contract="hc2701"),
+        ]
+        positions = project_account_trades(trades).positions
+        assert {(p.contract, p.direction, p.quantity) for p in positions} == {
+            ("rb2701", "LONG", Decimal("1")),
+            ("hc2701", "SHORT", Decimal("1")),
+        }
+
+    def test_account_ids_are_isolated(self) -> None:
+        """同一合约不同账号的多空成交不得互抵。"""
+        trades = [
+            _trade("LONG", "OPEN", "1", "3000", "2026-11-03T09:00:00+08:00",
+                   instance_id="manual", account_id="1"),
+            _trade("SHORT", "OPEN", "1", "3000", "2026-11-03T09:01:00+08:00",
+                   instance_id="manual", account_id="2"),
+        ]
+        positions = project_account_trades(trades).positions
+        assert {(p.direction, p.quantity) for p in positions} == {
+            ("LONG", Decimal("1")),
+            ("SHORT", Decimal("1")),
+        }
+
+    def test_same_contract_same_direction_in_two_accounts_is_not_merged(self) -> None:
+        """318/331 同合约同方向各 1 手 → 两条腿各 1 手，不合并成一行 2 手。"""
+        trades = [
+            _trade("LONG", "OPEN", "1", "3000", "2026-11-03T09:00:00+08:00",
+                   instance_id="s318", account_id="318"),
+            _trade("LONG", "OPEN", "1", "3010", "2026-11-03T09:01:00+08:00",
+                   instance_id="s331", account_id="331"),
+        ]
+        positions = project_account_trades(trades).positions
+        assert len(positions) == 2
+        assert [(p.contract, p.direction, p.quantity) for p in positions] == [
+            ("rb2701", "LONG", Decimal("1")),
+            ("rb2701", "LONG", Decimal("1")),
+        ]
+
+    def test_single_account_still_nets_across_instances_with_account_id(self) -> None:
+        """账号级键含 account_id 后，同一账号跨实例仍净额（不影响单账号口径）。"""
+        trades = [
+            _trade("LONG", "OPEN", "1", "3000", "2026-11-03T09:00:00+08:00",
+                   instance_id="s318-open", account_id="318"),
+            _trade("SHORT", "CLOSE", "1", "3020", "2026-11-03T09:05:00+08:00",
+                   instance_id="s318-close", account_id="318"),
+            _trade("LONG", "OPEN", "1", "3000", "2026-11-03T09:06:00+08:00",
+                   instance_id="s331-open", account_id="331"),
+        ]
+        positions = project_account_trades(trades).positions
+        # 318 内部跨实例开/平互抵为 0；331 不受影响，只剩自己 1 手。
+        assert [(p.direction, p.quantity) for p in positions] == [
+            ("LONG", Decimal("1")),
+        ]
+        assert project_account_trades(trades).realized_pnl == Decimal("20")
+
+    def test_instance_projection_and_input_are_unchanged(self) -> None:
+        """默认实例级语义与输入均不受账号级投影影响。"""
+        trades = [
+            _trade("LONG", "OPEN", "1", "3000", "2026-11-03T09:00:00+08:00",
+                   instance_id="strategy-a"),
+            _trade("LONG", "OPEN", "1", "3000", "2026-11-03T09:01:00+08:00",
+                   instance_id="strategy-b"),
+        ]
+        snapshot = [dict(trade) for trade in trades]
+        account = project_account_trades(trades)
+        plain = project_trades(trades)
+        assert trades == snapshot
+        assert len(account.positions) == 1
+        assert {p.instance_id for p in plain.positions} == {"strategy-a", "strategy-b"}
 
 
 class TestCrossDayReplay:
