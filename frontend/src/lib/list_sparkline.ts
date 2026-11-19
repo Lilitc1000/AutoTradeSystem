@@ -3,7 +3,8 @@
  * 列表原先只读 `item.today_closes`（后端 5m 快照，最多 30 秒才更新一次），
  * 盘中看不到最近走势。这里把订阅后的实时 tick 追加到历史末尾：
  *  - 有历史序列时，只追加 **晚于最后一根历史** 的 tick（历史已覆盖的分钟不重复画）；
- *  - 没有历史序列时，用当前交易日窗口过滤 tickSeries（避免上个交易日的旧点混入）；
+ *  - 没有可用历史时间戳（无历史，或 today_ts 缺失/与 today_closes 长度不一致）时，用当前
+ *    交易日窗口过滤 tickSeries（避免上个交易日的旧点混入）；
  *  - tick 按分钟去重（同一分钟保留最后一个价格），并限制总点数（列表 86 品种 × 多点，
  *    必须限制内存/路径长度）。
  *
@@ -97,13 +98,15 @@ export function buildListSparkline(params: {
   const day = currentTradingDay(symbol, now);
 
   // 同一分钟只保留最后一个 tick（tick 频率 1s，直接全画会让路径抖动且点数爆量）。
-  // 有当日历史时只追加晚于它的 tick；没有当日历史时只用当前交易日窗口内的 tick。
+  // 有对齐的当日历史时间戳时只追加晚于末根的 tick；其余情况（无历史，或历史 values
+  // 存在但 ts 缺失/长度不一致，无法定位末根）一律用当前交易日窗口过滤，避免上一交易日
+  // 的残留 tick 混入。
   const byMinute = new Map<number, number>();
   for (const tick of ticks) {
     if (!Number.isFinite(tick.ts) || !Number.isFinite(tick.price) || tick.price <= 0) continue;
     if (hasTodayTs) {
       if (tick.ts <= today.lastTs) continue;
-    } else if (!hasToday && (tick.ts < day.start || tick.ts > day.end)) {
+    } else if (tick.ts < day.start || tick.ts > day.end) {
       continue;
     }
     byMinute.set(Math.floor(tick.ts / MINUTE_MS), tick.price);
@@ -123,7 +126,10 @@ export function buildListSparkline(params: {
   const ts = [...today.ts];
   for (const minute of minutes) {
     values.push(byMinute.get(minute) as number);
-    ts.push(localIso(minute));
+    // minute 是「分钟序号」（epoch ms / 60000），必须先还原成 epoch ms 再格式化；
+    // ❌ localIso(minute) 会得到 1970-01-01 的时间，Sparkline 交易分钟定位失败后退化
+    // 为均匀分布（整条走势占满全宽），夜盘刚开盘时看不出「只走左侧一段」。
+    ts.push(localIso(minute * MINUTE_MS));
   }
 
   // 截断到最近 N 点（保留尾部实时走势）。

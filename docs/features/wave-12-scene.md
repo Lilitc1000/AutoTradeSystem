@@ -101,6 +101,7 @@
 - 每批最多 2 轮修复；第 2 轮后只修 P0。范围失控则拆场景，不延长批次硬改。
 - 12 场景复验以用户场景 E2E 为准，不以“代码已提交”代替。
 - 复用已有证据（B-011/B-016、F-78 tick、数据管道），不重复跑已通过项。
+- **E2E 环境隔离（2026-11-19 登记，当日 DONE）**：原 E2E 直连生产库/生产服务会写生产库并触发 CTP 重连、产生 `4097`/`ready_timeout` 噪声，现 `scripts/test/run_e2e.sh` 已改用 `profile=e2e` 隔离栈（`autotrade_test` 库 + `autotrade_e2e` Redis 前缀 + `api_dashboard_e2e`/`frontend_e2e`/`api_e2e`，**不映射宿主端口**，不启动交易网关，生产服务/前缀不参与）；脚本强制精确库名/前缀、退出清理临时数据与账号。**验证：`app.spec + market_responsive` 14 passed，生产容器未动**。E2E 不覆盖真实 `trade_gateway`/CTP 链路。账本 `backlog.md G-05 DONE`。
 
 ## 6. 立即执行（B0）
 
@@ -140,7 +141,7 @@
 | **S-07** 成交详情/K 线买卖点 | 成交详情弹窗字段齐全（品种/方向/开平/时间/价/手数/订单号/手续费/盈亏，缺失“未知”）；K 线买卖点买红卖绿平灰文字白、平多平空区分、hover 摘要、点击打开同一详情、按当前周期定位；**消费 A 批次已接线的信号（B-012 信号缺口归本场景/R-15）** | 开平一对一配对；按品种聚合视图；详情字段/订单号是否本期新增见 7.3 | 真实成交事件（注入 fixture 验 UI，真实事件 BLOCKED） | E2E 点击动态/K 线标记打开同一详情；后端详情接口 pytest；信号接线后信号到 UI ≤6s 断言（复用 B-012 spec）；真实成交 BLOCKED |
 | **S-08** 策略编辑/版本/启停 + R-10 | 列表/详情分离；单文件代码编辑器+编译/运行检查；版本查看/切换/删除（运行中禁）；列表启停；schema 参数表单；**R-10 单品种/总持仓保证金占比上限**（阈值边界、超限拒绝、缺失数据 fail-closed、审计、策略/手工单路径按 B1 定义一致）；**R-10 设计由 architect B1 定，实现阶段不得自行发明模型/字段/分母** | 多文件/依赖管理；组合级风险预算；R-10 配置归属等全部语义以 B1 设计为准 | 无外部条件；内部门禁：B1 未冻结前 C2 不得进入实现（不改 C2 排期） | `vue-tsc` + S-08 E2E（配置保存/读取/超限提示/启停后仍生效）+ R-10 pytest（恰好等于上限通过、超 1 最小单位拒绝、多品种合计超总上限拒绝、快照/行情/保证金率缺失或过期 fail-closed 且审计存在、未超限不误拒） |
 | **S-09** 回测 | 列表/详情分离；新建弹窗 620 单列；品种分组下拉、全部可选、默认高+中流动性；参数 schema 表单（无 JSON）；交易明细拆「列表 + K 线买卖点」两 Tab 且颜色/平多平空符合约定；黄线/单根 K 查明（R-18）；取消二次确认；轮询静默 | 指标编辑器；自选品种保存；扫描取消/进度（U-07 关联 P2） | 无 | E2E 全流程（新建→进度→报告→明细→取消）+ `vue-tsc` |
-| **S-10** 结算导入 | **手动文件上传导入（必做）**；格式自动识别/来源/日期；对账结果与差异；后端按日指标（`empyrical-reloaded`，禁 `quantstats`）；权益曲线+日期范围；指标卡 hover 公式；`equity` 缺失显示 `--` | **每日自动生成并导入 = 后置（探索项，不计入本轮通过判定）**；结算记录详情待定 | **Excel/券商专有格式 B-007（样例不可得）** | 上传 CTP 标准文本/CSV E2E 成功 + 后端指标 pytest（与已知值比对）+ 日期范围过滤；自动导入不做不判失败；B-007 记 BLOCKED |
+| **S-10** 结算导入 | **手动文件上传导入（必做）**；格式自动识别/来源/日期；对账结果与差异；后端按日指标（`empyrical-reloaded`，禁 `quantstats`）；权益曲线+日期范围；指标卡 hover 公式；`equity` 缺失显示 `--` | **每日自动生成并导入 = 后置（探索项，不计入本轮通过判定）**；结算记录详情待定；**2026-11-19：SimNow 7x24 前置 `ReqQrySettlementInfo` 11-11～11-19 连续 9 天 `ErrorID=0` 无 `Content`，当前不可行，保留手动导入 + 15:05 快照（`inventory.md §8.10`）** | **Excel/券商专有格式 B-007（样例不可得）**；自动导入视同外部条件 BLOCKED（`backlog.md B-018`）；历史行 `settlements.id=396`（11-11，`source_missing`）保留不删 | 上传 CTP 标准文本/CSV E2E 成功 + 后端指标 pytest（与已知值比对）+ 日期范围过滤；自动导入不做不判失败；B-007 记 BLOCKED |
 | **S-11** 用户/权限/配额 | 用户列表无 `#ID`、显示 `username`+创建日期；配额弹窗无用户名；账号只显示 `name`；每用户仅一个「使用中」、admin 不混显他人 active；`/me` 返回 `id`、`TradeAccountView` 有 `owner_id`；**F-11 SSE 跨用户越权修复** | 新增 `display_name`；账号卡片化（已定列表行展示，非目标） | 无 | F-11 越权测试 PASS（E2E/后端）+ `/me` 断言 + `vue-tsc` + E2E + 截图 |
 | **S-12** 404/错误/恢复 | 404 图标居中+「页面不存在」+当前路径+返回总览；错误无 API 原文、文案给下一步；**提交类 5s 自动消失（可改）**；**阻断类可关闭+恢复动作（可改）**；弹窗内错误；提交中禁关闭；轮询静默无 spinner | 全局错误中心；全局 401 处理（见 7.3） | 无 | E2E 访问未知路由、触发登录失败/平仓数量不符，断言自动消失且无 API 原文；`vue-tsc` |
 
@@ -267,7 +268,7 @@
 |---|---|---|---|---|---|---|
 | W12-B1-C20 | `POST /api/trading/settlements/import-auto`（新增） | 请求 `{text, account_id, source?, date?}`。后端自动识别 CTP 标准文本（`|` 表格/中文关键字）或归一化 CSV，内部调用现有解析器；返回 `{imported, format:"ctp"|"csv", results:[...]}`。**不做 multipart**：前端文件选择/拖拽读取文本后提交（避免新上传通道与临时文件面）。 | 403 非 admin；404 账号；422 `SETTLEMENT_FORMAT_UNRECOGNIZED`/`SETTLEMENT_EMPTY`/解析失败 | admin | 无 | S-10 / C1 |
 | W12-B1-C21 | `GET /api/trading/settlements/equity-curve`（新增） | query `account_id`（必填）、`start?`、`end?`（ISO 日期，含端点）。响应 `{account_id, range:{start,end}, points:[{date,equity}], metrics:{...}, missing:{days_without_equity,insufficient_points}, metrics_source:"settlements"}`。指标固定 12 项：`total_return, annual_return, max_drawdown, max_drawdown_duration_days, sharpe, sortino, calmar, profit_factor, win_rate, expectancy, trade_count, max_consecutive_losses`。数据不足 → 200，`points` 可空、指标 null，`missing` 标注；**禁止插值/伪造**。`equity` 取 `settlements.diff_summary.equity`；缺失日记入 `days_without_equity`。指标由后端用 `empyrical-reloaded`（年度化 252、无风险利率 0）；胜率/盈亏比/期望值/交易次数/最大连续亏损用平仓成交 FIFO（今昨）口径。 | 404 账号越权；422 日期非法/start>end；500 仅库异常 | owner/admin | 依赖 `backend/pyproject.toml` 增 `empyrical-reloaded`（重建镜像） | S-10 / C1 |
-| — | 自动导入 | **后置/探索**：每日自动生成并导入不计入本轮通过判定；本轮只做手动导入。 | — | — | — | S-10 / C1 |
+| — | 自动导入 | **后置/探索**：每日自动生成并导入不计入本轮通过判定；本轮只做手动导入。**2026-11-19 事实：SimNow 7x24 前置 `ReqQrySettlementInfo` 连续 9 天（11-11～11-19）`ErrorID=0` 无 `Content`，当前不可行**；保留手动导入与 15:05 持仓快照，恢复需正式柜台/外部结算单（`backlog.md B-018`）。 | — | — | — | S-10 / C1 |
 
 #### 8.1.10 跨模块失败路径总则
 
@@ -533,7 +534,7 @@ total_ratio_after = total_margin_after / capital_slice
 | D-B1-5 | 结算“文件上传”是否 multipart | **不做 multipart**；前端读取文件文本后调用 `import-auto`/既有导入端点 | 文件量小；复用现有解析与审计；避免新上传通道/临时文件安全面；C20 |
 | D-B1-6 | 回测品种分组来源 | 后端按近 20 日日均成交额计算 `liquidity_tier`；缺失 UNKNOWN、默认不选 | S-09 要求高+中默认；现无分组数据；C18 |
 | D-B1-7 | admin 列表默认范围 | **默认 mine**；`scope=all` 或 `owner_id` 才扩展 | S-08/S-11/R-13 “admin 不混显他人”；C10/C16 |
-| D-B1-8 | 自动导入结算 | **后置/探索**，不计入本轮通过判定 | §7.2 S-10 已明确；C20 表末行 |
+| D-B1-8 | 自动导入结算 | **后置/探索**，不计入本轮通过判定（2026-11-19 实测当前不可行：SimNow 7x24 前置 `ReqQrySettlementInfo` 连续 9 天 `ErrorID=0` 无 `Content`；保留手动导入/快照，恢复需正式柜台或外部结算单，`backlog.md B-018`） | §7.2 S-10 已明确；C20 表末行；`inventory.md §8.10` |
 | D-B1-9 | 成交详情主键 | 用 DB `Trade.id`，不用柜台 `trade_id` | `trade_id` 跨账号可重复（`models.py` 唯一约束为 `(account_id, trade_id)`）；C06b |
 | D-B1-10 | 版本切换是否影响运行实例 | **不影响**：`current_version` 只是新建实例默认指针；实例版本创建时固定 | S-08 版本语义 + B-016 实例账号/版本绑定；C12 |
 | D-B1-11 | 删除策略能否依赖 ORM 级联 | **禁止**；必须显式检查实例/回测引用后再删 | `models.py` 外键 `ondelete=CASCADE`，直接删会级联删实例；C14 |

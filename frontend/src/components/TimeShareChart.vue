@@ -14,6 +14,7 @@
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import * as echarts from "echarts";
 import { fmt, trendTone } from "../lib/order";
+import { dedupeTooltipSeries } from "../lib/timeshare_tooltip";
 import { useThemeStore } from "../stores/theme";
 import {
   fmtClock,
@@ -52,6 +53,14 @@ const UP = "#f0304a";
 const DOWN = "#0bab77";
 /** 平盘/昨收缺失：灰线灰面积，不得套用红涨绿跌（F-44）。 */
 const FLAT = "#8a8f99";
+
+/** 网格布局（按百分比，适配 flex 撑满后的任意画布高度）：主图 8%–62%，成交量副图 68%–100%。
+ *  主图底 62% 与副图顶 68% 之间留 6% 给主图 x 轴刻度（460px ≈ 28px，高于 label 10px+margin 8px）；
+ *  副图底到 100%，不再在画布底部留空（旧值 97% 在 460px 下空约 14px）。 */
+const GRID = [
+  { left: 8, right: 58, top: "8%", height: "54%" },
+  { left: 8, right: 58, top: "68%", height: "32%" },
+];
 
 /** 读取主题 CSS 变量（styles/theme.css 是唯一颜色真相源；getComputedStyle 拿不到时用暗色兜底）。 */
 function _cssVar(name: string, fallback: string): string {
@@ -143,8 +152,8 @@ function _render() {
     {
       animation: false,
       grid: [
-        { left: 8, right: 58, top: 10, height: "60%" },
-        { left: 8, right: 58, top: "72%", height: "20%" },
+        { ...GRID[0] },
+        { ...GRID[1] },
       ],
       xAxis: [
         {
@@ -257,18 +266,22 @@ function _render() {
           type: "cross",
           label: { backgroundColor: colors.pointerBg, color: colors.pointerText },
         },
-        // x 现在是"交易分钟"，需还原成时钟显示
+        // x 现在是"交易分钟"，需还原成时钟显示。
+        // 同一分钟可能有多个 tick（同 x 同 series 多点），必须按 series 去重，
+        // 否则末尾悬浮会出现多行价格/均价。
         formatter: (params: unknown) => {
-          const arr = Array.isArray(params) ? params : [params];
-          const first = arr[0] as { value: [number, number] } | undefined;
-          if (!first) return "";
-          const lines = arr
-            .map((p) => {
-              const q = p as { seriesName: string; value: [number, number] };
-              return `${q.seriesName} ${fmt(q.value[1])}`;
-            })
+          const arr = Array.isArray(params) ? params : params ? [params] : [];
+          const first = arr[0] as { value?: unknown } | undefined;
+          const axisX =
+            Array.isArray(first?.value) && typeof first.value[0] === "number"
+              ? first.value[0]
+              : null;
+          const picked = dedupeTooltipSeries(params, axisX);
+          if (picked.length === 0) return "";
+          const lines = picked
+            .map((p) => `${p.name} ${fmt(p.value[1])}`)
             .join("<br/>");
-          return `${clockAt(first.value[0])}<br/>${lines}`;
+          return `${clockAt(axisX ?? picked[0].value[0])}<br/>${lines}`;
         },
       },
     },
@@ -363,12 +376,18 @@ watch(() => theme.mode, () => _render());
 
 <style scoped>
 .ts-wrap {
+  /* 撑满 chart-card 的剩余内容区（chart-card 是 flex column）：父容器高度决定画布高度。 */
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
   width: 100%;
 }
 .ts-dom {
+  flex: 1;
+  min-height: 0;
   width: 100%;
-  /* 与 K 线图同高（460px）——此前 260px 导致卡片下方大片留白 */
-  height: 460px;
+  height: 100%;
 }
 .ts-empty {
   display: flex;

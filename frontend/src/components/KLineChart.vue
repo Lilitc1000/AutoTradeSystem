@@ -1132,7 +1132,13 @@ onMounted(async () => {
   };
   c.subscribeAction("onVisibleRangeChange", _visibleRangeHandler);
   if (typeof ResizeObserver !== "undefined") {
-    _resizeObserver = new ResizeObserver(() => _scheduleGeometryUpdate());
+    _resizeObserver = new ResizeObserver(() => {
+      // 容器尺寸变化必须让画布重排：KLineChart 也用于高度由内容决定的页面
+      // （回测 Tab），挂载瞬间容器可能还是 0 高，klinecharts 内建 observer
+      // 未必收到容器本身的变化，需要显式 resize 一次。
+      if (!props.paused) chart?.resize();
+      _scheduleGeometryUpdate();
+    });
     _resizeObserver.observe(el);
   }
   _applyIndicators();
@@ -1468,6 +1474,11 @@ onBeforeUnmount(() => {
 .kline-wrap {
   display: flex;
   flex-direction: column;
+  /* 作为 chart-card（flex column）的子项占满剩余高度：图表卡随 side-rail 拉伸后，
+     主图必须跟着变高，否则卡片底部会留空白。 */
+  flex: 1;
+  min-height: 0;
+  height: 100%;
   gap: 6px;
 }
 .kline-toolbar {
@@ -1497,10 +1508,16 @@ onBeforeUnmount(() => {
 .kline-chart-stage {
   position: relative;
   width: 100%;
+  /* 剩余高度全给绘图区；min-height:0 允许 flex 子项在父高受限时收缩。 */
+  flex: 1;
+  min-height: 0;
 }
 .kline-dom {
   width: 100%;
-  height: 460px;
+  /* 由 stage 高度决定（不再固定 460px），klinecharts 内建 ResizeObserver 会自适应画布。
+     使用方必须给 stage 一个确定高度（SymbolView 由 grid 行高/flex 链提供；
+     高度为 auto 的页面如回测页在自身样式里固定 stage 高度）。 */
+  height: 100%;
 }
 .marker-layer {
   position: absolute;

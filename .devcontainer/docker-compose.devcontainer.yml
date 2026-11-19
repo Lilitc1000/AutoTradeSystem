@@ -289,6 +289,92 @@ services:
       - "--port"
       - "8673"
 
+  # ---- E2E 隔离栈（profile=e2e，默认不启动，不影响生产前端/API）----
+  # 数据面：autotrade_test 库 + Redis 前缀 autotrade_e2e；
+  # 不启动 trade_gateway/md_gateway，不映射宿主机端口，E2E 只打这套内部服务。
+  api_dashboard_e2e:
+    image: devcontainer-app:latest
+    logging: *default-logging
+    profiles: ["e2e"]
+    # 以宿主 uid 运行：仓库挂载文件属主为 1000，避免 root 写 __pycache__/日志造成占用。
+    user: "1000:1000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      - TZ=Asia/Shanghai
+      - PYTHONPATH=src
+      - DATABASE_URL=postgresql+asyncpg://autotrade:${POSTGRES_PASSWORD}@db:5432/autotrade_test
+      - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
+      - REDIS_KEY_PREFIX=autotrade_e2e
+      # 仅账号凭证加密所需，不注入 TQ/CTP/Admin 等无关凭据。
+      - SETTINGS_ENCRYPTION_KEY=${SETTINGS_ENCRYPTION_KEY:-}
+    working_dir: /workspace/backend
+    volumes:
+      - ..:/workspace:delegated
+    command:
+      - "python3"
+      - "-m"
+      - "futures_trading.processes.api_dashboard"
+
+  frontend_e2e:
+    image: devcontainer-app:latest
+    logging: *default-logging
+    profiles: ["e2e"]
+    # 与生产 frontend 同挂载 node_modules，必须用独立缓存目录，避免两边争用/覆盖。
+    user: "1000:1000"
+    depends_on:
+      api_dashboard_e2e:
+        condition: service_started
+    environment:
+      - TZ=Asia/Shanghai
+      - API_TARGET=http://api_dashboard_e2e:8000
+      # 独立缓存目录（vite.config.ts 读取），生产 frontend 仍用 node_modules/.vite。
+      - VITE_CACHE_DIR=/tmp/vite-e2e-cache
+    working_dir: /workspace/frontend
+    volumes:
+      - ..:/workspace:delegated
+    # vite 加载 vite.config.ts 时会在 node_modules/.vite-temp 写临时文件；
+    # node_modules 属 root 且本服务以 uid 1000 运行，用 tmpfs 提供可写临时目录。
+    tmpfs:
+      - /workspace/frontend/node_modules/.vite-temp:mode=1777,size=64m
+    command:
+      - "npx"
+      - "vite"
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "8673"
+      - "--strictPort"
+
+  api_e2e:
+    # E2E 数据面一次性容器：只用于对 autotrade_test 执行 alembic / seed / cleanup。
+    # 常驻 tail 便于 docker compose exec 复用同一套环境（脚本结束会 stop）。
+    image: devcontainer-app:latest
+    logging: *default-logging
+    profiles: ["e2e"]
+    user: "1000:1000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      - TZ=Asia/Shanghai
+      - PYTHONPATH=src
+      - DATABASE_URL=postgresql+asyncpg://autotrade:${POSTGRES_PASSWORD}@db:5432/autotrade_test
+      - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
+      - REDIS_KEY_PREFIX=autotrade_e2e
+      # 仅账号凭证加密所需，不注入 TQ/CTP/Admin 等无关凭据。
+      - SETTINGS_ENCRYPTION_KEY=${SETTINGS_ENCRYPTION_KEY:-}
+      - E2E_ALLOW_DB=autotrade_test
+    working_dir: /workspace/backend
+    volumes:
+      - ..:/workspace:delegated
+    command: ["tail", "-f", "/dev/null"]
+
   e2e:
     # 容器侧前端 E2E（profile 隔离，不常驻）：
     #   docker compose --profile e2e run --rm e2e
@@ -297,14 +383,20 @@ services:
     image: mcr.microsoft.com/playwright:v1.64.1-jammy
     logging: *default-logging
     profiles: ["e2e"]
+    # 以宿主 uid 运行，避免在共享挂载目录产生 root 属主产物。
+    # 镜像默认 HOME=/root 对 1000 不可写，改到 /tmp（npx/浏览器缓存随之落 /tmp）。
+    user: "1000:1000"
+    # 只依赖隔离栈的 frontend_e2e，不连生产 frontend/api_dashboard。
     depends_on:
-      frontend:
-        condition: service_started
-      api_dashboard:
+      frontend_e2e:
         condition: service_started
     environment:
       - TZ=Asia/Shanghai
-      - E2E_BASE_URL=http://frontend:8673
+      - HOME=/tmp
+      # 挂载目录下 test-results 可能属 root，uid 1000 不可写；产物落 /tmp。
+      - PLAYWRIGHT_OUTPUT_DIR=/tmp/pw-test-results
+      # 默认值即隔离栈；允许脚本通过环境变量覆盖，但 run_e2e.sh 会拒绝非隔离值。
+      - E2E_BASE_URL=${E2E_BASE_URL:-http://frontend_e2e:8673}
       - E2E_USERNAME=${E2E_USERNAME:-}
       - E2E_PASSWORD=${E2E_PASSWORD:-}
       - S02_SYMBOL=${S02_SYMBOL:-}

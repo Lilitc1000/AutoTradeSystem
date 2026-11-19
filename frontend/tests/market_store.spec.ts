@@ -624,6 +624,72 @@ describe("market store closed 跨源（REST 已收盘后只能同源更新）", 
   });
 });
 
+describe("market store SIM 主源（TQ）不混 CTP tick", () => {
+  it("TQ 主快照存在时 CTP 手动查看 tick 不写展示价/均价，也不追加分时点", () => {
+    seedAccount({ ...ACCOUNT, effective_environment: "SIM" });
+    const market = useMarketStore();
+    market.quotes = {
+      rb: quote("3032", {
+        source: "tq",
+        quality: "sim_executable",
+        environment: "SIM",
+        pre_settlement: "3031",
+        avg: "3028",
+      }),
+    };
+    market.watchSymbol("rb");
+
+    emit(
+      FakeEventSource.last!,
+      tick({
+        source: "ctp",
+        quality: "sim_executable",
+        environment: "SIM",
+        last: "9999",
+        avg: "9990",
+        pre_settlement: "9998",
+      }),
+    );
+
+    // 展示价/均价/基准保持 TQ 主快照；分时序列不追加 CTP 点（price/avg 同源）。
+    expect(market.quotes.rb?.source).toBe("tq");
+    expect(market.quotes.rb?.last).toBe("3032");
+    expect(market.quotes.rb?.avg).toBe("3028");
+    expect(market.quotes.rb?.pre_settlement).toBe("3031");
+    expect(market.tickSeries.rb).toBeUndefined();
+  });
+
+  it("同一快照下 TQ tick 正常追加（同源 price/avg 一起进入分时）", () => {
+    seedAccount({ ...ACCOUNT, effective_environment: "SIM" });
+    const market = useMarketStore();
+    market.quotes = {
+      rb: quote("3032", {
+        source: "tq",
+        quality: "sim_executable",
+        environment: "SIM",
+        pre_settlement: "3031",
+        avg: "3028",
+      }),
+    };
+    market.watchSymbol("rb");
+
+    emit(
+      FakeEventSource.last!,
+      tick({
+        source: "tq",
+        quality: "sim_executable",
+        environment: "SIM",
+        last: "3035",
+        avg: "3029",
+      }),
+    );
+
+    expect(market.quotes.rb?.last).toBe("3035");
+    expect(market.tickSeries.rb).toHaveLength(1);
+    expect(market.tickSeries.rb?.[0]).toMatchObject({ price: 3035, avg: 3029 });
+  });
+});
+
 describe("market store SSE 账号隔离", () => {
   it("tick 带其他账号 id → 拒绝写入；同账号才写入", () => {
     const market = useMarketStore();

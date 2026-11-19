@@ -396,6 +396,115 @@ describe("SSE tick 合并（不混源）", () => {
     expect(merged.pre_settlement).toBe("3031");
   });
 
+  it("LIVE 下 CTP 主快照完整保留（价格/均价/盘口/基准都不被 TQ 污染）", () => {
+    const prev = quote({ avg: "3028", environment: "LIVE" });
+    const tick = {
+      symbol: "rb",
+      ts: "2026-11-13T09:59:55",
+      last: "9999",
+      avg: "9990",
+      pre_settlement: "9998",
+      source: "tq",
+      quality: "research_only",
+      environment: "LIVE",
+      bids: [["9998", "1"]],
+      asks: [["10000", "1"]],
+      live: true,
+    } as QuoteSnapshot;
+    const { quote: merged, accept } = mergeTickQuote(prev, tick, { environment: "LIVE" });
+    expect(accept).toBe(false);
+    expect(merged).toBe(prev);
+    expect(merged.avg).toBe("3028");
+    expect(merged.bids).toEqual([["3031", "12"]]);
+  });
+
+  it("SIM 已有 TQ 主快照：CTP 手动查看 tick 不得覆盖展示价/盘口/均价", () => {
+    const prevTq = quote({
+      source: "tq",
+      quality: "sim_executable",
+      environment: "SIM",
+      last: "3032",
+      avg: "3028",
+      pre_settlement: "3031",
+    });
+    const ctpTick = {
+      symbol: "rb",
+      ts: "2026-11-13T09:59:55",
+      last: "9999",
+      avg: "9990",
+      pre_settlement: "9998",
+      source: "ctp",
+      quality: "sim_executable",
+      environment: "SIM",
+      bids: [["9998", "1"]],
+      asks: [["10000", "1"]],
+      depth_levels: 1,
+      live: true,
+    } as QuoteSnapshot;
+    const { quote: merged, accept } = mergeTickQuote(prevTq, ctpTick, { environment: "SIM" });
+    // SIM 以 TQ 为主源：CTP tick 整条拒绝（accept=false），源切换只由 REST 快照完成。
+    expect(accept).toBe(false);
+    expect(merged).toBe(prevTq);
+    expect(merged.source).toBe("tq");
+    expect(merged.last).toBe("3032");
+    expect(merged.avg).toBe("3028");
+    expect(merged.bids).toEqual([["3031", "12"]]);
+    expect(merged.pre_settlement).toBe("3031");
+  });
+
+  it("SIM 已有 TQ 主快照：同源 TQ tick 仍正常合并", () => {
+    const prevTq = quote({
+      source: "tq",
+      quality: "sim_executable",
+      environment: "SIM",
+      last: "3032",
+      avg: "3028",
+    });
+    const tqTick = {
+      symbol: "rb",
+      ts: "2026-11-13T09:59:56",
+      last: "3035",
+      avg: "3029",
+      source: "tq",
+      quality: "sim_executable",
+      environment: "SIM",
+      live: true,
+    } as QuoteSnapshot;
+    const { quote: merged, accept } = mergeTickQuote(prevTq, tqTick, { environment: "SIM" });
+    expect(accept).toBe(true);
+    expect(merged.source).toBe("tq");
+    expect(merged.last).toBe("3035");
+    expect(merged.avg).toBe("3029");
+    expect(merged.pre_settlement).toBe("3031"); // 同源续接
+  });
+
+  it("SIM 已有 CTP 快照：TQ tick 到达仍按 TQ 主源整块切换", () => {
+    const prevCtp = quote({
+      source: "ctp",
+      quality: "sim_executable",
+      environment: "SIM",
+      last: "3032",
+      avg: "3028",
+    });
+    const tqTick = {
+      symbol: "rb",
+      ts: "2026-11-13T09:59:56",
+      last: "3040",
+      avg: "3036",
+      source: "tq",
+      quality: "sim_executable",
+      environment: "SIM",
+      live: true,
+    } as QuoteSnapshot;
+    const { quote: merged, accept } = mergeTickQuote(prevCtp, tqTick, { environment: "SIM" });
+    expect(accept).toBe(true);
+    expect(merged.source).toBe("tq");
+    expect(merged.last).toBe("3040");
+    expect(merged.avg).toBe("3036");
+    // 跨源整块切换：CTP 的基准不续接。
+    expect(merged.pre_settlement).toBeNull();
+  });
+
   it("SIM 下 CTP↔TQ 跨源整块切换（不跨源续接基准/盘口）", () => {
     const prev = quote({ source: "ctp", environment: "SIM", quality: "sim_executable" });
     const tick = {

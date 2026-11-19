@@ -9,6 +9,11 @@
 > 指标含 `total_pnl` 共 13 项；指标按交易日归日（B3.5，`c5d4fc5`）；
 > 「结算记录」Tab 支持「当前账号 / 全部账号」切换，本人总视图 `aggregate=true`（B6，`cbe27c5`）；
 > 文件导入仍只有 mock 证据。
+> **2026-11-19 回写（只补事实，不改需求状态）**：**每日自动导入结算单当前不可行**——SimNow 7x24 前置
+> `ReqQrySettlementInfo` 在 2026-11-11～2026-11-19 连续 9 天均返回 `ErrorID=0` 但 `Content` 为空；
+> 保留手动文件导入与 15:05 自动持仓快照（`source=ctp:<account_id>`），正式自动导入需正式柜台或外部结算单。
+> 历史行 `settlements.id=396`（2026-11-11）`settlement_positions=NULL`（`source_missing`）**保留不删除、不回填**；
+> 该日 CTP 探针无历史可查。详见 `inventory.md §8.10`、`backlog.md B-018`。
 
 ## 功能描述
 
@@ -19,7 +24,7 @@
 - 账号上下文：`useTradeAccountsStore` 的 `activeId` / `active`；无激活账号时单账号视图显示空态，但「全部账号」总视图仍可查询（不依赖 `activeId`）。切换账号会触发 `trade-account-changed` 事件，页面用请求序号（`_listSeq`/`_equitySeq`）作废旧响应后重新请求。
 - 记录列表：`GET /api/trading/settlements?account_id=<activeId>&limit=50`。普通用户只能查询本人账号，指定他人账号返回 404；管理员不过滤。返回 `id`、`account_id`、`account_name`、`date`、`source`、`diff_summary`、`imported_at`。
 - R-17.3 总视图：本人可在“当前账号 / 全部账号”间切换；全部账号请求 `aggregate=true` 且不带 `account_id`，无需激活账号，响应 `scope=self`、`owner_id=本人`、`account_id=null`，每条带 `account_name`。**普通用户 aggregate 只按本人账号 id 过滤，返回本人现存账号（含停用）的记录；`account_id=NULL` 的历史行不返回**（无 owner 快照，不能安全归属）。管理员 `aggregate=true` 才是全量，可能返回 `account_id`/`account_name` 均为 `null` 的历史行，前端在确有该行时显示“已删除账号”；不新增迁移，历史 NULL 行保持原样。`aggregate=true` 与 `account_id` 同传 → 422「aggregate 不能与 account_id/owner_id 同时使用」；普通用户带 `owner_id` → 403。B6/b6-retest 证据：`backend/data/acceptance/20261115/b6{,-retest}/`（真实 API 12/12、真实页面、E2E B6-3）。
-- 自动导入：`POST /api/trading/settlements/import-auto`，请求 `{text, account_id, source?, date?}`；后端识别 CTP 文本或 CSV 并统一落库。仅管理员，非管理员 403。
+- 自动导入：`POST /api/trading/settlements/import-auto`，请求 `{text, account_id, source?, date?}`；后端识别 CTP 文本或 CSV 并统一落库。仅管理员，非管理员 403。**注意（2026-11-19）**：该端点只接收前端提交的文本，不从柜台拉取；**每日自动拉取/生成并导入当前不可行**（SimNow 7x24 前置 `ReqQrySettlementInfo` 连续 9 天 `ErrorID=0` 无 `Content`），不计入当前通过判定；保留手动导入与日终自动持仓快照。
 - 日权益曲线：`GET /api/trading/settlements/equity-curve?account_id=&start=&end=`，返回 `points`、**13 项 `metrics`（12 指标 + `total_pnl`）**、`missing`、`metrics_source`；前端用 echarts 渲染，颜色取主题变量；`total_pnl` = 期末权益 − 期初权益，缺失为 null；指标日期按交易日归日（周五/节前夜盘归下一交易日，日历不可用时 warning 回退 21:00 口径）。
 - CSV 解析：支持中英文表头（`contract/合约`、`direction/方向`、`quantity/持仓量/手数`、`avg_price/均价`、`date/日期`、`source/来源`、`equity/权益`）；方向别名含“多/空/买/卖”；每组携带行内/表头 `equity`（缺失为 null）。
 - CSV 缺日期：先用行内 `date`，再用表单日期，仍为空时按 **Asia/Shanghai 当天**回退（不再用 UTC `now`）。
@@ -61,6 +66,8 @@
 
 - **B-003 手续费 EXEMPT**：CTP 文本中的“手续费/Commission”只作为结算单汇总字段展示，逐笔手续费不可得，不能用本页核对真实手续费；B-003 已登记。
 - **B-007 结算单 Excel/券商专有格式 BLOCKED(样例)**：页面只接受 CTP 标准文本与中英文 CSV，不支持 Excel/PDF/券商专有格式；拿到真实样例后再适配。B-007 已登记。
+- **每日自动导入结算单 BLOCKED(外部条件，2026-11-19)**：SimNow 7x24 前置 `ReqQrySettlementInfo` 在 2026-11-11～2026-11-19 连续 9 天返回 `ErrorID=0` 但 `Content` 为空，柜台侧无结算单可拉取；因此“每日自动生成并导入”当前不可行，不作为本轮/当前验收判据。可用替代仍是**手动文件导入**与 **15:05 自动持仓快照**（`source=ctp:<account_id>`，仅快照非正式结算单）。恢复正式自动导入需正式柜台或外部结算单样例，记 `backlog.md B-018`，不判代码失败。
+- **历史行 `id=396` 保留（2026-11-11）**：`settlements.id=396` 的 `settlement_positions=NULL`，按现有口径即 `source_missing`（当时未留存原始持仓明细，禁止回填伪造）；**保留不删除**。该日 CTP 探针无历史可查，不能用柜台重查补齐或据此删行。
 - **CSV 导入权益（F-31）**：`import-csv`/`import-auto` 已透传行内/表头 `equity`；缺失时显示 `--` 并标注。
 - **CSV 无日期回退（F-32）**：未带日期且表单未填时按 Asia/Shanghai 当天回退（`_cst_day_start`），不再用 UTC `now` 落前一天。
 - **CSV 方向别名（F-56）**：`_direction` 已识别 `LONG/多/买/BUY/B/0`；未知值仍兼容落到 `SHORT`（避免旧结算单整批失败）。

@@ -99,7 +99,7 @@ async function liveQuote(page: Page): Promise<Record<string, unknown> | null> {
   return (await resp.json()) as Record<string, unknown>;
 }
 
-test.describe("S-02 一档深度盘口方向色", () => {
+test.describe("S-02 一档深度盘口方向色 @real-feed", () => {
   test("仅 1 档深度时买盘仍为买盘色（不按 nth-child/档位数量切色）", async ({ page }) => {
     await disableSse(page);
     await page.route("**/api/market/quote?symbol=*", (route) =>
@@ -145,7 +145,7 @@ test.describe("S-02 一档深度盘口方向色", () => {
   });
 });
 
-test.describe("S-02 行情详情", () => {
+test.describe("S-02 行情详情 @real-feed", () => {
   test("最高/最低有值、五档中间价与档位行同列、价格与涨幅留空格", async ({ page }) => {
     // F80-C2：运行态后端若未部署 source/quality，真实快照会被前端按「静态历史」显示 --。
     // 本用例只验证头部/五档布局，用真实契约形状的 mock 快照隔离后端版本差异。
@@ -248,7 +248,7 @@ test.describe("S-02 行情详情", () => {
   });
 });
 
-test.describe("S-02 F-72 夜盘分时左侧", () => {
+test.describe("S-02 F-72 夜盘分时左侧 @real-feed", () => {
   test("历史 1m bars 填充订阅前时段，tick 接续且不混往日", async ({ page }) => {
     await login(page);
     await page.goto(`/market/${SYMBOL}`);
@@ -286,7 +286,7 @@ test.describe("S-02 F-72 夜盘分时左侧", () => {
   });
 });
 
-test.describe("S-02 亮色主题图表", () => {
+test.describe("S-02 亮色主题图表 @real-feed", () => {
   test("K 线/分时坐标轴、网格、提示框随 data-theme 重绘", async ({ page }) => {
     await login(page);
     await page.goto(`/market/${SYMBOL}`);

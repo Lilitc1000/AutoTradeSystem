@@ -101,6 +101,33 @@
 
 - 独立 e2e Playwright 容器执行，app 容器自动播种临时账号
 - **不要**在 frontend 容器临时安装浏览器/系统依赖（容器重建即丢）
+
+### E2E 双 lane（2026-11-20）
+
+E2E 按目标环境拆成两条 lane，**真实行情/CTP 不再硬塞隔离栈**：
+
+| lane | 入口 | 目标环境 | 用例范围 | 数据准备 |
+|---|---|---|---|---|
+| 隔离 lane（默认） | `bash scripts/test/run_e2e.sh [npx playwright test …]` | `autotrade_test` 库 + `frontend_e2e` 隔离栈 | 普通用例；**不跑** `@real-feed`/`@ctp` | 脚本对 `autotrade_test` 执行 alembic + seed 临时账号，结束清理 |
+| 真实 lane | `bash scripts/test/run_e2e_real.sh …` | 显式 `E2E_BASE_URL` 指向的真实环境 | **只跑** `@real-feed`/`@ctp` | **不 seed 测试库**、不写测试数据；依赖真实账号/行情/CTP |
+
+- 隔离 lane 必须排除真实环境标签，例如 `--grep-invert "@real-feed|@ctp"`；
+  真实 lane 只选这些标签，例如 `--grep "@real-feed|@ctp"`。
+- **标签约定**：`@real-feed` = 依赖真实行情源；`@ctp` = 依赖真实 CTP/交易柜台。
+  普通 E2E 用例默认走隔离 lane，不加这两个标签；新增真实链路用例必须显式打标签。
+- 真实 lane 必须显式设置 `E2E_ALLOW_PRODUCTION=1` 且提供 `E2E_BASE_URL`；
+  缺省即拒绝运行，禁止把生产地址写进默认配置。
+- 真实 lane 的清理约束：不调用隔离 lane 的 seed/cleanup；测试账号/委托/持仓按
+  `验收惯例` 的真实链路收尾规则处理，不依赖测试库。
+- **历史绕过已封堵**：早期 agent 直接 `npx playwright test` 打生产前端（绕过脚本与数据隔离），
+  现在 `frontend/playwright.config.ts` 的 guard 在配置加载阶段拒绝——未设 `E2E_BASE_URL`、
+  或 host 不是 `frontend_e2e` 时直接报错；只有显式 `E2E_ALLOW_PRODUCTION=1` 才放行。
+  真实行情/CTP 验收应走真实 lane，不得用“直接 npx 打生产”代替。
+
+> 状态说明：双 lane 已落地（2026-11-20）：`run_e2e.sh` 默认 `--grep-invert "@real-feed|@ctp"`，
+> `run_e2e_real.sh` 已实现并只跑 `@real-feed`/`@ctp`；真实 lane 尚未在真实行情/CTP 窗口实跑，
+> 不得把 `--list` 或隔离 lane 结果当成真实链路验收证据。
+
 - 现有 spec 在 `frontend/tests/e2e/`（当前 25 个 `*.spec.ts`、136 个 `test()`；数量变化时同步本节）。
   2026-11-13 实测：`find frontend/tests/e2e -name '*.spec.ts' | wc -l` → 23；
   `grep -RhoE '\btest(\.(skip|only|fixme))?\(' frontend/tests/e2e/*.spec.ts | wc -l` → 131。
@@ -204,6 +231,8 @@ curl -s -c /tmp/ats_cookies.txt -X POST http://127.0.0.1:8000/api/auth/login \
 
 ## E2E 数据库授权
 
-- 本机 E2E 使用开发库 `autotrade`，必须 `E2E_ALLOW_DB=autotrade` 显式授权；seed 不再有默认口令。
-- 例：`E2E_ALLOW_DB=autotrade bash scripts/agent/test.sh e2e tests/e2e/accounts.spec.ts`。
+- **隔离 lane**：固定 `E2E_ALLOW_DB=autotrade_test`（`run_e2e.sh` 自动设置并二次断言库名），
+  禁止用开发库 `autotrade` 或任何生产库跑 E2E。
+- **真实 lane**：不 seed、不申请测试库写授权；只读真实环境或按真实链路验收规则操作，
+  不得复用隔离 lane 的 `E2E_ALLOW_DB` 口径去写库。
 - `E2E_USERNAME` 必须 `e2e_` 前缀；口令由 `run_e2e.sh` 生成或显式提供，不打印、不进 argv。

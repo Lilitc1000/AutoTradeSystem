@@ -10,7 +10,7 @@ import {
   watch,
 } from "vue";
 import { useRoute } from "vue-router";
-import { NAlert, NButton, NSpace, NTag, useMessage } from "naive-ui";
+import { NAlert, NButton, NTag, useMessage } from "naive-ui";
 import { useAccountStore } from "../stores/account";
 import { useMarketStore } from "../stores/market";
 import { useOwnerScopeStore } from "../stores/ownerScope";
@@ -887,11 +887,6 @@ onUnmounted(() => {
           compact
           @close-submitted="account.refreshAfterClose"
         />
-        <n-space class="rail-hint" :size="4">
-          <span class="text-tertiary" style="font-size: 11px">
-            下单走单一交易出口（trade_gateway），平仓自动先开先平
-          </span>
-        </n-space>
       </div>
     </div>
 
@@ -976,9 +971,13 @@ onUnmounted(() => {
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--col-rail);
   gap: var(--page-gap);
-  align-items: start;
+  /* 拉伸到行高（= 较高的 side-rail）：图表卡与右侧买卖卡底部对齐；
+     卡内图表再用 flex:1 填满剩余高度（见 KLineChart/TimeShareChart）。 */
+  align-items: stretch;
 }
 .chart-card {
+  display: flex;
+  flex-direction: column;
   background: var(--bg-surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);

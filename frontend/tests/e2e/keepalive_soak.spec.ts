@@ -361,7 +361,7 @@ function allocationTop(profile: any, limit = 15): [string, number][] {
   return [...totals.entries()].sort((a, b) => b[1] - a[1]).slice(0, limit);
 }
 
-test.describe("KeepAlive 行情列表↔详情真实浏览器 soak", () => {
+test.describe("KeepAlive 行情列表↔详情真实浏览器 soak @real-feed", () => {
   test("20 次往返 + 详情静置 5 分钟 + 可见性暂停/恢复", async ({ page }) => {
     test.setTimeout(1_200_000);
     const pageErrors: string[] = [];

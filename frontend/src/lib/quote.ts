@@ -334,7 +334,11 @@ function _mergeQuality(
  * - tick 无 source 且已有带 source 的快照 → 丢弃（不猜来源）；
  * - **LIVE 下 TQ 不得成为主报价**：即使 prev 为空也拒绝（tick env/当前账号 env LIVE
  *   + source=tq）；CTP 快照原样保留（INV-80-5）；
- * - 两源不同（SIM 的 CTP/TQ、或主源从 TQ 切到 CTP）→ **整块切换**：只保留 tick
+ * - **SIM 下 TQ 是主源**：已有 TQ 主快照时，CTP（手动查看等）tick **整条拒绝**
+ *   （accept=false，不是「保留 CTP 只做 K 线/走势增强」）；否则详情分时 price（CTP）
+ *   与 avg（TQ）混源。源切换只由 REST 快照（refreshQuote/loadQuotes 整块替换）完成，
+ *   反向 CTP→TQ（TQ 到达）仍按「TQ 主」整块切换；
+ * - 两源不同且允许切换（SIM 的 CTP→TQ、主源从 CTP 切到 TQ）→ **整块切换**：只保留 tick
  *   自身字段，不续接旧源价格/盘口/基准；
  * - 同源 → 允许字段级续接（tick 不带 change_pct/pre_settlement 时沿用同源快照）；
  * - 同源 tick 不带 quality → 沿用现有 quality（tick 不是权限边界，仅展示）；
@@ -367,6 +371,13 @@ export function mergeTickQuote(
   // 环境优先级：已确认快照 > 当前账号上下文 > tick 自带；任一为 LIVE 都按 LIVE 处理。
   const environment = prev?.environment ?? context.environment ?? tick.environment ?? null;
   if (environment === "LIVE" && tickSource === "tq" && prevSource !== "tq") {
+    return _rejected(prev, tick);
+  }
+  // SIM 以 TQ 为主、CTP 仿真可用时兜底（inventory §8.8）：已有 TQ 主快照时，CTP
+  // 手动查看 tick **整条拒绝**（accept=false）——不是「保留 CTP 只做 K 线/走势增强」，
+  // 否则详情分时的 price（CTP tick）与 avg/历史（TQ）跨源混排。源切换只由 REST 快照完成。
+  // TQ tick 仍按同源正常合并。
+  if (environment === "SIM" && prevSource === "tq" && tickSource === "ctp") {
     return _rejected(prev, tick);
   }
   // closed 只能同源更新：收盘快照（REST 已判 closed）保留原源最后值，另一来源的

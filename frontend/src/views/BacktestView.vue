@@ -1694,16 +1694,18 @@ onBeforeUnmount(() => {
                 <span class="chart-note">默认不叠加均线（可手动开启）</span>
               </div>
               <n-spin :show="chartLoading">
-                <KLineChart
-                  v-if="bars.length"
-                  :bars="bars"
-                  :symbol="activeChartSymbol"
-                  :interval="chartInterval"
-                  :markers="markers"
-                  :focus-ts="focusTs"
-                  :initial-overlay="[]"
-                />
-                <n-empty v-else description="当前周期暂无 K 线数据" class="chart-empty" />
+                <div class="backtest-chart">
+                  <KLineChart
+                    v-if="bars.length"
+                    :bars="bars"
+                    :symbol="activeChartSymbol"
+                    :interval="chartInterval"
+                    :markers="markers"
+                    :focus-ts="focusTs"
+                    :initial-overlay="[]"
+                  />
+                  <n-empty v-else description="当前周期暂无 K 线数据" class="chart-empty" />
+                </div>
               </n-spin>
             </n-tab-pane>
           </n-tabs>
@@ -2218,6 +2220,10 @@ onBeforeUnmount(() => {
 .chart-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .section-label { font-size: 12px; color: var(--text-secondary); }
 .chart-note { font-size: 11px; color: var(--text-tertiary); }
+/* KLineChart 的绘图区高度取自父级确定高度（详情页由 flex 链分配）；
+   回测页没有高度链，沿用旧的固定 460px（klinecharts 内部 height:100% 需要它）。
+   flex:none 覆盖组件的 flex:1（flex-basis:0 会让 height 失效）。 */
+.backtest-chart :deep(.kline-chart-stage) { height: 460px; flex: none; }
 .equity-dom { width: 100%; height: 220px; }
 .chart-empty { padding: 28px 0; }
 .detail-tabs { margin-top: 16px; }

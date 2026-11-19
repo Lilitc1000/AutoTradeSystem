@@ -623,7 +623,9 @@ onUnmounted(() => {
 }
 .market-card {
   cursor: pointer;
-  transition: var(--transition);
+  /* 列表卡片悬停反馈要「跟随指针」：全局 --transition 是 0.18s，86 张卡片逐张 180ms
+   * 过渡会让 hover 高亮显得迟滞；这里只压卡片自身的 hover 时长，不改全局变量。 */
+  transition: 80ms ease;
   /* 显式声明可交互：父级/全局若有 pointer-events:none（如加载遮罩残留）不得波及卡片 */
   pointer-events: auto;
   /* 86 张卡片只渲染视口附近：跳过屏外卡片的布局/绘制，滚动与高频 tick 不再触发

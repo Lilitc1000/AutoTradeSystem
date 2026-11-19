@@ -147,3 +147,63 @@ describe("TimeShareChart 空态与首帧渲染", () => {
     wrapper.unmount();
   });
 });
+
+interface ChartOption {
+  grid: Array<{ top: string; height: string }>;
+  tooltip: { formatter: (params: unknown) => string };
+}
+
+/** 取组件最近一次 setOption 的 option（echarts 已 mock）。 */
+function lastOption(): ChartOption {
+  const calls = chartMock.setOption.mock.calls;
+  const option = calls[calls.length - 1]?.[0] as unknown;
+  return option as ChartOption;
+}
+
+describe("TimeShareChart tooltip 去重与网格布局", () => {
+  it("同分钟多个 tick 时，末尾悬浮价格/均价各只出现一行", async () => {
+    const wrapper = mountChart(points);
+    await flushPromises();
+
+    const params = [
+      { seriesName: "价格", value: [1, 3035] },
+      { seriesName: "价格", value: [1, 3036] },
+      { seriesName: "均价", value: [1, 3033] },
+      { seriesName: "均价", value: [1, 3033] },
+      { seriesName: "成交量", value: [1, 10] },
+      { seriesName: "成交量", value: [1, 10] },
+      { seriesName: "均量", value: [1, 10] },
+    ];
+    const rows = lastOption().tooltip.formatter(params).split("<br/>");
+
+    expect(rows[0]).toBe("21:01");
+    expect(rows.filter((row) => row.startsWith("价格 "))).toHaveLength(1);
+    expect(rows.filter((row) => row.startsWith("均价 "))).toHaveLength(1);
+    expect(rows.filter((row) => row.startsWith("成交量 "))).toHaveLength(1);
+    expect(rows.filter((row) => row.startsWith("均量 "))).toHaveLength(1);
+    // 同 x 取最后一个点（最新 tick）
+    expect(rows).toContain("价格 3,036.00");
+
+    wrapper.unmount();
+  });
+
+  it("成交量副图利用底部空间：主图 8%-62%，副图 68%-100%", async () => {
+    const wrapper = mountChart(points);
+    await flushPromises();
+
+    const grid = lastOption().grid;
+    expect(grid).toHaveLength(2);
+    const mainBottom = parseFloat(grid[0].top) + parseFloat(grid[0].height);
+    const volumeTop = parseFloat(grid[1].top);
+    const volumeBottom = volumeTop + parseFloat(grid[1].height);
+
+    expect(mainBottom).toBe(62);
+    // 6%（460px ≈ 28px）留给主图 x 轴刻度，副图不得压住刻度
+    expect(volumeTop).toBe(68);
+    expect(mainBottom).toBeLessThan(volumeTop);
+    // 副图延伸到画布底部，不再留 3%（≈14px）空白
+    expect(volumeBottom).toBe(100);
+
+    wrapper.unmount();
+  });
+});

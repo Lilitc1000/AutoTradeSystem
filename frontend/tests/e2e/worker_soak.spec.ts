@@ -325,7 +325,7 @@ function pctChange(start: number | null, end: number | null): number | null {
   return (end - start) / start;
 }
 
-test.describe("最终主线程 soak：列表↔详情 + Worker 实际使用", () => {
+test.describe("最终主线程 soak：列表↔详情 + Worker 实际使用 @real-feed", () => {
   test("20 次往返 + 详情静置 5 分钟 + hidden/visible + GC 基线", async ({ page, context }) => {
     test.setTimeout(1_500_000);
     const pageErrors: string[] = [];

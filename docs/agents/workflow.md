@@ -97,6 +97,11 @@
 - 高风险改动靠 reviewer 独立审一次，不靠每个子任务重复全量测试。
 - 禁止并行运行两个共享 `ATS_TEST_DATABASE_URL` 的 pytest 套件。
 - 前端 E2E 只跑受影响 spec；全量 E2E 留 test/门禁。
+- **E2E 双 lane（2026-11-20）**：普通前端 E2E 默认走隔离 lane
+  `scripts/test/run_e2e.sh`（`autotrade_test` + `frontend_e2e`，排除 `@real-feed`/`@ctp`）；
+  真实行情/CTP 用例走真实 lane `scripts/test/run_e2e_real.sh`（显式
+  `E2E_ALLOW_PRODUCTION=1` + `E2E_BASE_URL`，只跑 `@real-feed`/`@ctp`，不 seed 测试库）。
+  真实环境依赖不得硬塞隔离栈；标签约定与命令细节以 `docs/agents/test.md` 为准。
 - `pyproject.toml` 已配置 `addopts=-q`；需要完整摘要时用 `-o addopts=""`，不要再叠加 `-q`。
 - 回归集 R0/R1/R2/MIG 的权威定义在 `docs/agents/test.md`；新增交易测试必须同步 R1。
 
@@ -109,6 +114,10 @@
 - 修复后重跑本项 + 受影响回归；不得只跑一个单测就宣告通过。
 - 验收证据目录：`backend/data/acceptance/...`（gitignore，不入库）。
 - **F 级验收**：test 必须跑该 F 的定向回归 + 受影响回归；reviewer 只复核本批 F + diff，不做开放扫描；新发现进 NEXT-BATCH。
+- **E2E 证据按 lane 归类**：隔离 lane（`run_e2e.sh`）证据只覆盖可隔离路径；真实行情/CTP
+  必须由真实 lane（`run_e2e_real.sh`）或真实链路验收提供证据，不得拿隔离 E2E 冒充。
+  直接 `npx playwright test` 打生产属于绕过，Playwright guard 会拒绝；确需真实环境必须
+  显式 `E2E_ALLOW_PRODUCTION=1` 并走真实 lane，且用例必须带 `@real-feed`/`@ctp` 标签。
 - **Warning 零容忍**：测试输出不得有 `warnings summary`；项目内能修的修掉，第三方不可修的
   按 `test.md` 在 `pyproject.toml` 定向过滤并注明原因。
 
