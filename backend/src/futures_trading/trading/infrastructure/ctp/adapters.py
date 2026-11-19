@@ -681,16 +681,19 @@ class CtpMarketData(MarketDataPort):
         # 旧实现要求 kind == SUBSCRIBE_RESULT，把成功的退订回执（error_id=0）判成失败，
         # 触发 mark_unsubscribe_failed → 每轮重试并写回 subscribed+unknown（C5 现场）。
         ok = error_id == 0
-        if kind == SUBSCRIBE_RESULT and error_id != 0:
+        action = "subscribe" if kind == SUBSCRIBE_RESULT else "unsubscribe"
+        if ok:
+            # F-80-C 可观测性：成功回执也留痕，便于核对订阅/退订实际生效。
+            logger.info("CTP %s 成功 contract=%s error_id=0", action, contract)
+        elif kind == SUBSCRIBE_RESULT:
             logger.error("CTP 订阅被拒 contract=%s error_id=%s: %s", contract, error_id, error_msg or "-")
-        elif kind == UNSUBSCRIBE_RESULT and error_id != 0:
+        else:
             logger.warning(
                 "CTP 退订失败 contract=%s error_id=%s: %s", contract, error_id, error_msg or "-"
             )
         callback = self._subscription_listener
         if callback is None:
             return
-        action = "subscribe" if kind == SUBSCRIBE_RESULT else "unsubscribe"
         result = callback(contract, action, ok, error_id, error_msg)
         if inspect.isawaitable(result):
             await result

@@ -420,6 +420,34 @@ class TestCtpMarketData:
             ("ag2702", "unsubscribe", False, 31, "not subscribed"),
         ]
 
+    async def test_subscribe_result_error_id_zero_is_dispatched_and_logged(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """F-80-C：成功订阅回执必须分发为 ok=True，并留 INFO 可观测日志。"""
+        md = A.CtpMarketData(A.CtpConfig(account_id=331), FakeBus(), {})
+        seen: list[tuple[str, str, bool, int, str]] = []
+
+        async def listener(
+            contract: str, action: str, ok: bool, error_id: int, error_msg: str
+        ) -> None:
+            seen.append((contract, action, ok, error_id, error_msg))
+
+        md.set_listeners(subscription=listener)
+        with caplog.at_level(logging.INFO, logger=A.logger.name):
+            await md._on_subscription_result(  # noqa: SLF001 - 被测回执分发
+                A.SUBSCRIBE_RESULT,
+                {"contract": "ag2702", "error_id": 0, "error_msg": "CTP:No Error"},
+            )
+
+        assert seen == [("ag2702", "subscribe", True, 0, "CTP:No Error")]
+        assert any(
+            record.levelno == logging.INFO
+            and "subscribe" in record.getMessage()
+            and "ag2702" in record.getMessage()
+            and "error_id=0" in record.getMessage()
+            for record in caplog.records
+        )
+
     async def test_subscribe_before_start_only_records(self) -> None:
         md = A.CtpMarketData(A.CtpConfig(), FakeBus(), {"rb": _instrument()})
         md.subscribe(["rb"])
