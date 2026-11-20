@@ -309,6 +309,12 @@ class StrategyPositionOwnership(Base):
     reserved_qty: Mapped[Decimal] = mapped_column(
         QTY, nullable=False, default=Decimal("0")
     )
+    # 换月（RC-F1 / INV-ROLL-10/11）：移仓期间标记计划；平旧成交只累加
+    # ``closed_for_roll_qty``、不递减 ``remaining_qty``，避免既有 FLAT 释放逻辑误判。
+    rolling_plan_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    closed_for_roll_qty: Mapped[Decimal] = mapped_column(
+        QTY, nullable=False, default=Decimal("0"), server_default=text("0")
+    )
     acquired_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     release_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
@@ -326,6 +332,10 @@ class StrategyPositionOwnership(Base):
         CheckConstraint(
             "reserved_qty >= 0 AND reserved_qty <= opened_qty",
             name="ck_strategy_ownership_reserved_qty",
+        ),
+        CheckConstraint(
+            "closed_for_roll_qty >= 0 AND closed_for_roll_qty <= opened_qty",
+            name="ck_strategy_ownership_closed_for_roll_qty",
         ),
         CheckConstraint("direction IN ('LONG', 'SHORT')", name="ck_strategy_ownership_direction"),
         Index(
@@ -801,6 +811,9 @@ class ProtectiveOrder(Base):
     oco_group: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="ARMED", index=True)
     created_by: Mapped[str] = mapped_column(String(64), nullable=False, default="system")
+    # 换月迁移（RC-F1 / INV-ROLL-8）：新单回指计划与被替换的旧单；旧单保留历史行。
+    roll_plan_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    roll_source_protective_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     triggered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     executed_order_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -814,6 +827,206 @@ class ProtectiveOrder(Base):
         CheckConstraint("trigger_price > 0", name="ck_protective_orders_trigger_price"),
         Index("ix_protective_orders_owner_status", "owner_id", "status"),
         Index("ix_protective_orders_account_status", "account_id", "status"),
+    )
+
+
+# ---------------------------------------------------------------- 换月计划（RC-F1）
+# 只落领域契约与持久化；检测/执行/API 在后续批次实现。
+# 状态集合必须与设计 §6.2 一致；终态 = COMPLETED / MANUAL_REQUIRED / CANCELLED。
+ROLL_PLAN_STATUSES = (
+    "DETECTED",
+    "PRECHECK_BLOCKED",
+    "PRECHECK_OK",
+    "WAITING_EXEC_BAR",
+    "PROTECTIVE_SUSPENDING",
+    "CLOSE_SUBMITTED",
+    "CLOSE_PARTIAL",
+    "CLOSE_FILLED",
+    "OPEN_SUBMITTED",
+    "OPEN_PARTIAL",
+    "OPEN_FILLED",
+    "PROTECTIVE_REBUILDING",
+    "PROTECTIVE_REBUILT",
+    "COMPLETED",
+    "MANUAL_REQUIRED",
+    "CANCELLED",
+)
+ROLL_PLAN_TERMINAL_STATUSES = ("COMPLETED", "MANUAL_REQUIRED", "CANCELLED")
+ROLL_LEG_STATUSES = (
+    "PENDING",
+    "SUBMITTED",
+    "PARTIAL",
+    "FILLED",
+    "REJECTED",
+    "CANCELLED",
+    "FAILED",
+)
+ROLL_LEG_GROUPS = ("STRATEGY", "MANUAL")
+ROLL_LEG_TYPES = (
+    "CLOSE_OLD",
+    "OPEN_NEW",
+    "PROTECTIVE_CANCEL",
+    "PROTECTIVE_REBUILD",
+)
+
+
+def _sql_in(values: tuple[str, ...]) -> str:
+    """构造 CheckConstraint 的 IN 列表（仅用于模块内常量枚举）。"""
+    return ", ".join(f"'{value}'" for value in values)
+
+
+class RollPlan(Base):
+    """换月计划（设计 §6.1）：一次"该账号该品种旧合约→新合约"的持久化计划。
+
+    不变量：
+    - 部分唯一索引 ``(account_id, symbol, old_contract, new_contract)`` 只覆盖
+      非终态；重复检测/重复请求必须复用同一计划（INV-ROLL-2）；
+    - ``close_filled <= planned_qty``、``open_filled + reduced_qty <= planned_qty``
+      （数量勾稽，INV-ROLL-4）；
+    - 账号/用户删除走级联（与 protective_orders 一致）；审计仍保留在 audit_log。
+    """
+
+    __tablename__ = "roll_plans"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    plan_id: Mapped[str] = mapped_column(String(32), nullable=False, unique=True)
+    owner_id: Mapped[int] = mapped_column(
+        ForeignKey("web_users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    account_id: Mapped[int] = mapped_column(
+        ForeignKey("trade_accounts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    symbol: Mapped[str] = mapped_column(String(32), nullable=False)
+    old_contract: Mapped[str] = mapped_column(String(32), nullable=False)
+    new_contract: Mapped[str] = mapped_column(String(32), nullable=False)
+    direction: Mapped[str] = mapped_column(String(8), nullable=False)
+    trigger_source: Mapped[str] = mapped_column(String(24), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="DETECTED", index=True)
+    ownership_kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    planned_qty: Mapped[Decimal] = mapped_column(QTY, nullable=False, default=Decimal("0"))
+    strategy_qty: Mapped[Decimal] = mapped_column(QTY, nullable=False, default=Decimal("0"))
+    manual_qty: Mapped[Decimal] = mapped_column(QTY, nullable=False, default=Decimal("0"))
+    external_qty: Mapped[Decimal] = mapped_column(QTY, nullable=False, default=Decimal("0"))
+    cost_unknown_qty: Mapped[Decimal] = mapped_column(QTY, nullable=False, default=Decimal("0"))
+    reduced_qty: Mapped[Decimal] = mapped_column(QTY, nullable=False, default=Decimal("0"))
+    close_filled: Mapped[Decimal] = mapped_column(QTY, nullable=False, default=Decimal("0"))
+    open_filled: Mapped[Decimal] = mapped_column(QTY, nullable=False, default=Decimal("0"))
+    cost_basis_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    cost_basis_price: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
+    event_ts: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    decision_ts: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # 16:30 判定时目标执行 bar 可能尚未可知，允许为空；执行器补齐。
+    target_exec_bar_ts: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    detected_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+    __table_args__ = (
+        CheckConstraint(f"status IN ({_sql_in(ROLL_PLAN_STATUSES)})", name="status"),
+        CheckConstraint(
+            "trigger_source IN ('validated_event', 'manual', 'backtest')",
+            name="trigger_source",
+        ),
+        CheckConstraint(
+            "ownership_kind IN ('STRATEGY', 'MANUAL', 'MIXED')",
+            name="ownership_kind",
+        ),
+        CheckConstraint("direction IN ('LONG', 'SHORT')", name="direction"),
+        CheckConstraint(
+            "planned_qty >= 0 AND strategy_qty >= 0 AND manual_qty >= 0 "
+            "AND external_qty >= 0 AND cost_unknown_qty >= 0 AND reduced_qty >= 0",
+            name="quantities",
+        ),
+        CheckConstraint("external_qty <= manual_qty", name="external_le_manual"),
+        CheckConstraint(
+            "close_filled >= 0 AND close_filled <= planned_qty",
+            name="close_filled",
+        ),
+        CheckConstraint(
+            "open_filled >= 0 AND open_filled + reduced_qty <= planned_qty",
+            name="open_filled",
+        ),
+        CheckConstraint("attempts >= 0", name="attempts"),
+        Index(
+            "uq_roll_plans_active",
+            "account_id",
+            "symbol",
+            "old_contract",
+            "new_contract",
+            unique=True,
+            postgresql_where=text(
+                "status NOT IN ('COMPLETED', 'MANUAL_REQUIRED', 'CANCELLED')"
+            ),
+        ),
+        Index(
+            "ix_roll_plans_owner_status_detected",
+            "owner_id",
+            "status",
+            text("detected_at DESC"),
+        ),
+    )
+
+
+class RollLeg(Base):
+    """换月腿（设计 §6.1）：平旧/开新/撤旧保护/重建保护的计划与成交累计。
+
+    ``unique(plan_id, leg_group, leg_type, contract, seq)``：OCO 多保护单靠
+    ``seq`` 区分；``filled_qty <= quantity`` 由 DB 与应用双重保证。
+    """
+
+    __tablename__ = "roll_legs"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    plan_id: Mapped[int] = mapped_column(
+        ForeignKey("roll_plans.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    leg_group: Mapped[str] = mapped_column(String(16), nullable=False)
+    leg_type: Mapped[str] = mapped_column(String(24), nullable=False)
+    seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    contract: Mapped[str] = mapped_column(String(32), nullable=False)
+    direction: Mapped[str] = mapped_column(String(8), nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(QTY, nullable=False)
+    filled_qty: Mapped[Decimal] = mapped_column(QTY, nullable=False, default=Decimal("0"))
+    cost_basis_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    cost_basis_price: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
+    order_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    protective_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="PENDING")
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "plan_id", "leg_group", "leg_type", "contract", "seq", name="uq_roll_legs_identity"
+        ),
+        CheckConstraint(f"leg_group IN ({_sql_in(ROLL_LEG_GROUPS)})", name="leg_group"),
+        CheckConstraint(f"leg_type IN ({_sql_in(ROLL_LEG_TYPES)})", name="leg_type"),
+        CheckConstraint(f"status IN ({_sql_in(ROLL_LEG_STATUSES)})", name="leg_status"),
+        CheckConstraint("direction IN ('LONG', 'SHORT')", name="leg_direction"),
+        CheckConstraint("quantity > 0", name="leg_quantity"),
+        CheckConstraint(
+            "filled_qty >= 0 AND filled_qty <= quantity", name="leg_filled"
+        ),
+        CheckConstraint("seq >= 0", name="leg_seq"),
+        CheckConstraint("attempts >= 0", name="leg_attempts"),
     )
 
 
@@ -1065,6 +1278,8 @@ __all__ = [
     "WebUser",
     "UserQuota",
     "ProtectiveOrder",
+    "RollPlan",
+    "RollLeg",
     "ManualCloseTask",
     "ManualCloseLeg",
     "ManualCloseAttempt",

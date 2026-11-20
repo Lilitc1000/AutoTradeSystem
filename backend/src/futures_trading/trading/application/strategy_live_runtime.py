@@ -100,6 +100,9 @@ ACTIVE_INTENT_STATUSES: tuple[str, ...] = ("PENDING", "EXECUTING", "UNKNOWN")
 
 # 同 (instance, symbol, action=CLOSE, account) 已有活动 intent 时的阻断事件/原因码。
 CLOSE_IN_FLIGHT = "CLOSE_IN_FLIGHT"
+# RC-G2：该品种的 ownership 正处于换月计划中（roll_plans 非终态）；策略的
+# OPEN/CLOSE 一律拒绝，避免与移仓腿重复开/平（INV-ROLL-10）。
+ROLL_IN_PROGRESS = "ROLL_IN_PROGRESS"
 
 # B8-C3：CODE 沙箱单事件超时（单根 bar 的用户代码）。超时即终止 worker，
 # 由 supervisor 进入 RECOVERING 重建，不在父进程兜底执行用户代码。
@@ -789,6 +792,8 @@ class IrLiveRuntime(IrRuntime):
         # 取消/阻断其它品种的新开仓；账号级会话/对账才用实例级阻断。
         self._quote_blocked: dict[tuple[str, str], str] = {}
         self._quote_blocked_detail: dict[tuple[str, str], str | None] = {}
+        # 换月门控：由父进程按 ownership.rolling_plan_id 周期刷新。
+        self._rolling_symbols: frozenset[str] = frozenset()
 
     # ---- live 模式 ----
     def enable_live(self) -> None:
@@ -894,6 +899,14 @@ class IrLiveRuntime(IrRuntime):
         if self._live_block_reason is not None:
             return self._live_block_reason
         return self._quote_blocked.get((str(symbol), str(contract)))
+
+    def set_rolling_symbols(self, symbols: set[str] | frozenset[str]) -> None:
+        """换月计划进行中的品种（OPEN/CLOSE 均拒绝）。
+
+        由 ``strategy_core`` 在每根 bar 前按 DB ownership 刷新；DB 异常时
+        调用方保持上一次值（fail-closed，不放行）。
+        """
+        self._rolling_symbols = frozenset(str(symbol) for symbol in symbols)
 
     def set_draining(self, draining: bool) -> None:
         """DRAINING：只允许减仓/保护，不再产生新 OPEN。
@@ -1280,6 +1293,8 @@ class IrLiveRuntime(IrRuntime):
 
     def _execution_blocked_reason(self, intent: IrIntent, bar: Bar) -> str | None:
         """执行前校验（与 B8-B ``_execute_intent`` 同口径，不做撮合）。"""
+        if intent.symbol in self._rolling_symbols:
+            return ROLL_IN_PROGRESS
         if Decimal(bar.volume) <= ZERO or Decimal(bar.open) <= ZERO:
             return "MARKET_NOT_TRADABLE"
         if (
@@ -3491,6 +3506,8 @@ class CodeLiveRuntime:
         # P0：行情不可用按 (symbol, contract) 隔离；账号级会话/对账才实例级。
         self._quote_blocked: dict[tuple[str, str], str] = {}
         self._quote_blocked_detail: dict[tuple[str, str], str | None] = {}
+        # 换月门控：由父进程按 ownership.rolling_plan_id 周期刷新。
+        self._rolling_symbols: frozenset[str] = frozenset()
 
     # ---- live 模式 ----
     def enable_live(self) -> None:
@@ -3583,6 +3600,10 @@ class CodeLiveRuntime:
         if self._live_block_reason is not None:
             return self._live_block_reason
         return self._quote_blocked.get((str(symbol), str(contract)))
+
+    def set_rolling_symbols(self, symbols: set[str] | frozenset[str]) -> None:
+        """换月计划进行中的品种（OPEN/CLOSE 均拒绝，INV-ROLL-10）。"""
+        self._rolling_symbols = frozenset(str(symbol) for symbol in symbols)
 
     def set_draining(self, draining: bool) -> None:
         """DRAINING：只允许减仓/保护，不再产生新 OPEN（取消 PENDING OPEN）。"""
@@ -3789,6 +3810,8 @@ class CodeLiveRuntime:
         return tuple(handed)
 
     def _execution_blocked_reason(self, intent: LiveIntent, bar: Bar) -> str | None:
+        if intent.symbol in self._rolling_symbols:
+            return ROLL_IN_PROGRESS
         if Decimal(bar.volume) <= ZERO or Decimal(bar.open) <= ZERO:
             return "MARKET_NOT_TRADABLE"
         if (

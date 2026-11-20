@@ -616,3 +616,68 @@ class TestLastBarIntegrity:
         text = "\n".join(rec.getMessage() for rec in caplog.records)
         assert "integrity=FAIL" in text
         assert "1m 末根" in text
+
+
+class TestRollDetectionHook:
+    """RC-G1：16:30 核心维护成功后触发换月检测（只建计划，失败不影响维护）。"""
+
+    def test_roll_detect_runs_after_core_success(self) -> None:
+        runner = FakeRunner()
+        _actions, control = _control()
+        calls: list[tuple[date, bool]] = []
+
+        def roll_detect(day: date, refresh_ok: bool) -> None:
+            calls.append((day, refresh_ok))
+
+        assert (
+            maintenance.daily_maintenance(
+                runner=runner, control=control, today=TRADING_DAY, roll_detect=roll_detect
+            )
+            is True
+        )
+        # 默认映射新鲜 → refresh SKIP 仍允许判定（沿用旧 validated）。
+        assert calls == [(TRADING_DAY, True)]
+
+    def test_roll_detect_failure_does_not_break_maintenance(self) -> None:
+        runner = FakeRunner()
+        _actions, control = _control()
+
+        def roll_detect(_day: date, _refresh_ok: bool) -> None:
+            raise RuntimeError("roll detector boom")
+
+        assert (
+            maintenance.daily_maintenance(
+                runner=runner, control=control, today=TRADING_DAY, roll_detect=roll_detect
+            )
+            is True
+        )
+
+    def test_roll_detect_skipped_when_core_fails(self) -> None:
+        runner = FakeRunner({"backfill.py": False})
+        _actions, control = _control()
+        calls: list[tuple[date, bool]] = []
+
+        def roll_detect(day: date, refresh_ok: bool) -> None:
+            calls.append((day, refresh_ok))
+
+        assert (
+            maintenance.daily_maintenance(
+                runner=runner, control=control, today=TRADING_DAY, roll_detect=roll_detect
+            )
+            is False
+        )
+        assert calls == []
+
+    def test_refresh_failure_is_passed_to_detector(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(maintenance, "_refresh_roll_map", lambda *_a, **_k: False)
+        runner = FakeRunner()
+        _actions, control = _control()
+        calls: list[tuple[date, bool]] = []
+
+        def roll_detect(day: date, refresh_ok: bool) -> None:
+            calls.append((day, refresh_ok))
+
+        assert maintenance.daily_maintenance(
+            runner=runner, control=control, today=TRADING_DAY, roll_detect=roll_detect
+        )
+        assert calls == [(TRADING_DAY, False)]

@@ -130,37 +130,78 @@ class TestDynamicResolve:
         assert reader.calls == ["CF"]
 
 
+class _RollFakeBroker:
+    """记录换月命令并返回带 order_id 的 Order（新 `_rollover` 依赖它）。"""
+
+    def __init__(self) -> None:
+        self.cmds: list = []
+
+    def submit(self, command):  # noqa: ANN001, ANN202
+        from futures_trading.trading.domain.model.order import Order
+
+        self.cmds.append(command)
+        return Order(
+            order_id=f"fake-{len(self.cmds)}",
+            idempotency_key=command.idempotency_key,
+            instance_id=command.instance_id,
+            contract=command.contract,
+            symbol=command.symbol,
+            direction=command.direction,
+            offset=command.offset,
+            quantity=command.quantity,
+            price_type=command.price_type,
+        )
+
+
+class _RollFakePos:
+    """持有真实 Quantity 的持仓快照（`RollInput` 需要今昨桶与均价）。"""
+
+    def __init__(self, quantity: str, contract: str = "rb2610") -> None:
+        from futures_trading.common.types import Quantity
+        from futures_trading.trading.domain.model.signal import Direction
+
+        self.contract = contract
+        self.direction = Direction.LONG
+        self.quantity = Quantity(Decimal(quantity))
+        self.today_quantity = Quantity(Decimal(quantity))
+        self.yesterday_quantity = Quantity(Decimal("0"))
+        self.avg_price = Decimal("3000")
+
+
+def _roll_engine(position: _RollFakePos) -> tuple[object, _RollFakeBroker]:
+    """最小引擎替身：只装配 `_rollover` 新契约需要的属性。"""
+    from types import SimpleNamespace
+
+    from futures_trading.common.instrument_registry import get_instrument
+    from futures_trading.trading.domain.roll_policy import RollPolicy
+    from futures_trading.trading.infrastructure.backtest.engine import BacktestEngine
+
+    engine = BacktestEngine.__new__(BacktestEngine)  # 不触发 __init__
+    engine.roll_policy = RollPolicy()
+    engine.config = SimpleNamespace(position_cap_per_symbol=None)
+    engine.instruments = {"rb": get_instrument("rb")}
+    engine._roll_blocked = set()
+    engine._roll_events = []
+    engine._pending_rolls = []
+    engine.instance = type(
+        "I",
+        (),
+        {
+            "instance_id": "bt-1",
+            "open_positions": lambda _self: [position],
+        },
+    )()
+    broker = _RollFakeBroker()
+    engine.broker = broker
+    return engine, broker
+
+
 class TestRollover:
     def test_rollover_closes_old_and_opens_new(self) -> None:
         """持仓合约与 bar 的来源合约不同 → 平旧开新两笔市价单。"""
         from futures_trading.trading.application.dtos import Bar
-        from futures_trading.trading.domain.model.signal import Direction
 
-        class _FakeBroker:
-            def __init__(self) -> None:
-                self.cmds: list = []
-
-            def submit(self, command):  # noqa: ANN001
-                self.cmds.append(command)
-                return None
-
-        class _FakePos:
-            contract = "rb2610"
-            direction = Direction.LONG
-
-            class quantity:
-                @staticmethod
-                def __int__() -> int:
-                    return 3
-
-        from futures_trading.trading.infrastructure.backtest.engine import BacktestEngine
-
-        engine = BacktestEngine.__new__(BacktestEngine)  # 不触发 __init__（只需 _rollover）
-        engine.instance = type(
-            "I", (), {"instance_id": "bt-1", "open_positions": lambda _self: [_FakePos()]}
-        )()
-        broker = _FakeBroker()
-        engine.broker = broker
+        engine, broker = _roll_engine(_RollFakePos("3"))
 
         bar = Bar(
             symbol="rb",
@@ -173,7 +214,7 @@ class TestRollover:
             volume=Decimal("100"),
             contract="rb2701",  # 换约后的新主力
         )
-        engine._rollover({"rb": bar})
+        engine._rollover({"rb": bar})  # type: ignore[attr-defined]
 
         assert len(broker.cmds) == 2
         close_cmd, open_cmd = broker.cmds
@@ -185,33 +226,8 @@ class TestRollover:
     def test_rollover_accepts_uppercase_source_contract(self) -> None:
         """F-105：历史大写 contract（TDX RB2701）仍须进入换月分支。"""
         from futures_trading.trading.application.dtos import Bar
-        from futures_trading.trading.domain.model.signal import Direction
 
-        class _FakeBroker:
-            def __init__(self) -> None:
-                self.cmds: list = []
-
-            def submit(self, command):  # noqa: ANN001
-                self.cmds.append(command)
-                return None
-
-        class _FakePos:
-            contract = "rb2610"
-            direction = Direction.LONG
-
-            class quantity:
-                @staticmethod
-                def __int__() -> int:
-                    return 2
-
-        from futures_trading.trading.infrastructure.backtest.engine import BacktestEngine
-
-        engine = BacktestEngine.__new__(BacktestEngine)
-        engine.instance = type(
-            "I", (), {"instance_id": "bt-1", "open_positions": lambda _self: [_FakePos()]}
-        )()
-        broker = _FakeBroker()
-        engine.broker = broker
+        engine, broker = _roll_engine(_RollFakePos("2"))
 
         bar = Bar(
             symbol="rb",
@@ -224,7 +240,7 @@ class TestRollover:
             volume=Decimal("100"),
             contract="RB2701",  # 历史大写来源合约
         )
-        engine._rollover({"rb": bar})
+        engine._rollover({"rb": bar})  # type: ignore[attr-defined]
 
         assert len(broker.cmds) == 2
         assert broker.cmds[0].contract == "rb2610"

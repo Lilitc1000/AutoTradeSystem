@@ -26,7 +26,9 @@ pytestmark = pytest.mark.db
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 PARENT_REVISION = "f9a0b1c2d3e4"
-REVISION = "b3c4d5e6f7a8"
+# 断言的是"降级失败后停在调用前的 head"：新增迁移后必须同步为当前 head
+# （本测试不负责验证 b3 之后的迁移，只验证 b3 的 fail-closed 不会被静默跳过）。
+REVISION = "c7d8e9f0a1b2"
 COLUMN = "settlement_positions"
 LEGACY_SOURCE = "mig-pos-legacy"
 SNAPSHOT_SOURCE = "mig-pos-snapshot"

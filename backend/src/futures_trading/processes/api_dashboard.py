@@ -43,6 +43,7 @@ from ..trading.router.manual_order import router as manual_order_router
 from ..trading.router.market import router as market_router
 from ..trading.router.preferences import router as preferences_router
 from ..trading.router.protective_orders import router as protective_orders_router
+from ..trading.router.rolls import router as rolls_router
 from ..trading.router.strategies import router as strategies_router
 from ..trading.router.stream import router as stream_router
 from ..trading.router.trading import router as trading_router
@@ -93,6 +94,8 @@ app.include_router(preferences_router, dependencies=[Depends(get_current_user)])
 app.include_router(stream_router, dependencies=[Depends(get_current_user)])
 app.include_router(strategies_router, dependencies=[Depends(get_current_user)])
 app.include_router(protective_orders_router, dependencies=[Depends(get_current_user)])
+# Wave RC-G3：换月计划列表/详情/手工创建（dry_run）/人工干预；不直接下单。
+app.include_router(rolls_router, dependencies=[Depends(get_current_user)])
 app.include_router(users_router, dependencies=[Depends(get_current_user)])
 
 

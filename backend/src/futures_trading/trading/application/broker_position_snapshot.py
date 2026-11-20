@@ -10,6 +10,10 @@ trade_gateway 周期写入 ``trade:broker_positions:<account_id>``，后台 API/
 任一条件不满足都返回非 ``ok`` 状态，调用方必须 fail-closed，不得回退本地
 trades 估算可平量。本模块是 ``manual_order`` 与 F-10 任务服务的唯一实现，
 避免两套快照校验规则漂移。
+
+RC-G1 起同时映射柜台持仓均价（Q-R9：``OpenPrice`` 优先、``PositionPrice``
+兜底，今昨按数量加权由调用方完成）；缺失保持 ``None``，供换月识别系统外仓
+成本，不得用结算价代替。
 """
 
 from __future__ import annotations
@@ -23,6 +27,24 @@ from typing import Any
 from ...common.settings import settings
 from .lock_guard import SNAPSHOT_MISSING, SNAPSHOT_OK, SNAPSHOT_UNRELIABLE
 from .projections import DerivedPosition
+
+
+def _position_avg_price(row: dict[str, Any]) -> Decimal | None:
+    """柜台持仓均价（Q-R9）：OpenPrice 优先、PositionPrice 兜底，不用结算价。
+
+    字段缺失/非法/非正一律返回 None；调用方不得用 0 或结算价代替。
+    """
+    for key in ("OpenPrice", "PositionPrice"):
+        raw = row.get(key)
+        if raw in (None, ""):
+            continue
+        try:
+            value = Decimal(str(raw))
+        except (ArithmeticError, ValueError):
+            continue
+        if value.is_finite() and value > 0:
+            return value
+    return None
 
 # W2-13：柜台持仓快照新鲜度阈值。trade_gateway 每 60s 对账写一次，
 # Redis TTL 180s；超过 180s 的快照不得用于平仓决策。
@@ -146,7 +168,8 @@ async def read_broker_positions(account_id: int | None) -> BrokerPositionSnapsho
                     quantity=quantity,
                     today_quantity=Decimal(str(row.get("TodayPosition", "0") or "0")),
                     yesterday_quantity=Decimal(str(row.get("YdPosition", "0") or "0")),
-                    avg_price=None,
+                    # Q-R9：系统外仓/价差保护单依赖柜台均价；缺失保持 None。
+                    avg_price=_position_avg_price(row),
                 )
             )
         return BrokerPositionSnapshot(out, SNAPSHOT_OK, checked_at=checked_at)

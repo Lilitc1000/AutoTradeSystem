@@ -38,3 +38,5 @@ tests/processes/test_md_gateway_multi_account.py
 tests/processes/test_strategy_templates_router.py
 tests/processes/test_strategy_ir_router.py
 tests/processes/test_strategy_state_router.py
+tests/processes/test_maintenance.py
+tests/processes/test_trade_gateway_roll.py

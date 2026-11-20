@@ -22,6 +22,7 @@ from ..domain.strategy_contract import sha256_hex, timeframe_minutes
 from ..infrastructure.backtest.engine import BacktestCancelled
 from .dtos import Bar
 from .metrics import compute_instance_metrics
+from .roll import RollBook, RollEvent
 from .runner import BacktestReport, _json_safe
 from .strategy_ir_runtime import (
     PHASE_EXECUTION,
@@ -51,6 +52,8 @@ class IrBacktestConfig:
     initial_capital: Decimal = Decimal("1000000")
     risk_per_trade_pct: Decimal = Decimal("0.01")
     lookahead_check: bool = True
+    # 换月默认 auto（与实盘共用 RollPolicy）；显式传 none 可关闭注入。
+    roll_mode: str = "auto"
 
 
 @dataclass
@@ -67,6 +70,7 @@ class IrBacktestResult:
     intent_cancelled_reason: dict[str, int] = field(default_factory=dict)
     execution_checks: int = 0
     protection_stats: dict[str, int] = field(default_factory=dict)
+    roll_events: list[dict[str, object]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -89,10 +93,28 @@ class IrBacktestEngine:
         self,
         runtime: IrRuntime,
         bars: Mapping[tuple[str, str], Sequence[Bar]],
+        *,
+        roll_book: RollBook | None = None,
+        roll_mode: str = "auto",
     ) -> None:
         self.runtime = runtime
         self.bars = bars
         self.ir = runtime.ir
+        self.roll_book = roll_book
+        self.roll_mode = roll_mode
+        self._roll_events: list[RollEvent] = []
+        if roll_mode not in {"auto", "none"}:
+            raise ValueError("roll_mode 必须是 auto/none")
+        if roll_mode == "auto" and roll_book is not None:
+            symbols = {str(symbol) for (symbol, _tf) in bars}
+            self._roll_events = sorted(
+                (
+                    event
+                    for symbol in symbols
+                    for event in roll_book.events(symbol)
+                ),
+                key=lambda item: item.ts,
+            )
 
     def build_events(self) -> list[_Event]:
         """合并执行 bar 与各规则信号 bar 为统一事件轴。"""
@@ -190,8 +212,18 @@ class IrBacktestEngine:
         last_pct = 0
         next_cancel = max(total // 100, 100)
         current_ts: datetime | None = None
+        roll_index = 0
 
         for processed, event in enumerate(events, start=1):
+            # 事件 ts 可能落在两根 bar 之间：在本次事件时刻前把到期换月注入
+            # runtime，由事件后第一根执行 bar 的 open 成交（INV-ROLL-22）。
+            while (
+                roll_index < len(self._roll_events)
+                and _comparable_ts(self._roll_events[roll_index].ts)
+                <= _comparable_ts(event.close_ts)
+            ):
+                self.runtime.queue_roll_event(self._roll_events[roll_index])
+                roll_index += 1
             if current_ts is not None and event.close_ts != current_ts:
                 self.runtime.record_equity(current_ts)
             current_ts = event.close_ts
@@ -232,6 +264,7 @@ class IrBacktestEngine:
         result.intent_cancelled_reason = self.runtime.cancelled_reasons
         result.execution_checks = self.runtime.execution_checks
         result.protection_stats = self.runtime.protection_stats
+        result.roll_events = self.runtime.roll_events
         return result
 
 
@@ -341,7 +374,8 @@ def build_ir_report(
             "last_ts": last_ts.isoformat() if last_ts else None,
             "event_count": len(result.events),
         },
-        "roll_mode": "none",
+        "roll_mode": config.roll_mode,
+        "roll_events": [dict(row) for row in result.roll_events],
         "initial_capital": str(config.initial_capital),
         "risk_per_trade_pct": str(config.risk_per_trade_pct),
     }
@@ -416,6 +450,14 @@ def _report_rules(
             }
         )
     return output
+
+
+def _comparable_ts(ts: datetime) -> datetime:
+    """统一到同一基准比较时间戳（生产朴素本地时间；测试/历史可能带 tz）。
+
+    只去掉 tzinfo 用于比较，不做时区换算（容器 TZ=Asia/Shanghai，AGENTS #1）。
+    """
+    return ts.replace(tzinfo=None)
 
 
 def _minutes(bar: Bar) -> timedelta:

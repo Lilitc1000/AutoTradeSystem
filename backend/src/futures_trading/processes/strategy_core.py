@@ -78,6 +78,7 @@ from ..trading.application.strategy_live_store import (
     persist_runtime_progress,
     persist_symbol_states,
     reserve_open_ownership,
+    rolling_symbols,
 )
 from ..trading.application.strategy_runtime import HISTORY_LIMIT
 from ..trading.application.strategy_runtime_state import (
@@ -810,6 +811,9 @@ class StrategySupervisor(ProcessBase):
             handed: tuple[LiveIntent, ...] = ()
             blocked_changed = False
             if timeframe == live.execution_timeframe:
+                # RC-G2：换月期间（ownership.rolling_plan_id 非空）拒绝该
+                # 品种的 OPEN/CLOSE，避免与移仓腿重复开/平（INV-ROLL-10）。
+                await self._refresh_roll_gate(runtime, live)
                 # B8-C4：LIVE 执行窗口前先过行情/交易会话门禁；不可用时
                 # runtime 取消 PENDING OPEN（CLOSE 保留），恢复后下一根重评。
                 blocked_changed = await self._apply_live_execution_gate(
@@ -843,6 +847,24 @@ class StrategySupervisor(ProcessBase):
             if now - last_hb > 10:
                 last_hb = now
                 await heartbeat(live.instance_id)
+
+    async def _refresh_roll_gate(
+        self, runtime: LiveRuntime, live: LiveInstance
+    ) -> None:
+        """按 DB ownership 刷新换月门控；查询失败保持上一次值（fail-closed）。"""
+        try:
+            async with database.session() as session:
+                symbols = await rolling_symbols(
+                    session, live.instance_id, live.account_id
+                )
+        except Exception as exc:  # noqa: BLE001 - 门控查询失败不得放行新开仓
+            self.logger.warning(
+                "实例 %s 换月门控查询失败，保持上一次门控: %s",
+                live.instance_id,
+                exc,
+            )
+            return
+        runtime.set_rolling_symbols(symbols)
 
     async def _apply_live_execution_gate(
         self,

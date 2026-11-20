@@ -39,7 +39,7 @@ from sqlalchemy.exc import NoSuchTableError
 from ..common.errors import ValidationError
 from ..common.instrument_registry import get_instrument, known_symbols
 from ..common.settings import settings
-from ..common.types import Price, Quantity
+from ..common.types import ZERO, Price, Quantity
 from ..trading.application.account_environment import (
     ENVIRONMENT_LIVE,
     ENVIRONMENT_SIM,
@@ -143,6 +143,11 @@ from .base import ProcessBase
 
 ORDER_CHANNEL = "trade.order"
 CANCEL_CHANNEL = "trade.order.cancel"
+# 换月执行循环间隔：低频扫描非终态计划；执行时点由品种 session/行情门控，
+# 不靠本循环精度（设计 §4.3）。
+ROLL_LOOP_INTERVAL_SECONDS = 30.0
+# 无交易所涨跌停字段时的保护单价差兜底带宽（昨结/最新价 ±20%）。
+ROLL_PRICE_LIMIT_BAND = Decimal("0.2")
 STATUS_CHANNEL = "trade.order.status"
 logger = logging.getLogger(__name__)
 
@@ -2609,6 +2614,11 @@ class TradeGateway(ProcessBase):
                     asyncio.create_task(
                         self._fill_snapshot_loop(sessions), name="fill-snapshot"
                     ),
+                    # RC-G2：低频换月执行器（默认 30s）；启动 resync 完成后
+                    # 自动恢复非终态计划，未完成 resync/对账时延后。
+                    asyncio.create_task(
+                        self._roll_loop(sessions, router), name="roll"
+                    ),
                 ]
             )
             _done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -3950,6 +3960,182 @@ class TradeGateway(ProcessBase):
                 self.logger.exception("人工平仓任务循环异常: %s", exc)
             if claimed == 0:
                 await asyncio.sleep(max(settings.manual_close_poll_seconds, 1))
+
+    async def _roll_loop(
+        self, sessions: dict[int, GatewaySession], router: _AccountRouter
+    ) -> None:
+        """低频换月执行循环（默认 30s，RC-G2）。
+
+        只推进已落库的非终态 ``roll_plans``：不在 16:30 收盘后下单，等
+        事件后第一个可交易执行 bar 的 open；所有订单仍经 ``_AccountRouter``
+        （唯一交易出口）执行。单轮异常只记录，不拖垮订单消费/对账/保护单。
+        """
+        while not self._stopping:
+            try:
+                await self._roll_once(sessions, router)
+            except Exception as exc:  # noqa: BLE001 - 换月异常不能拖垮交易出口
+                self.logger.exception("换月执行循环异常: %s", exc)
+            await asyncio.sleep(ROLL_LOOP_INTERVAL_SECONDS)
+
+    async def _roll_once(
+        self, sessions: dict[int, GatewaySession], router: _AccountRouter
+    ) -> None:
+        from ..trading.application.roll_executor import (  # noqa: PLC0415 - 仅此处需要
+            RollAccountState,
+            RollExecutionDeps,
+            run_once,
+        )
+
+        profiles = await self._account_profiles(list(sessions))
+        accounts: dict[int, RollAccountState] = {}
+        for account_id, session in sessions.items():
+            if not session.active and not session.retained:
+                continue
+            accounts[int(account_id)] = RollAccountState(
+                account_id=int(account_id),
+                active=bool(session.active),
+                retained=bool(session.retained),
+                reconciled=bool(session.reconciled),
+                resync_complete=bool(session.resync_complete),
+                profile=profiles.get(int(account_id), "STANDARD"),
+            )
+
+        async def _submit(command: Any) -> Any:
+            return await self._execute_roll_order(command, router)
+
+        report = await run_once(
+            RollExecutionDeps(
+                accounts=accounts,
+                submit=_submit,
+                tick_provider=self._tick_from_snapshot,
+                price_validator=self._roll_price_validator,
+            )
+        )
+        if report.advanced or report.completed or report.manual or report.failed:
+            self.logger.info(
+                "换月执行：advanced=%s completed=%s manual=%s failed=%s",
+                report.advanced,
+                report.completed,
+                report.manual,
+                report.failed,
+            )
+
+    async def _execute_roll_order(
+        self, command: OrderCommand, router: _AccountRouter
+    ) -> Any:
+        """换月订单的唯一出口：复用普通订单的权限/行情/R-10/幂等占位门控。
+
+        不能直接调 ``router.execute``：那会跳过 ``_consume_orders`` 的
+        R-10 单品种限额、quote_check 与 DB 幂等占位（P0-2）。
+        """
+        from ..trading.application.roll_executor import (  # noqa: PLC0415 - 受控异常
+            RollOrderBlocked,
+        )
+
+        bus = self._bus
+        if bus is None:
+            raise RollOrderBlocked("BUS_UNAVAILABLE", True)
+        try:
+            denied = await _order_permission_denied(command)
+        except Exception as exc:  # noqa: BLE001 - DB 不可用必须拒绝报单
+            raise RollOrderBlocked("PERMISSION_DB_UNAVAILABLE", False) from exc
+        if denied is not None:
+            with contextlib.suppress(Exception):
+                await _deny_order_by_permission(bus, command, denied, self.logger)
+            raise RollOrderBlocked(denied.reason_code, False)
+
+        try:
+            quote_denied = await _order_quote_check(
+                command,
+                read_quote=self._read_quote,
+                environment_for=self._account_environment,
+                ensure_symbol=self._ensure_symbol,
+            )
+        except Exception as exc:  # noqa: BLE001 - 行情门异常 fail-closed
+            quote_denied = ExecutionQuoteDenial(
+                QUOTE_UNAVAILABLE,
+                f"执行行情门异常：{exc}",
+                {
+                    "reason": QuoteUnavailableReason.REDIS_UNAVAILABLE.value,
+                    "environment": None,
+                    "account_id": command.account_id,
+                    "contract": command.contract,
+                    "error": str(exc),
+                },
+            )
+        if quote_denied is not None:
+            with contextlib.suppress(Exception):
+                await _deny_order_by_quote(bus, command, quote_denied, self.logger)
+            raise RollOrderBlocked(quote_denied.reason_code, True)
+
+        try:
+            margin_denied = await _order_margin_check(
+                command,
+                quote_payload=self._quote_payload,
+                main_contract=_current_main_contract,
+            )
+        except Exception as exc:  # noqa: BLE001 - 守卫异常 fail-closed
+            margin_denied = data_unavailable_denial(
+                command, f"风控评估异常: {exc}"
+            )
+        if margin_denied is not None:
+            with contextlib.suppress(Exception):
+                await _deny_order_by_margin(bus, command, margin_denied, self.logger)
+            raise RollOrderBlocked(margin_denied.error_code, True)
+
+        try:
+            claimed = await _reserve_order(command)
+        except Exception as exc:  # noqa: BLE001 - DB 不可用必须拒绝报单
+            raise RollOrderBlocked("IDEMPOTENCY_STORE_UNAVAILABLE", True) from exc
+        if not claimed:
+            raise RollOrderBlocked("DUPLICATE", True)
+
+        try:
+            return await router.execute(command)
+        except Exception as exc:
+            # 已送达但异常：占位行保留等投影/对账，执行器按幂等键确认后不重下。
+            await _reject_order(
+                command, f"换月报单异常: {exc}", router.has_submitted(command)
+            )
+            raise
+
+    def _roll_price_validator(
+        self, account_id: int, symbol: str, contract: str, price: Decimal
+    ) -> bool | None:
+        """保护单价差迁移的交易所范围兜底（无涨跌停字段时用昨结 ±20%）。
+
+        必须按 plan 的账号/新合约读取执行源行情；无报价返回 None（延后），
+        不能返回 False（会误判为价格非法 → 裸仓转人工）。
+        """
+        snapshot = self._read_quote(symbol, contract, account_id)
+        if not snapshot.available:
+            return None
+        base = snapshot.pre_settlement or snapshot.last
+        if base is None or base <= ZERO:
+            return None
+        band = base * ROLL_PRICE_LIMIT_BAND
+        return base - band <= price <= base + band
+
+    async def _account_profiles(self, account_ids: list[int]) -> dict[int, str]:
+        """账号 CTP 服务窗口 profile（执行时段门控）；查询失败按默认 STANDARD。"""
+        if not account_ids:
+            return {}
+        try:
+            async with database.session() as session:
+                rows = (
+                    await session.execute(
+                        select(
+                            TradeAccount.id, TradeAccount.ctp_session_profile
+                        ).where(TradeAccount.id.in_(account_ids))
+                    )
+                ).all()
+            return {
+                int(account_id): str(profile or "STANDARD")
+                for account_id, profile in rows
+            }
+        except Exception as exc:  # noqa: BLE001 - 默认窗口 + 行情门禁 fail-closed
+            self.logger.warning("换月账号 profile 查询失败，按 STANDARD 处理: %s", exc)
+            return {}
 
     async def _fill_snapshot_loop(self, sessions: dict[int, GatewaySession]) -> None:
         """订阅成交回报，成交后即时刷新该账号柜台持仓快照（INV-F10-22）。

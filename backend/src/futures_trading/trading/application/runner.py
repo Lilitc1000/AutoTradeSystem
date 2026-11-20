@@ -114,6 +114,9 @@ def run_backtest(
             "commission_per_lot": str(config.commission_per_lot),
             "execution_price_type": str(config.execution_price_type),
             "engine_version": ENGINE_VERSION,
+            # 换月事件与实盘 roll_plans 同构（设计 §13）；成本模型未接入前
+            # roll_events.cost 固定 NOT_APPLICABLE，不伪造 roll_cost。
+            "roll_events": [dict(row) for row in result.roll_events],
         },
         metrics={
             "total_pnl": str(metrics.total_pnl),

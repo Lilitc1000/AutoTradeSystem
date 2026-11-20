@@ -700,6 +700,17 @@ def _run_ir_job(
             symbol, timeframe, spec, data_label=f"{timeframe} 数据"
         )
         instruments.setdefault(symbol, get_instrument(symbol))
+    # 与 CODE/经典回测同源：主连拼接序列打真实合约标签，IR 换月才能识别
+    # ownership.contract == 事件 old_contract（设计 §13 BacktestRollAdapter）。
+    try:
+        contract_map = load_contract_map()
+    except ValidationError:
+        contract_map = None
+    if contract_map is not None:
+        bars = {
+            key: contract_map.apply_to_bars(rows, key[0])
+            for key, rows in bars.items()
+        }
     runtime = IrRuntime(
         instance_id=run_id,
         ir=ir,
@@ -710,7 +721,9 @@ def _run_ir_job(
         risk_per_trade_pct=spec.risk_per_trade_pct,
         lookahead_check=True,
     )
-    engine = IrBacktestEngine(runtime, bars)
+    # 换月默认 auto：与经典回测/实盘共用 RollPolicy（设计 §13 INV-ROLL-18）。
+    roll_book = _load_scoped_roll_book(spec)
+    engine = IrBacktestEngine(runtime, bars, roll_book=roll_book, roll_mode="auto")
     result = engine.run(
         progress_callback=progress_callback,
         cancel_check=cancel_check,
@@ -724,9 +737,23 @@ def _run_ir_job(
             initial_capital=spec.initial_capital,
             risk_per_trade_pct=spec.risk_per_trade_pct,
             lookahead_check=True,
+            roll_mode="auto",
         ),
         result=result,
     )
+
+
+def _load_scoped_roll_book(spec: BacktestJobSpec) -> RollBook:
+    """加载换月事件并按回测日期区间裁剪（经典/IR/CODE 回测同源）。"""
+    validated_path = DATA_ROOT / "roll_events_validated.json"
+    events_path = validated_path if validated_path.exists() else DATA_ROOT / "roll_events.json"
+    try:
+        roll_book = RollBook.load(events_path)
+    except ValidationError:
+        roll_book = RollBook({})
+    # R-11.3：限定日期区间时只保留区间内换月，避免历史换月在首根 bar 被批量
+    # 执行并 pause，同时让 roll_count/roll_events 统计与回测区间一致。
+    return roll_book.within(spec.start_date, spec.end_date)
 
 
 def _run_strategy_job(
@@ -753,16 +780,7 @@ def _run_strategy_job(
             symbol, spec.execution_interval, spec, data_label="执行数据"
         )
 
-    validated_path = DATA_ROOT / "roll_events_validated.json"
-    events_path = validated_path if validated_path.exists() else DATA_ROOT / "roll_events.json"
-    try:
-        roll_book = RollBook.load(events_path)
-    except ValidationError:
-        roll_book = RollBook({})
-    # R-11.3：限定日期区间时只保留区间内换月，避免历史换月在首根 bar 被批量
-    # 执行并 pause，同时让 roll_count/roll_events 统计与回测区间一致；
-    # adjust_bars 只用区间内后续事件（区间前事件不会 > 区间内 bar.ts），无需保留基准。
-    roll_book = roll_book.within(spec.start_date, spec.end_date)
+    roll_book = _load_scoped_roll_book(spec)
     try:
         contract_map = load_contract_map()
     except ValidationError:

@@ -33,10 +33,17 @@ ExHq API 增量换月事件（`roll_events.json`）→ tqsdk 校验（有凭证�
 （`roll_map=FAIL`），不改变核心维护结果。日志通过 `--status-json` 透传编排的真实
 子步骤状态 `roll_map=... roll_events=... validate=...`（含 `roll_events_skipped`），
 不再仅凭退出码把内部 SKIP 记成 OK。TQ 凭证只从环境继承，本进程不读取、不打印凭证值。
+
+换月检测（RC-G1）：核心维护成功且映射刷新完成后调用
+``trading.application.roll_service.run_detection``（每日 16:30，不新增轮询）。
+只读 validated 事件并生成 ``WAITING_EXEC_BAR``/``MANUAL_REQUIRED`` 计划，
+**不发任何订单**；刷新失败时只写 P1 ``ROLL_VALIDATED_UNAVAILABLE`` 不判定。
+检测异常不影响核心维护结果（写 P1 ``ROLL_DETECTION_FAILED`` + 日志）。
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -153,8 +160,12 @@ def _read_refresh_status(path: Path) -> dict[str, object]:
     return raw if isinstance(raw, dict) else {}
 
 
-def _refresh_roll_map(runner: Callable[[list[str]], bool], today: date) -> None:
+def _refresh_roll_map(runner: Callable[[list[str]], bool], today: date) -> bool:
     """核心维护成功后执行映射刷新；失败只记 ERROR，不影响核心结果。
+
+    返回 ``False`` 表示刷新流程失败（当日不得做换月判定）；``True`` 表示刷新
+    成功或无需刷新（此时沿用旧 validated 文件，由 detector 只判定当日事件；
+    旧事件不再重评）。README 的“刷新失败保留旧文件”语义不变。
 
     refresh_roll_data.py 内部继续执行 ExHq 增量与 validate；无凭证/校验失败时
     编排自身保留旧 `roll_events.json`/`roll_events_validated.json`。仅凭退出码会
@@ -164,7 +175,7 @@ def _refresh_roll_map(runner: Callable[[list[str]], bool], today: date) -> None:
     need, reason = should_refresh_roll_map(today)
     if not need:
         logger.info("roll_map=SKIP（%s）", reason)
-        return
+        return True
     fd, name = tempfile.mkstemp(prefix="roll_refresh_", suffix=".json")
     os.close(fd)
     status_path = Path(name)
@@ -178,10 +189,10 @@ def _refresh_roll_map(runner: Callable[[list[str]], bool], today: date) -> None:
 
     if not ok:
         logger.error("roll_map=FAIL（%s）——保留旧映射，核心维护结果不受影响", reason)
-        return
+        return False
     if not status:
         logger.info("roll_map=OK（%s）", reason)
-        return
+        return True
     parts = [
         f"{name}={status[name]}"
         for name in ("roll_map", "roll_events", "validate")
@@ -191,10 +202,12 @@ def _refresh_roll_map(runner: Callable[[list[str]], bool], today: date) -> None:
     if isinstance(skipped, int) and skipped:
         parts.append(f"roll_events_skipped={skipped}")
     summary = " ".join(parts) or "roll_map=OK"
-    if "FAIL" in {str(status.get(key)) for key in ("roll_map", "roll_events", "validate")}:
+    failed = "FAIL" in {str(status.get(key)) for key in ("roll_map", "roll_events", "validate")}
+    if failed:
         logger.error("%s（%s）——保留旧文件，核心维护结果不受影响", summary, reason)
     else:
         logger.info("%s（%s）", summary, reason)
+    return not failed
 
 
 def _configured_run_at() -> tuple[int, int]:
@@ -369,14 +382,64 @@ def _integrity_gate(today: date) -> bool:
     return True
 
 
+def _run_roll_detection(day: date, refresh_ok: bool) -> None:
+    """16:30 换月判定入口：只建计划（WAITING_EXEC_BAR），不发任何订单。
+
+    maintenance 是同步进程，DB/Redis 检测走 ``asyncio.run`` 一次性执行；
+    失败只写 P1 风险事件/日志，不改变核心维护结果（设计 §14.1 第 6 项）。
+    """
+    from futures_trading.trading.application import roll_service  # noqa: PLC0415
+    from futures_trading.trading.infrastructure.persistence.database import (  # noqa: PLC0415
+        database as db,
+    )
+
+    async def _run() -> dict[str, object]:
+        # 每次都 dispose：maintenance 长驻进程每天新建 event loop，全局 engine
+        # 的连接池绑定首个 loop，跨 loop 复用会报 "Event loop is closed"。
+        try:
+            return await roll_service.run_detection(day, refresh_ok=refresh_ok)
+        finally:
+            await db.dispose()
+
+    try:
+        summary = asyncio.run(_run())
+    except Exception as exc:  # noqa: BLE001 - 换月判定失败不得拖垮每日维护
+        error_text = str(exc)  # 绑定到闭包外，避免 B023（循环/异常变量晚绑定）
+        logger.error("roll_detect=FAIL（不影响核心维护）：%s", error_text)
+
+        async def _record_failure() -> None:
+            try:
+                await roll_service.record_detection_failure(day, error_text)
+            finally:
+                await db.dispose()
+
+        try:
+            asyncio.run(_record_failure())
+        except Exception as inner:  # noqa: BLE001 - DB 不可用时只留日志
+            logger.error("roll_detect=FAIL 写风险事件失败：%s", inner)
+        return
+    logger.info(
+        "roll_detect=OK events=%s planned=%s reused=%s manual=%s observations=%s errors=%s",
+        summary.get("events"),
+        summary.get("planned"),
+        summary.get("reused"),
+        summary.get("manual"),
+        summary.get("observations"),
+        summary.get("errors"),
+    )
+
+
 def daily_maintenance(
     runner: Callable[[list[str]], bool] = _run,
     control: Callable[[str], None] = _publish_control,
     today: date | None = None,
+    roll_detect: Callable[[date, bool], None] | None = None,
 ) -> bool:
-    """执行一次每日维护；runner/control/today 可注入以便单测替换。
+    """执行一次每日维护；runner/control/today/roll_detect 可注入以便单测替换。
 
     非交易日返回 True（无需维护，不算失败）；交易日历不可用返回 False（fail-closed）。
+    ``roll_detect`` 仅在核心维护成功后调用（传当日与 roll_map 刷新结果）；默认
+    ``None`` 保持旧行为，生产入口 ``main()`` 显式注入 ``_run_roll_detection``。
     """
     day = today or datetime.now().date()
     try:
@@ -432,10 +495,17 @@ def daily_maintenance(
     _log_summary(results)
     core_ok = all(results.values())
     # 9) 换月映射自动刷新（F-94）：只在核心维护成功后执行；失败不影响核心结果
-    if core_ok:
-        _refresh_roll_map(runner, day)
-    else:
+    if not core_ok:
         logger.info("roll_map=SKIP（核心维护失败，保留旧映射）")
+        return core_ok
+    refresh_ok = _refresh_roll_map(runner, day)
+    # 10) 换月检测（RC-G1）：只生成 WAITING_EXEC_BAR/MANUAL_REQUIRED 计划，不发单。
+    #     刷新失败时 detector 只写 P1 ROLL_VALIDATED_UNAVAILABLE，不猜测判定。
+    if roll_detect is not None:
+        try:
+            roll_detect(day, refresh_ok)
+        except Exception as exc:  # noqa: BLE001 - 判定失败不影响 maintenance 主流程
+            logger.error("roll_detect=FAIL（不影响核心维护）：%s", exc)
     return core_ok
 
 
@@ -456,7 +526,7 @@ def main() -> int:
         logger.info("距下次执行 %.1f 小时（%02d:%02d）", wait / 3600, run_at[0], run_at[1])
         time.sleep(wait)
         try:
-            daily_maintenance()
+            daily_maintenance(roll_detect=_run_roll_detection)
         except Exception as exc:  # noqa: BLE001 单日失败不退出进程（明天再试）
             logger.error("每日维护异常: %s", exc)
 

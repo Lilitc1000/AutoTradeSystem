@@ -550,6 +550,32 @@ async def _reserved_symbols_with_active_open(
     return {str(symbol) for symbol in rows}
 
 
+async def rolling_symbols(
+    session: AsyncSession, instance_id: str, account_id: int | None
+) -> frozenset[str]:
+    """该实例/账号正在换月（``rolling_plan_id`` 非空）的品种集合。
+
+    只读：供 ``strategy_core`` 每根 bar 刷新 runtime 门控；DB 异常必须向上抛，
+    调用方保持上一次门控值（fail-closed），不得当成"无换月"放行。
+    """
+    account_filter = (
+        StrategyPositionOwnership.account_id.is_(None)
+        if account_id is None
+        else StrategyPositionOwnership.account_id == account_id
+    )
+    rows = (
+        await session.execute(
+            select(StrategyPositionOwnership.symbol).where(
+                StrategyPositionOwnership.instance_id == instance_id,
+                account_filter,
+                StrategyPositionOwnership.released_at.is_(None),
+                StrategyPositionOwnership.rolling_plan_id.is_not(None),
+            )
+        )
+    ).scalars()
+    return frozenset(str(symbol) for symbol in rows)
+
+
 async def persist_ownership(
     session: AsyncSession,
     *,
@@ -922,5 +948,6 @@ __all__ = [
     "persist_runtime_progress",
     "persist_symbol_states",
     "reserve_open_ownership",
+    "rolling_symbols",
     "to_local_naive",
 ]

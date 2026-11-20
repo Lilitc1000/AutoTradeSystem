@@ -1,6 +1,7 @@
 # R1a 交易核心与账户（domain + application + persistence；每行一个 pytest 文件）
 # 实现者改交易/账户/策略相关模块时优先跑本组；R1 全量由 test/门禁跑。
 tests/domain/test_order.py
+tests/domain/test_roll_policy.py
 tests/domain/test_strategy_ir.py
 tests/application/test_fill_writer.py
 tests/application/test_projections.py
@@ -35,6 +36,8 @@ tests/application/test_strategy_ir_validate.py
 tests/application/test_strategy_ir_legacy.py
 tests/application/test_strategy_runtime_retired.py
 tests/application/test_strategy_ir_backtest.py
+tests/application/test_strategy_ir_roll.py
+tests/infrastructure/test_backtest_roll.py
 tests/application/test_strategy_ir_runtime.py
 tests/application/test_strategy_live_runtime.py
 tests/application/test_strategy_live_execution.py
@@ -47,3 +50,9 @@ tests/application/test_backtest_service_ir.py
 tests/infrastructure/test_timeline_store.py
 tests/application/test_backtest_timeline_isolation.py
 tests/application/test_strategy_state_service.py
+tests/application/test_roll_api.py
+tests/application/test_roll_detector.py
+tests/application/test_roll_service.py
+tests/application/test_roll_executor.py
+tests/application/test_roll_protective.py
+tests/application/test_roll_ownership.py

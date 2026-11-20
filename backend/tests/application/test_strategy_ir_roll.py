@@ -1,0 +1,429 @@
+"""IR 回测换月：RollPolicy 注入、ownership/保护单价差迁移、报告与经典引擎一致。"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any
+
+from futures_trading.common.instrument_registry import get_instrument
+from futures_trading.common.types import Price, Quantity
+from futures_trading.trading.application.dtos import Bar
+from futures_trading.trading.application.roll import RollBook, RollEvent
+from futures_trading.trading.application.strategy_ir_backtest import (
+    IrBacktestConfig,
+    IrBacktestEngine,
+    IrBacktestResult,
+    build_ir_report,
+)
+from futures_trading.trading.application.strategy_ir_runtime import IrRuntime
+from futures_trading.trading.domain.model.order import Offset, Order, PriceType
+from futures_trading.trading.domain.model.signal import Direction
+from futures_trading.trading.domain.model.strategy import StrategyType
+from futures_trading.trading.domain.strategy_ir.validator import validate_ir
+from futures_trading.trading.infrastructure.backtest.backtest_broker import BacktestBroker
+from futures_trading.trading.infrastructure.backtest.engine import (
+    BacktestConfig,
+    BacktestEngine,
+)
+from futures_trading.trading.infrastructure.backtest.market_data import BacktestMarketData
+
+BASE = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
+ROLL_TS = BASE + timedelta(minutes=20)
+
+
+def _bar(
+    symbol: str,
+    minutes: int,
+    ts: datetime,
+    price: str,
+    *,
+    contract: str,
+) -> Bar:
+    value = Decimal(price)
+    return Bar(
+        symbol=symbol,
+        interval_minutes=minutes,
+        ts=ts,
+        open=value,
+        high=value + Decimal("5"),
+        low=value - Decimal("5"),
+        close=value,
+        volume=Decimal("100"),
+        contract=contract,
+    )
+
+
+def _execution_bars() -> list[Bar]:
+    rows: list[Bar] = []
+    for index in range(40):
+        contract = "rb2510" if index < 20 else "rb2605"
+        price = "3500" if index < 20 else "3600"
+        rows.append(
+            _bar(
+                "rb",
+                1,
+                BASE + timedelta(minutes=index),
+                price,
+                contract=contract,
+            )
+        )
+    return rows
+
+
+def _plan() -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "source": "form_generated",
+        "universe": {"mode": "symbols", "symbols": ["rb"]},
+        "timeframes": {"execution": "1m", "evaluation": ["15m"]},
+        "rules": [
+            {
+                "id": "s1",
+                "name": "规则 s1",
+                "summary": "换月测试",
+                "execution": {"timeframe": "1m", "mode": "next_open"},
+            }
+        ],
+    }
+
+
+def _ir(
+    *,
+    actions: list[dict[str, Any]] | None = None,
+    cmp: str = "GT",
+    right: str = "0",
+    lots: int = 1,
+    risk: dict[str, Any] | None = None,
+    state_machine: dict[str, Any] | None = None,
+    cooldown: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    rule: dict[str, Any] = {
+        "id": "s1",
+        "timeframes": ["15m"],
+        "evaluate_on": ["15m"],
+        "conditions": {
+            "op": "CMP",
+            "left": {"kind": "BAR_FIELD", "field": "close", "tf": "15m"},
+            "cmp": cmp,
+            "right": {"kind": "CONST", "value": right},
+        },
+        "actions": actions
+        if actions is not None
+        else [{"type": "OPEN", "direction": "LONG", "lots": lots}],
+        "execution": {"mode": "next_open"},
+        "cooldown": cooldown
+        or {"after_open_bars": 0, "after_close_bars": 0, "scope": "entry"},
+        "params": {},
+    }
+    if state_machine is not None:
+        rule["state_machine"] = state_machine
+    ir: dict[str, Any] = {
+        "schema_version": 1,
+        "universe": {"mode": "symbols", "symbols": ["rb"]},
+        "timeframes": {"execution": "1m", "evaluation": ["15m"]},
+        "rules": [rule],
+        "position_policy": {
+            "ownership": "open_rule",
+            "reverse": False,
+            "stack": False,
+            "adopt_external": False,
+            "max_open_per_symbol": 1,
+        },
+    }
+    if risk is not None:
+        ir["risk"] = risk
+    return ir
+
+
+def _roll_book() -> RollBook:
+    return RollBook(
+        {
+            "rb": [
+                RollEvent(
+                    symbol="rb",
+                    ts=ROLL_TS,
+                    old_contract="rb2510",
+                    new_contract="rb2605",
+                    old_price=Decimal("3500"),
+                    new_price=Decimal("3600"),
+                    source="l7_l8",
+                    verified=True,
+                )
+            ]
+        }
+    )
+
+
+def _run_ir(
+    *,
+    actions: list[dict[str, Any]] | None = None,
+    cmp: str = "GT",
+    right: str = "0",
+    roll_mode: str = "auto",
+    lots: int = 1,
+    risk: dict[str, Any] | None = None,
+    state_machine: dict[str, Any] | None = None,
+    cooldown: dict[str, Any] | None = None,
+    evaluation_bars: list[Bar] | None = None,
+    position_cap: str | None = None,
+) -> tuple[IrRuntime, IrBacktestResult]:
+    plan = _plan()
+    ir = validate_ir(
+        _ir(
+            actions=actions,
+            cmp=cmp,
+            right=right,
+            lots=lots,
+            risk=risk,
+            state_machine=state_machine,
+            cooldown=cooldown,
+        ),
+        plan=plan,
+    ).normalized_ir
+    bars = {
+        ("rb", "15m"): evaluation_bars
+        or [
+            _bar("rb", 15, BASE, "3500", contract="rb2510"),
+        ],
+        ("rb", "1m"): _execution_bars(),
+    }
+    runtime = IrRuntime(
+        instance_id="ir-roll",
+        ir=ir,
+        plan=plan,
+        bars=bars,
+        instruments={"rb": get_instrument("rb")},
+        initial_capital=Decimal("1000000"),
+        risk_per_trade_pct=Decimal("0.01"),
+        position_cap_per_symbol=(
+            Quantity(Decimal(position_cap)) if position_cap is not None else None
+        ),
+    )
+    result = IrBacktestEngine(
+        runtime,
+        bars,
+        roll_book=_roll_book(),
+        roll_mode=roll_mode,
+    ).run()
+    return runtime, result
+
+
+def _classic_engine() -> BacktestEngine:
+    instrument = get_instrument("rb")
+    bars = _execution_bars()
+    engine = BacktestEngine(
+        BacktestConfig(strategy_type=StrategyType.TREND_ATR, universe=("rb",), params={}),
+        BacktestMarketData({"rb": bars}),
+        BacktestBroker(initial_capital=Decimal("1000000"), instruments={"rb": instrument}),
+        {"rb": instrument},
+    )
+    order = Order(
+        order_id="seed-open",
+        idempotency_key="seed-open",
+        instance_id=engine.instance.instance_id,
+        contract="rb2510",
+        symbol="rb",
+        direction=Direction.LONG,
+        offset=Offset.OPEN,
+        quantity=Quantity(Decimal("1")),
+        price_type=PriceType.MARKET,
+    )
+    engine.broker.force_fill(order, order.quantity, Price(Decimal("3500")), BASE)
+    engine._apply_fills([order])  # noqa: SLF001 - 测试同步 instance 账本
+    return engine
+
+
+class TestIrRoll:
+    def test_auto_roll_migrates_ownership_to_new_contract(self) -> None:
+        runtime, result = _run_ir()
+        assert len(result.roll_events) == 1
+        event = result.roll_events[0]
+        assert event["status"] == "EXECUTED"
+        assert event["old_contract"] == "rb2510"
+        assert event["new_contract"] == "rb2605"
+        assert event["direction"] == "LONG"
+        assert Decimal(str(event["qty"])) == Decimal("1")
+        assert event["cost"] == "NOT_APPLICABLE"
+        # 无 IR risk / 实例上限：显式记录来源，不静默当作有上限。
+        assert event["position_cap_source"] == "NOT_CONFIGURED"
+        # 事件后第一根执行 bar 的 open 成交，不是事件 bar 本身。
+        assert event["exec_bar_ts"] == (BASE + timedelta(minutes=21)).isoformat()
+
+        ownership = runtime.ownership["rb"]
+        assert ownership.contract == "rb2605"
+        assert ownership.remaining_qty == Decimal("1")
+        assert runtime.trades[-2]["offset"] == "CLOSE"
+        assert runtime.trades[-1]["offset"] == "OPEN"
+        assert runtime.trades[-1]["contract"] == "rb2605"
+        # INV-ROLL-11：平旧不触发普通 FLAT 释放，开新也不重复 ACQUIRED。
+        assert [
+            event for event in result.events if event.event_type == "OWNERSHIP_RELEASED"
+        ] == []
+        assert (
+            len(
+                [
+                    event
+                    for event in result.events
+                    if event.event_type == "OWNERSHIP_ACQUIRED"
+                ]
+            )
+            == 1
+        )
+
+        report = build_ir_report(
+            config=IrBacktestConfig(
+                run_id="ir-roll",
+                plan=_plan(),
+                ir=validate_ir(_ir(), plan=_plan()).normalized_ir,
+            ),
+            result=result,
+        )
+        assert report.config["roll_mode"] == "auto"
+        assert len(report.config["roll_events"]) == 1
+
+    def test_roll_mode_none_keeps_contract(self) -> None:
+        runtime, result = _run_ir(roll_mode="none")
+        assert result.roll_events == []
+        assert runtime.ownership["rb"].contract == "rb2510"
+
+    def test_no_position_records_explicit_status(self) -> None:
+        # 条件永不成立 → 无持仓，换月不得静默跳过。
+        _runtime, result = _run_ir(cmp="GT", right="99999")
+        assert result.roll_events[0]["status"] == "NO_POSITION"
+
+    def test_protective_triggers_migrate_by_spread(self) -> None:
+        actions = [
+            {
+                "type": "OPEN",
+                "direction": "LONG",
+                "lots": 1,
+                "stop": {"kind": "FIXED", "value": "100"},
+                "take_profit": {"kind": "FIXED", "value": "200"},
+            }
+        ]
+        runtime, result = _run_ir(actions=actions)
+        assert result.roll_events[0]["status"] == "EXECUTED"
+        migrated = [
+            event for event in result.events if event.event_type == "PROTECTION_MIGRATED"
+        ]
+        assert len(migrated) == 1
+        payload = migrated[0].payload
+        new_fill_avg = Decimal(str(payload["new_fill_avg"]))
+        old_avg = Decimal("3501")  # 旧仓成交价 = 3500 + 1 tick 滑点
+        assert Decimal(str(payload["stop_price"])) == new_fill_avg - (
+            old_avg - Decimal("3401")
+        )
+        assert Decimal(str(payload["take_profit_price"])) == new_fill_avg + (
+            Decimal("3701") - old_avg
+        )
+        assert runtime.ownership["rb"].contract == "rb2605"
+
+    def test_two_engines_share_roll_event_bar_and_direction(self) -> None:
+        _runtime, ir_result = _run_ir()
+        classic_result = _classic_engine().run()
+
+        assert len(ir_result.roll_events) == len(classic_result.roll_events) == 1
+        ir_event = ir_result.roll_events[0]
+        classic_event = classic_result.roll_events[0]
+        assert ir_event["direction"] == classic_event["direction"] == "LONG"
+        assert ir_event["exec_bar_ts"] == classic_event["exec_bar_ts"]
+        assert ir_event["exec_bar_ts"] == (BASE + timedelta(minutes=21)).isoformat()
+        assert Decimal(str(ir_event["qty"])) == Decimal(str(classic_event["qty"]))
+
+
+def _always_true() -> dict[str, Any]:
+    return {
+        "op": "CMP",
+        "left": {"kind": "CONST", "value": "1"},
+        "cmp": "GT",
+        "right": {"kind": "CONST", "value": "0"},
+    }
+
+
+def _open_then_close_machine() -> dict[str, Any]:
+    """FLAT→IN_POSITION 开多，下一次评估 IN_POSITION→FLAT 平仓。"""
+    cond = _always_true()
+    return {
+        "initial": "FLAT",
+        "states": {
+            "FLAT": {
+                "on": [
+                    {
+                        "to": "IN_POSITION",
+                        "when": cond,
+                        "actions": [
+                            {"type": "OPEN", "direction": "LONG", "lots": 1}
+                        ],
+                    }
+                ]
+            },
+            "IN_POSITION": {
+                "on": [
+                    {
+                        "to": "FLAT",
+                        "when": cond,
+                        "actions": [{"type": "CLOSE", "scope": "rule"}],
+                    }
+                ]
+            },
+        },
+    }
+
+
+class TestIrRollOwnershipAndCooldown:
+    def test_roll_does_not_write_close_cooldown(self) -> None:
+        """换月平旧不写 cooldown.last_close_index：N 根内策略 CLOSE 不误拦。"""
+        evaluation_bars = [
+            _bar("rb", 15, BASE, "3500", contract="rb2510"),
+            _bar(
+                "rb",
+                15,
+                BASE + timedelta(minutes=15),
+                "3600",
+                contract="rb2605",
+            ),
+        ]
+        runtime, result = _run_ir(
+            actions=[],
+            state_machine=_open_then_close_machine(),
+            cooldown={"after_open_bars": 0, "after_close_bars": 15, "scope": "all"},
+            evaluation_bars=evaluation_bars,
+        )
+        # 换月按下一根执行 bar 成功成交。
+        assert result.roll_events[0]["status"] == "EXECUTED"
+        # 换月在 BASE+21 成交（index=21），规则 CLOSE 在 close BASE+30 评估
+        # （index=30，相差 9 ≤ 15）。若换月误写 last_close_index，会被拦下。
+        closes = [
+            trade
+            for trade in result.trades
+            if trade["contract"] == "rb2605" and trade["offset"] == "CLOSE"
+        ]
+        assert len(closes) == 1
+        assert "rb" not in runtime.ownership
+
+    def test_roll_reduced_by_ir_risk_position_cap(self) -> None:
+        """IR risk.max_symbol_margin_pct 反推单品种上限余额并缩量新仓。"""
+        # rb：乘数 10、保证金率 0.12；新合约执行 open=3600 → 1 手占用 4320。
+        # 100 万资金 × 0.432% = 4320 → 上限 1 手，旧仓 2 手需缩量 1 手。
+        runtime, result = _run_ir(
+            lots=2, risk={"max_symbol_margin_pct": "0.00432"}
+        )
+        event = result.roll_events[0]
+        assert event["status"] == "EXECUTED"
+        assert event["position_cap_source"] == "IR_RISK_MARGIN"
+        assert Decimal(str(event["qty"])) == Decimal("2")
+        assert Decimal(str(event["close_qty"])) == Decimal("2")
+        assert Decimal(str(event["open_qty"])) == Decimal("1")
+        assert Decimal(str(event["reduced_qty"])) == Decimal("1")
+        assert "ROLL_REDUCED_BY_POSITION_LIMIT" in event["blocked_reasons"]
+        ownership = runtime.ownership["rb"]
+        assert ownership.contract == "rb2605"
+        assert ownership.remaining_qty == Decimal("1")
+
+    def test_roll_reduced_by_explicit_position_cap(self) -> None:
+        _runtime, result = _run_ir(lots=2, position_cap="1")
+        event = result.roll_events[0]
+        assert event["position_cap_source"] == "INSTANCE_RISK_LIMITS"
+        assert Decimal(str(event["open_qty"])) == Decimal("1")
+        assert Decimal(str(event["reduced_qty"])) == Decimal("1")

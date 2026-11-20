@@ -13,19 +13,31 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 from ....common.types import ZERO, Money, Price, Quantity
 from ...application.dtos import Bar, OrderCommand
 from ...application.signal_pipeline import SignalOutcome, SignalPipeline
 from ...application.strategy import SignalGenerator, make_generator
-from ...domain.model.instrument import Instrument, is_contract_of
+from ...domain.model.instrument import (
+    SHFE_LIKE_EXCHANGES,
+    Instrument,
+    is_contract_of,
+)
 from ...domain.model.order import Offset, Order, PriceType
 from ...domain.model.portfolio import Portfolio, PortfolioConstraints
 from ...domain.model.position import Fill
 from ...domain.model.signal import Direction
 from ...domain.model.strategy import InstanceMode, StrategyInstance, StrategyType
+from ...domain.roll_policy import (
+    ROLL_LEG_GROUP_STRATEGY,
+    ROLL_OFFSET_CLOSE,
+    ROLL_OFFSET_CLOSE_TODAY,
+    ROLL_OFFSET_CLOSE_YESTERDAY,
+    RollInput,
+    RollPolicy,
+)
 from ...domain.service.risk_engine import RiskEngine
 from .backtest_broker import BacktestBroker
 from .clock import BacktestClock
@@ -49,6 +61,9 @@ class BacktestConfig:
     commission_per_lot: Decimal = Decimal("10")
     # 回测默认按“下一根 bar 开盘价 + 滑点”市价成交；实盘链路仍用限价单。
     execution_price_type: PriceType = PriceType.MARKET
+    # 换月新仓的策略单品种上限余额（None 表示不缩量）。超限部分只缩新仓，
+    # 旧仓仍全部平掉（INV-ROLL-4/23）；差额写 ROLL_REDUCED_BY_POSITION_LIMIT。
+    position_cap_per_symbol: Quantity | None = None
 
 
 class BacktestCancelled(Exception):
@@ -64,6 +79,26 @@ class BacktestResult:
     outcomes: list[SignalOutcome] = field(default_factory=list)
     final_equity: Decimal = ZERO
     bars_processed: int = 0
+    # 换月事件（设计 §13：与实盘 roll_plans 同构；成本模型未接入时
+    # ``cost`` 固定 NOT_APPLICABLE，禁止填 0 冒充真实成本）。
+    roll_events: list[dict[str, object]] = field(default_factory=list)
+
+
+@dataclass
+class _PendingRoll:
+    """已提交、等待下一根 bar 成交的换月事件（用于回填成交价/执行 bar）。
+
+    ``*_seen`` 按订单记录已计入的累计成交量，``*_notional`` 记录成交额；
+    SHFE 平今/平昨双桶必须累计并做成交额加权，不能互相覆盖。
+    """
+
+    event: dict[str, object]
+    close_order_ids: list[str] = field(default_factory=list)
+    open_order_ids: list[str] = field(default_factory=list)
+    close_seen: dict[str, Decimal] = field(default_factory=dict)
+    open_seen: dict[str, Decimal] = field(default_factory=dict)
+    close_notional: Decimal = Decimal("0")
+    open_notional: Decimal = Decimal("0")
 
 
 def ts_id(bar: Bar) -> str:
@@ -89,6 +124,10 @@ class BacktestEngine:
         self.clock = clock or BacktestClock(market_data.timeline[0])
         self.risk_engine = RiskEngine()
         self.pipeline = SignalPipeline(self.risk_engine, broker, instruments)
+        self.roll_policy = RollPolicy()
+        self._roll_events: list[dict[str, object]] = []
+        self._pending_rolls: list[_PendingRoll] = []
+        self._roll_blocked: set[tuple[str, str, str]] = set()
 
         self.instance = StrategyInstance(
             instance_id="bt-1",
@@ -145,7 +184,7 @@ class BacktestEngine:
             # 2. 先撮合上一事件提交的挂单：本根 bar 的 open 就是信号后的
             #    第一个可成交价；限价单再用 high/low 判断是否穿透。
             filled = self.broker.on_bar_all(bars_now)
-            self._apply_fills(filled)
+            self._apply_fills(filled, bars_now)
 
             # 3. 换约移仓（本事件发现 contract 变化 + 有持仓 → 平旧开新，
             #    订单同样等下一根 bar 成交）
@@ -190,48 +229,134 @@ class BacktestEngine:
 
         if progress_callback is not None and last_pct < 100:
             progress_callback(100)
+        self._finalize_pending_rolls()
         result.trades = list(self.broker.trade_log)
         result.final_equity = Decimal(self.broker.equity(last_prices))
+        result.roll_events = [dict(row) for row in self._roll_events]
         return result
 
     # ---- 内部 ----
 
     def _rollover(self, bars_now: dict[str, Bar]) -> None:
-        """换约移仓：主力合约切换时把持仓从旧合约搬到新合约。
+        """换约移仓：bar 的 contract 变化 → ``RollPolicy`` 决策 → 提交平旧/开新。
 
-        回测用的是主力连续序列（每根 bar 带 contract——来源合约）。当 bar 的
-        contract 与已持仓合约不同，说明发生了换约：机械地**平旧开新**
-        （数量一致、按当前 bar 真实价成交），手续费与滑点由 broker 正常计入
-        ——移仓是真实成本，不计会高估策略收益。
+        语义保留“事件 bar 提交、下一根 bar 开盘成交”（与既有经典回测一致）：
+        本事件发现来源合约变化，只提交 MARKET 单，等待下一根 bar 的 open 撮合；
+        因此 16:30 后不会立即成交。数量/方向/缩量/保护单判定全部由
+        ``RollPolicy`` 产出（INV-ROLL-18/22），这里只做执行映射。
         """
         for symbol, bar in bars_now.items():
             new_contract = getattr(bar, "contract", "") or ""
             if not is_contract_of(symbol, new_contract):
                 continue  # 无有效合约信息（TDX L8 / tqsdk 连续合约）时不移仓
-            for position in self.instance.open_positions():
+            for position in list(self.instance.open_positions()):
                 if not is_contract_of(symbol, position.contract):
                     continue
                 if position.contract == new_contract:
                     continue
-                reverse = Direction.SHORT if position.direction is Direction.LONG else Direction.LONG
-                for direction, offset, contract in (
-                    (reverse, Offset.CLOSE, position.contract),
-                    (position.direction, Offset.OPEN, new_contract),
-                ):
-                    self.broker.submit(
+                decision_ts = bar.ts + timedelta(minutes=bar.interval_minutes)
+                instrument = self.instruments.get(symbol) or self.instruments.get(
+                    position.contract
+                )
+                shfe_like = (
+                    instrument.exchange in SHFE_LIKE_EXCHANGES
+                    if instrument is not None
+                    else None
+                )
+                decision = self.roll_policy.decide(
+                    RollInput(
+                        symbol=symbol,
+                        old_contract=position.contract,
+                        new_contract=new_contract,
+                        direction=position.direction,
+                        net_qty=position.quantity,
+                        strategy_qty=position.quantity,
+                        manual_qty=Quantity(ZERO),
+                        today_qty=position.today_quantity,
+                        yesterday_qty=position.yesterday_quantity,
+                        position_cap_remaining=self.config.position_cap_per_symbol,
+                        cost_basis_price=position.avg_price,
+                        quote_ready=True,
+                        shfe_like=shfe_like,
+                    )
+                )
+                event: dict[str, object] = {
+                    "symbol": symbol,
+                    "old_contract": position.contract,
+                    "new_contract": new_contract,
+                    "ts": decision_ts.isoformat(),
+                    "event_ts": decision_ts.isoformat(),
+                    "decision_ts": decision_ts.isoformat(),
+                    "exec_bar_ts": None,
+                    "qty": str(decision.planned_qty),
+                    "direction": str(position.direction),
+                    "close_qty": str(decision.close_qty),
+                    "open_qty": str(decision.open_qty),
+                    "close_price": None,
+                    "open_price": None,
+                    "reduced_qty": str(decision.reduced_qty),
+                    "cost": "NOT_APPLICABLE",
+                    "cost_basis_source": decision.cost_basis_source,
+                    "filled_close_qty": "0",
+                    "filled_open_qty": "0",
+                    "trigger_source": "backtest",
+                    "status": decision.initial_status,
+                    "blocked_reasons": list(decision.blocked_reasons),
+                }
+                key = (symbol, position.contract, new_contract)
+                if decision.manual_required or not decision.executable or decision.close_qty <= ZERO:
+                    # 数据不合法/归属不一致：记录一次并停止，不静默跳过，
+                    # 也不提交半成品计划（设计 §3 INV-ROLL-20）。
+                    if key not in self._roll_blocked:
+                        self._roll_blocked.add(key)
+                        self._roll_events.append(event)
+                    continue
+                pending = _PendingRoll(event=event)
+                reverse = (
+                    Direction.SHORT if position.direction is Direction.LONG else Direction.LONG
+                )
+                # 先平旧：顺序写入 broker.orders，保证下一根 bar 先撮合平仓。
+                for close_leg in decision.close_legs:
+                    offset = _ROLL_OFFSET_TO_ORDER[close_leg.offset]
+                    order = self.broker.submit(
                         OrderCommand(
                             instance_id=self.instance.instance_id,
-                            contract=contract,
+                            contract=position.contract,
                             symbol=symbol,
-                            direction=direction,
+                            direction=reverse,
                             offset=offset,
-                            quantity=position.quantity,
+                            quantity=close_leg.quantity,
                             price_type=PriceType.MARKET,
-                            signal_id=f"rollover-{position.contract}-{ts_id(bar)}",
+                            signal_id=(
+                                f"rollover-close-{position.contract}-{ts_id(bar)}"
+                                f"-{close_leg.offset}"
+                            ),
                         )
                     )
+                    pending.close_order_ids.append(order.order_id)
+                for open_leg in decision.open_legs:
+                    if open_leg.leg_group != ROLL_LEG_GROUP_STRATEGY:
+                        continue
+                    order = self.broker.submit(
+                        OrderCommand(
+                            instance_id=self.instance.instance_id,
+                            contract=new_contract,
+                            symbol=symbol,
+                            direction=position.direction,
+                            offset=Offset.OPEN,
+                            quantity=open_leg.quantity,
+                            price_type=PriceType.MARKET,
+                            signal_id=f"rollover-open-{new_contract}-{ts_id(bar)}",
+                        )
+                    )
+                    pending.open_order_ids.append(order.order_id)
+                event["status"] = "EXECUTING"
+                self._roll_events.append(event)
+                self._pending_rolls.append(pending)
 
-    def _apply_fills(self, filled: list[Order]) -> None:
+    def _apply_fills(
+        self, filled: list[Order], bars_now: dict[str, Bar] | None = None
+    ) -> None:
         for order in filled:
             if order.avg_fill_price is None:
                 continue
@@ -256,6 +381,88 @@ class BacktestEngine:
                     )
                     if existing.is_flat():
                         self.instance.close_position(order.contract)
+            self._record_roll_fill(order, bars_now)
+
+    def _record_roll_fill(
+        self, order: Order, bars_now: dict[str, Bar] | None = None
+    ) -> None:
+        """把换月订单的实际成交价/执行 bar 回填到事件（报告可复核）。"""
+        for pending in self._pending_rolls:
+            event = pending.event
+            if order.order_id not in (*pending.close_order_ids, *pending.open_order_ids):
+                continue
+            bar = bars_now.get(order.symbol) if bars_now else None
+            if bar is not None:
+                event["exec_bar_ts"] = bar.ts.isoformat()
+            is_close = order.order_id in pending.close_order_ids
+            seen = pending.close_seen if is_close else pending.open_seen
+            previous = seen.get(order.order_id, ZERO)
+            current = Decimal(order.filled_quantity)
+            price = order.avg_fill_price
+            if current > previous and price is not None:
+                delta = current - previous
+                seen[order.order_id] = current
+                if is_close:
+                    pending.close_notional += delta * Decimal(price)
+                else:
+                    pending.open_notional += delta * Decimal(price)
+            close_qty = sum(pending.close_seen.values(), ZERO)
+            open_qty = sum(pending.open_seen.values(), ZERO)
+            if close_qty > ZERO:
+                event["filled_close_qty"] = str(close_qty)
+                event["close_price"] = str(pending.close_notional / close_qty)
+            if open_qty > ZERO:
+                event["filled_open_qty"] = str(open_qty)
+                event["open_price"] = str(pending.open_notional / open_qty)
+            planned_close = Decimal(str(event.get("close_qty") or "0"))
+            planned_open = Decimal(str(event.get("open_qty") or "0"))
+            if close_qty >= planned_close and (
+                planned_open <= ZERO or open_qty >= planned_open
+            ):
+                event["status"] = "EXECUTED"
+                self._pending_rolls.remove(pending)
+            elif close_qty > ZERO or open_qty > ZERO:
+                event["status"] = "PARTIAL"
+            return
+
+    def _finalize_pending_rolls(self) -> None:
+        """最后一根 bar 提交、已无后续 bar 撮合的换月按实际成交收敛终态。
+
+        回测结束时不得把事件留在 ``EXECUTING``：没有任何成交 → ``UNFILLED``；
+        部分成交 → ``PARTIAL``；全部成交 → ``EXECUTED``（成交数量写入事件，
+        报告可见），避免“看似执行中”的假终态。
+        """
+        for pending in list(self._pending_rolls):
+            event = pending.event
+            close_filled = sum(
+                (self._filled_qty(order_id) for order_id in pending.close_order_ids),
+                ZERO,
+            )
+            open_filled = sum(
+                (self._filled_qty(order_id) for order_id in pending.open_order_ids),
+                ZERO,
+            )
+            event["filled_close_qty"] = str(close_filled)
+            event["filled_open_qty"] = str(open_filled)
+            if close_filled > ZERO and pending.close_notional > ZERO:
+                event["close_price"] = str(pending.close_notional / close_filled)
+            if open_filled > ZERO and pending.open_notional > ZERO:
+                event["open_price"] = str(pending.open_notional / open_filled)
+            planned_close = Decimal(str(event.get("close_qty") or "0"))
+            planned_open = Decimal(str(event.get("open_qty") or "0"))
+            if close_filled >= planned_close and (
+                planned_open <= ZERO or open_filled >= planned_open
+            ):
+                event["status"] = "EXECUTED"
+            elif close_filled > ZERO or open_filled > ZERO:
+                event["status"] = "PARTIAL"
+            else:
+                event["status"] = "UNFILLED"
+            self._pending_rolls.remove(pending)
+
+    def _filled_qty(self, order_id: str) -> Decimal:
+        order = self.broker.query(order_id)
+        return Decimal(order.filled_quantity) if order is not None else ZERO
 
     @staticmethod
     def _atr_of(history: list[Bar]) -> Decimal:
@@ -271,6 +478,13 @@ class BacktestEngine:
         ]
         atr = sum(trs, Decimal("0")) / Decimal(len(trs))
         return atr if atr > ZERO else Decimal("1")
+
+
+_ROLL_OFFSET_TO_ORDER = {
+    ROLL_OFFSET_CLOSE: Offset.CLOSE,
+    ROLL_OFFSET_CLOSE_TODAY: Offset.CLOSE_TODAY,
+    ROLL_OFFSET_CLOSE_YESTERDAY: Offset.CLOSE_YESTERDAY,
+}
 
 
 __all__ = [
