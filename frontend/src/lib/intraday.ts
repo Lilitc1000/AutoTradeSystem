@@ -6,6 +6,10 @@
  * ❌ 不要只画订阅后的 tick：夜盘 21:00 到页面打开前的左侧会整段空白（F-72）。
  * ❌ 不要把往日 bar 混进当前交易日（任务明确「保持当前/最近交易日」）。
  * ❌ 不要用自然日零点截取（会漏夜盘）；不要用 tick 覆盖同分钟的 bar（重复点）。
+ * ❌ 不要用 `ticks[0]` 反推目标交易日：KeepAlive/断线重连后 tickSeries 可能残留
+ *    上一交易日的点，会把目标日改写成旧交易日（当前日 bars 全被丢弃）。
+ * ✅ tick 先按「交易分钟」聚合（同分钟只留最后一笔），再与 bars 拼接：x 轴是交易
+ *    分钟坐标，同分钟多个点只会叠在同一 x 上（hover 多行、价格线回折）。
  */
 import type { BarRow } from "../api/market";
 import { currentTradingDay } from "./trading_sessions";
@@ -71,14 +75,19 @@ export function buildIntraday(params: {
   const now = params.now ?? new Date();
   const { start, end, base } = currentTradingDay(params.symbol, now);
 
-  // 实时 tick：只取当前交易日区间（tickSeries 只在订阅后积累，跨日重开页面会清空）
-  const tickMap = new Map<number, IntradayTick>();
+  // 实时 tick：先按交易分钟聚合（同分钟只留最后一笔价格/均价/累计量），再过滤当前
+  // 交易日窗口。tickSeries 在 KeepAlive/断线重连后可能残留上一交易日的点，必须丢弃，
+  // 否则会污染目标日（旧日 tick 混进当前分时）。
+  const byMinute = new Map<number, IntradayTick>();
   for (const tick of params.ticks ?? []) {
     if (!Number.isFinite(tick.ts) || tick.ts < start || tick.ts > end) continue;
     if (!Number.isFinite(tick.price)) continue;
-    tickMap.set(tick.ts, tick);
+    byMinute.set(Math.floor(tick.ts / MINUTE_MS), tick);
   }
-  const ticks = [...tickMap.values()].sort((a, b) => a.ts - b.ts);
+  // 分钟键数值排序（聚合后最多数百个），避免对原始 tick 全量排序 + Date parse。
+  const ticks = [...byMinute.entries()]
+    .sort((left, right) => left[0] - right[0])
+    .map((entry) => entry[1]);
 
   // 1m 优先；1m 缺失才回退 5m（两者并存时不可合并——同一时段会重复画点）
   // 输入先切最近窗口：store 可能持有 20k 历史，分时只用尾部。
@@ -125,13 +134,11 @@ export function buildIntraday(params: {
     return dayDates.includes(midnight) ? midnight : null;
   };
 
-  // 目标交易日：有实时 tick 时以 tick 所属交易日为准（当前交易日优先）；
-  // 纯历史（休市）时取当前交易日，缺失则取最近一个更早的交易日。
-  const tickTd = ticks.length > 0 ? tdOf(ticks[0].ts) : null;
+  // 目标交易日固定以 currentTradingDay 的 base 为准：tick 已按当前窗口过滤，
+  // 纯历史（休市）时才回退最近更早的交易日。
+  // ❌ 不要用 ticks[0] 反推 target——旧交易日残留 tick 会把当前日 bars 全部丢掉。
   let target: number;
-  if (tickTd !== null) {
-    target = tickTd;
-  } else if (tdays.includes(base)) {
+  if (ticks.length > 0 || tdays.includes(base)) {
     target = base;
   } else {
     const earlier = tdays.filter((day) => day <= base);

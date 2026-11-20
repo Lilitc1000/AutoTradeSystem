@@ -2,9 +2,11 @@
  *
  * 列表原先只读 `item.today_closes`（后端 5m 快照，最多 30 秒才更新一次），
  * 盘中看不到最近走势。这里把订阅后的实时 tick 追加到历史末尾：
+ *  - 历史 `today_closes/today_ts` 先按**当前交易日窗口**（`currentTradingDay` 的 start/end）
+ *    过滤，旧交易日的历史整段丢弃（页面跨日/KeepAlive 后快照可能还是上一交易日的）；
  *  - 有历史序列时，只追加 **晚于最后一根历史** 的 tick（历史已覆盖的分钟不重复画）；
- *  - 没有可用历史时间戳（无历史，或 today_ts 缺失/与 today_closes 长度不一致）时，用当前
- *    交易日窗口过滤 tickSeries（避免上个交易日的旧点混入）；
+ *  - 没有可用历史时间戳（过滤后无历史，或 today_ts 缺失/与 today_closes 长度不一致）时，
+ *    用当前交易日窗口过滤 tickSeries（避免上个交易日的旧点混入）；
  *  - tick 按分钟去重（同一分钟保留最后一个价格），并限制总点数（列表 86 品种 × 多点，
  *    必须限制内存/路径长度）。
  *
@@ -34,6 +36,12 @@ export const LIST_SPARKLINE_CAP = 600;
 
 const MINUTE_MS = 60_000;
 
+/** 收盘空窗（20:00–21:00）回看窗口：夜盘品种此时 `currentTradingDay` 已切到下一交易日、
+ *  start 落在尚未开盘的 21:00，刚收盘的日盘段仍在 start 之前。12h 大于「日盘收盘 15:00
+ *  → 夜盘开盘 21:00」的 6h 空窗，保留当日日盘、丢弃更早交易日。
+ *  与 store `_pruneStaleTickSeries` 的判定口径一致（勿只按自然日零点截取）。 */
+const STALE_LOOKBACK_MS = 12 * 3600_000;
+
 /** epoch → naive 本地时间（`YYYY-MM-DDTHH:mm:ss`），与后端 today_ts 的解析口径一致。 */
 export function localIso(ts: number): string {
   const date = new Date(ts);
@@ -44,8 +52,18 @@ export function localIso(ts: number): string {
   );
 }
 
-/** 历史 closes/today_ts → 对齐的数值/时间数组；缺失/长度不一致时退化为只有数值。 */
-function _baseSeries(item: Pick<InstrumentItem, "today_closes" | "today_ts">): {
+/** 历史 closes/today_ts → 对齐的数值/时间数组；缺失/长度不一致时退化为只有数值。
+ *
+ * 只保留 **当前交易日窗口（start..end）内** 的点：页面/KeepAlive 跨日后，`instruments`
+ * 快照里的 `today_closes/today_ts` 可能还是上一交易日的（列表未刷新或刷新失败），
+ * 不过滤会把前一日走势拼到今日 sparkline 左边。
+ * `start` 由调用方按「未开盘回看 12h」放宽（20:00–21:00 保留刚收盘的日盘段）。
+ * ❌ 不要只按自然日零点截取（有夜盘品种的交易日从前一晚 21:00 开始）。
+ */
+function _baseSeries(
+  item: Pick<InstrumentItem, "today_closes" | "today_ts">,
+  day: { start: number; end: number },
+): {
   values: number[];
   ts: string[];
   lastTs: number;
@@ -66,6 +84,9 @@ function _baseSeries(item: Pick<InstrumentItem, "today_closes" | "today_ts">): {
         lastTs: Number.NEGATIVE_INFINITY,
       };
     }
+    // 无法解析的时间戳同样无法判定所属交易日，按「旧交易日」丢弃。
+    const at = Date.parse(stamp);
+    if (!Number.isFinite(at) || at < day.start || at > day.end) continue;
     values.push(value);
     ts.push(stamp);
   }
@@ -90,23 +111,26 @@ export function buildListSparkline(params: {
   now?: Date;
 }): ListSparkline {
   const { symbol, item, ticks = [] } = params;
-  const today = _baseSeries(item);
+  const now = params.now ?? new Date();
+  const day = currentTradingDay(symbol, now);
+  // 先按当前交易日过滤历史，过滤后为空 = 只有旧交易日数据（已丢弃）。
+  // 未到本交易日开盘（20:00–21:00 夜盘切换窗口）时回看 12h，保留刚收盘的日盘段。
+  const cutoff = now.getTime() < day.start ? day.start - STALE_LOOKBACK_MS : day.start;
+  const today = _baseSeries(item, { start: cutoff, end: day.end });
   const hasToday = today.values.length > 0;
   // 当日历史时间戳必须与数值一一对应，才能用「最后一根历史」作为追加门槛。
   const hasTodayTs = hasToday && today.ts.length === today.values.length;
-  const now = params.now ?? new Date();
-  const day = currentTradingDay(symbol, now);
 
   // 同一分钟只保留最后一个 tick（tick 频率 1s，直接全画会让路径抖动且点数爆量）。
   // 有对齐的当日历史时间戳时只追加晚于末根的 tick；其余情况（无历史，或历史 values
-  // 存在但 ts 缺失/长度不一致，无法定位末根）一律用当前交易日窗口过滤，避免上一交易日
-  // 的残留 tick 混入。
+  // 存在但 ts 缺失/长度不一致，无法定位末根）一律按同一窗口（含未开盘时的 12h 回看）
+  // 过滤，避免上一交易日的残留 tick 混入。
   const byMinute = new Map<number, number>();
   for (const tick of ticks) {
     if (!Number.isFinite(tick.ts) || !Number.isFinite(tick.price) || tick.price <= 0) continue;
     if (hasTodayTs) {
       if (tick.ts <= today.lastTs) continue;
-    } else if (tick.ts < day.start || tick.ts > day.end) {
+    } else if (tick.ts < cutoff || tick.ts > day.end) {
       continue;
     }
     byMinute.set(Math.floor(tick.ts / MINUTE_MS), tick.price);
@@ -140,15 +164,9 @@ export function buildListSparkline(params: {
   return {
     values: trimmedValues,
     ts: trimmedTs.length === trimmedValues.length ? trimmedTs : [],
-    dayStart: hasTodayTs ? _baseDayStart(today.ts) : day.base,
+    // dayStart 用**当前交易日** 0 点（不是历史首点自然日）：跨日后旧历史被丢弃，
+    // 首点只代表夜盘前一自然日，会与今日交易日基准不一致。
+    dayStart: day.base,
     live: minutes.length > 0,
   };
-}
-
-/** 用历史首点所在自然日作为 dayStart（Sparkline 只用其 truthy 门禁，不参与日期换算）。 */
-function _baseDayStart(ts: string[]): number | null {
-  const first = Date.parse(ts[0]);
-  if (!Number.isFinite(first)) return null;
-  const date = new Date(first);
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
 }

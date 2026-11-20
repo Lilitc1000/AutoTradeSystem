@@ -206,8 +206,10 @@ describe("market store batch Worker", () => {
     worker.fail();
     vi.advanceTimersByTime(BULK_TICK_FLUSH_MS);
 
+    // 两帧同属一个交易分钟：都应用后只保留最后一个分时点。
     expect(market.quotes.rb?.last).toBe("3036");
-    expect(market.tickSeries.rb).toHaveLength(2);
+    expect(market.tickSeries.rb).toHaveLength(1);
+    expect(market.tickSeries.rb?.[0].price).toBe(3036);
   });
 
   it("Worker 超时 fallback：详情品种同内容整批重发不重复追加分时点", () => {

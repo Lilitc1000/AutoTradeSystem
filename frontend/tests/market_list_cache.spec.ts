@@ -10,6 +10,16 @@ import {
   pruneMarketListCaches,
   type SparkTick,
 } from "../src/lib/market_list_cache";
+import { currentTradingDay } from "../src/lib/trading_sessions";
+import { localIso } from "../src/lib/list_sparkline";
+
+/** 当前交易日内的时刻：today_ts 只收当前交易日窗口内的点（跨日后旧历史被丢弃）。 */
+function tradingTs(hour: number, minute: number, symbol = "rb"): string {
+  const day = currentTradingDay(symbol);
+  const date = new Date(day.base);
+  date.setHours(hour, minute, 0, 0);
+  return localIso(date.getTime());
+}
 
 function instrument(symbol: string, overrides: Partial<InstrumentItem> = {}): InstrumentItem {
   return {
@@ -22,7 +32,7 @@ function instrument(symbol: string, overrides: Partial<InstrumentItem> = {}): In
     prev_close: 3000,
     change_pct: 0,
     today_closes: [3000, 3002],
-    today_ts: ["2026-11-13T09:00:00", "2026-11-13T09:05:00"],
+    today_ts: [tradingTs(9, 0), tradingTs(9, 5)],
     has_minute: true,
     ...overrides,
   };
@@ -42,7 +52,7 @@ function quote(symbol: string, last: string): QuoteSnapshot {
   };
 }
 
-const TICK: SparkTick = { ts: Date.parse("2026-11-13T09:06:00"), price: 2990 };
+const TICK: SparkTick = { ts: Date.parse(tradingTs(9, 6)), price: 2990 };
 
 describe("buildSparkMap", () => {
   it("输入引用未变时复用同一 sparkline 对象（空序列也共用常量）", () => {
@@ -80,7 +90,7 @@ describe("buildSparkMap", () => {
     const before = buildSparkMap([rb], { rb: ticks }, caches);
 
     // store 原地 push：引用相同、长度/末点变化 → 必须重建。
-    ticks.push({ ts: Date.parse("2026-11-13T09:07:00"), price: 2995 });
+    ticks.push({ ts: Date.parse(tradingTs(9, 7)), price: 2995 });
     const after = buildSparkMap([rb], { rb: ticks }, caches);
 
     expect(after.rb).not.toBe(before.rb);

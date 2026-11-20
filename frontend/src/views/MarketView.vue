@@ -72,7 +72,9 @@ import {
   LIST_POLL_QUIET_MS,
   LIST_SPARK_MS,
   LIST_SPARK_QUIET_MS,
+  TRADING_DAY_CHECK_MS,
 } from "../lib/market_cadence";
+import { tradingDaySignature } from "../lib/trading_sessions";
 
 const market = useMarketStore();
 const tradeAccounts = useTradeAccountsStore();
@@ -83,6 +85,7 @@ const keyword = ref("");
 defineOptions({ name: "MarketView" });
 
 let _quotePoll: number | null = null;
+let _dayCheckTimer: number | null = null;
 
 /** 列表页实时订阅：只订阅单频道 `md.quotes.batch`（后端汇总全品种），SSE 连接数恒为 1。
  *  store 按 250ms 合并批量帧并跳过内容未变化的品种；5s 批量 REST 轮询仍保留作断线兜底。 */
@@ -105,6 +108,49 @@ function refreshList() {
   subscribeQuotes();
 }
 
+/** 交易日巡检：长驻页面（KeepAlive/后台标签页）跨日后，`instruments` 快照里的
+ *  `today_closes/today_ts` 仍是上一交易日，sparkline 会一直是旧日走势。
+ *  每 60s 用 `tradingDaySignature`（品种 + 各自交易日）比对，变化才重拉品种与走势；
+ *  不重建 SSE（批量订阅还活着），也不重建卡片节点。
+ *
+ *  ❌ 不要用自然日零点判断：夜盘 20:00 就进入下一交易日。
+ *  ❌ 不要每周期调 `loadInstruments`：只有签名变化才请求，失败静默等下次巡检。 */
+let _daySignature: string | null = null;
+let _dayRefreshPending = false;
+
+function _syncTradingDaySignature() {
+  _daySignature = market.instruments.length > 0
+    ? tradingDaySignature(market.instruments.map((item) => item.symbol))
+    : null;
+}
+
+/** 重拉品种（`today_*` 随新交易日更新）。失败不更新签名，下个 60s 巡检自动重试。 */
+function _refreshForNewTradingDay() {
+  if (_dayRefreshPending) return;
+  _dayRefreshPending = true;
+  void market.loadInstruments().then(() => {
+    _dayRefreshPending = false;
+    if (!_isLive()) return;
+    // loadInstruments 只记录 error 不抛：失败保留旧签名，下个巡检再试。
+    if (market.error) return;
+    _syncTradingDaySignature();
+    refreshSparks();
+    pollQuotes();
+  });
+}
+
+function _checkTradingDay() {
+  if (!_isLive() || _hiddenPaused || market.instruments.length === 0) return;
+  const next = tradingDaySignature(market.instruments.map((item) => item.symbol));
+  if (_daySignature === null) {
+    // 首屏/首次进入：只记录基线，不额外请求（数据刚拉过）。
+    _daySignature = next;
+    return;
+  }
+  if (next === _daySignature) return;
+  _refreshForNewTradingDay();
+}
+
 /** 账号切换：store 已关闭并按新账号重建批量订阅（_resetForAccountChange），
  *  页面只补一次快照，避免重复建连。旧账号在途响应由 store epoch 丢弃。
  *  deactivated 期间切换账号不发请求，等返回列表由 _activate 补一次。 */
@@ -117,8 +163,8 @@ watch(() => tradeAccounts.activeId, () => {
  *  ⚠️ 不得再直接读 item.today_closes——那是 5m 静态快照，盘中不会随 tick 更新。
  *
  *  这里刻意用 shallowRef + 手动刷新，而不是 computed 读 tickSeries：
- *  tickSeries 每个 tick 都 push，computed 会被 86 条路径重算拖住。走势按 1s
- *  统一起伏一次即可，价格文本仍随 store 的 250ms 批量窗口即时更新。 */
+ *  tickSeries 每个 tick 都会原地更新（同分钟替换点），computed 会被 86 条路径重算
+ *  拖住。走势按 1s 统一起伏一次即可，价格文本仍随 store 的 250ms 批量窗口即时更新。 */
 const sparkData = shallowRef<Record<string, ListSparkline>>({});
 let _sparkTimer: number | null = null;
 /** 当前活动的列表实例（模块级缓存只允许一个实例刷新，避免多实例/测试互相覆盖）。 */
@@ -134,6 +180,8 @@ function refreshSparks() {
  *  同时在此调度详情模块预取：首屏卡片刻画完再空闲加载 SymbolView。 */
 watch(() => market.instruments, () => {
   refreshSparks();
+  // 品种刷新（含跨日重拉）后同步交易日基线；刷新失败不触发 watch，签名保留供下次巡检重试。
+  if (market.instruments.length > 0) _syncTradingDaySignature();
   _scheduleDetailPrefetch();
 });
 
@@ -350,6 +398,10 @@ function _startTimers() {
       quiet ? LIST_SPARK_QUIET_MS : LIST_SPARK_MS,
     );
   }
+  // 交易日巡检与静市降频无关：跨日必须按 60s 检测，不受 closed 影响。
+  if (_dayCheckTimer === null) {
+    _dayCheckTimer = window.setInterval(_checkTradingDay, TRADING_DAY_CHECK_MS);
+  }
 }
 
 /** 静市状态切换后重建定时器（间隔不同）；隐藏期间不动，恢复可见时按最新状态启动。 */
@@ -367,6 +419,10 @@ function _stopTimers() {
   if (_sparkTimer !== null) {
     window.clearInterval(_sparkTimer);
     _sparkTimer = null;
+  }
+  if (_dayCheckTimer !== null) {
+    window.clearInterval(_dayCheckTimer);
+    _dayCheckTimer = null;
   }
 }
 
@@ -404,6 +460,8 @@ function _activate() {
     refreshList();
   }
   if (!_hiddenPaused) _startTimers();
+  // 离页期间可能已跨日：返回列表先巡检一次（变化则重拉品种/sparks）；首次进入只记录基线。
+  _checkTradingDay();
   _scheduleQuotePriority();
   void nextTick(_observeCards);
   // 返回列表时品种已在 store：可立即调度空闲预取（首次进入由 instruments watch 调度）。
@@ -457,6 +515,8 @@ function _onVisibilityChange() {
   _startTimers();
   refreshSparks();
   pollQuotes();
+  // 隐藏期间可能已跨日：恢复可见立即巡检一次（失败静默，下个 60s 再试）。
+  _checkTradingDay();
   _scheduleQuotePriority();
 }
 

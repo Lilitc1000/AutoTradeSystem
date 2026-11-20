@@ -107,6 +107,80 @@ describe("F-72 夜盘分时历史填充", () => {
   });
 });
 
+describe("分时 tick 按交易分钟聚合", () => {
+  it("同一分钟 10 个 tick 只出 1 点，价格/均价/量取最后一笔", () => {
+    const now = new Date(2026, 10, 10, 1, 0);
+    const ticks = Array.from({ length: 10 }, (_, i) => ({
+      ts: localTs(11, 9, 23, 24, 5 + i * 5),
+      price: 12_700 + i,
+      avg: 12_650 + i,
+      volume: 1000 + i * 10,
+    }));
+
+    const result = buildIntraday({ symbol: "ag", ticks, now });
+
+    expect(result.tickPoints).toBe(1);
+    expect(result.points).toHaveLength(1);
+    expect(result.points[0]).toMatchObject({ price: 12_709, avg: 12_659 });
+    // 只有 tick（无历史 bars）时首点量不堆全天累计。
+    expect(result.points[0].volume).toBe(0);
+  });
+
+  it("新分钟才追加点，同分钟与历史 bar 不重复", () => {
+    const now = new Date(2026, 10, 10, 1, 0);
+    const result = buildIntraday({
+      symbol: "ag",
+      bars1m: [...dayBars(), ...nightBars(), bar(11, 9, 21, 5, 12_606)],
+      ticks: [
+        { ts: localTs(11, 9, 21, 5, 10), price: 12_607, avg: null, volume: 100 },
+        { ts: localTs(11, 9, 21, 5, 40), price: 12_608, avg: null, volume: 120 },
+        { ts: localTs(11, 9, 21, 6, 5), price: 12_609, avg: null, volume: 150 },
+      ],
+      now,
+    });
+
+    const minutes = result.points.map((point) => Math.floor(point.ts / 60_000));
+    expect(new Set(minutes).size).toBe(minutes.length);
+    const tickPoints = result.points.filter((point) => point.ts >= localTs(11, 9, 21, 5));
+    expect(tickPoints).toHaveLength(2);
+    // 同一分钟最后一笔价格；下一分钟才是新点。
+    expect(tickPoints[0].price).toBe(12_608);
+    expect(tickPoints[1].price).toBe(12_609);
+  });
+
+  it("上一交易日的残留 tick 不掺入当前分时", () => {
+    const now = new Date(2026, 10, 10, 1, 0);
+    const result = buildIntraday({
+      symbol: "ag",
+      bars1m: [...dayBars(), ...nightBars()],
+      ticks: [
+        { ts: localTs(11, 8, 9, 30, 5), price: 9_999, avg: null, volume: 1 },
+        { ts: localTs(11, 9, 23, 24, 5), price: 12_700, avg: null, volume: 1000 },
+      ],
+      now,
+    });
+
+    expect(result.dayStart).toBe(localTs(11, 10, 0, 0));
+    expect(result.tickPoints).toBe(1);
+    expect(result.points.some((point) => point.price === 9_999)).toBe(false);
+  });
+
+  it("目标交易日以 currentTradingDay 为准，不因旧 tick 改写", () => {
+    const now = new Date(2026, 10, 10, 1, 0);
+    const result = buildIntraday({
+      symbol: "ag",
+      bars1m: nightBars(),
+      ticks: [{ ts: localTs(11, 8, 9, 30, 5), price: 9_999, avg: null, volume: 1 }],
+      now,
+    });
+
+    // 旧 tick 被窗口过滤后仍以当前交易日为目标，而不是 ticks[0] 所在交易日。
+    expect(result.dayStart).toBe(localTs(11, 10, 0, 0));
+    expect(result.tickPoints).toBe(0);
+    expect(result.barsPoints).toBe(5);
+  });
+});
+
 describe("分时量/均价口径", () => {
   it("tick 首点量用累计量差分，均价线跨 bars/tick 连续", () => {
     const now = new Date(2026, 10, 10, 1, 0);

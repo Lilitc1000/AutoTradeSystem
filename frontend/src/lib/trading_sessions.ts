@@ -149,3 +149,13 @@ export function currentTradingDay(
   const end = base + last.endClock * 60_000;
   return { start, end, base, label: `${day.getMonth() + 1}/${day.getDate()}` };
 }
+
+/** 品种集合的**当前交易日签名**：任一品种交易日（含夜盘 20:00 切换）变化即变化。
+ *
+ * 用途：行情列表长驻（KeepAlive/后台标签页）跨日时，快照里的 `today_ts` 仍是上一交易日，
+ * 页面靠 60s 巡检本签名决定是否重拉品种/走势。`symbol:` 前缀让品种集合变化也能被检出。
+ * 纯函数，`now` 供单测注入。
+ */
+export function tradingDaySignature(symbols: readonly string[], now: Date = new Date()): string {
+  return symbols.map((symbol) => `${symbol}:${currentTradingDay(symbol, now).label}`).join(",");
+}

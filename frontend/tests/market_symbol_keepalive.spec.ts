@@ -21,6 +21,16 @@ import type { InstrumentItem, QuoteSnapshot } from "../src/api/market";
 import { useMarketStore } from "../src/stores/market";
 import { useAuthStore } from "../src/stores/auth";
 import { useTradeAccountsStore } from "../src/stores/tradeAccounts";
+import { currentTradingDay } from "../src/lib/trading_sessions";
+import { localIso } from "../src/lib/list_sparkline";
+
+/** 当前交易日内的时刻：列表 sparkline 只收当前交易日窗口内的 today_ts。 */
+function tradingTs(hour: number, minute: number, symbol = "rb"): string {
+  const day = currentTradingDay(symbol);
+  const date = new Date(day.base);
+  date.setHours(hour, minute, 0, 0);
+  return localIso(date.getTime());
+}
 
 const routeState = vi.hoisted(() => ({ name: "symbol", params: { symbol: "rb" } }));
 const pushMock = vi.hoisted(() => vi.fn());
@@ -116,7 +126,7 @@ function instrument(): InstrumentItem {
     change_pct: 0.03,
     has_minute: true,
     today_closes: [3000, 3002],
-    today_ts: ["2026-11-13T09:00:00", "2026-11-13T09:05:00"],
+    today_ts: [tradingTs(9, 0), tradingTs(9, 5)],
   };
 }
 

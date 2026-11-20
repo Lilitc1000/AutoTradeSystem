@@ -1,9 +1,9 @@
 /** 分时图 tooltip 参数去重（ECharts axis trigger）。
  *
- * 同一交易分钟可能对应多个 tick 点（`tickSeries` 不按分钟折叠），而 x 轴是
- * 「交易分钟」坐标，`toTradingMinute` 会把同分钟的点折叠到同一个 x。
- * ECharts axis tooltip 会把这些同 x 同 series 的点全部塞进 formatter，
- * 表现为末尾悬浮出现多行「价格/均价」。
+ * store 的 `tickSeries` 现已按交易分钟 upsert（同分钟只留最后一个点），正常情况下
+ * 同 x 不会有多点；这里仍做防御性去重：历史点/多系列/外部传入数据仍可能在同一个
+ * 交易分钟坐标上出现多个参数，ECharts axis tooltip 会把它们全部塞进 formatter，
+ * 表现为悬浮出现多行「价格/均价」。
  *
  * 归并规则：按 seriesName 分组，每个 series 只保留与当前 axis x 最近的一个；
  * 距离相同（通常是同 x）保留后出现的那个。Map 首次插入顺序即 series 声明顺序。

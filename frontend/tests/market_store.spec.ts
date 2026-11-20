@@ -14,6 +14,7 @@ import {
 } from "../src/stores/market";
 import { marketDiag, resetMarketDiag } from "../src/lib/market_diag";
 import { MARKET_LIST_CACHE_IDLE_MS } from "../src/lib/market_list_cache";
+import { currentTradingDay } from "../src/lib/trading_sessions";
 import { useTradeAccountsStore } from "../src/stores/tradeAccounts";
 import type { QuoteSnapshot } from "../src/api/market";
 import type { TradeAccountView } from "../src/api/accounts";
@@ -1005,7 +1006,7 @@ describe("market store 列表批量行情（md.quotes.batch）", () => {
     market.watchQuotes(symbols);
     const source = FakeEventSource.last!;
     const base = Date.parse("2026-11-13T09:00:00");
-    // 每品种窗口内两帧：分批只延后应用，不丢任何一帧。
+    // 每品种窗口内两帧（同一分钟内）：分批只延后应用，价格以最后一帧为准。
     for (const [index, symbol] of symbols.entries()) {
       emitBatch(source, [
         batchEntry({ symbol, ts: new Date(base + index * 1000).toISOString(), last: "3000" }),
@@ -1028,12 +1029,13 @@ describe("market store 列表批量行情（md.quotes.batch）", () => {
       symbols.length - BULK_TICK_MAX_SYMBOLS_PER_FRAME,
     );
 
-    // 后续 rAF 帧继续应用：价格/分时点最终全部落地，无丢失。
+    // 后续 rAF 帧继续应用：价格最终全部落地，同分钟只保留一个分时点。
     flushBulkFrames();
     expect(Object.keys(market.quotes)).toHaveLength(symbols.length);
     for (const symbol of symbols) {
       expect(market.quotes[symbol]?.last).toBe("3001");
-      expect(market.tickSeries[symbol]).toHaveLength(2);
+      expect(market.tickSeries[symbol]).toHaveLength(1);
+      expect(market.tickSeries[symbol]?.[0].price).toBe(3001);
     }
     expect(marketDiag().listFrames).toBeGreaterThan(1);
     expect(marketDiag().listPending).toBe(0);
@@ -1110,7 +1112,7 @@ describe("market store 列表批量行情（md.quotes.batch）", () => {
     expect(marketDiag().listPending).toBe(0);
   });
 
-  it("batch 帧在合并窗口内不写入，窗口结束后写入且不丢同品种多帧", () => {
+  it("batch 帧在合并窗口内不写入，窗口结束后写入且同分钟只保留最后一个点", () => {
     const market = useMarketStore();
     market.watchQuotes(["rb", "hc"]);
     const source = FakeEventSource.last!;
@@ -1128,10 +1130,13 @@ describe("market store 列表批量行情（md.quotes.batch）", () => {
     expect(market.quotes).toEqual({});
     expect(market.tickSeries).toEqual({});
 
-    // 窗口结束后全部写入：分时点逐条保留，价格取各自最后一条。
+    // 窗口结束后全部写入：同一分钟内多帧只保留最后一个点（避免分时同 x 叠点），
+    // 价格取各自最后一条。
     flushBulkTicks();
-    expect(market.tickSeries.rb).toHaveLength(2);
-    expect(market.tickSeries.hc).toHaveLength(2);
+    expect(market.tickSeries.rb).toHaveLength(1);
+    expect(market.tickSeries.hc).toHaveLength(1);
+    expect(market.tickSeries.rb?.[0]).toMatchObject({ price: 3001 });
+    expect(market.tickSeries.hc?.[0]).toMatchObject({ price: 3301 });
     expect(market.quotes.rb?.last).toBe("3001");
     expect(market.quotes.hc?.last).toBe("3301");
   });
@@ -1146,10 +1151,10 @@ describe("market store 列表批量行情（md.quotes.batch）", () => {
     const series = market.tickSeries.rb;
     const quote = market.quotes.rb;
 
-    // 下一批 hc 变化、rb 内容不变：重发整批时 rb 必须原样跳过。
+    // 下一批 hc 变化（新交易分钟）、rb 内容不变：重发整批时 rb 必须原样跳过。
     emitBatch(source, [
       rb,
-      batchEntry({ symbol: "hc", ts: "2026-11-13T09:59:56", last: "3301" }),
+      batchEntry({ symbol: "hc", ts: "2026-11-13T10:00:00", last: "3301" }),
     ]);
     flushBulkTicks();
 
@@ -1214,11 +1219,12 @@ describe("market store 列表批量行情（md.quotes.batch）", () => {
     market.watchQuotes(["rb"]);
     const source = FakeEventSource.last!;
     const base = Date.parse("2026-11-13T09:00:00");
+    // 每帧不同交易分钟：只有新分钟才追加点，620 分钟才会达到 600 点上限。
     for (let i = 0; i < 620; i += 1) {
       emitBatch(source, [
         batchEntry({
           symbol: "rb",
-          ts: new Date(base + i * 1000).toISOString(),
+          ts: new Date(base + i * 60_000).toISOString(),
           last: String(3000 + i),
         }),
       ]);
@@ -1226,6 +1232,92 @@ describe("market store 列表批量行情（md.quotes.batch）", () => {
     flushBulkTicks();
     expect(market.tickSeries.rb).toHaveLength(600);
     expect(market.quotes.rb?.last).toBe("3619");
+  });
+
+  it("分时序列按交易分钟 upsert：同分钟只保留最后一点，新分钟才追加", () => {
+    const market = useMarketStore();
+    market.watchSymbol("rb");
+    const source = FakeEventSource.last!;
+    // 同一分钟 10 个 tick（每秒一笔）：只保留 1 个点，price/avg/volume 取最后一笔。
+    for (let i = 0; i < 10; i += 1) {
+      emit(
+        source,
+        tick({
+          ts: `2026-11-13T09:59:${String(50 + i).padStart(2, "0")}`,
+          last: String(3035 + i),
+          avg: String(3030 + i),
+          volume: String(100 + i),
+        }),
+      );
+    }
+    expect(market.tickSeries.rb).toHaveLength(1);
+    expect(market.tickSeries.rb?.[0]).toMatchObject({
+      price: 3044,
+      avg: 3039,
+      volume: 109,
+    });
+    // 同分钟的 ts 同步更新为末笔 tick：时间与 price/avg/volume 不错配。
+    expect(market.tickSeries.rb?.[0].ts).toBe(
+      new Date(2026, 10, 13, 9, 59, 59).getTime(),
+    );
+
+    // 新分钟才 append。
+    emit(source, tick({ ts: "2026-11-13T10:00:05", last: "3050" }));
+    expect(market.tickSeries.rb).toHaveLength(2);
+    expect(market.tickSeries.rb?.[1]).toMatchObject({ price: 3050 });
+  });
+
+  it("跨交易日重新激活：旧交易日 tickSeries 被丢弃，bars 保留", () => {
+    const market = useMarketStore();
+    const { base } = currentTradingDay("rb");
+    const staleTs = base - 2 * 86_400_000; // 两个自然日前，必在当前交易日窗口外
+    market.tickSeries = { rb: [{ ts: staleTs, price: 3032, avg: null }] };
+    market.bars = { "rb@1m": [] };
+
+    market.watchSymbol("rb");
+
+    expect(market.tickSeries.rb).toBeUndefined();
+    // 历史 bars 与账号/交易日无关，不得被分时清理连带删除。
+    expect(market.bars["rb@1m"]).toEqual([]);
+  });
+
+  it("20:00–21:00 收盘空窗不清刚收盘的日盘段（交易日已切明日但尚未开盘）", () => {
+    vi.setSystemTime(new Date(2026, 10, 18, 20, 30)); // 周三 20:30
+    const market = useMarketStore();
+    const closeTs = new Date(2026, 10, 18, 15, 0).getTime(); // 当日日盘收盘
+    market.tickSeries = { rb: [{ ts: closeTs, price: 3032, avg: null }] };
+
+    market.watchSymbol("rb");
+
+    // currentTradingDay 已把交易日切到明日（start=今日 21:00），但此刻未开盘：
+    // 刚收盘的日盘段必须保留，否则收盘后分时线凭空消失。
+    const day = currentTradingDay("rb");
+    expect(day.start).toBe(new Date(2026, 10, 18, 21, 0).getTime());
+    expect(market.tickSeries.rb).toHaveLength(1);
+    expect(market.tickSeries.rb?.[0].ts).toBe(closeTs);
+  });
+
+  it("次日开盘后清上一交易日残留的日盘段", () => {
+    vi.setSystemTime(new Date(2026, 10, 19, 9, 5)); // 周四日盘开盘
+    const market = useMarketStore();
+    const staleTs = new Date(2026, 10, 18, 15, 0).getTime(); // 周三日盘收盘
+    market.tickSeries = { rb: [{ ts: staleTs, price: 3032, avg: null }] };
+
+    market.watchSymbol("rb");
+
+    // 周四交易日窗口从周三 21:00 起，周三 15:00 不在窗口内 → 丢弃。
+    expect(market.tickSeries.rb).toBeUndefined();
+  });
+
+  it("同一交易日内重新激活保留 tickSeries（KeepAlive 返回不清分时）", () => {
+    const market = useMarketStore();
+    const { base } = currentTradingDay("rb");
+    // 交易日 0 点落在 [start, end] 内（夜盘窗口从前一自然日 21:00 起）。
+    market.tickSeries = { rb: [{ ts: base, price: 3032, avg: null }] };
+
+    market.watchSymbol("rb");
+
+    expect(market.tickSeries.rb).toHaveLength(1);
   });
 
   it("只更新目标品种，不重建整个 quotes/tickSeries 表", () => {

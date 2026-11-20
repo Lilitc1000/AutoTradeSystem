@@ -19,7 +19,10 @@ import {
   LIST_POLL_QUIET_MS,
   LIST_SPARK_MS,
   LIST_SPARK_QUIET_MS,
+  TRADING_DAY_CHECK_MS,
 } from "../src/lib/market_cadence";
+import { currentTradingDay } from "../src/lib/trading_sessions";
+import { localIso } from "../src/lib/list_sparkline";
 
 const pushMock = vi.hoisted(() => vi.fn());
 
@@ -144,6 +147,15 @@ function liveQuote(overrides: Partial<QuoteSnapshot> = {}): QuoteSnapshot {
 
 function jsonResponse(data: unknown): Response {
   return { ok: true, json: async () => data } as Response;
+}
+
+/** 当前交易日内的时刻（`today_ts` 只收当前交易日窗口内的点）。
+ *  20:00 后 currentTradingDay 已切到次日，setHours 落在次日夜盘/日盘窗口内同样有效。 */
+function tradingTs(hour: number, minute: number, symbol = "rb"): string {
+  const day = currentTradingDay(symbol);
+  const date = new Date(day.base);
+  date.setHours(hour, minute, 0, 0);
+  return localIso(date.getTime());
 }
 
 function instrument(overrides: Partial<InstrumentItem> = {}): InstrumentItem {
@@ -402,7 +414,7 @@ describe("MarketView 列表响应性（点击不被加载遮罩阻塞）", () =>
   it("高频 tick 到达时点击同步触发路由；合并窗口后价格更新", async () => {
     const list = [
       instrument({ symbol: "rb", name: "螺纹钢" }),
-      instrument({ symbol: "hc", name: "热卷", today_closes: [3000, 3002], today_ts: ["2026-11-13T09:00:00", "2026-11-13T09:05:00"] }),
+      instrument({ symbol: "hc", name: "热卷", today_closes: [3000, 3002], today_ts: [tradingTs(9, 0), tradingTs(9, 5)] }),
     ];
     instrumentsHandler = async () => jsonResponse({ instruments: list });
     const wrapper = await mountView();
@@ -421,12 +433,14 @@ describe("MarketView 列表响应性（点击不被加载遮罩阻塞）", () =>
     await wrapper.get(".market-card").trigger("click");
     expect(pushMock).toHaveBeenCalledWith("/market/rb");
 
-    // 窗口结束后批量写入（分时点不丢）。
+    // 窗口结束后批量写入（60 帧都在同一交易分钟，每品种只保留一个分时点）。
     await new Promise((resolve) => setTimeout(resolve, 350));
     expect(market.quotes.rb?.last).toBe("3058");
     expect(market.quotes.hc?.last).toBe("3059");
-    expect(market.tickSeries.rb?.length).toBe(30);
-    expect(market.tickSeries.hc?.length).toBe(30);
+    expect(market.tickSeries.rb?.length).toBe(1);
+    expect(market.tickSeries.hc?.length).toBe(1);
+    expect(market.tickSeries.rb?.[0].price).toBe(3058);
+    expect(market.tickSeries.hc?.[0].price).toBe(3059);
   });
 });
 
@@ -434,7 +448,7 @@ describe("MarketView 实时走势", () => {
   it("sparkline 使用实时 tickSeries 追加更新，颜色跟随实时涨跌", async () => {
     const item = instrument({
       today_closes: [3000, 3002],
-      today_ts: ["2026-11-13T09:00:00", "2026-11-13T09:05:00"],
+      today_ts: [tradingTs(9, 0), tradingTs(9, 5)],
     });
     instrumentsHandler = async () => jsonResponse({ instruments: [item] });
     const wrapper = await mountView();
@@ -448,7 +462,7 @@ describe("MarketView 实时走势", () => {
 
     // 实时 tick 到达：历史末尾之后追加，不再只读静态 today_closes
     market.tickSeries = {
-      rb: [{ ts: Date.parse("2026-11-13T09:06:00"), price: 2990, avg: null }],
+      rb: [{ ts: Date.parse(tradingTs(9, 6)), price: 2990, avg: null }],
     };
     await nextTick();
     // 走势按 1s 节流刷新：tick 合并写入后不会立刻重算 SVG path。
@@ -462,7 +476,7 @@ describe("MarketView 实时走势", () => {
   it("价格随合并窗口更新，sparkline 降频到 1s（高频 tick 不重算全部 path）", async () => {
     const item = instrument({
       today_closes: [3000, 3002],
-      today_ts: ["2026-11-13T09:00:00", "2026-11-13T09:05:00"],
+      today_ts: [tradingTs(9, 0), tradingTs(9, 5)],
     });
     instrumentsHandler = async () => jsonResponse({ instruments: [item] });
     const wrapper = await mountView();
@@ -477,7 +491,7 @@ describe("MarketView 实时走势", () => {
 
     // 同一时刻的 tick 序列变化：1s 节拍内 sparkline 保持原数组引用。
     market.tickSeries = {
-      rb: [{ ts: Date.parse("2026-11-13T09:06:00"), price: 3066, avg: null }],
+      rb: [{ ts: Date.parse(tradingTs(9, 6)), price: 3066, avg: null }],
     };
     await nextTick();
     expect(spark.props("values")).toBe(valuesBefore);
@@ -491,13 +505,13 @@ describe("MarketView 实时走势", () => {
       symbol: "rb",
       name: "螺纹钢",
       today_closes: [3000, 3002],
-      today_ts: ["2026-11-13T09:00:00", "2026-11-13T09:05:00"],
+      today_ts: [tradingTs(9, 0), tradingTs(9, 5)],
     });
     const hc = instrument({
       symbol: "hc",
       name: "热卷",
       today_closes: [3300, 3302],
-      today_ts: ["2026-11-13T09:00:00", "2026-11-13T09:05:00"],
+      today_ts: [tradingTs(9, 0), tradingTs(9, 5)],
     });
     instrumentsHandler = async () => jsonResponse({ instruments: [rb, hc] });
     const wrapper = await mountView();
@@ -510,7 +524,7 @@ describe("MarketView 实时走势", () => {
     const rbValues = streak("rb").props("values");
     const hcBefore = streak("hc").props("values");
 
-    emitBatch(source, [batchEntry("hc", "3310", "2026-11-13T09:06:00")]);
+    emitBatch(source, [batchEntry("hc", "3310", tradingTs(9, 6))]);
     // 先等批量合并窗口（250ms）写入 tickSeries，再等走势刷新节拍（1s）。
     await new Promise((resolve) => setTimeout(resolve, 350));
     await waitSparkRefresh();
@@ -540,8 +554,8 @@ describe("MarketView 实时走势", () => {
     expect(FakeEventSource.instances).toHaveLength(1);
     const market = useMarketStore();
     market.tickSeries = {
-      rb: [{ ts: Date.parse("2026-11-13T09:06:00"), price: 2990, avg: null }],
-      other: [{ ts: Date.parse("2026-11-13T09:06:00"), price: 1, avg: null }],
+      rb: [{ ts: Date.parse(tradingTs(9, 6)), price: 2990, avg: null }],
+      other: [{ ts: Date.parse(tradingTs(9, 6)), price: 1, avg: null }],
     };
 
     wrapper.unmount();
@@ -557,7 +571,7 @@ describe("MarketView 实时走势", () => {
     const wrapper = await mountView();
     const market = useMarketStore();
     market.tickSeries = {
-      rb: [{ ts: Date.parse("2026-11-13T09:06:00"), price: 2990, avg: null }],
+      rb: [{ ts: Date.parse(tradingTs(9, 6)), price: 2990, avg: null }],
     };
 
     // 空闲清理定时器在 unmount 时才创建，先切假定时器才能精确推进 60s。
@@ -578,12 +592,12 @@ describe("MarketView 实时走势", () => {
         symbol: "rb",
         name: "螺纹钢",
         today_closes: [3000, 3002],
-        today_ts: ["2026-11-13T09:00:00", "2026-11-13T09:05:00"],
+        today_ts: [tradingTs(9, 0), tradingTs(9, 5)],
       }),
     ];
     instrumentsHandler = async () => jsonResponse({ instruments: list });
     // 模拟列表/详情期间已积累的实时序列。
-    const ticks = [{ ts: Date.parse("2026-11-13T09:06:00"), price: 2990, avg: null }];
+    const ticks = [{ ts: Date.parse(tradingTs(9, 6)), price: 2990, avg: null }];
     useMarketStore().tickSeries = { rb: ticks };
 
     const first = await mountView(pinia);
@@ -736,30 +750,104 @@ describe("MarketView 静市降频", () => {
       await mountView(pinia);
       const delays = () => spy.mock.calls.map((call) => Number(call[1]));
 
-      // 全 closed：进入静市降频（重建顺序固定：先 poll、后 spark）。
+      // 全 closed：进入静市降频（重建顺序固定：poll → spark → 交易日巡检）。
       spy.mockClear();
       market.quotes = { rb: liveQuote({ quality: "closed", live: false }) };
       await nextTick();
-      expect(delays()).toEqual([LIST_POLL_QUIET_MS, LIST_SPARK_QUIET_MS]);
+      expect(delays()).toEqual([LIST_POLL_QUIET_MS, LIST_SPARK_QUIET_MS, TRADING_DAY_CHECK_MS]);
 
       // 无行情（unavailable）：价格虽不变但随时可能恢复，恢复常规节奏。
       spy.mockClear();
       market.quotes = { rb: liveQuote({ quality: "unavailable", live: false }) };
       await nextTick();
-      expect(delays()).toEqual([LIST_POLL_MS, LIST_SPARK_MS]);
+      expect(delays()).toEqual([LIST_POLL_MS, LIST_SPARK_MS, TRADING_DAY_CHECK_MS]);
 
       // 再次收盘后出现可展示质量（display_only）：立即恢复常规节奏。
       spy.mockClear();
       market.quotes = { rb: liveQuote({ quality: "closed", live: false }) };
       await nextTick();
-      expect(delays()).toEqual([LIST_POLL_QUIET_MS, LIST_SPARK_QUIET_MS]);
+      expect(delays()).toEqual([LIST_POLL_QUIET_MS, LIST_SPARK_QUIET_MS, TRADING_DAY_CHECK_MS]);
 
       spy.mockClear();
       market.quotes = { rb: liveQuote({ quality: "display_only", source: "tq" }) };
       await nextTick();
-      expect(delays()).toEqual([LIST_POLL_MS, LIST_SPARK_MS]);
+      expect(delays()).toEqual([LIST_POLL_MS, LIST_SPARK_MS, TRADING_DAY_CHECK_MS]);
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe("MarketView 交易日巡检（长驻页面跨日）", () => {
+  // 只伪造 setInterval/clearInterval/Date：flushPromises 依赖真实 setTimeout。
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    vi.setSystemTime(new Date(2026, 10, 13, 9, 30));
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(document, "hidden");
+    vi.useRealTimers();
+  });
+
+  it("同日巡检不触发；跨日触发 loadInstruments 刷新走势，不重建 SSE/卡片节点", async () => {
+    const list = [
+      instrument({ symbol: "rb", name: "螺纹钢" }),
+      instrument({ symbol: "hc", name: "热卷" }),
+    ];
+    instrumentsHandler = async () => jsonResponse({ instruments: list });
+    const wrapper = await mountView();
+    const market = useMarketStore();
+    const loadSpy = vi.spyOn(market, "loadInstruments");
+    const sseBefore = FakeEventSource.instances.length;
+    const cardBefore = wrapper.findAll(".market-card")[0].element;
+
+    // 同一交易日内 60s 巡检：签名不变，不重拉。
+    vi.setSystemTime(new Date(2026, 10, 13, 10, 0));
+    vi.advanceTimersByTime(TRADING_DAY_CHECK_MS);
+    await flushPromises();
+    expect(loadSpy).not.toHaveBeenCalled();
+
+    // 跨日：签名变化 → 重拉品种 + 走势；SSE 复用、卡片 DOM 节点不重建。
+    vi.setSystemTime(new Date(2026, 10, 14, 9, 30));
+    vi.advanceTimersByTime(TRADING_DAY_CHECK_MS);
+    await flushPromises();
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+    expect(FakeEventSource.instances).toHaveLength(sseBefore);
+    expect(wrapper.findAll(".market-card")[0].element).toBe(cardBefore);
+  });
+
+  it("隐藏期间暂停巡检，恢复可见立即补一次检查", async () => {
+    instrumentsHandler = async () => jsonResponse({ instruments: [instrument()] });
+    await mountView();
+    const market = useMarketStore();
+    const loadSpy = vi.spyOn(market, "loadInstruments");
+
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+    document.dispatchEvent(new Event("visibilitychange"));
+
+    vi.setSystemTime(new Date(2026, 10, 14, 9, 30));
+    vi.advanceTimersByTime(TRADING_DAY_CHECK_MS * 2);
+    await flushPromises();
+    // 隐藏时定时器已清：跨日也不会在后台发请求。
+    expect(loadSpy).not.toHaveBeenCalled();
+
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await flushPromises();
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("卸载后巡检定时器清理：跨日不再发请求", async () => {
+    instrumentsHandler = async () => jsonResponse({ instruments: [instrument()] });
+    const wrapper = await mountView();
+    const market = useMarketStore();
+    const loadSpy = vi.spyOn(market, "loadInstruments");
+
+    wrapper.unmount();
+    vi.setSystemTime(new Date(2026, 10, 14, 9, 30));
+    vi.advanceTimersByTime(TRADING_DAY_CHECK_MS * 2);
+    await flushPromises();
+    expect(loadSpy).not.toHaveBeenCalled();
   });
 });

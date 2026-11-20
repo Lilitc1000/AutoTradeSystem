@@ -71,7 +71,7 @@ import {
   type PendingBar,
   type PendingTick,
 } from "../lib/realtime_queue";
-import { setNightOverride } from "../lib/trading_sessions";
+import { currentTradingDay, setNightOverride } from "../lib/trading_sessions";
 import { useTradeAccountsStore } from "./tradeAccounts";
 
 export interface TickPoint {
@@ -126,6 +126,17 @@ interface _QuoteWorkerPending {
  *  锁定口径与 lib/quote.mergeTickQuote 的质量锁定一致；只有新的 REST 快照能解除。 */
 function _intradayBlocked(quality: QuoteSnapshot["quality"]): boolean {
   return quality === "unavailable" || quality === "stale" || quality === "research_only";
+}
+
+const MINUTE_MS = 60_000;
+
+/** 收盘空窗（20:00–21:00）判定旧分时序列「明显跨日」的回看窗口：
+ *  大于日盘收盘到夜盘开盘的 6h 空窗，保留刚收盘的日盘段，次日开盘再清。 */
+const STALE_TICK_LOOKBACK_MS = 12 * 3600_000;
+
+/** epoch ms → 交易分钟序号：分时序列按分钟 upsert 的去重键。 */
+function _minuteOf(ts: number): number {
+  return Math.floor(ts / MINUTE_MS);
 }
 
 export const useMarketStore = defineStore("market", () => {
@@ -210,6 +221,23 @@ export const useMarketStore = defineStore("market", () => {
     const next = { ...tickSeries.value };
     delete next[symbol];
     tickSeries.value = next;
+  }
+
+  /** 跨交易日重新激活/切换品种：序列末点已不在当前交易日窗口时丢弃旧序列。
+   *  同一交易日内 KeepAlive 返回不清（否则分时线的 tick 段会凭空消失）。
+   *  20:00–21:00 夜盘品种的 currentTradingDay 已把交易日切到「明日」、start 落在尚未
+   *  开盘的 21:00；此时刚收盘的日盘段仍在窗口外但必须保留（否则收盘后分时线凭空消失）。
+   *  故未到本交易日开盘（now < start）只清「明显跨日」的旧序列；进入本交易日窗口后
+   *  （now >= start，含次日 21:00 夜盘开盘）窗口外一律清掉，旧日残留点不会带进新交易日。
+   *  只清 tickSeries，bars 是历史行情不受影响。 */
+  function _pruneStaleTickSeries(symbol: string) {
+    const series = tickSeries.value[symbol];
+    const last = series?.[series.length - 1];
+    if (!series || last === undefined || !Number.isFinite(last.ts)) return;
+    const { start, end } = currentTradingDay(symbol);
+    // 12h 明显大于「日盘收盘 15:00 → 夜盘开盘 21:00」的 6h 空窗，不会误清刚收盘的日盘段。
+    const cutoff = Date.now() < start ? start - STALE_TICK_LOOKBACK_MS : start;
+    if (last.ts < cutoff || last.ts > end) _dropTickSeries(symbol);
   }
 
   /** 记录该品种最近已采纳行情时间（单调前进；非法时间不更新）。 */
@@ -511,13 +539,25 @@ export const useMarketStore = defineStore("market", () => {
       volume: Number(tick.volume) || 0,
     };
     if (!Number.isFinite(point.price) || point.price <= 0) return;
-    // 原地追加并按上限裁剪：避免每 tick 复制整个数组再替换（高频 tick 的主要开销）。
+    // 按交易分钟 upsert：分时图 x 轴是交易分钟坐标，同分钟每个 tick 都 push 会让
+    // 同一 x 叠多个点（价格线回折、hover 多行）。同一分钟只保留最后一个点的
+    // price/avg/volume，ts 同步更新为末笔 tick 的时间（否则时间与值错配；
+    // buildIntraday 也按分钟取最后一笔），只有新分钟才追加并按上限裁剪；
+    // 全程原地写入，不复制数组。
     const series = tickSeries.value[symbol];
     if (series === undefined) {
       tickSeries.value[symbol] = [point];
     } else {
-      series.push(point);
-      if (series.length > seriesCap) series.splice(0, series.length - seriesCap);
+      const last = series[series.length - 1];
+      if (last !== undefined && _minuteOf(last.ts) === _minuteOf(point.ts)) {
+        last.ts = point.ts;
+        last.price = point.price;
+        last.avg = point.avg;
+        last.volume = point.volume;
+      } else {
+        series.push(point);
+        if (series.length > seriesCap) series.splice(0, series.length - seriesCap);
+      }
     }
   }
 
@@ -744,6 +784,8 @@ export const useMarketStore = defineStore("market", () => {
   function watchSymbol(symbol: string, intervals: readonly string[] = DEFAULT_REALTIME_INTERVALS) {
     stopWatch();
     _watchedSymbol = symbol;
+    // 跨交易日重新激活/切品种：旧交易日的 tickSeries 残留点不得进入当前分时。
+    _pruneStaleTickSeries(symbol);
     _watchedIntervals = new Set(
       intervals.length > 0 ? intervals : DEFAULT_REALTIME_INTERVALS,
     );
