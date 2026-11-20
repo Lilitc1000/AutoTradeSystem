@@ -35,6 +35,8 @@ const routes = [
   { path: "/manual", redirect: "/market" },
   { path: "/accounts", name: "accounts", component: () => import("./views/AccountsView.vue") },
   { path: "/protective-orders", name: "protective-orders", component: () => import("./views/ProtectiveOrdersView.vue") },
+  // 换月计划（Wave RC-H）：列表/详情/人工介入；普通用户可见，后端按 owner 兜底。
+  { path: "/rolls", name: "rolls", component: () => import("./views/RollsView.vue") },
   { path: "/users", name: "users", component: () => import("./views/UsersView.vue") },
   { path: "/password", name: "password", component: () => import("./views/PasswordView.vue") },
   // S-12：未知路径在外壳内渲染 404，不留空白页（必须放在最后）。

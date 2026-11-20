@@ -92,6 +92,13 @@ const CODE_HINTS: Record<string, string> = {
   OCO_NO_CHANGE: "请先修改价格再提交",
   OCO_PRICE_INVALID: "请填写有效的触发价",
   OCO_LEG_MISSING: "OCO 组缺少该类型的腿，请刷新后确认",
+  // 换月计划（rolls.py / roll_service）：预检阻断需展示原因，不能只提示“冲突”。
+  ROLL_PRECHECK_BLOCKED: "请按预检阻断原因调整账号/合约后重新预检；真实创建前不会下单",
+  ROLL_NOT_FOUND: "该换月计划不存在或已被清理，请刷新列表",
+  ROLL_STATE_INVALID: "计划状态已变化，请刷新后按当前状态操作",
+  ROLL_FORBIDDEN: "该计划不属于当前账号/本人，请确认账号后重试",
+  ROLL_PLAN_EXISTS: "已存在进行中的同品种换月计划，请刷新列表查看",
+  VALIDATION_ERROR: "请检查必填项与格式后重试",
 };
 
 function _businessHint(message: string): string | null {
