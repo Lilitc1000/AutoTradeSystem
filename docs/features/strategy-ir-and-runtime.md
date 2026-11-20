@@ -1,6 +1,6 @@
 # STRATEGY_PLAN / Strategy IR v1 与多周期多品种运行时（B8 设计页）
 
-> **状态（2026-11-18）**：设计已按 B8-A～E 实现并提交（`3a38a4f`/`f3d446b`/`1254c62`/`62d5279`/`06f3055`/`06c7c50`/`d8f5f8c`/`6c8eb37`）；**2026-11-18 夜盘/T3 回写后 R-23.1/23.5/23.6/23.7/23.8 `VERIFIED_DONE`，R-23.2/23.3/23.4 `PARTIAL`（R-23.3 仅 LIVE 子段 BLOCKED，LIVE 需用户书面决定；证据缺口见 `requirements/current.md §7.1.4`）**。本页保留为契约源，不是需求状态账本。
+> **状态（2026-11-20）**：设计已按 B8-A～E 实现并提交（`3a38a4f`/`f3d446b`/`1254c62`/`62d5279`/`06f3055`/`06c7c50`/`d8f5f8c`/`6c8eb37`）；**R-23.1/23.5/23.6/23.7/23.8 `VERIFIED_DONE`，R-23.2/23.3/23.4 `PARTIAL`（R-23.3 仅 LIVE 子段 BLOCKED，LIVE 需用户书面决定；证据缺口见 `requirements/current.md §7.1.4`）**。**2026-11-20 R-23.4 补两个 T3 PASS**：手工平到 0 释放 ownership（`20261120/r234-limited`，`ce550b6` 基线）与外部持仓不接管（`20261120/r234-external`，恢复保护期 `RECOVERY_OPEN_BLOCKED` 阻断、实例零订单/零 ownership）；**换月 T1 探针发现 CLOSE 报单合约/价格/回填一致性问题，修复补丁仅在 `git stash@{0}`（未提交/未验收），账号隔离 BLOCKED**，故 R-23.4 仍 `PARTIAL`；**R-23.2 真实网络断线 BLOCKED**。本页保留为契约源，不是需求状态账本。
 > **范围**：R-23（多周期多规则）重写为 **STRATEGY_PLAN + Strategy IR v1 / CODE**，并覆盖 R-11.9（多周期扫描/报告映射）的承接部分。
 > **口径替代声明（2026-11-15 用户指令）**：本设计**替代** R-23 冻结口径中的「每条规则 = context → trigger 二段式」。
 > 新口径为「**规则 = 多周期条件表达式树 + 命名状态机 + 动作 + 执行/冷却**」；原 context→trigger 的语义
@@ -22,7 +22,7 @@
 > - DB：`strategy_versions` 已有 `params/code/code_hash/params_schema`（code nullable）；`strategy_instances`
 >   已有 `subscriptions/state/risk_limits/account_id/last_bar_ts`；`strategy_pending_signals` 的 PENDING 语义是
 >   「final 后不可交易挂起」，与「下一根执行开盘」不是同一语义；migration head = `b7d2e3f4a5b6`。
-> - 需求状态以 `docs/features/requirements/current.md`（v2 FROZEN 2026-11-14）为准；**2026-11-18 夜盘/T3 回写后 R-23.1/23.5/23.6/23.7/23.8 `VERIFIED_DONE`，R-23.2/23.3/23.4 `PARTIAL`（R-23.3 仅 LIVE 子段 BLOCKED）**；R-23.5 的 T3 证据为真实 bwrap + 生产 supervisor + 总线替身零 `trade.order`/零 intent（4 passed）。
+> - 需求状态以 `docs/features/requirements/current.md`（v2 FROZEN 2026-11-14）为准；**R-23.1/23.5/23.6/23.7/23.8 `VERIFIED_DONE`，R-23.2/23.3/23.4 `PARTIAL`（R-23.3 仅 LIVE 子段 BLOCKED）**；R-23.5 的 T3 证据为真实 bwrap + 生产 supervisor + 总线替身零 `trade.order`/零 intent（4 passed）。**2026-11-20**：R-23.4 手工平到 0/外部不接管 T3 PASS；换月问题（CLOSE 合约/价格/回填）修复在 `git stash@{0}` 未提交；账号隔离、R-23.2 真实网络断线 BLOCKED。
 > **本页不修改 `current.md`**；R-23 拆分建议见 §16，由 product 在 B8 派发前冻结 delta、验收后回写。
 
 ## 1. 背景与目标

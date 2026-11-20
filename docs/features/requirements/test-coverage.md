@@ -58,6 +58,10 @@
 
 ## 1. 页面总览（测试资产 → 页面）
 
+> **2026-11-20 双 lane 实跑**：真实行情 lane `market_quotes.spec.ts` **5 passed**（走 `run_e2e_real.sh`，
+> 只跑 `@real-feed`/`@ctp`，不 seed 测试库）；`keepalive_soak`（6.0m）与 `worker_soak`（11.4m）真实 lane
+> 各 1 passed（证据 `20261120/*`）。隔离 lane 默认排除真实标签，普通用例结果不再冒充真实链路证据。
+
 | 页面 | 路由 | Vitest（`frontend/tests/`） | E2E（`frontend/tests/e2e/`） | 最高证据 |
 |---|---|---|---|---|
 | 登录 | `/login` | `auth.spec.ts`、`errors.spec.ts` | `app.spec.ts`、`error_feedback.spec.ts` | E2E-REAL |

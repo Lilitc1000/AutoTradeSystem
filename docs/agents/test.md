@@ -125,8 +125,10 @@ E2E 按目标环境拆成两条 lane，**真实行情/CTP 不再硬塞隔离栈*
   真实行情/CTP 验收应走真实 lane，不得用“直接 npx 打生产”代替。
 
 > 状态说明：双 lane 已落地（2026-11-20）：`run_e2e.sh` 默认 `--grep-invert "@real-feed|@ctp"`，
-> `run_e2e_real.sh` 已实现并只跑 `@real-feed`/`@ctp`；真实 lane 尚未在真实行情/CTP 窗口实跑，
-> 不得把 `--list` 或隔离 lane 结果当成真实链路验收证据。
+> `run_e2e_real.sh` 已实现并只跑 `@real-feed`/`@ctp`。**真实行情 lane 已实跑**：`market_quotes.spec.ts`
+> **5 passed**，`keepalive_soak.spec.ts`（6.0m）与 `worker_soak.spec.ts`（11.4m）真实 lane 各 1 passed
+> （证据 `backend/data/acceptance/20261120/*`）。**仍 OPEN**：`@ctp` 交易柜台 lane 未在真实 CTP 窗口实跑，
+> 不得把 `--list`、隔离 lane 结果或真实行情 lane 结果当成真实 CTP 链路验收证据。
 
 - 现有 spec 在 `frontend/tests/e2e/`（当前 25 个 `*.spec.ts`、136 个 `test()`；数量变化时同步本节）。
   2026-11-13 实测：`find frontend/tests/e2e -name '*.spec.ts' | wc -l` → 23；
@@ -138,6 +140,14 @@ E2E 按目标环境拆成两条 lane，**真实行情/CTP 不再硬塞隔离栈*
 - 图表/行情类改动用真实 Chromium + 真实数据验证，不要用 mock 数据糊弄
 - **行情链路验收点（2026-11-17 口径）**：① `TQ_INTERVALS` 只有 1m、日志无 344 个多周期订阅，3m/5m/15m/30m/60m/4h 由 1m 本地聚合落盘；② 快照 `TTL` 为 14 天，收盘后 `GET /api/market/quote` 返回 `quality=closed`、`available=true`、`executable=false` 且保留 `last/pre_settlement/change`；盘中停更才是 `stale`；③ CTP 源日志/总线无 `md.bar` 发布（bar 仅 tq_stream）；④ 打开品种详情触发 `POST /api/market/ctp/manual-view` 并按 30s 续租、离开后约 60s 退订，无固定 `rb2701` bootstrap；无权限/无 tick 如实展示原因；⑤ `build_intervals.py` 默认不覆盖既有官方 K（同 ts 保留既有行、只补空白），`--replace` 才整文件重建；⑥ maintenance 16:30 日志出现 integrity 门禁 OK/FAIL，缺失末根时跳过 lifecycle/verify。定向回归见 `regression-r1b.txt`（tq_stream/market_router/main_contract）与 `regression-r1c.txt`（bar_aggregation/parquet_store/bar_accumulator/bar_aggregator）
 - 交易/资金类功能验收后，临时测试账号/策略/审计记录必须清理
+- **前端长稳 soak（2026-11-20 真实 lane PASS，证据 `backend/data/acceptance/20261120/{keepalive-soak-real,worker-soak-real}`）**：
+  - keepalive（6.0m/28 采样）：DOM −0.02%、listeners 0%、行情 EventSource 恒 1、KLine 身份稳定/canvas 新建 Δ0、
+    86/86 卡片复用、详情静置 5min DOM +0.07%/heap +3.69%、隐藏冻结/恢复 4ms 补报价、FPS 60.6–61.9、
+    仅 warmup 1 次 74ms 长任务。
+  - worker（20 往返 + 5min 静置 + hidden/visible，11.4m）：nodeGrowth −0.07%、listenerGrowth 0、heap +7.5%、
+    worker 响应比 1（355/355）、隐藏期间 0 请求/恢复 5ms、长任务仅 1×70ms、`failures=[]`。
+  - 判定口径：DOM/listeners/Node 不持续增长、EventSource ≤1、KLine 实例/canvas 不重建、隐藏期间停请求；
+    长任务若仅既有 70–74ms 且不随往返增长，记 P2-15 观察项，不判代码失败。
   （历史上有外键残留教训；清理工具已覆盖回测任务/成交/权益目录）
 - CTP 真连验收注意交易时段：SimNow 7x24 前置只在 16:00–次日 09:00 服务；
   CFFEX 日盘 9:30–15:15；INE 夜盘 21:00–02:30——**时段不对的失败不能判定为代码错误**

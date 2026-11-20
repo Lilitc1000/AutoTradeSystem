@@ -5,7 +5,15 @@
 >
 > 当前代码事实（2026-11-13）：平仓为异步任务（`POST /api/trading/close-tasks` 返回 202）；
 > 平仓按实际持仓合约、不显示可平量数字；F-80-C2 行情分源/不混源展示已提交 `4dfdb60`。
-> **2026-11-18 增补（已提交 `567650a`/`79b2181`）**：打开详情经 `POST /api/market/ctp/manual-view` 动态订阅 CTP（默认 TTL 60s、前端 30s 续租、无固定 `rb2701` bootstrap），离开/切品种自然过期；快照 `closed` 收盘质量可展示不可执行；8 周期（1m/3m/5m/15m/30m/60m/4h/day）末根实时更新，day 缺首根时 REST/SSE `partial=true/final=false` 只展示、前端只更新 close 并显示「日线数据不完整」。真实证据 `20261117/{night-remaining,day-open,day-partial-page,day-partial-final}`；**CTP 退订真实协议路径仍未实测（`error_id=0` 两轮未触发）**。
+> **2026-11-18 增补（已提交 `567650a`/`79b2181`）**：打开详情经 `POST /api/market/ctp/manual-view` 动态订阅 CTP（默认 TTL 60s、前端 30s 续租、无固定 `rb2701` bootstrap），离开/切品种自然过期；快照 `closed` 收盘质量可展示不可执行；8 周期（1m/3m/5m/15m/30m/60m/4h/day）末根实时更新，day 缺首根时 REST/SSE `partial=true/final=false` 只展示、前端只更新 close 并显示「日线数据不完整」。真实证据 `20261117/{night-remaining,day-open,day-partial-page,day-partial-final}`；**CTP 订阅/退订真实协议路径已实测成功（`20261119/f80c-1635`：16:40:16 subscribe `error_id=0`、16:47:12 unsubscribe `error_id=0`，Redis `state=unsubscribed`、`want` 清空、无失败日志、未产生测试委托）**。
+>
+> **2026-11-20 显示修复（已提交 `227ab1d`/`9266aee`）**：SIM 详情在 `prev=TQ` 时拒绝 CTP tick 覆盖 TQ 价格；
+> 分时 tick 按分钟聚合（同分钟更新末点、新分钟 append）、tooltip 按 series 去重、hover 80ms；
+> 分时/K 线卡片 flex 填满并与右栏等高（消除副图/卡片底部空白、图表卡与下单卡不齐）；
+> 列表 Sparkline/`today_ts` 按当前交易日过滤并跨日重拉（走势不再回折/叠加旧交易日）。
+> 真实 lane 长稳：`20261120/keepalive-soak-real` 与 `20261120/worker-soak-real` 均 PASS
+> （KLine 身份稳定、canvas 新建 Δ0、详情静置 5min 无持续增长、隐藏冻结/恢复补报价）；
+> 真实行情 lane `market_quotes` 5 passed。
 >
 > **2026-11-18 K 线窗口化（已提交 `4a530e5`）**：详情页图表不再把 store 全历史（单 key 最多 20k 根）一次性交给 klinecharts。
 > 初始只装载尾部 **1500** 根；用户滚到最左时按 **750** 根/页向前分页，最多持有 **3000** 根（到上限后不再声明还有更早）；

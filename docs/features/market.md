@@ -31,6 +31,17 @@
 > 详情 K 线 `windowBars=1500`/末根 10s 内 2 个不同值/切 5m 1819ms/详情返回 119ms。**P2-16 已因此关闭**；
 > 返回瞬间长任务（70ms，与基线 62–88ms 同量级）仍记 `backlog.md §2 P2-15`。限制：仅覆盖 21:36–21:41 夜盘片段，
 > 详情只验 `rb`，未覆盖 23:00 后流动性下降段。
+>
+> **2026-11-20 显示修复（已提交）**：`227ab1d` 修 sparkline 时间戳（`minute*60000`，消除 1970 导致走势整宽）、
+> SIM 详情拒绝 CTP tick 覆盖 TQ 价格（`prev=TQ` 时 CTP 不成为主报价）、tooltip 按 series 去重、hover 80ms、
+> 分时/K 线卡片 flex 填满并与右栏等高（图表卡与下单卡对齐）；`9266aee` 修分时 tick 按分钟聚合
+> （同分钟更新末点、新分钟 append）、列表 `today_ts`/Sparkline 按当前交易日过滤、跨日每 60s 重拉
+> `instruments` 且 SSE 数不变、KeepAlive 跨日清旧 `tickSeries`（20–21 点保留刚收盘日盘；Vitest 209 passed）。
+> **长稳复核（真实 lane）**：`20261120/keepalive-soak-real`（6.0m/28 采样）DOM −0.02%、listeners 0%、
+> 行情 ES 恒 1、KLine 身份稳定/canvas Δ0、86/86 卡片复用、静置 5min heap +3.69%、隐藏冻结/恢复 4ms 补报价、
+> FPS 60.6–61.9、仅 warmup 1 次 74ms 长任务；`20261120/worker-soak-real`（20 往返 + 5min 静置）
+> nodeGrowth −0.07%、listenerGrowth 0、heap +7.5%、worker 响应比 1、隐藏期间 0 请求/恢复 5ms、`failures=[]`。
+> E2E 真实行情 lane `market_quotes` **5 passed**；双 lane 口径见 `docs/agents/test.md`。
 
 ## 功能描述
 

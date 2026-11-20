@@ -25,7 +25,7 @@
   禁止 JSON；默认策略在用户创建时 seed 普通副本，删后不重建。
 - 多周期：一个策略 = `STRATEGY_PLAN` + `Strategy IR`（多规则条件树/状态机）或 `CODE`；每周期独立指标/ATR；
   只用闭合 bar；同品种持仓归属开仓规则、平到 0 释放；默认不反手/不叠加/不接管外部持仓；执行 `next_open` 单根窗口、无 TTL。
-  **B8-A～E 已实现；2026-11-18 夜盘/T3 回写后 R-23.1/23.5/23.6/23.7/23.8 `VERIFIED_DONE`，R-23.2/23.3/23.4 `PARTIAL`（R-23.3 仅 LIVE 子段 BLOCKED，LIVE 启用需用户书面决定；证据缺口见 current.md §7.1.4）。**
+  **B8-A～E 已实现；R-23.1/23.5/23.6/23.7/23.8 `VERIFIED_DONE`，R-23.2/23.3/23.4 `PARTIAL`（R-23.3 仅 LIVE 子段 BLOCKED，LIVE 启用需用户书面决定；证据缺口见 current.md §7.1.4）。2026-11-20：R-23.4 手工平到 0/外部不接管 T3 PASS，但换月 T1 发现问题（修复仅 stash）、账号隔离 BLOCKED，仍 PARTIAL；R-23.2 真实网络断线 BLOCKED。**
 - 回测 R-11、结算 R-17 子项按证据逐条判定：**2026-11-15 已回写 R-11.1/2/4/6、R-17.1/17.2、P2-01 为 VERIFIED_DONE；B6 再回写 R-11.3/11.5、R-17.3；B6.5 再回写 R-11.7/11.8、R-02；B7 再回写 R-20/R-21/R-22/R-24 与 R-11.10**；
   R-11.9/11.12、R-03 仍 PARTIAL，R-17.4/5/6 仍 IU；**R-23.1/23.5/23.6/23.7/23.8 已 VD，R-23.2/23.3/23.4 PARTIAL（R-23.3 仅 LIVE 子段 BLOCKED，LIVE 需用户书面决定）；R-25 已 VD（前端 `e1108e2` + 真实浏览器 E2E 2 passed + Vitest）**（详见 `current.md §0.4`）。
 - 当前统计：**VD 77 / PARTIAL 13 / IU 35 / MISSING 0 / SUPERSEDED 3 / BLOCKED 1（仅 W-MA-F），合计 129**（2026-11-18 夜盘 + R-23.5 T3 回写后）。
