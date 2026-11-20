@@ -1950,6 +1950,7 @@ class IrRuntime:
                 tf=tf,
                 event_ts=event_ts,
                 reason=state.reason,
+                contract=ownership.contract,
             )
             return True
         # OPEN
@@ -2177,7 +2178,14 @@ class IrRuntime:
         reason: str | None,
         stop: dict[str, object] | None = None,
         take_profit: dict[str, object] | None = None,
+        contract: str | None = None,
     ) -> None:
+        """创建 PENDING intent。
+
+        ``contract`` 显式指定报单合约（换月后 CLOSE 必须平 ownership 所在
+        合约，不能跟随新主力信号 bar，否则会把旧仓归属消耗到新合约上）；
+        缺省沿用信号 bar 合约，回测虚拟主力仍落 ``{symbol}9999``。
+        """
         execution_open_ts = self._next_execution_open(symbol, event_ts, tf)
         # 无下一根执行 bar 时仍创建 intent 以保留完整生命周期；用信号 close 作
         # 占位（不参与撮合），并立即 CANCELLED。
@@ -2190,7 +2198,7 @@ class IrRuntime:
             intent_key=intent_key,
             rule_id=rule_id,
             symbol=symbol,
-            contract=bar.contract or f"{symbol}9999",
+            contract=contract or bar.contract or f"{symbol}9999",
             action=action,
             direction=direction,
             quantity=quantity,

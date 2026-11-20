@@ -18,6 +18,7 @@ from futures_trading.sandbox import SandboxError, SandboxUnavailable
 from futures_trading.strategy_sdk import SdkPrivateAccessError
 from futures_trading.trading.application import strategy_live_runtime
 from futures_trading.trading.application.dtos import Bar
+from futures_trading.trading.application.roll import RollEvent
 from futures_trading.trading.application.strategy_live_runtime import (
     BAR_REJECT_FINAL_MISSING,
     BAR_REJECT_PARTIAL,
@@ -813,6 +814,41 @@ class TestCodeReplay:
         assert close_intent.action == "CLOSE"
         runtime.apply_fill(close_intent.intent_key, ts=execution[31].ts)
         assert runtime.ownership_view == {}
+
+    def test_code_roll_over_close_keeps_owned_contract(self) -> None:
+        """R-23.4：CODE 换月后的 CLOSE 同样按 ownership 合约报单。"""
+        roll = RollEvent(
+            symbol="rb",
+            ts=BASE + timedelta(minutes=2),
+            old_contract="rb2510",
+            new_contract="rb2601",
+            old_price=Decimal("3600"),
+            new_price=Decimal("2900"),
+            source="l7_l8",
+            verified=True,
+        )
+        bars = [
+            _bar("rb", 1, BASE, "3600", contract=roll.old_contract),
+            _bar("rb", 1, BASE + timedelta(minutes=1), "3600", contract=roll.old_contract),
+            _bar("rb", 1, BASE + timedelta(minutes=2), "2900", contract=roll.new_contract),
+            _bar("rb", 1, BASE + timedelta(minutes=3), "2900", contract=roll.new_contract),
+        ]
+        runtime = self._runtime(
+            bars={("rb", "1m"): bars},
+            plan=_plan(source="custom_code", evaluation=["1m"]),
+        )
+        runtime.register_bar(bars[0])
+        runtime.on_signal_bar(bars[0], "s1")
+        open_intent = runtime.pending_intents[0]
+        assert open_intent.contract == roll.old_contract
+        runtime.apply_fill(open_intent.intent_key, ts=bars[1].ts)
+        assert runtime.ownership_view["rb"].contract == roll.old_contract
+
+        runtime.register_bar(bars[2])
+        runtime.on_signal_bar(bars[2], "s1")
+        close_intent = runtime.pending_intents[0]
+        assert close_intent.action == "CLOSE"
+        assert close_intent.contract == roll.old_contract
 
     def test_code_replay_is_deterministic(self) -> None:
         signal = _bar("rb", 15, BASE, "3500")
@@ -1681,6 +1717,102 @@ class TestB8C4QuoteBlockIsolation:
         )
         # 阻断的是另一个合约（换月后的合约），当前 intent 不取消。
         assert open_intent.status == "PENDING"
+
+
+class TestB8CRollOwnership:
+    """R-23.4：换月后普通 CLOSE 不得串到新主力合约，ownership 正常释放。
+
+    换月事件用 ``RollEvent`` 构造，行情通过 bar 注入；不连 CTP/Redis/DB。
+    """
+
+    def _roll_event(self) -> RollEvent:
+        return RollEvent(
+            symbol="rb",
+            ts=BASE + timedelta(minutes=2),
+            old_contract="rb2510",
+            new_contract="rb2601",
+            old_price=Decimal("3600"),
+            new_price=Decimal("2900"),
+            source="l7_l8",
+            verified=True,
+        )
+
+    def _machine_rule(self) -> dict[str, Any]:
+        machine = {
+            "initial": "FLAT",
+            "states": {
+                "FLAT": {
+                    "on": [
+                        {
+                            "to": "LONG",
+                            "when": _condition(tf="1m", cmp="GT", value="3000"),
+                            "actions": [
+                                {"type": "OPEN", "direction": "LONG", "lots": 1}
+                            ],
+                        }
+                    ]
+                },
+                "LONG": {
+                    "on": [
+                        {
+                            "to": "FLAT",
+                            "when": _condition(tf="1m", cmp="LT", value="3000"),
+                            "actions": [{"type": "CLOSE", "scope": "rule"}],
+                        }
+                    ]
+                },
+            },
+        }
+        return _rule(
+            timeframes=["1m"],
+            evaluate_on=["1m"],
+            conditions=_condition(tf="1m"),
+            actions=[],
+            state_machine=machine,
+        )
+
+    def _drive(
+        self, runtime: Any, bars: list[Bar], rule_ids: tuple[str, ...]
+    ) -> None:
+        for item in bars:
+            runtime.register_bar(item)
+            for intent in runtime.execution_window(item):
+                runtime.apply_execution_fill(
+                    intent.intent_key,
+                    quantity=Decimal("1"),
+                    ts=item.ts + timedelta(minutes=item.interval_minutes),
+                )
+            for rule_id in rule_ids:
+                runtime.on_signal_bar(item, rule_id)
+
+    def test_roll_over_close_keeps_owned_contract(self) -> None:
+        roll = self._roll_event()
+        spec = _spec(
+            plan=_plan(evaluation=["1m"]),
+            ir=_ir(evaluation=["1m"], rules=[self._machine_rule()]),
+        )
+        bars = [
+            _bar("rb", 1, BASE, "3600", contract=roll.old_contract),
+            _bar("rb", 1, BASE + timedelta(minutes=1), "3600", contract=roll.old_contract),
+            _bar("rb", 1, BASE + timedelta(minutes=2), "2900", contract=roll.new_contract),
+            _bar("rb", 1, BASE + timedelta(minutes=3), "2900", contract=roll.new_contract),
+        ]
+        runtime = create_live_runtime(spec, bars={("rb", "1m"): bars})
+        assert isinstance(runtime, IrLiveRuntime)
+        self._drive(runtime, bars, ("s1",))
+
+        closes = [item for item in runtime.intents if item.action == "CLOSE"]
+        assert len(closes) == 1
+        # 换月信号 bar 是新合约，但平仓必须回到 ownership 所在旧合约。
+        assert closes[0].contract == roll.old_contract
+        assert {item.contract for item in runtime.intents} == {roll.old_contract}
+        released = [
+            event
+            for event in runtime.events
+            if event.event_type == "OWNERSHIP_RELEASED"
+        ]
+        assert released and released[-1].payload["contract"] == roll.old_contract
+        assert runtime.ownership_view == {}
 
 
 @pytest.mark.skipif(shutil.which("bwrap") is None, reason="环境无 bwrap")

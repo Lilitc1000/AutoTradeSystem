@@ -1380,13 +1380,17 @@ class IrLiveRuntime(IrRuntime):
         reason: str | None,
         stop: dict[str, object] | None = None,
         take_profit: dict[str, object] | None = None,
+        contract: str | None = None,
     ) -> None:
         """SIM/实盘禁止 ``{symbol}9999`` 占位报单：无合约一律 fail-closed。
 
         回测仍用 9999 虚拟主力匹配历史 bar；live 发单必须带真实合约，
         空 contract 时拒绝创建 intent 并告警（SHFE 平仓尤其不能伪造成交）。
+        ``contract`` 用于换月后的 CLOSE：平仓报单必须指向 ownership 所在
+        合约，不能跟随新主力信号 bar。
         """
-        if not str(bar.contract or "").strip():
+        report_contract = str(contract or bar.contract or "").strip()
+        if not report_contract:
             self._emit(
                 "INTENT_REJECTED",
                 ts=event_ts,
@@ -1414,6 +1418,7 @@ class IrLiveRuntime(IrRuntime):
             reason=reason,
             stop=stop,
             take_profit=take_profit,
+            contract=report_contract,
         )
 
     def apply_execution_fill(
@@ -4371,7 +4376,13 @@ class CodeLiveRuntime:
                 requested_lots = None
                 stop_loss_price = None
                 take_profit_price = None
-            contract = str(bar.contract or "").strip()
+            # 换月后新主力 bar 的 contract 与 ownership 不同：CLOSE 必须平
+            # ownership 所在合约，否则会把旧仓归属错误消耗到新合约报单上。
+            contract = (
+                ownership.contract
+                if action == "CLOSE" and ownership is not None
+                else str(bar.contract or "").strip()
+            )
             if not contract:
                 # C2：live 禁止 {symbol}9999 占位；SHFE 平仓无法拆今昨时必须
                 # fail-closed（不建 intent、不下发固定 CLOSE），并留告警事件。
