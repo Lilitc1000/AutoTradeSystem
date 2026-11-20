@@ -910,6 +910,212 @@ class TestCodeReplay:
         assert blocked[-1].payload["owner_intent_key"] == close_intent.intent_key
 
 
+CODE_OPEN_SOURCE = (
+    "from futures_trading.strategy_sdk import Strategy\n"
+    "\n"
+    "class S(Strategy):\n"
+    "    def on_bar(self, ctx, bar):\n"
+    "        if ctx.position(bar.symbol) is None:\n"
+    "            ctx.open(bar.symbol, \"LONG\", lots=1)\n"
+)
+
+
+def _ir_owned_runtime() -> IrLiveRuntime:
+    """IR runtime：开 1 手建立 ownership（不依赖回放撮合）。"""
+    signal = _bar("rb", 15, BASE, "3500")
+    spec = _spec(
+        ir=_ir(rules=[_rule(actions=[{"type": "OPEN", "direction": "LONG", "lots": 1}])])
+    )
+    runtime = create_live_runtime(
+        spec,
+        bars={("rb", "15m"): [signal], ("rb", "1m"): _exec_bars(count=30)},
+    )
+    assert isinstance(runtime, IrLiveRuntime)
+    runtime.register_bar(signal)
+    runtime.on_signal_bar(signal, "s1")
+    intent = runtime.pending_intents[0]
+    runtime.attach_order(intent.intent_key, "order-open-1", ts=BASE + timedelta(minutes=1))
+    runtime.apply_order_fill(
+        intent.intent_key,
+        order_id="order-open-1",
+        cumulative=Decimal("1"),
+        ts=BASE + timedelta(minutes=1),
+    )
+    assert runtime.ownership_view["rb"].remaining_qty == Decimal("1")
+    return runtime
+
+
+def _code_owned_runtime() -> CodeLiveRuntime:
+    """CODE runtime：开 1 手建立 ownership（同 IR 口径）。"""
+    runtime = _code_runtime_for_external_close()
+    signal = _bar("rb", 15, BASE, "3500")
+    runtime.register_bar(signal)
+    runtime.on_signal_bar(signal, "s1")
+    intent = runtime.pending_intents[0]
+    runtime.attach_order(intent.intent_key, "order-open-1", ts=BASE + timedelta(minutes=1))
+    runtime.apply_order_fill(
+        intent.intent_key,
+        order_id="order-open-1",
+        cumulative=Decimal("1"),
+        ts=BASE + timedelta(minutes=1),
+    )
+    assert runtime.ownership_view["rb"].remaining_qty == Decimal("1")
+    return runtime
+
+
+def _code_runtime_for_external_close() -> CodeLiveRuntime:
+    spec = _spec(
+        plan=_plan(source="custom_code"),
+        kind="CODE",
+        source_code=CODE_OPEN_SOURCE,
+        entrypoints={"s1": "S"},
+    )
+    runtime = create_live_runtime(spec, bars={("rb", "1m"): _exec_bars(count=30)})
+    assert isinstance(runtime, CodeLiveRuntime)
+    return runtime
+
+
+def _owned_runtime(kind: str) -> IrLiveRuntime | CodeLiveRuntime:
+    return _ir_owned_runtime() if kind == "ir" else _code_owned_runtime()
+
+
+class TestExternalCloseFill:
+    """R-23.4：未登记 order_id 的手动/外部平仓成交按 symbol 扣减归属。"""
+
+    @pytest.mark.parametrize("kind", ["ir", "code"])
+    def test_full_close_releases_ownership_and_emits_flat(self, kind: str) -> None:
+        runtime = _owned_runtime(kind)
+        events_before = len(runtime.events)
+        changed = runtime.apply_external_close_fill(
+            "rb", Decimal("1"), ts=BASE + timedelta(minutes=5), order_id="manual-1"
+        )
+        assert changed is True
+        assert runtime.ownership_view == {}
+        assert len(runtime.released_ownership) == 1
+        released = [
+            event
+            for event in runtime.events[events_before:]
+            if event.event_type == "OWNERSHIP_RELEASED"
+        ]
+        assert len(released) == 1
+        assert released[0].payload["release_reason"] == "FLAT"
+        assert released[0].payload["external"] is True
+        assert released[0].payload["order_id"] == "manual-1"
+        assert released[0].rule_id == "s1"
+
+    @pytest.mark.parametrize("kind", ["ir", "code"])
+    def test_partial_close_keeps_ownership_and_emits_reduced(self, kind: str) -> None:
+        runtime = _owned_runtime(kind)
+        events_before = len(runtime.events)
+        changed = runtime.apply_external_close_fill(
+            "rb", Decimal("0.6"), ts=BASE + timedelta(minutes=5), order_id="manual-2"
+        )
+        assert changed is True
+        assert runtime.ownership_view["rb"].remaining_qty == Decimal("0.4")
+        assert runtime.released_ownership == ()
+        events = runtime.events[events_before:]
+        assert not any(event.event_type == "OWNERSHIP_RELEASED" for event in events)
+        reduced = [event for event in events if event.event_type == "OWNERSHIP_REDUCED"]
+        assert len(reduced) == 1
+        assert reduced[0].payload["remaining_before"] == "1"
+        assert reduced[0].payload["remaining_after"] == "0.4"
+        assert reduced[0].payload["quantity"] == "0.6"
+        assert reduced[0].payload["external"] is True
+
+    @pytest.mark.parametrize("kind", ["ir", "code"])
+    def test_cumulative_fill_only_applies_delta(self, kind: str) -> None:
+        """filled_quantity 是订单累计量：0.4→1 只扣 0.6，不重复扣 0.4。"""
+        runtime = _owned_runtime(kind)
+        ts = BASE + timedelta(minutes=5)
+        assert runtime.apply_external_close_fill(
+            "rb",
+            Decimal("0.4"),
+            ts=ts,
+            order_id="manual-cum",
+            filled_quantity=Decimal("0.4"),
+            trade_id="trade-1",
+        )
+        assert runtime.ownership_view["rb"].remaining_qty == Decimal("0.6")
+        events_before = len(runtime.events)
+        assert runtime.apply_external_close_fill(
+            "rb",
+            Decimal("0.6"),
+            ts=ts + timedelta(seconds=1),
+            order_id="manual-cum",
+            filled_quantity=Decimal("1"),
+            trade_id="trade-2",
+        )
+        assert runtime.ownership_view == {}
+        released = [
+            event
+            for event in runtime.events[events_before:]
+            if event.event_type == "OWNERSHIP_RELEASED"
+        ]
+        assert len(released) == 1
+        assert released[0].payload["quantity"] == "0.6"
+        assert released[0].payload["remaining_before"] == "0.6"
+
+    @pytest.mark.parametrize("kind", ["ir", "code"])
+    def test_duplicate_fill_is_not_applied_twice(self, kind: str) -> None:
+        """同一 trade.fill（同 order_id + 同累计量）重复投递不重复扣。"""
+        runtime = _owned_runtime(kind)
+        ts = BASE + timedelta(minutes=5)
+        assert runtime.apply_external_close_fill(
+            "rb",
+            Decimal("0.4"),
+            ts=ts,
+            order_id="manual-dup",
+            filled_quantity=Decimal("0.4"),
+            trade_id="trade-dup",
+        )
+        events_before = len(runtime.events)
+        assert not runtime.apply_external_close_fill(
+            "rb",
+            Decimal("0.4"),
+            ts=ts + timedelta(seconds=1),
+            order_id="manual-dup",
+            filled_quantity=Decimal("0.4"),
+            trade_id="trade-dup",
+        )
+        assert runtime.ownership_view["rb"].remaining_qty == Decimal("0.6")
+        assert len(runtime.events) == events_before
+
+    @pytest.mark.parametrize("kind", ["ir", "code"])
+    def test_duplicate_trade_id_without_cumulative_is_ignored(self, kind: str) -> None:
+        """无累计量时按 trade_id 去重，同笔成交不重复扣。"""
+        runtime = _owned_runtime(kind)
+        ts = BASE + timedelta(minutes=5)
+        assert runtime.apply_external_close_fill(
+            "rb", Decimal("0.4"), ts=ts, order_id="manual-tid", trade_id="trade-tid"
+        )
+        assert not runtime.apply_external_close_fill(
+            "rb",
+            Decimal("0.4"),
+            ts=ts + timedelta(seconds=1),
+            order_id="manual-tid",
+            trade_id="trade-tid",
+        )
+        assert runtime.ownership_view["rb"].remaining_qty == Decimal("0.6")
+
+    @pytest.mark.parametrize("kind", ["ir", "code"])
+    def test_close_without_ownership_is_ignored(self, kind: str) -> None:
+        runtime = _owned_runtime(kind)
+        assert runtime.apply_external_close_fill(
+            "rb", Decimal("1"), ts=BASE + timedelta(minutes=5), order_id="manual-3"
+        )
+        # 归属已清空；再来一笔外部平仓不得制造负仓/重复事件。
+        events_before = len(runtime.events)
+        changed = runtime.apply_external_close_fill(
+            "rb", Decimal("1"), ts=BASE + timedelta(minutes=6), order_id="manual-4"
+        )
+        assert changed is False
+        assert not any(
+            event.event_type == "OWNERSHIP_RELEASED"
+            for event in runtime.events[events_before:]
+        )
+        assert runtime.ownership_view == {}
+
+
 class TestCodeOpenLotsAndProtection:
     """C3 review P0：CODE ``ctx.open`` 的 lots/stop/take 必须全链路透传。"""
 

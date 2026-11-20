@@ -656,7 +656,13 @@ class TestCtpTradeGateway:
         )
         assert order.status is OrderStatus.SUBMITTED
         await gw._on_trade(  # noqa: SLF001
-            {"OrderRef": trade.OrderRef, "InstrumentID": "rb2601", "Volume": "2", "Price": "3456.5"}
+            {
+                "OrderRef": trade.OrderRef,
+                "InstrumentID": "rb2601",
+                "Volume": "2",
+                "Price": "3456.5",
+                "TradeID": "T-1",
+            }
         )
         assert order.status is OrderStatus.FILLED
         assert Decimal(order.avg_fill_price) == Decimal("3456.5")
@@ -667,6 +673,15 @@ class TestCtpTradeGateway:
                 break
             await asyncio.sleep(0.02)
         assert bus.fills and bus.fills[0]["order_id"] == order.order_id
+        # R-23.4：payload 必须带品种/合约/开平/方向/本笔量，策略侧才能在
+        # 未登记 order_id 时识别手动/外部平仓并释放归属。
+        fill = bus.fills[0]
+        assert fill["symbol"] == "rb"
+        assert fill["contract"] == "rb2601"
+        assert fill["offset"] == "OPEN"
+        assert fill["direction"] == "LONG"
+        assert Decimal(fill["quantity"]) == Decimal("2")
+        assert fill["trade_id"] == "T-1"
         await gw.stop()
 
     async def test_pending_order_promoted_to_submitted_by_status_3_5_without_cancel(

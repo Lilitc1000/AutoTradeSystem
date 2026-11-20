@@ -14,6 +14,8 @@ import argparse
 import asyncio
 import contextlib
 import logging
+import re
+from collections.abc import Mapping
 from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -205,6 +207,36 @@ def _decimal(value: object) -> Decimal | None:
     try:
         return Decimal(str(value))
     except ArithmeticError:
+        return None
+
+
+def _is_close_fill(payload: Mapping[str, object]) -> bool:
+    """trade.fill 是否为平仓（含 SHFE 平今/平昨）；无 offset 视为未知。"""
+    offset = str(payload.get("offset") or "").strip().upper()
+    return offset.startswith("CLOSE")
+
+
+_CONTRACT_SYMBOL_RE = re.compile(r"^[A-Za-z]+")
+
+
+def _symbol_from_contract(contract: object) -> str:
+    """合约代码去数字派生品种（rb2701→rb）；无法识别返回空串。
+
+    统一小写以匹配注册表/ownership key（郑商所合约如 SR601 的 CTP
+    InstrumentID 为大写）。
+    """
+    text = str(contract or "").strip().rsplit(".", 1)[-1]
+    match = _CONTRACT_SYMBOL_RE.match(text)
+    return match.group(0).lower() if match else ""
+
+
+def _int_or_none(value: object) -> int | None:
+    """总线值 → int；缺失/非法返回 None（调用方按缺失 fail-closed）。"""
+    if value in (None, ""):
+        return None
+    try:
+        return int(str(value))
+    except (TypeError, ValueError):
         return None
 
 
@@ -1164,11 +1196,23 @@ class StrategySupervisor(ProcessBase):
             "trade.order.status", "trade.fill"
         ):
             instance_id = str(payload.get("instance_id") or "")
-            if instance_id and instance_id != live.instance_id:
+            # 手动单等未登记 order_id 的平仓成交不带本实例 id；只放行平仓用于
+            # 释放归属，其它实例成交与外部开仓不接管。
+            if (
+                instance_id
+                and instance_id != live.instance_id
+                and not (
+                    channel == "trade.fill"
+                    and instance_id == "manual"
+                    and _is_close_fill(payload)
+                )
+            ):
                 continue
             now = datetime.now()
             if channel == "trade.fill":
-                changed = self._apply_trade_fill(runtime, live, dict(payload), now)
+                changed = await self._apply_trade_fill(
+                    runtime, live, dict(payload), now
+                )
             else:
                 changed = self._apply_order_status(runtime, live, dict(payload), now)
             # 终态后的迟到成交：runtime 已按 order_id 去重回填 ownership，
@@ -1289,19 +1333,27 @@ class StrategySupervisor(ProcessBase):
             return True
         return False
 
-    def _apply_trade_fill(
+    async def _apply_trade_fill(
         self,
         runtime: LiveRuntime,
         live: LiveInstance,
         payload: dict[str, object],
         now: datetime,
     ) -> bool:
-        """``trade.fill`` → 按订单累计成交量回填；未知 order_id 不猜。"""
+        """``trade.fill`` → 按订单累计成交量回填；未知 order_id 不猜。
+
+        例外：手动/外部平仓成交没有本实例登记的 order_id，按 symbol 扣减归属
+        （平到 0 释放）；未知开仓不接管，避免把别人的持仓算到自己头上。
+        """
         order_id = str(payload.get("order_id") or "").strip()
         if not order_id:
             return False
         intent_key = runtime.order_intent_key(order_id)
         if intent_key is None:
+            if await self._apply_external_close_fill(
+                runtime, live, payload, order_id, now
+            ):
+                return True
             self.logger.warning(
                 "忽略未登记订单的成交 instance=%s order_id=%s（重启前订单由对账处理）",
                 live.instance_id,
@@ -1327,6 +1379,103 @@ class StrategySupervisor(ProcessBase):
             complete=False,
         )
         return True
+
+    async def _apply_external_close_fill(
+        self,
+        runtime: LiveRuntime,
+        live: LiveInstance,
+        payload: Mapping[str, object],
+        order_id: str,
+        now: datetime,
+    ) -> bool:
+        """未知 order_id 的平仓成交 → runtime 按 symbol 扣减归属。
+
+        payload 必须带 ``offset=CLOSE*``；品种优先取 ``symbol``，缺失时从
+        ``contract`` 去数字派生（rb2701→rb），**不得直接用合约当品种**。
+        ``account_id`` 缺失或与实例绑定不一致时 fail-closed：不释放归属，
+        写 ``audit_log`` + ``RiskEvent``（多账号共用全局 trade.fill，不能把
+        别人的手动平仓算到本实例头上）。数量/累计量/成交号原样交给 runtime，
+        由它按 ``order_id`` 累计量去重，重复/累计回执只应用增量。
+        """
+        if not _is_close_fill(payload):
+            return False
+        account_id = _int_or_none(payload.get("account_id"))
+        if live.account_id is None or account_id is None:
+            await self._reject_external_close_fill(
+                live,
+                payload,
+                order_id,
+                reason="ACCOUNT_MISSING",
+                account_id=account_id,
+            )
+            return False
+        if account_id != int(live.account_id):
+            await self._reject_external_close_fill(
+                live,
+                payload,
+                order_id,
+                reason="ACCOUNT_MISMATCH",
+                account_id=account_id,
+            )
+            return False
+        symbol = str(payload.get("symbol") or "").strip()
+        if not symbol:
+            symbol = _symbol_from_contract(payload.get("contract"))
+        quantity = _decimal(payload.get("quantity"))
+        if not symbol or quantity is None or quantity <= Decimal("0"):
+            return False
+        changed = runtime.apply_external_close_fill(
+            symbol,
+            quantity,
+            ts=now,
+            order_id=order_id,
+            filled_quantity=_decimal(payload.get("filled_quantity")),
+            trade_id=str(payload.get("trade_id") or "") or None,
+            account_id=account_id,
+        )
+        if changed:
+            self.logger.info(
+                "外部平仓成交已扣减归属 instance=%s order_id=%s symbol=%s quantity=%s",
+                live.instance_id,
+                order_id,
+                symbol,
+                quantity,
+            )
+        return changed
+
+    async def _reject_external_close_fill(
+        self,
+        live: LiveInstance,
+        payload: Mapping[str, object],
+        order_id: str,
+        *,
+        reason: str,
+        account_id: int | None,
+    ) -> None:
+        """外部平仓因账号不可信被拒绝：写审计 + 风险事件（fail-closed）。"""
+        detail = {
+            "instance_id": live.instance_id,
+            "expected_account_id": live.account_id,
+            "actual_account_id": account_id,
+            "order_id": order_id,
+            "trade_id": payload.get("trade_id"),
+            "contract": payload.get("contract"),
+            "symbol": payload.get("symbol"),
+            "offset": payload.get("offset"),
+            "quantity": payload.get("quantity"),
+            "filled_quantity": payload.get("filled_quantity"),
+            "reason": reason,
+        }
+        # 审计/风险写失败不能反向放行；释放已在上层 fail-closed 拒绝。
+        with contextlib.suppress(Exception):
+            await record_audit("strategy.external_close_rejected", "system", detail)
+        with contextlib.suppress(Exception):
+            await record_risk_event(
+                f"EXTERNAL_CLOSE_{reason}",
+                "P1",
+                live.instance_id,
+                detail,
+            )
 
     @staticmethod
     def _intent_key_for_signal(runtime: LiveRuntime, signal_id: str) -> str:

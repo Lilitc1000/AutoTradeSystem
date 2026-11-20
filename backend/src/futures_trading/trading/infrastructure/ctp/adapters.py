@@ -1448,6 +1448,14 @@ class CtpTradeGateway(OrderPort):
                             "order_id": order.order_id,
                             "instance_id": order.instance_id,
                             "symbol": order.symbol,
+                            # R-23.4：平仓成交即使 order_id 未登记在策略运行时，
+                            # 也要能从 payload 判断开平并释放归属；显式补全后
+                            # 再让 fill 覆盖（值一致，兼容既有消费方）。
+                            "contract": str(fill.get("contract") or order.contract),
+                            "direction": str(fill.get("direction") or order.direction),
+                            "offset": str(fill.get("offset") or order.offset),
+                            "quantity": str(fill.get("quantity", order.quantity)),
+                            "trade_id": str(fill.get("trade_id") or ""),
                             "status": str(order.status),
                             "filled_quantity": str(order.filled_quantity),
                             "avg_fill_price": str(order.avg_fill_price),
@@ -1899,6 +1907,14 @@ class CtpTradeGateway(OrderPort):
                 "filled_quantity": str(order.filled_quantity),
                 "avg_fill_price": str(order.avg_fill_price),
                 "instance_id": order.instance_id,
+                # R-23.4：补全合约/品种/开平/方向/本笔量，供策略运行时识别
+                # 未登记 order_id 的手动/外部平仓；随后 **fill 覆盖（值一致）。
+                "contract": str(fill.get("contract") or order.contract),
+                "symbol": order.symbol,
+                "direction": str(fill.get("direction") or order.direction),
+                "offset": str(fill.get("offset") or order.offset),
+                "quantity": str(fill.get("quantity", order.quantity)),
+                "trade_id": str(fill.get("trade_id") or ""),
                 "stop_loss_price": (
                     str(self._protective.get(order.order_id, {}).get("stop_loss_price"))
                     if self._protective.get(order.order_id, {}).get("stop_loss_price") is not None
