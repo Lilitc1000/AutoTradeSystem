@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 from bisect import bisect_left, bisect_right
+from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -74,6 +75,8 @@ STALE_GAP_MULTIPLIER = 2
 MAX_LOOKAHEAD_VIOLATIONS = 50
 
 _TF_BY_MINUTES: dict[int, str] = {minutes: tf for tf, minutes in TIMEFRAME_MINUTES.items()}
+# 已登记 bar 来源的保留上限（够覆盖一次重连重放窗口）
+_MAX_BAR_SOURCES = 4096
 
 
 class LookaheadViolation(ValidationError):
@@ -169,6 +172,8 @@ class IrIntent:
     stop: dict[str, object] | None = None
     take_profit: dict[str, object] | None = None
     protection: str | None = None
+    # CTP-C：信号 bar 来源（ctp/tq/tq_fallback）；回测未注入时为 None
+    bar_source: str | None = None
 
 
 @dataclass
@@ -392,6 +397,11 @@ class IrRuntime:
         }
         self._decided: dict[tuple[str, str, str], datetime] = {}
         self._decided_fingerprint: dict[tuple[str, str, str], tuple[object, ...]] = {}
+        # CTP-C：父进程选源后登记的 bar 来源（(symbol, timeframe, ts) → 来源）；
+        # 只用于给 LiveIntent 标注，回测/未登记路径保持 None。
+        self._bar_sources: OrderedDict[
+            tuple[str, str, datetime], str
+        ] = OrderedDict()
         self._exec_bar_index: dict[str, int] = {symbol: 0 for symbol in self._symbols}
         self._watermark: datetime | None = None
         self._last_event_ts: datetime | None = None
@@ -520,6 +530,23 @@ class IrRuntime:
         return close_qty
 
     # ------------------------------------------------------------------ 行情
+    def note_bar_source(self, bar: Bar, source: str | None) -> None:
+        """登记该 bar 的来源（CTP-C）：父进程选源后调用，回测可不调用。
+
+        来源只用于给关联 intent 标注 ``bar_source``，不改变任何决策/撮合
+        语义；未登记时保持 None（旧回测/直接驱动路径）。
+        """
+        if not source:
+            return
+        tf = _TF_BY_MINUTES.get(bar.interval_minutes)
+        if tf is None:
+            return
+        key = (bar.symbol, tf, bar.ts)
+        self._bar_sources[key] = str(source)
+        self._bar_sources.move_to_end(key)
+        while len(self._bar_sources) > _MAX_BAR_SOURCES:
+            self._bar_sources.popitem(last=False)
+
     def register_bar(self, bar: Bar) -> bool:
         """登记闭合 bar；forming/迟到/重复 bar 返回 ``False``（不参与决策）。"""
         tf = _TF_BY_MINUTES.get(bar.interval_minutes)
@@ -2429,6 +2456,7 @@ class IrRuntime:
             reason=reason,
             stop=dict(stop) if isinstance(stop, dict) else None,
             take_profit=take_profit,
+            bar_source=self._bar_sources.get((symbol, tf, bar.ts)),
         )
         self._pending[(symbol, rule_id)] = intent
         self._emit(

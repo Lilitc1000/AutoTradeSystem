@@ -19,10 +19,16 @@ backfill 补齐，避免重启后的策略恢复/回测读到暂定末根。
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 
 from ...common.settings import persist_bars_enabled
 from .messaging.bus import MessageBus
-from .parquet_store import append_bars, payload_to_bar
+from .parquet_store import (
+    BAR_SOURCE_LEGACY,
+    append_bars,
+    normalize_bar_source,
+    payload_to_bar,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +79,36 @@ class BarAccumulator:
                 # 旧名 ATS_PERSIST_MIN1 仅作兼容回退）
                 if not persist_bars_enabled(default=False):
                     continue
-                appended = append_bars([bar], bar.symbol, "min1")
+                source = normalize_bar_source(payload.get("source"))
+                # CTP-B：canonical 落盘只补缺（skip_existing），并带来源列；
+                # 磁盘已有同 ts 一律保留原行/来源，发跳过事件供审计。
+                skipped: list[str] = []
+
+                def _collect_skipped(
+                    stamps: list[datetime], _target: list[str] = skipped
+                ) -> None:
+                    _target.extend(stamp.isoformat() for stamp in stamps)
+
+                appended = append_bars(
+                    [bar],
+                    bar.symbol,
+                    "min1",
+                    skip_existing=True,
+                    source=None if source == BAR_SOURCE_LEGACY else source,
+                    on_skipped=_collect_skipped,
+                )
+                if skipped:
+                    await self._bus.publish(
+                        "md.bar.persist_skipped_existing",
+                        {
+                            "event": "BAR_PERSIST_SKIPPED_EXISTING",
+                            "symbol": bar.symbol,
+                            "interval": "min1",
+                            "source": source,
+                            "skipped": skipped,
+                            "count": len(skipped),
+                        },
+                    )
                 if appended:
                     logger.debug("min1 落盘 %s +%d 根", bar.symbol, appended)
         finally:

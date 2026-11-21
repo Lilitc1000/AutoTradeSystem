@@ -1935,6 +1935,8 @@ async def test_router_rejects_old_reconciled_after_session_restart() -> None:
 
 
 class _ProtectiveGateway:
+    ready = True
+
     def __init__(
         self, *, total: str | int = "3", today: str | int | None = None, yesterday: str | int = "0"
     ) -> None:
@@ -2139,6 +2141,7 @@ async def test_protective_triggers_when_reconciled_false_and_is_idempotent(
         active=True,
     )
     gateway = TradeGateway([], dry_run=True)
+    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
     monkeypatch.setattr(
         gateway,
         "_protective_tick",
@@ -2215,6 +2218,8 @@ async def _seed_instance_fill(
 
 
 class _FailingProtectiveGateway:
+    ready = True
+
     def position_snapshot(self) -> list[dict[str, Any]]:
         raise TimeoutError("柜台持仓查询超时")
 
@@ -2240,6 +2245,7 @@ async def test_protective_instance_waits_for_resync_then_triggers_when_reconcile
         active=True,
     )
     gateway = TradeGateway([], dry_run=True)
+    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
     monkeypatch.setattr(
         gateway,
         "_protective_tick",
@@ -2293,6 +2299,7 @@ async def test_protective_position_query_failure_delays_instead_of_rejecting(
         active=True,
     )
     gateway = TradeGateway([], dry_run=True)
+    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
     monkeypatch.setattr(
         gateway,
         "_protective_tick",
@@ -2749,6 +2756,7 @@ async def test_failed_resync_blocks_periodic_reconcile_and_protective_stays_arme
         active=True,
     )
     gateway = TradeGateway([], dry_run=True)
+    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
     monkeypatch.setattr(
         gateway,
         "_protective_tick",
@@ -3088,6 +3096,7 @@ async def test_protective_partial_fill_rearms_remaining_until_fully_closed(
         active=True,
     )
     gateway = TradeGateway([], dry_run=True)
+    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
     monkeypatch.setattr(
         gateway,
         "_protective_tick",
@@ -3136,6 +3145,7 @@ async def test_protective_plan_failure_keeps_remaining_armed_and_records_error(
         active=True,
     )
     gateway = TradeGateway([], dry_run=True)
+    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
     monkeypatch.setattr(
         gateway,
         "_protective_tick",
@@ -3181,6 +3191,7 @@ async def test_protective_execution_receives_trigger_tick(
         active=True,
     )
     gateway = TradeGateway([], dry_run=True)
+    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
     monkeypatch.setattr(
         gateway,
         "_protective_tick",
@@ -3220,6 +3231,7 @@ async def test_protective_stale_tick_defers_without_submitting(
         active=True,
     )
     gateway = TradeGateway([], dry_run=True)
+    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
     stale_ts = datetime.now(UTC) - timedelta(
         seconds=tg_module.PROTECTIVE_TICK_MAX_AGE_SECONDS + 10
     )
@@ -3431,6 +3443,7 @@ async def test_resync_stall_alert_is_written_once_and_logs_are_throttled(
     )
     session.resync_failed_since = time.monotonic() - tg_module.RESYNC_STALL_ALERT_SECONDS - 1
     gateway = TradeGateway([], dry_run=True)
+    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
     recorder = _RecordingLogger()
     monkeypatch.setattr(gateway, "logger", recorder)
     monkeypatch.setattr(
@@ -3484,6 +3497,7 @@ async def test_protective_unconfirmed_zero_fill_rearms_and_records_risk_event(
         active=True,
     )
     gateway = TradeGateway([], dry_run=True)
+    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
     monkeypatch.setattr(
         gateway,
         "_protective_tick",
@@ -3546,6 +3560,7 @@ async def test_protective_zero_fill_incomplete_rearms_instead_of_rejecting(
         active=True,
     )
     gateway = TradeGateway([], dry_run=True)
+    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
     monkeypatch.setattr(
         gateway,
         "_protective_tick",
@@ -3609,6 +3624,7 @@ async def test_protective_explicit_counter_rejection_marks_rejected(
         active=True,
     )
     gateway = TradeGateway([], dry_run=True)
+    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
     monkeypatch.setattr(
         gateway,
         "_protective_tick",
@@ -3639,6 +3655,8 @@ async def test_protective_explicit_counter_rejection_marks_rejected(
 
 class _SequenceProtectiveGateway:
     """position_snapshot 按调用顺序返回不同持仓（用于执行前后对比）。"""
+
+    ready = True
 
     def __init__(self, totals: list[str]) -> None:
         self._totals = list(totals)
@@ -3683,6 +3701,7 @@ async def test_protective_execution_uses_own_fill_when_other_batch_closes(
         active=True,
     )
     gateway = TradeGateway([], dry_run=True)
+    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
     monkeypatch.setattr(
         gateway,
         "_protective_tick",
@@ -3727,6 +3746,7 @@ async def test_protective_execution_uses_own_fill_when_other_batch_opens(
         active=True,
     )
     gateway = TradeGateway([], dry_run=True)
+    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
     monkeypatch.setattr(
         gateway,
         "_protective_tick",
@@ -3769,6 +3789,7 @@ async def test_protective_execution_holds_executing_when_fill_projection_incompl
         active=True,
     )
     gateway = TradeGateway([], dry_run=True)
+    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
     monkeypatch.setattr(
         gateway,
         "_protective_tick",
@@ -3824,6 +3845,7 @@ async def test_protective_rearm_blocked_when_residual_order_cancel_unconfirmed(
         active=True,
     )
     gateway = TradeGateway([], dry_run=True)
+    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
     monkeypatch.setattr(
         gateway,
         "_protective_tick",
@@ -3891,6 +3913,7 @@ async def test_protective_rearm_cooldown_prevents_per_second_retry(
         active=True,
     )
     gateway = TradeGateway([], dry_run=True)
+    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
     monkeypatch.setattr(
         gateway,
         "_protective_tick",
@@ -3945,6 +3968,7 @@ async def test_protective_rearm_exhausted_keeps_executing_and_writes_p0(
         active=True,
     )
     gateway = TradeGateway([], dry_run=True)
+    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
     monkeypatch.setattr(
         gateway,
         "_protective_tick",

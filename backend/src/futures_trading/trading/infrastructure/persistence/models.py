@@ -527,6 +527,9 @@ class StrategyOrderIntent(Base):
     # 保护单链路重放/审计；IR 的相对 stop/take 不写在这里。
     stop_loss_price: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
     take_profit_price: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
+    # CTP-C：产生该 intent 的 bar 来源（LIVE=ctp/tq_fallback；SIM=tq）。
+    # 可空只兼容 migration 前历史行/回测；LIVE 活动 OPEN 由运行期保证有值。
+    bar_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
     signal_bar_close_ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     signal_bar_close: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
     signal_timeframe: Mapped[str] = mapped_column(String(8), nullable=False)
@@ -557,6 +560,10 @@ class StrategyOrderIntent(Base):
         ),
         CheckConstraint(
             "requested_lots IS NULL OR requested_lots > 0", name="ck_strategy_intents_requested_lots"
+        ),
+        CheckConstraint(
+            "bar_source IS NULL OR bar_source IN ('ctp', 'tq', 'tq_fallback')",
+            name="ck_strategy_intents_bar_source",
         ),
         Index(
             "uq_strategy_intent_active",
@@ -927,6 +934,12 @@ class ProtectiveOrder(Base):
     # 换月迁移（RC-F1 / INV-ROLL-8）：新单回指计划与被替换的旧单；旧单保留历史行。
     roll_plan_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
     roll_source_protective_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # CTP-D（设计 §8.3）：触发成功时记录所用行情来源与触发报价时间；
+    # 仅触发成功写，未触发/历史行保持 NULL。tq_fallback 只允许 reduce-only。
+    trigger_quote_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    trigger_quote_ts: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     triggered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     executed_order_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -938,6 +951,10 @@ class ProtectiveOrder(Base):
     __table_args__ = (
         CheckConstraint("quantity > 0", name="ck_protective_orders_quantity"),
         CheckConstraint("trigger_price > 0", name="ck_protective_orders_trigger_price"),
+        CheckConstraint(
+            "trigger_quote_source IS NULL OR trigger_quote_source IN ('ctp', 'tq_fallback')",
+            name="ck_protective_orders_trigger_quote_source",
+        ),
         Index("ix_protective_orders_owner_status", "owner_id", "status"),
         Index("ix_protective_orders_account_status", "account_id", "status"),
     )

@@ -107,6 +107,11 @@ class OrderCommand:
     # 追单轮次标识：ExecutionService 每轮生成唯一值，使多轮订单拥有独立
     # order_id/幂等键（P0-2：同 key 会让后一轮覆盖前一轮的订单对象）。
     round_id: str | None = None
+    # CTP-D（设计 §8.2）：保护单触发所用行情来源（ctp/tq_fallback）。普通
+    # 开仓/平仓保持 None；tq_fallback 必须同时 reduce_only=True。
+    quote_source: str | None = None
+    # 显式只减仓标记：TQ 回退触发时为 True，禁止任何非减仓动作。
+    reduce_only: bool = False
 
     @property
     def idempotency_key(self) -> str:

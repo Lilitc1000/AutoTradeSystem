@@ -4,10 +4,13 @@
 - replay：Parquet 历史数据回放（影子模式默认源，不需账号）→ md.bar.{symbol}
 - ctp：CTP 实时行情（SimNow 账号就绪后启用，需交易时段才有 tick）
 
-**bar 唯一源是 tq_stream**（S3，2026-11-16 review）：CTP 源只发
-md.tick.{symbol} + 账号级快照（md:ctp:last），绝不发布 md.bar；replay 源
-仅用于影子/验证，不与实盘 TQ bar 同时运行。同 channel 混源会让下游无法
-区分定稿来源，CTP tick 聚合的 OHLCV 也会覆盖 TQ final。
+**canonical bar 的唯一源是 tq_stream**（S3，2026-11-16 review）：CTP 源只发
+md.tick.{symbol} + 账号级快照（md:ctp:last），以及 CTP-A 起每账号由
+``CtpBarPipeline`` 发布的 **源频道** ``md.bar.ctp.{symbol}`` + MD 健康键
+（``md:ctp:health:{account_id}``）。**绝不发布 canonical ``md.bar.{symbol}``、
+不写 Parquet、不写 md:last``**；replay 源仅用于影子/验证，不与实盘 TQ bar
+同时运行。同 channel 混源会让下游无法区分定稿来源；canonical 仲裁与落盘仍由
+tq_stream 单一写者负责（CTP-B 起消费 `md.bar.ctp.*` 做源选择）。
 CTP 源：连接 → 登录 → 订阅 → tick → 发总线（CtpMarketData 封装）。
 
 F80-C1：CTP 行情按“实际引用合约”动态订阅/退订（持仓/策略实例/保护单/
@@ -40,6 +43,7 @@ from ..trading.application.ctp_subscription_registry import (
     normalize_contract,
 )
 from ..trading.infrastructure.ctp.adapters import CtpConfig, CtpMarketData
+from ..trading.infrastructure.ctp.ctp_bar_aggregation import CtpBarPipeline
 from ..trading.infrastructure.ctp.ctp_session_profile import (
     CtpSessionProfile,
     ctp_session_profile_or_default,
@@ -65,7 +69,7 @@ logger = logging.getLogger(__name__)
 # 保留子进程隔离作为 C++ 崩溃边界，仍建议 ctp 源不主动加载 pandas，
 # replay 源在 main() 内懒加载。
 
-# 仅用于 CtpMarketData 的 latest_bar 端口聚合（CTP 不发布 md.bar）
+# 仅用于 CtpMarketData 的 latest_bar 端口聚合（CTP 不发布 canonical md.bar）
 _INTERVAL_MINUTES = {"min1": 1, "min5": 5, "min15": 15, "day": 1440}
 # F80-D：账号行情窗口复查间隔；窗口外每 60s 检查一次，恢复后自动重建 worker。
 _SESSION_CHECK_SECONDS = 60
@@ -106,6 +110,7 @@ class _SubscriptionCoordinator:
         bootstrap_contracts: Sequence[str] = (),
         interval_seconds: int = 15,
         now: Callable[[], datetime] | None = None,
+        bar_pipeline: CtpBarPipeline | None = None,
     ) -> None:
         self._account_id = int(account_id)
         self._registry = registry
@@ -120,10 +125,16 @@ class _SubscriptionCoordinator:
         )
         self._interval = max(1, int(interval_seconds))
         self._now = now or datetime.now
+        # CTP-A：每账号 bar 管道（tick→1m/派生→md.bar.ctp.*）+ MD 健康键。
+        self._bar_pipeline = bar_pipeline
 
     @property
     def account_id(self) -> int:
         return self._account_id
+
+    @property
+    def bar_pipeline(self) -> CtpBarPipeline | None:
+        return self._bar_pipeline
 
     @property
     def registry(self) -> CtpSubscriptionRegistry:
@@ -332,6 +343,7 @@ async def _build_coordinator(
     *,
     bootstrap_contracts: Sequence[str] = (),
     profile: CtpSessionProfile = CtpSessionProfile.STANDARD,
+    environment: object = "UNKNOWN",
 ) -> _SubscriptionCoordinator | None:
     account_id = md.snapshot_account_id
     if account_id is None:
@@ -359,6 +371,24 @@ async def _build_coordinator(
     # 新 worker 会话没有旧订阅：清空状态并把旧 capability 置 session_down，
     # 首 tick 前旧快照不得执行（不能让上一进程的 verified 残留）。
     await manager.reset_session(account_id, contracts=md.subscribed_contracts)
+    # CTP-A：每账号独立 bar 管道，只发 md.bar.ctp.* 与 MD 健康键；不写
+    # canonical md.bar / Parquet / md:last（canonical 仍由 tq_stream 唯一发布）。
+    # environment/ctp_profile 随账号配置下发：SIM/UNKNOWN 的 canonical_eligible
+    # 恒 False，仿真行情只能用于测试/调试，不得进入正式历史。
+    pipeline = CtpBarPipeline(
+        account_id=account_id,
+        publish=bus.publish,
+        redis_client=bus.client,
+        prefix=settings.redis_key_prefix,
+        subscribed_provider=lambda: md.subscribed_contracts,
+        epoch_provider=lambda: md.session_epoch,
+        first_tick_timeout_seconds=settings.md_ctp_first_tick_timeout_seconds,
+        environment=environment,
+        ctp_profile=profile.value,
+    )
+    set_tick_observer = getattr(md, "set_tick_observer", None)
+    if set_tick_observer is not None:
+        set_tick_observer(pipeline.on_tick)
     coordinator = _SubscriptionCoordinator(
         account_id=account_id,
         registry=registry,
@@ -367,11 +397,18 @@ async def _build_coordinator(
         market_data=md,
         bootstrap_contracts=bootstrap_contracts,
         interval_seconds=settings.md_ctp_sync_interval_seconds,
+        bar_pipeline=pipeline,
     )
     async def _on_tick(contract: str, epoch: int) -> None:
         await manager.on_tick(account_id, contract, epoch=epoch)
 
     async def _on_session(state: str) -> None:
+        # 断线先重置 bar 聚合（不把上一会话未完成桶带进新会话），再改 capability。
+        pipeline.mark_session(state)
+        if state == "down":
+            # 健康键必须立即转不健康，不能等 30s TTL 或下一轮 run 循环。
+            with contextlib.suppress(Exception):
+                await pipeline.write_health()
         await _apply_session_state(
             manager,
             account_id,
@@ -511,6 +548,7 @@ class _MdSessionSupervisor:
                 market_data,
                 bootstrap_contracts=self._bootstrap,
                 profile=profile,
+                environment=item.get("environment"),
             )
         except Exception as exc:  # noqa: BLE001 - 单账号失败隔离
             logger.error("行情会话创建失败 account=%s：%s", account_id, exc)
@@ -528,6 +566,12 @@ class _MdSessionSupervisor:
             session.tasks.append(
                 asyncio.create_task(coordinator.run(), name=f"md-subs-{account_id}")
             )
+            if coordinator.bar_pipeline is not None:
+                session.tasks.append(
+                    asyncio.create_task(
+                        coordinator.bar_pipeline.run(), name=f"md-bars-{account_id}"
+                    )
+                )
         self._sessions[account_id] = session
         self._capacity_logged.discard(account_id)
         logger.info(
@@ -569,6 +613,12 @@ class _MdSessionSupervisor:
                 session.market_data.unsubscribe_contracts(sorted(contracts))
             await session.coordinator.manager.mark_session_down(account_id, now=moment)
             await session.coordinator.registry.clear(account_id)
+        # 会话关闭先置 MD 健康不健康并重置 bar 聚合，避免 30s TTL 内残留 md_ready。
+        pipeline = session.coordinator.bar_pipeline if session.coordinator is not None else None
+        if pipeline is not None:
+            pipeline.mark_session("down", now=moment)
+            with contextlib.suppress(Exception):
+                await pipeline.write_health(now=moment)
         for task in session.tasks:
             task.cancel()
         if session.tasks:
@@ -818,6 +868,8 @@ async def _run_ctp(
 
     生产多账号路径见 ``_run_ctp_multi``。单账号部署行为与旧实现等价：
     一个账号 → 一个会话，窗口外 pause、窗口内 resume，退订/键语义不变。
+    本入口没有账号环境信息，bar 管道按 ``UNKNOWN`` fail-closed（源频道照发，
+    ``canonical_eligible`` 恒 False），只用于测试/排障，不参与正式历史。
     """
     account_id = int(getattr(md, "snapshot_account_id", None) or 0)
     supervisor = _MdSessionSupervisor(
@@ -841,6 +893,12 @@ async def _run_ctp(
                 session.coordinator.run(), name=f"md-subs-{account_id}"
             )
         )
+        if session.coordinator.bar_pipeline is not None:
+            session.tasks.append(
+                asyncio.create_task(
+                    session.coordinator.bar_pipeline.run(), name=f"md-bars-{account_id}"
+                )
+            )
     supervisor.sessions[account_id] = session
     await supervisor.run(max_runtime_minutes=max_runtime_minutes)
 

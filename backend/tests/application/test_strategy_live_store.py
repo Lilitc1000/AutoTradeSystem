@@ -1258,3 +1258,76 @@ async def test_runtime_snapshot_skips_unfilled_reservation(db: Database) -> None
             session, instance_id="si-snapshot", kind="IR", account_id=7
         )
     assert snapshot.ownership == ()
+
+
+async def test_bar_source_is_persisted_and_value_bounded(db: Database) -> None:
+    """CTP-C：bar 来源随 intent 落库；非法值被 DB 约束拒绝。"""
+    from sqlalchemy.exc import IntegrityError
+
+    intent = replace(
+        _pending_intent(rule_id="s1", intent_key="key-bar-source", instance_id="si-barsrc"),
+        bar_source="tq_fallback",
+    )
+    async with db.session() as session:
+        result = await persist_intents(session, [intent])
+    assert result["inserted"] == 1
+
+    async with db.session() as session:
+        row = (
+            await session.execute(
+                select(StrategyOrderIntent).where(
+                    StrategyOrderIntent.intent_key == "key-bar-source"
+                )
+            )
+        ).scalar_one()
+        assert row.bar_source == "tq_fallback"
+
+    # 活动行补写来源（migration 前旧行）：只补空值，不改已有来源。
+    async with db.session() as session:
+        await session.execute(
+            StrategyOrderIntent.__table__.update()
+            .where(StrategyOrderIntent.intent_key == "key-bar-source")
+            .values(bar_source=None)
+        )
+        await session.execute(
+            StrategyOrderIntent.__table__.update()
+            .where(StrategyOrderIntent.intent_key == "key-bar-source")
+            .values(status="EXECUTING")
+        )
+    async with db.session() as session:
+        await persist_intents(session, [intent])
+    async with db.session() as session:
+        row = (
+            await session.execute(
+                select(StrategyOrderIntent).where(
+                    StrategyOrderIntent.intent_key == "key-bar-source"
+                )
+            )
+        ).scalar_one()
+        assert row.bar_source == "tq_fallback"
+
+    # 已有非空来源不得被后到快照改写（只允许 NULL → 首次补写）。
+    async with db.session() as session:
+        await persist_intents(session, [replace(intent, bar_source="ctp")])
+    async with db.session() as session:
+        row = (
+            await session.execute(
+                select(StrategyOrderIntent).where(
+                    StrategyOrderIntent.intent_key == "key-bar-source"
+                )
+            )
+        ).scalar_one()
+        assert row.bar_source == "tq_fallback"
+
+    # 值域由 ck_strategy_intents_bar_source 兜底；非法值不得静默写入。
+    bad = replace(
+        _pending_intent(
+            rule_id="s2",
+            intent_key="key-bar-source-bad",
+            instance_id="si-barsrc-bad",
+        ),
+        bar_source="ctpish",
+    )
+    with pytest.raises(IntegrityError):
+        async with db.session() as session:
+            await persist_intents(session, [bad])

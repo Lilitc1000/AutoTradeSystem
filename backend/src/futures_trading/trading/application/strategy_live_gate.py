@@ -26,9 +26,11 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any
 
 from ...common.settings import settings
+from ...common.types import ZERO
 from ..infrastructure.market_data.quote_reader import (
     ENVIRONMENT_LIVE,
     ENVIRONMENT_SIM,
@@ -63,6 +65,8 @@ CODE_ENV_MISMATCH = "EXECUTION_ENV_MISMATCH"
 # 运行期阻断原因（与设计 §6.2 取消原因码保持前缀一致）。
 BLOCK_QUOTE_UNAVAILABLE = "QUOTE_UNAVAILABLE"
 BLOCK_TRADE_SESSION_UNAVAILABLE = "DATA_GAP"
+# CTP-C：LIVE 该品种既无 CTP 也无 TQ final（bar 源不可用），暂停新 OPEN。
+BLOCK_BAR_SOURCE_UNAVAILABLE = "BAR_SOURCE_UNAVAILABLE"
 
 # 对账键：trade_gateway 每轮对账写 ``trade:reconcile:<account_id>``（TTL 120s）。
 RECONCILE_STATUS_TTL_SECONDS = 120
@@ -236,6 +240,51 @@ def quote_unavailable_reason(snapshot: QuoteSnapshot) -> str | None:
     return f"{snapshot.quality.value}:{reason}"
 
 
+async def _read_live_execution_snapshot(
+    *,
+    account_id: int,
+    symbol: str,
+    contract: str,
+    reader: QuoteSnapshotReader | None = None,
+    capability_client: Any | None = None,
+    bus: Any | None = None,
+) -> QuoteSnapshot:
+    """读取本账号 LIVE 执行快照（选源/价格共用同一入口）。"""
+    if reader is not None:
+        return await reader.read_async(
+            environment=ENVIRONMENT_LIVE,
+            account_id=int(account_id),
+            symbol=symbol,
+            contract=contract,
+            purpose=QuotePurpose.EXECUTION,
+        )
+    from ..infrastructure.messaging.bus import MessageBus  # noqa: PLC0415
+
+    temp_bus: MessageBus | None = None
+    if bus is not None:
+        quote_reader = QuoteSnapshotReader(
+            bus=bus,
+            capability_client=capability_client or getattr(bus, "client", None),
+        )
+    else:
+        temp_bus = MessageBus()
+        quote_reader = QuoteSnapshotReader(
+            bus=temp_bus,
+            capability_client=capability_client or temp_bus.client,
+        )
+    try:
+        return await quote_reader.read_async(
+            environment=ENVIRONMENT_LIVE,
+            account_id=int(account_id),
+            symbol=symbol,
+            contract=contract,
+            purpose=QuotePurpose.EXECUTION,
+        )
+    finally:
+        if temp_bus is not None:
+            await temp_bus.close()
+
+
 async def live_quote_unavailable_reason(
     *,
     environment: str,
@@ -259,41 +308,50 @@ async def live_quote_unavailable_reason(
         return None
     if not contract or not contract.strip() or account_id is None:
         return "unavailable:contract_missing"
-    if reader is not None:
-        snapshot = await reader.read_async(
-            environment=ENVIRONMENT_LIVE,
-            account_id=int(account_id),
-            symbol=symbol,
-            contract=contract,
-            purpose=QuotePurpose.EXECUTION,
-        )
-        return quote_unavailable_reason(snapshot)
-    from ..infrastructure.messaging.bus import MessageBus  # noqa: PLC0415
-
-    temp_bus: MessageBus | None = None
-    if bus is not None:
-        quote_reader = QuoteSnapshotReader(
-            bus=bus,
-            capability_client=capability_client or getattr(bus, "client", None),
-        )
-    else:
-        temp_bus = MessageBus()
-        quote_reader = QuoteSnapshotReader(
-            bus=temp_bus,
-            capability_client=capability_client or temp_bus.client,
-        )
-    try:
-        snapshot = await quote_reader.read_async(
-            environment=ENVIRONMENT_LIVE,
-            account_id=int(account_id),
-            symbol=symbol,
-            contract=contract,
-            purpose=QuotePurpose.EXECUTION,
-        )
-    finally:
-        if temp_bus is not None:
-            await temp_bus.close()
+    snapshot = await _read_live_execution_snapshot(
+        account_id=int(account_id),
+        symbol=symbol,
+        contract=contract,
+        reader=reader,
+        capability_client=capability_client,
+        bus=bus,
+    )
     return quote_unavailable_reason(snapshot)
+
+
+async def live_execution_price(
+    *,
+    environment: str,
+    account_id: int | None,
+    symbol: str,
+    contract: str | None,
+    reader: QuoteSnapshotReader | None = None,
+    capability_client: Any | None = None,
+    bus: Any | None = None,
+) -> Decimal | None:
+    """LIVE 本账号 CTP 执行报价（last）；不可执行/无价返回 None。
+
+    CTP-C：TQ 回退 bar 只决定信号/执行时点，**普通开仓的执行价格必须取
+    本账号 CTP 报价**；SIM 或不可执行时返回 None（调用方 fail-closed）。
+    """
+    if environment != ENVIRONMENT_LIVE:
+        return None
+    if not contract or not contract.strip() or account_id is None:
+        return None
+    snapshot = await _read_live_execution_snapshot(
+        account_id=int(account_id),
+        symbol=symbol,
+        contract=contract,
+        reader=reader,
+        capability_client=capability_client,
+        bus=bus,
+    )
+    if quote_unavailable_reason(snapshot) is not None:
+        return None
+    if snapshot.last is None:
+        return None
+    price = Decimal(snapshot.last)
+    return price if price > ZERO else None
 
 
 def reconcile_payload_blocked(payload: object) -> str | None:
@@ -346,6 +404,7 @@ async def live_trade_session_blocked(
 
 
 __all__ = [
+    "BLOCK_BAR_SOURCE_UNAVAILABLE",
     "BLOCK_QUOTE_UNAVAILABLE",
     "BLOCK_TRADE_SESSION_UNAVAILABLE",
     "CODE_ACCOUNT_ENV_UNKNOWN",
@@ -361,6 +420,7 @@ __all__ = [
     "evaluate_live_account_gate",
     "evaluate_live_gate",
     "live_capability_passed",
+    "live_execution_price",
     "live_quote_unavailable_reason",
     "live_trade_session_blocked",
     "quote_unavailable_reason",

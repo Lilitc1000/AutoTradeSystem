@@ -81,6 +81,9 @@ class Settings(BaseSettings):
     md_ctp_capability_ttl_seconds: int = 3600
     # 冷启动/排障用初始订阅合约（逗号分隔）。生产默认空：只按实际需求动态订阅。
     md_ctp_bootstrap_contracts: str = ""
+    # CTP-B：canonical 仲裁在收盘后等待 CTP final 的宽限（秒）。CTP 未到才
+    # 回退 TQ；day 同口径，仍受 D-82-3 ≤30s 预算约束。
+    ctp_bar_grace_seconds: float = 5.0
     # W-MA-C/Q6：md_gateway 多账号会话上限（active ∪ retained）。超限时不建新
     # 会话、不关旧会话，切换预检 blocked_reason=MD_CAPACITY（fail-closed）。
     md_max_accounts: int = 4

@@ -30,6 +30,8 @@ pytestmark = pytest.mark.asyncio
 
 
 class _Gateway:
+    ready = True
+
     def position_snapshot(self) -> list[dict[str, str]]:
         return [
             {
@@ -146,6 +148,7 @@ async def test_stop_triggers_close_and_cancels_oco(
         active=True,
     )
     gateway = TradeGateway([], dry_run=True)
+    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
     monkeypatch.setattr(
         gateway,
         "_protective_tick",
@@ -219,6 +222,7 @@ async def test_missing_quote_warns_and_is_throttled(
     owner_id, account_id = await _seed(db)
     session = _session_for(owner_id, account_id)
     gateway = TradeGateway([], dry_run=True)
+    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
     recorder = _RecordingLogger()
     gateway.logger = recorder  # type: ignore[assignment]
     executor = session.executor
@@ -264,6 +268,7 @@ async def test_contract_mismatch_defers_and_writes_risk_event(
     owner_id, account_id = await _seed(db)
     session = _session_for(owner_id, account_id)
     gateway = TradeGateway([], dry_run=True)
+    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
     executor = session.executor
     monkeypatch.setattr(
         gateway,
@@ -293,6 +298,7 @@ async def test_missing_contract_main_quote_triggers(
     owner_id, account_id = await _seed(db)
     session = _session_for(owner_id, account_id)
     gateway = TradeGateway([], dry_run=True)
+    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
     executor = session.executor
     monkeypatch.setattr(
         gateway,
@@ -317,6 +323,7 @@ async def test_missing_contract_non_main_defers(
     owner_id, account_id = await _seed(db)
     session = _session_for(owner_id, account_id)
     gateway = TradeGateway([], dry_run=True)
+    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
     executor = session.executor
     monkeypatch.setattr(
         gateway,
@@ -342,6 +349,7 @@ async def test_stale_quote_defers_without_trigger(
     owner_id, account_id = await _seed(db)
     session = _session_for(owner_id, account_id)
     gateway = TradeGateway([], dry_run=True)
+    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
     recorder = _RecordingLogger()
     gateway.logger = recorder  # type: ignore[assignment]
     executor = session.executor
@@ -373,6 +381,7 @@ async def test_contract_matched_quote_triggers(
     owner_id, account_id = await _seed(db)
     session = _session_for(owner_id, account_id)
     gateway = TradeGateway([], dry_run=True)
+    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
     executor = session.executor
     monkeypatch.setattr(
         gateway,
@@ -404,6 +413,7 @@ async def test_tick_replay_stale_frame_defers_then_fresh_frame_triggers(
     owner_id, account_id = await _seed(db)
     session = _session_for(owner_id, account_id)
     gateway = TradeGateway([], dry_run=True)
+    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
     recorder = _RecordingLogger()
     gateway.logger = recorder  # type: ignore[assignment]
     executor = session.executor

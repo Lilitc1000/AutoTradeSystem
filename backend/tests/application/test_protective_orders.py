@@ -23,6 +23,7 @@ from futures_trading.trading.infrastructure.persistence.models import (
     AuditLog,
     Order,
     ProtectiveOrder,
+    RiskEvent,
     Trade,
     TradeAccount,
     WebUser,
@@ -395,6 +396,132 @@ class TestProtectiveOrders:
                 account_id=cb, contract="rb2701", symbol="rb", position_direction="LONG",
                 kind="STOP_LOSS", trigger_price=3000, quantity=1, owner_id=aid,
             )
+
+    async def test_list_exposes_latest_p0_risk_per_protective(
+        self, holding: Database
+    ) -> None:
+        """CTP-E：列表只读展示每张保护单最近一条 P0（非 P0 忽略）。"""
+        aid, _bid, ca, _cb = await _seed(holding)
+        row = await service.create_protective_order(
+            account_id=ca, contract="rb2701", symbol="rb", position_direction="LONG",
+            kind="STOP_LOSS", trigger_price=3000, quantity=1, owner_id=aid,
+        )
+        pid = row["protective_id"]
+        base = {"protective_id": pid, "account_id": ca, "contract": "rb2701"}
+        async with holding.session() as session:
+            session.add_all(
+                [
+                    RiskEvent(
+                        rule="PROTECTIVE_QUOTE_UNAVAILABLE",
+                        severity="P0",
+                        detail={**base, "reason": "CTP/TQ 均无报价"},
+                    ),
+                    RiskEvent(
+                        rule="PROTECTIVE_TD_UNAVAILABLE",
+                        severity="P0",
+                        detail={**base, "reason": "TD 会话未 Ready"},
+                    ),
+                    RiskEvent(
+                        rule="PROTECTIVE_FALLBACK_REJECTED",
+                        severity="P1",
+                        detail={**base, "reason": "TQ 过期"},
+                    ),
+                ]
+            )
+
+        items = await service.list_protective_orders(owner_id=aid, is_admin=False)
+        assert len(items) == 1
+        item = items[0]
+        # 按 risk_events.id 取最近一条；P1 不覆盖 P0。
+        assert item["last_risk_rule"] == "PROTECTIVE_TD_UNAVAILABLE"
+        assert item["last_risk_severity"] == "P0"
+        assert item["last_risk_detail"]["reason"] == "TD 会话未 Ready"
+        assert item["last_risk_at"] is not None
+        # 只读展示不影响状态机。
+        assert item["status"] == "ARMED"
+
+    async def test_list_without_p0_risk_returns_null(self, holding: Database) -> None:
+        aid, _bid, ca, _cb = await _seed(holding)
+        await service.create_protective_order(
+            account_id=ca, contract="rb2701", symbol="rb", position_direction="LONG",
+            kind="STOP_LOSS", trigger_price=3000, quantity=1, owner_id=aid,
+        )
+        item = (await service.list_protective_orders(owner_id=aid, is_admin=False))[0]
+        assert item["last_risk_rule"] is None
+        assert item["last_risk_severity"] is None
+        assert item["last_risk_detail"] is None
+        assert item["last_risk_at"] is None
+
+    async def test_p0_risk_is_account_isolated(self, holding: Database) -> None:
+        """CTP-E：A/B 各自保护单只展示本账号事件；错配 account 的事件忽略。"""
+        aid, bid, ca, cb = await _seed(holding)
+        async with holding.session() as session:
+            await _seed_fill(session, cb, "rb2701", "LONG", "3100", tag="b-risk")
+        row_a = await service.create_protective_order(
+            account_id=ca, contract="rb2701", symbol="rb", position_direction="LONG",
+            kind="STOP_LOSS", trigger_price=3000, quantity=1, owner_id=aid,
+        )
+        row_b = await service.create_protective_order(
+            account_id=cb, contract="rb2701", symbol="rb", position_direction="LONG",
+            kind="STOP_LOSS", trigger_price=3000, quantity=1, owner_id=bid,
+        )
+        async with holding.session() as session:
+            session.add_all(
+                [
+                    RiskEvent(
+                        rule="PROTECTIVE_TD_UNAVAILABLE",
+                        severity="P0",
+                        detail={
+                            "protective_id": row_a["protective_id"],
+                            "account_id": ca,
+                            "contract": "rb2701",
+                            "reason": "A TD 不可用",
+                        },
+                    ),
+                    RiskEvent(
+                        rule="PROTECTIVE_QUOTE_UNAVAILABLE",
+                        severity="P0",
+                        detail={
+                            "protective_id": row_b["protective_id"],
+                            "account_id": cb,
+                            "contract": "rb2701",
+                            "reason": "B 行情不可用",
+                        },
+                    ),
+                    # 错配账号的脏事件不得挂到 A 的保护单上。
+                    RiskEvent(
+                        rule="PROTECTIVE_TD_UNAVAILABLE",
+                        severity="P0",
+                        detail={
+                            "protective_id": row_a["protective_id"],
+                            "account_id": cb,
+                            "contract": "rb2701",
+                            "reason": "错配账号",
+                        },
+                    ),
+                ]
+            )
+
+        a_items = await service.list_protective_orders(
+            owner_id=aid, is_admin=False
+        )
+        b_items = await service.list_protective_orders(
+            owner_id=bid, is_admin=False
+        )
+        assert [item["protective_id"] for item in a_items] == [
+            row_a["protective_id"]
+        ]
+        assert [item["protective_id"] for item in b_items] == [
+            row_b["protective_id"]
+        ]
+        assert a_items[0]["last_risk_detail"]["reason"] == "A TD 不可用"
+        assert b_items[0]["last_risk_detail"]["reason"] == "B 行情不可用"
+        admin_ca = await service.list_protective_orders(
+            owner_id=999, is_admin=True, account_id=ca
+        )
+        assert [item["protective_id"] for item in admin_ca] == [
+            row_a["protective_id"]
+        ]
 
     async def test_update_and_cancel_only_armed(self, holding: Database) -> None:
         aid, _bid, ca, _cb = await _seed(holding)

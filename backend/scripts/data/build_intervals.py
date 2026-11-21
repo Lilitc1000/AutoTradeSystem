@@ -40,9 +40,13 @@ from futures_trading.common.instrument_registry import known_symbols  # noqa: E4
 from futures_trading.trading.infrastructure.bar_aggregation import (  # noqa: E402
     AGG_INTERVALS,
     bucket_final_at,
+    interval_name,
 )
 from futures_trading.trading.infrastructure.parquet_store import (  # noqa: E402
+    BAR_SOURCE_LEGACY,
+    BAR_SOURCES,
     load_bars_df,
+    normalize_bar_source,
     save_bars,
 )
 from futures_trading.trading.infrastructure.trading_sessions import (  # noqa: E402
@@ -107,6 +111,18 @@ def _empty_agg(columns: tuple[str, ...]) -> pd.DataFrame:
     return pd.DataFrame({column: pd.Series(dtype="float64") for column in columns})
 
 
+def _normalized_sources(frame: pd.DataFrame) -> pd.Series:
+    """1m 行的受控来源（CTP-B）：缺列/NaN/未知值按 legacy。"""
+    if "source" not in frame.columns:
+        return pd.Series(
+            [BAR_SOURCE_LEGACY] * len(frame), index=frame.index, dtype="object"
+        )
+    values = frame["source"].astype("string").fillna(BAR_SOURCE_LEGACY).str.lower()
+    return values.map(
+        lambda value: value if value in BAR_SOURCES else BAR_SOURCE_LEGACY
+    )
+
+
 def _aggregate_session(df1: pd.DataFrame, symbol: str, minutes: int) -> pd.DataFrame:
     """按交易时段分桶聚合分钟周期，与实时 `MultiIntervalAggregator` 同口径。
 
@@ -127,6 +143,9 @@ def _aggregate_session(df1: pd.DataFrame, symbol: str, minutes: int) -> pd.DataF
     d = d[_session_trading_mask(d["_bucket"], symbol, minutes).to_numpy()]
     if d.empty:
         return _empty_agg(("ts", "open", "high", "low", "close", "volume"))
+    # CTP-B：桶内 1m 跨 source 时不出 final（不得写 mixed 行），整桶留 gap；
+    # 旧文件无 source 列时全部按 legacy，不会误判混源。
+    d["_source"] = _normalized_sources(d)
     grouped = d.groupby("_bucket", sort=True)
     base = grouped.agg(
         high=("high", "max"),
@@ -155,10 +174,37 @@ def _aggregate_session(df1: pd.DataFrame, symbol: str, minutes: int) -> pd.DataF
             .reindex(base.index)
             .to_numpy()
         )
+    # CTP-B：已知来源按 ctp > tq > tdx 传播（优先级与设计 §5.3 一致）。
+    # legacy 只与“未知”合并（均按 legacy 处理），不参与 mixed 判定；只有
+    # 同一桶同时出现 ctp 与 tq 才视为跨源，整桶剔除留 gap，不得生成 mixed
+    # 行（INV-CTP-06/08）。旧 legacy 行不会永久剔除该桶。
+    flags = {
+        source: (d["_source"] == source)
+        .groupby(d["_bucket"], sort=True)
+        .any()
+        .reindex(base.index)
+        .fillna(False)
+        .to_numpy()
+        for source in ("ctp", "tq", "tdx")
+    }
+    agg["source"] = BAR_SOURCE_LEGACY
+    for source in ("tdx", "tq", "ctp"):
+        agg.loc[flags[source], "source"] = source
+    mixed = flags["ctp"] & flags["tq"]
+    if mixed.any():
+        logger.warning(
+            "%s %s：%d 个桶 ctp/tq 跨源，跳过不写（留 gap 待同源补齐）",
+            symbol,
+            interval_name(minutes),
+            int(mixed.sum()),
+        )
+        agg = agg[~mixed]
     return agg.reset_index().rename(columns={"_bucket": "ts"})
 
 
-def _attach_source_columns(df1: pd.DataFrame, agg: pd.DataFrame, minutes: int) -> pd.DataFrame:
+def _attach_source_columns(
+    df1: pd.DataFrame, agg: pd.DataFrame, minutes: int, symbol: str
+) -> pd.DataFrame:
     """把 1m 源行的 contract/open_interest（区间末值）挂到聚合结果上。
 
     F-104：只在 1m 聚合实际覆盖的 ts 上赋值。历史行（1m 未覆盖的 ts）的
@@ -167,20 +213,46 @@ def _attach_source_columns(df1: pd.DataFrame, agg: pd.DataFrame, minutes: int) -
     """
     if agg.empty:
         return agg
-    source = df1.assign(ts=pd.to_datetime(df1["ts"])).sort_values("ts").set_index("ts")
+    work = df1.assign(ts=pd.to_datetime(df1["ts"])).sort_values("ts").set_index("ts")
+    work["_source"] = _normalized_sources(work)
     for column in ("contract", "open_interest"):
-        if column not in source.columns:
+        if column not in work.columns:
             continue
         # 不做 ffill：换月边界某桶全 NaN 时向前填充会用旧合约/旧 OI 冒充
         # 当前桶；NaN 留给 combine_first 用同 ts 历史值补齐，无历史值则保持
         # NaN 由 _check_no_nan_overwrite / 数据校验暴露。
         values = (
-            source[column]
+            work[column]
             .resample(f"{minutes}min", label="left", closed="left")
             .last()
             .reindex(agg["ts"])
         )
         agg[column] = values.to_numpy()
+    # CTP-B：已知来源按 ctp > tq > tdx 传播；legacy 只与未知合并，不参与
+    # mixed 判定。只有同桶同时出现 ctp 与 tq 才整桶剔除（留 gap），不得生成
+    # mixed 行；旧 legacy 行不会导致该桶永久缺失。
+    flags: dict[str, pd.Series] = {}
+    for source in ("ctp", "tq", "tdx"):
+        flags[source] = (
+            (work["_source"] == source)
+            .resample(f"{minutes}min", label="left", closed="left")
+            .max()
+            .reindex(agg["ts"])
+            .fillna(False)
+            .astype(bool)
+        )
+    agg["source"] = BAR_SOURCE_LEGACY
+    for source in ("tdx", "tq", "ctp"):
+        agg.loc[flags[source].to_numpy(), "source"] = source
+    mixed = (flags["ctp"] & flags["tq"]).to_numpy()
+    if mixed.any():
+        logger.warning(
+            "%s %s：%d 个桶 ctp/tq 跨源，跳过不写（留 gap）",
+            symbol,
+            interval_name(minutes),
+            int(mixed.sum()),
+        )
+        agg = agg[~mixed]
     return agg
 
 
@@ -220,7 +292,9 @@ def _aggregate_intervals(df1: pd.DataFrame, symbol: str) -> dict[str, pd.DataFra
         if session_aware:
             result[interval] = _aggregate_session(df1, symbol, minutes)
         else:
-            result[interval] = _attach_source_columns(df1, _resample(df1, minutes), minutes)
+            result[interval] = _attach_source_columns(
+                df1, _resample(df1, minutes), minutes, symbol
+            )
     return result
 
 
@@ -245,12 +319,24 @@ def build_symbol(symbol: str, replace: bool = False) -> int:
                 .drop_duplicates(subset=["ts"], keep="last")
                 .set_index("ts")
             )
+            # CTP-B：旧行 source 只按自身列判定（缺列/NaN/未知 → legacy），
+            # 绝不能用 1m 聚合的 source 去填充既有行（旧行保持 legacy，不重写）。
+            if "source" in existing.columns:
+                existing["source"] = [
+                    normalize_bar_source(value) for value in existing["source"]
+                ]
+            else:
+                existing["source"] = BAR_SOURCE_LEGACY
+            existing_source = existing["source"].copy()
             agg_indexed = agg.set_index("ts")
             added = int((~agg_indexed.index.isin(existing.index)).sum())
             kept = int(existing.index.isin(agg_indexed.index).sum())
             # existing 优先（combine_first 以 existing 为基准），agg 只补空白
-            # ts；既有行的 OHLCV/contract/OI 全部原样保留。
+            # ts；既有行的 OHLCV/contract/OI/source 全部原样保留。
             merged = existing.combine_first(agg_indexed)
+            # combine_first 会用 agg 的 source 填充既有行上的 NaN；显式恢复
+            # 既有行 source，保证旧行不被写成 tq/ctp。
+            merged.loc[existing.index, "source"] = existing_source.to_numpy()
             _check_no_nan_overwrite(existing, merged, ("contract", "open_interest"))
             logger.info(
                 "%s %s：保留既有 %d 行，补充空白 %d 行", symbol, interval, kept, added
@@ -278,7 +364,10 @@ def main() -> int:
     parser.add_argument(
         "--replace",
         action="store_true",
-        help="整文件按 1m 聚合替换（默认保留既有官方分钟 K，只补空白 ts）",
+        help=(
+            "整文件按 1m 聚合替换（默认保留既有官方分钟 K，只补空白 ts）；"
+            "仅用于离线数据修复/重建，禁止纳入实时链路"
+        ),
     )
     args = parser.parse_args()
     symbols = [s for s in args.symbols.split(",") if s] or known_symbols()

@@ -39,7 +39,7 @@ _SCRIPT = BACKEND_DIR / "scripts" / "data" / "seed_cost_profiles.py"
 _REVISION = "a9b8c7d6e5f4"
 _PREVIOUS_REVISION = "c7d8e9f0a1b2"
 # 当前 alembic head（新增迁移后同步）；seed 脚本与 head 版本无关。
-_HEAD_REVISION = "f4a5b6c7d8e9"
+_HEAD_REVISION = "c2d3e4f5a6b7"
 _TABLE = "instrument_cost_profiles"
 _CONFIRMED_COUNT = 21
 # registry 全品种（含 catalog 小写品种）；无法形成 profile 的品种本次为 0。

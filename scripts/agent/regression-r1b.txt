@@ -11,6 +11,7 @@ tests/processes/test_order_cancel.py
 tests/processes/test_order_amend.py
 tests/processes/test_trades_list.py
 tests/processes/test_protective_engine.py
+tests/processes/test_trade_gateway_protective_fallback.py
 tests/processes/test_strategy_core_account_binding.py
 tests/processes/test_tq_stream.py
 tests/processes/test_tq_stream_tick_forming.py
@@ -18,6 +19,7 @@ tests/processes/test_tq_stream_subscription.py
 tests/processes/test_tq_stream_quote_batch.py
 tests/processes/test_strategy_core_draining.py
 tests/processes/test_strategy_live_core.py
+tests/processes/test_strategy_live_ctp_bars.py
 tests/processes/test_strategy_retired_b8e.py
 tests/processes/test_live_sandbox_worker.py
 tests/processes/test_strategies_router.py
@@ -40,3 +42,4 @@ tests/processes/test_strategy_ir_router.py
 tests/processes/test_strategy_state_router.py
 tests/processes/test_maintenance.py
 tests/processes/test_trade_gateway_roll.py
+tests/processes/test_md_gateway_ctp_bars.py

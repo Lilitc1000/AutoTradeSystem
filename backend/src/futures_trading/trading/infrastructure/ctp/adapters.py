@@ -30,7 +30,7 @@ from ....common.errors import ValidationError
 from ....common.instrument_registry import get_instrument
 from ....common.settings import settings
 from ....common.types import Money, Price, Quantity
-from ...application.dtos import Bar, OrderCommand
+from ...application.dtos import Bar, OrderCommand, Tick
 from ...application.ports import AccountPort, MarketDataPort, OrderPort
 from ...domain.model.instrument import Instrument
 from ...domain.model.order import Offset, Order, OrderStatus, PriceType
@@ -242,13 +242,15 @@ class CtpConfig:
 
 
 class CtpMarketData(MarketDataPort):
-    """CTP 行情适配器：worker 回报 → tick/quote 快照（**不发布 md.bar**）。
+    """CTP 行情适配器：worker 回报 → tick/quote 快照（**不发布 canonical md.bar**）。
 
     S3（2026-11-16 review）：``md.bar.{symbol}`` 的唯一来源是 ``tq_stream``
     （1m final + 本地聚合）。CTP 是账号级行情，只写 tick 总线与
-    ``md:ctp:last:{account_id}:{contract}`` 快照；同一 channel 混入两源会让
-    策略/页面无法区分定稿源，CTP tick 聚合的 OHLCV 也会覆盖 TQ final。
-    本类的 ``BarAggregator`` 只服务 ``latest_bar`` 端口读法，绝不 publish_bar。
+    ``md:ctp:last:{account_id}:{contract}`` 快照；CTP-A（2026-11-22）起可由
+    ``set_tick_observer`` 注入的每账号 bar 管道发布**源频道**
+    ``md.bar.ctp.{symbol}``，但 canonical ``md.bar.{symbol}`` 仍只由 tq_stream
+    写，避免下游无法区分定稿来源。本类的 ``BarAggregator`` 只服务
+    ``latest_bar`` 端口读法，绝不 publish_bar。
 
     用法（异步）：
         md = CtpMarketData(config, bus, instruments)
@@ -291,6 +293,9 @@ class CtpMarketData(MarketDataPort):
         # md_gateway 用它把 capability 置 session_down，避免读到 TTL 内的旧快照
         # 继续当作可执行行情。
         self._session_listener: Callable[[str], Any] | None = None
+        # CTP-A：bar 聚合用的 tick 观察者（组件隔离，不用能力探测的
+        # tick_listener——后者只带 contract/epoch，不含行情字段）。
+        self._tick_observer: Callable[[str, Tick], Any] | None = None
         # ---- CTP worker 子进程（崩溃隔离，见 worker.py）----
         self._mp_queue: Any = None  # multiprocessing.Queue（子→父）
         self._cmd_queue: Any = None  # multiprocessing.Queue（父→子，动态订阅/退订）
@@ -364,6 +369,15 @@ class CtpMarketData(MarketDataPort):
         self._tick_listener = tick
         self._subscription_listener = subscription
         self._session_listener = session
+
+    def set_tick_observer(self, observer: Callable[[str, Tick], Any] | None) -> None:
+        """注入 bar 聚合用的 tick 观察者（CTP-A，md_gateway 每账号 bar 管道）。
+
+        与 ``set_listeners(tick=...)`` 的能力探测回调相互独立：观察者拿到完整
+        ``Tick``/合约，用于 1m 聚合与源频道发布；回调异常只告警，不得中断
+        快照/总线发布（bar 是派生数据，行情主链路不能因聚合失败停摆）。
+        """
+        self._tick_observer = observer
 
     def subscribe_contracts(self, contracts: Sequence[str]) -> list[str]:
         """按合约动态订阅（F80-C1）；返回本次真正新增的合约。
@@ -733,7 +747,7 @@ class CtpMarketData(MarketDataPort):
             logger.debug(
                 "CTP tick 流: %s 第 %d 笔 last=%s", contract, self._tick_count, payload.get("LastPrice")
             )
-        # 只维护 latest_bar 的端口读法，不发布 md.bar（S3：bar 唯一源 TQ）
+        # 只维护 latest_bar 的端口读法，不发布 canonical md.bar（S3：canonical 唯一源 TQ）
         agg = self._aggregators.get(symbol)
         if agg is None:
             agg = BarAggregator(symbol, self.interval_minutes)
@@ -757,6 +771,15 @@ class CtpMarketData(MarketDataPort):
             tick_payload["account_id"] = account_id
             await self.bus.save_ctp_quote_snapshot(account_id, contract, tick_payload)
         await self.bus.publish_tick(tick_payload)
+        # CTP-A：bar 源频道聚合（md.bar.ctp.*）；失败只告警，不影响行情主链路。
+        observer = self._tick_observer
+        if observer is not None:
+            try:
+                result = observer(contract, tick)
+                if inspect.isawaitable(result):
+                    await result
+            except Exception:  # noqa: BLE001 - bar 聚合失败不能中断 tick/快照发布
+                logger.exception("CTP tick 观察者回调失败 contract=%s", contract)
         # F80-C1：合约匹配 tick 是唯一的能力验证依据（不假设有行情权限）。
         # 只对当前实际订阅的合约上报，避免柜台推送的漂移合约伪造 verified。
         if contract in self._subscribed:

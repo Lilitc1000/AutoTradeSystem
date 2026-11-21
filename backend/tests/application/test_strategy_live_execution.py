@@ -14,6 +14,9 @@ import pytest
 from futures_trading.common.types import Price, Quantity
 from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.application.projections import DerivedPosition
+from futures_trading.trading.application.strategy_live_bar_source import (
+    BAR_SOURCE_TQ,
+)
 from futures_trading.trading.application.strategy_live_execution import (
     build_order_payload,
     is_shfe_like_contract,
@@ -156,6 +159,7 @@ def _runtime(
 
 def _open_pending(runtime: IrLiveRuntime, signal: Bar) -> Any:
     runtime.register_bar(signal)
+    runtime.note_bar_source(signal, BAR_SOURCE_TQ)
     runtime.on_signal_bar(signal, "s1")
     pending = runtime.pending_intents
     assert pending, "预期产生 PENDING OPEN intent"
@@ -318,6 +322,7 @@ class TestOwnership:
         assert ownership.remaining_qty == Decimal("1")
 
         runtime.register_bar(second)
+        runtime.note_bar_source(second, BAR_SOURCE_TQ)
         runtime.on_signal_bar(second, "s1")
         close_intent = runtime.pending_intents[0]
         assert close_intent.action == "CLOSE"
@@ -365,6 +370,7 @@ class TestOwnership:
         assert isinstance(runtime, IrLiveRuntime)
         runtime.enable_live()
         runtime.register_bar(first)
+        runtime.note_bar_source(first, BAR_SOURCE_TQ)
         runtime.on_signal_bar(first, "s1")
         open_intent = runtime.pending_intents[0]
         open_bar = next(
@@ -377,7 +383,9 @@ class TestOwnership:
         )
 
         runtime.register_bar(second)
+        runtime.note_bar_source(second, BAR_SOURCE_TQ)
         runtime.on_signal_bar(second, "s1")
+        runtime.note_bar_source(second, BAR_SOURCE_TQ)
         runtime.on_signal_bar(second, "s2")
         opens = [
             intent
@@ -404,6 +412,7 @@ class TestExternalPosition:
         )
         runtime.set_external_positions({"rb"})
         runtime.register_bar(signal)
+        runtime.note_bar_source(signal, BAR_SOURCE_TQ)
         runtime.on_signal_bar(signal, "s1")
         assert runtime.pending_intents == ()
         assert any(
@@ -438,6 +447,7 @@ class TestRestart:
         # 新信号仍受 ownership 独占约束，不得重复开仓。
         later = _bar("rb", 15, BASE + timedelta(minutes=15), "3600")
         restarted.register_bar(later)
+        restarted.note_bar_source(later, BAR_SOURCE_TQ)
         restarted.on_signal_bar(later, "s1")
         assert restarted.pending_intents == ()
         assert any(
@@ -472,6 +482,7 @@ class TestCodeRuntimeExecution:
         assert isinstance(runtime, CodeLiveRuntime)
         runtime.enable_live()
         runtime.register_bar(signal)
+        runtime.note_bar_source(signal, BAR_SOURCE_TQ)
         runtime.on_signal_bar(signal, "s1")
         intent = runtime.pending_intents[0]
         bar = next(bar for bar in execution if bar.ts == intent.execution_open_ts)
@@ -524,6 +535,7 @@ class TestCodeCloseDedup:
 
         # 第一根信号：无持仓 → 开仓；执行窗口成交后建立 ownership。
         runtime.register_bar(signal_open)
+        runtime.note_bar_source(signal_open, BAR_SOURCE_TQ)
         runtime.on_signal_bar(signal_open, "s1")
         open_intent = runtime.pending_intents[0]
         open_bar = next(
@@ -538,6 +550,7 @@ class TestCodeCloseDedup:
 
         # 第二根信号：有持仓 → CLOSE，处于 PENDING。
         runtime.register_bar(signal_close)
+        runtime.note_bar_source(signal_close, BAR_SOURCE_TQ)
         runtime.on_signal_bar(signal_close, "s1")
         closes = [intent for intent in runtime.intents if intent.action == "CLOSE"]
         assert len(closes) == 1 and closes[0].status == "PENDING"
@@ -548,6 +561,7 @@ class TestCodeCloseDedup:
                 "rb", 15, BASE + timedelta(minutes=offset_minutes), "3300"
             )
             runtime.register_bar(bar)
+            runtime.note_bar_source(bar, BAR_SOURCE_TQ)
             runtime.on_signal_bar(bar, "s1")
 
         def assert_blocked(status: str) -> None:
@@ -946,6 +960,7 @@ class TestOrderFillBackfill:
             order_id="open-1",
         )
         runtime.register_bar(second)
+        runtime.note_bar_source(second, BAR_SOURCE_TQ)
         runtime.on_signal_bar(second, "s1")
         close_intent = runtime.pending_intents[0]
         close_bar = next(
@@ -1001,6 +1016,7 @@ class TestOrderFillBackfill:
             order_id="open-1",
         )
         runtime.register_bar(second)
+        runtime.note_bar_source(second, BAR_SOURCE_TQ)
         runtime.on_signal_bar(second, "s1")
         close_intent = runtime.pending_intents[0]
         close_bar = next(
@@ -1211,6 +1227,7 @@ class TestOrderFillBackfill:
             bars={("rb", "15m"): [signal], ("rb", "1m"): _exec_bars(count=40)}
         )
         runtime.register_bar(signal)
+        runtime.note_bar_source(signal, BAR_SOURCE_TQ)
         runtime.on_signal_bar(signal, "s1")
         assert runtime.intents == ()
         assert any(
@@ -1308,6 +1325,7 @@ class TestCloseDedup:
             handed.intent_key, quantity=Decimal("1"), ts=open_bar.ts
         )
         runtime.register_bar(second)
+        runtime.note_bar_source(second, BAR_SOURCE_TQ)
         runtime.on_signal_bar(second, "s1")
         close_intent = next(
             intent for intent in runtime.pending_intents if intent.action == "CLOSE"
@@ -1318,6 +1336,7 @@ class TestCloseDedup:
         runtime, _execution, close_intent = self._opened_with_close_signal()
         third = _bar("rb", 15, BASE + timedelta(minutes=30), "2800")
         runtime.register_bar(third)
+        runtime.note_bar_source(third, BAR_SOURCE_TQ)
         runtime.on_signal_bar(third, "s1")
 
         closes = [intent for intent in runtime.intents if intent.action == "CLOSE"]
@@ -1354,6 +1373,7 @@ class TestCloseDedup:
 
         third = _bar("rb", 15, BASE + timedelta(minutes=45), "2800")
         runtime.register_bar(third)
+        runtime.note_bar_source(third, BAR_SOURCE_TQ)
         runtime.on_signal_bar(third, "s1")
         closes = [intent for intent in runtime.intents if intent.action == "CLOSE"]
         assert len(closes) == 1 and closes[0].status == "EXECUTING"
@@ -1366,6 +1386,7 @@ class TestCloseDedup:
 
         fourth = _bar("rb", 15, BASE + timedelta(minutes=60), "2700")
         runtime.register_bar(fourth)
+        runtime.note_bar_source(fourth, BAR_SOURCE_TQ)
         runtime.on_signal_bar(fourth, "s1")
         closes = [intent for intent in runtime.intents if intent.action == "CLOSE"]
         assert len(closes) == 1 and closes[0].status == "UNKNOWN"

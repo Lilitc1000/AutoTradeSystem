@@ -124,3 +124,153 @@ def test_load_bars_range_filters_window(
         )
         is None
     )
+
+
+class TestBarSource:
+    """CTP-B：source 列（ctp|tq|tdx，旧文件按 legacy 读）。"""
+
+    def test_new_rows_carry_source(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
+        parquet_store.append_bars(
+            [_bar("2026-11-10T09:00:00", 3500)], "rb", "5m", source="ctp"
+        )
+        parquet_store.append_bars(
+            [_bar("2026-11-10T09:05:00", 3505)], "rb", "5m", source="tq"
+        )
+        assert _read(tmp_path)["source"].tolist() == ["ctp", "tq"]
+
+    def test_skip_existing_keeps_original_source(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
+        parquet_store.append_bars(
+            [_bar("2026-11-10T09:00:00", 3500)], "rb", "5m", source="tdx"
+        )
+        skipped: list[datetime] = []
+        added = parquet_store.append_bars(
+            [_bar("2026-11-10T09:00:00", 9999)],
+            "rb",
+            "5m",
+            skip_existing=True,
+            source="ctp",
+            on_skipped=skipped.extend,
+        )
+        assert added == 0
+        assert skipped == [datetime(2026, 11, 10, 9, 0)]
+        rows = _read(tmp_path)
+        assert rows["close"].tolist() == [3500.0]
+        assert rows["source"].tolist() == ["tdx"]
+
+    def test_legacy_file_without_source_column_is_readable(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """旧 Parquet 无 source 列：可读、append 后旧行保持 legacy、不覆盖值。"""
+        monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
+        path = tmp_path / "bars" / "5m" / "rb.parquet"
+        path.parent.mkdir(parents=True)
+        legacy = pd.DataFrame(
+            [
+                {
+                    "symbol": "rb",
+                    "interval_minutes": 5,
+                    "ts": pd.Timestamp("2026-11-10T09:00:00"),
+                    "open": 3500.0,
+                    "high": 3510.0,
+                    "low": 3490.0,
+                    "close": 3505.0,
+                    "volume": 10.0,
+                    "open_interest": 1000.0,
+                    "contract": "rb2701",
+                }
+            ]
+        )
+        legacy.to_parquet(path, index=False)
+
+        bars = parquet_store.load_bars("rb", "5m")
+        assert bars is not None and len(bars) == 1
+        added = parquet_store.append_bars(
+            [_bar("2026-11-10T09:05:00", 3510)],
+            "rb",
+            "5m",
+            skip_existing=True,
+            source="ctp",
+        )
+        assert added == 1
+        rows = parquet_store.load_bars_df("rb", "5m")
+        assert rows is not None
+        assert parquet_store.normalize_bar_source(rows["source"].iloc[0]) == "legacy"
+        assert rows["source"].iloc[1] == "ctp"
+        assert rows["close"].tolist() == [3505.0, 3510.0]
+
+    def test_invalid_source_is_rejected(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
+        with pytest.raises(ValueError, match="source"):
+            parquet_store.append_bars(
+                [_bar("2026-11-10T09:00:00", 3500)], "rb", "5m", source="mixed"
+            )
+        assert not (tmp_path / "bars" / "5m" / "rb.parquet").exists()
+
+    def test_normalize_source_falls_back_to_legacy(self) -> None:
+        assert parquet_store.normalize_bar_source("CTP") == "ctp"
+        assert parquet_store.normalize_bar_source(None) == "legacy"
+        assert parquet_store.normalize_bar_source(float("nan")) == "legacy"
+        assert parquet_store.normalize_bar_source("mixed") == "legacy"
+
+
+def test_save_bars_rejects_invalid_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """build/修复脚本写入口同样受控：不允许落任意 source 值。"""
+    monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
+    frame = parquet_store.bars_to_df([_bar("2026-11-10T09:00:00", 3500)], source="ctp")
+    frame["source"] = "mixed"
+    with pytest.raises(ValueError, match="source"):
+        parquet_store.save_bars(frame, "rb", "5m")
+
+
+class TestPayloadToBar:
+    """CTP-B：payload OHLCV 缺失必须 fail-closed，不得用 ZERO 冒充 0。"""
+
+    @staticmethod
+    def _payload(**overrides: object) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "symbol": "rb",
+            "interval_minutes": 1,
+            "ts": "2026-11-10T09:01:00",
+            "open": "3498",
+            "high": "3502",
+            "low": "3495",
+            "close": "3500",
+            "volume": "10",
+            "open_interest": "500",
+        }
+        payload.update(overrides)
+        return payload
+
+    @pytest.mark.parametrize("field", ["open", "high", "low", "close", "volume"])
+    def test_missing_ohlcv_is_rejected(self, field: str) -> None:
+        payload = self._payload()
+        payload.pop(field)
+        assert parquet_store.payload_to_bar(payload) is None
+
+    @pytest.mark.parametrize("field", ["open", "high", "low", "close", "volume"])
+    def test_nan_ohlcv_is_rejected(self, field: str) -> None:
+        assert parquet_store.payload_to_bar(self._payload(**{field: None})) is None
+        assert parquet_store.payload_to_bar(self._payload(**{field: float("nan")})) is None
+
+    def test_explicit_zero_ohlcv_is_accepted(self) -> None:
+        """显式 0 是合法值（如停牌/无成交），只有缺失/NaN 才拒绝。"""
+        bar = parquet_store.payload_to_bar(self._payload(open="0", volume="0"))
+        assert bar is not None
+        assert bar.open == Decimal("0")
+        assert bar.volume == Decimal("0")
+
+    def test_missing_open_interest_still_defaults_zero(self) -> None:
+        """OI 不在 OHLCV 必填集内：缺失按 0 读，保持历史 payload 兼容。"""
+        payload = self._payload()
+        payload.pop("open_interest")
+        bar = parquet_store.payload_to_bar(payload)
+        assert bar is not None
+        assert bar.open_interest == Decimal("0")

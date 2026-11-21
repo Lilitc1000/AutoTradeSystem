@@ -25,6 +25,7 @@ from futures_trading.processes.tq_stream import (
     _quote_payload,
     _resolve_contract,
     _to_beijing,
+    _tq_source_channels,
 )
 from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.infrastructure.bar_aggregation import interval_name
@@ -587,13 +588,23 @@ class TestAllPeriodPayloads:
         assert payload["ts"] == "2026-11-10T00:00:00"
 
     def test_day_provisional_final_not_queued(self) -> None:
-        pending: dict[tuple[str, str], list[Bar]] = {}
+        pending: dict[tuple[str, str, str], list[Bar]] = {}
         provisional = self._bar(1440, datetime(2026, 11, 10), provisional=True)
-        assert _queue_persist_bars(pending, "rb", interval_name(1440), [provisional]) == 0
+        assert (
+            _queue_persist_bars(
+                pending, "rb", interval_name(1440), [provisional], source="tq"
+            )
+            == 0
+        )
         assert pending == {}
         final = self._bar(1440, datetime(2026, 11, 10))
-        assert _queue_persist_bars(pending, "rb", interval_name(1440), [final]) == 1
-        assert [bar.ts for bar in pending[("rb", "day")]] == [datetime(2026, 11, 10)]
+        assert (
+            _queue_persist_bars(pending, "rb", interval_name(1440), [final], source="tq")
+            == 1
+        )
+        assert [bar.ts for bar in pending[("rb", "day", "tq")]] == [
+            datetime(2026, 11, 10)
+        ]
 
     def test_day_partial_forming_payload_and_not_queued(self) -> None:
         """缺首根的 day partial forming：payload 显式 partial=true，且不落盘。"""
@@ -604,7 +615,7 @@ class TestAllPeriodPayloads:
         assert payload["final"] is False
         assert payload["partial"] is True
         assert payload["provisional"] is False
-        pending: dict[tuple[str, str], list[Bar]] = {}
+        pending: dict[tuple[str, str, str], list[Bar]] = {}
         assert _queue_persist_bars(pending, "rb", interval_name(1440), [partial]) == 0
         assert pending == {}
         # 完整 day final：partial=False，可入队落盘
@@ -694,12 +705,14 @@ class TestLocalDaySeed:
 
         bars = tq_stream._local_day_seed_bars("rb", now=datetime(2026, 11, 10, 10, 0))
 
-        assert [bar.ts.isoformat() for bar in bars] == [
+        assert [bar.ts.isoformat() for bar, _source in bars] == [
             "2026-11-09T21:00:00",
             "2026-11-09T21:01:00",
             "2026-11-10T09:00:00",
         ]
-        assert Decimal(str(bars[0].open)) == Decimal("3600")
+        # 旧文件/无 source 的 1m 行按 legacy 读，供 seed 判定来源
+        assert [source for _bar, source in bars] == ["legacy", "legacy", "legacy"]
+        assert Decimal(str(bars[0][0].open)) == Decimal("3600")
 
     def test_local_day_seed_empty_without_parquet(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         from futures_trading.trading.infrastructure import parquet_store
@@ -710,8 +723,8 @@ class TestLocalDaySeed:
     def test_merge_keeps_local_first_bar_and_tq_tail(self) -> None:
         """本地完整窗口打底，TQ 200 根覆盖同 ts 并补尾部，首根不能被抹掉。"""
         local = [
-            _seed_bar("2026-11-09T21:00:00", 3600),
-            _seed_bar("2026-11-09T21:01:00", 3601),
+            (_seed_bar("2026-11-09T21:00:00", 3600), "legacy"),
+            (_seed_bar("2026-11-09T21:01:00", 3601), "legacy"),
         ]
         tq = [
             _seed_bar("2026-11-09T21:01:00", 3605),  # 同 ts：TQ 最新值生效
@@ -720,13 +733,15 @@ class TestLocalDaySeed:
 
         merged = tq_stream._merge_seed_bars(local, tq)
 
-        assert [bar.ts.isoformat() for bar in merged] == [
+        assert [bar.ts.isoformat() for bar, _source in merged] == [
             "2026-11-09T21:00:00",
             "2026-11-09T21:01:00",
             "2026-11-10T09:00:00",
         ]
-        assert Decimal(str(merged[0].open)) == Decimal("3600")
-        assert Decimal(str(merged[1].close)) == Decimal("3605")
+        assert Decimal(str(merged[0][0].open)) == Decimal("3600")
+        assert Decimal(str(merged[1][0].close)) == Decimal("3605")
+        # 同 ts 被 TQ 覆盖后来源为 tq；本地独有首根保留原来源
+        assert [source for _bar, source in merged] == ["legacy", "tq", "tq"]
 
     def test_seeded_day_forming_is_complete_with_correct_open(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -746,7 +761,7 @@ class TestLocalDaySeed:
         )
         bars = tq_stream._local_day_seed_bars("rb", now=datetime(2026, 11, 10, 10, 0))
         aggregator = tq_stream.MultiIntervalAggregator("rb", {"day": 1440})
-        aggregator.seed(bars)
+        aggregator.seed([bar for bar, _source in bars])
 
         rows = [
             row
@@ -766,3 +781,83 @@ class TestLocalDaySeed:
         assert Decimal(str(day.high)) == Decimal("3632")
         assert Decimal(str(day.low)) == Decimal("3598")
         assert Decimal(str(day.volume)) == Decimal("40")  # 3 根 final + forming
+
+    def test_local_day_seed_reads_source_column(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """本地 1m 的 source 随 seed 返回，供跨源判定；旧行按 legacy。"""
+        from futures_trading.trading.infrastructure import parquet_store
+
+        monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
+        parquet_store.append_bars(
+            [_seed_bar("2026-11-09T21:00:00", 3600)], "rb", "1m", source="tq"
+        )
+        parquet_store.append_bars(
+            [_seed_bar("2026-11-09T21:01:00", 3601)], "rb", "1m", source="ctp"
+        )
+        parquet_store.append_bars([_seed_bar("2026-11-09T21:02:00", 3602)], "rb", "1m")
+
+        bars = tq_stream._local_day_seed_bars("rb", now=datetime(2026, 11, 10, 10, 0))
+
+        assert [source for _bar, source in bars] == ["tq", "ctp", "legacy"]
+
+    def test_seed_writable_bars_requires_pure_tq_source(self) -> None:
+        """seed 派生桶只有全桶 1m 来源为 tq 才可写；CTP/legacy/跨源不写。"""
+        bucket = _seed_bar("2026-11-10T09:00:00", 3500, interval_minutes=5)
+        pure_tq = [
+            (_seed_bar(f"2026-11-10T09:0{i}:00", 3500 + i), "tq") for i in range(5)
+        ]
+        assert tq_stream._seed_writable_bars([bucket], pure_tq) == [bucket]
+
+        mixed = [
+            (_seed_bar(f"2026-11-10T09:0{i}:00", 3500 + i), "ctp" if i == 2 else "tq")
+            for i in range(5)
+        ]
+        assert tq_stream._seed_writable_bars([bucket], mixed) == []
+
+        legacy = [
+            (_seed_bar(f"2026-11-10T09:0{i}:00", 3500 + i), "legacy") for i in range(5)
+        ]
+        assert tq_stream._seed_writable_bars([bucket], legacy) == []
+
+    def test_seed_bucket_sources_uses_trading_day_for_day_bucket(self) -> None:
+        """day 桶来源判定按交易日归属：前夜盘 21:00 也计入当日桶。"""
+        day_bar = _seed_bar("2026-11-10T00:00:00", 3500, interval_minutes=1440)
+        entries = [
+            (_seed_bar("2026-11-09T21:00:00", 3600), "tq"),
+            (_seed_bar("2026-11-10T09:00:00", 3610), "tq"),
+        ]
+        assert tq_stream._seed_bucket_sources(day_bar, entries) == {"tq"}
+
+
+class TestTqSourceChannel:
+    """CTP-B：TQ 源频道 ``md.bar.tq.{symbol}`` 只承载 source=tq 的 bar。"""
+
+    def test_tq_source_payload_goes_to_source_channel(self) -> None:
+        payload = {
+            "symbol": "rb",
+            "interval_minutes": 1,
+            "ts": "2026-11-10T09:01:00",
+            "final": True,
+            "provisional": False,
+            "partial": False,
+            "source": "tq",
+        }
+        channels = _tq_source_channels("rb", payload)
+        assert channels == [("md.bar.tq.rb", payload)]
+
+    def test_tick_provisional_is_not_published_to_tq_channel(self) -> None:
+        """tick 兜底 provisional（source=tick）只走 canonical 展示。"""
+        payload = {"symbol": "rb", "final": True, "provisional": True, "source": "tick"}
+        assert _tq_source_channels("rb", payload) == []
+
+    def test_missing_source_is_not_published(self) -> None:
+        assert _tq_source_channels("rb", {"symbol": "rb", "final": True}) == []
+
+    def test_queue_partitions_by_source(self) -> None:
+        """同一 (symbol, interval) 不同来源不合并为一批（避免混写 source 列）。"""
+        pending: dict[tuple[str, str, str], list[Bar]] = {}
+        bar = _bar_from_row(_row(), "rb", 1, "rb2701")
+        _queue_persist_bars(pending, "rb", "1m", [bar], source="ctp")
+        _queue_persist_bars(pending, "rb", "1m", [bar], source="tq")
+        assert set(pending) == {("rb", "1m", "ctp"), ("rb", "1m", "tq")}

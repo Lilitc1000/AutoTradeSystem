@@ -429,6 +429,33 @@ async def test_state_api_empty_instance_marks_all_rules_undeclared(
     assert state["symbols"]["rb"]["declared"]["trend.phase"] is False
 
 
+async def test_state_api_exposes_bar_source_observability_fields(
+    monitor_db: Database,
+) -> None:
+    """CTP-E 契约：DB 回源也返回观测字段；无值如实 null，不伪造。"""
+    await _seed_monitor(monitor_db)
+
+    state = await strategies.instance_state(STRATEGY_ID, INSTANCE_ID, OWNER)
+
+    rb = state["symbols"]["rb"]
+    assert rb["last_bar_source"] is None
+    assert rb["bar_blocked_reason"] is None
+    # last_bar_ts 可复用已持久化的 last_bars；没有 last_bars 时为 null。
+    assert rb["last_bar_ts"] == (
+        max(rb["last_bars"].values()) if rb["last_bars"] else None
+    )
+    for rule_id in ("trend", "breakout"):
+        entry = rb["rules"][rule_id]
+        assert entry["last_bar_source"] is None
+        assert entry["bar_blocked_reason"] is None
+        assert entry["last_bar_ts"] == (
+            max(entry["last_bars"].values()) if entry["last_bars"] else None
+        )
+    assert rb["declared"]["trend.last_bar_source"] is False
+    # bar_blocked_reason=None 是“无阻断”的明确状态，不属于未声明字段。
+    assert "trend.bar_blocked_reason" not in rb["declared"]
+
+
 async def test_events_api_filters_and_paginates(monitor_db: Database) -> None:
     await _seed_monitor(monitor_db)
 

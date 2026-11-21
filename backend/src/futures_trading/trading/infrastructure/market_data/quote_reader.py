@@ -730,6 +730,10 @@ class QuoteSnapshotReader:
     def capability_key(self, account_id: int, contract: str) -> str:
         return f"{self.prefix}:md:ctp:capability:{int(account_id)}:{contract}"
 
+    def md_health_key(self, account_id: int) -> str:
+        """CTP MD 账号级健康键（与 ``CtpBarPipeline.health_key`` 同源）。"""
+        return f"{self.prefix}:md:ctp:health:{int(account_id)}"
+
     # ---- 原始读取 ----
 
     async def _get_async(
@@ -1006,6 +1010,194 @@ class QuoteSnapshotReader:
         return (
             normalize_contract(payload.get("contract") or payload.get("underlying_symbol"))
             or None
+        )
+
+    def read_md_health_sync(self, account_id: int) -> Mapping[str, Any] | None:
+        """读取 CTP MD 账号级健康键（CTP-D 保护单状态机）。
+
+        key 缺失/Redis 异常/JSON 损坏一律返回 None，由调用方 fail-closed
+        判为 MD 不健康（保护单不得凭猜测使用 CTP 行情）。
+        """
+        if not self._valid_account(account_id):
+            return None
+        key = self.md_health_key(account_id)
+        try:
+            raw = self._get_sync(key)
+        except Exception as exc:  # noqa: BLE001 - 健康读取失败按不可用
+            logger.warning("读取 CTP MD 健康快照失败 key=%s: %s", key, exc)
+            return None
+        return self._load(raw)
+
+    def read_ctp_sync(
+        self,
+        *,
+        account_id: int,
+        symbol: str,
+        contract: str | None,
+        now: datetime | None = None,
+        max_age_seconds: float | None = None,
+    ) -> QuoteSnapshot:
+        """只读本账号 CTP 快照（保护单 MD 健康判定，绝不回退 TQ/其它源）。
+
+        与 ``read_sync`` 的区别：不按环境/用途选源，LIVE 保护单需要独立判断
+        「CTP 这一路是否健康」，SIM 的 TQ 回退走 ``read_tq_fallback_sync``。
+        capability ``session_down`` 仍优先把快照降级为不可用。
+        """
+        current = now or datetime.now()
+        resolved = normalize_contract(contract) or None
+        if not self._valid_account(account_id):
+            return _unavailable(
+                environment=ENVIRONMENT_LIVE,
+                account_id=account_id,
+                symbol=symbol,
+                contract=resolved,
+                reason=QuoteUnavailableReason.NO_ACTIVE_ACCOUNT,
+                source=SOURCE_CTP,
+            )
+        if not resolved:
+            return _unavailable(
+                environment=ENVIRONMENT_LIVE,
+                account_id=account_id,
+                symbol=symbol,
+                contract=None,
+                reason=QuoteUnavailableReason.CONTRACT_MISMATCH,
+                source=SOURCE_CTP,
+            )
+        key = self.ctp_key(account_id, resolved)
+        redis_failed = False
+        try:
+            raw = self._get_sync(key)
+        except Exception as exc:  # noqa: BLE001 - Redis 失败转显式不可用
+            logger.warning("读取 CTP 行情快照失败 key=%s: %s", key, exc)
+            redis_failed = True
+            raw = None
+        snapshot = self._finalize(
+            [
+                QuoteCandidate(
+                    SOURCE_CTP, self._load(raw), QuoteUnavailableReason.CTP_NO_TICK
+                )
+            ],
+            environment=ENVIRONMENT_LIVE,
+            purpose=QuotePurpose.EXECUTION,
+            symbol=symbol,
+            contract=resolved,
+            account_id=account_id,
+            now=current,
+            max_age_seconds=(
+                max_age_seconds
+                if max_age_seconds is not None
+                else DEFAULT_EXECUTION_MAX_AGE_SECONDS
+            ),
+            redis_failed=redis_failed,
+        )
+        capability, state = self._read_capability_sync(account_id, resolved)
+        return self._apply_capability(snapshot, capability, state)
+
+    def read_tq_fallback_sync(
+        self,
+        *,
+        symbol: str,
+        contract: str | None,
+        max_age_seconds: float,
+        now: datetime | None = None,
+    ) -> QuoteSnapshot:
+        """只读 TQ 快照并做保护单回退校验（CTP-D，仅 reduce-only 使用）。
+
+        与 ``read_sync`` 的区别：不走环境选源，也不把收盘快照当可用；只有
+        「新鲜（≤max_age）+ 同合约 + last>0 + 非 closed」才返回可用的
+        ``display_only`` 快照（**绝不 executable**）；payload 若显式
+        ``available=false``/``quality=closed`` 亦直接拒绝（不能只看 ts）；
+        过期/收盘/缺失分别给出 ``TQ_STALE``/``MARKET_CLOSED``/``TQ_NO_SNAPSHOT``，
+        调用方据此分流 P1/P0。
+        """
+        current = now or datetime.now()
+        resolved = normalize_contract(contract) or None
+        if not resolved:
+            return _unavailable(
+                environment=ENVIRONMENT_LIVE,
+                account_id=None,
+                symbol=symbol,
+                contract=None,
+                reason=QuoteUnavailableReason.CONTRACT_MISMATCH,
+                source=SOURCE_TQ,
+            )
+        key = self.tq_key(symbol)
+        redis_failed = False
+        try:
+            raw = self._get_sync(key)
+        except Exception as exc:  # noqa: BLE001 - Redis 失败转显式不可用
+            logger.warning("读取 TQ 回退行情失败 key=%s: %s", key, exc)
+            redis_failed = True
+            raw = None
+        payload = self._load(raw)
+        if isinstance(payload, Mapping):
+            # P1：不能只靠 ts 判可用——payload 若显式 available=false 或
+            # quality=closed，即使时间戳在 5s 内也不得作为当前触发价。
+            quality = str(payload.get("quality") or "").strip().lower()
+            available = payload.get("available")
+            if quality == QuoteQuality.CLOSED.value:
+                return _unavailable(
+                    environment=ENVIRONMENT_LIVE,
+                    account_id=None,
+                    symbol=symbol,
+                    contract=resolved,
+                    reason=QuoteUnavailableReason.MARKET_CLOSED,
+                    source=SOURCE_TQ,
+                )
+            if available is False or quality == QuoteQuality.UNAVAILABLE.value:
+                return _unavailable(
+                    environment=ENVIRONMENT_LIVE,
+                    account_id=None,
+                    symbol=symbol,
+                    contract=resolved,
+                    reason=QuoteUnavailableReason.INVALID_PAYLOAD,
+                    source=SOURCE_TQ,
+                )
+        parsed = _parse_candidate(
+            QuoteCandidate(SOURCE_TQ, payload, QuoteUnavailableReason.TQ_NO_SNAPSHOT),
+            requested_contract=resolved,
+            account_id=None,
+            now=current,
+        )
+        if not parsed.valid:
+            reason = (
+                QuoteUnavailableReason.REDIS_UNAVAILABLE
+                if redis_failed and parsed.reason is QuoteUnavailableReason.TQ_NO_SNAPSHOT
+                else parsed.reason or QuoteUnavailableReason.INVALID_PAYLOAD
+            )
+            return _unavailable(
+                environment=ENVIRONMENT_LIVE,
+                account_id=None,
+                symbol=symbol,
+                contract=resolved,
+                reason=reason,
+                source=SOURCE_TQ,
+            )
+        if _in_closed_segment(parsed, _last_closed_segment(symbol, current)):
+            return _unavailable(
+                environment=ENVIRONMENT_LIVE,
+                account_id=None,
+                symbol=symbol,
+                contract=resolved,
+                reason=QuoteUnavailableReason.MARKET_CLOSED,
+                source=SOURCE_TQ,
+            )
+        if _age_seconds(parsed, current) > max_age_seconds:
+            return _unavailable(
+                environment=ENVIRONMENT_LIVE,
+                account_id=None,
+                symbol=symbol,
+                contract=resolved,
+                reason=QuoteUnavailableReason.TQ_STALE,
+                source=SOURCE_TQ,
+            )
+        return _build_snapshot(
+            parsed,
+            quality=QuoteQuality.DISPLAY_ONLY,
+            environment=ENVIRONMENT_LIVE,
+            account_id=None,
+            symbol=symbol,
+            now=current,
         )
 
     def read_sync(

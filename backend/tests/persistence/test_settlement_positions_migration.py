@@ -28,7 +28,7 @@ BACKEND_DIR = Path(__file__).resolve().parents[2]
 PARENT_REVISION = "f9a0b1c2d3e4"
 # 断言的是"降级失败后停在调用前的 head"：新增迁移后必须同步为当前 head
 # （本测试不负责验证 b3 之后的迁移，只验证 b3 的 fail-closed 不会被静默跳过）。
-REVISION = "f4a5b6c7d8e9"
+REVISION = "c2d3e4f5a6b7"
 COLUMN = "settlement_positions"
 LEGACY_SOURCE = "mig-pos-legacy"
 SNAPSHOT_SOURCE = "mig-pos-snapshot"

@@ -367,3 +367,51 @@ async def test_session_down_overrides_fresh_snapshot() -> None:
         reader=reader,
     )
     assert reason == "unavailable:CTP_SESSION_UNAVAILABLE"
+
+
+async def test_live_execution_price_returns_ctp_last_only_when_executable() -> None:
+    """CTP-C：TQ 回退执行价必须取本账号 CTP last；不可执行/无价返回 None。"""
+    from futures_trading.trading.infrastructure.market_data.quote_reader import (
+        QuoteQuality,
+    )
+
+    class _Reader:
+        def __init__(self, snapshot: QuoteSnapshot) -> None:
+            self.snapshot = snapshot
+
+        async def read_async(self, **_kwargs: object) -> QuoteSnapshot:
+            return self.snapshot
+
+    executable = _snapshot(QuoteQuality.EXECUTABLE, None)
+    price = await strategy_live_gate.live_execution_price(
+        environment="LIVE",
+        account_id=7,
+        symbol="rb",
+        contract="rb2701",
+        reader=_Reader(executable),  # type: ignore[arg-type]
+    )
+    assert price == Decimal("3500")
+
+    stale = _snapshot(QuoteQuality.STALE, None)
+    assert (
+        await strategy_live_gate.live_execution_price(
+            environment="LIVE",
+            account_id=7,
+            symbol="rb",
+            contract="rb2701",
+            reader=_Reader(stale),  # type: ignore[arg-type]
+        )
+        is None
+    )
+
+    # SIM 不走 CTP 报价路径（返回 None，调用方不依赖）。
+    assert (
+        await strategy_live_gate.live_execution_price(
+            environment="SIM",
+            account_id=7,
+            symbol="rb",
+            contract="rb2701",
+            reader=_Reader(executable),  # type: ignore[arg-type]
+        )
+        is None
+    )

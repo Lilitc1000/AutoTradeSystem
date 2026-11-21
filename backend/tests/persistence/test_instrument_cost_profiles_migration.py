@@ -41,7 +41,7 @@ BACKEND_DIR = Path(__file__).resolve().parents[2]
 _REVISION = "a9b8c7d6e5f4"
 _PREVIOUS_REVISION = "c7d8e9f0a1b2"
 # 当前 alembic head（新增迁移后同步）；本文件只验证 a9b8 迁移本身。
-_HEAD_REVISION = "f4a5b6c7d8e9"
+_HEAD_REVISION = "c2d3e4f5a6b7"
 _TABLE = "instrument_cost_profiles"
 _MIGRATION_FILE = BACKEND_DIR / "migrations" / "versions" / f"{_REVISION}_instrument_cost_profiles.py"
 _SEED_COUNT = 21  # 已确认 EXCHANGE_DEFAULT 品种数

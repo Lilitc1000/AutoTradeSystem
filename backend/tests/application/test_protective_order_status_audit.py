@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
@@ -118,7 +119,10 @@ async def test_result_and_rearm_write_audit_idempotently(
 ) -> None:
     monkeypatch.setattr(service, "database", db)
     stop_id, _ = await _seed(db)
-    await service.claim_triggered(stop_id)
+    quote_ts = datetime.now(UTC)
+    await service.claim_triggered(
+        stop_id, quote_source="tq_fallback", quote_ts=quote_ts, reduce_only=True
+    )
     await service.mark_triggered_result(stop_id, status="EXECUTING")
     # 重复写同一状态幂等：不重复审计
     await service.mark_triggered_result(stop_id, status="EXECUTING")
@@ -129,6 +133,9 @@ async def test_result_and_rearm_write_audit_idempotently(
     assert stop is not None
     assert stop.status == "ARMED"
     assert stop.quantity == Decimal("1")
+    # 回 ARMED 必须清掉上一轮触发行情证据，避免误当成当前触发依据。
+    assert stop.trigger_quote_source is None
+    assert stop.trigger_quote_ts is None
 
     actions = [row.action for row in await _audits(db)]
     assert actions == [

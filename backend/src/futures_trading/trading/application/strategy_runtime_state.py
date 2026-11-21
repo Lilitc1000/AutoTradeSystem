@@ -67,6 +67,12 @@ def symbols_payload(
 
     未声明字段保持 ``None`` 并在 ``declared`` 中标记 ``false``（INV-OBS-05），
     不做 0/空串填充。
+
+    CTP-E 观测字段（只读展示、不参与交易判定）：
+    - ``last_bar_source``：最近进入评估的 bar 来源（ctp/tq/tq_fallback/None）；
+    - ``last_bar_ts``：与来源同一根 bar 的 ts；来源未登记时回退 ``last_bars`` 最新值；
+    - ``bar_blocked_reason``：该品种 bar 源阻断原因（如 ``BAR_SOURCE_UNAVAILABLE``），
+      无阻断为 ``None``（这是明确状态，不属于“未声明”，不进 ``declared``）。
     """
     stamp = _iso(now or datetime.now())
     state_map: dict[tuple[str, str], SymbolStateSnapshot] = {
@@ -80,8 +86,24 @@ def symbols_payload(
         updated_values: list[str] = []
         last_bars: dict[str, Any] = {}
         data_gap = False
+        symbol_last_source: str | None = None
+        symbol_last_ts: datetime | None = None
+        symbol_blocked: str | None = None
         for rule_id in rule_ids:
             state = state_map.get((symbol, rule_id))
+            rule_last_source = state.last_bar_source if state is not None else None
+            rule_last_ts = (
+                state.last_bar_ts
+                if state is not None and state.last_bar_ts is not None
+                else (
+                    _max_last_bar(state.last_bars)
+                    if state is not None
+                    else None
+                )
+            )
+            rule_blocked = (
+                state.bar_blocked_reason if state is not None else None
+            )
             entry = {
                 "machine_state": state.machine_state if state is not None else None,
                 "phase": state.phase if state is not None else None,
@@ -97,11 +119,23 @@ def symbols_payload(
                 ),
                 "last_event_seq": snapshot.last_event_seq,
                 "updated_at": stamp if state is not None else None,
+                "last_bar_source": rule_last_source,
+                "last_bar_ts": _iso(rule_last_ts),
+                "bar_blocked_reason": rule_blocked,
             }
             for field in ("machine_state", "phase", "reason"):
                 if entry[field] is None:
                     declared[f"{rule_id}.{field}"] = False
+            for field in ("last_bar_source", "last_bar_ts"):
+                if entry[field] is None:
+                    declared[f"{rule_id}.{field}"] = False
             rules[rule_id] = entry
+            if symbol_last_source is None and rule_last_source is not None:
+                symbol_last_source = rule_last_source
+            if symbol_last_ts is None and rule_last_ts is not None:
+                symbol_last_ts = rule_last_ts
+            if symbol_blocked is None and rule_blocked is not None:
+                symbol_blocked = rule_blocked
             if state is not None:
                 data_gap = data_gap or bool(state.data_gap)
                 if stamp is not None:
@@ -136,6 +170,9 @@ def symbols_payload(
             "position": position_payload,
             "data_gap": data_gap,
             "last_bars": last_bars,
+            "last_bar_source": symbol_last_source,
+            "last_bar_ts": _iso(symbol_last_ts),
+            "bar_blocked_reason": symbol_blocked,
             "rules": rules,
             "declared": declared,
             "updated_at": max(updated_values) if updated_values else None,
@@ -147,6 +184,12 @@ def symbols_payload(
             item["reason"] = only_rule["reason"]
         result[symbol] = item
     return result
+
+
+def _max_last_bar(last_bars: Mapping[str, datetime]) -> datetime | None:
+    """取 ``last_bars`` 中最新时间戳；空返回 None。"""
+    values = [value for value in last_bars.values() if value is not None]
+    return max(values) if values else None
 
 
 async def write_runtime_state(

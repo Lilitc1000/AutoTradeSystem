@@ -142,6 +142,52 @@ class TestBuildIntervalsMerge:
         assert kept["contract"] == "rb2610"
         assert kept["open_interest"] == 500.0
 
+    def test_existing_rows_keep_legacy_source_and_new_rows_use_agg_source(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """既有行无 source：不得被 1m 聚合 source 填充；新补行才带 agg source。"""
+        df1 = _bars(
+            [
+                ("2026-10-22 09:00", 3500.0, "rb2701", 1000.0),
+                ("2026-10-22 09:01", 3501.0, "rb2701", 1001.0),
+                ("2026-10-22 09:02", 3502.0, "rb2701", 1002.0),
+                ("2026-10-22 09:03", 3503.0, "rb2701", 1003.0),
+                ("2026-10-22 09:04", 3504.0, "rb2701", 1004.0),
+                ("2026-10-22 09:05", 3505.0, "rb2701", 1005.0),
+                ("2026-10-22 09:06", 3506.0, "rb2701", 1006.0),
+                ("2026-10-22 09:07", 3507.0, "rb2701", 1007.0),
+                ("2026-10-22 09:08", 3508.0, "rb2701", 1008.0),
+                ("2026-10-22 09:09", 3509.0, "rb2701", 1009.0),
+            ]
+        )
+        df1["source"] = "tq"
+        # 既有 5m 文件没有 source 列（CTP-B 前的旧文件）
+        existing = _bars([("2026-10-22 09:00", 3490.0, "rb2610", 500.0),
+                          ("2026-10-21 09:00", 3400.0, "rb2610", 500.0)])
+        saved: dict[str, pd.DataFrame] = {}
+
+        def fake_load(_symbol: str, interval: str) -> pd.DataFrame | None:
+            if interval == "1m":
+                return df1
+            if interval == "5m":
+                return existing
+            return None
+
+        def fake_save(df: pd.DataFrame, _symbol: str, interval: str) -> None:
+            saved[interval] = df
+
+        monkeypatch.setattr("scripts.data.build_intervals.load_bars_df", fake_load)
+        monkeypatch.setattr("scripts.data.build_intervals.save_bars", fake_save)
+
+        build_symbol("rb")
+
+        out = saved["5m"].set_index("ts")
+        # 旧行保持 legacy，不被 agg 的 tq 填充
+        assert out.loc[pd.Timestamp("2026-10-22 09:00"), "source"] == "legacy"
+        assert out.loc[pd.Timestamp("2026-10-21 09:00"), "source"] == "legacy"
+        # 1m 聚合新补的 09:05 桶带真实来源 tq
+        assert out.loc[pd.Timestamp("2026-10-22 09:05"), "source"] == "tq"
+
     def test_replace_overwrites_existing_official_rows(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -474,3 +520,46 @@ class TestSessionAggregationMatchesLive:
         assert not aggregated["5m"].empty
         assert not aggregated["15m"].empty
         assert not aggregated["60m"].empty
+
+
+class TestCrossSourceBuckets:
+    """CTP-B：1m 跨 source 的桶不写（不得生成 mixed 行），同源桶带 source。"""
+
+    def test_mixed_source_bucket_is_dropped(self) -> None:
+        timestamps = _minute_range("2026-11-10 09:00", "2026-11-10 09:05")
+        frame = _bars_frame(_live_bars("rb", timestamps))
+        frame["source"] = ["ctp", "ctp", "tq", "tq", "tq"]
+        aggregated = _aggregate_session(frame, "rb", 5)
+        assert aggregated.empty
+
+    def test_single_source_bucket_keeps_source(self) -> None:
+        timestamps = _minute_range("2026-11-10 09:00", "2026-11-10 09:05")
+        frame = _bars_frame(_live_bars("rb", timestamps))
+        frame["source"] = ["ctp"] * 5
+        aggregated = _aggregate_session(frame, "rb", 5).set_index("ts")
+        assert aggregated["source"].tolist() == ["ctp"]
+
+    def test_missing_source_column_is_legacy_not_mixed(self) -> None:
+        """旧 1m 文件无 source 列：全部按 legacy，不能误判混源。"""
+        timestamps = _minute_range("2026-11-10 09:00", "2026-11-10 09:05")
+        aggregated = _aggregate_session(_bars_frame(_live_bars("rb", timestamps)), "rb", 5)
+        assert len(aggregated) == 1
+        assert aggregated["source"].tolist() == ["legacy"]
+
+    def test_legacy_with_tq_is_not_mixed(self) -> None:
+        """legacy 只与未知合并：旧行 + 新 TQ 行不判 mixed，桶照常生成。"""
+        timestamps = _minute_range("2026-11-10 09:00", "2026-11-10 09:05")
+        frame = _bars_frame(_live_bars("rb", timestamps))
+        frame["source"] = ["legacy", "legacy", "tq", "tq", "tq"]
+        aggregated = _aggregate_session(frame, "rb", 5)
+        assert len(aggregated) == 1
+        assert aggregated["source"].tolist() == ["tq"]
+
+    def test_legacy_with_ctp_is_not_mixed(self) -> None:
+        """legacy + CTP 不判 mixed（只有 ctp↔tq 才跨源），source 取 ctp。"""
+        timestamps = _minute_range("2026-11-10 09:00", "2026-11-10 09:05")
+        frame = _bars_frame(_live_bars("rb", timestamps))
+        frame["source"] = ["legacy", "legacy", "ctp", "ctp", "ctp"]
+        aggregated = _aggregate_session(frame, "rb", 5)
+        assert len(aggregated) == 1
+        assert aggregated["source"].tolist() == ["ctp"]

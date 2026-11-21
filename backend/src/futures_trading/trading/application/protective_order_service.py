@@ -34,6 +34,7 @@ from ..infrastructure.persistence.models import (
     AuditLog,
     Order,
     ProtectiveOrder,
+    RiskEvent,
     StrategyInstance,
     Trade,
     TradeAccount,
@@ -53,6 +54,12 @@ SNAPSHOT_OK = "ok"
 SNAPSHOT_MISSING = "missing"
 SNAPSHOT_UNRELIABLE = "unreliable"
 SNAPSHOT_STALE = "stale"
+
+# CTP-E：保护单页只读展示的“最近 P0”事件来源。查询按 risk_events.rule 前缀
+# + severity=P0 + detail.protective_id，取每张保护单最近一条（不判断是否恢复，
+# 也不改变保护单状态机）。PROTECTIVE_* 前缀覆盖 TD/行情不可用与回退拒绝。
+PROTECTIVE_RISK_RULE_PREFIX = "PROTECTIVE"
+PROTECTIVE_RISK_SEVERITY = "P0"
 
 
 class ProtectiveError(Exception):
@@ -102,7 +109,14 @@ def _ensure_not_strategy_managed(
         )
 
 
-def _view(row: ProtectiveOrder) -> dict[str, Any]:
+def _view(
+    row: ProtectiveOrder, *, risk: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
+    """保护单响应视图。
+
+    ``risk`` 仅由列表接口批量注入（每张单最近一条 P0 风险事件）；单条操作
+    路径不查询，保持 ``None``，不额外增加写路径延迟。只读展示，不参与状态机。
+    """
     return {
         "id": row.id,
         "protective_id": row.protective_id,
@@ -127,6 +141,16 @@ def _view(row: ProtectiveOrder) -> dict[str, Any]:
         "status": row.status,
         "created_by": row.created_by,
         "triggered_at": row.triggered_at.isoformat() if row.triggered_at else None,
+        # CTP-D：触发成功时的行情来源/报价时间（未触发为 None）。
+        "trigger_quote_source": row.trigger_quote_source,
+        "trigger_quote_ts": (
+            row.trigger_quote_ts.isoformat() if row.trigger_quote_ts else None
+        ),
+        # CTP-E：最近一条 P0 风险事件（TD/行情不可用等）；无则全为 None。
+        "last_risk_rule": risk["rule"] if risk else None,
+        "last_risk_severity": risk["severity"] if risk else None,
+        "last_risk_detail": risk["detail"] if risk else None,
+        "last_risk_at": risk["created_at"] if risk else None,
         "executed_order_id": row.executed_order_id,
         "error": row.error,
         "created_at": row.created_at.isoformat(),
@@ -520,6 +544,56 @@ async def create_protective_order(
         return _view(row)
 
 
+async def _latest_p0_risks(
+    session: Any, rows: list[ProtectiveOrder]
+) -> dict[str, dict[str, Any]]:
+    """批量取每张保护单最近一条 P0 ``PROTECTIVE_*`` 风险事件（只读）。
+
+    契约：
+    - 仅 ``severity='P0'`` 且 ``rule`` 以 ``PROTECTIVE`` 开头；
+    - 按 ``detail.protective_id`` 精确匹配，并以 ``detail.account_id`` 与保护单
+      ``account_id`` 交叉校验，防跨账号串号；detail 缺 account_id 的历史事件
+      仍按 protective_id 归属；
+    - 每张单只返回最近一条（``risk_events.id`` 最大），不判断是否已恢复，
+      也不改变保护单状态机。
+    """
+    if not rows:
+        return {}
+    ids = [row.protective_id for row in rows]
+    account_by_id = {row.protective_id: row.account_id for row in rows}
+    stmt = (
+        select(RiskEvent)
+        .where(
+            RiskEvent.severity == PROTECTIVE_RISK_SEVERITY,
+            RiskEvent.rule.like(f"{PROTECTIVE_RISK_RULE_PREFIX}%"),
+            RiskEvent.detail["protective_id"].astext.in_(ids),
+        )
+        .order_by(RiskEvent.id.desc())
+    )
+    events = (await session.execute(stmt)).scalars().all()
+    result: dict[str, dict[str, Any]] = {}
+    for event in events:
+        detail = event.detail if isinstance(event.detail, dict) else {}
+        protective_id = str(detail.get("protective_id") or "")
+        if not protective_id or protective_id in result:
+            continue
+        expected_account = account_by_id.get(protective_id)
+        detail_account = detail.get("account_id")
+        if (
+            expected_account is not None
+            and detail_account is not None
+            and str(detail_account) != str(expected_account)
+        ):
+            continue
+        result[protective_id] = {
+            "rule": event.rule,
+            "severity": event.severity,
+            "detail": detail,
+            "created_at": event.created_at.isoformat(),
+        }
+    return result
+
+
 async def list_protective_orders(
     *,
     owner_id: int,
@@ -545,8 +619,9 @@ async def list_protective_orders(
             stmt = stmt.where(ProtectiveOrder.account_id == account_id)
         if status:
             stmt = stmt.where(ProtectiveOrder.status == status.upper())
-        rows = (await session.execute(stmt)).scalars().all()
-        return [_view(row) for row in rows]
+        rows = list((await session.execute(stmt)).scalars().all())
+        risks = await _latest_p0_risks(session, rows)
+        return [_view(row, risk=risks.get(row.protective_id)) for row in rows]
 
 
 async def _get(session: Any, protective_id: int, owner_id: int, is_admin: bool) -> ProtectiveOrder:
@@ -1028,18 +1103,33 @@ async def list_stuck_protective_orders(account_id: int | None = None) -> list[Pr
         )
 
 
-async def claim_triggered(protective_id: int, *, actor: str = "trade_gateway") -> bool:
+async def claim_triggered(
+    protective_id: int,
+    *,
+    actor: str = "trade_gateway",
+    quote_source: str | None = None,
+    quote_ts: datetime | None = None,
+    reduce_only: bool = False,
+) -> bool:
     """原子抢占 ARMED→TRIGGERED；返回是否由当前 worker 抢到。
 
     F-07：自动状态变更必须落 audit_log（触发 + OCO 兄弟撤销），
     与状态写入同一事务，审计失败则整体回滚。
+
+    CTP-D（设计 §8.3）：触发成功同时写 ``trigger_quote_source``/
+    ``trigger_quote_ts``（来源证据）；调用方必须在「来源 + TD 健康」都已
+    确认后才 claim，禁止先 claim 再等行情。
     """
+    if quote_source not in (None, "ctp", "tq_fallback"):
+        raise ValidationError(f"非法保护单触发行情来源：{quote_source}")
     async with database.session() as session:
         row = await _get(session, protective_id, 0, True)
         if row.status != "ARMED":
             return False
         row.status = "TRIGGERED"
         row.triggered_at = datetime.now(UTC)
+        row.trigger_quote_source = quote_source
+        row.trigger_quote_ts = quote_ts
         row.updated_at = datetime.now(UTC)
         cancelled_siblings: list[str] = []
         if row.oco_group:
@@ -1081,6 +1171,9 @@ async def claim_triggered(protective_id: int, *, actor: str = "trade_gateway") -
                     "before_status": "ARMED",
                     "after_status": "TRIGGERED",
                     "oco_cancelled": cancelled_siblings,
+                    "quote_source": quote_source,
+                    "quote_ts": quote_ts.isoformat() if quote_ts is not None else None,
+                    "reduce_only": reduce_only,
                 },
             )
         )
@@ -1110,6 +1203,10 @@ async def rearm_protective(
         row.status = "ARMED"
         row.quantity = quantity
         row.error = error
+        # 回 ARMED 后旧的触发行情证据必须清空：否则状态快照会把上一轮
+        # tq_fallback/ctp 来源与时间误当成当前触发依据（review P1）。
+        row.trigger_quote_source = None
+        row.trigger_quote_ts = None
         row.updated_at = datetime.now(UTC)
         session.add(
             AuditLog(

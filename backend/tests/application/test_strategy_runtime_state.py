@@ -94,6 +94,9 @@ def _snapshot(
     reason: str | None = None,
     with_state: bool = True,
     with_ownership: bool = True,
+    last_bar_source: str | None = None,
+    last_bar_ts: datetime | None = None,
+    bar_blocked_reason: str | None = None,
 ) -> LiveRuntimeSnapshot:
     states = (
         (
@@ -104,6 +107,9 @@ def _snapshot(
                 reason=reason,
                 data_gap=False,
                 user_state={"phase": phase},
+                last_bar_source=last_bar_source,
+                last_bar_ts=last_bar_ts,
+                bar_blocked_reason=bar_blocked_reason,
             ),
         )
         if with_state
@@ -164,6 +170,51 @@ class TestSymbolsPayload:
         assert item["ownership"]["remaining_qty"] == "1"
         assert item["position"]["quantity"] == "1"
         assert item["updated_at"] is not None
+
+    async def test_bar_source_fields_exposed_per_rule_and_symbol(self) -> None:
+        """CTP-E：来源/时间/阻断原因同时出现在 rule 与单规则品种顶层。"""
+        bar_ts = datetime(2026, 11, 17, 9, 31)
+        payload = state_store.symbols_payload(
+            _snapshot(
+                phase="HOLDING",
+                last_bar_source="tq_fallback",
+                last_bar_ts=bar_ts,
+                bar_blocked_reason="BAR_SOURCE_UNAVAILABLE",
+            ),
+            symbols=["rb"],
+            rule_ids=["trend"],
+            account_id=7,
+        )
+        entry = payload["rb"]["rules"]["trend"]
+        assert entry["last_bar_source"] == "tq_fallback"
+        assert entry["last_bar_ts"] == bar_ts.isoformat()
+        assert entry["bar_blocked_reason"] == "BAR_SOURCE_UNAVAILABLE"
+        item = payload["rb"]
+        assert item["last_bar_source"] == "tq_fallback"
+        assert item["last_bar_ts"] == bar_ts.isoformat()
+        assert item["bar_blocked_reason"] == "BAR_SOURCE_UNAVAILABLE"
+        # 正常有值时不标未声明；bar_blocked_reason 是明确状态，不进 declared。
+        assert "trend.last_bar_source" not in item["declared"]
+        assert "trend.bar_blocked_reason" not in item["declared"]
+
+    async def test_missing_bar_source_is_null_and_declared(self) -> None:
+        """CTP-E：无 bar/无阻断时不得伪造，缺失为 null 并标 declared=false。"""
+        payload = state_store.symbols_payload(
+            _snapshot(phase="HOLDING"),
+            symbols=["rb"],
+            rule_ids=["trend"],
+            account_id=7,
+        )
+        entry = payload["rb"]["rules"]["trend"]
+        assert entry["last_bar_source"] is None
+        assert entry["last_bar_ts"] is None
+        assert entry["bar_blocked_reason"] is None
+        assert payload["rb"]["last_bar_source"] is None
+        assert payload["rb"]["last_bar_ts"] is None
+        assert payload["rb"]["bar_blocked_reason"] is None
+        assert payload["rb"]["declared"]["trend.last_bar_source"] is False
+        assert payload["rb"]["declared"]["trend.last_bar_ts"] is False
+        assert "trend.bar_blocked_reason" not in payload["rb"]["declared"]
 
 
 class TestRedisStore:
@@ -335,6 +386,11 @@ class TestStateApiSource:
         assert result["source"] == "redis"
         assert set(result["symbols"]) == {"rb"}
         assert result["symbols"]["rb"]["declared"]["trend.phase"] is False
+        # CTP-E：旧缓存缺观测字段时补齐为 null，响应结构不分 source 漂移。
+        assert result["symbols"]["rb"]["last_bar_source"] is None
+        assert result["symbols"]["rb"]["last_bar_ts"] is None
+        assert result["symbols"]["rb"]["bar_blocked_reason"] is None
+        assert result["symbols"]["rb"]["rules"]["trend"]["last_bar_source"] is None
         assert result["status"] == "RUNNING"
 
     async def test_redis_miss_falls_back_to_db(
@@ -352,6 +408,11 @@ class TestStateApiSource:
         assert set(result["symbols"]) == {"rb", "i"}
         assert result["symbols"]["i"]["rules"]["trend"]["phase"] is None
         assert result["symbols"]["i"]["declared"]["trend.phase"] is False
+        # CTP-E：DB 不持久化 bar source/阻断，回源如实 null，不伪造。
+        assert result["symbols"]["i"]["last_bar_source"] is None
+        assert result["symbols"]["i"]["last_bar_ts"] is None
+        assert result["symbols"]["i"]["bar_blocked_reason"] is None
+        assert result["symbols"]["i"]["rules"]["trend"]["last_bar_source"] is None
 
     async def test_symbol_filter_on_redis_hit(
         self, state_db: Database, monkeypatch: pytest.MonkeyPatch

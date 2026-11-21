@@ -2968,6 +2968,14 @@ def _position_dict(row: StrategyPositionOwnership | None) -> dict[str, Any] | No
     }
 
 
+def _latest_last_bar_value(last_bars: Any) -> Any:
+    """取 ``last_bars``（DB JSON，值为 ISO 字符串）中最新时间戳；空返回 None。"""
+    if not isinstance(last_bars, dict):
+        return None
+    values = [value for value in last_bars.values() if value]
+    return max(values, key=str) if values else None
+
+
 def _instance_state_payload(
     instance: StrategyInstance,
     strategy: Strategy,
@@ -3003,25 +3011,34 @@ def _instance_state_payload(
         data_gap = False
         for rule_id in rule_ids:
             rule_state = state_by_rule.get((current_symbol, rule_id))
+            rule_last_bars = (
+                dict(rule_state.last_bars)
+                if rule_state is not None and isinstance(rule_state.last_bars, dict)
+                else {}
+            )
             entry = {
                 "machine_state": rule_state.machine_state if rule_state is not None else None,
                 "phase": rule_state.phase if rule_state is not None else None,
                 "reason": rule_state.reason if rule_state is not None else None,
                 "error_state": rule_state.error_state if rule_state is not None else "NORMAL",
                 "data_gap": bool(rule_state.data_gap) if rule_state is not None else False,
-                "last_bars": (
-                    dict(rule_state.last_bars)
-                    if rule_state is not None and isinstance(rule_state.last_bars, dict)
-                    else {}
-                ),
+                "last_bars": rule_last_bars,
                 "last_event_seq": (
                     int(rule_state.last_event_seq or 0) if rule_state is not None else 0
                 ),
                 "updated_at": (
                     _local_iso(rule_state.updated_at) if rule_state is not None else None
                 ),
+                # CTP-E 观测字段：DB 只持久化 state/last_bars，不保存 bar source
+                # 与运行期阻断；回源时如实给 null，不伪造（真实值优先取 Redis）。
+                "last_bar_source": None,
+                "last_bar_ts": _latest_last_bar_value(rule_last_bars),
+                "bar_blocked_reason": None,
             }
             for field in ("machine_state", "phase", "reason"):
+                if entry[field] is None:
+                    declared[f"{rule_id}.{field}"] = False
+            for field in ("last_bar_source", "last_bar_ts"):
                 if entry[field] is None:
                     declared[f"{rule_id}.{field}"] = False
             rules[rule_id] = entry
@@ -3039,6 +3056,9 @@ def _instance_state_payload(
             "position": _position_dict(ownership_row),
             "data_gap": data_gap,
             "last_bars": last_bars,
+            "last_bar_source": None,
+            "last_bar_ts": _latest_last_bar_value(last_bars),
+            "bar_blocked_reason": None,
             "rules": rules,
             "declared": declared,
             "updated_at": _local_iso(max(updated_values) if updated_values else None),
@@ -3078,6 +3098,35 @@ def _state_base_payload(
     }
 
 
+def _with_observability_fields(item: Any) -> Any:
+    """为旧版/手工写入的 Redis 品种 payload 补齐 CTP-E 观测字段（不改原对象）。
+
+    这些字段只用于展示；旧缓存缺字段时补 ``None``，避免同一 API 在不同
+    ``source`` 下响应结构漂移。``bar_blocked_reason=None`` 表示无阻断。
+    """
+    if not isinstance(item, dict):
+        return item
+    normalized = dict(item)
+    for field in ("last_bar_source", "last_bar_ts", "bar_blocked_reason"):
+        normalized.setdefault(field, None)
+    rules = normalized.get("rules")
+    if isinstance(rules, dict):
+        normalized["rules"] = {
+            rule_id: (
+                {
+                    **entry,
+                    "last_bar_source": entry.get("last_bar_source"),
+                    "last_bar_ts": entry.get("last_bar_ts"),
+                    "bar_blocked_reason": entry.get("bar_blocked_reason"),
+                }
+                if isinstance(entry, dict)
+                else entry
+            )
+            for rule_id, entry in rules.items()
+        }
+    return normalized
+
+
 def _cached_state_payload(
     instance: StrategyInstance,
     strategy: Strategy,
@@ -3091,7 +3140,10 @@ def _cached_state_payload(
     supervisor 最近一次 flush。Redis miss 时调用方回源 DB。
     """
     cached_symbols = cached.get("symbols")
-    symbols = dict(cached_symbols) if isinstance(cached_symbols, dict) else {}
+    raw_symbols = dict(cached_symbols) if isinstance(cached_symbols, dict) else {}
+    symbols = {
+        key: _with_observability_fields(value) for key, value in raw_symbols.items()
+    }
     if symbol is not None:
         item = symbols.get(symbol)
         symbols = {symbol: item} if item is not None else {}

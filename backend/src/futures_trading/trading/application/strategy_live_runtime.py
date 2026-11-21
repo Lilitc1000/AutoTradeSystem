@@ -35,6 +35,7 @@ import asyncio
 import hashlib
 import logging
 from bisect import bisect_left, bisect_right
+from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -97,6 +98,12 @@ BAR_REJECT_PARTIAL = "partial"
 # ``strategy_intent_service.INTENT_ACTIVE_STATUSES`` 一致。CLOSE 去重必须按
 # 这组状态判断，UNKNOWN 也占活动唯一键，漏判会在落库/柜面重复平仓。
 ACTIVE_INTENT_STATUSES: tuple[str, ...] = ("PENDING", "EXECUTING", "UNKNOWN")
+
+# CTP-C：运行时保留的 bar 来源条目上限（够覆盖一次重连重放窗口）。
+_MAX_BAR_SOURCES = 4096
+# CTP-C：LIVE 活动 OPEN intent 必须带 bar_source（设计 §7.2）；缺失即拒绝
+# 创建，不允许 NULL 落库（活动行来源缺失会让审计无法区分 CTP/TQ 回退）。
+BAR_SOURCE_MISSING = "BAR_SOURCE_MISSING"
 
 # 同 (instance, symbol, action=CLOSE, account) 已有活动 intent 时的阻断事件/原因码。
 CLOSE_IN_FLIGHT = "CLOSE_IN_FLIGHT"
@@ -547,6 +554,9 @@ class LiveIntent:
     # IR 的 stop/take 是相对距离（在回测/本地保护单内生效），不写到这里。
     stop_loss_price: Decimal | None = None
     take_profit_price: Decimal | None = None
+    # CTP-C：本次评估所用 bar 的来源（LIVE=ctp/tq_fallback；SIM=tq）；
+    # 迟到源不回改已落库 intent，故只在创建时写入。
+    bar_source: str | None = None
 
     @classmethod
     def from_ir(
@@ -586,6 +596,7 @@ class LiveIntent:
             reason=intent.reason,
             error_code=error_code,
             order_ids=order_ids,
+            bar_source=intent.bar_source,
         )
 
 
@@ -693,6 +704,26 @@ class SymbolStateSnapshot:
     last_condition: str | None = None
     last_evaluated_by_tf: Mapping[str, datetime] = field(default_factory=dict)
     user_state: Mapping[str, object] = field(default_factory=dict)
+    # CTP-E：实例面板只读观测——最近一根进入评估的 bar 来源/时间，以及
+    # 该品种 bar 源阻断原因（``BAR_SOURCE_UNAVAILABLE`` 等）。只作展示，
+    # 不参与任何交易判定；无值保持 None（不伪造来源）。
+    last_bar_source: str | None = None
+    last_bar_ts: datetime | None = None
+    bar_blocked_reason: str | None = None
+
+
+def _latest_bar_source(
+    sources: Mapping[tuple[str, str, datetime], str], symbol: str
+) -> tuple[str | None, datetime | None]:
+    """取该品种最近登记的 ``(source, bar_ts)``；未登记返回 ``(None, None)``。
+
+    ``sources`` 是按写入顺序维护的 OrderedDict，尾部最新；遍历逆序取第一个
+    匹配 symbol 的条目，保证 source 与 bar_ts 来自同一根 bar（不拼接）。
+    """
+    for (source_symbol, _timeframe, bar_ts), source in reversed(list(sources.items())):
+        if source_symbol == symbol:
+            return source, bar_ts
+    return None, None
 
 
 @dataclass(frozen=True)
@@ -794,6 +825,9 @@ class IrLiveRuntime(IrRuntime):
         self._quote_blocked_detail: dict[tuple[str, str], str | None] = {}
         # 换月门控：由父进程按 ownership.rolling_plan_id 周期刷新。
         self._rolling_symbols: frozenset[str] = frozenset()
+        # CTP-C：bar 源不可用按 symbol 阻断（与行情 (symbol,contract) 隔离）。
+        self._bar_blocked: dict[str, str] = {}
+        self._bar_blocked_detail: dict[str, str | None] = {}
 
     # ---- live 模式 ----
     def enable_live(self) -> None:
@@ -824,11 +858,75 @@ class IrLiveRuntime(IrRuntime):
             return self._live_block_reason
         for reason in self._quote_blocked.values():
             return reason
+        for reason in self._bar_blocked.values():
+            return reason
         return None
 
     def quote_blocked_reason(self, symbol: str, contract: str) -> str | None:
         """该 ``(symbol, contract)`` 的行情阻断原因；None = 可用。"""
         return self._quote_blocked.get((str(symbol), str(contract)))
+
+    def bar_source_blocked_reason(self, symbol: str) -> str | None:
+        """该品种 bar 源阻断原因（CTP-C）；None = 有可用 final。"""
+        return self._bar_blocked.get(str(symbol))
+
+    def set_bar_source_blocked(
+        self,
+        symbol: str,
+        reason: str | None,
+        *,
+        detail: str | None = None,
+        ts: datetime | None = None,
+    ) -> bool:
+        """按 symbol 阻断/恢复 bar 源；返回状态是否变化（CTP-C）。
+
+        ``reason`` 非空时只取消该品种 PENDING OPEN（CLOSE/保护保留），
+        并写 ``DATA_GAP`` 事件（``reason_code=BAR_SOURCE_UNAVAILABLE``）；
+        任一来源恢复并已决策 final 后由父进程清除，下一根 bar 重新评估。
+        """
+        key = str(symbol)
+        value = reason or None
+        previous = self._bar_blocked.get(key)
+        event_ts = (
+            _local_naive(ts) if ts is not None else (self._watermark or datetime.now())
+        )
+        if value is None:
+            if previous is None:
+                return False
+            self._bar_blocked.pop(key, None)
+            self._bar_blocked_detail.pop(key, None)
+            self._emit(
+                "DATA_GAP_RECOVERED",
+                ts=event_ts,
+                symbol=key,
+                payload={"previous_reason": previous, "scope": "bar_source"},
+                reason="bar 来源恢复，重新评估信号",
+            )
+            return True
+        if previous == value:
+            self._bar_blocked_detail[key] = detail
+            return False
+        self._bar_blocked[key] = value
+        self._bar_blocked_detail[key] = detail
+        self._cancel_pending_opens(
+            value,
+            event_ts,
+            reason_text=detail or "该品种无可用 final bar，取消未执行的开仓意图",
+            symbol=key,
+        )
+        self._emit(
+            "DATA_GAP",
+            ts=event_ts,
+            symbol=key,
+            severity="WARNING",
+            payload={
+                "reason_code": value,
+                "detail": detail,
+                "scope": "bar_source",
+            },
+            reason=detail or "该品种无可用 final bar，停止新开仓",
+        )
+        return True
 
     def set_quote_blocked(
         self,
@@ -1308,6 +1406,9 @@ class IrLiveRuntime(IrRuntime):
             blocked = self._quote_block_reason(intent.symbol, intent.contract)
             if blocked is not None:
                 return blocked
+            bar_blocked = self._bar_blocked.get(str(intent.symbol))
+            if bar_blocked is not None:
+                return bar_blocked
             state = self._states.get(self._state_key(intent.symbol, intent.rule_id))
             if state is not None and state.data_gap:
                 return "DATA_GAP"
@@ -1404,6 +1505,26 @@ class IrLiveRuntime(IrRuntime):
                     "error_code": "CONTRACT_MISSING",
                 },
                 reason="行情缺少合约代码，禁止用 9999 占位报单",
+            )
+            return
+        # CTP-C：LIVE 活动 OPEN 必须能标注 bar 来源（CTP/TQ 回退）。选源器
+        # 未登记即拒绝创建，绝不把 NULL bar_source 落库（设计 §7.2）。
+        # CLOSE/保护性减仓不受此门禁影响。
+        if (
+            action == "OPEN"
+            and self.live_mode
+            and self._bar_sources.get((symbol, tf, bar.ts)) is None
+        ):
+            self._emit(
+                "INTENT_REJECTED",
+                ts=event_ts,
+                bar_close_ts=event_ts,
+                symbol=symbol,
+                rule_id=rule_id,
+                timeframe=tf,
+                severity="WARNING",
+                payload={"action": "OPEN", "error_code": BAR_SOURCE_MISSING},
+                reason="LIVE 开仓 intent 缺少 bar 来源（CTP/TQ 未登记），拒绝创建",
             )
             return
         super()._create_intent(
@@ -2200,22 +2321,27 @@ class IrLiveRuntime(IrRuntime):
 
     # ---- 重启边界 ----
     def export_snapshot(self) -> LiveRuntimeSnapshot:
-        states = tuple(
-            SymbolStateSnapshot(
-                symbol=symbol,
-                rule_id=rule_id,
-                machine_state=state.machine_state,
-                phase=state.phase,
-                reason=state.reason,
-                last_bars=dict(state.last_bars),
-                cooldown=dict(state.cooldown),
-                data_gap=state.data_gap,
-                error_state=state.error_state,
-                last_condition=state.last_condition,
-                last_evaluated_by_tf=dict(state.last_evaluated_by_tf),
+        states = []
+        for (symbol, rule_id), state in self._states.items():
+            last_source, last_ts = _latest_bar_source(self._bar_sources, symbol)
+            states.append(
+                SymbolStateSnapshot(
+                    symbol=symbol,
+                    rule_id=rule_id,
+                    machine_state=state.machine_state,
+                    phase=state.phase,
+                    reason=state.reason,
+                    last_bars=dict(state.last_bars),
+                    cooldown=dict(state.cooldown),
+                    data_gap=state.data_gap,
+                    error_state=state.error_state,
+                    last_condition=state.last_condition,
+                    last_evaluated_by_tf=dict(state.last_evaluated_by_tf),
+                    last_bar_source=last_source,
+                    last_bar_ts=last_ts,
+                    bar_blocked_reason=self._bar_blocked.get(symbol),
+                )
             )
-            for (symbol, rule_id), state in self._states.items()
-        )
         decided = tuple(
             DecidedBar(symbol, tf, rule_id, bar_ts)
             for (symbol, tf, rule_id), bar_ts in self._decided.items()
@@ -2225,7 +2351,7 @@ class IrLiveRuntime(IrRuntime):
             kind=LIVE_KIND_IR,
             last_event_seq=self._seq,
             watermark=self._watermark,
-            states=states,
+            states=tuple(states),
             decided=decided,
             ownership=tuple(self.ownership_view.values()),
             recovering=self._recovering,
@@ -2533,8 +2659,13 @@ class LiveIntentBook:
         reason: str | None,
         stop_loss_price: Decimal | None = None,
         take_profit_price: Decimal | None = None,
+        bar_source: str | None = None,
     ) -> LiveIntent:
-        """创建 intent；``intent_key`` 重复直接返回既有记录（不重复发单）。"""
+        """创建 intent；``intent_key`` 重复直接返回既有记录（不重复发单）。
+
+        ``bar_source`` 是产生该 intent 的 bar 来源（CTP-C），随 intent 落库；
+        缺省 None 只服务回测/直接驱动，不改变原有幂等语义。
+        """
         key = _intent_key(
             self.instance_id,
             rule_id,
@@ -2575,6 +2706,7 @@ class LiveIntentBook:
             reason=reason,
             stop_loss_price=stop_loss_price,
             take_profit_price=take_profit_price,
+            bar_source=bar_source,
         )
         self._entries[key] = _BookEntry(intent=intent)
         self._active[(symbol, rule_id)] = key
@@ -3513,6 +3645,12 @@ class CodeLiveRuntime:
         self._quote_blocked_detail: dict[tuple[str, str], str | None] = {}
         # 换月门控：由父进程按 ownership.rolling_plan_id 周期刷新。
         self._rolling_symbols: frozenset[str] = frozenset()
+        # CTP-C：bar 来源登记与按 symbol 的 bar 源阻断（与行情门禁隔离）。
+        self._bar_sources: OrderedDict[
+            tuple[str, str, datetime], str
+        ] = OrderedDict()
+        self._bar_blocked: dict[str, str] = {}
+        self._bar_blocked_detail: dict[str, str | None] = {}
 
     # ---- live 模式 ----
     def enable_live(self) -> None:
@@ -3534,11 +3672,78 @@ class CodeLiveRuntime:
             return self._live_block_reason
         for reason in self._quote_blocked.values():
             return reason
+        for reason in self._bar_blocked.values():
+            return reason
         return None
 
     def quote_blocked_reason(self, symbol: str, contract: str) -> str | None:
         """该 ``(symbol, contract)`` 的行情阻断原因；None = 可用。"""
         return self._quote_blocked.get((str(symbol), str(contract)))
+
+    def note_bar_source(self, bar: Bar, source: str | None) -> None:
+        """登记该 bar 的来源（CTP-C）：父进程选源后调用。"""
+        if not source:
+            return
+        tf = _TF_BY_MINUTES.get(bar.interval_minutes)
+        if tf is None:
+            return
+        key = (bar.symbol, tf, bar.ts)
+        self._bar_sources[key] = str(source)
+        self._bar_sources.move_to_end(key)
+        while len(self._bar_sources) > _MAX_BAR_SOURCES:
+            self._bar_sources.popitem(last=False)
+
+    def bar_source_blocked_reason(self, symbol: str) -> str | None:
+        """该品种 bar 源阻断原因（CTP-C）；None = 有可用 final。"""
+        return self._bar_blocked.get(str(symbol))
+
+    def set_bar_source_blocked(
+        self,
+        symbol: str,
+        reason: str | None,
+        *,
+        detail: str | None = None,
+        ts: datetime | None = None,
+    ) -> bool:
+        """按 symbol 阻断/恢复 bar 源；只取消 PENDING OPEN（CTP-C）。"""
+        key = str(symbol)
+        value = reason or None
+        previous = self._bar_blocked.get(key)
+        event_ts = (
+            _local_naive(ts) if ts is not None else (self._watermark or datetime.now())
+        )
+        if value is None:
+            if previous is None:
+                return False
+            self._bar_blocked.pop(key, None)
+            self._bar_blocked_detail.pop(key, None)
+            self._emit(
+                "DATA_GAP_RECOVERED",
+                ts=event_ts,
+                symbol=key,
+                payload={"previous_reason": previous, "scope": "bar_source"},
+                reason="bar 来源恢复，重新评估信号",
+            )
+            return True
+        if previous == value:
+            self._bar_blocked_detail[key] = detail
+            return False
+        self._bar_blocked[key] = value
+        self._bar_blocked_detail[key] = detail
+        self._book.cancel_pending_opens(value, event_ts, symbol=key)
+        self._emit(
+            "DATA_GAP",
+            ts=event_ts,
+            symbol=key,
+            severity="WARNING",
+            payload={
+                "reason_code": value,
+                "detail": detail,
+                "scope": "bar_source",
+            },
+            reason=detail or "该品种无可用 final bar，停止新开仓",
+        )
+        return True
 
     def set_quote_blocked(
         self,
@@ -3830,6 +4035,9 @@ class CodeLiveRuntime:
             blocked = self._quote_block_reason(intent.symbol, intent.contract)
             if blocked is not None:
                 return blocked
+            bar_blocked = self._bar_blocked.get(str(intent.symbol))
+            if bar_blocked is not None:
+                return bar_blocked
             state = self._states.get((intent.symbol, intent.rule_id))
             if state is not None and bool(state.get("data_gap", False)):
                 return "DATA_GAP"
@@ -4021,18 +4229,23 @@ class CodeLiveRuntime:
 
     # ---- 重启边界 ----
     def export_snapshot(self) -> LiveRuntimeSnapshot:
-        states = tuple(
-            SymbolStateSnapshot(
-                symbol=symbol,
-                rule_id=rule_id,
-                phase=str(state.get("phase") or "") or None,
-                reason=str(state.get("reason") or "") or None,
-                data_gap=bool(state.get("data_gap", False)),
-                error_state=str(state.get("error_state") or "NORMAL"),
-                user_state=dict(state),
+        states = []
+        for (symbol, rule_id), state in self._states.items():
+            last_source, last_ts = _latest_bar_source(self._bar_sources, symbol)
+            states.append(
+                SymbolStateSnapshot(
+                    symbol=symbol,
+                    rule_id=rule_id,
+                    phase=str(state.get("phase") or "") or None,
+                    reason=str(state.get("reason") or "") or None,
+                    data_gap=bool(state.get("data_gap", False)),
+                    error_state=str(state.get("error_state") or "NORMAL"),
+                    user_state=dict(state),
+                    last_bar_source=last_source,
+                    last_bar_ts=last_ts,
+                    bar_blocked_reason=self._bar_blocked.get(symbol),
+                )
             )
-            for (symbol, rule_id), state in self._states.items()
-        )
         decided = tuple(
             DecidedBar(symbol, tf, rule_id, bar_ts)
             for (symbol, tf, rule_id), bar_ts in self._decided.items()
@@ -4042,7 +4255,7 @@ class CodeLiveRuntime:
             kind=LIVE_KIND_CODE,
             last_event_seq=self._seq,
             watermark=self._watermark,
-            states=states,
+            states=tuple(states),
             decided=decided,
             ownership=tuple(self._book.ownership_view.values()),
             recovering=self._recovering,
@@ -4301,6 +4514,30 @@ class CodeLiveRuntime:
                         reason="行情/交易链路不可用，只允许减仓/保护，禁止新开仓",
                     )
                     continue
+                # CTP-C：LIVE 开仓必须能标注 bar 来源；未登记即拒绝，
+                # 不允许 NULL bar_source 落库（设计 §7.2）。
+                if (
+                    self.live_mode
+                    and self._bar_sources.get((symbol, tf, bar.ts)) is None
+                ):
+                    self._emit(
+                        "INTENT_REJECTED",
+                        ts=close_ts,
+                        bar_close_ts=close_ts,
+                        symbol=symbol,
+                        rule_id=rule_id,
+                        timeframe=tf,
+                        severity="WARNING",
+                        payload={
+                            "action": "OPEN",
+                            "error_code": BAR_SOURCE_MISSING,
+                        },
+                        reason=(
+                            "LIVE 开仓 intent 缺少 bar 来源（CTP/TQ 未登记），"
+                            "拒绝创建"
+                        ),
+                    )
+                    continue
                 if ownership is not None:
                     self._emit(
                         "POSITION_HELD_BLOCKED",
@@ -4493,6 +4730,7 @@ class CodeLiveRuntime:
                 reason=request.reason or None,
                 stop_loss_price=stop_loss_price,
                 take_profit_price=take_profit_price,
+                bar_source=self._bar_sources.get((symbol, tf, bar.ts)),
             )
 
     def _resolve_open_quantity(

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Callable
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -33,6 +34,10 @@ DATA_ROOT = Path(__file__).resolve().parents[4] / "data"  # repo/data
 # 所有写入入口与历史数据修复脚本必须复用 normalize_contract_label，
 # 禁止各脚本自行 upper()/lower() 造成混存。
 CONTRACT_CANONICAL_CASE = "lower"
+# CTP-B（2026-11-22）：bar 来源列。只允许实时/离线明确来源；旧文件缺列按
+# ``legacy`` 读（见 normalize_bar_source），不重写历史行。
+BAR_SOURCE_LEGACY = "legacy"
+BAR_SOURCES = frozenset({"ctp", "tq", "tdx"})
 BAR_COLUMNS = [
     "symbol",
     "interval_minutes",
@@ -44,12 +49,31 @@ BAR_COLUMNS = [
     "volume",
     "open_interest",
     "contract",  # 多合约拼接的来源合约（实时数据为 None）
+    "source",  # ctp|tq|tdx；旧文件缺列/NaN 按 legacy 读
 ]
 
 
 def _path(symbol: str, interval: str) -> Path:
     safe = symbol.replace("/", "_")
     return DATA_ROOT / "bars" / interval / f"{safe}.parquet"
+
+
+def normalize_bar_source(value: object) -> str:
+    """bar 来源 → 受控值（CTP-B）。
+
+    ``ctp|tq|tdx`` 是合法来源；None/NaN/空串/其它值一律按 ``legacy``（旧
+    文件缺列、历史行、无来源上下文）读取。写入端只接受合法来源（见
+    ``append_bars``），不允许把 ``legacy`` 写进新行。
+    """
+    if value is None:
+        return BAR_SOURCE_LEGACY
+    try:
+        if pd.isna(value):
+            return BAR_SOURCE_LEGACY
+    except (TypeError, ValueError):
+        pass
+    text = str(value).strip().lower()
+    return text if text in BAR_SOURCES else BAR_SOURCE_LEGACY
 
 
 def normalize_contract_label(value: object) -> str:
@@ -79,6 +103,13 @@ def save_bars(df: pd.DataFrame, symbol: str, interval: str) -> Path:
         if col not in out.columns:
             out[col] = None
     out = out[BAR_COLUMNS]
+    # CTP-B：source 值受控（ctp|tq|tdx|legacy），拒绝外部脚本写任意来源
+    invalid = {
+        str(value).strip().lower()
+        for value in out["source"].dropna().unique()
+    } - BAR_SOURCES - {BAR_SOURCE_LEGACY}
+    if invalid:
+        raise ValueError(f"非法 bar source={sorted(invalid)}，只允许 {sorted(BAR_SOURCES)}")
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     try:
         out.to_parquet(tmp, index=False)
@@ -241,9 +272,13 @@ def latest_ts(symbol: str, interval: str) -> datetime | None:
     return cast(datetime, ts.to_pydatetime())
 
 
-def bars_to_df(bars: list[Bar]) -> pd.DataFrame:
-    """domain Bar 列表 → DataFrame（与磁盘格式一致）。"""
-    return pd.DataFrame(
+def bars_to_df(bars: list[Bar], *, source: str | None = None) -> pd.DataFrame:
+    """domain Bar 列表 → DataFrame（与磁盘格式一致）。
+
+    ``source`` 只作用于本批新增行（ctp/tq/tdx）；None 表示不携带来源
+    （启动 seed 等混合来源场景），落盘后该行按 legacy 读。
+    """
+    frame = pd.DataFrame(
         [
             {
                 "symbol": bar.symbol,
@@ -260,10 +295,34 @@ def bars_to_df(bars: list[Bar]) -> pd.DataFrame:
             for bar in bars
         ]
     )
+    if source is not None:
+        frame["source"] = source
+    return frame
+
+
+def _required_decimal(payload: dict[str, object], field: str) -> Decimal:
+    """payload 必填数值字段 → Decimal；缺失/NaN 抛 ValueError（fail-closed）。
+
+    CTP-B：OHLCV 缺失不得用 ``ZERO`` 冒充 0 落盘/发布——上游字段不全时
+    必须拒绝该 bar，而不是生成一根价格为 0 的假 K 线。
+    """
+    if field not in payload or payload[field] is None:
+        raise ValueError(f"payload 缺少必填字段 {field}")
+    value = payload[field]
+    try:
+        if pd.isna(value):
+            raise ValueError(f"payload 字段 {field} 为 NaN")
+    except (TypeError, ValueError):
+        raise ValueError(f"payload 字段 {field} 非法") from None
+    return _dec(value)
 
 
 def payload_to_bar(payload: dict[str, object]) -> Bar | None:
-    """总线 bar payload（dict）→ domain Bar（字段缺失/非法返回 None）。"""
+    """总线 bar payload（dict）→ domain Bar。
+
+    字段缺失/非法、或 OHLCV 任一缺失/NaN 时返回 None（fail-closed）：
+    不得把缺失 OHLCV 当 0 写入 Parquet 或进入 canonical 仲裁。
+    """
     try:
         from datetime import datetime
 
@@ -271,11 +330,11 @@ def payload_to_bar(payload: dict[str, object]) -> Bar | None:
             symbol=str(payload["symbol"]),
             interval_minutes=int(str(payload["interval_minutes"])),
             ts=datetime.fromisoformat(str(payload["ts"])),
-            open=Price(_dec(payload.get("open"))),
-            high=Price(_dec(payload.get("high"))),
-            low=Price(_dec(payload.get("low"))),
-            close=Price(_dec(payload.get("close"))),
-            volume=Quantity(_dec(payload.get("volume"))),
+            open=Price(_required_decimal(payload, "open")),
+            high=Price(_required_decimal(payload, "high")),
+            low=Price(_required_decimal(payload, "low")),
+            close=Price(_required_decimal(payload, "close")),
+            volume=Quantity(_required_decimal(payload, "volume")),
             open_interest=Quantity(_dec(payload.get("open_interest"))),
         )
     except (KeyError, ArithmeticError, TypeError, ValueError):
@@ -288,6 +347,8 @@ def append_bars(
     interval: str,
     *,
     skip_existing: bool = False,
+    source: str | None = None,
+    on_skipped: Callable[[list[datetime]], None] | None = None,
 ) -> int:
     """增量追加（按 ts 去重，保留后到值）——实时 bar 落盘。
 
@@ -295,20 +356,33 @@ def append_bars(
     新 ts：实时通道重放的历史 1m/聚合桶不得覆盖 backfill/build 已写的
     官方 K；同一批 ``new_bars`` 内同 ts 仍取后值（TQ 定稿覆盖 tick 末根）。
 
+    ``source``（CTP-B）只写入本批新增行（``ctp|tq|tdx``）；非法值直接
+    抛 ``ValueError``（编程错误，不静默混源）。已存在行与旧文件缺失列
+    保持原样，读端按 ``legacy`` 处理。``on_skipped`` 在 skip_existing
+    丢弃同 ts 时回调被跳过的时间戳，供上层发 ``BAR_PERSIST_SKIPPED_EXISTING``。
+
     返回新增根数。单写者假设（api_dashboard 单实例）；写坏不抛，只
     ``logger.warning`` 后返回 0——积累是增强功能，不能拖垮调用方进程。
     """
     if not new_bars:
         return 0
+    if source is not None and source not in BAR_SOURCES:
+        raise ValueError(f"非法 bar source={source!r}，只允许 {sorted(BAR_SOURCES)}")
     try:
-        fresh = bars_to_df(new_bars)
+        fresh = bars_to_df(new_bars, source=source)
         path = _path(symbol, interval)
         if path.exists():
             existing = pd.read_parquet(path)
             if skip_existing and "ts" in existing.columns:
                 # parquet 的 ts dtype 可能是 us/ns，统一转换后比较
                 kept_ts = pd.to_datetime(existing["ts"])
-                fresh = fresh[~pd.to_datetime(fresh["ts"]).isin(kept_ts)]
+                fresh_ts = pd.to_datetime(fresh["ts"])
+                skipped = fresh_ts.isin(kept_ts)
+                if skipped.any() and on_skipped is not None:
+                    on_skipped(
+                        [stamp.to_pydatetime() for stamp in fresh_ts[skipped]]
+                    )
+                fresh = fresh[~skipped]
                 if fresh.empty:
                     return 0
             combined = pd.concat([existing, fresh], ignore_index=True)

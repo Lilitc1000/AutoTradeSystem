@@ -706,7 +706,7 @@ class TestProvisionalNotPersisted:
     """
 
     def test_provisional_1m_not_queued(self) -> None:
-        pending: dict[tuple[str, str], list[Bar]] = {}
+        pending: dict[tuple[str, str, str], list[Bar]] = {}
         provisional = replace(
             _minute_bar(datetime(2026, 11, 10, 14, 59)), provisional=True
         )
@@ -718,12 +718,12 @@ class TestProvisionalNotPersisted:
     ) -> None:
         """provisional 不入 pending → 无 Parquet 文件 → 重启 load_bars/水位为空。"""
         monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
-        pending: dict[tuple[str, str], list[Bar]] = {}
+        pending: dict[tuple[str, str, str], list[Bar]] = {}
         provisional = replace(
             _minute_bar(datetime(2026, 11, 10, 14, 59)), provisional=True
         )
         _queue_persist_bars(pending, "rb", "1m", [provisional])
-        for (symbol, interval), bars in pending.items():
+        for (symbol, interval, _source), bars in pending.items():
             parquet_store.append_bars(bars, symbol, interval)
 
         assert not (tmp_path / "bars" / "1m" / "rb.parquet").exists()
@@ -734,10 +734,10 @@ class TestProvisionalNotPersisted:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
-        pending: dict[tuple[str, str], list[Bar]] = {}
+        pending: dict[tuple[str, str, str], list[Bar]] = {}
         final = _minute_bar(datetime(2026, 11, 10, 14, 59), 3500)
         assert _queue_persist_bars(pending, "rb", "1m", [final]) == 1
-        for (symbol, interval), bars in pending.items():
+        for (symbol, interval, _source), bars in pending.items():
             parquet_store.append_bars(bars, symbol, interval)
 
         loaded = parquet_store.load_bars("rb", "1m")
@@ -752,7 +752,7 @@ class TestProvisionalNotPersisted:
         """全部大周期由 tick provisional 驱动时只展示；TQ final 覆盖后才落盘。"""
         monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
         aggregator = MultiIntervalAggregator("rb")
-        pending: dict[tuple[str, str], list[Bar]] = {}
+        pending: dict[tuple[str, str, str], list[Bar]] = {}
 
         # 11:00–11:28 已由 TQ 定稿；仅段末 11:29 是 tick 兜底的 provisional
         for minute in range(0, 29):
@@ -776,7 +776,7 @@ class TestProvisionalNotPersisted:
         assert all(bar.provisional is False for bar in corrected)
         for bar in corrected:
             _queue_persist_bars(pending, "rb", interval_name(bar.interval_minutes), [bar])
-        for (symbol, interval), bars in pending.items():
+        for (symbol, interval, _source), bars in pending.items():
             parquet_store.append_bars(bars, symbol, interval)
 
         for interval in ("3m", "5m", "15m", "30m", "60m"):

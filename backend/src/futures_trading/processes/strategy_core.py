@@ -31,6 +31,16 @@ from ..trading.application.broker_position_snapshot import (
 from ..trading.application.day_roll import rollover_daily_pnl
 from ..trading.application.dtos import Bar
 from ..trading.application.projections import DerivedPosition
+from ..trading.application.strategy_live_bar_source import (
+    BAR_SOURCE_CTP,
+    BAR_SOURCE_TQ,
+    BAR_SOURCE_TQ_FALLBACK,
+    LIVE_CTP_BAR_GRACE_SECONDS,
+    BarSelection,
+    LateSourceDrop,
+    LiveBarSelector,
+    PendingGrace,
+)
 from ..trading.application.strategy_live_execution import (
     STATUS_CANCELLED,
     STATUS_FILLED,
@@ -43,9 +53,11 @@ from ..trading.application.strategy_live_execution import (
     split_close_plans_for_intent,
 )
 from ..trading.application.strategy_live_gate import (
+    BLOCK_BAR_SOURCE_UNAVAILABLE,
     BLOCK_QUOTE_UNAVAILABLE,
     BLOCK_TRADE_SESSION_UNAVAILABLE,
     evaluate_live_gate,
+    live_execution_price,
     live_quote_unavailable_reason,
     live_trade_session_blocked,
 )
@@ -109,6 +121,7 @@ from ..trading.domain.strategy_contract import (
 from ..trading.infrastructure.messaging.bus import MessageBus
 from ..trading.infrastructure.parquet_store import load_bars
 from ..trading.infrastructure.persistence.database import database
+from ..trading.infrastructure.trading_sessions import in_trading_window
 from .base import ProcessBase
 
 logger = logging.getLogger(__name__)
@@ -117,6 +130,14 @@ _TF_BY_MINUTES: dict[int, str] = {
     minutes: timeframe for timeframe, minutes in TIMEFRAME_MINUTES.items()
 }
 LIVE_ACTIVE_STATUSES = {"STARTING", "RECOVERING", "RUNNING", DRAINING_STATUS}
+# CTP-C：LIVE 策略消费的源频道（canonical ``md.bar.*`` 由 tq_stream 发布，
+# 策略侧必须保留 source 才能区分 CTP/TQ 回退）。
+CTP_SOURCE_CHANNEL_PREFIX = "md.bar.ctp"
+TQ_SOURCE_CHANNEL_PREFIX = "md.bar.tq"
+# 无可用 final 超过「宽限 + 2s」即暂停该品种新 OPEN（设计 §7.2）。
+# 不能按 2 个执行周期等待：单根 final 缺失必须立即止血，而不是顺延一根。
+BAR_AVAILABILITY_TIMEOUT_SECONDS = LIVE_CTP_BAR_GRACE_SECONDS + 2.0
+AUDIT_BAR_LATE_SOURCE = "strategy.bar_late_source_dropped"
 # C2：LIMIT 未立即成交时 trade_gateway 返回 PARTIAL 并保留挂单；超过该时限
 # 仍无成交/终态回执（trade.fill / status）的 EXECUTING 置 UNKNOWN，禁止
 # 永久 EXECUTING。5 分钟覆盖跨小节/开盘集合竞价后的迟到回报；UNKNOWN 仍
@@ -264,6 +285,24 @@ def _payload_to_bar(payload: dict) -> Bar:
     )
 
 
+def _parse_live_bar(raw: object, allowed: set[str]) -> Bar | None:
+    """源频道 payload → 可用于决策的 final bar；否则 None（静默跳过）。"""
+    if not isinstance(raw, dict):
+        return None
+    try:
+        bar = _payload_to_bar(raw)
+    except (KeyError, ValueError, ArithmeticError, TypeError):
+        return None
+    timeframe = _TF_BY_MINUTES.get(bar.interval_minutes)
+    if timeframe is None or timeframe not in allowed:
+        return None
+    # final/provisional/partial 门禁在 runtime 内统一执行；forming 只更新
+    # 展示缓存，不允许推进水位/执行/信号。
+    if bar.final is not True or bar.provisional or bar.partial:
+        return None
+    return bar
+
+
 class StrategySupervisor(ProcessBase):
     """从 PG 加载全部活动 IR/CODE 实例（CODE 每实例一个 bwrap worker）。"""
 
@@ -280,6 +319,8 @@ class StrategySupervisor(ProcessBase):
         # 绑定账号仅 retained（非 active）时只减仓；monitor 的 DB 状态是
         # RUNNING，不能被它覆盖成可开仓。
         self._live_retained_only: dict[str, bool] = {}
+        # CTP-C：每实例的 LIVE bar 选源器；monitor 用它判定无 bar 暂停。
+        self._live_bar_selectors: dict[str, LiveBarSelector] = {}
 
     async def _rollover_loop(self) -> None:
         while not self.stopped:
@@ -742,6 +783,7 @@ class StrategySupervisor(ProcessBase):
             )
             self._live_status.pop(live.instance_id, None)
             self._live_retained_only.pop(live.instance_id, None)
+            self._live_bar_selectors.pop(live.instance_id, None)
             await bus.close()
 
     async def _recovery_ownership_diffs(self, live: LiveInstance) -> list[str]:
@@ -776,77 +818,321 @@ class StrategySupervisor(ProcessBase):
         if owned and self._live_flush_locks.get(instance_id) is lock:
             self._live_flush_locks.pop(instance_id, None)
 
+    @staticmethod
+    def _live_bar_channels(
+        live: LiveInstance, *, is_live: bool
+    ) -> list[str]:
+        """本实例订阅的 bar 源频道。
+
+        LIVE：本账号 ``md.bar.ctp.*`` + ``md.bar.tq.*``（选源在策略侧完成）；
+        SIM：只 ``md.bar.tq.*``（TQ 是主源，不消费 CTP bar）。
+        """
+        prefixes = (
+            (CTP_SOURCE_CHANNEL_PREFIX, TQ_SOURCE_CHANNEL_PREFIX)
+            if is_live
+            else (TQ_SOURCE_CHANNEL_PREFIX,)
+        )
+        return [
+            f"{prefix}.{symbol}" for symbol in live.symbols for prefix in prefixes
+        ]
+
     async def _consume_live_bars(
         self,
         runtime: LiveRuntime,
         live: LiveInstance,
         bus: MessageBus,
     ) -> None:
+        """消费 bar 源频道；LIVE 先选源（CTP 优先/宽限 TQ 回退）再驱动 runtime。"""
         allowed = set(live.evaluation_timeframes) | {live.execution_timeframe}
-        channels = [f"md.bar.{symbol}" for symbol in live.symbols]
+        is_live = live.environment == "LIVE"
+        channels = self._live_bar_channels(live, is_live=is_live)
         if not channels:
             return
+        if not is_live:
+            await self._consume_sim_bars(runtime, live, bus, allowed)
+            return
+        selector = LiveBarSelector(account_id=live.account_id)
+        self._live_bar_selectors[live.instance_id] = selector
+        queue: asyncio.Queue[object] = asyncio.Queue()
+        _done = object()
+        grace_tasks: set[asyncio.Task[None]] = set()
+
+        async def _grace_wait(due_at: datetime) -> None:
+            delay = max(0.0, (due_at - datetime.now()).total_seconds())
+            await asyncio.sleep(delay)
+            for selection in selector.poll(datetime.now()):
+                queue.put_nowait(selection)
+
+        async def _feed() -> None:
+            try:
+                async for channel, raw in bus.subscribe(*channels):
+                    offer = self._offer_live_bar(selector, channel, raw, allowed)
+                    if offer is None:
+                        continue
+                    if isinstance(offer, PendingGrace):
+                        task = asyncio.create_task(_grace_wait(offer.due_at))
+                        grace_tasks.add(task)
+                        task.add_done_callback(grace_tasks.discard)
+                        continue
+                    queue.put_nowait(offer)
+            finally:
+                queue.put_nowait(_done)
+
+        feed_task = asyncio.create_task(
+            _feed(), name=f"live-bars-feed-{live.instance_id}"
+        )
         last_hb = 0.0
         loop = asyncio.get_running_loop()
-        async for _channel, raw in bus.subscribe(*channels):
-            try:
-                bar = _payload_to_bar(raw)
-            except (KeyError, ValueError, ArithmeticError, TypeError):
+        try:
+            while True:
+                item = await queue.get()
+                if item is _done:
+                    return
+                if isinstance(item, LateSourceDrop):
+                    await self._record_late_source_drop(live, item)
+                    continue
+                if isinstance(item, BarSelection):
+                    await self._process_live_bar(runtime, live, bus, item)
+                now = loop.time()
+                if now - last_hb > 10:
+                    last_hb = now
+                    await heartbeat(live.instance_id)
+        finally:
+            feed_task.cancel()
+            for task in list(grace_tasks):
+                task.cancel()
+            await asyncio.gather(feed_task, *grace_tasks, return_exceptions=True)
+            if self._live_bar_selectors.get(live.instance_id) is selector:
+                self._live_bar_selectors.pop(live.instance_id, None)
+
+    async def _consume_sim_bars(
+        self,
+        runtime: LiveRuntime,
+        live: LiveInstance,
+        bus: MessageBus,
+        allowed: set[str],
+    ) -> None:
+        """SIM：只消费 TQ final（不选源、不感知 CTP 频道）。"""
+        last_hb = 0.0
+        loop = asyncio.get_running_loop()
+        channels = self._live_bar_channels(live, is_live=False)
+        async for channel, raw in bus.subscribe(*channels):
+            if channel.startswith(f"{CTP_SOURCE_CHANNEL_PREFIX}."):
                 continue
-            timeframe = _TF_BY_MINUTES.get(bar.interval_minutes)
-            if timeframe is None or timeframe not in allowed:
+            bar = _parse_live_bar(raw, allowed)
+            if bar is None:
                 continue
-            # final/provisional/partial 门禁在 runtime 内统一执行；forming 只
-            # 更新展示缓存，不允许推进水位/执行/信号。
-            if bar.final is not True or bar.provisional or bar.partial:
-                continue
-            close_ts = bar.ts + timedelta(minutes=bar.interval_minutes)
-            intents_before = [
-                (intent.intent_key, intent.status) for intent in runtime.intents
-            ]
-            runtime.advance_to(close_ts)
-            accepted = runtime.register_bar(bar)
-            if not accepted:
-                continue
-            handed: tuple[LiveIntent, ...] = ()
-            blocked_changed = False
-            if timeframe == live.execution_timeframe:
-                # RC-G2：换月期间（ownership.rolling_plan_id 非空）拒绝该
-                # 品种的 OPEN/CLOSE，避免与移仓腿重复开/平（INV-ROLL-10）。
-                await self._refresh_roll_gate(runtime, live)
-                # B8-C4：LIVE 执行窗口前先过行情/交易会话门禁；不可用时
-                # runtime 取消 PENDING OPEN（CLOSE 保留），恢复后下一根重评。
-                blocked_changed = await self._apply_live_execution_gate(
-                    runtime, live, bar, bus=bus
-                )
-                # 执行窗口必须先于同 close_ts 的信号评估（backtest 同排序）。
-                handed = runtime.execution_window(bar)
-            rule_ids = runtime.rules_for_timeframe(timeframe)
-            for rule_id in rule_ids:
-                # C3：CODE 在 bwrap worker 内执行；IR 同方法内同步求值。
-                await runtime.evaluate_signal_bar(bar, rule_id)
-            intents_after = [
-                (intent.intent_key, intent.status) for intent in runtime.intents
-            ]
-            skipped: set[str] = set()
-            if (
-                handed
-                or rule_ids
-                or intents_after != intents_before
-                or blocked_changed
-            ):
-                skipped = await self._flush_live(runtime, live)
-            if handed:
-                await self._ensure_account_unchanged(
-                    live.instance_id, live.owner_id, live.account_id
-                )
-                await self._publish_live_intents(
-                    bus, runtime, live, handed, Decimal(bar.open), skipped=skipped
-                )
+            await self._process_live_bar(
+                runtime,
+                live,
+                bus,
+                BarSelection(bar=bar, source=BAR_SOURCE_TQ),
+            )
             now = loop.time()
             if now - last_hb > 10:
                 last_hb = now
                 await heartbeat(live.instance_id)
+
+    def _offer_live_bar(
+        self,
+        selector: LiveBarSelector,
+        channel: str,
+        raw: object,
+        allowed: set[str],
+    ) -> BarSelection | LateSourceDrop | PendingGrace | None:
+        """源频道消息 → 选源结论（立即决策/迟到/待宽限）。"""
+        if not isinstance(raw, dict):
+            return None
+        bar = _parse_live_bar(raw, allowed)
+        if bar is None:
+            return None
+        timeframe = _TF_BY_MINUTES[bar.interval_minutes]
+        if channel.startswith(f"{CTP_SOURCE_CHANNEL_PREFIX}."):
+            raw_account = raw.get("account_id")
+            account_id = (
+                int(raw_account)
+                if isinstance(raw_account, int) and not isinstance(raw_account, bool)
+                else None
+            )
+            return selector.offer(
+                bar=bar,
+                timeframe=timeframe,
+                source=BAR_SOURCE_CTP,
+                account_id=account_id,
+            )
+        if channel.startswith(f"{TQ_SOURCE_CHANNEL_PREFIX}."):
+            return selector.offer(
+                bar=bar,
+                timeframe=timeframe,
+                source=BAR_SOURCE_TQ,
+                account_id=None,
+            )
+        return None
+
+    async def _record_late_source_drop(
+        self, live: LiveInstance, drop: LateSourceDrop
+    ) -> None:
+        """迟到 CTP 源只观测：不重评、不改已落库 intent。"""
+        payload = {
+            "instance_id": live.instance_id,
+            "account_id": live.account_id,
+            "environment": live.environment,
+            "event": "BAR_LATE_SOURCE_DROPPED",
+            "symbol": drop.bar.symbol,
+            "contract": drop.bar.contract,
+            "bar_ts": drop.bar.ts.isoformat(),
+            "timeframe": _TF_BY_MINUTES.get(drop.bar.interval_minutes),
+            "late_source": drop.source,
+            "selected_source": drop.selected_source,
+        }
+        with contextlib.suppress(Exception):
+            await record_audit(AUDIT_BAR_LATE_SOURCE, "system", payload)
+        with contextlib.suppress(Exception):
+            await log_message(
+                live.instance_id,
+                f"bar 迟到源丢弃：{drop.bar.symbol} {drop.bar.ts:%H:%M} "
+                f"{drop.source}（已用 {drop.selected_source} 决策）",
+                "WARNING",
+            )
+
+    async def _process_live_bar(
+        self,
+        runtime: LiveRuntime,
+        live: LiveInstance,
+        bus: MessageBus,
+        selection: BarSelection,
+    ) -> None:
+        """单根已选源 final bar：执行窗口 → 信号评估 → 落库 → 报单。"""
+        bar = selection.bar
+        source = selection.source
+        timeframe = _TF_BY_MINUTES.get(bar.interval_minutes)
+        if timeframe is None:
+            return
+        close_ts = bar.ts + timedelta(minutes=bar.interval_minutes)
+        # 来源只用于标注 intent/观测，不改变执行价格（执行仍走 CTP 报价）。
+        runtime.note_bar_source(bar, source)
+        blocked_changed = False
+        if live.environment == "LIVE" and runtime.set_bar_source_blocked(
+            bar.symbol, None, ts=close_ts
+        ):
+            blocked_changed = True
+        intents_before = [
+            (intent.intent_key, intent.status) for intent in runtime.intents
+        ]
+        runtime.advance_to(close_ts)
+        accepted = runtime.register_bar(bar)
+        if not accepted:
+            if blocked_changed:
+                await self._flush_live(runtime, live)
+            return
+        handed: tuple[LiveIntent, ...] = ()
+        if timeframe == live.execution_timeframe:
+            # RC-G2：换月期间（ownership.rolling_plan_id 非空）拒绝该
+            # 品种的 OPEN/CLOSE，避免与移仓腿重复开/平（INV-ROLL-10）。
+            await self._refresh_roll_gate(runtime, live)
+            # B8-C4：LIVE 执行窗口前先过行情/交易会话门禁；不可用时
+            # runtime 取消 PENDING OPEN（CLOSE 保留），恢复后下一根重评。
+            blocked_changed = (
+                await self._apply_live_execution_gate(runtime, live, bar, bus=bus)
+            ) or blocked_changed
+            # 执行窗口必须先于同 close_ts 的信号评估（backtest 同排序）。
+            handed = runtime.execution_window(bar)
+        rule_ids = runtime.rules_for_timeframe(timeframe)
+        for rule_id in rule_ids:
+            # C3：CODE 在 bwrap worker 内执行；IR 同方法内同步求值。
+            await runtime.evaluate_signal_bar(bar, rule_id)
+        intents_after = [
+            (intent.intent_key, intent.status) for intent in runtime.intents
+        ]
+        skipped: set[str] = set()
+        if handed or rule_ids or intents_after != intents_before or blocked_changed:
+            skipped = await self._flush_live(runtime, live)
+        if handed:
+            # CTP-C：TQ 回退 bar 只决定信号/时点，普通开仓的执行价格必须取
+            # 本账号 CTP 报价；取不到即 fail-closed，取消本批执行（不发 TQ 价单）。
+            limit_price = Decimal(bar.open)
+            if live.environment == "LIVE" and source == BAR_SOURCE_TQ_FALLBACK:
+                ctp_price = await live_execution_price(
+                    environment=live.environment,
+                    account_id=live.account_id,
+                    symbol=bar.symbol,
+                    contract=bar.contract,
+                    bus=bus,
+                )
+                if ctp_price is None:
+                    now = datetime.now()
+                    kept_close = 0
+                    for intent in handed:
+                        if intent.action == "CLOSE":
+                            # 平仓/保护性减仓不得因 TQ 回退价不可用被取消：
+                            # 保留 intent（不发 TQ 价单），等待下一根执行
+                            # bar / 恢复后的 CTP 报价；保护单不受影响。
+                            kept_close += 1
+                            continue
+                        runtime.cancel_execution(
+                            intent.intent_key, BLOCK_QUOTE_UNAVAILABLE, ts=now
+                        )
+                    await self._flush_live(runtime, live)
+                    with contextlib.suppress(Exception):
+                        await log_message(
+                            live.instance_id,
+                            f"{bar.symbol}: TQ 回退 bar 但本账号 CTP 报价不可用，"
+                            f"取消本批 OPEN 执行（保留 CLOSE {kept_close} 笔，"
+                            "不用 TQ 价格报单）",
+                            "WARNING",
+                        )
+                    return
+                limit_price = ctp_price
+            await self._ensure_account_unchanged(
+                live.instance_id, live.owner_id, live.account_id
+            )
+            await self._publish_live_intents(
+                bus, runtime, live, handed, limit_price, skipped=skipped
+            )
+
+    async def _watch_live_bar_sources(
+        self, runtime: LiveRuntime, live: LiveInstance
+    ) -> None:
+        """预期 close 后「宽限 + 2s」仍无 final → 暂停该品种新 OPEN（CTP-C）。
+
+        - 只在交易时段判定（休市/节假日不是数据缺口）；
+        - 判据是「上一根 final 收盘 + 执行周期 + BAR_AVAILABILITY_TIMEOUT_
+          SECONDS」：单根 final 缺失立即触发，不按 2 个执行周期顺延；
+        - CLOSE/保护单不受影响；任一来源恢复并决策 final 后清除阻断，
+          下一根 bar 重新评估（旧 intent 不复活）。
+        """
+        selector = self._live_bar_selectors.get(live.instance_id)
+        if selector is None:
+            return
+        minutes = TIMEFRAME_MINUTES.get(live.execution_timeframe)
+        if not minutes:
+            return
+        now = datetime.now()
+        timeout = timedelta(seconds=BAR_AVAILABILITY_TIMEOUT_SECONDS)
+        changed = False
+        for symbol in live.symbols:
+            if not in_trading_window([symbol], now):
+                continue
+            baseline = selector.last_final_close(
+                symbol, live.execution_timeframe
+            ) or selector.started_at
+            expected_close = baseline + timedelta(minutes=minutes)
+            stale = now > expected_close + timeout
+            detail = (
+                f"{symbol}/{live.execution_timeframe}: 预期 "
+                f"{expected_close:%Y-%m-%d %H:%M} 收盘仍无可用 final bar"
+                if stale
+                else None
+            )
+            if runtime.set_bar_source_blocked(
+                symbol,
+                BLOCK_BAR_SOURCE_UNAVAILABLE if stale else None,
+                detail=detail,
+                ts=now,
+            ):
+                changed = True
+        if changed:
+            await self._flush_live(runtime, live)
 
     async def _refresh_roll_gate(
         self, runtime: LiveRuntime, live: LiveInstance
@@ -1543,6 +1829,8 @@ class StrategySupervisor(ProcessBase):
                 await self._write_live_runtime_state(runtime, live, snapshot)
                 with contextlib.suppress(Exception):
                     await heartbeat(live.instance_id)
+            # CTP-C：LIVE 无任何 final 超过 N 个执行周期 → 暂停该品种新 OPEN。
+            await self._watch_live_bar_sources(runtime, live)
             await asyncio.sleep(5)
 
     async def _retry_live_recovery(

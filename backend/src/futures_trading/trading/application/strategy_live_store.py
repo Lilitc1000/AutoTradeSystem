@@ -160,6 +160,7 @@ async def persist_intents(
                             reason=item.reason,
                             error_code=item.error_code,
                             order_ids=item.order_ids,
+                            bar_source=item.bar_source,
                         )
                     )
             except IntegrityError as exc:
@@ -176,7 +177,16 @@ async def persist_intents(
             inserted += 1
             continue
         if existing.status in INTENT_ACTIVE_STATUSES:
-            if item.status != existing.status or item.order_ids != existing.order_ids:
+            changed = (
+                item.status != existing.status
+                or item.order_ids != existing.order_ids
+            )
+            # CTP-C：migration 前的活动行可能没有来源；只允许 NULL → 首次
+            # 补写，已有非空 bar_source 不得被迟到源/重复快照改写。
+            if existing.bar_source is None and item.bar_source is not None:
+                existing.bar_source = item.bar_source
+                changed = True
+            if changed:
                 existing.status = item.status
                 existing.cancel_reason = item.cancel_reason
                 existing.error_code = item.error_code

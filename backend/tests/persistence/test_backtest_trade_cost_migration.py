@@ -27,6 +27,8 @@ pytestmark = pytest.mark.db
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 _REVISION = "f4a5b6c7d8e9"
 _PREVIOUS_REVISION = "a9b8c7d6e5f4"
+# 当前 alembic head（新增迁移后同步）；本文件只验证 f4a5 迁移本身。
+_HEAD_REVISION = "c2d3e4f5a6b7"
 _TABLE = "backtest_trades"
 _COLUMNS = ("slippage_cost", "fee_detail")
 
@@ -173,7 +175,7 @@ async def test_upgrade_is_idempotent_when_columns_already_exist() -> None:
     _alembic_ok("stamp", _PREVIOUS_REVISION, url=url)
     _alembic_ok("upgrade", "head", url=url)
     assert set(_COLUMNS) <= await _columns(url)
-    assert _REVISION in {
+    assert _HEAD_REVISION in {
         str(row[0])
         for row in await _fetch_all(url, "SELECT version_num FROM alembic_version")
     }

@@ -216,6 +216,22 @@ def _resync_retry_delay(retry_count: int) -> float:
 # 过期（如午休/收盘后残留），此时不发单（继续 ARMED），避免执行链路
 # 取不到参考价而把 MARKET 直发成 LimitPrice=0。
 PROTECTIVE_TICK_MAX_AGE_SECONDS = 120.0
+# CTP-D（设计 §8.1）：MD 不健康时 TQ 回退保护单的最大行情年龄。TQ 不是
+# 执行源，只允许“新鲜到可视为当前价”的 reduce-only 回退；超过即 P0 保持 ARMED。
+PROTECTIVE_TQ_FALLBACK_MAX_AGE_SECONDS = 5.0
+# 保护单触发行情来源（与 migration CHECK 的允许集合一致）。
+PROTECTIVE_QUOTE_SOURCE_CTP = "ctp"
+PROTECTIVE_QUOTE_SOURCE_TQ_FALLBACK = "tq_fallback"
+# CTP-D：TQ 回退“有快照但不可用”的原因集合——写 P1 PROTECTIVE_FALLBACK_REJECTED，
+# 与完全无行情（TQ_NO_SNAPSHOT/REDIS_UNAVAILABLE → P0）区分，便于告警分流。
+PROTECTIVE_FALLBACK_REJECTED_REASONS = frozenset(
+    {
+        QuoteUnavailableReason.TQ_STALE,
+        QuoteUnavailableReason.MARKET_CLOSED,
+        QuoteUnavailableReason.CONTRACT_MISMATCH,
+        QuoteUnavailableReason.INVALID_PAYLOAD,
+    }
+)
 # P0-1：resync 失败退避基数（秒）；指数退避上限 30s。
 RESYNC_BACKOFF_SECONDS = 2.0
 # P1-1：resync 持续失败超过该时长必须写风险事件/告警（保护单被无限延后）。
@@ -284,6 +300,20 @@ def _tick_from_payload(payload: dict[str, Any], contract: str) -> Tick | None:
         )
     except (KeyError, ValueError, ArithmeticError, TypeError):
         return None
+
+
+def _quote_ts_for_storage(tick: Tick) -> datetime | None:
+    """触发报价时间按北京时间落库（naive 视为容器本地时间，aware 转 CST）。
+
+    只用于 ``protective_orders.trigger_quote_ts``；不改变 tick 本身的比较口径
+    （``_tick_stale`` 另行处理 naive/aware），禁止在别处自行 +8。
+    """
+    ts = tick.ts
+    if ts is None:  # pragma: no cover - Tick.ts 必填，防御旧回放源
+        return None
+    if ts.tzinfo is None:
+        return ts.replace(tzinfo=CST)
+    return ts.astimezone(CST)
 
 
 def _payload_to_command(payload: dict[str, object]) -> OrderCommand:
@@ -2266,6 +2296,8 @@ class TradeGateway(ProcessBase):
         self._log_throttled_at: dict[str, float] = {}
         # W12-B1-C07：保护单行情合约不匹配的限频（日志 + risk_events）。
         self._contract_mismatch_logged_at: dict[str, float] = {}
+        # CTP-D：保护单 TD/MD 不可用与 TQ 回退告警限频（rule:protective_id）。
+        self._protective_alert_at: dict[str, float] = {}
         # P0-C：rearm 失败退避/最大重试（protective row.id -> 次数/下次允许时间）。
         self._protective_rearm_attempts: dict[int, int] = {}
         self._protective_rearm_after: dict[int, float] = {}
@@ -4464,36 +4496,50 @@ class TradeGateway(ProcessBase):
             session = sessions.get(row.account_id)
             # W1-09：保护单是只减仓，不能被对账状态门控（对账失败时止损/止盈
             # 仍必须生效）。普通开仓仍由 _AccountRouter 的 reconciled 检查拒绝。
-            if session is None or not session.active:
-                continue
-            # 会话正在重连（worker 未 READY）时先不触发：此时执行必然失败，
-            # 触发会把 ARMED 误标 REJECTED，等于丢失止损。
-            if not bool(getattr(session.gateway, "ready", True)):
-                continue
-            # 契约 §8.1.6：只认 md:last:{symbol}，且合约必须可确认；否则延后。
-            tick = self._protective_tick(row)
-            if tick is None:
-                continue
-            if self._tick_stale(tick):
-                # P2：同一合约的过期行情日志限频；W12-B 起与“行情缺失”统一
-                # 用 WARNING，避免保护单长期无法触发却按 info 静默。
-                self._log_throttled(
-                    f"tick-stale:{row.contract}",
-                    "保护单 %s 行情快照过期（%s），本轮延后",
-                    row.protective_id,
-                    tick.ts,
-                    level=logging.WARNING,
+            # CTP-D（设计 §8.2）：TD 健康（会话存在 && ready）与 MD 完全独立；
+            # retained 会话 active=False 但仍可 reduce-only，必须能触发保护单。
+            # TD 不可用时保持 ARMED + P0，限频重试，绝不在无交易链路时报单。
+            if not self._protective_td_healthy(session):
+                await self._note_protective_alert(
+                    row,
+                    "PROTECTIVE_TD_UNAVAILABLE",
+                    severity="P0",
+                    reason=(
+                        "TD 会话不存在" if session is None
+                        else "TD 会话未 Ready"
+                    ),
                 )
                 continue
+            if session is None:  # pragma: no cover - _protective_td_healthy 已排除
+                continue
+            quote = self._protective_quote(row)
+            if quote is None:
+                # 已由 _protective_quote 写 P0/P1 或限频日志并保持 ARMED；
+                # 每个检查周期都会重试，不静默跳过。
+                continue
+            source, tick = quote
+            is_fallback = source == PROTECTIVE_QUOTE_SOURCE_TQ_FALLBACK
             last = Decimal(str(tick.last_price))
             trigger_price = row.trigger_price
             if row.trailing_mode != "NONE":
-                instrument = get_instrument(row.symbol)
-                advanced = await advance_trailing_stop(
-                    row.id, last_price=last, tick_size=Decimal(str(instrument.tick_size))
-                )
-                if advanced is not None:
-                    trigger_price = Decimal(str(advanced["trigger_price"]))
+                if is_fallback:
+                    # TQ 回退只用于“当前价触发”，不推进移动止损参考价：
+                    # 用非执行源价格上移/下移 trail 会永久改变保护位。
+                    self._log_throttled(
+                        f"trail-skip-tq:{row.protective_id}",
+                        "保护单 %s TQ 回退触发，跳过移动止损推进",
+                        row.protective_id,
+                        level=logging.WARNING,
+                    )
+                else:
+                    instrument = get_instrument(row.symbol)
+                    advanced = await advance_trailing_stop(
+                        row.id,
+                        last_price=last,
+                        tick_size=Decimal(str(instrument.tick_size)),
+                    )
+                    if advanced is not None:
+                        trigger_price = Decimal(str(advanced["trigger_price"]))
             if row.trigger_when == "LTE" and last > trigger_price:
                 continue
             if row.trigger_when == "GTE" and last < trigger_price:
@@ -4503,9 +4549,254 @@ class TradeGateway(ProcessBase):
             position = await self._protective_position(session, row)
             if position is None:
                 continue
-            if not await claim_triggered(row.id):
+            # 设计 §8.2：claim 前来源与 TD 健康都必须已满足；claim 时把来源
+            # 与报价时间一起落库（trigger_quote_source/ts），不允许事后补写。
+            if not await claim_triggered(
+                row.id,
+                quote_source=source,
+                quote_ts=_quote_ts_for_storage(tick) if source else None,
+                reduce_only=is_fallback,
+            ):
                 continue
-            await self._execute_protective(session, row, position, tick)
+            if is_fallback:
+                # 只在真正抢占成功（即将报单）时写 P1：供告警/人工复核
+                # “这笔止损用的是 TQ 回退价”，未触价期间不刷事件。
+                self._note_protective_fallback(row, tick)
+            await self._execute_protective(
+                session,
+                row,
+                position,
+                tick,
+                quote_source=source,
+                reduce_only=is_fallback,
+            )
+
+    def _protective_td_healthy(self, session: GatewaySession | None) -> bool:
+        """TD 健康：会话存在且 worker READY（与 MD 完全独立）。
+
+        P0：不得用 ``session.active`` 判 TD——retained 会话（active=False）
+        仍在线且只允许减仓/保护，若按 active 判会把有敞口账号的保护单永久
+        卡在 ARMED。会话正在重连（worker 未 READY）时保护单不得触发：执行
+        必然失败，触发会把 ARMED 误标 REJECTED，等于丢失止损。
+        """
+        if session is None:
+            return False
+        return bool(getattr(session.gateway, "ready", False))
+
+    def _protective_quote(self, row: Any) -> tuple[str | None, Tick] | None:
+        """按 CTP-D 状态机取触发行情；不可用时写 P0/限频告警并返回 None。
+
+        - SIM：保持原行为（TQ 品种级快照，合约/时效校验不变），来源返回
+          ``None``（不伪装成 CTP，也不占用 ``tq_fallback`` 语义）；
+        - LIVE：CTP MD 健康（health.session_up + 本账号合约 tick ≤120s 且
+          capability 非 session_down）→ ``ctp``；
+          否则 TQ 快照 ≤5s + 同合约 + last>0 + 非 closed → ``tq_fallback``；
+          有快照但被拒（过期/合约不符/closed/无价）→ P1
+          ``PROTECTIVE_FALLBACK_REJECTED``；完全无行情 → P0
+          ``PROTECTIVE_QUOTE_UNAVAILABLE``；均保持 ARMED 下轮重试。
+        """
+        normalized = _normalize_contract(str(row.contract))
+        symbol = _symbol_of(normalized)
+        environment = self._account_environments.get(int(row.account_id))
+        if environment is None:
+            # P1-6：环境未同步时不得默认 LIVE 走 TQ 回退——SIM 保护单会被
+            # 误标 tq_fallback/reduce-only。保持 ARMED，等 _sync_sessions 填环境。
+            self._log_throttled(
+                f"env-unknown:{row.protective_id}",
+                "保护单 %s 账号环境未同步，本轮延后（不按 LIVE 走 TQ 回退）",
+                row.protective_id,
+                level=logging.WARNING,
+            )
+            return None
+        if environment != ENVIRONMENT_LIVE:
+            tick = self._protective_tick(row)
+            if tick is None:
+                return None
+            if self._tick_stale(tick):
+                self._log_throttled(
+                    f"tick-stale:{row.contract}",
+                    "保护单 %s 行情快照过期（%s），本轮延后",
+                    row.protective_id,
+                    tick.ts,
+                    level=logging.WARNING,
+                )
+                return None
+            return None, tick
+
+        health = self._quote_reader.read_md_health_sync(int(row.account_id))
+        session_up = bool(health.get("session_up")) if isinstance(health, Mapping) else False
+        if session_up:
+            snapshot = self._quote_reader.read_ctp_sync(
+                account_id=int(row.account_id),
+                symbol=symbol,
+                contract=normalized,
+                max_age_seconds=PROTECTIVE_TICK_MAX_AGE_SECONDS,
+            )
+            payload = (
+                dict(snapshot.raw_payload) if snapshot.raw_payload is not None else None
+            )
+            tick = _tick_from_payload(payload, normalized) if payload else None
+            if snapshot.executable and tick is not None and not self._tick_stale(tick):
+                return PROTECTIVE_QUOTE_SOURCE_CTP, tick
+        # MD 不健康（或该合约 tick 过期/不可执行）：只允许 TQ reduce-only 回退。
+        fallback = self._quote_reader.read_tq_fallback_sync(
+            symbol=symbol,
+            contract=normalized,
+            max_age_seconds=PROTECTIVE_TQ_FALLBACK_MAX_AGE_SECONDS,
+        )
+        payload = (
+            dict(fallback.raw_payload) if fallback.raw_payload is not None else None
+        )
+        tick = _tick_from_payload(payload, normalized) if payload else None
+        if tick is not None and not self._tick_stale(tick):
+            return PROTECTIVE_QUOTE_SOURCE_TQ_FALLBACK, tick
+        reason = (
+            fallback.reason.value
+            if fallback.reason is not None
+            else "QUOTE_UNAVAILABLE"
+        )
+        if fallback.reason in PROTECTIVE_FALLBACK_REJECTED_REASONS:
+            # 有 TQ 快照但过期/合约不符/closed/无价：P1 便于区分“回退被拒”。
+            self._note_protective_fallback_rejected(row, reason)
+        else:
+            # 完全无行情（key 缺失/Redis 不可用）：P0。
+            self._alert_protective_quote_unavailable(row, reason)
+        return None
+
+    def _note_protective_fallback(self, row: Any, tick: Tick) -> None:
+        """P1：TQ 回退触发（限频 + 风险事件 + 日志），供告警分流复核。"""
+        key = f"PROTECTIVE_QUOTE_FALLBACK:{row.protective_id}"
+        now = time.monotonic()
+        if now - self._protective_alert_at.get(key, 0.0) < PROTECTIVE_LOG_INTERVAL_SECONDS:
+            return
+        self._protective_alert_at[key] = now
+        self.logger.warning(
+            "保护单 %s CTP MD 不健康，使用 TQ 回退触发（%s，reduce-only）",
+            row.protective_id,
+            tick.ts,
+        )
+        self._spawn_risk_event(
+            "PROTECTIVE_QUOTE_FALLBACK",
+            {
+                "protective_id": row.protective_id,
+                "account_id": row.account_id,
+                "contract": row.contract,
+                "quote_source": "tq_fallback",
+                "quote_ts": tick.ts.isoformat(),
+                "reason": "CTP MD 不健康，TQ 快照新鲜（≤5s）",
+            },
+            severity="P1",
+            instance_id=row.instance_id,
+        )
+
+    def _note_protective_fallback_rejected(self, row: Any, reason: str) -> None:
+        """P1：TQ 有快照但被拒（过期/合约不符/closed/无价），与无行情区分。"""
+        key = f"PROTECTIVE_FALLBACK_REJECTED:{row.protective_id}"
+        now = time.monotonic()
+        if now - self._protective_alert_at.get(key, 0.0) < PROTECTIVE_LOG_INTERVAL_SECONDS:
+            return
+        self._protective_alert_at[key] = now
+        self.logger.warning(
+            "保护单 %s 有 TQ 快照但回退不可用（%s），保持 ARMED 下轮重试",
+            row.protective_id,
+            reason,
+        )
+        self._spawn_risk_event(
+            "PROTECTIVE_FALLBACK_REJECTED",
+            {
+                "protective_id": row.protective_id,
+                "account_id": row.account_id,
+                "contract": row.contract,
+                "quote_source": "tq_fallback",
+                "quote_ts": "",
+                "reason": reason,
+            },
+            severity="P1",
+            instance_id=row.instance_id,
+        )
+
+    def _alert_protective_quote_unavailable(self, row: Any, reason: str) -> None:
+        """P0：TD 健康但 CTP/TQ 都无法提供可信报价；保持 ARMED 持续重试。"""
+        self._log_throttled(
+            f"quote-unavailable:{row.protective_id}",
+            "保护单 %s 行情不可用（%s），保持 ARMED 下轮重试",
+            row.protective_id,
+            reason,
+            level=logging.WARNING,
+        )
+        key = f"PROTECTIVE_QUOTE_UNAVAILABLE:{row.protective_id}"
+        now = time.monotonic()
+        if now - self._protective_alert_at.get(key, 0.0) < PROTECTIVE_LOG_INTERVAL_SECONDS:
+            return
+        self._protective_alert_at[key] = now
+        self._spawn_risk_event(
+            "PROTECTIVE_QUOTE_UNAVAILABLE",
+            {
+                "protective_id": row.protective_id,
+                "account_id": row.account_id,
+                "contract": row.contract,
+                "quote_source": "",
+                "quote_ts": "",
+                "reason": reason,
+            },
+            severity="P0",
+            instance_id=row.instance_id,
+        )
+
+    async def _note_protective_alert(
+        self,
+        row: Any,
+        rule: str,
+        *,
+        severity: str,
+        reason: str,
+    ) -> None:
+        """TD 不可用等 P0 告警：限频写 risk_events，但每轮仍继续尝试触发。"""
+        self._log_throttled(
+            f"{rule}:{row.protective_id}",
+            "保护单 %s %s（%s），保持 ARMED 下轮重试",
+            row.protective_id,
+            rule,
+            reason,
+            level=logging.WARNING,
+        )
+        key = f"{rule}:{row.protective_id}"
+        now = time.monotonic()
+        if now - self._protective_alert_at.get(key, 0.0) < PROTECTIVE_LOG_INTERVAL_SECONDS:
+            return
+        self._protective_alert_at[key] = now
+        await self._persist_risk_event(
+            rule,
+            {
+                "protective_id": row.protective_id,
+                "account_id": row.account_id,
+                "contract": row.contract,
+                "quote_source": "",
+                "quote_ts": "",
+                "reason": reason,
+            },
+            severity=severity,
+            instance_id=row.instance_id,
+        )
+
+    def _spawn_risk_event(
+        self,
+        rule: str,
+        detail: dict[str, Any],
+        *,
+        severity: str,
+        instance_id: str | None,
+    ) -> None:
+        """从同步行情路径发风险事件（无事件循环时退化为仅日志）。"""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:  # pragma: no cover - 仅在无事件循环的同步调试路径
+            return
+        loop.create_task(
+            self._persist_risk_event(
+                rule, detail, severity=severity, instance_id=instance_id
+            )
+        )
 
     def _tick_stale(self, tick: Tick) -> bool:
         """行情快照是否过期（保护单不得拿旧价格/缺失参考价直接发单）。
@@ -4529,6 +4820,9 @@ class TradeGateway(ProcessBase):
         row: Any,
         position: tuple[Decimal, Decimal, Decimal],
         tick: Tick | None,
+        *,
+        quote_source: str | None = None,
+        reduce_only: bool = False,
     ) -> None:
         """执行保护单平仓；按本单成交投影/剩余量分状态。
 
@@ -4540,6 +4834,8 @@ class TradeGateway(ProcessBase):
         避免同合约同方向其它批次开/平仓污染本单剩余量。
         P0-C：rearm 前必须清理 ``signal_id=protective-{id}`` 的残留活动订单；
         撤单确认不了时保持 EXECUTING + P0 风险事件，且失败退避/限次。
+        CTP-D：``quote_source=tq_fallback`` 时 ``reduce_only=True``，订单命令
+        显式携带来源/只减仓标记（审计可查，执行链仍只允许 CLOSE/CLOSE_*）。
         """
         original: Decimal = Decimal(str(row.quantity))
         total_before: Decimal = position[0]
@@ -4612,6 +4908,8 @@ class TradeGateway(ProcessBase):
                     price_type=PriceType.MARKET,
                     signal_id=signal_id,
                     account_id=row.account_id,
+                    quote_source=quote_source,
+                    reduce_only=reduce_only,
                 )
                 try:
                     # tick 使用触发判断时的快照：执行链路据此走 LIMIT 追价。
