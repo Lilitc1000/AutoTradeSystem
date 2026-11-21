@@ -1,8 +1,9 @@
 # 实盘自动移仓（RollPlan）设计页
 
 > 状态：**设计已确认（2026-11-20）；实施中（2026-11-21 回写）**。
-> 实施进度：**RC-F / RC-G / RC-G3 完成；RC-H 基础完成**（`/rolls` 页面与人工入口，保护单/策略/持仓联动标记未做）；**RC-I 真实 T3 待交易时段**。后端 `46e2bdf`、前端 `258154f`、换月后 CLOSE 按 ownership 合约 `8a1c39a`；SIM 已部署、迁移 `c7d8e9f0a1b2`、`dry_run` 409 `OLD_CONTRACT_NO_POSITION` 无副作用。
+> 实施进度（2026-11-21 更新）：**RC-F / RC-G / RC-G3 / RC-H 完成**（H 已补保护单/策略/持仓/回测联动标记与 `/rolls?plan_id=` 深链）；**RC-I 真实 T3 待交易时段**；**账号隔离 T3 验收 BLOCKED**（缺第二真实账号/环境，维持 BLOCKED，不判 PASS）。
 > **代码完成 ≠ T3 / 需求 DONE**：W-RC-R20～R28 全部未执行。实现偏差与已知 P2 见 §15.1。
+> 已提交：后端 `46e2bdf`、前端基础 `258154f`、换月后 CLOSE 按 ownership 合约 `8a1c39a`；SIM 已部署、迁移 `c7d8e9f0a1b2`、`dry_run` 409 `OLD_CONTRACT_NO_POSITION` 无副作用；H 联动与成本接入在**工作区未提交**。
 > 用户确认口径：系统外仓有柜台均价即按账号持仓纳入移仓（仅均价缺失标 `COST_UNKNOWN`）；
 > 16:30 maintenance 更新 `roll_events_validated` 后判定、下一可交易时段执行；
 > 保护单按价差迁移；失败复用普通开/平仓风险处理，有限重试后转人工/停止实例；
@@ -394,9 +395,9 @@ DETECTED
 | 8 | `trading/application/strategy_live_store.py` / `strategy_live_runtime.py` | `rolling_plan_id` 期间拒绝 OPEN/CLOSE 意图；状态展示 | 完成（`ROLL_IN_PROGRESS` 门控；`8a1c39a` CLOSE 按 ownership 合约报单） |
 | 9 | `trading/application/strategy_live_recovery.py` | 重启时 ownership `contract` 迁移的审计与冲突处理 | **未按本项单独改动**（重启恢复在 `roll_service`/`roll_executor` 内重建） |
 | 10 | `trading/application/protective_order_service.py` | 内部迁移路径（`created_by=roll`、`allow_strategy_managed=True` 的受控入口、OCO 整组事务、价差迁移） | 完成 |
-| 11 | `trading/infrastructure/backtest/engine.py` | `_rollover` 改走 `RollPolicy` + `CostModel`；事件后第一个可交易 bar open；报告单列 `roll_cost` | 部分完成：`RollPolicy`/执行 bar 完成；**`CostModel` 未接入，换月事件 `cost=NOT_APPLICABLE`**（成本 A2 未做） |
-| 12 | `trading/application/strategy_ir_backtest.py` / `strategy_ir_runtime.py` | IR 换月、ownership/保护单迁移、成本接入 | 换月/ownership/保护单迁移完成；成本接入未做 |
-| 13 | `trading/application/runner.py` | 经典回测报告 `roll_events/roll_cost` 映射 | 完成（`roll_events` 已映射；`roll_cost` 待成本 A2） |
+| 11 | `trading/infrastructure/backtest/engine.py` | `_rollover` 改走 `RollPolicy` + `CostModel`；事件后第一个可交易 bar open；报告单列 `roll_cost` | 完成：`RollPolicy`/执行 bar + `CostModel` 接入，换月事件 `cost` 按成本页口径计算（成本 A2 已收口） |
+| 12 | `trading/application/strategy_ir_backtest.py` / `strategy_ir_runtime.py` | IR 换月、ownership/保护单迁移、成本接入 | 完成：换月/ownership/保护单迁移 + 成本接入（`cost_report(roll_cost=…)`） |
+| 13 | `trading/application/runner.py` | 经典回测报告 `roll_events/roll_cost` 映射 | 完成（`roll_events` 与 `roll_cost` 已映射） |
 | 14 | `trading/router/rolls.py`（新增） | 计划列表/详情/手动触发/重试/人工解决/取消；返回目标 bar/缩量/COST_UNKNOWN | 完成（prefix `/api/rolls`；列表未分页，见 §15.1） |
 | 15 | `trading/infrastructure/persistence/models.py` | `roll_plans`/`roll_legs`；`protective_orders.roll_plan_id/roll_source_protective_id`；`strategy_position_ownership.rolling_plan_id/closed_for_roll_qty` | 完成（迁移 `c7d8e9f0a1b2`） |
 | 16 | `common/settings.py` | 维护时刻/执行 bar 偏移、重试上限、裸仓告警阈值、执行窗口参数、策略上限来源（均有默认） | **未按本项改 settings**：常量内置于 `trade_gateway`/`roll_executor`（P2：可配置项未外置） |
@@ -425,7 +426,9 @@ DETECTED
 
 ### 14.4 前端
 
-> 实施状态：**基础完成**（`258154f`：`/rolls` 页面、`api/rolls.ts`、路由、E2E `rolls.spec.ts` 5 passed）；**以下联动标记未做**：保护单页、策略详情、持仓/总览、回测详情成本列。
+> 实施状态（2026-11-21 更新）：**RC-H 完成**（`258154f` 基础：`/rolls` 页面、`api/rolls.ts`、路由、E2E `rolls.spec.ts` 5 passed；联动标记工作区未提交）。
+> 联动路径：共用 `components/RollPlanTag.vue` + `lib/roll_marks.ts`（`rollsPath(planId)` → `/rolls?plan_id=`）+ `stores/activeRolls.ts`；
+> 落点 `ProtectiveOrdersView.vue`（迁移中/已迁移/外部不可见）、`StrategyDetailView.vue`（`ROLLING` 与计划标签）、`HomeView.vue`（持仓/总览"待移仓/移仓中"、retained"不自动移仓"）、`BacktestView.vue`（换月事件"成本"列 `backtest-roll-cost`）；`RollsView.vue` 首次消费 `plan_id` 深链开抽屉（刷新不重开）。
 
 - 新增 `/rolls` 页面（`RollsView.vue`）：计划列表（账号/品种/旧→新/状态/数量/进度/检测时间/目标执行 bar）、详情抽屉（腿状态、成交、成本、保护单价差迁移、系统外仓/均价缺失、缩量、风险事件）、操作（重试/人工解决/取消）与 `dry_run` 预检结果。
 - 保护单页：显示"换月迁移中/已迁移至 X/外部保护单不可见"标记；链接到 roll 详情。
@@ -444,12 +447,12 @@ DETECTED
 
 | 批次 | 范围 | 依赖 | 退出条件 | 实施状态（2026-11-21） |
 |---|---|---|---|---|
-| **Wave RC-F** 移仓领域与回测同源 | `RollPolicy`/`RollDecision`（16:30 事件、执行 bar、系统外仓/均价、价差保护单、超限缩量）、`roll_plans/roll_legs` 表与迁移、经典回测改造、IR 回测换月、报告字段；全部离线单测 | RC-A；RC-B（表/迁移规范） | 单测全绿；`mig` 通过；经典/IR 回测换月事件/执行 bar/成本一致；无实盘写路径 | **完成**（`46e2bdf`；回测成本未接入，`roll_cost=NOT_APPLICABLE`，待成本 A2） |
-| **Wave RC-G** 实盘 SIM 执行 | `roll_detector`、`roll_executor`、maintenance 16:30 后判定、trade_gateway 执行/重启恢复、broker 均价映射、系统外仓纳入、价差保护单、超限缩量、有限重试/人工；SIM 账号 | F | 单测 + 定向回归；SIM 手工触发 `dry_run`/真实成交通过；系统外仓有均价可移、无均价 `COST_UNKNOWN`；保护单/OCO 价差迁移；超限缩量；失败回退/人工 | **完成（含 G3）**：检测/执行/价差保护单/系统外仓/超限缩量已实现；SIM `dry_run` 409 无副作用。**真实成交 T3 未做**（归 I） |
-| **Wave RC-H** 前端与人工介入 | `/rolls` 页面、保护单/策略/持仓标记（系统外仓/COST_UNKNOWN/缩量/目标 bar）、E2E（隔离 lane） | G；RC-C（前端规范） | `vue-tsc`；`rolls.spec.ts`；既有保护单/策略 E2E 回归 | **基础完成、联动未做**：`/rolls` 页面/详情/重试/人工解决/取消 + `vue-tsc` + `rolls.spec.ts` 5 passed；保护单/策略/持仓/回测详情联动标记未做 |
+| **Wave RC-F** 移仓领域与回测同源 | `RollPolicy`/`RollDecision`（16:30 事件、执行 bar、系统外仓/均价、价差保护单、超限缩量）、`roll_plans/roll_legs` 表与迁移、经典回测改造、IR 回测换月、报告字段；全部离线单测 | RC-A；RC-B（表/迁移规范） | 单测全绿；`mig` 通过；经典/IR 回测换月事件/执行 bar/成本一致；无实盘写路径 | **完成**（`46e2bdf`；换月成本已随成本 A2 接入，`roll_cost` 有值，不再 `NOT_APPLICABLE`） |
+| **Wave RC-G** 实盘 SIM 执行 | `roll_detector`、`roll_executor`、maintenance 16:30 后判定、trade_gateway 执行/重启恢复、broker 均价映射、系统外仓纳入、价差保护单、超限缩量、有限重试/人工；SIM 账号 | F | 单测 + 定向回归；SIM 手工触发 `dry_run`/真实成交通过；系统外仓有均价可移、无均价 `COST_UNKNOWN`；保护单/OCO 价差迁移；超限缩量；失败回退/人工 | **完成（含 G3）**：检测/执行/价差保护单/系统外仓/超限缩量已实现；SIM `dry_run` 409 无副作用。**账号隔离 T3 验收 BLOCKED；真实成交 T3 未做**（归 I） |
+| **Wave RC-H** 前端与人工介入 | `/rolls` 页面、保护单/策略/持仓标记（系统外仓/COST_UNKNOWN/缩量/目标 bar）、E2E（隔离 lane） | G；RC-C（前端规范） | `vue-tsc`；`rolls.spec.ts`；既有保护单/策略 E2E 回归 | **完成（工作区未提交）**：`/rolls` 页面/详情/重试/人工解决/取消 + `vue-tsc` + `rolls.spec.ts` 5 passed；保护单/策略/持仓/回测成本列联动与 `/rolls?plan_id=` 深链已补（路径见 §14.4）；既有页面 E2E 回归本轮未单独出具证据 |
 | **Wave RC-I** T3 真实 CTP 验收 | 真实主力切换或受控手工触发；系统外仓（有均价/无均价）、16:30→下一时段执行、价差保护单、超限缩量、部分成交/拒单/断线/retained/窗口外；成本核对 | G、H；RC-D（实盘成本同源） | 验收矩阵 T3 项 PASS 或外部条件 BLOCKED 有证据；清场（orders=0/测试仓=0） | **未开始**：待交易时段；W-RC-R20～R28 全部未执行 |
 
-依赖说明：F 可与成本 B/C 并行；G 必须等 F 的状态机与表冻结；H 只依赖 G 的 API；I 依赖实盘成本 D 与前端 H。注：G3 指 RC-G 内"保护单价差/系统外仓/超限缩量"子批，不再单列批次。
+依赖说明：F 可与成本 B/C 并行；G 必须等 F 的状态机与表冻结；H 只依赖 G 的 API；I 依赖实盘成本 D（代码已就绪，E 校准未做）与前端 H（已完成）。注：G3 指 RC-G 内"保护单价差/系统外仓/超限缩量"子批，不再单列批次。
 
 ### 15.1 实施偏差与已知风险（2026-11-21 回写）
 
@@ -459,7 +462,7 @@ DETECTED
 2. **执行顺序**：`roll_executor.run_once` 由 gateway 30s `_roll_loop` 推进，顺序为 撤旧保护 → 平旧 → 开新 → 重建保护 → ownership 迁移 → 完成，与 §7 一致；不新增独立执行进程。
 3. **系统外仓**：`roll_detector` 以 `broker_positions` 合约/方向/数量/均价识别，`external_qty = 非策略仓 − 本地手工仓`；有柜台均价纳入且 `cost_basis_source=BROKER_AVG`，均价缺失 `COST_UNKNOWN` 不迁移。
 4. **保护单价差**：`protective_order_service` 按 §8 价差公式重建；新触发价交易所范围校验在 gateway `_roll_price_validator`，无报价返回延后（不误判非法）。
-5. **T3 未验**：真实成交、16:30→下一时段执行、部分成交/拒单/断线、retained、超限缩量等只有离线/SIM dry-run 证据；不得据此升需求 DONE。
+5. **T3 未验**：真实成交、16:30→下一时段执行、部分成交/拒单/断线、retained、超限缩量等只有离线/SIM dry-run 证据；**账号隔离 T3 因缺第二真实账号/环境记 BLOCKED**（离线单测已过，不等于 T3）；不得据此升需求 DONE。
 
 已知 P2 风险（不阻塞本批，记录备查）：
 
@@ -467,13 +470,14 @@ DETECTED
 2. **两份顺序代码**：`trade_gateway._execute_roll_order` 复制了普通订单路径的权限→行情→R-10→幂等占位顺序；后续改普通路径若漏改换月路径会造成门控不一致。
 3. **列表未分页**：`GET /api/rolls` 返回账号范围内全部计划，计划累积后响应增长；前端一次性渲染。
 4. **配置未外置**：§14.1 第 16 项的维护时刻/重试上限/执行窗口等仍为模块常量，未进 `common/settings.py`。
-5. **回测成本缺口**：经典/IR 换月 `cost=NOT_APPLICABLE`，成本模型 A2 接入前 `roll_cost` 无值（不填 0 冒充）。
+5. **~~回测成本缺口~~（已收口）**：成本 A2 已接入，经典/IR 换月 `cost`/`roll_cost` 有值；仍以未出 T3 验收报告为准，不宣称实盘同源已校准。
+6. **H 联动的入口依赖 `GET /api/rolls` 全量未分页**（见第 3 条）：多账号多计划时多个页面共用同一 store，需在计划累积前补分页，否则首屏查询放大。
 
 ---
 
 ## 16. 验收标准（编号 W-RC-Rxx，供 test 消费）
 
-> 编号与判定保持不变。实施状态（2026-11-21）：R01～R19 的对应测试已随 `46e2bdf`/`258154f` 入库，并随 R1 2493 passed、MIG 57、`vue-tsc`、`rolls.spec.ts` 5 passed 门禁通过（未逐条出具验收报告，不据此判 PASS）；**R20～R28（§16.3 T3）全部未执行**，维持未完成状态。
+> 编号与判定保持不变。实施状态（2026-11-21）：R01～R19 的对应测试已随 `46e2bdf`/`258154f`/H 联动（工作区）入库，最新门禁 R1 2678 passed、MIG 71 passed、`vue-tsc`、`rolls.spec.ts` 5 passed 通过（未逐条出具验收报告，不据此判 PASS）；**R20～R28（§16.3 T3）全部未执行**，账号隔离 T3（R12 真实侧）BLOCKED，维持未完成状态。
 
 ### 16.1 离线（单测/回测）
 

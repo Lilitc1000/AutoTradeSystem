@@ -1,7 +1,10 @@
 # 交易成本模型（回测/实盘同源）设计页
 
 > 状态：**设计已确认（2026-11-20）；实施中（2026-11-21 回写）**。
-> 实施进度：**RC-A 拆分为 A1（`CostModel` 领域内核，已完成、工作区未提交）/ A2（经典+IR 回测接入，未做）**；**RC-B～E 未做**。领域单测已通过；**代码完成 ≠ 接入完成 / T3 / 需求 DONE**。
+> 实施进度（2026-11-21 更新）：**RC-A1（`CostModel` 领域内核）、RC-A2（经典/IR/CODE 接入）、RC-B1/B2（表/迁移/API/seed）、
+> RC-C1/C2（成本配置页/回测成本披露）、RC-D（R-10/出口/偏差告警）完成（工作区未提交）**；**RC-E（真实结算单校准）未做**；
+> **T3（W-RC-C17）未执行**。门禁证据：R1 2678 passed、MIG 71 passed、成本页 E2E 10 passed、回测成本 E2E 4 passed、`vue-tsc` 通过
+> （未逐条出具验收报告）。**代码完成 ≠ T3 / 需求 DONE**。
 > 实现偏差与已知风险见 §12.1；W-RC-C01～C17 状态见 §13。
 > 用户确认口径：新任务滑点默认 0；手续费默认交易所标准 + 0.01 元/手（百分比先算成交额再加
 > 0.01 元/手）；保证金默认交易所标准、不加收；节假日保证金按交易所公告/规则，回测与实盘同源；
@@ -261,6 +264,8 @@ note                   str|None
 
 错误码：`COST_PROFILE_NOT_FOUND`（404）、`COST_PROFILE_INCOMPLETE`（422）、`COST_PROFILE_OVERLAP`（409）、`COST_PROFILE_FORBIDDEN`（403）、`COST_HOLIDAY_RULE_MISSING`（422/任务 FAILED）。
 
+实施状态（2026-11-21）：前三项已实现（`trading/router/cost_profiles.py`）；`publish-settlement` **未实现**，结算单候选版本与校准归 E，不提前宣布同源已校准。
+
 回测创建时校验：`slippage.mode` 与 `value` 匹配；override 字段不得缺 `margin_exchange_rate`；否则 422。
 
 ---
@@ -300,11 +305,11 @@ note                   str|None
 | 批次 | 范围 | 依赖 | 退出条件 | 实施状态（2026-11-21） |
 |---|---|---|---|---|
 | **Wave RC-A1** 成本领域内核 | domain `CostModel`/`CostProfile`/`SlippageConfig`：手续费按手/按额/组合 + 默认 0.01 元/手、保证金交易所标准与节假日谓词注入、滑点默认 0、平仓桶 fail-closed；纯单测 | 无 | 单测全绿；不涉及 DB/接口；默认口径与公式顺序有固定样例 | **完成（工作区未提交）**：`trading/domain/service/cost_model.py` + `tests/domain/test_cost_model.py`（47 用例），领域测试通过 |
-| **Wave RC-A2** 回测接入 | 经典回测 `BacktestBroker`/`_rollover`、IR 回测 `_apply_open/_apply_close` 改用 `CostModel`；保证金可用性校验；报告 `cost` 内存字段；换月 `roll_cost` | A1 | 单测全绿；默认滑点 0；两引擎同口径；换月成本单列 | **未做**：回测换月仍写 `cost=NOT_APPLICABLE`，未填 0 冒充 |
-| **Wave RC-B** 费率落库与 API | `instrument_cost_profiles` 表 + migration + `EXCHANGE_DEFAULT` seed、profile service、admin API、回测快照落库、报告持久化、旧任务备份/删除清单（不保留 legacy） | A1、A2 | `test.sh mig` 通过；API 契约测试；报告含 `cost` 块；旧任务不进入新批次 | **未做** |
-| **Wave RC-C** 前端成本配置与回测披露 | 成本配置页、回测新建/详情/CSV、`vue-tsc`、E2E（隔离 lane） | B | 真实浏览器走查；E2E `backtest_cost.spec.ts` 通过；默认口径显示正确 | **未做** |
-| **Wave RC-D** 实盘同源校验 | R-10/出口改用 profile；默认交易所标准、不加收；节假日同源；偏差告警；结算单候选版本（只读/草稿） | B | 单测 + 定向回归；SIM 出口不误拒 | **未做** |
-| **Wave RC-E** 校准与 T3 | 用真实结算单校准至少 3 个活跃品种；真实回测/实盘对照；交易所节假日规则核对 | C、D | T3 证据；`source=BROKER_SETTLEMENT` 的品种清单；节假日保证金差异 <5% 或说明原因 | **未做** |
+| **Wave RC-A2** 回测接入 | 经典回测 `BacktestBroker`/`_rollover`、IR/CODE 回测 `_apply_open/_apply_close` 改用 `CostModel`；保证金可用性校验；报告 `cost` 块；换月 `roll_cost`；逐笔 `fee_detail/slippage_cost` | A1 | 单测全绿；默认滑点 0；两引擎同口径；换月成本单列 | **完成（工作区未提交）**：经典/IR/CODE 已调 `CostModel`；`cost` 报告含 `roll_cost`；`backtest_trades` 新增 `slippage_cost/fee_detail`（迁移 `f4a5b6c7d8e9`） |
+| **Wave RC-B** 费率落库与 API | `instrument_cost_profiles` 表 + migration + `EXCHANGE_DEFAULT` seed、profile service、admin API、回测快照落库、报告持久化、旧任务备份/删除清单（不保留 legacy） | A1、A2 | `test.sh mig` 通过；API 契约测试；报告含 `cost` 块；旧任务不进入新批次 | **B1/B2 完成、退出条件未全满足（工作区未提交）**：迁移 `a9b8c7d6e5f4`、`GET /api/cost-profiles`、`/{symbol}/versions`、`POST /{symbol}`、快照落库；B2 seed 21 品种、`effective_from=2020-01-01`、note 标注回溯基准与合约例外。**`publish-settlement` 与旧任务清理清单未做（归 E）** |
+| **Wave RC-C** 前端成本配置与回测披露 | 成本配置页、回测新建/详情/CSV、`vue-tsc`、E2E（隔离 lane） | B | 真实浏览器走查；E2E `backtest_cost.spec.ts` 通过；默认口径显示正确 | **C1/C2 完成（工作区未提交）**：`/settings/costs` 配置页（E2E 10 passed）；回测详情成本块/换月成本列/CSV 末尾追加 `slippage_cost`（E2E 4 passed）；`vue-tsc` 通过。**旧任务归档/删除分支未做** |
+| **Wave RC-D** 实盘同源校验 | R-10/出口改用 profile；默认交易所标准、不加收；节假日同源；偏差告警；结算单候选版本（只读/草稿） | B | 单测 + 定向回归；SIM 出口不误拒 | **R-10/出口/偏差告警完成（工作区未提交）**：`margin_risk`/`trade_gateway` 调 `CostModel.margin_required`；估算 vs 柜台 `CurrMargin` 偏差 >10% 写 P1 `MARGIN_ESTIMATE_DRIFT`（只告警，柜台权威）；不反推 `trades.commission`。**结算单候选版本未做（归 E）** |
+| **Wave RC-E** 校准与 T3 | 用真实结算单校准至少 3 个活跃品种；真实回测/实盘对照；交易所节假日规则核对 | C、D | T3 证据；`source=BROKER_SETTLEMENT` 的品种清单；节假日保证金差异 <5% 或说明原因 | **未做**：`publish-settlement` 端点与真实结算单校准均未实现；T3 未执行 |
 
 ### 12.1 实施偏差与已知风险（2026-11-21 回写）
 
@@ -318,53 +323,60 @@ note                   str|None
 6. **节假日谓词注入**：domain 不 import `trading_calendar`（含文件/网络 IO），由构造参数 `holiday_margin_day: Callable[[date], bool]` 注入；profile 配了节假日费率但未注入谓词 → fail-closed。
 7. **滑点默认 `NONE`**：`SlippageConfig` 默认 `NONE/0`；`NONE` 时 value 非 0 拒绝；`TICKS` 必须整数；`BPS` 按 tick 向不利方向取整，负价拒绝。
 8. **构造校验**：多 profile 滑点配置不一致时必须显式传 `slippage`，避免静默取某品种值；`(symbol, effective_from)` 重复拒绝；`multiplier` 缺失 fail-closed，不回落 1。
-9. **未接入事实**：`grep -rn "CostModel" backend/src/futures_trading` 仅命中 `cost_model.py` 自身；经典/IR 回测、实盘 R-10、移仓成本均未调用（A2/B/D 未做）。
+9. **~~未接入事实~~（已被 A2 收口，见第 10 条）**：A1 落地时 `grep -rn "CostModel"` 仅命中自身；2026-11-21 更新后已由经典/IR/CODE 回测、R-10、出口调用。
+10. **A2 接入现状**：`backtest_broker`/`engine`/`runner`/`strategy_ir_runtime`/`strategy_runtime`/`backtest_service`/`margin_risk` 均调用 `CostModel`；报告 `cost` 块含 `roll_cost`，换月事件 `cost` 不再写 `NOT_APPLICABLE`；逐笔落 `backtest_trades.slippage_cost`（MONEY 可空）与 `fee_detail`（JSONB：模式/交易所标准/每手加收/今昨桶/最低费触发），迁移 `f4a5b6c7d8e9`。
+11. **B1 落库/API**：迁移 `a9b8c7d6e5f4` 建表；API 实现 `GET /api/cost-profiles`、`GET /api/cost-profiles/{symbol}/versions`、`POST /api/cost-profiles/{symbol}`（admin，非 admin 403、重叠 409、缺保证金 422）；**设计 §9 的 `POST /{symbol}/publish-settlement` 未实现**，结算单候选版本归 E。
+12. **B2 seed 口径（事实）**：第一版 21 个品种，`effective_from=2020-01-01`；note 逐条标注"回溯基准：不是历史逐日精确费率，仅用于相对比较/第一版回测，校准后插新版本覆盖"，并标注**合约例外不参与计算**（如 RB 1/5/10 与非 1/5/10 手续费/平今不同、国债平今 0）与保证金沿用 registry 近似值待校准；迁移已应用库不会自动补行，由幂等脚本 `backend/scripts/data/seed_cost_profiles.py` 补缺（`ON CONFLICT DO NOTHING`）。
+13. **D 实盘同源**：`margin_risk` R-10 与 `trade_gateway` 出口统一调 `CostModel.margin_required`；本地估算与柜台 `CurrMargin` 偏差超阈值（默认 10%）写 P1 `MARGIN_ESTIMATE_DRIFT`，只告警不阻断，柜台字段权威；不向 `trades.commission` 反推写入。
+14. **C 前端**：`/settings/costs` 成本配置页（版本/来源/有效期/历史/未配置桶，E2E 10 passed）；回测详情成本折叠块、换月事件成本列、"不适用"不渲染为 0、CSV 末尾追加 `slippage_cost`（E2E 4 passed）。
 
 已知 P2 风险：
 
-1. **领域内核无调用方**：A1 完成但未接入任何引擎，单测绿不代表报告/风控生效；在 A2 收口前不得宣称"回测已用新成本模型"。
-2. **`broker_rate` 可空**：实现允许 `None` 表示 0，DB 契约/API 需在 B 批统一为可空并校验，否则序列化易出现 `null` 与 0 两种语义。
+1. **~~领域内核无调用方~~（已收口）**：A2/D 接入后经典/IR/CODE 回测、R-10、出口均调用；仍以未逐条验收报告为准，不宣称 T3。
+2. **`broker_rate` 可空**：实现允许 `None` 表示 0，DB 契约/API 已在 B1 统一为可空并校验，序列化仍需保持单一语义。
 3. **节假日谓词边界**：domain 只接受布尔谓词，真实"节前最后交易日"判定仍在调用方；A2/B 接入时必须传同一交易日历实现，回测/实盘不得各写一份。
-4. **单测未入回归清单**：`test_cost_model.py` 目前未加入 `scripts/agent/regression-*.txt`（A1 未提交），收口时需纳入受影响 R1 子集。
-5. **旧任务清单未落地**：旧回测任务不兼容/删除清单仍为设计文字（§5.3/§8），待 B 批生成可执行清单；本页保留该要求不变。
+4. **单测未入回归清单**：成本相关测试（`test_cost_model.py`、`test_backtest_cost.py`、`test_strategy_ir_cost.py`、`test_cost_profile_api.py`、`test_cost_profile_service.py`、`test_backtest_cost_report.py`、迁移/seed 测试）已随 R1 2678 passed 跑过；提交前需确认纳入受影响回归子集。
+5. **旧任务清单未落地**：旧回测任务不兼容/删除清单仍为设计文字（§5.3/§8），代码未实现 410/RETIRED；**归 E，不得写成已完成**。
+6. **seed 只是回溯基准**：`effective_from=2020-01-01` 不代表历史逐日费率；早期区间回测只能相对比较，合约例外（RB 1/5/10、国债平今 0 等）未建模，报告/页面必须以 `source=EXCHANGE_DEFAULT` + note 警示。
+7. **E 依赖的外部输入**：真实结算单、交易所节假日公告不可得时记 BLOCKED/EXEMPT，不判代码失败，也不得用 seed 值冒充已校准。
 
 ---
 
 ## 13. 验收标准（编号 W-RC-Cxx，供 test 消费）
 
-> 编号与判定保持不变。当前仅 A1 领域单测通过（`tests/domain/test_cost_model.py`），**未逐条出具验收报告**；A2 接入与 C05～C17 未做。状态列见下。
+> 编号与判定保持不变。实施状态（2026-11-21）：C01～C08、C10～C16 代码已落地并随 R1 2678/MIG 71/E2E 14 通过门禁，但**未逐条出具验收报告**，不据此判 PASS；**C09（旧任务清理）与 C17（真实结算单校准/T3）未做**。
 
 ### 13.1 离线
 
 | 编号 | 场景 | 命令/操作 | 判定与证据 | 实施状态（2026-11-21） |
 |---|---|---|---|---|
-| W-RC-C01 | 按手/按额/组合计费 + 最低手续费 + 默认 0.01 | `bash scripts/agent/test.sh pytest tests/domain/test_cost_model.py -x` | 四种 offset × 三种 mode 数值正确；按额先算成交额再加 0.01 元/手；最低值生效；Decimal 无精度丢失 | **A1 完成**（领域单测通过） |
-| W-RC-C02 | 平今/平昨费率与缺桶 fail-closed | 同上 | 今/昨取不同费率；缺桶抛错且不成交 | **A1 完成**（含 `close_*` 不兜底断言） |
-| W-RC-C03 | 保证金取高与节假日交易所规则 | 同上 | 默认 `max(exchange,broker=空)=exchange`；周五/长假前用交易所公告值；回测/实盘同版本；普通日不用 | **A1 领域完成**（谓词注入）；回测/实盘同版本待 A2/B/D |
-| W-RC-C04 | 滑点 NONE/TICKS/BPS | `... pytest tests/infrastructure/test_backtest_cost.py -x` | 默认 0；tick/bps 方向不利；互斥校验 422；无 legacy 1 tick 默认 | **A1 领域滑点完成**（`test_cost_model.py`）；回测接入与 422 待 A2 |
-| W-RC-C05 | 经典回测保证金拒绝 | 同上 | 余额不足拒绝该笔并计数；恰好等于通过 | **未做**（A2） |
-| W-RC-C06 | IR 回测成本与经典同口径 | `... pytest tests/application/test_strategy_ir_cost.py -x` | 同一组 bar 两引擎手续费/滑点一致 | **未做**（A2） |
-| W-RC-C07 | 版本按交易日解析 | `... pytest tests/application/test_cost_profile_service.py -x` | 边界日切换；跨节假；无版本报错 | **未做**（B；A1 仅内存版本解析） |
-| W-RC-C08 | 报告 cost 块与快照 hash | `... pytest tests/application/test_backtest_cost_report.py -x` | 字段齐全；改表后旧任务不再重跑；新任务快照一致 | **未做**（A2/B） |
-| W-RC-C09 | 旧任务不兼容/清理 | 同上 | 旧任务 RETIRED/410；无 legacy profile 路径；备份清单存在 | **未做**（B；设计口径保留） |
-| W-RC-C10 | 实盘 R-10 改用 profile | `... pytest tests/application/test_margin_risk.py -x` | 默认交易所标准、不加收；缺 profile 拒绝；偏差告警 | **未做**（D） |
+| W-RC-C01 | 按手/按额/组合计费 + 最低手续费 + 默认 0.01 | `bash scripts/agent/test.sh pytest tests/domain/test_cost_model.py -x` | 四种 offset × 三种 mode 数值正确；按额先算成交额再加 0.01 元/手；最低值生效；Decimal 无精度丢失 | **已实现**（领域单测 + R1 2678；未逐条出报告） |
+| W-RC-C02 | 平今/平昨费率与缺桶 fail-closed | 同上 | 今/昨取不同费率；缺桶抛错且不成交 | **已实现**（含 `close_*` 不兜底断言） |
+| W-RC-C03 | 保证金取高与节假日交易所规则 | 同上 | 默认 `max(exchange,broker=空)=exchange`；周五/长假前用交易所公告值；回测/实盘同版本；普通日不用 | **已实现**（A1 谓词注入 + A2/D 接入；节假日真实公告值待 E） |
+| W-RC-C04 | 滑点 NONE/TICKS/BPS | `... pytest tests/infrastructure/test_backtest_cost.py -x` | 默认 0；tick/bps 方向不利；互斥校验 422；无 legacy 1 tick 默认 | **已实现**（领域 + 经典/IR 接入 + 422） |
+| W-RC-C05 | 经典回测保证金拒绝 | 同上 | 余额不足拒绝该笔并计数；恰好等于通过 | **已实现**（A2 单测） |
+| W-RC-C06 | IR 回测成本与经典同口径 | `... pytest tests/application/test_strategy_ir_cost.py -x` | 同一组 bar 两引擎手续费/滑点一致 | **已实现**（A2；10 用例） |
+| W-RC-C07 | 版本按交易日解析 | `... pytest tests/application/test_cost_profile_service.py -x` | 边界日切换；跨节假；无版本报错 | **已实现**（B1） |
+| W-RC-C08 | 报告 cost 块与快照 hash | `... pytest tests/application/test_backtest_cost_report.py -x` | 字段齐全；改表后旧任务不再重跑；新任务快照一致 | **已实现**（A2/B1；快照落 `request.cost_snapshot`） |
+| W-RC-C09 | 旧任务不兼容/清理 | 同上 | 旧任务 RETIRED/410；无 legacy profile 路径；备份清单存在 | **未做**：代码无 410/RETIRED，清单仍为设计文字（归 E） |
+| W-RC-C10 | 实盘 R-10 改用 profile | `... pytest tests/application/test_margin_risk.py -x` | 默认交易所标准、不加收；缺 profile 拒绝；偏差告警 | **已实现**（D；SIM 真实出口未验） |
 
 ### 13.2 迁移/契约
 
 | 编号 | 场景 | 命令/操作 | 判定 | 实施状态（2026-11-21） |
 |---|---|---|---|---|
-| W-RC-C11 | 迁移可升可降 | `bash scripts/agent/test.sh mig` | 升级建表+`EXCHANGE_DEFAULT` seed（+0.01/手、保证金不加收）；降级干净；无脏行；旧任务备份/删除清单 | **未做**（B） |
-| W-RC-C12 | profile API 权限与校验 | `... pytest tests/application/test_cost_profile_api.py -x` | 非 admin 写 403；重叠 409；缺字段 422 | **未做**（B） |
-| W-RC-C13 | 回测创建带 override | 同上 | 默认滑点 0；非法滑点组合 422；快照写入 `request` | **未做**（A2/B） |
+| W-RC-C11 | 迁移可升可降 | `bash scripts/agent/test.sh mig` | 升级建表+`EXCHANGE_DEFAULT` seed（+0.01/手、保证金不加收）；降级干净；无脏行；旧任务备份/删除清单 | **已通过**（MIG 71 passed；seed 21 品种；旧任务清单仍缺，见 C09） |
+| W-RC-C12 | profile API 权限与校验 | `... pytest tests/application/test_cost_profile_api.py -x` | 非 admin 写 403；重叠 409；缺字段 422 | **已实现**（6 用例） |
+| W-RC-C13 | 回测创建带 override | 同上 | 默认滑点 0；非法滑点组合 422；快照写入 `request` | **已实现**（A2/B1；`build_job_cost_model` + `request.cost_snapshot`） |
 
 ### 13.3 前端/T3
 
 | 编号 | 场景 | 操作路径 | 判定与证据 | 实施状态（2026-11-21） |
 |---|---|---|---|---|
-| W-RC-C14 | 成本配置页 | 浏览器 `/settings/costs`（或最终路径） | 版本/来源/有效期可见；`EXCHANGE_DEFAULT` 警告；默认 +0.01/手与保证金不加收可见；保存后列表刷新；无控制台错误 | **未做**（C） |
-| W-RC-C15 | 回测成本披露 | `/backtest` 新建→详情 | 成本块、交易明细、CSV 一致；默认滑点 0；手续费构成显示交易所标准+每手加收；旧任务已归档/删除 | **未做**（C） |
-| W-RC-C16 | E2E（隔离 lane） | `bash scripts/agent/test.sh e2e tests/e2e/backtest_cost.spec.ts` | 全绿；证据截图 | **未做**（C） |
-| W-RC-C17 | 真实结算单校准（T3） | 导入一份真实结算单 → 生成候选版本 → 人工发布 → 重跑回测 | 至少 3 个品种 `source=BROKER_SETTLEMENT`；数值与结算单汇总差异 <5% 或说明原因；节假日保证金按交易所规则核对 | **未做**（E） |
+| W-RC-C14 | 成本配置页 | 浏览器 `/settings/costs` | 版本/来源/有效期可见；`EXCHANGE_DEFAULT` 警告；默认 +0.01/手与保证金不加收可见；保存后列表刷新；无控制台错误 | **已实现**（C1；`cost_profiles.spec.ts` 10 passed） |
+| W-RC-C15 | 回测成本披露 | `/backtest` 新建→详情 | 成本块、交易明细、CSV 一致；默认滑点 0；手续费构成显示交易所标准+每手加收；旧任务已归档/删除 | **C2 完成**（成本块/换月成本列/费用明细/CSV；`backtest_cost.spec.ts` 4 passed）；**旧任务归档未做** |
+| W-RC-C16 | E2E（隔离 lane） | `bash scripts/agent/test.sh e2e tests/e2e/backtest_cost.spec.ts` | 全绿；证据截图 | **已通过**（成本页 10 + 回测成本 4；截图待补） |
+| W-RC-C17 | 真实结算单校准（T3） | 导入一份真实结算单 → 生成候选版本 → 人工发布 → 重跑回测 | 至少 3 个品种 `source=BROKER_SETTLEMENT`；数值与结算单汇总差异 <5% 或说明原因；节假日保证金按交易所规则核对 | **未做**（E；`publish-settlement` 未实现，外部输入不可得记 BLOCKED） |
 
 ---
 
@@ -405,7 +417,7 @@ note                   str|None
 
 ## 16. 风险
 
-1. **默认 profile 被误当券商实收**：页面/报告必须显著标注 `source=EXCHANGE_DEFAULT`；未校准时禁止对外宣称"实盘同源"。
+1. **默认 profile 被误当券商实收**：页面/报告必须显著标注 `source=EXCHANGE_DEFAULT`；未校准时禁止对外宣称"实盘同源"。B2 seed 的 `effective_from=2020-01-01` 是回溯基准而非历史逐日费率，且合约例外只在 note、不参与计算，早期区间回测只能相对比较。
 2. **版本切换导致回测跳变**：跨 `effective_from` 的费率变化会让同一策略不同区间成本不同，属于预期；报告需给出各版本生效区间。
 3. **保证金口径分歧**：交易所盘中临时上调、券商加收、组合保证金优惠都可能使估算偏离柜台；以偏差告警兜底，不做自动纠偏。
 4. **交易所标准/节假日公告数据缺失**：默认 profile 无法生成时 fail-closed，可能阻塞新回测/实盘开仓；上线前需补齐活跃品种。
