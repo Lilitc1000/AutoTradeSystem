@@ -46,6 +46,7 @@ import {
   mergeBarsAfterRest,
   type RealtimeBarPayload,
 } from "../lib/realtime_bar";
+import { describeBarEvent, type BarEventNotice } from "../lib/bar_source";
 import { effectiveEnvironment } from "../lib/accountEnvironment";
 import { MARKET_LIST_CACHE_IDLE_MS } from "../lib/market_list_cache";
 import { detailPollDelayMs } from "../lib/market_cadence";
@@ -109,6 +110,12 @@ export const REALTIME_FLUSH_MAX_ITEMS = 200;
 export const REALTIME_FLUSH_BUDGET_MS = 8;
 /** batch 解析 Worker 单帧超时：超时即回退主线程（并从当前帧起停用 Worker），行情不丢。 */
 export const QUOTE_WORKER_TIMEOUT_MS = 1_000;
+/** canonical 缺口/冲突事件频道（CTP-B）：按 symbol 过滤后给详情页做非阻塞提示。
+ *  事件是低频审计帧，不进入任何轮询/列表刷新路径。 */
+export const BAR_EVENT_CHANNELS: readonly string[] = [
+  "md.bar.final_conflict",
+  "md.bar.persist_skipped_existing",
+];
 
 /** batch 帧等待 Worker 响应的上下文：超时/错误时用它回退主线程解析。 */
 interface _QuoteWorkerPending {
@@ -144,6 +151,8 @@ export const useMarketStore = defineStore("market", () => {
   const quotes = ref<Record<string, QuoteSnapshot>>({});
   const bars = ref<Record<string, BarRow[]>>({}); // key = `${symbol}@${interval}`
   const tickSeries = ref<Record<string, TickPoint[]>>({}); // 分时图序列（订阅起积累）
+  /** 每品种最近一条 canonical bar 事件（冲突/落盘跳过）；只来自订阅，不轮询。 */
+  const barEvents = ref<Record<string, BarEventNotice>>({});
   const loading = ref(false);
   const error = ref<string | null>(null);
   let _unsub: (() => void) | null = null;
@@ -420,6 +429,8 @@ export const useMarketStore = defineStore("market", () => {
     const prefix = `${symbol}@`;
     const keys = Object.keys(bars.value).filter((key) => key.startsWith(prefix));
     for (const key of keys) _dropBarKey(key);
+    // 事件提示属于该品种：离开详情后不保留，避免下次进入显示旧冲突。
+    if (symbol in barEvents.value) delete barEvents.value[symbol];
     // bars 中已不存在但缓存仍残留的 key 一并清理
     for (const key of [..._barFinalized.keys()]) {
       if (key.startsWith(prefix)) _barFinalized.delete(key);
@@ -778,8 +789,16 @@ export const useMarketStore = defineStore("market", () => {
     return _tickQueue.size > 0 || _barQueue.size > 0;
   }
 
-  /** 实时订阅（md.tick.{symbol} + md.bar.{symbol}）：快照/分时增量 + K 线更新。
-   *  后端单连接频道上限 20，这里只有 2 个频道，安全。
+  /** canonical 冲突/落盘跳过 → 详情页非阻塞提示；只保留当前订阅品种的一条。 */
+  function _noteBarEvent(symbol: string, payload: Record<string, unknown>) {
+    const notice = describeBarEvent(payload);
+    if (notice === null || notice.symbol !== symbol) return;
+    barEvents.value[symbol] = notice;
+  }
+
+  /** 实时订阅（md.tick.{symbol} + md.bar.{symbol} + canonical 事件频道）：
+   *  快照/分时增量 + K 线更新；事件频道只用于低频非阻塞提示。
+   *  后端单连接频道上限 20，这里只有 4 个频道，安全。
    *  `intervals` = 需要实时处理的周期（页面传当前图表周期 + 1m/5m；缺省仅 1m/5m）。 */
   function watchSymbol(symbol: string, intervals: readonly string[] = DEFAULT_REALTIME_INTERVALS) {
     stopWatch();
@@ -795,13 +814,17 @@ export const useMarketStore = defineStore("market", () => {
     const seq = ++_watchSeq;
     const tickChannel = `md.tick.${symbol}`;
     const barChannel = `md.bar.${symbol}`;
-    _unsub = subscribeStream([tickChannel, barChannel], {
+    _unsub = subscribeStream([tickChannel, barChannel, ...BAR_EVENT_CHANNELS], {
       onMessage: (msg) => {
         // 旧订阅（切品种/切账号重建）的迟到帧：不得写进当前账号/品种。
         if (seq !== _watchSeq) return;
         // 账号已切换（epoch 变化）后旧连接的迟到帧：同样丢弃。
         if (epoch !== _epoch) return;
         if (!msg.payload) return;
+        if (BAR_EVENT_CHANNELS.includes(msg.channel)) {
+          _noteBarEvent(symbol, msg.payload);
+          return;
+        }
         if (msg.channel === barChannel) {
           // 只入队（轻量），合并后由 flush 统一应用，避免逐帧同步合并。
           diagReceived();
@@ -1268,6 +1291,7 @@ export const useMarketStore = defineStore("market", () => {
     quotes,
     bars,
     tickSeries,
+    barEvents,
     loading,
     error,
     loadInstruments,

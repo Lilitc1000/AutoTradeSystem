@@ -49,6 +49,17 @@ export interface ProtectiveOrderView {
   status: ProtectiveStatus;
   created_by: string;
   triggered_at: string | null;
+  /** CTP-D：触发成功时的行情来源（ctp|tq_fallback）；未触发/旧响应缺失为 null。 */
+  trigger_quote_source?: "ctp" | "tq_fallback" | null;
+  /** CTP-D：触发报价时间（本地 naive 北京时间）；未触发为 null。 */
+  trigger_quote_ts?: string | null;
+  /** CTP-E：最近一次保护单风控判定（后端并行补齐；旧响应缺失）。 */
+  last_risk_rule?: string | null;
+  last_risk_severity?: string | null;
+  last_risk_detail?: string | null;
+  /** 兼容后端沿用通用字段名 severity/detail（缺失时回退）。 */
+  severity?: string | null;
+  detail?: string | null;
   executed_order_id: string | null;
   error: string | null;
   created_at: string;

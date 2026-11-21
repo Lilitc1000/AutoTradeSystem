@@ -864,6 +864,57 @@ describe("market store 实时 K 线（md.bar）", () => {
   });
 });
 
+describe("market store canonical bar 来源/事件（CTP-E）", () => {
+  it("md.bar 帧保留 source/contract/account_id，不写 quote 字段", () => {
+    const market = useMarketStore();
+    market.bars = { "rb@1m": [barRow("2026-11-13T09:30:00", 3000)] };
+    market.watchSymbol("rb");
+    const source = FakeEventSource.last!;
+
+    emitChannel(
+      source,
+      "md.bar.rb",
+      barPayload({ source: "ctp", contract: "rb2701", account_id: 7 }),
+    );
+    const row = market.bars["rb@1m"][1];
+    expect(row.source).toBe("ctp");
+    expect(row.contract).toBe("rb2701");
+    expect(row.account_id).toBe(7);
+    // 不得把 bar source 写成 quote 快照
+    expect(market.quotes.rb).toBeUndefined();
+  });
+
+  it("订阅 canonical 冲突/落盘事件；只记当前品种，离页释放", () => {
+    const market = useMarketStore();
+    market.bars = { "rb@1m": [barRow("2026-11-13T09:30:00", 3000)] };
+    market.watchSymbol("rb");
+    const source = FakeEventSource.last!;
+    expect(source.url).toContain("md.bar.final_conflict");
+    expect(source.url).toContain("md.bar.persist_skipped_existing");
+
+    emitChannel(source, "md.bar.final_conflict", {
+      symbol: "rb",
+      ts: "2026-11-13T09:31:00",
+      interval_minutes: 1,
+      source: "tq",
+      action: "overwrite",
+    });
+    expect(market.barEvents.rb).toMatchObject({ kind: "conflict", interval: "1m" });
+
+    // 其他品种事件不写入当前品种
+    emitChannel(source, "md.bar.final_conflict", {
+      symbol: "hc",
+      ts: "2026-11-13T09:31:00",
+      interval_minutes: 1,
+      action: "overwrite",
+    });
+    expect(market.barEvents.hc).toBeUndefined();
+
+    market.releaseSymbol("rb");
+    expect(market.barEvents.rb).toBeUndefined();
+  });
+});
+
 describe("market store K 线 REST/SSE 竞态与内存", () => {
   it("loadBars 旧 REST 响应不得回退 SSE 已追加的末根", async () => {
     const market = useMarketStore();

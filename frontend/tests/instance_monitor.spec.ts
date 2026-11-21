@@ -8,6 +8,10 @@ import type {
   SymbolState,
 } from "../src/api/strategies";
 import {
+  barBlockedReasonText,
+  barSourceAlertText,
+  barSourceLabel,
+  barSourceTagType,
   buildMonitorRows,
   eventCategory,
   eventLabel,
@@ -223,5 +227,100 @@ describe("状态事件", () => {
     const list = [EVENT({ seq: 1 }), EVENT({ seq: 3 }), EVENT({ seq: 2 })];
     expect(sortEventsNewest(list).map((event) => event.seq)).toEqual([3, 2, 1]);
     expect(sortEventsOldest(list).map((event) => event.seq)).toEqual([1, 2, 3]);
+  });
+});
+
+describe("CTP-E bar 来源/暂停原因", () => {
+  it("规则 bar_source 显示来源；缺失标记未声明，不伪造", () => {
+    const withSource = symbolState({
+      rules: {
+        main: {
+          machine_state: "IN_POSITION",
+          phase: "建仓",
+          reason: null,
+          error_state: "NORMAL",
+          data_gap: false,
+          last_bars: { "15m": "2026-11-15T10:30:00+08:00" },
+          bar_source: "tq_fallback",
+          last_event_seq: 3,
+          updated_at: "2026-11-15T10:30:00+08:00",
+        },
+      },
+    });
+    const rows = buildMonitorRows(state({ rb: withSource }), INSTANCE);
+    expect(rows[0].barSource).toBe("tq_fallback");
+    expect(rows[0].barSourceDeclared).toBe(true);
+    expect(barSourceLabel(rows[0].barSource)).toBe("TQ 回退");
+    expect(barSourceTagType(rows[0].barSource)).toBe("warning");
+
+    const missing = buildMonitorRows(state({ rb: symbolState() }), INSTANCE);
+    expect(missing[0].barSource).toBeNull();
+    expect(missing[0].barSourceDeclared).toBe(false);
+    expect(barSourceLabel(missing[0].barSource)).toBe("未声明");
+    expect(barSourceTagType(missing[0].barSource)).toBe("default");
+  });
+
+  it("BAR_SOURCE_UNAVAILABLE 映射为暂停原因；未知码不编造", () => {
+    expect(barSourceAlertText("BAR_SOURCE_UNAVAILABLE")).toContain("已暂停该品种新开仓");
+    expect(barSourceAlertText("OTHER_CODE")).toBeNull();
+    expect(barBlockedReasonText("BAR_SOURCE_UNAVAILABLE")).toContain("已阻断新开仓");
+    expect(barBlockedReasonText("OTHER_CODE")).toBe("OTHER_CODE");
+    expect(barBlockedReasonText(null)).toBeNull();
+
+    const gap = EVENT({
+      event_type: "DATA_GAP",
+      payload: { reason_code: "BAR_SOURCE_UNAVAILABLE", scope: "bar_source" },
+      reason: "该品种无可用 final bar，停止新开仓",
+    });
+    expect(eventSummary(gap)).toContain("bar 来源不可用");
+
+    const fallback = EVENT({
+      event_type: "BAR_EVALUATED",
+      payload: { bar_source: "tq_fallback" },
+    });
+    expect(eventSummary(fallback)).toContain("bar 来源 TQ 回退");
+  });
+
+  it("接入 last_bar_source/last_bar_ts/bar_blocked_reason：规则级优先，旧响应缺失不伪造", () => {
+    const withLast = symbolState({
+      last_bar_source: "tq",
+      last_bar_ts: "2026-11-15T10:31:00+08:00",
+      bar_blocked_reason: "BAR_SOURCE_UNAVAILABLE",
+      rules: {
+        main: {
+          machine_state: "IN_POSITION",
+          phase: "建仓",
+          reason: null,
+          error_state: "NORMAL",
+          data_gap: false,
+          last_bars: { "15m": "2026-11-15T10:31:00+08:00" },
+          bar_source: "ctp",
+          last_bar_source: "tq_fallback",
+          last_bar_ts: "2026-11-15T10:30:00+08:00",
+          bar_blocked_reason: "RULE_BLOCKED",
+          last_event_seq: 3,
+          updated_at: "2026-11-15T10:31:00+08:00",
+        },
+      },
+    });
+    const rows = buildMonitorRows(state({ rb: withLast }), INSTANCE);
+    expect(rows[0].lastBarSource).toBe("tq_fallback");
+    expect(rows[0].lastBarTs).toBe("2026-11-15T10:30:00+08:00");
+    expect(rows[0].barBlockedReason).toBe("RULE_BLOCKED");
+    expect(barSourceTagType(rows[0].lastBarSource)).toBe("warning");
+
+    // 规则未声明时回退品种级字段（不把缺失当暂停）。
+    const symbolOnly = buildMonitorRows(
+      state({ rb: symbolState({ last_bar_source: "tq", last_bar_ts: "2026-11-15T10:31:00+08:00" }) }),
+      INSTANCE,
+    );
+    expect(symbolOnly[0].lastBarSource).toBe("tq");
+    expect(symbolOnly[0].lastBarTs).toBe("2026-11-15T10:31:00+08:00");
+    expect(symbolOnly[0].barBlockedReason).toBeNull();
+
+    const legacy = buildMonitorRows(state({ rb: symbolState() }), INSTANCE);
+    expect(legacy[0].lastBarSource).toBeNull();
+    expect(legacy[0].lastBarTs).toBeNull();
+    expect(legacy[0].barBlockedReason).toBeNull();
   });
 });

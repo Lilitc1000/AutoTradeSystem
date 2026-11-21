@@ -101,6 +101,13 @@ export type QuoteUnavailableReason =
   | "PRE_SETTLEMENT_MISSING"
   | "DEPTH_UNAVAILABLE";
 
+/** 单根 K 线的数据源（CTP-B/E，canonical/源频道 payload 的 `source`）。
+ *  - `ctp`：md_gateway 实时聚合；`tq`：tq_stream（canonical 回退时 LIVE 需标「TQ 回退」）；
+ *  - `tick`：tq_stream tick 兜底（`provisional=true`，只展示不驱动策略）；
+ *  - `tdx`/`legacy`：离线补齐/旧文件无 source 列（展示为「历史」）。
+ *  与 quote 的 `QuoteSource`（tq|ctp）**不是同一字段**，不得混用。 */
+export type BarSource = "ctp" | "tq" | "tick" | "tdx" | "legacy";
+
 export interface BarRow {
   ts: string;
   open: number;
@@ -112,9 +119,15 @@ export interface BarRow {
   /** REST 行默认 final；day forming（从 1m 聚合、盘中仍变化）显式 false，
    *  前端不得把它登记为已定稿（否则 SSE 同 ts forming 会被锁死）。 */
   final?: boolean;
-  /** 仅 day forming 缺窗口首根（夜盘 21:00 / 日盘 09:00）时 true：
-   *  open/high/low/volume 可能失真，只供展示，不能当作完整日 K。 */
+  /** 缺首根/不完整（原 day 缺窗口首根；CTP-E 起按周期解释）→ 只展示。 */
   partial?: boolean;
+  /** tick 兜底行：只展示、不驱动策略；不得当作 TQ 定稿。 */
+  provisional?: boolean;
+  /** 该根 bar 的单源标记；REST 历史行当前不带该字段 → 展示「历史」。 */
+  source?: BarSource | null;
+  /** CTP 源 bar 的账号/合约（INV-CTP-02）；非 CTP 行为 null/缺失，不跨源拼接。 */
+  account_id?: number | null;
+  contract?: string | null;
 }
 
 /** 后端可用周期（`/api/market/intervals`）；前端不再硬编码周期列表。 */
@@ -201,6 +214,8 @@ export const marketApi = {
   instruments: () =>
     req<{ instruments: InstrumentItem[]; liquidity_meta?: LiquidityMeta | null }>("/instruments"),
   intervals: () => req<{ intervals: MarketInterval[] }>("/intervals"),
+  /** 响应顶层 `source` 是数据层来源（parquet-* / none），**不是**单根 bar 的
+   *  `BarRow.source`；页面不得把顶层 source 映射成 CTP/TQ 徽标。 */
   bars: (symbol: string, interval: string, limit = 300) =>
     req<{ symbol: string; interval: string; bars: BarRow[]; source: string; hint?: string }>(
       `/bars?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${limit}`,

@@ -20,6 +20,7 @@ import TimeShareChart from "../components/TimeShareChart.vue";
 import OrderBook from "../components/OrderBook.vue";
 import OrderPanel from "../components/OrderPanel.vue";
 import QuoteSourceBadge from "../components/QuoteSourceBadge.vue";
+import BarSourceBadge from "../components/BarSourceBadge.vue";
 import TradeDetailModal from "../components/TradeDetailModal.vue";
 import ProtectiveOrderModal from "../components/ProtectiveOrderModal.vue";
 import OrderConfirmModal from "../components/OrderConfirmModal.vue";
@@ -117,12 +118,26 @@ function realtimeIntervals(): string[] {
 const quote = computed(() => market.quotes[symbol.value] ?? null);
 const instrument = computed(() => market.instruments.find((i) => i.symbol === symbol.value) ?? null);
 const bars = computed(() => market.bars[`${symbol.value}@${interval.value}`] ?? []);
-/** 末根 partial（后端仅 day 缺窗口首根时标记）：open/high/low/volume 可能失真，
- *  只能展示，不得当作完整日 K。完整 day final / 官方日线到达后标记消失。 */
-const barPartial = computed(() => {
-  const last = bars.value[bars.value.length - 1];
-  return interval.value === "day" && last?.partial === true;
+/** 末根 bar（可能来自 REST 历史或 SSE canonical）：来源徽标只读这一根。
+ *  CTP-E：partial 不单独占用第二个徽标，由 BarSourceBadge 在同一徽标的
+ *  note/tooltip 内说明（按周期给出「N 分钟数据不完整」），工具栏只保留一个来源徽标。 */
+const lastBar = computed(() => bars.value[bars.value.length - 1] ?? null);
+/** canonical 冲突/落盘跳过事件（本品种）：非阻塞提示，可关闭；切换品种重置。 */
+const barEventNotice = computed(() => market.barEvents[symbol.value] ?? null);
+const barEventOpen = ref(true);
+watch(symbol, () => {
+  barEventOpen.value = true;
 });
+
+/** 事件时间只做展示截断；非法值原样回显（不伪造时间）。 */
+function shortEventTs(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(
+    date.getMinutes(),
+  )}:${pad(date.getSeconds())}`;
+}
 
 /** 分时数据：历史 1m bars 填充到订阅前 + 实时 tick 接续（F-72）。
  * ⚠️ 不能只画订阅后的 tick——夜盘 21:00 到页面打开前左侧会整段空白。
@@ -786,16 +801,12 @@ onUnmounted(() => {
             </button>
           </div>
           <div class="toolbar-actions">
-            <n-tag
-              v-if="barPartial"
-              size="tiny"
-              :bordered="false"
-              type="warning"
-              data-testid="bar-partial-hint"
-              title="当日 1m 缺窗口首根，开高低/成交量可能不完整；收盘后由完整日线覆盖"
-            >
-              日线数据不完整
-            </n-tag>
+            <BarSourceBadge
+              v-if="chartMode === 'kline'"
+              :row="lastBar"
+              :environment="environment"
+              :interval="interval"
+            />
             <span v-if="protectiveCount > 0" class="toolbar-note num">保护中 {{ protectiveCount }}</span>
             <n-button
               size="tiny"
@@ -814,6 +825,24 @@ onUnmounted(() => {
             </n-button>
           </div>
         </div>
+
+        <!-- CTP-E：canonical 冲突/落盘跳过只做详情页非阻塞提示，不新增轮询 -->
+        <n-alert
+          v-if="chartMode === 'kline' && barEventNotice && barEventOpen"
+          type="warning"
+          :bordered="false"
+          closable
+          class="chart-event-hint"
+          data-testid="bar-event-hint"
+          @close="barEventOpen = false"
+        >
+          {{ barEventNotice.text }}
+          <span class="text-tertiary">
+            （{{ barEventNotice.symbol }}
+            <template v-if="barEventNotice.interval"> · {{ barEventNotice.interval }}</template>
+            <template v-if="barEventNotice.ts"> · {{ shortEventTs(barEventNotice.ts) }}</template>）
+          </span>
+        </n-alert>
 
         <TimeShareChart
           v-if="chartMode === 'timeshare'"
@@ -989,18 +1018,24 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 12px;
+  flex-wrap: wrap;
+  row-gap: 8px;
   margin-bottom: 10px;
 }
 .mode-switch,
 .period-chips {
   display: flex;
   gap: 4px;
+  flex-wrap: wrap;
 }
 .toolbar-actions {
   margin-left: auto;
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
 }
 .toolbar-note {
   font-size: 11px;
@@ -1029,6 +1064,10 @@ onUnmounted(() => {
   justify-content: center;
   height: 460px;
   font-size: 13px;
+}
+.chart-event-hint {
+  margin-bottom: 8px;
+  font-size: 12px;
 }
 .chart-mark-error {
   display: flex;
@@ -1062,6 +1101,32 @@ onUnmounted(() => {
 @media (max-width: 1100px) {
   .symbol-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+/* CTP-E 工具栏窄屏：来源徽标 note 在 ≤900 收起（信息保留在 tag tooltip），
+   ≤760 时工具栏动作整行换行，来源徽标/保护中计数/保护单按钮互不挤压。 */
+@media (max-width: 900px) {
+  .chart-toolbar {
+    align-items: flex-start;
+  }
+  .toolbar-actions {
+    margin-left: 0;
+    width: 100%;
+    justify-content: flex-start;
+  }
+  .toolbar-actions :deep(.bs-note) {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  .chart-toolbar {
+    gap: 8px;
+  }
+  .toolbar-actions > * {
+    flex: 0 0 auto;
+  }
+  .toolbar-note {
+    white-space: nowrap;
   }
 }
 </style>

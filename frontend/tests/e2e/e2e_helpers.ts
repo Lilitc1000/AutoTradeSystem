@@ -227,6 +227,15 @@ export interface MockProtectiveRow {
   status: "ARMED" | "TRIGGERED" | "EXECUTING" | "FILLED" | "CANCELLED" | "REJECTED";
   created_by: string;
   triggered_at: string | null;
+  /** CTP-D：触发来源（CTP-D 后端返回；未触发为 null/缺失）。 */
+  trigger_quote_source?: "ctp" | "tq_fallback" | null;
+  trigger_quote_ts?: string | null;
+  /** CTP-E：最近一次风控判定（后端并行补齐；可选）。 */
+  last_risk_rule?: string | null;
+  last_risk_severity?: string | null;
+  last_risk_detail?: string | null;
+  severity?: string | null;
+  detail?: string | null;
   executed_order_id: string | null;
   error: string | null;
   created_at: string;
@@ -260,6 +269,8 @@ export function mockProtectiveRow(overrides: Partial<MockProtectiveRow> = {}): M
     status: "ARMED",
     created_by: "e2e",
     triggered_at: null,
+    trigger_quote_source: null,
+    trigger_quote_ts: null,
     executed_order_id: null,
     error: null,
     created_at: "2026-01-01T09:00:00",

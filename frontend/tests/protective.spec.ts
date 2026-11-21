@@ -6,11 +6,17 @@ import {
   buildContractOptions,
   canEditProtectivePrice,
   isAlignedToTick,
+  isProtectiveTriggered,
   newOcoGroup,
   positionSummaryFor,
+  protectiveAlertText,
+  protectiveRiskInfo,
+  protectiveRiskType,
   symbolOfContract,
   tickPrecision,
   triggerBounds,
+  triggerQuoteSourceLabel,
+  triggerQuoteSourceType,
   validateProtectiveQuantity,
   validateTriggerPrice,
 } from "../src/lib/protective";
@@ -206,5 +212,60 @@ describe("canEditProtectivePrice（列表与 K 线拖线同源）", () => {
     expect(canEditProtectivePrice({ ...base, trailing_mode: "PERCENT" })).toBe(false);
     expect(canEditProtectivePrice({ ...base, status: "TRIGGERED" })).toBe(false);
     expect(canEditProtectivePrice({ ...base, status: "CANCELLED" })).toBe(false);
+  });
+});
+
+describe("CTP-E 保护单触发来源", () => {
+  it("未触发（ARMED）不显示 CTP/TQ，只显示未触发", () => {
+    expect(triggerQuoteSourceLabel(null, "ARMED")).toBe("未触发");
+    // 即使残留来源字段，ARMED 也不得显示为已触发
+    expect(triggerQuoteSourceLabel("ctp", "ARMED")).toBe("未触发");
+    expect(triggerQuoteSourceType("ctp")).toBe("success");
+  });
+
+  it("触发来源区分 CTP 与 TQ 回退（回退黄色）", () => {
+    expect(triggerQuoteSourceLabel("ctp", "TRIGGERED")).toBe("CTP");
+    expect(triggerQuoteSourceLabel("tq_fallback", "TRIGGERED")).toBe("TQ 回退");
+    expect(triggerQuoteSourceType("tq_fallback")).toBe("warning");
+    expect(triggerQuoteSourceType(null)).toBe("default");
+    expect(isProtectiveTriggered("ARMED")).toBe(false);
+    expect(isProtectiveTriggered("TRIGGERED")).toBe(true);
+  });
+
+  it("已触发但来源缺失显示「来源未记录」，撤销/失败不冒充未触发", () => {
+    expect(triggerQuoteSourceLabel(null, "TRIGGERED")).toBe("来源未记录");
+    expect(triggerQuoteSourceLabel(undefined, "EXECUTING")).toBe("来源未记录");
+    expect(triggerQuoteSourceLabel(null, "FILLED")).toBe("来源未记录");
+    expect(triggerQuoteSourceLabel(null, "CANCELLED")).toBe("—");
+    expect(triggerQuoteSourceLabel(null, "REJECTED")).toBe("—");
+  });
+
+  it("最近风控判定：last_risk_* 优先，severity/detail 兜底，未知码原样回显", () => {
+    const risk = protectiveRiskInfo({
+      last_risk_rule: "PROTECTIVE_TD_UNAVAILABLE",
+      last_risk_severity: "P0",
+      last_risk_detail: "TD 健康检查失败",
+    });
+    expect(risk.label).toBe("TD 不可用");
+    expect(risk.severity).toBe("P0");
+    expect(risk.detail).toBe("TD 健康检查失败");
+    expect(protectiveRiskType(risk.severity)).toBe("error");
+    expect(protectiveRiskType("P1")).toBe("warning");
+    expect(protectiveRiskType(null)).toBe("default");
+
+    const fallback = protectiveRiskInfo({ severity: "P1", detail: "TQ 过期", last_risk_rule: "OTHER" });
+    expect(fallback.label).toBe("OTHER");
+    expect(fallback.severity).toBe("P1");
+    expect(fallback.detail).toBe("TQ 过期");
+    expect(protectiveRiskInfo({}).label).toBeNull();
+  });
+
+  it("P0 原因码映射 TD/TQ/无 CTP，未知码不编造", () => {
+    expect(protectiveAlertText("PROTECTIVE_TD_UNAVAILABLE")).toContain("TD 不可用");
+    expect(protectiveAlertText("PROTECTIVE_QUOTE_UNAVAILABLE")).toContain("无 CTP");
+    expect(protectiveAlertText("PROTECTIVE_FALLBACK_REJECTED")).toContain("TQ 过期");
+    expect(protectiveAlertText("PROTECTIVE_QUOTE_FALLBACK")).toContain("TQ 回退");
+    expect(protectiveAlertText("SOMETHING_ELSE")).toBeNull();
+    expect(protectiveAlertText(null)).toBeNull();
   });
 });

@@ -38,6 +38,10 @@ import {
   eventSummary,
   eventTimes,
   eventTypeOptions,
+  barSourceAlertText,
+  barSourceLabel,
+  barSourceTagType,
+  barBlockedReasonText,
   machineStateLabel,
   monitorStats,
   phaseTagText,
@@ -538,6 +542,7 @@ function eventTimeText(event: StrategyStateEvent): string {
             <span>当前阶段</span>
             <span>状态机</span>
             <span>原因</span>
+            <span>本次 / 最近 bar</span>
             <span>持仓</span>
             <span>最后更新</span>
             <span class="actions-head">操作</span>
@@ -579,6 +584,52 @@ function eventTimeText(event: StrategyStateEvent): string {
             <span class="reason-cell">
               <template v-if="row.reasonDeclared">{{ row.reason?.trim() || "—" }}</template>
               <span v-else class="undeclared">未声明</span>
+            </span>
+            <span class="bar-source-cell">
+              <n-tag
+                v-if="row.barSourceDeclared"
+                size="tiny"
+                :bordered="false"
+                :type="barSourceTagType(row.barSource)"
+                :title="row.lastBarText !== '—' ? `本次评估来源；最近 bar ${row.lastBarText}` : undefined"
+                :data-testid="`monitor-bar-source-${row.symbol}-${row.ruleId}`"
+              >
+                {{ barSourceLabel(row.barSource) }}
+              </n-tag>
+              <span v-else class="undeclared" title="后端未返回 bar_source，不伪造来源">未声明</span>
+              <span
+                class="bar-ts num"
+                :data-testid="`monitor-last-bar-${row.symbol}-${row.ruleId}`"
+              >
+                最近 bar {{ row.lastBarTs ? shortTime(row.lastBarTs) : row.lastBarText }}
+                <template v-if="row.lastBarSource">
+                  · 来源
+                  <n-tag
+                    size="tiny"
+                    :bordered="false"
+                    :type="barSourceTagType(row.lastBarSource)"
+                    :data-testid="`monitor-last-bar-source-${row.symbol}-${row.ruleId}`"
+                  >
+                    {{ barSourceLabel(row.lastBarSource) }}
+                  </n-tag>
+                </template>
+              </span>
+              <span
+                v-if="barBlockedReasonText(row.barBlockedReason)"
+                class="bar-gap-hint"
+                :title="row.barBlockedReason ?? undefined"
+                :data-testid="`monitor-bar-blocked-${row.symbol}-${row.ruleId}`"
+              >
+                {{ barBlockedReasonText(row.barBlockedReason) }}
+              </span>
+              <span
+                v-if="barSourceAlertText(row.reason)"
+                class="bar-gap-hint"
+                :title="barSourceAlertText(row.reason) ?? undefined"
+                :data-testid="`monitor-bar-paused-${row.symbol}-${row.ruleId}`"
+              >
+                bar 源暂停
+              </span>
             </span>
             <span class="position-cell" :class="{ 'is-empty': !row.hasPosition }">{{ row.positionText }}</span>
             <span class="num muted">{{ shortTime(row.updatedAt) }}</span>
@@ -769,13 +820,13 @@ function eventTimeText(event: StrategyStateEvent): string {
 .monitor-row {
   display: grid;
   grid-template-columns:
-    120px 70px 120px 80px 96px 96px minmax(140px, 1fr) minmax(120px, 0.8fr)
-    120px 84px;
+    120px 70px 120px 80px 96px 96px minmax(140px, 1fr) minmax(150px, 1.1fr)
+    minmax(120px, 0.8fr) 120px 84px;
   gap: 8px;
   align-items: center;
   padding: 8px 10px;
   border-bottom: 1px solid var(--border);
-  min-width: 980px;
+  min-width: 1160px;
   font-size: 12px;
 }
 .monitor-row:last-child {
@@ -819,6 +870,26 @@ function eventTimeText(event: StrategyStateEvent): string {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.bar-source-cell {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.bar-gap-hint {
+  color: var(--warn);
+  font-size: 11px;
+}
+.bar-ts {
+  flex-basis: 100%;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  line-height: 1.6;
+  white-space: normal;
+}
+.bar-ts :deep(.n-tag) {
+  vertical-align: middle;
 }
 .position-cell {
   color: var(--text-primary);

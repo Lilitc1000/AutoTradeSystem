@@ -189,20 +189,68 @@ describe("日线 partial 提示", () => {
     ...overrides,
   });
 
-  it("day forming 缺首根（partial）时显示数据不完整提示", async () => {
+  it("day forming 缺首根（partial）时在来源徽标 note 内提示，不再出现第二个 partial tag", async () => {
     currentBars = [dayBar({ partial: true })];
     const wrapper = await mountView();
 
-    expect(wrapper.find('[data-testid="bar-partial-hint"]').exists()).toBe(true);
+    const note = wrapper.get('[data-testid="bar-source-note"]');
+    expect(note.text()).toContain("日线数据不完整");
+    expect(wrapper.find('[data-testid="bar-partial-hint"]').exists()).toBe(false);
+    expect(wrapper.findAll('[data-testid="bar-source-tag"]')).toHaveLength(1);
   });
 
   it("完整 day forming / final 不显示 partial 提示", async () => {
     currentBars = [dayBar()];
     const wrapper = await mountView();
-    expect(wrapper.find('[data-testid="bar-partial-hint"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="bar-source-note"]').text()).not.toContain("不完整");
 
     currentBars = [dayBar({ final: true })];
     const wrapperFinal = await mountView();
-    expect(wrapperFinal.find('[data-testid="bar-partial-hint"]').exists()).toBe(false);
+    expect(wrapperFinal.get('[data-testid="bar-source-note"]').text()).not.toContain("不完整");
+  });
+});
+
+describe("K 线 bar 来源/完整性徽标（CTP-E）", () => {
+  const klineBar = (overrides: Record<string, unknown> = {}) => ({
+    ts: "2026-11-21T00:00:00",
+    open: 3500,
+    high: 3518,
+    low: 3490,
+    close: 3510,
+    volume: 40,
+    open_interest: 1000,
+    final: true,
+    ...overrides,
+  });
+
+  it("LIVE canonical 为 TQ 时显示「TQ 回退」，不得显示 CTP", async () => {
+    currentBars = [klineBar({ source: "tq" })];
+    const wrapper = await mountView();
+
+    const badge = wrapper.get('[data-testid="bar-source-badge"]');
+    const tag = badge.get('[data-testid="bar-source-tag"]');
+    expect(tag.text()).toBe("TQ 回退");
+    expect(tag.text()).not.toContain("CTP");
+  });
+
+  it("CTP canonical 显示 CTP；REST 历史无 source 显示历史", async () => {
+    currentBars = [klineBar({ source: "ctp" })];
+    const ctp = await mountView();
+    expect(ctp.get('[data-testid="bar-source-tag"]').text()).toBe("CTP");
+
+    currentBars = [klineBar()];
+    const history = await mountView();
+    expect(history.get('[data-testid="bar-source-tag"]').text()).toBe("历史");
+  });
+
+  it("partial 提示按周期扩展（30m 不再固定写「日线」）", async () => {
+    currentBars = [klineBar({ partial: true })];
+    const wrapper = await mountView();
+    await wrapper.findAll(".period-chips button").find((b) => b.text() === "30分")!.trigger("click");
+    await flushPromises();
+
+    const note = wrapper.get('[data-testid="bar-source-note"]');
+    expect(note.text()).toContain("30 分钟数据不完整");
+    expect(wrapper.findAll('[data-testid="bar-source-tag"]')).toHaveLength(1);
   });
 });

@@ -18,7 +18,7 @@
  *     同 ts 只接受更实时的 close，并保留 partial 标记给页面提示。
  */
 
-import type { BarRow } from "../api/market";
+import type { BarRow, BarSource } from "../api/market";
 
 /** 单个 key（`${symbol}@${interval}`）的 K 线内存上限。
  *  REST 与 SSE 都遵守；页面长期停留时 1m 序列会持续追加，必须封顶。 */
@@ -53,8 +53,30 @@ export interface RealtimeBarPayload {
   volume?: number | string;
   open_interest?: number | string | null;
   final?: boolean | null;
-  /** true = day forming 缺窗口首根（后端 2026-11-17）：open/high/low/volume 可能失真。 */
+  /** 缺首根/不完整（后端 2026-11-17 day；CTP-E 起其他周期也可能）→ 只展示。 */
   partial?: boolean | null;
+  /** tick 兜底行（只展示、不驱动策略）。 */
+  provisional?: boolean | null;
+  /** 该根 bar 单源：ctp|tq|tick|tdx|legacy（未知值不猜，丢弃）。 */
+  source?: string | null;
+  /** CTP 源 bar 的账号/合约；非 CTP 行缺失。 */
+  account_id?: number | null;
+  contract?: string | null;
+}
+
+/** 后端 source 值收窄；未知值返回 null（fail-closed，不把脏值当来源展示）。 */
+export function normalizeBarSource(value: unknown): BarSource | null {
+  if (typeof value !== "string") return null;
+  const key = value.trim().toLowerCase();
+  if (key === "ctp" || key === "tq" || key === "tick" || key === "tdx" || key === "legacy") {
+    return key;
+  }
+  return null;
+}
+
+function _accountId(value: unknown): number | null {
+  const parsed = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
+  return typeof parsed === "number" && Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
 /** 合并结果：`bars`/`finalized` 均为新对象或原引用；null = 本次不改。 */
@@ -83,7 +105,13 @@ function _sameBar(left: BarRow, right: BarRow): boolean {
     left.low === right.low &&
     left.close === right.close &&
     left.volume === right.volume &&
-    left.open_interest === right.open_interest
+    left.open_interest === right.open_interest &&
+    // 来源/临时态也是展示信息：tick provisional → TQ final 值相同也必须刷新徽标。
+    left.source === right.source &&
+    left.provisional === right.provisional &&
+    left.partial === right.partial &&
+    left.account_id === right.account_id &&
+    left.contract === right.contract
   );
 }
 
@@ -106,8 +134,16 @@ export function realtimeBarRow(payload: RealtimeBarPayload): BarRow | null {
     volume: volume === null ? 0 : volume,
     open_interest: openInterest,
   };
-  // 只在显式 partial 时带字段：REST/普通 forming 行保持原结构（不污染相等比较）
+  // 只在显式 true 时带字段：REST/普通 forming 行保持原结构（不污染相等比较）
   if (payload.partial === true) row.partial = true;
+  if (payload.provisional === true) row.provisional = true;
+  const source = normalizeBarSource(payload.source);
+  if (source !== null) row.source = source;
+  const accountId = _accountId(payload.account_id);
+  if (accountId !== null) row.account_id = accountId;
+  if (typeof payload.contract === "string" && payload.contract.trim() !== "") {
+    row.contract = payload.contract;
+  }
   return row;
 }
 
@@ -146,10 +182,23 @@ export function applyRealtimeBar(
       // 1m 聚合值；只接受更实时的 close，并保留/继承 partial 标记。
       const patched: BarRow = { ...previous, close: incoming.close };
       if (previous.partial === true) patched.partial = true;
+      // partial 只补缺失的来源元信息；已有的 source/contract 不覆盖，价格字段不动。
+      if (patched.source === undefined || patched.source === null) {
+        if (incoming.source !== undefined) patched.source = incoming.source;
+      }
+      if (!patched.contract && incoming.contract) patched.contract = incoming.contract;
       if (_sameBar(previous, patched)) return null;
       const next = [...bars];
       next[index] = patched;
       return { bars: next, finalized: new Set(finalized) };
+    }
+    // 旧后端 forming 帧可能不带 source：保留已加载行的单源标记，避免徽标退回「历史」。
+    if (incoming.source === undefined && previous.source !== undefined) {
+      incoming.source = previous.source;
+    }
+    if (!incoming.contract && previous.contract) incoming.contract = previous.contract;
+    if (incoming.account_id == null && previous.account_id != null) {
+      incoming.account_id = previous.account_id;
     }
     if (_sameBar(previous, incoming)) {
       // 内容相同：final 首次到达仍需登记（其余字段不触发重绘）。

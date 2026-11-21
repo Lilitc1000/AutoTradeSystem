@@ -43,7 +43,18 @@ import { useMarketStore } from "../stores/market";
 import { errorText } from "../lib/errors";
 import { fmt } from "../lib/order";
 import { isActiveRollStatus, rollMarkKind, type RollMarkKind } from "../lib/roll_marks";
-import { alignToTick, canEditProtectivePrice, tickPrecision, validateTriggerPrice } from "../lib/protective";
+import {
+  alignToTick,
+  canEditProtectivePrice,
+  isProtectiveTriggered,
+  protectiveAlertText,
+  protectiveRiskInfo,
+  protectiveRiskType,
+  tickPrecision,
+  triggerQuoteSourceLabel,
+  triggerQuoteSourceType,
+  validateTriggerPrice,
+} from "../lib/protective";
 
 const message = useMessage();
 const accounts = useTradeAccountsStore();
@@ -128,6 +139,11 @@ function statusType(status: ProtectiveStatus): "default" | "success" | "warning"
 
 function kindLabel(kind: ProtectiveKind): string {
   return kind === "STOP_LOSS" ? "止损" : "止盈";
+}
+
+/** 最近一次风控判定（可选字段；缺失时整块不渲染，不伪造原因）。 */
+function riskOf(row: ProtectiveOrderView) {
+  return protectiveRiskInfo(row);
 }
 
 function directionLabel(direction: string): string {
@@ -641,6 +657,7 @@ onUnmounted(() => {
             <thead>
               <tr>
                 <th>状态</th>
+                <th>触发来源</th>
                 <th>合约</th>
                 <th>方向</th>
                 <th>类型</th>
@@ -658,6 +675,56 @@ onUnmounted(() => {
                   <n-tag size="small" :bordered="false" :type="statusType(row.status)">
                     {{ statusLabel(row.status) }}
                   </n-tag>
+                  <div
+                    v-if="protectiveAlertText(row.error)"
+                    class="p0-hint"
+                    :title="row.error ?? undefined"
+                    data-testid="protective-alert-reason"
+                  >
+                    {{ protectiveAlertText(row.error) }}
+                  </div>
+                  <div
+                    v-if="riskOf(row).label"
+                    class="risk-hint"
+                    :title="riskOf(row).detail ?? riskOf(row).rule ?? undefined"
+                    data-testid="protective-risk-reason"
+                  >
+                    <n-tag
+                      v-if="riskOf(row).severity"
+                      size="tiny"
+                      :bordered="false"
+                      :type="protectiveRiskType(riskOf(row).severity)"
+                    >
+                      {{ riskOf(row).severity }}
+                    </n-tag>
+                    <span class="risk-label">{{ riskOf(row).label }}</span>
+                    <span v-if="riskOf(row).detail" class="risk-detail">{{ riskOf(row).detail }}</span>
+                  </div>
+                </td>
+                <td data-testid="protective-trigger-source">
+                  <n-tag
+                    v-if="isProtectiveTriggered(row.status) && row.trigger_quote_source"
+                    size="tiny"
+                    :bordered="false"
+                    :type="triggerQuoteSourceType(row.trigger_quote_source)"
+                  >
+                    {{ triggerQuoteSourceLabel(row.trigger_quote_source, row.status) }}
+                  </n-tag>
+                  <n-tag
+                    v-else-if="isProtectiveTriggered(row.status)"
+                    size="tiny"
+                    :bordered="false"
+                    type="warning"
+                    data-testid="protective-trigger-missing"
+                  >
+                    {{ triggerQuoteSourceLabel(row.trigger_quote_source, row.status) }}
+                  </n-tag>
+                  <span v-else class="dim">
+                    {{ triggerQuoteSourceLabel(row.trigger_quote_source, row.status) }}
+                  </span>
+                  <div v-if="row.trigger_quote_ts" class="dim num">
+                    {{ formatTime(row.trigger_quote_ts) }}
+                  </div>
                 </td>
                 <td class="contract">
                   <div>{{ row.contract }}</div>
@@ -727,6 +794,11 @@ onUnmounted(() => {
               </tr>
             </tbody>
           </table>
+        </div>
+        <div class="table-hint" data-testid="protective-source-hint">
+          触发来源只展示已受理订单的触发快照；保护中（ARMED）固定「未触发」，
+          已触发但来源缺失显示「来源未记录」。
+          P0 原因：TD 不可用 / TQ 过期 / 无 CTP（由风控事件记录，页面只展示已落库原因）。
         </div>
       </n-card>
 
@@ -873,6 +945,26 @@ onUnmounted(() => {
 .up { color: var(--up); }
 .down { color: var(--down); }
 .error-hint { color: var(--error, #e5484d); font-size: 11px; cursor: help; }
+.p0-hint { color: var(--warn); font-size: 11px; margin-top: 2px; }
+.risk-hint {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--warn);
+}
+.risk-label { font-weight: 500; }
+.risk-detail {
+  flex-basis: 100%;
+  color: var(--text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 220px;
+}
+.table-hint { font-size: 11px; color: var(--text-tertiary); margin-top: 8px; }
 .empty-block {
   display: flex;
   align-items: center;

@@ -34,6 +34,14 @@ export interface MonitorRow {
   updatedAt: string | null;
   lastEventSeq: number;
   lastBarText: string;
+  /** CTP-C：最近评估 bar 来源（ctp|tq|tq_fallback）；null = 后端未声明。 */
+  barSource: string | null;
+  barSourceDeclared: boolean;
+  /** CTP-E：最近一根 bar 的来源/时间（规则级优先，品种级兜底）；后端旧响应为 null。 */
+  lastBarSource: string | null;
+  lastBarTs: string | null;
+  /** CTP-E：bar 源暂停原因码（BAR_SOURCE_UNAVAILABLE）；无暂停为 null。 */
+  barBlockedReason: string | null;
 }
 
 export interface MonitorStats {
@@ -100,6 +108,43 @@ export function lastBarText(symbolState: SymbolState, ruleId: string): string {
     .join(" · ");
 }
 
+/** bar 来源文案：只翻译已知值，未知值原样回显（不猜）。 */
+export function barSourceLabel(value: string | null | undefined): string {
+  if (value === null || value === undefined || value === "") return "未声明";
+  if (value === "ctp") return "CTP";
+  if (value === "tq") return "TQ";
+  if (value === "tq_fallback") return "TQ 回退";
+  return value;
+}
+
+/** bar 来源标签色：TQ 回退必须黄色，不得与 CTP 同色。 */
+export function barSourceTagType(
+  value: string | null | undefined,
+): "default" | "info" | "success" | "warning" {
+  if (value === "ctp") return "success";
+  if (value === "tq") return "info";
+  if (value === "tq_fallback") return "warning";
+  return "default";
+}
+
+/** 暂停原因（DATA_GAP reason_code）：只映射已知码，未知码不编造中文含义。 */
+export function barSourceAlertText(value: string | null | undefined): string | null {
+  if (!value) return null;
+  if (value === "BAR_SOURCE_UNAVAILABLE") {
+    return "bar 来源不可用：CTP/TQ 均无可用 final，已暂停该品种新开仓";
+  }
+  return null;
+}
+
+/** CTP-E：bar 源暂停原因（可见展示）；未知码原样回显，不编造中文含义。 */
+export function barBlockedReasonText(value: string | null | undefined): string | null {
+  if (!value) return null;
+  if (value === "BAR_SOURCE_UNAVAILABLE") {
+    return "bar 源暂停：CTP/TQ 均无可用 final，已阻断新开仓";
+  }
+  return value;
+}
+
 export function shortTime(value: string | null | undefined): string {
   if (!value) return "—";
   const date = new Date(value);
@@ -143,6 +188,13 @@ export function buildMonitorRows(
         updatedAt,
         lastEventSeq: rule?.last_event_seq ?? 0,
         lastBarText: lastBarText(symbolState, ruleId),
+        barSource: rule?.bar_source ?? symbolState.bar_source ?? null,
+        barSourceDeclared:
+          (rule?.bar_source ?? symbolState.bar_source ?? null) !== null ||
+          symbolState.declared?.[`${ruleId}.bar_source`] === true,
+        lastBarSource: rule?.last_bar_source ?? symbolState.last_bar_source ?? null,
+        lastBarTs: rule?.last_bar_ts ?? symbolState.last_bar_ts ?? null,
+        barBlockedReason: rule?.bar_blocked_reason ?? symbolState.bar_blocked_reason ?? null,
       });
     }
   }
@@ -219,6 +271,7 @@ export const EVENT_TYPE_LABEL: Record<string, string> = {
   DATA_GAP_RECOVERED: "数据恢复",
   LATE_BAR_DROPPED: "迟到 bar 丢弃",
   BAR_FINAL_CONFLICT: "bar 冲突",
+  BAR_LATE_SOURCE_DROPPED: "迟到源丢弃",
   RECOVERY_STARTED: "恢复开始",
   RECOVERY_COMPLETED: "恢复完成",
   STATE_INVALID: "状态非法",
@@ -281,6 +334,12 @@ export function eventSummary(event: StrategyStateEvent): string {
     parts.push(`${payload.quantity} 手`);
   }
   if (typeof payload.cancel_reason === "string") parts.push(`取消原因 ${payload.cancel_reason}`);
+  if (typeof payload.bar_source === "string") {
+    parts.push(`bar 来源 ${barSourceLabel(payload.bar_source)}`);
+  }
+  if (typeof payload.reason_code === "string") {
+    parts.push(barSourceAlertText(payload.reason_code) ?? `原因码 ${payload.reason_code}`);
+  }
   const price = payload.price ?? payload.fill_price ?? payload.avg_price;
   if (typeof price === "string" || typeof price === "number") {
     // 成交价可核对：与执行开盘时间、信号 bar 时间同屏展示。

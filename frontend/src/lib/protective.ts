@@ -232,3 +232,93 @@ export function newOcoGroup(now = Date.now(), rand = Math.random): string {
     .padStart(4, "0");
   return `oco-${now.toString(36)}-${suffix}`;
 }
+
+/** 保护单触发行情来源（CTP-D）：只接受后端允许的两个值。 */
+export type TriggerQuoteSource = "ctp" | "tq_fallback";
+
+/** 触发来源文案：ARMED 固定「未触发」；已触发但来源缺失显示「来源未记录」，
+ *  不得把 null 说成 CTP 或「未触发」。 */
+export function triggerQuoteSourceLabel(
+  source: string | null | undefined,
+  status?: string,
+): string {
+  if (status === "ARMED") return "未触发";
+  if (source === "ctp") return "CTP";
+  if (source === "tq_fallback") return "TQ 回退";
+  if (status && isProtectiveTriggered(status)) return "来源未记录";
+  return "—";
+}
+
+/** 来源标签色：TQ 回退必须是黄色，与 CTP 区分。 */
+export function triggerQuoteSourceType(
+  source: string | null | undefined,
+): "default" | "success" | "warning" {
+  if (source === "ctp") return "success";
+  if (source === "tq_fallback") return "warning";
+  return "default";
+}
+
+/** P0/P1 风控原因码 → 中文（只映射保护单已知码；未知码不编造）。 */
+const PROTECTIVE_ALERT_TEXT: Record<string, string> = {
+  PROTECTIVE_TD_UNAVAILABLE: "TD 不可用：保持保护中，无法报单",
+  PROTECTIVE_QUOTE_UNAVAILABLE: "无可用报价：无 CTP 且 TQ 过期/缺失",
+  PROTECTIVE_FALLBACK_REJECTED: "TQ 回退被拒：TQ 过期/合约不符/已收盘",
+  PROTECTIVE_QUOTE_FALLBACK: "TQ 回退（≤5s，reduce-only）",
+};
+
+/** 从行 error/风控事件文本中匹配保护单原因码；未匹配返回 null（不猜测）。 */
+export function protectiveAlertText(value: string | null | undefined): string | null {
+  if (!value) return null;
+  for (const [code, text] of Object.entries(PROTECTIVE_ALERT_TEXT)) {
+    if (value.includes(code)) return text;
+  }
+  return null;
+}
+
+/** CTP-E：最近一次保护单风控判定（后端并行补 last_risk_*；旧响应缺失为 null）。 */
+const PROTECTIVE_RISK_LABEL: Record<string, string> = {
+  PROTECTIVE_TD_UNAVAILABLE: "TD 不可用",
+  PROTECTIVE_QUOTE_UNAVAILABLE: "无 CTP / TQ 过期",
+  PROTECTIVE_FALLBACK_REJECTED: "TQ 回退被拒",
+  PROTECTIVE_QUOTE_FALLBACK: "TQ 回退（reduce-only）",
+};
+
+export interface ProtectiveRiskInfo {
+  rule: string | null;
+  severity: string | null;
+  detail: string | null;
+  /** 已知原因码的中文短标签；未知码原样回显，不编造。 */
+  label: string | null;
+}
+
+export function protectiveRiskInfo(row: {
+  last_risk_rule?: string | null;
+  last_risk_severity?: string | null;
+  last_risk_detail?: string | null;
+  severity?: string | null;
+  detail?: string | null;
+}): ProtectiveRiskInfo {
+  const rule = row.last_risk_rule ?? null;
+  const severity = row.last_risk_severity ?? row.severity ?? null;
+  const detail = row.last_risk_detail ?? row.detail ?? null;
+  return {
+    rule,
+    severity,
+    detail,
+    label: rule ? (PROTECTIVE_RISK_LABEL[rule] ?? rule) : null,
+  };
+}
+
+/** 风控严重度标签色：P0 红 / P1 黄 / 其他灰。 */
+export function protectiveRiskType(
+  severity: string | null | undefined,
+): "default" | "warning" | "error" {
+  if (severity === "P0") return "error";
+  if (severity === "P1") return "warning";
+  return "default";
+}
+
+/** 行是否已触发/执行（仅用于展示判断；ARMED 绝不显示「已触发」）。 */
+export function isProtectiveTriggered(status: string): boolean {
+  return status === "TRIGGERED" || status === "EXECUTING" || status === "FILLED";
+}

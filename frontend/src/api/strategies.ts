@@ -295,6 +295,13 @@ export interface SymbolRuleState {
   error_state: string;
   data_gap: boolean;
   last_bars: Record<string, string>;
+  /** CTP-C：本次/最近评估的 bar 来源（ctp|tq|tq_fallback）；旧响应/CUSTOM 未声明时缺失。 */
+  bar_source?: string | null;
+  /** CTP-E：最近一根 bar 的来源/时间；后端并行补齐，旧响应缺失时为 undefined。 */
+  last_bar_source?: string | null;
+  last_bar_ts?: string | null;
+  /** CTP-E：bar 源暂停原因码（如 BAR_SOURCE_UNAVAILABLE）；无暂停为 null/缺失。 */
+  bar_blocked_reason?: string | null;
   last_event_seq: number;
   updated_at: string | null;
 }
@@ -323,6 +330,12 @@ export interface SymbolState {
   position: SymbolPosition | null;
   data_gap: boolean;
   last_bars: Record<string, string>;
+  /** CTP-C：品种级 bar 来源；规则级优先。缺失表示未声明，不得伪造。 */
+  bar_source?: string | null;
+  /** CTP-E：品种级最近 bar 来源/时间与暂停原因；规则级优先，旧响应缺失不伪造。 */
+  last_bar_source?: string | null;
+  last_bar_ts?: string | null;
+  bar_blocked_reason?: string | null;
   rules: Record<string, SymbolRuleState>;
   /** 键为 `rule_id.field`；值为 false 表示该字段未声明。 */
   declared: Record<string, boolean>;

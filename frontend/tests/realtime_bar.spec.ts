@@ -460,3 +460,84 @@ describe("mergeBarsAfterRest：partial 不覆盖正确日 K", () => {
     expect(merged[0].volume).toBe(100);
   });
 });
+
+describe("CTP-E bar payload 来源字段", () => {
+  it("映射 source/provisional/account_id/contract，且不把 quote source 混入", () => {
+    const row = realtimeBarRow(
+      payload({
+        source: "ctp",
+        provisional: false,
+        account_id: 7,
+        contract: "rb2701",
+        partial: false,
+      }),
+    );
+    expect(row).toMatchObject({
+      source: "ctp",
+      account_id: 7,
+      contract: "rb2701",
+    });
+    expect(row?.provisional).toBeUndefined();
+    expect(row?.partial).toBeUndefined();
+  });
+
+  it("tick provisional → TQ final 值相同也刷新来源，清除 provisional", () => {
+    const bars = [
+      bar({
+        ts: "2026-11-13T09:31:00",
+        open: 3002,
+        high: 3008,
+        low: 3000,
+        close: 3006,
+        volume: 12,
+        open_interest: 110,
+        source: "tick",
+        provisional: true,
+      }),
+    ];
+    const update = applyRealtimeBar(
+      bars,
+      payload({ final: true, source: "tq" }),
+      new Set<string>(),
+    );
+    expect(update).not.toBeNull();
+    const last = update!.bars[update!.bars.length - 1];
+    expect(last.source).toBe("tq");
+    expect(last.provisional).toBeUndefined();
+  });
+
+  it("partial 只更新 close，不覆盖完整 OHLCV/source", () => {
+    const bars = [
+      bar({ ts: "2026-11-13T09:31:00", source: "tq", volume: 99 }),
+    ];
+    const update = applyRealtimeBar(
+      bars,
+      payload({
+        final: false,
+        partial: true,
+        source: "tick",
+        open: "1",
+        high: "1",
+        low: "1",
+        close: "3010",
+        volume: "1",
+      }),
+      new Set<string>(),
+    );
+    const last = update!.bars[update!.bars.length - 1];
+    expect(last.close).toBe(3010);
+    expect(last.open).toBe(3000);
+    expect(last.volume).toBe(99);
+    expect(last.source).toBe("tq");
+  });
+
+  it("旧后端 forming 帧不带 source 时保留已加载来源", () => {
+    const bars = [bar({ ts: "2026-11-13T09:31:00", source: "ctp", close: 3002 })];
+    const update = applyRealtimeBar(
+      bars,
+      payload({ final: false, close: "3007" }),
+      new Set<string>(),
+    );
+    expect(update!.bars[update!.bars.length - 1].source).toBe("ctp");
+  });
+});
