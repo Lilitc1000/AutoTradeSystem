@@ -11,16 +11,22 @@ Create Date: 2026-11-21
   当前 seed 的保证金取 registry/catalog 现有近似值（note 标注待校准），不是已校准的券商值；
 - ``source`` 只允许 EXCHANGE_DEFAULT / EXCHANGE_RULE / BROKER_SETTLEMENT / MANUAL，
   不存在 LEGACY / LEGACY_SEED，也不写旧 10 元 / 1 tick 默认；
-- **B2 第一版 seed**：仅常用/主力品种的品种级基础费率，``effective_from=2020-01-01``
+- **B2 第一版 seed**：常用/主力品种的品种级基础费率，``effective_from=2020-01-01``
   （**回溯基准，不是历史逐日精确费率；仅用于相对比较/第一版回测**），
   ``source=EXCHANGE_DEFAULT``；按 symbol 建版本，**不拆合约**，合约/月份/临近交割
   例外只写入 ``note``、不参与计算；合约级拆分留给后续批次；
-- 未 seed 品种首次使用时仍 fail-closed（COST_PROFILE_NOT_FOUND /
-  COST_PROFILE_INCOMPLETE），禁止运行时用近似值冒充；
+- **全品种近似补种（2026-11-21）**：除上述已确认品种外，按
+  ``common/instrument_registry.py::known_symbols()`` 为每个 registry 品种补一条
+  ``source=MANUAL`` 近似 profile（``note`` 明示“近似，不是逐合约官方标准”）；
+  手续费方向为“交易所标准 + 0.01 元/手”：商品默认 3 元/手（开/平昨/平今同），
+  股指按额 0.000023（平今 0.00023）、国债 3 元/手（平今 0），保证金取
+  registry/catalog 近似值。**不得把这些近似行标成 EXCHANGE_DEFAULT**；
+- 只有缺乘数/交易所/有效保证金等无法形成 profile 的品种才跳过（运行时仍
+  fail-closed：COST_PROFILE_NOT_FOUND / COST_PROFILE_INCOMPLETE）；
 - 保证金沿用 ``common/instrument_registry.py`` 的有效值（``_SPECS`` 优先，其次
   ``instrument_catalog.json``；note 已标注待交易所/结算单校准），不在此处另造数字；
-- ``LC/SI/PS/SC`` 缺少可追溯的 registry/catalog 依据（大写 symbol 不在 ``_SPECS``
-  与 catalog），本批**不 seed**，未来补官方保证金后再插版本；
+- catalog 的小写品种（如 ``lc/si/ps/sc``）随 registry 一起补近似行；大写
+  ``LC/SI/PS/SC`` 不在 registry，不 seed；
 - **已应用/已 stamp 的库不会自动补 seed**：部署后执行
   ``PYTHONPATH=src python3 scripts/data/seed_cost_profiles.py`` 幂等补行
   （``ON CONFLICT (symbol, effective_from) DO NOTHING``，不覆盖已有版本）。
@@ -36,6 +42,9 @@ from decimal import Decimal
 
 import sqlalchemy as sa
 from alembic import op
+
+from futures_trading.common.instrument_registry import get_instrument, known_symbols
+from futures_trading.trading.domain.model.instrument import Exchange
 
 revision: str = "a9b8c7d6e5f4"
 down_revision: str | None = "c7d8e9f0a1b2"
@@ -379,6 +388,89 @@ SEED_PROFILES: tuple[dict[str, object], ...] = (
     },
 )
 
+# ---- 全品种近似补种（source=MANUAL，禁止冒充 EXCHANGE_DEFAULT） ----
+APPROX_NOTE = (
+    "全品种近似 seed（近似，不是逐合约官方标准）；交易所标准未逐项核实；"
+    "合约例外未展开；保证金用 catalog 近似"
+)
+_CFFEX_INDEX_SYMBOLS = frozenset({"IF", "IC", "IH", "IM"})
+
+
+def _approx_profile(symbol: str) -> tuple[dict[str, object] | None, str | None]:
+    """生成单品种近似 profile；返回 ``(profile, 跳过原因)``。
+
+    保证金取 registry/catalog 有效值；缺失/越界则跳过并回报，不编造数字。
+    手续费方向为“交易所标准 + 0.01 元/手”的近似，不逐合约展开。
+    """
+    try:
+        instrument = get_instrument(symbol)
+    except KeyError:
+        return None, "registry 缺交易所/乘数元数据"
+    margin = instrument.margin_rate
+    if not (Decimal("0") < margin <= Decimal("1")):
+        return None, f"保证金率不可用（{margin}）"
+    exchange = instrument.exchange
+    row: dict[str, object] = {
+        "symbol": symbol,
+        "exchange": exchange.value,
+        "margin_exchange_rate": margin,
+        "source": "MANUAL",
+        "note": f"{APPROX_NOTE}；保证金取 registry/catalog 的 {margin}（未逐项核实）。",
+    }
+    if exchange is Exchange.CFFEX and symbol.upper() in _CFFEX_INDEX_SYMBOLS:
+        row.update(
+            {
+                "commission_mode": "BY_NOTIONAL",
+                "open_rate": Decimal("0.000023"),
+                "close_rate": Decimal("0.000023"),
+                "close_today_rate": Decimal("0.00023"),
+                "close_yesterday_rate": Decimal("0.000023"),
+            }
+        )
+    elif exchange is Exchange.CFFEX:
+        # 国债：开/平昨 3 元/手、平今 0。
+        row.update(
+            {
+                "commission_mode": "PER_LOT",
+                "open_per_lot": Decimal("3"),
+                "close_per_lot": Decimal("3"),
+                "close_today_per_lot": Decimal("0"),
+                "close_yesterday_per_lot": Decimal("3"),
+            }
+        )
+    else:
+        # 商品默认 3 元/手，开/平昨/平今同价。
+        row.update(
+            {
+                "commission_mode": "PER_LOT",
+                "open_per_lot": Decimal("3"),
+                "close_per_lot": Decimal("3"),
+                "close_today_per_lot": Decimal("3"),
+                "close_yesterday_per_lot": Decimal("3"),
+            }
+        )
+    return row, None
+
+
+def approximate_profiles() -> tuple[list[dict[str, object]], list[str]]:
+    """为 registry 中未被 ``SEED_PROFILES`` 覆盖的品种生成近似 profile。
+
+    返回 ``(profiles, 无法形成 profile 的说明列表)``；调用方必须回报跳过的品种。
+    """
+    seeded = {str(profile["symbol"]) for profile in SEED_PROFILES}
+    profiles: list[dict[str, object]] = []
+    unavailable: list[str] = []
+    for symbol in known_symbols():
+        if symbol in seeded:
+            continue
+        profile, reason = _approx_profile(symbol)
+        if profile is None:
+            unavailable.append(f"{symbol}: {reason}")
+        else:
+            profiles.append(profile)
+    return profiles, unavailable
+
+
 # seed 行的公共列（source/滑点/版本/券商加收按 §4.3 默认口径）。
 _SEED_DEFAULTS: dict[str, object] = {
     "effective_from": SEED_EFFECTIVE_FROM,
@@ -423,15 +515,18 @@ _DEFAULTS_BY_COLUMN: dict[str, object] = {
 }
 
 
+def _seed_row(profile: dict[str, object]) -> dict[str, object]:
+    """展开单条 profile 为完整行（缺省列按契约默认值补 0/NULL）。"""
+    row = {**_SEED_DEFAULTS, **_DEFAULTS_BY_COLUMN, **profile}
+    note = str(row.get("note") or "").rstrip("。")
+    row["note"] = f"{note}；{_BACKFILL_NOTE}" if note else _BACKFILL_NOTE
+    return {column: row.get(column) for column in _SEED_COLUMNS}
+
+
 def _seed_rows() -> list[dict[str, object]]:
-    """展开 SEED_PROFILES 为完整行（缺省列按契约默认值补 0/NULL）。"""
-    rows: list[dict[str, object]] = []
-    for profile in SEED_PROFILES:
-        row = {**_SEED_DEFAULTS, **_DEFAULTS_BY_COLUMN, **profile}
-        note = str(row.get("note") or "").rstrip("。")
-        row["note"] = f"{note}；{_BACKFILL_NOTE}" if note else _BACKFILL_NOTE
-        rows.append({column: row.get(column) for column in _SEED_COLUMNS})
-    return rows
+    """展开已确认 seed + registry 全品种近似 profile（单一真相源）。"""
+    approximate, _ = approximate_profiles()
+    return [_seed_row(profile) for profile in (*SEED_PROFILES, *approximate)]
 
 
 def upgrade() -> None:

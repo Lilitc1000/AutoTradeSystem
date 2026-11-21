@@ -50,7 +50,7 @@
 
 ## 当前阶段（2026-11-21）
 
-- **阶段**：运行态/真实链路验收 → **12 场景实现与复验**。**2026-11-21 摘要：换月 F/G/G3/H 与成本模型离线批次完成（成本 E/T3、换月真实 T3 待交易时段；账号隔离 BLOCKED）；R-23.4 仍 `PARTIAL`，离线完成不升 VD。**S-01～S-12 设计已于 2026-11-07 通过（`inventory.md §六`）；范围与默认取舍已于 2026-11-09 冻结（`wave-12-scene.md §7`）；B1 契约与 R-10 设计已冻结（同文件 §8）。**进度真相以 `wave-12-scene.md §9/§10` 与 `baseline-findings.md §0` 为准**，本文件只做阶段摘要。
+- **阶段**：运行态/真实链路验收 → **12 场景实现与复验**。**2026-11-21 摘要：换月 F/G/G3/H 与成本模型离线批次完成（成本 seed 86 全品种：21 `EXCHANGE_DEFAULT` + 65 `MANUAL` 近似；成本 E/T3、换月真实 T3 待交易时段；账号隔离 BLOCKED）；R-23.4 仍 `PARTIAL`，离线完成不升 VD。**S-01～S-12 设计已于 2026-11-07 通过（`inventory.md §六`）；范围与默认取舍已于 2026-11-09 冻结（`wave-12-scene.md §7`）；B1 契约与 R-10 设计已冻结（同文件 §8）。**进度真相以 `wave-12-scene.md §9/§10` 与 `baseline-findings.md §0` 为准**，本文件只做阶段摘要。
 - **12 场景加速批次（2026-11-09 用户确认）**：按 B0→B1→A→B→C1→C2→D 推进；**R-10 策略级保证金风控纳入 C2**。
 - **W12-A（2026-11-10）**：S-01/S-02/S-11/S-12 + F-11/F-71/F-72 PASS；A UI 返工完成并签收；**已提交 `6d66773`**。
 - **W12-B/C1（2026-11-11）**：代码、后端 reviewer、UI、test、最终 **R0 1489 passed**；保护单策略维护 C08/C09 后端锁死 409 `PROTECTIVE_STRATEGY_MANAGED`；**最终已提交 `7210f1d`**（`f5f4d36`/`c374bdd` 为过程提交，不作最终 hash）；B-002/B-006 CFFEX+INE 实际开平、保护单止损触发/OCO 改价、B-012 双写均通过；331 最终 0 仓。
@@ -77,7 +77,7 @@
   - **E2E 双 lane 与显示修复**：`227ab1d` 落地双 lane（`run_e2e.sh` 排除 `@real-feed`/`@ctp`，`run_e2e_real.sh` 只跑真实标签）、真实行情 lane `market_quotes` **5 passed**、修 sparkline 1970/CTP 覆盖 TQ/tooltip 去重/卡片等高；`9266aee` 修分时 tick 按分钟聚合、列表跨日/Sparkline 过滤、跨日重拉 instruments（Vitest 209 passed）；`ce550b6` 修手工平仓释放 ownership（定向 163 passed）。
   - **F-80-C**：CTP subscribe/unsubscribe 真实协议路径 PASS（`20261119/f80c-1635`，`error_id=0`），LIVE 无行情 UI 按用户决定跳过；**B-018 自动导入仍 BLOCKED**（外部条件）。**统计不变：VD 77 / PARTIAL 13 / IU 35 / MISSING 0 / SUPERSEDED 3 / BLOCKED 1（仅 W-MA-F）/ 合计 129。**
 - **换月落地（2026-11-21，已提交）**：`46e2bdf`（后端 RollPolicy/RollPlan/回测/检测/执行/API）、`258154f`（前端 `/rolls` 页面与人工入口）、`8a1c39a`（换月后 CLOSE 按 ownership 合约报单；原 `git stash@{0}` 已重放并 drop）。**后端已部署 SIM，主库迁移 `c7d8e9f0a1b2`**；门禁 R1 **2493 passed**、MIG **57**、`vue-tsc` 通过、rolls E2E **5 passed**；SIM dry-run 返回 409 `OLD_CONTRACT_NO_POSITION`，无 `roll_plans`/orders/positions 副作用。**2026-11-21 更新：换月 F/G/G3/H 完成**（H 在 `/rolls` 之外，**保护单/策略/持仓/回测详情联动标记已完成**）；**未完成：换月真实 T3（W-RC-R20～R28，待交易时段）、成本 E 真实结算单校准/T3；账号隔离仍 BLOCKED。R-23.4 保持 `PARTIAL`，不得因已提交/已部署/离线完成升 VD。**
-- **交易成本模型离线完成（2026-11-21）**：设计页 `docs/features/trading-cost-model-design.md`，离线批次 **A1/B1/B2/A2/C1/C2/D 完成**——领域内核、费率落库/API、经典+IR 回测接入、前端成本配置页与回测披露、实盘同源；seed **21 品种**、`effective_from=2020-01-01`；门禁 **R1 2678 passed / MIG 71 / 成本配置页 E2E 10 / 回测成本 E2E 4 / `vue-tsc`**。**成本 E（真实结算单校准 ≥3 品种 + T3，W-RC-C17）未做**；成本模型未新增/冻结需求号，**离线完成 ≠ T3/DONE**，见 `backlog.md §1.3`。
+- **交易成本模型离线完成（2026-11-21）**：设计页 `docs/features/trading-cost-model-design.md`，离线批次 **A1/B1/B2/A2/C1/C2/D 完成**——领域内核、费率落库/API、经典+IR 回测接入、前端成本配置页与回测披露、实盘同源；seed **86 全品种**（21 `EXCHANGE_DEFAULT` + 65 `MANUAL` 近似，合约级费率仍近似）、`effective_from=2020-01-01`；门禁 **R1 2678 passed / MIG 72 / 成本配置页 E2E 10 / 回测成本 E2E 4 / `vue-tsc`**。**成本 E（真实结算单校准 ≥3 品种 + T3，W-RC-C17）未做（仍缺真实结算单与合约级精确费率）**；成本模型未新增/冻结需求号，**离线完成 ≠ T3/DONE**，见 `backlog.md §1.3`。
 - **P2-01/P2-02 admin 多账号收口（2026-11-14，已提交 `b24836e`）**：账号/持仓/订单/成交/结算/保护单/摘要默认本人账号；admin 显式 `owner_id` 才看他人且只读（查看他人不切 active、不下单/撤单/改单/保护单写）；`ManualOrderIn`/`CloseTaskIn` 的 `account_id` 必填，前端显式携带。验证：R0 1952 passed；后端定向 377+59 passed + ruff；前端 `vue-tsc` + 414 Vitest passed。U-02 承接的全局布局规范已由 U-15 实施并签收（`2a15cb7`），规则见 `docs/agents/ui.md`「全局布局规范（U-15）」。原 spec/audit 临时页已删除。
 - **维护提交（非 12 场景主线）**：`ea4a306` 对账日志节流、`d69ef71` 日志轮转。
 - **B-013（F-114 窗口边界）**：DONE/PASS（16:00 窗口恢复，trade 对账通过、md CTP tick 恢复）；B-007/B-008 继续 BLOCKED。
@@ -146,7 +146,7 @@
 | 行情中心性能 | 单 `md.quotes.batch`、250ms 合并、K 线 1500/750/3000 窗口、骨架替代全页 spin | ✅ 已提交 `75e73a1`/`4a530e5`（2026-11-18）；真实收盘 + 注入盘中证据 `market-back-lag`；**真实夜盘 `night-live` PASS（1.62 帧/s、hover 1ms、点击 174ms、返回再点 72ms、返回长任务 70ms、K 线 1500/末根实时）→ P2-16 关闭；P2-15 仍 OPEN** |
 | R-23.4 T3 两子场景 + 长稳 soak + 显示/E2E 双 lane（2026-11-20） | 手工平到 0 释放 ownership、外部持仓不接管；keepalive/worker 长稳；行情显示修复；真实行情 lane | 🟡 **R-23.4 两子场景 T3 PASS**（`20261120/r234-limited`、`r234-external`）；**换月当时仅 T1 发现问题（后续 2026-11-21 已提交 `46e2bdf`/`258154f`/`8a1c39a`）、账号隔离 BLOCKED → R-23.4 仍 PARTIAL**；R-23.2 真实断线 BLOCKED；**keepalive/worker soak PASS**（`20261120/*`）；显示修复 `227ab1d`/`9266aee`、手工平仓释放 `ce550b6`；真实 lane `market_quotes` 5 passed |
 | 换月 RollPlan 实现与 SIM 部署（2026-11-21） | 后端 RollPolicy/RollPlan/回测/检测/执行/API；前端 `/rolls`；换月后 CLOSE 按 ownership 合约报单 | 🟢 **已提交并部署 SIM**（`46e2bdf`/`258154f`/`8a1c39a`，迁移 `c7d8e9f0a1b2`；R1 2493 passed、MIG 57、`vue-tsc`、rolls E2E 5 passed；dry-run 409 `OLD_CONTRACT_NO_POSITION` 无副作用）；🟡 **F/G/G3/H 完成（H 含保护单/策略/持仓/回测详情联动标记）；真实 T3 未验（W-RC-R20～R28 待交易时段）、成本 E/T3 未做、账号隔离 BLOCKED → R-23.4 仍 PARTIAL** |
-| 交易成本模型离线（2026-11-21） | 领域 `CostModel`、`instrument_cost_profiles`/API、经典+IR 回测接入、前端成本配置页与回测披露、实盘同源；seed 21 品种 `effective_from=2020-01-01` | 🟢 **离线批次 A1/B1/B2/A2/C1/C2/D 完成**（R1 2678 passed、MIG 71、成本页 E2E 10、回测成本 E2E 4、`vue-tsc`）；🟡 **E 真实结算单校准/T3 未做（W-RC-C17），不新增需求号、不等于 DONE** |
+| 交易成本模型离线（2026-11-21） | 领域 `CostModel`、`instrument_cost_profiles`/API、经典+IR 回测接入、前端成本配置页与回测披露、实盘同源；seed 86 全品种（21 `EXCHANGE_DEFAULT` + 65 `MANUAL` 近似，合约级仍近似）`effective_from=2020-01-01` | 🟢 **离线批次 A1/B1/B2/A2/C1/C2/D 完成**（R1 2678 passed、MIG 72、成本页 E2E 10、回测成本 E2E 4、`vue-tsc`）；🟡 **E 真实结算单校准/T3 未做（W-RC-C17），不新增需求号、不等于 DONE** |
 
 ## 重大架构决策（产品级，变更前需重新评估）
 

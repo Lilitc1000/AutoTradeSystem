@@ -6,7 +6,8 @@
    ``(symbol, effective_from DESC)`` 索引；
 2. **B2 seed**：常用品种的 ``EXCHANGE_DEFAULT`` 品种级基准（数量、关键费率、
    margin、``effective_from=2020-01-01`` 回溯口径、note 官方 URL 与合约例外说明）；
-3. 未 seed 品种不在表内（运行时 fail-closed 由 service 测试覆盖）；
+   其余 registry 品种补 ``source=MANUAL`` 近似行（note 明示非逐合约官方标准）；
+3. 只有无法形成 profile 的品种不在表内（运行时 fail-closed 由 service 测试覆盖）；
 4. 非法行被 DB 约束拒绝（LEGACY 来源、越界保证金、滑点 NONE 非 0、券商低于交易所）；
 5. ``downgrade -1`` 删表，再 ``upgrade head`` 可重建并恢复 seed。
 
@@ -31,6 +32,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from futures_trading.common.instrument_registry import known_symbols
 from tests.conftest import resolve_test_db_url
 
 pytestmark = pytest.mark.db
@@ -42,7 +44,32 @@ _PREVIOUS_REVISION = "c7d8e9f0a1b2"
 _HEAD_REVISION = "f4a5b6c7d8e9"
 _TABLE = "instrument_cost_profiles"
 _MIGRATION_FILE = BACKEND_DIR / "migrations" / "versions" / f"{_REVISION}_instrument_cost_profiles.py"
-_SEED_COUNT = 21
+_SEED_COUNT = 21  # 已确认 EXCHANGE_DEFAULT 品种数
+_CONFIRMED_SYMBOLS = {
+    "rb",
+    "hc",
+    "cu",
+    "ag",
+    "au",
+    "i",
+    "j",
+    "jm",
+    "m",
+    "y",
+    "TA",
+    "MA",
+    "CF",
+    "IF",
+    "IC",
+    "IH",
+    "IM",
+    "T",
+    "TF",
+    "TS",
+    "TL",
+}
+# registry 全品种（含 catalog 小写品种）；无法形成 profile 的品种本次为 0。
+_TOTAL_COUNT = len(known_symbols())
 
 _INSERT = """
 INSERT INTO instrument_cost_profiles (
@@ -158,8 +185,8 @@ async def test_upgrade_creates_table_constraints_and_seed(migration_url: str) ->
     assert await _table_exists(url) is True
     module = _load_migration_module()
     assert len(module.SEED_PROFILES) == _SEED_COUNT
-    # upgrade 即写入品种级 seed，未 seed 品种不在表内（运行时 fail-closed）。
-    assert (await _fetch_all(url, f"SELECT count(*) FROM {_TABLE}"))[0][0] == _SEED_COUNT
+    # upgrade 写入已确认 seed + registry 全品种近似行。
+    assert (await _fetch_all(url, f"SELECT count(*) FROM {_TABLE}"))[0][0] == _TOTAL_COUNT
 
     constraints = {
         row[0]
@@ -195,8 +222,8 @@ async def test_upgrade_creates_table_constraints_and_seed(migration_url: str) ->
     assert "DESC" in index
 
 
-async def test_seed_rows_are_exchange_default_baselines(migration_url: str) -> None:
-    """seed 行统一 source/生效日/滑点/券商加收；note 必须可追溯到官方 URL。"""
+async def test_seed_rows_are_baselines_or_marked_approximate(migration_url: str) -> None:
+    """公共口径一致；EXCHANGE_DEFAULT 可追溯官方，MANUAL 必须明示近似。"""
     url = migration_url
     rows = await _fetch_all(
         url,
@@ -204,19 +231,29 @@ async def test_seed_rows_are_exchange_default_baselines(migration_url: str) -> N
         "slippage_mode, slippage_value, broker_per_lot_fee, note "
         f"FROM {_TABLE} ORDER BY symbol",
     )
-    assert len(rows) == _SEED_COUNT
+    assert len(rows) == _TOTAL_COUNT
+    confirmed = {row.symbol for row in rows if row.source == "EXCHANGE_DEFAULT"}
+    assert confirmed == _CONFIRMED_SYMBOLS
+    assert {row.symbol for row in rows if row.source == "MANUAL"} == (
+        set(known_symbols()) - _CONFIRMED_SYMBOLS
+    )
     for row in rows:
         assert row.effective_from == date(2020, 1, 1), row.symbol
-        assert row.source == "EXCHANGE_DEFAULT", row.symbol
         assert row.version == 1, row.symbol
         assert row.slippage_mode == "NONE", row.symbol
         assert Decimal(row.slippage_value) == Decimal("0"), row.symbol
         assert Decimal(row.broker_per_lot_fee) == Decimal("0.01"), row.symbol
-        assert row.note and "http" in row.note, row.symbol
-        assert "保证金沿用当前 registry 近似值" in row.note, row.symbol
-        assert "待交易所/结算单校准" in row.note, row.symbol
         # 生效日回溯必须显式披露口径，不能被当作历史逐日精确费率。
         assert "回溯基准" in row.note and "相对比较" in row.note, row.symbol
+        if row.source == "EXCHANGE_DEFAULT":
+            assert "http" in row.note, row.symbol
+            assert "保证金沿用当前 registry 近似值" in row.note, row.symbol
+            assert "待交易所/结算单校准" in row.note, row.symbol
+        else:
+            assert row.source == "MANUAL", row.symbol
+            assert "全品种近似 seed" in row.note, row.symbol
+            assert "不是逐合约官方标准" in row.note, row.symbol
+            assert "registry/catalog" in row.note, row.symbol
 
     # 未 seed 品种：表内无行（首次使用由 service 返回 COST_PROFILE_NOT_FOUND）。
     missing = await _fetch_all(
@@ -232,34 +269,15 @@ async def test_seed_key_symbols_rates_margin_and_contract_exceptions(
     url = migration_url
     rows = await _fetch_all(
         url,
-        "SELECT symbol, exchange, commission_mode, open_per_lot, open_rate, close_rate, "
+        "SELECT symbol, exchange, commission_mode, source, open_per_lot, open_rate, close_rate, "
         "close_today_per_lot, close_today_rate, close_yesterday_rate, margin_exchange_rate, note "
         f"FROM {_TABLE}",
     )
     by_symbol = {row.symbol: row for row in rows}
-    assert set(by_symbol) == {
-        "rb",
-        "hc",
-        "cu",
-        "ag",
-        "au",
-        "i",
-        "j",
-        "jm",
-        "m",
-        "y",
-        "TA",
-        "MA",
-        "CF",
-        "IF",
-        "IC",
-        "IH",
-        "IM",
-        "T",
-        "TF",
-        "TS",
-        "TL",
-    }
+    assert set(by_symbol) == set(known_symbols())
+    assert {symbol for symbol in by_symbol if by_symbol[symbol].source == "EXCHANGE_DEFAULT"} == (
+        _CONFIRMED_SYMBOLS
+    )
 
     module = _load_migration_module()
 
@@ -317,16 +335,28 @@ async def test_seed_margins_match_registry(migration_url: str) -> None:
 
     url = migration_url
     rows = await _fetch_all(url, f"SELECT symbol, margin_exchange_rate FROM {_TABLE}")
-    assert len(rows) == _SEED_COUNT
+    assert len(rows) == _TOTAL_COUNT
     for row in rows:
         assert Decimal(row.margin_exchange_rate) == get_instrument(row.symbol).margin_rate, row.symbol
 
-    # 无 registry/catalog 依据的品种不得 seed（禁止编造保证金）。
+    # 无 registry/catalog 依据的大写品种不得 seed（禁止编造保证金）；
+    # catalog 的小写品种（lc/si/ps/sc）随 registry 补近似行。
     missing = await _fetch_all(
         url,
         f"SELECT symbol FROM {_TABLE} WHERE symbol IN ('LC', 'SI', 'PS', 'SC')",
     )
     assert missing == []
+    catalog_lower = await _fetch_all(
+        url,
+        f"SELECT symbol, source FROM {_TABLE} WHERE symbol IN ('lc', 'si', 'ps', 'sc') "
+        "ORDER BY symbol",
+    )
+    assert [(row.symbol, row.source) for row in catalog_lower] == [
+        ("lc", "MANUAL"),
+        ("ps", "MANUAL"),
+        ("sc", "MANUAL"),
+        ("si", "MANUAL"),
+    ]
 
 
 async def test_constraints_reject_invalid_rows(migration_url: str) -> None:
@@ -383,4 +413,4 @@ async def test_downgrade_drops_table_and_reupgrade(migration_url: str) -> None:
     assert await _table_exists(url) is True
     assert await _current_revision(url) == _HEAD_REVISION
     # 重建 upgrade 同样执行 seed（测试库可重复重建）。
-    assert (await _fetch_all(url, f"SELECT count(*) FROM {_TABLE}"))[0][0] == _SEED_COUNT
+    assert (await _fetch_all(url, f"SELECT count(*) FROM {_TABLE}"))[0][0] == _TOTAL_COUNT

@@ -10,6 +10,12 @@
 - 缺行：只补缺行；已有行（含管理员/BROKER_SETTLEMENT 版本）原样保留；
 - 表不存在：fail-closed，提示先执行 ``alembic upgrade head``。
 
+全品种口径（2026-11-21）：已确认的 21 个品种保持 ``source=EXCHANGE_DEFAULT``；
+registry ``known_symbols()`` 中其余品种补 ``source=MANUAL`` 近似行（note 明示
+“近似，不是逐合约官方标准”），保证金取 registry/catalog、手续费按“交易所标准 +
+0.01 元/手”方向近似。缺交易所/乘数/有效保证金而无法形成 profile 的品种跳过并
+在输出中回报，不编造数字。
+
 可重复执行，不会重复插同 ``(symbol, effective_from)``。
 
 用法（从 ``backend/`` 执行）：
@@ -44,11 +50,22 @@ _TABLE = "instrument_cost_profiles"
 
 
 @dataclass(frozen=True)
+class SeedPlan:
+    """待补种计划：总行数、近似行数、无法形成 profile 的品种说明。"""
+
+    rows: list[dict[str, object]]
+    approximate: int
+    unavailable: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class SeedResult:
     """补种结果：inserted + skipped = seed 总行数。"""
 
     inserted: int
     skipped: int
+    approximate: int = 0
+    unavailable: tuple[str, ...] = ()
 
 
 def _load_seed_module() -> ModuleType:
@@ -63,17 +80,34 @@ def _load_seed_module() -> ModuleType:
     return module
 
 
-def seed_rows() -> list[dict[str, object]]:
-    """展开迁移 seed 为完整行（列/顺序由迁移模块统一决定）。"""
+def seed_plan() -> SeedPlan:
+    """展开迁移 seed + registry 全品种近似行（列/顺序由迁移模块统一决定）。"""
     module: Any = _load_seed_module()
-    return list(module._seed_rows())
+    rows = list(module._seed_rows())
+    approximate, unavailable = module.approximate_profiles()
+    return SeedPlan(
+        rows=rows,
+        approximate=len(approximate),
+        unavailable=tuple(unavailable),
+    )
+
+
+def seed_rows() -> list[dict[str, object]]:
+    """展开迁移 seed 为完整行（含全品种近似行）。"""
+    return seed_plan().rows
 
 
 async def seed_missing_profiles(dsn: str | None = None) -> SeedResult:
     """把缺失的 seed 行补进表；返回插入/跳过数量（幂等）。"""
-    rows = seed_rows()
+    plan = seed_plan()
+    rows = plan.rows
     if not rows:
-        return SeedResult(inserted=0, skipped=0)
+        return SeedResult(
+            inserted=0,
+            skipped=0,
+            approximate=plan.approximate,
+            unavailable=plan.unavailable,
+        )
 
     inserted = 0
     engine = create_async_engine(dsn or settings.database_url)
@@ -96,7 +130,12 @@ async def seed_missing_profiles(dsn: str | None = None) -> SeedResult:
             inserted = len((await conn.execute(stmt)).all())
     finally:
         await engine.dispose()
-    return SeedResult(inserted=inserted, skipped=len(rows) - inserted)
+    return SeedResult(
+        inserted=inserted,
+        skipped=len(rows) - inserted,
+        approximate=plan.approximate,
+        unavailable=plan.unavailable,
+    )
 
 
 def main() -> int:
@@ -107,8 +146,11 @@ def main() -> int:
         return 1
     print(
         f"[seed] inserted={result.inserted} skipped={result.skipped} "
-        f"total={result.inserted + result.skipped}"
+        f"total={result.inserted + result.skipped} "
+        f"approximate={result.approximate} unavailable={len(result.unavailable)}"
     )
+    if result.unavailable:
+        print(f"[seed] 无法形成 profile 的品种：{', '.join(result.unavailable)}")
     return 0
 
 

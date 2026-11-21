@@ -64,7 +64,7 @@
 > **2026-11-18 回写**：B8-A～E 代码已提交（`3a38a4f`、`f3d446b`、`1254c62`、`62d5279`、`06f3055`、`06c7c50`、`d8f5f8c`、`6c8eb37`）；`D-B8-01` tick 压测 PASS、`D-B8-02` 停运窗口已执行；**B8-F 证据收口已执行（`20261118/b8f`），B8-F-01/02/03 PASS，B8-F-04 保持 BLOCKED（需用户书面决定启用 LIVE）**；后续轮次已修规则卡 `undefined`（P-31 关闭，R-23.6 VD）并补断线/缺口注入、真实 bwrap 越权证据；**本轮 `TestRealBwrapZeroTradeOrderBus` 4 passed（真实 bwrap + 生产 supervisor + 总线替身零发布）→ R-23.5 VD；R-23.2 仍 PARTIAL（bar 缺口注入非真实网络断线）**；R-23.4 夜盘 318 无持仓/无第二 active，未真实下单，保持 PARTIAL。
 > **2026-11-20 回写**：**R-23.4 新增两个 T3 PASS**——手工平到 0 释放 ownership（`20261120/r234-limited`，`ce550b6` 基线）与外部持仓不接管（`20261120/r234-external`）；但**换月当时仅 T1 探针发现 CLOSE 合约/价格/回填一致性问题，修复补丁未提交**，**账号隔离仍 BLOCKED**，故 R-23.4 继续 `PARTIAL`，不升 VD。**R-23.2 真实网络断线在隔离 E2E 栈不可注入，记 `BLOCKED`**；bar 缺口注入 3 用例仍只是 T1。B8-F-04 仍 BLOCKED（LIVE 需用户书面决定）。
 > **2026-11-21 回写**：**换月已从「stash 未提交」更新为「已实现 + 已部署 SIM」**——`46e2bdf`（后端 RollPolicy/RollPlan/回测/检测/执行/API）、`258154f`（前端 `/rolls`）、`8a1c39a`（换月后 CLOSE 按 ownership 合约报单；原 `git stash@{0}` 已重放并 drop），后端已部署 SIM、主库迁移 `c7d8e9f0a1b2`；门禁 R1 2493 passed / MIG 57 / `vue-tsc` / rolls E2E 5 passed，SIM dry-run 409 `OLD_CONTRACT_NO_POSITION` 无 roll_plans/orders/positions 副作用。**换月真实 T3 仍未验（W-RC-R20～R28 待交易时段），成本模型、前端保护单/策略/持仓联动标记未完成，账号隔离仍 BLOCKED；R-23.4 继续 `PARTIAL`，不得因已提交/已部署升 VD。**
-> **2026-11-21 追加（换月 H + 成本离线）**：**换月 F/G/G3/H 完成**——H 的 `/rolls` 页面之外，保护单/策略/持仓/回测详情联动标记已完成；**换月真实 T3（W-RC-R20～R28）仍待交易时段**。**成本模型离线批次 A1/B1/B2/A2/C1/C2/D 完成**（seed 21 品种、`effective_from=2020-01-01`；R1 2678 passed、MIG 71、成本页 E2E 10、回测成本 E2E 4、`vue-tsc`），**成本 E 真实结算单校准/T3 未做**（见 §1.3）。**R-23.4 保持 `PARTIAL`；离线/代码完成不等于 T3。**
+> **2026-11-21 追加（换月 H + 成本离线）**：**换月 F/G/G3/H 完成**——H 的 `/rolls` 页面之外，保护单/策略/持仓/回测详情联动标记已完成；**换月真实 T3（W-RC-R20～R28）仍待交易时段**。**成本模型离线批次 A1/B1/B2/A2/C1/C2/D 完成**（seed 86 全品种：21 `EXCHANGE_DEFAULT` + 65 `MANUAL` 近似、`effective_from=2020-01-01`；R1 2678 passed、MIG 72、成本页 E2E 10、回测成本 E2E 4、`vue-tsc`），**成本 E 真实结算单校准/T3 未做（仍缺真实结算单与合约级精确费率）**（见 §1.3）。**R-23.4 保持 `PARTIAL`；离线/代码完成不等于 T3。**
 
 | 批次 | 范围 | 状态 | owner | 依赖/触发 | 下一步/证据 |
 |---|---|---|---|---|---|
@@ -86,7 +86,7 @@
 ### 1.3 交易成本模型批次（RC-A～E，离线完成、E/T3 待做）
 
 > 设计/口径：`docs/features/trading-cost-model-design.md`（批次编号 Wave RC-A1/A2/B/C/D/E，非需求号）。
-> **2026-11-21 状态**：**离线批次 A1/B1/B2/A2/C1/C2/D 完成**——领域 `CostModel`、`instrument_cost_profiles` 落库与 API、经典+IR 回测接入、前端成本配置页/回测披露、实盘同源；seed **21 品种**、`effective_from=2020-01-01`；门禁 **R1 2678 passed / MIG 71 / 成本配置页 E2E 10 / 回测成本 E2E 4 / `vue-tsc`**。**代码/离线完成 ≠ T3、不等于需求 DONE**。
+> **2026-11-21 状态**：**离线批次 A1/B1/B2/A2/C1/C2/D 完成**——领域 `CostModel`、`instrument_cost_profiles` 落库与 API、经典+IR 回测接入、前端成本配置页/回测披露、实盘同源；seed **86 全品种**（21 `EXCHANGE_DEFAULT` + 65 `MANUAL` 近似，合约级费率仍为近似值）、`effective_from=2020-01-01`；门禁 **R1 2678 passed / MIG 72 / 成本配置页 E2E 10 / 回测成本 E2E 4 / `vue-tsc`**。**仍缺真实结算单校准（RC-E）**，**代码/离线完成 ≠ T3、不等于需求 DONE**。
 
 | 批次 | 范围 | 状态 | 剩余/触发 |
 |---|---|---|---|
