@@ -148,6 +148,7 @@ class TestAccounting:
         # 回测 API 以 symbol 建表；乘数不能回落成 1
         broker = BacktestBroker(
             initial_capital=Money(Decimal("100000")),
+            slippage=SlippageModel(),  # 旧测试口径：1 tick + 10 元/手（仅夹具）
             instruments={"rb": instrument},  # type: ignore[dict-item]
         )
         broker.submit(market_command(Direction.LONG, qty="1"))

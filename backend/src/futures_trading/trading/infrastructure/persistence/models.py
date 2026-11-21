@@ -8,13 +8,14 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -67,6 +68,115 @@ class Instrument(Base):
         CheckConstraint("multiplier > 0", name="ck_instruments_multiplier"),
         CheckConstraint("tick_size > 0", name="ck_instruments_tick_size"),
         CheckConstraint("margin_rate > 0 AND margin_rate <= 1", name="ck_instruments_margin_rate"),
+    )
+
+
+# ---------------------------------------------------------------- 交易成本
+class InstrumentCostProfile(Base):
+    """品种成本配置版本（Wave RC-B1/B2，设计 §8）。
+
+    一个 ``(symbol, effective_from)`` 唯一；按交易日取 ``effective_from <= as_of``
+    的最新版本，新增费率只插新版本、不覆盖旧行。B2 迁移已 seed 常用品种的
+    品种级 ``EXCHANGE_DEFAULT`` 基准（合约例外只写 note）；未 seed 品种首次
+    使用时仍 fail-closed，不得用旧 10 元 / 1 tick / 运行时近似值冒充。
+
+    ``close_today_*`` / ``close_yesterday_*`` / ``margin_broker_rate`` /
+    ``margin_holiday_rate`` / ``broker_rate`` 为空表示未配置；domain 转换时
+    平今/平昨缺桶即 fail-closed（不规范化为 0）。
+    """
+
+    __tablename__ = "instrument_cost_profiles"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    symbol: Mapped[str] = mapped_column(String(32), nullable=False)
+    effective_from: Mapped[date] = mapped_column(Date, nullable=False)
+    exchange: Mapped[str] = mapped_column(String(16), nullable=False)
+    commission_mode: Mapped[str] = mapped_column(String(24), nullable=False, default="PER_LOT")
+    open_per_lot: Mapped[Decimal] = mapped_column(MONEY, nullable=False, server_default="0")
+    open_rate: Mapped[Decimal] = mapped_column(RATIO, nullable=False, server_default="0")
+    close_per_lot: Mapped[Decimal] = mapped_column(MONEY, nullable=False, server_default="0")
+    close_rate: Mapped[Decimal] = mapped_column(RATIO, nullable=False, server_default="0")
+    close_today_per_lot: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
+    close_today_rate: Mapped[Decimal | None] = mapped_column(RATIO, nullable=True)
+    close_yesterday_per_lot: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
+    close_yesterday_rate: Mapped[Decimal | None] = mapped_column(RATIO, nullable=True)
+    broker_per_lot_fee: Mapped[Decimal] = mapped_column(MONEY, nullable=False, server_default="0.01")
+    broker_rate: Mapped[Decimal | None] = mapped_column(RATIO, nullable=True)
+    min_commission_per_order: Mapped[Decimal] = mapped_column(MONEY, nullable=False, server_default="0")
+    margin_exchange_rate: Mapped[Decimal] = mapped_column(RATIO, nullable=False)
+    margin_broker_rate: Mapped[Decimal | None] = mapped_column(RATIO, nullable=True)
+    margin_holiday_rate: Mapped[Decimal | None] = mapped_column(RATIO, nullable=True)
+    margin_holiday_multiplier: Mapped[Decimal] = mapped_column(
+        RATIO, nullable=False, server_default="1"
+    )
+    slippage_mode: Mapped[str] = mapped_column(String(8), nullable=False, default="NONE")
+    slippage_value: Mapped[Decimal] = mapped_column(MONEY, nullable=False, server_default="0")
+    source: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="EXCHANGE_DEFAULT", server_default="EXCHANGE_DEFAULT"
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "symbol", "effective_from", name="uq_instrument_cost_profiles_symbol_effective_from"
+        ),
+        CheckConstraint(
+            "commission_mode IN ('PER_LOT','BY_NOTIONAL','PER_LOT_PLUS_NOTIONAL')",
+            name="commission_mode",
+        ),
+        CheckConstraint(
+            "slippage_mode IN ('NONE','TICKS','BPS')",
+            name="slippage_mode",
+        ),
+        CheckConstraint(
+            "source IN ('EXCHANGE_DEFAULT','EXCHANGE_RULE','BROKER_SETTLEMENT','MANUAL')",
+            name="source",
+        ),
+        CheckConstraint(
+            "margin_exchange_rate > 0 AND margin_exchange_rate <= 1",
+            name="margin_exchange_rate",
+        ),
+        CheckConstraint(
+            "margin_broker_rate IS NULL OR "
+            "(margin_broker_rate > 0 AND margin_broker_rate <= 1 "
+            "AND margin_broker_rate >= margin_exchange_rate)",
+            name="margin_broker_rate",
+        ),
+        CheckConstraint(
+            "margin_holiday_rate IS NULL OR (margin_holiday_rate > 0 AND margin_holiday_rate <= 1)",
+            name="margin_holiday_rate",
+        ),
+        CheckConstraint(
+            "margin_holiday_multiplier > 0",
+            name="margin_holiday_multiplier",
+        ),
+        CheckConstraint(
+            "slippage_value >= 0 AND (slippage_mode <> 'NONE' OR slippage_value = 0)",
+            name="slippage_value",
+        ),
+        CheckConstraint(
+            "broker_per_lot_fee >= 0", name="broker_per_lot_fee"
+        ),
+        CheckConstraint(
+            "open_per_lot >= 0 AND open_rate >= 0 AND close_per_lot >= 0 AND close_rate >= 0 "
+            "AND (close_today_per_lot IS NULL OR close_today_per_lot >= 0) "
+            "AND (close_today_rate IS NULL OR close_today_rate >= 0) "
+            "AND (close_yesterday_per_lot IS NULL OR close_yesterday_per_lot >= 0) "
+            "AND (close_yesterday_rate IS NULL OR close_yesterday_rate >= 0) "
+            "AND (broker_rate IS NULL OR broker_rate >= 0) "
+            "AND min_commission_per_order >= 0",
+            name="rates_non_negative",
+        ),
+        Index(
+            "ix_instrument_cost_profiles_symbol_effective_from",
+            "symbol",
+            text("effective_from DESC"),
+        ),
     )
 
 
@@ -770,6 +880,9 @@ class BacktestTrade(Base):
     quantity: Mapped[Decimal] = mapped_column(QTY, nullable=False)
     price: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
     commission: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal("0"))
+    # Wave RC-C2：逐笔成本披露（旧任务/测试夹具为 NULL，不填 0 冒充）。
+    slippage_cost: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
+    fee_detail: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     pnl: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
     ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
@@ -1259,6 +1372,7 @@ class AuditLog(Base):
 
 __all__ = [
     "Instrument",
+    "InstrumentCostProfile",
     "Strategy",
     "StrategyVersion",
     "StrategyInstance",

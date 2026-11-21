@@ -9,7 +9,7 @@ from decimal import Decimal
 import pytest
 
 from futures_trading.common.instrument_registry import get_instrument
-from futures_trading.common.types import Money
+from futures_trading.common.types import ZERO, Money
 from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.application.strategy import SignalGenerator
 from futures_trading.trading.domain.model.signal import Direction, Signal
@@ -20,6 +20,7 @@ from futures_trading.trading.infrastructure.backtest.engine import (
     BacktestEngine,
 )
 from futures_trading.trading.infrastructure.backtest.market_data import BacktestMarketData
+from tests.support.cost import legacy_cost_model
 
 START = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
 
@@ -71,6 +72,7 @@ def make_engine(
 
     params = {"fast_window": 5, "slow_window": 20, "atr_window": 20}
     params.update(param_overrides)
+    cost_model = legacy_cost_model()
     config = BacktestConfig(
         strategy_type=StrategyType.TREND_ATR,
         param_version=1,
@@ -78,10 +80,12 @@ def make_engine(
         params=params,
         initial_capital=Decimal("1000000"),
         risk_per_trade_pct=Decimal("0.01"),
+        cost_model=cost_model,
     )
     market_data = BacktestMarketData(bars)
     broker = BacktestBroker(
         initial_capital=Decimal("1000000"),
+        cost_model=cost_model,
         instruments=instruments,  # type: ignore[arg-type]
     )
     return BacktestEngine(config, market_data, broker, instruments)  # type: ignore[arg-type]
@@ -141,6 +145,26 @@ class _OpenThenClose(SignalGenerator):
         return []
 
 
+class _TradingDayObserver(SignalGenerator):
+    """跨日/夜盘：记录每根 bar 决策时的今昨仓，验证引擎按交易日滚动。"""
+
+    def __init__(self, *, close_at: int | None = 3) -> None:
+        self.today: list[Decimal | None] = []
+        self.bars_seen: list[int] = []
+        self.close_at = close_at
+
+    def on_bar(self, bars, instance, ts):  # noqa: ANN001, ANN201
+        history = bars["rb"]
+        position = instance.positions.get("rb2510")
+        self.bars_seen.append(len(history))
+        self.today.append(Decimal(position.today_quantity) if position else None)
+        if len(history) == 1:
+            return [Signal(instance.instance_id, "rb", Direction.LONG, ts, reason="open")]
+        if self.close_at is not None and len(history) == self.close_at:
+            return [Signal(instance.instance_id, "rb", Direction.SHORT, ts, reason="close")]
+        return []
+
+
 class _Recorder(SignalGenerator):
     def __init__(self) -> None:
         self.lengths: list[dict[str, int]] = []
@@ -176,6 +200,70 @@ class TestExecutionTiming:
         assert result.trades[1]["ts"] == bars["rb"][3].ts
         assert result.trades[1]["pnl"] is not None
         assert engine.instance.open_positions() == []
+
+
+class TestTradingDayRoll:
+    @staticmethod
+    def _bar(ts: datetime, price: str = "3500", *, minutes: int = 1440) -> Bar:
+        value = Decimal(price)
+        return Bar(
+            symbol="rb",
+            interval_minutes=minutes,
+            ts=ts,
+            open=value,
+            high=value + Decimal("5"),
+            low=value - Decimal("5"),
+            close=value,
+            volume=Decimal("100"),
+            contract="rb2510",
+        )
+
+    def test_cross_day_roll_moves_today_to_yesterday_before_close(
+        self, instruments: dict[str, object]
+    ) -> None:
+        # 1/5 开仓信号 → 1/6 成交；1/7 新交易日先日切，再按昨仓平仓。
+        bars = {
+            "rb": [
+                self._bar(datetime(2026, 1, 5, 9, tzinfo=UTC), "3500"),
+                self._bar(datetime(2026, 1, 6, 9, tzinfo=UTC), "3500"),
+                self._bar(datetime(2026, 1, 7, 9, tzinfo=UTC), "3600"),
+                self._bar(datetime(2026, 1, 8, 9, tzinfo=UTC), "3700"),
+            ]
+        }
+        engine = make_engine(bars, instruments)
+        observer = _TradingDayObserver()
+        engine.generator = observer
+        result = engine.run()
+        # 1/7 决策时今仓已转昨仓（引擎在撮合前日切）。
+        assert observer.today[2] == Decimal("0")
+        assert engine.instance.positions.get("rb2510") is None  # 1/8 平光后移除
+        assert [trade["offset"] for trade in result.trades] == [
+            "OPEN",
+            "CLOSE_YESTERDAY",
+        ]
+        assert result.trades[-1]["close_bucket"] == "YESTERDAY"
+
+    def test_night_session_belongs_to_next_trading_day(
+        self, instruments: dict[str, object]
+    ) -> None:
+        # 周一 21:00 夜盘属周二交易日；周二 00:30 仍在同一交易日，不日切；
+        # 周二 21:00 才进入周三交易日并日切。
+        bars = {
+            "rb": [
+                self._bar(datetime(2026, 11, 9, 21, 0), minutes=1),
+                self._bar(datetime(2026, 11, 9, 21, 1), minutes=1),
+                self._bar(datetime(2026, 11, 10, 0, 30), minutes=1),
+                self._bar(datetime(2026, 11, 10, 21, 0), minutes=1),
+            ]
+        }
+        engine = make_engine(bars, instruments)
+        observer = _TradingDayObserver(close_at=None)
+        engine.generator = observer
+        engine.run()
+        # 21:01 成交后今仓非 0；00:30 仍是同一交易日 → 今仓保留；
+        # 11/10 21:00 进入下一交易日 → 0。
+        assert observer.today[2] is not None and observer.today[2] > ZERO
+        assert observer.today[3] == Decimal("0")
 
 
 class TestMarketDataAlignment:
@@ -220,11 +308,14 @@ class TestMarketDataAlignment:
             "b": get_instrument("b"),
         }
         market_data = BacktestMarketData({"a": bars_a, "b": bars_b})
+        cost_model = legacy_cost_model()
         broker = BacktestBroker(
-            Money(Decimal("1000000")), instruments=instruments  # type: ignore[arg-type]
+            Money(Decimal("1000000")),
+            cost_model=cost_model,
+            instruments=instruments,  # type: ignore[arg-type]
         )
         engine = BacktestEngine(
-            BacktestConfig(universe=("a", "b"), params={}),
+            BacktestConfig(universe=("a", "b"), params={}, cost_model=cost_model),
             market_data,
             broker,
             instruments,  # type: ignore[arg-type]

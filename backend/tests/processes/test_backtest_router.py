@@ -18,6 +18,7 @@ from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import backtest
+from tests.support.cost import legacy_cost_model
 
 pytestmark = pytest.mark.asyncio
 
@@ -126,6 +127,14 @@ async def _seed_runs(db: Database) -> None:
                     quantity=Decimal("1"),
                     price=Decimal("3000"),
                     commission=Decimal("1"),
+                    slippage_cost=Decimal("10"),
+                    fee_detail={
+                        "commission_mode": "PER_LOT",
+                        "exchange_fee": "1",
+                        "broker_per_lot_fee": "0.01",
+                        "close_bucket": None,
+                        "min_applied": False,
+                    },
                     ts=now.replace(hour=10),
                 ),
                 models.BacktestTrade(
@@ -223,6 +232,23 @@ class TestRunTrades:
         assert len(page["trades"]) == 1
         assert page["trades"][0]["offset"] == "CLOSE"
         assert Decimal(page["trades"][0]["pnl"]) == Decimal("10")
+
+    async def test_trade_cost_fields_contract(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """RC-C2：API 透出 slippage_cost/fee_detail；缺失保持 null。"""
+        await _seed_runs(db)
+        _wire(monkeypatch, db)
+        page = await _trades("bt-user-a", _user(8101))
+        by_hour = {trade["ts"][11:13]: trade for trade in page["trades"]}
+        open_trade = by_hour["10"]
+        assert Decimal(open_trade["slippage_cost"]) == Decimal("10")
+        assert open_trade["fee_detail"]["commission_mode"] == "PER_LOT"
+        assert open_trade["fee_detail"]["exchange_fee"] == "1"
+        # 未记录的旧成交不得补 0 / 空对象。
+        close_trade = by_hour["11"]
+        assert close_trade["slippage_cost"] is None
+        assert close_trade["fee_detail"] is None
 
     async def test_other_user_is_404(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         await _seed_runs(db)
@@ -477,6 +503,12 @@ class TestScanDateRange:
             return []
 
         monkeypatch.setattr(backtest, "grid_scan", _fake_scan)
+
+        async def _fake_cost_model(_raw: dict[str, Any]):
+            return legacy_cost_model()
+
+        # 扫描是同步执行：成本模型必须由 DB profile 构建，单测注入测试口径。
+        monkeypatch.setattr(backtest, "build_job_cost_model", _fake_cost_model)
         return captured
 
     async def test_scan_filters_bars_by_date_range(

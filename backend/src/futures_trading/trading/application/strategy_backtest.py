@@ -10,12 +10,14 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
+from ...common.trading_calendar import trading_day_of
 from ..domain.model.order import PriceType
 from ..infrastructure.backtest.engine import BacktestCancelled, BacktestResult
 from ..infrastructure.contract_chain import MainContractMap
+from .dtos import Bar
 from .metrics import compute_instance_metrics
 from .roll import RollBook
 from .runner import BacktestReport, _json_safe
@@ -83,7 +85,7 @@ class MultiPeriodBacktestEngine:
         result = BacktestResult()
         self.runtime.start()
 
-        events: dict[datetime, list[tuple[int, str, object]]] = defaultdict(list)
+        events: dict[datetime, list[tuple[int, str, Bar]]] = defaultdict(list)
         total = 0
         for bars in self.signal_bars.values():
             for bar in bars:
@@ -113,8 +115,17 @@ class MultiPeriodBacktestEngine:
             else []
         )
         roll_index = 0
+        current_trading_day: date | None = None
 
         for ts in timeline:
+            # 交易日切换：今仓 → 昨仓（21:00 夜盘归下一交易日）。归属与经典
+            # 回测/行情分桶同源，必须在撮合本事件 bar 之前完成。
+            event_day = max(trading_day_of(bar.ts) for _order, _kind, bar in events[ts])
+            if current_trading_day is None:
+                current_trading_day = event_day
+            elif event_day != current_trading_day:
+                self.runtime.roll_to_new_trading_day()
+                current_trading_day = event_day
             # 先执行已到期的换月（事件 ts 可能落在两根 bar 之间），
             # 再撮合执行 bar，最后触发信号。
             while roll_index < len(roll_events) and roll_events[roll_index].ts <= ts:

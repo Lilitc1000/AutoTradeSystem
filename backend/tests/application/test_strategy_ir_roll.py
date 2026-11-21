@@ -20,6 +20,7 @@ from futures_trading.trading.application.strategy_ir_runtime import IrRuntime
 from futures_trading.trading.domain.model.order import Offset, Order, PriceType
 from futures_trading.trading.domain.model.signal import Direction
 from futures_trading.trading.domain.model.strategy import StrategyType
+from futures_trading.trading.domain.service.cost_model import CostModel
 from futures_trading.trading.domain.strategy_ir.validator import validate_ir
 from futures_trading.trading.infrastructure.backtest.backtest_broker import BacktestBroker
 from futures_trading.trading.infrastructure.backtest.engine import (
@@ -27,6 +28,7 @@ from futures_trading.trading.infrastructure.backtest.engine import (
     BacktestEngine,
 )
 from futures_trading.trading.infrastructure.backtest.market_data import BacktestMarketData
+from tests.support.cost import bucket_cost_model, legacy_cost_model
 
 BASE = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
 ROLL_TS = BASE + timedelta(minutes=20)
@@ -167,6 +169,7 @@ def _run_ir(
     cooldown: dict[str, Any] | None = None,
     evaluation_bars: list[Bar] | None = None,
     position_cap: str | None = None,
+    cost_model: CostModel | None = None,
 ) -> tuple[IrRuntime, IrBacktestResult]:
     plan = _plan()
     ir = validate_ir(
@@ -196,6 +199,7 @@ def _run_ir(
         instruments={"rb": get_instrument("rb")},
         initial_capital=Decimal("1000000"),
         risk_per_trade_pct=Decimal("0.01"),
+        cost_model=cost_model or legacy_cost_model(),
         position_cap_per_symbol=(
             Quantity(Decimal(position_cap)) if position_cap is not None else None
         ),
@@ -213,9 +217,18 @@ def _classic_engine() -> BacktestEngine:
     instrument = get_instrument("rb")
     bars = _execution_bars()
     engine = BacktestEngine(
-        BacktestConfig(strategy_type=StrategyType.TREND_ATR, universe=("rb",), params={}),
+        BacktestConfig(
+            strategy_type=StrategyType.TREND_ATR,
+            universe=("rb",),
+            params={},
+            cost_model=legacy_cost_model(),
+        ),
         BacktestMarketData({"rb": bars}),
-        BacktestBroker(initial_capital=Decimal("1000000"), instruments={"rb": instrument}),
+        BacktestBroker(
+            initial_capital=Decimal("1000000"),
+            cost_model=legacy_cost_model(),
+            instruments={"rb": instrument},
+        ),
         {"rb": instrument},
     )
     order = Order(
@@ -236,7 +249,7 @@ def _classic_engine() -> BacktestEngine:
 
 class TestIrRoll:
     def test_auto_roll_migrates_ownership_to_new_contract(self) -> None:
-        runtime, result = _run_ir()
+        runtime, result = _run_ir(cost_model=bucket_cost_model())
         assert len(result.roll_events) == 1
         event = result.roll_events[0]
         assert event["status"] == "EXECUTED"
@@ -244,7 +257,8 @@ class TestIrRoll:
         assert event["new_contract"] == "rb2605"
         assert event["direction"] == "LONG"
         assert Decimal(str(event["qty"])) == Decimal("1")
-        assert event["cost"] == "NOT_APPLICABLE"
+        # A2：同日换月平旧按平今 20.01 + 开新 10.01（平今≠平昨 profile）。
+        assert Decimal(str(event["cost"])) == Decimal("30.02")
         # 无 IR risk / 实例上限：显式记录来源，不静默当作有上限。
         assert event["position_cap_source"] == "NOT_CONFIGURED"
         # 事件后第一根执行 bar 的 open 成交，不是事件 bar 本身。
@@ -253,6 +267,8 @@ class TestIrRoll:
         ownership = runtime.ownership["rb"]
         assert ownership.contract == "rb2605"
         assert ownership.remaining_qty == Decimal("1")
+        # 开新成交即新仓建立日：否则同日平仓会误判平昨（INV-COST-5）。
+        assert ownership.acquired_at == BASE + timedelta(minutes=21)
         assert runtime.trades[-2]["offset"] == "CLOSE"
         assert runtime.trades[-1]["offset"] == "OPEN"
         assert runtime.trades[-1]["contract"] == "rb2605"

@@ -31,6 +31,7 @@ from futures_trading.trading.application.strategy_live_runtime import (
     replay_ir,
 )
 from futures_trading.trading.domain.strategy_contract import StrategyContractViolation
+from tests.support.cost import legacy_cost_model
 
 # C5：live 运行时内部统一 naive 北京本地时间（容器 TZ=Asia/Shanghai）；测试
 # 按同一口径构造，避免 aware 时间掩盖生产链路的口径不一致。
@@ -192,6 +193,26 @@ def _exec_bars(symbol: str = "rb", minutes: int = 1, count: int = 30) -> list[Ba
         _bar(symbol, minutes, BASE + timedelta(minutes=minutes * index), str(3500 + index))
         for index in range(count)
     ]
+
+
+@pytest.fixture(autouse=True)
+def _inject_ir_cost_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A2：IR 运行时统一注入零成本测试夹具。
+
+    生产 ``create_live_runtime`` 保持 fail-closed（未注入 CostModel 即拒绝成交），
+    测试在构造后补测试口径模型（滑点/手续费 0、保证金 12%），避免逐用例补丁。
+    """
+    original_init = IrLiveRuntime.__init__
+
+    def _init(self: IrLiveRuntime, *args: Any, **kwargs: Any) -> None:
+        original_init(self, *args, **kwargs)
+        self._cost_model = legacy_cost_model(
+            symbols=tuple(self._symbols),
+            commission_per_lot=Decimal("0"),
+            ticks=Decimal("0"),
+        )
+
+    monkeypatch.setattr(IrLiveRuntime, "__init__", _init)
 
 
 class TestLoadingGate:

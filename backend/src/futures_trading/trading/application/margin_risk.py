@@ -7,7 +7,13 @@
 - 分母恒为实例 ``capital_slice``；分子 = 现有持仓 + 在途 OPEN 剩余 + 本次 OPEN；
 - 单品种按 ``symbol`` 跨合约聚合、多空双边累加；平仓/保护单/策略 PENDING 不计入；
 - 任一输入缺失/过期/非法即拒绝（``R10_DATA_UNAVAILABLE``），绝不按 0 放行；
-- 比较用未量化 ``Decimal``，严格大于上限才拒绝（等于上限通过）。
+- 比较用未量化 ``Decimal``，严格大于上限才拒绝（等于上限通过）；
+- **保证金一律由 ``CostModel.margin_required`` 估算**（Wave RC-D）：按品种 + 交易日
+  解析 ``instrument_cost_profiles`` 当日版本，默认交易所标准、不加收；缺 profile /
+  坏行 / 节假日规则缺失一律 fail-closed（``R10_DATA_UNAVAILABLE``），不回落
+  ``instrument.margin_rate`` 近似值。
+- 实盘资金以柜台 ``Available`` / ``CurrMargin`` 为权威：出口预检只做偏差告警
+  （``MARGIN_ESTIMATE_DRIFT``，P1，不阻断），不覆盖 ``trades.commission``。
 
 本模块只做配置/计算与只读查询，不写审计、不发状态；拒绝落库与发布由
 ``processes/trade_gateway.py`` 的出口守卫完成（唯一守卫点）。
@@ -18,18 +24,30 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...common.errors import ValidationError
+from ...common.errors import DomainError, ValidationError
 from ...common.instrument_registry import get_instrument
+from ...common.trading_calendar import (
+    TradingCalendarError,
+    is_holiday_margin_day,
+    trading_day_of,
+)
 from ...common.types import ZERO
 from ..domain.model.order import Offset, PriceType
-from ..infrastructure.persistence.models import Order, StrategyInstance, Trade
+from ..domain.service.cost_model import CostModel, SlippageConfig
+from ..infrastructure.persistence.models import (
+    InstrumentCostProfile,
+    Order,
+    StrategyInstance,
+    Trade,
+)
+from .cost_profile_service import CostProfileError, row_to_profile
 from .dtos import OrderCommand
 from .projections import DerivedPosition, project_trades
 
@@ -52,6 +70,10 @@ R10_AUDIT_ACTION = "strategy.order.risk_rejected"
 MANUAL_INSTANCE_IDS = ("", "manual")
 OPEN_ORDER_STATUSES = ("PENDING", "SUBMITTED", "PARTIAL")
 _QUANT_6 = Decimal("0.000001")
+# Wave RC-D：本地 profile 估算与柜台 CurrMargin 偏差告警阈值（设计 §6）。
+MARGIN_ESTIMATE_DRIFT = "MARGIN_ESTIMATE_DRIFT"
+MARGIN_DRIFT_THRESHOLD = Decimal("0.10")
+MARGIN_DRIFT_AUDIT_ACTION = "strategy.order.margin_estimate_drift"
 
 
 class RiskConfigError(ValidationError):
@@ -284,32 +306,97 @@ def _normalize_contract(contract: str) -> str:
     return value.split(".")[-1] if "." in value else value
 
 
-def _instrument_meta(symbol: str) -> tuple[Decimal, Decimal]:
-    """乘数/保证金率（注册表近似值，§8.5 F-B1-6）；缺失/非法即不可用。"""
+def _instrument_multiplier(symbol: str) -> Decimal:
+    """合约乘数（来自 ``Instrument``）；保证金率改由 ``CostProfile`` 提供（RC-D）。"""
     if not symbol:
         raise RiskDataUnavailable("品种符号缺失")
     try:
         instrument = get_instrument(symbol)
     except (KeyError, ValidationError) as exc:
-        raise RiskDataUnavailable(f"品种 {symbol} 无乘数/保证金率元数据") from exc
-    multiplier = _positive_finite(
-        instrument.multiplier, field=f"品种 {symbol} 乘数"
+        raise RiskDataUnavailable(f"品种 {symbol} 无乘数元数据") from exc
+    return _positive_finite(instrument.multiplier, field=f"品种 {symbol} 乘数")
+
+
+def _trade_date(now: datetime) -> date:
+    """出口交易日（全项目唯一口径：21:00 后归下一交易日）。日历不可用 fail-closed。"""
+    try:
+        return trading_day_of(now)
+    except TradingCalendarError as exc:
+        raise RiskDataUnavailable(f"交易日历不可用，无法确定交易日：{exc}") from exc
+
+
+async def _load_cost_model(
+    session: AsyncSession, symbols: set[str], trade_date: date
+) -> CostModel:
+    """加载 ``symbols`` 在 ``trade_date`` 的当日 profile（缺任一即 fail-closed）。
+
+    版本解析与回测同源：``effective_from <= trade_date`` 取最新；节假日谓词
+    注入 ``common.trading_calendar``，回测/实盘读同一份规则。
+    """
+    if not symbols:
+        raise RiskDataUnavailable("委托品种缺失")
+    rows = list(
+        (
+            await session.execute(
+                select(InstrumentCostProfile)
+                .where(
+                    InstrumentCostProfile.symbol.in_(sorted(symbols)),
+                    InstrumentCostProfile.effective_from <= trade_date,
+                )
+                .order_by(
+                    InstrumentCostProfile.symbol,
+                    InstrumentCostProfile.effective_from,
+                )
+            )
+        ).scalars()
     )
-    margin_rate = _positive_finite(
-        instrument.margin_rate, field=f"品种 {symbol} 保证金率"
-    )
-    if margin_rate > Decimal("1"):
-        raise RiskDataUnavailable(f"品种 {symbol} 保证金率非法")
-    return multiplier, margin_rate
+    latest: dict[str, InstrumentCostProfile] = {}
+    for row in rows:
+        latest[row.symbol] = row
+    missing = sorted(symbols - latest.keys())
+    if missing:
+        raise RiskDataUnavailable(
+            f"品种 {', '.join(missing)} 缺少 {trade_date} 适用的成本配置"
+            "（COST_PROFILE_NOT_FOUND，已拒绝报单）"
+        )
+    profiles = []
+    for symbol in sorted(latest):
+        try:
+            profiles.append(row_to_profile(latest[symbol]))
+        except CostProfileError as exc:
+            raise RiskDataUnavailable(
+                f"品种 {symbol} 成本配置非法（{exc.code}）：{exc.message}"
+            ) from exc
+    try:
+        # 实盘不扣滑点（设计 §6）：显式 NONE，避免无关的滑点配置差异阻断保证金风控。
+        return CostModel(
+            profiles,
+            slippage=SlippageConfig(),
+            holiday_margin_day=is_holiday_margin_day,
+        )
+    except DomainError as exc:
+        raise RiskDataUnavailable(f"成本配置无法构造 CostModel：{exc}") from exc
 
 
 def _margin(
-    price: Decimal, quantity: Decimal, multiplier: Decimal, margin_rate: Decimal
+    model: CostModel,
+    *,
+    symbol: str,
+    price: Decimal,
+    quantity: Decimal,
+    multiplier: Decimal,
+    trade_date: date,
 ) -> Decimal:
-    value = price * multiplier * margin_rate * quantity
+    """保证金估算唯一出口 ``CostModel.margin_required``（不在此复算费率）。"""
+    try:
+        value = model.margin_required(
+            price, quantity, multiplier, trade_date, symbol=symbol
+        )
+    except DomainError as exc:
+        raise RiskDataUnavailable(f"品种 {symbol} 保证金估算失败：{exc}") from exc
     if not value.is_finite() or value <= ZERO:
         raise RiskDataUnavailable("保证金计算结果非法")
-    return value
+    return Decimal(value)
 
 
 def _quote_last(
@@ -383,6 +470,9 @@ def _detail(
     price_source: str,
     multiplier: Decimal,
     margin_rate: Decimal,
+    trade_date: date,
+    cost_source: str,
+    cost_profile_version: int,
     denominator: Decimal,
     symbol_before: Decimal,
     symbol_after: Decimal,
@@ -403,6 +493,9 @@ def _detail(
         "price_source": price_source,
         "multiplier": _plain(multiplier),
         "margin_rate": _plain(margin_rate),
+        "trade_date": trade_date.isoformat(),
+        "cost_source": cost_source,
+        "cost_profile_version": cost_profile_version,
         "denominator": _quantize(denominator),
         "symbol_margin_before": _quantize(symbol_before),
         "symbol_margin_after": _quantize(symbol_after),
@@ -465,6 +558,7 @@ async def evaluate_open_margin(
     if not symbol:
         raise RiskDataUnavailable("委托品种缺失")
     now = now or datetime.now()
+    trade_date = _trade_date(now)
 
     trade_stmt = (
         select(Trade, Order)
@@ -511,31 +605,23 @@ async def evaluate_open_margin(
         order_stmt = order_stmt.where(Order.account_id == command.account_id)
     open_orders = list((await session.execute(order_stmt)).scalars().all())
 
-    symbol_before = ZERO
-    total_before = ZERO
-
-    def _accumulate(
-        position_symbol: str, price: Decimal, quantity: Decimal
-    ) -> None:
-        nonlocal symbol_before, total_before
-        multiplier, margin_rate = _instrument_meta(position_symbol)
-        margin = _margin(price, quantity, multiplier, margin_rate)
-        total_before += margin
-        if position_symbol == symbol:
-            symbol_before += margin
-
+    # 先收集成本输入（品种/价格/数量），再一次性解析当日 profile；任一品种
+    # 缺 profile 即 fail-closed，不按 registry 近似值继续估算（INV-COST-13）。
+    items: list[tuple[str, Decimal, Decimal]] = []
     for position in positions:
         position_symbol = (position.symbol or _symbol_of(position.contract)).strip()
         if position.avg_price is None:
             raise RiskDataUnavailable(f"持仓 {position.contract} 缺少均价")
-        _accumulate(
-            position_symbol,
-            _positive_finite(
-                position.avg_price, field=f"持仓 {position.contract} 均价"
-            ),
-            _positive_finite(
-                position.quantity, field=f"持仓 {position.contract} 数量"
-            ),
+        items.append(
+            (
+                position_symbol,
+                _positive_finite(
+                    position.avg_price, field=f"持仓 {position.contract} 均价"
+                ),
+                _positive_finite(
+                    position.quantity, field=f"持仓 {position.contract} 数量"
+                ),
+            )
         )
 
     for order in open_orders:
@@ -559,7 +645,7 @@ async def evaluate_open_margin(
             main_contract=main_contract,
             now=now,
         )
-        _accumulate(order_symbol, price, remaining)
+        items.append((order_symbol, price, remaining))
 
     if str(command.price_type) == PriceType.LIMIT.value:
         if command.limit_price is None:
@@ -575,15 +661,41 @@ async def evaluate_open_margin(
             now=now,
         )
         price_source = "quote"
-    multiplier, margin_rate = _instrument_meta(symbol)
+    quantity = _positive_finite(command.quantity, field="本次委托数量")
+    multiplier = _instrument_multiplier(symbol)
+    model = await _load_cost_model(
+        session, {symbol, *(item[0] for item in items)}, trade_date
+    )
+
+    symbol_before = ZERO
+    total_before = ZERO
+    for item_symbol, item_price, item_quantity in items:
+        margin = _margin(
+            model,
+            symbol=item_symbol,
+            price=item_price,
+            quantity=item_quantity,
+            multiplier=_instrument_multiplier(item_symbol),
+            trade_date=trade_date,
+        )
+        total_before += margin
+        if item_symbol == symbol:
+            symbol_before += margin
+
     this_margin = _margin(
-        price,
-        _positive_finite(command.quantity, field="本次委托数量"),
-        multiplier,
-        margin_rate,
+        model,
+        symbol=symbol,
+        price=price,
+        quantity=quantity,
+        multiplier=multiplier,
+        trade_date=trade_date,
     )
     symbol_after = symbol_before + this_margin
     total_after = total_before + this_margin
+    try:
+        margin_rate, profile = model.effective_margin_rate(symbol, trade_date)
+    except DomainError as exc:
+        raise RiskDataUnavailable(f"品种 {symbol} 保证金率不可用：{exc}") from exc
 
     detail = _detail(
         command=command,
@@ -592,6 +704,9 @@ async def evaluate_open_margin(
         price_source=price_source,
         multiplier=multiplier,
         margin_rate=margin_rate,
+        trade_date=trade_date,
+        cost_source=profile.source.value,
+        cost_profile_version=profile.version,
         denominator=denominator,
         symbol_before=symbol_before,
         symbol_after=symbol_after,
@@ -626,6 +741,250 @@ async def evaluate_open_margin(
     return None
 
 
+@dataclass(frozen=True)
+class FundsPrecheck:
+    """出口资金预检结果（只告警不阻断；柜台 ``Available``/``CurrMargin`` 权威）。
+
+    ``conservative_margin`` = ``max(本地 profile 估算, 柜台 CurrMargin)``；
+    ``conservative_available`` = ``min(Balance − 保守占用, 柜台 Available)``。
+    两者只用于偏差披露，不改变 R-10 阈值语义。
+    """
+
+    local_margin: Decimal
+    broker_curr_margin: Decimal
+    conservative_margin: Decimal
+    broker_available: Decimal | None
+    conservative_available: Decimal
+    drift_ratio: Decimal | None
+    drift_detail: dict[str, Any] | None
+    # False = 本地投影无持仓/在途单；此时不拿 0 与柜台比较出 100% 偏差。
+    local_data_available: bool = True
+
+
+def _account_decimal(account: Mapping[str, Any], *keys: str) -> Decimal | None:
+    """柜台资金字段：缺失/空/非法返回 None（不拿 0 冒充）。"""
+    for key in keys:
+        raw = account.get(key)
+        if raw in (None, ""):
+            continue
+        try:
+            value = Decimal(str(raw))
+        except (InvalidOperation, ValueError):
+            continue
+        if value.is_finite():
+            return value
+    return None
+
+
+async def estimate_account_margin(
+    session: AsyncSession,
+    account_id: int,
+    *,
+    trade_date: date,
+    quote_payload: Callable[[str, str], Mapping[str, Any] | None],
+    main_contract: Callable[[str], str],
+    now: datetime,
+) -> Decimal:
+    """账号级本地保证金估算（持仓 + 在途 OPEN 剩余），按该账号投影。
+
+    INV-COST-11：只读 ``account_id`` 自己的成交/订单，不使用全局/其他账号快照。
+    任一品种缺 profile、价格不可得或数据非法都抛 ``RiskDataUnavailable``。
+    """
+    total, _has_data = await _estimate_account_margin_with_data(
+        session,
+        account_id,
+        trade_date=trade_date,
+        quote_payload=quote_payload,
+        main_contract=main_contract,
+        now=now,
+    )
+    return total
+
+
+async def _estimate_account_margin_with_data(
+    session: AsyncSession,
+    account_id: int,
+    *,
+    trade_date: date,
+    quote_payload: Callable[[str, str], Mapping[str, Any] | None],
+    main_contract: Callable[[str], str],
+    now: datetime,
+) -> tuple[Decimal, bool]:
+    """账号级本地保证金 + 本地是否有数据（持仓/在途单任一）。
+
+    ``has_data=False`` 时表示本地投影为空（可能是外部终端仓），调用方不得
+    据此判定 100% 偏差告警（P1 噪音）。
+    """
+    trade_rows = (
+        await session.execute(
+            select(Trade, Order)
+            .join(Order, Trade.order_pk == Order.id)
+            .where(Order.account_id == account_id)
+        )
+    ).all()
+    projection = project_trades(
+        [
+            {
+                "instance_id": order.instance_id,
+                "contract": order.contract,
+                "symbol": order.symbol,
+                "direction": order.direction,
+                "offset": order.offset,
+                "quantity": str(trade.quantity),
+                "price": str(trade.price),
+                "ts": trade.ts.isoformat(),
+            }
+            for trade, order in trade_rows
+        ]
+    )
+    items: list[tuple[str, Decimal, Decimal]] = []
+    for position in projection.positions:
+        quantity = _non_negative_finite(
+            position.quantity, field=f"持仓 {position.contract} 数量"
+        )
+        if quantity == ZERO:
+            continue
+        if position.avg_price is None:
+            raise RiskDataUnavailable(f"持仓 {position.contract} 缺少均价")
+        items.append(
+            (
+                (position.symbol or _symbol_of(position.contract)).strip(),
+                _positive_finite(
+                    position.avg_price, field=f"持仓 {position.contract} 均价"
+                ),
+                quantity,
+            )
+        )
+
+    open_orders = list(
+        (
+            await session.execute(
+                select(Order).where(
+                    Order.account_id == account_id,
+                    Order.offset == Offset.OPEN.value,
+                    Order.status.in_(OPEN_ORDER_STATUSES),
+                )
+            )
+        ).scalars()
+    )
+    for order in open_orders:
+        remaining = _positive_finite(
+            order.quantity, field=f"在途订单 {order.order_id} 数量"
+        ) - _non_negative_finite(
+            order.filled_quantity, field=f"在途订单 {order.order_id} 已成交量"
+        )
+        if not remaining.is_finite():
+            raise RiskDataUnavailable(f"在途订单 {order.order_id} 剩余量非法")
+        if remaining <= ZERO:
+            continue
+        order_symbol = (order.symbol or _symbol_of(order.contract)).strip()
+        price, _source = _order_price(
+            order,
+            symbol=order_symbol,
+            contract=order.contract,
+            quote_payload=quote_payload,
+            main_contract=main_contract,
+            now=now,
+        )
+        items.append((order_symbol, price, remaining))
+
+    if not items:
+        return ZERO, False
+    symbols = {item[0] for item in items}
+    model = await _load_cost_model(session, symbols, trade_date)
+    total = ZERO
+    for item_symbol, item_price, item_quantity in items:
+        total += _margin(
+            model,
+            symbol=item_symbol,
+            price=item_price,
+            quantity=item_quantity,
+            multiplier=_instrument_multiplier(item_symbol),
+            trade_date=trade_date,
+        )
+    return total, True
+
+
+async def evaluate_funds_precheck(
+    command: OrderCommand,
+    session: AsyncSession,
+    *,
+    broker_account: Mapping[str, Any],
+    quote_payload: Callable[[str, str], Mapping[str, Any] | None],
+    main_contract: Callable[[str], str],
+    now: datetime | None = None,
+) -> FundsPrecheck | None:
+    """出口资金预检：本地 profile 估算 vs 柜台资金（只告警，不阻断）。
+
+    柜台字段缺失/不可用或本地估算失败返回 ``None``（跳过预检，R-10 仍已判定）；
+    偏差超过 ``MARGIN_DRIFT_THRESHOLD`` 时给出 ``drift_detail``，由出口写
+    ``MARGIN_ESTIMATE_DRIFT`` P1。柜台 ``CurrMargin``/``Available`` 为权威，
+    本地值只用于披露“更保守占用/可用”。
+    """
+    account_id = command.account_id
+    if account_id is None or not broker_account:
+        return None
+    broker_curr = _account_decimal(broker_account, "CurrMargin")
+    broker_available = _account_decimal(broker_account, "Available")
+    balance = _account_decimal(broker_account, "Balance")
+    if broker_curr is None or balance is None or broker_curr < ZERO:
+        return None
+    now = now or datetime.now()
+    trade_date = _trade_date(now)
+    try:
+        local_margin, local_has_data = await _estimate_account_margin_with_data(
+            session,
+            int(account_id),
+            trade_date=trade_date,
+            quote_payload=quote_payload,
+            main_contract=main_contract,
+            now=now,
+        )
+    except RiskDataUnavailable:
+        return None
+
+    conservative_margin = max(local_margin, broker_curr)
+    conservative_available = balance - conservative_margin
+    if broker_available is not None:
+        conservative_available = min(conservative_available, broker_available)
+    # 本地无任何持仓/在途单但柜台有保证金：多为外部终端仓，不是 100% 偏差。
+    # 此时只披露保守占用，不写 MARGIN_ESTIMATE_DRIFT（避免告警噪音）。
+    drift_ratio: Decimal | None = None
+    if local_has_data or broker_curr == ZERO:
+        base = max(abs(local_margin), abs(broker_curr))
+        drift_ratio = abs(local_margin - broker_curr) / base if base > ZERO else None
+    drift_detail: dict[str, Any] | None = None
+    if drift_ratio is not None and drift_ratio > MARGIN_DRIFT_THRESHOLD:
+        drift_detail = {
+            "instance_id": command.instance_id,
+            "account_id": account_id,
+            "symbol": command.symbol,
+            "contract": command.contract,
+            "trade_date": trade_date.isoformat(),
+            "local_margin": _quantize(local_margin),
+            "broker_curr_margin": _quantize(broker_curr),
+            "conservative_margin": _quantize(conservative_margin),
+            "broker_available": (
+                _quantize(broker_available) if broker_available is not None else None
+            ),
+            "conservative_available": _quantize(conservative_available),
+            "drift_ratio": _quantize(drift_ratio),
+            "threshold": _plain(MARGIN_DRIFT_THRESHOLD),
+            "broker_source": "CTP",
+            "result": "WARN",
+        }
+    return FundsPrecheck(
+        local_margin=local_margin,
+        broker_curr_margin=broker_curr,
+        conservative_margin=conservative_margin,
+        broker_available=broker_available,
+        conservative_available=conservative_available,
+        drift_ratio=drift_ratio,
+        drift_detail=drift_detail,
+        local_data_available=local_has_data,
+    )
+
+
 def data_unavailable_denial(
     command: OrderCommand, reason: str
 ) -> MarginDenial:
@@ -650,18 +1009,24 @@ def data_unavailable_denial(
 __all__ = [
     "DEFAULT_MAX_SYMBOL_MARGIN_PCT",
     "DEFAULT_MAX_TOTAL_MARGIN_PCT",
+    "MARGIN_DRIFT_AUDIT_ACTION",
+    "MARGIN_DRIFT_THRESHOLD",
+    "MARGIN_ESTIMATE_DRIFT",
     "R10_AUDIT_ACTION",
     "R10_DATA_UNAVAILABLE",
     "R10_SYMBOL_MARGIN",
     "R10_TOTAL_MARGIN",
     "RISK_CONFIG_INVALID",
     "FrozenLimits",
+    "FundsPrecheck",
     "MarginDenial",
     "RiskConfig",
     "RiskConfigError",
     "RiskDataUnavailable",
     "data_unavailable_denial",
     "describe_risk",
+    "estimate_account_margin",
+    "evaluate_funds_precheck",
     "evaluate_open_margin",
     "freeze_risk_limits",
     "parse_frozen_limits",

@@ -13,9 +13,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
+from ....common.trading_calendar import trading_day_of
 from ....common.types import ZERO, Money, Price, Quantity
 from ...application.dtos import Bar, OrderCommand
 from ...application.signal_pipeline import SignalOutcome, SignalPipeline
@@ -27,7 +28,7 @@ from ...domain.model.instrument import (
 )
 from ...domain.model.order import Offset, Order, PriceType
 from ...domain.model.portfolio import Portfolio, PortfolioConstraints
-from ...domain.model.position import Fill
+from ...domain.model.position import Fill, Position
 from ...domain.model.signal import Direction
 from ...domain.model.strategy import InstanceMode, StrategyInstance, StrategyType
 from ...domain.roll_policy import (
@@ -38,11 +39,11 @@ from ...domain.roll_policy import (
     RollInput,
     RollPolicy,
 )
+from ...domain.service.cost_model import CostModel
 from ...domain.service.risk_engine import RiskEngine
 from .backtest_broker import BacktestBroker
 from .clock import BacktestClock
 from .market_data import BacktestMarketData
-from .slippage_model import SlippageModel
 
 
 @dataclass(frozen=True)
@@ -57,8 +58,9 @@ class BacktestConfig:
     risk_per_trade_pct: Decimal = Decimal("0.01")
     stop_multiplier: Decimal = Decimal("2")
     constraints: PortfolioConstraints = field(default_factory=PortfolioConstraints)
-    slippage_ticks: Decimal = Decimal("1")
-    commission_per_lot: Decimal = Decimal("10")
+    # A2：成本口径唯一出口。生产回测必须由 backtest_service 用 DB profile 构建；
+    # None 时 run_backtest fail-closed，不再读取旧 1 tick/10 元默认（INV-COST-16）。
+    cost_model: CostModel | None = None
     # 回测默认按“下一根 bar 开盘价 + 滑点”市价成交；实盘链路仍用限价单。
     execution_price_type: PriceType = PriceType.MARKET
     # 换月新仓的策略单品种上限余额（None 表示不缩量）。超限部分只缩新仓，
@@ -79,8 +81,8 @@ class BacktestResult:
     outcomes: list[SignalOutcome] = field(default_factory=list)
     final_equity: Decimal = ZERO
     bars_processed: int = 0
-    # 换月事件（设计 §13：与实盘 roll_plans 同构；成本模型未接入时
-    # ``cost`` 固定 NOT_APPLICABLE，禁止填 0 冒充真实成本）。
+    # 换月事件（设计 §13：与实盘 roll_plans 同构）。``cost`` 为该事件
+    # 平旧+开新两腿手续费合计；无成交时保持 NOT_APPLICABLE，不填 0 冒充。
     roll_events: list[dict[str, object]] = field(default_factory=list)
 
 
@@ -160,6 +162,7 @@ class BacktestEngine:
         history: dict[str, list[Bar]] = {symbol: [] for symbol in self.market_data.symbols}
         last_prices: dict[str, Price] = {}
         current_day = ts.date() if ts else None
+        current_trading_day: date | None = None
         total_bars = max(self.market_data.total_bars, 1)
         processed = 0
         last_pct = 0
@@ -168,6 +171,19 @@ class BacktestEngine:
         while ts is not None:
             self.clock.advance(ts)
             bars_now = self.market_data.bars_at_current()
+
+            # 0. 交易日切换：今仓 → 昨仓（21:00 夜盘归下一交易日，周五夜盘
+            #    归下周一）。归属统一走 common.trading_calendar.trading_day_of，
+            #    与行情分桶/实盘日切同源；必须在撮合本根 bar 之前日切。
+            if bars_now:
+                event_trading_day = max(
+                    trading_day_of(bar.ts) for bar in bars_now.values()
+                )
+                if current_trading_day is None:
+                    current_trading_day = event_trading_day
+                elif event_trading_day != current_trading_day:
+                    self._roll_to_new_trading_day()
+                    current_trading_day = event_trading_day
 
             # 1. 只把“当前收盘时刻新完成”的 bar 放入策略历史，旧 bar 不重复喂。
             for symbol, bar in bars_now.items():
@@ -236,6 +252,12 @@ class BacktestEngine:
         return result
 
     # ---- 内部 ----
+
+    def _roll_to_new_trading_day(self) -> None:
+        """交易日切换：实例与 broker 的今仓同时转昨仓（两处持仓必须同源）。"""
+        for position in self.instance.positions.values():
+            position.roll_new_year()
+        self.broker.roll_positions_to_new_day()
 
     def _rollover(self, bars_now: dict[str, Bar]) -> None:
         """换约移仓：bar 的 contract 变化 → ``RollPolicy`` 决策 → 提交平旧/开新。
@@ -375,13 +397,38 @@ class BacktestEngine:
             else:
                 existing = self.instance.positions.get(order.contract)
                 if existing is not None and not existing.is_flat():
-                    realized = existing.reduce(fill)
+                    realized = self._reduce_instance_position(existing, order, fill)
                     self.instance.daily_pnl = Money(
                         Decimal(self.instance.daily_pnl) + Decimal(realized)
                     )
                     if existing.is_flat():
                         self.instance.close_position(order.contract)
             self._record_roll_fill(order, bars_now)
+
+    @staticmethod
+    def _reduce_instance_position(
+        position: Position, order: Order, fill: Fill
+    ) -> Decimal:
+        """实例持仓按订单开平标志扣减（与 broker 今昨桶同序，禁止只减总量）。"""
+        if order.offset is Offset.CLOSE_TODAY:
+            return Decimal(position.reduce(fill, close_today=True))
+        if order.offset is Offset.CLOSE_YESTERDAY:
+            return Decimal(position.reduce(fill, close_today=False))
+        quantity = Decimal(fill.quantity)
+        today_qty = min(Decimal(position.today_quantity), quantity)
+        realized = ZERO
+        if today_qty > ZERO:
+            realized += Decimal(
+                position.reduce(
+                    Fill(Quantity(today_qty), fill.price), close_today=True
+                )
+            )
+        rest = quantity - today_qty
+        if rest > ZERO:
+            realized += Decimal(
+                position.reduce(Fill(Quantity(rest), fill.price), close_today=False)
+            )
+        return realized
 
     def _record_roll_fill(
         self, order: Order, bars_now: dict[str, Bar] | None = None
@@ -408,6 +455,9 @@ class BacktestEngine:
                     pending.open_notional += delta * Decimal(price)
             close_qty = sum(pending.close_seen.values(), ZERO)
             open_qty = sum(pending.open_seen.values(), ZERO)
+            event["cost"] = str(self._roll_cost_of(pending)) if (
+                close_qty > ZERO or open_qty > ZERO
+            ) else event.get("cost", "NOT_APPLICABLE")
             if close_qty > ZERO:
                 event["filled_close_qty"] = str(close_qty)
                 event["close_price"] = str(pending.close_notional / close_qty)
@@ -448,6 +498,8 @@ class BacktestEngine:
                 event["close_price"] = str(pending.close_notional / close_filled)
             if open_filled > ZERO and pending.open_notional > ZERO:
                 event["open_price"] = str(pending.open_notional / open_filled)
+            if close_filled > ZERO or open_filled > ZERO:
+                event["cost"] = str(self._roll_cost_of(pending))
             planned_close = Decimal(str(event.get("close_qty") or "0"))
             planned_open = Decimal(str(event.get("open_qty") or "0"))
             if close_filled >= planned_close and (
@@ -463,6 +515,18 @@ class BacktestEngine:
     def _filled_qty(self, order_id: str) -> Decimal:
         order = self.broker.query(order_id)
         return Decimal(order.filled_quantity) if order is not None else ZERO
+
+    def _roll_cost_of(self, pending: _PendingRoll) -> Decimal:
+        """换月事件手续费合计（平旧 + 开新两腿，来自 broker 成交流水）。"""
+        order_ids = {*pending.close_order_ids, *pending.open_order_ids}
+        return sum(
+            (
+                Decimal(str(trade.get("commission", 0)))
+                for trade in self.broker.trade_log
+                if trade.get("order_id") in order_ids
+            ),
+            ZERO,
+        )
 
     @staticmethod
     def _atr_of(history: list[Bar]) -> Decimal:
@@ -492,5 +556,4 @@ __all__ = [
     "BacktestConfig",
     "BacktestResult",
     "BacktestEngine",
-    "SlippageModel",
 ]

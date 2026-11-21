@@ -7,12 +7,12 @@ R10-A1..A16 中可由纯后端 pytest 覆盖的矩阵项。
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 from futures_trading.common.types import Price, Quantity
 from futures_trading.trading.application import margin_risk as mr
@@ -108,12 +108,57 @@ def test_describe_risk_falls_back_on_invalid_history() -> None:
 
 
 # ---------------------------------------------------------------- DB 夹具
+# m 注册表近似值（multiplier 10 / margin_rate 0.10）；RC-D 后保证金只看 profile。
+_PROFILE_MARGIN = {"m": Decimal("0.10"), "rb": Decimal("0.12")}
+
+
+async def _seed_cost_profile(
+    db: Database,
+    symbol: str,
+    *,
+    margin_rate: Decimal | None = None,
+    margin_holiday_rate: Decimal | None = None,
+    broker_rate: Decimal | None = None,
+) -> None:
+    """seed 品种级成本配置（默认交易所标准、不加收）；同键幂等。"""
+    async with db.session() as session:
+        existing = (
+            await session.execute(
+                select(models.InstrumentCostProfile.id).where(
+                    models.InstrumentCostProfile.symbol == symbol,
+                    models.InstrumentCostProfile.effective_from == date(2020, 1, 1),
+                )
+            )
+        ).scalar_one_or_none()
+        if existing is not None:
+            return
+        session.add(
+            models.InstrumentCostProfile(
+                symbol=symbol,
+                effective_from=date(2020, 1, 1),
+                exchange="DCE" if symbol == "m" else "SHFE",
+                commission_mode="PER_LOT",
+                open_per_lot=Decimal("1"),
+                close_today_per_lot=Decimal("1"),
+                close_yesterday_per_lot=Decimal("1"),
+                margin_exchange_rate=margin_rate or _PROFILE_MARGIN[symbol],
+                margin_broker_rate=broker_rate,
+                margin_holiday_rate=margin_holiday_rate,
+                source="EXCHANGE_DEFAULT",
+                version=1,
+            )
+        )
+
+
 async def _seed_instance(
     db: Database,
     *,
     risk_limits: dict[str, object] | None = None,
     capital_slice: Decimal = CAPITAL,
+    cost_profiles: tuple[str, ...] = ("m", "rb"),
 ) -> str:
+    for symbol in cost_profiles:
+        await _seed_cost_profile(db, symbol)
     suffix = uuid.uuid4().hex[:8]
     async with db.session() as session:
         user = models.WebUser(
@@ -168,6 +213,23 @@ async def _seed_instance(
         return instance.instance_id
 
 
+async def _ensure_account(db: Database, account_id: int) -> None:
+    """测试用交易账号（orders.account_id 外键）。"""
+    async with db.session() as session:
+        if await session.get(models.TradeAccount, account_id) is not None:
+            return
+        session.add(
+            models.TradeAccount(
+                id=account_id,
+                name=f"acct-{account_id}",
+                user_id=f"u{account_id}",
+                encrypted_password="x",
+                md_front="tcp://127.0.0.1:1",
+                trade_front="tcp://127.0.0.1:1",
+            )
+        )
+
+
 async def _seed_position(
     db: Database,
     instance_id: str,
@@ -178,13 +240,17 @@ async def _seed_position(
     quantity: str,
     direction: str = "LONG",
     order_id: str | None = None,
+    account_id: int | None = None,
 ) -> None:
+    if account_id is not None:
+        await _ensure_account(db, account_id)
     async with db.session() as session:
         oid = order_id or f"o-{contract}-{direction}"
         order = models.Order(
             order_id=oid,
             idempotency_key=f"k-{oid}",
             instance_id=instance_id,
+            account_id=account_id,
             contract=contract,
             symbol=symbol,
             direction=direction,
@@ -273,7 +339,11 @@ def _no_main(_symbol: str) -> str:
 
 
 async def _evaluate(
-    db: Database, command: OrderCommand, *, quote=_no_quote
+    db: Database,
+    command: OrderCommand,
+    *,
+    quote=_no_quote,
+    now: datetime | None = None,
 ) -> mr.MarginDenial | None:
     async with db.session() as session:
         return await mr.evaluate_open_margin(
@@ -281,6 +351,7 @@ async def _evaluate(
             session,
             quote_payload=quote,
             main_contract=_no_main,
+            now=now,
         )
 
 
@@ -385,14 +456,14 @@ async def test_quote_contract_mismatch_fails_closed(db: Database) -> None:
 async def test_instrument_metadata_missing_fails_closed(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """R10-A6：乘数/保证金率缺失 → R10_DATA_UNAVAILABLE。"""
+    """R10-A6：乘数元数据缺失 → R10_DATA_UNAVAILABLE（保证金率改由 profile）。"""
     instance_id = await _seed_instance(db)
 
     def _missing(_symbol: str) -> object:
         raise KeyError("no metadata")
 
     monkeypatch.setattr(mr, "get_instrument", _missing)
-    with pytest.raises(mr.RiskDataUnavailable, match="无乘数/保证金率元数据"):
+    with pytest.raises(mr.RiskDataUnavailable, match="无乘数元数据"):
         await _evaluate(db, _cmd(instance_id))
 
 
@@ -502,6 +573,199 @@ async def test_multiple_instances_are_not_mixed(db: Database) -> None:
     assert denial is not None
     assert denial.error_code == mr.R10_SYMBOL_MARGIN
     assert await _evaluate(db, _cmd(large, price="300000.01")) is None
+
+
+# ---------------------------------------------------------------- RC-D 成本档案
+async def test_missing_cost_profile_fails_closed(db: Database) -> None:
+    """W-RC-C10：缺 profile 拒绝（不回落到 registry 近似值）。"""
+    instance_id = await _seed_instance(db, cost_profiles=())
+    with pytest.raises(mr.RiskDataUnavailable, match="适用的成本配置"):
+        await _evaluate(db, _cmd(instance_id, symbol="rb", contract="rb2701"))
+
+
+async def test_profile_margin_rate_replaces_registry_estimate(db: Database) -> None:
+    """profile 0.20 ≠ registry 0.10：只有 30% 边界用 profile 才成立。"""
+    instance_id = await _seed_instance(db)
+    async with db.session() as session:
+        row = (
+            await session.execute(
+                select(models.InstrumentCostProfile).where(
+                    models.InstrumentCostProfile.symbol == "m"
+                )
+            )
+        ).scalar_one()
+        row.margin_exchange_rate = Decimal("0.20")
+    # 150000 × 10 × 0.20 = 300000 = 30%（恰好通过）；registry 会让它只有 15%。
+    assert await _evaluate(db, _cmd(instance_id, price="150000")) is None
+    denial = await _evaluate(db, _cmd(instance_id, price="150000.01"))
+    assert denial is not None
+    assert denial.error_code == mr.R10_SYMBOL_MARGIN
+    assert denial.detail["margin_rate"] == "0.2"
+    assert denial.detail["cost_source"] == "EXCHANGE_DEFAULT"
+    assert denial.detail["cost_profile_version"] == 1
+
+
+async def test_holiday_margin_rate_uses_same_profile(db: Database) -> None:
+    """节前最后交易日用交易所节假日率；普通日仍用基础率（回测/实盘同源）。"""
+    instance_id = await _seed_instance(db, cost_profiles=())
+    await _seed_cost_profile(db, "m", margin_holiday_rate=Decimal("0.20"))
+    # 2026-02-13 周五，次日 2026-02-14 周六休市 → 节前最后交易日。
+    holiday = datetime(2026, 2, 13, 10, 0)
+    denial = await _evaluate(db, _cmd(instance_id, price="150000.01"), now=holiday)
+    assert denial is not None
+    assert denial.error_code == mr.R10_SYMBOL_MARGIN
+    assert denial.detail["margin_rate"] == "0.2"
+    # 2026-02-12 普通日：0.10 × 10 × 300000 = 30% 恰好通过。
+    normal = datetime(2026, 2, 12, 10, 0)
+    assert await _evaluate(db, _cmd(instance_id, price="300000"), now=normal) is None
+
+
+async def test_positions_are_scoped_to_command_account(db: Database) -> None:
+    """INV-COST-11：R-10 只计委托账号自己的持仓。"""
+    limits = {
+        "max_symbol_margin_pct": "0.30",
+        "max_total_margin_pct": "0.90",
+        "source_version": 1,
+        "frozen_at": datetime.now().isoformat(),
+    }
+    instance_id = await _seed_instance(db, risk_limits=limits)
+    await _seed_position(
+        db,
+        instance_id,
+        contract="m2701",
+        symbol="m",
+        price="150000",
+        quantity="1",
+        account_id=7,
+    )
+    # 账号 8 看不到账号 7 的 15%，本单 30% 恰好通过。
+    assert await _evaluate(db, _cmd(instance_id, account_id=8, price="300000")) is None
+    # 账号 7 看到持仓：15% + 15.000001% > 30%。
+    denial = await _evaluate(db, _cmd(instance_id, account_id=7, price="150000.01"))
+    assert denial is not None
+    assert denial.error_code == mr.R10_SYMBOL_MARGIN
+
+
+async def test_funds_precheck_takes_conservative_quote_and_reports_drift(
+    db: Database,
+) -> None:
+    """出口预检：保守占用/可用取柜台与本地更严值，偏差只给告警明细。"""
+    instance_id = await _seed_instance(db)
+    await _seed_position(
+        db,
+        instance_id,
+        contract="m2701",
+        symbol="m",
+        price="300000",
+        quantity="1",
+        account_id=7,
+    )
+    broker = {"Balance": "1000000", "Available": "500000", "CurrMargin": "600000"}
+    async with db.session() as session:
+        pre = await mr.evaluate_funds_precheck(
+            _cmd(instance_id, account_id=7),
+            session,
+            broker_account=broker,
+            quote_payload=_no_quote,
+            main_contract=_no_main,
+        )
+    assert pre is not None
+    assert pre.local_margin == Decimal("300000")
+    assert pre.broker_curr_margin == Decimal("600000")
+    assert pre.conservative_margin == Decimal("600000")  # max
+    assert pre.conservative_available == Decimal("400000")  # min(1000000-600000, 500000)
+    assert pre.drift_ratio == Decimal("0.5")
+    assert pre.drift_detail is not None
+    assert pre.drift_detail["broker_source"] == "CTP"
+    assert pre.drift_detail["result"] == "WARN"
+
+    # 柜台与本地一致：无偏差、不告警。
+    async with db.session() as session:
+        aligned = await mr.evaluate_funds_precheck(
+            _cmd(instance_id, account_id=7),
+            session,
+            broker_account={"Balance": "1000000", "Available": "700000", "CurrMargin": "300000"},
+            quote_payload=_no_quote,
+            main_contract=_no_main,
+        )
+    assert aligned is not None
+    assert aligned.drift_ratio == Decimal("0")
+    assert aligned.drift_detail is None
+
+
+async def test_funds_precheck_local_empty_skips_drift_alert(db: Database) -> None:
+    """本地无持仓/在途单、柜台有保证金：不判 100% 偏差（可能是外部终端仓）。"""
+    instance_id = await _seed_instance(db)
+    async with db.session() as session:
+        pre = await mr.evaluate_funds_precheck(
+            _cmd(instance_id, account_id=7),
+            session,
+            broker_account={
+                "Balance": "1000000",
+                "Available": "500000",
+                "CurrMargin": "600000",
+            },
+            quote_payload=_no_quote,
+            main_contract=_no_main,
+        )
+    assert pre is not None
+    assert pre.local_margin == Decimal("0")
+    assert pre.local_data_available is False
+    assert pre.drift_ratio is None
+    assert pre.drift_detail is None  # 不写 P1 噪音
+    assert pre.conservative_margin == Decimal("600000")  # 柜台仍为权威
+
+
+async def test_funds_precheck_scopes_local_data_to_command_account(db: Database) -> None:
+    """账号隔离：A 账号持仓不算进 B 账号本地估算，也不产生偏差告警。"""
+    instance_id = await _seed_instance(db)
+    await _seed_position(
+        db,
+        instance_id,
+        contract="m2701",
+        symbol="m",
+        price="300000",
+        quantity="1",
+        account_id=8,
+    )
+    async with db.session() as session:
+        pre = await mr.evaluate_funds_precheck(
+            _cmd(instance_id, account_id=7),
+            session,
+            broker_account={
+                "Balance": "1000000",
+                "Available": "500000",
+                "CurrMargin": "600000",
+            },
+            quote_payload=_no_quote,
+            main_contract=_no_main,
+        )
+    assert pre is not None
+    assert pre.local_data_available is False
+    assert pre.local_margin == Decimal("0")
+    assert pre.drift_detail is None
+
+
+async def test_funds_precheck_missing_broker_fields_returns_none(db: Database) -> None:
+    """柜台字段缺失/非法：跳过预检，不拿 0 冒充（R-10 结论仍有效）。"""
+    instance_id = await _seed_instance(db)
+    async with db.session() as session:
+        for broker in (
+            {"Balance": "1000000", "Available": "500000"},
+            {"Balance": "1000000", "CurrMargin": "abc"},
+            {"CurrMargin": "600000"},
+            {"Balance": "1000000", "CurrMargin": "-1"},
+        ):
+            assert (
+                await mr.evaluate_funds_precheck(
+                    _cmd(instance_id, account_id=7),
+                    session,
+                    broker_account=broker,
+                    quote_payload=_no_quote,
+                    main_contract=_no_main,
+                )
+                is None
+            )
 
 
 # ---------------------------------------------------------------- Decimal 有限性

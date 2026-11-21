@@ -198,6 +198,27 @@ class TestPatchContract:
         )
         assert updated["trigger_price"] == "3010"
 
+    async def test_view_exposes_roll_migration_fields(self, router_db: Database) -> None:
+        """设计 §8/§14.4：普通单两字段为 None，换月迁移单回传计划与旧单 id。"""
+        a, _b, ca, _cb = await _seed(router_db)
+        created = await router_module.create(_payload(account_id=ca), a)
+        assert created["roll_plan_id"] is None
+        assert created["roll_source_protective_id"] is None
+
+        async with router_db.session() as session:
+            row = await session.get(ProtectiveOrder, created["id"])
+            assert row is not None
+            row.roll_plan_id = "roll-router-0001"
+            row.roll_source_protective_id = row.protective_id
+
+        updated = await router_module.patch(
+            created["id"],
+            router_module.ProtectivePatch(trigger_price=Decimal("3010")),
+            a,
+        )
+        assert updated["roll_plan_id"] == "roll-router-0001"
+        assert updated["roll_source_protective_id"] == created["protective_id"]
+
 
 class TestStrategyManagedGuard:
     """C08/C09：策略维护单在 API 层锁死，手工单不受影响。"""

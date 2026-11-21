@@ -18,6 +18,7 @@ from redis.exceptions import TimeoutError as RedisTimeoutError
 from ..common.settings import settings
 from ..trading.application.backtest_service import (
     QUEUE_KEY,
+    build_job_cost_model,
     claim_run,
     enqueue,
     fail_run,
@@ -28,6 +29,7 @@ from ..trading.application.backtest_service import (
     run_job,
     run_sandboxed_strategy_job,
 )
+from ..trading.domain.service.cost_model import cost_model_to_snapshot
 from ..trading.infrastructure.backtest.engine import BacktestCancelled
 from .base import ProcessBase
 
@@ -87,10 +89,19 @@ class BacktestWorker(ProcessBase):
                 continue
             self.logger.info("开始回测 %s", run_id)
             try:
+                # A2：经典/IR/CODE 的成本口径统一由 DB profile 冻结；缺 profile
+                # 直接抛错 → 任务 FAILED，不静默回退旧 1 tick/10 元。
+                cost_model = await build_job_cost_model(raw)
                 if raw.get("strategy_code"):
-                    report = await asyncio.to_thread(run_sandboxed_strategy_job, run_id, raw)
+                    # bwrap 内不能访问 DB：把纯数据快照随 request 传入，
+                    # worker 用同一 CostModel 反序列化（禁止沙箱内自造默认值）。
+                    sandbox_raw = dict(raw)
+                    sandbox_raw["cost_snapshot"] = cost_model_to_snapshot(cost_model)
+                    report = await asyncio.to_thread(
+                        run_sandboxed_strategy_job, run_id, sandbox_raw
+                    )
                 else:
-                    report = await asyncio.to_thread(run_job, run_id, raw)
+                    report = await asyncio.to_thread(run_job, run_id, raw, cost_model=cost_model)
                 status = await finish_run(run_id, report)
             except BacktestCancelled:
                 try:

@@ -14,6 +14,7 @@ from futures_trading.trading.application.runner import run_backtest
 from futures_trading.trading.domain.model.strategy import StrategyType
 from futures_trading.trading.infrastructure.backtest.engine import BacktestCancelled, BacktestConfig
 from futures_trading.trading.infrastructure.scanner import grid_scan
+from tests.support.cost import legacy_cost_model
 
 START = datetime(2026, 1, 5, tzinfo=UTC)
 
@@ -65,6 +66,7 @@ def make_config(**params: object) -> BacktestConfig:
         params=base,
         initial_capital=Decimal("1000000"),
         risk_per_trade_pct=Decimal("0.01"),
+        cost_model=legacy_cost_model(),
     )
 
 

@@ -71,6 +71,8 @@ class IrBacktestResult:
     execution_checks: int = 0
     protection_stats: dict[str, int] = field(default_factory=dict)
     roll_events: list[dict[str, object]] = field(default_factory=list)
+    # A2：成本快照（profile 版本/手续费/滑点/保证金峰值/拒绝次数），与经典回测同构。
+    cost: dict[str, object] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -265,6 +267,15 @@ class IrBacktestEngine:
         result.execution_checks = self.runtime.execution_checks
         result.protection_stats = self.runtime.protection_stats
         result.roll_events = self.runtime.roll_events
+        roll_cost = sum(
+            (
+                Decimal(str(event.get("cost")))
+                for event in result.roll_events
+                if str(event.get("cost", "")) not in ("", "NOT_APPLICABLE")
+            ),
+            Decimal("0"),
+        )
+        result.cost = self.runtime.cost_report(roll_cost=roll_cost)
         return result
 
 
@@ -378,6 +389,7 @@ def build_ir_report(
         "roll_events": [dict(row) for row in result.roll_events],
         "initial_capital": str(config.initial_capital),
         "risk_per_trade_pct": str(config.risk_per_trade_pct),
+        "cost": dict(result.cost),
     }
     return BacktestReport(
         run_id=config.run_id,

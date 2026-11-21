@@ -293,6 +293,55 @@ def is_trading_day(
     return _is_open(calendar, d)
 
 
+def trading_day_of(
+    moment: datetime,
+    *,
+    cache_path: Path | None = None,
+    fetcher: Fetcher | None = None,
+    now: datetime | None = None,
+) -> date:
+    """自然时间 → 所属期货交易日（**全项目唯一口径**）。
+
+    - 21:00（含）后开始的夜盘归下一交易日；凌晨延续的夜盘同理；
+    - 归属用 ``is_trading_day`` / ``next_trading_day`` 判定，周五夜盘归
+      下周一、节前夜盘归节后首个交易日，不硬编码星期/自然日 +1；
+    - 日历不可用或日期越界抛 ``TradingCalendarError``，调用方必须
+      fail-closed，不得退化成“仅周末”判断。
+
+    ``moment`` 必须是项目本地时间（容器 TZ=Asia/Shanghai），本函数不做
+    tz 转换——自行 +8 会重复偏移。
+    """
+    day = moment.date()
+    if moment.hour >= 21 or not is_trading_day(
+        day, cache_path=cache_path, fetcher=fetcher, now=now
+    ):
+        return next_trading_day(day, cache_path=cache_path, fetcher=fetcher, now=now)
+    return day
+
+
+def is_holiday_margin_day(
+    day: date | datetime,
+    *,
+    cache_path: Path | None = None,
+    fetcher: Fetcher | None = None,
+    now: datetime | None = None,
+) -> bool:
+    """是否为“节前最后交易日”（次日休市 → 适用交易所节假日保证金规则）。
+
+    判定完全走同一交易日历：当日是交易日且下一自然日不是交易日即为真
+    （含周五、长假前最后交易日）。非交易日返回 False；日历不可用/越界
+    抛 ``TradingCalendarError``，由调用方 fail-closed，不猜测。
+    """
+    d = _as_date(day)
+    calendar = _load_calendar(cache_path=cache_path, fetcher=fetcher, now=now)
+    _ensure_covered(calendar, d)
+    if not _is_open(calendar, d):
+        return False
+    next_day = d + timedelta(days=1)
+    _ensure_covered(calendar, next_day)
+    return not _is_open(calendar, next_day)
+
+
 def previous_trading_day(
     day: date | datetime,
     *,

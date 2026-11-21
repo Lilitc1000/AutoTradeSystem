@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timedelta
+from contextlib import asynccontextmanager
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
@@ -88,11 +89,31 @@ def _payload(instance_id: str, *, offset: str = "OPEN", signal_id: str = "s-1") 
     }
 
 
+async def _seed_cost_profile(db: Database) -> None:
+    """m 品种级成本配置（RC-D：R-10 保证金只读 profile）。"""
+    async with db.session() as session:
+        session.add(
+            models.InstrumentCostProfile(
+                symbol="m",
+                effective_from=date(2020, 1, 1),
+                exchange="DCE",
+                commission_mode="PER_LOT",
+                open_per_lot=Decimal("1"),
+                close_today_per_lot=Decimal("1"),
+                close_yesterday_per_lot=Decimal("1"),
+                margin_exchange_rate=Decimal("0.10"),
+                source="EXCHANGE_DEFAULT",
+                version=1,
+            )
+        )
+
+
 async def _seed_instance(
     db: Database,
     *,
     risk_limits: dict[str, object] | None = None,
 ) -> str:
+    await _seed_cost_profile(db)
     async with db.session() as session:
         user = models.WebUser(username="r10-guard", password_hash="x", role="user")
         session.add(user)
@@ -161,6 +182,67 @@ def _command(
         signal_id="sig-1",
         account_id=7,
     )
+
+
+class _AlertCommitFailDatabase:
+    """R-10 只读会话正常提交；一旦会话内有新增行（告警）则提交失败。
+
+    复现 P0：告警与 R-10 共用会话时，告警写库失败会被外层 except 误判为
+    风控数据不可用，从而拒绝已通过 R-10 的报单。
+    """
+
+    def __init__(self, inner: Database) -> None:
+        self._inner = inner
+
+    @asynccontextmanager
+    async def session(self):  # type: ignore[no-untyped-def]
+        async with self._inner.session() as session:
+            yield session
+            if session.new:
+                raise RuntimeError("alert commit failed")
+
+
+async def _seed_drift_trade(db: Database, instance_id: str) -> None:
+    """本地 30 万占用 vs 柜台 60 万 CurrMargin（偏差 50%）。"""
+    async with db.session() as session:
+        if await session.get(models.TradeAccount, 7) is None:
+            session.add(
+                models.TradeAccount(
+                    id=7,
+                    name="acct-7",
+                    user_id="u7",
+                    encrypted_password="x",
+                    md_front="tcp://127.0.0.1:1",
+                    trade_front="tcp://127.0.0.1:1",
+                )
+            )
+            await session.flush()
+        order = models.Order(
+            order_id="o-drift",
+            idempotency_key="k-drift",
+            instance_id=instance_id,
+            account_id=7,
+            contract="m2701",
+            symbol="m",
+            direction="LONG",
+            offset="OPEN",
+            quantity=Decimal("1"),
+            price_type="LIMIT",
+            limit_price=Decimal("150000"),
+            status="FILLED",
+            filled_quantity=Decimal("1"),
+        )
+        session.add(order)
+        await session.flush()
+        session.add(
+            models.Trade(
+                order_pk=order.id,
+                quantity=Decimal("1"),
+                price=Decimal("150000"),
+                commission=Decimal("0"),
+                ts=datetime.now(),
+            )
+        )
 
 
 async def _count(db: Database, model: Any, *where: Any) -> int:
@@ -362,6 +444,66 @@ async def test_manual_and_close_are_not_evaluated() -> None:
             main_contract=lambda _symbol: "",
         )
         is None
+    )
+
+
+async def test_margin_drift_warns_without_blocking(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """RC-D：本地 profile 估算与柜台 CurrMargin 偏差 >10% 只写 P1，不阻断。"""
+    monkeypatch.setattr(tg, "database", db)
+    instance_id = await _seed_instance(db)
+    await _seed_drift_trade(db, instance_id)
+
+    async def _funds(_account_id: int) -> dict[str, object]:
+        return {"Balance": "1000000", "Available": "500000", "CurrMargin": "600000"}
+
+    denial = await tg._order_margin_check(
+        _command(instance_id, price="100000"),
+        quote_payload=lambda _symbol, _contract=None, _account_id=None: None,
+        main_contract=lambda _symbol: "",
+        account_funds=_funds,
+    )
+    assert denial is None  # 只告警，不阻断
+    assert (
+        await _count(
+            db, models.RiskEvent, models.RiskEvent.rule == tg.MARGIN_ESTIMATE_DRIFT
+        )
+        == 1
+    )
+    assert (
+        await _count(
+            db,
+            models.AuditLog,
+            models.AuditLog.action == tg.MARGIN_DRIFT_AUDIT_ACTION,
+        )
+        == 1
+    )
+
+
+async def test_margin_drift_alert_write_failure_still_allows_order(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P0：偏差告警独立事务；写库失败只记日志，R-10 已通过的单必须放行。"""
+    monkeypatch.setattr(tg, "database", _AlertCommitFailDatabase(db))
+    instance_id = await _seed_instance(db)
+    await _seed_drift_trade(db, instance_id)
+
+    async def _funds(_account_id: int) -> dict[str, object]:
+        return {"Balance": "1000000", "Available": "500000", "CurrMargin": "600000"}
+
+    denial = await tg._order_margin_check(
+        _command(instance_id, price="100000"),
+        quote_payload=lambda _symbol, _contract=None, _account_id=None: None,
+        main_contract=lambda _symbol: "",
+        account_funds=_funds,
+    )
+    assert denial is None  # 告警失败不得转成 R10_DATA_UNAVAILABLE
+    assert (
+        await _count(
+            db, models.RiskEvent, models.RiskEvent.rule == tg.MARGIN_ESTIMATE_DRIFT
+        )
+        == 0
     )
 
 

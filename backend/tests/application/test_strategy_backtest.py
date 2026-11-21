@@ -13,6 +13,7 @@ from futures_trading.trading.application.strategy_backtest import (
     build_strategy_report,
 )
 from futures_trading.trading.application.strategy_runtime import StrategyRuntime
+from tests.support.cost import legacy_cost_model
 
 CODE = """
 from futures_trading.strategy_sdk import Strategy, Context, Bar
@@ -62,6 +63,7 @@ def _runtime() -> StrategyRuntime:
         slice_peak=Decimal("1000000"),
         daily_pnl=Decimal("0"),
         state={},
+        cost_model=legacy_cost_model(),
     )
 
 
@@ -89,13 +91,18 @@ class TestMultiPeriod:
         assert trade["offset"] == "OPEN"
         assert result.equity_curve
         assert result.final_equity > 0
+        # CODE 回测成本走 CostModel（报告可复核快照 hash），不再静默 1 tick/10 元。
+        assert runtime.broker is not None
+        cost = runtime.broker.cost_summary()
+        assert len(str(cost["snapshot_hash"])) == 64
+        assert Decimal(str(cost["commission_total"])) > 0
 
     def test_backtest_protective_stop_closes_position(self) -> None:
         runtime = StrategyRuntime(
             instance_id="si-stop", strategy_code=CODE_STOP, params={},
             subscriptions=[{"symbol": "rb", "interval": "15m"}], mode="BACKTEST",
             capital_slice=Decimal("1000000"), slice_peak=Decimal("1000000"),
-            daily_pnl=Decimal("0"), state={},
+            daily_pnl=Decimal("0"), state={}, cost_model=legacy_cost_model(),
         )
         signal_bars = {("rb", 15): [_bar(15, BASE, "3500")]}
         execution_bars = {}

@@ -29,14 +29,23 @@ import json
 from bisect import bisect_left, bisect_right
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import ROUND_FLOOR, Decimal
 
 from ...common.errors import ValidationError
-from ...common.types import ZERO, Money, Price, Quantity
+from ...common.trading_calendar import trading_day_of
+from ...common.types import ZERO, Price, Quantity
 from ..domain.model.instrument import SHFE_LIKE_EXCHANGES, Instrument
+from ..domain.model.order import Offset
 from ..domain.model.signal import Direction
 from ..domain.roll_policy import ProtectiveSpec, RollInput, RollPolicy
+from ..domain.service.cost_model import (
+    CloseBucket,
+    CostModel,
+    CostSource,
+    cost_snapshot_hash,
+    profile_report_value,
+)
 from ..domain.strategy_contract import (
     FLAT_STATE,
     STOP_KINDS,
@@ -45,7 +54,6 @@ from ..domain.strategy_contract import (
     timeframe_minutes,
 )
 from ..domain.strategy_ir.indicators import compute_indicator
-from ..infrastructure.backtest.slippage_model import SlippageModel
 from .dtos import Bar
 from .roll import RollEvent
 
@@ -276,8 +284,7 @@ class IrRuntime:
         instruments: Mapping[str, Instrument],
         initial_capital: Decimal,
         risk_per_trade_pct: Decimal = Decimal("0.01"),
-        slippage_ticks: Decimal = Decimal("1"),
-        commission_per_lot: Decimal = Decimal("10"),
+        cost_model: CostModel | None = None,
         lookahead_check: bool = True,
         position_cap_per_symbol: Quantity | None = None,
     ) -> None:
@@ -306,10 +313,12 @@ class IrRuntime:
         self._exec_minutes = timeframe_minutes(self._execution_tf)
         self._instruments = dict(instruments)
         self._lookahead_enabled = lookahead_check
-        self._slippage = SlippageModel(
-            ticks=slippage_ticks,
-            commission_per_lot=Money(commission_per_lot),
-        )
+        # A2：回测成本唯一出口；live（IrLiveRuntime）不产生内存成交，不要求注入。
+        self._cost_model = cost_model
+        self._commission_total = ZERO
+        self._slippage_total = ZERO
+        self._margin_peak = ZERO
+        self._margin_rejects = 0
         self._initial_capital = Decimal(initial_capital)
         self._balance = Decimal(initial_capital)
         self._risk_per_trade_pct = Decimal(risk_per_trade_pct)
@@ -590,6 +599,9 @@ class IrRuntime:
     def on_execution_bar(self, bar: Bar) -> None:
         """执行 bar 事件：先换月，再撮合上一信号留下、窗口正好在本次开盘的 intent。"""
         symbol = bar.symbol
+        # 保证金峰值按最新价重估：持仓期间也要随 bar close 更新（不只在开仓时）。
+        self._last_prices[symbol] = Decimal(bar.close)
+        self._update_margin_peak(bar)
         self._apply_pending_rolls(bar)
         self._exec_bar_index[symbol] = self._exec_bar_index.get(symbol, 0) + 1
         for intent in list(self._pending.values()):
@@ -739,8 +751,12 @@ class IrRuntime:
             return
 
         close_side = Direction.SHORT if is_long else Direction.LONG
-        close_price = Decimal(self._slippage.execution_price(bar.open, close_side, tick_size))
-        open_price = Decimal(self._slippage.execution_price(bar.open, direction, tick_size))
+        close_price = Decimal(self._execution_price(Decimal(bar.open), close_side, tick_size))
+        open_price = Decimal(self._execution_price(Decimal(bar.open), direction, tick_size))
+        commission_before = self._commission_total
+        self._slippage_total += (
+            abs(close_price - Decimal(bar.open)) * multiplier * decision.close_qty
+        )
         migrated: dict[str, Decimal] = {}
         for plan in decision.protective_plans:
             resolved = plan.resolve(open_price, tick_size=tick_size)
@@ -798,7 +814,18 @@ class IrRuntime:
                 execution_open_ts=bar.ts,
                 reason="ROLL",
             )
-            self._apply_roll_open(open_intent, open_price, multiplier, bar, ownership)
+            if not self._apply_roll_open(open_intent, open_price, multiplier, bar, ownership):
+                # 开新被保证金拒绝：旧腿已平、新腿未建，按 ROLL_FLAT 释放归属。
+                row["status"] = "MARGIN_INSUFFICIENT"
+                self._release_roll_ownership(ownership, event.symbol, open_intent, bar)
+                row["close_price"] = str(close_price)
+                row["open_price"] = None
+                row["cost"] = str(self._commission_total - commission_before)
+                self._roll_events.append(row)
+                return
+            self._slippage_total += (
+                abs(open_price - Decimal(bar.open)) * multiplier * decision.open_qty
+            )
             if migrated:
                 self._protections[event.symbol] = IrProtection(
                     rule_id=ownership.rule_id,
@@ -846,6 +873,7 @@ class IrRuntime:
             row["status"] = "EXECUTED"
         row["close_price"] = str(close_price)
         row["open_price"] = str(open_price) if decision.open_qty > ZERO else None
+        row["cost"] = str(self._commission_total - commission_before)
         self._emit(
             "ROLL_EXECUTED",
             ts=_bar_close_ts(bar),
@@ -908,26 +936,37 @@ class IrRuntime:
                 self._cancel(intent, "POSITION_HELD_BLOCKED", _bar_close_ts(bar))
                 return
             side = Direction.LONG if intent.direction == "LONG" else Direction.SHORT
-            price = self._slippage.execution_price(bar.open, side, tick_size)
-            self._apply_open(intent, price, multiplier, bar)
+            price = self._execution_price(Decimal(bar.open), side, tick_size)
+            if not self._apply_open(intent, price, multiplier, bar):
+                return
+            self._slippage_total += (
+                abs(price - Decimal(bar.open)) * multiplier * intent.quantity
+            )
             return
         ownership = self._ownership.get(intent.symbol)
         if ownership is None or ownership.rule_id != intent.rule_id:
             self._cancel(intent, "NO_POSITION", _bar_close_ts(bar))
             return
         side = Direction.SHORT if intent.direction == "LONG" else Direction.LONG
-        price = self._slippage.execution_price(bar.open, side, tick_size)
+        price = self._execution_price(Decimal(bar.open), side, tick_size)
+        quantity = min(intent.quantity, ownership.remaining_qty)
         self._apply_close(intent, price, multiplier, bar, ownership)
+        self._slippage_total += abs(price - Decimal(bar.open)) * multiplier * quantity
 
     def _fill_open(
         self, intent: IrIntent, price: Decimal, multiplier: Decimal, bar: Bar
-    ) -> None:
-        """开仓账务公共部分：持仓/手续费/成交流水/意图终态。
+    ) -> bool:
+        """开仓账务公共部分：保证金/持仓/手续费/成交流水/意图终态。
 
         不处理 ownership、cooldown 与状态事件——普通开仓见 ``_apply_open``，
-        换月开新见 ``_apply_roll_open``（INV-ROLL-11）。
+        换月开新见 ``_apply_roll_open``（INV-ROLL-11）。保证金不足返回 False
+        并取消 intent（INV-COST-9：拒绝该笔并计数，不静默缩量）。
         """
         quantity = intent.quantity
+        if not self._margin_available(intent, price, multiplier, bar):
+            self._margin_rejects += 1
+            self._cancel(intent, "MARGIN_INSUFFICIENT", _bar_close_ts(bar))
+            return False
         direction = Direction.LONG if intent.direction == "LONG" else Direction.SHORT
         self._positions[intent.contract] = _Position(
             symbol=intent.symbol,
@@ -937,18 +976,33 @@ class IrRuntime:
             avg_price=price,
             multiplier=multiplier,
         )
-        commission = self._slippage.commission(int(quantity))
+        commission, fee_detail = self._commission(
+            intent, Offset.OPEN, price, quantity, multiplier, bar, None
+        )
         self._balance -= Decimal(commission)
         self._trades.append(
-            self._trade_row(intent, "OPEN", price, quantity, commission, None, bar)
+            self._trade_row(
+                intent,
+                "OPEN",
+                price,
+                quantity,
+                commission,
+                None,
+                bar,
+                slippage_cost=abs(price - Decimal(bar.open)) * multiplier * quantity,
+                fee_detail=fee_detail,
+            )
         )
+        self._update_margin_peak(bar)
         intent.status = "EXECUTED"
         self._drop_pending(intent)
+        return True
 
     def _apply_open(
         self, intent: IrIntent, price: Decimal, multiplier: Decimal, bar: Bar
-    ) -> None:
-        self._fill_open(intent, price, multiplier, bar)
+    ) -> bool:
+        if not self._fill_open(intent, price, multiplier, bar):
+            return False
         quantity = intent.quantity
         self._ownership[intent.symbol] = IrOwnership(
             rule_id=intent.rule_id,
@@ -995,6 +1049,7 @@ class IrRuntime:
             reason=intent.reason,
         )
         self._register_protections(intent, price, bar)
+        return True
 
     def _apply_roll_open(
         self,
@@ -1003,21 +1058,26 @@ class IrRuntime:
         multiplier: Decimal,
         bar: Bar,
         ownership: IrOwnership,
-    ) -> None:
+    ) -> bool:
         """换月开新成交：同一 ownership 行迁移到新合约（INV-ROLL-11）。
 
         ``remaining_qty`` = 策略组实际开新成交量（缩量时小于计划）；清
         ``closed_for_roll_qty``；**不写** cooldown，也**不发**普通
         ``OWNERSHIP_ACQUIRED``/``INTENT_EXECUTED``（由 ``ROLL_EXECUTED`` 记录）。
         """
-        self._fill_open(intent, price, multiplier, bar)
+        if not self._fill_open(intent, price, multiplier, bar):
+            return False
         quantity = intent.quantity
         ownership.contract = intent.contract
         ownership.opened_qty = quantity
         ownership.remaining_qty = quantity
+        # 开新成交即新仓建立日：不更新会让同日平仓被 ``_close_bucket`` 判成
+        # YESTERDAY，SHFE 平今/平昨费率取反（INV-COST-5）。
+        ownership.acquired_at = bar.ts
         ownership.closed_for_roll_qty = ZERO
         ownership.released_at = None
         ownership.release_reason = None
+        return True
 
     def _fill_close(
         self,
@@ -1026,6 +1086,7 @@ class IrRuntime:
         multiplier: Decimal,
         bar: Bar,
         quantity: Decimal,
+        close_bucket: CloseBucket,
     ) -> tuple[Decimal, Decimal] | None:
         """平仓账务公共部分：盈亏/手续费/持仓/成交流水/意图终态。
 
@@ -1040,13 +1101,25 @@ class IrRuntime:
         if position.direction is Direction.SHORT:
             diff = -diff
         realized = diff * quantity * multiplier
-        commission = self._slippage.commission(int(quantity))
+        commission, fee_detail = self._commission(
+            intent, Offset.CLOSE, price, quantity, multiplier, bar, close_bucket
+        )
         self._balance += realized - Decimal(commission)
         position.quantity -= quantity
         if position.quantity <= ZERO:
             self._positions.pop(intent.contract, None)
         self._trades.append(
-            self._trade_row(intent, "CLOSE", price, quantity, commission, realized, bar)
+            self._trade_row(
+                intent,
+                "CLOSE",
+                price,
+                quantity,
+                commission,
+                realized,
+                bar,
+                slippage_cost=abs(price - Decimal(bar.open)) * multiplier * quantity,
+                fee_detail=fee_detail,
+            )
         )
         intent.status = "EXECUTED"
         self._drop_pending(intent)
@@ -1061,7 +1134,9 @@ class IrRuntime:
         ownership: IrOwnership,
     ) -> None:
         quantity = min(intent.quantity, ownership.remaining_qty)
-        filled = self._fill_close(intent, price, multiplier, bar, quantity)
+        filled = self._fill_close(
+            intent, price, multiplier, bar, quantity, self._close_bucket(ownership, bar)
+        )
         if filled is None:
             return
         quantity, realized = filled
@@ -1121,7 +1196,9 @@ class IrRuntime:
         假 FLAT 事件），**不写** cooldown（否则换月后 N 根内策略 CLOSE 被误拦）。
         """
         quantity = min(intent.quantity, ownership.remaining_qty)
-        filled = self._fill_close(intent, price, multiplier, bar, quantity)
+        filled = self._fill_close(
+            intent, price, multiplier, bar, quantity, self._close_bucket(ownership, bar)
+        )
         if filled is None:
             return
         quantity, _realized = filled
@@ -1191,6 +1268,9 @@ class IrRuntime:
         commission: Decimal,
         realized: Decimal | None,
         bar: Bar,
+        *,
+        slippage_cost: Decimal = ZERO,
+        fee_detail: dict[str, object] | None = None,
     ) -> dict[str, object]:
         return {
             "order_id": intent.intent_id,
@@ -1202,6 +1282,8 @@ class IrRuntime:
             "quantity": quantity,
             "price": price,
             "commission": commission,
+            "slippage_cost": slippage_cost,
+            "fee_detail": fee_detail,
             "pnl": realized,
             "ts": bar.ts,
             "bar_ts": bar.ts,
@@ -1209,6 +1291,143 @@ class IrRuntime:
             "intent_id": intent.intent_id,
             "signal_bar_close_ts": intent.signal_bar_close_ts,
             "protection": intent.protection,
+        }
+
+    # ------------------------------------------------------------------ 成本（A2）
+
+    def _execution_price(
+        self, intended: Decimal, direction: Direction, tick_size: Decimal
+    ) -> Decimal:
+        """成交价：CostModel 滑点（默认 NONE → 原价）。缺少模型即 fail-closed。"""
+        if self._cost_model is None:
+            raise ValidationError("IR 回测必须注入 CostModel（成本口径不能静默回退）")
+        return Decimal(
+            self._cost_model.slippage_price(Price(intended), direction, tick_size)
+        )
+
+    def _commission(
+        self,
+        intent: IrIntent,
+        offset: Offset,
+        price: Decimal,
+        quantity: Decimal,
+        multiplier: Decimal,
+        bar: Bar,
+        close_bucket: CloseBucket | None,
+    ) -> tuple[Decimal, dict[str, object] | None]:
+        """单笔成交手续费 + 明细：唯一出口 ``CostModel``；累计到报告 cost 块。"""
+        if self._cost_model is None:
+            raise ValidationError("IR 回测必须注入 CostModel（成本口径不能静默回退）")
+        detail = self._cost_model.commission_detail(
+            offset,
+            close_bucket,
+            price,
+            quantity,
+            multiplier,
+            symbol=intent.symbol,
+            trade_date=self._trading_date(bar.ts),
+        )
+        self._commission_total += detail.total
+        return detail.total, detail.to_dict()
+
+    def _trading_date(self, moment: datetime) -> date:
+        """交易日期（与 common.trading_calendar 同源，周五夜盘归下周一）。"""
+        return trading_day_of(moment)
+
+    def _close_bucket(self, ownership: IrOwnership, bar: Bar) -> CloseBucket:
+        """今昨桶：开仓交易日 == 平仓交易日 → 平今，否则平昨（IR 不加仓）。"""
+        if self._trading_date(ownership.acquired_at) == self._trading_date(bar.ts):
+            return CloseBucket.TODAY
+        return CloseBucket.YESTERDAY
+
+    def _update_margin_peak(self, bar: Bar) -> None:
+        if self._cost_model is None:
+            return
+        self._margin_peak = max(
+            self._margin_peak, self._occupied_margin(trading_day_of(bar.ts))
+        )
+
+    def _occupied_margin(self, trade_date: date) -> Decimal:
+        if self._cost_model is None:
+            return ZERO
+        total = ZERO
+        for position in self._positions.values():
+            price = self._last_prices.get(position.symbol)
+            if price is None:
+                price = position.avg_price
+            total += Decimal(
+                self._cost_model.margin_required(
+                    price,
+                    position.quantity,
+                    position.multiplier,
+                    trade_date,
+                    symbol=position.symbol,
+                )
+            )
+        return total
+
+    def _margin_available(
+        self, intent: IrIntent, price: Decimal, multiplier: Decimal, bar: Bar
+    ) -> bool:
+        """开仓前可用保证金校验（INV-COST-9）；不足拒绝并计数，不静默缩量。"""
+        if self._cost_model is None:
+            raise ValidationError("IR 回测必须注入 CostModel（成本口径不能静默回退）")
+        trade_date = self._trading_date(bar.ts)
+        required = Decimal(
+            self._cost_model.margin_required(
+                price, intent.quantity, multiplier, trade_date, symbol=intent.symbol
+            )
+        )
+        fee = Decimal(
+            self._cost_model.commission(
+                Offset.OPEN,
+                None,
+                price,
+                intent.quantity,
+                multiplier,
+                symbol=intent.symbol,
+                trade_date=trade_date,
+            )
+        )
+        return self.equity() - self._occupied_margin(trade_date) >= required + fee
+
+    def cost_report(self, *, roll_cost: Decimal = ZERO) -> dict[str, object]:
+        """报告 cost 块（与经典回测同构；缺口径明确标注）。"""
+        profiles = tuple(self._cost_model.profiles) if self._cost_model is not None else ()
+        capital = Decimal(self._initial_capital)
+        utilization = (
+            (Decimal(self._margin_peak) / capital * Decimal("100")).quantize(Decimal("0.01"))
+            if capital > ZERO
+            else ZERO
+        )
+        return {
+            "snapshot_hash": (
+                cost_snapshot_hash(self._cost_model)
+                if self._cost_model is not None
+                else "NOT_APPLICABLE"
+            ),
+            "profile_versions": [
+                {
+                    "symbol": profile.symbol,
+                    "version": profile.version,
+                    "effective_from": profile.effective_from.isoformat(),
+                    "source": profile.source.value,
+                }
+                for profile in profiles
+            ],
+            "commission_mode": profile_report_value(profiles, "commission_mode", enum=True),
+            "broker_per_lot_fee": profile_report_value(profiles, "broker_per_lot_fee"),
+            "commission_total": str(self._commission_total),
+            "slippage_mode": (
+                self._cost_model.slippage.mode.value if self._cost_model is not None else "NONE"
+            ),
+            "slippage_total": str(self._slippage_total),
+            "roll_cost": str(roll_cost),
+            "margin_peak": str(self._margin_peak),
+            "margin_peak_utilization_pct": str(utilization),
+            "margin_insufficient_rejects": self._margin_rejects,
+            "comparable": bool(profiles)
+            and all(profile.source is CostSource.BROKER_SETTLEMENT for profile in profiles),
         }
 
     # ------------------------------------------------------------------ 保护单

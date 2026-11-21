@@ -35,6 +35,7 @@ import redis as redis_sync
 import redis.asyncio as redis_async
 from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import NoSuchTableError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..common.errors import ValidationError
 from ..common.instrument_registry import get_instrument, known_symbols
@@ -56,10 +57,13 @@ from ..trading.application.dtos import OrderCommand, Tick
 from ..trading.application.lock_guard import ensure_no_locked_position
 from ..trading.application.manual_close_runner import ManualCloseRunner
 from ..trading.application.margin_risk import (
+    MARGIN_DRIFT_AUDIT_ACTION,
+    MARGIN_ESTIMATE_DRIFT,
     R10_AUDIT_ACTION,
     MarginDenial,
     RiskDataUnavailable,
     data_unavailable_denial,
+    evaluate_funds_precheck,
     evaluate_open_margin,
 )
 from ..trading.application.order_projection import (
@@ -161,6 +165,9 @@ CST = ZoneInfo("Asia/Shanghai")
 # F10-B：成交后即时持仓快照失败的风险事件（P2；用户可见持仓短暂滞后）。
 # 同一账号按 PROTECTIVE_LOG_INTERVAL_SECONDS 限频，不刷屏。
 MANUAL_CLOSE_SNAPSHOT_STALE = "MANUAL_CLOSE_SNAPSHOT_STALE"
+# RC-D：缓存资金摘要只用于偏差披露；超过该时长（与 Redis 快照 TTL 一致）
+# 视为陈旧，不参与 MARGIN_ESTIMATE_DRIFT 判断（柜台实时值才是权威）。
+BROKER_ACCOUNT_MAX_AGE_SECONDS = 180.0
 
 
 def reconcile_key(account_id: int) -> str:
@@ -935,11 +942,79 @@ async def _deny_order_by_quote(
         )
 
 
+async def _warn_margin_drift(
+    command: OrderCommand,
+    session: AsyncSession,
+    *,
+    quote_payload: Callable[[str, str], dict[str, Any] | None],
+    main_contract: Callable[[str], str],
+    account_funds: Callable[[int], Awaitable[dict[str, Any] | None]] | None,
+) -> None:
+    """RC-D 出口资金预检：本地 profile 估算 vs 柜台资金，偏差只告警 P1。
+
+    柜台 ``Available``/``CurrMargin`` 为权威；本函数**不阻断**已通过 R-10 的
+    报单（设计 §6/§11），任何预检/落库异常都只告警。
+    """
+    account_id = getattr(command, "account_id", None)
+    if account_id is None or account_funds is None:
+        return
+    try:
+        broker_account = await account_funds(int(account_id))
+        if not broker_account:
+            return
+        precheck = await evaluate_funds_precheck(
+            command,
+            session,
+            broker_account=broker_account,
+            quote_payload=quote_payload,
+            main_contract=main_contract,
+        )
+    except Exception as exc:  # noqa: BLE001 - 预检只告警，不得影响已放行报单
+        logger.warning(
+            "出口资金预检异常（只告警） instance_id=%s account_id=%s: %s",
+            command.instance_id,
+            account_id,
+            exc,
+        )
+        return
+    if precheck is None or precheck.drift_detail is None:
+        return
+    detail = dict(precheck.drift_detail)
+    detail.setdefault("source", ORDER_CHANNEL)
+    # RC-D P0：告警必须用独立事务。共用 R-10 的只读会话时，告警 add/commit
+    # 的异常会被外层 R-10 except 捕获并转成 R10_DATA_UNAVAILABLE，误拒已放行
+    # 的报单。这里任何失败都只记日志，绝不影响 R-10 结论。
+    try:
+        async with database.session() as alert_session:
+            alert_session.add(
+                RiskEvent(
+                    rule=MARGIN_ESTIMATE_DRIFT,
+                    severity="P1",
+                    instance_id=command.instance_id or None,
+                    detail=detail,
+                )
+            )
+            alert_session.add(
+                AuditLog(
+                    action=MARGIN_DRIFT_AUDIT_ACTION,
+                    actor="trade_gateway",
+                    detail=detail,
+                )
+            )
+    except Exception as exc:  # noqa: BLE001 - 告警失败不得阻断报单
+        logger.warning(
+            "保证金偏差告警落库失败（独立事务，不影响 R-10）instance_id=%s: %s",
+            command.instance_id,
+            exc,
+        )
+
+
 async def _order_margin_check(
     command: OrderCommand,
     *,
     quote_payload: Callable[[str, str, int | None], dict[str, Any] | None],
     main_contract: Callable[[str], str],
+    account_funds: Callable[[int], Awaitable[dict[str, Any] | None]] | None = None,
 ) -> MarginDenial | None:
     """生产 R-10 守卫：只评估策略 OPEN；手工单/平仓单直接放行（§8.4.2）。"""
     if command.instance_id in ("", "manual"):
@@ -958,12 +1033,23 @@ async def _order_margin_check(
 
     try:
         async with database.session() as session:
-            return await evaluate_open_margin(
+            denial = await evaluate_open_margin(
                 command,
                 session,
                 quote_payload=_quote_for_account,
                 main_contract=main_contract,
             )
+            if denial is not None:
+                return denial
+            # RC-D：R-10 通过后做出口资金预检（柜台权威，偏差只告警）。
+            await _warn_margin_drift(
+                command,
+                session,
+                quote_payload=_quote_for_account,
+                main_contract=main_contract,
+                account_funds=account_funds,
+            )
+            return None
     except RiskDataUnavailable as exc:
         return data_unavailable_denial(command, exc.reason)
     except Exception as exc:  # noqa: BLE001 - DB/查询异常必须 fail-closed
@@ -1830,6 +1916,22 @@ async def _write_preflight_status(
     await _remember_reconcile_status(None, payload)
 
 
+def _broker_snapshot_fresh(
+    checked_at: object, *, now: datetime | None = None
+) -> bool:
+    """Redis 资金/持仓快照是否新鲜（缺失/非法/未来时间一律视为陈旧）。"""
+    if not checked_at:
+        return False
+    try:
+        moment = datetime.fromisoformat(str(checked_at))
+    except (TypeError, ValueError):
+        return False
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    age = ((now or datetime.now(UTC)) - moment).total_seconds()
+    return 0 <= age <= BROKER_ACCOUNT_MAX_AGE_SECONDS
+
+
 async def _write_broker_positions(
     account_id: int, positions: list[dict[str, Any]], report: Any, account: dict[str, Any] | None = None
 ) -> None:
@@ -2567,6 +2669,7 @@ class TradeGateway(ProcessBase):
                             cmd,
                             quote_payload=self._quote_payload,
                             main_contract=_current_main_contract,
+                            account_funds=self._cached_broker_account,
                         ),
                     ),
                     name="orders",
@@ -4073,6 +4176,7 @@ class TradeGateway(ProcessBase):
                 command,
                 quote_payload=self._quote_payload,
                 main_contract=_current_main_contract,
+                account_funds=self._cached_broker_account,
             )
         except Exception as exc:  # noqa: BLE001 - 守卫异常 fail-closed
             margin_denied = data_unavailable_denial(
@@ -4227,7 +4331,12 @@ class TradeGateway(ProcessBase):
             if not raw:
                 return {}
             payload = json.loads(raw)
-            account = payload.get("account") if isinstance(payload, dict) else None
+            if not isinstance(payload, dict):
+                return {}
+            # RC-D P1：陈旧快照不参与偏差判断（避免旧资金摘要冒充柜台现值）。
+            if not _broker_snapshot_fresh(payload.get("checked_at")):
+                return {}
+            account = payload.get("account")
             return dict(account) if isinstance(account, dict) else {}
         except Exception:  # noqa: BLE001 - 资金摘要不可得时降级为空
             return {}

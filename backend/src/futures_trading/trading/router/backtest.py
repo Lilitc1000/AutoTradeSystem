@@ -17,6 +17,7 @@ from sqlalchemy import func, select
 from ...common.errors import ValidationError
 from ..application.backtest_service import (
     BacktestJobSpec,
+    build_job_cost_model,
     create_run,
     enqueue,
     fail_run,
@@ -24,6 +25,7 @@ from ..application.backtest_service import (
     read_progress,
     request_cancel,
 )
+from ..application.cost_profile_service import CostProfileError
 from ..application.strategy_service import get_strategy, record_audit
 from ..domain.strategy_contract import StrategyContractViolation
 from ..infrastructure.backtest.backtest_store import load_equity_curve
@@ -180,8 +182,11 @@ async def create_scan(req: ScanRequest, user: CurrentUser) -> dict[str, Any]:
     try:
         spec = BacktestJobSpec.from_dict(req.model_dump(mode="json"))
         spec.validate()
-        config, bars, instruments = load_inputs(spec)
+        cost_model = await build_job_cost_model(req.model_dump(mode="json"))
+        config, bars, instruments = load_inputs(spec, cost_model)
         results = grid_scan(config, bars, instruments, req.grid, max_params=2)
+    except CostProfileError as exc:
+        raise _error(exc.status_code, exc.code, exc.message, **exc.context) from exc
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ValueError as exc:
@@ -418,6 +423,9 @@ def _trade_dict(t: BacktestTrade) -> dict[str, Any]:
         "quantity": str(t.quantity),
         "price": str(t.price),
         "commission": str(t.commission),
+        # RC-C2：旧任务为 NULL，前端显示“不适用”，不用 0 冒充。
+        "slippage_cost": str(t.slippage_cost) if t.slippage_cost is not None else None,
+        "fee_detail": dict(t.fee_detail) if isinstance(t.fee_detail, dict) else None,
         "pnl": str(t.pnl) if t.pnl is not None else None,
         "ts": t.ts.isoformat(),
     }

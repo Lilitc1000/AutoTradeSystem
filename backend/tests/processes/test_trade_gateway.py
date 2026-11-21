@@ -5960,3 +5960,59 @@ class TestExecutionQuoteGateConsume:
         assert risks[0].detail["reason"] == "CTP_NO_TICK"
         assert risks[0].detail["account_id"] == 331
         assert len(audits) == 1
+
+
+# ---------------------------------------------------------------- RC-D 缓存资金新鲜度
+def test_broker_snapshot_fresh_rejects_stale_or_invalid() -> None:
+    """P1：Redis 资金快照超过 180s/缺失/非法/未来时间均视为不可用。"""
+    now = datetime(2026, 11, 21, 10, 0, tzinfo=UTC)
+    assert tg_module._broker_snapshot_fresh(  # noqa: SLF001
+        (now - timedelta(seconds=179)).isoformat(), now=now
+    )
+    assert not tg_module._broker_snapshot_fresh(  # noqa: SLF001
+        (now - timedelta(seconds=181)).isoformat(), now=now
+    )
+    assert not tg_module._broker_snapshot_fresh(None, now=now)  # noqa: SLF001
+    assert not tg_module._broker_snapshot_fresh("not-a-time", now=now)  # noqa: SLF001
+    assert not tg_module._broker_snapshot_fresh(  # noqa: SLF001
+        (now + timedelta(seconds=1)).isoformat(), now=now
+    )
+
+
+async def test_cached_broker_account_skips_stale_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P1：陈旧快照不返回资金摘要，偏差预检随之跳过（不做 100% 噪音告警）。"""
+    payloads = {
+        "fresh": json.dumps(
+            {
+                "checked_at": datetime.now(UTC).isoformat(),
+                "account": {"Balance": "1000000", "CurrMargin": "1"},
+            }
+        ),
+        "stale": json.dumps(
+            {
+                "checked_at": (
+                    datetime.now(UTC) - timedelta(minutes=10)
+                ).isoformat(),
+                "account": {"Balance": "1000000", "CurrMargin": "1"},
+            }
+        ),
+    }
+    current = {"key": "fresh"}
+
+    class _FakeRedis:
+        async def get(self, _key: str) -> str | None:
+            return payloads[current["key"]]
+
+        async def aclose(self) -> None:
+            return None
+
+    monkeypatch.setattr(
+        tg_module.redis_async, "from_url", lambda *_a, **_k: _FakeRedis()
+    )
+    gateway = object.__new__(tg_module.TradeGateway)
+    fresh = await gateway._cached_broker_account(7)  # noqa: SLF001
+    assert fresh["Balance"] == "1000000"
+    current["key"] = "stale"
+    assert await gateway._cached_broker_account(7) == {}  # noqa: SLF001

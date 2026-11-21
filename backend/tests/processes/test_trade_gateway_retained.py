@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
@@ -25,6 +26,9 @@ from futures_trading.processes.trade_gateway import (
 )
 from futures_trading.trading.application.dtos import OrderCommand
 from futures_trading.trading.domain.model.order import Direction, Offset, PriceType
+from futures_trading.trading.infrastructure.ctp.ctp_session_profile import (
+    trade_connection_allowed as _trade_connection_allowed,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -98,6 +102,15 @@ async def test_active_b_and_retained_a_keeps_a_session(
 ) -> None:
     gateway = TradeGateway([], dry_run=True)
     monkeypatch.setattr(gateway, "_audit_account_runtime", _noop_audit)
+    # 固定到工作日日盘窗口内（周五 10:00），避免测试运行时刻落在窗口外时
+    # _sync_sessions 停止 worker；窗口规则本身不变。
+    window_moment = datetime(2026, 11, 20, 10, 0)
+    monkeypatch.setattr(
+        "futures_trading.processes.trade_gateway.trade_connection_allowed",
+        lambda profile, now=None: _trade_connection_allowed(
+            profile, now or window_moment
+        ),
+    )
     session_a = _session(202, active=True)
     session_a.resync_complete = True
     session_b = _session(201, active=True)

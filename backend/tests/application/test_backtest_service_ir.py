@@ -14,6 +14,7 @@ from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.domain.strategy_contract import StrategyContractViolation
 from futures_trading.trading.domain.strategy_ir.validator import validate_ir
 from futures_trading.trading.domain.strategy_plan.validator import validate_plan
+from tests.support.cost import legacy_cost_model
 
 BASE = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
 
@@ -173,6 +174,7 @@ def test_run_ir_job_builds_report(
     report = backtest_service._run_ir_job(  # noqa: SLF001 - 定向验证 IR 分派
         "bt-ir-service",
         spec,
+        cost_model=legacy_cost_model(),
         progress_callback=lambda _pct: None,
         cancel_check=lambda: False,
     )

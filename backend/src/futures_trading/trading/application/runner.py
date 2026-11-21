@@ -11,11 +11,11 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from decimal import Decimal
 
+from ...common.errors import ValidationError
 from ...common.types import Money
 from ..infrastructure.backtest.backtest_broker import BacktestBroker
 from ..infrastructure.backtest.engine import BacktestConfig, BacktestEngine, BacktestResult
 from ..infrastructure.backtest.market_data import BacktestMarketData
-from ..infrastructure.backtest.slippage_model import SlippageModel
 from .metrics import InstanceMetrics, compute_instance_metrics
 
 ENGINE_VERSION = "m4-a"
@@ -72,13 +72,13 @@ def run_backtest(
     bars_by_symbol: symbol -> 按时间升序的 Bar 列表（见 application.dtos.Bar）
     instruments: symbol -> Instrument
     """
+    if config.cost_model is None:
+        # INV-COST-13/16：缺成本配置即失败，不静默回退旧 1 tick/10 元默认。
+        raise ValidationError("回测缺少 CostModel：必须由 backtest_service 用 DB 成本配置构建")
     market_data = BacktestMarketData(bars_by_symbol)
     broker = BacktestBroker(
         initial_capital=Money(config.initial_capital),
-        slippage=SlippageModel(
-            ticks=config.slippage_ticks,
-            commission_per_lot=Money(config.commission_per_lot),
-        ),
+        cost_model=config.cost_model,
         instruments=instruments,
     )
     engine = BacktestEngine(config, market_data, broker, instruments)
@@ -100,6 +100,16 @@ def run_backtest(
     for outcome in result.outcomes:
         signal_stats[outcome.status] = signal_stats.get(outcome.status, 0) + 1
 
+    roll_cost = sum(
+        (
+            Decimal(str(event.get("cost")))
+            for event in result.roll_events
+            if str(event.get("cost", "")) not in ("", "NOT_APPLICABLE")
+        ),
+        Decimal("0"),
+    )
+    cost_summary = broker.cost_summary(roll_cost=roll_cost)
+
     return BacktestReport(
         run_id=run_id,
         config={
@@ -110,12 +120,11 @@ def run_backtest(
             "initial_capital": str(config.initial_capital),
             "risk_per_trade_pct": str(config.risk_per_trade_pct),
             "stop_multiplier": str(config.stop_multiplier),
-            "slippage_ticks": str(config.slippage_ticks),
-            "commission_per_lot": str(config.commission_per_lot),
             "execution_price_type": str(config.execution_price_type),
+            "cost": cost_summary,
             "engine_version": ENGINE_VERSION,
-            # 换月事件与实盘 roll_plans 同构（设计 §13）；成本模型未接入前
-            # roll_events.cost 固定 NOT_APPLICABLE，不伪造 roll_cost。
+            # 换月事件与实盘 roll_plans 同构（设计 §13）；事件 cost 来自
+            # broker 实际手续费，roll_cost 是这些事件的合计。
             "roll_events": [dict(row) for row in result.roll_events],
         },
         metrics={

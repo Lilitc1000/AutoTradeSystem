@@ -22,6 +22,7 @@ from futures_trading.trading.application.strategy_runtime import (
 from futures_trading.trading.domain.model.order import Offset
 from futures_trading.trading.domain.model.signal import Direction
 from futures_trading.trading.infrastructure.persistence import models
+from tests.support.cost import legacy_cost_model
 
 BUY_CODE = """
 from futures_trading.strategy_sdk import Strategy, Context, Bar
@@ -79,6 +80,7 @@ def _runtime(
         daily_pnl=Decimal("0"),
         state=state or {},
         recovering=recovering,
+        cost_model=legacy_cost_model() if mode.upper() == "BACKTEST" else None,
     )
 
 

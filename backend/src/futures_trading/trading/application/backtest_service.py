@@ -27,6 +27,7 @@ from ...common.settings import settings
 from ...sandbox import SandboxLimits, build_sandbox_command, sandbox_preexec
 from ...strategy_sdk import load_strategy, validate_strategy_code
 from ..domain.model.strategy import StrategyType
+from ..domain.service.cost_model import CostModel
 from ..domain.strategy_contract import StrategyContractViolation
 from ..domain.strategy_ir.validator import validate_ir
 from ..domain.strategy_plan.validator import validate_plan
@@ -37,6 +38,7 @@ from ..infrastructure.contract_chain import load_contract_map
 from ..infrastructure.parquet_store import DATA_ROOT, list_symbols, load_bars
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import BacktestRun, BacktestTrade
+from .cost_profile_service import build_backtest_cost_model
 from .dtos import Bar
 from .quota_service import ensure_backtest_create
 from .roll import RollBook
@@ -45,7 +47,7 @@ from .strategy_backtest import MultiPeriodBacktestConfig, MultiPeriodBacktestEng
 from .strategy_ir_backtest import IrBacktestConfig, IrBacktestEngine, build_ir_report
 from .strategy_ir_runtime import IrRuntime
 from .strategy_ir_validate import available_data_symbols, missing_data_coverage
-from .strategy_runtime import StrategyRuntime
+from .strategy_runtime import ROLL_ORDER_ID_PREFIXES, StrategyRuntime
 
 QUEUE_KEY = f"{settings.redis_key_prefix}:backtest:jobs"
 _KEY_TTL = 7 * 24 * 3600
@@ -353,8 +355,14 @@ def _load_range_bars(
     return filtered
 
 
-def load_inputs(spec: BacktestJobSpec) -> tuple[BacktestConfig, dict[str, list], dict[str, Any]]:
-    """加载行情/合约元数据并构建回测配置（worker 线程内执行）。"""
+def load_inputs(
+    spec: BacktestJobSpec, cost_model: CostModel | None = None
+) -> tuple[BacktestConfig, dict[str, list], dict[str, Any]]:
+    """加载行情/合约元数据并构建回测配置（worker 线程内执行）。
+
+    ``cost_model`` 由 worker 在 async 侧用 DB profile 构建后传入；缺省时配置
+    仍带 None，``run_backtest`` 会 fail-closed（不允许静默回退旧默认）。
+    """
     bars: dict[str, list] = {}
     instruments: dict[str, Any] = {}
     for symbol in spec.symbols:
@@ -368,6 +376,7 @@ def load_inputs(spec: BacktestJobSpec) -> tuple[BacktestConfig, dict[str, list],
         initial_capital=spec.initial_capital,
         risk_per_trade_pct=spec.risk_per_trade_pct,
         stop_multiplier=spec.stop_multiplier,
+        cost_model=cost_model,
     )
     return config, bars, instruments
 
@@ -491,6 +500,10 @@ async def finish_run(run_id: str, report: BacktestReport) -> str:
         # 不写 strategy_state_events；实盘事件表不得用 instance_id=run_id 混入回测。
         await session.execute(delete(BacktestTrade).where(BacktestTrade.run_pk == run.id))
         for trade in report.trades:
+            raw_fee_detail = trade.get("fee_detail")
+            fee_detail = (
+                dict(raw_fee_detail) if isinstance(raw_fee_detail, dict) else None
+            )
             session.add(
                 BacktestTrade(
                     run_pk=run.id,
@@ -501,6 +514,13 @@ async def finish_run(run_id: str, report: BacktestReport) -> str:
                     quantity=Decimal(str(trade.get("quantity", 0))),
                     price=Decimal(str(trade.get("price", 0))),
                     commission=Decimal(str(trade.get("commission", 0))),
+                    # RC-C2：逐笔滑点/手续费明细可空；旧报告/夹具无值保持 NULL。
+                    slippage_cost=(
+                        Decimal(str(trade["slippage_cost"]))
+                        if trade.get("slippage_cost") is not None
+                        else None
+                    ),
+                    fee_detail=fee_detail,
                     pnl=Decimal(str(trade["pnl"])) if trade.get("pnl") is not None else None,
                     ts=_parse_ts(trade.get("ts"), run.start_date),
                 )
@@ -619,8 +639,27 @@ async def recover_pending_not_queued(
     return requeue
 
 
-def run_job(run_id: str, raw: dict[str, Any]) -> BacktestReport:
-    """同步执行一次回测（worker 线程内）；进度/取消写 Redis。"""
+async def build_job_cost_model(raw: dict[str, Any]) -> CostModel:
+    """worker 侧（async）为经典/IR/CODE 回测构建 CostModel；缺 profile 直接 FAILED。"""
+    spec = BacktestJobSpec.from_dict(raw)
+    return await build_backtest_cost_model(
+        list(spec.symbols),
+        spec.end_date or date.today(),
+        start=spec.start_date,
+    )
+
+
+def run_job(
+    run_id: str,
+    raw: dict[str, Any],
+    *,
+    cost_model: CostModel | None = None,
+) -> BacktestReport:
+    """同步执行一次回测（worker 线程内）；进度/取消写 Redis。
+
+    ``cost_model`` 由 worker 的 async 侧构建后传入；经典/IR/CODE 回测缺失即
+    fail-closed（任务 FAILED）。CODE 经纯数据快照进入 bwrap，不走旧默认值。
+    """
     spec = BacktestJobSpec.from_dict(raw)
     client = redis_sync.from_url(settings.redis_url, decode_responses=True)
     progress_key = _key("progress", run_id)
@@ -640,6 +679,7 @@ def run_job(run_id: str, raw: dict[str, Any]) -> BacktestReport:
             report = _run_ir_job(
                 run_id,
                 spec,
+                cost_model=cost_model,
                 progress_callback=on_progress,
                 cancel_check=is_cancelled,
             )
@@ -647,11 +687,12 @@ def run_job(run_id: str, raw: dict[str, Any]) -> BacktestReport:
             report = _run_strategy_job(
                 run_id,
                 spec,
+                cost_model=cost_model,
                 progress_callback=on_progress,
                 cancel_check=is_cancelled,
             )
         else:
-            config, bars, instruments = load_inputs(spec)
+            config, bars, instruments = load_inputs(spec, cost_model)
             report = run_backtest(
                 config,
                 bars,
@@ -679,6 +720,7 @@ def _run_ir_job(
     run_id: str,
     spec: BacktestJobSpec,
     *,
+    cost_model: CostModel | None = None,
     progress_callback: Callable[[int], None],
     cancel_check: Callable[[], bool],
 ) -> BacktestReport:
@@ -719,6 +761,7 @@ def _run_ir_job(
         instruments=instruments,
         initial_capital=spec.initial_capital,
         risk_per_trade_pct=spec.risk_per_trade_pct,
+        cost_model=cost_model,
         lookahead_check=True,
     )
     # 换月默认 auto：与经典回测/实盘共用 RollPolicy（设计 §13 INV-ROLL-18）。
@@ -756,14 +799,35 @@ def _load_scoped_roll_book(spec: BacktestJobSpec) -> RollBook:
     return roll_book.within(spec.start_date, spec.end_date)
 
 
+def _roll_cost_from_trades(trades: list[dict[str, Any]]) -> Decimal:
+    """按换月 order_id（``ROLL-C-``/``ROLL-O-``）从成交流水汇总 roll_cost。
+
+    这部分手续费已包含在 ``commission_total`` 中；报告把换月作为子项单列，
+    不得重复计入或漏计（成本设计 §7）。无换月成交返回 0。
+    """
+    return sum(
+        (
+            Decimal(str(trade.get("commission", 0)))
+            for trade in trades
+            if str(trade.get("order_id", "")).startswith(ROLL_ORDER_ID_PREFIXES)
+        ),
+        Decimal("0"),
+    )
+
+
 def _run_strategy_job(
     run_id: str,
     spec: BacktestJobSpec,
     *,
+    cost_model: CostModel | None = None,
     progress_callback: Callable[[int], None],
     cancel_check: Callable[[], bool],
 ) -> BacktestReport:
-    """用户策略多周期回测（15m/60m 信号 + 1m 执行 + L7/L8 换月）。"""
+    """用户策略多周期回测（15m/60m 信号 + 1m 执行 + L7/L8 换月）。
+
+    CODE 与经典/IR 共用成本口径：``cost_model`` 由父进程按 DB profile 冻结后
+    经快照传入 bwrap；缺失时 BacktestBroker fail-closed，不用旧默认值。
+    """
     code = str(spec.strategy_code)
     loaded = load_strategy(code)
     intervals = spec.signal_intervals or ("15m",)
@@ -800,6 +864,7 @@ def _run_strategy_job(
         state={},
         recovering=False,
         execution_interval_minutes=_interval_minutes(spec.execution_interval),
+        cost_model=cost_model,
     )
     engine = MultiPeriodBacktestEngine(
         runtime,
@@ -813,7 +878,7 @@ def _run_strategy_job(
         cancel_check=cancel_check,
     )
     result = engine.run()
-    return build_strategy_report(
+    report = build_strategy_report(
         run_id=run_id,
         config=MultiPeriodBacktestConfig(
             strategy_name=spec.strategy_name or loaded.class_name,
@@ -845,6 +910,11 @@ def _run_strategy_job(
         initial_capital=spec.initial_capital,
         risk_per_trade_pct=spec.risk_per_trade_pct,
     )
+    if runtime.broker is not None:
+        report.config["cost"] = runtime.broker.cost_summary(
+            roll_cost=_roll_cost_from_trades(runtime.broker.trade_log)
+        )
+    return report
 
 
 def run_sandboxed_strategy_job(run_id: str, raw: dict[str, Any]) -> BacktestReport:
@@ -945,6 +1015,7 @@ __all__ = [
     "recover_interrupted",
     "recover_pending_not_queued",
     "request_cancel",
+    "build_job_cost_model",
     "run_job",
     "run_sandboxed_strategy_job",
 ]

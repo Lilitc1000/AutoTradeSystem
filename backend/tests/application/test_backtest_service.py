@@ -20,6 +20,7 @@ from futures_trading.trading.application.runner import BacktestReport
 from futures_trading.trading.application.strategy_runtime import StrategyRuntime
 from futures_trading.trading.infrastructure.backtest import backtest_store
 from futures_trading.trading.infrastructure.parquet_store import df_to_bars
+from tests.support.cost import legacy_cost_model
 
 START = datetime(2026, 1, 5, tzinfo=UTC)
 
@@ -273,6 +274,7 @@ class Demo(Strategy):
         report = backtest_service._run_strategy_job(  # noqa: SLF001 - 定向验证区间裁剪
             "run-roll-range",
             spec,
+            cost_model=legacy_cost_model(),
             progress_callback=lambda _pct: None,
             cancel_check=lambda: False,
         )
@@ -302,6 +304,76 @@ class Demo(Strategy):
             datetime(2025, 12, 20, 9, 30, tzinfo=UTC),
             datetime(2026, 1, 5, 9, 30, tzinfo=UTC),
         ]
+
+    def test_code_cost_report_sums_roll_order_fills(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """CODE 报告 roll_cost 按换月 order_id 从 trade_log 汇总（不重复计合计）。"""
+        payload = self._roll_payload()
+        # 首根 15m 信号下一根 bar 才建仓，换月挪到 09:40 确保已有持仓。
+        payload["rb"][1]["ts"] = "2026-01-05T09:40:00+00:00"
+        (tmp_path / "roll_events.json").write_text(
+            json.dumps(payload), encoding="utf-8"
+        )
+
+        def bars(interval: int, count: int) -> list[Bar]:
+            return [
+                Bar(
+                    symbol="rb",
+                    interval_minutes=interval,
+                    ts=self.BASE + timedelta(minutes=interval * index),
+                    open=Price(Decimal("3500")),
+                    high=Price(Decimal("3505")),
+                    low=Price(Decimal("3495")),
+                    close=Price(Decimal("3500")),
+                    volume=Quantity(Decimal("10")),
+                    contract="rb2510",
+                )
+                for index in range(count)
+            ]
+
+        bars_by_interval = {"15m": bars(15, 4), "1m": bars(1, 60)}
+        monkeypatch.setattr(backtest_service, "DATA_ROOT", tmp_path)
+        monkeypatch.setattr(
+            backtest_service, "load_bars", lambda _symbol, interval: bars_by_interval[interval]
+        )
+        monkeypatch.setattr(backtest_service, "load_contract_map", lambda: None)
+        spec = BacktestJobSpec.from_dict(
+            {
+                "symbols": ["rb"],
+                "strategy_code": self.CODE,
+                "signal_intervals": ["15m"],
+                "execution_interval": "1m",
+            }
+        )
+        # 不替换 roll_position：走真实换月成交（ROLL-C-/ROLL-O- 落 trade_log）。
+        report = backtest_service._run_strategy_job(  # noqa: SLF001 - 定向验证报告分项
+            "run-roll-cost",
+            spec,
+            cost_model=legacy_cost_model(),
+            progress_callback=lambda _pct: None,
+            cancel_check=lambda: False,
+        )
+        cost = report.config["cost"]
+        assert isinstance(cost, dict)
+        # roll_cost 只含换月两腿（ROLL-C-/ROLL-O-），commission_total 是全部成交。
+        roll_trades = [
+            trade
+            for trade in report.trades
+            if str(trade.get("order_id", "")).startswith(("ROLL-C-", "ROLL-O-"))
+        ]
+        assert roll_trades and {str(t.get("order_id", ""))[:6] for t in roll_trades} == {
+            "ROLL-C",
+            "ROLL-O",
+        }
+        assert Decimal(str(cost["roll_cost"])) == sum(
+            (Decimal(str(trade["commission"])) for trade in roll_trades),
+            Decimal("0"),
+        )
+        assert Decimal(str(cost["commission_total"])) == sum(
+            (Decimal(str(trade["commission"])) for trade in report.trades),
+            Decimal("0"),
+        )
 
 
 class TestEquityStore:
@@ -467,3 +539,96 @@ class TestRecoverOrphanPending:
                 )
             ).scalar_one()
         assert row.status == "FAILED"
+
+
+class TestBacktestTradeCostPersistence:
+    """RC-C2：真实回测成交写 slippage_cost/fee_detail；旧/缺失值为 NULL。"""
+
+    async def _seed_run(self, db) -> None:
+        from futures_trading.trading.infrastructure.persistence.models import BacktestRun
+
+        now = datetime(2026, 11, 10, 8, 0, tzinfo=UTC)
+        async with db.session() as session:
+            session.add(
+                BacktestRun(
+                    run_id="bt-cost-persist",
+                    strategy_id="TREND_ATR",
+                    param_version=1,
+                    universe=["rb"],
+                    interval_minutes=1440,
+                    start_date=now,
+                    end_date=now,
+                    status="RUNNING",
+                    request={"symbols": ["rb"], "interval": "day"},
+                )
+            )
+
+    async def test_real_backtest_trades_persist_cost_detail(
+        self, db, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from sqlalchemy import select
+
+        from futures_trading.common.instrument_registry import get_instrument
+        from futures_trading.trading.application import backtest_service as service
+        from futures_trading.trading.application.runner import run_backtest
+        from futures_trading.trading.infrastructure.persistence.models import BacktestTrade
+        from tests.application.test_runner import make_config, synthesize
+
+        await self._seed_run(db)
+        monkeypatch.setattr(service, "database", db)
+        report = run_backtest(
+            make_config(),
+            {"rb": synthesize("rb")},
+            {"rb": get_instrument("rb")},
+            run_id="bt-cost-persist",
+        )
+        assert report.trades
+        await service.finish_run("bt-cost-persist", report)
+
+        async with db.session() as session:
+            rows = list((await session.execute(select(BacktestTrade))).scalars().all())
+        assert rows
+        for row in rows:
+            assert row.slippage_cost is not None
+            assert isinstance(row.fee_detail, dict)
+            assert row.fee_detail["commission_mode"] == "PER_LOT"
+            assert "exchange_fee" in row.fee_detail
+            assert "min_applied" in row.fee_detail
+            assert row.fee_detail["close_bucket"] in (None, "TODAY", "YESTERDAY")
+
+    async def test_trades_without_cost_detail_stay_null(
+        self, db, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """旧报告/测试夹具无字段：DB 保持 NULL，不用 0 冒充。"""
+        from sqlalchemy import select
+
+        from futures_trading.trading.application import backtest_service as service
+        from futures_trading.trading.infrastructure.persistence.models import BacktestTrade
+
+        await self._seed_run(db)
+        monkeypatch.setattr(service, "database", db)
+        report = BacktestReport(
+            run_id="bt-cost-persist",
+            config={"cost": {}},
+            metrics={},
+            trades=[
+                {
+                    "symbol": "rb",
+                    "contract": "rb2701",
+                    "direction": "LONG",
+                    "offset": "OPEN",
+                    "quantity": "1",
+                    "price": "3000",
+                    "commission": "1",
+                    "pnl": None,
+                    "ts": datetime(2026, 11, 10, 9, 0).isoformat(),
+                }
+            ],
+        )
+        await service.finish_run("bt-cost-persist", report)
+
+        async with db.session() as session:
+            row = (await session.execute(select(BacktestTrade))).scalar_one()
+        assert row.slippage_cost is None
+        assert row.fee_detail is None
+        assert row.commission == Decimal("1")

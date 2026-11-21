@@ -12,7 +12,9 @@ import os
 import sys
 from typing import Any, cast
 
+from ..common.trading_calendar import is_holiday_margin_day
 from ..trading.application.backtest_service import BacktestJobSpec, _run_strategy_job
+from ..trading.domain.service.cost_model import cost_model_from_snapshot
 
 
 def _send(payload: dict[str, Any]) -> None:
@@ -28,11 +30,22 @@ def main() -> None:
     raw = json.loads(sys.stdin.readline())
     run_id = str(raw["run_id"])
     try:
-        spec = BacktestJobSpec.from_dict(dict(raw["request"]))
+        request = dict(raw["request"])
+        spec = BacktestJobSpec.from_dict(request)
         spec.validate()
+        snapshot = request.get("cost_snapshot")
+        # 父进程冻结的纯数据快照；缺失即 fail-closed（BacktestBroker 拒绝旧默认）。
+        cost_model = (
+            cost_model_from_snapshot(
+                snapshot, holiday_margin_day=is_holiday_margin_day
+            )
+            if isinstance(snapshot, dict)
+            else None
+        )
         report = _run_strategy_job(
             run_id,
             spec,
+            cost_model=cost_model,
             progress_callback=lambda pct: _send({"type": "progress", "pct": int(pct)}),
             cancel_check=lambda: False,
         )

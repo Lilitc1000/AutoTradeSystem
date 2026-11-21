@@ -49,6 +49,7 @@ from ...common.trading_calendar import (
     is_trading_day,
     next_trading_day,
     previous_trading_day,
+    trading_day_of,
 )
 from ...common.types import Price, Quantity
 from ..application.dtos import Bar
@@ -112,15 +113,11 @@ def interval_name(minutes: int) -> str:
 def trading_day_start(ts: datetime) -> datetime:
     """自然时间 → 所属交易日午夜（夜盘 21:00+ 与凌晨延续归下一交易日）。
 
-    与 `scripts/data/fetch_exhq._trading_day_of` 同义：交易日判定走
-    ``common.trading_calendar``（周末 + 法定节假日），不硬编码星期。
-    日历不可用时抛 ``TradingCalendarError``——调用方必须 skip（fail-closed），
-    不得退化成“仅周末”判断。
+    交易日归属统一复用 ``common.trading_calendar.trading_day_of``（周末 +
+    法定节假日），不在本模块重复实现；日历不可用时抛 ``TradingCalendarError``
+    ——调用方必须 skip（fail-closed），不得退化成“仅周末”判断。
     """
-    day = ts.date()
-    if ts.hour >= 21 or not is_trading_day(day):
-        day = next_trading_day(day)
-    return datetime.combine(day, time.min)
+    return datetime.combine(trading_day_of(ts), time.min)
 
 
 def _night_belongs_to(previous: date, day: date) -> bool:

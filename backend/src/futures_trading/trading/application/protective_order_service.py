@@ -110,6 +110,9 @@ def _view(row: ProtectiveOrder) -> dict[str, Any]:
         "account_id": row.account_id,
         "instance_id": row.instance_id,
         "parent_order_id": row.parent_order_id,
+        # 换月迁移标记（设计 §8/§14.4）：新单记录计划与旧保护单，普通单均为 None。
+        "roll_plan_id": row.roll_plan_id,
+        "roll_source_protective_id": row.roll_source_protective_id,
         "contract": row.contract,
         "symbol": row.symbol,
         "position_direction": row.position_direction,

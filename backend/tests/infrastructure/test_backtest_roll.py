@@ -18,6 +18,7 @@ from futures_trading.trading.infrastructure.backtest.engine import (
     BacktestEngine,
 )
 from futures_trading.trading.infrastructure.backtest.market_data import BacktestMarketData
+from tests.support.cost import legacy_cost_model
 
 BASE = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
 
@@ -52,6 +53,7 @@ def _engine(
     bars: list[Bar], *, cap: str | None = None
 ) -> BacktestEngine:
     instrument = get_instrument("rb")
+    cost_model = legacy_cost_model()
     config = BacktestConfig(
         strategy_type=StrategyType.TREND_ATR,
         universe=("rb",),
@@ -59,9 +61,11 @@ def _engine(
         position_cap_per_symbol=(
             Quantity(Decimal(cap)) if cap is not None else None
         ),
+        cost_model=cost_model,
     )
     broker = BacktestBroker(
         initial_capital=Decimal("1000000"),
+        cost_model=cost_model,
         instruments={"rb": instrument},
     )
     engine = BacktestEngine(
@@ -109,8 +113,8 @@ class TestClassicRollPolicy:
         assert event["decision_ts"] == (BASE + timedelta(minutes=3)).isoformat()
         assert event["exec_bar_ts"] == (BASE + timedelta(minutes=3)).isoformat()
         assert event["close_price"] is not None and event["open_price"] is not None
-        # 成本模型未接入：禁止填 0 冒充真实成本。
-        assert event["cost"] == "NOT_APPLICABLE"
+        # A2：换月两腿手续费按实际成交计（2 手平 + 2 手开 × 10 元/手）。
+        assert Decimal(str(event["cost"])) == Decimal("40")
         assert event["trigger_source"] == "backtest"
 
         roll_trades = [
@@ -172,20 +176,25 @@ class TestClassicRollPolicy:
         from futures_trading.trading.application.runner import run_backtest
 
         report = run_backtest(
-            BacktestConfig(strategy_type=StrategyType.TREND_ATR, universe=("rb",), params={}),
+            BacktestConfig(
+                strategy_type=StrategyType.TREND_ATR,
+                universe=("rb",),
+                params={},
+                cost_model=legacy_cost_model(),
+            ),
             {"rb": _bars()},
             {"rb": get_instrument("rb")},
         )
         assert report.config["roll_events"] == []
 
-    def test_cost_fields_are_not_fabricated(self) -> None:
+    def test_roll_cost_is_actual_commission(self) -> None:
         result = _engine(_bars()).run()
         assert result.roll_events == []
-        # 有事件时 cost 也只能是 NOT_APPLICABLE。
         engine = _engine(_bars())
         _seed_position(engine, "1")
         event = engine.run().roll_events[0]
-        assert event["cost"] == "NOT_APPLICABLE"
+        # 平旧 1 手 + 开新 1 手，各 10 元/手（测试口径）。
+        assert Decimal(str(event["cost"])) == Decimal("20")
         assert "roll_cost" not in event
 
 
@@ -195,7 +204,11 @@ class TestShfeDualBucketClose:
         from futures_trading.trading.infrastructure.backtest.engine import _PendingRoll
 
         engine = _engine(_bars(count=1))
-        _seed_position(engine, "2")
+        _seed_position(engine, "1")
+        # 模拟跨日：先开的 1 手转昨仓，再开 1 手今仓，构成今 1/昨 1。
+        engine.instance.positions["rb2510"].roll_new_year()
+        engine.broker.positions[("bt-1", "rb2510")].roll_new_year()
+        _seed_position(engine, "1")
 
         def _order(order_id: str, offset: Offset) -> Order:
             return Order(
@@ -258,7 +271,11 @@ class TestRollFinalize:
         from futures_trading.trading.infrastructure.backtest.engine import _PendingRoll
 
         engine = _engine(_bars(count=1))
-        _seed_position(engine, "2")
+        _seed_position(engine, "1")
+        # 模拟跨日：先开的 1 手转昨仓，再开 1 手今仓，构成今 1/昨 1。
+        engine.instance.positions["rb2510"].roll_new_year()
+        engine.broker.positions[("bt-1", "rb2510")].roll_new_year()
+        _seed_position(engine, "1")
 
         def _order(order_id: str, contract: str, direction: Direction, offset: Offset) -> Order:
             return Order(

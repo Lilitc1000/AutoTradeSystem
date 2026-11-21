@@ -19,6 +19,7 @@ from futures_trading.trading.application.strategy_ir_runtime import (
 )
 from futures_trading.trading.domain.strategy_contract import StrategyContractViolation
 from futures_trading.trading.domain.strategy_ir.validator import validate_ir
+from tests.support.cost import legacy_cost_model
 
 BASE = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
 
@@ -165,6 +166,7 @@ def _runtime(
         instruments={symbol: get_instrument(symbol) for symbol in symbols},
         initial_capital=Decimal("1000000"),
         risk_per_trade_pct=Decimal("0.01"),
+        cost_model=legacy_cost_model(symbols=("rb", "i")),
     )
 
 

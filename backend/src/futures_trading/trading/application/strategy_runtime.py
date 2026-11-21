@@ -37,9 +37,9 @@ from ..domain.model.portfolio import Portfolio, PortfolioConstraints
 from ..domain.model.position import Fill, Position
 from ..domain.model.signal import Direction, Signal
 from ..domain.model.strategy import InstanceMode, StrategyInstance
+from ..domain.service.cost_model import CostModel
 from ..domain.service.risk_engine import RiskEngine
 from ..infrastructure.backtest.backtest_broker import BacktestBroker
-from ..infrastructure.backtest.slippage_model import SlippageModel
 from ..infrastructure.messaging.bus_order_port import BusOrderPort
 from ..infrastructure.trading_sessions import is_tradable
 from .projections import trading_day_start
@@ -47,6 +47,12 @@ from .roll import RollEvent
 from .signal_pipeline import SignalOutcome, SignalPipeline
 
 HISTORY_LIMIT = 5000
+
+# 回测换月两腿订单前缀：报告按这些 order_id 从 trade_log 汇总 roll_cost，
+# 与 commission_total（含换月）区分分项与合计（成本设计 §7）。
+ROLL_CLOSE_ORDER_PREFIX = "ROLL-C-"
+ROLL_OPEN_ORDER_PREFIX = "ROLL-O-"
+ROLL_ORDER_ID_PREFIXES = (ROLL_CLOSE_ORDER_PREFIX, ROLL_OPEN_ORDER_PREFIX)
 
 # F-82：决策去重水位的持久化保留键（随 strategy_instances.state 保存）。
 # 水位必须独立于用户 state 的普通键：用户 ctx.state 可被整体覆盖，但
@@ -337,6 +343,7 @@ class StrategyRuntime:
         gap_limits: Mapping[str, Mapping[str, Any]] | None = None,
         runtime_account_id: int | None = None,
         draining: bool = False,
+        cost_model: CostModel | None = None,
     ) -> None:
         self.instance_id = instance_id
         self.loaded: LoadedStrategy = load_strategy(strategy_code)
@@ -382,9 +389,11 @@ class StrategyRuntime:
         if self.external_fills:
             self.order_port: BusOrderPort | BacktestBroker = BusOrderPort()
         else:
+            # CODE 回测与经典/IR 同源成本口径：必须显式传入 CostModel，
+            # 缺失时 BacktestBroker fail-closed，禁止静默回退 1 tick/10 元。
             self.broker = BacktestBroker(
                 initial_capital=capital,
-                slippage=SlippageModel(),
+                cost_model=cost_model,
                 instruments=self.instruments,
             )
             self.order_port = self.broker
@@ -546,6 +555,13 @@ class StrategyRuntime:
         self._trading_day = day
         self.log(f"交易日切换 {day.date()}：今仓转昨仓，daily_pnl 归零", "INFO")
 
+    def roll_to_new_trading_day(self) -> None:
+        """交易日切换：实例与 broker 的今仓同时转昨仓（CODE 回测成本口径）。"""
+        for position in self.instance.positions.values():
+            position.roll_new_year()
+        if self.broker is not None:
+            self.broker.roll_positions_to_new_day()
+
     def on_bar(self, bar: Bar) -> list[SignalOutcome]:
         key = (bar.symbol, bar.interval_minutes)
         if key not in self.subscriptions:
@@ -625,7 +641,7 @@ class StrategyRuntime:
             qty = position.quantity
             stamp = f"{symbol}-{ts.strftime('%Y%m%d%H%M')}"
             close_order = Order(
-                order_id=f"ROLL-C-{stamp}",
+                order_id=f"{ROLL_CLOSE_ORDER_PREFIX}{stamp}",
                 idempotency_key=f"roll-close:{stamp}",
                 instance_id=self.instance_id,
                 contract=old_contract,
@@ -637,7 +653,7 @@ class StrategyRuntime:
                 limit_price=old_price,
             )
             open_order = Order(
-                order_id=f"ROLL-O-{stamp}",
+                order_id=f"{ROLL_OPEN_ORDER_PREFIX}{stamp}",
                 idempotency_key=f"roll-open:{stamp}",
                 instance_id=self.instance_id,
                 contract=new_contract,

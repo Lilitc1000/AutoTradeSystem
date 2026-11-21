@@ -226,6 +226,74 @@ class TestTradingDayRules:
             cal.previous_trading_day(date(1999, 1, 4), cache_path=path, now=NOW)
 
 
+class TestTradingDayOf:
+    """21:00 夜盘/周五/节前归属：全项目唯一交易日 helper。"""
+
+    def test_night_session_rolls_to_next_trading_day(self, tmp_path: Path) -> None:
+        path = tmp_path / "calendar.json"
+        _write_cache(path, fetched_at=NOW)
+        assert cal.trading_day_of(
+            datetime(2026, 11, 9, 21, 0), cache_path=path, now=NOW
+        ) == date(2026, 11, 10)
+        assert cal.trading_day_of(
+            datetime(2026, 11, 10, 0, 30), cache_path=path, now=NOW
+        ) == date(2026, 11, 10)
+        assert cal.trading_day_of(
+            datetime(2026, 11, 10, 20, 59), cache_path=path, now=NOW
+        ) == date(2026, 11, 10)
+
+    def test_friday_night_rolls_to_next_monday(self, tmp_path: Path) -> None:
+        path = tmp_path / "calendar.json"
+        _write_cache(path, fetched_at=NOW)
+        assert cal.trading_day_of(
+            datetime(2026, 11, 13, 21, 0), cache_path=path, now=NOW
+        ) == date(2026, 11, 16)
+        assert cal.trading_day_of(
+            datetime(2026, 11, 14, 1, 0), cache_path=path, now=NOW
+        ) == date(2026, 11, 16)
+
+    def test_pre_holiday_night_rolls_to_first_day_after_break(self, tmp_path: Path) -> None:
+        path = tmp_path / "calendar.json"
+        _write_cache(path, fetched_at=NOW)
+        assert cal.trading_day_of(
+            datetime(2026, 9, 30, 21, 0), cache_path=path, now=NOW
+        ) == date(2026, 10, 8)
+
+    def test_calendar_unavailable_fails_closed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        path = tmp_path / "calendar.json"
+        _write_cache(path, fetched_at=NOW)
+
+        def _raise(*_args: object, **_kwargs: object) -> bool:
+            raise cal.TradingCalendarError("日历不可用")
+
+        monkeypatch.setattr(cal, "is_trading_day", _raise)
+        with pytest.raises(cal.TradingCalendarError):
+            cal.trading_day_of(datetime(2026, 11, 10, 9, 0), cache_path=path, now=NOW)
+
+
+class TestHolidayMarginDay:
+    def test_last_trading_day_before_break_is_holiday_margin_day(
+        self, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "calendar.json"
+        _write_cache(path, fetched_at=NOW)
+        assert cal.is_holiday_margin_day(date(2026, 9, 30), cache_path=path, now=NOW) is True
+        # 周五次日周末休市，同样属于节前最后交易日。
+        assert cal.is_holiday_margin_day(date(2026, 11, 13), cache_path=path, now=NOW) is True
+
+    def test_normal_and_holiday_days_are_not_holiday_margin_day(
+        self, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "calendar.json"
+        _write_cache(path, fetched_at=NOW)
+        assert cal.is_holiday_margin_day(date(2026, 11, 12), cache_path=path, now=NOW) is False
+        assert cal.is_holiday_margin_day(date(2026, 10, 8), cache_path=path, now=NOW) is False
+        # 非交易日不是“节前最后交易日”（调用方不应据此加保证金）。
+        assert cal.is_holiday_margin_day(date(2026, 10, 5), cache_path=path, now=NOW) is False
+
+
 class TestLatestCompletedTradingDay:
     def _latest(self, path: Path, now: datetime) -> date:
         return cal.latest_completed_trading_day(now=now, cache_path=path)

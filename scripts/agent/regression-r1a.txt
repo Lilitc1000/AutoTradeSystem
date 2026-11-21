@@ -47,6 +47,7 @@ tests/application/test_strategy_live_recovery.py
 tests/application/test_strategy_sdk_v2.py
 tests/application/test_strategy_runtime_state.py
 tests/application/test_backtest_service_ir.py
+tests/application/test_backtest_service.py
 tests/infrastructure/test_timeline_store.py
 tests/application/test_backtest_timeline_isolation.py
 tests/application/test_strategy_state_service.py
@@ -56,3 +57,12 @@ tests/application/test_roll_service.py
 tests/application/test_roll_executor.py
 tests/application/test_roll_protective.py
 tests/application/test_roll_ownership.py
+tests/application/test_cost_profile_service.py
+tests/application/test_cost_profile_api.py
+tests/domain/test_cost_model.py
+tests/infrastructure/test_backtest_cost.py
+tests/application/test_strategy_ir_cost.py
+tests/application/test_backtest_cost_report.py
+
+tests/infrastructure/test_backtest_engine.py
+tests/application/test_strategy_backtest.py
