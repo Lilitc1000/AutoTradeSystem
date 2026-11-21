@@ -30,6 +30,10 @@ export interface ProtectiveOrderView {
   account_id: number;
   instance_id: string | null;
   parent_order_id: string | null;
+  /** 换月迁移来源：仅 roll 新建的保护单非空，指向 RollPlan；旧响应缺省按可选处理。 */
+  roll_plan_id?: string | null;
+  /** 换月迁移来源的旧保护单 protective_id（前端标记"已迁移至"）。 */
+  roll_source_protective_id?: string | null;
   contract: string;
   symbol: string;
   position_direction: "LONG" | "SHORT";

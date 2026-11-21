@@ -156,6 +156,8 @@ export type RollCreateResponse = RollPreviewView | RollCreateResult;
 export interface RollListParams {
   /** 当前激活账号（不传=后端按本人全部账号）。 */
   account_id?: number | null;
+  /** admin 显式查看他人 owner（只读）；与 account_id 互斥。 */
+  owner_id?: number | null;
   /** 仅保留该状态（后端过滤；值会大写校验）。 */
   status?: string | null;
 }
@@ -207,6 +209,7 @@ export const rollsApi = {
   list: (params?: RollListParams) => {
     const query = new URLSearchParams();
     if (params?.account_id != null) query.set("account_id", String(params.account_id));
+    else if (params?.owner_id != null) query.set("owner_id", String(params.owner_id));
     if (params?.status) query.set("status", params.status);
     const suffix = query.toString() ? `?${query.toString()}` : "";
     return req<RollListResponse>("GET", suffix);

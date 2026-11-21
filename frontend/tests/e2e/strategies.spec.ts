@@ -197,6 +197,65 @@ test.describe("策略库：实例绑定账号（B-016）", () => {
     await expect(modal.getByText(/PENDING/)).toHaveCount(0);
   });
 
+  test("换月联动：实例显示 ROLLING 与最近移仓计划", async ({ page }) => {
+    const meResp = await page.request.get("/api/auth/me");
+    const myId = meResp.ok() ? (((await meResp.json()) as { id?: number | null }).id ?? null) : null;
+    await page.route(/\/api\/accounts$/, async (route) => {
+      if (route.request().method() === "GET") {
+        return route.fulfill({ json: { accounts: [{ ...ACCOUNT, owner_id: myId }] } });
+      }
+      return route.continue();
+    });
+    const plan = {
+      plan_id: "roll-strategy-1",
+      owner_id: myId,
+      account_id: 318,
+      symbol: "rb",
+      old_contract: "rb2701",
+      new_contract: "rb2705",
+      direction: "LONG",
+      trigger_source: "validated_event",
+      status: "WAITING_EXEC_BAR",
+      ownership_kind: "STRATEGY",
+      planned_qty: "1",
+      strategy_qty: "1",
+      manual_qty: "0",
+      external_qty: "0",
+      cost_unknown_qty: "0",
+      reduced_qty: "0",
+      close_filled: "0",
+      open_filled: "0",
+      cost_basis_source: "OWNERSHIP",
+      cost_basis_price: "3000",
+      event_ts: "2026-01-15T16:30:00",
+      decision_ts: "2026-01-15T16:30:00",
+      target_exec_bar_ts: "2026-01-16T09:00:00",
+      detected_at: "2026-01-15T16:30:05",
+      started_at: null,
+      finished_at: null,
+      attempts: 0,
+      last_error: null,
+    };
+    await page.route("**/api/rolls**", async (route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      const path = new URL(route.request().url()).pathname;
+      if (path === "/api/rolls") return route.fulfill({ json: { rolls: [plan] } });
+      if (path === "/api/rolls/roll-strategy-1") {
+        return route.fulfill({ json: { ...plan, legs: [], events: [], risks: [] } });
+      }
+      return route.continue();
+    });
+
+    await openInstancesTab(page);
+    const bound = page.locator(".instance-row").filter({ hasText: "bound-1" });
+    await expect(bound.getByTestId("instance-rolling-tag")).toHaveText("ROLLING");
+    await expect(bound.getByTestId("instance-roll-link")).toHaveText("最近移仓计划");
+
+    await bound.getByTestId("instance-roll-link").click();
+    await expect(page).toHaveURL(/\/rolls\?plan_id=roll-strategy-1/);
+    await expect(page.getByTestId("rolls-detail-body")).toBeVisible();
+  });
+
   test("启动被拒时展示“请先创建并激活交易账号”", async ({ page }) => {
     // 覆盖无激活账号的拒绝路径（普通用户本地提示 / 管理员后端 422 文案一致）。
     await page.route(/\/api\/accounts$/, async (route) => {

@@ -35,6 +35,7 @@ const NAV = computed(() => {
     { to: "/accounts", label: "交易账号", icon: "⚙" },
     ...(admin
       ? [
+          { to: "/settings/costs", label: "成本配置", icon: "¥" },
           { to: "/settlements", label: "结算", icon: "▣" },
           { to: "/users", label: "用户", icon: "♙" },
         ]
@@ -55,6 +56,7 @@ const TITLES: Record<string, string> = {
   backtest: "回测",
   "backtest-detail": "回测详情",
   settlements: "结算",
+  costs: "成本配置",
   manual: "行情中心",
   accounts: "交易账号",
   users: "用户管理",

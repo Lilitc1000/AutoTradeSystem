@@ -27,6 +27,25 @@ export interface BacktestRunSummary {
   finished_at: string | null;
 }
 
+/** 逐笔费用构成（成本设计 §7；B2 契约）。
+ *  后端尚未落库时字段缺失，渲染层必须显示“不适用”，不得用 0 冒充。 */
+export interface BacktestFeeDetail {
+  /** 交易所标准计费模式：PER_LOT / BY_NOTIONAL / PER_LOT_PLUS_NOTIONAL。 */
+  commission_mode?: string;
+  /** 交易所标准手续费合计（按手 + 按额）。 */
+  exchange_fee?: string | null;
+  /** 券商每手加收（默认 0.01 元/手）。 */
+  broker_per_lot_fee?: string | null;
+  /** 券商按成交额加收比例。 */
+  broker_rate?: string | null;
+  /** 平仓桶：TODAY / YESTERDAY；开仓为 null。 */
+  close_bucket?: "TODAY" | "YESTERDAY" | string | null;
+  /** 单笔最低手续费配置值。 */
+  min_commission_per_order?: string | null;
+  /** 本笔是否触发最低手续费。 */
+  min_applied?: boolean | null;
+}
+
 export interface BacktestTrade {
   symbol: string;
   contract: string;
@@ -37,6 +56,35 @@ export interface BacktestTrade {
   commission: string;
   pnl: string | null;
   ts: string;
+  /** 滑点成本（B2）；旧任务 / 未记录为 null。 */
+  slippage_cost?: string | null;
+  /** 手续费构成明细（B2）；旧任务 / 未记录为 null。 */
+  fee_detail?: BacktestFeeDetail | null;
+}
+
+/** 报告 cost.profile_versions 单项（设计 §7）。 */
+export interface BacktestCostProfileVersion {
+  symbol: string;
+  version: number;
+  effective_from: string;
+  source: string;
+}
+
+/** 报告成本块（设计 §7 为顶层 `report.cost`；后端当前落 `config.cost`，旧任务无此块）。 */
+export interface BacktestCost {
+  snapshot_hash: string;
+  profile_versions: BacktestCostProfileVersion[];
+  commission_mode: string;
+  broker_per_lot_fee: string;
+  commission_total: string;
+  slippage_mode: string;
+  slippage_total: string;
+  roll_cost: string;
+  margin_peak: string;
+  margin_peak_utilization_pct: string;
+  margin_insufficient_rejects: number;
+  /** 所有品种均为 BROKER_SETTLEMENT 时为 true；基准值只可相对比较。 */
+  comparable: boolean;
 }
 
 export interface BacktestTradePage {
@@ -55,6 +103,8 @@ export interface BacktestRunQuery {
 
 export interface BacktestReport {
   run_id: string;
+  /** 设计 §7 的报告顶层成本块；后端当前落 `config.cost`，前端兼容两者并优先本字段。 */
+  cost?: BacktestCost;
   config: Record<string, unknown> & {
     strategy_type?: string;
     strategy_name?: string;
@@ -91,7 +141,12 @@ export interface BacktestReport {
       verified?: boolean;
       validation?: string;
       mapping_override?: string;
+      /** 换月成本（设计 §14.4 成本列）：成本模型未接入/无基准价时为
+       *  "NOT_APPLICABLE"；旧报告缺省 → 页面显示“不适用”，不得按 0 处理。 */
+      cost?: string | null;
     }[];
+    /** W-RC-C15：成本快照（当前后端落点，兼容读取）；旧任务无此字段。 */
+    cost?: BacktestCost;
   };
   metrics: Record<string, string | number>;
   signal_stats: Record<string, number>;

@@ -49,6 +49,45 @@ test("回测：创建 → 列表/报告/权益/K 线 → 对比/导出/参数扫
   const runId = await createRun(page);
   const secondRunId = await createRun(page);
 
+  // 换月事件成本列：真实报告 + 注入 roll_events（含 NOT_APPLICABLE 与金额），
+  // 验证“不适用”不被 0 冒充、有值时显示金额。
+  await page.route(new RegExp(`/api/backtest/reports/${runId}$`), async (route) => {
+    const resp = await route.fetch();
+    const body = (await resp.json()) as {
+      report?: { config?: Record<string, unknown> } | null;
+    };
+    if (body.report) {
+      body.report.config = {
+        ...(body.report.config ?? {}),
+        roll_events: [
+          {
+            symbol: "rb",
+            ts: "2025-01-02T09:00:00",
+            old_contract: "rb2501",
+            new_contract: "rb2505",
+            old_price: "3000",
+            new_price: "3050",
+            source: "tdx",
+            verified: true,
+            cost: "NOT_APPLICABLE",
+          },
+          {
+            symbol: "rb",
+            ts: "2025-02-03T09:00:00",
+            old_contract: "rb2505",
+            new_contract: "rb2510",
+            old_price: "3100",
+            new_price: "3120",
+            source: "tdx",
+            verified: true,
+            cost: "12.34",
+          },
+        ],
+      };
+    }
+    await route.fulfill({ response: resp, json: body });
+  });
+
   await page.goto("/backtest");
   await expect(page.getByRole("heading", { name: "回测", exact: true })).toBeVisible();
   const item = page.locator(".run-item").filter({ hasText: runId });
@@ -62,6 +101,13 @@ test("回测：创建 → 列表/报告/权益/K 线 → 对比/导出/参数扫
   await expect(page.locator(".metric")).toHaveCount(6);
   await expect(page.locator(".trade-row").first()).toBeVisible();
   await expect(page.locator("canvas").first()).toBeVisible();
+
+  // 换月事件表成本列：缺失 / NOT_APPLICABLE → “不适用”，有值显示金额。
+  await page.getByText("换月事件（2）").click();
+  const rollCosts = page.getByTestId("backtest-roll-cost");
+  await expect(rollCosts).toHaveCount(2);
+  await expect(rollCosts.nth(0)).toHaveText("不适用");
+  await expect(rollCosts.nth(1)).toHaveText("12.34 元");
 
   await item.getByRole("checkbox").click();
   await secondItem.getByRole("checkbox").click();
@@ -101,4 +147,91 @@ test("回测：创建 → 列表/报告/权益/K 线 → 对比/导出/参数扫
   await expect(page.getByTestId("backtest-no-strategy")).toHaveCount(0);
   await expect(page.getByTestId("backtest-version-select")).toBeVisible();
   await page.getByRole("button", { name: "取消" }).last().click();
+});
+
+test("换月事件成本列：NOT_APPLICABLE 显示不适用，有值显示金额", async ({ page }) => {
+  await login(page);
+  const runId = "bt-roll-cost-e2e";
+  const summary = {
+    run_id: runId,
+    owner_id: 1,
+    strategy_id: "trend",
+    strategy_name: "趋势策略",
+    param_version: 1,
+    universe: ["rb"],
+    interval_minutes: 1440,
+    status: "SUCCEEDED",
+    progress: 100,
+    retry_count: 0,
+    error: null,
+    created_at: "2026-01-20T09:00:00",
+    start_date: "2025-01-01",
+    end_date: "2025-03-01",
+    started_at: "2026-01-20T09:00:00",
+    finished_at: "2026-01-20T09:00:05",
+  };
+  const rollEvent = (overrides: Record<string, unknown>) => ({
+    symbol: "rb",
+    ts: "2025-01-02T09:00:00",
+    old_contract: "rb2501",
+    new_contract: "rb2505",
+    old_price: "3000",
+    new_price: "3050",
+    source: "tdx",
+    verified: true,
+    ...overrides,
+  });
+  const report = {
+    run_id: runId,
+    status: "SUCCEEDED",
+    error: null,
+    report: {
+      run_id: runId,
+      config: {
+        strategy_name: "趋势策略",
+        roll_count: 2,
+        roll_events: [
+          rollEvent({ cost: "NOT_APPLICABLE" }),
+          rollEvent({
+            ts: "2025-02-03T09:00:00",
+            old_contract: "rb2505",
+            new_contract: "rb2510",
+            old_price: "3100",
+            new_price: "3120",
+            cost: "12.34",
+          }),
+        ],
+      },
+      metrics: { total_pnl: "0", total_return_pct: "0", max_drawdown_pct: "0", sharpe: "0", win_rate_pct: "0" },
+      signal_stats: {},
+      equity_points: 0,
+      trade_count: 0,
+      created_at: "2026-01-20T09:00:05",
+    },
+    trades: [],
+  };
+
+  await page.route(/\/api\/backtest\/runs$/, (route) =>
+    route.fulfill({ json: { runs: [summary] } }),
+  );
+  await page.route(new RegExp(`/api/backtest/runs/${runId}$`), (route) =>
+    route.fulfill({ json: summary }),
+  );
+  await page.route(new RegExp(`/api/backtest/runs/${runId}/trades`), (route) =>
+    route.fulfill({ json: { run_id: runId, total: 0, trades: [] } }),
+  );
+  await page.route(new RegExp(`/api/backtest/runs/${runId}/equity`), (route) =>
+    route.fulfill({ json: { run_id: runId, points: [] } }),
+  );
+  await page.route(new RegExp(`/api/backtest/reports/${runId}$`), (route) =>
+    route.fulfill({ json: report }),
+  );
+
+  await page.goto(`/backtest/${runId}`);
+  await expect(page.getByText("换月事件（2）")).toBeVisible();
+  await page.getByText("换月事件（2）").click();
+  const costs = page.getByTestId("backtest-roll-cost");
+  await expect(costs).toHaveCount(2);
+  await expect(costs.nth(0)).toHaveText("不适用");
+  await expect(costs.nth(1)).toHaveText("12.34 元");
 });

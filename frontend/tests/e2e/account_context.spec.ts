@@ -248,3 +248,64 @@ test.describe("W3-05 可平量以后端为准", () => {
     });
   });
 });
+
+test.describe("换月联动标记（总览持仓）", () => {
+  test("旧合约持仓命中 active plan → 待移仓，可跳转换月详情", async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    await login(page);
+    await page.waitForTimeout(1000);
+    const mock = await installMock(page, defaultMockState([A, B]));
+    mock.state.positionsByAccount[101] = [
+      { contract: "A2701", direction: "LONG", quantity: "1" },
+    ];
+    const plan = {
+      plan_id: "roll-home-1",
+      owner_id: 1,
+      account_id: 101,
+      symbol: "A",
+      old_contract: "A2701",
+      new_contract: "A2705",
+      direction: "LONG",
+      trigger_source: "validated_event",
+      status: "WAITING_EXEC_BAR",
+      ownership_kind: "STRATEGY",
+      planned_qty: "1",
+      strategy_qty: "1",
+      manual_qty: "0",
+      external_qty: "0",
+      cost_unknown_qty: "0",
+      reduced_qty: "0",
+      close_filled: "0",
+      open_filled: "0",
+      cost_basis_source: "OWNERSHIP",
+      cost_basis_price: "3000",
+      event_ts: "2026-01-15T16:30:00",
+      decision_ts: "2026-01-15T16:30:00",
+      target_exec_bar_ts: "2026-01-16T09:00:00",
+      detected_at: "2026-01-15T16:30:05",
+      started_at: null,
+      finished_at: null,
+      attempts: 0,
+      last_error: null,
+    };
+    await page.route("**/api/rolls**", async (route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      const path = new URL(route.request().url()).pathname;
+      if (path === "/api/rolls") return route.fulfill({ json: { rolls: [plan] } });
+      if (path === "/api/rolls/roll-home-1") {
+        return route.fulfill({ json: { ...plan, legs: [], events: [], risks: [] } });
+      }
+      return route.continue();
+    });
+
+    await page.goto("/dashboard");
+    const mark = page.getByTestId("position-roll-mark");
+    await expect(mark).toHaveText("待移仓");
+    // 点击标记只跳换月详情，不触发持仓行的品种详情点击。
+    await mark.click();
+    await expect(page).toHaveURL(/\/rolls\?plan_id=roll-home-1/);
+    await expect(page.getByTestId("rolls-detail-body")).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
+});

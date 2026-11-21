@@ -34,18 +34,22 @@ import {
 } from "../api/protective_orders";
 import ProtectiveOrderModal from "../components/ProtectiveOrderModal.vue";
 import OrderConfirmModal from "../components/OrderConfirmModal.vue";
+import RollPlanTag from "../components/RollPlanTag.vue";
 import { useTradeAccountsStore } from "../stores/tradeAccounts";
 import { useAccountStore } from "../stores/account";
 import { useOwnerScopeStore } from "../stores/ownerScope";
+import { useActiveRollsStore } from "../stores/activeRolls";
 import { useMarketStore } from "../stores/market";
 import { errorText } from "../lib/errors";
 import { fmt } from "../lib/order";
+import { isActiveRollStatus, rollMarkKind, type RollMarkKind } from "../lib/roll_marks";
 import { alignToTick, canEditProtectivePrice, tickPrecision, validateTriggerPrice } from "../lib/protective";
 
 const message = useMessage();
 const accounts = useTradeAccountsStore();
 const account = useAccountStore();
 const ownerScope = useOwnerScopeStore();
+const rolls = useActiveRollsStore();
 const market = useMarketStore();
 /** P2-01：查看他人 owner 时只读，禁止新建/改价/撤销（后端仍兜底）。 */
 const viewingOther = computed(() => ownerScope.viewingOther);
@@ -152,6 +156,44 @@ function canCancel(row: ProtectiveOrderView): boolean {
   return row.status === "ARMED";
 }
 
+/** 换月联动（设计 §14.4）：
+ *  - roll_plan_id 指向 COMPLETED → “已迁移至 X”；指向 active → “换月迁移中”；
+ *  - 无 roll_plan_id 时用账号+旧合约匹配 active plan（兼容迁移前旧数据）；
+ *  - 计划数据不可得/created_by=external 时不伪造迁移状态；external 只提示不可见。
+ */
+function rollMarkFor(row: ProtectiveOrderView): {
+  kind: RollMarkKind;
+  label: string;
+  planId: string | null;
+} | null {
+  const direct = rolls.planById(row.roll_plan_id ?? null);
+  if (direct) {
+    if (direct.status === "COMPLETED") {
+      return {
+        kind: "MIGRATED",
+        label: `已迁移至 ${direct.new_contract}`,
+        planId: direct.plan_id,
+      };
+    }
+    if (isActiveRollStatus(direct.status)) {
+      return { kind: "ROLLING", label: "换月迁移中", planId: direct.plan_id };
+    }
+    return null;
+  }
+  const matched = rolls.planForOldContract(row.account_id, row.contract);
+  if (matched) {
+    return {
+      kind: rollMarkKind(matched.status),
+      label: "换月迁移中",
+      planId: matched.plan_id,
+    };
+  }
+  if (row.created_by === "external") {
+    return { kind: "EXTERNAL", label: "外部保护单不可见", planId: null };
+  }
+  return null;
+}
+
 /** OCO 组只在组内第一行显示“更新 OCO 组”，避免重复入口。 */
 function isOcoHead(row: ProtectiveOrderView): boolean {
   if (!row.oco_group) return false;
@@ -170,6 +212,8 @@ function ocoEditable(row: ProtectiveOrderView): boolean {
 async function refresh() {
   // 与总览/结算一致：seq 作废旧请求；再校验 activeId 防止旧账号响应落到新账号。
   const seq = ++_listSeq;
+  // 换月标记静默跟随刷新；失败不影响保护单列表（store 内不抛错）。
+  void rolls.refresh();
   loading.value = true;
   error.value = null;
   if (!accounts.loaded) await accounts.load();
@@ -519,6 +563,7 @@ watch(
 );
 
 onMounted(() => {
+  rolls.ensure();
   void refresh();
   window.addEventListener("trade-account-changed", onAccountChanged);
 });
@@ -614,7 +659,17 @@ onUnmounted(() => {
                     {{ statusLabel(row.status) }}
                   </n-tag>
                 </td>
-                <td class="contract">{{ row.contract }}</td>
+                <td class="contract">
+                  <div>{{ row.contract }}</div>
+                  <div v-if="rollMarkFor(row)" class="roll-mark">
+                    <RollPlanTag
+                      :kind="rollMarkFor(row)!.kind"
+                      :label="rollMarkFor(row)!.label"
+                      :plan-id="rollMarkFor(row)!.planId"
+                      test-id="protective-roll-mark"
+                    />
+                  </div>
+                </td>
                 <td><span :class="row.position_direction === 'LONG' ? 'up' : 'down'">{{ directionLabel(row.position_direction) }}</span></td>
                 <td>
                   <n-tag size="small" :bordered="false" :type="row.kind === 'STOP_LOSS' ? 'warning' : 'success'">
@@ -813,6 +868,7 @@ onUnmounted(() => {
 .po-table tbody tr:hover { background: var(--bg-hover); }
 .po-table .actions { text-align: right; white-space: nowrap; }
 .contract { font-weight: 600; }
+.roll-mark { margin-top: 2px; font-weight: 400; }
 .dim { color: var(--text-tertiary); font-size: 11px; margin-top: 2px; }
 .up { color: var(--up); }
 .down { color: var(--down); }

@@ -99,6 +99,11 @@ const CODE_HINTS: Record<string, string> = {
   ROLL_FORBIDDEN: "该计划不属于当前账号/本人，请确认账号后重试",
   ROLL_PLAN_EXISTS: "已存在进行中的同品种换月计划，请刷新列表查看",
   VALIDATION_ERROR: "请检查必填项与格式后重试",
+  // 成本配置（Wave RC-C1）：未配置 fail-closed，不提示“使用默认值”。
+  COST_PROFILE_NOT_FOUND: "该品种尚未配置成本版本（回测/实盘会 fail-closed），请由管理员新增版本",
+  COST_PROFILE_INCOMPLETE: "成本字段缺失或非法，请检查交易所保证金率、费率与生效日后重试",
+  COST_PROFILE_OVERLAP: "新版本生效日必须晚于该品种最新版本，请调整生效日期",
+  COST_PROFILE_FORBIDDEN: "仅管理员可新增成本版本，请联系管理员",
 };
 
 function _businessHint(message: string): string | null {

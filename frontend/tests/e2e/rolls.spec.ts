@@ -379,6 +379,26 @@ test.describe("换月计划页", () => {
     expect(errors).toEqual([]);
   });
 
+  test("深链 plan_id 自动打开详情抽屉（保护单/策略/持仓标记跳转）", async ({ page }) => {
+    const errors = collectPageErrors(page);
+    await login(page);
+    await installAccountMock(page);
+    await installRollsMock(
+      page,
+      baseState([
+        mockPlan({ plan_id: "roll-e2e-manual", status: "MANUAL_REQUIRED" }),
+        mockPlan({ plan_id: "roll-e2e-waiting", status: "WAITING_EXEC_BAR" }),
+      ]),
+    );
+    // 列表未就绪也应按 id 打开详情；刷新轮询不得把抽屉反复重开。
+    await page.goto("/rolls?plan_id=roll-e2e-waiting");
+
+    await expect(page.getByTestId("rolls-detail-body")).toBeVisible();
+    await expect(page.getByText("换月计划 · rb").first()).toBeVisible();
+    await expect(page.getByTestId("rolls-detail-cancel")).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+
   test("409 预检阻断展示中文原因与真实创建二次确认", async ({ page }) => {
     const errors = collectPageErrors(page);
     await login(page);

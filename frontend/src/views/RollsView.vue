@@ -11,6 +11,7 @@
  *  - 写操作后必须刷新列表与详情（状态机可能已被执行器推进）。
  */
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { useRoute } from "vue-router";
 import {
   NAlert,
   NButton,
@@ -48,6 +49,7 @@ import { errorText } from "../lib/errors";
 import { fmt } from "../lib/order";
 
 const message = useMessage();
+const route = useRoute();
 const accounts = useTradeAccountsStore();
 const ownerScope = useOwnerScopeStore();
 
@@ -373,10 +375,29 @@ async function loadDetail(planId: string): Promise<void> {
 }
 
 function openDetail(row: RollPlanView): void {
-  activePlanId.value = row.plan_id;
+  openDetailById(row.plan_id);
+}
+
+/** 深链（保护单/策略/持仓标记跳转）：列表未加载也可直接按 id 拉详情；权限由后端兜底。 */
+function openDetailById(planId: string): void {
+  activePlanId.value = planId;
   detail.value = null;
   showDetail.value = true;
-  void loadDetail(row.plan_id);
+  void loadDetail(planId);
+}
+
+/** `?plan_id=` 只在首次/变化时消费一次，避免 15s 刷新把用户关掉的抽屉又打开。 */
+let _queryConsumed: string | null = null;
+function applyQueryPlan(): void {
+  const raw = route.query.plan_id;
+  const planId = (Array.isArray(raw) ? raw[0] : raw) ?? "";
+  if (!planId) {
+    _queryConsumed = null;
+    return;
+  }
+  if (_queryConsumed === planId) return;
+  _queryConsumed = planId;
+  openDetailById(planId);
 }
 
 async function reloadDetailIfOpen(): Promise<void> {
@@ -629,8 +650,13 @@ watch(
   () => onAccountChanged(),
 );
 
+watch(
+  () => route.query.plan_id,
+  () => applyQueryPlan(),
+);
+
 onMounted(() => {
-  void refresh();
+  void refresh().then(() => applyQueryPlan());
   window.addEventListener("trade-account-changed", onAccountChanged);
   window.addEventListener("resize", onViewportResize);
   // 执行器会在目标 bar 推进状态；15s 静默刷新，不每周期闪 loading（F-26）。

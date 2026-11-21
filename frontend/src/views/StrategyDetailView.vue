@@ -41,6 +41,7 @@ import {
 } from "../api/strategies";
 import RiskLimitForm from "../components/RiskLimitForm.vue";
 import InstanceStatePanel from "../components/InstanceStatePanel.vue";
+import RollPlanTag from "../components/RollPlanTag.vue";
 import { ApiAbortError } from "../api/client";
 import { backtestApi, type BacktestRunSummary } from "../api/backtest";
 import {
@@ -81,12 +82,16 @@ import {
 } from "../lib/strategy_display";
 import { useAuthStore } from "../stores/auth";
 import { useTradeAccountsStore } from "../stores/tradeAccounts";
+import { useActiveRollsStore } from "../stores/activeRolls";
+import { rollsPath } from "../lib/roll_marks";
+import type { RollPlanView } from "../api/rolls";
 
 const route = useRoute();
 const router = useRouter();
 const message = useMessage();
 const auth = useAuthStore();
 const tradeAccounts = useTradeAccountsStore();
+const rolls = useActiveRollsStore();
 
 const strategyId = computed(() => String(route.params.strategyId ?? ""));
 const loading = ref(false);
@@ -741,6 +746,13 @@ const busyInstance = ref<string | null>(null);
 const hasActiveAccount = computed(() => tradeAccounts.activeId !== null);
 const isAdmin = computed(() => auth.user?.role === "admin");
 
+/** 换月联动（设计 §14.4）：实例绑定账号 + 订阅品种命中 active plan 才显示；
+ *  实例绑定 retained 账号也按该账号匹配（计划按 account_id 精确索引，不跨账号）。 */
+function instanceRollPlan(inst: StrategyInstance): RollPlanView | null {
+  const symbols = inst.subscriptions.map((item) => item.symbol);
+  return rolls.planForInstance(inst.account_id, symbols);
+}
+
 async function startStrategyAll() {
   if (!detail.value || busy.value) return;
   if (legacy.value) {
@@ -1094,6 +1106,7 @@ function onAccountChanged() {
 }
 
 onMounted(async () => {
+  rolls.ensure();
   window.addEventListener("trade-account-changed", onAccountChanged);
   if (!tradeAccounts.loaded) await tradeAccounts.load();
   await load();
@@ -1443,6 +1456,21 @@ watch(strategyId, () => {
                   <div class="instance-title">
                     <span class="num">{{ inst.instance_id }}</span>
                     <n-tag size="small" :bordered="false" :type="statusType(inst.status)">{{ strategyInstanceStatusLabel(inst.status) }}</n-tag>
+                    <RollPlanTag
+                      v-if="instanceRollPlan(inst)"
+                      kind="ROLLING"
+                      label="ROLLING"
+                      :plan-id="instanceRollPlan(inst)!.plan_id"
+                      test-id="instance-rolling-tag"
+                    />
+                    <router-link
+                      v-if="instanceRollPlan(inst)"
+                      :to="rollsPath(instanceRollPlan(inst)!.plan_id)"
+                      class="instance-roll-link"
+                      data-testid="instance-roll-link"
+                    >
+                      最近移仓计划
+                    </router-link>
                     <n-tag
                       v-if="binding(inst).environment"
                       size="small"
@@ -2095,6 +2123,14 @@ watch(strategyId, () => {
 }
 .instance-binding-empty {
   color: var(--text-tertiary);
+}
+.instance-roll-link {
+  font-size: 12px;
+  color: var(--accent);
+  text-decoration: none;
+}
+.instance-roll-link:hover {
+  text-decoration: underline;
 }
 .instance-error {
   margin-top: 4px;

@@ -49,6 +49,7 @@ import {
 import type { SelectOption, TreeSelectOption } from "naive-ui";
 import {
   backtestApi,
+  type BacktestCost,
   type BacktestReport,
   type BacktestRunQuery,
   type BacktestRunSummary,
@@ -285,6 +286,167 @@ const selectedMeta = computed(() => {
     rollAdjust: String(cfg.roll_adjust ?? "-"),
   };
 });
+
+/* ---------------- 成本披露（Wave RC-C2 / W-RC-C15） ---------------- */
+
+/** 报告成本块：设计 §7 为 `report.cost`，后端当前落 `config.cost`；前端兼容两者并优先
+ *  `report.cost`。旧任务（B2 之前）两者都没有，不能按 0 展示。 */
+const costReport = computed<BacktestCost | null>(
+  () => report.value?.cost ?? report.value?.config.cost ?? null,
+);
+
+function costMissing(value: unknown): boolean {
+  return value === null || value === undefined || value === "" || value === "NOT_APPLICABLE";
+}
+
+/** 成本字段：缺失/未记录统一“不适用”，不把缺字段渲染成 0。 */
+function costValue(value: string | number | null | undefined, digits = 2): string {
+  if (costMissing(value)) return "不适用";
+  return fmtNum(value as string | number, digits);
+}
+
+/** 成本金额统一带“元”，与配置页费率金额口径一致；缺失仍为“不适用”。 */
+function costMoneyText(value: string | number | null | undefined, digits = 2): string {
+  if (costMissing(value)) return "不适用";
+  return `${fmtNum(value as string | number, digits)} 元`;
+}
+
+/** 券商每手加收：配置页写作“X 元/手”，缺失不拼出“不适用 元/手”。 */
+function brokerPerLotText(value: string | null | undefined): string {
+  return costMissing(value) ? "不适用" : `${costValue(value)} 元/手`;
+}
+
+function costPct(value: string | number | null | undefined): string {
+  if (costMissing(value)) return "不适用";
+  return `${fmtNum(value as string | number, 2)}%`;
+}
+
+function commissionModeLabel(mode: string | null | undefined): string {
+  switch (mode) {
+    case "PER_LOT":
+      return "按手";
+    case "BY_NOTIONAL":
+      return "按成交额";
+    case "PER_LOT_PLUS_NOTIONAL":
+      return "按手 + 按额";
+    default:
+      // 未知枚举（如历史遗留值）不得直接回显英文；统一为“口径未记录”。
+      return costMissing(mode) ? "不适用" : "口径未记录";
+  }
+}
+
+function slippageModeLabel(mode: string | null | undefined): string {
+  switch (mode) {
+    case "NONE":
+      return "无滑点";
+    case "TICKS":
+      return "按跳";
+    case "BPS":
+      return "按 bps";
+    default:
+      return costMissing(mode) ? "不适用" : "口径未记录";
+  }
+}
+
+/** 滑点口径 + 合计；旧后端可能只给 mode 或只给 total，缺哪项就标不适用。 */
+function slippageSummary(cost: BacktestCost | null): string {
+  if (!cost) return "不适用";
+  const mode = slippageModeLabel(cost.slippage_mode);
+  const total = costMoneyText(cost.slippage_total, 2);
+  return `${mode} · ${total}`;
+}
+
+/** 与 CostProfilesView 同一口径：基准未校准 / 已校准，不让用户误读为实盘同源。 */
+function costCalibrationText(source: string | null | undefined): string {
+  switch (source) {
+    case "EXCHANGE_DEFAULT":
+      return "基准未校准";
+    case "BROKER_SETTLEMENT":
+      return "已校准";
+    case "EXCHANGE_RULE":
+      // 与配置页 calibrationText 同一短语，跨页不出现两种叫法。
+      return "规则";
+    case "MANUAL":
+      return "手工";
+    default:
+      return "来源未记录";
+  }
+}
+
+/** 来源中文名，与配置页 sourceText 一一对应；未知来源不再回显枚举。 */
+function costSourceText(source: string | null | undefined): string {
+  switch (source) {
+    case "EXCHANGE_DEFAULT":
+      return "交易所基准";
+    case "EXCHANGE_RULE":
+      return "交易所规则";
+    case "BROKER_SETTLEMENT":
+      return "券商结算单";
+    case "MANUAL":
+      return "手工录入";
+    default:
+      return "来源未记录";
+  }
+}
+
+function costCalibrationTone(source: string | null | undefined): "default" | "success" | "warning" | "info" {
+  switch (source) {
+    case "EXCHANGE_DEFAULT":
+      return "warning";
+    case "BROKER_SETTLEMENT":
+      return "success";
+    case "EXCHANGE_RULE":
+      return "info";
+    default:
+      return "default";
+  }
+}
+
+/** 手续费明细展开状态；key 与成交行 v-for key 一致，避免分页后串行。 */
+const expandedFeeRows = ref<Record<string, boolean>>({});
+
+function tradeRowKey(trade: BacktestTrade, index: number): string {
+  return `${trade.ts}-${index}`;
+}
+
+function toggleFeeDetail(key: string): void {
+  expandedFeeRows.value = {
+    ...expandedFeeRows.value,
+    [key]: !expandedFeeRows.value[key],
+  };
+}
+
+function closeBucketLabel(trade: BacktestTrade): string {
+  if (trade.offset === "OPEN") return "开仓";
+  const bucket = trade.fee_detail?.close_bucket;
+  if (bucket === "TODAY") return "平今";
+  if (bucket === "YESTERDAY") return "平昨";
+  return "不适用";
+}
+
+/** 费用构成行：缺失项显示“不适用”，与成本块一致；无 fee_detail 时返回 null（不可展开）。 */
+function feeDetailRows(trade: BacktestTrade): { label: string; value: string }[] | null {
+  const detail = trade.fee_detail;
+  if (!detail) return null;
+  const brokerRate = detail.broker_rate;
+  const minFee = detail.min_commission_per_order;
+  const rows = [
+    { label: "计费模式", value: commissionModeLabel(detail.commission_mode) },
+    { label: "交易所标准", value: costMoneyText(detail.exchange_fee) },
+    { label: "每手加收", value: brokerPerLotText(detail.broker_per_lot_fee) },
+    { label: "今昨桶", value: closeBucketLabel(trade) },
+  ];
+  if (!costMissing(brokerRate)) {
+    rows.push({ label: "按额加收", value: `${fmtNum(Number(brokerRate) * 100, 4)}%` });
+  }
+  if (!costMissing(minFee)) {
+    const applied = detail.min_applied === true ? "（已触发）" : "";
+    rows.push({ label: "单笔最低", value: `${costMoneyText(minFee)}${applied}` });
+  } else {
+    rows.push({ label: "单笔最低", value: "不适用" });
+  }
+  return rows;
+}
 
 const symbols = computed(() => {
   const universe = run.value?.universe ?? [];
@@ -628,6 +790,14 @@ async function openTradeOnChart(trade: BacktestTrade) {
 
 const rollEvents = computed(() => report.value?.config.roll_events ?? []);
 
+/** 换月事件成本列：缺失 / NOT_APPLICABLE 显示“不适用”（成本模型未接入，不填 0 冒充）。 */
+function rollCostCell(value: string | null | undefined): string {
+  if (value === null || value === undefined || value === "" || value === "NOT_APPLICABLE") {
+    return "不适用";
+  }
+  return `${fmtNum(value, 2)} 元`;
+}
+
 function rollSourceLabel(event: { source?: string; mapping_override?: string }): string {
   if (event.mapping_override) return "mapping 例外";
   if (event.source === "tqsdk") return "tqsdk 边界价";
@@ -854,7 +1024,8 @@ function exportReport() {
 
 function exportTradesCsv() {
   if (!run.value) return;
-  const head = ["ts", "symbol", "contract", "direction", "offset", "quantity", "price", "commission", "pnl"];
+  // W-RC-C15：slippage_cost 只能追加在末尾，旧列顺序保持兼容（外部表格不失效）。
+  const head = ["ts", "symbol", "contract", "direction", "offset", "quantity", "price", "commission", "pnl", "slippage_cost"];
   const quote = (value: string | null) => `"${String(value ?? "").replaceAll('"', '""')}"`;
   const lines = [head.join(",")];
   for (const trade of allTrades.value) {
@@ -1578,6 +1749,90 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
+          <!-- W-RC-C15：成本折叠块；旧任务无 config.cost 时明确“旧成本口径/未记录”。 -->
+          <n-collapse
+            v-if="report"
+            class="cost-collapse"
+            :default-expanded-names="['cost']"
+            data-testid="backtest-cost-block"
+          >
+            <n-collapse-item title="成本" name="cost">
+              <div v-if="!costReport" class="cost-legacy cost-warn" data-testid="backtest-cost-legacy">
+                旧成本口径（未记录），不可横向比较
+              </div>
+              <template v-else>
+                <div class="cost-profiles" data-testid="backtest-cost-profiles">
+                  <n-tooltip
+                    v-for="profile in costReport.profile_versions"
+                    :key="`${profile.symbol}-${profile.version}`"
+                    trigger="hover"
+                    placement="top"
+                  >
+                    <template #trigger>
+                      <n-tag
+                        size="small"
+                        :bordered="false"
+                        :type="costCalibrationTone(profile.source)"
+                        data-testid="backtest-cost-profile"
+                        :data-source="profile.source"
+                      >
+                        {{ profile.symbol }} v{{ profile.version }} · {{ costCalibrationText(profile.source) }}
+                      </n-tag>
+                    </template>
+                    <div class="summary-tooltip">
+                      <div>来源 {{ costSourceText(profile.source) }}</div>
+                      <div>生效日 {{ profile.effective_from }}</div>
+                    </div>
+                  </n-tooltip>
+                  <span v-if="costReport.profile_versions.length === 0" class="chart-note" data-testid="backtest-cost-profiles-empty">
+                    版本未记录
+                  </span>
+                </div>
+
+                <div class="cost-grid">
+                  <div class="cost-item" data-testid="backtest-cost-commission">
+                    <div class="cost-label">手续费合计</div>
+                    <div class="cost-value num">{{ costMoneyText(costReport.commission_total) }}</div>
+                  </div>
+                  <div class="cost-item" data-testid="backtest-cost-slippage">
+                    <div class="cost-label">滑点</div>
+                    <div class="cost-value num">{{ slippageSummary(costReport) }}</div>
+                  </div>
+                  <div class="cost-item" data-testid="backtest-cost-roll">
+                    <div class="cost-label">换月成本</div>
+                    <div class="cost-value num">{{ costMoneyText(costReport.roll_cost) }}</div>
+                  </div>
+                  <div class="cost-item" data-testid="backtest-cost-margin-peak">
+                    <div class="cost-label">保证金峰值</div>
+                    <div class="cost-value num">{{ costMoneyText(costReport.margin_peak) }}</div>
+                  </div>
+                  <div class="cost-item" data-testid="backtest-cost-margin-util">
+                    <div class="cost-label">峰值占比</div>
+                    <div class="cost-value num">{{ costPct(costReport.margin_peak_utilization_pct) }}</div>
+                  </div>
+                  <div class="cost-item" data-testid="backtest-cost-margin-rejects">
+                    <div class="cost-label">保证金不足拒绝</div>
+                    <div class="cost-value num">{{ costValue(costReport.margin_insufficient_rejects, 0) }}</div>
+                  </div>
+                </div>
+
+                <div class="cost-note" data-testid="backtest-cost-note">
+                  手续费 = 交易所标准（{{ commissionModeLabel(costReport.commission_mode) }}）+ 每手加收
+                  {{ brokerPerLotText(costReport.broker_per_lot_fee) }}。
+                </div>
+                <div
+                  class="cost-note"
+                  :class="costReport.comparable ? 'text-flat' : 'cost-warn'"
+                  data-testid="backtest-cost-calibration"
+                >
+                  {{ costReport.comparable
+                    ? "费率来源为券商结算单（已校准），成本口径可用于实盘对照。"
+                    : "基准未校准：默认费率为交易所标准 + 券商加收估算，成本只用于相对比较，不代表实盘逐笔一致。" }}
+                </div>
+              </template>
+            </n-collapse-item>
+          </n-collapse>
+
           <div class="metrics">
             <div class="metric"><div class="metric-label">总收益</div><div class="metric-value num" :class="metricClass(reportMetric('total_return_pct'))">{{ fmtNum(reportMetric('total_return_pct')) }}%</div></div>
             <div class="metric"><div class="metric-label">最大回撤</div><div class="metric-value num text-down">{{ fmtNum(reportMetric('max_drawdown_pct')) }}%</div></div>
@@ -1599,7 +1854,7 @@ onBeforeUnmount(() => {
           <n-tabs :value="detailTab" type="line" class="detail-tabs" @update:value="onTabChange">
             <n-tab-pane name="trades" tab="交易明细">
               <div class="trades-head">
-                <span class="chart-note">点击成交行可在 K 线中定位该笔买卖点</span>
+                <span class="chart-note">点击成交行可在 K 线中定位该笔买卖点；手续费带 ▾ 可展开逐笔构成，无 ▾ 为旧任务/无逐笔明细</span>
                 <span class="chart-note num" data-testid="backtest-trades-total">共 {{ tradeTotal }} 笔</span>
               </div>
               <n-alert v-if="tradesError" type="error" :bordered="false" class="page-alert">
@@ -1610,29 +1865,63 @@ onBeforeUnmount(() => {
               </n-alert>
               <div v-if="tradeItems.length" class="trade-table">
                 <div class="trade-row trade-head-row">
-                  <span>时间</span><span>品种/合约</span><span>方向</span><span>开平</span><span>手数</span><span>价格</span><span>手续费</span><span>盈亏</span>
+                  <span>时间</span><span>品种/合约</span><span>方向</span><span>开平</span><span>手数</span><span>价格</span><span>手续费</span><span>滑点</span><span>盈亏</span>
                 </div>
-                <div
-                  v-for="(trade, index) in tradeItems"
-                  :key="`${trade.ts}-${index}`"
-                  class="trade-row trade-row-clickable"
-                  data-testid="backtest-trade-row"
-                  role="button"
-                  tabindex="0"
-                  :title="`查看 ${trade.symbol} ${fmtTime(trade.ts)} 的 K 线买卖点`"
-                  @click="openTradeOnChart(trade)"
-                  @keydown.enter="openTradeOnChart(trade)"
-                  @keydown.space.prevent="openTradeOnChart(trade)"
-                >
-                  <span class="num">{{ fmtTime(trade.ts) }}</span>
-                  <span class="num">{{ trade.symbol }} / {{ trade.contract }}</span>
-                  <span>{{ sideLabel(trade.direction) }}</span>
-                  <span>{{ offsetLabel(trade.offset) }}</span>
-                  <span class="num">{{ fmtNum(trade.quantity, 0) }}</span>
-                  <span class="num">{{ fmtNum(trade.price, 2) }}</span>
-                  <span class="num">{{ fmtNum(trade.commission) }}</span>
-                  <span class="num" :class="metricClass(trade.pnl)">{{ fmtNum(trade.pnl) }}</span>
-                </div>
+                <template v-for="(trade, index) in tradeItems" :key="tradeRowKey(trade, index)">
+                  <div
+                    class="trade-row trade-row-clickable"
+                    data-testid="backtest-trade-row"
+                    role="button"
+                    tabindex="0"
+                    :title="`查看 ${trade.symbol} ${fmtTime(trade.ts)} 的 K 线买卖点`"
+                    @click="openTradeOnChart(trade)"
+                    @keydown.enter="openTradeOnChart(trade)"
+                    @keydown.space.prevent="openTradeOnChart(trade)"
+                  >
+                    <span class="num">{{ fmtTime(trade.ts) }}</span>
+                    <span class="num">{{ trade.symbol }} / {{ trade.contract }}</span>
+                    <span>{{ sideLabel(trade.direction) }}</span>
+                    <span>{{ offsetLabel(trade.offset) }}</span>
+                    <span class="num">{{ fmtNum(trade.quantity, 0) }}</span>
+                    <span class="num">{{ fmtNum(trade.price, 2) }}</span>
+                    <span class="num fee-cell" data-testid="backtest-trade-fee">
+                      <span
+                        v-if="trade.fee_detail"
+                        class="fee-toggle"
+                        role="button"
+                        tabindex="0"
+                        :aria-expanded="Boolean(expandedFeeRows[tradeRowKey(trade, index)])"
+                        data-testid="backtest-trade-fee-toggle"
+                        :title="expandedFeeRows[tradeRowKey(trade, index)] ? '收起手续费构成' : '展开手续费构成'"
+                        @click.stop="toggleFeeDetail(tradeRowKey(trade, index))"
+                        @keydown.enter.stop="toggleFeeDetail(tradeRowKey(trade, index))"
+                        @keydown.space.prevent.stop="toggleFeeDetail(tradeRowKey(trade, index))"
+                      >
+                        {{ fmtNum(trade.commission) }} <i class="fee-caret">{{ expandedFeeRows[tradeRowKey(trade, index)] ? "▴" : "▾" }}</i>
+                      </span>
+                      <template v-else>
+                        {{ fmtNum(trade.commission) }}
+                        <span
+                          class="fee-missing"
+                          title="无逐笔明细（旧任务），手续费不可展开"
+                          data-testid="backtest-trade-fee-missing"
+                        >无明细</span>
+                      </template>
+                    </span>
+                    <span class="num" data-testid="backtest-trade-slippage">{{ costValue(trade.slippage_cost) }}</span>
+                    <span class="num" :class="metricClass(trade.pnl)">{{ fmtNum(trade.pnl) }}</span>
+                  </div>
+                  <div
+                    v-if="trade.fee_detail && expandedFeeRows[tradeRowKey(trade, index)]"
+                    class="fee-detail"
+                    data-testid="backtest-trade-fee-detail"
+                  >
+                    <span v-for="row in feeDetailRows(trade) ?? []" :key="row.label" class="fee-detail-item">
+                      <span class="fee-detail-label">{{ row.label }}</span>
+                      <span class="num">{{ row.value }}</span>
+                    </span>
+                  </div>
+                </template>
               </div>
               <n-spin v-else :show="tradesLoading">
                 <n-empty description="暂无成交记录" class="chart-empty" />
@@ -1714,7 +2003,7 @@ onBeforeUnmount(() => {
             <n-collapse-item :title="`换月事件（${rollEvents.length}）`" name="rolls">
               <div class="roll-table">
                 <div class="roll-row roll-head-row">
-                  <span>时间</span><span>品种</span><span>旧合约 → 新合约</span><span>旧价</span><span>新价</span><span>来源</span>
+                  <span>时间</span><span>品种</span><span>旧合约 → 新合约</span><span>旧价</span><span>新价</span><span>来源</span><span>成本</span>
                 </div>
                 <div v-for="(event, index) in rollEvents" :key="`${event.symbol}-${event.ts}-${index}`" class="roll-row">
                   <span class="num">{{ fmtTime(event.ts) }}</span>
@@ -1723,6 +2012,7 @@ onBeforeUnmount(() => {
                   <span class="num">{{ fmtNum(event.old_price, 2) }}</span>
                   <span class="num">{{ fmtNum(event.new_price, 2) }}</span>
                   <n-tag size="tiny" :bordered="false" :type="rollSourceType(event)">{{ rollSourceLabel(event) }}</n-tag>
+                  <span class="num" data-testid="backtest-roll-cost">{{ rollCostCell(event.cost) }}</span>
                 </div>
               </div>
             </n-collapse-item>
@@ -2229,15 +2519,39 @@ onBeforeUnmount(() => {
 .detail-tabs { margin-top: 16px; }
 .trade-table { border-top: 1px solid var(--border); overflow-x: auto; }
 .roll-table { border-top: 1px solid var(--border); overflow-x: auto; }
-.roll-row { display: grid; grid-template-columns: 1.1fr .6fr 1.6fr .8fr .8fr 1.1fr; gap: 8px; padding: 7px 4px; border-bottom: 1px solid var(--border); font-size: 12px; align-items: center; min-width: 700px; }
+.roll-row { display: grid; grid-template-columns: 1.1fr .6fr 1.6fr .8fr .8fr 1.1fr .9fr; gap: 8px; padding: 7px 4px; border-bottom: 1px solid var(--border); font-size: 12px; align-items: center; min-width: 780px; }
 .roll-head-row { color: var(--text-tertiary); font-size: 11px; }
-.trade-row { display: grid; grid-template-columns: 1.2fr 1.3fr .6fr .8fr .6fr .9fr .9fr .9fr; gap: 8px; padding: 8px 4px; border-bottom: 1px solid var(--border); font-size: 12px; min-width: 820px; }
+.trade-row { display: grid; grid-template-columns: 1.2fr 1.3fr .6fr .8fr .6fr .9fr .9fr .9fr .9fr; gap: 8px; padding: 8px 4px; border-bottom: 1px solid var(--border); font-size: 12px; min-width: 920px; }
 .trade-head-row { color: var(--text-tertiary); font-size: 11px; }
 .trade-row-clickable { cursor: pointer; border-radius: 4px; }
 .trade-row-clickable:hover,
 .trade-row-clickable:focus-visible { background: var(--bg-hover); outline: none; }
+.fee-cell { white-space: nowrap; }
+.fee-toggle { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; color: var(--accent); border-radius: 3px; }
+.fee-toggle:hover,
+.fee-toggle:focus-visible { background: var(--bg-hover); outline: none; }
+.fee-caret { font-style: normal; font-size: 10px; color: var(--text-tertiary); }
+.fee-missing { margin-left: 4px; font-size: 10px; color: var(--text-tertiary); cursor: help; }
+.fee-detail {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px;
+  padding: 7px 12px; margin: -1px 0 6px; border-bottom: 1px solid var(--border);
+  background: var(--bg-hover); border-radius: 0 0 6px 6px;
+  font-size: 11px; color: var(--text-secondary); min-width: 920px;
+}
+.fee-detail-item { display: inline-flex; align-items: baseline; gap: 5px; white-space: nowrap; }
+.fee-detail-label { color: var(--text-tertiary); }
 .trade-pager { display: flex; justify-content: flex-end; margin-top: 10px; }
 .roll-collapse { margin-top: 14px; }
+.cost-collapse { margin-top: 10px; }
+.cost-profiles { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 10px; }
+.cost-legacy { padding: 10px 12px; font-size: 12px; color: var(--text-tertiary); border: 1px dashed var(--border); border-radius: 8px; }
+.cost-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
+.cost-item { padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; min-width: 0; }
+.cost-label { font-size: 11px; color: var(--text-tertiary); white-space: nowrap; }
+.cost-value { margin-top: 3px; font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cost-note { margin-top: 8px; font-size: 11px; color: var(--text-tertiary); line-height: 1.6; }
+.cost-warn { color: var(--warn); }
+@media (max-width: 1100px) { .cost-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .list-card .empty-block,
 .detail-card .empty-block {
   display: flex;

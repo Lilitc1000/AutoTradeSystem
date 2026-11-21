@@ -34,6 +34,12 @@ const routes = [
   // /manual 已移除：下单统一在品种详情页（/market/:symbol）内嵌面板完成
   { path: "/manual", redirect: "/market" },
   { path: "/accounts", name: "accounts", component: () => import("./views/AccountsView.vue") },
+  // 成本配置（Wave RC-C1）：登录只读，仅 admin 可新增版本；普通用户可直达只读页。
+  {
+    path: "/settings/costs",
+    name: "costs",
+    component: () => import("./views/CostProfilesView.vue"),
+  },
   { path: "/protective-orders", name: "protective-orders", component: () => import("./views/ProtectiveOrdersView.vue") },
   // 换月计划（Wave RC-H）：列表/详情/人工介入；普通用户可见，后端按 owner 兜底。
   { path: "/rolls", name: "rolls", component: () => import("./views/RollsView.vue") },

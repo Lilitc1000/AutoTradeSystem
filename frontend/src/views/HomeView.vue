@@ -24,6 +24,7 @@ import {
 import OpenOrdersCard from "../components/OpenOrdersCard.vue";
 import SourceBadge from "../components/SourceBadge.vue";
 import TradeDetailModal from "../components/TradeDetailModal.vue";
+import RollPlanTag from "../components/RollPlanTag.vue";
 import { errorText, parseError } from "../lib/errors";
 import { snapshotTimeLabel } from "../lib/freshness";
 import type { StreamError } from "../api/stream";
@@ -31,8 +32,10 @@ import { useAccountStore } from "../stores/account";
 import { useOwnerScopeStore } from "../stores/ownerScope";
 import { useTradeAccountsStore } from "../stores/tradeAccounts";
 import { useTradingStore } from "../stores/trading";
+import { useActiveRollsStore } from "../stores/activeRolls";
 import { ordersApi } from "../api/orders";
 import { buildAmendPayload, changeClass, fmt } from "../lib/order";
+import type { RollMarkKind } from "../lib/roll_marks";
 import {
   fieldSourceLabel,
   positionPnlSource,
@@ -46,6 +49,7 @@ const account = useAccountStore();
 const tradeAccounts = useTradeAccountsStore();
 const ownerScope = useOwnerScopeStore();
 const trading = useTradingStore();
+const rolls = useActiveRollsStore();
 const router = useRouter();
 const message = useMessage();
 
@@ -163,12 +167,37 @@ function positionRowProps(row: Position) {
   };
 }
 
+/** 换月联动（设计 §14.4）：旧合约 active plan → 待移仓/移仓中；新合约 COMPLETED → 已迁移。
+ *  retained 只信后端 runtime_state（判定不可用时不提示）；计划数据缺失时一律不显示。 */
+function positionRollMark(row: Position): { kind: RollMarkKind; label: string; planId: string | null } | null {
+  const accountId = row.account_id ?? (readOnly.value ? null : tradeAccounts.activeId);
+  const mark = rolls.markForContract(accountId, row.contract);
+  if (mark?.kind === "MIGRATED") return mark;
+  if (rolls.isRetainedAccount(accountId)) {
+    return { kind: "RETAINED", label: "不自动移仓", planId: null };
+  }
+  return mark;
+}
+
 /** F-10 §8.2：只保留合约/方向/持仓数量/浮盈浮亏 4 个数据列，不提供行内操作。 */
 const positionColumns = [
   {
     title: POSITION_COLUMN_TITLES[0],
     key: "contract",
-    render: (row: Position) => h("span", { class: "num", "data-testid": "position-contract" }, row.contract),
+    render: (row: Position) => {
+      const mark = positionRollMark(row);
+      return h("div", { class: "position-contract-cell" }, [
+        h("span", { class: "num", "data-testid": "position-contract" }, row.contract),
+        ...(mark
+          ? [h(RollPlanTag, {
+              kind: mark.kind,
+              label: mark.label,
+              planId: mark.planId,
+              testId: "position-roll-mark",
+            })]
+          : []),
+      ]);
+    },
   },
   {
     title: POSITION_COLUMN_TITLES[1],
@@ -426,6 +455,8 @@ function onAccountChanged() {
 
 async function refreshData() {
   await account.refresh();
+  // 换月标记静默跟随刷新；失败不阻塞总览（store 内不抛错）。
+  void rolls.refresh();
 }
 
 async function retry() {
@@ -441,6 +472,7 @@ watch(
 
 onMounted(async () => {
   await tradeAccounts.load();
+  rolls.ensure();
   await account.refresh();
   account.startStream();
   // W12-A/B-012：策略信号按 owner 作用域订阅（store 内幂等，重复挂载不会重复订阅）。
@@ -825,6 +857,13 @@ onUnmounted(() => {
   font-size: 11px;
   font-weight: 400;
   color: var(--text-tertiary);
+}
+/* 换月标记：与合约同列，标签弱化为辅助信息，不改变 F-10 的 4 列只读结构。 */
+.position-contract-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 .home-grid {
   display: grid;
