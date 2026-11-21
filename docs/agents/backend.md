@@ -270,7 +270,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   **启动 day seed**：tq_stream 启动时先用本地 1m Parquet 的当前交易日完整窗口（`load_bars_range` 按 ts 下推 `[day_window_start, min(day_window_end, now))`）打底，再与 TQ 200 根 1m 合并——同 ts 以 TQ 最新值覆盖、保留本地独有的窗口首根，避免日盘重启时 day `open/high/volume` 失真；交易日历不可用/无本地窗口则跳过 seed，day 按 partial 展示而不是伪装完整。
   不再有 86×4=344 个多周期订阅与 TQ 限流；盘中重启可补 1m 缺口上限 `data_length=200`，超窗须 backfill。`ATS_PERSIST_BARS` 控制全周期落盘（兼容旧名 `ATS_PERSIST_MIN1`）
 - 行情分源（F-80，已提交 `4dfdb60`；2026-11-17 增补）：`md:last:{symbol}` 语义为 **TQ-only**；CTP 只写账号级
-  `md:ctp:last:{account_id}:{contract}`，**CTP 源不发布 `md.bar`**（bar 唯一源 tq_stream，避免 CTP tick 聚合覆盖 TQ final）；读端统一 `QuoteSnapshotReader`，LIVE 无 CTP 即
+  `md:ctp:last:{account_id}:{contract}`，**CTP 源不发布 canonical `md.bar`**（bar 唯一 canonical 写者仍是 tq_stream；2026-11-22 起 CTP 另发布源频道 `md.bar.ctp.{symbol}`，canonical 由 tq_stream 仲裁发布，避免 CTP tick 聚合覆盖 TQ final）；读端统一 `QuoteSnapshotReader`，LIVE 无 CTP 即
   `quote_unavailable` fail-closed，禁止 TQ/日线/旧价替代。**快照 TTL 14 天**；收盘后最后一份同源快照质量 `closed`（`available=true`/`executable=false`，保留 last/pre_settlement/change），`stale` 只用于盘中异常。账号级 **CTP 服务窗口**来自
   `trade_accounts.ctp_session_profile`（`STANDARD`/`SIMNOW_7X24`），**同时门控行情与交易连接**：
   `SIMNOW_7X24` 两网关都仅 16:00–次日 09:00，窗口外 trade 不启动/不重连并 INFO 下次开启；
@@ -309,7 +309,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 - 实例 = 策略版本 + 订阅（symbol@interval）+ 环境 + 资金切片；**B8-E 起只允许 IR/CODE**；
   LEGACY/NULL 历史行只读（不可创建实例/启动/重跑回测）
 - `strategy_core --from-db` 是 supervisor：只加载 IR/CODE live 实例（`strategy_live_service`），
-  预热历史后订阅 md.bar（**bar 唯一源是 tq_stream**；CTP 不发 bar，S3）。须忽略
+  预热历史后订阅 md.bar（**bar 唯一 canonical 写者仍是 tq_stream**；CTP 不发 canonical bar，2026-11-22 起只发源频道 `md.bar.ctp.{symbol}`，S3）。须忽略
   `provisional=true` 的 tick 兜底末根并等 TQ final；崩溃恢复只允许保护性平仓，
   事故写 strategy_logs + audit_log。旧 sandbox supervisor 分支与 `strategy_worker`
   已删除，不存在 `runtime_kind IS NULL` 回退

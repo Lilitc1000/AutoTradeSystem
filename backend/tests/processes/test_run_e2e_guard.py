@@ -1,8 +1,8 @@
 """run_e2e.sh 入口守卫的 bash 级测试（F-106）。
 
-用假 docker 记录 argv，验证：
-- 非测试库未显式 E2E_ALLOW_DB 时拒绝并打印所需命令；
-- 测试库可由 seed 默认规则放行；
+用假 docker 记录 argv，验证隔离栈安全契约（与 scripts/test/run_e2e.sh 同步）：
+- 数据面库名必须精确等于 autotrade_test，否则拒绝；
+- E2E_ALLOW_DB 只允许 autotrade_test，不再放行生产库 autotrade；
 - 口令只传变量名（-e E2E_PASSWORD），明文不进入 argv；
 - 显式账号分支结束后清理 E2E-W3 数据但不删用户。
 """
@@ -25,8 +25,12 @@ case "$*" in
     *" ps -q app")
         printf 'fake-app-id\\n'
         ;;
-    *" printenv DATABASE_URL")
-        printf 'postgresql+asyncpg://u:p@db:5432/%s\\n' "${FAKE_DB_NAME:-autotrade}"
+    # run_e2e.sh 通过容器内 python 解析 DATABASE_URL，只输出库名
+    *"exec -T"*"DATABASE_URL"*)
+        printf '%s\\n' "${FAKE_DB_NAME:-autotrade_test}"
+        ;;
+    *"printenv REDIS_KEY_PREFIX"*)
+        printf 'autotrade_e2e\\n'
         ;;
     *)
         ;;
@@ -48,7 +52,9 @@ def fake_docker(tmp_path: Path) -> tuple[dict[str, str], Path]:
     return env, log
 
 
-def _run(env: dict[str, str], extra_env: dict[str, str], *, db: str = "autotrade") -> subprocess.CompletedProcess[str]:
+def _run(
+    env: dict[str, str], extra_env: dict[str, str], *, db: str = "autotrade_test"
+) -> subprocess.CompletedProcess[str]:
     run_env = dict(env)
     run_env["FAKE_DB_NAME"] = db
     run_env.update(extra_env)
@@ -66,12 +72,14 @@ def _log_text(log: Path) -> str:
     return log.read_text(encoding="utf-8") if log.exists() else ""
 
 
-def test_non_test_database_requires_explicit_allow(fake_docker: tuple[dict[str, str], Path]) -> None:
+def test_non_test_database_rejected(fake_docker: tuple[dict[str, str], Path]) -> None:
+    """数据面不是 autotrade_test 时，即使 E2E_ALLOW_DB 未设置也拒绝。"""
     env, log = fake_docker
-    result = _run(env, {})
+    result = _run(env, {}, db="autotrade")
     assert result.returncode != 0
-    assert "E2E_ALLOW_DB=autotrade" in result.stderr
+    assert "autotrade_test" in result.stderr
     assert "seed_e2e_user.py" not in _log_text(log)
+    assert "seed_e2e_trading_data.py" not in _log_text(log)
 
 
 def test_explicit_real_username_rejected_before_docker(fake_docker: tuple[dict[str, str], Path]) -> None:
@@ -82,19 +90,29 @@ def test_explicit_real_username_rejected_before_docker(fake_docker: tuple[dict[s
     assert _log_text(log) == ""
 
 
+def test_production_allow_db_rejected(fake_docker: tuple[dict[str, str], Path]) -> None:
+    """E2E_ALLOW_DB 不再允许生产库 autotrade，必须在启动 docker 前拒绝。"""
+    env, log = fake_docker
+    result = _run(env, {"E2E_ALLOW_DB": "autotrade"})
+    assert result.returncode != 0
+    assert "E2E_ALLOW_DB=autotrade" in result.stderr
+    assert "autotrade_test" in result.stderr
+    assert _log_text(log) == ""
+
+
 def test_mismatched_allow_db_rejected(fake_docker: tuple[dict[str, str], Path]) -> None:
     env, _ = fake_docker
     result = _run(env, {"E2E_ALLOW_DB": "other_db"})
     assert result.returncode != 0
     assert "other_db" in result.stderr
-    assert "autotrade" in result.stderr
+    assert "autotrade_test" in result.stderr
 
 
-def test_test_database_allowed_without_explicit_allow(fake_docker: tuple[dict[str, str], Path]) -> None:
+def test_test_database_allowed(fake_docker: tuple[dict[str, str], Path]) -> None:
     env, log = fake_docker
     result = _run(env, {}, db="autotrade_test")
     assert result.returncode == 0, result.stderr
-    assert "-e E2E_ALLOW_DB" not in _log_text(log)
+    assert "-e E2E_ALLOW_DB" in _log_text(log)
 
 
 def test_explicit_user_cleans_w3_data_without_deleting_user(fake_docker: tuple[dict[str, str], Path]) -> None:
@@ -104,7 +122,7 @@ def test_explicit_user_cleans_w3_data_without_deleting_user(fake_docker: tuple[d
         {
             "E2E_USERNAME": "e2e_manual",
             "E2E_PASSWORD": "E2e-Str0ng-Pass-1234",
-            "E2E_ALLOW_DB": "autotrade",
+            "E2E_ALLOW_DB": "autotrade_test",
         },
     )
     assert result.returncode == 0, result.stderr
@@ -117,7 +135,7 @@ def test_explicit_user_cleans_w3_data_without_deleting_user(fake_docker: tuple[d
 
 def test_generated_user_password_not_leaked_to_argv(fake_docker: tuple[dict[str, str], Path]) -> None:
     env, log = fake_docker
-    result = _run(env, {"E2E_ALLOW_DB": "autotrade"})
+    result = _run(env, {"E2E_ALLOW_DB": "autotrade_test"})
     assert result.returncode == 0, result.stderr
     text = _log_text(log)
     assert text.count("seed_e2e_user.py") == 2  # 播种 + 退出删除

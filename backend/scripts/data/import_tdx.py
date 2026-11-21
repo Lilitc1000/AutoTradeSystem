@@ -260,6 +260,7 @@ def build_symbol(src: Path, symbol: str, interval: str, tdx_symbol: str) -> pd.D
         out = normalize_tdx_time(out, calendar)
     out["symbol"] = symbol
     out["interval_minutes"] = INTERVAL_MINUTES[interval]
+    out["source"] = "tdx"  # CTP-B：TDX 生成行明确来源；旧 Parquet 缺列按 legacy 读
     if "open_interest" not in out.columns:
         out["open_interest"] = None
     return out[BAR_COLUMNS].reset_index(drop=True)
@@ -518,6 +519,7 @@ def build_symbol_anchored(
     out["symbol"] = symbol
     out["interval_minutes"] = INTERVAL_MINUTES["1m"]
     out["open_interest"] = None  # TDX 分钟格式无持仓量字段
+    out["source"] = "tdx"  # CTP-B：TDX 生成行明确来源；旧 Parquet 缺列按 legacy 读
     return out[BAR_COLUMNS].reset_index(drop=True), stats
 
 
@@ -533,6 +535,8 @@ def save_bars_atomic(df: pd.DataFrame, symbol: str, interval: str) -> Path:
     out = df.copy()
     for col in BAR_COLUMNS:
         if col not in out.columns:
+            # 旧合并行（无 source 列的既有 Parquet）保持缺省 → 读取时按 legacy；
+            # TDX 新行由 build_symbol / build_symbol_anchored 显式写 source=tdx。
             out[col] = None
     out = out[BAR_COLUMNS]
     tmp = path.with_name(path.name + ".tmpimport")

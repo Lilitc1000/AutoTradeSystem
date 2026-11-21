@@ -103,7 +103,7 @@ pg_restore -l /workspace/backend/data/backups/<name>.dump >/dev/null
 2. **行情链路**：tq_stream 订阅与落盘（compose 启动配置 **全部注册品种（当前 86）× 只订阅 1m**；
    `TQ_SYMBOLS` 可覆盖，`--intervals` 只接受 1m；3m/5m/15m/30m/60m/4h/day 由 1m 本地 session 聚合）；
    `md:last:{symbol}` 语义为 **TQ-only**，CTP 写 `md:ctp:last:{account_id}:{contract}`（账号+合约级），
-   两键不得双写；**CTP 不发布 `md.bar`**（bar 唯一源 tq_stream）；快照 TTL 14 天，收盘后最后快照质量 `closed`
+   两键不得双写；**CTP 不发布 canonical `md.bar`**（2026-11-22 起发布源频道 `md.bar.ctp.{symbol}`，canonical 仍由 tq_stream 仲裁发布，bar 唯一 canonical 写者仍是 tq_stream）；快照 TTL 14 天，收盘后最后快照质量 `closed`
    （可展示、`executable=false`），`stale` 只用于盘中异常。应用统一经 `QuoteSnapshotReader`（`inventory.md §8.8`）。md_gateway 行情连接窗口由
    active 账号的 `trade_accounts.ctp_session_profile`（**CTP 服务窗口**）决定：`SIMNOW_7X24` 仅
    16:00–次日 09:00，`STANDARD` 走标准日盘/夜盘时段；**不按账号名/前置/env 猜 7x24**；

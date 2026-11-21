@@ -1,6 +1,6 @@
 # 交易链路系统行为基线
 状态：2026-11-14 按当前代码事实更新；W12-D 全量门禁 PASS（R0 1661、R1b 421）；**B-001 真实撤单、B-002 探针建仓→系统平仓、B-006 CFFEX/INE 正式时段均已 PASS**；F-10 人工平仓异步 **DONE/PASS**（UI/任务/定向 E2E PASS + 真实 CTP 2026-11-12 验证）；**F-80 行情源权威与执行隔离：已提交 `4dfdb60`（reviewer/UI PASS）**，永久口径见本文「执行行情源（F-80）」与 `inventory.md §8.8/§8.9`；**P2-01/P2-02 admin 多账号收口 DONE（`b24836e`）、P2-03 请求超时 DONE（`cb05621`）**；**W-MA 多账号在线执行已提交（`bcfb99f`+`3b9067c`），摘要见本文「多账号在线执行（W-MA）」**；**自动移仓 RollPlan 已实现并部署 SIM（`46e2bdf`/`258154f`/`8a1c39a`，迁移 `c7d8e9f0a1b2`）、交易成本模型离线批次完成（迁移 `a9b8c7d6e5f4`），永久口径见本文「自动移仓（RollPlan）」「交易成本模型（CostProfile）」，真实环境验收待办见 `backlog.md §1.4`**
-> **2026-11-17 行情链路按当前代码更新（未提交）**：CTP 不发布 `md.bar`；快照 TTL 600s→14 天并新增 `closed` 质量（收盘可展示、不可执行，`stale` 仅盘中）；MANUAL_VIEW 默认 TTL 60s/前端 30s 续租，无固定 `rb2701` bootstrap，无权限如实展示。
+> **2026-11-17 行情链路按当前代码更新（未提交）**：CTP 不发布 canonical `md.bar.{symbol}`（2026-11-22 起发布源频道 `md.bar.ctp.{symbol}`，canonical 仍由 tq_stream 仲裁发布，bar 唯一 canonical 写者仍是 tq_stream）；快照 TTL 600s→14 天并新增 `closed` 质量（收盘可展示、不可执行，`stale` 仅盘中）；MANUAL_VIEW 默认 TTL 60s/前端 30s 续租，无固定 `rb2701` bootstrap，无权限如实展示。
 
 > 本文件由 test 角色从代码与运行态 OpenAPI 反向生成（2026-11-05），**描述现状，不描述愿望**。
 > 2026-11-12 更新：人工平仓已改为“受理 202 + 网关后台隐藏任务”，本文件同步现状；
@@ -23,7 +23,7 @@
 8. 风控：锁仓检查、平仓前柜台查询、MARKET 追价、幂等键、fail-closed 语义。
 9. 重启恢复：trade_gateway 重启/断线后的订单/成交/持仓补拉、保护单恢复、重启 `CANCELLED` 审计缺口。
 10. 手续费：`commission_source` 现状与 `B-003 EXEMPT` 的限制。
-11. 执行行情源（F-80）：TQ/CTP 分源、账号级 CTP 快照、`quote_unavailable` fail-closed、快照 TTL 14 天与 `closed` 收盘语义、动态订阅（含 MANUAL_VIEW 短租）与账号 **CTP 服务窗口** profile（`trade_accounts.ctp_session_profile`，同管行情+交易连接）。CTP 不发布 `md.bar`，bar 唯一源 tq_stream。永久规则见 `inventory.md §8.8/§8.9`；旧临时设计页 `f80-md-last-authority-design.md` 已删除。
+11. 执行行情源（F-80）：TQ/CTP 分源、账号级 CTP 快照、`quote_unavailable` fail-closed、快照 TTL 14 天与 `closed` 收盘语义、动态订阅（含 MANUAL_VIEW 短租）与账号 **CTP 服务窗口** profile（`trade_accounts.ctp_session_profile`，同管行情+交易连接）。CTP 不发布 canonical `md.bar.{symbol}`，2026-11-22 起另发布源频道 `md.bar.ctp.{symbol}`；canonical 仍由 tq_stream 仲裁发布，bar 唯一 canonical 写者仍是 tq_stream。永久规则见 `inventory.md §8.8/§8.9`；旧临时设计页 `f80-md-last-authority-design.md` 已删除。
 12. 多账号在线执行（W-MA）：active + retained 并存、DRAINING 实例、retained 会话 OPEN 门控与只减仓放行、`md_gateway` 多账号行情会话。永久口径见本文「多账号在线执行（W-MA）」，行情分源永久口径见 `inventory.md §8.8/§8.9`。
 13. 自动移仓（RollPlan）：16:30 validated 事件判定、下一可交易 bar 执行、先平旧后开新、保护单价差迁移、系统外仓均价纳入。永久口径见本文「自动移仓（RollPlan，2026-11-21）」；真实 T3 待办见 `backlog.md §1.4`。
 14. 交易成本模型（CostProfile）：版本化费率/保证金/滑点，回测与实盘共用 `CostModel` 单一出口。永久口径见本文「交易成本模型（CostProfile，2026-11-21）」；真实结算单校准待办见 `backlog.md §1.4`。
@@ -33,7 +33,7 @@
 **分源与键**
 
 - `{prefix}:md:last:{symbol}` **只由 `tq_stream` 写**，语义为 TQ-only（品种级，历史键名保留）；payload 含 `source="tq"`、`depth_levels`，`contract` 为当前主力合约。
-- `{prefix}:md:ctp:last:{account_id}:{contract}` **只由 `md_gateway` 写**，是当前 active 账号的合约级 CTP 快照；payload 含 `source="ctp"`、`account_id`、同源 `pre_settlement`/盘口，`depth_levels` 为柜台实际档数。**CTP 源不发布 `md.bar`**（2026-11-17）：bar 唯一源是 `tq_stream`（1m final + 本地 session 聚合），CTP 只发 `md.tick` 与账号级快照，避免 CTP tick 聚合的 OHLCV 覆盖 TQ final。
+- `{prefix}:md:ctp:last:{account_id}:{contract}` **只由 `md_gateway` 写**，是当前 active 账号的合约级 CTP 快照；payload 含 `source="ctp"`、`account_id`、同源 `pre_settlement`/盘口，`depth_levels` 为柜台实际档数。**CTP 源不发布 canonical `md.bar`**（2026-11-17）：bar 唯一 canonical 写者仍是 `tq_stream`（1m final + 本地 session 聚合，canonical 由 tq_stream 仲裁发布），避免 CTP tick 聚合的 OHLCV 覆盖 TQ final；**2026-11-22 起** CTP 另发布源频道 `md.bar.ctp.{symbol}`（带 `source=ctp/account_id/contract`，不写 canonical/Parquet），并继续发 `md.tick` 与账号级快照。
 - 动态订阅辅助键：`md:ctp:want:{account_id}`（期望集合）、`md:ctp:subs:{account_id}`（订阅状态）、`md:ctp:capability:{account_id}:{contract}`（首 tick 能力探测）；控制频道 `md.ctp.subscribe`/`md.ctp.unsubscribe`。两源禁止双写同一 key、禁止跨账号读 CTP 快照。**无固定 `rb2701` bootstrap**：compose 的 md_gateway 不传 `--symbols`，期望集合完全由动态注册表决定；`MD_CTP_BOOTSTRAP_CONTRACTS` 只是可选冷启动/排障基线。
 - **手动查看（MANUAL_VIEW）**：`POST /api/market/ctp/manual-view`（`{symbol|contract, ttl?, account_id?}`）向注册表登记短租，默认 TTL 60s（`MD_CTP_MANUAL_VIEW_TTL_SECONDS` 上限 600s），重复请求即续租；前端打开品种详情每 30s 续租，离开/切品种/切账号停止续租后自然过期退订。`MANUAL_VIEW` **不替代**持仓/策略/保护单/未完成委托来源；主力解析失败（`9999` 占位）返回 409 要求显式 `contract`；无权限/无 tick 由能力探测如实返回。
 - 配置项 `MD_CTP_UNSUB_GRACE_SECONDS`/`MD_CTP_FIRST_TICK_TIMEOUT_SECONDS`/`MD_CTP_MANUAL_VIEW_TTL_SECONDS`/`MD_CTP_SYNC_INTERVAL_SECONDS`/`MD_CTP_CAPABILITY_TTL_SECONDS`/`MD_CTP_BOOTSTRAP_CONTRACTS` 只控制订阅/探测行为；**CTP 服务窗口不是 env 配置**（账号字段 `ctp_session_profile`，同管行情+交易），见 §8.9。

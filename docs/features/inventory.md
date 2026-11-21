@@ -427,7 +427,8 @@
 > 「执行行情源（F-80）」、`system-data-strategy.md`、`market.md`、`market-symbol.md` 只保留摘要。
 > 状态：**已提交 `4dfdb60`；reviewer/UI PASS；F-18 13:30、B-013 16:00 PASS**。
 > **2026-11-17 增补（代码未提交）**：tq_stream 只订阅 quote+1m、其余周期本地 session 聚合；快照 TTL 14 天 +
-> `closed` 收盘质量（可展示不可执行，`stale` 仅盘中）；CTP 不发布 `md.bar`；MANUAL_VIEW 默认 60s 短租且前端
+> `closed` 收盘质量（可展示不可执行，`stale` 仅盘中）；CTP 不发布 canonical `md.bar.{symbol}`（2026-11-22 起发布源频道
+> `md.bar.ctp.{symbol}`，canonical 仍由 tq_stream 仲裁发布，bar 唯一 canonical 写者仍是 tq_stream）；MANUAL_VIEW 默认 60s 短租且前端
 > 30s 续租、无固定 `rb2701` bootstrap；`build_intervals` 默认保留既有官方 K、只补空白 ts。
 
 **需求（用户 2026-11-12 已定，不再重开）**
@@ -439,8 +440,9 @@
 3. **key 分离**：`{prefix}:md:last:{symbol}` **只由 `tq_stream` 写**，语义为 **TQ-only**
    （品种级，历史键名保留）；`{prefix}:md:ctp:last:{account_id}:{contract}` **只由 `md_gateway` 写**
    （账号+合约级）。两键互不覆盖、禁止双写；CTP 快照不得跨账号读取。**两键 TTL 均为 14 天**（只约束 Redis
-   保留时长，实时性由 reader 按 age 判定：执行 120s / 展示 600s）。**CTP 源不发布 `md.bar`**：bar 唯一源是
-   `tq_stream`（1m final + 本地聚合），CTP 只发 tick 与账号级快照。
+   保留时长，实时性由 reader 按 age 判定：执行 120s / 展示 600s）。**CTP 源不发布 canonical `md.bar.{symbol}`**：
+   bar 唯一 canonical 写者仍是 `tq_stream`（1m final + 本地聚合，canonical 由 tq_stream 仲裁发布）；2026-11-22 起
+   CTP 另发布源频道 `md.bar.ctp.{symbol}`（带 `source=ctp/account_id/contract`，不写 canonical/Parquet），并继续发 tick 与账号级快照。
 4. **单源完整性**：一份快照的价格、`ts`、`pre_settlement`、盘口、`contract` 必须同源；
    **禁止字段级跨源拼接**，也不存在 `base_source` 混合视图。
 5. **涨跌幅基准**：只取当前快照同源 `pre_settlement`；缺失显示 `--`/`change_pct=null`，

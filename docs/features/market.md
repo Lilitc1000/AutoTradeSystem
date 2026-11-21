@@ -9,7 +9,7 @@
 
 > 当前代码事实（2026-11-17 更新）：行情分源与来源徽标已接（F-80-C2，`4dfdb60`）；
 > **快照 TTL 已改为 14 天并新增 `closed`（已收盘）质量**（收盘保留 last/pre_settlement/change、可展示不可执行；
-> `stale` 只用于盘中异常）；**CTP 不再发布 `md.bar`**（bar 唯一源 tq_stream）；**MANUAL_VIEW** 打开详情页动态订阅 CTP
+> `stale` 只用于盘中异常）；**CTP 不发布 canonical `md.bar`**（2026-11-22 起发布源频道 `md.bar.ctp.{symbol}`，canonical 仍由 tq_stream 仲裁发布，bar 唯一 canonical 写者仍是 tq_stream）；**MANUAL_VIEW** 打开详情页动态订阅 CTP
 > （默认 TTL 60s、前端 30s 续租），无固定 `rb2701` bootstrap。列表实时化已于 13:30 运行态复验；F-19/F-38 仍为缺口。
 > **日线 partial（2026-11-17）**：详情页 `day` 盘中缺窗口首根时后端返回/发布 `partial=true, final=false` forming，只展示、不覆盖完整 OHLCV；本列表页迷你走势走 `today_closes`/日线收盘，不受影响。
 > **2026-11-18 状态**：行情链路已提交 `daeca3b`/`567650a`/`79b2181`/`2a6ff26`/`4b1b836`；真实证据 `20261117/night-remaining`（收盘 `closed` 跨源不被 CTP 残留 tick 覆盖，E2E 1 passed）、`20261117/day-open`（8 周期实时、MANUAL_VIEW、日线末根 FAIL 已修）、`20261117/day-partial-page`（盘中 partial 真实 SSE PASS；R1 页面 OHLC 被 partial 覆盖已随 `1ef33c0` 修）、`20261117/day-partial-final`（修复后逻辑/提示条件渲染 PASS；**13:30 实时项因休市仍待补验，非代码失败**）。
@@ -108,7 +108,7 @@
 - **列表 SSE 单频道 + REST 兜底**：列表页只订阅 `md.quotes.batch` 一条连接（后端 SSE 白名单对该频道做精确匹配，`md.quotes.batch.evil` 等变形 400）；断线自动重连，5s `GET /api/market/quotes` 始终保留。**LIVE 列表仍靠 REST**：batch 为 TQ 源，`mergeTickQuote` 在 LIVE 环境整条拒绝其成为主报价，价格只能由 REST（CTP）刷新；无 CTP 则 `--` + 「行情不可用」。
 - **列表内存与缓存边界**：批量分时每品种最多 600 点（详情品种 3000）；分时序列驻留品种上限 128，超出按旧序列淘汰；离开列表后序列保留 60s 供返回复用，超时释放；卡片/sparkline 模块级缓存同样 60s；sparkline 1s 节流、卡片按品种引用缓存 + `v-memo`，避免 86 条路径每帧重算。
 - **快照 TTL 14 天、收盘为 `closed` 而非 `stale`（2026-11-17）**：Redis 快照 TTL 为 14 天（覆盖周末/长假），**实时性不靠 TTL**，由 reader 按 age 判定（执行 120s / 展示 600s）。收盘后最后一份同源快照返回 `quality=closed`：`available=true`、`executable=false`，保留 `last`/`pre_settlement`/`change`，前端徽标「已收盘」且保留涨跌幅；盘中无新 tick 超时才是 `stale`（不显示涨跌幅）。`closed` 状态锁定：残留 executable tick 不能把它抬回实时，跨源 tick 整条拒绝。
-- **行情来源不混排**：LIVE 只展示本账号 CTP 快照；SIM/无账号展示 TQ。TQ `research_only` 可展示但徽标必须标注「TQ 研究」，不可执行；`unavailable`/`stale` 不显示为实时价。**CTP 不写 `md.bar`**，bar 唯一源是 tq_stream，页面 K 线/分时不受 CTP 聚合影响。F-80-C2 的 mock E2E（`market-source.spec.ts`，6 项）与截图 `backend/data/acceptance/20261112/f80-c2-ui/` 已覆盖不可用、SIM TQ、基准缺失、1 档不补、过期、列表无行情；closed 分支为 2026-11-17 新增，尚无真实页面证据。
+- **行情来源不混排**：LIVE 只展示本账号 CTP 快照；SIM/无账号展示 TQ。TQ `research_only` 可展示但徽标必须标注「TQ 研究」，不可执行；`unavailable`/`stale` 不显示为实时价。**CTP 不写 canonical `md.bar`**（2026-11-22 起只写源频道 `md.bar.ctp.{symbol}`），canonical 仍由 tq_stream 仲裁发布、bar 唯一 canonical 写者仍是 tq_stream，页面 K 线/分时不受 CTP 聚合影响。F-80-C2 的 mock E2E（`market-source.spec.ts`，6 项）与截图 `backend/data/acceptance/20261112/f80-c2-ui/` 已覆盖不可用、SIM TQ、基准缺失、1 档不补、过期、列表无行情；closed 分支为 2026-11-17 新增，尚无真实页面证据。
 - **加载失败无错误提示/无重试**：`stores/market.ts` 把错误写入 `error`，但 `MarketView.vue` 没有渲染该字段；接口失败与搜索无命中共用「未找到匹配品种」，用户无法区分（`MarketView.vue:66`、`99-101`）。
 - **SSE/轮询失败静默**：batch 帧结构非法/订阅外品种被忽略；quotes 批量请求失败直接吞掉，只有下一次轮询或 SSE 重连自动恢复；没有新鲜度标识或「刷新失败」提示。
 - **无排序/分页/手动刷新**：分组顺序与组内顺序固定；所有品种一次性渲染，没有分页或虚拟滚动；刷新只能重载页面。

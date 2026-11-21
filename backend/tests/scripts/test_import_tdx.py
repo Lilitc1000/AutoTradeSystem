@@ -58,6 +58,7 @@ class TestBuildSymbolContract:
         contracts = set(df["contract"])
         assert "rb2701" in contracts
         assert "RB2701" not in contracts
+        assert set(df["source"]) == {"tdx"}
 
     def test_continuous_contract_lowercased_but_keeps_l_marker(self, tdx_src: Path) -> None:
         df = import_tdx.build_symbol(tdx_src, "rb", "1m", "rb")
@@ -76,6 +77,26 @@ class TestBuildSymbolContract:
         assert {"ta2701", "tal8"} <= set(df["contract"])
         assert is_contract_of("TA", "ta2701")
         assert not is_contract_of("TA", "tal8")
+        assert set(df["source"]) == {"tdx"}
+
+
+class TestMergeFillOnlySource:
+    """CTP-B：新 TDX 行标 source=tdx，既有旧行不得被改写来源。"""
+
+    def test_merge_fill_only_preserves_existing_rows_without_source(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        new = pd.DataFrame({"ts": [pd.Timestamp("2026-11-10 09:00")], "source": ["tdx"]})
+        existing = pd.DataFrame({"ts": [pd.Timestamp("2026-11-07 09:00")]})
+        monkeypatch.setattr(import_tdx, "load_bars_df", lambda *_args, **_kwargs: existing)
+
+        combined, n_new, n_added = import_tdx.merge_fill_only(new, "rb", "1m")
+
+        by_ts = combined.set_index("ts")
+        assert by_ts.loc[pd.Timestamp("2026-11-10 09:00"), "source"] == "tdx"
+        # 旧行无 source → 保持缺失，读取时 normalize_bar_source 归为 legacy
+        assert pd.isna(by_ts.loc[pd.Timestamp("2026-11-07 09:00"), "source"])
+        assert (n_new, n_added) == (1, 1)
 
 
 class TestCollectCandidatesContract:
@@ -251,6 +272,7 @@ class TestBuildSymbolAnchoredTradingDay:
         dawn = out[ts == pd.Timestamp("2026-11-07 00:29")].iloc[0]
         assert dawn["contract"] == "rb2701"
         assert dawn["close"] == 3050
+        assert set(out["source"]) == {"tdx"}
 
     def test_night_and_dawn_bars_follow_trading_day_pick_on_roll(self, tmp_path: Path) -> None:
         """换月日：夜盘/凌晨 bar 的 contract 必须与当天锚定 pick 一致。"""
@@ -348,6 +370,7 @@ class TestBuildSymbolAnchoredSeriesSelection:
 
         assert out is not None
         assert list(out["contract"]) == ["ecl8"]
+        assert set(out["source"]) == {"tdx"}
         assert stats["by_price"] == 1
         assert stats["by_contract"] == 0
 
