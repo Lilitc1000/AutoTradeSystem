@@ -48,10 +48,9 @@ test.describe("W3-01 账户上下文强制化", () => {
 
     await page.goto("/market/rb");
     await expect(page.getByTestId("order-no-account")).toBeVisible();
-    await expect(page.getByRole("button", { name: "买多" })).toBeDisabled();
-    await expect(page.getByRole("button", { name: "卖空" })).toBeDisabled();
-    await expect(page.getByTestId("order-close-long")).toBeDisabled();
-    await expect(page.getByTestId("order-close-short")).toBeDisabled();
+    await expect(page.getByRole("button", { name: "买开" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "卖开" })).toBeDisabled();
+    await expect(page.getByTestId("order-close")).toBeDisabled();
 
     // 无 activeId 时不得发出任何交易类请求（更不得走“本人全部账号”缺省）。
     expect(tradeRequestPaths(mock)).toEqual([]);
@@ -222,7 +221,7 @@ test.describe("W3-05 可平量以后端为准", () => {
     // F-10：面板不再展示可平量数字
     await expect(page.getByText("可平量")).toHaveCount(0);
 
-    const closeButton = page.getByTestId("order-close-long");
+    const closeButton = page.getByTestId("order-close");
     await expect(closeButton).toBeEnabled();
     mock.state.closeTaskPostStatus = 400;
     mock.state.closeTaskPostDetail = {

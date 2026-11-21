@@ -24,8 +24,8 @@ export const PRICE_TYPE_LABELS: Record<PriceType, string> = {
 };
 
 export const ORDER_ACTION_LABELS: Record<OrderAction, string> = {
-  OPEN_LONG: "买多",
-  OPEN_SHORT: "卖空",
+  OPEN_LONG: "买开",
+  OPEN_SHORT: "卖开",
   CLOSE_LONG: "平多",
   CLOSE_SHORT: "平空",
 };
@@ -137,7 +137,7 @@ export function heldContractsOf(
  *  仅当来源为 BROKER 且快照可用时，才作为平多/平空的可用性与数量边界（F-01）；
  *  LOCAL/刷新失败时不得据此拦截，由后端 409 兜底（W3-05）。 */
 export function closeableOf(
-  positions: { contract: string; direction: string; quantity: string }[],
+  positions: { contract: string; direction: string; quantity: string | number }[],
   contract: string,
 ): { long: number; short: number } {
   let long = 0;
@@ -149,6 +149,33 @@ export function closeableOf(
     else short += qty;
   }
   return { long, short };
+}
+
+/** 平仓方向解析（三键下单）：只按当前平仓合约的实际持仓判断。
+ *
+ *  - 仅多 → LONG（复用 CLOSE_LONG）；仅空 → SHORT（复用 CLOSE_SHORT）；
+ *  - 双边 → 无法自动定向，必须由用户选择（reason=AMBIGUOUS）；
+ *  - 无仓 → 不可平（reason=NONE）。
+ *  外部终端的对冲仓只影响这里的方向选择，不改变后端禁止同合约锁仓。 */
+export type CloseSide = "LONG" | "SHORT";
+export type CloseSideReason = "NONE" | "AMBIGUOUS";
+
+export interface CloseSideResolution {
+  side: CloseSide | null;
+  long: number;
+  short: number;
+  reason?: CloseSideReason;
+}
+
+export function resolveCloseSide(
+  positions: { contract: string; direction: string; quantity: string | number }[],
+  contract: string,
+): CloseSideResolution {
+  const { long, short } = closeableOf(positions, contract);
+  if (long > 0 && short <= 0) return { side: "LONG", long, short };
+  if (short > 0 && long <= 0) return { side: "SHORT", long, short };
+  if (long > 0 && short > 0) return { side: null, long, short, reason: "AMBIGUOUS" };
+  return { side: null, long, short, reason: "NONE" };
 }
 
 /** 下单前校验：返回错误信息或 null（通过）。

@@ -32,7 +32,7 @@ test.describe("行情与下单面板", () => {
     await prepareActiveAccount(page);
   });
 
-  test("搜索 rb → 详情页 → 挂价买多确认弹窗可取消", async ({ page }) => {
+  test("搜索 rb → 详情页 → 挂价买开确认弹窗可取消", async ({ page }) => {
     await page.goto("/market");
     await expect(page.locator(".market-card").first()).toBeVisible({ timeout: 15_000 });
 
@@ -44,17 +44,17 @@ test.describe("行情与下单面板", () => {
     await expect(page).toHaveURL(/\/market\/rb/);
     await expect(page.locator(".chart-card")).toBeVisible();
     await expect(page.getByText("五档盘口")).toBeVisible();
-    await expect(page.getByRole("button", { name: "买多" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "买开" })).toBeVisible();
 
     // 挂价单：只弹确认框，不点击“确认提交”（避免真实下单）
     await page.getByRole("button", { name: "挂价" }).click();
     const priceInput = page.locator(".order-panel .n-input-number input").first();
     await priceInput.fill("3000");
-    await page.getByRole("button", { name: "买多" }).click();
-    // 确认框标题按动作命名（买多确认），不再使用笼统的“下单确认”
-    await expect(page.getByText("买多确认")).toBeVisible();
+    await page.getByRole("button", { name: "买开" }).click();
+    // 确认框标题按动作命名（买开确认），不再使用笼统的“下单确认”
+    await expect(page.getByText("买开确认")).toBeVisible();
     await page.getByRole("button", { name: "取消" }).click();
-    await expect(page.getByText("买多确认")).toBeHidden();
+    await expect(page.getByText("买开确认")).toBeHidden();
   });
 
   test("分时 / K线切换与周期工具栏", async ({ page }) => {

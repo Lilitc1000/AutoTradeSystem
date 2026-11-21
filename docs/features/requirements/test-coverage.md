@@ -192,11 +192,11 @@
 | SYMBOL-ACT-19 | 分时图 hover | 无 | — | `GAP` | tooltip 时间/价格/均价/成交量未断言 | F-44 |
 | SYMBOL-ACT-20 | 持仓错误「重试」 | 无 | — | `GAP-ERROR` | 无持仓/保护单加载失败→重试用例 | W3-03 |
 | SYMBOL-ACT-21 | 无激活账号「前往交易账号页」 | 无 | — | `GAP` | 空态显示有代码，跳转未测 | S-01 |
-| SYMBOL-ACT-22 | 价型「对价」 | `e2e/order_confirm.spec.ts:99`；`tests/order.spec.ts` | 平多/平空切换沿用价型；对手价取买卖一 | `E2E-MOCK` | 开仓对价 UI 未单独断言 | R-07 |
-| SYMBOL-ACT-23 | 价型「挂价」 | `e2e/workbench.spec.ts:35`；`tests/order.spec.ts` | 挂价输入并打开买多确认 | `E2E-REAL` | 价格非正/空值错误未测 | R-07 |
+| SYMBOL-ACT-22 | 价型「对价」 | `e2e/order_confirm.spec.ts:99`；`tests/order.spec.ts` | 三键（买开/卖开/平仓）与平仓方向选择沿用价型；对手价取买卖一 | `E2E-MOCK` | 开仓对价 UI 未单独断言 | R-07 |
+| SYMBOL-ACT-23 | 价型「挂价」 | `e2e/workbench.spec.ts:35`；`tests/order.spec.ts` | 挂价输入并打开买开确认 | `E2E-REAL` | 价格非正/空值错误未测 | R-07 |
 | SYMBOL-ACT-24 | 价型「市价」 | `e2e/order_confirm.spec.ts:43`；`tests/order_panel.spec.ts:390` | 默认市价；确认框/数量 | `E2E-MOCK` | 市价文案未单独断言 | R-07 |
 | SYMBOL-ACT-25 | 价型「最新价」 | `tests/order.spec.ts:71` | payload 取 last | `T1-ONLY` | 无页面 E2E | R-07 |
-| SYMBOL-ACT-26 | 限价输入 | `e2e/workbench.spec.ts:35` | 填 3000 后买多确认 | `E2E-REAL` | 非正/空值校验未测 | R-07 |
+| SYMBOL-ACT-26 | 限价输入 | `e2e/workbench.spec.ts:35` | 填 3000 后买开确认 | `E2E-REAL` | 非正/空值校验未测 | R-07 |
 | SYMBOL-ACT-27 | 止损价（开仓可选） | `tests/order.spec.ts:167` | payload 不携带已下线移动止损；开仓保护价逻辑单测 | `T1-ONLY` | 页面输入/提交未测 | R-08 |
 | SYMBOL-ACT-28 | 止盈价（开仓可选） | 同 SYMBOL-ACT-27 | 同上 | `T1-ONLY` | 同上 | R-08 |
 | SYMBOL-ACT-29 | 数量「−10」 | `e2e/order_confirm.spec.ts:43`；`tests/order_panel.spec.ts:438` | 快捷键存在/钳制 1–1000 | `E2E-MOCK` | 边界 1/1000 禁用未逐项断言 | R-07 |
@@ -205,10 +205,10 @@
 | SYMBOL-ACT-32 | 数量「+5」 | 同 SYMBOL-ACT-29 | 同上 | `E2E-MOCK` | 同上 | R-07 |
 | SYMBOL-ACT-33 | 数量「+10」 | 同 SYMBOL-ACT-29 | 同上 | `E2E-MOCK` | 同上 | R-07 |
 | SYMBOL-ACT-34 | 平仓合约选择 | `tests/order_panel.spec.ts:572` | 多合约默认最大持仓、可切换；提交持仓合约 | `T1-ONLY` | 无 E2E 下拉操作 | F-03 |
-| SYMBOL-ACT-35 | 「买多」 | `e2e/workbench.spec.ts:35`；`e2e/order_confirm.spec.ts:43` | 打开确认框；可取消；失败只 toast | `E2E-REAL` | 真实提交在 B-002 外部证据，不在本 spec | S-03 |
-| SYMBOL-ACT-36 | 「卖空」 | `tests/order.spec.ts:104`；`tests/order_panel.spec.ts` | payload SHORT/OPEN；确认文案 | `T1-ONLY` | 无 E2E 卖空点击 | S-03 |
-| SYMBOL-ACT-37 | 「平多」 | `e2e/order_confirm.spec.ts:43`；`e2e/manual-close-async.spec.ts` | 异步平仓、确认后立即关闭、失败 toast、无任务 UI | `E2E-MOCK` | 真实平仓在 F-10 外部证据 | S-04/F-10 |
-| SYMBOL-ACT-38 | 「平空」 | `e2e/order_confirm.spec.ts:43` | 平空方向/可平量 0 禁用/沿用价型 | `E2E-MOCK` | 真实平空在 B-002/F-01 外部证据 | S-04/F-01 |
+| SYMBOL-ACT-35 | 「买开」 | `e2e/workbench.spec.ts:35`；`e2e/order_confirm.spec.ts:43` | 打开确认框；可取消；失败只 toast | `E2E-REAL` | 真实提交在 B-002 外部证据，不在本 spec | S-03 |
+| SYMBOL-ACT-36 | 「卖开」 | `tests/order.spec.ts:104`；`tests/order_panel.spec.ts` | payload SHORT/OPEN；确认文案 | `T1-ONLY` | 无 E2E 卖开点击 | S-03 |
+| SYMBOL-ACT-37 | 「平仓」（自动平多） | `e2e/order_confirm.spec.ts:43`；`e2e/manual-close-async.spec.ts` | 异步平仓、确认后立即关闭、失败 toast、无任务 UI | `E2E-MOCK` | 真实平仓在 F-10 外部证据 | S-04/F-10 |
+| SYMBOL-ACT-38 | 「平仓」（自动平空/双边选择） | `e2e/order_confirm.spec.ts:43` | 平空方向/可平量 0 禁用/沿用价型 | `E2E-MOCK` | 真实平空在 B-002/F-01 外部证据 | S-04/F-01 |
 | SYMBOL-ACT-39 | 下单确认「确认提交」 | `e2e/order_confirm.spec.ts`；`e2e/manual-close-async.spec.ts` | 提交后行为、失败 toast、可平量复核 | `E2E-MOCK` | 开仓等待结果/平仓 fire-and-forget 的时序未全断言 | S-03/S-04 |
 | SYMBOL-ACT-40 | 确认「取消」/ESC/遮罩 | `e2e/workbench.spec.ts:35`；`e2e/order_confirm.spec.ts` | 取消后弹窗关闭、不提交 | `E2E-REAL` | ESC/遮罩/提交中不可关闭未逐项测 | F-65 |
 | SYMBOL-ACT-41 | 确认错误自动消失 | `e2e/error_feedback.spec.ts:92`；`e2e/order_confirm.spec.ts:184` | 平仓失败 toast 5s 消失、无 API 原文 | `E2E-MOCK` | 确认框内错误条自动消失未测 | U-06/F-109 |

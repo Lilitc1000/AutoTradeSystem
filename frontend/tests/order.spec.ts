@@ -9,6 +9,7 @@ import {
   fmt,
   fmtPct,
   heldContractsOf,
+  resolveCloseSide,
   resolveOpponentPrice,
   topOfBook,
   trendTone,
@@ -82,7 +83,7 @@ describe("order 价型解析", () => {
 });
 
 describe("buildOrderPayload", () => {
-  it("买多 + 对价 → LONG/OPEN/LIMIT@卖一", () => {
+  it("买开 + 对价 → LONG/OPEN/LIMIT@卖一", () => {
     const payload = buildOrderPayload({
       contract: "rb2701",
       action: "OPEN_LONG",
@@ -101,7 +102,7 @@ describe("buildOrderPayload", () => {
     });
   });
 
-  it("卖空 + 对价 → SHORT/OPEN/LIMIT@买一", () => {
+  it("卖开 + 对价 → SHORT/OPEN/LIMIT@买一", () => {
     const payload = buildOrderPayload({
       contract: "rb2701",
       action: "OPEN_SHORT",
@@ -257,6 +258,66 @@ describe("可平量与校验", () => {
     expect(
       validateOrder({ action: "OPEN_LONG", quantity: 1, priceType: "OPPONENT", manualPrice: null, quote: QUOTE, positions, contract: "rb2701" }),
     ).toBeNull();
+  });
+});
+
+describe("resolveCloseSide 平仓方向解析（三键）", () => {
+  const positions = [
+    { contract: "rb2701", direction: "LONG", quantity: "3" },
+    { contract: "rb2610", direction: "SHORT", quantity: "2" },
+    { contract: "rb2609", direction: "LONG", quantity: "1" },
+    { contract: "rb2609", direction: "SHORT", quantity: "1" },
+  ];
+
+  it("仅多单 → side=LONG", () => {
+    expect(resolveCloseSide(positions, "rb2701")).toEqual({
+      side: "LONG",
+      long: 3,
+      short: 0,
+    });
+  });
+
+  it("仅空单 → side=SHORT", () => {
+    expect(resolveCloseSide(positions, "rb2610")).toEqual({
+      side: "SHORT",
+      long: 0,
+      short: 2,
+    });
+  });
+
+  it("多空双边 → 无法自动定向，reason=AMBIGUOUS", () => {
+    expect(resolveCloseSide(positions, "rb2609")).toEqual({
+      side: null,
+      long: 1,
+      short: 1,
+      reason: "AMBIGUOUS",
+    });
+  });
+
+  it("无仓 → side=null, reason=NONE", () => {
+    expect(resolveCloseSide(positions, "i2701")).toEqual({
+      side: null,
+      long: 0,
+      short: 0,
+      reason: "NONE",
+    });
+    expect(resolveCloseSide([], "rb2701")).toEqual({
+      side: null,
+      long: 0,
+      short: 0,
+      reason: "NONE",
+    });
+  });
+
+  it("多合约独立解析：其他合约的持仓不影响当前合约方向", () => {
+    expect(resolveCloseSide(positions, "rb2701").side).toBe("LONG");
+    expect(resolveCloseSide(positions, "rb2610").side).toBe("SHORT");
+  });
+
+  it("数量为 0 的持仓不参与解析", () => {
+    expect(
+      resolveCloseSide([{ contract: "rb2701", direction: "SHORT", quantity: "0" }], "rb2701"),
+    ).toEqual({ side: null, long: 0, short: 0, reason: "NONE" });
   });
 });
 

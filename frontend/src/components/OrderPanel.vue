@@ -1,8 +1,9 @@
 <script setup lang="ts">
-/** 下单面板（P1）：对价/挂价/市价/最新价 + 数量器 + 买多/卖空/平多/平空。
+/** 下单面板（P1）：对价/挂价/市价/最新价 + 数量器 + 买开/卖开/平仓三键。
  *  价型解析与 payload 构造在 lib/order.ts（纯函数，单测覆盖）。
- *  平仓走后端自动拆分（先开先平）——UI 不暴露今夕概念；
- *  平多/平空是两条独立路径；仅 BROKER 权威快照时按对应方向可平量禁用与限量（F-01/W3-05）。
+ *  平仓方向由当前平仓合约持仓解析（单边自动定向、双边由用户选择、无仓禁用），
+ *  方向确定后仍走后端自动拆分（先开先平）——UI 不暴露今夕概念；
+ *  仅 BROKER 且 brokerOk、checked_at 新鲜时按对应方向可平量截断（F-01/W3-05）。
  *
  *  F-10：平仓改为异步任务——确认后立即关闭弹窗、不 loading、不 await；
  *  失败只在 toast 提示品种 + 剩余手数，任务 ID/状态/重试次数不进入 UI。
@@ -25,13 +26,16 @@ import type { ManualOrderIn } from "../api/manual_order";
 import { closeTaskApi, trackCloseTask, type CloseTaskTracker } from "../api/manual_close";
 import { errorText } from "../lib/errors";
 import {
+  CLOSE_SUBMITTED_TOAST_MS,
   CLOSE_TOAST_DURATION_MS,
   closeDebounceKey,
   closeErrorToast,
   closeFailureText,
+  closeSubmittedText,
   newClientRequestId,
   withinCloseDebounce,
 } from "../lib/manual_close";
+import { isSnapshotStale } from "../lib/freshness";
 import {
   ORDER_ACTION_LABELS,
   PRICE_TYPE_LABELS,
@@ -41,6 +45,7 @@ import {
   fmt,
   fmtPct,
   isBuyAction,
+  resolveCloseSide,
   resolveOpponentPrice,
   topOfBook,
   validateOrder,
@@ -66,6 +71,8 @@ const props = withDefaults(
     accountId?: number | null;
     /** 可平量来源（W3-04：BROKER/LOCAL 不得混淆） */
     positionSource?: "LOCAL" | "BROKER";
+    /** 对账/柜台快照是否可用；false 时即使来源 BROKER 也不得用可平量拦截（交后端 409）。 */
+    brokerOk?: boolean | null;
     brokerCheckedAt?: string | null;
     positionsLoading?: boolean;
     positionsError?: string | null;
@@ -79,6 +86,7 @@ const props = withDefaults(
     compact: false,
     accountId: null,
     positionSource: "LOCAL",
+    brokerOk: null,
     brokerCheckedAt: null,
     positionsLoading: false,
     positionsError: null,
@@ -209,13 +217,25 @@ function _contractFor(action: OrderAction): string {
   return isClose ? closeContract.value : props.contract;
 }
 
-const closeable = computed(() => closeableOf(props.positions, closeContract.value));
-
-/** 可用于平仓限制的可平量：仅柜台权威快照（BROKER 且刷新未失败）。
- *  LOCAL/接口失败时返回 null——不得用本地投影禁用或截断平仓，交后端 409 兜底（W3-05）。 */
-const brokerCloseable = computed<{ long: number; short: number } | null>(() => {
-  if (props.positionSource !== "BROKER" || props.positionsError) return null;
-  return closeable.value;
+/** 三键平仓：方向由当前平仓合约的实际持仓解析——单边自动定向，双边让用户选，
+ *  无仓不可平。切换平仓合约或持仓刷新后，旧选择若不再适用就清空，
+ *  避免把 A 合约的方向带到 B 合约（方向与合约必须同源）。 */
+const closeActionChoice = ref<"CLOSE_LONG" | "CLOSE_SHORT" | null>(null);
+const closeResolution = computed(() => resolveCloseSide(props.positions, closeContract.value));
+watch(closeContract, () => {
+  closeActionChoice.value = null;
+});
+watch(
+  () => closeResolution.value.side,
+  (side) => {
+    if (side !== null) closeActionChoice.value = null;
+  },
+);
+const resolvedCloseAction = computed<OrderAction | null>(() => {
+  const { side, reason } = closeResolution.value;
+  if (side === "LONG") return "CLOSE_LONG";
+  if (side === "SHORT") return "CLOSE_SHORT";
+  return reason === "AMBIGUOUS" ? closeActionChoice.value : null;
 });
 
 /** 当前价型下按动作方向取价（平多卖出→买一，平空买入→卖一）。 */
@@ -232,13 +252,17 @@ function _orderPrice(action: OrderAction): number | null {
   }
 }
 
-/** 面板委托价展示（买多视角）。 */
+/** 面板委托价展示（买开视角）。 */
 const displayPrice = computed(() => _orderPrice("OPEN_LONG"));
 
 /** 平仓方向的可平量边界；非柜台权威快照或开仓返回 null（不做前端限制）。
+ *  brokerOk=false（对账不一致）或 checked_at 陈旧/缺失时同样返回 null：
+ *  陈旧快照只用于展示，不据此禁用/截断平仓（W3-05 交后端 409 兜底）。
  *  contract 显式传入：提交阶段按确认框固定的合约计算，不受确认期间持仓刷新影响。 */
 function _closeableLimit(action: OrderAction, contract = closeContract.value): number | null {
   if (props.positionSource !== "BROKER" || props.positionsError) return null;
+  if (props.brokerOk === false) return null;
+  if (props.brokerCheckedAt && isSnapshotStale(props.brokerCheckedAt)) return null;
   const limits = closeableOf(props.positions, contract);
   if (action === "CLOSE_LONG") return limits.long;
   if (action === "CLOSE_SHORT") return limits.short;
@@ -255,18 +279,28 @@ function _applyCloseLimit(action: OrderAction, contract = closeContract.value): 
   return true;
 }
 
-/** 平仓按钮提示：不展示可平数量（F-10 用户口径），只在不可用时说明原因。
- *  F80：实盘行情不可执行时追加「需实时柜台校验」提示（平仓入口保留）。 */
-function _closeTitle(action: OrderAction): string {
-  const label = ORDER_ACTION_LABELS[action];
-  const direction = action === "CLOSE_LONG" ? "卖出报单 direction=SHORT" : "买入报单 direction=LONG";
-  const limit = _closeableLimit(action);
+/** 平仓按钮提示：面向用户说明报单方向与本次手数，不暴露 direction 等内部字段；
+ *  不可用时说明原因。F80：实盘行情不可执行时追加「需实时柜台校验」。 */
+const closeTitle = computed<string>(() => {
+  const action = resolvedCloseAction.value;
   let text: string;
-  if (limit === null) text = `${label}（${direction}）`;
-  else if (limit <= 0) text = `${label} 不可用：当前方向无可平持仓`;
-  else text = `${label}（${direction}）`;
+  if (action === null) {
+    text =
+      closeResolution.value.reason === "AMBIGUOUS"
+        ? "平仓不可用：多空双向持仓，请先选择平多/平空"
+        : `${closeContract.value} 无可平持仓（或持仓方向未知）`;
+  } else {
+    const side = action === "CLOSE_LONG" ? "卖出" : "买入";
+    text = `${ORDER_ACTION_LABELS[action]}（${side} ${quantity.value} 手）`;
+  }
   return closeQuoteNote.value ? `${text}；${closeQuoteNote.value}` : text;
-}
+});
+
+/** 无仓/双边未选时，除 title 外给可见灰字提示（按钮 disabled 不可聚焦也能看到）。 */
+const closeHint = computed<string | null>(() => {
+  if (resolvedCloseAction.value !== null) return null;
+  return closeResolution.value.reason === "AMBIGUOUS" ? "请选择平仓方向" : "当前无可平持仓";
+});
 
 /** F-109：摘要必须由最终 payload 生成，而不是另读一份可变组件状态。 */
 function _summary(action: OrderAction, payload: Omit<ManualOrderIn, "account_id">): string {
@@ -277,6 +311,14 @@ function _summary(action: OrderAction, payload: Omit<ManualOrderIn, "account_id"
         ? fmt(payload.limit_price)
         : "--";
   return `${payload.contract} ${ORDER_ACTION_LABELS[action]} ${payload.quantity} 手 @ ${price}（${PRICE_TYPE_LABELS[priceType.value]}）`;
+}
+
+/** 平仓按钮：方向未解析（无仓/双边未选）时直接返回；按钮 disabled 之外的兜底
+ *  （程序化/回车路径不得提交无方向的平仓）。 */
+function _submitClose() {
+  const action = resolvedCloseAction.value;
+  if (!action) return;
+  _submit(action);
 }
 
 function _submit(action: OrderAction) {
@@ -464,6 +506,10 @@ async function _submitCloseAsync(
     });
     // 卸载/切账号后返回的旧 create：不再启动轮询，也不刷新旧上下文。
     if (epoch !== _closeEpoch) return;
+    // 202 受理：短暂确认即可（≤3s），不暗示已成交、不带任务信息（F-10）。
+    message.success(closeSubmittedText(accepted.contract ?? contract), {
+      duration: CLOSE_SUBMITTED_TOAST_MS,
+    });
     const tracker = trackCloseTask(accepted, (contract, remaining) => {
       if (epoch !== _closeEpoch) return;
       message.error(closeFailureText(contract, remaining), { duration: CLOSE_TOAST_DURATION_MS });
@@ -662,6 +708,35 @@ function _adjust(delta: number) {
       <span v-else class="num" data-testid="order-close-contract">{{ closeContract }}</span>
     </div>
 
+    <!-- 双边持仓：方向无法自动确定，必须显式选择；切换平仓合约会重置选择 -->
+    <div
+      v-if="closeResolution.reason === 'AMBIGUOUS'"
+      class="op-close-dir"
+      data-testid="order-close-direction"
+    >
+      <span class="op-close-dir-label">平仓方向（多空双向）</span>
+      <div class="op-close-dir-btns">
+        <button
+          class="op-pt"
+          :class="{ active: closeActionChoice === 'CLOSE_LONG' }"
+          :disabled="!hasAccount"
+          data-testid="order-close-direction-long"
+          @click="closeActionChoice = 'CLOSE_LONG'"
+        >
+          平多
+        </button>
+        <button
+          class="op-pt"
+          :class="{ active: closeActionChoice === 'CLOSE_SHORT' }"
+          :disabled="!hasAccount"
+          data-testid="order-close-direction-short"
+          @click="closeActionChoice = 'CLOSE_SHORT'"
+        >
+          平空
+        </button>
+      </div>
+    </div>
+
     <div class="op-actions">
       <button
         class="op-btn op-buy"
@@ -670,7 +745,7 @@ function _adjust(delta: number) {
         data-testid="order-open-long"
         @click="_submit('OPEN_LONG')"
       >
-        买多
+        买开
       </button>
       <button
         class="op-btn op-sell"
@@ -679,27 +754,24 @@ function _adjust(delta: number) {
         data-testid="order-open-short"
         @click="_submit('OPEN_SHORT')"
       >
-        卖空
+        卖开
       </button>
+      <!-- 开仓组与平仓组之间加分隔，降低误触；1px 列固定，760 宽度不溢出 -->
+      <span class="op-actions-divider" aria-hidden="true" />
       <button
         class="op-btn op-close"
-        :disabled="submitting || !hasAccount || (brokerCloseable !== null && brokerCloseable.long <= 0)"
-        :title="_closeTitle('CLOSE_LONG')"
-        data-testid="order-close-long"
-        @click="_submit('CLOSE_LONG')"
+        :disabled="submitting || !hasAccount || resolvedCloseAction === null"
+        :title="closeTitle"
+        data-testid="order-close"
+        @click="_submitClose"
       >
-        平多
-      </button>
-      <button
-        class="op-btn op-close"
-        :disabled="submitting || !hasAccount || (brokerCloseable !== null && brokerCloseable.short <= 0)"
-        :title="_closeTitle('CLOSE_SHORT')"
-        data-testid="order-close-short"
-        @click="_submit('CLOSE_SHORT')"
-      >
-        平空
+        平仓
       </button>
     </div>
+    <!-- 平仓不可用时按钮 disabled 不可聚焦，必须在可见区域给出灰字原因 -->
+    <p v-if="closeHint" class="op-close-hint" data-testid="order-close-hint">
+      {{ closeHint }}
+    </p>
 
     <OrderConfirmModal
       :show="pending !== null"
@@ -807,11 +879,41 @@ function _adjust(delta: number) {
   padding-left: 6px;
   padding-right: 6px;
 }
+.op-close-dir {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.op-close-dir-btns {
+  display: flex;
+  gap: 4px;
+}
+.op-close-dir-btns .op-pt {
+  padding: 4px 14px;
+}
+.op-close-dir-btns .op-pt:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 .op-actions {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 1px minmax(0, 1fr);
+  gap: 6px;
   margin-top: 14px;
+}
+.op-actions-divider {
+  background: var(--border-strong);
+  border-radius: 1px;
+}
+.op-close-hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-tertiary);
 }
 .op-btn {
   padding: 9px 0;

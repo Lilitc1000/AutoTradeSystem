@@ -8,6 +8,7 @@ import {
   closeErrorToast,
   closeFailureText,
   closeProcessingText,
+  closeSubmittedText,
   isCloseTerminalStatus,
   newClientRequestId,
   withinCloseDebounce,
@@ -41,9 +42,10 @@ afterEach(() => {
 
 describe("平仓 toast 文案（用户口径）", () => {
   it("失败只含品种 + 剩余手数；remaining 不可得显示 --", () => {
-    expect(closeFailureText("rb2701", "3")).toBe("rb2701 平仓失败，剩余 3 手");
-    expect(closeFailureText("rb2701", null)).toBe("rb2701 平仓失败，剩余 -- 手");
+    expect(closeFailureText("rb2701", "3")).toBe("rb2701 平仓失败，剩余 3 手；请重试或到总览处理挂单");
+    expect(closeFailureText("rb2701", null)).toBe("rb2701 平仓失败，剩余 -- 手；请重试或到总览处理挂单");
     expect(closeProcessingText("rb2701")).toBe("rb2701 平仓处理中");
+    expect(closeSubmittedText("rb2701")).toBe("rb2701 平仓已提交");
   });
 
   it("CLOSE_TASK_ACTIVE/CLOSE_IN_FLIGHT → 处理中（warning）", () => {
@@ -58,7 +60,7 @@ describe("平仓 toast 文案（用户口径）", () => {
       new CloseTaskError(409, "x", "CLOSE_NOT_AVAILABLE", "0", "rb2701"),
       "rb2701",
     );
-    expect(toast).toEqual({ text: "rb2701 平仓失败，剩余 0 手", type: "error" });
+    expect(toast).toEqual({ text: "rb2701 平仓失败，剩余 0 手；请重试或到总览处理挂单", type: "error" });
   });
 
   it("CLOSE_INSUFFICIENT 使用后端可平量作为 remaining", () => {
@@ -66,7 +68,7 @@ describe("平仓 toast 文案（用户口径）", () => {
       new CloseTaskError(400, "可平量不足", "CLOSE_INSUFFICIENT", "2", "rb2701"),
       "rb2701",
     );
-    expect(toast).toEqual({ text: "rb2701 平仓失败，剩余 2 手", type: "error" });
+    expect(toast).toEqual({ text: "rb2701 平仓失败，剩余 2 手；请重试或到总览处理挂单", type: "error" });
   });
 
   it("CLOSE_NO_ACTIVE_ACCOUNT 提示先激活账号", () => {
@@ -80,7 +82,7 @@ describe("平仓 toast 文案（用户口径）", () => {
 
   it("未知/网络错误 → 失败 + --，不回显 API 原文", () => {
     const toast = closeErrorToast(new TypeError("Failed to fetch"), "rb2701");
-    expect(toast).toEqual({ text: "rb2701 平仓失败，剩余 -- 手", type: "error" });
+    expect(toast).toEqual({ text: "rb2701 平仓失败，剩余 -- 手；请重试或到总览处理挂单", type: "error" });
   });
 });
 

@@ -46,7 +46,7 @@ function stateWithPosition(quantity = "2") {
 async function openClosePanel(page: Page): Promise<void> {
   await page.locator(".n-data-table tbody tr").filter({ hasText: "rb2701" }).click();
   await expect(page).toHaveURL(/\/market\/rb/);
-  await expect(page.getByTestId("order-close-long")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId("order-close")).toBeVisible({ timeout: 15_000 });
 }
 
 /** 详情页平多 2 手：确认后弹窗立即关闭（F-10，不 await HTTP）。 */
@@ -54,7 +54,7 @@ async function confirmClose(page: Page): Promise<void> {
   const qty = page.getByTestId("order-quantity").locator("input");
   await qty.fill("2");
   await qty.blur();
-  await page.getByTestId("order-close-long").click();
+  await page.getByTestId("order-close").click();
   const modal = page.getByTestId("order-confirm-modal");
   await expect(modal).toBeVisible();
   await expect(modal).toContainText("平多");
@@ -75,7 +75,7 @@ test.describe("F-10 人工平仓异步（无任务 UI）", () => {
       await expect(page.getByText(forbidden, { exact: true })).toHaveCount(0);
     }
     // 浮盈浮亏直接渲染后端 float_pnl
-    await expect(page.getByTestId("position-pnl")).toHaveText("12.50");
+    await expect(page.getByTestId("position-pnl")).toHaveText("12.50（柜台）");
     // 总览不再有行内平仓按钮
     await expect(page.getByRole("button", { name: "平仓", exact: true })).toHaveCount(0);
 
@@ -119,7 +119,7 @@ test.describe("F-10 人工平仓异步（无任务 UI）", () => {
     ];
     await page.goto("/dashboard");
     await expect(page.getByTestId("position-quantity")).toHaveText("1", { timeout: 3000 });
-    await expect(page.getByTestId("position-pnl")).toHaveText("8.00");
+    await expect(page.getByTestId("position-pnl")).toHaveText("8.00（柜台）");
 
     mock.state.positionsByAccount[101] = [];
     await page.getByRole("button", { name: "刷新", exact: true }).first().click();

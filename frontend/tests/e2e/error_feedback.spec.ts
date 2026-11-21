@@ -105,9 +105,9 @@ test.describe("S-12 平仓失败", () => {
     };
 
     await page.goto("/market/rb");
-    await expect(page.getByTestId("order-close-long")).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId("order-close")).toBeVisible({ timeout: 15_000 });
     // F-10：详情页平仓确认后立即关闭，失败只 toast（不重开弹窗、不展示 API 原文）
-    await page.getByTestId("order-close-long").click();
+    await page.getByTestId("order-close").click();
     await page.getByRole("button", { name: "确认提交" }).click();
 
     const toast = page.getByText("rb2701 平仓失败，剩余 0 手");

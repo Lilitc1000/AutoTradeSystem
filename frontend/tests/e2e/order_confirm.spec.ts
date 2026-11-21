@@ -3,8 +3,8 @@
  *  只验证本批前端行为：
  *  - 确认框 teleport 且 1280×720 首屏完整可见（F-65）；
  *  - 数量 −10/−5/+5/+10 + 直接输入，整数归一（R-07）；
- *  - 平多/平空双入口、可平量为 0 禁用并说明；
- *  - 提交中禁关闭/重复；失败在确认框内给友好文案与下一步（S-12）；
+ *  - 三键下单（买开/卖开/平仓）；平仓方向由持仓解析，双边时必须显式选择；
+ *  - 无持仓时平仓禁用并说明；提交中禁关闭/重复；失败在确认框内给友好文案与下一步（S-12）；
  *  - 总览持仓只读、点击行进入品种详情（平仓唯一入口在详情页）。
  *
  *  真实下单/平仓链路属外部 BLOCKED（B-002/B-006），不在本 spec 覆盖。
@@ -76,7 +76,7 @@ test.describe("S-03/S-04 确认框与数量", () => {
     await expect(qty).toHaveValue("2");
 
     // 平多确认：确认框完整落在 1280×720 视口内（F-65）
-    await page.getByTestId("order-close-long").click();
+    await page.getByTestId("order-close").click();
     const modal = page.getByTestId("order-confirm-modal");
     await expect(modal).toBeVisible();
     await expect(modal).toContainText("rb2701");
@@ -96,7 +96,7 @@ test.describe("S-03/S-04 确认框与数量", () => {
     expect(mock.state.lastOrderBody).toBeNull();
   });
 
-  test("切换平多/平空沿用当前价型（市价/对价均不重置）", async ({ page }) => {
+  test("切换平仓方向沿用当前价型（市价/对价均不重置）", async ({ page }) => {
     const state = defaultMockState([A]);
     state.positionsByAccount = {
       101: [
@@ -106,22 +106,33 @@ test.describe("S-03/S-04 确认框与数量", () => {
     };
     const mock = await openSymbol(page, state);
 
-    // 默认市价：平多确认摘要显示市价
-    await page.getByTestId("order-close-long").click();
+    // 双边持仓：未选方向时平仓禁用
+    const close = page.getByTestId("order-close");
+    await expect(close).toBeDisabled();
+    await expect(close).toHaveAttribute("title", /请先选择平多\/平空/);
+
+    // 默认市价：选平多后确认摘要显示市价
+    await page.getByTestId("order-close-direction-long").click();
+    await expect(close).toBeEnabled();
+    await expect(close).toHaveAttribute("title", /平多/);
+    await close.click();
     const modal = page.getByTestId("order-confirm-modal");
     await expect(modal).toContainText("市价（对手价追单）");
     await page.getByRole("button", { name: "取消" }).click();
     await expect(modal).toBeHidden();
 
     // 切到对价后，平多 → 取消 → 平空仍沿用对价
-    await page.locator(".op-pt", { hasText: "对价" }).click();
-    await expect(page.locator(".op-pt.active")).toHaveText("对价");
-    await page.getByTestId("order-close-long").click();
+    await page.locator(".op-pricetypes .op-pt", { hasText: "对价" }).click();
+    await expect(page.locator(".op-pricetypes .op-pt.active")).toHaveText("对价");
+    await page.getByTestId("order-close-direction-long").click();
+    await close.click();
     await expect(modal).toContainText("平多 1 手 @ 2,999.00（对价）");
     await page.getByRole("button", { name: "取消" }).click();
     await expect(modal).toBeHidden();
 
-    await page.getByTestId("order-close-short").click();
+    await page.getByTestId("order-close-direction-short").click();
+    await expect(close).toHaveAttribute("title", /平空/);
+    await close.click();
     await expect(modal).toContainText("平空 1 手 @ 3,000.00（对价）");
     await page.getByRole("button", { name: "确认提交" }).click();
     await expect.poll(() => mock.state.lastCloseTaskBody).toMatchObject({
@@ -134,13 +145,25 @@ test.describe("S-03/S-04 确认框与数量", () => {
     await shot(page, "s04-price-type-persists");
   });
 
-  test("平空可平量为 0 时禁用并说明原因", async ({ page }) => {
+  test("只有多单：平仓自动定向为平多，不显示方向选择", async ({ page }) => {
     await openSymbol(page);
-    const closeShort = page.getByTestId("order-close-short");
-    await expect(closeShort).toBeDisabled();
-    await expect(closeShort).toHaveAttribute("title", /当前方向无可平持仓/);
-    // 平多可用
-    await expect(page.getByTestId("order-close-long")).toBeEnabled();
+    const close = page.getByTestId("order-close");
+    await expect(close).toBeEnabled();
+    await expect(close).toHaveAttribute("title", /平多/);
+    await expect(page.getByTestId("order-close-direction")).toHaveCount(0);
+    await expect(page.getByTestId("order-close-long")).toHaveCount(0);
+    await expect(page.getByTestId("order-close-short")).toHaveCount(0);
+  });
+
+  test("无持仓：平仓禁用并说明原因", async ({ page }) => {
+    const state = defaultMockState([A]);
+    state.positionsByAccount = { 101: [] };
+    await openSymbol(page, state);
+    const close = page.getByTestId("order-close");
+    await expect(close).toBeDisabled();
+    await expect(close).toHaveAttribute("title", /无可平持仓/);
+    // 开仓仍可用（不受平仓方向影响）
+    await expect(page.getByTestId("order-open-long")).toBeEnabled();
   });
 
   test("确认后立即关闭、不等待后端；无 loading/任务/可平量文案", async ({ page }) => {
@@ -167,7 +190,7 @@ test.describe("S-03/S-04 确认框与数量", () => {
       });
     });
 
-    await page.getByTestId("order-close-long").click();
+    await page.getByTestId("order-close").click();
     await expect(page.getByTestId("order-confirm-modal")).toBeVisible();
     await page.getByRole("button", { name: "确认提交" }).click();
 
@@ -176,7 +199,7 @@ test.describe("S-03/S-04 确认框与数量", () => {
     expect(posts.length).toBe(1);
     await expect(page.getByText("平仓中")).toHaveCount(0);
     await expect(page.getByText("可平量")).toHaveCount(0);
-    await expect(page.getByTestId("order-close-long")).toBeEnabled();
+    await expect(page.getByTestId("order-close")).toBeEnabled();
 
     release();
   });
@@ -192,7 +215,7 @@ test.describe("S-03/S-04 确认框与数量", () => {
       },
     };
 
-    await page.getByTestId("order-close-long").click();
+    await page.getByTestId("order-close").click();
     await page.getByRole("button", { name: "确认提交" }).click();
 
     await expect(page.getByText("rb2701 平仓失败，剩余 0 手")).toBeVisible({ timeout: 5000 });
@@ -221,7 +244,7 @@ test.describe("S-04 总览持仓入口（平仓在详情页）", () => {
     // 点击持仓行进入详情；平仓入口在下单面板
     await page.locator(".n-data-table tbody tr").filter({ hasText: "rb2701" }).click();
     await expect(page).toHaveURL(/\/market\/rb/);
-    await expect(page.getByTestId("order-close-long")).toBeVisible({ timeout: 15_000 });
-    await expect(page.getByTestId("order-close-long")).toBeEnabled();
+    await expect(page.getByTestId("order-close")).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId("order-close")).toBeEnabled();
   });
 });

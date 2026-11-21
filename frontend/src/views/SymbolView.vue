@@ -880,6 +880,7 @@ onUnmounted(() => {
           :close-contracts="closeContracts"
           :account-id="tradeAccounts.activeId"
           :position-source="account.positionSource"
+          :broker-ok="account.brokerOk"
           :broker-checked-at="account.brokerCheckedAt"
           :positions-loading="account.loading"
           :positions-error="account.error"

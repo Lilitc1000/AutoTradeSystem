@@ -178,7 +178,7 @@
   - 行情头部：价格可见 / 不可用（所有行情字段 `--` + 来源徽标原因）/ 来源质量（CTP 实盘、TQ 仿真、TQ 研究、已过期等）。
   - 图表：K 线 / 分时；K 线 bars 为空显示 `barsHint ?? 加载中…`；成交标记/保护单加载失败各自错误条 + 重试。
   - 账号：无激活（可看行情不可下单）/ 持仓加载失败（可重试、可关闭）/ owner 只读（隐藏下单面板，显示只读提示）。
-  - 下单：无账号、行情不可执行（LIVE 阻断开仓/保护单，平仓保留并提示柜台校验）、持仓来源 BROKER/LOCAL、平仓合约多合约选择。
+  - 下单：无账号、行情不可执行（LIVE 阻断开仓/保护单，平仓保留并提示柜台校验）、持仓来源 BROKER/LOCAL、平仓合约多合约选择、无仓/双边未选（平仓禁用 + 可见灰字原因）。
   - 保护单：无持仓、合约元数据缺失、只读/策略维护/旧 trailing 不可改。
 - 代码位置：`frontend/src/views/SymbolView.vue:41-427`（逻辑）、`429-617`（模板）。
 
@@ -218,10 +218,10 @@
 | SYMBOL-ACT-32 | 数量「+5」 | `_adjust(5)` | 数量加 5 | 数量 ≥1000 时禁用 | `OrderPanel.vue:633-640` |
 | SYMBOL-ACT-33 | 数量「+10」 | `_adjust(10)` | 数量加 10 | 数量 ≥1000 时禁用 | `OrderPanel.vue:641-648` |
 | SYMBOL-ACT-34 | 平仓合约选择 | `v-model=closeContract` | 多合约/换月时选择实际持仓合约 | 仅持仓合约池；无持仓回退面板合约交后端拒绝 | `OrderPanel.vue:182-204,651-663` |
-| SYMBOL-ACT-35 | 「买多」 | `_submit("OPEN_LONG")` → 确认框 → `POST /api/trading/orders` | 打开买多确认；确认后提交，成功提示拆单/已提交 | 无账号/行情不可执行/校验失败拦截；确认期间行情门复核 | `OrderPanel.vue:282-337,389-414,665-674` |
-| SYMBOL-ACT-36 | 「卖空」 | `_submit("OPEN_SHORT")` | 同上，方向 SHORT | 同上 | `OrderPanel.vue:675-683` |
-| SYMBOL-ACT-37 | 「平多」 | `_submit("CLOSE_LONG")` → 确认 → `POST /api/trading/close-tasks` | 确认后立即关闭弹窗不等结果；失败 toast 品种+剩余手数 | 仅 BROKER 权威快照时按可平量禁用/截断；REAL 行情不可执行时仍可提交但提示柜台校验 | `OrderPanel.vue:282-337,419-483,684-692` |
-| SYMBOL-ACT-38 | 「平空」 | `_submit("CLOSE_SHORT")` | 同上，方向 LONG | 同上 | `OrderPanel.vue:693-701` |
+| SYMBOL-ACT-35 | 「买开」 | `_submit("OPEN_LONG")` → 确认框 → `POST /api/trading/orders` | 打开买开确认；确认后提交，成功提示拆单/已提交 | 无账号/行情不可执行/校验失败拦截；确认期间行情门复核 | `OrderPanel.vue:324-459,741-750` |
+| SYMBOL-ACT-36 | 「卖开」 | `_submit("OPEN_SHORT")` | 同上，方向 SHORT | 同上 | `OrderPanel.vue:752-761` |
+| SYMBOL-ACT-37 | 「平仓」（单边自动定向） | `_submitClose()` → `resolvedCloseAction` → 确认 → `POST /api/trading/close-tasks` | 确认后立即关闭弹窗不等结果；202 后 ≤3s toast「`{contract} 平仓已提交`」；失败 toast 品种+剩余手数并提示重试/到总览处理挂单 | 仅 BROKER 且 `brokerOk`、`checked_at` 新鲜时按可平量截断；REAL 行情不可执行仍可提交但提示柜台校验 | `OrderPanel.vue:262-323,381-429,461-531,763-773` |
+| SYMBOL-ACT-38 | 「平仓方向（多空双向）」 | `closeActionChoice` → `CLOSE_LONG`/`CLOSE_SHORT` | 仅双边持仓时出现；未选时平仓禁用并显示灰字「请选择平仓方向」 | 切换平仓合约会清空选择；title 与灰字不暴露 direction 内部字段 | `OrderPanel.vue:223-246,300-307,712-737` |
 | SYMBOL-ACT-39 | 下单确认「确认提交」 | `_confirm()` | 开仓等待结果；平仓 fire-and-forget | 提交中 loading；账号/可平量/行情门复核失败时保留弹窗并提示 | `OrderPanel.vue:339-385`、`OrderConfirmModal.vue:83-86` |
 | SYMBOL-ACT-40 | 下单确认「取消」/ESC/遮罩 | `_cancelConfirm()` | 关闭确认，不提交 | 提交中不可关闭；F-109 复核失败时吞掉自动 cancel | `OrderPanel.vue:487-495`、`OrderConfirmModal.vue:73-81` |
 | SYMBOL-ACT-41 | 下单确认错误自动消失 | `dismiss-error` 5s | 错误条消失，弹窗保持 | 提交中不消失？定时器仍会触发，但提交中一般不展示错误 | `OrderConfirmModal.vue:59-68` |
@@ -579,7 +579,7 @@
 | `OpenOrdersCard.vue` | Dashboard | 刷新挂单、改价/改量、撤单 | DASH-ACT-07/08/09 | 无账号/加载中/失败/暂无挂单四态；只读隐藏操作列；仅 manual+PENDING/SUBMITTED+LIMIT 可改 | `OpenOrdersCard.vue:23-50,73-167,170-220` |
 | `OrderBook.vue` | Symbol | 无点击；hover 无 tooltip | —（纯展示） | 无行情「暂无行情」；不可见时不显示档位；不足 5 档 `--` 占位；过期/延迟提示 | `OrderBook.vue:35-101,104-146` |
 | `OrderConfirmModal.vue` | Symbol、保护单 | 确认、取消、错误自动消失 | SYMBOL-ACT-39/40/41、PROT-ACT-16/17/18 | 提交中禁止关闭/ESC/遮罩；错误在弹窗内 | `OrderConfirmModal.vue:59-120` |
-| `OrderPanel.vue` | Symbol | 价型、限价/止损/止盈、数量增减/输入、平仓合约、买多/卖空/平多/平空、确认 | SYMBOL-ACT-22…41 | 无账号/持仓错误/行情不可执行/可平量为 0/校验失败分支；平仓 fire-and-forget | `OrderPanel.vue:97-501,504-717` |
+| `OrderPanel.vue` | Symbol | 价型、限价/止损/止盈、数量增减/输入、平仓合约、三键（买开/卖开/平仓）、双边平仓方向选择、确认 | SYMBOL-ACT-22…41 | 无账号/持仓错误/行情不可执行/无仓或未选方向（禁用+灰字）/校验失败分支；平仓 fire-and-forget | `OrderPanel.vue:97-537,540-800` |
 | `ProtectiveOrderModal.vue` | Symbol、保护单 | 合约/数量/OCO/类型/触发价/创建/取消 | SYMBOL-ACT-43…52 | 无持仓警告；无账号/元数据缺失/越界错误；OCO 第二条失败回滚第一条 | `ProtectiveOrderModal.vue:57-263,266-398` |
 | `QuoteSourceBadge.vue` | Market、Symbol、OrderPanel | 无点击（纯展示） | — | 无快照显示 `emptyLabel`；不可用/过期/延迟/研究原因；compact 隐藏原因文本 | `QuoteSourceBadge.vue:28-56` |
 | `ReconciliationCard.vue` | Accounts | 刷新、重试 | ACCT-ACT-05/06 | 加载/无记录/错误+旧数据提示；无强制放行入口 | `ReconciliationCard.vue:54-107,109-254` |

@@ -14,7 +14,7 @@ import { NAlert, NModal } from "naive-ui";
 const props = withDefaults(
   defineProps<{
     show: boolean;
-    /** 标题：如“买多确认/平多确认”。 */
+    /** 标题：如“买开确认/平多确认”。 */
     title: string;
     /** 对象 + 动作 + 数量/价格（V12：不能只靠弹窗背景记单）。 */
     summary: string;
