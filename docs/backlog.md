@@ -58,7 +58,7 @@
 
 ### 1.2 B8 批次（Strategy IR / 多周期多运行时，已实现，证据收口中）
 
-> 需求：`requirements/current.md` R-23.1～R-23.8（**2026-11-18 夜盘/T3 回写：R-23.1/23.5/23.6/23.7/23.8 `VERIFIED_DONE`，R-23.2/23.3/23.4 `PARTIAL`（R-23.3 仅 LIVE 子段 BLOCKED）**，父项 `PARTIAL`）；契约源：`docs/features/strategy-ir-and-runtime.md`；UI 规格：`docs/agents/b8-strategy-ui-spec.md §10`。
+> 需求：`requirements/current.md` R-23.1～R-23.8（**2026-11-18 夜盘/T3 回写：R-23.1/23.5/23.6/23.7/23.8 `VERIFIED_DONE`，R-23.2/23.3/23.4 `PARTIAL`（R-23.3 仅 LIVE 子段 BLOCKED）**，父项 `PARTIAL`）；契约源：`docs/features/strategy-ir-and-runtime.md`；UI：`docs/features/strategies.md`《策略向导与详情 UI（B8-D）》。
 > 本表只记录批次待办与阻塞，**不承担需求完成状态**；验收编号 `W-B8-01`～`W-B8-64`，证据目录 `backend/data/acceptance/<YYYYMMDD>/b8{a,b,c,d,e,f}/`（实际证据在 `20261116/tick-*`、`20261117/*`、`20261118/{c5-*,b8f}`）。
 > 共同门禁：`ruff check`、`mypy`、受影响 pytest；R0 只在 B8-E 收口跑一次（不双跑）。每批实现前出 1 页设计，reviewer 只审本批 diff（最多 2 轮）。
 > **2026-11-18 回写**：B8-A～E 代码已提交（`3a38a4f`、`f3d446b`、`1254c62`、`62d5279`、`06f3055`、`06c7c50`、`d8f5f8c`、`6c8eb37`）；`D-B8-01` tick 压测 PASS、`D-B8-02` 停运窗口已执行；**B8-F 证据收口已执行（`20261118/b8f`），B8-F-01/02/03 PASS，B8-F-04 保持 BLOCKED（需用户书面决定启用 LIVE）**；后续轮次已修规则卡 `undefined`（P-31 关闭，R-23.6 VD）并补断线/缺口注入、真实 bwrap 越权证据；**本轮 `TestRealBwrapZeroTradeOrderBus` 4 passed（真实 bwrap + 生产 supervisor + 总线替身零发布）→ R-23.5 VD；R-23.2 仍 PARTIAL（bar 缺口注入非真实网络断线）**；R-23.4 夜盘 318 无持仓/无第二 active，未真实下单，保持 PARTIAL。

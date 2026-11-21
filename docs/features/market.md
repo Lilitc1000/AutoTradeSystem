@@ -43,6 +43,16 @@
 > nodeGrowth −0.07%、listenerGrowth 0、heap +7.5%、worker 响应比 1、隐藏期间 0 请求/恢复 5ms、`failures=[]`。
 > E2E 真实行情 lane `market_quotes` **5 passed**；双 lane 口径见 `docs/agents/test.md`。
 
+## 门槛三组与散户评级（B7.1）
+
+> 回测/扫描品种选择器的分组与默认勾选口径。**以代码为准**，需求编号见 `requirements/current.md`（R-20/R-21/R-11.10）。
+
+- **代码真相源**：`backend/src/futures_trading/common/instrument_eligibility.py`（门槛映射、散户排名/评级、默认选择、审计元数据）；API 序列化在 `backend/src/futures_trading/trading/router/market.py`（`GET /api/market/instruments`）；前端分组 `frontend/src/lib/instrumentGroups.ts`。
+- **集合**：`GATE_500K = {IF, IH, IC, IM, T, TF, TS, TL, SC}`；`GATE_100K = {I, P, A, B, M, Y, TA, OI, RM, PK, PX, PR, PF, NI, NR, LU, BC, EC, LC}`；其余已注册普通商品兜底 `RETAIL`（内部值 `NO_GATE`）；未注册/无法归类/来源非法 → `UNKNOWN`。门槛只读适当性映射，**不得**按价格/成交额/保证金反推；symbol 先规范化（大写、去首尾空格）再匹配。
+- **来源元数据**：每条映射带 `source_url` / `effective_date` / `last_verified`，随 `liquidity_meta.mapping` 返回；设计口径的 `gate_map_version`（映射版本）与 `stale` / `stale_reason` 保证批次一致性。来源缺失/非法/过期 → 该品种 `UNKNOWN`；快照缺失/过期或交易日历不可用 → 全部 `UNKNOWN` 且默认空（fail-closed，不静默回退旧六档）。**当前后端未输出 `gate_map_version`/`stale` 字段，前端兼容 stale 但真实数据未产出**（见 `current.md §7.1.2`），以代码为准待补。
+- **API 字段**：每条含 `liquidity_group` / `liquidity_group_label` / `retail_score` / `retail_rank` / `retail_grade` / `retail_grade_label` / `default_selected`；`liquidity_meta.default_symbols` 是默认勾选权威。评级仅在散户组内按 20 日日均成交额降序：1–20 `HIGH`、21–40 `MEDIUM`、41+ `LOW`、无评分 `UNKNOWN`（不参与排名、不默认）；门槛组 `retail_rank/grade=null`。
+- **默认与展示**：默认 = 散户组 `HIGH` + `MEDIUM`；门槛组不参与默认排名；所有品种可手动选。前端固定三组标题 + 计数，**不显示** `NO_GATE` / `GATE_*` / `HIGH|MEDIUM|LOW` 等内部值（`NO_GATE` 只序列化为 `RETAIL`）。
+
 ## 功能描述
 
 `/market` 是行情中心列表页：按板块分组展示全部已知品种卡片（名称、交易所、代码、最新价/涨跌幅、迷你走势），支持按代码/名称搜索，点击卡片进入 `/market/:symbol` 详情页。页面只读，没有交易、订阅管理或手动刷新操作。
