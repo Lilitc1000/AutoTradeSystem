@@ -13,7 +13,7 @@ from futures_trading.trading.domain.model.instrument import Exchange, Instrument
 from futures_trading.trading.domain.model.order import Offset, OrderStatus, PriceType
 from futures_trading.trading.domain.model.signal import Direction
 from futures_trading.trading.infrastructure.backtest.backtest_broker import BacktestBroker
-from futures_trading.trading.infrastructure.backtest.slippage_model import SlippageModel
+from tests.support.cost import legacy_cost_model
 
 TS = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
 
@@ -35,7 +35,7 @@ def instrument() -> Instrument:
 def broker(instrument: Instrument) -> BacktestBroker:
     return BacktestBroker(
         initial_capital=Money(Decimal("100000")),
-        slippage=SlippageModel(ticks=Decimal("1"), commission_per_lot=Money(Decimal("10"))),
+        cost_model=legacy_cost_model(),
         instruments={instrument.contract: instrument},
     )
 
@@ -148,7 +148,7 @@ class TestAccounting:
         # 回测 API 以 symbol 建表；乘数不能回落成 1
         broker = BacktestBroker(
             initial_capital=Money(Decimal("100000")),
-            slippage=SlippageModel(),  # 旧测试口径：1 tick + 10 元/手（仅夹具）
+            cost_model=legacy_cost_model(),
             instruments={"rb": instrument},  # type: ignore[dict-item]
         )
         broker.submit(market_command(Direction.LONG, qty="1"))

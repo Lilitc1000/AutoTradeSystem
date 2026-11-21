@@ -11,8 +11,7 @@
   全部走 domain 唯一出口 ``CostModel``，平今/平昨按 ``Position`` 今昨桶；
 - 开仓前校验可用保证金（权益 − 已占用 − 本笔手续费），不足时 ``REJECTED``
   并计数，不静默缩量（INV-COST-9）；
-- ``slippage`` 参数只保留给测试夹具；经典/IR/CODE 回测均走 ``CostModel``，
-  不得作为新回测的默认成本口径。
+- 不保留旧 1 tick/10 元默认口径。
 
 与 CTPAdapter 的关键差异仅在数据来源与撮合方，domain 层无感知。
 """
@@ -39,7 +38,6 @@ from ...domain.service.cost_model import (
     cost_snapshot_hash,
     profile_report_value,
 )
-from .slippage_model import SlippageModel
 
 
 def _merge_fee_details(
@@ -79,30 +77,23 @@ class BacktestBroker:
         initial_capital: Money,
         *,
         cost_model: CostModel | None = None,
-        slippage: SlippageModel | None = None,
         instruments: Mapping[str, Instrument] | None = None,
     ) -> None:
         """
-        cost_model: 生产回测必传（手续费/滑点/保证金唯一出口）。
-        slippage: 仅测试夹具显式传入才生效；生产路径一律用 cost_model。
+        cost_model: 必传（手续费/滑点/保证金唯一出口）。
         instruments: symbol 或 contract -> Instrument 映射（乘数查询用）。
 
         回测 API 以 symbol 建表，测试/实盘适配有时以 contract 建表；这里把
         symbol 和 contract 都注册进索引，避免“乘数查不到回落到 1”的失真。
-        两种成本口径互斥；都不给即 fail-closed，禁止静默回退旧 1 tick/10 元。
+        缺失即 fail-closed，禁止静默回退旧 1 tick/10 元。
         """
         if Decimal(initial_capital) <= ZERO:
             raise ValidationError("initial_capital 必须为正")
-        if cost_model is not None and slippage is not None:
-            raise ValidationError("cost_model 与 slippage 不能同时提供（成本口径必须唯一）")
-        if cost_model is None and slippage is None:
-            raise ValidationError(
-                "回测必须提供 CostModel；旧 SlippageModel 只允许测试夹具显式传入"
-            )
+        if cost_model is None:
+            raise ValidationError("回测必须提供 CostModel（手续费/滑点/保证金唯一出口）")
         self.balance = Money(Decimal(initial_capital))
         self.initial_capital = Money(Decimal(initial_capital))
-        self._cost_model = cost_model
-        self._slippage = slippage
+        self._cost_model: CostModel = cost_model
         self._instruments: dict[str, Instrument] = {}
         for key, instrument in (instruments or {}).items():
             self._instruments[key] = instrument
@@ -247,12 +238,9 @@ class BacktestBroker:
         """返回本根 bar 上该订单的成交价；不可成交返回 None。"""
         if order.price_type is PriceType.MARKET:
             # 市价单：按 bar 开盘价 + 成本模型滑点（默认 NONE → 原价）
-            if self._cost_model is not None:
-                return self._cost_model.slippage_price(
-                    Price(Decimal(bar.open)), order.direction, self._tick_size(order)
-                )
-            assert self._slippage is not None  # 构造已保证二者必居其一
-            return self._slippage.execution_price(bar.open, order.direction, self._tick_size(order))
+            return self._cost_model.slippage_price(
+                Price(Decimal(bar.open)), order.direction, self._tick_size(order)
+            )
         # 限价单：价格穿透判定
         limit = Decimal(order.limit_price) if order.limit_price is not None else None
         if limit is None:
@@ -393,28 +381,23 @@ class BacktestBroker:
         bar: Bar,
         close_bucket: CloseBucket | None,
     ) -> tuple[Money, dict[str, object] | None]:
-        """单笔成交手续费 + 明细：生产走 CostModel，测试夹具无明细（None）。"""
+        """单笔成交手续费 + 明细：统一走 CostModel。"""
         qty = Decimal(quantity)
-        detail: dict[str, object] | None = None
-        if self._cost_model is None:
-            assert self._slippage is not None  # 构造已保证二者必居其一
-            fee = self._slippage.commission(int(qty))
-        else:
-            instrument = self._instrument(order.contract, order.symbol)
-            if instrument is None:
-                # INV-COST-2：乘数必须来自 Instrument，不回落 1。
-                raise ValidationError(f"成交缺少 {order.symbol}/{order.contract} 的合约元数据（乘数）")
-            commission_detail = self._cost_model.commission_detail(
-                order.offset,
-                close_bucket,
-                Decimal(price),
-                qty,
-                instrument.multiplier,
-                symbol=order.symbol,
-                trade_date=trading_day_of(bar.ts),
-            )
-            fee = Money(commission_detail.total)
-            detail = commission_detail.to_dict()
+        instrument = self._instrument(order.contract, order.symbol)
+        if instrument is None:
+            # INV-COST-2：乘数必须来自 Instrument，不回落 1。
+            raise ValidationError(f"成交缺少 {order.symbol}/{order.contract} 的合约元数据（乘数）")
+        commission_detail = self._cost_model.commission_detail(
+            order.offset,
+            close_bucket,
+            Decimal(price),
+            qty,
+            instrument.multiplier,
+            symbol=order.symbol,
+            trade_date=trading_day_of(bar.ts),
+        )
+        fee = Money(commission_detail.total)
+        detail = commission_detail.to_dict()
         self.commission_total += Decimal(fee)
         return fee, detail
 
@@ -482,8 +465,6 @@ class BacktestBroker:
         return abs(Decimal(price) - intended) * multiplier * Decimal(quantity)
 
     def _occupied_margin(self, trade_date: date) -> Decimal:
-        if self._cost_model is None:
-            return ZERO
         total = ZERO
         for position in self.positions.values():
             if position.is_flat():
@@ -508,8 +489,8 @@ class BacktestBroker:
     def _margin_available(
         self, order: Order, price: Price, quantity: Quantity, bar: Bar
     ) -> bool:
-        """开仓前保证金可用性校验；平仓/测试夹具不校验。"""
-        if self._cost_model is None or order.offset is not Offset.OPEN:
+        """开仓前保证金可用性校验；平仓不校验。"""
+        if order.offset is not Offset.OPEN:
             return True
         instrument = self._instrument(order.contract, order.symbol)
         if instrument is None:
@@ -538,15 +519,13 @@ class BacktestBroker:
         return equity - occupied >= Decimal(required) + Decimal(fee)
 
     def _update_margin_peak(self, bar: Bar) -> None:
-        if self._cost_model is None:
-            return
         self.margin_peak = max(
             self.margin_peak, self._occupied_margin(trading_day_of(bar.ts))
         )
 
     def cost_summary(self, *, roll_cost: Decimal = ZERO) -> dict[str, object]:
-        """报告 cost 块（设计 §7）；缺口径时明确标注，不填 0 冒充。"""
-        profiles = tuple(self._cost_model.profiles) if self._cost_model is not None else ()
+        """报告 cost 块（设计 §7）。"""
+        profiles = tuple(self._cost_model.profiles)
         capital = Decimal(self.initial_capital)
         utilization = (
             (Decimal(self.margin_peak) / capital * Decimal("100")).quantize(Decimal("0.01"))
@@ -554,11 +533,7 @@ class BacktestBroker:
             else ZERO
         )
         return {
-            "snapshot_hash": (
-                cost_snapshot_hash(self._cost_model)
-                if self._cost_model is not None
-                else "NOT_APPLICABLE"
-            ),
+            "snapshot_hash": cost_snapshot_hash(self._cost_model),
             "profile_versions": [
                 {
                     "symbol": profile.symbol,
@@ -571,9 +546,7 @@ class BacktestBroker:
             "commission_mode": profile_report_value(profiles, "commission_mode", enum=True),
             "broker_per_lot_fee": profile_report_value(profiles, "broker_per_lot_fee"),
             "commission_total": str(self.commission_total),
-            "slippage_mode": (
-                self._cost_model.slippage.mode.value if self._cost_model is not None else "LEGACY_TEST"
-            ),
+            "slippage_mode": self._cost_model.slippage.mode.value,
             "slippage_total": str(self.slippage_total),
             "roll_cost": str(roll_cost),
             "margin_peak": str(self.margin_peak),
