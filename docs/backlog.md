@@ -33,6 +33,7 @@
 | B-017 | W-MA-F 多账号真实链路验收（SimNow + 真实券商） | **PARTIAL（双账号切换 PASS；带仓/实盘 BLOCKED；真实券商 DEFERRED）** | backend/test | 带仓段：需真实持仓 + 完整交易窗口；真实券商段：接入两个真实券商账号后 | **双账号切换已验证**：`20261118/intraday-accounts` 318↔1458 真实切换、md 会话建立/退订、1458 CTP tick、行情/持仓按账号隔离、容量 4/preflight OK。**BLOCKED（带仓 retained/保护/减仓/撤单/断线）**：日盘 1458 对账超时、118 窗口关闭，未造仓（未创建实例/未下单，避免真实风险）；不判代码失败。真实券商段 DEFERRED。证据 `20261118/intraday-accounts/` |
 | F-10 | 人工平仓异步任务真实 CTP 验收 | DONE | backend/test | — | **PASS**：2026-11-12 SimNow 331 实盘仿真 rb2701 开 1 手 @3027 FILLED → `POST /api/trading/close-tasks` 202 → 平仓 FILLED @3025 → 331 持仓 1→0，任务 COMPLETED；重复提交 409 `CLOSE_NOT_AVAILABLE` 无第二笔委托；不自动撤单；清理后 318 active。switch-preflight 修复后 318 有 2 个 BROKER 持仓时返回 2/available=true。F-10 定向 E2E 4 passed、UI 签收 PASS。证据 `backend/data/acceptance/20261112/f10-real-ctp/`、`f10-ui/`、`f10/`；永久口径见 `inventory.md §8.7`、`system-trading.md` 第 31–36 条 |
 | B-018 | 结算每日自动导入（柜台拉取） | BLOCKED | backend/product | 正式柜台提供 `ReqQrySettlementInfo` 内容，或拿到外部结算单（文件/接口） | **2026-11-19 探针**：SimNow 7x24 前置 2026-11-11～11-19 连续 9 天 `ReqQrySettlementInfo` 返回 `ErrorID=0` 但 `Content` 为空，无结算单可拉取，自动导入当前不可行；保留手动文件导入 + 15:05 自动持仓快照（非正式结算单）。历史行 `settlements.id=396`（2026-11-11）`settlement_positions=NULL`（`source_missing`）保留不删除、不回填，该日 CTP 探针无历史。不判代码失败；口径见 `inventory.md §8.10`、`settlements.md` |
+| B-019 | CTP 行情 / CTP bar / 策略选源 / 保护单回退（CTP-A～E，F-80 扩展） | **PARTIAL（代码/离线完成；真实 T3 未做；R0 未跑）** | backend/frontend/test | 真实 CTP 交易时段 + 标准仿真账号 + 可控断线环境 | **代码完成**：`md.bar.ctp.*` 源频道/MD 健康键、canonical 仲裁 + Parquet `source`（只补缺不覆盖）、LIVE 策略 CTP 优先/TQ 回退 `bar_source`、无 bar 暂停、保护单 MD/TD 独立健康 + TQ≤5s reduce-only、前端来源徽标。**门禁**：R1 2814 passed / MIG 77 / CTP-E E2E 6 / `vue-tsc`。**未做**：AC-CTP-17 真实 CTP T3、断线恢复注入、标准仿真交易时段联调；**R0 未跑**。设计页 `docs/features/ctp-market-data-design.md` 仍在。口径：SimNow 仿真 bar `canonical_eligible=false` 不落正式历史（7x24 仅调试）、生产历史 真实 CTP>TQ>TDX、不做交易资格表（无资格品种行情 CTP 优先/TQ 回退，下单由券商/CTP 拒绝）。**R1/MIG/E2E 不等于 T3，不判代码失败** |
 
 ### 1.1 B-005 综合 soak 范围（2026-11-14 重定义）
 
@@ -101,7 +102,7 @@
 
 ### 1.4 待真实环境验收（T3 / BLOCKED / EXTERNAL）
 
-> 用途：集中登记「离线/代码完成、只差真实环境证据」的项，替代原设计页（已删除，永久口径见 `system-trading.md`「自动移仓（RollPlan）」「交易成本模型（CostProfile）」）。
+> 用途：集中登记「离线/代码完成、只差真实环境证据」的项。换月/成本永久口径见 `system-trading.md`「自动移仓（RollPlan）」「交易成本模型（CostProfile）」（原设计页已删除）；**CTP 行情设计页 `docs/features/ctp-market-data-design.md` 仍在（DRAFT），真实 T3 见 T3-CTP**。
 > **状态原则**：外部条件不可得（交易时段/真实结算单/第二真实账号/券商账号）记 `BLOCKED` 或 `DEFERRED`，**不判代码失败**；数据源不可得可书面 `EXEMPT`。R1/MIG/E2E/已提交/已部署/SIM dry-run **一律不等于 T3**；P0 跳过需用户书面同意。
 
 | ID | 项 | 原编号/关键场景 | 状态 | owner | 触发条件 | 判定/证据要求 |
@@ -109,6 +110,7 @@
 | T3-ROLL | 换月真实链路 T3 | **W-RC-R20～R28** | **OPEN（未执行；待交易时段）** | backend/test | 交易时段 + 真实/受控主力切换 + SIM 账号 | **R20** SIM 受控移仓（含系统外仓有均价）预检 OK→平旧/开新成交→保护单价差迁移→`COMPLETED`；**R21** 真实主力自然切换（窗口不配合记 BLOCKED，禁止伪造切换）；**R22** 部分成交/拒单/断线按普通风险处理、不重复下单、保护恢复；**R23** retained 账号不自动移仓 + P1；**R24** 移仓日结算单核对 `roll_cost` 手续费差异 <5% 或说明、保证金 vs `CurrMargin` 偏差告警符合预期；**R25** 清场 `orders` 活动委托=0、测试仓=0；**R26** 超限缩量（旧仓全平、新仓=上限、旧合约 0 仓）；**R27** 系统外仓无均价 `COST_UNKNOWN` 不迁移 / 外部保护单 P1；**R28** 16:30 只建计划、首笔委托在目标 bar 附近。证据 `backend/data/acceptance/<日期>/roll-*`。**账号隔离 T3**（R12 真实侧）**BLOCKED**：需第二 active/真实双账号带仓 |
 | T3-COST | 成本真实结算单校准 + T3 | **RC-E / W-RC-C17**（含 **C09** 旧任务清理） | **OPEN（RC-E/C17 未做；C09 待用户授权）** | product/backend/test | 拿到真实结算单样例（≥3 活跃品种） | 导入结算单→生成 `BROKER_SETTLEMENT` 草稿→人工发布→重跑回测；至少 3 品种 `source=BROKER_SETTLEMENT`，数值与结算单汇总**差异 <5% 或说明原因**；节假日保证金按交易所规则核对；`publish-settlement` 端点需补齐。**C09 旧回测任务清理需用户授权删除测试数据**，未授权前不自行删。外部输入不可得记 BLOCKED/EXEMPT |
 | T3-WMAF | 多账号真实 CTP 验收 | **W-MA-F / B-017** | **PARTIAL（双账号切换 PASS；带仓/实盘 BLOCKED；真实券商 DEFERRED）** | backend/test | 带仓段需真实持仓 + 完整交易窗口；真实券商段需接入两个真实券商账号 | 已验证：`20261118/intraday-accounts` 318↔1458 真实切换、md 会话建立/退订、1458 CTP tick、行情/持仓按账号隔离、容量 4/preflight OK。剩余 **W-MA-11**（A/B 切换后 A 保护单仍在 A 会话、A OPEN 被拒、A 平仓成功）、**W-MA-12**（retained 行情持续更新）、**W-MA-13**（断线恢复/保护保持）、**W-MA-14**（页面展示）；BLOCKED 期间不判代码失败 |
+| T3-CTP | CTP 行情 / CTP bar / 策略选源 / 保护单回退真实 T3 | **CTP-A～E / AC-CTP-17** | **OPEN（未执行；待真实 CTP 交易时段）** | backend/test | 交易时段 + 真实/标准仿真 CTP 账号 + 可控断线环境 | 证据目录 `backend/data/acceptance/<日期>/ctp-md/`：canonical 源切换（CTP→TQ 回退）、LIVE 策略 `bar_source` 落库、无 bar 暂停、保护单 TD/MD 独立健康与 TQ≤5s reduce-only/P0、断线恢复不重复下单、SimNow 仿真 bar 不入正式历史；**R0 全量一次**。**不得用 R1/MIG/CTP-E E2E 6 冒充 T3**；设计页仍为 `docs/features/ctp-market-data-design.md` |
 
 ## 2. P2 优化（不阻塞主账本）
 
