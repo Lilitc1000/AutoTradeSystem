@@ -107,7 +107,7 @@
 - **TQSDK 凭据写权限（F-12，已提交 `021a050`）**：`POST /api/preferences/tq-credentials` 已限制 admin，普通用户 403；读取仅返回掩码。
 - **普通用户看不到 `account_id IS NULL` 的历史行**：订单/成交/结算的历史 NULL 归属行被隔离策略排除（admin 可见）；删除交易账号后历史行也会因置空而“消失”于普通用户视图（`trading.py:316-345、478-505、762-786`）。
 - **账号切换 300s drain 窗口**：停用账号后旧 CTP 会话保留 300s 接收延迟成交，期间新订单立即拒绝；切换瞬间的回报归属以旧会话为准（`trade_gateway.py:88、1038-1075`）。
-- **策略实例启动时绑定账号（W-MA-D 已更新）**：运行中切换激活账号，旧实例转 `DRAINING` 继续减仓/保护、不产生新开仓；仅账号离线时 STOPPED + P0 RiskEvent；回切不自动恢复 RUNNING。这是防串号 + 保护敞口的 fail-closed 设计，不是故障（`strategy_core.py:108-131,320-345`；`live-multi-account-execution-design.md`）。
+- **策略实例启动时绑定账号（W-MA-D 已更新）**：运行中切换激活账号，旧实例转 `DRAINING` 继续减仓/保护、不产生新开仓；仅账号离线时 STOPPED + P0 RiskEvent；回切不自动恢复 RUNNING。这是防串号 + 保护敞口的 fail-closed 设计，不是故障（`strategy_core.py:108-131,320-345`；口径见 `system-trading.md`「多账号在线执行（W-MA）」）。
 
 ### 运维与数据
 

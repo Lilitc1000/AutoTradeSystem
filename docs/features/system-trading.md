@@ -1,5 +1,5 @@
 # 交易链路系统行为基线
-状态：2026-11-14 按当前代码事实更新；W12-D 全量门禁 PASS（R0 1661、R1b 421）；**B-001 真实撤单、B-002 探针建仓→系统平仓、B-006 CFFEX/INE 正式时段均已 PASS**；F-10 人工平仓异步 **DONE/PASS**（UI/任务/定向 E2E PASS + 真实 CTP 2026-11-12 验证）；**F-80 行情源权威与执行隔离：已提交 `4dfdb60`（reviewer/UI PASS）**，永久口径见本文「执行行情源（F-80）」与 `inventory.md §8.8/§8.9`；**P2-01/P2-02 admin 多账号收口 DONE（`b24836e`）、P2-03 请求超时 DONE（`cb05621`）**；**W-MA 多账号在线执行已提交（`bcfb99f`+`3b9067c`），摘要见本文「多账号在线执行（W-MA）」**
+状态：2026-11-14 按当前代码事实更新；W12-D 全量门禁 PASS（R0 1661、R1b 421）；**B-001 真实撤单、B-002 探针建仓→系统平仓、B-006 CFFEX/INE 正式时段均已 PASS**；F-10 人工平仓异步 **DONE/PASS**（UI/任务/定向 E2E PASS + 真实 CTP 2026-11-12 验证）；**F-80 行情源权威与执行隔离：已提交 `4dfdb60`（reviewer/UI PASS）**，永久口径见本文「执行行情源（F-80）」与 `inventory.md §8.8/§8.9`；**P2-01/P2-02 admin 多账号收口 DONE（`b24836e`）、P2-03 请求超时 DONE（`cb05621`）**；**W-MA 多账号在线执行已提交（`bcfb99f`+`3b9067c`），摘要见本文「多账号在线执行（W-MA）」**；**自动移仓 RollPlan 已实现并部署 SIM（`46e2bdf`/`258154f`/`8a1c39a`，迁移 `c7d8e9f0a1b2`）、交易成本模型离线批次完成（迁移 `a9b8c7d6e5f4`），永久口径见本文「自动移仓（RollPlan）」「交易成本模型（CostProfile）」，真实环境验收待办见 `backlog.md §1.4`**
 > **2026-11-17 行情链路按当前代码更新（未提交）**：CTP 不发布 `md.bar`；快照 TTL 600s→14 天并新增 `closed` 质量（收盘可展示、不可执行，`stale` 仅盘中）；MANUAL_VIEW 默认 TTL 60s/前端 30s 续租，无固定 `rb2701` bootstrap，无权限如实展示。
 
 > 本文件由 test 角色从代码与运行态 OpenAPI 反向生成（2026-11-05），**描述现状，不描述愿望**。
@@ -24,7 +24,9 @@
 9. 重启恢复：trade_gateway 重启/断线后的订单/成交/持仓补拉、保护单恢复、重启 `CANCELLED` 审计缺口。
 10. 手续费：`commission_source` 现状与 `B-003 EXEMPT` 的限制。
 11. 执行行情源（F-80）：TQ/CTP 分源、账号级 CTP 快照、`quote_unavailable` fail-closed、快照 TTL 14 天与 `closed` 收盘语义、动态订阅（含 MANUAL_VIEW 短租）与账号 **CTP 服务窗口** profile（`trade_accounts.ctp_session_profile`，同管行情+交易连接）。CTP 不发布 `md.bar`，bar 唯一源 tq_stream。永久规则见 `inventory.md §8.8/§8.9`；旧临时设计页 `f80-md-last-authority-design.md` 已删除。
-12. 多账号在线执行（W-MA）：active + retained 并存、DRAINING 实例、retained 会话 OPEN 门控与只减仓放行、`md_gateway` 多账号行情会话。摘要见本文「多账号在线执行（W-MA）」；完整设计见 `live-multi-account-execution-design.md`，行情分源永久口径见 `inventory.md §8.8/§8.9`。
+12. 多账号在线执行（W-MA）：active + retained 并存、DRAINING 实例、retained 会话 OPEN 门控与只减仓放行、`md_gateway` 多账号行情会话。永久口径见本文「多账号在线执行（W-MA）」，行情分源永久口径见 `inventory.md §8.8/§8.9`。
+13. 自动移仓（RollPlan）：16:30 validated 事件判定、下一可交易 bar 执行、先平旧后开新、保护单价差迁移、系统外仓均价纳入。永久口径见本文「自动移仓（RollPlan，2026-11-21）」；真实 T3 待办见 `backlog.md §1.4`。
+14. 交易成本模型（CostProfile）：版本化费率/保证金/滑点，回测与实盘共用 `CostModel` 单一出口。永久口径见本文「交易成本模型（CostProfile，2026-11-21）」；真实结算单校准待办见 `backlog.md §1.4`。
 
 ### 执行行情源（F-80，2026-11-13）
 
@@ -60,14 +62,42 @@
 
 ### 多账号在线执行（W-MA，2026-11-14）
 
-摘要（完整设计见 `docs/features/live-multi-account-execution-design.md`；实施状态见 `docs/agents/product.md` W-MA 行；行情分源口径见 `inventory.md §8.8/§8.9`）：
+（实施状态见 `docs/agents/product.md` W-MA 行；行情分源口径见 `inventory.md §8.8/§8.9`；真实链路验收见 `backlog.md §1.4`）：
 
 - **active + retained 并存**：切换账号不再要求先停旧实例。新账号为 active（新单默认）；旧账号若仍有敞口（持仓 / 保护单 / CLOSE PENDING / 未完成委托）转 retained，继续在线执行减仓、撤单、保护单触发、对账、日切与结算。retained 是派生状态、不落库，由 `AccountRuntimeRegistry` 统一判定；判定查询失败按 `retained=true` 保守保留并限频告警。
 - **DRAINING 实例**：旧账号绑定的策略实例转 `DRAINING`，不再产生新 OPEN 意图；切换时取消旧账号未执行的 OPEN/UNKNOWN PENDING，保留 CLOSE（减仓）与保护单。回切不自动恢复 RUNNING。
 - **retained 会话**：`trade_gateway` 保留旧账号会话；新开仓/非减仓拒绝（OPEN 拒绝），只减仓、撤单、保护单、对账放行；无 retained 敞口的旧账号才进入 300s drain 窗口。账号 disabled/删除时硬关闭会话并写 P1。
 - **多账号行情**：`md_gateway` 单进程内按账号建独立 CTP md 会话（独立 `flow_dir`/worker/订阅），容量默认 4，超限 fail-closed；`md:last` 仍 TQ-only，CTP 快照仍按 `account_id + contract` 隔离，不为 retained 新建行情账号。
 - **切换预检**：`switch_preflight` 返回 retained/容量与 `blocked_reason`；服务端复核 owner 与 md 会话容量（超限 409、判定未知 422），禁止用“只知道 target”的低估放行。
-- **状态**：W-MA-A/B/C/D 已提交；W-MA-E 前端 + Vitest + E2E 完成（`accounts_retained`/`accounts_switch_retained` 5 passed，`ecd9e0b`）；W-MA-F SimNow 双账号真实链路待验（B-017），真实券商段 DEFERRED。
+- **状态**：W-MA-A/B/C/D 已提交；W-MA-E 前端 + Vitest + E2E 完成（`accounts_retained`/`accounts_switch_retained` 5 passed，`ecd9e0b`）；W-MA-F SimNow 双账号真实链路待验（B-017），真实券商段 DEFERRED。双账号切换 318↔1458 真实 PASS（`20261118/intraday-accounts`：md 会话建立/退订、1458 CTP tick、行情/持仓按账号隔离）；带仓 retained/保护/减仓/撤单/断线仍待验，见 `backlog.md §1.4`。
+
+### 自动移仓（RollPlan，2026-11-21）
+
+> 永久口径（原设计页已删除）。实现：`46e2bdf`（后端）/`258154f`（前端 `/rolls`）/`8a1c39a`（换月后 CLOSE 按 ownership 合约报单）；迁移 `c7d8e9f0a1b2`。真实 T3 未验，待办见 `backlog.md §1.4`。
+
+- **触发唯一**：事件源为 16:30 maintenance 刷新/校验后的 `roll_events_validated`（`verified=true`、`validation=ok`、`ts` 属最近已收盘交易日），且与 `main_contract_service.resolve(symbol)` 一致。未验证/文件缺失/校验失败/矛盾 → 不生成计划，写 P1 `ROLL_VALIDATED_UNAVAILABLE`；盘中采样只作校验与观测，不触发。
+- **时序**：16:30 只判定并建 `RollPlan`（`WAITING_EXEC_BAR`），**不在收盘后立即下单**；执行在事件后第一个可交易 1m final bar 的 `open`；实盘成交允许晚于该 bar，但不市价追单、不补历史 bar。执行窗口由 `trading_calendar` + 品种 session + 账号 `ctp_session_profile` 决定。
+- **强制顺序**：等执行 bar → 撤旧保护 → 平旧 → 开新 → 重建保护 → ownership 迁移 → `COMPLETED`。旧腿未全部成交（或未确认撤单）前禁止开新；任何时刻该品种同向净敞口不得超过移仓前。终态仅 `COMPLETED`/`MANUAL_REQUIRED`/`CANCELLED`。
+- **归属**：策略仓按活动 `strategy_position_ownership.remaining_qty` 精确搬迁并更新同一行；平旧成交**不递减** `remaining_qty`（记 `closed_for_roll_qty`），开新成交后 `contract=new`、`remaining_qty=策略组实际开新量`。手工仓/系统外仓统一按非策略账号仓搬迁，**不创建 ownership**。系统外仓以 `broker_positions` 的合约/方向/数量/**柜台均价**识别：有均价按 `BROKER_AVG` 纳入，均价缺失标 `COST_UNKNOWN` 不自动迁移并转人工；外部终端保护单系统不可见，不迁移、只 P1 告警/人工，不得声称已迁移。
+- **超限缩量**：旧仓全平，新仓 ≤ 策略单品种上限，差额记 `ROLL_REDUCED_BY_POSITION_LIMIT`；不把剩余留在旧合约、不超限补开。
+- **保护单**：按**价差**迁移，`新触发价 = 新仓成交均价 + (旧触发价 − 旧仓开仓基准价)`（旧基准价优先柜台均价）；OCO 整组同成同败；tick 未对齐/越过允许范围/基准价缺失 → 不迁移、恢复旧单并 `MANUAL_REQUIRED`；开新后保护重建失败 = 裸仓 P0 `ROLL_PROTECTIVE_REBUILD_FAILED` 并暂停该实例新开仓。
+- **retained 账号不自动移仓**（开新会被 Router 拒绝），写 P1 `ROLL_RETAINED_SKIPPED`，只允许人工平旧。
+- **失败与幂等**：拒单/部分成交/断线/对账未过复用普通开/平仓风险处理，有限重试后转人工或停实例；幂等键由 `plan_id` 派生；重启从 DB + 柜台快照重建、先对账，无法判定转 `MANUAL_REQUIRED`。策略门控：`rolling_plan_id` 非空期间该实例对该品种 OPEN/CLOSE 意图返回 `ROLL_IN_PROGRESS`。
+- **同源与成本**：回测与实盘共用 domain `RollPolicy`（16:30 决策、执行 bar、数量/方向、价差保护单、超限缩量）；平旧/开新按 `CostProfile` 计费，报告/计划单列 `roll_cost`。
+- **接口/表**：`roll_plans`/`roll_legs`、`protective_orders.roll_plan_id/roll_source_protective_id`、`strategy_position_ownership.rolling_plan_id`/`closed_for_roll_qty`；`GET/POST /api/rolls` 与 `retry`/`manual-resolve`/`cancel`，`dry_run` 只返回预检。
+
+### 交易成本模型（CostProfile，2026-11-21）
+
+> 永久口径（原设计页已删除）。实现：A1/B1/B2/A2/C1/C2/D 离线批次完成（R1 2678、MIG 72、成本页 E2E 10、回测成本 E2E 4、`vue-tsc`），迁移 `a9b8c7d6e5f4`；真实结算单校准未做，待办见 `backlog.md §1.4`。
+
+- **单一出口**：`CostModel` 是唯一实现点（经典回测、IR/CODE 回测、实盘 R-10/保证金校验、移仓成本共用），禁止在 broker/executor 复制公式；金额一律 `Decimal`，乘数必须来自 `Instrument.multiplier`。
+- **默认口径**：手续费 = 交易所标准 + 0.01 元/手（按额模式先算成交额再加 0.01 元/手）；保证金默认交易所标准、不加收；滑点默认 0（可配 `TICKS`/`BPS`）；节假日保证金按交易所公告/规则，回测与实盘同源。旧回测任务不保留 legacy 1 tick/10 元兼容。
+- **版本化与可复现**：`instrument_cost_profiles(symbol, effective_from)` 唯一，同 symbol 取 `effective_from <= trade_date` 的最新版本；回测启动冻结全部 profile 版本 + 滑点参数到 `backtest_runs.request.cost_snapshot`，报告引用同一快照并披露 `source`/版本/成本合计/保证金峰值。
+- **source 语义**：`EXCHANGE_DEFAULT`（交易所标准近似）/`MANUAL`（手工近似）/`BROKER_SETTLEMENT`（经真实结算单校准）。seed 覆盖 registry 全 86 品种（21 `EXCHANGE_DEFAULT` + 65 `MANUAL` 近似，`effective_from=2020-01-01`），近似行不得标 `EXCHANGE_DEFAULT`；未经结算单校准时报告只作相对比较，禁止对外宣称"逐笔实盘同源"。
+- **同源边界**：同源指费率配置/计算公式同源，不指逐笔金额同源——CTP 成交回报无 `Commission`（B-003 EXEMPT），实盘金额以柜台/结算单为权威，禁止从 profile 反推写入 `trades.commission`。
+- **实盘校验**：R-10 与出口使用 profile 保证金率；估算 vs 柜台 `CurrMargin` 偏差 >10% 写 P1 `MARGIN_ESTIMATE_DRIFT`（只告警，柜台权威）。
+- **结算校准**：结算单导入后只生成 `BROKER_SETTLEMENT` **草稿候选版本**，须人工在成本配置页确认发布，不自动覆盖（费率影响风控）；`publish-settlement` 端点与 ≥3 品种校准未实现，属待验项。
+- **验收门槛**：至少 3 个活跃品种 `source=BROKER_SETTLEMENT`，与结算单汇总差异 <5% 或说明原因；节假日保证金按交易所规则核对（`backlog.md §1.4`）。
 
 ### 数据来源与关键键
 
