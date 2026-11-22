@@ -129,10 +129,21 @@ E2E 按目标环境拆成两条 lane，**真实行情/CTP 不再硬塞隔离栈*
 > **5 passed**，`keepalive_soak.spec.ts`（6.0m）与 `worker_soak.spec.ts`（11.4m）真实 lane 各 1 passed
 > （证据 `backend/data/acceptance/20261120/*`）。**仍 OPEN**：`@ctp` 交易柜台 lane 未在真实 CTP 窗口实跑，
 > 不得把 `--list`、隔离 lane 结果或真实行情 lane 结果当成真实 CTP 链路验收证据。
+>
+> **隔离 lane 全量门禁（2026-11-22）**：`--grep-invert "@real-feed|@ctp"` 全量 **172 passed / 3 skipped /
+> 0 failed（7.2m）**，证据 `backend/data/acceptance/20261122/e2e-isolated`（提交 `f3c4c0a` 配套代码）。
+> 为使其可作离线门禁补齐的基建：① 截图统一 `shot_dir.ts` → `/tmp/e2e-shots`，EACCES 归零；
+> ② e2e compose 增 `backtest_worker_e2e` 与 `seed_e2e_cost_history.py`，`run_e2e.sh` 启动 worker，
+> `backtest.spec.ts` 通过；③ 修 accounts/strategies/risk/workbench 等旧 fixture（A 类）。
+> **离线门禁 = 隔离 lane 全绿**；真实链路（`@real-feed`/`@ctp`）不进离线门禁。
+> **C 类缺口（仍需真实/隔离基建）**：`trade_gateway_e2e`/`md_gateway_e2e`/`strategy_core_e2e`
+> 三个独立网关测试栈未建，需 fake CTP/测试账号/隔离栈，故交易与行情网关链路仍只能走真实 lane。
 
-- 现有 spec 在 `frontend/tests/e2e/`（当前 25 个 `*.spec.ts`、136 个 `test()`；数量变化时同步本节）。
-  2026-11-13 实测：`find frontend/tests/e2e -name '*.spec.ts' | wc -l` → 23；
-  `grep -RhoE '\btest(\.(skip|only|fixme))?\(' frontend/tests/e2e/*.spec.ts | wc -l` → 131。
+- 现有 spec 在 `frontend/tests/e2e/`（当前 42 个 `*.spec.ts`、205 个 `test()`；数量变化时同步本节）。
+  2026-11-22 实测：`find frontend/tests/e2e -name '*.spec.ts' | wc -l` → 42；
+  `grep -RhoE '\btest(\.(skip|only|fixme))?\(' frontend/tests/e2e/*.spec.ts | wc -l` → 205。
+  `@real-feed` 标签 **7 用例 / 3 文件**（`market_quotes.spec.ts`、`keepalive_soak.spec.ts`、`worker_soak.spec.ts`）；
+  `@ctp` 标签当前 **0 用例**（真实 CTP lane 仍 OPEN，见 `backlog.md §1.4 T3-CTP`）。
   W12-C2 新增 `strategies-risk.spec.ts`（4 用例）；正式 E2E 只跑 `strategies.spec.ts + strategies-risk.spec.ts` = 8 passed。
 
 ## 验收惯例
