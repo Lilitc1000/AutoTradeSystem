@@ -91,10 +91,10 @@ test.describe("S-06 更新止损价", () => {
     await page.getByTestId("protective-update-next").click();
 
     // 二次确认：对象 + 动作 + 旧价→新价（V12）
-    await expect(page.getByTestId("protective-confirm-summary")).toContainText("2900 → 2910");
+    await expect(page.getByTestId("protective-confirm-summary")).toContainText("2,900 → 2,910");
     await page.getByRole("button", { name: "确认更新" }).click();
 
-    await expect(page.getByTestId("protective-row")).toContainText("2910");
+    await expect(page.getByTestId("protective-row")).toContainText("2,910");
     expect(mock.state.lastProtectivePatch).toEqual({ trigger_price: "2910" });
   });
 
@@ -129,7 +129,7 @@ test.describe("S-06 更新止损价", () => {
 
     // 取消后列表仍为旧值（失败保留旧值）
     await page.getByRole("button", { name: "取消" }).click();
-    await expect(page.getByTestId("protective-row")).toContainText("2900");
+    await expect(page.getByTestId("protective-row")).toContainText("2,900");
   });
 
   test("旧 trailing 数据只读可撤，无更新入口", async ({ page }) => {
@@ -264,8 +264,8 @@ test.describe("S-06 撤销与 OCO 组更新", () => {
     await page.getByTestId("protective-oco-next").click();
 
     await expect(page.getByTestId("protective-confirm-summary")).toContainText("OCO 组 oco-e2e-1");
-    await expect(page.getByTestId("protective-confirm-summary")).toContainText("止损 2900 → 2890");
-    await expect(page.getByTestId("protective-confirm-summary")).toContainText("止盈 3100 → 3110");
+    await expect(page.getByTestId("protective-confirm-summary")).toContainText("止损 2,900 → 2,890");
+    await expect(page.getByTestId("protective-confirm-summary")).toContainText("止盈 3,100 → 3,110");
     await shot(page, "s06-oco-confirm");
     await page.getByRole("button", { name: "确认更新" }).click();
 
@@ -273,8 +273,8 @@ test.describe("S-06 撤销与 OCO 组更新", () => {
       stop_loss_price: "2890",
       take_profit_price: "3110",
     });
-    await expect(page.getByTestId("protective-row").nth(0)).toContainText("2890");
-    await expect(page.getByTestId("protective-row").nth(1)).toContainText("3110");
+    await expect(page.getByTestId("protective-row").nth(0)).toContainText("2,890");
+    await expect(page.getByTestId("protective-row").nth(1)).toContainText("3,110");
   });
 
   test("OCO 组更新失败：提示未生效与下一步，保留旧值", async ({ page }) => {
@@ -310,8 +310,8 @@ test.describe("S-06 撤销与 OCO 组更新", () => {
       .filter({ hasText: "确认更新触发价" })
       .getByRole("button", { name: "取消" })
       .click();
-    await expect(page.getByTestId("protective-row").nth(0)).toContainText("2900");
-    await expect(page.getByTestId("protective-row").nth(1)).toContainText("3100");
+    await expect(page.getByTestId("protective-row").nth(0)).toContainText("2,900");
+    await expect(page.getByTestId("protective-row").nth(1)).toContainText("3,100");
   });
 });
 
@@ -422,7 +422,7 @@ test.describe("S-05 K 线拖线与账号切换", () => {
     const modal = page.getByTestId("protective-drag-confirm-modal");
     await expect(modal).toBeVisible();
     await expect(page.getByTestId("protective-drag-confirm-summary")).toContainText("rb2701");
-    await expect(page.getByTestId("protective-drag-confirm-summary")).toContainText("止损价：2990 →");
+    await expect(page.getByTestId("protective-drag-confirm-summary")).toContainText("止损价：2,990 →");
     await shot(page, "s05-kline-drag-confirm-dark");
 
     // 取消 → 线回弹到真实价格（先等确认框完全关闭，再切主题，避免遮罩拦截顶栏）
@@ -485,7 +485,7 @@ test.describe("S-05 K 线拖线与账号切换", () => {
     await dragProtectiveLine(page, 18, 7);
     await expect(dragModal).toBeVisible();
     await expect(page.getByTestId("protective-drag-confirm-summary")).toContainText(
-      "止损价：2990 →",
+      "止损价：2,990 →",
     );
     await shot(page, "p1-manual-line-still-draggable");
     await page.getByRole("button", { name: "取消" }).click();
