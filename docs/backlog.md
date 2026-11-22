@@ -109,9 +109,9 @@
 |---|---|---|---|---|---|---|
 | T3-ROLL | 换月真实链路 T3 | **W-RC-R20～R28** | **OPEN（未执行；待交易时段）** | backend/test | 交易时段 + 真实/受控主力切换 + SIM 账号 | **R20** SIM 受控移仓（含系统外仓有均价）预检 OK→平旧/开新成交→保护单价差迁移→`COMPLETED`；**R21** 真实主力自然切换（窗口不配合记 BLOCKED，禁止伪造切换）；**R22** 部分成交/拒单/断线按普通风险处理、不重复下单、保护恢复；**R23** retained 账号不自动移仓 + P1；**R24** 移仓日结算单核对 `roll_cost` 手续费差异 <5% 或说明、保证金 vs `CurrMargin` 偏差告警符合预期；**R25** 清场 `orders` 活动委托=0、测试仓=0；**R26** 超限缩量（旧仓全平、新仓=上限、旧合约 0 仓）；**R27** 系统外仓无均价 `COST_UNKNOWN` 不迁移 / 外部保护单 P1；**R28** 16:30 只建计划、首笔委托在目标 bar 附近。证据 `backend/data/acceptance/<日期>/roll-*`。**账号隔离 T3**（R12 真实侧）**BLOCKED**：需第二 active/真实双账号带仓 |
 | T3-COST | 成本真实结算单校准 + T3 | **RC-E / W-RC-C17**（含 **C09** 旧任务清理） | **OPEN（RC-E/C17 未做；C09 已完成）** | product/backend/test | 拿到真实结算单样例（≥3 活跃品种） | 导入结算单→生成 `BROKER_SETTLEMENT` 草稿→人工发布→重跑回测；至少 3 品种 `source=BROKER_SETTLEMENT`，数值与结算单汇总**差异 <5% 或说明原因**；节假日保证金按交易所规则核对；`publish-settlement` 端点需补齐。**C09 旧回测任务清理已完成（2026-11-22，用户授权）**：旧任务数据（`backtest_runs`/trades/Parquet/Redis）已删除，不保留 410/归档；`/api/backtest/runs/{id}/equity` 去掉从 `report.equity_curve` 回退旧任务的分支，只读 Parquet，定向 43 passed。**C09 完成不等于 RC-E/C17 完成**：真实结算单校准与 T3 仍 OPEN。外部输入不可得记 BLOCKED/EXEMPT |
-| T3-WMAF | 多账号真实 CTP 验收 | **W-MA-F / B-017** | **PARTIAL（双账号切换 PASS；带仓/实盘 BLOCKED；真实券商 DEFERRED）** | backend/test | 带仓段需真实持仓 + 完整交易窗口；真实券商段需接入两个真实券商账号 | 已验证：`20261118/intraday-accounts` 318↔1458 真实切换、md 会话建立/退订、1458 CTP tick、行情/持仓按账号隔离、容量 4/preflight OK。剩余 **W-MA-11**（A/B 切换后 A 保护单仍在 A 会话、A OPEN 被拒、A 平仓成功）、**W-MA-12**（retained 行情持续更新）、**W-MA-13**（断线恢复/保护保持）、**W-MA-14**（页面展示）；BLOCKED 期间不判代码失败 |
+| T3-WMAF | 多账号真实 CTP 验收 | **W-MA-F / B-017** | **PARTIAL（双账号切换 PASS；带仓/实盘 BLOCKED；真实券商 DEFERRED；W-MA-E 前端已 VD）** | backend/test | 带仓段需真实持仓 + 完整交易窗口；真实券商段需接入两个真实券商账号 | 已验证：`20261118/intraday-accounts` 318↔1458 真实切换、md 会话建立/退订、1458 CTP tick、行情/持仓按账号隔离、容量 4/preflight OK。**W-MA-E（前端运行态/切换预检）已于 2026-11-22 由 `20261122/wma-e` 真实后端 E2E 升 VD**（定向 5 passed、受影响 29 passed、全量隔离 191 passed/3 skipped/0 failed；改隔离栈 `autotrade_test` 真实 API/DB，删除账号域 mock；柜台持仓 Redis/真实 CTP 双账号未伪装）。剩余 **W-MA-11**（A/B 切换后 A 保护单仍在 A 会话、A OPEN 被拒、A 平仓成功）、**W-MA-12**（retained 行情持续更新）、**W-MA-13**（断线恢复/保护保持）、**W-MA-14**（页面展示的真实会话状态）与 W-MA-A/B/C/D 的真实双账号 CTP/柜台持仓证据；BLOCKED 期间不判代码失败 |
 | T3-CTP | CTP 行情 / CTP bar / 策略选源 / 保护单回退真实 T3 | **CTP-A～E / AC-CTP-17** | **OPEN（未执行；待真实 CTP 交易时段）** | backend/test | 交易时段 + 真实/标准仿真 CTP 账号 + 可控断线环境 | 证据目录 `backend/data/acceptance/<日期>/ctp-md/`。**逐条剩余项见 §1.4.1**（真实 T3/断线、标准 SimNow 时段、保护单 P0 真实链路、R0、CTP-E 真实证据、AC 留证、口径确认）。**不得用 R1/MIG/CTP-E E2E 6 冒充 T3**。**2026-11-22 状态**：隔离 lane 全量 172 passed 不含 `@ctp`；`@ctp` 标签当前 **0 用例**，真实 CTP 柜台 lane 仍 **OPEN（未实跑）**；建 `trade_gateway_e2e`/`md_gateway_e2e`/`strategy_core_e2e` 隔离栈需 fake CTP/账号（见 G-05 C 类），在此之前不得把离线/隔离 E2E 记为 CTP 验收 |
-| T3-UI-IU | UI 类真实环境补验（保持 IU，离线补证不覆盖） | **U-01/U-07、P2-03/P2-04/P2-08**（原 U-15 已 VD、移出） | **OPEN** | frontend/test | 真实网关（trade/md）+ 真实长耗时链路或可控断线/竞态环境 | 离线 `20261122/ui-iu`（真实浏览器 + 真实后端、5 passed + U-09 定向 1 passed）**只覆盖 R-17.4/5/6、F-22/F-25/F-53、U-09/U-12/U-13/U-14**；`20261122/ui-iu2`（5 passed，仅交易类（下单/平仓）与 start 请求截获）已升级 P2-02、F-23、F-24 → VD；`20261122/f-iu` 已升级 F-08/F-11/F-31/F-32/F-44/F-63/F-70/F-97/F-102/F-107/F-109/F-113 → VD、F-77 → SUPERSEDED。剩余 U-01/U-07（静默刷新/取消真实长耗时）、P2-03/P2-04/P2-08（超时/拒单原因/权益口径边界）**不得据离线证据升级**。**U-15 已于 2026-11-22 由 `20261122/u15-layout` 540/760 真实浏览器 6 passed 升 VD，P-08 540px 留白无复现路径 → `SUPERSEDED`，移出本行** |
+| T3-UI-IU | UI 类真实环境补验（保持 IU，离线补证不覆盖） | **U-01/U-07、P2-03/P2-04/P2-08**（原 U-15 已 VD、移出） | **OPEN** | frontend/test | 真实网关（trade/md）+ 真实长耗时链路或可控断线/竞态环境 | 离线 `20261122/ui-iu`（真实浏览器 + 真实后端、5 passed + U-09 定向 1 passed）**只覆盖 R-17.4/5/6、F-22/F-25/F-53、U-09/U-12/U-13/U-14**；`20261122/ui-iu2`（5 passed，仅交易类（下单/平仓）与 start 请求截获）已升级 P2-02、F-23、F-24 → VD；`20261122/f-iu` 已升级 F-08/F-11/F-31/F-32/F-44/F-63/F-70/F-97/F-102/F-107/F-109/F-113 → VD、F-77 → SUPERSEDED。剩余 U-01/U-07（静默刷新/取消真实长耗时）、P2-03/P2-04/P2-08（超时/拒单原因/权益口径边界）**不得据离线证据升级**。**U-15 已于 2026-11-22 由 `20261122/u15-layout` 540/760 真实浏览器 6 passed 升 VD，P-08 540px 留白无复现路径 → `SUPERSEDED`，移出本行**。**2026-11-22 W-MA-E 已由 `20261122/wma-e` 真实后端 E2E（定向 5 passed、全量隔离 191 passed/3 skipped）升 VD，不属本行；矩阵剩余 IU 7 条均为真实环境项（本行 5 条 + W-MA-A/B/C/D + F-80-B）** |
 
 #### 1.4.1 T3-CTP 剩余项明细（原 CTP 行情设计页已删除，§12/§17 剩余项在此收敛）
 
@@ -129,6 +129,22 @@
 | CTP-DECISION | **口径确认**：CTP bar 宽限 5s、连续性阈值（首 tick 5s/最大间隔 30s）、`tq_stream` 停机时 CTP bar 不落盘、retained 保护单可触发（原 DEV-CTP-03） | OPEN（owner=product） | 用户/product 确认后回写永久文档；未确认前按现有代码默认值执行，不另开代码分支 |
 
 **非目标/边界**：不重写 `md_gateway`/`tq_stream` 架构；不做 CTP 历史 tick 回补；不改变回测/RollPlan/成本模型；不承诺 LIVE 实盘执行能力（`live_execution_capability` 门禁不变）；不做交易资格表。
+
+### 1.5 2026-11-22 验收证据索引
+
+> 只索引证据目录与结论，**不定义需求状态**（状态以 `current.md` 为准）；离线/隔离证据不冒充真实 CTP/长链路验收。
+
+| 证据目录（`backend/data/acceptance/20261122/`） | 内容 | 结果/上限 |
+|---|---|---|
+| `u15-layout/` | 540/760 × 有数据 K 线/分时/空态 6 张截图 + `README.md`/`run.log`；`frontend/tests/e2e/symbol_layout_breakpoints.spec.ts` | **6 passed**；两视口无横滚、绘图区高>200、无未解释底空 → U-15 升 VD；P-08 540px 留白无复现路径 → `SUPERSEDED` |
+| `f-iu/` | 剩余 F 类 IU 离线审计（`README.md`/`run.log`、F-70 五档对齐、F-97 来源标注）；Vitest/E2E `ui_regression_offline.spec.ts` | pytest **157/38/34 passed**、Vitest **127/12 passed**、真实浏览器 F-70/F-97 → F-08/F-11/F-31/F-32/F-44/F-63/F-70/F-97/F-102/F-107/F-109/F-113 **12 条升 VD**，F-77 → `SUPERSEDED` |
+| `ui-iu/` | UI-IU 离线补证：`README.md`、`run.log`、12 张截图；`ui_acceptance_offline.spec.ts` | 首轮 **5 passed** + U-09 修复后定向 **1 passed**；真实浏览器 + 真实后端（无业务 mock）→ R-17.4/5/6、F-22/F-25/F-53、U-09/U-12/U-13/U-14 **10 条升 VD** |
+| `ui-iu2/` | `README.md`、`manifest.json`、截图；真实后端 E2E（仅交易类下单/平仓与 start 请求截获） | **5 passed** → P2-02、F-23、F-24 升 VD；P-27/P2-17/P2-18 关闭 |
+| `e2e-isolated/` | 隔离栈全量门禁日志（`run_isolated_final2.log` 等） | 最新全量 **191 passed / 3 skipped / 0 failed**（早期快照 172 passed/3 skipped，见 `run_isolated_final.log`）；仅离线门禁 |
+| `ctp-ui/` | CTP bar 来源/回退/partial、保护单来源、rolls 详情 1440/900/760 截图 + `command*.txt`/`failures.tsv` | 截图证据齐全；当时全量 **146 passed / 33 failed / 3 skipped**，失败类别均为 `EACCES_HISTORIC_SCREENSHOT`(22) 与真实账号/worker 依赖（7+1+1+1+1），**非本批代码失败**；不作为真实 CTP T3 |
+| `wma-e/` | W-MA-E 真实后端改造：`summary.md` + `01-targeted-real-backend.log`/`02-affected-regression.log`/`03-isolated-full-gate.log` | 定向 **5 passed**、受影响 **29 passed**、全量隔离 **191 passed / 3 skipped / 0 failed**；删除账号域 mock，真实 API/DB → **W-MA-E 升 VD**（W-MA-A/B/C/D/F 真实 CTP/柜台持仓未验） |
+
+> 门禁口径：隔离 E2E 默认排除 `@real-feed`/`@ctp`（`run_e2e.sh`）；真实行情/CTP 走 `run_e2e_real.sh`。**R0 全量本轮未在证据目录留档，按 `test.md` 门禁在提交前执行**；隔离 E2E 通过 ≠ 真实 CTP 验收（见 T3-CTP）。
 
 ## 2. P2 优化（不阻塞主账本）
 
@@ -351,7 +367,7 @@
 > **2026-11-15 回写**：R-11.1/2/4/6、R-17.1/2、P2-01 已升级 `VERIFIED_DONE`；**B6 再升级 R-11.3/11.5/R-17.3；B6.5 再升级 R-11.7/11.8、R-02；B7 再升级 R-20/R-21/R-22/R-24 与 R-11.10**（见 `current.md §0.4`）；**B8 仅把 R-23 拆为 R-23.1～R-23.8，父项与子项均 `MISSING`，未实现**；
 > 本节 D-09 的 7 项浏览器 FAIL 大部分已关闭，剩余项见 D-09。
 > 统计（11-14 快照，动作层未复算）：动作级闭环 **94/313 = 30.0%**；有测试 112/313；有需求归属 154/313；
-> 120 条动作只有页面级覆盖；81 条逐动作 GAP；**11-14 为 38 IU 中 29 条无有效测试；B6.5 后 IU 36、B7 后 IU 35；2026-11-22 UI-IU 首轮后 IU 25、二次补证后 IU 22、U-15 + 剩余 F 类补证后 IU 8（D-07）**。
+> 120 条动作只有页面级覆盖；81 条逐动作 GAP；**11-14 为 38 IU 中 29 条无有效测试；B6.5 后 IU 36、B7 后 IU 35；2026-11-22 UI-IU 首轮后 IU 25、二次补证后 IU 22、U-15 + 剩余 F 类补证后 IU 8、W-MA-E 真实后端补证后 IU 7（D-07）**。
 
 | ID | 项 | 状态 | owner | 触发/下一步 | 证据 |
 |---|---|---|---|---|---|
@@ -361,7 +377,7 @@
 | D-04 | 81 条逐动作 GAP：BT 25、STRATD 27、SYMBOL 13、STRAT 11、ACCT 5 | OPEN | test | 按 `test-coverage.md §8` 排期；P1 优先 strategy-versions / instances-actions / delete-confirm / editor | `current.md §13.3.1` |
 | D-05 | `page-actions.md` 编号口径自相矛盾：`BT-ACT-22/23/24` 是 `SYMBOL-ACT-11/12/13` 复用引用却单独编号（违反 §0"复用不重复编号"），独立动作实为 310 | OPEN | product | 统计口径注明 313=310 独立+3 复用，或改回引用格式 | `page-actions.md §0`、`§10` |
 | D-06 | 无动作层证据形态（另 `R-17.2` 口径冲突）：`R-11.12`、`F-80-E`、`U-01`、`P2-03/04/08`、`W-MA-A～D`、`F-80-B`（**R-17.1、R-11.3/11.5 已 VD，移出**；**2026-11-22：U-09/U-14 已 VD，移出；F-11/F-23/F-31/F-32/F-63/F-70/F-97/F-107/F-113 已 VD，移出；F-77 → SUPERSEDED，移出**；R-11.3/11.5 证据形态 = 页面动作 + 后端接口 + 真实队列任务） | OPEN | product | 补"证据形态"列：页面动作 / 后端接口 / 运行态观测；禁止留空 | `current.md §13.2` |
-| D-07 | IU 证据分级（11-14 快照 38 条；2026-11-15 B6.5 后 **36 条**、B7 后 **35 条**；2026-11-22 首轮后 **25 条**、二次补证后 **22 条**、U-15 + 剩余 F 类补证后 **8 条**）：原 GAP 锚点中 **F-22/F-23/F-24/F-25/F-53 已升 VD**；本轮另升 R-17.4/17.5/17.6、U-09/U-12/U-13/U-14、P2-02（共 14 条）；**2026-11-22 再升 U-15 与 F-08/F-11/F-31/F-32/F-44/F-63/F-70/F-97/F-102/F-107/F-109/F-113（13 条），F-77 → SUPERSEDED**。**余 8 条 = 真实环境项 U-01/U-07、P2-03/P2-04/P2-08、W-MA-A/B/C/D、F-80-B + W-MA-E（E2E-MOCK）**
+| D-07 | IU 证据分级（11-14 快照 38 条；2026-11-15 B6.5 后 **36 条**、B7 后 **35 条**；2026-11-22 首轮后 **25 条**、二次补证后 **22 条**、U-15 + 剩余 F 类补证后 **8 条**、**W-MA-E 真实后端补证后 7 条**）：原 GAP 锚点中 **F-22/F-23/F-24/F-25/F-53 已升 VD**；本轮另升 R-17.4/17.5/17.6、U-09/U-12/U-13/U-14、P2-02（共 14 条）；**2026-11-22 再升 U-15 与 F-08/F-11/F-31/F-32/F-44/F-63/F-70/F-97/F-102/F-107/F-109/F-113（13 条），F-77 → SUPERSEDED**；**W-MA-E 由 E2E-MOCK 改真实后端 E2E（`20261122/wma-e`）升 VD**。**余 7 条全部为真实环境项：U-01/U-07、P2-03/P2-04/P2-08、W-MA-A/B/C/D、F-80-B** | OPEN | test | 余项均需真实长链路/双账号 CTP，离线证据不得升级 | `current.md §9.2`、`20261122/wma-e` |
 | D-08 | 状态口径冲突：`U-09`/`U-14`/`F-97` 在本表 §3 记 DONE、`F-11` 在 `product.md` 记 PASS，但矩阵仍 IU；`F-11` 另有 B-012 运行态证据。**2026-11-22：U-09/U-14 已按真实 E2E 升 VD；F-97/F-11 已按 `20261122/f-iu` 真实浏览器/pytest 升 VD，冲突全部解除** | DONE（冲突解除） | product | 无 | `current.md §13.8`、`§0.4`、`backend/data/acceptance/20261122/f-iu/` |
 | D-09 | 浏览器闭环发现 7 项用户可见 FAIL：**已关闭**——回测列表/详情分离（R-11.1/2）、时间含年份、成交行→K 线定位（R-11.4）、头部按钮同一行（R-11.6）、分时图空白（U-15 副图）、账号删除确认（S-11 账号侧）、owner 只读（P2-01）、结算两 Tab/总盈亏（R-17.1/2）、回测日期范围（R-11.3）、任务摘要压缩（R-11.5）、结算本人多账号总视图（R-17.3）——**11-15 B6 后 7 项已全部关闭，仅剩用户删除级联说明（S-11 P-07）非同批问题** | OPEN（仅 S-11 P-07 残余，D-09 主体关闭） | product | 将 S-11 P-07 用户删除级联说明按 `current.md §8.4` 单列；D-09 其余项不再排期 | `current.md §0.4`；`backend/data/acceptance/20261114/{b1,b2,b2-retest}`、`20261115/{b3c-http,b6,b6-retest}` |
 

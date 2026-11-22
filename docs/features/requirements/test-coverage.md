@@ -27,6 +27,8 @@
 | E2E `test()` 用例 | 136 | `grep -RhoE '\btest(\.(skip\|only\|fixme))?\(' frontend/tests/e2e/*.spec.ts \| wc -l` |
 
 > `docs/agents/test.md` 当前写“23 个 spec / 131 个 test”，与实测不一致；以本次为准，待主 agent 同步。
+>
+> **2026-11-22 门禁实测（覆盖快照口径）**：R0 **3429 passed**；隔离全量 E2E **191 passed / 3 skipped / 0 failed**（容量用例全量不播种时 skip，定向覆盖；证据 `backend/data/acceptance/20261122/wma-e/03-isolated-full-gate.log`）；`npx vue-tsc -b` 通过；E2E 命名门禁已加（spec 禁代号前缀，46 个 spec 通过）。`@real-feed` 走真实 lane、`@ctp` 仍 0 用例（真实 CTP lane OPEN）。
 
 ### 0.2 覆盖判定标签
 
@@ -68,12 +70,12 @@
 | 初始化 | `/setup` | `setup_view.spec.ts` | 无 | T1-ONLY |
 | 总览 | `/dashboard` | `home_view.spec.ts`、`owner_scope_pages.spec.ts`、`store.spec.ts`、`account_silent_refresh.spec.ts` | `account_context.spec.ts`、`open_orders.spec.ts`、`trade_detail.spec.ts`、`manual-close-async.spec.ts`、`follow_active_account.spec.ts`、`app.spec.ts` | E2E-REAL / E2E-MOCK |
 | 行情列表 | `/market` | `market_view.spec.ts` | `app.spec.ts`、`workbench.spec.ts`、`market-source.spec.ts`、`market_quotes.spec.ts` | E2E-REAL / E2E-MOCK |
-| 品种详情 | `/market/:symbol` | `symbol_view.spec.ts`、`intraday.spec.ts`、`orderbook.spec.ts`、`order_panel.spec.ts`、`order.spec.ts`、`trade_markers.spec.ts`、`trade_detail_modal.spec.ts`、`protective.spec.ts` | `market_quotes.spec.ts`、`market-source.spec.ts`、`workbench.spec.ts`、`trade_detail.spec.ts`、`order_confirm.spec.ts`、`manual-close-async.spec.ts`、`protective_order_workflow.spec.ts` | E2E-REAL / E2E-MOCK |
+| 品种详情 | `/market/:symbol` | `symbol_view.spec.ts`、`intraday.spec.ts`、`orderbook.spec.ts`、`order_panel.spec.ts`、`order.spec.ts`、`trade_markers.spec.ts`、`trade_detail_modal.spec.ts`、`protective.spec.ts` | `market_quotes.spec.ts`、`market-source.spec.ts`、`workbench.spec.ts`、`trade_detail.spec.ts`、`order_confirm.spec.ts`、`manual-close-async.spec.ts`、`protective_order_workflow.spec.ts`、`symbol_layout.spec.ts`、`symbol_layout_breakpoints.spec.ts`、`symbol_kline_interaction.spec.ts`、`symbol_realtime_burst.spec.ts`、`ui_regression_offline.spec.ts` | E2E-REAL / E2E-MOCK |
 | 策略列表 | `/strategies` | `strategy_labels_view.spec.ts`、`strategies_double_submit.spec.ts`、`strategy_display.spec.ts`、`params_schema.spec.ts` | `strategies.spec.ts`、`strategies_submit_guard.spec.ts` | E2E-MOCK |
-| 策略详情 | `/strategies/:strategyId` | `strategies_double_submit.spec.ts`、`strategy_labels_view.spec.ts`、`strategy_binding.spec.ts`、`risk_limits.spec.ts`、`params_schema.spec.ts` | `strategies.spec.ts`、`strategies-risk.spec.ts`、`strategies_submit_guard.spec.ts` | E2E-MOCK / E2E-REAL（risk） |
-| 回测 | `/backtest` | `backtest_scan.spec.ts`、`backtest_strategy_race.spec.ts`、`instrument_groups.spec.ts`、`params_schema.spec.ts`、`trade_markers.spec.ts` | `backtest.spec.ts`、`backtest_settlement.spec.ts`、`backtest_scan_permission.spec.ts`、`backtest_strategy_switch.spec.ts` | E2E-REAL（创建/扫描）+ E2E-MOCK |
-| 结算 | `/settlements` | `settlement_metrics.spec.ts`、`file_text.spec.ts`、`owner_scope_pages.spec.ts`、`reconciliation*.spec.ts` | `backtest_settlement.spec.ts`（S-10）、`follow_active_account.spec.ts` | E2E-MOCK |
-| 交易账号 | `/accounts` | `accounts_view.spec.ts`、`accounts_owner_scope.spec.ts`、`accounts_retained.spec.ts`、`accounts_reconciliation.spec.ts`、`account_usage.spec.ts`、`account_switch.spec.ts`、`ctp_session_profile.spec.ts` | `accounts.spec.ts`、`accounts_retained.spec.ts`、`accounts_switch_retained.spec.ts`、`account_context.spec.ts` | E2E-REAL / E2E-MOCK |
+| 策略详情 | `/strategies/:strategyId` | `strategies_double_submit.spec.ts`、`strategy_labels_view.spec.ts`、`strategy_binding.spec.ts`、`risk_limits.spec.ts`、`params_schema.spec.ts` | `strategies.spec.ts`、`strategies-risk.spec.ts`、`strategies_submit_guard.spec.ts`、`strategy_ir_detail.spec.ts`、`strategy_wizard_create.spec.ts` | E2E-MOCK / E2E-REAL（risk/IR） |
+| 回测 | `/backtest` | `backtest_scan.spec.ts`、`backtest_strategy_race.spec.ts`、`instrument_groups.spec.ts`、`params_schema.spec.ts`、`trade_markers.spec.ts` | `backtest.spec.ts`、`backtest_settlement.spec.ts`、`backtest_scan_permission.spec.ts`、`backtest_strategy_switch.spec.ts`、`backtest_cost.spec.ts`、`cost_profiles.spec.ts` | E2E-REAL（创建/扫描）+ E2E-MOCK |
+| 结算 | `/settlements` | `settlement_metrics.spec.ts`、`file_text.spec.ts`、`owner_scope_pages.spec.ts`、`reconciliation*.spec.ts` | `backtest_settlement.spec.ts`（S-10）、`follow_active_account.spec.ts`、`ui_acceptance_offline.spec.ts` | E2E-MOCK / E2E-REAL（R-17.4/5/6） |
+| 交易账号 | `/accounts` | `accounts_view.spec.ts`、`accounts_owner_scope.spec.ts`、`accounts_retained.spec.ts`、`accounts_reconciliation.spec.ts`、`account_usage.spec.ts`、`account_switch.spec.ts`、`ctp_session_profile.spec.ts` | `accounts.spec.ts`、`accounts_retained.spec.ts`、`accounts_switch_retained.spec.ts`、`account_context.spec.ts`、`account_trading_scope.spec.ts` | E2E-REAL（W-MA-E 真实后端） |
 | 保护单 | `/protective-orders` | `protective.spec.ts`、`protective_modal.spec.ts`、`owner_scope_pages.spec.ts`、`reconciliation*.spec.ts` | `protective_orders.spec.ts`、`protective_order_workflow.spec.ts`、`follow_active_account.spec.ts` | E2E-MOCK |
 | 用户 | `/users` | `users_view.spec.ts`、`owner_scope.spec.ts` | `users.spec.ts` | E2E-REAL |
 | 改密 | `/password` | `auth.spec.ts` | `password.spec.ts` | E2E-REAL |
@@ -363,8 +365,8 @@
 | ACCT-ACT-24 | 表单「取消」 | `e2e/accounts.spec.ts:242` | 取消后错误消失 | `E2E-REAL` | 表单清空/未保存提示未测 | S-12 |
 | ACCT-ACT-25 | 切换确认「取消」 | `e2e/accounts.spec.ts:373` | 旧账号有敞口时取消，不迁移 | `E2E-REAL` | 无 | W-MA-E |
 | ACCT-ACT-26 | 切换「让实例转入保护并切换」 | `e2e/accounts.spec.ts:332` | 有活动实例显式确认后提交 `stop_instances` | `E2E-REAL` | W-MA 真实 DRAINING 在线保护 `BLOCKED` | W-MA-E |
-| ACCT-ACT-27 | 切换「仍要切换」 | `e2e/accounts.spec.ts:373`；`e2e/accounts_retained.spec.ts:145` | 旧账号敞口提示继续在线保护，不阻断 | `E2E-REAL` | 真实 retained 未验 | W-MA-E |
-| ACCT-ACT-28 | 切换阻断「知道了」 | `e2e/accounts_retained.spec.ts:105` | 容量不足中文阻断，不发起 activate | `E2E-MOCK` | owner 禁用阻断未单独测 | W-MA-E |
+| ACCT-ACT-27 | 切换「仍要切换」 | `e2e/accounts.spec.ts:373`；`e2e/accounts_retained.spec.ts:145` | 旧账号敞口提示继续在线保护，不阻断 | `E2E-REAL` | 真实 CTP retained 会话/保护单仍属 W-MA-F `BLOCKED`；本地敞口/retained 原因已由真实后端验证 | W-MA-E |
+| ACCT-ACT-28 | 切换阻断「知道了」 | `e2e/accounts_retained.spec.ts`（W-MA-E 真实后端） | 容量不足中文阻断，不发起 activate（监听 POST=0） | `E2E-REAL` | owner 禁用阻断未单独测 | W-MA-E |
 | ACCT-ACT-29 | 纠正弹窗「环境」 | `e2e/accounts.spec.ts:508` | 选择 SIM/LIVE 并提交 payload | `E2E-REAL` | 只读当前环境展示未断言 | B-014 |
 | ACCT-ACT-30 | 纠正弹窗「原因」 | `e2e/accounts.spec.ts:508` | 填写原因；空原因弹窗内错误 | `E2E-REAL` | 未逐项测空原因 | B-014 |
 | ACCT-ACT-31 | 纠正「确认纠正」 | `e2e/accounts.spec.ts:508/559` | 成功 payload；有实例 409 错误留弹窗 | `E2E-REAL` | 403/网络错误未测 | B-014 |
@@ -372,6 +374,7 @@
 
 ### 5.1 Accounts 重点结论
 
+- **W-MA-E 已转真实后端（2026-11-22）**：`accounts_retained.spec.ts`/`accounts_switch_retained.spec.ts` 删除账号域 `page.route` mock，改隔离栈 `autotrade_test` 真实 API/DB + 独立 WMAE owner + 真实夹具（ACTIVE/RETAINED/IDLE/TARGET、四类敞口、RUNNING 实例、第二 owner）；定向 **5 passed**、受影响 **29 passed**、全量隔离 **191 passed/3 skipped/0 failed**（证据 `backend/data/acceptance/20261122/wma-e/`）。`runtime_state` 由后端按 DB 派生；柜台持仓 Redis 缺失时 `positions_available=false` 已显式断言，未伪造；真实 CTP 双账号/带仓 retained 仍属 W-MA-F `BLOCKED`。
 - **删除确认（用户重点）确认缺失**：`ACCT-ACT-12` 直接 `DELETE`，无任何确认弹窗；
   `e2e/accounts.spec.ts:238` 点击后立即断言卡片消失，**把“无确认”固化成了预期**。对应 P-06（P1）。
 - **owner 只读只覆盖一半**：`e2e/accounts_retained.spec.ts:67` 只断言他人 owner 下无“设为使用/添加账号”；
@@ -444,7 +447,7 @@
 | 项 | 原因 |
 |---|---|
 | 真实 CTP LIVE 无行情（`SYMBOL-STATE-01` 的 T3 部分） | 需交易时段/SimNow 前置；失败不判代码 |
-| 真实双账号 retained/切换（`ACCT-ACT-09/26/27`） | W-MA-F：需 16:00–09:00 窗口 + 双账号 |
+| 真实双账号 retained/切换（`ACCT-ACT-09/26/27`） | W-MA-F：需 16:00–09:00 窗口 + 双账号真实 CTP；**W-MA-E 前端/预检已由真实后端 E2E 覆盖（2026-11-22），BLOCKED 仅剩真实柜台持仓/会话** |
 | 真实下单/平仓/撤单/改单（`SYMBOL-ACT-35~39`、`DASH-ACT-07~18`） | B-002/B-006/B-001/C05 已有外部证据，不在 mock E2E 内 |
 | B-007 专有结算格式（`SETTLE-ACT-*`） | 样例不可得 |
 

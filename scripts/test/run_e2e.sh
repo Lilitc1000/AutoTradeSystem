@@ -68,6 +68,27 @@ case "$E2E_USERNAME" in
 esac
 export E2E_USERNAME E2E_PASSWORD
 
+# W-MA-E 使用独立 e2e_ owner，避免污染 E2E_USERNAME 的“初始无激活账号”等断言。
+if [ -z "${E2E_WMAE_USERNAME:-}" ]; then
+    E2E_WMAE_USERNAME="e2e_wmae_$(date +%s)_$$"
+fi
+case "$E2E_WMAE_USERNAME" in
+    e2e_*) ;;
+    *)
+        echo "E2E_WMAE_USERNAME 必须以 e2e_ 开头（当前：$E2E_WMAE_USERNAME）" >&2
+        exit 1
+        ;;
+esac
+if [ -z "${E2E_WMAE_PASSWORD:-}" ]; then
+    E2E_WMAE_PASSWORD="$(generate_e2e_password)"
+fi
+# 容量夹具只在定向运行 W-MA-E spec 时播种：常驻会让全量门禁中所有切换被容量阻断。
+E2E_WMAE_CAPACITY=0
+case " $* " in
+    *accounts_retained*|*accounts_switch_retained*) E2E_WMAE_CAPACITY=1 ;;
+esac
+export E2E_WMAE_USERNAME E2E_WMAE_PASSWORD E2E_WMAE_CAPACITY
+
 STACK_STARTED=0
 
 read_data_plane_db() {
@@ -93,6 +114,15 @@ cleanup_e2e_data() {
     "${COMPOSE[@]}" exec -T -e E2E_USERNAME -e E2E_DELETE=1 -e E2E_ALLOW_DB \
         api_e2e \
         bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_trading_data.py' \
+        >/dev/null 2>&1 || true
+    # W-MA-E 真实后端夹具（三态/owner 只读/容量不足/DRAINING）：必须在删用户前清理。
+    "${COMPOSE[@]}" exec -T -e E2E_USERNAME -e E2E_DELETE=1 -e E2E_ALLOW_DB \
+        api_e2e \
+        bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_wmae.py' \
+        >/dev/null 2>&1 || true
+    "${COMPOSE[@]}" exec -T -e E2E_WMAE_USERNAME -e E2E_DELETE=1 -e E2E_ALLOW_DB \
+        api_e2e \
+        bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_wmae.py' \
         >/dev/null 2>&1 || true
     if [ "$GENERATED_USER" = "1" ]; then
         "${COMPOSE[@]}" exec -T -e E2E_USERNAME -e E2E_DELETE=1 -e E2E_ALLOW_DB \
@@ -207,6 +237,12 @@ fi
 "${COMPOSE[@]}" exec -T -e E2E_USERNAME -e E2E_ALLOW_DB \
     api_e2e \
     bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_trading_data.py'
+
+# W-MA-E 真实后端夹具（幂等）：独立 WMAE owner 的三态/owner 只读/敞口/DRAINING；
+# 容量夹具仅 E2E_WMAE_CAPACITY=1 时播种（定向运行 W-MA-E spec）。
+"${COMPOSE[@]}" exec -T -e E2E_WMAE_USERNAME -e E2E_WMAE_PASSWORD -e E2E_WMAE_CAPACITY -e E2E_ALLOW_DB \
+    api_e2e \
+    bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_wmae.py'
 
 # ---- 运行 Playwright（E2E_BASE_URL 已在 compose 固定为 frontend_e2e）----
 # 无参数时排除 @real-feed/@ctp：隔离栈不启动 trade_gateway/md_gateway/tq_stream，
