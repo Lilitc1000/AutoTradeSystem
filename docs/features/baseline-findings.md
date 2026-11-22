@@ -111,7 +111,7 @@
 | v7 | 2026-11-08 | 用户决策固化（需求变更） | 策略/回测归属、实例模式与账号绑定、PENDING 术语 | 需求与验收固化到 `inventory.md §8.6`；任务 `backlog.md` B-015/B-016；product 更新偏好/阶段/架构决策；§8.2 F-87 “实盘/仿真”改按**绑定账号环境**判定；SHADOW 用户入口与 `ShadowEngine`/`run_shadow` 列入删除，内部回测模式 BACKTEST（保留 BacktestBroker） | 未新增代码；待 architect 设计 + 实现后按 §8.6 E2E/pytest 复验 |
 | v8 | 2026-11-08 | 用户决策补充（D-16） | R-20/B-015/B-016 | D-16-3=A 无账号允许创建 STOPPED、启动拒绝，回测不受限；D-16-1/2/4/5/6/7/8/9 按推荐；需求与验收更新见 `inventory.md §8.6`（本节不重复） | 未新增代码；待 architect 设计 + 实现后复验 |
 | v9 | 2026-11-08 | 用户决策固化（需求变更） | R-21/B-014/B-016 | 账号 `environment` 创建后不可变，owner 仅创建时选择；误标仅 admin 在无任何绑定实例时纠正并审计；有绑定实例拒绝，绑定实例不会因环境编辑产生 SIM→LIVE；新增 `inventory.md §8.3.1`，`§8.6` 补第 9 点/验收 12，product/backlog 同源替换（旧 D-87-10=A 双向编辑口径作废）；设计页 §2A 待 architect 修订 | 未新增代码；待 B-014/B-016 实现后按 §8.3.1 pytest + E2E 复验 |
-| v10 | 2026-11-09 | 用户确认 + 补测 | R-10/B-012/F-78 | R-10 纳入 12 场景批次 C2；B-012 tick/无前缀 PASS、信号 FAIL（`startStream` 未调用）；批次计划见 `wave-12-scene.md` | 待批次 A 修复信号后复验 |
+| v10 | 2026-11-09 | 用户确认 + 补测 | R-10/B-012/F-78 | R-10 纳入 12 场景批次 C2；B-012 tick/无前缀 PASS、信号 FAIL（`startStream` 未调用）；批次计划见原 `wave-12-scene.md`（已收口删除，git 历史保留） | 待批次 A 修复信号后复验 |
 | v11 | 2026-11-10 | W12-A 门禁 | F-11/F-71/F-72/S-01/S-02/S-11/S-12/B-012 | A 代码门禁 PASS；F-11/F-71/F-72 PASS；C05 并发租约迁移 head `c0a1b2c3d4e5`；B-012 真实事件 BLOCKED | 真实柜台/成交/信号待外部条件；下一步 B/C1 |
 | v12 | 2026-11-10 | 探针 + UI 追溯 | B-001/C05/B-002/B-006/双写/signal/A-UI | B-001/C05 PASS；双写 PASS；signal PASS（复用 318、无假账号）；B-002/B-006 实际成交但探针误判/待平仓；UI 发现 S-12 弹窗错误 P1 | 明早 331 pre_cleanup/复测；A UI 返工后复验 |
 | v13 | 2026-11-10 | A UI 返工签收 | S-01/S-02/S-11/S-12 | UsersView 4 弹窗内错误/提交锁；侧栏 P1；分时平盘灰；改单确认；挂单 loading；ui 签收 + test 复验 PASS | F-72 外部 tick BLOCKED；账号删除/列表行/admin 切换移出 A |
@@ -206,7 +206,7 @@
 | F-35 | users | 仅剩 1 名 active 管理员时，已禁用管理员的删除按钮也被前端禁用，后端实际允许删除 | `UsersView.vue:71,274`、`user_service.py:241` | DEFERRED(owner=frontend；UX 按钮态；触发=用户管理 UI 打磨) |
 | F-36 | users | 管理员重置自己密码后当前会话失效，但页面不跳转/不提示；前端无全局 401 跳登录 | `UsersView.vue:175-196`、`user_service.py:185-200`、`api/client.ts:19-21` | DEFERRED(owner=frontend；与 F-38 同类后置；触发=全局 401 方案落地) |
 | F-37 | settlements | 普通用户侧栏隐藏“结算”，但 `/settlements` 路由可达、导入按钮可见，提交后才 403 | `App.vue:24-37`、`router.ts` | DEFERRED(owner=frontend；角色可见性 UX，后端已 403；触发=结算页体验批次) |
-| F-38 | global-shell | 全局 401 无跳转；业务接口 401 时页面各自报错，只有整页刷新才回 `/login` | `api/client.ts:27-33`、`stores/auth.ts:14-29` | DEFERRED(owner=frontend；全局 401 本期后置，见 wave §7.3) |
+| F-38 | global-shell | 全局 401 无跳转；业务接口 401 时页面各自报错，只有整页刷新才回 `/login` | `api/client.ts:27-33`、`stores/auth.ts:14-29` | DEFERRED(owner=frontend；全局 401 本期后置，见 `backlog.md §6.1` DEF-W12-04) |
 | F-39 | global-shell | 首屏无全局 loading/骨架；`ready=false` 时守卫放行，可能先渲染空外壳再跳转 | `index.html:9`、`App.vue:74-108`、`router.ts:34` | DEFERRED(owner=frontend；UX 首屏；触发=全局 shell 体验批次) |
 | F-40 | global-shell | 未设置 `app.config.errorHandler`、未用 `onErrorCaptured`，组件渲染异常无统一兜底页 | `main.ts:7`、`App.vue` | DEFERRED(owner=frontend；稳定性兜底；触发=全局 shell 体验批次) |
 | F-41 | global-shell | 侧栏第一项 `to="/"` 是 redirect 路由，进入 `/dashboard` 后“总览”预计不高亮；`/market/:symbol` 与 `/market` 独立记录，详情页“行情中心”预计不高亮 | `App.vue:27-28,84`、`router.ts:5,10-11` | DEFERRED(owner=frontend；UX 侧栏高亮；触发=全局 shell 体验批次) |

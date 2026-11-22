@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /** 保护单管理（W12-B / S-05 / S-06）：止损/止盈 + OCO 组改价。
  *
- *  S-06 规则（docs/features/wave-12-scene.md §7.2 / §8.1.6）：
+ *  S-06 规则（docs/features/protective-orders.md 与 `system-trading.md` 保护单条目）：
  *  - 移动止损入口/参数已删除；旧 trailing 数据只读展示、可撤不可编辑；
  *  - ARMED 行提供“更新止损价/止盈价”：二次确认后 PATCH（C08），成功读回新值，
  *    失败保留旧值并提示“未生效”（不得把失败伪装成成功）；

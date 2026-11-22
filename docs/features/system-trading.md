@@ -27,6 +27,8 @@
 12. 多账号在线执行（W-MA）：active + retained 并存、DRAINING 实例、retained 会话 OPEN 门控与只减仓放行、`md_gateway` 多账号行情会话。永久口径见本文「多账号在线执行（W-MA）」，行情分源永久口径见 `inventory.md §8.8/§8.9`。
 13. 自动移仓（RollPlan）：16:30 validated 事件判定、下一可交易 bar 执行、先平旧后开新、保护单价差迁移、系统外仓均价纳入。永久口径见本文「自动移仓（RollPlan，2026-11-21）」；真实 T3 待办见 `backlog.md §1.4`。
 14. 交易成本模型（CostProfile）：版本化费率/保证金/滑点，回测与实盘共用 `CostModel` 单一出口。永久口径见本文「交易成本模型（CostProfile，2026-11-21）」；真实结算单校准待办见 `backlog.md §1.4`。
+15. R-10 策略级保证金风控：策略实例 OPEN 前按单品种/总持仓保证金占比硬校验，超限或数据不可用 fail-closed。永久口径见本文「R-10 策略级保证金风控（永久口径）」，真实柜台保证金率接入为 DEFERRED（`backlog.md §6.1`）。
+16. 挂单 amend（改价/改量）：两段式“撤单确认后重下剩余量”与撤单失败语义。永久口径见本文「挂单 amend 与撤单失败语义（永久口径）」，S-01 失败文案细化为待办（`backlog.md §2 P2-18`）。
 
 ### 执行行情源（F-80，2026-11-13）
 
@@ -109,6 +111,33 @@
 - **实盘校验**：R-10 与出口使用 profile 保证金率；估算 vs 柜台 `CurrMargin` 偏差 >10% 写 P1 `MARGIN_ESTIMATE_DRIFT`（只告警，柜台权威）。
 - **结算校准**：结算单导入后只生成 `BROKER_SETTLEMENT` **草稿候选版本**，须人工在成本配置页确认发布，不自动覆盖（费率影响风控）；`publish-settlement` 端点与 ≥3 品种校准未实现，属待验项。
 - **验收门槛**：至少 3 个活跃品种 `source=BROKER_SETTLEMENT`，与结算单汇总差异 <5% 或说明原因；节假日保证金按交易所规则核对（`backlog.md §1.4`）。
+
+### R-10 策略级保证金风控（永久口径，2026-11-22 固化）
+
+> 来源：原 `wave-12-scene.md §8.2`（已随 12 场景文档收口删除，git 历史保留）；实现 W12-C2 `e0cf3d1`；需求状态 `VERIFIED_DONE` 见 `requirements/current.md §8.1`。真实柜台保证金率接入为 DEFERRED（`backlog.md §6.1`）。
+
+- **配置归属**：策略版本 `strategy_versions.params.risk`（JSONB），不新增独立风控表；键缺失=默认值，键值为 `null`=显式关闭该上限，十进制字符串=启用。默认 `max_symbol_margin_pct="0.30"`、`max_total_margin_pct="0.90"`；策略版本可覆盖两个参数。校验 `Decimal`、范围 `(0,1]`、最多 6 位小数；`"0"`/负数/`>1`/非数字/未知键 → 422 `RISK_CONFIG_INVALID`，版本不落库。`params_schema.risk` 由后端保留并覆盖为只读 schema（写审计 `strategy.risk_schema_reserved`）。
+- **绑定与冻结**：实例创建时绑定 `strategy_version_pk`；启动 `start_instance` 在同一事务读取该版本 `params.risk`，校验后写入 `strategy_instances.risk_limits`（含 `source_version/frozen_at`）。配置非法/读取失败 → 422、实例保持 `STOPPED`。运行期只读启动冻结值，不随 `current_version` 切换变化；配置非法才不可运行。
+- **计算**：分母恒为实例 `capital_slice`（>0，不读柜台权益/可用资金/组合权益）。分子按 `symbol` 聚合该实例保证金占用：
+  `保证金 = price × multiplier × margin_rate × quantity`；
+  `symbol_margin_after = 现有持仓 + 在途 OPEN 单未成交剩余 + 本次 OPEN 委托`；
+  现有持仓用该实例/该账号本地 `trades` 投影（含今昨）`avg_price`；在途/本次 LIMIT 用 `limit_price`、MARKET 用执行源最新价。策略 PENDING 信号**不计入**；平仓单/保护单不计入且**永不被 R-10 拒绝**。多空不净额、按双边累加；单品种按 `symbol` 跨合约聚合（换月新旧合约合并）。全程 `Decimal`，比较用未量化值，**严格大于上限才拒绝（等于上限通过）**，展示/审计量化 6 位。
+- **守卫位置与边界**：唯一守卫点在 `trade_gateway._consume_orders`，`permission_check` 之后、幂等 `reserve` 之前；不得放 API/ExecutionService。策略单（`instance_id != "manual"` 且 `offset=OPEN`）适用；**手工单 `instance_id="manual"` 不适用**、不写 R-10 审计；平仓/保护单即使来自策略实例也豁免。出口更早规则（账号未激活、对账失败、锁仓）仍先于 R-10。
+- **fail-closed 与错误码**：单品种超限 `R10_SYMBOL_MARGIN`；总持仓超限 `R10_TOTAL_MARGIN`；输入缺失/过期/非法 `R10_DATA_UNAVAILABLE`；配置非法/启动读取失败 `R10_CONFIG_INVALID`。任一缺失/过期（行情、持仓均价、乘数、保证金率、切片、配置）→ 拒绝 OPEN，禁止按 0/空值放行。行情估值必须经 `QuoteSnapshotReader` 执行源（SIM TQ/CTP，LIVE 仅本账号 CTP；120s 新鲜度、合约一致校验），LIVE 不得用 TQ 替代。
+- **审计与观测**：拒绝不投递 CTP、不占幂等键（`reserve` 之前）；同时写 `risk_events(rule=R10_*, severity=P1)` 与 `audit_log(action=strategy.order.risk_rejected)`，detail 含 instance/account/symbol/contract/offset/quantity/price/price_source/multiplier/margin_rate/denominator/前后占用/limits/source_version/frozen_at/result。`trade.order.status` 增 `error_code/risk_rule/risk_detail`、`status=ERROR`，`msg` 为用户中文文案；审计写失败仍拒绝（拒绝优先）。
+- **不变量（INV-R10）**：服务端单点计算（客户端保证金值不参与裁决）；运行期配置不可变；分母固定 `capital_slice`；计入范围仅“现有持仓+在途 OPEN+本次 OPEN”；双边占用；执行源价格口径；精确比较；全程 fail-closed；平仓/保护单豁免；手工单不适用；拒绝不占幂等键；拒绝必可追溯；不跨实例串算；行情合约一致。
+- **保证金率口径**：`common.instrument_registry.get_instrument(symbol)` 的估算率（不读 PG `instruments`），审计/UI 标注“估算保证金率”；真实柜台保证金率接入为 DEFERRED，只替换数据源、不改裁决逻辑。
+- **非目标**：组合级风险预算、跨策略统一风险、账号级保证金上限（含手工单）、自动减仓/调仓、动态调整上限；手工单不因 R-10 被拒。
+
+### 挂单 amend 与撤单失败语义（永久口径，2026-11-22 固化）
+
+> 来源：原 `wave-12-scene.md §8.1.4`（已收口删除）；实现 W12-A（C03/C05）；失败文案细化为 `backlog.md §2 P2-18`。
+
+- **活动单过滤**：`GET /api/trading/orders?open=true` 由后端过滤 `status IN ('PENDING','SUBMITTED','PARTIAL') AND filled_quantity < quantity`；同时传 `status` → 422 `ORDER_FILTER_CONFLICT`；账号越权 404。
+- **撤单**：仅 `PENDING/SUBMITTED/PARTIAL` 可撤；成功 202，写 `order.cancel.request` 审计后发布 `trade.order.cancel`；重复撤单/终态 409，订单/账号不存在或越权 404，无激活账号 409；总线投递失败 500 且审计已留痕（审计先行）。前端轮询 `GET /orders` 至 `CANCELLED`，超时只提示刷新，不重发撤单。
+- **amend 语义**：请求 `{limit_price?, quantity?, reason?}` 至少一项且必须产生变化；语义 = **撤单 + 重下剩余量**。仅 `instance_id='manual'`；仅 `PENDING/SUBMITTED`（**PARTIAL 不允许**，409 `ORDER_NOT_AMENDABLE`）；策略单只允许撤单（409 `ORDER_NOT_AMENDABLE_STRATEGY`）；改价仅 `LIMIT` 单；`quantity` 是目标总数量且必须 `> filled_quantity`，重下量 = `quantity - filled_quantity`。后端先写 `order.amend.request` 审计 → 发布撤单 → 10s 内轮询 PG 至 `CANCELLED` → 以新 `signal_id` 发布 `trade.order` 重下（不复用旧幂等键）。
+- **失败硬约束**：撤单未确认 → **绝不重下**，返回 504 `CANCEL_NOT_CONFIRMED`（旧单可能仍活动）；重下失败 → 旧单已撤，返回 502 `REPLACE_FAILED` 并提示“原挂单已撤销，请手动重新下单”；审计失败即不撤单。新增端点错误体统一为 `{"detail":{"code","message","context"}}`，`message` 为可直接展示的中文，不含 API 原文/堆栈/凭据。
+- **前端契约**：撤单/改价/改量居中二次确认；改价/改量 = 撤单+重下；撤单失败不下新单；重下失败提示补偿；成交动态不混入挂单/撤单。
 
 ### 数据来源与关键键
 

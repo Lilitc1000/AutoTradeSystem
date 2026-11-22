@@ -1,6 +1,6 @@
 /** 成交 API：列表（W12-B1-C06）/ 单笔详情（C06b）。
  *
- *  契约要点（docs/features/wave-12-scene.md §8.1.5）：
+ *  契约要点（docs/features/dashboard.md 成交详情 / market-symbol.md K 线标记）：
  *  - 列表项在既有字段上补订单维度（order_id/instance_id/symbol/contract/
  *    direction/offset/pnl）；`pnl` 不可算时为 null；
  *  - 详情用 **DB 主键** 定位（不是柜台 TradeID，跨账号会重复）；

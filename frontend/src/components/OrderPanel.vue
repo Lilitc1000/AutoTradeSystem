@@ -109,7 +109,7 @@ const hasAccount = computed(
 /** 提交时必须带出的账号 id；无账号时为 null（所有提交入口都先复核）。 */
 const submitAccountId = computed(() => (hasAccount.value ? (props.accountId as number) : null));
 
-/** S-04：首次进入默认市价（wave-12 §7.1）；切换平多/平空不重置，沿用当前选择。 */
+/** S-04：首次进入默认市价（`inventory.md` §六 S-04）；切换平多/平空不重置，沿用当前选择。 */
 const priceType = ref<PriceType>("MARKET");
 const quantity = ref(1);
 const submitting = ref(false);

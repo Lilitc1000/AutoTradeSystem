@@ -1,6 +1,6 @@
 /** 保护单 API：止损/止盈（W12-B1-C07/C08/C09），owner/account 隔离。
  *
- *  契约要点（docs/features/wave-12-scene.md §8.1.6）：
+ *  契约要点（docs/features/protective-orders.md）：
  *  - C07 创建：必须有对应方向持仓（409 NO_POSITION）、触发价按 tick 对齐
  *    （422 PRICE_NOT_ALIGNED_TICK）、相对均价越界（422 TRIGGER_PRICE_OUT_OF_RANGE）；
  *    移动止损已下线，新请求不再传 trailing 字段（旧行为 422 TRAILING_DEPRECATED）。

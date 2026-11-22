@@ -33,6 +33,7 @@
 - 常用策略模板：`GET /api/strategies/templates`；返回模板 key/名称/说明/参数 schema/默认参数/默认品种/支持周期，**不返回 code**（`default_strategies.py`）。
 - 新建策略：`POST /api/strategies`；常用策略只提交 `strategy_template_key`（服务端注入模板 code/schema/default_params，前端不可伪造 code）；自定义策略提交 `code` + `params_schema`（`PARAM_SCHEMA` 结构化生成）；服务端 `validate_strategy_code` 做语法/导入白名单校验，写入策略与版本 1（changelog「初始版本」），状态 `READY`；缺 label 的 schema 返回 422 `PARAM_SCHEMA_LABEL_REQUIRED`。
 - 新版本：`POST /api/strategies/{strategy_id}/versions`；只增不改，同时更新策略当前 `code`/`params_schema`。
+- 版本指针（`current_version`，永久口径）：它是策略的“默认版本指针”，只用于详情展示与新建实例/回测的默认版本；**实例版本在创建时由 `strategy_version_pk` 固定**，重启沿用，不自动跟随 `current_version`。切换 `PUT /api/strategies/{id}/current-version` 在有实例 `STARTING/RECOVERING/RUNNING` 时 409 `INSTANCE_RUNNING`，成功同步顶层 `code`/`params_schema` 并写审计 `strategy.version.switch`；不改运行中实例。删除版本受实例/回测引用保护（`VERSION_IN_USE`/`VERSION_IN_BACKTEST`/`VERSION_IS_CURRENT`/`LAST_VERSION`），删除策略禁止依赖 ORM 级联（`STRATEGY_HAS_INSTANCES`/`STRATEGY_IN_BACKTEST`）。
 - 实例列表：`GET /api/strategies/instances`；返回 `instance_id`/`strategy_pk`/`param_version`/`status`/`subscriptions`/`capital_slice`/`last_bar_ts`/`last_heartbeat_at`/`last_error` 等；实例启动时绑定当前激活交易账号，由账号环境决定仿真/实盘，不再由用户选择模式。
 - 新建实例：`POST /api/strategies/{strategy_id}/instances`；实例初始状态 `STOPPED`，版本必须存在，订阅格式 `symbol@interval`，`capital_slice` 必须为正。
 - 启动/停止：`POST /api/strategies/instances/{instance_id}/start|stop`（详情页支持批量）；启动只置 `STARTING`，实际执行由 supervisor 在 2s 巡检窗口内拉起；停止立即置 `STOPPED`，supervisor 下一轮取消沙箱任务。无激活账号时允许创建 STOPPED 实例，但启动被拒。

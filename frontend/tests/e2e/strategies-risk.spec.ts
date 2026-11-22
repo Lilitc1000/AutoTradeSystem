@@ -1,6 +1,6 @@
 /** S-08 / R-10 策略级保证金风控 E2E。
  *
- *  验收依据：`docs/features/wave-12-scene.md §8.2.2/§8.2.7` 与 S-08 验收表：
+ *  验收依据：`docs/features/system-trading.md`「R-10 策略级保证金风控」与 `requirements/current.md` S-08：
  *  - 默认值 30% / 90%，来源 risk_source=default；
  *  - 保存新版本后 params.risk 生效并读回（25% + 总持仓 null）；
  *  - 非法值被拒，表单内显示中文提示，不回显 API 原文；

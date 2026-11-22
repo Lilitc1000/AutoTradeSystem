@@ -1,6 +1,6 @@
 /** 策略库 API：策略/版本/实例/日志（W12-C2 C10–C15）。
  *
- *  契约真相源：`GET /api/strategies` 系列（`docs/features/wave-12-scene.md §8.1.7`）。
+ *  契约真相源：`GET /api/strategies` 系列（`docs/features/strategies.md` 版本指针/删除规则）。
  *  - 列表 `GET /api/strategies?scope=mine|all&owner_id=`；admin 默认 mine。
  *  - 错误体为 `{detail:{code,message,context}}`：保留 code 供页面做中文映射，
  *    不把 API 原文直接展示给用户。

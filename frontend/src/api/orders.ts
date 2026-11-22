@@ -1,6 +1,6 @@
 /** 订单 API：列表 / 当前挂单（W12-B1-C03）/ 撤单（C04）/ 改价改量（C05）。
  *
- *  契约要点（docs/features/wave-12-scene.md §8.1.4）：
+ *  契约要点（docs/features/system-trading.md「挂单 amend 与撤单失败语义」）：
  *  - `open=true` 由**后端**过滤活动单（PENDING/SUBMITTED/PARTIAL 且未全成），
  *    前端禁止拉全量再自行筛选；
  *  - 撤单成功 202 后只能轮询订单状态至 CANCELLED，超时不得重发；

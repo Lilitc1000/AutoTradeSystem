@@ -1,6 +1,6 @@
 """R-10 策略级保证金风控：配置解析、启动冻结与出口评估。
 
-设计依据 `docs/features/wave-12-scene.md §8.2`（INV-R10-1..16）：
+设计依据 `docs/features/system-trading.md`「R-10 策略级保证金风控」（INV-R10）：
 
 - 配置属于策略版本 ``strategy_versions.params["risk"]``，不新增独立风控表；
 - 启动时冻结到 ``strategy_instances.risk_limits``，运行期只读冻结值；
