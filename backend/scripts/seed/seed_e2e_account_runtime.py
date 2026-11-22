@@ -19,7 +19,7 @@
 
 用法（api_e2e 容器内）：
     E2E_WMAE_USERNAME=e2e_... E2E_WMAE_PASSWORD='<强口令>'
-    [E2E_WMAE_CAPACITY=1] PYTHONPATH=src python3 scripts/seed/seed_e2e_wmae.py
+    [E2E_WMAE_CAPACITY=1] PYTHONPATH=src python3 scripts/seed/seed_e2e_account_runtime.py
     E2E_WMAE_USERNAME=e2e_... E2E_DELETE=1 ...（删除 WMAE/other 用户及其账号）
 """
 
@@ -148,7 +148,7 @@ async def _account(session, owner: WebUser, name: str) -> TradeAccount:
             "trade_front": FAKE_FRONT,
         },
         owner_id=owner.id,
-        actor="seed_e2e_wmae",
+        actor="seed_e2e_account_runtime",
     )
     row = await session.get(TradeAccount, int(created["id"]))
     if row is None:  # pragma: no cover - create_account 刚返回
@@ -226,7 +226,7 @@ def _protective(*, owner_id: int, account_id: int, contract: str, suffix: str) -
         quantity=Decimal("1"),
         trailing_mode="NONE",
         status="ARMED",
-        created_by="seed_e2e_wmae",
+        created_by="seed_e2e_account_runtime",
     )
 
 
@@ -417,5 +417,5 @@ if __name__ == "__main__":
     try:
         asyncio.run(main())
     except SeedGuardError as exc:
-        print(f"seed_e2e_wmae 拒绝执行：{exc}", file=sys.stderr)
+        print(f"seed_e2e_account_runtime 拒绝执行：{exc}", file=sys.stderr)
         raise SystemExit(2) from exc

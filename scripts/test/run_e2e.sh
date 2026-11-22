@@ -118,11 +118,11 @@ cleanup_e2e_data() {
     # W-MA-E 真实后端夹具（三态/owner 只读/容量不足/DRAINING）：必须在删用户前清理。
     "${COMPOSE[@]}" exec -T -e E2E_USERNAME -e E2E_DELETE=1 -e E2E_ALLOW_DB \
         api_e2e \
-        bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_wmae.py' \
+        bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_account_runtime.py' \
         >/dev/null 2>&1 || true
     "${COMPOSE[@]}" exec -T -e E2E_WMAE_USERNAME -e E2E_DELETE=1 -e E2E_ALLOW_DB \
         api_e2e \
-        bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_wmae.py' \
+        bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_account_runtime.py' \
         >/dev/null 2>&1 || true
     if [ "$GENERATED_USER" = "1" ]; then
         "${COMPOSE[@]}" exec -T -e E2E_USERNAME -e E2E_DELETE=1 -e E2E_ALLOW_DB \
@@ -242,7 +242,7 @@ fi
 # 容量夹具仅 E2E_WMAE_CAPACITY=1 时播种（定向运行 W-MA-E spec）。
 "${COMPOSE[@]}" exec -T -e E2E_WMAE_USERNAME -e E2E_WMAE_PASSWORD -e E2E_WMAE_CAPACITY -e E2E_ALLOW_DB \
     api_e2e \
-    bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_wmae.py'
+    bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_account_runtime.py'
 
 # ---- 运行 Playwright（E2E_BASE_URL 已在 compose 固定为 frontend_e2e）----
 # 无参数时排除 @real-feed/@ctp：隔离栈不启动 trade_gateway/md_gateway/tq_stream，

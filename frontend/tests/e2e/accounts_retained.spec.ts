@@ -1,6 +1,6 @@
 /** E2E：W-MA-E 账号运行态与切换预检（**真实后端**，隔离栈 autotrade_test）。
  *
- *  数据由 `backend/scripts/seed/seed_e2e_wmae.py` 播种（run_e2e.sh 自动调用）：
+ *  数据由 `backend/scripts/seed/seed_e2e_account_runtime.py` 播种（run_e2e.sh 自动调用）：
  *  同一 owner 下 ACTIVE/RETAINED/IDLE/TARGET + 4 个带保护单的 CAP 账号，
  *  第二个 e2e_ 用户及其 ACTIVE 账号（owner 只读）。
  *
@@ -181,7 +181,7 @@ test.describe("账号页：运行态与切换预检（W-MA-E 真实后端）", (
 
     await page.goto("/accounts");
     const target = (await listAccounts(page)).find((row) => row.name === TARGET);
-    expect(target, "缺少 TARGET 账号（seed_e2e_wmae.py）").toBeTruthy();
+    expect(target, "缺少 TARGET 账号（seed_e2e_account_runtime.py）").toBeTruthy();
     const preflightResp = await page.request.get(
       `/api/accounts/${target!.id}/switch-preflight`,
     );

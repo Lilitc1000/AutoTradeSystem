@@ -130,8 +130,13 @@ E2E 按目标环境拆成两条 lane，**真实行情/CTP 不再硬塞隔离栈*
 > （证据 `backend/data/acceptance/20261120/*`）。**仍 OPEN**：`@ctp` 交易柜台 lane 未在真实 CTP 窗口实跑，
 > 不得把 `--list`、隔离 lane 结果或真实行情 lane 结果当成真实 CTP 链路验收证据。
 >
-> **隔离 lane 全量门禁（2026-11-22）**：`--grep-invert "@real-feed|@ctp"` 全量 **172 passed / 3 skipped /
-> 0 failed（7.2m）**，证据 `backend/data/acceptance/20261122/e2e-isolated`（提交 `f3c4c0a` 配套代码）。
+> **隔离 lane 全量门禁（2026-11-22 最新）**：`--grep-invert "@real-feed|@ctp"` 全量 **191 passed / 3 skipped /
+> 0 failed**，证据 `backend/data/acceptance/20261122/wma-e/03-isolated-full-gate.log`。
+> 早期快照 172 passed/3 skipped 见 `backend/data/acceptance/20261122/e2e-isolated`（`f3c4c0a` 配套代码），已被最新门禁取代。
+> 同期 **R0 后端全量 3429 passed**；`npx vue-tsc -b` 通过。
+> **命名门禁**：`backend/tests/processes/test_e2e_file_naming.py` 同时覆盖
+> `frontend/tests/e2e/*.spec.ts`（禁批次/需求代号前缀）与 `backend/scripts/seed/*.py`
+> （任意位置禁 `wmae/b7/b8/f80/iu2/ui_iu/f_iu/s02` 等代号 token），失败必须重命名为语义名、不豁免。
 > 为使其可作离线门禁补齐的基建：① 截图统一 `shot_dir.ts` → `/tmp/e2e-shots`，EACCES 归零；
 > ② e2e compose 增 `backtest_worker_e2e` 与 `seed_e2e_cost_history.py`，`run_e2e.sh` 启动 worker，
 > `backtest.spec.ts` 通过；③ 修 accounts/strategies/risk/workbench 等旧 fixture（A 类）。

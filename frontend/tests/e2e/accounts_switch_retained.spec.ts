@@ -1,6 +1,6 @@
 /** E2E：W-MA-E 切换成功后的 DRAINING / retained 结果展示（**真实后端**）。
  *
- *  数据由 `backend/scripts/seed/seed_e2e_wmae.py` 播种（run_e2e.sh 自动调用）：
+ *  数据由 `backend/scripts/seed/seed_e2e_account_runtime.py` 播种（run_e2e.sh 自动调用）：
  *  登录用户 ACTIVE 账号上有 1 个 RUNNING 实例 + 保护单/挂单/CLOSE 减仓意图，
  *  切换目标 TARGET 为未激活账号。
  *
@@ -60,8 +60,8 @@ test.describe("账号切换：DRAINING 与旧账号保留（W-MA-E 真实后端�
     let rows = await listAccounts(page);
     let activeRow = rows.find((row) => row.name === ACTIVE);
     const targetRow = rows.find((row) => row.name === TARGET);
-    expect(activeRow, "缺少 ACTIVE 账号（seed_e2e_wmae.py）").toBeTruthy();
-    expect(targetRow, "缺少 TARGET 账号（seed_e2e_wmae.py）").toBeTruthy();
+    expect(activeRow, "缺少 ACTIVE 账号（seed_e2e_account_runtime.py）").toBeTruthy();
+    expect(targetRow, "缺少 TARGET 账号（seed_e2e_account_runtime.py）").toBeTruthy();
     // 基线恢复：确保当前激活账号是 ACTIVE（幂等；RUNNING 实例存在时需转保护）。
     if (!activeRow!.is_active) {
       const restored = await activate(page, activeRow!.id, true);
