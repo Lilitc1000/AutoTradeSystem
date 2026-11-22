@@ -1,6 +1,6 @@
 """CTP tick → 1m / 多周期 bar 聚合与源频道发布（CTP-A，2026-11-22）。
 
-边界（``docs/features/ctp-market-data-design.md`` §6）：
+边界（``docs/features/system-trading.md``「CTP bar / 策略选源 / 保护单回退」、``docs/features/inventory.md`` §8.8）：
 
 - 输入是 ``md_gateway`` 每账号 CTP tick（naive 北京时间；``volume`` 是当日
   累计量、``open_interest`` 是存量），按**合约**维护 1m 聚合器，换月不混桶；

@@ -1,6 +1,6 @@
 """canonical bar 仲裁（CTP-B，2026-11-22）。
 
-边界（``docs/features/ctp-market-data-design.md`` §5）：
+边界（``docs/features/system-trading.md``「CTP bar / 策略选源 / 保护单回退」、``docs/features/inventory.md`` §8.8）：
 
 - 输入只有两个**源频道**的候选：``md.bar.ctp.{symbol}``（md_gateway）
   与 ``md.bar.tq.{symbol}``（tq_stream）；本模块不做 IO，只做纯仲裁，

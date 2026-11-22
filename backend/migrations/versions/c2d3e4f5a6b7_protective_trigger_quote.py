@@ -4,7 +4,8 @@ Revision ID: c2d3e4f5a6b7
 Revises: a1b2c3d4e5f7
 Create Date: 2026-11-22
 
-背景（``docs/features/ctp-market-data-design.md`` §8）：保护单在 CTP MD 健康时
+背景（``docs/features/system-trading.md``「CTP bar / 策略选源 / 保护单回退」、
+``docs/features/inventory.md`` §8.8）：保护单在 CTP MD 健康时
 用 CTP tick 触发；MD 不健康但 TQ 快照 ≤5s 且同合约时允许 reduce-only 回退。
 触发成功必须留下「用的是哪一路行情、报价时间是多少」的审计证据。
 

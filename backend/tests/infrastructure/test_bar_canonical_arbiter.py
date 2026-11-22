@@ -1,6 +1,7 @@
 """canonical bar 仲裁（CTP-B）：单源、宽限、优先级、迟到、账号/合约门禁。
 
-覆盖设计 ``ctp-market-data-design.md`` §5/§6 的验收点：
+覆盖永久口径 ``docs/features/system-trading.md``「CTP bar / 策略选源 / 保护单回退」的验收点
+（真实环境待办见 ``docs/backlog.md`` §1.4.1）：
 - 宽限内 CTP final 优先（TQ 候选不提前发布）；
 - CTP 未到 → 宽限到期回退 TQ final；
 - 同 ts 已 canonical 后迟到源不回改，发 BAR_LATE_SOURCE_DROPPED；

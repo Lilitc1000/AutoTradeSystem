@@ -4,7 +4,8 @@ Revision ID: a1b2c3d4e5f7
 Revises: f4a5b6c7d8e9
 Create Date: 2026-11-22
 
-背景（``docs/features/ctp-market-data-design.md`` §7）：LIVE 策略按本账号
+背景（``docs/features/system-trading.md``「CTP bar / 策略选源 / 保护单回退」、
+``docs/features/inventory.md`` §8.8）：LIVE 策略按本账号
 CTP final 优先、缺失时经宽限回退 TQ；每次评估所用 bar 的来源必须随
 OrderIntent 落库，才能复核「这笔开仓用的是 CTP 还是 TQ 回退」。
 可空只兼容 migration 前历史行与回测；LIVE 活动 OPEN 由运行期保证有值。

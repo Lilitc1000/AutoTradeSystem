@@ -60,6 +60,17 @@
 - 撤单不依赖行情；平仓若需系统参考价必须来自执行源（LIVE=CTP）；系统自动平仓在行情不可用时延后，用户显式市价平仓的口径按 Q-4 待确认。
 - 动态订阅来源：持仓/策略实例/ARMED 保护单/未完成委托/手动查看；保护单与持仓为硬保留，引用归零宽限 300s 后才可退订；快照 TTL 14 天。手动查看（MANUAL_VIEW）默认 TTL 60s，前端 30s 续租。能力探测按交易时段区分 `no_tick`/`market_closed`，柜台拒绝记 `denied`；不假设实盘一定有某交易所行情，无权限如实展示。
 
+**CTP bar / 策略选源 / 保护单回退（F-80 扩展，永久口径，2026-11-22 固化）**
+
+> 来源：已删除的项目期 CTP 行情设计页；本文 + `inventory.md §8.8` + `docs/agents/backend.md`「行情分源（F-80）」为永久口径，真实环境待办见 `backlog.md §1.4.1`。
+
+- **源频道与唯一写者**：`tq_stream` 发布 `md.bar.tq.{symbol}` 与 canonical `md.bar.{symbol}`；`md_gateway` 每账号发布 `md.bar.ctp.{symbol}`（带 `source=ctp/account_id/contract`）与 `md:ctp:health:{account_id}`，**不写 canonical、不写 Parquet**。LIVE 策略直读源频道并按绑定账号过滤，避免跨账号污染；canonical 仍只由 `tq_stream` 仲裁发布。
+- **canonical 选择与落盘**：同一 `(symbol,interval,ts)` 优先级 **真实 CTP final > TQ > TDX**；宽限内 CTP 优先，否则 TQ；迟到源不回改已发/已落盘行（`BAR_LATE_SOURCE_DROPPED`）。Parquet 增 `source` 列，**只补缺失 ts、不覆盖既有 1m final**，同一根 bar 单源不拼接；`provisional/partial/非 final` 永不落盘、不驱动策略。SimNow 仿真 bar `canonical_eligible=false`，不进入正式历史（7x24 前置仅调试）。
+- **LIVE 策略选源**：优先本账号 CTP final；无 CTP final 时允许 TQ final 回退并持久化 `strategy_order_intents.bar_source=tq_fallback`；CTP/TQ 均无可用 final 时该 `(symbol,timeframe)` 暂停新 OPEN（`DATA_GAP/BAR_SOURCE_UNAVAILABLE`），CLOSE/保护单不受影响。SIM 策略仍只消费 TQ bar，不因 CTP 可用改变决策链。回退只影响 bar 源，执行价仍经 `QuoteSnapshotReader` 取本账号 CTP。
+- **保护单回退**：MD 健康与 TD 健康独立判定。TD 不健康 → 保持 ARMED、P0 `PROTECTIVE_TD_UNAVAILABLE`、不报单；MD 不健康且 TQ 同合约、`available=true`、非 `closed`、tick 年龄 ≤5s → 允许 **reduce-only** 触发，P1 `PROTECTIVE_QUOTE_FALLBACK`；TQ 过期/缺失/合约不符 → 保持 ARMED、P0 `PROTECTIVE_QUOTE_UNAVAILABLE`，不得静默跳过。触发成功写 `protective_orders.trigger_quote_source/ts` 并审计。普通开仓/系统平仓仍只认 CTP，TQ 回退是保护单的窄例外。
+- **不做交易资格表**：无交易资格品种只要 CTP 有行情即读、无则按上述规则 TQ 回退，不拦截行情；下单由券商/CTP 拒绝。
+- **非目标**：不重写 `md_gateway`/`tq_stream` 架构；不做 CTP 历史 tick 回补；不改变回测/RollPlan/成本模型；不承诺 LIVE 实盘执行能力（`live_execution_capability` 门禁不变）。
+
 ### 多账号在线执行（W-MA，2026-11-14）
 
 （实施状态见 `docs/agents/product.md` W-MA 行；行情分源口径见 `inventory.md §8.8/§8.9`；真实链路验收见 `backlog.md §1.4`）：

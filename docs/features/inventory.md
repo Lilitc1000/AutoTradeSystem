@@ -460,11 +460,14 @@
    **`stale` 只用于盘中异常停更**，不得用于收盘。`closed` 锁定，残留 executable tick 不得升级为实时。
 10. **单账号会话限制（当前实现）**：`md_gateway` 启动时只解析**一个 active 账号**建立 CTP 行情会话
     （**不传固定 `--symbols` bootstrap**，期望集合完全由动态注册表决定，`MD_CTP_BOOTSTRAP_CONTRACTS` 仅可选冷启动/排障）；多账号并行行情会话已由 W-MA 实现（`bcfb99f` + `3b9067c`），容量默认 4，active∪retained。
+11. **CTP bar 源频道与 canonical（2026-11-22 扩展）**：`md_gateway` 每账号 CTP tick 聚合 1m/派生周期，发布 `md.bar.ctp.{symbol}`（带 `source=ctp/account_id/contract`）与 MD 健康键，**不写 canonical、不写 Parquet**；`tq_stream` 发 `md.bar.tq.{symbol}` 并仲裁 canonical `md.bar.{symbol}`。同一 `(symbol,interval,ts)` 优先级 **真实 CTP final > TQ > TDX**，只补缺失 ts、不覆盖既有 1m final，同一根 bar 单源不拼接；`provisional/partial/非 final` 不落盘、不驱动策略。SimNow 仿真 bar `canonical_eligible=false` 不入正式历史（7x24 仅调试）。
+12. **LIVE 策略选源**：只读绑定账号 CTP final；无 CTP final 时允许 TQ final 回退并持久化 `strategy_order_intents.bar_source=tq_fallback`；两者均无则该 `(symbol,timeframe)` 暂停新 OPEN（`DATA_GAP/BAR_SOURCE_UNAVAILABLE`），CLOSE/保护单不受影响；SIM 仍只消费 TQ。**不做交易资格表**：无资格品种行情 CTP 优先/TQ 回退，不拦截行情，下单由券商/CTP 拒绝。
+13. **保护单回退（窄例外）**：MD 健康与 TD 健康独立。TD 不健康 → 保持 ARMED、P0 `PROTECTIVE_TD_UNAVAILABLE`、不报单；MD 不健康且 TQ 同合约、`available=true`、非 `closed`、tick 年龄 ≤5s → 允许 **reduce-only** 触发并记 P1；TQ 过期/缺失/合约不符 → 保持 ARMED、P0 `PROTECTIVE_QUOTE_UNAVAILABLE`，不得静默跳过。触发成功写 `protective_orders.trigger_quote_source/ts`；普通开仓/系统平仓仍只认 CTP。
 
 **非目标**
 
 - 不做 LIVE 用 TQ 兜底执行；不做跨源字段合并；不新增 TQ 按合约 key；
-- 不改 R-10 阈值（120s/保证金比例）、保护单状态机与触发条件；不改 `md.bar`/策略/回测语义；
+- 不改 R-10 阈值（120s/保证金比例）；保护单主状态机与常规触发条件不变，仅新增第 13 条的 TQ≤5s reduce-only 回退窄例外；canonical `md.bar` 写者与既有策略/回测语义不变（第 11–12 条为源频道与 LIVE 选源扩展）；
 - 不做 CTP 全市场预订阅、不假设未探测的交易所行情；不做 `md:last` 改名。
 
 **验收指针（test 消费）**
