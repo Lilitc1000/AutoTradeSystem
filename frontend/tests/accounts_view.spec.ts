@@ -219,3 +219,26 @@ describe("AccountsView 表单字段纵向堆叠（U-15）", () => {
     expect(stack?.querySelector(".form-hint")?.textContent).toContain("7x24");
   });
 });
+
+describe("AccountsView 账号列表行化（P2-17）", () => {
+  it("每个账号渲染为一行（名称/环境/服务窗口/测试结果/操作），不再嵌套卡片", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+
+    const rows = wrapper.findAll('[data-testid="account-row"]');
+    expect(rows).toHaveLength(1);
+    expect(wrapper.find('[data-testid="account-card"]').exists()).toBe(false);
+
+    const row = rows[0];
+    expect(row.text()).toContain("旧账号");
+    expect(row.find('[data-testid="account-state"]').exists()).toBe(true);
+    expect(row.find('[data-testid="account-env-tag"]').exists()).toBe(true);
+    expect(row.find('[data-testid="account-ctp-session"]').text()).toContain("服务窗口");
+    expect(row.text()).toContain("测试结果");
+    expect(row.text()).toContain("未测试");
+    expect(row.find('[data-testid="account-test"]').exists()).toBe(true);
+    expect(row.find('[data-testid="account-edit"]').exists()).toBe(true);
+    // 行容器内不再为单个账号套 n-card
+    expect(row.findAll(".n-card")).toHaveLength(0);
+  });
+});

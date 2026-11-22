@@ -78,6 +78,21 @@ function _extractDetail(detailRaw: string): { message: string; code: string | nu
 /** 新版结构化错误码 → 下一步建议（保护单 C07–C09 等）。
  *  文案回答“下一步怎么办”，code 比中文关键词更稳定。 */
 const CODE_HINTS: Record<string, string> = {
+  // 挂单 amend/撤单（C05/C04，system-trading.md「挂单 amend 与撤单失败语义」）：
+  // 504 绝不重下、502 旧单已撤需手动重下，下一步必须按 code 说清。
+  ORDER_NOT_FOUND: "请刷新挂单列表；该单可能已成交、已撤销或不属于当前账号",
+  NO_ACTIVE_ACCOUNT: "请先在“交易账号”页激活账号后再操作",
+  ORDER_NOT_AMENDABLE: "仅 PENDING/SUBMITTED 的手动单可改；部分成交或已终态请撤单后手动重下",
+  ORDER_NOT_AMENDABLE_STRATEGY: "策略单不能改价/改量，请撤单后由策略重新下单",
+  ORDER_AMEND_IN_PROGRESS: "该挂单正在处理上一次改单，请勿重复提交，稍候刷新确认结果",
+  AMEND_NO_CHANGE: "请修改限价或目标总数量后再提交",
+  AMEND_PRICE_INVALID: "请填写大于 0 的合法数字价格后重试",
+  AMEND_PRICE_TYPE: "仅限价单可改价；市价单请撤单后重新下单",
+  AMEND_QUANTITY_BELOW_FILLED: "目标总数量必须大于已成交量；已部分成交建议先撤单再手动重下",
+  AMEND_CANCEL_PUBLISH_FAILED: "订单未变更，可稍后重试改单；若持续失败请联系管理员",
+  CANCEL_NOT_CONFIRMED: "原挂单可能仍然有效，本次不会自动重下；请刷新挂单确认后再决定是否重试",
+  REPLACE_FAILED:
+    "原挂单已撤销且未重下，请手动重新下单（按原方向、价格与剩余数量）；不要再次改单",
   NO_POSITION: "请确认该账号该合约存在对应方向持仓后再试",
   POSITION_UNAVAILABLE: "请等待柜台对账恢复后重试",
   POSITION_AVG_UNAVAILABLE: "请等待持仓投影同步后重试",
@@ -106,7 +121,27 @@ const CODE_HINTS: Record<string, string> = {
   COST_PROFILE_FORBIDDEN: "仅管理员可新增成本版本，请联系管理员",
 };
 
+/** 挂单 amend/撤单错误码的中文主文案：仅当后端 message 缺失或非中文时使用，
+ *  保证旧版/上游英文 detail 也不会把 API 原文展示给用户。 */
+const CODE_TITLES: Record<string, string> = {
+  ORDER_NOT_FOUND: "挂单不存在或当前不可操作",
+  NO_ACTIVE_ACCOUNT: "当前没有激活的交易账号",
+  ORDER_NOT_AMENDABLE: "该挂单当前不可改价/改量",
+  ORDER_NOT_AMENDABLE_STRATEGY: "策略单不支持改价/改量",
+  ORDER_AMEND_IN_PROGRESS: "该挂单正在改单处理中",
+  AMEND_NO_CHANGE: "价格和数量均未变化",
+  AMEND_PRICE_INVALID: "限价格式非法",
+  AMEND_PRICE_TYPE: "该订单不支持修改价格",
+  AMEND_QUANTITY_BELOW_FILLED: "目标总量必须大于已成交量",
+  AMEND_CANCEL_PUBLISH_FAILED: "撤单请求投递失败，订单未变更",
+  CANCEL_NOT_CONFIRMED: "撤单未确认，本次未重新下单",
+  REPLACE_FAILED: "原挂单已撤销，但重新下单失败",
+};
+
 function _businessHint(message: string): string | null {
+  if (/重复撤单|订单已撤销/.test(message)) {
+    return "无需重复操作，请刷新挂单列表确认";
+  }
   if (/可平量不足|可平数量不足|可用持仓不足|平仓数量/.test(message)) {
     return "请刷新持仓，按柜台可平数量调整后重试";
   }
@@ -168,8 +203,11 @@ export function parseError(error: unknown, fallback = "操作失败，请重试"
     const detail = _extractDetail(matched[3] ?? "");
     const fallbackInfo = _statusFallback(status, path);
     const message = _clean(detail.message);
-    // 后端中文业务提示优先（如“可平量不足…”）；英文/技术 detail 用状态码兜底文案。
-    const title = message && CJK_RE.test(message) ? _clip(message) : fallbackInfo.title;
+    // 后端中文业务提示优先（如“可平量不足…”）；英文/技术 detail 用错误码/状态码兜底文案。
+    const title =
+      message && CJK_RE.test(message)
+        ? _clip(message)
+        : (detail.code ? CODE_TITLES[detail.code] : undefined) ?? fallbackInfo.title;
     const isLoginPath = /\/login$|\/bootstrap$/.test(path);
     // 登录 401 的下一步固定为“检查用户名和密码”，不被通用“密码”关键词覆盖。
     const hint =
@@ -215,4 +253,18 @@ export function parseError(error: unknown, fallback = "操作失败，请重试"
 export function errorText(error: unknown, fallback?: string): string {
   const info = parseError(error, fallback);
   return info.hint ? `${info.title}；${info.hint}` : info.title;
+}
+
+/** 改价/改量失败文案（C05）：优先按后端 code 映射；旧后端无 code 时按 504/502 语义兜底。
+ *  504 = 撤单未确认（原单可能仍活动，绝不重下）；502 = 原单已撤但重下失败（需手动重下）。 */
+export function amendErrorText(error: unknown): string {
+  const info = parseError(error);
+  if (info.code !== null) return errorText(error);
+  if (info.status === 504) {
+    return "撤单未确认，本次不会自动重下；原挂单可能仍有效，请刷新挂单确认后再操作。";
+  }
+  if (info.status === 502) {
+    return "原挂单已撤销，重新下单失败；请手动重新下单。";
+  }
+  return errorText(error);
 }

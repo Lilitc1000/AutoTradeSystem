@@ -25,7 +25,7 @@ import OpenOrdersCard from "../components/OpenOrdersCard.vue";
 import SourceBadge from "../components/SourceBadge.vue";
 import TradeDetailModal from "../components/TradeDetailModal.vue";
 import RollPlanTag from "../components/RollPlanTag.vue";
-import { errorText, parseError } from "../lib/errors";
+import { amendErrorText, errorText, parseError } from "../lib/errors";
 import { snapshotTimeLabel } from "../lib/freshness";
 import type { StreamError } from "../api/stream";
 import { useAccountStore } from "../stores/account";
@@ -399,19 +399,6 @@ async function refreshFromAmendError() {
   closeAmend();
 }
 
-/** C05 失败补偿：504 = 撤单未确认（旧单可能仍活动，不自动重下）；
- *  502 = 旧单已撤但重下失败（必须手动重下）。其余状态走 errorText。 */
-function _amendErrorText(e: unknown): string {
-  const info = parseError(e);
-  if (info.status === 504) {
-    return "原挂单状态未确认，请刷新后再操作（本次不会自动重下）。";
-  }
-  if (info.status === 502) {
-    return "原单已撤、请手动重新下单。";
-  }
-  return errorText(e);
-}
-
 async function _submitAmend(order: Order) {
   if (amending.value) return;
   const payload = amendPayload.value;
@@ -430,7 +417,7 @@ async function _submitAmend(order: Order) {
     void account.refresh({ silent: true });
   } catch (e) {
     const info = parseError(e);
-    amendError.value = _amendErrorText(e);
+    amendError.value = amendErrorText(e);
     // 504/502 都意味着旧单状态已变化，立即静默刷新挂单列表（仍提示用户确认）。
     if (info.status === 504 || info.status === 502) {
       void account.refresh({ silent: true });

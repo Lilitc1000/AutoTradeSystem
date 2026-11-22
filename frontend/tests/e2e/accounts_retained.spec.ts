@@ -36,9 +36,9 @@ test.describe("账号页：运行态与切换预检（W-MA-E 场景）", () => {
     await page.goto("/accounts");
     await expect(page.getByRole("heading", { name: "交易账号", level: 1 })).toBeVisible();
 
-    const activeCard = page.getByTestId("account-card").filter({ hasText: "当前使用账号" });
-    const retainedCard = page.getByTestId("account-card").filter({ hasText: "保护中账号" });
-    const idleCard = page.getByTestId("account-card").filter({ hasText: "未激活账号" });
+    const activeCard = page.getByTestId("account-row").filter({ hasText: "当前使用账号" });
+    const retainedCard = page.getByTestId("account-row").filter({ hasText: "保护中账号" });
+    const idleCard = page.getByTestId("account-row").filter({ hasText: "未激活账号" });
 
     await expect(activeCard.getByTestId("account-state")).toHaveText("使用中");
     await expect(activeCard.getByTestId("account-state")).toHaveAttribute(
@@ -92,7 +92,7 @@ test.describe("账号页：运行态与切换预检（W-MA-E 场景）", () => {
       .or(page.locator(".n-base-select-option").filter({ hasText: "other_owner" }));
     await option.first().click();
 
-    const otherCard = page.getByTestId("account-card").filter({ hasText: "他人使用中账号" });
+    const otherCard = page.getByTestId("account-row").filter({ hasText: "他人使用中账号" });
     await expect(otherCard).toBeVisible();
     // 他人 active 只按归属展示，绝不能出现切换入口
     await expect(otherCard.getByTestId("account-state")).toHaveText("其他用户使用中");
@@ -119,7 +119,7 @@ test.describe("账号页：运行态与切换预检（W-MA-E 场景）", () => {
     await page.goto("/accounts");
 
     await page
-      .getByTestId("account-card")
+      .getByTestId("account-row")
       .filter({ hasText: "容量目标账号" })
       .getByTestId("account-activate")
       .click();
@@ -163,7 +163,7 @@ test.describe("账号页：运行态与切换预检（W-MA-E 场景）", () => {
     await page.goto("/accounts");
 
     await page
-      .getByTestId("account-card")
+      .getByTestId("account-row")
       .filter({ hasText: "新目标账号" })
       .getByTestId("account-activate")
       .click();

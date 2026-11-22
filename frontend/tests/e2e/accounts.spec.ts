@@ -132,7 +132,7 @@ async function addAccount(
   await fillAccountForm(page, name, userId, opts.brokerId);
   if (opts.environment) await selectEnvironment(page, opts.environment);
   await page.getByTestId("account-save").click();
-  await expect(page.getByTestId("account-card").filter({ hasText: name })).toBeVisible();
+  await expect(page.getByTestId("account-row").filter({ hasText: name })).toBeVisible();
 }
 
 async function switchViaTopBar(page: Page, name: string): Promise<void> {
@@ -216,8 +216,8 @@ test.describe("交易账号：添加与切换", () => {
     await addAccount(page, nameA, userIdA);
     await addAccount(page, nameB, userIdB);
 
-    const cardA = page.getByTestId("account-card").filter({ hasText: nameA });
-    const cardB = page.getByTestId("account-card").filter({ hasText: nameB });
+    const cardA = page.getByTestId("account-row").filter({ hasText: nameA });
+    const cardB = page.getByTestId("account-row").filter({ hasText: nameB });
     await expect(cardA).toBeVisible();
     await expect(cardB).toBeVisible();
     // S-11：账号卡片只显示 name/状态/最近测试，不暴露资金账号与前置
@@ -241,6 +241,30 @@ test.describe("交易账号：添加与切换", () => {
     // 删除不可撤销：先弹 popconfirm，必须点“确认删除”才真正发 DELETE。
     await page.getByRole("button", { name: "确认删除" }).click();
     await expect(cardB).toBeHidden();
+  });
+
+  test("列表行在 900/760 下不产生横向滚动", async ({ page }) => {
+    const name = `${PREFIX}-LAYOUT`;
+    await addAccount(page, name, uniqueUserId());
+    const row = page.getByTestId("account-row").filter({ hasText: name });
+    await expect(row).toBeVisible();
+
+    for (const width of [900, 760]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect(row).toBeVisible();
+      // P2-17：行内容换行/堆叠，不允许页面或列表卡产生横向滚动。
+      const overflow = await page.evaluate(() => ({
+        doc: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        list:
+          document.querySelector(".account-list")!.scrollWidth -
+          document.querySelector(".account-list")!.clientWidth,
+      }));
+      expect(overflow.doc, `${width}px 页面横向溢出`).toBeLessThanOrEqual(1);
+      expect(overflow.list, `${width}px 列表横向溢出`).toBeLessThanOrEqual(1);
+      const box = await row.boundingBox();
+      expect(box).not.toBeNull();
+      expect(box!.x + box!.width).toBeLessThanOrEqual(width + 1);
+    }
   });
 
   test("重复账号 → 409 友好提示，取消后错误消失", async ({ page }) => {
@@ -295,7 +319,7 @@ test.describe("交易账号：添加与切换", () => {
       expect(createRequests, `AuthCode 为 "${emptyValue}" 时不应发起 POST /api/accounts`).toBe(
         before,
       );
-      await expect(page.getByTestId("account-card").filter({ hasText: name })).toHaveCount(0);
+      await expect(page.getByTestId("account-row").filter({ hasText: name })).toHaveCount(0);
 
       // 关闭弹窗，下一轮从干净状态重新打开
       await page.getByTestId("account-cancel").click();
@@ -308,7 +332,7 @@ test.describe("交易账号：添加与切换", () => {
     const userId = uniqueUserId();
     await addAccount(page, name, userId);
 
-    const card = page.getByTestId("account-card").filter({ hasText: name });
+    const card = page.getByTestId("account-row").filter({ hasText: name });
     await card.getByTestId("account-edit").click();
 
     // 编辑时标签不带必填星号，占位符与提示都明确“留空则不修改”
@@ -339,8 +363,8 @@ test.describe("交易账号：添加与切换", () => {
     await addAccount(page, nameA, uniqueUserId());
     await addAccount(page, nameB, uniqueUserId());
 
-    const cardA = page.getByTestId("account-card").filter({ hasText: nameA });
-    const cardB = page.getByTestId("account-card").filter({ hasText: nameB });
+    const cardA = page.getByTestId("account-row").filter({ hasText: nameA });
+    const cardB = page.getByTestId("account-row").filter({ hasText: nameB });
     await expect(cardB.getByText("未激活")).toBeVisible();
 
     await mockSwitchPreflight(page, {
@@ -380,7 +404,7 @@ test.describe("交易账号：添加与切换", () => {
     await addAccount(page, nameA, uniqueUserId());
     await addAccount(page, nameB, uniqueUserId());
 
-    const cardB = page.getByTestId("account-card").filter({ hasText: nameB });
+    const cardB = page.getByTestId("account-row").filter({ hasText: nameB });
     await mockSwitchPreflight(page, {
       currentAccountId: originalActiveId,
       positions: 2,
@@ -415,7 +439,7 @@ test.describe("交易账号：添加与切换", () => {
 
     const name = `${PREFIX}-UNAVAIL`;
     await addAccount(page, name, uniqueUserId());
-    const card = page.getByTestId("account-card").filter({ hasText: name });
+    const card = page.getByTestId("account-row").filter({ hasText: name });
     await expect(card.getByText("未激活")).toBeVisible();
 
     await mockSwitchPreflight(page, {
@@ -480,7 +504,7 @@ test.describe("交易账号：环境（B-014）", () => {
     await expect(page.getByTestId("account-env-form-unknown")).toHaveCount(0);
     await page.getByTestId("account-save").click();
 
-    const card = page.getByTestId("account-card").filter({ hasText: name });
+    const card = page.getByTestId("account-row").filter({ hasText: name });
     await expect(card).toBeVisible();
     await expect(card.getByTestId("account-env-tag")).toContainText("仿真");
     await expect(card.getByTestId("account-env-effective")).toContainText("实际按仿真校验");
@@ -516,7 +540,7 @@ test.describe("交易账号：环境（B-014）", () => {
     await fillAccountForm(page, name, userId);
     await page.getByTestId("account-save").click();
 
-    const card = page.getByTestId("account-card").filter({ hasText: name });
+    const card = page.getByTestId("account-row").filter({ hasText: name });
     // 保存是异步的：先等卡片可见，再从真实列表接口确认账号已落库（P2-11）。
     await expect(card).toBeVisible();
     await expect(card.getByTestId("account-env-tag")).toContainText("未设置");
@@ -567,7 +591,7 @@ test.describe("交易账号：环境（B-014）", () => {
     await fillAccountForm(page, name, userId);
     await page.getByTestId("account-save").click();
 
-    const card = page.getByTestId("account-card").filter({ hasText: name });
+    const card = page.getByTestId("account-row").filter({ hasText: name });
     // 保存是异步的：先等卡片可见，再从真实列表接口确认账号已落库（P2-11）。
     await expect(card).toBeVisible();
     const account = await waitForAccount(page, name);
@@ -606,7 +630,7 @@ test.describe("交易账号：环境（B-014）", () => {
     await page.reload();
     await expect(page.getByRole("heading", { name: "交易账号", level: 1 })).toBeVisible();
 
-    const card = page.getByTestId("account-card").first();
+    const card = page.getByTestId("account-row").first();
     await expect(card).toBeVisible();
     await expect(page.getByTestId("account-correct-environment")).toHaveCount(0);
 
@@ -626,7 +650,7 @@ test.describe("交易账号：环境（B-014）", () => {
     await expect(page.getByTestId("account-env-form-warning")).toContainText("9999");
     await page.getByTestId("account-save").click();
 
-    const card = page.getByTestId("account-card").filter({ hasText: name });
+    const card = page.getByTestId("account-row").filter({ hasText: name });
     await expect(card).toBeVisible();
     await expect(card.getByTestId("account-env-tag")).toContainText("仿真");
     await expect(card.getByTestId("account-env-warning")).toContainText("9999");
@@ -684,7 +708,7 @@ test.describe("交易账号：CTP 服务窗口（F80-D）", () => {
     const createdRequest = await createRequest;
     expect(createdRequest.postDataJSON()).toMatchObject({ ctp_session_profile: "STANDARD" });
 
-    const card = page.getByTestId("account-card").filter({ hasText: name });
+    const card = page.getByTestId("account-row").filter({ hasText: name });
     await expect(card).toBeVisible();
     await expect(card.getByTestId("account-ctp-session")).toContainText("标准日盘/夜盘");
     const created = (await listAccounts(page)).find((a) => a.name === name)!;
@@ -715,7 +739,7 @@ test.describe("交易账号：CTP 服务窗口（F80-D）", () => {
   test("后端拒绝非法 CTP 服务窗口时显示中文说明，不回显 API 原文", async ({ page }) => {
     const name = `${PREFIX}-CTP-BAD`;
     await addAccount(page, name, uniqueUserId());
-    const card = page.getByTestId("account-card").filter({ hasText: name });
+    const card = page.getByTestId("account-row").filter({ hasText: name });
     await card.getByTestId("account-edit").click();
 
     await page.route(/\/api\/accounts\/\d+$/, (route) =>
@@ -826,7 +850,7 @@ test.describe("交易账号：认证开关（R-25）", () => {
       auth_code: "",
     });
 
-    const card = page.getByTestId("account-card").filter({ hasText: name });
+    const card = page.getByTestId("account-row").filter({ hasText: name });
     await expect(card).toBeVisible();
     await expect(card.getByTestId("account-auth-required-tag")).toHaveText("认证可选");
 
@@ -845,7 +869,7 @@ test.describe("交易账号：认证开关（R-25）", () => {
     await fillAccountWithoutAuth(page, name, userId);
     await page.getByTestId("account-save").click();
 
-    const card = page.getByTestId("account-card").filter({ hasText: name });
+    const card = page.getByTestId("account-row").filter({ hasText: name });
     await expect(card).toBeVisible();
     const created = await waitForAccount(page, name);
 

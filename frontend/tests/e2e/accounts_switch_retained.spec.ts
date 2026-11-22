@@ -41,7 +41,7 @@ test.describe("账号切换：DRAINING 与旧账号保留（W-MA-E 场景）", (
 
     await page.goto("/accounts");
     await page
-      .getByTestId("account-card")
+      .getByTestId("account-row")
       .filter({ hasText: "切换目标账号" })
       .getByTestId("account-activate")
       .click();
@@ -70,8 +70,8 @@ test.describe("账号切换：DRAINING 与旧账号保留（W-MA-E 场景）", (
     await expect(toast).not.toContainText("已停止 1 个实例");
 
     // 刷新后按后端运行态展示：目标使用中，旧账号保护中并保留原因
-    const targetCard = page.getByTestId("account-card").filter({ hasText: "切换目标账号" });
-    const oldCard = page.getByTestId("account-card").filter({ hasText: "旧账号" });
+    const targetCard = page.getByTestId("account-row").filter({ hasText: "切换目标账号" });
+    const oldCard = page.getByTestId("account-row").filter({ hasText: "旧账号" });
     await expect(targetCard.getByTestId("account-state")).toHaveText("使用中");
     await expect(oldCard.getByTestId("account-state")).toHaveText("保护中");
     await expect(oldCard.getByTestId("account-retained-reasons")).toContainText("持仓");

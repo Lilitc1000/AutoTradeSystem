@@ -92,6 +92,8 @@ interface OrdersMockState {
   cancelStatus: number | null;
   cancelDetail: string;
   amendStatus: number | null;
+  /** P2-18：按后端错误码注入失败语义；缺省按状态码映射。 */
+  amendCode: string | null;
 }
 
 async function installOrdersMock(page: Page): Promise<OrdersMockState> {
@@ -105,6 +107,7 @@ async function installOrdersMock(page: Page): Promise<OrdersMockState> {
     cancelStatus: null,
     cancelDetail: "",
     amendStatus: null,
+    amendCode: null,
   };
 
   await page.route("**/api/trading/orders**", async (route) => {
@@ -147,7 +150,9 @@ async function installOrdersMock(page: Page): Promise<OrdersMockState> {
           status: state.amendStatus,
           json: {
             detail: {
-              code: state.amendStatus === 504 ? "CANCEL_NOT_CONFIRMED" : "REPLACE_FAILED",
+              code:
+                state.amendCode ??
+                (state.amendStatus === 504 ? "CANCEL_NOT_CONFIRMED" : "REPLACE_FAILED"),
               message: "mock amend failure",
               context: {},
             },
@@ -329,6 +334,7 @@ test.describe("S-01 撤单", () => {
     await page.getByTestId("order-cancel-ORD-rb2701").click();
     await page.getByRole("button", { name: "确认撤单" }).click();
     await expect(page.getByText(/订单已撤销/)).toBeVisible({ timeout: 5000 });
+    await expect(page.getByText(/无需重复操作/)).toBeVisible();
     await expect(page.getByText(/API \/api\/trading\/orders/)).toHaveCount(0);
   });
 });
@@ -385,10 +391,9 @@ test.describe("S-01 改价/改量", () => {
     await page.getByTestId("amend-submit").click();
     await page.getByRole("button", { name: "确认改单" }).click();
 
-    await expect(page.getByTestId("amend-error")).toContainText(
-      "原挂单状态未确认，请刷新后再操作",
-    );
-    await expect(page.getByTestId("amend-error")).toContainText("本次不会自动重下");
+    await expect(page.getByTestId("amend-error")).toContainText("撤单未确认，本次未重新下单");
+    await expect(page.getByTestId("amend-error")).toContainText("不会自动重下");
+    await expect(page.getByTestId("amend-error")).toContainText("刷新挂单");
     await expect(page.getByText(/API \/api\/trading\/orders/)).toHaveCount(0);
     expect(state.amendCalls).toHaveLength(1);
   });
@@ -404,7 +409,45 @@ test.describe("S-01 改价/改量", () => {
     await page.getByTestId("amend-submit").click();
     await page.getByRole("button", { name: "确认改单" }).click();
 
-    await expect(page.getByTestId("amend-error")).toContainText("原单已撤、请手动重新下单");
+    await expect(page.getByTestId("amend-error")).toContainText(
+      "原挂单已撤销，但重新下单失败",
+    );
+    await expect(page.getByTestId("amend-error")).toContainText("手动重新下单");
+    await expect(page.getByText(/API \/api\/trading\/orders/)).toHaveCount(0);
+    expect(state.amendCalls).toHaveLength(1);
+  });
+
+  test("409 ORDER_NOT_AMENDABLE：提示只能撤单后手动重下", async ({ page }) => {
+    const state = await openDashboardWithMock(page);
+    state.amendStatus = 409;
+    state.amendCode = "ORDER_NOT_AMENDABLE";
+
+    await page.getByTestId("order-amend-ORD-rb2701").click();
+    const price = page.getByTestId("amend-price").locator("input");
+    await price.fill("3040");
+    await price.blur();
+    await page.getByTestId("amend-submit").click();
+    await page.getByRole("button", { name: "确认改单" }).click();
+
+    await expect(page.getByTestId("amend-error")).toContainText("该挂单当前不可改价/改量");
+    await expect(page.getByTestId("amend-error")).toContainText("撤单后手动重下");
+    expect(state.amendCalls).toHaveLength(1);
+  });
+
+  test("422 AMEND_QUANTITY_BELOW_FILLED：目标总量必须大于已成交量", async ({ page }) => {
+    const state = await openDashboardWithMock(page);
+    state.amendStatus = 422;
+    state.amendCode = "AMEND_QUANTITY_BELOW_FILLED";
+
+    await page.getByTestId("order-amend-ORD-rb2701").click();
+    const price = page.getByTestId("amend-price").locator("input");
+    await price.fill("3050");
+    await price.blur();
+    await page.getByTestId("amend-submit").click();
+    await page.getByRole("button", { name: "确认改单" }).click();
+
+    await expect(page.getByTestId("amend-error")).toContainText("目标总量必须大于已成交量");
+    await expect(page.getByTestId("amend-error")).toContainText("先撤单");
     expect(state.amendCalls).toHaveLength(1);
   });
 });

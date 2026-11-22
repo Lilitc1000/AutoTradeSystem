@@ -871,168 +871,180 @@ onMounted(() => {
       @refresh="refreshReconciliation"
     />
 
-    <n-card style="margin-bottom: var(--page-gap)">
-      <n-space vertical>
-        <n-card
+    <!-- P2-17：账号按列表行展示（名称/环境/服务窗口/测试结果/操作），不再逐账号套卡片。
+         760/900 下改为两列/单列换行，不产生页面横向滚动。 -->
+    <n-card class="account-list-card" style="margin-bottom: var(--page-gap)" :content-style="{ padding: 0 }">
+      <div v-if="accounts.length > 0" class="account-list" role="list">
+        <div
           v-for="row in accounts"
           :key="row.id"
-          size="small"
-          :bordered="true"
-          data-testid="account-card"
+          class="account-row"
+          role="listitem"
+          data-testid="account-row"
           :data-account-id="row.id"
           :data-account-name="row.name"
         >
-          <n-space justify="space-between" align="center">
-            <n-space vertical size="small">
-              <n-space align="center">
-                <n-tag
-                  :type="stateOf(row).tagType"
-                  size="small"
-                  data-testid="account-state"
-                  :data-runtime-state="row.runtime_state ?? 'UNKNOWN'"
-                >
-                  {{ stateOf(row).label }}
-                </n-tag>
-                <n-tag
-                  size="small"
-                  :type="environmentTagType(row.environment)"
-                  data-testid="account-env-tag"
-                >
-                  {{ environmentLabel(row.environment) }}
-                </n-tag>
-                <!-- R-25：认证开关；旧响应缺失按 true（认证必填）展示。 -->
-                <n-tag
-                  size="small"
-                  :type="authRequiredTagType(row.auth_required)"
-                  data-testid="account-auth-required-tag"
-                  :data-auth-required="normalizeAuthRequired(row.auth_required)"
-                >
-                  {{ authRequiredLabel(row.auth_required) }}
-                </n-tag>
-                <b>{{ row.name }}</b>
-              </n-space>
-              <span
-                v-if="reasonOf(row)"
-                class="dim"
-                data-testid="account-retained-reasons"
-                :data-runtime-state-available="row.runtime_state_available ?? null"
+          <div class="cell cell-name">
+            <b class="account-name">{{ row.name }}</b>
+            <n-space align="center" :size="6" class="tag-line">
+              <n-tag
+                :type="stateOf(row).tagType"
+                size="small"
+                data-testid="account-state"
+                :data-runtime-state="row.runtime_state ?? 'UNKNOWN'"
               >
-                {{ reasonOf(row) }}
-              </span>
-              <span class="dim" data-testid="account-env-effective">{{ effectiveText(row) }}</span>
-              <span class="dim" data-testid="account-ctp-session">
-                CTP 服务窗口：{{ ctpSessionProfileLabel(row.ctp_session_profile) }}
-              </span>
-              <n-alert
-                v-if="unknownEnvironmentHint(row.environment)"
-                type="warning"
-                :bordered="false"
-                :show-icon="false"
-                class="env-warning"
-                data-testid="account-env-unknown-warning"
+                {{ stateOf(row).label }}
+              </n-tag>
+              <!-- R-25：认证开关；旧响应缺失按 true（认证必填）展示。 -->
+              <n-tag
+                size="small"
+                :type="authRequiredTagType(row.auth_required)"
+                data-testid="account-auth-required-tag"
+                :data-auth-required="normalizeAuthRequired(row.auth_required)"
               >
-                {{ unknownEnvironmentHint(row.environment) }}
-              </n-alert>
-              <n-alert
-                v-if="environmentWarningText(row.environment_warning)"
-                type="warning"
-                :bordered="false"
-                :show-icon="false"
-                class="env-warning"
-                data-testid="account-env-warning"
-              >
-                {{ environmentWarningText(row.environment_warning) }}
-              </n-alert>
-              <n-space align="center" v-if="row.last_test_ok !== null">
-                <n-tag :type="row.last_test_ok ? 'success' : 'error'" size="small">
-                  {{ row.last_test_ok ? "上次测试通过" : "上次测试失败" }}
-                </n-tag>
-                <span class="dim">
-                  {{ row.last_test_msg || "—" }}
-                  <span v-if="row.last_test_at"> · {{ formatTestAt(row.last_test_at) }}</span>
-                </span>
-              </n-space>
+                {{ authRequiredLabel(row.auth_required) }}
+              </n-tag>
             </n-space>
-            <n-space>
-              <!-- 连接测试会向柜台发起登录：查看他人账号时隐藏，test() 内另有 guard。 -->
-              <n-button
-                v-if="viewingOwn"
-                size="small"
-                data-testid="account-test"
-                :loading="testing === row.id"
-                :disabled="testing !== null && testing !== row.id"
-                @click="test(row)"
-              >
-                连接测试
-              </n-button>
-              <n-button
-                v-if="testing === row.id"
-                size="small"
-                tertiary
-                data-testid="account-test-cancel"
-                @click="cancelTest"
-              >
-                取消测试
-              </n-button>
-              <!-- 只能把自己的账号设为使用；查看他人账号时只读，避免 activate 404。 -->
-              <n-button
-                v-if="usageOf(row) === 'inactive' && row.owner_id === myId"
-                size="small"
-                type="primary"
-                ghost
-                data-testid="account-activate"
-                :loading="preflightLoading && switchTarget?.id === row.id"
-                @click="requestActivate(row)"
-              >
-                设为使用
-              </n-button>
-              <n-button
-                v-if="viewingOwn"
-                size="small"
-                data-testid="account-edit"
-                @click="openEdit(row)"
-              >
-                编辑
-              </n-button>
-              <n-button
-                v-if="isAdmin && viewingOwn"
-                size="small"
-                data-testid="account-correct-environment"
-                @click="openCorrection(row)"
-              >
-                纠正环境
-              </n-button>
-              <!-- 删除不可撤销：二次确认必须说明停实例、取消 PENDING、清空历史归属。
-                   查看他人账号时整块隐藏，remove() 内另有 guard。 -->
-              <n-popconfirm
-                v-if="viewingOwn"
-                type="warning"
-                :show-icon="true"
-                positive-text="确认删除"
-                negative-text="取消"
-                data-testid="account-delete-popconfirm"
-                @positive-click="remove(row)"
-              >
-                <template #trigger>
-                  <n-button size="small" type="error" ghost data-testid="account-delete">
-                    删除
-                  </n-button>
-                </template>
-                <div class="delete-confirm" data-testid="account-delete-confirm">
-                  <div>删除账号「{{ row.name }}」后将：</div>
-                  <ul>
-                    <li>停止该账号绑定的策略实例（运行中的实例将转入保护并停止）；</li>
-                    <li>取消该账号下所有 PENDING 待执行信号；</li>
-                    <li>清空该账号的历史归属（订单/成交/权益记录不再归属此账号）。</li>
-                  </ul>
-                  <div class="dim">此操作不可撤销，确认删除？</div>
-                </div>
-              </n-popconfirm>
-            </n-space>
-          </n-space>
-        </n-card>
-        <n-empty v-if="accounts.length === 0" :description="emptyText" />
-      </n-space>
+            <span
+              v-if="reasonOf(row)"
+              class="dim"
+              data-testid="account-retained-reasons"
+              :data-runtime-state-available="row.runtime_state_available ?? null"
+            >
+              {{ reasonOf(row) }}
+            </span>
+          </div>
+
+          <div class="cell cell-env">
+            <span class="cell-label">环境</span>
+            <n-tag
+              size="small"
+              :type="environmentTagType(row.environment)"
+              data-testid="account-env-tag"
+            >
+              {{ environmentLabel(row.environment) }}
+            </n-tag>
+            <span class="dim" data-testid="account-env-effective">{{ effectiveText(row) }}</span>
+            <n-alert
+              v-if="unknownEnvironmentHint(row.environment)"
+              type="warning"
+              :bordered="false"
+              :show-icon="false"
+              class="env-warning"
+              data-testid="account-env-unknown-warning"
+            >
+              {{ unknownEnvironmentHint(row.environment) }}
+            </n-alert>
+            <n-alert
+              v-if="environmentWarningText(row.environment_warning)"
+              type="warning"
+              :bordered="false"
+              :show-icon="false"
+              class="env-warning"
+              data-testid="account-env-warning"
+            >
+              {{ environmentWarningText(row.environment_warning) }}
+            </n-alert>
+          </div>
+
+          <div class="cell cell-session" data-testid="account-ctp-session">
+            <span class="cell-label">服务窗口</span>
+            <span>{{ ctpSessionProfileLabel(row.ctp_session_profile) }}</span>
+          </div>
+
+          <div class="cell cell-test">
+            <span class="cell-label">测试结果</span>
+            <template v-if="row.last_test_ok !== null">
+              <n-tag :type="row.last_test_ok ? 'success' : 'error'" size="small">
+                {{ row.last_test_ok ? "上次测试通过" : "上次测试失败" }}
+              </n-tag>
+              <span class="dim test-msg">
+                {{ row.last_test_msg || "—" }}
+                <span v-if="row.last_test_at"> · {{ formatTestAt(row.last_test_at) }}</span>
+              </span>
+            </template>
+            <span v-else class="dim">未测试</span>
+          </div>
+
+          <div class="cell cell-actions">
+            <!-- 连接测试会向柜台发起登录：查看他人账号时隐藏，test() 内另有 guard。 -->
+            <n-button
+              v-if="viewingOwn"
+              size="small"
+              data-testid="account-test"
+              :loading="testing === row.id"
+              :disabled="testing !== null && testing !== row.id"
+              @click="test(row)"
+            >
+              连接测试
+            </n-button>
+            <n-button
+              v-if="testing === row.id"
+              size="small"
+              tertiary
+              data-testid="account-test-cancel"
+              @click="cancelTest"
+            >
+              取消测试
+            </n-button>
+            <!-- 只能把自己的账号设为使用；查看他人账号时只读，避免 activate 404。 -->
+            <n-button
+              v-if="usageOf(row) === 'inactive' && row.owner_id === myId"
+              size="small"
+              type="primary"
+              ghost
+              data-testid="account-activate"
+              :loading="preflightLoading && switchTarget?.id === row.id"
+              @click="requestActivate(row)"
+            >
+              设为使用
+            </n-button>
+            <n-button
+              v-if="viewingOwn"
+              size="small"
+              data-testid="account-edit"
+              @click="openEdit(row)"
+            >
+              编辑
+            </n-button>
+            <n-button
+              v-if="isAdmin && viewingOwn"
+              size="small"
+              data-testid="account-correct-environment"
+              @click="openCorrection(row)"
+            >
+              纠正环境
+            </n-button>
+            <!-- 删除不可撤销：二次确认必须说明停实例、取消 PENDING、清空历史归属。
+                 查看他人账号时整块隐藏，remove() 内另有 guard。 -->
+            <n-popconfirm
+              v-if="viewingOwn"
+              type="warning"
+              :show-icon="true"
+              positive-text="确认删除"
+              negative-text="取消"
+              data-testid="account-delete-popconfirm"
+              @positive-click="remove(row)"
+            >
+              <template #trigger>
+                <n-button size="small" type="error" ghost data-testid="account-delete">
+                  删除
+                </n-button>
+              </template>
+              <div class="delete-confirm" data-testid="account-delete-confirm">
+                <div>删除账号「{{ row.name }}」后将：</div>
+                <ul>
+                  <li>停止该账号绑定的策略实例（运行中的实例将转入保护并停止）；</li>
+                  <li>取消该账号下所有 PENDING 待执行信号；</li>
+                  <li>清空该账号的历史归属（订单/成交/权益记录不再归属此账号）。</li>
+                </ul>
+                <div class="dim">此操作不可撤销，确认删除？</div>
+              </div>
+            </n-popconfirm>
+          </div>
+        </div>
+      </div>
+      <n-empty v-else :description="emptyText" style="padding: 24px 0" />
     </n-card>
 
     <n-card v-if="showForm" class="form-card" :title="editingId !== null ? '编辑账号' : '添加账号'">
@@ -1418,8 +1430,67 @@ onMounted(() => {
 .form-card {
   max-width: 620px;
 }
+/* P2-17 账号列表行：桌面五列（名称/环境/服务窗口/测试结果/操作）。
+   列宽用 minmax(0, …) 允许收缩换行，避免 900/760 出现页面横向滚动。 */
+.account-list {
+  display: flex;
+  flex-direction: column;
+  padding: 0 16px;
+}
+.account-row {
+  display: grid;
+  grid-template-columns:
+    minmax(0, 1.15fr) minmax(0, 1.35fr) minmax(0, 0.75fr) minmax(0, 1.1fr)
+    minmax(150px, 210px);
+  gap: 10px 18px;
+  align-items: start;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+  min-width: 0;
+}
+.account-row:last-child {
+  border-bottom: none;
+}
+.cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+.cell-label {
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.account-name {
+  overflow-wrap: anywhere;
+}
+.tag-line {
+  flex-wrap: wrap;
+}
+.cell-test .test-msg {
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.cell-actions {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+@media (max-width: 1100px) {
+  .account-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .cell-actions {
+    grid-column: 1 / -1;
+  }
+}
 @media (max-width: 760px) {
   .page-head { align-items: flex-start; flex-direction: column; gap: 8px; }
+  .account-list { padding: 0 12px; }
+  .account-row { grid-template-columns: minmax(0, 1fr); }
+  .cell-actions { grid-column: auto; }
 }
 .dim {
   color: #888;
