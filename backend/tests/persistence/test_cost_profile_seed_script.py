@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from futures_trading.common.instrument_registry import known_symbols
 from tests.conftest import resolve_test_db_url
+from tests.persistence.alembic_helpers import current_head
 
 pytestmark = pytest.mark.db
 
@@ -38,8 +39,6 @@ BACKEND_DIR = Path(__file__).resolve().parents[2]
 _SCRIPT = BACKEND_DIR / "scripts" / "data" / "seed_cost_profiles.py"
 _REVISION = "a9b8c7d6e5f4"
 _PREVIOUS_REVISION = "c7d8e9f0a1b2"
-# 当前 alembic head（新增迁移后同步）；seed 脚本与 head 版本无关。
-_HEAD_REVISION = "c2d3e4f5a6b7"
 _TABLE = "instrument_cost_profiles"
 _CONFIRMED_COUNT = 21
 # registry 全品种（含 catalog 小写品种）；无法形成 profile 的品种本次为 0。
@@ -123,7 +122,7 @@ async def _rebuild_with_seed(url: str) -> None:
 
 
 async def _ensure_head(url: str) -> None:
-    if await _current_revision(url) == _HEAD_REVISION and await _table_exists(url):
+    if await _current_revision(url) == current_head() and await _table_exists(url):
         return
     if not await _table_exists_rev(url):
         _alembic_ok("upgrade", "head", url=url)
@@ -152,7 +151,7 @@ async def seeded_url() -> AsyncIterator[str]:
 async def test_empty_table_is_fully_seeded(seeded_url: str) -> None:
     url = seeded_url
     await _execute(url, f"DELETE FROM {_TABLE}")
-    assert await _current_revision(url) == _HEAD_REVISION  # 已 stamp head，但表为空
+    assert await _current_revision(url) == current_head()  # 已 stamp head，但表为空
 
     result = await seed_script.seed_missing_profiles(url)
 
@@ -161,7 +160,7 @@ async def test_empty_table_is_fully_seeded(seeded_url: str) -> None:
     assert result.unavailable == ()
     assert await _count(url) == _TOTAL_COUNT
     # 补种不改迁移版本
-    assert await _current_revision(url) == _HEAD_REVISION
+    assert await _current_revision(url) == current_head()
 
 
 async def test_stamped_head_missing_rows_are_backfilled(seeded_url: str) -> None:
@@ -189,7 +188,7 @@ async def test_stamped_head_missing_rows_are_backfilled(seeded_url: str) -> None
         "GROUP BY symbol, effective_from HAVING count(*) > 1) AS dup",
     )
     assert duplicates[0][0] == 0
-    assert await _current_revision(url) == _HEAD_REVISION
+    assert await _current_revision(url) == current_head()
 
 
 async def test_second_run_is_idempotent_and_does_not_overwrite(seeded_url: str) -> None:

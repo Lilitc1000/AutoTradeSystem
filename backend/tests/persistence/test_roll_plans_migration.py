@@ -29,6 +29,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from tests.conftest import resolve_test_db_url
+from tests.persistence.alembic_helpers import current_head
 
 pytestmark = pytest.mark.db
 
@@ -158,7 +159,7 @@ async def _ensure_head(url: str) -> None:
         )
         is not None
     )
-    if current == _REVISION and tables_ok and columns_ok and ownership_index_ok:
+    if current == current_head() and tables_ok and columns_ok and ownership_index_ok:
         return
 
     await _drop_roll_objects(url)

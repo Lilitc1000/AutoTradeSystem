@@ -21,14 +21,12 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from tests.conftest import resolve_test_db_url
+from tests.persistence.alembic_helpers import current_head
 
 pytestmark = pytest.mark.db
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 PARENT_REVISION = "f9a0b1c2d3e4"
-# 断言的是"降级失败后停在调用前的 head"：新增迁移后必须同步为当前 head
-# （本测试不负责验证 b3 之后的迁移，只验证 b3 的 fail-closed 不会被静默跳过）。
-REVISION = "c2d3e4f5a6b7"
 COLUMN = "settlement_positions"
 LEGACY_SOURCE = "mig-pos-legacy"
 SNAPSHOT_SOURCE = "mig-pos-snapshot"
@@ -182,7 +180,7 @@ async def test_downgrade_fails_closed_when_positions_present(
 
     output = _alembic_failure("downgrade", PARENT_REVISION, url=url)
     assert "downgrade 拒绝" in output
-    assert await _version(url) == REVISION
+    assert await _version(url) == current_head()
     assert await _column(url) is not None
 
     # 清空留档后降级才允许；再升级恢复 head，供后续测试使用。
@@ -191,4 +189,4 @@ async def test_downgrade_fails_closed_when_positions_present(
     assert await _version(url) == PARENT_REVISION
     assert await _column(url) is None
     _alembic("upgrade", "head", url=url)
-    assert await _version(url) == REVISION
+    assert await _version(url) == current_head()
