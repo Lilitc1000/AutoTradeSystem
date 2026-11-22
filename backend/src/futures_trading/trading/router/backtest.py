@@ -365,11 +365,8 @@ async def get_equity(
         ).scalar_one_or_none()
         if run is None or not _can_see(run, user):
             raise HTTPException(status_code=404, detail=f"回测任务 {run_id} 不存在")
+        # 权益曲线唯一来源是 Parquet；无文件即空曲线，不回退 report JSONB。
         points = load_equity_curve(run_id, max_points=max_points)
-        # 兼容 M4-0 的同步报告（曲线还在 report JSONB 里）
-        if not points and run.report:
-            legacy = run.report.get("equity_curve") or []
-            points = list(legacy)[-max_points:]
         return {"run_id": run_id, "points": points}
 
 

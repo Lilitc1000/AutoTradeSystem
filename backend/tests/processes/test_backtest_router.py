@@ -321,6 +321,55 @@ class TestRunTimeline:
         assert exc.value.detail["code"] == "BACKTEST_RUN_NOT_FOUND"
 
 
+class TestRunEquity:
+    """权益曲线只读 Parquet：旧任务 report.equity_curve 残留不再回退。"""
+
+    async def _set_report(
+        self, db: Database, run_id: str, report: dict[str, Any] | None
+    ) -> None:
+        async with db.session() as session:
+            run = (
+                await session.execute(
+                    select(models.BacktestRun).where(models.BacktestRun.run_id == run_id)
+                )
+            ).scalar_one()
+            run.report = report
+
+    async def test_missing_parquet_returns_empty_not_report_fallback(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await _seed_runs(db)
+        await self._set_report(
+            db,
+            "bt-user-a",
+            {"equity_curve": [{"ts": "2026-11-10T00:00:00+00:00", "equity": "1000000"}]},
+        )
+        _wire(monkeypatch, db)
+        monkeypatch.setattr(
+            backtest, "load_equity_curve", lambda *_args, **_kwargs: []
+        )
+        result = await backtest.get_equity("bt-user-a", _user(8101), max_points=2000)
+        assert result == {"run_id": "bt-user-a", "points": []}
+
+    async def test_new_task_returns_parquet_points(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await _seed_runs(db)
+        _wire(monkeypatch, db)
+        points = [{"ts": "2026-11-10T00:00:00+00:00", "equity": "1000000"}]
+        calls: dict[str, Any] = {}
+
+        def _fake_load(run_id: str, max_points: int = 2000) -> list[dict[str, str]]:
+            calls["run_id"] = run_id
+            calls["max_points"] = max_points
+            return points
+
+        monkeypatch.setattr(backtest, "load_equity_curve", _fake_load)
+        result = await backtest.get_equity("bt-user-a", _user(8101), max_points=500)
+        assert result == {"run_id": "bt-user-a", "points": points}
+        assert calls == {"run_id": "bt-user-a", "max_points": 500}
+
+
 class TestCreateJobDefaultVersion:
     async def _seed_strategy(self, db: Database) -> tuple[SimpleNamespace, str]:
         async with db.session() as session:
