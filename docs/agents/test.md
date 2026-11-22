@@ -136,8 +136,10 @@ E2E 按目标环境拆成两条 lane，**真实行情/CTP 不再硬塞隔离栈*
 > ② e2e compose 增 `backtest_worker_e2e` 与 `seed_e2e_cost_history.py`，`run_e2e.sh` 启动 worker，
 > `backtest.spec.ts` 通过；③ 修 accounts/strategies/risk/workbench 等旧 fixture（A 类）。
 > **离线门禁 = 隔离 lane 全绿**；真实链路（`@real-feed`/`@ctp`）不进离线门禁。
-> **C 类缺口（仍需真实/隔离基建）**：`trade_gateway_e2e`/`md_gateway_e2e`/`strategy_core_e2e`
-> 三个独立网关测试栈未建，需 fake CTP/测试账号/隔离栈，故交易与行情网关链路仍只能走真实 lane。
+> **C 类缺口（仍需真实/隔离基建，2026-11-22 评估为高成本暂缓）**：`trade_gateway_e2e`/`md_gateway_e2e`/
+> `strategy_core_e2e` 三个独立网关测试栈需 fake CTP/测试账号/隔离栈，**评估高成本、暂不建**；
+> 网关链路继续靠 T1/回放 + 真实 lane 覆盖。**离线/隔离 lane 结果不得记为真实 CTP 验收**
+> （真实 CTP lane 仍未实跑，见 `backlog.md §1.4 T3-CTP`）。
 
 - 现有 spec 在 `frontend/tests/e2e/`（当前 42 个 `*.spec.ts`、205 个 `test()`；数量变化时同步本节）。
   2026-11-22 实测：`find frontend/tests/e2e -name '*.spec.ts' | wc -l` → 42；
