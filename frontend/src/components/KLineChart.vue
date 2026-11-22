@@ -43,7 +43,7 @@ import {
   KLINE_WINDOW_PAGE,
   olderBarWindow,
 } from "../lib/kline_window";
-import type { ProtectiveDragPayload, ProtectiveLine } from "../lib/protective";
+import { fmtPrice, fmtQuantity, type ProtectiveDragPayload, type ProtectiveLine } from "../lib/protective";
 import { diagInteractionFrame, diagOverlayDeferred } from "../lib/market_diag";
 import { useThemeStore } from "../stores/theme";
 
@@ -629,8 +629,10 @@ function _applyPositions() {
 /** S-05：止损/止盈线（整宽虚线 + 左侧标签；可拖动的松手后抛给页面确认）。 */
 function _protectiveLabel(line: ProtectiveLine): string {
   const name = line.kind === "STOP_LOSS" ? "止损" : "止盈";
-  const quantity = Number.isFinite(line.quantity) && line.quantity > 0 ? ` · ${line.quantity}手` : "";
-  return `${name} ${line.trigger_price}${quantity}`;
+  const quantity =
+    Number.isFinite(line.quantity) && line.quantity > 0 ? ` · ${fmtQuantity(line.quantity)}手` : "";
+  // 价格按数值有效精度去尾零：API Decimal 尾部零不得画到图上（U-09）。
+  return `${name} ${fmtPrice(line.trigger_price)}${quantity}`;
 }
 
 function _applyProtectiveLines() {

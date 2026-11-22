@@ -46,6 +46,8 @@ import { isActiveRollStatus, rollMarkKind, type RollMarkKind } from "../lib/roll
 import {
   alignToTick,
   canEditProtectivePrice,
+  fmtPrice,
+  fmtQuantity,
   isProtectiveTriggered,
   protectiveAlertText,
   protectiveRiskInfo,
@@ -153,8 +155,8 @@ function directionLabel(direction: string): string {
 /** 旧 trailing 数据只读展示（不可编辑；新数据一律 NONE）。 */
 function trailingLabel(row: ProtectiveOrderView): string {
   if (row.trailing_mode === "NONE") return "—";
-  if (row.trailing_mode === "PERCENT") return `旧数据 · ${row.trail_distance ?? "—"}%`;
-  return `旧数据 · ${row.trail_distance ?? "—"} tick`;
+  if (row.trailing_mode === "PERCENT") return `旧数据 · ${fmtPrice(row.trail_distance)}%`;
+  return `旧数据 · ${fmtPrice(row.trail_distance)} tick`;
 }
 
 function isLegacyTrailing(row: ProtectiveOrderView): boolean {
@@ -324,6 +326,11 @@ function symbolOf(row: ProtectiveOrderView): string {
   return row.symbol || row.contract.replace(/[0-9]+$/, "");
 }
 
+/** 行内价格展示：按该行品种 tick_size 去尾零（tick 未加载时按数值有效小数位）。 */
+function priceText(row: ProtectiveOrderView, value: string | number | null): string {
+  return fmtPrice(value, tickSizeFor(symbolOf(row)));
+}
+
 function replaceRow(updated: ProtectiveOrderView) {
   rows.value = rows.value.map((row) => (row.id === updated.id ? updated : row));
 }
@@ -348,11 +355,11 @@ const updatePriceHint = computed(() => {
   const bound =
     row.kind === "STOP_LOSS"
       ? row.position_direction === "LONG"
-        ? `≤ ${fmt(avg - tick, updatePrecision.value)}`
-        : `≥ ${fmt(avg + tick, updatePrecision.value)}`
+        ? `≤ ${fmtPrice(avg - tick, tick)}`
+        : `≥ ${fmtPrice(avg + tick, tick)}`
       : row.position_direction === "LONG"
-        ? `≥ ${fmt(avg + tick, updatePrecision.value)}`
-        : `≤ ${fmt(avg - tick, updatePrecision.value)}`;
+        ? `≥ ${fmtPrice(avg + tick, tick)}`
+        : `≤ ${fmtPrice(avg - tick, tick)}`;
   return `持仓均价 ${fmt(avg)}；${row.position_direction === "LONG" ? "多头" : "空头"}${kindLabel(row.kind)}触发价需 ${bound}`;
 });
 
@@ -393,7 +400,7 @@ function requestUpdate() {
     kind: "single",
     row,
     price,
-    summary: `${row.contract} ${directionLabel(row.position_direction)}头${kindLabel(row.kind)}价：${row.trigger_price} → ${price}（${fmt(row.quantity, 0)} 手）`,
+    summary: `${row.contract} ${directionLabel(row.position_direction)}头${kindLabel(row.kind)}价：${fmtPrice(row.trigger_price, tick)} → ${fmtPrice(price, tick)}（${fmtQuantity(row.quantity)} 手）`,
   };
   showUpdate.value = false;
   confirmError.value = null;
@@ -482,10 +489,10 @@ function requestOcoUpdate() {
   }
   const parts: string[] = [];
   if (changes.stop !== undefined && stopLeg) {
-    parts.push(`止损 ${stopLeg.trigger_price} → ${changes.stop}`);
+    parts.push(`止损 ${fmtPrice(stopLeg.trigger_price, tick)} → ${fmtPrice(changes.stop, tick)}`);
   }
   if (changes.take !== undefined && takeLeg) {
-    parts.push(`止盈 ${takeLeg.trigger_price} → ${changes.take}`);
+    parts.push(`止盈 ${fmtPrice(takeLeg.trigger_price, tick)} → ${fmtPrice(changes.take, tick)}`);
   }
   pending.value = {
     kind: "oco",
@@ -560,7 +567,7 @@ function requestCancel(row: ProtectiveOrderView) {
   pending.value = {
     kind: "cancel",
     row,
-    summary: `撤销保护单 ${row.contract} · ${directionLabel(row.position_direction)}头${kindLabel(row.kind)} · ${fmt(row.quantity, 0)} 手`,
+    summary: `撤销保护单 ${row.contract} · ${directionLabel(row.position_direction)}头${kindLabel(row.kind)} · ${fmtQuantity(row.quantity)} 手`,
   };
   error.value = null;
   confirmError.value = null;
@@ -744,10 +751,11 @@ onUnmounted(() => {
                   </n-tag>
                 </td>
                 <td class="num">
-                  最新 {{ row.trigger_when === "LTE" ? "≤" : "≥" }} {{ row.trigger_price }}
-                  <span v-if="row.trail_reference" class="dim"> / 参考 {{ row.trail_reference }}</span>
+                  最新 {{ row.trigger_when === "LTE" ? "≤" : "≥" }}
+                  <span data-testid="protective-trigger-price">{{ priceText(row, row.trigger_price) }}</span>
+                  <span v-if="row.trail_reference" class="dim"> / 参考 {{ priceText(row, row.trail_reference) }}</span>
                 </td>
-                <td class="num">{{ row.quantity }}</td>
+                <td class="num" data-testid="protective-quantity">{{ fmtQuantity(row.quantity) }}</td>
                 <td :class="{ dim: isLegacyTrailing(row) }">{{ trailingLabel(row) }}</td>
                 <td class="dim">
                   {{ row.instance_id ? `策略 ${row.instance_id}` : "手动" }}
@@ -827,7 +835,9 @@ onUnmounted(() => {
             </span>
           </n-form-item>
           <n-form-item label="当前触发价">
-            <span class="readonly-value num">{{ updateRow?.trigger_price ?? "--" }}</span>
+            <span class="readonly-value num" data-testid="protective-update-current">
+              {{ updateRow ? fmtPrice(updateRow.trigger_price, updateTickSize) : "--" }}
+            </span>
           </n-form-item>
           <n-form-item
             label="新触发价"
@@ -874,7 +884,7 @@ onUnmounted(() => {
               style="width: 100%"
               data-testid="protective-oco-stop"
             />
-            <div class="form-hint">当前 {{ ocoStopLeg.trigger_price }}</div>
+            <div class="form-hint" data-testid="protective-oco-stop-current">当前 {{ fmtPrice(ocoStopLeg.trigger_price, ocoTickSize) }}</div>
           </n-form-item>
           <n-form-item v-if="ocoTakeLeg" label="止盈价" required>
             <n-input-number
@@ -885,7 +895,7 @@ onUnmounted(() => {
               style="width: 100%"
               data-testid="protective-oco-take"
             />
-            <div class="form-hint">当前 {{ ocoTakeLeg.trigger_price }}</div>
+            <div class="form-hint" data-testid="protective-oco-take-current">当前 {{ fmtPrice(ocoTakeLeg.trigger_price, ocoTickSize) }}</div>
           </n-form-item>
           <n-alert v-if="ocoError" type="error" class="modal-alert" data-testid="protective-oco-error">{{ ocoError }}</n-alert>
         </n-form>

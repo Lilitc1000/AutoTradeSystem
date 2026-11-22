@@ -50,6 +50,7 @@ import { KLINE_WINDOW_MAX } from "../lib/kline_window";
 import {
   alignToTick,
   canEditProtectivePrice,
+  fmtPrice,
   positionSummaryFor,
   validateTriggerPrice,
   type ProtectiveDragPayload,
@@ -296,7 +297,7 @@ const dragSummary = computed(() => {
   const { row, price } = pending;
   const label = row.kind === "STOP_LOSS" ? "止损价" : "止盈价";
   const direction = row.position_direction === "LONG" ? "多头" : "空头";
-  return `${row.contract} ${direction}${label}：${row.trigger_price} → ${price}（${fmt(row.quantity, 0)} 手）`;
+  return `${row.contract} ${direction}${label}：${fmtPrice(row.trigger_price, tickSize.value)} → ${fmtPrice(price, tickSize.value)}（${fmt(row.quantity, 0)} 手）`;
 });
 
 function openProtectiveModal() {

@@ -70,6 +70,32 @@ export function tickPrecision(tickSize: string | number | null | undefined): num
   return Math.min(6, text.length - dot - 1);
 }
 
+/** 触发价展示：按 tick_size 的小数位截断并去掉无意义尾零。
+ *
+ *  后端 Decimal 序列化会保留列 scale（如 `"1.00000000"`、`"3500.0000"`），
+ *  直接插值会原样透出；这里统一按 tick 精度渲染（tick 缺失时按数值有效小数位，
+ *  最多 6 位），如 `1.00000000 → "1"`、`0.02 tick 下 3500.5 → "3,500.5"`。
+ */
+export function fmtPrice(
+  value: string | number | null | undefined,
+  tickSize?: string | number | null,
+): string {
+  if (value === null || value === undefined || value === "") return "--";
+  const num = Number(value);
+  if (!Number.isFinite(num)) return "--";
+  const tick = Number(tickSize);
+  const maxDigits = Number.isFinite(tick) && tick > 0 ? tickPrecision(tick) : 6;
+  return num.toLocaleString("zh-CN", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: maxDigits,
+  });
+}
+
+/** 保护单数量展示：手数恒为整数（后端 `"1.0000"` → `"1"`），千分位分隔。 */
+export function fmtQuantity(value: string | number | null | undefined): string {
+  return fmt(value, 0);
+}
+
 /** 对齐到最近的 tick 整数倍（用于松手后规范化拖动价格）。 */
 export function alignToTick(price: number, tickSize: number): number {
   if (!Number.isFinite(price) || !Number.isFinite(tickSize) || tickSize <= 0) return price;
@@ -133,10 +159,10 @@ export function validateTriggerPrice(params: {
   const side = direction === "LONG" ? "多头" : "空头";
   const label = kind === "STOP_LOSS" ? "止损" : "止盈";
   if (bounds.max !== null && price > bounds.max + 1e-9) {
-    return `${side}${label}触发价需 ≤ 持仓均价−1tick（${fmt(bounds.max, tickPrecision(tickSize))}）`;
+    return `${side}${label}触发价需 ≤ 持仓均价−1tick（${fmtPrice(bounds.max, tickSize)}）`;
   }
   if (bounds.min !== null && price < bounds.min - 1e-9) {
-    return `${side}${label}触发价需 ≥ 持仓均价+1tick（${fmt(bounds.min, tickPrecision(tickSize))}）`;
+    return `${side}${label}触发价需 ≥ 持仓均价+1tick（${fmtPrice(bounds.min, tickSize)}）`;
   }
   return null;
 }

@@ -1,6 +1,6 @@
 /** CTP-E：K 线 bar 来源/回退/不完整徽标（全 mock，不依赖 CTP/TQ 实时链路）。
  *
- *  验收点（docs/features/ctp-market-data-design.md §9）：
+ *  验收点（`docs/features/system-trading.md`「CTP bar / 策略选源 / 保护单回退」）：
  *  - LIVE canonical 为 TQ → 徽标「TQ 回退」，不得显示 CTP 实时；
  *  - REST 历史行无 source → 「历史」，不冒充实时来源；
  *  - partial 提示按周期扩展（不再只写「日线数据不完整」）。

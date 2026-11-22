@@ -5,6 +5,8 @@ import {
   alignToTick,
   buildContractOptions,
   canEditProtectivePrice,
+  fmtPrice,
+  fmtQuantity,
   isAlignedToTick,
   isProtectiveTriggered,
   newOcoGroup,
@@ -267,5 +269,41 @@ describe("CTP-E 保护单触发来源", () => {
     expect(protectiveAlertText("PROTECTIVE_QUOTE_FALLBACK")).toContain("TQ 回退");
     expect(protectiveAlertText("SOMETHING_ELSE")).toBeNull();
     expect(protectiveAlertText(null)).toBeNull();
+  });
+});
+
+describe("价格 / 数量展示（U-09）", () => {
+  it("fmtPrice 按 tick 精度去掉无意义尾零", () => {
+    expect(fmtPrice("1.00000000", 0.01)).toBe("1");
+    expect(fmtPrice("3500.0000", 1)).toBe("3,500");
+    expect(fmtPrice("3500.5", "0.02")).toBe("3,500.5");
+    expect(fmtPrice("3500.50", 0.5)).toBe("3,500.5");
+    expect(fmtPrice(1, null)).toBe("1");
+  });
+
+  it("fmtPrice tick 缺失时按有效小数位（≤6）且不伪造精度", () => {
+    expect(fmtPrice("0.30000000000000004", null)).toBe("0.3");
+    expect(fmtPrice("1.23456789", undefined)).toBe("1.234568");
+    expect(fmtPrice(null)).toBe("--");
+    expect(fmtPrice("abc")).toBe("--");
+  });
+
+  it("fmtQuantity 只展示整数手数", () => {
+    expect(fmtQuantity("1.0000")).toBe("1");
+    expect(fmtQuantity("12.0000")).toBe("12");
+    expect(fmtQuantity(1000)).toBe("1,000");
+    expect(fmtQuantity(null)).toBe("--");
+  });
+
+  it("触发价越界文案按 tick 精度渲染，不带 Decimal 尾零", () => {
+    const problem = validateTriggerPrice({
+      direction: "LONG",
+      kind: "STOP_LOSS",
+      price: 3000,
+      avgPrice: 3000,
+      tickSize: 1,
+    });
+    expect(problem).toContain("持仓均价−1tick（2,999）");
+    expect(problem).not.toMatch(/\.0{2,}/);
   });
 });
