@@ -102,6 +102,10 @@
   真实行情/CTP 用例走真实 lane `scripts/test/run_e2e_real.sh`（显式
   `E2E_ALLOW_PRODUCTION=1` + `E2E_BASE_URL`，只跑 `@real-feed`/`@ctp`，不 seed 测试库）。
   真实环境依赖不得硬塞隔离栈；标签约定与命令细节以 `docs/agents/test.md` 为准。
+- **E2E 文件命名门禁**：`frontend/tests/e2e/*.spec.ts` 用页面/功能语义命名，
+  禁止批次号/需求号前缀（`b7_`/`b8_`/`f80_`/`f_iu_`/`iu2_`/`ui_iu_`/`u15_`/`s02_` 等）；
+  新增 spec 必须通过 `backend/tests/processes/test_e2e_file_naming.py`（R1b 回归），
+  失败时重命名为语义名，不得豁免。规范细节见 `docs/agents/frontend.md` §2 第 5 条。
 - `pyproject.toml` 已配置 `addopts=-q`；需要完整摘要时用 `-o addopts=""`，不要再叠加 `-q`。
 - 回归集 R0/R1/R2/MIG 的权威定义在 `docs/agents/test.md`；新增交易测试必须同步 R1。
 

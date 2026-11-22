@@ -189,7 +189,7 @@
 | U-12 | C2 策略页：实例 STOPPED 时 toast/状态说明为英文 | 状态/提示文案应统一中文、面向用户；与 S-12 错误反馈规范一致 | DONE：中文状态/提示回归断言通过；**2026-11-22 真实浏览器 + 真实后端 E2E**：列表状态「已停止」无 `STOPPED` 枚举（`20261122/ui-iu/U12-U14-list-labels.png`） |
 | U-13 | C2 策略页：创建策略成功 toast 仍显示 `STOPPED` 英文状态 | 成功提示用中文语义，不直接暴露内部状态枚举 | DONE：中文状态/提示回归断言通过；**2026-11-22 真实 E2E** 同 U-12（`ui_acceptance_offline.spec.ts` 5 passed） |
 | U-14 | C2 策略页：策略类型 `USER` 显示为英文 | 类型标签中文化（用户策略/系统策略），不暴露枚举 | DONE：中文状态/提示回归断言通过；**2026-11-22 真实 E2E**：列表类型「用户策略」无 `USER` 枚举（同上截图） |
-| U-15 | 不同页面布局/断点/留白不统一 | 需要全局布局规范：栅格、间距、断点、内容区占满、窄屏策略 | （规范实施已 DONE：`2a15cb7`；`ecd9e0b` 补 E2E；规范与例外**唯一维护在** `docs/agents/ui.md`「全局布局规范（U-15）」）**矩阵需求状态 `VERIFIED_DONE`（2026-11-22）**：`frontend/tests/e2e/u15_layout.spec.ts` 540/760 × 有数据 K 线/分时/空态 **6 passed**，证据 `20261122/u15-layout/`；P-08「540px 留白」无复现路径 → `SUPERSEDED`；≤760 侧栏固定属 F-46/F-51 DEFERRED、不属 U-15 |
+| U-15 | 不同页面布局/断点/留白不统一 | 需要全局布局规范：栅格、间距、断点、内容区占满、窄屏策略 | （规范实施已 DONE：`2a15cb7`；`ecd9e0b` 补 E2E；规范与例外**唯一维护在** `docs/agents/ui.md`「全局布局规范（U-15）」）**矩阵需求状态 `VERIFIED_DONE`（2026-11-22）**：`frontend/tests/e2e/symbol_layout_breakpoints.spec.ts` 540/760 × 有数据 K 线/分时/空态 **6 passed**，证据 `20261122/u15-layout/`；P-08「540px 留白」无复现路径 → `SUPERSEDED`；≤760 侧栏固定属 F-46/F-51 DEFERRED、不属 U-15 |
 
 ## 4. 验收发现的需求变更（待 product 转写；验收期不改代码）
 

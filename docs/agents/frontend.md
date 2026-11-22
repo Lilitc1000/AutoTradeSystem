@@ -81,9 +81,13 @@
    对外暴露的 action 不加下划线。
 4. 后端字段保持 snake_case 原样，不转 camelCase（`api/types.ts:3-16`、`ManualOrderIn`）；
    仅前端自造类型用 camelCase（`TickPoint`）。
-5. 测试文件：单测 `tests/<模块>.spec.ts`；E2E `tests/e2e/<场景>.spec.ts`，用场景/领域名，不使用任务号或 Wave 前缀
-   （`account_context.spec.ts`）；`data-testid` 用 kebab-case（`account-switcher`、
-   `order-error`、`accounts-retry`）。
+5. 测试文件：单测 `tests/<模块>.spec.ts`；E2E `tests/e2e/<页面/功能语义>.spec.ts`，
+   **必须用页面/功能语义命名，不得使用批次号/需求号前缀**（`b7_`/`b8_`/`f80_`/`f_iu_`/
+   `iu2_`/`ui_iu_`/`u15_`/`s02_` 等；反例 `u15_layout.spec.ts`、`f_iu_offline.spec.ts`，
+   正例 `symbol_layout_breakpoints.spec.ts`、`account_context.spec.ts`）；
+   **新增 spec 必须通过命名门禁** `backend/tests/processes/test_e2e_file_naming.py`
+   （在 R1b 回归内，扫描 `frontend/tests/e2e/*.spec.ts`，代号前缀直接失败）；
+   `data-testid` 用 kebab-case（`account-switcher`、`order-error`、`accounts-retry`）。
 
 ### 3. 注释与 TS 类型风格
 
