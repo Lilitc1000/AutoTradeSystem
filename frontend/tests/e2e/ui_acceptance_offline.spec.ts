@@ -12,7 +12,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { login, listAccounts, seedAccounts } from "./e2e_helpers";
 import { resolveShotDir } from "./shot_dir";
 
-const SHOT_DIR = resolveShotDir(process.env.UI_IU_SHOT_DIR ?? process.env.S02_SHOT_DIR, "ui-iu");
+const SHOT_DIR = resolveShotDir(process.env.UI_ACCEPTANCE_SHOT_DIR ?? process.env.S02_SHOT_DIR, "ui-iu");
 
 async function shot(page: Page, name: string): Promise<void> {
   await page.waitForTimeout(250);

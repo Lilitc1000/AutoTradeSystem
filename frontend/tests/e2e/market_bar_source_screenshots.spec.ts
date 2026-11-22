@@ -1,6 +1,6 @@
 /** CTP-E 验收截图：bar 来源徽标 + partial 合并 / 换月详情 / 保护单触发来源与 P0 原因。
  *
- *  隔离 lane：`bash scripts/test/run_e2e.sh npx playwright test tests/e2e/ctp_ui_screenshots.spec.ts`
+ *  隔离 lane：`bash scripts/test/run_e2e.sh npx playwright test tests/e2e/market_bar_source_screenshots.spec.ts`
  *  真实登录 + 真实 Chromium 渲染；业务 API 走 E2E fixture mock，不写库、不碰生产/真实账号。
  *  每个页面在 1440/900/760 三个视口整页截图，落
  *  `backend/data/acceptance/20261122/ctp-ui/`，并写 manifest.json / screenshots.tsv。
@@ -18,7 +18,7 @@ import {
   type MockProtectiveRow,
 } from "./e2e_helpers";
 
-const OUT_DIR = resolveShotDir(process.env.CTP_UI_SHOT_DIR, "ctp-ui");
+const OUT_DIR = resolveShotDir(process.env.MARKET_BAR_SOURCE_SHOT_DIR, "ctp-ui");
 
 interface Viewport {
   label: string;

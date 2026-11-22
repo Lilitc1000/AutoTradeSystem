@@ -1,6 +1,6 @@
 /** 验收截图：成本配置页 / 回测成本块 / 换月详情保护单标记（只截图，不改业务）。
  *
- *  隔离 lane：`bash scripts/test/run_e2e.sh npx playwright test tests/e2e/cost_ui_screenshots.spec.ts`
+ *  隔离 lane：`bash scripts/test/run_e2e.sh npx playwright test tests/e2e/cost_profiles_screenshots.spec.ts`
  *  真实登录 + 真实 Chromium 渲染；业务接口沿用既有 E2E fixture 模式 `page.route` mock，
  *  不写库、不碰生产/真实账号。
  *
@@ -14,7 +14,7 @@ import { writeFileSync } from "node:fs";
 import { resolveShotDir } from "./shot_dir";
 import { login } from "./e2e_helpers";
 
-const OUT_DIR = resolveShotDir(process.env.COST_UI_SHOT_DIR, "cost-ui");
+const OUT_DIR = resolveShotDir(process.env.COST_PROFILES_SHOT_DIR, "cost-ui");
 
 interface Viewport {
   label: string;

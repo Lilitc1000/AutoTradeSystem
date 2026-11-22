@@ -1,4 +1,4 @@
-/** 离线补证（2026-11-22 iu2）：P2-02 / F-23 / F-24 真实浏览器 + 隔离栈真实后端。
+/** 离线补证（2026-11-22）：P2-02 / F-23 / F-24 真实浏览器 + 隔离栈真实后端。
  *
  *  分层：T3-隔离 lane（`autotrade_test` + `frontend_e2e`），真实后端业务接口；
  *  仅两处 page.route 用于“不真实成交/不真实启动”的请求截获：
@@ -14,7 +14,7 @@ import { login, listAccounts } from "./e2e_helpers";
 import { resolveShotDir } from "./shot_dir";
 
 const SHOT_DIR = resolveShotDir(
-  process.env.IU2_SHOT_DIR ?? "/workspace/backend/data/acceptance/20261122/ui-iu2",
+  process.env.TRADING_SCOPE_SHOT_DIR ?? "/workspace/backend/data/acceptance/20261122/ui-iu2",
   "ui-iu2",
 );
 
