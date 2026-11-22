@@ -8,12 +8,13 @@
  */
 import { expect, test, type Page } from "@playwright/test";
 import { defaultMockState, installMock, login, mockAccount, switchViaTopBar } from "./e2e_helpers";
+import { resolveShotDir } from "./shot_dir";
 
 const A = mockAccount(101, "E2E-C1-A", true);
 
 /** 截图落盘到验收证据目录（容器内 /workspace/backend/...）；各轮 UI 修复证据分目录。 */
-const SHOT_DIR = "../backend/data/acceptance/20261110/w12-c1-frontend/ui-fix";
-const FIX2_SHOT_DIR = "../backend/data/acceptance/20261110/w12-c1-frontend/ui-fix2";
+const SHOT_DIR = resolveShotDir(process.env.BACKTEST_SETTLEMENT_SHOT_DIR, "backtest-settlement");
+const FIX2_SHOT_DIR = resolveShotDir(process.env.BACKTEST_SETTLEMENT_SHOT_DIR2, "backtest-settlement-fix2");
 
 async function shot(page: Page, name: string, dir = SHOT_DIR): Promise<void> {
   await page.waitForTimeout(300);

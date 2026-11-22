@@ -12,8 +12,9 @@
  */
 import { expect, test, type Page } from "@playwright/test";
 import { login } from "./e2e_helpers";
+import { resolveShotDir } from "./shot_dir";
 
-const SHOT_DIR = "../backend/data/acceptance/20261112/f80-c2-ui";
+const SHOT_DIR = resolveShotDir(process.env.MARKET_SOURCE_SHOT_DIR, "market-source");
 const SYMBOL = "rb";
 const ACCOUNT_ID = 9901;
 

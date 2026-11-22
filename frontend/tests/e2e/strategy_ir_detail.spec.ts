@@ -5,11 +5,12 @@
  * 本 spec 只读页面，不创建/删除数据；证据截图写入 backend/data/acceptance/20261118/b8f/f03/。
  */
 import { expect, test } from "@playwright/test";
+import { resolveShotDir } from "./shot_dir";
 
 const USER = process.env.ATS_ADMIN_USER;
 const PASS = process.env.ATS_ADMIN_PASSWORD;
 const SID = process.env.B8F_STRATEGY_ID;
-const SHOT_DIR = "/workspace/backend/data/acceptance/20261118/b8f/f03";
+const SHOT_DIR = resolveShotDir(process.env.B8F_SHOT_DIR, "strategy-ir-detail");
 
 test("IR 规则页展示条件/状态机/next_open", async ({ page }) => {
   test.skip(!USER || !PASS || !SID, "缺少 admin 凭据或策略 ID");

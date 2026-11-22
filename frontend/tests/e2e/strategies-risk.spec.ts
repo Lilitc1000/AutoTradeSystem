@@ -27,6 +27,25 @@ const CODE = [
   "        return None",
 ].join("\n");
 
+/** B8-D：CODE 契约必须带 PLAN + code.entrypoints；旧纯 code 路径会落成 LEGACY
+ *  （历史策略只读），风控表单因此被禁用。E2E 建策略必须走新契约。 */
+const PLAN = {
+  schema_version: 1,
+  source: "custom_code",
+  universe: { mode: "symbols", symbols: ["rb"] },
+  timeframes: { execution: "1m", evaluation: ["15m"] },
+  rules: [
+    {
+      id: "demo",
+      name: "E2E 风控",
+      summary: "E2E only",
+      execution: { timeframe: "1m", mode: "next_open" },
+    },
+  ],
+};
+
+const CODE_ENTRYPOINTS = { demo: "E2eRiskStrategy" };
+
 const READONLY_DETAIL = {
   id: 999001,
   strategy_id: "e2e-risk-readonly",
@@ -66,7 +85,10 @@ async function createStrategy(page: Page, label: string): Promise<string> {
   const resp = await page.request.post("/api/strategies", {
     data: {
       name: `E2E R-10 ${label}`,
-      code: CODE,
+      mode: "CODE",
+      plan: PLAN,
+      source_code: CODE,
+      code: { entrypoints: CODE_ENTRYPOINTS },
       params_schema: {},
       universe: ["rb"],
       params: {},
@@ -217,7 +239,10 @@ test.describe("策略详情：R-10 保证金风控（S-08）", () => {
       `/api/strategies/${encodeURIComponent(id)}/versions`,
       {
         data: {
-          code: CODE,
+          mode: "CODE",
+          plan: PLAN,
+          source_code: CODE,
+          code: { entrypoints: CODE_ENTRYPOINTS },
           params_schema: {},
           params: {
             risk: { max_symbol_margin_pct: "0", max_total_margin_pct: "0.9" },

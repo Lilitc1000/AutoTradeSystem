@@ -7,7 +7,8 @@
  *  控制台检查：console.error + pageerror 必须为 0（登录前 401 探活的资源日志按既有口径过滤）。
  */
 import { expect, test, type Page, type Route } from "@playwright/test";
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { resolveShotDir } from "./shot_dir";
 import {
   defaultMockState,
   installMock,
@@ -17,8 +18,7 @@ import {
   type MockProtectiveRow,
 } from "./e2e_helpers";
 
-const OUT_DIR = "../backend/data/acceptance/20261122/ctp-ui";
-mkdirSync(OUT_DIR, { recursive: true });
+const OUT_DIR = resolveShotDir(process.env.CTP_UI_SHOT_DIR, "ctp-ui");
 
 interface Viewport {
   label: string;

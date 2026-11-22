@@ -25,7 +25,7 @@ COMPOSE=(docker compose -f "$ROOT/.devcontainer/docker-compose.devcontainer.yml"
 E2E_DB="autotrade_test"
 E2E_REDIS_PREFIX="autotrade_e2e"
 E2E_BASE_URL_EXPECTED="http://frontend_e2e:8673"
-E2E_SERVICES=(api_e2e api_dashboard_e2e frontend_e2e)
+E2E_SERVICES=(api_e2e api_dashboard_e2e frontend_e2e backtest_worker_e2e)
 
 # ---- 防误连生产（1）：显式传入的 BASE_URL / DB 授权必须与隔离目标一致 ----
 if [ -n "${E2E_BASE_URL:-}" ] && [ "$E2E_BASE_URL" != "$E2E_BASE_URL_EXPECTED" ]; then
@@ -142,10 +142,24 @@ echo "对 $E2E_DB 执行 alembic upgrade head ..."
 "${COMPOSE[@]}" exec -T api_e2e \
     bash -lc 'cd /workspace/backend && PYTHONPATH=src alembic upgrade head'
 
-# ---- 启动隔离 API/前端栈 ----
-"${COMPOSE[@]}" up -d api_dashboard_e2e frontend_e2e
+# 成本配置 seed：迁移 a9b8c7d6e5f4 的 bulk insert 只在首次 upgrade 生效；已 stamp 的
+# autotrade_test 不会补行，回测会 fail-closed（缺 rb 成本配置）。幂等补种。
+"${COMPOSE[@]}" exec -T api_e2e \
+    bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/data/seed_cost_profiles.py'
+
+# 历史成本版本补种：内置回测默认从 bars 起点（2015）开始，迁移 seed 仅 2020 起，
+# 缺早期版本会 fail-closed。仅测试库、幂等；生产/真实 lane 不做此补种。
+"${COMPOSE[@]}" exec -T -e E2E_ALLOW_DB \
+    api_e2e \
+    bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_cost_history.py'
+
+# ---- 启动隔离 API/前端/回测执行器（迁移后再起 worker，避免启动扫描打未建表的库）----
+"${COMPOSE[@]}" up -d api_dashboard_e2e frontend_e2e backtest_worker_e2e
 assert_data_plane api_dashboard_e2e
 echo "api_dashboard_e2e 已校验：DB=$E2E_DB Redis前缀=$E2E_REDIS_PREFIX"
+# backtest_worker_e2e 只消费 autotrade_e2e 前缀的队列；不起则回测任务永久 PENDING。
+assert_data_plane backtest_worker_e2e
+echo "backtest_worker_e2e 已校验：DB=$E2E_DB Redis前缀=$E2E_REDIS_PREFIX"
 
 wait_until() {
     local label="$1" attempts="$2"

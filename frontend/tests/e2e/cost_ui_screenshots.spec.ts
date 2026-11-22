@@ -10,11 +10,11 @@
  *  "Failed to load resource" 属浏览器网络日志，按既有 rolls.spec 口径过滤。
  */
 import { expect, test, type Page, type Route } from "@playwright/test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
+import { resolveShotDir } from "./shot_dir";
 import { login } from "./e2e_helpers";
 
-const OUT_DIR = "../backend/data/acceptance/20261121/cost-ui";
-mkdirSync(OUT_DIR, { recursive: true });
+const OUT_DIR = resolveShotDir(process.env.COST_UI_SHOT_DIR, "cost-ui");
 
 interface Viewport {
   label: string;

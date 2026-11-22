@@ -29,6 +29,9 @@ const DETAIL_E2E = {
       code: "class S: pass",
       code_hash: null,
       params_schema: {},
+      kind: "CODE",
+      plan: { schema_version: 1, rules: [{ id: "s1" }] },
+      code_entrypoints: { s1: "S" },
       changelog: "初始版本",
       created_at: "2026-11-13T00:00:00",
     },
@@ -36,6 +39,8 @@ const DETAIL_E2E = {
   risk_limits: { max_symbol_margin_pct: "0.30", max_total_margin_pct: "0.90" },
   kind: "CODE",
   runnable: true,
+  code_entrypoints: { s1: "S" },
+  plan: { schema_version: 1, rules: [{ id: "s1" }] },
   risk_source: "version",
   risk_editable: true,
 };

@@ -26,6 +26,48 @@ async function prepareActiveAccount(page: Page): Promise<void> {
   await installAccountsMock(page, [{ ...a!, is_active: true }]);
 }
 
+/** 隔离栈无 md/tq 行情进程：详情页 quote 不可用会让“买开”永久 disabled。
+ *  本用例只验证下单确认交互，mock 一份可执行五档快照，避免把无行情误判为 UI 失败。 */
+async function mockExecutableQuote(page: Page): Promise<void> {
+  const quote = {
+    symbol: "rb",
+    contract: "rb2701",
+    ts: new Date().toISOString(),
+    last: "3000",
+    pre_settlement: "2990",
+    change_pct: 0.33,
+    open: "2995",
+    high: "3010",
+    low: "2985",
+    volume: "100000",
+    open_interest: "200000",
+    bids: [
+      ["2999", "8"],
+      ["2998", "10"],
+      ["2997", "21"],
+      ["2996", "10"],
+      ["2995", "17"],
+    ],
+    asks: [
+      ["3001", "23"],
+      ["3002", "13"],
+      ["3003", "8"],
+      ["3004", "16"],
+      ["3005", "19"],
+    ],
+    depth_levels: 5,
+    source: "ctp",
+    quality: "executable",
+    environment: "LIVE",
+    change_base_source: "ctp",
+    quote_unavailable_reason: null,
+    live: true,
+  };
+  await page.route("**/api/market/quote?symbol=*", (route) =>
+    route.fulfill({ json: quote }),
+  );
+}
+
 test.describe("行情与下单面板", () => {
   test.beforeEach(async ({ page }) => {
     await login(page);
@@ -33,6 +75,7 @@ test.describe("行情与下单面板", () => {
   });
 
   test("搜索 rb → 详情页 → 挂价买开确认弹窗可取消", async ({ page }) => {
+    await mockExecutableQuote(page);
     await page.goto("/market");
     await expect(page.locator(".market-card").first()).toBeVisible({ timeout: 15_000 });
 

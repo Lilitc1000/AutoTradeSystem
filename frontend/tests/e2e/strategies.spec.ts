@@ -14,6 +14,8 @@ const BRIEF = {
   type: "PYTHON",
   universe: ["rb"],
   status: "ACTIVE",
+  kind: "CODE",
+  runnable: true,
   created_at: "2026-11-01T09:00:00",
 };
 

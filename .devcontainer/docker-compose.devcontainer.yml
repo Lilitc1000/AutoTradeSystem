@@ -379,6 +379,33 @@ services:
       - ..:/workspace:delegated
     command: ["tail", "-f", "/dev/null"]
 
+  backtest_worker_e2e:
+    # E2E 隔离栈的回测执行器：只消费 autotrade_test + autotrade_e2e Redis 前缀的任务。
+    # 经典（内置）日线回测在 worker 线程内执行，不需要 bwrap/CTP；以 uid 1000 运行避免
+    # 在仓库挂载目录产生 root 属主产物。CODE 沙箱回测不在此 lane 覆盖。
+    image: devcontainer-app:latest
+    logging: *default-logging
+    profiles: ["e2e"]
+    user: "1000:1000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      - TZ=Asia/Shanghai
+      - PYTHONPATH=src
+      - DATABASE_URL=postgresql+asyncpg://autotrade:${POSTGRES_PASSWORD}@db:5432/autotrade_test
+      - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
+      - REDIS_KEY_PREFIX=autotrade_e2e
+    working_dir: /workspace/backend
+    volumes:
+      - ..:/workspace:delegated
+    command:
+      - "python3"
+      - "-m"
+      - "futures_trading.processes.backtest_worker"
+
   e2e:
     # 容器侧前端 E2E（profile 隔离，不常驻）：
     #   docker compose --profile e2e run --rm e2e
@@ -398,7 +425,7 @@ services:
       - TZ=Asia/Shanghai
       - HOME=/tmp
       # 挂载目录下 test-results 可能属 root，uid 1000 不可写；产物落 /tmp。
-      - PLAYWRIGHT_OUTPUT_DIR=/tmp/pw-test-results
+      - PLAYWRIGHT_OUTPUT_DIR=${PLAYWRIGHT_OUTPUT_DIR:-/tmp/pw-test-results}
       # 默认值即隔离栈；允许脚本通过环境变量覆盖，但 run_e2e.sh 会拒绝非隔离值。
       - E2E_BASE_URL=${E2E_BASE_URL:-http://frontend_e2e:8673}
       - E2E_USERNAME=${E2E_USERNAME:-}

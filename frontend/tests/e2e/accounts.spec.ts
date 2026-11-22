@@ -238,6 +238,8 @@ test.describe("交易账号：添加与切换", () => {
 
     // UI 删除路径（afterEach 只负责兜底清理 A 与恢复原激活账号）
     await cardB.getByTestId("account-delete").click();
+    // 删除不可撤销：先弹 popconfirm，必须点“确认删除”才真正发 DELETE。
+    await page.getByRole("button", { name: "确认删除" }).click();
     await expect(cardB).toBeHidden();
   });
 

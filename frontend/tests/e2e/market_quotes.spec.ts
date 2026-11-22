@@ -6,11 +6,12 @@
  */
 import { expect, test, type Page } from "@playwright/test";
 import { login } from "./e2e_helpers";
+import { resolveShotDir } from "./shot_dir";
 
 /** compose 把 S02_SYMBOL 映射为 `${S02_SYMBOL:-}`，未设置时是空串而非 undefined；
  *  必须用 `||` 回退，否则 `/market/` 不匹配详情路由，整组详情用例会停回列表页。 */
 const SYMBOL = process.env.S02_SYMBOL || "ag";
-const SHOT_DIR = process.env.S02_SHOT_DIR ?? "../backend/data/acceptance/20261110/w12-a-frontend";
+const SHOT_DIR = resolveShotDir(process.env.S02_SHOT_DIR, "market-quotes");
 
 /** 1 档深度（SimNow 常态）：mock 单个 quote，避免真实 tick 把档位补回五档。
  *  F80-C2：必须带 source/quality/environment/depth_levels；ts 用当前时间，

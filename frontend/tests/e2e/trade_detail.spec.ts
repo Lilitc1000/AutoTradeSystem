@@ -8,10 +8,11 @@
  */
 import { expect, test, type Page } from "@playwright/test";
 import { defaultMockState, installMock, login, mockAccount } from "./e2e_helpers";
+import { resolveShotDir } from "./shot_dir";
 
 const A = mockAccount(101, "E2E-B-TRADE-A", true);
 /** 截图落盘到验收证据目录（容器内 /workspace/backend/...）。 */
-const SHOT_DIR = "../backend/data/acceptance/20261110/w12-b-frontend";
+const SHOT_DIR = resolveShotDir(process.env.TRADE_DETAIL_SHOT_DIR, "trade-detail");
 
 async function shot(page: Page, name: string): Promise<void> {
   await page.waitForTimeout(300);
