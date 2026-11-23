@@ -1,19 +1,19 @@
-"""O1-B/O4-B：手动 OPEN 单同事务写 audit + order_outbox（真实 PG）。
+"""O4-D 硬切：手动 OPEN 同事务写 audit + order_outbox（真实 PG）。
 
-覆盖设计页 §9.1/§12.2/§24 与交接约定：
-- 开关 false：保持直接 publish、无 outbox 行（行为不变）；
-- 开关 true：同一事务写 audit 与 outbox，返回 queued/outbox_ids/state；
-- 入队失败全回滚 → 503，审计不落、不 publish；
+覆盖设计页 §9.1/§12.2/§24 与 O4-D 硬切：
+- 手动 OPEN 永远走 outbox：同一事务写 audit 与 outbox，返回 queued/outbox_ids；
+  producer 不持有总线通道，提交后不 direct publish；
+- 入队失败全回滚 → 503，审计不落、无 outbox 行；
 - producer 必须使用 enqueue 返回行的 outbox_id；
-- CLOSE 等非首批形态保持旧路径（不静默混用）；
+- CLOSE/CLOSE_TODAY/CLOSE_YESTERDAY 永远 409 LEGACY_CLOSE_DISABLED，
+  不读快照、不写 outbox/审计；
 - O4-B：`client_request_id` 重复请求返回既有行、参数不一致 409、
-  不传字段回归、开关关闭回归、预查 miss 后的唯一索引并发兜底。
+  不传字段回归、预查 miss 后的唯一索引并发兜底。
 """
 
 from __future__ import annotations
 
 import uuid
-from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -23,8 +23,6 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy import func, select
 
-from futures_trading.common.settings import settings
-from futures_trading.trading.application.projections import DerivedPosition
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     AuditLog,
@@ -37,36 +35,16 @@ from futures_trading.trading.router import manual_order as manual_module
 pytestmark = pytest.mark.db
 
 
-class RecordingBus:
-    """记录发布并统计实例化次数（开关 true 时不应被创建）。"""
-
-    instances: list[RecordingBus] = []
-
-    def __init__(self) -> None:
-        self.published: list[dict[str, Any]] = []
-        RecordingBus.instances.append(self)
-
-    async def publish_order_command(self, payload: dict[str, Any]) -> None:
-        self.published.append(payload)
-
-    async def close(self) -> None:
-        return None
-
-
-@pytest.fixture(autouse=True)
-def _reset_bus() -> AsyncIterator[None]:
-    RecordingBus.instances = []
-    yield
-    RecordingBus.instances = []
+def _assert_no_direct_publish_channel() -> None:
+    """O4-D 硬切：手动路由不持有总线，不存在 direct publish 通道。"""
+    assert not hasattr(manual_module, "MessageBus")
 
 
 @pytest.fixture
 async def manual_db(
     db: Database, monkeypatch: pytest.MonkeyPatch
-) -> tuple[Database, int, WebUser, RecordingBus]:
+) -> tuple[Database, int, WebUser]:
     monkeypatch.setattr(manual_module, "database", db)
-    bus = RecordingBus()
-    monkeypatch.setattr(manual_module, "MessageBus", lambda *_a, **_k: bus)
 
     async def _allow(**_kwargs: Any) -> None:
         return None
@@ -97,7 +75,7 @@ async def manual_db(
         await session.flush()
         account_id = int(account.id)
     # user 需在测试库会话关闭后仍可读属性（expire_on_commit=False）
-    return db, account_id, user, bus
+    return db, account_id, user
 
 
 def _payload(account_id: int, **overrides: Any) -> manual_module.ManualOrderIn:
@@ -131,28 +109,10 @@ async def _outbox_rows(db: Database) -> list[OrderOutbox]:
         return list((await session.execute(select(OrderOutbox))).scalars().all())
 
 
-async def test_outbox_disabled_keeps_direct_publish_and_writes_no_row(
-    manual_db: tuple[Database, int, WebUser, RecordingBus],
-    monkeypatch: pytest.MonkeyPatch,
+async def test_manual_open_writes_audit_and_outbox_without_direct_publish(
+    manual_db: tuple[Database, int, WebUser],
 ) -> None:
-    db, account_id, user, bus = manual_db
-    monkeypatch.setattr(settings, "order_outbox_enabled", False)
-
-    result = await manual_module.place_manual_order(_payload(account_id), user)
-
-    assert "queued" not in result
-    assert len(bus.published) == 1
-    assert bus.published[0]["offset"] == "OPEN"
-    assert await _outbox_rows(db) == []
-    assert await _audit_count(db) == 1
-
-
-async def test_outbox_enabled_writes_audit_and_outbox_without_publish(
-    manual_db: tuple[Database, int, WebUser, RecordingBus],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    db, account_id, user, bus = manual_db
-    monkeypatch.setattr(settings, "order_outbox_enabled", True)
+    db, account_id, user = manual_db
 
     result = await manual_module.place_manual_order(_payload(account_id), user)
 
@@ -162,9 +122,8 @@ async def test_outbox_enabled_writes_audit_and_outbox_without_publish(
     assert result["batch_id"] is None
     assert len(result["outbox_ids"]) == 1
     assert result["note"].startswith("已入队")
-    # 开关 true 时禁止“既写 outbox 又直接 publish”双发。
-    assert bus.published == []
-    assert RecordingBus.instances == [bus]
+    # 硬切后手动路由没有总线通道，禁止“既写 outbox 又直接 publish”双发。
+    _assert_no_direct_publish_channel()
 
     rows = await _outbox_rows(db)
     assert len(rows) == 1
@@ -191,30 +150,23 @@ async def test_outbox_enabled_writes_audit_and_outbox_without_publish(
 
 
 async def test_manual_open_does_not_need_redis(
-    manual_db: tuple[Database, int, WebUser, RecordingBus],
-    monkeypatch: pytest.MonkeyPatch,
+    manual_db: tuple[Database, int, WebUser],
 ) -> None:
     """INV-O11：Redis 不可用不影响 producer 入队（producer 不碰总线）。"""
-    db, account_id, user, bus = manual_db
-    monkeypatch.setattr(settings, "order_outbox_enabled", True)
-
-    async def _boom(_payload: dict[str, Any]) -> None:
-        raise ConnectionError("redis down")
-
-    bus.publish_order_command = _boom  # type: ignore[method-assign]
+    db, account_id, user = manual_db
 
     result = await manual_module.place_manual_order(_payload(account_id), user)
 
     assert result["queued"] is True
     assert len(await _outbox_rows(db)) == 1
+    _assert_no_direct_publish_channel()
 
 
 async def test_outbox_enqueue_failure_rolls_back_audit_and_returns_503(
-    manual_db: tuple[Database, int, WebUser, RecordingBus],
+    manual_db: tuple[Database, int, WebUser],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    db, account_id, user, _bus = manual_db
-    monkeypatch.setattr(settings, "order_outbox_enabled", True)
+    db, account_id, user = manual_db
 
     async def _fail(**_kwargs: Any) -> Any:
         raise RuntimeError("outbox insert failed")
@@ -228,19 +180,18 @@ async def test_outbox_enqueue_failure_rolls_back_audit_and_returns_503(
 
     assert exc_info.value.status_code == 503
     assert "OUTBOX_UNAVAILABLE" in str(exc_info.value.detail)
-    # 事务回滚：审计不得落库、outbox 不得有行、不得 publish。
+    # 事务回滚：审计不得落库、outbox 不得有行；路由也无 direct publish 通道。
     assert await _audit_count(db) == 0
     assert await _outbox_rows(db) == []
-    assert _bus.published == []
+    _assert_no_direct_publish_channel()
 
 
 async def test_outbox_uses_id_returned_by_enqueue(
-    manual_db: tuple[Database, int, WebUser, RecordingBus],
+    manual_db: tuple[Database, int, WebUser],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """交接约定：返回行的 outbox_id 才是权威，禁止复用本次生成值。"""
-    _db, account_id, user, _bus = manual_db
-    monkeypatch.setattr(settings, "order_outbox_enabled", True)
+    _db, account_id, user = manual_db
 
     async def _enqueue_returns_existing(**_kwargs: Any) -> Any:
         return SimpleNamespace(outbox_id="00000000-0000-0000-0000-000000000001")
@@ -254,57 +205,8 @@ async def test_outbox_uses_id_returned_by_enqueue(
     assert result["outbox_ids"] == ["00000000-0000-0000-0000-000000000001"]
 
 
-def _broker_position(
-    *, contract: str = "rb2701", today: str = "1", yesterday: str = "1"
-) -> DerivedPosition:
-    return DerivedPosition(
-        instance_id="broker",
-        contract=contract,
-        symbol="".join(ch for ch in contract if not ch.isdigit()),
-        direction="LONG",
-        quantity=Decimal(today) + Decimal(yesterday),
-        today_quantity=Decimal(today),
-        yesterday_quantity=Decimal(yesterday),
-        avg_price=None,
-    )
-
-
-async def test_outbox_enabled_close_keeps_legacy_publish_path(
-    manual_db: tuple[Database, int, WebUser, RecordingBus],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """CLOSE 不在首批范围：开关 true 也必须走旧同步路径，且不写 outbox。"""
-    db, account_id, user, bus = manual_db
-    monkeypatch.setattr(settings, "order_outbox_enabled", True)
-    snapshot = manual_module.BrokerPositionSnapshot(
-        positions=[_broker_position()],
-        state=manual_module.SNAPSHOT_OK,
-        checked_at=datetime.now(UTC),
-        detail="",
-    )
-
-    async def _broker(_account_id: int | None) -> Any:
-        return snapshot
-
-    async def _local(_account_id: int | None) -> list[DerivedPosition]:
-        return []
-
-    monkeypatch.setattr(manual_module, "_broker_positions", _broker)
-    monkeypatch.setattr(manual_module, "_account_positions", _local)
-
-    result = await manual_module.place_manual_order(
-        _payload(account_id, direction="SHORT", offset="CLOSE", quantity=1), user
-    )
-
-    assert "queued" not in result
-    assert len(bus.published) == 1
-    assert bus.published[0]["offset"] in {"CLOSE_YESTERDAY", "CLOSE_TODAY"}
-    assert await _outbox_rows(db) == []
-    assert await _audit_count(db) == 1
-
-
 # ---------------------------------------------------------------------------
-# O4-B：client_request_id 幂等（仅 outbox OPEN 单腿）
+# O4-B：client_request_id 幂等（手动 OPEN 单腿永远生效）
 # ---------------------------------------------------------------------------
 
 
@@ -324,12 +226,10 @@ async def _audits(db: Database) -> list[AuditLog]:
 
 
 async def test_client_request_id_duplicate_returns_same_outbox(
-    manual_db: tuple[Database, int, WebUser, RecordingBus],
-    monkeypatch: pytest.MonkeyPatch,
+    manual_db: tuple[Database, int, WebUser],
 ) -> None:
-    """同一 client_request_id + 同参数：返回既有 outbox，不新增行、不 publish。"""
-    db, account_id, user, bus = manual_db
-    monkeypatch.setattr(settings, "order_outbox_enabled", True)
+    """同一 client_request_id + 同参数：返回既有 outbox，不新增行。"""
+    db, account_id, user = manual_db
     payload = _payload(account_id, client_request_id="req-dup-1")
 
     first = await manual_module.place_manual_order(payload, user)
@@ -340,7 +240,6 @@ async def test_client_request_id_duplicate_returns_same_outbox(
     assert second["outbox_ids"] == first["outbox_ids"]
     assert second["signal_id"] == first["signal_id"]
     assert second["note"] == "重复请求已合并，未重复下单"
-    assert bus.published == []
 
     rows = await _outbox_rows(db)
     assert len(rows) == 1
@@ -353,12 +252,10 @@ async def test_client_request_id_duplicate_returns_same_outbox(
 
 
 async def test_client_request_id_conflict_is_409_without_side_effects(
-    manual_db: tuple[Database, int, WebUser, RecordingBus],
-    monkeypatch: pytest.MonkeyPatch,
+    manual_db: tuple[Database, int, WebUser],
 ) -> None:
     """同 id 不同参数：409 CLIENT_REQUEST_ID_CONFLICT，不写 audit/outbox。"""
-    db, account_id, user, bus = manual_db
-    monkeypatch.setattr(settings, "order_outbox_enabled", True)
+    db, account_id, user = manual_db
 
     first = await manual_module.place_manual_order(
         _payload(account_id, client_request_id="req-conflict", quantity=2), user
@@ -372,20 +269,17 @@ async def test_client_request_id_conflict_is_409_without_side_effects(
     detail = str(exc_info.value.detail)
     assert "CLIENT_REQUEST_ID_CONFLICT" in detail
     assert "quantity" in detail
-    # 冲突请求不得新增审计/outbox，也不得 publish。
+    # 冲突请求不得新增审计/outbox。
     assert len(await _outbox_rows(db)) == 1
     assert len(await _audits(db)) == 1
-    assert bus.published == []
     assert first["duplicate"] is False
 
 
 async def test_client_request_id_absent_keeps_two_orders(
-    manual_db: tuple[Database, int, WebUser, RecordingBus],
-    monkeypatch: pytest.MonkeyPatch,
+    manual_db: tuple[Database, int, WebUser],
 ) -> None:
     """旧客户端不传字段：行为不变（两次新 signal/两行 outbox）。"""
-    db, account_id, user, bus = manual_db
-    monkeypatch.setattr(settings, "order_outbox_enabled", True)
+    db, account_id, user = manual_db
 
     first = await manual_module.place_manual_order(_payload(account_id), user)
     second = await manual_module.place_manual_order(_payload(account_id), user)
@@ -396,35 +290,14 @@ async def test_client_request_id_absent_keeps_two_orders(
     assert first["outbox_ids"] != second["outbox_ids"]
     assert len(await _outbox_rows(db)) == 2
     assert len(await _audits(db)) == 2
-    assert bus.published == []
-
-
-async def test_client_request_id_ignored_when_outbox_disabled(
-    manual_db: tuple[Database, int, WebUser, RecordingBus],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """开关关闭：旧路径完全不变，client_request_id 不参与幂等（仍两笔）。"""
-    db, account_id, user, bus = manual_db
-    monkeypatch.setattr(settings, "order_outbox_enabled", False)
-    payload = _payload(account_id, client_request_id="req-legacy-path")
-
-    first = await manual_module.place_manual_order(payload, user)
-    second = await manual_module.place_manual_order(payload, user)
-
-    assert "queued" not in first and "queued" not in second
-    assert first["signal_id"] != second["signal_id"]
-    assert len(bus.published) == 2
-    assert await _outbox_rows(db) == []
-    assert len(await _audits(db)) == 2
 
 
 async def test_client_request_id_concurrent_conflict_returns_existing_row(
-    manual_db: tuple[Database, int, WebUser, RecordingBus],
+    manual_db: tuple[Database, int, WebUser],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """并发窗口：预查 miss 后 enqueue 唯一索引冲突 → 返回既有行（不 500）。"""
-    db, account_id, user, bus = manual_db
-    monkeypatch.setattr(settings, "order_outbox_enabled", True)
+    db, account_id, user = manual_db
     payload = _payload(account_id, client_request_id="req-concurrent")
 
     first = await manual_module.place_manual_order(payload, user)
@@ -456,32 +329,13 @@ async def test_client_request_id_concurrent_conflict_returns_existing_row(
     audits = await _audits(db)
     assert len(audits) == 2
     assert audits[1].detail["result"] == "deduplicated"
-    assert bus.published == []
 
 
-async def test_client_request_id_ignored_on_legacy_close_path(
-    manual_db: tuple[Database, int, WebUser, RecordingBus],
-    monkeypatch: pytest.MonkeyPatch,
+async def test_close_rejected_409_without_side_effects_and_ignores_client_request_id(
+    manual_db: tuple[Database, int, WebUser],
 ) -> None:
-    """CLOSE 旧路径不参与 client_request_id 幂等：同 id 两次仍拆两笔。"""
-    db, account_id, user, bus = manual_db
-    monkeypatch.setattr(settings, "order_outbox_enabled", True)
-    snapshot = manual_module.BrokerPositionSnapshot(
-        positions=[_broker_position()],
-        state=manual_module.SNAPSHOT_OK,
-        checked_at=datetime.now(UTC),
-        detail="",
-    )
-
-    async def _broker(_account_id: int | None) -> Any:
-        return snapshot
-
-    async def _local(_account_id: int | None) -> list[DerivedPosition]:
-        return []
-
-    monkeypatch.setattr(manual_module, "_broker_positions", _broker)
-    monkeypatch.setattr(manual_module, "_account_positions", _local)
-
+    """O4-D 硬切：CLOSE 永远 409，不读快照、不写 outbox/审计。"""
+    db, account_id, user = manual_db
     payload = _payload(
         account_id,
         direction="SHORT",
@@ -489,9 +343,12 @@ async def test_client_request_id_ignored_on_legacy_close_path(
         quantity=1,
         client_request_id="req-close",
     )
-    await manual_module.place_manual_order(payload, user)
-    await manual_module.place_manual_order(payload, user)
+    for _ in range(2):
+        with pytest.raises(HTTPException) as exc_info:
+            await manual_module.place_manual_order(payload, user)
+        assert exc_info.value.status_code == 409
+        assert "LEGACY_CLOSE_DISABLED" in str(exc_info.value.detail)
+        assert "/api/trading/close-tasks" in str(exc_info.value.detail)
 
-    assert len(bus.published) == 2
     assert await _outbox_rows(db) == []
-    assert len(await _audits(db)) == 2
+    assert await _audits(db) == []

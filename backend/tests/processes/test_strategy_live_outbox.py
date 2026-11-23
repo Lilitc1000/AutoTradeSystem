@@ -1,8 +1,7 @@
 """O2-A：策略单在同一 ``_flush_live`` 事务内写 ``order_outbox``（真实 PG）。
 
-覆盖 docs/agents/order-outbox-design.md §22 与交接验收：
-- 分层开关：总开关/策略开关任一关闭 → 旧 direct publish，无策略 outbox 行；
-- 开启：intent + ownership 预占 + outbox 同事务，提交后不再 publish；
+覆盖 docs/agents/order-outbox-design.md §22 与 O4-D 硬切：
+- 策略单永远走 outbox：intent + ownership 预占 + outbox 同事务，提交后不 direct publish；
 - 被 ``persist_intents`` 跳过（活动冲突）/ ownership 冲突的 intent 不写 outbox；
 - 多腿：``batch_id`` 由 intent_key 派生，``leg_no/leg_count`` 按 payload 顺序；
 - 重复 intent 幂等：既有 outbox 行（含终态）不复活；
@@ -58,20 +57,6 @@ from futures_trading.trading.infrastructure.persistence.models import (
 )
 
 pytestmark = pytest.mark.db
-
-
-class _RecordingBus:
-    """记录 direct publish；开关开启时调用次数必须为 0。"""
-
-    def __init__(self) -> None:
-        self.published: list[dict[str, object]] = []
-        self.cancels: list[dict[str, object]] = []
-
-    async def publish_order_command(self, payload: dict[str, object]) -> None:
-        self.published.append(payload)
-
-    async def publish_order_cancel(self, payload: dict[str, object]) -> None:
-        self.cancels.append(payload)
 
 
 class _DbRuntime:
@@ -292,62 +277,31 @@ async def _run_publish(
     instance_id: str,
     account_id: int,
     intent: LiveIntent,
-) -> tuple[_RecordingBus, _DbRuntime]:
-    bus = _RecordingBus()
+) -> _DbRuntime:
     runtime = _DbRuntime(instance_id, [intent])
     supervisor = strategy_core.StrategySupervisor()
     await supervisor._publish_live_intents(
-        bus,  # type: ignore[arg-type]
         runtime,  # type: ignore[arg-type]
         _live(instance_id, account_id),  # type: ignore[arg-type]
         (intent,),
         Decimal("3500"),
     )
-    return bus, runtime
+    return runtime
 
 
-@pytest.mark.parametrize(
-    ("order_outbox", "strategy_outbox"),
-    [(False, False), (True, False), (False, True)],
-)
-async def test_switches_off_keeps_direct_publish_without_strategy_outbox(
-    seeded_db: tuple[Database, int, str, list[tuple[str, str, dict[str, object]]]],
-    monkeypatch: pytest.MonkeyPatch,
-    order_outbox: bool,
-    strategy_outbox: bool,
-) -> None:
-    """分层开关任一关闭：旧 publish 行为不变，且不写策略 outbox。"""
-    db, account_id, instance_id, _audited = seeded_db
-    monkeypatch.setattr(settings, "order_outbox_enabled", order_outbox)
-    monkeypatch.setattr(settings, "outbox_strategy_enabled", strategy_outbox)
-
-    bus, _runtime = await _run_publish(
-        instance_id=instance_id,
-        account_id=account_id,
-        intent=_intent(instance_id=instance_id, account_id=account_id),
-    )
-
-    assert len(bus.published) == 1
-    assert bus.published[0]["offset"] == "OPEN"
-    assert await _outbox_rows(db) == []
-
-
-async def test_enabled_writes_intent_ownership_outbox_in_one_transaction(
+async def test_strategy_intent_ownership_outbox_commit_in_one_transaction(
     seeded_db: tuple[Database, int, str, list[tuple[str, str, dict[str, object]]]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """O2-A 正向：intent/ownership/outbox 同事务提交，提交后不再 direct publish。"""
+    """O2-A 正向：intent/ownership/outbox 同事务提交，提交后不 direct publish。"""
     db, account_id, instance_id, _audited = seeded_db
-    monkeypatch.setattr(settings, "order_outbox_enabled", True)
-    monkeypatch.setattr(settings, "outbox_strategy_enabled", True)
     monkeypatch.setattr(settings, "outbox_strategy_ttl_seconds", 60)
     intent = _intent(instance_id=instance_id, account_id=account_id)
 
-    bus, runtime = await _run_publish(
+    runtime = await _run_publish(
         instance_id=instance_id, account_id=account_id, intent=intent
     )
 
-    assert bus.published == []
     rows = await _outbox_rows(db)
     assert len(rows) == 1
     row = rows[0]
@@ -390,12 +344,9 @@ async def test_enabled_writes_intent_ownership_outbox_in_one_transaction(
 
 async def test_skipped_intent_writes_no_outbox_and_is_cancelled(
     seeded_db: tuple[Database, int, str, list[tuple[str, str, dict[str, object]]]],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """活动唯一索引冲突（skipped）不得写 outbox，runtime 仍取消该 intent。"""
     db, account_id, instance_id, audited = seeded_db
-    monkeypatch.setattr(settings, "order_outbox_enabled", True)
-    monkeypatch.setattr(settings, "outbox_strategy_enabled", True)
     other = _intent(
         instance_id=instance_id,
         account_id=account_id,
@@ -406,11 +357,10 @@ async def test_skipped_intent_writes_no_outbox_and_is_cancelled(
         await strategy_core.persist_intents(session, [other])
     pending = _intent(instance_id=instance_id, account_id=account_id)
 
-    bus, runtime = await _run_publish(
+    runtime = await _run_publish(
         instance_id=instance_id, account_id=account_id, intent=pending
     )
 
-    assert bus.published == []
     assert await _outbox_rows(db) == []
     assert runtime.cancelled == [
         (pending.intent_key, strategy_core.ACTIVE_INTENT_CONFLICT)
@@ -424,19 +374,14 @@ async def test_skipped_intent_writes_no_outbox_and_is_cancelled(
 
 async def test_pre_skipped_intent_writes_no_outbox_and_is_cancelled(
     seeded_db: tuple[Database, int, str, list[tuple[str, str, dict[str, object]]]],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """第一次 flush 已判定的 skipped intent：不 attach、不写 outbox、不 publish。"""
     db, account_id, instance_id, _audited = seeded_db
-    monkeypatch.setattr(settings, "order_outbox_enabled", True)
-    monkeypatch.setattr(settings, "outbox_strategy_enabled", True)
     intent = _intent(instance_id=instance_id, account_id=account_id)
-    bus = _RecordingBus()
     runtime = _DbRuntime(instance_id, [intent])
     supervisor = strategy_core.StrategySupervisor()
 
     await supervisor._publish_live_intents(
-        bus,  # type: ignore[arg-type]
         runtime,  # type: ignore[arg-type]
         _live(instance_id, account_id),  # type: ignore[arg-type]
         (intent,),
@@ -444,7 +389,6 @@ async def test_pre_skipped_intent_writes_no_outbox_and_is_cancelled(
         skipped={intent.intent_key},
     )
 
-    assert bus.published == []
     assert await _outbox_rows(db) == []
     assert runtime.attached == []
     assert runtime.cancelled == [
@@ -454,12 +398,9 @@ async def test_pre_skipped_intent_writes_no_outbox_and_is_cancelled(
 
 async def test_ownership_conflict_writes_no_outbox_and_cancels_intent(
     seeded_db: tuple[Database, int, str, list[tuple[str, str, dict[str, object]]]],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """ownership 冲突：intent 同事务取消，outbox 0 行、publish 0 次。"""
+    """ownership 冲突：intent 同事务取消，outbox 0 行、无报单。"""
     db, account_id, instance_id, audited = seeded_db
-    monkeypatch.setattr(settings, "order_outbox_enabled", True)
-    monkeypatch.setattr(settings, "outbox_strategy_enabled", True)
     intent = _intent(instance_id=instance_id, account_id=account_id)
     async with db.session() as session:
         await strategy_core.persist_intents(session, [intent])
@@ -478,11 +419,10 @@ async def test_ownership_conflict_writes_no_outbox_and_cancels_intent(
             )
         )
 
-    bus, runtime = await _run_publish(
+    runtime = await _run_publish(
         instance_id=instance_id, account_id=account_id, intent=intent
     )
 
-    assert bus.published == []
     assert await _outbox_rows(db) == []
     assert runtime.cancelled == [
         (intent.intent_key, strategy_core.OWNERSHIP_CONFLICT_REASON)
@@ -502,8 +442,6 @@ async def test_shfe_close_multileg_shares_batch_id_and_leg_metadata(
 ) -> None:
     """SHFE 平仓拆两腿：同 batch_id、leg_no {0,1}、leg_count=2、键不同。"""
     db, account_id, instance_id, _audited = seeded_db
-    monkeypatch.setattr(settings, "order_outbox_enabled", True)
-    monkeypatch.setattr(settings, "outbox_strategy_enabled", True)
     monkeypatch.setattr(strategy_core, "is_shfe_like_contract", lambda *_a: True)
 
     position = DerivedPosition(
@@ -531,11 +469,10 @@ async def test_shfe_close_multileg_shares_batch_id_and_leg_metadata(
         intent_id="intent-close-1",
     )
 
-    bus, runtime = await _run_publish(
+    runtime = await _run_publish(
         instance_id=instance_id, account_id=account_id, intent=intent
     )
 
-    assert bus.published == []
     rows = await _outbox_rows(db)
     assert len(rows) == 2
     assert {row.offset for row in rows} == {"CLOSE_YESTERDAY", "CLOSE_TODAY"}
@@ -556,8 +493,6 @@ async def test_duplicate_intent_keeps_existing_outbox_terminal_row(
 ) -> None:
     """重复 intent：enqueue 幂等返回既有行，终态不复活、不加行。"""
     db, account_id, instance_id, _audited = seeded_db
-    monkeypatch.setattr(settings, "order_outbox_enabled", True)
-    monkeypatch.setattr(settings, "outbox_strategy_enabled", True)
 
     fixed = {
         "instance_id": instance_id,
@@ -613,34 +548,29 @@ async def test_duplicate_intent_keeps_existing_outbox_terminal_row(
     assert rows[0].result_code == "TEST_TERMINAL"
 
 
-async def test_outbox_enqueue_failure_rolls_back_intent_ownership_and_publish(
+async def test_outbox_enqueue_failure_rolls_back_everything(
     seeded_db: tuple[Database, int, str, list[tuple[str, str, dict[str, object]]]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """S2：outbox 入队失败 → 全回滚，intent/ownership/outbox 均无新增、无 publish。"""
     db, account_id, instance_id, _audited = seeded_db
-    monkeypatch.setattr(settings, "order_outbox_enabled", True)
-    monkeypatch.setattr(settings, "outbox_strategy_enabled", True)
 
     async def fail(**_kwargs: Any) -> None:
         raise RuntimeError("outbox insert failed")
 
     monkeypatch.setattr(strategy_core, "enqueue_order_outbox", fail)
     intent = _intent(instance_id=instance_id, account_id=account_id)
-    bus = _RecordingBus()
     runtime = _DbRuntime(instance_id, [intent])
     supervisor = strategy_core.StrategySupervisor()
 
     with pytest.raises(RuntimeError, match="outbox insert failed"):
         await supervisor._publish_live_intents(
-            bus,  # type: ignore[arg-type]
-            runtime,  # type: ignore[arg-type]
+                runtime,  # type: ignore[arg-type]
             _live(instance_id, account_id),  # type: ignore[arg-type]
             (intent,),
             Decimal("3500"),
         )
 
-    assert bus.published == []
     assert await _outbox_rows(db) == []
     assert await _intent_rows(db) == []
     assert await _ownership_rows(db) == []
@@ -657,24 +587,19 @@ async def test_non_positive_strategy_ttl_rejects_before_enqueue(
 ) -> None:
     """TTL<=0：事务前拒绝，不写 intent/ownership/outbox，不 publish。"""
     db, account_id, instance_id, _audited = seeded_db
-    monkeypatch.setattr(settings, "order_outbox_enabled", True)
-    monkeypatch.setattr(settings, "outbox_strategy_enabled", True)
     monkeypatch.setattr(settings, "outbox_strategy_ttl_seconds", ttl)
     intent = _intent(instance_id=instance_id, account_id=account_id)
-    bus = _RecordingBus()
     runtime = _DbRuntime(instance_id, [intent])
     supervisor = strategy_core.StrategySupervisor()
 
     with pytest.raises(ValueError, match="OUTBOX_STRATEGY_TTL_SECONDS"):
         await supervisor._publish_live_intents(
-            bus,  # type: ignore[arg-type]
-            runtime,  # type: ignore[arg-type]
+                runtime,  # type: ignore[arg-type]
             _live(instance_id, account_id),  # type: ignore[arg-type]
             (intent,),
             Decimal("3500"),
         )
 
-    assert bus.published == []
     assert await _outbox_rows(db) == []
     assert await _intent_rows(db) == []
     assert await _ownership_rows(db) == []
@@ -686,8 +611,6 @@ async def test_ownership_precheck_db_error_writes_transaction_evidence(
 ) -> None:
     """S3：预检 DB 异常 → 同事务写 audit+P1（reason=PRECHECK_FAILED），不报单。"""
     db, account_id, instance_id, _audited = seeded_db
-    monkeypatch.setattr(settings, "order_outbox_enabled", True)
-    monkeypatch.setattr(settings, "outbox_strategy_enabled", True)
 
     async def boom(*_args: object, **_kwargs: object) -> set[str]:
         raise RuntimeError("precheck db down")
@@ -695,11 +618,10 @@ async def test_ownership_precheck_db_error_writes_transaction_evidence(
     monkeypatch.setattr(strategy_core, "reserve_open_ownership", boom)
     intent = _intent(instance_id=instance_id, account_id=account_id)
 
-    bus, runtime = await _run_publish(
+    runtime = await _run_publish(
         instance_id=instance_id, account_id=account_id, intent=intent
     )
 
-    assert bus.published == []
     assert await _outbox_rows(db) == []
     assert runtime.cancelled == [
         (intent.intent_key, strategy_core.OWNERSHIP_CONFLICT_REASON)
@@ -753,14 +675,11 @@ async def _expire_outbox(
 
 async def test_terminal_outbox_converges_intent_and_releases_ownership(
     seeded_db: tuple[Database, int, str, list[tuple[str, str, dict[str, object]]]],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """outbox EXPIRED 且无订单：intent CANCELLED/OUTBOX_NOT_DELIVERED + 释放占位。"""
     db, account_id, instance_id, _audited = seeded_db
-    monkeypatch.setattr(settings, "order_outbox_enabled", True)
-    monkeypatch.setattr(settings, "outbox_strategy_enabled", True)
     intent = _intent(instance_id=instance_id, account_id=account_id)
-    _bus, runtime = await _run_publish(
+    runtime = await _run_publish(
         instance_id=instance_id, account_id=account_id, intent=intent
     )
     rows = await _outbox_rows(db)
@@ -824,14 +743,11 @@ async def test_terminal_outbox_converges_intent_and_releases_ownership(
 
 async def test_terminal_outbox_does_not_override_intent_with_order_row(
     seeded_db: tuple[Database, int, str, list[tuple[str, str, dict[str, object]]]],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """已有订单行（可能已下发）：outbox 终态不得把 intent 改成 CANCELLED。"""
     db, account_id, instance_id, _audited = seeded_db
-    monkeypatch.setattr(settings, "order_outbox_enabled", True)
-    monkeypatch.setattr(settings, "outbox_strategy_enabled", True)
     intent = _intent(instance_id=instance_id, account_id=account_id)
-    _bus, runtime = await _run_publish(
+    runtime = await _run_publish(
         instance_id=instance_id, account_id=account_id, intent=intent
     )
     rows = await _outbox_rows(db)
@@ -872,12 +788,9 @@ async def test_terminal_outbox_does_not_override_intent_with_order_row(
 
 async def test_terminal_outbox_does_not_override_intent_with_order_ids(
     seeded_db: tuple[Database, int, str, list[tuple[str, str, dict[str, object]]]],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """intent.order_ids 指向的订单已存在：即使 outbox 无对应幂等键也不覆盖。"""
     db, account_id, instance_id, _audited = seeded_db
-    monkeypatch.setattr(settings, "order_outbox_enabled", True)
-    monkeypatch.setattr(settings, "outbox_strategy_enabled", True)
     intent = _intent(instance_id=instance_id, account_id=account_id)
     async with db.session() as session:
         session.add(
@@ -960,12 +873,9 @@ async def test_terminal_outbox_does_not_override_intent_with_order_ids(
 
 async def test_terminal_outbox_converges_only_intent_without_order_in_batch(
     seeded_db: tuple[Database, int, str, list[tuple[str, str, dict[str, object]]]],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """同批多 intent：只有无订单的 intent 收敛，有订单的不得连带跳过。"""
     db, account_id, instance_id, _audited = seeded_db
-    monkeypatch.setattr(settings, "order_outbox_enabled", True)
-    monkeypatch.setattr(settings, "outbox_strategy_enabled", True)
     intent_with_order = _intent(
         instance_id=instance_id,
         account_id=account_id,

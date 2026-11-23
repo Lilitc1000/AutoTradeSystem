@@ -1,10 +1,9 @@
 """O4-A：撤单 outbox 的 API 生产端与 gateway 消费端（真实 PG，假 bus/router）。
 
-覆盖设计页 §23.4/§23.5 / WO4A-05~07：
-- API 开关开启：audit + CANCEL outbox 同事务，不 direct publish；
+覆盖设计页 §23.4/§23.5 / WO4A-05~07 与 O4-D 硬切：
+- API 撤单永远走 outbox：audit + CANCEL outbox 同事务，不 direct publish；
 - 重复在途撤单返回既有行（duplicate），不新增行；
 - 入队失败 → 503 且审计/行全回滚、无 publish；
-- 任一开关关闭 → 旧 ``trade.order.cancel`` 路径逐字节不变；
 - gateway：ACKED(CANCEL_REQUESTED/ALREADY_TERMINAL)、REJECTED(目标/三件套/
   过期/账号)、router 异常保持非终态。
 """
@@ -39,17 +38,6 @@ from futures_trading.trading.router import trading as trading_module
 pytestmark = pytest.mark.db
 
 NOW = datetime(2026, 11, 23, 10, 0, tzinfo=UTC)
-
-
-class _FakeApiBus:
-    def __init__(self) -> None:
-        self.cancels: list[dict[str, Any]] = []
-
-    async def publish_order_cancel(self, payload: dict[str, Any]) -> None:
-        self.cancels.append(payload)
-
-    async def close(self) -> None:
-        return None
 
 
 class _FakeConsumeBus:
@@ -152,17 +140,6 @@ async def cancel_outbox_env(
     return db, user, account_id
 
 
-def _enable_cancel_outbox(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(trading_module.settings, "order_outbox_enabled", True)
-    monkeypatch.setattr(trading_module.settings, "outbox_cancel_enabled", True)
-
-
-def _wire_api_bus(
-    monkeypatch: pytest.MonkeyPatch, bus: _FakeApiBus
-) -> None:
-    monkeypatch.setattr(trading_module, "MessageBus", lambda *_a, **_k: bus)
-
-
 async def _outbox_rows(db: Database) -> list[OrderOutbox]:
     async with db.session() as session:
         return list(
@@ -219,12 +196,8 @@ async def _load_row(db: Database, outbox_id: str) -> OrderOutbox:
 
 async def test_api_cancel_enqueues_outbox_without_publish(
     cancel_outbox_env: tuple[Database, WebUser, int],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     db, user, account_id = cancel_outbox_env
-    _enable_cancel_outbox(monkeypatch)
-    bus = _FakeApiBus()
-    _wire_api_bus(monkeypatch, bus)
 
     result = await trading_module.cancel_order(
         "o-cancel-api", user, trading_module.CancelOrderIn(reason="risk off")
@@ -235,7 +208,6 @@ async def test_api_cancel_enqueues_outbox_without_publish(
     assert result["state"] == "QUEUED"
     assert result["duplicate"] is False
     assert result["account_id"] == account_id
-    assert bus.cancels == []  # INV-O4A-1：不 direct publish
     rows = await _outbox_rows(db)
     assert len(rows) == 1
     assert rows[0].outbox_id == result["outbox_ids"][0]
@@ -250,12 +222,8 @@ async def test_api_cancel_enqueues_outbox_without_publish(
 
 async def test_api_cancel_duplicate_inflight_returns_existing_row(
     cancel_outbox_env: tuple[Database, WebUser, int],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     db, user, account_id = cancel_outbox_env
-    _enable_cancel_outbox(monkeypatch)
-    bus = _FakeApiBus()
-    _wire_api_bus(monkeypatch, bus)
 
     first = await trading_module.cancel_order("o-cancel-api", user, None)
     second = await trading_module.cancel_order("o-cancel-api", user, None)
@@ -270,23 +238,18 @@ async def test_api_cancel_duplicate_inflight_returns_existing_row(
 
 async def test_api_cancel_terminal_order_is_409_without_outbox(
     cancel_outbox_env: tuple[Database, WebUser, int],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     db, user, account_id = cancel_outbox_env
-    _enable_cancel_outbox(monkeypatch)
     async with db.session() as session:
         await session.execute(
             update(Order).where(Order.order_id == "o-cancel-api").values(status="FILLED")
         )
-    bus = _FakeApiBus()
-    _wire_api_bus(monkeypatch, bus)
 
     with pytest.raises(HTTPException) as exc:
         await trading_module.cancel_order("o-cancel-api", user, None)
 
     assert exc.value.status_code == 409
     assert await _outbox_rows(db) == []
-    assert bus.cancels == []
 
 
 async def test_api_cancel_outbox_failure_returns_503_and_rolls_back_audit(
@@ -294,9 +257,6 @@ async def test_api_cancel_outbox_failure_returns_503_and_rolls_back_audit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     db, user, account_id = cancel_outbox_env
-    _enable_cancel_outbox(monkeypatch)
-    bus = _FakeApiBus()
-    _wire_api_bus(monkeypatch, bus)
 
     async def _fail(*_args: Any, **_kwargs: Any) -> Any:
         raise RuntimeError("outbox down")
@@ -308,25 +268,6 @@ async def test_api_cancel_outbox_failure_returns_503_and_rolls_back_audit(
     assert exc.value.status_code == 503
     assert await _outbox_rows(db) == []
     assert await _audits(db) == []  # 同事务回滚，无“已审计但未入队”
-    assert bus.cancels == []
-
-
-async def test_api_cancel_falls_back_to_publish_when_switch_off(
-    cancel_outbox_env: tuple[Database, WebUser, int],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    db, user, account_id = cancel_outbox_env
-    monkeypatch.setattr(trading_module.settings, "order_outbox_enabled", True)
-    monkeypatch.setattr(trading_module.settings, "outbox_cancel_enabled", False)
-    bus = _FakeApiBus()
-    _wire_api_bus(monkeypatch, bus)
-
-    result = await trading_module.cancel_order("o-cancel-api", user, None)
-
-    assert "queued" not in result
-    assert await _outbox_rows(db) == []
-    assert len(bus.cancels) == 1
-    assert bus.cancels[0]["order_id"] == "o-cancel-api"
 
 
 # ------------------------------------------------------------------ gateway

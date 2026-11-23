@@ -17,18 +17,16 @@
 
 本模块只做 DB/快照读与显式状态收敛，不启动运行时、不发新单。撤单路径：
 
-- ``ORDER_OUTBOX_ENABLED`` 与 ``OUTBOX_CANCEL_ENABLED`` 同时开启时，在同一
-  事务写 CANCEL outbox，提交后由 dispatcher 投递（事务回滚则撤单不落，
-  INV-O4A-7/C13）；
-- 否则沿用调用方注入的 ``publish_cancel`` 走 ``trade.order.cancel``
-  （trade_gateway 是唯一交易出口）。
+- O4-D 硬切：撤单在同一事务写 CANCEL outbox，提交后由 dispatcher 投递
+  （事务回滚则撤单不落，INV-O4A-7/C13）；不再 direct publish
+  ``trade.order.cancel``。
 """
 
 from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -38,7 +36,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import or_
 
-from ...common.settings import settings
 from ..infrastructure.persistence.models import (
     AuditLog,
     Order,
@@ -76,14 +73,6 @@ RISK_RECOVERY_UNKNOWN = "INTENT_RECOVERY_UNKNOWN"
 RISK_RECOVERY_INCONSISTENT = "RECOVERY_OWNERSHIP_INCONSISTENT"
 
 _TERMINAL_ORDER_STATUSES = frozenset({"FILLED", "CANCELLED", "REJECTED"})
-
-CancelPublisher = Callable[[dict[str, object]], Awaitable[None]]
-
-
-def _cancel_outbox_enabled() -> bool:
-    """撤单 outbox 分层开关（总开关 + 撤单开关，§22.7）。"""
-    return bool(settings.order_outbox_enabled and settings.outbox_cancel_enabled)
-
 
 @dataclass(frozen=True)
 class OrderRecoveryState:
@@ -258,12 +247,11 @@ async def recover_instance_intents(
     *,
     instance_id: str,
     account_id: int | None,
-    publish_cancel: CancelPublisher | None = None,
 ) -> IntentRecoveryReport:
     """收敛实例的活动 intent；调用方负责提交事务。
 
-    ``publish_cancel`` 为 ``trade.order.cancel`` 发布函数；发布失败不改变
-    intent 终态，但会让该 intent 保持 UNKNOWN（阻止重复下单）并记审计。
+    恢复撤单永远写 CANCEL outbox（与 intent 收敛同事务）；写失败会让整个
+    恢复事务回滚，intent 保持 UNKNOWN（阻止重复下单），由 30s 复核重试。
     """
     rows = list(
         (
@@ -396,42 +384,22 @@ async def recover_instance_intents(
                 # 没有明确账号就不发撤单：trade_gateway 无法路由，且可能
                 # 误操作其它账号的活动单。
                 continue
-            if _cancel_outbox_enabled():
-                # O4-A/C13：同事务写 CANCEL outbox；DB 异常必须上抛让整个恢复
-                # 事务回滚，绝不出现“撤单已发但状态没落库”。
-                try:
-                    await enqueue_cancel(
-                        session,
-                        outbox_id=str(uuid.uuid4()),
-                        target_order_id=order_id,
-                        account_id=account_id,
-                        actor="system",
-                        reason=RESTART_RECOVERY_REASON,
-                    )
-                except CancelTargetUnavailableError as exc:
-                    # 恢复读到的活动订单在此刻已终态/无可撤量：订单账本权威，
-                    # 不建撤单行；intent 保持 UNKNOWN 由 30s 复核再收敛。
-                    logger.warning(
-                        "重启恢复撤单跳过（目标不可撤）order_id=%s instance=%s: %s",
-                        order_id,
-                        instance_id,
-                        exc,
-                    )
-                continue
-            if publish_cancel is None:
-                continue
+            # O4-D：同事务写 CANCEL outbox；DB 异常必须上抛让整个恢复事务
+            # 回滚，绝不出现“撤单已发但状态没落库”。
             try:
-                await publish_cancel(
-                    {
-                        "order_id": order_id,
-                        "account_id": account_id,
-                        "actor": "system",
-                        "reason": RESTART_RECOVERY_REASON,
-                    }
+                await enqueue_cancel(
+                    session,
+                    outbox_id=str(uuid.uuid4()),
+                    target_order_id=order_id,
+                    account_id=account_id,
+                    actor="system",
+                    reason=RESTART_RECOVERY_REASON,
                 )
-            except Exception as exc:  # noqa: BLE001 - 撤单失败保持 UNKNOWN，不重复下单
+            except CancelTargetUnavailableError as exc:
+                # 恢复读到的活动订单在此刻已终态/无可撤量：订单账本权威，
+                # 不建撤单行；intent 保持 UNKNOWN 由 30s 复核再收敛。
                 logger.warning(
-                    "重启恢复撤单请求失败 order_id=%s instance=%s: %s",
+                    "重启恢复撤单跳过（目标不可撤）order_id=%s instance=%s: %s",
                     order_id,
                     instance_id,
                     exc,

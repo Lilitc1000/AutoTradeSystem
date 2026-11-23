@@ -484,6 +484,9 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   resync 未完成仍一律拒绝（不得借“只减仓”绕过同步与账号门控）。保护单触发路径与 F-10 人工平仓
   任务绕过 router 直接调 `session.executor.execute`，只减仓且实时持仓可信时放行。
 - 7x24 SimNow 虚拟交易日：今昨仓展示以柜台快照为准，本地投影差异只告警不阻断。
+- 交易指令投递（O4-D 硬切）：手动 OPEN/撤单/amend/策略单只走 DB `order_outbox` + dispatcher/ack；
+  禁止新增交易 Pub/Sub 发布点或旧 direct publish。F-10 `manual_close_runner`、`roll_executor`、
+  保护单触发为永久例外（DB 任务/状态机 + 租约 + 幂等，gateway 内直接执行），不得以“统一”为由迁入 outbox。
 
 ## 改造纪律（2026-11-07）
 

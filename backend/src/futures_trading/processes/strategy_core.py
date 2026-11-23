@@ -204,11 +204,6 @@ class LiveOutboxPlan:
     reservations: tuple[OwnershipReservation, ...]
 
 
-def _strategy_outbox_enabled() -> bool:
-    """策略单是否走 DB outbox：总开关与分层开关同时开启才生效（INV-O2-9）。"""
-    return bool(settings.order_outbox_enabled and settings.outbox_strategy_enabled)
-
-
 def _build_live_outbox_legs(
     payloads: Sequence[tuple[dict[str, object], str]],
 ) -> tuple[LiveOutboxLeg, ...]:
@@ -738,7 +733,6 @@ class StrategySupervisor(ProcessBase):
                     session,
                     instance_id=live.instance_id,
                     account_id=live.account_id,
-                    publish_cancel=bus.publish_order_cancel,
                 )
                 snapshot = await load_runtime_snapshot(
                     session,
@@ -832,7 +826,7 @@ class StrategySupervisor(ProcessBase):
                     name=f"live-status-{live.instance_id}",
                 ),
                 asyncio.create_task(
-                    self._monitor_live(runtime, live, bus),
+                    self._monitor_live(runtime, live),
                     name=f"live-monitor-{live.instance_id}",
                 ),
             ]
@@ -1170,7 +1164,7 @@ class StrategySupervisor(ProcessBase):
                 live.instance_id, live.owner_id, live.account_id
             )
             await self._publish_live_intents(
-                bus, runtime, live, handed, limit_price, skipped=skipped
+                runtime, live, handed, limit_price, skipped=skipped
             )
 
     async def _watch_live_bar_sources(
@@ -1367,7 +1361,6 @@ class StrategySupervisor(ProcessBase):
 
     async def _publish_live_intents(
         self,
-        bus: MessageBus,
         runtime: LiveRuntime,
         live: LiveInstance,
         handed: tuple[LiveIntent, ...],
@@ -1375,7 +1368,7 @@ class StrategySupervisor(ProcessBase):
         *,
         skipped: set[str] | None = None,
     ) -> None:
-        """把执行窗口交出的 intent 转成报单：SHFE 平仓先拆今昨，再落库后发布。
+        """把执行窗口交出的 intent 转成报单：SHFE 平仓先拆今昨，再写 outbox。
 
         - 非 SHFE 平仓/开仓：一条 payload；
         - SHFE/INE 平仓：读柜台持仓快照，按今昨拆 ``CLOSE_YESTERDAY`` +
@@ -1384,9 +1377,7 @@ class StrategySupervisor(ProcessBase):
         - ``skipped`` 是上一次 flush 因活动唯一索引冲突未落库的 intent：
           **取消执行并写审计，绝不 attach/发单**（DB 无行时发单会导致
           成交无法回写）；风险事件由 ``persist_intents`` 同事务记录；
-        - 默认（总开关/策略开关任一关闭）：统一 flush（取消终态 +
-          ``order_id → intent``）后 direct publish；
-        - O2-A（两开关同时开启）：同一事务内预占 ownership、写 intent 与
+        - O4-D 硬切：同一事务内预占 ownership、写 intent 与
           ``order_outbox(source=STRATEGY)``，提交后**不** publish，由
           dispatcher 投递；skipped/占位冲突的 intent 不写 outbox。
         """
@@ -1468,32 +1459,16 @@ class StrategySupervisor(ProcessBase):
         # 占位，冲突的 intent 直接取消、不报单——否则两个实例的成交会争用
         # uq_strategy_ownership_active，后到者柜台有仓但 ownership 缺失。
         #
-        # O2-A：策略 outbox 开启时，ownership 预占、intent 落库、outbox 入队与
-        # 状态/ownership/progress 落库必须在**同一事务**完成，提交后不再 publish；
-        # 关闭时保持原路径（独立预占事务 → flush → direct publish）不变。
-        if _strategy_outbox_enabled():
-            await self._flush_live(
-                runtime,
-                live,
-                outbox=LiveOutboxPlan(
-                    legs=_build_live_outbox_legs(payloads),
-                    reservations=self._ownership_reservations(
-                        payloads, handed, live
-                    ),
-                ),
-            )
-            return
-        payloads = await self._reserve_ownership_before_publish(
-            payloads, handed, runtime, live
+        # O4-D 硬切：ownership 预占、intent 落库、outbox 入队与
+        # 状态/ownership/progress 落库必须在**同一事务**完成，提交后不 publish。
+        await self._flush_live(
+            runtime,
+            live,
+            outbox=LiveOutboxPlan(
+                legs=_build_live_outbox_legs(payloads),
+                reservations=self._ownership_reservations(payloads, handed, live),
+            ),
         )
-        for payload, intent_key in payloads:
-            order_id = order_id_for_payload(payload)
-            if order_id:
-                runtime.attach_order(intent_key, order_id, ts=now)
-        # 落库（intent EXECUTING/order_ids/取消终态）后才发布报单。
-        await self._flush_live(runtime, live)
-        for payload, _intent_key in payloads:
-            await bus.publish_order_command(payload)
 
     def _ownership_reservations(
         self,
@@ -1501,7 +1476,7 @@ class StrategySupervisor(ProcessBase):
         handed: tuple[LiveIntent, ...],
         live: LiveInstance,
     ) -> tuple[OwnershipReservation, ...]:
-        """本次实际发单 OPEN 的 ownership 预占请求（两条路径共用）。"""
+        """本次实际发单 OPEN 的 ownership 预占请求（O4-D 后唯一路径）。"""
         by_key = {intent_key for _payload, intent_key in payloads}
         return tuple(
             OwnershipReservation(
@@ -1517,67 +1492,6 @@ class StrategySupervisor(ProcessBase):
             for intent in handed
             if intent.action == "OPEN" and intent.intent_key in by_key
         )
-
-    async def _reserve_ownership_before_publish(
-        self,
-        payloads: list[tuple[dict[str, object], str]],
-        handed: tuple[LiveIntent, ...],
-        runtime: LiveRuntime,
-        live: LiveInstance,
-    ) -> list[tuple[dict[str, object], str]]:
-        """发单前 ownership 预检/原子占位；返回剔除冲突 OPEN 后的 payload。
-
-        占位键是 ``(account_id, symbol)``（DB 活动唯一索引），与报单顺序固定为
-        “占位 → intent 落库 → 发布 trade.order”。预检/占位自身失败一律
-        fail-closed（本批 OPEN 全部不发单），不允许绕过 DB 直接报单。
-        """
-        reservations = self._ownership_reservations(payloads, handed, live)
-        if not reservations:
-            return payloads
-        now = datetime.now()
-        try:
-            async with database.session() as session:
-                blocked = await reserve_open_ownership(session, reservations)
-        except Exception as exc:  # noqa: BLE001 - 预检失败必须 fail-closed，不报单
-            logger.error(
-                "实例 %s ownership 发单前预检失败，本批 OPEN 不发单：%s",
-                live.instance_id,
-                exc,
-            )
-            blocked = {item.intent_key for item in reservations}
-            with contextlib.suppress(Exception):
-                await record_audit(
-                    "strategy.ownership_precheck_failed",
-                    "system",
-                    {
-                        "instance_id": live.instance_id,
-                        "account_id": live.account_id,
-                        "intent_keys": sorted(blocked),
-                        "error": str(exc),
-                        "published": False,
-                    },
-                )
-        if not blocked:
-            return payloads
-        for intent_key in sorted(blocked):
-            runtime.cancel_execution(intent_key, OWNERSHIP_CONFLICT_REASON, ts=now)
-            with contextlib.suppress(Exception):
-                await record_audit(
-                    "strategy.ownership_conflict_skipped",
-                    "system",
-                    {
-                        "instance_id": live.instance_id,
-                        "account_id": live.account_id,
-                        "intent_key": intent_key,
-                        "cancel_reason": OWNERSHIP_CONFLICT_REASON,
-                        "published": False,
-                    },
-                )
-        return [
-            (payload, intent_key)
-            for payload, intent_key in payloads
-            if intent_key not in blocked
-        ]
 
     async def _record_live_intent_skipped(
         self, live: LiveInstance, intent_key: str, reason: str
@@ -1906,7 +1820,7 @@ class StrategySupervisor(ProcessBase):
         return signal_id
 
     async def _monitor_live(
-        self, runtime: LiveRuntime, live: LiveInstance, bus: MessageBus
+        self, runtime: LiveRuntime, live: LiveInstance
     ) -> None:
         """DRAINING 门控、订单 ack 超时、恢复重试与 Redis 心跳（无 bar 也续 TTL）。"""
         loop = asyncio.get_running_loop()
@@ -1934,7 +1848,7 @@ class StrategySupervisor(ProcessBase):
             now = loop.time()
             if runtime.recovering and now - last_recovery_check >= LIVE_RECOVERY_RETRY_SECONDS:
                 last_recovery_check = now
-                await self._retry_live_recovery(runtime, live, bus)
+                await self._retry_live_recovery(runtime, live)
             if now - last_state_refresh >= LIVE_STATE_HEARTBEAT_SECONDS:
                 last_state_refresh = now
                 # INV-O2-8：outbox 终态回灌 intent；收敛后立即 flush（终态/
@@ -1961,8 +1875,6 @@ class StrategySupervisor(ProcessBase):
         - 收敛后由调用方 flush：``persist_ownership`` 按“无活动 OPEN intent”
           释放占位（§22.6）。
         """
-        if not settings.order_outbox_enabled:
-            return []
         try:
             async with database.session() as session:
                 converged = await converge_intents_for_terminal_outbox_in_session(
@@ -1995,7 +1907,7 @@ class StrategySupervisor(ProcessBase):
         return converged
 
     async def _retry_live_recovery(
-        self, runtime: LiveRuntime, live: LiveInstance, bus: MessageBus
+        self, runtime: LiveRuntime, live: LiveInstance
     ) -> None:
         """恢复保护期周期复核：订单收敛 + ownership/柜台一致才解除。
 
@@ -2010,7 +1922,6 @@ class StrategySupervisor(ProcessBase):
                     session,
                     instance_id=live.instance_id,
                     account_id=live.account_id,
-                    publish_cancel=bus.publish_order_cancel,
                 )
             diffs = await self._recovery_ownership_diffs(live)
         except Exception as exc:  # noqa: BLE001 - 恢复复核失败保持只减仓
@@ -2042,16 +1953,17 @@ class StrategySupervisor(ProcessBase):
         *,
         outbox: LiveOutboxPlan | None = None,
     ) -> set[str]:
-        """先把事件/intent/状态/归属落库，再由调用方发布 trade.order。
+        """先把事件/intent/状态/归属落库；报单由 order_outbox 承载。
 
         每实例一把锁串行化 drain+snapshot+写库：并发协程若在锁外采集快照，
         旧快照可能后写覆盖新状态或把已释放 ownership 复活。
 
-        ``outbox`` 非空（O2-A 策略单）时，ownership 预占、intent 落库、outbox
-        入队与状态/ownership/progress 落库在**同一 DB 事务**完成；提交后调用方
-        不得再 publish。任何失败由 ``database.session`` 整体回滚，不留下
-        “ownership 已占、outbox 未写”或“intent EXECUTING、outbox 缺失”。
-        为 None 时行为与旧路径一致。
+        ``outbox`` 非空（策略报单）时，ownership 预占、intent 落库、outbox
+        入队与状态/ownership/progress 落库在**同一 DB 事务**完成；提交后
+        由 dispatcher 投递，调用方不得再 publish。任何失败由
+        ``database.session`` 整体回滚，不留下“ownership 已占、outbox 未写”
+        或“intent EXECUTING、outbox 缺失”。``outbox`` 为 None 时只做运行态
+        落库（信号 bar/恢复完成），不产生报单。
 
         返回因活动唯一索引冲突而 **未落库** 的 ``intent_key`` 集合：调用方
         必须在发单前剔除这些 intent（DB 无行就发单会导致成交无法回写）。
@@ -2106,12 +2018,11 @@ class StrategySupervisor(ProcessBase):
         if intents:
             result = await persist_intents(session, intents)
             skipped = set(result["skipped_keys"])
-        if settings.order_outbox_enabled:
-            # INV-O2-6：运行期已取消的 intent（DRAINING/账号切换/跳过等）
-            # 不得让其未投递策略 outbox 继续被 dispatcher 投递。
-            await cancel_outbox_for_terminal_intents(
-                session, instance_id=live.instance_id
-            )
+        # INV-O2-6：运行期已取消的 intent（DRAINING/账号切换/跳过等）
+        # 不得让其未投递策略 outbox 继续被 dispatcher 投递。
+        await cancel_outbox_for_terminal_intents(
+            session, instance_id=live.instance_id
+        )
         if snapshot.states:
             await persist_symbol_states(
                 session,

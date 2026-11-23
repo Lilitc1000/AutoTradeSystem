@@ -1,30 +1,19 @@
-"""手动下单 API（M3-e3 + P0 鉴权/审计 + P1 平仓自动拆分）：前端工作台 → Redis trade.order → trade_gateway。
+"""手动下单 API（P0 鉴权/审计 + O4-D 强制 outbox）：前端工作台 → order_outbox → trade_gateway。
 
 风控口径（用户选定「人工优先」）：只过基础校验（合约注册/方向/开平/
 手数/限价），**不过策略风控**（ATR 止损是策略逻辑，不该绑住人工——
-紧急时人工要能自己决定）；全量记 audit_log（P0：actor=当前登录用户，
-先审计后投递）。
+紧急时人工要能自己决定）；全量记 audit_log（P0：actor=当前登录用户）
+并与 outbox 行同一事务提交，**不 direct publish**。
 
-P1 平仓自动拆分（先开先平）：offset=CLOSE 时按 trades 推导的今夕构成
-拆单——SHFE 拆 CLOSE_YESTERDAY（先）+ CLOSE_TODAY，非 SHFE 单笔
-CLOSE；可平不足 400（返回可平量）。显式 CLOSE_TODAY/CLOSE_YESTERDAY
-仍保留（高级覆盖）。前端不暴露今夕概念。
+O4-D 硬切：手动单只接受 ``offset=OPEN``。``CLOSE/CLOSE_TODAY/CLOSE_YESTERDAY``
+在任何 audit/outbox/快照读取之前一律 409 ``LEGACY_CLOSE_DISABLED``，引导走
+F-10 ``POST /api/trading/close-tasks``（多腿顺序/重试/幂等由任务表承载）。
 
-W2-13：平仓前必须使用 trade_gateway 周期写入的柜台持仓快照（Redis），
-校验 ok/checked_at/新鲜度；不可用、过期、对账失败时 409 拒绝，绝不回退
-本地 trades 误判可平量。后台 API 不直连 CTP（避免第二交易会话）。
-
-O4-B：``client_request_id`` 只在「总开关开启 + 手动 OPEN 单腿走 outbox」时参与
-幂等（docs/agents/order-outbox-design.md §24）。命中既有行时返回既有
-``outbox_id``、``duplicate=true``，不新建行、不重复 publish；同 id 但参数
-指纹不一致 → 409 ``CLIENT_REQUEST_ID_CONFLICT``（不写 audit/outbox）。旧客户端
-不传该字段时行为不变；开关关闭/CLOSE/多腿走旧路径时该字段被忽略，
-**不参与**旧路径幂等（旧路径每次仍是新 signal/新单）。
-
-O4-C：``manual_close_sync_legacy_enabled=false`` 时，旧 CLOSE*
-（CLOSE/CLOSE_TODAY/CLOSE_YESTERDAY）在任何 audit/outbox/publish 之前
-409 ``LEGACY_CLOSE_DISABLED``，引导走 F-10 ``/api/trading/close-tasks``；
-开关 true（默认）时旧 CLOSE 行为逐字节不变。
+O4-B：``client_request_id`` 对手动 OPEN 单腿永远生效
+（docs/agents/order-outbox-design.md §24）。命中既有行时返回既有
+``outbox_id``、``duplicate=true``，不新建行；同 id 但参数指纹不一致 →
+409 ``CLIENT_REQUEST_ID_CONFLICT``（不写 audit/outbox）。不传该字段时
+每次仍是新 signal/新单。
 """
 
 from __future__ import annotations
@@ -33,11 +22,10 @@ import logging
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
 
 from ...common.instrument_registry import get_instrument
 from ...common.settings import settings
@@ -49,51 +37,15 @@ from ..application.account_environment import (
     environment_warning,
     normalize_environment,
 )
-from ..application.broker_position_snapshot import (
-    BROKER_SNAPSHOT_FUTURE_TOLERANCE_SECONDS as BROKER_SNAPSHOT_FUTURE_TOLERANCE_SECONDS,
-)
-from ..application.broker_position_snapshot import (
-    BROKER_SNAPSHOT_MAX_AGE_SECONDS as BROKER_SNAPSHOT_MAX_AGE_SECONDS,
-)
-from ..application.broker_position_snapshot import (
-    SNAPSHOT_MISSING as SNAPSHOT_MISSING,
-)
-from ..application.broker_position_snapshot import (
-    SNAPSHOT_STALE as SNAPSHOT_STALE,
-)
-from ..application.broker_position_snapshot import (
-    SNAPSHOT_UNRELIABLE as SNAPSHOT_UNRELIABLE,
-)
-from ..application.broker_position_snapshot import (
-    BrokerPositionSnapshot as BrokerPositionSnapshot,
-)
-from ..application.broker_position_snapshot import (
-    read_broker_positions as _broker_positions,
-)
 from ..application.dtos import OrderCommand
 from ..application.lock_guard import (
-    SNAPSHOT_OK,
     LockedPositionError,
     ensure_no_locked_position,
 )
-from ..application.projections import (
-    DerivedPosition,
-    closeable_quantity,
-    project_account_trades,
-    split_close_plans,
-)
-from ..domain.model.instrument import SHFE_LIKE_EXCHANGES
 from ..domain.model.order import Direction, Offset, PriceType
-from ..infrastructure.messaging.bus import MessageBus
 from ..infrastructure.messaging.bus_order_port import command_to_payload
 from ..infrastructure.persistence.database import database
-from ..infrastructure.persistence.models import (
-    AuditLog,
-    Order,
-    OrderOutbox,
-    Trade,
-    TradeAccount,
-)
+from ..infrastructure.persistence.models import AuditLog, OrderOutbox, TradeAccount
 from .auth import CurrentUser
 
 router = APIRouter(prefix="/api/trading", tags=["trading-manual"])
@@ -109,7 +61,7 @@ class ManualOrderIn(BaseModel):
     offset: str = Field(
         default="OPEN",
         pattern="^(OPEN|CLOSE|CLOSE_TODAY|CLOSE_YESTERDAY)$",
-        description="CLOSE=自动拆分（先开先平）；显式平今/平昨为高级覆盖",
+        description="O4-D 起只允许 OPEN；平仓请走 /api/trading/close-tasks",
     )
     quantity: int = Field(gt=0, le=1000)
     price_type: str = Field(default="LIMIT", pattern="^(LIMIT|MARKET)$")
@@ -119,74 +71,12 @@ class ManualOrderIn(BaseModel):
     trailing_mode: str = Field(default="NONE", pattern="^(NONE|TICKS|PERCENT)$")
     trail_distance: Decimal | None = Field(default=None, gt=0)
     # O4-B：客户端在“打开确认框”时生成，双击/网络重试幂等（String(64)）。
-    # 仅 outbox OPEN 单腿生效；旧路径（开关关闭/CLOSE/多腿）忽略该字段。
     client_request_id: str | None = Field(
         default=None,
         min_length=1,
         max_length=64,
-        description="客户端请求幂等键（outbox OPEN 单腿生效；双击/网络重试幂等）",
+        description="客户端请求幂等键（手动 OPEN 单腿生效；双击/网络重试幂等）",
     )
-
-
-async def _account_positions(account_id: int | None = None) -> list[Any]:
-    """账户级净持仓（跨实例，CTP 视角不分策略实例）。
-
-    账号归属与 ``trading._load_trade_dicts`` 同口径：``coalesce(Trade.account_id,
-    Order.account_id)``，成交行账号缺失/不一致时按订单账号归属。
-    """
-    async with database.session() as session:
-        stmt = select(Trade, Order).join(Order, Trade.order_pk == Order.id).order_by(Trade.ts)
-        if account_id is not None:
-            stmt = stmt.where(
-                func.coalesce(Trade.account_id, Order.account_id) == account_id
-            )
-        result = await session.execute(stmt)
-        rows = result.all()
-    trades: list[dict[str, object]] = [
-        {
-            "instance_id": order.instance_id,
-            "account_id": (
-                trade.account_id if trade.account_id is not None else order.account_id
-            ),
-            "contract": order.contract,
-            "symbol": order.symbol,
-            "direction": order.direction,
-            "offset": order.offset,
-            "quantity": str(trade.quantity),
-            "price": str(trade.price),
-            "ts": trade.ts.isoformat(),
-        }
-        for trade, order in rows
-    ]
-    return list(project_account_trades(trades).positions)
-
-
-def _log_close_position_diagnostics(
-    *,
-    contract: str,
-    close_direction: str,
-    local: list[DerivedPosition],
-    broker: list[DerivedPosition],
-) -> None:
-    """本地 trades 仅用于诊断：与柜台不一致时告警，但绝不参与平仓计划。"""
-    position_direction = "SHORT" if close_direction == "LONG" else "LONG"
-    local_qty = sum(
-        (p.quantity for p in local if p.contract == contract and p.direction == position_direction),
-        Decimal("0"),
-    )
-    broker_qty = sum(
-        (p.quantity for p in broker if p.contract == contract and p.direction == position_direction),
-        Decimal("0"),
-    )
-    if local_qty != broker_qty:
-        logger.warning(
-            "平仓前柜台/本地持仓不一致，以柜台快照为准：contract=%s direction=%s "
-            "local=%s broker=%s",
-            contract,
-            position_direction,
-            local_qty,
-            broker_qty,
-        )
 
 
 def _is_admin(user: CurrentUser) -> bool:
@@ -230,7 +120,8 @@ def _queued_outbox_response(
     signal_id: str | None,
     offset: str,
     quantity: str,
-    outbox_id: str,
+    plans: list[dict[str, str]],
+    outbox_ids: list[str],
     batch_id: str | None,
     duplicate: bool,
 ) -> dict[str, Any]:
@@ -243,9 +134,9 @@ def _queued_outbox_response(
         "offset": offset,
         "quantity": quantity,
         "signal_id": signal_id,
-        "plans": [{"offset": offset, "quantity": quantity}],
+        "plans": plans,
         "queued": True,
-        "outbox_ids": [outbox_id],
+        "outbox_ids": outbox_ids,
         "batch_id": batch_id,
         "state": "QUEUED",
         "duplicate": duplicate,
@@ -328,9 +219,9 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
     account = await _load_order_account(user, payload.account_id)
     account_id = int(account.id)
 
-    # 1.55) O4-C：旧同步 CLOSE 分支灰度退役。必须在任何 audit/outbox/publish
-    #       以及持仓快照读取之前拒绝，保证开关 false 时零副作用。
-    if payload.offset != "OPEN" and not settings.manual_close_sync_legacy_enabled:
+    # 1.55) O4-D 硬切：旧同步 CLOSE 已退役，必须在任何 audit/outbox
+    #       以及持仓快照读取之前拒绝，保证零副作用。
+    if payload.offset != "OPEN":
         raise HTTPException(
             status_code=409,
             detail=(
@@ -339,12 +230,6 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
             ),
         )
 
-    if payload.offset != "OPEN" and (
-        payload.stop_loss_price is not None
-        or payload.take_profit_price is not None
-        or payload.trailing_mode != "NONE"
-    ):
-        raise HTTPException(status_code=422, detail="止损/止盈/移动止损只能随开仓单设置")
     if payload.trailing_mode != "NONE":
         if payload.stop_loss_price is None:
             raise HTTPException(status_code=422, detail="移动止损必须同时设置初始止损价")
@@ -353,78 +238,22 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
 
     direction = Direction(payload.direction)
 
-    # 1.6) 决策 B：应用层禁止锁仓——已有反向持仓时拒绝反向开仓（平仓放行）。
-    if payload.offset == "OPEN":
-        try:
-            await ensure_no_locked_position(
-                account_id=account_id,
-                contract=payload.contract,
-                direction=payload.direction,
-                offset=payload.offset,
-            )
-        except LockedPositionError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-    # 2) 平仓计划：必须先拿到可用且新鲜的柜台持仓快照（W2-13）。
-    #    - 快照缺失/过期/ok=false/Redis 异常 → 409 fail-closed，不报单；
-    #    - CLOSE 按柜台今昨仓拆分（本地 trades 只做诊断）；
-    #    - 显式平今/平昨按柜台对应桶校验可平量。
-    plans: list[tuple[Offset, Decimal]]
-    broker_checked_at: str | None = None
-    if payload.offset != "OPEN":
-        snapshot = await _broker_positions(account_id)
-        if snapshot.state != SNAPSHOT_OK:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    f"柜台同步中/快照不可用（{snapshot.detail}），已拒绝平仓；"
-                    "请等待柜台对账恢复后重试"
-                ),
-            )
-        broker_checked_at = (
-            snapshot.checked_at.isoformat() if snapshot.checked_at is not None else None
-        )
-        _log_close_position_diagnostics(
+    # 1.6) 决策 B：应用层禁止锁仓——已有反向持仓时拒绝反向开仓。
+    try:
+        await ensure_no_locked_position(
+            account_id=account_id,
             contract=payload.contract,
-            close_direction=payload.direction,
-            local=await _account_positions(account_id),
-            broker=snapshot.positions,
+            direction=payload.direction,
+            offset=payload.offset,
         )
-        position_direction = "SHORT" if payload.direction == "LONG" else "LONG"
-        if payload.offset == "CLOSE":
-            plans = split_close_plans(
-                contract=payload.contract,
-                close_direction=payload.direction,
-                quantity=Decimal(payload.quantity),
-                positions=snapshot.positions,
-                is_shfe=instrument.exchange in SHFE_LIKE_EXCHANGES,
-            )
-            if not plans:
-                today, yesterday = closeable_quantity(
-                    snapshot.positions, payload.contract, position_direction
-                )
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"可平量不足：{payload.contract} {position_direction} 柜台可平 "
-                    f"{format((today + yesterday).normalize(), 'f')} 手"
-                    f"（今 {format(today.normalize(), 'f')} / 昨 {format(yesterday.normalize(), 'f')}，"
-                    f"请求 {payload.quantity}）",
-                )
-        else:
-            today, yesterday = closeable_quantity(
-                snapshot.positions, payload.contract, position_direction
-            )
-            closeable = today if payload.offset == "CLOSE_TODAY" else yesterday
-            if Decimal(payload.quantity) > closeable:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"可平量不足：{payload.contract} {position_direction} 柜台"
-                    f"{'今仓' if payload.offset == 'CLOSE_TODAY' else '昨仓'}可平 "
-                    f"{format(closeable.normalize(), 'f')} 手（请求 {payload.quantity}）",
-                )
-            plans = [(Offset(payload.offset), Decimal(payload.quantity))]
-    else:
-        plans = [(Offset(payload.offset), Decimal(payload.quantity))]
+    except LockedPositionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    # O4-D：手动单只接受 OPEN（平仓已 409），计划恒为单腿。保留列表形态以
+    # 便在合约/业务变化时逐腿入队，绝不静默丢单。
+    plans: list[tuple[Offset, Decimal]] = [
+        (Offset(payload.offset), Decimal(payload.quantity))
+    ]
 
     # 人工单每次唯一：幂等键含 signal_id；若为 None，同合约同方向同开平
     # 的第二笔人工单会与第一笔撞键并被出口丢弃（实盘/仿真都会踩）。
@@ -473,14 +302,6 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
             )
         )
 
-    # O1-B：仅手动 OPEN 单腿在总开关开启时走 DB outbox；CLOSE/多腿保持旧路径。
-    use_outbox = (
-        bool(settings.order_outbox_enabled)
-        and payload.offset == "OPEN"
-        and len(plans) == 1
-    )
-    outbox_id = str(uuid4()) if use_outbox else None
-
     audit_detail: dict[str, Any] = {
         "contract": payload.contract,
         "symbol": instrument.symbol,
@@ -507,116 +328,61 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
         "trail_distance": (
             str(payload.trail_distance) if payload.trail_distance is not None else None
         ),
-        # W2-13：平仓计划的持仓来源与柜台快照时间（审计可追溯）。
-        "position_source": "broker" if payload.offset != "OPEN" else None,
-        "broker_snapshot_checked_at": broker_checked_at,
+        # O4-D：手动单恒走 outbox，审计与行同事务（INV-O1）。
         "plans": [[offset.value, format(lots.normalize(), "f")] for offset, lots in plans],
+        "delivery": "outbox",
     }
-    if use_outbox:
-        audit_detail["outbox_id"] = outbox_id
-        audit_detail["delivery"] = "outbox"
 
-    # O4-B：仅 outbox OPEN 单腿参与 client_request_id 幂等。旧路径
-    # （开关关闭/CLOSE/多腿）明确忽略该字段，每次仍是新 signal/新单。
+    # O4-B：手动 OPEN 单腿永远参与 client_request_id 幂等。
     client_request_id = payload.client_request_id or None
 
-    if use_outbox:
-        # O1-B：审计与 outbox 行必须同一事务提交（INV-O1）；任一失败全回滚，
-        # 返回 5xx 且绝不 publish。transaction commit 后才算受理成功。
-        assert outbox_id is not None
-        _offset, _lots, command = commands[0]
-        requested_payload = command_to_payload(command)  # type: ignore[arg-type]
-
-        # O4-B §24.4 第 1 步：同一事务外先查既有行，命中则直接返回，不新建、
-        # 不 publish（并发窗口由下方 enqueue 唯一索引兜底）。
-        if client_request_id is not None:
-            async with database.session() as session:
-                existing = await outbox_service.get_by_client_request_id(
-                    session, client_request_id
-                )
-            if existing is not None:
-                if outbox_service.request_fingerprint(
-                    existing.payload
-                ) != outbox_service.request_fingerprint(requested_payload):
-                    raise _client_request_conflict(existing.payload, requested_payload)
-                dedup_detail = _dedup_audit_detail(
-                    client_request_id=client_request_id,
-                    account_id=account_id,
-                    existing=existing,
-                )
-                await _write_deduplicated_audit(user=user, detail=dedup_detail)
-                return _queued_outbox_response(
-                    payload=payload,
-                    symbol=instrument.symbol,
-                    signal_id=existing.signal_id,
-                    offset=existing.offset,
-                    quantity=format(Decimal(existing.quantity).normalize(), "f"),
-                    outbox_id=existing.outbox_id,
-                    batch_id=existing.batch_id,
-                    duplicate=True,
-                )
-
+    if len(commands) != 1:
+        # 防守分支：当前 OPEN 计划恒为单腿。若未来出现多腿 OPEN，逐腿写
+        # outbox（同一 batch、独立幂等键），绝不静默丢单；多腿不共用
+        # client_request_id（其全局唯一，只适用于单腿）。
         now = datetime.now(UTC)
-        duplicate = False
+        batch_id = str(uuid5(NAMESPACE_URL, signal_id))
+        outbox_ids: list[str] = []
         try:
             async with database.session() as session:
-                row = await outbox_service.enqueue(
-                    outbox_id=outbox_id,
-                    source="MANUAL",
-                    account_id=account_id,
-                    instance_id="manual",
-                    idempotency_key=command.idempotency_key,
-                    contract=command.contract,
-                    symbol=command.symbol,
-                    direction=str(command.direction),
-                    offset=str(command.offset),
-                    quantity=command.quantity,
-                    payload=requested_payload,
-                    expires_at=now + timedelta(seconds=settings.outbox_manual_ttl_seconds),
-                    signal_id=signal_id,
-                    client_request_id=client_request_id,
-                    now=now,
-                    session=session,
-                )
-                # 并发兜底：另一请求先插入同一 client_request_id 时 enqueue 返回
-                # 既有行（outbox_id 不是本次生成值）。参数一致 → 记 dedup 审计；
-                # 不一致 → 409，事务回滚（无 audit、无新 outbox 行）。
-                duplicate = (
-                    client_request_id is not None and row.outbox_id != outbox_id
-                )
-                if duplicate:
-                    assert client_request_id is not None
-                    if outbox_service.request_fingerprint(
-                        row.payload
-                    ) != outbox_service.request_fingerprint(requested_payload):
-                        raise _client_request_conflict(row.payload, requested_payload)
-                    session.add(
-                        AuditLog(
-                            action="manual_order",
-                            actor=user.username,
-                            detail=_dedup_audit_detail(
-                                client_request_id=client_request_id,
-                                account_id=account_id,
-                                existing=row,
-                            ),
-                        )
+                for leg_no, (_offset, _lots, command) in enumerate(commands):
+                    row = await outbox_service.enqueue(
+                        outbox_id=str(uuid4()),
+                        source="MANUAL",
+                        account_id=account_id,
+                        instance_id="manual",
+                        idempotency_key=command.idempotency_key,
+                        contract=command.contract,
+                        symbol=command.symbol,
+                        direction=str(command.direction),
+                        offset=str(command.offset),
+                        quantity=command.quantity,
+                        payload=command_to_payload(command),  # type: ignore[arg-type]
+                        expires_at=now
+                        + timedelta(seconds=settings.outbox_manual_ttl_seconds),
+                        signal_id=signal_id,
+                        batch_id=batch_id,
+                        leg_no=leg_no,
+                        leg_count=len(commands),
+                        now=now,
+                        session=session,
                     )
-                else:
-                    session.add(
-                        AuditLog(
-                            action="manual_order",
-                            actor=user.username,
-                            detail=audit_detail,
-                        )
+                    outbox_ids.append(row.outbox_id)
+                session.add(
+                    AuditLog(
+                        action="manual_order",
+                        actor=user.username,
+                        detail={
+                            **audit_detail,
+                            "outbox_id": outbox_ids[0],
+                            "outbox_ids": outbox_ids,
+                            "batch_id": batch_id,
+                        },
                     )
-                # 交接约定：必须使用 enqueue 返回行的 outbox_id（幂等冲突时
-                # 可能是既有行），不得复用本次新生成值。
-                queued_row = row
-        except HTTPException:
-            raise
-        except Exception as exc:  # noqa: BLE001 - 入队失败必须 fail-closed，禁止未下单返回成功
+                )
+        except Exception as exc:  # noqa: BLE001 - 入队失败必须 fail-closed
             logger.error(
-                "手动单 outbox 入队失败，事务已回滚 account_id=%s signal_id=%s: %s",
+                "手动单多腿 outbox 入队失败，事务已回滚 account_id=%s signal_id=%s: %s",
                 account_id,
                 signal_id,
                 exc,
@@ -625,58 +391,162 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
                 status_code=503,
                 detail="OUTBOX_UNAVAILABLE: 指令排队失败，本次未下单，请稍后重试",
             ) from exc
-        if duplicate:
-            # 并发命中既有行：响应以既有行为准（signal_id/batch_id 均为其值）。
-            return _queued_outbox_response(
-                payload=payload,
-                symbol=instrument.symbol,
-                signal_id=queued_row.signal_id,
-                offset=queued_row.offset,
-                quantity=format(Decimal(queued_row.quantity).normalize(), "f"),
-                outbox_id=queued_row.outbox_id,
-                batch_id=queued_row.batch_id,
-                duplicate=True,
-            )
-        # 交接约定：outbox_id 以 enqueue 返回行为准；其余响应字段沿用本次
-        # 请求/指令，与旧实现逐字节一致。
         return _queued_outbox_response(
             payload=payload,
             symbol=instrument.symbol,
             signal_id=signal_id,
-            offset=commands[0][0].value,
-            quantity=format(commands[0][1].normalize(), "f"),
-            outbox_id=queued_row.outbox_id,
-            batch_id=None,
+            offset=payload.offset,
+            quantity=str(payload.quantity),
+            plans=[
+                {"offset": offset.value, "quantity": format(lots.normalize(), "f")}
+                for offset, lots, _command in commands
+            ],
+            outbox_ids=outbox_ids,
+            batch_id=batch_id,
             duplicate=False,
         )
 
-    # 4) 旧路径（开关关闭 / CLOSE / 多腿）：审计先行（P0），随后逐笔投递。
-    #    人工干预全量留痕，actor=当前登录用户；审计失败即拒绝下单。
-    async with database.session() as session:
-        session.add(
-            AuditLog(
-                action="manual_order",
-                actor=user.username,
-                detail=audit_detail,
-            )
-        )
+    outbox_id = str(uuid4())
+    audit_detail["outbox_id"] = outbox_id
+    _offset, _lots, command = commands[0]
+    requested_payload = command_to_payload(command)  # type: ignore[arg-type]
 
-    bus = MessageBus()
-    published: list[dict[str, Any]] = []
+    # O4-B §24.4 第 1 步：同一事务外先查既有行，命中则直接返回，不新建、
+    # 不 publish（并发窗口由下方 enqueue 唯一索引兜底）。
+    if client_request_id is not None:
+        async with database.session() as session:
+            existing = await outbox_service.get_by_client_request_id(
+                session, client_request_id
+            )
+        if existing is not None:
+            if outbox_service.request_fingerprint(
+                existing.payload
+            ) != outbox_service.request_fingerprint(requested_payload):
+                raise _client_request_conflict(existing.payload, requested_payload)
+            dedup_detail = _dedup_audit_detail(
+                client_request_id=client_request_id,
+                account_id=account_id,
+                existing=existing,
+            )
+            await _write_deduplicated_audit(user=user, detail=dedup_detail)
+            return _queued_outbox_response(
+                payload=payload,
+                symbol=instrument.symbol,
+                signal_id=existing.signal_id,
+                offset=existing.offset,
+                quantity=format(Decimal(existing.quantity).normalize(), "f"),
+                plans=[
+                    {
+                        "offset": existing.offset,
+                        "quantity": format(Decimal(existing.quantity).normalize(), "f"),
+                    }
+                ],
+                outbox_ids=[existing.outbox_id],
+                batch_id=existing.batch_id,
+                duplicate=True,
+            )
+
+    now = datetime.now(UTC)
+    duplicate = False
     try:
-        for offset, lots, command in commands:
-            await bus.publish_order_command(command_to_payload(command))  # type: ignore[arg-type]
-            published.append({"offset": offset.value, "quantity": format(lots.normalize(), "f")})
-    finally:
-        await bus.close()
-    return {
-        "accepted": True,
-        "contract": payload.contract,
-        "symbol": instrument.symbol,
-        "direction": payload.direction,
-        "offset": payload.offset,
-        "quantity": str(payload.quantity),
-        "signal_id": signal_id,
-        "plans": published,
-        "note": "已投递 trade.order——执行结果与成交回报见 trade.order.status / trade.fill",
-    }
+        async with database.session() as session:
+            row = await outbox_service.enqueue(
+                outbox_id=outbox_id,
+                source="MANUAL",
+                account_id=account_id,
+                instance_id="manual",
+                idempotency_key=command.idempotency_key,
+                contract=command.contract,
+                symbol=command.symbol,
+                direction=str(command.direction),
+                offset=str(command.offset),
+                quantity=command.quantity,
+                payload=requested_payload,
+                expires_at=now + timedelta(seconds=settings.outbox_manual_ttl_seconds),
+                signal_id=signal_id,
+                client_request_id=client_request_id,
+                now=now,
+                session=session,
+            )
+            # 并发兜底：另一请求先插入同一 client_request_id 时 enqueue 返回
+            # 既有行（outbox_id 不是本次生成值）。参数一致 → 记 dedup 审计；
+            # 不一致 → 409，事务回滚（无 audit、无新 outbox 行）。
+            duplicate = (
+                client_request_id is not None and row.outbox_id != outbox_id
+            )
+            if duplicate:
+                assert client_request_id is not None
+                if outbox_service.request_fingerprint(
+                    row.payload
+                ) != outbox_service.request_fingerprint(requested_payload):
+                    raise _client_request_conflict(row.payload, requested_payload)
+                session.add(
+                    AuditLog(
+                        action="manual_order",
+                        actor=user.username,
+                        detail=_dedup_audit_detail(
+                            client_request_id=client_request_id,
+                            account_id=account_id,
+                            existing=row,
+                        ),
+                    )
+                )
+            else:
+                session.add(
+                    AuditLog(
+                        action="manual_order",
+                        actor=user.username,
+                        detail=audit_detail,
+                    )
+                )
+            # 交接约定：必须使用 enqueue 返回行的 outbox_id（幂等冲突时
+            # 可能是既有行），不得复用本次新生成值。
+            queued_row = row
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 - 入队失败必须 fail-closed，禁止未下单返回成功
+        logger.error(
+            "手动单 outbox 入队失败，事务已回滚 account_id=%s signal_id=%s: %s",
+            account_id,
+            signal_id,
+            exc,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="OUTBOX_UNAVAILABLE: 指令排队失败，本次未下单，请稍后重试",
+        ) from exc
+    if duplicate:
+        # 并发命中既有行：响应以既有行为准（signal_id/batch_id 均为其值）。
+        return _queued_outbox_response(
+            payload=payload,
+            symbol=instrument.symbol,
+            signal_id=queued_row.signal_id,
+            offset=queued_row.offset,
+            quantity=format(Decimal(queued_row.quantity).normalize(), "f"),
+            plans=[
+                {
+                    "offset": queued_row.offset,
+                    "quantity": format(Decimal(queued_row.quantity).normalize(), "f"),
+                }
+            ],
+            outbox_ids=[queued_row.outbox_id],
+            batch_id=queued_row.batch_id,
+            duplicate=True,
+        )
+    # 交接约定：outbox_id 以 enqueue 返回行为准；其余响应字段沿用本次请求。
+    return _queued_outbox_response(
+        payload=payload,
+        symbol=instrument.symbol,
+        signal_id=signal_id,
+        offset=commands[0][0].value,
+        quantity=format(commands[0][1].normalize(), "f"),
+        plans=[
+            {
+                "offset": commands[0][0].value,
+                "quantity": format(commands[0][1].normalize(), "f"),
+            }
+        ],
+        outbox_ids=[queued_row.outbox_id],
+        batch_id=None,
+        duplicate=False,
+    )

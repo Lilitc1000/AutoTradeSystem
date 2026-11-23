@@ -70,11 +70,51 @@ PAYLOAD: dict[str, object] = {
 }
 
 
+_OUTBOX_ROWS: dict[str, Any] = {}
+
+
+def _outbox_row(payload: dict[str, Any], outbox_id: str) -> SimpleNamespace:
+    """O4-D：总线上只投递 outbox 信封；行内容与 payload 同源。"""
+    return SimpleNamespace(
+        outbox_id=outbox_id,
+        status="PUBLISHED",
+        result_code=None,
+        account_id=payload.get("account_id"),
+        expires_at=datetime.now(UTC) + timedelta(seconds=60),
+        source=str(payload.get("source") or "MANUAL"),
+        order_id=payload.get("order_id"),
+        batch_id=payload.get("batch_id"),
+        signal_id=payload.get("signal_id"),
+        instance_id=payload.get("instance_id"),
+        quantity=payload.get("quantity"),
+        payload=payload,
+    )
+
+
+def _outbox_envelope(payload: dict[str, Any]) -> dict[str, Any]:
+    """把 payload 包成 O4-D outbox 信封，并登记 fake 行（供 get_outbox）。"""
+    outbox_id = str(payload.get("outbox_id") or f"ob-{uuid4().hex}")
+    enriched = {**payload, "outbox_id": outbox_id}
+    _OUTBOX_ROWS[outbox_id] = _outbox_row(enriched, outbox_id)
+    return enriched
+
+
 class FakeBus:
-    """最小总线替身：可注入订阅消息 + 收集发布。"""
+    """最小总线替身：可注入订阅消息 + 收集发布。
+
+    O4-D 硬切后 ``trade.order`` 必须是 outbox 信封：本替身为缺少
+    ``outbox_id`` 的旧 payload 自动补一个并登记 fake 行，供 ``get_outbox``
+    返回；不改变任何执行/门控逻辑。
+    """
 
     def __init__(self, messages: list[tuple[str, dict[str, Any]]] | None = None) -> None:
-        self._messages = messages or []
+        self._messages = []
+        for channel, payload in messages or []:
+            if channel == "trade.order":
+                outbox_id = str(payload.get("outbox_id") or f"ob-{uuid4().hex}")
+                payload = {**payload, "outbox_id": outbox_id}
+                _OUTBOX_ROWS[outbox_id] = _outbox_row(payload, outbox_id)
+            self._messages.append((channel, payload))
         self.published: list[tuple[str, dict[str, Any]]] = []
 
     async def subscribe(self, *channels: str):  # noqa: ARG002 - 对齐真 bus 签名
@@ -85,6 +125,22 @@ class FakeBus:
 
     async def publish(self, channel: str, payload: dict[str, Any]) -> None:
         self.published.append((channel, payload))
+
+
+@pytest.fixture(autouse=True)
+def _stub_outbox_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    """本文件不连 outbox 表：fake 行 + 状态写回 no-op（回执仍照常发布）。"""
+    _OUTBOX_ROWS.clear()
+
+    async def _get(outbox_id: str) -> Any:
+        return _OUTBOX_ROWS.get(outbox_id)
+
+    async def _noop(*_args: Any, **_kwargs: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(tg_module, "get_outbox", _get)
+    for name in ("mark_outbox_ack", "mark_outbox_reject", "mark_outbox_dead"):
+        monkeypatch.setattr(tg_module, name, _noop)
 
 
 async def _persist_simulated_protective_fill(
@@ -274,32 +330,19 @@ async def _seed_manual_account(db: Database) -> tuple[int, models.WebUser]:
         )
 
 
-class _CaptureOrderBus:
-    def __init__(self) -> None:
-        self.published: list[dict[str, Any]] = []
-
-    async def publish_order_command(self, payload: dict[str, Any]) -> None:
-        self.published.append(payload)
-
-    async def close(self) -> None:
-        return None
-
-
-async def test_manual_protective_fields_survive_bus_to_fill_writer(
+async def test_manual_protective_fields_survive_outbox_to_fill_writer(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """P0-1 端到端：手动单 → 总线协议 → CTP 适配器 → trade.fill → FillWriter → 保护单。"""
+    """P0-1 端到端：手动单 → outbox 协议 → CTP 适配器 → trade.fill → FillWriter → 保护单。"""
     account_id, user = await _seed_manual_account(db)
-    order_bus = _CaptureOrderBus()
     monkeypatch.setattr(manual_module, "database", db)
     monkeypatch.setattr(account_service_module, "database", db)
-    monkeypatch.setattr(manual_module, "MessageBus", lambda *_a, **_kw: order_bus)
 
     async def no_lock(**_kwargs: Any) -> None:
         return None
 
     monkeypatch.setattr(manual_module, "ensure_no_locked_position", no_lock)
-    await manual_module.place_manual_order(
+    result = await manual_module.place_manual_order(
         manual_module.ManualOrderIn(
             account_id=account_id,
             contract="rb2701",
@@ -314,8 +357,18 @@ async def test_manual_protective_fields_survive_bus_to_fill_writer(
         ),
         user,
     )
-    assert len(order_bus.published) == 1
-    command = _payload_to_command(order_bus.published[0])
+    assert result["queued"] is True
+    async with db.session() as session:
+        outbox_row = (
+            await session.execute(
+                select(models.OrderOutbox).where(
+                    models.OrderOutbox.account_id == account_id
+                )
+            )
+        ).scalar_one()
+    assert outbox_row.status == "PENDING"
+    assert outbox_row.outbox_id == result["outbox_ids"][0]
+    command = _payload_to_command(outbox_row.payload)
     assert command.stop_loss_price == Decimal("2950")
     assert command.take_profit_price == Decimal("3150")
     assert command.trailing_mode == "TICKS"
@@ -366,7 +419,7 @@ async def test_manual_protective_fields_survive_bus_to_fill_writer(
 
 async def test_consume_orders_publishes_status() -> None:
     executor = FakeExecutor()
-    bus = FakeBus([("trade.order", PAYLOAD)])
+    bus = FakeBus([("trade.order", {**PAYLOAD, "account_id": 1})])
     logger = __import__("logging").getLogger("test")
     await _consume_orders(executor, bus, logger)
     assert len(executor.calls) == 1
@@ -379,7 +432,7 @@ async def test_consume_orders_publishes_status() -> None:
 
 async def test_partial_fill_status() -> None:
     executor = FakeExecutor(completed=False)
-    bus = FakeBus([("trade.order", PAYLOAD)])
+    bus = FakeBus([("trade.order", {**PAYLOAD, "account_id": 1})])
     await _consume_orders(executor, bus, __import__("logging").getLogger("test"))
     assert bus.published[0][1]["status"] == "PARTIAL"
     assert bus.published[0][1]["remaining"] == "2"
@@ -387,7 +440,7 @@ async def test_partial_fill_status() -> None:
 
 async def test_execution_error_publishes_error_status() -> None:
     executor = FakeExecutor(raise_error=True)
-    bus = FakeBus([("trade.order", PAYLOAD)])
+    bus = FakeBus([("trade.order", {**PAYLOAD, "account_id": 1})])
     await _consume_orders(executor, bus, __import__("logging").getLogger("test"))
     assert bus.published[0][1]["status"] == "ERROR"
     assert "boom" in str(bus.published[0][1]["msg"])
@@ -413,23 +466,24 @@ async def test_dry_run_does_not_execute() -> None:
 async def test_idempotent_duplicate_order_is_suppressed_without_submit(
     db, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """F-82 A1-82-05：同 key 第二笔不下柜台 + ERROR 回执 + 风险事件/审计。"""
+    """F-82 A1-82-05：同 key 第二笔不下柜台 + 风险事件/审计。"""
     monkeypatch.setattr(order_projection_module, "database", db)
+    await _seed_trade_account(db)
     executor = FakeExecutor()
-    bus = FakeBus([("trade.order", PAYLOAD), ("trade.order", PAYLOAD)])
+    payload = {**PAYLOAD, "account_id": 1}
+    bus = FakeBus([("trade.order", payload), ("trade.order", payload)])
     logger = __import__("logging").getLogger("test")
 
     await _consume_orders(executor, bus, logger, reserve=_reserve_order)
 
-    assert len(executor.calls) == 1  # 第二笔被出口抑制
-    errors = [
-        payload
-        for channel, payload in bus.published
-        if channel == "trade.order.status" and payload.get("status") == "ERROR"
+    assert len(executor.calls) == 1  # 第二笔被占位抑制，不重复下发
+    # O4-D：首笔正常执行回执；第二笔占位孤儿/已下发不得再产生执行回执。
+    filled = [
+        item
+        for channel, item in bus.published
+        if channel == "trade.order.status" and item.get("status") == "FILLED"
     ]
-    assert len(errors) == 1
-    assert str(errors[0]["msg"]).startswith("DUPLICATE_ORDER:")
-    assert errors[0]["idempotency_key"] == _payload_to_command(PAYLOAD).idempotency_key
+    assert len(filled) == 1
 
     async with db.session() as session:
         order_count = (
@@ -464,14 +518,43 @@ async def test_idempotency_store_unavailable_rejects_order() -> None:
     async def failing_reserve(command: OrderCommand) -> bool:  # noqa: ARG001 - 协议签名
         raise RuntimeError("db down")
 
-    bus = FakeBus([("trade.order", PAYLOAD)])
+    bus = FakeBus([("trade.order", {**PAYLOAD, "account_id": 1})])
     await _consume_orders(
         executor, bus, __import__("logging").getLogger("test"), reserve=failing_reserve
     )
 
     assert executor.calls == []
-    assert bus.published[0][1]["status"] == "ERROR"
-    assert str(bus.published[0][1]["msg"]).startswith("IDEMPOTENCY_STORE_UNAVAILABLE:")
+    # O4-D：占位存储不可用属基础设施暂态，保持 PUBLISHED 等 dispatcher 重发，
+    # 不写终态、不发执行回执（由 outbox 状态与重试收敛）。
+    assert bus.published == []
+
+
+async def _seed_trade_account(
+    db: Any, *, account_id: int = 1, owner_id: int = 1
+) -> None:
+    """seed 最小账号（orders.account_id 有 FK，占位行需要真实账号）。"""
+    async with db.session() as session:
+        session.add(
+            models.WebUser(
+                id=owner_id,
+                username=f"gw-owner-{owner_id}",
+                password_hash="x",
+                role="user",
+            )
+        )
+        await session.flush()
+        session.add(
+            models.TradeAccount(
+                id=account_id,
+                owner_id=owner_id,
+                name=f"gw-acct-{account_id}",
+                broker_id="9999",
+                user_id=f"ctp-{account_id}",
+                encrypted_password="x",
+                md_front="tcp://md",
+                trade_front="tcp://td",
+            )
+        )
 
 
 async def _local_order_dicts(db: Any) -> list[dict[str, Any]]:
@@ -498,8 +581,12 @@ async def test_idempotency_reservation_rejected_when_executor_raises(
 ) -> None:
     """F-82 严重级：未下发柜台即失败 → 占位行 REJECTED，对账不再被阻断。"""
     monkeypatch.setattr(order_projection_module, "database", db)
+    # O4-D：重复投递由 `_outbox_order_state` 查订单状态，需绑定测试库。
+    monkeypatch.setattr(tg_module, "database", db)
+    await _seed_trade_account(db)
     executor = FakeExecutor(raise_error=True)
-    bus = FakeBus([("trade.order", PAYLOAD), ("trade.order", PAYLOAD)])
+    payload = {**PAYLOAD, "account_id": 1}
+    bus = FakeBus([("trade.order", payload), ("trade.order", payload)])
 
     await _consume_orders(
         executor,
@@ -519,8 +606,14 @@ async def test_idempotency_reservation_rejected_when_executor_raises(
     )
     # 对账不得因占位行缺 OrderRef 而永久失败
     assert compare_orders(await _local_order_dicts(db), []) == ()
-    messages = [payload for _channel, payload in bus.published]
-    assert any(str(item.get("msg", "")).startswith("DUPLICATE_ORDER:") for item in messages)
+    # 第二笔重复投递由 outbox 抑制（订单已终态），不得再次执行。
+    # 回执会同时写全局与账号频道；按 outbox_id 去重，只断言“一次重复抑制”。
+    acked = {
+        item.get("outbox_id")
+        for _channel, item in bus.published
+        if item.get("result_code") == "DUPLICATE_SUPPRESSED"
+    }
+    assert len(acked) == 1
 
 
 async def test_idempotency_reservation_rejected_on_router_refusal(
@@ -528,12 +621,13 @@ async def test_idempotency_reservation_rejected_on_router_refusal(
 ) -> None:
     """F-82 严重级：Router 前置拒绝（未连接/对账失败/账号停用）同样置终态。"""
     monkeypatch.setattr(order_projection_module, "database", db)
+    await _seed_trade_account(db)
 
     async def no_prepare(_symbol: str, _account_id: int | None = None) -> None:
         return None
 
     router = _AccountRouter({}, no_prepare)
-    bus = FakeBus([("trade.order", PAYLOAD)])
+    bus = FakeBus([("trade.order", {**PAYLOAD, "account_id": 1})])
 
     await _consume_orders(
         router,
@@ -564,8 +658,9 @@ async def test_submitted_order_exception_keeps_pending_and_reconcile_ok(
 ) -> None:
     """F-82：已提交柜台的异常保留 PENDING；对账按占位标记跳过、不阻断账号。"""
     monkeypatch.setattr(order_projection_module, "database", db)
+    await _seed_trade_account(db)
     executor = _SubmittedErrorExecutor(raise_error=True)
-    bus = FakeBus([("trade.order", PAYLOAD)])
+    bus = FakeBus([("trade.order", {**PAYLOAD, "account_id": 1})])
 
     await _consume_orders(
         executor,
@@ -2644,7 +2739,8 @@ async def test_order_consumer_starts_before_ctp_connect(
         sessions[7] = session
         # 模拟“连接/重启同步尚未完成”的启动窗口内到达的报单
         await bus.publish(
-            tg_module.ORDER_CHANNEL, {**PAYLOAD, "account_id": 7}
+            tg_module.ORDER_CHANNEL,
+            _outbox_envelope({**PAYLOAD, "account_id": 7}),
         )
         for _ in range(200):
             if executor.calls:
@@ -5016,7 +5112,7 @@ class TestOrderPermission:
         await self._seed_instance(db, instance_id="i1", owner_id=owner_id)
 
         executor = FakeExecutor()
-        bus = FakeBus([("trade.order", PAYLOAD)])
+        bus = FakeBus([("trade.order", {**PAYLOAD, "account_id": 1})])
         logger = __import__("logging").getLogger("test")
         await _consume_orders(
             executor, bus, logger, permission_check=tg_module._order_permission_denied
@@ -5105,16 +5201,14 @@ class TestOrderPermission:
         await self._seed_instance(
             db, instance_id="i1", owner_id=owner_id, account_id=9303, environment="SIM"
         )
-        executor = FakeExecutor()
-        bus = FakeBus([("trade.order", {**PAYLOAD, "account_id": None})])
-        await _consume_orders(
-            executor,
-            bus,
-            __import__("logging").getLogger("test"),
-            permission_check=tg_module._order_permission_denied,
+        # O4-D：无 account_id 的指令连 outbox 信封都无法通过（producer 不允许
+        # 产生），因此直接验证权限层 INV-16-7 仍 fail-closed。
+        denial = await tg_module._order_permission_denied(
+            _payload_to_command({**PAYLOAD, "account_id": None})
         )
-        assert executor.calls == []
-        assert "缺少交易账号" in str(bus.published[0][1]["msg"])
+        assert denial is not None
+        assert denial.reason_code == "PERMISSION_ACCOUNT_MISSING"
+        assert "缺少交易账号" in denial.reason
 
     async def test_strategy_order_account_must_match_instance_binding(
         self, db: Database, monkeypatch: pytest.MonkeyPatch
@@ -5519,7 +5613,7 @@ class TestOrderPermission:
         await self._seed_instance(db, instance_id="i1", owner_id=None)
 
         executor = FakeExecutor()
-        bus = FakeBus([("trade.order", PAYLOAD)])
+        bus = FakeBus([("trade.order", {**PAYLOAD, "account_id": 1})])
         await _consume_orders(
             executor,
             bus,
@@ -5539,7 +5633,7 @@ class TestOrderPermission:
 
         monkeypatch.setattr(tg_module, "database", _BrokenDatabase())
         executor = FakeExecutor()
-        bus = FakeBus([("trade.order", PAYLOAD)])
+        bus = FakeBus([("trade.order", {**PAYLOAD, "account_id": 1})])
         await _consume_orders(
             executor,
             bus,
@@ -5548,7 +5642,9 @@ class TestOrderPermission:
         )
 
         assert executor.calls == []
-        assert "数据库不可用" in str(bus.published[0][1]["msg"])
+        # O4-D：权限校验 DB 不可用属基础设施暂态，保持 PUBLISHED 等重发，
+        # 不写终态、不发执行回执（不再直发 ERROR）。
+        assert bus.published == []
 
 
 # ---------------------------------------------------------------- F80-B 行情选源

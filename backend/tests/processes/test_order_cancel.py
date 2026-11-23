@@ -133,17 +133,11 @@ async def _audits(db: Database, action: str) -> list[models.AuditLog]:
         )
 
 
-class _FakeApiBus:
-    """API 侧总线替身：只记录撤单事件。"""
-
-    def __init__(self) -> None:
-        self.cancels: list[dict[str, Any]] = []
-
-    async def publish_order_cancel(self, payload: dict[str, Any]) -> None:
-        self.cancels.append(payload)
-
-    async def close(self) -> None:
-        return None
+async def _outbox_rows(db: Database) -> list[models.OrderOutbox]:
+    async with db.session() as session:
+        return list(
+            (await session.execute(select(models.OrderOutbox))).scalars().all()
+        )
 
 
 class _FakeConsumeBus:
@@ -162,11 +156,10 @@ class _FakeConsumeBus:
         self.published.append((channel, payload))
 
 
-def _wire_api(monkeypatch: pytest.MonkeyPatch, db: Database, bus: _FakeApiBus) -> None:
+def _wire_api(monkeypatch: pytest.MonkeyPatch, db: Database) -> None:
     monkeypatch.setattr(trading_module, "database", db)
     monkeypatch.setattr(account_service_module, "database", db)
     monkeypatch.setattr(strategy_service_module, "database", db)
-    monkeypatch.setattr(trading_module, "MessageBus", lambda *_a, **_k: bus)
 
 
 class _FakeCancelExecutor:
@@ -235,32 +228,30 @@ async def _status_payloads(bus: _FakeConsumeBus) -> list[dict[str, Any]]:
 # ------------------------------------------------------------------ API
 
 
-async def test_cancel_publishes_event_and_writes_request_audit(
+async def test_cancel_enqueues_outbox_and_writes_request_audit(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     user = await _seed_user(db, "cancel-owner")
     account_id = await _seed_account(db, owner_id=user.id)
     await _seed_order(db, account_id=account_id)
-    bus = _FakeApiBus()
-    _wire_api(monkeypatch, db, bus)
+    _wire_api(monkeypatch, db)
 
     result = await trading_module.cancel_order(
         "o-1", user, trading_module.CancelOrderIn(reason="risk off")
     )
 
     assert result["accepted"] is True
+    assert result["queued"] is True
     assert result["order_id"] == "o-1"
     assert result["account_id"] == account_id
     assert result["status"] == "SUBMITTED"
-    assert bus.cancels == [
-        {
-            "order_id": "o-1",
-            "account_id": account_id,
-            "actor": "cancel-owner",
-            "reason": "risk off",
-            "requested_at": bus.cancels[0]["requested_at"],
-        }
-    ]
+    rows = await _outbox_rows(db)
+    assert len(rows) == 1
+    assert result["outbox_ids"] == [rows[0].outbox_id]
+    assert rows[0].command_type == "CANCEL"
+    assert rows[0].target_order_id == "o-1"
+    assert rows[0].account_id == account_id
+    assert rows[0].status == "PENDING"
     audits = await _audits(db, "order.cancel.request")
     assert len(audits) == 1
     assert audits[0].actor == "cancel-owner"
@@ -290,19 +281,19 @@ async def test_cancel_defaults_to_active_account(
     first = await _seed_account(db, owner_id=user.id, name="a1", active=False)
     second = await _seed_account(db, owner_id=user.id, name="a2", active=True)
     await _seed_order(db, account_id=second, order_id="o-active")
-    bus = _FakeApiBus()
-    _wire_api(monkeypatch, db, bus)
+    _wire_api(monkeypatch, db)
 
     result = await trading_module.cancel_order("o-active", user, None)
 
     assert result["account_id"] == second
-    assert bus.cancels[0]["account_id"] == second
+    rows = await _outbox_rows(db)
+    assert rows[0].account_id == second
     # 非激活账号的订单不能借缺省路由撤单。
     await _seed_order(db, account_id=first, order_id="o-inactive-account")
     with pytest.raises(HTTPException) as exc:
         await trading_module.cancel_order("o-inactive-account", user, None)
     assert exc.value.status_code == 404
-    assert len(bus.cancels) == 1
+    assert len(await _outbox_rows(db)) == 1
 
 
 async def test_cancel_explicit_account_must_match_order(
@@ -312,15 +303,14 @@ async def test_cancel_explicit_account_must_match_order(
     first = await _seed_account(db, owner_id=user.id, name="e1")
     second = await _seed_account(db, owner_id=user.id, name="e2", active=False)
     await _seed_order(db, account_id=first, order_id="o-explicit")
-    bus = _FakeApiBus()
-    _wire_api(monkeypatch, db, bus)
+    _wire_api(monkeypatch, db)
 
     with pytest.raises(HTTPException) as exc:
         await trading_module.cancel_order(
             "o-explicit", user, trading_module.CancelOrderIn(account_id=second)
         )
     assert exc.value.status_code == 404
-    assert bus.cancels == []
+    assert await _outbox_rows(db) == []
 
 
 async def test_cancel_rejects_other_users_account_as_404(
@@ -330,8 +320,7 @@ async def test_cancel_rejects_other_users_account_as_404(
     attacker = await _seed_user(db, "cancel-attacker")
     victim_account = await _seed_account(db, owner_id=owner.id, name="victim")
     await _seed_order(db, account_id=victim_account, order_id="o-victim")
-    bus = _FakeApiBus()
-    _wire_api(monkeypatch, db, bus)
+    _wire_api(monkeypatch, db)
 
     with pytest.raises(HTTPException) as exc:
         await trading_module.cancel_order(
@@ -341,7 +330,7 @@ async def test_cancel_rejects_other_users_account_as_404(
     with pytest.raises(HTTPException) as exc:
         await trading_module.cancel_order("o-victim", attacker, None)
     assert exc.value.status_code == 409  # 攻击者无激活账号
-    assert bus.cancels == []
+    assert await _outbox_rows(db) == []
 
 
 async def test_cancel_terminal_order_is_409_and_idempotent(
@@ -350,14 +339,13 @@ async def test_cancel_terminal_order_is_409_and_idempotent(
     user = await _seed_user(db, "cancel-terminal")
     account_id = await _seed_account(db, owner_id=user.id)
     await _seed_order(db, account_id=account_id, status="CANCELLED")
-    bus = _FakeApiBus()
-    _wire_api(monkeypatch, db, bus)
+    _wire_api(monkeypatch, db)
 
     with pytest.raises(HTTPException) as exc:
         await trading_module.cancel_order("o-1", user, None)
     assert exc.value.status_code == 409
     assert "已撤销" in str(exc.value.detail)
-    assert bus.cancels == []
+    assert await _outbox_rows(db) == []
     audits = await _audits(db, "order.cancel.request")
     assert len(audits) == 1
     assert audits[0].detail["result"] == "already_terminal"
@@ -371,15 +359,14 @@ async def test_cancel_filled_or_rejected_is_409(
     account_id = await _seed_account(db, owner_id=user.id)
     await _seed_order(db, account_id=account_id, order_id="o-filled", status="FILLED")
     await _seed_order(db, account_id=account_id, order_id="o-rejected", status="REJECTED")
-    bus = _FakeApiBus()
-    _wire_api(monkeypatch, db, bus)
+    _wire_api(monkeypatch, db)
 
     for order_id in ("o-filled", "o-rejected"):
         with pytest.raises(HTTPException) as exc:
             await trading_module.cancel_order(order_id, user, None)
         assert exc.value.status_code == 409
         assert "终态" in str(exc.value.detail)
-    assert bus.cancels == []
+    assert await _outbox_rows(db) == []
 
 
 async def test_cancel_missing_order_is_404(
@@ -387,13 +374,12 @@ async def test_cancel_missing_order_is_404(
 ) -> None:
     user = await _seed_user(db, "cancel-missing")
     await _seed_account(db, owner_id=user.id)
-    bus = _FakeApiBus()
-    _wire_api(monkeypatch, db, bus)
+    _wire_api(monkeypatch, db)
 
     with pytest.raises(HTTPException) as exc:
         await trading_module.cancel_order("does-not-exist", user, None)
     assert exc.value.status_code == 404
-    assert bus.cancels == []
+    assert await _outbox_rows(db) == []
 
 
 async def test_cancel_without_active_account_is_409(
@@ -402,14 +388,13 @@ async def test_cancel_without_active_account_is_409(
     user = await _seed_user(db, "cancel-no-active")
     account_id = await _seed_account(db, owner_id=user.id, active=False)
     await _seed_order(db, account_id=account_id)
-    bus = _FakeApiBus()
-    _wire_api(monkeypatch, db, bus)
+    _wire_api(monkeypatch, db)
 
     with pytest.raises(HTTPException) as exc:
         await trading_module.cancel_order("o-1", user, None)
     assert exc.value.status_code == 409
     assert "激活" in str(exc.value.detail)
-    assert bus.cancels == []
+    assert await _outbox_rows(db) == []
 
 
 async def test_cancel_admin_defaults_to_order_account(
@@ -419,37 +404,19 @@ async def test_cancel_admin_defaults_to_order_account(
     admin = await _seed_user(db, "cancel-admin", role="admin")
     account_id = await _seed_account(db, owner_id=owner.id, name="admin-target")
     await _seed_order(db, account_id=account_id)
-    bus = _FakeApiBus()
-    _wire_api(monkeypatch, db, bus)
+    _wire_api(monkeypatch, db)
 
     result = await trading_module.cancel_order("o-1", admin, None)
 
     assert result["account_id"] == account_id
-    assert bus.cancels[0]["account_id"] == account_id
-
-
-async def test_cancel_audit_failure_blocks_publish(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    user = await _seed_user(db, "cancel-audit-fail")
-    account_id = await _seed_account(db, owner_id=user.id)
-    await _seed_order(db, account_id=account_id)
-    bus = _FakeApiBus()
-    _wire_api(monkeypatch, db, bus)
-
-    async def _fail(*_args, **_kwargs) -> None:
-        raise RuntimeError("audit down")
-
-    monkeypatch.setattr(trading_module, "record_audit", _fail)
-    with pytest.raises(RuntimeError, match="audit down"):
-        await trading_module.cancel_order("o-1", user, None)
-    assert bus.cancels == []  # 审计失败不得投递撤单
+    rows = await _outbox_rows(db)
+    assert rows[0].account_id == account_id
 
 
 # ------------------------------------------------------------------ trade_gateway
 
 
-async def test_consume_cancel_routes_to_account_and_audits(
+async def test_account_router_cancel_routes_to_account(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(tg_module, "database", db)
@@ -458,25 +425,18 @@ async def test_consume_cancel_routes_to_account_and_audits(
     session = _FakeCancelSession(account_id)
     other = _FakeCancelSession(account_id + 100)
     router = _router({account_id: session, other.account_id: other})
-    bus = _FakeConsumeBus([(CANCEL_CHANNEL, _cancel_payload("o-route", account_id))])
 
-    await _consume_cancels(router, bus, tg_module.logger)
+    result = await router.cancel("o-route", account_id, actor="alice", reason="unit")
 
     assert session.executor.cancelled == ["o-route"]
     assert other.executor.cancelled == []
-    statuses = await _status_payloads(bus)
-    assert statuses[0]["order_id"] == "o-route"
-    assert statuses[0]["account_id"] == account_id
-    assert statuses[0]["status"] == "CANCEL_REQUESTED"
-    audits = await _audits(db, "order.cancel.result")
-    assert len(audits) == 1
-    assert audits[0].actor == "trade_gateway"
-    assert audits[0].detail["result"] == "accepted"
-    assert audits[0].detail["order_ref"] == "101"
-    assert audits[0].detail["actor"] == "alice"
+    assert result["status"] == "CANCEL_REQUESTED"
+    assert result["order_ref"] == "101"
+    assert result["front_id"] == 1
+    assert result["session_id"] == 2
 
 
-async def test_consume_cancel_refreshes_order_refs_before_cancel(
+async def test_account_router_cancel_refreshes_order_refs_before_cancel(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(tg_module, "database", db)
@@ -485,15 +445,14 @@ async def test_consume_cancel_refreshes_order_refs_before_cancel(
     session = _FakeCancelSession(account_id)
     refreshed: list[int] = []
     router = _router({account_id: session}, refreshed=refreshed)
-    bus = _FakeConsumeBus([(CANCEL_CHANNEL, _cancel_payload("o-refresh", account_id))])
 
-    await _consume_cancels(router, bus, tg_module.logger)
+    await router.cancel("o-refresh", account_id)
 
     assert refreshed == [account_id]
     assert session.executor.cancelled == ["o-refresh"]
 
 
-async def test_consume_cancel_allows_unreconciled_after_resync(
+async def test_account_router_cancel_allows_unreconciled_after_resync(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """F-09=B：对账未通过但 resync 完成时，撤单（降风险）仍放行。"""
@@ -502,15 +461,11 @@ async def test_consume_cancel_allows_unreconciled_after_resync(
     await _seed_order(db, account_id=account_id, order_id="o-reduce-only")
     session = _FakeCancelSession(account_id, reconciled=False)
     router = _router({account_id: session})
-    bus = _FakeConsumeBus(
-        [(CANCEL_CHANNEL, _cancel_payload("o-reduce-only", account_id))]
-    )
 
-    await _consume_cancels(router, bus, tg_module.logger)
+    result = await router.cancel("o-reduce-only", account_id)
 
+    assert result["status"] == "CANCEL_REQUESTED"
     assert session.executor.cancelled == ["o-reduce-only"]
-    statuses = await _status_payloads(bus)
-    assert statuses[0]["status"] == "CANCEL_REQUESTED"
 
 
 @pytest.mark.parametrize(
@@ -522,7 +477,7 @@ async def test_consume_cancel_allows_unreconciled_after_resync(
         ({"epoch": 1, "gateway_epoch": 2}, "会话已重建", "epoch-changed"),
     ],
 )
-async def test_consume_cancel_fail_closed_states(
+async def test_account_router_cancel_fail_closed_states(
     db: Database,
     monkeypatch: pytest.MonkeyPatch,
     kwargs: dict[str, Any],
@@ -534,55 +489,44 @@ async def test_consume_cancel_fail_closed_states(
     await _seed_order(db, account_id=account_id, order_id="o-blocked")
     session = _FakeCancelSession(account_id, **kwargs)
     router = _router({account_id: session})
-    bus = _FakeConsumeBus([(CANCEL_CHANNEL, _cancel_payload("o-blocked", account_id))])
 
-    await _consume_cancels(router, bus, tg_module.logger)
+    with pytest.raises(RuntimeError) as exc_info:
+        await router.cancel("o-blocked", account_id)
 
+    assert message in str(exc_info.value)
     assert session.executor.cancelled == []
-    statuses = await _status_payloads(bus)
-    assert statuses[0]["status"] == "ERROR"
-    assert message in statuses[0]["msg"]
-    audits = await _audits(db, "order.cancel.result")
-    assert len(audits) == 1
-    assert audits[0].detail["result"] == "failed"
-    assert message in audits[0].detail["error"]
 
 
-async def test_consume_cancel_missing_session_is_fail_closed(
+async def test_account_router_cancel_missing_session_is_fail_closed(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(tg_module, "database", db)
     account_id = await _seed_account(db, owner_id=None, name="gateway-no-session")
     await _seed_order(db, account_id=account_id, order_id="o-no-session")
     router = _router({})
-    bus = _FakeConsumeBus([(CANCEL_CHANNEL, _cancel_payload("o-no-session", account_id))])
 
-    await _consume_cancels(router, bus, tg_module.logger)
+    with pytest.raises(RuntimeError) as exc_info:
+        await router.cancel("o-no-session", account_id)
 
-    statuses = await _status_payloads(bus)
-    assert statuses[0]["status"] == "ERROR"
-    assert "未激活" in statuses[0]["msg"]
-    assert (await _audits(db, "order.cancel.result"))[0].detail["result"] == "failed"
+    assert "未激活" in str(exc_info.value)
 
 
-async def test_consume_cancel_unknown_order_is_fail_closed(
+async def test_account_router_cancel_unknown_order_is_fail_closed(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(tg_module, "database", db)
     account_id = await _seed_account(db, owner_id=None, name="gateway-unknown")
     session = _FakeCancelSession(account_id)
     router = _router({account_id: session})
-    bus = _FakeConsumeBus([(CANCEL_CHANNEL, _cancel_payload("nope", account_id))])
 
-    await _consume_cancels(router, bus, tg_module.logger)
+    with pytest.raises(RuntimeError) as exc_info:
+        await router.cancel("nope", account_id)
 
+    assert "不存在" in str(exc_info.value)
     assert session.executor.cancelled == []
-    statuses = await _status_payloads(bus)
-    assert statuses[0]["status"] == "ERROR"
-    assert "不存在" in statuses[0]["msg"]
 
 
-async def test_consume_cancel_terminal_order_is_explicit_not_error(
+async def test_account_router_cancel_terminal_order_is_explicit(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(tg_module, "database", db)
@@ -592,19 +536,15 @@ async def test_consume_cancel_terminal_order_is_explicit_not_error(
     )
     session = _FakeCancelSession(account_id)
     router = _router({account_id: session})
-    bus = _FakeConsumeBus([(CANCEL_CHANNEL, _cancel_payload("o-terminal", account_id))])
 
-    await _consume_cancels(router, bus, tg_module.logger)
+    result = await router.cancel("o-terminal", account_id)
 
+    assert result["status"] == "CANCELLED"
+    assert result["already_terminal"] is True
     assert session.executor.cancelled == []
-    statuses = await _status_payloads(bus)
-    assert statuses[0]["status"] == "CANCELLED"
-    assert statuses[0]["already_terminal"] is True
-    audits = await _audits(db, "order.cancel.result")
-    assert audits[0].detail["result"] == "already_terminal"
 
 
-async def test_consume_cancel_missing_order_ref_fails_closed(
+async def test_account_router_cancel_missing_order_ref_fails_closed(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """三件套缺失必须 fail-closed（不得用 order_id 尾号兜底）。"""
@@ -614,24 +554,21 @@ async def test_consume_cancel_missing_order_ref_fails_closed(
         db, account_id=account_id, order_id="o-no-ref", order_ref=None
     )
     session = _FakeCancelSession(
-        account_id, error=RuntimeError("订单 o-no-ref 缺少 OrderRef，无法撤单（需先从 DB 恢复映射）")
+        account_id,
+        error=RuntimeError("订单 o-no-ref 缺少 OrderRef，无法撤单（需先从 DB 恢复映射）"),
     )
     router = _router({account_id: session})
-    bus = _FakeConsumeBus([(CANCEL_CHANNEL, _cancel_payload("o-no-ref", account_id))])
 
-    await _consume_cancels(router, bus, tg_module.logger)
+    with pytest.raises(RuntimeError) as exc_info:
+        await router.cancel("o-no-ref", account_id)
 
-    statuses = await _status_payloads(bus)
-    assert statuses[0]["status"] == "ERROR"
-    assert "OrderRef" in statuses[0]["msg"]
-    audits = await _audits(db, "order.cancel.result")
-    assert audits[0].detail["result"] == "failed"
-    assert audits[0].detail["error"]
+    assert "OrderRef" in str(exc_info.value)
 
 
-async def test_consume_cancel_ignores_other_channels_and_bad_payload(
+async def test_consume_cancel_discards_legacy_message_without_outbox(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """O4-D：无 outbox_id 的旧消息（含坏 payload）一律丢弃，不碰 CTP。"""
     monkeypatch.setattr(tg_module, "database", db)
     account_id = await _seed_account(db, owner_id=None, name="gateway-other")
     await _seed_order(db, account_id=account_id, order_id="o-other")
@@ -640,6 +577,7 @@ async def test_consume_cancel_ignores_other_channels_and_bad_payload(
     bus = _FakeConsumeBus(
         [
             ("trade.order", _cancel_payload("o-other", account_id)),
+            (CANCEL_CHANNEL, _cancel_payload("o-other", account_id)),
             (CANCEL_CHANNEL, {"order_id": "", "account_id": account_id}),
             (CANCEL_CHANNEL, {"order_id": "o-other", "account_id": "abc"}),
         ]
@@ -677,9 +615,7 @@ async def test_cancel_end_to_end_projects_cancelled_and_reconciles_clean(
     )
     session = _FakeCancelSession(account_id)
     router = _router({account_id: session})
-    bus = _FakeConsumeBus([(CANCEL_CHANNEL, _cancel_payload("o-e2e", account_id))])
-
-    await _consume_cancels(router, bus, tg_module.logger)
+    await router.cancel("o-e2e", account_id, actor="alice", reason="unit")
     assert session.executor.cancelled == ["o-e2e"]
     # 撤单请求下发后仍是活动状态（终态依赖柜台回报/对账，不臆测 CANCELLED）。
     async with db.session() as db_session:

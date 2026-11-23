@@ -10,10 +10,11 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import asynccontextmanager
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import select
@@ -74,8 +75,30 @@ class _Executor:
         )
 
 
+_OUTBOX_ROWS: dict[str, Any] = {}
+
+
+def _outbox_row(payload: dict[str, Any], outbox_id: str) -> SimpleNamespace:
+    return SimpleNamespace(
+        outbox_id=outbox_id,
+        status="PUBLISHED",
+        result_code=None,
+        account_id=payload.get("account_id"),
+        expires_at=datetime.now(UTC) + timedelta(seconds=60),
+        source=str(payload.get("source") or "MANUAL"),
+        order_id=payload.get("order_id"),
+        batch_id=payload.get("batch_id"),
+        signal_id=payload.get("signal_id"),
+        instance_id=payload.get("instance_id"),
+        quantity=payload.get("quantity"),
+        payload=payload,
+    )
+
+
 def _payload(instance_id: str, *, offset: str = "OPEN", signal_id: str = "s-1") -> dict[str, Any]:
-    return {
+    outbox_id = f"ob-{uuid4().hex}"
+    payload = {
+        "outbox_id": outbox_id,
         "instance_id": instance_id,
         "contract": "m2701",
         "symbol": "m",
@@ -86,7 +109,27 @@ def _payload(instance_id: str, *, offset: str = "OPEN", signal_id: str = "s-1") 
         "limit_price": "300000",
         "signal_id": signal_id,
         "account_id": 7,
+        # R-10 单测只验证出口守卫；用 MANUAL 绕过策略 intent 门控。
+        "source": "MANUAL",
     }
+    _OUTBOX_ROWS[outbox_id] = _outbox_row(payload, outbox_id)
+    return payload
+
+
+@pytest.fixture(autouse=True)
+def _stub_outbox_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    """O4-D：gateway 只接受 outbox 信封；本文件用 fake 行，不连 outbox 表。"""
+    _OUTBOX_ROWS.clear()
+
+    async def _get(outbox_id: str) -> Any:
+        return _OUTBOX_ROWS.get(outbox_id)
+
+    async def _noop(*_args: Any, **_kwargs: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(tg, "get_outbox", _get)
+    for name in ("mark_outbox_ack", "mark_outbox_reject", "mark_outbox_dead"):
+        monkeypatch.setattr(tg, name, _noop)
 
 
 async def _seed_cost_profile(db: Database) -> None:

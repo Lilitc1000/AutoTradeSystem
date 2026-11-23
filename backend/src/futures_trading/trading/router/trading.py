@@ -41,6 +41,7 @@ from ..application.main_contract_service import resolve as resolve_main_contract
 from ..application.margin_risk import R10_TICK_MAX_AGE_SECONDS
 from ..application.order_outbox import (
     CancelTargetUnavailableError,
+    enqueue,
     enqueue_cancel,
 )
 from ..application.projections import (
@@ -858,6 +859,276 @@ async def _record_amend_result(detail: dict[str, Any]) -> None:
         logger.exception("改单结果审计失败：%s", detail.get("order_id"))
 
 
+async def _amend_via_outbox(
+    order: Order,
+    user: CurrentUser,
+    payload: AmendOrderIn,
+    *,
+    target_account: int,
+    status: str,
+    filled: Decimal,
+    old_limit_price: Decimal | None,
+    target_quantity: Decimal,
+    new_limit_price: Decimal | None,
+    new_signal_id: str,
+    intent_id: int,
+) -> dict[str, object]:
+    """O4-A2/O4-D：改单的撤单腿/重下腿永远走 outbox（不 direct publish）。
+
+    事务边界（设计页 §23.4/§30，INV-O1/O4A-1）：
+    - ``order.amend.request`` 审计与 CANCEL outbox（``enqueue_cancel``，target=原订单）
+      同一事务提交；提交后**不** direct ``publish_order_cancel``，由 dispatcher 投递。
+    - 等待语义完全复用 ``_wait_for_cancel_confirmation``：只有 ``CANCELLED`` 继续；
+      ``FILLED/REJECTED`` → 409、超时 → 504，两者都绝不写 replacement outbox。
+    - 撤单确认后重读成交量并计算 remaining；``order.amend.result`` 审计与 replacement
+      ORDER outbox（新 signal_id，``client_request_id=amend-<intent_id>`` 防同一 intent
+      重复入队）同一事务提交；提交后**不** direct ``publish_order_command``。
+    - 任一入队失败：事务回滚（不会出现“审计有、outbox 无”），返回 502。
+
+    租约/状态机沿用 ``OrderAmendIntent``（ACTIVE → REPLACED/REPLACE_FAILED/
+    CANCEL_NOT_CONFIRMED/TERMINAL/FAILED），不新增状态。
+    """
+    intent_status = AMEND_INTENT_FAILED
+    try:
+        request_detail: dict[str, Any] = {
+            "order_id": order.order_id,
+            "account_id": target_account,
+            "contract": order.contract,
+            "direction": order.direction,
+            "offset": order.offset,
+            "price_type": order.price_type,
+            "before_status": status,
+            "old_quantity": _fmt(Decimal(order.quantity)),
+            "old_limit_price": _fmt(old_limit_price),
+            "target_quantity": str(target_quantity),
+            "new_limit_price": _fmt(new_limit_price),
+            "filled_quantity": _fmt(filled),
+            "order_ref": order.order_ref,
+            "front_id": order.front_id,
+            "session_id": order.session_id,
+            "new_signal_id": new_signal_id,
+            "reason": payload.reason,
+            "result": "requested",
+            "delivery": "outbox",
+        }
+        try:
+            async with _session() as session:
+                cancel_row, _ = await enqueue_cancel(
+                    session,
+                    outbox_id=str(uuid4()),
+                    target_order_id=order.order_id,
+                    account_id=target_account,
+                    actor=user.username,
+                    reason=payload.reason or "amend",
+                )
+                request_detail["outbox_id"] = cancel_row.outbox_id
+                session.add(
+                    AuditLog(
+                        action="order.amend.request",
+                        actor=user.username,
+                        detail=request_detail,
+                    )
+                )
+        except CancelTargetUnavailableError as exc:
+            # 校验后订单已被撤/成交（并发窗口）：明确 409，不建行、不重下。
+            intent_status = AMEND_INTENT_TERMINAL
+            raise _amend_error(
+                409,
+                "ORDER_NOT_AMENDABLE",
+                f"订单在改单前已不可撤：{exc}，未重新下单",
+                order_id=order.order_id,
+                before_status=status,
+            ) from exc
+        except Exception as exc:  # noqa: BLE001 - 入队失败必须 502，且审计随事务回滚
+            logger.error(
+                "改单撤单 outbox 入队失败 order_id=%s: %s", order.order_id, exc
+            )
+            raise _amend_error(
+                502,
+                "AMEND_CANCEL_OUTBOX_FAILED",
+                "撤单指令入队失败，订单未变更，请稍后重试",
+                order_id=order.order_id,
+            ) from exc
+
+        outcome = await _wait_for_cancel_confirmation(int(order.id))
+        if outcome in CANCEL_CONFIRM_TERMINAL_STATUSES:
+            intent_status = AMEND_INTENT_TERMINAL
+            await _record_amend_result(
+                {
+                    "order_id": order.order_id,
+                    "account_id": target_account,
+                    "result": "order_terminal",
+                    "outcome": outcome,
+                    "new_signal_id": new_signal_id,
+                    "cancel_outbox_id": cancel_row.outbox_id,
+                }
+            )
+            raise _amend_error(
+                409,
+                "ORDER_NOT_AMENDABLE",
+                f"订单在撤单确认过程中已进入终态 {outcome}，未重新下单",
+                order_id=order.order_id,
+                before_status=status,
+                after_status=outcome,
+            )
+        if outcome != "CANCELLED":
+            intent_status = AMEND_INTENT_CANCEL_NOT_CONFIRMED
+            await _record_amend_result(
+                {
+                    "order_id": order.order_id,
+                    "account_id": target_account,
+                    "result": "cancel_not_confirmed",
+                    "outcome": outcome,
+                    "new_signal_id": new_signal_id,
+                    "cancel_outbox_id": cancel_row.outbox_id,
+                }
+            )
+            raise _amend_error(
+                504,
+                "CANCEL_NOT_CONFIRMED",
+                (
+                    f"撤单未在 {ORDER_AMEND_CANCEL_CONFIRM_SECONDS:.0f} 秒内确认，"
+                    "原订单可能仍然有效；未重新下单，请刷新订单后重试"
+                ),
+                order_id=order.order_id,
+                outcome=outcome,
+            )
+
+        # 撤单确认后重读最新成交量：撤单前可能发生部分成交，重下量以当前为准。
+        async with _session() as session:
+            confirmed = await session.get(Order, order.id)
+        filled_now = (
+            Decimal(confirmed.filled_quantity or ZERO) if confirmed is not None else filled
+        )
+        remaining = Decimal(format((target_quantity - filled_now).normalize(), "f"))
+        if remaining <= ZERO:
+            intent_status = AMEND_INTENT_REPLACE_FAILED
+            await _record_amend_result(
+                {
+                    "order_id": order.order_id,
+                    "account_id": target_account,
+                    "result": "replace_skipped",
+                    "filled_quantity": _fmt(filled_now),
+                    "new_signal_id": new_signal_id,
+                    "cancel_outbox_id": cancel_row.outbox_id,
+                }
+            )
+            raise _amend_error(
+                502,
+                "REPLACE_FAILED",
+                "原挂单已撤销，但目标总量已被成交覆盖，未重新下单，请手动核对",
+                order_id=order.order_id,
+                filled_quantity=_fmt(filled_now),
+            )
+
+        command = OrderCommand(
+            instance_id="manual",
+            contract=order.contract,
+            symbol=order.symbol,
+            direction=Direction(str(order.direction)),
+            offset=Offset(str(order.offset)),
+            quantity=Quantity(remaining),
+            price_type=PriceType(str(order.price_type)),
+            limit_price=Price(new_limit_price) if new_limit_price is not None else None,
+            signal_id=new_signal_id,
+            account_id=target_account,
+            # 保留原单的保护单参数，避免改单丢失用户已设置的止损/止盈。
+            stop_loss_price=(
+                Price(order.stop_loss_price) if order.stop_loss_price is not None else None
+            ),
+            take_profit_price=(
+                Price(order.take_profit_price) if order.take_profit_price is not None else None
+            ),
+            trailing_mode=str(order.trailing_mode or "NONE"),
+            trail_distance=order.trail_distance,
+        )
+        replace_detail: dict[str, Any] = {
+            "order_id": order.order_id,
+            "account_id": target_account,
+            "result": "replaced",
+            "new_signal_id": new_signal_id,
+            "remaining_quantity": _fmt(remaining),
+            "target_quantity": str(target_quantity),
+            "filled_quantity": _fmt(filled_now),
+            "price_type": order.price_type,
+            "new_limit_price": _fmt(new_limit_price),
+            "delivery": "outbox",
+        }
+        try:
+            now = datetime.now(UTC)
+            async with _session() as session:
+                replacement_row = await enqueue(
+                    outbox_id=str(uuid4()),
+                    source="MANUAL",
+                    account_id=target_account,
+                    instance_id="manual",
+                    idempotency_key=command.idempotency_key,
+                    contract=command.contract,
+                    symbol=command.symbol,
+                    direction=str(command.direction),
+                    offset=str(command.offset),
+                    quantity=command.quantity,
+                    payload=command_to_payload(command),  # type: ignore[arg-type]
+                    expires_at=now
+                    + timedelta(seconds=settings.outbox_manual_ttl_seconds),
+                    signal_id=new_signal_id,
+                    # 同一 amend intent 重试/并发不得写出第二行 replacement；
+                    # 504 后用户新 intent → 新 id，允许重新改单。
+                    client_request_id=f"amend-{intent_id}",
+                    now=now,
+                    session=session,
+                )
+                replace_detail["outbox_id"] = replacement_row.outbox_id
+                session.add(
+                    AuditLog(
+                        action="order.amend.result",
+                        actor=user.username,
+                        detail=replace_detail,
+                    )
+                )
+        except Exception as exc:  # noqa: BLE001 - 旧单已撤，重下入队失败必须 502
+            intent_status = AMEND_INTENT_REPLACE_FAILED
+            await _record_amend_result(
+                {
+                    "order_id": order.order_id,
+                    "account_id": target_account,
+                    "result": "replace_failed",
+                    "new_signal_id": new_signal_id,
+                    "remaining_quantity": _fmt(remaining),
+                    "error": str(exc),
+                    "cancel_outbox_id": cancel_row.outbox_id,
+                }
+            )
+            raise _amend_error(
+                502,
+                "REPLACE_FAILED",
+                "原挂单已撤销，重新下单失败，请手动重新下单",
+                order_id=order.order_id,
+                new_signal_id=new_signal_id,
+            ) from exc
+
+        intent_status = AMEND_INTENT_REPLACED
+        return {
+            "accepted": True,
+            "old_order_id": order.order_id,
+            "cancel_status": "CANCELLED",
+            "remaining_quantity": _fmt(remaining),
+            "new_signal_id": new_signal_id,
+            "price_type": order.price_type,
+            "limit_price": _fmt(new_limit_price),
+            "account_id": target_account,
+            "queued": True,
+            "cancel_outbox_ids": [cancel_row.outbox_id],
+            "replace_outbox_ids": [replacement_row.outbox_id],
+            "note": (
+                "撤单已确认；剩余量已入队 trade.order（outbox 投递，新单尚未确认，"
+                "请刷新订单列表核对）"
+            ),
+        }
+    finally:
+        await _release_amend_intent(intent_id, intent_status)
+
+
 class CancelOrderIn(BaseModel):
     """撤单请求。account_id 缺省时普通用户用当前激活账号。"""
 
@@ -903,11 +1174,6 @@ async def _resolve_cancel_account(
 OUTBOX_CANCEL_UNAVAILABLE = "OUTBOX_CANCEL_UNAVAILABLE"
 
 
-def _outbox_cancel_enabled() -> bool:
-    """撤单 outbox 分层开关：总开关 + 撤单开关同时开启才生效（§22.7）。"""
-    return bool(settings.order_outbox_enabled and settings.outbox_cancel_enabled)
-
-
 def _cancel_audit_detail(
     order: Order,
     *,
@@ -917,7 +1183,7 @@ def _cancel_audit_detail(
     result: str,
     outbox_id: str | None = None,
 ) -> dict[str, Any]:
-    """撤单审计 detail（旧/新路径同口径，附加 outbox 证据）。"""
+    """撤单审计 detail（附加 outbox 证据）。"""
     detail: dict[str, Any] = {
         "order_id": order.order_id,
         "account_id": account_id,
@@ -1011,13 +1277,11 @@ async def cancel_order(
     user: CurrentUser,
     payload: CancelOrderIn | None = None,
 ) -> dict[str, object]:
-    """系统撤单（W1-06/O4-A）：写审计 → 入队或发布 `trade.order.cancel` → 202。
+    """系统撤单（W1-06/O4-D）：写审计 + CANCEL outbox（同事务）→ 202。
 
     本接口不直连 CTP；trade_gateway 路由到账号会话并做 fail-closed 撤单。
-    ``ORDER_OUTBOX_ENABLED`` 与 ``OUTBOX_CANCEL_ENABLED`` 同时开启时，审计与
-    CANCEL outbox 同事务提交（不 direct publish），由 dispatcher 投递；任一
-    开关关闭时保持旧路径逐字节不变。调用方应轮询 ``GET /api/trading/orders``
-    直至 ``status=CANCELLED``。
+    O4-D 硬切后撤单永远写 CANCEL outbox（不 direct publish），由 dispatcher
+    投递。调用方应轮询 ``GET /api/trading/orders`` 直至 ``status=CANCELLED``。
     """
     async with _session() as session:
         order = (
@@ -1051,49 +1315,13 @@ async def cancel_order(
         )
         raise HTTPException(status_code=409, detail=detail)
 
-    reason = payload.reason if payload is not None else None
-    if _outbox_cancel_enabled():
-        return await _cancel_via_outbox(
-            order,
-            user,
-            target_account=target_account,
-            status=status,
-            reason=reason,
-        )
-
-    # P0 审计先行：无法追溯的撤单请求比拒绝更危险；审计失败即不投递。
-    await record_audit(
-        "order.cancel.request",
-        user.username,
-        _cancel_audit_detail(
-            order,
-            account_id=target_account,
-            status=status,
-            reason=reason,
-            result="requested",
-        ),
+    return await _cancel_via_outbox(
+        order,
+        user,
+        target_account=target_account,
+        status=status,
+        reason=payload.reason if payload is not None else None,
     )
-
-    bus = MessageBus()
-    try:
-        await bus.publish_order_cancel(
-            {
-                "order_id": order.order_id,
-                "account_id": target_account,
-                "actor": user.username,
-                "reason": payload.reason if payload is not None else None,
-                "requested_at": datetime.now(UTC).isoformat(),
-            }
-        )
-    finally:
-        await bus.close()
-    return {
-        "accepted": True,
-        "order_id": order.order_id,
-        "account_id": target_account,
-        "status": status,
-        "note": "撤单请求已投递 trade.order.cancel；请轮询订单状态至 CANCELLED",
-    }
 
 
 @router.post("/orders/{order_id}/amend", status_code=202)
@@ -1109,12 +1337,15 @@ async def amend_order(
     - 改价仅 LIMIT；``quantity`` 是目标总量且必须大于已成交量；
     - 数据库级单飞：同一订单同一时刻只允许一个 amend（``order_amend_intents``
       部分唯一索引），并发抢占失败返回 409 ``ORDER_AMEND_IN_PROGRESS``；
-    - 先写 ``order.amend.request`` 审计（失败即不撤单），再发布撤单；
+    - ``order.amend.request`` 审计与 CANCEL outbox 同事务提交（失败即不撤单）；
     - 10s 内轮询 PG 到 ``CANCELLED``，超时返回 504 且**绝不重下**；轮询中
       出现 ``FILLED/REJECTED`` 是终态，返回 409 ``ORDER_NOT_AMENDABLE``；
     - 重下使用新 ``signal_id``（不复用旧幂等键），失败返回 502。
 
-    本接口不直连 CTP：撤单/重下都经 Redis 总线交给 trade_gateway。
+    本接口不直连 CTP：撤单/重下的 outbox 行由 dispatcher 投递给 trade_gateway。
+    O4-D 硬切后永远走 outbox：``order.amend.request`` + CANCEL outbox、
+    ``order.amend.result`` + replacement ORDER outbox 分别同事务提交且不
+    direct publish；响应含 ``queued/cancel_outbox_ids/replace_outbox_ids``。
     """
     async with _session() as session:
         order = (
@@ -1220,204 +1451,20 @@ async def amend_order(
         actor=user.username,
         new_signal_id=new_signal_id,
     )
-    intent_status = AMEND_INTENT_FAILED
-    try:
-        # P0：审计先行——无法追溯的改单比拒绝更危险；审计失败即不发布撤单。
-        await record_audit(
-            "order.amend.request",
-            user.username,
-            {
-                "order_id": order.order_id,
-                "account_id": target_account,
-                "contract": order.contract,
-                "direction": order.direction,
-                "offset": order.offset,
-                "price_type": order.price_type,
-                "before_status": status,
-                "old_quantity": _fmt(Decimal(order.quantity)),
-                "old_limit_price": _fmt(old_limit_price),
-                "target_quantity": str(target_quantity),
-                "new_limit_price": _fmt(new_limit_price),
-                "filled_quantity": _fmt(filled),
-                "order_ref": order.order_ref,
-                "front_id": order.front_id,
-                "session_id": order.session_id,
-                "new_signal_id": new_signal_id,
-                "reason": payload.reason,
-                "result": "requested",
-            },
-        )
-
-        bus = MessageBus()
-        try:
-            await bus.publish_order_cancel(
-                {
-                    "order_id": order.order_id,
-                    "account_id": target_account,
-                    "actor": user.username,
-                    "reason": payload.reason or "amend",
-                    "requested_at": datetime.now(UTC).isoformat(),
-                }
-            )
-        except Exception as exc:  # noqa: BLE001 - 总线投递失败必须 500，不得假装成功
-            raise _amend_error(
-                500,
-                "AMEND_CANCEL_PUBLISH_FAILED",
-                "撤单请求投递失败，订单未变更，请稍后重试",
-                order_id=order.order_id,
-            ) from exc
-        finally:
-            await bus.close()
-
-        outcome = await _wait_for_cancel_confirmation(int(order.id))
-        if outcome in CANCEL_CONFIRM_TERMINAL_STATUSES:
-            # 撤单确认窗口内订单成交/被拒：这是明确终态，不是"未确认"，
-            # 返回 409 让前端提示已成交/已拒绝；仍然绝不重下。
-            intent_status = AMEND_INTENT_TERMINAL
-            await _record_amend_result(
-                {
-                    "order_id": order.order_id,
-                    "account_id": target_account,
-                    "result": "order_terminal",
-                    "outcome": outcome,
-                    "new_signal_id": new_signal_id,
-                }
-            )
-            raise _amend_error(
-                409,
-                "ORDER_NOT_AMENDABLE",
-                f"订单在撤单确认过程中已进入终态 {outcome}，未重新下单",
-                order_id=order.order_id,
-                before_status=status,
-                after_status=outcome,
-            )
-        if outcome != "CANCELLED":
-            intent_status = AMEND_INTENT_CANCEL_NOT_CONFIRMED
-            await _record_amend_result(
-                {
-                    "order_id": order.order_id,
-                    "account_id": target_account,
-                    "result": "cancel_not_confirmed",
-                    "outcome": outcome,
-                    "new_signal_id": new_signal_id,
-                }
-            )
-            raise _amend_error(
-                504,
-                "CANCEL_NOT_CONFIRMED",
-                (
-                    f"撤单未在 {ORDER_AMEND_CANCEL_CONFIRM_SECONDS:.0f} 秒内确认，"
-                    "原订单可能仍然有效；未重新下单，请刷新订单后重试"
-                ),
-                order_id=order.order_id,
-                outcome=outcome,
-            )
-
-        # 撤单确认后重读最新成交量：撤单前可能发生部分成交，重下量以当前为准。
-        async with _session() as session:
-            confirmed = await session.get(Order, order.id)
-        filled_now = (
-            Decimal(confirmed.filled_quantity or ZERO) if confirmed is not None else filled
-        )
-        # DB 的 QTY 列是 numeric(18,4)，直接相减会带上尾零（2.0000）；
-        # 重下量按项目数值约定去尾零，避免总线/响应出现多余精度。
-        remaining = Decimal(format((target_quantity - filled_now).normalize(), "f"))
-        if remaining <= ZERO:
-            intent_status = AMEND_INTENT_REPLACE_FAILED
-            await _record_amend_result(
-                {
-                    "order_id": order.order_id,
-                    "account_id": target_account,
-                    "result": "replace_skipped",
-                    "filled_quantity": _fmt(filled_now),
-                    "new_signal_id": new_signal_id,
-                }
-            )
-            raise _amend_error(
-                502,
-                "REPLACE_FAILED",
-                "原挂单已撤销，但目标总量已被成交覆盖，未重新下单，请手动核对",
-                order_id=order.order_id,
-                filled_quantity=_fmt(filled_now),
-            )
-
-        command = OrderCommand(
-            instance_id="manual",
-            contract=order.contract,
-            symbol=order.symbol,
-            direction=Direction(str(order.direction)),
-            offset=Offset(str(order.offset)),
-            quantity=Quantity(remaining),
-            price_type=PriceType(str(order.price_type)),
-            limit_price=Price(new_limit_price) if new_limit_price is not None else None,
-            signal_id=new_signal_id,
-            account_id=target_account,
-            # 保留原单的保护单参数，避免改单丢失用户已设置的止损/止盈。
-            stop_loss_price=(
-                Price(order.stop_loss_price) if order.stop_loss_price is not None else None
-            ),
-            take_profit_price=(
-                Price(order.take_profit_price) if order.take_profit_price is not None else None
-            ),
-            trailing_mode=str(order.trailing_mode or "NONE"),
-            trail_distance=order.trail_distance,
-        )
-        bus = MessageBus()
-        try:
-            await bus.publish_order_command(command_to_payload(command))  # type: ignore[arg-type]
-        except Exception as exc:  # noqa: BLE001 - 旧单已撤，重下失败必须 502 让用户手动处理
-            intent_status = AMEND_INTENT_REPLACE_FAILED
-            await _record_amend_result(
-                {
-                    "order_id": order.order_id,
-                    "account_id": target_account,
-                    "result": "replace_failed",
-                    "new_signal_id": new_signal_id,
-                    "remaining_quantity": _fmt(remaining),
-                    "error": str(exc),
-                }
-            )
-            raise _amend_error(
-                502,
-                "REPLACE_FAILED",
-                "原挂单已撤销，重新下单失败，请手动重新下单",
-                order_id=order.order_id,
-                new_signal_id=new_signal_id,
-            ) from exc
-        finally:
-            await bus.close()
-
-        await _record_amend_result(
-            {
-                "order_id": order.order_id,
-                "account_id": target_account,
-                "result": "replaced",
-                "new_signal_id": new_signal_id,
-                "remaining_quantity": _fmt(remaining),
-                "target_quantity": str(target_quantity),
-                "filled_quantity": _fmt(filled_now),
-                "price_type": order.price_type,
-                "new_limit_price": _fmt(new_limit_price),
-            }
-        )
-        intent_status = AMEND_INTENT_REPLACED
-        return {
-            "accepted": True,
-            "old_order_id": order.order_id,
-            "cancel_status": "CANCELLED",
-            "remaining_quantity": _fmt(remaining),
-            "new_signal_id": new_signal_id,
-            "price_type": order.price_type,
-            "limit_price": _fmt(new_limit_price),
-            "account_id": target_account,
-            # 明确"已投递"而非"新单成功"：trade_gateway 的柜台回报尚未到达。
-            "note": (
-                "撤单已确认；剩余量已投递 trade.order（新单尚未确认，"
-                "请刷新订单列表核对）"
-            ),
-        }
-    finally:
-        await _release_amend_intent(intent_id, intent_status)
+    # O4-D 硬切：撤单腿/重下腿永远经 outbox（不 direct publish）。
+    return await _amend_via_outbox(
+        order,
+        user,
+        payload,
+        target_account=target_account,
+        status=status,
+        filled=filled,
+        old_limit_price=old_limit_price,
+        target_quantity=target_quantity,
+        new_limit_price=new_limit_price,
+        new_signal_id=new_signal_id,
+        intent_id=intent_id,
+    )
 
 
 def _trade_time_bound(value: str | None, field: str) -> datetime | None:

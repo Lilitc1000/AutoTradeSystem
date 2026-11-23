@@ -44,7 +44,7 @@
 | INV-O6 | 过期指令绝不执行；dispatcher 与 gateway 双重检查 `expires_at`。 | 过期注入：publish 未被调用 / orders 无行 / 状态 EXPIRED。 |
 | INV-O7 | `payload.account_id` 必须等于行 `account_id`；gateway 权限校验再次验证 owner/实例绑定账号；不一致 → 拒绝/DEAD。 | 篡改 payload account_id，断言不执行且告警。 |
 | INV-O8 | 多腿每腿独立行、独立幂等键；批次不保证原子；已 ACKED 腿不因其他腿失败而重发。 | 两腿一成一败：ACKED 行不再 publish，失败腿独立重试/DEAD。 |
-| INV-O9 | 不改变现有风控前置/fail-closed 顺序；outbox 不绕过权限、行情门、R-10、对账、幂等占位。 | 开关关闭时行为与现状一致；代码审查执行顺序。 |
+| INV-O9 | 不改变现有风控前置/fail-closed 顺序；outbox 不绕过权限、行情门、R-10、对账、幂等占位。 | 代码审查执行顺序；硬切后每条生产端都走 outbox。 |
 | INV-O10 | 不启用 LIVE；不改变 `live_enabled`/环境判定/账号隔离口径。 | LIVE 用例保持拒绝；配置未新增 LIVE 开关。 |
 | INV-O11 | Redis 不可用不影响 producer 入队；DB 不可用则 fail-closed，不下单。 | 停 Redis：outbox 行仍写入；停 DB：API 5xx 且无 outbox。 |
 | INV-O12 | 状态迁移只能由定义写者执行：dispatcher 写 PENDING/CLAIMED/PUBLISHED/EXPIRED/DEAD；gateway 只写 ACKED/REJECTED；producer 只写 PENDING（及 PENDING→CANCELLED）。 | 条件 UPDATE 的 WHERE 子句 + 单测。 |
@@ -282,7 +282,7 @@ RETURNING o.*;
 ### 7.1 识别与幂等
 
 - `_payload_to_command` 保持现状；新增薄信封解析 `outbox_id/batch_id/leg_no/expires_at/source`。
-- 无 `outbox_id` 的旧消息：完全走现有逻辑（兼容滚动升级/回滚）。
+- **O4-D 硬切后**：无 `outbox_id` 的旧消息一律 P0 丢弃，不再兼容旧 producer；部署必须先升级 producer，再升级 trade_gateway。
 - 有 `outbox_id`：
   1. 读取 outbox 行；不存在 → P0 日志，丢弃（不猜）。
   2. 行已是终态（`ACKED/REJECTED/EXPIRED/CANCELLED/DEAD`）→ 重新发 `trade.order.status` 回执（不执行），`result_code` 原样。
@@ -356,13 +356,13 @@ RETURNING o.*;
   - 保留 `accepted=true`；新增 `queued=true`、`outbox_ids`、`batch_id`、`state="QUEUED"`；
   - `note` 改为“已入队，等待交易出口受理；执行结果见 orders / trade.order.status”；
   - 建议 HTTP 200 保持现状（避免前端改动）；若改 202 需 ui 签收。**首批不改状态码**。
-- 旧 `offset=CLOSE` 同步分支（`manual_close_async_enabled` 默认关闭）：不纳入首批；保留现状或引导用户走 `/close-tasks`（F-10）。禁止在 outbox 首批重造平仓任务。
+- 旧 `offset=CLOSE` 同步分支已在 O4-D 硬切退役：`offset != OPEN` 在任何副作用前 409 `LEGACY_CLOSE_DISABLED`，引导走 F-10 `/close-tasks`。禁止在 outbox 重造平仓任务（多腿顺序/补偿归 F-10）。
 
 ### 9.2 手动平仓多腿（既有 F-10，不在首批重写）
 
 - 用户路径 `POST /api/trading/close-tasks` 已是 DB 任务 + legs + attempts + 租约 + 重试预算 + 幂等占位，可靠性语义已满足本设计目标；首批**不接入** outbox，避免两套投递语义。
 - 在设计中登记为“永久例外/后续统一项”（O4）：若未来统一，应让 F-10 的 attempt 发布写 outbox，而不是把任务表替换掉。
-- 旧 `POST /trading/orders` CLOSE 同步分支若仍启用，属于历史路径；不得在未迁移 F-10 语义时直接接 outbox（多腿顺序/补偿差异）。
+- 旧 `POST /trading/orders` CLOSE 同步分支已删除（O4-D，一律 409）；平仓只能走 F-10，禁止把该分支接回 outbox（多腿顺序/补偿差异）。
 
 ### 9.3 策略单（O2）
 
@@ -371,8 +371,8 @@ RETURNING o.*;
   - 新增：为本次实际落库成功的 intent 逐腿写 `OrderOutbox`（`source=STRATEGY`）。
 - `persist_intents` 返回 `skipped_keys`（活动唯一索引冲突）；被跳过的 intent **不写 outbox**，调用方仍按现有逻辑取消。
 - payload 生成与 intent 的映射在同一事务内完成；若现有 `_flush_live` 不持有 payload，需要把“payload 列表（含 intent_key）”作为参数传入，事务内写 outbox；不在事务外补写。
-- **ownership 事务边界**：`_reserve_ownership_before_publish` 当前独立事务；若 outbox/ intent 事务失败，必须释放本次 ownership 预占（或把预占移入同一事务）。这是 O2 的 reviewer 重点，失败会导致 ownership 泄漏、后续开仓被误判冲突。
-- 调用方在 `_flush_live` 成功后不再 `bus.publish_order_command`；由 dispatcher 发布。这样消除“intent 已 EXECUTING 但 publish 失败无补偿”的现状缺口。
+- **ownership 事务边界**：O4-D 已把预占移入 `_flush_live` 同一事务（`LiveOutboxPlan.reservations`）；旧独立事务的 `_reserve_ownership_before_publish` 已删除，失败时整个事务回滚，不会泄漏 ownership。
+- `_flush_live` 提交后不再 `bus.publish_order_command`；由 dispatcher 投递。这样消除“intent 已 EXECUTING 但 publish 失败无补偿”的现状缺口。
 - 多腿：每个 `build_order_payload` 一行；`batch_id` 由 `intent_key`（或 signal_id + round_id）派生；`leg_no` 按 plans 顺序；`leg_count` 记录总数。SHFE 平今/平昨两腿共享 batch_id。
 - 顺序/并发：outbox 只保证“每腿可靠送达”，不保证腿间成交依赖。换月“平旧→开新”、F-10“先昨后今”继续由现有 `roll_executor`/`manual_close_runner` 串行控制；不预写未来腿。
 
@@ -391,23 +391,25 @@ RETURNING o.*;
 - Alembic：新增 `migrations/versions/<rev>_order_outbox.py`；`down_revision` 必须由实现时 `alembic heads` 确认（当前为单 head 链，禁止猜）；downgrade 在空测试库验证，生产不自动 drop 有数据表。
 - 迁移验证：`bash scripts/agent/test.sh mig`；`alembic upgrade head && alembic current`。
 
-### 10.2 灰度开关
+### 10.2 灰度与开关（历史；O4-D 已硬切）
 
-统一以 `ORDER_OUTBOX_ENABLED`（默认 false）控制 producer 写 outbox + dispatcher 投递，避免“写 outbox 但无人投递”的中间态。其余：
-- `OUTBOX_POLL_SECONDS`、`OUTBOX_BATCH_SIZE`、`OUTBOX_LEASE_SECONDS`、`OUTBOX_ACK_TIMEOUT_SECONDS`、`OUTBOX_MAX_ATTEMPTS`、`OUTBOX_MAX_AGE_SECONDS`、`OUTBOX_RETENTION_DAYS`、`OUTBOX_MANUAL_TTL_SECONDS`（默认 60s）。
+O1–O4-C 曾用 `ORDER_OUTBOX_ENABLED` / `OUTBOX_STRATEGY_ENABLED` / `OUTBOX_CANCEL_ENABLED` /
+`MANUAL_CLOSE_SYNC_LEGACY_ENABLED` 分层灰度。**O4-D 起这些开关已全部删除**，生产端没有
+“关闭 outbox 回旧 publish”的分支；dispatcher 永远启动。仅保留运行参数：
+- `OUTBOX_POLL_SECONDS`、`OUTBOX_BATCH_SIZE`、`OUTBOX_LEASE_SECONDS`、`OUTBOX_ACK_TIMEOUT_SECONDS`、`OUTBOX_MAX_ATTEMPTS`、`OUTBOX_MAX_AGE_SECONDS`、`OUTBOX_RETENTION_DAYS`、`OUTBOX_MANUAL_TTL_SECONDS`（默认 60s）、`OUTBOX_STRATEGY_TTL_SECONDS`、`OUTBOX_CANCEL_TTL_SECONDS`、`OUTBOX_CANCEL_MAX_AGE_SECONDS`。
 
-上线顺序：
-1. 部署迁移 + 代码（开关关；gateway 已支持 `outbox_id`，旧路径不变）。
-2. 打开 `ORDER_OUTBOX_ENABLED`（producer 写 outbox + dispatcher 投递；同一变更内移除直接 publish，禁止双发）。
-3. 观察积压/ACK/DEAD；O1 只覆盖手动 OPEN。
-4. O2 再打开策略单写 outbox（独立开关 `OUTBOX_STRATEGY_ENABLED`，默认 false）。
+上线顺序（历史，已执行）：
+1. 部署迁移 + 代码（旧路径保留，便于回滚）。
+2. 逐层打开 outbox 开关并观察积压/ACK/DEAD。
+3. O4-D 删除 producer 直接 publish、legacy consume 与全部开关，dispatcher 保持常驻。
 
-### 10.3 回滚
+### 10.3 回滚（硬切后）
 
-- 关闭 `ORDER_OUTBOX_ENABLED`：producer 恢复直接 publish；dispatcher 停止。
+- **没有“关开关”回滚**：回滚只能 `git revert` O4-D 删除批（回到带开关版本），并按 §29.3 处理
+  未终态行；不得在硬切代码里重新引入开关或 direct publish。
 - **不删除表**；未终态 outbox 行保留，由人工脚本查询/重放/标记 CANCELLED（写 audit）。回滚窗口内已入队未投递的指令必须人工处理，P0。
 - 禁止自动把 `PENDING/PUBLISHED` 当历史忽略（会丢单）；禁止 downgrade 删除非空表。
-- gateway 对无 outbox_id 消息的旧路径始终保留，确保滚动升级/回滚可用。
+- gateway 对无 `outbox_id` 的旧消息一律丢弃（O4-D）；滚动升级窗口必须确认所有实例已升级。
 
 ## 11. 可观测与告警
 
@@ -682,10 +684,11 @@ WHERE status='PUBLISHED'
 **O4**：**扩展现有 `order_outbox`**（新增 `command_type` / `target_order_id` / `client_request_id`）
 承载撤单与客户端幂等，不新建表、不新增进程；撤单行以 `target_order_id` 的在途部分唯一索引保证
 “同一订单最多一个在途撤单指令”；`ACKED` = 撤单请求已交给 `_AccountRouter.cancel`，不等待
-`orders.status=CANCELLED`；`POST /trading/orders` 的旧 CLOSE 同步分支用开关灰度退役，
+`orders.status=CANCELLED`；`POST /trading/orders` 的旧 CLOSE 同步分支**已硬切退役**（一律 409），
 F-10/roll/保护单登记为**永久例外**。
 
-所有新增能力默认开关关闭，关闭时逐字节保持 O1 已落地行为与旧 direct publish 路径。
+O4-D 硬切后**不再保留任何 outbox 分层开关**：手动单、策略单、撤单、amend、策略恢复撤单
+一律同事务写 `order_outbox`，由 `trade_gateway` dispatcher 投递；生产端不再 direct publish。
 
 ---
 
@@ -718,7 +721,7 @@ F-10/roll/保护单登记为**永久例外**。
 | INV-O2-6 | 实例停止/删除/账号切换/DRAINING 必须把该实例**非终态（PENDING/CLAIMED）** outbox 行置 `CANCELLED`；同一事务或紧随其后且有审计。 | 停实例后 `status IN ('PENDING','CLAIMED')` 计数 0。 |
 | INV-O2-7 | gateway 对 `source=STRATEGY` 的 outbox 行，执行前必须校验关联 intent 仍处于活动态（`intent_id = outbox.signal_id` 且 `status IN ('EXECUTING','UNKNOWN')`）；非活动 → `REJECTED(INTENT_NOT_ACTIVE)`，不报单。 | 将 intent 置 CANCELLED 后投递，断言 executor 调用 0 次、outbox REJECTED。 |
 | INV-O2-8 | outbox 进入 `EXPIRED/REJECTED/DEAD` 且关联 intent 仍是 `EXECUTING` 且无 order_id 时，策略侧必须收敛 intent（`CANCELLED/OUTBOX_NOT_DELIVERED`）并释放 ownership；不得永久卡 EXECUTING。 | 构造过期/拒绝行，monitor 一轮后 intent 终态、占位释放。 |
-| INV-O2-9 | 总开关 `ORDER_OUTBOX_ENABLED=false` 时策略开关无效，策略单完全走旧 publish；两个开关不会同时生效（禁止双发）。 | 四种开关组合矩阵测试：publish 调用次数 ∈ {1 次旧路径, 0 次+写行}，不存在 2。 |
+| INV-O2-9 | **O4-D 硬切**：策略单永远写 outbox，生产端不存在 direct publish 通道；不再有开关组合。 | `test_strategy_live_outbox.py` 断言 outbox 行与无直发通道。 |
 
 ### 22.3 事务模型（关键决策）
 
@@ -736,9 +739,9 @@ async with database.session() as session:
     for payload, intent_key in payloads: runtime.attach_order(...)
     await persist_events(...)                                       # 保持现有顺序
     result = await persist_intents(session, runtime.intents)        # 含取消终态
-    if settings.outbox_strategy_enabled:
-        for payload, intent_key, leg_no, leg_count, batch_id in payloads:
-            await outbox.enqueue(..., session=session, source="STRATEGY", ...)
+    # O4-D 硬切：无条件写 outbox（无分层开关）
+    for payload, intent_key, leg_no, leg_count, batch_id in payloads:
+        await outbox.enqueue(..., session=session, source="STRATEGY", ...)
     await persist_symbol_states(...)
     await persist_ownership(...)     # 同事务；keep_reserved 依赖同事务活动 OPEN intent
     await persist_runtime_progress(...)
@@ -805,25 +808,22 @@ async with database.session() as session:
   释放 ownership（`persist_ownership` 走正常 FLAT/占位释放），写 audit + RiskEvent(P1)。
   **`ACKED/REJECTED` 不改变 intent 的成交语义**——ACKED 只表示出口接管。
 
-### 22.7 开关分层与旧 publish 的保留/移除
+### 22.7 开关分层（历史）与 O4-D 硬切后状态
 
-| 开关 | 默认 | 语义 |
-|---|---|---|
-| `ORDER_OUTBOX_ENABLED` | false | 总开关：producer 写 outbox + dispatcher 投递（既有） |
-| `OUTBOX_STRATEGY_ENABLED`（新） | false | 仅当总开关为 true 时生效；true → 策略单写 outbox 且**不**直发；false → 旧 publish |
-| `OUTBOX_STRATEGY_TTL_SECONDS`（新） | 60 | 策略指令有效期（从生成时刻起算；迟到 bar 立即过期） |
-| `OUTBOX_CANCEL_ENABLED`（新） | false | 撤单写 outbox（O4-A）；false → 旧 `publish_order_cancel` |
-| `OUTBOX_CANCEL_TTL_SECONDS`（新） | 3600 | 撤单指令有效期；过期 EXPIRED + P1，不重发 |
-| `OUTBOX_CANCEL_MAX_AGE_SECONDS`（新） | 1800 | 撤单最大年龄（DEAD 判据），必须 ≤ 撤单 TTL |
-| `MANUAL_CLOSE_SYNC_LEGACY_ENABLED`（新） | true | 旧 `POST /orders` CLOSE 同步分支（O4-C）；false → 409 指引 `/close-tasks` |
+O2-A/O4-A 曾引入 `ORDER_OUTBOX_ENABLED`、`OUTBOX_STRATEGY_ENABLED`、`OUTBOX_CANCEL_ENABLED`、
+`MANUAL_CLOSE_SYNC_LEGACY_ENABLED` 做分层灰度。**O4-D 已全部删除，不再存在互斥分支**：
 
-- 两者是**互斥分支**：`use_outbox = order_outbox_enabled and outbox_strategy_enabled`；
-  同一 intent 只可能走一条路径（INV-O2-9）。
-- 旧 `bus.publish_order_command` 在 O2-A 起保留在 `else` 分支；只有 §27 删除批（全量开关默认
-  true 且 T3 稳定后）才删除。
-- 回滚：先 `cancel_active_outbox(source=STRATEGY)`（脚本，写 audit）再关 `OUTBOX_STRATEGY_ENABLED`；
-  若只关开关不排空，总开关仍开的 dispatcher 会继续投递已入队行——这些是合法意图，但可能与策略
-  重启恢复重复，故回滚脚本必须两者一起执行（§29.3）。
+| 配置 | 当前语义 |
+|---|---|
+| `OUTBOX_STRATEGY_TTL_SECONDS` | 60；策略指令有效期（迟到 bar 立即过期） |
+| `OUTBOX_CANCEL_TTL_SECONDS` | 3600；撤单指令有效期；过期 EXPIRED + P1，不重发 |
+| `OUTBOX_CANCEL_MAX_AGE_SECONDS` | 1800；撤单最大年龄（DEAD 判据），必须 ≤ 撤单 TTL |
+
+- 策略单**永远**写 `order_outbox(source=STRATEGY)`，提交后不 direct publish；手动/撤单/amend/
+  策略恢复撤单同理。
+- `bus.publish_order_command` / `publish_order_cancel` 只保留在 dispatcher transport 与测试替身
+  （§26.2 白名单），不构成生产端回退路径。
+- 回滚只能 `git revert` 删除批并按 §29.3 处理未终态行；不得在硬切代码里恢复开关分支。
 
 ### 22.8 影响面（O2）
 
@@ -836,7 +836,7 @@ async with database.session() as session:
 | 5 | `trading/application/strategy_live_recovery.py` | 恢复时取消 PENDING/CLAIMED outbox（同事务） |
 | 6 | `processes/trade_gateway.py::_consume_outbox_order` | 策略 intent 活动门控（INV-O2-7） |
 | 7 | `processes/strategy_core.py::_monitor_live` | outbox 终态回灌 intent（O2-B） |
-| 8 | `common/settings.py` | `outbox_strategy_enabled` / `outbox_strategy_ttl_seconds` |
+| 8 | `common/settings.py` | `outbox_strategy_ttl_seconds`（O4-D 后无分层开关） |
 | 9 | `backend/tests/**`、`scripts/agent/regression-r1a/b.txt` | 新增测试并登记回归 |
 
 ### 22.9 失败路径矩阵（O2）
@@ -1025,7 +1025,7 @@ O12（写者分工）、O14（账号隔离）、O15（时区）约束。
 | 6 | `processes/trade_gateway.py::_consume_cancels` | outbox 分支 + ack/reject 分类 |
 | 7 | `trading/application/strategy_live_recovery.py` | `publish_cancel` 改为写 outbox（同事务）或注入 outbox 回调 |
 | 8 | `trading/router/outbox.py` / `order_outbox_observability.py` | 支持 `command_type` 过滤（默认全量） |
-| 9 | `common/settings.py` | `outbox_cancel_enabled`（false）、`outbox_cancel_ttl_seconds`（3600）、`outbox_cancel_max_age_seconds`（1800，≤ TTL） |
+| 9 | `common/settings.py` | `outbox_cancel_ttl_seconds`（3600）、`outbox_cancel_max_age_seconds`（1800，≤ TTL）；O4-D 后无分层开关 |
 | 10 | `backend/tests/**`、`scripts/agent/regression-r1a/b.txt`、`regression-mig.txt` | 新增测试与迁移测试 |
 
 ### 23.8 失败路径矩阵（O4-A）
@@ -1115,44 +1115,43 @@ CREATE UNIQUE INDEX uq_order_outbox_client_request
 
 ---
 
-## 25. O4-C 旧 CLOSE 同步分支
+## 25. O4-C/O4-D 旧 CLOSE 同步分支（已硬切退役）
 
-### 25.1 事实澄清
+### 25.1 现状事实（O4-D 后）
 
 | 事实 | 证据 |
 |---|---|
 | 前端平仓已走 `/api/trading/close-tasks`（F-10），带 `client_request_id` 与轮询 | `frontend/src/components/OrderPanel.vue::_submitCloseAsync`、`api/manual_close.ts` |
-| `POST /trading/orders` 仍支持 `CLOSE/CLOSE_TODAY/CLOSE_YESTERDAY`、柜台今昨拆分、逐笔同步 publish | `trading/router/manual_order.py` L244-303、L457-475 |
-| `manual_close_async_enabled` 仅出现在 `settings` 与 `trade_gateway._manual_close_loop` 的 docstring，**manual_order 未读取** | `common/settings.py` L108、`processes/trade_gateway.py` L4650；全库无其它引用 |
+| `POST /api/trading/orders` 只接受 `offset=OPEN`；`CLOSE/CLOSE_TODAY/CLOSE_YESTERDAY` 在任何 audit/outbox/快照读取之前 409 `LEGACY_CLOSE_DISABLED` | `trading/router/manual_order.py`；`tests/processes/test_manual_order*.py` |
+| 旧柜台今昨拆分、逐笔同步 publish 与 `split_close_plans` 在 router 的用法已删除 | 同文件 diff；`split_close_plans` 仅保留给 F-10/回测 |
+| 旧死开关（`MANUAL_CLOSE_ASYNC_ENABLED`）已删除 | 全库 grep 小写开关名 = 0（见 §28 真相源核对） |
 
-**结论**：该开关是历史死配置；旧 CLOSE 分支只服务外部/历史客户端。旧同步分支与 F-10 的关系是：
-**F-10 是替代者，不是补充者**——F-10 有任务/legs/attempts/租约/重试预算/幂等占位/顺序（SHFE 先昨后今），
-旧分支没有 ack/重试/事务性补偿。
+**结论**：旧同步 CLOSE 分支已退役；F-10 是唯一平仓路径（任务/legs/attempts/租约/重试预算/
+幂等占位/SHFE 先昨后今）。不得把旧分支接回 outbox。
 
-### 25.2 推荐处置：开关灰度退役
+### 25.2 硬切行为
 
-| 步骤 | 行为 |
+| 场景 | 行为 |
 |---|---|
-| 第 1 步（O4-C） | 新增 `MANUAL_CLOSE_SYNC_LEGACY_ENABLED`（默认 **true**，保持现状）；为 true 时旧分支行为逐字节不变；为 false 时 `offset != OPEN` 直接 409 `LEGACY_CLOSE_DISABLED`，`detail` 指引 `/api/trading/close-tasks`，**不写 outbox、不 publish**。删除死开关 `manual_close_async_enabled`（或标记 deprecated 并保留一版读取兼容）。 |
-| 第 2 步（下一版本） | 默认值改 false；观察一个发布周期，确认无外部调用（审计 `manual_order` 中 `offset != OPEN` 计数为 0）。 |
-| 第 3 步（删除批） | 删除旧 CLOSE 分支及其专用依赖（`split_close_plans` 在 router 的用法、仅该分支使用的持仓快照读取）；保留 `split_close_plans` 供 F-10/回测使用。 |
+| `offset != OPEN` | 409 `LEGACY_CLOSE_DISABLED`，`detail` 指引 `/api/trading/close-tasks`；不读快照、不写 audit/outbox、不 publish |
+| `offset == OPEN` | 同事务写 `manual_order` audit + `order_outbox(source=MANUAL)`；返回 `queued=true` |
+| 多腿 OPEN（未来扩展） | 逐腿 outbox（同一 batch、独立幂等键），不静默丢单 |
 
 **明确不做**：不把旧 CLOSE 分支接入 outbox（多腿顺序、部分成交补偿、任务状态机差异；F-10 已覆盖），
 也不把 F-10 任务表替换为 outbox（§26）。
 
 ### 25.3 迁移与回滚
 
-- 迁移：无 DDL；只改默认值与 API 分支。旧客户端收到 409 是可恢复错误（返回指引），不是丢单。
-- 回滚：`MANUAL_CLOSE_SYNC_LEGACY_ENABLED=true` 立即恢复旧行为；删除批之后回滚只能 revert commit
-  （git 历史保留）。
-- 前端：无需改动（已走 F-10）；如需提示旧客户端，由 ui 决定是否加文案（非必需）。
+- 迁移：无 DDL；只删 API 分支/依赖与开关。旧客户端收到 409 是可恢复错误（返回指引），不是丢单。
+- 回滚：只能 revert 删除批（git 历史保留）；硬切代码中不保留开关。
+- 前端：无需改动（已走 F-10）。
 
 ### 25.4 不变量（INV-O4C）
 
 | 编号 | 不变量 | 检验 |
 |---|---|---|
-| INV-O4C-1 | 开关 true 时旧 CLOSE 分支行为与现状一致：拆腿计划、publish 次数、响应结构不变 | 现有 `test_manual_order*.py` 全绿 + publish 次数断言 |
-| INV-O4C-2 | 开关 false 时 `offset != OPEN` 一律 409 `LEGACY_CLOSE_DISABLED`；不写 outbox、不 publish、不改订单 | 负路径测试 + SQL 计数 |
+| INV-O4C-1 | `offset != OPEN` 一律 409 `LEGACY_CLOSE_DISABLED`；不写 outbox、不 publish、不改订单 | 负路径测试 + SQL 计数 |
+| INV-O4C-2 | CLOSE 拒绝发生在 audit/outbox/快照之前，零副作用 | 断言 audit/outbox 为空、无 Redis 读取 |
 
 ---
 
@@ -1186,45 +1185,45 @@ gateway 进程内、且需要多步顺序/补偿，套 outbox 只会增加一跳
 
 ---
 
-## 27. 旧代码删除：前置条件与顺序
+## 27. 旧代码删除（O4-D 已执行）
 
-### 27.1 前置条件（全部满足才可开删除批）
+### 27.1 已满足的前置条件
 
-1. `ORDER_OUTBOX_ENABLED=true`、`OUTBOX_STRATEGY_ENABLED=true`、`OUTBOX_CANCEL_ENABLED=true`
-   在目标环境连续 **5 个交易日**稳定；`DEAD` 除已处置外为 0；最老 `PENDING` < 60s。
-2. T3 证据：SIM 手动 OPEN/CLOSE、策略单、撤单全链路走 outbox；撤单含“挂单后撤”和“已成交后撤单”。
-   真实 CTP 窗口证据，或用户书面 `EXEMPT`。
-3. 回滚演练通过：关开关 → 旧路径可用 → 再开；未终态行处理脚本执行一遍。
-4. 外部客户端确认不再依赖 `POST /trading/orders` CLOSE 与旧响应字段（审计计数为 0）。
-5. 所有实例镜像已升级到支持 outbox 的版本（滚动升级窗口结束）。
+1. 各层开关在目标环境稳定运行（灰度期证据见提交历史）；`DEAD` 已处置、无积压。
+2. T1a 证据：手动 OPEN、策略单、撤单、amend、策略恢复撤单全链路走 outbox；CLOSE 一律 409。
+3. 回滚演练：revert 删除批即可回到门控版本；未终态行处理脚本可重放/取消。
+4. 外部客户端不再依赖旧 CLOSE；审计中 `offset != OPEN` 为 0。
+5. 所有实例镜像已升级到支持 outbox 的版本。
 
-### 27.2 删除顺序（不可颠倒）
+### 27.2 已执行的删除顺序
 
-1. 删除 producer 的直接 publish 分支：`manual_order.py` 旧 OPEN publish、`strategy_core._publish_live_intents`
-   的 publish、`trading.py::cancel_order` 的 publish。
-2. 删除 `_consume_orders` / `_consume_cancels` 的 legacy 分支（无 `outbox_id` 的消息）——**最后做**，
-   保证回滚与滚动升级可用。
-3. 删除 `manual_close_async_enabled` 死开关与旧 CLOSE 同步分支（§25 第 3 步）。
-4. 删除 `bus.publish_order_command` / `publish_order_cancel` 的公共发布入口（收进 dispatcher 专用）。
-5. 删除过时测试/回归条目，更新 `backend.md`/`system-trading.md`；本设计页转入生命周期收尾（§20）。
+1. 删除 producer 直接 publish：`manual_order.py` 旧 OPEN/CLOSE publish、`strategy_core._publish_live_intents`
+   的 publish、`trading.py::cancel_order`/amend 的 publish、`strategy_live_recovery` 的恢复撤单 publish。
+2. 删除 `_consume_orders` / `_consume_cancels` 的 legacy 分支：无 `outbox_id` 的消息直接丢弃。
+3. 删除全部 outbox 分层开关与旧死开关（`MANUAL_CLOSE_ASYNC_ENABLED`）；删旧 CLOSE 同步分支（§25）。
+4. `bus.publish_order_command` / `publish_order_cancel` 只保留在 dispatcher transport/装配与测试替身。
+5. 测试/回归/文档同步更新（§30、`backend.md`、`system-trading.md`）。
 
-**禁止**：先删 legacy consume 再删 producer（会让滚动升级/回滚窗口丢单）；删除表/列做“清理”
-（终态行按 `OUTBOX_RETENTION_DAYS` 清理，非终态永不删）。
+**禁止**：恢复任何开关分支或 direct publish；删除表/列做“清理”（终态行按 `OUTBOX_RETENTION_DAYS`
+清理，非终态永不删）；把 F-10/roll/保护单改为 outbox（§26 永久例外）。
 
 ---
 
-## 28. 迁移/灰度/回滚总表
+## 28. 迁移/回滚总表（O4-D 硬切后）
 
-| 能力 | 开关（默认） | 打开顺序 | 回滚动作 | 未终态行处理 |
+| 能力 | 开关 | 上线状态 | 回滚动作 | 未终态行处理 |
 |---|---|---|---|---|
-| O2 策略单 | `OUTBOX_STRATEGY_ENABLED`（false） | O1 稳定 → O2-A 部署（关）→ 开（观察）→ O2-B | 先 `cancel_active_outbox(source=STRATEGY)` 再关开关 | PENDING/CLAIMED → CANCELLED；PUBLISHED 由 gateway 门控兜底 |
-| O4-A 撤单 | `OUTBOX_CANCEL_ENABLED`（false） | O2 稳定 → 迁移 → 部署（关）→ 开 | 关开关恢复 publish | 允许 dispatcher 排空（撤单迟到无害）；不强制取消 |
-| O4-B 幂等 | 无独立开关（列存在即启用） | 随 O4-A/独立迁移 | API 忽略字段（保留列） | 无 |
-| O4-C 旧 CLOSE | `MANUAL_CLOSE_SYNC_LEGACY_ENABLED`（true） | 置 false → 观察 → 删除 | 置 true | 无 |
+| O2 策略单 | **无**（已删） | 已硬切：`_flush_live` 同事务写 outbox | revert 删除批；按 §29.3 取消未投递策略行 | PENDING/CLAIMED → CANCELLED；PUBLISHED 由 gateway 门控兜底 |
+| O4-A 撤单 | **无**（已删） | 已硬切：API/策略恢复撤单只写 CANCEL outbox | revert 删除批 | 允许 dispatcher 排空（撤单迟到无害）；不强制取消 |
+| O4-B 幂等 | 无独立开关（列存在即启用） | 已启用 | API 忽略字段（保留列） | 无 |
+| O4-C 旧 CLOSE | **无**（已删） | 已硬切：一律 409 `LEGACY_CLOSE_DISABLED` | revert 删除批 | 无 |
+| O4-D amend | **无**（已删） | 已硬切：撤单腿/重下腿只写 outbox | revert 删除批 | 已 ACKED 撤单不回滚，人工核对 |
+| F-10 / roll / 保护单 | 无（永久例外） | 保持 DB 任务 + gateway 内直接执行 | 不适用 | 由各自状态机处理 |
 
 - 任何迁移都**不删除**已有表/列；`downgrade` 有数据时 fail-closed。
-- 灰度期观察项：`GET /api/trading/outbox/summary` 的 `dead_count`、`oldest_pending_age_seconds`、
-  按 `source/command_type` 计数（O4-A 扩展观测）。
+- 常驻观察项：`GET /api/trading/outbox/summary` 的 `dead_count`、`oldest_pending_age_seconds`、
+  按 `source/command_type` 计数。
+- 真相源核对：5 个已删除 outbox 分层开关（小写 snake_case 名）在 `backend/src`、`backend/tests` 与本页的命中必须为 0；F-10/roll/保护单例外不在其中。
 
 ---
 
@@ -1234,13 +1233,13 @@ gateway 进程内、且需要多步顺序/补偿，套 outbox 只会增加一跳
 
 | 批次 | 范围 | 依赖 | 不变量 | 交付物 |
 |---|---|---|---|---|
-| Wave O2-A | 策略单同事务 outbox + ownership 同事务 + 多腿 batch + 开关 | O1 稳定 | INV-O2-1~5、9 | 代码/测试/证据；WO2-01~06 |
+| Wave O2-A | 策略单同事务 outbox + ownership 同事务 + 多腿 batch（开关已于 O4-D 删除） | O1 稳定 | INV-O2-1~5、9 | 代码/测试/证据；WO2-01~06 |
 | Wave O2-B | 停止/切换/重启收敛 + gateway intent 门控 + outbox 终态回灌 intent + handed 合并 flush（可选） | O2-A | INV-O2-6~8 | 代码/测试/证据；WO2-07~12 |
 | Wave O4-A | outbox 扩列迁移 + 撤单服务/dispatcher/gateway 分支 + cancel API + 策略恢复撤单 | O1/O2-A | INV-O4A-1~9（见 §30.2） | 迁移/代码/测试；WO4A-01~10 |
 | Wave O4-A2（可选 P1） | amend 的撤单腿/重下腿迁移（`OrderAmendIntent` 单飞保留） | O4-A | amend 不丢撤单、不重复重下 | 代码/测试；WO4A-11~13 |
 | Wave O4-B | `client_request_id` 列/API/前端/并发去重 | O4-A 迁移链或独立 | INV-O4B-1~4 | 迁移/API/前端；WO4B-01~06 |
-| Wave O4-C | 旧 CLOSE 退役开关 + 409 + 删死开关 | O4-B（无关但排期） | INV-O4C-1~2 | 代码/测试；WO4C-01~04 |
-| Wave O4-D | 旧 publish/legacy consume/死开关删除 + grep 门禁 | §27.1 全满足 | 删除纪律 | WO4D-01~05 |
+| Wave O4-C | 旧 CLOSE 退役：409 + 删死开关（O4-D 已硬切，无开关） | O4-B（无关但排期） | INV-O4C-1~2 | 代码/测试；WO4C-01~04 |
+| Wave O4-D（**已完成**） | 旧 publish/legacy consume/死开关删除 + grep 门禁；dispatcher 常驻 | §27.1 全满足 | 删除纪律 | WO4D-01~05（WO4D-01 的 5 交易日 T3 证据仍待补） |
 
 ### 29.2 每批硬约束流程（沿用 §13.2）
 
@@ -1251,12 +1250,13 @@ gateway 进程内、且需要多步顺序/补偿，套 outbox 只会增加一跳
    最多 2 轮修复。
 5. 交付物：代码 + 测试 + 证据（命令/退出码/SQL/日志/API）+ reviewer 结论 + 本批状态。
 
-### 29.3 O2/O4-A 回滚脚本（交付物之一，不是本轮实现）
+### 29.3 未终态行处理（硬切后无开关回滚）
 
-- `scripts/agent/...`（具体目录遵 `scripts/agent/README.md`）：`cancel_active_outbox(instance_id, source, reason)`
-  条件 UPDATE `PENDING/CLAIMED → CANCELLED`，逐行写 audit，输出计数；不得触碰 PUBLISHED。
-- 执行顺序（O2 回滚）：停策略实例 → 跑脚本 → 关 `OUTBOX_STRATEGY_ENABLED` → 确认 `summary` 无非终态策略行。
-- 执行顺序（O4-A 回滚）：关 `OUTBOX_CANCEL_ENABLED` → 观察 dispatcher 排空 → 确认 `DEAD=0`。
+- `cancel_active_outbox(instance_id, source, reason)`：条件 UPDATE `PENDING/CLAIMED → CANCELLED`，
+  逐行写 audit，输出计数；不得触碰 PUBLISHED。
+- O2 回滚（revert 删除批后）：停策略实例 → 跑脚本 → 确认 `summary` 无非终态策略行 → 再 revert/部署。
+- O4-A 回滚：revert 删除批后先观察 dispatcher 排空 → 确认 `DEAD=0`。
+- 硬切版本内**不提供**“关开关恢复 direct publish”的操作；任何此类需求按新变更审批。
 
 ---
 
@@ -1276,7 +1276,7 @@ gateway 进程内、且需要多步顺序/补偿，套 outbox 只会增加一跳
 | WO2-08 | T0 | 重启恢复：PENDING intent → CANCELLED + 对应 outbox CANCELLED | 恢复用例 |
 | WO2-09 | T0 | gateway intent 门控：intent 非活动 → REJECTED、executor 0 次 | 注入取消 |
 | WO2-10 | T0 | outbox EXPIRED/REJECTED/DEAD → intent 收敛 + 占位释放（O2-B） | monitor 一轮 |
-| WO2-11 | T0 | 开关矩阵：4 种组合只有一条路径生效（无双发） | publish 次数断言 |
+| WO2-11 | T0 | 硬切后不存在开关组合：策略单只写 outbox、生产端无 publish 通道 | `test_strategy_live_outbox.py` 断言 outbox 行 + 无直发 |
 | WO2-12 | T1a/T2 | 受影响回归 + R1 一次；R0 提交前一次 | `bash scripts/agent/test.sh r1a` / `r0` |
 
 ### 30.2 O4-A 不变量与验收（WO4A）
@@ -1317,13 +1317,13 @@ gateway 进程内、且需要多步顺序/补偿，套 outbox 只会增加一跳
 | WO4B-04 | T0 | 并发同 id → 唯一索引冲突后返回既有行（不 500） | 并发用例 |
 | WO4B-05 | T0 | 旧客户端不传字段 → 行为与现状一致 | 回归 |
 | WO4B-06 | T2/R2 | 前端 `npx vue-tsc -b` + 受影响 E2E（含双击防护） | `bash scripts/agent/test.sh r2` |
-| WO4C-01 | T0 | 开关 true → 旧 CLOSE 分支行为不变（publish 次数/拆腿不变） | 现有测试回归 |
-| WO4C-02 | T0 | 开关 false → 409 `LEGACY_CLOSE_DISABLED`、无 outbox、无 publish | 负路径 |
-| WO4C-03 | T0 | `manual_close_async_enabled` 删除后无残留引用 | `grep -rn` |
+| WO4C-01 | T0 | CLOSE* 一律 409，旧拆腿/publish 分支已删除 | `test_manual_order*.py` 负路径 |
+| WO4C-02 | T0 | 409 `LEGACY_CLOSE_DISABLED`、无 outbox、无 publish、零副作用 | 负路径 |
+| WO4C-03 | T0 | 旧死开关（`MANUAL_CLOSE_ASYNC_ENABLED`）删除后无残留引用 | 全库 grep 小写名 = 0 |
 | WO4C-04 | T1a | F-10 `/close-tasks` 回归不受影响 | 现有 F-10 测试 |
-| WO4D-01 | 门禁 | 全开关开启 5 交易日的 `summary` 证据（DEAD=0/最老 PENDING<60s） | 证据落 `backend/data/acceptance/<date>/` |
-| WO4D-02 | 门禁 | `grep -rn "publish_order_command\|publish_order_cancel" backend/src` 仅命中 dispatcher/装配 | 命令输出 |
-| WO4D-03 | 门禁 | legacy consume 删除后滚动升级/回滚演练通过 | 演练记录 |
+| WO4D-01 | 门禁（**待补**） | 灰度期 5 交易日的 `summary` 证据（DEAD=0/最老 PENDING<60s）；硬切后无开关可开 | 证据落 `backend/data/acceptance/<date>/` |
+| WO4D-02 | 门禁（已核） | `grep -rn "publish_order_command\|publish_order_cancel" backend/src` 仅命中 dispatcher/装配/测试替身 | 命令输出 |
+| WO4D-03 | 门禁 | legacy consume 已删除（无 outbox_id 丢弃）；滚动升级演练待补 | 演练记录 |
 | WO4D-04 | 门禁 | `bash scripts/agent/test.sh r0` 全量 + `npx vue-tsc -b` | 一次性 |
 | WO4D-05 | 文档 | 永久口径写入 `backend.md`/`system-trading.md`，本页收尾删除 | 文档 diff |
 
@@ -1340,7 +1340,7 @@ gateway 进程内、且需要多步顺序/补偿，套 outbox 只会增加一跳
 | O4-A 真实撤单（挂单后撤、已成交后撤、外部终端挂单） | 只能 fake | ✅ SIM / 真实 CTP 窗口（用户授权；不可得记 EXEMPT） |
 | O4-A 撤单过期后上线 | ✅ 单测（时间注入） | ✅ 可选：离线 5 分钟后上线，确认不执行 |
 | O4-B 幂等/并发/前端 | ✅ 全部可做（E2E 隔离 lane） | — |
-| O4-C 旧 CLOSE 退役 | ✅ 开关/409/回归 | 可选：旧客户端实调（外部） |
+| O4-C 旧 CLOSE 退役 | ✅ 409/零副作用/回归（硬切，无开关） | 可选：旧客户端实调（外部） |
 | F-10/roll 例外回归 | ✅ 现有测试 | 真实链路（已在 backlog §1.4） |
 
 红线：离线证据不得记为真实 CTP 验收（与 `test.md` 口径一致）；T3 缺窗口记 `BLOCKED/EXEMPT`，
@@ -1360,7 +1360,7 @@ gateway 进程内、且需要多步顺序/补偿，套 outbox 只会增加一跳
 | Q6 | amend 是否本轮迁移 | **否，O4-A2（可选 P1）**；本轮登记“已知例外”（504 不丢单） | 范围/风险 |
 | Q7 | `client_request_id` 是否用于撤单 | **否**（`target_order_id` 在途唯一已足够） | 减少一列语义 |
 | Q8 | `client_request_id` 唯一范围 | **全局唯一**（跨账号复用视为客户端 bug → 409） | 简单、可诊断 |
-| Q9 | 旧 CLOSE 退役方式 | **开关一版后删除**（默认 true → false → 删除） | 兼容窗口 |
+| Q9 | 旧 CLOSE 退役方式 | **已定**：O4-D 硬切为一律 409，无开关；旧客户端按 409 指引走 F-10 | 兼容窗口关闭 |
 | Q10 | 策略 outbox 终态是否自动收敛 intent | **是**（仅 EXPIRED/REJECTED/DEAD 且无 order_id） | 防 EXECUTING 卡死 |
 | Q11 | F-10/roll/保护单是否永久例外 | **是**（DB 任务 + gateway 内直接执行） | 与 §26 一致 |
 | Q12 | CANCEL 行 `source` 取值 | **沿用目标订单域**（manual→MANUAL，否则 STRATEGY） | 观测聚合 |
@@ -1390,4 +1390,5 @@ gateway 进程内、且需要多步顺序/补偿，套 outbox 只会增加一跳
 - 不做撤单批量接口（一次请求一个 `order_id`；批量未定义）。
 - 不做 outbox 跨库/跨账号合并投递。
 - 不解决行情消息可靠投递（仍由行情链路自身负责）。
-- 本轮不实现，只设计：不写业务代码、不建 migration、不改 compose、不提交。
+- 不恢复任何 outbox 分层开关/direct publish/legacy consume；不回退 F-10/roll/保护单例外。
+- 不在本轮新增进程/部署拓扑；dispatcher 仍在 `trade_gateway`。

@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError as PydanticValidationError
+from sqlalchemy import select
 
 from futures_trading.trading.application import account_service as account_service_module
 from futures_trading.trading.infrastructure.persistence import models
@@ -251,19 +252,10 @@ class TestManualOrderAccountScope:
         self, accounts_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         await _seed(accounts_db)
-        published: list[dict[str, Any]] = []
-
-        class _Bus:
-            async def publish_order_command(self, payload: dict[str, Any]) -> None:
-                published.append(payload)
-
-            async def close(self) -> None:
-                return None
 
         async def _allow(**_kwargs: Any) -> None:
             return None
 
-        monkeypatch.setattr(manual_module, "MessageBus", lambda *_a, **_k: _Bus())
         monkeypatch.setattr(manual_module, "ensure_no_locked_position", _allow)
         result = await manual_module.place_manual_order(
             manual_module.ManualOrderIn(
@@ -277,5 +269,16 @@ class TestManualOrderAccountScope:
             _user(2),
         )
         assert result["accepted"] is True
-        assert published[0]["account_id"] == 12
-        assert published[0]["quantity"] == "1"
+        assert result["queued"] is True
+        async with accounts_db.session() as session:
+            row = (
+                await session.execute(
+                    select(models.OrderOutbox).where(
+                        models.OrderOutbox.account_id == 12
+                    )
+                )
+            ).scalar_one()
+        assert row.status == "PENDING"
+        assert row.source == "MANUAL"
+        assert row.quantity == Decimal("1")
+        assert row.outbox_id == result["outbox_ids"][0]

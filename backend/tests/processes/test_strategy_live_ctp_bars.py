@@ -72,12 +72,11 @@ def _payload(
 
 
 class _ChannelBus:
-    """按 (channel, payload) 序列产出的总线；记录订阅频道与发布报单。"""
+    """按 (channel, payload) 序列产出的总线；只记录订阅频道（无报单发布通道）。"""
 
     def __init__(self, messages: list[tuple[str, dict[str, object]]]) -> None:
         self._messages = messages
         self.subscribed: tuple[str, ...] = ()
-        self.published: list[dict[str, object]] = []
 
     async def subscribe(
         self, *channels: str
@@ -85,9 +84,6 @@ class _ChannelBus:
         self.subscribed = channels
         for message in self._messages:
             yield message
-
-    async def publish_order_command(self, payload: dict[str, object]) -> None:
-        self.published.append(payload)
 
 
 class _FakeSessionContext:
@@ -184,14 +180,22 @@ def _prepare(
     *,
     runtime_events: list[tuple[str, dict[str, object]]] | None = None,
     quote_price: Decimal | None = Decimal("3998"),
-) -> tuple[strategy_core.StrategySupervisor, list[str]]:
-    """替身注入：不连 DB/Redis；记录 flush 与审计。"""
+) -> tuple[strategy_core.StrategySupervisor, list[str], list[dict[str, object]]]:
+    """替身注入：不连 DB/Redis；记录 flush、审计与交给 outbox 的报单。"""
     supervisor = strategy_core.StrategySupervisor()
     flushes: list[str] = []
+    orders: list[dict[str, object]] = []
     audits = runtime_events if runtime_events is not None else []
 
-    async def fake_flush(_runtime: object, _live_instance: LiveInstance) -> set[str]:
+    async def fake_flush(
+        _runtime: object,
+        _live_instance: LiveInstance,
+        *,
+        outbox: strategy_core.LiveOutboxPlan | None = None,
+    ) -> set[str]:
         flushes.append("flush")
+        if outbox is not None:
+            orders.extend(leg.payload for leg in outbox.legs)
         return set()
 
     async def fake_account(*_args: object, **_kwargs: object) -> None:
@@ -230,7 +234,7 @@ def _prepare(
     monkeypatch.setattr(strategy_core, "database", _FakeDatabase())
     monkeypatch.setattr(strategy_core, "reserve_open_ownership", fake_reserve)
     monkeypatch.setattr(strategy_core, "live_execution_price", fake_price)
-    return supervisor, flushes
+    return supervisor, flushes, orders
 
 
 def _open_intent(runtime: object) -> object:
@@ -257,15 +261,15 @@ async def test_live_ctp_bar_wins_and_tq_is_not_used(monkeypatch: pytest.MonkeyPa
             ("md.bar.tq.rb", _payload(exec_tq, source="tq")),
         ]
     )
-    supervisor, _flushes = _prepare(monkeypatch)
+    supervisor, _flushes, orders = _prepare(monkeypatch)
     runtime = create_live_runtime(_live().spec, bars={})
     runtime.enable_live()
 
     await supervisor._consume_live_bars(runtime, _live(), bus)  # type: ignore[arg-type]
 
     assert set(bus.subscribed) == {"md.bar.ctp.rb", "md.bar.tq.rb"}
-    assert len(bus.published) == 1
-    assert bus.published[0]["limit_price"] == "3503"
+    assert len(orders) == 1
+    assert orders[0]["limit_price"] == "3503"
     assert _open_intent(runtime).bar_source == BAR_SOURCE_CTP
     # 同 ts 的 TQ final 只被忽略，不产生第二次评估/决策。
     true_events = [
@@ -295,15 +299,15 @@ async def test_live_falls_back_to_tq_and_drops_late_ctp(
         ]
     )
     audits: list[tuple[str, dict[str, object]]] = []
-    supervisor, _flushes = _prepare(monkeypatch, runtime_events=audits)
+    supervisor, _flushes, orders = _prepare(monkeypatch, runtime_events=audits)
     runtime = create_live_runtime(_live().spec, bars={})
     runtime.enable_live()
 
     await supervisor._consume_live_bars(runtime, _live(), bus)  # type: ignore[arg-type]
 
-    assert len(bus.published) == 1
+    assert len(orders) == 1
     # TQ 回退只决定时点；报单价必须取本账号 CTP 报价（不是 TQ 执行 bar open）。
-    assert bus.published[0]["limit_price"] == "3998"
+    assert orders[0]["limit_price"] == "3998"
     intent = _open_intent(runtime)
     assert intent.bar_source == BAR_SOURCE_TQ_FALLBACK
     late = [item for item in audits if item[0] == "strategy.bar_late_source_dropped"]
@@ -331,7 +335,7 @@ async def test_sim_consumes_only_tq_channels(monkeypatch: pytest.MonkeyPatch) ->
             ("md.bar.tq.rb", _payload(exec_tq, source="tq")),
         ]
     )
-    supervisor, _flushes = _prepare(monkeypatch)
+    supervisor, _flushes, orders = _prepare(monkeypatch)
     runtime = create_live_runtime(_live(environment="SIM").spec, bars={})
     runtime.enable_live()
 
@@ -340,8 +344,8 @@ async def test_sim_consumes_only_tq_channels(monkeypatch: pytest.MonkeyPatch) ->
     )
 
     assert set(bus.subscribed) == {"md.bar.tq.rb"}
-    assert len(bus.published) == 1
-    assert bus.published[0]["limit_price"] == "3502"
+    assert len(orders) == 1
+    assert orders[0]["limit_price"] == "3502"
     assert _open_intent(runtime).bar_source == BAR_SOURCE_TQ
 
 
@@ -350,7 +354,7 @@ async def test_no_final_pauses_new_open_and_recovers(
 ) -> None:
     """预期 close 后「宽限 + 2s」仍无 final → 暂停该品种 OPEN；恢复后重评。"""
     monkeypatch.setattr(strategy_core, "in_trading_window", lambda *_a, **_k: True)
-    supervisor, flushes = _prepare(monkeypatch)
+    supervisor, flushes, _orders = _prepare(monkeypatch)
     live = _live()
     runtime = create_live_runtime(live.spec, bars={})
     runtime.enable_live()
@@ -401,7 +405,7 @@ async def test_single_missing_final_pauses_open_within_design_timeout(
 ) -> None:
     """单根 1m final 缺失超过「宽限 + 2s」即暂停，不等 2 个执行周期。"""
     monkeypatch.setattr(strategy_core, "in_trading_window", lambda *_a, **_k: True)
-    supervisor, flushes = _prepare(monkeypatch)
+    supervisor, flushes, _orders = _prepare(monkeypatch)
     live = _live()
     runtime = create_live_runtime(live.spec, bars={})
     runtime.enable_live()
@@ -465,13 +469,13 @@ async def test_tq_fallback_without_ctp_quote_is_fail_closed(
             ("md.bar.tq.rb", _payload(exec_tq, source="tq")),
         ]
     )
-    supervisor, _flushes = _prepare(monkeypatch, quote_price=None)
+    supervisor, _flushes, orders = _prepare(monkeypatch, quote_price=None)
     runtime = create_live_runtime(_live().spec, bars={})
     runtime.enable_live()
 
     await supervisor._consume_live_bars(runtime, _live(), bus)  # type: ignore[arg-type]
 
-    assert bus.published == []
+    assert orders == []
     intent = _open_intent(runtime)
     assert intent.status == "CANCELLED"
     assert intent.cancel_reason == strategy_core.BLOCK_QUOTE_UNAVAILABLE
@@ -481,7 +485,7 @@ async def test_tq_fallback_without_ctp_quote_keeps_close(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """TQ 回退价不可用时只取消 OPEN；CLOSE 不得被误取消。"""
-    supervisor, _flushes = _prepare(monkeypatch, quote_price=None)
+    supervisor, _flushes, orders = _prepare(monkeypatch, quote_price=None)
     live = _live()
     runtime = create_live_runtime(live.spec, bars={})
     runtime.enable_live()
@@ -525,4 +529,4 @@ async def test_tq_fallback_without_ctp_quote_keeps_close(
     results = {item.intent_key: item for item in runtime.intents}
     assert results[close_intent.intent_key].status == "EXECUTING"
     assert results[close_intent.intent_key].status != "CANCELLED"
-    assert bus.published == []
+    assert orders == []

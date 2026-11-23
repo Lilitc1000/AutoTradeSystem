@@ -1118,7 +1118,7 @@ async def _order_margin_check(
 
 
 def _outbox_id_from_payload(payload: dict[str, object]) -> str | None:
-    """识别 O1 信封；无 outbox_id 的旧消息返回 None（完全走原路径）。"""
+    """识别 outbox 信封；无 outbox_id 返回 None（O4-D 后视为非法并丢弃）。"""
     raw = payload.get("outbox_id")
     if raw in (None, ""):
         return None
@@ -1760,8 +1760,9 @@ async def _consume_orders(
     ``allowed``（遗留可选门控）：F-09 决策 B 起只用于新开仓（OPEN）；
     平仓/撤单等只减仓动作不受它拦截，与 ``_AccountRouter._session_for`` 一致。
 
-    O1-C：消息带 ``outbox_id`` 时转 ``_consume_outbox_order``（保持同一门控
-    顺序并写回 outbox 状态）；无 ``outbox_id`` 的旧消息完全走下面的原逻辑。
+    O4-D 硬切：只接受 ``outbox_id`` 信封并转 ``_consume_outbox_order``
+    （保持门控顺序并写回 outbox 状态）；无 ``outbox_id`` 的旧消息一律丢弃，
+    不再走 legacy 直接执行分支。
     ``ready_check`` 是出口暂态门控（账号未激活/未连接/对账/resync），抛异常
     时 outbox 分支不写终态、等 dispatcher 重发。
     """
@@ -1783,257 +1784,41 @@ async def _consume_orders(
                 logger.info("[dry-run] 不下单：%s", command.contract)  # type: ignore[attr-defined]
                 continue
             outbox_id = _outbox_id_from_payload(payload)
-            if outbox_id is not None:
-                try:
-                    row = await get_outbox(outbox_id)
-                except Exception as exc:  # noqa: BLE001 - 读 outbox 失败属暂态，交由重发
-                    logger.error(  # type: ignore[attr-defined]
-                        "outbox 行读取失败（本消息丢弃，等重发）outbox_id=%s: %s",
-                        outbox_id,
-                        exc,
-                    )
-                    continue
-                if row is None:
-                    logger.error(  # type: ignore[attr-defined]
-                        "P0 收到 outbox_id 但行不存在，丢弃不猜 outbox_id=%s", outbox_id
-                    )
-                    continue
-                await _consume_outbox_order(
-                    row=row,
-                    command=command,
-                    executor=executor,
-                    bus=bus,
-                    logger=logger,
-                    allowed=allowed,
-                    prepare=prepare,
-                    reserve=reserve,
-                    reject=reject,
-                    permission_check=permission_check,
-                    quote_check=quote_check,
-                    margin_check=margin_check,
-                    ready_check=ready_check,
+            if outbox_id is None:
+                logger.error(  # type: ignore[attr-defined]
+                    "P0 收到无 outbox_id 的旧交易指令（O4-D 已退役 legacy 路径），"
+                    "丢弃不执行 payload=%s",
+                    payload,
                 )
                 continue
-            if allowed is not None and not _is_reduce_only(command) and not allowed():
-                logger.warning("对账未通过，拒绝报单：%s", command.contract)  # type: ignore[attr-defined]
-                await _publish_status(
-                    bus,
-                    {
-                        "contract": command.contract,
-                        "symbol": command.symbol,
-                        "instance_id": command.instance_id,
-                        "signal_id": command.signal_id,
-                        "account_id": command.account_id,
-                        "idempotency_key": command.idempotency_key,
-                        "status": "ERROR",
-                        "msg": "本地与柜台对账未通过，已阻断报单",
-                    },
-                )
-                continue
-            if permission_check is not None:
-                try:
-                    denied = await permission_check(command)
-                except Exception as exc:  # noqa: BLE001 - DB 不可用必须拒绝报单
-                    order_kind = (
-                        "MANUAL" if command.instance_id in ("", "manual") else "STRATEGY"
-                    )
-                    reason = f"权限校验数据库不可用: {exc}"
-                    denied = OrderPermissionDenial(
-                        "PERMISSION_DB_UNAVAILABLE",
-                        reason,
-                        _permission_detail(
-                            command,
-                            order_kind=order_kind,
-                            reason_code="PERMISSION_DB_UNAVAILABLE",
-                            reason=reason,
-                        ),
-                    )
-                if denied is not None:
-                    logger.warning(  # type: ignore[attr-defined]
-                        "拒绝报单: 权限已撤销 instance_id=%s account_id=%s reason=%s"
-                        " environment_warning=%s",
-                        command.instance_id,
-                        command.account_id,
-                        denied.reason,
-                        denied.detail.get("environment_warning"),
-                    )
-                    try:
-                        await _deny_order_by_permission(bus, command, denied, logger)
-                    except Exception as exc:  # noqa: BLE001 - 拒绝回执不得退出消费循环
-                        logger.error(  # type: ignore[attr-defined]
-                            "执行权限拒绝回执异常，继续消费 instance_id=%s: %s",
-                            command.instance_id,
-                            exc,
-                        )
-                    continue
-            if quote_check is not None:
-                try:
-                    quote_denied = await quote_check(command)
-                except Exception as exc:  # noqa: BLE001 - 执行行情门异常必须 fail-closed
-                    logger.error(  # type: ignore[attr-defined]
-                        "执行行情门异常，拒绝报单 instance_id=%s contract=%s: %s",
-                        command.instance_id,
-                        command.contract,
-                        exc,
-                    )
-                    quote_denied = ExecutionQuoteDenial(
-                        QUOTE_UNAVAILABLE,
-                        f"执行行情门异常：{exc}",
-                        {
-                            "reason": QuoteUnavailableReason.REDIS_UNAVAILABLE.value,
-                            "environment": None,
-                            "account_id": command.account_id,
-                            "contract": command.contract,
-                            "error": str(exc),
-                        },
-                    )
-                if quote_denied is not None:
-                    logger.warning(  # type: ignore[attr-defined]
-                        "拒绝报单: QUOTE_UNAVAILABLE %s instance_id=%s account_id=%s"
-                        " environment=%s reason=%s",
-                        quote_denied.reason_code,
-                        command.instance_id,
-                        command.account_id,
-                        quote_denied.detail.get("environment"),
-                        quote_denied.detail.get("reason"),
-                    )
-                    try:
-                        await _deny_order_by_quote(bus, command, quote_denied, logger)
-                    except Exception as exc:  # noqa: BLE001 - 拒绝回执不得退出消费循环
-                        logger.error(  # type: ignore[attr-defined]
-                            "执行行情拒绝回执异常，继续消费 instance_id=%s: %s",
-                            command.instance_id,
-                            exc,
-                        )
-                    continue
-            if margin_check is not None:
-                try:
-                    margin_denied = await margin_check(command)
-                except Exception as exc:  # noqa: BLE001 - 守卫异常必须 fail-closed
-                    logger.error(  # type: ignore[attr-defined]
-                        "R-10 守卫异常，拒绝报单 instance_id=%s contract=%s: %s",
-                        command.instance_id,
-                        command.contract,
-                        exc,
-                    )
-                    margin_denied = data_unavailable_denial(
-                        command, f"风控评估异常: {exc}"
-                    )
-                if margin_denied is not None:
-                    logger.warning(  # type: ignore[attr-defined]
-                        "拒绝报单: R-10 %s instance_id=%s account_id=%s symbol=%s",
-                        margin_denied.error_code,
-                        command.instance_id,
-                        command.account_id,
-                        command.symbol,
-                    )
-                    try:
-                        await _deny_order_by_margin(bus, command, margin_denied, logger)
-                    except Exception as exc:  # noqa: BLE001 - 拒绝回执不得退出消费循环
-                        logger.error(  # type: ignore[attr-defined]
-                            "R-10 拒绝回执异常，继续消费 instance_id=%s: %s",
-                            command.instance_id,
-                            exc,
-                        )
-                    continue
-            if reserve is not None:
-                try:
-                    claimed = await reserve(command)
-                except Exception as exc:  # noqa: BLE001 - DB 不可用必须拒绝报单
-                    logger.error(  # type: ignore[attr-defined]
-                        "幂等占位失败，拒绝报单 idempotency_key=%s contract=%s: %s",
-                        command.idempotency_key,
-                        command.contract,
-                        exc,
-                    )
-                    await _publish_status(
-                        bus,
-                        {
-                            "contract": command.contract,
-                            "symbol": command.symbol,
-                            "instance_id": command.instance_id,
-                            "signal_id": command.signal_id,
-                            "account_id": command.account_id,
-                            "idempotency_key": command.idempotency_key,
-                            "order_id": f"{command.instance_id}-{command.idempotency_key}",
-                            "status": "ERROR",
-                            "msg": f"IDEMPOTENCY_STORE_UNAVAILABLE: {exc}",
-                        },
-                    )
-                    continue
-                if not claimed:
-                    logger.warning(  # type: ignore[attr-defined]
-                        "重复指令已抑制（不下柜台）idempotency_key=%s contract=%s",
-                        command.idempotency_key,
-                        command.contract,
-                    )
-                    await _publish_status(
-                        bus,
-                        {
-                            "contract": command.contract,
-                            "symbol": command.symbol,
-                            "instance_id": command.instance_id,
-                            "signal_id": command.signal_id,
-                            "account_id": command.account_id,
-                            "idempotency_key": command.idempotency_key,
-                            "order_id": f"{command.instance_id}-{command.idempotency_key}",
-                            "status": "ERROR",
-                            "msg": (
-                                "DUPLICATE_ORDER: idempotency_key="
-                                f"{command.idempotency_key} 已存在，拒绝重复委托"
-                            ),
-                        },
-                    )
-                    continue
             try:
-                if prepare is not None:
-                    await prepare(command.symbol, command.account_id)
-                result = await executor.execute(command)  # type: ignore[attr-defined]
-            except Exception as exc:  # noqa: BLE001 - 单笔失败不拖垮出口
-                logger.exception("指令执行异常: %s", exc)  # type: ignore[attr-defined]
-                if reserve is not None and reject is not None:
-                    probe = getattr(executor, "has_submitted", None)
-                    submitted = bool(probe(command)) if callable(probe) else False
-                    try:
-                        await reject(command, str(exc), submitted)
-                    except Exception as reject_exc:  # noqa: BLE001 - 终态失败不得拖垮出口
-                        logger.error(  # type: ignore[attr-defined]
-                            "占位行终态写入异常 idempotency_key=%s: %s",
-                            command.idempotency_key,
-                            reject_exc,
-                        )
-                await _publish_status(
-                    bus,
-                    {
-                        "contract": command.contract,
-                        "symbol": command.symbol,
-                        "instance_id": command.instance_id,
-                        "signal_id": command.signal_id,
-                        "account_id": command.account_id,
-                        "status": "ERROR",
-                        "msg": str(exc),
-                    },
+                row = await get_outbox(outbox_id)
+            except Exception as exc:  # noqa: BLE001 - 读 outbox 失败属暂态，交由重发
+                logger.error(  # type: ignore[attr-defined]
+                    "outbox 行读取失败（本消息丢弃，等重发）outbox_id=%s: %s",
+                    outbox_id,
+                    exc,
                 )
                 continue
-            await _publish_status(
-                bus,
-                {
-                    "contract": command.contract,
-                    "symbol": command.symbol,
-                    "instance_id": command.instance_id,
-                    "signal_id": command.signal_id,
-                    "account_id": command.account_id,
-                    "status": "FILLED" if result.completed else "PARTIAL",
-                    "requested": str(result.requested),
-                    "filled": str(result.filled),
-                    "remaining": str(result.remaining),
-                    "avg_price": str(result.avg_price) if result.avg_price else None,
-                    "attempts": result.attempts,
-                },
-            )
-            logger.info(  # type: ignore[attr-defined]
-                "指令完成: filled=%s/%s avg=%s attempts=%s",
-                result.filled, result.requested, result.avg_price, result.attempts,
+            if row is None:
+                logger.error(  # type: ignore[attr-defined]
+                    "P0 收到 outbox_id 但行不存在，丢弃不猜 outbox_id=%s", outbox_id
+                )
+                continue
+            await _consume_outbox_order(
+                row=row,
+                command=command,
+                executor=executor,
+                bus=bus,
+                logger=logger,
+                allowed=allowed,
+                prepare=prepare,
+                reserve=reserve,
+                reject=reject,
+                permission_check=permission_check,
+                quote_check=quote_check,
+                margin_check=margin_check,
+                ready_check=ready_check,
             )
         except Exception as exc:  # noqa: BLE001 - 单条消息异常不得退出消费循环
             logger.error(  # type: ignore[attr-defined]
@@ -2404,13 +2189,13 @@ async def _consume_cancels(
     *,
     dry_run: bool = False,
 ) -> None:
-    """订阅 `trade.order.cancel` → 路由到账号会话 → 三件套撤单（W1-06）。
+    """订阅 `trade.order.cancel` → 只接受 outbox 信封 → 三件套撤单。
 
-    无 ``outbox_id`` 的旧消息完全走原逻辑（滚动升级/回滚）；带 ``outbox_id``
-    且 ``command_type=CANCEL`` 的消息转 ``_consume_cancel_outbox``，由 DB 行
-    状态机承载 ack/重试/过期（O4-A）。失败/未激活/未对账一律 fail-closed：
-    不调用 CTP，发布 ERROR 并写审计。成功只表示撤单请求已下发；订单终态
-    CANCELLED 由 OnRtnOrder 回报 / ReqQryOrder 对账投影落库。
+    O4-D 硬切：无 ``outbox_id`` 的旧消息一律丢弃；``command_type=CANCEL``
+    的消息转 ``_consume_cancel_outbox``，由 DB 行状态机承载 ack/重试/过期。
+    失败/未激活/未对账一律 fail-closed：不调用 CTP，写审计/回执。成功只表示
+    撤单请求已下发；订单终态 CANCELLED 由 OnRtnOrder 回报 / ReqQryOrder
+    对账投影落库。
     """
     async for channel, payload in bus.subscribe(CANCEL_CHANNEL):
         if channel != CANCEL_CHANNEL:
@@ -2425,132 +2210,64 @@ async def _consume_cancels(
         reason = str(payload["reason"]) if payload.get("reason") else None
 
         outbox_id = _outbox_id_from_payload(payload)
-        if outbox_id is not None:
-            if str(payload.get("command_type") or "") != CANCEL_COMMAND_TYPE:
-                logger.error(  # type: ignore[attr-defined]
-                    "P0 撤单消息带 outbox_id 但 command_type 非 CANCEL，丢弃"
-                    " outbox_id=%s",
-                    outbox_id,
-                )
-                continue
-            if dry_run:
-                logger.info(  # type: ignore[attr-defined]
-                    "[dry-run] 不下发撤单 outbox: outbox_id=%s", outbox_id
-                )
-                continue
-            try:
-                row = await get_outbox(outbox_id)
-            except Exception as exc:  # noqa: BLE001 - 读行失败属暂态，等重发
-                logger.error(  # type: ignore[attr-defined]
-                    "撤单 outbox 行读取失败（本消息丢弃，等重发）outbox_id=%s: %s",
-                    outbox_id,
-                    exc,
-                )
-                continue
-            if row is None:
-                logger.error(  # type: ignore[attr-defined]
-                    "P0 收到撤单 outbox_id 但行不存在，丢弃不猜 outbox_id=%s",
-                    outbox_id,
-                )
-                continue
-            # 一般项 #2（防误路由）：payload.command_type 可伪造/与 DB 行不一致，
-            # 读到行后必须以 DB ``command_type`` 为准；ORDER 行进入撤单分支会被
-            # ``_consume_cancel_outbox`` 误置 REJECTED，故按毒消息丢弃，不改行状态。
-            if str(row.command_type or "") != CANCEL_COMMAND_TYPE:
-                logger.error(  # type: ignore[attr-defined]
-                    "P0 撤单消息 outbox 行 command_type 非 CANCEL，丢弃不执行"
-                    " outbox_id=%s row_command_type=%s",
-                    outbox_id,
-                    row.command_type,
-                )
-                continue
-            if account_id is None:
-                logger.warning(  # type: ignore[attr-defined]
-                    "撤单 outbox 缺少 account_id，已拒绝 outbox_id=%s", outbox_id
-                )
-                continue
-            await _consume_cancel_outbox(
-                row=row,
-                router=router,
-                bus=bus,
-                logger=logger,
-                account_id=int(account_id),
-                actor=actor,
-                reason=reason,
+        if outbox_id is None:
+            logger.error(  # type: ignore[attr-defined]
+                "P0 收到无 outbox_id 的旧撤单指令（O4-D 已退役 legacy 路径），"
+                "丢弃不执行 payload=%s",
+                payload,
             )
             continue
-
-        order_id = str(payload.get("order_id") or "").strip()
-        if not order_id:
-            logger.warning("撤单请求缺少 order_id，已丢弃: %s", payload)  # type: ignore[attr-defined]
+        if str(payload.get("command_type") or "") != CANCEL_COMMAND_TYPE:
+            logger.error(  # type: ignore[attr-defined]
+                "P0 撤单消息带 outbox_id 但 command_type 非 CANCEL，丢弃"
+                " outbox_id=%s",
+                outbox_id,
+            )
             continue
         if dry_run:
-            logger.info("[dry-run] 不下发撤单: order_id=%s account=%s", order_id, account_id)  # type: ignore[attr-defined]
+            logger.info(  # type: ignore[attr-defined]
+                "[dry-run] 不下发撤单 outbox: outbox_id=%s", outbox_id
+            )
             continue
-        logger.info("执行撤单: order_id=%s account=%s actor=%s", order_id, account_id, actor)  # type: ignore[attr-defined]
         try:
-            result = await router.cancel(order_id, account_id, actor=actor, reason=reason)  # type: ignore[attr-defined]
-        except Exception as exc:  # noqa: BLE001 - 单笔撤单失败不拖垮出口
-            logger.warning("撤单失败 order_id=%s account=%s: %s", order_id, account_id, exc)  # type: ignore[attr-defined]
-            await _record_cancel_result(
-                {
-                    "order_id": order_id,
-                    "account_id": account_id,
-                    "result": "failed",
-                    "error": str(exc),
-                    "actor": actor,
-                    "reason": reason,
-                    "source": "trade.order.cancel",
-                },
-                logger,
-            )
-            await _publish_status(
-                bus,
-                {
-                    "order_id": order_id,
-                    "account_id": account_id,
-                    "status": "ERROR",
-                    "msg": f"撤单失败：{exc}",
-                },
+            row = await get_outbox(outbox_id)
+        except Exception as exc:  # noqa: BLE001 - 读行失败属暂态，等重发
+            logger.error(  # type: ignore[attr-defined]
+                "撤单 outbox 行读取失败（本消息丢弃，等重发）outbox_id=%s: %s",
+                outbox_id,
+                exc,
             )
             continue
-        terminal = bool(result.get("already_terminal"))
-        resolved_account = result.get("account_id") or account_id
-        status = str(result.get("status") or ("CANCELLED" if terminal else "CANCEL_REQUESTED"))
-        await _record_cancel_result(
-            {
-                "order_id": order_id,
-                "account_id": resolved_account,
-                "result": "already_terminal" if terminal else "accepted",
-                "status": status,
-                "order_ref": result.get("order_ref"),
-                "front_id": result.get("front_id"),
-                "session_id": result.get("session_id"),
-                "actor": actor,
-                "reason": reason,
-                "source": "trade.order.cancel",
-            },
-            logger,
-        )
-        await _publish_status(
-            bus,
-            {
-                "order_id": order_id,
-                "account_id": resolved_account,
-                "status": status,
-                "already_terminal": terminal,
-                "msg": (
-                    f"订单已是终态 {status}，无需撤单"
-                    if terminal
-                    else "撤单请求已下发，等待柜台终态 CANCELLED"
-                ),
-            },
-        )
-        logger.info(  # type: ignore[attr-defined]
-            "撤单请求已处理: order_id=%s account=%s status=%s",
-            order_id,
-            resolved_account,
-            status,
+        if row is None:
+            logger.error(  # type: ignore[attr-defined]
+                "P0 收到撤单 outbox_id 但行不存在，丢弃不猜 outbox_id=%s",
+                outbox_id,
+            )
+            continue
+        # 一般项 #2（防误路由）：payload.command_type 可伪造/与 DB 行不一致，
+        # 读到行后必须以 DB ``command_type`` 为准；ORDER 行进入撤单分支会被
+        # ``_consume_cancel_outbox`` 误置 REJECTED，故按毒消息丢弃，不改行状态。
+        if str(row.command_type or "") != CANCEL_COMMAND_TYPE:
+            logger.error(  # type: ignore[attr-defined]
+                "P0 撤单消息 outbox 行 command_type 非 CANCEL，丢弃不执行"
+                " outbox_id=%s row_command_type=%s",
+                outbox_id,
+                row.command_type,
+            )
+            continue
+        if account_id is None:
+            logger.warning(  # type: ignore[attr-defined]
+                "撤单 outbox 缺少 account_id，已拒绝 outbox_id=%s", outbox_id
+            )
+            continue
+        await _consume_cancel_outbox(
+            row=row,
+            router=router,
+            bus=bus,
+            logger=logger,
+            account_id=int(account_id),
+            actor=actor,
+            reason=reason,
         )
 
 
@@ -3844,22 +3561,21 @@ class TradeGateway(ProcessBase):
                     ),
                 ]
             )
-            # O1-C：outbox 投递器与订单消费并行（仅总开关开启时启动）。
+            # O1-C/O4-D：outbox 投递器与订单消费并行；O4-D 硬切后永远启动。
             # 不新增进程；gateway 离线期间 outbox 行由 DB 保留，重启后补发。
             # 放在启动预检之后，避免 DB/Redis 未就绪时刷投递错误。
-            if settings.order_outbox_enabled:
-                tasks.append(
-                    asyncio.create_task(
-                        outbox_dispatch_loop(
-                            publish=bus.publish_order_command,
-                            publish_cancel=bus.publish_order_cancel,
-                            stop=self._stop,
-                            lease_owner=f"trade_gateway-{uuid4().hex[:8]}",
-                            logger=self.logger,
-                        ),
-                        name="outbox-dispatch",
-                    )
+            tasks.append(
+                asyncio.create_task(
+                    outbox_dispatch_loop(
+                        publish=bus.publish_order_command,
+                        publish_cancel=bus.publish_order_cancel,
+                        stop=self._stop,
+                        lease_owner=f"trade_gateway-{uuid4().hex[:8]}",
+                        logger=self.logger,
+                    ),
+                    name="outbox-dispatch",
                 )
+            )
             _done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in pending:
                 task.cancel()
@@ -5178,10 +4894,8 @@ class TradeGateway(ProcessBase):
     async def _manual_close_loop(self, sessions: dict[int, GatewaySession]) -> None:
         """人工平仓任务执行器（独立协程；不阻塞订单消费/对账/保护单）。
 
-        ``manual_close_async_enabled`` 是旧端点 ``POST /trading/orders`` 的
-        切换开关（F10-C 使用），不是执行器开关：任务一旦经
-        ``/trading/close-tasks`` 创建，就必须有人推进，否则 F10-C 回滚时
-        已受理任务会永久停在 PENDING。
+        任务一旦经 ``/trading/close-tasks`` 创建，就必须有人推进，否则会
+        永久停在 PENDING。
         """
         runner = ManualCloseRunner(
             sessions,

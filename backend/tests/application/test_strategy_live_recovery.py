@@ -300,11 +300,6 @@ def _order_row(
 
 
 async def test_recovery_cancels_pending_without_publishing(recovery_db) -> None:
-    published: list[dict[str, object]] = []
-
-    async def publish(payload: dict[str, object]) -> None:
-        published.append(payload)
-
     async with recovery_db.session() as session:
         session.add(_intent(intent_id="i-pending", status="PENDING"))
     async with recovery_db.session() as session:
@@ -312,11 +307,9 @@ async def test_recovery_cancels_pending_without_publishing(recovery_db) -> None:
             session,
             instance_id="si-recovery",
             account_id=7,
-            publish_cancel=publish,
         )
     assert report.cancelled_pending == 1
     assert report.can_trade is True
-    assert published == []
     async with recovery_db.session() as session:
         row = (
             await session.execute(
@@ -339,11 +332,6 @@ async def test_recovery_cancels_pending_without_publishing(recovery_db) -> None:
 
 async def test_recovery_ignores_other_account_intents(recovery_db) -> None:
     """P0：恢复只收敛当前绑定账号；其它账号的 intent/订单不得撤单/收敛。"""
-    published: list[dict[str, object]] = []
-
-    async def publish(payload: dict[str, object]) -> None:
-        published.append(payload)
-
     async with recovery_db.session() as session:
         session.add(
             _intent(
@@ -372,11 +360,9 @@ async def test_recovery_ignores_other_account_intents(recovery_db) -> None:
             session,
             instance_id="si-recovery",
             account_id=7,
-            publish_cancel=publish,
         )
     assert report.can_trade is True
     assert report.unknown == 0
-    assert published == []
     async with recovery_db.session() as session:
         rows = (
             await session.execute(
@@ -392,11 +378,6 @@ async def test_recovery_ignores_other_account_intents(recovery_db) -> None:
 
 async def test_recovery_null_account_intent_fail_closed(recovery_db) -> None:
     """P0：历史 intent 没有 account_id → 不收敛、不撤单，但阻断恢复开仓。"""
-    published: list[dict[str, object]] = []
-
-    async def publish(payload: dict[str, object]) -> None:
-        published.append(payload)
-
     async with recovery_db.session() as session:
         session.add(
             _intent(
@@ -414,12 +395,10 @@ async def test_recovery_null_account_intent_fail_closed(recovery_db) -> None:
             session,
             instance_id="si-recovery",
             account_id=7,
-            publish_cancel=publish,
         )
     assert report.unknown == 1
     assert report.can_trade is False
     assert "i-null" in report.unresolved_intents
-    assert published == []
     async with recovery_db.session() as session:
         row = (
             await session.execute(
@@ -452,11 +431,6 @@ async def test_recovery_converges_terminal_order(recovery_db) -> None:
 
 
 async def test_recovery_cancels_active_order_and_stays_unknown(recovery_db) -> None:
-    published: list[dict[str, object]] = []
-
-    async def publish(payload: dict[str, object]) -> None:
-        published.append(payload)
-
     async with recovery_db.session() as session:
         session.add(
             _intent(intent_id="i-active", status="EXECUTING", order_ids="o-active")
@@ -469,19 +443,24 @@ async def test_recovery_cancels_active_order_and_stays_unknown(recovery_db) -> N
             session,
             instance_id="si-recovery",
             account_id=7,
-            publish_cancel=publish,
         )
     assert report.unknown == 1
     assert report.can_trade is False
-    assert published == [
-        {
-            "order_id": "o-active",
-            "account_id": 7,
-            "actor": "system",
-            "reason": recovery.RESTART_RECOVERY_REASON,
-        }
-    ]
     async with recovery_db.session() as session:
+        cancel_rows = list(
+            (
+                await session.execute(
+                    select(OrderOutbox).where(
+                        OrderOutbox.target_order_id == "o-active"
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(cancel_rows) == 1
+        assert cancel_rows[0].command_type == "CANCEL"
+        assert cancel_rows[0].account_id == 7
         row = (
             await session.execute(
                 select(StrategyOrderIntent).where(
@@ -834,20 +813,9 @@ async def test_recovery_close_filled_reduces_ownership(recovery_db) -> None:
 # ---------------------------------------------------------------- O4-A 撤单 outbox
 
 
-def _enable_cancel_outbox(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(recovery.settings, "order_outbox_enabled", True)
-    monkeypatch.setattr(recovery.settings, "outbox_cancel_enabled", True)
-
-
 async def test_recovery_writes_cancel_outbox_in_same_transaction(
-    recovery_db, monkeypatch: pytest.MonkeyPatch
+    recovery_db,
 ) -> None:
-    _enable_cancel_outbox(monkeypatch)
-    published: list[dict[str, object]] = []
-
-    async def publish(payload: dict[str, object]) -> None:
-        published.append(payload)
-
     async with recovery_db.session() as session:
         session.add(
             _intent(
@@ -864,12 +832,10 @@ async def test_recovery_writes_cancel_outbox_in_same_transaction(
             session,
             instance_id="si-recovery",
             account_id=7,
-            publish_cancel=publish,
         )
 
     assert report.unknown == 1
-    # 开关开启时不再事务内 direct publish（INV-O4A-7）。
-    assert published == []
+    # O4-D 硬切后撤单只写 outbox，不在事务内 direct publish（INV-O4A-7）。
     async with recovery_db.session() as session:
         rows = list(
             (
@@ -901,9 +867,8 @@ async def test_recovery_writes_cancel_outbox_in_same_transaction(
 
 
 async def test_recovery_cancel_outbox_rolls_back_with_transaction(
-    recovery_db, monkeypatch: pytest.MonkeyPatch
+    recovery_db,
 ) -> None:
-    _enable_cancel_outbox(monkeypatch)
     async with recovery_db.session() as session:
         session.add(
             _intent(

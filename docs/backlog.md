@@ -148,21 +148,21 @@
 
 ### 1.6 交易指令 DB outbox（O1，2026-11-22）
 
-> 目标：手动/策略交易指令不再只靠 Redis Pub/Sub；DB outbox + ack/重试/幂等。设计页 `docs/agents/order-outbox-design.md`。开关 `ORDER_OUTBOX_ENABLED` 默认 false，当前生产行为不变。
+> 目标：手动/策略交易指令不再只靠 Redis Pub/Sub；DB outbox + ack/重试/幂等。设计页 `docs/agents/order-outbox-design.md`。**O4-D 已硬切：分层开关全部删除，手动/策略/撤单/amend 只走 outbox；F-10/roll/保护单为永久例外。**
 
 | ID | 项 | 状态 | owner | 触发/下一步 |
 |---|---|---|---|---|
 | O1-A/B/C | `order_outbox` 表/迁移/服务；手动 OPEN 单腿同事务写 outbox；trade_gateway dispatcher/ack/重试/过期/重复抑制 | **DONE（离线；reviewer 复审通过 + test 验收通过）** | backend | 证据 `backend/data/acceptance/20261122/o1-abc-*`；未启用，旧路径保持 |
 | O1-D | outbox summary/list/detail、healthz 摘要、鉴权/脱敏/降级 | **DONE（离线；test 验收通过）** | backend/test | 证据 `20261122/o1d-o2-o4-offline`；告警/重放/保留清理仍在 O3 |
-| O2-A/B | 策略单同事务 outbox + ownership；停止/重启取消、intent 门控、终态回灌 | **DONE（离线；reviewer 复审通过）** | backend | 开关 `OUTBOX_STRATEGY_ENABLED` 默认 false；真实策略成交 T3 待开盘 |
-| O4-A/B/C | 撤单 outbox；`client_request_id`；旧 CLOSE 退役开关 | **DONE（离线；reviewer 通过）** | backend | `OUTBOX_CANCEL_ENABLED` 默认 false；真实撤单 T3 待开盘 |
-| O4-D | 删除旧 direct publish/legacy consume/旧 CLOSE 代码；grep 门禁 | **OPEN** | backend | 必须等 outbox 启用并稳定；当前旧路径是回滚路径 |
+| O2-A/B | 策略单同事务 outbox + ownership；停止/重启取消、intent 门控、终态回灌 | **DONE（硬切；reviewer 复审通过）** | backend | 真实策略 T3：已出单 SUBMITTED；成交/ownership 仍待验证 |
+| O4-A/B/C | 撤单 outbox；`client_request_id`；旧 CLOSE 409；amend 两腿 outbox | **DONE（硬切；reviewer 通过）** | backend | 真实撤单/amend T3 已过；策略成交/ownership 仍待验证 |
+| O4-D | 删除旧 direct publish/legacy consume/旧 CLOSE/全部分层开关；grep 门禁 | **DONE（硬切；reviewer 通过）** | backend | 旧开关 grep 0；R1/R0 门禁待跑 |
 | O4-P1 | O4 review 一般项（409 审计、CANCEL 回执 status 口径、迁移表缺失 fail-closed、指纹 Decimal 归一化等） | **OPEN** | backend | 后续批次；不阻塞 O4-A/B/C |
 | O1-P1 | O1-A review 一般项（迁移可重入校验、`requeue(force)` 语义、`last_ack_at`、配置下限、payload 字段冲突等） | **OPEN** | backend | 后续批次；不阻塞 O1-A/B/C |
 | REDIS-P1 | Redis 停机维护后 md_gateway 可能不自愈 | **OPEN** | ops/backend | 显式 restart md_gateway + 查 `autotrade:proc:md_gateway:hb`；见 `ops.md` 重复劳动预警 |
-| OUTBOX-DEPLOY | 重启 api_dashboard/trade_gateway/strategy_core 加载新代码；SIM 启用观察；提交前 R0 | **OPEN** | ops/test | 开关关闭重启无行为变化；真实 T3 待开盘；R0/commit 需授权 |
+| OUTBOX-DEPLOY | 硬切代码已按 producer→gateway 重启；R0 3555 passed；待下一交易时段做硬切后 T3 | **PARTIAL** | ops/test | 00:30 手动 OPEN 被 `QUOTE_UNAVAILABLE` fail-closed（rb 夜盘已收，无订单）；下一开盘复测手动 OPEN/amend |
 
-> **旧路径清理原则**：`ORDER_OUTBOX_ENABLED` 真正启用并稳定前，旧 direct publish、无 `outbox_id` 消费路径、F-10/roll 等不得删除——当前仍是生产/回滚路径。O2/O4 迁移完成并验证后再删，避免“新路径未生效、旧路径已拆”的断链。
+> **硬切后边界**：旧 direct publish/legacy consume/旧 CLOSE 已删除；F-10 `manual_close_runner`、`roll_executor`、保护单触发为永久例外（DB 任务/直接执行）。不得新增交易 Pub/Sub 发布点；新交易动作只能走 outbox 或 DB 任务。
 
 ## 2. P2 优化（不阻塞主账本）
 

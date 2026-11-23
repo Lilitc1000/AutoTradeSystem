@@ -2,7 +2,7 @@
 
 边界（docs/agents/order-outbox-design.md §11.2 / §15.2）：
 - **只读**：本路由不修改 outbox 行、不触发重放/清理/投递，也不读取开关
-  ``ORDER_OUTBOX_ENABLED``；
+  O4-D 硬切后的唯一 outbox 观测入口；
 - 鉴权：``summary`` / 列表仅 admin（``require_admin`` 显式校验，直调路由
   函数同样生效）；详情 owner/admin，
   普通用户只能看到自有 ``trade_accounts.owner_id`` 名下账号的行，越权与

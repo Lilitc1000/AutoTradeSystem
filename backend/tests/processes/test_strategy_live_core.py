@@ -228,18 +228,16 @@ async def test_live_instance_without_binding_is_rejected(
 
 
 class _FakeBus:
+    """只提供 bar/trade 订阅；O4-D 硬切后父进程不再持有报单发布通道。"""
+
     def __init__(self, payloads: list[dict[str, object]]) -> None:
         self._payloads = payloads
-        self.published: list[dict[str, object]] = []
 
     async def subscribe(
         self, *_channels: str
     ) -> AsyncIterator[tuple[str, dict[str, object]]]:
         for payload in self._payloads:
             yield "md.bar.rb", payload
-
-    async def publish_order_command(self, payload: dict[str, object]) -> None:
-        self.published.append(payload)
 
 
 def _live_plan() -> dict[str, object]:
@@ -346,9 +344,16 @@ async def test_live_bar_loop_persists_before_publish(
     )
     supervisor = strategy_core.StrategySupervisor()
     calls: list[str] = []
+    outbox_plans: list[strategy_core.LiveOutboxPlan | None] = []
 
-    async def fake_flush(_runtime: object, _live_instance: LiveInstance) -> None:
+    async def fake_flush(
+        _runtime: object,
+        _live_instance: LiveInstance,
+        *,
+        outbox: strategy_core.LiveOutboxPlan | None = None,
+    ) -> None:
         calls.append("flush")
+        outbox_plans.append(outbox)
 
     async def fake_account(*_args: object, **_kwargs: object) -> None:
         return None
@@ -365,12 +370,15 @@ async def test_live_bar_loop_persists_before_publish(
     runtime.enable_live()
     await supervisor._consume_live_bars(runtime, live, bus)  # type: ignore[arg-type]
 
-    assert bus.published, "执行 bar 应发布 trade.order"
-    payload = bus.published[0]
+    # O4-D：执行 bar 只交出 outbox 计划（由 dispatcher 投递），父进程不直发。
+    assert outbox_plans and outbox_plans[-1] is not None
+    plan = outbox_plans[-1]
+    assert plan is not None and plan.legs, "执行 bar 应写入 outbox 计划"
+    payload = plan.legs[0].payload
     assert payload["signal_id"]
     assert payload["offset"] == "OPEN"
     assert payload["limit_price"] == "3502"
-    # 信号 bar 一次 flush，执行 bar 在发布前再 flush。
+    # 信号 bar 一次 flush，执行 bar 在交出 outbox 前再 flush。
     assert len(calls) >= 2
 
 
@@ -402,24 +410,16 @@ def _allow_ownership(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class _OrderBus:
-    """按给定 (channel, payload) 序列产出的总线；记录发布报单。"""
+    """按给定 (channel, payload) 序列产出的总线（只订阅，无报单发布通道）。"""
 
     def __init__(self, messages: list[tuple[str, dict[str, object]]]) -> None:
         self._messages = messages
-        self.published: list[dict[str, object]] = []
-        self.cancels: list[dict[str, object]] = []
 
     async def subscribe(
         self, *_channels: str
     ) -> AsyncIterator[tuple[str, dict[str, object]]]:
         for channel, payload in self._messages:
             yield channel, payload
-
-    async def publish_order_command(self, payload: dict[str, object]) -> None:
-        self.published.append(payload)
-
-    async def publish_order_cancel(self, payload: dict[str, object]) -> None:
-        self.cancels.append(payload)
 
 
 class _FakeRuntime:
@@ -549,66 +549,28 @@ async def test_shfe_close_snapshot_missing_fails_closed_without_order(
     async def fake_snapshot(_account_id: int | None) -> BrokerPositionSnapshot:
         return BrokerPositionSnapshot([], "missing", detail="no snapshot")
 
-    async def fake_flush(*_args: object, **_kwargs: object) -> None:
-        return None
+    plans: list[strategy_core.LiveOutboxPlan | None] = []
+
+    async def spy_flush(
+        *_args: object,
+        outbox: strategy_core.LiveOutboxPlan | None = None,
+        **_kwargs: object,
+    ) -> None:
+        plans.append(outbox)
 
     monkeypatch.setattr(strategy_core, "read_broker_positions", fake_snapshot)
-    bus = _OrderBus([])
     runtime = _FakeRuntime()
     supervisor = strategy_core.StrategySupervisor()
-    monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
+    monkeypatch.setattr(supervisor, "_flush_live", spy_flush)
     await supervisor._publish_live_intents(
-        bus, runtime, _live(), (_close_intent(),), Decimal("3500")  # type: ignore[arg-type]
+        runtime, _live(), (_close_intent(),), Decimal("3500")  # type: ignore[arg-type]
     )
     assert runtime.cancelled == [
         ("key-close-1", "CLOSE_POSITION_SNAPSHOT_MISSING")
     ]
-    assert bus.published == []
-
-
-async def test_shfe_close_splits_yesterday_and_today_before_publish(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """P0-2：快照可用时按今昨拆两条报单，并登记两个 order_id。"""
-    from futures_trading.trading.application.broker_position_snapshot import (
-        BrokerPositionSnapshot,
-    )
-    from futures_trading.trading.application.projections import DerivedPosition
-
-    position = DerivedPosition(
-        instance_id="broker",
-        contract="rb2510",
-        symbol="rb",
-        direction="LONG",
-        quantity=Decimal("2"),
-        today_quantity=Decimal("1"),
-        yesterday_quantity=Decimal("1"),
-        avg_price=None,
-    )
-
-    async def fake_snapshot(_account_id: int | None) -> BrokerPositionSnapshot:
-        return BrokerPositionSnapshot([position], "ok")
-
-    async def fake_flush(*_args: object, **_kwargs: object) -> None:
-        return None
-
-    monkeypatch.setattr(strategy_core, "read_broker_positions", fake_snapshot)
-    bus = _OrderBus([])
-    runtime = _FakeRuntime()
-    supervisor = strategy_core.StrategySupervisor()
-    monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
-    await supervisor._publish_live_intents(
-        bus, runtime, _live(), (_close_intent(),), Decimal("3500")  # type: ignore[arg-type]
-    )
-    offsets = [payload["offset"] for payload in bus.published]
-    assert offsets == ["CLOSE_YESTERDAY", "CLOSE_TODAY"]
-    assert [payload["direction"] for payload in bus.published] == ["SHORT", "SHORT"]
-    assert [payload["quantity"] for payload in bus.published] == ["1", "1"]
-    assert runtime.cancelled == []
-    assert len(runtime.attached) == 2
-    assert {order_id for _key, order_id in runtime.attached} == {
-        f"si-live-loop-{payload['idempotency_key']}" for payload in bus.published
-    }
+    # 快照缺失时没有任何腿交给 outbox（计划为空，不 direct publish）。
+    assert plans and plans[-1] is not None
+    assert plans[-1].legs == ()
 
 
 async def test_skipped_intent_is_cancelled_without_order_or_attach(
@@ -618,9 +580,14 @@ async def test_skipped_intent_is_cancelled_without_order_or_attach(
     from dataclasses import replace
 
     audited: list[tuple[str, str, dict[str, object]]] = []
+    plans: list[strategy_core.LiveOutboxPlan | None] = []
 
-    async def fake_flush(*_args: object, **_kwargs: object) -> None:
-        return None
+    async def fake_flush(
+        *_args: object,
+        outbox: strategy_core.LiveOutboxPlan | None = None,
+        **_kwargs: object,
+    ) -> None:
+        plans.append(outbox)
 
     async def fake_audit(
         action: str, actor: str, detail: dict[str, object]
@@ -628,14 +595,12 @@ async def test_skipped_intent_is_cancelled_without_order_or_attach(
         audited.append((action, actor, detail))
 
     monkeypatch.setattr(strategy_core, "record_audit", fake_audit)
-    bus = _OrderBus([])
     runtime = _FakeRuntime()
     supervisor = strategy_core.StrategySupervisor()
     monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
     # 非 SHFE 平仓走单条 payload，避免依赖柜台持仓快照。
     close = replace(_close_intent(), symbol="m", contract="m2510")
     await supervisor._publish_live_intents(
-        bus,
         runtime,
         _live(),
         (close,),
@@ -643,7 +608,9 @@ async def test_skipped_intent_is_cancelled_without_order_or_attach(
         skipped={"key-close-1"},
     )
 
-    assert bus.published == []
+    # 被跳过的 intent 不产生任何 outbox 腿。
+    assert plans and plans[-1] is not None
+    assert plans[-1].legs == ()
     assert runtime.attached == []
     assert runtime.cancelled == [("key-close-1", "ACTIVE_CLOSE_CONFLICT")]
     assert audited == [
@@ -1361,6 +1328,14 @@ async def test_flush_is_serialized_per_instance(
     monkeypatch.setattr(strategy_core, "persist_symbol_states", slow_persist)
     monkeypatch.setattr(strategy_core, "persist_ownership", slow_persist)
     monkeypatch.setattr(strategy_core, "persist_runtime_progress", slow_persist)
+
+    async def no_cancel(*_args: object, **_kwargs: object) -> int:
+        return 0
+
+    # O4-D：flush 内会收敛已终态 intent 的 outbox；本用例只需验证锁串行。
+    monkeypatch.setattr(
+        strategy_core, "cancel_outbox_for_terminal_intents", no_cancel
+    )
     monkeypatch.setattr(strategy_core, "heartbeat", fake_heartbeat)
     supervisor = strategy_core.StrategySupervisor()
     await asyncio.gather(
@@ -1533,7 +1508,6 @@ async def test_code_worker_returns_actions_without_publish_channel(
     )
     spec = _code_spec("si-code-worker")
     runtime = create_live_runtime(spec, bars={})
-    bus = _FakeBus([])
     await runtime.start_code_sandbox()
     sandbox = _FakeCodeSandbox.instances[-1]
     signal = Bar(
@@ -1555,14 +1529,13 @@ async def test_code_worker_returns_actions_without_publish_channel(
     # 请求只含行情与只读上下文；worker 侧没有总线/凭证，不能自行发布报单。
     assert set(sandbox.requests[0]) == {"type", "rule_id", "symbol", "bar", "context"}
     assert not hasattr(sandbox, "publish_order_command")
-    assert bus.published == []
     assert len(runtime.intents) == 1
 
 
-async def test_code_sandbox_parent_publishes_trade_order_after_flush(
+async def test_code_sandbox_parent_enqueues_trade_order_after_flush(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """父进程在落库后发布 trade.order：worker 请求期间 bus 始终为空。"""
+    """父进程在落库后交出 outbox 计划：worker 请求期间无发布通道（O4-D）。"""
     _FakeCodeSandbox.instances.clear()
     monkeypatch.setattr(
         strategy_live_runtime, "SandboxProcess", _FakeCodeSandbox
@@ -1607,10 +1580,15 @@ async def test_code_sandbox_parent_publishes_trade_order_after_flush(
         capital_slice=Decimal("1000000"),
     )
     supervisor = strategy_core.StrategySupervisor()
-    published_at_flush: list[int] = []
+    flushed_plans: list[strategy_core.LiveOutboxPlan | None] = []
 
-    async def fake_flush(_runtime: object, _live_instance: LiveInstance) -> None:
-        published_at_flush.append(len(bus.published))
+    async def fake_flush(
+        _runtime: object,
+        _live_instance: LiveInstance,
+        *,
+        outbox: strategy_core.LiveOutboxPlan | None = None,
+    ) -> None:
+        flushed_plans.append(outbox)
 
     async def fake_account(*_args: object, **_kwargs: object) -> None:
         return None
@@ -1634,14 +1612,17 @@ async def test_code_sandbox_parent_publishes_trade_order_after_flush(
         await runtime.stop_code_sandbox()
 
     assert sandbox.requests, "CODE 信号必须在 worker 内执行"
-    # 每次 flush（落库）时尚未发布任何报单；发布只能来自父进程 _publish_live_intents。
-    assert published_at_flush and max(published_at_flush) == 0
-    assert len(bus.published) == 1
-    payload = bus.published[0]
+    # O4-D：父亲只在落库事务里交出 outbox 计划，worker 侧始终无发布通道。
+    assert not hasattr(sandbox, "publish_order_command")
+    plans_with_legs = [
+        plan for plan in flushed_plans if plan is not None and plan.legs
+    ]
+    assert len(plans_with_legs) == 1
+    payload = plans_with_legs[0].legs[0].payload
     assert payload["signal_id"]
     assert payload["offset"] == "OPEN"
     assert payload["limit_price"] == "3502"
-    # C3 P0：保护单参数必须随报单发布，而不是停在 runtime 内存。
+    # C3 P0：保护单参数必须随报单进入 outbox，而不是停在 runtime 内存。
     assert payload["stop_loss_price"] == "3400"
     assert payload["take_profit_price"] == "3600"
 
@@ -1862,77 +1843,6 @@ def _open_intent() -> LiveIntent:
     )
 
 
-async def test_open_publish_blocked_when_symbol_owned_by_other_instance(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """发单前 ownership 占位冲突：后到 OPEN 取消且绝不发布 trade.order。"""
-    audits: list[tuple[str, dict[str, object]]] = []
-
-    async def fake_reserve(
-        _session: object, reservations: object
-    ) -> set[str]:
-        return {item.intent_key for item in reservations}  # type: ignore[attr-defined]
-
-    async def fake_audit(action: str, _actor: str, detail: dict[str, object]) -> None:
-        audits.append((action, detail))
-
-    async def fake_flush(*_args: object, **_kwargs: object) -> set[str]:
-        return set()
-
-    monkeypatch.setattr(strategy_core, "database", _FakeDatabase())
-    monkeypatch.setattr(strategy_core, "reserve_open_ownership", fake_reserve)
-    monkeypatch.setattr(strategy_core, "record_audit", fake_audit)
-    supervisor = strategy_core.StrategySupervisor()
-    monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
-    bus = _OrderBus([])
-    runtime = _FakeRuntime()
-
-    await supervisor._publish_live_intents(
-        bus, runtime, _live(), (_open_intent(),), Decimal("3500")  # type: ignore[arg-type]
-    )
-
-    assert runtime.cancelled == [("key-open-1", "OWNERSHIP_CONFLICT")]
-    assert runtime.attached == []
-    assert bus.published == []
-    assert [item[0] for item in audits] == ["strategy.ownership_conflict_skipped"]
-    assert audits[0][1]["published"] is False
-
-
-async def test_open_publish_fails_closed_when_precheck_errors(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """预检/占位自身异常必须 fail-closed：本批 OPEN 不发单并写审计。"""
-    audits: list[str] = []
-
-    async def broken_reserve(_session: object, _items: object) -> set[str]:
-        raise RuntimeError("pg unavailable")
-
-    async def fake_audit(action: str, _actor: str, _detail: dict[str, object]) -> None:
-        audits.append(action)
-
-    async def fake_flush(*_args: object, **_kwargs: object) -> set[str]:
-        return set()
-
-    monkeypatch.setattr(strategy_core, "database", _FakeDatabase())
-    monkeypatch.setattr(strategy_core, "reserve_open_ownership", broken_reserve)
-    monkeypatch.setattr(strategy_core, "record_audit", fake_audit)
-    supervisor = strategy_core.StrategySupervisor()
-    monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
-    bus = _OrderBus([])
-    runtime = _FakeRuntime()
-
-    await supervisor._publish_live_intents(
-        bus, runtime, _live(), (_open_intent(),), Decimal("3500")  # type: ignore[arg-type]
-    )
-
-    assert runtime.cancelled == [("key-open-1", "OWNERSHIP_CONFLICT")]
-    assert bus.published == []
-    assert audits == [
-        "strategy.ownership_precheck_failed",
-        "strategy.ownership_conflict_skipped",
-    ]
-
-
 async def test_sim_recovery_checks_ownership_against_broker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2006,9 +1916,7 @@ async def test_recovery_diff_keeps_reduce_only(
     monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
     runtime = _recovering_runtime()
 
-    await supervisor._retry_live_recovery(
-        runtime, _live(), _OrderBus([])  # type: ignore[arg-type]
-    )
+    await supervisor._retry_live_recovery(runtime, _live())  # type: ignore[arg-type]
 
     assert runtime.recovering is True  # type: ignore[attr-defined]
 
@@ -2047,9 +1955,7 @@ async def test_recovery_completes_only_when_consistent(
     monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
     runtime = _recovering_runtime()
 
-    await supervisor._retry_live_recovery(
-        runtime, _live(), _OrderBus([])  # type: ignore[arg-type]
-    )
+    await supervisor._retry_live_recovery(runtime, _live())  # type: ignore[arg-type]
 
     assert runtime.recovering is False  # type: ignore[attr-defined]
     assert audits == ["strategy.recovery_completed"]
@@ -2131,11 +2037,21 @@ async def _r235_consume(
     live: LiveInstance,
     bus: _FakeBus,
     persisted: list[dict[str, object]],
+    orders: list[dict[str, object]] | None = None,
 ) -> None:
-    """走生产 supervisor 消费路径：真实 runtime + 总线，落库用替身记录。"""
+    """走生产 supervisor 消费路径：真实 runtime + 总线，落库用替身记录。
+
+    ``orders`` 收集 flush 事务交给 outbox 的报单 payload（O4-D 后父进程不再
+    direct publish，只能从这里观察“允许发出的报单”）。
+    """
     supervisor = strategy_core.StrategySupervisor()
 
-    async def fake_flush(raw_runtime: object, _live: LiveInstance) -> set[str]:
+    async def fake_flush(
+        raw_runtime: object,
+        _live: LiveInstance,
+        *,
+        outbox: strategy_core.LiveOutboxPlan | None = None,
+    ) -> set[str]:
         drained = raw_runtime.drain_intents()  # type: ignore[attr-defined]
         persisted.extend(
             {
@@ -2145,6 +2061,8 @@ async def _r235_consume(
             }
             for intent in drained
         )
+        if orders is not None and outbox is not None:
+            orders.extend(leg.payload for leg in outbox.legs)
         return set()
 
     async def fake_account(*_args: object, **_kwargs: object) -> None:
@@ -2174,12 +2092,12 @@ async def _r235_started(spec: LiveRuntimeSpec) -> strategy_live_runtime.CodeLive
 
 @pytest.mark.skipif(shutil.which("bwrap") is None, reason="环境无 bwrap")
 class TestRealBwrapZeroTradeOrderBus:
-    """R-23.5 T3：真实 bwrap 下的恶意 CODE 不得发布 trade.order / intent。
+    """R-23.5 T3：真实 bwrap 下的恶意 CODE 不得产生 trade.order / intent。
 
     与 ``tests/application/test_strategy_live_runtime.py`` 的 5 个 bwrap 用例
     互补：这里不直接调 runtime，而是走生产 ``_consume_live_bars`` +
-    ``StrategySupervisor`` + 总线替身，断言**总线**（``publish_order_command``）
-    与落库 intent 均为零，避免只查 ``runtime.intents`` 列表造成的假绿。
+    ``StrategySupervisor`` + 总线替身，断言**交给 outbox 的报单**与落库
+    intent 均为零，避免只查 ``runtime.intents`` 列表造成的假绿。
     """
 
     PRIVATE_ACCESS_CODE = """
@@ -2259,12 +2177,11 @@ class B(Strategy):
             persisted: list[dict[str, object]] = []
             bus = _FakeBus([bar_to_payload(_r235_bar(15, _R235_BASE, "3500"))])
             # 即使 supervisor 继续消费，父进程 replay 加载同一源码也会被静态
-            # 门禁拒绝；总线与落库 intent 均必须为零。
+            # 门禁拒绝；落库 intent 与 outbox 报单均必须为零。
             with pytest.raises(SdkPrivateAccessError):
                 await _r235_consume(
                     monkeypatch, runtime, _r235_live(spec), bus, persisted
                 )
-            assert bus.published == []
             assert persisted == []
             assert runtime.intents == ()
         finally:
@@ -2290,10 +2207,9 @@ class B(Strategy):
         persisted: list[dict[str, object]] = []
         try:
             await _r235_consume(monkeypatch, runtime, _r235_live(spec), bus, persisted)
-            # 父进程复核 lots 后拒绝：无 intent 落库、无 trade.order 发布。
+            # 父进程复核 lots 后拒绝：无 intent 落库、无 outbox 报单。
             assert runtime.intents == ()
             assert persisted == []
-            assert bus.published == []
             rejected = [
                 event
                 for event in runtime.events
@@ -2324,11 +2240,19 @@ class B(Strategy):
             ]
         )
         first_persisted: list[dict[str, object]] = []
+        first_orders: list[dict[str, object]] = []
         try:
-            await _r235_consume(monkeypatch, runtime, live, first_bus, first_persisted)
-            # 规则 A 的合法开仓是唯一允许发布的一单。
-            assert len(first_bus.published) == 1
-            assert first_bus.published[0]["offset"] == "OPEN"
+            await _r235_consume(
+                monkeypatch,
+                runtime,
+                live,
+                first_bus,
+                first_persisted,
+                first_orders,
+            )
+            # 规则 A 的合法开仓是唯一允许进入 outbox 的一单。
+            assert len(first_orders) == 1
+            assert first_orders[0]["offset"] == "OPEN"
             assert {item["rule_id"] for item in first_persisted} == {"s1"}
 
             second_bus = _FakeBus(
@@ -2342,10 +2266,16 @@ class B(Strategy):
                 ]
             )
             second_persisted: list[dict[str, object]] = []
+            second_orders: list[dict[str, object]] = []
             await _r235_consume(
-                monkeypatch, runtime, live, second_bus, second_persisted
+                monkeypatch,
+                runtime,
+                live,
+                second_bus,
+                second_persisted,
+                second_orders,
             )
-            assert second_bus.published == []
+            assert second_orders == []
             assert [item for item in second_persisted if item["rule_id"] == "s2"] == []
             blocked = [
                 event
@@ -2379,9 +2309,17 @@ class B(Strategy):
             ]
         )
         first_persisted: list[dict[str, object]] = []
+        first_orders: list[dict[str, object]] = []
         try:
-            await _r235_consume(monkeypatch, runtime, live, first_bus, first_persisted)
-            assert len(first_bus.published) == 1
+            await _r235_consume(
+                monkeypatch,
+                runtime,
+                live,
+                first_bus,
+                first_persisted,
+                first_orders,
+            )
+            assert len(first_orders) == 1
             opens = [
                 intent
                 for intent in runtime.intents
@@ -2404,13 +2342,19 @@ class B(Strategy):
                 ]
             )
             second_persisted: list[dict[str, object]] = []
+            second_orders: list[dict[str, object]] = []
             await _r235_consume(
-                monkeypatch, runtime, live, second_bus, second_persisted
+                monkeypatch,
+                runtime,
+                live,
+                second_bus,
+                second_persisted,
+                second_orders,
             )
-            # 规则 B 的 CLOSE 被 NO_POSITION 拒绝：A 的归属不动、零发布。
+            # 规则 B 的 CLOSE 被 NO_POSITION 拒绝：A 的归属不动、零 outbox 报单。
             # 第二组 flush 只可能续写 A 已成交 intent 的状态（apply_fill 后
             # 尚未 drain），绝不能出现 B 的 intent。
-            assert second_bus.published == []
+            assert second_orders == []
             assert [item for item in second_persisted if item["rule_id"] == "s2"] == []
             assert runtime.ownership_view["rb"].rule_id == "s1"
             rejected = [

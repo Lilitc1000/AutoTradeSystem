@@ -1,7 +1,7 @@
 """O1-C：trade_gateway 消费 outbox 信封（真实 PG，假执行器/总线）。
 
 覆盖设计页 §7/§12.2：
-- 无 outbox_id 的旧消息完全走原路径；
+- 无 outbox_id 的旧消息一律丢弃（O4-D 硬切），不执行、不回执、不落订单；
 - 终态行只回执不执行；
 - 账号不一致/过期 → REJECTED 且不执行；
 - 业务拒绝（行情门）→ REJECTED 不无限重发；
@@ -187,9 +187,10 @@ def _logger() -> logging.Logger:
     return logging.getLogger("test-outbox-consumer")
 
 
-async def test_message_without_outbox_id_keeps_legacy_path(
+async def test_message_without_outbox_id_is_dropped(
     outbox_gateway_db: tuple[Database, int],
 ) -> None:
+    """O4-D：无 outbox_id 的旧指令一律丢弃，不执行、不回执、不落订单。"""
     db, account_id = outbox_gateway_db
     command = _command(account_id, signal_id="legacy-signal")
     payload = command_to_payload(command)  # type: ignore[arg-type]
@@ -204,9 +205,10 @@ async def test_message_without_outbox_id_keeps_legacy_path(
         reject=tg._reject_order,
     )
 
-    assert len(executor.calls) == 1
+    assert executor.calls == []
     statuses = [item for channel, item in bus.published if channel == "trade.order.status"]
-    assert [item["status"] for item in statuses] == ["FILLED"]
+    assert statuses == []
+    assert await _order_count(db) == 0
     async with db.session() as session:
         assert int(
             (await session.execute(select(func.count(OrderOutbox.id)))).scalar_one()

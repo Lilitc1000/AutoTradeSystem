@@ -15,7 +15,7 @@
   ``/healthz`` 抛异常（健康检查不得因 outbox 观测失败而失败）。
 
 本模块不被 producer/consumer/dispatcher 调用，也不读开关
-``ORDER_OUTBOX_ENABLED``——观测与是否启用 outbox 投递无关。
+O4-D 硬切后 outbox 为唯一交易指令投递路径；观测只读，不参与投递开关。
 """
 
 from __future__ import annotations

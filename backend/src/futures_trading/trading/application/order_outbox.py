@@ -9,8 +9,8 @@
 - 非终态行永不删除；``purge_terminal`` 只清理超过保留期的终态行；
 - 时间一律带时区（DB timestamptz / ``models.utc_now`` 口径），不做 +8 转换。
 
-本模块是 O1-A 骨架，不被任何现有下单路径调用（``ORDER_OUTBOX_ENABLED`` 默认
-false），因此不改变当前 producer/consumer 行为。
+本模块是手动 OPEN、策略单、撤单、amend 的唯一交易指令投递入口；O4-D 硬切后
+不存在分层开关或旧 direct publish 回退。F-10/roll/保护单为明确例外。
 """
 
 from __future__ import annotations

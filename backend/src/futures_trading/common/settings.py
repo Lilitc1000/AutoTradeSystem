@@ -102,10 +102,7 @@ class Settings(BaseSettings):
     # 仍以 TQ kline 为准，forming 只做展示、不落盘。
     ats_tick_forming: bool = False
 
-    # F-10 人工平仓异步任务（F10-A 只落契约；执行器 F10-B）。
-    # feature flag 默认关闭：旧端点 POST /api/trading/orders 仍走同步路径，
-    # F10-C 切换后由该开关回滚一个版本（设计 §7.4）。
-    manual_close_async_enabled: bool = False
+    # F-10 人工平仓异步任务（F10-A 落契约；执行器 F10-B）。
     # 同一任务真实失败（RETRYABLE）上限；WAIT/UNKNOWN 不计失败次数。
     manual_close_max_retryable_failures: int = 5
     # 总时限自创建起算，等待开盘/会话/网络恢复也计入（用户决策）。
@@ -117,17 +114,10 @@ class Settings(BaseSettings):
     manual_close_lease_seconds: int = 60
     manual_close_poll_seconds: int = 5
     manual_close_fill_snapshot_min_interval_seconds: float = 1.0
-    # O4-C：旧同步 CLOSE 分支退役开关（docs/agents/order-outbox-design.md §25）。
-    # true（默认）＝保持现状：POST /api/trading/orders 的 CLOSE/CLOSE_TODAY/
-    # CLOSE_YESTERDAY 走旧同步路径。false → 一律 409 LEGACY_CLOSE_DISABLED，
-    # 不写 audit/outbox、不 publish，引导走 F-10 /api/trading/close-tasks。
-    # 旧代码在 O4-D 前保留，可随时置 true 回滚。
-    manual_close_sync_legacy_enabled: bool = True
 
     # 交易指令 DB outbox（docs/agents/order-outbox-design.md §10.2）。
-    # 总开关默认关闭：O1-A 只建表/服务骨架，producer/dispatcher 接入在后续批次；
-    # 关闭时必须保持现有直接 publish 行为不变。
-    order_outbox_enabled: bool = False
+    # O4-D 硬切后不再有总开关/分层开关：手动单、策略单、撤单、amend 一律
+    # 同事务写 outbox，由 trade_gateway dispatcher 投递。以下只保留运行参数。
     outbox_poll_seconds: float = 1.0
     outbox_batch_size: int = 20
     outbox_lease_seconds: int = 30
@@ -140,16 +130,8 @@ class Settings(BaseSettings):
     outbox_retention_days: int = 30
     # 手工重放/手工指令的默认有效期（秒）。
     outbox_manual_ttl_seconds: int = 60
-    # O2-A：策略单分层层开关。仅当 order_outbox_enabled=true 时生效；
-    # true → 策略单在 _flush_live 同一事务写 order_outbox(source=STRATEGY)，
-    # 提交后不再 direct publish；false → 旧 publish 路径（设计 §22.7）。
-    outbox_strategy_enabled: bool = False
     # 策略指令有效期（秒），从生成时刻起算；迟到 bar 立即过期（设计 §22.7）。
     outbox_strategy_ttl_seconds: int = 60
-    # O4-A：撤单 outbox 分层开关。仅当 order_outbox_enabled=true 时生效；
-    # true → API/策略恢复撤单写 order_outbox(command_type=CANCEL) 且不直发；
-    # false → 旧 bus.publish_order_cancel 路径逐字节不变（设计 §22.7/§23）。
-    outbox_cancel_enabled: bool = False
     # 撤单指令有效期（秒）：撤单按 order_id 精确，迟到撤单不会误撤新单，
     # 长 TTL 只为清理陈旧意图（设计 §23.3）。
     outbox_cancel_ttl_seconds: int = 3600

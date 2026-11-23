@@ -1,8 +1,8 @@
 """交易指令 outbox 投递器（O1-C）：扫描、抢占、发布、超时回收。
 
 边界与不变量（docs/agents/order-outbox-design.md §6/§8/§10）：
-- 与 trade_gateway 同生命周期，由 ``TradeGateway._run`` 在开关
-  ``ORDER_OUTBOX_ENABLED`` 为 true 时启动独立协程；不新增进程；
+- 与 trade_gateway 同生命周期，由 ``TradeGateway._run`` 常驻启动独立协程；
+  不新增进程；
 - 每轮顺序固定：过期 → 回收失联 lease → ack 超时回收 → 抢占 → 发布；
   过期行绝不投递（INV-O6）；
 - 发布前校验 payload 与行字段同源（``outbox_id`` / ``idempotency_key`` /
