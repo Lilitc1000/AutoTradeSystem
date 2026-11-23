@@ -67,3 +67,13 @@ tests/application/test_backtest_cost_report.py
 
 tests/infrastructure/test_backtest_engine.py
 tests/application/test_strategy_backtest.py
+
+tests/application/test_order_outbox.py
+
+tests/application/test_order_outbox_cancel.py
+
+tests/application/test_order_outbox_dispatch.py
+
+tests/application/test_order_outbox_dispatch_cancel.py
+
+tests/application/test_order_outbox_observability.py

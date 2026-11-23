@@ -21,6 +21,7 @@ from sqlalchemy import (
     Index,
     Integer,
     Numeric,
+    SmallInteger,
     String,
     Text,
     UniqueConstraint,
@@ -1387,6 +1388,177 @@ class AuditLog(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
 
+# ---------------------------------------------------------------- 交易指令投递（DB Outbox）
+ORDER_OUTBOX_STATUSES = (
+    "PENDING",
+    "CLAIMED",
+    "PUBLISHED",
+    "ACKED",
+    "REJECTED",
+    "EXPIRED",
+    "CANCELLED",
+    "DEAD",
+)
+ORDER_OUTBOX_SOURCES = ("MANUAL", "STRATEGY", "ROLL", "MANUAL_CLOSE")
+# O4-A：outbox 承载的指令种类（ORDER=下单，CANCEL=撤单）。
+ORDER_OUTBOX_COMMAND_TYPES = ("ORDER", "CANCEL")
+
+
+class OrderOutbox(Base):
+    """交易指令 DB outbox（O1-A）：业务事务内的投递信封。
+
+    不变量（docs/agents/order-outbox-design.md §4/§5）：
+    - ``outbox_id`` / ``idempotency_key`` 全局唯一；``order_id`` 与订单占位公式
+      ``f"{instance_id}-{idempotency_key}"`` 一致；
+    - 非终态行永不删除，只有终态且 ``terminal_at`` 超过保留期才可清理；
+    - 状态迁移只允许 §5.1 定义写者，服务层条件 UPDATE 必须带当前状态/lease；
+    - 不设到 ``orders`` 的 FK：outbox 先于订单占位行存在。
+
+    O4-A 扩展：``command_type`` 区分下单/撤单。CANCEL 行以
+    ``target_order_id`` 的在途部分唯一索引作为幂等边界；``idempotency_key``
+    是撤单指令键（不写 ``orders``），业务列（contract/direction/offset/
+    quantity）从目标订单复制，满足既有 NOT NULL 约束。
+    """
+
+    __tablename__ = "order_outbox"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    outbox_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    # ORDER（默认，兼容 O1 历史行）/ CANCEL；CHECK 保证 CANCEL 必有 target。
+    command_type: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="ORDER", server_default="ORDER"
+    )
+    target_order_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # O4-B 预留：客户端请求幂等键（本批只建列/唯一索引，不暴露 API 字段）。
+    client_request_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    batch_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    leg_no: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=0, server_default=text("0")
+    )
+    leg_count: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=1, server_default=text("1")
+    )
+    source: Mapped[str] = mapped_column(String(16), nullable=False)
+    # producer 必须写非空；账号删除后 SET NULL，行保留为 DEAD/人工处理。
+    account_id: Mapped[int | None] = mapped_column(
+        ForeignKey("trade_accounts.id", ondelete="SET NULL"), nullable=True
+    )
+    instance_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    signal_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    idempotency_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    order_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    contract: Mapped[str] = mapped_column(String(32), nullable=False)
+    symbol: Mapped[str] = mapped_column(String(32), nullable=False)
+    direction: Mapped[str] = mapped_column(String(8), nullable=False)
+    offset: Mapped[str] = mapped_column(String(16), nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(QTY, nullable=False)
+    payload: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    payload_version: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=1, server_default=text("1")
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="PENDING", server_default="PENDING"
+    )
+    attempt_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    next_attempt_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, server_default=text("now()")
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    lease_owner: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_published_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_ack_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    terminal_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    result_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, server_default=text("now()")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        onupdate=utc_now,
+        server_default=text("now()"),
+    )
+
+    __table_args__ = (
+        UniqueConstraint("outbox_id", name="uq_order_outbox_id"),
+        UniqueConstraint("idempotency_key", name="uq_order_outbox_idem"),
+        CheckConstraint(f"status IN ({_sql_in(ORDER_OUTBOX_STATUSES)})", name="status"),
+        CheckConstraint(f"source IN ({_sql_in(ORDER_OUTBOX_SOURCES)})", name="source"),
+        CheckConstraint(
+            f"command_type IN ({_sql_in(ORDER_OUTBOX_COMMAND_TYPES)})",
+            name="command_type",
+        ),
+        # CANCEL 行必须指向目标订单；ORDER 行不得带 target（防语义混用）。
+        CheckConstraint(
+            "(command_type = 'ORDER' AND target_order_id IS NULL) OR "
+            "(command_type = 'CANCEL' AND target_order_id IS NOT NULL)",
+            name="cancel_target",
+        ),
+        CheckConstraint("quantity > 0", name="qty"),
+        CheckConstraint("attempt_count >= 0", name="attempt"),
+        CheckConstraint(
+            "leg_no >= 0 AND leg_count >= 1 AND leg_no < leg_count",
+            name="leg",
+        ),
+        CheckConstraint("account_id IS NULL OR account_id > 0", name="account"),
+        Index(
+            "ix_order_outbox_dispatch",
+            "status",
+            "next_attempt_at",
+            postgresql_where=text("status IN ('PENDING','PUBLISHED','CLAIMED')"),
+        ),
+        Index(
+            "ix_order_outbox_ack_wait",
+            "last_published_at",
+            postgresql_where=text("status = 'PUBLISHED'"),
+        ),
+        Index("ix_order_outbox_account_status", "account_id", "status", "created_at"),
+        Index(
+            "ix_order_outbox_batch",
+            "batch_id",
+            "leg_no",
+            postgresql_where=text("batch_id IS NOT NULL"),
+        ),
+        Index("ix_order_outbox_source_status", "source", "status", "created_at"),
+        Index(
+            "ix_order_outbox_expires",
+            "expires_at",
+            postgresql_where=text("status IN ('PENDING','PUBLISHED','CLAIMED')"),
+        ),
+        # O4-A：同一订单最多一个在途撤单指令（并发重复撤单返回既有行）。
+        Index(
+            "uq_order_outbox_cancel_active",
+            "target_order_id",
+            unique=True,
+            postgresql_where=text(
+                "command_type = 'CANCEL' AND status IN ('PENDING','CLAIMED','PUBLISHED')"
+            ),
+        ),
+        Index(
+            "ix_order_outbox_target_order",
+            "target_order_id",
+            "created_at",
+            postgresql_where=text("target_order_id IS NOT NULL"),
+        ),
+        # O4-B 预留：非空 client_request_id 全局唯一（本批只建列/索引）。
+        Index(
+            "uq_order_outbox_client_request",
+            "client_request_id",
+            unique=True,
+            postgresql_where=text("client_request_id IS NOT NULL"),
+        ),
+    )
+
+
 __all__ = [
     "Instrument",
     "InstrumentCostProfile",
@@ -1405,6 +1577,7 @@ __all__ = [
     "BacktestRun",
     "BacktestTrade",
     "AuditLog",
+    "OrderOutbox",
     "TradeAccount",
     "WebUser",
     "UserQuota",

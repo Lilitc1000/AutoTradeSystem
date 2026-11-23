@@ -15,14 +15,19 @@
   同一口径（C5 P0，SIM 不因非实盘跳过）；快照不可用、数量不一致都视为
   不一致 → 只减仓，等待周期重试或人工确认。
 
-本模块只做 DB/快照读与显式状态收敛，不启动运行时、不发新单；撤单通过
-调用方注入的 ``publish_cancel`` 走 ``trade.order.cancel``（trade_gateway 是
-唯一交易出口）。
+本模块只做 DB/快照读与显式状态收敛，不启动运行时、不发新单。撤单路径：
+
+- ``ORDER_OUTBOX_ENABLED`` 与 ``OUTBOX_CANCEL_ENABLED`` 同时开启时，在同一
+  事务写 CANCEL outbox，提交后由 dispatcher 投递（事务回滚则撤单不落，
+  INV-O4A-7/C13）；
+- 否则沿用调用方注入的 ``publish_cancel`` 走 ``trade.order.cancel``
+  （trade_gateway 是唯一交易出口）。
 """
 
 from __future__ import annotations
 
 import logging
+import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -33,6 +38,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import or_
 
+from ...common.settings import settings
 from ..infrastructure.persistence.models import (
     AuditLog,
     Order,
@@ -45,6 +51,12 @@ from .broker_position_snapshot import (
     read_broker_positions,
 )
 from .lock_guard import SNAPSHOT_OK
+from .order_outbox import (
+    CANCELLED_RESTART_DROPPED,
+    CancelTargetUnavailableError,
+    cancel_active_strategy_outbox,
+    enqueue_cancel,
+)
 from .projections import DerivedPosition
 from .strategy_intent_service import INTENT_ACTIVE_STATUSES
 from .strategy_live_store import (
@@ -66,6 +78,11 @@ RISK_RECOVERY_INCONSISTENT = "RECOVERY_OWNERSHIP_INCONSISTENT"
 _TERMINAL_ORDER_STATUSES = frozenset({"FILLED", "CANCELLED", "REJECTED"})
 
 CancelPublisher = Callable[[dict[str, object]], Awaitable[None]]
+
+
+def _cancel_outbox_enabled() -> bool:
+    """撤单 outbox 分层开关（总开关 + 撤单开关，§22.7）。"""
+    return bool(settings.order_outbox_enabled and settings.outbox_cancel_enabled)
 
 
 @dataclass(frozen=True)
@@ -271,6 +288,7 @@ async def recover_instance_intents(
     # 当成 UTC，造成 8 小时偏移。
     now = datetime.now(UTC)
     cancelled_pending = executed = cancelled = rejected = unknown = 0
+    pending_outbox_ids: list[str] = []
     cancel_requests: list[str] = []
     unresolved: list[str] = []
     details: list[dict[str, object]] = []
@@ -312,6 +330,7 @@ async def recover_instance_intents(
             row.reason = "实例重启：未执行的 PENDING intent 不复活"
             row.updated_at = now
             cancelled_pending += 1
+            pending_outbox_ids.append(row.intent_id)
             _audit(
                 session,
                 instance_id=instance_id,
@@ -373,9 +392,33 @@ async def recover_instance_intents(
             unresolved.append(row.intent_id)
         for order_id in decision.cancel_orders:
             cancel_requests.append(order_id)
-            if publish_cancel is None or account_id is None:
+            if account_id is None:
                 # 没有明确账号就不发撤单：trade_gateway 无法路由，且可能
                 # 误操作其它账号的活动单。
+                continue
+            if _cancel_outbox_enabled():
+                # O4-A/C13：同事务写 CANCEL outbox；DB 异常必须上抛让整个恢复
+                # 事务回滚，绝不出现“撤单已发但状态没落库”。
+                try:
+                    await enqueue_cancel(
+                        session,
+                        outbox_id=str(uuid.uuid4()),
+                        target_order_id=order_id,
+                        account_id=account_id,
+                        actor="system",
+                        reason=RESTART_RECOVERY_REASON,
+                    )
+                except CancelTargetUnavailableError as exc:
+                    # 恢复读到的活动订单在此刻已终态/无可撤量：订单账本权威，
+                    # 不建撤单行；intent 保持 UNKNOWN 由 30s 复核再收敛。
+                    logger.warning(
+                        "重启恢复撤单跳过（目标不可撤）order_id=%s instance=%s: %s",
+                        order_id,
+                        instance_id,
+                        exc,
+                    )
+                continue
+            if publish_cancel is None:
                 continue
             try:
                 await publish_cancel(
@@ -414,6 +457,18 @@ async def recover_instance_intents(
                     detail={"instance_id": instance_id, **detail},
                 )
             )
+
+    # INV-O2-6：PENDING intent 不复活，其未投递（PENDING/CLAIMED）策略 outbox
+    # 必须同事务取消；EXECUTING/UNKNOWN 的 outbox 保持非终态，由 gateway
+    # intent 门控与订单收敛决定（§22.6）。
+    if pending_outbox_ids:
+        await cancel_active_strategy_outbox(
+            session,
+            instance_id=instance_id,
+            signal_ids=pending_outbox_ids,
+            result_code=CANCELLED_RESTART_DROPPED,
+            trigger="RESTART_RECOVERY",
+        )
 
     return IntentRecoveryReport(
         cancelled_pending=cancelled_pending,

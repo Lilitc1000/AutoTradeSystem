@@ -28,6 +28,7 @@ from futures_trading.trading.application.strategy_live_recovery import (
 from futures_trading.trading.infrastructure.persistence.models import (
     AuditLog,
     Order,
+    OrderOutbox,
     RiskEvent,
     StrategyOrderIntent,
     StrategyPositionOwnership,
@@ -828,3 +829,121 @@ async def test_recovery_close_filled_reduces_ownership(recovery_db) -> None:
     assert Decimal(row.remaining_qty) == Decimal("0")
     assert row.released_at is not None
     assert row.release_reason == "FLAT"
+
+
+# ---------------------------------------------------------------- O4-A 撤单 outbox
+
+
+def _enable_cancel_outbox(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(recovery.settings, "order_outbox_enabled", True)
+    monkeypatch.setattr(recovery.settings, "outbox_cancel_enabled", True)
+
+
+async def test_recovery_writes_cancel_outbox_in_same_transaction(
+    recovery_db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _enable_cancel_outbox(monkeypatch)
+    published: list[dict[str, object]] = []
+
+    async def publish(payload: dict[str, object]) -> None:
+        published.append(payload)
+
+    async with recovery_db.session() as session:
+        session.add(
+            _intent(
+                intent_id="i-active-outbox",
+                status="EXECUTING",
+                order_ids="o-active-outbox",
+            )
+        )
+        session.add(
+            _order_row(order_id="o-active-outbox", status="PARTIAL", filled="2")
+        )
+    async with recovery_db.session() as session:
+        report = await recover_instance_intents(
+            session,
+            instance_id="si-recovery",
+            account_id=7,
+            publish_cancel=publish,
+        )
+
+    assert report.unknown == 1
+    # 开关开启时不再事务内 direct publish（INV-O4A-7）。
+    assert published == []
+    async with recovery_db.session() as session:
+        rows = list(
+            (
+                await session.execute(
+                    select(OrderOutbox).where(
+                        OrderOutbox.target_order_id == "o-active-outbox"
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(rows) == 1
+        row = rows[0]
+        assert row.command_type == "CANCEL"
+        assert row.status == "PENDING"
+        assert row.account_id == 7
+        assert row.source == "STRATEGY"
+        assert row.quantity == Decimal("3")
+        assert row.expires_at.tzinfo is not None
+        intent = (
+            await session.execute(
+                select(StrategyOrderIntent).where(
+                    StrategyOrderIntent.intent_id == "i-active-outbox"
+                )
+            )
+        ).scalar_one()
+        assert intent.status == "UNKNOWN"
+
+
+async def test_recovery_cancel_outbox_rolls_back_with_transaction(
+    recovery_db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _enable_cancel_outbox(monkeypatch)
+    async with recovery_db.session() as session:
+        session.add(
+            _intent(
+                intent_id="i-rollback-outbox",
+                status="EXECUTING",
+                order_ids="o-rollback-outbox",
+            )
+        )
+        session.add(
+            _order_row(order_id="o-rollback-outbox", status="PARTIAL", filled="1")
+        )
+
+    with pytest.raises(RuntimeError, match="force rollback"):
+        async with recovery_db.session() as session:
+            await recover_instance_intents(
+                session,
+                instance_id="si-recovery",
+                account_id=7,
+            )
+            raise RuntimeError("force rollback")
+
+    async with recovery_db.session() as session:
+        rows = list(
+            (
+                await session.execute(
+                    select(OrderOutbox).where(
+                        OrderOutbox.target_order_id == "o-rollback-outbox"
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        # C13：事务回滚则撤单 outbox 不落，绝不“已发撤单但状态没落库”。
+        assert rows == []
+        intent = (
+            await session.execute(
+                select(StrategyOrderIntent).where(
+                    StrategyOrderIntent.intent_id == "i-rollback-outbox"
+                )
+            )
+        ).scalar_one()
+        assert intent.status == "EXECUTING"

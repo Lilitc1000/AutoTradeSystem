@@ -39,6 +39,10 @@ from ..application.dtos import OrderCommand
 from ..application.equity_curve import build_equity_curve
 from ..application.main_contract_service import resolve as resolve_main_contract
 from ..application.margin_risk import R10_TICK_MAX_AGE_SECONDS
+from ..application.order_outbox import (
+    CancelTargetUnavailableError,
+    enqueue_cancel,
+)
 from ..application.projections import (
     PNL_SOURCE_UNKNOWN,
     DerivedPosition,
@@ -66,6 +70,7 @@ from ..infrastructure.messaging.bus_order_port import command_to_payload
 from ..infrastructure.parquet_store import load_bars_df
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import (
+    AuditLog,
     DailyPnl,
     Order,
     OrderAmendIntent,
@@ -895,16 +900,124 @@ async def _resolve_cancel_account(
     return int(active)
 
 
+OUTBOX_CANCEL_UNAVAILABLE = "OUTBOX_CANCEL_UNAVAILABLE"
+
+
+def _outbox_cancel_enabled() -> bool:
+    """撤单 outbox 分层开关：总开关 + 撤单开关同时开启才生效（§22.7）。"""
+    return bool(settings.order_outbox_enabled and settings.outbox_cancel_enabled)
+
+
+def _cancel_audit_detail(
+    order: Order,
+    *,
+    account_id: int,
+    status: str,
+    reason: str | None,
+    result: str,
+    outbox_id: str | None = None,
+) -> dict[str, Any]:
+    """撤单审计 detail（旧/新路径同口径，附加 outbox 证据）。"""
+    detail: dict[str, Any] = {
+        "order_id": order.order_id,
+        "account_id": account_id,
+        "contract": order.contract,
+        "direction": order.direction,
+        "offset": order.offset,
+        "quantity": str(order.quantity),
+        "filled_quantity": str(order.filled_quantity),
+        "before_status": status,
+        "order_ref": order.order_ref,
+        "front_id": order.front_id,
+        "session_id": order.session_id,
+        "result": result,
+        "reason": reason,
+    }
+    if outbox_id is not None:
+        detail["outbox_id"] = outbox_id
+    return detail
+
+
+async def _cancel_via_outbox(
+    order: Order,
+    user: CurrentUser,
+    *,
+    target_account: int,
+    status: str,
+    reason: str | None,
+) -> dict[str, object]:
+    """O4-A：audit + CANCEL outbox 同事务，不 direct publish（INV-O4A-1/2）。
+
+    重复“在途”撤单返回既有行（``duplicate=true``），不新增行也不 500；
+    订单在事务内已转为终态/无可撤量 → 409（不建行）。
+    """
+    outbox_id = str(uuid4())
+    created = False
+    try:
+        async with _session() as session:
+            row, created = await enqueue_cancel(
+                session,
+                outbox_id=outbox_id,
+                target_order_id=order.order_id,
+                account_id=target_account,
+                actor=user.username,
+                reason=reason,
+            )
+            resolved_outbox_id = row.outbox_id
+            session.add(
+                AuditLog(
+                    action="order.cancel.request",
+                    actor=user.username,
+                    detail=_cancel_audit_detail(
+                        order,
+                        account_id=target_account,
+                        status=status,
+                        reason=reason,
+                        result="requested" if created else "deduplicated",
+                        outbox_id=resolved_outbox_id,
+                    ),
+                )
+            )
+    except CancelTargetUnavailableError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=f"订单 {order.order_id} 已不可撤：{exc}",
+        ) from exc
+    except Exception as exc:  # noqa: BLE001 - 入队失败必须 503，不得假装已投递
+        logger.error("撤单 outbox 入队失败 order_id=%s: %s", order.order_id, exc)
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": OUTBOX_CANCEL_UNAVAILABLE,
+                "message": "撤单指令暂不可入队，请稍后重试",
+            },
+        ) from exc
+    return {
+        "accepted": True,
+        "queued": True,
+        "order_id": order.order_id,
+        "account_id": target_account,
+        "status": status,
+        "state": "QUEUED",
+        "outbox_ids": [resolved_outbox_id],
+        "duplicate": not created,
+        "note": "撤单指令已入队，等待交易出口受理；执行结果见订单状态 / trade.order.status",
+    }
+
+
 @router.post("/orders/{order_id}/cancel", status_code=202)
 async def cancel_order(
     order_id: str,
     user: CurrentUser,
     payload: CancelOrderIn | None = None,
 ) -> dict[str, object]:
-    """系统撤单（W1-06）：写 audit → 发布 `trade.order.cancel` → 返回 202。
+    """系统撤单（W1-06/O4-A）：写审计 → 入队或发布 `trade.order.cancel` → 202。
 
     本接口不直连 CTP；trade_gateway 路由到账号会话并做 fail-closed 撤单。
-    调用方应轮询 ``GET /api/trading/orders`` 直至 ``status=CANCELLED``。
+    ``ORDER_OUTBOX_ENABLED`` 与 ``OUTBOX_CANCEL_ENABLED`` 同时开启时，审计与
+    CANCEL outbox 同事务提交（不 direct publish），由 dispatcher 投递；任一
+    开关关闭时保持旧路径逐字节不变。调用方应轮询 ``GET /api/trading/orders``
+    直至 ``status=CANCELLED``。
     """
     async with _session() as session:
         order = (
@@ -938,25 +1051,27 @@ async def cancel_order(
         )
         raise HTTPException(status_code=409, detail=detail)
 
+    reason = payload.reason if payload is not None else None
+    if _outbox_cancel_enabled():
+        return await _cancel_via_outbox(
+            order,
+            user,
+            target_account=target_account,
+            status=status,
+            reason=reason,
+        )
+
     # P0 审计先行：无法追溯的撤单请求比拒绝更危险；审计失败即不投递。
     await record_audit(
         "order.cancel.request",
         user.username,
-        {
-            "order_id": order.order_id,
-            "account_id": target_account,
-            "contract": order.contract,
-            "direction": order.direction,
-            "offset": order.offset,
-            "quantity": str(order.quantity),
-            "filled_quantity": str(order.filled_quantity),
-            "before_status": status,
-            "order_ref": order.order_ref,
-            "front_id": order.front_id,
-            "session_id": order.session_id,
-            "result": "requested",
-            "reason": payload.reason if payload is not None else None,
-        },
+        _cancel_audit_detail(
+            order,
+            account_id=target_account,
+            status=status,
+            reason=reason,
+            result="requested",
+        ),
     )
 
     bus = MessageBus()

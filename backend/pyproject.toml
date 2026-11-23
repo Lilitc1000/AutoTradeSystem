@@ -71,6 +71,7 @@ select = ["E", "F", "I", "UP", "B", "SIM", "ARG"]
 "tests/processes/test_auth_router.py" = ["ARG002"]  # DB fixture 装配即生效（monkeypatch/种子数据），方法体不直接引用
 "tests/application/test_user_management.py" = ["ARG002"]  # fixtures 装配即生效，方法体不直接引用
 "tests/processes/test_market_router.py" = ["ARG002"]  # fake_store fixture 装配即生效（monkeypatch 重定向），方法体不直接引用
+"tests/application/test_order_outbox_observability.py" = ["ARG002"]  # DB fixture 装配即生效（monkeypatch/种子数据），方法体不直接引用
 "tests/processes/test_accounts_write_scope.py" = ["ARG001", "ARG002"]  # Fake worker/FakeProcess 对齐真签名；DB fixture 装配即生效
 "tests/application/test_strategy_sdk_v2.py" = ["ARG002", "B018"]  # Fake runtime 对齐 SDK v2 签名；私有访问断言故意不取值
 "tests/application/test_strategy_runtime_state.py" = ["ARG002"]  # Fake redis/pipeline 对齐真实客户端签名

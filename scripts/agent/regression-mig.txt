@@ -23,3 +23,5 @@ tests/persistence/test_cost_profile_seed_script.py
 tests/persistence/test_strategy_intent_bar_source_migration.py
 tests/persistence/test_protective_trigger_quote_migration.py
 tests/persistence/test_alembic_helpers.py
+
+tests/persistence/test_order_outbox_migration.py

@@ -117,6 +117,45 @@ class Settings(BaseSettings):
     manual_close_lease_seconds: int = 60
     manual_close_poll_seconds: int = 5
     manual_close_fill_snapshot_min_interval_seconds: float = 1.0
+    # O4-C：旧同步 CLOSE 分支退役开关（docs/agents/order-outbox-design.md §25）。
+    # true（默认）＝保持现状：POST /api/trading/orders 的 CLOSE/CLOSE_TODAY/
+    # CLOSE_YESTERDAY 走旧同步路径。false → 一律 409 LEGACY_CLOSE_DISABLED，
+    # 不写 audit/outbox、不 publish，引导走 F-10 /api/trading/close-tasks。
+    # 旧代码在 O4-D 前保留，可随时置 true 回滚。
+    manual_close_sync_legacy_enabled: bool = True
+
+    # 交易指令 DB outbox（docs/agents/order-outbox-design.md §10.2）。
+    # 总开关默认关闭：O1-A 只建表/服务骨架，producer/dispatcher 接入在后续批次；
+    # 关闭时必须保持现有直接 publish 行为不变。
+    order_outbox_enabled: bool = False
+    outbox_poll_seconds: float = 1.0
+    outbox_batch_size: int = 20
+    outbox_lease_seconds: int = 30
+    # ACK 超时必须大于执行器最坏耗时：MARKET 追单最多 4 轮 ×（3s 等待 +
+    # 2s 撤单确认）≈ 20s，30s 留 1.5 倍余量。过小会在执行期间把行退回
+    # PENDING 重发，并让仍在占位的订单被误判孤儿（S2）。
+    outbox_ack_timeout_seconds: int = 30
+    outbox_max_attempts: int = 20
+    outbox_max_age_seconds: int = 300
+    outbox_retention_days: int = 30
+    # 手工重放/手工指令的默认有效期（秒）。
+    outbox_manual_ttl_seconds: int = 60
+    # O2-A：策略单分层层开关。仅当 order_outbox_enabled=true 时生效；
+    # true → 策略单在 _flush_live 同一事务写 order_outbox(source=STRATEGY)，
+    # 提交后不再 direct publish；false → 旧 publish 路径（设计 §22.7）。
+    outbox_strategy_enabled: bool = False
+    # 策略指令有效期（秒），从生成时刻起算；迟到 bar 立即过期（设计 §22.7）。
+    outbox_strategy_ttl_seconds: int = 60
+    # O4-A：撤单 outbox 分层开关。仅当 order_outbox_enabled=true 时生效；
+    # true → API/策略恢复撤单写 order_outbox(command_type=CANCEL) 且不直发；
+    # false → 旧 bus.publish_order_cancel 路径逐字节不变（设计 §22.7/§23）。
+    outbox_cancel_enabled: bool = False
+    # 撤单指令有效期（秒）：撤单按 order_id 精确，迟到撤单不会误撤新单，
+    # 长 TTL 只为清理陈旧意图（设计 §23.3）。
+    outbox_cancel_ttl_seconds: int = 3600
+    # 撤单最大年龄（DEAD 判据），必须 ≤ outbox_cancel_ttl_seconds；不能沿用
+    # ORDER 的 300s，否则 gateway 离线 5 分钟就把合法撤单判 DEAD（§23.6）。
+    outbox_cancel_max_age_seconds: int = 1800
 
 
 settings = Settings()

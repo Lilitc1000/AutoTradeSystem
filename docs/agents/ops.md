@@ -69,6 +69,8 @@
 2. **DB**：`pg_dump -Fc` 到 `backend/data/backups/`，文件名含库名/目的/时间戳；校验大小 >0、`file` 为 PostgreSQL custom dump、`pg_restore -l` 可列出；高风险 migration 再做一次临时库恢复验证；记录 SHA256。
 3. **文件/Parquet**：备份到 `backend/data/acceptance/<日期>/<任务>/backup[-层名]/`，生成 manifest + SHA256；不得覆盖原文件；保留目录结构和权限。
 4. Redis 不能靠 AOF 恢复 pub/sub 丢单；需要恢复的账本状态必须备份到 DB/文件。
+   dev Redis 已于 2026-11-22 关闭 AOF/RDB；重启后缓存/订阅/对账状态由服务重建，
+   维护窗口须主动检查并必要时重启 md_gateway（见「重复劳动预警」）。
 5. 备份目录均在 gitignore 内；禁止把 dump、`.env`、凭据写入仓库或上下文。
 
 **执行后**
@@ -247,6 +249,7 @@ PYTHONPATH=src python3 scripts/data/validate_roll_events.py --no-resume  # 需 T
 |---|---|---|
 | 看容器 Up 时间判断新代码已加载 | 必须对比进程启动时间与源码 mtime；脚本路径迁移/部署后必须重启引用它的进程容器，旧进程不会重载模块 | 2026-11-05 |
 | 靠 Redis AOF 补 pub/sub 丢单 | pub/sub 无回放语义，停机期间消息不补 | 2026-11-04 |
+| 停 Redis 后只等容器 restart 自愈 md_gateway | md_gateway 主进程可能存活但循环卡死、心跳缺失；需显式 `docker restart md_gateway`，并检查 `autotrade:proc:md_gateway:hb`；tq_stream/trade_gateway 可自动重连 | 2026-11-22 |
 | 对账 fail-open 窗口放行报单 | 检查账号级 `autotrade:trade:reconcile:<account_id>` 的 `checked_at` 新鲜度（**TTL 120s**）与 `autotrade:trade:reconcile:block:<account_id>`；`broker_positions` 快照 TTL 180s 只是展示快照时限，不能单独作为放行依据 | 2026-11-06 |
 | 以为 lifecycle 会清理 1m 主历史 | 只清 `backend/data/bars/min1`（保留 7 天），`1m` 主历史不动；磁盘增长别等 lifecycle（K-05/F-21） | 2026-11-06 |
 | 以为 healthz 绿 = 全部进程正常 | 只覆盖 db/redis + md_gateway/strategy_core/trade_gateway/backtest_worker；tq_stream/maintenance/api_dashboard 无心跳，须单独查容器与日志（K/F-47） | 2026-11-06 |

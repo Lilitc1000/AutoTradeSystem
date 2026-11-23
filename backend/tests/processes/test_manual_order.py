@@ -14,6 +14,7 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import select
 
 from futures_trading.trading.application import lock_guard
@@ -1129,3 +1130,79 @@ async def test_account_positions_uses_coalesce_owner_for_mismatched_trade(
     assert [(p.contract, p.direction, p.quantity) for p in positions] == [
         ("rb2701", "LONG", Decimal("1"))
     ]
+
+
+# ---------------------------------------------------------------------------
+# O4-C：旧同步 CLOSE 分支退役开关（manual_close_sync_legacy_enabled）
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("offset", ["CLOSE", "CLOSE_TODAY", "CLOSE_YESTERDAY"])
+async def test_legacy_close_disabled_rejects_before_side_effects(
+    fake_bus: FakeBus,
+    fake_db: FakeDatabase,
+    fake_user: models.WebUser,
+    monkeypatch: pytest.MonkeyPatch,
+    offset: str,
+) -> None:
+    """开关 false：CLOSE* 一律 409，且在 audit/outbox/publish/快照之前拒绝。"""
+    monkeypatch.setattr(
+        manual_module.settings, "manual_close_sync_legacy_enabled", False
+    )
+
+    # 故意不注入柜台快照：若代码先读快照会得到“快照不可用”而失败，
+    # 以此证明拒绝发生在持仓读取之前。
+    with pytest.raises(HTTPException) as exc_info:
+        await manual_module.place_manual_order(
+            _manual_order(
+                contract="rb2701",
+                direction="SHORT",
+                offset=offset,
+                quantity=1,
+                limit_price=Decimal("3067"),
+            ),
+            fake_user,
+        )
+
+    assert exc_info.value.status_code == 409
+    detail = str(exc_info.value.detail)
+    assert "LEGACY_CLOSE_DISABLED" in detail
+    assert "/api/trading/close-tasks" in detail
+    assert fake_bus.published == []
+    assert fake_db.audits == []
+
+
+async def test_legacy_close_enabled_keeps_old_publish_behavior(
+    fake_bus: FakeBus,
+    fake_db: FakeDatabase,
+    fake_user: models.WebUser,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """开关 true（默认兼容）：旧 CLOSE 路径逐字节不变（仍 publish + 审计）。"""
+    monkeypatch.setattr(
+        manual_module.settings, "manual_close_sync_legacy_enabled", True
+    )
+    fake_user.id = 1
+    fake_db.accounts[7] = _fake_account(7)
+    _use_broker(monkeypatch, _snapshot(_broker_position(today="1", yesterday="0")))
+
+    async def local_positions(_account_id: int | None) -> list[DerivedPosition]:
+        return []
+
+    monkeypatch.setattr(manual_module, "_account_positions", local_positions)
+    await manual_module.place_manual_order(
+        _manual_order(
+            account_id=7,
+            contract="rb2701",
+            direction="SHORT",
+            offset="CLOSE_TODAY",
+            quantity=1,
+            limit_price=Decimal("3067"),
+        ),
+        fake_user,
+    )
+
+    assert len(fake_bus.published) == 1
+    assert fake_bus.published[0]["offset"] == "CLOSE_TODAY"
+    assert len(fake_db.audits) == 1
+    assert fake_db.audits[0].detail["position_source"] == "broker"

@@ -9,7 +9,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -17,9 +17,15 @@ from sqlalchemy import select
 
 from futures_trading.common.security import hash_password
 from futures_trading.trading.application import strategy_intent_service
+from futures_trading.trading.application.order_outbox import (
+    enqueue as enqueue_outbox,
+)
+from futures_trading.trading.application.order_outbox import enqueue_cancel
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     AuditLog,
+    Order,
+    OrderOutbox,
     RiskEvent,
     Strategy,
     StrategyInstance,
@@ -161,6 +167,11 @@ async def _statuses(db: Database, instance_id: str) -> dict[str, str]:
     return {str(row[0]): str(row[1]) for row in rows}
 
 
+async def _outbox_rows(db: Database) -> list[OrderOutbox]:
+    async with db.session() as session:
+        return list((await session.execute(select(OrderOutbox))).scalars().all())
+
+
 async def test_switch_cancels_open_and_keeps_close(intents_db: Database) -> None:
     owner_id = await _seed_owner(intents_db)
     await _seed_account(intents_db, 202, owner_id=owner_id)
@@ -275,6 +286,54 @@ async def test_delete_account_cancels_all_active_intents(intents_db: Database) -
     await _seed_intent(
         intents_db, intent_id="intent-close", instance_id="i-202", account_id=202, action="CLOSE"
     )
+    # S-1 回归：策略下单 outbox 可被账号停用取消，但同账号/实例的撤单行
+    # 是 reduce-only 降风险动作，绝不能被 producer 取消。
+    async with intents_db.session() as session:
+        order_row = await enqueue_outbox(
+            outbox_id="acct-stop-order-outbox",
+            source="STRATEGY",
+            account_id=202,
+            instance_id="i-202",
+            idempotency_key="acct-stop-order-key",
+            contract="rb2510",
+            symbol="rb",
+            direction="LONG",
+            offset="OPEN",
+            quantity=Decimal("1"),
+            payload={},
+            expires_at=datetime.now(UTC) + timedelta(seconds=60),
+            signal_id="intent-open",
+            session=session,
+        )
+        assert order_row.status == "PENDING"
+        session.add(
+            Order(
+                order_id="acct-stop-cancel-target",
+                idempotency_key="acct-stop-cancel-target-key",
+                account_id=202,
+                instance_id="i-202",
+                contract="rb2510",
+                symbol="rb",
+                direction="LONG",
+                offset="OPEN",
+                quantity=Decimal("1"),
+                price_type="LIMIT",
+                limit_price=Decimal("3500"),
+                status="SUBMITTED",
+                filled_quantity=Decimal("0"),
+            )
+        )
+        await session.flush()
+        cancel_row, created = await enqueue_cancel(
+            session,
+            outbox_id="acct-stop-cancel-outbox",
+            target_order_id="acct-stop-cancel-target",
+            account_id=202,
+            actor="tester",
+            reason="unit",
+            now=datetime.now(UTC),
+        )
+        assert created is True
 
     async with intents_db.session() as session:
         await strategy_intent_service.cancel_intents_for_account_in_session(
@@ -285,6 +344,14 @@ async def test_delete_account_cancels_all_active_intents(intents_db: Database) -
         "intent-open": "CANCELLED",
         "intent-close": "CANCELLED",
     }
+    outbox_rows = {row.outbox_id: row for row in await _outbox_rows(intents_db)}
+    order_row = outbox_rows["acct-stop-order-outbox"]
+    assert order_row.status == "CANCELLED"
+    assert order_row.result_code == "ACCOUNT_INACTIVE"
+    cancel_row = outbox_rows[cancel_row.outbox_id]
+    assert cancel_row.command_type == "CANCEL"
+    assert cancel_row.status == "PENDING"
+    assert cancel_row.result_code is None
 
 
 async def test_owner_cancel_live_only_keeps_sim_intents(intents_db: Database) -> None:

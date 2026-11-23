@@ -1,6 +1,7 @@
 """api_dashboard：监控面板 API 进程。
 
-- /healthz：db + redis + 三 worker 心跳（公开——监控探针不需要登录）
+- /healthz：db + redis + 三 worker 心跳 + outbox 只读摘要（公开——监控探针
+  不需要登录；outbox 摘要查询失败/超时只标 unknown，不影响整体判定）
 - /api/backtest/*：回测任务 / 报告 / 参数扫描（M1）
 - /api/market/*：行情中心 API（P1：品种/ K 线/ 实时快照）
 只读观测 + 显式干预指令，永不直接下单（设计文档 2.2）。
@@ -29,6 +30,7 @@ from sqlalchemy import text
 
 from ..common.instrument_registry import known_symbols
 from ..common.settings import settings
+from ..trading.application import order_outbox_observability
 from ..trading.application.default_strategies import validate_template_registry
 from ..trading.application.fill_writer import FillWriter
 from ..trading.infrastructure.bar_accumulator import BarAccumulator
@@ -42,6 +44,7 @@ from ..trading.router.cost_profiles import router as cost_profiles_router
 from ..trading.router.error_handlers import validation_exception_handler
 from ..trading.router.manual_order import router as manual_order_router
 from ..trading.router.market import router as market_router
+from ..trading.router.outbox import router as outbox_router
 from ..trading.router.preferences import router as preferences_router
 from ..trading.router.protective_orders import router as protective_orders_router
 from ..trading.router.rolls import router as rolls_router
@@ -90,6 +93,8 @@ app.include_router(manual_order_router, dependencies=[Depends(get_current_user)]
 # F-10 A：任务创建/内部查询/取消；不接入用户 UI。
 app.include_router(close_tasks_router, dependencies=[Depends(get_current_user)])
 app.include_router(trading_router, dependencies=[Depends(get_current_user)])
+# O1-D：order_outbox 只读观测（summary/list admin、detail owner/admin）。
+app.include_router(outbox_router, dependencies=[Depends(get_current_user)])
 app.include_router(market_router, dependencies=[Depends(get_current_user)])
 app.include_router(preferences_router, dependencies=[Depends(get_current_user)])
 app.include_router(stream_router, dependencies=[Depends(get_current_user)])
@@ -104,7 +109,12 @@ app.include_router(users_router, dependencies=[Depends(get_current_user)])
 
 @app.get("/healthz")
 async def healthz() -> dict[str, object]:
-    """健康检查：db / redis / 四进程心跳。"""
+    """健康检查：db / redis / 四进程心跳 + outbox 只读摘要。
+
+    O1-D：outbox 摘要只做只读聚合，内部带硬超时；查询失败/超时返回
+    ``{"status": "unknown"}``，**不**参与整体 ok 判定，也不改变 HTTP 200——
+    观测面不可用不得把健康探针拖红。
+    """
     db_ok = False
     try:
         async with database.session() as session:
@@ -124,8 +134,23 @@ async def healthz() -> dict[str, object]:
     except Exception:  # noqa: BLE001
         pass
 
+    # outbox 摘要：DB 已不可用时直接 unknown，避免额外连接/超时；其余情况
+    # 由 health_summary 内部兜底（失败/超时只标 unknown，绝不抛出）。
+    outbox: dict[str, object] = {"status": "unknown"}
+    if db_ok:
+        try:
+            outbox = await order_outbox_observability.health_summary()
+        except Exception:  # noqa: BLE001  # 观测降级，绝不让 healthz 失败
+            outbox = {"status": "unknown"}
+
     ok = db_ok and redis_ok and all(heartbeats.values())
-    return {"status": "ok" if ok else "degraded", "db": db_ok, "redis": redis_ok, "processes": heartbeats}
+    return {
+        "status": "ok" if ok else "degraded",
+        "db": db_ok,
+        "redis": redis_ok,
+        "processes": heartbeats,
+        "outbox": outbox,
+    }
 
 
 def main() -> None:

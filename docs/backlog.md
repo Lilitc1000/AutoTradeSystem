@@ -23,8 +23,8 @@
 |---|---|---|---|---|---|
 | B-002 | W3-05 真实探针建仓→系统平仓 | DONE | test/backend | — | **PASS**：331 rb2701 LONG 开仓 FILLED 3043、系统平仓 FILLED 3042；最终 0 仓/0 活动单；证据 `20261111/protective-trigger-direct/` 与 b-c1-gate |
 | B-003 | W2-07 手续费真实汇总 | EXEMPT | backend | 仿真账号提供结算单/资金流水时复核 | `CThostFtdcTradeField` 无 Commission；当前只能 `commission_source=missing` 告警 |
-| B-004 | M4-F-2 24 小时 SHADOW soak | SUPERSEDED | test | — | 替代项：B-005 综合 soak（SHADOW 已由 B-015 移除）；`soak_m4f2.py` 仅历史，不再运行 |
-| B-005 | 最终综合 soak（全链路，2026-11-14 重定义） | DEFERRED（非当前阻塞） | test/ops | **W-MA-F（SimNow 双账号 + NSight）通过 + 代码冻结**；冻结期间不改交易/行情/风控/账户/migration | **只跑本重定义范围，不跑旧 soak**（B-004/`soak_m4f2.py` 已 SUPERSEDED，仅历史）。范围见 §1.1 |
+| B-004 | M4-F-2 24 小时 SHADOW soak | SUPERSEDED | test | — | 替代项：B-005 综合 soak（SHADOW 已由 B-015 移除）；历史脚本 `soak_m4f2.py` 已于 2026-11-22 删除，需要时查 git 历史 |
+| B-005 | 最终综合 soak（全链路，2026-11-14 重定义） | DEFERRED（非当前阻塞） | test/ops | **W-MA-F（SimNow 双账号 + NSight）通过 + 代码冻结**；冻结期间不改交易/行情/风控/账户/migration | **只跑本重定义范围，不跑旧 soak**（B-004 已 SUPERSEDED；历史 `soak_m4f2.py` 已于 2026-11-22 删除）。范围见 §1.1 |
 | B-006 | CFFEX / INE 正式时段复测 | DONE | test/backend | — | **PASS**：CFFEX IF2612 开/平仓 FILLED、IH? 0 仓；INE sc2612 开/平仓 FILLED；331 最终 0 仓 |
 | B-007 | 结算单 Excel / 券商专有格式 | BLOCKED | backend/product | 拿到真实券商结算单样例 | CTP 标准文本已支持；专有格式按样例适配；不判代码失败 |
 | B-008 | 云端权限与配置验证 | BLOCKED | ops | 有云 VM | 验证 bwrap `SYS_ADMIN+seccomp=unconfined`；单实盘 2C8G 优先 |
@@ -38,7 +38,7 @@
 ### 1.1 B-005 综合 soak 范围（2026-11-14 重定义）
 
 > 触发：**W-MA-F（SimNow 双账号 + NSight）通过 + 代码冻结**。冻结窗口内禁止改交易/行情/风控/账户/migration；任何改动需退出 soak、重新冻结。
-> 原则：只覆盖当前真实架构（F-80 分源 + TQ 全量 86 + W-MA 多账号 retained），**不跑旧 soak**（B-004 SHADOW 24h、`backend/scripts/oneoff/soak_m4f2.py` 仅历史，不执行、不作为证据）。
+> 原则：只覆盖当前真实架构（F-80 分源 + TQ 全量 86 + W-MA 多账号 retained），**不跑旧 soak**（B-004 SHADOW 24h 已 SUPERSEDED；历史 `soak_m4f2.py` 已于 2026-11-22 删除，不作为证据）。
 
 | # | 覆盖域 | 必须验证 | 判定/证据 |
 |---|---|---|---|
@@ -145,6 +145,24 @@
 | `wma-e/` | W-MA-E 真实后端改造：`summary.md` + `01-targeted-real-backend.log`/`02-affected-regression.log`/`03-isolated-full-gate.log` | 定向 **5 passed**、受影响 **29 passed**、全量隔离 **191 passed / 3 skipped / 0 failed**；删除账号域 mock，真实 API/DB → **W-MA-E 升 VD**（W-MA-A/B/C/D/F 真实 CTP/柜台持仓未验） |
 
 > 门禁口径：隔离 E2E 默认排除 `@real-feed`/`@ctp`（`run_e2e.sh`）；真实行情/CTP 走 `run_e2e_real.sh`。**R0 全量本轮未在证据目录留档，按 `test.md` 门禁在提交前执行**；隔离 E2E 通过 ≠ 真实 CTP 验收（见 T3-CTP）。
+
+### 1.6 交易指令 DB outbox（O1，2026-11-22）
+
+> 目标：手动/策略交易指令不再只靠 Redis Pub/Sub；DB outbox + ack/重试/幂等。设计页 `docs/agents/order-outbox-design.md`。开关 `ORDER_OUTBOX_ENABLED` 默认 false，当前生产行为不变。
+
+| ID | 项 | 状态 | owner | 触发/下一步 |
+|---|---|---|---|---|
+| O1-A/B/C | `order_outbox` 表/迁移/服务；手动 OPEN 单腿同事务写 outbox；trade_gateway dispatcher/ack/重试/过期/重复抑制 | **DONE（离线；reviewer 复审通过 + test 验收通过）** | backend | 证据 `backend/data/acceptance/20261122/o1-abc-*`；未启用，旧路径保持 |
+| O1-D | outbox summary/list/detail、healthz 摘要、鉴权/脱敏/降级 | **DONE（离线；test 验收通过）** | backend/test | 证据 `20261122/o1d-o2-o4-offline`；告警/重放/保留清理仍在 O3 |
+| O2-A/B | 策略单同事务 outbox + ownership；停止/重启取消、intent 门控、终态回灌 | **DONE（离线；reviewer 复审通过）** | backend | 开关 `OUTBOX_STRATEGY_ENABLED` 默认 false；真实策略成交 T3 待开盘 |
+| O4-A/B/C | 撤单 outbox；`client_request_id`；旧 CLOSE 退役开关 | **DONE（离线；reviewer 通过）** | backend | `OUTBOX_CANCEL_ENABLED` 默认 false；真实撤单 T3 待开盘 |
+| O4-D | 删除旧 direct publish/legacy consume/旧 CLOSE 代码；grep 门禁 | **OPEN** | backend | 必须等 outbox 启用并稳定；当前旧路径是回滚路径 |
+| O4-P1 | O4 review 一般项（409 审计、CANCEL 回执 status 口径、迁移表缺失 fail-closed、指纹 Decimal 归一化等） | **OPEN** | backend | 后续批次；不阻塞 O4-A/B/C |
+| O1-P1 | O1-A review 一般项（迁移可重入校验、`requeue(force)` 语义、`last_ack_at`、配置下限、payload 字段冲突等） | **OPEN** | backend | 后续批次；不阻塞 O1-A/B/C |
+| REDIS-P1 | Redis 停机维护后 md_gateway 可能不自愈 | **OPEN** | ops/backend | 显式 restart md_gateway + 查 `autotrade:proc:md_gateway:hb`；见 `ops.md` 重复劳动预警 |
+| OUTBOX-DEPLOY | 重启 api_dashboard/trade_gateway/strategy_core 加载新代码；SIM 启用观察；提交前 R0 | **OPEN** | ops/test | 开关关闭重启无行为变化；真实 T3 待开盘；R0/commit 需授权 |
+
+> **旧路径清理原则**：`ORDER_OUTBOX_ENABLED` 真正启用并稳定前，旧 direct publish、无 `outbox_id` 消费路径、F-10/roll 等不得删除——当前仍是生产/回滚路径。O2/O4 迁移完成并验证后再删，避免“新路径未生效、旧路径已拆”的断链。
 
 ## 2. P2 优化（不阻塞主账本）
 
