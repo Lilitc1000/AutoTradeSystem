@@ -158,6 +158,7 @@
 | O4-A/B/C | 撤单 outbox；`client_request_id`；旧 CLOSE 409；amend 两腿 outbox | **DONE（硬切；reviewer 通过）** | backend | 真实撤单/amend T3 已过；策略成交/ownership 仍待验证 |
 | O4-D | 删除旧 direct publish/legacy consume/旧 CLOSE/全部分层开关；grep 门禁 | **DONE（硬切；reviewer 通过）** | backend | 旧开关 grep 0；R1/R0 门禁待跑 |
 | O4-P1 | O4 review 一般项（409 审计、CANCEL 回执 status 口径、迁移表缺失 fail-closed、指纹 Decimal 归一化等） | **OPEN** | backend | 后续批次；不阻塞 O4-A/B/C |
+| F10-OWN-P1 | F-10 外部平仓后策略 ownership 未释放，阻塞同账号/品种再开仓 | **DONE（真实 T3；reviewer 复审通过）** | backend/test | 2026-11-24 ag 策略成交→停/删→F-10 平仓，ownership 自动 FLAT + audit；精确匹配 account/symbol/contract/direction，排除 rolling/reserved |
 | O1-P1 | O1-A review 一般项（迁移可重入校验、`requeue(force)` 语义、`last_ack_at`、配置下限、payload 字段冲突等） | **OPEN** | backend | 后续批次；不阻塞 O1-A/B/C |
 | REDIS-P1 | Redis 停机维护后 md_gateway 可能不自愈 | **OPEN** | ops/backend | 显式 restart md_gateway + 查 `autotrade:proc:md_gateway:hb`；见 `ops.md` 重复劳动预警 |
 | OUTBOX-DEPLOY | 硬切代码已按 producer→gateway 重启；R0 3555 passed；待下一交易时段做硬切后 T3 | **PARTIAL** | ops/test | 00:30 手动 OPEN 被 `QUOTE_UNAVAILABLE` fail-closed（rb 夜盘已收，无订单）；下一开盘复测手动 OPEN/amend |

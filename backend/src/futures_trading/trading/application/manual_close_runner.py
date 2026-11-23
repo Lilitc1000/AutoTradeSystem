@@ -15,6 +15,16 @@
 WAIT）；到任一上限转 MANUAL_REQUIRED。任务/attempt/审计/风控都落库；失败
 结果只保留 ``contract + remaining`` 供前端 toast，不新增任务 UI API，也不
 新增 SSE 频道（前端按 F10-C 设计查询终态）。本模块**不调用任何撤单接口**。
+
+F-10 P1（ownership 释放）：任务完成（``COMPLETED``）必须以**实时柜台持仓**
+确认 flat 为前提；确认 flat 后在同一事务内释放与任务 ``account_id + symbol +
+contract + position_direction`` 完全一致、且 ``released_at IS NULL``、
+``rolling_plan_id IS NULL``、``reserved_qty=0`` 的活动
+``StrategyPositionOwnership``（``remaining_qty/reserved_qty=0``、
+``released_at``、``release_reason=FLAT``）并写 ``strategy.ownership.released``
+审计。不跨账号/品种/合约/方向、不平不释放，无活动行 no-op；换月执行中的
+ownership 由 ``roll_executor`` 迁移，纯占位行（C5）不得提前释放。绝不能仅凭
+本地投影/任务 filled 猜测 flat（那会释放真实持仓的归属）。
 """
 
 from __future__ import annotations
@@ -47,6 +57,7 @@ from ..infrastructure.persistence.models import (
     Order,
     ProtectiveOrder,
     RiskEvent,
+    StrategyPositionOwnership,
     TradeAccount,
 )
 from .dtos import OrderCommand, Tick
@@ -128,6 +139,14 @@ RISK_OVERLAP = "MANUAL_CLOSE_OVERLAP"
 RISK_SUPERSEDED = "MANUAL_CLOSE_SUPERSEDED"
 RISK_UNVERIFIED = "MANUAL_CLOSE_UNVERIFIED"
 RISK_SNAPSHOT_STALE = "MANUAL_CLOSE_SNAPSHOT_STALE"
+
+# F-10 P1：任务完成且实时柜台持仓 flat 时释放 ownership 的审计/原因。
+AUDIT_OWNERSHIP_RELEASED = "strategy.ownership.released"
+OWNERSHIP_RELEASE_REASON_FLAT = "FLAT"
+
+
+class CompletionRequiresRealtimePosition(RuntimeError):
+    """任务完成前拿不到实时柜台持仓（禁止按本地投影猜 flat 后释放 ownership）。"""
 
 
 @dataclass(frozen=True)
@@ -726,6 +745,13 @@ class ManualCloseRunner:
         broker_empty = position is not None and position.total <= ZERO and not inflight
         if pending and not planned_done and not broker_empty:
             return False
+        if position is None:
+            # F-10 P1：完成前必须由实时柜台持仓确认 flat；本地投影/任务 filled
+            # 只能证明“任务计划量已成交”，不能证明柜台没有其它来源的持仓。
+            # 查询失败/会话不可用则不完成，下一轮重试（绝不猜测）。
+            position = await self._safe_position(task)
+            if position is None:
+                return False
         await self._finish(
             task,
             legs,
@@ -1863,7 +1889,20 @@ class ManualCloseRunner:
         risk_rule: str | None = None,
         severity: str = "P1",
     ) -> None:
-        """任务终态：写 result_remaining/source、审计、风险事件；不撤单。"""
+        """任务终态：写 result_remaining/source、审计、风险事件；不撤单。
+
+        ``COMPLETED`` 必须以实时柜台持仓确认：仅当 ``position.total <= 0`` 时
+        才在同一事务内释放与任务 ``account_id+symbol+contract+position_direction``
+        匹配的活动 ownership；拿不到实时持仓则
+        抛 ``CompletionRequiresRealtimePosition``，让任务保持 RUNNING 等下一轮
+        重试（不出现“已 COMPLETED 但 ownership 未释放且无错误”）。
+        """
+        if status == TASK_COMPLETED and position is None:
+            position = await self._safe_position(task)
+            if position is None:
+                raise CompletionRequiresRealtimePosition(
+                    f"任务完成缺少实时柜台持仓 task_id={task.task_id}"
+                )
         if position is not None:
             remaining = position.total
             source = RESULT_SOURCE_BROKER
@@ -1871,6 +1910,7 @@ class ManualCloseRunner:
             remaining = max(Decimal(task.requested_quantity) - Decimal(task.total_filled), ZERO)
             source = RESULT_SOURCE_DERIVED
         inflight = await self._inflight_ids(task, legs)
+        ownership_details: list[dict[str, Any]] = []
         async with database.session() as session:
             result = await session.execute(
                 update(ManualCloseTask)
@@ -1916,6 +1956,24 @@ class ManualCloseRunner:
                         updated_at=now,
                     )
                 )
+            if (
+                status == TASK_COMPLETED
+                and position is not None
+                and position.total <= ZERO
+            ):
+                # 与任务终态同一事务：任务 COMPLETED 与 ownership 释放/审计
+                # 要么一起提交，要么一起回滚（异常上抛由 run_once 转 WAIT）。
+                ownership_details = await self._release_ownership_in_session(
+                    session, task, now
+                )
+                for detail in ownership_details:
+                    session.add(
+                        AuditLog(
+                            action=AUDIT_OWNERSHIP_RELEASED,
+                            actor=task.actor,
+                            detail=detail,
+                        )
+                    )
             await session.flush()
         task.status = status
         task.result_remaining = remaining
@@ -1967,6 +2025,87 @@ class ManualCloseRunner:
         )
 
     # ---------------------------------------------------------------- 审计/风控
+
+    async def _release_ownership_in_session(
+        self,
+        session: AsyncSession,
+        task: ManualCloseTask,
+        now: datetime,
+    ) -> list[dict[str, Any]]:
+        """释放与任务完全匹配的活动 ownership（调用方负责提交事务）。
+
+        匹配条件（缺一不可）：``account_id`` + ``symbol`` + ``contract`` +
+        ``direction`` = 任务 ``position_direction``，且 ``released_at IS NULL``、
+        ``rolling_plan_id IS NULL``、``reserved_qty=0``。
+
+        - S-1：只按 ``account_id+symbol`` 释放会误平同品种另一合约/反方向持仓的
+          归属，因此必须同时匹配 ``contract`` 与 ``direction``；
+        - S-2：``rolling_plan_id`` 非空表示换月执行中，ownership 由
+          ``roll_executor._migrate_ownership`` 迁移，此处按 ``FLAT`` 释放会让
+          新合约失去归属；
+        - C5：``reserved_qty>0`` 是发单前纯占位行，柜台尚不可见，不释放。
+
+        ``SELECT ... FOR UPDATE`` 锁住命中行，避免与换月/策略占位并发读改写或
+        重复审计；无活动行返回空列表（no-op）。返回每条释放行的审计 detail，
+        供调用方把 ``AuditLog`` 写入同一事务。
+        """
+        if task.account_id is None:
+            return []
+        rows = list(
+            (
+                await session.execute(
+                    select(StrategyPositionOwnership)
+                    .where(
+                        StrategyPositionOwnership.account_id == int(task.account_id),
+                        StrategyPositionOwnership.symbol == task.symbol,
+                        StrategyPositionOwnership.contract == task.contract,
+                        StrategyPositionOwnership.direction == task.position_direction,
+                        StrategyPositionOwnership.released_at.is_(None),
+                        StrategyPositionOwnership.rolling_plan_id.is_(None),
+                        StrategyPositionOwnership.reserved_qty == ZERO,
+                    )
+                    .with_for_update()
+                )
+            )
+            .scalars()
+            .all()
+        )
+        details: list[dict[str, Any]] = []
+        for row in rows:
+            old_remaining = Decimal(row.remaining_qty)
+            old_reserved = Decimal(row.reserved_qty)
+            row.remaining_qty = ZERO
+            row.reserved_qty = ZERO
+            row.released_at = now
+            row.release_reason = OWNERSHIP_RELEASE_REASON_FLAT
+            row.updated_at = now
+            details.append(
+                {
+                    "task_id": task.task_id,
+                    "account_id": task.account_id,
+                    "symbol": task.symbol,
+                    "contract": row.contract,
+                    "direction": row.direction,
+                    "task_contract": task.contract,
+                    "task_position_direction": task.position_direction,
+                    "instance_id": row.instance_id,
+                    "old_remaining": _fmt(old_remaining),
+                    "old_reserved": _fmt(old_reserved),
+                    "reason": OWNERSHIP_RELEASE_REASON_FLAT,
+                }
+            )
+        if details:
+            self._logger.info(
+                "人工平仓完成释放 ownership task_id=%s account_id=%s symbol=%s "
+                "contract=%s direction=%s rows=%s",
+                task.task_id,
+                task.account_id,
+                task.symbol,
+                task.contract,
+                task.position_direction,
+                len(details),
+            )
+        return details
 
     def _throttled(self, key: tuple[int, str], now: datetime) -> bool:
         stamp = now.timestamp()
