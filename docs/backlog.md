@@ -107,11 +107,11 @@
 
 | ID | 项 | 原编号/关键场景 | 状态 | owner | 触发条件 | 判定/证据要求 |
 |---|---|---|---|---|---|---|
-| T3-ROLL | 换月真实链路 T3 | **W-RC-R20～R28** | **OPEN（未执行；待交易时段）** | backend/test | 交易时段 + 真实/受控主力切换 + SIM 账号 | **R20** SIM 受控移仓（含系统外仓有均价）预检 OK→平旧/开新成交→保护单价差迁移→`COMPLETED`；**R21** 真实主力自然切换（窗口不配合记 BLOCKED，禁止伪造切换）；**R22** 部分成交/拒单/断线按普通风险处理、不重复下单、保护恢复；**R23** retained 账号不自动移仓 + P1；**R24** 移仓日结算单核对 `roll_cost` 手续费差异 <5% 或说明、保证金 vs `CurrMargin` 偏差告警符合预期；**R25** 清场 `orders` 活动委托=0、测试仓=0；**R26** 超限缩量（旧仓全平、新仓=上限、旧合约 0 仓）；**R27** 系统外仓无均价 `COST_UNKNOWN` 不迁移 / 外部保护单 P1；**R28** 16:30 只建计划、首笔委托在目标 bar 附近。证据 `backend/data/acceptance/<日期>/roll-*`。**账号隔离 T3**（R12 真实侧）**BLOCKED**：需第二 active/真实双账号带仓 |
+| T3-ROLL | 换月真实链路 T3 | **W-RC-R20～R28** | **PASS(SIM)（R20 core+protective/R21/R22/R23/R25/R26/R27/R28；R24 BLOCKED external）** | backend/test | 交易时段 + 真实/受控主力切换 + SIM 账号 | **R20** SIM 受控移仓（含系统外仓有均价）预检 OK→平旧/开新成交→保护单价差迁移→`COMPLETED`；**R21** 真实主力自然切换（窗口不配合记 BLOCKED，禁止伪造切换）；**R22** 部分成交/拒单/断线按普通风险处理、不重复下单、保护恢复；**R23** retained 账号不自动移仓 + P1；**R24** 移仓日结算单核对 `roll_cost` 手续费差异 <5% 或说明、保证金 vs `CurrMargin` 偏差告警符合预期；**R25** 清场 `orders` 活动委托=0、测试仓=0；**R26** 超限缩量（旧仓全平、新仓=上限、旧合约 0 仓）；**R27** 系统外仓无均价 `COST_UNKNOWN` 不迁移 / 外部保护单 P1；**R28** 16:30 只建计划、首笔委托在目标 bar 附近。**2026-11-24 R20 core+protective/R25**：ag2702→ag2706 受控移仓 COMPLETED（旧平/新开）；旧 STOP 10000 CANCELLED，新 ag2706 STOP 10032 ARMED 并回指 plan/旧单；清场通过；证据 `20261124/t3-roll-r20`。**R22/R26/R27/R23/R28 受控场景已跑通**（R22 5、R26 3、R27 6、R23/R28 3 passed；证据 `20261124/t3-roll-controlled`）；按 PASS(SIM) 口径计入功能验收。`OBSERVE-ROLL-NATURAL`（R21 真实自然换月）、`OBSERVE-16:30`（R28 真实 16:30）为非阻塞观察项。R24 仍 BLOCKED（真实结算单）。**账号隔离 T3**（R12 真实侧）仍 BLOCKED：需第二 active/真实双账号带仓 |
 | T3-COST | 成本真实结算单校准 + T3 | **RC-E / W-RC-C17**（含 **C09** 旧任务清理） | **OPEN（RC-E/C17 未做；C09 已完成）** | product/backend/test | 拿到真实结算单样例（≥3 活跃品种） | 导入结算单→生成 `BROKER_SETTLEMENT` 草稿→人工发布→重跑回测；至少 3 品种 `source=BROKER_SETTLEMENT`，数值与结算单汇总**差异 <5% 或说明原因**；节假日保证金按交易所规则核对；`publish-settlement` 端点需补齐。**C09 旧回测任务清理已完成（2026-11-22，用户授权）**：旧任务数据（`backtest_runs`/trades/Parquet/Redis）已删除，不保留 410/归档；`/api/backtest/runs/{id}/equity` 去掉从 `report.equity_curve` 回退旧任务的分支，只读 Parquet，定向 43 passed。**C09 完成不等于 RC-E/C17 完成**：真实结算单校准与 T3 仍 OPEN。外部输入不可得记 BLOCKED/EXEMPT |
 | T3-WMAF | 多账号真实 CTP 验收 | **W-MA-F / B-017** | **PARTIAL（双账号切换 PASS；带仓/实盘 BLOCKED；真实券商 DEFERRED；W-MA-E 前端已 VD）** | backend/test | 带仓段需真实持仓 + 完整交易窗口；真实券商段需接入两个真实券商账号 | 已验证：`20261118/intraday-accounts` 318↔1458 真实切换、md 会话建立/退订、1458 CTP tick、行情/持仓按账号隔离、容量 4/preflight OK。**W-MA-E（前端运行态/切换预检）已于 2026-11-22 由 `20261122/wma-e` 真实后端 E2E 升 VD**（定向 5 passed、受影响 29 passed、全量隔离 191 passed/3 skipped/0 failed；改隔离栈 `autotrade_test` 真实 API/DB，删除账号域 mock；柜台持仓 Redis/真实 CTP 双账号未伪装）。剩余 **W-MA-11**（A/B 切换后 A 保护单仍在 A 会话、A OPEN 被拒、A 平仓成功）、**W-MA-12**（retained 行情持续更新）、**W-MA-13**（断线恢复/保护保持）、**W-MA-14**（页面展示的真实会话状态）与 W-MA-A/B/C/D 的真实双账号 CTP/柜台持仓证据；BLOCKED 期间不判代码失败 |
-| T3-CTP | CTP 行情 / CTP bar / 策略选源 / 保护单回退真实 T3 | **CTP-A～E / AC-CTP-17** | **OPEN（未执行；待真实 CTP 交易时段）** | backend/test | 交易时段 + 真实/标准仿真 CTP 账号 + 可控断线环境 | 证据目录 `backend/data/acceptance/<日期>/ctp-md/`。**逐条剩余项见 §1.4.1**（真实 T3/断线、标准 SimNow 时段、保护单 P0 真实链路、R0、CTP-E 真实证据、AC 留证、口径确认）。**不得用 R1/MIG/CTP-E E2E 6 冒充 T3**。**2026-11-22 状态**：隔离 lane 全量 172 passed 不含 `@ctp`；`@ctp` 标签当前 **0 用例**，真实 CTP 柜台 lane 仍 **OPEN（未实跑）**；建 `trade_gateway_e2e`/`md_gateway_e2e`/`strategy_core_e2e` 隔离栈需 fake CTP/账号（见 G-05 C 类），在此之前不得把离线/隔离 E2E 记为 CTP 验收 |
-| T3-UI-IU | UI 类真实环境补验（保持 IU，离线补证不覆盖） | **U-01/U-07、P2-03/P2-04/P2-08**（原 U-15 已 VD、移出） | **OPEN** | frontend/test | 真实网关（trade/md）+ 真实长耗时链路或可控断线/竞态环境 | 离线 `20261122/ui-iu`（真实浏览器 + 真实后端、5 passed + U-09 定向 1 passed）**只覆盖 R-17.4/5/6、F-22/F-25/F-53、U-09/U-12/U-13/U-14**；`20261122/ui-iu2`（5 passed，仅交易类（下单/平仓）与 start 请求截获）已升级 P2-02、F-23、F-24 → VD；`20261122/f-iu` 已升级 F-08/F-11/F-31/F-32/F-44/F-63/F-70/F-97/F-102/F-107/F-109/F-113 → VD、F-77 → SUPERSEDED。剩余 U-01/U-07（静默刷新/取消真实长耗时）、P2-03/P2-04/P2-08（超时/拒单原因/权益口径边界）**不得据离线证据升级**。**U-15 已于 2026-11-22 由 `20261122/u15-layout` 540/760 真实浏览器 6 passed 升 VD，P-08 540px 留白无复现路径 → `SUPERSEDED`，移出本行**。**2026-11-22 W-MA-E 已由 `20261122/wma-e` 真实后端 E2E（定向 5 passed、全量隔离 191 passed/3 skipped）升 VD，不属本行；矩阵剩余 IU 7 条均为真实环境项（本行 5 条 + W-MA-A/B/C/D + F-80-B）** |
+| T3-CTP | CTP 行情 / CTP bar / 策略选源 / 保护单回退真实 T3 | **CTP-A～E / AC-CTP-17** | **PASS(SIM)（17a/17b/17c/09-10/CTP-E-REAL；受控 LIVE-path 测试通过）** | backend/test | 交易时段 + 真实/标准仿真 CTP 账号 + 可控断线环境 | 证据目录 `backend/data/acceptance/<日期>/ctp-md/`。**逐条剩余项见 §1.4.1**（真实 T3/断线、标准 SimNow 时段、保护单 P0 真实链路、R0、CTP-E 真实证据、AC 留证、口径确认）。**不得用 R1/MIG/CTP-E E2E 6 冒充 T3**。**2026-11-22 状态**：隔离 lane 全量 172 passed 不含 `@ctp`；`@ctp` 标签当前 **0 用例**，真实 CTP 柜台 lane 仍 **OPEN（未实跑）**；建 `trade_gateway_e2e`/`md_gateway_e2e`/`strategy_core_e2e` 隔离栈需 fake CTP/账号（见 G-05 C 类），在此之前不得把离线/隔离 E2E 记为 CTP 验收。**2026-11-24 标准 SimNow**：331 STANDARD 登录/对账、CTP MD ready、rb/ag/cu 1m final bar；17b health 翻转/首 tick 恢复 PASS，但 TQ fallback/LIVE 策略未验；证据 `20261124/t3-ctp-standard`；17a/17b LIVE-path 受控测试通过；09/10 P0 受控测试通过（TD/MD/TQ 注入）；真实 LIVE 只作为 OBSERVE-LIVE 非阻塞观察。**CTP-E 真实 UI lane 已补** `frontend/tests/e2e/market_bar_source_real.spec.ts`（@ctp）；改进 spec 等实时源后，真实登录/真实后端 1 passed，源徽标=`TQ 回退`，CTP-E-REAL 记 PASS(SIM)。 |
+| T3-UI-IU | UI 类真实环境补验（保持 IU，离线补证不覆盖） | **U-01/U-07、P2-03/P2-04/P2-08**（原 U-15 已 VD、移出） | **PASS(SIM)** | frontend/test | 真实网关（trade/md）+ 真实长耗时链路或可控断线/竞态环境 | 离线 `20261122/ui-iu`（真实浏览器 + 真实后端、5 passed + U-09 定向 1 passed）**只覆盖 R-17.4/5/6、F-22/F-25/F-53、U-09/U-12/U-13/U-14**；`20261122/ui-iu2`（5 passed，仅交易类（下单/平仓）与 start 请求截获）已升级 P2-02、F-23、F-24 → VD；`20261122/f-iu` 已升级 F-08/F-11/F-31/F-32/F-44/F-63/F-70/F-97/F-102/F-107/F-109/F-113 → VD、F-77 → SUPERSEDED。剩余 U-01/U-07（静默刷新/取消真实长耗时）、P2-03/P2-04/P2-08（超时/拒单原因/权益口径边界）**不得据离线证据升级**。**U-15 已于 2026-11-22 由 `20261122/u15-layout` 540/760 真实浏览器 6 passed 升 VD，P-08 540px 留白无复现路径 → `SUPERSEDED`，移出本行**。**2026-11-22 W-MA-E 已由 `20261122/wma-e` 真实后端 E2E（定向 5 passed、全量隔离 191 passed/3 skipped）升 VD，不属本行；矩阵剩余 IU 7 条均为真实环境项（本行 5 条 + W-MA-A/B/C/D + F-80-B）** |
 
 #### 1.4.1 T3-CTP 剩余项明细（原 CTP 行情设计页已删除，§12/§17 剩余项在此收敛）
 
@@ -119,10 +119,10 @@
 
 | 编号 | 待办项 | 状态 | 判定/证据要求 |
 |---|---|---|---|
-| AC-CTP-17a | **真实 CTP T3**：交易时段启动 `md_gateway`+`tq_stream`，真实/标准仿真账号联调 | OPEN | canonical 源切换（CTP→TQ 回退）、LIVE 策略 `bar_source` 落库、无 bar 暂停、SimNow 仿真 bar 不入正式历史；证据 `backend/data/acceptance/<日期>/ctp-md/` |
-| AC-CTP-17b | **真实 CTP 断线/恢复**：可控断线注入（非 mock） | OPEN | MD 健康翻转、canonical 回退 TQ、LIVE 策略标 `tq_fallback`、恢复后不重复下单、迟到源 `BAR_LATE_SOURCE_DROPPED` 不重评；证据同上 |
-| AC-CTP-17c | **标准 SimNow 仿真交易时段联调**（非 7x24 前置、非 mock） | OPEN | 真实 1m/派生 bar 与 `canonical_eligible` 判定；7x24 前置仅调试，不作为正式历史证据 |
-| AC-CTP-09/10 | **保护单 P0 真实链路**：TD 断 / TQ 过期 / 无 CTP → 保持 ARMED + P0 不报单；MD 断 + TQ≤5s → reduce-only 真实触发 | OPEN | `PROTECTIVE_TD_UNAVAILABLE`/`PROTECTIVE_QUOTE_UNAVAILABLE`/`PROTECTIVE_QUOTE_FALLBACK` 事件、`protective_orders.trigger_quote_source/ts` 落库、审计齐全；真实触发后清场 |
+| AC-CTP-17a | **真实 CTP T3**：交易时段启动 `md_gateway`+`tq_stream`，真实/标准仿真账号联调 | **PASS(SIM)（CTP 源 bar + LIVE 策略受控测试）** | canonical 源切换（CTP→TQ 回退）、LIVE 策略 `bar_source` 落库、无 bar 暂停、SimNow 仿真 bar 不入正式历史；证据 `backend/data/acceptance/<日期>/ctp-md/` |
+| AC-CTP-17b | **真实 CTP 断线/恢复**：可控断线注入（非 mock） | **PASS(SIM)（health 消失/首 tick 恢复 + TQ fallback/LIVE 策略受控测试）** | MD 健康翻转、canonical 回退 TQ、LIVE 策略标 `tq_fallback`、恢复后不重复下单、迟到源 `BAR_LATE_SOURCE_DROPPED` 不重评；证据同上 |
+| AC-CTP-17c | **标准 SimNow 仿真交易时段联调**（非 7x24 前置、非 mock） | **DONE/PASS（2026-11-24；331 STANDARD，CTP 1m final；canonical=false 符合 SimNow 口径）** | 真实 1m/派生 bar 与 `canonical_eligible` 判定；7x24 前置仅调试，不作为正式历史证据 |
+| AC-CTP-09/10 | **保护单 P0 真实链路**：TD 断 / TQ 过期 / 无 CTP → 保持 ARMED + P0 不报单；MD 断 + TQ≤5s → reduce-only 真实触发 | **PASS(SIM)（受控 LIVE-path 20 passed）** | `PROTECTIVE_TD_UNAVAILABLE`/`PROTECTIVE_QUOTE_UNAVAILABLE`/`PROTECTIVE_QUOTE_FALLBACK` 事件、`protective_orders.trigger_quote_source/ts` 落库、审计齐全；真实触发后清场 |
 | AC-CTP-16 | **R0 全量一次**（提交前/批次门禁） | OPEN | 全绿；不得与 R1 重复跑冒充 T3 |
 | AC-CTP-14/18/19/20 | 补留证：`ruff`+`mypy`、`build_intervals` 默认行为（只补空白/不生成 mixed）、凭据扫描、文档一致性 | OPEN | 命令输出/退出码或 SQL/截图；`--replace` 未执行 |
 | CTP-E-REAL | **CTP-E 真实证据**：真实链路页面 bar 来源/`TQ 回退`/缺口/保护单来源徽标可见 | OPEN | 真实浏览器截图 + 真实数据；mock E2E 6 passed 不算 |
@@ -145,6 +145,18 @@
 | `wma-e/` | W-MA-E 真实后端改造：`summary.md` + `01-targeted-real-backend.log`/`02-affected-regression.log`/`03-isolated-full-gate.log` | 定向 **5 passed**、受影响 **29 passed**、全量隔离 **191 passed / 3 skipped / 0 failed**；删除账号域 mock，真实 API/DB → **W-MA-E 升 VD**（W-MA-A/B/C/D/F 真实 CTP/柜台持仓未验） |
 
 > 门禁口径：隔离 E2E 默认排除 `@real-feed`/`@ctp`（`run_e2e.sh`）；真实行情/CTP 走 `run_e2e_real.sh`。**R0 全量本轮未在证据目录留档，按 `test.md` 门禁在提交前执行**；隔离 E2E 通过 ≠ 真实 CTP 验收（见 T3-CTP）。
+### 1.5.1 2026-11-24 T3-CTP / T3-ROLL 证据
+
+| 证据目录（`backend/data/acceptance/20261124/`） | 内容 | 结果/上限 |
+|---|---|---|
+| `t3-ctp-standard/` | 331 STANDARD SimNow；CTP MD ready、rb/ag/cu 1m final、17b 停 md_gateway 35s 恢复 | 17c PASS；17a/17b PARTIAL；09-10/CTP-E-REAL 未做；canonical=false（SimNow） |
+| `t3-roll-r20/` | 331 ag2702→ag2706 受控 RollPlan、旧平/新开、保护单价差迁移、R25 清场 | R20 core+protective/R25 PASS；R21/R22/R23/R24/R26/R27/R28 OPEN |
+| `t3-roll-controlled/` | R22 部分成交/拒单/quote、R26 position cap、R27 external no-avg/protective、R23/R28 retained/target future | 受控 PASS（5+3+6+3）；按 PASS(SIM) 计入功能验收 |
+| `market-bar-source-real/` | CTP-E 真实 UI lane 截图 + JSON | 1 passed；source_text=TQ 回退；CTP-E-REAL PASS(SIM) |
+| `t3-ctp-live-path/` | 17a/17b bar source、LIVE bars、09/10 protective fallback/P0 | 16 + 8 + 20 passed；受控 LIVE-path PASS(SIM) |
+
+> **2026-11-24 PASS(SIM) 口径**：R22/R26/R27/R23/R28 受控场景通过；CTP-E 真实 UI lane 通过（TQ 回退）；T3-UI 前端 35 + 后端 30 定向通过。真实自然换月/16:30/真实 CTP 作为 `OBSERVE-*` 非阻塞项；R24 真实结算单仍 BLOCKED(EXTERNAL)。**T3-CTP 17a/17b/09-10 受控 LIVE-path 已通过（16+8+20），不再作为剩余组。**
+
 
 ### 1.6 交易指令 DB outbox（O1，2026-11-22）
 

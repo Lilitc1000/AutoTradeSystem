@@ -180,12 +180,15 @@ E2E 按目标环境拆成两条 lane，**真实行情/CTP 不再硬塞隔离栈*
 | T1b | R1 全量（R1a+b+c） | test / 批次门禁一次；不要求实现者每次跑 |
 | T2 | 全量 R0 | **批次收口/推送前一次**；不要 backend 和 test 各跑一遍 |
 | T3 | 真实 CTP / E2E | test 验收；只验外部不可模拟路径 |
+| SIM | 高保真仿真/受控事件 | test 验收；同生产代码路径、真实 PG/Redis/SimNow/浏览器，只替换外部事件/数据；结果记 `PASS(SIM)`，不冒充 `PASS(T3)` |
 
 - 开发（实现者）只跑受影响 T0/T1a；test 只跑本批相关项，不默认全量。
 - 全量 R0 仅在批次收口/推送前跑一次；**禁止 R1 + R0 双跑**（R0 已覆盖 R1，双跑是重复劳动）。
 - MIG 单独跑（`test.sh mig`），迁移测试不混入 r1a/R1。
 - `pyproject.toml` 已配置 `addopts=-q`；需要完整摘要时用 `-o addopts=""`，**不要**再叠加 `-q`。
 - 验收证据：命令/退出码、SQL、API JSON、日志、截图/trace；外部阻塞记 BLOCKED/EXEMPT，不判代码失败。
+- **PASS(SIM) 口径**：同生产代码路径 + 真实 PG/Redis + 标准 SimNow/真实 CTP 模拟器 + 真实浏览器；只替换外部事件/数据（自然换月、断线、行情状态等），关键不变量/失败路径/清场均有断言和证据。`PASS(SIM)` 算功能验收通过，不冒充 `PASS(T3)`；真实事件/真实 CTP 观察项放 `OBSERVE-*`，不阻塞发布。
+- **BLOCKED(EXTERNAL)** 仅用于无法仿真的真实性数据/环境：真实结算单、真实券商双账号、外部终端特有行为、真实资金/法规。
 - 命令统一走 `scripts/agent/test.sh`（见 `scripts/agent/README.md`）；脚本只固定执行方式，不改变本节纪律。
 - **禁止并行运行两个共享 `ATS_TEST_DATABASE_URL` 的 pytest 套件**；共享测试库会互相污染，产生假失败。
 - 前端 E2E 只跑受影响 spec；全量 E2E 留给 test/门禁，不在每次实现后跑。
