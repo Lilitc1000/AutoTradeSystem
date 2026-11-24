@@ -61,4 +61,8 @@ fi
 "${COMPOSE[@]}" run --rm --no-deps \
     -e E2E_ALLOW_PRODUCTION="$E2E_ALLOW_PRODUCTION" \
     -e E2E_BASE_URL="$E2E_BASE_URL" \
+    -e E2E_USERNAME="${E2E_USERNAME:-}" \
+    -e E2E_PASSWORD="${E2E_PASSWORD:-}" \
+    -e CTP_E_SYMBOL="${CTP_E_SYMBOL:-}" \
+    -e CTP_E_REAL_SHOT_DIR="${CTP_E_REAL_SHOT_DIR:-}" \
     e2e "${ARGS[@]}"
