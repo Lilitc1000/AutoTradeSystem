@@ -24,6 +24,13 @@ test.describe("CTP-E 真实 UI bar 来源 @ctp", () => {
     await expect(badge).toBeVisible({ timeout: 30_000 });
     const tag = page.getByTestId("bar-source-tag");
     await expect(tag).toBeVisible();
+    // 等实时 bar/SSE 把“历史”源切到真实 CTP 或 TQ；最多等 45s。
+    await expect
+      .poll(async () => ((await tag.textContent()) || "").trim(), {
+        timeout: 45_000,
+        intervals: [500, 1000, 2000],
+      })
+      .not.toBe("历史");
     const sourceText = ((await tag.textContent()) || "").trim();
     expect(sourceText.length).toBeGreaterThan(0);
 
