@@ -27,7 +27,7 @@ describe("buildListSparkline", () => {
     expect(result.live).toBe(true);
   });
 
-  it("实时 tick 不得早于历史末根（历史已覆盖的分钟不重复画）", () => {
+  it("历史 bar 让位给首个 tick 所在分钟及之后的 tick（与详情分时同规则）", () => {
     const result = buildListSparkline({
       symbol: "rb",
       item: {
@@ -36,12 +36,18 @@ describe("buildListSparkline", () => {
       },
       ticks: [
         { ts: Date.parse("2026-11-13T09:03:00"), price: 9999 },
-        { ts: Date.parse("2026-11-13T09:05:00"), price: 9998 },
+        { ts: Date.parse("2026-11-13T09:05:30"), price: 9998 },
       ],
       now: FRIDAY_10AM,
     });
-    expect(result.values).toEqual([3000, 3002]);
-    expect(result.live).toBe(false);
+    // 首个 tick 在 09:03：历史只留 09:00，09:05 让位给 tick，同分钟 tick 覆盖历史。
+    expect(result.values).toEqual([3000, 9999, 9998]);
+    expect(result.ts).toEqual([
+      "2026-11-13T09:00:00",
+      "2026-11-13T09:03:00",
+      "2026-11-13T09:05:00",
+    ]);
+    expect(result.live).toBe(true);
   });
 
   it("夜盘 21:00 tick 的时间戳是真实本地时间（不是 1970 的分钟序号）", () => {
@@ -85,14 +91,14 @@ describe("buildListSparkline", () => {
     expect(result.live).toBe(true);
   });
 
-  it("20:00–21:00 无历史时同样保留刚收盘的当日日盘 tick", () => {
+  it("20:30（夜盘 21:00 开盘前）同样保留刚收盘的当日日盘 tick", () => {
     const result = buildListSparkline({
       symbol: "rb",
       item: { today_closes: [], today_ts: [] },
       ticks: [
-        // 前一交易日：超出 12h 回看窗口，丢弃。
+        // 前一交易日 10:00：在当前交易日窗口（11/12 21:00 起）之外，丢弃。
         { ts: new Date(2026, 10, 12, 10, 0).getTime(), price: 9999 },
-        // 当日日盘：20:30 尚未到夜盘开盘，但刚收盘的日盘段必须保留。
+        // 当日日盘：20:30 尚未到夜盘开盘（21:00），仍属当前交易日，必须保留。
         { ts: new Date(2026, 10, 13, 9, 30).getTime(), price: 3001 },
         { ts: new Date(2026, 10, 13, 14, 59).getTime(), price: 3002 },
       ],
@@ -163,9 +169,10 @@ describe("buildListSparkline", () => {
     expect(result.live).toBe(false);
   });
 
-  it("总点数限制在 LIST_SPARKLINE_CAP（保留最近走势）", () => {
-    const values = Array.from({ length: LIST_SPARKLINE_CAP + 100 }, (_, i) => i + 1);
-    // 交易日窗口要能容纳全部点：rb 从 11/13 21:00 夜盘到 11/14 15:00 收盘共 1080 分钟。
+  it("完整交易日 1080 点不被 LIST_SPARKLINE_CAP 截掉左侧", () => {
+    // rb 交易日窗口 11/13 21:00 → 11/14 15:00 共 1080 分钟；cap 必须能全部容纳，
+    // 否则详情有全量 1m、列表却截掉左侧，走势不一致。
+    const values = Array.from({ length: 1080 }, (_, i) => i + 1);
     const ts = values.map((_, i) => localIso(new Date(2026, 10, 13, 21, 0).getTime() + i * 60_000));
     const result = buildListSparkline({
       symbol: "rb",
@@ -173,8 +180,24 @@ describe("buildListSparkline", () => {
       ticks: [],
       now: new Date(2026, 10, 14, 15, 0, 0),
     });
+    expect(result.values).toHaveLength(1080);
+    expect(result.values[0]).toBe(1);
+    expect(result.values[result.values.length - 1]).toBe(1080);
+  });
+
+  it("超过 LIST_SPARKLINE_CAP 时截断到最近 N 点（保留尾部实时走势）", () => {
+    // 单个交易日窗口最多 1080 分钟，正常对齐数据不会超过 cap；这里用「时间戳不可对齐」
+    // 的退化序列验证截断仍生效（保留尾部、丢弃左侧）。
+    const values = Array.from({ length: LIST_SPARKLINE_CAP + 100 }, (_, i) => i + 1);
+    const result = buildListSparkline({
+      symbol: "rb",
+      item: { today_closes: values, today_ts: [], closes: [] },
+      ticks: [],
+      now: new Date(2026, 10, 13, 20, 30, 0),
+    });
     expect(result.values).toHaveLength(LIST_SPARKLINE_CAP);
     expect(result.values[result.values.length - 1]).toBe(LIST_SPARKLINE_CAP + 100);
+    expect(result.ts).toEqual([]);
   });
 
   it("today_ts 混有前一日日盘时只保留当前交易日（旧日历史整段丢弃）", () => {
@@ -235,9 +258,9 @@ describe("buildListSparkline", () => {
     expect(result.dayStart).toBeNull();
   });
 
-  it("20:00–21:00 夜盘切换窗口保留刚收盘的当日日盘历史", () => {
-    // 夜盘品种 20:30：currentTradingDay 已切到 11/14，start 落在尚未开盘的 21:00；
-    // 当日日盘（11/13 09:00 起）必须保留，否则收盘后 sparkline 凭空消失。
+  it("20:30（夜盘 21:00 开盘前）保留刚收盘的当日日盘历史", () => {
+    // 20:30 仍属当前交易日（base=11/13、start=11/12 21:00），当日日盘在窗口内；
+    // 21:00 前一日 10:00 的历史在窗口外，必须丢弃。
     const result = buildListSparkline({
       symbol: "rb",
       item: {
@@ -249,6 +272,22 @@ describe("buildListSparkline", () => {
     });
     expect(result.values).toEqual([3000, 3002]);
     expect(result.ts).toEqual(["2026-11-13T09:00:00", "2026-11-13T14:59:00"]);
+    expect(result.dayStart).toBe(new Date(2026, 10, 13).getTime());
+  });
+
+  it("21:00 夜盘开盘切到新交易日：当日日盘旧点整段丢弃", () => {
+    const result = buildListSparkline({
+      symbol: "rb",
+      item: {
+        today_closes: [3000, 3005],
+        today_ts: ["2026-11-13T14:59:00", "2026-11-13T21:00:00"],
+      },
+      ticks: [],
+      now: new Date(2026, 10, 13, 21, 0, 0),
+    });
+    expect(result.values).toEqual([3005]);
+    expect(result.ts).toEqual(["2026-11-13T21:00:00"]);
+    expect(result.dayStart).toBe(new Date(2026, 10, 14).getTime());
   });
 
   it("夜盘开盘后（21:00 起）只保留新交易日窗口，当日日盘旧点丢弃", () => {
@@ -284,5 +323,80 @@ describe("buildListSparkline", () => {
 describe("localIso", () => {
   it("输出 naive 本地时间（与后端 today_ts 解析口径一致）", () => {
     expect(localIso(new Date(2026, 10, 13, 9, 5, 7).getTime())).toBe("2026-11-13T09:05:07");
+  });
+});
+
+describe("后端 day_start 优先（盘前/休市）", () => {
+  it("盘前用 day_start 的上一交易日窗口，保留其历史", () => {
+    const result = buildListSparkline({
+      symbol: "rb",
+      item: {
+        today_closes: [3000, 3002],
+        today_ts: ["2026-11-13 09:00:00", "2026-11-13 09:05:00"],
+        day_start: "2026-11-13",
+      },
+      ticks: [],
+      now: new Date(2026, 10, 16, 8, 0), // 周一盘前
+    });
+    expect(result.values).toEqual([3000, 3002]);
+    expect(result.dayStart).toBe(new Date(2026, 10, 13).getTime());
+  });
+
+  it("空格格式 today_ts 不因 Date.parse NaN 丢点", () => {
+    const result = buildListSparkline({
+      symbol: "rb",
+      item: {
+        today_closes: [3000, 3002],
+        today_ts: ["2026-11-13 09:00:00", "2026-11-13 09:05:00"],
+      },
+      ticks: [],
+      now: FRIDAY_10AM,
+    });
+    expect(result.values).toEqual([3000, 3002]);
+    expect(result.ts).toEqual(["2026-11-13 09:00:00", "2026-11-13 09:05:00"]);
+  });
+
+  it("day_start 缺失/非法时回退 currentTradingDay", () => {
+    const result = buildListSparkline({
+      symbol: "rb",
+      item: {
+        today_closes: [3000],
+        today_ts: ["2026-11-13T09:00:00"],
+        day_start: "not-a-date",
+      },
+      now: FRIDAY_10AM,
+    });
+    expect(result.values).toEqual([3000]);
+    expect(result.dayStart).toBe(new Date(2026, 10, 13).getTime());
+  });
+
+  it("盘前 day_start=上一交易日时，实时 tick 也按该窗口过滤", () => {
+    const result = buildListSparkline({
+      symbol: "rb",
+      item: { today_closes: [], today_ts: [], day_start: "2026-11-13" },
+      ticks: [
+        // 更早交易日的残留 tick：不在 11/13 交易日窗口（11/12 21:00 起）。
+        { ts: new Date(2026, 10, 12, 10, 0).getTime(), price: 9999 },
+        { ts: new Date(2026, 10, 13, 9, 30).getTime(), price: 3005 },
+      ],
+      now: new Date(2026, 10, 16, 8, 0),
+    });
+    expect(result.values).toEqual([3005]);
+    expect(result.dayStart).toBe(new Date(2026, 10, 13).getTime());
+  });
+
+  it("无夜盘品种 day_start 窗口从当日日盘开始", () => {
+    const result = buildListSparkline({
+      symbol: "IF",
+      item: {
+        today_closes: [4000, 4010],
+        today_ts: ["2026-11-13 09:30:00", "2026-11-13 14:59:00"],
+        day_start: "2026-11-13",
+      },
+      ticks: [],
+      now: new Date(2026, 10, 16, 8, 0),
+    });
+    expect(result.values).toEqual([4000, 4010]);
+    expect(result.dayStart).toBe(new Date(2026, 10, 13).getTime());
   });
 });

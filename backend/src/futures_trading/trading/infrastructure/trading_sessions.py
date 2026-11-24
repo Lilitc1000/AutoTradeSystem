@@ -203,9 +203,11 @@ def in_trading_window(symbols: Iterable[str], now: datetime | None = None) -> bo
 
 
 def static_has_night(symbol: str) -> bool:
-    """静态表判断（数据驱动 has_night 不可用时的兜底）。
-    ⚠️ 交易日的取数请勿用日历回退（周一交易日的夜盘在周五晚，自然日 -1 会漏），
-    应按 bar 的 21:00 归属规则数据驱动分组（见 market.py list_instruments）。
+    """宽表兜底：品种是否有夜盘（未知品种/静态 session 表缺失时使用）。
+
+    精确判定优先 ``static_sessions``：它含 CJ 与广期所等无夜盘品种，
+    与 ``day_window`` 的夜盘窗口同口径。``market.list_instruments`` 的
+    ``has_night`` 已改为静态 session 判定，不再为每品种读 14 天分钟数据推断。
     """
     return has_night(symbol)
 

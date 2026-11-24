@@ -21,7 +21,7 @@ export const LIST_SPARK_QUIET_MS = 5_000;
 export const LIST_POLL_MS = 5_000;
 /** 列表静市轮询周期（全 closed）。 */
 export const LIST_POLL_QUIET_MS = 30_000;
-/** 列表交易日巡检周期：长驻页面跨日（含夜盘 20:00 切换）后重拉品种/sparks，
+/** 列表交易日巡检周期：长驻页面跨日（含夜盘 21:00 切换）后重拉品种/sparks，
  *  避免快照里的 `today_ts` 仍是上一交易日。 */
 export const TRADING_DAY_CHECK_MS = 60_000;
 /** 详情页 REST 兜底轮询周期。 */

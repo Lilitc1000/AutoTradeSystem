@@ -150,7 +150,7 @@ function jsonResponse(data: unknown): Response {
 }
 
 /** 当前交易日内的时刻（`today_ts` 只收当前交易日窗口内的点）。
- *  20:00 后 currentTradingDay 已切到次日，setHours 落在次日夜盘/日盘窗口内同样有效。 */
+ *  21:00 夜盘开盘后 currentTradingDay 才切到次日，setHours 落在次日夜盘/日盘窗口内同样有效。 */
 function tradingTs(hour: number, minute: number, symbol = "rb"): string {
   const day = currentTradingDay(symbol);
   const date = new Date(day.base);

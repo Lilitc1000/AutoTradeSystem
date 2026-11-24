@@ -12,11 +12,12 @@
 from __future__ import annotations
 
 import logging
+import time
 from datetime import datetime, timedelta
+from datetime import time as dtime
 from decimal import Decimal
 from typing import Any
 
-import numpy as np
 import pandas as pd
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -32,7 +33,7 @@ from ...common.instrument_eligibility import (
 )
 from ...common.instrument_registry import get_instrument, known_symbols
 from ...common.settings import settings
-from ...common.trading_calendar import TradingCalendarError
+from ...common.trading_calendar import TradingCalendarError, previous_trading_day
 from ..application.account_environment import ENVIRONMENT_LIVE, effective_environment
 from ..application.account_service import AccountService
 from ..application.ctp_subscription_registry import (
@@ -55,10 +56,15 @@ from ..infrastructure.market_data.quote_reader import (
     QuoteUnavailableReason,
 )
 from ..infrastructure.messaging.bus import MessageBus
-from ..infrastructure.parquet_store import list_symbols, load_bars_df, resample_bars
+from ..infrastructure.parquet_store import (
+    list_symbols,
+    load_bars_df,
+    load_bars_range,
+    resample_bars,
+)
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import TradeAccount
-from ..infrastructure.trading_sessions import static_has_night
+from ..infrastructure.trading_sessions import static_has_night, static_sessions
 from .auth import CurrentUser
 
 router = APIRouter(prefix="/api/market", tags=["market"])
@@ -230,6 +236,127 @@ def _avg_turnover_20d(df: pd.DataFrame | None, multiplier: Decimal) -> Decimal |
 
 
 
+# 当日分时序列短期缓存：列表页每 5s 轮询 86 品种，同一交易日窗口在 TTL 内
+# 重复读 Parquet 没有意义。key=(symbol, 目标交易日)，交易日切换即换 key 自动
+# 失效；TTL 只需覆盖一次轮询间隔，避免陈旧数据跨过新 bar。
+TODAY_SERIES_CACHE_TTL_SECONDS = 10.0
+_TODAY_SERIES_CACHE: dict[
+    tuple[str, str], tuple[float, tuple[list[float], list[str], str | None, bool]]
+] = {}
+
+# 夜盘 session 起点（集合竞价 20:55，首根 21:00）；与 bar_aggregation 同口径。
+_NIGHT_SESSION_START = dtime(20, 55)
+
+
+def _now() -> pd.Timestamp:
+    """当前本地时间（容器 TZ=Asia/Shanghai，本地即北京时间；测试可注入）。"""
+    return pd.Timestamp.now()
+
+
+def _static_symbol_has_night(symbol: str) -> bool:
+    """品种是否有夜盘：优先精确 session 表（CJ/广期所等无夜盘品种能正确判定），
+    未知品种回退静态宽表（保持 ``static_has_night`` 既有语义）。
+
+    不再为每品种读 14 天分钟数据推断 has_night——那是列表轮询的固定开销，
+    且静态 session 表本就是品种属性。``day_window`` 的长假前无夜盘只影响
+    当日窗口，不改变品种是否有夜盘。
+    """
+    sessions = static_sessions(symbol)
+    if not sessions:
+        return static_has_night(symbol)
+    return any(session.start >= _NIGHT_SESSION_START for session in sessions)
+
+
+def _series_points(df: pd.DataFrame | None) -> tuple[list[float], list[str]]:
+    """窗口内分钟 bar → ``(closes, ts)``；close 为 NaN 的行连同时间戳一起丢弃。
+
+    列表 sparkline 与详情分时按序对齐，closes 与 ts 必须严格一一对应。
+    """
+    if df is None or df.empty:
+        return [], []
+    work = df.copy()
+    work["ts"] = pd.to_datetime(work["ts"])
+    work = work[work["ts"].notna()].sort_values("ts", kind="stable")
+    today_closes: list[float] = []
+    today_ts: list[str] = []
+    for close, stamp in zip(work["close"].tolist(), work["ts"].tolist(), strict=True):
+        if close is None or pd.isna(close):
+            continue
+        value = _f(close)
+        if value is None:
+            continue
+        today_closes.append(value)
+        today_ts.append(str(stamp))
+    return today_closes, today_ts
+
+
+def _read_day_series(
+    symbol: str, trade_day: datetime
+) -> tuple[list[float], list[str], str | None]:
+    """读单个交易日窗口的序列：1m 优先，缺失/不可读回退 5m。
+
+    窗口由 ``day_window`` 给出（夜盘归次一交易日、周五夜盘归周一、长假前
+    无夜盘从当日日盘首根起），只读该窗口，不再扫 15 天主历史。
+    """
+    window = day_window(symbol, trade_day)
+    if window is None:
+        return [], [], None
+    start, end = window
+    for interval in ("1m", "5m"):
+        closes, stamps = _series_points(load_bars_range(symbol, interval, start, end))
+        if closes:
+            return closes, stamps, trade_day.date().isoformat()
+    return [], [], None
+
+
+def _today_series(
+    symbol: str, target: datetime
+) -> tuple[list[float], list[str], str | None, bool]:
+    """目标交易日的列表分时序列（短期缓存；目标窗口无数据回退上一交易日）。
+
+    与详情分时同口径：只取 ``day_window`` 的 ``[start, end)`` 内 1m（无则
+    5m），close 与 ts 成对过滤。缓存 key 含品种与目标交易日，TTL 到点失效；
+    21:00 夜盘切换后目标交易日变化 → 不会串品种/串日期。
+    ``target`` 必须是交易日午夜（``trading_day_start(now)``）；日历不可用时
+    fail-closed 返回空序列（不猜交易日，也不缓存不可用结果）。
+    """
+    has_night = _static_symbol_has_night(symbol)
+    key = (symbol, target.date().isoformat())
+    moment = time.monotonic()
+    cached = _TODAY_SERIES_CACHE.get(key)
+    if cached is not None and cached[0] > moment:
+        return cached[1]
+    # 顺手清理过期条目，避免长期运行时按交易日累积
+    for stale_key in [
+        k for k, (expires_at, _) in _TODAY_SERIES_CACHE.items() if expires_at <= moment
+    ]:
+        _TODAY_SERIES_CACHE.pop(stale_key, None)
+
+    payload: tuple[list[float], list[str], str | None, bool] = (
+        [],
+        [],
+        None,
+        has_night,
+    )
+    try:
+        previous = previous_trading_day(target.date())
+        for pick in (target, datetime.combine(previous, dtime.min)):
+            closes, stamps, day_start = _read_day_series(symbol, pick)
+            if closes:
+                payload = (closes, stamps, day_start, has_night)
+                break
+    except TradingCalendarError as exc:
+        logger.warning("%s: 交易日历不可用，跳过当日序列（fail-closed）：%s", symbol, exc)
+        return [], [], None, has_night
+    _TODAY_SERIES_CACHE[key] = (moment + TODAY_SERIES_CACHE_TTL_SECONDS, payload)
+    return payload
+
+
+def _clear_today_series_cache() -> None:
+    """清空当日序列缓存（测试隔离用；交易日切换由 key 天然隔离）。"""
+    _TODAY_SERIES_CACHE.clear()
+
+
 def _prev_settlement(symbol: str, prev_day: str) -> float | None:
     """上一交易日的结算价近似 = 该日 1m 的成交量加权均价（VWAP）。
 
@@ -240,11 +367,6 @@ def _prev_settlement(symbol: str, prev_day: str) -> float | None:
     if hit and hit[0] == prev_day:
         return hit[1]
     try:
-        m = load_bars_df(symbol, "1m")
-        if m is None or m.empty:
-            return None
-        m = m.copy()
-        m["ts"] = pd.to_datetime(m["ts"])
         # 结算 VWAP 必须按**交易日窗口**取：夜盘 21:00 起归属 prev_day，
         # 按自然日零点截取会漏掉前一晚夜盘（F-92）。跳过周末，
         # 避免周一交易日漏掉周五夜盘。
@@ -255,6 +377,18 @@ def _prev_settlement(symbol: str, prev_day: str) -> float | None:
         window_start = prev + pd.Timedelta(hours=21)
         # 窗口末端 15:15：国债期货 15:00–15:15 连续交易，按 15:00 截会漏最后 15 分钟（F-92）
         window_end = day_start + pd.Timedelta(hours=15, minutes=15)
+        # 只读交易日窗口（pyarrow row-group 下推），禁止整份 load_bars_df("1m")：
+        # 列表页 86 品种逐个全量读 1m 主历史会卡顿（与本接口当日序列同因）。
+        m = load_bars_range(
+            symbol,
+            "1m",
+            window_start.to_pydatetime(),
+            (window_end + pd.Timedelta(minutes=1)).to_pydatetime(),
+        )
+        if m is None or m.empty:
+            return None
+        m = m.copy()
+        m["ts"] = pd.to_datetime(m["ts"])
         day_rows = m[(m["ts"] >= window_start) & (m["ts"] <= window_end)]
         if day_rows.empty:  # 无夜盘/数据缺失：按 prev_day 日盘时段兜底
             day_rows = m[
@@ -283,6 +417,15 @@ async def list_instruments() -> dict[str, Any]:
     ``retail_grade/retail_rank`` 只按 20 日日均成交额在组内排名（R-21）。
     """
     minute_symbols = set(list_symbols("min1"))
+    now = _now()
+    # 目标交易日 = trading_day_start(now)：20:00–20:59 仍是当前交易日，
+    # 21:00 夜盘起切下一交易日（周五夜盘归周一、节后首日归开市日）。
+    # 日历不可用则 fail-closed：不猜交易日，只保留静态 has_night，不返回分时。
+    try:
+        target_day = trading_day_start(now.to_pydatetime())
+    except TradingCalendarError as exc:
+        logger.warning("交易日历不可用，列表当日序列跳过（fail-closed）：%s", exc)
+        target_day = None
     drafts: list[dict[str, Any]] = []
     liquidity_entries: list[LiquidityEntry] = []
     for symbol in known_symbols():
@@ -305,70 +448,19 @@ async def list_instruments() -> dict[str, Any]:
                 change_pct = round((last_close - base) / base * 100, 2)
             raw_closes = [_f(c) for c in df["close"].tail(30).tolist()]
             closes = [c for c in raw_closes if c is not None]
-        # 当日分时收盘序列（列表走势预览 + 分时图同源）
-        # ⚠️ 必须按**交易日**取（含夜盘）：夜盘发生在前一自然日 21:00 起，
-        # 按自然日零点截取会漏掉夜盘 → 列表走势与详情分时图不一致。
+        # 当日分时收盘序列（列表走势预览 + 分时图同源）：按**交易日窗口**
+        # 读 1m（无则 5m），窗口 = day_window(symbol, 目标交易日)，含前一夜盘。
+        # ⚠️ 禁止按自然日零点截取（会漏夜盘），也禁止再读 15 天主历史。
         today_closes: list[float] = []
         today_ts: list[str] = []
         day_start_iso: str | None = None
         has_night: bool | None = None
-        df5 = load_bars_df(symbol, "5m")
-        if df5 is not None and not df5.empty:
-            ts5 = pd.to_datetime(df5["ts"])
-            hours = ts5.dt.hour
-            # has_night 数据驱动：近 14 天分钟数据里是否存在 21:00 后/凌晨的 bar
-            # （比硬编码品种表可靠——新品种/无夜盘品种自动正确，如红枣 CJ）
-            recent_mask = ts5 >= ts5.max() - pd.Timedelta(days=14)
-            if bool(recent_mask.any()):
-                has_night = bool(
-                    ((hours[recent_mask] >= 21) | (hours[recent_mask] < 3)).any()
-                )
-            # 交易日归属（数据驱动）：**交易日 = 有日盘的自然日**；夜盘 bar（21:00 后）
-            # 归属**下一个交易日**——周五晚夜盘 → 下周一，跨周末/节假日天然正确。
-            # ❌ 勿用"自然日 +1"：周五夜盘会被错归到周六。
-            dates = ts5.dt.normalize()
-            # 交易日集合 = 有日盘的自然日 ∪ **夜盘归属日**（夜盘归下一个交易日；
-            # 若新交易日刚开夜盘还没有日盘，则取 date+1——否则夜盘进行中时
-            # 今日数据会被整段忽略，分时图显示上一交易日）
-            day_dates = np.sort(dates[(hours >= 3) & (hours < 21)].unique())
-            night_dates = np.sort(dates[hours >= 21].unique())
-            extra: list = []
-            for d in night_dates:
-                pos = int(np.searchsorted(day_dates, d, side="right"))
-                extra.append(day_dates[pos] if pos < len(day_dates) else d + pd.Timedelta(days=1))
-            extra_arr = (
-                np.array(extra, dtype="datetime64[ns]")
-                if extra
-                else np.array([], dtype="datetime64[ns]")
+        if target_day is not None:
+            today_closes, today_ts, day_start_iso, has_night = _today_series(
+                symbol, target_day
             )
-            tdays_idx = np.unique(
-                np.concatenate([day_dates.astype("datetime64[ns]"), extra_arr])
-            )
-            if len(tdays_idx):
-                pos_ge = tdays_idx.searchsorted(dates.values, side="left")
-                pos_gt = tdays_idx.searchsorted(dates.values, side="right")
-                use = np.where((hours >= 21).values, pos_gt, pos_ge)
-                ok = use < len(tdays_idx)
-                tdays = pd.Series(
-                    tdays_idx[np.where(ok, use, 0)], index=df5.index
-                ).where(ok)
-                # 容器 TZ=Asia/Shanghai，本地时间即北京时间（见 PROJECT.md）
-                now = pd.Timestamp.now()
-                pos_t = tdays_idx.searchsorted(
-                    now.normalize().to_datetime64(),
-                    side="right" if now.hour >= 21 else "left",
-                )
-                target = tdays_idx[min(pos_t, len(tdays_idx) - 1)]
-                prior = tdays_idx[tdays_idx < target]
-                pick = target if (tdays == target).any() else (prior[-1] if len(prior) else None)
-                if pick is not None and (target - pick) <= pd.Timedelta(days=10):
-                    picked = df5.loc[tdays == pick].sort_values("ts")
-                    raw_today_closes = [_f(c) for c in picked["close"].tolist()]
-                    today_closes = [c for c in raw_today_closes if c is not None]
-                    today_ts = [str(t) for t in picked["ts"].tolist()]
-                    day_start_iso = str(pick)  # 交易日 0 点
         if has_night is None:
-            has_night = static_has_night(symbol)
+            has_night = _static_symbol_has_night(symbol)
         group = classify_exchange_eligibility(symbol)
         score = (
             _avg_turnover_20d(df, instrument.multiplier)

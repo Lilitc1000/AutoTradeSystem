@@ -234,11 +234,10 @@ export const useMarketStore = defineStore("market", () => {
 
   /** 跨交易日重新激活/切换品种：序列末点已不在当前交易日窗口时丢弃旧序列。
    *  同一交易日内 KeepAlive 返回不清（否则分时线的 tick 段会凭空消失）。
-   *  20:00–21:00 夜盘品种的 currentTradingDay 已把交易日切到「明日」、start 落在尚未
-   *  开盘的 21:00；此时刚收盘的日盘段仍在窗口外但必须保留（否则收盘后分时线凭空消失）。
-   *  故未到本交易日开盘（now < start）只清「明显跨日」的旧序列；进入本交易日窗口后
-   *  （now >= start，含次日 21:00 夜盘开盘）窗口外一律清掉，旧日残留点不会带进新交易日。
-   *  只清 tickSeries，bars 是历史行情不受影响。 */
+   *  切换点是 **21:00 夜盘开盘**（主流期货软件口径）：20:00–20:59 仍是当前交易日，
+   *  刚收盘的日盘段天然在窗口内；21:00 起 currentTradingDay 切到「明日」、start 落在
+   *  当天 21:00，旧日日盘点一律清掉。未到本交易日开盘（now < start，边界兜底）时只清
+   *  「明显跨日」的旧序列。只清 tickSeries，bars 是历史行情不受影响。 */
   function _pruneStaleTickSeries(symbol: string) {
     const series = tickSeries.value[symbol];
     const last = series?.[series.length - 1];

@@ -150,6 +150,8 @@ const intraday = computed(() =>
     bars1m: market.bars[`${symbol.value}@1m`] ?? [],
     bars5m: market.bars[`${symbol.value}@5m`] ?? [],
     ticks: market.tickSeries[symbol.value] ?? [],
+    // 目标交易日以后端为准（盘前/休市会回退上一交易日），与列表 sparkline 同窗口。
+    dayStart: instrument.value?.day_start ?? null,
   }),
 );
 

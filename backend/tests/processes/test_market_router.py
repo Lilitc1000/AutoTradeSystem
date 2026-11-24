@@ -10,6 +10,7 @@ import json
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
+from datetime import time as dtime
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
@@ -84,6 +85,7 @@ def fake_store(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     data_root.mkdir()
     monkeypatch.setattr(parquet_store, "DATA_ROOT", data_root)
     monkeypatch.setattr(market_module, "load_bars_df", parquet_store.load_bars_df)
+    monkeypatch.setattr(market_module, "load_bars_range", parquet_store.load_bars_range)
     monkeypatch.setattr(market_module, "list_symbols", parquet_store.list_symbols)
 
 
@@ -133,6 +135,39 @@ def _5m_df():
             "contract": ["rb2610"] * 6,
         }
     )
+
+
+def _intraday_df(
+    rows: list[tuple[str, float]],
+    *,
+    interval_minutes: int = 1,
+    symbol: str = "rb",
+) -> pd.DataFrame:
+    """[(ts, close)] → 分钟 DataFrame（OHLC 用 close 近似；NaN 原样保留）。"""
+    return pd.DataFrame(
+        [
+            {
+                "symbol": symbol,
+                "interval_minutes": interval_minutes,
+                "ts": pd.Timestamp(ts),
+                "open": close,
+                "high": close,
+                "low": close,
+                "close": close,
+                "volume": 1.0,
+                "open_interest": 1000.0,
+            }
+            for ts, close in rows
+        ]
+    )
+
+
+@pytest.fixture
+def monday_now(monkeypatch: pytest.MonkeyPatch) -> pd.Timestamp:
+    """固定列表页“现在”为 2026-11-16（周一）盘中，便于断言交易日归属。"""
+    now = pd.Timestamp("2026-11-16 10:00:00")
+    monkeypatch.setattr(market_module, "_now", lambda: now)
+    return now
 
 
 class TestBars:
@@ -387,6 +422,13 @@ class TestFormingDayBar:
 
 
 class TestInstruments:
+    @pytest.fixture(autouse=True)
+    def _reset_today_series_cache(self) -> Iterator[None]:
+        """当日序列有模块级短期缓存：每个用例前后隔离，避免跨用例串数据。"""
+        market_module._clear_today_series_cache()
+        yield
+        market_module._clear_today_series_cache()
+
     async def test_list_with_change_pct(self, fake_store: None, tmp_path) -> None:
         parquet_store.save_bars(_day_df(), "rb", "day")
         result = await market_module.list_instruments()
@@ -399,6 +441,330 @@ class TestInstruments:
         assert rb["prev_close"] == 2940.0
         assert rb["change_pct"] == round(10 / 2940 * 100, 2)
         assert rb["has_minute"] is False
+
+    async def test_today_series_uses_1m_when_both_1m_and_5m_exist(
+        self, fake_store: None, tmp_path, monday_now: pd.Timestamp
+    ) -> None:
+        """1m/5m 同时存在：列表当日序列必须来自 1m（与详情分时同源）。"""
+        parquet_store.save_bars(
+            _intraday_df(
+                [
+                    ("2026-11-13T21:00:00", 111.0),
+                    ("2026-11-13T21:01:00", 112.0),
+                    ("2026-11-16T09:00:00", 121.0),
+                    ("2026-11-16T09:01:00", 122.0),
+                ]
+            ),
+            "rb",
+            "1m",
+        )
+        parquet_store.save_bars(
+            _intraday_df(
+                [
+                    ("2026-11-13T21:00:00", 911.0),
+                    ("2026-11-16T09:00:00", 921.0),
+                ],
+                interval_minutes=5,
+            ),
+            "rb",
+            "5m",
+        )
+
+        result = await market_module.list_instruments()
+        rb = next(item for item in result["instruments"] if item["symbol"] == "rb")
+
+        assert rb["today_closes"] == [111.0, 112.0, 121.0, 122.0]
+        assert len(rb["today_ts"]) == len(rb["today_closes"])
+        assert rb["today_ts"][0].startswith("2026-11-13 21:00")
+        assert rb["today_ts"][-1].startswith("2026-11-16 09:01")
+        assert rb["day_start"].startswith("2026-11-16")
+        assert rb["has_night"] is True
+
+    async def test_today_series_falls_back_to_5m_without_1m(
+        self, fake_store: None, tmp_path, monday_now: pd.Timestamp
+    ) -> None:
+        """1m 缺失/不可读：回退 5m，字段契约不变。"""
+        parquet_store.save_bars(
+            _intraday_df(
+                [
+                    ("2026-11-13T21:00:00", 500.0),
+                    ("2026-11-16T09:00:00", 510.0),
+                ],
+                interval_minutes=5,
+            ),
+            "rb",
+            "5m",
+        )
+
+        result = await market_module.list_instruments()
+        rb = next(item for item in result["instruments"] if item["symbol"] == "rb")
+
+        assert rb["today_closes"] == [500.0, 510.0]
+        assert rb["today_ts"][0].startswith("2026-11-13 21:00")
+        assert rb["day_start"].startswith("2026-11-16")
+        assert rb["has_night"] is True
+
+    async def test_today_series_includes_post_midnight_night(
+        self, fake_store: None, tmp_path, monday_now: pd.Timestamp
+    ) -> None:
+        """夜盘跨零点（周六凌晨）的 1m 仍属周一交易日，列表序列不得丢。"""
+        parquet_store.save_bars(
+            _intraday_df(
+                [
+                    ("2026-11-13T21:00:00", 500.0),
+                    ("2026-11-14T01:30:00", 505.0),  # 周六凌晨 = 周一交易日
+                    ("2026-11-16T09:00:00", 510.0),
+                ]
+            ),
+            "rb",
+            "1m",
+        )
+
+        result = await market_module.list_instruments()
+        rb = next(item for item in result["instruments"] if item["symbol"] == "rb")
+
+        assert rb["today_closes"] == [500.0, 505.0, 510.0]
+        assert len(rb["today_ts"]) == len(rb["today_closes"])
+        assert rb["today_ts"][1].startswith("2026-11-14 01:30")
+        assert rb["today_ts"] == sorted(rb["today_ts"])
+
+    async def test_today_series_drops_nan_close_with_its_timestamp(
+        self, fake_store: None, tmp_path, monday_now: pd.Timestamp
+    ) -> None:
+        """NaN close 必须连同时间戳一起过滤，closes 与 ts 严格一一对应。"""
+        parquet_store.save_bars(
+            _intraday_df(
+                [
+                    ("2026-11-13T21:00:00", 500.0),
+                    ("2026-11-13T21:01:00", float("nan")),
+                    ("2026-11-16T09:00:00", 510.0),
+                ]
+            ),
+            "rb",
+            "1m",
+        )
+
+        result = await market_module.list_instruments()
+        rb = next(item for item in result["instruments"] if item["symbol"] == "rb")
+
+        assert rb["today_closes"] == [500.0, 510.0]
+        assert len(rb["today_ts"]) == 2
+        assert all("21:01" not in stamp for stamp in rb["today_ts"])
+
+    async def test_instruments_never_full_reads_1m_main_history(
+        self, fake_store: None, tmp_path, monday_now: pd.Timestamp, monkeypatch
+    ) -> None:
+        """性能约束：列表只按窗口读 1m，禁止整份 load_bars_df("1m") 主历史。"""
+        parquet_store.save_bars(_day_df(), "rb", "day")
+        parquet_store.save_bars(
+            _intraday_df([("2026-11-16T09:00:00", 510.0)]), "rb", "1m"
+        )
+        load_calls: list[tuple[str, str]] = []
+        range_calls: list[tuple[str, str, datetime, datetime]] = []
+        real_load = market_module.load_bars_df
+        real_range = market_module.load_bars_range
+
+        def _spy_load(symbol: str, interval: str) -> pd.DataFrame | None:
+            load_calls.append((symbol, interval))
+            return real_load(symbol, interval)
+
+        def _spy_range(
+            symbol: str, interval: str, start: datetime, end: datetime
+        ) -> pd.DataFrame | None:
+            range_calls.append((symbol, interval, start, end))
+            return real_range(symbol, interval, start, end)
+
+        monkeypatch.setattr(market_module, "load_bars_df", _spy_load)
+        monkeypatch.setattr(market_module, "load_bars_range", _spy_range)
+
+        await market_module.list_instruments()
+
+        assert all(interval != "1m" for _symbol, interval in load_calls)
+        one_min_ranges = [call for call in range_calls if call[1] == "1m"]
+        assert one_min_ranges
+        # 只读交易日窗口（最长周五夜盘→周一 15:00 约 2.75 天），不再固定 15 天
+        assert all(
+            end - start <= timedelta(days=4)
+            for _symbol, _interval, start, end in one_min_ranges
+        )
+        # 当日序列必须命中目标交易日窗口（而非 now-15d 的大窗口）
+        target = market_module.trading_day_start(monday_now.to_pydatetime())
+        today_window = market_module.day_window("rb", target)
+        assert any(
+            (start, end) == today_window
+            for symbol, _interval, start, end in one_min_ranges
+            if symbol == "rb"
+        )
+
+    async def test_today_series_reads_only_target_day_then_previous(
+        self, fake_store: None, tmp_path, monday_now: pd.Timestamp, monkeypatch
+    ) -> None:
+        """目标窗口无数据时只回退上一交易日窗口，绝不读 15 天全窗口。"""
+        parquet_store.save_bars(
+            _intraday_df([("2026-11-13T09:00:00", 900.0)]), "rb", "1m"
+        )
+        target = market_module.trading_day_start(monday_now.to_pydatetime())
+        previous = market_module.previous_trading_day(target.date())
+        target_window = market_module.day_window("rb", target)
+        prev_window = market_module.day_window(
+            "rb", datetime.combine(previous, dtime.min)
+        )
+        calls: list[tuple[datetime, datetime]] = []
+        real_range = market_module.load_bars_range
+
+        def _spy(
+            symbol: str, interval: str, start: datetime, end: datetime
+        ) -> pd.DataFrame | None:
+            if symbol == "rb" and interval == "1m":
+                calls.append((start, end))
+            return real_range(symbol, interval, start, end)
+
+        monkeypatch.setattr(market_module, "load_bars_range", _spy)
+
+        closes, _stamps, day_start, _has_night = market_module._today_series(
+            "rb", target
+        )
+
+        assert closes == [900.0]  # 目标窗口空 → 上一交易日日盘
+        assert day_start == "2026-11-13"
+        assert calls == [target_window, prev_window]
+
+    async def test_today_series_excludes_pre_holiday_night(
+        self, fake_store: None, tmp_path, monkeypatch
+    ) -> None:
+        """长假前最后交易日晚无夜盘：节后首日窗口从 09:00 起，脏夜盘不得进入。"""
+        monkeypatch.setattr(
+            market_module, "_now", lambda: pd.Timestamp("2026-10-08 10:00:00")
+        )
+        parquet_store.save_bars(
+            _intraday_df(
+                [
+                    ("2026-09-30T21:00:00", 9999.0),  # 长假前脏夜盘
+                    ("2026-10-08T09:00:00", 3600.0),
+                    ("2026-10-08T09:01:00", 3608.0),
+                ]
+            ),
+            "rb",
+            "1m",
+        )
+
+        result = await market_module.list_instruments()
+        rb = next(item for item in result["instruments"] if item["symbol"] == "rb")
+
+        assert rb["today_closes"] == [3600.0, 3608.0]
+        assert rb["today_ts"][0].startswith("2026-10-08 09:00")
+        assert rb["day_start"].startswith("2026-10-08")
+
+    async def test_today_series_on_holiday_falls_back_to_last_trading_day(
+        self, fake_store: None, tmp_path, monkeypatch
+    ) -> None:
+        """节假日无交易：目标交易日（下一交易日）窗口为空 → 回退上一交易日。"""
+        monkeypatch.setattr(
+            market_module, "_now", lambda: pd.Timestamp("2026-10-01 10:00:00")
+        )
+        parquet_store.save_bars(
+            _intraday_df([("2026-09-30T09:00:00", 3300.0)]), "rb", "1m"
+        )
+
+        result = await market_module.list_instruments()
+        rb = next(item for item in result["instruments"] if item["symbol"] == "rb")
+
+        assert rb["today_closes"] == [3300.0]
+        assert rb["day_start"].startswith("2026-09-30")
+
+    async def test_trading_day_boundary_2020_vs_2100(
+        self, fake_store: None, tmp_path, monkeypatch
+    ) -> None:
+        """20:00–20:59 仍是当前交易日；21:00 夜盘起切下一交易日。"""
+        parquet_store.save_bars(
+            _intraday_df(
+                [
+                    ("2026-11-16T09:00:00", 100.0),
+                    ("2026-11-16T21:00:00", 200.0),  # 属周二（11-17）交易日
+                ]
+            ),
+            "rb",
+            "1m",
+        )
+
+        monkeypatch.setattr(
+            market_module, "_now", lambda: pd.Timestamp("2026-11-16 20:30:00")
+        )
+        before = await market_module.list_instruments()
+        rb_before = next(i for i in before["instruments"] if i["symbol"] == "rb")
+        assert rb_before["today_closes"] == [100.0]
+        assert rb_before["day_start"].startswith("2026-11-16")
+
+        market_module._clear_today_series_cache()
+        monkeypatch.setattr(
+            market_module, "_now", lambda: pd.Timestamp("2026-11-16 21:00:00")
+        )
+        after = await market_module.list_instruments()
+        rb_after = next(i for i in after["instruments"] if i["symbol"] == "rb")
+        assert rb_after["today_closes"] == [200.0]
+        assert rb_after["day_start"].startswith("2026-11-17")
+
+    async def test_today_series_cache_hit_and_expiry(
+        self, fake_store: None, tmp_path, monday_now: pd.Timestamp, monkeypatch
+    ) -> None:
+        """TTL 内重复请求只读一次 Parquet；过期后重新读取。"""
+        parquet_store.save_bars(
+            _intraday_df([("2026-11-16T09:00:00", 510.0)]), "rb", "1m"
+        )
+        target = market_module.trading_day_start(monday_now.to_pydatetime())
+        calls = {"n": 0}
+        real_range = market_module.load_bars_range
+
+        def _spy(
+            symbol: str, interval: str, start: datetime, end: datetime
+        ) -> pd.DataFrame | None:
+            if symbol == "rb" and interval == "1m":
+                calls["n"] += 1
+            return real_range(symbol, interval, start, end)
+
+        monkeypatch.setattr(market_module, "load_bars_range", _spy)
+
+        first = market_module._today_series("rb", target)
+        second = market_module._today_series("rb", target)
+        assert first == second
+        assert calls["n"] == 1  # 命中缓存
+
+        # 把缓存条目改为已过期（不依赖真实计时），再次读取必须重新读 Parquet
+        key = ("rb", target.date().isoformat())
+        _expires_at, payload = market_module._TODAY_SERIES_CACHE[key]
+        market_module._TODAY_SERIES_CACHE[key] = (0.0, payload)
+        market_module._today_series("rb", target)
+        assert calls["n"] == 2  # 过期自动失效后重读
+
+    async def test_today_series_cache_separates_symbol(
+        self, fake_store: None, tmp_path
+    ) -> None:
+        """缓存 key 含品种：不同品种同一交易日不得串数据。"""
+        parquet_store.save_bars(
+            _intraday_df([("2026-11-16T09:00:00", 100.0)], symbol="rb"), "rb", "1m"
+        )
+        parquet_store.save_bars(
+            _intraday_df([("2026-11-16T09:00:00", 500.0)], symbol="cu"), "cu", "1m"
+        )
+        target = market_module.trading_day_start(
+            pd.Timestamp("2026-11-16 10:00:00").to_pydatetime()
+        )
+
+        rb = market_module._today_series("rb", target)
+        cu = market_module._today_series("cu", target)
+
+        assert rb[0] == [100.0]
+        assert cu[0] == [500.0]
+        assert ("rb", "2026-11-16") in market_module._TODAY_SERIES_CACHE
+        assert ("cu", "2026-11-16") in market_module._TODAY_SERIES_CACHE
+
+    def test_static_has_night_covers_no_night_products(self) -> None:
+        """has_night 走静态 session：CJ/广期所无夜盘不再被宽表误判。"""
+        assert market_module._static_symbol_has_night("rb") is True
+        assert market_module._static_symbol_has_night("au") is True
+        assert market_module._static_symbol_has_night("IF") is False
+        assert market_module._static_symbol_has_night("CJ") is False
+        assert market_module._static_symbol_has_night("si") is False
 
     async def test_instruments_expose_threshold_groups_and_retail_default(
         self, fake_store: None, tmp_path
@@ -1047,7 +1413,7 @@ class TestPrevSettlement:
                 ("2026-10-22 14:59", 3000.0, 100.0),
             ]
         )
-        monkeypatch.setattr(market_module, "load_bars_df", lambda *_a, **_k: df)
+        monkeypatch.setattr(market_module, "load_bars_range", lambda *_a, **_k: df)
 
         # (4000*200 + 3000*200) / 400 = 3500；只算日盘会得到 3000
         assert market_module._prev_settlement("rb", "2026-10-22") == 3500.0
@@ -1061,7 +1427,7 @@ class TestPrevSettlement:
                 ("2026-10-22 14:59", 3000.0, 100.0),
             ]
         )
-        monkeypatch.setattr(market_module, "load_bars_df", lambda *_a, **_k: df)
+        monkeypatch.setattr(market_module, "load_bars_range", lambda *_a, **_k: df)
 
         assert market_module._prev_settlement("rb", "2026-10-22") == 3000.0
 
@@ -1074,7 +1440,7 @@ class TestPrevSettlement:
                 ("2026-10-22 15:14", 4000.0, 200.0),  # 15:00 后的国债尾盘
             ]
         )
-        monkeypatch.setattr(market_module, "load_bars_df", lambda *_a, **_k: df)
+        monkeypatch.setattr(market_module, "load_bars_range", lambda *_a, **_k: df)
 
         # (3000*100 + 4000*100 + 4000*200) / 400 = 3750；截在 15:00 会得到 3500
         assert market_module._prev_settlement("T", "2026-10-22") == 3750.0
@@ -1087,7 +1453,7 @@ class TestPrevSettlement:
             calls["n"] += 1
             return df
 
-        monkeypatch.setattr(market_module, "load_bars_df", fake_load)
+        monkeypatch.setattr(market_module, "load_bars_range", fake_load)
 
         assert market_module._prev_settlement("rb", "2026-10-22") == 3000.0
         assert market_module._prev_settlement("rb", "2026-10-22") == 3000.0

@@ -267,3 +267,42 @@ describe("分时输入窗口化（夜盘高频不再扫全量 20k）", () => {
     expect(full.points.length).toBeGreaterThan(0);
   });
 });
+
+describe("day_start 优先（盘前/休市边界）", () => {
+  it("盘前传入 day_start=上一交易日：详情用同一窗口，保留该日 bars", () => {
+    const result = buildIntraday({
+      symbol: "rb",
+      bars1m: [bar(11, 13, 9, 0, 3_000), bar(11, 13, 14, 59, 3_010)],
+      ticks: [],
+      dayStart: "2026-11-13",
+      now: new Date(2026, 10, 16, 8, 0), // 周一盘前
+    });
+    expect(result.dayStart).toBe(localTs(11, 13, 0, 0));
+    expect(result.points.map((point) => point.price)).toEqual([3_000, 3_010]);
+    expect(result.points[0].ts).toBe(localTs(11, 13, 9, 0));
+  });
+
+  it("day_start 缺失/非法时回退 currentTradingDay", () => {
+    const result = buildIntraday({
+      symbol: "rb",
+      bars1m: [bar(11, 13, 9, 0, 3_000)],
+      dayStart: "bad",
+      now: new Date(2026, 10, 13, 10, 0),
+    });
+    expect(result.dayStart).toBe(localTs(11, 13, 0, 0));
+    expect(result.points).toHaveLength(1);
+  });
+
+  it("空格格式 bars ts 可解析（不因 Date.parse NaN 丢点）", () => {
+    const result = buildIntraday({
+      symbol: "rb",
+      bars1m: [
+        { ts: "2026-11-13 09:00:00", open: 3_000, high: 3_000, low: 3_000, close: 3_000, volume: 5, open_interest: 1 },
+      ],
+      dayStart: "2026-11-13",
+      now: new Date(2026, 10, 13, 10, 0),
+    });
+    expect(result.points).toHaveLength(1);
+    expect(result.points[0].ts).toBe(localTs(11, 13, 9, 0));
+  });
+});

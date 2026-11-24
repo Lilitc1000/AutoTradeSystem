@@ -10,8 +10,12 @@ import { describe, expect, it } from "vitest";
 import {
   currentTradingDay,
   isNightSymbol,
+  parseDayStart,
+  parseLocalTimestamp,
   sessionLayout,
   toTradingMinute,
+  tradingDaySignature,
+  tradingDayWindow,
   tradingSpans,
 } from "../src/lib/trading_sessions";
 
@@ -145,7 +149,7 @@ describe("夜盘跨零点与周五", () => {
     expect(toTradingMinute("cu", at(2026, 11, 7, 0, 30))).toBe(210);
   });
 
-  it("currentTradingDay 现有语义不变：周五夜盘归下一自然日（周末不顺延）", () => {
+  it("currentTradingDay 周五 21:30 夜盘归下一自然日（周末不顺延）", () => {
     const day = currentTradingDay("rb", new Date(2026, 10, 6, 21, 30));
     expect(day.base).toBe(new Date(2026, 10, 7).getTime());
     expect(day.start).toBe(new Date(2026, 10, 6, 21, 0).getTime());
@@ -157,5 +161,102 @@ describe("夜盘跨零点与周五", () => {
     const day = currentTradingDay("T", new Date(2026, 10, 6, 10, 0));
     expect(day.start).toBe(new Date(2026, 10, 6, 9, 30).getTime());
     expect(day.end).toBe(new Date(2026, 10, 6, 15, 15).getTime());
+  });
+});
+
+describe("交易日切换边界（21:00 夜盘开盘，主流期货软件口径）", () => {
+  it("夜盘品种 20:30 / 20:59 仍属当前交易日", () => {
+    for (const minute of [30, 59]) {
+      const day = currentTradingDay("rb", new Date(2026, 10, 13, 20, minute));
+      expect(day.base, `20:${minute}`).toBe(new Date(2026, 10, 13).getTime());
+      expect(day.start, `20:${minute}`).toBe(new Date(2026, 10, 12, 21, 0).getTime());
+      expect(day.end, `20:${minute}`).toBe(new Date(2026, 10, 13, 15, 0).getTime());
+      expect(day.label, `20:${minute}`).toBe("11/13");
+    }
+  });
+
+  it("夜盘品种 21:00 整点切到下一交易日", () => {
+    const day = currentTradingDay("rb", new Date(2026, 10, 13, 21, 0));
+    expect(day.base).toBe(new Date(2026, 10, 14).getTime());
+    expect(day.start).toBe(new Date(2026, 10, 13, 21, 0).getTime());
+    expect(day.end).toBe(new Date(2026, 10, 14, 15, 0).getTime());
+    expect(day.label).toBe("11/14");
+  });
+
+  it("无夜盘品种 20:30 / 21:00 都不切交易日", () => {
+    for (const symbol of ["IF", "T"]) {
+      for (const hour of [20, 21]) {
+        const day = currentTradingDay(symbol, new Date(2026, 10, 13, hour, 30));
+        expect(day.base, `${symbol} ${hour}:30`).toBe(new Date(2026, 10, 13).getTime());
+        expect(day.label, `${symbol} ${hour}:30`).toBe("11/13");
+      }
+    }
+  });
+
+  it("tradingDaySignature 20:59 → 21:00 才变化，无夜盘品种保持不变", () => {
+    const before = tradingDaySignature(["rb", "IF"], new Date(2026, 10, 13, 20, 59));
+    const after = tradingDaySignature(["rb", "IF"], new Date(2026, 10, 13, 21, 0));
+    expect(before).toBe("rb:11/13,IF:11/13");
+    expect(after).toBe("rb:11/14,IF:11/13");
+  });
+});
+
+describe("tradingDayWindow：由后端 day_start 构造交易日窗口", () => {
+  it("夜盘品种起点在前一自然日 21:00，终点为交易日 15:00", () => {
+    const window = tradingDayWindow("rb", new Date(2026, 10, 13).getTime());
+    expect(window).toEqual({
+      start: new Date(2026, 10, 12, 21, 0).getTime(),
+      end: new Date(2026, 10, 13, 15, 0).getTime(),
+      base: new Date(2026, 10, 13).getTime(),
+      label: "11/13",
+    });
+  });
+
+  it("无夜盘品种从当日日盘开始", () => {
+    const window = tradingDayWindow("IF", new Date(2026, 10, 13).getTime());
+    expect(window.start).toBe(new Date(2026, 10, 13, 9, 30).getTime());
+    expect(window.end).toBe(new Date(2026, 10, 13, 15, 0).getTime());
+  });
+
+  it("周五夜盘 → 下周一：base 周一 0 点，start 周五 21:00", () => {
+    const window = tradingDayWindow("rb", new Date(2026, 10, 16).getTime()); // 11/16 周一
+    expect(window.start).toBe(new Date(2026, 10, 13, 21, 0).getTime());
+    expect(window.end).toBe(new Date(2026, 10, 16, 15, 0).getTime());
+  });
+
+  it("currentTradingDay 复用 tradingDayWindow（21:00 切日仍一致）", () => {
+    const before = currentTradingDay("rb", new Date(2026, 10, 13, 20, 59));
+    const after = currentTradingDay("rb", new Date(2026, 10, 13, 21, 0));
+    expect(before).toEqual(tradingDayWindow("rb", new Date(2026, 10, 13).getTime()));
+    expect(after).toEqual(tradingDayWindow("rb", new Date(2026, 10, 14).getTime()));
+  });
+});
+
+describe("day_start / 本地时间字符串解析", () => {
+  it("parseDayStart 用本地 0 点，不是 UTC 偏移", () => {
+    const local = new Date(2026, 10, 13).getTime();
+    expect(parseDayStart("2026-11-13")).toBe(local);
+    expect(parseDayStart("2026-11-13 09:00:00")).toBe(local);
+    expect(parseDayStart("2026-11-13T09:00:00")).toBe(local);
+    // 若按 UTC 解析，东八区会落到前一日 08:00 —— 断言本地 0 点才能锁住口径。
+    expect(new Date(local).getHours()).toBe(0);
+  });
+
+  it("parseDayStart 对空/非法/溢出日期返回 null", () => {
+    expect(parseDayStart(null)).toBeNull();
+    expect(parseDayStart(undefined)).toBeNull();
+    expect(parseDayStart("")).toBeNull();
+    expect(parseDayStart("not-a-date")).toBeNull();
+    expect(parseDayStart("2026-02-31")).toBeNull();
+  });
+
+  it("parseLocalTimestamp 兼容空格与 ISO T，非法返回 null", () => {
+    const expected = new Date(2026, 10, 13, 9, 5, 7).getTime();
+    expect(parseLocalTimestamp("2026-11-13T09:05:07")).toBe(expected);
+    expect(parseLocalTimestamp("2026-11-13 09:05:07")).toBe(expected);
+    expect(parseLocalTimestamp("2026-11-13")).toBe(new Date(2026, 10, 13).getTime());
+    expect(parseLocalTimestamp("bad")).toBeNull();
+    expect(parseLocalTimestamp("2026-02-31 09:00:00")).toBeNull();
+    expect(parseLocalTimestamp("2026-11-13 25:00:00")).toBeNull();
   });
 });

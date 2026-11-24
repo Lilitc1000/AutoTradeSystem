@@ -1332,7 +1332,7 @@ describe("market store 列表批量行情（md.quotes.batch）", () => {
     expect(market.bars["rb@1m"]).toEqual([]);
   });
 
-  it("20:00–21:00 收盘空窗不清刚收盘的日盘段（交易日已切明日但尚未开盘）", () => {
+  it("20:00–21:00（夜盘 21:00 开盘前）不清刚收盘的日盘段", () => {
     vi.setSystemTime(new Date(2026, 10, 18, 20, 30)); // 周三 20:30
     const market = useMarketStore();
     const closeTs = new Date(2026, 10, 18, 15, 0).getTime(); // 当日日盘收盘
@@ -1340,12 +1340,25 @@ describe("market store 列表批量行情（md.quotes.batch）", () => {
 
     market.watchSymbol("rb");
 
-    // currentTradingDay 已把交易日切到明日（start=今日 21:00），但此刻未开盘：
-    // 刚收盘的日盘段必须保留，否则收盘后分时线凭空消失。
+    // 20:30 仍属当前交易日（21:00 夜盘开盘才切）：start=昨日 21:00，日盘收盘在窗口内。
     const day = currentTradingDay("rb");
-    expect(day.start).toBe(new Date(2026, 10, 18, 21, 0).getTime());
+    expect(day.start).toBe(new Date(2026, 10, 17, 21, 0).getTime());
+    expect(day.base).toBe(new Date(2026, 10, 18).getTime());
     expect(market.tickSeries.rb).toHaveLength(1);
     expect(market.tickSeries.rb?.[0].ts).toBe(closeTs);
+  });
+
+  it("21:00 夜盘开盘切到新交易日：旧日日盘段被清", () => {
+    vi.setSystemTime(new Date(2026, 10, 18, 21, 0)); // 周三 21:00
+    const market = useMarketStore();
+    const closeTs = new Date(2026, 10, 18, 15, 0).getTime(); // 当日日盘收盘
+    market.tickSeries = { rb: [{ ts: closeTs, price: 3032, avg: null }] };
+
+    market.watchSymbol("rb");
+
+    // 新交易日窗口从周三 21:00 起，周三 15:00 不在窗口内 → 丢弃。
+    expect(currentTradingDay("rb").start).toBe(new Date(2026, 10, 18, 21, 0).getTime());
+    expect(market.tickSeries.rb).toBeUndefined();
   });
 
   it("次日开盘后清上一交易日残留的日盘段", () => {

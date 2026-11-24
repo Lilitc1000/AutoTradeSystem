@@ -12,7 +12,12 @@
  *    分钟坐标，同分钟多个点只会叠在同一 x 上（hover 多行、价格线回折）。
  */
 import type { BarRow } from "../api/market";
-import { currentTradingDay } from "./trading_sessions";
+import {
+  currentTradingDay,
+  parseDayStart,
+  parseLocalTimestamp,
+  tradingDayWindow,
+} from "./trading_sessions";
 
 export interface IntradayTick {
   ts: number;
@@ -57,12 +62,14 @@ function _midnight(date: Date): number {
 }
 
 function _finiteTs(value: string): number | null {
-  const ts = new Date(value).getTime();
-  return Number.isFinite(ts) ? ts : null;
+  return parseLocalTimestamp(value);
 }
 
-/** 历史 bars + 实时 tick → 当前（或最近）交易日分时序列。
+/** 历史 bars + 实时 tick → 目标交易日分时序列。
  *
+ * `dayStart` 是后端 `/api/market/instruments` 返回的目标交易日（`day_start`）：
+ * 盘前/休市时后端会回退上一交易日并返回其数据，详情必须用**同一窗口**；
+ * 缺失/非法时才用 `now` 推当前交易日。
  * `now` 仅用于判定当前交易日（单测注入）；缺省取系统时间（容器 TZ=Asia/Shanghai）。
  */
 export function buildIntraday(params: {
@@ -70,10 +77,15 @@ export function buildIntraday(params: {
   bars1m?: BarRow[];
   bars5m?: BarRow[];
   ticks?: IntradayTick[];
+  dayStart?: string | null;
   now?: Date;
 }): IntradayResult {
   const now = params.now ?? new Date();
-  const { start, end, base } = currentTradingDay(params.symbol, now);
+  const backendBase = parseDayStart(params.dayStart);
+  const { start, end, base } =
+    backendBase !== null
+      ? tradingDayWindow(params.symbol, backendBase)
+      : currentTradingDay(params.symbol, now);
 
   // 实时 tick：先按交易分钟聚合（同分钟只留最后一笔价格/均价/累计量），再过滤当前
   // 交易日窗口。tickSeries 在 KeepAlive/断线重连后可能残留上一交易日的点，必须丢弃，
@@ -104,48 +116,57 @@ export function buildIntraday(params: {
     return { points, dayStart: base, barsPoints: 0, tickPoints: points.length };
   }
 
-  // 交易日集合 = 有日盘的自然日 ∪ 夜盘归属日（夜盘归下一个交易日）
-  const dayDates = [
-    ...new Set(
-      bars
-        .filter((bar) => {
-          const hour = new Date(bar.ts).getHours();
-          return hour >= 3 && hour < 21;
-        })
-        .map((bar) => _midnight(new Date(bar.ts))),
-    ),
-  ].sort((a, b) => a - b);
-  /** 夜盘 bar 的自然日 → 所属交易日 0 点（取下一个有日盘的自然日） */
-  const nightTd = (date: number): number => dayDates.find((day) => day > date) ?? date + DAY_MS;
-  const tdSet = new Set<number>(dayDates);
-  for (const bar of bars) {
-    const date = new Date(bar.ts);
-    if (date.getHours() >= 21) tdSet.add(nightTd(_midnight(date)));
-  }
-  const tdays = [...tdSet].sort((a, b) => a - b);
-  /** bar 时间戳 → 所属交易日 0 点 */
-  const tdOf = (ts: number): number | null => {
-    const date = new Date(ts);
-    const midnight = _midnight(date);
-    const hour = date.getHours();
-    if (hour >= 21) return nightTd(midnight);
-    // 凌晨延续夜盘：交易日就是自然日当天；无日盘数据时也归当日（否则 00:00-02:59 段丢失）
-    if (hour < 3) return dayDates.find((day) => day >= midnight) ?? midnight;
-    return dayDates.includes(midnight) ? midnight : null;
-  };
-
-  // 目标交易日固定以 currentTradingDay 的 base 为准：tick 已按当前窗口过滤，
-  // 纯历史（休市）时才回退最近更早的交易日。
+  // 目标交易日与 bar 归属：
+  //  - 有后端 `day_start` 时它是权威目标交易日（盘前/休市可能已回退上一交易日）。
+  //    直接按同一窗口 [start, end] 过滤 bars，与列表 sparkline 完全同源；
+  //    ❌ 不要再用「有日盘的自然日」反推——周五夜盘刚开盘时还没有周一日盘 bar，
+  //      会被误算到周六，详情就会与列表窗口不一致。
+  //  - 无 day_start 时才走旧逻辑：从 bars 推断交易日，并以 base 为准（纯历史回退更早交易日）。
   // ❌ 不要用 ticks[0] 反推 target——旧交易日残留 tick 会把当前日 bars 全部丢掉。
   let target: number;
-  if (ticks.length > 0 || tdays.includes(base)) {
+  let picked: { ts: number; close: number; volume: number }[];
+  if (backendBase !== null) {
     target = base;
+    picked = bars.filter((bar) => bar.ts >= start && bar.ts <= end);
   } else {
-    const earlier = tdays.filter((day) => day <= base);
-    target = earlier.length > 0 ? earlier[earlier.length - 1] : (tdays.find((day) => day > base) ?? base);
-  }
+    // 交易日集合 = 有日盘的自然日 ∪ 夜盘归属日（夜盘归下一个交易日）
+    const dayDates = [
+      ...new Set(
+        bars
+          .filter((bar) => {
+            const hour = new Date(bar.ts).getHours();
+            return hour >= 3 && hour < 21;
+          })
+          .map((bar) => _midnight(new Date(bar.ts))),
+      ),
+    ].sort((a, b) => a - b);
+    /** 夜盘 bar 的自然日 → 所属交易日 0 点（取下一个有日盘的自然日） */
+    const nightTd = (date: number): number => dayDates.find((day) => day > date) ?? date + DAY_MS;
+    const tdSet = new Set<number>(dayDates);
+    for (const bar of bars) {
+      const date = new Date(bar.ts);
+      if (date.getHours() >= 21) tdSet.add(nightTd(_midnight(date)));
+    }
+    const tdays = [...tdSet].sort((a, b) => a - b);
+    /** bar 时间戳 → 所属交易日 0 点 */
+    const tdOf = (ts: number): number | null => {
+      const date = new Date(ts);
+      const midnight = _midnight(date);
+      const hour = date.getHours();
+      if (hour >= 21) return nightTd(midnight);
+      // 凌晨延续夜盘：交易日就是自然日当天；无日盘数据时也归当日（否则 00:00-02:59 段丢失）
+      if (hour < 3) return dayDates.find((day) => day >= midnight) ?? midnight;
+      return dayDates.includes(midnight) ? midnight : null;
+    };
 
-  const picked = bars.filter((bar) => tdOf(bar.ts) === target);
+    if (ticks.length > 0 || tdays.includes(base)) {
+      target = base;
+    } else {
+      const earlier = tdays.filter((day) => day <= base);
+      target = earlier.length > 0 ? earlier[earlier.length - 1] : (tdays.find((day) => day > base) ?? base);
+    }
+    picked = bars.filter((bar) => tdOf(bar.ts) === target);
+  }
 
   // 与 tick 重叠的分钟交给 tick（更细），历史 bars 只填到首个 tick 所在分钟之前
   const firstTickTs = ticks.length > 0 ? ticks[0].ts : Number.POSITIVE_INFINITY;

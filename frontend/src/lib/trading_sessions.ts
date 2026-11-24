@@ -4,6 +4,7 @@
 - **夜盘属于下一个交易日**：周五 21:00 的夜盘算「下周一」交易日，与日盘合并。
   故有夜盘品种的交易日 = 前一交易日晚 21:00 → 当日日盘收盘（跨周末/节假日时
   夜盘在数个自然日前，**坐标换算不得依赖"前一自然日"假设**）。
+  **切换点是 21:00 夜盘开盘**（主流期货软件口径）：20:00–20:59 日盘收盘后仍属当前交易日。
 - 夜盘收盘三档：
   * 21:00-23:00：多数黑色/化工/农产品
   * 21:00-次日 01:00：有色金属（cu al zn pb ni sn ss ao bc ad）
@@ -127,30 +128,132 @@ export function fmtClock(clock: number): string {
   return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
 }
 
+export interface TradingDayWindow {
+  start: number;
+  end: number;
+  /** 交易日 0 点（epoch ms，本地自然日）。 */
+  base: number;
+  label: string;
+}
+
+/** 交易日历不可用时的「前一工作日」近似：跳过周六/周日。
+ *  只用于夜盘起点；节假日多算的空区间没有 bar，不影响过滤结果。 */
+function _previousBusinessDay(day: Date): Date {
+  const cursor = new Date(day.getFullYear(), day.getMonth(), day.getDate());
+  cursor.setDate(cursor.getDate() - 1);
+  while (cursor.getDay() === 0 || cursor.getDay() === 6) {
+    cursor.setDate(cursor.getDate() - 1);
+  }
+  return cursor;
+}
+
+/** 由「交易日 0 点」构造交易日窗口（start/end/label）。
+ *
+ * 后端 `/api/market/instruments` 的 `day_start` 是目标交易日（盘前/休市时可能
+ * 已回退上一交易日），前端列表/详情都应以它为基准构造**同一窗口**，而不是各自
+ * 用 `now` 推当前交易日——否则盘前会按当天窗口过滤，丢掉后端返回的上一交易日序列。
+ *
+ * `base` 必须是本地交易日 0 点（`parseDayStart` / `currentTradingDay` 的 base）。
+ * 夜盘品种起点在**前一工作日** 21:00（周五夜盘 → 周一交易日，起点仍是周五 21:00，
+ * 不能简单用 `base - 3h`，否则会落到周日 21:00 漏掉周五夜盘）；
+ * 无夜盘 = `base + 日盘开始`。
+ */
+export function tradingDayWindow(symbol: string, base: number): TradingDayWindow {
+  const day = new Date(base);
+  // 归一化到本地自然日 0 点，避免调用方传入带时分秒的 epoch。
+  const dayStart = new Date(day.getFullYear(), day.getMonth(), day.getDate()).getTime();
+  const spans = tradingSpans(symbol);
+  const first = spans[0];
+  const last = spans[spans.length - 1];
+  const nightStart = _previousBusinessDay(day);
+  const start = first.night
+    ? nightStart.getTime() + first.startClock * 60_000
+    : dayStart + first.startClock * 60_000;
+  const end = dayStart + last.endClock * 60_000;
+  return {
+    start,
+    end,
+    base: dayStart,
+    label: `${day.getMonth() + 1}/${day.getDate()}`,
+  };
+}
+
 /** 当前（或最近一个）交易日的 0 点与起止（epoch ms）。
- * 夜盘（前一晚 21:00 后）归属下一自然日的交易日。
+ * 夜盘品种 **21:00 夜盘开盘**才归属下一自然日的交易日（主流期货软件口径）；
+ * 20:00–20:59 日盘收盘后仍属当前交易日。
  */
 export function currentTradingDay(
   symbol: string,
   now: Date = new Date(),
-): { start: number; end: number; base: number; label: string } {
+): TradingDayWindow {
   const night = isNightSymbol(symbol);
   const m = now.getHours() * 60 + now.getMinutes();
   let day = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  if (night && m >= 20 * 60) day = new Date(day.getTime() + 86_400_000); // 20 点后视作已进入「明日」夜盘
-  const base = day.getTime(); // 交易日 0 点
-  const spans = tradingSpans(symbol);
-  const first = spans[0];
-  const last = spans[spans.length - 1];
-  // 起点：夜盘在前一自然日 21:00（base - 3h）；无夜盘 = base + 日盘开始
-  const start = first.night
-    ? base - (1440 - first.startClock) * 60_000
-    : base + first.startClock * 60_000;
-  const end = base + last.endClock * 60_000;
-  return { start, end, base, label: `${day.getMonth() + 1}/${day.getDate()}` };
+  // 21:00 夜盘开盘才切下一交易日；20:00–20:59 仍是当前交易日（勿改回 20 点）。
+  if (night && m >= 21 * 60) day = new Date(day.getTime() + 86_400_000);
+  return tradingDayWindow(symbol, day.getTime());
 }
 
-/** 品种集合的**当前交易日签名**：任一品种交易日（含夜盘 20:00 切换）变化即变化。
+/** 后端 `day_start`（交易日字符串）→ 本地交易日 0 点（epoch ms）；非法返回 null。
+ *
+ * ❌ 不要直接用 `new Date("YYYY-MM-DD")`：按规范它会被当作 **UTC 0 点**，在东八区
+ * 会落到前一日 08:00，导致窗口整体错一天。这里只取日期部分并用本地 `Date` 构造，
+ * 同时兼容 `YYYY-MM-DD`、空格 / `T` 分隔（后端可能带时间部分）。
+ */
+export function parseDayStart(value: string | null | undefined): number | null {
+  if (typeof value !== "string") return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const date = Number(match[3]);
+  const parsed = new Date(year, month - 1, date);
+  // 拒绝 2026-02-31 这类会滚到下一月的非法日期。
+  if (
+    parsed.getFullYear() !== year ||
+    parsed.getMonth() !== month - 1 ||
+    parsed.getDate() !== date
+  ) {
+    return null;
+  }
+  return parsed.getTime();
+}
+
+/** 本地时间字符串 → epoch ms；非法返回 null。
+ *
+ * 兼容后端 pandas `str(Timestamp)` 的空格格式（`YYYY-MM-DD HH:mm:ss`）与 ISO `T`。
+ * 两者都按**本地时间**解释（容器 TZ=Asia/Shanghai）；带时区后缀的字符串回退
+ * 标准 `Date.parse`。❌ 不要让 V8 以外的浏览器解析空格格式（会 NaN 丢点）。
+ */
+export function parseLocalTimestamp(value: string): number | null {
+  if (typeof value !== "string") return null;
+  const match =
+    /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?$/.exec(value.trim());
+  if (!match) {
+    const fallback = Date.parse(value);
+    return Number.isFinite(fallback) ? fallback : null;
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const date = Number(match[3]);
+  const hour = match[4] === undefined ? 0 : Number(match[4]);
+  const minute = match[5] === undefined ? 0 : Number(match[5]);
+  const second = match[6] === undefined ? 0 : Number(match[6]);
+  const parsed = new Date(year, month - 1, date, hour, minute, second);
+  if (
+    parsed.getFullYear() !== year ||
+    parsed.getMonth() !== month - 1 ||
+    parsed.getDate() !== date ||
+    parsed.getHours() !== hour ||
+    parsed.getMinutes() !== minute ||
+    parsed.getSeconds() !== second
+  ) {
+    return null;
+  }
+  return parsed.getTime();
+}
+
+/** 品种集合的**当前交易日签名**：任一品种交易日（含夜盘 21:00 切换）变化即变化。
  *
  * 用途：行情列表长驻（KeepAlive/后台标签页）跨日时，快照里的 `today_ts` 仍是上一交易日，
  * 页面靠 60s 巡检本签名决定是否重拉品种/走势。`symbol:` 前缀让品种集合变化也能被检出。

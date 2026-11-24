@@ -113,7 +113,7 @@ function refreshList() {
  *  每 60s 用 `tradingDaySignature`（品种 + 各自交易日）比对，变化才重拉品种与走势；
  *  不重建 SSE（批量订阅还活着），也不重建卡片节点。
  *
- *  ❌ 不要用自然日零点判断：夜盘 20:00 就进入下一交易日。
+ *  ❌ 不要用自然日零点判断：夜盘 21:00 才切下一交易日（20:00–20:59 仍属当天）。
  *  ❌ 不要每周期调 `loadInstruments`：只有签名变化才请求，失败静默等下次巡检。 */
 let _daySignature: string | null = null;
 let _dayRefreshPending = false;
