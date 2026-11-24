@@ -2,7 +2,7 @@
 
 覆盖：
 
-- 能力门禁默认 fail-closed，只有显式 PASS 放行；
+- 能力门禁默认 PASS；显式空/FAIL 才 fail-closed；
 - 账号归属/权限/环境声明/能力任一不满足都拒绝启动；
 - SIM 不受能力/CTP 行情门禁影响；
 - 对账键/同源快照 → 不可执行原因（不把缺失当健康）。
@@ -16,7 +16,7 @@ from decimal import Decimal
 
 import pytest
 
-from futures_trading.common.settings import settings
+from futures_trading.common.settings import Settings, settings
 from futures_trading.trading.application import strategy_live_gate
 from futures_trading.trading.application.strategy_live_gate import (
     CODE_ACCOUNT_ENV_UNKNOWN,
@@ -106,7 +106,12 @@ async def gate_db(db, monkeypatch: pytest.MonkeyPatch):
     return db
 
 
-async def test_capability_defaults_to_fail_closed(
+async def test_capability_default_is_pass() -> None:
+    """2026-11-24 用户决定：LIVE 能力门禁默认开启，不靠部署时记得加 env。"""
+    assert Settings.model_fields["live_execution_capability"].default == "PASS"
+
+
+async def test_capability_rejects_explicit_disable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "live_execution_capability", "")

@@ -50,7 +50,7 @@
 
 ## 当前阶段（2026-11-22）
 
-- **2026-11-24：** 行情列表/详情统一 1m 当日序列（21:00 切日、15 天窗口改目标日+10s 缓存）已提交 `7d66db9`；outbox 设计页按生命周期归档（永久口径 `system-trading.md`「交易指令可靠投递（DB Outbox）」）；用户明确“不是禁止实盘，而是暂无实盘账号”，已启用 `LIVE_EXECUTION_CAPABILITY=PASS` 并重载 api_dashboard/strategy_core。**能力门禁开放不等于真实 LIVE 已验证**：无真实实盘账号，R-23.3 仍 `PARTIAL`，真实 `next_open`/双账号带仓记 BLOCKED(EXTERNAL)。
+- **2026-11-24：** 行情列表/详情统一 1m 当日序列（21:00 切日、15 天窗口改目标日+10s 缓存）已提交 `fe47491`；outbox 设计页按生命周期归档（永久口径 `system-trading.md`「交易指令可靠投递（DB Outbox）」）；用户明确“不是禁止实盘，而是暂无实盘账号”，已将 `LIVE_EXECUTION_CAPABILITY` 代码默认值改为 `PASS`（不再依赖部署时记得加 env），并重载 api_dashboard/strategy_core（当前 env 未设置该键，走代码默认值）。**能力门禁开放不等于真实 LIVE 已验证**：无真实实盘账号，R-23.3 仍 `PARTIAL`，真实 `next_open`/双账号带仓记 BLOCKED(EXTERNAL)。
 - **阶段**：运行态/真实链路验收 → **12 场景实现与复验**。**2026-11-22 摘要：W-MA-E 由 E2E-MOCK 转真实后端并升 VD（定向 5 passed、受影响 29 passed），全量隔离门禁 191 passed / 3 skipped / 0 failed（早期快照 172 passed 见 `f3c4c0a`/`20261122/e2e-isolated`；W-MA-E 证据 `20261122/wma-e`），仅作离线门禁，`@ctp` 0 用例、真实 CTP lane 仍 OPEN；矩阵 VD 104 / IU 7（剩余全为真实环境项）。** **2026-11-21 摘要：换月 F/G/G3/H 与成本模型离线批次完成（成本 seed 86 全品种：21 `EXCHANGE_DEFAULT` + 65 `MANUAL` 近似；成本 E/T3、换月真实 T3 待交易时段；账号隔离 BLOCKED）；R-23.4 仍 `PARTIAL`，离线完成不升 VD。**S-01～S-12 设计已于 2026-11-07 通过（`inventory.md §六`）；范围与默认取舍见 `inventory.md §六/§八`（原 12 场景矩阵文档已收口删除，git 历史保留）；R-10 永久口径见 `system-trading.md`「R-10 策略级保证金风控」。**进度真相以本文件「当前阶段」与 `baseline-findings.md §0`（历史证据）为准**，本文件只做阶段摘要。**等待实盘/真实事件的验收项（换月 T3、成本结算单校准、W-MA-F、CTP 真实 T3/断线）统一登记在 `backlog.md §1.4`；换月/成本设计页已删除，永久口径见 `system-trading.md`；CTP 设计页已删除，永久口径见 `system-trading.md`「CTP bar / 策略选源 / 保护单回退」、`inventory.md §8.8`。**
 - **12 场景加速批次（2026-11-09 用户确认）**：按 B0→B1→A→B→C1→C2→D 推进；**R-10 策略级保证金风控纳入 C2**。
 - **W12-A（2026-11-10）**：S-01/S-02/S-11/S-12 + F-11/F-71/F-72 PASS；A UI 返工完成并签收；**已提交 `6d66773`**。

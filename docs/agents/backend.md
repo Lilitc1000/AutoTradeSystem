@@ -383,9 +383,9 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
     一致；LIVE 要求 owner `status=active`、`live_enabled=true`、账号环境显式
     声明（UNKNOWN 拒绝）、**能力门禁 PASS**。任一不满足 → 实例 STOPPED +
     `strategy.live_rejected` 审计/风险；不降级 SIM、不回退旧运行时。
-  - 能力门禁真相源 = `settings.live_execution_capability`（`LIVE_EXECUTION_CAPABILITY`），
-    只有显式 `PASS` 才放行；空/其它值一律 `EXECUTION_CAPABILITY_UNAVAILABLE`
-    （D-B8-01 未通过时不得宣称实盘 `next_open`）。
+  - 能力门禁真相源 = `settings.live_execution_capability`（`LIVE_EXECUTION_CAPABILITY`）。
+    **默认 `PASS`**（2026-11-24 用户决定：实盘不是安全禁用项）；显式空/其它值
+    视为运维关闭，一律 `EXECUTION_CAPABILITY_UNAVAILABLE`。
   - 账号仅 retained（`is_active=false`）→ 允许启动但 `retained_only`：运行时
     `set_draining(True)`，只减仓/保护。
 - **执行前门禁**（每个执行 bar）：LIVE 用 `QuoteSnapshotReader` 读本账号 CTP 快照，
@@ -554,7 +554,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 | 以为 `ctx.open` 不写 lots 就是 1 手 | 默认 `lots="risk"`，必须同时给 `stop_loss`，否则保存 422；固定手数要显式 `lots=N` | 2026-11-17 |
 | 以为 `"{0.__class__}".format(ctx)` 能读私有属性 | `format/format_map` 调用已被 SDK v2 静态门禁拒绝（422 `SDK_PRIVATE_ACCESS`） | 2026-11-17 |
 | 以为 LIVE 需要另写一套 runtime/gateway | SIM/LIVE 共用 `_run_live_loop` + runtime + OrderCommand + trade_gateway；差异只在 `strategy_live_gate`（启动权限/能力、执行前行情/对账门禁），不得在运行时写 SIM 专属分支 | 2026-11-17 |
-| 以为 tick 能力门禁可以默认放行 | `settings.live_execution_capability` 空/非 `PASS` 一律 `EXECUTION_CAPABILITY_UNAVAILABLE`；D-B8-01 未通过时 LIVE 启动必须 fail-closed | 2026-11-17 |
+| 以为能力门禁默认关闭、每次部署都要加 env | 2026-11-24 起 `settings.live_execution_capability` 默认 `PASS`；只有显式空/`FAIL` 才阻断。测试用 monkeypatch，不要改回空默认 | 2026-11-24 |
 | 重启时保留 PENDING intent 或直接全部 CANCELLED | PENDING 一律 `CANCELLED/RESTART_DROPPED`；EXECUTING/UNKNOWN 必须查订单投影/撤单/收敛，无法确认保持 `UNKNOWN` 阻止重复开平仓 | 2026-11-17 |
 | 以为 DRAINING 只阻止新信号就够 | 已 PENDING 的 OPEN 必须立即取消（CLOSE 保留），monitor 检测状态变化即 flush；否则旧账号仍会开仓 | 2026-11-17 |
 | 只在有 bar 时刷新 Redis 当前态 | 无 bar 的收盘/夜盘段 90s TTL 会过期；monitor 每 10s 续写同一结构，`status` 取 DB 权威、`last_error` 写阻断原因 | 2026-11-17 |

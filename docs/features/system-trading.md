@@ -71,7 +71,7 @@
 - **LIVE 策略选源**：优先本账号 CTP final；无 CTP final 时允许 TQ final 回退并持久化 `strategy_order_intents.bar_source=tq_fallback`；CTP/TQ 均无可用 final 时该 `(symbol,timeframe)` 暂停新 OPEN（`DATA_GAP/BAR_SOURCE_UNAVAILABLE`），CLOSE/保护单不受影响。SIM 策略仍只消费 TQ bar，不因 CTP 可用改变决策链。回退只影响 bar 源，执行价仍经 `QuoteSnapshotReader` 取本账号 CTP。
 - **保护单回退**：MD 健康与 TD 健康独立判定。TD 不健康 → 保持 ARMED、P0 `PROTECTIVE_TD_UNAVAILABLE`、不报单；MD 不健康且 TQ 同合约、`available=true`、非 `closed`、tick 年龄 ≤5s → 允许 **reduce-only** 触发，P1 `PROTECTIVE_QUOTE_FALLBACK`；TQ 过期/缺失/合约不符 → 保持 ARMED、P0 `PROTECTIVE_QUOTE_UNAVAILABLE`，不得静默跳过。触发成功写 `protective_orders.trigger_quote_source/ts` 并审计。普通开仓/系统平仓仍只认 CTP，TQ 回退是保护单的窄例外。
 - **不做交易资格表**：无交易资格品种只要 CTP 有行情即读、无则按上述规则 TQ 回退，不拦截行情；下单由券商/CTP 拒绝。
-- **非目标**：不重写 `md_gateway`/`tq_stream` 架构；不做 CTP 历史 tick 回补；不改变回测/RollPlan/成本模型；不承诺 LIVE 实盘执行能力（`live_execution_capability` 门禁不变）。
+- **非目标**：不重写 `md_gateway`/`tq_stream` 架构；不做 CTP 历史 tick 回补；不改变回测/RollPlan/成本模型；不承诺真实 LIVE 下单已验证；`live_execution_capability` 默认 `PASS`，显式空/FAIL 才阻断。
 
 ### 多账号在线执行（W-MA，2026-11-14）
 

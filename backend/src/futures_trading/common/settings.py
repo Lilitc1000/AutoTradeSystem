@@ -91,10 +91,11 @@ class Settings(BaseSettings):
     # 账户估算初始资金（P1：本地估算口径的起点；ATS_INITIAL_CAPITAL 可覆盖）
     initial_capital: Decimal = Decimal("1000000")
 
-    # B8-C4/D-B8-01：LIVE next_open 能力门禁（tick 压测结论）。只有显式
-    # ``PASS`` 才允许 LIVE 实例启动；空/其它值一律 fail-closed
-    # （EXECUTION_CAPABILITY_UNAVAILABLE），不得用 bar 收盘降级冒充。
-    live_execution_capability: str = ""
+    # B8-C4/D-B8-01：LIVE next_open 能力门禁（tick 压测结论）。
+    # 2026-11-24 用户决定：实盘不是安全禁用项，默认即允许 LIVE；
+    # tick 压测已 PASS。显式空/FAIL 仍阻断（EXECUTION_CAPABILITY_UNAVAILABLE），
+    # 保留为运维 kill switch，不得用 bar 收盘降级冒充。
+    live_execution_capability: str = "PASS"
 
     # 秒级 1m forming（ATS_TICK_FORMING）：tq_stream 用 TQ quote 变化喂
     # BarAggregator，每秒发布 md.bar.{symbol} 的 1m forming（final=false）。

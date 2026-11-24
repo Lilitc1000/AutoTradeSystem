@@ -80,7 +80,7 @@
 | B8-F-01 | R-23.1 真实 API 负路径 + expand 一致性 | **DONE/PASS** | backend/test | `20261118/b8f/f01`；R-23.1 VD |
 | B8-F-02 | R-23.2/8 多品种与规定样例 | **DONE/PASS（R-23.2 仍 PARTIAL）** | backend/test | `20261118/b8f/f02`；R-23.8 VD；`TestMultiRuleGapRecovery` 3 用例（bar 缺口注入）。**2026-11-20：真实网络断线场景 `BLOCKED`**——隔离 E2E 栈不启动/不注入真实 `md_gateway`/TQ 断线，现有注入仅 T1，不足以升 VD；触发=可控真实行情网关断线环境 |
 | B8-F-03 | R-23.6/7 前端真实浏览器 + LEGACY 拒绝/首实例运行 | **DONE/PASS（P-31 已修复）** | frontend/test | `20261118/b8f/f03`；R-23.7 VD；R-23.6 已由后续轮次修 `undefined` 并升 VD（真实浏览器断言 + Vitest 25） |
-| B8-F-04 | R-23.3 LIVE 能力门禁启用决策：tick 压测已 PASS，是否设 `live_execution_capability=PASS` 并做真实 LIVE `next_open` | **决策已执行（2026-11-24 用户授权）：`LIVE_EXECUTION_CAPABILITY=PASS` 已写入 `.env` 并重载 api_dashboard/strategy_core；真实 LIVE `next_open` 仍 BLOCKED(EXTERNAL：无真实实盘账号)** | user/ops | 能力门禁已开放，不再以 422 拒绝 LIVE 实例；接入真实账号后补真实 `next_open`/双账号带仓证据；R-23.3 仍 `PARTIAL` |
+| B8-F-04 | R-23.3 LIVE 能力门禁启用决策：tick 压测已 PASS，是否设 `live_execution_capability=PASS` 并做真实 LIVE `next_open` | **决策已执行（2026-11-24 用户授权）：`settings.live_execution_capability` 默认值已改为 `PASS`，当前 env 未设置该键，走代码默认值；已重载 api_dashboard/strategy_core；真实 LIVE `next_open` 仍 BLOCKED(EXTERNAL：无真实实盘账号)** | user/ops | 能力门禁已开放，不再以 422 拒绝 LIVE 实例；接入真实账号后补真实 `next_open`/双账号带仓证据；R-23.3 仍 `PARTIAL` |
 | B8-T3-01 | R-23.5 订单总线 T3：恶意 CODE 经生产 supervisor 不发布 `trade.order` | **DONE/PASS（工作区未提交）** | backend/test | `TestRealBwrapZeroTradeOrderBus` 4 passed：真实 bwrap、不 mock `SandboxProcess`，走 `StrategySupervisor._consume_live_bars`；私有属性/负数手数/抢归属/平他人四类均零总线发布、零 intent（总线替身断言零调用）；R-23.5 VD |
 | B8-F-05 | R-23.4 持仓归属子场景（手工平到 0 / 外部不接管 / 换月 / 账号隔离） | **PARTIAL**：手工平到 0、外部不接管 **T3 PASS**；换月 **F/G/G3/H 完成（H 含保护单/策略/持仓/回测联动标记），真实 T3 待交易时段（W-RC-R20～R28）**；账号隔离 **BLOCKED** | backend/test | **PASS 证据**：`20261120/r234-limited`（实例 1 手 LONG FILLED @9858 → 手工平 FILLED @9855 → `OWNERSHIP_RELEASED external=true reason=FLAT` → 柜台 0 仓；代码基线 `ce550b6`）、`20261120/r234-external`（外部手工 1 手、ownership 0 行；IR 实例 3 根 bar 均 `RECOVERY_OPEN_BLOCKED`、实例订单 0/ownership 0、柜台未加仓，结束平至 0）。**换月**：已提交 `46e2bdf`（后端 RollPolicy/RollPlan/回测/检测/执行/API）、`258154f`（前端 `/rolls`）、`8a1c39a`（换月后 CLOSE 按 ownership 合约报单；原 stash 已重放并 drop），部署 SIM、迁移 `c7d8e9f0a1b2`，门禁 R1 2493 passed / MIG 57 / `vue-tsc` / rolls E2E 5 passed，dry-run 409 `OLD_CONTRACT_NO_POSITION` 无副作用；**真实 T3 未验（待交易时段）；成本模型离线批次已完成但 E 真实结算单校准/T3 未做（§1.3）；前端保护单/策略/持仓/回测联动标记已完成**；**账号隔离**：需第二 active/真实双账号带仓，当前 BLOCKED。**R-23.4 保持 PARTIAL，不得因 2 子场景 PASS 或已提交/已部署升 VD** |
 
@@ -128,7 +128,7 @@
 | CTP-E-REAL | **CTP-E 真实证据**：真实链路页面 bar 来源/`TQ 回退`/缺口/保护单来源徽标可见 | OPEN | 真实浏览器截图 + 真实数据；mock E2E 6 passed 不算 |
 | CTP-DECISION | **口径确认**：CTP bar 宽限 5s、连续性阈值（首 tick 5s/最大间隔 30s）、`tq_stream` 停机时 CTP bar 不落盘、retained 保护单可触发（原 DEV-CTP-03） | OPEN（owner=product） | 用户/product 确认后回写永久文档；未确认前按现有代码默认值执行，不另开代码分支 |
 
-**非目标/边界**：不重写 `md_gateway`/`tq_stream` 架构；不做 CTP 历史 tick 回补；不改变回测/RollPlan/成本模型；不承诺 LIVE 实盘执行能力（`live_execution_capability` 门禁不变）；不做交易资格表。
+**非目标/边界**：不重写 `md_gateway`/`tq_stream` 架构；不做 CTP 历史 tick 回补；不改变回测/RollPlan/成本模型；不承诺真实 LIVE 下单已验证；`live_execution_capability` 默认 `PASS`，显式空/FAIL 才阻断；不做交易资格表。
 
 ### 1.5 2026-11-22 验收证据索引
 
