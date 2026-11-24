@@ -11,8 +11,8 @@ import { join } from "node:path";
 import { login } from "./e2e_helpers";
 import { resolveShotDir } from "./shot_dir";
 
-const SYMBOL = process.env.CTP_E_SYMBOL || "rb";
-const OUT_DIR = resolveShotDir(process.env.CTP_E_REAL_SHOT_DIR, "ctp-e-real");
+const SYMBOL = process.env.MARKET_BAR_SOURCE_SYMBOL || "rb";
+const OUT_DIR = resolveShotDir(process.env.MARKET_BAR_SOURCE_REAL_SHOT_DIR, "market-bar-source-real");
 
 test.describe("CTP-E 真实 UI bar 来源 @ctp", () => {
   test("真实行情页显示 bar 来源徽标并留证", async ({ page }) => {
@@ -29,11 +29,11 @@ test.describe("CTP-E 真实 UI bar 来源 @ctp", () => {
 
     mkdirSync(OUT_DIR, { recursive: true });
     await page.screenshot({
-      path: join(OUT_DIR, `ctp-e-real-${SYMBOL}-1440.png`),
+      path: join(OUT_DIR, `market-bar-source-real-${SYMBOL}-1440.png`),
       fullPage: true,
     });
     writeFileSync(
-      join(OUT_DIR, `ctp-e-real-${SYMBOL}.json`),
+      join(OUT_DIR, `market-bar-source-real-${SYMBOL}.json`),
       JSON.stringify(
         {
           symbol: SYMBOL,
