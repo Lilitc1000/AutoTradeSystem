@@ -21,7 +21,7 @@
 | S-07 | 看持仓 / 成交详情 / K 线买卖点 | 每笔成交可点开详情；K 线显示买卖点，点标记看同一详情 | 已实现：成交详情弹窗、K 线买卖标记、hover/点击同详情、按当前周期定位。**W12-B 已提交 `7210f1d`**；真实成交事件已捕获 | **DONE**；B-002/B-006 真实成交、B-012 双写 3 status/2 fill 已捕获 | dashboard#10/#17、market-symbol#15；R-06/R-15 |
 | S-08 | 策略编辑 / 版本 / 启停 + R-10 | 像写代码一样编辑策略；能看/切换/删除历史版本；启停实例并看日志；策略级保证金风控 | 已实现：列表/详情分离、代码编辑器、版本查看/切换/删除（运行中禁止）、实例批量启停与日志、状态/类型中文化、策略级保证金风控；R-10 默认单品种 30%/总持仓 90%，策略版本可覆盖两参数，手工单不受限。**W12-C2 功能/UI/test PASS，已提交 `e0cf3d1`**；W12-D 门禁 PASS | **DONE**（功能/UI/test PASS；W12-D 门禁 PASS；本地遗留修复已随 `021a050`/`83f3832` 提交；P2 D1/D2/D3 仅记录） | strategies#3-20；R-01/R-09/R-10、F-53/F-22～F-25 |
 | S-09 | 新建回测 / 选品种 / 看报告 | 从下拉分组选品种；表单填参数；看进度、报告、权益、买卖点 | 已实现：列表/详情分离、620 弹窗、品种分组下拉、参数 schema 表单、明细两 Tab、黄线/单根 K 处理、取消二次确认、轮询静默。**W12-C1 已提交 `7210f1d`**；C1 不依赖开盘 | **DONE**（C1 门禁 PASS；已提交） | backtest#2-20；R-02/R-03/R-04/R-11/R-18 |
-| S-10 | 导入结算单 | 上传结算单文件，导入后看对账结果和差异 | 已实现：文件上传（不做 multipart）、按日后端指标（12 项）、权益曲线+日期范围、hover 公式、差异颜色按业务语义；W12-C1 已提交 `7210f1d`。**2026-11-19 补事实（仅适用 SimNow 7x24）**：当时 SimNow 7x24 前置 `ReqQrySettlementInfo` 2026-11-11～11-19 连续 9 天 `ErrorID=0` 无 `Content`，曾据此判自动拉取不可行。**2026-11-25 更新**：CITIC 真实账户已拉取到结算单内容并导入（`sections_status=parsed`）；第三批 `settlement_fetch_jobs` 队列 + `settlement_fetcher` 进程完成，所有有凭证账号服务端窗口拉取、登录只补拉；自动快照由 15:05 改为 **15:30**（覆盖国债 15:15 收盘，仍是快照非正式单）；列表支持分页/日期/账号筛选，默认当前激活账号，同账号同日有正式单时隐藏 `ctp:<id>` 快照（正式单优先）；SimNow 7x24 空内容按 `EMPTY` 处理（非失败，不代表所有柜台不可用）。历史行 `id=396`（11-11）`source_missing` 保留不删。自动拉取仍是扩展，**不改变本场景 DONE 判据** | **DONE**；B-007 专有格式仍 BLOCKED；自动拉取扩展 B-018 `PARTIAL`（代码/单次真实导入完成，真实 T3/R0/券商样例未做） | settlements#4-17；R-03/R-17、F-31/F-32/F-33；口径见 §8.10 |
+| S-10 | 导入结算单 | 上传结算单文件，导入后看对账结果和差异 | 已实现：文件上传（不做 multipart）、按日后端指标（12 项）、权益曲线+日期范围、hover 公式、差异颜色按业务语义；W12-C1 已提交 `7210f1d`。**2026-11-19 补事实（仅适用 SimNow 7x24）**：当时 SimNow 7x24 前置 `ReqQrySettlementInfo` 2026-11-11～11-19 连续 9 天 `ErrorID=0` 无 `Content`，曾据此判自动拉取不可行。**2026-11-25 更新**：CITIC 真实账户已拉取到结算单内容并导入（`sections_status=parsed`）；第三批 `settlement_fetch_jobs` 队列 + `settlement_fetcher` 进程完成，所有有凭证账号服务端窗口拉取、登录只补拉；自动快照由 15:05 改为 **15:30**（覆盖国债 15:15 收盘，仍是快照非正式单）；列表支持分页/日期/账号筛选，默认当前激活账号，同账号同日有正式单时隐藏 `ctp:<id>` 快照（正式单优先）；SimNow 7x24 空内容按 `EMPTY` 处理（非失败，不代表所有柜台不可用）。历史行 `id=396`（11-11）`source_missing` 保留不删。自动拉取仍是扩展，**不改变本场景 DONE 判据** | **DONE**；B-007 按文本/CSV 处理（EXEMPT，不要求 Excel/PDF/专有格式）；自动拉取扩展 B-018 `PARTIAL`（代码/单次真实导入完成，真实 T3/R0/券商样例未做） | settlements#4-17；R-03/R-17、F-31/F-32/F-33；口径见 §8.10 |
 | S-11 | 用户 / 权限 / 配额 | 建用户、改配额、禁用；建/编辑/激活交易账号；只看自己的数据 | 已交付：用户列表无 `#ID`、账号只显示名称、每用户唯一「使用中」、`/me` 含 `id`、SSE 跨用户隔离（F-11 PASS）。W12-A 已提交；A UI 签收 | **DONE**（A 门禁 PASS） | users#1-18、accounts#1-22；R-13/F-11/F-69 |
 | S-12 | 错误恢复 / 提示 / 404 | 页面不存在有提示；失败提示友好且会消失；长操作能取消；刷新不闪 | 已交付：404 页、错误无 API 原文且 5s 自动消失、阻断类可关闭、弹窗内错误、提交中禁关闭、轮询静默。W12-A 已提交；A UI 签收 | **DONE**（A 门禁 PASS） | global-shell#14、login#4；R-14/F-34/F-42 |
 
@@ -112,7 +112,7 @@
 - **E2E 环境隔离（2026-11-19 登记，当日 DONE）**：原 `bash scripts/test/run_e2e.sh` 直连生产库与生产服务栈（E2E 写生产库并触发 CTP 重连，产生 `4097`/`ready_timeout` 噪声）。**现已落地隔离栈**：`run_e2e.sh` 使用 `profile=e2e` 的 `api_e2e`（对 `autotrade_test` 执行 alembic/seed/cleanup）、`api_dashboard_e2e`（`DATABASE_URL=…/autotrade_test`、`REDIS_KEY_PREFIX=autotrade_e2e`）、`frontend_e2e`（`API_TARGET=http://api_dashboard_e2e:8000`），Playwright 容器默认打 `http://frontend_e2e:8673`；E2E 服务**不映射宿主端口**，不启动 `trade_gateway`/`md_gateway`，生产服务与其默认 Redis 前缀全程不参与。脚本强制精确库名 `autotrade_test`（拒绝 `_test/e2e` 子串）、精确前缀 `autotrade_e2e`，退出只停本轮 `api_e2e`/`api_dashboard_e2e`/`frontend_e2e` 并清理临时数据/账号。**验证（2026-11-19）**：`app.spec.ts + market_responsive.spec.ts` **14 passed**，测试库/临时数据已清理、生产容器未动。**边界**：E2E 不覆盖依赖真实 `trade_gateway`/CTP 的链路；独立 `trade_gateway` 测试实例未建。账本见 `backlog.md G-05 DONE`。
 - 331 残留 rb/IF/sc 三仓且 trade_diff fail-closed；09:20 清 rb、09:35 清 IF、21:05 清 sc；清场前 B-002/B-006/B-012 不关闭。
 - 保护单真实 API 冒烟两次因 SimNow 不撮合 BLOCKED；不能用假账号替代。
-- B-001/B-010/B-011/B-014/B-015/B-016 已 DONE 并移出 backlog；B-003 EXEMPT；B-005 DEFERRED；B-007/B-008 BLOCKED；B-013 DONE（16:00 窗口恢复 PASS）；B-004 SUPERSEDED。
+- B-001/B-010/B-011/B-014/B-015/B-016 已 DONE 并移出 backlog；B-003 EXEMPT；B-005 DEFERRED；B-007 EXEMPT（仅文本）；B-008 BLOCKED；B-013 DONE（16:00 窗口恢复 PASS）；B-004 SUPERSEDED。
 - F-81（backfill 路径）、F-87/F-78/F-114（代码/链路）、F-88/F-89（真实行情）均已 PASS 或仅剩窗口边界；active 状态以 `baseline-findings.md §0` 为准。
 - soak B-005 未执行（DEFERRED，触发=W-MA-F SimNow+NSight 通过 + 代码冻结；范围 `backlog.md §1.1`，不跑旧 soak）；`/setup` 当前环境条件不可得；E-06/E-07 为 P2 运维项（OPEN，非当前阻塞）。
 
@@ -137,7 +137,7 @@
 | S-01～S-12 | 2026-11-09 | 范围冻结 | B0 冻结 12 场景验收范围与默认取舍（原 12 场景矩阵文档已收口删除，git 历史保留；范围/默认取舍见本文 §六/§八 与 `requirements/current.md`）；R-10 永久口径见 `system-trading.md`「R-10 策略级保证金风控」 |
 | S-01/S-02/S-11/S-12 | 2026-11-10 | **DONE** | W12-A 代码门禁 PASS + A UI 签收；已提交 `6d66773`（证据 `w12-a-gate/`、`w12-a-ui-acceptance/`） |
 | S-03～S-07 | 2026-11-12 | **DONE** | W12-B 已提交 `7210f1d`；331 真实开/平仓、止损触发/OCO、成交详情 PASS；B-012 双写 3 status/2 fill |
-| S-09/S-10 | 2026-11-12 | **DONE** | W12-C1 已提交 `7210f1d`；C1 门禁 PASS、R0 1489；B-007 专有格式仍 BLOCKED |
+| S-09/S-10 | 2026-11-12 | **DONE** | W12-C1 已提交 `7210f1d`；C1 门禁 PASS、R0 1489；B-007 按文本/CSV 处理（EXEMPT，不要求 Excel/PDF/专有格式） |
 | S-08 | 2026-11-12 | **DONE** | W12-C2 功能/UI/test PASS，已提交 `e0cf3d1`；R-10 30%/90%、策略版本可覆盖、手工单不限制；W12-D 门禁 PASS |
 | S-01～S-12（W12-D 复验） | 2026-11-12 | **门禁 PASS** | R0 1661 / R1b 421；全量 E2E 96 passed，2 项 `market_quotes` 后续 114/160 已 PASS；F-10 定向 4 passed + 真实 CTP PASS（证据 `20261112/f10-real-ctp/`）；F-72 夜盘分时 22:08 复跑 PASS（1 passed）；F-03 已提交 `83f3832` |
 
@@ -200,7 +200,7 @@
 - 导入弹窗宽 620、单列：文件选择/拖拽、格式自动识别、来源下拉、日期（CSV 缺日期时）；禁止粘贴文本。
 - 差异颜色按业务语义；equity 缺失显示 `--` 并标注。
 - 指标由**后端按日计算**并返回，前端只展示 + hover 公式；后端可使用 `empyrical-reloaded` 依赖（Apache-2.0、维护中、纯指标库）；不把 `quantstats` 引入主服务（依赖重、偏报告）。
-- 日期默认从第一笔成交开始；**手动文件导入必须做**；每日自动生成结算单并导入可做则做，做不了标探索（**2026-11-19 结论"当前不可行"仅限 SimNow 7x24；2026-11-25 已由 CITIC 真实账户拉取导入，B-018 `PARTIAL`，见 §8.10**）；Excel/券商专有格式仍按 B-007 BLOCKED。
+- 日期默认从第一笔成交开始；**手动文件导入必须做**；每日自动生成结算单并导入可做则做，做不了标探索（**2026-11-19 结论"当前不可行"仅限 SimNow 7x24；2026-11-25 已由 CITIC 真实账户拉取导入，B-018 `PARTIAL`，见 §8.10**）；Excel/券商专有格式按用户 2026-11-25 决定 EXEMPT，不阻塞文本导入。
 - 已确认：后端可用 `empyrical-reloaded`；手动导入必做，自动导入尽力做。
 - 日期范围：预设（近 1 月/3 月/1 年/全部）+ 自定义范围，默认第一笔成交。
 

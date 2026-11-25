@@ -229,6 +229,19 @@ def test_is_trading_session_boundaries() -> None:
     ) is True
     assert fetcher_module.is_trading_session(
         datetime(2026, 11, 3, 15, 5, tzinfo=CST)
+    ) is True
+    # 中金所国债期货 15:15 收盘：15:05–15:20 仍属交易时段，禁止 D 直连。
+    assert fetcher_module.is_trading_session(
+        datetime(2026, 11, 3, 15, 14, tzinfo=CST)
+    ) is True
+    assert fetcher_module.is_trading_session(
+        datetime(2026, 11, 3, 15, 15, tzinfo=CST)
+    ) is True
+    assert fetcher_module.is_trading_session(
+        datetime(2026, 11, 3, 15, 19, tzinfo=CST)
+    ) is True
+    assert fetcher_module.is_trading_session(
+        datetime(2026, 11, 3, 15, 20, tzinfo=CST)
     ) is False
     assert fetcher_module.is_trading_session(
         datetime(2026, 11, 3, 20, 55, tzinfo=CST)

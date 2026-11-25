@@ -133,14 +133,15 @@ class AccountMeta:
 def is_trading_session(moment: datetime) -> bool:
     """是否处于日盘/夜盘时段（保守宽窗口；D 通道此时必须禁用）。
 
-    口径参考 ``trading/infrastructure/trading_sessions.py`` 的宽窗口：
-    日盘 08:55–15:05、夜盘 20:55 起、凌晨延续到 02:35。宁可多禁 D，也不能
+    日盘 08:55–15:20（宽于 ``trading/infrastructure/trading_sessions.py`` 的
+    08:55–15:05，多出的 15:05–15:20 覆盖中金所国债期货 15:15 收盘及收盘后的
+    成交/结算回报）、夜盘 20:55 起、凌晨延续到 02:35。宁可多禁 D，也不能
     在交易时段与 trade_gateway 争抢同一资金账号的 td 会话。
     """
     local = moment.astimezone(CST) if moment.tzinfo else moment.replace(tzinfo=CST)
     minutes = local.hour * 60 + local.minute
     weekday = local.weekday()
-    if weekday < 5 and 8 * 60 + 55 <= minutes < 15 * 60 + 5:
+    if weekday < 5 and 8 * 60 + 55 <= minutes < 15 * 60 + 20:
         return True
     if weekday < 5 and minutes >= 20 * 60 + 55:
         return True
