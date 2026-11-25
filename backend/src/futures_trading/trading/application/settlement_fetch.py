@@ -38,6 +38,10 @@ from ...common.trading_calendar import (
     is_trading_day,
     previous_trading_day,
 )
+from ..infrastructure.ctp.ctp_session_profile import (
+    CtpSessionProfile,
+    ctp_session_profile_or_default,
+)
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import (
     SETTLEMENT_FETCH_STATUSES,
@@ -78,6 +82,9 @@ ERROR_ACCOUNT_DELETED = "ACCOUNT_DELETED"
 ERROR_ACCOUNT_CHANGED = "ACCOUNT_CHANGED"
 ERROR_CREDENTIAL_INVALID = "CREDENTIAL_INVALID"
 ERROR_DAY_UNKNOWN = "DAY_UNKNOWN"
+# 账号 profile 不支持结算拉取（SIMNOW_7X24）。历史遗留 job 被 claim 后直接
+# 取消，不发起任何会话；入队/人工 retry 阶段应更早跳过。
+ERROR_UNSUPPORTED_PROFILE = "UNSUPPORTED_PROFILE"
 # 交易时段禁止直连（D 通道）：不建会话、回 PENDING 等到非交易时段/下一窗口。
 # 不是终态；终态仍由窗口关闭扫描收敛。
 ERROR_DEFERRED = "DEFERRED"
@@ -88,6 +95,7 @@ CANCEL_ERRORS = frozenset(
         ERROR_ACCOUNT_CHANGED,
         ERROR_CREDENTIAL_INVALID,
         ERROR_DAY_UNKNOWN,
+        ERROR_UNSUPPORTED_PROFILE,
     }
 )
 # 重试会造成重复放大或上游明确要求“最多 1 次”的失败。
@@ -114,10 +122,14 @@ _ERROR_MSG_LIMIT = 256
 RETRY_NOT_FOUND = "not_found"
 RETRY_NOT_EXHAUSTED = "not_exhausted"
 RETRY_WINDOW_CLOSED = "window_closed"
+RETRY_UNSUPPORTED_PROFILE = "unsupported_profile"
+RETRY_INACTIVE_ACCOUNT = "inactive_account"
 RETRY_REASON_MESSAGES = {
     RETRY_NOT_FOUND: "作业不存在",
     RETRY_NOT_EXHAUSTED: "仅 EXHAUSTED 作业可人工复活",
     RETRY_WINDOW_CLOSED: "拉取窗口已全部关闭，无法复活",
+    RETRY_UNSUPPORTED_PROFILE: "账号 CTP 服务窗口 profile 不支持结算拉取（SIMNOW_7X24）",
+    RETRY_INACTIVE_ACCOUNT: "账号未激活，无法人工复活结算拉取作业",
 }
 
 
@@ -207,6 +219,16 @@ def parse_window_spec(value: str) -> WindowSpec:
     return WindowSpec(start=start, end=end)
 
 
+# 账号级精确窗口（job 的 next_attempt_at/window_deadline 以此为准）。
+# 全局 settings 窗口只是外层信封：主 18:30–23:00 不变，补拉 08:00–09:30。
+# - STANDARD：主窗口 20:55–23:00（夜盘集合竞价起）；次日补拉 08:55–09:20。
+# - DAY_ONLY：无主窗口；次日工作日 09:00–09:30。
+# - SIMNOW_7X24：不支持结算拉取，不建 job（前置只在 16:00–次日 09:00 服务）。
+STANDARD_PRIMARY_WINDOW = WindowSpec(time(20, 55), time(23, 0))
+STANDARD_BACKFILL_WINDOW = WindowSpec(time(8, 55), time(9, 20))
+DAY_ONLY_BACKFILL_WINDOW = WindowSpec(time(9, 0), time(9, 30))
+
+
 def primary_window() -> WindowSpec:
     return parse_window_spec(settings.settlement_fetch_window)
 
@@ -247,36 +269,76 @@ class EnqueuePlan:
     window_deadline: datetime
 
 
+def _day_only_backfill_bounds(day: date) -> tuple[datetime, datetime]:
+    """DAY_ONLY 的补拉窗口：``day`` 次日 09:00–09:30；周末顺延工作日。
+
+    profile 的工作日语义与 ``ctp_session_profile._in_day_only_window`` 一致：
+    只按周六/周日判断，法定节假日由柜台登录失败兜底。
+    """
+    target = day + timedelta(days=1)
+    while target.weekday() >= 5:
+        target += timedelta(days=1)
+    return _bounds(target, DAY_ONLY_BACKFILL_WINDOW)
+
+
+def _next_day_only_window(now: datetime) -> tuple[datetime, datetime]:
+    """人工 retry 用：``now`` 之后最近一个工作日 09:00–09:30。"""
+    local = _local(now)
+    for offset in range(0, 15):
+        day = local.date() + timedelta(days=offset)
+        if day.weekday() >= 5:
+            continue
+        start, end = _bounds(day, DAY_ONLY_BACKFILL_WINDOW)
+        if end > local:
+            return (local if local >= start else start), end
+    # 14 天足以跨过周末；兜底避免异常输入下没有窗口。
+    return local, local + timedelta(minutes=30)
+
+
 def plan_enqueue(
     account_id: int,
     trading_day: date | datetime | str,
     *,
     trigger: str = TRIGGER_SCHEDULE,
     now: datetime | None = None,
+    profile: CtpSessionProfile | str = CtpSessionProfile.STANDARD,
 ) -> EnqueuePlan | None:
-    """计算入队时刻与窗口截止；两个窗口都已关闭时返回 None（不建死 job）。
+    """按账号 profile 计算入队时刻与窗口截止；无可用窗口返回 None。
 
-    主窗口 = job 当日 18:30–23:00；补拉窗口 = job 次日 08:00–08:50。
-    ``window_deadline`` 入队即固定，后续触发不延长（设计 §5）。
+    - ``STANDARD``：主窗口 job 当日 20:55–23:00，次日补拉 08:55–09:20；
+    - ``DAY_ONLY``：无主窗口，只排 job 次日（周末顺延）09:00–09:30；
+    - ``SIMNOW_7X24``：不支持结算拉取，返回 None（不建死 job）。
+
+    全局 settings 窗口只是外层信封；本函数的 ``window_deadline`` 才是精确
+    账号窗口（claim/窗口关闭扫描都以 job 字段为准）。
     """
     if trigger not in SETTLEMENT_FETCH_TRIGGERS:
         raise ValueError(f"未知 trigger：{trigger!r}")
+    parsed_profile = ctp_session_profile_or_default(profile)
+    if parsed_profile is CtpSessionProfile.SIMNOW_7X24:
+        return None
     day = normalize_trading_day(trading_day)
     current = _local(_now(now))
-    tomorrow = day + timedelta(days=1)
-    for window_day, spec, kind in (
-        (day, primary_window(), "primary"),
-        (tomorrow, backfill_window(), "backfill"),
-    ):
-        start, end = _bounds(window_day, spec)
+    if parsed_profile is CtpSessionProfile.DAY_ONLY:
+        start, end = _day_only_backfill_bounds(day)
+        windows: list[tuple[str, datetime, datetime]] = [("backfill", start, end)]
+    else:
+        windows = [
+            ("primary", *_bounds(day, STANDARD_PRIMARY_WINDOW)),
+            (
+                "backfill",
+                *_bounds(day + timedelta(days=1), STANDARD_BACKFILL_WINDOW),
+            ),
+        ]
+    for kind, start, end in windows:
         if current >= end:
             continue
         if trigger == TRIGGER_LOGIN:
             # 登录补拉只做“尽早可执行”的入队；窗口外由 claim 门控。
             next_at = current if current >= start else start
         else:
-            # 主窗口错峰到前 60 分钟；补拉窗口只有 50 分钟，压到前 40 分钟
-            # 并留 8+ 分钟收尾，避免大量账号在 08:50 截止前挤在窗口末尾。
+            # 账号窗口内错峰：STANDARD 主窗口压到前 60 分钟，补拉窗口压到
+            # 前 15/20 分钟并留收尾，避免大量账号挤在窗口末尾。
             span_minutes = max(1, int((end - start).total_seconds() // 60))
             offset_limit = min(60, max(1, span_minutes - 10))
             offset = timedelta(
@@ -315,11 +377,13 @@ def recent_trading_days(*, now: datetime | None = None, count: int | None = None
 
 @dataclass(frozen=True)
 class EnqueueResult:
-    """一次批量入队的统计（终态行不复活、窗口已关闭跳过）。"""
+    """一次批量入队的统计（终态行不复活、窗口已关闭/不支持跳过）。"""
 
     candidates: int
     written: int
     skipped_window: int
+    skipped_unsupported: int = 0
+    skipped_inactive: int = 0
 
 
 def _job_values(
@@ -380,6 +444,40 @@ async def _write_values(
         return await _run(own)
 
 
+async def _load_account_profiles(
+    account_ids: Sequence[int],
+    *,
+    session: AsyncSession | None = None,
+) -> dict[int, tuple[object, bool]]:
+    """一次查询读取账号 profile + is_active（避免逐账号 N+1）。
+
+    返回 ``{account_id: (ctp_session_profile, is_active)}``；缺失账号不补默认，
+    由 ``enqueue_many`` 计入 skipped。
+    """
+    if not account_ids:
+        return {}
+
+    async def _run(target: AsyncSession) -> dict[int, tuple[object, bool]]:
+        rows = (
+            await target.execute(
+                select(
+                    TradeAccount.id,
+                    TradeAccount.ctp_session_profile,
+                    TradeAccount.is_active,
+                ).where(TradeAccount.id.in_(account_ids))
+            )
+        ).all()
+        return {
+            int(account_id): (profile, bool(active))
+            for account_id, profile, active in rows
+        }
+
+    if session is not None:
+        return await _run(session)
+    async with database.session() as own:
+        return await _run(own)
+
+
 async def enqueue_many(
     account_ids: Iterable[int],
     trading_day: date | datetime | str,
@@ -388,26 +486,77 @@ async def enqueue_many(
     priority: int | None = None,
     now: datetime | None = None,
     session: AsyncSession | None = None,
+    profiles: Mapping[int, object] | None = None,
 ) -> EnqueueResult:
-    """幂等批量入队（``INSERT ... ON CONFLICT``；仅 PENDING 行提前）。"""
+    """幂等批量入队（``INSERT ... ON CONFLICT``；仅 PENDING 行提前）。
+
+    ``profiles`` 可由调用方传入已知映射复用；未传时一次 ``SELECT`` 读取
+    全部账号 profile。``SIMNOW_7X24`` 不支持结算拉取，计入
+    ``skipped_unsupported`` 且不创建 job。
+    """
     current = _now(now)
     day = normalize_trading_day(trading_day)
     effective_priority = (
         priority if priority is not None else (PRIORITY_LOGIN if trigger == TRIGGER_LOGIN else 0)
     )
-    values: list[dict[str, Any]] = []
-    skipped = 0
+    valid_ids: list[int] = []
     candidates = 0
+    skipped = 0
     for account_id in account_ids:
         candidates += 1
         try:
-            account = int(account_id)
+            valid_ids.append(int(account_id))
         except (TypeError, ValueError):
             skipped += 1
-            continue
-        plan = plan_enqueue(account, day, trigger=trigger, now=current)
-        if plan is None:
+    inactive_ids: set[int] = set()
+    if profiles is None:
+        loaded = await _load_account_profiles(valid_ids, session=session)
+        profile_map: Mapping[int, object] = {
+            account_id: profile for account_id, (profile, _) in loaded.items()
+        }
+        inactive_ids = {
+            account_id
+            for account_id, (_, active) in loaded.items()
+            if not active
+        }
+    else:
+        # 调用方已筛选（测试/内部复用），不再按 is_active 二次过滤。
+        normalized: dict[int, object] = {}
+        for key, value in profiles.items():
+            try:
+                normalized[int(key)] = value
+            except (TypeError, ValueError):
+                continue
+        profile_map = normalized
+    values: list[dict[str, Any]] = []
+    skipped_unsupported = 0
+    skipped_inactive = 0
+    for account in valid_ids:
+        # 账号不存在（DB 查询未返回 / 传入 profiles 映射缺该 id）时不建 job：
+        # 否则会拿默认 STANDARD 去 plan，最终触发 FK violation 或给不存在的
+        # 账号建作业。沿用 skipped_window 统计，不新增语义。
+        if account not in profile_map:
             skipped += 1
+            continue
+        # 结算自动入队只给当前 active 账号建 job：inactive/IDLE 没有 G 会话，
+        # 窗口又落在交易时段（D 被禁），建 job 必然 EXHAUSTED。激活后由启动/
+        # 登录补拉自然入队。
+        if account in inactive_ids:
+            skipped_inactive += 1
+            continue
+        profile = ctp_session_profile_or_default(profile_map[account])
+        plan = plan_enqueue(
+            account,
+            day,
+            trigger=trigger,
+            now=current,
+            profile=profile,
+        )
+        if plan is None:
+            if profile is CtpSessionProfile.SIMNOW_7X24:
+                skipped_unsupported += 1
+            else:
+                skipped += 1
             continue
         values.append(
             _job_values(
@@ -420,7 +569,13 @@ async def enqueue_many(
             )
         )
     written = await _write_values(values, now=current, session=session)
-    return EnqueueResult(candidates=candidates, written=written, skipped_window=skipped)
+    return EnqueueResult(
+        candidates=candidates,
+        written=written,
+        skipped_window=skipped,
+        skipped_unsupported=skipped_unsupported,
+        skipped_inactive=skipped_inactive,
+    )
 
 
 async def enqueue(
@@ -1058,18 +1213,33 @@ class RetryResult:
 
 
 def _retry_window(
-    account_id: int, trading_day: date, *, now: datetime
+    account_id: int,
+    trading_day: date,
+    *,
+    profile: CtpSessionProfile,
+    now: datetime,
 ) -> tuple[datetime, datetime]:
     """人工复活用的 (next_attempt_at, window_deadline)。
 
-    窗口本身不因人工复活而改变（claim 仍按窗口门控）；若该作业的原始
-    “当日主窗口 + 次日补拉窗口”都已关闭（例如次日白天人工介入），则把
-    deadline 顺延到**下一个尚未结束的主窗口**，让作业在下次 18:30 后执行，
-    而不是创建一个永远无法 claim 的死 job。
+    窗口本身不因人工复活而改变（claim 仍按窗口门控）：
+
+    - ``DAY_ONLY``：使用该 profile 的下一个工作日 09:00–09:30，**不得**回落
+      到默认 18:30 主窗口；
+    - ``STANDARD``：若该作业的原始“当日主窗口 + 次日补拉窗口”都已关闭
+      （例如次日白天人工介入），把 deadline 顺延到**下一个尚未结束的主窗口**
+      （沿用既有 18:30–23:00 信封），而不是创建一个永远无法 claim 的死 job。
     """
-    plan = plan_enqueue(account_id, trading_day, trigger=TRIGGER_MANUAL, now=now)
+    plan = plan_enqueue(
+        account_id,
+        trading_day,
+        trigger=TRIGGER_MANUAL,
+        now=now,
+        profile=profile,
+    )
     if plan is not None:
         return plan.next_attempt_at, plan.window_deadline
+    if profile is CtpSessionProfile.DAY_ONLY:
+        return _next_day_only_window(now)
     spec = primary_window()
     deadline = _bounds(now.date(), spec)[1]
     if deadline <= now:
@@ -1085,7 +1255,8 @@ async def retry_exhausted(
     """人工复活 EXHAUSTED → PENDING（运维 CLI ``--retry`` 唯一入口）。
 
     只允许 ``EXHAUSTED``：SUCCESS/EMPTY/CANCELLED 等终态不复活，防止误操作
-    把“已成功/账号已删”的作业重新拉取。复活会重置 ``attempts=0`` 并顺延
+    把“已成功/账号已删”的作业重新拉取。``SIMNOW_7X24`` 账号不支持结算拉取，
+    返回 ``unsupported_profile`` 且不改行。复活会重置 ``attempts=0`` 并顺延
     窗口截止（``window_deadline``），否则 ``claim`` 的尝试次数/窗口条件会让
     作业永远无法执行。审计由调用方（CLI）写入，本函数不记录任何敏感信息。
     """
@@ -1102,6 +1273,28 @@ async def retry_exhausted(
             trading_day=row.trading_day,
             previous_status=previous_status,
         )
+        account = await session.get(TradeAccount, int(row.account_id))
+        profile = ctp_session_profile_or_default(
+            account.ctp_session_profile if account is not None else None
+        )
+        if profile is CtpSessionProfile.SIMNOW_7X24:
+            return RetryResult(
+                ok=False,
+                reason=RETRY_UNSUPPORTED_PROFILE,
+                job_id=base.job_id,
+                account_id=base.account_id,
+                trading_day=base.trading_day,
+                previous_status=previous_status,
+            )
+        if account is None or not bool(account.is_active):
+            return RetryResult(
+                ok=False,
+                reason=RETRY_INACTIVE_ACCOUNT,
+                job_id=base.job_id,
+                account_id=base.account_id,
+                trading_day=base.trading_day,
+                previous_status=previous_status,
+            )
         if previous_status != STATUS_EXHAUSTED:
             return RetryResult(
                 ok=False,
@@ -1112,7 +1305,10 @@ async def retry_exhausted(
                 previous_status=previous_status,
             )
         next_attempt_at, window_deadline = _retry_window(
-            int(row.account_id), row.trading_day, now=current
+            int(row.account_id),
+            row.trading_day,
+            profile=profile,
+            now=current,
         )
         result = await session.execute(
             update(SettlementFetchJob)
@@ -1170,6 +1366,7 @@ __all__ = [
     "ERROR_PARSE_FAILED",
     "ERROR_SESSION_CONFLICT",
     "ERROR_TOO_LARGE",
+    "ERROR_UNSUPPORTED_PROFILE",
     "FetchJob",
     "LEGACY_WINDOW_ELAPSED",
     "NON_RETRY_ERRORS",
@@ -1177,10 +1374,15 @@ __all__ = [
     "RETRYABLE_ERRORS",
     "RETRY_NOT_EXHAUSTED",
     "RETRY_NOT_FOUND",
+    "RETRY_INACTIVE_ACCOUNT",
     "RETRY_REASON_MESSAGES",
+    "RETRY_UNSUPPORTED_PROFILE",
     "RETRY_WINDOW_CLOSED",
     "RetryResult",
     "SINGLE_RETRY_ERRORS",
+    "STANDARD_BACKFILL_WINDOW",
+    "STANDARD_PRIMARY_WINDOW",
+    "DAY_ONLY_BACKFILL_WINDOW",
     "STATUS_CANCELLED",
     "STATUS_CLAIMED",
     "STATUS_EMPTY",

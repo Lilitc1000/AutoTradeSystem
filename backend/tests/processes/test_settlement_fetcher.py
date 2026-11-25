@@ -38,6 +38,8 @@ CST = ZoneInfo("Asia/Shanghai")
 DAY = date(2026, 11, 3)  # 周二（交易日）
 WINDOW_START = datetime(2026, 11, 3, 18, 30, tzinfo=CST)
 EVENING = datetime(2026, 11, 3, 19, 0, tzinfo=CST)
+# STANDARD 主窗口 20:55–23:00；22:50 可 claim 所有错峰 job 且仍在窗口内。
+CLAIM_NOW = datetime(2026, 11, 3, 22, 50, tzinfo=CST)
 TRADING_TIME = datetime(2026, 11, 3, 21, 30, tzinfo=CST)
 DEADLINE = datetime(2026, 11, 3, 23, 0, tzinfo=CST)
 RAW = base64.b64encode(b"date").decode("ascii")
@@ -163,10 +165,46 @@ async def _seed_account(
 
 
 async def _enqueue_and_claim(*, account_id: int = 1) -> jobs.FetchJob:
-    await jobs.enqueue(
-        account_id, DAY, trigger=jobs.TRIGGER_LOGIN, now=WINDOW_START
+    # fetcher 测试大量使用 inactive 账号验证 D 通道；入队走调用方已筛选的
+    # profiles 映射（语义：调用方负责 active 判定），避免被自动入队过滤。
+    await jobs.enqueue_many(
+        [account_id],
+        DAY,
+        trigger=jobs.TRIGGER_LOGIN,
+        now=WINDOW_START,
+        profiles={account_id: "STANDARD"},
     )
-    claimed = await jobs.claim(lease_owner="worker-1", limit=1, now=EVENING)
+    claimed = await jobs.claim(lease_owner="worker-1", limit=1, now=CLAIM_NOW)
+    assert len(claimed) == 1
+    return claimed[0]
+
+
+async def _insert_and_claim_legacy_job(
+    db,
+    *,
+    account_id: int = 1,
+    deadline: datetime = DEADLINE,
+) -> jobs.FetchJob:
+    """插入旧版入队可能遗留的 PENDING job 并 claim（用于历史数据兼容测试）。"""
+    async with db.session() as db_session:
+        db_session.add(
+            models.SettlementFetchJob(
+                account_id=account_id,
+                trading_day=DAY,
+                source="ctp",
+                status=jobs.STATUS_PENDING,
+                priority=0,
+                attempts=0,
+                max_attempts=settings_max_attempts(),
+                next_attempt_at=WINDOW_START,
+                window_deadline=deadline,
+                trigger=jobs.TRIGGER_SCHEDULE,
+                created_at=WINDOW_START,
+                updated_at=WINDOW_START,
+            )
+        )
+        await db_session.flush()
+    claimed = await jobs.claim(lease_owner="worker-1", limit=1, now=CLAIM_NOW)
     assert len(claimed) == 1
     return claimed[0]
 
@@ -386,6 +424,27 @@ async def test_startup_backfill_skips_non_trading_day(fetcher_db) -> None:
     assert rows == []
 
 
+async def test_startup_backfill_skips_simnow_and_logs_unsupported(
+    fetcher_db, caplog: pytest.LogCaptureFixture
+) -> None:
+    await _seed_account(fetcher_db, 1, is_active=True)
+    await _seed_account(
+        fetcher_db, 2, is_active=True, ctp_session_profile="SIMNOW_7X24"
+    )
+    await _seed_account(fetcher_db, 3)  # inactive，应计入 skipped_inactive
+    fetcher = _build_fetcher(FakeRegistry(_snapshot(known=(1, 2, 3))))
+    caplog.set_level("INFO")
+    await fetcher._startup_backfill(WINDOW_START)  # noqa: SLF001
+    async with fetcher_db.session() as db_session:
+        rows = list(
+            (await db_session.execute(select(models.SettlementFetchJob))).scalars().all()
+        )
+    assert rows and {row.account_id for row in rows} == {1}
+    messages = [record.message for record in caplog.records]
+    assert any("skipped_unsupported=" in message for message in messages)
+    assert any("skipped_inactive=1" in message for message in messages)
+
+
 async def test_startup_backfill_fail_closed_when_calendar_unavailable(
     fetcher_db, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -593,31 +652,42 @@ async def test_already_present_success_uses_zero_sessions(fetcher_db) -> None:
 async def test_credential_decrypt_failure_cancels_without_plaintext(
     fetcher_db, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    # 19:00 STANDARD 不在交易连接窗口内（D 会先 DEFER），用 7x24 profile 的
-    # 服务窗口内时段覆盖“读凭证失败”路径（19:00 在 16:00–次日 09:00 内）。
-    await _seed_account(
-        fetcher_db,
-        encrypted_password="not-decryptable",
-        ctp_session_profile="SIMNOW_7X24",
-    )
-    job = await _enqueue_and_claim()
+    """凭证不可解密 → DirectQueryError(CREDENTIAL_INVALID)，日志无明文。
+
+    窗口口径调整后所有 profile 的可拉取窗口都落在交易时段（D 通道被禁），
+    因此直接验证 D 通道的凭证读取与分类，不再依赖 ``_process`` 的窗口路径。
+    """
+    await _seed_account(fetcher_db, encrypted_password="not-decryptable")
     fetcher = _build_fetcher(FakeRegistry(_snapshot()))
-
-    async def _gateway_query(_job: jobs.FetchJob) -> fetcher_module.ChannelResult:
-        return _no_session()
-
-    fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]  # noqa: SLF001
 
     def _boom(_value: str) -> str:
         raise ValueError("invalid token")
 
     monkeypatch.setattr(fetcher_module, "decrypt", _boom)
+    with pytest.raises(fetcher_module.DirectQueryError) as exc:
+        await fetcher._load_ctp_config(1)  # noqa: SLF001
+    assert exc.value.code == jobs.ERROR_CREDENTIAL_INVALID
+    assert "not-decryptable" not in caplog.text
+
+
+async def test_process_cancels_legacy_simnow_7x24_job_without_session(fetcher_db) -> None:
+    """历史 SIMNOW_7X24 job 被 claim 后直接 CANCELLED，不发起任何会话。"""
+    await _seed_account(fetcher_db, ctp_session_profile="SIMNOW_7X24")
+    job = await _insert_and_claim_legacy_job(fetcher_db)
+    fetcher = _build_fetcher(FakeRegistry(_snapshot()))
+    called: list[str] = []
+
+    async def _fetch(*_args: Any, **_kwargs: Any) -> Any:
+        called.append("fetch")
+        raise AssertionError("SIMNOW_7X24 不得发起任何会话")
+
+    fetcher._fetch = _fetch  # type: ignore[method-assign]  # noqa: SLF001
     await fetcher._process(job)  # noqa: SLF001
     row = await _job_row(fetcher_db, job.id)
-    assert row is not None and row.status == jobs.STATUS_CANCELLED
-    assert row.last_error_code == jobs.ERROR_CREDENTIAL_INVALID
-    assert "not-decryptable" not in caplog.text
-    assert await _settlements(fetcher_db) == []
+    assert row is not None
+    assert row.status == jobs.STATUS_CANCELLED
+    assert row.last_error_code == jobs.ERROR_UNSUPPORTED_PROFILE
+    assert called == []
 
 
 async def test_account_deleted_during_processing_creates_no_null_rows(fetcher_db) -> None:

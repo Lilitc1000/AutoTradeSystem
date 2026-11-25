@@ -155,8 +155,11 @@ class Settings(BaseSettings):
     # 启动/重启补拉的最近交易日数（默认 3；历史不回填）。
     settlement_fetch_backfill_days: int = 3
     # 主窗口与次日补拉窗口（CST 本地时间，`HH:MM-HH:MM`）。
+    # 全局窗口只是外层信封：主 18:30–23:00 覆盖 STANDARD 20:55–23:00；
+    # 补拉 08:00–09:30 覆盖 STANDARD 08:55–09:20 与 DAY_ONLY 09:00–09:30。
+    # job 自己的 next_attempt_at/window_deadline 才是精确账号窗口。
     settlement_fetch_window: str = "18:30-23:00"
-    settlement_fetch_backfill_window: str = "08:00-08:50"
+    settlement_fetch_backfill_window: str = "08:00-09:30"
     # 重试退避序列（秒）：attempts=1 使用第一项；上限取最后一项。
     settlement_fetch_retry_backoff_seconds: tuple[int, ...] = (
         60,

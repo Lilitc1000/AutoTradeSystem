@@ -402,11 +402,14 @@ class SettlementFetcher(ProcessBase):
                 now=now,
             )
             self.logger.info(
-                "启动补拉 day=%s candidates=%s written=%s skipped_window=%s",
+                "启动补拉 day=%s candidates=%s written=%s skipped_window=%s "
+                "skipped_unsupported=%s skipped_inactive=%s",
                 day,
                 result.candidates,
                 result.written,
                 result.skipped_window,
+                result.skipped_unsupported,
+                result.skipped_inactive,
             )
 
     async def _sleep_until_window(self, now: datetime) -> None:
@@ -502,6 +505,15 @@ class SettlementFetcher(ProcessBase):
         if meta is None:
             await self._cancel(
                 job, job_queue.ERROR_ACCOUNT_DELETED, "账号已删除，取消拉取"
+            )
+            return
+        # SIMNOW_7X24 不支持结算拉取：历史遗留 job 可能仍被 claim（旧版入队
+        # 未按 profile 跳过），这里读到账号 meta 后直接取消，绝不发起会话。
+        if meta.ctp_session_profile is CtpSessionProfile.SIMNOW_7X24:
+            await self._cancel(
+                job,
+                job_queue.ERROR_UNSUPPORTED_PROFILE,
+                "账号 CTP 服务窗口 profile 不支持结算拉取",
             )
             return
         # 已有正式单：零会话直接成功（W3-07）。

@@ -5,16 +5,17 @@ SimNow 7x24 前置只在 **16:00–次日 09:00** 提供服务。使用该前置
 都不建连/不重连，否则会持续得到 CTP 4097，且窗口恢复后也可能不自愈。
 
 profile 是 ``trade_accounts.ctp_session_profile`` 的正式账号配置（STANDARD /
-SIMNOW_7X24），由账号 CRUD API 维护，md_gateway 与 trade_gateway 共用。
-未配置/空值/历史非法值一律回落 ``STANDARD``（现网行为），不得按账号名
+SIMNOW_7X24 / DAY_ONLY），由账号 CRUD API 维护，md_gateway 与 trade_gateway
+共用。未配置/空值/历史非法值一律回落 ``STANDARD``（现网行为），不得按账号名
 或前置地址在运行时猜测。
 
-两类调用方的窗口语义不同，刻意分成两个函数：
+三类调用方的窗口语义不同，刻意分成多个函数：
 
 - 行情：``STANDARD`` 使用通用宽窗口 ``in_trading_window``（避免休市 4097），
-  ``SIMNOW_7X24`` 用固定前置服务窗口；
+  ``SIMNOW_7X24`` 用固定前置服务窗口，``DAY_ONLY`` 只允许工作日日盘；
 - 交易：``STANDARD`` 使用通用交易宽窗口（日盘尾盘延到 15:16，不依赖账号
-  symbols），``SIMNOW_7X24`` 用固定前置服务窗口。
+  symbols），``SIMNOW_7X24`` 用固定前置服务窗口，``DAY_ONLY`` 只允许工作日
+  日盘（无夜盘）。
 """
 
 from __future__ import annotations
@@ -41,12 +42,19 @@ TRADE_WINDOW_PROBE_SYMBOLS: tuple[str, ...] = ("rb", "cu", "au")
 # 只扩交易口径，不改行情公共函数 ``in_trading_window``（行情仍 08:55–15:05）。
 TRADE_WINDOW_DAY_CLOSE_MINUTES = 15 * 60 + 16
 
+# DAY_ONLY：仅工作日日盘提供服务，窗口与交易口径一致（08:55–15:16，含
+# 15:16 整），无夜盘；周末/节假日不提供服务（节假日由柜台登录失败兜底，
+# profile 只按周末判定，与 SIMNOW_7X24 的自然日语义不同）。
+DAY_ONLY_OPEN_MINUTES = 8 * 60 + 55
+DAY_ONLY_CLOSE_MINUTES = TRADE_WINDOW_DAY_CLOSE_MINUTES
+
 
 class CtpSessionProfile(StrEnum):
     """账号级 CTP 服务窗口类型。"""
 
     STANDARD = "STANDARD"
     SIMNOW_7X24 = "SIMNOW_7X24"
+    DAY_ONLY = "DAY_ONLY"
 
 
 DEFAULT_PROFILE = CtpSessionProfile.STANDARD
@@ -66,7 +74,9 @@ def parse_ctp_session_profile(value: object) -> CtpSessionProfile:
     try:
         return CtpSessionProfile(text.upper())
     except ValueError as exc:
-        raise ValueError("CTP 服务窗口 profile 仅支持 STANDARD / SIMNOW_7X24") from exc
+        raise ValueError(
+            "CTP 服务窗口 profile 仅支持 STANDARD / SIMNOW_7X24 / DAY_ONLY"
+        ) from exc
 
 
 def ctp_session_profile_or_default(value: object) -> CtpSessionProfile:
@@ -78,14 +88,29 @@ def ctp_session_profile_or_default(value: object) -> CtpSessionProfile:
         return DEFAULT_PROFILE
 
 
+def _in_day_only_window(moment: datetime) -> bool:
+    """工作日日盘服务窗口 ``[08:55, 15:16]``（含 15:16 整分钟）。
+
+    周末（周六/周日）一律 False；法定节假日不在这里判断，由柜台登录失败
+    兜底——profile 只描述前置/柜台的常规服务时段，不承担交易日历职责。
+    """
+    if moment.weekday() >= 5:
+        return False
+    minutes = moment.hour * 60 + moment.minute
+    return DAY_ONLY_OPEN_MINUTES <= minutes <= DAY_ONLY_CLOSE_MINUTES
+
+
 def in_ctp_service_window(
     profile: CtpSessionProfile, now: datetime | None = None
 ) -> bool:
     """是否处于 CTP 前置服务窗口（naive 北京本地时间，禁止 +8/tz 转换）。
 
     - ``SIMNOW_7X24``：每天 ``[16:00, 次日 09:00)``，不区分周末/节假日；
+    - ``DAY_ONLY``：工作日 ``[08:55, 15:16]``，无夜盘；
     - ``STANDARD``：无固定前置窗口，返回 True（由调用方决定行情/交易口径）。
     """
+    if profile is CtpSessionProfile.DAY_ONLY:
+        return _in_day_only_window(now or datetime.now())
     if profile is not CtpSessionProfile.SIMNOW_7X24:
         return True
     moment = now or datetime.now()
@@ -100,10 +125,10 @@ def in_market_session_window(
 ) -> bool:
     """行情连接窗口（md_gateway 用）。
 
-    ``SIMNOW_7X24`` 用固定前置服务窗口；``STANDARD`` 沿用通用宽窗口
+    ``SIMNOW_7X24`` / ``DAY_ONLY`` 用固定服务窗口；``STANDARD`` 沿用通用宽窗口
     ``in_trading_window``（既有行为，不误伤现有账号）。
     """
-    if profile is CtpSessionProfile.SIMNOW_7X24:
+    if profile in (CtpSessionProfile.SIMNOW_7X24, CtpSessionProfile.DAY_ONLY):
         return in_ctp_service_window(profile, now)
     return in_trading_window(symbols, now)
 
@@ -116,9 +141,10 @@ def trade_connection_allowed(
     ``STANDARD`` 使用通用交易宽窗口，用覆盖全部夜盘档位的探针品种，不依赖账号
     symbols：工作日 ``08:55–15:16``（15:05 后延到 15:16，覆盖国债 15:15 收盘与
     收盘后回报）、夜盘 ``20:55–次日 02:35``；``SIMNOW_7X24`` 在固定前置服务窗口
-    ``[16:00, 次日 09:00)`` 外禁止启动/重连。
+    ``[16:00, 次日 09:00)`` 外禁止启动/重连；``DAY_ONLY`` 仅工作日
+    ``[08:55, 15:16]``，无夜盘。
     """
-    if profile is CtpSessionProfile.SIMNOW_7X24:
+    if profile in (CtpSessionProfile.SIMNOW_7X24, CtpSessionProfile.DAY_ONLY):
         return in_ctp_service_window(profile, now)
     moment = now or datetime.now()
     if in_trading_window(TRADE_WINDOW_PROBE_SYMBOLS, moment):
@@ -130,18 +156,37 @@ def trade_connection_allowed(
     )
 
 
+def _next_day_only_open(moment: datetime) -> datetime:
+    """DAY_ONLY 下一次工作日日盘开启时刻（当天 08:55 之后取下一工作日）。"""
+    for offset in range(0, 15):
+        day = moment.date() + timedelta(days=offset)
+        if day.weekday() >= 5:
+            continue
+        candidate = datetime.combine(day, datetime.min.time()).replace(
+            hour=DAY_ONLY_OPEN_MINUTES // 60,
+            minute=DAY_ONLY_OPEN_MINUTES % 60,
+        )
+        if candidate > moment:
+            return candidate
+    # 14 天足以跨过任意周末；保留兜底避免异常输入死循环。
+    return moment + timedelta(days=1)
+
+
 def next_ctp_service_open(
     profile: CtpSessionProfile, now: datetime | None = None
 ) -> datetime:
     """下一次 CTP 服务窗口开启时刻（用于窗口外日志）。
 
     ``SIMNOW_7X24``：窗口内返回次日 16:00，窗口外返回当天 16:00；
+    ``DAY_ONLY``：返回下一次工作日 08:55（窗口内取下一工作日）；
     ``STANDARD`` 无固定窗口，直接返回当前时刻。
 
     **不要**用它做结算拉取的调度延迟：``STANDARD`` 的“下一次可交易连接”
     要看 ``next_trade_connection_open``（日盘 08:55 / 夜盘 20:55 / 周末顺延）。
     """
     moment = now or datetime.now()
+    if profile is CtpSessionProfile.DAY_ONLY:
+        return _next_day_only_open(moment)
     if profile is not CtpSessionProfile.SIMNOW_7X24:
         return moment
     minutes = moment.hour * 60 + moment.minute

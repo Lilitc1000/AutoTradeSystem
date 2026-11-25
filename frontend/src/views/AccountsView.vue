@@ -140,8 +140,8 @@ function friendlyError(e: unknown): string {
         const field = loc[loc.length - 1] ?? "";
         if (field === "ctp_session_profile") {
           // 后端 Pydantic 的 literal_error / Field required 统一译成可操作的中文，
-          // 不展示 “Input should be 'STANDARD' or 'SIMNOW_7X24'” 这类英文原文。
-          return "CTP 服务窗口只能选择「标准日盘/夜盘」或「SimNow 7×24（16:00–次日 09:00）」";
+          // 不展示 “Input should be 'STANDARD', 'DAY_ONLY' or 'SIMNOW_7X24'” 这类英文原文。
+          return "CTP 服务窗口只能选择「标准日盘/夜盘」「仅日盘（08:55–15:16，无夜盘）」或「SimNow 7×24（16:00–次日 09:00）」";
         }
         if (field === "auth_required") {
           return "认证开关只能为开或关";

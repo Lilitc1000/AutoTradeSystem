@@ -279,9 +279,10 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 - 行情分源（F-80，已提交 `4dfdb60`；2026-11-17 增补）：`md:last:{symbol}` 语义为 **TQ-only**；CTP 只写账号级
   `md:ctp:last:{account_id}:{contract}`，**CTP 源不发布 canonical `md.bar`**（bar 唯一 canonical 写者仍是 tq_stream；2026-11-22 起 CTP 另发布源频道 `md.bar.ctp.{symbol}`，canonical 由 tq_stream 仲裁发布，避免 CTP tick 聚合覆盖 TQ final）；读端统一 `QuoteSnapshotReader`，LIVE 无 CTP 即
   `quote_unavailable` fail-closed，禁止 TQ/日线/旧价替代。**快照 TTL 14 天**；收盘后最后一份同源快照质量 `closed`（`available=true`/`executable=false`，保留 last/pre_settlement/change），`stale` 只用于盘中异常。账号级 **CTP 服务窗口**来自
-  `trade_accounts.ctp_session_profile`（`STANDARD`/`SIMNOW_7X24`），**同时门控行情与交易连接**：
-  `SIMNOW_7X24` 两网关都仅 16:00–次日 09:00，窗口外 trade 不启动/不重连并 INFO 下次开启；
-  `STANDARD` 行情标准日盘/夜盘时段、交易常连；**不按账号名/前置/env 猜测**。CTP 动态订阅来源含持仓/策略/保护单/未完成委托/**MANUAL_VIEW**（手动查看默认 TTL 60s、前端 30s 续租；`POST /api/market/ctp/manual-view`）；**无固定 `rb2701` bootstrap**，`MD_CTP_BOOTSTRAP_CONTRACTS` 仅可选冷启动基线
+  `trade_accounts.ctp_session_profile`（`STANDARD`/`DAY_ONLY`/`SIMNOW_7X24` 三档），**同时门控行情与交易连接**：
+  `STANDARD` 工作日日盘 08:55–15:16 + 夜盘 20:55–次日 02:35；`DAY_ONLY` 仅工作日 08:55–15:16（无夜盘）；
+  `SIMNOW_7X24` 每天 16:00–次日 09:00；**三档窗口外 trade 均不启动/不重连并 INFO 下次开启**
+  （`STANDARD` 亦受窗口约束，不再“交易常连”）；**不按账号名/前置/env 猜测**。CTP 动态订阅来源含持仓/策略/保护单/未完成委托/**MANUAL_VIEW**（手动查看默认 TTL 60s、前端 30s 续租；`POST /api/market/ctp/manual-view`）；**无固定 `rb2701` bootstrap**，`MD_CTP_BOOTSTRAP_CONTRACTS` 仅可选冷启动基线
 - **CTP bar 源频道与选源（F-80 扩展，2026-11-22，永久口径）**：`md_gateway` 每账号 tick→1m/派生周期（`ctp_bar_aggregation.py`）发布 `md.bar.ctp.{symbol}` + MD 健康键，**不写 canonical/Parquet**；`tq_stream` 发 `md.bar.tq.{symbol}` 并由 `bar_canonical_arbiter.py` 仲裁 canonical（宽限内真实 CTP final > TQ > TDX，只补缺不覆盖，`source` 列，单 bar 单源不拼接，partial/provisional 不落盘）；LIVE 策略经 `strategy_live_bar_source.py` 只读本账号 CTP 源 bar，无 CTP final 时 TQ final 回退并落 `strategy_order_intents.bar_source=tq_fallback`，无可用 bar 该 `(symbol,timeframe)` 暂停新 OPEN（SIM 仍只 TQ）；保护单 MD/TD 健康独立，TD 不健康 P0 不报单，MD 不健康且 TQ 同合约新鲜 ≤5s 时仅 **reduce-only**，触发来源落 `protective_orders.trigger_quote_source/ts`。普通开仓/系统平仓仍只认 CTP。SimNow 仿真 bar `canonical_eligible=false` 不入正式历史；**不做交易资格表**。细节见 `system-trading.md`「CTP bar / 策略选源 / 保护单回退」、`inventory.md §8.8`；真实 T3 待办 `backlog.md §1.4.1`
 - 列表批量行情（2026-11-18，已提交 `75e73a1`）：`tq_stream` 新增单频道 **`md.quotes.batch`**（`_batch_payload`/`QuoteBatchPublisher`）——每 `QUOTE_BATCH_INTERVAL_SECONDS=0.4`（注释口径 200–500ms）汇总全部注册品种一条消息，**内容与上次相同不重发**（收盘/休市/心跳不刷屏），启动 `force=True` 只发一次初值且仍去重；`wait_update(deadline=…)` 取 `min(loop_seconds, 0.4)`，但 1m 聚合/落盘慢路径仍按 1s/5s 节拍，避免 0.4s 唤醒放大 86 品种 pandas 解析。payload 每项为 tick 全字段 + `change/change_pct`（同源 `pre_settlement`）+ `quality/available/executable/live`；**TQ 永不 executable**。质量：**非交易时段（含午休/收盘后）`closed`**、盘中 60s 内 `display_only`、超 60s `stale`、无 last `unavailable`；订阅失败品种输出 `unavailable` 占位保集合稳定。`trading/router/stream.py` 用**精确白名单** `_ALLOWED_MARKET_CHANNELS` 放行（`md.quotes.batch.evil` 等 400 `CHANNEL_NOT_ALLOWED`），不是前缀匹配。
 
@@ -451,7 +452,8 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 - `application/day_roll.py`：21:00 后按交易日起点、按 account_id + 实例幂等写 `DailyPnl`；
   跨账号歧义实例 fail-closed（STOPPED + RiskEvent），不写不清零；unrealized 按持仓 × 最新日线收盘 × 乘数估算
 - 结算导入三通道：JSON / 中英文 CSV / CTP 标准文本；新导入必须带 account_id，历史 NULL 行只兼容读取、
-  不做 diff；`equity` 取 Balance（客户权益），`available` 取 Available；trade_gateway 15:05 后自动写 `ctp:<account_id>` 快照
+  不做 diff；`equity` 取 Balance（客户权益），`available` 取 Available；trade_gateway 15:30 后自动写 `ctp:<account_id>` 快照（持仓/权益快照，非正式单）
+- 结算自动拉取（`settlement_fetcher`）：窗口按账号 `ctp_session_profile`——`STANDARD` 主窗 `20:55–23:00`/次日补拉 `08:55–09:20`，`DAY_ONLY` 无主窗/次日工作日 `09:00–09:30`（周五顺延周一），`SIMNOW_7X24` **不拉结算单**（入队/登录补拉/启动补拉/人工 retry 全跳过，遗留 job `CANCELLED(UNSUPPORTED_PROFILE)`）；全局信封 `18:30–23:00`/`08:00–09:30`；自动入队只对 `is_active=True`，inactive 不建 job、retry 返回 `inactive_account`；retained-only 暂不自动入队
 
 ### 多用户与配额
 - `/api/users` 管理员管理（创建/角色/禁用/实盘授权/配额/重置密码/删除）；普通用户 `GET /api/users/me/quota`
@@ -521,7 +523,8 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 | 排查 parquet PermissionError | 已用临时文件 + os.replace 原子写根治 | — |
 | 问该用哪种 K 线时间标准 | tqsdk START，全链路一致 | — |
 | 查 SimNow 认证失败 63 | 先看 AuthCode 是否为 16 个 0 | — |
-| 休市时 md_gateway/trade_gateway 4097 刷屏 | 不要按账号名/前置/env 猜 7x24；窗口是 `trade_accounts.ctp_session_profile`（`SIMNOW_7X24`=16:00–次日 09:00，行情+交易同门控），窗口外 md 主动 pause、trade 不启动/不重连并 INFO 下次开启，窗口恢复后自动 resume；`STANDARD` 行情标准时段/交易常连；`CTP_MD_SESSION_GATE=0` 只是关闭行情门控的排障开关（`inventory.md §8.9`） | 2026-11-13 |
+| 休市时 md_gateway/trade_gateway 4097 刷屏 | 不要按账号名/前置/env 猜窗口；窗口是 `trade_accounts.ctp_session_profile` 三档（`STANDARD`=工作日 08:55–15:16 + 夜盘 20:55–次日 02:35；`DAY_ONLY`=工作日 08:55–15:16 无夜盘；`SIMNOW_7X24`=每天 16:00–次日 09:00；行情+交易同门控），窗口外 md 主动 pause、trade 不启动/不重连并 INFO 下次开启，窗口恢复后自动 resume；`STANDARD` 同受窗口约束（**不再“交易常连”**）；`CTP_MD_SESSION_GATE=0` 只是关闭行情门控的排障开关（`inventory.md §8.9`） | 2026-11-26 |
+| 以为结算自动拉取对所有账号/时段都一样 | 结算窗口按账号 profile：`STANDARD` 主窗 20:55–23:00/次日补拉 08:55–09:20；`DAY_ONLY` 无主窗/次日工作日 09:00–09:30（周五顺延周一）；`SIMNOW_7X24` **不拉结算单**（各入口跳过，遗留 job `UNSUPPORTED_PROFILE`）；只对 `is_active=True` 自动入队，inactive 不建 job，retained-only 暂不自动入队（`settlements.md`、`settlement-fetch-design.md`） | 2026-11-26 |
 | 想 TTS 账号直连当前镜像 | 当前镜像仍是官方 CTP .so，TTS 需独立 .so/镜像 | — |
 | TDX glob 前缀污染 | `47#T*` 会命中 TF/TL/TS，按品种精确过滤 | — |
 | pd.to_datetime 报错 | 需 year/month/day/hour/minute 列名 | — |

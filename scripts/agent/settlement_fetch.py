@@ -105,7 +105,9 @@ async def _run_enqueue(account_id: int, day_text: str | None) -> int:
         }
     )
     if not written:
-        logger.error("入队未写入：窗口已全部关闭或作业已处于终态")
+        logger.error(
+            "入队未写入：窗口已全部关闭、账号 profile 不支持结算拉取或作业已处于终态"
+        )
         return 1
     logger.info(
         "结算单拉取作业已入队 account_id=%s trading_day=%s", account_id, day

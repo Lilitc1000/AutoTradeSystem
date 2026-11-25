@@ -59,7 +59,7 @@ async def _audit_request(request: Request) -> Request:
 AuditRequest = Annotated[Request | None, Depends(_audit_request)]
 
 _EnvironmentChoice = Literal["LIVE", "SIM"]
-_SessionProfileChoice = Literal["STANDARD", "SIMNOW_7X24"]
+_SessionProfileChoice = Literal["STANDARD", "SIMNOW_7X24", "DAY_ONLY"]
 
 
 def _normalize_choice(value: Any) -> Any:
@@ -79,7 +79,7 @@ class AccountIn(BaseModel):
     )
     # F80-D：账号级 CTP 服务窗口（行情/交易共用）；省略默认 STANDARD。
     ctp_session_profile: _SessionProfileChoice = Field(
-        default="STANDARD", description="CTP 服务窗口：STANDARD / SIMNOW_7X24"
+        default="STANDARD", description="CTP 服务窗口：STANDARD / SIMNOW_7X24 / DAY_ONLY"
     )
     user_id: str
     password: str = Field(description="交易密码（加密存储，不回显）")
@@ -139,7 +139,7 @@ class AccountPatch(BaseModel):
     )
     # F80-D：仅影响 CTP 建连窗口，可随账号编辑修改；非法值由 Pydantic 422。
     ctp_session_profile: _SessionProfileChoice | None = Field(
-        default=None, description="CTP 服务窗口：STANDARD / SIMNOW_7X24"
+        default=None, description="CTP 服务窗口：STANDARD / SIMNOW_7X24 / DAY_ONLY"
     )
     user_id: str | None = None
     password: str | None = None

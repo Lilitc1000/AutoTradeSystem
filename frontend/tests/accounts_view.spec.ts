@@ -144,6 +144,21 @@ describe("AccountsView：CTP 服务窗口", () => {
     expect(update?.body).not.toHaveProperty("environment");
   });
 
+  it("编辑可改为 DAY_ONLY 提交", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+
+    await wrapper.get('[data-testid="account-edit"]').trigger("click");
+    const select = mdSessionSelect(wrapper);
+    select.vm.$emit("update:value", "DAY_ONLY");
+    await flushPromises();
+    await wrapper.get('[data-testid="account-save"]').trigger("click");
+    await flushPromises();
+
+    const update = calls.find((call) => call.method === "PUT");
+    expect(update?.body).toMatchObject({ ctp_session_profile: "DAY_ONLY" });
+  });
+
   it("422 非法 CTP 服务窗口显示中文说明，不展示 API 原文", async () => {
     saveResponse = () =>
       jsonResponse(
@@ -151,7 +166,7 @@ describe("AccountsView：CTP 服务窗口", () => {
           detail: [
             {
               loc: ["body", "ctp_session_profile"],
-              msg: "Input should be 'STANDARD' or 'SIMNOW_7X24'",
+              msg: "Input should be 'STANDARD', 'DAY_ONLY' or 'SIMNOW_7X24'",
               type: "literal_error",
             },
           ],

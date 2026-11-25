@@ -42,6 +42,8 @@ def _at(year: int, month: int, day: int, hour: int, minute: int = 0) -> datetime
         ("STANDARD", CtpSessionProfile.STANDARD),
         ("simnow_7x24", CtpSessionProfile.SIMNOW_7X24),
         (" SIMNOW_7X24 ", CtpSessionProfile.SIMNOW_7X24),
+        ("DAY_ONLY", CtpSessionProfile.DAY_ONLY),
+        (" day_only ", CtpSessionProfile.DAY_ONLY),
     ],
 )
 def test_parse_ctp_session_profile_normalizes_and_defaults(
@@ -51,7 +53,7 @@ def test_parse_ctp_session_profile_normalizes_and_defaults(
 
 
 def test_parse_ctp_session_profile_rejects_unknown_value() -> None:
-    with pytest.raises(ValueError, match="STANDARD / SIMNOW_7X24"):
+    with pytest.raises(ValueError, match="STANDARD / SIMNOW_7X24 / DAY_ONLY"):
         parse_ctp_session_profile("GUESSED")
 
 
@@ -108,6 +110,54 @@ def test_next_ctp_service_open_inside_window_is_next_day_16() -> None:
     assert next_ctp_service_open(
         CtpSessionProfile.SIMNOW_7X24, _at(*MONDAY, 22, 0)
     ) == _at(2026, 11, 3, 16, 0)
+
+
+# ---------------------------------------------------------------- DAY_ONLY 窗口
+
+
+@pytest.mark.parametrize(
+    ("moment", "expected"),
+    [
+        (_at(*MONDAY, 8, 54), False),
+        (_at(*MONDAY, 8, 55), True),
+        (_at(*MONDAY, 10, 0), True),
+        (_at(*MONDAY, 15, 16), True),
+        (_at(*MONDAY, 15, 17), False),
+        (_at(*MONDAY, 20, 55), False),
+        (_at(*MONDAY, 21, 30), False),
+        (_at(*SATURDAY, 10, 0), False),
+        (_at(2026, 11, 15, 10, 0), False),  # 周日
+    ],
+)
+def test_day_only_service_window_is_weekday_day_session_only(
+    moment: datetime, expected: bool
+) -> None:
+    """DAY_ONLY：工作日 08:55–15:16，无夜盘，周末不服务。"""
+    assert in_ctp_service_window(CtpSessionProfile.DAY_ONLY, moment) is expected
+    assert trade_connection_allowed(CtpSessionProfile.DAY_ONLY, moment) is expected
+
+
+def test_day_only_market_window_matches_service_window() -> None:
+    """行情与交易同口径：15:05 后延到 15:16，但不含夜盘。"""
+    assert in_market_session_window(
+        CtpSessionProfile.DAY_ONLY, ["rb2701"], _at(*MONDAY, 15, 10)
+    ) is True
+    assert in_market_session_window(
+        CtpSessionProfile.DAY_ONLY, ["rb2701"], _at(*MONDAY, 21, 30)
+    ) is False
+
+
+def test_day_only_next_open_skips_weekend() -> None:
+    """窗口内取下一工作日 08:55；周五收盘后顺延到下周一。"""
+    assert next_ctp_service_open(
+        CtpSessionProfile.DAY_ONLY, _at(*MONDAY, 10, 0)
+    ) == _at(2026, 11, 3, 8, 55)
+    assert next_ctp_service_open(
+        CtpSessionProfile.DAY_ONLY, _at(2026, 11, 6, 15, 30)
+    ) == _at(2026, 11, 9, 8, 55)
+    assert next_trade_connection_open(
+        CtpSessionProfile.DAY_ONLY, _at(*SATURDAY, 10, 0)
+    ) == _at(2026, 11, 16, 8, 55)
 
 
 # ---------------------------------------------------------------- 行情/交易口径

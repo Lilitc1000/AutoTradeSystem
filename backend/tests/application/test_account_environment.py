@@ -122,6 +122,10 @@ def test_account_in_normalizes_ctp_session_profile_case() -> None:
         AccountIn(**_account_in_payload(ctp_session_profile=" simnow_7x24 ")).ctp_session_profile
         == "SIMNOW_7X24"
     )
+    assert (
+        AccountIn(**_account_in_payload(ctp_session_profile=" day_only ")).ctp_session_profile
+        == "DAY_ONLY"
+    )
 
 
 @pytest.mark.parametrize("value", ["GUESSED", "7X24", "", "   "])
@@ -134,6 +138,9 @@ def test_account_patch_accepts_ctp_session_profile_and_keeps_others_unset() -> N
     patch = AccountPatch(ctp_session_profile="simnow_7x24")
     assert patch.ctp_session_profile == "SIMNOW_7X24"
     assert patch.model_dump(exclude_unset=True) == {"ctp_session_profile": "SIMNOW_7X24"}
+    day_only = AccountPatch(ctp_session_profile="day_only")
+    assert day_only.ctp_session_profile == "DAY_ONLY"
+    assert day_only.model_dump(exclude_unset=True) == {"ctp_session_profile": "DAY_ONLY"}
 
 
 def test_account_patch_rejects_invalid_ctp_session_profile() -> None:

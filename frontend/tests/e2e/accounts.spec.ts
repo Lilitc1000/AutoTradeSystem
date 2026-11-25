@@ -44,7 +44,7 @@ type AccountRow = {
   environment: "LIVE" | "SIM" | "UNKNOWN";
   effective_environment: "LIVE" | "SIM";
   environment_warning: string | null;
-  ctp_session_profile: "STANDARD" | "SIMNOW_7X24";
+  ctp_session_profile: "STANDARD" | "DAY_ONLY" | "SIMNOW_7X24";
   is_active: boolean;
   has_auth_code: boolean;
 };
@@ -95,10 +95,16 @@ async function selectEnvironment(page: Page, choice: EnvironmentChoice): Promise
   await option.first().click();
 }
 
-type CtpSessionChoice = "STANDARD" | "SIMNOW_7X24";
+type CtpSessionChoice = "STANDARD" | "DAY_ONLY" | "SIMNOW_7X24";
+
+const CTP_SESSION_LABELS: Record<CtpSessionChoice, string> = {
+  STANDARD: "标准日盘/夜盘",
+  DAY_ONLY: "仅日盘（08:55–15:16，无夜盘）",
+  SIMNOW_7X24: "SimNow 7×24（16:00–次日 09:00）",
+};
 
 async function selectCtpSessionProfile(page: Page, choice: CtpSessionChoice): Promise<void> {
-  const label = choice === "SIMNOW_7X24" ? "SimNow 7×24（16:00–次日 09:00）" : "标准日盘/夜盘";
+  const label = CTP_SESSION_LABELS[choice];
   await page.getByTestId("account-ctp-session-select").click();
   const option = page
     .getByRole("option", { name: label })
@@ -700,6 +706,21 @@ test.describe("交易账号：CTP 服务窗口（F80-D）", () => {
     await expect(page.getByTestId("account-ctp-session-select")).toContainText("标准日盘/夜盘");
     await expect(page.getByTestId("account-ctp-session-hint")).toContainText("不改变交易环境");
 
+    // 下拉提供三档；DAY_ONLY 只需前端可选（后端枚举可能尚未合并，本用例不提交它）
+    await page.getByTestId("account-ctp-session-select").click();
+    for (const label of Object.values(CTP_SESSION_LABELS)) {
+      const option = page
+        .getByRole("option", { name: label })
+        .or(page.locator(".n-base-select-option").filter({ hasText: label }));
+      await expect(option.first()).toBeVisible();
+    }
+    // 弹层已展开，直接选回 STANDARD 关闭（值不变），避免重复点击切换器的时序差异。
+    await page
+      .getByRole("option", { name: CTP_SESSION_LABELS.STANDARD })
+      .or(page.locator(".n-base-select-option").filter({ hasText: CTP_SESSION_LABELS.STANDARD }))
+      .first()
+      .click();
+
     await fillAccountForm(page, name, userId);
     const createRequest = page.waitForRequest(
       (req) => req.method() === "POST" && new URL(req.url()).pathname === "/api/accounts",
@@ -749,7 +770,7 @@ test.describe("交易账号：CTP 服务窗口（F80-D）", () => {
           detail: [
             {
               loc: ["body", "ctp_session_profile"],
-              msg: "Input should be 'STANDARD' or 'SIMNOW_7X24'",
+              msg: "Input should be 'STANDARD', 'DAY_ONLY' or 'SIMNOW_7X24'",
               type: "literal_error",
             },
           ],

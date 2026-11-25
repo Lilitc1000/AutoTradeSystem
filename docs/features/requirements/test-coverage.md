@@ -354,7 +354,7 @@
 | ACCT-ACT-13 | 表单「名称」 | `e2e/accounts.spec.ts:205` | 创建时填写并成功 | `E2E-REAL` | 空名称前端校验未测 | S-11 |
 | ACCT-ACT-14 | 表单「BrokerID」 | `e2e/accounts.spec.ts:205` | 创建时填写并成功 | `E2E-REAL` | 必填/非法值未测 | F-115 |
 | ACCT-ACT-15 | 表单「账号环境」 | `e2e/accounts.spec.ts:464/614` | 创建可选；编辑只读；SIM+非 9999 黄色警告不阻断 | `E2E-REAL` | 未设置 fail-closed 提示未测 | B-014 |
-| ACCT-ACT-16 | 表单「CTP 服务窗口」 | `e2e/accounts.spec.ts:666/711`；`tests/ctp_session_profile.spec.ts` | 默认 STANDARD；编辑可改 SIMNOW_7X24；非法值中文错误 | `E2E-REAL` | 创建时切换窗口未单独断言 | F-80-D |
+| ACCT-ACT-16 | 表单「CTP 服务窗口」 | `e2e/accounts.spec.ts:666/711`；`tests/ctp_session_profile.spec.ts` | 默认 STANDARD；编辑可改 DAY_ONLY / SIMNOW_7X24；非法值中文错误 | `E2E-REAL` | 创建时切换窗口未单独断言；DAY_ONLY 后端枚举随 2026-11-26 批次接入 | F-80-D |
 | ACCT-ACT-17 | 表单「投资者账号」 | `e2e/accounts.spec.ts:205` | 创建时填写 | `E2E-REAL` | 必填/格式未测 | F-115 |
 | ACCT-ACT-18 | 表单「交易密码」 | 无 | — | `GAP` | 新建必填/编辑留空不改仅 API 层间接 | F-115 |
 | ACCT-ACT-19 | 表单「AuthCode」 | `e2e/accounts.spec.ts:264/302` | 空/纯空白前端拦截不发请求；编辑留空不提交空串 | `E2E-REAL` | 无 | F-115 |

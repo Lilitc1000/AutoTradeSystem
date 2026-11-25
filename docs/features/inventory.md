@@ -482,7 +482,7 @@
   LIVE 停 CTP 时开仓/保护单/R-10 fail-closed；两源写点各一处。
 - 运行态：F-18 行情列表实时化 13:30 PASS；LIVE/CTP 窗口边界 B-013 16:00 PASS。
 
-### 8.9 账号 CTP 服务窗口 `ctp_session_profile`（永久口径，2026-11-13 固化）
+### 8.9 账号 CTP 服务窗口 `ctp_session_profile`（永久口径，2026-11-13 固化，2026-11-26 扩三档）
 
 > 来源：migration `a8b9c0d1e2f3`（新增列）与 `b9c0d1e2f3a4`（rename）、
 > `trading/infrastructure/ctp/ctp_session_profile.py`、`processes/md_gateway.py`、
@@ -490,31 +490,37 @@
 
 **需求**
 
-1. **账号字段，不猜**：CTP 服务窗口是 `trade_accounts.ctp_session_profile` 的显式配置，取值
-   `STANDARD`（默认）或 `SIMNOW_7X24`（每天 **16:00–次日 09:00**，不区分周末/节假日）。
-   **禁止按账号名、资金账号、前置地址或 env 映射猜测 7x24**。
+1. **账号字段，不猜**：CTP 服务窗口是 `trade_accounts.ctp_session_profile` 的显式配置，合法值三档：
+   `STANDARD`（默认；工作日日盘 **08:55–15:16** + 夜盘 **20:55–次日 02:35**）、
+   `DAY_ONLY`（工作日 **08:55–15:16**，无夜盘）、
+   `SIMNOW_7X24`（每天 **16:00–次日 09:00**，不区分周末/节假日）。
+   **禁止按账号名、资金账号、前置地址或 env 映射猜测窗口**。
 2. **同时门控行情与交易**：该字段是 CTP 前置服务窗口，`md_gateway` 与 `trade_gateway` 共用；
    不参与交易环境/权限/`live_enabled` 判定。
-   - 行情：`SIMNOW_7X24` 用 16:00–次日 09:00；`STANDARD` 沿用标准日盘/夜盘时段（`in_trading_window`）。
-   - 交易：`SIMNOW_7X24` 窗口外**不启动、不重连** trade worker，已有会话主动 stop，循环内打
-     INFO「下次窗口开启 …」；窗口恢复自动建连。`STANDARD` 交易常连（不受窗口限制）。
-3. **CRUD 口径**：创建默认 `STANDARD`，可显式选 `SIMNOW_7X24`；创建/编辑均可改；非法值 422。
+   - 行情：按上述三档窗口；`STANDARD`/`DAY_ONLY` 沿用标准日盘/夜盘时段（`in_trading_window`），`DAY_ONLY` 无夜盘。
+   - 交易：三档均**窗口外不启动、不重连** trade worker，已有会话主动 stop，循环内打
+     INFO「下次窗口开启 …」；窗口恢复自动建连（`STANDARD` 亦受窗口约束，不再是“常连”）。
+3. **CRUD 口径**：创建默认 `STANDARD`，可显式选 `DAY_ONLY`/`SIMNOW_7X24`；创建/编辑均可改；非法值 422。
 4. **门控行为**：窗口外 `md_gateway` 主动 `pause()`（不启动/停止连接，避免前置关闭后反复重连刷 4097），
    每 60s 复查，窗口恢复后 `resume()` 重建订阅；`CTP_MD_SESSION_GATE=1` 只是行情门控总开关
    （=0 可关闭行情门控，不改变交易侧窗口判断）。
 5. **迁移事实**：`a8b9c0d1e2f3` 首次新增该账号窗口列（默认 `STANDARD`）+ 取值约束；
    `b9c0d1e2f3a4` 已执行，将列与约束正式 rename 为 `ctp_session_profile` /
-   `ck_trade_accounts_ctp_session_profile`（数据不变，不回填、不按账号名/前置猜测）。
-6. **当前环境**：318 已显式设为 `SIMNOW_7X24`；`md_gateway` 已重启，窗口外 pause 行为已生效；
-   20 项 E2E 通过。
+   `ck_trade_accounts_ctp_session_profile`（数据不变，不回填、不按账号名/前置猜测）；
+   **`c6d7e8f9a0b1`（down_revision `e9f0a1b2c3d4`）新增 `DAY_ONLY` 取值**（改约束，数据不变）。
+6. **当前环境**：318 已显式设为 `SIMNOW_7X24`；331 当前 **inactive**；1690 **active**（本批未改库值，
+   部署/窗口测试时须显式设 `DAY_ONLY`，不按账号名猜）。`md_gateway` 已重启，窗口外 pause 行为已生效。
+7. **与结算拉取的关系**：结算自动拉取窗口按同一 `ctp_session_profile` 派生——`STANDARD` 主窗
+   `20:55–23:00`、次日补拉 `08:55–09:20`；`DAY_ONLY` 无主窗、次日工作日 `09:00–09:30`（周五顺延周一）；
+   `SIMNOW_7X24` **不拉结算单**（各入口跳过，遗留 job `CANCELLED(UNSUPPORTED_PROFILE)`）。详见 `settlements.md`、§8.10。
 
 **验收指针**
 
 - 后端定向：`test_ctp_session_profile.py`、`test_ctp_session_profile_migration.py`、
   `test_md_gateway.py`（窗口外 pause/恢复 resume）、`test_trade_gateway.py`（窗口外不启动/不重连）；
-  均已纳入 R1。
+  `c6d7e8f9a0b1` 三档约束迁移测试；均已纳入 R1。
 - API/DB：`GET /api/accounts` 返回 `ctp_session_profile`；建/改非法值 422；`SELECT id,ctp_session_profile
-  FROM trade_accounts WHERE is_active;` 核对 318。
+  FROM trade_accounts WHERE is_active;` 核对（318=`SIMNOW_7X24`，1690 部署时显式 `DAY_ONLY`）。
 - 运行态：窗口外（如日盘）`docker logs devcontainer-md_gateway-1` 无持续 4097、出现 pause；
   `docker logs devcontainer-trade_gateway-1` 出现「下次窗口开启」INFO 且无重连刷屏；
   窗口恢复后自动 resume/建连；**B-013 16:00 窗口恢复 PASS**。

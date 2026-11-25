@@ -34,19 +34,21 @@
 |---|---|---|
 | INV-S3-01 | 原文只落 `settlement_documents.raw_text`；API、前端、CSV、日志、audit、`settlement_fetch_jobs`、健康检查响应均不得出现原文、客户号、密码/AuthCode。 | fixture 特征串 grep 全部响应/日志/表；`jobs` 表无 raw/credential 列。 |
 | INV-S3-02 | **同一账号永不并发两个 td 会话**：active/retained 账号只经 `trade_gateway` 现有会话查询；直连短会话仅用于“非 active 且非 retained”账号，且仅在窗口内、且交易时段不直连；**起会话前 1 秒内二次复核账号运行态**（防用户刚切换激活产生竞态）。运行态判定失败 → 不发起会话（fail-closed）。 | SQL/Redis 会话归属断言；对 active 账号注入直连请求必须被拒绝；模拟 claim 后切换激活 → 直连被二次复核拦截。 |
-| INV-S3-03 | 每账号每交易日最多 1 个 job（`UNIQUE(account_id, trading_day, source)`）；每账号每日会话尝试 ≤ `max_attempts`；不存在 per-account cron。 | 并发 enqueue 断言单行；会话计数 ≤ 上限。 |
+| INV-S3-03 | 每账号每交易日最多 1 个 job（`UNIQUE(account_id, trading_day, source)`）；每账号每日会话尝试 ≤ `max_attempts`；不存在 per-account cron。**自动入队只对当前 `is_active=True` 账号建 job**；inactive/IDLE 不建 job（避免必然 `EXHAUSTED`），账号激活后由启动/登录补拉自然入队；人工 retry inactive 返回 `inactive_account`，不复活。 | 并发 enqueue 断言单行；会话计数 ≤ 上限；inactive 账号入队/retry 断言 0 job。 |
 | INV-S3-04 | 柜台 `ErrorID=0` 且 `Content` 为空 = `EMPTY`，不是失败：不写 `settlements`/`settlement_documents`，窗口内可重试，耗尽/过窗记 `EMPTY` 并告警。 | 空内容 fixture：两表均无行；job 终态 `EMPTY`。 |
 | INV-S3-05 | 导入幂等：同账号/日已存在正式单（`source NOT LIKE 'ctp:%'`）→ 跳过拉取并记 `SUCCESS(already_present)`；同 `(account_id,date,'ctp')` 覆盖不新增行。 | 两次执行 job：`settlements` 单行；`documents` 单行。 |
 | INV-S3-06 | 正式单原文与结算行同一 DB 事务（复用 S2-A）；任一失败全回滚，不存在“有原文无结算行/有结算行无原文”。 | 注入 document 写失败：两表无新行、job 可重试。 |
 | INV-S3-07 | 原文超限（>2 MiB 或 >20000 行）、GBK 解码失败、解析不出资金且持仓 → 不落库、不落原文，分类终态/可重试，禁止截断后冒充成功。 | 三类 fixture 两表无行；job `last_error_code` 明确。 |
 | INV-S3-08 | 结算归属日确定顺序：结算单内日期 > 柜台登录/查询 `TradingDay` > 失败（`day_unknown`，不导入）。**解析出的单据日期必须等于 job 的 `trading_day`**；晚到/早到（柜台尚未生成当日单时返回上一交易日）不得写成目标日，记 `DATE_MISMATCH` 窗口内重试。禁止用“自然日今天”兜底。 | 四类 fixture（当日/上一日/未来/无日期）断言 `trading_day` 与落库行为；不匹配时两表零写入。 |
-| INV-S3-09 | 非交易日不生成 job（日历不可用 fail-closed 跳过并告警，不猜）；窗口外（18:30 前、23:00 后）不发起新 CTP 会话或启用会话。 | 注入窗口边界时刻：零会话；非交易日 job 数 0。 |
+| INV-S3-09 | 非交易日不生成 job（日历不可用 fail-closed 跳过并告警，不猜）；**窗口按账号 profile**：全局主信封 `18:30–23:00`、全局补拉信封 `08:00–09:30`，但 job 的 `next_attempt_at`/`window_deadline` 是**精确账号窗口**（见 INV-S3-16）；窗口外不发起新 CTP 会话或启用会话。 | 注入窗口边界时刻：零会话；非交易日 job 数 0；账号窗口 job 落在自身 deadline 外不 claim。 |
 | INV-S3-10 | job 状态机与租约：`CLAIMED` 必须有未过期 lease；过期回 `PENDING` 不改 attempts；终态（`SUCCESS/EMPTY/EXHAUSTED/CANCELLED`）不被租约/重试覆盖；不设 `PUBLISHED/FAILED` 行状态。 | 并发 claim 单成功；过期回收；终态注入 claim 失败。 |
 | INV-S3-11 | 账号删除/凭证不可解密 → `CANCELLED`，不重试、不产生 `account_id=NULL` 的结算行；查询完成到导入前必须复核账号仍存在。 | 删除后执行：无新结算行；job `CANCELLED`。 |
 | INV-S3-12 | 登录补拉只做幂等入队（`INSERT ... ON CONFLICT DO NOTHING`/加速 `next_attempt_at`），不建立 CTP 会话、不改变登录响应时延与成败；入队失败只记日志。 | mock 慢 DB/入队异常：登录 200 且耗时不变。 |
 | INV-S3-13 | 全局单实例调度：DB 级 owner/lease 保证同一时刻仅一个 fetcher 在执行 claim；job 处理并发 ≤ `settlement_fetch_max_concurrency`（默认 1）；账号间会话间隔 ≥ 配置值。 | 双进程启动：单边 claim；会话时间戳间隔断言。 |
 | INV-S3-14 | 不回退既有契约：S2 存储/sections/CSV、列表隐藏、15:30 快照、R-17 行为、`equity=Balance`、账号隔离、时区（`datetime.now()` 本地）全部不变；`source='ctp'` 属正式单（`ctp:` 前缀才是快照）。 | 既有结算/账户/路由测试全绿；快照与正式单并存断言。 |
 | INV-S3-15 | 失败不静默：任何非 `SUCCESS` 终态必须落 `last_error_code`（有限枚举）+ 审计/日志（不含原文/凭证）；fetcher 心跳纳入 `healthz`。 | 逐分类断言 code；`healthz` 见 `settlement_fetcher`。 |
+| INV-S3-16 | **账号 profile 决定结算窗口与是否拉取**（`trade_accounts.ctp_session_profile` 合法三档 `STANDARD`/`SIMNOW_7X24`/`DAY_ONLY`）：<br>· `STANDARD`：主窗口当日 `20:55–23:00`，次日补拉 `08:55–09:20`；<br>· `DAY_ONLY`：无主窗口，次日工作日 `09:00–09:30`（周五顺延周一）；<br>· `SIMNOW_7X24`：**不拉结算单**——自动入队、登录补拉、启动补拉、人工 retry 全部跳过；历史遗留 job claim 后取消 `UNSUPPORTED_PROFILE`。 | 三 profile 入队/窗口断言；SIMNOW 账号零会话、遗留 job 终态 `CANCELLED` + `UNSUPPORTED_PROFILE`；DAY_ONLY 无夜盘窗口。 |
+| INV-S3-17 | **已知限制（本批不做）**：retained-only 账号（非 active 但有仓/保护单）当前**不会自动入队**，待后续补；需先激活账号由补拉入队，或走手工文件导入。 | 文档明确；不把 retained-only 未拉单判为代码缺陷。 |
 
 ## 4. 调度架构（问题 1）
 
@@ -109,19 +111,20 @@ CREATE INDEX ix_settlement_fetch_jobs_due ON settlement_fetch_jobs (status, prio
 - **不设 `PUBLISHED`**：结算拉取不经消息总线，`CLAIMED` 即“执行中”；`PUBLISHED` 会引入两个执行中态，破坏“过期回收不覆盖终态”的单一判定。
 - **不设 `FAILED` 行状态**：可重试失败回 `PENDING` + `last_error_code`（如 `NETWORK/AUTH/DECODE/PARSE/TOO_LARGE/SESSION_CONFLICT`），终态只有 `EXHAUSTED`（次数或窗口耗尽）与 `CANCELLED`（账号/凭证/人工）。这样“失败”的唯一权威是 code + 状态，不会分叉。
 - 状态机：`PENDING → CLAIMED → SUCCESS | EMPTY | EXHAUSTED | CANCELLED`；`CLAIMED(lease 过期) → PENDING`（attempts 已计，不重复计）；`EMPTY` 仅当窗口结束或 attempts 耗尽仍空；空结果在窗口内回 `PENDING`。**窗口关闭扫描**（每次循环先做，幂等条件 UPDATE）：`PENDING AND last_error_code='EMPTY' AND now>window_deadline → EMPTY`；其余 `PENDING AND now>window_deadline → EXHAUSTED(window_elapsed)`；`CLAIMED` 由 lease 回收后再进入该判定。
-- 唯一键即幂等键；重启补拉/登录补拉均走 `INSERT ... ON CONFLICT DO NOTHING` + 仅对 `PENDING` 提升 `priority/next_attempt_at`；`window_deadline` 在入队时固定（主窗口=当日 23:00，次日补拉=当日 08:50），不随后续触发延长。
-- **窗口外不 claim**：claim SQL 除 `status='PENDING' AND next_attempt_at<=now()` 外，还要求“当前时刻落在主窗口或补拉窗口内”；窗口外登录补拉只入队，等下一个窗口执行。
-- 重试退避：`60/120/300/600/900/1800s`（上限）→ 18:30–23:00 窗内可覆盖 6 次。
-- **避免每账号一个 cron**：只有 fetcher 一个循环；`next_attempt_at` 在入队时按 `hash(account_id)` 打散到**窗口开始后的前 60 分钟**（18:30–19:30，±jitter 0–120s），配合会话 token bucket（默认每 20s 一个会话），多账号自然错峰。
-- 限流参数（`settings` 新增，均可环境覆盖）：`settlement_fetch_max_concurrency=1`、`session_interval_seconds=20`、`max_attempts=6`、`session_lifetime_seconds=90`、`backfill_days=3`、`window="18:30-23:00"`、`backfill_window="08:00-08:50"`。
+- 唯一键即幂等键；重启补拉/登录补拉均走 `INSERT ... ON CONFLICT DO NOTHING` + 仅对 `PENDING` 提升 `priority/next_attempt_at`；**`next_attempt_at`/`window_deadline` 在入队时按账号 `ctp_session_profile` 计算为精确窗口**（见下），不随后续触发延长。
+- **按 profile 的精确账号窗口**（全局信封只是外层栅栏，真正 deadline 是账号窗口）：<br>· `STANDARD`：主窗口当日 `20:55–23:00`；次日补拉 `08:55–09:20`；<br>· `DAY_ONLY`：**无主窗口**；次日工作日 `09:00–09:30`（周五顺延周一）；<br>· `SIMNOW_7X24`：不建 job，历史遗留 job claim 后 `CANCELLED(UNSUPPORTED_PROFILE)`。
+- **窗口外不 claim**：claim SQL 除 `status='PENDING' AND next_attempt_at<=now()` 外，还要求“当前时刻落在该账号精确窗口内且不晚于 `window_deadline`”；窗口外登录补拉只入队，等下一个窗口执行。
+- 重试退避：`60/120/300/600/900/1800s`（上限）→ 需落在账号窗口内才实际发起会话（`STANDARD` 主窗 `20:55–23:00`、`DAY_ONLY` 次日上午窗）。
+- **避免每账号一个 cron**：只有 fetcher 一个循环；`next_attempt_at` 在入队时按 `hash(account_id)` 打散到**账号窗口开始后的前段**（仍受全局主信封 `18:30–23:00`/补拉信封 `08:00–09:30` 约束），配合会话 token bucket（默认每 20s 一个会话），多账号自然错峰。
+- 限流参数（`settings` 新增，均可环境覆盖）：`settlement_fetch_max_concurrency=1`、`session_interval_seconds=20`、`max_attempts=6`、`session_lifetime_seconds=90`、`backfill_days=3`；全局信封 `window="18:30-23:00"`、`backfill_window="08:00-09:30"`，账号精确窗口按 profile 计算（见 INV-S3-16）。
 
 ## 6. 账号范围与凭证（问题 3）
 
-- 范围：`trade_accounts` 全表（项目无软删除，删除即删行）——不限 `is_active`、不限 owner 是否已登录。owner 被禁用是否纳入：**默认纳入**（结算单是账务事实，且“未删除+凭证可解密”是用户口径），见待确认 #1。
+- 范围：**自动入队只对当前 `is_active=True` 账号**（INV-S3-03）；inactive/IDLE 不建 job，避免必然 `EXHAUSTED`；账号激活后由启动/登录补拉自然入队。owner 被禁用是否纳入自动入队：**默认纳入**（结算单是账务事实，前提是账号 active 且“未删除+凭证可解密”），见待确认 #1。**retained-only 账号（非 active 但有仓/保护单）当前不会自动入队，已知限制待后续补（INV-S3-17）**。
 - 凭证：只在 worker 子进程内存中使用；`decrypt(encrypted_password)`、`encrypted_auth_code`；**明文不进入 fetcher 父进程的长寿命对象/缓存**（claim 时读取 → 立即构造成 `CtpConfig` 传给 spawn，引用随局部变量回收）；密钥缺失/`InvalidToken` → `CANCELLED(credential_invalid)` + 账号级审计/告警，不重试、不落任何凭证字段。
 - 日志/审计：只记 `account_id`/`error_code`/耗时/字节数；异常文案统一截断（≤256），不拼接请求对象。
 - 账号删除：jobs `ON DELETE CASCADE`；处理中删除 → 查询后、导入前用同一 session 复核行存在且 `id` 未变，否则 `CANCELLED(account_deleted)`；绝不写 `account_id=NULL` 的新行（历史 NULL 行仍只读）。
-- 停用（`is_active=false`）：不影响拉取；若其仍 retained（有持仓/保护单）则走 G 通道，否则 D 通道。
+- 停用（`is_active=false`）：自动入队跳过（不建 job）；人工 retry inactive 返回 `inactive_account`，不复活；历史遗留 job 若仍需处理，按运行态走 G（retained）或 D（非 active/retained、非交易时段）。
 - 变更竞态：claim 时读账号快照；若账号在查询期间被改前台/凭证，导入前复核 `updated_at` 不变，变化则 `CANCELLED(account_changed)`（不拿旧凭证结果写新账号）。
 
 ## 7. CTP 会话与失败分类（问题 4）
@@ -163,13 +166,19 @@ CREATE INDEX ix_settlement_fetch_jobs_due ON settlement_fetch_jobs (status, prio
 
 ## 8. 时间窗口与交易日（问题 5）
 
-- 主窗口：**18:30–23:00（CST 本地时间，`datetime.now()`，禁止自行 +8）**。18:30 晚于 15:30 快照与 16:30 maintenance（含换月检测），避免与数据补缺/换月争资源；夜盘 21:00 后只走 G 通道。
-- 次日补拉窗口：**08:00–08:50**，仅处理前一交易日未 `SUCCESS` 的 job（含 `EMPTY`），日盘开盘前完成，避免与开盘/会话重建竞争。
-- 重启补拉：启动时对**最近 N 个交易日**（默认 3，见待确认 #5）幂等入队，`trigger=restart`；只补 N 天内，历史不回填（非目标）。
-- 交易日：`is_trading_day(day)` 判定；非交易日不入队（日志 `skipped_non_trading_day`）；日历不可用 → `TradingCalendarError` → 跳过并告警（fail-closed，不按“仅周末”猜）。
+> **口径：全局信封 + 账号精确窗口**。全局信封只决定 fetcher 在什么时段评估工作量；真正可发起会话的时间由每个账号的 `ctp_session_profile` 决定（job 的 `next_attempt_at`/`window_deadline` 落库为精确账号窗口）。`datetime.now()` 本地时间，禁止自行 +8。
+
+- **全局主信封 `18:30–23:00`**、**全局补拉信封 `08:00–09:30`**（CST 本地时间）：信封外不 claim、不发起新会话。18:30 晚于 15:30 快照与 16:30 maintenance（含换月检测）；夜盘 21:00 后只走 G 通道（见 §7）。
+- **按 profile 的精确账号窗口**：
+  - `STANDARD`（工作日日盘 08:55–15:16 + 夜盘 20:55–次日 02:35）：主窗口当日 **20:55–23:00**；次日补拉 **08:55–09:20**。
+  - `DAY_ONLY`（仅工作日 08:55–15:16，无夜盘）：**无主窗口**；次日工作日 **09:00–09:30**（周五顺延周一）。
+  - `SIMNOW_7X24`（每天 16:00–次日 09:00）：**不拉结算单**——自动入队/登录补拉/启动补拉/人工 retry 全部跳过；历史遗留 job claim 后取消 `UNSUPPORTED_PROFILE`。
+- 重启补拉：启动时对**最近 N 个交易日**（默认 3，见待确认 #5）幂等入队，`trigger=restart`；只补 N 天内，历史不回填（非目标）；`SIMNOW_7X24` 与 inactive 账号不建 job。
+- 交易日：`is_trading_day(day)` 判定；非交易日不入队（日志 `skipped_non_trading_day`）；日历不可用 → `TradingCalendarError` → 跳过并告警（fail-closed，不按“仅周末”猜）。`DAY_ONLY` 次日补拉的周五顺延周一按此日历判定。
 - 归属日：结算单内 `日期/Date YYYYMMDD`（`parse_ctp_settlement` 已有）优先；否则用柜台 `TradingDay`（A 批在 `OnRspUserLogin`/`SETTLEMENT_INFO` 中透传，现有 READY 只带 `front_id/session_id`，需扩展）；否则 `DAY_UNKNOWN` 不导入。**解析后必须与 job 的 `trading_day` 相等**，不相等记 `DATE_MISMATCH`（窗口内重试，不落库）；不以“今天自然日”兜底（夜盘/跨日会错）。
 - 查询目标日：`query_settlement` 带 `TradingDay=job.trading_day`；柜台忽略/不支持时返回“最近一份”，仍以内容日期做相等校验，避免把上一交易日单写成今日。
 - 与快照/维护的冲突：三者在时间上分离；正式单成功后列表自动隐藏同日 `ctp:<id>` 快照（既有条件 `source NOT LIKE 'ctp:%'`，`ctp` 命中）。
+- **已知限制**：retained-only 账号（非 active 但有仓/保护单）当前不会自动入队（INV-S3-17）；当前代码未做真实 CTP 窗口测试，真实 T3 待白天/交易时段（见 §15 W3-22）。
 
 ## 9. 幂等与 S2 集成（问题 6）
 
@@ -301,7 +310,7 @@ CREATE INDEX ix_settlement_fetch_jobs_due ON settlement_fetch_jobs (status, prio
 
 1. owner 被禁用的账号是否仍拉取？**默认仍拉取**（未删除+凭证可解密）；若要“禁用即停”改为排除并审计。
 2. 是否接受 A 批在 `trade_gateway` 建立会话前检查 `settlement:session:lock:*` 的小改（换取零竞态窗口）？**默认不接受**，改用“直连仅限非 active/retained + 网关不可用不降级”。
-3. 主窗口 18:30–23:00、次日补拉 08:00–08:50 是否可接受？**默认接受**。
+3. 全局主信封 18:30–23:00、全局补拉信封 08:00–09:30（账号精确窗口按 profile）是否可接受？**默认接受**。
 4. 重启/补拉天数 N？**默认 3 个交易日**（可配置）。
 5. `EMPTY` 是否计入成功率？**默认不计入分子**（独立状态），连续 3 个交易日空内容告警。
 6. 手工导入的正式单（`simnow/broker`）是否阻止柜台拉取？**默认阻止**（沿用列表“正式单”口径）。

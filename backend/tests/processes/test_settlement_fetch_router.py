@@ -62,7 +62,13 @@ def _load_cli() -> Any:
     return module
 
 
-async def _seed_accounts(db: Database, account_ids: list[int]) -> None:
+async def _seed_accounts(
+    db: Database,
+    account_ids: list[int],
+    *,
+    profiles: dict[int, str] | None = None,
+    is_active: bool = True,
+) -> None:
     async with db.session() as session:
         for account_id in account_ids:
             session.add(
@@ -76,6 +82,8 @@ async def _seed_accounts(db: Database, account_ids: list[int]) -> None:
                     encrypted_password="SECRETPASS",
                     md_front="tcp://md",
                     trade_front=f"tcp://td-{account_id}",
+                    is_active=is_active,
+                    ctp_session_profile=(profiles or {}).get(account_id, "STANDARD"),
                 )
             )
         await session.flush()
@@ -376,6 +384,94 @@ async def test_retry_after_all_windows_moves_deadline_to_next_primary(
     assert row.next_attempt_at == next_day_morning
     # 当日主窗口已过 → 顺延到 11-04 23:00，避免创建无法 claim 的死 job。
     assert row.window_deadline == datetime(2026, 11, 4, 23, 0, tzinfo=CST)
+
+
+async def test_retry_rejects_inactive_account_without_reviving(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _wire(monkeypatch, db)
+    await _seed_accounts(db, [93301], is_active=False)
+    job_id = await _add_job(
+        db,
+        93301,
+        status=jobs.STATUS_EXHAUSTED,
+        attempts=6,
+        window_deadline=NOW - timedelta(hours=1),
+    )
+    result = await jobs.retry_exhausted(job_id, now=NOW)
+    assert result.ok is False
+    assert result.reason == jobs.RETRY_INACTIVE_ACCOUNT
+    assert result.message == jobs.RETRY_REASON_MESSAGES[jobs.RETRY_INACTIVE_ACCOUNT]
+    row = await _job_status(db, job_id)
+    assert row is not None
+    assert row.status == jobs.STATUS_EXHAUSTED
+    assert row.attempts == 6
+
+
+async def test_retry_rejects_simnow_7x24_without_reviving(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _wire(monkeypatch, db)
+    await _seed_accounts(db, [93311], profiles={93311: "SIMNOW_7X24"})
+    job_id = await _add_job(
+        db,
+        93311,
+        status=jobs.STATUS_EXHAUSTED,
+        attempts=6,
+        window_deadline=NOW - timedelta(hours=1),
+    )
+    result = await jobs.retry_exhausted(job_id, now=NOW)
+    assert result.ok is False
+    assert result.reason == jobs.RETRY_UNSUPPORTED_PROFILE
+    assert result.message == jobs.RETRY_REASON_MESSAGES[jobs.RETRY_UNSUPPORTED_PROFILE]
+    row = await _job_status(db, job_id)
+    assert row is not None
+    assert row.status == jobs.STATUS_EXHAUSTED
+    assert row.attempts == 6
+
+
+async def test_retry_day_only_after_window_uses_next_day_window(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """DAY_ONLY 窗口全过后必须顺延到下一个工作日 09:00–09:30，不得回落 18:30。"""
+    _wire(monkeypatch, db)
+    await _seed_accounts(db, [93321], profiles={93321: "DAY_ONLY"})
+    job_id = await _add_job(
+        db,
+        93321,
+        status=jobs.STATUS_EXHAUSTED,
+        attempts=6,
+        window_deadline=NOW - timedelta(hours=1),
+    )
+    next_day_morning = datetime(2026, 11, 4, 10, 0, tzinfo=CST)
+    result = await jobs.retry_exhausted(job_id, now=next_day_morning)
+    assert result.ok is True
+    row = await _job_status(db, job_id)
+    assert row is not None
+    assert row.status == jobs.STATUS_PENDING
+    assert row.next_attempt_at == datetime(2026, 11, 5, 9, 0, tzinfo=CST)
+    assert row.window_deadline == datetime(2026, 11, 5, 9, 30, tzinfo=CST)
+
+
+async def test_retry_day_only_inside_next_window_keeps_day_window(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """DAY_ONLY 在次日窗口前人工 retry：直接用次日 09:00–09:30。"""
+    _wire(monkeypatch, db)
+    await _seed_accounts(db, [93331], profiles={93331: "DAY_ONLY"})
+    job_id = await _add_job(
+        db,
+        93331,
+        status=jobs.STATUS_EXHAUSTED,
+        attempts=6,
+        window_deadline=NOW - timedelta(hours=1),
+    )
+    result = await jobs.retry_exhausted(job_id, now=NOW)
+    assert result.ok is True
+    row = await _job_status(db, job_id)
+    assert row is not None
+    assert row.window_deadline == datetime(2026, 11, 4, 9, 30, tzinfo=CST)
+    assert row.next_attempt_at >= datetime(2026, 11, 4, 9, 0, tzinfo=CST)
 
 
 # ------------------------------------------------------------------ CLI

@@ -926,9 +926,10 @@ class SettlementFetchJob(Base):
     source)`` 即幂等键；``PENDING/CLAIMED`` 由 fetcher 的
     ``FOR UPDATE SKIP LOCKED`` + lease 推进，终态不被租约/重试覆盖。
 
-    ``window_deadline`` 在入队时固定（主窗口当日 23:00 / 补拉窗口次日
-    08:50），不随后续触发延长；过窗由窗口关闭扫描收敛为 ``EMPTY`` 或
-    ``EXHAUSTED``。
+    ``window_deadline`` 在入队时按账号 ``ctp_session_profile`` 固定为精确
+    窗口截止（STANDARD 主窗 23:00 / 次日补拉 09:20；DAY_ONLY 次日 09:30；
+    SIMNOW_7X24 不建 job），不随后续触发延长；过窗由窗口关闭扫描收敛为
+    ``EMPTY`` 或 ``EXHAUSTED``。
     """
 
     __tablename__ = "settlement_fetch_jobs"
@@ -1779,8 +1780,8 @@ class TradeAccount(Base):
     environment: Mapped[str] = mapped_column(
         String(8), nullable=False, default="UNKNOWN", server_default="UNKNOWN"
     )
-    # F80-D：账号级 CTP 服务窗口 profile（STANDARD / SIMNOW_7X24）。由
-    # md_gateway 与 trade_gateway 共用（窗口外不建连/不重连）；不参与交易
+    # F80-D：账号级 CTP 服务窗口 profile（STANDARD / SIMNOW_7X24 / DAY_ONLY）。
+    # 由 md_gateway 与 trade_gateway 共用（窗口外不建连/不重连）；不参与交易
     # 环境/权限判定；默认 STANDARD。
     ctp_session_profile: Mapped[str] = mapped_column(
         String(16), nullable=False, default="STANDARD", server_default="STANDARD"
@@ -1811,7 +1812,7 @@ class TradeAccount(Base):
             name="ck_trade_accounts_environment",
         ),
         CheckConstraint(
-            "ctp_session_profile IN ('STANDARD','SIMNOW_7X24')",
+            "ctp_session_profile IN ('STANDARD','SIMNOW_7X24','DAY_ONLY')",
             name="ck_trade_accounts_ctp_session_profile",
         ),
         Index("ix_trade_accounts_active", "is_active"),
