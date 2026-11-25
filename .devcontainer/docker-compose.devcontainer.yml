@@ -25,9 +25,11 @@ services:
       context: ..
       dockerfile: .devcontainer/Dockerfile
     privileged: true
-    # 容器级进程数兜底：cgroup v2 的每沙箱子组在 domain-threaded 根下不可用
-    # （子组会变 domain invalid），只能用容器级 pids_limit 防全局 fork 炸弹。
+    # 容器级进程数/内存兜底：cgroup v2 的每沙箱子组在 domain-threaded 根下不可用
+    # （子组会变 domain invalid），只能用容器级上限防全局 fork 炸弹与内存爆炸。
     pids_limit: 8192
+    mem_limit: ${APP_MEM:-6g}
+    cpus: ${APP_CPUS:-8}
     # PID 1 = docker-init 负责收尸：command 里的 startup.sh(bash) 不 reap 子进程，
     # bwrap 子进程退出后会永久堆积为僵尸（曾达 819 个），把 RLIMIT_NPROC 的计数推高。
     init: true
@@ -185,6 +187,10 @@ services:
 
   backtest_worker:
     image: devcontainer-app:latest
+    # 同上：回测沙箱 memory_mb=2048，按两个并发回测留余量
+    mem_limit: ${BACKTEST_WORKER_MEM:-4g}
+    cpus: ${BACKTEST_WORKER_CPUS:-4}
+    pids_limit: 8192
     logging: *default-logging
     depends_on:
       app:
@@ -217,6 +223,11 @@ services:
 
   strategy_core:
     image: devcontainer-app:latest
+    # 聚合资源上限：沙箱里跑的是用户上传的代码，RLIMIT_AS/CPU 是**每进程**的，
+    # 拦不住 fork 炸弹式内存膨胀；容器级 cgroup 上限才能保住 db/宿主不被 OOM 带走。
+    mem_limit: ${STRATEGY_CORE_MEM:-4g}
+    cpus: ${STRATEGY_CORE_CPUS:-4}
+    pids_limit: 8192
     logging: *default-logging
     depends_on:
       db:

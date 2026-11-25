@@ -61,6 +61,20 @@
   `EOPNOTSUPP (Errno 95)`。即「每沙箱一个 cgroup」在本环境不可行。
   替代：`app` 服务加容器级 `pids_limit: 8192` **防全局 fork 炸弹**（Docker 写在容器根 cgroup 上，
   可用）。注意它只限整个容器，不限单个沙箱。
+- **用户上传的策略代码属于不可信代码**，bwrap 沙箱是它唯一的边界
+  （`live_sandbox_worker` 收到 `code` 字符串后 `load_code_entrypoints()` 直接执行）。
+  现有隔离：`--unshare-all` + `--unshare-net`（独立 pid/net/user/ipc/uts/cgroup 命名空间、无网络出口）、
+  `/usr` `/lib` `/lib64` 与 `/app/src` **只读**挂载、`/tmp` 为 tmpfs、`--clearenv`、uid/gid 1000、
+  `--cap-drop ALL`；每进程 `RLIMIT_AS 512MB / CPU 1800s / NOFILE 128 / FSIZE 32MB`，单事件超时由父进程看门狗兜。
+- **聚合上限必须放在容器级**（2026-11-26 加）：上面那些 rlimit 都是**每进程**的，拦不住
+  「fork 出 N 个进程、每个各占 512MB」。已给跑用户代码的三个服务加容器级上限：
+  `strategy_core` 4G/4核/8192 pid、`backtest_worker` 4G/4核/8192 pid、`app` 6G/8核/8192 pid
+  （可用 `STRATEGY_CORE_MEM`/`STRATEGY_CORE_CPUS`/`BACKTEST_WORKER_MEM`/`APP_MEM` 等变量按并发覆盖）。
+  这样即使被 fork 炸弹打爆，OOM 只发生在这个容器内，db 与宿主不受牵连。
+- **仍存在的缺口**：单个沙箱没有聚合上限——一个用户的策略可以吃满所在容器的配额，
+  影响同容器里其他用户的策略（可用性问题，不是数据安全问题）。根因是上面那条 cgroup 限制；
+  真要解决只有部署层路线（`--cgroupns=host` 重建，或宿主 systemd slice 委派），
+  或用 seccomp 禁掉 worker 的 fork（前提是 worker 本身无需派生子进程，未验证）。
 - **单沙箱的进程数目前没有有效限制**，这点别误会：`sandbox.py` 的 `RLIMIT_NPROC` 之所以要按宿主
   探测值抬高（≥4096），是因为它的计数基准是宿主侧该 uid 的进程总数——想「限制成 64 个」就必然让
   bwrap 起不来，两者不可兼得。所以探测只为**保证启动**，不构成对策略的进程数约束。
