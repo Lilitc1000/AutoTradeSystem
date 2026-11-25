@@ -10,6 +10,29 @@ mkdir -p "$LOG_DIR"
 
 ts() { date +%Y%m%d-%H%M%S; }
 
+# 容器内 sshd 会话不继承 compose 注入的环境变量：从 .devcontainer/.env 按 compose 同一套
+# 公式构造。不构造的后果是连库/连 Redis 用例**静默 skip**（r0f 会少跑 1229 条连库用例，
+# 看起来"全绿"其实只跑了一半）。只在对应变量未设置时生效，且不打印任何值。
+load_devcontainer_env() {
+  local env_file="$ROOT/.devcontainer/.env"
+  [ -r "$env_file" ] || return 0
+  local pg_user pg_db pg_pwd redis_pwd
+  pg_user="$(sed -n 's/^POSTGRES_USER=//p' "$env_file" | head -1)"
+  pg_db="$(sed -n 's/^POSTGRES_DB=//p' "$env_file" | head -1)"
+  pg_pwd="$(sed -n 's/^POSTGRES_PASSWORD=//p' "$env_file" | head -1)"
+  redis_pwd="$(sed -n 's/^REDIS_PASSWORD=//p' "$env_file" | head -1)"
+  if [ -z "${ATS_TEST_DATABASE_URL:-}" ] && [ -n "$pg_pwd" ]; then
+    export ATS_TEST_DATABASE_URL="postgresql+asyncpg://${pg_user:-autotrade}:${pg_pwd}@db:5432/${pg_db:-autotrade}_test"
+  fi
+  if [ -z "${REDIS_URL:-}" ] && [ -n "$redis_pwd" ]; then
+    export REDIS_URL="redis://:${redis_pwd}@redis:6379"
+    export REDIS_PASSWORD="$redis_pwd"
+  fi
+  return 0
+}
+
+if [ -f /.dockerenv ]; then load_devcontainer_env || true; fi
+
 # 执行环境自动检测：
 #   container = 已经在 app 容器内（/workspace 挂载仓库）
 #   docker    = 主机有 docker CLI 且 app 容器在运行

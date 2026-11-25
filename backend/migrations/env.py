@@ -25,7 +25,9 @@ if os.getenv("DATABASE_URL"):
 else:
     config.set_main_option("sqlalchemy.url", settings.database_url)
 
-if config.config_file_name is not None:
+# 迁移测试会进程内调用本环境（见 tests/persistence/conftest.py）：此时不能重配全局日志，
+# 否则每个用例都会重置 logger 并使 alembic 的 INFO 日志丢失。默认行为不变。
+if config.config_file_name is not None and config.attributes.get("configure_logger", True):
     fileConfig(config.config_file_name)
 
 target_metadata = Base.metadata

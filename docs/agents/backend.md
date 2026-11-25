@@ -117,6 +117,13 @@ backend/src/futures_trading/
   （如 `tests/application/test_protective_orders.py::protective_db`）。
 - 真实 PG 一律走 `db` fixture：库名必须含 `_test` 才执行，否则 `pytest.skip`；测试后 DELETE 全表，
   **绝不 `drop_all`**（会破坏 alembic 版本表）。
+- 建表在 `pytest_sessionstart` 做**一次**（幂等），`db` fixture 不再逐用例 `create_all`。
+  因此**用例内不得 DROP/重建表**——会话级 schema 不会自愈；需要删表的只有 `tests/persistence`
+  迁移测试，它们走 `mig` 车道单独跑。
+- 迁移测试（`tests/persistence`）默认**进程内**执行 alembic（省每次数百毫秒子进程启动）；
+  验证 CLI 输出文本 / 跨进程隔离的模块必须在模块顶部声明 `ALEMBIC_SUBPROCESS_ONLY = True`。
+- 测试库在会话启动时 `ALTER DATABASE ... SET synchronous_commit = off`（实测每次提交 32ms→1.37ms，
+  免掉容器盘 fsync）；这是**提速项**，权限不足时降级为警告继续跑。
 - 异步测试文件顶部 `pytestmark = pytest.mark.asyncio`（`asyncio_mode = "auto"`）；
   仅测真实 PG 的文件用 `pytestmark = pytest.mark.db`。
 - **测试预算（实现者）**：只跑与本批改动直接相关的 T0 单文件 / T1a 受影响子集；**代码迭代期禁止跑完整 r1a/r1b/R0**。

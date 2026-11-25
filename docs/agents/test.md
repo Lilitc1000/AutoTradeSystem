@@ -36,10 +36,10 @@
 
 | 层级 | 命令 | 用例数（collected） | 实测耗时 | 测量日期 |
 |---|---|---|---|---|
-| R0 | `test.sh r0` | 3747 | 17m34s（1055s） | 2026-11-25 |
-| R0f | `test.sh r0f` | 3646 | **7m27s（448s）** | 2026-11-25 |
-| MIG | `test.sh mig` | 101 | 9m42s（582s） | 2026-11-25 |
-| R1a | `test.sh r1a` | 1483 | 3m28s（208s） | 2026-11-25 |
+| R0 | `test.sh r0` | 3757 | **11m19s（679s）** | 2026-11-25 |
+| R0f | `test.sh r0f` | 3660 | **4m22s（262s）** | 2026-11-25 |
+| MIG | `test.sh mig` | 95 | **6m51s（412s）** | 2026-11-25 |
+| R1a | `test.sh r1a` | 1483 | 3m28s（208s，G-06-C 前实测） | 2026-11-25 |
 | R1b | `test.sh r1b` | 1166 | 2m49s（169s） | 2026-11-25 |
 | R1c | `test.sh r1c` | 488 | **21s** | 2026-11-25 |
 
@@ -50,6 +50,11 @@
 
 > 已实测结论（2026-11-25）：迁移集 101 用例（2.7%）占全量 **55%**（582s/1055s）；把它从日常回路摘出去后 `r0f` = 448s，较全量 1055s 省 58%。
 > 整包不能直接 `-n` 并行——`db` fixture 逐表 `DELETE` 会互相踩踏（实测 474 failed + 251 errors）；纯单测车道实测 40s → `-n 8` 19.8s。
+> `test.sh` 在容器内会从 `.devcontainer/.env` 按 compose 同一套公式补 `ATS_TEST_DATABASE_URL`
+> 与 `REDIS_URL`（仅当未设置时）。不补的后果是 1229 条连库用例 + 4 条 Redis 用例**静默 skip**，
+> 看起来「全绿」其实只跑了一半；现在 `r0f` 是 0 skipped。
+> 迁移测试默认**进程内**执行 alembic（`tests/persistence/conftest.py`），子进程 710ms/次 → 进程内 31ms：
+> `mig` 624s → 412s。验证 CLI 输出文本或跨进程隔离的模块用 `ALEMBIC_SUBPROCESS_ONLY = True` 豁免。
 > 并行前置条件：补齐 `mark.db` 标记（411 个连库用例目前仅 33 个标记），见 `docs/backlog.md`。
 
 - 当前发布期验收以 `docs/features/requirements/current.md` 叶子项为单位；只有 test 可标 `VERIFIED_DONE`。

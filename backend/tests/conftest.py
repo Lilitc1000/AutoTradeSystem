@@ -15,6 +15,8 @@ import pytest_asyncio
 import tqsdk  # noqa: F401  # 见下方“第三方 logging 副作用”说明
 
 from futures_trading.trading.domain.model.instrument import Exchange, Instrument
+from futures_trading.trading.infrastructure.persistence import models as _models  # noqa: F401
+from futures_trading.trading.infrastructure.persistence.base import Base
 from futures_trading.trading.infrastructure.persistence.database import Database
 
 # tqsdk 依赖的 shinny_structlog 在 import 时替换全局 logging.Manager / getLogger
@@ -128,16 +130,79 @@ def start_ts() -> datetime:
 def resolve_test_db_url() -> str:
     """测试库 URL 解析（所有真实 PG fixture 统一入口）。
 
-    安全防线：本套件的真实 PG fixture 测试后 DELETE 全表——URL 库名
+    安全防线：本套件的真实 PG fixture 测试后清空全表——URL 库名
     必须含 "_test" 后缀，否则拒绝（曾连生产库 autotrade 清空全部数据的事故，
     2026-10-21）。测试库由 compose 注入 ATS_TEST_DATABASE_URL（autotrade_test）。
     """
     url = os.getenv("ATS_TEST_DATABASE_URL") or os.getenv("DATABASE_URL")
     if not url:
         pytest.skip("未设置 ATS_TEST_DATABASE_URL / DATABASE_URL，跳过真实 PG 测试")
-    if "_test" not in url.rsplit("/", 1)[-1]:
+    if not _is_safe_test_db(url):
         pytest.skip(f"拒绝在非测试库上运行删除性测试（{url.rsplit('@', 1)[-1]}）；请设置 ATS_TEST_DATABASE_URL")
     return url
+
+
+def _is_safe_test_db(url: str) -> bool:
+    """本套件会清空全表：库名必须含 `_test` 后缀（2026-10-21 事故防线）。"""
+    return "_test" in url.rsplit("/", 1)[-1]
+
+
+_DELETE_ALL_SQL: list[str] | None = None
+
+
+def _delete_all_sql() -> list[str]:
+    """全表清理语句（子表到父表顺序）。
+
+    不用 TRUNCATE：实测 `TRUNCATE ... CASCADE` 对 34 张表逐表做文件截断 + 立即同步
+    （`pg_stat_activity.wait_event = DataFileImmediateSync`），单次可达 8s，
+    比逐表 DELETE 慢一个数量级。DELETE 只写 WAL，配合测试库 `synchronous_commit=off`
+    后提交代价可忽略。
+    """
+    global _DELETE_ALL_SQL
+    if _DELETE_ALL_SQL is None:
+        _DELETE_ALL_SQL = [
+            f'DELETE FROM "{table.name}"' for table in reversed(Base.metadata.sorted_tables)
+        ]
+    return _DELETE_ALL_SQL
+
+
+def pytest_sessionstart(session: pytest.Session) -> None:  # noqa: ARG001
+    """会话启动建表一次（幂等），替代每条用例的 create_all。
+
+    不放进 fixture：fixture 与 asyncio 事件循环都是 function scope，
+    跨用例共享 engine 会绑到已关闭的 loop。
+    """
+    url = os.getenv("ATS_TEST_DATABASE_URL") or os.getenv("DATABASE_URL")
+    if not url or not _is_safe_test_db(url):
+        return
+    import asyncio
+
+    database = Database(url)
+
+    async def _init() -> None:
+        try:
+            async with database.engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+            # 测试库关闭提交落盘：实测 synchronous_commit=on 时每次 commit 32ms
+            # （容器盘 fsync），off 后 1.37ms，快 23 倍；单条用例十几次提交，
+            # 正是 322ms/条的来源。只对 `_test` 库生效（_is_safe_test_db 已守）。
+            dbname = url.rsplit("/", 1)[-1].split("?")[0]
+            # 权限不足（非库 owner）或托管 PG 禁用该参数时不要让整轮测试起不来，
+            # 降级为警告：这只是提速项，不是正确性前提。
+            try:
+                async with database.engine.begin() as conn:
+                    await conn.exec_driver_sql(
+                        f'ALTER DATABASE "{dbname}" SET synchronous_commit = off'
+                    )
+            except Exception as exc:  # noqa: BLE001
+                print(
+                    f"[conftest] 测试库 synchronous_commit=off 设置失败，继续以默认值运行："
+                    f"{exc.__class__.__name__}: {exc}"
+                )
+        finally:
+            await database.dispose()
+
+    asyncio.run(_init())
 
 
 @pytest_asyncio.fixture
@@ -145,19 +210,22 @@ async def db() -> Database:
     """真实 PostgreSQL（ATS_TEST_DATABASE_URL 或 DATABASE_URL 设置时可用）。
 
     未设置时自动跳过（对齐 doc_process_studio 的 db marker 模式）。
-    表结构由 alembic 管理（真相源）；本 fixture 只负责幂等建表与测试后清数据——
-    绝不 drop_all（那会删掉 alembic 的成果，曾导致 API 冒烟时 relation 不存在）。
+    表结构由 alembic 管理（真相源）：建表在 `pytest_sessionstart` 做一次（幂等），
+    本 fixture 只负责测试后清数据——绝不 drop_all（那会删掉 alembic 的成果，
+    曾导致 API 冒烟时 relation 不存在）。
     """
     url = resolve_test_db_url()
     from sqlalchemy import text
 
-    from futures_trading.trading.infrastructure.persistence.base import Base
-
     database = Database(url)
-    async with database.engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)  # 幂等：已存在则跳过
-    yield database
-    async with database.engine.begin() as conn:
-        for table in reversed(Base.metadata.sorted_tables):
-            await conn.execute(text(f'DELETE FROM "{table.name}"'))
-    await database.dispose()
+    try:
+        yield database
+    finally:
+        # 单事务清空全部表：避免每个用例的建表检查与多次提交落盘。
+        # dispose 放在独立 finally：清库失败也要释放连接。
+        try:
+            async with database.engine.begin() as conn:
+                for statement in _delete_all_sql():
+                    await conn.execute(text(statement))
+        finally:
+            await database.dispose()

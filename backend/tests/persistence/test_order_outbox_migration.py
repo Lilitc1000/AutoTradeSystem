@@ -30,6 +30,10 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from tests.conftest import resolve_test_db_url
 from tests.persistence.alembic_helpers import current_head
 
+# 本模块验证 CLI 输出文本与跨进程隔离语义，保持 alembic 子进程执行
+# （进程内化会改变语义，见 tests/persistence/conftest.py）
+ALEMBIC_SUBPROCESS_ONLY = True
+
 pytestmark = pytest.mark.db
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
