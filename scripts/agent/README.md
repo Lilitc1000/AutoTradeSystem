@@ -25,8 +25,11 @@ E2E 例外：`scripts/test/run_e2e.sh` 需要主机 docker compose，不能在 a
 ## 用法
 
 ```bash
-# 后端全量（R0）
+# 后端全量（R0，含迁移）
 bash scripts/agent/test.sh r0
+
+# 快速全量（R0f：排除 persistence 迁移，迁移由 mig 覆盖）——日常 T2 主力
+bash scripts/agent/test.sh r0f
 
 # 交易相关回归（R1 全量 = r1a + r1b + r1c）
 bash scripts/agent/test.sh r1

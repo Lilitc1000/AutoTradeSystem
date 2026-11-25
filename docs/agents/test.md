@@ -29,6 +29,29 @@
 - 派发指令必须写明测试层级；不得默认全量。
 - 复用已有证据；修复后只重跑本项 + 受影响回归。
 
+## 预算基线（实测，禁止拍数字）
+
+耗时以**实测**为准；回归集文件数变化超过 10% 时重测并更新本表，不允许为对齐数字删/跳过测试。
+环境：devcontainer app 容器（16 vCPU）、串行执行、`ATS_TEST_DATABASE_URL` 指向 `autotrade_test`。
+
+| 层级 | 命令 | 用例数（collected） | 实测耗时 | 测量日期 |
+|---|---|---|---|---|
+| R0 | `test.sh r0` | 3747 | 17m34s（1055s） | 2026-11-25 |
+| R0f | `test.sh r0f` | 3646 | **6m51s（411s）** | 2026-11-25 |
+| MIG | `test.sh mig` | 101 | 9m42s（582s） | 2026-11-25 |
+| R1a | `test.sh r1a` | 1483 | 3m28s（208s） | 2026-11-25 |
+| R1b | `test.sh r1b` | 1166 | 2m49s（169s） | 2026-11-25 |
+| R1c | `test.sh r1c` | 488 | **21s** | 2026-11-25 |
+
+- **T1a 现实**：只有 `r1c` 落在 10–30s；`r1a`（3m28s）与 `r1b`（2m49s）高出 7–10 倍。
+  实现者按受影响模块选组，**不要因为"目标 30s"去删测试或跳过组**。
+- **T2 口径**：`r0f` 每次门禁都跑；`mig` 仅当本批 diff 命中 `backend/migrations/**` 或
+  `backend/src/**/persistence/**` 时跑（迁移不在本批影响面内就不跑）；`r0` 只在发布前核对一次。
+
+> 已实测结论（2026-11-25）：迁移集 101 用例（2.7%）占全量 **55%**（582s/1055s）；把它从日常回路摘出去后 `r0f` = 411s，节省 61%。
+> 整包不能直接 `-n` 并行——`db` fixture 逐表 `DELETE` 会互相踩踏（实测 474 failed + 251 errors）；纯单测车道实测 40s → `-n 8` 19.8s。
+> 并行前置条件：补齐 `mark.db` 标记（411 个连库用例目前仅 33 个标记），见 `docs/backlog.md`。
+
 - 当前发布期验收以 `docs/features/requirements/current.md` 叶子项为单位；只有 test 可标 `VERIFIED_DONE`。
 - E2E-MOCK 不能作为 VERIFIED_DONE 证据；用户可见需求必须有真实页面/截图/操作证据。
 
@@ -215,7 +238,8 @@ curl -s -c /tmp/ats_cookies.txt -X POST http://127.0.0.1:8000/api/auth/login \
 
 | 代号 | 内容 | 命令 |
 |---|---|---|
-| `R0` | 后端全量测试 | `bash scripts/agent/test.sh r0` |
+| `R0` | 后端全量测试（含迁移） | `bash scripts/agent/test.sh r0` |
+| `R0f` | 快速全量（全量 − 迁移）：`tests --ignore=tests/persistence`，迁移由 `mig` 覆盖 | `bash scripts/agent/test.sh r0f`（日常 T2 主力） |
 | `R1` | 交易相关全量 | `bash scripts/agent/test.sh r1`（= R1a + R1b + R1c；test/门禁跑） |
 | `R1a` | 交易核心与账户 | `bash scripts/agent/test.sh r1a`（实现者按改动选跑） |
 | `R1b` | 进程与路由 | `bash scripts/agent/test.sh r1b`（实现者按改动选跑） |

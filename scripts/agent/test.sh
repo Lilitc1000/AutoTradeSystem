@@ -4,6 +4,7 @@
 #
 # 用法：
 #   bash scripts/agent/test.sh r0
+#   bash scripts/agent/test.sh r0f       # 快速全量（排除 persistence 迁移；迁移用 mig）
 #   bash scripts/agent/test.sh r1        # R1 全量 = r1a + r1b + r1c
 #   bash scripts/agent/test.sh r1a       # 交易核心与账户
 #   bash scripts/agent/test.sh r1b       # 进程与路由
@@ -37,7 +38,7 @@ done
 
 LEVEL="${ARGS[0]:-}"
 if [ -z "$LEVEL" ]; then
-  echo "用法: bash scripts/agent/test.sh <r0|r1|r1a|r1b|r1c|mig|r2|e2e|pytest> [参数...] [--evidence <task>]" >&2
+  echo "用法: bash scripts/agent/test.sh <r0|r0f|r1|r1a|r1b|r1c|mig|r2|e2e|pytest> [参数...] [--evidence <task>]" >&2
   exit 2
 fi
 
@@ -52,6 +53,9 @@ done
 case "$LEVEL" in
   r0)
     CMD="cd '$PROJECT_DIR/backend' && PYTHONPATH=src python3 -m pytest tests -o addopts='' -q${EXTRA}"
+    ;;
+  r0f)
+    CMD="cd '$PROJECT_DIR/backend' && PYTHONPATH=src python3 -m pytest tests --ignore=tests/persistence -o addopts='' -q${EXTRA}"
     ;;
   r1|r1a|r1b|r1c|mig)
     case "$LEVEL" in
