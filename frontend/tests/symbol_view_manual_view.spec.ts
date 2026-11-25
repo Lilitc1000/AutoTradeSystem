@@ -179,6 +179,8 @@ function stubFetch() {
   vi.stubGlobal("fetch", fetchMock);
 }
 
+// 假路由必须带 name: "symbol"：组件用 `route.name === "symbol"` 判定是否仍在详情
+// 路由（KeepAlive 下离开详情 params 为空，见 SymbolView._routeSymbol）。
 async function mountSymbol(initial = "rb", setup?: () => void) {
   vi.useFakeTimers();
   const pinia = createPinia();
@@ -189,7 +191,7 @@ async function mountSymbol(initial = "rb", setup?: () => void) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
-      { path: "/symbol/:symbol", component: SymbolView },
+      { path: "/symbol/:symbol", name: "symbol", component: SymbolView },
       { path: "/accounts", component: { template: "<div />" } },
     ],
   });

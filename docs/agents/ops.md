@@ -47,6 +47,7 @@
 - 容器内地址：PG `db:5432`（宿主 127.0.0.1:5432）、Redis `redis:6379`（宿主 6379）、
   api_dashboard `app:8000`（宿主 8000）、前端 `frontend:8673`（宿主 8673）
 - 所有容器 `TZ=Asia/Shanghai`；新增服务必须带 TZ，改完 `docker exec <容器> date` 确认 CST
+- **`docker exec` 默认以 root 执行**，在 app 容器里跑任何会写仓库的命令（git/pytest/ruff/mypy/npm）都要加 `-u vscode`，否则生成 root 所有的 `.mypy_cache`/`.ruff_cache`/`__pycache__`/`node_modules`，后续 vscode 会话提交会被门禁挡住（mypy 报 sqlite readonly、ruff 报 Permission denied）。已遇到的现象：`git` 报 `dubious ownership`（root 操作 vscode 所有的仓库），这不是仓库坏了。
 
 ## 部署/更新流程
 

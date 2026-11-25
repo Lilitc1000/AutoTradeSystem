@@ -25,6 +25,9 @@ services:
       context: ..
       dockerfile: .devcontainer/Dockerfile
     privileged: true
+    # PID 1 = docker-init 负责收尸：command 里的 startup.sh(bash) 不 reap 子进程，
+    # bwrap 子进程退出后会永久堆积为僵尸（曾达 819 个），把 RLIMIT_NPROC 的计数推高。
+    init: true
     logging: *default-logging
     depends_on:
       db:

@@ -37,7 +37,7 @@
 | 层级 | 命令 | 用例数（collected） | 实测耗时 | 测量日期 |
 |---|---|---|---|---|
 | R0 | `test.sh r0` | 3747 | 17m34s（1055s） | 2026-11-25 |
-| R0f | `test.sh r0f` | 3646 | **6m51s（411s）** | 2026-11-25 |
+| R0f | `test.sh r0f` | 3646 | **7m27s（448s）** | 2026-11-25 |
 | MIG | `test.sh mig` | 101 | 9m42s（582s） | 2026-11-25 |
 | R1a | `test.sh r1a` | 1483 | 3m28s（208s） | 2026-11-25 |
 | R1b | `test.sh r1b` | 1166 | 2m49s（169s） | 2026-11-25 |
@@ -48,7 +48,7 @@
 - **T2 口径**：`r0f` 每次门禁都跑；`mig` 仅当本批 diff 命中 `backend/migrations/**` 或
   `backend/src/**/persistence/**` 时跑（迁移不在本批影响面内就不跑）；`r0` 只在发布前核对一次。
 
-> 已实测结论（2026-11-25）：迁移集 101 用例（2.7%）占全量 **55%**（582s/1055s）；把它从日常回路摘出去后 `r0f` = 411s，节省 61%。
+> 已实测结论（2026-11-25）：迁移集 101 用例（2.7%）占全量 **55%**（582s/1055s）；把它从日常回路摘出去后 `r0f` = 448s，较全量 1055s 省 58%。
 > 整包不能直接 `-n` 并行——`db` fixture 逐表 `DELETE` 会互相踩踏（实测 474 failed + 251 errors）；纯单测车道实测 40s → `-n 8` 19.8s。
 > 并行前置条件：补齐 `mark.db` 标记（411 个连库用例目前仅 33 个标记），见 `docs/backlog.md`。
 
@@ -276,6 +276,9 @@ curl -s -c /tmp/ats_cookies.txt -X POST http://127.0.0.1:8000/api/auth/login \
 | 用 `seed_e2e_user.py` 的 `E2E_DELETE=1` 清理临时用户 | 会删除该 actor 的 `audit_log`，与审计 append-only 冲突；需保留审计时改用 SQL 删用户或先归档审计 | 2026-11-06 |
 | 删除临时账号/用户后期望结算一起消失 | `settlements.account_id` 是 `ON DELETE SET NULL`，行会保留为孤儿；测试结算必须按 id 显式删除 | 2026-11-06 |
 | 显式传 `E2E_USERNAME` 跑 `run_e2e.sh` | 脚本会跳过播种且退出不删除；需要跨命令 API 验收时用同款 seed 脚本自行播种/清理，或让脚本自动生成账号 | 2026-11-06 |
+| 提交被 pre-commit 拦下，报 mypy `INTERNAL ERROR` / sqlite `readonly database`，或 `test.sh` 报 `/tmp/ats-agent Permission denied` | 是缓存/日志目录被 **root** 建过（`docker exec -u root` 或 root 跑过 agent）：`.mypy_cache` / `.ruff_cache` / `/tmp/ats-agent`。`sudo chown -R vscode:vscode` 修一次即可，不要 `--no-verify` 跳门禁，也不要当成代码问题 | 2026-11-25 |
+| 跑全量 `r0` 报 `TooManyColumnsError: tables can have at most 1600 columns` | 是 `tests/persistence` 迁移用例 teardown 失败后，测试库停在旧 `alembic_version`（如 b014）而表已被 `create_all` 建到 head 形状；`create_all` 只建缺失表、不修正版本，重放迁移链就炸。恢复：`DROP SCHEMA public CASCADE` + `CREATE SCHEMA public` + `alembic upgrade head`；不要逐条手工补列 | 2026-11-25 |
+| 看到 bwrap「Creating new namespace failed: Resource temporarily unavailable」就判容器权限不足 | 实际是 `RLIMIT_NPROC`：内核按**宿主侧该 uid 的总进程数**计数（容器内既观测不到也控制不了），固定 64 必然失败——实测容器只有 8 个进程时 `ulimit -u 400` 仍 EAGAIN、500 才通过。已改为 `max(当前用量, 4096, 启动探测下限) + processes`——探测用子进程试 fork，探到本宿主真正可用的最小值（按进程缓存，一次性 125ms），换宿主/上云不会复发；并用 compose `init: true` 防僵尸堆积。**不要**加 `--privileged` 或放宽 seccomp，也不要再用小的绝对值 | 2026-11-25 |
 | Playwright 容器生成的截图/视频宿主删不掉 | 容器以 root 写 bind mount；清理走 app 容器 `docker exec ... rm -rf`，不要用宿主普通用户硬删 | 2026-11-06 |
 | F-88 运行态只看整列 OI 非零率 | 历史 TDX OI 大量为空；只抽查重启后新写入 ts 行，并确认进程启动晚于源码 mtime | 2026-11-07 |
 | 以为 SimNow 账号可并行/可随意起探针 | 318/331 同一投资者，任何新建 worker 登录会踢生产 trade_gateway；先查会话占用，或维护窗口/独立测试账号 | 2026-11-07 |

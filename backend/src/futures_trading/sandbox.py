@@ -17,10 +17,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
+import os
 import resource
 import shutil
+import subprocess
 import sys
 import time
 from collections import deque
@@ -63,13 +66,69 @@ def _limit(resource_id: int, soft: int, hard: int | None = None) -> None:
         resource.setrlimit(resource_id, (soft, hard if hard is not None else soft))
 
 
+# RLIMIT_NPROC 的**实测下限**：内核按「该 uid 在宿主侧的全部进程」计数，容器内既看不到
+# 也控制不了——同一容器里只有 8 个进程时，`ulimit -u 400` 仍让 bwrap 创建命名空间 EAGAIN，
+# 500 才通过（宿主侧该 uid 约 450 个进程）。因此任何小于宿主负载的绝对上限都会让沙箱起不来。
+_NPROC_FLOOR = 4096
+
+
+@functools.lru_cache(maxsize=1)
+def _probe_nproc_floor() -> int:
+    """探测本宿主真实可用的 RLIMIT_NPROC 下限（≥ _NPROC_FLOOR）。
+
+    内核按「该 uid 在宿主侧的全部进程数」判定，容器内既读不到也控制不了——实测容器只有
+    8 个进程时 `ulimit -u 400` 仍让 bwrap 创建命名空间 EAGAIN、500 才通过。因此固定值
+    换台宿主就可能失效；这里用子进程试探（设上限后 fork 是否成功），结果按进程缓存，
+    只付一次代价。探测全部失败时退回 65536（等价于不设实际约束，保证沙箱可用）。
+    """
+    template = [
+        "import os, resource, sys",
+        "limit = {limit}",
+        "resource.setrlimit(resource.RLIMIT_NPROC, (limit, limit))",
+        "try:",
+        "    os.fork()",
+        "except OSError:",
+        "    sys.exit(3)",
+        "sys.exit(0)",
+    ]
+    for candidate in (4096, 8192, 16384, 32768, 65536):
+        code = chr(10).join(template).format(limit=candidate)
+        try:
+            result = subprocess.run(
+                [sys.executable, "-c", code], capture_output=True, timeout=30, check=False
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if result.returncode == 0:
+            return candidate
+    return 65536
+
+
+
+def _ambient_process_count() -> int:
+    """容器内当前进程总数（仅作参考，不是 RLIMIT_NPROC 的真实基数）。
+
+    RLIMIT_NPROC 是**绝对**上限，而内核计数器是宿主侧该 uid 的进程总数——容器内观测不到。
+    实测：容器 947 进程时 `ulimit -u 400` 连普通 `fork()` 都 EAGAIN；容器只有 8 进程时
+    `ulimit -u 400` 依然 EAGAIN、500 才通过。故上限取「当前用量 + 允许新增」并加一个
+    经验下限，避免宿主机一忙沙箱就整体不可用。
+    """
+    try:
+        return sum(1 for name in os.listdir("/proc") if name.isdigit())
+    except OSError:
+        return 0
+
+
 def sandbox_preexec(limits: SandboxLimits) -> Callable[[], None]:
     """在 exec bwrap 前设置 rlimit；bwrap 及其 worker 继承。"""
 
     def apply() -> None:
         _limit(resource.RLIMIT_CPU, limits.cpu_seconds, limits.cpu_seconds + 1)
         _limit(resource.RLIMIT_AS, limits.memory_mb * 1024 * 1024)
-        _limit(resource.RLIMIT_NPROC, limits.processes)
+        _limit(
+            resource.RLIMIT_NPROC,
+            max(_ambient_process_count(), _NPROC_FLOOR, _probe_nproc_floor()) + limits.processes,
+        )
         _limit(resource.RLIMIT_NOFILE, limits.open_files)
         _limit(resource.RLIMIT_FSIZE, limits.file_size_mb * 1024 * 1024)
         _limit(resource.RLIMIT_CORE, 0)

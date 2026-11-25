@@ -16,9 +16,11 @@ from futures_trading.common.errors import ValidationError
 from futures_trading.processes import live_sandbox_worker as worker_module
 from futures_trading.processes.live_sandbox_worker import LiveCodeWorker
 from futures_trading.sandbox import (
+    _NPROC_FLOOR,
     SandboxLimits,
     SandboxProcess,
     SandboxUnavailable,
+    _probe_nproc_floor,
     build_sandbox_command,
 )
 from futures_trading.sandbox_protocol import bar_to_payload
@@ -232,11 +234,13 @@ class TestSandboxBoundary:
 
     def test_preexec_applies_rlimits(self) -> None:
         code = (
-            "from futures_trading.sandbox import SandboxLimits, sandbox_preexec;"
+            "from futures_trading.sandbox import ("
+            "SandboxLimits, sandbox_preexec, _ambient_process_count, _NPROC_FLOOR, _probe_nproc_floor);"
             "import resource;"
             "sandbox_preexec(SandboxLimits(memory_mb=128, processes=7))();"
             "print(resource.getrlimit(resource.RLIMIT_AS)[0]);"
-            "print(resource.getrlimit(resource.RLIMIT_NPROC)[0])"
+            "print(resource.getrlimit(resource.RLIMIT_NPROC)[0]);"
+            "print(_ambient_process_count())"
         )
         completed = subprocess.run(
             [sys.executable, "-c", code],
@@ -248,7 +252,12 @@ class TestSandboxBoundary:
         )
         values = [int(line) for line in completed.stdout.split()]
         assert values[0] == 128 * 1024 * 1024
-        assert values[1] == 7
+        # NPROC 是绝对上限，而内核按宿主侧该 uid 的总进程数计数（容器内观测不到）：
+        # 上限 = max(当前用量, 常量下限, 探测下限) + processes，否则宿主机一忙沙箱整体起不来。
+        ambient = values[2]
+        assert values[1] == max(ambient, _NPROC_FLOOR, _probe_nproc_floor()) + 7, (
+            "上限应为「当前用量 / 常量下限 / 探测下限」三者较大值再加 processes"
+        )
 
     @pytest.mark.asyncio
     async def test_bwrap_unavailable_fails_closed(
