@@ -25,6 +25,9 @@ services:
       context: ..
       dockerfile: .devcontainer/Dockerfile
     privileged: true
+    # 容器级进程数兜底：cgroup v2 的每沙箱子组在 domain-threaded 根下不可用
+    # （子组会变 domain invalid），只能用容器级 pids_limit 防全局 fork 炸弹。
+    pids_limit: 8192
     # PID 1 = docker-init 负责收尸：command 里的 startup.sh(bash) 不 reap 子进程，
     # bwrap 子进程退出后会永久堆积为僵尸（曾达 819 个），把 RLIMIT_NPROC 的计数推高。
     init: true
@@ -36,6 +39,7 @@ services:
         condition: service_healthy
     environment:
       - TZ=Asia/Shanghai
+      - PYTHONPYCACHEPREFIX=/tmp/pycache
       - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-autotrade}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-autotrade}
       - ATS_TEST_DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-autotrade}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-autotrade}_test
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
@@ -67,6 +71,7 @@ services:
     env_file: [.env]
     environment:
       - TZ=Asia/Shanghai
+      - PYTHONPYCACHEPREFIX=/tmp/pycache
       - PYTHONPATH=src
       - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-autotrade}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-autotrade}
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
@@ -95,6 +100,7 @@ services:
     env_file: [.env]
     environment:
       - TZ=Asia/Shanghai
+      - PYTHONPYCACHEPREFIX=/tmp/pycache
       - PYTHONPATH=src
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
       # 秒级 1m forming（仅 tq_stream；默认关闭）
@@ -133,6 +139,7 @@ services:
     env_file: [.env]
     environment:
       - TZ=Asia/Shanghai
+      - PYTHONPYCACHEPREFIX=/tmp/pycache
       - PYTHONPATH=src
       # RC-G1：16:30 维护后需读账号/ownership/保护单并落 RollPlan（只建计划不发单）。
       - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-autotrade}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-autotrade}
@@ -161,6 +168,7 @@ services:
     env_file: [.env]
     environment:
       - TZ=Asia/Shanghai
+      - PYTHONPYCACHEPREFIX=/tmp/pycache
       - PYTHONPATH=src
       - DATABASE_URL=postgresql+asyncpg://autotrade:${POSTGRES_PASSWORD}@db:5432/autotrade
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
@@ -189,6 +197,7 @@ services:
     env_file: [.env]
     environment:
       - TZ=Asia/Shanghai
+      - PYTHONPYCACHEPREFIX=/tmp/pycache
       - PYTHONPATH=src
       - DATABASE_URL=postgresql+asyncpg://autotrade:${POSTGRES_PASSWORD}@db:5432/autotrade
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
@@ -218,6 +227,7 @@ services:
     env_file: [.env]
     environment:
       - TZ=Asia/Shanghai
+      - PYTHONPYCACHEPREFIX=/tmp/pycache
       - PYTHONPATH=src
       - DATABASE_URL=postgresql+asyncpg://autotrade:${POSTGRES_PASSWORD}@db:5432/autotrade
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
@@ -265,6 +275,7 @@ services:
     restart: always
     environment:
       - TZ=Asia/Shanghai
+      - PYTHONPYCACHEPREFIX=/tmp/pycache
     ports:
       - "6379:6379"
     command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?缺少 REDIS_PASSWORD —— 先运行 python3 scripts/dev/ensure_env.py --env dev}", "--appendonly", "no", "--save", ""]
@@ -289,6 +300,7 @@ services:
     env_file: [.env]
     environment:
       - TZ=Asia/Shanghai
+      - PYTHONPYCACHEPREFIX=/tmp/pycache
       - PYTHONPATH=src
       # .env 无 DATABASE_URL（app 容器由 devcontainer 注入）——此处显式构造
       - DATABASE_URL=postgresql+asyncpg://autotrade:${POSTGRES_PASSWORD}@db:5432/autotrade
@@ -305,6 +317,8 @@ services:
 
   frontend:
     image: devcontainer-app:latest
+    # 以 vscode(1000) 运行：避免 vite/npm 在 bind mount 里生成 root 所有的文件
+    user: "1000:1000"
     logging: *default-logging
     depends_on:
       api_dashboard:
@@ -312,6 +326,7 @@ services:
     restart: unless-stopped
     environment:
       - TZ=Asia/Shanghai
+      - PYTHONPYCACHEPREFIX=/tmp/pycache
       - API_TARGET=http://api_dashboard:8000
     working_dir: /workspace/frontend
     volumes:
@@ -342,6 +357,7 @@ services:
         condition: service_healthy
     environment:
       - TZ=Asia/Shanghai
+      - PYTHONPYCACHEPREFIX=/tmp/pycache
       - PYTHONPATH=src
       - DATABASE_URL=postgresql+asyncpg://autotrade:${POSTGRES_PASSWORD}@db:5432/autotrade_test
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
@@ -370,6 +386,7 @@ services:
         condition: service_started
     environment:
       - TZ=Asia/Shanghai
+      - PYTHONPYCACHEPREFIX=/tmp/pycache
       - API_TARGET=http://api_dashboard_e2e:8000
       # 独立缓存目录（vite.config.ts 读取），生产 frontend 仍用 node_modules/.vite。
       - VITE_CACHE_DIR=/tmp/vite-e2e-cache
@@ -403,6 +420,7 @@ services:
         condition: service_healthy
     environment:
       - TZ=Asia/Shanghai
+      - PYTHONPYCACHEPREFIX=/tmp/pycache
       - PYTHONPATH=src
       - DATABASE_URL=postgresql+asyncpg://autotrade:${POSTGRES_PASSWORD}@db:5432/autotrade_test
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
@@ -433,6 +451,7 @@ services:
         condition: service_healthy
     environment:
       - TZ=Asia/Shanghai
+      - PYTHONPYCACHEPREFIX=/tmp/pycache
       - PYTHONPATH=src
       - DATABASE_URL=postgresql+asyncpg://autotrade:${POSTGRES_PASSWORD}@db:5432/autotrade_test
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
@@ -462,6 +481,7 @@ services:
         condition: service_started
     environment:
       - TZ=Asia/Shanghai
+      - PYTHONPYCACHEPREFIX=/tmp/pycache
       - HOME=/tmp
       # 挂载目录下 test-results 可能属 root，uid 1000 不可写；产物落 /tmp。
       - PLAYWRIGHT_OUTPUT_DIR=${PLAYWRIGHT_OUTPUT_DIR:-/tmp/pw-test-results}
@@ -495,6 +515,7 @@ services:
     env_file: [.env]
     environment:
       - TZ=Asia/Shanghai
+      - PYTHONPYCACHEPREFIX=/tmp/pycache
       - PYTHONPATH=src
       - DATABASE_URL=postgresql+asyncpg://autotrade:${POSTGRES_PASSWORD}@db:5432/autotrade
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379

@@ -47,6 +47,26 @@
 - 容器内地址：PG `db:5432`（宿主 127.0.0.1:5432）、Redis `redis:6379`（宿主 6379）、
   api_dashboard `app:8000`（宿主 8000）、前端 `frontend:8673`（宿主 8673）
 - 所有容器 `TZ=Asia/Shanghai`；新增服务必须带 TZ，改完 `docker exec <容器> date` 确认 CST
+- **仓库里的 root 文件是三个源头造成的**（2026-11-25 排查，3522 个 root 条目）：
+  ① 镜像 `Config.User=root`，`docker exec` 默认 root；② `startup.sh` 以 root 跑 `pip -e .`
+  留下 root 的 `*.egg-info`、`mkdir .devcontainer/logs`；③ 5 个服务跑 root、2 个跑 `0:0`，
+  import 仓库代码时往 `src/**/__pycache__` 写 root 文件，`frontend` 以 root 跑 `npx vite`
+  留下 root 的 `node_modules`。**已修**：compose 给所有服务加 `PYTHONPYCACHEPREFIX=/tmp/pycache`
+  （不再往仓库写字节码）、`frontend` 改 `user: "1000:1000"`、`startup.sh` 安装后 `chown` egg-info；
+  存量残留用 `docker exec -u root <容器> chown -R vscode:vscode /workspace` 一次性清掉。
+- **沙箱进程数限制不能用 cgroup v2 子组**（2026-11-25 实测）：容器 `/sys/fs/cgroup` 是 cgroup2、
+  可 `mkdir` 子组、也能 `echo +pids > cgroup.subtree_control`（rc=0），但根 cgroup 的
+  `cgroup.type` 是 **`domain threaded`**、且**无法改成 `domain`**（写入报 I/O error），
+  导致子组落在 **`domain invalid`** 状态，把进程写进 `cgroup.procs` 直接
+  `EOPNOTSUPP (Errno 95)`。即「每沙箱一个 cgroup」在本环境不可行。
+  替代：`app` 服务加容器级 `pids_limit: 8192` **防全局 fork 炸弹**（Docker 写在容器根 cgroup 上，
+  可用）。注意它只限整个容器，不限单个沙箱。
+- **单沙箱的进程数目前没有有效限制**，这点别误会：`sandbox.py` 的 `RLIMIT_NPROC` 之所以要按宿主
+  探测值抬高（≥4096），是因为它的计数基准是宿主侧该 uid 的进程总数——想「限制成 64 个」就必然让
+  bwrap 起不来，两者不可兼得。所以探测只为**保证启动**，不构成对策略的进程数约束。
+  要真正做到「单个沙箱最多 N 个进程」，只有两条路：宿主 cgroup 委派（systemd slice）或
+  `--cgroupns=host` 重建（让容器能建 domain 子组）；或用 seccomp 直接禁掉 worker 的 fork
+  （前提是 worker 无需派生子进程，未验证）。均属部署/架构层改动，未做。
 - **`docker exec` 默认以 root 执行**，在 app 容器里跑任何会写仓库的命令（git/pytest/ruff/mypy/npm）都要加 `-u vscode`，否则生成 root 所有的 `.mypy_cache`/`.ruff_cache`/`__pycache__`/`node_modules`，后续 vscode 会话提交会被门禁挡住（mypy 报 sqlite readonly、ruff 报 Permission denied）。已遇到的现象：`git` 报 `dubious ownership`（root 操作 vscode 所有的仓库），这不是仓库坏了。
 
 ## 部署/更新流程

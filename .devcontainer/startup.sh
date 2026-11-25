@@ -30,6 +30,9 @@ if ! python3 -c 'import futures_trading' > /dev/null 2>&1; then
     (cd /workspace/backend && pip3 install --no-deps -q --break-system-packages -e .) \
         >> "$LOG_DIR/deps.log" 2>&1 \
         || echo "[startup] editable 注册失败（不影响容器存活，跑 verify_env.sh 排查）" >> "$LOG_DIR/startup.log"
+    # pip 以 root 运行会在 bind mount 里留下 root 所有的 egg-info；交还给 vscode，
+    # 否则后续 vscode 会话的构建/清理会被权限挡住（见 docs/agents/ops.md）。
+    chown -R vscode:vscode /workspace/backend/src/*.egg-info /workspace/backend/*.egg-info 2>/dev/null || true
 fi
 
 
