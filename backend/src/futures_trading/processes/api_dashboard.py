@@ -55,7 +55,14 @@ from ..trading.router.users import router as users_router
 
 # 被监控的 worker 进程（写 Redis 心跳）。api_dashboard 自身不在列——
 # 能访问到 healthz 即证明它活着。
-WORKER_PROCESSES = ("md_gateway", "strategy_core", "trade_gateway", "backtest_worker")
+WORKER_PROCESSES = (
+    "md_gateway",
+    "strategy_core",
+    "trade_gateway",
+    "backtest_worker",
+    # Wave S3-B：结算单自动拉取（生产必须同步部署，否则 healthz=degraded）。
+    "settlement_fetcher",
+)
 
 
 @asynccontextmanager

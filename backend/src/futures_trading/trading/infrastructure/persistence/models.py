@@ -39,6 +39,11 @@ RATIO = Numeric(10, 6)  # 比例/回撤
 GAP = Numeric(12, 8)  # 跳空阈值（ATR 倍数/百分比）
 
 
+def _sql_in(values: tuple[str, ...]) -> str:
+    """构造 CheckConstraint 的 IN 列表（仅用于模块内常量枚举）。"""
+    return ", ".join(f"'{value}'" for value in values)
+
+
 def utc_now() -> datetime:
     return datetime.now(UTC)
 
@@ -841,6 +846,172 @@ class Settlement(Base):
     )
 
 
+class SettlementDocument(Base):
+    """结算单原文与结构化板块（Wave S2-A；与 settlements 一对一）。
+
+    ``raw_text`` 只允许 DB/后端访问，不进任何 API 响应（``_row_to_dict`` 的
+    泛序列化也不会触及本表）。旧结算行没有 document 行，由详情接口推导
+    ``legacy_missing``，不迁移回填、不伪造原文。
+
+    ``sections`` 固定 schema（``sections_version=1``）：funds/cash_flows/
+    trades/closes/positions/position_summary/delivery；三态见
+    ``application/settlement_sections.py``。``parse_status`` 检查
+    parsed/partial/raw_missing/snapshot_only。
+    """
+
+    __tablename__ = "settlement_documents"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    settlement_id: Mapped[int] = mapped_column(
+        ForeignKey("settlements.id", ondelete="CASCADE"), nullable=False
+    )
+    raw_format: Mapped[str | None] = mapped_column(String(16), nullable=True)  # ctp_text | csv
+    raw_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    raw_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    raw_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    sections: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    sections_version: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=1, server_default=text("1")
+    )
+    parse_status: Mapped[str] = mapped_column(String(16), nullable=False)
+    parse_warnings: Mapped[list] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    parsed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "settlement_id", name="uq_settlement_documents_settlement_id"
+        ),
+        # Base 命名约定 ``ck_%(table_name)s_%(constraint_name)s`` 生成
+        # ``ck_settlement_documents_status``，与迁移显式名一致。
+        CheckConstraint(
+            "parse_status IN ('parsed','partial','raw_missing','snapshot_only')",
+            name="status",
+        ),
+        Index(
+            "ix_settlement_documents_sha",
+            "raw_sha256",
+            postgresql_where=text("raw_sha256 IS NOT NULL"),
+        ),
+    )
+
+
+# 结算单自动拉取作业状态（Wave S3-B；设计 §5）。终态只允许
+# SUCCESS/EMPTY/EXHAUSTED/CANCELLED；可重试失败回 PENDING（不设 FAILED 行状态）。
+SETTLEMENT_FETCH_STATUSES = (
+    "PENDING",
+    "CLAIMED",
+    "SUCCESS",
+    "EMPTY",
+    "EXHAUSTED",
+    "CANCELLED",
+)
+# 入队来源：schedule=定时/窗口、restart=启动补拉、login=登录补拉、manual=预留。
+SETTLEMENT_FETCH_TRIGGERS = ("schedule", "restart", "login", "manual")
+
+
+class SettlementFetchJob(Base):
+    """柜台正式结算单拉取作业（Wave S3-B；DB 租约队列）。
+
+    边界（docs/agents/settlement-fetch-design.md §5）：只存调度元数据，
+    **不得**含原文、客户号、密码/AuthCode；原文只落
+    ``settlement_documents.raw_text``。唯一键 ``(account_id, trading_day,
+    source)`` 即幂等键；``PENDING/CLAIMED`` 由 fetcher 的
+    ``FOR UPDATE SKIP LOCKED`` + lease 推进，终态不被租约/重试覆盖。
+
+    ``window_deadline`` 在入队时固定（主窗口当日 23:00 / 补拉窗口次日
+    08:50），不随后续触发延长；过窗由窗口关闭扫描收敛为 ``EMPTY`` 或
+    ``EXHAUSTED``。
+    """
+
+    __tablename__ = "settlement_fetch_jobs"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    # 账号删除即级联删除作业：结算单不再有归属账号，绝不写 account_id=NULL 新行。
+    account_id: Mapped[int] = mapped_column(
+        ForeignKey("trade_accounts.id", ondelete="CASCADE"), nullable=False
+    )
+    # 归属交易日（CST 自然日）；与结算单内日期/柜台 TradingDay 做等值校验。
+    trading_day: Mapped[date] = mapped_column(Date, nullable=False)
+    source: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="ctp", server_default="ctp"
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="PENDING", server_default="PENDING"
+    )
+    # 登录补拉=10，定时/启动=0；越小越先 claim（ORDER BY priority DESC）。
+    priority: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=0, server_default=text("0")
+    )
+    attempts: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=0, server_default=text("0")
+    )
+    max_attempts: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=6, server_default=text("6")
+    )
+    next_attempt_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, server_default=text("now()")
+    )
+    window_deadline: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    lease_owner: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    trigger: Mapped[str] = mapped_column(
+        "trigger",
+        String(16),
+        nullable=False,
+        default="schedule",
+        server_default="schedule",
+    )
+    # 有限枚举（见 application/settlement_fetch.py::ERROR_*）；终态必须非空。
+    last_error_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # 截断到 256 字；不含原文/凭证（INV-S3-01）。
+    last_error_msg: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    settlement_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    raw_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    raw_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, server_default=text("now()")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        onupdate=utc_now,
+        server_default=text("now()"),
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "account_id",
+            "trading_day",
+            "source",
+            name="uq_settlement_fetch_jobs",
+        ),
+        CheckConstraint(
+            f"status IN ({_sql_in(SETTLEMENT_FETCH_STATUSES)})", name="status"
+        ),
+        CheckConstraint(
+            f"trigger IN ({_sql_in(SETTLEMENT_FETCH_TRIGGERS)})", name="trigger"
+        ),
+        # 登录补拉 priority=10 优先；窗口内按入队错峰的 next_attempt_at 依次 claim。
+        Index(
+            "ix_settlement_fetch_jobs_due",
+            "status",
+            text("priority DESC"),
+            "next_attempt_at",
+        ),
+    )
+
+
 # ---------------------------------------------------------------- 回测
 class BacktestRun(Base):
     """回测任务（参数快照引用，保证可复现）。"""
@@ -999,11 +1170,6 @@ ROLL_LEG_TYPES = (
     "PROTECTIVE_CANCEL",
     "PROTECTIVE_REBUILD",
 )
-
-
-def _sql_in(values: tuple[str, ...]) -> str:
-    """构造 CheckConstraint 的 IN 列表（仅用于模块内常量枚举）。"""
-    return ", ".join(f"'{value}'" for value in values)
 
 
 class RollPlan(Base):
@@ -1574,6 +1740,8 @@ __all__ = [
     "RiskEvent",
     "DailyPnl",
     "Settlement",
+    "SettlementDocument",
+    "SettlementFetchJob",
     "BacktestRun",
     "BacktestTrade",
     "AuditLog",

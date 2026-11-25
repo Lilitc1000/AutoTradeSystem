@@ -22,6 +22,7 @@ import multiprocessing
 import threading
 import time
 from collections.abc import Callable, Sequence
+from datetime import date, datetime
 from decimal import Decimal
 from queue import Empty
 from typing import Any
@@ -53,6 +54,7 @@ from .worker import (
     POSITION_DONE,
     QUERY_ERROR,
     READY,
+    SETTLEMENT_INFO,
     SUBSCRIBE_RESULT,
     TICK,
     TRADE,
@@ -115,6 +117,35 @@ def _to_field(values: dict[str, Any], field_cls: type[Any]) -> Any:
             continue
         setattr(field, key, value)
     return field
+
+
+# 结算单查询持 `_query_lock` 的最长时限。该锁同时串行资金/持仓/委托查询；
+# 30s 会让连续超时拖住对账/资金页，S3-B 收紧为 10s（work 内查询 15s 上限，
+# 网关有独立 30s task 超时兜底）。
+SETTLEMENT_QUERY_TIMEOUT_SECONDS = 10.0
+
+
+def _ctp_trading_day(value: str | date | datetime | None) -> str:
+    """TradingDay → ``YYYYMMDD``（空=柜台最近一份）；非法值抛 ValidationError。"""
+    if value is None:
+        return ""
+    if isinstance(value, datetime):
+        return value.strftime("%Y%m%d")
+    if isinstance(value, date):
+        return value.strftime("%Y%m%d")
+    text = str(value).strip()
+    if not text:
+        return ""
+    digits = text.replace("-", "").replace("/", "")
+    if len(digits) == 8 and digits.isdigit():
+        try:
+            return datetime.strptime(digits, "%Y%m%d").strftime("%Y%m%d")
+        except ValueError as exc:
+            raise ValidationError(f"TradingDay 不是合法日期：{text!r}") from exc
+    try:
+        return datetime.fromisoformat(text).strftime("%Y%m%d")
+    except ValueError as exc:
+        raise ValidationError(f"TradingDay 必须为 YYYYMMDD：{text!r}") from exc
 
 
 class CtpConfig:
@@ -1396,6 +1427,77 @@ class CtpTradeGateway(OrderPort):
         ``apply_broker_snapshot`` 完成（W2-11 复用同一入口）。
         """
         return await self.reconciliation_snapshot()
+
+    def _query_settlement_sync(
+        self, trading_day: str | date | datetime | None, *, timeout: float
+    ) -> dict[str, Any]:
+        """同步查询正式结算单（S3-A 只读通道，独立查询队列 + request_id）。
+
+        与 ``_query`` 同构，但 SETTLEMENT_INFO 是一条终态消息（worker 在
+        bIsLast 时一次性发出），因此收到即返回；status 交由上层分类
+        （ok/empty/too_large/decode_failed），柜台 ErrorID!=0 仍抛异常。
+        """
+        if not self.ready:
+            raise RuntimeError("交易会话未就绪")
+        if self._query_queue is None:
+            raise RuntimeError("交易 worker 缺少查询响应队列")
+        queue = self._query_queue
+        request_id = self._next_request_id()
+        values: dict[str, Any] = {
+            "BrokerID": self.config.broker_id,
+            "InvestorID": self.config.user_id,
+            # S3-B：job 的 DATE/ISO 在入口规范为 YYYYMMDD；char[9] 不接受 ISO。
+            "TradingDay": _ctp_trading_day(trading_day),
+        }
+        with self._query_lock:
+            self._send_cmd(
+                "query_settlement", {**values, "request_id": request_id}
+            )
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                try:
+                    item = queue.get(timeout=0.2)
+                except Empty:
+                    continue
+                if not isinstance(item, dict):
+                    continue
+                item_request = int(item.get("request_id") or 0)
+                if item_request and item_request != request_id:
+                    if len(self._query_stale) >= 100:
+                        self._query_stale.pop(0)
+                    self._query_stale.append(item)
+                    logger.warning(
+                        "收到过期结算单查询响应 request_id=%s（当前 %s）",
+                        item_request,
+                        request_id,
+                    )
+                    continue
+                kind = item.get("type")
+                if kind == QUERY_ERROR:
+                    raise RuntimeError(
+                        "柜台结算单查询失败 "
+                        f"ErrorID={item.get('error_id')} {item.get('error_msg')}"
+                    )
+                if kind == SETTLEMENT_INFO:
+                    return item
+            raise TimeoutError(
+                f"柜台结算单查询超时（{timeout:.0f}s 未收到 {SETTLEMENT_INFO}）"
+            )
+
+    async def query_settlement(
+        self,
+        trading_day: str | date | datetime | None = None,
+        *,
+        timeout: float = SETTLEMENT_QUERY_TIMEOUT_SECONDS,
+    ) -> dict[str, Any]:
+        """查询正式结算单（异步；worker 查询在独立线程，不阻塞事件循环）。
+
+        返回 worker 的 SETTLEMENT_INFO 消息（status/packets/trading_day/
+        raw_b64）；网关只做只读中转，不落库、不改订单路径。
+        """
+        return await asyncio.to_thread(
+            self._query_settlement_sync, trading_day, timeout=timeout
+        )
 
     # ---- 内部 ----
 

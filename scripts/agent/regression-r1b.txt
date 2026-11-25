@@ -26,6 +26,7 @@ tests/processes/test_strategies_router.py
 tests/processes/test_backtest_router.py
 tests/processes/test_backtest_worker.py
 tests/processes/test_settlement_equity_router.py
+tests/processes/test_settlement_detail_router.py
 tests/processes/test_market_router.py
 tests/processes/test_main_contract.py
 tests/processes/test_protective_orders_router.py
@@ -50,3 +51,7 @@ tests/processes/test_strategy_live_outbox.py
 tests/processes/test_trade_gateway_outbox.py
 tests/processes/test_outbox_api.py
 tests/processes/test_cancel_outbox.py
+tests/processes/test_trade_gateway_settlement_fetch.py
+tests/processes/test_settlement_fetcher.py
+tests/processes/test_settlement_fetch_router.py
+tests/processes/test_auth_router.py

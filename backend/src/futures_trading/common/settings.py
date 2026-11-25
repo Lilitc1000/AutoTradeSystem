@@ -140,6 +140,39 @@ class Settings(BaseSettings):
     # ORDER 的 300s，否则 gateway 离线 5 分钟就把合法撤单判 DEAD（§23.6）。
     outbox_cancel_max_age_seconds: int = 1800
 
+    # ---- 结算单自动拉取（Wave S3-B；docs/agents/settlement-fetch-design.md §5）----
+    # 单实例 fetcher + DB 租约队列；默认并发 1，避免多账号同时登录 CTP 互踢。
+    settlement_fetch_max_concurrency: int = 1
+    # 同一进程两次 CTP 会话建立的最小间隔（秒）；配合入队错峰覆盖 30+ 账号。
+    settlement_fetch_session_interval_seconds: float = 20.0
+    # 每账号每日会话尝试上限（claim 时递增）。
+    settlement_fetch_max_attempts: int = 6
+    # 短会话 worker 存活上限（秒）与租约（必须大于会话上限 + 收尾余量）。
+    settlement_fetch_session_lifetime_seconds: int = 90
+    settlement_fetch_lease_seconds: int = 120
+    # 收到 SIGTERM 后等待当前 job 的上限（秒）；超时由 lease 过期回收。
+    settlement_fetch_shutdown_grace_seconds: int = 90
+    # 启动/重启补拉的最近交易日数（默认 3；历史不回填）。
+    settlement_fetch_backfill_days: int = 3
+    # 主窗口与次日补拉窗口（CST 本地时间，`HH:MM-HH:MM`）。
+    settlement_fetch_window: str = "18:30-23:00"
+    settlement_fetch_backfill_window: str = "08:00-08:50"
+    # 重试退避序列（秒）：attempts=1 使用第一项；上限取最后一项。
+    settlement_fetch_retry_backoff_seconds: tuple[int, ...] = (
+        60,
+        120,
+        300,
+        600,
+        900,
+        1800,
+    )
+    # G 通道等待网关结果的总超时；网关心跳缺失则直接 GATEWAY_UNAVAILABLE。
+    settlement_fetch_gateway_timeout_seconds: float = 15.0
+    # claim 轮询 / G 通道结果轮询间隔。
+    settlement_fetch_poll_seconds: float = 5.0
+    # 登录补拉每次最多入队的本人账号数（不 spawn 进程、不改登录时延）。
+    settlement_fetch_login_max_accounts: int = 10
+
 
 settings = Settings()
 

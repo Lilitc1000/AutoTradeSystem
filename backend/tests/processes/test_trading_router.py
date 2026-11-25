@@ -9,8 +9,9 @@ P1 起持仓由 trades 推导——fixture 种子 Order+Trade（而非 Position 
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -1541,6 +1542,236 @@ class TestSettlementAggregateScope:
             _admin(), owner_id=9102, limit=50
         )
         assert [row["source"] for row in result["settlements"]] == ["ctp:912"]
+
+
+class TestSettlementListFilters:
+    """结算列表：日期过滤、分页、正式单优先（同账号同日隐藏自动快照）。"""
+
+    async def _seed(self, db: Database) -> None:
+        cst = ZoneInfo("Asia/Shanghai")
+
+        def day(month: int, day_of_month: int) -> datetime:
+            return datetime(2026, month, day_of_month, tzinfo=cst)
+
+        async with db.session() as session:
+            session.add_all(
+                [
+                    models.WebUser(
+                        id=9201, username="settle-owner-9201", password_hash="x", role="user"
+                    ),
+                    models.WebUser(
+                        id=9202, username="settle-owner-9202", password_hash="x", role="user"
+                    ),
+                ]
+            )
+            await session.flush()
+            session.add_all(
+                [
+                    models.TradeAccount(
+                        id=920,
+                        owner_id=9201,
+                        name="acct-920",
+                        broker_id="9999",
+                        user_id="u-920",
+                        encrypted_password="x",
+                        md_front="tcp://md",
+                        trade_front="tcp://td-920",
+                    ),
+                    # 同一 owner 的第二个账号：用于验证不同账号同日互不隐藏。
+                    models.TradeAccount(
+                        id=921,
+                        owner_id=9201,
+                        name="acct-921",
+                        broker_id="9999",
+                        user_id="u-921",
+                        encrypted_password="x",
+                        md_front="tcp://md",
+                        trade_front="tcp://td-921",
+                    ),
+                    # 他人账号：普通用户 aggregate 不得越权看到。
+                    models.TradeAccount(
+                        id=922,
+                        owner_id=9202,
+                        name="acct-922",
+                        broker_id="9999",
+                        user_id="u-922",
+                        encrypted_password="x",
+                        md_front="tcp://md",
+                        trade_front="tcp://td-922",
+                    ),
+                ]
+            )
+            await session.flush()
+            session.add_all(
+                [
+                    # 920：11-02 同时有正式单与自动快照 → 快照必须隐藏。
+                    models.Settlement(
+                        account_id=920,
+                        date=day(11, 2),
+                        source="simnow",
+                        diff_summary={"ok": True},
+                    ),
+                    models.Settlement(
+                        account_id=920,
+                        date=day(11, 2),
+                        source="ctp:920",
+                        diff_summary={"snapshot": True},
+                    ),
+                    # 920：其他日仅快照（无正式单）→ 可见。
+                    models.Settlement(
+                        account_id=920,
+                        date=day(11, 3),
+                        source="ctp:920",
+                        diff_summary={"snapshot": True},
+                    ),
+                    models.Settlement(
+                        account_id=920,
+                        date=day(11, 1),
+                        source="ctp:920",
+                        diff_summary={"snapshot": True},
+                    ),
+                    # 921：与 920 同一天只有快照 → 不因 920 的正式单被隐藏。
+                    models.Settlement(
+                        account_id=921,
+                        date=day(11, 2),
+                        source="ctp:921",
+                        diff_summary={"snapshot": True},
+                    ),
+                    models.Settlement(
+                        account_id=921,
+                        date=day(11, 3),
+                        source="broker",
+                        diff_summary={"ok": True},
+                    ),
+                    # 他人账号记录。
+                    models.Settlement(
+                        account_id=922,
+                        date=day(11, 2),
+                        source="ctp:922",
+                        diff_summary={"snapshot": True},
+                    ),
+                ]
+            )
+
+    async def test_formal_settlement_hides_same_account_snapshot(
+        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await self._seed(trading_db)
+        monkeypatch.setattr(trading_module, "database", trading_db)
+
+        result = await trading_module.list_settlements(
+            _admin(), account_id=920, limit=50
+        )
+        # 11-02 只保留正式单；同日快照被隐藏（11-01/11-03 无正式单仍可见）。
+        assert [row["source"] for row in result["settlements"]] == [
+            "ctp:920",
+            "simnow",
+            "ctp:920",
+        ]
+        assert result["total"] == 3
+        async with trading_db.session() as session:
+            from sqlalchemy import func, select
+
+            count = (
+                await session.execute(
+                    select(func.count())
+                    .select_from(models.Settlement)
+                    .where(models.Settlement.account_id == 920)
+                )
+            ).scalar_one()
+        assert count == 4  # 快照行未被删除
+
+    async def test_snapshot_visible_without_formal_and_cross_account(
+        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await self._seed(trading_db)
+        monkeypatch.setattr(trading_module, "database", trading_db)
+
+        result = await trading_module.list_settlements(
+            _admin(), account_id=921, limit=50
+        )
+        sources = {row["source"] for row in result["settlements"]}
+        # 921 同日无正式单 → 快照可见；920 的正式单不影响它。
+        assert sources == {"ctp:921", "broker"}
+
+    async def test_pagination_total_page_limit(
+        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await self._seed(trading_db)
+        monkeypatch.setattr(trading_module, "database", trading_db)
+
+        first = await trading_module.list_settlements(
+            _admin(), account_id=920, page=1, limit=2
+        )
+        assert first["total"] == 3
+        assert first["page"] == 1
+        assert first["limit"] == 2
+        assert [row["source"] for row in first["settlements"]] == ["ctp:920", "simnow"]
+
+        second = await trading_module.list_settlements(
+            _admin(), account_id=920, page=2, limit=2
+        )
+        assert second["total"] == 3
+        assert [row["source"] for row in second["settlements"]] == ["ctp:920"]
+
+    async def test_date_filter_inclusive_cst(
+        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await self._seed(trading_db)
+        monkeypatch.setattr(trading_module, "database", trading_db)
+
+        single = await trading_module.list_settlements(
+            _admin(),
+            account_id=921,
+            start_date=date(2026, 11, 2),
+            end_date=date(2026, 11, 2),
+        )
+        assert [row["source"] for row in single["settlements"]] == ["ctp:921"]
+        assert single["total"] == 1
+
+        open_end = await trading_module.list_settlements(
+            _admin(), account_id=921, start_date=date(2026, 11, 3)
+        )
+        assert [row["source"] for row in open_end["settlements"]] == ["broker"]
+
+    async def test_start_after_end_returns_422(
+        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from fastapi import HTTPException
+
+        await self._seed(trading_db)
+        monkeypatch.setattr(trading_module, "database", trading_db)
+
+        with pytest.raises(HTTPException) as exc:
+            await trading_module.list_settlements(
+                _admin(),
+                account_id=920,
+                start_date=date(2026, 11, 3),
+                end_date=date(2026, 11, 2),
+            )
+        assert exc.value.status_code == 422
+        assert "起始日期不能晚于结束日期" in str(exc.value.detail)
+
+    async def test_normal_user_aggregate_scope_unchanged_and_filtered(
+        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await self._seed(trading_db)
+        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(account_service_module, "database", trading_db)
+        user = models.WebUser(
+            id=9201, username="settle-owner-9201", password_hash="x", role="user"
+        )
+
+        result = await trading_module.list_settlements(
+            user, aggregate=True, page=1, limit=50
+        )
+        assert result["aggregate"] is True
+        assert result["scope"] == "self"
+        assert result["owner_id"] == 9201
+        # 本人两账号（920/921），不含他人 922；同日快照按正式单过滤仍生效。
+        assert result["total"] == 5
+        assert {row["account_id"] for row in result["settlements"]} == {920, 921}
+        assert "ctp:922" not in {row["source"] for row in result["settlements"]}
 
 
 class TestSettlementImportContract:

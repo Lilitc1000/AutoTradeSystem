@@ -132,6 +132,43 @@ const SETTLEMENT_RECORD = {
   imported_at: "2026-11-10T15:20:00",
 };
 
+/** Wave S2-C：详情板块 mock，避免结算 route catch-all 把详情请求误判成 404。 */
+function settlementDetailBody(id = SETTLEMENT_RECORD.id): Record<string, unknown> {
+  return {
+    ...SETTLEMENT_RECORD,
+    id,
+    sections_status: "parsed",
+    sections: {
+      funds: {
+        status: "parsed",
+        reason: null,
+        items: [{ key: "equity", label: "客户权益", value: "1010000.00" }],
+      },
+      trades: {
+        status: "parsed",
+        reason: null,
+        rows: [
+          {
+            date: "2026-11-10",
+            contract: "rb2701",
+            direction: "LONG",
+            offset: "OPEN",
+            quantity: "1",
+            price: "3000",
+            amount: "30000",
+            fee: "1.5",
+            close_pnl: null,
+          },
+        ],
+      },
+      positions: { status: "absent", reason: null, rows: null },
+    },
+    parse_warnings: [],
+    exportable: true,
+    source_kind: "formal",
+  };
+}
+
 const EQUITY_METRICS = {
   total_pnl: "12345.67",
   total_return: "0.1234",
@@ -298,6 +335,21 @@ async function installSettlementMock(page: Page): Promise<{ equityQueries: strin
     }
     if (path === "/api/trading/settlements") {
       return route.fulfill({ json: { settlements: [SETTLEMENT_RECORD], account_id: 101, aggregate: false } });
+    }
+    const exportMatch = /^\/api\/trading\/settlements\/(\d+)\/export\.csv$/.exec(path);
+    if (exportMatch) {
+      return route.fulfill({
+        status: 200,
+        headers: {
+          "Content-Type": "text/csv; charset=utf-8",
+          "Content-Disposition": `attachment; filename="settlement-${exportMatch[1]}-20261110.csv"`,
+        },
+        body: "\uFEFF板块,序号\r\n",
+      });
+    }
+    const detailMatch = /^\/api\/trading\/settlements\/(\d+)$/.exec(path);
+    if (detailMatch) {
+      return route.fulfill({ json: settlementDetailBody(Number(detailMatch[1])) });
     }
     return route.fulfill({ status: 404, json: { detail: "not mocked" } });
   });
@@ -689,6 +741,10 @@ test.describe("S-10 账号切换竞态", () => {
             aggregate: false,
           },
         });
+      }
+      const detailMatch = /^\/api\/trading\/settlements\/(\d+)$/.exec(path);
+      if (detailMatch) {
+        return route.fulfill({ json: settlementDetailBody(Number(detailMatch[1])) });
       }
       return route.fulfill({ status: 404, json: { detail: "not mocked" } });
     });

@@ -51,8 +51,17 @@ def test_parse_csv_and_snapshot_window() -> None:
     assert groups[0]["source"] == "simnow"
     assert groups[0]["positions"][0].contract == "rb2701"
     assert groups[0]["positions"][0].quantity == Decimal("2")
-    assert should_snapshot(datetime(2026, 11, 3, 7, 5, tzinfo=UTC))  # 15:05 CST
-    assert not should_snapshot(datetime(2026, 11, 3, 7, 4, tzinfo=UTC))
+    assert should_snapshot(datetime(2026, 11, 3, 7, 30, tzinfo=UTC))  # 15:30 CST
+    assert not should_snapshot(datetime(2026, 11, 3, 7, 29, tzinfo=UTC))
+
+
+def test_snapshot_window_starts_at_1530_cst() -> None:
+    """日终自动持仓快照窗口从 15:30 起（覆盖国债 15:15 收盘后回报）。"""
+    cst = ZoneInfo("Asia/Shanghai")
+    assert not should_snapshot(datetime(2026, 11, 3, 15, 0, tzinfo=cst))
+    assert not should_snapshot(datetime(2026, 11, 3, 15, 29, tzinfo=cst))
+    assert should_snapshot(datetime(2026, 11, 3, 15, 30, tzinfo=cst))
+    assert should_snapshot(datetime(2026, 11, 3, 16, 0, tzinfo=cst))
 
 
 def test_parse_csv_direction_aliases() -> None:
@@ -531,3 +540,158 @@ async def test_local_positions_uses_coalesce_owner_for_mismatched_trade(
     assert trade_owner["local_position_count"] == 1
     assert trade_owner["position_diffs"] == []
     assert trade_owner["ok"] is True
+
+
+def test_parse_ctp_exposes_seven_sections_for_document() -> None:
+    """Wave S2-A：CTP 解析结果附带固定 7 板块，供 import 写 document。"""
+    text = """日期 Date：20261021
+资金状况 Account Summary
+客户权益 Client Equity：             1000000.00
+可用资金 Fund Avail.：               900000.00
+持仓明细 Position Detail
+| 合约 | 买/卖 | 手数 | 开仓价 |
+| Instrument | B/S | Lots | Open Price |
+|rb2701|买|2|3044|
+"""
+    result = parse_ctp_settlement(text)
+    sections = result["sections"]
+    assert sections["version"] == 1
+    assert result["parse_status"] == "parsed"
+    assert sections["funds"]["status"] == "parsed"
+    assert sections["positions"]["status"] == "parsed"
+    assert sections["trades"]["status"] == "absent"
+    assert result["positions"][0].contract == "rb2701"
+    assert result["positions"][0].direction == "LONG"
+
+
+@pytest.mark.asyncio
+async def test_new_import_without_document_does_not_fabricate_raw(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """旧调用/测试不传 document 时不伪造原文；后续详情推导 legacy_missing。"""
+    monkeypatch.setattr(settlement_module, "database", db)
+    await settlement_module.import_settlement(
+        date=datetime(2026, 11, 7, 16, 0, tzinfo=UTC),
+        source="manual-no-doc",
+        account_id=None,
+        positions=[],
+    )
+    async with db.session() as session:
+        settlement = (
+            await session.execute(
+                select(models.Settlement).where(
+                    models.Settlement.source == "manual-no-doc"
+                )
+            )
+        ).scalar_one()
+        documents = (
+            await session.execute(
+                select(models.SettlementDocument).where(
+                    models.SettlementDocument.settlement_id == settlement.id
+                )
+            )
+        ).scalars().all()
+    assert documents == []
+
+
+def test_normalize_business_day_uses_cst_natural_day() -> None:
+    """表单/JSON/CSV/快照入口统一到 CST 自然日 00:00 → UTC（INV-S2-17）。"""
+    cst = ZoneInfo("Asia/Shanghai")
+    expected = datetime(2026, 11, 2, 16, 0, tzinfo=UTC)
+    # naive（表单 YYYY-MM-DD）按 CST 解释。
+    assert settlement_module.normalize_business_day(datetime(2026, 11, 3)) == expected
+    # aware 输入取 CST 自然日，丢弃时刻。
+    assert (
+        settlement_module.normalize_business_day(datetime(2026, 11, 3, 15, 30, tzinfo=cst))
+        == expected
+    )
+    # 历史 UTC 00:00 行 = CST 08:00，同属 11-03。
+    assert (
+        settlement_module.normalize_business_day(datetime(2026, 11, 3, 0, 0, tzinfo=UTC))
+        == expected
+    )
+
+
+@pytest.mark.asyncio
+async def test_form_naive_and_csv_same_cst_day_upsert_single_row(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """表单 naive 日期与 CSV 文本日期导入同一 CST 日，只落一行（INV-S2-07）。"""
+    await _seed_trade(db, account_id=401, instance_id="si-day", quantity="2")
+    monkeypatch.setattr(settlement_module, "database", db)
+    expected = datetime(2026, 11, 2, 16, 0, tzinfo=UTC)
+
+    first = await settlement_module.import_settlement(
+        date=datetime(2026, 11, 3),
+        source="broker",
+        account_id=401,
+        positions=[SettlementPosition("rb2701", "LONG", Decimal("2"))],
+    )
+    assert first["date"] == expected.isoformat()
+
+    groups = parse_settlement_csv(
+        "合约,方向,持仓量,日期\nrb2701,LONG,2,2026-11-03\n",
+        default_source="broker",
+    )
+    assert groups[0]["date"] == expected
+    for group in groups:
+        await settlement_module.import_settlement(
+            date=group["date"],
+            source=group["source"],
+            account_id=401,
+            positions=group["positions"],
+        )
+
+    async with db.session() as session:
+        rows = (
+            await session.execute(
+                select(models.Settlement).where(models.Settlement.source == "broker")
+            )
+        ).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].date == expected
+
+
+@pytest.mark.asyncio
+async def test_import_reuses_legacy_utc_midnight_row_of_same_cst_day(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """历史 UTC 00:00 行与新旧口径同属 CST 自然日时沿用旧 date，不重复插入。"""
+    await _seed_trade(db, account_id=402, instance_id="si-legacy-day", quantity="2")
+    monkeypatch.setattr(settlement_module, "database", db)
+    legacy_day = datetime(2026, 11, 3, 0, 0, tzinfo=UTC)
+    async with db.session() as session:
+        session.add(
+            models.Settlement(
+                account_id=402,
+                date=legacy_day,
+                source="broker",
+                diff_summary={"ok": True},
+                settlement_positions=[],
+            )
+        )
+
+    result = await settlement_module.import_settlement(
+        date=datetime(2026, 11, 3),  # 表单 naive = CST 11-03 00:00
+        source="broker",
+        account_id=402,
+        positions=[SettlementPosition("rb2701", "LONG", Decimal("2"))],
+    )
+
+    async with db.session() as session:
+        rows = (
+            await session.execute(
+                select(models.Settlement).where(models.Settlement.source == "broker")
+            )
+        ).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].date == legacy_day
+    assert result["date"] == legacy_day.isoformat()
+    assert rows[0].settlement_positions == [
+        {
+            "contract": "rb2701",
+            "direction": "LONG",
+            "quantity": "2",
+            "avg_price": None,
+        }
+    ]

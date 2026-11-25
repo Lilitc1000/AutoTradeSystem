@@ -11,6 +11,7 @@ from sqlalchemy import select
 from futures_trading.trading.application import equity_curve as equity_module
 from futures_trading.trading.application import settlement as settlement_module
 from futures_trading.trading.application import strategy_service
+from futures_trading.trading.application.settlement_sections import MAX_RAW_LINES
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import trading as trading_module
@@ -169,6 +170,35 @@ class TestImportAuto:
         assert missing.value.status_code == 404
         assert missing.value.detail["code"] == "ACCOUNT_NOT_FOUND"
 
+    async def test_too_large_is_422_and_writes_nothing(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """WS2-19：原文超限走 SETTLEMENT_TOO_LARGE，结算行/原文都不落库。"""
+        await _seed_accounts(db)
+        _wire(monkeypatch, db)
+        with pytest.raises(HTTPException) as exc:
+            await trading_module.import_settlement_auto_api(
+                trading_module.SettlementAutoIn(
+                    text="x\n" * (MAX_RAW_LINES + 1), account_id=92001
+                ),
+                _admin(),
+            )
+        assert exc.value.status_code == 422
+        assert exc.value.detail["code"] == "SETTLEMENT_TOO_LARGE"
+        async with db.session() as session:
+            settlements = (
+                await session.execute(
+                    select(models.Settlement).where(
+                        models.Settlement.account_id == 92001
+                    )
+                )
+            ).scalars().all()
+            documents = (
+                await session.execute(select(models.SettlementDocument))
+            ).scalars().all()
+        assert settlements == []
+        assert documents == []
+
 
 class TestEquityCurve:
     async def test_owner_can_read_and_other_user_gets_404(
@@ -211,3 +241,28 @@ class TestEquityCurve:
             )
         assert reversed_range.value.status_code == 422
         assert reversed_range.value.detail["code"] == "SETTLEMENT_DATE_RANGE"
+
+
+async def test_detail_route_does_not_shadow_equity_curve() -> None:
+    """WS2-16：``/{settlement_id}`` 必须排在 equity-curve 之后，不被路径参数遮蔽。
+
+    FastAPI 的普通路径段正则均为 ``[^/]+``，注册顺序是唯一保护；这里按
+    Starlette 顺序匹配语义断言 ``equity-curve`` 命中权益曲线路由。
+    """
+    routes = list(trading_module.router.routes)
+    paths = [getattr(route, "path", "") for route in routes]
+    equity_index = paths.index("/api/trading/settlements/equity-curve")
+    detail_index = paths.index("/api/trading/settlements/{settlement_id}")
+    export_index = paths.index(
+        "/api/trading/settlements/{settlement_id}/export.csv"
+    )
+    assert equity_index < detail_index < export_index
+
+    target = "/api/trading/settlements/equity-curve"
+    matched = next(
+        route
+        for route in routes
+        if getattr(route, "path_regex", None) is not None
+        and route.path_regex.match(target)
+    )
+    assert matched.path == "/api/trading/settlements/equity-curve"

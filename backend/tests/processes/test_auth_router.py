@@ -11,6 +11,7 @@ audit_log 且不含密码明文。
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Any
 
 import pytest
@@ -26,6 +27,22 @@ from futures_trading.trading.router import auth as auth_module
 pytestmark = pytest.mark.asyncio
 
 SEEDED_PASSWORD = "correct horse battery staple"
+
+
+@pytest.fixture(autouse=True)
+async def _stub_login_backfill(monkeypatch: pytest.MonkeyPatch):
+    """默认隔离登录补拉：不访问真实 DB/CTP；测试内可覆盖为慢/异常替身。"""
+    calls: list[int] = []
+
+    async def _noop(owner_id: int) -> int:
+        calls.append(owner_id)
+        return 0
+
+    monkeypatch.setattr(auth_module, "enqueue_login_backfill", _noop)
+    yield calls
+    pending = list(auth_module._LOGIN_BACKFILL_TASKS)  # noqa: SLF001
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
 
 
 @pytest.fixture
@@ -191,6 +208,76 @@ class TestLogin:
         assert [row.action for row in rows] == ["auth.login"]
         assert rows[0].actor == "admin"
         _assert_no_secret(rows[0].detail, SEEDED_PASSWORD)
+
+    async def test_login_schedules_backfill_for_self_without_blocking(
+        self, seeded_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """W3-16：登录 200 立即返回；补拉只对本人、后台执行、不 spawn 进程。"""
+        async with seeded_db.session() as session:
+            user = (
+                await session.execute(
+                    select(models.WebUser).where(models.WebUser.username == "admin")
+                )
+            ).scalar_one()
+            user_id = int(user.id)
+
+        started = asyncio.Event()
+        release = asyncio.Event()
+        calls: list[int] = []
+
+        async def _slow(owner_id: int) -> int:
+            calls.append(owner_id)
+            started.set()
+            await release.wait()
+            return 0
+
+        monkeypatch.setattr(auth_module, "enqueue_login_backfill", _slow)
+        began = time.perf_counter()
+        result = await auth_module.login(
+            auth_module.CredentialsIn(username="admin", password=SEEDED_PASSWORD),
+            Response(),
+        )
+        elapsed = time.perf_counter() - began
+        assert result == {"username": "admin", "role": "admin"}
+        # 入队尚未完成（release 未放行），但登录已返回。
+        assert elapsed < 0.2
+        await asyncio.wait_for(started.wait(), timeout=1)
+        assert calls == [user_id]  # 只处理本人账号
+        release.set()
+        pending = list(auth_module._LOGIN_BACKFILL_TASKS)  # noqa: SLF001
+        await asyncio.gather(*pending, return_exceptions=True)
+
+    async def test_login_backfill_failure_does_not_affect_login(
+        self, seeded_db: Database, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """W3-16：入队异常只记 warning，登录仍 200/cookie。"""
+
+        async def _boom(_owner_id: int) -> int:
+            raise RuntimeError("db down")
+
+        monkeypatch.setattr(auth_module, "enqueue_login_backfill", _boom)
+        response = Response()
+        result = await auth_module.login(
+            auth_module.CredentialsIn(username="admin", password=SEEDED_PASSWORD),
+            response,
+        )
+        assert result == {"username": "admin", "role": "admin"}
+        assert "ats_session=" in response.headers.get("set-cookie", "")
+        pending = list(auth_module._LOGIN_BACKFILL_TASKS)  # noqa: SLF001
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        assert "登录补拉入队失败" in caplog.text
+        assert "db down" in caplog.text
+
+    async def test_failed_login_does_not_schedule_backfill(
+        self, seeded_db: Database
+    ) -> None:
+        with pytest.raises(HTTPException):
+            await auth_module.login(
+                auth_module.CredentialsIn(username="admin", password="nope"),
+                Response(),
+            )
+        assert not auth_module._LOGIN_BACKFILL_TASKS  # noqa: SLF001
 
     async def test_login_wrong_password(self, seeded_db: Database) -> None:
         response = Response()

@@ -10,6 +10,8 @@ tests/application/test_reconcile_status.py
 tests/application/test_protective_orders.py
 tests/application/test_day_roll.py
 tests/application/test_settlement.py
+tests/application/test_settlement_sections.py
+tests/application/test_settlement_export.py
 tests/application/test_order_projection.py
 tests/application/test_lock_guard.py
 tests/application/test_broker_sync.py
@@ -77,3 +79,6 @@ tests/application/test_order_outbox_dispatch.py
 tests/application/test_order_outbox_dispatch_cancel.py
 
 tests/application/test_order_outbox_observability.py
+
+tests/application/test_settlement_fetched_import.py
+tests/application/test_settlement_fetch_jobs.py

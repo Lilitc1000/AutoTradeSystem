@@ -6,11 +6,18 @@
  *    数据不足显示空态/缺失提示，禁止插值或伪造；
  *  - 顶部 tabs：权益（日期范围 + 指标 + 曲线）、结算记录（列表 + 详情/对账）；
  *  - 无激活账号时不发结算/权益请求，显示空态（W3-07）；
- *  - R-17.3：本人在“当前账号 / 全部账号”间切换总视图；全部账号请求 aggregate=true
- *    且不带 account_id。普通用户的总视图只含本人现存账号（后端不返回 account_id=NULL
- *    的历史行，无 owner 快照不能安全归属）；只有 admin 全量才可能出现 account_name=null，
- *    此时按“已删除账号”展示。admin 查看他人 owner 时保持 owner_id 聚合现状，不渲染该切换；
- *  - 账号切换与日期范围请求使用序号丢弃旧响应；例行刷新静默。
+ *  - R-17.3：本人在“当前激活账号 / 全部账号 / 本人具体账号”间切换；全部账号请求
+ *    aggregate=true 且不带 account_id。普通用户的总视图只含本人现存账号（后端不返回
+ *    account_id=NULL 的历史行，无 owner 快照不能安全归属）；只有 admin 全量才可能出现
+ *    account_name=null，此时按“已删除账号”展示。admin 查看他人 owner 时保持 owner_id
+ *    聚合现状，不渲染该切换；
+ *  - 结算记录另有独立的日期范围与后端分页（page/limit）；筛选/翻页变化回到第 1 页，
+ *    切换时清空旧列表避免“新筛选 + 旧数据”错乱。权益 Tab 的日期范围与记录筛选完全分离；
+ *  - 账号切换与列表/权益请求使用序号丢弃旧响应；例行刷新静默。
+ *  - Wave S2-C：选中行按 id 拉详情板块（同样用序号丢弃快速切换的旧响应）；
+ *    详情永不展示原文，也不提供原文入口（INV-S2-16）。旧行/JSON/快照按
+ *    sections_status 显式降级；旧后端无详情端点（404）时只保留列表摘要。
+ *    导出仅 CSV（fetch→blob），无 exportable 时禁用，不伪造空文件。
  */
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
@@ -27,6 +34,7 @@ import {
   NFormItem,
   NInput,
   NModal,
+  NPagination,
   NSelect,
   NSpace,
   NSpin,
@@ -35,15 +43,21 @@ import {
   NTag,
   NTooltip,
   useMessage,
+  type SelectOption,
 } from "naive-ui";
 import {
   settlementsApi,
+  settlementCsvFilename,
   type SettlementAutoResult,
+  type SettlementDetail,
   type SettlementEquityCurve,
   type SettlementFormat,
+  type SettlementFundItem,
+  type SettlementListQuery,
   type SettlementRecord,
+  type SettlementSectionRow,
 } from "../api/settlements";
-import { errorText } from "../lib/errors";
+import { errorText, parseError } from "../lib/errors";
 import { formatFileSize, readFileText } from "../lib/fileText";
 import {
   SETTLEMENT_METRICS,
@@ -72,11 +86,18 @@ const error = ref<string | null>(null);
 const selected = ref<SettlementRecord | null>(null);
 /** 顶部 tab：权益（默认）与结算记录；导入成功后自动切到记录页看结果。 */
 const activeTab = ref<"equity" | "records">("equity");
-/** R-17.3：本人记录视图口径（当前账号 / 全部账号）；owner 只读视图忽略此值。 */
-const listScope = ref<"account" | "all">("account");
-const listScopeOptions = [
-  { label: "当前账号", value: "account" },
-  { label: "全部账号", value: "all" },
+/** 记录筛选：默认跟随当前激活账号；all=本人总视图；number=本人具体账号 id。 */
+type ListScope = "active" | "all" | number;
+const listScope = ref<ListScope>("active");
+/** 结算记录自己的日期范围（毫秒时间戳），与权益 Tab 的 rangePreset/customRange 无关。 */
+const recordRange = ref<[number, number] | null>(null);
+const page = ref(1);
+const pageSize = ref(20);
+const total = ref(0);
+const pageSizeOptions = [
+  { label: "20 条/页", value: 20 },
+  { label: "50 条/页", value: 50 },
+  { label: "100 条/页", value: 100 },
 ];
 
 const equityCurve = ref<SettlementEquityCurve | null>(null);
@@ -111,7 +132,43 @@ const noActiveAccount = computed(
 /** 全部账号视图不依赖激活账号；只有单账号视图才因无激活账号进入空态。 */
 const aggregateView = computed(() => listScope.value === "all" && !viewingOther.value);
 const showAccountName = computed(() => aggregateView.value);
-const noAccountEmpty = computed(() => noActiveAccount.value && !aggregateView.value);
+/** 当前筛选落到的单账号 id；全部账号/owner 视图为 null。 */
+const selectedAccountId = computed<number | null>(() => {
+  if (viewingOther.value || listScope.value === "all") return null;
+  if (listScope.value === "active") return accounts.activeId;
+  return listScope.value;
+});
+/** 只有“当前激活账号”视图在无激活账号时进入空态；显式选中具体账号仍可查询。 */
+const noAccountEmpty = computed(
+  () => !viewingOther.value && listScope.value === "active" && noActiveAccount.value,
+);
+/** 本人账号（admin 的 accounts 列表可能混入他人账号，筛选必须按 owner_id 收窄）。 */
+const myAccounts = computed(() => {
+  const myId = accounts.myId;
+  if (myId === null) return [];
+  return accounts.accounts.filter((item) => item.owner_id === myId);
+});
+/** 记录筛选下拉：当前激活账号 / 全部账号 / 本人具体账号（排除已单列的激活账号）。 */
+const accountOptions = computed<SelectOption[]>(() => {
+  const active = activeAccount.value;
+  const options: SelectOption[] = [
+    {
+      label: active ? `当前激活账号（${active.name}）` : "当前激活账号（未激活）",
+      value: "active",
+    },
+    { label: "全部账号", value: "all" },
+  ];
+  const mine = myAccounts.value.filter((item) => item.id !== active?.id);
+  if (mine.length) {
+    options.push({
+      type: "group",
+      key: "mine",
+      label: "本人账号",
+      children: mine.map((item) => ({ label: item.name, value: item.id })),
+    });
+  }
+  return options;
+});
 /** 权益曲线必须落到单账号：本人用激活账号，查看他人用 owner 的落点账号。 */
 const equityNoAccount = computed(() => {
   if (viewingOther.value) {
@@ -155,6 +212,320 @@ function isoDay(ts: number): string {
 
 const selectedDiff = computed(() => selected.value?.diff_summary.position_diffs ?? []);
 
+/* ---------------- 详情板块与导出（Wave S2-C） ---------------- */
+
+type SectionKey =
+  | "funds"
+  | "cash_flows"
+  | "trades"
+  | "closes"
+  | "positions"
+  | "position_summary"
+  | "delivery";
+
+interface SectionColumn {
+  key: string;
+  label: string;
+  numeric?: boolean;
+}
+
+interface VisibleSection {
+  key: SectionKey;
+  label: string;
+  derived: boolean;
+}
+
+/** 固定板块顺序与中文名，与后端 CSV §7.3 一致；absent 不渲染。 */
+const SECTION_KEYS: SectionKey[] = [
+  "funds",
+  "cash_flows",
+  "trades",
+  "closes",
+  "positions",
+  "position_summary",
+  "delivery",
+];
+const SECTION_LABELS: Record<SectionKey, string> = {
+  funds: "资金状况",
+  cash_flows: "出入金",
+  trades: "成交明细",
+  closes: "平仓明细",
+  positions: "持仓明细",
+  position_summary: "持仓汇总",
+  delivery: "交割明细",
+};
+/** 表格列只放展示字段；金额/数量/价格列右对齐 + 等宽数字。 */
+const SECTION_COLUMNS: Record<SectionKey, SectionColumn[]> = {
+  funds: [],
+  cash_flows: [
+    { key: "date", label: "日期" },
+    { key: "type", label: "类型" },
+    { key: "amount", label: "金额", numeric: true },
+  ],
+  trades: [
+    { key: "date", label: "日期" },
+    { key: "contract", label: "合约" },
+    { key: "direction", label: "方向" },
+    { key: "offset", label: "开平" },
+    { key: "quantity", label: "数量", numeric: true },
+    { key: "price", label: "成交价", numeric: true },
+    { key: "amount", label: "成交额", numeric: true },
+    { key: "fee", label: "手续费", numeric: true },
+    { key: "close_pnl", label: "平仓盈亏", numeric: true },
+  ],
+  closes: [
+    { key: "date", label: "日期" },
+    { key: "contract", label: "合约" },
+    { key: "direction", label: "方向" },
+    { key: "quantity", label: "数量", numeric: true },
+    { key: "open_price", label: "开仓价", numeric: true },
+    { key: "price", label: "成交价", numeric: true },
+    { key: "close_pnl", label: "平仓盈亏", numeric: true },
+  ],
+  positions: [
+    { key: "contract", label: "合约" },
+    { key: "direction", label: "方向" },
+    { key: "quantity", label: "数量", numeric: true },
+    { key: "avg_price", label: "均价", numeric: true },
+    { key: "settle_price", label: "结算价", numeric: true },
+    { key: "margin", label: "保证金", numeric: true },
+    { key: "position_pnl", label: "持仓盈亏", numeric: true },
+  ],
+  position_summary: [
+    { key: "contract", label: "合约" },
+    { key: "direction", label: "方向" },
+    { key: "quantity", label: "数量", numeric: true },
+    { key: "avg_price", label: "均价", numeric: true },
+    { key: "settle_price", label: "结算价", numeric: true },
+    { key: "margin", label: "保证金", numeric: true },
+    { key: "position_pnl", label: "持仓盈亏", numeric: true },
+  ],
+  delivery: [
+    { key: "date", label: "日期" },
+    { key: "contract", label: "合约" },
+    { key: "direction", label: "方向" },
+    { key: "quantity", label: "数量", numeric: true },
+    { key: "price", label: "价格", numeric: true },
+    { key: "amount", label: "金额", numeric: true },
+  ],
+};
+/** 未解析原因 → 面向用户的中文（后端 reason 有限枚举，不展示原文）。 */
+const SECTION_REASON_LABELS: Record<string, string> = {
+  header_unrecognized: "表头未识别，无法解析该板块",
+  row_invalid: "部分行数据非法，已跳过",
+  text_truncated: "原文内容不完整，无法解析该板块",
+  unknown_section: "存在无法识别的板块标题",
+};
+const DIRECTION_LABELS: Record<string, string> = { LONG: "多", SHORT: "空", UNKNOWN: "未知" };
+const OFFSET_LABELS: Record<string, string> = {
+  OPEN: "开仓",
+  CLOSE: "平仓",
+  CLOSE_TODAY: "平今",
+  CLOSE_YESTERDAY: "平昨",
+  UNKNOWN: "未知",
+};
+
+const detail = ref<SettlementDetail | null>(null);
+const detailLoading = ref(false);
+const detailError = ref<string | null>(null);
+/** 旧后端无详情端点 / 响应缺 sections_status：只保留列表摘要，不伪造板块。 */
+const detailLegacy = ref(false);
+const exporting = ref(false);
+const exportError = ref<string | null>(null);
+let _detailSeq = 0;
+
+const exportable = computed(() => detail.value?.exportable === true);
+/** 详情成功才显示导出入口；旧后端/404 时隐藏（不提供原文或空文件入口）。 */
+const exportVisible = computed(() => detail.value !== null);
+
+const visibleSections = computed<VisibleSection[]>(() => {
+  const sections = detail.value?.sections;
+  if (!sections) return [];
+  const out: VisibleSection[] = [];
+  for (const key of SECTION_KEYS) {
+    const section = sections[key];
+    // 只显示 parsed 且有内容；unparsed 走下方 warning，absent 不显示。
+    if (!section || section.status !== "parsed") continue;
+    if (!_sectionHasContent(key)) continue;
+    const derived =
+      key === "positions" &&
+      "derived_from" in section &&
+      section.derived_from === "settlement_positions";
+    out.push({
+      key,
+      label: derived ? `${SECTION_LABELS[key]}（来自导入留档）` : SECTION_LABELS[key],
+      derived,
+    });
+  }
+  return out;
+});
+
+/** unparsed 板块 + 中文原因；不展示空表冒充解析成功。 */
+const unparsedSections = computed<{ key: SectionKey; label: string; reason: string }[]>(() => {
+  const sections = detail.value?.sections;
+  if (!sections) return [];
+  const out: { key: SectionKey; label: string; reason: string }[] = [];
+  for (const key of SECTION_KEYS) {
+    const section = sections[key];
+    if (!section || section.status !== "unparsed") continue;
+    out.push({
+      key,
+      label: SECTION_LABELS[key],
+      reason: section.reason ? sectionReasonText(section.reason) : "原因未知",
+    });
+  }
+  return out;
+});
+
+const sectionsDerived = computed(() => visibleSections.value.some((section) => section.derived));
+
+function _sectionHasContent(key: SectionKey): boolean {
+  const section = detail.value?.sections?.[key];
+  if (!section) return false;
+  if (key === "funds") {
+    const items = "items" in section ? section.items : null;
+    return Array.isArray(items) && items.length > 0;
+  }
+  const rows = "rows" in section ? section.rows : null;
+  return Array.isArray(rows) && rows.length > 0;
+}
+
+function sectionReasonText(reason: string): string {
+  return SECTION_REASON_LABELS[reason] ?? "无法解析该板块";
+}
+
+/** 空值统一 --；绝不把 null/undefined/NaN 渲染出来。 */
+function cellText(value: unknown): string {
+  if (value === null || value === undefined) return "--";
+  const text = typeof value === "string" ? value : String(value);
+  if (!text.trim() || text === "NaN" || text === "null") return "--";
+  return text;
+}
+
+function directionText(value: unknown): string {
+  const key = String(value ?? "").trim().toUpperCase();
+  if (DIRECTION_LABELS[key]) return DIRECTION_LABELS[key];
+  if (["多", "买", "BUY", "B", "多头", "买入"].includes(key)) return "多";
+  if (["空", "卖", "SELL", "S", "空头", "卖出"].includes(key)) return "空";
+  return "未知";
+}
+
+function offsetText(value: unknown): string {
+  const key = String(value ?? "").trim().toUpperCase().replaceAll(" ", "_");
+  if (OFFSET_LABELS[key]) return OFFSET_LABELS[key];
+  if (["开", "开仓", "O"].includes(key)) return "开仓";
+  if (["平", "平仓", "C"].includes(key)) return "平仓";
+  if (["平今", "平今仓"].includes(key)) return "平今";
+  if (["平昨", "平昨仓"].includes(key)) return "平昨";
+  return "未知";
+}
+
+function tableColumns(key: SectionKey): SectionColumn[] {
+  return SECTION_COLUMNS[key];
+}
+
+function sectionRows(key: SectionKey): SettlementSectionRow[] {
+  const section = detail.value?.sections?.[key];
+  if (!section || !("rows" in section)) return [];
+  return Array.isArray(section.rows) ? section.rows : [];
+}
+
+function fundsItems(): SettlementFundItem[] {
+  const items = detail.value?.sections?.funds?.items;
+  return Array.isArray(items) ? items : [];
+}
+
+function cellValue(row: SettlementSectionRow, key: string): string {
+  const value = (row as Record<string, unknown>)[key];
+  if (key === "direction") return directionText(value);
+  if (key === "offset") return offsetText(value);
+  return cellText(value);
+}
+
+function _resetDetail(): void {
+  _detailSeq += 1;
+  detail.value = null;
+  detailLoading.value = false;
+  detailError.value = null;
+  detailLegacy.value = false;
+  exportError.value = null;
+}
+
+/** 拉取选中行详情；快速切换靠序号丢弃旧响应（与列表/权益同模板）。 */
+async function loadDetail(): Promise<void> {
+  const row = selected.value;
+  if (!row) {
+    _resetDetail();
+    return;
+  }
+  const seq = ++_detailSeq;
+  detail.value = null;
+  detailLoading.value = true;
+  detailError.value = null;
+  detailLegacy.value = false;
+  exportError.value = null;
+  try {
+    const resp = await settlementsApi.detail(row.id);
+    if (seq !== _detailSeq) return;
+    if (typeof resp.sections_status !== "string") {
+      // 旧后端没有板块契约：按历史记录降级，不把空响应当解析失败。
+      detailLegacy.value = true;
+      return;
+    }
+    detail.value = resp;
+  } catch (e) {
+    if (seq !== _detailSeq) return;
+    if (parseError(e).status === 404) {
+      // 旧后端无详情端点；真实无权同样统一 404（不泄露存在性），按历史记录处理。
+      detailLegacy.value = true;
+      detailError.value = null;
+    } else {
+      detailError.value = errorText(e, "完整板块加载失败");
+    }
+  } finally {
+    if (seq === _detailSeq) detailLoading.value = false;
+  }
+}
+
+/** 触发浏览器下载；jsdom 测试会 mock createObjectURL。 */
+function downloadBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
+
+async function exportDetailCsv(): Promise<void> {
+  const row = selected.value;
+  if (!row || exporting.value) return;
+  if (!exportable.value) {
+    message.warning("该结算单没有可导出的板块或持仓");
+    return;
+  }
+  exporting.value = true;
+  exportError.value = null;
+  try {
+    const { blob, filename } = await settlementsApi.exportCsv(row.id);
+    downloadBlob(blob, filename ?? settlementCsvFilename(row.id, row.date));
+    message.success("CSV 已开始下载");
+  } catch (e) {
+    exportError.value = errorText(e, "CSV 导出失败，请稍后重试");
+  } finally {
+    exporting.value = false;
+  }
+}
+
+// 选中记录变化才请求详情；列表刷新后同 id 的新对象不重复拉取。
+watch(
+  () => selected.value?.id ?? null,
+  () => {
+    void loadDetail();
+  },
+);
+
+
 /** W3-07：内部 source（ctp:<account_id>）映射为账号名；无映射显示友好标签。 */
 function sourceLabel(source: string): string {
   const match = /^ctp:(\d+)$/.exec(source);
@@ -176,6 +547,29 @@ function formatLabel(format: SettlementFormat): string {
 
 /* ---------------- 列表 ---------------- */
 
+/** 结算记录日期筛选（含起止，YYYY-MM-DD）；与权益 Tab 的范围状态完全独立。 */
+function recordRangeParams(): { start?: string; end?: string } {
+  if (!recordRange.value) return {};
+  return { start: isoDay(recordRange.value[0]), end: isoDay(recordRange.value[1]) };
+}
+
+/** 作废在途列表请求并清空旧数据，避免“新筛选 + 旧列表”错乱。
+ *  翻页时 total 不变，保留分页控件避免闪烁；切换筛选才清空。 */
+function _invalidateList(clearTotal = true): void {
+  _listSeq += 1;
+  records.value = [];
+  selected.value = null;
+  if (clearTotal) total.value = 0;
+  error.value = null;
+}
+
+/** 筛选（账号/日期/每页大小）变化统一回第 1 页再请求。 */
+function _resetPageAndReload(): void {
+  page.value = 1;
+  _invalidateList();
+  void refresh();
+}
+
 async function refresh(options: { selectLatest?: boolean } = {}) {
   // 与权益曲线同款序号：账号切换/连续刷新时旧响应直接丢弃（W3-07/U4）。
   const seq = ++_listSeq;
@@ -187,32 +581,38 @@ async function refresh(options: { selectLatest?: boolean } = {}) {
     records.value = [];
     selected.value = null;
     equityCurve.value = null;
+    total.value = 0;
     error.value = `交易账号加载失败：${errorText(accounts.error)}`;
     loading.value = false;
     return;
   }
-  const accountId = accounts.activeId;
+  const accountId = selectedAccountId.value;
   const ownerId = viewingOther.value ? ownerScope.ownerId : null;
   const aggregate = aggregateView.value;
-  // W3-07：本人单账号视图无激活账号不发结算请求；全部账号视图不需要 activeId；
-  // 查看他人时按 owner 聚合（只读）。
+  // W3-07：本人“当前激活账号”视图无激活账号不发结算请求；全部账号视图不需要
+  // activeId；查看他人时按 owner 聚合（只读）。显式选中具体账号不受此限制。
   if (ownerId === null && accountId === null && !aggregate) {
     records.value = [];
     selected.value = null;
     equityCurve.value = null;
+    total.value = 0;
     loading.value = false;
     return;
   }
+  const range = recordRangeParams();
+  const query: SettlementListQuery = { page: page.value, limit: pageSize.value };
+  if (ownerId !== null) query.ownerId = ownerId;
+  else if (aggregate) query.aggregate = true;
+  else if (accountId !== null) query.accountId = accountId;
+  if (range.start) query.startDate = range.start;
+  if (range.end) query.endDate = range.end;
   try {
-    const resp = await settlementsApi.list(
-      ownerId !== null
-        ? { ownerId }
-        : aggregate
-          ? { aggregate: true }
-          : { accountId: accountId as number },
-    );
+    const resp = await settlementsApi.list(query);
     if (seq !== _listSeq) return;
     records.value = resp.settlements;
+    // 旧后端/测试 mock 可能缺分页字段：按当前页条数兜底，不伪造更多页。
+    total.value = typeof resp.total === "number" ? resp.total : resp.settlements.length;
+    if (typeof resp.page === "number") page.value = resp.page;
     if (options.selectLatest) {
       selected.value = records.value[0] ?? null;
     } else if (!selected.value && records.value.length) {
@@ -225,6 +625,7 @@ async function refresh(options: { selectLatest?: boolean } = {}) {
     // 失败清空旧数据并展示错误 + 重试（W3-03）
     records.value = [];
     selected.value = null;
+    total.value = 0;
     error.value = errorText(e, "结算记录加载失败");
   } finally {
     if (seq === _listSeq) loading.value = false;
@@ -243,19 +644,55 @@ function onAccountChanged() {
   equityCurve.value = null;
   error.value = null;
   equityError.value = null;
+  // 顶栏切换激活账号后回到“当前激活账号”视图并回到第 1 页（日期/每页大小保留）。
+  listScope.value = "active";
+  page.value = 1;
+  total.value = 0;
   void refresh();
 }
 
-/** R-17.3：切换本人记录口径；旧请求序号作废，避免旧响应覆盖新视图。 */
+/** R-17.3：切换记录筛选；旧请求序号作废，避免旧响应覆盖新视图。 */
 function onListScopeChange(next: string | number | null) {
-  const value: "account" | "all" = next === "all" ? "all" : "account";
+  const value: ListScope =
+    next === "all"
+      ? "all"
+      : next === "active" || next === null
+        ? "active"
+        : typeof next === "number"
+          ? next
+          : "active";
   if (value === listScope.value) return;
   listScope.value = value;
-  _listSeq += 1;
-  records.value = [];
-  selected.value = null;
-  error.value = null;
+  _resetPageAndReload();
+}
+
+/** 结算记录日期范围：清空 = 不传 start_date/end_date。 */
+function onRecordRangeChange(value: number | [number, number] | null) {
+  const next = Array.isArray(value) ? value : null;
+  const current = recordRange.value;
+  if (
+    (next === null && current === null) ||
+    (next !== null && current !== null && next[0] === current[0] && next[1] === current[1])
+  ) {
+    return;
+  }
+  recordRange.value = next;
+  _resetPageAndReload();
+}
+
+/** 页码切换：请求后端对应页；旧响应由序号丢弃。 */
+function onPageChange(next: number) {
+  if (next === page.value) return;
+  page.value = next;
+  _invalidateList(false);
   void refresh();
+}
+
+/** 每页大小变化回到第 1 页（后端已做稳定排序，前端不自行截断）。 */
+function onPageSizeChange(next: number) {
+  if (next === pageSize.value) return;
+  pageSize.value = next;
+  _resetPageAndReload();
 }
 
 /* ---------------- 权益曲线 / 指标 ---------------- */
@@ -508,6 +945,8 @@ async function submitImport() {
     });
     importResult.value = result;
     message.success(`已导入 ${result.imported} 组，识别格式：${formatLabel(result.format)}`);
+    // 新记录按 date DESC 落在最前：回第 1 页再选中最新一条（日期筛选保留）。
+    page.value = 1;
     await refresh({ selectLatest: true });
     // 导入后用户要看的是新记录与对账结果，切到记录 tab（权益指标仍可在权益 tab 查看）。
     activeTab.value = "records";
@@ -696,16 +1135,24 @@ onUnmounted(() => {
       <n-tab-pane name="records" tab="结算记录" display-directive="show">
         <div class="layout">
           <n-card class="list-card" title="结算记录">
-            <template v-if="!viewingOther" #header-extra>
+            <div class="record-filters">
               <n-select
+                v-if="!viewingOther"
                 :value="listScope"
-                :options="listScopeOptions"
-                size="tiny"
-                style="width: 108px"
+                :options="accountOptions"
+                size="small"
                 data-testid="settlements-scope"
                 @update:value="onListScopeChange"
               />
-            </template>
+              <n-date-picker
+                :value="recordRange"
+                type="daterange"
+                size="small"
+                clearable
+                data-testid="settlements-record-range"
+                @update:value="onRecordRangeChange"
+              />
+            </div>
             <n-spin :show="loading">
               <div v-if="noAccountEmpty" class="empty-block" data-testid="no-active-account">
                 <n-empty :description="viewingOther ? '该用户暂无交易账号' : '未激活交易账号，无法查看结算记录'">
@@ -747,6 +1194,26 @@ onUnmounted(() => {
                 </div>
                 <div class="record-meta">导入 {{ fmtTime(row.imported_at) }}</div>
               </div>
+              <div v-if="total > 0" class="record-footer">
+                <span class="pager-total num" data-testid="settlements-total">共 {{ total }} 条</span>
+                <n-pagination
+                  size="small"
+                  :page="page"
+                  :page-size="pageSize"
+                  :item-count="total"
+                  :page-slot="3"
+                  data-testid="settlements-pagination"
+                  @update:page="onPageChange"
+                />
+                <n-select
+                  :value="pageSize"
+                  :options="pageSizeOptions"
+                  size="tiny"
+                  style="width: 104px"
+                  data-testid="settlements-page-size"
+                  @update:value="onPageSizeChange"
+                />
+              </div>
             </n-spin>
           </n-card>
 
@@ -764,10 +1231,41 @@ onUnmounted(() => {
                     导入时间 {{ fmtTime(selected.imported_at) }}
                   </div>
                 </div>
-                <n-tag :bordered="false" :type="selected.diff_summary.ok ? 'success' : 'error'">
-                  {{ selected.diff_summary.ok ? "对账通过" : "存在差异" }}
-                </n-tag>
+                <n-space :size="8" align="center">
+                  <n-button
+                    v-if="exportVisible"
+                    size="small"
+                    data-testid="settlement-export"
+                    :loading="exporting"
+                    :disabled="!exportable"
+                    :title="exportable ? '下载 CSV（UTF-8 BOM · 17 列中文表头）' : '该结算单没有可导出的板块或持仓'"
+                    @click="exportDetailCsv"
+                  >
+                    导出 CSV
+                  </n-button>
+                  <n-tag :bordered="false" :type="selected.diff_summary.ok ? 'success' : 'error'">
+                    {{ selected.diff_summary.ok ? "对账通过" : "存在差异" }}
+                  </n-tag>
+                </n-space>
               </div>
+
+              <div
+                v-if="exportVisible && !exportable"
+                class="muted export-hint"
+                data-testid="settlement-export-hint"
+              >
+                无可导出内容
+              </div>
+
+              <n-alert
+                v-if="exportError"
+                type="error"
+                :bordered="false"
+                class="page-alert"
+                data-testid="settlement-export-error"
+              >
+                {{ exportError }}
+              </n-alert>
 
               <n-collapse class="detail-collapse">
                 <n-collapse-item title="结算详情（对账差异 / 资金）" name="detail">
@@ -793,6 +1291,163 @@ onUnmounted(() => {
                   <n-empty v-else description="本地持仓与结算持仓一致" />
                 </n-collapse-item>
               </n-collapse>
+
+              <!-- Wave S2-C：结构化板块。只展示 parsed 且有内容的板块；旧行/快照显式降级。 -->
+              <div class="sections" data-testid="settlement-sections">
+                <n-spin :show="detailLoading">
+                  <div
+                    v-if="detailLoading"
+                    class="muted section-loading"
+                    data-testid="settlement-sections-loading"
+                  >
+                    加载完整板块…
+                  </div>
+                  <n-alert
+                    v-if="detailError"
+                    type="error"
+                    :bordered="false"
+                    class="page-alert"
+                    data-testid="settlement-detail-error"
+                  >
+                    <div class="alert-row">
+                      <span>完整板块加载失败：{{ detailError }}</span>
+                      <n-button size="tiny" tertiary data-testid="settlement-detail-retry" @click="loadDetail">
+                        重试
+                      </n-button>
+                    </div>
+                  </n-alert>
+                  <n-alert
+                    v-else-if="detailLegacy"
+                    type="info"
+                    :bordered="false"
+                    class="page-alert"
+                    data-testid="settlement-detail-legacy"
+                  >
+                    历史记录仅保留对账摘要，无完整板块。
+                  </n-alert>
+                  <template v-else-if="detail">
+                    <n-alert
+                      v-if="detail.sections_status === 'legacy_missing'"
+                      type="info"
+                      :bordered="false"
+                      class="page-alert"
+                      data-testid="settlement-sections-legacy"
+                    >
+                      历史记录仅保留对账摘要，无完整板块。
+                    </n-alert>
+                    <n-alert
+                      v-if="detail.sections_status === 'raw_missing'"
+                      type="warning"
+                      :bordered="false"
+                      class="page-alert"
+                      data-testid="settlement-sections-raw-missing"
+                    >
+                      原始结算单未留存（JSON 归一化导入），无法展示完整板块；以下为导入时归一化的结构化数据。
+                    </n-alert>
+                    <n-alert
+                      v-if="detail.sections_status === 'snapshot_only'"
+                      type="warning"
+                      :bordered="false"
+                      class="page-alert"
+                      data-testid="settlement-sections-snapshot"
+                    >
+                      该记录来自自动快照，未保留原文；以下为导入时归一化的结构化数据。
+                    </n-alert>
+                    <n-alert
+                      v-if="detail.sections_status === 'partial'"
+                      type="warning"
+                      :bordered="false"
+                      class="page-alert"
+                      data-testid="settlement-sections-partial"
+                    >
+                      部分板块未能解析，已解析板块照常展示；未解析原因见下。
+                    </n-alert>
+                    <n-alert
+                      v-for="warning in unparsedSections"
+                      :key="warning.key"
+                      type="warning"
+                      :bordered="false"
+                      class="page-alert"
+                      :data-testid="`settlement-unparsed-${warning.key}`"
+                    >
+                      {{ warning.label }}未能解析：{{ warning.reason }}
+                    </n-alert>
+                    <div
+                      v-if="sectionsDerived"
+                      class="muted derived-note"
+                      data-testid="settlement-derived-note"
+                    >
+                      持仓明细（来自导入留档）：仅用于展示与导出，不代表本次对账口径。
+                    </div>
+
+                    <n-collapse
+                      v-if="visibleSections.length"
+                      :key="detail.id"
+                      class="section-collapse"
+                      display-directive="show"
+                      :default-expanded-names="visibleSections.length ? [visibleSections[0].key] : []"
+                    >
+                      <n-collapse-item
+                        v-for="section in visibleSections"
+                        :key="section.key"
+                        :name="section.key"
+                        :title="section.label"
+                        :data-testid="`settlement-section-${section.key}`"
+                      >
+                        <div class="section-table-wrap">
+                          <table v-if="section.key === 'funds'" class="section-table">
+                            <thead>
+                              <tr>
+                                <th>项目</th>
+                                <th class="numeric">金额</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              <tr
+                                v-for="(item, index) in fundsItems()"
+                                :key="`${item.key ?? item.label ?? 'item'}-${index}`"
+                              >
+                                <td>{{ cellText(item.label) }}</td>
+                                <td class="numeric num">{{ cellText(item.value) }}</td>
+                              </tr>
+                            </tbody>
+                          </table>
+                          <table v-else class="section-table">
+                            <thead>
+                              <tr>
+                                <th
+                                  v-for="column in tableColumns(section.key)"
+                                  :key="column.key"
+                                  :class="{ numeric: column.numeric }"
+                                >
+                                  {{ column.label }}
+                                </th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              <tr v-for="(row, index) in sectionRows(section.key)" :key="index">
+                                <td
+                                  v-for="column in tableColumns(section.key)"
+                                  :key="column.key"
+                                  :class="{ numeric: column.numeric, num: column.numeric }"
+                                >
+                                  {{ cellValue(row, column.key) }}
+                                </td>
+                              </tr>
+                            </tbody>
+                          </table>
+                        </div>
+                      </n-collapse-item>
+                    </n-collapse>
+                    <n-empty
+                      v-else
+                      class="section-empty"
+                      description="暂无可展示的结构化板块"
+                      data-testid="settlement-sections-empty"
+                    />
+                  </template>
+                </n-spin>
+              </div>
             </template>
           </n-card>
         </div>
@@ -916,6 +1571,10 @@ onUnmounted(() => {
 .record { padding: 9px 10px; border-radius: 8px; cursor: pointer; border: 1px solid transparent; margin-bottom: 4px; }
 .record:hover { background: var(--bg-hover); }
 .record.active { background: var(--accent-soft); border-color: var(--accent); }
+.record-filters { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.record-filters :deep(.n-date-picker) { width: 100%; }
+.record-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
+.pager-total { margin-right: auto; font-size: 11px; color: var(--text-tertiary); }
 .record-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; }
 .record-meta { margin-top: 3px; font-size: 11px; color: var(--text-tertiary); }
 .detail-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 12px; }
@@ -936,6 +1595,26 @@ onUnmounted(() => {
 .equity-dom { width: 100%; height: 260px; }
 .chart-empty { padding: 28px 0; }
 .detail-collapse { margin-top: 18px; }
+.sections { margin-top: 10px; }
+.section-collapse { margin-top: 4px; }
+.section-empty { padding: 20px 0; }
+.section-loading { padding: 16px 0; }
+.derived-note { margin: -2px 0 8px; }
+.export-hint { font-size: 11px; }
+.section-table-wrap {
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.section-table { width: 100%; min-width: 480px; border-collapse: collapse; font-size: 12px; }
+.section-table th,
+.section-table td { padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; text-align: left; }
+.section-table th { position: sticky; top: 0; z-index: 1; background: var(--bg-surface-2); color: var(--text-tertiary); font-weight: 500; }
+.section-table td.numeric,
+.section-table th.numeric { text-align: right; }
+.section-table tbody tr:last-child td { border-bottom: none; }
+.section-table tbody tr:hover { background: var(--bg-hover); }
 .cash-list { display: flex; flex-wrap: wrap; gap: 8px; }
 .cash-item { padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; }
 .diff-list { border-top: 1px solid var(--border); }

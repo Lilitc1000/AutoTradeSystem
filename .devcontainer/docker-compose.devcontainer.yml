@@ -142,6 +142,36 @@ services:
       - "python3"
       - "src/futures_trading/processes/maintenance.py"
 
+  # Wave S3-B：结算单自动拉取（单实例 fetcher + DB 租约队列）。
+  # 只做作业编排：active/retained 账号复用 trade_gateway 现有会话（G 通道），
+  # 非 active/retained 才在非交易时段起短生命周期 td worker（D 通道）。
+  # 凭证只在 worker 内存中使用；缺失 SETTINGS_ENCRYPTION_KEY 时进程拒绝启动。
+  settlement_fetcher:
+    image: devcontainer-app:latest
+    logging: *default-logging
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    env_file: [.env]
+    environment:
+      - TZ=Asia/Shanghai
+      - PYTHONPATH=src
+      - DATABASE_URL=postgresql+asyncpg://autotrade:${POSTGRES_PASSWORD}@db:5432/autotrade
+      - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
+    working_dir: /workspace/backend
+    volumes:
+      - ..:/workspace:delegated
+    user: "1000:1000"
+    # 等待当前 job（会话上限 90s + 导入收尾）；超时由 lease 过期回收。
+    stop_grace_period: 120s
+    command:
+      - "python3"
+      - "-m"
+      - "futures_trading.processes.settlement_fetcher"
+
   backtest_worker:
     image: devcontainer-app:latest
     logging: *default-logging

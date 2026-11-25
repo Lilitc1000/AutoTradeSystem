@@ -111,6 +111,7 @@ def _install_fake_trader(monkeypatch: pytest.MonkeyPatch) -> None:
         "CThostFtdcInputOrderField",
         "CThostFtdcQryInvestorPositionField",
         "CThostFtdcQryOrderField",
+        "CThostFtdcQrySettlementInfoField",
         "CThostFtdcQryTradeField",
         "CThostFtdcQryTradingAccountField",
         "CThostFtdcReqAuthenticateField",

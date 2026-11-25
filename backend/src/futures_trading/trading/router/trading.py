@@ -21,17 +21,21 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Annotated, Any
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, HTTPException, Query
+import redis.asyncio as redis
+from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import aliased
 
 from ...common.instrument_registry import get_instrument, known_symbols
 from ...common.settings import settings
 from ...common.types import ZERO, Price, Quantity
+from ..application import settlement_fetch as settlement_fetch_jobs
 from ..application.account_environment import effective_environment
 from ..application.account_service import AccountService
 from ..application.broker_snapshot import read_broker_position_snapshot
@@ -55,10 +59,19 @@ from ..application.projections import (
 from ..application.reconcile_status import ReconcileFailureClass
 from ..application.settlement import (
     SettlementPosition,
+    SettlementTooLargeError,
+    build_ctp_document,
+    build_document,
     import_settlement,
     parse_ctp_settlement,
     parse_settlement_auto,
     parse_settlement_csv,
+)
+from ..application.settlement_export import (
+    SettlementExportEmptyError,
+    build_detail_sections,
+    build_settlement_csv,
+    has_exportable_rows,
 )
 from ..application.strategy_service import record_audit
 from ..domain.model.order import Direction, Offset, PriceType
@@ -71,11 +84,14 @@ from ..infrastructure.messaging.bus_order_port import command_to_payload
 from ..infrastructure.parquet_store import load_bars_df
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import (
+    SETTLEMENT_FETCH_STATUSES,
     AuditLog,
     DailyPnl,
     Order,
     OrderAmendIntent,
     Settlement,
+    SettlementDocument,
+    SettlementFetchJob,
     Signal,
     StrategyInstance,
     Trade,
@@ -86,6 +102,7 @@ from .auth import CurrentUser
 
 router = APIRouter(prefix="/api/trading", tags=["trading"])
 logger = logging.getLogger(__name__)
+_CST = ZoneInfo("Asia/Shanghai")
 
 
 def _fmt(value: Decimal | None) -> str | None:
@@ -1973,6 +1990,14 @@ async def import_settlement_file(payload: SettlementImportIn, user: CurrentUser)
         )
         for item in payload.positions
     ]
+    if not positions and payload.equity is None and not payload.cash:
+        # INV-S2-06：整体无资金且无持仓不落结算行、不落 document。
+        raise _api_error(
+            422,
+            "SETTLEMENT_FORMAT_UNRECOGNIZED",
+            "结算单未识别到资金或持仓",
+            account_id=payload.account_id,
+        )
     await _ensure_account_exists(payload.account_id)
     result = await import_settlement(
         date=payload.date,
@@ -1981,6 +2006,12 @@ async def import_settlement_file(payload: SettlementImportIn, user: CurrentUser)
         positions=positions,
         equity=payload.equity,
         cash=payload.cash,
+        document=build_document(
+            positions=positions,
+            equity=payload.equity,
+            cash=payload.cash,
+            parse_status="raw_missing",
+        ),
     )
     await record_audit(
         "settlement.import",
@@ -2002,6 +2033,10 @@ async def import_settlement_ctp(payload: SettlementCtpIn, user: CurrentUser) -> 
         raise HTTPException(status_code=403, detail="仅管理员可导入结算单")
     try:
         parsed = parse_ctp_settlement(payload.text)
+    except SettlementTooLargeError as exc:
+        raise _api_error(
+            422, "SETTLEMENT_TOO_LARGE", str(exc), account_id=payload.account_id
+        ) from exc
     except (ValueError, ArithmeticError) as exc:
         raise HTTPException(status_code=422, detail=f"CTP 结算单解析失败：{exc}") from exc
     if parsed["equity"] is None and not parsed["positions"]:
@@ -2014,6 +2049,7 @@ async def import_settlement_ctp(payload: SettlementCtpIn, user: CurrentUser) -> 
         positions=parsed["positions"],
         equity=parsed["equity"],
         cash=parsed["cash"],
+        document=build_ctp_document(payload.text, parsed),
     )
     await record_audit(
         "settlement.import",
@@ -2038,6 +2074,10 @@ async def import_settlement_csv(payload: SettlementCsvIn, user: CurrentUser) -> 
         groups = parse_settlement_csv(
             payload.text, default_date=payload.date, default_source=payload.source
         )
+    except SettlementTooLargeError as exc:
+        raise _api_error(
+            422, "SETTLEMENT_TOO_LARGE", str(exc), account_id=payload.account_id
+        ) from exc
     except (ValueError, ArithmeticError) as exc:
         raise HTTPException(status_code=422, detail=f"结算 CSV 解析失败：{exc}") from exc
     if not groups:
@@ -2051,6 +2091,13 @@ async def import_settlement_csv(payload: SettlementCsvIn, user: CurrentUser) -> 
             account_id=payload.account_id,
             positions=group["positions"],
             equity=group.get("equity"),
+            document=build_document(
+                positions=group["positions"],
+                equity=group.get("equity"),
+                raw_format="csv",
+                raw_text=payload.text,
+                parse_status="parsed",
+            ),
         )
         results.append(result)
         await record_audit(
@@ -2082,20 +2129,56 @@ async def _account_name_map(session: Any, account_ids: set[int]) -> dict[int, st
     return {int(account_id): str(name) for account_id, name in rows.all()}
 
 
+def _cst_date_start(day: date) -> datetime:
+    """Asia/Shanghai 自然日 00:00 → UTC 时刻。
+
+    ``settlements.date`` 以带时区的时间戳存储（导入时按 CST 自然日 00:00
+    规范后转 UTC 落库），因此日期过滤不能拿 ``date`` 直接与 UTC naive 值
+    比较：必须把北京自然日的起止先转成同一时区口径的绝对时刻。
+    """
+    return datetime(day.year, day.month, day.day, tzinfo=_CST).astimezone(UTC)
+
+
+def _cst_day_expr(column: Any) -> Any:
+    """timestamptz 列 → Asia/Shanghai 自然日（SQL 下推）。
+
+    同账号同日判定不能用时间戳精确相等：历史行可能落在 UTC 00:00，新行落在
+    CST 00:00 → UTC 前一日 16:00，两者其实是同一个 CST 自然日。统一按
+    ``date(timezone('Asia/Shanghai', date))`` 比较，兼顾新旧数据（INV-S2-10）。
+    """
+    return func.date(func.timezone("Asia/Shanghai", column))
+
+
+def _business_date(value: datetime) -> date:
+    """DB 时间戳 → Asia/Shanghai 自然日（naive 按 UTC 兼容历史）。"""
+    moment = value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    return moment.astimezone(_CST).date()
+
+
 @router.get("/settlements")
 async def list_settlements(
     user: CurrentUser,
     account_id: int | None = None,
     owner_id: int | None = None,
     aggregate: bool = False,
-    limit: int = Query(default=50, ge=1, le=200),
+    start_date: date | None = None,
+    end_date: date | None = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> dict[str, object]:
     """结算单列表；P2-01 默认只查当前用户自有账号（显式全量才含 NULL 归属行）。
 
     R-17.3：普通用户 ``aggregate=true``（不传 ``account_id``）是**本人全部账号**
     总视图——含已停用/历史账号，但绝不扩到他人；管理员 ``aggregate=true`` 仍是
     全量，``owner_id`` 仍按 owner 聚合。
+
+    本批新增：``start_date``/``end_date`` 按 Asia/Shanghai 交易日自然日过滤
+    （含起止），``page`` + ``limit`` 分页，``total`` 为过滤后总数；排序固定
+    ``date DESC, imported_at DESC, id DESC``。同账号同日存在正式结算单
+    （``source NOT LIKE 'ctp:%'``）时，隐藏自动持仓快照行（不删数据）。
     """
+    if start_date is not None and end_date is not None and start_date > end_date:
+        raise HTTPException(status_code=422, detail="起始日期不能晚于结束日期")
     is_admin = _is_admin(user)
     if not is_admin and (owner_id is not None or aggregate):
         # 普通用户不能跨 owner 查询；aggregate 只允许“本人总视图”。
@@ -2123,12 +2206,48 @@ async def list_settlements(
             db=database,
         )
     account_ids = scope["account_ids"]
+    # 用别名区分“外层待返回行”与“同账号同日的正式单存在性”子查询。
+    row_alias = aliased(Settlement)
+    formal = aliased(Settlement)
+    formal_exists = (
+        select(formal.id)
+        .where(
+            formal.account_id.is_not_distinct_from(row_alias.account_id),
+            _cst_day_expr(formal.date) == _cst_day_expr(row_alias.date),
+            ~formal.source.like("ctp:%"),
+        )
+        .exists()
+    )
+    filters: list[Any] = [
+        # 自动快照 = source LIKE 'ctp:%'；同账号同日有正式单时整行不返回。
+        ~and_(row_alias.source.like("ctp:%"), formal_exists)
+    ]
+    if account_ids is not None:
+        # 非显式全量时只返回范围内账号；历史 NULL 归属行不返回（不猜归属）。
+        filters.append(row_alias.account_id.in_(account_ids))
+    if start_date is not None:
+        filters.append(row_alias.date >= _cst_date_start(start_date))
+    if end_date is not None:
+        filters.append(
+            row_alias.date < _cst_date_start(end_date + timedelta(days=1))
+        )
     async with _session() as session:
-        stmt = select(Settlement)
-        if account_ids is not None:
-            # 非显式全量时只返回范围内账号；历史 NULL 归属行不返回（不猜归属）。
-            stmt = stmt.where(Settlement.account_id.in_(account_ids))
-        stmt = stmt.order_by(Settlement.date.desc()).limit(limit)
+        total = (
+            await session.execute(
+                select(func.count()).select_from(row_alias).where(*filters)
+            )
+        ).scalar_one()
+        stmt = (
+            select(row_alias)
+            .where(*filters)
+            .order_by(
+                row_alias.date.desc(),
+                row_alias.imported_at.desc(),
+                row_alias.id.desc(),
+            )
+            .offset((page - 1) * limit)
+            .limit(limit)
+        )
         rows = (await session.execute(stmt)).scalars().all()
         names = await _account_name_map(
             session,
@@ -2151,6 +2270,9 @@ async def list_settlements(
         "owner_id": scope["owner_id"],
         "scope": scope["scope"],
         "aggregate": scope["aggregate"],
+        "total": total,
+        "page": page,
+        "limit": limit,
     }
 
 
@@ -2186,6 +2308,13 @@ async def import_settlement_auto_api(
             default_date=payload.date,
             default_source=payload.source,
         )
+    except SettlementTooLargeError as exc:
+        raise _api_error(
+            422,
+            "SETTLEMENT_TOO_LARGE",
+            str(exc),
+            account_id=payload.account_id,
+        ) from exc
     except (ValueError, ArithmeticError) as exc:
         raise _api_error(
             422,
@@ -2210,6 +2339,7 @@ async def import_settlement_auto_api(
             positions=parsed["positions"],
             equity=parsed["equity"],
             cash=parsed["cash"],
+            document=build_ctp_document(payload.text, parsed),
         )
         results.append(result)
         await record_audit(
@@ -2231,6 +2361,13 @@ async def import_settlement_auto_api(
                 account_id=payload.account_id,
                 positions=group["positions"],
                 equity=group.get("equity"),
+                document=build_document(
+                    positions=group["positions"],
+                    equity=group.get("equity"),
+                    raw_format="csv",
+                    raw_text=payload.text,
+                    parse_status="parsed",
+                ),
             )
             results.append(result)
             await record_audit(
@@ -2297,6 +2434,342 @@ async def settlement_equity_curve(
             end=end_day.isoformat(),
         )
     return await build_equity_curve(account_id, start=start_day, end=end_day)
+
+
+# 结算单拉取观测（Wave S3-C）：admin-only，白名单字段，不含原文/凭证/PII。
+_SETTLEMENT_FETCH_JOB_FIELDS: tuple[str, ...] = (
+    "account_id",
+    "trading_day",
+    "source",
+    "status",
+    "attempts",
+    "next_attempt_at",
+    "last_error_code",
+    "last_error_msg",
+    "settlement_id",
+    "raw_bytes",
+    "created_at",
+    "updated_at",
+)
+_SETTLEMENT_FETCH_JOB_STATUSES = frozenset(SETTLEMENT_FETCH_STATUSES)
+_SETTLEMENT_FETCH_ERROR_MSG_LIMIT = 256
+
+
+def _require_admin(user: CurrentUser, action: str) -> None:
+    """观测接口统一 admin 门禁（普通用户 403）。"""
+    if not _is_admin(user):
+        raise _api_error(403, "ADMIN_REQUIRED", f"仅管理员可{action}")
+
+
+async def _settlement_fetcher_heartbeat() -> dict[str, Any]:
+    """读 fetcher 心跳（Redis ``proc:settlement_fetcher:hb``，只读）。
+
+    只返回存活状态/最近时间/年龄，不含账号、凭证或原文；Redis 不可用时
+    降级为 ``alive=false`` + ``error=redis_unavailable``，不让观测接口 500。
+    """
+    key = f"{settings.redis_key_prefix}:proc:settlement_fetcher:hb"
+    try:
+        client = redis.from_url(settings.redis_url, decode_responses=True)
+        try:
+            value = await client.get(key)
+        finally:
+            await client.aclose()
+    except Exception as exc:  # noqa: BLE001 - 观测接口不因 Redis 故障失败
+        logger.warning("读取结算单 fetcher 心跳失败: %s", exc)
+        return {
+            "alive": False,
+            "last_seen_at": None,
+            "age_seconds": None,
+            "error": "redis_unavailable",
+        }
+    if not value:
+        return {"alive": False, "last_seen_at": None, "age_seconds": None}
+    try:
+        seen = datetime.fromisoformat(str(value))
+    except ValueError:
+        return {"alive": True, "last_seen_at": str(value), "age_seconds": None}
+    if seen.tzinfo is None:
+        seen = seen.replace(tzinfo=UTC)
+    age = max(0, int((datetime.now(UTC) - seen).total_seconds()))
+    return {"alive": True, "last_seen_at": seen.isoformat(), "age_seconds": age}
+
+
+@router.get("/settlements/fetch/summary")
+async def settlement_fetch_summary(user: CurrentUser) -> dict[str, Any]:
+    """结算单自动拉取摘要（admin-only；W3-17）。
+
+    计数/成功率来自 ``settlement_fetch.summarize``；fetcher 心跳来自 Redis。
+    **绝不返回**原文、凭证、客户号或账号 PII（INV-S3-01）。
+    """
+    _require_admin(user, "查看结算单拉取摘要")
+    summary = await settlement_fetch_jobs.summarize()
+    summary["fetcher_heartbeat"] = await _settlement_fetcher_heartbeat()
+    return summary
+
+
+@router.get("/settlements/fetch/jobs")
+async def settlement_fetch_jobs_list(
+    user: CurrentUser,
+    status: str | None = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> dict[str, Any]:
+    """结算单拉取作业分页（admin-only；W3-17）。
+
+    ``status`` 只接受合法状态枚举（大小写不敏感），非法值 422；响应字段是
+    严格白名单——不含租约、hash、trigger，也不含原文/凭证/PII；
+    ``last_error_msg`` 再次截断 256 字（DB 层已截断，防未来写入放大）。
+    """
+    _require_admin(user, "查看结算单拉取作业")
+    if status is not None:
+        normalized = status.strip().upper()
+        if normalized not in _SETTLEMENT_FETCH_JOB_STATUSES:
+            raise _api_error(
+                422,
+                "SETTLEMENT_FETCH_STATUS_INVALID",
+                f"未知作业状态：{status}",
+                status=status,
+            )
+        status = normalized
+    async with _session() as session:
+        filters: list[Any] = []
+        if status is not None:
+            filters.append(SettlementFetchJob.status == status)
+        count_stmt = select(func.count()).select_from(SettlementFetchJob)
+        if filters:
+            count_stmt = count_stmt.where(*filters)
+        total = (await session.execute(count_stmt)).scalar_one()
+        rows = (
+            (
+                await session.execute(
+                    select(SettlementFetchJob)
+                    .where(*filters)
+                    .order_by(
+                        SettlementFetchJob.updated_at.desc(),
+                        SettlementFetchJob.id.desc(),
+                    )
+                    .offset((page - 1) * limit)
+                    .limit(limit)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        item: dict[str, Any] = {}
+        for field in _SETTLEMENT_FETCH_JOB_FIELDS:
+            value = getattr(row, field)
+            if isinstance(value, (date, datetime)):
+                value = value.isoformat()
+            elif field == "last_error_msg" and isinstance(value, str):
+                value = value[:_SETTLEMENT_FETCH_ERROR_MSG_LIMIT]
+            item[field] = value
+        items.append(item)
+    return {
+        "jobs": items,
+        "total": total,
+        "page": page,
+        "limit": limit,
+        "status": status,
+    }
+
+
+# 详情只返回结算行白名单列；新增敏感列（如未来的原文列）不得进入响应（INV-S2-01）。
+_SETTLEMENT_DETAIL_FIELDS: tuple[str, ...] = (
+    "id",
+    "account_id",
+    "date",
+    "source",
+    "diff_summary",
+    "settlement_positions",
+    "imported_at",
+)
+
+
+def _settlement_not_found(settlement_id: int) -> HTTPException:
+    """详情/导出统一不可见错误（不存在/越权/NULL 行普通用户不区分）。"""
+    return _api_error(
+        404,
+        "SETTLEMENT_NOT_FOUND",
+        f"结算单 {settlement_id} 不存在",
+        settlement_id=settlement_id,
+    )
+
+
+def _settlement_snapshot_superseded(settlement_id: int) -> HTTPException:
+    """同账号同日已有正式单：该自动快照详情/导出 404（INV-S2-10）。"""
+    return _api_error(
+        404,
+        "SETTLEMENT_SNAPSHOT_SUPERSEDED",
+        "该自动快照已被同日正式结算单取代",
+        settlement_id=settlement_id,
+    )
+
+
+def _settlement_json_value(value: object) -> object:
+    """白名单列值 → JSON 标量（Decimal 保精度、datetime ISO）。"""
+    if isinstance(value, Decimal):
+        return _fmt(value)
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return value
+
+
+def _settlement_stored_positions(value: object) -> list[dict[str, Any]] | None:
+    """``settlement_positions`` JSONB → 旧行派生展示用的持仓列表。"""
+    if not isinstance(value, list):
+        return None
+    return [dict(item) for item in value if isinstance(item, dict)]
+
+
+async def _settlement_snapshot_is_superseded(row: Settlement) -> bool:
+    """同账号同日是否存在正式单（与列表隐藏口径一致：source NOT LIKE 'ctp:%'）。
+
+    按 CST 自然日比较，不用时间戳精确相等：兼容历史 UTC 00:00 行与新
+    CST 00:00 → UTC 行（INV-S2-10）。
+    """
+    async with _session() as session:
+        formal = (
+            await session.execute(
+                select(Settlement.id)
+                .where(
+                    Settlement.account_id.is_not_distinct_from(row.account_id),
+                    _cst_day_expr(Settlement.date) == _business_date(row.date),
+                    ~Settlement.source.like("ctp:%"),
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+    return formal is not None
+
+
+async def _load_visible_settlement(
+    settlement_id: int, user: CurrentUser
+) -> tuple[Settlement, SettlementDocument | None]:
+    """加载单条结算记录并按 owner/admin 鉴权（INV-S2-09/10）。
+
+    普通用户仅本人 owner 账号；admin 任意；``account_id IS NULL`` 历史行仅
+    admin 可见。不可见统一 404，不区分“不存在/越权”。快照 superseded 只在
+    鉴权通过后判定，避免向他人泄露快照状态。
+    """
+    async with _session() as session:
+        row = await session.get(Settlement, settlement_id)
+        if row is None:
+            raise _settlement_not_found(settlement_id)
+        document = (
+            await session.execute(
+                select(SettlementDocument).where(
+                    SettlementDocument.settlement_id == row.id
+                )
+            )
+        ).scalar_one_or_none()
+    if not _is_admin(user):
+        owned = await _owned_account_ids(user)
+        if (
+            row.account_id is None
+            or owned is None
+            or int(row.account_id) not in owned
+        ):
+            raise _settlement_not_found(settlement_id)
+    if str(row.source).startswith("ctp:") and await _settlement_snapshot_is_superseded(row):
+        raise _settlement_snapshot_superseded(settlement_id)
+    return row, document
+
+
+@router.get("/settlements/{settlement_id}")
+async def get_settlement_detail(
+    settlement_id: int, user: CurrentUser
+) -> dict[str, object]:
+    """结算单详情（Wave S2-B）：结算行白名单 + 结构化板块 + 导出能力。
+
+    只返回 ``_SETTLEMENT_DETAIL_FIELDS`` 白名单列与 sections/状态字段，
+    ``raw_text/raw_format/raw_sha256`` 永不进入响应（INV-S2-01/11）。旧行无
+    document → ``legacy_missing``；有 ``settlement_positions`` 时派生持仓并标
+    ``derived_from``，其它板块不伪造（INV-S2-03）。
+    """
+    row, document = await _load_visible_settlement(settlement_id, user)
+    sections, sections_status, derived_from = build_detail_sections(
+        sections=document.sections if document is not None else None,
+        parse_status=document.parse_status if document is not None else None,
+        stored_positions=_settlement_stored_positions(row.settlement_positions),
+    )
+    payload: dict[str, object] = {
+        name: _settlement_json_value(getattr(row, name))
+        for name in _SETTLEMENT_DETAIL_FIELDS
+    }
+    payload.update(
+        {
+            "sections": sections,
+            "sections_status": sections_status,
+            "parse_warnings": (
+                list(document.parse_warnings or []) if document is not None else []
+            ),
+            "exportable": has_exportable_rows(sections),
+            "source_kind": (
+                "snapshot" if str(row.source).startswith("ctp:") else "formal"
+            ),
+            "derived_from": derived_from,
+        }
+    )
+    return payload
+
+
+def _settlement_csv_day(value: datetime) -> str:
+    """CSV 文件名日期：按 Asia/Shanghai 展示，禁止手工 +8（INV-S2-17）。"""
+    moment = value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    return moment.astimezone(_CST).strftime("%Y%m%d")
+
+
+@router.get("/settlements/{settlement_id}/export.csv")
+async def export_settlement_csv(
+    settlement_id: int, user: CurrentUser
+) -> Response:
+    """单文件 CSV 导出（Wave S2-B）：与详情同权限/同可见性。
+
+    固定 17 列中文表头、UTF-8 BOM、CRLF；先完整构建 bytes 再一次性响应，
+    构建失败抛 5xx 且不写半截文件（INV-S2-13）。无可导出内容 →
+    422 ``SETTLEMENT_EXPORT_EMPTY``。审计只记 id/行数/字节数与操作者，
+    **不含任何单元格内容**（INV-S2-15）。
+    """
+    row, document = await _load_visible_settlement(settlement_id, user)
+    sections, _, _ = build_detail_sections(
+        sections=document.sections if document is not None else None,
+        parse_status=document.parse_status if document is not None else None,
+        stored_positions=_settlement_stored_positions(row.settlement_positions),
+    )
+    try:
+        payload, rows = build_settlement_csv(sections)
+    except SettlementExportEmptyError as exc:
+        raise _api_error(
+            422,
+            "SETTLEMENT_EXPORT_EMPTY",
+            "该结算单没有可导出的板块或持仓",
+            settlement_id=settlement_id,
+        ) from exc
+    except Exception:  # noqa: BLE001 - 记录后原样抛出；框架返回 5xx，不返回半截文件
+        logger.exception("结算单 %s CSV 构建失败", settlement_id)
+        raise
+    await record_audit(
+        "settlement.export",
+        user.username,
+        {
+            "settlement_id": settlement_id,
+            "rows": rows,
+            "bytes": len(payload),
+            "actor": user.username,
+        },
+    )
+    day = row.date if isinstance(row.date, datetime) else datetime.now(UTC)
+    filename = f"settlement-{settlement_id}-{_settlement_csv_day(day)}.csv"
+    return Response(
+        content=payload,
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 _RECONCILE_STATUS_DEFAULTS: dict[str, Any] = {

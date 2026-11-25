@@ -37,6 +37,8 @@ _TABLE = "order_outbox"
 _PREVIOUS_REVISION = "c2d3e4f5a6b7"
 # O4-A 加列迁移的父版本（本表由 d3e4f5a6b7c8 创建）。
 _ORDER_OUTBOX_REVISION = "d3e4f5a6b7c8"
+# O4-A 撤单/幂等列迁移（Wave S2-A 之前的 head）。
+_ORDER_OUTBOX_CANCEL_REVISION = "e4f5a6b7c8d9"
 _TEST_USER = "order-outbox-migration-user"
 
 _INSERT_ACCOUNT = """
@@ -147,13 +149,20 @@ async def _ensure_head(url: str) -> None:
         exists = False
         # 版本若已越过建表迁移，仅 stamp 到更早版本再 upgrade 会只跑增量迁移，
         # 建表迁移（d3e4f5a6b7c8）不会重跑 → 迁移链断在“有版本无表”。
-        # 此时把版本回退到建表迁移前一版，让 d3e4 重跑建表；更早版本保持不动，
-        # 全链 upgrade 会自然重跑建表迁移（不破坏其它表的重建副作用）。
-        if current == _ORDER_OUTBOX_REVISION:
+        # 此时把版本回退到建表迁移前一版，让 d3e4 重跑建表；更早版本保持不动。
+        # 新 head（Wave S2-A settlement_documents）位于 O4-A 之后，也要一并回退，
+        # 否则 upgrade 只会新增后续表而不重建 order_outbox。
+        if current in {
+            _ORDER_OUTBOX_REVISION,
+            _ORDER_OUTBOX_CANCEL_REVISION,
+            head,
+        }:
             _alembic_ok("stamp", _PREVIOUS_REVISION, url=url)
             current = await _current_revision(url)
     if current == head and not exists:
-        _alembic_ok("downgrade", _PREVIOUS_REVISION, url=url)
+        # 直接 stamp 到建表迁移前一版，避免 downgrade 触碰后续表（如存在原文的
+        # settlement_documents 会 fail-closed）。
+        _alembic_ok("stamp", _PREVIOUS_REVISION, url=url)
     _alembic_ok("upgrade", "head", url=url)
 
 
@@ -369,7 +378,8 @@ async def test_downgrade_fail_closed_when_non_empty_then_drop_and_recreate(
     await _insert_outbox(url, account_id=account_id)
 
     # O4-A 增量迁移（加列）可回退：ORDER 行不阻止删列，版本回到建表迁移。
-    _alembic_ok("downgrade", "-1", url=url)
+    # 显式降到建表 revision，避免新 head（Wave S2-A）影响 "-1" 的落点。
+    _alembic_ok("downgrade", _ORDER_OUTBOX_REVISION, url=url)
     assert await _table_exists(url) is True
     assert await _current_revision(url) == _ORDER_OUTBOX_REVISION
 
@@ -552,10 +562,12 @@ async def test_o4a_downgrade_fail_closed_with_cancel_rows(
     account_id = await _insert_account(url)
     await _insert_cancel_outbox(url, account_id=account_id, outbox_id="ob-cancel-down")
 
+    # 先显式降掉 Wave S2-A 新表（测试库无原文），再验证 O4-A 降级被撤单行阻断。
+    _alembic_ok("downgrade", _ORDER_OUTBOX_CANCEL_REVISION, url=url)
     blocked = _alembic("downgrade", "-1", url=url)
     assert blocked.returncode != 0
     assert await _table_exists(url) is True
-    assert await _current_revision(url) == current_head()
+    assert await _current_revision(url) == _ORDER_OUTBOX_CANCEL_REVISION
 
     await _execute(url, f'DELETE FROM "{_TABLE}"')
     _alembic_ok("downgrade", "-1", url=url)
@@ -578,6 +590,7 @@ async def test_o4a_downgrade_fail_closed_with_client_request_id(
         "'req-down', now() + interval '60 seconds')",
         {"account_id": account_id},
     )
+    _alembic_ok("downgrade", _ORDER_OUTBOX_CANCEL_REVISION, url=url)
     blocked = _alembic("downgrade", "-1", url=url)
     assert blocked.returncode != 0
-    assert await _current_revision(url) == current_head()
+    assert await _current_revision(url) == _ORDER_OUTBOX_CANCEL_REVISION

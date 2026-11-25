@@ -28,7 +28,10 @@ from sqlalchemy import delete, select, update
 
 from futures_trading.common.settings import settings
 from futures_trading.trading.application.account_service import AccountService
-from futures_trading.trading.application.settlement import import_settlement
+from futures_trading.trading.application.settlement import (
+    build_document,
+    import_settlement,
+)
 from futures_trading.trading.infrastructure.persistence.database import database
 from futures_trading.trading.infrastructure.persistence.models import (
     ProtectiveOrder,
@@ -143,6 +146,12 @@ async def _seed_settlement(account: TradeAccount) -> None:
         positions=[],
         equity=Decimal("1000000"),
         cash={"Balance": Decimal("1000000")},
+        document=build_document(
+            positions=[],
+            equity=Decimal("1000000"),
+            cash={"balance": Decimal("1000000")},
+            parse_status="snapshot_only",
+        ),
     )
 
 

@@ -15,6 +15,7 @@ detail 只记用户名与结果原因，绝不记录密码明文。
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import UTC, datetime
 from typing import Annotated, Any
@@ -30,6 +31,7 @@ from ...common.security import (
     verify_password,
 )
 from ...common.settings import settings
+from ..application.settlement_fetch import enqueue_login_backfill
 from ..application.strategy_service import seed_default_strategy
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import AuditLog, WebUser
@@ -44,6 +46,24 @@ COOKIE_NAME = "ats_session"
 # 并发请求会各自看到零用户并建出多个管理员。事务级 advisory lock（与
 # user_service 的管理员保留锁 (7,1) 同表不同 key），锁随提交/回滚释放。
 _BOOTSTRAP_LOCK_KEY = (7 << 32) | 2
+
+# 登录补拉：响应发出后才执行，绝不等待 CTP/拉取；task 引用保存在模块级
+# 防止被 GC，失败只记 warning（INV-S3-12）。
+_LOGIN_BACKFILL_TASKS: set[asyncio.Task[None]] = set()
+
+
+async def _enqueue_login_backfill_safely(user_id: int) -> None:
+    try:
+        await enqueue_login_backfill(user_id)
+    except Exception as exc:  # noqa: BLE001 - 补拉入队失败不得影响登录结果
+        logger.warning("登录补拉入队失败（不影响登录，仅本人账号）：%s", exc)
+
+
+def _schedule_login_backfill(user_id: int) -> None:
+    """登录成功后 fire-and-forget 入队；不 spawn 进程、不阻塞响应。"""
+    task = asyncio.create_task(_enqueue_login_backfill_safely(int(user_id)))
+    _LOGIN_BACKFILL_TASKS.add(task)
+    task.add_done_callback(_LOGIN_BACKFILL_TASKS.discard)
 
 
 class CredentialsIn(BaseModel):
@@ -243,6 +263,8 @@ async def login(payload: CredentialsIn, response: Response) -> dict[str, Any]:
         detail = "账号已被禁用" if failure == "disabled" else "用户名或密码错误"
         raise HTTPException(status_code=401, detail=detail)
     _set_session_cookie(response, user.username, user.role, user.token_version)
+    # 登录补拉：只对本人账号做幂等入队；异步执行，不改变 200 与时延。
+    _schedule_login_backfill(int(user.id))
     return {"username": user.username, "role": user.role}
 
 

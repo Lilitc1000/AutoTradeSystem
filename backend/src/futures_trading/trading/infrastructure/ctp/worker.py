@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import base64
 import logging
 import threading
 import time
@@ -48,6 +49,10 @@ ORDER_SNAPSHOT_DONE = "order_snapshot_done"
 TRADE_SNAPSHOT = "trade_snapshot"
 TRADE_SNAPSHOT_DONE = "trade_snapshot_done"
 QUERY_ERROR = "query_error"  # 柜台查询错误（W2-08 会扩展错误码语义）
+# S3-A：正式结算单查询响应（子→父，查询响应通道）。Content 为多包 GBK 原文，
+# worker 先按到达顺序拼接 bytes，bIsLast 才发一条消息；raw_b64 仅 A 批网关
+# 结果通道短 TTL 中转，不落日志/不落库。
+SETTLEMENT_INFO = "settlement_info"
 ORDER_ERROR = "order_error"  # 报单被柜台拒绝/错误回报（含 OnRspOrderInsert/OnErrRtnOrderInsert）
 ACTION_ERROR = "action_error"  # 撤单错误回报（OnRspOrderAction/OnErrRtnOrderAction）
 # F80-C1：行情动态订阅/退订结果（子→父）。父进程据此更新 md:ctp:subs 与
@@ -62,6 +67,84 @@ AUTH_ERROR = "auth_error"
 # 4097（非服务窗口）断线后 CTP 可能不再给任何回调（318 事件），必须有兜底。
 _TD_READY_TIMEOUT = 30.0
 _WATCHDOG_POLL = 0.5
+
+# S3-A：结算单原文上限必须与 application.settlement_sections 保持一致
+# （2 MiB / 20000 行）。worker 不 import application（避免把 SQLAlchemy 等
+# 重依赖带进子进程），故在此保留同值常量；超限直接 TOO_LARGE，不传原文。
+_SETTLEMENT_MAX_BYTES = 2 * 1024 * 1024
+_SETTLEMENT_MAX_LINES = 20000
+
+# request_id -> 已到达包的原始 bytes（str 时为 latin-1 还原结果；还原失败
+# 用 None 标记）。与订单主循环共享进程但不阻塞：主循环只在收到 bIsLast
+# 后由 CTP 回调线程写入 query_q。
+_SETTLEMENT_PACKETS: dict[int, list[bytes | None]] = {}
+# request_id -> 父进程请求的目标交易日（空=柜台最近结算单，仅诊断用）。
+_SETTLEMENT_TARGET_DAYS: dict[int, str] = {}
+# request_id -> 发起时刻（monotonic）；柜台永不回调 bIsLast 时按 TTL 清理，
+# 否则查询风暴/lifetime 长的 worker 会无限累积半包 bytes。
+_SETTLEMENT_STARTED_AT: dict[int, float] = {}
+_SETTLEMENT_PENDING_TTL_SECONDS = 90.0
+_SETTLEMENT_LOCK = threading.Lock()
+
+
+def _purge_stale_settlement_requests(now: float | None = None) -> int:
+    """清理超时未回调的结算单请求（只清内存，不影响其它查询）。
+
+    ``OnRspQrySettlementInfo`` 迟迟不来的请求由父进程查询超时兜底；worker
+    侧必须在 TTL 后释放半包 bytes 与目标日，避免长时间运行后内存上涨。
+    """
+    moment = time.monotonic() if now is None else now
+    with _SETTLEMENT_LOCK:
+        stale = [
+            rid
+            for rid, started in _SETTLEMENT_STARTED_AT.items()
+            if moment - started > _SETTLEMENT_PENDING_TTL_SECONDS
+        ]
+        for rid in stale:
+            _SETTLEMENT_PACKETS.pop(rid, None)
+            _SETTLEMENT_TARGET_DAYS.pop(rid, None)
+            _SETTLEMENT_STARTED_AT.pop(rid, None)
+    if stale:
+        logger.warning(
+            "[ctp-worker-td] 清理超时结算单查询（未收到 bIsLast）request_ids=%s",
+            stale,
+        )
+    return len(stale)
+
+
+def _settlement_content_bytes(content: Any) -> bytes | None:
+    """Content → 原始 bytes；str 时用 latin-1 可逆还原。
+
+    openctp/SWIG 可能把 char* Content 暴露为 str（按 latin-1 解码）；直接
+    ``encode('utf-8')`` 会破坏 GBK 字节。latin-1 不可逆说明内容不是字节串，
+    返回 None 由调用方归为 DECODE_FAILED（不猜测编码）。
+    """
+    if isinstance(content, (bytes, bytearray)):
+        return bytes(content)
+    if isinstance(content, str):
+        try:
+            return content.encode("latin-1")
+        except UnicodeEncodeError:
+            return None
+    return b""
+
+
+def _classify_settlement(raw: bytes) -> tuple[str, str | None]:
+    """聚合后的原文分类：ok/empty/too_large/decode_failed。"""
+    if not raw.strip():
+        return "empty", None
+    if len(raw) > _SETTLEMENT_MAX_BYTES:
+        return "too_large", None
+    try:
+        text = raw.decode("gbk", errors="strict")
+    except UnicodeDecodeError:
+        return "decode_failed", None
+    if not text.strip():
+        return "empty", None
+    if len(text.splitlines()) > _SETTLEMENT_MAX_LINES:
+        return "too_large", None
+    return "ok", text
+
 
 
 _FIELDS = (
@@ -224,6 +307,7 @@ def _handle_cmd(
     pos_field: Any,
     qry_order_field: Any,
     qry_trade_field: Any,
+    qry_settlement_field: Any = None,
 ) -> None:
     """执行父进程下发的指令（submit/cancel/query_*）。
 
@@ -254,6 +338,39 @@ def _handle_cmd(
         api.ReqQryOrder(qry_order_field, state["req_id"])
     elif action == "query_trade":
         api.ReqQryTrade(qry_trade_field, state["req_id"])
+    elif action == "query_settlement":
+        # S3-A：只读正式结算单查询。TradingDay 为空=柜台最近一份；
+        # 父进程（trade_gateway 只读通道）负责按 job 目标日校验内容日期。
+        if qry_settlement_field is None:
+            raise RuntimeError("缺少结算单查询 field（worker 未初始化）")
+        # S3-B：TradingDay 必须固定 YYYYMMDD（char[9]）。父进程已规范化，
+        # 此处第二道防线只拒绝非法值，不抛异常（避免杀死交易 worker）。
+        trading_day = str(values.get("TradingDay") or "")
+        if trading_day and (
+            len(trading_day) != 8 or not trading_day.isdigit()
+        ):
+            logger.error(
+                "[ctp-worker-td] 拒绝结算单查询：TradingDay 必须为 YYYYMMDD"
+            )
+            return
+        # 字段对象跨查询复用：AccountID/CurrencyID/TradingDay 必须显式
+        # 置空（空=柜台最近一份），避免上一次查询的目标日残留。
+        for key in ("AccountID", "CurrencyID", "TradingDay"):
+            setattr(qry_settlement_field, key, str(values.get(key) or ""))
+        for key in ("BrokerID", "InvestorID"):
+            value = values.get(key)
+            if value not in (None, ""):
+                setattr(qry_settlement_field, key, value)
+        with _SETTLEMENT_LOCK:
+            _SETTLEMENT_PACKETS[state["req_id"]] = []
+            _SETTLEMENT_TARGET_DAYS[state["req_id"]] = trading_day
+            _SETTLEMENT_STARTED_AT[state["req_id"]] = time.monotonic()
+        logger.info(
+            "[ctp-worker-td] 发起结算单查询 request_id=%s trading_day=%s",
+            state["req_id"],
+            values.get("TradingDay") or "<最近>",
+        )
+        api.ReqQrySettlementInfo(qry_settlement_field, state["req_id"])
 
 
 _CMD_STATE: dict[str, Any] = {"req_id": 0}
@@ -320,6 +437,7 @@ def _run_td(
         CThostFtdcInputOrderField,
         CThostFtdcQryInvestorPositionField,
         CThostFtdcQryOrderField,
+        CThostFtdcQrySettlementInfoField,
         CThostFtdcQryTradeField,
         CThostFtdcQryTradingAccountField,
         CThostFtdcReqAuthenticateField,
@@ -356,6 +474,9 @@ def _run_td(
     qry_trade_field = CThostFtdcQryTradeField()
     qry_trade_field.BrokerID = config.broker_id
     qry_trade_field.InvestorID = config.user_id
+    qry_settlement_field = CThostFtdcQrySettlementInfoField()
+    qry_settlement_field.BrokerID = config.broker_id
+    qry_settlement_field.InvestorID = config.user_id
 
     api: Any = None
 
@@ -433,6 +554,8 @@ def _run_td(
                 return
             _CMD_STATE["front_id"] = int(getattr(pLogin, "FrontID", 0))
             _CMD_STATE["session_id"] = int(getattr(pLogin, "SessionID", 0))
+            # S3-A：柜台当前交易日（归属日回退口径），随结算单响应透传。
+            _CMD_STATE["trading_day"] = str(getattr(pLogin, "TradingDay", "") or "")
             logger.info("[ctp-worker-td] 登录成功 TradingDay=%s", getattr(pLogin, "TradingDay", "?"))
             api.ReqSettlementInfoConfirm(confirm_field, 3)
 
@@ -557,6 +680,65 @@ def _run_td(
                     {"type": POSITION_DONE, "request_id": _request_id(nRequestID)}
                 )
 
+        def OnRspQrySettlementInfo(
+            self,
+            pSettlementInfo: Any,
+            pRspInfo: Any,
+            nRequestID: int,
+            bIsLast: bool,
+        ) -> None:
+            """正式结算单查询：按到达顺序聚合多包 bytes，bIsLast 才发一条消息。
+
+            Content 为 GBK 多包；str 形态先按 latin-1 可逆还原。空/超限/
+            解码失败在聚合后分类（ErrorID=0 不是错误），不发原文到日志。
+            """
+            rid = _request_id(nRequestID)
+            if _put_query_error(pRspInfo, nRequestID):
+                with _SETTLEMENT_LOCK:
+                    _SETTLEMENT_PACKETS.pop(rid, None)
+                    _SETTLEMENT_TARGET_DAYS.pop(rid, None)
+                    _SETTLEMENT_STARTED_AT.pop(rid, None)
+                return
+            content = (
+                getattr(pSettlementInfo, "Content", None)
+                if pSettlementInfo is not None
+                else None
+            )
+            chunk = _settlement_content_bytes(content)
+            with _SETTLEMENT_LOCK:
+                packets = _SETTLEMENT_PACKETS.setdefault(rid, [])
+                packets.append(chunk)
+                if not bIsLast:
+                    return
+                collected = _SETTLEMENT_PACKETS.pop(rid, [])
+                target_day = _SETTLEMENT_TARGET_DAYS.pop(rid, "")
+                _SETTLEMENT_STARTED_AT.pop(rid, None)
+            if any(item is None for item in collected):
+                status, _text = "decode_failed", None
+                raw = b""
+            else:
+                raw = b"".join(item for item in collected if item is not None)
+                status, _text = _classify_settlement(raw)
+            message: dict[str, Any] = {
+                "type": SETTLEMENT_INFO,
+                "request_id": rid,
+                "status": status,
+                "packets": len(collected),
+                "trading_day": str(_CMD_STATE.get("trading_day") or ""),
+                "requested_trading_day": target_day,
+            }
+            if status == "ok":
+                message["raw_b64"] = base64.b64encode(raw).decode("ascii")
+            query_target.put(message)
+            # 只记录分类/包数/字节数：原文、客户号、凭证一律不入日志（INV-S3-01）。
+            logger.info(
+                "[ctp-worker-td] 结算单查询完成 request_id=%s status=%s packets=%s bytes=%s",
+                rid,
+                status,
+                len(collected),
+                len(raw),
+            )
+
         def OnFrontDisconnected(self, nReason: int) -> None:
             logger.warning("[ctp-worker-td] 连接断开 reason=%s", nReason)
             with state_lock:
@@ -585,6 +767,8 @@ def _run_td(
             if deadline is not None and time.time() >= deadline:
                 logger.info("[ctp-worker-td] 存活期到，主动退出")
                 break
+            # 每轮都清理（不仅空闲时）：高频指令期间半包也要按 TTL 释放。
+            _purge_stale_settlement_requests()
             try:
                 cmd = cmd_q.get_nowait()
             except Empty:
@@ -592,7 +776,7 @@ def _run_td(
                 continue
             _handle_cmd(
                 api, cmd, order_field, action_field, acct_field, pos_field,
-                qry_order_field, qry_trade_field,
+                qry_order_field, qry_trade_field, qry_settlement_field,
             )
     finally:
         stop.set()  # F-114：通知 watchdog 退出（lifetime/信号/认证失败均适用）
@@ -776,6 +960,8 @@ def _run_md(
             if cmd_q is None or not logged_in.is_set():
                 time.sleep(0.05)
                 continue
+            # 每轮都清理（不仅空闲时）：高频指令期间半包也要按 TTL 释放。
+            _purge_stale_settlement_requests()
             try:
                 cmd = cmd_q.get_nowait()
             except Empty:
