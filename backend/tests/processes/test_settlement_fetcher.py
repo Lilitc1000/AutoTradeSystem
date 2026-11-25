@@ -29,6 +29,9 @@ from futures_trading.processes import settlement_fetcher as fetcher_module
 from futures_trading.trading.application import settlement as settlement_module
 from futures_trading.trading.application import settlement_fetch as jobs
 from futures_trading.trading.application.account_runtime import AccountRuntimeSnapshot
+from futures_trading.trading.infrastructure.ctp.ctp_session_profile import (
+    CtpSessionProfile,
+)
 from futures_trading.trading.infrastructure.persistence import models
 
 CST = ZoneInfo("Asia/Shanghai")
@@ -140,6 +143,7 @@ async def _seed_account(
     *,
     is_active: bool = False,
     encrypted_password: str = "x",
+    ctp_session_profile: str = "STANDARD",
 ) -> None:
     async with db.session() as db_session:
         db_session.add(
@@ -152,6 +156,7 @@ async def _seed_account(
                 md_front="tcp://md",
                 trade_front=f"tcp://td-{account_id}",
                 is_active=is_active,
+                ctp_session_profile=ctp_session_profile,
             )
         )
         await db_session.flush()
@@ -414,7 +419,9 @@ async def test_retained_account_uses_gateway_only(fetcher_db) -> None:
             jobs.ERROR_GATEWAY_UNAVAILABLE, "marker", provider="gateway"
         )
 
-    async def _direct_query(_job: jobs.FetchJob) -> fetcher_module.ChannelResult:
+    async def _direct_query(
+        _job: jobs.FetchJob, **_kwargs: Any
+    ) -> fetcher_module.ChannelResult:
         called.append("direct")
         raise AssertionError("active 账号不得直连")
 
@@ -437,7 +444,9 @@ async def test_trading_session_blocks_direct_and_defers(fetcher_db) -> None:
         called.append("gateway")
         return _no_session()
 
-    async def _direct_query(_job: jobs.FetchJob) -> fetcher_module.ChannelResult:
+    async def _direct_query(
+        _job: jobs.FetchJob, **_kwargs: Any
+    ) -> fetcher_module.ChannelResult:
         called.append("direct")
         raise AssertionError("交易时段不得直连")
 
@@ -449,6 +458,68 @@ async def test_trading_session_blocks_direct_and_defers(fetcher_db) -> None:
     assert row is not None and row.status == jobs.STATUS_PENDING
     assert row.last_error_code == jobs.ERROR_DEFERRED
     assert await _settlements(fetcher_db) == []
+
+
+async def test_no_session_before_trade_window_defers_to_next_open(fetcher_db) -> None:
+    """2026-11-25 事故：18:30 active STANDARD 的 NO_SESSION 必须推迟到 20:55。
+
+    修复前按 60/120/300/600/900/1800 退避，19:09 就 EXHAUSTED；修复后第一次
+    失败即 ``DEFERRED`` 到下一次交易连接窗口，attempts 不再被推到上限。
+    """
+    await _seed_account(fetcher_db, is_active=True)
+    job = await _enqueue_and_claim()
+    fetcher = _build_fetcher(
+        FakeRegistry(_snapshot(active=(1,))), clock=lambda: WINDOW_START
+    )
+
+    async def _gateway_query(_job: jobs.FetchJob) -> fetcher_module.ChannelResult:
+        return _no_session()
+
+    async def _direct_query(
+        _job: jobs.FetchJob, **_kwargs: Any
+    ) -> fetcher_module.ChannelResult:
+        raise AssertionError("窗口未开启的 active 账号不得直连")
+
+    fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]  # noqa: SLF001
+    fetcher._direct_query = _direct_query  # type: ignore[method-assign]  # noqa: SLF001
+    await fetcher._process(job)  # noqa: SLF001
+    row = await _job_row(fetcher_db, job.id)
+    assert row is not None
+    assert row.status == jobs.STATUS_PENDING
+    assert row.last_error_code == jobs.ERROR_DEFERRED
+    assert row.next_attempt_at.astimezone(CST) == datetime(
+        2026, 11, 3, 20, 55, tzinfo=CST
+    )
+    # 本次失败只消耗 1 次 attempt，不会在窗口开启前被推到 max 并 EXHAUSTED。
+    assert row.attempts == 1
+    assert await _settlements(fetcher_db) == []
+
+
+async def test_out_of_window_direct_defers_without_starting_worker(fetcher_db) -> None:
+    """D 直连前窗口检查：18:30 STANDARD 不在服务窗口，不发 CTP READY 等待。"""
+    await _seed_account(fetcher_db)  # inactive STANDARD，原本允许 D
+    job = await _enqueue_and_claim()
+    fetcher = _build_fetcher(FakeRegistry(_snapshot()), clock=lambda: WINDOW_START)
+    called: list[str] = []
+
+    async def _gateway_query(_job: jobs.FetchJob) -> fetcher_module.ChannelResult:
+        called.append("gateway")
+        return _no_session()
+
+    def _run_worker(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        raise AssertionError("不在交易连接窗口内不得建 D 会话")
+
+    fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]  # noqa: SLF001
+    fetcher._run_direct_worker = _run_worker  # type: ignore[method-assign]  # noqa: SLF001
+    await fetcher._process(job)  # noqa: SLF001
+    assert called == ["gateway"]
+    row = await _job_row(fetcher_db, job.id)
+    assert row is not None
+    assert row.status == jobs.STATUS_PENDING
+    assert row.last_error_code == jobs.ERROR_DEFERRED
+    assert row.next_attempt_at.astimezone(CST) == datetime(
+        2026, 11, 3, 20, 55, tzinfo=CST
+    )
 
 
 async def test_direct_rechecks_runtime_and_switches_to_gateway(fetcher_db) -> None:
@@ -522,7 +593,13 @@ async def test_already_present_success_uses_zero_sessions(fetcher_db) -> None:
 async def test_credential_decrypt_failure_cancels_without_plaintext(
     fetcher_db, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    await _seed_account(fetcher_db, encrypted_password="not-decryptable")
+    # 19:00 STANDARD 不在交易连接窗口内（D 会先 DEFER），用 7x24 profile 的
+    # 服务窗口内时段覆盖“读凭证失败”路径（19:00 在 16:00–次日 09:00 内）。
+    await _seed_account(
+        fetcher_db,
+        encrypted_password="not-decryptable",
+        ctp_session_profile="SIMNOW_7X24",
+    )
     job = await _enqueue_and_claim()
     fetcher = _build_fetcher(FakeRegistry(_snapshot()))
 
@@ -562,7 +639,10 @@ async def test_account_changed_before_import_cancels(fetcher_db) -> None:
     fetcher = _build_fetcher(FakeRegistry(_snapshot()))
 
     async def _fetch(
-        _job: jobs.FetchJob, *, snapshot: Any  # noqa: ARG001
+        _job: jobs.FetchJob,
+        *,
+        snapshot: Any,  # noqa: ARG001
+        **_kwargs: Any,
     ) -> fetcher_module.ChannelResult:
         # 查询成功后、导入前账号被改（updated_at 变化）。
         async with fetcher_db.session() as db_session:
@@ -625,8 +705,12 @@ async def test_direct_session_interval_between_accounts(
 
     monkeypatch.setattr(fetcher, "_load_ctp_config", _load_config)
     monkeypatch.setattr(fetcher, "_run_direct_worker", _run_worker)
-    first = await fetcher._direct_query(_job(account_id=1))  # noqa: SLF001
-    second = await fetcher._direct_query(_job(account_id=2))  # noqa: SLF001
+    first = await fetcher._direct_query(  # noqa: SLF001
+        _job(account_id=1), profile=CtpSessionProfile.SIMNOW_7X24
+    )
+    second = await fetcher._direct_query(  # noqa: SLF001
+        _job(account_id=2), profile=CtpSessionProfile.SIMNOW_7X24
+    )
     assert first.ok and second.ok
     assert sleeps == [20.0]
 
@@ -671,11 +755,17 @@ async def test_gateway_success_on_non_retained_never_falls_back_to_direct(
         bus=FakeBus(),
     )
 
-    async def _direct_query(_job: jobs.FetchJob) -> fetcher_module.ChannelResult:
+    async def _direct_query(
+        _job: jobs.FetchJob, **_kwargs: Any
+    ) -> fetcher_module.ChannelResult:
         raise AssertionError("G 已成功时不得直连")
 
     fetcher._direct_query = _direct_query  # type: ignore[method-assign]  # noqa: SLF001
-    channel_result = await fetcher._fetch(job, snapshot=_snapshot())  # noqa: SLF001
+    channel_result = await fetcher._fetch(  # noqa: SLF001
+        job,
+        snapshot=_snapshot(),
+        profile=CtpSessionProfile.STANDARD,
+    )
     assert channel_result.ok
     assert channel_result.provider == fetcher_module.CHANNEL_GATEWAY
 
@@ -691,13 +781,17 @@ async def test_direct_only_after_explicit_gateway_no_session(fetcher_db) -> None
         called.append("gateway")
         return _no_session()
 
-    async def _direct_query(_job: jobs.FetchJob) -> fetcher_module.ChannelResult:
+    async def _direct_query(
+        _job: jobs.FetchJob, **_kwargs: Any
+    ) -> fetcher_module.ChannelResult:
         called.append("direct")
         return fetcher_module.ChannelResult(ok=True, raw_b64=RAW, provider="direct")
 
     fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]  # noqa: SLF001
     fetcher._direct_query = _direct_query  # type: ignore[method-assign]  # noqa: SLF001
-    result = await fetcher._fetch(job, snapshot=_snapshot())  # noqa: SLF001
+    result = await fetcher._fetch(  # noqa: SLF001
+        job, snapshot=_snapshot(), profile=CtpSessionProfile.STANDARD
+    )
     assert result.ok and result.provider == fetcher_module.CHANNEL_DIRECT
     assert called == ["gateway", "direct"]
 
@@ -713,12 +807,16 @@ async def test_gateway_unavailable_never_falls_back_to_direct(fetcher_db) -> Non
             jobs.ERROR_GATEWAY_UNAVAILABLE, "gateway down", provider="gateway"
         )
 
-    async def _direct_query(_job: jobs.FetchJob) -> fetcher_module.ChannelResult:
+    async def _direct_query(
+        _job: jobs.FetchJob, **_kwargs: Any
+    ) -> fetcher_module.ChannelResult:
         raise AssertionError("网关不可用时不得降级直连")
 
     fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]  # noqa: SLF001
     fetcher._direct_query = _direct_query  # type: ignore[method-assign]  # noqa: SLF001
-    result = await fetcher._fetch(job, snapshot=_snapshot())  # noqa: SLF001
+    result = await fetcher._fetch(  # noqa: SLF001
+        job, snapshot=_snapshot(), profile=CtpSessionProfile.STANDARD
+    )
     assert result.error_code == jobs.ERROR_GATEWAY_UNAVAILABLE
 
 
@@ -734,32 +832,47 @@ async def test_session_not_ready_never_falls_back_to_direct(fetcher_db) -> None:
             {"ok": False, "error_code": "SESSION_NOT_READY"}
         )
 
-    async def _direct_query(_job: jobs.FetchJob) -> fetcher_module.ChannelResult:
+    async def _direct_query(
+        _job: jobs.FetchJob, **_kwargs: Any
+    ) -> fetcher_module.ChannelResult:
         raise AssertionError("会话未就绪时不得降级直连（会与 drain 会话互踢）")
 
     fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]  # noqa: SLF001
     fetcher._direct_query = _direct_query  # type: ignore[method-assign]  # noqa: SLF001
-    result = await fetcher._fetch(job, snapshot=_snapshot())  # noqa: SLF001
+    result = await fetcher._fetch(  # noqa: SLF001
+        job, snapshot=_snapshot(), profile=CtpSessionProfile.STANDARD
+    )
     assert result.error_code == jobs.ERROR_GATEWAY_UNAVAILABLE
     assert result.provider == fetcher_module.CHANNEL_GATEWAY
 
 
 async def test_retained_no_session_never_falls_back_to_direct(fetcher_db) -> None:
-    """S3：active/retained 的 NO_SESSION 属异常，不能直连掩盖。"""
+    """S3：交易连接窗口内的 active/retained NO_SESSION 属异常，不能直连掩盖。
+
+    窗口外（18:30–20:55）的同类 NO_SESSION 是预期状态，必须 DEFERRED 到
+    下一窗口（见 ``test_no_session_before_trade_window_defers_to_next_open``），
+    不能用 GATEWAY_UNAVAILABLE 在窗口开启前耗尽重试。
+    """
     await _seed_account(fetcher_db, is_active=True)
     job = await _enqueue_and_claim()
-    fetcher = _build_fetcher(FakeRegistry(_snapshot(active=(1,))))
+    fetcher = _build_fetcher(
+        FakeRegistry(_snapshot(active=(1,))), clock=lambda: TRADING_TIME
+    )
 
     async def _gateway_query(_job: jobs.FetchJob) -> fetcher_module.ChannelResult:
         return _no_session()
 
-    async def _direct_query(_job: jobs.FetchJob) -> fetcher_module.ChannelResult:
+    async def _direct_query(
+        _job: jobs.FetchJob, **_kwargs: Any
+    ) -> fetcher_module.ChannelResult:
         raise AssertionError("retained 账号不得直连")
 
     fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]  # noqa: SLF001
     fetcher._direct_query = _direct_query  # type: ignore[method-assign]  # noqa: SLF001
     result = await fetcher._fetch(  # noqa: SLF001
-        job, snapshot=_snapshot(active=(1,))
+        job,
+        snapshot=_snapshot(active=(1,)),
+        profile=CtpSessionProfile.STANDARD,
     )
     assert result.error_code == jobs.ERROR_GATEWAY_UNAVAILABLE
 

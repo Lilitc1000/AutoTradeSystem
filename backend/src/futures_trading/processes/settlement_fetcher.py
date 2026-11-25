@@ -56,6 +56,12 @@ from ..trading.application.settlement import (
     import_fetched_settlement,
 )
 from ..trading.infrastructure.ctp.adapters import CtpConfig
+from ..trading.infrastructure.ctp.ctp_session_profile import (
+    CtpSessionProfile,
+    ctp_session_profile_or_default,
+    next_trade_connection_open,
+    trade_connection_allowed,
+)
 from ..trading.infrastructure.ctp.field_limits import validate_ctp_config
 from ..trading.infrastructure.ctp.worker import (
     AUTH_ERROR,
@@ -114,12 +120,26 @@ class ChannelResult:
     error_code: str | None = None
     error_msg: str | None = None
     provider: str = ""
+    # DEFERRED 的精确重试时刻（如 CTP 交易连接窗口 20:55 开启）；为空时按
+    # 作业窗口截止时间推迟。由 ``_fail_job`` 转成 ``next_attempt_at``。
+    retry_at: datetime | None = None
 
     @classmethod
     def failure(
-        cls, code: str, message: str | None = None, *, provider: str = ""
+        cls,
+        code: str,
+        message: str | None = None,
+        *,
+        provider: str = "",
+        retry_at: datetime | None = None,
     ) -> ChannelResult:
-        return cls(ok=False, error_code=code, error_msg=message, provider=provider)
+        return cls(
+            ok=False,
+            error_code=code,
+            error_msg=message,
+            provider=provider,
+            retry_at=retry_at,
+        )
 
 
 @dataclass(frozen=True)
@@ -128,6 +148,8 @@ class AccountMeta:
 
     account_id: int
     updated_at: datetime
+    # 作业执行时一次性读取，供 G/D 通道判定 CTP 交易连接窗口，避免重复查库。
+    ctp_session_profile: CtpSessionProfile
 
 
 def is_trading_session(moment: datetime) -> bool:
@@ -516,7 +538,9 @@ class SettlementFetcher(ProcessBase):
             )
             return
 
-        result = await self._fetch(job, snapshot=snapshot)
+        result = await self._fetch(
+            job, snapshot=snapshot, profile=meta.ctp_session_profile
+        )
         if not result.ok:
             await self._fail_job(job, result, now=self._now())
             return
@@ -631,7 +655,13 @@ class SettlementFetcher(ProcessBase):
             row = await session.get(TradeAccount, account_id)
             if row is None:
                 return None
-            return AccountMeta(account_id=int(row.id), updated_at=row.updated_at)
+            return AccountMeta(
+                account_id=int(row.id),
+                updated_at=row.updated_at,
+                ctp_session_profile=ctp_session_profile_or_default(
+                    row.ctp_session_profile
+                ),
+            )
 
     async def _recheck_account(self, meta: AccountMeta) -> str | None:
         """删除 → ``deleted``；查询期间被改前台/凭证 → ``changed``。"""
@@ -685,12 +715,16 @@ class SettlementFetcher(ProcessBase):
         job: job_queue.FetchJob,
         *,
         snapshot: AccountRuntimeSnapshot,
+        profile: CtpSessionProfile,
     ) -> ChannelResult:
-        """G 优先探测，明确 NO_SESSION 才按运行态/时段决定是否降级 D。
+        """G 优先探测，明确 NO_SESSION 才按窗口/运行态/时段决定是否降级 D。
 
         - G 成功：直接使用结果（active/retained/300s drain 旧会话都命中）；
         - G 其它失败（心跳缺失/超时/查询失败/会话未就绪）：按原分类回 PENDING
           **不降级**；
+        - G 明确 NO_SESSION 且 active/retained 账号不在 CTP 交易连接窗口内：
+          网关停 td worker 属预期，回 ``DEFERRED`` 并推迟到下一次窗口开启
+          （如 18:30 → 20:55），不得判成 GATEWAY_UNAVAILABLE 在窗口前耗尽重试；
         - G 明确 NO_SESSION：只有账号非 active/retained 且非交易时段才允许 D；
           否则回 GATEWAY_UNAVAILABLE/DEFERRED 等下一次重试（review S3）。
         """
@@ -699,6 +733,23 @@ class SettlementFetcher(ProcessBase):
             return result
         # G 探测本身可能等待到跨入交易时段；用当前时刻重新判定。
         moment = self._now()
+        if (
+            not trade_connection_allowed(profile, moment)
+            and (
+                snapshot.is_active(job.account_id)
+                or snapshot.is_retained(job.account_id)
+            )
+        ):
+            # 2026-11-25 事故：18:30 主窗口开始、夜盘 20:55 才重连 CTP，
+            # 窗口开启前的 NO_SESSION 是预期状态；推迟到 20:55 而不是按
+            # 60/120/300/600/900/1800 退避，否则 19:09 就耗尽 attempt。
+            return self._defer_to_trade_window(
+                profile,
+                moment,
+                "CTP 交易连接窗口未开启（active/retained 账号网关无会话），"
+                "推迟到下一窗口",
+                provider=CHANNEL_GATEWAY,
+            )
         if job.account_id in snapshot.retained_ids:
             return ChannelResult.failure(
                 job_queue.ERROR_GATEWAY_UNAVAILABLE,
@@ -711,19 +762,43 @@ class SettlementFetcher(ProcessBase):
                 "交易时段禁止直连，推迟到非交易时段",
                 provider=CHANNEL_GATEWAY,
             )
-        return await self._direct_query(job)
+        return await self._direct_query(job, profile=profile)
+
+    def _defer_to_trade_window(
+        self,
+        profile: CtpSessionProfile,
+        now: datetime,
+        message: str,
+        *,
+        provider: str,
+    ) -> ChannelResult:
+        """窗口未开启：``DEFERRED`` 到下一次交易连接窗口（如夜盘 20:55）。"""
+        return ChannelResult.failure(
+            job_queue.ERROR_DEFERRED,
+            message,
+            provider=provider,
+            retry_at=next_trade_connection_open(profile, now),
+        )
 
     async def _fail_job(
         self, job: job_queue.FetchJob, result: ChannelResult, *, now: datetime
     ) -> None:
-        """失败收敛；``DEFERRED`` 推迟到窗口结束，其余走作业队列表退避。"""
+        """失败收敛；``DEFERRED`` 推迟到指定窗口，其余走作业队列表退避。"""
         code = result.error_code or job_queue.ERROR_NETWORK
         delay: int | None = None
         if code == job_queue.ERROR_DEFERRED:
-            deadline = job.window_deadline
-            if deadline.tzinfo is None:
-                deadline = deadline.replace(tzinfo=CST)
-            delay = max(1, int((deadline - now).total_seconds()))
+            if result.retry_at is not None:
+                # 交易连接窗口未开启：精确推迟到下一次窗口（如 18:30→20:55）。
+                target = result.retry_at
+                if target.tzinfo is None:
+                    target = target.replace(tzinfo=CST)
+                current = now if now.tzinfo is not None else now.replace(tzinfo=CST)
+                delay = max(1, int((target - current).total_seconds()))
+            else:
+                deadline = job.window_deadline
+                if deadline.tzinfo is None:
+                    deadline = deadline.replace(tzinfo=CST)
+                delay = max(1, int((deadline - now).total_seconds()))
         await job_queue.fail(
             job.id,
             lease_owner=self._owner,
@@ -841,12 +916,18 @@ class SettlementFetcher(ProcessBase):
             provider=CHANNEL_GATEWAY,
         )
 
-    async def _direct_query(self, job: job_queue.FetchJob) -> ChannelResult:
-        """D 通道：先按会话间隔节流，再复核运行态/交易时段，最后读凭证起 worker。
+    async def _direct_query(
+        self, job: job_queue.FetchJob, *, profile: CtpSessionProfile
+    ) -> ChannelResult:
+        """D 通道：先按会话间隔节流，再复核运行态/交易时段/服务窗口，最后起 worker。
 
         原实现把节流和读凭证放在二次复核之后，20s 的 ``SessionGate.wait`` 可能
         跨入交易时段（20:54:59 → 20:55:xx）或跨过账号被激活/删除/改凭证；现在
         等完节流后用 ``datetime.now()`` 重新判定，失败绝不建会话（review S2）。
+
+        服务窗口复核（2026-11-25 事故）：``trade_connection_allowed`` 为 False
+        时直接 ``DEFERRED`` 到下一窗口，**不发** CTP READY 等待（否则 30s 超时
+        被误分类成 NETWORK 并继续按窗口内退避耗尽 attempts）。
         """
         # 先占用会话间隔槽，再复核；否则并发 D 会同时通过复核后各自起会话。
         await self._session_gate.wait(self._sleep)
@@ -877,6 +958,15 @@ class SettlementFetcher(ProcessBase):
         if is_trading_session(now):
             return ChannelResult.failure(
                 job_queue.ERROR_DEFERRED, "交易时段禁止直连", provider=CHANNEL_DIRECT
+            )
+        if not trade_connection_allowed(profile, now):
+            # 不在 CTP 交易连接窗口内（如 15:20/18:30）：不建会话、不等 READY，
+            # 直接推迟到下一次窗口开启（20:55），避免 NETWORK 超时耗尽 attempts。
+            return self._defer_to_trade_window(
+                profile,
+                now,
+                "CTP 交易连接窗口未开启，不建立直连会话",
+                provider=CHANNEL_DIRECT,
             )
         # 凭证在复核之后读取：等待期间改凭证时拿到的是最新值；查询后再由
         # ``_recheck_account`` 用 updated_at 兜底取消（INV-S3-11）。

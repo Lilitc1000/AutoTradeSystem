@@ -17,6 +17,7 @@ from futures_trading.trading.infrastructure.ctp.ctp_session_profile import (
     in_ctp_service_window,
     in_market_session_window,
     next_ctp_service_open,
+    next_trade_connection_open,
     parse_ctp_session_profile,
     trade_connection_allowed,
 )
@@ -182,3 +183,61 @@ def test_simnow_7x24_trade_profile_follows_service_window(
     assert (
         trade_connection_allowed(CtpSessionProfile.SIMNOW_7X24, moment) is expected
     )
+
+
+# ---------------------------------------------------------------- 下一次交易连接窗口
+
+
+@pytest.mark.parametrize(
+    ("moment", "expected"),
+    [
+        # 2026-11-25 事故：18:30 结算窗口开始，但夜盘 20:55 才允许交易连接。
+        (_at(*MONDAY, 18, 30), _at(*MONDAY, 20, 55)),
+        # 日盘收盘后（15:20 已过 15:16 上限）同样等到夜盘。
+        (_at(*MONDAY, 15, 20), _at(*MONDAY, 20, 55)),
+        # 20:54 还差一分钟：下一次就是 20:55（不跳过窗口）。
+        (_at(*MONDAY, 20, 54), _at(*MONDAY, 20, 55)),
+        # 凌晨夜盘 02:36 结束，下一次是当日日盘 08:55。
+        (_at(2026, 11, 3, 2, 36), _at(2026, 11, 3, 8, 55)),
+        # 周六日盘不在窗口：顺延到下周一 08:55。
+        (_at(*SATURDAY, 10, 0), _at(2026, 11, 16, 8, 55)),
+        # 周日无夜盘：顺延到下周一 08:55。
+        (_at(2026, 11, 15, 22, 0), _at(2026, 11, 16, 8, 55)),
+    ],
+)
+def test_standard_next_trade_connection_open(
+    moment: datetime, expected: datetime
+) -> None:
+    """STANDARD：日盘 08:55、夜盘 20:55、周末顺延到下一工作日。"""
+    assert (
+        next_trade_connection_open(CtpSessionProfile.STANDARD, moment) == expected
+    )
+
+
+@pytest.mark.parametrize(
+    "moment",
+    [
+        _at(*MONDAY, 8, 55),
+        _at(*MONDAY, 10, 30),
+        _at(*MONDAY, 15, 16),
+        _at(*MONDAY, 21, 30),
+        _at(2026, 11, 3, 1, 0),
+    ],
+)
+def test_next_trade_connection_open_inside_window_is_not_delayed(
+    moment: datetime,
+) -> None:
+    """窗口内直接返回当前时刻，结算作业不应被无故推迟到下一窗口。"""
+    assert (
+        next_trade_connection_open(CtpSessionProfile.STANDARD, moment) == moment
+    )
+
+
+def test_next_trade_connection_open_simnow_follows_service_window() -> None:
+    """SIMNOW_7X24 与 ``trade_connection_allowed`` 同口径（窗口内返回当前）。"""
+    assert next_trade_connection_open(
+        CtpSessionProfile.SIMNOW_7X24, _at(*MONDAY, 19, 0)
+    ) == _at(*MONDAY, 19, 0)
+    assert next_trade_connection_open(
+        CtpSessionProfile.SIMNOW_7X24, _at(*MONDAY, 10, 30)
+    ) == _at(*MONDAY, 16, 0)

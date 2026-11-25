@@ -137,6 +137,9 @@ def next_ctp_service_open(
 
     ``SIMNOW_7X24``：窗口内返回次日 16:00，窗口外返回当天 16:00；
     ``STANDARD`` 无固定窗口，直接返回当前时刻。
+
+    **不要**用它做结算拉取的调度延迟：``STANDARD`` 的“下一次可交易连接”
+    要看 ``next_trade_connection_open``（日盘 08:55 / 夜盘 20:55 / 周末顺延）。
     """
     moment = now or datetime.now()
     if profile is not CtpSessionProfile.SIMNOW_7X24:
@@ -147,3 +150,30 @@ def next_ctp_service_open(
     )
     anchor = moment if opens_today else moment + timedelta(days=1)
     return anchor.replace(hour=16, minute=0, second=0, microsecond=0)
+
+
+# 逐分钟搜索上限：交易日判定不处理法定节假日，但周一到周五必有窗口，
+# 14 天足以覆盖周末与任意连休，避免异常输入下死循环。
+_NEXT_TRADE_CONNECTION_SEARCH_DAYS = 14
+
+
+def next_trade_connection_open(
+    profile: CtpSessionProfile, now: datetime | None = None
+) -> datetime:
+    """下一次交易连接窗口开启时刻（结算拉取等调度方使用）。
+
+    与 ``trade_connection_allowed`` **同口径**：窗口内直接返回 ``now``（不误
+    延迟），窗口外从下一分钟起逐分钟向前找最近的允许分钟——因此自然覆盖
+    日盘 08:55、夜盘 20:55、周末顺延到下一个工作日。``next_ctp_service_open``
+    的 ``SIMNOW_7X24`` 7x24 语义保持不变，本函数不替代它。
+    """
+    moment = now or datetime.now()
+    if trade_connection_allowed(profile, moment):
+        return moment
+    cursor = moment.replace(second=0, microsecond=0) + timedelta(minutes=1)
+    limit = cursor + timedelta(days=_NEXT_TRADE_CONNECTION_SEARCH_DAYS)
+    while cursor <= limit:
+        if trade_connection_allowed(profile, cursor):
+            return cursor
+        cursor += timedelta(minutes=1)
+    return cursor
