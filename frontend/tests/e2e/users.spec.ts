@@ -184,8 +184,24 @@ test.describe("用户管理", () => {
     await page.getByTestId("user-password-save").click();
     await expect(page.locator(".n-message").filter({ hasText: "密码已重置" })).toBeVisible();
 
-    page.once("dialog", (dialog) => void dialog.accept());
-    await row.getByTestId("user-delete").click();
+    // S-11：删除前必须说明级联影响；先断言确认文案再 accept，避免误删不可恢复。
+    // 原生 confirm 会阻塞页面，click 必须与 dialog 处理并发等待，否则 click 永远不返回。
+    const dialogPromise = page.waitForEvent("dialog");
+    const clickPromise = row.getByTestId("user-delete").click();
+    const dialog = await dialogPromise;
+    const message = dialog.message();
+    expect(message).toContain(username);
+    expect(message).toContain("策略");
+    expect(message).toContain("实例");
+    expect(message).toContain("回测");
+    expect(message).toContain("交易账号");
+    expect(message).toContain("保护单");
+    expect(message).toContain("历史订单");
+    expect(message).toContain("成交");
+    expect(message).toContain("结算");
+    expect(message).toContain("不可恢复");
+    await dialog.accept();
+    await clickPromise;
     await expect(row).toHaveCount(0);
   });
 });

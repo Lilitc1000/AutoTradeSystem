@@ -227,7 +227,7 @@
 | SYMBOL-ACT-52 | 保护单错误/无持仓提示 | `e2e/protective_order_workflow.spec.ts:190` | 无持仓提示且提交禁用；错误优先 | `E2E-MOCK` | 错误与无持仓同时出现未测 | R-12 |
 | SYMBOL-STATE-01 | 行情 unavailable：头部全字段 `--` | `tests/symbol_view.spec.ts:130`；`e2e/market-source.spec.ts:176` | 8 字段 `--`；不混排旧值；徽标“行情不可用”；五档 0；开仓/保护单 disabled | `E2E-MOCK` | 真实 CTP 无行情未复现；quote API 网络失败未测 | R-16/F-80-C |
 | SYMBOL-STATE-02 | 分时成交量副图 | `tests/intraday.spec.ts:110-150`（数据层）；`tests/symbol_view.spec.ts:97`（stub）；`e2e/market_quotes.spec.ts:249`（仅 dataset） | tick 首点量差分/均价/VWAP 单测；E2E 未断言成交量柱/副图高度/tooltip | `T1-ONLY` | P-08/U-15：副图空白/固定高度未真实复现；无 UI 断言 | U-15/P-08 |
-| SYMBOL-STATE-03 | 行情 unavailable + tick 闪烁稳定性 | 无；`tests/quote.spec.ts` 仅合并纯函数 | — | `GAP` | 无 `market-flicker.spec.ts`；P-09 已规划 REST unavailable + SSE tick 无 quality 不闪烁 | F-80-E/P-09 |
+| SYMBOL-STATE-03 | 行情 unavailable + tick 闪烁稳定性 | `frontend/tests/e2e/market-flicker.spec.ts` | REST `unavailable` 后注入无 quality/显式 unavailable 的 SSE tick，价格保持 `--`、徽标不闪回、`applied≥1` | `E2E-MOCK` | 真实 CTP 无行情未复现（F-80-C 按用户决定跳过） | F-80-E/P-09 |
 | SYMBOL-STATE-04 | owner 只读（隐藏下单面板） | 无 | — | `GAP` | `owner_scope_pages` 不覆盖 SymbolView；E2E 未测只读横幅/面板隐藏 | P2-01 |
 
 ### 3.1 SymbolView 重点结论
@@ -350,7 +350,7 @@
 | ACCT-ACT-09 | 「设为使用」 | `e2e/accounts.spec.ts:205/332/373/399`；`e2e/accounts_retained.spec.ts:105/145`；`e2e/accounts_switch_retained.spec.ts:14` | 顶栏/账号页同步；活动实例确认；旧账号持仓提示；容量阻断；预检不可用仍可切；成功后三态 | `E2E-REAL` | W-MA 真实双账号 retained 属 W-MA-F `BLOCKED` | W-MA-E/B-016 |
 | ACCT-ACT-10 | 「编辑」 | `e2e/accounts.spec.ts:302/464` | AuthCode 留空不提交；环境只读；保存不提交 environment | `E2E-REAL` | 非密码字段失败/并发修改未测 | B-014 |
 | ACCT-ACT-11 | 「纠正环境」 | `e2e/accounts.spec.ts:508/559/597/614` | admin 成功提交 payload；有实例 409 留弹窗；owner 无入口；SIM+非 9999 警告 | `E2E-REAL` | 纠正成功后列表环境刷新未断言 | B-014 |
-| ACCT-ACT-12 | **「删除」** | `e2e/accounts.spec.ts:238` | 点击后卡片直接消失；**无确认框** | `FEATURE-MISSING` / `GAP-CONFIRM` | `remove()` 直接 `DELETE`，无二次确认/级联提示；P-06/S-11；inventory §18.4 | S-11/P-06 |
+| ACCT-ACT-12 | **「删除」** | `e2e/accounts.spec.ts:238` | 点击后弹 popconfirm，确认文案说明停实例/取消 PENDING/清空历史归属；点“确认删除”才发 DELETE | `E2E-REAL` | 账号侧确认已关闭；用户侧见 `USERS-ACT-*` | S-11/P-06 |
 | ACCT-ACT-13 | 表单「名称」 | `e2e/accounts.spec.ts:205` | 创建时填写并成功 | `E2E-REAL` | 空名称前端校验未测 | S-11 |
 | ACCT-ACT-14 | 表单「BrokerID」 | `e2e/accounts.spec.ts:205` | 创建时填写并成功 | `E2E-REAL` | 必填/非法值未测 | F-115 |
 | ACCT-ACT-15 | 表单「账号环境」 | `e2e/accounts.spec.ts:464/614` | 创建可选；编辑只读；SIM+非 9999 黄色警告不阻断 | `E2E-REAL` | 未设置 fail-closed 提示未测 | B-014 |
@@ -406,7 +406,7 @@
 | MARKET-ACT-* 列表搜索/重试 | `tests/market_view.spec.ts`；`e2e/app.spec.ts`；`e2e/workbench.spec.ts` | `E2E-REAL` | 列表网络错误重试仅 T1 | U-10 |
 | SETTLE-ACT-* 结算 | `e2e/backtest_settlement.spec.ts:568`；`e2e/follow_active_account.spec.ts:166`；`tests/settlement_metrics.spec.ts` | `E2E-MOCK` | 真实文件上传/解析仅 pytest；B-007 `BLOCKED` | R-17 |
 | PROT-ACT-* 保护单列表 | `e2e/protective_orders.spec.ts`（仅加载）；`e2e/protective_order_workflow.spec.ts`；`tests/protective*.spec.ts` | `E2E-MOCK` | 列表页冒烟；331 真实触发属 T3 外部证据 | R-12 |
-| USERS-ACT-* 用户管理 | `e2e/users.spec.ts`；`tests/users_view.spec.ts` | `E2E-REAL` | 删除为 `window.confirm`；P-07 未决 | S-11 |
+| USERS-ACT-* 用户管理 | `e2e/users.spec.ts`；`tests/users_view.spec.ts` | `E2E-REAL` | 用户删除确认文案已断言（级联/历史归属/不可恢复）；P-07 关闭 | S-11 |
 | 404 | `e2e/error_feedback.spec.ts:16` | `E2E-REAL` | 无 | R-14 |
 
 ---
@@ -417,9 +417,9 @@
 
 | # | 动作 ID | 类型 | 现状 | 对应矩阵条目 |
 |---|---|---|---|---|
-| 1 | `ACCT-ACT-12` | 功能缺失 + 无确认测试 | 直接 `DELETE`；E2E 断言直接消失 | S-11/P-06 |
+| 1 | `ACCT-ACT-12` | 已关闭（2026-11-26） | 账号 popconfirm + 用户 confirm 文案均已覆盖；真实带账号级联删除仍为场景 20 证据缺口 | S-11/P-06 |
 | 2 | `SYMBOL-STATE-02` | 仅数据层 T1 | 无副图/成交量柱 UI 断言 | U-15/P-08 |
-| 3 | `SYMBOL-STATE-03` | 无任何测试 | 无 `market-flicker.spec.ts`；纯函数单测不能替代 | F-80-E/P-09 |
+| 3 | `SYMBOL-STATE-03` | 已补 E2E-MOCK（2026-11-26） | `market-flicker.spec.ts` 2 passed；真实 CTP 无行情由 F-80-C 单独跳过 | F-80-E/P-09 |
 | 4 | `STRATD-ACT-16` | 功能缺失 | textarea；无高亮/缩进/行号/错误定位 | R-01/R-09/P-01 |
 | 5 | `BT-ACT-MISSING-02` | 功能缺失 | 成交行无点击/无定位逻辑 | R-11 |
 | 6 | `STRATD-ACT-04~07/23` | 零测试 | 版本切换/预览/删除、策略删除 | F-23/F-25/F-53 |

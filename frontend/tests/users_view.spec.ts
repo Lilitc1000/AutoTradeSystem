@@ -45,17 +45,22 @@ function jsonResponse(data: unknown): Response {
   return { ok: true, json: async () => data } as Response;
 }
 
-function mountView() {
+type FetchImpl = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+
+function mountView(fetchImpl?: FetchImpl) {
   const pinia = createPinia();
   setActivePinia(pinia);
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes("/api/users")) return jsonResponse({ users: USERS });
-      return jsonResponse({});
-    }),
+    vi.fn(
+      fetchImpl ??
+        (async (input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url.includes("/api/users")) return jsonResponse({ users: USERS });
+          return jsonResponse({});
+        }),
+    ),
   );
   return mount(
     {
@@ -137,5 +142,55 @@ describe("用户弹窗宽度（U-15）", () => {
     await wrapper.get('[data-testid="user-reset"]').trigger("click");
     await settle();
     expect(modalStyle("user-password-modal")).toContain("var(--modal-w-sm)");
+  });
+});
+
+describe("删除用户确认文案（S-11）", () => {
+  it("确认框说明级联影响与历史数据归属，取消时不发 DELETE", async () => {
+    const calls: string[] = [];
+    const wrapper = mountView(async (input, init) => {
+      const url = String(input);
+      calls.push(`${init?.method ?? "GET"} ${url}`);
+      if (url.includes("/api/users")) return jsonResponse({ users: USERS });
+      return jsonResponse({});
+    });
+    await flushPromises();
+
+    const confirmSpy = vi.fn((_message: string) => false);
+    vi.stubGlobal("confirm", confirmSpy);
+
+    const aliceRow = wrapper.findAll('[data-testid="user-row"]')[0];
+    await aliceRow.get('[data-testid="user-delete"]').trigger("click");
+    await flushPromises();
+
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    const text = String(confirmSpy.mock.calls[0][0]);
+    expect(text).toContain("alice");
+    for (const keyword of ["策略", "实例", "回测", "交易账号", "保护单", "历史订单", "成交", "结算", "不可恢复"]) {
+      expect(text).toContain(keyword);
+    }
+    // 多行文案：级联影响与不可恢复分段展示。
+    expect(text).toContain("\n");
+
+    // 取消（confirm=false）不得发出 DELETE。
+    expect(calls.some((call) => call.startsWith("DELETE"))).toBe(false);
+  });
+
+  it("确认后发出 DELETE", async () => {
+    const calls: string[] = [];
+    const wrapper = mountView(async (input, init) => {
+      const url = String(input);
+      calls.push(`${init?.method ?? "GET"} ${url}`);
+      if (url.includes("/api/users")) return jsonResponse({ users: USERS });
+      return jsonResponse({});
+    });
+    await flushPromises();
+
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    const aliceRow = wrapper.findAll('[data-testid="user-row"]')[0];
+    await aliceRow.get('[data-testid="user-delete"]').trigger("click");
+    await flushPromises();
+
+    expect(calls).toContain("DELETE /api/users/1");
   });
 });

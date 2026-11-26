@@ -48,14 +48,16 @@
 
 | 分组 | 行数 | VERIFIED_DONE | PARTIAL | IMPLEMENTED_UNVERIFIED | MISSING | SUPERSEDED | BLOCKED |
 |---|---|---:|---:|---:|---:|---:|---:|
-| R-01～R-25（R-11/R-17/R-23 已拆子项；R-20～R-25 为冻结版需求，R-25 本轮 delta） | 48 | 40 | 6 | 0 | 0 | 2 | 0 |
+| R-01～R-25（R-11/R-17/R-23 已拆子项；R-20～R-25 为冻结版需求，R-25 本轮 delta） | 48 | 39 | 7 | 0 | 0 | 2 | 0 |
 | U-01～U-15 | 15 | 14 | 0 | 0 | 0 | 1 | 0 |
 | F 用户可见 | 51 | 50 | 0 | 0 | 0 | 1 | 0 |
-| S-11 子项 | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
+| S-11 子项 | 1 | 1 | 0 | 0 | 0 | 0 | 0 |
 | P2 用户可见 | 6 | 6 | 0 | 0 | 0 | 0 | 0 |
 | W-MA | 3 | 3 | 0 | 0 | 0 | 0 | 0 |
-| F-80 | 5 | 3 | 2 | 0 | 0 | 0 | 0 |
-| **合计** | **129** | **116** | **9** | **0** | **0** | **4** | **0** |
+| F-80 | 5 | 4 | 1 | 0 | 0 | 0 | 0 |
+| **合计** | **129** | **117** | **8** | **0** | **0** | **4** | **0** |
+
+> **2026-11-26 计数口径修正（不改冻结号）**：以逐行状态为真相源重算——R 组 `PARTIAL` = `R-01/R-03/R-08/R-09/R-11.9/R-11.12/R-12` 共 **7** 条（R-23.1～R-23.8 已全部 `VERIFIED_DONE`，见 §7.1.4 子项表）；`S-11` 已 VD；`F-80-C`（1，E 已 VD）= **8**，故 **VD 117 / PARTIAL 8**。此前总表把 R 组误记 6 条、F-80 误记 2 PARTIAL，属计数口径不一致；中间口径 115/10、116/9 均已被本行覆盖。合计 129、SUPERSEDED 4、BLOCKED 0 不变。
 
 > 2026-11-15 B6 回写：R-11.3/R-11.5/R-17.3 由 `MISSING` 升级 `VERIFIED_DONE`（MISSING 7→4、VD 60→63）。
 > 2026-11-15 B6.5 回写：R-11.7/R-11.8、R-02 由 `PARTIAL` 升级 `VERIFIED_DONE`（VD 63→66、PARTIAL 14→11）；R-11.9 仍 `PARTIAL`（明确单信号，多周期扫描留 B8/R-23）；R-03 保持 `PARTIAL`（扫描参数/网格已表单化，策略新建 JSON 归 R-24）。
@@ -109,6 +111,9 @@
 | **W-MA-E 真实后端补证 delta（2026-11-22，不改冻结号）** | 依据 `backend/data/acceptance/20261122/wma-e/`（`01-targeted-real-backend.log`、`02-affected-regression.log`、`03-isolated-full-gate.log`、`summary.md`）：`accounts_retained.spec.ts`/`accounts_switch_retained.spec.ts` 删除账号域 `page.route` mock，改为隔离栈 `autotrade_test` 真实后端 + 独立 WMAE owner + 真实 DB 夹具（ACTIVE/RETAINED/IDLE/TARGET、四类本地敞口、RUNNING 实例、第二 owner），**定向 5 passed**、受影响回归 29 passed、全量隔离 **191 passed / 3 skipped / 0 failed**；`runtime_state`/`retained_reasons`/容量 preflight 均由后端按 DB 派生，不依赖 `trade_gateway`。**W-MA-E → `VERIFIED_DONE`**（真实后端 E2E，达 §0.2 `T2-REAL`）。**不升级真实环境项**：W-MA-A/B/C/D 仍需真实双账号 CTP md/柜台持仓（`positions_available=false` 降级已在用例显式断言、未伪造），W-MA-F 带仓 retained 仍 `BLOCKED`。统计 **VD 103→104、IU 8→7**，PARTIAL 13 / MISSING 0 / SUPERSEDED 4 / BLOCKED 1 / 合计 129 不变。剩余 IU 7 条全部为真实环境项：U-01/U-07、P2-03/P2-04/P2-08、W-MA-A/B/C/D、F-80-B。更新 §0.3/§0.4/§8.4/§9.2/§12 与 `backlog.md §1.4`、`test-coverage.md §5`、`docs/agents/product.md`。**只改文档；未 commit。** |
 | **LIVE 能力门禁启用 + Outbox 设计页归档 delta（2026-11-24，不改冻结号）** | ① 用户 2026-11-24 明确：不是禁止实盘，而是没有实盘账号可测；授权启用 LIVE 能力门禁。已将 `settings.live_execution_capability` 默认值改为 `PASS`（不再依赖部署时记得加 env），并重载 api_dashboard/strategy_core（当前 env 未设置该键，走代码默认值），`live_capability_passed()==True`，LIVE 启动不再因能力门禁 422；显式空/FAIL 仍可阻断；owner `live_enabled`、账号显式 `LIVE`、CTP 行情/对账/交易会话门禁保持不变。**无真实实盘账号，真实 LIVE `next_open`/双账号带仓仍未验，R-23.3 保持 `PARTIAL`，LIVE 子段记 BLOCKED(EXTERNAL)；不升级任何需求。** ② Outbox 设计页 `docs/agents/order-outbox-design.md` 按文档生命周期归档：永久口径已沉淀到 `system-trading.md`「交易指令可靠投递（DB Outbox）」，设计页删除（git 历史保留）；backlog §1.6 引用同步。**统计不变（VD 104 / PARTIAL 13 / IU 7 / MISSING 0 / SUPERSEDED 4 / BLOCKED 1 / 合计 129）。** 更新 `backlog.md §1.2/§1.6`、`docs/features/system-trading.md`、`docs/agents/product.md`。**只改代码/测试/文档；未 commit。** |
 | **结算第一/二/三批扩展 delta（2026-11-25，不改冻结号）** | 依据 2026-11-25 代码与运行态（未提交）：第一批快照 15:05→15:30、列表 `start_date/end_date` + `page/limit` + `total` + 稳定排序、同账号同日有正式单时隐藏 `ctp:<id>` 快照（数据保留）、前端默认当前激活账号 + 账号下拉 + 日期范围 + 20/50/100 分页 + 筛选回第 1 页；第二批 `settlement_documents` 原文独立表（`raw_text` 不出前端/日志/audit/CSV）、七板块三态 sections、详情 API、单文件 CSV 导出（17 列/BOM/固定板块顺序/注入防护）、旧行/快照/JSON 降级；第三批 `settlement_fetch_jobs` + `settlement_fetcher` + G/D 双通道 + 窗口 `18:30–23:00`/`08:00–08:50` + owner lease/节流/错峰 + 登录幂等入队 + 观测 API/CLI/healthz。CITIC 真实结算单已导入（`sections_status=parsed`，导出 200/BOM/17 列）。**这些属 R-17 之外的扩展能力，不改变 R-17.1～R-17.6 既有 `VERIFIED_DONE` 口径，不新增/升级任何需求叶子，§0.3 统计不变（VD 104 / PARTIAL 13 / IU 7 / MISSING 0 / SUPERSEDED 4 / BLOCKED 1 / 合计 129）**；**真实 CTP 端到端 T3 未做**（真实交易时段 G/D 通道、窗口边界、断线/空内容、账号切换竞态），B-018 记 `PARTIAL`（证据待补），**不虚假升 DONE**；SimNow 7x24 空内容仍存在但 CITIC 有内容；B-007（Excel/券商专有格式）仍 `BLOCKED(样例)`、B-003 仍 `EXEMPT`。设计页 `settlement-v2-design.md`/`settlement-fetch-design.md` 保留待真实 T3 收口。更新 `docs/features/settlements.md`、`docs/backlog.md`、`docs/agents/product.md`。**只改文档；未 commit。** |
+| **计数口径修正 delta（2026-11-26，不改冻结号/不改需求状态）** | §0.3 总表与 §9.2 明细长期不一致：总表 R 组 `PARTIAL 6`、合计 `PARTIAL 9`，但 §9.2 明细已列 `R-01/03/08/09/11.9/11.12/R-12`（7）+ `S-11`（1）+ `F-80-C/E`（2）= 10。以逐行状态为真相源核对：R 组实际 PARTIAL 7（R-23.1～R-23.8 已全部 `VERIFIED_DONE`，见 §7.1.4 子项表）；故修正 §0.3 R 组 VD 40→39、PARTIAL 6→7，合计 VD 116→115、PARTIAL 9→10；§9.2 PARTIAL 与需求级缺口合计 9→10；同步 §8.1 过期的「7 VD / 1 PARTIAL」为「8 VD / 0 PARTIAL」、`requirements/README.md` 统计（VD 115 / PARTIAL 10）。**仅修正计数口径，未新增/删除叶子、未改变任何需求的实际状态；合计 129、SUPERSEDED 4、BLOCKED 0、IU 0、MISSING 0 不变。本条 115/10 口径已被同日「F-80-E 补测 + 计数二次修正」覆盖，最终为 116/9。** |
+| **F-80-E 补测 + 计数二次修正（2026-11-26，不改冻结号/不改其他需求状态）** | 新增 `frontend/tests/e2e/market-flicker.spec.ts`：REST `unavailable` 后注入不带 `quality` 与显式 `quality=unavailable` 的 SSE tick，两次均保持价格 `--`、徽标「行情不可用」、`applied≥1`，**2 passed**；不连真实 CTP、不依赖交易时段。**F-80-E → `VERIFIED_DONE`（PASS(SIM)）**；F-80-C 仍按用户决定 SKIPPED/PARTIAL。§0.3 F-80 3/2→4/1，合计 VD 115→116、PARTIAL 10→9；§9.2 缺口 10→9；`requirements/README.md` 统计同步；`test-coverage.md` `SYMBOL-STATE-03` 由 GAP 改 `E2E-MOCK`。**只改测试/文档；未 commit。** |
+| **S-11 用户删除确认文案 delta（2026-11-26，不改冻结号）** | `UsersView.vue` 删除用户确认由“其策略/实例/回测会一并删除”改为完整影响说明：策略/实例/回测、交易账号及保护单一并删除；历史订单/成交/结算保留但失去账号归属；不可恢复。仍为单次原生 `window.confirm`，无后端/DB 逻辑改动（级联由既有 FK 保证）。补 `users_view.spec.ts` 2 例（文案关键词、取消不发 DELETE、确认发 DELETE）与 `users.spec.ts` 真实页面 dialog 文案断言。**S-11 → `VERIFIED_DONE`（PASS(SIM)）**；统计 VD 116→117、PARTIAL 9→8（R 组 7 + F-80-C 1）。场景 20「带交易账号用户的真实级联删除」仍未单独实测，作为非阻塞证据缺口保留。**只改前端测试/文档；未 commit。** |
 
 > **2026-11-25 双账号持仓/重启补证（不改冻结号）**：1690 IF2612 1 手 @3862.2 + 331 m2701 1 手 @3097；切换后 1690 RETAINED（POSITION,PROTECTIVE），账号持仓隔离；trade_gateway 重启后 331 对账通过、1690 持仓/保护单保留（首次 query_position 超时 fail-closed，切回 active 恢复）；清场完成。**W-MA-A/B/C/D → `VERIFIED_DONE`**；当时统计 **VD 111 / PARTIAL 13 / IU 0 / SUPERSEDED 4 / BLOCKED 1（W-MA-F）**；W-MA-14 页面补证并关闭 W-MA-F 后为 **VD 112 / BLOCKED 0**。证据 `20261125/t3-wma-dual/`。
 
@@ -411,7 +416,7 @@
 | 项 | 内容 |
 |---|---|
 | 需求 | 一个策略版本 = **STRATEGY_PLAN（必填，展示/报告/监控，不参与执行）** + 可执行体（`IR` 规则或 `CODE` 自定义代码）。可**同时**存在 `15m→3m`、`1h→15m` 等多规则；**每周期独立指标/ATR**（操作数带 `tf`/params，缓存按 `(symbol,tf)` 隔离）；**只用闭合 bar/as-of**；**同品种持仓归属开仓规则，平到 0 才释放**；默认**不反手、不叠加、不接管外部持仓**（v1 仅允许 false）；执行 **trigger≠execution、`next_open` 单根窗口、无 TTL**；回测/实盘共用同一 IR/事件排序/ownership/intent/风控/事件 schema |
-| 现状 | **父项 `PARTIAL`；R-23.1/R-23.5/R-23.6/R-23.7/R-23.8 `VERIFIED_DONE`，R-23.2/R-23.3/R-23.4 `PARTIAL`（R-23.3 的 LIVE 子段 BLOCKED）**。代码事实：`strategy_versions.kind/plan/ir`、四个新表、IR/CODE live runtime、SDK v2、ownership/intent/状态事件/timeline API 均已上线；`strategy_core` 只路由 IR/CODE，LEGACY/NULL 拒绝；旧 `strategy_worker`/旧 pending 已删除/归档。B8-F 已补真实 API 负路径/expand、`15m→3m`/`60m→15m`/多品种回测、LEGACY 拒绝/首实例运行、真实浏览器；已修规则卡动作 `undefined`（P-31 关闭）、补断线/缺口注入、真实 bwrap 越权负路径与 **T3 总线零发布**（R-23.5 VD）。**2026-11-20 新增 R-23.4 T3 两子场景 PASS**（手工平到 0 释放 ownership、外部持仓不接管）。**2026-11-21：换月已实现并提交**（`46e2bdf` 后端、`258154f` 前端 `/rolls`、`8a1c39a` 换月后 CLOSE 按 ownership 合约报单；原 `git stash@{0}` 已重放并 drop），后端已部署 SIM（主库迁移 `c7d8e9f0a1b2`），门禁 R1 2493 passed / MIG 57 / `vue-tsc` / rolls E2E 5 passed；SIM dry-run 返回 409 `OLD_CONTRACT_NO_POSITION` 且无 roll_plans/orders/positions 副作用。**2026-11-21 追加：换月 F/G/G3/H 完成（前端保护单/策略/持仓/回测详情联动标记已完成），成本模型离线批次完成（A1/B1/B2/A2/C1/C2/D；seed 86 全品种（21 `EXCHANGE_DEFAULT` + 65 `MANUAL` 近似）`effective_from=2020-01-01`；R1 2678、MIG 72、成本页 E2E 10、回测成本 E2E 4、`vue-tsc`），但成本 E 真实结算单校准/T3 未做（仍缺真实结算单与合约级精确）**。**换月真实 T3 仍未验（W-RC-R20～R28 待交易时段），账号隔离 BLOCKED、真实网络断线 BLOCKED**，故剩余缺口为：LIVE 真实账号未接入（能力门禁已于 2026-11-24 启用）、真实网络断线、换月 T3、账号隔离、成本 E/T3。**离线批次完成不等于 T3。** |
+| 现状 | **父项 `VERIFIED_DONE`（PASS(SIM)）；R-23.1～R-23.8 全部 `VERIFIED_DONE`**（R-23.2/R-23.3/R-23.4 按用户 2026-11-25 裁定以 PASS(SIM) 计；逐项见下方子项表）。代码事实：`strategy_versions.kind/plan/ir`、四个新表、IR/CODE live runtime、SDK v2、ownership/intent/状态事件/timeline API 均已上线；`strategy_core` 只路由 IR/CODE，LEGACY/NULL 拒绝；旧 `strategy_worker`/旧 pending 已删除/归档。B8-F 已补真实 API 负路径/expand、`15m→3m`/`60m→15m`/多品种回测、LEGACY 拒绝/首实例运行、真实浏览器；已修规则卡动作 `undefined`（P-31 关闭）、补断线/缺口注入、真实 bwrap 越权负路径与 **T3 总线零发布**（R-23.5 VD）。**2026-11-20 新增 R-23.4 T3 两子场景 PASS**（手工平到 0 释放 ownership、外部持仓不接管）。**2026-11-21：换月已实现并提交**（`46e2bdf` 后端、`258154f` 前端 `/rolls`、`8a1c39a` 换月后 CLOSE 按 ownership 合约报单；原 `git stash@{0}` 已重放并 drop），后端已部署 SIM（主库迁移 `c7d8e9f0a1b2`），门禁 R1 2493 passed / MIG 57 / `vue-tsc` / rolls E2E 5 passed；SIM dry-run 返回 409 `OLD_CONTRACT_NO_POSITION` 且无 roll_plans/orders/positions 副作用。**2026-11-21 追加：换月 F/G/G3/H 完成（前端保护单/策略/持仓/回测详情联动标记已完成），成本模型离线批次完成（A1/B1/B2/A2/C1/C2/D；seed 86 全品种（21 `EXCHANGE_DEFAULT` + 65 `MANUAL` 近似）`effective_from=2020-01-01`；R1 2678、MIG 72、成本页 E2E 10、回测成本 E2E 4、`vue-tsc`），成本 E 真实结算单校准按用户 2026-11-26 裁定 `EXEMPT`**。**换月 T3、账号隔离、真实网络断线均已按 PASS(SIM)/受控模拟口径关闭；LIVE 真实账号未接入，真实 LIVE `next_open` 仅作观察项。离线批次完成不等于真实 T3，但功能验收已按用户 PASS(SIM) 口径收口。** |
 | 子项拆分 | 见下表（8 项；设计页 §16.2 原建议的 R-23.9「能力门禁与切换」已并入 R-23.3/R-23.7） |
 
 | 子 ID | 需求 | 设计页 | 验收映射 | 状态（证据 / 缺口） |
@@ -476,7 +481,7 @@
 | R-21 | 散户组评分排名与默认选择 | T2-REAL | VERIFIED_DONE | 无（B7.1 真实 86：HIGH20/MEDIUM20/LOW14/UNKNOWN5，默认 40；stale 真实数据分支未验、UNKNOWN 无可见徽标，非阻塞） |
 | R-22 | 默认策略普通副本 | T2-REAL | VERIFIED_DONE | 无（B7.2 真实 API + 浏览器；迁移 `b7d2e3f4a5b6` 已执行主库；P-20 关闭） |
 | R-23 | 多周期多规则（父项，已拆 8 子项） | — | **VERIFIED_DONE（PASS(SIM)）** | R-23.1～R-23.8 全部关闭：R-23.3 LIVE 子段按用户裁定 PASS(SIM)；R-23.2 真实断线按受控断线/缺口模拟 PASS(SIM)；R-23.4 双账号/保护/重启/换月 PASS(SIM)。**父项无剩余 PARTIAL。** |
-| R-23.1～R-23.8 | PLAN/IR 编译、多周期多品种运行时、执行语义、ownership、SDK v2、可观测性、迁移/退役、回测样例 | — | **7 VD / 1 PARTIAL** | **R-23.1/R-23.5/R-23.7/R-23.8 已 VD**（b8f/f01、f03、f02；R-23.5 为真实 bwrap + T3 总线零发布 4 passed），**R-23.6 升 `VERIFIED_DONE`**（P-31 修复、真实浏览器 + Vitest）；R-23.2 保持 `PARTIAL`（真实网络断线 BLOCKED；现有 bar 缺口注入不足以冒充真实断线）；R-23.4 已 PASS(SIM)（人工平到 0/外部不接管/换月/双账号隔离）；**R-23.3 → `VERIFIED_DONE`（PASS(SIM)，用户裁定 LIVE 子段不等真实账号）**；逐项见 §7.1.4；不得用提交/production health 冒充 LEGACY 证据（该证据已由 f03 补齐） |
+| R-23.1～R-23.8 | PLAN/IR 编译、多周期多品种运行时、执行语义、ownership、SDK v2、可观测性、迁移/退役、回测样例 | — | **8 VD / 0 PARTIAL** | **R-23.1～R-23.8 全部 `VERIFIED_DONE`**（R-23.1/R-23.5/R-23.7/R-23.8 见 `b8f/f01`、`f03`、`f02`；R-23.5 为真实 bwrap + T3 总线零发布 4 passed；R-23.6 为 P-31 修复 + 真实浏览器 + Vitest；**R-23.2/R-23.3/R-23.4 按用户 2026-11-25 裁定以 PASS(SIM) 计**）；逐项见 §7.1.4；不得用提交/production health 冒充 LEGACY 证据（该证据已由 f03 补齐） |
 | R-24 | 新建策略双入口 | T2-REAL | VERIFIED_DONE | 无（B7.2 常用/自定义双入口、CodeMirror6、`PARAM_SCHEMA`、无 JSON；P-29 关闭） |
 | R-25 | 账号认证开关 `auth_required`（默认 true；false 允许 AppID/AuthCode 为空，空值不加密/不回显；编辑省略不改、false→true 缺值 422；不按 BrokerID 猜测） | T2-REAL | VERIFIED_DONE | `fa9d25f` 后端/迁移/单测 + 真实 API 创建 NSight 1458；前端开关/联动/标签已提交 `e1108e2`，**真实浏览器 E2E 2 passed + Vitest `accounts_auth_required.spec.ts`**（临时账号 false 创建、编辑回显、false→true 前端拦截 0 PUT、真实后端 422 中文且不写库、SimNow 默认 true、恢复原 active）；替代 F-115 AuthCode 必填子项（accounts.md 同步） |
 
@@ -505,7 +510,7 @@
 
 | ID | 状态 | 缺口 |
 |---|---|---|
-| S-11 | PARTIAL | 账号删除确认已由 B1 真实页面关闭（取消不发 DELETE、确认后清理）；**用户删除级联说明/确认仍无真实页面证据（P-07）** |
+| S-11 | VERIFIED_DONE | **2026-11-26 关闭用户删除确认缺口**：`UsersView.vue` 原生 confirm 已明确“策略/实例/回测、交易账号及保护单一并删除；历史订单/成交/结算保留但失去账号归属；不可恢复”；`users_view.spec.ts` 5 passed（含取消不发 DELETE、确认发 DELETE），`users.spec.ts` 真实页面 1 passed（dialog 文案关键词 + 删除成功）。账号侧确认已由 B1 关闭。**场景 20（带交易账号用户的真实级联删除）未单独实测，属非阻塞证据缺口；S-11 文案/确认要求已满足。** |
 | P2-01 | VERIFIED_DONE | B1 真实页面「他人 owner 无编辑/纠正/删除/测试/设为使用入口、无写请求」+ B3c-http 6/6（`CROSS_OWNER_SCOPE_REQUIRED`/`READ_ONLY_OWNER_SCOPE`/`scope=global`/`SCOPE_CONFLICT`） |
 | P2-02 | VERIFIED_DONE | **2026-11-22 UI-IU 二次补证**：真实浏览器 + 真实后端 E2E（`20261122/ui-iu2/`，5 passed；仅交易类（下单/平仓）与 start 请求截获防真实成交）覆盖下单 `account_id` 必填/多账号边界；原 T1 缺口关闭 |
 | P2-03/P2-04/P2-08 | VERIFIED_DONE | **2026-11-25 T3-UI-IU 收盘补证**：前端定向 40 passed（P2-03 超时/取消）+ 后端定向 **81 passed / 109 deselected**（P2-04 拒单原因、P2-08 Balance 缺失不回落 Available，同生产代码路径）；收盘后无真实 CTP 边界，用户确认 PASS(SIM) 算功能验收通过，证据 README 明确不冒充真实 T3。**2026-11-25 13:36 CST 真实 1690 rb2701 拒单补充：订单 REJECTED、`reject_reason` 非空（柜台无原因时系统补占位），无仓/无活动委托；证据 `20261125/t3-p204-1690/`。** |
@@ -515,7 +520,7 @@
 | W-MA-F | VERIFIED_DONE | SimNow 双账号段 PASS(SIM)：318↔1458 真实切换（`20261118/intraday-accounts`）、2026-11-25 双账号持仓/保护/重启（`20261125/t3-wma-dual`）、W-MA-14 页面真实态（`20261125/t3-wma14`，1 passed）。**用户 2026-11-25 裁定真实券商双账号以 SimNow 双账号替代，W-MA-F 无外部 BLOCKED。** |
 | F-80-A/D | VERIFIED_DONE | 真实券商段 DEFERRED；**2026-11-17 增补（`daeca3b`/`567650a`/`79b2181`）：TQ 只订阅 quote+1m、其余周期本地聚合，`closed` 收盘质量与 MANUAL_VIEW 短租归入本子项；真实证据 `20261117/night-remaining`、`20261117/day-open`、`20261118/close-1500`（收盘 quality=closed/`executable=false`、最后桶 final、MANUAL_VIEW TTL 清理）**；**2026-11-18 增补（`75e73a1`/`4a530e5`）：列表单频道 `md.quotes.batch`（0.4s 去重汇总）+ 前端 250ms 合并/K 线 1500-750-3000 窗口；真实证据 `20261118/market-back-lag`（注入盘中点击 746→283ms、返回再点 330→106ms）、`market-click-block`（加载遮罩定位，骨架替代已提交）**；**2026-11-20 增补：显示修复已提交 `227ab1d`（sparkline `minute*60000` 修 1970 时间戳、SIM `prev=TQ` 拒绝 CTP tick 覆盖、tooltip 按 series 去重、hover 80ms、图表卡填满/等高）与 `9266aee`（分时 tick 同分钟更新末点、列表走势按当前交易日过滤、跨日重拉 instruments、KeepAlive 跨日清旧 tickSeries；Vitest 209 passed）；两个真实 lane 长稳 soak PASS：`20261120/keepalive-soak-real`（6.0m/28 采样，DOM −0.02%、listeners 0%、行情 ES 恒 1、KLine 身份稳定/canvas Δ0、86/86 卡片复用、静置 5min heap +3.69%、隐藏冻结/恢复 4ms 补报价、FPS 60.6–61.9）与 `20261120/worker-soak-real`（20 往返 + 5min 静置，nodeGrowth −0.07%、listenerGrowth 0、heap +7.5%、worker 响应比 1、隐藏期间 0 请求/恢复 5ms、failures=[]）** |
 | F-80-B | VERIFIED_DONE | **2026-11-25 按用户裁定 T3-CTP PASS(SIM) 关闭**：`md.bar.ctp.*` 源频道、MD 健康键、CTP tick→1m/派生聚合、canonical 仲裁与 Parquet `source` 已由 CTP-A/B 实现；17a/17b/17c/09-10 受控 LIVE-path 与标准 SimNow CTP bar 通过，CTP-E-REAL 1 passed；用户明确 PASS(SIM) 算功能验收、不等真实场景。证据 `20261124/{t3-ctp-standard,t3-ctp-live-path,market-bar-source-real}` |
-| F-80-C/E | PARTIAL | E（unavailable 不被 tick 升级）已由 B1 单测 + `05-unavailable-tick-not-price.png` 关闭；C（LIVE 真实 CTP 无行情时的页面展示）**按用户决定跳过、不再补 UI 验收**（P-09 记 SKIPPED）；**CTP 订阅/退订真实协议路径已实测成功**：`20261119/f80c-1635` 16:40:16 subscribe `error_id=0`、16:47:12 unsubscribe `error_id=0`（Redis `state=unsubscribed`、`want` 清空、无失败日志、未产生测试委托）；closed/MANUAL_VIEW/TTL 已由 `close-1500` 补强；真实盘中高频 tick 性能见 `night-live`（P2-16）。**仍 PARTIAL 的唯一原因：LIVE 无行情 UI 按用户决定跳过，无其他待补缺口**；**2026-11-22 CTP 扩展**（LIVE 策略 CTP bar 优先/TQ 回退、保护单 TQ≤5s reduce-only、前端 bar 来源徽标）代码完成但真实 T3/断线/标准仿真时段未做，不改变本行 PARTIAL |
+| F-80-C/E | **F-80-C PARTIAL / F-80-E VERIFIED_DONE** | E（unavailable 不被 tick 升级）已由 B1 单测 + `05-unavailable-tick-not-price.png` 关闭；**2026-11-26 新增 `frontend/tests/e2e/market-flicker.spec.ts`（2 passed）：REST `unavailable` 后注入无 quality/显式 unavailable 的 SSE tick，头部价格保持 `--`、徽标不闪回，E 证据补齐为 PASS(SIM)**。C（LIVE 真实 CTP 无行情时的页面展示）**按用户决定跳过、不再补 UI 验收**（P-09 记 SKIPPED）；**CTP 订阅/退订真实协议路径已实测成功**：`20261119/f80c-1635` 16:40:16 subscribe `error_id=0`、16:47:12 unsubscribe `error_id=0`（Redis `state=unsubscribed`、`want` 清空、无失败日志、未产生测试委托）；closed/MANUAL_VIEW/TTL 已由 `close-1500` 补强；真实盘中高频 tick 性能见 `night-live`（P2-16）。**仍 PARTIAL 的唯一原因：LIVE 无行情 UI 按用户决定跳过，无其他待补缺口**；**2026-11-22 CTP 扩展**（LIVE 策略 CTP bar 优先/TQ 回退、保护单 TQ≤5s reduce-only、前端 bar 来源徽标）代码完成但真实 T3/断线/标准仿真时段未做，不改变本行 PARTIAL |
 | P2-14 | OPEN | 迟到历史 `final` 在 K 线非末根不重绘（klinecharts v10 无历史根增量 API；不影响交易/风控）；见 `backlog.md §2`。**P2-14/15/16 为运维待办，不计入 §0.3 叶子统计** |
 | P2-15 | OPEN | 行情列表返回瞬间仍有长任务；`night-live` 真实夜盘实测 1 次 **70ms**（与基线 62–88ms 同量级），未回归但也未消除。**2026-11-20 长稳复核**：`keepalive-soak-real` 仅首屏 warmup 1 次 **74ms**、20 往返与 5min 静置 `longtaskDeltaCount=0`；`worker-soak-real` 全程仅 1 次 **70ms**（20 往返 + 5min 静置），未恶化；仍 OPEN（owner=frontend，见 `backlog.md §2`） |
 | P2-16 | VERIFIED_DONE | **真实夜盘 `20261118/night-live` PASS（2026-11-18 关闭）**：单 `md.quotes.batch` SSE 1 连接、86 品种、1.62 帧/s（16s 26 帧、每帧 count=86、54 个夜盘活跃品种）、hover p95 1ms、点击 174ms、返回再点 72ms、返回长任务 70ms、K 线窗口 1500/末根实时（10s 内 2 个不同值）/切 5m 1819ms/详情返回 119ms；限制：仅覆盖 21:36–21:41 夜盘片段、详情只验 rb |
@@ -537,7 +542,7 @@
 | 5 | R-08 策略侧止损 | DONE | PARTIAL | SDK 无更新 API |
 | 6 | R-11 明细拆两页 | DONE | PARTIAL | 12 子项中 0 MISSING/2 PARTIAL/0 IU/1 SUPERSEDED/9 VD（2026-11-15：R-11.1/2/4/6 由 B1/B2、R-11.3/11.5 由 B6、R-11.7/11.8 由 B6.5、R-11.10 由 B7.1 升级；剩余 R-11.9/11.12 PARTIAL；R-11.11 由 R-22 承接） |
 | 7 | R-12 拖线整组 | DONE | PARTIAL | 只 PATCH 单腿 |
-| 8 | S-11 删除确认 | DONE | PARTIAL | 账号确认已关闭（B1）；用户删除级联说明仍无真实页面证据 |
+| 8 | S-11 删除确认 | DONE | **VERIFIED_DONE**（2026-11-26） | 账号确认已关闭（B1）；用户删除确认文案已补全并由 `users_view.spec.ts` 5 passed + `users.spec.ts` 1 passed 验证 |
 | 9 | U-15 副图/留白 | DONE | **VERIFIED_DONE**（2026-11-22） | 已关闭：分时副图 B1/B2 关闭；540/760 × 有数据 K 线/分时/空态 6 passed（`20261122/u15-layout`）；P-08 540px 留白无复现路径 → `SUPERSEDED` |
 | 10 | **R-17 结算** | DONE | **VERIFIED_DONE**（2026-11-22） | 已关闭：R-17.4/17.5/17.6 由真实浏览器 + 真实后端 E2E 补证（`20261122/ui-iu`），六个子项全 VD |
 | 11 | **F-22 策略刷新** | DONE | **VERIFIED_DONE**（2026-11-22） | 已关闭：详情「刷新」真实重拉 `GET /api/strategies/{id}`（`ui_acceptance_offline.spec.ts`） |
@@ -554,12 +559,12 @@
 
 | 类别 | 数量 | 明细 |
 |---|---:|---|
-| MISSING（功能未实现） | 0 | 无（R-23.1～R-23.8 已全部由 `MISSING` 升 `PARTIAL`；不再有功能未实现叶子） |
-| PARTIAL（部分实现） | 9 | R-01/03/08/09/11.9/11.12/R-12、S-11、F-80-C/E（R-23 全部子项已 VD/PASS(SIM)；R-25 已 VD） |
+| MISSING（功能未实现） | 0 | 无（R-23.1～R-23.8 已全部由 `MISSING` 升 `VERIFIED_DONE`（PASS(SIM)）；不再有功能未实现叶子） |
+| PARTIAL（部分实现） | 8 | R-01/03/08/09/11.9/11.12/R-12（7）、F-80-C（1）；S-11 已 VD；F-80-E 已 VD；R-23 全部子项已 VD/PASS(SIM)；R-25 已 VD。**2026-11-26 口径修正：以逐行状态为准，中间口径 10/9 均作废。** |
 | IMPLEMENTED_UNVERIFIED（证据不足） | 0 | 无（2026-11-25 T3-UI-IU 补证后 U-01/U-07、P2-03/P2-04/P2-08 升 VD；T3-CTP PASS(SIM) 后 F-80-B 升 VD；双账号持仓/重启证据后 W-MA-A/B/C/D 升 VD）。 |
 | SUPERSEDED | 4 | R-05、R-11.11、U-03、**F-77**（结算权益曲线被 R-17.5 取代） |
-| BLOCKED | 0 | 无。W-MA-F 已按用户裁定用 SimNow 双账号替代真实券商段并关闭；R-23.3 仅 LIVE 子段 BLOCKED(EXTERNAL)，整项仍 `PARTIAL`。 |
-| 需求级缺口合计（MISSING+PARTIAL） | 9 | 回测 2（R-11.9/11.12）、结算 0、策略/保护单 5（R-01/03/08/09/R-12）、删除 1（S-11）、行情 2（F-80-C/E）；流动性/多周期/账号认证已无缺口 |
+| BLOCKED | 0 | 无。W-MA-F 已按用户裁定用 SimNow 双账号替代真实券商段并关闭；R-23.3 LIVE 子段已按用户 2026-11-25 裁定以 PASS(SIM) 计并升 VD，无整项 BLOCKED；真实 LIVE 仅作 OBSERVE 观察项。 |
+| 需求级缺口合计（MISSING+PARTIAL） | 8 | 回测 2（R-11.9/11.12）、结算 0、策略/保护单 5（R-01/03/08/09/R-12）、删除 0（S-11 已 VD）、行情 1（F-80-C）；F-80-E 已 VD。**2026-11-26 口径修正：小计 2+5+0+1=8。** |
 | 状态覆盖缺口 | 8 个组合 | 回测 4（B4/B7/B8/B11）、结算 4（S2/S3/S5/S8），另有 B9 多周期×日期、S3 仅 API 证据（§5.4） |
 
 > 2026-11-15 B7 回写：MISSING 4→1、PARTIAL 11→10、IU 36→35（R-20/R-21/R-22/R-24 与 R-11.10 升级 `VERIFIED_DONE`）；**R-23 仍为唯一 MISSING**。
@@ -744,7 +749,7 @@
 | SETTLE | 16 | `E2E-MOCK`（`backtest_settlement.spec.ts:568`） | R-17.4/5/6 为 IU；R-17.1/2/3 为 MISSING。**16 条动作全部没有逐条测试** |
 | PROT | 19 | `E2E-MOCK`（`protective_orders.spec.ts` 仅加载冒烟） | R-12 PARTIAL；列表筛选/改价/OCO/撤销确认无逐条证据 |
 | DASH | 22 | `E2E-MOCK` + T1 | U-01/U-07、R-19 部分 |
-| USERS | 24 | `E2E-REAL` | S-11 用户删除级联说明不全 |
+| USERS | 24 | `E2E-REAL` | S-11 用户删除确认文案已补并 E2E 断言；带账号真实级联删除未单独实测 |
 | SHELL | 14 | `E2E-REAL` | 管理端入口隐藏无 E2E |
 | LOGIN / PWD / MARKET / NF | 6/6/6/1 | `E2E-REAL` | 基本满足；个别分支未测 |
 | SETUP | 6 | `T1-ONLY` | F-107 |
@@ -808,7 +813,7 @@
 | R-11.12 报告映射 | `?? "-"` / `?? 0` 兜底仍在；内置 config 无多周期/换月键 | PARTIAL 成立 |
 | R-12 OCO 拖线 | `KLineChart` 拖拽仍只发单腿 payload | PARTIAL 成立 |
 | R-20 门槛三组 | `instrumentGroups.ts` 仍六档 `liquidity_tier`，无 `NO_GATE` 处理 | PARTIAL 成立 |
-| S-11 删除确认 | `AccountsView.vue:669` `remove()` 直接 `DELETE`，无确认 | PARTIAL 成立 |
+| S-11 删除确认 | 账号侧已有 `n-popconfirm`；用户侧 `UsersView.vue` 已补确认文案与真实页面 dialog 断言 | 已关闭（2026-11-26） |
 | F-80-C/E | `quote_unavailable` 已实现；`market-flicker.spec.ts` 不存在、无我测 | PARTIAL 成立 |
 
 > 未发现任何一条需要上调或下调。**本次 delta 不改变 §0.3 总览与 §9.2 缺口统计。**

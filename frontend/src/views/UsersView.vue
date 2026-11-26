@@ -205,7 +205,14 @@ async function savePassword() {
 }
 
 async function remove(user: UserView) {
-  if (!window.confirm(`确定删除用户 ${user.username}？其策略/实例/回测会一并删除。`)) return;
+  // S-11：确认文案必须与实际级联影响一致（原生 confirm，多行提升可读性）。
+  const confirmed = window.confirm(
+    `确定删除用户 ${user.username}？\n\n` +
+      "将一并删除该用户的策略/实例/回测、交易账号及保护单。\n" +
+      "历史订单/成交/结算会保留，但会失去账号归属。\n" +
+      "此操作不可恢复。",
+  );
+  if (!confirmed) return;
   error.value = null;
   try {
     await usersApi.remove(user.id);
