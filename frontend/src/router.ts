@@ -34,7 +34,7 @@ const routes = [
   // /manual 已移除：下单统一在品种详情页（/market/:symbol）内嵌面板完成
   { path: "/manual", redirect: "/market" },
   { path: "/accounts", name: "accounts", component: () => import("./views/AccountsView.vue") },
-  // 成本配置（Wave RC-C1）：登录只读，仅 admin 可新增版本；普通用户可直达只读页。
+  // 成本配置（Wave RC-C1）：仅管理员可用；普通用户直达会被守卫重定向到总览。
   {
     path: "/settings/costs",
     name: "costs",
@@ -76,7 +76,12 @@ router.beforeEach(async (to) => {
     needsSetup: auth.needsSetup,
   });
   if (target) return target;
-  // 用户管理仅管理员可见；后端仍会做最终权限校验。
-  if (to.path === "/users" && auth.user?.role !== "admin") return "/dashboard";
+  // 用户管理与成本配置仅管理员可见；后端仍会做最终权限校验。
+  if (
+    (to.path === "/users" || to.path === "/settings/costs") &&
+    auth.user?.role !== "admin"
+  ) {
+    return "/dashboard";
+  }
   return true;
 });

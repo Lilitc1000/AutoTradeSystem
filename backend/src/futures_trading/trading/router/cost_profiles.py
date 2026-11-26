@@ -1,10 +1,11 @@
-"""成本配置 API（Wave RC-B1，设计 §9）。
+"""成本配置 API（Wave RC-B1，设计 §9；当前为 admin-only）。
 
-- ``GET /api/cost-profiles?symbol=&as_of=``：指定交易日生效版本（登录只读）；
-- ``GET /api/cost-profiles/{symbol}/versions``：历史版本（登录只读）；
+- ``GET /api/cost-profiles?symbol=&as_of=``：指定交易日生效版本（admin only）；
+- ``GET /api/cost-profiles/{symbol}/versions``：历史版本（admin only）；
 - ``POST /api/cost-profiles/{symbol}``：新增版本（admin only）。
 
-错误统一为 ``{"detail": {"code", "message", "context"}}``：无版本 404
+成本配置仅供管理员维护，普通用户不可读取或修改。错误统一为
+``{"detail": {"code", "message", "context"}}``：无版本 404
 ``COST_PROFILE_NOT_FOUND``、配置不完整 422 ``COST_PROFILE_INCOMPLETE``、
 版本重叠/乱序 409 ``COST_PROFILE_OVERLAP``、非管理员 403
 ``COST_PROFILE_FORBIDDEN``。B1 只落库，不接回测/前端/实盘。
@@ -76,10 +77,9 @@ def _ensure_admin(user: Any) -> None:
 
 
 @router.get("")
-async def get_profile(
-    _user: CurrentUser, symbol: str = "", as_of: date | None = None
-) -> dict[str, Any]:
-    """指定交易日（默认今天）生效的成本版本；未配置 404，不返回近似默认值。"""
+async def get_profile(user: CurrentUser, symbol: str = "", as_of: date | None = None) -> dict[str, Any]:
+    """指定交易日（默认今天）生效的成本版本；admin only，未配置 404，不返回近似默认值。"""
+    _ensure_admin(user)
     try:
         profile = await resolve_profile(symbol, as_of or datetime.now().date())
     except CostProfileError as exc:
@@ -88,8 +88,9 @@ async def get_profile(
 
 
 @router.get("/{symbol}/versions")
-async def get_versions(symbol: str, _user: CurrentUser) -> dict[str, Any]:
-    """全部历史版本（新→旧）；未配置返回空列表。"""
+async def get_versions(symbol: str, user: CurrentUser) -> dict[str, Any]:
+    """全部历史版本（新→旧）；admin only，未配置返回空列表。"""
+    _ensure_admin(user)
     try:
         versions = await list_versions(symbol)
     except CostProfileError as exc:

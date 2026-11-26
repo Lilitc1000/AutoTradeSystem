@@ -1,7 +1,8 @@
 <script setup lang="ts">
-/** 成本配置页（Wave RC-C1，设计 §10/§13 W-RC-C14）：品种级费率版本（只读 + admin 新增）。
+/** 成本配置页（Wave RC-C1，设计 §10/§13 W-RC-C14）：品种级费率版本（仅管理员可用）。
  *
  *  关键约束：
+ *  - 路由守卫已限制仅 admin 可进；页面内的 `isAdmin` 条件只作防御性兜底。
  *  - 数据来源：`/api/market/instruments` 提供品种范围（含交易所），逐品种取
  *    `GET /api/cost-profiles/{symbol}/versions`（新→旧，[0] 即当前版本）。
  *    未配置品种是合法状态（fail-closed），不伪造默认行；
@@ -927,16 +928,6 @@ onMounted(() => {
       默认口径：交易所标准 + 0.01 元/手（按成交额模式先算成交额再加 0.01 元/手）、
       保证金按交易所标准（券商加收留空）、滑点 0。EXCHANGE_DEFAULT 是系统基准值，
       仍需按交易所公告/结算单校准。
-    </n-alert>
-
-    <n-alert
-      v-if="!isAdmin"
-      type="info"
-      :bordered="false"
-      class="page-alert"
-      data-testid="cost-readonly-hint"
-    >
-      当前为只读：仅管理员可新增成本版本。
     </n-alert>
 
     <n-alert v-if="error" type="error" class="page-alert" data-testid="cost-error">

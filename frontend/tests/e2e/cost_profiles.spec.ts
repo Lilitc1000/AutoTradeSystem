@@ -3,7 +3,7 @@
  *  隔离 lane（`scripts/test/run_e2e.sh`）用真实登录 + 真实前端，但品种/成本接口
  *  用 `page.route` mock（不依赖真实 seed 数据，不碰生产）：
  *  - admin：列表（当前版本/历史/基准未校准提示/可读费率/未配置发现）、新增版本成功；
- *  - 普通用户：可直达只读、无新增入口、NAV 无成本配置；
+ *  - 普通用户：不可访问（被重定向总览）、NAV 无成本配置、不能新增；
  *  - 无数据空态、加载失败错误态 + 重试；
  *  - 表单必填/非负/日期校验（就近 feedback），409 结构化错误在弹窗内显示中文；
  *  - 提交中禁止 Esc/关闭图标/取消，防止重复提交或半途关窗。
@@ -404,8 +404,8 @@ test.describe("成本配置页：列表与新增（admin）", () => {
   });
 });
 
-test.describe("成本配置页：普通用户只读", () => {
-  test("直达页面只读，无新增入口与侧栏导航", async ({ page }) => {
+test.describe("成本配置页：普通用户不可访问", () => {
+  test("直达被重定向到总览，侧栏无入口且不能新增", async ({ page }) => {
     const state = defaultState();
     await login(page);
     await installCostMock(page, state);
@@ -421,13 +421,16 @@ test.describe("成本配置页：普通用户只读", () => {
     );
     await page.reload();
 
-    await expect(page.getByTestId("cost-readonly-hint")).toBeVisible();
-    await expect(page.getByTestId("cost-add")).toHaveCount(0);
-    await expect(page.getByTestId("cost-add-symbol")).toHaveCount(0);
+    // reload 后守卫按 /me 的 role 拦截 /settings/costs，落到总览。
+    await expect(page).toHaveURL(/\/dashboard$/);
+    await expect(page.getByRole("heading", { name: "成本配置", level: 1 })).toHaveCount(0);
     await expect(page.locator(".nav-item").filter({ hasText: "成本配置" })).toHaveCount(0);
-    await expect(page.getByTestId("cost-row")).toHaveCount(2);
-    await expect(page.getByTestId("cost-history-toggle")).toHaveCount(2);
-    await expect(page.getByTestId("cost-summary")).toBeVisible();
+    await expect(page.getByTestId("cost-add")).toHaveCount(0);
+
+    // 手动输入地址也不能直达只读页。
+    await page.goto("/settings/costs");
+    await expect(page).toHaveURL(/\/dashboard$/);
+    await expect(page.getByRole("heading", { name: "成本配置", level: 1 })).toHaveCount(0);
   });
 });
 

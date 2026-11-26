@@ -53,7 +53,7 @@ def _payload(effective_from: date = date(2026, 1, 1), **overrides: Any) -> api.C
 @pytest.mark.usefixtures("api_db")
 async def test_get_without_profile_is_404() -> None:
     with pytest.raises(HTTPException) as err:
-        await api.get_profile(_user("user"), symbol="rb", as_of=date(2026, 1, 5))
+        await api.get_profile(_user(), symbol="rb", as_of=date(2026, 1, 5))
     assert err.value.status_code == 404
     assert err.value.detail["code"] == service.COST_PROFILE_NOT_FOUND
 
@@ -67,12 +67,25 @@ async def test_admin_create_then_read() -> None:
     assert created["margin_exchange_rate"] == "0.12"
     assert created["created_by"] == "cost-admin"
 
-    got = await api.get_profile(_user("user"), symbol="rb", as_of=date(2026, 1, 1))
+    got = await api.get_profile(_user(), symbol="rb", as_of=date(2026, 1, 1))
     assert got["profile"]["version"] == 1
 
-    versions = await api.get_versions("rb", _user("user"))
+    versions = await api.get_versions("rb", _user())
     assert len(versions["versions"]) == 1
-    assert (await api.get_versions("cu", _user("user")))["versions"] == []
+    assert (await api.get_versions("cu", _user()))["versions"] == []
+
+
+@pytest.mark.usefixtures("api_db")
+async def test_non_admin_read_is_403() -> None:
+    with pytest.raises(HTTPException) as err:
+        await api.get_profile(_user("user"), symbol="rb", as_of=date(2026, 1, 1))
+    assert err.value.status_code == 403
+    assert err.value.detail["code"] == service.COST_PROFILE_FORBIDDEN
+
+    with pytest.raises(HTTPException) as err:
+        await api.get_versions("rb", _user("user"))
+    assert err.value.status_code == 403
+    assert err.value.detail["code"] == service.COST_PROFILE_FORBIDDEN
 
 
 @pytest.mark.usefixtures("api_db")
@@ -113,6 +126,6 @@ async def test_missing_margin_is_422() -> None:
 @pytest.mark.usefixtures("api_db")
 async def test_blank_symbol_is_422() -> None:
     with pytest.raises(HTTPException) as err:
-        await api.get_profile(_user("user"), symbol="", as_of=date(2026, 1, 1))
+        await api.get_profile(_user(), symbol="", as_of=date(2026, 1, 1))
     assert err.value.status_code == 422
     assert err.value.detail["code"] == service.COST_PROFILE_INCOMPLETE

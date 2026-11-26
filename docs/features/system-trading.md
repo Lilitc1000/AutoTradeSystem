@@ -109,8 +109,8 @@
 - **source 语义**：`EXCHANGE_DEFAULT`（交易所标准近似）/`MANUAL`（手工近似）/`BROKER_SETTLEMENT`（经真实结算单校准）。seed 覆盖 registry 全 86 品种（21 `EXCHANGE_DEFAULT` + 65 `MANUAL` 近似，`effective_from=2020-01-01`），近似行不得标 `EXCHANGE_DEFAULT`；未经结算单校准时报告只作相对比较，禁止对外宣称"逐笔实盘同源"。
 - **同源边界**：同源指费率配置/计算公式同源，不指逐笔金额同源——CTP 成交回报无 `Commission`（B-003 EXEMPT），实盘金额以柜台/结算单为权威，禁止从 profile 反推写入 `trades.commission`。
 - **实盘校验**：R-10 与出口使用 profile 保证金率；估算 vs 柜台 `CurrMargin` 偏差 >10% 写 P1 `MARGIN_ESTIMATE_DRIFT`（只告警，柜台权威）。
-- **结算校准**：结算单导入后只生成 `BROKER_SETTLEMENT` **草稿候选版本**，须人工在成本配置页确认发布，不自动覆盖（费率影响风控）；`publish-settlement` 端点与 ≥3 品种校准未实现，属待验项。
-- **验收门槛**：至少 3 个活跃品种 `source=BROKER_SETTLEMENT`，与结算单汇总差异 <5% 或说明原因；节假日保证金按交易所规则核对（`backlog.md §1.4`）。
+- **管理员手工维护（2026-11-26 用户裁定）**：成本配置仅管理员可访问/修改（与用户管理同权），普通用户不可见/不可改；不做真实结算单自动校准。保证金率等无可靠接口字段由人工维护；结算只在结算界面展示，不嵌入成本页。`BROKER_SETTLEMENT` 校准与 `publish-settlement` 不再作为当前验收阻塞（T3-COST `EXEMPT`）。
+- **验收口径**：离线计算/配置 UI/回测同源已验；真实结算单自动校准按用户 2026-11-26 裁定 `EXEMPT`，不阻塞当前交付。
 
 ### R-10 策略级保证金风控（永久口径，2026-11-22 固化）
 
