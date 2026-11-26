@@ -270,8 +270,8 @@ async def test_enqueue_many_skips_unknown_account_without_job(queue_db) -> None:
     assert [row.account_id for row in rows] == [1]
 
 
-async def test_enqueue_many_skips_inactive_account_without_job(queue_db) -> None:
-    """inactive/IDLE 账号没有 G 会话，自动入队不得建必然 EXHAUSTED 的 job。"""
+async def test_enqueue_many_includes_inactive_account(queue_db) -> None:
+    """inactive 账号同样建 job：服务端在其精确窗口内由 D 通道直连拉取。"""
     await _seed_accounts(queue_db, [1])
     await _seed_accounts(queue_db, [2], is_active=False)
     result = await jobs.enqueue_many(
@@ -281,11 +281,27 @@ async def test_enqueue_many_skips_inactive_account_without_job(queue_db) -> None
         now=WINDOW_START,
     )
     assert result.candidates == 2
-    assert result.written == 1
-    assert result.skipped_inactive == 1
+    assert result.written == 2
     assert result.skipped_window == 0
+    assert not hasattr(result, "skipped_inactive")
     rows = await _rows(queue_db)
-    assert [row.account_id for row in rows] == [1]
+    assert [row.account_id for row in rows] == [1, 2]
+
+
+async def test_enqueue_many_inactive_simnow_still_skipped(queue_db) -> None:
+    """inactive 不跳过，但 SIMNOW_7X24 无论 active 与否都不建 job。"""
+    await _seed_accounts(
+        queue_db, [1], is_active=False, profiles={1: "SIMNOW_7X24"}
+    )
+    result = await jobs.enqueue_many(
+        [1],
+        DAY,
+        trigger=jobs.TRIGGER_SCHEDULE,
+        now=WINDOW_START,
+    )
+    assert result.written == 0
+    assert result.skipped_unsupported == 1
+    assert await _rows(queue_db) == []
 
 
 async def test_enqueue_many_profiles_mapping_missing_account_is_skipped(
@@ -341,6 +357,105 @@ async def test_claim_day_only_at_0900_and_not_after_0930(queue_db) -> None:
         limit=1,
         now=datetime(2026, 11, 4, 9, 30, tzinfo=CST),
     ) == []
+
+
+# ---------------------------------------------------------------- profile 切换窗口
+
+
+async def _set_account_profile(db, account_id: int, profile: str) -> None:
+    async with db.session() as db_session:
+        account = await db_session.get(models.TradeAccount, account_id)
+        assert account is not None
+        account.ctp_session_profile = profile
+
+
+async def _set_pending_attempts(db, job_id: int, attempts: int) -> None:
+    async with db.session() as db_session:
+        row = await db_session.get(models.SettlementFetchJob, job_id)
+        assert row is not None
+        row.attempts = attempts
+        row.last_error_code = jobs.ERROR_NETWORK
+        row.last_error_msg = "previous-window"
+
+
+async def test_profile_switch_standard_to_day_only_rewrites_pending_window(
+    queue_db,
+) -> None:
+    """STANDARD PENDING → 账号改 DAY_ONLY：旧窗口必须重写为次日 09:00–09:30。"""
+    await _seed_accounts(queue_db, [1])
+    await jobs.enqueue(1, DAY, trigger=jobs.TRIGGER_SCHEDULE, now=WINDOW_START)
+    first = (await _rows(queue_db))[0]
+    assert first.ctp_session_profile == "STANDARD"
+    assert first.window_deadline == datetime(2026, 11, 3, 23, 0, tzinfo=CST)
+    await _set_pending_attempts(queue_db, first.id, 3)
+
+    await _set_account_profile(queue_db, 1, "DAY_ONLY")
+    written = await jobs.enqueue(
+        1, DAY, trigger=jobs.TRIGGER_SCHEDULE, now=WINDOW_START
+    )
+    assert written is True
+    row = (await _rows(queue_db))[0]
+    assert row.ctp_session_profile == "DAY_ONLY"
+    assert row.window_deadline == datetime(2026, 11, 4, 9, 30, tzinfo=CST)
+    assert datetime(2026, 11, 4, 9, 0, tzinfo=CST) <= row.next_attempt_at
+    assert row.next_attempt_at <= row.window_deadline
+    # 窗口切换视为新窗口：重置尝试次数并清空旧窗口错误。
+    assert row.attempts == 0
+    assert row.last_error_code is None
+    assert row.last_error_msg is None
+
+
+async def test_profile_switch_day_only_to_standard_rewrites_pending_window(
+    queue_db,
+) -> None:
+    """DAY_ONLY PENDING → 账号改 STANDARD：窗口重写回当日主窗 20:55–23:00。"""
+    await _seed_accounts(queue_db, [1], profiles={1: "DAY_ONLY"})
+    await jobs.enqueue(1, DAY, trigger=jobs.TRIGGER_SCHEDULE, now=WINDOW_START)
+    first = (await _rows(queue_db))[0]
+    assert first.ctp_session_profile == "DAY_ONLY"
+    assert first.window_deadline == datetime(2026, 11, 4, 9, 30, tzinfo=CST)
+    await _set_pending_attempts(queue_db, first.id, 2)
+
+    await _set_account_profile(queue_db, 1, "STANDARD")
+    assert await jobs.enqueue(
+        1, DAY, trigger=jobs.TRIGGER_SCHEDULE, now=WINDOW_START
+    ) is True
+    row = (await _rows(queue_db))[0]
+    assert row.ctp_session_profile == "STANDARD"
+    assert row.window_deadline == datetime(2026, 11, 3, 23, 0, tzinfo=CST)
+    assert datetime(2026, 11, 3, 20, 55, tzinfo=CST) <= row.next_attempt_at
+    assert row.next_attempt_at <= row.window_deadline
+    assert row.attempts == 0
+    assert row.last_error_code is None
+
+
+async def test_same_profile_enqueue_keeps_earliest_next_and_deadline(queue_db) -> None:
+    """同 profile 重复入队：只提前 next_attempt_at，不延长 window_deadline。"""
+    await _seed_accounts(queue_db, [1])
+    await jobs.enqueue(1, DAY, trigger=jobs.TRIGGER_SCHEDULE, now=WINDOW_START)
+    first = (await _rows(queue_db))[0]
+    assert first.window_deadline == datetime(2026, 11, 3, 23, 0, tzinfo=CST)
+
+    await jobs.enqueue(
+        1,
+        DAY,
+        trigger=jobs.TRIGGER_SCHEDULE,
+        now=datetime(2026, 11, 3, 21, 30, tzinfo=CST),
+    )
+    second = (await _rows(queue_db))[0]
+    assert second.next_attempt_at == first.next_attempt_at
+    assert second.window_deadline == first.window_deadline
+
+    # 次日补拉窗口的计划（deadline 09:20）也不得延长既有主窗口 deadline。
+    await jobs.enqueue(
+        1,
+        DAY,
+        trigger=jobs.TRIGGER_SCHEDULE,
+        now=datetime(2026, 11, 4, 8, 10, tzinfo=CST),
+    )
+    third = (await _rows(queue_db))[0]
+    assert third.next_attempt_at == first.next_attempt_at
+    assert third.window_deadline == datetime(2026, 11, 3, 23, 0, tzinfo=CST)
 
 
 async def test_enqueue_is_idempotent_single_row(queue_db) -> None:
@@ -604,20 +719,20 @@ async def test_login_backfill_only_owner_and_idempotent(queue_db) -> None:
         db_session.add_all([owner, other])
         await db_session.flush()
         owner_id, other_id = int(owner.id), int(other.id)
-    # 同一 owner 只能有一个 active 账号（部分唯一索引）；inactive 账号不自动
-    # 入队，其他 owner 的账号也不处理。
+    # 同一 owner 只能有一个 active 账号（部分唯一索引）；inactive 账号也要
+    # 入队（窗口内走 D 直连），其他 owner 的账号不处理。
     await _seed_accounts(queue_db, [1], owner_id=owner_id)
     await _seed_accounts(queue_db, [2], owner_id=owner_id, is_active=False)
     await _seed_accounts(queue_db, [3], owner_id=other_id)
 
     now = datetime(2026, 11, 3, 18, 40, tzinfo=CST)
     written = await jobs.enqueue_login_backfill(owner_id, now=now)
-    assert written == 1  # 仅 owner 的 active 账号；前一交易日的补拉窗口已关
+    assert written == 2  # owner 的 active + inactive 账号；前一交易日窗口已关
     rows = await _rows(queue_db)
-    assert {row.account_id for row in rows} == {1}
+    assert {row.account_id for row in rows} == {1, 2}
     assert all(row.priority == jobs.PRIORITY_LOGIN for row in rows)
     assert all(row.trigger == jobs.TRIGGER_LOGIN for row in rows)
 
     # 重复登录幂等：不增加行、不复活 attempts。
-    assert await jobs.enqueue_login_backfill(owner_id, now=now) == 1
-    assert len(await _rows(queue_db)) == 1
+    assert await jobs.enqueue_login_backfill(owner_id, now=now) == 2
+    assert len(await _rows(queue_db)) == 2

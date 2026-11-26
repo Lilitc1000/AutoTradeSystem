@@ -246,7 +246,7 @@ const SECTION_KEYS: SectionKey[] = [
   "delivery",
 ];
 const SECTION_LABELS: Record<SectionKey, string> = {
-  funds: "资金状况",
+  funds: "结算单资金状况",
   cash_flows: "出入金",
   trades: "成交明细",
   closes: "平仓明细",
@@ -316,6 +316,20 @@ const SECTION_REASON_LABELS: Record<string, string> = {
   text_truncated: "原文内容不完整，无法解析该板块",
   unknown_section: "存在无法识别的板块标题",
 };
+/** 对账资金摘要的 cash key 以后端规范英文键为准；只映射已知项，未知 key 原样展示（不猜字段）。 */
+const CASH_KEY_LABELS: Record<string, string> = {
+  margin: "保证金占用",
+  // 与后端 `_FUND_LABELS.balance` 保持一致，避免同一字段两处不同译名。
+  balance: "期末结存",
+  available: "可用资金",
+  commission: "手续费",
+  equity: "客户权益",
+};
+
+function cashLabel(key: string): string {
+  return CASH_KEY_LABELS[key.toLowerCase()] ?? key;
+}
+
 const DIRECTION_LABELS: Record<string, string> = { LONG: "多", SHORT: "空", UNKNOWN: "未知" };
 const OFFSET_LABELS: Record<string, string> = {
   OPEN: "开仓",
@@ -434,6 +448,20 @@ function fundsItems(): SettlementFundItem[] {
   const items = detail.value?.sections?.funds?.items;
   return Array.isArray(items) ? items : [];
 }
+
+/** funds 板块 parsed 且有明细时，其内容是对账摘要的超集，摘要不再重复展示。 */
+const fundsAvailable = computed(() => {
+  const funds = detail.value?.sections?.funds;
+  return funds?.status === "parsed" && fundsItems().length > 0;
+});
+
+/**
+ * 对账资金摘要可见性：加载中隐藏避免切换记录闪动；funds 可用时隐藏避免与
+ * 结算单资金状况重复；funds 不可用（legacy/404/snapshot/raw_missing/unparsed）时回退展示。
+ */
+const reconcileCashVisible = computed(
+  () => !detailLoading.value && !fundsAvailable.value,
+);
 
 function cellValue(row: SettlementSectionRow, key: string): string {
   const value = (row as Record<string, unknown>)[key];
@@ -1268,7 +1296,7 @@ onUnmounted(() => {
               </n-alert>
 
               <n-collapse class="detail-collapse">
-                <n-collapse-item title="结算详情（对账差异 / 资金）" name="detail">
+                <n-collapse-item title="结算详情（对账差异）" name="detail">
                   <div class="metrics sub-metrics">
                     <div class="metric"><div class="metric-label">结算权益</div><div class="metric-value small num">{{ selected.diff_summary.equity ?? "--" }}</div></div>
                     <div class="metric"><div class="metric-label">本地持仓</div><div class="metric-value small num">{{ selected.diff_summary.local_position_count ?? "--" }}</div></div>
@@ -1276,12 +1304,14 @@ onUnmounted(() => {
                     <div class="metric"><div class="metric-label">差异</div><div class="metric-value small num" :class="selectedDiff.length ? 'text-up' : 'text-flat'">{{ selectedDiff.length }}</div></div>
                   </div>
 
-                  <div class="section-label">资金</div>
-                  <div class="cash-list">
-                    <span v-for="(value, key) in selected.diff_summary.cash ?? {}" :key="key" class="cash-item num">
-                      {{ key }}: {{ value }}
-                    </span>
-                    <span v-if="!Object.keys(selected.diff_summary.cash ?? {}).length" class="muted">无资金字段</span>
+                  <div v-if="reconcileCashVisible" data-testid="settlement-reconcile-cash">
+                    <div class="section-label">对账资金摘要</div>
+                    <div class="cash-list">
+                      <span v-for="(value, key) in selected.diff_summary.cash ?? {}" :key="key" class="cash-item num">
+                        {{ cashLabel(key) }}：{{ value }}
+                      </span>
+                      <span v-if="!Object.keys(selected.diff_summary.cash ?? {}).length" class="muted">无对账资金字段</span>
+                    </div>
                   </div>
 
                   <div class="section-label">持仓差异</div>
@@ -1378,6 +1408,13 @@ onUnmounted(() => {
                       data-testid="settlement-derived-note"
                     >
                       持仓明细（来自导入留档）：仅用于展示与导出，不代表本次对账口径。
+                    </div>
+
+                    <div
+                      v-if="visibleSections.length"
+                      class="sections-head"
+                    >
+                      <span class="section-label">结算单板块</span>
                     </div>
 
                     <n-collapse
@@ -1595,8 +1632,11 @@ onUnmounted(() => {
 .equity-dom { width: 100%; height: 260px; }
 .chart-empty { padding: 28px 0; }
 .detail-collapse { margin-top: 18px; }
-.sections { margin-top: 10px; }
-.section-collapse { margin-top: 4px; }
+.sections { margin-top: 0; }
+/* 两个独立 n-collapse 拼接：上方补一个分组标题，不跨容器补 border/padding。 */
+.sections-head { display: flex; align-items: baseline; gap: 8px; margin: 16px 0 4px; }
+.sections-head .section-label { margin: 0; font-weight: 600; }
+.section-collapse { margin-top: 0; }
 .section-empty { padding: 20px 0; }
 .section-loading { padding: 16px 0; }
 .derived-note { margin: -2px 0 8px; }

@@ -734,6 +734,49 @@ describe("SettlementsView 详情板块（S2-C）", () => {
     wrapper.unmount();
   });
 
+  it("funds 已解析时隐藏对账资金摘要，只展示结算单资金状况", async () => {
+    installDetailFetch(detailBody(1));
+    const wrapper = await mountView("admin");
+
+    expect(wrapper.text()).toContain("结算详情（对账差异）");
+    expect(wrapper.text()).not.toContain("对账资金摘要");
+    expect(wrapper.find('[data-testid="settlement-reconcile-cash"]').exists()).toBe(false);
+    expect(wrapper.text()).toContain("结算单板块");
+    expect(wrapper.get('[data-testid="settlement-section-funds"]').text()).toContain(
+      "结算单资金状况",
+    );
+
+    wrapper.unmount();
+  });
+
+  it("funds 不可用时回退展示对账摘要；已知 cash key 转中文、未知保留", async () => {
+    const rowWithCash = {
+      ...RECORD,
+      diff_summary: {
+        ...RECORD.diff_summary,
+        cash: { balance: "1000000", margin: "200000", unknown_field: "1" },
+      },
+    };
+    // 缺 sections_status = 旧后端降级：funds 不存在，摘要必须回退可见。
+    installDetailFetch({ ...RECORD }, { rows: [rowWithCash] });
+    const wrapper = await mountView("admin");
+
+    const detailHeader = wrapper
+      .findAll(".n-collapse-item__header-main")
+      .find((header) => header.text().includes("结算详情（对账差异）"));
+    expect(detailHeader, "结算详情折叠标题存在").toBeTruthy();
+    await detailHeader!.trigger("click");
+    await flushPromises();
+
+    const cash = wrapper.get('[data-testid="settlement-reconcile-cash"]');
+    expect(cash.text()).toContain("期末结存");
+    expect(cash.text()).toContain("保证金占用");
+    expect(cash.text()).toContain("unknown_field");
+    expect(cash.text()).not.toContain("balance");
+
+    wrapper.unmount();
+  });
+
   it("parsed 板块渲染 + 方向/开平中文映射；absent 不显示、unparsed 给中文原因", async () => {
     installDetailFetch(
       detailBody(1, {

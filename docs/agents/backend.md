@@ -453,7 +453,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   跨账号歧义实例 fail-closed（STOPPED + RiskEvent），不写不清零；unrealized 按持仓 × 最新日线收盘 × 乘数估算
 - 结算导入三通道：JSON / 中英文 CSV / CTP 标准文本；新导入必须带 account_id，历史 NULL 行只兼容读取、
   不做 diff；`equity` 取 Balance（客户权益），`available` 取 Available；trade_gateway 15:30 后自动写 `ctp:<account_id>` 快照（持仓/权益快照，非正式单）
-- 结算自动拉取（`settlement_fetcher`）：窗口按账号 `ctp_session_profile`——`STANDARD` 主窗 `20:55–23:00`/次日补拉 `08:55–09:20`，`DAY_ONLY` 无主窗/次日工作日 `09:00–09:30`（周五顺延周一），`SIMNOW_7X24` **不拉结算单**（入队/登录补拉/启动补拉/人工 retry 全跳过，遗留 job `CANCELLED(UNSUPPORTED_PROFILE)`）；全局信封 `18:30–23:00`/`08:00–09:30`；自动入队只对 `is_active=True`，inactive 不建 job、retry 返回 `inactive_account`；retained-only 暂不自动入队
+- 结算自动拉取（`settlement_fetcher`）：窗口按账号 `ctp_session_profile`——`STANDARD` 主窗 `20:55–23:00`/次日补拉 `08:55–09:20`，`DAY_ONLY` 无主窗/次日工作日 `09:00–09:30`（周五顺延周一），`SIMNOW_7X24` **不拉结算单**（入队/登录补拉/启动补拉/人工 retry 全跳过，遗留 job `CANCELLED(UNSUPPORTED_PROFILE)`）；全局信封 `18:30–23:00`/`08:00–09:30`；fetcher 每本地交易日自动入队一次（窗口外执行），`settlement_fetch_jobs.ctp_session_profile` 记录窗口归属，profile 切换会重写 PENDING 窗口；自动入队覆盖所有有凭证的 `STANDARD`/`DAY_ONLY`（active+inactive），inactive 在精确窗口内走 D 直连、retry 允许；SIMNOW 跳过；retained-only 会自动入队但仍只走 G
 
 ### 多用户与配额
 - `/api/users` 管理员管理（创建/角色/禁用/实盘授权/配额/重置密码/删除）；普通用户 `GET /api/users/me/quota`
@@ -524,7 +524,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 | 问该用哪种 K 线时间标准 | tqsdk START，全链路一致 | — |
 | 查 SimNow 认证失败 63 | 先看 AuthCode 是否为 16 个 0 | — |
 | 休市时 md_gateway/trade_gateway 4097 刷屏 | 不要按账号名/前置/env 猜窗口；窗口是 `trade_accounts.ctp_session_profile` 三档（`STANDARD`=工作日 08:55–15:16 + 夜盘 20:55–次日 02:35；`DAY_ONLY`=工作日 08:55–15:16 无夜盘；`SIMNOW_7X24`=每天 16:00–次日 09:00；行情+交易同门控），窗口外 md 主动 pause、trade 不启动/不重连并 INFO 下次开启，窗口恢复后自动 resume；`STANDARD` 同受窗口约束（**不再“交易常连”**）；`CTP_MD_SESSION_GATE=0` 只是关闭行情门控的排障开关（`inventory.md §8.9`） | 2026-11-26 |
-| 以为结算自动拉取对所有账号/时段都一样 | 结算窗口按账号 profile：`STANDARD` 主窗 20:55–23:00/次日补拉 08:55–09:20；`DAY_ONLY` 无主窗/次日工作日 09:00–09:30（周五顺延周一）；`SIMNOW_7X24` **不拉结算单**（各入口跳过，遗留 job `UNSUPPORTED_PROFILE`）；只对 `is_active=True` 自动入队，inactive 不建 job，retained-only 暂不自动入队（`settlements.md`、`settlement-fetch-design.md`） | 2026-11-26 |
+| 以为结算自动拉取对所有账号/时段都一样 | 结算窗口按账号 profile：`STANDARD` 主窗 20:55–23:00/次日补拉 08:55–09:20；`DAY_ONLY` 无主窗/次日工作日 09:00–09:30（周五顺延周一）；`SIMNOW_7X24` **不拉结算单**（各入口跳过，遗留 job `UNSUPPORTED_PROFILE`）；自动入队覆盖 active+inactive 的 STANDARD/DAY_ONLY；inactive 在精确窗口内走 D；retained-only 会自动入队但仍只走 G（`settlements.md`、`settlement-fetch-design.md`） | 2026-11-26 |
 | 想 TTS 账号直连当前镜像 | 当前镜像仍是官方 CTP .so，TTS 需独立 .so/镜像 | — |
 | TDX glob 前缀污染 | `47#T*` 会命中 TF/TL/TS，按品种精确过滤 | — |
 | pd.to_datetime 报错 | 需 year/month/day/hour/minute 列名 | — |

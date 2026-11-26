@@ -10,9 +10,11 @@
     worker 未就绪（``SESSION_NOT_READY``，drain/重连中）、心跳缺失/超时等网关不可用
     **一律不降级直连**，回 PENDING 重试。这样 active/retained 以及 300s
     INACTIVE_DRAIN 期间的旧会话都优先被 G 命中，不会二次登录互踢；
-  - 仅当 G 明确返回 ``NO_SESSION`` 且账号非 active/retained、且处于**非交易
-    时段**才走 **D**（短生命周期 td worker）；交易时段禁止 D；D 起会话前先让
-    SessionGate 节流，再重新取 ``datetime.now()`` 做运行态+交易时段复核，
+  - 仅当 G 明确返回 ``NO_SESSION`` 且账号非 active/retained、且处于该 job 的
+    精确结算窗口与账号 profile 的 CTP 交易连接窗口内，才走 **D**（短生命周期
+    td worker）；inactive 账号在交易时段也允许 D（服务端拉结算），起 D 前记录
+    ``inactive direct settlement during trading``；窗口外仍 DEFER；D 起会话前先让
+    SessionGate 节流，再重新取 ``datetime.now()`` 做运行态+窗口复核，
     判定失败不建会话（fail-closed）；
 - 限流：进程内会话间隔 + 入队 ``next_attempt_at`` 错峰，避免多账号登录风暴；
 - 退出：SIGTERM 后不再 claim，等待当前 job 完成（导入事务保护，半写不存在）。
@@ -44,7 +46,7 @@ from sqlalchemy import select, text
 
 from ..common.crypto import decrypt
 from ..common.settings import settings
-from ..common.trading_calendar import TradingCalendarError
+from ..common.trading_calendar import TradingCalendarError, is_trading_day
 from ..trading.application import settlement_fetch as job_queue
 from ..trading.application.account_runtime import (
     AccountRuntimeRegistry,
@@ -153,12 +155,13 @@ class AccountMeta:
 
 
 def is_trading_session(moment: datetime) -> bool:
-    """是否处于日盘/夜盘时段（保守宽窗口；D 通道此时必须禁用）。
+    """是否处于日盘/夜盘时段（保守宽窗口）。
 
     日盘 08:55–15:20（宽于 ``trading/infrastructure/trading_sessions.py`` 的
     08:55–15:05，多出的 15:05–15:20 覆盖中金所国债期货 15:15 收盘及收盘后的
-    成交/结算回报）、夜盘 20:55 起、凌晨延续到 02:35。宁可多禁 D，也不能
-    在交易时段与 trade_gateway 争抢同一资金账号的 td 会话。
+    成交/结算回报）、夜盘 20:55 起、凌晨延续到 02:35。交易时段**不再是** D 通道
+    的禁止条件；此函数只用于在 inactive 账号直连拉结算时记录
+    ``inactive direct settlement during trading`` 日志。
     """
     local = moment.astimezone(CST) if moment.tzinfo else moment.replace(tzinfo=CST)
     minutes = local.hour * 60 + local.minute
@@ -178,15 +181,15 @@ def can_use_direct(
 ) -> bool:
     """G 明确 ``NO_SESSION`` 后是否允许降级 D 通道。
 
-    - 运行态不可用 / active / retained：一律不允许（retained 说明网关本应持有
-      会话，NO_SESSION 属异常，不能用直连掩盖）；
-    - 交易时段：一律不允许（设计 §7.5）。
+    - 运行态不可用 / retained：一律不允许（active 永远在 retained_ids；retained
+      说明网关本应持有会话，NO_SESSION 属异常，不能用直连掩盖）；
+    - 交易时段不再一刀切禁止：inactive 账号的结算只能由服务端在 job 精确窗口内
+      直连拉取；profile 服务窗口与 job 窗口由 ``_direct_query`` 二次复核。
     """
+    _ = moment  # 保留签名便于调用方/测试表达同一时刻；判定不再看交易时段。
     if not snapshot.accounts_available:
         return False
-    if account_id in snapshot.retained_ids:
-        return False
-    return not is_trading_session(moment)
+    return account_id not in snapshot.retained_ids
 
 
 class SessionGate:
@@ -247,6 +250,8 @@ class SettlementFetcher(ProcessBase):
         )
         # INV-S3-13：全局单实例 lease 是否已由本进程持有。
         self._owner_lease_held = False
+        # 每日定时入队按“本地自然日”去重（与启动/登录补拉幂等，不重复行）。
+        self._last_daily_enqueue_day: date | None = None
         # 进程内按账号串行（防御异常情况下同一账号被并发处理）。
         self._account_locks: dict[int, asyncio.Lock] = {}
 
@@ -295,6 +300,9 @@ class SettlementFetcher(ProcessBase):
                         settings.settlement_fetch_poll_seconds
                     )
                     continue
+                # 每日定时入队必须在窗口外也执行：DAY_ONLY 无主窗口，若只在
+                # 18:30–23:00 内判断，则次日 09:00 的补拉 job 永远不会创建。
+                await self._enqueue_daily(now)
                 if not job_queue.in_any_window(now):
                     # 窗口外不持有/续租 owner lease，避免 5 分钟睡眠期间过期，
                     # 到窗口开始再竞争（窗口维护是幂等条件 UPDATE，可多实例并行）。
@@ -383,14 +391,7 @@ class SettlementFetcher(ProcessBase):
             return
         if not days:
             return
-        async with database.session() as session:
-            account_ids = list(
-                (
-                    await session.execute(select(TradeAccount.id).order_by(TradeAccount.id))
-                )
-                .scalars()
-                .all()
-            )
+        account_ids = await self._all_account_ids()
         if not account_ids:
             self.logger.info("启动补拉：无交易账号，跳过")
             return
@@ -403,14 +404,94 @@ class SettlementFetcher(ProcessBase):
             )
             self.logger.info(
                 "启动补拉 day=%s candidates=%s written=%s skipped_window=%s "
-                "skipped_unsupported=%s skipped_inactive=%s",
+                "skipped_unsupported=%s",
                 day,
                 result.candidates,
                 result.written,
                 result.skipped_window,
                 result.skipped_unsupported,
-                result.skipped_inactive,
             )
+
+    async def _all_account_ids(self) -> list[int]:
+        async with database.session() as session:
+            rows = (
+                await session.execute(
+                    select(TradeAccount.id).order_by(TradeAccount.id)
+                )
+            ).scalars().all()
+        return [int(value) for value in rows if value is not None]
+
+    async def _enqueue_daily(self, now: datetime) -> None:
+        """按本地自然日最多一次调度入队（窗口外也执行；失败不标记完成）。
+
+        - 只对 ``is_trading_day(today)`` 为真的自然日入队；
+        - 非交易日跳过并标记当天已检查，避免每轮重复查询/刷日志；
+        - 日历不可用 ``TradingCalendarError`` fail-closed 并告警，**不**退化为
+          仅周末判断，也不标记当天已处理（下一轮重试）；
+        - 入队本身按 profile 过滤：SIMNOW_7X24 跳过；inactive 账号也建 job
+          （在精确窗口内由 D 通道直连拉取）；
+        - 与启动补拉/登录补拉共用 ``ON CONFLICT`` 幂等键，不重复行。
+        """
+        local = now.astimezone(CST) if now.tzinfo else now.replace(tzinfo=CST)
+        today = local.date()
+        if self._last_daily_enqueue_day == today:
+            return
+        try:
+            # 日历缓存过期时可能同步 urlopen（最长 20s），放线程避免阻塞事件循环
+            # 与心跳/停止信号。
+            trading = await asyncio.to_thread(is_trading_day, today)
+        except TradingCalendarError as exc:
+            self.logger.error(
+                "每日结算入队跳过 day=%s：交易日历不可用（fail-closed，下一轮重试）：%s",
+                today,
+                exc,
+            )
+            return
+        if not trading:
+            # 当天已检查（非交易日）：标记以避免每轮重复查询/刷日志；
+            # 日历异常分支不标记，保留下一轮重试。
+            self._last_daily_enqueue_day = today
+            self.logger.info(
+                "每日结算入队跳过 day=%s reason=skipped_non_trading_day", today
+            )
+            return
+        try:
+            account_ids = await self._all_account_ids()
+        except Exception as exc:  # noqa: BLE001 - DB 异常下一轮重试，不标记完成
+            self.logger.warning(
+                "每日结算入队读取账号失败（下一轮重试）：%s", exc
+            )
+            return
+        if not account_ids:
+            self._last_daily_enqueue_day = today
+            self.logger.info(
+                "每日结算入队 day=%s candidates=0 written=0 skipped_window=0 "
+                "skipped_unsupported=0（无交易账号）",
+                today,
+            )
+            return
+        try:
+            result = await job_queue.enqueue_many(
+                account_ids,
+                today,
+                trigger=job_queue.TRIGGER_SCHEDULE,
+                now=now,
+            )
+        except Exception as exc:  # noqa: BLE001 - 入队失败下一轮重试，不标记完成
+            self.logger.warning(
+                "每日结算入队失败 day=%s（下一轮重试）：%s", today, exc
+            )
+            return
+        self._last_daily_enqueue_day = today
+        self.logger.info(
+            "每日结算入队 day=%s candidates=%s written=%s skipped_window=%s "
+            "skipped_unsupported=%s",
+            today,
+            result.candidates,
+            result.written,
+            result.skipped_window,
+            result.skipped_unsupported,
+        )
 
     async def _sleep_until_window(self, now: datetime) -> None:
         """窗口外睡眠（最多 5 分钟），到最近窗口开始再 claim。"""
@@ -729,7 +810,7 @@ class SettlementFetcher(ProcessBase):
         snapshot: AccountRuntimeSnapshot,
         profile: CtpSessionProfile,
     ) -> ChannelResult:
-        """G 优先探测，明确 NO_SESSION 才按窗口/运行态/时段决定是否降级 D。
+        """G 优先探测，明确 NO_SESSION 才按窗口/运行态决定是否降级 D。
 
         - G 成功：直接使用结果（active/retained/300s drain 旧会话都命中）；
         - G 其它失败（心跳缺失/超时/查询失败/会话未就绪）：按原分类回 PENDING
@@ -737,8 +818,9 @@ class SettlementFetcher(ProcessBase):
         - G 明确 NO_SESSION 且 active/retained 账号不在 CTP 交易连接窗口内：
           网关停 td worker 属预期，回 ``DEFERRED`` 并推迟到下一次窗口开启
           （如 18:30 → 20:55），不得判成 GATEWAY_UNAVAILABLE 在窗口前耗尽重试；
-        - G 明确 NO_SESSION：只有账号非 active/retained 且非交易时段才允许 D；
-          否则回 GATEWAY_UNAVAILABLE/DEFERRED 等下一次重试（review S3）。
+        - G 明确 NO_SESSION：非 active/retained 账号可由 D 通道在 job 精确窗口
+          内直连（交易时段也允许）；retained 账号 NO_SESSION 属异常，回
+          GATEWAY_UNAVAILABLE 等下一次重试（review S3）。
         """
         result = await self._gateway_query(job)
         if result.ok or result.error_code != GATEWAY_NO_SESSION:
@@ -771,7 +853,7 @@ class SettlementFetcher(ProcessBase):
         if not can_use_direct(snapshot, job.account_id, moment):
             return ChannelResult.failure(
                 job_queue.ERROR_DEFERRED,
-                "交易时段禁止直连，推迟到非交易时段",
+                "账号运行态不满足直连条件（fail-closed，不建会话）",
                 provider=CHANNEL_GATEWAY,
             )
         return await self._direct_query(job, profile=profile)
@@ -931,20 +1013,22 @@ class SettlementFetcher(ProcessBase):
     async def _direct_query(
         self, job: job_queue.FetchJob, *, profile: CtpSessionProfile
     ) -> ChannelResult:
-        """D 通道：先按会话间隔节流，再复核运行态/交易时段/服务窗口，最后起 worker。
+        """D 通道：先按会话间隔节流，再复核运行态/窗口，最后起 worker。
 
         原实现把节流和读凭证放在二次复核之后，20s 的 ``SessionGate.wait`` 可能
         跨入交易时段（20:54:59 → 20:55:xx）或跨过账号被激活/删除/改凭证；现在
         等完节流后用 ``datetime.now()`` 重新判定，失败绝不建会话（review S2）。
 
-        服务窗口复核（2026-11-25 事故）：``trade_connection_allowed`` 为 False
+        窗口复核（2026-11-25 事故）：``trade_connection_allowed`` 为 False
         时直接 ``DEFERRED`` 到下一窗口，**不发** CTP READY 等待（否则 30s 超时
-        被误分类成 NETWORK 并继续按窗口内退避耗尽 attempts）。
+        被误分类成 NETWORK 并继续按窗口内退避耗尽 attempts）。inactive 账号在
+        交易时段允许 D，起会话前记录 ``inactive direct settlement during
+        trading``；job 的精确结算窗口已关闭时同样 DEFER，不建会话。
         """
         # 先占用会话间隔槽，再复核；否则并发 D 会同时通过复核后各自起会话。
         await self._session_gate.wait(self._sleep)
         snapshot = await self._registry.snapshot(force=True)
-        # now 必须在 snapshot 之后取样：snapshot 可能耗时，用旧时刻判定交易时段
+        # now 必须在 snapshot 之后取样：snapshot 可能耗时，用旧时刻判定窗口
         # 会漏掉刚跨入的夜盘边界（20:54:59 → 20:55:xx）。
         now = self._now()
         if not snapshot.accounts_available:
@@ -967,9 +1051,16 @@ class SettlementFetcher(ProcessBase):
                 "起 D 前复核发现账号已 active/retained（不建直连会话）",
                 provider=CHANNEL_DIRECT,
             )
-        if is_trading_session(now):
+        deadline = job.window_deadline
+        if deadline.tzinfo is None:
+            deadline = deadline.replace(tzinfo=CST)
+        if now >= deadline:
+            # claim 后等待（节流/复核）可能跨过 job 的精确结算窗口；窗口外
+            # 不再起会话，等窗口关闭扫描收敛。
             return ChannelResult.failure(
-                job_queue.ERROR_DEFERRED, "交易时段禁止直连", provider=CHANNEL_DIRECT
+                job_queue.ERROR_DEFERRED,
+                "结算拉取窗口已关闭，不建立直连会话",
+                provider=CHANNEL_DIRECT,
             )
         if not trade_connection_allowed(profile, now):
             # 不在 CTP 交易连接窗口内（如 15:20/18:30）：不建会话、不等 READY，
@@ -979,6 +1070,18 @@ class SettlementFetcher(ProcessBase):
                 now,
                 "CTP 交易连接窗口未开启，不建立直连会话",
                 provider=CHANNEL_DIRECT,
+            )
+        if is_trading_session(now):
+            # inactive/non-retained 账号在交易时段直连拉结算：G 无会话是预期
+            # （网关不为 inactive 账号常连），仍属高风险操作，留明确日志便于
+            # 与 trade_gateway 会话时间线对照；不含凭证/PII。
+            self.logger.warning(
+                "inactive direct settlement during trading account=%s job=%s "
+                "window=%s profile=%s",
+                job.account_id,
+                job.id,
+                deadline.isoformat(),
+                profile.value,
             )
         # 凭证在复核之后读取：等待期间改凭证时拿到的是最新值；查询后再由
         # ``_recheck_account`` 用 updated_at 兜底取消（INV-S3-11）。

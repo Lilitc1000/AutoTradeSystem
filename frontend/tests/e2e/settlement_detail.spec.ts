@@ -32,7 +32,10 @@ const DETAIL = {
     funds: {
       status: "parsed",
       reason: null,
-      items: [{ key: "equity", label: "客户权益", value: "1010000.00" }],
+      items: [
+        { key: "equity", label: "客户权益", value: "1010000.00" },
+        { key: "balance", label: "期末结存", value: "1010000.00" },
+      ],
     },
     trades: {
       status: "parsed",
@@ -134,9 +137,22 @@ test.describe("结算详情板块与 CSV 导出", () => {
 
     // 详情按 id 拉取；资金板块默认展开，成交明细点击展开后断言中文枚举。
     await expect.poll(() => calls.some((item) => item === "/api/trading/settlements/7")).toBe(true);
+
+    // funds 已解析：结算单资金状况是对账摘要的超集，摘要不再重复展示。
     const funds = page.getByTestId("settlement-section-funds");
+    await expect(funds).toContainText("结算单资金状况");
+    await expect(page.getByText("结算单板块", { exact: true })).toBeVisible();
     await expect(funds).toContainText("客户权益");
+    await expect(funds).toContainText("期末结存");
     await expect(funds).toContainText("1010000.00");
+
+    const reconcileTitle = "结算详情（对账差异）";
+    await expect(page.getByText(reconcileTitle, { exact: true })).toBeVisible();
+    await expect(page.getByText("结算详情（对账差异 / 资金）", { exact: true })).toHaveCount(0);
+    // 展开折叠后确认摘要确实不渲染（默认未展开时不渲染内容，不能只靠 count=0）。
+    await page.getByText(reconcileTitle, { exact: true }).click();
+    await expect(page.getByText("结算权益", { exact: true })).toBeVisible();
+    await expect(page.getByTestId("settlement-reconcile-cash")).toHaveCount(0);
 
     const trades = page.getByTestId("settlement-section-trades");
     await trades.locator(".n-collapse-item__header-main").click();

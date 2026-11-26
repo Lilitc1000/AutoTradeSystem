@@ -115,12 +115,17 @@ test.describe("结算 R-17.4/17.5/17.6（真实后端）", () => {
     await seeded.first().click();
     await expect(page.getByText("对账通过").first()).toBeVisible();
 
-    await page.getByText("结算详情（对账差异 / 资金）").click();
+    await page.getByText("结算详情（对账差异）").click();
     await expect(page.getByText("结算权益", { exact: true })).toBeVisible();
     await expect(page.getByText("本地持仓", { exact: true })).toBeVisible();
     await expect(page.getByText("结算持仓", { exact: true })).toBeVisible();
-    await expect(page.locator(".cash-item").filter({ hasText: "Balance" })).toBeVisible();
-    await expect(page.locator(".cash-item").filter({ hasText: "1000000" })).toBeVisible();
+    // seed 记录 funds 已解析：摘要隐藏，资金数据只在「结算单资金状况」表格展示。
+    await expect(page.getByText("结算单板块", { exact: true })).toBeVisible();
+    const funds = page.getByTestId("settlement-section-funds");
+    await expect(funds).toContainText("结算单资金状况");
+    await expect(funds).toContainText("期末结存");
+    await expect(funds).toContainText("1000000");
+    await expect(page.getByTestId("settlement-reconcile-cash")).toHaveCount(0);
     await shot(page, "R17.4-record-detail");
   });
 

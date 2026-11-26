@@ -508,8 +508,9 @@
    `b9c0d1e2f3a4` 已执行，将列与约束正式 rename 为 `ctp_session_profile` /
    `ck_trade_accounts_ctp_session_profile`（数据不变，不回填、不按账号名/前置猜测）；
    **`c6d7e8f9a0b1`（down_revision `e9f0a1b2c3d4`）新增 `DAY_ONLY` 取值**（改约束，数据不变）。
-6. **当前环境**：318 已显式设为 `SIMNOW_7X24`；331 当前 **inactive**；1690 **active**（本批未改库值，
-   部署/窗口测试时须显式设 `DAY_ONLY`，不按账号名猜）。`md_gateway` 已重启，窗口外 pause 行为已生效。
+6. **当前环境**：318 已显式设为 `SIMNOW_7X24`；331 当前 **inactive**；1690 **active=`DAY_ONLY`**
+   （2026-11-26 08:19 显式设置；08:55:06 td ready、09:03:15 结算 job 经 G 通道 SUCCESS，
+   证据 `backend/data/acceptance/20261126/t3-settle-dayonly/`）。`md_gateway` 已重启，窗口外 pause 行为已生效。
 7. **与结算拉取的关系**：结算自动拉取窗口按同一 `ctp_session_profile` 派生——`STANDARD` 主窗
    `20:55–23:00`、次日补拉 `08:55–09:20`；`DAY_ONLY` 无主窗、次日工作日 `09:00–09:30`（周五顺延周一）；
    `SIMNOW_7X24` **不拉结算单**（各入口跳过，遗留 job `CANCELLED(UNSUPPORTED_PROFILE)`）。详见 `settlements.md`、§8.10。
@@ -532,15 +533,20 @@
 > 来源：用户 2026-11-19 指令与 SimNow 7x24 探针事实；**只补事实，不改任何需求状态**（S-10 场景 DONE、
 > R-17 各子项状态均不变）。相关：`settlements.md`、`backlog.md B-018`、`requirements/current.md §0.4`。
 
-**2026-11-25 更新（新结论；下节 2026-11-19 事实仅在标注范围内有效）**
+**2026-11-25/26 更新（新结论；下节 2026-11-19 事实仅在标注范围内有效）**
 
 1. **柜台可拉取，旧结论只适用于 SimNow 7x24**：CITIC 真实账户已有 `ReqQrySettlementInfo` 内容，并已拉取导入
    （`sections_status=parsed`，funds 8 项 + cash_flows 1 行，导出 CSV 200/BOM/17 列）。原"自动导入不可行"
    结论**只针对 SimNow 7x24 空内容**，**不适用于所有柜台**；SimNow 空内容按 `EMPTY` 处理（非失败，窗口内可重试）。
+   **2026-11-26 进一步确认：SimNow STANDARD 331（inactive）直连探针拿到了 2026-11-25 正式结算**
+   （id=876；funds/trades/closes parsed；trades 8、closes 4；品种 m2701+rb2701；CSV 20 行/BOM/17 列）。
+   因此 STANDARD 内容测试不是 BLOCKED；但 331 未激活，20:55/08:55 G 通道尚未测。
 2. **自动快照 15:05 → 15:30**：`trade_gateway` 改为交易日 **15:30 后**写入（覆盖国债期货 15:15 收盘），
    `source=ctp:<account_id>` 口径不变，**仍是持仓/权益快照，不是正式结算单**。
-3. **第三批服务端拉取**：`settlement_fetch_jobs` 队列 + `settlement_fetcher` 进程，**所有有凭证账号**在服务端
-   窗口拉取（G 复用 `trade_gateway` 会话，必要时 D 直连），登录后只补拉/幂等入队；**真实 CTP T3 未做**。
+3. **第三批服务端拉取**：`settlement_fetch_jobs` 队列 + `settlement_fetcher` 进程，**所有有凭证的 STANDARD/DAY_ONLY 账号（active+inactive）**在服务端
+   窗口拉取（active/retained 走 G；inactive/non-retained 在精确窗口内走 D 短会话），登录后只补拉/幂等入队；**2026-11-26 起 fetcher 每个本地交易日
+   自动入队一次**，`settlement_fetch_jobs.ctp_session_profile` 记录窗口归属，profile 切换会重写 PENDING 窗口
+   （迁移 `d7e8f9a0b1c2`）；**真实 CTP T3 未做**。
 4. **列表能力更新**：已支持分页（`page`/`limit`/`total`）、日期与账号筛选，默认当前激活账号；同账号同日存在
    正式单时**隐藏** `ctp:<id>` 快照（正式单优先，数据保留）；**不再是固定 50 条/无分页**。
 5. **原文与导出**：正式单原文存 `settlement_documents`，**不返回前端**；详情七板块（`parsed/unparsed/absent`

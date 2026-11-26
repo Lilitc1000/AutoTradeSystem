@@ -146,7 +146,7 @@ pg_restore -l /workspace/backend/data/backups/<name>.dump >/dev/null
    `STANDARD`=工作日 08:55–15:16 + 夜盘 20:55–次日 02:35，`DAY_ONLY`=工作日 08:55–15:16（无夜盘），
    `SIMNOW_7X24`=每天 16:00–次日 09:00；**不按账号名/前置/env 猜窗口**；
    窗口外主动 pause、恢复 resume 属正常。`CTP_MD_SESSION_GATE=0` 只是关闭行情门控的排障开关
-   （`inventory.md §8.9`）；318 已显式 `SIMNOW_7X24`、331 当前 inactive、1690 active（部署时显式设 `DAY_ONLY`，不按账号名猜）。**无固定 `rb2701` bootstrap**（md_gateway 不传 `--symbols`）：
+   （`inventory.md §8.9`）；318 已显式 `SIMNOW_7X24`、331 当前 inactive、1690 active=`DAY_ONLY`（2026-11-26 08:19 显式设置，08:55:06 td ready；不按账号名猜）。**无固定 `rb2701` bootstrap**（md_gateway 不传 `--symbols`）：
    订阅集合由持仓/策略/保护单/未完成委托/**手动查看（MANUAL_VIEW，默认 TTL 60s、前端 30s 续租）**动态注入
 3. **交易链路**：CTP 会话在线（SimNow 7x24 前置只在 16:00–次日 09:00 服务，4097 多为此因）；
    **交易连接也受同一 `ctp_session_profile` 门控**：三档窗口外 trade worker 均不启动/不重连，
@@ -294,7 +294,7 @@ PYTHONPATH=src python3 scripts/data/validate_roll_events.py --no-resume  # 需 T
 | 行情进程长期不重启、代码变更后默认已生效 | tq_stream 等常驻进程不重载模块；代码变更需**维护窗口重启**（如 E-07 tq_stream 仍跑 11-02 代码），夜盘不重启 | 2026-11-06 |
 | 手动合并/清理 318/331 账号历史行 | 架构决策：保留两行不合并不迁移，同一时间只手工激活一行 | 2026-11-05 |
 | 休市时段 4097 当故障报 | 已加时段门控属正常；CTP 服务窗口来自 active 账号 `ctp_session_profile` 三档（`STANDARD`/`DAY_ONLY`/`SIMNOW_7X24`；318=`SIMNOW_7X24`，行情+交易同门控），不要按账号名/前置/env 猜；`CTP_MD_SESSION_GATE=0` 仅关闭行情门控排障，不等于放开交易门控（`inventory.md §8.9`） | 2026-11-13 |
-| 以为结算自动拉取对所有账号/时段都一样 | 结算窗口随账号 profile：`STANDARD` 主窗 20:55–23:00/次日补拉 08:55–09:20，`DAY_ONLY` 无主窗/次日工作日 09:00–09:30（周五顺延周一），`SIMNOW_7X24` **不拉结算单**（遗留 job `UNSUPPORTED_PROFILE`）；只对 active 账号自动入队，inactive 不建 job（`settlements.md`） | 2026-11-26 |
+| 以为结算自动拉取对所有账号/时段都一样 | 结算窗口随账号 profile：`STANDARD` 主窗 20:55–23:00/次日补拉 08:55–09:20，`DAY_ONLY` 无主窗/次日工作日 09:00–09:30（周五顺延周一），`SIMNOW_7X24` **不拉结算单**（遗留 job `UNSUPPORTED_PROFILE`）；自动入队覆盖 active+inactive 的 STANDARD/DAY_ONLY；inactive 在精确窗口内走 D（`settlements.md`） | 2026-11-26 |
 
 ## OpenCTP/TTS test-only profile（2026-11-07）
 

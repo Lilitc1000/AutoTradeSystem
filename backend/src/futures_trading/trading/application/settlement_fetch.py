@@ -28,7 +28,7 @@ from datetime import date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import desc, func, or_, select, update
+from sqlalchemy import case, desc, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -85,8 +85,9 @@ ERROR_DAY_UNKNOWN = "DAY_UNKNOWN"
 # 账号 profile 不支持结算拉取（SIMNOW_7X24）。历史遗留 job 被 claim 后直接
 # 取消，不发起任何会话；入队/人工 retry 阶段应更早跳过。
 ERROR_UNSUPPORTED_PROFILE = "UNSUPPORTED_PROFILE"
-# 交易时段禁止直连（D 通道）：不建会话、回 PENDING 等到非交易时段/下一窗口。
-# 不是终态；终态仍由窗口关闭扫描收敛。
+# 当前不可直连（D 通道）：不在该 job 的精确结算窗口 / CTP 服务窗口内，或
+# 运行态暂不满足。不建会话、回 PENDING 等到下一窗口。不是终态；终态仍由
+# 窗口关闭扫描收敛。
 ERROR_DEFERRED = "DEFERRED"
 # 覆盖不可恢复的人工/账号类失败。
 CANCEL_ERRORS = frozenset(
@@ -123,13 +124,11 @@ RETRY_NOT_FOUND = "not_found"
 RETRY_NOT_EXHAUSTED = "not_exhausted"
 RETRY_WINDOW_CLOSED = "window_closed"
 RETRY_UNSUPPORTED_PROFILE = "unsupported_profile"
-RETRY_INACTIVE_ACCOUNT = "inactive_account"
 RETRY_REASON_MESSAGES = {
     RETRY_NOT_FOUND: "作业不存在",
     RETRY_NOT_EXHAUSTED: "仅 EXHAUSTED 作业可人工复活",
     RETRY_WINDOW_CLOSED: "拉取窗口已全部关闭，无法复活",
     RETRY_UNSUPPORTED_PROFILE: "账号 CTP 服务窗口 profile 不支持结算拉取（SIMNOW_7X24）",
-    RETRY_INACTIVE_ACCOUNT: "账号未激活，无法人工复活结算拉取作业",
 }
 
 
@@ -383,7 +382,6 @@ class EnqueueResult:
     written: int
     skipped_window: int
     skipped_unsupported: int = 0
-    skipped_inactive: int = 0
 
 
 def _job_values(
@@ -394,6 +392,7 @@ def _job_values(
     trigger: str,
     priority: int,
     now: datetime,
+    profile: CtpSessionProfile,
 ) -> dict[str, Any]:
     return {
         "account_id": account_id,
@@ -405,6 +404,8 @@ def _job_values(
         "max_attempts": settings.settlement_fetch_max_attempts,
         "next_attempt_at": plan.next_attempt_at,
         "window_deadline": plan.window_deadline,
+        # 窗口归属快照：profile 切换后再次入队据此判断是否重写窗口。
+        "ctp_session_profile": profile.value,
         "trigger": trigger,
         "created_at": now,
         "updated_at": now,
@@ -420,15 +421,52 @@ async def _write_values(
     if not values:
         return 0
     stmt: Any = pg_insert(SettlementFetchJob).values(list(values))
+    # 同 profile：只提升优先级/提前执行，不延长窗口截止（设计 §5）。
+    # profile 切换（STANDARD ⇄ DAY_ONLY）：旧窗口已不适用，采用新 plan 的
+    # next_attempt_at/window_deadline，并把作业视为新窗口（重置 attempts、
+    # 清空错误码）；仍只作用于 PENDING，绝不复活终态。
+    same_profile = (
+        SettlementFetchJob.ctp_session_profile
+        == stmt.excluded.ctp_session_profile
+    )
     stmt = stmt.on_conflict_do_update(
         constraint="uq_settlement_fetch_jobs",
         set_={
-            # 仅提升优先级/提前执行；不回退、不改 window_deadline、不复活终态。
-            "priority": func.greatest(
-                SettlementFetchJob.priority, stmt.excluded.priority
+            "ctp_session_profile": stmt.excluded.ctp_session_profile,
+            "priority": case(
+                (
+                    same_profile,
+                    func.greatest(
+                        SettlementFetchJob.priority, stmt.excluded.priority
+                    ),
+                ),
+                else_=stmt.excluded.priority,
             ),
-            "next_attempt_at": func.least(
-                SettlementFetchJob.next_attempt_at, stmt.excluded.next_attempt_at
+            "next_attempt_at": case(
+                (
+                    same_profile,
+                    func.least(
+                        SettlementFetchJob.next_attempt_at,
+                        stmt.excluded.next_attempt_at,
+                    ),
+                ),
+                else_=stmt.excluded.next_attempt_at,
+            ),
+            "window_deadline": case(
+                (same_profile, SettlementFetchJob.window_deadline),
+                else_=stmt.excluded.window_deadline,
+            ),
+            "attempts": case(
+                (same_profile, SettlementFetchJob.attempts),
+                else_=0,
+            ),
+            "last_error_code": case(
+                (same_profile, SettlementFetchJob.last_error_code),
+                else_=None,
+            ),
+            "last_error_msg": case(
+                (same_profile, SettlementFetchJob.last_error_msg),
+                else_=None,
             ),
             "updated_at": now,
         },
@@ -448,28 +486,27 @@ async def _load_account_profiles(
     account_ids: Sequence[int],
     *,
     session: AsyncSession | None = None,
-) -> dict[int, tuple[object, bool]]:
-    """一次查询读取账号 profile + is_active（避免逐账号 N+1）。
+) -> dict[int, object]:
+    """一次查询读取账号 profile（避免逐账号 N+1）。
 
-    返回 ``{account_id: (ctp_session_profile, is_active)}``；缺失账号不补默认，
-    由 ``enqueue_many`` 计入 skipped。
+    返回 ``{account_id: ctp_session_profile}``；缺失账号不补默认，由
+    ``enqueue_many`` 计入 skipped。是否 active 不参与过滤：inactive 账号也需要
+    由服务端在其精确结算窗口内直连（D）拉取。
     """
     if not account_ids:
         return {}
 
-    async def _run(target: AsyncSession) -> dict[int, tuple[object, bool]]:
+    async def _run(target: AsyncSession) -> dict[int, object]:
         rows = (
             await target.execute(
                 select(
                     TradeAccount.id,
                     TradeAccount.ctp_session_profile,
-                    TradeAccount.is_active,
                 ).where(TradeAccount.id.in_(account_ids))
             )
         ).all()
         return {
-            int(account_id): (profile, bool(active))
-            for account_id, profile, active in rows
+            int(account_id): profile for account_id, profile in rows
         }
 
     if session is not None:
@@ -491,8 +528,9 @@ async def enqueue_many(
     """幂等批量入队（``INSERT ... ON CONFLICT``；仅 PENDING 行提前）。
 
     ``profiles`` 可由调用方传入已知映射复用；未传时一次 ``SELECT`` 读取
-    全部账号 profile。``SIMNOW_7X24`` 不支持结算拉取，计入
-    ``skipped_unsupported`` 且不创建 job。
+    全部账号 profile。所有有凭证的 ``STANDARD``/``DAY_ONLY`` 账号都会建 job
+    （是否 active 不参与过滤：inactive 账号在精确窗口内由 D 通道直连）。
+    ``SIMNOW_7X24`` 不支持结算拉取，计入 ``skipped_unsupported`` 且不创建 job。
     """
     current = _now(now)
     day = normalize_trading_day(trading_day)
@@ -508,19 +546,11 @@ async def enqueue_many(
             valid_ids.append(int(account_id))
         except (TypeError, ValueError):
             skipped += 1
-    inactive_ids: set[int] = set()
+    profile_map: Mapping[int, object]
     if profiles is None:
-        loaded = await _load_account_profiles(valid_ids, session=session)
-        profile_map: Mapping[int, object] = {
-            account_id: profile for account_id, (profile, _) in loaded.items()
-        }
-        inactive_ids = {
-            account_id
-            for account_id, (_, active) in loaded.items()
-            if not active
-        }
+        profile_map = await _load_account_profiles(valid_ids, session=session)
     else:
-        # 调用方已筛选（测试/内部复用），不再按 is_active 二次过滤。
+        # 调用方已筛选（测试/内部复用），不再回查 DB。
         normalized: dict[int, object] = {}
         for key, value in profiles.items():
             try:
@@ -530,19 +560,12 @@ async def enqueue_many(
         profile_map = normalized
     values: list[dict[str, Any]] = []
     skipped_unsupported = 0
-    skipped_inactive = 0
     for account in valid_ids:
         # 账号不存在（DB 查询未返回 / 传入 profiles 映射缺该 id）时不建 job：
         # 否则会拿默认 STANDARD 去 plan，最终触发 FK violation 或给不存在的
         # 账号建作业。沿用 skipped_window 统计，不新增语义。
         if account not in profile_map:
             skipped += 1
-            continue
-        # 结算自动入队只给当前 active 账号建 job：inactive/IDLE 没有 G 会话，
-        # 窗口又落在交易时段（D 被禁），建 job 必然 EXHAUSTED。激活后由启动/
-        # 登录补拉自然入队。
-        if account in inactive_ids:
-            skipped_inactive += 1
             continue
         profile = ctp_session_profile_or_default(profile_map[account])
         plan = plan_enqueue(
@@ -566,6 +589,7 @@ async def enqueue_many(
                 trigger=trigger,
                 priority=effective_priority,
                 now=current,
+                profile=profile,
             )
         )
     written = await _write_values(values, now=current, session=session)
@@ -574,7 +598,6 @@ async def enqueue_many(
         written=written,
         skipped_window=skipped,
         skipped_unsupported=skipped_unsupported,
-        skipped_inactive=skipped_inactive,
     )
 
 
@@ -1256,9 +1279,10 @@ async def retry_exhausted(
 
     只允许 ``EXHAUSTED``：SUCCESS/EMPTY/CANCELLED 等终态不复活，防止误操作
     把“已成功/账号已删”的作业重新拉取。``SIMNOW_7X24`` 账号不支持结算拉取，
-    返回 ``unsupported_profile`` 且不改行。复活会重置 ``attempts=0`` 并顺延
-    窗口截止（``window_deadline``），否则 ``claim`` 的尝试次数/窗口条件会让
-    作业永远无法执行。审计由调用方（CLI）写入，本函数不记录任何敏感信息。
+    返回 ``unsupported_profile`` 且不改行；inactive 账号**允许**复活（其结算在
+    精确窗口内由 D 通道直连拉取）。复活会重置 ``attempts=0`` 并顺延窗口截止
+    （``window_deadline``），否则 ``claim`` 的尝试次数/窗口条件会让作业永远
+    无法执行。审计由调用方（CLI）写入，本函数不记录任何敏感信息。
     """
     current = _now(now)
     async with database.session() as session:
@@ -1274,22 +1298,22 @@ async def retry_exhausted(
             previous_status=previous_status,
         )
         account = await session.get(TradeAccount, int(row.account_id))
-        profile = ctp_session_profile_or_default(
-            account.ctp_session_profile if account is not None else None
-        )
-        if profile is CtpSessionProfile.SIMNOW_7X24:
+        if account is None:
+            # job 与账号为 FK CASCADE；走到这里说明数据已不一致，按作业不可
+            # 复活处理（不拿默认 profile 复活无主作业）。
             return RetryResult(
                 ok=False,
-                reason=RETRY_UNSUPPORTED_PROFILE,
+                reason=RETRY_NOT_FOUND,
                 job_id=base.job_id,
                 account_id=base.account_id,
                 trading_day=base.trading_day,
                 previous_status=previous_status,
             )
-        if account is None or not bool(account.is_active):
+        profile = ctp_session_profile_or_default(account.ctp_session_profile)
+        if profile is CtpSessionProfile.SIMNOW_7X24:
             return RetryResult(
                 ok=False,
-                reason=RETRY_INACTIVE_ACCOUNT,
+                reason=RETRY_UNSUPPORTED_PROFILE,
                 job_id=base.job_id,
                 account_id=base.account_id,
                 trading_day=base.trading_day,
@@ -1321,6 +1345,9 @@ async def retry_exhausted(
                 attempts=0,
                 next_attempt_at=next_attempt_at,
                 window_deadline=window_deadline,
+                # 人工复活按账号当前 profile 重算窗口，归属列同步更新，
+                # 避免后续入队把“已切换窗口”误判为同 profile 而不修正。
+                ctp_session_profile=profile.value,
                 trigger=TRIGGER_MANUAL,
                 lease_owner=None,
                 lease_expires_at=None,
@@ -1374,7 +1401,6 @@ __all__ = [
     "RETRYABLE_ERRORS",
     "RETRY_NOT_EXHAUSTED",
     "RETRY_NOT_FOUND",
-    "RETRY_INACTIVE_ACCOUNT",
     "RETRY_REASON_MESSAGES",
     "RETRY_UNSUPPORTED_PROFILE",
     "RETRY_WINDOW_CLOSED",

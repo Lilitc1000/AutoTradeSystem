@@ -930,6 +930,11 @@ class SettlementFetchJob(Base):
     窗口截止（STANDARD 主窗 23:00 / 次日补拉 09:20；DAY_ONLY 次日 09:30；
     SIMNOW_7X24 不建 job），不随后续触发延长；过窗由窗口关闭扫描收敛为
     ``EMPTY`` 或 ``EXHAUSTED``。
+
+    ``ctp_session_profile`` 是入队时的窗口归属快照：账号 profile 从
+    STANDARD 切到 DAY_ONLY（或反向）后，再次入队若发现 profile 不同，会按
+    新 profile 重写 ``next_attempt_at``/``window_deadline``，避免旧 PENDING
+    作业的窗口与实际服务时间不符而变成死 job。
     """
 
     __tablename__ = "settlement_fetch_jobs"
@@ -941,6 +946,11 @@ class SettlementFetchJob(Base):
     )
     # 归属交易日（CST 自然日）；与结算单内日期/柜台 TradingDay 做等值校验。
     trading_day: Mapped[date] = mapped_column(Date, nullable=False)
+    # 入队时的账号 CTP 服务窗口 profile（STANDARD / SIMNOW_7X24 / DAY_ONLY）。
+    # 用于识别 window_deadline 所属 profile；profile 切换后入队会重写窗口。
+    ctp_session_profile: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="STANDARD", server_default="STANDARD"
+    )
     source: Mapped[str] = mapped_column(
         String(16), nullable=False, default="ctp", server_default="ctp"
     )

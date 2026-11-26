@@ -386,9 +386,10 @@ async def test_retry_after_all_windows_moves_deadline_to_next_primary(
     assert row.window_deadline == datetime(2026, 11, 4, 23, 0, tzinfo=CST)
 
 
-async def test_retry_rejects_inactive_account_without_reviving(
+async def test_retry_allows_inactive_account(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """inactive 账号允许人工复活：其结算在窗口内由 D 通道直连拉取。"""
     _wire(monkeypatch, db)
     await _seed_accounts(db, [93301], is_active=False)
     job_id = await _add_job(
@@ -399,13 +400,14 @@ async def test_retry_rejects_inactive_account_without_reviving(
         window_deadline=NOW - timedelta(hours=1),
     )
     result = await jobs.retry_exhausted(job_id, now=NOW)
-    assert result.ok is False
-    assert result.reason == jobs.RETRY_INACTIVE_ACCOUNT
-    assert result.message == jobs.RETRY_REASON_MESSAGES[jobs.RETRY_INACTIVE_ACCOUNT]
+    assert result.ok is True
+    assert result.reason is None
     row = await _job_status(db, job_id)
     assert row is not None
-    assert row.status == jobs.STATUS_EXHAUSTED
-    assert row.attempts == 6
+    assert row.status == jobs.STATUS_PENDING
+    assert row.attempts == 0
+    assert row.next_attempt_at >= NOW
+    assert row.window_deadline > NOW
 
 
 async def test_retry_rejects_simnow_7x24_without_reviving(
@@ -451,6 +453,8 @@ async def test_retry_day_only_after_window_uses_next_day_window(
     assert row.status == jobs.STATUS_PENDING
     assert row.next_attempt_at == datetime(2026, 11, 5, 9, 0, tzinfo=CST)
     assert row.window_deadline == datetime(2026, 11, 5, 9, 30, tzinfo=CST)
+    # 人工复活按账号当前 profile 重算窗口，归属列必须同步为 DAY_ONLY。
+    assert row.ctp_session_profile == "DAY_ONLY"
 
 
 async def test_retry_day_only_inside_next_window_keeps_day_window(
