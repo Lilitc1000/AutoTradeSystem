@@ -34,6 +34,7 @@
 | F-10 | 人工平仓异步任务真实 CTP 验收 | DONE | backend/test | — | **PASS**：2026-11-12 SimNow 331 实盘仿真 rb2701 开 1 手 @3027 FILLED → `POST /api/trading/close-tasks` 202 → 平仓 FILLED @3025 → 331 持仓 1→0，任务 COMPLETED；重复提交 409 `CLOSE_NOT_AVAILABLE` 无第二笔委托；不自动撤单；清理后 318 active。switch-preflight 修复后 318 有 2 个 BROKER 持仓时返回 2/available=true。F-10 定向 E2E 4 passed、UI 签收 PASS。证据 `backend/data/acceptance/20261112/f10-real-ctp/`、`f10-ui/`、`f10/`；永久口径见 `inventory.md §8.7`、`system-trading.md` 第 31–36 条 |
 | B-018 | 结算每日自动导入（柜台拉取） | **PARTIAL（代码/离线完成；CITIC 真实单已导入；真实 CTP T3 未做）** | backend/product/test | 真实交易时段 + 真实/标准仿真 CTP 账号，跑通 G/D 双通道与窗口边界 | **2026-11-25 现状**：第三批已实现 `settlement_fetch_jobs` 队列 + `settlement_fetcher` 进程 + G（复用 `trade_gateway` 会话）/D（非 active/retained、非交易时段直连）双通道 + 窗口（2026-11-25 当时 `18:30–23:00`/`08:00–08:50`，2026-11-26 已改按 profile 精确窗口）+ owner lease/节流/错峰 + 登录幂等入队 + 观测 API/CLI/healthz。**CITIC 真实结算单已拉取导入**（`sections_status=parsed`，funds 8 项 + cash_flows 1 行；导出 CSV 200/BOM/17 列；真实行 870），证明柜台可拉取、代码可用。**未完**：真实 CTP 端到端 T3（交易时段 G/D 双通道、窗口边界、断线/空内容、账号切换竞态）、R0 全量、真实券商样例。**B-018 的 SimNow 7x24 空内容现象仍存在**（`ErrorID=0`/`Content` 空，按 `EMPTY` 处理非失败），**但 CITIC 有内容**——不能因 SimNow 空内容判代码失败，也不能因 CITIC 单次导入直接判 DONE。历史行 `settlements.id=396`（2026-11-11）`settlement_positions=NULL`（`source_missing`）保留不删除、不回填。口径见 `settlements.md`、`inventory.md §8.10`；T3 登记 §1.4 T3-SETTLE。**2026-11-26 追加（仍 `PARTIAL`）**：结算拉取改为按账号 `ctp_session_profile` 精确窗口（全局信封 `18:30–23:00`/`08:00–09:30`）——`STANDARD` 主窗 `20:55–23:00`/次日补拉 `08:55–09:20`，`DAY_ONLY` 无主窗/次日工作日 `09:00–09:30`（周五顺延周一），`SIMNOW_7X24` **不拉结算单**（入队/登录补拉/启动补拉/人工 retry 全跳过，遗留 job `CANCELLED(UNSUPPORTED_PROFILE)`）；自动入队覆盖所有有凭证的 `STANDARD`/`DAY_ONLY`（active+inactive）；inactive 在精确窗口内走 D 直连，retry 允许；SIMNOW 仍跳过。证据（实现者报告，非 T3）：backend 定向 283 passed、MIG 10 passed、前端 `vue-tsc` exit 0 + Vitest 11 passed、reviewer 复审通过（严重 0），迁移 `c6d7e8f9a0b1`（down_revision `e9f0a1b2c3d4`）。**2026-11-26 开盘实测（1690 DAY_ONLY）**：08:19 部署迁移并显式设 1690=`DAY_ONLY`；td **08:55:06** ready、md **08:55:12** ready、08:55:17 对账通过；09:03:15 `job=3 / 2026-11-25` 经 G 通道 **SUCCESS**（9599B），导入 `settlements.id=875`（`source=ctp`、`parse_status=parsed`、Balance=997850.57、Commission=2649.43）；证据 `backend/data/acceptance/20261126/t3-settle-dayonly/`。**2026-11-26 追加代码**：fetcher 新增每本地交易日一次定时入队（窗口外执行、日历异常 fail-closed）；`settlement_fetch_jobs` 增加 `ctp_session_profile` 快照列（迁移 `d7e8f9a0b1c2`），profile 切换重写旧 PENDING 窗口；证据：定向 85 passed、MIG 101 passed、R0f 3697 passed、reviewer 通过。**331 STANDARD（inactive）直连探针**：2026-11-25 正式结算有内容，导入 `settlements.id=876`（m2701+rb2701、trades 8/closes 4、CSV 20 行/BOM/17 列），证明 STANDARD 内容可得；但 331 未激活，G/窗口未测。**2026-11-26 追加代码 `e146369`**：inactive 账号也自动入队，并允许在精确窗口内走 D 直连（交易时段允许）；331 11-26 job 已排到 21:12–23:00，待真实 D 验证。**未做**：STANDARD 夜盘/补拉真实 G、D 真实链路、断线/空内容、账号切换竞态、retained-only 真实 T3。**代码/单账号窗口实测完成 ≠ 全量 T3，B-018 仍 `PARTIAL`。** |
 | B-019 | CTP 行情 / CTP bar / 策略选源 / 保护单回退（CTP-A～E，F-80 扩展） | **PARTIAL（代码/离线完成；真实 T3 未做；R0 未跑）** | backend/frontend/test | 真实 CTP 交易时段 + 标准仿真账号 + 可控断线环境 | **代码完成**：`md.bar.ctp.*` 源频道/MD 健康键、canonical 仲裁 + Parquet `source`（只补缺不覆盖）、LIVE 策略 CTP 优先/TQ 回退 `bar_source`、无 bar 暂停、保护单 MD/TD 独立健康 + TQ≤5s reduce-only、前端来源徽标。**门禁**：R1 2814 passed / MIG 77 / CTP-E E2E 6 / `vue-tsc`。**未做项已完整收敛至 §1.4 T3-CTP**（真实 CTP T3/断线、标准 SimNow 时段、保护单 P0 真实链路、R0 全量、CTP-E 真实证据、AC-CTP-14/18/19/20 留证）。永久口径见 `inventory.md §8.8`、`system-trading.md`「执行行情源（F-80）」、`docs/agents/backend.md`「行情分源（F-80）」；设计页已删除。**R1/MIG/E2E 不等于 T3，不判代码失败** |
+| B-020 | 部分平仓后保护单数量不联动 | **OPEN(P1，owner=product)** | product | product 定口径后开批（同 F-10-P1 触发链） | 现象：人工平仓只平掉一部分时，保护单仍按原量挂着；触发时 `trade_gateway._execute_protective` 以 `min(单量, 持仓)` 裁剪，故不会超平，但展示/记录数量与实际持仓不一致。**下一步**：先由 product 定口径——A 按剩余持仓缩量（含 OCO 双腿同步）/ B 页面只显示实际可平量——再开批。**关联**：F-10-P1（同一触发链）、`trade_gateway._execute_protective`（裁剪逻辑）。 |
 
 ### 1.1 B-005 综合 soak 范围（2026-11-14 重定义）
 
@@ -189,6 +190,23 @@
 | OUTBOX-DEPLOY | 硬切代码已按 producer→gateway 重启；R0 3555 passed；待下一交易时段做硬切后 T3 | **PARTIAL** | ops/test | 00:30 手动 OPEN 被 `QUOTE_UNAVAILABLE` fail-closed（rb 夜盘已收，无订单）；下一开盘复测手动 OPEN/amend |
 
 > **硬切后边界**：旧 direct publish/legacy consume/旧 CLOSE 已删除；F-10 `manual_close_runner`、`roll_executor`、保护单触发为永久例外（DB 任务/直接执行）。不得新增交易 Pub/Sub 发布点；新交易动作只能走 outbox 或 DB 任务。
+
+### 1.7 内置策略回测接入换月事件（R-11.13，2026-11-26）
+
+> 用途：内置策略回测（含 `/scan`）由「按 `bar.contract` 变化机械换月」改为与用户策略同源读换月事件。永久口径已回写 `docs/features/backtest.md`、`system-trading.md`「自动移仓（RollPlan）」、`system-data-strategy.md` §18；本行只记录批次结论与 NEXT-BATCH。**不改 `current.md`**（R-11.12 UI 状态由用户后续裁定）。
+
+| ID | 项 | 状态 | owner | 证据 | 关键结论 |
+|---|---|---|---|---|---|
+| R-11.13 | 内置回测 + `/scan` 换月事件接入：同源加载 `roll_events_validated.json`（`_load_scoped_roll_book`，按区间裁剪）；触发=事件所属交易日首根 bar（夜盘 21:00/无夜盘 09:00）；平旧=前一根 close、开新=本根 open（`price_source=bars`）；`roll_cost` 仅两腿手续费、basis 进 PnL；合约归一 `{symbol}9999` + 同品种单合约 fail-closed；报告 `roll_count/roll_executed_count/roll_applicable/roll_status/roll_reason/roll_gap/roll_basis/period` 三态 | **DONE（PASS-SIM：T0/T1a/T2 通过；T3 不适用）** | backend/test | `backend/data/acceptance/20261126/btroll/` | rb 1m 全历史（173,473 根）、生产 DB 成本口径 `BY_NOTIONAL` 0.0001：`roll_count=6`、`roll_executed_count=2`、`roll_cost=618.869`（独立复算 diff 0）、`roll_basis=135`（60+75）、总收益 **+19.1687%**、maxDD **11.645%**、定向 **222 passed**；`risk_events=[]`、成交合约 `{rb9999}`、6 条 `exec_ts` 全部为所属交易日首根（均落前一自然日 21:00）。**T3 真实 CTP 不适用本批**（纯回测侧改动）；前端「换月不适用」三态显示归 **R-11.12 UI 批（未做）**。 |
+
+**NEXT-BATCH（本批不做）**
+
+| 编号 | 项 | 状态 | owner | 触发/下一步 |
+|---|---|---|---|---|
+| B-1 | 内置信号序列复权 | OPEN | backend | 内置趋势策略的信号序列仍为未复权主连；长周期跨换月的信号/指标受价差跳变影响，需与用户策略 `difference` 后复权口径对齐 |
+| B-2 | 29 个大写 key 对用户路径复核 | OPEN | backend | `RollBook._key_for` 大小写兜底仅在内置路径验证；事件文件 81 个 key 中 29 个为大写，需对用户策略（CODE/IR）路径逐条复核命中 |
+| B-3 | R-11.12 UI：换月「不适用」/三态显示 | OPEN | frontend/product | 后端已返回 `roll_status`/`roll_reason`/`roll_count` 等，前端仍显示 0/「-」；需求状态由用户裁定后再改 `current.md` |
+| B-4 | `strategy_runtime.roll_position` 换月后未更新 `_last_prices` | OPEN | backend | 实盘/SIM 运行时换月后 `_last_prices` 仍留旧合约价，浮盈/风控可能用错基准；需换月成交后刷新为新合约最新价 |
 
 ## 2. P2 优化（不阻塞主账本）
 

@@ -19,6 +19,7 @@ from pathlib import Path
 
 from ...common.errors import ValidationError
 from ...common.types import Price
+from ..domain.model.instrument import is_contract_of
 from ..infrastructure.contract_chain import MainContractMap
 from .dtos import Bar
 
@@ -59,21 +60,94 @@ class RollEvent:
             raise ValidationError(f"换月事件格式错误 {symbol}: {exc}") from exc
 
 
+def _is_month_contract(symbol: str, contract: str) -> bool:
+    """contract 是否为该品种的合法月份合约（rb2701 / CF701；rb9999、rbl8 否）。
+
+    与 ``main_contract_service._belongs_to`` 同口径：前缀属于 symbol，剩余
+    数字 3 位（郑商所）或 4 位（其余），且末两位月份 01-12。主连 ``9999``
+    虽 ``is_contract_of`` 为真，但不是可交割月份，不能视为真实合约。
+    """
+    if not is_contract_of(symbol, contract):
+        return False
+    digits = contract.strip().lower()[len(symbol.strip()) :]
+    if len(digits) not in (3, 4) or not digits.isdigit():
+        return False
+    return 1 <= int(digits[-2:]) <= 12
+
+
+def normalize_contracts(bars_by_symbol: dict[str, list[Bar]]) -> dict[str, list[Bar]]:
+    """回测内合约归一（设计 §3 / F4）：单品种单标签，禁止中途切真实合约。
+
+    - 序列中任一 ``contract`` 不是合法月份合约（``rbl8``/``k9999``/``kq.m@``/
+      空）→ 全序列统一为 ``{symbol}9999``（与 ``Instrument.contract`` 同源）；
+    - 全为月份合约且只有一个值 → 保留（统一小写，避免大小写双标签）；
+    - 全为月份合约但出现多个值 → ``ValidationError`` fail-closed（不跳过 bar，
+      跳过会留指标缺口并掩盖数据错误）。
+    """
+    normalized: dict[str, list[Bar]] = {}
+    for symbol, bars in bars_by_symbol.items():
+        if not bars:
+            normalized[symbol] = list(bars)
+            continue
+        contracts = {str(bar.contract or "") for bar in bars}
+        months = {
+            contract.lower()
+            for contract in contracts
+            if _is_month_contract(symbol, contract)
+        }
+        if any(not _is_month_contract(symbol, contract) for contract in contracts):
+            label = f"{symbol}9999"
+        elif len(months) > 1:
+            raise ValidationError(
+                f"品种 {symbol} 回测出现多个月份合约 {sorted(months)}："
+                "同品种同刻只允许一个合约标签"
+            )
+        else:
+            label = next(iter(months))
+        normalized[symbol] = [
+            bar if str(bar.contract or "") == label else replace(bar, contract=label)
+            for bar in bars
+        ]
+    return normalized
+
+
 class RollBook:
     """symbol → 按时间升序的换月事件。"""
 
-    def __init__(self, events: dict[str, list[RollEvent]]) -> None:
+    def __init__(
+        self, events: dict[str, list[RollEvent]], *, source_present: bool = True
+    ) -> None:
+        # 保留“有 key 但区间内 0 条”的品种，报告才能区分 NO_EVENT_DATA /
+        # NO_EVENT_IN_RANGE（设计 §4 两种文案）。
+        # source_present：事件文件是否存在。缺文件时报告须显式标记
+        # NO_ROLL_DATA，不能伪装成“该品种无事件/不适用”（P1-3）。
+        self.source_present = source_present
+        self._known = set(events)
         self._events = {
             symbol: sorted(rows, key=lambda item: item.ts)
             for symbol, rows in events.items()
             if rows
         }
+        # 精确匹配置信度高于大小写兜底：先建全量索引，冲突时保留首个。
+        self._by_lower: dict[str, str] = {}
+        for symbol in sorted(self._known):
+            self._by_lower.setdefault(symbol.lower(), symbol)
+
+    def _key_for(self, symbol: str) -> str | None:
+        """先精确匹配，未命中再大小写不敏感兜底（81 品种中 29 个是大写 key）。"""
+        if symbol in self._known:
+            return symbol
+        return self._by_lower.get(symbol.strip().lower())
+
+    def has_symbol(self, symbol: str) -> bool:
+        """事件文件是否包含该品种 key（含区间裁剪后 0 条的情况）。"""
+        return self._key_for(symbol) is not None
 
     @classmethod
     def load(cls, path: str | Path) -> RollBook:
         file = Path(path)
         if not file.exists():
-            return cls({})
+            return cls({}, source_present=False)
         try:
             raw = json.loads(file.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
@@ -90,7 +164,8 @@ class RollBook:
         return cls(events)
 
     def events(self, symbol: str) -> list[RollEvent]:
-        return list(self._events.get(symbol, []))
+        key = self._key_for(symbol)
+        return list(self._events.get(key, [])) if key is not None else []
 
     def within(self, start: date | None, end: date | None) -> RollBook:
         """只保留 ``ts`` 自然日落在 [start, end] 的事件（含起止；None 不限）。
@@ -111,7 +186,11 @@ class RollBook:
             ]
             for symbol, rows in self._events.items()
         }
-        return RollBook(filtered)
+        kept = RollBook(filtered, source_present=self.source_present)
+        # 区间裁剪不能丢“品种有没有事件数据”这一信息（F6 文案分流）。
+        kept._known = set(self._known)
+        kept._by_lower = dict(self._by_lower)
+        return kept
 
     def symbols(self) -> list[str]:
         return sorted(self._events)
@@ -121,9 +200,7 @@ class RollBook:
 
     def stats(self, symbols: list[str] | None = None) -> dict[str, int]:
         rows = [
-            event
-            for symbol in (symbols or self.symbols())
-            for event in self._events.get(symbol, [])
+            event for symbol in (symbols or self.symbols()) for event in self.events(symbol)
         ]
         verified = sum(1 for event in rows if event.verified)
         return {
@@ -154,7 +231,8 @@ class RollBook:
         """
         if mode not in {"difference", "ratio", "none"}:
             raise ValidationError("roll_adjust 必须是 difference/ratio/none")
-        events = self._events.get(bars[0].symbol if bars else "", [])
+        key = self._key_for(bars[0].symbol) if bars else None
+        events = self._events.get(key, []) if key is not None else []
         if not events or mode == "none":
             return list(bars)
         adjusted: list[Bar] = []
@@ -191,4 +269,4 @@ class RollBook:
         return adjusted
 
 
-__all__ = ["RollBook", "RollEvent"]
+__all__ = ["RollBook", "RollEvent", "normalize_contracts"]

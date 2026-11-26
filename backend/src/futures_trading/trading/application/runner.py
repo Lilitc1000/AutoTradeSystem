@@ -17,6 +17,7 @@ from ..infrastructure.backtest.backtest_broker import BacktestBroker
 from ..infrastructure.backtest.engine import BacktestConfig, BacktestEngine, BacktestResult
 from ..infrastructure.backtest.market_data import BacktestMarketData
 from .metrics import InstanceMetrics, compute_instance_metrics
+from .roll import normalize_contracts
 
 ENGINE_VERSION = "m4-a"
 
@@ -75,6 +76,9 @@ def run_backtest(
     if config.cost_model is None:
         # INV-COST-13/16：缺成本配置即失败，不静默回退旧 1 tick/10 元默认。
         raise ValidationError("回测缺少 CostModel：必须由 backtest_service 用 DB 成本配置构建")
+    # R-11.13 / F4：单品种单标签（主连 rbl8 + 近期真实合约 → {symbol}9999）。
+    # 归一必须在建时间轴之前完成，否则同品种会出现双合约持仓。
+    bars_by_symbol = normalize_contracts(bars_by_symbol)
     market_data = BacktestMarketData(bars_by_symbol)
     broker = BacktestBroker(
         initial_capital=Money(config.initial_capital),
@@ -110,6 +114,56 @@ def run_backtest(
     )
     cost_summary = broker.cost_summary(roll_cost=roll_cost)
 
+    # R-11.13：换月与周期字段（内置策略报告映射；不改用户策略报告字段）。
+    # roll_count = 区间事件数（含空仓跳过），roll_executed_count = 实际成交数；
+    # 无事件数据与区间内 0 事件必须可区分（F6）。
+    universe = list(config.universe) or list(bars_by_symbol)
+    has_roll_data = bool(
+        config.roll_book is not None
+        and any(config.roll_book.has_symbol(symbol) for symbol in universe)
+    )
+    roll_stats = (
+        config.roll_book.stats(universe)
+        if config.roll_book is not None
+        else {
+            "roll_count": 0,
+            "roll_verified": 0,
+            "roll_unverified": 0,
+            "roll_tdx": 0,
+            "roll_tqsdk": 0,
+            "roll_mapping_exceptions": 0,
+        }
+    )
+    roll_count = int(roll_stats.get("roll_count", 0))
+    roll_executed = sum(
+        1 for event in result.roll_events if event.get("status") == "EXECUTED"
+    )
+    # 只汇总实际执行事件的 basis（= 实际开新价 − 实际平旧价），仅展示核对；
+    # 口径：主连回测含换月基差（basis）损益——由真实平/开进 PnL，
+    # 不另设价差成本项，roll_cost 只含两腿手续费。
+    roll_gap = sum(
+        (
+            Decimal(str(event.get("basis") or "0"))
+            for event in result.roll_events
+            if event.get("status") == "EXECUTED"
+        ),
+        Decimal("0"),
+    )
+    # 事件文件整体缺失与“该品种无事件”必须分流：前者是数据缺省，报告要
+    # 显式标记 NO_ROLL_DATA；后者才是“不适用”（P1-3）。
+    roll_source_missing = (
+        config.roll_book is not None and not config.roll_book.source_present
+    )
+    if roll_source_missing:
+        roll_status, roll_reason = "UNAVAILABLE", "NO_ROLL_DATA"
+    elif not has_roll_data:
+        roll_status, roll_reason = "NOT_APPLICABLE", "NO_EVENT_DATA"
+    elif roll_count == 0:
+        roll_status, roll_reason = "APPLIED", "NO_EVENT_IN_RANGE"
+    else:
+        roll_status, roll_reason = "APPLIED", ""
+    period = _period_label(config, bars_by_symbol)
+
     return BacktestReport(
         run_id=run_id,
         config={
@@ -123,9 +177,31 @@ def run_backtest(
             "execution_price_type": str(config.execution_price_type),
             "cost": cost_summary,
             "engine_version": ENGINE_VERSION,
+            "period": period,
+            "execution_interval": period,
+            "signal_intervals": [period],
             # 换月事件与实盘 roll_plans 同构（设计 §13）；事件 cost 来自
-            # broker 实际手续费，roll_cost 是这些事件的合计。
+            # broker 实际手续费，roll_cost 是这些事件的合计（不含价差）。
             "roll_events": [dict(row) for row in result.roll_events],
+            "roll_count": roll_count,
+            "roll_executed_count": roll_executed,
+            "roll_applicable": has_roll_data,
+            "roll_status": roll_status,
+            "roll_reason": roll_reason,
+            # basis 只记录（实际开新价 − 实际平旧价）；口径：主连回测含换月
+            # 基差（basis）损益，不含额外价差成本项，roll_cost 仅两腿手续费。
+            "roll_gap": str(roll_gap),
+            "roll_basis": str(roll_gap),
+            "roll_pnl_policy": "main-continuous PnL includes roll basis; no extra spread cost",
+            "roll_verified": int(roll_stats.get("roll_verified", 0)),
+            "roll_unverified": int(roll_stats.get("roll_unverified", 0)),
+            "roll_tdx": int(roll_stats.get("roll_tdx", 0)),
+            "roll_tqsdk": int(roll_stats.get("roll_tqsdk", 0)),
+            "roll_mapping_exceptions": int(
+                roll_stats.get("roll_mapping_exceptions", 0)
+            ),
+            # 运行期不变量风险（同品种双合约/账本不一致），正常为空。
+            "risk_events": [dict(row) for row in result.risk_events],
         },
         metrics={
             "total_pnl": str(metrics.total_pnl),
@@ -150,6 +226,21 @@ def run_backtest(
         ],
         signal_stats=signal_stats,
     )
+
+
+def _period_label(config: BacktestConfig, bars_by_symbol: dict[str, list]) -> str:
+    """报告周期：优先任务 interval；旧调用方按 bars 的 interval_minutes 推导。"""
+    if config.interval:
+        return config.interval
+    for bars in bars_by_symbol.values():
+        if bars:
+            minutes = int(bars[0].interval_minutes)
+            if minutes == 1440:
+                return "day"
+            if minutes % 60 == 0:
+                return f"{minutes // 60}h"
+            return f"{minutes}m"
+    return ""
 
 
 def _json_safe(value: object) -> object:

@@ -110,6 +110,11 @@ class BacktestBroker:
         self.slippage_total = ZERO
         self.margin_peak = ZERO
         self.margin_insufficient_rejects = 0
+        # INV-4 / 设计 A-3：同品种或同合约已有反向持仓时，OPEN 在撮合层
+        # 直接拒单，绝不静默加进同桶（否则 broker 账本多出持仓、instance 侧
+        # 未接受，两份账本分叉）。
+        self.opposite_position_rejects = 0
+        self._rejected_fills: list[dict[str, object]] = []
 
     # ---- OrderPort 语义 ----
 
@@ -161,6 +166,11 @@ class BacktestBroker:
         ts: datetime,
     ) -> Order:
         """换月等平台维护场景：按指定价格立即成交（绕过 bar 撮合）。"""
+        reason = self._opposite_open_reason(order)
+        if reason is not None:
+            self.orders[order.order_id] = order
+            self._reject_opposite_open(order, reason, ts)
+            return order
         order.submit()
         order.fill(quantity, price)
         self.orders[order.order_id] = order
@@ -177,6 +187,57 @@ class BacktestBroker:
         )
         self._apply_fill(order, quantity, price, bar)
         return order
+
+    # ---- 不变量兜底（INV-4 / 设计 A-3）----
+
+    def _symbol_of(self, contract: str) -> str:
+        symbol = self._contract_symbol.get(contract)
+        if symbol:
+            return symbol
+        instrument = self._instruments.get(contract)
+        return instrument.symbol if instrument is not None else ""
+
+    def _opposite_open_reason(self, order: Order) -> str | None:
+        """同品种或同合约已有反向持仓时返回拒单原因，否则 None。
+
+        必须在任何入账（fill/手续费/持仓）之前调用：拒绝即完全不写账本，
+        保证 broker 与 instance 不会出现「一边已入账、一边未接受」的分叉。
+        """
+        if order.offset is not Offset.OPEN:
+            return None
+        for position in self.positions.values():
+            if position.instance_id != order.instance_id or position.is_flat():
+                continue
+            same_contract = position.contract == order.contract
+            same_symbol = (
+                order.symbol != ""
+                and self._symbol_of(position.contract) == order.symbol
+            )
+            if not (same_contract or same_symbol):
+                continue
+            if position.direction is not order.direction:
+                return "OPPOSITE_POSITION"
+        return None
+
+    def _reject_opposite_open(self, order: Order, reason: str, ts: datetime) -> None:
+        order.reject(reason)
+        self.opposite_position_rejects += 1
+        self._rejected_fills.append(
+            {
+                "order_id": order.order_id,
+                "symbol": order.symbol,
+                "contract": order.contract,
+                "direction": str(order.direction),
+                "reason": reason,
+                "ts": ts,
+            }
+        )
+
+    def drain_rejected_fills(self) -> list[dict[str, object]]:
+        """取出并清空撮合层拒单记录（引擎转成 risk_events 回报）。"""
+        rows = self._rejected_fills
+        self._rejected_fills = []
+        return rows
 
     def roll_positions_to_new_day(self) -> None:
         """交易日切换：今仓转昨仓，未成交平今单随持仓桶迁移为平昨。
@@ -215,6 +276,10 @@ class BacktestBroker:
                 continue
             price = self._execution_price(order, bar)
             if price is None:
+                continue
+            reason = self._opposite_open_reason(order)
+            if reason is not None:
+                self._reject_opposite_open(order, reason, bar.ts)
                 continue
             quantity = order.remaining_quantity
             if not self._margin_available(order, price, quantity, bar):

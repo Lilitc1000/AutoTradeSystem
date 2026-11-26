@@ -377,6 +377,10 @@ def load_inputs(
         risk_per_trade_pct=spec.risk_per_trade_pct,
         stop_multiplier=spec.stop_multiplier,
         cost_model=cost_model,
+        # R-11.13 / F1：内置回测与 /scan 同源加载换月事件（按区间裁剪）；
+        # 引擎只按事件游标换月，不再读 bar.contract 变化。
+        roll_book=_load_scoped_roll_book(spec),
+        interval=spec.interval,
     )
     return config, bars, instruments
 
@@ -787,13 +791,15 @@ def _run_ir_job(
 
 
 def _load_scoped_roll_book(spec: BacktestJobSpec) -> RollBook:
-    """加载换月事件并按回测日期区间裁剪（经典/IR/CODE 回测同源）。"""
+    """加载换月事件并按回测日期区间裁剪（经典/IR/CODE 回测同源）。
+
+    事件文件损坏不再静默降级为空 book（否则换月全部丢失且报告显示“不适用”），
+    直接抛 ``ValidationError`` 让任务 FAILED 并带出路径（设计 §4）。
+    文件不存在时 ``RollBook.load`` 返回空 book，属数据缺省而非缺陷。
+    """
     validated_path = DATA_ROOT / "roll_events_validated.json"
     events_path = validated_path if validated_path.exists() else DATA_ROOT / "roll_events.json"
-    try:
-        roll_book = RollBook.load(events_path)
-    except ValidationError:
-        roll_book = RollBook({})
+    roll_book = RollBook.load(events_path)
     # R-11.3：限定日期区间时只保留区间内换月，避免历史换月在首根 bar 被批量
     # 执行并 pause，同时让 roll_count/roll_events 统计与回测区间一致。
     return roll_book.within(spec.start_date, spec.end_date)

@@ -88,7 +88,7 @@
 
 > 永久口径（原设计页已删除）。实现：`46e2bdf`（后端）/`258154f`（前端 `/rolls`）/`8a1c39a`（换月后 CLOSE 按 ownership 合约报单）；迁移 `c7d8e9f0a1b2`。真实 T3 未验，待办见 `backlog.md §1.4`。
 
-- **触发唯一**：事件源为 16:30 maintenance 刷新/校验后的 `roll_events_validated`（`verified=true`、`validation=ok`、`ts` 属最近已收盘交易日），且与 `main_contract_service.resolve(symbol)` 一致。未验证/文件缺失/校验失败/矛盾 → 不生成计划，写 P1 `ROLL_VALIDATED_UNAVAILABLE`；盘中采样只作校验与观测，不触发。
+- **触发唯一**：事件源为 16:30 maintenance 刷新/校验后的 `roll_events_validated`（`verified=true`、`validation=ok`、`ts` 属最近已收盘交易日），且与 `main_contract_service.resolve(symbol)` 一致。未验证/文件缺失/校验失败/矛盾 → 不生成计划，写 P1 `ROLL_VALIDATED_UNAVAILABLE`；盘中采样只作校验与观测，不触发。**`ts` 语义**：`ts` 是换月交易日 09:00 的采样/校验锚点（用于对 tqsdk 合约级日线 open 校验），**不代表换月时刻**；回测按事件所属交易日的首根 bar 执行（有夜盘品种 = 前一自然日 21:00，无夜盘 = 09:00），不得按 `bar.contract` 变化或 `ts` 当根触发（差约 12 小时，会产生约等于价差的单根假浮亏）。
 - **时序**：16:30 只判定并建 `RollPlan`（`WAITING_EXEC_BAR`），**不在收盘后立即下单**；执行在事件后第一个可交易 1m final bar 的 `open`；实盘成交允许晚于该 bar，但不市价追单、不补历史 bar。执行窗口由 `trading_calendar` + 品种 session + 账号 `ctp_session_profile` 决定。
 - **强制顺序**：等执行 bar → 撤旧保护 → 平旧 → 开新 → 重建保护 → ownership 迁移 → `COMPLETED`。旧腿未全部成交（或未确认撤单）前禁止开新；任何时刻该品种同向净敞口不得超过移仓前。终态仅 `COMPLETED`/`MANUAL_REQUIRED`/`CANCELLED`。
 - **归属**：策略仓按活动 `strategy_position_ownership.remaining_qty` 精确搬迁并更新同一行；平旧成交**不递减** `remaining_qty`（记 `closed_for_roll_qty`），开新成交后 `contract=new`、`remaining_qty=策略组实际开新量`。手工仓/系统外仓统一按非策略账号仓搬迁，**不创建 ownership**。系统外仓以 `broker_positions` 的合约/方向/数量/**柜台均价**识别：有均价按 `BROKER_AVG` 纳入，均价缺失标 `COST_UNKNOWN` 不自动迁移并转人工；外部终端保护单系统不可见，不迁移、只 P1 告警/人工，不得声称已迁移。
@@ -96,7 +96,7 @@
 - **保护单**：按**价差**迁移，`新触发价 = 新仓成交均价 + (旧触发价 − 旧仓开仓基准价)`（旧基准价优先柜台均价）；OCO 整组同成同败；tick 未对齐/越过允许范围/基准价缺失 → 不迁移、恢复旧单并 `MANUAL_REQUIRED`；开新后保护重建失败 = 裸仓 P0 `ROLL_PROTECTIVE_REBUILD_FAILED` 并暂停该实例新开仓。
 - **retained 账号不自动移仓**（开新会被 Router 拒绝），写 P1 `ROLL_RETAINED_SKIPPED`，只允许人工平旧。
 - **失败与幂等**：拒单/部分成交/断线/对账未过复用普通开/平仓风险处理，有限重试后转人工或停实例；幂等键由 `plan_id` 派生；重启从 DB + 柜台快照重建、先对账，无法判定转 `MANUAL_REQUIRED`。策略门控：`rolling_plan_id` 非空期间该实例对该品种 OPEN/CLOSE 意图返回 `ROLL_IN_PROGRESS`。
-- **同源与成本**：回测与实盘共用 domain `RollPolicy`（16:30 决策、执行 bar、数量/方向、价差保护单、超限缩量）；平旧/开新按 `CostProfile` 计费，报告/计划单列 `roll_cost`。
+- **同源与成本**：回测与实盘共用 domain `RollPolicy`（16:30 决策、执行 bar、数量/方向、价差保护单、超限缩量）；平旧/开新按 `CostProfile` 计费，报告/计划单列 `roll_cost`。内置回测（含 `/scan`）与用户策略同源加载 `roll_events_validated.json`（`_load_scoped_roll_book`，按区间裁剪），按交易日首根 bar 执行；`roll_cost` 只含两腿手续费，换月基差由真实平/开进 PnL、不单列。
 - **接口/表**：`roll_plans`/`roll_legs`、`protective_orders.roll_plan_id/roll_source_protective_id`、`strategy_position_ownership.rolling_plan_id`/`closed_for_roll_qty`；`GET/POST /api/rolls` 与 `retry`/`manual-resolve`/`cancel`，`dry_run` 只返回预检。
 
 ### 交易成本模型（CostProfile，2026-11-21）

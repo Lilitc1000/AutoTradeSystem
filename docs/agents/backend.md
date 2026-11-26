@@ -239,11 +239,15 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 
 - 内置 TrendATR 走单品种单周期 `BacktestMarketData`；用户策略多周期走 `MultiPeriodBacktestEngine`
   （同一时间戳先 1m 撮合，再触发 15m/60m 信号）
-- 换月：回测 API/worker 自动加载 `data/roll_events.json` + `data/main_contract_history.json`；
-  换月平旧开新、L7/L8 价差后复权、`roll_pause_bars`
-- 回测报告含 `roll_count/roll_verified/roll_unverified/roll_tdx/roll_tqsdk/roll_mapping_exceptions` 与 `engine_version`
+- 换月（R-11.13 起）：内置回测与用户策略**同源**加载 `data/roll_events_validated.json`（`_load_scoped_roll_book` 按区间裁剪）；
+  触发点是**事件所属交易日的首根 bar**（`trading_day_of(bar.ts)==trading_day_of(event.ts)`，有夜盘落前一日 21:00、无夜盘落 09:00），
+  不再是 `bar.contract` 变化；平旧价取前一根 bar close、开新价取本根 bar open（`price_source="bars"`），
+  事件里的 `old_price/new_price` 仅记录 `event_price_diff`（>5% 才记 `price_check=suspicious`）
+- 换月成本口径：`roll_cost` **只含两腿手续费**；基差 `basis` 通过真实平/开进 PnL，不单列计量（主连回测含换月基差损益）
+- 合约归一：`rbl8` 等非月份合约统一 `{symbol}9999`；同品种同一时刻只允许一个合约持仓（违反 fail-closed 记 `OPPOSITE_POSITION`）
+- 回测报告含 `roll_count/roll_executed_count/roll_applicable/roll_status/roll_reason/roll_gap/roll_basis/period`（三态：`NO_ROLL_DATA`/`NO_EVENT_DATA`/`NO_EVENT_IN_RANGE`）与 `engine_version`
 - 回测默认 `PriceType.MARKET`（下一根 open ± 滑点）；实盘仍走限价
-- 平仓按 bar 的真实 contract 匹配（勿用 `rb9999` 直接匹配）；平今/平昨计入指标
+- 平今/平昨计入指标；`_apply_fills` 先平后开稳定排序，broker 层拒同品种/同合约反向 OPEN（不入账，记 `risk_events`）
 - mapping 例外走 `backend/config/roll_mapping_overrides.json` 显式配置 `action=accept_tqsdk`，
   重跑校验用 `PYTHONPATH=src python3 scripts/data/resolve_roll_fallbacks.py`（可 `--dry-run`）；
   `scripts/data/validate_roll_events.py` 每品种结束即写回、建议 10~15 品种分批（防 OOM 丢进度）
@@ -571,5 +575,6 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 | 想给 `SandboxProcess`/`build_sandbox_command` 恢复 worker 默认值 | B8-E 已删除旧 `strategy_worker`；`worker_module` 必须显式传（live CODE=`live_sandbox_worker`，回测=`backtest_sandbox_worker`），默认值会让漏传静默回退旧协议 | 2026-11-18 |
 | 以为人工平仓「完成」只有一处入口 | `_finish(COMPLETED)` 由 `_maybe_complete`(:758) 与 `_plan` 的 `COMPLETED_EMPTY`(:806) 两处触发；新增「完成时」副作用必须放 `_finish` 内部（同事务），只改一处会漏掉另一半路径 | 2026-11-26 |
 | 以为 `_advance` 的 deadline 分支总能兜底 | `_maybe_complete` 抛错会整段跳出 `_advance`，30 分钟 deadline 永远执行不到；且 `_defer` 把 `next_retry` 截断到 deadline → 过点后零退避热重试、永不转 MANUAL_REQUIRED。异常分支必须显式 `_escalate_deadline()` | 2026-11-26 |
+| 以为 `roll_events.ts` 是换月时刻 | 它是换月交易日 09:00 的采样/校验锚点，实际拼接在交易日首根 bar（有夜盘 21:00、无夜盘 09:00）；回测/实盘均按事件所属交易日首根执行，按 `ts` 当根触发会差约 12 小时并产生约等于价差的单根假浮亏。旧的「`bar.contract` 变化触发」已整段删除 | 2026-11-26 |
 | 以为 `runtime_kind IS NULL` 还能回退旧 supervisor | B8-E 起 IR/CODE 之外（含 NULL）一律 `LEGACY_STRATEGY_RETIRED` 停止实例；旧 `_consume_worker/_consume_bars/_consume_fills/_monitor/_watchdog` 已删除，LEGACY 不可启动/回测 | 2026-11-18 |
 - CTP 认证失败 7/8 后当前 worker 仅 return，不主动重建；非服务窗口 4097 后可能 epoch 冻结、窗口恢复也不自愈（318 事件，2026-11-08）。需后续修复为强制重建 session/worker 或超时兜底重连，不能只靠上层 30s resync。

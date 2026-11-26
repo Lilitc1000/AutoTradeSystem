@@ -214,14 +214,20 @@ def _run_ir(
 
 
 def _classic_engine() -> BacktestEngine:
+    """经典引擎（R-11.13 起由 RollBook 事件驱动，成交落在归一标签 rb9999）。"""
     instrument = get_instrument("rb")
-    bars = _execution_bars()
+    bars = [
+        _bar("rb", 1, bar.ts, str(bar.close), contract="rb9999")
+        for bar in _execution_bars()
+    ]
     engine = BacktestEngine(
         BacktestConfig(
             strategy_type=StrategyType.TREND_ATR,
             universe=("rb",),
             params={},
             cost_model=legacy_cost_model(),
+            interval="1m",
+            roll_book=_roll_book(),
         ),
         BacktestMarketData({"rb": bars}),
         BacktestBroker(
@@ -235,7 +241,7 @@ def _classic_engine() -> BacktestEngine:
         order_id="seed-open",
         idempotency_key="seed-open",
         instance_id=engine.instance.instance_id,
-        contract="rb2510",
+        contract="rb9999",
         symbol="rb",
         direction=Direction.LONG,
         offset=Offset.OPEN,
@@ -343,7 +349,9 @@ class TestIrRoll:
         ir_event = ir_result.roll_events[0]
         classic_event = classic_result.roll_events[0]
         assert ir_event["direction"] == classic_event["direction"] == "LONG"
-        assert ir_event["exec_bar_ts"] == classic_event["exec_bar_ts"]
+        # 触发口径同源（event.ts <= 收盘），但成交时点不同：经典引擎按事件价
+        # 即时成交（old_price/new_price），IR 仍等下一根执行 bar 的 open。
+        assert classic_event["exec_bar_ts"] == ROLL_TS.isoformat()
         assert ir_event["exec_bar_ts"] == (BASE + timedelta(minutes=21)).isoformat()
         assert Decimal(str(ir_event["qty"])) == Decimal(str(classic_event["qty"]))
 
