@@ -4,11 +4,12 @@
 
 - ``GET /api/trading/settlements/fetch/summary`` / ``.../jobs`` 仅管理员，
   普通用户 403；响应字段白名单，不含原文、凭证、客户号/PII；
-- summary 的 ``success_rate`` 口径 = ``SUCCESS / (SUCCESS+EMPTY+EXHAUSTED)``，
-  EMPTY 不计分子；含 ``oldest_pending_age`` / ``max_attempt`` /
-  ``last_error_code`` / ``fetcher_heartbeat``；
-- ``--retry`` 只允许 ``EXHAUSTED -> PENDING``（人工复活唯一入口），其它状态
-  拒绝且不改行；
+- summary 的 ``success_rate`` 口径 = ``SUCCESS / (SUCCESS+EMPTY+EXHAUSTED
+  - no_new_settlement)``，“无新结算单”的 EMPTY 不计入分母；
+  含 ``oldest_pending_age`` / ``max_attempt`` / ``last_error_code`` /
+  ``fetcher_heartbeat``；
+- ``--retry`` 允许 ``EXHAUSTED`` 与 ``NO_NEW_SETTLEMENT`` 的 ``EMPTY``
+  复活为 ``PENDING``（人工复活唯一入口），其它状态拒绝且不改行；
 - CLI 参数错误/业务拒绝返回非 0，输出不含敏感信息。
 """
 
@@ -361,6 +362,51 @@ async def test_retry_only_exhausted_jobs_can_be_revived(
     missing = await jobs.retry_exhausted(999_999_999, now=NOW)
     assert missing.ok is False
     assert missing.reason == jobs.RETRY_NOT_FOUND
+
+
+async def test_retry_no_new_empty_revives_but_plain_empty_rejected(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """NO_NEW_SETTLEMENT 的 EMPTY 可人工复活；普通 EMPTY 仍拒绝。"""
+    _wire(monkeypatch, db)
+    await _seed_accounts(db, [93211, 93212])
+    no_new_id = await _add_job(
+        db,
+        93211,
+        status=jobs.STATUS_EMPTY,
+        attempts=6,
+        last_error_code=jobs.ERROR_NO_NEW_SETTLEMENT,
+        window_deadline=NOW - timedelta(hours=1),
+    )
+    result = await jobs.retry_exhausted(no_new_id, now=NOW)
+    assert result.ok is True
+    assert result.previous_status == jobs.STATUS_EMPTY
+    row = await _job_status(db, no_new_id)
+    assert row is not None
+    assert row.status == jobs.STATUS_PENDING
+    assert row.attempts == 0
+    assert row.trigger == jobs.TRIGGER_MANUAL
+    assert row.window_deadline > NOW
+
+    plain_empty_id = await _add_job(
+        db,
+        93212,
+        status=jobs.STATUS_EMPTY,
+        attempts=6,
+        last_error_code=jobs.ERROR_EMPTY,
+        window_deadline=NOW - timedelta(hours=1),
+    )
+    rejected = await jobs.retry_exhausted(plain_empty_id, now=NOW)
+    assert rejected.ok is False
+    assert rejected.reason == jobs.RETRY_NOT_EXHAUSTED
+    assert rejected.message == jobs.RETRY_REASON_MESSAGES[
+        jobs.RETRY_NOT_EXHAUSTED
+    ]
+    assert "NO_NEW_SETTLEMENT" in (rejected.message or "")
+    unchanged = await _job_status(db, plain_empty_id)
+    assert unchanged is not None
+    assert unchanged.status == jobs.STATUS_EMPTY
+    assert unchanged.attempts == 6
 
 
 async def test_retry_after_all_windows_moves_deadline_to_next_primary(

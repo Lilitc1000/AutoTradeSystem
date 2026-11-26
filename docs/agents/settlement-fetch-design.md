@@ -39,7 +39,7 @@
 | INV-S3-05 | 导入幂等：同账号/日已存在正式单（`source NOT LIKE 'ctp:%'`）→ 跳过拉取并记 `SUCCESS(already_present)`；同 `(account_id,date,'ctp')` 覆盖不新增行。 | 两次执行 job：`settlements` 单行；`documents` 单行。 |
 | INV-S3-06 | 正式单原文与结算行同一 DB 事务（复用 S2-A）；任一失败全回滚，不存在“有原文无结算行/有结算行无原文”。 | 注入 document 写失败：两表无新行、job 可重试。 |
 | INV-S3-07 | 原文超限（>2 MiB 或 >20000 行）、GBK 解码失败、解析不出资金且持仓 → 不落库、不落原文，分类终态/可重试，禁止截断后冒充成功。 | 三类 fixture 两表无行；job `last_error_code` 明确。 |
-| INV-S3-08 | 结算归属日确定顺序：结算单内日期 > 柜台登录/查询 `TradingDay` > 失败（`day_unknown`，不导入）。**解析出的单据日期必须等于 job 的 `trading_day`**；晚到/早到（柜台尚未生成当日单时返回上一交易日）不得写成目标日，记 `DATE_MISMATCH` 窗口内重试。禁止用“自然日今天”兜底。 | 四类 fixture（当日/上一日/未来/无日期）断言 `trading_day` 与落库行为；不匹配时两表零写入。 |
+| INV-S3-08 | 结算归属日确定顺序：结算单内日期 > 柜台登录/查询 `TradingDay` > 失败（`day_unknown`，不导入）。**解析出的单据日期必须等于 job 的 `trading_day`**；早于目标日（柜台尚未生成当日单时返回上一交易日）记 `NO_NEW_SETTLEMENT`，晚于目标日记 `DATE_MISMATCH`；两者都不得写成目标日。`NO_NEW_SETTLEMENT` 与空内容同属空类，窗口内重试、过窗 `EMPTY`；未来日期仍按异常重试到窗口/次数耗尽。禁止用“自然日今天”兜底。 | 四类 fixture（当日/上一日/未来/无日期）断言 `trading_day` 与落库行为；不匹配时两表零写入。 |
 | INV-S3-09 | 非交易日不生成 job（日历不可用 fail-closed 跳过并告警，不猜）；**窗口按账号 profile**：全局主信封 `18:30–23:00`、全局补拉信封 `08:00–09:30`，但 job 的 `next_attempt_at`/`window_deadline` 是**精确账号窗口**（见 INV-S3-16）；窗口外不发起新 CTP 会话或启用会话。 | 注入窗口边界时刻：零会话；非交易日 job 数 0；账号窗口 job 落在自身 deadline 外不 claim。 |
 | INV-S3-10 | job 状态机与租约：`CLAIMED` 必须有未过期 lease；过期回 `PENDING` 不改 attempts；终态（`SUCCESS/EMPTY/EXHAUSTED/CANCELLED`）不被租约/重试覆盖；不设 `PUBLISHED/FAILED` 行状态。 | 并发 claim 单成功；过期回收；终态注入 claim 失败。 |
 | INV-S3-11 | 账号删除/凭证不可解密 → `CANCELLED`，不重试、不产生 `account_id=NULL` 的结算行；查询完成到导入前必须复核账号仍存在。 | 删除后执行：无新结算行；job `CANCELLED`。 |
@@ -111,7 +111,7 @@ CREATE INDEX ix_settlement_fetch_jobs_due ON settlement_fetch_jobs (status, prio
 
 - **不设 `PUBLISHED`**：结算拉取不经消息总线，`CLAIMED` 即“执行中”；`PUBLISHED` 会引入两个执行中态，破坏“过期回收不覆盖终态”的单一判定。
 - **不设 `FAILED` 行状态**：可重试失败回 `PENDING` + `last_error_code`（如 `NETWORK/AUTH/DECODE/PARSE/TOO_LARGE/SESSION_CONFLICT`），终态只有 `EXHAUSTED`（次数或窗口耗尽）与 `CANCELLED`（账号/凭证/人工）。这样“失败”的唯一权威是 code + 状态，不会分叉。
-- 状态机：`PENDING → CLAIMED → SUCCESS | EMPTY | EXHAUSTED | CANCELLED`；`CLAIMED(lease 过期) → PENDING`（attempts 已计，不重复计）；`EMPTY` 仅当窗口结束或 attempts 耗尽仍空；空结果在窗口内回 `PENDING`。**窗口关闭扫描**（每次循环先做，幂等条件 UPDATE）：`PENDING AND last_error_code='EMPTY' AND now>window_deadline → EMPTY`；其余 `PENDING AND now>window_deadline → EXHAUSTED(window_elapsed)`；`CLAIMED` 由 lease 回收后再进入该判定。
+- 状态机：`PENDING → CLAIMED → SUCCESS | EMPTY | EXHAUSTED | CANCELLED`；`CLAIMED(lease 过期) → PENDING`（attempts 已计，不重复计）；空类（`EMPTY`/`NO_NEW_SETTLEMENT`）在窗口内持续 `PENDING`，不受 `max_attempts` 提前收敛；窗口结束才落 `EMPTY`。**窗口关闭扫描**（每次循环先做，幂等条件 UPDATE）：`PENDING AND last_error_code IN ('EMPTY','NO_NEW_SETTLEMENT') AND now>window_deadline → EMPTY`（保留原错误码）；其余 `PENDING AND now>window_deadline → EXHAUSTED(window_elapsed)`；`CLAIMED` 由 lease 回收后再进入该判定。
 - 唯一键即幂等键；重启补拉/登录补拉均走 `INSERT ... ON CONFLICT DO NOTHING` + 仅对 `PENDING` 提升 `priority/next_attempt_at`；**`next_attempt_at`/`window_deadline` 在入队时按账号 `ctp_session_profile` 计算为精确窗口**（见下），不随后续触发延长。
 - **按 profile 的精确账号窗口**（全局信封只是外层栅栏，真正 deadline 是账号窗口）：<br>· `STANDARD`：主窗口当日 `20:55–23:00`；次日补拉 `08:55–09:20`；<br>· `DAY_ONLY`：**无主窗口**；次日工作日 `09:00–09:30`（周五顺延周一）；<br>· `SIMNOW_7X24`：不建 job，历史遗留 job claim 后 `CANCELLED(UNSUPPORTED_PROFILE)`。
 - **窗口外不 claim**：claim SQL 除 `status='PENDING' AND next_attempt_at<=now()` 外，还要求“当前时刻落在该账号精确窗口内且不晚于 `window_deadline`”；窗口外登录补拉只入队，等下一个窗口执行。
@@ -155,7 +155,8 @@ CREATE INDEX ix_settlement_fetch_jobs_due ON settlement_fetch_jobs (status, prio
 | `NETWORK` | 前置连不上/断线/超时/worker 提前退出（非 -11 连续） | 是（退避） | 窗口/次数耗尽 → `EXHAUSTED` |
 | `AUTH` | 认证/登录错误码（含 4097 窗口外） | 是（窗口外退避） | 同上 |
 | `EMPTY` | ErrorID=0 + 空内容 | 是（窗口内） | 过窗 → `EMPTY` |
-| `DATE_MISMATCH` | 内容有日期但与目标交易日不符（柜台未生成/返回上一日） | 是（窗口内） | 过窗 → `EXHAUSTED` + 告警 |
+| `NO_NEW_SETTLEMENT` | 内容日期早于目标交易日（柜台尚未生成当日单，返回上一交易日） | 是（空类，窗口内） | 过窗 → `EMPTY`（不算失败；保留原因，可人工 retry） |
+| `DATE_MISMATCH` | 内容日期晚于目标交易日 | 是（窗口内） | 过窗 → `EXHAUSTED` + 告警 |
 | `TOO_LARGE` | 拼接后超限 | 否（防重复放大） | `EXHAUSTED` + 告警 |
 | `DECODE_FAILED` | latin-1/GBK 解码失败 | 1 次 | `EXHAUSTED` |
 | `PARSE_FAILED` | 资金与持仓均不可识别（S2 422 语义） | 1 次 | `EXHAUSTED` + 告警 |
@@ -178,7 +179,7 @@ CREATE INDEX ix_settlement_fetch_jobs_due ON settlement_fetch_jobs (status, prio
 - **每日定时入队（2026-11-26 补齐）**：fetcher 每本地自然日最多执行一次 `enqueue_many(all_account_ids, today, trigger=schedule)`；窗口外也执行，保证 `DAY_ONLY` 次日 09:00 job 不依赖重启/登录。`is_trading_day` 在线程执行；非交易日标记“已检查”不重复刷日志；日历异常 fail-closed 且不标记，下一轮重试。每日入队与启动/登录补拉共用幂等键。
 - 交易日：`is_trading_day(day)` 判定；非交易日不入队（日志 `skipped_non_trading_day`）；日历不可用 → `TradingCalendarError` → 跳过并告警（fail-closed，不按“仅周末”猜）。`DAY_ONLY` 次日补拉的周五顺延周一按此日历判定。
 - **job 窗口归属**：`settlement_fetch_jobs.ctp_session_profile` 保存入队时的 profile（迁移 `d7e8f9a0b1c2`）。同 profile 重复入队只提前 `next_attempt_at`、不改 deadline；profile 切换则按新 plan 重写 `next_attempt_at/window_deadline` 并重置 attempts/错误码，避免旧 PENDING job 落在错误窗口。
-- 归属日：结算单内 `日期/Date YYYYMMDD`（`parse_ctp_settlement` 已有）优先；否则用柜台 `TradingDay`（A 批在 `OnRspUserLogin`/`SETTLEMENT_INFO` 中透传，现有 READY 只带 `front_id/session_id`，需扩展）；否则 `DAY_UNKNOWN` 不导入。**解析后必须与 job 的 `trading_day` 相等**，不相等记 `DATE_MISMATCH`（窗口内重试，不落库）；不以“今天自然日”兜底（夜盘/跨日会错）。
+- 归属日：结算单内 `日期/Date YYYYMMDD`（`parse_ctp_settlement` 已有）优先；否则用柜台 `TradingDay`（A 批在 `OnRspUserLogin`/`SETTLEMENT_INFO` 中透传，现有 READY 只带 `front_id/session_id`，需扩展）；否则 `DAY_UNKNOWN` 不导入。**解析后必须与 job 的 `trading_day` 比较**：早于目标日记 `NO_NEW_SETTLEMENT`（空类，窗口内重试、过窗 `EMPTY`），晚于目标日记 `DATE_MISMATCH`；均不落库。不以“今天自然日”兜底（夜盘/跨日会错）。
 - 查询目标日：`query_settlement` 带 `TradingDay=job.trading_day`；柜台忽略/不支持时返回“最近一份”，仍以内容日期做相等校验，避免把上一交易日单写成今日。
 - 与快照/维护的冲突：三者在时间上分离；正式单成功后列表自动隐藏同日 `ctp:<id>` 快照（既有条件 `source NOT LIKE 'ctp:%'`，`ctp` 命中）。
 - **实测进展（2026-11-26）**：1690 `DAY_ONLY` 已在真实 CTP 日盘窗口验证——td 08:55:06 ready、md 08:55:12 ready、09:03:15 `job=3/2026-11-25` 经 G 通道 SUCCESS（`settlements.id=875`、`parse_status=parsed`），证据 `backend/data/acceptance/20261126/t3-settle-dayonly/`。**全窗口/全通道 T3 仍未完成**：STANDARD 夜盘、D 通道、断线/空内容、账号切换竞态待后续（见 §15 W3-22）。
@@ -207,8 +208,8 @@ CREATE INDEX ix_settlement_fetch_jobs_due ON settlement_fetch_jobs (status, prio
 - 心跳：`ProcessBase` + `WORKER_PROCESSES` 增 `settlement_fetcher`；`healthz` 可见。
 - 审计/日志：`settlement.fetch.enqueued/claimed/succeeded/empty/failed/cancelled/exhausted`；只含 `account_id/job_id/trading_day/attempts/error_code/bytes/duration_ms`。
 - 告警（P1 日志 + audit，不新增外部通道）：连续 3 个交易日 `EMPTY`（`SETTLEMENT_EMPTY_PERSISTENT`，对应 B-018 现状）；单账号连续失败 ≥3；当日 `EXHAUSTED` 数 >0；凭证不可解密；G 通道 `NO_SESSION` 异常（active 账号不应出现）。
-- API：`GET /api/trading/settlements/fetch/summary`、`GET /api/trading/settlements/fetch/jobs?status=&page=`（**admin-only**，普通用户 403）；返回状态计数、成功率（SUCCESS/总成功+EMPTY+EXHAUSTED）、最近错误码、`fetcher_heartbeat`；**不含原文/凭证/PII/客户号**。
-- CLI（ops）：`python3 scripts/agent/settlement_fetch.py --summary|--enqueue <account_id> --day <YYYY-MM-DD>|--retry <job_id>`；同样无原文/凭证输出；人工 `--retry` 是 `EXHAUSTED` 复活的唯一入口。
+- API：`GET /api/trading/settlements/fetch/summary`、`GET /api/trading/settlements/fetch/jobs?status=&page=`（**admin-only**，普通用户 403）；返回状态计数、`no_new_settlement` 细分、成功率（SUCCESS/(SUCCESS+EMPTY+EXHAUSTED−NO_NEW_SETTLEMENT)）、最近错误码、`fetcher_heartbeat`；**不含原文/凭证/PII/客户号**。
+- CLI（ops）：`python3 scripts/agent/settlement_fetch.py --summary|--enqueue <account_id> --day <YYYY-MM-DD>|--retry <job_id>`；同样无原文/凭证输出；人工 `--retry` 是 `EXHAUSTED` 或 `NO_NEW_SETTLEMENT` 的 `EMPTY` 复活的唯一入口。
 - 边界：详情/CSV/列表仍是唯一面向用户的结算出口；本批不新增前端页面/原文入口。
 
 ## 12. 失败路径矩阵（问题 9）
@@ -272,13 +273,13 @@ CREATE INDEX ix_settlement_fetch_jobs_due ON settlement_fetch_jobs (status, prio
 | W3-02 | T0 | 空内容（ErrorID=0）→ `EMPTY`，两表零写入 | 同上，空 fixture |
 | W3-03 | T0 | `latin-1` 不可逆/GBK 解码失败 → `DECODE_FAILED`，不落库 | 同上，坏字节 fixture |
 | W3-04 | T0 | 拼接后 >2 MiB / >20000 行 → `TOO_LARGE`，不落库、不传原文 | 同上，超限 fixture |
-| W3-05 | T0 | 无资金且无持仓 → `PARSE_FAILED`；内容日期≠目标交易日 → `DATE_MISMATCH`；两表零写入 | `tests/application/test_settlement_fetched_import.py` |
+| W3-05 | T0 | 无资金且无持仓 → `PARSE_FAILED`；内容日期早于目标日 → `NO_NEW_SETTLEMENT`、晚于 → `DATE_MISMATCH`；两表零写入 | `tests/application/test_settlement_fetched_import.py` |
 | W3-06 | T0 | 导入：`source='ctp'`、`raw_format='ctp_text'`、settlement/document 同事务；注入写失败全回滚 | 同上 |
 | W3-07 | T0 | 已有正式单 → `SUCCESS(already_present)`，零会话 | `tests/application/test_settlement_fetch_jobs.py` |
 | W3-08 | T0 | 重复导入 upsert 单行；sha 相同复用 sections | 同上 |
 | W3-09 | T0 | `UNIQUE(account_id,trading_day,source)` + `SKIP LOCKED`：并发 enqueue/claim 单行单执行 | 同上 |
 | W3-10 | T0 | 状态机：合法转移通过、终态/非法转移拒绝；过期 lease 回 `PENDING` 不增 attempts | 同上 |
-| W3-11 | T0 | 窗口边界：18:30 前/23:00 后不 claim、零会话；非交易日 job=0；日历不可用 fail-closed；窗口关闭扫描把 `EMPTY` 滞留转 `EMPTY`、其余转 `EXHAUSTED` | `tests/processes/test_settlement_fetcher.py` |
+| W3-11 | T0 | 窗口边界：18:30 前/23:00 后不 claim、零会话；非交易日 job=0；日历不可用 fail-closed；窗口关闭扫描把 `EMPTY`/`NO_NEW_SETTLEMENT` 滞留转 `EMPTY`、其余转 `EXHAUSTED` | `tests/processes/test_settlement_fetcher.py` |
 | W3-12 | T0 | 30 账号入队：并发 ≤1、会话间隔 ≥ 配置、`next_attempt_at` 错峰 | 同上（假时钟） |
 | W3-13 | T0 | 会话归属：active/retained 只走 G（D 被拒）；非 active/retained 走 D；交易时段 D 被拒 | 同上 + 网关通道测试 |
 | W3-14 | T0 | 凭证：解密失败 → `CANCELLED`；jobs/日志/响应无明文（fixture grep） | 同上 |

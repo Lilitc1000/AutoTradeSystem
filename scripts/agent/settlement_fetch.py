@@ -9,7 +9,8 @@
 边界：
 
 - 只做观测与人工干预，复用 ``trading.application.settlement_fetch``；
-- ``--retry`` 是 ``EXHAUSTED`` 作业复活的**唯一入口**，成功写 ``audit_log``
+- ``--retry`` 是 ``EXHAUSTED`` 或 ``NO_NEW_SETTLEMENT`` 的 ``EMPTY`` 作业复活
+  的**唯一入口**，成功写 ``audit_log``
   （只含 job/account/trading_day/状态，不含原文/凭证/PII）；
 - stdout 只输出 JSON 摘要，日志走 stderr；响应/日志绝不包含结算单原文、
   客户号、密码或 AuthCode（INV-S3-01）。
@@ -58,7 +59,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--retry",
         type=int,
         metavar="JOB_ID",
-        help="人工复活 EXHAUSTED 作业（唯一入口）",
+        help="人工复活 EXHAUSTED 或 NO_NEW_SETTLEMENT 的 EMPTY 作业（唯一入口）",
     )
     parser.add_argument(
         "--day",

@@ -4,8 +4,8 @@
 
 - 唯一键 = 幂等键：并发 enqueue 单行；``SKIP LOCKED`` 并发 claim 单执行；
 - lease 过期回 PENDING 不重复计 attempts；终态不被 claim/重试/再次入队复活；
-- 窗口关闭扫描：``EMPTY`` 滞留转 EMPTY，其余转 EXHAUSTED；
-- EMTPY 在窗口内可重试、过窗才是 EMPTY；不可重试/单次重试分类正确；
+- 窗口关闭扫描：``EMPTY``/``NO_NEW_SETTLEMENT`` 滞留转 EMPTY，其余转 EXHAUSTED；
+- EMPTY/NO_NEW_SETTLEMENT 在窗口内可重试、过窗才是 EMPTY；不可重试/单次重试分类正确；
 - 入队错峰：``next_attempt_at`` 在窗口开始后 60 分钟 + jitter 内散开；
 - 登录补拉只处理本人账号、幂等、priority=10。
 
@@ -94,6 +94,28 @@ async def _claim_one(*, owner: str = "worker-1", now: datetime = WINDOW_NOW):
     claimed = await jobs.claim(lease_owner=owner, limit=1, now=now)
     assert len(claimed) == 1
     return claimed[0]
+
+
+async def _make_pending(
+    db,
+    job_id: int,
+    *,
+    attempts: int,
+    last_error_code: str | None,
+    window_deadline: datetime,
+) -> None:
+    """把已 claim 的作业改成可再次 claim 的 PENDING（指定次数/错误码/截止）。"""
+    async with db.session() as db_session:
+        row = await db_session.get(models.SettlementFetchJob, job_id)
+        assert row is not None
+        row.status = jobs.STATUS_PENDING
+        row.attempts = attempts
+        row.last_error_code = last_error_code
+        row.last_error_msg = None
+        row.next_attempt_at = WINDOW_NOW - timedelta(seconds=1)
+        row.window_deadline = window_deadline
+        row.lease_owner = None
+        row.lease_expires_at = None
 
 
 # ---------------------------------------------------------------- 交易日 / 窗口
@@ -559,6 +581,52 @@ async def test_terminal_job_not_claimed_or_revived(queue_db) -> None:
     ) is None
 
 
+async def test_claim_empty_like_past_max_attempts_before_deadline(queue_db) -> None:
+    """空类作业 attempts 超上限仍可 claim，直到窗口截止（不漏窗口后半段）。"""
+    await _seed_accounts(queue_db, [1])
+    job = await _claim_one()
+    over_max = int(job.max_attempts) + 2
+    await _make_pending(
+        queue_db,
+        job.id,
+        attempts=over_max,
+        last_error_code=jobs.ERROR_NO_NEW_SETTLEMENT,
+        window_deadline=datetime(2026, 11, 3, 23, 0, tzinfo=CST),
+    )
+    claimed = await jobs.claim(lease_owner="worker-2", limit=1, now=WINDOW_NOW)
+    assert len(claimed) == 1
+    assert claimed[0].id == job.id
+    assert claimed[0].attempts == over_max + 1
+
+
+async def test_claim_empty_like_after_deadline_not_claimed(queue_db) -> None:
+    """过窗后空类作业不可再 claim（交给窗口关闭扫描收敛 EMPTY）。"""
+    await _seed_accounts(queue_db, [1])
+    job = await _claim_one()
+    await _make_pending(
+        queue_db,
+        job.id,
+        attempts=int(job.max_attempts) + 2,
+        last_error_code=jobs.ERROR_NO_NEW_SETTLEMENT,
+        window_deadline=WINDOW_NOW - timedelta(seconds=1),
+    )
+    assert await jobs.claim(lease_owner="worker-2", limit=1, now=WINDOW_NOW) == []
+
+
+async def test_claim_network_past_max_attempts_still_blocked(queue_db) -> None:
+    """普通错误仍受 max_attempts 限制，超上限即便在窗口内也不 claim。"""
+    await _seed_accounts(queue_db, [1])
+    job = await _claim_one()
+    await _make_pending(
+        queue_db,
+        job.id,
+        attempts=int(job.max_attempts) + 2,
+        last_error_code=jobs.ERROR_NETWORK,
+        window_deadline=datetime(2026, 11, 3, 23, 0, tzinfo=CST),
+    )
+    assert await jobs.claim(lease_owner="worker-2", limit=1, now=WINDOW_NOW) == []
+
+
 # ---------------------------------------------------------------- 失败分类 / 窗口关闭
 
 
@@ -582,6 +650,159 @@ async def test_fail_empty_retries_in_window_then_becomes_empty(queue_db) -> None
     rows = await _rows(queue_db)
     assert rows[0].status == jobs.STATUS_EMPTY
     assert rows[0].last_error_code == jobs.ERROR_EMPTY
+
+
+async def test_fail_no_new_settlement_retries_past_max_until_window_close(
+    queue_db,
+) -> None:
+    """NO_NEW_SETTLEMENT 属空类：attempts 超 max 仍 PENDING，过窗才 EMPTY。"""
+    await _seed_accounts(queue_db, [1])
+    job = await _claim_one()
+    async with queue_db.session() as db_session:
+        row = await db_session.get(models.SettlementFetchJob, job.id)
+        assert row is not None
+        # 即使 attempts 已超上限，也不能提前落 EMPTY/EXHAUSTED。
+        row.attempts = int(row.max_attempts) + 3
+    status = await jobs.fail(
+        job.id,
+        lease_owner="worker-1",
+        error_code=jobs.ERROR_NO_NEW_SETTLEMENT,
+        error_msg="柜台返回上一交易日结算单",
+        now=WINDOW_NOW,
+    )
+    assert status == jobs.STATUS_PENDING
+    rows = await _rows(queue_db)
+    assert rows[0].last_error_code == jobs.ERROR_NO_NEW_SETTLEMENT
+    assert rows[0].last_error_msg == "柜台返回上一交易日结算单"
+
+    result = await jobs.close_stale_windows(
+        now=datetime(2026, 11, 3, 23, 0, 1, tzinfo=CST)
+    )
+    assert result == {"empty": 1, "exhausted": 0}
+    rows = await _rows(queue_db)
+    assert rows[0].status == jobs.STATUS_EMPTY
+    # 保留 NO_NEW_SETTLEMENT，便于区分“无新单”与真正的空内容。
+    assert rows[0].last_error_code == jobs.ERROR_NO_NEW_SETTLEMENT
+
+
+async def test_fail_empty_history_to_network_resets_attempts_and_retries(
+    queue_db,
+) -> None:
+    """空类 → 普通错误：不受历史高 attempts 影响，重置为 1 并可再 claim。"""
+    await _seed_accounts(queue_db, [1])
+    job = await _claim_one()
+    await _make_pending(
+        queue_db,
+        job.id,
+        attempts=int(job.max_attempts) + 2,
+        last_error_code=jobs.ERROR_NO_NEW_SETTLEMENT,
+        window_deadline=datetime(2026, 11, 4, 23, 0, tzinfo=CST),
+    )
+    claimed = await jobs.claim(lease_owner="worker-2", limit=1, now=WINDOW_NOW)
+    assert len(claimed) == 1
+    status = await jobs.fail(
+        claimed[0].id,
+        lease_owner="worker-2",
+        error_code=jobs.ERROR_NETWORK,
+        error_msg="network",
+        now=WINDOW_NOW,
+    )
+    assert status == jobs.STATUS_PENDING
+    rows = await _rows(queue_db)
+    assert rows[0].attempts == 1
+    assert rows[0].last_error_code == jobs.ERROR_NETWORK
+    again = await jobs.claim(
+        lease_owner="worker-3", limit=1, now=rows[0].next_attempt_at
+    )
+    assert len(again) == 1
+    assert again[0].id == job.id
+
+
+async def test_fail_empty_to_too_large_is_still_exhausted(queue_db) -> None:
+    """空类 → TOO_LARGE：不可重试错误不被宽限，直接 EXHAUSTED。"""
+    await _seed_accounts(queue_db, [1])
+    job = await _claim_one()
+    await _make_pending(
+        queue_db,
+        job.id,
+        attempts=int(job.max_attempts) + 2,
+        last_error_code=jobs.ERROR_NO_NEW_SETTLEMENT,
+        window_deadline=datetime(2026, 11, 4, 23, 0, tzinfo=CST),
+    )
+    claimed = await jobs.claim(lease_owner="worker-2", limit=1, now=WINDOW_NOW)
+    assert len(claimed) == 1
+    status = await jobs.fail(
+        claimed[0].id,
+        lease_owner="worker-2",
+        error_code=jobs.ERROR_TOO_LARGE,
+        now=WINDOW_NOW,
+    )
+    assert status == jobs.STATUS_EXHAUSTED
+    rows = await _rows(queue_db)
+    assert rows[0].last_error_code == jobs.ERROR_TOO_LARGE
+
+
+async def test_fail_empty_to_decode_retries_once_then_exhausts(queue_db) -> None:
+    """空类 → DECODE_FAILED 按 effective attempts=1 重试一次，下一轮 EXHAUSTED。"""
+    await _seed_accounts(queue_db, [1])
+    job = await _claim_one()
+    await _make_pending(
+        queue_db,
+        job.id,
+        attempts=int(job.max_attempts) + 2,
+        last_error_code=jobs.ERROR_NO_NEW_SETTLEMENT,
+        window_deadline=datetime(2026, 11, 4, 23, 0, tzinfo=CST),
+    )
+    claimed = await jobs.claim(lease_owner="worker-2", limit=1, now=WINDOW_NOW)
+    assert len(claimed) == 1
+    assert (
+        await jobs.fail(
+            claimed[0].id,
+            lease_owner="worker-2",
+            error_code=jobs.ERROR_DECODE_FAILED,
+            now=WINDOW_NOW,
+        )
+        == jobs.STATUS_PENDING
+    )
+    rows = await _rows(queue_db)
+    assert rows[0].attempts == 1
+    retry_at = rows[0].next_attempt_at
+    second = await jobs.claim(lease_owner="worker-3", limit=1, now=retry_at)
+    assert len(second) == 1 and second[0].attempts == 2
+    assert (
+        await jobs.fail(
+            second[0].id,
+            lease_owner="worker-3",
+            error_code=jobs.ERROR_DECODE_FAILED,
+            now=retry_at,
+        )
+        == jobs.STATUS_EXHAUSTED
+    )
+
+
+async def test_fail_network_past_max_without_empty_history_exhausts(
+    queue_db,
+) -> None:
+    """普通 NETWORK 的 attempts 已超上限仍直接 EXHAUSTED，不重置。"""
+    await _seed_accounts(queue_db, [1])
+    job = await _claim_one()
+    over_max = int(job.max_attempts) + 2
+    async with queue_db.session() as db_session:
+        row = await db_session.get(models.SettlementFetchJob, job.id)
+        assert row is not None
+        row.attempts = over_max
+        row.last_error_code = jobs.ERROR_NETWORK
+        row.lease_owner = "worker-1"
+        row.lease_expires_at = WINDOW_NOW + timedelta(minutes=5)
+    status = await jobs.fail(
+        job.id,
+        lease_owner="worker-1",
+        error_code=jobs.ERROR_NETWORK,
+        now=WINDOW_NOW,
+    )
+    assert status == jobs.STATUS_EXHAUSTED
+    rows = await _rows(queue_db)
+    assert rows[0].attempts == over_max
 
 
 async def test_fail_network_exhausts_on_window_close(queue_db) -> None:
@@ -697,6 +918,58 @@ async def test_summarize_counts_without_raw_or_credentials(queue_db) -> None:
     text = str(summary)
     for forbidden in ("raw_text", "password", "auth_code", "客户号"):
         assert forbidden not in text
+
+
+async def test_summarize_ignores_no_new_settlement_as_error(queue_db) -> None:
+    """NO_NEW_SETTLEMENT 与 EMPTY 一样不算错误，不进 recent/last_error_code。"""
+    await _seed_accounts(queue_db, [1])
+    job = await _claim_one()
+    await jobs.fail(
+        job.id,
+        lease_owner="worker-1",
+        error_code=jobs.ERROR_NO_NEW_SETTLEMENT,
+        error_msg="柜台返回上一交易日结算单",
+        now=WINDOW_NOW,
+    )
+    summary = await jobs.summarize(now=WINDOW_NOW)
+    assert summary["status_counts"][jobs.STATUS_PENDING] == 1
+    assert summary["last_error_code"] is None
+    assert summary["recent_error_codes"] == []
+
+
+async def test_summarize_excludes_no_new_settlement_from_success_rate(
+    queue_db,
+) -> None:
+    """NO_NEW EMPTY 不进成功率分母；普通 EMPTY 仍计入。"""
+    await _seed_accounts(queue_db, [1, 2, 3])
+    for account_id in (1, 2, 3):
+        await jobs.enqueue(account_id, DAY, trigger=jobs.TRIGGER_LOGIN, now=WINDOW_START)
+    claimed = await jobs.claim(lease_owner="w", limit=3, now=WINDOW_NOW)
+    by_account = {job.account_id: job for job in claimed}
+    await jobs.mark_success(by_account[1].id, lease_owner="w", now=WINDOW_NOW)
+    await jobs.fail(
+        by_account[2].id,
+        lease_owner="w",
+        error_code=jobs.ERROR_NO_NEW_SETTLEMENT,
+        now=WINDOW_NOW,
+    )
+    await jobs.fail(
+        by_account[3].id,
+        lease_owner="w",
+        error_code=jobs.ERROR_EMPTY,
+        now=WINDOW_NOW,
+    )
+    closed_at = datetime(2026, 11, 3, 23, 0, 1, tzinfo=CST)
+    assert await jobs.close_stale_windows(now=closed_at) == {
+        "empty": 2,
+        "exhausted": 0,
+    }
+    summary = await jobs.summarize(now=closed_at)
+    assert summary["success"] == 1
+    assert summary["empty"] == 2
+    assert summary["no_new_settlement"] == 1
+    # 分母 = SUCCESS + EMPTY + EXHAUSTED - NO_NEW = 1 + 2 + 0 - 1 = 2。
+    assert summary["success_rate"] == 0.5
 
 
 def test_job_table_has_no_raw_or_credential_columns() -> None:

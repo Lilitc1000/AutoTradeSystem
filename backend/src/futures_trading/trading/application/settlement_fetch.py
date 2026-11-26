@@ -14,8 +14,8 @@
 ``PENDING -> CLAIMED -> SUCCESS | EMPTY | EXHAUSTED | CANCELLED``；
 ``CLAIMED(lease 过期) -> PENDING``（attempts 已计，不重复计）；
 可重试失败回 ``PENDING`` + ``last_error_code``，不设 ``FAILED`` 行状态；
-过窗时 ``last_error_code='EMPTY'`` 的滞留转 ``EMPTY``，其余转
-``EXHAUSTED(window_elapsed)``。
+过窗时 ``last_error_code in ('EMPTY', 'NO_NEW_SETTLEMENT')`` 的滞留转
+``EMPTY``，其余转 ``EXHAUSTED(window_elapsed)``。
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from datetime import date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import case, desc, func, or_, select, update
+from sqlalchemy import and_, case, desc, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -72,6 +72,9 @@ PRIORITY_LOGIN = 10
 ERROR_NETWORK = "NETWORK"
 ERROR_AUTH = "AUTH"
 ERROR_EMPTY = "EMPTY"
+# 目标交易日柜台尚无新结算单（如当日无交易，柜台仍返回上一交易日结算单）。
+# 与 EMPTY 同属“空类”：窗口内持续重试，只有过窗才收敛为 EMPTY，不算失败。
+ERROR_NO_NEW_SETTLEMENT = "NO_NEW_SETTLEMENT"
 ERROR_DATE_MISMATCH = "DATE_MISMATCH"
 ERROR_TOO_LARGE = "TOO_LARGE"
 ERROR_DECODE_FAILED = "DECODE_FAILED"
@@ -114,19 +117,22 @@ RETRYABLE_ERRORS = frozenset(
         ERROR_DEFERRED,
     }
 )
+# 空类错误：窗口内不算失败、不因 attempts 提前收敛，只有窗口关闭才落 EMPTY。
+EMPTY_LIKE_ERRORS = frozenset({ERROR_EMPTY, ERROR_NO_NEW_SETTLEMENT})
 
 LEGACY_WINDOW_ELAPSED = "WINDOW_ELAPSED"
 ALREADY_PRESENT_MSG = "already_present"
 _ERROR_MSG_LIMIT = 256
 
-# 人工复活（运维 CLI ``--retry``）拒绝原因：只有 EXHAUSTED 可复活。
+# 人工复活（运维 CLI ``--retry``）拒绝原因：EXHAUSTED，或“无新结算单”的 EMPTY
+# 可复活；其余终态一律拒绝。
 RETRY_NOT_FOUND = "not_found"
 RETRY_NOT_EXHAUSTED = "not_exhausted"
 RETRY_WINDOW_CLOSED = "window_closed"
 RETRY_UNSUPPORTED_PROFILE = "unsupported_profile"
 RETRY_REASON_MESSAGES = {
     RETRY_NOT_FOUND: "作业不存在",
-    RETRY_NOT_EXHAUSTED: "仅 EXHAUSTED 作业可人工复活",
+    RETRY_NOT_EXHAUSTED: "仅 EXHAUSTED 或 NO_NEW_SETTLEMENT 的 EMPTY 可人工复活",
     RETRY_WINDOW_CLOSED: "拉取窗口已全部关闭，无法复活",
     RETRY_UNSUPPORTED_PROFILE: "账号 CTP 服务窗口 profile 不支持结算拉取（SIMNOW_7X24）",
 }
@@ -775,13 +781,14 @@ async def close_stale_windows(*, now: datetime | None = None) -> dict[str, int]:
             .where(
                 SettlementFetchJob.status == STATUS_PENDING,
                 SettlementFetchJob.window_deadline <= current,
-                SettlementFetchJob.last_error_code == ERROR_EMPTY,
+                SettlementFetchJob.last_error_code.in_(EMPTY_LIKE_ERRORS),
             )
             .values(
                 status=STATUS_EMPTY,
-                last_error_code=ERROR_EMPTY,
+                # 保留原错误码（EMPTY/NO_NEW_SETTLEMENT），便于区分“空内容”与
+                # “柜台尚无新结算单”，不统一改写成 EMPTY。
                 last_error_msg=func.coalesce(
-                    SettlementFetchJob.last_error_msg, "窗口结束仍为空内容"
+                    SettlementFetchJob.last_error_msg, "窗口结束仍无可用结算单"
                 ),
                 lease_owner=None,
                 lease_expires_at=None,
@@ -795,7 +802,7 @@ async def close_stale_windows(*, now: datetime | None = None) -> dict[str, int]:
                 SettlementFetchJob.window_deadline <= current,
                 or_(
                     SettlementFetchJob.last_error_code.is_(None),
-                    SettlementFetchJob.last_error_code != ERROR_EMPTY,
+                    SettlementFetchJob.last_error_code.notin_(EMPTY_LIKE_ERRORS),
                 ),
             )
             .values(
@@ -853,10 +860,17 @@ async def claim(
                         SettlementFetchJob.status == STATUS_PENDING,
                         SettlementFetchJob.next_attempt_at <= current,
                         SettlementFetchJob.window_deadline > current,
-                        # 次数耗尽（含 lease 过期回收后）不再建立新会话；
-                        # 由窗口关闭扫描转 EXHAUSTED（INV-S3-03）。
-                        SettlementFetchJob.attempts
-                        < SettlementFetchJob.max_attempts,
+                        # 普通错误次数耗尽后不再建立新会话；空类（EMPTY/
+                        # NO_NEW_SETTLEMENT）不设次数上限，窗口内持续重试，
+                        # 直到 window_deadline 由窗口关闭扫描收敛
+                        # （空类转 EMPTY，其余转 EXHAUSTED，INV-S3-03）。
+                        or_(
+                            SettlementFetchJob.attempts
+                            < SettlementFetchJob.max_attempts,
+                            SettlementFetchJob.last_error_code.in_(
+                                EMPTY_LIKE_ERRORS
+                            ),
+                        ),
                         or_(
                             SettlementFetchJob.lease_expires_at.is_(None),
                             SettlementFetchJob.lease_expires_at < current,
@@ -939,7 +953,7 @@ def _decide_failure(
     *,
     current: datetime,
 ) -> tuple[str, int]:
-    """失败 → (新状态, 退避秒)。终态不复活；EMPTY 过窗才是 EMPTY。"""
+    """失败 → (新状态, 退避秒)。终态不复活；空类错误过窗才是 EMPTY。"""
     code = str(error_code).upper()
     attempts = int(job.attempts)
     max_attempts = int(job.max_attempts)
@@ -947,21 +961,31 @@ def _decide_failure(
     if deadline.tzinfo is None:
         deadline = deadline.replace(tzinfo=CST)
     over_window = current >= deadline
+    previous_code = str(job.last_error_code or "").upper()
+    transition_from_empty = (
+        previous_code in EMPTY_LIKE_ERRORS and code not in EMPTY_LIKE_ERRORS
+    )
+    # 空类 → 普通错误：本轮视为第 1 次尝试，避免历史空类重试推高的 attempts
+    # 让普通错误提前触顶；``fail`` 会把同一场景的 attempts 重置为 1。
+    effective_attempts = 1 if transition_from_empty else attempts
     if code in CANCEL_ERRORS:
         return STATUS_CANCELLED, 0
-    if code == ERROR_EMPTY:
-        if over_window or attempts >= max_attempts:
+    if code in EMPTY_LIKE_ERRORS:
+        # 空类（EMPTY / NO_NEW_SETTLEMENT）在窗口内一律重试，不因 attempts
+        # 达到 max_attempts 提前落 EMPTY/EXHAUSTED；只有窗口关闭才收敛 EMPTY。
+        if over_window:
             return STATUS_EMPTY, 0
         return STATUS_PENDING, _backoff_seconds(attempts)
     if code in NON_RETRY_ERRORS:
+        # TOO_LARGE 等不可重试错误即使来自空类过渡也直接终态。
         return STATUS_EXHAUSTED, 0
     if code in SINGLE_RETRY_ERRORS:
-        if attempts >= 2:
+        if effective_attempts >= 2:
             return STATUS_EXHAUSTED, 0
-        return STATUS_PENDING, _backoff_seconds(attempts)
-    if over_window or attempts >= max_attempts:
+        return STATUS_PENDING, _backoff_seconds(effective_attempts)
+    if over_window or effective_attempts >= max_attempts:
         return STATUS_EXHAUSTED, 0
-    return STATUS_PENDING, _backoff_seconds(attempts)
+    return STATUS_PENDING, _backoff_seconds(effective_attempts)
 
 
 async def _finish(
@@ -1083,6 +1107,7 @@ async def fail(
         ):
             return None
         status, backoff = _decide_failure(row, error_code, current=current)
+        previous_code = str(row.last_error_code or "").upper()
         values: dict[str, Any] = {
             "status": status,
             "last_error_code": str(error_code).upper(),
@@ -1092,6 +1117,14 @@ async def fail(
             "lease_owner": None,
             "lease_expires_at": None,
         }
+        if (
+            status == STATUS_PENDING
+            and previous_code in EMPTY_LIKE_ERRORS
+            and str(error_code).upper() not in EMPTY_LIKE_ERRORS
+        ):
+            # 空类 → 普通错误：本轮已尝试，重置为 1，避免历史空类重试推高的
+            # attempts 让 claim 的 attempts < max_attempts 条件挡住后续重试。
+            values["attempts"] = 1
         if status == STATUS_PENDING:
             wait = int(delay_seconds) if delay_seconds is not None else backoff
             values["next_attempt_at"] = current + timedelta(seconds=max(0, wait))
@@ -1112,11 +1145,12 @@ async def fail(
 async def summarize(*, now: datetime | None = None) -> dict[str, Any]:
     """只读聚合（观测 API / CLI 消费；响应不含原文/凭证/PII/客户号）。
 
-    ``success_rate`` 口径 = ``SUCCESS / (SUCCESS + EMPTY + EXHAUSTED)``，
-    EMPTY 不计分子；``oldest_pending_age`` 为最老 PENDING 作业已等待
-    **秒数**（无 PENDING 为 None）；``max_attempt`` 为当前全部作业的最大
-    ``attempts``；``last_error_code`` 为最近一次失败的非 EMPTY 错误码
-    （无则 None）。
+    ``success_rate`` 口径 = ``SUCCESS / (SUCCESS + EMPTY + EXHAUSTED -
+    no_new_settlement)``，“无新结算单”的 EMPTY 不计入分母；``empty`` 仍是全部
+    EMPTY，``no_new_settlement`` 只作细分。``oldest_pending_age`` 为最老 PENDING
+    作业已等待 **秒数**（无 PENDING 为 None）；``max_attempt`` 为当前全部作业的
+    最大 ``attempts``；``last_error_code`` 为最近一次失败的非空类错误码
+    （EMPTY/NO_NEW_SETTLEMENT 不算错误；无则 None）。
     """
     current = _now(now)
     async with database.session() as session:
@@ -1146,12 +1180,23 @@ async def summarize(*, now: datetime | None = None) -> dict[str, Any]:
                 )
             ).scalar_one()
         )
+        no_new_settlement = int(
+            (
+                await session.execute(
+                    select(func.count()).where(
+                        SettlementFetchJob.status == STATUS_EMPTY,
+                        SettlementFetchJob.last_error_code
+                        == ERROR_NO_NEW_SETTLEMENT,
+                    )
+                )
+            ).scalar_one()
+        )
         recent_errors = (
             await session.execute(
                 select(SettlementFetchJob.last_error_code, func.count())
                 .where(
                     SettlementFetchJob.last_error_code.is_not(None),
-                    SettlementFetchJob.last_error_code != ERROR_EMPTY,
+                    SettlementFetchJob.last_error_code.notin_(EMPTY_LIKE_ERRORS),
                 )
                 .group_by(SettlementFetchJob.last_error_code)
                 .order_by(func.count().desc())
@@ -1177,7 +1222,7 @@ async def summarize(*, now: datetime | None = None) -> dict[str, Any]:
                 select(SettlementFetchJob.last_error_code)
                 .where(
                     SettlementFetchJob.last_error_code.is_not(None),
-                    SettlementFetchJob.last_error_code != ERROR_EMPTY,
+                    SettlementFetchJob.last_error_code.notin_(EMPTY_LIKE_ERRORS),
                 )
                 .order_by(
                     SettlementFetchJob.updated_at.desc(),
@@ -1190,8 +1235,12 @@ async def summarize(*, now: datetime | None = None) -> dict[str, Any]:
     for status, count in status_rows:
         counts[str(status)] = int(count)
     settled = counts[STATUS_SUCCESS] + counts[STATUS_EMPTY] + counts[STATUS_EXHAUSTED]
+    # “无新结算单”是正常结果不是失败，不能拉低成功率。
+    settled_denominator = settled - no_new_settlement
     success_rate = (
-        round(counts[STATUS_SUCCESS] / settled, 4) if settled else 0.0
+        round(counts[STATUS_SUCCESS] / settled_denominator, 4)
+        if settled_denominator > 0
+        else 0.0
     )
     oldest_pending_age = (
         max(0, int((current - _local(oldest_pending)).total_seconds()))
@@ -1203,6 +1252,7 @@ async def summarize(*, now: datetime | None = None) -> dict[str, Any]:
         "total": sum(counts.values()),
         "success": counts[STATUS_SUCCESS],
         "empty": counts[STATUS_EMPTY],
+        "no_new_settlement": no_new_settlement,
         "exhausted": counts[STATUS_EXHAUSTED],
         "cancelled": counts[STATUS_CANCELLED],
         "success_rate": success_rate,
@@ -1275,14 +1325,16 @@ async def retry_exhausted(
     *,
     now: datetime | None = None,
 ) -> RetryResult:
-    """人工复活 EXHAUSTED → PENDING（运维 CLI ``--retry`` 唯一入口）。
+    """人工复活 EXHAUSTED 或 NO_NEW_SETTLEMENT 的 EMPTY → PENDING（CLI 入口）。
 
-    只允许 ``EXHAUSTED``：SUCCESS/EMPTY/CANCELLED 等终态不复活，防止误操作
-    把“已成功/账号已删”的作业重新拉取。``SIMNOW_7X24`` 账号不支持结算拉取，
-    返回 ``unsupported_profile`` 且不改行；inactive 账号**允许**复活（其结算在
-    精确窗口内由 D 通道直连拉取）。复活会重置 ``attempts=0`` 并顺延窗口截止
-    （``window_deadline``），否则 ``claim`` 的尝试次数/窗口条件会让作业永远
-    无法执行。审计由调用方（CLI）写入，本函数不记录任何敏感信息。
+    只允许两类终态复活：``EXHAUSTED``，以及 ``EMPTY`` 且
+    ``last_error_code=NO_NEW_SETTLEMENT``（柜台尚未生成新结算单，人工可再试）。
+    普通 EMPTY（``last_error_code=EMPTY``）、SUCCESS/CANCELLED 等终态不复活，
+    防止误操作把“已成功/账号已删”的作业重新拉取。``SIMNOW_7X24`` 账号不支持
+    结算拉取，返回 ``unsupported_profile`` 且不改行；inactive 账号**允许**复活
+    （其结算在精确窗口内由 D 通道直连拉取）。复活会重置 ``attempts=0`` 并顺延
+    窗口截止（``window_deadline``），否则 ``claim`` 的尝试次数/窗口条件会让作业
+    永远无法执行。审计由调用方（CLI）写入，本函数不记录任何敏感信息。
     """
     current = _now(now)
     async with database.session() as session:
@@ -1290,6 +1342,11 @@ async def retry_exhausted(
         if row is None:
             return RetryResult(ok=False, reason=RETRY_NOT_FOUND, job_id=job_id)
         previous_status = str(row.status)
+        revivable = previous_status == STATUS_EXHAUSTED or (
+            previous_status == STATUS_EMPTY
+            and str(row.last_error_code or "").upper()
+            == ERROR_NO_NEW_SETTLEMENT
+        )
         base = RetryResult(
             ok=False,
             job_id=int(row.id),
@@ -1319,7 +1376,7 @@ async def retry_exhausted(
                 trading_day=base.trading_day,
                 previous_status=previous_status,
             )
-        if previous_status != STATUS_EXHAUSTED:
+        if not revivable:
             return RetryResult(
                 ok=False,
                 reason=RETRY_NOT_EXHAUSTED,
@@ -1338,7 +1395,14 @@ async def retry_exhausted(
             update(SettlementFetchJob)
             .where(
                 SettlementFetchJob.id == job_id,
-                SettlementFetchJob.status == STATUS_EXHAUSTED,
+                or_(
+                    SettlementFetchJob.status == STATUS_EXHAUSTED,
+                    and_(
+                        SettlementFetchJob.status == STATUS_EMPTY,
+                        SettlementFetchJob.last_error_code
+                        == ERROR_NO_NEW_SETTLEMENT,
+                    ),
+                ),
             )
             .values(
                 status=STATUS_PENDING,
@@ -1369,7 +1433,7 @@ async def retry_exhausted(
         job_id=base.job_id,
         account_id=base.account_id,
         trading_day=base.trading_day,
-        previous_status=STATUS_EXHAUSTED,
+        previous_status=previous_status,
     )
 
 
@@ -1377,6 +1441,7 @@ __all__ = [
     "ALREADY_PRESENT_MSG",
     "CANCEL_ERRORS",
     "CST",
+    "EMPTY_LIKE_ERRORS",
     "EnqueuePlan",
     "EnqueueResult",
     "ERROR_ACCOUNT_CHANGED",
@@ -1390,6 +1455,7 @@ __all__ = [
     "ERROR_EMPTY",
     "ERROR_GATEWAY_UNAVAILABLE",
     "ERROR_NETWORK",
+    "ERROR_NO_NEW_SETTLEMENT",
     "ERROR_PARSE_FAILED",
     "ERROR_SESSION_CONFLICT",
     "ERROR_TOO_LARGE",

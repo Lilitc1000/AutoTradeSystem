@@ -1,7 +1,8 @@
 """Wave S3-A：柜台拉取结果解析/导入薄封装（W3-05/06/07 相关）。
 
 - 解码/上限/空/解析/日期归属全部有限分类，失败两表零写入；
-- 无日期 → DAY_UNKNOWN；内容日期 != job 目标日 → DATE_MISMATCH；
+- 无日期 → DAY_UNKNOWN；内容日期早于 job 目标日 → NO_NEW_SETTLEMENT，
+  晚于目标日 → DATE_MISMATCH；
 - 成功只走 ``import_settlement``（source='ctp'、raw_format='ctp_text'），
   结算行与 document 同事务；已有正式单 → already_present 零写入；
 - 解析函数本身不落库。
@@ -136,9 +137,17 @@ async def test_parse_fetched_settlement_without_date_is_day_unknown() -> None:
 
 
 @pytest.mark.asyncio
-async def test_parse_fetched_settlement_date_mismatch_is_rejected() -> None:
-    """W3-05：柜台返回上一交易日单不得写成目标日。"""
+async def test_parse_fetched_settlement_previous_day_is_no_new_settlement() -> None:
+    """无交易时柜台返回上一交易日单：不是日期异常，而是“尚无新结算单”。"""
     text = CTP_TEXT.replace("20261103", "20261102")
+    with pytest.raises(FetchedSettlementError, match="NO_NEW_SETTLEMENT"):
+        await parse_fetched_settlement(_b64(text), "2026-11-03")
+
+
+@pytest.mark.asyncio
+async def test_parse_fetched_settlement_future_day_is_date_mismatch() -> None:
+    """未来日期仍属异常（DATE_MISMATCH），不得按空类吞掉。"""
+    text = CTP_TEXT.replace("20261103", "20261104")
     with pytest.raises(FetchedSettlementError, match="DATE_MISMATCH"):
         await parse_fetched_settlement(_b64(text), "2026-11-03")
 
@@ -312,8 +321,9 @@ async def test_without_date_uses_broker_trading_day_fallback() -> None:
 
 
 @pytest.mark.asyncio
-async def test_without_date_and_broker_day_mismatch_is_date_mismatch() -> None:
-    with pytest.raises(FetchedSettlementError, match="DATE_MISMATCH"):
+async def test_without_date_and_broker_day_earlier_is_no_new_settlement() -> None:
+    """回退的柜台 TradingDay 早于目标日 → 同样视为尚无新结算单。"""
+    with pytest.raises(FetchedSettlementError, match="NO_NEW_SETTLEMENT"):
         await parse_fetched_settlement(
             _b64(CTP_TEXT_NO_DATE),
             "2026-11-03",

@@ -680,7 +680,8 @@ class FetchedSettlementError(ValueError):
     """S3-A 柜台结算单拉取结果的有限失败分类（不落库）。
 
     code 与设计页失败枚举一致，供 B 批 fetcher 映射 job.last_error_code：
-    ``EMPTY/TOO_LARGE/DECODE_FAILED/PARSE_FAILED/DATE_MISMATCH/DAY_UNKNOWN``。
+    ``EMPTY/NO_NEW_SETTLEMENT/TOO_LARGE/DECODE_FAILED/PARSE_FAILED/
+    DATE_MISMATCH/DAY_UNKNOWN``。
     """
 
     def __init__(self, code: str, message: str | None = None) -> None:
@@ -742,8 +743,9 @@ def _parse_fetched_settlement_payload(
     """传输层解码 + 资源上限 + 日期归属校验（纯函数，不落库）。
 
     归属日顺序（INV-S3-08）：结算单内日期 > 柜台登录/查询 ``TradingDay`` >
-    ``DAY_UNKNOWN``；随后必须与 job 的 ``trading_day`` 等值，否则
-    ``DATE_MISMATCH``。禁止用“自然日今天”兜底。
+    ``DAY_UNKNOWN``；随后必须与 job 的 ``trading_day`` 比较：早于目标日视为
+    柜台尚未生成新结算单（``NO_NEW_SETTLEMENT``），晚于目标日为异常
+    （``DATE_MISMATCH``）。禁止用“自然日今天”兜底。
     """
     target = _target_trading_day(trading_day)
     if not isinstance(raw_b64, str) or not raw_b64:
@@ -784,10 +786,18 @@ def _parse_fetched_settlement_payload(
         document_day = fallback_day
     target_day = target.astimezone(ZoneInfo("Asia/Shanghai")).date()
     document_cst_day = document_day.astimezone(ZoneInfo("Asia/Shanghai")).date()
-    if document_cst_day != target_day:
+    if document_cst_day < target_day:
+        # 目标日无交易时，柜台仍可能返回上一交易日结算单；这是“尚未生成新单”，
+        # 不是日期异常，按空类可重试直到窗口关闭。
+        raise FetchedSettlementError(
+            "NO_NEW_SETTLEMENT",
+            f"柜台返回上一交易日结算单 {document_cst_day.isoformat()} "
+            f"< 目标交易日 {target_day.isoformat()}",
+        )
+    if document_cst_day > target_day:
         raise FetchedSettlementError(
             "DATE_MISMATCH",
-            f"结算单日期 {document_cst_day.isoformat()} != 目标交易日 {target_day.isoformat()}",
+            f"结算单日期 {document_cst_day.isoformat()} > 目标交易日 {target_day.isoformat()}",
         )
 
     parsed = parse_ctp_settlement(raw_text, default_date=target)
@@ -837,10 +847,10 @@ async def parse_fetched_settlement(
     在解析前短路、零写入、不触发任何会话动作。
 
     ``broker_trading_day``：柜台登录/查询返回的 ``TradingDay``，仅在单据
-    内容无日期时作为归属日回退（随后仍须等于 job 目标日）。
+    内容无日期时作为归属日回退（随后仍须与 job 目标日比较）。
 
-    失败抛 ``FetchedSettlementError``：EMPTY/TOO_LARGE/DECODE_FAILED/
-    PARSE_FAILED/DATE_MISMATCH/DAY_UNKNOWN，绝不截断后冒充成功。
+    失败抛 ``FetchedSettlementError``：EMPTY/NO_NEW_SETTLEMENT/TOO_LARGE/
+    DECODE_FAILED/PARSE_FAILED/DATE_MISMATCH/DAY_UNKNOWN，绝不截断后冒充成功。
     """
     target = _target_trading_day(trading_day)
     if account_id is not None and await has_formal_settlement(account_id, target):

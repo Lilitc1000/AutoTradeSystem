@@ -864,6 +864,51 @@ async def test_gateway_empty_is_retryable_not_terminal(fetcher_db) -> None:
     assert row.last_error_code == jobs.ERROR_EMPTY
 
 
+async def test_gateway_previous_day_is_no_new_then_window_close_is_empty(
+    fetcher_db,
+) -> None:
+    """无交易日柜台返回上一交易日单：窗口内 PENDING(NO_NEW)，过窗 EMPTY。
+
+    修复前该响应记 DATE_MISMATCH，反复重试到 attempts 上限后 EXHAUSTED；
+    现在按“无新结算单”处理，不写结算行、不误判失败。
+    """
+    await _seed_account(fetcher_db, is_active=True)
+    job = await _enqueue_and_claim()
+    fetcher = _build_fetcher(
+        FakeRegistry(_snapshot(active=(1,))), clock=lambda: CLAIM_NOW
+    )
+    old_text = (
+        "日期 Date：20261102\n"
+        "资金状况 Account Summary\n"
+        "客户权益 Client Equity：             1000000.00\n"
+    )
+    raw_b64 = base64.b64encode(old_text.encode("gbk")).decode("ascii")
+
+    async def _gateway_query(_job: jobs.FetchJob) -> fetcher_module.ChannelResult:
+        return fetcher_module.ChannelResult(
+            ok=True,
+            raw_b64=raw_b64,
+            packets=1,
+            provider=fetcher_module.CHANNEL_GATEWAY,
+        )
+
+    fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]  # noqa: SLF001
+    await fetcher._process(job)  # noqa: SLF001
+    row = await _job_row(fetcher_db, job.id)
+    assert row is not None and row.status == jobs.STATUS_PENDING
+    assert row.last_error_code == jobs.ERROR_NO_NEW_SETTLEMENT
+    assert "上一交易日" in (row.last_error_msg or "")
+    assert await _settlements(fetcher_db) == []
+
+    result = await jobs.close_stale_windows(
+        now=datetime(2026, 11, 3, 23, 0, 1, tzinfo=CST)
+    )
+    assert result == {"empty": 1, "exhausted": 0}
+    row = await _job_row(fetcher_db, job.id)
+    assert row is not None and row.status == jobs.STATUS_EMPTY
+    assert row.last_error_code == jobs.ERROR_NO_NEW_SETTLEMENT
+
+
 async def test_already_present_success_uses_zero_sessions(fetcher_db) -> None:
     await _seed_account(fetcher_db)
     async with fetcher_db.session() as db_session:
