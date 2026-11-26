@@ -124,6 +124,11 @@ cleanup_e2e_data() {
         api_e2e \
         bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_account_runtime.py' \
         >/dev/null 2>&1 || true
+    # F-10-P1（W-P1-6）真实后端夹具：删 task/legs/orders/positions/protective/owner。
+    "${COMPOSE[@]}" exec -T -e E2E_USERNAME -e E2E_DELETE=1 -e E2E_ALLOW_DB \
+        api_e2e \
+        bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_manual_close.py' \
+        >/dev/null 2>&1 || true
     if [ "$GENERATED_USER" = "1" ]; then
         "${COMPOSE[@]}" exec -T -e E2E_USERNAME -e E2E_DELETE=1 -e E2E_ALLOW_DB \
             api_e2e \
@@ -243,6 +248,12 @@ fi
 "${COMPOSE[@]}" exec -T -e E2E_WMAE_USERNAME -e E2E_WMAE_PASSWORD -e E2E_WMAE_CAPACITY -e E2E_ALLOW_DB \
     api_e2e \
     bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_account_runtime.py'
+
+# F-10-P1（W-P1-6）E2E 夹具：独立 owner+账号、1 手仓位、目标/对照 ARMED 保护单、
+# 可完成平仓任务；随后用生产 ManualCloseRunner 推进（仅柜台持仓快照为空的外部边界）。
+"${COMPOSE[@]}" exec -T -e E2E_USERNAME -e E2E_ALLOW_DB \
+    api_e2e \
+    bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_manual_close.py'
 
 # ---- 运行 Playwright（E2E_BASE_URL 已在 compose 固定为 frontend_e2e）----
 # 无参数时排除 @real-feed/@ctp：隔离栈不启动 trade_gateway/md_gateway/tq_stream，

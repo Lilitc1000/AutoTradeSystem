@@ -569,5 +569,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 | 以为 DRAINING 只阻止新信号就够 | 已 PENDING 的 OPEN 必须立即取消（CLOSE 保留），monitor 检测状态变化即 flush；否则旧账号仍会开仓 | 2026-11-17 |
 | 只在有 bar 时刷新 Redis 当前态 | 无 bar 的收盘/夜盘段 90s TTL 会过期；monitor 每 10s 续写同一结构，`status` 取 DB 权威、`last_error` 写阻断原因 | 2026-11-17 |
 | 想给 `SandboxProcess`/`build_sandbox_command` 恢复 worker 默认值 | B8-E 已删除旧 `strategy_worker`；`worker_module` 必须显式传（live CODE=`live_sandbox_worker`，回测=`backtest_sandbox_worker`），默认值会让漏传静默回退旧协议 | 2026-11-18 |
+| 以为人工平仓「完成」只有一处入口 | `_finish(COMPLETED)` 由 `_maybe_complete`(:758) 与 `_plan` 的 `COMPLETED_EMPTY`(:806) 两处触发；新增「完成时」副作用必须放 `_finish` 内部（同事务），只改一处会漏掉另一半路径 | 2026-11-26 |
+| 以为 `_advance` 的 deadline 分支总能兜底 | `_maybe_complete` 抛错会整段跳出 `_advance`，30 分钟 deadline 永远执行不到；且 `_defer` 把 `next_retry` 截断到 deadline → 过点后零退避热重试、永不转 MANUAL_REQUIRED。异常分支必须显式 `_escalate_deadline()` | 2026-11-26 |
 | 以为 `runtime_kind IS NULL` 还能回退旧 supervisor | B8-E 起 IR/CODE 之外（含 NULL）一律 `LEGACY_STRATEGY_RETIRED` 停止实例；旧 `_consume_worker/_consume_bars/_consume_fills/_monitor/_watchdog` 已删除，LEGACY 不可启动/回测 | 2026-11-18 |
 - CTP 认证失败 7/8 后当前 worker 仅 return，不主动重建；非服务窗口 4097 后可能 epoch 冻结、窗口恢复也不自愈（318 事件，2026-11-08）。需后续修复为强制重建 session/worker 或超时兜底重连，不能只靠上层 30s resync。

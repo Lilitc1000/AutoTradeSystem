@@ -14,7 +14,9 @@
 预算（用户裁决）：真实失败（RETRYABLE）最多 5 次；总时限 30 分钟（含
 WAIT）；到任一上限转 MANUAL_REQUIRED。任务/attempt/审计/风控都落库；失败
 结果只保留 ``contract + remaining`` 供前端 toast，不新增任务 UI API，也不
-新增 SSE 频道（前端按 F10-C 设计查询终态）。本模块**不调用任何撤单接口**。
+新增 SSE 频道（前端按 F10-C 设计查询终态）。本模块**不调用任何交易所撤单
+接口**；同一 scope 的 ``ARMED`` 保护单仅置 ``CANCELLED``（DB 状态，见
+``_cancel_protectives_in_session``），交易所挂单不动。
 
 F-10 P1（ownership 释放）：任务完成（``COMPLETED``）必须以**实时柜台持仓**
 确认 flat 为前提；确认 flat 后在同一事务内释放与任务 ``account_id + symbol +
@@ -22,9 +24,12 @@ contract + position_direction`` 完全一致、且 ``released_at IS NULL``、
 ``rolling_plan_id IS NULL``、``reserved_qty=0`` 的活动
 ``StrategyPositionOwnership``（``remaining_qty/reserved_qty=0``、
 ``released_at``、``release_reason=FLAT``）并写 ``strategy.ownership.released``
-审计。不跨账号/品种/合约/方向、不平不释放，无活动行 no-op；换月执行中的
-ownership 由 ``roll_executor`` 迁移，纯占位行（C5）不得提前释放。绝不能仅凭
-本地投影/任务 filled 猜测 flat（那会释放真实持仓的归属）。
+审计，同一事务内把同 scope 的 ``ARMED`` 保护单置 ``CANCELLED`` 并写
+``protective.auto_cancel`` 审计（只改 DB 状态、不调交易所撤单；scope 存在
+非终态 ``RollPlan`` 或行 ``roll_plan_id`` 非空时跳过）。不跨账号/品种/合约/
+方向、不平不释放，无活动行 no-op；换月执行中的 ownership 由
+``roll_executor`` 迁移，纯占位行（C5）不得提前释放。绝不能仅凭本地投影/任务
+filled 猜测 flat（那会释放真实持仓的归属）。
 """
 
 from __future__ import annotations
@@ -50,6 +55,7 @@ from ..domain.model.instrument import SHFE_LIKE_EXCHANGES
 from ..domain.model.order import Direction, Offset, OrderStatus, PriceType
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import (
+    ROLL_PLAN_TERMINAL_STATUSES,
     AuditLog,
     ManualCloseAttempt,
     ManualCloseLeg,
@@ -57,6 +63,7 @@ from ..infrastructure.persistence.models import (
     Order,
     ProtectiveOrder,
     RiskEvent,
+    RollPlan,
     StrategyPositionOwnership,
     TradeAccount,
 )
@@ -143,6 +150,16 @@ RISK_SNAPSHOT_STALE = "MANUAL_CLOSE_SNAPSHOT_STALE"
 # F-10 P1：任务完成且实时柜台持仓 flat 时释放 ownership 的审计/原因。
 AUDIT_OWNERSHIP_RELEASED = "strategy.ownership.released"
 OWNERSHIP_RELEASE_REASON_FLAT = "FLAT"
+
+# F-10 P1：持仓归零后同 scope（账号+合约+方向）ARMED 保护单随完成撤销。
+# 只改 DB 状态，不调用交易所撤单（与 auto_cancel_orders=False 语义并行）。
+AUDIT_PROTECTIVE_AUTO_CANCEL = "protective.auto_cancel"
+AUTO_CANCEL_REASON_FLAT = "MANUAL_CLOSE_FLAT"
+AUTO_CANCEL_SKIP_ROLL_IN_PROGRESS = "ROLL_IN_PROGRESS"
+AUTO_CANCEL_SKIP_ROLL_ROW = "ROLL_ROW"
+# Q2：未成交 OPEN 挂单本批只探测不处置；>0 时记 P1 风险事件。
+RISK_PENDING_OPEN = "MANUAL_CLOSE_PENDING_OPEN"
+PENDING_OPEN_PROBE_LIMIT = 20
 
 
 class CompletionRequiresRealtimePosition(RuntimeError):
@@ -239,6 +256,14 @@ class ManualCloseRunner:
             await self._advance(task_pk, now)
         except Exception as exc:  # noqa: BLE001 - 单任务异常不能拖垮网关
             self._logger.exception("人工平仓任务推进异常 task_pk=%s: %s", task_pk, exc)
+            # 异常保持上抛（不吞），但 deadline 到点后必须转 MANUAL_REQUIRED：
+            # `_defer` 把 next_retry_at 截断到 deadline_at，过点后 `_claim`
+            # 立即重领，异常路径会热重试且永远走不到 `_advance` 的 deadline 分支。
+            try:
+                if await self._escalate_deadline(task_pk, self._clock()):
+                    return 1
+            except Exception:  # noqa: BLE001 - 兜底失败仍按原路径 defer
+                self._logger.exception("人工平仓 deadline 兜底失败 task_pk=%s", task_pk)
             try:
                 await self._defer_by_pk(
                     task_pk,
@@ -250,6 +275,39 @@ class ManualCloseRunner:
             except Exception:  # noqa: BLE001 - 数据库不可用时等租约过期
                 self._logger.exception("人工平仓任务异常落库失败 task_pk=%s", task_pk)
         return 1
+
+    async def _escalate_deadline(self, task_pk: int, now: datetime) -> bool:
+        """异常路径的 deadline 兜底：已到点则转 MANUAL_REQUIRED 并返回 True。
+
+        `_advance` 抛错会跳出其「deadline 到点转人工」分支，而 `_defer` 又把
+        ``next_retry_at`` 截断到 ``deadline_at``（过点即被 `_claim` 立即重领）：
+        持续抛错就会热重试且永不转 ``MANUAL_REQUIRED``。这里在异常已记录之后
+        补一次终态判定，不吞异常、不改 `_defer` 语义；任务已终态或已被其他
+        worker 接管时 no-op。与 `_advance` 的 deadline 分支一致：不撤保护单。
+        """
+        task, legs = await self._load(task_pk)
+        if task.status not in ACTIVE_TASK_STATUSES:
+            return False
+        if task.lease_owner != self._lease_owner:
+            return False
+        if task.deadline_at is None or now < task.deadline_at:
+            return False
+        position = await self._safe_position(task)
+        await self._finish(
+            task,
+            legs,
+            TASK_MANUAL_REQUIRED,
+            code=ERR_DEADLINE,
+            error=(
+                f"超过总时限 {settings.manual_close_deadline_minutes} 分钟，"
+                "已停止自动重试"
+            ),
+            now=now,
+            position=position,
+            risk_rule=RISK_TIMEOUT,
+            severity="P1",
+        )
+        return True
 
     # ---------------------------------------------------------------- 租约/领取
 
@@ -1889,13 +1947,16 @@ class ManualCloseRunner:
         risk_rule: str | None = None,
         severity: str = "P1",
     ) -> None:
-        """任务终态：写 result_remaining/source、审计、风险事件；不撤单。
+        """任务终态：写 result_remaining/source、审计、风险事件。
 
         ``COMPLETED`` 必须以实时柜台持仓确认：仅当 ``position.total <= 0`` 时
-        才在同一事务内释放与任务 ``account_id+symbol+contract+position_direction``
-        匹配的活动 ownership；拿不到实时持仓则
+        才在同一事务内撤销同 ``account_id+contract+position_direction`` 的
+        ``ARMED`` 保护单并释放匹配的活动 ownership；拿不到实时持仓则
         抛 ``CompletionRequiresRealtimePosition``，让任务保持 RUNNING 等下一轮
         重试（不出现“已 COMPLETED 但 ownership 未释放且无错误”）。
+
+        保护单撤销只改 ``status/updated_at``（不写 ``error``、不调交易所撤单）；
+        ``auto_cancel_orders=False`` 仍表示“交易所挂单未撤”，两者语义独立。
         """
         if status == TASK_COMPLETED and position is None:
             position = await self._safe_position(task)
@@ -1911,6 +1972,8 @@ class ManualCloseRunner:
             source = RESULT_SOURCE_DERIVED
         inflight = await self._inflight_ids(task, legs)
         ownership_details: list[dict[str, Any]] = []
+        protective_cancel_details: list[dict[str, Any]] = []
+        protective_cancel_skipped: list[dict[str, Any]] = []
         async with database.session() as session:
             result = await session.execute(
                 update(ManualCloseTask)
@@ -1939,6 +2002,26 @@ class ManualCloseRunner:
             )
             if not getattr(result, "rowcount", 0):
                 return
+            if (
+                status == TASK_COMPLETED
+                and position is not None
+                and position.total <= ZERO
+            ):
+                # F-10 P1：持仓归零与保护单撤销同一事务（INV-P1-2）。异常上抛
+                # 由 run_once 转 WAIT，任务保持 RUNNING 下轮重试，不出现
+                # “COMPLETED + ARMED 残留”。
+                (
+                    protective_cancel_details,
+                    protective_cancel_skipped,
+                ) = await self._cancel_protectives_in_session(session, task, now)
+                for protective_detail in protective_cancel_details:
+                    session.add(
+                        AuditLog(
+                            action=AUDIT_PROTECTIVE_AUTO_CANCEL,
+                            actor=task.actor,
+                            detail=protective_detail,
+                        )
+                    )
             if status == TASK_MANUAL_REQUIRED:
                 await session.execute(
                     update(ManualCloseLeg)
@@ -1986,6 +2069,15 @@ class ManualCloseRunner:
         if status == TASK_COMPLETED:
             task.completed_at = now
 
+        pending_open_orders: list[str] = []
+        if (
+            status == TASK_COMPLETED
+            and position is not None
+            and position.total <= ZERO
+        ):
+            # Q2：同 scope 未成交 OPEN 挂单本批只读探测，不处置。
+            pending_open_orders = await self._pending_open_order_ids(task)
+
         detail = {
             "task_id": task.task_id,
             "account_id": task.account_id,
@@ -2004,6 +2096,12 @@ class ManualCloseRunner:
             "remaining_source": source,
             "inflight_order_ids": inflight[:20],
             "auto_cancel_orders": False,
+            "protective_auto_cancel_count": len(protective_cancel_details),
+            "protective_auto_cancel_ids": [
+                item["protective_id"] for item in protective_cancel_details
+            ][:20],
+            "protective_auto_cancel_skipped": protective_cancel_skipped,
+            "pending_open_orders": pending_open_orders,
         }
         action = (
             "manual_close.task.completed"
@@ -2012,6 +2110,8 @@ class ManualCloseRunner:
         )
         await self._audit(action, detail)
         await self._audit("manual_close.task.result", detail)
+        if pending_open_orders:
+            await self._persist_risk(RISK_PENDING_OPEN, detail, severity="P1")
         if risk_rule is not None:
             await self._persist_risk(risk_rule, detail, severity=severity)
         self._logger.info(
@@ -2106,6 +2206,171 @@ class ManualCloseRunner:
                 len(details),
             )
         return details
+
+    async def _cancel_protectives_in_session(
+        self,
+        session: AsyncSession,
+        task: ManualCloseTask,
+        now: datetime,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """撤销与任务同 scope 的 ARMED 保护单（调用方负责提交事务）。
+
+        匹配条件（缺一不可）：``account_id`` + ``contract`` 字符串完全相等 +
+        ``position_direction`` + ``status='ARMED'`` + ``roll_plan_id IS NULL``。
+        一条条件 UPDATE 原子生效且自带幂等；``RETURNING`` 只取审计所需列。
+
+        - INV-P1-1：禁止品种级/``symbol`` 级/“合约总持仓为 0”判据；异账号、
+          异合约（含月份）、异方向的行不得命中。
+        - INV-P1-3：只改 ``status``/``updated_at``，不写 ``error``（前端会按
+          ``row.error`` 显示失败红标）、不调交易所撤单。
+        - INV-P1-5：scope 存在非终态 ``RollPlan`` 时整体跳过；``roll_plan_id``
+          非空的行由条件更新排除并计入 skipped，避免换月新建的保护单被撤。
+
+        返回 ``(逐单审计 detail 列表, skipped 列表)``；0 行时返回空列表（无
+        noop 审计，INV-P1-4）。
+        """
+        if task.account_id is None:
+            return [], []
+        account_id = int(task.account_id)
+        roll_plan_id = (
+            await session.execute(
+                select(RollPlan.plan_id)
+                .where(
+                    RollPlan.account_id == account_id,
+                    RollPlan.direction == task.position_direction,
+                    RollPlan.status.not_in(ROLL_PLAN_TERMINAL_STATUSES),
+                    or_(
+                        RollPlan.old_contract == task.contract,
+                        RollPlan.new_contract == task.contract,
+                    ),
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if roll_plan_id is not None:
+            self._logger.info(
+                "人工平仓完成跳过保护单撤销（换月进行中） task_id=%s "
+                "account_id=%s contract=%s direction=%s roll_plan_id=%s",
+                task.task_id,
+                account_id,
+                task.contract,
+                task.position_direction,
+                roll_plan_id,
+            )
+            return [], [
+                {
+                    "reason": AUTO_CANCEL_SKIP_ROLL_IN_PROGRESS,
+                    "roll_plan_id": str(roll_plan_id),
+                }
+            ]
+        skipped: list[dict[str, Any]] = [
+            {
+                "protective_id": str(protective_id),
+                "reason": AUTO_CANCEL_SKIP_ROLL_ROW,
+            }
+            for protective_id in (
+                await session.execute(
+                    select(ProtectiveOrder.protective_id).where(
+                        ProtectiveOrder.account_id == account_id,
+                        ProtectiveOrder.contract == task.contract,
+                        ProtectiveOrder.position_direction == task.position_direction,
+                        ProtectiveOrder.status == "ARMED",
+                        ProtectiveOrder.roll_plan_id.is_not(None),
+                    )
+                )
+            ).scalars()
+        ]
+        rows = (
+            await session.execute(
+                update(ProtectiveOrder)
+                .where(
+                    ProtectiveOrder.account_id == account_id,
+                    ProtectiveOrder.contract == task.contract,
+                    ProtectiveOrder.position_direction == task.position_direction,
+                    ProtectiveOrder.status == "ARMED",
+                    ProtectiveOrder.roll_plan_id.is_(None),
+                )
+                .values(status="CANCELLED", updated_at=now)
+                .returning(
+                    ProtectiveOrder.protective_id,
+                    ProtectiveOrder.symbol,
+                    ProtectiveOrder.oco_group,
+                    ProtectiveOrder.roll_plan_id,
+                    ProtectiveOrder.instance_id,
+                    ProtectiveOrder.kind,
+                    ProtectiveOrder.quantity,
+                )
+            )
+        ).all()
+        details: list[dict[str, Any]] = [
+            {
+                "protective_id": str(row.protective_id),
+                "account_id": account_id,
+                "symbol": row.symbol,
+                "contract": task.contract,
+                "position_direction": task.position_direction,
+                "before_status": "ARMED",
+                "after_status": "CANCELLED",
+                "reason": AUTO_CANCEL_REASON_FLAT,
+                "manual_close_task_id": task.task_id,
+                "oco_group": row.oco_group,
+                "roll_plan_id": row.roll_plan_id,
+                "instance_id": row.instance_id,
+                "kind": row.kind,
+                "quantity": _fmt(Decimal(row.quantity)),
+            }
+            for row in rows
+        ]
+        if details:
+            self._logger.info(
+                "人工平仓完成撤销保护单 task_id=%s account_id=%s contract=%s "
+                "direction=%s cancelled=%s skipped=%s",
+                task.task_id,
+                account_id,
+                task.contract,
+                task.position_direction,
+                len(details),
+                len(skipped),
+            )
+        return details, skipped
+
+    async def _pending_open_order_ids(self, task: ManualCloseTask) -> list[str]:
+        """只读探测同 scope 的未成交开仓委托（Q2：本批不处置，仅留痕）。"""
+        if task.account_id is None:
+            return []
+        open_direction = (
+            Direction.LONG.value
+            if task.position_direction == "LONG"
+            else Direction.SHORT.value
+        )
+        try:
+            async with database.session() as session:
+                rows = (
+                    await session.execute(
+                        select(Order.order_id)
+                        .where(
+                            Order.account_id == int(task.account_id),
+                            Order.contract == task.contract,
+                            Order.direction == open_direction,
+                            Order.offset == Offset.OPEN.value,
+                            Order.status.in_(
+                                (
+                                    OrderStatus.PENDING.value,
+                                    OrderStatus.SUBMITTED.value,
+                                    OrderStatus.PARTIAL.value,
+                                )
+                            ),
+                        )
+                        .order_by(Order.id)
+                        .limit(PENDING_OPEN_PROBE_LIMIT)
+                    )
+                ).scalars()
+                return [str(order_id) for order_id in rows]
+        except SQLAlchemyError as exc:  # noqa: BLE001 - 只读观测失败不得阻断完成
+            self._logger.warning(
+                "人工平仓探测未成交开仓委托失败 task_id=%s: %s", task.task_id, exc
+            )
+            return []
 
     def _throttled(self, key: tuple[int, str], now: datetime) -> bool:
         stamp = now.timestamp()

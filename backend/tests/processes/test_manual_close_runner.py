@@ -49,9 +49,12 @@ from futures_trading.trading.infrastructure.persistence.models import (
     ManualCloseLeg,
     ManualCloseTask,
     Order,
+    ProtectiveOrder,
     RiskEvent,
+    RollPlan,
     StrategyPositionOwnership,
     TradeAccount,
+    WebUser,
 )
 
 pytestmark = pytest.mark.db
@@ -1494,3 +1497,586 @@ async def test_completion_without_realtime_position_raises_and_keeps_running(
     stored = await _load_task(db, task_pk)
     assert stored.status == "RUNNING"
     assert stored.completed_at is None
+
+
+# ---------------------------------------------------------------- F-10 P1 保护单自动撤销
+
+
+async def _seed_owner(db: Database) -> int:
+    """保护单/换月计划需要非空 owner_id（web_users FK）。"""
+    async with db.session() as session:
+        user = WebUser(
+            username=f"mc-owner-{uuid4().hex[:8]}",
+            password_hash="x",
+            role="user",
+        )
+        session.add(user)
+        await session.flush()
+        return int(user.id)
+
+
+def _symbol_of(contract: str) -> str:
+    return "".join(ch for ch in contract if not ch.isdigit())
+
+
+async def _seed_protective(
+    db: Database,
+    account_id: int,
+    owner_id: int,
+    *,
+    contract: str = TASK_CONTRACT,
+    position_direction: str = "LONG",
+    status: str = "ARMED",
+    oco_group: str | None = None,
+    roll_plan_id: str | None = None,
+    instance_id: str | None = None,
+    kind: str = "STOP_LOSS",
+    quantity: str = "2",
+) -> str:
+    async with db.session() as session:
+        row = ProtectiveOrder(
+            protective_id=f"po-{uuid4().hex[:10]}",
+            owner_id=owner_id,
+            account_id=account_id,
+            instance_id=instance_id,
+            contract=contract,
+            symbol=_symbol_of(contract),
+            position_direction=position_direction,
+            kind=kind,
+            trigger_price=Decimal("2900"),
+            trigger_when="LTE",
+            quantity=Decimal(quantity),
+            oco_group=oco_group,
+            status=status,
+            roll_plan_id=roll_plan_id,
+            created_by="manual",
+        )
+        session.add(row)
+        await session.flush()
+        return str(row.protective_id)
+
+
+async def _load_protective(db: Database, protective_id: str) -> ProtectiveOrder:
+    async with db.session() as session:
+        return (
+            await session.execute(
+                select(ProtectiveOrder).where(
+                    ProtectiveOrder.protective_id == protective_id
+                )
+            )
+        ).scalar_one()
+
+
+async def _auto_cancel_audits(db: Database) -> list[dict[str, Any]]:
+    async with db.session() as session:
+        rows = (
+            await session.execute(
+                select(AuditLog)
+                .where(AuditLog.action == runner_module.AUDIT_PROTECTIVE_AUTO_CANCEL)
+                .order_by(AuditLog.id)
+            )
+        ).scalars()
+        return [dict(row.detail) for row in rows]
+
+
+async def _completed_audit_detail(db: Database, task_id: str) -> dict[str, Any]:
+    async with db.session() as session:
+        rows = (
+            await session.execute(
+                select(AuditLog).where(
+                    AuditLog.action == "manual_close.task.completed"
+                )
+            )
+        ).scalars()
+        for row in rows:
+            if row.detail.get("task_id") == task_id:
+                return dict(row.detail)
+    raise AssertionError(f"未找到任务完成审计 task_id={task_id}")
+
+
+async def _seed_roll_plan(
+    db: Database,
+    account_id: int,
+    owner_id: int,
+    *,
+    old_contract: str = TASK_CONTRACT,
+    new_contract: str = "rb2705",
+    direction: str = "LONG",
+    status: str = "WAITING_EXEC_BAR",
+) -> str:
+    plan_id = f"rp-{uuid4().hex[:10]}"
+    async with db.session() as session:
+        session.add(
+            RollPlan(
+                plan_id=plan_id,
+                owner_id=owner_id,
+                account_id=account_id,
+                symbol=_symbol_of(old_contract),
+                old_contract=old_contract,
+                new_contract=new_contract,
+                direction=direction,
+                trigger_source="manual",
+                status=status,
+                ownership_kind="MANUAL",
+                planned_qty=Decimal("0"),
+            )
+        )
+        await session.flush()
+    return plan_id
+
+
+async def _seed_open_order(
+    db: Database,
+    account_id: int,
+    *,
+    contract: str = TASK_CONTRACT,
+    direction: str = "LONG",
+    status: str = "SUBMITTED",
+) -> str:
+    order_id = f"mc-open-{uuid4().hex[:10]}"
+    async with db.session() as session:
+        session.add(
+            Order(
+                order_id=order_id,
+                idempotency_key=f"idem-{uuid4().hex}",
+                account_id=account_id,
+                instance_id="manual",
+                contract=contract,
+                symbol=_symbol_of(contract),
+                direction=direction,
+                offset=Offset.OPEN.value,
+                quantity=Decimal("1"),
+                price_type="LIMIT",
+                limit_price=Decimal("3000"),
+                status=status,
+                filled_quantity=ZERO,
+            )
+        )
+        await session.flush()
+    return order_id
+
+
+async def test_completed_flat_cancels_same_scope_armed_protectives_with_oco_sibling(
+    runner_db: Database,
+) -> None:
+    """同四元组 ARMED（含 OCO 兄弟）同撤，不调交易所撤单。"""
+    db = runner_db
+    account_id = await _seed_account(db)
+    owner_id = await _seed_owner(db)
+    main_id = await _seed_protective(db, account_id, owner_id, oco_group="oco-a")
+    sibling_id = await _seed_protective(db, account_id, owner_id, oco_group="oco-a")
+    task_pk, task_id, _legs = await _make_task(
+        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
+    )
+    gateway = FakeGateway()
+    executor = FakeExecutor(db, behavior="fill", gateway=gateway)
+
+    assert (
+        await _runner({account_id: FakeSession(executor, gateway)}, FakeClock()).run_once()
+        == 1
+    )
+
+    assert (await _load_task(db, task_pk)).status == "COMPLETED"
+    assert (await _load_protective(db, main_id)).status == "CANCELLED"
+    assert (await _load_protective(db, sibling_id)).status == "CANCELLED"
+    audits = await _auto_cancel_audits(db)
+    assert {item["protective_id"] for item in audits} == {main_id, sibling_id}
+    assert executor.cancel_calls == []
+    detail = await _completed_audit_detail(db, task_id)
+    assert detail["protective_auto_cancel_count"] == 2
+    assert set(detail["protective_auto_cancel_ids"]) == {main_id, sibling_id}
+    assert detail["protective_auto_cancel_skipped"] == []
+    assert detail["auto_cancel_orders"] is False
+
+
+async def test_completed_flat_leaves_triggered_protective_untouched(
+    runner_db: Database,
+) -> None:
+    """TRIGGERED 保护单不参与撤销（在途减仓由网关自行收敛）。"""
+    db = runner_db
+    account_id = await _seed_account(db)
+    owner_id = await _seed_owner(db)
+    triggered_id = await _seed_protective(db, account_id, owner_id, status="TRIGGERED")
+    task_pk, _task_id, _legs = await _make_task(
+        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
+    )
+    task = await _load_task(db, task_pk)
+    legs = await _load_legs(db, task_pk)
+    runner = _runner({}, FakeClock())
+
+    await runner._finish(
+        task,
+        legs,
+        "COMPLETED",
+        code="COMPLETED",
+        error=None,
+        now=datetime.now(UTC),
+        position=RealtimePosition(total=ZERO, today=ZERO, yesterday=ZERO),
+    )
+
+    assert (await _load_task(db, task_pk)).status == "COMPLETED"
+    assert (await _load_protective(db, triggered_id)).status == "TRIGGERED"
+    assert await _auto_cancel_audits(db) == []
+
+
+async def test_completed_flat_does_not_touch_other_scope_protective_orders(
+    runner_db: Database,
+) -> None:
+    """异账号 / 异合约 / 异方向的 ARMED 保护单一律不动。"""
+    db = runner_db
+    account_id = await _seed_account(db)
+    other_account_id = await _seed_account(db)
+    owner_id = await _seed_owner(db)
+    other_contract = await _seed_protective(
+        db, account_id, owner_id, contract="rb2705"
+    )
+    other_account = await _seed_protective(db, other_account_id, owner_id)
+    other_direction = await _seed_protective(
+        db, account_id, owner_id, position_direction="SHORT"
+    )
+    task_pk, task_id, _legs = await _make_task(
+        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
+    )
+    gateway = FakeGateway()
+    executor = FakeExecutor(db, behavior="fill", gateway=gateway)
+
+    assert (
+        await _runner({account_id: FakeSession(executor, gateway)}, FakeClock()).run_once()
+        == 1
+    )
+
+    assert (await _load_task(db, task_pk)).status == "COMPLETED"
+    for protective_id in (other_contract, other_account, other_direction):
+        assert (await _load_protective(db, protective_id)).status == "ARMED"
+    assert await _auto_cancel_audits(db) == []
+    detail = await _completed_audit_detail(db, task_id)
+    assert detail["protective_auto_cancel_count"] == 0
+    assert detail["protective_auto_cancel_ids"] == []
+    assert detail["auto_cancel_orders"] is False
+
+
+async def test_completed_flat_without_armed_writes_no_auto_cancel_audit(
+    runner_db: Database,
+) -> None:
+    """无 ARMED 单：任务照常 COMPLETED，0 条逐单审计（Q7 不写 noop）。"""
+    db = runner_db
+    account_id = await _seed_account(db)
+    owner_id = await _seed_owner(db)
+    cancelled_id = await _seed_protective(db, account_id, owner_id, status="CANCELLED")
+    task_pk, task_id, _legs = await _make_task(
+        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
+    )
+    gateway = FakeGateway()
+    executor = FakeExecutor(db, behavior="fill", gateway=gateway)
+
+    assert (
+        await _runner({account_id: FakeSession(executor, gateway)}, FakeClock()).run_once()
+        == 1
+    )
+
+    assert (await _load_task(db, task_pk)).status == "COMPLETED"
+    assert (await _load_protective(db, cancelled_id)).status == "CANCELLED"
+    assert await _auto_cancel_audits(db) == []
+    detail = await _completed_audit_detail(db, task_id)
+    assert detail["protective_auto_cancel_count"] == 0
+    assert detail["protective_auto_cancel_ids"] == []
+
+
+async def test_repeated_completion_does_not_cancel_protectives_again(
+    runner_db: Database,
+) -> None:
+    """重复完成（任务已 COMPLETED）不产生第二次撤销。"""
+    db = runner_db
+    account_id = await _seed_account(db)
+    owner_id = await _seed_owner(db)
+    protective_id = await _seed_protective(db, account_id, owner_id)
+    task_pk, _task_id, _legs = await _make_task(
+        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
+    )
+    gateway = FakeGateway()
+    executor = FakeExecutor(db, behavior="fill", gateway=gateway)
+    clock = FakeClock()
+    runner = _runner({account_id: FakeSession(executor, gateway)}, clock)
+
+    assert await runner.run_once() == 1
+    assert len(await _auto_cancel_audits(db)) == 1
+    clock.advance(timedelta(seconds=1))
+    assert await runner.run_once() == 0
+
+    task = await _load_task(db, task_pk)
+    legs = await _load_legs(db, task_pk)
+    await runner._finish(
+        task,
+        legs,
+        "COMPLETED",
+        code="COMPLETED",
+        error=None,
+        now=clock(),
+        position=RealtimePosition(total=ZERO, today=ZERO, yesterday=ZERO),
+    )
+
+    assert (await _load_protective(db, protective_id)).status == "CANCELLED"
+    assert len(await _auto_cancel_audits(db)) == 1
+
+
+async def test_auto_cancel_audit_detail_contains_scope_and_task_fields(
+    runner_db: Database,
+) -> None:
+    """逐单审计含 reason/manual_close_task_id/oco_group/roll_plan_id/instance_id。"""
+    db = runner_db
+    account_id = await _seed_account(db)
+    owner_id = await _seed_owner(db)
+    protective_id = await _seed_protective(
+        db,
+        account_id,
+        owner_id,
+        oco_group="oco-detail",
+        instance_id="si-protect",
+        kind="TAKE_PROFIT",
+        quantity="2",
+    )
+    task_pk, task_id, _legs = await _make_task(
+        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
+    )
+    gateway = FakeGateway()
+    executor = FakeExecutor(db, behavior="fill", gateway=gateway)
+
+    assert (
+        await _runner({account_id: FakeSession(executor, gateway)}, FakeClock()).run_once()
+        == 1
+    )
+
+    assert (await _load_task(db, task_pk)).status == "COMPLETED"
+    assert await _auto_cancel_audits(db) == [
+        {
+            "protective_id": protective_id,
+            "account_id": account_id,
+            "symbol": "rb",
+            "contract": TASK_CONTRACT,
+            "position_direction": "LONG",
+            "before_status": "ARMED",
+            "after_status": "CANCELLED",
+            "reason": "MANUAL_CLOSE_FLAT",
+            "manual_close_task_id": task_id,
+            "oco_group": "oco-detail",
+            "roll_plan_id": None,
+            "instance_id": "si-protect",
+            "kind": "TAKE_PROFIT",
+            "quantity": "2",
+        }
+    ]
+
+
+async def test_completed_flat_skips_scope_with_active_roll_plan(
+    runner_db: Database,
+) -> None:
+    """scope 存在非终态 RollPlan → 整体跳过，保护单保持 ARMED 且留痕。"""
+    db = runner_db
+    account_id = await _seed_account(db)
+    owner_id = await _seed_owner(db)
+    plan_id = await _seed_roll_plan(db, account_id, owner_id, status="PROTECTIVE_REBUILDING")
+    protective_id = await _seed_protective(db, account_id, owner_id)
+    task_pk, task_id, _legs = await _make_task(
+        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
+    )
+    gateway = FakeGateway()
+    executor = FakeExecutor(db, behavior="fill", gateway=gateway)
+
+    assert (
+        await _runner({account_id: FakeSession(executor, gateway)}, FakeClock()).run_once()
+        == 1
+    )
+
+    assert (await _load_task(db, task_pk)).status == "COMPLETED"
+    assert (await _load_protective(db, protective_id)).status == "ARMED"
+    assert await _auto_cancel_audits(db) == []
+    detail = await _completed_audit_detail(db, task_id)
+    assert detail["protective_auto_cancel_count"] == 0
+    assert detail["protective_auto_cancel_skipped"] == [
+        {"reason": "ROLL_IN_PROGRESS", "roll_plan_id": plan_id}
+    ]
+
+
+async def test_completed_flat_skips_roll_linked_row_when_plan_terminal(
+    runner_db: Database,
+) -> None:
+    """计划已终态时：roll_plan_id 非空的行跳过（ROLL_ROW），其它 ARMED 照撤。"""
+    db = runner_db
+    account_id = await _seed_account(db)
+    owner_id = await _seed_owner(db)
+    plan_id = await _seed_roll_plan(db, account_id, owner_id, status="COMPLETED")
+    linked_id = await _seed_protective(db, account_id, owner_id, roll_plan_id=plan_id)
+    plain_id = await _seed_protective(db, account_id, owner_id)
+    task_pk, task_id, _legs = await _make_task(
+        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
+    )
+    gateway = FakeGateway()
+    executor = FakeExecutor(db, behavior="fill", gateway=gateway)
+
+    assert (
+        await _runner({account_id: FakeSession(executor, gateway)}, FakeClock()).run_once()
+        == 1
+    )
+
+    assert (await _load_task(db, task_pk)).status == "COMPLETED"
+    assert (await _load_protective(db, linked_id)).status == "ARMED"
+    assert (await _load_protective(db, plain_id)).status == "CANCELLED"
+    assert [item["protective_id"] for item in await _auto_cancel_audits(db)] == [
+        plain_id
+    ]
+    detail = await _completed_audit_detail(db, task_id)
+    assert detail["protective_auto_cancel_skipped"] == [
+        {"protective_id": linked_id, "reason": "ROLL_ROW"}
+    ]
+
+
+async def test_completed_flat_records_pending_open_orders_without_auto_cancel(
+    runner_db: Database,
+) -> None:
+    """Q2：同 scope 未成交 OPEN 挂单只留痕 + P1 风险事件，不撤不改状态。"""
+    db = runner_db
+    account_id = await _seed_account(db)
+    open_order_id = await _seed_open_order(db, account_id, status="SUBMITTED")
+    task_pk, task_id, _legs = await _make_task(
+        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
+    )
+    gateway = FakeGateway()
+    executor = FakeExecutor(db, behavior="fill", gateway=gateway)
+
+    assert (
+        await _runner({account_id: FakeSession(executor, gateway)}, FakeClock()).run_once()
+        == 1
+    )
+
+    assert (await _load_task(db, task_pk)).status == "COMPLETED"
+    detail = await _completed_audit_detail(db, task_id)
+    assert detail["pending_open_orders"] == [open_order_id]
+    assert executor.cancel_calls == []
+    async with db.session() as session:
+        stored = (
+            await session.execute(select(Order).where(Order.order_id == open_order_id))
+        ).scalar_one()
+    assert stored.status == "SUBMITTED"
+    assert (
+        await _count(db, RiskEvent, RiskEvent.rule == runner_module.RISK_PENDING_OPEN)
+        == 1
+    )
+
+
+async def test_auto_cancel_failure_rolls_back_completion_and_keeps_task_active(
+    runner_db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """撤销 SQL 抛错 → 同事务回滚：任务非终态、保护单仍 ARMED、ownership 未释放。"""
+    db = runner_db
+    account_id = await _seed_account(db)
+    owner_id = await _seed_owner(db)
+    protective_id = await _seed_protective(db, account_id, owner_id)
+    ownership_pk = await _seed_ownership(db, account_id, remaining="2")
+    task_pk, _task_id, _legs = await _make_task(
+        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
+    )
+
+    async def _raise(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("自动撤销保护单失败")
+
+    monkeypatch.setattr(ManualCloseRunner, "_cancel_protectives_in_session", _raise)
+    gateway = FakeGateway()
+    executor = FakeExecutor(db, behavior="fill", gateway=gateway)
+
+    assert (
+        await _runner({account_id: FakeSession(executor, gateway)}, FakeClock()).run_once()
+        == 1
+    )
+
+    task = await _load_task(db, task_pk)
+    # 异常上抛语义不变（run_once 记日志后仍走原 defer）：活动态而非终态。
+    assert task.status == "RETRY_WAIT"
+    assert task.status != "COMPLETED"
+    assert task.completed_at is None
+    assert (await _load_protective(db, protective_id)).status == "ARMED"
+    ownership = await _load_ownership(db, ownership_pk)
+    assert ownership.remaining_qty == Decimal("2")
+    assert ownership.released_at is None
+    assert await _release_audits(db) == []
+    assert await _auto_cancel_audits(db) == []
+    assert (
+        await _count(db, AuditLog, AuditLog.action == "manual_close.task.completed")
+        == 0
+    )
+
+
+async def test_deadline_escalates_manual_required_when_completion_keeps_failing(
+    runner_db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """撤销持续抛错 + next_retry 被截断到 deadline → 到点仍转 MANUAL_REQUIRED。"""
+    db = runner_db
+    account_id = await _seed_account(db)
+    owner_id = await _seed_owner(db)
+    protective_id = await _seed_protective(db, account_id, owner_id)
+    task_pk, _task_id, _legs = await _make_task(
+        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
+    )
+
+    async def _raise(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("自动撤销保护单失败")
+
+    monkeypatch.setattr(ManualCloseRunner, "_cancel_protectives_in_session", _raise)
+    gateway = FakeGateway()
+    executor = FakeExecutor(db, behavior="fill", gateway=gateway)
+    clock = FakeClock()
+    runner = _runner({account_id: FakeSession(executor, gateway)}, clock)
+
+    # 第 1 轮：成交后完成被撤销 SQL 打断 → 原 defer（WAIT）。
+    assert await runner.run_once() == 1
+    assert (await _load_task(db, task_pk)).status == "RETRY_WAIT"
+
+    # 第 2 轮：临近 deadline 再次抛错 → next_retry 被截断到 deadline（依据）。
+    clock.advance(timedelta(minutes=29, seconds=59))
+    assert await runner.run_once() == 1
+    task = await _load_task(db, task_pk)
+    assert task.status == "RETRY_WAIT"
+    assert task.next_retry_at == task.deadline_at
+
+    # 第 3 轮：仅过 2 秒（远小于任何退避）即被重领 → 必须转人工而非热重试。
+    clock.advance(timedelta(seconds=2))
+    assert await runner.run_once() == 1
+    task = await _load_task(db, task_pk)
+    assert task.status == "MANUAL_REQUIRED"
+    assert task.last_error_code == "DEADLINE_EXCEEDED"
+    assert (await _load_protective(db, protective_id)).status == "ARMED"
+    assert await _auto_cancel_audits(db) == []
+    assert (
+        await _count(db, RiskEvent, RiskEvent.rule == runner_module.RISK_TIMEOUT) == 1
+    )
+
+
+async def test_auto_cancel_ignores_roll_plan_with_opposite_direction(
+    runner_db: Database,
+) -> None:
+    """同合约反向（SHORT）非终态 RollPlan 不属于本 scope → 照常撤销。"""
+    db = runner_db
+    account_id = await _seed_account(db)
+    owner_id = await _seed_owner(db)
+    await _seed_roll_plan(
+        db, account_id, owner_id, direction="SHORT", status="PROTECTIVE_REBUILDING"
+    )
+    protective_id = await _seed_protective(db, account_id, owner_id)
+    task_pk, task_id, _legs = await _make_task(
+        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
+    )
+    gateway = FakeGateway()
+    executor = FakeExecutor(db, behavior="fill", gateway=gateway)
+
+    assert (
+        await _runner({account_id: FakeSession(executor, gateway)}, FakeClock()).run_once()
+        == 1
+    )
+
+    assert (await _load_task(db, task_pk)).status == "COMPLETED"
+    assert (await _load_protective(db, protective_id)).status == "CANCELLED"
+    assert [item["protective_id"] for item in await _auto_cancel_audits(db)] == [
+        protective_id
+    ]
+    detail = await _completed_audit_detail(db, task_id)
+    assert detail["protective_auto_cancel_count"] == 1
+    assert detail["protective_auto_cancel_skipped"] == []
