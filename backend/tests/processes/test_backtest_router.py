@@ -497,6 +497,24 @@ class TestCreateJobDateRange:
         assert "起始日期不能晚于结束日期" in str(exc.value.detail)
 
 
+def _extend_calendar_to_2024(cache) -> None:
+    """conftest 测试日历默认只覆盖 2025-2027；create_scan 走 load_inputs 会按
+    区间裁剪真实换月事件（2024 起），区间用例需补 2024 覆盖（与全历史 1m
+    用例同口径）。"""
+    import json
+
+    from futures_trading.common import trading_calendar
+
+    payload = json.loads(cache.read_text(encoding="utf-8"))
+    payload["holidays"] = sorted(
+        {*payload.get("holidays", []), "2024-01-01", "2024-05-01"}
+        | {f"2024-02-{day:02d}" for day in range(12, 17)}
+        | {f"2024-10-{day:02d}" for day in range(1, 8)}
+    )
+    cache.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    trading_calendar.reset_cache()
+
+
 class TestScanPermissions:
     async def test_normal_user_scan_is_403(self) -> None:
         """F-60：权限拒绝必须是 403，不能把权限错误伪装成 422 参数错误。"""
@@ -561,8 +579,9 @@ class TestScanDateRange:
         return captured
 
     async def test_scan_filters_bars_by_date_range(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, _trading_calendar_cache
     ) -> None:
+        _extend_calendar_to_2024(_trading_calendar_cache)
         bars = [_scan_bar(SCAN_START + timedelta(days=offset)) for offset in range(5)]
         captured = self._wire_scan(monkeypatch, bars=bars)
         result = await backtest.create_scan(

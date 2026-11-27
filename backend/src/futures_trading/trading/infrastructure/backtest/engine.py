@@ -483,10 +483,10 @@ class BacktestEngine:
     ) -> None:
         """换月执行时点：事件所属交易日的**首根 bar**（M-3）。
 
-        ``event.ts`` 是换月日日盘首根（09:00），用途只是给 tqsdk 日线 open 做
-        校验，**不是换月时刻**；主连实际在夜盘开盘拼接。因此按
-        ``trading_day_of`` 归属交易日，在该品种当日第一根 bar 上执行：
-        有夜盘自然落到 21:00，无夜盘自然落到 09:00（不写死时刻）。
+        ``event.ts`` 是换月交易日首根 bar 时刻（B-8：有夜盘品种 = 前一交易日
+        21:00，无夜盘品种 = 09:00），用途只是事件锚点，**不是换月时刻**；
+        主连在换月交易日首根拼接。因此按 ``trading_day_of`` 归属交易日，在该
+        品种当日第一根 bar 上执行（对 ts 时刻不敏感，不写死 09:00/21:00）。
         """
         for symbol, events in self._roll_by_symbol.items():
             cursor = self._roll_cursor[symbol]

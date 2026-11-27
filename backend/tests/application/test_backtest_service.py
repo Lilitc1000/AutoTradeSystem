@@ -91,6 +91,21 @@ class TestJobSpec:
             spec.validate()
 
 
+def _extend_calendar_to_2024(cache: Path) -> None:
+    """conftest 测试日历默认只覆盖 2025-2027；load_inputs 会按区间裁剪真实
+    换月事件（2024 起），区间用例需补 2024 覆盖（与全历史 1m 用例同口径）。"""
+    from futures_trading.common import trading_calendar
+
+    payload = json.loads(cache.read_text(encoding="utf-8"))
+    payload["holidays"] = sorted(
+        {*payload.get("holidays", []), "2024-01-01", "2024-05-01"}
+        | {f"2024-02-{day:02d}" for day in range(12, 17)}
+        | {f"2024-10-{day:02d}" for day in range(1, 8)}
+    )
+    cache.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    trading_calendar.reset_cache()
+
+
 class TestDateRange:
     """R-11.3：可选起止日期（ISO date，自然日含边界）。"""
 
@@ -133,8 +148,9 @@ class TestDateRange:
         assert loaded["rb"] == bars
 
     def test_filter_includes_start_and_end_days(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, _trading_calendar_cache: Path
     ) -> None:
+        _extend_calendar_to_2024(_trading_calendar_cache)
         bars = [_bar(START + timedelta(days=offset)) for offset in range(5)]
         monkeypatch.setattr(backtest_service, "load_bars", lambda *_: bars)
         spec = BacktestJobSpec.from_dict(
@@ -152,8 +168,9 @@ class TestDateRange:
         ]
 
     def test_open_ended_start_filters_tail(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, _trading_calendar_cache: Path
     ) -> None:
+        _extend_calendar_to_2024(_trading_calendar_cache)
         bars = [_bar(START + timedelta(days=offset)) for offset in range(5)]
         monkeypatch.setattr(backtest_service, "load_bars", lambda *_: bars)
         spec = BacktestJobSpec.from_dict(

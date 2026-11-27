@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """用 tqsdk 具体合约日线校验 L7/L8 换月事件（M4-D 收尾）。
 
-校验口径：换月事件价格来自 TDX L7/L8 换月后首个 09:00 分钟 bar 的 open；
-与 tqsdk 对应旧/新合约当日日线 open 比较（允许 3 tick/0.2% 误差）。
+校验口径（B-8，2026-11-27）：换月事件价格来自 TDX L7/L8 **换月交易日首根
+分钟 bar**（有夜盘品种 = 前一交易日 21:00，无夜盘品种 = 日盘 09:00）的 open；
+与 tqsdk 对应旧/新合约在该 ts 的 15m/3m bar open 比较（允许 3 tick/0.2% 误差）。
+tqsdk 夜盘 ts 是自然时间（前一自然日 21:00），与事件 ts 同口径，直接按 ts 查找。
 
 输出 `data/roll_events_validated.json`：保留全部事件，写入 verified/validation。
 回测自动优先使用该文件；未校验事件会在报告里计入 roll_unverified。

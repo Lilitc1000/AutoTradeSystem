@@ -207,11 +207,45 @@ class TestRollBookLookup:
 
     def test_within_preserves_symbol_presence(self) -> None:
         """区间内 0 条 ≠ 该品种无事件数据（F6 两种文案）。"""
-        book = _book(_event(datetime(2024, 12, 6, 9, 0), "rb2501", "rb2505", "3270", "3330"))
+        book = _book(_event(datetime(2025, 12, 5, 9, 0), "rb2501", "rb2505", "3270", "3330"))
         scoped = book.within(datetime(2026, 1, 1).date(), None)
         assert scoped.events(SYMBOL) == []
         assert scoped.has_symbol(SYMBOL) is True
         assert scoped.stats([SYMBOL])["roll_count"] == 0
+
+
+class TestWithinTradingDayScope:
+    """P0 回归锁（B-8 评审复核）：within() 裁剪口径 = 事件所属交易日。
+
+    夜盘品种事件 ts = 换月前一自然日 21:00，trading_day_of 归属换月
+    交易日；旧实现按 ts.date() 自然日裁剪：start_date = 换月交易日时
+    误裁事件（区间漏平移、adj 缺 gap），end_date = 换月前一交易日时反向
+    多含一条。
+    """
+
+    # 2026-01-05 周一 / 01-06 周二（conftest 假日历下均为交易日）
+    NIGHT_TS = datetime(2026, 1, 5, 21, 0)  # 属周二交易日
+
+    def _book(self) -> RollBook:
+        return _book(_event(self.NIGHT_TS, "rb2501", "rb2505", "3270", "3330"))
+
+    def test_start_on_roll_trading_day_keeps_night_event(self) -> None:
+        """start_date=周二：事件按交易日保留（旧码自然日裁剪 FAIL）且 gap 可用。"""
+        scoped = self._book().within(datetime(2026, 1, 6).date(), None)
+        assert scoped.stats([SYMBOL])["roll_count"] == 1
+        # 漏平移修复：换月交易日前一根 bar（td 周一 < 事件 td 周二）仍 +gap，
+        # 后复权连续。
+        pre_roll = _bar_at(datetime(2026, 1, 5, 9, 0), "3270")
+        adjusted = scoped.adjust_bars([pre_roll], mode="difference")
+        assert adjusted[0].close == Decimal("3330")
+        assert adjusted[0].adj is True
+
+    def test_end_before_roll_trading_day_excludes_night_event(self) -> None:
+        """end_date=换月前一交易日：事件 td 周二 > end，不进入（旧码误含）。"""
+        scoped = self._book().within(None, datetime(2026, 1, 5).date())
+        assert scoped.stats([SYMBOL])["roll_count"] == 0
+        # 裁剪不丢“品种有事件数据”信息（F6 文案分流）。
+        assert scoped.has_symbol(SYMBOL) is True
 
 
 class TestNormalizeContracts:
@@ -300,7 +334,7 @@ class TestRollEventCursor:
     def test_empty_range_reports_zero_events_in_range(self) -> None:
         bars = [_bar(i, "3000") for i in range(3)]
         book = _book(
-            _event(datetime(2024, 12, 6, 9, 0), "rb2501", "rb2505", "3270", "3330")
+            _event(datetime(2025, 12, 5, 9, 0), "rb2501", "rb2505", "3270", "3330")
         ).within(datetime(2026, 1, 1).date(), None)
         report = run_backtest(
             _engine(bars, roll_book=book).config,
@@ -668,13 +702,14 @@ class TestFullHistoryOneMinute:
         assert report.config["roll_count"] == 6
         rows = report.config["roll_events"]
         assert len(rows) == 6
+        # B-8：事件 ts = 换月交易日首根 bar（rb 有夜盘 → 前一交易日 21:00）。
         assert [row["ts"] for row in rows] == [
-            "2024-12-06T09:00:00",
-            "2025-04-08T09:00:00",
-            "2025-09-01T09:00:00",
-            "2025-12-03T09:00:00",
-            "2026-04-08T09:00:00",
-            "2026-09-02T09:00:00",
+            "2024-12-05T21:00:00",
+            "2025-04-07T21:00:00",
+            "2025-08-29T21:00:00",
+            "2025-12-02T21:00:00",
+            "2026-04-07T21:00:00",
+            "2026-09-01T21:00:00",
         ]
         executed = sum(1 for row in rows if row["status"] == "EXECUTED")
         skipped = sum(1 for row in rows if row["status"] == "SKIPPED_NO_POSITION")

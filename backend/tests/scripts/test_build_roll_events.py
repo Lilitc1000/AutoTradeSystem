@@ -35,19 +35,19 @@ class FakeFetcher:
         return self.data.get((symbol, suffix, day))
 
 
-def test_api_source_takes_first_bar_after_0900_on_roll_day() -> None:
+def test_api_source_takes_night_first_bar_on_roll_day() -> None:
+    """B-8：锚点 = 换月交易日首根 bar（有夜盘 = 前一自然日 21:00）。"""
     fetcher = FakeFetcher(
         {
             ("rb", "L7", "2026-11-05"): _bars(
                 [
-                    ("2026-11-04 21:00", 9999.0),  # 前一晚夜盘：不属于换月日
-                    ("2026-11-05 08:59", 8888.0),  # 09:00 前：忽略
-                    ("2026-11-05 09:00", 3000.0),
-                    ("2026-11-05 09:01", 3001.0),
+                    ("2026-11-04 21:00", 3000.0),  # 前一晚夜盘首根：即换月交易日首根
+                    ("2026-11-04 21:01", 3001.0),
+                    ("2026-11-05 09:00", 3020.0),  # 日盘首根晚于夜盘，不是锚
                 ]
             ),
             ("rb", "L8", "2026-11-05"): _bars(
-                [("2026-11-04 21:00", 9999.0), ("2026-11-05 09:00", 3100.0)]
+                [("2026-11-04 21:00", 3100.0), ("2026-11-05 09:00", 3120.0)]
             ),
         }
     )
@@ -58,7 +58,7 @@ def test_api_source_takes_first_bar_after_0900_on_roll_day() -> None:
     assert events == {
         "rb": [
             {
-                "ts": "2026-11-05T09:00:00",
+                "ts": "2026-11-04T21:00:00",
                 "old_contract": "rb2601",
                 "new_contract": "rb2605",
                 "old_price": "3000.0",
@@ -163,10 +163,18 @@ def test_merge_events_is_idempotent() -> None:
     assert twice == once
 
 
-def test_first_open_ignores_previous_night_session() -> None:
-    df = _bars([("2026-11-04 21:00", 9999.0), ("2026-11-05 09:00", 3000.0)])
+def test_first_open_takes_window_first_bar() -> None:
+    """B-8：fetch_one 已按交易日裁剪窗口，首根 = 夜盘 21:00（前一自然日）。"""
+    df = _bars([("2026-11-04 21:00", 3000.0), ("2026-11-05 09:00", 3010.0)])
 
-    assert script._first_open(df, "2026-11-05") == ("2026-11-05T09:00:00", 3000.0)
+    assert script._first_open(df) == ("2026-11-04T21:00:00", 3000.0)
+
+
+def test_first_open_falls_back_to_day_session_without_night() -> None:
+    """无夜盘品种：窗口首根 = 当日日盘 09:00。"""
+    df = _bars([("2026-11-05 09:00", 3000.0)])
+
+    assert script._first_open(df) == ("2026-11-05T09:00:00", 3000.0)
 
 
 def test_dry_run_does_not_write_or_backup(tmp_path: Path) -> None:
@@ -358,3 +366,73 @@ def test_status_added_symbols_excludes_existing_event_days(monkeypatch, tmp_path
 
     data = json.loads(out.read_text(encoding="utf-8"))
     assert data["hc"] == existing["hc"]
+
+
+def test_relabel_kept_old_anchor_notes_rewrites_only_unshifted(tmp_path: Path) -> None:
+    """B-8 评审 P1：未移锚事件 note 改 kept_old_anchor:<原因>，已移锚不动。"""
+    pre_b8 = tmp_path / "pre-b8.json"
+    validated = tmp_path / "validated.json"
+    pre_b8.write_text(
+        json.dumps(
+            {
+                "CY": [{"ts": "2025-08-04T09:00:00", "old_contract": "CY509", "new_contract": "CY511"}],
+                "rb": [{"ts": "2025-04-07T09:00:00", "old_contract": "rb2510", "new_contract": "rb2605"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    validated.write_text(
+        json.dumps(
+            {
+                "CY": [
+                    {
+                        "ts": "2025-08-04T09:00:00",
+                        "old_contract": "CY509",
+                        "new_contract": "CY511",
+                        "validation_note": "b8 anchor shifted (night-first bar)",
+                    }
+                ],
+                "rb": [
+                    {
+                        "ts": "2025-04-06T21:00:00",
+                        "old_contract": "rb2510",
+                        "new_contract": "rb2605",
+                        "validation_note": "b8 anchor shifted (night-first bar)",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    relabeled = script.relabel_kept_old_anchor_notes(validated, pre_b8)
+
+    assert relabeled == 1
+    data = json.loads(validated.read_text(encoding="utf-8"))
+    assert data["CY"][0]["validation_note"] == (
+        "kept_old_anchor:l7_l8_section_missing; not shifted in b8"
+    )
+    # rb ts 已移锚（与 pre-b8 不同）：note 原样保留，其余字段不动
+    assert data["rb"][0]["validation_note"] == "b8 anchor shifted (night-first bar)"
+    assert data["rb"][0]["ts"] == "2025-04-06T21:00:00"
+
+    # 幂等：重跑不再改动
+    assert script.relabel_kept_old_anchor_notes(validated, pre_b8) == 0
+
+
+def test_relabel_kept_old_anchor_notes_post_export_mapping(tmp_path: Path) -> None:
+    """晚于导出日的未移锚事件归因 mapping_later_than_export。"""
+    pre_b8 = tmp_path / "pre-b8.json"
+    validated = tmp_path / "validated.json"
+    row = {"ts": "2026-11-13T09:00:00", "old_contract": "PK612", "new_contract": "PK703"}
+    pre_b8.write_text(json.dumps({"PK": [row]}), encoding="utf-8")
+    validated.write_text(
+        json.dumps({"PK": [dict(row, validation_note="b8 anchor shifted")]}),
+        encoding="utf-8",
+    )
+
+    assert script.relabel_kept_old_anchor_notes(validated, pre_b8) == 1
+    data = json.loads(validated.read_text(encoding="utf-8"))
+    assert data["PK"][0]["validation_note"] == (
+        "kept_old_anchor:mapping_later_than_export_2026-11-09; not shifted in b8"
+    )

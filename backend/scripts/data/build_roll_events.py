@@ -4,7 +4,10 @@
 规则（已用 tqsdk 历史合约日线交叉验证 rb/hc/TA）：
 - 换月前：L8=旧主力，L7=接下来的新主力；
 - 换月后：L8=新主力，L7=刚退下来的旧主力；
-- 取换月日首个 09:00 后的 L7/L8 bar：old_price=L7.open，new_price=L8.open。
+- 锚点 = 换月交易日**首根 bar** 的 L7/L8 open（B-8，2026-11-27）：
+  有夜盘品种 = 前一交易日 21:00（TDX 按交易日归档，夜盘段在该交易日
+  section 内、时序上先于日盘），无夜盘品种 = 日盘首根（09:00）。
+  旧口径（换月日首个 09:00 bar）与真实拼接点（夜盘开盘）有基差级偏差。
 
 来源：
 - `--source tdx`（默认）：读 `D:/ds/minline/{market}#{PRODUCT}L7.lc1 / L8.lc1`
@@ -44,6 +47,7 @@ from futures_trading.common.instrument_registry import (  # noqa: E402
     NO_SOURCE_SYMBOLS,
     get_instrument,
 )
+from futures_trading.common.trading_calendar import previous_trading_day  # noqa: E402
 from futures_trading.trading.infrastructure.parquet_store import DATA_ROOT  # noqa: E402
 
 EX_MARKET = {"SHFE": 30, "INE": 30, "DCE": 29, "CZCE": 28, "CFFEX": 47, "GFEX": 66}
@@ -58,21 +62,43 @@ SOURCE_TDX = "tdx"
 SOURCE_API = "api"
 
 
-def _decode(path: Path) -> dict[str, tuple[int, float, float]]:
-    """date(YYYYMMDD) → 当日首个 >=09:00 bar 的 (time, open, close)。"""
+def _decode(path: Path) -> dict[str, tuple[str, int, float]]:
+    """交易日 → (锚点日, tcode, open)：换月交易日**首根 bar**（B-8）。
+
+    TDX 分钟文件按交易日归档 section（周五夜盘存于下周一 section）：section 内
+    存在 21:00 起（tcode >= 1260）的夜盘段时，首根 = 夜盘段最小 tcode，锚点日 =
+    section 的前一交易日（夜盘归前一交易日自然日，与 import_tdx/tqsdk 口径一致）；
+    否则首根 = 日盘段（>= 09:00）最小 tcode，锚点日 = section 当日。
+    tcode 是 END 戳，调用方统一 -1 分钟转 START（夜盘首根 21:01 → 21:00）。
+    凌晨尾段（跨零点 00:00–02:30，tcode < 300）不是首根，只用于夜盘判定。
+    """
     if not path.exists():
         return {}
     data = path.read_bytes()
-    out: dict[str, tuple[int, float, float]] = {}
+    out: dict[str, tuple[str, int, float]] = {}
+    bars: dict[str, list[tuple[int, float]]] = {}
     for offset in range(0, len(data) - 31, 32):
-        dcode, tcode, open_, _high, _low, close, _amt, _vol, _res = LC1.unpack_from(data, offset)
-        if tcode < 9 * 60:
-            continue
+        dcode, tcode, open_, _high, _low, _close, _amt, _vol, _res = LC1.unpack_from(
+            data, offset
+        )
         year, rem = divmod(dcode, 2048)
         month, day = divmod(rem, 100)
         key = f"{year + 2004:04d}{month:02d}{day:02d}"
-        if key not in out:
-            out[key] = (tcode, float(open_), float(close))
+        bars.setdefault(key, []).append((tcode, float(open_)))
+    for key, rows in bars.items():
+        night = sorted(tcode for tcode, _ in rows if tcode >= 21 * 60)
+        if night:
+            tcode = night[0]
+            anchor = previous_trading_day(
+                datetime.strptime(key, "%Y%m%d").date()
+            ).strftime("%Y%m%d")
+        else:
+            day_bars = sorted(tcode for tcode, _ in rows if tcode >= 9 * 60)
+            if not day_bars:
+                continue
+            tcode = day_bars[0]
+            anchor = key
+        out[key] = (anchor, tcode, next(o for t, o in rows if t == tcode))
     return out
 
 
@@ -108,15 +134,16 @@ def _tdx_events(
         dkey = day.replace("-", "")
         if dkey not in l7 or dkey not in l8:
             continue
-        t7, old_price, _ = l7[dkey]
-        t8, new_price, _ = l8[dkey]
-        if t7 != t8 or old_price <= 0 or new_price <= 0:
+        anchor7, t7, old_price = l7[dkey]
+        anchor8, t8, new_price = l8[dkey]
+        if t7 != t8 or anchor7 != anchor8 or old_price <= 0 or new_price <= 0:
             continue
         # TDX 分钟戳是 END；项目统一 START，因此换月事件也 -1 分钟。
         start_minutes = max(t7 - 1, 0)
+        anchor_iso = f"{anchor7[:4]}-{anchor7[4:6]}-{anchor7[6:]}"
         rows.append(
             {
-                "ts": f"{day}T{start_minutes // 60:02d}:{start_minutes % 60:02d}:00",
+                "ts": f"{anchor_iso}T{start_minutes // 60:02d}:{start_minutes % 60:02d}:00",
                 "old_contract": old,
                 "new_contract": new,
                 "old_price": str(old_price),
@@ -127,16 +154,16 @@ def _tdx_events(
     return rows, ""
 
 
-def _first_open(df: object, day: str) -> tuple[str, float] | None:
-    """取换月日自然日 09:00 后首根 bar：(ts ISO, open)；无则 None。
+def _first_open(df: object) -> tuple[str, float] | None:
+    """取换月交易日**首根 bar**：(ts ISO, open)；无则 None（B-8 口径）。
 
-    fetch_one 返回的是整个交易日窗口（含前夜 21:00 起夜盘），这里必须按
-    自然日 + 09:00 过滤，避免把前一晚的夜盘 bar 当成换月首根。
+    fetch_one 返回的是整个交易日窗口（含前夜 21:00 起夜盘，且只含该交易日），
+    tqsdk ts 是自然时间（夜盘 ts = 前一自然日晚间）。首根 = 窗口内 ts 最早
+    的 bar：有夜盘品种即前一自然日 21:00，无夜盘品种即当日 09:00 日盘首根。
     """
     if df is None or bool(getattr(df, "empty", True)):
         return None
-    same_day = df[df["ts"].dt.strftime("%Y-%m-%d") == day]  # type: ignore[index]
-    day_rows = same_day[same_day["ts"].dt.hour >= 9].sort_values("ts")
+    day_rows = df.sort_values("ts")  # type: ignore[attr-defined]
     if day_rows.empty:
         return None
     row = day_rows.iloc[0]
@@ -192,10 +219,10 @@ def _api_events(
             except Exception as exc:  # noqa: BLE001 - 单事件失败跳过并记录
                 skipped.append(f"{symbol} {day}: {str(exc)[:80]}")
                 continue
-            first7 = _first_open(l7, day)
-            first8 = _first_open(l8, day)
+            first7 = _first_open(l7)
+            first8 = _first_open(l8)
             if first7 is None or first8 is None:
-                skipped.append(f"{symbol} {day}: API 缺 L7/L8 09:00 后首根")
+                skipped.append(f"{symbol} {day}: API 缺 L7/L8 换月交易日首根")
                 continue
             ts7, old_price = first7
             ts8, new_price = first8
@@ -363,6 +390,67 @@ def _api_fetcher(api: object) -> object:
     return fetch
 
 
+# ---- B-8 评审 P1：kept_old_anchor 事件 note 修正（2026-11-28） ----
+# TDX L7/L8 文件导出日：晚于该日的换月事件当时无法重算锚点，保留 pre-b8 旧锚。
+B8_EXPORT_DATE = "2026-11-09"
+# ts 晚于导出日之外、仍保留旧锚的历史事件（L7/L8 文件无该交易日 section，
+# 且换月交易日前一交易日无节前夜盘停市可解释——2026-11-28 机械复核：
+# ts 与 pre-b8 逐字相同 × 品种有夜盘事件 × 节假日表排除夜盘停市，恰 3 条）。
+B8_SECTION_MISSING = frozenset(
+    {
+        ("CY", "2025-08-04T09:00:00"),
+        ("rr", "2026-09-22T09:00:00"),
+        ("rr", "2026-10-28T09:00:00"),
+    }
+)
+
+
+def relabel_kept_old_anchor_notes(
+    validated_path: Path, pre_b8_path: Path, export_date: str = B8_EXPORT_DATE
+) -> int:
+    """把 B-8 kept_old_anchor 事件的 validation_note 改为事实表述。
+
+    这批事件 ts 与 pre-b8 逐字相同（**未移锚**），note 却写 "b8 anchor
+    shifted"，与事实不符（评审 P1）。原因两类：ts 晚于 L7/L8 导出日
+    （mapping_later_than_export）；L7/L8 文件无该交易日 section
+    （l7_l8_section_missing，见 B8_SECTION_MISSING）。只改 note 文本，
+    其余字段（ts/价格/verified/validation）一律不动；幂等可重跑。
+    """
+    current = json.loads(validated_path.read_text(encoding="utf-8"))
+    pre_b8 = json.loads(pre_b8_path.read_text(encoding="utf-8"))
+    old_ts = {
+        (str(symbol), str(row.get("old_contract")), str(row.get("new_contract"))): str(
+            row.get("ts")
+        )
+        for symbol, rows in pre_b8.items()
+        for row in rows
+        if isinstance(row, dict)
+    }
+    relabeled = 0
+    for symbol, rows in current.items():
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            pair = (str(symbol), str(row.get("old_contract")), str(row.get("new_contract")))
+            if old_ts.get(pair) != str(row.get("ts")):
+                continue  # ts 变过 = 已移锚，note 无需修正
+            if str(row.get("validation_note", "")).startswith("kept_old_anchor:"):
+                continue  # 已修正过（幂等）
+            ts_text = str(row.get("ts"))
+            if ts_text[:10] > export_date:
+                cause = f"mapping_later_than_export_{export_date}"
+            elif (str(symbol), ts_text) in B8_SECTION_MISSING:
+                cause = "l7_l8_section_missing"
+            else:
+                continue
+            row["validation_note"] = f"kept_old_anchor:{cause}; not shifted in b8"
+            relabeled += 1
+    if relabeled:
+        _atomic_write_json(validated_path, current)
+    print(f"kept_old_anchor note 修正 {relabeled} 条 -> {validated_path}")
+    return relabeled
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="生成换月事件（TDX 本地导出 / ExHq API）")
     parser.add_argument(
@@ -375,7 +463,25 @@ def main() -> int:
     parser.add_argument("--symbols", default="", help="逗号分隔；默认全部")
     parser.add_argument("--dry-run", action="store_true", help="只打印将写入的摘要，不落盘")
     parser.add_argument("--status-json", default="", help="把本次运行状态写入该 JSON（供编排解析）")
+    parser.add_argument(
+        "--relabel-kept-notes",
+        default="",
+        help="B-8 评审 P1：把该 validated 文件中 kept_old_anchor 事件的 note 改为事实表述（需配 --pre-b8）",
+    )
+    parser.add_argument(
+        "--pre-b8",
+        default=str(DATA_ROOT / "backups" / "roll" / "roll_events.pre-b8.json"),
+        help="B-8 前事件备份，用于判定哪些事件未移锚",
+    )
     args = parser.parse_args()
+
+    if args.relabel_kept_notes:
+        validated = Path(args.relabel_kept_notes)
+        if not validated.exists():
+            print(f"validated 文件不存在：{validated}", file=sys.stderr)
+            return 2
+        relabel_kept_old_anchor_notes(validated, Path(args.pre_b8))
+        return 0
 
     mapping_path = Path(args.map)
     if not mapping_path.exists():

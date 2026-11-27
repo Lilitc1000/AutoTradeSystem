@@ -177,13 +177,24 @@ class RollBook:
         return list(self._events.get(key, [])) if key is not None else []
 
     def within(self, start: date | None, end: date | None) -> RollBook:
-        """只保留 ``ts`` 自然日落在 [start, end] 的事件（含起止；None 不限）。
+        """只保留所属**交易日**落在 [start, end] 的事件（含起止；None 不限）。
+
+        裁剪口径 = trading_day_of(event.ts)（B-8 修正，2026-11-28）：夜盘
+        品种事件 ts = 换月前一自然日 21:00，交易日归属换月日。旧实现按
+        ts.date() 自然日裁剪，用户回测 start_date 恰为换月交易日时会把
+        事件裁掉（区间漏平移、adj 缺 gap），end_date 恰为换月前一交易日时又
+        会反向多含一条。start/end 为用户面日期，与回测 bar 区间同口径。
 
         回测限定日期区间时必须先裁剪：区间前的历史换月不应在区间首根 bar 被
         批量执行并触发 pause，也不应计入 roll_count 等报告统计。
-        ``adjust_bars`` 只使用事件交易日晚于 bar 交易日的事件（Q5 交易日口径），
+        adjust_bars 只使用事件交易日晚于 bar 交易日的事件（Q5 交易日口径），
         区间前事件本就不会参与区间内 bar 的后复权，因此无需为复权保留区间前
         基准事件。
+
+        日历不可用时 fail-closed 抛 ValidationError：现有调用方只有
+        backtest_service._load_scoped_roll_book，回测引擎本身逐根 bar 都要
+        trading_day_of，日历缺失时回测无论如何无法推进，故不提供放宽路径
+        （与 _trading_day_fail_closed 同一取舍）。
         """
         if start is None and end is None:
             return self
@@ -191,8 +202,7 @@ class RollBook:
             symbol: [
                 event
                 for event in rows
-                if (start is None or event.ts.date() >= start)
-                and (end is None or event.ts.date() <= end)
+                if self._trading_day_in_scope(event.ts, start, end)
             ]
             for symbol, rows in self._events.items()
         }
@@ -202,6 +212,19 @@ class RollBook:
         kept._by_lower = dict(self._by_lower)
         return kept
 
+    def _trading_day_in_scope(
+        self, ts: datetime, start: date | None, end: date | None
+    ) -> bool:
+        """事件 ts 所属交易日是否落在 [start, end]（fail-closed）。"""
+        try:
+            trading_day = trading_day_of(ts)
+        except TradingCalendarError as exc:
+            raise ValidationError(
+                f"交易日历不可用，换月事件区间裁剪无法判定（fail-closed）：{exc}"
+            ) from exc
+        return (start is None or trading_day >= start) and (
+            end is None or trading_day <= end
+        )
     def symbols(self) -> list[str]:
         return sorted(self._events)
 
