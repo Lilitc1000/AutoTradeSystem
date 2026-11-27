@@ -96,6 +96,7 @@ def _ir(
     cmp: str = "GT",
     right: str = "0",
     lots: int = 1,
+    universe: list[str] | None = None,
     risk: dict[str, Any] | None = None,
     state_machine: dict[str, Any] | None = None,
     cooldown: dict[str, Any] | None = None,
@@ -122,7 +123,7 @@ def _ir(
         rule["state_machine"] = state_machine
     ir: dict[str, Any] = {
         "schema_version": 1,
-        "universe": {"mode": "symbols", "symbols": ["rb"]},
+        "universe": {"mode": "symbols", "symbols": universe or ["rb"]},
         "timeframes": {"execution": "1m", "evaluation": ["15m"]},
         "rules": [rule],
         "position_policy": {
@@ -451,3 +452,101 @@ class TestIrRollOwnershipAndCooldown:
         assert event["position_cap_source"] == "INSTANCE_RISK_LIMITS"
         assert Decimal(str(event["open_qty"])) == Decimal("1")
         assert Decimal(str(event["reduced_qty"])) == Decimal("1")
+
+
+def _run_ir_uppercase_czce(
+    *,
+    cost_model: CostModel | None = None,
+) -> tuple[IrRuntime, IrBacktestResult]:
+    """B-2 判别力场景：CZCE 大写事件 key（品种 TA / 事件合约 TA2510）。
+
+    与事件文件真实形状一致：symbol 键与 parquet 文件名同为大写 ``TA``，
+    但 bar 合约标签是小写身份键（降级路径无 contract_map 时的 parquet
+    原始标签）。身份比较必须归一，原始串相等会整笔 CONTRACT_MISMATCH。
+    """
+    plan = {
+        "schema_version": 1,
+        "source": "form_generated",
+        "universe": {"mode": "symbols", "symbols": ["TA"]},
+        "timeframes": {"execution": "1m", "evaluation": ["15m"]},
+        "rules": [
+            {
+                "id": "s1",
+                "name": "规则 s1",
+                "summary": "大写事件 key 换月",
+                "execution": {"timeframe": "1m", "mode": "next_open"},
+            }
+        ],
+    }
+    ir = validate_ir(
+        _ir(lots=1, universe=["TA"]),
+        plan=plan,
+    ).normalized_ir
+    bars = {
+        ("TA", "15m"): [_bar("TA", 15, BASE, "5000", contract="ta2510")],
+        ("TA", "1m"): [
+            _bar(
+                "TA",
+                1,
+                BASE + timedelta(minutes=index),
+                "5000" if index < 20 else "5100",
+                contract="ta2510" if index < 20 else "ta2605",
+            )
+            for index in range(40)
+        ],
+    }
+    runtime = IrRuntime(
+        instance_id="ir-roll-uppercase",
+        ir=ir,
+        plan=plan,
+        bars=bars,
+        instruments={"TA": get_instrument("TA")},
+        initial_capital=Decimal("1000000"),
+        risk_per_trade_pct=Decimal("0.01"),
+        cost_model=cost_model or legacy_cost_model(symbol="TA", exchange="CZCE"),
+    )
+    result = IrBacktestEngine(
+        runtime,
+        bars,
+        roll_book=RollBook(
+            {
+                "TA": [
+                    RollEvent(
+                        symbol="TA",
+                        ts=ROLL_TS,
+                        old_contract="TA2510",
+                        new_contract="TA2605",
+                        old_price=Decimal("5000"),
+                        new_price=Decimal("5100"),
+                        source="l7_l8",
+                        verified=True,
+                    )
+                ]
+            }
+        ),
+        roll_mode="auto",
+    ).run()
+    return runtime, result
+
+
+class TestIrRollUppercaseKey:
+    def test_uppercase_event_key_executes_against_lowercase_bars(self) -> None:
+        """大写事件 key（TA2510）必须命中小写 bar 标签持仓（ta2510）。
+
+        旧码 ``ownership.contract != event.old_contract`` 是原始串比较，
+        事件大写/bar 小写（contract_map 缺失的降级形态，即 parquet 原始
+        标签）整笔换月被误判 CONTRACT_MISMATCH 且不执行。
+        """
+        runtime, result = _run_ir_uppercase_czce()
+        assert len(result.roll_events) == 1
+        event = result.roll_events[0]
+        assert event["status"] == "EXECUTED"
+        assert event["old_contract"] == "TA2510"
+        assert event["new_contract"] == "TA2605"
+        assert event["direction"] == "LONG"
+        # 归属迁移到事件新合约（对外 registry 形态），不残留旧合约标签。
+        assert runtime.ownership["TA"].contract == "TA2605"
+        assert runtime.ownership["TA"].remaining_qty == Decimal("1")
+        assert runtime.trades[-2]["offset"] == "CLOSE"
+        assert runtime.trades[-1]["offset"] == "OPEN"
+        assert runtime.trades[-1]["contract"] == "TA2605"

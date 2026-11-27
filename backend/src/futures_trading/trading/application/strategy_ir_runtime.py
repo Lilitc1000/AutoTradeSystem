@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from decimal import ROUND_FLOOR, Decimal
 
+from ...common.contract_key import contract_key as _contract_key
 from ...common.errors import ValidationError
 from ...common.trading_calendar import trading_day_of
 from ...common.types import ZERO, Price, Quantity
@@ -694,7 +695,11 @@ class IrRuntime:
         if ownership is None or position is None:
             self._roll_events.append(row)
             return
-        if ownership.contract != event.old_contract:
+        # B-2：身份比较必须归一（common.contract_key 单一实现）——事件侧
+        # CZCE 大写(TA2510)、bar/持仓侧是小写身份键(ta2510)（contract_map
+        # 缺失时 bar 保留 parquet 原始标签），原始串相等比较会整笔误判
+        # CONTRACT_MISMATCH 且换月不执行。
+        if _contract_key(ownership.contract) != _contract_key(event.old_contract):
             row["status"] = "CONTRACT_MISMATCH"
             row["blocked_reasons"] = ["OWNERSHIP_INCONSISTENT"]
             self._roll_events.append(row)

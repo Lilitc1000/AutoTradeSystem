@@ -2290,3 +2290,30 @@ class TestLiveRollSeriesShift:
             assert got.adj_factor == want.adj_factor
         assert Decimal(stored[0].adj_factor) == factor
         assert stored[-1].adj_factor == Decimal("1")
+
+    def test_uppercase_event_key_resolves_for_lowercase_symbol(self) -> None:
+        """B-2：实盘平移路径的大写事件 key 判别力。
+
+        事件文件 CZCE key 为大写（``TA``），实例 symbol 是小写（``ta``）：
+        ``RollBook._key_for`` 大小写兜底必须命中，且换月交易日首根 bar
+        触发 ``LiveRollAdjuster`` 平移（与 rb 用例同形状，仅大小写不同）。
+        """
+        event = RollEvent(
+            symbol="TA",
+            ts=datetime(2026, 1, 7, 9, 0),
+            old_contract="TA501",
+            new_contract="TA505",
+            old_price=Decimal("5000"),
+            new_price=Decimal("5048"),
+            verified=True,
+        )
+        book = RollBook({"TA": [event]})
+        events = book.events("ta")  # 实例 symbol 小写，事件文件 key 大写
+        assert len(events) == 1
+        assert events[0].symbol == "TA"
+        adjuster = LiveRollAdjuster("ta", events, mode="difference")
+        adjuster.mark_seeded(trading_day_of(datetime(2026, 1, 6, 9, 1)))
+        pending = adjuster.on_bar_trading_day(
+            trading_day_of(datetime(2026, 1, 7, 9, 0))
+        )
+        assert pending == [(event, {"offset": self.GAP})]
