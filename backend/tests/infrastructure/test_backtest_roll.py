@@ -17,6 +17,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -27,6 +28,7 @@ from futures_trading.trading.application.dtos import Bar, OrderCommand
 from futures_trading.trading.application.roll import (
     RollBook,
     RollEvent,
+    RollVerdict,
     normalize_contracts,
 )
 from futures_trading.trading.application.runner import run_backtest
@@ -37,7 +39,7 @@ from futures_trading.trading.domain.model.order import (
     OrderStatus,
     PriceType,
 )
-from futures_trading.trading.domain.model.signal import Direction
+from futures_trading.trading.domain.model.signal import Direction, Signal
 from futures_trading.trading.domain.model.strategy import StrategyType
 from futures_trading.trading.infrastructure.backtest.backtest_broker import BacktestBroker
 from futures_trading.trading.infrastructure.backtest.engine import (
@@ -819,3 +821,193 @@ class TestRollAdjustSeriesEngine:
         engine = _engine(poisoned, roll_book=_book(self._event()))
         with pytest.raises(ValidationError, match="INV-ADJ-1"):
             engine.run()
+
+
+class _ScriptedSignal(SignalGenerator):
+    """按 ts 脚本产出信号（B-6 裁决分支用；只测管线结论，不测指标）。"""
+
+    def __init__(self, script: dict[datetime, list[Direction]]) -> None:
+        self.script = script
+
+    def on_bar(  # noqa: ANN001 - 测试桩签名与基类一致
+        self,
+        bars,  # noqa: ARG002 - 测试桩不消费历史窗口
+        instance,
+        ts,
+    ):
+        return [
+            Signal(
+                instance_id=instance.instance_id,
+                symbol=SYMBOL,
+                direction=direction,
+                ts=ts,
+            )
+            for direction in self.script.get(ts, [])
+        ]
+
+
+class TestConditionalRollB6:
+    """B-6：换月条件换月——最近一根已收信号 bar 的裁决决定平旧是否开新。"""
+
+    def test_verdict_hold_same_direction_executes_atomically(self) -> None:
+        """裁决=同向持有 → EXECUTED 双腿同根成交（零空窗）。"""
+        events = [_event(DAY1, "rb2501", "rb2505", "3000", "3020")]
+        bars = [
+            *_session(DAY0, ["3000", "3001"]),
+            *_session(DAY1, ["3020"], open_price="3020"),
+        ]
+        engine = _engine(bars, roll_book=_book(*events))
+        _seed(engine, "1", "3000")
+        result = engine.run()
+
+        row = result.roll_events[0]
+        assert row["status"] == "EXECUTED"
+        assert row["verdict_action"] == "HOLD"
+        assert row["verdict_direction"] == "LONG"
+        assert row["verdict_ts"] is not None
+        close_trades = [
+            t for t in result.trades if str(t["order_id"]).startswith("ROLL-C-")
+        ]
+        open_trades = [
+            t for t in result.trades if str(t["order_id"]).startswith("ROLL-O-")
+        ]
+        assert close_trades and open_trades
+        # 零空窗：平旧/开新在同一执行根（bar.ts 相同）成交
+        assert close_trades[0]["ts"] == open_trades[0]["ts"]
+        assert result.risk_events == []
+
+    def test_report_counts_close_only(self) -> None:
+        """报告级 roll_close_only_count 单列；roll_status 三态不变。"""
+        events = [_event(DAY1, "rb2501", "rb2505", "3000", "3020")]
+        bars = [
+            *_session(DAY0, ["3000", "3001", "3002"]),
+            *_session(DAY1, ["3020"], open_price="3020"),
+        ]
+        script = {
+            DAY0 + timedelta(minutes=1): [Direction.LONG],
+            # 换月前最后一根已收信号 bar 反手：平仓挂单在换月执行根开撮合前
+            # 仍未成交 → 换月根读到的裁决是 FLAT → CLOSE_ONLY。
+            DAY0 + timedelta(minutes=3): [Direction.SHORT],
+        }
+
+        def factory(config, market_data, broker, instruments):  # noqa: ANN001
+            engine = BacktestEngine(config, market_data, broker, instruments)
+            # 先开仓（裁决 HOLD），换月前最后一根已收信号 bar 反手（裁决
+            # FLAT，平仓挂单未及成交）→ 换月根 CLOSE_ONLY。
+            engine.generator = _ScriptedSignal(script)  # noqa: SLF001
+            return engine
+
+        with patch(
+            "futures_trading.trading.application.runner.BacktestEngine",
+            side_effect=factory,
+        ):
+            report = run_backtest(
+                _engine(bars, roll_book=_book(*events)).config,
+                {SYMBOL: bars},
+                {SYMBOL: get_instrument(SYMBOL)},
+                run_id="b6-close-only",
+            )
+        assert report.config["roll_close_only_count"] == 1
+        assert report.config["roll_executed_count"] == 0
+        assert report.config["roll_status"] == "APPLIED"
+
+    def test_verdict_missing_fail_closed_close_only(self) -> None:
+        """裁决缺失（恢复持仓/无已收信号 bar）→ CLOSE_ONLY + P1 事件。"""
+        events = [_event(DAY1, "rb2501", "rb2505", "3000", "3020")]
+        bars = [*_session(DAY1, ["3020"], open_price="3020")]
+        engine = _engine(bars, roll_book=_book(*events))
+        _seed(engine, "1", "3000")
+        result = engine.run()
+
+        row = result.roll_events[0]
+        assert row["status"] == "CLOSE_ONLY"
+        assert row["reason"] == "VERDICT_MISSING"
+        assert row["verdict_action"] is None
+        assert row["filled_close_qty"] == "1"
+        assert row["filled_open_qty"] == "0"
+        # 无前一根 bar：平旧价退化为本根 open（basis=0 口径不变）
+        assert row["close_price"] == str(Decimal("3020"))
+        assert not any(
+            str(t["order_id"]).startswith("ROLL-O-") for t in result.trades
+        )
+        assert engine.instance.open_positions() == []
+        codes = [str(e["code"]) for e in result.risk_events]
+        assert "RISK_ROLL_VERDICT_MISSING" in codes
+        missing = next(
+            e for e in result.risk_events if e["code"] == "RISK_ROLL_VERDICT_MISSING"
+        )
+        assert missing["severity"] == "P1"
+        assert "ROLL_CLOSE_ONLY" in codes
+
+    def test_verdict_stale_beyond_three_signal_bars_is_missing(self) -> None:
+        """构造 4 个信号 bar 周期前的陈旧裁决 → 视同缺失走 CLOSE_ONLY。"""
+        events = [_event(DAY1, "rb2501", "rb2505", "3000", "3020")]
+        bars = [*_session(DAY1, ["3020"], open_price="3020")]
+        engine = _engine(bars, roll_book=_book(*events))
+        _seed(engine, "1", "3000")
+        # 直接安装陈旧缓存：计数器已推进 4 个周期（lag=4 > 3）
+        engine._last_verdict[SYMBOL] = RollVerdict(  # noqa: SLF001
+            "HOLD", Direction.LONG, DAY1, 0
+        )
+        engine._verdict_seq[SYMBOL] = 4  # noqa: SLF001
+        result = engine.run()
+
+        row = result.roll_events[0]
+        assert row["status"] == "CLOSE_ONLY"
+        assert row["reason"] == "VERDICT_STALE"
+        assert row["verdict_action"] == "HOLD"
+        assert row["verdict_direction"] == "LONG"
+        codes = [str(e["code"]) for e in result.risk_events]
+        assert "RISK_ROLL_VERDICT_MISSING" in codes
+        # 无开新腿（旧码无条件换月会在此开新 → 本用例必 FAIL）
+        assert not any(
+            str(t["order_id"]).startswith("ROLL-O-") for t in result.trades
+        )
+
+    def test_verdict_exit_signal_closes_only_then_reopens_next_signal(self) -> None:
+        """裁决=平仓（反向信号已收）→ 只平旧，下一信号 bar 以同标签重开。"""
+        events = [_event(DAY1, "rb2501", "rb2505", "3000", "3020")]
+        bars = [
+            *_session(DAY0, ["3000", "3001", "3002"]),
+            *_session(DAY1, ["3020", "3021"], open_price="3020"),
+        ]
+        engine = _engine(bars, roll_book=_book(*events))
+        _seed(engine, "1", "3000")
+        # 换月前最后一根已收信号 bar 产出反向信号 → 裁决 FLAT；
+        # 换月执行根收线后再产出同向信号 → 下一根 bar 重开。
+        engine.generator = _ScriptedSignal(  # noqa: SLF001
+            {
+                # 事件 ts = bar 收盘时刻（bar.ts + 周期）：09:01 收线开仓；
+                # 09:03（换月前最后一根已收信号 bar）反手；换月执行根收线
+                # 后（09:01）再产出同向信号 → 下一根 bar 重开。
+                DAY0 + timedelta(minutes=1): [Direction.LONG],
+                DAY0 + timedelta(minutes=3): [Direction.SHORT],
+                DAY1 + timedelta(minutes=1): [Direction.LONG],
+            }
+        )
+        result = engine.run()
+
+        row = result.roll_events[0]
+        assert row["status"] == "CLOSE_ONLY"
+        assert row["reason"] == "SIGNAL_EXIT"
+        assert row["verdict_action"] == "FLAT"
+        # 平旧价 = 换月前最后一根旧约 bar 收盘（价格口径不变）
+        assert row["close_price"] == str(Decimal("3002"))
+        assert row["filled_open_qty"] == "0"
+        assert not any(
+            str(t["order_id"]).startswith("ROLL-O-") for t in result.trades
+        )
+        codes = [str(e["code"]) for e in result.risk_events]
+        assert "RISK_ROLL_VERDICT_MISSING" not in codes
+        assert "ROLL_CLOSE_ONLY" in codes
+        # 下一信号 bar 重开且合约正确（归一后单标签）
+        assert [p.contract for p in engine.instance.open_positions()] == [LABEL]
+        assert [p.direction for p in engine.instance.open_positions()] == [
+            Direction.LONG
+        ]
+        reopen = [
+            t
+            for t in result.trades
+            if t["offset"] == "OPEN" and t["ts"] >= DAY1 + timedelta(minutes=1)
+        ]
+        assert reopen and reopen[0]["contract"] == LABEL

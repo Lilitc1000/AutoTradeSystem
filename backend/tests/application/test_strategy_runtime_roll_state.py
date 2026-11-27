@@ -15,7 +15,11 @@ from pathlib import Path
 from futures_trading.common.instrument_registry import get_instrument
 from futures_trading.common.types import Price, Quantity
 from futures_trading.trading.application.dtos import Bar
-from futures_trading.trading.application.roll import RollBook, RollEvent
+from futures_trading.trading.application.roll import (
+    RollBook,
+    RollEvent,
+    RollVerdict,
+)
 from futures_trading.trading.application.strategy_backtest import (
     MultiPeriodBacktestConfig,
     MultiPeriodBacktestEngine,
@@ -190,19 +194,35 @@ def _roll_event(
     )
 
 
+def _hold_verdict(
+    runtime: StrategyRuntime, symbol: str, direction: Direction = Direction.LONG
+) -> None:
+    """B-6：预置「最近信号 bar 同向持有」裁决，让 roll 走 EXECUTED 双腿分支。
+
+    本文件测的是 B-4 状态刷新（两分支共享），预置裁决只为复现正常回测里
+    「信号 bar 已更新缓存」的前置状态；缺失/超时分支由 B-6 新用例覆盖。
+    """
+    seq = runtime._verdict_seq.get(symbol, 0)  # noqa: SLF001
+    runtime._last_verdict[symbol] = RollVerdict(  # noqa: SLF001
+        "HOLD", direction, TS, seq
+    )
+
+
 class TestRollStateSync:
     def test_roll_position_refreshes_all_five_state_items(self) -> None:
         runtime = _runtime()
         _open(runtime, "rb", "rb2501", "3280")
+        _hold_verdict(runtime, "rb")
         # 换月前的活价：symbol 键=上一根旧合约收盘，旧合约键=同一价位。
         runtime._last_prices["rb"] = Price(Decimal("3280"))  # noqa: SLF001
         runtime._last_prices["rb2501"] = Price(Decimal("3280"))  # noqa: SLF001
 
-        handled = runtime.roll_position(
+        roll_result = runtime.roll_position(
             _roll_event("rb", "rb2501", "rb2505", "3270", "3330")
         )
 
-        assert handled == 1
+        assert roll_result.handled == 1
+        assert roll_result.close_only is False
         # ① 品种合约指向新合约
         assert runtime.instruments["rb"].contract == "rb2505"
         # ② pipeline 与 instruments 是同一对象（禁止分叉）
@@ -225,12 +245,13 @@ class TestRollStateSync:
     def test_roll_position_normalizes_uppercase_contract_keys(self) -> None:
         runtime = _runtime()
         _open(runtime, "rb", "RB2501", "3280")
+        _hold_verdict(runtime, "rb")
         runtime._last_prices["rb"] = Price(Decimal("3280"))  # noqa: SLF001
         runtime._last_prices["rb2501"] = Price(Decimal("3280"))  # noqa: SLF001
 
         assert runtime.roll_position(
             _roll_event("rb", "RB2501", "RB2505", "3270", "3330")
-        ) == 1
+        ).handled == 1
 
         # 键统一小写：不得出现 RB2505/rb2505 双键
         assert "RB2505" not in runtime._last_prices  # noqa: SLF001
@@ -241,11 +262,12 @@ class TestRollStateSync:
     def test_czce_lowercase_contract_reverse_lookup_returns_upper_symbol(self) -> None:
         runtime = _runtime("TA", exchange="CZCE")
         _open(runtime, "TA", "ta2610", "5000", quantity="5")
+        _hold_verdict(runtime, "TA")
         assert runtime._symbol_of("ta2610") == "TA"
 
         assert runtime.roll_position(
             _roll_event("TA", "ta2610", "ta2701", "5000", "5050")
-        ) == 1
+        ).handled == 1
 
         # 剥数字兜底会得到 "ta"≠"TA"：必须靠 _contract_symbols 命中
         assert runtime._symbol_of("ta2701") == "TA"
@@ -258,6 +280,7 @@ class TestRollStateSync:
     def test_roll_equity_matches_symbol_valuation_without_jump(self) -> None:
         runtime = _runtime()
         _open(runtime, "rb", "rb2501", "3270")
+        _hold_verdict(runtime, "rb")
         runtime._last_prices["rb"] = Price(Decimal("3270"))  # noqa: SLF001
         runtime._last_prices["rb2501"] = Price(Decimal("3270"))  # noqa: SLF001
         before = Decimal(runtime.equity)
@@ -457,10 +480,11 @@ class TestCzceRollEndToEnd:
     def test_czce_roll_event_matches_lowercase_position(self) -> None:
         runtime = _runtime("TA", exchange="CZCE")
         _open(runtime, "TA", "ta2610", "5000", quantity="5")
+        _hold_verdict(runtime, "TA")
         # roll_position 的匹配必须归一：事件大写 TA2610 命中持仓小写 ta2610。
         assert runtime.roll_position(
             _roll_event("TA", "TA2610", "TA2701", "5000", "5050")
-        ) == 1
+        ).handled == 1
         assert runtime.instruments["TA"].contract.lower() == "ta2701"
         position = runtime.position("TA")
         assert position is not None
@@ -573,11 +597,14 @@ class TestOtherRuntimesKeepNoContractPriceCache:
     def test_roll_leaves_no_stale_old_contract_key_and_registry_form(self) -> None:
         runtime = _runtime("TA", exchange="CZCE")
         _open(runtime, "TA", "ta501", "4812", quantity="2")
+        _hold_verdict(runtime, "TA")
         runtime._last_prices["TA"] = Price(Decimal("4812"))  # noqa: SLF001
         runtime._last_prices["ta501"] = Price(Decimal("4812"))  # noqa: SLF001
 
         assert (
-            runtime.roll_position(_roll_event("TA", "TA501", "TA505", "4812", "4910"))
+            runtime.roll_position(
+                _roll_event("TA", "TA501", "TA505", "4812", "4910")
+            ).handled
             == 1
         )
 
@@ -608,3 +635,106 @@ class TestOtherRuntimesKeepNoContractPriceCache:
         # IR/live 的活价缓存只按 symbol：出现合约键就会在换月后留下旧价。
         assert set(ir_runtime._last_prices) == {"rb"}  # noqa: SLF001
         assert ir_runtime._last_prices["rb"] == Decimal("3300")  # noqa: SLF001
+
+
+class TestRollVerdictCloseOnlyB6:
+    """B-6：roll_position 的裁决分支（缺失/超时/反向 fail-closed 只平旧）。"""
+
+    def test_verdict_missing_fails_closed_close_only(self) -> None:
+        """裁决缺失（恢复持仓无信号 bar 结论）→ CLOSE_ONLY + P1，不留旧仓。"""
+        runtime = _runtime()
+        _open(runtime, "rb", "rb2501", "3280")
+        runtime._last_prices["rb"] = Price(Decimal("3280"))  # noqa: SLF001
+        runtime._last_prices["rb2501"] = Price(Decimal("3280"))  # noqa: SLF001
+
+        result = runtime.roll_position(
+            _roll_event("rb", "rb2501", "rb2505", "3270", "3330")
+        )
+
+        assert result.handled == 1
+        assert result.close_only is True
+        assert result.reason == "VERDICT_MISSING"
+        assert result.verdict_action is None
+        # 旧合约平掉、不留残留；无开新腿成交
+        assert runtime.instance.open_positions() == []
+        assert runtime.broker is not None
+        assert not any(
+            trade["contract"] == "rb2505" for trade in runtime.broker.trade_log
+        )
+        # B-4 五项状态仍完整刷新到新主力（instruments 归属更新，供后续信号 bar 解析）
+        assert runtime.instruments["rb"].contract == "rb2505"
+        assert runtime.pipeline._instruments["rb"] is runtime.instruments["rb"]  # noqa: SLF001
+        assert runtime._contract_symbols["rb2505"] == "rb"  # noqa: SLF001
+        assert runtime._last_prices["rb2505"] == Price(Decimal("3330"))  # noqa: SLF001
+        assert "rb2501" not in runtime._last_prices  # noqa: SLF001
+        rules = [str(obs["rule"]) for obs in runtime.observations]
+        assert "ROLL_CLOSE_ONLY" in rules
+        missing = next(
+            obs
+            for obs in runtime.observations
+            if obs["rule"] == "RISK_ROLL_VERDICT_MISSING"
+        )
+        assert missing["severity"] == "P1"
+
+    def test_verdict_stale_beyond_three_signal_bars_is_missing(self) -> None:
+        """构造 4 个信号 bar 周期前的陈旧裁决 → 视同缺失走 CLOSE_ONLY。"""
+        runtime = _runtime()
+        _open(runtime, "rb", "rb2501", "3280")
+        runtime._verdict_seq["rb"] = 4  # noqa: SLF001
+        runtime._last_verdict["rb"] = RollVerdict(  # noqa: SLF001
+            "HOLD", Direction.LONG, TS, 0
+        )
+
+        result = runtime.roll_position(
+            _roll_event("rb", "rb2501", "rb2505", "3270", "3330")
+        )
+
+        assert result.close_only is True
+        assert result.reason == "VERDICT_STALE"
+        assert result.verdict_action == "HOLD"
+        assert runtime.instance.open_positions() == []
+        rules = [str(obs["rule"]) for obs in runtime.observations]
+        assert "RISK_ROLL_VERDICT_MISSING" in rules
+
+    def test_verdict_within_three_signal_bars_is_fresh(self) -> None:
+        """lag = 3（≤ 阈值）仍算新鲜：同向持有 → 正常双腿换月。"""
+        runtime = _runtime()
+        _open(runtime, "rb", "rb2501", "3280")
+        runtime._verdict_seq["rb"] = 3  # noqa: SLF001
+        runtime._last_verdict["rb"] = RollVerdict(  # noqa: SLF001
+            "HOLD", Direction.LONG, TS, 0
+        )
+
+        result = runtime.roll_position(
+            _roll_event("rb", "rb2501", "rb2505", "3270", "3330")
+        )
+
+        assert result.handled == 1
+        assert result.close_only is False
+        assert [p.contract for p in runtime.instance.open_positions()] == ["rb2505"]
+
+    def test_verdict_opposite_direction_closes_only(self) -> None:
+        """裁决=反向持有（策略要做空）→ 只平旧，不开新腿。"""
+        runtime = _runtime()
+        _open(runtime, "rb", "rb2501", "3280")
+        runtime._last_verdict["rb"] = RollVerdict(  # noqa: SLF001
+            "HOLD", Direction.SHORT, TS, runtime._verdict_seq.get("rb", 0)  # noqa: SLF001
+        )
+
+        result = runtime.roll_position(
+            _roll_event("rb", "rb2501", "rb2505", "3270", "3330")
+        )
+
+        assert result.handled == 1
+        assert result.close_only is True
+        assert result.reason == "SIGNAL_EXIT"
+        assert result.verdict_direction == "SHORT"
+        assert runtime.instance.open_positions() == []
+        assert runtime.broker is not None
+        assert not any(
+            trade["contract"] == "rb2505" for trade in runtime.broker.trade_log
+        )
+        # 反向不是缺失：不写 P1
+        assert "RISK_ROLL_VERDICT_MISSING" not in [
+            str(obs["rule"]) for obs in runtime.observations
+        ]

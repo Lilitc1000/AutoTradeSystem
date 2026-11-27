@@ -143,7 +143,8 @@ class MultiPeriodBacktestEngine:
                 event = roll_events[roll_index]
                 broker = self.runtime.broker
                 trades_before = len(broker.trade_log) if broker is not None else 0
-                handled = self.runtime.roll_position(event)
+                roll_result = self.runtime.roll_position(event)
+                handled = roll_result.handled
                 # P1-1：``qty`` 与内置引擎同口径 = **手数**（不是仓位桶数）。
                 # roll_position 返回的是处理过的持仓桶数，报告需要实际平掉的
                 # 手数，否则 1 个 10 手桶会被写成 1。
@@ -161,6 +162,14 @@ class MultiPeriodBacktestEngine:
                 )
                 # CODE 侧同样记录实际执行结果，报告才能给出 roll_executed_count，
                 # 不能把“事件存在”当成“已换月”（空仓跳过必须可区分）。
+                # B-6：CLOSE_ONLY 分支——平旧腿是真实成交（平仓手数照记），
+                # 未完成完整换月不计入 roll_executed_count；裁决快照随行落盘。
+                if handled and roll_result.close_only:
+                    row_status = "CLOSE_ONLY"
+                elif handled:
+                    row_status = "EXECUTED"
+                else:
+                    row_status = "SKIPPED_NO_POSITION"
                 result.roll_events.append(
                     {
                         "symbol": event.symbol,
@@ -169,8 +178,12 @@ class MultiPeriodBacktestEngine:
                         "new_contract": event.new_contract,
                         "old_price": str(event.old_price),
                         "new_price": str(event.new_price),
-                        "status": "EXECUTED" if handled else "SKIPPED_NO_POSITION",
+                        "status": row_status,
                         "qty": int(roll_qty),
+                        "reason": roll_result.reason or None,
+                        "verdict_action": roll_result.verdict_action,
+                        "verdict_direction": roll_result.verdict_direction,
+                        "verdict_ts": roll_result.verdict_ts,
                     }
                 )
                 if self.roll_pause_bars:
@@ -228,6 +241,10 @@ def build_strategy_report(
     roll_executed_count = sum(
         1 for row in result.roll_events if str(row.get("status")) == "EXECUTED"
     )
+    # B-6：只平旧（CLOSE_ONLY）不计入 roll_executed_count，单列计数。
+    roll_close_only_count = sum(
+        1 for row in result.roll_events if str(row.get("status")) == "CLOSE_ONLY"
+    )
     # P1-2：报告逐事件补 ``status``（与内置 runner 同口径：EXECUTED /
     # SKIPPED_NO_POSITION / SKIPPED_NO_BAR）。config.roll_events 是输入事件
     # （含区间内未触发/空仓），result.roll_events 才是运行期实际结果；按
@@ -259,6 +276,11 @@ def build_strategy_report(
         else:
             row["status"] = str(matched.get("status") or "SKIPPED_NO_POSITION")
             row["qty"] = matched.get("qty", 0)
+            # B-6：CLOSE_ONLY 分支原因与裁决快照（归因可审计）。
+            row["reason"] = matched.get("reason")
+            row["verdict_action"] = matched.get("verdict_action")
+            row["verdict_direction"] = matched.get("verdict_direction")
+            row["verdict_ts"] = matched.get("verdict_ts")
         roll_events_report.append(row)
     return BacktestReport(
         run_id=run_id,
@@ -286,6 +308,7 @@ def build_strategy_report(
             # roll_executed_count 才反映运行期真正成交的数量。
             "roll_events": roll_events_report,
             "roll_executed_count": roll_executed_count,
+            "roll_close_only_count": roll_close_only_count,
             "initial_capital": str(initial_capital),
             "risk_per_trade_pct": str(risk_per_trade_pct),
             "engine_version": "m4-d",

@@ -138,6 +138,11 @@ def run_backtest(
     roll_executed = sum(
         1 for event in result.roll_events if event.get("status") == "EXECUTED"
     )
+    # B-6：只平旧（CLOSE_ONLY）不计入 roll_executed_count，单列计数供归因
+    # （平旧腿是真实成交，手续费已进 roll_cost；开新未发生）。
+    roll_close_only = sum(
+        1 for event in result.roll_events if event.get("status") == "CLOSE_ONLY"
+    )
     # 只汇总实际执行事件的 basis（= 实际开新价 − 实际平旧价），仅展示核对；
     # 口径：主连回测含换月基差（basis）损益——由真实平/开进 PnL，
     # 不另设价差成本项，roll_cost 只含两腿手续费。
@@ -185,6 +190,7 @@ def run_backtest(
             "roll_events": [dict(row) for row in result.roll_events],
             "roll_count": roll_count,
             "roll_executed_count": roll_executed,
+            "roll_close_only_count": roll_close_only,
             "roll_applicable": has_roll_data,
             "roll_status": roll_status,
             "roll_reason": roll_reason,

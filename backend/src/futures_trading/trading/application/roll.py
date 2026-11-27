@@ -21,8 +21,14 @@ from ...common.contract_key import is_month_contract as _is_month_contract
 from ...common.errors import ValidationError
 from ...common.trading_calendar import TradingCalendarError, trading_day_of
 from ...common.types import Price
+from ..domain.model.signal import Direction
 from ..infrastructure.contract_chain import MainContractMap
 from .dtos import Bar
+
+# B-6：裁决时效——最近裁决距今超过 3 个信号 bar 周期（按品种信号 bar 计数）
+# 视同缺失，fail-closed 走 CLOSE_ONLY + P1 风险事件。计数口径天然容忍节假
+# 日与夜盘/日盘会话间断（无 bar 就不推进），且随策略周期自适应。
+ROLL_VERDICT_MAX_LAG = 3
 
 
 @dataclass(frozen=True)
@@ -59,6 +65,23 @@ class RollEvent:
             )
         except (KeyError, ValueError, ArithmeticError) as exc:
             raise ValidationError(f"换月事件格式错误 {symbol}: {exc}") from exc
+
+
+@dataclass(frozen=True)
+class RollVerdict:
+    """最近一根已收信号 bar 的裁决快照（B-6，只读缓存，不重算不重放）。
+
+    ``action``：HOLD（策略维持持仓，``direction`` 即持仓方向）/ FLAT
+    （空仓或本根产出平仓结论）。``seq`` 是该品种「已收信号 bar」计数器
+    在产生本裁决时的取值，换月执行根用它判定时效（超过
+    ``ROLL_VERDICT_MAX_LAG`` 个信号 bar 周期视同缺失）。缓存只承载方向/
+    动作结论，不含任何价格字段——与复权口径（B-1）零换算。
+    """
+
+    action: str  # HOLD / FLAT
+    direction: Direction | None = None
+    ts: datetime | None = None  # 产生该裁决的信号 bar 收盘时刻
+    seq: int = 0
 
 
 def normalize_contracts(bars_by_symbol: dict[str, list[Bar]]) -> dict[str, list[Bar]]:

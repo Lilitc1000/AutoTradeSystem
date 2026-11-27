@@ -53,7 +53,7 @@ from ..infrastructure.backtest.backtest_broker import BacktestBroker
 from ..infrastructure.messaging.bus_order_port import BusOrderPort
 from ..infrastructure.trading_sessions import is_tradable
 from .projections import trading_day_start
-from .roll import RollEvent
+from .roll import ROLL_VERDICT_MAX_LAG, RollEvent, RollVerdict
 from .signal_pipeline import SignalOutcome, SignalPipeline
 
 HISTORY_LIMIT = 5000
@@ -106,6 +106,28 @@ RISK_PENDING_DRAINING_OPEN = "PENDING_DRAINING_OPEN"
 # B-4（设计 §3）：换月后旧合约仍有活仓时旧价不得删除（删了 equity 会静默漏算），
 # 必须留风险事件暴露「该腿未换」。
 RISK_ROLL_OLD_PRICE_RETAINED = "ROLL_OLD_PRICE_RETAINED"
+# B-6：换月裁决缺失/超时（>3 个信号 bar 周期）——fail-closed 只平旧不开新，
+# 禁止臆测 HOLD（P1 风险事件）。
+RISK_ROLL_VERDICT_MISSING = "RISK_ROLL_VERDICT_MISSING"
+# B-6：CLOSE_ONLY 留痕（INFO，平旧腿是真实成交，含裁决快照）。
+ROLL_CLOSE_ONLY_EVENT = "ROLL_CLOSE_ONLY"
+
+
+@dataclass(frozen=True)
+class RollPositionResult:
+    """roll_position 结果（B-6）：分支与裁决快照，供事件行映射与报告归因。
+
+    ``handled`` 是处理过的持仓桶数（与旧 int 返回值同义）；``close_only``
+    表示本轮只平旧不开新（status=CLOSE_ONLY，不计入 roll_executed_count）；
+    ``reason`` 区分 SIGNAL_EXIT / VERDICT_MISSING / VERDICT_STALE。
+    """
+
+    handled: int = 0
+    close_only: bool = False
+    reason: str = ""
+    verdict_action: str | None = None
+    verdict_direction: str | None = None
+    verdict_ts: str | None = None
 
 
 def _is_close_intent(value: Any) -> bool:
@@ -463,6 +485,11 @@ class StrategyRuntime:
         self._trade_id_queue: deque[str] = deque(maxlen=5000)
         self._last_prices: dict[str, Price] = {}
         self._contract_symbols: dict[str, str] = {}
+        # B-6：换月裁决缓存（最近一根已收信号 bar 的结论，只读不重算）。
+        # 实例状态：恢复持仓（restore_positions）时初始化为缺失——换月走
+        # fail-closed CLOSE_ONLY + P1，禁止臆测 HOLD。
+        self._verdict_seq: dict[str, int] = {}
+        self._last_verdict: dict[str, RollVerdict] = {}
         self.risk_per_trade_pct = Decimal(risk_per_trade_pct)
         self.stop_multiplier = Decimal(stop_multiplier)
         # 仅回测多周期引擎使用：信号周期之外，用独立执行周期撮合。
@@ -647,17 +674,67 @@ class StrategyRuntime:
         self._append(bar)
         # 回测多周期由引擎在下一根 open 撮合，不进入实盘 PENDING 语义。
         outcomes = self._call_strategy(bar, park_untradable=False)
+        # B-6：on_signal_bar 后更新换月裁决缓存（不重放 on_bar、只读既有
+        # 结论，INV-B6-2）；恢复路径走 _call_strategy 直调，不经过此处，
+        # 恢复持仓的裁决保持缺失 → fail-closed。
+        self._update_roll_verdict(bar, outcomes)
         self.last_bar_ts = bar.ts
         return outcomes
 
-    def roll_position(self, event: RollEvent) -> int:
-        """按换月事件平旧开新（仅 BACKTEST/BacktestBroker）。
+    def _update_roll_verdict(
+        self, bar: Bar, outcomes: list[SignalOutcome]
+    ) -> None:
+        """B-6：按本根已收信号 bar 的结论更新该品种裁决缓存。
+
+        推导与内置 engine 同构：EXECUTED 平仓（信号方向与持仓反向）→ FLAT；
+        EXECUTED 开仓 → HOLD(信号方向)；无 EXECUTED 回退持仓——有仓
+        HOLD(持仓方向)，空仓 FLAT。缓存只存动作/方向/时点，无价格字段。
+        """
+        symbol = bar.symbol
+        seq = self._verdict_seq.get(symbol, 0) + 1
+        self._verdict_seq[symbol] = seq
+        ts = bar.ts + timedelta(minutes=bar.interval_minutes)
+        executed = [
+            outcome for outcome in outcomes if outcome.status == "EXECUTED"
+        ]
+        if executed:
+            last = executed[-1]
+            position = self._symbol_position(symbol)
+            if position is not None and position.direction is not last.signal.direction:
+                self._last_verdict[symbol] = RollVerdict("FLAT", None, ts, seq)
+                return
+            self._last_verdict[symbol] = RollVerdict(
+                "HOLD", last.signal.direction, ts, seq
+            )
+            return
+        position = self._symbol_position(symbol)
+        if position is not None:
+            self._last_verdict[symbol] = RollVerdict(
+                "HOLD", position.direction, ts, seq
+            )
+            return
+        self._last_verdict[symbol] = RollVerdict("FLAT", None, ts, seq)
+
+    def _symbol_position(self, symbol: str) -> Position | None:
+        """该品种当前的实例持仓（合约归属按 is_contract_of 判定，取第一个）。"""
+        for position in self.instance.open_positions():
+            if is_contract_of(symbol, position.contract):
+                return position
+        return None
+
+    def roll_position(self, event: RollEvent) -> RollPositionResult:
+        """按换月事件条件换月（仅 BACKTEST/BacktestBroker）。
 
         event: RollEvent（避免 application 反向依赖 roll 类型时用鸭子类型）。
-        返回处理的持仓数量。
+
+        B-6：先读最近一根已收信号 bar 的裁决缓存——HOLD 且与持仓同向 →
+        平旧开新（原子换月，零空窗）；平仓/反向/裁决缺失/超时 → 只平旧
+        （CLOSE_ONLY），等下一信号 bar 重开，本轮不再重试开新。恢复持仓
+        场景裁决缺失 → fail-closed + P1 风险事件。实盘 RollExecutor 不经
+        此路径，保持无条件移仓（设计 §Q4）。
         """
         if self.broker is None or self.external_fills:
-            return 0
+            return RollPositionResult()
         symbol = event.symbol
         old_contract = event.old_contract
         new_contract = event.new_contract
@@ -675,7 +752,17 @@ class StrategyRuntime:
             raise StrategyRuntimeError(
                 f"换月目标合约无法解析品种元数据 {symbol} {new_contract}: {exc}"
             ) from exc
+        # B-6：换月前问一次裁决（缺失/超时 fail-closed，INV-B6-3）。
+        verdict = self._last_verdict.get(symbol)
+        lag = (
+            self._verdict_seq.get(symbol, 0) - verdict.seq
+            if verdict is not None
+            else 0
+        )
         handled = 0
+        close_only = False
+        reason = ""
+        missing_recorded = False
         old_key = _contract_key(old_contract)
         new_key = _contract_key(new_contract)
         self.broker.cancel_pending(symbol)
@@ -687,6 +774,17 @@ class StrategyRuntime:
                 symbol, position.contract
             ):
                 continue
+            branch_close_only = True
+            branch_reason = "VERDICT_MISSING"
+            if verdict is None:
+                pass
+            elif lag > ROLL_VERDICT_MAX_LAG:
+                branch_reason = "VERDICT_STALE"
+            elif verdict.action == "HOLD" and verdict.direction is position.direction:
+                branch_close_only = False
+                branch_reason = ""
+            else:
+                branch_reason = "SIGNAL_EXIT"
             qty = position.quantity
             stamp = f"{symbol}-{ts.strftime('%Y%m%d%H%M')}"
             close_order = Order(
@@ -701,7 +799,9 @@ class StrategyRuntime:
                 price_type=PriceType.LIMIT,
                 limit_price=old_price,
             )
-            open_order = Order(
+            # CLOSE_ONLY 不开新腿：价格口径不变（平旧 = 事件旧价），等下一
+            # 信号 bar 以新合约重开；本轮换月不再重试开新。
+            open_order = None if branch_close_only else Order(
                 order_id=f"{ROLL_OPEN_ORDER_PREFIX}{stamp}",
                 idempotency_key=f"roll-open:{stamp}",
                 instance_id=self.instance_id,
@@ -715,21 +815,98 @@ class StrategyRuntime:
                 limit_price=new_price,
             )
             self.broker.force_fill(close_order, qty, old_price, ts)
-            self.broker.force_fill(open_order, qty, new_price, ts)
-            self._apply_fills([close_order, open_order])
-            self.log(
-                f"换月 {old_contract}->{new_contract} qty={qty} "
-                f"old={old_price} new={new_price} gap={new_price - old_price}",
-                "WARNING",
-                ts,
+            if open_order is not None:
+                self.broker.force_fill(open_order, qty, new_price, ts)
+            self._apply_fills(
+                [close_order] if open_order is None else [close_order, open_order]
             )
+            if branch_close_only:
+                snapshot = (
+                    f"verdict={verdict.action if verdict else None}/"
+                    f"{verdict.direction.value if verdict and verdict.direction else None}/"
+                    f"{verdict.ts.isoformat() if verdict and verdict.ts else None}"
+                )
+                self.log(
+                    f"换月只平旧 {old_contract}->{new_contract} qty={qty} "
+                    f"reason={branch_reason} old={old_price} {snapshot}",
+                    "WARNING",
+                    ts,
+                )
+                self.observations.append(
+                    {
+                        "rule": ROLL_CLOSE_ONLY_EVENT,
+                        "severity": "INFO",
+                        "detail": {
+                            "symbol": symbol,
+                            "old_contract": old_contract,
+                            "new_contract": new_contract,
+                            "reason": branch_reason,
+                            "verdict_action": verdict.action if verdict else None,
+                            "verdict_direction": (
+                                verdict.direction.value
+                                if verdict and verdict.direction
+                                else None
+                            ),
+                            "verdict_ts": (
+                                verdict.ts.isoformat()
+                                if verdict and verdict.ts
+                                else None
+                            ),
+                            "ts": ts.isoformat(),
+                        },
+                    }
+                )
+                if (
+                    (verdict is None or lag > ROLL_VERDICT_MAX_LAG)
+                    and not missing_recorded
+                ):
+                    missing_recorded = True
+                    self.observations.append(
+                        {
+                            "rule": RISK_ROLL_VERDICT_MISSING,
+                            "severity": "P1",
+                            "detail": {
+                                "symbol": symbol,
+                                "old_contract": old_contract,
+                                "new_contract": new_contract,
+                                "reason": branch_reason,
+                                "ts": ts.isoformat(),
+                            },
+                        }
+                    )
+            else:
+                self.log(
+                    f"换月 {old_contract}->{new_contract} qty={qty} "
+                    f"old={old_price} new={new_price} gap={new_price - old_price}",
+                    "WARNING",
+                    ts,
+                )
             handled += 1
+            close_only = close_only or branch_close_only
+            reason = branch_reason or reason
         if handled:
             # 状态迁移只在一个点写一次：多持仓（异常场景）也不允许半更新。
+            # CLOSE_ONLY 同样完整刷新 B-4 五项状态——旧合约平掉后 instruments
+            # 的合约归属仍更新为新主力，供后续信号 bar 解析新合约。
             self._apply_roll_state(symbol, old_contract, new_contract, new_price, ts)
         self.portfolio.equity = self.broker.equity(self._last_prices)
         self.portfolio.update_peak()
-        return handled
+        return RollPositionResult(
+            handled=handled,
+            close_only=close_only,
+            reason=reason,
+            verdict_action=verdict.action if verdict else None,
+            verdict_direction=(
+                verdict.direction.value
+                if verdict is not None and verdict.direction is not None
+                else None
+            ),
+            verdict_ts=(
+                verdict.ts.isoformat()
+                if verdict is not None and verdict.ts is not None
+                else None
+            ),
+        )
 
     def _sync_instrument(self, symbol: str, contract: str) -> Instrument:
         """把品种元数据指向指定合约（instruments 与 pipeline 共用同一对象）。

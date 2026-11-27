@@ -17,7 +17,10 @@ from futures_trading.trading.application.backtest_service import BacktestJobSpec
 from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.application.roll import RollEvent
 from futures_trading.trading.application.runner import BacktestReport
-from futures_trading.trading.application.strategy_runtime import StrategyRuntime
+from futures_trading.trading.application.strategy_runtime import (
+    RollPositionResult,
+    StrategyRuntime,
+)
 from futures_trading.trading.infrastructure.backtest import backtest_store
 from futures_trading.trading.infrastructure.parquet_store import df_to_bars
 from tests.support.cost import legacy_cost_model
@@ -255,9 +258,13 @@ class Demo(Strategy):
         monkeypatch.setattr(backtest_service, "load_contract_map", lambda: None)
         seen: list[datetime] = []
 
-        def spy_roll_position(_self: StrategyRuntime, event: RollEvent) -> int:
+        def spy_roll_position(
+            _self: StrategyRuntime, event: RollEvent
+        ) -> RollPositionResult:
+            # B-6：roll_position 返回结果对象；spy 只观测调用时点，返回
+            # handled=0（空仓跳过语义）即可，不进入任何成交分支。
             seen.append(event.ts)
-            return 0
+            return RollPositionResult()
 
         monkeypatch.setattr(StrategyRuntime, "roll_position", spy_roll_position)
         raw: dict[str, object] = {

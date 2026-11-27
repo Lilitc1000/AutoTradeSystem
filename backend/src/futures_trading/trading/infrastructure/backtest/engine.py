@@ -20,14 +20,14 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from ....common.errors import ValidationError
 from ....common.trading_calendar import trading_day_of
 from ....common.types import ZERO, Money, Price, Quantity
 from ...application.dtos import Bar
-from ...application.roll import RollBook, RollEvent
+from ...application.roll import ROLL_VERDICT_MAX_LAG, RollBook, RollEvent, RollVerdict
 from ...application.signal_pipeline import SignalOutcome, SignalPipeline
 from ...application.strategy import SignalGenerator, make_generator
 from ...domain.model.instrument import (
@@ -127,6 +127,9 @@ class _PendingRoll:
     open_seen: dict[str, Decimal] = field(default_factory=dict)
     close_notional: Decimal = Decimal("0")
     open_notional: Decimal = Decimal("0")
+    # B-6：CLOSE_ONLY 分支只平旧不开新——成交回填完成时行级 status 记
+    # CLOSE_ONLY（平旧腿是真实成交），不计入 roll_executed_count。
+    close_only: bool = False
 
 
 class BacktestEngine:
@@ -166,6 +169,14 @@ class BacktestEngine:
         # 的交易日，用于识别“当日首根”；事件交易日按交易历换算并缓存。
         self._bar_trading_day: dict[str, date] = {}
         self._event_trading_day: dict[tuple[str, datetime], date] = {}
+
+        # B-6：换月裁决缓存（最近一根已收信号 bar 的结论，只读不重算）。
+        # _verdict_seq 按品种记录已收信号 bar 计数，换月执行根用它判定
+        # 裁决时效（> ROLL_VERDICT_MAX_LAG 视同缺失，fail-closed）。
+        self._verdict_seq: dict[str, int] = {
+            symbol: 0 for symbol in market_data.symbols
+        }
+        self._last_verdict: dict[str, RollVerdict] = {}
 
         # 路 A：adj 序列增量平移状态。offset/factor 只按「事件交易日 > bar
         # 交易日」扣减（Q5 交易日口径，与 roll.adjust_bars 逐位一致）；
@@ -309,6 +320,7 @@ class BacktestEngine:
                 history_adj, self.instance, ts, bars_now,
                 adj_mode=self.config.roll_adjust,
             )
+            step_outcomes: list[SignalOutcome] = []
 
             # 5. 信号管线（组合预检 → 仓位 → 风控 → 报单；订单进入 pending）
             # sizing ATR 吃 **raw** history（真实点数）：止损距离直入手数公式，
@@ -325,7 +337,13 @@ class BacktestEngine:
                     atr=atr,
                     price_type=self.config.execution_price_type,
                 )
+                step_outcomes.append(outcome)
                 result.outcomes.append(outcome)
+
+            # 5.5 B-6：信号处理步后更新换月裁决缓存（最近一根已收信号 bar
+            # 的结论）。换月执行根（下一事件的 step 2）只读这里写下的结论，
+            # 自身不参与信号计算——无未来函数（INV-B6-1）。
+            self._update_verdicts(bars_now, step_outcomes)
 
             # 6. 记账（持仓按最新价 mark-to-market；pending 订单未成交不计）
             equity = self.broker.equity(last_prices)
@@ -409,6 +427,52 @@ class BacktestEngine:
         for position in self.instance.positions.values():
             position.roll_new_year()
         self.broker.roll_positions_to_new_day()
+
+    def _update_verdicts(
+        self, bars_now: dict[str, Bar], outcomes: list[SignalOutcome]
+    ) -> None:
+        """B-6：每根已收信号 bar 后按品种更新裁决缓存（INV-B6-2 只读既有结论）。
+
+        推导规则（与 CODE 内核 strategy_runtime 同构）：本根产出 EXECUTED
+        平仓（信号方向与持仓反向）→ FLAT；EXECUTED 开仓 → HOLD(信号方向)；
+        无 EXECUTED 时回退当前持仓——有仓 HOLD(持仓方向)，空仓 FLAT。
+        """
+        by_symbol: dict[str, list[SignalOutcome]] = {}
+        for outcome in outcomes:
+            by_symbol.setdefault(outcome.signal.symbol, []).append(outcome)
+        for symbol, bar in bars_now.items():
+            self._verdict_seq[symbol] = self._verdict_seq.get(symbol, 0) + 1
+            self._last_verdict[symbol] = self._derive_verdict(
+                symbol,
+                bar.ts + timedelta(minutes=bar.interval_minutes),
+                by_symbol.get(symbol, []),
+            )
+
+    def _derive_verdict(
+        self, symbol: str, ts: datetime, outcomes: list[SignalOutcome]
+    ) -> RollVerdict:
+        seq = self._verdict_seq.get(symbol, 0)
+        executed = [
+            outcome for outcome in outcomes if outcome.status == "EXECUTED"
+        ]
+        if executed:
+            last = executed[-1]
+            position = self._symbol_position(symbol)
+            if position is not None and position.direction is not last.signal.direction:
+                # EXECUTED 平仓：本根已提交平仓指令（INV-B6-1 只读该结论）。
+                return RollVerdict("FLAT", None, ts, seq)
+            return RollVerdict("HOLD", last.signal.direction, ts, seq)
+        position = self._symbol_position(symbol)
+        if position is not None:
+            return RollVerdict("HOLD", position.direction, ts, seq)
+        return RollVerdict("FLAT", None, ts, seq)
+
+    def _symbol_position(self, symbol: str) -> Position | None:
+        """该品种当前的实例持仓（含 rb9999 主连标签，取第一个）。"""
+        for position in self.instance.open_positions():
+            if _belongs_to(symbol, position.contract):
+                return position
+        return None
 
     def _rollover(
         self,
@@ -570,6 +634,38 @@ class BacktestEngine:
             self._roll_events.append(row)
             return
 
+        # B-6：换月前问一次最近一根已收信号 bar 的裁决（持仓校验后、force_fill
+        # 前）。同向持有 → 原子换月（零空窗）；平仓/反向/缺失/超时 → 只平旧
+        # （CLOSE_ONLY），不开新腿、本轮不再重试，等策略信号重开（INV-B6-3/4）。
+        verdict = self._last_verdict.get(symbol)
+        lag = (
+            self._verdict_seq.get(symbol, 0) - verdict.seq
+            if verdict is not None
+            else 0
+        )
+        row["verdict_action"] = verdict.action if verdict is not None else None
+        row["verdict_direction"] = (
+            verdict.direction.value
+            if verdict is not None and verdict.direction is not None
+            else None
+        )
+        row["verdict_ts"] = (
+            verdict.ts.isoformat()
+            if verdict is not None and verdict.ts is not None
+            else None
+        )
+        close_only = True
+        reason = "VERDICT_MISSING"
+        if verdict is None:
+            pass
+        elif lag > ROLL_VERDICT_MAX_LAG:
+            reason = "VERDICT_STALE"
+        elif verdict.action != "HOLD" or verdict.direction is not position.direction:
+            reason = "SIGNAL_EXIT"
+        else:
+            close_only = False
+            reason = ""
+
         self.broker.cancel_pending(symbol)
         stamp = f"{symbol}-{bar.ts.strftime('%Y%m%d%H%M')}"
         close_orders = [
@@ -584,7 +680,7 @@ class BacktestEngine:
             )
             for index, leg in enumerate(decision.close_legs)
         ]
-        open_orders = [
+        open_orders = [] if close_only else [
             self._roll_order(
                 order_id=f"ROLL-O-{stamp}-{index}",
                 contract=label,
@@ -603,14 +699,40 @@ class BacktestEngine:
             self.broker.force_fill(order, order.quantity, Price(new_price), bar.ts)
 
         row["status"] = "EXECUTING"
+        if close_only:
+            # 未开新腿：事件行 open 侧清零，成交回填完成后 status=CLOSE_ONLY。
+            row["open_qty"] = "0"
+            row["reason"] = reason
+        else:
+            row["reason"] = None
         pending = _PendingRoll(
             event=row,
             close_order_ids=[order.order_id for order in close_orders],
             open_order_ids=[order.order_id for order in open_orders],
+            close_only=close_only,
         )
         self._pending_rolls.append(pending)
         self._roll_events.append(row)
         self._apply_fills([*close_orders, *open_orders])
+        if close_only:
+            exec_ts = bar.ts.isoformat()
+            detail = (
+                f"{symbol} 换月只平旧（{reason}）"
+                f" verdict={row['verdict_action']}/{row['verdict_direction']}/"
+                f"{row['verdict_ts']}"
+            )
+            # 平旧腿是真实成交（手续费进 roll_cost），INFO 留痕含裁决快照。
+            self._record_risk(
+                "ROLL_CLOSE_ONLY", detail, ts=exec_ts, severity="INFO"
+            )
+            if reason != "SIGNAL_EXIT":
+                self._record_risk(
+                    "RISK_ROLL_VERDICT_MISSING",
+                    f"{symbol} 换月裁决{reason}，fail-closed 只平旧不开新"
+                    f"（{detail}）",
+                    ts=exec_ts,
+                    severity="P1",
+                )
         # 换月根就是拼接根：本根 close 已是新合约价位，last_prices 无需改写。
         # 旧仓已在「前一根 close」平掉，不会再被新价 mark 出 12 小时假浮亏。
 
@@ -750,8 +872,15 @@ class BacktestEngine:
         self._roll_events.append(row)
         self._record_risk(code, detail, ts=str(row.get("exec_bar_ts") or ""))
 
-    def _record_risk(self, code: str, detail: str, *, ts: str = "") -> None:
-        self._risk_events.append({"code": code, "detail": detail, "ts": ts})
+    def _record_risk(
+        self, code: str, detail: str, *, ts: str = "", severity: str = ""
+    ) -> None:
+        row: dict[str, object] = {"code": code, "detail": detail, "ts": ts}
+        # B-6：新增事件带 severity（P1=裁决缺失 fail-closed / INFO=close-only
+        # 留痕）；既有不变量事件保持无 severity 字段，消费方不受影响。
+        if severity:
+            row["severity"] = severity
+        self._risk_events.append(row)
 
     def _drain_broker_rejections(self) -> None:
         """把撮合层拒单（设计 A-3）转成 risk_events，保证报告可见。
@@ -893,9 +1022,13 @@ class BacktestEngine:
             planned_close = Decimal(str(event.get("close_qty") or "0"))
             planned_open = Decimal(str(event.get("open_qty") or "0"))
             if close_qty >= planned_close and (
-                planned_open <= ZERO or open_qty >= planned_open
+                pending.close_only
+                or planned_open <= ZERO
+                or open_qty >= planned_open
             ):
-                event["status"] = "EXECUTED"
+                # B-6：CLOSE_ONLY 行级 status——平旧腿是真实成交，不用
+                # SKIPPED_*（误导对账），也不记 EXECUTED（未完成完整换月）。
+                event["status"] = "CLOSE_ONLY" if pending.close_only else "EXECUTED"
                 self._pending_rolls.remove(pending)
             elif close_qty > ZERO or open_qty > ZERO:
                 event["status"] = "PARTIAL"

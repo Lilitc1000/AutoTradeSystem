@@ -390,3 +390,149 @@ class TestRollScopedRange:
         assert adjusted[0].adj is True
         assert adjusted[1].close == Decimal("3100")
         assert adjusted[1].adj is False
+
+
+CODE_FLIP = """
+from futures_trading.strategy_sdk import Strategy, Context, Bar
+
+
+class Demo(Strategy):
+    def on_bar(self, ctx: Context, bar: Bar) -> None:
+        pos = ctx.position("rb")
+        if pos is None:
+            ctx.buy("rb", reason="entry")
+        elif not getattr(self, "_sold", False):
+            self._sold = True
+            ctx.sell("rb", reason="flip")
+"""
+
+
+class TestConditionalRollB6:
+    """B-6：CODE 内核换月条件换月（最近信号裁决检查）。
+
+    场景：15m 信号 09:00 收线买入 → 09:15 收线反向卖出（裁决 FLAT，但平仓
+    挂单未及成交）→ 换月事件 09:31 执行：持仓仍在 + 裁决平仓 → 只平旧
+    （CLOSE_ONLY），09:30 收线信号以新合约重开。
+    """
+
+    def _run_flip(self) -> tuple[StrategyRuntime, object]:
+        runtime = StrategyRuntime(
+            instance_id="si-flip",
+            strategy_code=CODE_FLIP,
+            params={},
+            subscriptions=[{"symbol": "rb", "interval": "15m"}],
+            mode="BACKTEST",
+            capital_slice=Decimal("1000000"),
+            slice_peak=Decimal("1000000"),
+            daily_pnl=Decimal("0"),
+            state={},
+            cost_model=legacy_cost_model(),
+        )
+
+        def signal_bar(ts: datetime, price: str, contract: str) -> Bar:
+            return _bar(15, ts, price, contract)
+
+        def exec_bar(index: int) -> Bar:
+            ts = BASE + timedelta(minutes=index)
+            contract = "rb2510" if index < 30 else "rb2605"
+            return _bar(1, ts, str(3500 + index), contract)
+
+        signal_bars = {
+            ("rb", 15): [
+                signal_bar(BASE, "3500", "rb2510"),
+                signal_bar(BASE + timedelta(minutes=15), "3510", "rb2510"),
+                signal_bar(BASE + timedelta(minutes=30), "3520", "rb2605"),
+            ]
+        }
+        execution_bars = {"rb": [exec_bar(i) for i in range(50)]}
+        roll_book = RollBook(
+            {
+                "rb": [
+                    RollEvent(
+                        symbol="rb",
+                        ts=BASE + timedelta(minutes=31),
+                        old_contract="rb2510",
+                        new_contract="rb2605",
+                        old_price=Decimal("3510"),
+                        new_price=Decimal("3600"),
+                    )
+                ]
+            }
+        )
+        engine = MultiPeriodBacktestEngine(
+            runtime,
+            signal_bars,
+            execution_bars,
+            roll_book=roll_book,
+            roll_pause_bars=0,
+        )
+        return runtime, engine.run()
+
+    def test_verdict_exit_closes_only_then_reopens_on_new_contract(self) -> None:
+        runtime, result = self._run_flip()
+
+        assert len(result.roll_events) == 1
+        row = result.roll_events[0]
+        # 旧码（无条件换月）下该行是 EXECUTED 且会开 rb2605 新腿 → 必 FAIL
+        assert row["status"] == "CLOSE_ONLY"
+        assert row["reason"] == "SIGNAL_EXIT"
+        assert row["verdict_action"] == "FLAT"
+        assert int(row["qty"]) > 0  # 平旧腿是真实成交
+        # 平旧价 = 事件旧价（CODE 内核价格口径不变），无开新腿成交
+        close_trades = [
+            t
+            for t in result.trades
+            if t["contract"] == "rb2510" and t["offset"] == "CLOSE"
+        ]
+        assert close_trades and all(
+            Decimal(str(t["price"])) == Decimal("3510") for t in close_trades
+        )
+        reopen = [
+            t for t in result.trades
+            if t["contract"] == "rb2605" and t["offset"] == "OPEN"
+        ]
+        assert len(reopen) == 1  # 下一信号 bar 重开一次（旧码会在换月时点先开）
+        assert reopen[0]["ts"] >= BASE + timedelta(minutes=45)
+        # 重开后持仓在新合约上
+        assert runtime.instruments["rb"].contract == "rb2605"
+        assert [
+            p.contract for p in runtime.instance.open_positions()
+        ] == ["rb2605"]
+        # INFO 留痕，无裁决缺失 P1
+        rules = [str(obs["rule"]) for obs in runtime.observations]
+        assert "ROLL_CLOSE_ONLY" in rules
+        assert "RISK_ROLL_VERDICT_MISSING" not in rules
+
+    def test_report_close_only_count_and_status_passthrough(self) -> None:
+        runtime, result = self._run_flip()
+        report = build_strategy_report(
+            run_id="b6-code-close-only",
+            config=MultiPeriodBacktestConfig(
+                strategy_name="flip",
+                code_hash="abc",
+                params={},
+                signal_intervals=("15m",),
+                execution_interval="1m",
+                subscriptions=(("rb", "15m"),),
+                roll_events=(
+                    {
+                        "symbol": "rb",
+                        "ts": (BASE + timedelta(minutes=31)).isoformat(),
+                        "old_contract": "rb2510",
+                        "new_contract": "rb2605",
+                        "old_price": "3510",
+                        "new_price": "3600",
+                    },
+                ),
+            ),
+            result=result,
+            initial_capital=Decimal("1000000"),
+            risk_per_trade_pct=Decimal("0.01"),
+        )
+        data = report.to_dict()
+        assert data["config"]["roll_close_only_count"] == 1
+        assert data["config"]["roll_executed_count"] == 0
+        row = data["config"]["roll_events"][0]
+        assert row["status"] == "CLOSE_ONLY"
+        assert row["verdict_action"] == "FLAT"
+        assert row["reason"] == "SIGNAL_EXIT"
