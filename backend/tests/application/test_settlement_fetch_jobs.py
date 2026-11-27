@@ -5,6 +5,8 @@
 - 唯一键 = 幂等键：并发 enqueue 单行；``SKIP LOCKED`` 并发 claim 单执行；
 - lease 过期回 PENDING 不重复计 attempts；终态不被 claim/重试/再次入队复活；
 - 窗口关闭扫描：``EMPTY``/``NO_NEW_SETTLEMENT`` 滞留转 EMPTY，其余转 EXHAUSTED；
+- STANDARD 的 ``NO_NEW_SETTLEMENT`` 过主窗口先扩展到下一交易日补拉窗口，补拉
+  窗口结束才落 EMPTY（跨周末/节假日，不排周六）；
 - EMPTY/NO_NEW_SETTLEMENT 在窗口内可重试、过窗才是 EMPTY；不可重试/单次重试分类正确；
 - 入队错峰：``next_attempt_at`` 在窗口开始后 60 分钟 + jitter 内散开；
 - 登录补拉只处理本人账号、幂等、priority=10。
@@ -22,6 +24,10 @@ import pytest
 from sqlalchemy import select
 
 from futures_trading.common.security import hash_password
+from futures_trading.common.trading_calendar import (
+    TradingCalendarError,
+    next_trading_day,
+)
 from futures_trading.trading.application import settlement_fetch as jobs
 from futures_trading.trading.infrastructure.ctp.ctp_session_profile import (
     CtpSessionProfile,
@@ -190,6 +196,50 @@ def test_plan_enqueue_uses_next_day_backfill_then_gives_up() -> None:
     )
 
 
+def test_plan_enqueue_standard_backfill_uses_next_trading_day() -> None:
+    """STANDARD 补拉按交易日历推进：周五目标日 → 下周一，不排周六。"""
+    friday = date(2026, 11, 6)
+    # 周五主窗已过（23:05）→ 下周一 08:55–09:20。
+    late = jobs.plan_enqueue(
+        1,
+        friday,
+        trigger=jobs.TRIGGER_SCHEDULE,
+        now=datetime(2026, 11, 6, 23, 5, tzinfo=CST),
+    )
+    assert late is not None
+    assert late.window_deadline == datetime(2026, 11, 9, 9, 20, tzinfo=CST)
+    assert late.next_attempt_at >= datetime(2026, 11, 9, 8, 55, tzinfo=CST)
+
+    # 周六入队同样落到下周一，而不是周日/周六。
+    weekend = jobs.plan_enqueue(
+        1,
+        friday,
+        trigger=jobs.TRIGGER_SCHEDULE,
+        now=datetime(2026, 11, 7, 10, 0, tzinfo=CST),
+    )
+    assert weekend is not None
+    assert weekend.window_deadline == datetime(2026, 11, 9, 9, 20, tzinfo=CST)
+
+    # 周一补拉窗口内仍指向同一个截止；过了 09:20 才无窗口。
+    monday = jobs.plan_enqueue(
+        1,
+        friday,
+        trigger=jobs.TRIGGER_SCHEDULE,
+        now=datetime(2026, 11, 9, 8, 10, tzinfo=CST),
+    )
+    assert monday is not None
+    assert monday.window_deadline == datetime(2026, 11, 9, 9, 20, tzinfo=CST)
+    assert (
+        jobs.plan_enqueue(
+            1,
+            friday,
+            trigger=jobs.TRIGGER_SCHEDULE,
+            now=datetime(2026, 11, 9, 9, 21, tzinfo=CST),
+        )
+        is None
+    )
+
+
 def test_plan_enqueue_day_only_skips_primary_and_uses_next_day_window() -> None:
     """DAY_ONLY 18:30 直接排次日 09:00–09:30，不生成 deadline 23:00 的死 job。"""
     plan = jobs.plan_enqueue(
@@ -214,6 +264,82 @@ def test_plan_enqueue_day_only_skips_primary_and_uses_next_day_window() -> None:
     )
     assert weekend_plan is not None
     assert weekend_plan.window_deadline == datetime(2026, 11, 9, 9, 30, tzinfo=CST)
+
+
+def test_plan_enqueue_day_only_backfill_crosses_holiday() -> None:
+    """DAY_ONLY 补拉按交易日历跨国庆：节前最后交易日 → 节后 10-08。"""
+    holiday_eve = date(2026, 9, 30)
+    plan = jobs.plan_enqueue(
+        1,
+        holiday_eve,
+        trigger=jobs.TRIGGER_SCHEDULE,
+        now=datetime(2026, 9, 30, 18, 30, tzinfo=CST),
+        profile=CtpSessionProfile.DAY_ONLY,
+    )
+    assert plan is not None
+    assert plan.window_deadline == datetime(2026, 10, 8, 9, 30, tzinfo=CST)
+    assert datetime(2026, 10, 8, 9, 0, tzinfo=CST) <= plan.next_attempt_at
+
+
+async def test_retry_day_only_window_crosses_holiday(queue_db) -> None:
+    """人工 retry 的 DAY_ONLY 窗口同样按交易日历跨节假日，不按 weekday 猜。"""
+    eve = date(2026, 9, 29)
+    await _seed_accounts(queue_db, [1], profiles={1: "DAY_ONLY"})
+    await jobs.enqueue(
+        1,
+        eve,
+        trigger=jobs.TRIGGER_SCHEDULE,
+        now=datetime(2026, 9, 29, 18, 30, tzinfo=CST),
+    )
+    async with queue_db.session() as db_session:
+        row = (
+            await db_session.execute(select(models.SettlementFetchJob))
+        ).scalars().one()
+        row.status = jobs.STATUS_EXHAUSTED
+        job_id = int(row.id)
+
+    # 9-30 18:30：9-30 的 DAY_ONLY 窗口已过，plan 无窗口，必须走日历找
+    # 国庆后首个交易日 10-08 09:00–09:30。
+    result = await jobs.retry_exhausted(
+        job_id, now=datetime(2026, 9, 30, 18, 30, tzinfo=CST)
+    )
+    assert result.ok is True
+    row = (await _rows(queue_db))[0]
+    assert row.next_attempt_at == datetime(2026, 10, 8, 9, 0, tzinfo=CST)
+    assert row.window_deadline == datetime(2026, 10, 8, 9, 30, tzinfo=CST)
+
+
+async def test_retry_day_only_calendar_unavailable_fail_closed(
+    queue_db,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """日历不可用不得退化成周末判断：retry 直接抛错（fail-closed）。"""
+    eve = date(2026, 9, 29)
+    await _seed_accounts(queue_db, [1], profiles={1: "DAY_ONLY"})
+    await jobs.enqueue(
+        1,
+        eve,
+        trigger=jobs.TRIGGER_SCHEDULE,
+        now=datetime(2026, 9, 29, 18, 30, tzinfo=CST),
+    )
+    async with queue_db.session() as db_session:
+        row = (
+            await db_session.execute(select(models.SettlementFetchJob))
+        ).scalars().one()
+        row.status = jobs.STATUS_EXHAUSTED
+        job_id = int(row.id)
+
+    def _calendar_down(*_args: object, **_kwargs: object) -> bool:
+        raise TradingCalendarError("calendar down")
+
+    monkeypatch.setattr(jobs, "is_trading_day", _calendar_down)
+    with pytest.raises(TradingCalendarError):
+        await jobs.retry_exhausted(
+            job_id, now=datetime(2026, 9, 30, 18, 30, tzinfo=CST)
+        )
+    # 失败不改写作业状态（调用方按失败退出）。
+    row = (await _rows(queue_db))[0]
+    assert row.status == jobs.STATUS_EXHAUSTED
 
 
 def test_plan_enqueue_skips_simnow_7x24_profile() -> None:
@@ -290,6 +416,29 @@ async def test_enqueue_many_skips_unknown_account_without_job(queue_db) -> None:
     assert result.skipped_window == 1
     rows = await _rows(queue_db)
     assert [row.account_id for row in rows] == [1]
+
+
+async def test_enqueue_many_calendar_unavailable_skips_fail_closed(
+    queue_db,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """入队时日历不可用：逐账号跳过、不建 job、不向调用方冒泡。"""
+    await _seed_accounts(queue_db, [1])
+
+    def _calendar_down(*_args: object, **_kwargs: object) -> date:
+        raise TradingCalendarError("calendar down")
+
+    monkeypatch.setattr(jobs, "next_trading_day", _calendar_down)
+    result = await jobs.enqueue_many(
+        [1],
+        DAY,
+        trigger=jobs.TRIGGER_SCHEDULE,
+        now=WINDOW_START,
+    )
+    assert result.candidates == 1
+    assert result.written == 0
+    assert result.skipped_window == 1
+    assert await _rows(queue_db) == []
 
 
 async def test_enqueue_many_includes_inactive_account(queue_db) -> None:
@@ -655,7 +804,7 @@ async def test_fail_empty_retries_in_window_then_becomes_empty(queue_db) -> None
 async def test_fail_no_new_settlement_retries_past_max_until_window_close(
     queue_db,
 ) -> None:
-    """NO_NEW_SETTLEMENT 属空类：attempts 超 max 仍 PENDING，过窗才 EMPTY。"""
+    """NO_NEW_SETTLEMENT 属空类：attempts 超 max 仍 PENDING，主窗过窗先扩展补拉。"""
     await _seed_accounts(queue_db, [1])
     job = await _claim_one()
     async with queue_db.session() as db_session:
@@ -675,14 +824,221 @@ async def test_fail_no_new_settlement_retries_past_max_until_window_close(
     assert rows[0].last_error_code == jobs.ERROR_NO_NEW_SETTLEMENT
     assert rows[0].last_error_msg == "柜台返回上一交易日结算单"
 
+    # 主窗口（11-03 23:00）过窗：STANDARD NO_NEW 不直接 EMPTY，扩展到
+    # 下一交易日 11-04 08:55–09:20，保留错误码/attempts。
     result = await jobs.close_stale_windows(
         now=datetime(2026, 11, 3, 23, 0, 1, tzinfo=CST)
+    )
+    assert result == {"empty": 0, "exhausted": 0}
+    rows = await _rows(queue_db)
+    assert rows[0].status == jobs.STATUS_PENDING
+    # 补拉窗口内按账号错峰：不早于 08:55、不晚于 deadline。
+    assert datetime(2026, 11, 4, 8, 55, tzinfo=CST) <= rows[0].next_attempt_at
+    assert rows[0].next_attempt_at < datetime(2026, 11, 4, 9, 20, tzinfo=CST)
+    assert rows[0].window_deadline == datetime(2026, 11, 4, 9, 20, tzinfo=CST)
+    assert rows[0].last_error_code == jobs.ERROR_NO_NEW_SETTLEMENT
+    assert rows[0].last_error_msg == "柜台返回上一交易日结算单"
+    assert rows[0].attempts == int(rows[0].max_attempts) + 3
+
+    # 下一交易日补拉窗口也结束仍无新单 → EMPTY（保留 NO_NEW_SETTLEMENT）。
+    result = await jobs.close_stale_windows(
+        now=datetime(2026, 11, 4, 9, 20, 1, tzinfo=CST)
     )
     assert result == {"empty": 1, "exhausted": 0}
     rows = await _rows(queue_db)
     assert rows[0].status == jobs.STATUS_EMPTY
     # 保留 NO_NEW_SETTLEMENT，便于区分“无新单”与真正的空内容。
     assert rows[0].last_error_code == jobs.ERROR_NO_NEW_SETTLEMENT
+
+
+async def test_fail_no_new_after_deadline_stays_pending_for_scan(queue_db) -> None:
+    """22:59 claim、23:00 后 fail：NO_NEW 不直接 EMPTY，由扫描扩展到补拉。"""
+    await _seed_accounts(queue_db, [1])
+    job = await _claim_one()
+    status = await jobs.fail(
+        job.id,
+        lease_owner="worker-1",
+        error_code=jobs.ERROR_NO_NEW_SETTLEMENT,
+        now=datetime(2026, 11, 3, 23, 0, 1, tzinfo=CST),
+    )
+    assert status == jobs.STATUS_PENDING
+    row = (await _rows(queue_db))[0]
+    assert row.status == jobs.STATUS_PENDING
+    # 尚未扩展：deadline 仍是主窗截止，claim 因过窗不会抢占。
+    assert row.window_deadline == datetime(2026, 11, 3, 23, 0, tzinfo=CST)
+    assert row.last_error_code == jobs.ERROR_NO_NEW_SETTLEMENT
+
+    result = await jobs.close_stale_windows(
+        now=datetime(2026, 11, 3, 23, 0, 2, tzinfo=CST)
+    )
+    assert result == {"empty": 0, "exhausted": 0}
+    row = (await _rows(queue_db))[0]
+    assert row.status == jobs.STATUS_PENDING
+    assert row.window_deadline == datetime(2026, 11, 4, 9, 20, tzinfo=CST)
+    assert datetime(2026, 11, 4, 8, 55, tzinfo=CST) <= row.next_attempt_at
+    assert row.next_attempt_at < datetime(2026, 11, 4, 9, 20, tzinfo=CST)
+
+
+async def test_fail_day_only_no_new_after_deadline_then_scan_empty(queue_db) -> None:
+    """DAY_ONLY 过窗 fail(NO_NEW) 先 PENDING，随后由扫描落 EMPTY（不跨日扩展）。"""
+    await _seed_accounts(queue_db, [1], profiles={1: "DAY_ONLY"})
+    await jobs.enqueue(1, DAY, trigger=jobs.TRIGGER_SCHEDULE, now=WINDOW_START)
+    claimed = await jobs.claim(
+        lease_owner="w", limit=1, now=datetime(2026, 11, 4, 9, 29, tzinfo=CST)
+    )
+    assert len(claimed) == 1
+    status = await jobs.fail(
+        claimed[0].id,
+        lease_owner="w",
+        error_code=jobs.ERROR_NO_NEW_SETTLEMENT,
+        now=datetime(2026, 11, 4, 9, 30, 1, tzinfo=CST),
+    )
+    assert status == jobs.STATUS_PENDING
+
+    result = await jobs.close_stale_windows(
+        now=datetime(2026, 11, 4, 9, 30, 2, tzinfo=CST)
+    )
+    assert result == {"empty": 1, "exhausted": 0}
+    row = (await _rows(queue_db))[0]
+    assert row.status == jobs.STATUS_EMPTY
+    assert row.last_error_code == jobs.ERROR_NO_NEW_SETTLEMENT
+
+
+async def test_close_standard_no_new_extends_to_next_trading_day_not_weekend(
+    queue_db,
+) -> None:
+    """周五目标日 23:00 NO_NEW → 下周一 08:55–09:20；补拉结束才 EMPTY。"""
+    friday = date(2026, 11, 6)
+    await _seed_accounts(queue_db, [1])
+    await jobs.enqueue(
+        1,
+        friday,
+        trigger=jobs.TRIGGER_SCHEDULE,
+        now=datetime(2026, 11, 6, 18, 30, tzinfo=CST),
+    )
+    job = (await _rows(queue_db))[0]
+    await _make_pending(
+        queue_db,
+        job.id,
+        attempts=2,
+        last_error_code=jobs.ERROR_NO_NEW_SETTLEMENT,
+        window_deadline=datetime(2026, 11, 6, 23, 0, tzinfo=CST),
+    )
+
+    result = await jobs.close_stale_windows(
+        now=datetime(2026, 11, 6, 23, 0, 1, tzinfo=CST)
+    )
+    assert result == {"empty": 0, "exhausted": 0}
+    row = (await _rows(queue_db))[0]
+    assert row.status == jobs.STATUS_PENDING
+    assert datetime(2026, 11, 9, 8, 55, tzinfo=CST) <= row.next_attempt_at
+    assert row.next_attempt_at < datetime(2026, 11, 9, 9, 20, tzinfo=CST)
+    assert row.window_deadline == datetime(2026, 11, 9, 9, 20, tzinfo=CST)
+    # 跨周末：不得排到周六 11-07。
+    assert row.window_deadline.date() == date(2026, 11, 9)
+    assert row.last_error_code == jobs.ERROR_NO_NEW_SETTLEMENT
+    assert row.attempts == 2
+
+    # 下周一补拉窗口结束仍 NO_NEW → EMPTY。
+    result = await jobs.close_stale_windows(
+        now=datetime(2026, 11, 9, 9, 20, 1, tzinfo=CST)
+    )
+    assert result == {"empty": 1, "exhausted": 0}
+    row = (await _rows(queue_db))[0]
+    assert row.status == jobs.STATUS_EMPTY
+    assert row.last_error_code == jobs.ERROR_NO_NEW_SETTLEMENT
+
+
+async def test_close_plain_empty_not_extended_on_primary_window(queue_db) -> None:
+    """普通 EMPTY 在 23:00 主窗过窗直接落 EMPTY，不享受 NO_NEW 的补拉扩展。"""
+    friday = date(2026, 11, 6)
+    await _seed_accounts(queue_db, [1])
+    await jobs.enqueue(
+        1,
+        friday,
+        trigger=jobs.TRIGGER_SCHEDULE,
+        now=datetime(2026, 11, 6, 18, 30, tzinfo=CST),
+    )
+    job = (await _rows(queue_db))[0]
+    await _make_pending(
+        queue_db,
+        job.id,
+        attempts=1,
+        last_error_code=jobs.ERROR_EMPTY,
+        window_deadline=datetime(2026, 11, 6, 23, 0, tzinfo=CST),
+    )
+
+    result = await jobs.close_stale_windows(
+        now=datetime(2026, 11, 6, 23, 0, 1, tzinfo=CST)
+    )
+    assert result == {"empty": 1, "exhausted": 0}
+    row = (await _rows(queue_db))[0]
+    assert row.status == jobs.STATUS_EMPTY
+    assert row.last_error_code == jobs.ERROR_EMPTY
+
+
+async def test_close_day_only_no_new_ends_without_extension(queue_db) -> None:
+    """DAY_ONLY 的 NO_NEW 仍按自身 09:30 窗口结束转 EMPTY，不跨日扩展。"""
+    await _seed_accounts(queue_db, [1], profiles={1: "DAY_ONLY"})
+    await jobs.enqueue(1, DAY, trigger=jobs.TRIGGER_SCHEDULE, now=WINDOW_START)
+    job = (await _rows(queue_db))[0]
+    await _make_pending(
+        queue_db,
+        job.id,
+        attempts=1,
+        last_error_code=jobs.ERROR_NO_NEW_SETTLEMENT,
+        window_deadline=datetime(2026, 11, 4, 9, 30, tzinfo=CST),
+    )
+
+    result = await jobs.close_stale_windows(
+        now=datetime(2026, 11, 4, 9, 30, 1, tzinfo=CST)
+    )
+    assert result == {"empty": 1, "exhausted": 0}
+    row = (await _rows(queue_db))[0]
+    assert row.status == jobs.STATUS_EMPTY
+    assert row.last_error_code == jobs.ERROR_NO_NEW_SETTLEMENT
+
+
+async def test_close_standard_no_new_calendar_unavailable_preserves_pending(
+    queue_db,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """日历不可用 fail-closed：本轮不扩展也不伪失败，保留 PENDING 等下一轮。"""
+    friday = date(2026, 11, 6)
+    await _seed_accounts(queue_db, [1])
+    await jobs.enqueue(
+        1,
+        friday,
+        trigger=jobs.TRIGGER_SCHEDULE,
+        now=datetime(2026, 11, 6, 18, 30, tzinfo=CST),
+    )
+    job = (await _rows(queue_db))[0]
+    await _make_pending(
+        queue_db,
+        job.id,
+        attempts=1,
+        last_error_code=jobs.ERROR_NO_NEW_SETTLEMENT,
+        window_deadline=datetime(2026, 11, 6, 23, 0, tzinfo=CST),
+    )
+
+    def _calendar_down(*_args: object, **_kwargs: object) -> date:
+        raise TradingCalendarError("calendar down")
+
+    monkeypatch.setattr(jobs, "next_trading_day", _calendar_down)
+    result = await jobs.close_stale_windows(
+        now=datetime(2026, 11, 6, 23, 0, 1, tzinfo=CST)
+    )
+    assert result == {"empty": 0, "exhausted": 0}
+    row = (await _rows(queue_db))[0]
+    assert row.status == jobs.STATUS_PENDING
+    assert row.window_deadline == datetime(2026, 11, 6, 23, 0, tzinfo=CST)
+
+    # 日历恢复后下一轮扫描继续扩展，不丢作业。
+    monkeypatch.setattr(jobs, "next_trading_day", next_trading_day)
+    await jobs.close_stale_windows(now=datetime(2026, 11, 6, 23, 0, 2, tzinfo=CST))
+    row = (await _rows(queue_db))[0]
+    assert row.status == jobs.STATUS_PENDING
+    assert row.window_deadline == datetime(2026, 11, 9, 9, 20, tzinfo=CST)
 
 
 async def test_fail_empty_history_to_network_resets_attempts_and_retries(
@@ -959,7 +1315,8 @@ async def test_summarize_excludes_no_new_settlement_from_success_rate(
         error_code=jobs.ERROR_EMPTY,
         now=WINDOW_NOW,
     )
-    closed_at = datetime(2026, 11, 3, 23, 0, 1, tzinfo=CST)
+    # NO_NEW 会先扩展到下一交易日补拉窗口；到 11-04 09:20 后再扫描，两者都落 EMPTY。
+    closed_at = datetime(2026, 11, 4, 9, 20, 1, tzinfo=CST)
     assert await jobs.close_stale_windows(now=closed_at) == {
         "empty": 2,
         "exhausted": 0,

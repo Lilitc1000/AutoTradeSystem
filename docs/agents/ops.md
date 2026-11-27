@@ -85,6 +85,8 @@
 
 ## 部署/更新流程
 
+> **2026-11-28 数据库时区对齐**：`db` 容器 OS 已 `TZ=Asia/Shanghai`，但 PostgreSQL 数据库默认 `timezone` 仍可能是 UTC；已在 `autotrade`/`autotrade_test` 执行 `ALTER DATABASE ... SET timezone='Asia/Shanghai'`。`psql` 新会话应以 `show timezone` 验证；`timestamptz` 仍存绝对时间，代码仍保留 CST 业务边界（不靠 DB 会话时区）。
+
 - 一次性启动：`python3 scripts/dev/ensure_env.py --env dev && docker compose -f .devcontainer/docker-compose.devcontainer.yml up -d --build`
 - 依赖变更（pyproject.toml）：10 服务共用镜像，必须 rebuild（AGENTS.md 硬性约定#2）：
   `docker compose -f .devcontainer/docker-compose.devcontainer.yml --env-file .devcontainer/.env build && ... up -d`

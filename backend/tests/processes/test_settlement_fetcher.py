@@ -429,6 +429,7 @@ async def test_drain_outside_window_claims_nothing(fetcher_db) -> None:
 
 
 async def test_startup_backfill_skips_non_trading_day(fetcher_db) -> None:
+    """周六补拉最近交易日：周五目标日的补拉窗口在周一，不排到周六。"""
     await _seed_account(fetcher_db)
     saturday = datetime(2026, 11, 7, 10, 0, tzinfo=CST)
     fetcher = _build_fetcher(FakeRegistry(_snapshot()), clock=lambda: saturday)
@@ -437,7 +438,9 @@ async def test_startup_backfill_skips_non_trading_day(fetcher_db) -> None:
         rows = list(
             (await db_session.execute(select(models.SettlementFetchJob))).scalars().all()
         )
-    assert rows == []
+    # 只为周五目标日提前建周一补拉 job，不为周六本身建 job。
+    assert [row.trading_day for row in rows] == [date(2026, 11, 6)]
+    assert rows[0].window_deadline == datetime(2026, 11, 9, 9, 20, tzinfo=CST)
 
 
 async def test_startup_backfill_skips_simnow_and_includes_inactive(
@@ -477,6 +480,46 @@ async def test_startup_backfill_fail_closed_when_calendar_unavailable(
         assert (
             await db_session.execute(select(models.SettlementFetchJob))
         ).scalars().all() == []
+
+
+async def test_startup_backfill_survives_enqueue_calendar_error(
+    fetcher_db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """启动补拉期间 plan 的日历异常不得冒泡；跳过且不写 job。"""
+    await _seed_account(fetcher_db)
+
+    def _boom(*_args: Any, **_kwargs: Any) -> Any:
+        raise TradingCalendarError("calendar unavailable")
+
+    monkeypatch.setattr(jobs, "next_trading_day", _boom)
+    fetcher = _build_fetcher(FakeRegistry(_snapshot()), clock=lambda: WINDOW_START)
+    await fetcher._startup_backfill(WINDOW_START)  # noqa: SLF001
+    async with fetcher_db.session() as db_session:
+        assert (
+            await db_session.execute(select(models.SettlementFetchJob))
+        ).scalars().all() == []
+
+
+async def test_startup_backfill_continues_when_enqueue_raises(
+    fetcher_db,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """单日 enqueue_many 异常不拖垮启动补拉，其余交易日继续尝试。"""
+    await _seed_account(fetcher_db)
+    calls: list[date] = []
+
+    async def _boom(*args: Any, **_kwargs: Any) -> Any:
+        calls.append(args[1])
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(fetcher_module.job_queue, "enqueue_many", _boom)
+    fetcher = _build_fetcher(FakeRegistry(_snapshot()), clock=lambda: WINDOW_START)
+    caplog.set_level("WARNING")
+    await fetcher._startup_backfill(WINDOW_START)  # noqa: SLF001
+    assert calls  # 未被首个交易日异常中断
+    messages = [record.message for record in caplog.records]
+    assert any("失败（继续其他日期）" in message for message in messages)
 
 
 # ---------------------------------------------------------------- 每日定时入队
@@ -867,10 +910,11 @@ async def test_gateway_empty_is_retryable_not_terminal(fetcher_db) -> None:
 async def test_gateway_previous_day_is_no_new_then_window_close_is_empty(
     fetcher_db,
 ) -> None:
-    """无交易日柜台返回上一交易日单：窗口内 PENDING(NO_NEW)，过窗 EMPTY。
+    """无交易日柜台返回上一交易日单：窗口内 PENDING(NO_NEW)，补拉结束 EMPTY。
 
     修复前该响应记 DATE_MISMATCH，反复重试到 attempts 上限后 EXHAUSTED；
-    现在按“无新结算单”处理，不写结算行、不误判失败。
+    现在按“无新结算单”处理，不写结算行、不误判失败。STANDARD 主窗过窗先
+    扩展到下一交易日补拉窗口，补拉窗口结束才落 EMPTY。
     """
     await _seed_account(fetcher_db, is_active=True)
     job = await _enqueue_and_claim()
@@ -902,6 +946,14 @@ async def test_gateway_previous_day_is_no_new_then_window_close_is_empty(
 
     result = await jobs.close_stale_windows(
         now=datetime(2026, 11, 3, 23, 0, 1, tzinfo=CST)
+    )
+    assert result == {"empty": 0, "exhausted": 0}
+    row = await _job_row(fetcher_db, job.id)
+    assert row is not None and row.status == jobs.STATUS_PENDING
+    assert row.window_deadline == datetime(2026, 11, 4, 9, 20, tzinfo=CST)
+
+    result = await jobs.close_stale_windows(
+        now=datetime(2026, 11, 4, 9, 20, 1, tzinfo=CST)
     )
     assert result == {"empty": 1, "exhausted": 0}
     row = await _job_row(fetcher_db, job.id)

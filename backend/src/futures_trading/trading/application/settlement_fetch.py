@@ -14,8 +14,9 @@
 ``PENDING -> CLAIMED -> SUCCESS | EMPTY | EXHAUSTED | CANCELLED``；
 ``CLAIMED(lease 过期) -> PENDING``（attempts 已计，不重复计）；
 可重试失败回 ``PENDING`` + ``last_error_code``，不设 ``FAILED`` 行状态；
-过窗时 ``last_error_code in ('EMPTY', 'NO_NEW_SETTLEMENT')`` 的滞留转
-``EMPTY``，其余转 ``EXHAUSTED(window_elapsed)``。
+``STANDARD`` 的 ``NO_NEW_SETTLEMENT`` 过主窗口后先扩展到下一交易日补拉窗口，
+到补拉窗口结束仍无新单才转 ``EMPTY``；其余空类滞留过窗转 ``EMPTY``，非空类
+转 ``EXHAUSTED(window_elapsed)``。
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ from ...common.settings import settings
 from ...common.trading_calendar import (
     TradingCalendarError,
     is_trading_day,
+    next_trading_day,
     previous_trading_day,
 )
 from ..infrastructure.ctp.ctp_session_profile import (
@@ -268,6 +270,32 @@ def _stable_offset(account_id: int, salt: str) -> int:
     return int.from_bytes(digest[:4], "big")
 
 
+def _staggered_next_attempt(
+    account_id: int,
+    *,
+    kind: str,
+    start: datetime,
+    end: datetime,
+    current: datetime,
+) -> datetime:
+    """窗口内稳定错峰的下次尝试时刻（入队与补拉窗口扩展共用）。
+
+    窗口前段按 ``hash(account_id)`` 分散，避免大量账号同时挤在窗口开始；
+    结果不晚于 ``end``，且不早于 ``current``。
+    """
+    span_minutes = max(1, int((end - start).total_seconds() // 60))
+    offset_limit = min(60, max(1, span_minutes - 10))
+    offset = timedelta(
+        minutes=_stable_offset(account_id, kind) % offset_limit,
+        seconds=_stable_offset(account_id, f"{kind}-jitter") % 120,
+    )
+    target = start + offset
+    latest = end - timedelta(seconds=1)
+    if target > latest:
+        target = latest if latest > current else current
+    return current if current >= target else target
+
+
 @dataclass(frozen=True)
 class EnqueuePlan:
     next_attempt_at: datetime
@@ -275,29 +303,27 @@ class EnqueuePlan:
 
 
 def _day_only_backfill_bounds(day: date) -> tuple[datetime, datetime]:
-    """DAY_ONLY 的补拉窗口：``day`` 次日 09:00–09:30；周末顺延工作日。
+    """DAY_ONLY 的补拉窗口：下一交易日 09:00–09:30（跨周末/节假日）。
 
-    profile 的工作日语义与 ``ctp_session_profile._in_day_only_window`` 一致：
-    只按周六/周日判断，法定节假日由柜台登录失败兜底。
+    与 STANDARD 补拉统一走交易日历；日历不可用抛 ``TradingCalendarError``，
+    由调用方 fail-closed（不按 weekday 猜）。
     """
-    target = day + timedelta(days=1)
-    while target.weekday() >= 5:
-        target += timedelta(days=1)
-    return _bounds(target, DAY_ONLY_BACKFILL_WINDOW)
+    return _bounds(next_trading_day(day), DAY_ONLY_BACKFILL_WINDOW)
 
 
 def _next_day_only_window(now: datetime) -> tuple[datetime, datetime]:
-    """人工 retry 用：``now`` 之后最近一个工作日 09:00–09:30。"""
+    """人工 retry 用：``now`` 之后最近一个交易日的 09:00–09:30（含节假日）。
+
+    当日是交易日且窗口未结束才用当日窗口，否则严格取下一交易日；日历不可用
+    抛 ``TradingCalendarError``，由调用方 fail-closed（不猜工作日）。
+    """
     local = _local(now)
-    for offset in range(0, 15):
-        day = local.date() + timedelta(days=offset)
-        if day.weekday() >= 5:
-            continue
-        start, end = _bounds(day, DAY_ONLY_BACKFILL_WINDOW)
-        if end > local:
-            return (local if local >= start else start), end
-    # 14 天足以跨过周末；兜底避免异常输入下没有窗口。
-    return local, local + timedelta(minutes=30)
+    day = local.date()
+    start, end = _bounds(day, DAY_ONLY_BACKFILL_WINDOW)
+    if is_trading_day(day) and end > local:
+        return (local if local >= start else start), end
+    start, end = _bounds(next_trading_day(day), DAY_ONLY_BACKFILL_WINDOW)
+    return start, end
 
 
 def plan_enqueue(
@@ -310,7 +336,8 @@ def plan_enqueue(
 ) -> EnqueuePlan | None:
     """按账号 profile 计算入队时刻与窗口截止；无可用窗口返回 None。
 
-    - ``STANDARD``：主窗口 job 当日 20:55–23:00，次日补拉 08:55–09:20；
+    - ``STANDARD``：主窗口 job 当日 20:55–23:00，**下一交易日**补拉
+      08:55–09:20（跨周末/节假日，不按自然日 +1）；
     - ``DAY_ONLY``：无主窗口，只排 job 次日（周末顺延）09:00–09:30；
     - ``SIMNOW_7X24``：不支持结算拉取，返回 None（不建死 job）。
 
@@ -332,7 +359,9 @@ def plan_enqueue(
             ("primary", *_bounds(day, STANDARD_PRIMARY_WINDOW)),
             (
                 "backfill",
-                *_bounds(day + timedelta(days=1), STANDARD_BACKFILL_WINDOW),
+                # 下一交易日补拉：周五目标日落到周一，节前目标日落到节后，
+                # 不得按自然日 +1 排到周末/节假日。
+                *_bounds(next_trading_day(day), STANDARD_BACKFILL_WINDOW),
             ),
         ]
     for kind, start, end in windows:
@@ -344,14 +373,13 @@ def plan_enqueue(
         else:
             # 账号窗口内错峰：STANDARD 主窗口压到前 60 分钟，补拉窗口压到
             # 前 15/20 分钟并留收尾，避免大量账号挤在窗口末尾。
-            span_minutes = max(1, int((end - start).total_seconds() // 60))
-            offset_limit = min(60, max(1, span_minutes - 10))
-            offset = timedelta(
-                minutes=_stable_offset(account_id, kind) % offset_limit,
-                seconds=_stable_offset(account_id, f"{kind}-jitter") % 120,
+            next_at = _staggered_next_attempt(
+                account_id,
+                kind=kind,
+                start=start,
+                end=end,
+                current=current,
             )
-            target = start + offset
-            next_at = current if current >= target else target
         latest = end - timedelta(seconds=1)
         if next_at > latest:
             next_at = latest if latest > current else current
@@ -566,6 +594,7 @@ async def enqueue_many(
         profile_map = normalized
     values: list[dict[str, Any]] = []
     skipped_unsupported = 0
+    calendar_errors = 0
     for account in valid_ids:
         # 账号不存在（DB 查询未返回 / 传入 profiles 映射缺该 id）时不建 job：
         # 否则会拿默认 STANDARD 去 plan，最终触发 FK violation 或给不存在的
@@ -574,13 +603,26 @@ async def enqueue_many(
             skipped += 1
             continue
         profile = ctp_session_profile_or_default(profile_map[account])
-        plan = plan_enqueue(
-            account,
-            day,
-            trigger=trigger,
-            now=current,
-            profile=profile,
-        )
+        try:
+            plan = plan_enqueue(
+                account,
+                day,
+                trigger=trigger,
+                now=current,
+                profile=profile,
+            )
+        except TradingCalendarError as exc:
+            # STANDARD/DAY_ONLY 补拉现依赖交易日历；日历不可用时 fail-closed
+            # 跳过该账号，绝不让异常冒泡到启动/登录补拉的调用方。
+            calendar_errors += 1
+            skipped += 1
+            if calendar_errors == 1:
+                logger.warning(
+                    "结算单入队跳过：交易日历不可用（fail-closed）day=%s：%s",
+                    day,
+                    exc,
+                )
+            continue
         if plan is None:
             if profile is CtpSessionProfile.SIMNOW_7X24:
                 skipped_unsupported += 1
@@ -597,6 +639,12 @@ async def enqueue_many(
                 now=current,
                 profile=profile,
             )
+        )
+    if calendar_errors:
+        logger.warning(
+            "结算单入队因交易日历不可用跳过 accounts=%s day=%s",
+            calendar_errors,
+            day,
         )
     written = await _write_values(values, now=current, session=session)
     return EnqueueResult(
@@ -769,14 +817,110 @@ async def release_expired_leases(*, now: datetime | None = None) -> int:
     return count
 
 
+async def _extend_standard_no_new_windows(
+    session: AsyncSession,
+    *,
+    current: datetime,
+) -> list[int]:
+    """把 STANDARD 的 ``NO_NEW_SETTLEMENT`` 过窗作业扩展到下一交易日补拉窗口。
+
+    只在主窗口结束（``window_deadline`` 已过）且下一交易日补拉窗口尚未结束时
+    扩展：保留原错误码与 attempts，仅改 ``next_attempt_at``/``window_deadline``。
+    补拉窗口也已结束则不扩展，交给本轮空类收敛落 ``EMPTY``。
+
+    日历不可用时 fail-closed：不扩展、不伪失败，返回这些作业 id 由调用方从
+    本轮空类收敛中排除，留待下一轮扫描（日历恢复后重新判定）。
+    """
+    candidates = (
+        await session.execute(
+            select(
+                SettlementFetchJob.id,
+                SettlementFetchJob.account_id,
+                SettlementFetchJob.trading_day,
+            ).where(
+                SettlementFetchJob.status == STATUS_PENDING,
+                SettlementFetchJob.window_deadline <= current,
+                SettlementFetchJob.last_error_code == ERROR_NO_NEW_SETTLEMENT,
+                SettlementFetchJob.ctp_session_profile
+                == CtpSessionProfile.STANDARD.value,
+            )
+        )
+    ).all()
+    if not candidates:
+        return []
+    preserved: list[int] = []
+    extended = 0
+    calendar_errors = 0
+    for job_id, account_id, trading_day in candidates:
+        try:
+            backfill_day = next_trading_day(trading_day)
+        except TradingCalendarError as exc:
+            # 日历不可用是全局性故障：不扩展也不落 EMPTY，下一轮再判定。
+            if calendar_errors == 0:
+                logger.warning(
+                    "结算单拉取窗口扩展跳过：交易日历不可用"
+                    "（fail-closed，下一轮重试）：%s",
+                    exc,
+                )
+            calendar_errors += 1
+            preserved.append(int(job_id))
+            continue
+        start, end = _bounds(backfill_day, STANDARD_BACKFILL_WINDOW)
+        if current >= end:
+            # 下一交易日补拉窗口也已关闭：不扩展，交由空类收敛落 EMPTY。
+            continue
+        next_attempt_at = _staggered_next_attempt(
+            int(account_id),
+            kind="backfill",
+            start=start,
+            end=end,
+            current=current,
+        )
+        result = await session.execute(
+            update(SettlementFetchJob)
+            .where(
+                SettlementFetchJob.id == job_id,
+                # 条件更新防并发：只扩展仍未收敛/未被 claim 的同一类作业。
+                SettlementFetchJob.status == STATUS_PENDING,
+                SettlementFetchJob.window_deadline <= current,
+                SettlementFetchJob.last_error_code == ERROR_NO_NEW_SETTLEMENT,
+                SettlementFetchJob.ctp_session_profile
+                == CtpSessionProfile.STANDARD.value,
+            )
+            .values(
+                status=STATUS_PENDING,
+                next_attempt_at=next_attempt_at,
+                window_deadline=end,
+                lease_owner=None,
+                lease_expires_at=None,
+                updated_at=current,
+            )
+        )
+        extended += int(getattr(result, "rowcount", 0) or 0)
+    if calendar_errors:
+        logger.warning(
+            "结算单拉取窗口扩展因交易日历不可用保留 pending=%s（下一轮重试）",
+            calendar_errors,
+        )
+    if extended:
+        logger.info(
+            "结算单拉取 STANDARD NO_NEW 窗口扩展至下一交易日补拉 count=%s",
+            extended,
+        )
+    return preserved
+
+
 async def close_stale_windows(*, now: datetime | None = None) -> dict[str, int]:
     """窗口关闭扫描：PENDING 过窗按 ``EMPTY``/``EXHAUSTED`` 收敛（幂等）。
 
     调用方应先 ``release_expired_leases``，让过期 CLAIMED 行进入本轮判定。
+    STANDARD 的 ``NO_NEW_SETTLEMENT`` 在收敛前先扩展一次到下一交易日补拉窗口；
+    日历不可用时该批作业保留 PENDING，不伪失败。
     """
     current = _now(now)
     async with database.session() as session:
-        empty_result = await session.execute(
+        preserved = await _extend_standard_no_new_windows(session, current=current)
+        empty_stmt = (
             update(SettlementFetchJob)
             .where(
                 SettlementFetchJob.status == STATUS_PENDING,
@@ -795,6 +939,9 @@ async def close_stale_windows(*, now: datetime | None = None) -> dict[str, int]:
                 updated_at=current,
             )
         )
+        if preserved:
+            empty_stmt = empty_stmt.where(SettlementFetchJob.id.notin_(preserved))
+        empty_result = await session.execute(empty_stmt)
         exhausted_result = await session.execute(
             update(SettlementFetchJob)
             .where(
@@ -953,7 +1100,7 @@ def _decide_failure(
     *,
     current: datetime,
 ) -> tuple[str, int]:
-    """失败 → (新状态, 退避秒)。终态不复活；空类错误过窗才是 EMPTY。"""
+    """失败 → (新状态, 退避秒)。终态不复活；NO_NEW 过窗也先 PENDING 交给扫描。"""
     code = str(error_code).upper()
     attempts = int(job.attempts)
     max_attempts = int(job.max_attempts)
@@ -970,9 +1117,16 @@ def _decide_failure(
     effective_attempts = 1 if transition_from_empty else attempts
     if code in CANCEL_ERRORS:
         return STATUS_CANCELLED, 0
+    if code == ERROR_NO_NEW_SETTLEMENT:
+        # 柜台尚无新结算单不是失败：即使窗口刚过也不能直接 EMPTY。否则 22:59
+        # claim、23:00 后 fail 的 STANDARD 作业会绕过窗口关闭扫描的“扩展
+        # 到下一交易日补拉”逻辑。这里先回 PENDING，由 close_stale_windows
+        # 按 profile 决定扩展（STANDARD）还是收敛 EMPTY（DAY_ONLY 等）。
+        # 过窗时 0 退避，下一轮扫描即可处理；claim 因 deadline 已过不会抢占。
+        return STATUS_PENDING, 0 if over_window else _backoff_seconds(attempts)
     if code in EMPTY_LIKE_ERRORS:
-        # 空类（EMPTY / NO_NEW_SETTLEMENT）在窗口内一律重试，不因 attempts
-        # 达到 max_attempts 提前落 EMPTY/EXHAUSTED；只有窗口关闭才收敛 EMPTY。
+        # 普通 EMPTY 在窗口内重试，过窗才由收敛扫描落 EMPTY（不因 attempts
+        # 达到 max_attempts 提前终态）。
         if over_window:
             return STATUS_EMPTY, 0
         return STATUS_PENDING, _backoff_seconds(attempts)

@@ -396,12 +396,27 @@ class SettlementFetcher(ProcessBase):
             self.logger.info("启动补拉：无交易账号，跳过")
             return
         for day in days:
-            result = await job_queue.enqueue_many(
-                [int(value) for value in account_ids],
-                day,
-                trigger=job_queue.TRIGGER_RESTART,
-                now=now,
-            )
+            try:
+                result = await job_queue.enqueue_many(
+                    [int(value) for value in account_ids],
+                    day,
+                    trigger=job_queue.TRIGGER_RESTART,
+                    now=now,
+                )
+            except TradingCalendarError as exc:
+                # 入队内部已按账号 fail-closed 跳过；这里兜底防未来改动把
+                # 日历异常冒泡导致进程启动失败。
+                self.logger.warning(
+                    "启动补拉 day=%s 跳过：交易日历不可用（fail-closed）：%s",
+                    day,
+                    exc,
+                )
+                continue
+            except Exception as exc:  # noqa: BLE001 - 单日入队失败不拖垮启动
+                self.logger.warning(
+                    "启动补拉 day=%s 失败（继续其他日期）：%s", day, exc
+                )
+                continue
             self.logger.info(
                 "启动补拉 day=%s candidates=%s written=%s skipped_window=%s "
                 "skipped_unsupported=%s",
