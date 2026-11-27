@@ -9,6 +9,14 @@ live IR/CODE 走 ``strategy_live_runtime``，旧 ``strategy_worker`` live 入口
 - 用 SDK Context 调用 on_bar，收集交易意图；
 - 复用 SignalPipeline（仓位/风控/报单）；
 - 回测内成交/换月重放与恢复语义。
+
+合约命名 canonical 规则（唯一口径，禁止“看情况”）：
+- **内部身份键**一律由 ``_contract_key`` 生成（strip + 小写）：持仓/订单的
+  ``contract``、``_last_prices`` / ``_contract_symbols`` 的键、换月持仓匹配；
+- **``instruments[symbol].contract`` 是唯一对外真相**，只用 registry 可接受
+  形式（``_aligned_contract``：沿用 symbol 原样前缀，CZCE 为 ``TA505``）；
+- bar 的 contract 进入运行时即归一为内部身份键；两套形式只通过
+  ``_contract_key`` 比较，禁止直接比较原始字符串。
 """
 
 from __future__ import annotations
@@ -21,6 +29,8 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+from ...common.contract_key import contract_key as _contract_key
+from ...common.contract_key import is_month_contract as _is_month_contract
 from ...common.instrument_registry import get_instrument
 from ...common.types import ZERO, Money, Price, Quantity
 from ...strategy_sdk import (
@@ -93,6 +103,9 @@ RISK_PENDING_EXPIRED = "PENDING_NO_MARKET"
 RISK_PENDING_REJECTED = "PENDING_REJECTED"
 # W-MA-D：DRAINING 实例只允许减仓，不执行任何开仓/加仓（含旧 OPEN PENDING）。
 RISK_PENDING_DRAINING_OPEN = "PENDING_DRAINING_OPEN"
+# B-4（设计 §3）：换月后旧合约仍有活仓时旧价不得删除（删了 equity 会静默漏算），
+# 必须留风险事件暴露「该腿未换」。
+RISK_ROLL_OLD_PRICE_RETAINED = "ROLL_OLD_PRICE_RETAINED"
 
 
 def _is_close_intent(value: Any) -> bool:
@@ -109,6 +122,24 @@ def _positive_decimal(value: Any) -> Decimal | None:
     except (ArithmeticError, ValueError):
         return None
     return result if result.is_finite() and result > ZERO else None
+
+
+# 身份键与月份判定统一走 common.contract_key（与 signal_pipeline 共用同一份，
+# 禁止在本模块/管线各复制一份）：``_contract_key`` 只做 strip+小写，
+# ``_is_month_contract`` 额外约束 3/4 位数字且月份 01-12。
+
+
+def _aligned_contract(symbol: str, contract: str) -> str:
+    """按品种大小写对齐 contract 前缀（Instrument 要求原样前缀）。
+
+    CZCE：品种 ``TA``、行情/事件侧合约 ``ta2701``；``Instrument.__post_init__``
+    要求 ``contract.startswith(symbol)``，这里只对齐大小写，不改品种与月份。
+    """
+    if contract.startswith(symbol):
+        return contract
+    if contract[: len(symbol)].lower() == symbol.lower():
+        return f"{symbol}{contract[len(symbol):]}"
+    return contract
 
 
 def _wilder_atr14(bars: list[Bar], period: int = ATR_PERIOD) -> Decimal | None:
@@ -458,7 +489,7 @@ class StrategyRuntime:
         """从 PG 成交投影恢复持仓（不重复产生历史成交）。"""
         for row in positions:
             symbol = str(row.get("symbol", ""))
-            contract = str(row.get("contract", ""))
+            contract = _contract_key(row.get("contract", ""))
             direction = Direction(str(row.get("direction", "LONG")))
             quantity = Decimal(str(row.get("quantity", "0")))
             avg_price = Decimal(str(row.get("avg_price", "0") or 0))
@@ -481,8 +512,7 @@ class StrategyRuntime:
             self._contract_symbols[contract] = symbol
             # 恢复后让 SignalPipeline 的回退合约与真实持仓一致；否则实时
             # 主连 payload 的 KQ/RBL8 被替换成 rb9999 后无法平掉 rb2510。
-            self.instruments[symbol] = get_instrument(symbol, contract=contract)
-            self.pipeline._instruments[symbol] = self.instruments[symbol]  # noqa: SLF001
+            self._sync_instrument(symbol, contract)
             self.log(f"恢复持仓 {contract} {direction.value} {quantity} @ {avg_price}")
 
     def preload(self, bars_by_key: Mapping[tuple[str, int], Iterable[Bar]]) -> None:
@@ -494,9 +524,10 @@ class StrategyRuntime:
                 last = self.bars[key][-1]
                 self._last_prices[last.symbol] = last.close
                 if last.contract:
-                    self._last_prices[last.contract] = last.close
+                    # B-4：contract 键统一小写，避免 TA/ta 双键。
+                    self._last_prices[_contract_key(last.contract)] = last.close
                     if is_contract_of(last.symbol, last.contract):
-                        self._contract_symbols[last.contract] = last.symbol
+                        self._contract_symbols[_contract_key(last.contract)] = last.symbol
 
     def start(self) -> None:
         """调用 on_start；恢复模式标记贯穿到首次 live bar。"""
@@ -633,10 +664,28 @@ class StrategyRuntime:
         old_price = Price(event.old_price)
         new_price = Price(event.new_price)
         ts = event.ts
+        # B-4（设计 §4）：成交前 dry-resolve，目标合约非法/无元数据时两腿一笔不下。
+        if not new_contract or not is_contract_of(symbol, new_contract):
+            raise StrategyRuntimeError(
+                f"换月目标合约非法 {symbol}: {old_contract}->{new_contract}"
+            )
+        try:
+            get_instrument(symbol, contract=_aligned_contract(symbol, new_contract))
+        except KeyError as exc:
+            raise StrategyRuntimeError(
+                f"换月目标合约无法解析品种元数据 {symbol} {new_contract}: {exc}"
+            ) from exc
         handled = 0
+        old_key = _contract_key(old_contract)
+        new_key = _contract_key(new_contract)
         self.broker.cancel_pending(symbol)
         for position in list(self.instance.open_positions()):
-            if position.contract != old_contract or not position.contract.startswith(symbol):
+            # 归一化比较，而不是原始字符串：事件侧 CZCE 大写(TA501)、
+            # 持仓/行情侧归一后小写(ta501)。只靠 is_contract_of 不够，
+            # 因为它不解决 old/new 的大小写差异。
+            if _contract_key(position.contract) != old_key or not is_contract_of(
+                symbol, position.contract
+            ):
                 continue
             qty = position.quantity
             stamp = f"{symbol}-{ts.strftime('%Y%m%d%H%M')}"
@@ -644,7 +693,7 @@ class StrategyRuntime:
                 order_id=f"{ROLL_CLOSE_ORDER_PREFIX}{stamp}",
                 idempotency_key=f"roll-close:{stamp}",
                 instance_id=self.instance_id,
-                contract=old_contract,
+                contract=position.contract,  # 持仓精确键，确保平的是同一桶
                 symbol=symbol,
                 direction=position.direction.opposite,
                 offset=Offset.CLOSE,
@@ -656,7 +705,8 @@ class StrategyRuntime:
                 order_id=f"{ROLL_OPEN_ORDER_PREFIX}{stamp}",
                 idempotency_key=f"roll-open:{stamp}",
                 instance_id=self.instance_id,
-                contract=new_contract,
+                # 内部身份键（小写），与后续 bar 的归一结果、持仓桶一致。
+                contract=new_key,
                 symbol=symbol,
                 direction=position.direction,
                 offset=Offset.OPEN,
@@ -667,9 +717,6 @@ class StrategyRuntime:
             self.broker.force_fill(close_order, qty, old_price, ts)
             self.broker.force_fill(open_order, qty, new_price, ts)
             self._apply_fills([close_order, open_order])
-            self._contract_symbols[new_contract] = symbol
-            self.instruments[symbol] = get_instrument(symbol, contract=new_contract)
-            self.pipeline._instruments[symbol] = self.instruments[symbol]  # noqa: SLF001
             self.log(
                 f"换月 {old_contract}->{new_contract} qty={qty} "
                 f"old={old_price} new={new_price} gap={new_price - old_price}",
@@ -677,9 +724,75 @@ class StrategyRuntime:
                 ts,
             )
             handled += 1
+        if handled:
+            # 状态迁移只在一个点写一次：多持仓（异常场景）也不允许半更新。
+            self._apply_roll_state(symbol, old_contract, new_contract, new_price, ts)
         self.portfolio.equity = self.broker.equity(self._last_prices)
         self.portfolio.update_peak()
         return handled
+
+    def _sync_instrument(self, symbol: str, contract: str) -> Instrument:
+        """把品种元数据指向指定合约（instruments 与 pipeline 共用同一对象）。
+
+        两处若各自 new 一个 Instrument 就会分叉：``_normalize_contract`` 读
+        ``instruments[symbol]``，SignalPipeline 读 ``_instruments[symbol]``，
+        bar.contract 非法时 pipeline 会把归一结果二次回退到旧合约。
+        """
+        instrument = get_instrument(symbol, contract=_aligned_contract(symbol, contract))
+        self.instruments[symbol] = instrument
+        self.pipeline._instruments[symbol] = instrument  # noqa: SLF001
+        return instrument
+
+    def _has_open_contract(self, contract: str) -> bool:
+        """是否存在该合约的非平仓位（大小写不敏感）。"""
+        key = _contract_key(contract)
+        return any(
+            _contract_key(position.contract) == key
+            for position in self.instance.open_positions()
+        )
+
+    def _apply_roll_state(
+        self,
+        symbol: str,
+        old_contract: str,
+        new_contract: str,
+        new_price: Price,
+        ts: datetime,
+    ) -> None:
+        """换月两腿成交后的原子状态迁移（设计 §2，INV-B4-1/2/5）。
+
+        5 项一次写完：① 品种合约→新合约；② pipeline 同对象同步；③ 新合约
+        反查表；④ 新合约活价；⑤ 条件删除旧合约活价（旧合约仍有活仓则保留，
+        否则 equity 静默漏算）。任一缺失都会让 equity 回退旧价或 CLOSE 指向
+        旧合约，故禁止在这里做「部分更新」。
+        """
+        self._sync_instrument(symbol, new_contract)
+        new_key = _contract_key(new_contract)
+        self._contract_symbols[new_key] = symbol
+        self._last_prices[new_key] = new_price
+        old_key = _contract_key(old_contract)
+        if self._has_open_contract(old_contract):
+            self.log(
+                f"换月后 {old_contract} 仍有持仓，保留旧合约活价 {old_key}",
+                "WARNING",
+                ts,
+            )
+            self.observations.append(
+                {
+                    "rule": RISK_ROLL_OLD_PRICE_RETAINED,
+                    "severity": "P1",
+                    "detail": {
+                        "symbol": symbol,
+                        "old_contract": old_contract,
+                        "new_contract": new_contract,
+                        "ts": ts.isoformat(),
+                    },
+                }
+            )
+            return
+        # 只删身份键一个形态（P2-2）：活价写入侧已全部归一，保留 raw 形态
+        # 的例外会让 TA505/ta505 出现「删了一个、留了一个」的假删除。
+        self._last_prices.pop(old_key, None)
 
     def on_execution_bar(self, bar: Bar) -> None:
         """回测多周期：执行 bar 收盘 → 先撮合上一事件挂单，再记账。"""
@@ -995,9 +1108,13 @@ class StrategyRuntime:
     def _order_contract(self, signal: Signal, bar: Bar) -> str:
         """信号对应的可下单合约（bar 来源合约优先，否则注册表主力）。"""
         if is_contract_of(signal.symbol, bar.contract):
-            return bar.contract
+            return _contract_key(bar.contract)
         instrument = self.instruments.get(signal.symbol)
-        return instrument.contract if instrument is not None else bar.contract
+        return (
+            _contract_key(instrument.contract)
+            if instrument is not None
+            else _contract_key(bar.contract)
+        )
 
     def _is_tradable_moment(self, symbol: str, bar: Bar) -> bool:
         """信号 bar 定稿时刻是否可下单（§1A.5：半开区间、naive 本地时间）。"""
@@ -1252,7 +1369,11 @@ class StrategyRuntime:
             # 换月：执行 bar 的当前合约已不是创建时快照的合约 → 作废不追单。
             if (
                 not is_contract_of(pending.symbol, pending.contract)
-                or (bar.contract and pending.contract and bar.contract != pending.contract)
+                or (
+                    bar.contract
+                    and pending.contract
+                    and _contract_key(bar.contract) != _contract_key(pending.contract)
+                )
             ):
                 self._discard_pending(
                     pending,
@@ -1605,9 +1726,12 @@ class StrategyRuntime:
             del bars[:-HISTORY_LIMIT]
         self._last_prices[bar.symbol] = bar.close
         if bar.contract:
-            self._last_prices[bar.contract] = bar.close
+            # B-4：contract 键统一小写，避免 TA/ta 双键（行为不变）。
+            self._last_prices[_contract_key(bar.contract)] = bar.close
             if is_contract_of(bar.symbol, bar.contract):
-                self._contract_symbols[bar.contract] = bar.symbol
+                # 反查表键也必须是身份键（P2-1）：raw 大写（TA505）会与
+                # _symbol_of(ta505) 分叉，CZCE 剥数字兜底得到 "ta"≠"TA"。
+                self._contract_symbols[_contract_key(bar.contract)] = bar.symbol
 
     def _normalize_contract(self, bar: Bar) -> Bar:
         """实时主连 payload 的 contract 不是可下单合约时，换成当前主力。
@@ -1616,6 +1740,20 @@ class StrategyRuntime:
         查不到则保留 9999 占位（仍比 KQ/RBL8 这类连续序列安全）。
         """
         if is_contract_of(bar.symbol, bar.contract):
+            if _is_month_contract(bar.symbol, bar.contract):
+                # B-4 收口 B：真实月份合约是唯一真相，单向回写品种状态；
+                # 连续码（9999/KQ/RBL8）永不作真相源。
+                instrument = self.instruments.get(bar.symbol)
+                if instrument is None or _contract_key(
+                    instrument.contract
+                ) != _contract_key(bar.contract):
+                    # 单向：bar 月份合约 → registry 形式回写一次；之后键相等
+                    # 不再写，故不会在 TA505/ta505 之间来回抖动。
+                    self._sync_instrument(bar.symbol, bar.contract)
+                canonical = _contract_key(bar.contract)
+                if canonical != bar.contract:
+                    # bar 本身也归一为内部身份键，供 pipeline/持仓/订单复用。
+                    return replace(bar, contract=canonical)
             return bar
         instrument = self.instruments.get(bar.symbol)
         if instrument is not None:
@@ -1627,10 +1765,21 @@ class StrategyRuntime:
             from .main_contract_service import resolve as resolve_main_contract
 
             contract = resolve_main_contract(bar.symbol)
-        return replace(bar, contract=contract) if contract else bar
+        if not contract:
+            # B-4（设计 §4.3）：无可用合约时行为不变，但必须显式告警，禁止静默。
+            self.log(
+                f"主连 bar 无法归一合约，保留原标签 {bar.symbol} {bar.contract}",
+                "WARNING",
+                bar.ts,
+            )
+            return bar
+        canonical = _contract_key(contract)
+        if canonical == bar.contract:
+            return bar
+        return replace(bar, contract=canonical)
 
     def _symbol_of(self, contract: str) -> str:
-        known = self._contract_symbols.get(contract)
+        known = self._contract_symbols.get(_contract_key(contract))
         if known:
             return known
         return "".join(ch for ch in contract if not ch.isdigit())
@@ -1652,7 +1801,7 @@ class StrategyRuntime:
                 continue
             if getattr(order, "avg_fill_price", None) is None:
                 continue
-            contract = str(getattr(order, "contract", ""))
+            contract = _contract_key(getattr(order, "contract", ""))
             symbol = str(getattr(order, "symbol", "")) or self._symbol_of(contract)
             instrument = self.instruments.get(symbol)
             if instrument is None:

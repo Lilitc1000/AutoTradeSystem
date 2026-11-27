@@ -206,7 +206,7 @@
 | B-1 | 内置信号序列复权 | OPEN | backend | 内置趋势策略的信号序列仍为未复权主连；长周期跨换月的信号/指标受价差跳变影响，需与用户策略 `difference` 后复权口径对齐 |
 | B-2 | 29 个大写 key 对用户路径复核 | OPEN | backend | `RollBook._key_for` 大小写兜底仅在内置路径验证；事件文件 81 个 key 中 29 个为大写，需对用户策略（CODE/IR）路径逐条复核命中 |
 | B-3 | R-11.12 UI：换月「不适用」/三态显示 | OPEN | frontend/product | 后端已返回 `roll_status`/`roll_reason`/`roll_count` 等，前端仍显示 0/「-」；需求状态由用户裁定后再改 `current.md` |
-| B-4 | `strategy_runtime.roll_position` 换月后未更新 `_last_prices` | OPEN | backend | 实盘/SIM 运行时换月后 `_last_prices` 仍留旧合约价，浮盈/风控可能用错基准；需换月成交后刷新为新合约最新价 |
+| B-4 | 换月后策略实例状态同步（合约映射/活价/反查） | DONE(PASS-SIM) | backend | **范围订正（设计页已证伪）**：`StrategyRuntime` 是 CODE 回测内核，live 走 `strategy_live_runtime`（无 `_last_prices`、合约按 bar 每根解析、CLOSE 用 `ownership.contract`，结构性免疫，本批只加回归锁不改代码）。实际缺陷面 = CODE 回测内核：① `roll_position` 两腿成交后原子刷新 5 项状态（`instruments`/`pipeline._instruments`/`_contract_symbols`/写新价/条件删旧价+P1 `ROLL_OLD_PRICE_RETAINED`）；② **顺带修复 CZCE 换月从未生效的盲区**（原守卫 `startswith(symbol)` 对小写 `ta2701` 恒假整段跳过）；③ 抽公共 `common/contract_key.py`（无 pandas），`strategy_runtime`/`signal_pipeline`/`roll`/`parquet_store` 四处共用一份身份键——评审发现 `signal_pipeline` 未归一时 CZCE 有仓平仓会「无可平持仓」静默丢单、`net_direction` 取不到会重复开仓，已修（旧码 4/6 用例必 FAIL 的判别力测试锁住）。门禁：ruff/mypy 过；roll 376、backtest 222、全量 3868 passed 0 failed；对拍 rb 1m 全历史 `roll_cost=618.869`/`+19.1687%` 逐位不变、CODE 权益 sha256 `ddd1da08` 不变；真实 TA 事件 2024-12-16 `TA501→TA505` EXECUTED。证据 `backend/data/acceptance/20261126/btroll/`（B-4 对拍随附）+ `docs/agents/_b4-design.md`。NEXT-BATCH：B-1 复权（路 A，TB 同款：后复权算信号+真实价成交）、B-2、B-3 |
 
 ## 2. P2 优化（不阻塞主账本）
 

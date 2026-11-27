@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal
 
+from ...common.contract_key import contract_key
 from ...common.types import ZERO, Money, Price, Quantity
 from ..domain.model.instrument import SHFE_LIKE_EXCHANGES, Instrument, is_contract_of
 from ..domain.model.order import Offset, PriceType
@@ -87,9 +88,14 @@ class SignalPipeline:
         # 主力合约——回测必须用"当时"的合约，不能用"当前"主力，否则历史错位）；
         # 无来源合约时（实时/min1）用 Instrument.contract。
         # MainContractService（品种→当前主力）只服务**实盘下单**链路。
-        contract = getattr(bar, "contract", "") or instrument.contract
+        #
+        # 合约在此**一次性**归一为内部身份键（strip+小写）再做身份比较：
+        # bar 无来源合约（实时/min1）时回退 registry 形式 ``TA505``，若不归一，
+        # ``net_direction`` 的键与持仓键 ``ta505`` 对不上 → 净敞口被算成 0，
+        # 反向信号会重复开仓、平仓又统计不到可平手数（静默丢单）。
+        contract = contract_key(getattr(bar, "contract", "") or instrument.contract)
         if not is_contract_of(signal.symbol, contract):
-            contract = instrument.contract
+            contract = contract_key(instrument.contract)
 
         # ---- 组合预检（P3：策略只产意图，组合裁决）----
         net = portfolio.net_direction(signal.symbol, {contract: Price(price)})
@@ -212,7 +218,9 @@ class SignalPipeline:
             for position in instance.open_positions():
                 # 必须用当前 bar 的真实合约匹配；instrument.contract 是注册表
                 # 的虚拟主力（rb9999），在回测里永远匹配不到 rb2510。
-                if position.contract == contract:
+                # 两侧都走身份键：registry 形式（TA505）与持仓桶（ta505）只有
+                # 归一后才会相等，否则「无可平持仓」会静默丢掉平仓单。
+                if contract_key(position.contract) == contract_key(contract):
                     today_lots += position.today_quantity
                     yesterday_lots += position.yesterday_quantity
         total_lots = today_lots + yesterday_lots

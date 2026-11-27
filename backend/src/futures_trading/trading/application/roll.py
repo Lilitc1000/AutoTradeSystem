@@ -17,9 +17,9 @@ from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
+from ...common.contract_key import is_month_contract as _is_month_contract
 from ...common.errors import ValidationError
 from ...common.types import Price
-from ..domain.model.instrument import is_contract_of
 from ..infrastructure.contract_chain import MainContractMap
 from .dtos import Bar
 
@@ -58,21 +58,6 @@ class RollEvent:
             )
         except (KeyError, ValueError, ArithmeticError) as exc:
             raise ValidationError(f"换月事件格式错误 {symbol}: {exc}") from exc
-
-
-def _is_month_contract(symbol: str, contract: str) -> bool:
-    """contract 是否为该品种的合法月份合约（rb2701 / CF701；rb9999、rbl8 否）。
-
-    与 ``main_contract_service._belongs_to`` 同口径：前缀属于 symbol，剩余
-    数字 3 位（郑商所）或 4 位（其余），且末两位月份 01-12。主连 ``9999``
-    虽 ``is_contract_of`` 为真，但不是可交割月份，不能视为真实合约。
-    """
-    if not is_contract_of(symbol, contract):
-        return False
-    digits = contract.strip().lower()[len(symbol.strip()) :]
-    if len(digits) not in (3, 4) or not digits.isdigit():
-        return False
-    return 1 <= int(digits[-2:]) <= 12
 
 
 def normalize_contracts(bars_by_symbol: dict[str, list[Bar]]) -> dict[str, list[Bar]]:

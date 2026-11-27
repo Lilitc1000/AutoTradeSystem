@@ -245,6 +245,9 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   事件里的 `old_price/new_price` 仅记录 `event_price_diff`（>5% 才记 `price_check=suspicious`）
 - 换月成本口径：`roll_cost` **只含两腿手续费**；基差 `basis` 通过真实平/开进 PnL，不单列计量（主连回测含换月基差损益）
 - 合约归一：`rbl8` 等非月份合约统一 `{symbol}9999`；同品种同一时刻只允许一个合约持仓（违反 fail-closed 记 `OPPOSITE_POSITION`）
+- **合约身份键（B-4 起，勿再各自实现）**：所有跨模块的 contract 比较一律走 `common/contract_key.py`（strip+小写，无 pandas）——
+  持仓/订单/`_last_prices`/`_contract_symbols`/`net_direction` 键全用它；`instruments[symbol].contract` 是唯一对外真相，只写 registry 形式（CZCE 大写 `TA505`）。
+  历史教训：事件文件 CZCE 是大写 `TA501`、行情 bar 是小写 `ta2701`，`startswith(symbol)`/`==` 这类裸比较会整段跳过换月或「无可平持仓」静默丢单——四处各写一份归一已合并为一处，别再加第五份
 - 回测报告含 `roll_count/roll_executed_count/roll_applicable/roll_status/roll_reason/roll_gap/roll_basis/period`（三态：`NO_ROLL_DATA`/`NO_EVENT_DATA`/`NO_EVENT_IN_RANGE`）与 `engine_version`
 - 回测默认 `PriceType.MARKET`（下一根 open ± 滑点）；实盘仍走限价
 - 平今/平昨计入指标；`_apply_fills` 先平后开稳定排序，broker 层拒同品种/同合约反向 OPEN（不入账，记 `risk_events`）

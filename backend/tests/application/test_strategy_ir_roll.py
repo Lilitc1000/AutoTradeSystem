@@ -349,9 +349,9 @@ class TestIrRoll:
         ir_event = ir_result.roll_events[0]
         classic_event = classic_result.roll_events[0]
         assert ir_event["direction"] == classic_event["direction"] == "LONG"
-        # 触发口径同源（event.ts <= 收盘），但成交时点不同：经典引擎按事件价
-        # 即时成交（old_price/new_price），IR 仍等下一根执行 bar 的 open。
-        assert classic_event["exec_bar_ts"] == ROLL_TS.isoformat()
+        # 触发口径同源（event.ts <= 收盘），但成交时点不同：经典引擎在「事件所属
+        # 交易日首根 bar」按 bar 价即时成交（R-11.13），IR 仍等下一根执行 bar 的 open。
+        assert classic_event["exec_bar_ts"] == BASE.isoformat()
         assert ir_event["exec_bar_ts"] == (BASE + timedelta(minutes=21)).isoformat()
         assert Decimal(str(ir_event["qty"])) == Decimal(str(classic_event["qty"]))
 

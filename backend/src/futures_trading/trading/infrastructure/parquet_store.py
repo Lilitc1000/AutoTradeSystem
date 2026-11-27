@@ -23,6 +23,7 @@ from typing import cast
 
 import pandas as pd
 
+from ...common.contract_key import contract_key
 from ...common.types import ZERO, Price, Quantity
 from ..application.dtos import Bar
 
@@ -80,11 +81,10 @@ def normalize_contract_label(value: object) -> str:
     """contract 标签 → 统一规范（小写字符串，P2-12/F-105）。
 
     None/空值返回空串；只做 strip + lower，不改变 L7/L8 连续码标识，
-    也不把连续码伪造成可交易真实合约。
+    也不把连续码伪造成可交易真实合约。实现统一在
+    ``futures_trading.common.contract_key``（与回测/管线同一份）。
     """
-    if value is None:
-        return ""
-    return str(value).strip().lower()
+    return contract_key(value)
 
 
 def save_bars(df: pd.DataFrame, symbol: str, interval: str) -> Path:

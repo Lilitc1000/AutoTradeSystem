@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
+from ...common.contract_key import contract_key
 from ...common.trading_calendar import trading_day_of
 from ..domain.model.order import PriceType
 from ..infrastructure.backtest.engine import BacktestCancelled, BacktestResult
@@ -130,7 +131,38 @@ class MultiPeriodBacktestEngine:
             # 再撮合执行 bar，最后触发信号。
             while roll_index < len(roll_events) and roll_events[roll_index].ts <= ts:
                 event = roll_events[roll_index]
-                self.runtime.roll_position(event)
+                broker = self.runtime.broker
+                trades_before = len(broker.trade_log) if broker is not None else 0
+                handled = self.runtime.roll_position(event)
+                # P1-1：``qty`` 与内置引擎同口径 = **手数**（不是仓位桶数）。
+                # roll_position 返回的是处理过的持仓桶数，报告需要实际平掉的
+                # 手数，否则 1 个 10 手桶会被写成 1。
+                roll_qty = (
+                    sum(
+                        (
+                            Decimal(str(trade.get("quantity", 0)))
+                            for trade in broker.trade_log[trades_before:]
+                            if str(trade.get("offset")) == "CLOSE"
+                        ),
+                        Decimal("0"),
+                    )
+                    if broker is not None
+                    else Decimal("0")
+                )
+                # CODE 侧同样记录实际执行结果，报告才能给出 roll_executed_count，
+                # 不能把“事件存在”当成“已换月”（空仓跳过必须可区分）。
+                result.roll_events.append(
+                    {
+                        "symbol": event.symbol,
+                        "ts": event.ts.isoformat(),
+                        "old_contract": event.old_contract,
+                        "new_contract": event.new_contract,
+                        "old_price": str(event.old_price),
+                        "new_price": str(event.new_price),
+                        "status": "EXECUTED" if handled else "SKIPPED_NO_POSITION",
+                        "qty": int(roll_qty),
+                    }
+                )
                 if self.roll_pause_bars:
                     paused[event.symbol] = self.roll_pause_bars
                 roll_index += 1
@@ -183,6 +215,41 @@ def build_strategy_report(
     signal_stats: dict[str, int] = {}
     for outcome in result.outcomes:
         signal_stats[outcome.status] = signal_stats.get(outcome.status, 0) + 1
+    roll_executed_count = sum(
+        1 for row in result.roll_events if str(row.get("status")) == "EXECUTED"
+    )
+    # P1-2：报告逐事件补 ``status``（与内置 runner 同口径：EXECUTED /
+    # SKIPPED_NO_POSITION / SKIPPED_NO_BAR）。config.roll_events 是输入事件
+    # （含区间内未触发/空仓），result.roll_events 才是运行期实际结果；按
+    # (symbol, ts, old, new) 对齐后回填，禁止把“事件存在”当成“已换月”。
+    runtime_rows = {
+        (
+            str(row.get("symbol", "")),
+            str(row.get("ts", "")),
+            contract_key(row.get("old_contract", "")),
+            contract_key(row.get("new_contract", "")),
+        ): row
+        for row in result.roll_events
+    }
+    roll_events_report: list[dict[str, object]] = []
+    for event_row in config.roll_events:
+        row = dict(event_row)
+        matched = runtime_rows.get(
+            (
+                str(row.get("symbol", "")),
+                str(row.get("ts", "")),
+                contract_key(row.get("old_contract", "")),
+                contract_key(row.get("new_contract", "")),
+            )
+        )
+        if matched is None:
+            # 回测区间内该事件未触发（事件 ts 之后没有 bar）——与空仓跳过区分。
+            row["status"] = "SKIPPED_NO_BAR"
+            row["qty"] = 0
+        else:
+            row["status"] = str(matched.get("status") or "SKIPPED_NO_POSITION")
+            row["qty"] = matched.get("qty", 0)
+        roll_events_report.append(row)
     return BacktestReport(
         run_id=run_id,
         config={
@@ -205,7 +272,10 @@ def build_strategy_report(
             "roll_tdx": config.roll_tdx,
             "roll_tqsdk": config.roll_tqsdk,
             "roll_mapping_exceptions": config.roll_mapping_exceptions,
-            "roll_events": [dict(event) for event in config.roll_events],
+            # roll_events 保持输入事件的完整区间口径（含未触发/空仓事件），
+            # roll_executed_count 才反映运行期真正成交的数量。
+            "roll_events": roll_events_report,
+            "roll_executed_count": roll_executed_count,
             "initial_capital": str(initial_capital),
             "risk_per_trade_pct": str(risk_per_trade_pct),
             "engine_version": "m4-d",
