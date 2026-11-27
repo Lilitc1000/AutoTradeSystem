@@ -18,7 +18,7 @@ import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..common.errors import ValidationError
 from ..common.settings import settings
+from ..common.trading_calendar import TradingCalendarError, trading_day_of
 from ..common.types import Price, Quantity
 from ..strategy_sdk import SdkPrivateAccessError
 from ..trading.application.account_runtime import AccountRuntimeRegistry
@@ -40,6 +41,7 @@ from ..trading.application.order_outbox import (
 )
 from ..trading.application.order_outbox import enqueue as enqueue_order_outbox
 from ..trading.application.projections import DerivedPosition
+from ..trading.application.roll import RollBook
 from ..trading.application.strategy_intent_service import (
     CANCEL_OUTBOX_NOT_DELIVERED,
     converge_intents_for_terminal_outbox_in_session,
@@ -86,6 +88,7 @@ from ..trading.application.strategy_live_runtime import (
     IrEvent,
     IrLiveRuntime,
     LiveIntent,
+    LiveRollAdjuster,
     LiveRuntimeSnapshot,
     create_live_runtime,
 )
@@ -134,7 +137,7 @@ from ..trading.domain.strategy_contract import (
     StrategyContractViolation,
 )
 from ..trading.infrastructure.messaging.bus import MessageBus
-from ..trading.infrastructure.parquet_store import load_bars
+from ..trading.infrastructure.parquet_store import DATA_ROOT, load_bars
 from ..trading.infrastructure.persistence.database import database
 from ..trading.infrastructure.persistence.models import AuditLog, RiskEvent
 from ..trading.infrastructure.trading_sessions import in_trading_window
@@ -399,6 +402,12 @@ class StrategySupervisor(ProcessBase):
         self._live_retained_only: dict[str, bool] = {}
         # CTP-C：每实例的 LIVE bar 选源器；monitor 用它判定无 bar 暂停。
         self._live_bar_selectors: dict[str, LiveBarSelector] = {}
+        # 路 A（Q3③/Q4）：实盘指标窗口后复权。事件文件是唯一事实源，因子
+        # 不持久化；文件缺失/损坏 fail-closed 为「不平移 + WARNING」，
+        # 禁止静默用原始价装作已复权。
+        self._live_roll_book: RollBook | None = None
+        self._live_roll_book_loaded = False
+        self._live_roll_adjusters: dict[str, dict[str, LiveRollAdjuster]] = {}
 
     async def _rollover_loop(self) -> None:
         while not self.stopped:
@@ -721,6 +730,7 @@ class StrategySupervisor(ProcessBase):
         self._live_retained_only[live.instance_id] = retained_only
         try:
             history = self._load_live_history(live)
+            self._prepare_live_roll_adjustment(live, history)
             runtime = create_live_runtime(live.spec, bars=history)
             runtime.enable_live()
             runtime.set_external_positions(external_positions or set())
@@ -861,6 +871,7 @@ class StrategySupervisor(ProcessBase):
             self._live_status.pop(live.instance_id, None)
             self._live_retained_only.pop(live.instance_id, None)
             self._live_bar_selectors.pop(live.instance_id, None)
+            self._live_roll_adjusters.pop(live.instance_id, None)
             await bus.close()
 
     async def _recovery_ownership_diffs(self, live: LiveInstance) -> list[str]:
@@ -1097,6 +1108,10 @@ class StrategySupervisor(ProcessBase):
             (intent.intent_key, intent.status) for intent in runtime.intents
         ]
         runtime.advance_to(close_ts)
+        # 路 A（Q3③）：换月交易日首根 bar 到达时平移已注册指标窗口（空仓
+        # 照做，与 roll_executor/门控无关）；必须在 register_bar 之前，触发
+        # 根本身不平移（其交易日 >= 事件交易日）。
+        await self._apply_live_roll_shift(runtime, live, bar)
         accepted = runtime.register_bar(bar)
         if not accepted:
             if blocked_changed:
@@ -1210,6 +1225,158 @@ class StrategySupervisor(ProcessBase):
                 changed = True
         if changed:
             await self._flush_live(runtime, live)
+
+    def _load_live_roll_book(self) -> RollBook | None:
+        """加载换月事件文件（进程内缓存一次；Q4：唯一事实源，因子不持久化）。"""
+        if self._live_roll_book_loaded:
+            return self._live_roll_book
+        self._live_roll_book_loaded = True
+        validated_path = DATA_ROOT / "roll_events_validated.json"
+        events_path = (
+            validated_path if validated_path.exists() else DATA_ROOT / "roll_events.json"
+        )
+        try:
+            self._live_roll_book = RollBook.load(events_path)
+        except ValidationError as exc:
+            # fail-closed（Q4）：不平移 + WARNING，绝不静默装作已复权。
+            logger.warning("换月事件文件不可用，实盘指标序列不做复权平移: %s", exc)
+            self._live_roll_book = None
+        return self._live_roll_book
+
+    def _prepare_live_roll_adjustment(
+        self, live: LiveInstance, history: dict[tuple[str, str], list[Bar]]
+    ) -> None:
+        """seed 前对历史窗口做精确后复权，并为每品种建增量平移器（路 A Q3③）。
+
+        - seed 段只应用「事件交易日 <= seed 最新交易日」的事件（per-bar 精确，
+          与回测 ``adjust_bars`` 逐位一致，INV-ADJ-3）；更晚的事件延迟到
+          ``_apply_live_roll_shift`` 触发时对整个窗口平移（seed 段 + live 段
+          同时平移，序列保持连续）；
+        - 事件文件缺失/品种无事件/日历不可用 → 不平移 + WARNING（Q4
+          fail-closed），空仓与否无关。
+        """
+        self._live_roll_adjusters.pop(live.instance_id, None)
+        book = self._load_live_roll_book()
+        if book is None:
+            return
+        adjusters: dict[str, LiveRollAdjuster] = {}
+        for symbol in live.symbols:
+            events = book.events(symbol)
+            if not events:
+                logger.warning(
+                    "实例 %s 品种 %s 无换月事件数据，指标序列不做复权（fail-closed）",
+                    live.instance_id,
+                    symbol,
+                )
+                continue
+            try:
+                adjuster = LiveRollAdjuster(symbol, events)
+            except TradingCalendarError as exc:
+                logger.warning(
+                    "实例 %s 品种 %s 换月事件交易日判定失败，不做复权: %s",
+                    live.instance_id,
+                    symbol,
+                    exc,
+                )
+                continue
+            newest_td: date | None = None
+            calendar_ok = True
+            for key, bars in history.items():
+                if key[0] != symbol or not bars:
+                    continue
+                try:
+                    td = trading_day_of(bars[-1].ts)
+                except TradingCalendarError as exc:
+                    logger.warning(
+                        "实例 %s 品种 %s 交易日历不可用，seed 不复权（fail-closed）: %s",
+                        live.instance_id,
+                        symbol,
+                        exc,
+                    )
+                    calendar_ok = False
+                    break
+                if newest_td is None or td > newest_td:
+                    newest_td = td
+            if not calendar_ok:
+                continue
+            if newest_td is not None:
+                try:
+                    scoped_events = [
+                        event
+                        for event in events
+                        if trading_day_of(event.ts) <= newest_td
+                    ]
+                except TradingCalendarError as exc:
+                    logger.warning(
+                        "实例 %s 品种 %s 换月事件交易日判定失败，不做复权: %s",
+                        live.instance_id,
+                        symbol,
+                        exc,
+                    )
+                    continue
+                scoped = RollBook({symbol: scoped_events}, source_present=True)
+                for key in list(history):
+                    if key[0] != symbol:
+                        continue
+                    history[key] = scoped.adjust_bars(history[key])
+            adjuster.mark_seeded(newest_td)
+            adjusters[symbol] = adjuster
+        if adjusters:
+            self._live_roll_adjusters[live.instance_id] = adjusters
+
+    async def _apply_live_roll_shift(
+        self, runtime: LiveRuntime, live: LiveInstance, bar: Bar
+    ) -> None:
+        """换月交易日的首根 bar 到达时，平移该品种已注册指标窗口（路 A Q3③）。
+
+        与 ``_refresh_roll_gate`` 同级但**独立**：空仓照做，roll_executor
+        完成与否不影响（设计 §1 Q3：不用 roll_executor/门控做触发源）。
+        平移在 ``register_bar`` 之前执行，触发根本身不平移（其交易日 >=
+        事件交易日，INV-ADJ-2）。日历不可用跳过并 WARNING（fail-closed：
+        宁可不平移也不误移）。
+        """
+        adjuster = self._live_roll_adjusters.get(live.instance_id, {}).get(bar.symbol)
+        if adjuster is None:
+            return
+        try:
+            bar_td = trading_day_of(bar.ts)
+        except TradingCalendarError as exc:
+            logger.warning(
+                "实例 %s 品种 %s 交易日历不可用，跳过本次复权平移判定: %s",
+                live.instance_id,
+                bar.symbol,
+                exc,
+            )
+            return
+        for event, kwargs in adjuster.on_bar_trading_day(bar_td):
+            offset = kwargs.get("offset")
+            factor = kwargs.get("factor")
+            shifted = runtime.shift_symbol_history(
+                bar.symbol, offset=offset, factor=factor
+            )
+            detail = (
+                f"指标窗口后复权平移 {bar.symbol} "
+                f"{event.old_contract}->{event.new_contract} "
+                f"gap={event.gap} bars={shifted}（空仓照做，与 roll_executor 无关）"
+            )
+            logger.info("%s %s", live.instance_id, detail)
+            with contextlib.suppress(Exception):
+                await log_message(live.instance_id, detail, "INFO")
+            with contextlib.suppress(Exception):
+                await record_audit(
+                    "strategy.roll_series_shifted",
+                    "system",
+                    {
+                        "instance_id": live.instance_id,
+                        "symbol": bar.symbol,
+                        "event_ts": event.ts.isoformat(),
+                        "old_contract": event.old_contract,
+                        "new_contract": event.new_contract,
+                        "gap": str(event.gap),
+                        "shifted_bars": shifted,
+                        "mode": adjuster.mode,
+                    },
+                )
 
     async def _refresh_roll_gate(
         self, runtime: LiveRuntime, live: LiveInstance

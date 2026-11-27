@@ -38,14 +38,15 @@ from bisect import bisect_left, bisect_right
 from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import ROUND_FLOOR, Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from ...common.errors import ValidationError
 from ...common.instrument_registry import get_instrument
-from ...common.types import ZERO
+from ...common.trading_calendar import trading_day_of
+from ...common.types import ZERO, Price
 from ...sandbox import SandboxError, SandboxLimits, SandboxProcess
 from ...sandbox_protocol import bar_to_payload
 from ...strategy_sdk import (
@@ -71,6 +72,7 @@ from ..domain.strategy_ir.validator import validate_ir
 from ..domain.strategy_plan.validator import validate_plan
 from ..infrastructure.bar_aggregation import next_interval_open
 from .dtos import Bar
+from .roll import RollEvent
 from .strategy_ir_backtest import IrBacktestEngine, IrBacktestResult
 from .strategy_ir_runtime import (
     IrEvent,
@@ -78,6 +80,7 @@ from .strategy_ir_runtime import (
     IrOwnership,
     IrRuntime,
     _bar_close_ts,
+    _IndicatorSeries,
     _intent_key,
     _RuleState,
 )
@@ -752,6 +755,104 @@ class LiveReplayResult:
 
 
 # ---------------------------------------------------------------- IR live 运行时
+def _shift_bar(
+    bar: Bar,
+    *,
+    offset: Decimal | None = None,
+    factor: Decimal | None = None,
+) -> Bar:
+    """对单根 bar 做后复权平移并打 ``adj=True``（INV-ADJ-2）。
+
+    ``offset``（difference：OHLC += gap）与 ``factor``（ratio：OHLC ×= 因子）
+    二选一；平移后 high/low 大小关系不变（同加同乘正数），不变量不破坏。
+    """
+    if factor is not None:
+        return replace(
+            bar,
+            open=Price(bar.open * factor),
+            high=Price(bar.high * factor),
+            low=Price(bar.low * factor),
+            close=Price(bar.close * factor),
+            adj=True,
+        )
+    assert offset is not None
+    return replace(
+        bar,
+        open=Price(bar.open + offset),
+        high=Price(bar.high + offset),
+        low=Price(bar.low + offset),
+        close=Price(bar.close + offset),
+        adj=True,
+    )
+
+
+class LiveRollAdjuster:
+    """实盘指标窗口的后复权维护器（路 A Q3③/Q4，INV-ADJ-2/3/4）。
+
+    - 因子不持久化（Q4）：``roll_events_validated.json`` 是唯一事实源，
+      seed 历史按事件全量重算（等价于从头 adjust），之后在换月交易日的
+      首根 bar 到达时对已注册窗口做**增量平移**（差分 += gap / ratio ×
+      factor），空仓照做；roll_executor / 换月门控不参与触发。
+    - 事件交易日在这里统一换算（与 engine day_first / roll.adjust_bars
+      同源 ``trading_day_of``）；日历不可用由调用方 fail-closed（不平移 +
+      WARNING，禁止静默用原始价装作已复权）。
+    - ``mark_seeded`` 之后，``td <= seed 交易日`` 的事件已由 seed 精确复权
+      吸收（per-bar 精确）；``td > seed 交易日`` 的事件延迟到触发时对整个
+      窗口平移（seed 段 + live 段同时 +gap，序列保持连续）。
+    """
+
+    def __init__(
+        self,
+        symbol: str,
+        events: Sequence[RollEvent],
+        *,
+        mode: str = "difference",
+    ) -> None:
+        self.symbol = symbol
+        self.mode = mode
+        # events 按事件 ts 升序；trading_day_of 对 ts 单调非减， timelines 有序。
+        self._timelines: list[tuple[date, RollEvent]] = [
+            (trading_day_of(event.ts), event) for event in events
+        ]
+        self._applied = 0
+
+    def mark_seeded(self, newest_trading_day: date | None) -> None:
+        """登记 seed 窗口已吸收的事件数（td <= seed 最新交易日）。"""
+        if newest_trading_day is None:
+            self._applied = 0
+            return
+        self._applied = sum(
+            1 for td, _ in self._timelines if td <= newest_trading_day
+        )
+
+    def on_bar_trading_day(
+        self, bar_trading_day: date
+    ) -> list[tuple[RollEvent, dict[str, Decimal]]]:
+        """按 bar 交易日推进事件游标，返回本根 bar 注册前需平移窗口的事件。
+
+        返回 ``(event, kwargs)``：difference 模式 ``kwargs={"offset": gap}``，
+        ratio 模式 ``kwargs={"factor": new/old}``，供
+        ``runtime.shift_symbol_history`` 直接展开调用。
+        """
+        pending: list[tuple[RollEvent, dict[str, Decimal]]] = []
+        while (
+            self._applied < len(self._timelines)
+            and self._timelines[self._applied][0] <= bar_trading_day
+        ):
+            event = self._timelines[self._applied][1]
+            if self.mode == "ratio":
+                factor = (
+                    event.new_price / event.old_price
+                    if event.old_price != 0
+                    else Decimal("1")
+                )
+                pending.append((event, {"factor": factor}))
+            else:
+                pending.append((event, {"offset": event.gap}))
+            self._applied += 1
+        return pending
+
+
 class IrLiveRuntime(IrRuntime):
     """IR v1 实盘/沙箱运行时：复用 B8-B 语义 + 实盘行情门禁与 intent 投影。"""
 
@@ -1217,6 +1318,47 @@ class IrLiveRuntime(IrRuntime):
         super().on_execution_bar(bar)
 
     # ---- 生产 SIM 驱动（C2）----
+    def shift_symbol_history(
+        self,
+        symbol: str,
+        *,
+        offset: Decimal | None = None,
+        factor: Decimal | None = None,
+    ) -> int:
+        """换月触发：对本品种已注册历史窗口做增量后复权平移（路 A Q3③）。
+
+        - ``_closed`` 内该品种全部周期 bar 平移（差分 += offset / ratio ×
+          factor）并打 ``adj=True``（INV-ADJ-2：换月点连续）；
+        - ``_series`` 增量指标（ema/atr/rsi/macd 等带状态）按平移后窗口
+          **重放重建**——平移跨越换月边界会改变 TR/差分，增量状态不可
+          就地修正；
+        - ``_last_prices`` 不动（mark-to-market 必须真实价，INV-ADJ-1）；
+        - ``_exec_bars`` 只参与执行时点索引（ts），不动。
+
+        返回平移的 bar 数（0 = 无该品种窗口）；调用方负责按事件日志留痕。
+        """
+        if offset is None and factor is None:
+            return 0
+        shifted = 0
+        for key in list(self._closed):
+            closed_symbol, tf = key
+            if closed_symbol != symbol:
+                continue
+            bars = self._closed[key]
+            if not bars:
+                continue
+            new_bars = [_shift_bar(bar, offset=offset, factor=factor) for bar in bars]
+            self._closed[key] = new_bars
+            shifted += len(new_bars)
+            for name, params in self._indicator_specs.get(key, ()):
+                series = _IndicatorSeries(name, params, timeframe_minutes(tf))
+                window: list[Bar] = []
+                for bar in new_bars:
+                    window.append(bar)
+                    series.append(window)
+                self._series[self._series_key(symbol, tf, name, params)] = series
+        return shifted
+
     def seed_history(
         self, bars: Mapping[tuple[str, str], Sequence[Bar]]
     ) -> None:
@@ -3935,6 +4077,57 @@ class CodeLiveRuntime:
         bars.append(bar)
         return True
 
+    def shift_symbol_history(
+        self,
+        symbol: str,
+        *,
+        offset: Decimal | None = None,
+        factor: Decimal | None = None,
+    ) -> int:
+        """换月触发：对本品种已注册历史窗口做增量后复权平移（路 A Q3③）。
+
+        - ``_closed``（ctx.history/bars 数据源）内该品种全部周期 bar 平移并
+          打 ``adj=True``（INV-ADJ-2）；
+        - ``_indicator_states`` 增量状态按平移后窗口**重放重建**，并回填
+          ``_indicator_prev``（ctx.indicator 的 prev 语义保持连续）、清除
+          ``_indicator_cache``（close_ts 缓存在平移后已失效）；
+        - ``_bars``（仅执行时点索引，ts）与 ``_book`` 不动。
+        """
+        if offset is None and factor is None:
+            return 0
+        shifted = 0
+        for key in list(self._closed):
+            closed_symbol, minutes = key
+            if closed_symbol != symbol:
+                continue
+            bars = self._closed[key]
+            if not bars:
+                continue
+            self._closed[key] = [
+                _shift_bar(bar, offset=offset, factor=factor) for bar in bars
+            ]
+            shifted += len(bars)
+        for state_key in [k for k in self._indicator_states if k[0] == symbol]:
+            _symbol, timeframe, name, params_key = state_key
+            tf_minutes = TIMEFRAME_MINUTES.get(timeframe)
+            bars = self._closed.get((symbol, tf_minutes), []) if tf_minutes else []
+            state: dict[str, object] = {}
+            values: list[Decimal] = []
+            window: list[Bar] = []
+            for bar in bars:
+                window.append(bar)
+                value = compute_indicator(name, dict(params_key), window, state)
+                if value is not None:
+                    values.append(value)
+            self._indicator_states[state_key] = state
+            if len(values) >= 2:
+                self._indicator_prev[state_key] = values[-2]
+            else:
+                # 平移后无上一值：清掉旧 prev，避免跨换月段残留假 prev。
+                self._indicator_prev.pop(state_key, None)
+            self._indicator_cache.pop(state_key, None)
+        return shifted
+
     def seed_history(
         self, bars: Mapping[tuple[str, str], Sequence[Bar]]
     ) -> None:
@@ -5580,6 +5773,7 @@ __all__ = [
     "BAR_REJECT_PROVISIONAL",
     "CodeLiveRuntime",
     "DecidedBar",
+    "LiveRollAdjuster",
     "IrLiveRuntime",
     "LIVE_KIND_CODE",
     "LIVE_KIND_IR",

@@ -19,11 +19,12 @@ open（新合约在主连上的首价）；事件 ``old_price/new_price`` 降级
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from decimal import Decimal
 
-from ....common.trading_calendar import TradingCalendarError, trading_day_of
+from ....common.errors import ValidationError
+from ....common.trading_calendar import trading_day_of
 from ....common.types import ZERO, Money, Price, Quantity
 from ...application.dtos import Bar
 from ...application.roll import RollBook, RollEvent
@@ -80,6 +81,10 @@ class BacktestConfig:
     # R-11.13：换月事件源（已按回测日期区间裁剪）。None/空 = 无换月数据，
     # 报告据此标记 NOT_APPLICABLE，不再用 bar.contract 变化猜换月。
     roll_book: RollBook | None = None
+    # 路 A（设计 §1 Q1）：指标序列后复权口径。difference 保持历史 ATR 点值
+    # 可比（点位型 MA/ATR 直入 sizing）；ratio 保留为配置项；none 关闭复权。
+    # 只影响喂给 generator/_atr_of 的 adj 序列；撮合/平旧价/equity 永远吃 raw。
+    roll_adjust: str = "difference"
     # 任务周期（报告 period/execution_interval 用）；空则从 bars 推导。
     interval: str = ""
 
@@ -160,6 +165,31 @@ class BacktestEngine:
         self._bar_trading_day: dict[str, date] = {}
         self._event_trading_day: dict[tuple[str, datetime], date] = {}
 
+        # 路 A：adj 序列增量平移状态。offset/factor 只按「事件交易日 > bar
+        # 交易日」扣减（Q5 交易日口径，与 roll.adjust_bars 逐位一致）；
+        # difference 用增量加减（Decimal 精确），ratio 每根按剩余事件重算
+        # （避免连除舍入破坏 INV-ADJ-3 逐位一致）。
+        if config.roll_adjust not in {"difference", "ratio", "none"}:
+            raise ValidationError("roll_adjust 必须是 difference/ratio/none")
+        self._adj_timelines: dict[str, list[tuple[date, RollEvent]]] = {}
+        self._adj_cursor: dict[str, int] = {}
+        self._adj_gap: dict[str, Decimal] = {}
+        for symbol, events in self._roll_by_symbol.items():
+            if config.roll_adjust == "none" or not events:
+                self._adj_timelines[symbol] = []
+                self._adj_cursor[symbol] = 0
+                self._adj_gap[symbol] = ZERO
+                continue
+            timeline = [
+                (self._trading_day_of_event(symbol, event), event)
+                for event in events
+            ]
+            self._adj_timelines[symbol] = timeline
+            self._adj_cursor[symbol] = 0
+            self._adj_gap[symbol] = sum(
+                (event.gap for _, event in timeline), ZERO
+            )
+
         self.instance = StrategyInstance(
             instance_id="bt-1",
             strategy_id=config.strategy_type.value.lower(),
@@ -188,7 +218,13 @@ class BacktestEngine:
     ) -> BacktestResult:
         result = BacktestResult()
         ts: datetime | None = self.market_data.at_beginning()
+        # 路 A（INV-ADJ-1/3）：history 只存真实价（平旧价取数）；history_adj
+        # 存后复权价（只喂指标）。两份序列不得混用——撮合/账本侧见 adj=True
+        # 即 fail-fast。
         history: dict[str, list[Bar]] = {symbol: [] for symbol in self.market_data.symbols}
+        history_adj: dict[str, list[Bar]] = {
+            symbol: [] for symbol in self.market_data.symbols
+        }
         last_prices: dict[str, Price] = {}
         current_day = ts.date() if ts else None
         current_trading_day: date | None = None
@@ -227,8 +263,22 @@ class BacktestEngine:
             prev_close: dict[str, Price] = {}
             for symbol, bar in bars_now.items():
                 if history[symbol]:
-                    prev_close[symbol] = Price(history[symbol][-1].close)
+                    prev_bar = history[symbol][-1]
+                    if prev_bar.adj:
+                        # INV-ADJ-1（fail-fast）：换月平旧价必须真实价。
+                        raise ValidationError(
+                            f"{symbol} 平旧价取到后复权 bar（INV-ADJ-1）"
+                        )
+                    prev_close[symbol] = Price(prev_bar.close)
                 history[symbol].append(bar)
+                history_adj[symbol].append(
+                    self._adjusted_bar(symbol, bar, bar_tds[symbol])
+                )
+                if bar.adj:
+                    # INV-ADJ-1（fail-fast）：mark-to-market 权益必须真实价。
+                    raise ValidationError(
+                        f"{symbol} 权益标记收到后复权 bar（INV-ADJ-1）"
+                    )
                 last_prices[symbol] = bar.close
                 if bar.contract:
                     last_prices[bar.contract] = bar.close
@@ -250,12 +300,17 @@ class BacktestEngine:
             self._drain_broker_rejections()
             self._apply_fills(filled, bars_now)
 
-            # 4. 策略信号（只处理当前有新 bar 的品种，历史窗口截至当前时刻）
-            signals = self.generator.on_bars(history, self.instance, ts, bars_now)
+            # 4. 策略信号（只处理当前有新 bar 的品种，历史窗口截至当前时刻；
+            #    指标吃后复权序列，换月点连续——路 A INV-ADJ-3）
+            # adj_mode 传给策略：ratio 复权时止损均价须按乘法因子折算（P1-1）
+            signals = self.generator.on_bars(
+                history_adj, self.instance, ts, bars_now,
+                adj_mode=self.config.roll_adjust,
+            )
 
             # 5. 信号管线（组合预检 → 仓位 → 风控 → 报单；订单进入 pending）
             for signal in signals:
-                atr = self._atr_of(history.get(signal.symbol, []))
+                atr = self._atr_of(history_adj.get(signal.symbol, []))
                 outcome = self.pipeline.process(
                     signal,
                     self.portfolio,
@@ -296,6 +351,52 @@ class BacktestEngine:
         return result
 
     # ---- 内部 ----
+
+    def _adjusted_bar(self, symbol: str, bar: Bar, bar_td: date) -> Bar:
+        """按游标增量给出该 bar 的后复权形态（无平移时原样返回）。
+
+        difference：pending_gap 初始 = 全部事件 gap 之和，事件交易日 <= bar
+        交易日时扣减（加减精确，与 ``adjust_bars`` 全量求和逐位一致）；
+        ratio：每根按剩余事件重算因子（避免连除舍入）。
+        """
+        timeline = self._adj_timelines.get(symbol)
+        if not timeline:
+            return bar
+        cursor = self._adj_cursor[symbol]
+        while cursor < len(timeline) and timeline[cursor][0] <= bar_td:
+            cursor += 1
+        self._adj_cursor[symbol] = cursor
+        later = timeline[cursor:]
+        if not later:
+            self._adj_gap[symbol] = ZERO
+            return bar
+        if self.config.roll_adjust == "difference":
+            offset = sum((event.gap for _, event in later), ZERO)
+            self._adj_gap[symbol] = offset
+            if offset == ZERO:
+                return bar
+            return replace(
+                bar,
+                open=Price(Decimal(bar.open) + offset),
+                high=Price(Decimal(bar.high) + offset),
+                low=Price(Decimal(bar.low) + offset),
+                close=Price(Decimal(bar.close) + offset),
+                adj=True,
+            )
+        factor = Decimal("1")
+        for _, event in later:
+            if event.old_price != 0:
+                factor *= event.new_price / event.old_price
+        if factor == 1:
+            return bar
+        return replace(
+            bar,
+            open=Price(Decimal(bar.open) * factor),
+            high=Price(Decimal(bar.high) * factor),
+            low=Price(Decimal(bar.low) * factor),
+            close=Price(Decimal(bar.close) * factor),
+            adj=True,
+        )
 
     def _roll_to_new_trading_day(self) -> None:
         """交易日切换：实例与 broker 的今仓同时转昨仓（两处持仓必须同源）。"""
@@ -348,19 +449,16 @@ class BacktestEngine:
     def _trading_day_of_event(self, symbol: str, event: RollEvent) -> date:
         """事件所属交易日（与 bar 同源：common.trading_calendar.trading_day_of）。
 
-        事件早于日历覆盖范围时退化为自然日——只用于把游标推进过陈旧事件，
-        不会命中任何 bar（bar 自身也要走同一日历，越界会 fail-closed）。
+        日历不可用/日期越界时直接抛错（P2-1：与 roll.adjust_bars 的
+        fail-closed 口径统一），不再退化自然日——自然日口径会把夜盘品种的
+        换月边界错划一天，静默产生与 adjust_bars 不同的复权序列。
         """
         key = (symbol, event.ts)
         cached = self._event_trading_day.get(key)
-        if cached is not None:
-            return cached
-        try:
-            trading_day = trading_day_of(event.ts)
-        except TradingCalendarError:
-            trading_day = event.ts.date()
-        self._event_trading_day[key] = trading_day
-        return trading_day
+        if cached is None:
+            cached = trading_day_of(event.ts)
+            self._event_trading_day[key] = cached
+        return cached
 
     def _roll_symbol(
         self,

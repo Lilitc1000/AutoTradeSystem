@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from unittest.mock import patch
 
+import pytest
+
+from futures_trading.common.errors import ValidationError
 from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.application.roll import RollBook, RollEvent
 from futures_trading.trading.application.strategy_backtest import (
@@ -210,20 +214,23 @@ class TestRollOver:
 
 
 class TestRollAdjust:
+    """路 A Q5：平移边界 = 交易日比较（换月交易日起不平移，夜盘段同理）。"""
+
     def test_difference_and_ratio(self) -> None:
         from futures_trading.trading.application.roll import RollBook, RollEvent
 
+        # 事件在 01-07（td=01-07）；01-05/01-06 的 bar 平移，01-07 起不平移。
         bars = [
-            _bar(15, BASE, "3000", "rb2510"),
-            _bar(15, BASE + timedelta(minutes=15), "3100", "rb2605"),
-            _bar(15, BASE + timedelta(minutes=30), "3200", "rb2605"),
+            _bar(15, BASE, "3000", "rb2510"),  # td 01-05 → +100
+            _bar(15, BASE + timedelta(days=1, minutes=15), "3100", "rb2605"),  # td 01-06 → +100
+            _bar(15, BASE + timedelta(days=2), "3200", "rb2605"),  # 换月日首根 → 不平移
         ]
         book = RollBook(
             {
                 "rb": [
                     RollEvent(
                         symbol="rb",
-                        ts=BASE + timedelta(minutes=15),
+                        ts=BASE + timedelta(days=2),
                         old_contract="rb2510",
                         new_contract="rb2605",
                         old_price=Decimal("3100"),
@@ -234,13 +241,78 @@ class TestRollAdjust:
         )
         diff = book.adjust_bars(bars, mode="difference")
         assert diff[0].close == Decimal("3100")  # 3000 + 100
-        assert diff[1].close == Decimal("3100")  # 换月 bar 保持真实新价
-        assert diff[2].close == Decimal("3200")
+        assert diff[0].adj is True
+        assert diff[1].close == Decimal("3200")  # 3100 + 100
+        assert diff[1].adj is True
+        assert diff[2].close == Decimal("3200")  # 换月交易日首根保持真实新价
+        assert diff[2].adj is False
         ratio = book.adjust_bars(bars, mode="ratio")
-        assert ratio[0].close == Decimal("3096.774193548387096774193548") or abs(
-            float(ratio[0].close) - 3096.774
-        ) < 0.01
-        assert ratio[1].close == Decimal("3100")
+        assert ratio[0].close == Decimal("3096.774193548387096774193548")  # 3000 × 3200/3100
+        assert ratio[0].adj is True
+        assert ratio[2].close == Decimal("3200")
+        assert ratio[2].adj is False
+
+    def test_night_session_boundary_not_shifted(self) -> None:
+        """夜盘品种换月日 21:00（td 已属换月交易日）不平移（Q5 核心）。
+
+        前一自然日日盘（td=换月日前一交易日）平移；21:00 夜盘段虽自然时间
+        在前，但交易日归属换月日 → 不平移，避免 -gap 人工跳变。
+        """
+        from futures_trading.trading.application.roll import RollBook, RollEvent
+
+        roll_day = BASE + timedelta(days=2)  # 2026-01-07（周三）
+        bars = [
+            _bar(15, BASE + timedelta(days=1, hours=6), "3100", "rb2510"),  # 01-06 15:00
+            _bar(15, BASE + timedelta(days=1, hours=12), "3110", "rb2605"),  # 01-06 21:00 夜盘
+            _bar(15, roll_day, "3120", "rb2605"),  # 01-07 09:00 日盘
+        ]
+        book = RollBook(
+            {
+                "rb": [
+                    RollEvent(
+                        symbol="rb",
+                        ts=roll_day,
+                        old_contract="rb2510",
+                        new_contract="rb2605",
+                        old_price=Decimal("3110"),
+                        new_price=Decimal("3200"),
+                    )
+                ]
+            }
+        )
+        adjusted = book.adjust_bars(bars, mode="difference")
+        # gap = 3200 - 3110 = 90：日盘段平移，夜盘段/次日日盘不平移
+        assert adjusted[0].close == Decimal("3190")
+        assert adjusted[0].adj is True
+        assert adjusted[1].close == Decimal("3110")
+        assert adjusted[1].adj is False
+        assert adjusted[2].close == Decimal("3120")
+        assert adjusted[2].adj is False
+
+    def test_calendar_unavailable_fail_closed(self) -> None:
+        """交易日历不可用时 adjust fail-closed（不静默退化，Q5）。"""
+        from futures_trading.common.trading_calendar import TradingCalendarError
+        from futures_trading.trading.application.roll import RollBook, RollEvent
+
+        book = RollBook(
+            {
+                "rb": [
+                    RollEvent(
+                        symbol="rb",
+                        ts=BASE,
+                        old_contract="rb2510",
+                        new_contract="rb2605",
+                        old_price=Decimal("3100"),
+                        new_price=Decimal("3200"),
+                    )
+                ]
+            }
+        )
+        with patch(
+            "futures_trading.trading.application.roll.trading_day_of",
+            side_effect=TradingCalendarError("日历不可用"),
+        ), pytest.raises(ValidationError, match="fail-closed"):
+            book.adjust_bars([_bar(15, BASE, "3000")], mode="difference")
 
 
 class TestRollStats:
@@ -284,7 +356,7 @@ class TestRollScopedRange:
                     ),
                     RollEvent(
                         symbol="rb",
-                        ts=BASE + timedelta(minutes=30),
+                        ts=BASE + timedelta(days=2),
                         old_contract="rb2601",
                         new_contract="rb2605",
                         old_price=Decimal("3100"),
@@ -296,8 +368,8 @@ class TestRollScopedRange:
 
     def test_within_drops_events_outside_days(self) -> None:
         book = self._book()
-        scoped = book.within(date(2026, 1, 5), date(2026, 1, 6))
-        assert [event.ts for event in scoped.events("rb")] == [BASE + timedelta(minutes=30)]
+        scoped = book.within(date(2026, 1, 5), date(2026, 1, 7))
+        assert [event.ts for event in scoped.events("rb")] == [BASE + timedelta(days=2)]
         assert scoped.stats(["rb"])["roll_count"] == 1
 
     def test_without_range_keeps_full_history(self) -> None:
@@ -307,11 +379,14 @@ class TestRollScopedRange:
 
     def test_adjust_uses_only_later_in_range_events(self) -> None:
         bars = [
-            _bar(15, BASE, "3000", "rb2601"),
-            _bar(15, BASE + timedelta(minutes=30), "3100", "rb2605"),
+            _bar(15, BASE, "3000", "rb2601"),  # td 01-05
+            _bar(15, BASE + timedelta(days=2), "3100", "rb2605"),  # td 01-07
         ]
-        scoped = self._book().within(date(2026, 1, 5), date(2026, 1, 6))
+        scoped = self._book().within(date(2026, 1, 5), date(2026, 1, 7))
         adjusted = scoped.adjust_bars(bars, mode="difference")
-        # 只加区间内后续换月 gap 10；区间前 gap 100 已被自然挡在 event.ts > bar.ts 之外
+        # 只加区间内换月 gap 10（01-05 的 bar td < 01-07）；区间前 gap 100
+        # 已被区间裁剪挡掉；换月日（01-07）当根不平移。
         assert adjusted[0].close == Decimal("3010")
+        assert adjusted[0].adj is True
         assert adjusted[1].close == Decimal("3100")
+        assert adjusted[1].adj is False

@@ -62,6 +62,11 @@ class Bar:
     仍发布 ``final=False, partial=True`` 的 forming 供页面实时跳动——open
     可能失真，**不得落盘、不得驱动策略**；final 仍要求首根完整/收盘/
     backfill。只有 day forming 会置 True，其余周期/历史路径保持 False。
+
+    adj（路 A 后复权，INV-ADJ-1/2）：该 bar 的 OHLC 是否为**后复权价**
+    （RollBook.adjust_bars 产物，用于指标计算）。真实价 bar 保持 False；
+    撮合/平旧价/权益侧遇到 adj=True 必须 fail-fast（设计 §1 Q2），
+    复权价永不进入撮合、账本与 roll_cost/basis。
     """
 
     symbol: str
@@ -78,6 +83,7 @@ class Bar:
     final: bool | None = True
     provisional: bool = False
     partial: bool = False
+    adj: bool = False
 
     def __post_init__(self) -> None:
         if self.interval_minutes <= 0:

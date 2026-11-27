@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -687,3 +688,105 @@ class TestFullHistoryOneMinute:
         assert Decimal(report.config["roll_gap"]) == sum(
             Decimal(row["basis"]) for row in rows if row["status"] == "EXECUTED"
         )
+
+
+class _ProbeGenerator(SignalGenerator):
+    """INV-ADJ-3 探针：记录每根新 bar 喂给策略的 adj 末值与真实新值。"""
+
+    def __init__(self) -> None:
+        self.samples: list[tuple[datetime, Decimal, Decimal]] = []
+
+    def on_bar(self, _bars, _instance, _ts):  # noqa: ANN001, ANN201
+        return []
+
+    def on_bars(self, bars, _instance, _ts, new_bars, *, adj_mode="difference"):  # noqa: ANN001, ANN202
+        del adj_mode
+        for symbol, new_bar in new_bars.items():
+            history = bars.get(symbol, [])
+            if history:
+                self.samples.append(
+                    (new_bar.ts, Decimal(history[-1].close), Decimal(new_bar.close))
+                )
+        return []
+
+
+class TestRollAdjustSeriesEngine:
+    """路 A INV-ADJ-3：内置 engine 的 adj 指标序列与 RollBook.adjust_bars
+    逐位一致（CODE 路径直接消费 adjust_bars，同源即一致）；及防混用 fail-fast。
+    """
+
+    GAP = Decimal("48")
+
+    def _night_bars(self) -> list[Bar]:
+        """夜盘品种换月场景：td 01-05/01-06 旧合约，td 01-07 起新合约。"""
+        prices = [
+            (datetime(2026, 1, 5, 9, 0), "3100"),
+            (datetime(2026, 1, 5, 9, 1), "3101"),
+            (datetime(2026, 1, 5, 21, 0), "3110"),
+            (datetime(2026, 1, 5, 21, 1), "3111"),
+            (datetime(2026, 1, 7, 9, 0), "3159"),
+            (datetime(2026, 1, 7, 9, 1), "3160"),
+        ]
+        return [_bar_at(ts, price) for ts, price in prices]
+
+    def _event(self) -> RollEvent:
+        return RollEvent(
+            symbol=SYMBOL,
+            ts=datetime(2026, 1, 7, 9, 0),
+            old_contract="rb2510",
+            new_contract="rb2605",
+            old_price=Decimal("3111"),
+            new_price=Decimal("3159"),
+            verified=True,
+        )
+
+    def test_engine_adj_series_matches_adjust_bars(self) -> None:
+        raw = self._night_bars()
+        book = _book(self._event())
+        expected = book.adjust_bars(raw, mode="difference")
+        # 换月交易日两侧连续：td 01-06 末根 +gap == 换月日首根（差值 0）
+        assert Decimal(expected[3].close) == Decimal(expected[4].close)  # adj 连续（差值 0）
+        assert Decimal(raw[3].close) + self.GAP == Decimal(expected[4].close)  # raw +gap 后衔接
+
+        engine = _engine(raw, roll_book=book)
+        probe = _ProbeGenerator()
+        engine.generator = probe
+        engine.run()
+
+        # 喂给 generator 的 adj 序列 == adjust_bars（history 含当前根，逐根齐全）
+        assert len(probe.samples) == len(raw)
+        for ts, adj_close, raw_close in probe.samples:
+            index = next(i for i, bar in enumerate(raw) if bar.ts == ts)
+            assert adj_close == Decimal(expected[index].close)
+            assert raw_close == Decimal(raw[index].close)
+            assert adj_close - raw_close == (
+                self.GAP if index < 4 else Decimal("0")
+            )
+
+    def test_broker_rejects_adjusted_bar(self) -> None:
+        """INV-ADJ-1 fail-fast：复权 bar 不得进入撮合。"""
+        raw = self._night_bars()[0]
+        adjusted = replace(
+            raw,
+            open=raw.open + self.GAP,
+            high=raw.high + self.GAP,
+            low=raw.low + self.GAP,
+            close=raw.close + self.GAP,
+            adj=True,
+        )
+        broker = BacktestBroker(
+            initial_capital=Decimal("1000000"), cost_model=legacy_cost_model()
+        )
+        with pytest.raises(ValidationError, match="INV-ADJ-1"):
+            broker.on_bar(adjusted)
+
+    def test_engine_rejects_adjusted_market_data(self) -> None:
+        """INV-ADJ-1 fail-fast：行情源混入复权 bar（权益/最新价侧）即抛错。"""
+        raw = self._night_bars()
+        poisoned = [
+            replace(bar, adj=True) if index == 2 else bar
+            for index, bar in enumerate(raw)
+        ]
+        engine = _engine(poisoned, roll_book=_book(self._event()))
+        with pytest.raises(ValidationError, match="INV-ADJ-1"):
+            engine.run()

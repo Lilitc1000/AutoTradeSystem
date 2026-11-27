@@ -14,6 +14,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from ...common.contract_key import contract_key
+from ...common.errors import ValidationError
 from ...common.trading_calendar import trading_day_of
 from ..domain.model.order import PriceType
 from ..infrastructure.backtest.engine import BacktestCancelled, BacktestResult
@@ -81,6 +82,15 @@ class MultiPeriodBacktestEngine:
             symbol: (contract_map.apply_to_bars(bars, symbol) if contract_map else list(bars))
             for symbol, bars in execution_bars.items()
         }
+        # INV-ADJ-1（fail-fast，路 A 设计 §1 Q2）：撮合/平旧价/权益只吃真实价。
+        # signal_bars 走 adjust_bars（adj=True 合法），execution_bars 见 adj=True
+        # 即拒绝，防止双序列在装配阶段就被混用。
+        for symbol, bars in self.execution_bars.items():
+            for bar in bars:
+                if bar.adj:
+                    raise ValidationError(
+                        f"{symbol} 执行序列混入后复权 bar（INV-ADJ-1）：{bar.ts}"
+                    )
 
     def run(self) -> BacktestResult:
         result = BacktestResult()

@@ -14,23 +14,27 @@ from typing import Any
 
 import pytest
 
+from futures_trading.common.trading_calendar import trading_day_of
 from futures_trading.sandbox import SandboxError, SandboxUnavailable
 from futures_trading.strategy_sdk import SdkPrivateAccessError
 from futures_trading.trading.application import strategy_live_runtime
 from futures_trading.trading.application.dtos import Bar
-from futures_trading.trading.application.roll import RollEvent
+from futures_trading.trading.application.roll import RollBook, RollEvent
+from futures_trading.trading.application.strategy_ir_runtime import _IndicatorSeries
 from futures_trading.trading.application.strategy_live_runtime import (
     BAR_REJECT_FINAL_MISSING,
     BAR_REJECT_PARTIAL,
     BAR_REJECT_PROVISIONAL,
     CodeLiveRuntime,
     IrLiveRuntime,
+    LiveRollAdjuster,
     create_live_runtime,
     load_live_spec,
     load_live_spec_from_snapshot,
     replay_ir,
 )
 from futures_trading.trading.domain.strategy_contract import StrategyContractViolation
+from futures_trading.trading.domain.strategy_ir.indicators import compute_indicator
 from tests.support.cost import legacy_cost_model
 
 # C5：live 运行时内部统一 naive 北京本地时间（容器 TZ=Asia/Shanghai）；测试
@@ -2067,3 +2071,177 @@ class S(Strategy):
             assert runtime.intents == ()
         finally:
             await runtime.stop_code_sandbox()
+
+
+class TestLiveRollSeriesShift:
+    """路 A Q3③：实盘指标窗口后复权——seed 精确复权 + 换月日首根增量平移。
+
+    与 strategy_core 的装配一致：seed 段只吸收 td <= seed 最新交易日的事件
+    （此处 seed 最新 td = 01-06 < 事件 td 01-07 → 全部延迟），事件在换月
+    交易日首根 bar 注册前对整个窗口平移；平移后的窗口 == RollBook.adjust_bars
+    对全量原始序列的结果（INV-ADJ-3，与内置 engine / CODE 回测同源）。
+    """
+
+    GAP = Decimal("48")
+
+    CODE = (
+        "from futures_trading.strategy_sdk import Strategy\n"
+        "class S(Strategy):\n"
+        "    def on_bar(self, ctx, bar):\n"
+        "        pass\n"
+    )
+
+    def _raw_bars(self) -> list[Bar]:
+        prices = [
+            (datetime(2026, 1, 5, 9, 0), "3100"),
+            (datetime(2026, 1, 5, 9, 1), "3101"),
+            (datetime(2026, 1, 5, 21, 0), "3110"),
+            (datetime(2026, 1, 5, 21, 1), "3111"),
+            (datetime(2026, 1, 6, 9, 0), "3120"),
+            (datetime(2026, 1, 6, 9, 1), "3121"),
+            (datetime(2026, 1, 6, 21, 0), "3168"),
+            (datetime(2026, 1, 6, 21, 1), "3169"),
+        ]
+        return [_bar("rb", 1, ts, price) for ts, price in prices]
+
+    def _event(self) -> RollEvent:
+        return RollEvent(
+            symbol="rb",
+            ts=datetime(2026, 1, 7, 9, 0),
+            old_contract="rb2510",
+            new_contract="rb2605",
+            old_price=Decimal("3120"),
+            new_price=Decimal("3168"),
+            verified=True,
+        )
+
+    def _adjuster(self) -> Any:
+        adjuster = LiveRollAdjuster("rb", [self._event()])
+        adjuster.mark_seeded(trading_day_of(datetime(2026, 1, 6, 9, 1)))
+        return adjuster
+
+    def test_ir_shift_equals_adjust_bars(self) -> None:
+        raw = self._raw_bars()
+        seed, live_bars = raw[:6], raw[6:]
+        condition = {
+            "op": "CMP",
+            "left": {
+                "kind": "INDICATOR",
+                "name": "atr",
+                "params": {"period": 2},
+                "tf": "1m",
+            },
+            "cmp": "GT",
+            "right": {"kind": "CONST", "value": "0"},
+        }
+        spec = _spec(
+            plan=_plan(evaluation=["1m"]),
+            ir=_ir(
+                evaluation=["1m"],
+                rules=[_rule(timeframes=["1m"], evaluate_on=["1m"], conditions=condition)],
+            ),
+        )
+        runtime = create_live_runtime(spec, bars={("rb", "1m"): seed})
+        runtime.seed_history({("rb", "1m"): seed})
+
+        pending = self._adjuster().on_bar_trading_day(
+            trading_day_of(live_bars[0].ts)
+        )
+        assert pending == [(self._event(), {"offset": self.GAP})]
+        shifted = runtime.shift_symbol_history("rb", **pending[0][1])
+        assert shifted == len(seed)
+        for bar in live_bars:
+            assert runtime.register_bar(bar)
+
+        expected = RollBook({"rb": [self._event()]}).adjust_bars(raw)
+        stored = runtime._closed[("rb", "1m")]
+        assert len(stored) == len(expected)
+        for got, want in zip(stored, expected, strict=False):
+            assert got.ts == want.ts
+            assert got.open == want.open
+            assert got.high == want.high
+            assert got.low == want.low
+            assert got.close == want.close
+            assert got.adj == want.adj
+        # 指标序列重建：series 值 == 对 adj 期望序列的全新重放（换月点连续）
+        assert len(runtime._series) == 1
+        for series in runtime._series.values():
+            assert series.name == "atr"
+            fresh = _IndicatorSeries(series.name, series.params, series.interval_minutes)
+            window: list[Bar] = []
+            for bar in expected:
+                window.append(bar)
+                fresh.append(window)
+            assert series.values == fresh.values
+
+    def test_code_shift_rebuilds_indicator_state(self) -> None:
+        raw = self._raw_bars()
+        seed, live_bars = raw[:6], raw[6:]
+        spec = _spec(
+            plan=_plan(source="custom_code"),
+            kind="CODE",
+            source_code=self.CODE,
+            entrypoints={"s1": "S"},
+        )
+        runtime = create_live_runtime(spec, bars={("rb", "1m"): seed})
+        runtime.seed_history({("rb", "1m"): seed})
+        params_key = (("period", "2"),)
+        key = ("rb", "1m", "atr", params_key)
+        runtime._indicator_states[key] = {}
+
+        pending = self._adjuster().on_bar_trading_day(
+            trading_day_of(live_bars[0].ts)
+        )
+        runtime.shift_symbol_history("rb", **pending[0][1])
+
+        # 增量状态重放 == 对 adj 期望序列（seed 段）的全新演进；prev 语义连续
+        expected = RollBook({"rb": [self._event()]}).adjust_bars(raw)
+        state = runtime._indicator_states[key]
+        fresh_state: dict[str, object] = {}
+        window: list[Bar] = []
+        values: list[Decimal] = []
+        for bar in expected[: len(seed)]:
+            window.append(bar)
+            value = compute_indicator("atr", {"period": 2}, window, fresh_state)
+            if value is not None:
+                values.append(value)
+        assert state == fresh_state
+        assert runtime._indicator_prev[key] == values[-2]
+        assert runtime._indicator_cache.get(key) is None
+
+        for bar in live_bars:
+            assert runtime.register_bar(bar)
+        stored = runtime._closed[("rb", 1)]
+        assert [(bar.ts, bar.close, bar.adj) for bar in stored] == [
+            (bar.ts, bar.close, bar.adj) for bar in expected
+        ]
+
+    def test_adjuster_seed_absorbs_past_events(self) -> None:
+        """mark_seeded 之后的过事件不再触发；未来事件延迟到其交易日首根。"""
+        second = RollEvent(
+            symbol="rb",
+            ts=datetime(2026, 3, 5, 9, 0),
+            old_contract="rb2605",
+            new_contract="rb2610",
+            old_price=Decimal("3200"),
+            new_price=Decimal("3220"),
+        )
+        adjuster = LiveRollAdjuster("rb", [self._event(), second])
+        adjuster.mark_seeded(trading_day_of(datetime(2026, 1, 8, 9, 0)))
+        assert adjuster.on_bar_trading_day(
+            trading_day_of(datetime(2026, 1, 9, 9, 0))
+        ) == []
+        assert adjuster.on_bar_trading_day(
+            trading_day_of(datetime(2026, 3, 5, 21, 0))
+        ) == [(second, {"offset": Decimal("20")})]
+        assert adjuster.on_bar_trading_day(
+            trading_day_of(datetime(2026, 3, 6, 9, 0))
+        ) == []
+
+    def test_adjuster_ratio_mode_factor(self) -> None:
+        adjuster = LiveRollAdjuster("rb", [self._event()], mode="ratio")
+        adjuster.mark_seeded(None)
+        pending = adjuster.on_bar_trading_day(trading_day_of(datetime(2026, 1, 6, 21, 0)))
+        assert pending == [
+            (self._event(), {"factor": Decimal("3168") / Decimal("3120")})
+        ]

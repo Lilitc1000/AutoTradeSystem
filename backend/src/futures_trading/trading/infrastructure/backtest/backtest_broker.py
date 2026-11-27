@@ -265,6 +265,12 @@ class BacktestBroker:
 
     def on_bar(self, bar: Bar) -> list[Order]:
         """用一根 K 线撮合全部待成交订单，返回本根 bar 成交的订单列表。"""
+        if bar.adj:
+            # INV-ADJ-1（fail-fast，路 A 设计 §1 Q2）：复权价永不进入撮合，
+            # 成交/手续费/滑点必须全部基于真实价。
+            raise ValidationError(
+                f"{bar.symbol} 撮合收到后复权 bar（INV-ADJ-1）：{bar.ts}"
+            )
         self._mark_prices(bar)
         # 持仓期间也按最新价重估保证金峰值（不只在开仓成交时）。
         self._update_margin_peak(bar)

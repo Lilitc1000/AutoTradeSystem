@@ -19,6 +19,7 @@ from pathlib import Path
 
 from ...common.contract_key import is_month_contract as _is_month_contract
 from ...common.errors import ValidationError
+from ...common.trading_calendar import TradingCalendarError, trading_day_of
 from ...common.types import Price
 from ..infrastructure.contract_chain import MainContractMap
 from .dtos import Bar
@@ -157,8 +158,9 @@ class RollBook:
 
         回测限定日期区间时必须先裁剪：区间前的历史换月不应在区间首根 bar 被
         批量执行并触发 pause，也不应计入 roll_count 等报告统计。
-        ``adjust_bars`` 只使用 ``event.ts > bar.ts`` 的事件，区间前事件本就不会
-        参与区间内 bar 的后复权，因此无需为复权保留区间前基准事件。
+        ``adjust_bars`` 只使用事件交易日晚于 bar 交易日的事件（Q5 交易日口径），
+        区间前事件本就不会参与区间内 bar 的后复权，因此无需为复权保留区间前
+        基准事件。
         """
         if start is None and end is None:
             return self
@@ -203,16 +205,36 @@ class RollBook:
         """按合约映射给真实成交序列打上旧/新合约标签。"""
         return contract_map.apply_to_bars(bars)
 
+    def _trading_day_fail_closed(self, moment: datetime) -> date:
+        """复权边界用的交易日判定；日历不可用时 fail-closed（不静默退化）。
+
+        与 engine day_first / common.trading_calendar 同源同口径（Q5）。
+        """
+        try:
+            return trading_day_of(moment)
+        except TradingCalendarError as exc:
+            raise ValidationError(
+                f"交易日历不可用，复权边界无法判定（fail-closed）：{exc}"
+            ) from exc
+
     def adjust_bars(
         self,
         bars: list[Bar],
         *,
         mode: str = "difference",
     ) -> list[Bar]:
-        """对信号序列做后复权（最新段保持真实价格）。
+        """对信号序列做后复权（最新段保持真实价格，INV-ADJ-2）。
 
         difference: 历史价格 += 后续所有换月 gap；
         ratio: 历史价格 *= 后续所有换月 new/old。
+
+        平移边界（Q5，2026-11 修正）：**交易日比较**——
+        ``trading_day_of(bar.ts) < trading_day_of(event.ts)`` 才平移。旧实现
+        ``event.ts > bar.ts`` 是时钟比较（event.ts 恒为换月日 09:00），会把
+        夜盘品种换月交易日的夜盘段（21:00 起、已是新合约）错误 +gap，并在
+        09:00 制造 -gap 人工跳变 → ATR 尖峰。夜盘 bar 的交易日已归属次日，
+        与事件交易日同日即不平移；换月根 adj 跳变 = 真实隔夜波动。产物打
+        ``adj=True``（INV-ADJ-1：撮合/账本侧必须拒绝 adj bar）。
         """
         if mode not in {"difference", "ratio", "none"}:
             raise ValidationError("roll_adjust 必须是 difference/ratio/none")
@@ -220,14 +242,22 @@ class RollBook:
         events = self._events.get(key, []) if key is not None else []
         if not events or mode == "none":
             return list(bars)
+        # 事件交易日只与事件相关，逐事件算一次；bar 逐根判定（Q5）。
+        timelines = [
+            (self._trading_day_fail_closed(event.ts), event) for event in events
+        ]
         adjusted: list[Bar] = []
         for bar in bars:
-            later = [event for event in events if event.ts > bar.ts]
+            bar_td = self._trading_day_fail_closed(bar.ts)
+            later = [event for event_td, event in timelines if event_td > bar_td]
             if not later:
                 adjusted.append(bar)
                 continue
             if mode == "difference":
                 offset = sum((event.gap for event in later), Decimal("0"))
+                if offset == 0:
+                    adjusted.append(bar)
+                    continue
                 adjusted.append(
                     replace(
                         bar,
@@ -235,6 +265,7 @@ class RollBook:
                         high=Price(Decimal(bar.high) + offset),
                         low=Price(Decimal(bar.low) + offset),
                         close=Price(Decimal(bar.close) + offset),
+                        adj=True,
                     )
                 )
             else:
@@ -242,6 +273,9 @@ class RollBook:
                 for event in later:
                     if event.old_price != 0:
                         factor *= event.new_price / event.old_price
+                if factor == 1:
+                    adjusted.append(bar)
+                    continue
                 adjusted.append(
                     replace(
                         bar,
@@ -249,6 +283,7 @@ class RollBook:
                         high=Price(Decimal(bar.high) * factor),
                         low=Price(Decimal(bar.low) * factor),
                         close=Price(Decimal(bar.close) * factor),
+                        adj=True,
                     )
                 )
         return adjusted

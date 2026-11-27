@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from decimal import Decimal
 
+from ...common.errors import ValidationError
 from ..application.dtos import Bar
 from ..domain.model.signal import Direction, Signal
 from ..domain.model.strategy import StrategyInstance
@@ -34,11 +35,15 @@ class SignalGenerator(ABC):
         instance: StrategyInstance,
         ts: datetime,
         new_bars: Mapping[str, Bar],
+        *,
+        adj_mode: str = "difference",  # noqa: ARG002 - 接口参数，默认实现不消费
     ) -> list[Signal]:
         """事件驱动入口：只有 new_bars 中的品种在本次事件产生了新 bar。
 
         默认退回 on_bar（兼容旧策略）；新策略应覆盖本方法，避免在没有新
         bar 的品种上重复计算/重复产生信号。
+        adj_mode 是指标序列的复权口径（引擎 config.roll_adjust），供策略
+        把真实成交均价折算进 adj 价格空间（见 _entry_adj_price）。
         """
         if not new_bars:
             return []
@@ -84,6 +89,8 @@ class TrendATRGenerator(SignalGenerator):
         instance: StrategyInstance,
         ts: datetime,
         new_bars: Mapping[str, Bar],
+        *,
+        adj_mode: str = "difference",
     ) -> list[Signal]:
         signals: list[Signal] = []
         for symbol in new_bars:
@@ -99,10 +106,19 @@ class TrendATRGenerator(SignalGenerator):
             if atr <= Decimal("0"):
                 continue
 
-            # 持仓检查：先处理止损（优先于新开仓）
+            # 持仓检查：先处理止损（优先于新开仓）。
+            # 路 A：bars 是后复权序列而 position.avg_price 是真实成交均价——
+            # 先把均价折算进 adj 价格空间（同一根 bar 的 adj/raw 差值），
+            # 再与 adj low/high 比较；混用两个价格空间会在换月前段到处假触发。
             position = instance.positions.get(self._contract_of(symbol, instance))
             if position is not None and not position.is_flat() and position.avg_price is not None:
-                stop = self._stop_price(position.direction, Decimal(position.avg_price), atr)
+                entry_adj = self._entry_adj_price(
+                    history,
+                    new_bars.get(symbol),
+                    Decimal(position.avg_price),
+                    adj_mode,
+                )
+                stop = self._stop_price(position.direction, entry_adj, atr)
                 last_bar = history[-1]
                 # 止损触发用 low/high（盘中触及即触发，不只看收盘——日线下收盘收回会漏检）
                 touched = (
@@ -140,6 +156,34 @@ class TrendATRGenerator(SignalGenerator):
             if contract.startswith(symbol):
                 return contract
         return symbol
+
+    @staticmethod
+    def _entry_adj_price(
+        history: list[Bar],
+        new_bar: Bar | None,
+        avg_price: Decimal,
+        adj_mode: str,
+    ) -> Decimal:
+        """把真实成交均价折算进 adj 价格空间（P1-1：按复权口径折算）。
+
+        ``history[-1]`` 与 ``new_bar`` 是同一根 bar 的 adj/raw 两种形态（引擎
+        先写 adj 历史再调 generator，``new_bars`` 永远是真实价 bar）：
+
+        - difference：``adj = raw + (adj_close - raw_close)``（平移量口径）；
+        - ratio：``adj = raw * (adj_close / raw_close)``——engine/roll 的 ratio
+          复权是同一根 bar 四价同乘一个因子，加法折算会算出假止损，必须按
+          乘法因子折算（P1-1）；
+        - none / 喂原始序列 / 无事件品种：两式均恒等，行为不变。
+        """
+        if new_bar is None or not history:
+            return avg_price
+        adj_close = Decimal(history[-1].close)
+        raw_close = Decimal(new_bar.close)
+        if adj_mode == "ratio":
+            if raw_close == 0:
+                raise ValidationError("ratio 复权折算遇到 raw close=0（fail-closed）")
+            return avg_price * adj_close / raw_close
+        return avg_price + adj_close - raw_close
 
     @staticmethod
     def _sma(window: list[Bar], period: int) -> Decimal:
