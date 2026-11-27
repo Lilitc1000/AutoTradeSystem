@@ -2116,7 +2116,8 @@ class TestLiveRollSeriesShift:
         )
 
     def _adjuster(self) -> Any:
-        adjuster = LiveRollAdjuster("rb", [self._event()])
+        # difference 平移路径保留显式覆盖；ratio 默认另有专项用例。
+        adjuster = LiveRollAdjuster("rb", [self._event()], mode="difference")
         adjuster.mark_seeded(trading_day_of(datetime(2026, 1, 6, 9, 1)))
         return adjuster
 
@@ -2153,7 +2154,9 @@ class TestLiveRollSeriesShift:
         for bar in live_bars:
             assert runtime.register_bar(bar)
 
-        expected = RollBook({"rb": [self._event()]}).adjust_bars(raw)
+        expected = RollBook({"rb": [self._event()]}).adjust_bars(
+            raw, mode="difference"
+        )
         stored = runtime._closed[("rb", "1m")]
         assert len(stored) == len(expected)
         for got, want in zip(stored, expected, strict=False):
@@ -2195,7 +2198,9 @@ class TestLiveRollSeriesShift:
         runtime.shift_symbol_history("rb", **pending[0][1])
 
         # 增量状态重放 == 对 adj 期望序列（seed 段）的全新演进；prev 语义连续
-        expected = RollBook({"rb": [self._event()]}).adjust_bars(raw)
+        expected = RollBook({"rb": [self._event()]}).adjust_bars(
+            raw, mode="difference"
+        )
         state = runtime._indicator_states[key]
         fresh_state: dict[str, object] = {}
         window: list[Bar] = []
@@ -2226,7 +2231,9 @@ class TestLiveRollSeriesShift:
             old_price=Decimal("3200"),
             new_price=Decimal("3220"),
         )
-        adjuster = LiveRollAdjuster("rb", [self._event(), second])
+        adjuster = LiveRollAdjuster(
+            "rb", [self._event(), second], mode="difference"
+        )
         adjuster.mark_seeded(trading_day_of(datetime(2026, 1, 8, 9, 0)))
         assert adjuster.on_bar_trading_day(
             trading_day_of(datetime(2026, 1, 9, 9, 0))
@@ -2245,3 +2252,41 @@ class TestLiveRollSeriesShift:
         assert pending == [
             (self._event(), {"factor": Decimal("3168") / Decimal("3120")})
         ]
+
+    def test_ir_shift_ratio_default_matches_adjust_bars(self) -> None:
+        """ratio 默认（2026-11-27）：seed 段按 ratio 精确复权 + 换月首根
+        factor 增量平移，与 adjust_bars 全量重算逐位一致（含 adj_factor）。"""
+        raw = self._raw_bars()
+        seed, live_bars = raw[:6], raw[6:]
+        spec = _spec(
+            plan=_plan(evaluation=["1m"]),
+            ir=_ir(evaluation=["1m"], rules=[_rule(timeframes=["1m"], evaluate_on=["1m"])]),
+        )
+        runtime = create_live_runtime(spec, bars={("rb", "1m"): seed})
+        runtime.seed_history({("rb", "1m"): seed})
+
+        adjuster = LiveRollAdjuster("rb", [self._event()])  # 默认 ratio
+        pending = adjuster.on_bar_trading_day(trading_day_of(live_bars[0].ts))
+        factor = self._event().new_price / self._event().old_price
+        assert pending == [(self._event(), {"factor": factor})]
+        shifted = runtime.shift_symbol_history("rb", **pending[0][1])
+        assert shifted == len(seed)
+        for bar in live_bars:
+            assert runtime.register_bar(bar)
+
+        expected = RollBook({"rb": [self._event()]}).adjust_bars(raw)  # 默认 ratio
+        stored = runtime._closed[("rb", "1m")]
+        assert len(stored) == len(expected)
+        for got, want in zip(stored, expected, strict=False):
+            assert (got.ts, got.open, got.high, got.low, got.close, got.adj) == (
+                want.ts,
+                want.open,
+                want.high,
+                want.low,
+                want.close,
+                want.adj,
+            )
+            # 同段因子恒定：seed 旧段 factor=new/old，新段（真实价）恒 1
+            assert got.adj_factor == want.adj_factor
+        assert Decimal(stored[0].adj_factor) == factor
+        assert stored[-1].adj_factor == Decimal("1")

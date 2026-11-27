@@ -16,6 +16,10 @@ from ..application.dtos import Bar
 from ..domain.model.signal import Direction, Signal
 from ..domain.model.strategy import StrategyInstance
 
+# 止损触发比较容差（只吸收 ratio 复权 ×f/÷f 的 28 位有效数字舍入残差；
+# 真实价格最小变动 >= 1e-4，见 TrendATRGenerator.on_bars 止损块注释）
+_ADJ_TRIGGER_EPS = Decimal("1e-18")
+
 
 class SignalGenerator(ABC):
     """策略信号产生器接口。"""
@@ -36,7 +40,7 @@ class SignalGenerator(ABC):
         ts: datetime,
         new_bars: Mapping[str, Bar],
         *,
-        adj_mode: str = "difference",  # noqa: ARG002 - 接口参数，默认实现不消费
+        adj_mode: str = "ratio",  # noqa: ARG002 - 接口参数，默认实现不消费
     ) -> list[Signal]:
         """事件驱动入口：只有 new_bars 中的品种在本次事件产生了新 bar。
 
@@ -90,7 +94,7 @@ class TrendATRGenerator(SignalGenerator):
         ts: datetime,
         new_bars: Mapping[str, Bar],
         *,
-        adj_mode: str = "difference",
+        adj_mode: str = "ratio",
     ) -> list[Signal]:
         signals: list[Signal] = []
         for symbol in new_bars:
@@ -102,9 +106,19 @@ class TrendATRGenerator(SignalGenerator):
             fast_prev = self._sma(window[:-1], self.fast_window)
             slow_now = self._sma(window, self.slow_window)
             slow_prev = self._sma(window[:-1], self.slow_window)
-            atr = self._atr(window, self.atr_window)
+            # 止损距离必须按**真实点数** ATR 计（每根 TR ÷ 该根 adj_factor，
+            # ratio/difference/none 三口径同值）：跨换月边界的窗口下，直接用
+            # adj 空间 ATR 会因段间尺度差异（ratio 缩放 vs difference 平移）
+            # 产生不同的真实止损距离（2026-11-27 rb 对拍 trade41 归因）。
+            # 比较仍发生在 adj 空间——距离按当根 bar 因子换算回该根 adj 尺度
+            # （与 _entry_adj_price 同源），真实止损价位三口径逐位一致。
+            new_bar = new_bars.get(symbol)
+            atr = self._atr_real(window, self.atr_window)
             if atr <= Decimal("0"):
                 continue
+            stop_distance = atr * self._current_bar_factor(
+                history[-1] if history else None, new_bar, adj_mode
+            )
 
             # 持仓检查：先处理止损（优先于新开仓）。
             # 路 A：bars 是后复权序列而 position.avg_price 是真实成交均价——
@@ -114,16 +128,24 @@ class TrendATRGenerator(SignalGenerator):
             if position is not None and not position.is_flat() and position.avg_price is not None:
                 entry_adj = self._entry_adj_price(
                     history,
-                    new_bars.get(symbol),
+                    new_bar,
                     Decimal(position.avg_price),
                     adj_mode,
                 )
-                stop = self._stop_price(position.direction, entry_adj, atr)
+                stop = self._stop_price(position.direction, entry_adj, stop_distance)
                 last_bar = history[-1]
-                # 止损触发用 low/high（盘中触及即触发，不只看收盘——日线下收盘收回会漏检）
+                # 止损触发用 low/high（盘中触及即触发，不只看收盘——日线下收盘收回会漏检）。
+                # 比较带 1e-18 容差：ratio 复权的 ×f/÷f（28 位有效数字）在
+                # 「high 与止损价精确相等」的临界会差出 ~1e-21 级残差，把 >= 翻成
+                # 不触发（2026-11-27 rb 对拍 trade41 归因）；真实最小价距 >= 最小
+                # 变动价位（>=1e-4），容差只吸收复权乘除舍入残差，不改变真实语义。
                 touched = (
-                    position.direction is Direction.LONG and Decimal(last_bar.low) <= stop
-                ) or (position.direction is Direction.SHORT and Decimal(last_bar.high) >= stop)
+                    position.direction is Direction.LONG
+                    and Decimal(last_bar.low) <= stop + _ADJ_TRIGGER_EPS
+                ) or (
+                    position.direction is Direction.SHORT
+                    and Decimal(last_bar.high) >= stop - _ADJ_TRIGGER_EPS
+                )
                 if touched:
                     signals.append(
                         Signal(
@@ -158,6 +180,43 @@ class TrendATRGenerator(SignalGenerator):
         return symbol
 
     @staticmethod
+    def _atr_real(window: list[Bar], period: int) -> Decimal:
+        """真实点数 ATR：每根 TR ÷ 该根 bar 的 adj_factor（P1-1/ratio 默认）。
+
+        TR 全部是单根 bar 内的距离：ratio 段内 adj = raw × factor，difference
+        平移不改距离（factor 恒 1），除以当根因子即还原 raw TR——与 raw 序列
+        ATR、difference adj ATR 逐位一致（仅存 28 位有效数字舍入残差）。
+        """
+        if len(window) < period:
+            return Decimal("0")
+        trs = [
+            max(
+                Decimal(b.high) - Decimal(b.low),
+                abs(Decimal(b.high) - Decimal(b.close)),
+                abs(Decimal(b.low) - Decimal(b.close)),
+            )
+            / Decimal(b.adj_factor)
+            for b in window[-period:]
+        ]
+        return sum(trs, Decimal("0")) / Decimal(period)
+
+    @staticmethod
+    def _current_bar_factor(
+        adj_bar: Bar | None, raw_bar: Bar | None, adj_mode: str
+    ) -> Decimal:
+        """当根 bar 的 adj/raw 尺度因子：真实点数止损距离换算回 adj 空间。
+
+        ratio：同根 bar 的 adj/raw close 比值（与 _entry_adj_price 同源）；
+        difference 平移不改尺度 → 恒 1；none/喂原始序列恒 1。
+        """
+        if adj_mode != "ratio" or adj_bar is None or raw_bar is None:
+            return Decimal("1")
+        raw_close = Decimal(raw_bar.close)
+        if raw_close == 0:
+            raise ValidationError("ratio 复权折算遇到 raw close=0（fail-closed）")
+        return Decimal(adj_bar.close) / raw_close
+
+    @staticmethod
     def _entry_adj_price(
         history: list[Bar],
         new_bar: Bar | None,
@@ -190,20 +249,6 @@ class TrendATRGenerator(SignalGenerator):
         if len(window) < period:
             return Decimal("0")
         return sum((Decimal(b.close) for b in window[-period:]), Decimal("0")) / Decimal(period)
-
-    @staticmethod
-    def _atr(window: list[Bar], period: int) -> Decimal:
-        if len(window) < period:
-            return Decimal("0")
-        trs = [
-            max(
-                Decimal(b.high) - Decimal(b.low),
-                abs(Decimal(b.high) - Decimal(b.close)),
-                abs(Decimal(b.low) - Decimal(b.close)),
-            )
-            for b in window[-period:]
-        ]
-        return sum(trs, Decimal("0")) / Decimal(period)
 
 
 GENERATORS = {

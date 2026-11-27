@@ -774,6 +774,7 @@ def _shift_bar(
             low=Price(bar.low * factor),
             close=Price(bar.close * factor),
             adj=True,
+            adj_factor=bar.adj_factor * factor,
         )
     assert offset is not None
     return replace(
@@ -806,7 +807,7 @@ class LiveRollAdjuster:
         symbol: str,
         events: Sequence[RollEvent],
         *,
-        mode: str = "difference",
+        mode: str = "ratio",
     ) -> None:
         self.symbol = symbol
         self.mode = mode

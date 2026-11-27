@@ -221,7 +221,7 @@ class RollBook:
         self,
         bars: list[Bar],
         *,
-        mode: str = "difference",
+        mode: str = "ratio",
     ) -> list[Bar]:
         """对信号序列做后复权（最新段保持真实价格，INV-ADJ-2）。
 
@@ -284,6 +284,7 @@ class RollBook:
                         low=Price(Decimal(bar.low) * factor),
                         close=Price(Decimal(bar.close) * factor),
                         adj=True,
+                        adj_factor=factor,
                     )
                 )
         return adjusted

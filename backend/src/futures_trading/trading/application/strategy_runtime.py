@@ -1664,12 +1664,15 @@ class StrategyRuntime:
         if len(bars) < 2:
             return Decimal("1")
         window = bars[-20:]
+        # sizing ATR 必须是真实点数：adj bar（ratio 复权）的 TR 按当根 bar 的
+        # adj_factor 折算回 raw（真实价 bar / difference 因子恒 1，逐位不变）。
         ranges = [
             max(
                 Decimal(bar.high) - Decimal(bar.low),
                 abs(Decimal(bar.high) - Decimal(bar.close)),
                 abs(Decimal(bar.low) - Decimal(bar.close)),
             )
+            / Decimal(bar.adj_factor)
             for bar in window
         ]
         atr = sum(ranges, ZERO) / Decimal(len(ranges))
@@ -1724,14 +1727,19 @@ class StrategyRuntime:
             bars.append(bar)
         if len(bars) > HISTORY_LIMIT:
             del bars[:-HISTORY_LIMIT]
-        self._last_prices[bar.symbol] = bar.close
-        if bar.contract:
-            # B-4：contract 键统一小写，避免 TA/ta 双键（行为不变）。
-            self._last_prices[_contract_key(bar.contract)] = bar.close
-            if is_contract_of(bar.symbol, bar.contract):
-                # 反查表键也必须是身份键（P2-1）：raw 大写（TA505）会与
-                # _symbol_of(ta505) 分叉，CZCE 剥数字兜底得到 "ta"≠"TA"。
-                self._contract_symbols[_contract_key(bar.contract)] = bar.symbol
+        # INV-ADJ-1：mark-to-market 只吃真实价。回测 CODE 路径的信号 bar 是
+        # adj 序列（ratio ×factor / difference +offset），若写入 _last_prices，
+        # 权益曲线在信号行会被复权价污染（difference 基线里表现为 +offset×持仓
+        # 的整行尖峰）；实盘/live bar 是 raw，行为不变。
+        if not bar.adj:
+            self._last_prices[bar.symbol] = bar.close
+            if bar.contract:
+                # B-4：contract 键统一小写，避免 TA/ta 双键（行为不变）。
+                self._last_prices[_contract_key(bar.contract)] = bar.close
+                if is_contract_of(bar.symbol, bar.contract):
+                    # 反查表键也必须是身份键（P2-1）：raw 大写（TA505）会与
+                    # _symbol_of(ta505) 分叉，CZCE 剥数字兜底得到 "ta"≠"TA"。
+                    self._contract_symbols[_contract_key(bar.contract)] = bar.symbol
 
     def _normalize_contract(self, bar: Bar) -> Bar:
         """实时主连 payload 的 contract 不是可下单合约时，换成当前主力。

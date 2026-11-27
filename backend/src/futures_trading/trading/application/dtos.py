@@ -84,6 +84,10 @@ class Bar:
     provisional: bool = False
     partial: bool = False
     adj: bool = False
+    # adj bar 相对真实价的累计复权因子（ratio 口径：adj = raw × adj_factor）。
+    # difference/none 与真实价 bar 恒为 1。sizing 侧把 adj 空间算出的
+    # 止损距离按当根 bar 的 adj_factor 折算回真实点数（P1-1/ratio 默认）。
+    adj_factor: Decimal = Decimal("1")
 
     def __post_init__(self) -> None:
         if self.interval_minutes <= 0:

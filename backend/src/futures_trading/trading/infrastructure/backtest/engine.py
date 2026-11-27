@@ -81,10 +81,12 @@ class BacktestConfig:
     # R-11.13：换月事件源（已按回测日期区间裁剪）。None/空 = 无换月数据，
     # 报告据此标记 NOT_APPLICABLE，不再用 bar.contract 变化猜换月。
     roll_book: RollBook | None = None
-    # 路 A（设计 §1 Q1）：指标序列后复权口径。difference 保持历史 ATR 点值
-    # 可比（点位型 MA/ATR 直入 sizing）；ratio 保留为配置项；none 关闭复权。
-    # 只影响喂给 generator/_atr_of 的 adj 序列；撮合/平旧价/equity 永远吃 raw。
-    roll_adjust: str = "difference"
+    # 路 A（设计 §1 Q1）：指标序列后复权口径。2026-11-27 起默认 **ratio**
+    # （对齐 TB 官方选择：收益率类指标换月点连续）；difference/none 保留为
+    # 合法配置项。ratio 同段内因子恒定 → MA 交叉/真实止损/手数逐位不变
+    # （缩放不变性）；sizing ATR 改吃 raw history（真实点数）。
+    # 只影响喂给 generator 的 adj 序列；撮合/平旧价/equity 永远吃 raw。
+    roll_adjust: str = "ratio"
     # 任务周期（报告 period/execution_interval 用）；空则从 bars 推导。
     interval: str = ""
 
@@ -309,8 +311,11 @@ class BacktestEngine:
             )
 
             # 5. 信号管线（组合预检 → 仓位 → 风控 → 报单；订单进入 pending）
+            # sizing ATR 吃 **raw** history（真实点数）：止损距离直入手数公式，
+            # 不得用 adj 序列（ratio 下会被因子缩放）。difference 下 adj 序列
+            # 的段内 TR 与 raw 逐位相等（常数偏移在 TR 内抵消），baseline 不变。
             for signal in signals:
-                atr = self._atr_of(history_adj.get(signal.symbol, []))
+                atr = self._atr_of(history.get(signal.symbol, []))
                 outcome = self.pipeline.process(
                     signal,
                     self.portfolio,
@@ -396,6 +401,7 @@ class BacktestEngine:
             low=Price(Decimal(bar.low) * factor),
             close=Price(Decimal(bar.close) * factor),
             adj=True,
+            adj_factor=factor,
         )
 
     def _roll_to_new_trading_day(self) -> None:

@@ -878,7 +878,6 @@ def _run_strategy_job(
         execution_bars,
         roll_book=roll_book,
         contract_map=contract_map,
-        roll_adjust="difference",
         roll_pause_bars=1,
         progress_callback=progress_callback,
         cancel_check=cancel_check,
@@ -893,7 +892,9 @@ def _run_strategy_job(
             signal_intervals=tuple(intervals),
             execution_interval=spec.execution_interval,
             subscriptions=subscriptions,
-            roll_adjust="difference",
+            # 报告显式记录口径（与 MultiPeriodBacktestConfig 默认一致）；
+            # 后置 **stats 展开占位需要该字段显式传参（mypy arg-type）。
+            roll_adjust="ratio",
             roll_events=tuple(
                 {
                     "symbol": event.symbol,

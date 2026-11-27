@@ -129,6 +129,7 @@ def _engine(
     *,
     roll_book: RollBook | None = None,
     cap: str | None = None,
+    roll_adjust: str = "ratio",
 ) -> BacktestEngine:
     instrument = get_instrument(SYMBOL)
     cost_model = legacy_cost_model()
@@ -139,6 +140,7 @@ def _engine(
         cost_model=cost_model,
         interval="1m",
         roll_book=roll_book,
+        roll_adjust=roll_adjust,
         position_cap_per_symbol=Quantity(Decimal(cap)) if cap is not None else None,
     )
     broker = BacktestBroker(
@@ -748,7 +750,7 @@ class TestRollAdjustSeriesEngine:
         assert Decimal(expected[3].close) == Decimal(expected[4].close)  # adj 连续（差值 0）
         assert Decimal(raw[3].close) + self.GAP == Decimal(expected[4].close)  # raw +gap 后衔接
 
-        engine = _engine(raw, roll_book=book)
+        engine = _engine(raw, roll_book=book, roll_adjust="difference")
         probe = _ProbeGenerator()
         engine.generator = probe
         engine.run()
@@ -762,6 +764,33 @@ class TestRollAdjustSeriesEngine:
             assert adj_close - raw_close == (
                 self.GAP if index < 4 else Decimal("0")
             )
+
+    def test_engine_adj_series_matches_adjust_bars_ratio(self) -> None:
+        """ratio 默认（2026-11-27 对齐 TB）：engine adj 序列 == adjust_bars，
+        同段内 adj/raw 因子恒定，换月交易日首根阶跃一次且方向 = new/old。"""
+        raw = self._night_bars()
+        book = _book(self._event())
+        expected = book.adjust_bars(raw)  # 默认 ratio
+        factor = self._event().new_price / self._event().old_price
+        # 同段内因子恒定：旧段（index<4）全部因子一致，新段因子恒 1（真实价）
+        assert [Decimal(b.adj_factor) for b in expected[:4]] == [factor] * 4
+        assert [Decimal(b.adj_factor) for b in expected[4:]] == [Decimal("1")] * 2
+        # 阶跃方向：adj 旧段被放大（new > old 时），换月点连续
+        # （factor 乘法有 28 位有效数字舍入残差，连续性按容差断言）
+        assert Decimal(expected[3].close) == Decimal(raw[3].close) * factor
+        assert abs(Decimal(expected[3].close) - Decimal(expected[4].close)) < Decimal(
+            "1e-9"
+        )
+
+        engine = _engine(raw, roll_book=book)  # 默认 ratio
+        probe = _ProbeGenerator()
+        engine.generator = probe
+        engine.run()
+        assert len(probe.samples) == len(raw)
+        for ts, adj_close, raw_close in probe.samples:
+            index = next(i for i, bar in enumerate(raw) if bar.ts == ts)
+            assert adj_close == Decimal(expected[index].close)
+            assert raw_close == Decimal(raw[index].close)
 
     def test_broker_rejects_adjusted_bar(self) -> None:
         """INV-ADJ-1 fail-fast：复权 bar 不得进入撮合。"""

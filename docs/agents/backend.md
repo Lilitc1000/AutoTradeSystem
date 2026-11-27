@@ -243,7 +243,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   触发点是**事件所属交易日的首根 bar**（`trading_day_of(bar.ts)==trading_day_of(event.ts)`，有夜盘落前一日 21:00、无夜盘落 09:00），
   不再是 `bar.contract` 变化；平旧价取前一根 bar close、开新价取本根 bar open（`price_source="bars"`），
   事件里的 `old_price/new_price` 仅记录 `event_price_diff`（>5% 才记 `price_check=suspicious`）
-- **复权口径（B-1 起，勿混用）**：指标计算吃**后复权序列**（`roll_adjust=difference` 默认，`ratio` 为配置项），撮合/平旧价取数/权益/展示吃**真实主连序列**；`Bar.adj` 打标 + 撮合/平旧价/权益三处 fail-fast（喂 adj 必抛）。平移条件是**交易日比较**（`trading_day_of`），不是 `event.ts > bar.ts` 时钟比较——后者会让夜盘品种换月日夜盘段错误 +gap。策略里把真实成交均价换算到指标空间要用**同根 bar 的 adj/raw 比值**（difference 差值、ratio 因子两式同源），禁止拿真实均价直接与 adj 序列比较（假止损）。实盘换月平移挂在 `strategy_core` per-bar 路径，重启幂等
+- **复权口径（B-1 起，勿混用）**：指标计算吃**后复权序列**（2026-11-27 起默认 `roll_adjust=ratio`，对齐 TB 官方选择；`difference`/`none` 保留为合法配置项），撮合/平旧价取数/权益/展示吃**真实主连序列**；`Bar.adj` 打标 + 撮合/平旧价/权益三处 fail-fast（喂 adj 必抛）。平移条件是**交易日比较**（`trading_day_of`），不是 `event.ts > bar.ts` 时钟比较——后者会让夜盘品种换月日夜盘段错误 +gap。策略里把真实成交均价换算到指标空间要用**同根 bar 的 adj/raw 比值**（difference 差值、ratio 因子两式同源），禁止拿真实均价直接与 adj 序列比较（假止损）。sizing 侧止损距离一律**真实点数**：内置 engine 的 sizing ATR 吃 raw history；CODE runtime `_atr` 与 IR `_atr_value` 按当根 bar 的 `Bar.adj_factor` 折算回真实点数（ratio 同段内因子恒定 → 信号/止损/手数逐位不变）。实盘换月平移挂在 `strategy_core` per-bar 路径，重启幂等
 - 换月成本口径：`roll_cost` **只含两腿手续费**；基差 `basis` 通过真实平/开进 PnL，不单列计量（主连回测含换月基差损益）
 - 合约归一：`rbl8` 等非月份合约统一 `{symbol}9999`；同品种同一时刻只允许一个合约持仓（违反 fail-closed 记 `OPPOSITE_POSITION`）
 - **合约身份键（B-4 起，勿再各自实现）**：所有跨模块的 contract 比较一律走 `common/contract_key.py`（strip+小写，无 pandas）——

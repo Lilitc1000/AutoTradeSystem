@@ -36,7 +36,7 @@ class MultiPeriodBacktestConfig:
     signal_intervals: tuple[str, ...]
     execution_interval: str
     subscriptions: tuple[tuple[str, str], ...]
-    roll_adjust: str = "difference"
+    roll_adjust: str = "ratio"
     roll_count: int = 0
     roll_verified: int = 0
     roll_unverified: int = 0
@@ -57,7 +57,7 @@ class MultiPeriodBacktestEngine:
         *,
         roll_book: RollBook | None = None,
         contract_map: MainContractMap | None = None,
-        roll_adjust: str = "difference",
+        roll_adjust: str = "ratio",
         roll_pause_bars: int = 1,
         progress_callback: Callable[[int], None] | None = None,
         cancel_check: Callable[[], bool] | None = None,

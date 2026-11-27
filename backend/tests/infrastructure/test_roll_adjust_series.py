@@ -356,7 +356,8 @@ class TestThreePathParityRealData:
         events = book.events(SYMBOL)
         if not events:
             pytest.skip("rb 换月事件不存在")
-        expected = book.adjust_bars(slice_bars, mode="difference")
+        # ratio 默认（2026-11-27 对齐 TB）：三方对拍按 ratio 口径逐位一致
+        expected = book.adjust_bars(slice_bars)
         index_of = {bar.ts: i for i, bar in enumerate(expected)}
 
         # 路径 1（内置）：探针捕获喂给策略的 adj 窗口
@@ -370,7 +371,7 @@ class TestThreePathParityRealData:
         scoped = RollBook(
             {SYMBOL: [e for e in events if trading_day_of(e.ts) <= seed_td]}
         )
-        seed_adj = scoped.adjust_bars(seed, mode="difference")
+        seed_adj = scoped.adjust_bars(seed)  # 默认 ratio
         # seed 段只吸收 td <= seed_td 的事件（本窗口内 offset=0，真实装配语义）；
         # 未吸收的 09-02 事件延迟到换月交易日首根由 adjuster 增量平移
         assert seed_adj[-1].adj is False
@@ -384,7 +385,15 @@ class TestThreePathParityRealData:
         adjuster.mark_seeded(seed_td)
         pending = adjuster.on_bar_trading_day(trading_day_of(live_bars[0].ts))
         assert len(pending) == 1, "换月交易日首根只应触发 09-02 一个事件"
-        assert pending[0][1] == {"offset": pending[0][0].gap}
+        # ratio 默认：阶跃一次且方向 = new/old
+        factor = pending[0][0].new_price / pending[0][0].old_price
+        assert pending[0][1] == {"factor": factor}
+        # 同段内 adj/raw 因子恒定：seed 段全部一致（本窗口 scoped 无更晚
+        # 事件 → 恒 1），换月日首根（新段）恒 1（最新段保持真实价）
+        seed_factors = {Decimal(b.adj_factor) for b in seed_adj}
+        assert len(seed_factors) == 1, "同段内 adj/raw 因子必须恒定"
+        assert live_bars[0].adj is False
+        assert live_bars[0].adj_factor == Decimal("1")
         runtime.shift_symbol_history(SYMBOL, **pending[0][1])
         for bar in live_bars:
             assert runtime.register_bar(bar)

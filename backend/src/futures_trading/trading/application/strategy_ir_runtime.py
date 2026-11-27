@@ -2399,12 +2399,16 @@ class IrRuntime:
             high = Decimal(current.high)
             low = Decimal(current.low)
             prev_close = Decimal(previous.close)
+            # sizing/止损距离必须是真实点数：adj bar（ratio 复权）的 TR 按当根
+            # bar 的 adj_factor 折算回 raw（跨换月边界的 TR 天然处于新段尺度，
+            # 除以当根因子同样成立；真实价/difference 因子恒 1，逐位不变）。
             trs.append(
                 max(
                     high - low,
                     abs(high - prev_close),
                     abs(low - prev_close),
                 )
+                / Decimal(current.adj_factor)
             )
         if not trs:
             return ZERO
