@@ -208,6 +208,9 @@
 | B-3 | R-11.12 UI：换月「不适用」/三态显示 | OPEN | frontend/product | 后端已返回 `roll_status`/`roll_reason`/`roll_count` 等，前端仍显示 0/「-」；需求状态由用户裁定后再改 `current.md` |
 | B-4 | 换月后策略实例状态同步（合约映射/活价/反查） | DONE(PASS-SIM) | backend | **范围订正（设计页已证伪）**：`StrategyRuntime` 是 CODE 回测内核，live 走 `strategy_live_runtime`（无 `_last_prices`、合约按 bar 每根解析、CLOSE 用 `ownership.contract`，结构性免疫，本批只加回归锁不改代码）。实际缺陷面 = CODE 回测内核：① `roll_position` 两腿成交后原子刷新 5 项状态（`instruments`/`pipeline._instruments`/`_contract_symbols`/写新价/条件删旧价+P1 `ROLL_OLD_PRICE_RETAINED`）；② **顺带修复 CZCE 换月从未生效的盲区**（原守卫 `startswith(symbol)` 对小写 `ta2701` 恒假整段跳过）；③ 抽公共 `common/contract_key.py`（无 pandas），`strategy_runtime`/`signal_pipeline`/`roll`/`parquet_store` 四处共用一份身份键——评审发现 `signal_pipeline` 未归一时 CZCE 有仓平仓会「无可平持仓」静默丢单、`net_direction` 取不到会重复开仓，已修（旧码 4/6 用例必 FAIL 的判别力测试锁住）。门禁：ruff/mypy 过；roll 376、backtest 222、全量 3868 passed 0 failed；对拍 rb 1m 全历史 `roll_cost=618.869`/`+19.1687%` 逐位不变、CODE 权益 sha256 `ddd1da08` 不变；真实 TA 事件 2024-12-16 `TA501→TA505` EXECUTED。证据 `backend/data/acceptance/20261126/btroll/`（B-4 对拍随附）+ `docs/agents/_b4-design.md`。NEXT-BATCH：B-1 复权（路 A，TB 同款：后复权算信号+真实价成交）、B-2、B-3 |
 
+| B-5 | 前端：复权配置入口 + 换月日 K 线标记 | OPEN | frontend | 后端 `roll_adjust` 已支持 `difference`（默认）/`ratio`/`none`（B-1 已落地），前端回测设置无入口；K 线图为真实价口径（正确），但换月日无任何标记。建议：① 回测/策略设置暴露复权方式选择（含说明文案：difference 保点数、ratio 保收益率）；② K 线图在换月交易日加标记（gap/新约合约提示）；③ 与 B-3（R-11.12 换月三态显示）合并为一个前端批，避免两次改同一页面 |
+| B-6 | 换月条件换月（A 方案演进：最近信号裁决检查） | OPEN | backend | 换月时刻读**最近一根已收信号 bar** 的裁决（复权空间，B-1 已保证其连续性）：结论=持有且与持仓同向 → 原子换月（零空窗）；结论=平仓/反向 → 只平旧、等下一个信号 bar 重开（唯一空窗情形，属策略诚实节奏）。**硬约束**：不得用未收线的换月 bar 算信号（未来函数——开新@本根 open 早于本根 close）；不得重放调用 CODE `on_bar`（用户代码有状态，双重计数）——读既有信号裁决对内置/CODE 通用。旧约平仓不受「当前 bar 是新约」影响：平仓对象由 `ownership.contract`/`position.contract` 定向（B-4 已修）；回测记账用换月前最后一根旧约 bar 收盘 = TB `AutoSwapPosition` 同款（前一日收盘平、次日开盘开）；实盘旧约夜盘仍在交易，CTP 直接平旧约。等用户拍板后走 architect → backend |
+
 ## 2. P2 优化（不阻塞主账本）
 
 > **2026-11-18 关闭移出**：`P2-16`（行情真实盘中高频 tick 性能未取得）已由真实夜盘证据
