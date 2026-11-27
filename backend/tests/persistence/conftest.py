@@ -15,20 +15,34 @@
 5. 尊重 `check=True`（失败时抛 `CalledProcessError`）。`timeout` 无法在进程内强制，忽略。
 6. 依赖 CLI 输出文本 / 跨进程隔离的模块用 `ALEMBIC_SUBPROCESS_ONLY = True` 豁免。
 7. 设 `ATS_ALEMBIC_SUBPROCESS=1` 可整体退回子进程（排障用）。
+
+B-7 迁移用例库隔离（2026-11-26）：每个迁移用例跑在**独立临时库**上（head 模板克隆），
+共享测试库 `autotrade_test` 全程不被迁移用例触碰。此前迁移用例直接改写共享库，
+用例失败后库停在中间 stamp（如 `strategy_pending_signals_archive` 被降级改名回
+pending），同轮后续迁移用例与全量后段连锁失败、每次挂的文件不同、单跑全绿。
+机制见文件末尾「迁移用例库隔离」一节。
 """
 
 from __future__ import annotations
 
+import asyncio
 import io
 import logging
 import os
 import subprocess
 import threading
 import traceback
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import pytest
+import pytest_asyncio
+from sqlalchemy import text
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.pool import NullPool
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 
@@ -169,7 +183,9 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
     这类用例验证的是 CLI 输出文本 / 跨进程隔离（fail-closed 降级），
     进程内执行会改变它们的语义，必须留在子进程。
     """
-    _STATE["bypass"] = bool(getattr(item.module, "ALEMBIC_SUBPROCESS_ONLY", False))
+    _STATE["bypass"] = bool(
+        getattr(item.module, "ALEMBIC_SUBPROCESS_ONLY", False)  # type: ignore[attr-defined]
+    )
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -183,3 +199,153 @@ def _alembic_inprocess() -> Any:
         yield
     finally:
         subprocess.run = _ORIGINAL_RUN  # type: ignore[assignment]
+
+
+# ---------------------------------------------------------------------------
+# 迁移用例库隔离（B-7，2026-11-26）
+#
+# 迁移用例会真实执行 alembic upgrade/downgrade 改写库结构。此前全部用例共享
+# `autotrade_test`，任何用例失败后库停在中间 stamp/形状（如归档表被改名回
+# pending），同轮后续迁移用例连锁失败、全量后段（sessionstart 的 create_all 只建
+# 缺表不修版本）也被殃及——表现为"每次挂的文件不同、单跑全绿"。
+#
+# 方案：会话启动时对空库做一次性 fresh replay 建 `autotrade_test_mig_template`
+# （与共享库当前状态无关、确定性；实测 52 个迁移 16s）；每个迁移用例
+# `CREATE DATABASE ... TEMPLATE` 克隆独立库（库在 head，用例 fixture 里的
+# `upgrade head` 是 no-op，downgrade/upgrade 只重放用例涉及区间，与旧方案等速），
+# 用例结束 DROP（WITH FORCE 兜底泄漏连接）。模块内 import 的
+# `resolve_test_db_url` 在用例期间被替换为返回本用例临时库 URL（monkeypatch
+# 自动还原）。共享库不被任何迁移用例触碰；用例间（含同模块先后）与全量后段
+# 彻底隔离。实测开销：每用例克隆+DROP 约 0.5s，模板 16s/会话。
+#
+# 仅改写 `resolve_test_db_url` 的模块（迁移用例）；`test_models.py` 等只读/只清
+# 共享库数据的用例不受影响。维护管理操作走 `postgres` 维护库 AUTOCOMMIT
+# （CREATE/DROP DATABASE 不能在事务里跑）。
+# ---------------------------------------------------------------------------
+
+_MIG_TEMPLATE_DB = "autotrade_test_mig_template"
+_MIG_DB_PREFIX = "autotrade_test_mig_"
+_MIG_STATE: dict[str, Any] = {"ready": False, "base_url": ""}
+
+
+def _swap_db(url: str, dbname: str) -> str:
+    """替换 URL 中的库名（保留认证/主机参数；不隐藏密码，仅内部使用）。"""
+    return make_url(url).set(database=dbname).render_as_string(hide_password=False)
+
+
+async def _admin_exec(url: str, *statements: str) -> None:
+    """AUTOCOMMIT 依次执行管理语句（CREATE/DROP DATABASE 须在事务外）。"""
+    engine = create_async_engine(url, poolclass=NullPool, isolation_level="AUTOCOMMIT")
+    try:
+        async with engine.connect() as conn:
+            for statement in statements:
+                await conn.exec_driver_sql(statement)
+    finally:
+        await engine.dispose()
+
+
+async def _list_mig_dbs(base_url: str) -> list[str]:
+    """列出本方案名下（`autotrade_test_mig_*`）的全部库。"""
+    engine = create_async_engine(base_url, poolclass=NullPool)
+    try:
+        async with engine.connect() as conn:
+            rows = await conn.execute(
+                text("SELECT datname FROM pg_database WHERE datname LIKE :p"),
+                {"p": _MIG_DB_PREFIX + "%"},
+            )
+            return [str(row[0]) for row in rows]
+    finally:
+        await engine.dispose()
+
+
+async def _drop_mig_db(base_url: str, dbname: str) -> None:
+    """断开残留连接后强制删除 mig 临时库（dbname 由本模块生成，字符安全）。"""
+    await _admin_exec(
+        _swap_db(base_url, "postgres"),
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+        f"WHERE datname = '{dbname}' AND pid <> pg_backend_pid()",
+        f'DROP DATABASE IF EXISTS "{dbname}" WITH (FORCE)',
+    )
+
+
+async def _cleanup_all_mig_dbs(base_url: str) -> None:
+    """清理全部 mig 临时库与模板库（上次会话崩溃残留的兜底）。"""
+    for dbname in await _list_mig_dbs(base_url):
+        await _drop_mig_db(base_url, dbname)
+
+
+async def _prepare_template(base_url: str) -> None:
+    """空库 fresh replay 建一次性 head 模板（不依赖共享库当前状态）。"""
+    await _cleanup_all_mig_dbs(base_url)
+    await _admin_exec(
+        _swap_db(base_url, "postgres"),
+        f'CREATE DATABASE "{_MIG_TEMPLATE_DB}"',
+    )
+    rc, output = _run_inprocess(
+        "upgrade",
+        ["head"],
+        "alembic.ini",
+        {"DATABASE_URL": _swap_db(base_url, _MIG_TEMPLATE_DB)},
+    )
+    if rc != 0:
+        raise AssertionError(f"迁移模板库 fresh replay 失败（rc={rc}）:\n{output}")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _mig_template_db() -> Iterator[None]:
+    """会话启动建 head 模板库，会话结束清理全部 mig 临时库。
+
+    未配置测试库（或库名不含 `_test`）时不做任何事：迁移用例各自经
+    `resolve_test_db_url` 的既有逻辑 skip，与全局 conftest 口径一致。
+    """
+    base_url = os.getenv("ATS_TEST_DATABASE_URL") or os.getenv("DATABASE_URL")
+    if not base_url or "_test" not in base_url.rsplit("/", 1)[-1].split("?")[0]:
+        return
+    asyncio.run(_prepare_template(base_url))
+    _MIG_STATE["ready"] = True
+    _MIG_STATE["base_url"] = base_url
+    try:
+        yield
+    finally:
+        _MIG_STATE["ready"] = False
+        _MIG_STATE["base_url"] = ""
+        try:
+            asyncio.run(_cleanup_all_mig_dbs(base_url))
+        except Exception as exc:  # noqa: BLE001  清理失败不掩盖测试结果，残留下轮启动清掉
+            print(
+                f"[persistence conftest] mig 临时库清理失败（下轮会话启动清理）："
+                f"{exc.__class__.__name__}: {exc}"
+            )
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _mig_isolated_db(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[None]:
+    """每个迁移用例一个独立临时库（head 模板克隆），跑完 DROP。
+
+    模块内 import 的 `resolve_test_db_url` 在用例期间返回本用例临时库 URL，
+    用例自己的 `upgrade head` fixture 因此成为 no-op、downgrade/upgrade 只重放
+    用例区间。用例失败/中断也不留痕：DROP 兜底（FORCE），下一个用例拿到的
+    永远是全新 head 库。非迁移模块（未 import `resolve_test_db_url`）不受影响。
+    """
+    if not _MIG_STATE["ready"]:
+        return
+    base_url: str = _MIG_STATE["base_url"]
+    dbname = f"{_MIG_DB_PREFIX}{os.getpid():d}_{uuid4().hex[:10]}"
+    await _admin_exec(
+        _swap_db(base_url, "postgres"),
+        f'CREATE DATABASE "{dbname}" TEMPLATE "{_MIG_TEMPLATE_DB}"',
+    )
+    url = _swap_db(base_url, dbname)
+    monkeypatch.setattr(request.module, "resolve_test_db_url", lambda: url, raising=False)
+    try:
+        yield
+    finally:
+        try:
+            await _drop_mig_db(base_url, dbname)
+        except Exception as exc:  # noqa: BLE001  清理失败不掩盖用例结果，残留下轮启动清掉
+            print(
+                f"[persistence conftest] 临时迁移库 {dbname} 清理失败"
+                f"（下轮会话启动清理）：{exc.__class__.__name__}: {exc}"
+            )
