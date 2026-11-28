@@ -333,10 +333,30 @@ class TestRollStats:
             "roll_count": 1,
             "roll_verified": 1,
             "roll_unverified": 0,
+            "roll_tq_daily": 0,
             "roll_tdx": 1,
             "roll_tqsdk": 0,
             "roll_mapping_exceptions": 0,
         }
+
+    def test_tq_daily_events_not_counted_as_tdx(self) -> None:
+        """生产事件 source=tq_daily 不能被误计入 roll_tdx（旧实现用 != tqsdk）。"""
+        from futures_trading.trading.application.roll import RollBook, RollEvent
+
+        event = RollEvent(
+            symbol="jd",
+            ts=BASE,
+            old_contract="jd2612",
+            new_contract="jd2701",
+            old_price=Decimal("3589"),
+            new_price=Decimal("3216"),
+            source="tq_daily",
+        )
+        book = RollBook({"jd": [event]})
+        stats = book.stats(["jd"])
+        assert stats["roll_tq_daily"] == 1
+        assert stats["roll_tdx"] == 0
+        assert stats["roll_tqsdk"] == 0
 
 
 class TestRollScopedRange:

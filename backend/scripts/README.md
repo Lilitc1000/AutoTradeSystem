@@ -21,7 +21,7 @@
 |---|---|---|
 | `backfill.py` | 校验数据新鲜度，只补缺口，不重拿已最新数据 | `maintenance.py` 每日 16:30 调用 |
 | `build_intervals.py` | 1m 聚合 3m/5m/15m/30m/60m/4h | `maintenance.py` 调用 |
-| `build_roll_events.py` | 从 TDX L7/L8 生成换月事件 | 规则已用 tqsdk 交叉验证 |
+| `build_roll_events.py` | 用 TQ 具体合约日线 open 生成换月事件（唯一入口） | L7/L8 仅离线校验；不覆盖生产需显式 `--out` |
 | `fetch_contract_map.py` | 主力合约历史映射 → `main_contract_history.json` | 依赖 TQ 凭证 |
 | `fetch_exhq.py` | 通达信扩展行情取数（定时任务主数据源） | 匿名协议，端口 7727 |
 | `fetch_history.py` | akshare 历史行情 → Parquet | 与 `fetch_tq.py` 分工见文件头 |

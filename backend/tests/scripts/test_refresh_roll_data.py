@@ -93,7 +93,9 @@ def test_fresh_map_skips_tq_and_runs_api_build(tmp_path: Path) -> None:
     assert status == {"roll_map": "SKIP", "roll_events": "OK", "validate": "OK"}
     assert len(runner.calls) == 2
     assert "build_roll_events.py" in runner.steps[0]
-    assert "--source api" in runner.steps[0]
+    assert "--symbols all" in runner.steps[0]
+    assert "--source api" not in runner.steps[0]
+    assert f"--existing {tmp_path / 'roll_events.json'}" in runner.steps[0]
     assert "--status-json" in runner.steps[0]
     assert "fetch_contract_map.py" not in runner.steps[0]
     assert "validate_roll_events.py" in runner.steps[1]
@@ -114,7 +116,8 @@ def test_stale_map_with_credentials_refreshes_then_builds(tmp_path: Path) -> Non
     assert len(runner.calls) == 3
     assert "fetch_contract_map.py" in runner.steps[0]
     assert "build_roll_events.py" in runner.steps[1]
-    assert "--source api" in runner.steps[1]
+    assert "--symbols all" in runner.steps[1]
+    assert "--source api" not in runner.steps[1]
     assert "validate_roll_events.py" in runner.steps[2]
 
 
@@ -458,6 +461,28 @@ def test_validate_only_runs_added_symbols_and_reports_stats(tmp_path: Path) -> N
     assert data["validate_symbols"] == 2
     assert data["validate_skipped"] == 0
     assert data["validate_unverified"] == 1  # 只统计本次品种，cu 不计入
+
+
+def test_changed_symbols_drive_validate_for_updated_events(tmp_path: Path) -> None:
+    """价格被重算（updated）但无新增时，也必须进 validate，避免 validated 留旧价。"""
+    map_path = tmp_path / "main_contract_history.json"
+    _write_map(map_path, "2026-11-09")
+    runner = FakeRunner(
+        build_status={
+            "status": "OK",
+            "added": 0,
+            "updated": 1,
+            "added_symbols": [],
+            "changed_symbols": ["rb"],
+            "skipped": [],
+        }
+    )
+
+    status = _refresh(map_path, runner)
+
+    assert status == {"roll_map": "SKIP", "roll_events": "OK", "validate": "OK"}
+    assert "--symbols rb" in runner.steps[-1]
+    assert "--merge-validated" in runner.steps[-1]
 
 
 def test_validate_skipped_counts_symbols_missing_from_events(tmp_path: Path) -> None:

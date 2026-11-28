@@ -129,6 +129,7 @@ def run_backtest(
             "roll_count": 0,
             "roll_verified": 0,
             "roll_unverified": 0,
+            "roll_tq_daily": 0,
             "roll_tdx": 0,
             "roll_tqsdk": 0,
             "roll_mapping_exceptions": 0,
@@ -201,6 +202,7 @@ def run_backtest(
             "roll_pnl_policy": "main-continuous PnL includes roll basis; no extra spread cost",
             "roll_verified": int(roll_stats.get("roll_verified", 0)),
             "roll_unverified": int(roll_stats.get("roll_unverified", 0)),
+            "roll_tq_daily": int(roll_stats.get("roll_tq_daily", 0)),
             "roll_tdx": int(roll_stats.get("roll_tdx", 0)),
             "roll_tqsdk": int(roll_stats.get("roll_tqsdk", 0)),
             "roll_mapping_exceptions": int(

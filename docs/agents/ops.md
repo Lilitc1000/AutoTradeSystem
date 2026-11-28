@@ -190,12 +190,14 @@ pg_restore -l /workspace/backend/data/backups/<name>.dump >/dev/null
 - 自动步骤（`refresh_roll_data.py` 编排）：
   1. `fetch_contract_map.py` 刷新 tqsdk KQ.m 主力映射 → `main_contract_history.json`
      （与旧映射**增量合并**，旧品种/日期保留；需 `TQ_USER`/`TQ_PASS`；无需刷新或无凭证时 SKIP）；
-  2. `build_roll_events.py --source api` 经 ExHq API 增量补充换月事件 → `roll_events.json`
-     （TDX/API 两种来源都先读旧文件再合并，缺数据品种保留旧事件；API 只能覆盖近期约
-     2 日，历史缺口记入 skipped，汇总行带 `roll_events_skipped=N`，不用 OK 掩盖）；
-  3. `validate_roll_events.py --no-resume` 用 tqsdk 合约日线**全量重校验** → `roll_events_validated.json`
-     （回测优先加载；需 TQ 凭证，无凭证 SKIP）。自动刷新禁用 resume：resume 会按品种
-     用旧 validated 覆盖新增换月事件，导致回测永久缺新换月。
+  2. `build_roll_events.py --symbols all` 用 **TQ 具体合约日线 open** 增量补充换月事件 →
+     `roll_events.json`（先读旧文件再合并，缺日线/缺日历的品种保留旧事件并记入
+     `skipped`，汇总行带 `roll_events_skipped=N`，不用 OK 掩盖；L7/L8 仅离线校验，
+     不在生产主路径）；
+  3. `validate_roll_events.py --symbols <added_symbols> --merge-validated` 只校验本次
+     新增品种并合并进 `roll_events_validated.json`（回测优先加载；需 TQ 凭证，无凭证
+     SKIP）。**不再自动全量 `--no-resume`**：真实全量会超时，导致新增换月永远进不了
+     validated；全量模式仅保留给手工兜底。
 - 失败语义：任一步失败都保留旧文件、不清空/不覆盖半成品；validate 失败会恢复调用前的
   validated 内容（tmp + 原子替换），`roll_events.json` 全程只读；失败不会静默当成功。
   maintenance 通过 `--status-json` 透传真实子状态，日志为
@@ -207,8 +209,8 @@ pg_restore -l /workspace/backend/data/backups/<name>.dump >/dev/null
 `roll_unverified > 0` / 换月当日异常跳变。
 
 - 维护对象：`backend/data/main_contract_history.json`（tqsdk KQ.m 主力映射）、
-  `backend/data/roll_events.json`（TDX L7/L8 换月事件）；若存在
-  `roll_events_validated.json`（回测优先加载），同批核对并纳入备份。
+  `backend/data/roll_events.json`（TQ 具体合约日线 open 换月事件；L7/L8 仅作
+  离线校验/补数据）；若存在 `roll_events_validated.json`（回测优先加载），同批核对并纳入备份。
 - 执行前：按「备份与恢复」门禁备份现有 JSON（三个，validated 可选；不可逆覆盖写），记录 SHA256：
 
 ```bash
@@ -223,7 +225,7 @@ sha256sum "$BK"/*.json | tee "$BK"/SHA256SUMS
 
 ```bash
 PYTHONPATH=src python3 scripts/data/fetch_contract_map.py --days 800
-PYTHONPATH=src python3 scripts/data/build_roll_events.py   # 依赖 TDX L7/L8，默认 --src /mnt/d/ds/minline
+PYTHONPATH=src python3 scripts/data/build_roll_events.py   # TQ 具体合约日线 open（默认 --symbols all 全量）
 PYTHONPATH=src python3 scripts/data/validate_roll_events.py --no-resume  # 需 TQ 凭证；可 --symbols 分批
 ```
 
@@ -231,7 +233,7 @@ PYTHONPATH=src python3 scripts/data/validate_roll_events.py --no-resume  # 需 T
   `PYTHONPATH=src python3 scripts/data/refresh_roll_data.py [--force-map] [--dry-run]`。
 
   注意：fetch 默认**增量合并**（旧品种/日期保留，损坏旧文件时 fail-closed 不覆盖）；
-  build 的 TDX/API 两种来源也都先读旧文件再合并，缺 L7/L8 的品种保留旧事件；
+  build 先读旧文件再合并，缺 TQ 日线/缺交易日的品种保留旧事件；
   分批 validate 可省略 `--no-resume`（未点名品种沿用旧结果），但一旦 roll_events 有
   新增事件，**全量重校验必须加 `--no-resume`**，否则新增事件会被旧 validated 覆盖。
 

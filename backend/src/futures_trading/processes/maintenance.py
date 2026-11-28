@@ -27,7 +27,7 @@
 - 或映射文件缺失/不可读。
 环境变量 `ATS_AUTO_ROLL_MAP=0`（false/no/off）可禁用，默认启用。
 刷新编排内部依次为：TQ 主力映射（需刷新且有 `TQ_USER`/`TQ_PASS` 时）→
-ExHq API 增量换月事件（`roll_events.json`）→ tqsdk 校验（有凭证时）生成/更新
+TQ 具体合约日线 open 增量换月事件（`roll_events.json`）→ tqsdk 校验（有凭证时）生成/更新
 `roll_events_validated.json`。失败语义：子步骤失败只保留旧文件、绝不删空或半成品
 覆盖（validate 失败会恢复调用前的 validated 内容）；刷新失败只记 ERROR
 （`roll_map=FAIL`），不改变核心维护结果。日志通过 `--status-json` 透传编排的真实
@@ -167,7 +167,7 @@ def _refresh_roll_map(runner: Callable[[list[str]], bool], today: date) -> bool:
     成功或无需刷新（此时沿用旧 validated 文件，由 detector 只判定当日事件；
     旧事件不再重评）。README 的“刷新失败保留旧文件”语义不变。
 
-    refresh_roll_data.py 内部继续执行 ExHq 增量与 validate；无凭证/校验失败时
+    refresh_roll_data.py 内部继续执行 TQ 日线换月事件与 validate；无凭证/校验失败时
     编排自身保留旧 `roll_events.json`/`roll_events_validated.json`。仅凭退出码会
     把内部 `roll_map=SKIP`（如周一但映射仅落后 3 天）误报成 OK，因此通过
     `--status-json` 读取并透传各子步骤真实状态。本进程不读取 TQ 凭证。

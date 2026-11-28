@@ -1,12 +1,14 @@
 """换月事件与主连信号复权。
 
-L7/L8 的关系（TDX）：
+换月事件价格来自 **TQ 具体合约日线 open**（old/new 同交易日 open），
+L7/L8 仅用于离线校验/补数据（`fetch_secondary_contract_map.py`、
+`resolve_l7_underlying.py` 等），不参与生产事件价格生成。
+理解校验数据时才需要 L7/L8 的关系：
 - 换月前：L8=旧主力，L7=接下来的新主力；
 - 换月后：L8=新主力，L7=刚退下来的旧主力。
 
-因此 L7/L8 在换月后同一根 bar 的价格，可以分别作为旧/新主力
-的成交价，用于模拟“平旧开新”；同时用两者价差对 L8 做后复权，
-让指标序列不把合约价差当成行情跳空。
+这个关系只用于核对换月前后价格与价差；后复权用的 gap 直接取事件里的
+old_price/new_price，与 L7/L8 文件来源无关。
 """
 
 from __future__ import annotations
@@ -240,7 +242,10 @@ class RollBook:
             "roll_count": len(rows),
             "roll_verified": verified,
             "roll_unverified": len(rows) - verified,
-            "roll_tdx": sum(1 for event in rows if event.source != "tqsdk"),
+            # 生产事件来源是 TQ 具体合约日线；TDX/L7L8 只统计为历史遗留来源，
+            # 不得把 tq_daily 误计入 roll_tdx。
+            "roll_tq_daily": sum(1 for event in rows if event.source == "tq_daily"),
+            "roll_tdx": sum(1 for event in rows if event.source in {"tdx", "l7_l8"}),
             "roll_tqsdk": sum(1 for event in rows if event.source == "tqsdk"),
             "roll_mapping_exceptions": sum(
                 1 for event in rows if event.mapping_override

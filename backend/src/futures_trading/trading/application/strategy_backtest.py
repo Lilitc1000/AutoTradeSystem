@@ -40,6 +40,7 @@ class MultiPeriodBacktestConfig:
     roll_count: int = 0
     roll_verified: int = 0
     roll_unverified: int = 0
+    roll_tq_daily: int = 0
     roll_tdx: int = 0
     roll_tqsdk: int = 0
     roll_mapping_exceptions: int = 0
@@ -301,6 +302,7 @@ def build_strategy_report(
             "roll_count": config.roll_count,
             "roll_verified": config.roll_verified,
             "roll_unverified": config.roll_unverified,
+            "roll_tq_daily": config.roll_tq_daily,
             "roll_tdx": config.roll_tdx,
             "roll_tqsdk": config.roll_tqsdk,
             "roll_mapping_exceptions": config.roll_mapping_exceptions,

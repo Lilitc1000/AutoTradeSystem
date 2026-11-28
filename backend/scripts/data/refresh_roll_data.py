@@ -4,11 +4,12 @@
 顺序：
 1. 检查 `data/main_contract_history.json` 最新日期/年龄；
 2. 需要刷新时调用 `fetch_contract_map.py`（有 TQ_USER/TQ_PASS；失败保留旧文件）；
-3. 调用 `build_roll_events.py --source api` 增量补充 `data/roll_events.json`
-   （子脚本通过 `--status-json` 回报 `added_symbols`、added/skipped 统计；
-   汇总行带 `roll_events_skipped=N`，不让 `roll_events=OK` 掩盖历史缺口）；
+3. 调用 `build_roll_events.py`（TQ 具体合约日线 open）增量补充
+   `data/roll_events.json`（子脚本通过 `--status-json` 回报 `changed_symbols`/
+   `added_symbols`、added/updated/skipped 统计；汇总行带 `roll_events_skipped=N`，不让 `roll_events=OK`
+   掩盖历史缺口）；
 4. 有 TQ 凭证且本次有新增事件时，调用 `validate_roll_events.py --symbols
-   <added_symbols> --merge-validated`，只校验本次新增品种并合并进旧
+   <changed_symbols> --merge-validated`，只校验本次变更品种并合并进旧
    `roll_events_validated.json`（回测优先加载该文件）。**不再自动全量
    `--no-resume`**：真实全量会 1800s 超时，导致新增换月永远进不了 validated；
    全量模式仍保留给手工兜底。
@@ -20,7 +21,7 @@ symbols/skipped/unverified 统计）原子写入指定文件，供 maintenance �
 失败语义：各步骤独立；任一步失败不删除/清空旧文件，编排返回非零供 maintenance
 记 ERROR（核心维护结果不受影响）。验证步骤的 `validate` 状态：
 - `SKIP`：无 TQ 凭证、`--dry-run`、上一步 roll_events 未成功、或 build 状态里
-  没有 `added_symbols`（含无新增）——保留旧 validated，不跑全量；
+  没有 `changed_symbols`/`added_symbols`（含无变更）——保留旧 validated，不跑全量；
 - `FAIL`：校验子进程失败/超时——恢复调用前的 validated 内容（原本不存在则删除
   半成品），`roll_events.json` 全程只读不被破坏；失败不静默当成功；
 - `OK`：增量校验完成（存在未通过事件时脚本仍退出 0，结果记入 validated 的
@@ -170,12 +171,16 @@ def _read_build_status(path: Path) -> dict[str, object]:
 
 
 def _added_symbols(build_status: dict[str, object]) -> tuple[list[str], bool]:
-    """从 build 状态取本次新增品种；返回 (symbols, 字段是否存在)。
+    """从 build 状态取本次需要重校验的品种；返回 (symbols, 字段是否存在)。
 
-    字段缺失（旧版脚本/状态写失败）与显式空列表语义不同：前者不能假设无新增，
+    `changed_symbols`（新增 + 价格更新）优先：TQ 日线会重算已有事件，updated
+    也必须进 validated，否则旧价格残留。旧版状态只有 `added_symbols` 时回退。
+    字段缺失（状态写失败）与显式空列表语义不同：前者不能假设无变更，
     编排按 SKIP 处理并在日志明确提示手工全量，避免静默漏校验。
     """
-    raw = build_status.get("added_symbols")
+    raw = build_status.get("changed_symbols")
+    if not isinstance(raw, list):
+        raw = build_status.get("added_symbols")
     if not isinstance(raw, list):
         return [], False
     return [str(symbol) for symbol in raw if str(symbol)], True
@@ -281,10 +286,13 @@ def refresh(
         build_cmd = [
             sys.executable,
             str(BUILD_SCRIPT),
-            "--source",
-            "api",
+            "--symbols",
+            "all",
             "--map",
             str(map_path),
+            # 基线必须与写目标同文件：否则自定义 --out 时会把生产事件合并进来。
+            "--existing",
+            str(out_path),
             "--out",
             str(out_path),
             "--backup-dir",
@@ -315,13 +323,13 @@ def refresh(
             # 状态缺失不能当“无新增”：跳过并提示手工全量，避免静默漏校验。
             status["validate"] = "SKIP"
             print(
-                "[跳过] build 状态缺少 added_symbols，无法确定新增品种；保留旧 validated"
+                "[跳过] build 状态缺少 changed_symbols/added_symbols，无法确定变更品种；保留旧 validated"
                 "（可手工跑 validate_roll_events.py --no-resume）",
                 flush=True,
             )
         elif not added_symbols:
             status["validate"] = "SKIP"
-            print("[跳过] 无新增换月事件，validate=SKIP，保留旧 validated", flush=True)
+            print("[跳过] 无变更换月事件，validate=SKIP，保留旧 validated", flush=True)
         else:
             # 先留存旧内容：校验子进程失败/超时（含中途被打断的半成品）时恢复，
             # 保证回测继续使用上一次完整校验结果，不把失败静默当成功。
@@ -335,12 +343,12 @@ def refresh(
                 str(validated_path),
                 "--symbols",
                 ",".join(added_symbols),
-                # 只校验本次新增品种并合并：全量 --no-resume 在真实数据上会超过
+                # 只校验本次变更品种并合并：全量 --no-resume 在真实数据上会超过
                 # STEP_TIMEOUT（F-94 P1），新增换月永远进不了 validated。
                 "--merge-validated",
             ]
             print(
-                f"[校验] 本次新增品种 {len(added_symbols)} 个：{','.join(added_symbols)}",
+                f"[校验] 本次变更品种 {len(added_symbols)} 个：{','.join(added_symbols)}",
                 flush=True,
             )
             if run(validate_cmd):
@@ -388,7 +396,7 @@ def refresh(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="换月映射自动刷新编排（TQ 映射 + ExHq 换月事件 + validate）")
+    parser = argparse.ArgumentParser(description="换月映射自动刷新编排（TQ 映射 + TQ 日线换月事件 + validate）")
     parser.add_argument("--map", default=str(DEFAULT_MAP))
     parser.add_argument("--out", default=str(DEFAULT_OUT))
     parser.add_argument("--backup-dir", default=str(DEFAULT_BACKUP_DIR))

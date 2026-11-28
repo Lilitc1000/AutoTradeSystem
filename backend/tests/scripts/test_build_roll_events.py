@@ -1,438 +1,447 @@
-"""换月事件 API 增量生成测试（F-94）。
+"""TQ 具体合约日线换月事件生成测试（纯函数，不触网）。
 
-覆盖：ExHq L7/L8 mock 生成、09:00 后首根（排除前夜盘）、已有事件原样保留、
-API 缺失跳过不伪造、幂等合并、dry-run/备份/审计。不触网。
+覆盖：TQ 日线日期归一、old/new 同日 open 选取、事件 ts 选择（jd 无夜盘 /
+rb 有夜盘 / 沿用旧 ts）、缺失日线跳过、merge 保留旧事件、非目标品种保留、
+日历不可用 fail-closed、安全写（备份/原子替换/审计/dry-run）、状态 JSON。
 """
 
 from __future__ import annotations
 
 import json
-import sys
+from datetime import date, datetime
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
+from futures_trading.common.trading_calendar import TradingCalendarError
 from scripts.data import build_roll_events as script
 
-MAPPING = {"rb": {"2026-11-03": "rb2601", "2026-11-05": "rb2605"}}
 
-
-def _bars(rows: list[tuple[str, float]]) -> pd.DataFrame:
+def _daily_frame(rows: list[tuple[str, float]]) -> pd.DataFrame:
+    """构造 TQ 日线：输入 (UTC ISO, open)，datetime 为 ns 纪元。"""
     return pd.DataFrame(
-        {"ts": pd.to_datetime([row[0] for row in rows]), "open": [row[1] for row in rows]}
-    )
-
-
-class FakeFetcher:
-    """按 (symbol, suffix, day) 返回预设 DataFrame/None，并记录调用。"""
-
-    def __init__(self, data: dict[tuple[str, str, str], pd.DataFrame | None]) -> None:
-        self.data = data
-        self.calls: list[tuple[str, str, str]] = []
-
-    def __call__(self, symbol: str, suffix: str, day: str) -> pd.DataFrame | None:
-        self.calls.append((symbol, suffix, day))
-        return self.data.get((symbol, suffix, day))
-
-
-def test_api_source_takes_night_first_bar_on_roll_day() -> None:
-    """B-8：锚点 = 换月交易日首根 bar（有夜盘 = 前一自然日 21:00）。"""
-    fetcher = FakeFetcher(
         {
-            ("rb", "L7", "2026-11-05"): _bars(
-                [
-                    ("2026-11-04 21:00", 3000.0),  # 前一晚夜盘首根：即换月交易日首根
-                    ("2026-11-04 21:01", 3001.0),
-                    ("2026-11-05 09:00", 3020.0),  # 日盘首根晚于夜盘，不是锚
-                ]
-            ),
-            ("rb", "L8", "2026-11-05"): _bars(
-                [("2026-11-04 21:00", 3100.0), ("2026-11-05 09:00", 3120.0)]
-            ),
+            "datetime": [pd.Timestamp(ts, tz="UTC").value for ts, _ in rows],
+            "open": [price for _, price in rows],
         }
     )
 
-    events, skipped = script._api_events(MAPPING, {}, ["rb"], fetcher)
 
-    assert skipped == []
-    assert events == {
-        "rb": [
-            {
-                "ts": "2026-11-04T21:00:00",
-                "old_contract": "rb2601",
-                "new_contract": "rb2605",
-                "old_price": "3000.0",
-                "new_price": "3100.0",
-                "source": "l7_l8",
-            }
+def test_normalize_daily_maps_utc_16_to_next_cst_trading_day() -> None:
+    """TQ daily UTC 16:00（= CST 次日 00:00）归一到下一 CST 日。"""
+    frame = _daily_frame(
+        [
+            ("2026-11-16 16:00", 3589.0),  # → 2026-11-17
+            ("2026-11-17 16:00", float("nan")),  # 无效行忽略
+            ("2026-11-18 16:00", 0.0),  # 非法价格忽略
+            ("2026-11-19 16:00", 3850.0),  # → 2026-11-20
         ]
+    )
+
+    opens = script.normalize_daily_opens(frame)
+
+    assert opens == {date(2026, 11, 17): 3589.0, date(2026, 11, 20): 3850.0}
+
+
+def test_normalize_daily_empty_frame_is_empty() -> None:
+    assert script.normalize_daily_opens(None) == {}
+    assert script.normalize_daily_opens(pd.DataFrame()) == {}
+
+
+def test_plan_rolls_only_emits_on_contract_change() -> None:
+    mapping = {
+        "2026-11-13": "jd2612",
+        "2026-11-16": "jd2612",
+        "2026-11-17": "jd2701",
+        "2026-11-18": "jd2701",
+        "2026-11-20": "jd2701",
     }
-    # 第一次出现的合约不是换月，不应拉取
-    assert fetcher.calls == [("rb", "L7", "2026-11-05"), ("rb", "L8", "2026-11-05")]
+
+    plans = script.plan_rolls(mapping)
+
+    assert plans == [script.RollPlan(date(2026, 11, 17), "jd2612", "jd2701")]
 
 
-def test_existing_events_preserved_and_only_missing_day_fetched() -> None:
+def test_select_ts_no_night_uses_roll_date_0900() -> None:
+    plan = script.RollPlan(date(2026, 11, 17), "jd2612", "jd2701")
+
+    ts = script.select_event_ts(plan, [], has_night=False)
+
+    assert ts == "2026-11-17T09:00:00"
+
+
+def test_select_ts_night_uses_previous_trading_day_2100() -> None:
+    plan = script.RollPlan(date(2026, 11, 17), "rb2701", "rb2705")
+
+    ts = script.select_event_ts(
+        plan, [], has_night=True, prev_day_fn=lambda _day: date(2026, 11, 16)
+    )
+
+    assert ts == "2026-11-16T21:00:00"
+
+
+def test_select_ts_reuses_existing_event_ts() -> None:
+    """已有同 old/new 事件优先沿用旧 ts（同日/同交易日均可）。"""
+    plan = script.RollPlan(date(2026, 11, 17), "jd2612", "jd2701")
+    existing = [
+        {
+            "ts": "2026-11-17T09:00:00",
+            "old_contract": "jd2612",
+            "new_contract": "jd2701",
+        }
+    ]
+
+    ts = script.select_event_ts(plan, existing, has_night=False)
+
+    assert ts == "2026-11-17T09:00:00"
+
+
+def test_select_ts_reuses_night_event_by_trading_day() -> None:
+    """有夜盘旧事件 ts 日期为前一自然日，但交易日等于 roll date 时沿用。"""
+    plan = script.RollPlan(date(2026, 11, 17), "rb2701", "rb2705")
+    existing = [
+        {
+            "ts": "2026-11-16T21:00:00",
+            "old_contract": "rb2701",
+            "new_contract": "rb2705",
+        }
+    ]
+
+    ts = script.select_event_ts(
+        plan,
+        existing,
+        has_night=True,
+        trading_day_of_fn=lambda _moment: date(2026, 11, 17),
+    )
+
+    assert ts == "2026-11-16T21:00:00"
+
+
+def test_select_ts_same_pair_different_roll_date_not_reused() -> None:
+    """同 (old,new) 的主向往返回切不能复用另一次换月的 ts。"""
+    plan = script.RollPlan(date(2026, 2, 10), "RS607", "RS609")
+    existing = [
+        {
+            "ts": "2026-01-30T09:00:00",
+            "old_contract": "RS607",
+            "new_contract": "RS609",
+        }
+    ]
+
+    ts = script.select_event_ts(plan, existing, has_night=False)
+
+    assert ts == "2026-02-10T09:00:00"
+
+
+def test_build_symbol_events_skips_missing_daily_open() -> None:
+    """old/new 任一缺该交易日日线 → 跳过事件并记录，不伪造价格。"""
+    mapping = {"2026-11-13": "jd2612", "2026-11-17": "jd2701"}
+    opens = {
+        "jd2612": {date(2026, 11, 17): 3589.0},
+        "jd2701": {},  # 新合约缺日线
+    }
+
+    rows, stats = script.build_symbol_events(
+        "jd", mapping, [], lambda _symbol, contract: opens[contract]
+    )
+
+    assert rows == []
+    assert stats.generated == 0
+    assert len(stats.missing) == 1
+    assert "jd2701" in stats.missing[0] and "缺日线" in stats.missing[0]
+
+
+def test_build_symbol_events_uses_daily_open_and_jd_0900() -> None:
+    mapping = {"2026-11-13": "jd2612", "2026-11-17": "jd2701"}
+    opens = {
+        "jd2612": {date(2026, 11, 17): 3589.0},
+        "jd2701": {date(2026, 11, 17): 3216.0},
+    }
+
+    rows, stats = script.build_symbol_events(
+        "jd", mapping, [], lambda _symbol, contract: opens[contract]
+    )
+
+    assert rows == [
+        {
+            "ts": "2026-11-17T09:00:00",
+            "old_contract": "jd2612",
+            "new_contract": "jd2701",
+            "old_price": "3589.0",
+            "new_price": "3216.0",
+            "source": "tq_daily",
+        }
+    ]
+    assert stats.generated == 1
+
+
+def test_build_symbol_events_calendar_unavailable_is_fail_closed() -> None:
+    """有夜盘品种日历不可用 → 跳过事件并记录，不猜日期。"""
+    mapping = {"2026-11-13": "rb2701", "2026-11-17": "rb2705"}
+    opens = {
+        "rb2701": {date(2026, 11, 17): 3000.0},
+        "rb2705": {date(2026, 11, 17): 3100.0},
+    }
+
+    def _raise(_day: date) -> date:
+        raise TradingCalendarError("no calendar")
+
+    rows, stats = script.build_symbol_events(
+        "rb",
+        mapping,
+        [],
+        lambda _symbol, contract: opens[contract],
+        prev_day_fn=_raise,
+    )
+
+    assert rows == []
+    assert stats.generated == 0
+    assert len(stats.missing) == 1
+    assert "日历不可用" in stats.missing[0]
+
+
+def test_merge_updates_pair_and_preserves_unrecomputable_events() -> None:
+    existing = [
+        {
+            "ts": "2025-01-15T09:00:00",
+            "old_contract": "jd2502",
+            "new_contract": "jd2505",
+            "old_price": "3230.0",
+            "new_price": "3311.0",
+            "source": "l7_l8",
+        },
+        {
+            "ts": "2026-11-17T09:00:00",
+            "old_contract": "jd2612",
+            "new_contract": "jd2701",
+            "old_price": "1.0",
+            "new_price": "2.0",
+            "source": "l7_l8",
+        },
+    ]
+    computed = [
+        {
+            "ts": "2026-11-17T09:00:00",
+            "old_contract": "jd2612",
+            "new_contract": "jd2701",
+            "old_price": "3589.0",
+            "new_price": "3216.0",
+            "source": "tq_daily",
+        }
+    ]
+    stats = script.SymbolStats()
+
+    rows = script.merge_symbol_events(existing, computed, stats)
+
+    assert len(rows) == 2
+    assert rows[0]["old_contract"] == "jd2502"  # 无法重算的旧事件保留
+    assert rows[1]["old_price"] == "3589.0"
+    assert rows[1]["source"] == "tq_daily"
+    assert stats.updated == 1
+    assert stats.added == 0
+
+
+def test_merge_appends_new_roll_event() -> None:
+    existing = [
+        {
+            "ts": "2026-10-12T09:00:00",
+            "old_contract": "jd2611",
+            "new_contract": "jd2612",
+            "old_price": "3675.0",
+            "new_price": "3630.0",
+            "source": "l7_l8",
+        }
+    ]
+    computed = [
+        {
+            "ts": "2026-11-17T09:00:00",
+            "old_contract": "jd2612",
+            "new_contract": "jd2701",
+            "old_price": "3589.0",
+            "new_price": "3216.0",
+            "source": "tq_daily",
+        }
+    ]
+    stats = script.SymbolStats()
+
+    rows = script.merge_symbol_events(existing, computed, stats)
+
+    assert [row["new_contract"] for row in rows] == ["jd2612", "jd2701"]
+    assert stats.added == 1
+
+
+def test_merge_same_pair_different_ts_keeps_second_event() -> None:
+    """同 (old,new) 不同 ts 的两条事件各自保留，不互相覆盖。"""
+    existing = [
+        {
+            "ts": "2026-01-30T09:00:00",
+            "old_contract": "RS607",
+            "new_contract": "RS609",
+            "old_price": "1.0",
+            "new_price": "2.0",
+            "source": "l7_l8",
+        }
+    ]
+    computed = [
+        {
+            "ts": "2026-01-30T09:00:00",
+            "old_contract": "RS607",
+            "new_contract": "RS609",
+            "old_price": "5453.0",
+            "new_price": "5291.0",
+            "source": "tq_daily",
+        },
+        {
+            "ts": "2026-02-10T09:00:00",
+            "old_contract": "RS607",
+            "new_contract": "RS609",
+            "old_price": "5840.0",
+            "new_price": "5901.0",
+            "source": "tq_daily",
+        },
+    ]
+    stats = script.SymbolStats()
+
+    rows = script.merge_symbol_events(existing, computed, stats)
+
+    assert [row["ts"] for row in rows] == [
+        "2026-01-30T09:00:00",
+        "2026-02-10T09:00:00",
+    ]
+    assert rows[0]["old_price"] == "5453.0"
+    assert rows[1]["old_price"] == "5840.0"
+    assert stats.updated == 1
+    assert stats.added == 1
+
+
+def test_build_roll_events_preserves_other_symbols() -> None:
+    mapping = {
+        "jd": {"2026-11-13": "jd2612", "2026-11-17": "jd2701"},
+        "rb": {"2026-11-13": "rb2701", "2026-11-17": "rb2705"},
+    }
     existing = {
-        "rb": [
+        "jd": [
             {
-                "ts": "2026-11-05T09:00:00",
-                "old_contract": "rb2601",
-                "new_contract": "rb2605",
-                "old_price": "111.0",
-                "new_price": "222.0",
+                "ts": "2026-10-12T09:00:00",
+                "old_contract": "jd2611",
+                "new_contract": "jd2612",
+                "old_price": "3675.0",
+                "new_price": "3630.0",
                 "source": "l7_l8",
             }
-        ]
-    }
-    mapping = {"rb": {"2026-11-05": "rb2605", "2026-11-06": "rb2701"}}
-    fetcher = FakeFetcher(
-        {
-            ("rb", "L7", "2026-11-06"): _bars([("2026-11-06 09:00", 4000.0)]),
-            ("rb", "L8", "2026-11-06"): _bars([("2026-11-06 09:00", 4100.0)]),
-        }
-    )
-
-    new_events, skipped = script._api_events(mapping, existing, ["rb"], fetcher)
-    merged, added = script.merge_events(existing, new_events)
-
-    assert skipped == []
-    assert fetcher.calls == [("rb", "L7", "2026-11-06"), ("rb", "L8", "2026-11-06")]
-    assert added == 1
-    assert merged["rb"][0]["old_price"] == "111.0"  # 已有事件原样保留
-    assert merged["rb"][0]["new_price"] == "222.0"
-    assert merged["rb"][1]["ts"] == "2026-11-06T09:00:00"
-
-
-def test_api_missing_is_skipped_without_fabricating() -> None:
-    fetcher = FakeFetcher({("rb", "L7", "2026-11-05"): None})
-    existing = {"rb": [{"ts": "2026-10-01T09:00:00", "old_price": "1", "new_price": "2"}]}
-
-    new_events, skipped = script._api_events(MAPPING, existing, ["rb"], fetcher)
-    merged, added = script.merge_events(existing, new_events)
-
-    assert new_events == {}
-    assert added == 0
-    assert len(skipped) == 1
-    assert "rb 2026-11-05" in skipped[0]
-    assert merged == existing
-
-
-def test_fetcher_exception_is_recorded_as_skip() -> None:
-    def boom(_symbol: str, _suffix: str, _day: str) -> None:
-        raise TimeoutError("ExHq 超时")
-
-    new_events, skipped = script._api_events(MAPPING, {}, ["rb"], boom)
-
-    assert new_events == {}
-    assert "TimeoutError" in skipped[0] or "超时" in skipped[0]
-
-
-def test_mismatched_first_bar_times_are_skipped() -> None:
-    fetcher = FakeFetcher(
-        {
-            ("rb", "L7", "2026-11-05"): _bars([("2026-11-05 09:00", 3000.0)]),
-            ("rb", "L8", "2026-11-05"): _bars([("2026-11-05 09:01", 3100.0)]),
-        }
-    )
-
-    new_events, skipped = script._api_events(MAPPING, {}, ["rb"], fetcher)
-
-    assert new_events == {}
-    assert "时间不一致" in skipped[0]
-
-
-def test_merge_events_is_idempotent() -> None:
-    new = {
+        ],
         "rb": [
             {
-                "ts": "2026-11-05T09:00:00",
+                "ts": "2026-10-12T09:00:00",
                 "old_contract": "rb2601",
                 "new_contract": "rb2605",
-                "old_price": "3000.0",
-                "new_price": "3100.0",
+                "old_price": "1.0",
+                "new_price": "2.0",
                 "source": "l7_l8",
             }
-        ]
+        ],
+    }
+    opens = {
+        "jd2612": {date(2026, 11, 17): 3589.0},
+        "jd2701": {date(2026, 11, 17): 3216.0},
     }
 
-    once, added_once = script.merge_events({}, new)
-    twice, added_twice = script.merge_events(once, new)
+    result = script.build_roll_events(
+        mapping, existing, ["jd"], lambda _symbol, contract: opens.get(contract, {})
+    )
 
-    assert added_once == 1
-    assert added_twice == 0
-    assert twice == once
-
-
-def test_first_open_takes_window_first_bar() -> None:
-    """B-8：fetch_one 已按交易日裁剪窗口，首根 = 夜盘 21:00（前一自然日）。"""
-    df = _bars([("2026-11-04 21:00", 3000.0), ("2026-11-05 09:00", 3010.0)])
-
-    assert script._first_open(df) == ("2026-11-04T21:00:00", 3000.0)
+    assert result.events["rb"] == existing["rb"]  # 非目标品种原样保留
+    assert len(result.events["jd"]) == 2
+    assert result.stats["jd"].added == 1
+    assert result.preserved_events == 2  # rb 1 条 + jd 旧事件未重算 1 条
 
 
-def test_first_open_falls_back_to_day_session_without_night() -> None:
-    """无夜盘品种：窗口首根 = 当日日盘 09:00。"""
-    df = _bars([("2026-11-05 09:00", 3000.0)])
-
-    assert script._first_open(df) == ("2026-11-05T09:00:00", 3000.0)
-
-
-def test_dry_run_does_not_write_or_backup(tmp_path: Path) -> None:
-    out = tmp_path / "roll_events.json"
+def test_write_events_backs_up_and_writes_audit(tmp_path: Path) -> None:
+    out = tmp_path / "roll_events_tq.json"
+    out.write_text('{"old": []}', encoding="utf-8")
     backup_dir = tmp_path / "backups"
 
     backup = script.write_events(
         out,
-        {"rb": [{"ts": "2026-11-05T09:00:00"}]},
-        source=script.SOURCE_API,
-        added=1,
-        skipped=[],
+        {"jd": [{"ts": "2026-11-17T09:00:00"}]},
+        existing_path=tmp_path / "roll_events.json",
+        stats={"jd": script.SymbolStats(generated=1)},
+        totals={"generated": 1, "added": 1, "updated": 0, "unchanged": 0, "missing": 0},
         backup_dir=backup_dir,
+        now=datetime(2026, 11, 28, 12, 0, 0),
+    )
+
+    assert backup is not None and backup.exists()
+    assert json.loads(backup.read_text(encoding="utf-8")) == {"old": []}
+    assert json.loads(out.read_text(encoding="utf-8")) == {
+        "jd": [{"ts": "2026-11-17T09:00:00"}]
+    }
+    audit = json.loads((backup_dir / script.AUDIT_NAME).read_text(encoding="utf-8"))
+    assert audit["source"] == "tq_daily"
+    assert audit["backup"] == str(backup)
+    assert audit["sha256"]
+
+
+def test_write_events_dry_run_does_not_touch_target(tmp_path: Path) -> None:
+    out = tmp_path / "roll_events_tq.json"
+
+    result = script.write_events(
+        out,
+        {"jd": []},
+        existing_path=tmp_path / "roll_events.json",
+        stats={},
+        totals={"generated": 0, "added": 0, "updated": 0, "unchanged": 0, "missing": 0},
+        backup_dir=tmp_path / "backups",
         dry_run=True,
     )
 
-    assert backup is None
+    assert result is None
     assert not out.exists()
-    assert not backup_dir.exists()
+    assert not (tmp_path / "backups").exists()
 
 
-def test_write_events_backs_up_and_records_audit(tmp_path: Path) -> None:
-    out = tmp_path / "roll_events.json"
-    out.write_text('{"rb": [{"ts": "2026-11-01T09:00:00"}]}', encoding="utf-8")
-    backup_dir = tmp_path / "backups"
-    events = {
-        "rb": [
-            {"ts": "2026-11-01T09:00:00"},
-            {"ts": "2026-11-05T09:00:00"},
-        ]
-    }
+def test_plan_rolls_invalid_date_raises() -> None:
+    with pytest.raises(ValueError, match="time data"):
+        script.plan_rolls({"2026/11/17": "jd2701"})
 
-    backup = script.write_events(
-        out,
-        events,
-        source=script.SOURCE_API,
-        added=1,
-        skipped=["cu 2026-11-05: API 缺 L7/L8 09:00 后首根"],
-        backup_dir=backup_dir,
+
+def test_status_payload_reports_added_symbols_and_skipped() -> None:
+    """refresh 需要的 added/updated/missing/added_symbols/changed_symbols/skipped 一次给全。"""
+    result = script.BuildResult(
+        events={"jd": [{"ts": "2026-11-17T09:00:00"}], "rb": []},
+        stats={
+            "jd": script.SymbolStats(generated=1, added=1),
+            "rb": script.SymbolStats(generated=1, updated=1),
+            "hc": script.SymbolStats(
+                missing=["2026-11-17 hc2701->hc2705: 缺日线 old=有 new=无"]
+            ),
+        },
     )
 
-    assert backup is not None
-    assert json.loads(backup.read_text(encoding="utf-8")) == {
-        "rb": [{"ts": "2026-11-01T09:00:00"}]
-    }
-    assert json.loads(out.read_text(encoding="utf-8")) == events
-    record = json.loads((backup_dir / script.AUDIT_NAME).read_text(encoding="utf-8"))
-    assert record["source"] == script.SOURCE_API
-    assert record["events"] == 2
-    assert record["added"] == 1
-    assert record["skipped"] == ["cu 2026-11-05: API 缺 L7/L8 09:00 后首根"]
-    assert len(record["sha256"]) == 64
+    payload = script.status_payload(result, dry_run=True)
 
-
-def test_tdx_empty_result_keeps_existing_file(
-    monkeypatch, tmp_path: Path
-) -> None:
-    """TDX 源整批失败（如 /mnt/d 未挂载）时不得把已有事件清空。"""
-    mapping_path = tmp_path / "map.json"
-    mapping_path.write_text(json.dumps(MAPPING), encoding="utf-8")
-    out = tmp_path / "roll_events.json"
-    out.write_text('{"rb": [{"ts": "2026-11-01T09:00:00"}]}', encoding="utf-8")
-    before = out.read_bytes()
-
-    monkeypatch.setattr(script, "_tdx_events", lambda _src, _symbol, _mapping: ([], "缺 L7/L8"))
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "build_roll_events.py",
-            "--map",
-            str(mapping_path),
-            "--out",
-            str(out),
-            "--backup-dir",
-            str(tmp_path / "backups"),
-        ],
-    )
-
-    assert script.main() == 1
-    assert out.read_bytes() == before
-
-
-def test_tdx_partial_missing_keeps_existing_events_for_other_symbols(
-    monkeypatch, tmp_path: Path
-) -> None:
-    """复审严重 2：TDX 分支部分品种缺 L7/L8 时不得整文件覆盖删除其他品种事件。"""
-    mapping_path = tmp_path / "map.json"
-    mapping_path.write_text(
-        json.dumps(
-            {
-                "rb": {"2026-11-05": "rb2605"},
-                "hc": {"2026-11-05": "hc2605"},
-                "cu": {"2026-11-05": "cu2605"},
-            }
-        ),
-        encoding="utf-8",
-    )
-    out = tmp_path / "roll_events.json"
-    existing = {
-        "rb": [{"ts": "2026-10-01T09:00:00", "old_contract": "rb2610"}],
-        "hc": [{"ts": "2026-10-02T09:00:00", "old_contract": "hc2610"}],
-        "cu": [{"ts": "2026-10-03T09:00:00", "old_contract": "cu2610"}],
-    }
-    out.write_text(json.dumps(existing), encoding="utf-8")
-    new_rb = {"ts": "2026-11-05T09:00:00", "old_contract": "rb2601", "new_contract": "rb2605"}
-
-    def fake_tdx(_src: Path, symbol: str, _mapping: object) -> tuple[list[dict[str, object]], str]:
-        if symbol == "rb":
-            return [new_rb], ""
-        return [], "缺 L7/L8"
-
-    monkeypatch.setattr(script, "_tdx_events", fake_tdx)
-    status_path = tmp_path / "build-status.json"
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "build_roll_events.py",
-            "--map",
-            str(mapping_path),
-            "--out",
-            str(out),
-            "--backup-dir",
-            str(tmp_path / "backups"),
-            "--status-json",
-            str(status_path),
-        ],
-    )
-
-    assert script.main() == 0
-    data = json.loads(out.read_text(encoding="utf-8"))
-    assert [row["ts"] for row in data["rb"]] == [
-        "2026-10-01T09:00:00",
-        "2026-11-05T09:00:00",
+    assert payload["status"] == "DRY_RUN"
+    assert payload["source"] == "tq_daily"
+    assert payload["added"] == 1
+    assert payload["updated"] == 1
+    assert payload["missing"] == 1
+    # 严格新增只含 jd；变更集合还要含价格被重算的 rb（必须重跑 validate）。
+    assert payload["added_symbols"] == ["jd"]
+    assert payload["changed_symbols"] == ["jd", "rb"]
+    assert payload["events"] == 1
+    assert payload["skipped"] == [
+        "hc: 2026-11-17 hc2701->hc2705: 缺日线 old=有 new=无"
     ]
-    assert data["hc"] == existing["hc"]
-    assert data["cu"] == existing["cu"]
-    status = json.loads(status_path.read_text(encoding="utf-8"))
-    assert status["status"] == "OK"
-    assert sorted(status["skipped"]) == ["cu: 缺 L7/L8", "hc: 缺 L7/L8"]
-    assert status["skipped_count"] == 2
-    # 只有 rb 真正新增了事件，refresh 只需校验 rb（F-94 防全量超时）
-    assert status["added_symbols"] == ["rb"]
+    assert payload["skipped_count"] == 1
 
 
-def test_status_added_symbols_excludes_existing_event_days(monkeypatch, tmp_path: Path) -> None:
-    """同品种重复日期不算新增：added_symbols 只含真正新增事件的品种。"""
-    mapping_path = tmp_path / "map.json"
-    mapping_path.write_text(
-        json.dumps({"rb": {"2026-11-05": "rb2605"}, "hc": {"2026-11-05": "hc2605"}}),
-        encoding="utf-8",
-    )
-    out = tmp_path / "roll_events.json"
-    existing = {
-        "rb": [{"ts": "2026-10-01T09:00:00", "old_contract": "rb2610"}],
-        "hc": [{"ts": "2026-11-05T09:00:00", "old_contract": "hc2601"}],
+def test_write_status_is_atomic_and_optional(tmp_path: Path) -> None:
+    target = tmp_path / "status.json"
+    script.write_status(str(target), {"status": "OK", "added": 1})
+    assert json.loads(target.read_text(encoding="utf-8")) == {
+        "status": "OK",
+        "added": 1,
     }
-    out.write_text(json.dumps(existing), encoding="utf-8")
-    new_rb = {"ts": "2026-11-05T09:00:00", "old_contract": "rb2601", "new_contract": "rb2605"}
-    new_hc = {"ts": "2026-11-05T09:00:00", "old_contract": "hc2601", "new_contract": "hc2605"}
-
-    def fake_tdx(_src: Path, symbol: str, _mapping: object) -> tuple[list[dict[str, object]], str]:
-        return ([new_rb] if symbol == "rb" else [new_hc]), ""
-
-    monkeypatch.setattr(script, "_tdx_events", fake_tdx)
-    status_path = tmp_path / "build-status.json"
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "build_roll_events.py",
-            "--map",
-            str(mapping_path),
-            "--out",
-            str(out),
-            "--backup-dir",
-            str(tmp_path / "backups"),
-            "--status-json",
-            str(status_path),
-        ],
-    )
-
-    assert script.main() == 0
-    status = json.loads(status_path.read_text(encoding="utf-8"))
-    assert status["added"] == 1
-    assert status["added_symbols"] == ["rb"]
-    assert status["events"] == 3
-
-    data = json.loads(out.read_text(encoding="utf-8"))
-    assert data["hc"] == existing["hc"]
-
-
-def test_relabel_kept_old_anchor_notes_rewrites_only_unshifted(tmp_path: Path) -> None:
-    """B-8 评审 P1：未移锚事件 note 改 kept_old_anchor:<原因>，已移锚不动。"""
-    pre_b8 = tmp_path / "pre-b8.json"
-    validated = tmp_path / "validated.json"
-    pre_b8.write_text(
-        json.dumps(
-            {
-                "CY": [{"ts": "2025-08-04T09:00:00", "old_contract": "CY509", "new_contract": "CY511"}],
-                "rb": [{"ts": "2025-04-07T09:00:00", "old_contract": "rb2510", "new_contract": "rb2605"}],
-            }
-        ),
-        encoding="utf-8",
-    )
-    validated.write_text(
-        json.dumps(
-            {
-                "CY": [
-                    {
-                        "ts": "2025-08-04T09:00:00",
-                        "old_contract": "CY509",
-                        "new_contract": "CY511",
-                        "validation_note": "b8 anchor shifted (night-first bar)",
-                    }
-                ],
-                "rb": [
-                    {
-                        "ts": "2025-04-06T21:00:00",
-                        "old_contract": "rb2510",
-                        "new_contract": "rb2605",
-                        "validation_note": "b8 anchor shifted (night-first bar)",
-                    }
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    relabeled = script.relabel_kept_old_anchor_notes(validated, pre_b8)
-
-    assert relabeled == 1
-    data = json.loads(validated.read_text(encoding="utf-8"))
-    assert data["CY"][0]["validation_note"] == (
-        "kept_old_anchor:l7_l8_section_missing; not shifted in b8"
-    )
-    # rb ts 已移锚（与 pre-b8 不同）：note 原样保留，其余字段不动
-    assert data["rb"][0]["validation_note"] == "b8 anchor shifted (night-first bar)"
-    assert data["rb"][0]["ts"] == "2025-04-06T21:00:00"
-
-    # 幂等：重跑不再改动
-    assert script.relabel_kept_old_anchor_notes(validated, pre_b8) == 0
-
-
-def test_relabel_kept_old_anchor_notes_post_export_mapping(tmp_path: Path) -> None:
-    """晚于导出日的未移锚事件归因 mapping_later_than_export。"""
-    pre_b8 = tmp_path / "pre-b8.json"
-    validated = tmp_path / "validated.json"
-    row = {"ts": "2026-11-13T09:00:00", "old_contract": "PK612", "new_contract": "PK703"}
-    pre_b8.write_text(json.dumps({"PK": [row]}), encoding="utf-8")
-    validated.write_text(
-        json.dumps({"PK": [dict(row, validation_note="b8 anchor shifted")]}),
-        encoding="utf-8",
-    )
-
-    assert script.relabel_kept_old_anchor_notes(validated, pre_b8) == 1
-    data = json.loads(validated.read_text(encoding="utf-8"))
-    assert data["PK"][0]["validation_note"] == (
-        "kept_old_anchor:mapping_later_than_export_2026-11-09; not shifted in b8"
-    )
+    # 空路径不写文件也不报错（手工跑脚本无需状态文件）。
+    script.write_status("", {"status": "OK"})

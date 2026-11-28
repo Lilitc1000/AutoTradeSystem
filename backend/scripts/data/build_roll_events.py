@@ -1,32 +1,37 @@
 #!/usr/bin/env python3
-"""生成换月事件（M4-D），支持 TDX 本地导出与 ExHq API 两种来源。
+"""用 TQ 具体合约日线 open 生成换月事件（唯一生产入口）。
 
-规则（已用 tqsdk 历史合约日线交叉验证 rb/hc/TA）：
-- 换月前：L8=旧主力，L7=接下来的新主力；
-- 换月后：L8=新主力，L7=刚退下来的旧主力；
-- 锚点 = 换月交易日**首根 bar** 的 L7/L8 open（B-8，2026-11-27）：
-  有夜盘品种 = 前一交易日 21:00（TDX 按交易日归档，夜盘段在该交易日
-  section 内、时序上先于日盘），无夜盘品种 = 日盘首根（09:00）。
-  旧口径（换月日首个 09:00 bar）与真实拼接点（夜盘开盘）有基差级偏差。
+背景与口径
+- `main_contract_history.json`（TQ KQ.m 主力映射）是换月日期与 old/new 合约的
+  唯一权威；本脚本只负责为 mapping 里的每次合约切换补价格与事件时间。
+- 价格取 **TQ 具体合约日线** 在换月交易日的 `open`（盘中首根日 K 开盘即可得，
+  不依赖收盘；只影响 live 价格锚，历史重建不受影响）：
+  old_price = old_contract 在该交易日日线 open，new_price = new_contract 同日 open。
+  L7/L8 仅用于离线补数据/校验（`fetch_secondary_contract_map.py`、
+  `resolve_l7_underlying.py` 等），不参与本脚本生产。
+- TQ 日线 datetime 是 UTC 16:00（= 次日 00:00 CST），归一到 CST 交易日后按日期取数。
+- 事件 ts：
+  * 已有旧事件（同 symbol+old+new，且 ts 所属交易日匹配 roll date）优先沿用旧 ts；
+  * 新事件：有夜盘品种 = previous_trading_day(roll_date) 21:00；无夜盘品种 =
+    roll_date 09:00。交易日历不可用 → 该事件 fail-closed 跳过并记录，绝不猜日期。
+- 无夜盘判定使用 `trading_sessions.static_sessions` 的精确 session 表，而不是
+  `has_night`：后者基于宽表 `NO_NIGHT`，jd/si 等无夜盘品种仍返回 True（历史坑）。
 
-来源：
-- `--source tdx`（默认）：读 `D:/ds/minline/{market}#{PRODUCT}L7.lc1 / L8.lc1`
-  （WSL 路径 `/mnt/d/ds/minline`），生成事件后与既有 `roll_events.json` 合并；
-  缺 L7/L8 的品种保留旧事件（不得整文件覆盖删除其他品种）；
-- `--source api`（云上自动化，F-94）：用 `fetch_exhq.connect/fetch_one` 按换月日
-  拉取 L7/L8 的 1m，只处理 `main_contract_history.json` 中新增/缺失的换月事件；
-  已有 `roll_events.json` 原样保留并增量合并，API 缺失的事件跳过并记录，绝不伪造。
+安全语义
+- 读取 `--existing`（默认生产 `roll_events.json`）作为基线，只重算 `--symbols`
+  指定品种；其他品种、以及目标品种中无法重算（缺日线/缺日历）的旧事件全部保留，
+  不整文件覆盖删除。
+- 输出默认 `/tmp/roll_events_tq.json`（不覆盖生产）；写前备份目标文件、原子替换、
+  写审计；`--dry-run` 只打印摘要不落盘。
+- `--status-json` 输出本轮统计（added/updated/missing/added_symbols/skipped），
+  供 `refresh_roll_data.py`/maintenance 只校验新增品种并透传历史缺口。
 
-输出：`backend/data/roll_events.json`。写前备份到 `data/backups/roll/`，原子替换，
-并在同目录写最近一次运行审计（事件数/新增数/跳过原因/SHA/备份路径）。
-`--status-json <path>` 输出本次状态（含 `added_symbols` / added / skipped 统计），
-供 refresh/maintenance 只校验本次新增品种并解析历史缺口（F-94）。
-
-用法（WSL/容器）：
-  python3 scripts/data/build_roll_events.py
-  python3 scripts/data/build_roll_events.py --symbols rb,hc --src /mnt/d/ds/minline
-  python3 scripts/data/build_roll_events.py --source api
-  python3 scripts/data/build_roll_events.py --source api --dry-run
+用法（app 容器内，需 TQ_USER/TQ_PASS 或 .devcontainer/.env）：
+  PYTHONPATH=src python3 scripts/data/build_roll_events.py --symbols jd \
+      --out /tmp/roll_events_tq_jd.json
+  PYTHONPATH=src python3 scripts/data/build_roll_events.py --symbols all \
+      --out /tmp/roll_events_tq_all.json
+  PYTHONPATH=src python3 scripts/data/build_roll_events.py --symbols jd --dry-run
 """
 
 from __future__ import annotations
@@ -36,281 +41,362 @@ import contextlib
 import hashlib
 import json
 import os
-import struct
 import sys
-from datetime import datetime
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import date, datetime, time
 from pathlib import Path
+from typing import Any
+
+import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from futures_trading.common.instrument_registry import (  # noqa: E402
-    NO_SOURCE_SYMBOLS,
-    get_instrument,
+from futures_trading.common.instrument_registry import get_instrument  # noqa: E402
+from futures_trading.common.trading_calendar import (  # noqa: E402
+    TradingCalendarError,
+    previous_trading_day,
+    trading_day_of,
 )
-from futures_trading.common.trading_calendar import previous_trading_day  # noqa: E402
+from futures_trading.trading.domain.model.instrument import TradingSession  # noqa: E402
 from futures_trading.trading.infrastructure.parquet_store import DATA_ROOT  # noqa: E402
+from futures_trading.trading.infrastructure.trading_sessions import (  # noqa: E402
+    static_sessions,
+)
 
-EX_MARKET = {"SHFE": 30, "INE": 30, "DCE": 29, "CZCE": 28, "CFFEX": 47, "GFEX": 66}
-LC1 = struct.Struct("<HHfffffii")
 DEFAULT_MAP = DATA_ROOT / "main_contract_history.json"
-DEFAULT_OUT = DATA_ROOT / "roll_events.json"
-DEFAULT_BACKUP_DIR = DATA_ROOT / "backups" / "roll"
-AUDIT_NAME = "roll_events.audit.json"
-# 单交易日分钟线取数上限：与 fetch_exhq.ONLY_TODAY_MIN_BARS 对齐（含夜盘约 555 根）
-API_ONLY_TODAY_BARS = 600
-SOURCE_TDX = "tdx"
-SOURCE_API = "api"
+DEFAULT_EXISTING = DATA_ROOT / "roll_events.json"
+DEFAULT_OUT = Path("/tmp/roll_events_tq.json")
+DEFAULT_BACKUP_DIR = DATA_ROOT / "backups" / "roll_tq"
+AUDIT_NAME = "roll_events_tq.audit.json"
+SOURCE = "tq_daily"
+DAILY_SECONDS = 86400
+DAILY_LENGTH = 8000
+NIGHT_START = time(21, 0)
+DAY_START = time(9, 0)
+
+PrevTradingDay = Callable[[date], date]
+TradingDayOf = Callable[[datetime], date]
+SessionsFn = Callable[[str], Sequence[TradingSession]]
+FetchDaily = Callable[[str, str], Mapping[date, float]]
 
 
-def _decode(path: Path) -> dict[str, tuple[str, int, float]]:
-    """交易日 → (锚点日, tcode, open)：换月交易日**首根 bar**（B-8）。
+@dataclass(frozen=True)
+class RollPlan:
+    """一次 mapping 换月：roll_date 当天主力从 old 切到 new。"""
 
-    TDX 分钟文件按交易日归档 section（周五夜盘存于下周一 section）：section 内
-    存在 21:00 起（tcode >= 1260）的夜盘段时，首根 = 夜盘段最小 tcode，锚点日 =
-    section 的前一交易日（夜盘归前一交易日自然日，与 import_tdx/tqsdk 口径一致）；
-    否则首根 = 日盘段（>= 09:00）最小 tcode，锚点日 = section 当日。
-    tcode 是 END 戳，调用方统一 -1 分钟转 START（夜盘首根 21:01 → 21:00）。
-    凌晨尾段（跨零点 00:00–02:30，tcode < 300）不是首根，只用于夜盘判定。
+    roll_date: date
+    old_contract: str
+    new_contract: str
+
+
+@dataclass
+class SymbolStats:
+    """单品种处理统计（用于回报与审计）。"""
+
+    generated: int = 0
+    added: int = 0
+    updated: int = 0
+    unchanged: int = 0
+    missing: list[str] = field(default_factory=list)
+    error: str = ""
+
+
+@dataclass
+class BuildResult:
+    """整批处理结果：合并后事件 + 统计。"""
+
+    events: dict[str, list[dict[str, object]]]
+    stats: dict[str, SymbolStats]
+    preserved_events: int = 0
+
+    def totals(self) -> dict[str, int]:
+        return {
+            "generated": sum(item.generated for item in self.stats.values()),
+            "added": sum(item.added for item in self.stats.values()),
+            "updated": sum(item.updated for item in self.stats.values()),
+            "unchanged": sum(item.unchanged for item in self.stats.values()),
+            "missing": sum(len(item.missing) for item in self.stats.values()),
+            "errors": sum(1 for item in self.stats.values() if item.error),
+            "preserved_events": self.preserved_events,
+            "total_events": sum(len(rows) for rows in self.events.values()),
+        }
+
+
+def plan_rolls(mapping: Mapping[str, str]) -> list[RollPlan]:
+    """把 {YYYY-MM-DD: contract} 映射转成换月列表（只在合约变化处生成）。
+
+    首个交易日不是换月；同日多 key 时按日期字符串排序，与既有
+    plan_rolls 口径一致。mapping 键非法时抛 ValueError，
+    调用方按品种记录错误，不静默跳过。
     """
-    if not path.exists():
-        return {}
-    data = path.read_bytes()
-    out: dict[str, tuple[str, int, float]] = {}
-    bars: dict[str, list[tuple[int, float]]] = {}
-    for offset in range(0, len(data) - 31, 32):
-        dcode, tcode, open_, _high, _low, _close, _amt, _vol, _res = LC1.unpack_from(
-            data, offset
-        )
-        year, rem = divmod(dcode, 2048)
-        month, day = divmod(rem, 100)
-        key = f"{year + 2004:04d}{month:02d}{day:02d}"
-        bars.setdefault(key, []).append((tcode, float(open_)))
-    for key, rows in bars.items():
-        night = sorted(tcode for tcode, _ in rows if tcode >= 21 * 60)
-        if night:
-            tcode = night[0]
-            anchor = previous_trading_day(
-                datetime.strptime(key, "%Y%m%d").date()
-            ).strftime("%Y%m%d")
-        else:
-            day_bars = sorted(tcode for tcode, _ in rows if tcode >= 9 * 60)
-            if not day_bars:
-                continue
-            tcode = day_bars[0]
-            anchor = key
-        out[key] = (anchor, tcode, next(o for t, o in rows if t == tcode))
-    return out
-
-
-def _rolls(mapping: dict[str, str]) -> list[tuple[str, str, str]]:
-    """返回 [(date, old_contract, new_contract)]。"""
     prev: str | None = None
-    rolls: list[tuple[str, str, str]] = []
-    for day, contract in sorted(mapping.items()):
+    plans: list[RollPlan] = []
+    for day_text, contract in sorted(mapping.items()):
+        roll_date = datetime.strptime(day_text, "%Y-%m-%d").date()
         if prev is not None and contract != prev:
-            rolls.append((day, prev, contract))
+            plans.append(RollPlan(roll_date, prev, contract))
         prev = contract
-    return rolls
+    return plans
 
 
-def _tdx_events(
-    src: Path, symbol: str, mapping: dict[str, str]
-) -> tuple[list[dict[str, object]], str]:
-    """从本地 TDX L7/L8 生成事件；缺少文件时返回空与原因。"""
+def normalize_daily_opens(frame: pd.DataFrame | None) -> dict[date, float]:
+    """TQ 日线 → {CST 交易日: open}。
+
+    TQ daily 的 datetime 是 UTC 16:00（对应下一 CST 日 00:00），因此先转
+    Asia/Shanghai 再取日期。空 frame/无效行（open 为 NaN/<=0）忽略；
+    同一天重复行以后出现的值为准（TQ 正常不会重复）。
+    """
+    if frame is None or frame.empty:
+        return {}
+    opens: dict[date, float] = {}
+    if "datetime" not in frame.columns or "open" not in frame.columns:
+        return {}
+    stamps = pd.to_datetime(frame["datetime"], unit="ns", utc=True).dt.tz_convert(
+        "Asia/Shanghai"
+    )
+    for stamp, price in zip(stamps, frame["open"], strict=True):
+        try:
+            value = float(price)
+        except (TypeError, ValueError):
+            continue
+        if value != value or value <= 0:  # NaN 或非法价格
+            continue
+        opened = stamp.date()
+        if isinstance(opened, date):
+            opens[opened] = value
+    return opens
+
+
+def symbol_has_night(
+    symbol: str, sessions_fn: SessionsFn = static_sessions
+) -> bool | None:
+    """精确判定品种是否有夜盘；未知品种返回 None（fail-closed）。
+
+    不能直接用 `trading_sessions.has_night`：其宽表 `NO_NIGHT` 不含 jd/si 等
+    无夜盘品种，会误判为有夜盘并生成 21:00 事件。`static_sessions` 是精确表。
+    """
+    sessions = sessions_fn(symbol)
+    if not sessions:
+        return None
+    return any(session.start.hour >= 20 for session in sessions)
+
+
+def _ts_matches_roll_date(
+    ts_text: str,
+    roll_date: date,
+    *,
+    trading_day_of_fn: TradingDayOf = trading_day_of,
+) -> bool:
+    """旧事件 ts 是否属于该 roll_date 的交易日。"""
+    if ts_text[:10] == roll_date.isoformat():
+        return True
     try:
-        exchange = get_instrument(symbol).exchange.value
-    except KeyError:
-        return [], "未注册品种"
-    market = EX_MARKET.get(exchange)
-    if market is None:
-        return [], "无对应市场码"
-    code = symbol.upper()
-    l7 = _decode(src / f"{market}#{code}L7.lc1")
-    l8 = _decode(src / f"{market}#{code}L8.lc1")
-    if not l7 or not l8:
-        return [], "缺 L7/L8"
+        moment = datetime.fromisoformat(ts_text)
+    except ValueError:
+        return False
+    try:
+        return trading_day_of_fn(moment) == roll_date
+    except TradingCalendarError:
+        return False
+
+
+def select_event_ts(
+    plan: RollPlan,
+    existing_rows: Iterable[Mapping[str, object]],
+    *,
+    has_night: bool,
+    prev_day_fn: PrevTradingDay = previous_trading_day,
+    trading_day_of_fn: TradingDayOf = trading_day_of,
+) -> str:
+    """选择事件 ts：优先沿用旧事件 ts，否则按夜盘规则新算。
+
+    旧事件匹配同 (old_contract, new_contract) 且交易日等于 roll_date；同 pair
+    但 roll_date 不同（主力往返回切）不复用旧 ts，按本次 roll_date 新算。新事件：
+    有夜盘 = previous_trading_day(roll_date) 21:00；无夜盘 = roll_date 09:00。
+    交易日历不可用时由 prev_day_fn 抛 TradingCalendarError，调用方 fail-closed。
+    """
+    candidates = [
+        str(row.get("ts", ""))
+        for row in existing_rows
+        if str(row.get("old_contract", "")) == plan.old_contract
+        and str(row.get("new_contract", "")) == plan.new_contract
+        and row.get("ts")
+    ]
+    for ts_text in candidates:
+        if _ts_matches_roll_date(
+            ts_text, plan.roll_date, trading_day_of_fn=trading_day_of_fn
+        ):
+            return ts_text
+    # 同 (old,new) 可能是主力往返回切（不同 roll_date），旧 ts 不可复用，
+    # 必须按本次 roll_date 新算，否则两条事件会共用同一 ts（历史重复数据）。
+    if has_night:
+        prev = prev_day_fn(plan.roll_date)
+        return f"{prev.isoformat()}T{NIGHT_START.strftime('%H:%M')}:00"
+    return f"{plan.roll_date.isoformat()}T{DAY_START.strftime('%H:%M')}:00"
+
+
+def _event_from_plan(
+    plan: RollPlan,
+    ts: str,
+    old_price: float,
+    new_price: float,
+) -> dict[str, object]:
+    return {
+        "ts": ts,
+        "old_contract": plan.old_contract,
+        "new_contract": plan.new_contract,
+        "old_price": str(old_price),
+        "new_price": str(new_price),
+        "source": SOURCE,
+    }
+
+
+def build_symbol_events(
+    symbol: str,
+    mapping: Mapping[str, str],
+    existing_rows: Sequence[Mapping[str, object]],
+    fetch_daily: FetchDaily,
+    *,
+    sessions_fn: SessionsFn = static_sessions,
+    prev_day_fn: PrevTradingDay = previous_trading_day,
+    trading_day_of_fn: TradingDayOf = trading_day_of,
+) -> tuple[list[dict[str, object]], SymbolStats]:
+    """生成单品种全部可重算事件；单事件缺日线/缺日历只跳过该事件。"""
+    stats = SymbolStats()
+    has_night = symbol_has_night(symbol, sessions_fn)
+    if has_night is None:
+        stats.error = "未注册或无静态交易时段"
+        return [], stats
+    try:
+        plans = plan_rolls(mapping)
+    except ValueError as exc:
+        stats.error = f"mapping 日期非法: {exc}"
+        return [], stats
     rows: list[dict[str, object]] = []
-    for day, old, new in _rolls(mapping):
-        dkey = day.replace("-", "")
-        if dkey not in l7 or dkey not in l8:
-            continue
-        anchor7, t7, old_price = l7[dkey]
-        anchor8, t8, new_price = l8[dkey]
-        if t7 != t8 or anchor7 != anchor8 or old_price <= 0 or new_price <= 0:
-            continue
-        # TDX 分钟戳是 END；项目统一 START，因此换月事件也 -1 分钟。
-        start_minutes = max(t7 - 1, 0)
-        anchor_iso = f"{anchor7[:4]}-{anchor7[4:6]}-{anchor7[6:]}"
-        rows.append(
-            {
-                "ts": f"{anchor_iso}T{start_minutes // 60:02d}:{start_minutes % 60:02d}:00",
-                "old_contract": old,
-                "new_contract": new,
-                "old_price": str(old_price),
-                "new_price": str(new_price),
-                "source": "l7_l8",
-            }
-        )
-    return rows, ""
-
-
-def _first_open(df: object) -> tuple[str, float] | None:
-    """取换月交易日**首根 bar**：(ts ISO, open)；无则 None（B-8 口径）。
-
-    fetch_one 返回的是整个交易日窗口（含前夜 21:00 起夜盘，且只含该交易日），
-    tqsdk ts 是自然时间（夜盘 ts = 前一自然日晚间）。首根 = 窗口内 ts 最早
-    的 bar：有夜盘品种即前一自然日 21:00，无夜盘品种即当日 09:00 日盘首根。
-    """
-    if df is None or bool(getattr(df, "empty", True)):
-        return None
-    day_rows = df.sort_values("ts")  # type: ignore[attr-defined]
-    if day_rows.empty:
-        return None
-    row = day_rows.iloc[0]
-    open_price = float(row["open"])
-    if open_price <= 0:
-        return None
-    return day_rows["ts"].iloc[0].strftime("%Y-%m-%dT%H:%M:%S"), open_price
-
-
-def _existing_days(events: dict[str, list[dict[str, object]]]) -> set[tuple[str, str]]:
-    """已有事件按 (symbol, 日期) 去重；已有行原样保留，不重算价格。"""
-    days: set[tuple[str, str]] = set()
-    for symbol, rows in events.items():
-        for row in rows:
-            days.add((symbol, str(row.get("ts", ""))[:10]))
-    return days
-
-
-def _added_symbols(
-    existing: dict[str, list[dict[str, object]]],
-    merged: dict[str, list[dict[str, object]]],
-) -> list[str]:
-    """返回本次新增了事件的品种，供 refresh 只校验这些品种（F-94 防全量超时）。"""
-    before = _existing_days(existing)
-    after = _existing_days(merged)
-    return sorted({symbol for symbol, _day in after - before})
-
-
-def _api_events(
-    mapping: dict[str, dict[str, str]],
-    existing: dict[str, list[dict[str, object]]],
-    symbols: list[str],
-    fetch_one: object,
-) -> tuple[dict[str, list[dict[str, object]]], list[str]]:
-    """按换月日拉取 L7/L8 1m 生成事件；只处理已有事件缺失的日期。
-
-    fetch_one(symbol, suffix, target_day) 为注入点：生产环境由 ExHq 包装，
-    测试注入假数据；任何异常/缺数据都跳过并记录，不伪造价格。
-    """
-    done = _existing_days(existing)
-    new: dict[str, list[dict[str, object]]] = {}
-    skipped: list[str] = []
-    for symbol in symbols:
-        if symbol.upper() in NO_SOURCE_SYMBOLS:
-            skipped.append(f"{symbol}: ExHq 无该品种行情")
-            continue
-        for day, old, new_contract in _rolls(mapping.get(symbol, {})):
-            if (symbol, day) in done:
-                continue
-            try:
-                l7 = fetch_one(symbol, "L7", day)  # type: ignore[operator]
-                l8 = fetch_one(symbol, "L8", day)  # type: ignore[operator]
-            except Exception as exc:  # noqa: BLE001 - 单事件失败跳过并记录
-                skipped.append(f"{symbol} {day}: {str(exc)[:80]}")
-                continue
-            first7 = _first_open(l7)
-            first8 = _first_open(l8)
-            if first7 is None or first8 is None:
-                skipped.append(f"{symbol} {day}: API 缺 L7/L8 换月交易日首根")
-                continue
-            ts7, old_price = first7
-            ts8, new_price = first8
-            if ts7[:16] != ts8[:16]:
-                skipped.append(f"{symbol} {day}: L7/L8 首根时间不一致 {ts7} vs {ts8}")
-                continue
-            new.setdefault(symbol, []).append(
-                {
-                    "ts": ts7,
-                    "old_contract": old,
-                    "new_contract": new_contract,
-                    "old_price": str(old_price),
-                    "new_price": str(new_price),
-                    "source": "l7_l8",
-                }
+    for plan in plans:
+        old_opens = fetch_daily(symbol, plan.old_contract)
+        new_opens = fetch_daily(symbol, plan.new_contract)
+        old_price = old_opens.get(plan.roll_date)
+        new_price = new_opens.get(plan.roll_date)
+        if old_price is None or new_price is None:
+            stats.missing.append(
+                f"{plan.roll_date} {plan.old_contract}->{plan.new_contract}: "
+                f"缺日线 old={'有' if old_price is not None else '无'} "
+                f"new={'有' if new_price is not None else '无'}"
             )
-    return new, skipped
+            continue
+        try:
+            ts = select_event_ts(
+                plan,
+                existing_rows,
+                has_night=has_night,
+                prev_day_fn=prev_day_fn,
+                trading_day_of_fn=trading_day_of_fn,
+            )
+        except TradingCalendarError as exc:
+            stats.missing.append(
+                f"{plan.roll_date} {plan.old_contract}->{plan.new_contract}: "
+                f"交易日历不可用（fail-closed）: {exc}"
+            )
+            continue
+        rows.append(_event_from_plan(plan, ts, float(old_price), float(new_price)))
+    rows.sort(key=lambda item: str(item["ts"]))
+    stats.generated = len(rows)
+    return rows, stats
 
 
-def merge_events(
-    existing: dict[str, list[dict[str, object]]],
-    new: dict[str, list[dict[str, object]]],
-) -> tuple[dict[str, list[dict[str, object]]], int]:
-    """已有事件原样保留，只追加 (symbol, 日期) 不存在的换月事件。"""
+def merge_symbol_events(
+    existing_rows: Sequence[Mapping[str, object]],
+    computed_rows: Sequence[Mapping[str, object]],
+    stats: SymbolStats,
+) -> list[dict[str, object]]:
+    """同 (old,new,ts) 更新价格/source，其余旧事件保留，缺失事件追加。
+
+    ts 以旧事件为准（select_event_ts 已沿用）；同 pair 不同 roll_date 的
+    回切事件因 ts 不同各自保留，不会互相覆盖。目标品种中无法重算的旧事件
+    不删除（由 existing_rows 原样复制保留），满足"不整文件删除"。
+    """
+    rows = [dict(row) for row in existing_rows]
+    index_by_key: dict[tuple[str, str, str], list[int]] = {}
+    for index, row in enumerate(rows):
+        key = (
+            str(row.get("old_contract", "")),
+            str(row.get("new_contract", "")),
+            str(row.get("ts", "")),
+        )
+        index_by_key.setdefault(key, []).append(index)
+    for computed in computed_rows:
+        key = (
+            str(computed.get("old_contract", "")),
+            str(computed.get("new_contract", "")),
+            str(computed.get("ts", "")),
+        )
+        candidates = index_by_key.get(key, [])
+        if candidates:
+            index = candidates.pop(0)
+            before = rows[index]
+            after = dict(before)
+            after["old_price"] = computed["old_price"]
+            after["new_price"] = computed["new_price"]
+            after["source"] = computed["source"]
+            if after == before:
+                stats.unchanged += 1
+            else:
+                stats.updated += 1
+            rows[index] = after
+            continue
+        rows.append(dict(computed))
+        index_by_key.setdefault(key, []).append(len(rows) - 1)
+        stats.added += 1
+    rows.sort(key=lambda item: str(item.get("ts", "")))
+    return rows
+
+
+def build_roll_events(
+    mapping: Mapping[str, Mapping[str, str]],
+    existing: Mapping[str, Sequence[Mapping[str, object]]],
+    symbols: Sequence[str],
+    fetch_daily: FetchDaily,
+    *,
+    sessions_fn: SessionsFn = static_sessions,
+    prev_day_fn: PrevTradingDay = previous_trading_day,
+    trading_day_of_fn: TradingDayOf = trading_day_of,
+) -> BuildResult:
+    """重算指定品种并与现有事件合并；其他品种原样保留。"""
     merged = {symbol: [dict(row) for row in rows] for symbol, rows in existing.items()}
-    done = _existing_days(existing)
-    added = 0
-    for symbol, rows in new.items():
-        for row in rows:
-            key = (symbol, str(row["ts"])[:10])
-            if key in done:
-                continue
-            merged.setdefault(symbol, []).append(dict(row))
-            done.add(key)
-            added += 1
-    for rows in merged.values():
-        rows.sort(key=lambda item: str(item["ts"]))
-    return {symbol: rows for symbol, rows in merged.items() if rows}, added
+    stats: dict[str, SymbolStats] = {}
+    for symbol in symbols:
+        existing_rows = merged.get(symbol, [])
+        computed, symbol_stats = build_symbol_events(
+            symbol,
+            mapping.get(symbol, {}),
+            existing_rows,
+            fetch_daily,
+            sessions_fn=sessions_fn,
+            prev_day_fn=prev_day_fn,
+            trading_day_of_fn=trading_day_of_fn,
+        )
+        if computed:
+            merged[symbol] = merge_symbol_events(existing_rows, computed, symbol_stats)
+        stats[symbol] = symbol_stats
+    # 保留的事件 = 非目标品种全部事件 + 目标品种中未参与重算的旧事件。
+    preserved = 0
+    for symbol, rows in existing.items():
+        item = stats.get(symbol)
+        if item is None:
+            preserved += len(rows)
+        else:
+            preserved += max(0, len(rows) - item.updated - item.unchanged)
+    return BuildResult(
+        events={k: v for k, v in merged.items() if v},
+        stats=stats,
+        preserved_events=preserved,
+    )
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _backup(path: Path, backup_dir: Path, now: datetime | None = None) -> Path | None:
-    if not path.exists():
-        return None
-    backup_dir.mkdir(parents=True, exist_ok=True)
-    stamp = (now or datetime.now()).strftime("%Y%m%d-%H%M%S")
-    target = backup_dir / f"{path.stem}.{stamp}{path.suffix}"
-    target.write_bytes(path.read_bytes())
-    return target
-
-
-def _atomic_write_json(path: Path, payload: object) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
-
-
-def _write_audit(backup_dir: Path, record: dict[str, object]) -> None:
-    try:
-        backup_dir.mkdir(parents=True, exist_ok=True)
-        _atomic_write_json(backup_dir / AUDIT_NAME, record)
-    except OSError as exc:  # noqa: BLE001 - 审计非关键路径，不能回滚已写入的事件
-        print(f"[警告] 审计写入失败：{exc}")
-
-
-def _write_status(path_text: str, payload: dict[str, object]) -> None:
-    """写本次运行状态 JSON（供 refresh/maintenance 解析 skipped）；失败只告警。"""
-    if not path_text:
-        return
-    path = Path(path_text)
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, path)
-    except OSError as exc:  # noqa: BLE001 - 状态文件仅辅助观测
-        print(f"[警告] 状态文件写入失败：{exc}", file=sys.stderr)
-
-
-def _load_events(path: Path) -> dict[str, list[dict[str, object]]]:
+def load_events(path: Path) -> dict[str, list[dict[str, object]]]:
+    """读取 {symbol: [event...]}；文件不存在返回空（新建场景）。"""
     if not path.exists():
         return {}
     raw = json.loads(path.read_text(encoding="utf-8"))
@@ -323,13 +409,40 @@ def _load_events(path: Path) -> dict[str, list[dict[str, object]]]:
     }
 
 
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def backup_file(path: Path, backup_dir: Path, now: datetime | None = None) -> Path | None:
+    """备份已存在的目标文件；不存在返回 None（首次生成）。"""
+    if not path.exists():
+        return None
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    stamp = (now or datetime.now()).strftime("%Y%m%d-%H%M%S")
+    target = backup_dir / f"{path.stem}.{stamp}{path.suffix}"
+    target.write_bytes(path.read_bytes())
+    return target
+
+
+def atomic_write_json(path: Path, payload: object) -> None:
+    """临时文件 + os.replace 原子替换，避免半截 JSON。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
 def write_events(
     out: Path,
     events: dict[str, list[dict[str, object]]],
     *,
-    source: str,
-    added: int,
-    skipped: list[str],
+    existing_path: Path,
+    stats: Mapping[str, SymbolStats],
+    totals: Mapping[str, int],
     backup_dir: Path = DEFAULT_BACKUP_DIR,
     dry_run: bool = False,
     now: datetime | None = None,
@@ -338,266 +451,270 @@ def write_events(
     total = sum(len(rows) for rows in events.values())
     if dry_run:
         print(
-            f"[dry-run] 待写入 {out}：来源={source} 品种={len(events)} 事件={total} 新增={added}"
+            f"[dry-run] 待写入 {out}：品种={len(events)} 事件={total} "
+            f"生成={totals['generated']} 新增={totals['added']} "
+            f"更新={totals['updated']} 不变={totals['unchanged']} "
+            f"缺失={totals['missing']}"
         )
-        for reason in skipped:
-            print(f"  [跳过] {reason}")
         return None
-    backup = _backup(out, backup_dir, now)
-    _atomic_write_json(out, events)
+    backup = backup_file(out, backup_dir, now)
+    atomic_write_json(out, events)
     digest = _sha256(out)
-    _write_audit(
-        backup_dir,
-        {
-            "generated_at": (now or datetime.now()).isoformat(timespec="seconds"),
-            "status": "ok",
-            "source": source,
-            "path": str(out),
-            "symbols": len(events),
-            "events": total,
-            "added": added,
-            "skipped": skipped,
-            "sha256": digest,
-            "backup": str(backup) if backup else "",
-        },
-    )
+    record: dict[str, object] = {
+        "generated_at": (now or datetime.now()).isoformat(timespec="seconds"),
+        "status": "ok",
+        "source": SOURCE,
+        "out": str(out),
+        "existing": str(existing_path),
+        "symbols": sorted(stats),
+        "totals": dict(totals),
+        "missing": {symbol: item.missing for symbol, item in stats.items() if item.missing},
+        "errors": {symbol: item.error for symbol, item in stats.items() if item.error},
+        "sha256": digest,
+        "backup": str(backup) if backup else "",
+    }
+    try:
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(backup_dir / AUDIT_NAME, record)
+    except OSError as exc:  # noqa: BLE001 - 审计非关键路径，不能回滚已写入事件
+        print(f"[警告] 审计写入失败：{exc}", file=sys.stderr)
     print(
-        f"已写入 {out}：来源={source} 品种={len(events)} 事件={total} 新增={added} "
-        f"sha256={digest} 备份={backup if backup else '无（首次生成）'}"
+        f"已写入 {out}：品种={len(events)} 事件={total} "
+        f"生成={totals['generated']} 新增={totals['added']} "
+        f"更新={totals['updated']} 不变={totals['unchanged']} "
+        f"缺失={totals['missing']} sha256={digest} "
+        f"备份={backup if backup else '无（首次生成）'}"
     )
-    if skipped:
-        print(f"[跳过] {len(skipped)} 个换月日无可用数据（未伪造）：")
-        for reason in skipped:
-            print(f"  - {reason}")
     return backup
 
 
-def _api_fetcher(api: object) -> object:
-    """把 ExHq 连接包装成 fetch_one(symbol, suffix, day) 注入点。"""
-    import fetch_exhq  # 延迟导入：TDX 模式不加载 pytdx
-
-    def fetch(symbol: str, suffix: str, day: str) -> object:
-        return fetch_exhq.fetch_one(
-            api,
-            symbol,
-            "1m",
-            True,
-            API_ONLY_TODAY_BARS,
-            suffix=suffix,
-            target_day=day,
-        )
-
-    return fetch
+def added_symbols(stats: Mapping[str, SymbolStats]) -> list[str]:
+    """本次严格新增事件的品种。"""
+    return sorted(symbol for symbol, item in stats.items() if item.added > 0)
 
 
-# ---- B-8 评审 P1：kept_old_anchor 事件 note 修正（2026-11-28） ----
-# TDX L7/L8 文件导出日：晚于该日的换月事件当时无法重算锚点，保留 pre-b8 旧锚。
-B8_EXPORT_DATE = "2026-11-09"
-# ts 晚于导出日之外、仍保留旧锚的历史事件（L7/L8 文件无该交易日 section，
-# 且换月交易日前一交易日无节前夜盘停市可解释——2026-11-28 机械复核：
-# ts 与 pre-b8 逐字相同 × 品种有夜盘事件 × 节假日表排除夜盘停市，恰 3 条）。
-B8_SECTION_MISSING = frozenset(
-    {
-        ("CY", "2025-08-04T09:00:00"),
-        ("rr", "2026-09-22T09:00:00"),
-        ("rr", "2026-10-28T09:00:00"),
-    }
-)
+def changed_symbols(stats: Mapping[str, SymbolStats]) -> list[str]:
+    """本次新增或更新了事件的品种（refresh 校验集合；价格被重算也要重校验）。"""
+    return sorted(
+        symbol
+        for symbol, item in stats.items()
+        if item.added > 0 or item.updated > 0
+    )
 
 
-def relabel_kept_old_anchor_notes(
-    validated_path: Path, pre_b8_path: Path, export_date: str = B8_EXPORT_DATE
-) -> int:
-    """把 B-8 kept_old_anchor 事件的 validation_note 改为事实表述。
+def status_payload(result: BuildResult, *, dry_run: bool = False) -> dict[str, object]:
+    """生成本轮状态 JSON（refresh/maintenance 透传真实统计，不只靠退出码）。
 
-    这批事件 ts 与 pre-b8 逐字相同（**未移锚**），note 却写 "b8 anchor
-    shifted"，与事实不符（评审 P1）。原因两类：ts 晚于 L7/L8 导出日
-    （mapping_later_than_export）；L7/L8 文件无该交易日 section
-    （l7_l8_section_missing，见 B8_SECTION_MISSING）。只改 note 文本，
-    其余字段（ts/价格/verified/validation）一律不动；幂等可重跑。
+    `skipped` 与 `missing` 同时给出：`missing` 是计数，`skipped` 是逐条原因的
+    扁平列表，refresh 用 `skipped_count` 记录历史缺口，避免 OK 掩盖缺日线。
+    `changed_symbols` 含新增与价格更新的品种：更新后的事件也必须重跑 validate，
+    否则 validated 会继续保留旧价格。
     """
-    current = json.loads(validated_path.read_text(encoding="utf-8"))
-    pre_b8 = json.loads(pre_b8_path.read_text(encoding="utf-8"))
-    old_ts = {
-        (str(symbol), str(row.get("old_contract")), str(row.get("new_contract"))): str(
-            row.get("ts")
-        )
-        for symbol, rows in pre_b8.items()
-        for row in rows
-        if isinstance(row, dict)
+    totals = result.totals()
+    skipped = [
+        f"{symbol}: {reason}"
+        for symbol, item in result.stats.items()
+        for reason in item.missing
+    ]
+    skipped.extend(
+        f"{symbol}: {item.error}" for symbol, item in result.stats.items() if item.error
+    )
+    return {
+        "status": "DRY_RUN" if dry_run else "OK",
+        "source": SOURCE,
+        "added": totals["added"],
+        "updated": totals["updated"],
+        "unchanged": totals["unchanged"],
+        "missing": totals["missing"],
+        "added_symbols": added_symbols(result.stats),
+        "changed_symbols": changed_symbols(result.stats),
+        "events": totals["total_events"],
+        "skipped": skipped,
+        "skipped_count": len(skipped),
+        "totals": totals,
     }
-    relabeled = 0
-    for symbol, rows in current.items():
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
-            pair = (str(symbol), str(row.get("old_contract")), str(row.get("new_contract")))
-            if old_ts.get(pair) != str(row.get("ts")):
-                continue  # ts 变过 = 已移锚，note 无需修正
-            if str(row.get("validation_note", "")).startswith("kept_old_anchor:"):
-                continue  # 已修正过（幂等）
-            ts_text = str(row.get("ts"))
-            if ts_text[:10] > export_date:
-                cause = f"mapping_later_than_export_{export_date}"
-            elif (str(symbol), ts_text) in B8_SECTION_MISSING:
-                cause = "l7_l8_section_missing"
-            else:
-                continue
-            row["validation_note"] = f"kept_old_anchor:{cause}; not shifted in b8"
-            relabeled += 1
-    if relabeled:
-        _atomic_write_json(validated_path, current)
-    print(f"kept_old_anchor note 修正 {relabeled} 条 -> {validated_path}")
-    return relabeled
+
+
+def write_status(path_text: str, payload: Mapping[str, object]) -> None:
+    """原子写状态 JSON；失败只告警，不改变已写入的事件文件。"""
+    if not path_text:
+        return
+    path = Path(path_text)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(
+            json.dumps(dict(payload), ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        os.replace(tmp, path)
+    except OSError as exc:  # noqa: BLE001 - 状态文件仅辅助观测
+        print(f"[警告] 状态文件写入失败：{exc}", file=sys.stderr)
+
+
+def _load_credentials() -> tuple[str, str]:
+    """TQ 凭据：环境变量明文 → .devcontainer/.env（只读，不打印值）。"""
+    user = os.getenv("TQ_USER", "")
+    password = os.getenv("TQ_PASS", "")
+    if user and password:
+        return user, password
+    env_file = Path(__file__).resolve().parents[3] / ".devcontainer" / ".env"
+    if not env_file.exists():
+        return "", ""
+    user_plain = pass_plain = ""
+    for line in env_file.read_text(encoding="utf-8").splitlines():
+        if line.startswith("TQ_USER="):
+            user_plain = line.split("=", 1)[1].strip().strip('"')
+        elif line.startswith("TQ_PASS="):
+            pass_plain = line.split("=", 1)[1].strip().strip('"')
+    return user_plain, pass_plain
+
+
+class TqDailyFetcher:
+    """TqApi 具体合约日线取数器（按合约缓存，失败记为缺失并保留原因）。"""
+
+    def __init__(self, api: Any) -> None:
+        self._api = api
+        self._cache: dict[str, dict[date, float]] = {}
+        self.errors: dict[str, str] = {}
+
+    def __call__(self, symbol: str, contract: str) -> Mapping[date, float]:
+        try:
+            exchange = get_instrument(symbol).exchange.value
+        except KeyError:
+            self.errors[contract] = "未注册品种"
+            return {}
+        key = f"{exchange}.{contract}"
+        if key in self._cache:
+            return self._cache[key]
+        try:
+            frame = self._api.get_kline_serial(
+                key, DAILY_SECONDS, data_length=DAILY_LENGTH
+            )
+        except Exception as exc:  # noqa: BLE001 - 单合约取数失败按缺失处理并记录
+            self.errors[key] = str(exc)[:120]
+            self._cache[key] = {}
+            return {}
+        opens = normalize_daily_opens(frame)
+        if not opens:
+            self.errors[key] = "无有效日线"
+        self._cache[key] = opens
+        return opens
+
+
+def _parse_symbols(text: str, mapping: Mapping[str, object]) -> list[str]:
+    cleaned = text.strip()
+    if cleaned.lower() in ("", "all", "*"):
+        return sorted(mapping)
+    return [item.strip() for item in cleaned.split(",") if item.strip()]
+
+
+def _print_symbol_report(
+    symbol: str,
+    rows: Sequence[Mapping[str, object]],
+    stats: SymbolStats,
+    exchange: str,
+) -> None:
+    print(f"  {symbol}: 生成={stats.generated} 新增={stats.added} 更新={stats.updated} 不变={stats.unchanged}")
+    for row in rows:
+        print(
+            f"    {str(row.get('ts'))[:16]} {row.get('old_contract')}->{row.get('new_contract')} "
+            f"old={row.get('old_price')} new={row.get('new_price')} [{exchange}]"
+        )
+    for reason in stats.missing:
+        print(f"    [缺失] {reason}")
+    if stats.error:
+        print(f"    [错误] {stats.error}")
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="生成换月事件（TDX 本地导出 / ExHq API）")
+    parser = argparse.ArgumentParser(description="用 TQ 具体合约日线 open 生成换月事件")
+    parser.add_argument("--map", default=str(DEFAULT_MAP), help="main_contract_history.json")
+    parser.add_argument("--symbols", default="all", help="逗号分隔；all/空 = 全部品种")
+    parser.add_argument("--out", default=str(DEFAULT_OUT), help="输出 JSON（默认 /tmp，不覆盖生产）")
     parser.add_argument(
-        "--source", choices=[SOURCE_TDX, SOURCE_API], default=SOURCE_TDX, help="数据来源"
+        "--existing",
+        default=str(DEFAULT_EXISTING),
+        help="现有事件基线（默认生产 roll_events.json，只读）",
     )
-    parser.add_argument("--src", default="/mnt/d/ds/minline", help="TDX minline 目录（tdx 来源）")
-    parser.add_argument("--map", default=str(DEFAULT_MAP))
-    parser.add_argument("--out", default=str(DEFAULT_OUT))
     parser.add_argument("--backup-dir", default=str(DEFAULT_BACKUP_DIR))
-    parser.add_argument("--symbols", default="", help="逗号分隔；默认全部")
-    parser.add_argument("--dry-run", action="store_true", help="只打印将写入的摘要，不落盘")
-    parser.add_argument("--status-json", default="", help="把本次运行状态写入该 JSON（供编排解析）")
+    parser.add_argument("--dry-run", action="store_true", help="只打印摘要，不落盘")
     parser.add_argument(
-        "--relabel-kept-notes",
-        default="",
-        help="B-8 评审 P1：把该 validated 文件中 kept_old_anchor 事件的 note 改为事实表述（需配 --pre-b8）",
-    )
-    parser.add_argument(
-        "--pre-b8",
-        default=str(DATA_ROOT / "backups" / "roll" / "roll_events.pre-b8.json"),
-        help="B-8 前事件备份，用于判定哪些事件未移锚",
+        "--status-json", default="", help="把本轮统计写入该 JSON（供 refresh 解析）"
     )
     args = parser.parse_args()
-
-    if args.relabel_kept_notes:
-        validated = Path(args.relabel_kept_notes)
-        if not validated.exists():
-            print(f"validated 文件不存在：{validated}", file=sys.stderr)
-            return 2
-        relabel_kept_old_anchor_notes(validated, Path(args.pre_b8))
-        return 0
 
     mapping_path = Path(args.map)
     if not mapping_path.exists():
         print(f"缺少主力映射 {mapping_path}", file=sys.stderr)
-        _write_status(args.status_json, {"status": "FAIL", "error": "missing_map"})
+        write_status(args.status_json, {"status": "FAIL", "error": "missing_map"})
         return 2
-    mapping = json.loads(mapping_path.read_text(encoding="utf-8"))
-    symbols = [s for s in args.symbols.split(",") if s] or sorted(mapping)
-    out_path = Path(args.out)
+    mapping: dict[str, dict[str, str]] = json.loads(mapping_path.read_text(encoding="utf-8"))
+    existing_path = Path(args.existing)
     try:
-        existing = _load_events(out_path)
+        existing = load_events(existing_path)
     except (OSError, json.JSONDecodeError, ValueError) as exc:
-        print(f"读取现有事件失败（保留原文件，不覆盖）：{exc}", file=sys.stderr)
-        _write_status(args.status_json, {"status": "FAIL", "error": "unreadable_events"})
+        print(f"读取现有事件失败（不覆盖）：{exc}", file=sys.stderr)
+        write_status(args.status_json, {"status": "FAIL", "error": "unreadable_events"})
         return 2
 
-    backup_dir = Path(args.backup_dir)
-    if args.source == SOURCE_TDX:
-        collected: dict[str, list[dict[str, object]]] = {}
-        skipped: list[str] = []
-        for index, symbol in enumerate(symbols, start=1):
-            rows, reason = _tdx_events(Path(args.src), symbol, mapping.get(symbol, {}))
-            if reason:
-                print(f"[{index}/{len(symbols)}] {symbol}: {reason}")
-                skipped.append(f"{symbol}: {reason}")
-                continue
-            if rows:
-                collected[symbol] = rows
-            print(f"[{index}/{len(symbols)}] {symbol}: {len(rows)} 次换月")
-        if not collected and not args.dry_run:
-            print(f"[保留] 未生成任何换月事件，{out_path} 不变", file=sys.stderr)
-            _write_status(
-                args.status_json,
-                {"status": "FAIL", "error": "no_events", "added_symbols": []},
-            )
-            return 1
-        # 与 api 分支一致：只在既有事件上增量合并。部分品种缺 L7/L8 时，
-        # 缺数据品种的旧事件必须保留，不能被整文件覆盖删除（F-94 复审严重 2）。
-        merged, added = merge_events(existing, collected)
-        write_events(
-            out_path,
-            merged,
-            source=SOURCE_TDX,
-            added=added,
-            skipped=skipped,
-            backup_dir=backup_dir,
-            dry_run=args.dry_run,
-        )
-        _write_status(
-            args.status_json,
-            {
-                "status": "DRY_RUN" if args.dry_run else "OK",
-                "source": SOURCE_TDX,
-                "added": added,
-                "added_symbols": _added_symbols(existing, merged),
-                "events": sum(len(rows) for rows in merged.values()),
-                "skipped": skipped,
-                "skipped_count": len(skipped),
-            },
-        )
-        return 0
-
-    skipped = []
-    collected = {}
-    try:
-        import fetch_exhq  # 延迟导入：仅 api 来源需要 pytdx
-    except Exception as exc:  # noqa: BLE001 - 缺少 pytdx 时明确失败，不静默
-        print(f"加载 ExHq 模块失败：{exc}", file=sys.stderr)
-        _write_status(args.status_json, {"status": "FAIL", "error": "exhq_import"})
+    symbols = _parse_symbols(args.symbols, mapping)
+    if not symbols:
+        print("没有可处理的品种", file=sys.stderr)
+        write_status(args.status_json, {"status": "FAIL", "error": "no_symbols"})
         return 2
-    api = fetch_exhq.connect()
+
+    user, password = _load_credentials()
+    if not user or not password:
+        print("缺少 TQ_USER/TQ_PASS（环境变量或 .devcontainer/.env）", file=sys.stderr)
+        write_status(args.status_json, {"status": "FAIL", "error": "missing_credentials"})
+        return 2
+
+    from tqsdk import TqApi, TqAuth
+
+    api = TqApi(auth=TqAuth(user, password))
     try:
-        collected, skipped = _api_events(mapping, existing, symbols, _api_fetcher(api))
+        fetcher = TqDailyFetcher(api)
+        result = build_roll_events(mapping, existing, symbols, fetcher)
     finally:
-        with contextlib.suppress(Exception):
-            api.close()
+        api.close()
 
-    merged, added = merge_events(existing, collected)
-    if added == 0 and not args.dry_run:
-        print(f"无新增换月事件，保留 {out_path} 不变（跳过 {len(skipped)} 个待取日期）")
-        for reason in skipped:
-            print(f"  - {reason}")
-        _write_status(
-            args.status_json,
-            {
-                "status": "NO_CHANGE",
-                "source": SOURCE_API,
-                "added": 0,
-                "added_symbols": [],
-                "events": sum(len(rows) for rows in merged.values()),
-                "skipped": skipped,
-                "skipped_count": len(skipped),
-            },
+    if fetcher.errors:
+        print(f"[取数失败] {len(fetcher.errors)} 个合约无日线/取数异常：")
+        for contract, reason in sorted(fetcher.errors.items())[:50]:
+            print(f"  - {contract}: {reason}")
+        if len(fetcher.errors) > 50:
+            print(f"  ... 其余 {len(fetcher.errors) - 50} 条略")
+
+    print(
+        f"处理品种 {len(symbols)}：生成={sum(s.generated for s in result.stats.values())} "
+        f"新增={sum(s.added for s in result.stats.values())} "
+        f"更新={sum(s.updated for s in result.stats.values())} "
+        f"不变={sum(s.unchanged for s in result.stats.values())} "
+        f"缺失={sum(len(s.missing) for s in result.stats.values())} "
+        f"错误={sum(1 for s in result.stats.values() if s.error)}"
+    )
+    print("== 明细 ==")
+    for symbol in symbols:
+        exchange = "?"
+        with contextlib.suppress(KeyError):
+            exchange = get_instrument(symbol).exchange.value
+        _print_symbol_report(
+            symbol, result.events.get(symbol, []), result.stats[symbol], exchange
         )
-        return 0
+
+    totals = result.totals()
     write_events(
-        out_path,
-        merged,
-        source=SOURCE_API,
-        added=added,
-        skipped=skipped,
-        backup_dir=backup_dir,
+        Path(args.out),
+        result.events,
+        existing_path=existing_path,
+        stats=result.stats,
+        totals=totals,
+        backup_dir=Path(args.backup_dir),
         dry_run=args.dry_run,
     )
-    _write_status(
-        args.status_json,
-        {
-            "status": "DRY_RUN" if args.dry_run else "OK",
-            "source": SOURCE_API,
-            "added": added,
-            "added_symbols": _added_symbols(existing, merged),
-            "events": sum(len(rows) for rows in merged.values()),
-            "skipped": skipped,
-            "skipped_count": len(skipped),
-        },
-    )
+    write_status(args.status_json, status_payload(result, dry_run=args.dry_run))
+    if any(item.error for item in result.stats.values()):
+        return 1
     return 0
 
 
