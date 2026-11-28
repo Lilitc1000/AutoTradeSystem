@@ -55,7 +55,6 @@ from ..domain.model.instrument import SHFE_LIKE_EXCHANGES
 from ..domain.model.order import Direction, Offset, OrderStatus, PriceType
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import (
-    ROLL_PLAN_TERMINAL_STATUSES,
     AuditLog,
     ManualCloseAttempt,
     ManualCloseLeg,
@@ -63,7 +62,6 @@ from ..infrastructure.persistence.models import (
     Order,
     ProtectiveOrder,
     RiskEvent,
-    RollPlan,
     StrategyPositionOwnership,
     TradeAccount,
 )
@@ -85,6 +83,7 @@ from .order_projection import (
     command_reservation_record,
     reject_order_reservation,
 )
+from .protective_order_service import cancel_flat_armed_protectives
 
 logger = logging.getLogger(__name__)
 
@@ -156,7 +155,6 @@ OWNERSHIP_RELEASE_REASON_FLAT = "FLAT"
 AUDIT_PROTECTIVE_AUTO_CANCEL = "protective.auto_cancel"
 AUTO_CANCEL_REASON_FLAT = "MANUAL_CLOSE_FLAT"
 AUTO_CANCEL_SKIP_ROLL_IN_PROGRESS = "ROLL_IN_PROGRESS"
-AUTO_CANCEL_SKIP_ROLL_ROW = "ROLL_ROW"
 # Q2：未成交 OPEN 挂单本批只探测不处置；>0 时记 P1 风险事件。
 RISK_PENDING_OPEN = "MANUAL_CLOSE_PENDING_OPEN"
 PENDING_OPEN_PROBE_LIMIT = 20
@@ -2215,118 +2213,70 @@ class ManualCloseRunner:
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """撤销与任务同 scope 的 ARMED 保护单（调用方负责提交事务）。
 
-        匹配条件（缺一不可）：``account_id`` + ``contract`` 字符串完全相等 +
-        ``position_direction`` + ``status='ARMED'`` + ``roll_plan_id IS NULL``。
-        一条条件 UPDATE 原子生效且自带幂等；``RETURNING`` 只取审计所需列。
+        实现与柜台 flat sweep（F-10-P1-C）共用
+        ``protective_order_service.cancel_flat_armed_protectives``，仅通过参数
+        保留 F-10-P1-A 的既有边界：
 
-        - INV-P1-1：禁止品种级/``symbol`` 级/“合约总持仓为 0”判据；异账号、
-          异合约（含月份）、异方向的行不得命中。
-        - INV-P1-3：只改 ``status``/``updated_at``，不写 ``error``（前端会按
-          ``row.error`` 显示失败红标）、不调交易所撤单。
-        - INV-P1-5：scope 存在非终态 ``RollPlan`` 时整体跳过；``roll_plan_id``
-          非空的行由条件更新排除并计入 skipped，避免换月新建的保护单被撤。
+        - ``target_scopes`` 限定 ``task.contract + task.position_direction``，
+          不跨账号/品种/合约/方向；``active_scopes=()`` 因为调用方已用实时
+          柜台持仓确认归零，只按 task scope 收敛，不把其它 scope 当 flat。
+        - ``reason=MANUAL_CLOSE_FLAT``、``min_age_seconds=0``（立即撤销）、
+          ``skip_all_roll_rows=True``（任何非空 ``roll_plan_id`` 行跳过），
+          scope 命中非终态 ``RollPlan`` 时整体跳过（优先级与旧实现一致）。
+        - ``write_audit=False``：逐单 ``AuditLog`` 仍由 ``_finish`` 同事务统一
+          写（``actor=task.actor``），``audit_extra`` 带 ``manual_close_task_id``；
+          ``source=None`` 保证审计 detail 不新增 source/snapshot_at 字段。
+        - INV-P1-3：只改 ``status``/``updated_at``，不写 ``error``、不调交易所
+          撤单；0 行时返回空列表（INV-P1-4）。
 
-        返回 ``(逐单审计 detail 列表, skipped 列表)``；0 行时返回空列表（无
-        noop 审计，INV-P1-4）。
+        返回 ``(逐单审计 detail 列表, skipped 列表)``；skipped 形状保持旧契约：
+        非终态计划命中为 ``{"reason": "ROLL_IN_PROGRESS", "roll_plan_id": ...}``
+        去重一条，``roll_plan_id`` 非空行为 ``{"protective_id": ..., "reason":
+        "ROLL_ROW"}``。
         """
         if task.account_id is None:
             return [], []
-        account_id = int(task.account_id)
-        roll_plan_id = (
-            await session.execute(
-                select(RollPlan.plan_id)
-                .where(
-                    RollPlan.account_id == account_id,
-                    RollPlan.direction == task.position_direction,
-                    RollPlan.status.not_in(ROLL_PLAN_TERMINAL_STATUSES),
-                    or_(
-                        RollPlan.old_contract == task.contract,
-                        RollPlan.new_contract == task.contract,
-                    ),
-                )
-                .limit(1)
-            )
-        ).scalar_one_or_none()
-        if roll_plan_id is not None:
-            self._logger.info(
-                "人工平仓完成跳过保护单撤销（换月进行中） task_id=%s "
-                "account_id=%s contract=%s direction=%s roll_plan_id=%s",
-                task.task_id,
-                account_id,
-                task.contract,
-                task.position_direction,
-                roll_plan_id,
-            )
-            return [], [
-                {
-                    "reason": AUTO_CANCEL_SKIP_ROLL_IN_PROGRESS,
-                    "roll_plan_id": str(roll_plan_id),
+        result = await cancel_flat_armed_protectives(
+            session,
+            account_id=int(task.account_id),
+            active_scopes=(),
+            target_scopes=((task.contract, task.position_direction),),
+            source=None,
+            now=now,
+            reason=AUTO_CANCEL_REASON_FLAT,
+            min_age_seconds=0.0,
+            skip_all_roll_rows=True,
+            write_audit=False,
+            audit_extra={"manual_close_task_id": task.task_id},
+        )
+        details = result["cancelled"]
+        # 旧契约 detail 的 contract/direction 取 task 值（条件匹配等价）；
+        # scope 比较已由 helper 做 contract_key 归一，这里只归一展示字段。
+        for item in details:
+            item["contract"] = task.contract
+            item["position_direction"] = task.position_direction
+        skipped: list[dict[str, Any]] = []
+        for item in result["skipped"]:
+            if item["reason"] == AUTO_CANCEL_SKIP_ROLL_IN_PROGRESS:
+                normalized = {
+                    "reason": item["reason"],
+                    "roll_plan_id": item["roll_plan_id"],
                 }
-            ]
-        skipped: list[dict[str, Any]] = [
-            {
-                "protective_id": str(protective_id),
-                "reason": AUTO_CANCEL_SKIP_ROLL_ROW,
-            }
-            for protective_id in (
-                await session.execute(
-                    select(ProtectiveOrder.protective_id).where(
-                        ProtectiveOrder.account_id == account_id,
-                        ProtectiveOrder.contract == task.contract,
-                        ProtectiveOrder.position_direction == task.position_direction,
-                        ProtectiveOrder.status == "ARMED",
-                        ProtectiveOrder.roll_plan_id.is_not(None),
-                    )
+                if normalized not in skipped:
+                    skipped.append(normalized)
+            else:
+                skipped.append(
+                    {
+                        "protective_id": item["protective_id"],
+                        "reason": item["reason"],
+                    }
                 )
-            ).scalars()
-        ]
-        rows = (
-            await session.execute(
-                update(ProtectiveOrder)
-                .where(
-                    ProtectiveOrder.account_id == account_id,
-                    ProtectiveOrder.contract == task.contract,
-                    ProtectiveOrder.position_direction == task.position_direction,
-                    ProtectiveOrder.status == "ARMED",
-                    ProtectiveOrder.roll_plan_id.is_(None),
-                )
-                .values(status="CANCELLED", updated_at=now)
-                .returning(
-                    ProtectiveOrder.protective_id,
-                    ProtectiveOrder.symbol,
-                    ProtectiveOrder.oco_group,
-                    ProtectiveOrder.roll_plan_id,
-                    ProtectiveOrder.instance_id,
-                    ProtectiveOrder.kind,
-                    ProtectiveOrder.quantity,
-                )
-            )
-        ).all()
-        details: list[dict[str, Any]] = [
-            {
-                "protective_id": str(row.protective_id),
-                "account_id": account_id,
-                "symbol": row.symbol,
-                "contract": task.contract,
-                "position_direction": task.position_direction,
-                "before_status": "ARMED",
-                "after_status": "CANCELLED",
-                "reason": AUTO_CANCEL_REASON_FLAT,
-                "manual_close_task_id": task.task_id,
-                "oco_group": row.oco_group,
-                "roll_plan_id": row.roll_plan_id,
-                "instance_id": row.instance_id,
-                "kind": row.kind,
-                "quantity": _fmt(Decimal(row.quantity)),
-            }
-            for row in rows
-        ]
         if details:
             self._logger.info(
                 "人工平仓完成撤销保护单 task_id=%s account_id=%s contract=%s "
                 "direction=%s cancelled=%s skipped=%s",
                 task.task_id,
-                account_id,
+                task.account_id,
                 task.contract,
                 task.position_direction,
                 len(details),

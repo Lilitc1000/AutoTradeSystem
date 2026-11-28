@@ -2080,3 +2080,59 @@ async def test_auto_cancel_ignores_roll_plan_with_opposite_direction(
     detail = await _completed_audit_detail(db, task_id)
     assert detail["protective_auto_cancel_count"] == 1
     assert detail["protective_auto_cancel_skipped"] == []
+
+
+async def test_completion_uses_shared_flat_sweep_helper_with_task_scope(
+    runner_db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """人工完成走共享 helper，并限定 task scope（不撤其它合约/方向）。"""
+    db = runner_db
+    account_id = await _seed_account(db)
+    owner_id = await _seed_owner(db)
+    task_scope_id = await _seed_protective(db, account_id, owner_id)
+    other_contract_id = await _seed_protective(
+        db, account_id, owner_id, contract="rb2705"
+    )
+    other_direction_id = await _seed_protective(
+        db, account_id, owner_id, position_direction="SHORT"
+    )
+    task_pk, task_id, _legs = await _make_task(
+        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
+    )
+    calls: list[dict[str, Any]] = []
+    original = runner_module.cancel_flat_armed_protectives
+
+    async def spy(*args: Any, **kwargs: Any) -> Any:
+        calls.append(dict(kwargs))
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(runner_module, "cancel_flat_armed_protectives", spy)
+    gateway = FakeGateway()
+    executor = FakeExecutor(db, behavior="fill", gateway=gateway)
+
+    assert (
+        await _runner({account_id: FakeSession(executor, gateway)}, FakeClock()).run_once()
+        == 1
+    )
+
+    assert (await _load_task(db, task_pk)).status == "COMPLETED"
+    assert len(calls) == 1
+    assert set(calls[0]["target_scopes"]) == {(TASK_CONTRACT, "LONG")}
+    assert calls[0]["active_scopes"] == ()
+    assert calls[0]["reason"] == runner_module.AUTO_CANCEL_REASON_FLAT
+    assert calls[0]["min_age_seconds"] == 0.0
+    assert calls[0]["skip_all_roll_rows"] is True
+    assert calls[0]["write_audit"] is False
+    assert calls[0]["source"] is None
+    assert calls[0]["audit_extra"] == {"manual_close_task_id": task_id}
+
+    assert (await _load_protective(db, task_scope_id)).status == "CANCELLED"
+    assert (await _load_protective(db, other_contract_id)).status == "ARMED"
+    assert (await _load_protective(db, other_direction_id)).status == "ARMED"
+    audits = await _auto_cancel_audits(db)
+    assert [item["protective_id"] for item in audits] == [task_scope_id]
+    assert audits[0]["manual_close_task_id"] == task_id
+    detail = await _completed_audit_detail(db, task_id)
+    assert detail["protective_auto_cancel_count"] == 1
+    assert detail["protective_auto_cancel_ids"] == [task_scope_id]
+    assert detail["protective_auto_cancel_skipped"] == []

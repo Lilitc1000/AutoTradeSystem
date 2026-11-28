@@ -23,7 +23,7 @@ import contextlib
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -95,7 +95,11 @@ from ..trading.application.order_projection import (
 )
 from ..trading.application.projections import project_trades, trading_day_start
 from ..trading.application.protective_order_service import (
+    AUTO_CANCEL_SOURCE_FILL_SNAPSHOT,
+    AUTO_CANCEL_SOURCE_RECONCILE_SNAPSHOT,
     advance_trailing_stop,
+    cancel_armed_protective_without_position,
+    cancel_flat_armed_protectives,
     claim_triggered,
     list_armed_protective_orders,
     list_residual_protective_orders,
@@ -2416,6 +2420,25 @@ def _position_direction(payload: dict[str, Any]) -> str:
     return "SHORT" if raw in {"3", "SHORT", "SELL", "S"} else "LONG"
 
 
+def _broker_active_scopes(
+    rows: Iterable[Mapping[str, Any]],
+) -> set[tuple[str, str]]:
+    """成功柜台持仓快照 → 仍 >0 的 (contract, direction) scope 集合。
+
+    同一 (contract, direction) 的多行（今/昨仓或分笔持仓）按 ``Position``
+    累加；累计 0 不计入 active，交给保护单 sweep 撤销。查询失败不走此函数
+    （调用方只在拿到成功快照后调用），绝不把不可用当成 flat。
+    """
+    totals: dict[tuple[str, str], Decimal] = {}
+    for raw in rows:
+        position = broker_position(dict(raw))
+        if not position.contract:
+            continue
+        key = (position.contract, position.direction)
+        totals[key] = totals.get(key, ZERO) + position.quantity
+    return {key for key, total in totals.items() if total > ZERO}
+
+
 async def _instance_position(
     instance_id: str, contract: str, direction: str
 ) -> tuple[Decimal, Decimal, Decimal]:
@@ -3233,6 +3256,13 @@ class TradeGateway(ProcessBase):
             )
             self._reconciled = report.ok
             await _write_reconcile_status(report, account_id=account_id)
+            # F-10-P1-C：单账号兼容路径同样以成功柜台快照 sweep 归零保护单。
+            if account_id is not None:
+                await self._sweep_flat_protectives(
+                    account_id,
+                    snapshot["positions"],
+                    source=AUTO_CANCEL_SOURCE_RECONCILE_SNAPSHOT,
+                )
             if report.position_warnings:
                 self.logger.warning(
                     "今昨仓诊断告警（不阻断报单）：%s",
@@ -4765,6 +4795,15 @@ class TradeGateway(ProcessBase):
             except Exception:  # noqa: BLE001 - 资金快照失败不影响持仓展示
                 account = {}
             await _write_broker_positions(session.account_id, snapshot["positions"], report, account)
+            # F-10-P1-C：周期对账拿到成功柜台快照后，按归零 scope sweep 保护单。
+            # 重新激活（retained→active）/断线重连走 _resync_session →
+            # _reconcile_session(from_resync=True)，同样会到这里 sweep，故不另设
+            # retained 周期轮询入口。
+            await self._sweep_flat_protectives(
+                session.account_id,
+                snapshot["positions"],
+                source=AUTO_CANCEL_SOURCE_RECONCILE_SNAPSHOT,
+            )
             # 日志节流只影响输出，不改 reconciled/阻断/Redis/DB：
             # - 成功：每账号每交易日只输出一次首轮汇总（失败恢复时再输出一次）；
             # - 失败：进入失败或差异签名变化时输出，持续相同差异不重复；
@@ -5470,6 +5509,12 @@ class TradeGateway(ProcessBase):
         except Exception as exc:  # noqa: BLE001 - 失败不得伪造/清空持仓
             await self._note_snapshot_stale(account_id, f"position_query: {exc}")
             return
+        if not isinstance(rows, list):
+            # None/非 list 不是“空持仓”；按快照失败处理，不写 Redis、不 sweep。
+            await self._note_snapshot_stale(
+                account_id, f"position_snapshot_invalid: {type(rows).__name__}"
+            )
+            return
         try:
             account = await asyncio.to_thread(gateway.account_snapshot)
         except Exception:  # noqa: BLE001 - 资金快照失败时保留旧值
@@ -5478,9 +5523,66 @@ class TradeGateway(ProcessBase):
         # 让前端 broker_ok 正确反映（对账失败时仍显示持仓，但不宣称一致）。
         report = SimpleNamespace(ok=bool(getattr(session, "reconciled", False)))
         try:
-            await _write_broker_positions(account_id, list(rows or []), report, account)
+            await _write_broker_positions(account_id, list(rows), report, account)
         except Exception as exc:  # noqa: BLE001 - Redis 失败保留旧快照
             await self._note_snapshot_stale(account_id, f"redis_write: {exc}")
+        # F-10-P1-C：快照成功（rows 已拿到）后统一 sweep 归零 scope 的 ARMED
+        # 保护单；Redis 写失败不影响 DB 侧安全收敛。sweep 失败只告警。
+        await self._sweep_flat_protectives(
+            account_id,
+            rows,
+            source=AUTO_CANCEL_SOURCE_FILL_SNAPSHOT,
+        )
+
+    async def _sweep_flat_protectives(
+        self,
+        account_id: int,
+        rows: Iterable[Mapping[str, Any]],
+        *,
+        source: str,
+    ) -> None:
+        """按成功柜台快照收敛 ARMED 保护单（失败只告警，下一轮重试）。
+
+        仅在调用方已拿到权威持仓快照后调用；会话未就绪/查询失败绝不进来，
+        因此不会把“查不到”误当 flat。
+        """
+        snapshot_at = datetime.now(UTC)
+        try:
+            active_scopes = _broker_active_scopes(rows)
+            async with database.session() as session:
+                result = await cancel_flat_armed_protectives(
+                    session,
+                    account_id=int(account_id),
+                    active_scopes=active_scopes,
+                    source=source,
+                    now=snapshot_at,
+                    snapshot_at=snapshot_at,
+                )
+        except Exception as exc:  # noqa: BLE001 - sweep 失败不得拖垮成交/对账/保护单
+            self.logger.warning(
+                "账号 %s 柜台持仓归零保护单 sweep 失败（%s，下一轮重试）: %s",
+                account_id,
+                source,
+                exc,
+            )
+            return
+        cancelled = result["cancelled"]
+        skipped = result["skipped"]
+        if cancelled:
+            self.logger.info(
+                "账号 %s 柜台持仓归零撤销 ARMED 保护单（%s）：cancelled=%s skipped=%s",
+                account_id,
+                source,
+                [item["protective_id"] for item in cancelled],
+                [item["protective_id"] for item in skipped],
+            )
+        elif skipped:
+            self.logger.info(
+                "账号 %s 保护单 sweep 跳过换月 scope（%s）：skipped=%s",
+                account_id,
+                source,
+                [{"id": item["protective_id"], "reason": item["reason"]} for item in skipped],
+            )
 
     async def _cached_broker_account(self, account_id: int) -> dict[str, Any]:
         """读取旧快照中的资金摘要，避免即时刷新把资金字段覆盖成空。"""
@@ -5675,6 +5777,21 @@ class TradeGateway(ProcessBase):
             # 本轮直接延后，保护单保持 ARMED，下一 tick 继续尝试。
             position = await self._protective_position(session, row)
             if position is None:
+                continue
+            if position[0] <= ZERO:
+                # 触价但触发前已确认无持仓：不再 claim→execute→REJECTED，
+                # 直接把当前 ARMED 行取消（只动本行，策略行持仓是实例级的，
+                # 不能按账号 flat sweep 批量撤）。幂等：状态已变则 no-op。
+                cancelled = await cancel_armed_protective_without_position(row.id)
+                if cancelled is not None:
+                    self.logger.info(
+                        "保护单 %s 触发前确认无持仓（account=%s contract=%s %s），"
+                        "自动取消为 CANCELLED",
+                        row.protective_id,
+                        row.account_id,
+                        row.contract,
+                        row.position_direction,
+                    )
                 continue
             # 设计 §8.2：claim 前来源与 TD 健康都必须已满足；claim 时把来源
             # 与报价时间一起落库（trigger_quote_source/ts），不允许事后补写。

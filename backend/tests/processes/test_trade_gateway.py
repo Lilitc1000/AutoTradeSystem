@@ -4323,7 +4323,11 @@ async def test_restart_marks_triggered_protective_without_position_filled(
 async def test_reactivated_account_triggers_resync(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """P1-6：inactive→active 必须作废旧对账结论并重新调度 resync（W2-12）。"""
+    """P1-6：inactive→active 必须作废旧对账结论并重新调度 resync（W2-12）。
+
+    resync 成功后调用 ``_reconcile_session``，同轮执行柜台 flat 保护单 sweep
+    （F-10-P1-C 的重新激活覆盖，无需额外 retained 周期轮询）。
+    """
     gateway = TradeGateway([], dry_run=True)
     session = GatewaySession(
         account_id=7,
@@ -6136,3 +6140,497 @@ async def test_cached_broker_account_skips_stale_snapshot(
     assert fresh["Balance"] == "1000000"
     current["key"] = "stale"
     assert await gateway._cached_broker_account(7) == {}  # noqa: SLF001
+
+
+# ---- F-10-P1-C：柜台持仓归零统一 sweep（成交后快照 + 周期对账） ----
+
+
+async def _seed_sweep_account(db: Database) -> int:
+    async with db.session() as session:
+        user = models.WebUser(
+            username=f"sweep-{uuid4().hex[:8]}", password_hash="x", role="user"
+        )
+        session.add(user)
+        await session.flush()
+        account = models.TradeAccount(
+            owner_id=user.id,
+            name=f"sweep-acct-{uuid4().hex[:6]}",
+            broker_id="9999",
+            user_id=f"sweep-{uuid4().hex[:6]}",
+            encrypted_password="x",
+            md_front="tcp://md",
+            trade_front="tcp://td",
+        )
+        session.add(account)
+        await session.flush()
+        return int(account.id)
+
+
+async def _seed_sweep_protective(
+    db: Database,
+    account_id: int,
+    *,
+    contract: str = "rb2701",
+    direction: str = "LONG",
+    instance_id: str | None = None,
+    status: str = "ARMED",
+    created_at: datetime | None = None,
+) -> str:
+    async with db.session() as session:
+        account = await session.get(models.TradeAccount, account_id)
+        assert account is not None
+        protective_id = f"sweep-{uuid4().hex[:10]}"
+        session.add(
+            models.ProtectiveOrder(
+                protective_id=protective_id,
+                owner_id=account.owner_id,
+                account_id=account_id,
+                instance_id=instance_id,
+                contract=contract,
+                symbol="".join(ch for ch in contract if not ch.isdigit()),
+                position_direction=direction,
+                kind="STOP_LOSS",
+                trigger_price=Decimal("3000"),
+                trigger_when="LTE",
+                quantity=Decimal("2"),
+                trailing_mode="NONE",
+                oco_group=f"oco-{protective_id}",
+                status=status,
+                created_by="manual",
+                # 默认早于 flat sweep 新单宽限；宽限用例显式传刚创建时间。
+                created_at=created_at
+                or datetime.now(UTC)
+                - timedelta(
+                    seconds=po_service.PROTECTIVE_FLAT_SWEEP_MIN_AGE_SECONDS + 60
+                ),
+            )
+        )
+        await session.flush()
+        return protective_id
+
+
+async def _protective_status(db: Database, protective_id: str) -> str:
+    async with db.session() as session:
+        row = (
+            await session.execute(
+                select(models.ProtectiveOrder).where(
+                    models.ProtectiveOrder.protective_id == protective_id
+                )
+            )
+        ).scalar_one()
+        return str(row.status)
+
+
+async def _sweep_audits(db: Database) -> list[dict[str, Any]]:
+    async with db.session() as session:
+        rows = (
+            await session.execute(
+                select(models.AuditLog)
+                .where(models.AuditLog.action == po_service.AUDIT_PROTECTIVE_AUTO_CANCEL)
+                .order_by(models.AuditLog.id)
+            )
+        ).scalars()
+        return [dict(row.detail) for row in rows]
+
+
+class _SweepGateway:
+    """持仓/对账快照替身（不连 CTP）；可注入查询异常。"""
+
+    ready = True
+    session_epoch = 1
+
+    def __init__(
+        self,
+        *,
+        positions: list[dict[str, Any]] | None = None,
+        positions_error: Exception | None = None,
+        positions_invalid: bool = False,
+        snapshot: dict[str, Any] | Exception | None = None,
+    ) -> None:
+        self._positions = positions or []
+        self._positions_error = positions_error
+        self._positions_invalid = positions_invalid
+        self._snapshot = snapshot
+
+    async def start(self) -> None:
+        return None
+
+    async def stop(self) -> None:
+        return None
+
+    def position_snapshot(self) -> Any:
+        if self._positions_error is not None:
+            raise self._positions_error
+        if self._positions_invalid:
+            return None
+        return list(self._positions)
+
+    def account_snapshot(self) -> dict[str, Any]:
+        return {"Available": "100000"}
+
+    async def reconciliation_snapshot(self) -> dict[str, Any]:
+        if isinstance(self._snapshot, Exception):
+            raise self._snapshot
+        return self._snapshot or {"positions": [], "orders": [], "trades": []}
+
+    def restore_orders(self, _rows: list[dict[str, Any]]) -> None:
+        return None
+
+
+def _sweep_session(
+    account_id: int, gateway: _SweepGateway, *, resync_complete: bool = True
+) -> GatewaySession:
+    return GatewaySession(
+        account_id=account_id,
+        owner_id=None,
+        user_id="sweep",
+        gateway=gateway,
+        executor=None,
+        reconciled=True,
+        epoch=gateway.session_epoch,
+        resync_complete=resync_complete,
+        active=True,
+    )
+
+
+def test_broker_active_scopes_aggregates_rows_and_ignores_zero() -> None:
+    rows = [
+        {"InstrumentID": "rb2701", "PosiDirection": "2", "Position": "2"},
+        {"InstrumentID": "rb2701", "PosiDirection": "2", "Position": "1"},
+        {"InstrumentID": "rb2705", "PosiDirection": "3", "Position": "0"},
+    ]
+    assert tg_module._broker_active_scopes(rows) == {("rb2701", "LONG")}  # noqa: SLF001
+
+
+async def test_fill_snapshot_flat_cancels_armed_protectives(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """成交后快照 rows 为空 → 同账号 ARMED 取消，审计 source=FILL_SNAPSHOT。"""
+    monkeypatch.setattr(tg_module, "database", db)
+
+    async def noop(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(tg_module, "_write_broker_positions", noop)
+    account_id = await _seed_sweep_account(db)
+    protective_id = await _seed_sweep_protective(db, account_id)
+    gateway = TradeGateway([], dry_run=True)
+    fake = _SweepGateway(positions=[])
+    try:
+        await gateway._refresh_position_snapshot(  # noqa: SLF001
+            account_id, {account_id: _sweep_session(account_id, fake)}
+        )
+    finally:
+        gateway._quote_redis.close()
+
+    assert await _protective_status(db, protective_id) == "CANCELLED"
+    audits = await _sweep_audits(db)
+    assert [item["protective_id"] for item in audits] == [protective_id]
+    assert audits[0]["source"] == po_service.AUTO_CANCEL_SOURCE_FILL_SNAPSHOT
+    assert audits[0]["reason"] == po_service.AUTO_CANCEL_REASON_BROKER_FLAT_CONFIRMED
+
+
+async def test_fill_snapshot_keeps_armed_when_scope_still_held(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tg_module, "database", db)
+
+    async def noop(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(tg_module, "_write_broker_positions", noop)
+    account_id = await _seed_sweep_account(db)
+    protective_id = await _seed_sweep_protective(
+        db, account_id, instance_id="inst-live"
+    )
+    fake = _SweepGateway(
+        positions=[
+            {
+                "InstrumentID": "rb2701",
+                "PosiDirection": "2",
+                "Position": "2",
+                "TodayPosition": "0",
+                "YdPosition": "2",
+            }
+        ]
+    )
+    gateway = TradeGateway([], dry_run=True)
+    try:
+        await gateway._refresh_position_snapshot(  # noqa: SLF001
+            account_id, {account_id: _sweep_session(account_id, fake)}
+        )
+    finally:
+        gateway._quote_redis.close()
+
+    assert await _protective_status(db, protective_id) == "ARMED"
+    assert await _sweep_audits(db) == []
+
+
+async def test_fill_snapshot_query_failure_does_not_cancel(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """查询失败绝不按 flat 处理：保护单保持 ARMED，不写 sweep 审计。"""
+    monkeypatch.setattr(tg_module, "database", db)
+    account_id = await _seed_sweep_account(db)
+    protective_id = await _seed_sweep_protective(db, account_id)
+    fake = _SweepGateway(positions_error=RuntimeError("query timeout"))
+    gateway = TradeGateway([], dry_run=True)
+    try:
+        await gateway._refresh_position_snapshot(  # noqa: SLF001
+            account_id, {account_id: _sweep_session(account_id, fake)}
+        )
+    finally:
+        gateway._quote_redis.close()
+
+    assert await _protective_status(db, protective_id) == "ARMED"
+    assert await _sweep_audits(db) == []
+
+
+async def test_reconcile_snapshot_flat_cancels_armed_protectives(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """60s 周期对账成功拿到 flat 快照 → 同 scope ARMED 取消，审计来源对账。"""
+    monkeypatch.setattr(tg_module, "database", db)
+    monkeypatch.setattr(broker_sync_module, "database", db)
+    await _silence_redis(monkeypatch)
+    account_id = await _seed_sweep_account(db)
+    protective_id = await _seed_sweep_protective(db, account_id)
+    fake = _SweepGateway(snapshot={"positions": [], "orders": [], "trades": []})
+    session = _sweep_session(account_id, fake)
+    gateway = TradeGateway([], dry_run=True)
+    try:
+        await gateway._reconcile_session(session)  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()
+
+    assert session.reconciled is True
+    assert await _protective_status(db, protective_id) == "CANCELLED"
+    audits = await _sweep_audits(db)
+    assert [item["protective_id"] for item in audits] == [protective_id]
+    assert audits[0]["source"] == po_service.AUTO_CANCEL_SOURCE_RECONCILE_SNAPSHOT
+
+
+async def test_reconcile_snapshot_failure_does_not_cancel(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tg_module, "database", db)
+    monkeypatch.setattr(broker_sync_module, "database", db)
+    await _silence_redis(monkeypatch)
+    account_id = await _seed_sweep_account(db)
+    protective_id = await _seed_sweep_protective(db, account_id)
+    fake = _SweepGateway(snapshot=RuntimeError("session not ready"))
+    session = _sweep_session(account_id, fake)
+    gateway = TradeGateway([], dry_run=True)
+    try:
+        await gateway._reconcile_session(session)  # noqa: SLF001
+    finally:
+        gateway._quote_redis.close()
+
+    assert session.reconciled is False
+    assert await _protective_status(db, protective_id) == "ARMED"
+    assert await _sweep_audits(db) == []
+
+
+async def test_fill_snapshot_flat_keeps_newly_created_protective_within_grace(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """旧 flat 快照与刚创建保护单并发：宽限内保持，等下一轮快照再判断。"""
+    monkeypatch.setattr(tg_module, "database", db)
+
+    async def noop(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(tg_module, "_write_broker_positions", noop)
+    account_id = await _seed_sweep_account(db)
+    protective_id = await _seed_sweep_protective(
+        db, account_id, created_at=datetime.now(UTC)
+    )
+    fake = _SweepGateway(positions=[])
+    gateway = TradeGateway([], dry_run=True)
+    try:
+        await gateway._refresh_position_snapshot(  # noqa: SLF001
+            account_id, {account_id: _sweep_session(account_id, fake)}
+        )
+    finally:
+        gateway._quote_redis.close()
+
+    assert await _protective_status(db, protective_id) == "ARMED"
+    assert await _sweep_audits(db) == []
+
+
+async def test_fill_snapshot_none_rows_is_failure_not_flat(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """position_snapshot 返回 None 不是空持仓：按失败处理，不 sweep、不撤单。"""
+    monkeypatch.setattr(tg_module, "database", db)
+    account_id = await _seed_sweep_account(db)
+    protective_id = await _seed_sweep_protective(db, account_id)
+    fake = _SweepGateway(positions_invalid=True)
+    gateway = TradeGateway([], dry_run=True)
+    try:
+        await gateway._refresh_position_snapshot(  # noqa: SLF001
+            account_id, {account_id: _sweep_session(account_id, fake)}
+        )
+    finally:
+        gateway._quote_redis.close()
+
+    assert await _protective_status(db, protective_id) == "ARMED"
+    assert await _sweep_audits(db) == []
+    async with db.session() as session:
+        rules = (
+            await session.execute(
+                select(models.RiskEvent.rule).where(
+                    models.RiskEvent.rule == tg_module.MANUAL_CLOSE_SNAPSHOT_STALE
+                )
+            )
+        ).scalars().all()
+    assert rules == [tg_module.MANUAL_CLOSE_SNAPSHOT_STALE]
+
+
+# ---- F-10-P1-C：触发前确认无持仓 → ARMED 直接 CANCELLED（非 REJECTED） ----
+
+
+async def _trigger_without_position_gateway(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    account_id: int,
+    owner_id: int,
+    gateway: Any,
+    executor: Any,
+) -> TradeGateway:
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=owner_id,
+        user_id="u",
+        gateway=gateway,
+        executor=executor,
+        reconciled=False,
+        resync_complete=True,
+        active=True,
+    )
+    gateway_obj = TradeGateway([], dry_run=True)
+    gateway_obj._account_environments[account_id] = "SIM"  # noqa: SLF001
+    monkeypatch.setattr(
+        gateway_obj,
+        "_protective_tick",
+        lambda _contract: Tick(
+            symbol="rb",
+            ts=datetime.now(UTC),
+            last_price=Price(Decimal("2990")),
+            volume=Quantity(Decimal("1")),
+        ),
+    )
+    try:
+        await gateway_obj._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway_obj._check_protectives({account_id: session})  # noqa: SLF001
+    finally:
+        gateway_obj._quote_redis.close()
+    return gateway_obj
+
+
+async def _protective_result_audits(db: Database) -> list[dict[str, Any]]:
+    async with db.session() as session:
+        rows = (
+            await session.execute(
+                select(models.AuditLog)
+                .where(models.AuditLog.action == "protective.result")
+                .order_by(models.AuditLog.id)
+            )
+        ).scalars()
+        return [dict(row.detail) for row in rows]
+
+
+async def test_protective_trigger_without_position_cancels_instead_of_rejected(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """手动保护单触价但柜台已 flat：ARMED→CANCELLED，不执行、不写 error。"""
+    monkeypatch.setattr(po_service, "database", db)
+    monkeypatch.setattr(tg_module, "database", db)
+    owner_id, account_id = await _seed_protective(db, quantity="2")
+    executor = FakeExecutor(db=db)
+    gateway_session = _ProtectiveGateway(total="0", today="0")
+
+    await _trigger_without_position_gateway(
+        monkeypatch,
+        account_id=account_id,
+        owner_id=owner_id,
+        gateway=gateway_session,
+        executor=executor,
+    )
+
+    assert executor.calls == []
+    async with db.session() as db_session:
+        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
+    assert row.status == "CANCELLED"
+    assert row.error is None
+    audits = await _protective_result_audits(db)
+    assert audits == [
+        {
+            "protective_id": "po-w1-09",
+            "account_id": account_id,
+            "contract": "rb2701",
+            "position_direction": "LONG",
+            "instance_id": None,
+            "symbol": "rb",
+            "oco_group": None,
+            "kind": "STOP_LOSS",
+            "quantity": "2",
+            "roll_plan_id": None,
+            "before_status": "ARMED",
+            "after_status": "CANCELLED",
+            "reason": po_service.PROTECTIVE_CANCEL_NO_POSITION_REASON,
+        }
+    ]
+
+
+async def test_protective_trigger_without_position_only_cancels_current_row(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """策略 instance 持仓为 0：只取消当前行，同账号其它 ARMED 行保持不动。"""
+    monkeypatch.setattr(po_service, "database", db)
+    monkeypatch.setattr(tg_module, "database", db)
+    owner_id, account_id = await _seed_protective(
+        db, instance_id="inst-flat", protective_id="po-flat"
+    )
+    async with db.session() as session:
+        session.add(
+            models.ProtectiveOrder(
+                protective_id="po-keep",
+                owner_id=owner_id,
+                account_id=account_id,
+                contract="rb2705",
+                symbol="rb",
+                position_direction="LONG",
+                kind="STOP_LOSS",
+                trigger_price=Decimal("2000"),
+                trigger_when="LTE",
+                quantity=Decimal("2"),
+                status="ARMED",
+                created_by="manual",
+            )
+        )
+    executor = FakeExecutor(db=db)
+
+    await _trigger_without_position_gateway(
+        monkeypatch,
+        account_id=account_id,
+        owner_id=owner_id,
+        gateway=_ProtectiveGateway(total="0", today="0"),
+        executor=executor,
+    )
+
+    assert executor.calls == []
+    async with db.session() as db_session:
+        rows = {
+            row.protective_id: row
+            for row in (
+                await db_session.execute(select(models.ProtectiveOrder))
+            ).scalars()
+        }
+    assert rows["po-flat"].status == "CANCELLED"
+    assert rows["po-flat"].error is None
+    assert rows["po-keep"].status == "ARMED"
+    audits = await _protective_result_audits(db)
+    assert [item["protective_id"] for item in audits] == ["po-flat"]
+    assert audits[0]["instance_id"] == "inst-flat"
+    assert audits[0]["after_status"] == "CANCELLED"

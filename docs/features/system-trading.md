@@ -19,7 +19,7 @@
 4. 成交与持仓投影：FillWriter 落库、订单生命周期投影、本地 trades 投影、柜台持仓快照、今昨仓、双向持仓、来源标签。
 5. 对账：`trade:reconcile:<account_id>` 状态、fail-closed 阻断范围、重启同步、查询异常处理。
 6. 日切与结算：`DailyPnl`（21:00 交易日边界）、日终结算快照（15:05 后）、结算单导入/对账（JSON / CTP 文本 / CSV）。
-7. 保护单引擎：服务端校验、触发、OCO、超量截断、无持仓 `REJECTED`、状态机（无 `PAUSED`）、崩溃恢复；移动止损已移除（R-08，改“更新止损价”）。
+7. 保护单引擎：服务端校验、触发、OCO、超量截断、无持仓 `REJECTED`、状态机（无 `PAUSED`）、崩溃恢复、柜台持仓归零统一 sweep（F-10-P1-C）；移动止损已移除（R-08，改“更新止损价”）。
 8. 风控：锁仓检查、平仓前柜台查询、MARKET 追价、幂等键、fail-closed 语义。
 9. 重启恢复：trade_gateway 重启/断线后的订单/成交/持仓补拉、保护单恢复、重启 `CANCELLED` 审计缺口。
 10. 手续费：`commission_source` 现状与 `B-003 EXEMPT` 的限制。
@@ -83,6 +83,21 @@
 - **多账号行情**：`md_gateway` 单进程内按账号建独立 CTP md 会话（独立 `flow_dir`/worker/订阅），容量默认 4，超限 fail-closed；`md:last` 仍 TQ-only，CTP 快照仍按 `account_id + contract` 隔离，不为 retained 新建行情账号。
 - **切换预检**：`switch_preflight` 返回 retained/容量与 `blocked_reason`；服务端复核 owner 与 md 会话容量（超限 409、判定未知 422），禁止用“只知道 target”的低估放行。
 - **状态**：W-MA-A/B/C/D 已提交；W-MA-E 前端 + Vitest + E2E 完成（`accounts_retained`/`accounts_switch_retained` 5 passed，`ecd9e0b`）；W-MA-F SimNow 双账号真实链路待验（B-017），真实券商段 DEFERRED。双账号切换 318↔1458 真实 PASS（`20261118/intraday-accounts`：md 会话建立/退订、1458 CTP tick、行情/持仓按账号隔离）；带仓 retained/保护/减仓/撤单/断线仍待验，见 `backlog.md §1.4`。
+
+### 保护单归零统一 sweep（F-10-P1-C，2026-11-28）
+
+> 以**成功的柜台持仓快照**为权威。成交后即时快照（`_refresh_position_snapshot`，1s 节流）与 60s 周期对账（`_reconcile_session` / 单账号兼容 `_reconcile_once`）拿到快照后，调用 `protective_order_service.cancel_flat_armed_protectives` 统一收敛。人工平仓完成（F-10-P1-A）也复用同一 helper（`target_scopes` 限定 task scope），两套撤销只有一份 SQL/状态机实现；人工路径的 `MANUAL_CLOSE_FLAT` 审计、`manual_close_task_id`、`protective_auto_cancel_*` 契约不变。
+
+- **scope**：`account_id + contract + position_direction`。快照里该 scope 的柜台累计持仓 `> 0` 才算 active；不在 active 的 scope 下所有 `ARMED` 保护单一律置 `CANCELLED`（快照返回空列表 = 整账号 flat，全部撤销候选）。
+- **覆盖全来源**：人工、策略维护（`instance_id` 非空）、保护单触发、外部终端等任何导致归零的来源都按同一 scope 收敛，不按 `instance_id`/`created_by` 过滤。
+- **触发前无持仓**：`_check_protectives` 在 `claim_triggered` 之前用 `_protective_position` 确认 total<=0 时，不进入 claim→execute→`REJECTED`，而是只把当前行 `ARMED→CANCELLED` 并写 `protective.result`（`reason=NO_POSITION_BEFORE_TRIGGER`，不写 `error`、不调交易所撤单、不按账号批量撤其它行）；行状态已变则幂等 no-op。
+- **retained 边界**：retained 账号的外部终端静默平仓不做周期轮询；在重新激活/断线重连时由 `_resync_session → _reconcile_session` sweep 收敛，或该保护单触价时按上一行自动取消。
+- **不撤什么**：实例停止但持仓仍在 → scope 仍 active，不撤；其它账号/其它合约/反方向 scope 不受牵连；`TRIGGERED`/`EXECUTING`/`FILLED`/`CANCELLED`/`REJECTED` 不动。
+- **换月跳过**：scope 命中非终态 `RollPlan`（old/new 合约）、或行 `roll_plan_id` 仍属于非终态计划 → 跳过并记录 skipped（`ROLL_IN_PROGRESS` / `ROLL_ROW`），不撤换月保护单。计划已终态或不存在的残留 `roll_plan_id` 不再永久保护，按 flat scope 正常撤销（终态换月残留行可被 sweep 清理）。
+- **只改 DB**：`ARMED → CANCELLED`、不写 `error`、不调交易所撤单；逐行写 `audit_log(action="protective.auto_cancel")`，detail 含 account/contract/direction/protective_id/instance_id/symbol/oco_group/kind/quantity、`before_status/after_status`、`reason=BROKER_FLAT_CONFIRMED`、`source=FILL_SNAPSHOT|RECONCILE_SNAPSHOT`、`snapshot_at`。0 行不写审计，重复 sweep 幂等不重复审计。
+- **fail-closed**：会话未 ready / 持仓查询失败 / 快照不可用 → 绝不按 flat 处理，保护单保持原状态；sweep 异常只告警，不拖垮成交/对账/保护单，下一轮重试。
+- **新单宽限**：`PROTECTIVE_FLAT_SWEEP_MIN_AGE_SECONDS=30`，`created_at` 晚于 `now-30s` 的 ARMED 与 `created_at` 缺失（fail-closed）一律不撤。成交后 CTP 持仓查询可能尚未反映新开仓，旧 flat 快照不得误撤 FillWriter 刚创建的保护单；宽限对所有来源一致（不按 `instance_id` 区分），下一轮成功快照再判断。
+- 不新增高频 CTP 查询：只用现有成交后快照与周期对账快照；也不做历史孤儿单独清扫批次（新 sweep 首次看到旧 ARMED + 柜台 flat 时按同一逻辑撤销，无需迁移）。
 
 ### 自动移仓（RollPlan，2026-11-21）
 
