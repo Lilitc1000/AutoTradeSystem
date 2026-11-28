@@ -270,6 +270,8 @@ services:
       # 密码来自 .devcontainer/.env（scripts/dev/ensure_env.py 生成）；缺失即报错，防止空密码初始化数据卷
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?缺少 POSTGRES_PASSWORD —— 先运行 python3 scripts/dev/ensure_env.py --env dev}
       POSTGRES_DB: ${POSTGRES_DB:-autotrade}
+    # 新数据卷/云上重建时也强制 CST；不要只依赖 postgresql.auto.conf（卷删除即丢）。
+    command: ["postgres", "-c", "timezone=Asia/Shanghai", "-c", "log_timezone=Asia/Shanghai"]
     ports:
       - "5432:5432"
     volumes:

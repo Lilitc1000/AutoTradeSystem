@@ -85,7 +85,7 @@
 
 ## 部署/更新流程
 
-> **2026-11-28 数据库时区对齐**：`db` 容器 OS 已 `TZ=Asia/Shanghai`，但 PostgreSQL 数据库默认 `timezone` 仍可能是 UTC；已在 `autotrade`/`autotrade_test` 执行 `ALTER DATABASE ... SET timezone='Asia/Shanghai'`。`psql` 新会话应以 `show timezone` 验证；`timestamptz` 仍存绝对时间，代码仍保留 CST 业务边界（不靠 DB 会话时区）。
+> **2026-11-28 数据库时区对齐**：`db` 容器 OS 已 `TZ=Asia/Shanghai`，但 PostgreSQL 数据库默认 `timezone` 仍可能是 UTC；已在 `autotrade`/`autotrade_test` 执行 `ALTER DATABASE ... SET timezone='Asia/Shanghai'`；并按 2026-11-28 追加 `ALTER SYSTEM SET log_timezone='Asia/Shanghai'` + `pg_reload_conf()`，DB 日志新行应为 CST。`compose` 的 `db.command` 已显式加 `-c timezone=Asia/Shanghai -c log_timezone=Asia/Shanghai`，新数据卷/云上重建无需手工重设；`ALTER SYSTEM` 仍会写入 `postgresql.auto.conf`，但卷删除即丢，不能作为唯一来源。`psql` 新会话以 `show timezone` / `show log_timezone` 验证；`timestamptz` 仍存绝对时间，代码仍保留 CST 业务边界（不靠 DB 会话时区）。
 
 - 一次性启动：`python3 scripts/dev/ensure_env.py --env dev && docker compose -f .devcontainer/docker-compose.devcontainer.yml up -d --build`
 - 依赖变更（pyproject.toml）：10 服务共用镜像，必须 rebuild（AGENTS.md 硬性约定#2）：
