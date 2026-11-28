@@ -17,6 +17,7 @@
 
 主层（`data/bars`）与次主连 L7（`data/bars_l7`）都要校验；L7 只检查已存在的
 目录/文件（缺失不报“无数据”，避免 NO_SOURCE 品种误报），消息前缀区分层名。
+L7 **不做价格跳变检查**（次主力连续换约跳空是预期形态）；OHLC/未来日期/间隔缺口照检查。
 
 已知源差异通过 `backend/config/data_quality_exceptions.json` 豁免（默认空列表）：
 每条只能精确命中一个「层 + 品种 + 周期 + 问题类别」（可选 date/match 进一步收窄），
@@ -358,6 +359,10 @@ def _check_gaps(rep: Report, sym: str, iv: str, df: pd.DataFrame, expect: int, *
 
 
 def _check_jumps(rep: Report, sym: str, iv: str, df: pd.DataFrame, *, layer: str = "") -> None:
+    # L7 是次主力连续（KQ.i），换月换约跳空是预期形态，不是数据缺陷——
+    # 整层跳过跳变检查；OHLC/未来日期/间隔缺口等真实检查照常执行。
+    if layer == LAYER_L7:
+        return
     # 日线含换约跳空（不同月份合约价格本就不同）——不参与跳变检查
     if iv == "day" or len(df) < 2 or "close" not in df.columns:
         return

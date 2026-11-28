@@ -521,6 +521,61 @@ class TestJumpTimeSpan:
         assert "价格跳变 >20% 1 处" in rep.issues[0]
 
 
+class TestL7JumpSkip:
+    """L7 是次主力连续：换约跳空是预期形态，整层跳过跳变检查。
+
+    同一个 >20% 跳变在主层必须报、在 L7 不报；L7 的间隔/OHLC 等检查不受影响。
+    """
+
+    @staticmethod
+    def _jump_frame() -> pd.DataFrame:
+        """同一交易时段内 5 根 1m：间隔 2 分钟（报 gap）+ close 100→79（报 jump）。"""
+        return pd.DataFrame(
+            {
+                "ts": pd.to_datetime([f"2026-10-22 09:0{m}" for m in range(0, 10, 2)]),
+                "open": [100.0, 100.0, 100.0, 100.0, 79.0],
+                "high": [101.0, 101.0, 101.0, 101.0, 80.0],
+                "low": [99.0, 99.0, 99.0, 99.0, 78.0],
+                "close": [100.0, 100.0, 100.0, 100.0, 79.0],
+                "volume": [10.0] * 5,
+            }
+        )
+
+    def test_bars_layer_reports_jump(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        df = self._jump_frame()
+        monkeypatch.setattr(verify_data, "INTERVAL_MIN", {"1m": 1})
+        monkeypatch.setattr(verify_data, "load_bars_df", lambda *_a, **_k: df)
+        monkeypatch.setattr(verify_data, "is_trading_day", lambda _day: False)
+        rep = Report()
+
+        verify_data.verify_symbol(
+            "rb", rep, TODAY, check_cross=False, layer=verify_data.LAYER_BARS
+        )
+
+        assert any("bars/1m/rb: 价格跳变 >20% 1 处" in m for m in rep.issues)
+        assert verify_data.KIND_JUMP in {record.kind for record in rep.records}
+
+    def test_l7_layer_skips_jump_but_keeps_other_checks(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        df = self._jump_frame()
+        df.loc[0, "high"] = 90.0  # high<low：L7 的 OHLC 检查不能被跳变豁免连带跳过
+        _write_layer(tmp_path, verify_data.LAYER_L7, "1m", df)
+        monkeypatch.setattr(verify_data, "DATA_ROOT", tmp_path)
+        monkeypatch.setattr(verify_data, "INTERVAL_MIN", {"1m": 1})
+        monkeypatch.setattr(verify_data, "is_trading_day", lambda _day: False)
+        rep = Report()
+
+        verify_data.verify_symbol(
+            "rb", rep, TODAY, check_cross=False, layer=verify_data.LAYER_L7
+        )
+
+        assert not any("价格跳变" in m for m in rep.issues)
+        assert verify_data.KIND_JUMP not in {record.kind for record in rep.records}
+        assert any("bars_l7/1m/rb: 间隔异常" in m for m in rep.issues)
+        assert any("OHLC 异常[high<low]" in m for m in rep.issues)
+
+
 TODAY = "2026-10-22"
 
 
