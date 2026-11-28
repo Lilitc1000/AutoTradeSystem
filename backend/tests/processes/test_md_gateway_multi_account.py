@@ -43,9 +43,10 @@ class _LogRecorder:
 class _SupervisorMd:
     """多会话测试替身：只记录 subscribe/lifecycle，不启动真 worker。"""
 
-    def __init__(self, config: CtpConfig, bus: Any) -> None:
+    def __init__(self, config: CtpConfig, bus: Any, *, ready: bool = True) -> None:
         self.config = config
         self.bus = bus
+        self.ready = ready
         self.subscribed: list[str] = []
         self.calls: list[str] = []
 

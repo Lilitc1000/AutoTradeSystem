@@ -333,9 +333,10 @@ class _SilentBus:
 class _LifecycleMd:
     """只记录 subscribe/pause/resume/stop 的 CtpMarketData 替身（不启动真 worker）。"""
 
-    def __init__(self) -> None:
+    def __init__(self, *, ready: bool = True) -> None:
         self.calls: list[str] = []
         self.subscribed: list[str] = []
+        self.ready = ready
         self.bus = _SilentBus()
 
     @property
@@ -647,3 +648,262 @@ async def test_control_unsubscribe_for_unsubscribed_contract_is_cleaned_locally(
     assert status is not None
     assert status.state.value == "unsubscribed"
     assert "IF2612" not in await registry.want_contracts(_ACCOUNT)
+
+
+# ---------------------------------------------------------------- max_runtime 有效行情时间
+
+
+class _InfoRecorder:
+    def __init__(self) -> None:
+        self.infos: list[str] = []
+
+    def info(self, msg: str, *args: Any, **_kwargs: Any) -> None:
+        self.infos.append(msg % args if args else msg)
+
+    def warning(self, _msg: str, *_args: Any, **_kwargs: Any) -> None:
+        pass
+
+    def error(self, _msg: str, *_args: Any, **_kwargs: Any) -> None:
+        pass
+
+
+class _StepClock:
+    """每次调用返回递增的假时钟（默认每轮 +60s），驱动 active time 累计。"""
+
+    def __init__(self, step: float = 60.0) -> None:
+        self._value = 0.0
+        self._step = step
+        self.calls = 0
+
+    def __call__(self) -> float:
+        current = self._value
+        self._value += self._step
+        self.calls += 1
+        return current
+
+
+def _run_harness(
+    md: _LifecycleMd,
+    *,
+    clock: _StepClock,
+) -> G._MdSessionSupervisor:  # noqa: SLF001 - 被测类
+    supervisor = G._MdSessionSupervisor(  # noqa: SLF001
+        bootstrap_contracts=["rb2701"],
+        max_accounts=1,
+        interval_seconds=60,
+        runtime_provider=None,
+        clock=clock,
+    )
+    supervisor.sessions[_ACCOUNT] = G._MdAccountSession(  # noqa: SLF001
+        account_id=_ACCOUNT,
+        profile=CtpSessionProfile.STANDARD,
+        market_data=md,
+        coordinator=None,
+        contracts=("rb2701",),
+    )
+    return supervisor
+
+
+def test_runtime_state_requires_open_window_and_ready_session() -> None:
+    """active time 判定：窗口打开 + 已启动且 ready，缺一不累计。"""
+    md = _LifecycleMd(ready=True)
+    session = G._MdAccountSession(  # noqa: SLF001
+        account_id=_ACCOUNT,
+        profile=CtpSessionProfile.STANDARD,
+        market_data=md,
+        coordinator=None,
+        contracts=("rb2701",),
+        worker_started=True,
+        last_window_open=True,
+    )
+    supervisor = G._MdSessionSupervisor(runtime_provider=None)  # noqa: SLF001
+    supervisor.sessions[_ACCOUNT] = session
+
+    assert supervisor._runtime_state() == (True, True)  # noqa: SLF001
+
+    session.last_window_open = False
+    assert supervisor._runtime_state() == (False, True)  # noqa: SLF001
+
+    md.ready = False
+    assert supervisor._runtime_state() == (False, False)  # noqa: SLF001
+
+    # fake market_data 没有 ready 属性时按 False，不直接崩溃。
+    session.last_window_open = True
+    del md.ready
+    assert supervisor._runtime_state() == (True, False)  # noqa: SLF001
+
+
+async def test_active_time_does_not_exit_while_window_stays_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """窗口打开且 ready：到阈值只置 restart_due，不立即退出。"""
+    md = _LifecycleMd(ready=True)
+    _patch_run_ctp_harness(monkeypatch, window_open=True)
+    monkeypatch.setenv("CTP_MD_SESSION_GATE", "1")
+    recorder = _InfoRecorder()
+    monkeypatch.setattr(G, "logger", recorder)
+    supervisor = _run_harness(md, clock=_StepClock())
+    sleep = _SleepThenCancel(allowed=2)
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+
+    with pytest.raises(asyncio.CancelledError):
+        await supervisor.run(max_runtime_minutes=1)
+
+    assert sleep.calls == 3  # 到期后仍在循环，靠测试取消才结束
+    assert any("等待全部行情窗口关闭" in message for message in recorder.infos)
+    assert not any("行情窗口已关闭" in message for message in recorder.infos)
+
+
+async def test_active_time_exits_only_after_window_closes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """已到期但窗口仍开不退出；窗口关闭后才退出并打印累计分钟数。"""
+    md = _LifecycleMd(ready=True)
+    windows = [True, True, False]
+    monkeypatch.setattr(G, "_heartbeat", _no_heartbeat)
+    monkeypatch.setattr(G, "_build_coordinator", _no_coordinator)
+    monkeypatch.setattr(
+        G,
+        "in_market_session_window",
+        lambda *_a, **_k: windows.pop(0) if windows else False,
+    )
+    monkeypatch.setenv("CTP_MD_SESSION_GATE", "1")
+    recorder = _InfoRecorder()
+    monkeypatch.setattr(G, "logger", recorder)
+    supervisor = _run_harness(md, clock=_StepClock())
+    monkeypatch.setattr(asyncio, "sleep", _SleepThenCancel(allowed=10))
+
+    await supervisor.run(max_runtime_minutes=1)
+
+    assert any("行情窗口已关闭" in message for message in recorder.infos)
+    assert any("累计有效行情 1.0 分钟" in message for message in recorder.infos)
+
+
+async def test_no_active_time_outside_window_never_exits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """窗口关闭（周末/节假日）：不累计 active time，进程可以一直运行。"""
+    md = _LifecycleMd(ready=True)
+    _patch_run_ctp_harness(monkeypatch, window_open=False)
+    monkeypatch.setenv("CTP_MD_SESSION_GATE", "1")
+    recorder = _InfoRecorder()
+    monkeypatch.setattr(G, "logger", recorder)
+    supervisor = _run_harness(md, clock=_StepClock(step=600))
+    sleep = _SleepThenCancel(allowed=4)
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+
+    with pytest.raises(asyncio.CancelledError):
+        await supervisor.run(max_runtime_minutes=1)
+
+    assert sleep.calls == 5
+    assert not any("主动退出" in message for message in recorder.infos)
+
+
+async def test_no_active_time_when_session_not_ready(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """窗口打开但登录未就绪（节假日 CTP 登录失败）：不计有效行情时间。"""
+    md = _LifecycleMd(ready=False)
+    _patch_run_ctp_harness(monkeypatch, window_open=True)
+    monkeypatch.setenv("CTP_MD_SESSION_GATE", "1")
+    recorder = _InfoRecorder()
+    monkeypatch.setattr(G, "logger", recorder)
+    supervisor = _run_harness(md, clock=_StepClock(step=600))
+    sleep = _SleepThenCancel(allowed=4)
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+
+    with pytest.raises(asyncio.CancelledError):
+        await supervisor.run(max_runtime_minutes=1)
+
+    assert sleep.calls == 5
+    assert not any("主动退出" in message for message in recorder.infos)
+
+
+async def test_zero_max_runtime_never_exits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """max_runtime=0：完全不自动退出（窗口开也不累计/不退出）。"""
+    md = _LifecycleMd(ready=True)
+    _patch_run_ctp_harness(monkeypatch, window_open=True)
+    monkeypatch.setenv("CTP_MD_SESSION_GATE", "1")
+    recorder = _InfoRecorder()
+    monkeypatch.setattr(G, "logger", recorder)
+    supervisor = _run_harness(md, clock=_StepClock(step=600))
+    sleep = _SleepThenCancel(allowed=4)
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+
+    with pytest.raises(asyncio.CancelledError):
+        await supervisor.run(max_runtime_minutes=0)
+
+    assert sleep.calls == 5
+    assert not any("主动退出" in message for message in recorder.infos)
+
+
+async def test_gate_disabled_falls_back_to_wall_clock_exit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CTP_MD_SESSION_GATE=0：无法可靠判断窗口，按 wall-clock 到点退出。"""
+    md = _LifecycleMd(ready=False)
+    _patch_run_ctp_harness(monkeypatch, window_open=False)
+    monkeypatch.setenv("CTP_MD_SESSION_GATE", "0")
+    recorder = _InfoRecorder()
+    monkeypatch.setattr(G, "logger", recorder)
+    supervisor = _run_harness(md, clock=_StepClock())
+
+    await supervisor.run(max_runtime_minutes=1)
+
+    assert any("wall-clock" in message for message in recorder.infos)
+
+
+class _FirstTickPipeline:
+    """bar_pipeline 健康替身：只表达 first_tick_ok / 读取异常。"""
+
+    def __init__(self, *, first_tick_ok: bool, fail: bool = False) -> None:
+        self._first_tick_ok = first_tick_ok
+        self._fail = fail
+
+    def health_payload(self) -> dict[str, Any]:
+        if self._fail:
+            raise RuntimeError("health unavailable")
+        return {"first_tick_ok": self._first_tick_ok}
+
+
+def test_runtime_state_prefers_first_tick_over_login_ready() -> None:
+    """登录 ready 但当前会话未收到 tick：不算有效行情，不累计 active time。"""
+    md = _LifecycleMd(ready=True)
+    session = G._MdAccountSession(  # noqa: SLF001
+        account_id=_ACCOUNT,
+        profile=CtpSessionProfile.STANDARD,
+        market_data=md,
+        coordinator=None,
+        contracts=("rb2701",),
+        worker_started=True,
+        last_window_open=True,
+    )
+    supervisor = G._MdSessionSupervisor(runtime_provider=None)  # noqa: SLF001
+    supervisor.sessions[_ACCOUNT] = session
+
+    # worker 已登录（ready=True）但首 tick 未到：节假日窗口内也不累计。
+    session.coordinator = SimpleNamespace(  # type: ignore[assignment]
+        bar_pipeline=_FirstTickPipeline(first_tick_ok=False)
+    )
+    assert supervisor._runtime_state() == (True, False)  # noqa: SLF001
+
+    # 收到首 tick 后才是有效行情。
+    session.coordinator = SimpleNamespace(  # type: ignore[assignment]
+        bar_pipeline=_FirstTickPipeline(first_tick_ok=True)
+    )
+    assert supervisor._runtime_state() == (True, True)  # noqa: SLF001
+
+    # health_payload 异常按 false，不拖垮主循环。
+    session.coordinator = SimpleNamespace(  # type: ignore[assignment]
+        bar_pipeline=_FirstTickPipeline(first_tick_ok=True, fail=True)
+    )
+    assert supervisor._runtime_state() == (True, False)  # noqa: SLF001
+
+    # worker 未启动时即使首 tick 为真也不算。
+    session.coordinator = SimpleNamespace(  # type: ignore[assignment]
+        bar_pipeline=_FirstTickPipeline(first_tick_ok=True)
+    )
+    session.worker_started = False
+    assert supervisor._runtime_state() == (True, False)  # noqa: SLF001

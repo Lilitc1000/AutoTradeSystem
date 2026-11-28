@@ -464,6 +464,7 @@ class _MdSessionSupervisor:
         config_factory: Callable[[dict[str, Any]], CtpConfig] | None = None,
         risk_sink: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None,
         control_bus: Any | None = None,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         self._bootstrap = tuple(
             normalize_contract(item) for item in bootstrap_contracts if normalize_contract(item)
@@ -476,6 +477,8 @@ class _MdSessionSupervisor:
         self._config_factory = config_factory or self._build_config
         self._risk_sink = risk_sink or self._persist_risk_event
         self._control_bus = control_bus
+        # 可注入时钟（默认事件循环时钟），仅用于单测驱动有效行情时间累计。
+        self._clock = clock
         self._reject_manager: CtpSubscriptionManager | None = None
         self._capacity_logged: set[int] = set()
         self._sessions: dict[int, _MdAccountSession] = {}
@@ -664,6 +667,44 @@ class _MdSessionSupervisor:
         contracts |= set(plan.contracts)
         return contracts, True
 
+    def _runtime_state(self) -> tuple[bool, bool]:
+        """返回 (是否存在打开的行情窗口, 是否存在真正收到行情的会话)。
+
+        ``active time`` 只在“窗口打开且当前会话已收到过行情首 tick”时累计。
+        ``market_data.ready`` 只表示 worker 已登录就绪，不代表已经有行情
+        （节假日 CTP 可能登录成功但无 tick）；因此优先使用
+        ``bar_pipeline.health_payload()["first_tick_ok"]``（会话 down 时该值
+        为 False），只有测试/单账号兼容路径没有 pipeline 时才回退到 ready。
+        始终要求 ``worker_started``，避免未启动会话被算入。
+        """
+        any_window_open = False
+        any_ready_session = False
+        for session in self._sessions.values():
+            if session.last_window_open is True:
+                any_window_open = True
+            if session.worker_started and self._session_has_first_tick(session):
+                any_ready_session = True
+        return any_window_open, any_ready_session
+
+    @staticmethod
+    def _session_has_first_tick(session: _MdAccountSession) -> bool:
+        """当前会话是否已收到行情首 tick；无 bar_pipeline 时回退登录就绪。"""
+        coordinator = session.coordinator
+        pipeline = (
+            getattr(coordinator, "bar_pipeline", None) if coordinator is not None else None
+        )
+        if pipeline is None:
+            return bool(getattr(session.market_data, "ready", False))
+        try:
+            return bool(pipeline.health_payload().get("first_tick_ok", False))
+        except Exception as exc:  # noqa: BLE001 - 健康读取失败不得拖垮主循环
+            logger.warning(
+                "读取行情首 tick 健康失败 account=%s：%s",
+                session.account_id,
+                exc,
+            )
+            return False
+
     async def gate_windows(self) -> None:
         gate_enabled = os.environ.get("CTP_MD_SESSION_GATE", "1") != "0"
         for session in list(self._sessions.values()):
@@ -747,23 +788,63 @@ class _MdSessionSupervisor:
         if self._runtime_provider is not None:
             control_task = asyncio.create_task(self.listen_control(), name="md-control")
         loop = asyncio.get_running_loop()
-        started: float | None = None
+        clock = self._clock or loop.time
+        last_loop_time: float | None = None
+        # 注意：active_seconds 是“有效行情时间”，不是进程 wall-clock。
+        # 只在窗口打开且至少一个会话已收到行情首 tick 时累计；周末/节假日/
+        # 登录成功但无 tick 不累计，因此进程可长期运行而不产生 2 小时空转重启日志。
+        active_seconds = 0.0
+        # 到期后不立即退出：窗口仍开时继续供行情，等全部窗口关闭再主动退出。
+        restart_due = False
         try:
             while True:
                 if self._runtime_provider is not None:
                     await self.sync_once()
                 await self.gate_windows()
-                if started is None:
-                    started = loop.time()
-                if (
-                    max_runtime_minutes > 0
-                    and loop.time() - started >= max_runtime_minutes * 60
-                ):
-                    logger.info(
-                        "到达 max_runtime=%d 分钟，主动退出（守护将重启）",
-                        max_runtime_minutes,
-                    )
-                    return
+                # 与 gate_windows 同步读取，避免运行中切换开关后两处判断不一致。
+                gate_enabled = os.environ.get("CTP_MD_SESSION_GATE", "1") != "0"
+                now = clock()
+                # 第一轮没有上一轮时间，不能把启动前的时长算进 active time。
+                if last_loop_time is not None and max_runtime_minutes > 0:
+                    delta = max(0.0, now - last_loop_time)
+                    if not gate_enabled:
+                        # gate 被显式关闭时无法可靠判断窗口，退化为 wall-clock
+                        # 计时并到点退出，避免永远不退出。
+                        active_seconds += delta
+                    else:
+                        any_window_open, any_ready_session = self._runtime_state()
+                        if any_window_open and any_ready_session:
+                            active_seconds += delta
+                last_loop_time = now
+                if max_runtime_minutes > 0:
+                    limit_seconds = max_runtime_minutes * 60
+                    if not restart_due and active_seconds >= limit_seconds:
+                        restart_due = True
+                        if gate_enabled:
+                            any_window_open, _ = self._runtime_state()
+                            if any_window_open:
+                                logger.info(
+                                    "到达 max_runtime=%d 分钟有效行情时间，"
+                                    "等待全部行情窗口关闭后退出",
+                                    max_runtime_minutes,
+                                )
+                        else:
+                            logger.info(
+                                "到达 max_runtime=%d 分钟（wall-clock，行情门控已关闭），"
+                                "主动退出（守护将重启）",
+                                max_runtime_minutes,
+                            )
+                            return
+                    if restart_due and gate_enabled:
+                        any_window_open, _ = self._runtime_state()
+                        if not any_window_open:
+                            logger.info(
+                                "行情窗口已关闭，累计有效行情 %.1f 分钟"
+                                "（max_runtime=%d），主动退出（守护将重启）",
+                                active_seconds / 60,
+                                max_runtime_minutes,
+                            )
+                            return
                 await asyncio.sleep(self._interval)
         finally:
             if control_task is not None:
