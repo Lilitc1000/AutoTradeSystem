@@ -19,6 +19,7 @@ from sqlalchemy import and_, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...common.errors import ValidationError
+from ...common.settings import settings
 from ...strategy_sdk import (
     SdkPrivateAccessError,
     code_hash,
@@ -62,6 +63,11 @@ from .quota_service import (
     ensure_strategy_create,
     ensure_version_create,
     lock_user_quota,
+)
+from .strategy_dry_run_gate import (
+    StrategyDryRunError,
+    ensure_instance_dry_run,
+    ensure_prepared_dry_run,
 )
 from .strategy_intent_service import (
     CANCEL_INSTANCE_STOPPED,
@@ -860,6 +866,13 @@ async def create_strategy(
             for symbol in prepared.plan["universe"]["symbols"]
         ]
 
+    # 批次2/INV-B2-07：创建写库前执行真实 dry-run；失败不落库。放在事务外，
+    # 避免 20s 沙箱预算期间持有任何 DB 锁。
+    if prepared is not None:
+        await ensure_prepared_dry_run(
+            prepared, initial_capital=settings.initial_capital
+        )
+
     strategy_id = f"stg-{uuid.uuid4().hex[:12]}"
     async with database.session() as session:
         # F-102：admin 虽跳过配额，也必须在同一锁内做重复提交检查，
@@ -1163,6 +1176,11 @@ async def add_version(
         schema, schema_overridden = _reserve_risk_schema(prepared.params_schema)
         version_code = prepared.code
         version_code_hash = prepared.code_hash
+    # 批次2/INV-B2-07：加版本写库前真实 dry-run；失败版本不落库，事务外执行。
+    if prepared is not None:
+        await ensure_prepared_dry_run(
+            prepared, initial_capital=settings.initial_capital
+        )
     async with database.session() as session:
         # F-102：同一策略的版本追加用行锁串行化；并发双击时后到请求
         # 能看到先到请求已提交的最新版本，命中下面的重复窗口后直接复用。
@@ -1471,6 +1489,101 @@ async def list_instances(
         return [_instance_brief(row) for row in rows]
 
 
+@dataclass(frozen=True)
+class _StartDryRunSnapshot:
+    """启动前 dry-run 的只读 preflight 指纹，用于短写事务重检。"""
+
+    version_pk: int
+    account_id: int
+    environment: str
+
+
+async def _preflight_start_dry_run(
+    instance_id: str,
+    *,
+    actor_id: int | None,
+    actor_name: str,
+    is_admin: bool,
+) -> _StartDryRunSnapshot | None:
+    """启动写 ``STARTING`` 前的只读 dry-run preflight（事务外，不持锁）。
+
+    返回 ``None`` 表示“无需 dry-run，交给原写事务按既有逻辑报错/幂等返回”：
+    实例已在线、无权限、LEGACY/版本不匹配、无 active 账号、LIVE 门禁不通过。
+    其余情况必须真实执行 dry-run；失败写审计并抛 ``StrategyDryRunError``，
+    绝不进入写事务。长耗时阶段不持有任何 DB 锁（INV-B2-16）。
+    """
+    async with database.session() as session:
+        try:
+            instance = await _get_instance_row(session, instance_id)
+        except ValidationError:
+            return None
+        try:
+            _ensure_access(instance.owner_id, actor_id, is_admin)
+        except StrategyContractError:
+            return None
+        if instance.status in ACTIVE_STATUSES:
+            return None
+        if instance.strategy_version_pk is None:
+            return None
+        version = await session.get(StrategyVersion, instance.strategy_version_pk)
+        if version is None:
+            return None
+        runtime_kind = str(instance.runtime_kind or "LEGACY").upper()
+        if runtime_kind not in ("IR", "CODE") or strategy_version_run_mode(version) != runtime_kind:
+            return None
+        if instance.owner_id is None:
+            return None
+        owner = await session.get(WebUser, instance.owner_id)
+        if owner is None or owner.status != "active":
+            return None
+        account = await _get_active_account(session, instance.owner_id)
+        if account is None:
+            return None
+        environment = effective_environment(account.environment)
+        if environment == "LIVE":
+            if not is_admin and not bool(owner.live_enabled):
+                return None
+            gate = evaluate_live_account_gate(
+                instance_id=instance_id,
+                instance_owner_id=instance.owner_id,
+                declared_environment=environment,
+                account=account,
+                owner=owner,
+            )
+            if not gate.allowed:
+                return None
+        snapshot = _StartDryRunSnapshot(
+            version_pk=int(instance.strategy_version_pk),
+            account_id=int(account.id),
+            environment=environment,
+        )
+        owner_id = instance.owner_id
+
+    # 事务已提交/关闭；detached ORM 属性已加载（expire_on_commit=False），
+    # 只读组装请求，不触发额外 IO。
+    try:
+        await ensure_instance_dry_run(
+            instance, version, account_id=snapshot.account_id
+        )
+    except StrategyDryRunError as exc:
+        await record_audit(
+            "strategy.start_rejected",
+            actor_name,
+            {
+                "instance_id": instance_id,
+                "owner_id": owner_id,
+                "account_id": snapshot.account_id,
+                "environment": snapshot.environment,
+                "reason_code": exc.code,
+                "reason": exc.message,
+                "gate": "dry_run",
+                "failed_layer": exc.context.get("layer"),
+            },
+        )
+        raise
+    return snapshot
+
+
 async def start_instance(
     instance_id: str,
     *,
@@ -1495,6 +1608,12 @@ async def start_instance(
     B8-A：LEGACY/NULL 实例返回 422 ``LEGACY_STRATEGY_RETIRED``；实例
     ``runtime_kind`` 与绑定版本 kind 不一致返回 422 ``INSTANCE_RUNTIME_MISMATCH``。
     """
+    preflight = await _preflight_start_dry_run(
+        instance_id,
+        actor_id=actor_id,
+        actor_name=actor_name,
+        is_admin=is_admin,
+    )
     async with database.session() as session:
         instance = await _get_instance_row(session, instance_id, for_update=True)
         _ensure_access(instance.owner_id, actor_id, is_admin)
@@ -1541,6 +1660,17 @@ async def start_instance(
             # risk_limits 做一次性补冻结，已有值不重写（INV-R10-2）。
             await ensure_risk_limits_frozen(session, instance)
             return _instance_brief(instance)
+        # dry-run preflight 之后、写 STARTING 之前重检版本快照；若并发切换版本，
+        # 不在长耗时检查与写事务之间启动错误版本（INV-B2-16，可重试）。
+        if preflight is not None and int(instance.strategy_version_pk or 0) != preflight.version_pk:
+            raise StrategyContractError(
+                409,
+                "INSTANCE_CHANGED",
+                "实例绑定的版本已变化，请重试启动",
+                instance_id=instance_id,
+                expected_version_pk=preflight.version_pk,
+                actual_version_pk=instance.strategy_version_pk,
+            )
         # R-10：启动时在**同一事务**读取绑定版本的 params.risk，校验后冻结到
         # strategy_instances.risk_limits；非法/读取失败 → 实例保持 STOPPED。
         if version is None:  # pragma: no cover - 上面的 runtime_kind 门禁已拦截
@@ -1586,6 +1716,15 @@ async def start_instance(
                 },
             )
             raise ValidationError(NO_ACTIVE_ACCOUNT_MESSAGE)
+        if preflight is not None and int(account.id) != preflight.account_id:
+            raise StrategyContractError(
+                409,
+                "INSTANCE_CHANGED",
+                "绑定的交易账号已变化，请重试启动",
+                instance_id=instance_id,
+                expected_account_id=preflight.account_id,
+                actual_account_id=int(account.id),
+            )
         environment = effective_environment(account.environment)
         if environment == "LIVE" and not is_admin and not bool(owner.live_enabled):
             await record_audit(
@@ -3466,6 +3605,44 @@ async def _get_instance_row(
     if row is None:
         raise ValidationError(f"策略实例 {instance_id} 不存在")
     return cast(StrategyInstance, row)
+
+
+async def load_version_snapshot_for_dry_run(
+    strategy_id: str,
+    version: int,
+    *,
+    owner_id: int | None = None,
+    is_admin: bool = True,
+) -> dict[str, Any]:
+    """显式 ``/dry-run`` 读取已保存版本快照（鉴权在 API 侧，worker 不读 DB）。
+
+    不存在与越权统一抛 ``ValidationError``，路由按 404 处理，不泄露存在性。
+    """
+    async with database.session() as session:
+        strategy = await _get_strategy_row(session, strategy_id)
+        _ensure_access(strategy.owner_id, owner_id, is_admin)
+        row = (
+            await session.execute(
+                select(StrategyVersion).where(
+                    StrategyVersion.strategy_pk == strategy.id,
+                    StrategyVersion.version == version,
+                )
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            raise ValidationError(f"策略 {strategy_id} 不存在版本 {version}")
+        return {
+            "kind": row.kind,
+            "plan": row.plan,
+            "ir": row.ir,
+            "source_code": row.code,
+            "code_entrypoints": row.code_entrypoints,
+            "params_schema": row.params_schema,
+            "params": row.params,
+            "plan_hash": row.plan_hash,
+            "compiled_hash": row.compiled_hash,
+            "code_hash": row.code_hash,
+        }
 
 
 def _ensure_access(owner_id: int | None, user_id: int | None, is_admin: bool) -> None:

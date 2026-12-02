@@ -47,6 +47,27 @@ class Settings(BaseSettings):
     redis_url: str = "redis://:autotrade@redis:6379"
     redis_key_prefix: str = "autotrade"
 
+    # 策略 dry-run validation 进程（批次2 B1，设计 §6.2）：
+    # API 只持 ``VALIDATION_REDIS_URL``（validation ACL 用户），为空即 fail-closed
+    # （STRATEGY_DRY_RUN_UNAVAILABLE）；严禁回退到 API 本地执行用户代码。
+    # worker 使用 ``REDIS_URL``（同一 validation 用户），两套变量互不复用避免漂移。
+    validation_redis_url: str = ""
+    validation_request_ttl_seconds: int = 60
+    validation_response_ttl_seconds: int = 90
+    # 队列/并发上限（INV-B2-22）：队列满不无限入队，worker 全局并发默认 2。
+    validation_max_queue: int = 16
+    validation_concurrency: int = 2
+    # API 等待与 worker 执行总预算；worker 另受单事件超时约束。
+    validation_wait_timeout_seconds: float = 20.0
+    validation_total_timeout_seconds: float = 20.0
+    validation_event_timeout_seconds: float = 5.0
+    validation_poll_interval_seconds: float = 0.05
+    # 队列满时短暂等待后仍满即 429，避免把请求无限挂起。
+    validation_busy_wait_seconds: float = 1.0
+    # 请求/响应 JSON 大小上限（源码另受 strategy_dry_run 的 256KiB 约束）。
+    validation_max_request_bytes: int = 512 * 1024
+    validation_max_response_bytes: int = 512 * 1024
+
     # CTP / SimNow（M2-b 联调；凭证走 .env，M3 迁入 settings 页加密存储）
     # SimNow 2025-06 迁址：第一套(仿真) 30011/30001 跟随交易时段（默认）；
     # 7x24 40011/40001 仅 16:00~次日09:00 服务（深夜非交易时段联调用）

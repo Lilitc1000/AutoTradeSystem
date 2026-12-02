@@ -38,13 +38,16 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-# POSTGRES_USER/DB 有默认值；四个密钥类缺失时自动生成
+# POSTGRES_USER/DB 有默认值；密钥类缺失时自动生成
+# REDIS_VALIDATION_PASSWORD 供 strategy_validation worker 的受限 ACL 用户使用
+# （default 用户仍由 REDIS_PASSWORD 持有，API 不变）
 FERNET_KEY_NAME = "SETTINGS_ENCRYPTION_KEY"
 REQUIRED_KEYS: dict[str, str | None] = {
     "POSTGRES_USER": "autotrade",
     "POSTGRES_DB": "autotrade",
     "POSTGRES_PASSWORD": None,
     "REDIS_PASSWORD": None,
+    "REDIS_VALIDATION_PASSWORD": None,
     "JWT_SECRET_KEY": None,
     FERNET_KEY_NAME: None,
 }

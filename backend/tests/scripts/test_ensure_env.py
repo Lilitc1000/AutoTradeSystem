@@ -19,6 +19,7 @@ ALL_KEYS = (
     "POSTGRES_DB",
     "POSTGRES_PASSWORD",
     "REDIS_PASSWORD",
+    "REDIS_VALIDATION_PASSWORD",
     "JWT_SECRET_KEY",
     "SETTINGS_ENCRYPTION_KEY",
 )
@@ -104,6 +105,7 @@ def test_does_not_overwrite_existing_values(tmp_path: Path) -> None:
         "POSTGRES_DB=autotrade\n"
         "POSTGRES_PASSWORD=custom-pg\n"
         "REDIS_PASSWORD=custom-redis\n"
+        "REDIS_VALIDATION_PASSWORD=custom-validation\n"
         "JWT_SECRET_KEY=custom-jwt\n"
         f"SETTINGS_ENCRYPTION_KEY={valid_key}\n"
     )

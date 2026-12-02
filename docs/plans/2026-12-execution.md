@@ -1,8 +1,10 @@
 # 2026-12 执行计划（临时）
 
 > 状态：执行中活文档；**批次 0 DONE（文档落盘）、批次 1 FINAL / PASS(SIM)（2026-12-02，
-> 含尾项：K 线周期共享 / F-116 / F-117 已闭环，证据 §4.10）、下一批 = 批次 2**；
-> 批次边界可更新，**执行中不扩范围**。
+> 含尾项：K 线周期共享 / F-116 / F-117 已闭环，证据 §4.10）、批次 2 DONE / PASS(SIM)
+> （2026-12-03，2-A/2-B/2-C/2-D 全部完成，证据 §5.7；设计页
+> `docs/plans/2026-12-batch2-strategy-editor-design.md` 已标 IMPLEMENTED/PASS(SIM)）、
+> 下一批 = 批次 3**；批次边界可更新，**执行中不扩范围**。
 > 生命周期：全部批次闭环后，由 product 沉淀永久教训到角色卡/`docs/agents/architecture.md`，
 > 删除本文件（git 历史保留）。
 > 真相源：代码与运行行为 > 测试 > 角色卡/本文（AGENTS.md #8）。
@@ -70,12 +72,13 @@
 |---|---|---|---|---|---|
 | 0 | 文档收口：R-26 需求登记与路由定稿、R-09 dry-run 口径、旧入口/测试迁移清单、架构地图确认 | 无 | 需求编号/验收标准未落，后续返工 | 文档一致性检查 | DONE（文档落盘） |
 | 1 | 交易工作台 R-26（`/dashboard` 就地升级、五 Tab、保护单 Tab、删除 `/protective-orders`、后端分页契约） | 0 | 分页契约改动面、K 线抽屉生命周期、旧页测试迁移遗漏 | T1 + r0f + E2E | **FINAL / PASS(SIM)**（含尾项；证据 §4.8 + §4.10） |
-| 2 | 策略编辑器 R-01/03/09（CodeMirror、参数表单、完整方向沙箱 dry-run 分层验收） | 1（已完成；原“1/2 并行”作废，串行执行） | dry-run 副作用/资源/样例覆盖、编辑器回归 | T1 + r0f + E2E + 真实 bwrap + PASS(SIM)（无真实 T3） | **NEXT（下一批）** |
-| 3 | 回测 R-11.9/11.12（多信号周期扫描、报告字段映射） | 2（回测/策略版本契约稳定） | 多周期结果不可复现、报告口径 | T1 + r0f + E2E | 未开始 |
+| 2 | 策略编辑器 R-01/03/09（CodeMirror、参数表单、完整方向沙箱 dry-run 分层验收） | 1（已完成；原“1/2 并行”作废，串行执行） | dry-run 副作用/资源/样例覆盖、编辑器回归 | T1 + r0f + E2E + 真实 bwrap + PASS(SIM)（无真实 T3） | **DONE / PASS(SIM)**（2-A/2-B/2-C/2-D；证据 §5.7） |
+| 3 | 回测 R-11.9/11.12（多信号周期扫描、报告字段映射） | 2（已完成，版本/参数契约稳定） | 多周期结果不可复现、报告口径 | T1 + r0f + E2E | **NEXT（下一批）** |
 | 4 | 保护单 R-08 + R-12 收口（SDK 更新、OCO 表单、拖线单腿；F-116/F-117 已由批次 1 尾项闭环，不再承接） | 1（保护单 Tab 已上线） | 策略维护边界、成组副作用 | T1 + r0f + E2E + PASS(SIM) | 未开始 |
 | 5 | F-80-C 豁免登记 + 收口清理（旧实现/旧测试/文档/架构检查） | 1–4 | 残留假绿、全量回归 | r0（含迁移；需要时单跑 mig，不重复）+ 全量 E2E | 未开始 |
 
-依赖说明：批次 1 已完成并 FINAL（含尾项），批次 2 为下一批、串行执行；3 依赖 2 的版本/参数契约稳定；
+依赖说明：批次 1 已完成并 FINAL（含尾项）；**批次 2 已 DONE / PASS(SIM)（2026-12-03，证据 §5.7），
+批次 3 为下一批**；3 依赖 2 的版本/参数契约稳定（已稳定）；
 4 依赖 1 的保护单 Tab（已上线）；**F-116/F-117 已在批次 1 尾项闭环（§4.10），批次 4 不再承接这两项**；
 5 必须在 1–4 全部完成条件满足后执行。
 
@@ -372,6 +375,12 @@
 状态已在上表标 DONE/CLOSED。剩余的文档状态回写、证据归档与 ui 签收仍由 product/test/ops 负责，
 不改变尾项交付结论。
 
+**批次 2 完成后的交接（2026-12-03）**：批次 2 已 **DONE / PASS(SIM)**（2-A/2-B/2-C/2-D，证据 §5.7），
+下一批为**批次 3（回测 R-11.9/11.12）**。批次 3 只读 §1 + §6 + 本节交接；R-09 dry-run 的部署依赖
+（独立 `strategy_validation` 进程 + 必填 `VALIDATION_REDIS_URL` + validation ACL）已就绪，
+批次 3 不得复用/扩改 dry-run validation 通道。`current.md`/`backlog.md` 的 R-01/R-03/R-09 状态回写
+由 product 负责，不阻塞批次 3 派发。
+
 ### 4.10 批次 1 尾项完成记录与证据（FINAL / PASS(SIM)，2026-12-02）
 
 **范围**：三项尾项均已实现并验证，批次 1 整体标 **FINAL**；不改交易状态机/写事务/隔离模型。
@@ -412,7 +421,9 @@
 
 ---
 
-## 5. 批次 2：策略编辑器 R-01/03/09
+## 5. 批次 2：策略编辑器 R-01/03/09（DONE / PASS(SIM)，2026-12-03）
+
+> §5.1–§5.6 为设计期基线，保留为历史；最终实现、证据与残余项见 §5.7。
 
 **目标**：详情编辑器统一 CodeMirror 6；参数/schema 结构化表单；运行检查；完整方向沙箱 dry-run
 （分层验收）且零交易副作用。
@@ -493,9 +504,88 @@
 - 编辑器/表单/dry-run 实现与测试；**分层 dry-run 证据（最小启动层 + 短样例多品种/多周期模拟层）**；
   零副作用/零网络证据；fail-closed 拒绝启动 LIVE 的负路径证据；旧断言删除记录；ui 签收。
 
+### 5.7 完成记录与证据（DONE / PASS(SIM)，2026-12-03）
+
+**结论**：2-A/2-B/2-C/2-D 全部完成，E12-2-01～12 全部 PASS；按 §0 固定口径记 **PASS(SIM)**
+（SIM/隔离栈，无真实 CTP/实盘 T3，不宣称真实实盘验收）。设计页
+`docs/plans/2026-12-batch2-strategy-editor-design.md` 已标 IMPLEMENTED/PASS(SIM)。
+
+**子批**：2-A 前端编辑器/参数表单 DONE；2-B dry-run 核心 DONE；2-C transport/integration DONE；
+2-D E2E/UI/收口 DONE。
+
+| 证据项 | 结果 | 命令/来源 |
+|---|---|---|
+| 后端门禁 | **PASS，3994 passed** | `bash scripts/agent/test.sh r0f` |
+| 前端类型检查 | **PASS，0 error** | `cd frontend && npx vue-tsc -b` |
+| 前端全量单测 | **PASS，102 files / 1056 tests** | `cd frontend && npx vitest run` |
+| 受影响 E2E | **PASS，7 passed** | `bash scripts/test/run_e2e.sh`（策略编辑器/运行检查/回归 spec） |
+| 真实 API + worker | **PASS** | 真实栈 `/api/strategies/dry-run` 经 `strategy_validation` 返回；`api_dashboard` 无 bwrap 权限仍 PASS |
+| Redis ACL | **PASS** | validation 用户仅 `{prefix}:validation:*` + `{prefix}:proc:strategy_validation:*`，无 `+@all`/`FLUSHALL` |
+| UI 审 | **7 图真实 Chromium 截图复审通过，0 P0/P1** | `backend/data/acceptance/20261202/batch2-strategy-editor/`（7 PNG + README，gitignored） |
+| reviewer | **PASS** | 只审本批 diff，无严重项 |
+
+**实现落位与关键边界**
+
+- **B1 独立 validation 进程**：同镜像、无公开端口、Redis 请求/响应；`api_dashboard` **不**加
+  `SYS_ADMIN`/`seccomp=unconfined`。
+- **复用库的单一实现**：全仓 `run_dry_run` 唯一入口；CODE 复用 `CodeLiveRuntime`（bwrap +
+  `live_sandbox_worker`），IR 复用 `IrLiveRuntime.replay`；bwrap 只经 `sandbox.py`/runtime 构造；
+  `strategy_core.py` 零改动（无 dry-run 命令/分支）。
+- **ACL 边界**：validation 容器只持 validation ACL 用户的 `REDIS_URL`；无 `DATABASE_URL`/`CTP_*`/`TTS_*`，
+  不挂 `env_file`、不依赖 DB/CTP/trade_gateway。
+- **volume 边界**：`strategy_validation`/`strategy_validation_e2e` 只挂
+  `../backend:/workspace/backend`，**不挂仓库根**，容器内无 `/workspace/.devcontainer/.env`。
+- **`VALIDATION_REDIS_URL` 必填 fail-closed**：API 侧为空直接 `STRATEGY_DRY_RUN_UNAVAILABLE`，
+  **不回退 `REDIS_URL`**、不本地执行用户代码；已与代码/ops 统一，覆盖设计页 §6.2 旧“默认回退”表述。
+- **旧入口删除**：`POST /api/strategies/validate` 已删除；前端运行检查只调 `/dry-run`，
+  `rg` 仅剩 `/plan/validate`、`/ir/validate`。
+
+**验收逐条结论**
+
+| 编号 | 结论 | 证据摘要 |
+|---|---|---|
+| E12-2-01 | PASS | 详情/历史版本 `.cm-editor`，无源码 textarea；行号/高亮/只读可切换；UI 01/02/04 + E2E |
+| E12-2-02 | PASS | 四类参数控件、label、字段内联错误、结构化 payload；UI 03 + Vitest |
+| E12-2-03 | PASS | 静态层语法/import/敏感名/入口校验，失败 422 且不落库 |
+| E12-2-04 | PASS | 真实 bwrap worker ready/空/单 bar；无网络/凭证/只读源码/rlimit；零交易表写 |
+| E12-2-05 | PASS | `vue-tsc -b` 0 error；详情/新建/版本/回测回归；旧 textarea 断言删除 |
+| E12-2-06 | PASS(SIM) | `r0f` 3994；受影响 E2E 7；UI 7 图复审；真实栈 API 无 cap、validation 有 cap |
+| E12-2-07 | PASS | 多品种/多周期样例 + fake broker；异常/非法 intent/ownership/风控/超时明确错误；`simulated=true` |
+| E12-2-08 | PASS | dry-run 失败拒绝保存/启动、不写 `STARTING`；sandbox/worker 不可用 503，不父进程兜底 |
+| E12-2-09 | PASS | validation 无 `DATABASE_URL`/CTP 凭证；`run_dry_run` 唯一；`strategy_core.py` diff 为空 |
+| E12-2-10 | PASS | 队列投递/等待/超时/并发/清理/协议版本；Redis 不可用/worker 停止显式 503/504 |
+| E12-2-11 | PASS | 真实 compose 栈：API 容器 bwrap 无权限但 `/dry-run` PASS；validation 容器 bwrap 成功 |
+| E12-2-12 | PASS | `/validate` 前后端/路由/测试删除，无残留调用 |
+
+**残余一般项 / P2（2026-12-03 收口；不阻塞批次 3，不改变代码结论）**
+
+| 项 | 级别 | 收口 | 说明 / 当前行为 |
+|---|---|---|---|
+| B2-UI-01 主操作按钮绿色与旧基线不一致 | P2 | **ACCEPTED（主题口径）** | 用户已定：主操作用主题 primary（当前绿色，成功/主按钮），`--accent` 蓝色用于导航/信息强调；旧「主操作统一蓝色」基线作废，口径见 `docs/agents/ui.md`「已批准设计基线」 |
+| B2-UI-02 折行续行缩进不符合预期 | P2 | **FIXED** | `CodeEditor` 启用 `lineWrapping` + `.cm-line` 悬挂缩进（`padding-left`/`text-indent`）；长行完整可读、续行可辨，不改全局主题 |
+| B2-UI-03 错误位置/重复提示 | P2 | **FIXED** | 运行检查错误按 layer/字段定位；保存/启动门禁错误只由运行检查卡展示，操作卡不再重复同一条 |
+| B2-UI-04 文案“下方”指向不清 | P2 | **FIXED** | 运行检查提示改为明确指向结果面板/动作，去掉含糊的“下方” |
+| B2-UI-05 账号上下文截图差异 | P2 | **FIXED** | UI 审计截图前统一激活 `E2E-W3-A` 账号；仅改测试编排，不改业务断言 |
+| IR 与 CODE 执行路径不同 | 一般项（已知边界） | **ACCEPTED** | CODE 走真实 bwrap，IR 在 validation 父进程 `replay`；响应/文档已标注，不宣称等价 |
+| 队列语义 = Redis List + BRPOP | 一般项 | **DEFERRED** | v1 非 at-least-once；worker 崩溃/请求丢失由 API 504 + TTL 兜底，dry-run 无副作用可安全重试；严格至少一次再评审 Stream |
+| v1 不缓存 dry-run | 一般项 | **DEFERRED** | 每次保存/启动真实执行；靠静态层快速失败 + 20s 总预算 + 并发 2 控制，缓存优化延后 |
+| 基本风控为样例级 | 一般项 | **ACCEPTED** | 样例价格/资金切片估算，`simulated=true`；不等价生产 R-10，生产 R-10 未改 |
+| `strategy_validation` 为新单点 | 一般项（预期） | **ACCEPTED** | 未启动/心跳缺失时保存/启动 fail-closed 503；不为可用性回退 API 执行 |
+| 文档状态回写 | 交接 | **保留** | `current.md`/`backlog.md` 的 R-01/R-03/R-09 由 product 回写；滞后不改变代码结论 |
+
+**E2E 文件拆分（2026-12-03）**：原单体 `frontend/tests/e2e/ui_acceptance_offline.spec.ts` 已删除，
+按业务域拆为 4 个语义 spec——`strategies_ui_management.spec.ts`、`settlements_records_import.spec.ts`、
+`settlements_equity_range.spec.ts`、`protective_order_precision.spec.ts`；登录/激活/截图/清理等编排
+抽到共享 `ui_acceptance_helpers.ts`。拆分不改业务断言；`ui_audit.sh [任务名] [spec ...]` 已支持
+显式传入 spec 列表（默认仍为 `trading_desk_ui_audit.spec.ts`）。
+
+**证据归档**：2-B 核心 `backend/data/acceptance/202612/batch2/`；2-D UI
+`backend/data/acceptance/20261202/batch2-strategy-editor/`；均 gitignored。原始门禁日志由 test/ops
+补登不改变代码结论。
+
 ---
 
-## 6. 批次 3：回测 R-11.9/11.12
+## 6. 批次 3：回测 R-11.9/11.12（NEXT）
 
 **目标**：扫描支持多信号周期 + 单执行周期，候选线性执行、不并行持仓；报告正确映射执行/信号/换月字段。
 

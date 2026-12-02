@@ -25,7 +25,7 @@ COMPOSE=(docker compose -f "$ROOT/.devcontainer/docker-compose.devcontainer.yml"
 E2E_DB="autotrade_test"
 E2E_REDIS_PREFIX="autotrade_e2e"
 E2E_BASE_URL_EXPECTED="http://frontend_e2e:8673"
-E2E_SERVICES=(api_e2e api_dashboard_e2e frontend_e2e backtest_worker_e2e)
+E2E_SERVICES=(api_e2e api_dashboard_e2e frontend_e2e backtest_worker_e2e strategy_validation_e2e)
 
 # ---- 防误连生产（1）：显式传入的 BASE_URL / DB 授权必须与隔离目标一致 ----
 if [ -n "${E2E_BASE_URL:-}" ] && [ "$E2E_BASE_URL" != "$E2E_BASE_URL_EXPECTED" ]; then
@@ -167,6 +167,23 @@ print(urllib.parse.urlsplit(os.environ["DATABASE_URL"]).path.lstrip("/") or "")
     fi
 }
 
+# validation worker 不持有 DB：只校验隔离前缀，并断言没有注入 DATABASE_URL/CTP 凭证。
+assert_validation_worker() {
+    local service="$1"
+    local prefix db_url
+    prefix="$("${COMPOSE[@]}" exec -T "$service" printenv REDIS_KEY_PREFIX)"
+    if [ "$prefix" != "$E2E_REDIS_PREFIX" ]; then
+        echo "$service 的 REDIS_KEY_PREFIX 为 $prefix，不是 $E2E_REDIS_PREFIX，拒绝运行" >&2
+        exit 1
+    fi
+    if db_url="$("${COMPOSE[@]}" exec -T "$service" printenv DATABASE_URL 2>/dev/null)"; then
+        if [ -n "$db_url" ]; then
+            echo "$service 注入了 DATABASE_URL，违反 validation 无 DB 凭证边界，拒绝运行" >&2
+            exit 1
+        fi
+    fi
+}
+
 "${COMPOSE[@]}" up -d api_e2e
 STACK_STARTED=1
 assert_data_plane api_e2e
@@ -188,13 +205,17 @@ echo "对 $E2E_DB 执行 alembic upgrade head ..."
     api_e2e \
     bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_cost_history.py'
 
-# ---- 启动隔离 API/前端/回测执行器（迁移后再起 worker，避免启动扫描打未建表的库）----
-"${COMPOSE[@]}" up -d api_dashboard_e2e frontend_e2e backtest_worker_e2e
+# ---- 启动隔离 API/前端/回测执行器/validation worker（迁移后再起 worker，避免启动扫描打未建表的库）----
+"${COMPOSE[@]}" up -d api_dashboard_e2e frontend_e2e backtest_worker_e2e strategy_validation_e2e
 assert_data_plane api_dashboard_e2e
 echo "api_dashboard_e2e 已校验：DB=$E2E_DB Redis前缀=$E2E_REDIS_PREFIX"
 # backtest_worker_e2e 只消费 autotrade_e2e 前缀的队列；不起则回测任务永久 PENDING。
 assert_data_plane backtest_worker_e2e
 echo "backtest_worker_e2e 已校验：DB=$E2E_DB Redis前缀=$E2E_REDIS_PREFIX"
+# strategy_validation_e2e 不持 DB/CTP；只消费 autotrade_e2e 前缀的 validation 队列。
+# 不起则保存/启动 dry-run 门禁会 503。
+assert_validation_worker strategy_validation_e2e
+echo "strategy_validation_e2e 已校验：Redis前缀=$E2E_REDIS_PREFIX（无 DB）"
 
 wait_until() {
     local label="$1" attempts="$2"
@@ -226,8 +247,24 @@ raise SystemExit(0 if resp.status == 200 else 1)
 '
 }
 
+validation_worker_ready() {
+    "${COMPOSE[@]}" exec -T api_e2e python3 -c '
+import os
+import redis
+url = os.environ["REDIS_URL"]
+prefix = os.environ["REDIS_KEY_PREFIX"]
+client = redis.Redis.from_url(url, decode_responses=True)
+try:
+    raise SystemExit(0 if client.exists(f"{prefix}:proc:strategy_validation:hb") else 1)
+finally:
+    client.close()
+'
+}
+
 wait_until "api_dashboard_e2e /healthz（db+redis）" 90 api_ready
 wait_until "frontend_e2e :8673" 90 frontend_ready
+# dry-run 门禁在投递前检查 worker 心跳；心跳未就绪时保存/启动会 503。
+wait_until "strategy_validation_e2e 心跳" 60 validation_worker_ready
 
 # ---- 播种（api_e2e 容器，显式授权 autotrade_test）----
 if [ "$GENERATED_USER" = "1" ]; then

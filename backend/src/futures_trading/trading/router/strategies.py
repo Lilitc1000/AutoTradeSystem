@@ -14,9 +14,14 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from ...common.errors import ValidationError
-from ...strategy_sdk import code_hash, validate_strategy_code
 from ..application.default_strategies import list_template_payloads
 from ..application.margin_risk import RiskConfigError
+from ..application.strategy_dry_run_gate import (
+    StrategyDryRunError,
+    execute_dry_run,
+    input_from_draft,
+    input_from_version_snapshot,
+)
 from ..application.strategy_ir_validate import (
     expand_ir_payload,
     validate_ir_payload,
@@ -36,6 +41,8 @@ from ..application.strategy_service import (
     list_instances,
     list_logs,
     list_strategies,
+    load_version_snapshot_for_dry_run,
+    normalize_strategy_mode,
     owner_exists,
     record_audit,
     start_instance,
@@ -89,8 +96,22 @@ class VersionSwitch(BaseModel):
     version: int = Field(ge=1)
 
 
-class CodeValidate(BaseModel):
-    code: str = Field(min_length=1)
+class DryRunRequest(BaseModel):
+    """显式 ``POST /api/strategies/dry-run``：已保存版本与草稿二选一。"""
+
+    # 已保存版本：两者必须同时提供；服务端按 owner/admin 鉴权读取快照。
+    strategy_id: str | None = Field(default=None, max_length=64)
+    version: int | None = Field(default=None, ge=1)
+    # 草稿：mode 必填，其余按 IR/CODE 契约提交；不落库。
+    mode: str | None = Field(default=None, max_length=32)
+    plan: dict[str, Any] | None = None
+    ir: dict[str, Any] | None = None
+    source_code: str | None = None
+    code: str | dict[str, Any] | None = None
+    params_schema: dict[str, Any] | None = None
+    params: dict[str, Any] | None = None
+    runtime_config: dict[str, Any] | None = None
+    sample_profile: str = Field(default="default", max_length=16)
 
 
 class InstanceCreate(BaseModel):
@@ -155,18 +176,92 @@ def _contract_error(exc: StrategyContractError) -> HTTPException:
     return _error(exc.status_code, exc.code, exc.message, **exc.context)
 
 
+def _dry_run_error(exc: StrategyDryRunError) -> HTTPException:
+    """dry-run 失败/不可用/超时 → 统一错误体（413/429/503/504/422）。"""
+    return _error(exc.status_code, exc.code, exc.message, **exc.context)
+
+
 def _not_found() -> HTTPException:
     """不存在与越权统一 404（不泄露资源存在性）。"""
     return _error(404, "STRATEGY_NOT_FOUND", "策略不存在或无权访问")
 
 
-@router.post("/validate")
-async def validate_code(payload: CodeValidate) -> dict[str, Any]:
+@router.post("/dry-run")
+async def dry_run(payload: DryRunRequest, user: CurrentUser) -> dict[str, Any]:
+    """显式运行检查：已保存版本或草稿二选一，投递给 strategy_validation worker。
+
+    API 只做鉴权/快照读取/投递/等待/错误映射，不执行用户代码、不加沙箱权限。
+    """
+    saved = payload.strategy_id is not None or payload.version is not None
+    if payload.sample_profile not in ("default", "minimal"):
+        raise _error(
+            422,
+            "DRY_RUN_INPUT_INVALID",
+            "sample_profile 只允许 default 或 minimal",
+            path="/sample_profile",
+        )
+    has_draft = any(
+        value is not None
+        for value in (
+            payload.mode,
+            payload.plan,
+            payload.ir,
+            payload.source_code,
+            payload.code,
+            payload.params_schema,
+            payload.params,
+            payload.runtime_config,
+        )
+    )
+    if saved and has_draft:
+        raise _error(
+            422,
+            "DRY_RUN_INPUT_CONFLICT",
+            "strategy_id/version 与草稿字段不能同时提交",
+        )
+    if saved and (payload.strategy_id is None or payload.version is None):
+        raise _error(
+            422,
+            "DRY_RUN_INPUT_CONFLICT",
+            "已保存版本必须同时提供 strategy_id 与 version",
+        )
     try:
-        validate_strategy_code(payload.code)
+        if saved:
+            snapshot = await load_version_snapshot_for_dry_run(
+                str(payload.strategy_id),
+                int(payload.version or 0),
+                owner_id=user.id,
+                is_admin=_admin(user),
+            )
+            dry_input = input_from_version_snapshot(
+                snapshot, sample_profile=payload.sample_profile
+            )
+        else:
+            mode = normalize_strategy_mode(payload.mode)
+            if mode not in ("IR", "CODE"):
+                raise _error(
+                    422,
+                    "DRY_RUN_INPUT_INVALID",
+                    "草稿必须提供 mode=IR 或 mode=CODE",
+                )
+            dry_input = input_from_draft(
+                mode=mode,
+                plan=payload.plan,
+                ir=payload.ir,
+                source_code=payload.source_code,
+                code=payload.code,
+                params_schema=payload.params_schema,
+                params=payload.params,
+                runtime_config=payload.runtime_config,
+                sample_profile=payload.sample_profile,
+            )
+        return await execute_dry_run(dry_input)
+    except StrategyDryRunError as exc:
+        raise _dry_run_error(exc) from exc
+    except StrategyContractError as exc:
+        raise _contract_error(exc) from exc
     except ValidationError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return {"ok": True, "code_hash": code_hash(payload.code)}
+        raise _not_found() from exc
 
 
 @router.post("")
@@ -193,6 +288,8 @@ async def create(payload: StrategyCreate, user: CurrentUser) -> dict[str, Any]:
         raise _contract_violation(exc) from exc
     except RiskConfigError as exc:
         raise _error(422, exc.code, exc.message, **exc.context) from exc
+    except StrategyDryRunError as exc:
+        raise _dry_run_error(exc) from exc
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     await record_audit(
@@ -242,6 +339,8 @@ async def start(instance_id: str, user: CurrentUser) -> dict[str, Any]:
             actor_name=user.username,
             is_admin=_admin(user),
         )
+    except StrategyDryRunError as exc:
+        raise _dry_run_error(exc) from exc
     except StrategyContractError as exc:
         raise _contract_error(exc) from exc
     except ValidationError as exc:
@@ -432,6 +531,8 @@ async def new_version(
         raise _contract_violation(exc) from exc
     except RiskConfigError as exc:
         raise _error(422, exc.code, exc.message, **exc.context) from exc
+    except StrategyDryRunError as exc:
+        raise _dry_run_error(exc) from exc
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     await record_audit(

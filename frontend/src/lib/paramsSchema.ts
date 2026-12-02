@@ -150,37 +150,46 @@ export function buildParamValues(
   return out;
 }
 
+/** 字段级校验（R-03）：返回该字段第一条中文错误；null = 通过。
+ *  详情页用它把错误就近渲染到字段下方，保存时再汇总阻断。 */
+export function validateParamField(field: ParamField, value: unknown): string | null {
+  if (field.type === "int" || field.type === "float") {
+    if (value === null || value === undefined || value === "") {
+      return `请填写「${field.label}」`;
+    }
+    const number = _number(value);
+    if (number === null) return `「${field.label}」必须是数字`;
+    if (field.type === "int" && !Number.isInteger(number)) {
+      return `「${field.label}」必须是整数`;
+    }
+    if (field.min !== null && number < field.min) {
+      return `「${field.label}」不能小于 ${field.min}`;
+    }
+    if (field.max !== null && number > field.max) {
+      return `「${field.label}」不能大于 ${field.max}`;
+    }
+    return null;
+  }
+  if (field.type === "bool") {
+    return typeof value === "boolean" ? null : `「${field.label}」必须是开/关`;
+  }
+  if (field.type === "enum") {
+    if (field.options.length > 0 && !field.options.some((option) => option.value === value)) {
+      return `「${field.label}」取值不在可选范围`;
+    }
+    return null;
+  }
+  return typeof value === "string" && value.trim() !== "" ? null : `请填写「${field.label}」`;
+}
+
 /** 表单级校验（返回第一条中文错误；null = 通过）。 */
 export function validateParamValues(
   fields: ParamField[],
   values: Record<string, unknown>,
 ): string | null {
   for (const field of fields) {
-    const value = values[field.key];
-    if (field.type === "int" || field.type === "float") {
-      if (value === null || value === undefined || value === "") {
-        return `请填写「${field.label}」`;
-      }
-      const number = _number(value);
-      if (number === null) return `「${field.label}」必须是数字`;
-      if (field.type === "int" && !Number.isInteger(number)) {
-        return `「${field.label}」必须是整数`;
-      }
-      if (field.min !== null && number < field.min) {
-        return `「${field.label}」不能小于 ${field.min}`;
-      }
-      if (field.max !== null && number > field.max) {
-        return `「${field.label}」不能大于 ${field.max}`;
-      }
-    } else if (field.type === "bool") {
-      if (typeof value !== "boolean") return `「${field.label}」必须是开/关`;
-    } else if (field.type === "enum") {
-      if (field.options.length > 0 && !field.options.some((option) => option.value === value)) {
-        return `「${field.label}」取值不在可选范围`;
-      }
-    } else if (typeof value !== "string" || value.trim() === "") {
-      return `请填写「${field.label}」`;
-    }
+    const message = validateParamField(field, values[field.key]);
+    if (message) return message;
   }
   return null;
 }

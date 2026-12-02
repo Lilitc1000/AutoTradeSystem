@@ -25,7 +25,12 @@ case "$*" in
     *" ps -q app")
         printf 'fake-app-id\\n'
         ;;
-    # run_e2e.sh 通过容器内 python 解析 DATABASE_URL，只输出库名
+    # validation worker 不持 DB：printenv DATABASE_URL 必须无输出且非零退出，
+    # 以保持 run_e2e.sh “validation 无 DB 凭证”的生产断言。
+    *"strategy_validation_e2e printenv DATABASE_URL"*)
+        exit 1
+        ;;
+    # 数据面服务通过容器内 python 解析 DATABASE_URL，只输出库名
     *"exec -T"*"DATABASE_URL"*)
         printf '%s\\n' "${FAKE_DB_NAME:-autotrade_test}"
         ;;

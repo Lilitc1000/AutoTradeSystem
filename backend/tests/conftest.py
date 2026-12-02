@@ -29,6 +29,35 @@ START = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
 
 
 @pytest.fixture(autouse=True)
+def _strategy_dry_run_gate_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    """默认把 dry-run 门禁注入 PASS fake（设计 §10 测试接缝）。
+
+    保存/启动在 2-C 起会调用 strategy_validation；单测没有真实 worker 时
+    不得因此 503。需要验证失败/不可用/超时语义的用例应显式传入 client，
+    或覆盖本 fixture 的默认工厂。
+    """
+
+    from futures_trading.trading.application import strategy_dry_run_gate as gate
+
+    class _PassClient:
+        async def submit(self, _request: object) -> dict[str, object]:
+            return {
+                "ok": True,
+                "verdict": "PASS",
+                "code": None,
+                "message": "",
+                "layers": {},
+                "actions": [],
+                "logs": [],
+                "errors": [],
+                "duration_ms": 0,
+                "sample": None,
+            }
+
+    monkeypatch.setattr(gate, "default_validation_client", lambda: _PassClient())
+
+
+@pytest.fixture(autouse=True)
 def _restore_root_logging() -> Iterator[None]:
     """保存/恢复 root logger 状态，防止用例间日志配置串味。
 

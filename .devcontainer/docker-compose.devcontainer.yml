@@ -221,6 +221,44 @@ services:
       - "-m"
       - "futures_trading.processes.backtest_worker"
 
+  strategy_validation:
+    image: devcontainer-app:latest
+    # 策略 dry-run 独立验证进程（批次2 B1）：仅消费 Redis 验证队列，不持 DB/CTP。
+    # bwrap 需要创建命名空间；用户代码仍在同一套 SandboxProcess 内降 uid 1000。
+    mem_limit: ${STRATEGY_VALIDATION_MEM:-4g}
+    cpus: ${STRATEGY_VALIDATION_CPUS:-4}
+    pids_limit: 8192
+    logging: *default-logging
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    # 刻意不挂 env_file：禁止注入 DATABASE_URL/CTP_*/TTS_* 等业务凭证。
+    environment:
+      - TZ=Asia/Shanghai
+      - PYTHONPYCACHEPREFIX=/tmp/pycache
+      - PYTHONPATH=src
+      - REDIS_KEY_PREFIX=autotrade
+      # 只允许 autotrade:validation:* 与 autotrade:proc:strategy_validation:* 的 ACL 用户。
+      - REDIS_URL=redis://validation:${REDIS_VALIDATION_PASSWORD}@redis:6379/0
+    working_dir: /workspace/backend
+    # 安全边界：只挂 backend 子目录，不挂仓库根。settings.py 会沿路径回溯到
+    # /workspace/.devcontainer/.env；挂仓库根会让 validation 容器读到 JWT/加密密钥/
+    # Redis 默认密码，绕过 ACL。backend/src + backend/data 已足够（沙箱源码
+    # SANDBOX_SOURCE=backend/src，样例数据在进程内构造）。
+    volumes:
+      - ../backend:/workspace/backend:delegated
+    user: "0:0"
+    cap_add:
+      - SYS_ADMIN
+    security_opt:
+      - seccomp=unconfined
+    command:
+      - "python3"
+      - "-u"
+      - "-m"
+      - "futures_trading.processes.strategy_validation"
+
   strategy_core:
     image: devcontainer-app:latest
     # 聚合资源上限：沙箱里跑的是用户上传的代码，RLIMIT_AS/CPU 是**每进程**的，
@@ -289,11 +327,17 @@ services:
     environment:
       - TZ=Asia/Shanghai
       - PYTHONPYCACHEPREFIX=/tmp/pycache
+      - REDIS_PASSWORD=${REDIS_PASSWORD:?缺少 REDIS_PASSWORD —— 先运行 python3 scripts/dev/ensure_env.py --env dev}
+      - REDIS_VALIDATION_PASSWORD=${REDIS_VALIDATION_PASSWORD:?缺少 REDIS_VALIDATION_PASSWORD —— 先运行 python3 scripts/dev/ensure_env.py --env dev}
     ports:
       - "6379:6379"
-    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?缺少 REDIS_PASSWORD —— 先运行 python3 scripts/dev/ensure_env.py --env dev}", "--appendonly", "no", "--save", ""]
+    # 包装脚本用环境变量生成容器内 ACL（default=原密码，validation=受限用户），
+    # 再 exec redis-server --aclfile；appendonly/save 仍由 command 透传保持现状。
+    entrypoint: ["/bin/sh", "/usr/local/bin/redis_acl_entrypoint.sh"]
+    command: ["--appendonly", "no", "--save", ""]
     volumes:
       - redis_data:/data
+      - ../scripts/dev/redis_acl_entrypoint.sh:/usr/local/bin/redis_acl_entrypoint.sh:ro
     healthcheck:
       test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
       interval: 10s
@@ -318,6 +362,10 @@ services:
       # .env 无 DATABASE_URL（app 容器由 devcontainer 注入）——此处显式构造
       - DATABASE_URL=postgresql+asyncpg://autotrade:${POSTGRES_PASSWORD}@db:5432/autotrade
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
+      # 批次2 B1：dry-run 只投递给 strategy_validation，API 不加 SYS_ADMIN/seccomp。
+      - VALIDATION_REDIS_URL=redis://validation:${REDIS_VALIDATION_PASSWORD}@redis:6379/0
+      - VALIDATION_TOTAL_TIMEOUT_SECONDS=20
+      - VALIDATION_WAIT_TIMEOUT_SECONDS=20
     working_dir: /workspace/backend
     volumes:
       - ..:/workspace:delegated
@@ -380,6 +428,11 @@ services:
       - MD_MAX_ACCOUNTS=7
       # 仅账号凭证加密所需，不注入 TQ/CTP/Admin 等无关凭据。
       - SETTINGS_ENCRYPTION_KEY=${SETTINGS_ENCRYPTION_KEY:-}
+      # 批次2 B1：dry-run 经 validation ACL 用户投递给 strategy_validation_e2e；
+      # 不加 cap/SYS_ADMIN——API 只排队，用户代码只在 validation 容器执行。
+      - VALIDATION_REDIS_URL=redis://validation:${REDIS_VALIDATION_PASSWORD}@redis:6379/0
+      - VALIDATION_TOTAL_TIMEOUT_SECONDS=20
+      - VALIDATION_WAIT_TIMEOUT_SECONDS=20
     working_dir: /workspace/backend
     volumes:
       - ..:/workspace:delegated
@@ -476,6 +529,42 @@ services:
       - "python3"
       - "-m"
       - "futures_trading.processes.backtest_worker"
+
+  strategy_validation_e2e:
+    # E2E 隔离栈的策略 dry-run worker（批次2 2-D）：与生产 strategy_validation 同镜像/同 cap，
+    # 但使用 autotrade_e2e 前缀与 validation ACL 用户，只消费隔离队列，不碰生产 key。
+    # 刻意不挂 env_file、不注入 DATABASE_URL/CTP_*；无公开端口。
+    image: devcontainer-app:latest
+    mem_limit: ${STRATEGY_VALIDATION_E2E_MEM:-4g}
+    cpus: ${STRATEGY_VALIDATION_E2E_CPUS:-4}
+    pids_limit: 8192
+    logging: *default-logging
+    profiles: ["e2e"]
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      - TZ=Asia/Shanghai
+      - PYTHONPYCACHEPREFIX=/tmp/pycache
+      - PYTHONPATH=src
+      - REDIS_KEY_PREFIX=autotrade_e2e
+      # 仅允许 autotrade_e2e:validation:* / autotrade_e2e:proc:strategy_validation:* 的 ACL 用户。
+      - REDIS_URL=redis://validation:${REDIS_VALIDATION_PASSWORD}@redis:6379/0
+    working_dir: /workspace/backend
+    # 安全边界：同生产 validation，只挂 backend，不挂仓库根（避免读到
+    # /workspace/.devcontainer/.env 的 JWT/加密密钥/Redis 密码）。
+    volumes:
+      - ../backend:/workspace/backend:delegated
+    user: "0:0"
+    cap_add:
+      - SYS_ADMIN
+    security_opt:
+      - seccomp=unconfined
+    command:
+      - "python3"
+      - "-u"
+      - "-m"
+      - "futures_trading.processes.strategy_validation"
 
   e2e:
     # 容器侧前端 E2E（profile 隔离，不常驻）：

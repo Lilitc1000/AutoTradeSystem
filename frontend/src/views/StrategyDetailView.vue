@@ -19,29 +19,31 @@ import {
   NForm,
   NFormItem,
   NInput,
-  NInputNumber,
   NModal,
   NSelect,
   NSpace,
   NSpin,
-  NSwitch,
   NTabPane,
   NTabs,
   NTag,
   useMessage,
-  type SelectOption,
 } from "naive-ui";
 import {
   StrategyApiError,
   strategiesApi,
+  type DryRunErrorItem,
   type StrategyDetail,
+  type StrategyDryRunDraftInput,
   type StrategyInstance,
   type StrategyLogItem,
   type StrategyVersion,
+  type StrategyVersionPayload,
 } from "../api/strategies";
 import RiskLimitForm from "../components/RiskLimitForm.vue";
 import InstanceStatePanel from "../components/InstanceStatePanel.vue";
 import RollPlanTag from "../components/RollPlanTag.vue";
+import CodeEditor from "../components/CodeEditor.vue";
+import StrategyParamForm from "../components/StrategyParamForm.vue";
 import { ApiAbortError } from "../api/client";
 import { backtestApi, type BacktestRunSummary } from "../api/backtest";
 import {
@@ -58,12 +60,22 @@ import { backtestStatusLabel } from "../lib/status_text";
 import { boundAccountDisplay } from "../lib/strategyBinding";
 import { humanizePendingText, strategyInstanceStatusLabel } from "../lib/status_text";
 import { errorText } from "../lib/errors";
+import { buildParamFields, validateParamField } from "../lib/paramsSchema";
 import {
-  buildParamFields,
-  buildParamValues,
-  validateParamValues,
-  type ParamField,
-} from "../lib/paramsSchema";
+  actionLabel,
+  actionStatusLabel,
+  dryRunErrorInfo,
+  dryRunErrorsNextStep,
+  isDryRunFailure,
+  layerLabel,
+  layerStateText,
+  operationErrorMessage,
+  reportFromResponse,
+  sampleText,
+  verdictLabel,
+  verdictTagType,
+  type DryRunReport,
+} from "../lib/strategy_dry_run";
 import {
   riskConfigErrorText,
   riskFormFromLimits,
@@ -103,14 +115,20 @@ const editorTab = ref<"rules" | "params" | "code" | "monitor" | "backtest">("rul
 
 const editor = reactive({
   code: "",
-  schemaText: "{}",
   changelog: "",
   paramValues: {} as Record<string, unknown>,
 });
 const riskForm = ref<RiskFormValue>(riskFormFromParams(null));
 const formError = ref<string | null>(null);
 const riskError = ref<string | null>(null);
-const checkResult = ref<{ ok: boolean; text: string } | null>(null);
+/** 运行检查（R-09）：结果面板与错误状态；请求中 busy='check'，可主动取消。 */
+const dryRunReport = ref<DryRunReport | null>(null);
+const dryRunErrorText = ref<string | null>(null);
+const dryRunHint = ref<string | null>(null);
+let _dryRunController: AbortController | null = null;
+/** 运行检查请求代次：切换策略/版本、重载编辑器、刷新详情和卸载时递增，
+ *  旧请求迟到时不得写回 dryRunReport/error/hint/busy（reviewer：在途响应覆盖新页面）。 */
+let _dryRunEpoch = 0;
 const actionError = ref<string | null>(null);
 const instanceError = ref<string | null>(null);
 const logsError = ref<string | null>(null);
@@ -268,40 +286,66 @@ function backtestTime(value: string | null | undefined): string {
 
 /* ---------------- 编辑态 ---------------- */
 
-const schemaParsed = computed<{
-  schema: Record<string, unknown>;
-  error: string | null;
-}>(() => {
-  try {
-    const value = JSON.parse(editor.schemaText) as unknown;
-    if (!value || typeof value !== "object" || Array.isArray(value)) {
-      return { schema: {}, error: "参数 schema 必须是 JSON 对象" };
+/** 版本 schema 只读对象（R-03）：不再经过 `schemaText` JSON 字符串解析，
+ *  结构化对象直接驱动参数表单与保存 payload；页面上没有 schema JSON 编辑入口。 */
+const schemaObject = computed<Record<string, unknown>>(
+  () => selected.value?.params_schema ?? {},
+);
+const paramFields = computed(() => buildParamFields(schemaObject.value));
+
+/** 表单值 = 版本 params 基底 + 用户编辑覆盖（含 schema 默认值）。
+ *  不能复用 `buildParamValues`：它把空字符串当成“未填”回退基值，用户清空文本后
+ *  无法看到空值/内联错误；提交值与显示值必须一致。 */
+const paramFormValues = computed<Record<string, unknown>>(() => {
+  const out: Record<string, unknown> = { ...(selected.value?.params ?? {}) };
+  for (const field of paramFields.value) {
+    if (Object.prototype.hasOwnProperty.call(editor.paramValues, field.key)) {
+      out[field.key] = editor.paramValues[field.key];
+    } else if (out[field.key] === undefined && field.defaultValue !== undefined) {
+      out[field.key] = field.defaultValue;
     }
-    return { schema: value as Record<string, unknown>, error: null };
-  } catch (e) {
-    return {
-      schema: {},
-      error: `参数 schema 解析失败：${e instanceof Error ? e.message : String(e)}`,
-    };
   }
+  return out;
 });
-const paramFields = computed(() => buildParamFields(schemaParsed.value.schema));
+
+/** 字段级内联错误；只有用户改过该字段或尝试保存后才展示，避免初始全红。 */
+const paramTouched = ref<Set<string>>(new Set());
+const paramSubmitAttempted = ref(false);
+const paramAllErrors = computed<Record<string, string>>(() => {
+  const out: Record<string, string> = {};
+  for (const field of paramFields.value) {
+    const message = validateParamField(field, paramFormValues.value[field.key]);
+    if (message) out[field.key] = message;
+  }
+  return out;
+});
+const paramVisibleErrors = computed<Record<string, string | null>>(() => {
+  const out: Record<string, string | null> = {};
+  for (const [key, message] of Object.entries(paramAllErrors.value)) {
+    if (paramSubmitAttempted.value || paramTouched.value.has(key)) out[key] = message;
+  }
+  return out;
+});
 
 function loadEditor() {
+  // 版本/策略内容变化后，在途运行检查对应的是旧草稿，必须作废而不是回填新页面。
+  _invalidateDryRun();
   const version = selected.value;
   formError.value = null;
   riskError.value = null;
-  checkResult.value = null;
+  dryRunReport.value = null;
+  dryRunErrorText.value = null;
+  dryRunHint.value = null;
+  paramTouched.value = new Set();
+  paramSubmitAttempted.value = false;
   if (!version) {
     editor.code = "";
-    editor.schemaText = "{}";
     editor.paramValues = {};
     editor.changelog = "";
     riskForm.value = riskFormFromParams(null);
     return;
   }
   editor.code = version.code ?? "";
-  editor.schemaText = JSON.stringify(version.params_schema ?? {}, null, 2);
   editor.changelog = "";
   editor.paramValues = {};
   const isCurrent = version.version === currentVersion.value;
@@ -327,57 +371,9 @@ function selectVersion(version: number) {
   loadEditor();
 }
 
-function fieldValue(field: ParamField): unknown {
-  if (editor.paramValues[field.key] !== undefined) {
-    return editor.paramValues[field.key];
-  }
-  const base = selected.value?.params?.[field.key];
-  return base !== undefined ? base : field.defaultValue;
-}
-
 function setFieldValue(key: string, value: unknown) {
   editor.paramValues = { ...editor.paramValues, [key]: value };
-}
-
-function numberFieldValue(field: ParamField): number | null {
-  const value = fieldValue(field);
-  if (value === null || value === undefined || value === "") return null;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
-function boolFieldValue(field: ParamField): boolean {
-  return Boolean(fieldValue(field));
-}
-
-function selectFieldValue(field: ParamField): string | number | null {
-  const value = fieldValue(field);
-  return typeof value === "string" || typeof value === "number" ? value : null;
-}
-
-function stringFieldValue(field: ParamField): string {
-  const value = fieldValue(field);
-  return value === null || value === undefined ? "" : String(value);
-}
-
-function setNumberField(field: ParamField, value: number | null) {
-  setFieldValue(field.key, value);
-}
-
-function setBoolField(field: ParamField, value: boolean) {
-  setFieldValue(field.key, value);
-}
-
-function setSelectField(field: ParamField, value: string | number | null) {
-  setFieldValue(field.key, value);
-}
-
-/** ParamOption → Naive UI SelectOption（结构一致，仅做类型收窄）。 */
-function selectOptions(field: ParamField): SelectOption[] {
-  return field.options.map((option) => ({
-    label: option.label,
-    value: option.value,
-  }));
+  paramTouched.value = new Set(paramTouched.value).add(key);
 }
 
 function onRiskUpdate(value: RiskFormValue) {
@@ -428,6 +424,8 @@ async function refreshInstances() {
 /** 启停后只刷新详情字段，保留未保存的编辑内容。 */
 async function refreshDetailOnly() {
   if (!detail.value) return;
+  // 详情刷新一经发起即作废在途运行检查（其基于旧详情/草稿），迟到响应不得回填。
+  _invalidateDryRun();
   const seq = ++_detailSeq;
   try {
     const next = await strategiesApi.get(detail.value.strategy_id);
@@ -612,90 +610,71 @@ async function runConfirm() {
   }
 }
 
-/* ---------------- 检查 / 保存 ---------------- */
+/* ---------------- 运行检查 / 保存 ---------------- */
 
-async function checkCode() {
-  if (busy.value) return;
-  checkResult.value = null;
-  busy.value = "check";
-  try {
-    const result = await strategiesApi.validate(editor.code);
-    checkResult.value = {
-      ok: true,
-      text: `检查通过（code_hash ${result.code_hash.slice(0, 12)}）。仅做语法与导入白名单校验，未执行代码。`,
-    };
-  } catch (e) {
-    checkResult.value = { ok: false, text: errorText(e) };
-  } finally {
-    busy.value = "";
-  }
-}
-
-async function saveVersion() {
-  if (!detail.value || !selected.value || busy.value) return;
-  if (!canModifyVersion.value) {
-    message.warning(
-      legacy.value ? "历史策略只读，不能保存新版本" : "运行中实例存在，请先停止实例再保存新版本",
-    );
-    return;
-  }
+/** 保存与运行检查共用的版本 payload（INV-B2-06/D8）：
+ *  params/params_schema/plan/ir/source_code/entrypoints 必须同源，禁止两套构造。
+ *  本地校验失败时写 formError/riskError 并返回 null。 */
+function buildVersionPayload(): StrategyVersionPayload | null {
+  const current = detail.value;
   const version = selected.value;
+  if (!current || !version) {
+    formError.value = "请先选择要保存/检查的版本";
+    return null;
+  }
   // 历史版本行可能早于 PLAN 落库；仅当前版本可回退到详情顶层快照。
   const versionPlan =
     version.plan ??
-    (version.version === currentVersion.value ? (detail.value.plan ?? null) : null);
+    (version.version === currentVersion.value ? (current.plan ?? null) : null);
   if (!versionPlan) {
     formError.value = "该版本缺少 STRATEGY_PLAN，不能保存新版本；请通过新建向导创建策略";
-    return;
+    return null;
   }
   const versionKind = version.kind ?? "LEGACY";
   formError.value = null;
   riskError.value = null;
 
-  if (schemaParsed.value.error) {
-    formError.value = schemaParsed.value.error;
-    editorTab.value = "code";
-    return;
-  }
-  const fields = paramFields.value;
-  const values = buildParamValues(fields, version.params, editor.paramValues);
-  const paramMessage = validateParamValues(fields, values);
-  if (paramMessage) {
-    formError.value = paramMessage;
+  const values = paramFormValues.value;
+  // 字段级内联错误（R-03/INV-B2-04）：先标记尝试保存，让所有字段错误可见，再阻断。
+  paramSubmitAttempted.value = true;
+  const fieldErrors = paramAllErrors.value;
+  const firstFieldError = Object.values(fieldErrors)[0] ?? null;
+  if (firstFieldError) {
+    formError.value = firstFieldError;
     editorTab.value = "params";
-    return;
+    return null;
   }
   const riskMessage = riskEditable.value ? validateRiskForm(riskForm.value) : null;
   if (riskMessage) {
     riskError.value = riskMessage;
-    return;
+    return null;
   }
 
   const params: Record<string, unknown> = { ...values };
   // 风控随版本保存；关闭维度提交 null（§8.2.2）。运行中只读时不改动版本已有 risk。
   if (riskEditable.value) params.risk = riskPayload(riskForm.value);
 
-  let payload: Parameters<typeof strategiesApi.addVersion>[1];
   if (versionKind === "IR") {
     const versionIr =
       version.ir ??
-      (version.version === currentVersion.value ? (detail.value.ir ?? null) : null);
+      (version.version === currentVersion.value ? (current.ir ?? null) : null);
     if (!versionIr) {
       formError.value = "该 IR 版本缺少 IR 本体，不能保存新版本；请通过新建向导创建策略";
-      return;
+      return null;
     }
     // IR 新版本：PLAN/IR 必须原样携带；不提交 code。params_schema 以后端 IR 规范化为准。
-    payload = {
+    return {
       mode: "IR",
       plan: versionPlan,
       ir: versionIr,
       params,
       changelog: editor.changelog.trim(),
     };
-  } else if (versionKind === "CODE") {
+  }
+  if (versionKind === "CODE") {
     // B8-D：入口映射来自版本持久化列，禁止按源码类声明顺序推断；
     // 旧版本未持久化 entrypoints 时只能新建 CODE 版本。
-    const entrypoints = version.code_entrypoints ?? detail.value.code_entrypoints;
+    const entrypoints = version.code_entrypoints ?? current.code_entrypoints;
     const ruleIds = versionPlan.rules.map((rule) => rule.id);
     if (
       !entrypoints ||
@@ -706,34 +685,154 @@ async function saveVersion() {
       formError.value =
         "该 CODE 版本缺少可用的代码入口映射（code.entrypoints），不能保存新版本；请新建 CODE 版本";
       editorTab.value = "code";
-      return;
+      return null;
     }
     // CODE 新版本：PLAN + source_code + code.entrypoints（不再发旧 code 字符串）。
-    payload = {
+    return {
       mode: "CODE",
       plan: versionPlan,
       source_code: editor.code,
       entrypoints,
-      params_schema: schemaParsed.value.schema,
+      params_schema: schemaObject.value,
       params,
       changelog: editor.changelog.trim(),
     };
-  } else {
-    formError.value = "历史策略只读，不能保存新版本";
+  }
+  formError.value = "历史策略只读，不能保存新版本";
+  return null;
+}
+
+/** 同一版本 payload → dry-run 草稿请求（不落库；sample_profile 固定 default）。 */
+function buildDryRunDraft(payload: StrategyVersionPayload): StrategyDryRunDraftInput {
+  if (payload.mode === "CODE") {
+    return {
+      mode: "CODE",
+      plan: payload.plan,
+      source_code: payload.source_code,
+      code: { entrypoints: payload.entrypoints },
+      params_schema: payload.params_schema,
+      params: payload.params,
+      sample_profile: "default",
+    };
+  }
+  return {
+    mode: "IR",
+    plan: payload.plan,
+    ir: payload.ir,
+    params: payload.params,
+    sample_profile: "default",
+  };
+}
+
+function _invalidateDryRun() {
+  // 递增代次后再 abort：即使底层请求不响应 abort，迟到响应也会因代次不匹配被丢弃。
+  _dryRunEpoch += 1;
+  _dryRunController?.abort();
+  _dryRunController = null;
+  if (busy.value === "check") busy.value = "";
+}
+
+/** 保存/启动失败时把 dry-run 明细填进运行检查面板，避免只弹一句 API 错误。 */
+function showMutationDryRunFailure(error: unknown): void {
+  if (!isDryRunFailure(error)) return;
+  // 保存/启动门禁失败的面板优先于任何在途运行检查，避免旧响应覆盖本次错误明细。
+  _invalidateDryRun();
+  const info = dryRunErrorInfo(error);
+  dryRunReport.value = info.report;
+  dryRunErrorText.value = info.report ? null : info.summary;
+  dryRunHint.value = info.hint;
+}
+
+/** R-09：运行检查用当前编辑内容（草稿），展示 layers/actions/logs/errors/duration/sample。
+ *  请求中按钮禁用防重复；可取消；超时由 `apiFetch` 转中文 Error，不白屏。 */
+async function runDryCheck() {
+  if (busy.value || legacy.value) return;
+  const payload = buildVersionPayload();
+  if (!payload) return;
+  const epoch = ++_dryRunEpoch;
+  const controller = new AbortController();
+  _dryRunController = controller;
+  busy.value = "check";
+  dryRunReport.value = null;
+  dryRunErrorText.value = null;
+  dryRunHint.value = null;
+  try {
+    const response = await strategiesApi.dryRun(buildDryRunDraft(payload), {
+      signal: controller.signal,
+    });
+    if (epoch !== _dryRunEpoch) return;
+    dryRunReport.value = reportFromResponse(response);
+    dryRunHint.value = "运行检查通过；可保存新版本或启动实例。";
+  } catch (e) {
+    if (epoch !== _dryRunEpoch) return;
+    if (e instanceof ApiAbortError) {
+      dryRunHint.value = "已取消本次运行检查；未保存或启动任何内容。";
+      return;
+    }
+    const info = dryRunErrorInfo(e);
+    dryRunReport.value = info.report;
+    dryRunErrorText.value = info.report ? null : info.summary;
+    dryRunHint.value = info.hint;
+  } finally {
+    if (epoch === _dryRunEpoch) {
+      if (_dryRunController === controller) _dryRunController = null;
+      busy.value = "";
+    }
+  }
+}
+
+/** U-07：取消在途运行检查；只读操作，不影响策略/实例。
+ *  主动取消直接写提示，不依赖 catch 的异步回调（abort 后 catch 因代次变化被丢弃）。 */
+function cancelDryRunCheck() {
+  _invalidateDryRun();
+  dryRunReport.value = null;
+  dryRunErrorText.value = null;
+  dryRunHint.value = "已取消本次运行检查；未保存或启动任何内容。";
+}
+
+const dryRunVerdictText = computed(() =>
+  dryRunReport.value ? verdictLabel(dryRunReport.value.verdict) : "",
+);
+const dryRunVerdictType = computed(() =>
+  dryRunReport.value ? verdictTagType(dryRunReport.value.verdict) : "warning",
+);
+const dryRunSampleText = computed(() => sampleText(dryRunReport.value?.sample ?? null));
+
+/** 错误来源定位：layer 单独以标签展示，这里只补充 symbol/rule 等定位信息。 */
+function dryRunErrorScope(item: DryRunErrorItem): string {
+  return [item.symbol, item.rule_id]
+    .filter((value): value is string => Boolean(value))
+    .join(" · ");
+}
+
+async function saveVersion() {
+  if (!detail.value || !selected.value || busy.value) return;
+  if (!canModifyVersion.value) {
+    message.warning(
+      legacy.value ? "历史策略只读，不能保存新版本" : "运行中实例存在，请先停止实例再保存新版本",
+    );
     return;
   }
+  const payload = buildVersionPayload();
+  if (!payload) return;
 
   busy.value = "save";
   try {
     const next = await strategiesApi.addVersion(detail.value.strategy_id, payload);
     applyDetail(next, next.current_version ?? null);
     message.success("新版本已保存，并设为当前版本");
+    // 保存成功即代表该快照已通过后端门禁；清掉旧检查明细，避免对应到过期草稿。
+    dryRunReport.value = null;
+    dryRunErrorText.value = null;
+    dryRunHint.value = null;
   } catch (e) {
     if (e instanceof StrategyApiError && e.code === "RISK_CONFIG_INVALID") {
-      riskError.value = riskConfigErrorText(e.code) ?? errorText(e);
+      riskError.value = riskConfigErrorText(e.code) ?? operationErrorMessage(e, "风控配置不合法");
     } else {
-      formError.value = errorText(e);
-      editorTab.value = "params";
+      formError.value = operationErrorMessage(e, "保存失败，请稍后重试。");
+      showMutationDryRunFailure(e);
+      // 运行检查失败通常指向源码/沙箱；不要一律跳到参数页。
+      if (!isDryRunFailure(e)) editorTab.value = "params";
     }
   } finally {
     busy.value = "";
@@ -774,10 +873,18 @@ async function startStrategyAll() {
         .join("；")}`;
     } else {
       message.success("已提交启动全部实例");
+      dryRunReport.value = null;
+      dryRunErrorText.value = null;
+      dryRunHint.value = null;
     }
     await Promise.all([refreshInstances(), refreshDetailOnly()]);
   } catch (e) {
-    actionError.value = errorText(e);
+    // 启动门禁失败（dry-run fail-closed）由运行检查卡单独展示，避免操作卡重复同一条错误。
+    if (isDryRunFailure(e)) {
+      showMutationDryRunFailure(e);
+    } else {
+      actionError.value = operationErrorMessage(e, "启动失败，请稍后重试。");
+    }
   } finally {
     busy.value = "";
   }
@@ -813,9 +920,17 @@ async function startInstance(inst: StrategyInstance) {
   try {
     await strategiesApi.start(inst.instance_id);
     message.success("实例已提交启动，绑定当前激活交易账号");
+    dryRunReport.value = null;
+    dryRunErrorText.value = null;
+    dryRunHint.value = null;
     await Promise.all([refreshInstances(), refreshDetailOnly()]);
   } catch (e) {
-    actionError.value = errorText(e);
+    // 启动门禁失败（dry-run fail-closed）由运行检查卡单独展示，避免操作卡重复同一条错误。
+    if (isDryRunFailure(e)) {
+      showMutationDryRunFailure(e);
+    } else {
+      actionError.value = operationErrorMessage(e, "启动失败，请稍后重试。");
+    }
   } finally {
     busyInstance.value = null;
   }
@@ -1116,12 +1231,14 @@ onMounted(async () => {
 onUnmounted(() => {
   window.removeEventListener("trade-account-changed", onAccountChanged);
   _cancelLogs();
+  _invalidateDryRun();
 });
 
 watch(strategyId, () => {
   // 切换策略立即作废旧请求并清空旧详情，避免 A 的详情在 B 页面继续显示。
   _detailSeq += 1;
   _instancesSeq += 1;
+  _invalidateDryRun();
   selectedVersion.value = null;
   detail.value = null;
   instances.value = [];
@@ -1129,6 +1246,9 @@ watch(strategyId, () => {
   error.value = null;
   formError.value = null;
   actionError.value = null;
+  dryRunReport.value = null;
+  dryRunErrorText.value = null;
+  dryRunHint.value = null;
   void load();
 });
 </script>
@@ -1371,44 +1491,19 @@ watch(strategyId, () => {
             <n-tab-pane name="params" tab="参数">
               <n-form label-placement="top" size="small">
                 <n-empty v-if="paramFields.length === 0" description="该版本未声明可表单化参数" />
-                <n-form-item v-for="field in paramFields" :key="field.key" :label="field.label">
-                  <n-input-number
-                    v-if="field.type === 'int' || field.type === 'float'"
-                    :value="numberFieldValue(field)"
-                    :min="field.min ?? undefined"
-                    :max="field.max ?? undefined"
-                    :step="field.step ?? 1"
-                    :precision="field.type === 'float' ? undefined : 0"
-                    :disabled="!canModifyVersion"
-                    class="param-input"
-                    @update:value="(value: number | null) => setNumberField(field, value)"
-                  />
-                  <n-switch
-                    v-else-if="field.type === 'bool'"
-                    :value="boolFieldValue(field)"
-                    :disabled="!canModifyVersion"
-                    @update:value="(value: boolean) => setBoolField(field, value)"
-                  />
-                  <n-select
-                    v-else-if="field.type === 'enum'"
-                    :value="selectFieldValue(field)"
-                    :options="selectOptions(field)"
-                    :disabled="!canModifyVersion"
-                    @update:value="(value: string | number | null) => setSelectField(field, value)"
-                  />
-                  <n-input
-                    v-else
-                    :value="stringFieldValue(field)"
-                    :disabled="!canModifyVersion"
-                    @update:value="(value: string) => setFieldValue(field.key, value)"
-                  />
-                  <div v-if="field.description" class="field-desc">{{ field.description }}</div>
-                </n-form-item>
+                <strategy-param-form
+                  v-else
+                  :fields="paramFields"
+                  :values="paramFormValues"
+                  :errors="paramVisibleErrors"
+                  :readonly="!canModifyVersion"
+                  @change="setFieldValue"
+                />
               </n-form>
               <div class="params-foot">
                 <span>参数由版本 schema 驱动；保存新版本时随版本冻结。</span>
                 <n-button v-if="kind !== 'IR'" size="tiny" tertiary @click="editorTab = 'code'">
-                  编辑源码 / schema
+                  查看源码 / 参数定义
                 </n-button>
               </div>
             </n-tab-pane>
@@ -1416,15 +1511,13 @@ watch(strategyId, () => {
             <n-tab-pane name="code" tab="源码">
               <div class="code-head">
                 <span class="section-label">单文件策略代码</span>
-                <span class="section-hint">仅语法/导入白名单检查，不执行代码</span>
+                <span class="section-hint">运行检查在隔离沙箱执行样例模拟；保存/启动前强制通过</span>
               </div>
-              <n-input
-                v-model:value="editor.code"
-                type="textarea"
-                class="code-input"
-                :disabled="!canModifyVersion"
-                :autosize="{ minRows: 20, maxRows: 34 }"
-                data-testid="strategy-code"
+              <code-editor
+                v-model="editor.code"
+                :readonly="!canModifyVersion"
+                height="420px"
+                test-id="strategy-code"
               />
               <div class="schema-list">
                 <div class="schema-list-title">参数定义（随版本冻结，无 JSON 文本域）</div>
@@ -1436,9 +1529,6 @@ watch(strategyId, () => {
                 </div>
                 <div class="section-hint">新增/修改参数定义请通过新建策略向导；当前版本编辑只保留已冻结 schema。</div>
               </div>
-              <n-alert v-if="schemaParsed.error" type="error" :bordered="false">
-                {{ schemaParsed.error }}
-              </n-alert>
             </n-tab-pane>
 
             <n-tab-pane name="monitor" tab="实例监控">
@@ -1583,23 +1673,27 @@ watch(strategyId, () => {
                 block
                 secondary
                 :loading="busy === 'check'"
-                :disabled="busy !== '' || legacy || kind === 'IR'"
-                @click="checkCode"
+                :disabled="busy !== '' || legacy"
+                @click="runDryCheck"
               >
-                检查代码
+                运行检查
               </n-button>
-              <n-alert
-                v-if="checkResult"
-                :type="checkResult.ok ? 'success' : 'error'"
-                :bordered="false"
+              <n-button
+                v-if="busy === 'check'"
+                block
+                size="tiny"
+                tertiary
+                data-testid="run-check-cancel"
+                @click="cancelDryRunCheck"
               >
-                {{ checkResult.text }}
-              </n-alert>
+                取消检查
+              </n-button>
               <n-button
                 block
-                type="primary"
+                secondary
+                data-testid="save-version"
                 :loading="busy === 'save'"
-                :disabled="!canModifyVersion || !!schemaParsed.error || busy !== ''"
+                :disabled="!canModifyVersion || busy !== ''"
                 @click="saveVersion"
               >
                 保存新版本
@@ -1609,6 +1703,7 @@ watch(strategyId, () => {
                   v-if="summary.status !== 'running'"
                   block
                   type="primary"
+                  data-testid="start-all"
                   :loading="busy === 'start'"
                   :disabled="busy !== '' || legacy"
                   :title="legacy ? '历史策略需迁移后运行' : undefined"
@@ -1620,6 +1715,7 @@ watch(strategyId, () => {
                   v-if="summary.status !== 'stopped'"
                   block
                   type="error"
+                  data-testid="stop-all"
                   :loading="busy === 'stop'"
                   :disabled="busy !== ''"
                   @click="requestStopAll"
@@ -1641,17 +1737,6 @@ watch(strategyId, () => {
               </n-button>
             </n-space>
 
-            <n-alert
-              v-if="actionError"
-              type="error"
-              closable
-              :bordered="false"
-              class="action-alert"
-              @close="actionError = null"
-            >
-              {{ actionError }}
-            </n-alert>
-
             <n-divider />
             <n-button
               block
@@ -1663,6 +1748,160 @@ watch(strategyId, () => {
             >
               删除策略
             </n-button>
+
+            <n-alert
+              v-if="actionError"
+              type="error"
+              closable
+              :bordered="false"
+              class="action-alert"
+              data-testid="action-error"
+              @close="actionError = null"
+            >
+              {{ actionError }}
+            </n-alert>
+          </n-card>
+
+          <n-card class="run-check-card" title="运行检查">
+            <div class="run-check-body" data-testid="run-check-panel">
+              <div
+                v-if="busy === 'check'"
+                class="run-check-running"
+                data-testid="run-check-running"
+              >
+                <n-spin size="small" />
+                <span>正在执行分层检查（静态 → 沙箱 → 样例模拟）…</span>
+              </div>
+
+              <template v-else-if="dryRunReport">
+                <div class="run-check-summary">
+                  <n-tag
+                    size="small"
+                    :bordered="false"
+                    :type="dryRunVerdictType"
+                    data-testid="run-check-verdict"
+                  >
+                    {{ dryRunVerdictText }}
+                  </n-tag>
+                  <span v-if="dryRunReport.durationMs !== null" class="run-check-meta num">
+                    耗时 {{ dryRunReport.durationMs }} ms
+                  </span>
+                  <n-tag
+                    v-if="dryRunReport.sample?.simulated"
+                    size="tiny"
+                    :bordered="false"
+                    type="info"
+                  >
+                    样例模拟
+                  </n-tag>
+                </div>
+
+                <div class="run-check-layers" data-testid="run-check-layers">
+                  <div
+                    v-for="layer in dryRunReport.layers"
+                    :key="layer.name"
+                    class="run-check-layer"
+                    :data-testid="`run-check-layer-${layer.name}`"
+                  >
+                    <span
+                      class="layer-dot"
+                      :class="!layer.applicable ? 'layer-na' : layer.ok ? 'layer-ok' : 'layer-fail'"
+                    ></span>
+                    <span class="layer-name">{{ layerLabel(layer.name) }}</span>
+                    <span class="layer-state" :data-applicable="layer.applicable ? 'true' : 'false'">
+                      {{ layerStateText(layer) }}
+                      <template v-if="layer.applicable && layer.durationMs !== null">
+                        · {{ layer.durationMs }} ms
+                      </template>
+                    </span>
+                  </div>
+                </div>
+
+                <div v-if="dryRunSampleText" class="run-check-sample" data-testid="run-check-sample">
+                  {{ dryRunSampleText }}
+                </div>
+
+                <n-alert
+                  v-if="dryRunReport.errors.length"
+                  type="error"
+                  :bordered="false"
+                  class="run-check-error-alert"
+                  data-testid="run-check-errors"
+                >
+                  <div class="run-check-error-title">请先修正以下问题</div>
+                  <ul class="run-check-error-list">
+                    <li
+                      v-for="(item, index) in dryRunReport.errors"
+                      :key="`${item.layer}-${index}`"
+                      class="run-check-error-item"
+                      data-testid="run-check-error-item"
+                    >
+                      <span v-if="item.layer" class="run-check-error-layer">
+                        {{ layerLabel(item.layer) }}
+                      </span>
+                      <span class="run-check-error-msg">{{ item.message }}</span>
+                      <span v-if="dryRunErrorScope(item)" class="run-check-error-scope num">
+                        {{ dryRunErrorScope(item) }}
+                      </span>
+                    </li>
+                  </ul>
+                  <div class="run-check-error-next" data-testid="run-check-error-next">
+                    {{ dryRunErrorsNextStep(dryRunReport.errors) }}
+                  </div>
+                </n-alert>
+
+                <div
+                  v-if="dryRunReport.actions.length"
+                  class="run-check-section"
+                  data-testid="run-check-actions"
+                >
+                  <div class="run-check-section-label">动作（模拟，不产生真实委托）</div>
+                  <div
+                    v-for="(action, index) in dryRunReport.actions"
+                    :key="action.intent_key || index"
+                    class="run-check-action"
+                  >
+                    <span class="num">{{ action.symbol }}</span>
+                    <span class="run-check-action-text">
+                      {{ actionLabel(action) }} · {{ action.quantity }} 手
+                    </span>
+                    <n-tag
+                      size="tiny"
+                      :bordered="false"
+                      :type="action.status === 'EXECUTED' ? 'success' : action.status === 'REJECTED' ? 'error' : 'default'"
+                    >
+                      {{ actionStatusLabel(action.status) }}
+                    </n-tag>
+                  </div>
+                </div>
+
+                <details v-if="dryRunReport.logs.length" class="run-check-logs" data-testid="run-check-logs">
+                  <summary>日志（{{ dryRunReport.logs.length }}）</summary>
+                  <div v-for="(log, index) in dryRunReport.logs" :key="index" class="run-check-log">
+                    <span class="run-check-log-level num">{{ log.level }}</span>
+                    <span class="run-check-log-msg">{{ log.message }}</span>
+                  </div>
+                </details>
+              </template>
+
+              <n-alert
+                v-else-if="dryRunErrorText"
+                type="error"
+                :bordered="false"
+                class="run-check-error-alert"
+                data-testid="run-check-error"
+              >
+                {{ dryRunErrorText }}
+              </n-alert>
+
+              <div v-else class="run-check-empty" data-testid="run-check-empty">
+                尚未运行检查。保存新版本与启动实例前会强制执行；失败将阻断操作。
+              </div>
+
+              <div v-if="dryRunHint" class="run-check-hint" data-testid="run-check-hint">
+                {{ dryRunHint }}
+              </div>
+            </div>
           </n-card>
 
           <n-card class="risk-card">
@@ -1824,14 +2063,13 @@ watch(strategyId, () => {
       <div class="code-preview-meta num">
         {{ fmtTime(codePreviewVersion?.created_at) }} · {{ codePreviewVersion?.code_hash?.slice(0, 12) ?? "-" }}
       </div>
-      <n-input
-        :value="codePreviewVersion?.code ?? ''"
-        type="textarea"
+      <code-editor
+        :model-value="codePreviewVersion?.code ?? ''"
         readonly
-        class="code-input"
-        :autosize="{ minRows: 16, maxRows: 30 }"
-        data-testid="version-code-content"
+        height="420px"
+        test-id="version-code-content"
       />
+      <div v-if="!(codePreviewVersion?.code ?? '').trim()" class="section-hint">该版本没有源码快照。</div>
       <template #footer>
         <n-space justify="end">
           <n-button size="small" @click="codePreviewVersion = null">关闭</n-button>
@@ -2039,14 +2277,6 @@ watch(strategyId, () => {
 .editor-alert {
   margin-bottom: 8px;
 }
-.param-input {
-  width: 220px;
-}
-.field-desc {
-  margin-top: 4px;
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
 .params-foot {
   display: flex;
   align-items: center;
@@ -2072,18 +2302,8 @@ watch(strategyId, () => {
   font-size: 11px;
   color: var(--text-tertiary);
 }
-.code-input :deep(textarea) {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 1.55;
-}
 .schema-item {
   margin-top: 10px;
-}
-.schema-input :deep(textarea) {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 1.5;
 }
 .instance-head {
   display: flex;
@@ -2146,6 +2366,173 @@ watch(strategyId, () => {
 }
 .action-alert {
   margin-top: 10px;
+}
+.run-check-card {
+  min-width: 0;
+}
+.run-check-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.run-check-running {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.run-check-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.run-check-meta {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.run-check-layers {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.run-check-layer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.layer-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: 0 0 6px;
+}
+.layer-ok {
+  background: var(--success);
+}
+.layer-fail {
+  background: var(--error);
+}
+.layer-na {
+  /* 不适用层（IR 的 sandbox）用灰色，避免和“通过”的绿色混淆。 */
+  background: var(--text-tertiary);
+}
+.layer-name {
+  color: var(--text-primary);
+}
+.layer-state {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.run-check-sample {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  line-height: 1.5;
+}
+.run-check-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.run-check-section-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.run-check-error-alert {
+  font-size: 12px;
+}
+.run-check-error-title {
+  margin-bottom: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.run-check-error-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding-left: 16px;
+}
+.run-check-error-item {
+  color: var(--text-primary);
+  line-height: 1.5;
+  word-break: break-word;
+}
+.run-check-error-layer {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--error-soft);
+  color: var(--error);
+  font-size: 11px;
+}
+.run-check-error-msg {
+  color: var(--text-primary);
+  line-height: 1.5;
+  word-break: break-word;
+}
+.run-check-error-scope {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.run-check-error-next {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+.run-check-action {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+}
+.run-check-action:last-child {
+  border-bottom: none;
+}
+.run-check-action-text {
+  flex: 1;
+  min-width: 0;
+}
+.run-check-logs summary {
+  cursor: pointer;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.run-check-log {
+  display: flex;
+  gap: 6px;
+  padding: 3px 0;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.run-check-log-level {
+  flex: 0 0 52px;
+  color: var(--text-tertiary);
+}
+.run-check-log-msg {
+  min-width: 0;
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+.run-check-empty {
+  color: var(--text-tertiary);
+  line-height: 1.6;
+}
+.run-check-hint {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  line-height: 1.5;
 }
 .form-alert {
   margin-top: 8px;

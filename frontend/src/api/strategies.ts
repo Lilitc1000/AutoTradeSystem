@@ -386,6 +386,104 @@ export interface InstanceEventsResponse {
   next_seq: number;
 }
 
+/* ---------------- R-09/B2：运行检查（dry-run） ---------------- */
+
+/** 运行检查错误码（后端 `{detail:{code,message,context}}`）；413/429/503/504 由后端映射。 */
+export type StrategyDryRunErrorCode =
+  | "STRATEGY_DRY_RUN_FAILED"
+  | "STRATEGY_DRY_RUN_TOO_LARGE"
+  | "STRATEGY_DRY_RUN_BUSY"
+  | "STRATEGY_DRY_RUN_UNAVAILABLE"
+  | "STRATEGY_DRY_RUN_TIMEOUT"
+  | "STRATEGY_NOT_FOUND"
+  | "DRY_RUN_INPUT_CONFLICT"
+  | "DRY_RUN_INPUT_INVALID"
+  | "DRY_RUN_SAMPLE_UNAVAILABLE"
+  | "DRY_RUN_REPLAY_ERROR"
+  | "DRY_RUN_INTERNAL_ERROR";
+
+/** 已保存版本：服务端按 owner/admin 鉴权读取版本快照（不执行前端草稿）。 */
+export interface StrategyDryRunSavedInput {
+  strategy_id: string;
+  version: number;
+  sample_profile?: "default" | "minimal";
+}
+
+/** 草稿：详情页“运行检查”用编辑中的内容，不落库；与保存 payload 同源构造。 */
+export interface StrategyDryRunDraftInput {
+  mode: "IR" | "CODE";
+  plan: StrategyPlan;
+  ir?: Record<string, unknown> | null;
+  source_code?: string;
+  code?: { entrypoints: Record<string, string> } | null;
+  params_schema?: Record<string, unknown>;
+  params?: Record<string, unknown>;
+  runtime_config?: Record<string, unknown> | null;
+  sample_profile?: "default" | "minimal";
+}
+
+/** 二选一：已保存版本或草稿；同时提交会被后端 422 `DRY_RUN_INPUT_CONFLICT` 拒绝。 */
+export type StrategyDryRunRequest = StrategyDryRunSavedInput | StrategyDryRunDraftInput;
+
+export interface DryRunLayerResult {
+  ok: boolean;
+  duration_ms: number;
+  /** 层内明细：static.warnings / sandbox.worker_started / simulation.bars 等。 */
+  [key: string]: unknown;
+}
+
+export interface DryRunErrorItem {
+  layer: string;
+  code: string;
+  message: string;
+  path?: string;
+  symbol?: string;
+  rule_id?: string;
+  bar_ts?: string;
+}
+
+export interface DryRunActionItem {
+  symbol: string;
+  rule_id: string;
+  action: string;
+  direction: string;
+  quantity: string;
+  status: string;
+  reason: string | null;
+  intent_key: string;
+  error_code?: string;
+}
+
+export interface DryRunLogItem {
+  level: string;
+  message: string;
+  [key: string]: unknown;
+}
+
+export interface DryRunSample {
+  profile?: string;
+  simulated?: boolean;
+  symbols?: string[];
+  timeframes?: string[];
+  contracts?: string[];
+  bars?: number;
+  [key: string]: unknown;
+}
+
+/** 200 成功响应；失败时同一结构在错误体的 `context` 中（`verdict=FAIL`）。 */
+export interface StrategyDryRunResponse {
+  ok: boolean;
+  verdict: string;
+  code?: string | null;
+  message?: string;
+  layers: Record<string, DryRunLayerResult>;
+  actions: DryRunActionItem[];
+  logs: DryRunLogItem[];
+  errors: DryRunErrorItem[];
+  duration_ms: number;
+  sample: DryRunSample | null;
+}
+
 /** C10–C15 结构化错误：code 用于页面中文映射，message 为后端中文业务提示。 */
 export class StrategyApiError extends Error {
   readonly status: number;
@@ -590,13 +688,14 @@ export const strategiesApi = {
       { timeoutMs: LONG_REQUEST_TIMEOUT_MS },
     );
   },
-  validate: (code: string) =>
-    req<{ ok: boolean; code_hash: string }>(
-      "POST",
-      "/validate",
-      { code },
-      { timeoutMs: LONG_REQUEST_TIMEOUT_MS },
-    ),
+  /** R-09：运行检查（dry-run）——已保存版本或草稿二选一。
+   *  后端先静态检查再进真实 bwrap 沙箱，并跑确定性样例模拟；失败 fail-closed。
+   *  长请求：前端 60s 超时，避免先于后端总预算（20s）超时；调用方可传 signal 取消。 */
+  dryRun: (payload: StrategyDryRunRequest, options: { signal?: AbortSignal } = {}) =>
+    req<StrategyDryRunResponse>("POST", "/dry-run", payload, {
+      signal: options.signal,
+      timeoutMs: LONG_REQUEST_TIMEOUT_MS,
+    }),
   instances: () => req<{ instances: StrategyInstance[] }>("GET", "/instances"),
   /** B8-D：实例当前态（每品种/规则的 phase/reason/持仓；缺失字段 declared=false）。 */
   instanceState: (strategyId: string, instanceId: string, symbol?: string, signal?: AbortSignal) => {

@@ -46,6 +46,13 @@
   **以 3.12 为准**，CTP 链路必须 3.12（3.13 下 `CreateFtdcTraderApi` 易 -11）
 - 容器内地址：PG `db:5432`（宿主 127.0.0.1:5432）、Redis `redis:6379`（宿主 6379）、
   api_dashboard `app:8000`（宿主 8000）、前端 `frontend:8673`（宿主 8673）
+- **validation 文件系统边界**：`strategy_validation` 与 `strategy_validation_e2e` 只挂
+  `../backend:/workspace/backend:delegated`，**不挂仓库根**（`..:/workspace`）。`Settings`
+  会从 `backend/src/futures_trading/common/settings.py` 回溯到 `/workspace/.devcontainer/.env`，
+  挂仓库根会使 validation 容器读到 JWT/会话密钥、`SETTINGS_ENCRYPTION_KEY`、Redis 默认密码，
+  绕过 validation ACL；只挂 backend 时 `_default_env_file()` 回退 cwd `.env`（backend 下不存在），
+  业务密钥为空。改 compose 后必须重建这两个容器，容器内确认
+  `/workspace/.devcontainer/.env` 不存在。
 - 所有容器 `TZ=Asia/Shanghai`；新增服务必须带 TZ，改完 `docker exec <容器> date` 确认 CST
 - **仓库里的 root 文件是三个源头造成的**（2026-11-25 排查，3522 个 root 条目）：
   ① 镜像 `Config.User=root`，`docker exec` 默认 root；② `startup.sh` 以 root 跑 `pip -e .`
@@ -299,6 +306,7 @@ PYTHONPATH=src python3 scripts/data/validate_roll_events.py --no-resume  # 需 T
 | 手动合并/清理 318/331 账号历史行 | 架构决策：保留两行不合并不迁移，同一时间只手工激活一行 | 2026-11-05 |
 | 休市时段 4097 当故障报 | 已加时段门控属正常；CTP 服务窗口来自 active 账号 `ctp_session_profile` 三档（`STANDARD`/`DAY_ONLY`/`SIMNOW_7X24`；318=`SIMNOW_7X24`，行情+交易同门控），不要按账号名/前置/env 猜；`CTP_MD_SESSION_GATE=0` 仅关闭行情门控排障，不等于放开交易门控（`inventory.md §8.9`） | 2026-11-13 |
 | 以为结算自动拉取对所有账号/时段都一样 | 结算窗口随账号 profile：`STANDARD` 主窗 20:55–23:00/次日补拉 08:55–09:20，`DAY_ONLY` 无主窗/次日工作日 09:00–09:30（周五顺延周一），`SIMNOW_7X24` **不拉结算单**（遗留 job `UNSUPPORTED_PROFILE`）；自动入队覆盖 active+inactive 的 STANDARD/DAY_ONLY；inactive 在精确窗口内走 D（`settlements.md`） | 2026-11-26 |
+| 给 validation 容器挂仓库根 `..:/workspace` | 只挂 `../backend:/workspace/backend`；仓库根会让 `Settings` 读到 `/workspace/.devcontainer/.env` 的业务密钥（JWT/加密密钥/Redis 默认密码），绕过 ACL。`environment` 无 `env_file` 仍不够——pydantic 直接读文件。改后验证容器内 `.env` 不存在且 `jwt_secret_key`/`settings_encryption_key`/`simnow_*` 为空 | 2026-12-03 |
 
 ## OpenCTP/TTS test-only profile（2026-11-07）
 

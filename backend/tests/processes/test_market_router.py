@@ -23,9 +23,24 @@ from futures_trading.trading.infrastructure import parquet_store
 from futures_trading.trading.infrastructure.market_data import (
     QuoteQuality,
     QuoteSnapshot,
+    quote_reader,
 )
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.router import market as market_module
+
+# 固定“盘中”时钟：行情质量依赖真实时间，非交易时段会被判成 closed，
+# 使选源/回落用例随运行时刻漂移。统一把 payload ts 与 reader 的 now 钉在
+# 2026-11-16（周一）10:00 的 rb 日盘时段。
+_FIXED_QUOTE_NOW = datetime(2026, 11, 16, 10, 0)
+
+
+class _FrozenDatetime(datetime):
+    """datetime 替身：now() 恒为 _FIXED_QUOTE_NOW，其余行为与 datetime 一致。"""
+
+    @classmethod
+    def now(cls, tz: Any = None) -> datetime:
+        del tz  # 保持 datetime.now 的签名，固定返回盘中时间
+        return _FIXED_QUOTE_NOW
 
 BARS = [
     # 09:30-09:34 五分钟序列（分钟）
@@ -863,11 +878,14 @@ class TestQuote:
         self, fake_store: None, tmp_path, monkeypatch
     ) -> None:
         """无 active 账号：TQ 快照只作 research_only 展示，涨跌幅只用 pre_settlement。"""
+        monkeypatch.setattr(quote_reader, "datetime", _FrozenDatetime)
+        # 主连随时间漂移；固定到 payload 的 rb2701，避免合约不匹配导致 404。
+        monkeypatch.setattr(market_module, "resolve_main_contract", lambda _symbol: "rb2701")
         snapshot = {
             "symbol": "rb",
             "contract": "SHFE.rb2701",
             "source": "tq",
-            "ts": datetime.now().isoformat(),
+            "ts": _FIXED_QUOTE_NOW.isoformat(),
             "last": "3079",
             "pre_settlement": "3067",
             "pre_close": "3000",
@@ -1073,13 +1091,19 @@ class TestQuote:
 class TestQuoteSourceSelection:
     """F80-B：LIVE 只读 CTP、不回落 TQ；SIM 读 TQ（整体选源，不拼接字段）。"""
 
+    @pytest.fixture(autouse=True)
+    def _frozen_quote_now(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """固定盘中时钟与主连，避免真实时间/合约漂移改变行情选源结果。"""
+        monkeypatch.setattr(quote_reader, "datetime", _FrozenDatetime)
+        monkeypatch.setattr(market_module, "resolve_main_contract", lambda _symbol: "rb2701")
+
     @staticmethod
     def _tq_payload(*, last: str = "3000", contract: str = "SHFE.rb2701") -> dict:
         return {
             "symbol": "rb",
             "contract": contract,
             "source": "tq",
-            "ts": datetime.now().isoformat(),
+            "ts": _FIXED_QUOTE_NOW.isoformat(),
             "last": last,
             "pre_settlement": "2900",
             "bids": [["2999", "1"], ["2998", "2"], ["2997", "3"], ["2996", "4"], ["2995", "5"]],
@@ -1093,7 +1117,7 @@ class TestQuoteSourceSelection:
             "contract": "rb2701",
             "account_id": 331,
             "source": "ctp",
-            "ts": datetime.now().isoformat(),
+            "ts": _FIXED_QUOTE_NOW.isoformat(),
             "last": last,
             "pre_settlement": "3900",
             "bids": [["3999", "7"]],
@@ -1168,7 +1192,7 @@ class TestQuoteSourceSelection:
     @staticmethod
     def _stale_tq_payload(*, contract: str = "SHFE.rb2701") -> dict:
         payload = TestQuoteSourceSelection._tq_payload(contract=contract)
-        payload["ts"] = (datetime.now() - timedelta(minutes=15)).isoformat()
+        payload["ts"] = (_FIXED_QUOTE_NOW - timedelta(minutes=15)).isoformat()
         return payload
 
     @staticmethod
