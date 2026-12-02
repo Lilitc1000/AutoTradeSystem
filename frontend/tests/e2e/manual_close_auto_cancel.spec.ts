@@ -122,9 +122,12 @@ test.describe("人工平仓归零 → 保护单自动撤销（F-10-P1 真实后�
     await expect(page.getByTestId("owner-scope-readonly")).toContainText(`${USERNAME}${OWNER_SUFFIX}`);
 
     // SPA 内跳转（owner 作用域是内存 store，page.goto 会重置）。
-    await page.locator("a.nav-item").filter({ hasText: "保护单" }).click();
-    await expect(page).toHaveURL(/\/protective-orders/);
-    // 首访保护单页要走 Vite 懒加载 + 拉保护单/账户/品种元数据，给足渲染窗口。
+    await page.locator("a.nav-item").filter({ hasText: "交易工作台" }).click();
+    await expect(page).toHaveURL(/\/dashboard/);
+    // owner 只读作用域必须跨页保留（工作台顶部只读横幅）。
+    await expect(page.getByTestId("owner-readonly-banner")).toBeVisible({ timeout: 10_000 });
+    await page.getByTestId("desk-tab-protective").click();
+    // 首访保护单 Tab 要走 Vite 懒加载 + 拉保护单/账户/品种元数据，给足渲染窗口。
     await expect(page.getByTestId("protective-owner-readonly")).toContainText(
       `${USERNAME}${OWNER_SUFFIX}`,
       { timeout: 20_000 },

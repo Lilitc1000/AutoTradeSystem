@@ -54,6 +54,8 @@
 7. 停止/升级条件（需要用户决策、外部阻塞、连续两轮失败）
 8. 输出格式（精简，禁止复述背景）
 9. commit/push 授权（默认不 commit/push，除非用户明确要求）
+10. UI 批次：测试指令必须包含 `bash scripts/test/ui_audit.sh <任务名>`、截图目录与“ui 读 PNG 判定”；
+    E2E 断言不能替代 UI 截图签收（见 §4 批次门禁）。
 
 ## 4. 批次契约与退出准则
 
@@ -68,6 +70,8 @@
 - UI 影响默认按变更面判定：改动 `frontend/src/views`、`components`、样式、用户可见文案/交互
   即为 `REQUIRED`；只有 ui 书面判定“无视觉/交互变化”才可 `SKIP`。frontend reviewer 与 E2E
   不能替代 ui 签收；缺 ui 证据时批次状态只能是 `PARTIAL`，不能 DONE。
+- **UI 截图证据**：涉及页面的批次，主控/test 先跑 `bash scripts/test/ui_audit.sh <任务名>`，
+  ui 读取输出目录 PNG 后判定；E2E 断言不是视觉截图，不能替代 ui 签收。
 - 范围失控熔断：同一目标第 3 轮仍未收敛、改动文件数/耗时明显翻倍 → 停实现，回 architect
   重划批次；不要在失控状态继续硬改。
 

@@ -1,18 +1,17 @@
 /** P2-01 页面级只读作用域：
  *  - Home 跟随 owner scope：请求 owner_id、显示“只读”提示、不渲染撤单/改单入口；
- *  - OpenOrdersCard 只读模式隐藏操作列（页面级写操作禁用的一部分）。
+ *  - 挂单 Tab 只读模式隐藏操作列（页面级写操作禁用的一部分）。
  */
 
 import { flushPromises, mount } from "@vue/test-utils";
 import { NMessageProvider } from "naive-ui";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import OpenOrdersCard from "../src/components/OpenOrdersCard.vue";
 import type { Order } from "../src/api/types";
 import { useAuthStore } from "../src/stores/auth";
 import { useOwnerScopeStore } from "../src/stores/ownerScope";
-import HomeView from "../src/views/HomeView.vue";
-import ProtectiveOrdersView from "../src/views/ProtectiveOrdersView.vue";
+import { TradingDeskView } from "../src/features/trading-desk";
+import { ProtectiveOrdersPanel } from "../src/features/protection";
 import SettlementsView from "../src/views/SettlementsView.vue";
 
 vi.mock("vue-router", () => ({
@@ -161,7 +160,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("HomeView 只读 owner 作用域", () => {
+describe("TradingDeskView 只读 owner 作用域", () => {
   it("按 owner_id 请求数据、显示只读提示、隐藏撤单/改单入口", async () => {
     const pinia = createPinia();
     setActivePinia(pinia);
@@ -172,8 +171,8 @@ describe("HomeView 只读 owner 作用域", () => {
 
     const wrapper = mount(
       {
-        components: { HomeView, NMessageProvider },
-        template: `<n-message-provider><HomeView /></n-message-provider>`,
+        components: { TradingDeskView, NMessageProvider },
+        template: `<n-message-provider><TradingDeskView /></n-message-provider>`,
       },
       { global: { plugins: [pinia] } },
     );
@@ -186,11 +185,8 @@ describe("HomeView 只读 owner 作用域", () => {
     const trading = requests.filter((url) => url.startsWith("/api/trading/"));
     expect(trading.some((url) => url.includes("owner_id=2"))).toBe(true);
     expect(trading.some((url) => url.includes("account_id="))).toBe(false);
-
-    // 有挂单，但只读视图不渲染撤单/改单按钮。
-    expect(wrapper.find('[data-testid="open-orders-card"]').exists()).toBe(true);
-    expect(wrapper.find('[data-testid^="order-cancel-"]').exists()).toBe(false);
-    expect(wrapper.find('[data-testid^="order-amend-"]').exists()).toBe(false);
+    // 保护单 Tab 也收到只读作用域（v-show 下已挂载）。
+    expect(wrapper.find('[data-testid="protective-owner-readonly"]').exists()).toBe(true);
     wrapper.unmount();
   });
 });
@@ -223,7 +219,7 @@ describe("SettlementsView 只读 owner 作用域", () => {
   });
 });
 
-describe("ProtectiveOrdersView 只读 owner 作用域", () => {
+describe("ProtectiveOrdersPanel 只读 owner 作用域", () => {
   it("按 owner_id 查询保护单、显示只读提示并禁用新建", async () => {
     const pinia = createPinia();
     setActivePinia(pinia);
@@ -234,8 +230,8 @@ describe("ProtectiveOrdersView 只读 owner 作用域", () => {
 
     const wrapper = mount(
       {
-        components: { ProtectiveOrdersView, NMessageProvider },
-        template: `<n-message-provider><ProtectiveOrdersView /></n-message-provider>`,
+        components: { ProtectiveOrdersPanel, NMessageProvider },
+        template: `<n-message-provider><ProtectiveOrdersPanel :account-id="null" :owner-id="2" :read-only="true" :active="true" :refresh-token="0" /></n-message-provider>`,
       },
       { global: { plugins: [pinia] } },
     );
@@ -243,26 +239,8 @@ describe("ProtectiveOrdersView 只读 owner 作用域", () => {
     await flushPromises();
 
     expect(wrapper.get('[data-testid="protective-owner-readonly"]').text()).toContain("只读");
-    expect(requests.some((url) => url.includes("/api/protective-orders?owner_id=2"))).toBe(true);
+    expect(requests.some((url) => url.includes("/api/protective-orders?") && url.includes("owner_id=2"))).toBe(true);
     expect(wrapper.get('[data-testid="protective-create"]').attributes("disabled")).toBeDefined();
-    wrapper.unmount();
-  });
-});
-
-describe("OpenOrdersCard 只读模式", () => {
-  it("readOnly 时隐藏操作列", () => {
-    const wrapper = mount(OpenOrdersCard, {
-      props: {
-        orders: [OPEN_ORDER],
-        noAccount: false,
-        error: null,
-        cancellingId: null,
-        loading: false,
-        readOnly: true,
-      },
-    });
-    expect(wrapper.find('[data-testid="order-cancel-o-1"]').exists()).toBe(false);
-    expect(wrapper.find('[data-testid="order-amend-o-1"]').exists()).toBe(false);
     wrapper.unmount();
   });
 });

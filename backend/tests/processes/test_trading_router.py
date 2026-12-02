@@ -1879,9 +1879,12 @@ class TestOpenOrderFilter:
             "o-open-pending",
             "o-open-submitted",
         }
-        # 响应结构：orders + 筛选上下文（P2-01 新增 owner_id/scope）
+        # 响应结构：orders + 分页 + 筛选上下文（R-26 新增 page/limit/total）
         assert set(result) == {
             "orders",
+            "total",
+            "page",
+            "limit",
             "account_id",
             "owner_id",
             "scope",

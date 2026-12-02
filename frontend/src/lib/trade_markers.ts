@@ -22,6 +22,11 @@ export interface ChartMarker {
   reason?: string | null;
   /** 成交 DB 主键；仅 S-07 成交标记需要（回测/换月标记不传）。 */
   trade_pk?: number;
+  /** R-26 抽屉聚合：同一 bar 的成交笔数与全部主键（默认不聚合时不设置）。 */
+  count?: number;
+  trade_pks?: number[];
+  /** 聚合标记的稳定 key（同一 bar 多笔成交共用一个热区）。 */
+  marker_key?: string;
 }
 
 export interface TradeMarkerBar {
@@ -53,6 +58,10 @@ export interface TradeMarkerData {
   reason: string;
   /** DB 主键：点击标记打开成交详情（C06b）。 */
   trade_pk: number;
+  /** R-26 聚合：同 bar 成交笔数与全部主键（非聚合时为空）。 */
+  count?: number;
+  trade_pks?: number[];
+  marker_key?: string;
 }
 
 export type TradeMarkerTone = "up" | "down" | "flat" | "roll";
@@ -122,13 +131,24 @@ export function tradeMarkerTone(
   return "roll";
 }
 
+export interface BuildTradeMarkersOptions {
+  /** R-26：同 `(contract, bar_ts)` 聚合为一个标记；默认关闭。
+   *  只用于工作台 K 线抽屉，`SymbolView`/回测维持逐笔标记，避免行为回归。 */
+  aggregate?: boolean;
+}
+
+interface TradeMarkerRaw extends TradeMarkerData {
+  _barKey: string;
+}
+
 /** 成交列表 → 当前品种/当前周期的标记（按成交时间正序）。 */
 export function buildTradeMarkers(
   bars: TradeMarkerBar[],
   trades: TradeMarkerSource[],
   symbol: string,
+  options: BuildTradeMarkersOptions = {},
 ): TradeMarkerData[] {
-  const out: TradeMarkerData[] = [];
+  const raw: TradeMarkerRaw[] = [];
   for (const trade of trades) {
     if (trade.symbol !== symbol) continue;
     // 空串会被 Number 变 0，必须先显式排除（成交价不可能为 0）
@@ -140,32 +160,70 @@ export function buildTradeMarkers(
     const offset = String(trade.offset ?? "");
     const direction = String(trade.direction ?? "");
     const label = tradeMarkerLabel(direction, offset);
-    out.push({
+    const contract = String(trade.contract ?? "");
+    raw.push({
       ts,
       price,
       side: direction,
       offset,
       label,
-      contract: String(trade.contract ?? ""),
+      contract,
       pnl: trade.pnl ?? null,
       reason: offset.startsWith("CLOSE") ? "平仓" : offset === "OPEN" ? "开仓" : "换月",
       trade_pk: trade.id,
+      _barKey: `${contract}|${ts}`,
     });
   }
-  out.sort((a, b) => (_time(a.ts) || 0) - (_time(b.ts) || 0) || a.trade_pk - b.trade_pk);
-  return out;
+  const byTime = (a: TradeMarkerData, b: TradeMarkerData) =>
+    (_time(a.ts) || 0) - (_time(b.ts) || 0) || a.trade_pk - b.trade_pk;
+  if (!options.aggregate) {
+    return raw.map(({ _barKey: _ignored, ...marker }) => marker).sort(byTime);
+  }
+  const groups = new Map<string, TradeMarkerRaw[]>();
+  for (const marker of raw) {
+    const list = groups.get(marker._barKey) ?? [];
+    list.push(marker);
+    groups.set(marker._barKey, list);
+  }
+  const aggregated: TradeMarkerData[] = [];
+  for (const [barKey, legs] of groups) {
+    legs.sort((a, b) => a.trade_pk - b.trade_pk);
+    const first = legs[0];
+    aggregated.push({
+      ts: first.ts,
+      price: first.price,
+      side: first.side,
+      offset: first.offset,
+      label: legs.length > 1 ? `${first.label}×${legs.length}` : first.label,
+      contract: first.contract,
+      pnl: legs.length > 1 ? null : first.pnl,
+      reason: first.reason,
+      trade_pk: first.trade_pk,
+      count: legs.length,
+      trade_pks: legs.map((leg) => leg.trade_pk),
+      marker_key: `agg:${barKey}`,
+    });
+  }
+  return aggregated.sort(byTime);
 }
 
 /** 标记签名：只包含影响绘制的字段，用于跳过「内容未变的每秒新数组」。
- *  SymbolView 的 markers 随 bars 每次实时更新重算，签名相同则不重建 overlay。 */
+ *  SymbolView 的 markers 随 bars 每次实时更新重算，签名相同则不重建 overlay。
+ *  聚合标记必须带上成交主键集合：同 bar/同笔数但换了成交（如分页截断窗口变化）
+ *  时也要重建热区，否则点击会命中旧的 trade_pks。 */
 export function markerSignature(markers: readonly ChartMarker[] | null | undefined): string {
   if (!markers || markers.length === 0) return "";
   const parts: string[] = [];
   for (const marker of markers) {
+    const pks = marker.trade_pks && marker.trade_pks.length > 0
+      ? [...marker.trade_pks].sort((a, b) => a - b).join(",")
+      : "";
     parts.push(
       `${marker.ts}|${marker.price}|${marker.side}|${marker.offset}|${marker.label ?? ""}|${
         marker.trade_pk ?? ""
-      }|${marker.pnl ?? ""}|${marker.contract ?? ""}|${marker.reason ?? ""}`,
+      }|${marker.count ?? ""}|${marker.marker_key ?? ""}|${marker.pnl ?? ""}|${
+        marker.contract ?? ""
+      }|${marker.reason ?? ""}|${pks}`,
     );
   }
   return parts.join(";");

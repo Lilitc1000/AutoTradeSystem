@@ -507,6 +507,8 @@ services:
       - E2E_WMAE_PASSWORD=${E2E_WMAE_PASSWORD:-}
       - S02_SYMBOL=${S02_SYMBOL:-}
       - S02_SHOT_DIR=${S02_SHOT_DIR:-}
+      # UI 真实浏览器审计截图目录（scripts/test/ui_audit.sh 设置；不参与业务）。
+      - UI_SHOT_DIR=${UI_SHOT_DIR:-}
     working_dir: /workspace/frontend
     volumes:
       - ..:/workspace:delegated

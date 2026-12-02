@@ -15,8 +15,7 @@ import {
   login,
   mockAccount,
   mockProtectiveRow,
-  type MockProtectiveRow,
-} from "./e2e_helpers";
+  type MockProtectiveRow, openTradingDeskTab } from "./e2e_helpers";
 
 const OUT_DIR = resolveShotDir(process.env.MARKET_BAR_SOURCE_SHOT_DIR, "ctp-ui");
 
@@ -496,6 +495,8 @@ async function installProtectiveMock(page: Page): Promise<void> {
   const state = defaultMockState([mockAccount(PROTECTIVE_ACCOUNT_ID, "E2E-CTP-UI-PROT", true)]);
   state.protectiveOrders = protectiveRows();
   await installMock(page, state);
+  // mock 安装后整页重载，账号上下文才切到 mock 账号（Tab 切换不重载 store）。
+  await page.goto("/dashboard");
 }
 
 // ---------------- 用例 ----------------
@@ -548,14 +549,14 @@ test.describe("CTP-E UI 截图证据", () => {
     expect(errors).toEqual([]);
   });
 
-  test("/protective-orders：触发来源 + P0 原因 1440/900/760", async ({ page }) => {
+  test("工作台保护单 Tab：触发来源 + P0 原因 1440/900/760", async ({ page }) => {
     const errors = collectBrowserErrors(page);
     await login(page);
     await installProtectiveMock(page);
 
     for (const viewport of VIEWPORTS) {
       await page.setViewportSize({ width: viewport.width, height: viewport.height });
-      await page.goto("/protective-orders");
+      await openTradingDeskTab(page, "protective");
       const rows = page.getByTestId("protective-row");
       await expect(rows).toHaveCount(3);
       await expect(rows.nth(0).getByTestId("protective-trigger-source")).toHaveText("未触发");

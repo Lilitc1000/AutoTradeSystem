@@ -182,7 +182,7 @@
 - `trade_gateway` 是**唯一交易出口**：人工开仓与策略单先写 DB `order_outbox`，由 gateway 内 dispatcher 投递 `trade.order`，不由 API 直连 CTP；保护单触发与 F-10 人工平仓任务均由该进程执行。切换账号后旧账号若有敞口以 retained 会话继续执行减仓/保护/对账（OPEN 拒绝），旧实例 DRAINING；见「多账号在线执行（W-MA）」。人工平仓任务不经过 `trade.order` 总线：网关 `_manual_close_loop` 按 DB 任务/租约领取，直接调用 `session.executor.execute`（只减仓路径）。
 - `api_dashboard` 的 lifespan 启动 `FillWriter`（`trade.fill → orders/trades`）与 `BarAccumulator`；`FillWriter` 停机期间 pub/sub 成交会丢，由 trade_gateway 重启同步补拉。
 - `strategy_core` 每 60 秒调用日切，北京时间 21:00 后才写 `DailyPnl`；`maintenance` 每日 16:30 只做行情补缺、周期聚合、生命周期清理与数据校验，**不写 `DailyPnl`、不做交易结算**。
-- 页面关系：`/market/:symbol` 下单面板创建人工平仓任务（`close-tasks`），平仓按实际持仓合约（F-03 已提交 `83f3832`）；`/dashboard` 持仓表只读、点击行进入品种详情（无行内平仓）；开仓仍调用人工下单 API；`/protective-orders` 展示/管理保护单；`/settlements` 展示/导入结算单；`/accounts` 决定当前激活账号。页面自身的操作/展示条目见对应 `docs/features/*.md`，本文件不重复。
+- 页面关系：`/market/:symbol` 下单面板创建人工平仓任务（`close-tasks`），平仓按实际持仓合约（F-03 已提交 `83f3832`）；`/dashboard` 持仓表只读、点击行进入品种详情（无行内平仓）；开仓仍调用人工下单 API；`/dashboard` 工作台「保护单」Tab 展示/管理保护单（旧 `/protective-orders` 已删除、深链 404，后端 API 保留）；`/settlements` 展示/导入结算单；`/accounts` 决定当前激活账号。页面自身的操作/展示条目见对应 `docs/features/*.md`，本文件不重复。
 
 ### 证据约定
 
@@ -295,8 +295,8 @@ PY
 ### 设计行为（禁止误报清单）
 
 - **人工下单不过策略风控**：只做合约注册/方向/开平/手数/限价/锁仓/平仓前柜台校验，不套用策略 ATR/仓位风控；这是“人工优先”的既定设计，不是缺陷。
-- **无前端订单列表/撤单入口**：全站前端没有订单/成交列表页，撤单 API 未接入 UI；订单状态只能在总览“实时动态”或 API 查看。
-- **保护单无 PAUSED**：状态机只有 ARMED/TRIGGERED/EXECUTING/FILLED/CANCELLED/REJECTED；页面也没有暂停/恢复操作（与 `/protective-orders` 基线一致）。
+- **订单/成交无独立页面**：订单与成交列表收敛为交易工作台 `/dashboard` 的挂单/委托/成交 Tab；挂单 Tab 可撤单/改价量，委托/成交 Tab 只读。旧“总览实时动态”与独立列表页均不再存在。
+- **保护单无 PAUSED**：状态机只有 ARMED/TRIGGERED/EXECUTING/FILLED/CANCELLED/REJECTED；工作台「保护单」Tab 也没有暂停/恢复操作（与 `protective-orders.md` 基线一致；旧 `/protective-orders` 页面已删除）。
 - **保护单/人工平仓任务不受普通 `reconciled` 门控**：只减仓的止损/止盈与 F-10 平仓任务在对账失败时可放行；但要求会话 ready、实时柜台持仓可信、offset 只减仓、量已裁剪，否则 `WAIT` 不报单。开仓/非减仓仍 fail-closed（F-09 B 口径）。
 - **今昨仓差异只告警**：7x24 SimNow 的 `TradeDate` 是虚拟交易日，本地无法可靠推算今昨；总持仓不一致才阻断，今昨以柜台 `TodayPosition/YdPosition` 为准。
 - **对账失败阻断报单是保护行为**：不是故障；恢复后自动放行（resync 退避重试），不要为了“能下单”绕过 `reconcile` 键。

@@ -1,0 +1,74 @@
+/* R-26 交易工作台 Tab 公共样式。
+ *
+ * 五个 Tab 组件共用 tab-body/toolbar/filters/pager 等结构；全部限定在
+ * `.desk` 作用域内，避免污染其它页面已有的同名 class。
+ * 由 TradingDeskView.vue 引入（组件 scoped 样式无法命中跨组件公共 class）。
+ */
+
+.desk .tab-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.desk .tab-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.desk .filters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.desk .total-hint {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.desk .tab-alert {
+  font-size: 12px;
+}
+
+.desk .alert-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.desk .tab-table-wrap {
+  min-height: 120px;
+}
+
+.desk .tab-pager {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* 成交 Tab 目标行高亮：背景 + 左侧色条。表行背景由 Naive UI td 绘制，
+ * 需要 !important 覆盖其 hover/斑马纹同优先级样式。E2E 断言 computed style。 */
+.desk .n-data-table tr.trade-row-highlight > td {
+  background: var(--accent-soft) !important;
+}
+
+.desk .n-data-table tr.trade-row-highlight > td:first-child {
+  box-shadow: inset 3px 0 0 0 var(--accent);
+}
+
+@media (max-width: 760px) {
+  .desk .tab-toolbar {
+    align-items: flex-start;
+  }
+
+  .desk .total-hint {
+    margin-left: 0;
+  }
+}

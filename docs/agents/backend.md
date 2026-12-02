@@ -488,7 +488,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   FillWriter 成交后建 OCO；trade_gateway 固定价格触发 + 只减仓平仓引擎
 - 策略 SDK `ctx.buy/sell` 支持 `stop_loss/take_profit`、`trailing_ticks/trailing_percent`（阈值只向有利方向移动并持久化 `trail_reference`）
 - 回测/影子运行时成交后注册本地保护单，按执行 bar 的 high/low 触发，写入回测 trade_log
-- 管理页 `/protective-orders`；保护单触发时 CTP 持仓查询瞬时 0 做 3 次重试防误判
+- 保护单管理入口 = 交易工作台（`/dashboard`）「保护单」Tab（旧 `/protective-orders` 已删除、深链 404）；后端 API `/api/protective-orders` 保留；保护单触发时 CTP 持仓查询瞬时 0 做 3 次重试防误判
 
 ## 交易账本不变量（Wave 1/2 固化）
 

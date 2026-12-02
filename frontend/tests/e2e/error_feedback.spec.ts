@@ -22,7 +22,7 @@ test.describe("S-12 404", () => {
     await expect(page.getByTestId("not-found").getByRole("heading", { name: "页面不存在" })).toBeVisible();
     await expect(page.getByTestId("not-found-path")).toContainText("/definitely-not-a-route");
     // 仍在外壳内（导航可见），不是空白页
-    await expect(page.getByRole("link", { name: /总览/ })).toBeVisible();
+    await expect(page.getByRole("link", { name: /交易工作台/ })).toBeVisible();
 
     await page.getByTestId("not-found-home").click();
     await expect(page).toHaveURL(/\/dashboard/);

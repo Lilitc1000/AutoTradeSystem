@@ -11,7 +11,7 @@
 ## 发布期规则
 
 1. `current.md` 只保留当前发布期；旧版本复制到 `archive/<release-id>.md` 后归档。
-2. 需求状态只允许：VERIFIED_DONE / PARTIAL / IMPLEMENTED_UNVERIFIED / MISSING / BLOCKED / SUPERSEDED。
+2. 需求状态只允许：VERIFIED_DONE / PARTIAL / IMPLEMENTED_UNVERIFIED / MISSING / BLOCKED / SUPERSEDED / EXEMPT（EXEMPT = 用户书面决定不做/跳过，不计完成也不计缺口，必须写决定人与证据边界）。
 3. DONE 必须有代码入口、测试、页面路径、截图/E2E 证据；E2E-MOCK 最高只能 IMPLEMENTED_UNVERIFIED。
 4. 实现者不能自宣完成；test 才能标 VERIFIED_DONE；reviewer 只审代码质量。
 5. **已冻结（`v2 FROZEN 2026-11-14`）**：只做 delta，不因单条新问题重写全量矩阵；不保留旧版候选/并行口径。
@@ -28,4 +28,4 @@
   **B8-A～E 已实现；R-23.1～R-23.8 `VERIFIED_DONE`（R-23.2/R-23.3/R-23.4 按用户 2026-11-25 裁定以 PASS(SIM) 计）。**
 - 回测 R-11、结算 R-17 子项按证据逐条判定：**2026-11-15 已回写 R-11.1/2/4/6、R-17.1/17.2、P2-01 为 VERIFIED_DONE；B6 再回写 R-11.3/11.5、R-17.3；B6.5 再回写 R-11.7/11.8、R-02；B7 再回写 R-20/R-21/R-22/R-24 与 R-11.10**；
   R-11.9/11.12、R-03 仍 PARTIAL；R-17.4/5/6 已 VD；**R-23.1～R-23.8 已 VD（R-23.2/R-23.3/R-23.4 按用户裁定 PASS(SIM)）；R-25 已 VD（前端 `e1108e2` + 真实浏览器 E2E 2 passed + Vitest）**（详见 `current.md §0.4`）。
-- 当前统计：**VD 117 / PARTIAL 8 / IU 0 / MISSING 0 / SUPERSEDED 4 / BLOCKED 0，合计 129**（2026-11-26 计数口径：R 组 PARTIAL 7 + F-80-C 1 = 8；S-11 用户删除确认文案已补并 E2E 验证、F-80-E 已由 `market-flicker.spec.ts` 补证，均 VD；R-23.1～R-23.8 已全部 `VERIFIED_DONE`；剩余 IU：无）。
+- 当前统计：**VD 118 / PARTIAL 7 / MISSING 0 / EXEMPT 1 / IU 0 / SUPERSEDED 4 / BLOCKED 0，合计 130**（2026-12-02 口径：R-26 交易工作台由 `MISSING` 升 `VERIFIED_DONE`（PASS(SIM)），MISSING 1→0、VD 117→118、缺口合计 8→7；PARTIAL 7 = R-01/03/08/09/11.9/11.12/R-12；R-23.1～R-23.8、R-25、R-26、F-80-E、S-11 均 VD；剩余 IU：无）。**F-116/F-117 已于 2026-12-02 R-26 批次 1 尾项 CLOSED（`kind` 服务端全量、OCO 跨页组可改价/半组 fail-closed），不计入需求缺口；统计不变。**

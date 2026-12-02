@@ -41,6 +41,10 @@ export interface TradeListItem {
 
 export interface TradeListResponse {
   trades: TradeListItem[];
+  /** R-26：分页元信息（旧响应可能缺失，调用方按数组长度兜底）。 */
+  total?: number;
+  page?: number;
+  limit?: number;
   account_id: number | null;
   /** P2-01：默认 self；owner_id 为显式 owner 视图（仅 admin）。 */
   owner_id?: number | null;
@@ -84,8 +88,12 @@ export interface TradeListQuery {
   aggregate?: boolean;
   /** 按合约过滤（K 线标记可选；当前前端按品种在客户端过滤）。 */
   contract?: string | null;
+  /** R-26 工作台筛选。 */
+  direction?: string | null;
+  offset?: string | null;
   start?: string | null;
   end?: string | null;
+  page?: number;
   limit?: number;
 }
 
@@ -116,8 +124,11 @@ export const tradesApi = {
         owner_id: query.owner_id != null ? String(query.owner_id) : undefined,
         aggregate: query.aggregate ? "true" : undefined,
         contract: query.contract ?? undefined,
+        direction: query.direction ?? undefined,
+        offset: query.offset ?? undefined,
         start: query.start ?? undefined,
         end: query.end ?? undefined,
+        page: query.page != null ? String(query.page) : undefined,
         limit: query.limit != null ? String(query.limit) : undefined,
       }),
     ),

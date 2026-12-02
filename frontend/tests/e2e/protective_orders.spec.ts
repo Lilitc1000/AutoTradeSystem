@@ -1,6 +1,6 @@
 /** E2E：保护单管理页可加载、导航可见；换月联动标记（设计 §14.4）。 */
 import { expect, test, type Page, type Route } from "@playwright/test";
-import { defaultMockState, installMock, mockAccount, mockProtectiveRow } from "./e2e_helpers";
+import { defaultMockState, installMock, mockAccount, mockProtectiveRow, openTradingDeskTab } from "./e2e_helpers";
 
 const USERNAME = process.env.E2E_USERNAME;
 const PASSWORD = process.env.E2E_PASSWORD;
@@ -50,11 +50,11 @@ const COMPLETED_PLAN = {
   last_error: null,
 };
 
-test("保护单管理页加载", async ({ page }) => {
+test("工作台保护单 Tab 加载", async ({ page }) => {
   await login(page);
-  await page.goto("/protective-orders");
-  await expect(page.locator("h1.page-title")).toHaveText("保护单");
-  await expect(page.getByText("止损 / 止盈 · 只减仓 · OCO")).toBeVisible();
+  await openTradingDeskTab(page, "protective");
+  await expect(page.locator("h1.page-title")).toHaveText("交易工作台");
+  await expect(page.getByTestId("desk-tab-protective")).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("button", { name: "新建保护单" })).toBeVisible();
 });
 
@@ -94,7 +94,8 @@ test("换月联动：保护单显示已迁移标记并跳转换月详情", async
     });
   });
 
-  await page.goto("/protective-orders");
+  await page.goto("/dashboard");
+  await openTradingDeskTab(page, "protective");
   const mark = page.getByTestId("protective-roll-mark");
   await expect(mark).toHaveText("已迁移至 rb2705");
 

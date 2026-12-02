@@ -621,6 +621,8 @@ async def list_protective_orders(
     is_admin: bool = False,
     account_id: int | None = None,
     status: str | None = None,
+    kind: str | None = None,
+    oco_group: str | None = None,
     owner_filter: int | None = None,
 ) -> list[dict[str, Any]]:
     """保护单列表；``owner_filter`` 由路由层传入（管理员默认只看自己）。
@@ -628,9 +630,24 @@ async def list_protective_orders(
     普通用户固定按 ``owner_id`` 隔离；管理员不传 ``owner_filter`` 时为全量
     （服务层保留原语义，列表 API 的默认收窄在路由层决定）。显式
     ``account_id`` 一律校验存在性，普通用户还要求归属自己。
+
+    F-116/F-117（R-26）：``kind``/``oco_group`` 与其它筛选同链路**下推到 SQL**，
+    返回过滤后的全量行（路由层切页、``total`` 取该全量长度）。不得先取全表
+    再在 Python 内存过滤，否则分页与 total 会失真；非法 kind/空 oco_group
+    直接 422，不做静默忽略。
     """
+    if kind is not None and kind not in KINDS:
+        raise ValidationError(f"kind 必须是 {KINDS}")
+    group: str | None = None
+    if oco_group is not None:
+        group = str(oco_group).strip()
+        if not group or len(group) > 64:
+            raise ValidationError("oco_group 必须为非空字符串，最多 64 字符")
     async with database.session() as session:
-        stmt = select(ProtectiveOrder).order_by(ProtectiveOrder.id.desc())
+        # R-26：列表稳定排序，避免同秒创建时翻页顺序漂移。
+        stmt = select(ProtectiveOrder).order_by(
+            ProtectiveOrder.created_at.desc(), ProtectiveOrder.id.desc()
+        )
         if not is_admin:
             stmt = stmt.where(ProtectiveOrder.owner_id == owner_id)
         elif owner_filter is not None:
@@ -640,6 +657,10 @@ async def list_protective_orders(
             stmt = stmt.where(ProtectiveOrder.account_id == account_id)
         if status:
             stmt = stmt.where(ProtectiveOrder.status == status.upper())
+        if kind is not None:
+            stmt = stmt.where(ProtectiveOrder.kind == kind)
+        if group is not None:
+            stmt = stmt.where(ProtectiveOrder.oco_group == group)
         rows = list((await session.execute(stmt)).scalars().all())
         risks = await _latest_p0_risks(session, rows)
         return [_view(row, risk=risks.get(row.protective_id)) for row in rows]

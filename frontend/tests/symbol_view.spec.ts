@@ -5,7 +5,10 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { NMessageProvider } from "naive-ui";
 import SymbolView from "../src/views/SymbolView.vue";
+import { useAuthStore } from "../src/stores/auth";
 import { useTradeAccountsStore } from "../src/stores/tradeAccounts";
+import { useKlineInterval, KLINE_INTERVAL_STORAGE_KEY } from "../src/shared/composables/useKlineInterval";
+import { DEFAULT_INTERVALS } from "../src/lib/intervals";
 import type { QuoteSnapshot } from "../src/api/market";
 
 vi.mock("vue-router", () => ({
@@ -59,12 +62,29 @@ function quote(overrides: Partial<QuoteSnapshot> = {}): QuoteSnapshot {
 
 let currentQuote: QuoteSnapshot;
 let currentBars: Array<Record<string, unknown>> = [];
+let requests: string[] = [];
 
-async function mountView() {
+async function mountView(
+  options: {
+    activeAccountId?: number;
+    intervals?: Array<{ key: string; minutes: number }>;
+  } = {},
+) {
   const pinia = createPinia();
   setActivePinia(pinia);
+  useAuthStore().user = { id: 1, username: "e2e", role: "user" };
   const tradeAccounts = useTradeAccountsStore();
-  tradeAccounts.accounts = [];
+  tradeAccounts.accounts =
+    options.activeAccountId === undefined
+      ? []
+      : [
+          {
+            id: options.activeAccountId,
+            owner_id: 1,
+            is_active: true,
+            name: "测试账号",
+          } as never,
+        ];
   tradeAccounts.loaded = true;
   tradeAccounts.error = null;
 
@@ -74,12 +94,39 @@ async function mountView() {
     "fetch",
     vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.includes("/api/accounts")) return jsonResponse({ accounts: [] });
+      requests.push(url);
+      if (url.includes("/api/accounts")) {
+        return jsonResponse({
+          accounts:
+            options.activeAccountId === undefined
+              ? []
+              : [{ id: options.activeAccountId, owner_id: 1, is_active: true, name: "测试账号" }],
+        });
+      }
       if (url.includes("/api/market/quote")) return jsonResponse(currentQuote);
       if (url.includes("/api/market/instruments")) return jsonResponse({ instruments: [] });
+      if (url.includes("/api/trading/positions")) {
+        return jsonResponse({
+          positions: [],
+          local_positions: [],
+          broker_positions: [],
+          source: "LOCAL",
+          broker_available: false,
+          broker_ok: false,
+          broker_checked_at: null,
+          account_id: options.activeAccountId ?? null,
+        });
+      }
+      if (url.includes("/api/trading/account-summary")) {
+        return jsonResponse({ equity: "100", available: "100", account_id: options.activeAccountId ?? null });
+      }
+      if (url.includes("/api/trading/trades")) return jsonResponse({ trades: [], total: 0 });
+      if (url.includes("/api/protective-orders")) {
+        return jsonResponse({ protective_orders: [], total: 0 });
+      }
       if (url.includes("/api/market/intervals")) {
         return jsonResponse({
-          intervals: [
+          intervals: options.intervals ?? [
             { key: "1m", minutes: 1 },
             { key: "30m", minutes: 30 },
             { key: "day", minutes: 1440 },
@@ -132,6 +179,11 @@ const HEADER_FIELDS = [
 beforeEach(() => {
   currentQuote = quote();
   currentBars = [];
+  requests = [];
+  // 共享周期/可用集合是模块单例：每个用例先复位为默认，再清空存储模拟首次访问。
+  useKlineInterval().setInterval("day");
+  useKlineInterval().setAvailableIntervals([...DEFAULT_INTERVALS]);
+  localStorage.clear();
 });
 
 afterEach(() => {
@@ -173,6 +225,90 @@ describe("SymbolView 头部行情门禁", () => {
 
     const labels = wrapper.findAll(".period-chips button").map((button) => button.text());
     expect(labels).toEqual(["1分", "30分", "日线"]);
+  });
+
+  it("共享周期默认 day；点周期按钮写入 localStorage 并切换 active", async () => {
+    const wrapper = await mountView({
+      intervals: [
+        { key: "1m", minutes: 1 },
+        { key: "30m", minutes: 30 },
+        { key: "4h", minutes: 240 },
+        { key: "day", minutes: 1440 },
+      ],
+    });
+
+    expect(wrapper.get(".period-chips button.active").text()).toBe("日线");
+    await wrapper.get('[data-testid="symbol-interval-4h"]').trigger("click");
+    await flushPromises();
+
+    expect(wrapper.get(".period-chips button.active").text()).toBe("4时");
+    expect(localStorage.getItem(KLINE_INTERVAL_STORAGE_KEY)).toBe("4h");
+    wrapper.unmount();
+  });
+
+  it("共享周期不在后端列表且列表含 day 时显式回退 day", async () => {
+    // 模拟抽屉/上次会话留下的 4h，但后端本次返回 1m/30m/day。
+    useKlineInterval().setInterval("4h");
+    localStorage.clear();
+
+    const wrapper = await mountView({
+      intervals: [
+        { key: "1m", minutes: 1 },
+        { key: "30m", minutes: 30 },
+        { key: "day", minutes: 1440 },
+      ],
+    });
+    await flushPromises();
+
+    expect(wrapper.get('[data-testid="symbol-interval-day"]').classes()).toContain("active");
+    expect(localStorage.getItem(KLINE_INTERVAL_STORAGE_KEY)).toBe("day");
+    wrapper.unmount();
+  });
+
+  it("后端列表没有 day 时回退首个可用周期，而不是末项", async () => {
+    useKlineInterval().setInterval("4h");
+    localStorage.clear();
+
+    const wrapper = await mountView({
+      intervals: [
+        { key: "1m", minutes: 1 },
+        { key: "30m", minutes: 30 },
+      ],
+    });
+    await flushPromises();
+
+    expect(wrapper.get('[data-testid="symbol-interval-1m"]').classes()).toContain("active");
+    expect(wrapper.get('[data-testid="symbol-interval-30m"]').classes()).not.toContain("active");
+    expect(localStorage.getItem(KLINE_INTERVAL_STORAGE_KEY)).toBe("1m");
+    wrapper.unmount();
+  });
+
+  it("详情页周期按钮使用后端成功列表（子集），不再固定 DEFAULT", async () => {
+    const wrapper = await mountView({
+      intervals: [
+        { key: "1m", minutes: 1 },
+        { key: "30m", minutes: 30 },
+      ],
+    });
+    await flushPromises();
+
+    const labels = wrapper.findAll(".period-chips button").map((button) => button.text());
+    expect(labels).toEqual(["1分", "30分"]);
+    expect(wrapper.find('[data-testid="symbol-interval-4h"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="symbol-interval-day"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("保护单列表显式 status=ARMED 与 limit=500，避免历史单挤出保护中单", async () => {
+    const wrapper = await mountView({ activeAccountId: 11 });
+
+    const url = requests.find((item) => item.includes("/api/protective-orders"));
+    expect(url).toBeTruthy();
+    const params = new URL(url!, "http://localhost").searchParams;
+    expect(params.get("account_id")).toBe("11");
+    expect(params.get("status")).toBe("ARMED");
+    expect(params.get("limit")).toBe("500");
+    wrapper.unmount();
   });
 });
 

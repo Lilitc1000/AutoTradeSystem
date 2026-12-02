@@ -9,6 +9,10 @@ import type { AccountSummary, HeartbeatEntry, Position, Trade } from "./types";
 
 export interface PositionsResponse {
   positions: Position[];
+  /** R-26：分页元信息；`local_positions`/`broker_positions` 仍为全量诊断视图。 */
+  total?: number;
+  page?: number;
+  limit?: number;
   local_positions: Position[];
   broker_positions: Position[];
   source: "LOCAL" | "BROKER";
@@ -155,18 +159,37 @@ function _scopeQuery(
   accountId?: number | null,
   ownerId?: number | null,
   aggregate = false,
+  extra?: Record<string, string>,
 ): string {
   const query = new URLSearchParams();
   if (accountId != null) query.set("account_id", String(accountId));
   else if (ownerId != null) query.set("owner_id", String(ownerId));
   else if (aggregate) query.set("aggregate", "true");
+  for (const [key, value] of Object.entries(extra ?? {})) query.set(key, value);
   const text = query.toString();
   return text ? `?${text}` : "";
 }
 
 export const api = {
-  positions: (accountId?: number | null, ownerId?: number | null, aggregate = false) =>
-    get<PositionsResponse>(`/trading/positions${_scopeQuery(accountId, ownerId, aggregate)}`),
+  /** 持仓：默认 page=1/limit=20；传 page/limit 时响应带 total。 */
+  positions: (
+    accountId?: number | null,
+    ownerId?: number | null,
+    aggregate = false,
+    page?: number,
+    limit?: number,
+  ) =>
+    get<PositionsResponse>(
+      `/trading/positions${_scopeQuery(
+        accountId,
+        ownerId,
+        aggregate,
+        {
+          ...(page != null ? { page: String(page) } : {}),
+          ...(limit != null ? { limit: String(limit) } : {}),
+        },
+      )}`,
+    ),
   trades: (accountId?: number | null, ownerId?: number | null, aggregate = false) =>
     get<{ trades: Trade[] }>(`/trading/trades${_scopeQuery(accountId, ownerId, aggregate)}`),
   accountSummary: (accountId?: number | null, ownerId?: number | null, aggregate = false) =>

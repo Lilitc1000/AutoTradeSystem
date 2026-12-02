@@ -16,11 +16,34 @@ import type { Order } from "./types";
 
 export interface OrdersResponse {
   orders: Order[];
+  /** R-26：分页元信息（旧响应可能缺失，调用方按数组长度兜底）。 */
+  total?: number;
+  page?: number;
+  limit?: number;
   account_id?: number | null;
   /** P2-01：默认 self；owner_id 为显式 owner 视图（仅 admin）。 */
   owner_id?: number | null;
   scope?: "self" | "owner" | "account" | "aggregate";
   aggregate?: boolean;
+}
+
+/** R-26 工作台订单查询：scope + 活动态/状态/合约/方向/开平/时间 + 分页。 */
+export interface OrdersQuery {
+  accountId?: number | null;
+  ownerId?: number | null;
+  aggregate?: boolean;
+  /** 仅活动单（与 status 互斥，后端 422）。 */
+  open?: boolean;
+  status?: string | null;
+  contract?: string | null;
+  direction?: string | null;
+  offset?: string | null;
+  /** 订单时间（created_at）ISO；起止均含。 */
+  start?: string | null;
+  end?: string | null;
+  instanceId?: string | null;
+  page?: number;
+  limit?: number;
 }
 
 export interface CancelOrderIn {
@@ -79,6 +102,29 @@ function _query(params: Record<string, string>): string {
   return query ? `?${query}` : "";
 }
 
+function _scopeParams(query: OrdersQuery): Record<string, string> {
+  if (query.accountId != null) return { account_id: String(query.accountId) };
+  if (query.ownerId != null) return { owner_id: String(query.ownerId) };
+  if (query.aggregate) return { aggregate: "true" };
+  return {};
+}
+
+/** R-26：工作台分页查询（活动单/全部订单同一入口；筛选只发非空值）。 */
+function _pageQuery(query: OrdersQuery): string {
+  const params: Record<string, string> = { ..._scopeParams(query) };
+  if (query.open) params.open = "true";
+  if (query.status) params.status = query.status;
+  if (query.contract) params.contract = query.contract;
+  if (query.direction) params.direction = query.direction;
+  if (query.offset) params.offset = query.offset;
+  if (query.start) params.start = query.start;
+  if (query.end) params.end = query.end;
+  if (query.instanceId) params.instance_id = query.instanceId;
+  if (query.page != null) params.page = String(query.page);
+  if (query.limit != null) params.limit = String(query.limit);
+  return _query(params);
+}
+
 export const ordersApi = {
   /** 订单列表（默认最新 100 条；用于轮询撤单/改单后的终态）。
    *  显式 ownerId 时按 owner 聚合（仅 admin）；否则按当前用户自有范围。 */
@@ -95,6 +141,8 @@ export const ordersApi = {
               : {},
       ),
     ),
+  /** R-26 工作台：分页 + 多条件查询；响应带 total/page/limit。 */
+  query: (query: OrdersQuery = {}) => req<OrdersResponse>("GET", _pageQuery(query)),
   /** 当前挂单（C03）：活动单过滤由后端完成。 */
   open: (accountId?: number | null, ownerId?: number | null, aggregate = false) =>
     req<OrdersResponse>(

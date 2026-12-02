@@ -7,7 +7,7 @@
  *  - 真实成交事件 BLOCKED（B-002/B-006），本 spec 用注入 fixture 验 UI。
  */
 import { expect, test, type Page } from "@playwright/test";
-import { defaultMockState, installMock, login, mockAccount } from "./e2e_helpers";
+import { defaultMockState, installMock, login, mockAccount, openTradingDeskTab } from "./e2e_helpers";
 import { resolveShotDir } from "./shot_dir";
 
 const A = mockAccount(101, "E2E-B-TRADE-A", true);
@@ -236,10 +236,11 @@ test.describe("S-07 成交动态与详情", () => {
     await installMock(page, stateWithRb());
     await installTradesMock(page);
     await page.goto("/dashboard");
+    await openTradingDeskTab(page, "trades");
 
-    const feed = page.getByTestId("trade-feed");
+    const feed = page.getByTestId("trades-tab");
     await expect(feed).toBeVisible({ timeout: 15_000 });
-    await expect(page.getByTestId("trade-feed-row")).toHaveCount(3);
+    await expect(page.locator('[data-testid^="trade-detail-"]')).toHaveCount(3);
     await shot(page, "s07-trade-feed-dark");
     // 成交动态不混入挂单/撤单状态
     await expect(feed).not.toContainText("已报");
@@ -248,7 +249,7 @@ test.describe("S-07 成交动态与详情", () => {
     await expect(feed).toContainText("买多");
 
     // 平仓成交：字段齐全
-    await page.getByTestId("trade-feed-row").nth(0).click();
+    await page.getByTestId("trade-detail-102").click();
     const detail = page.getByTestId("trade-detail-body");
     await expect(detail).toBeVisible();
     await expect(page.getByTestId("trade-detail-contract")).toHaveText("rb2701");
@@ -263,7 +264,7 @@ test.describe("S-07 成交动态与详情", () => {
     await expect(detail).toBeHidden();
 
     // 开仓成交：手续费/成交编号/成交日期/盈亏缺失 → 未知
-    await page.getByTestId("trade-feed-row").nth(1).click();
+    await page.getByTestId("trade-detail-101").click();
     await expect(detail).toBeVisible();
     await expect(page.getByTestId("trade-detail-order-id")).toHaveText("ORD-1");
     await expect(page.getByTestId("trade-detail-commission")).toHaveText("未知");
@@ -337,7 +338,8 @@ test.describe("S-07 成交动态三态", () => {
     await page.waitForTimeout(1000);
     await installMock(page, stateWithRb());
     await page.goto("/dashboard");
-    await expect(page.getByTestId("trade-feed-empty")).toHaveText("暂无成交", { timeout: 15_000 });
+    await openTradingDeskTab(page, "trades");
+    await expect(page.getByTestId("trades-empty")).toContainText("暂无成交", { timeout: 15_000 });
     await shot(page, "s07-feed-empty");
   });
 
@@ -354,11 +356,12 @@ test.describe("S-07 成交动态三态", () => {
       return route.fallback();
     });
     await page.goto("/dashboard");
-    await expect(page.getByTestId("trade-feed-loading")).toBeVisible({ timeout: 15_000 });
-    await expect(page.getByTestId("trade-feed-empty")).toHaveCount(0);
+    await openTradingDeskTab(page, "trades");
+    await expect(page.getByTestId("trades-loading")).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId("trades-empty")).toHaveCount(0);
     await shot(page, "s07-feed-loading");
     release();
-    await expect(page.getByTestId("trade-feed-empty")).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId("trades-empty")).toBeVisible({ timeout: 10_000 });
   });
 
   test("错误态：显示失败与重试，恢复后回到空态", async ({ page }) => {
@@ -370,15 +373,16 @@ test.describe("S-07 成交动态三态", () => {
       route.fulfill({ status: 500, json: { detail: "mock trades 500" } });
     await page.route("**/api/trading/trades**", failTrades);
     await page.goto("/dashboard");
+    await openTradingDeskTab(page, "trades");
 
-    const error = page.getByTestId("trade-feed-error");
+    const error = page.getByTestId("trades-error");
     await expect(error).toBeVisible({ timeout: 15_000 });
-    await expect(error).toContainText("成交加载失败，请重试");
-    await expect(page.getByTestId("trade-feed-retry")).toBeVisible();
+    await expect(error).toContainText("成交加载失败");
+    await expect(page.getByTestId("trades-retry")).toBeVisible();
     await shot(page, "s07-feed-error");
 
     await page.unroute("**/api/trading/trades**", failTrades);
-    await page.getByTestId("trade-feed-retry").click();
-    await expect(page.getByTestId("trade-feed-empty")).toHaveText("暂无成交", { timeout: 10_000 });
+    await page.getByTestId("trades-retry").click();
+    await expect(page.getByTestId("trades-empty")).toContainText("暂无成交", { timeout: 10_000 });
   });
 });

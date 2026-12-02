@@ -55,7 +55,7 @@ def _test_holiday_dates() -> list[str]:
     用例引用的日期（春节/国庆/跨年）必须出现在此集合中。
     """
     today = datetime.now().date()
-    years = {2025, 2026, 2027, today.year - 1, today.year, today.year + 1}
+    years = {2023, 2024, 2025, 2026, 2027, today.year - 3, today.year - 2, today.year - 1, today.year, today.year + 1}
     dates: list[str] = []
     for year in sorted(years):
         dates.extend(

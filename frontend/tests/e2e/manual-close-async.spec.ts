@@ -23,7 +23,7 @@ async function openDashboard(page: Page, handle?: MockHandle): Promise<MockHandl
   await page.waitForTimeout(500);
   const mock = handle ?? (await installMock(page, stateWithPosition()));
   await page.goto("/dashboard");
-  await expect(page.getByText("当前持仓", { exact: true })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId("positions-tab")).toBeVisible({ timeout: 15_000 });
   return mock;
 }
 
@@ -67,12 +67,13 @@ test.describe("F-10 人工平仓异步（无任务 UI）", () => {
     const mock = await openDashboard(page);
     await expect(page.getByTestId("position-contract")).toBeVisible();
 
-    const headers = (await page.locator(".n-data-table th").allTextContents()).map((text) =>
+    const positionsTab = page.getByTestId("positions-tab");
+    const headers = (await positionsTab.locator(".n-data-table th").allTextContents()).map((text) =>
       text.trim(),
     );
-    expect(headers).toEqual(["合约", "方向", "持仓数量", "浮盈浮亏"]);
+    expect(headers.slice(0, 4)).toEqual(["合约", "方向", "持仓数量", "浮盈浮亏"]);
     for (const forbidden of ["操作", "今/昨", "均价", "最新价", "保证金", "可平量"]) {
-      await expect(page.getByText(forbidden, { exact: true })).toHaveCount(0);
+      await expect(positionsTab.getByText(forbidden, { exact: true })).toHaveCount(0);
     }
     // 浮盈浮亏直接渲染后端 float_pnl
     await expect(page.getByTestId("position-pnl")).toHaveText("12.50（柜台）");

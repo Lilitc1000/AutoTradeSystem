@@ -122,10 +122,21 @@ export interface ProtectiveListParams {
   /** admin 显式全量（与 account_id/owner_id 互斥）。 */
   aggregate?: boolean;
   status?: string;
+  /** F-116：服务端类型过滤（STOP_LOSS | TAKE_PROFIT），与 status/account/owner 同一集合。 */
+  kind?: ProtectiveKind;
+  /** F-117：只读读取完整 OCO 组（沿用 owner/account scope 与稳定排序）。 */
+  oco_group?: string;
+  /** R-26 工作台分页（默认 page=1/limit=20；旧调用不传保持兼容）。 */
+  page?: number;
+  limit?: number;
 }
 
 export interface ProtectiveListResponse {
   protective_orders: ProtectiveOrderView[];
+  /** R-26：分页元信息（旧响应可能缺失，调用方按数组长度兜底）。 */
+  total?: number;
+  page?: number;
+  limit?: number;
   account_id?: number | null;
   owner_id?: number | null;
   scope?: "self" | "owner" | "account" | "aggregate";
@@ -139,6 +150,10 @@ export const protectiveOrdersApi = {
     else if (params?.owner_id != null) query.set("owner_id", String(params.owner_id));
     if (params?.aggregate) query.set("aggregate", "true");
     if (params?.status) query.set("status", params.status);
+    if (params?.kind) query.set("kind", params.kind);
+    if (params?.oco_group) query.set("oco_group", params.oco_group);
+    if (params?.page != null) query.set("page", String(params.page));
+    if (params?.limit != null) query.set("limit", String(params.limit));
     const suffix = query.toString() ? `?${query.toString()}` : "";
     return req<ProtectiveListResponse>("GET", suffix);
   },

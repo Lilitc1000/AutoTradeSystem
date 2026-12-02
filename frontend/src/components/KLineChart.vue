@@ -918,7 +918,7 @@ function _updateHotspots() {
     const y = Number(point?.y);
     // 画布外（滚动到历史区间）不需要热区
     if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-    next.push({ key: `${pk}-${ts}`, marker, x, y });
+    next.push({ key: marker.marker_key ?? `${pk}-${ts}`, marker, x, y });
   }
   hotspots.value = next;
   if (hoverMarker.value) {
@@ -1322,7 +1322,7 @@ onBeforeUnmount(() => {
           class="marker-hotspot"
           :style="{ left: `${spot.x}px`, top: `${spot.y}px` }"
           :data-testid="`kline-trade-marker-${spot.marker.trade_pk}`"
-          :aria-label="`成交标记 ${spot.marker.label ?? _markerLabel(spot.marker)} ${spot.marker.contract ?? ''} @${fmt(spot.marker.price)}`"
+          :aria-label="`成交标记 ${spot.marker.label ?? _markerLabel(spot.marker)}${spot.marker.count && spot.marker.count > 1 ? ` ${spot.marker.count} 笔` : ''} ${spot.marker.contract ?? ''} @${fmt(spot.marker.price)}`"
           @mouseenter="hoverMarker = spot"
           @mouseleave="hoverMarker = null"
           @click="emit('marker-click', spot.marker)"
@@ -1524,7 +1524,9 @@ onBeforeUnmount(() => {
 .marker-layer {
   position: absolute;
   inset: 0;
-  z-index: 2;
+  /* 高于 klinecharts 内部图层（库内最高 z-index=20）：成交标记热区必须能接收点击
+     （抽屉内叠加保护线时，低 z-index 会被图表内部层拦截）。 */
+  z-index: 30;
   pointer-events: none;
 }
 .marker-hotspot {

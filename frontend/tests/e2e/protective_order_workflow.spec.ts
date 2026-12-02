@@ -14,6 +14,7 @@ import {
   login,
   mockAccount,
   mockProtectiveRow,
+  openTradingDeskTab,
   type MockHandle,
 } from "./e2e_helpers";
 import { resolveShotDir } from "./shot_dir";
@@ -71,6 +72,8 @@ async function installProtectiveMock(
   const mock = await installMock(page, defaultMockState([mockAccount(101, "E2E-MOCK-A", true)]));
   mock.state.positionsByAccount[101] = [{ contract: "rb2701", direction: "LONG", quantity: "2" }];
   configure?.(mock);
+  // mock 安装后整页重载，账号上下文才切到 mock 账号（Tab 切换不重载 store）。
+  await page.goto("/dashboard");
   return mock;
 }
 
@@ -82,7 +85,7 @@ test.describe("S-06 更新止损价", () => {
       mockProtectiveRow({ id: 7, trigger_price: "2900" }),
     );
 
-    await page.goto("/protective-orders");
+    await openTradingDeskTab(page, "protective");
     await expect(page.getByTestId("protective-row")).toHaveCount(1);
     await page.getByTestId("protective-update-price").click();
 
@@ -113,7 +116,7 @@ test.describe("S-06 更新止损价", () => {
       },
     };
 
-    await page.goto("/protective-orders");
+    await openTradingDeskTab(page, "protective");
     await page.getByTestId("protective-update-price").click();
     // 输入前端校验可通过的价格，让 mock PATCH 返回 422 验证失败路径
     await page.getByTestId("protective-update-input").locator("input").fill("2910");
@@ -139,7 +142,7 @@ test.describe("S-06 更新止损价", () => {
       mockProtectiveRow({ id: 9, trailing_mode: "TICKS", trail_distance: "20" }),
     );
 
-    await page.goto("/protective-orders");
+    await openTradingDeskTab(page, "protective");
     await expect(page.getByTestId("protective-legacy-readonly")).toBeVisible();
     await expect(page.getByTestId("protective-update-price")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "撤销" })).toBeVisible();
@@ -149,7 +152,7 @@ test.describe("S-06 更新止损价", () => {
     await login(page);
     await installProtectiveMock(page);
 
-    await page.goto("/protective-orders");
+    await openTradingDeskTab(page, "protective");
     await page.getByTestId("protective-create").click();
     const modal = page.locator(".n-modal").filter({ hasText: "新建保护单" });
     await expect(modal).toBeVisible();
@@ -229,7 +232,7 @@ test.describe("S-06 撤销与 OCO 组更新", () => {
       await dialog.dismiss();
     });
 
-    await page.goto("/protective-orders");
+    await openTradingDeskTab(page, "protective");
     await expect(page.getByTestId("protective-row")).toHaveCount(1);
     await page.getByTestId("protective-cancel").click();
 
@@ -255,9 +258,22 @@ test.describe("S-06 撤销与 OCO 组更新", () => {
       mockProtectiveRow({ id: 22, kind: "TAKE_PROFIT", trigger_price: "3100", oco_group: "oco-e2e-1" }),
     );
 
-    await page.goto("/protective-orders");
+    await openTradingDeskTab(page, "protective");
     await expect(page.getByTestId("protective-row")).toHaveCount(2);
+    // 同页两腿只显示一次组改价入口（head）。
+    await expect(page.getByTestId("protective-update-oco")).toHaveCount(1);
     await page.getByTestId("protective-update-oco").click();
+    await expect
+      .poll(() =>
+        mock.tradeRequests.some((item) => {
+          const url = new URL(item);
+          return (
+            url.pathname === "/api/protective-orders" &&
+            url.searchParams.get("oco_group") === "oco-e2e-1"
+          );
+        }),
+      )
+      .toBe(true);
 
     await page.getByTestId("protective-oco-stop").locator("input").fill("2890");
     await page.getByTestId("protective-oco-take").locator("input").fill("3110");
@@ -293,7 +309,7 @@ test.describe("S-06 撤销与 OCO 组更新", () => {
       },
     };
 
-    await page.goto("/protective-orders");
+    await openTradingDeskTab(page, "protective");
     await page.getByTestId("protective-update-oco").click();
     await page.getByTestId("protective-oco-stop").locator("input").fill("2890");
     await page.getByTestId("protective-oco-next").click();
@@ -493,7 +509,7 @@ test.describe("S-05 K 线拖线与账号切换", () => {
     expect(mock.state.lastProtectivePatch).toBeNull();
 
     // 列表同源：策略行没有“更新止损价”，手工行仍有
-    await page.goto("/protective-orders");
+    await openTradingDeskTab(page, "protective");
     await expect(page.getByTestId("protective-row")).toHaveCount(2);
     await expect(page.getByTestId("protective-update-price")).toHaveCount(1);
     await expect(page.getByTestId("protective-row").filter({ hasText: "策略 strat-rb-1" })).toBeVisible();
@@ -542,7 +558,8 @@ test.describe("S-05 K 线拖线与账号切换", () => {
       mockProtectiveRow({ id: 42, account_id: 102, contract: "hc2701", symbol: "hc" }),
     );
     const mock = await installMock(page, state);
-    await page.goto("/protective-orders");
+    await page.goto("/dashboard");
+    await openTradingDeskTab(page, "protective");
     await expect(page.getByTestId("protective-row")).toContainText("rb2701");
 
     // 让 A 的列表请求延迟返回：切换 B 后旧响应必须被 seq 丢弃

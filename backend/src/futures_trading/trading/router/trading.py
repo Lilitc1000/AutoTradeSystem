@@ -510,6 +510,21 @@ async def _broker_account_snapshot(account_id: int) -> tuple[dict[str, Any] | No
         await client.aclose()
 
 
+def _position_sort_key(position: dict[str, Any]) -> tuple[Any, ...]:
+    """持仓稳定排序键（R-26 工作台分页）：合约 ASC、LONG 先于 SHORT、
+    账号/来源/实例/品种依次决胜，保证同数据多次请求分页结果一致。
+    """
+    account = position.get("account_id")
+    return (
+        str(position.get("contract") or ""),
+        0 if position.get("direction") == "LONG" else 1,
+        int(account) if account is not None else -1,
+        str(position.get("source") or ""),
+        str(position.get("instance_id") or ""),
+        str(position.get("symbol") or ""),
+    )
+
+
 def _position_to_dict(position: DerivedPosition) -> dict[str, Any]:
     return {
         "id": 0,
@@ -537,6 +552,8 @@ async def list_positions(
     account_id: int | None = None,
     owner_id: int | None = None,
     aggregate: bool = False,
+    page: Annotated[int, Query(ge=1, description="页码（1 起）")] = 1,
+    limit: Annotated[int, Query(ge=1, le=500, description="每页条数（1–500）")] = 20,
 ) -> dict[str, object]:
     """当前持仓：默认展示柜台上报仓位，缺失柜台快照时回退本地成交投影。
 
@@ -546,6 +563,10 @@ async def list_positions(
     本地兜底口径：无 ``instance_id`` 时用**账号级**投影（跨实例净额，
     保护单/手工平仓能与开仓策略腿互抵）；显式 ``instance_id`` 保留
     实例级过滤（诊断/实例详情兼容）。柜台优先的选源不变。
+
+    R-26：``positions`` 在最终选源（BROKER 或 LOCAL）后按稳定键排序再分页；
+    ``total`` 是当前归属/实例筛选后的全量行数。``local_positions``/
+    ``broker_positions`` 保留全量诊断视图，不参与分页。
     """
     scope = await resolve_account_scope(
         user,
@@ -588,8 +609,16 @@ async def list_positions(
         ) = await _broker_position_snapshot(snapshot_ids)
     # 柜台快照存在时以柜台为账户持仓权威；本地投影保留给实例归因/诊断。
     positions = broker if broker_available else local
+    # R-26：稳定排序后再分页；账号隔离在查询阶段已完成，分页不会跨账号混排。
+    ordered = sorted(positions, key=_position_sort_key)
+    total = len(ordered)
+    offset = (page - 1) * limit
+    page_positions = ordered[offset : offset + limit]
     return {
-        "positions": positions,
+        "positions": page_positions,
+        "total": total,
+        "page": page,
+        "limit": limit,
         "local_positions": local,
         "broker_positions": broker,
         "source": "BROKER" if broker_available else "LOCAL",
@@ -608,22 +637,35 @@ async def list_positions(
 @router.get("/orders")
 async def list_orders(
     user: CurrentUser,
-    status: str | None = Query(default=None, description="PENDING/SUBMITTED/PARTIAL/FILLED/CANCELLED/REJECTED"),
+    status: Annotated[
+        str | None,
+        Query(description="PENDING/SUBMITTED/PARTIAL/FILLED/CANCELLED/REJECTED"),
+    ] = None,
     # 不用 Query(False)：路由被测试直接调用时默认值必须是真正的 bool。
     open: bool = False,
     instance_id: str | None = None,
     account_id: int | None = None,
     owner_id: int | None = None,
     aggregate: bool = False,
-    limit: int = Query(default=100, ge=1, le=500),
+    contract: str | None = None,
+    direction: str | None = None,
+    offset: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    page: Annotated[int, Query(ge=1, description="页码（1 起）")] = 1,
+    limit: Annotated[int, Query(ge=1, le=500, description="每页条数（1–500）")] = 20,
 ) -> dict[str, object]:
-    """订单列表（默认最新 100 条，可按账号/状态/实例/活动态过滤）。
+    """订单列表（分页；可按账号/状态/实例/活动态/合约/方向/开平/时间过滤）。
 
     P2-01：默认只查当前用户自有账号；``owner_id``/``aggregate`` 需管理员显式传入。
 
     W12-B1-C03：``open=true`` 只返回 ``PENDING/SUBMITTED/PARTIAL`` 且
     ``filled_quantity < quantity`` 的订单；与 ``status`` 同时使用语义冲突，
     直接 422（不静默忽略任一条件）。
+
+    R-26：``total`` 是当前筛选条件下全量条数；排序固定为
+    ``created_at DESC, id DESC``，保证分页稳定。``start``/``end`` 是订单时间
+    （``orders.created_at``，DB UTC 口径），沿用 trade 的 ISO 解析与逆序 422。
     """
     if open and status:
         # 契约 §8.1.4：两种过滤互斥，避免前端以为取交集却拿到空集。
@@ -635,6 +677,16 @@ async def list_orders(
                 "context": {"open": open, "status": status},
             },
         )
+    start_at = _trade_time_bound(start, "start")
+    end_at = _trade_time_bound(end, "end")
+    if start_at is not None and end_at is not None and start_at > end_at:
+        raise _api_error(
+            422,
+            "TRADE_TIME_RANGE_INVALID",
+            "start 不能晚于 end",
+            start=start,
+            end=end,
+        )
     scope = await resolve_account_scope(
         user,
         account_id=account_id,
@@ -643,19 +695,42 @@ async def list_orders(
         db=database,
     )
     account_ids = scope["account_ids"]
+    conditions: list[Any] = []
+    if account_ids is not None:
+        conditions.append(Order.account_id.in_(account_ids))
+    if open:
+        conditions.append(Order.status.in_(CANCELLABLE_ORDER_STATUSES))
+        conditions.append(Order.filled_quantity < Order.quantity)
+    if status:
+        conditions.append(Order.status == status.upper())
+    if instance_id:
+        conditions.append(Order.instance_id == instance_id)
+    if contract:
+        conditions.append(Order.contract == contract)
+    if direction:
+        conditions.append(Order.direction == direction.upper())
+    if offset:
+        conditions.append(Order.offset == offset.upper())
+    if start_at is not None:
+        conditions.append(Order.created_at >= start_at)
+    if end_at is not None:
+        conditions.append(Order.created_at <= end_at)
     async with _session() as session:
-        stmt = select(Order).order_by(Order.created_at.desc()).limit(limit)
-        if account_ids is not None:
-            stmt = stmt.where(Order.account_id.in_(account_ids))
-        if open:
-            stmt = stmt.where(
-                Order.status.in_(CANCELLABLE_ORDER_STATUSES),
-                Order.filled_quantity < Order.quantity,
+        total = int(
+            (
+                await session.scalar(
+                    select(func.count()).select_from(Order).where(*conditions)
+                )
             )
-        if status:
-            stmt = stmt.where(Order.status == status.upper())
-        if instance_id:
-            stmt = stmt.where(Order.instance_id == instance_id)
+            or 0
+        )
+        stmt = (
+            select(Order)
+            .where(*conditions)
+            .order_by(Order.created_at.desc(), Order.id.desc())
+            .offset((page - 1) * limit)
+            .limit(limit)
+        )
         rows = (await session.execute(stmt)).scalars().all()
     orders: list[dict[str, Any]] = []
     for row in rows:
@@ -667,6 +742,9 @@ async def list_orders(
         orders.append(item)
     return {
         "orders": orders,
+        "total": total,
+        "page": page,
+        "limit": limit,
         "account_id": scope["account_id"],
         "owner_id": scope["owner_id"],
         "scope": scope["scope"],
@@ -1562,18 +1640,24 @@ async def list_trades(
     aggregate: bool = False,
     # 不用 Query(None)：路由被测试直接调用时默认值必须是真正的 None/str。
     contract: str | None = None,
+    direction: str | None = None,
+    offset: str | None = None,
     start: str | None = None,
     end: str | None = None,
-    limit: int = Query(default=100, ge=1, le=500),
+    page: Annotated[int, Query(ge=1, description="页码（1 起）")] = 1,
+    limit: Annotated[int, Query(ge=1, le=500, description="每页条数（1–500）")] = 20,
 ) -> dict[str, object]:
-    """成交明细（append-only，最新在前；可按账号/合约/时间范围过滤）。
+    """成交明细（append-only，最新在前；可按账号/合约/方向/开平/时间范围过滤）。
 
     P2-01：默认只查当前用户自有账号；``owner_id``/``aggregate`` 需管理员显式传入。
 
     W12-B1-C06：列表项在既有字段上补充订单维度
     ``order_id/instance_id/symbol/contract/direction/offset`` 与 FIFO
     ``pnl``（不可算为 null）；新增 ``contract``/``start``/``end`` 用于
-    K 线按范围取标记。既有字段与排序（``ts DESC``）不变。
+    K 线按范围取标记。既有字段不变。
+
+    R-26：新增 ``page``/``limit``/``total`` 与 ``direction``/``offset`` 筛选；
+    排序固定 ``ts DESC, id DESC``，``total`` 为筛选后全量。
     """
     scope = await resolve_account_scope(
         user,
@@ -1594,21 +1678,43 @@ async def list_trades(
                 "context": {"start": start, "end": end},
             },
         )
+    conditions: list[Any] = []
+    if account_ids is not None:
+        conditions.append(
+            func.coalesce(Trade.account_id, Order.account_id).in_(account_ids)
+        )
+    if contract:
+        conditions.append(Order.contract == contract)
+    if direction:
+        conditions.append(Order.direction == direction.upper())
+    if offset:
+        conditions.append(Order.offset == offset.upper())
+    if start_at is not None:
+        conditions.append(Trade.ts >= start_at)
+    if end_at is not None:
+        conditions.append(Trade.ts <= end_at)
     async with _session() as session:
         # C06：需要订单维度字段，统一 outerjoin；归属仍按
         # coalesce(trade.account_id, order.account_id)（P1-2），历史行不串账号。
-        stmt = select(Trade, Order).outerjoin(Order, Trade.order_pk == Order.id)
-        if account_ids is not None:
-            stmt = stmt.where(
-                func.coalesce(Trade.account_id, Order.account_id).in_(account_ids)
+        total = int(
+            (
+                await session.scalar(
+                    select(func.count())
+                    .select_from(Trade)
+                    .outerjoin(Order, Trade.order_pk == Order.id)
+                    .where(*conditions)
+                )
             )
-        if contract:
-            stmt = stmt.where(Order.contract == contract)
-        if start_at is not None:
-            stmt = stmt.where(Trade.ts >= start_at)
-        if end_at is not None:
-            stmt = stmt.where(Trade.ts <= end_at)
-        stmt = stmt.order_by(Trade.ts.desc()).limit(limit)
+            or 0
+        )
+        stmt = (
+            select(Trade, Order)
+            .outerjoin(Order, Trade.order_pk == Order.id)
+            .where(*conditions)
+            .order_by(Trade.ts.desc(), Trade.id.desc())
+            .offset((page - 1) * limit)
+            .limit(limit)
+        )
         rows = (await session.execute(stmt)).all()
     pnl_map = await _trade_pnl_map([(trade, order) for trade, order in rows if order is not None])
     trades: list[dict[str, Any]] = []
@@ -1650,6 +1756,9 @@ async def list_trades(
         trades.append(item)
     return {
         "trades": trades,
+        "total": total,
+        "page": page,
+        "limit": limit,
         "account_id": scope["account_id"],
         "owner_id": scope["owner_id"],
         "scope": scope["scope"],

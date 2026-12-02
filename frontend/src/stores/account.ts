@@ -161,7 +161,8 @@ export const useAccountStore = defineStore("account", () => {
         }),
       );
       const [pos, sum, ord, trd, openRes] = await Promise.all([
-        api.positions(viewingOther ? null : activeId, scopeOwnerId),
+        // R-26：账户上下文仍需要全量持仓（SymbolView 持仓线/可平量），显式 500。
+        api.positions(viewingOther ? null : activeId, scopeOwnerId, false, 1, 500),
         api.accountSummary(viewingOther ? null : activeId, scopeOwnerId),
         ordersApi.list(viewingOther ? null : activeId, scopeOwnerId),
         api.trades(viewingOther ? null : activeId, scopeOwnerId),

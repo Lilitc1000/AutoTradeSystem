@@ -14,6 +14,7 @@ import {
   installMock,
   login,
   mockAccount,
+  openTradingDeskTab,
   switchViaTopBar,
 } from "./e2e_helpers";
 
@@ -234,7 +235,7 @@ async function openDashboardWithMock(page: Page): Promise<OrdersMockState> {
   await installMock(page, defaultMockState([A, B]));
   const state = await installOrdersMock(page);
   await page.goto("/dashboard");
-  await expect(page.getByTestId("open-orders-card")).toBeVisible();
+  await openTradingDeskTab(page, "open-orders");
   return state;
 }
 
@@ -247,30 +248,31 @@ test.describe("S-01 当前挂单卡", () => {
     state.openDelayMs = 2000;
 
     await page.goto("/dashboard");
+    await openTradingDeskTab(page, "open-orders");
     await expect(page.getByTestId("open-orders-loading")).toBeVisible();
     await expect(page.getByTestId("open-orders-empty")).toHaveCount(0);
 
-    await expect(page.getByTestId("open-orders-card")).toContainText("rb2701", { timeout: 10_000 });
+    await expect(page.getByTestId("open-orders-tab")).toContainText("rb2701", { timeout: 10_000 });
     await expect(page.getByTestId("open-orders-loading")).toHaveCount(0);
   });
 
   test("只显示活动单并展示完整字段；成交动态不混入挂单/撤单", async ({ page }) => {
     const state = await openDashboardWithMock(page);
 
-    await expect(page.getByTestId("open-orders-card")).toContainText("当前挂单（3）");
+    await expect(page.getByTestId("open-orders-total")).toContainText("共 3 条");
     for (const contract of ["rb2701", "cu2701", "ag2701"]) {
-      await expect(page.getByTestId("open-orders-card")).toContainText(contract);
+      await expect(page.getByTestId("open-orders-tab")).toContainText(contract);
     }
     // FILLED 终态单不在挂单卡
-    await expect(page.getByTestId("open-orders-card")).not.toContainText("al2701");
+    await expect(page.getByTestId("open-orders-tab")).not.toContainText("al2701");
 
     // 字段：方向/开平/价格/数量/已成交/状态/时间
-    await expect(page.getByTestId("open-orders-card")).toContainText("多");
-    await expect(page.getByTestId("open-orders-card")).toContainText("开仓");
-    await expect(page.getByTestId("open-orders-card")).toContainText("3,000.00");
-    await expect(page.getByTestId("open-orders-card")).toContainText("部分成交");
-    for (const title of ["合约", "方向", "开平", "价格", "数量", "已成交", "状态", "时间"]) {
-      await expect(page.getByTestId("open-orders-card")).toContainText(title);
+    await expect(page.getByTestId("open-orders-tab")).toContainText("多");
+    await expect(page.getByTestId("open-orders-tab")).toContainText("开仓");
+    await expect(page.getByTestId("open-orders-tab")).toContainText("3,000.00");
+    await expect(page.getByTestId("open-orders-tab")).toContainText("部分成交");
+    for (const title of ["合约", "方向", "开平", "价格", "数量", "已成交", "状态", "柜台时间", "本地接收时间"]) {
+      await expect(page.getByTestId("open-orders-tab")).toContainText(title);
     }
 
     // 改价/改量入口：仅 manual 活动限价单；策略单/PARTIAL 没有入口
@@ -288,9 +290,8 @@ test.describe("S-01 当前挂单卡", () => {
       expect(url).toContain("account_id=101");
     }
 
-    // 成交动态只含成交（mock 无成交 → 空态），不得出现挂单状态行
+    // 成交动态已迁入独立「成交」Tab；挂单 Tab 不再混排成交/撤单。
     await expect(page.locator(".feed-row")).toHaveCount(0);
-    await expect(page.getByText("暂无成交")).toBeVisible();
   });
 });
 
@@ -374,7 +375,7 @@ test.describe("S-01 改价/改量", () => {
     // 成功后必须刷新挂单：旧单移出活动列表，新单按目标总量/新价显示
     await expect(page.getByTestId("order-cancel-ORD-rb2701")).toHaveCount(0);
     await expect(page.getByTestId("order-amend-ORD-AMEND-rb2701")).toBeVisible();
-    await expect(page.getByTestId("open-orders-card")).toContainText("3,010.00");
+    await expect(page.getByTestId("open-orders-tab")).toContainText("3,010.00");
     expect(state.openRequests.length).toBeGreaterThan(openRequestsBefore);
     // 成功后弹窗关闭
     await expect(page.getByText("确认改价/改量")).toHaveCount(0);
@@ -455,18 +456,18 @@ test.describe("S-01 改价/改量", () => {
 test.describe("S-01 账号切换与空态", () => {
   test("切换账号后当前挂单跟随新账号", async ({ page }) => {
     const state = await openDashboardWithMock(page);
-    await expect(page.getByTestId("open-orders-card")).toContainText("rb2701");
+    await expect(page.getByTestId("open-orders-tab")).toContainText("rb2701");
 
     await switchViaTopBar(page, B.name);
-    await expect(page.getByTestId("open-orders-card")).toContainText("zn2701", {
+    await expect(page.getByTestId("open-orders-tab")).toContainText("zn2701", {
       timeout: 10_000,
     });
-    await expect(page.getByTestId("open-orders-card")).not.toContainText("rb2701");
+    await expect(page.getByTestId("open-orders-tab")).not.toContainText("rb2701");
     // 切到 B 后挂单请求必须使用 B 的 account_id（不得沿用 A 的上下文）
     expect(state.openRequests.some((url) => url.includes("account_id=102"))).toBe(true);
     // B 单是卖出平仓：方向/开平同步展示
-    await expect(page.getByTestId("open-orders-card")).toContainText("空");
-    await expect(page.getByTestId("open-orders-card")).toContainText("平仓");
+    await expect(page.getByTestId("open-orders-tab")).toContainText("空");
+    await expect(page.getByTestId("open-orders-tab")).toContainText("平仓");
   });
 
   test("无激活账号：挂单卡空态，不发挂单请求", async ({ page }) => {
@@ -478,7 +479,8 @@ test.describe("S-01 账号切换与空态", () => {
     mock.tradeRequests.length = 0;
 
     await page.goto("/dashboard");
-    await expect(page.getByTestId("no-active-account")).toBeVisible();
+    await openTradingDeskTab(page, "open-orders");
+    await expect(page.getByTestId("no-active-account").first()).toBeVisible();
     await expect(page.getByTestId("open-orders-empty")).toContainText("未激活交易账号");
     expect(state.openRequests).toEqual([]);
   });

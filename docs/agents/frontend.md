@@ -55,7 +55,7 @@
 ### 1. 分层与职责
 
 1. **页面编排归 views**：账号切换、轮询定时器、`onMounted/onUnmounted` 清理、页面级
-   loading/empty/error 写在 view（`views/SymbolView.vue:176-209`、`views/HomeView.vue:204-228`）。
+   loading/empty/error 写在 view（`views/SymbolView.vue:176-209`、`features/trading-desk/TradingDeskView.vue:87-135`）。
    同一份数据被 ≥2 个页面消费时必须下沉到 store。
 2. **展示组件走 props/emits**：`components/*.vue` 默认不 import store；例外是全局交互组件
    `AccountSwitcher.vue:11-13`（直连账号 store/api）。新增业务组件若需跨页状态，先判断
@@ -109,7 +109,7 @@
    （`api/accounts.ts:38-50`、`api/strategies.ts:83-93`）。
 2. **store 记错误不吞**：`error.value = e instanceof Error ? e.message : String(e)` + 独立
    `status`（`stores/account.ts:109-115`）；页面必须渲染并提供重试——失败时同时标注
-   「可能是上次成功数据」（`views/HomeView.vue:255-261` 带「重试」按钮）。
+   「可能是上次成功数据」（`features/trading-desk/TradingDeskView.vue:110-118` 带「重试」按钮）。
 3. 写操作成功用 `useMessage().success()`（依赖 `App.vue:72-73` 的 `NMessageProvider`）；
    表单/页面级失败用 `n-alert`（`views/LoginView.vue:35`、`components/OrderPanel.vue:184`、
    `views/StrategiesView.vue:349-351`）。`n-alert` 是可关闭的持久提示，不设自动消失。
@@ -117,7 +117,7 @@
    （F-34）；项目**没有统一错误映射层**，只有 `AccountsView.vue:21-41` 对 422 字段错误做中文
    翻译。新代码至少做到：面向用户的中文文案 + 下一步动作，API 原文只作调试信息。
 5. 弹窗内写操作失败时，错误必须渲染在弹窗内；页面级 `n-alert` 会被遮罩挡住
-   （F-30：`views/ProtectiveOrdersView.vue:240-244,332`、`views/BacktestView.vue:603`、
+   （F-30：`features/protection/ProtectiveOrdersPanel.vue:695-700`、`views/BacktestView.vue:603`、
    `views/UsersView.vue:215`）。
 
 ### 5. 测试规范
@@ -157,7 +157,8 @@
    与 `theme.css` CSS 变量（暗色默认、`data-theme` 切换、`stores/theme.ts:17-28`）。
 5. **弹窗宽度陷阱**：`n-modal preset="card"` 会 teleport 到 body，scoped `.modal-card{width:…}`
    不生效（F-66，`BacktestView.vue:739,897`、`StrategiesView.vue:449,701-702`、
-   `SettlementsView.vue:265,329`、`ProtectiveOrdersView.vue:420,525` 实际全宽）。新弹窗宽度用
+   `SettlementsView.vue:265,329` 实际全宽；旧 `views/ProtectiveOrdersView.vue` 已删除，
+   工作台保护单 Tab 弹窗 881/908 已用内联宽度）。新弹窗宽度用
    内联 `style="width: 480px"` 或 `:style`（`UsersView.vue:289-345` 是现状可用写法）。
 
 ### 7. API 调用、刷新与竞态
@@ -281,9 +282,9 @@
 | 手工搭 Windows Playwright | 已容器化 `scripts/test/run_e2e.sh`（自动临时账号），勿再搭 | — |
 | frontend 容器访问 Vite 403 | Host 校验所致；E2E 走独立 e2e 容器，Vite 已允许 frontend Host | — |
 | 无 activeId 时省略 `account_id` | 后端缺省是"本人全部账号"，admin 是全部账号；无 `activeId` 时必须显式禁用交易请求或走空态 | 2026-11-04 |
-| 在 HomeView 用前端行情自算持仓浮盈/保证金并当权威 | 后端 `summary`/柜台 `PositionProfit`/`CurrMargin` 才是权威；自算还必须同步刷新行情 | 2026-11-04 |
+| 在旧总览（`views/HomeView.vue`，已删除；现工作台 `features/trading-desk/TradingDeskView.vue`）用前端行情自算持仓浮盈/保证金并当权威 | 后端 `summary`/柜台 `PositionProfit`/`CurrMargin` 才是权威；自算还必须同步刷新行情 | 2026-11-04 |
 | 切换账号只 dispatch 事件、等各页面自己 refresh | 旧 store 不清空 + 无请求序号会产生"新账号名 + 旧数据"和旧响应覆盖；必须先清空/loading + 请求 epoch 丢弃旧响应 | 2026-11-04 |
-| 以为存在 `/orders`、`/trades` 页面 | 只有总览 `recentFeed` 摘要，订单/成交列表页从未实现 | 2026-11-04 |
+| 以为存在独立 `/orders`、`/trades` 页面 | 订单/成交列表现为工作台 `/dashboard` Tab，从未有独立页面 | 2026-11-04（2026-12 更新口径） |
 | 以为 `trade.fill` 能覆盖外部终端成交 | 不会；`_match_order` 找不到本地订单直接丢弃，只能依赖柜台快照/对账查询 | 2026-11-04 |
 | 用本地 positions 拦截平仓 | 可平量只用于展示；仅 `positionSource=BROKER` 且无错误时可禁用/截断，LOCAL/失败允许提交并展示后端 409 | 2026-11-07 |
 | E2E seed 直接用真实账号 | 只用 E2E 专用假账号；seed 后恢复原激活账号，清理先交易数据后用户 | 2026-11-05 |

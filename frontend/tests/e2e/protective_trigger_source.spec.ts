@@ -6,13 +6,14 @@
  *  - P0 原因说明可见（TD 不可用 / TQ 过期 / 无 CTP）。
  */
 import { expect, test } from "@playwright/test";
-import { login } from "./e2e_helpers";
 import {
   defaultMockState,
+  login,
   installMock,
   mockAccount,
   mockProtectiveRow,
   type MockProtectiveRow,
+  openTradingDeskTab,
 } from "./e2e_helpers";
 
 const ACCOUNT_ID = 101;
@@ -74,7 +75,9 @@ test.describe("CTP-E 保护单触发来源", () => {
       },
     ] satisfies MockProtectiveRow[];
     await installMock(page, state);
-    await page.goto("/protective-orders");
+    // mock 安装后整页重载，账号上下文才切到 mock 账号（Tab 切换不重载 store）。
+    await page.goto("/dashboard");
+    await openTradingDeskTab(page, "protective");
 
     const rows = page.getByTestId("protective-row");
     await expect(rows).toHaveCount(5);

@@ -7,9 +7,9 @@ W12-B 起新增错误统一 ``{code, message, context}`` 错误体（契约 §8.
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from ...common.errors import ValidationError
@@ -103,8 +103,24 @@ async def list_all(
     owner_id: int | None = None,
     aggregate: bool = False,
     status: str | None = None,
+    kind: Annotated[
+        str | None,
+        Query(pattern="^(STOP_LOSS|TAKE_PROFIT)$", description="类型过滤：止损/止盈"),
+    ] = None,
+    oco_group: Annotated[
+        str | None,
+        Query(min_length=1, max_length=64, description="OCO 组过滤（非空）"),
+    ] = None,
+    page: Annotated[int, Query(ge=1, description="页码（1 起）")] = 1,
+    limit: Annotated[int, Query(ge=1, le=500, description="每页条数（1–500）")] = 20,
 ) -> dict[str, Any]:
-    """保护单列表；P2-01：默认只看自己的，显式 account_id/owner_id/aggregate 才扩围。"""
+    """保护单列表；P2-01：默认只看自己的，显式 account_id/owner_id/aggregate 才扩围。
+
+    R-26：``total`` 为筛选后全量；服务层按 ``created_at DESC, id DESC`` 稳定
+    排序，路由层按 ``page``/``limit`` 切页（保持旧字段与归属字段不变）。
+    F-116/F-117：``kind``/``oco_group`` 与 status/account/owner 同一链路，
+    服务端 SQL 过滤，非法/空值由 FastAPI 参数校验直接 422。
+    """
     scope = await resolve_account_scope(
         user,
         account_id=account_id,
@@ -118,6 +134,8 @@ async def list_all(
             is_admin=_admin(user),
             account_id=scope["account_id"],
             status=status,
+            kind=kind,
+            oco_group=oco_group,
             owner_filter=(
                 scope["owner_id"]
                 if scope["scope"] in ("self", "owner")
@@ -126,8 +144,15 @@ async def list_all(
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    total = len(rows)
+    offset = (page - 1) * limit
     return {
-        "protective_orders": rows,
+        "protective_orders": rows[offset : offset + limit],
+        "total": total,
+        "page": page,
+        "limit": limit,
         "account_id": scope["account_id"],
         "owner_id": scope["owner_id"],
         "scope": scope["scope"],

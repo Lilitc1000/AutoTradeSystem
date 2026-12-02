@@ -124,6 +124,7 @@
 | 前端类型检查 | `bash scripts/agent/test.sh r2` |
 | 前端构建 | `cd frontend && npx vite build` |
 | 前端 E2E | `bash scripts/agent/test.sh e2e tests/e2e/<spec>.ts` |
+| UI 真实截图验收 | `bash scripts/test/ui_audit.sh <任务名>`（隔离 E2E 栈 Chromium，输出 PNG 给 ui 读） |
 
 ## E2E 约束
 
@@ -180,6 +181,27 @@ E2E 按目标环境拆成两条 lane，**真实行情/CTP 不再硬塞隔离栈*
   `@real-feed` 标签 **7 用例 / 3 文件**（`market_quotes.spec.ts`、`keepalive_soak.spec.ts`、`worker_soak.spec.ts`）；
   `@ctp` 标签当前 **0 用例**（真实 CTP lane 仍 OPEN，见 `backlog.md §1.4 T3-CTP`）。
   W12-C2 新增 `strategies-risk.spec.ts`（4 用例）；正式 E2E 只跑 `strategies.spec.ts + strategies-risk.spec.ts` = 8 passed。
+
+### UI 真实截图验收执行（2026-12-02）
+
+**触发**：本批改动 `frontend/src/views|components|styles`、用户可见文案或交互，且 ui 判定 `REQUIRED` 时，
+UI 签收前 test **必须**先产出真实浏览器截图。test 只执行与提供证据，不替 ui 判定视觉好坏。
+
+**命令**：
+
+```bash
+bash scripts/test/ui_audit.sh <任务名>
+```
+
+- 入口固定使用隔离 E2E 栈 + 真实 Chromium；输出 `backend/data/acceptance/<YYYYMMDD>/<任务名>/`
+  （PNG + `README.md`，gitignored）。
+- test 回报必须写：任务名、输出目录、截图文件清单、数据来源（mock/真实后端）、命令退出码。
+- 不得只跑 E2E 断言就宣称“UI 通过”；E2E 断言不是截图，不能替代 ui 签收。
+- 截图缺失、目录为空、只截了代码/HTML 或浏览器未真实渲染 → 记 `FAIL/BLOCKED`，不签 PASS。
+- ui 读取 PNG 后给出逐图结论；ui 未给出结论前，批次 UI 门禁只能是 `PARTIAL`。
+- 需要真实数据/真实后端页面验收时，仍走对应 `run_e2e.sh`/真实 lane 并保存截图，不得把 mock 截图记作真实数据验收。
+
+**分工**：test 负责跑、存、报路径；ui 负责判；主控负责在派发指令中写明本项与任务名。
 
 ## 验收惯例
 
@@ -268,6 +290,7 @@ curl -s -c /tmp/ats_cookies.txt -X POST http://127.0.0.1:8000/api/auth/login \
 | 可能重复做的事 | 结论/别再试 | 日期 |
 |---|---|---|
 | 手工搭 Windows Playwright | 已容器化 `scripts/test/run_e2e.sh`，勿再搭 | — |
+| 用 E2E 断言替代 UI 视觉验收 | 页面/交互批次先跑 `bash scripts/test/ui_audit.sh <任务>` 产真实 Chromium PNG；断言不是截图，ui 未读图不得判 UI PASS | 2026-12-02 |
 | E2E 后残留数据 | 清理已覆盖回测任务/成交/权益；新功能记得扩展清理逻辑 | — |
 | 非交易时段验收失败就报 bug | 先核对交易所时段（见上），改期复测 | — |
 | 按本机时间判断 SimNow 对账/今昨仓 | 7x24 SimNow 的 TradeDate/TradeTime 是虚拟交易日/时间；以柜台字段和 `reconciliation.ok` 为准 | 2026-11-04 |

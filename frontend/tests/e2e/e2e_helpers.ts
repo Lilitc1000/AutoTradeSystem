@@ -411,7 +411,13 @@ export async function installMock(page: Page, state: MockState): Promise<MockHan
       if (state.delayPositionsFor === accountId && state.delayMs > 0) {
         await sleep(state.delayMs);
       }
-      return json(route, buildPositions(accountId));
+      const payload = buildPositions(accountId);
+      // R-26：工作台按 page/limit 请求；mock 同样切片并返回 total。
+      const page = Math.max(1, Number(url.searchParams.get("page") ?? "1") || 1);
+      const limit = Number(url.searchParams.get("limit") ?? "0") || 0;
+      const all = payload.positions;
+      const positions = limit > 0 ? all.slice((page - 1) * limit, page * limit) : all;
+      return json(route, { ...payload, positions, total: all.length, page, limit: limit || all.length });
     }
 
     if (path === "/api/trading/account-summary") {
@@ -429,7 +435,7 @@ export async function installMock(page: Page, state: MockState): Promise<MockHan
         }
         return json(route, { plans: [] });
       }
-      return json(route, { orders: [] });
+      return json(route, { orders: [], total: 0, page: 1, limit: 20 });
     }
 
     // F-10：平仓任务（202 受理 + 终态查询）；UI 不渲染任何任务字段。
@@ -471,15 +477,28 @@ export async function installMock(page: Page, state: MockState): Promise<MockHan
       });
     }
 
-    if (path === "/api/trading/trades") return json(route, { trades: [] });
+    if (path === "/api/trading/trades") {
+      return json(route, { trades: [], total: 0, page: 1, limit: 20 });
+    }
     if (path === "/api/trading/heartbeat") return json(route, { heartbeats: {} });
     if (path === "/api/protective-orders") {
       if (req.method() === "GET") {
         const accountId = Number(url.searchParams.get("account_id"));
-        const rows = Number.isFinite(accountId)
+        let rows = Number.isFinite(accountId)
           ? state.protectiveOrders.filter((row) => row.account_id === accountId)
           : state.protectiveOrders;
-        return json(route, { protective_orders: rows });
+        // R-26：status/kind/oco_group 服务端筛选 + page/limit/total（统计请求 limit=500 无 status）。
+        const status = url.searchParams.get("status");
+        if (status) rows = rows.filter((row) => row.status === status);
+        const kind = url.searchParams.get("kind");
+        if (kind) rows = rows.filter((row) => row.kind === kind);
+        const ocoGroup = url.searchParams.get("oco_group");
+        if (ocoGroup) rows = rows.filter((row) => row.oco_group === ocoGroup);
+        const total = rows.length;
+        const page = Math.max(1, Number(url.searchParams.get("page") ?? "1") || 1);
+        const limit = Number(url.searchParams.get("limit") ?? "0") || 0;
+        const paged = limit > 0 ? rows.slice((page - 1) * limit, page * limit) : rows;
+        return json(route, { protective_orders: paged, total, page, limit: limit || total });
       }
       if (req.method() === "POST") {
         const body = (req.postDataJSON() as Record<string, unknown>) ?? {};
@@ -615,4 +634,13 @@ export function tradeRequestPaths(handle: MockHandle): string[] {
     const path = new URL(item).pathname;
     return path !== "/api/trading/heartbeat";
   });
+}
+
+/** R-26 工作台 Tab 切换（登录后已在 /dashboard）。 */
+export type TradingDeskTab = "positions" | "open-orders" | "all-orders" | "trades" | "protective";
+
+export async function openTradingDeskTab(page: Page, tab: TradingDeskTab): Promise<void> {
+  if (!/\/dashboard/.test(page.url())) await page.goto("/dashboard");
+  await page.getByTestId(`desk-tab-${tab}`).click();
+  await expect(page.getByTestId(`desk-tab-${tab}`)).toHaveAttribute("aria-selected", "true");
 }

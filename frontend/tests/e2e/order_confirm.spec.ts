@@ -233,13 +233,14 @@ test.describe("S-04 总览持仓入口（平仓在详情页）", () => {
     await installMock(page, stateWithRb());
     await page.goto("/dashboard");
 
-    await expect(page.getByText("当前持仓", { exact: true })).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId("positions-tab")).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId("position-contract")).toBeVisible();
     // 总览持仓表只有 4 个数据列，不再提供行内“平仓”操作
     const headers = (await page.locator(".n-data-table th").allTextContents()).map((text) =>
       text.trim(),
     );
-    expect(headers).toEqual(["合约", "方向", "持仓数量", "浮盈浮亏"]);
+    // 前 4 列为 4 个数据列；第 5 列是“详情”图标列（不引入行内平仓）。
+    expect(headers.slice(0, 4)).toEqual(["合约", "方向", "持仓数量", "浮盈浮亏"]);
     await expect(page.getByRole("button", { name: "平仓", exact: true })).toHaveCount(0);
 
     // 点击持仓行进入详情；平仓入口在下单面板

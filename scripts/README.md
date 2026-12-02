@@ -20,6 +20,7 @@
 | `dev/ats.py` | Windows/WSL → devcontainer 的 SSH 统一入口（exec/ls/cat/put/sync） | 开发环境 |
 | `dev/ensure_env.py` | 合并补齐 `.devcontainer/.env`：保留未知键、既有值与换行（LF/CRLF），有变化时先备份为 `.env.bak.<UTC时间戳>`（0600，仅保留最近 5 个）；`--env` 当前仅 `dev` | 开发环境 |
 | `test/run_e2e.sh` | 跨端 E2E：播种临时账号 + 独立 Playwright 容器 | 跨模块测试 |
+| `test/ui_audit.sh` | 真实 Chromium UI 审计截图（隔离栈；供 ui 角色读取 PNG） | 跨模块测试 |
 | `bench/tick_load.py` | TQ tick 订阅压测：吞吐/间隔/队列/RSS/重连/聚合，支持 `--dry-run` | 压测 |
 | `agent/` | 子 agent 测试/日志/证据固定入口，见 `agent/README.md` | agent 工作流 |
 

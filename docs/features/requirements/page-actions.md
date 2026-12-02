@@ -8,8 +8,9 @@
 
 - 覆盖页面/外壳：**15 个**（App 外壳 + 14 个 view）。
 - 覆盖组件：**15 个**（全部被上述页面使用，见 §16 组件动作索引）。
-- 动作条目：**313 条**（含页面内按钮、链接、输入、下拉、Tab、表格行、图表点击/拖拽、弹窗、确认框、快捷键；不含纯展示徽标/指标卡）。
-- 路由清单：`/login`、`/setup`、`/dashboard`、`/market`、`/market/:symbol`、`/strategies`、`/strategies/:strategyId`、`/backtest`、`/settlements`、`/accounts`、`/protective-orders`、`/users`、`/password`、`/`（重定向）、`/trading`（重定向）、`/manual`（重定向）、catch-all 404。
+- 动作条目：**313 条**（含页面内按钮、链接、输入、下拉、Tab、表格行、图表点击/拖拽、弹窗、确认框、快捷键；不含纯展示徽标/指标卡）。此数为 R-26 之前的历史基线；R-26 后的页面结构见 §19。
+- 路由清单：`/login`、`/setup`、`/dashboard`（**R-26 交易工作台**）、`/market`、`/market/:symbol`、`/strategies`、`/strategies/new`、`/strategies/:strategyId`、`/backtest`、`/backtest/:runId`、`/settlements`、`/accounts`、`/settings/costs`、`/rolls`、`/users`、`/password`、`/`（重定向）、`/manual`（重定向）、catch-all 404。
+  - **R-26（2026-12-01）已删除**：`/protective-orders`（保护单独立页）与 `/trading`（旧重定向）已从路由移除，直接访问落入 catch-all 404、不重定向；侧栏「保护单」入口同步删除。旧 `HomeView.vue`、`ProtectiveOrdersView.vue`、`OpenOrdersCard.vue` 已删除，工作台/保护单能力分别迁入 `features/trading-desk`、`features/protection`（见 §19、§16 迁移清单）。
 - ID 规则：`<页面简称>-ACT-<两位序号>`。同一组件在多个页面复用时，动作只在首个宿主页编号，其他页面写 `引用`，避免重复计数。
 - 「无法静态确认」统一收录在 §17；静态可确认的缺口/不一致收录在 §18。
 
@@ -39,7 +40,7 @@
 | SHELL-ACT-01 | 侧栏「总览」 | `router-link to="/"` → 重定向 `/dashboard` | 进入总览页，导航高亮 | 未登录由守卫送登录页 | `App.vue:29`、`router.ts:5` |
 | SHELL-ACT-02 | 侧栏「行情中心」 | `/market` | 进入行情列表 | 同上 | `App.vue:30` |
 | SHELL-ACT-03 | 侧栏「策略库」 | `/strategies` | 进入策略列表 | 同上 | `App.vue:31` |
-| SHELL-ACT-04 | 侧栏「保护单」 | `/protective-orders` | 进入保护单页 | 同上 | `App.vue:32` |
+| SHELL-ACT-04 | 侧栏「保护单」 | `/protective-orders` | 进入保护单页 | **R-26 已删除侧栏入口与路由（直接 404）**；保护单管理改到工作台「保护单」Tab（见 §19） | `App.vue:32`（历史） |
 | SHELL-ACT-05 | 侧栏「回测」 | `/backtest` | 进入回测工作台 | 同上 | `App.vue:33` |
 | SHELL-ACT-06 | 侧栏「交易账号」 | `/accounts` | 进入账号管理 | 同上 | `App.vue:34` |
 | SHELL-ACT-07 | 侧栏「结算」（仅 admin） | `/settlements` | 进入结算页 | 普通用户不渲染入口；直接访问不由前端路由拦截 | `App.vue:35-40`、`router.ts:20` |
@@ -110,7 +111,9 @@
 
 ## 5. 总览（Dashboard / Home）
 
-- 路由：`/dashboard`（name `dashboard`）；`/trading` 重定向到此。
+> **⚠ 已被 R-26 取代（2026-12-01）**：`/dashboard` 已就地升级为**交易工作台**（`features/trading-desk/TradingDeskView.vue`），`HomeView.vue` 已删除；本节 DASH-ACT-* 的动作编号与代码位置**仅作历史证据**。现行动作见 **§19 R-26 交易工作台**。
+
+- 路由：`/dashboard`（name `dashboard`）；`/trading` 重定向到此。（历史：R-26 前）
 - 页面状态：
   - 账号上下文：账号列表加载中 / 账号加载失败（可重试）/ 无激活账号（引导去账号页）/ 查看他人 owner（只读横幅）/ 当前账号信息（含最近连接测试失败提示）。
   - 交易数据：首屏 `n-spin` / `ready` / `empty`（无账号、无持仓）/ `error`（保留上次数据并标注「可能是上次成功数据」）。
@@ -129,9 +132,9 @@
 | DASH-ACT-04 | SSE 错误「重新登录 / 立即重试」 | `handleStreamAction()`：401 停流并跳 `/login`；否则 `retryStream()` | 重连实时流或重新登录 | 非 401 可重试错误保留定时刷新兜底 | `HomeView.vue:71-94,500-515` |
 | DASH-ACT-05 | 当前持仓「刷新」 | `retry()` | 手动刷新资金/持仓/挂单/成交；按钮自身 loading | 首屏由表格遮罩表达；轮询静默 | `HomeView.vue:611-614` |
 | DASH-ACT-06 | 持仓行点击 | `positionRowProps.row.onClick` → `/market/{symbol}` | 进入品种详情，可在下单面板平仓 | 行只读，不提供行内平仓 | `HomeView.vue:156-164,627-635` |
-| DASH-ACT-07 | 当前挂单「刷新挂单」 | `refreshOrders()` → `account.refresh()` | 重新拉活动单 | 改单提交中禁用 | `HomeView.vue:363-366`、`OpenOrdersCard.vue:177-187` |
-| DASH-ACT-08 | 挂单行「改价/改量」 | `openAmend(order)` | 打开改价/改量弹窗，预填当前限价与总量 | 仅 manual + PENDING/SUBMITTED + LIMIT；只读/其他状态不渲染 | `HomeView.vue:343-354,648`、`OpenOrdersCard.vue:43-50,138-150` |
-| DASH-ACT-09 | 挂单行「撤单」 | `askCancel(order)` → 二次确认 | 弹出撤单确认（合约/方向/开平/数量/已成交） | 所有活动单可撤；只读/其他撤单中拦截；PARTIAL 可撤 | `HomeView.vue:262-269,640-650`、`OpenOrdersCard.vue:151-163` |
+| DASH-ACT-07 | 当前挂单「刷新挂单」 | `refreshOrders()` → `account.refresh()` | 重新拉活动单 | 改单提交中禁用 | `HomeView.vue:363-366`、`OpenOrdersCard.vue:177-187`（**R-26 已迁移**：`features/trading-desk/components/OpenOrdersTab.vue`，见 §19） |
+| DASH-ACT-08 | 挂单行「改价/改量」 | `openAmend(order)` | 打开改价/改量弹窗，预填当前限价与总量 | 仅 manual + PENDING/SUBMITTED + LIMIT；只读/其他状态不渲染 | `HomeView.vue:343-354,648`、`OpenOrdersCard.vue:43-50,138-150`（**R-26 已迁移**：`OpenOrdersTab.vue`，见 §19） |
+| DASH-ACT-09 | 挂单行「撤单」 | `askCancel(order)` → 二次确认 | 弹出撤单确认（合约/方向/开平/数量/已成交） | 所有活动单可撤；只读/其他撤单中拦截；PARTIAL 可撤 | `HomeView.vue:262-269,640-650`、`OpenOrdersCard.vue:151-163`（**R-26 已迁移**：`OpenOrdersTab.vue`，见 §19） |
 | DASH-ACT-10 | 撤单/改单确认框「取消」 | `@negative-click` / `@close` 清空 `confirmState` | 关闭确认，不提交 | 提交中禁用 | `HomeView.vue:687-707` |
 | DASH-ACT-11 | 确认框「确认撤单」 | `_submitCancel()` → `POST /api/trading/orders/{id}/cancel` | toast「撤单已提交」；随后轮询至 CANCELLED | 409/失败中文 toast；10 秒未确认提示刷新；账号切换停止轮询 | `HomeView.vue:298-341` |
 | DASH-ACT-12 | 确认框「确认改单」 | `_submitAmend()` → `POST /api/trading/orders/{id}/amend` | toast「改单已投递，新单尚未确认，请刷新订单列表核对」 | 504 提示不自动重下；502 提示手动重下；错误在改单弹窗 | `HomeView.vue:386-412` |
@@ -486,10 +489,14 @@
 
 ## 13. 保护单（Protective Orders）
 
-- 路由：`/protective-orders`（name `protective-orders`）。
+> **⚠ 已被 R-26 取代（2026-12-01）**：独立 `/protective-orders` 路由与 `ProtectiveOrdersView.vue` 已删除（直接 404、不重定向）；保护单**唯一用户管理入口**是工作台「保护单」Tab（`features/protection/ProtectiveOrdersPanel.vue`）。本节 PROT-ACT-* 的动作编号与代码位置**仅作历史证据**，现行动作见 **§19 R-26 交易工作台**。
+
+- 路由：`/protective-orders`（name `protective-orders`）。（历史：R-26 前）
 - 页面状态：加载中 / 加载失败（错误条+重试）/ 无激活账号（空态+去账号页）/ 无保护单 / 正常；状态/类型筛选；owner 只读横幅；创建弹窗（复用组件）；更新单腿/OCO 弹窗；二次确认；提交中 loading。
 - 无权限：查看他人 owner 时只读（不渲染写按钮，`canEditPrice/canCancel` 返回 false）；策略生成的保护单只读（可撤销）；旧 trailing 只读（可撤销）。
 - 代码位置：`frontend/src/views/ProtectiveOrdersView.vue:50-527`（逻辑）、`530-789`（模板）。
+
+> 下表所有 `PROT-ACT-*` 的「代码位置」保留 R-26 前的 `ProtectiveOrdersView.vue` 行号作为历史证据；对应能力已迁移至 `features/protection/ProtectiveOrdersPanel.vue`（**已迁移**，见 §19），新分页口径以 §19 为准。
 
 | ID | 交互元素 / 动作 | 触发/函数 → API | 预期用户可见结果 | 分支/边界 | 代码位置 |
 |---|---|---|---|---|---|
@@ -570,13 +577,15 @@
 ## 16. 组件动作索引（15 个组件全覆盖）
 
 > 组件动作不重复编号；「复用动作」列指向宿主页已编号条目。纯展示组件在此说明其可见分支。
+>
+> **R-26 迁移清单（2026-12-01）**：`HomeView.vue` 已删除（工作台改用 `features/trading-desk/TradingDeskView.vue`）；`ProtectiveOrdersView.vue` 已删除（能力迁至 `features/protection/ProtectiveOrdersPanel.vue`）；`OpenOrdersCard.vue` 已删除（能力迁至 `features/trading-desk/components/OpenOrdersTab.vue`）。下表保留旧行仅为历史索引，现役组件见 §19。
 
 | 组件 | 使用页面 | 动作/交互 | 复用动作 ID | 空态/错误/不可用分支 | 代码位置 |
 |---|---|---|---|---|---|
 | `AccountSwitcher.vue` | App 外壳 | 账号下拉切换、归属未知重试 | SHELL-ACT-09/10 | 无账号显示「未激活交易账号」；`/me.id` 缺失显示「账号归属未知，重试」 | `AccountSwitcher.vue:24-85` |
 | `ErrorNotice.vue` | Login、Setup、Password、OrderPanel | 关闭错误、可选 action 按钮、自动消失 | LOGIN-ACT-06、SETUP-ACT-06、PWD-ACT-06、SYMBOL-ACT-41 | `busy` 时禁止关闭；`autoDismissMs=0` 常驻 | `ErrorNotice.vue:37-90` |
 | `KLineChart.vue` | Symbol、Backtest | 主图指标多选、参数浮层、副图选择、成交标记 hover/click、保护线拖拽、画布缩放/悬停 | SYMBOL-ACT-05…18；Backtest 引用 22-24 | bars 为空由宿主显示空态；参数浮层非法值回退；只读保护线锁定；无 `trade_pk` 标记不可点 | `KLineChart.vue:53-71,211-268,342-381,468-520,704-828` |
-| `OpenOrdersCard.vue` | Dashboard | 刷新挂单、改价/改量、撤单 | DASH-ACT-07/08/09 | 无账号/加载中/失败/暂无挂单四态；只读隐藏操作列；仅 manual+PENDING/SUBMITTED+LIMIT 可改 | `OpenOrdersCard.vue:23-50,73-167,170-220` |
+| `OpenOrdersCard.vue`（**已删除**） | Dashboard（历史） | 刷新挂单、改价/改量、撤单 | DASH-ACT-07/08/09（历史） | **R-26 已删除，迁移到 `features/trading-desk/components/OpenOrdersTab.vue`**；见 §19 | `OpenOrdersCard.vue:23-50,73-167,170-220`（历史） |
 | `OrderBook.vue` | Symbol | 无点击；hover 无 tooltip | —（纯展示） | 无行情「暂无行情」；不可见时不显示档位；不足 5 档 `--` 占位；过期/延迟提示 | `OrderBook.vue:35-101,104-146` |
 | `OrderConfirmModal.vue` | Symbol、保护单 | 确认、取消、错误自动消失 | SYMBOL-ACT-39/40/41、PROT-ACT-16/17/18 | 提交中禁止关闭/ESC/遮罩；错误在弹窗内 | `OrderConfirmModal.vue:59-120` |
 | `OrderPanel.vue` | Symbol | 价型、限价/止损/止盈、数量增减/输入、平仓合约、三键（买开/卖开/平仓）、双边平仓方向选择、确认 | SYMBOL-ACT-22…41 | 无账号/持仓错误/行情不可执行/无仓或未选方向（禁用+灰字）/校验失败分支；平仓 fire-and-forget | `OrderPanel.vue:97-537,540-800` |
@@ -588,6 +597,8 @@
 | `Sparkline.vue` | Market | 无点击（纯展示） | — | 少于 2 点显示 `--`；无时间信息退化为均匀分布；涨/跌/平色 | `Sparkline.vue:28-88` |
 | `TimeShareChart.vue` | Symbol | hover tooltip | SYMBOL-ACT-19 | 无数据显示「当日分时数据暂缺」；成交量柱+均量线；平盘灰 | `TimeShareChart.vue:72-301,303-308` |
 | `TradeDetailModal.vue` | Dashboard、Symbol | 重试、关闭 | DASH-ACT-21/22 | 加载/错误/正常；字段缺失「未知」；不显示 account_id | `TradeDetailModal.vue:35-101,104-196` |
+| `HomeView.vue`（视图，**已删除**） | Dashboard（历史） | 原总览持仓/挂单/成交 | DASH-ACT-01…22（历史） | **R-26 已删除；`TradingDeskView` 为工作台入口**，见 §19 | `views/HomeView.vue`（历史） |
+| `ProtectiveOrdersView.vue`（视图，**已删除**） | `/protective-orders`（历史） | 原保护单管理页 | PROT-ACT-01…19（历史） | **R-26 已删除并迁移到 `features/protection/ProtectiveOrdersPanel.vue`；旧路由直接 404**，见 §19 | `views/ProtectiveOrdersView.vue`（历史） |
 
 ---
 
@@ -633,7 +644,64 @@
 
 ---
 
-## 19. 审计声明
+## 19. R-26 交易工作台（2026-12-01 起）
+
+> 本节是 **R-26 实现后的现行动作口径**，取代 §5（总览）与 §13（保护单）的旧编号；旧节保留为历史证据，代码位置不删除。
+
+### 19.1 路由与入口
+
+- 路由：`/dashboard`（name `dashboard`），**就地升级**为交易工作台，组件 `frontend/src/features/trading-desk/TradingDeskView.vue`；**不新增 `/trading`、不做重定向**。
+- 侧栏：「总览」更名为「交易工作台」，指向 `/dashboard`；「保护单」入口已删除。代码：`App.vue:26-44`。
+- 旧入口：`/protective-orders`（保护单独立页）与 `/trading`（旧重定向）已从 `router.ts` 删除，直接访问落入 catch-all 404，**不重定向**。代码：`router.ts:5-47`。
+- 保护单**唯一用户管理入口**为工作台「保护单」Tab；旧 `ProtectiveOrdersView.vue` 已删除，能力迁至 `features/protection/ProtectiveOrdersPanel.vue`。代码：`TradingDeskView.vue:4-8`、`ProtectiveOrdersTab.vue:1-21`。
+- 页面结构：账号上下文/资金摘要（迁移自 HomeView）+ 五 Tab（持仓/挂单/委托/成交/保护单），默认「持仓」；各 Tab 用 `v-show` 保留自身分页/筛选状态。代码：`TradingDeskView.vue:50-59,188-244`。
+
+### 19.2 页面状态与边界
+
+- 账号上下文三态：加载中 / 加载失败（可重试）/ 无激活账号（引导去 `/accounts`）/ 正常；账号或 owner 切换时关闭 K 线抽屉并重置全部 Tab 状态，避免展示他人数据。代码：`TradingDeskView.vue:80,86-97`、`useDeskAccount.ts:1-20`。
+- owner 只读：查看他人时显示横幅「正在查看 X（只读）：数据为该用户全部账号汇总，不能下单、撤单、改单」；挂单/委托/保护单不渲染写操作列，但**行详情入口仍保留可读**。代码：`TradingDeskView.vue:96-97`。
+- 无激活账号：不发送交易类请求，各 Tab 显示「未激活交易账号」空态。
+- 数据态：每个 Tab 独立 loading / empty / error（错误条 + 重试）/ 正常；分页使用后端 `page/limit/total`，筛选变化回第 1 页。
+
+### 19.3 五 Tab 动作
+
+| ID | Tab / 动作 | 触发/函数 → API | 预期用户可见结果 | 分支/边界 | 代码位置 |
+|---|---|---|---|---|---|
+| DESK-ACT-01 | Tab 切换（持仓/挂单/委托/成交/保护单） | `activeTab = key`；`v-show` 面板 | 切换面板；默认持仓；切走再切回保留分页/筛选/局部状态 | 账号/owner 切换才重置全部状态 | `TradingDeskView.vue:52-59,188-244` |
+| DESK-ACT-02 | 持仓「刷新」 | `refreshAll()` → 持仓等数据重拉 | 刷新当前持仓列表 | 按钮 loading；分页保留 | `PositionsTab.vue:184-187` |
+| DESK-ACT-03 | 持仓行点击 / 行右侧「详情」 | `goSymbol(row)` → `/market/:symbol` | 进入品种详情，可在下单面板平仓 | owner 只读仍可看品种；行本身不提供行内平仓 | `PositionsTab.vue:98,114,162-175` |
+| DESK-ACT-04 | 持仓分页 / 每页条数 | `list.setPage/setLimit` | 切换页码或每页数量 | 数据来自 `GET /api/trading/positions?page&limit`，`total` 为全量 | `PositionsTab.vue:6,39-53,245-255` |
+| DESK-ACT-05 | 挂单「刷新」/ 合约筛选 | `list.load()`；合约输入过滤 | 重拉活动单或按合约缩小列表 | 活动单由后端 `open=true` 过滤 | `OpenOrdersTab.vue:49-56,389-401` |
+| DESK-ACT-06 | 挂单行「改价/改量」 | `openAmend(row)` → 改单弹窗 → 二次确认 → `POST /api/trading/orders/{id}/amend` | 预填当前限价/总量；确认后提交改单 | 仅 manual + PENDING/SUBMITTED + LIMIT 可改；只读不渲染；提交中禁用 | `OpenOrdersTab.vue:99-120,172,364,484-510` |
+| DESK-ACT-07 | 挂单行「撤单」 | `askCancel(row)` → 二次确认 → `POST /api/trading/orders/{id}/cancel` | 弹出撤单确认；确认后提交撤单 | 活动单可撤；只读/其他撤单中拦截；PARTIAL 可撤 | `OpenOrdersTab.vue:127-169,378,465-477` |
+| DESK-ACT-08 | 挂单分页 / 每页条数 | `list.setPage/setLimit` | 切换页码或每页数量 | 保留筛选条件 | `OpenOrdersTab.vue:448-459` |
+| DESK-ACT-09 | 委托筛选 + 查询 | 合约/状态/方向/开平 + `applyFilter()` | 按条件重新查询订单历史 | 清空条件恢复全部；筛选变化回第 1 页 | `AllOrdersTab.vue:40-41,199-212` |
+| DESK-ACT-10 | 委托行右侧「详情」 | `openDetail(row)` → `OrderDetailModal` | 只读展示订单字段 | **委托 Tab 只读**，不渲染撤单/改价、不发写请求 | `AllOrdersTab.vue:43-44,128-129,177-190`、`OrderDetailModal.vue:1-100` |
+| DESK-ACT-11 | 委托分页 / 每页条数 | `list.setPage/setLimit` | 切换页码或每页数量 | 含活动单与终态单 | `AllOrdersTab.vue:253-259` |
+| DESK-ACT-12 | 成交日期范围 / 「今日」/ 合约/方向/开平筛选 + 查询 | `dateRange`、`resetToToday()`、`applyFilter()` | 默认今日；修改范围后查询 | 开始晚于结束显示「开始时间不能晚于结束时间」；筛选变化回第 1 页 | `TradesTab.vue:56-57,75-90,146-157,274-295` |
+| DESK-ACT-13 | 成交行右侧「详情」 | `openDetail(row)` → `TradeDetailModal` | 打开成交详情弹窗 | 只对有 `id` 的成交；字段缺失显示「未知」 | `TradesTab.vue:173-174,245-250,360` |
+| DESK-ACT-14 | 成交行右侧「K 线」 | `openKline(row)`：设置行高亮 + `emit("open-kline")` → `useKLineDrawer.openTrade` | 打开工作台内 K 线抽屉并定位该成交 | 不写 URL/history；关闭回原 Tab/分页/筛选，原行保持高亮 | `TradesTab.vue:54,163-179,195-198,256-261`、`TradingDeskView.vue:50` |
+| DESK-ACT-15 | 成交分页 / 每页条数 | `changePage` / `clearHighlightOnPageSize` | 切换页码或每页数量 | 翻页/改每页清空行高亮 | `TradesTab.vue:162-170,346-356` |
+| DESK-ACT-16 | 保护单 Tab 状态/类型筛选、分页 | `filterStatus/filterKind`；`usePagedList` | 过滤保护单并分页 | 类型筛选为**当前页口径**（后端无 `kind` 参数，F-116）；统计基于最近 500 条并提示 | `ProtectiveOrdersPanel.vue:1-18,74,95-111,143-161` |
+| DESK-ACT-17 | 保护单 Tab 新建/单腿改价/撤销/OCO 组改价 | 复用保护单能力：`openCreate/openUpdate/requestCancel/openOco/requestOcoUpdate` | 与旧保护单页一致：新建、改价、撤销、OCO 表单成组改价 | 无激活/只读禁用；仅 ARMED 可改/撤；策略维护单只读；OCO 组跨页不完整时禁用组改价（F-117） | `ProtectiveOrdersPanel.vue:1-18`、`ProtectiveOrdersTab.vue:1-21` |
+| DESK-ACT-18 | 账号 / owner 切换 | `useDeskAccount` + `resetDrawer()` | 关闭抽屉、重置五 Tab 状态并重拉当前作用域数据 | 避免抽屉指向他人成交；无 active 不发交易请求 | `TradingDeskView.vue:80,86-97`、`useKLineDrawer.ts:24-34` |
+| DESK-ACT-19 | 挂单行右侧「详情」 | `openDetail(row)` → `OrderDetailModal` | 只读展示订单字段（合约/方向/开平/价格/数量/成交/状态/订单号/来源/柜台与本地时间） | **不受 readOnly 限制**，无写权限也能看；与改价/撤单并存、放在操作列最右；不改行点击行为 | `OpenOrdersTab.vue:31,101-107,333-416,494`、`OrderDetailModal.vue:1-104` |
+| DESK-ACT-20 | 保护单行「详情」 | `openDetail(row)` → `ProtectiveOrderDetailModal` | 只读展示合约/品种/方向/类型/触发价/触发条件/数量/trailing/状态/OCO/来源/父订单/换月标记/触发行情来源/错误/创建更新时间 | 策略维护单、旧 trailing、owner 只读均可打开；缺失显示「未知」；**详情内无写操作**（改价/撤销仍走原按钮） | `ProtectiveOrdersPanel.vue:236-240,858,890-899`、`ProtectiveOrderDetailModal.vue:1-211` |
+
+只读展示：资金摘要（来源/更新时间/六项资金）、持仓浮盈来源、挂单柜台/本地时间、委托状态色、成交动作色、保护单统计/触发来源/换月迁移标记、挂单/委托/保护单行详情、成绩字段缺失「未知」。
+
+### 19.4 K 线抽屉口径
+
+- 打开方式：仅成交 Tab 行内「K 线」图标；抽屉由工作台父级 `v-if` 控制，关闭即卸载图表（销毁 canvas/监听）。
+- 默认周期 **60m**；可选 1m/3m/5m/15m/30m/60m/day。代码：`KLineDrawer.vue:58-63,85-86,269-276`。
+- **同 bar 聚合**：按 `(contract, bar_ts)` 将多笔成交聚合为一个标记（`buildTradeMarkers(..., { aggregate: true })`）；点聚合标记展开该 bar 成交列表，目标成交高亮并滚动可见。代码：`KLineDrawer.vue:5-8,97,195-209,324-333`。
+- 成交列表项点开成交详情弹窗；目标成交超出拉取范围或成交数达上限（500）时明确提示，不伪装完整。代码：`KLineDrawer.vue:10,208-209,287-293`。
+- **关闭保留状态**：关闭只清抽屉自身状态，不写 URL/localStorage、不产生 history；Tab、页码、筛选、行高亮由成交 Tab 持有，关闭后原样保留。代码：`useKLineDrawer.ts:1-34`、`TradesTab.vue:54,178`。
+- 抽屉内保护线只读：抽屉只渲染 `protective-lines` 且未绑定 `protective-drag`，不产生保护单改价请求。代码：`KLineDrawer.vue:303-318`。
+
+---
+
+## 20. 审计声明
 
 - 本次只读审计**未修改任何代码**、未运行 E2E、未 commit、未 push。
 - 新增文件仅：`docs/features/requirements/page-actions.md`。

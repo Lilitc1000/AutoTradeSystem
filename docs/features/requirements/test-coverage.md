@@ -68,7 +68,7 @@
 |---|---|---|---|---|
 | 登录 | `/login` | `auth.spec.ts`、`errors.spec.ts` | `app.spec.ts`、`error_feedback.spec.ts` | E2E-REAL |
 | 初始化 | `/setup` | `setup_view.spec.ts` | 无 | T1-ONLY |
-| 总览 | `/dashboard` | `home_view.spec.ts`、`owner_scope_pages.spec.ts`、`store.spec.ts`、`account_silent_refresh.spec.ts` | `account_context.spec.ts`、`open_orders.spec.ts`、`trade_detail.spec.ts`、`manual-close-async.spec.ts`、`follow_active_account.spec.ts`、`app.spec.ts` | E2E-REAL / E2E-MOCK |
+| 交易工作台 | `/dashboard` | `trading_desk.spec.ts`、`trading_desk_open_orders.spec.ts`、`owner_scope_pages.spec.ts`、`store.spec.ts`、`account_silent_refresh.spec.ts` | `account_context.spec.ts`、`open_orders.spec.ts`、`trade_detail.spec.ts`、`manual-close-async.spec.ts`、`follow_active_account.spec.ts`、`trading_desk.spec.ts`、`trading_desk_kline_drawer.spec.ts`、`app.spec.ts` | E2E-REAL / E2E-MOCK |
 | 行情列表 | `/market` | `market_view.spec.ts` | `app.spec.ts`、`workbench.spec.ts`、`market-source.spec.ts`、`market_quotes.spec.ts` | E2E-REAL / E2E-MOCK |
 | 品种详情 | `/market/:symbol` | `symbol_view.spec.ts`、`intraday.spec.ts`、`orderbook.spec.ts`、`order_panel.spec.ts`、`order.spec.ts`、`trade_markers.spec.ts`、`trade_detail_modal.spec.ts`、`protective.spec.ts` | `market_quotes.spec.ts`、`market-source.spec.ts`、`workbench.spec.ts`、`trade_detail.spec.ts`、`order_confirm.spec.ts`、`manual-close-async.spec.ts`、`protective_order_workflow.spec.ts`、`symbol_layout.spec.ts`、`symbol_layout_breakpoints.spec.ts`、`symbol_kline_interaction.spec.ts`、`symbol_realtime_burst.spec.ts`、`ui_regression_offline.spec.ts` | E2E-REAL / E2E-MOCK |
 | 策略列表 | `/strategies` | `strategy_labels_view.spec.ts`、`strategies_double_submit.spec.ts`、`strategy_display.spec.ts`、`params_schema.spec.ts` | `strategies.spec.ts`、`strategies_submit_guard.spec.ts` | E2E-MOCK |
@@ -76,7 +76,7 @@
 | 回测 | `/backtest` | `backtest_scan.spec.ts`、`backtest_strategy_race.spec.ts`、`instrument_groups.spec.ts`、`params_schema.spec.ts`、`trade_markers.spec.ts` | `backtest.spec.ts`、`backtest_settlement.spec.ts`、`backtest_scan_permission.spec.ts`、`backtest_strategy_switch.spec.ts`、`backtest_cost.spec.ts`、`cost_profiles.spec.ts` | E2E-REAL（创建/扫描）+ E2E-MOCK |
 | 结算 | `/settlements` | `settlement_metrics.spec.ts`、`file_text.spec.ts`、`owner_scope_pages.spec.ts`、`reconciliation*.spec.ts` | `backtest_settlement.spec.ts`（S-10）、`follow_active_account.spec.ts`、`ui_acceptance_offline.spec.ts` | E2E-MOCK / E2E-REAL（R-17.4/5/6） |
 | 交易账号 | `/accounts` | `accounts_view.spec.ts`、`accounts_owner_scope.spec.ts`、`accounts_retained.spec.ts`、`accounts_reconciliation.spec.ts`、`account_usage.spec.ts`、`account_switch.spec.ts`、`ctp_session_profile.spec.ts` | `accounts.spec.ts`、`accounts_retained.spec.ts`、`accounts_switch_retained.spec.ts`、`account_context.spec.ts`、`account_trading_scope.spec.ts` | E2E-REAL（W-MA-E 真实后端） |
-| 保护单 | `/protective-orders` | `protective.spec.ts`、`protective_modal.spec.ts`、`owner_scope_pages.spec.ts`、`reconciliation*.spec.ts` | `protective_orders.spec.ts`、`protective_order_workflow.spec.ts`、`follow_active_account.spec.ts` | E2E-MOCK |
+| 保护单（工作台 Tab） | `/dashboard`（保护单 Tab） | `protective.spec.ts`、`protective_modal.spec.ts`、`owner_scope_pages.spec.ts`、`reconciliation*.spec.ts` | `trading_desk_protective.spec.ts`、`protective_orders.spec.ts`（已迁移到工作台 Tab）、`protective_order_workflow.spec.ts`（同上）、`follow_active_account.spec.ts` | E2E-MOCK |
 | 用户 | `/users` | `users_view.spec.ts`、`owner_scope.spec.ts` | `users.spec.ts` | E2E-REAL |
 | 改密 | `/password` | `auth.spec.ts` | `password.spec.ts` | E2E-REAL |
 | 404 | 任意未知路径 | 无 | `error_feedback.spec.ts`、`app.spec.ts` | E2E-REAL |
@@ -405,7 +405,7 @@
 | DASH-ACT-19～22 成交详情 | `e2e/trade_detail.spec.ts:230`；`tests/trade_detail_modal.spec.ts` | `E2E-MOCK` | 真实成交在 B-002/B-006 外部证据 | R-06/R-15 |
 | MARKET-ACT-* 列表搜索/重试 | `tests/market_view.spec.ts`；`e2e/app.spec.ts`；`e2e/workbench.spec.ts` | `E2E-REAL` | 列表网络错误重试仅 T1 | U-10 |
 | SETTLE-ACT-* 结算 | `e2e/backtest_settlement.spec.ts:568`；`e2e/follow_active_account.spec.ts:166`；`tests/settlement_metrics.spec.ts` | `E2E-MOCK` | 真实文件上传/解析仅 pytest；B-007 `BLOCKED` | R-17 |
-| PROT-ACT-* 保护单列表 | `e2e/protective_orders.spec.ts`（仅加载）；`e2e/protective_order_workflow.spec.ts`；`tests/protective*.spec.ts` | `E2E-MOCK` | 列表页冒烟；331 真实触发属 T3 外部证据 | R-12 |
+| PROT-ACT-* 保护单 Tab | `e2e/trading_desk_protective.spec.ts`；`e2e/protective_orders.spec.ts`（已迁移到 `/dashboard` 保护单 Tab）；`e2e/protective_order_workflow.spec.ts`（同上）；`tests/protective*.spec.ts` | `E2E-MOCK` | 工作台 Tab 冒烟；331 真实触发属 T3 外部证据 | R-12 |
 | USERS-ACT-* 用户管理 | `e2e/users.spec.ts`；`tests/users_view.spec.ts` | `E2E-REAL` | 用户删除确认文案已断言（级联/历史归属/不可恢复）；P-07 关闭 | S-11 |
 | 404 | `e2e/error_feedback.spec.ts:16` | `E2E-REAL` | 无 | R-14 |
 

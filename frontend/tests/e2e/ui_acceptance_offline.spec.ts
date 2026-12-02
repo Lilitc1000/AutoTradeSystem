@@ -9,7 +9,7 @@
  *  - U-12/U-13/U-14 策略类型/状态中文文案
  */
 import { expect, test, type Page } from "@playwright/test";
-import { login, listAccounts, seedAccounts } from "./e2e_helpers";
+import { login, listAccounts, seedAccounts, openTradingDeskTab } from "./e2e_helpers";
 import { resolveShotDir } from "./shot_dir";
 
 const SHOT_DIR = resolveShotDir(process.env.UI_ACCEPTANCE_SHOT_DIR ?? process.env.S02_SHOT_DIR, "ui-iu");
@@ -76,7 +76,7 @@ test.describe("结算 R-17.4/17.5/17.6（真实后端）", () => {
     // 自定义：出现 daterange 控件，填起止日期后发出带自定义区间的请求
     await page.getByTestId("settlements-range").click();
     await page.locator(".n-base-select-option").filter({ hasText: "自定义" }).first().click();
-    await expect(page.locator(".n-date-picker")).toBeVisible();
+    await expect(page.locator(".n-date-picker").first()).toBeVisible();
     await shot(page, "R17.5-equity-custom-controls");
 
     const customResp = page.waitForResponse(
@@ -176,7 +176,7 @@ test.describe("U-09 数值精度（真实后端）", () => {
       protective_orders: Array<{ contract: string; trigger_price: string; quantity: string }>;
     };
     expect(body.protective_orders.length, "seed 保护单存在").toBeGreaterThan(0);
-    await page.goto("/protective-orders");
+    await openTradingDeskTab(page, "protective");
     const rows = page.getByTestId("protective-row");
     await expect(rows).toHaveCount(body.protective_orders.length);
     await shot(page, "U09-protective-precision");

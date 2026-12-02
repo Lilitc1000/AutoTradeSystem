@@ -5,8 +5,8 @@ const routes = [
   { path: "/", redirect: "/dashboard" },
   { path: "/login", name: "login", component: () => import("./views/LoginView.vue") },
   { path: "/setup", name: "setup", component: () => import("./views/SetupView.vue") },
-  { path: "/dashboard", name: "dashboard", component: () => import("./views/HomeView.vue") },
-  { path: "/trading", redirect: "/dashboard" }, // 旧路由兼容：交易监控并入总览
+  // R-26：/dashboard 就地升级为交易工作台（不新增 /trading、不做旧路由重定向）。
+  { path: "/dashboard", name: "dashboard", component: () => import("./features/trading-desk").then((m) => m.TradingDeskView) },
   { path: "/market", name: "market", component: () => import("./views/MarketView.vue") },
   { path: "/market/:symbol", name: "symbol", component: () => import("./views/SymbolView.vue") },
   { path: "/strategies", name: "strategies", component: () => import("./views/StrategiesView.vue") },
@@ -40,7 +40,6 @@ const routes = [
     name: "costs",
     component: () => import("./views/CostProfilesView.vue"),
   },
-  { path: "/protective-orders", name: "protective-orders", component: () => import("./views/ProtectiveOrdersView.vue") },
   // 换月计划（Wave RC-H）：列表/详情/人工介入；普通用户可见，后端按 owner 兜底。
   { path: "/rolls", name: "rolls", component: () => import("./views/RollsView.vue") },
   { path: "/users", name: "users", component: () => import("./views/UsersView.vue") },

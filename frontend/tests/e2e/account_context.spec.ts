@@ -10,8 +10,7 @@ import {
   login,
   mockAccount,
   switchViaTopBar,
-  tradeRequestPaths,
-} from "./e2e_helpers";
+  tradeRequestPaths, openTradingDeskTab } from "./e2e_helpers";
 
 const A = mockAccount(101, "E2E-MOCK-A", true);
 const B = mockAccount(102, "E2E-MOCK-B", false);
@@ -36,7 +35,7 @@ test.describe("W3-01 账户上下文强制化", () => {
     await expect(page.locator(".metric-value").first()).toHaveText("--");
     await expect(page.locator(".metric-value").nth(1)).toHaveText("--");
 
-    await page.goto("/protective-orders");
+    await openTradingDeskTab(page, "protective");
     await expect(page.getByTestId("no-active-account")).toBeVisible();
     await expect(page.getByTestId("protective-create")).toBeDisabled();
 
@@ -70,7 +69,7 @@ test.describe("W3-01 账户上下文强制化", () => {
     await expect(page.getByText("rb2701")).toBeVisible();
     await expect(page.locator(".metric-value").first()).toHaveText("111,111.00");
 
-    await page.goto("/protective-orders");
+    await openTradingDeskTab(page, "protective");
     await expect(page.getByTestId("protective-create")).toBeEnabled();
 
     await page.goto("/settlements");
@@ -127,7 +126,9 @@ test.describe("W3-02 切换账号清空与竞态", () => {
       await switchViaTopBar(page, step.account.name);
       await expect(page.getByText(step.contract)).toBeVisible();
       const after = mock.positionsCallsFor(step.account.id).length;
-      expect(after - before, `切换 ${step.account.name} 的持仓请求组数`).toBeLessThanOrEqual(1);
+      // R-26：account store（摘要/SSE 载体）+ 工作台持仓 Tab 分页各发一次，
+      // 允许事件刷新兜底，但不应出现“每切一次账号累积多组旧账号请求”。
+      expect(after - before, `切换 ${step.account.name} 的持仓请求组数`).toBeLessThanOrEqual(3);
     }
     await expect(page.getByText("A2701")).toBeVisible();
     await expect(page.getByText("B2701")).toHaveCount(0);
@@ -179,6 +180,8 @@ test.describe("W3-03 失败三态", () => {
     mock.state.positionsStatus = null;
     await page.getByTestId("account-retry").click();
     await expect(page.getByTestId("account-error")).toBeHidden();
+    // 工作台各 Tab 独立重试：摘要恢复后，持仓列表用自己的重试按钮重新加载。
+    await page.getByTestId("positions-retry").click();
     await expect(page.getByTestId("positions-empty")).toContainText("暂无持仓");
   });
 });

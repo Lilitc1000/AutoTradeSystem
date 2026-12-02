@@ -38,14 +38,14 @@ test.describe("守卫", () => {
 });
 
 test.describe("登录后主流程", () => {
-  test("登录成功 → 总览，侧边栏切换页面无需刷新", async ({ page }) => {
+  test("登录成功 → 交易工作台，侧边栏切换页面无需刷新", async ({ page }) => {
     await login(page);
     // 侧边栏：行情中心
     await page.getByRole("link", { name: /行情中心/ }).click();
     await expect(page).toHaveURL(/\/market/);
     await expect(page.getByRole("heading", { name: "行情中心" })).toBeVisible();
-    // 回到总览
-    await page.getByRole("link", { name: /总览/ }).click();
+    // 回到交易工作台
+    await page.getByRole("link", { name: /交易工作台/ }).click();
     await expect(page).toHaveURL(/\/dashboard/);
   });
 
@@ -59,7 +59,7 @@ test.describe("登录后主流程", () => {
     await expect(page.locator(".market-card").first().locator(".mc-symbol")).toContainText(/^[a-zA-Z]+$/);
   });
 
-  test("总览：未登录交易账号 → 显示引导；已登录 → 显示账号信息", async ({ page }) => {
+  test("交易工作台：未激活交易账号 → 显示引导；已激活 → 显示账号信息", async ({ page }) => {
     await login(page);
     await page.goto("/dashboard");
     // 文案对齐当前总览空态（原断言 /尚未登录交易账号/ 已过期）。

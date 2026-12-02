@@ -24,6 +24,7 @@ from futures_trading.trading.infrastructure.persistence.models import (
     TradeAccount,
     WebUser,
 )
+from futures_trading.trading.router import account_scope as account_scope_module
 from futures_trading.trading.router import protective_orders as router_module
 
 pytestmark = pytest.mark.asyncio
@@ -32,6 +33,20 @@ pytestmark = pytest.mark.asyncio
 @pytest.fixture
 async def router_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     monkeypatch.setattr(service, "database", db)
+    # 列表路由经 resolve_account_scope(db=database) 与 account_scope 解析账号；
+    # 两处都指向测试库，避免命中生产全局 database。
+    monkeypatch.setattr(router_module, "database", db)
+
+    async def _account_ids(owner_id: int) -> list[int]:
+        async with db.session() as session:
+            rows = (
+                await session.execute(
+                    select(TradeAccount.id).where(TradeAccount.owner_id == owner_id)
+                )
+            ).scalars().all()
+        return [int(row) for row in rows]
+
+    monkeypatch.setattr(account_scope_module, "_account_ids_for_owner", _account_ids)
 
     async def _snapshot(_account_id: int) -> tuple[list[dict[str, Any]], str, str]:
         return [
@@ -407,3 +422,158 @@ class TestOcoContract:
             stop_row = await session.get(ProtectiveOrder, stop["id"])
             assert stop_row is not None
             assert stop_row.trigger_price == Decimal("3000")
+
+
+async def _asgi_get_status(app: Any, path: str, query: str) -> int:
+    """最小 ASGI GET（测试环境无 httpx）：用于触发 FastAPI Query 参数校验。"""
+    messages: list[dict[str, Any]] = []
+    scope = {
+        "type": "http",
+        "http_version": "1.1",
+        "method": "GET",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": query.encode(),
+        "headers": [],
+        "scheme": "http",
+        "server": ("testserver", 80),
+        "client": ("testclient", 1),
+        "root_path": "",
+    }
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message: dict[str, Any]) -> None:
+        messages.append(message)
+
+    await app(scope, receive, send)
+    return int(next(m["status"] for m in messages if m["type"] == "http.response.start"))
+
+
+def _app_with_user(user: WebUser) -> Any:
+    from fastapi import FastAPI
+
+    from futures_trading.trading.router.auth import get_current_user
+
+    app = FastAPI()
+    app.include_router(router_module.router)
+    app.dependency_overrides[get_current_user] = lambda: user
+    return app
+
+
+class TestListContract:
+    """R-26 F-116/F-117：列表 kind/oco_group 过滤、分页 total 与参数校验。"""
+
+    async def test_list_returns_total_page_and_limit(self, router_db: Database) -> None:
+        a, _b, ca, _cb = await _seed(router_db)
+        await router_module.create(_payload(account_id=ca), a)
+        await router_module.create(
+            _payload(
+                account_id=ca, kind="TAKE_PROFIT", trigger_price=Decimal("3200")
+            ),
+            a,
+        )
+        await router_module.create(
+            _payload(account_id=ca, trigger_price=Decimal("2990")), a
+        )
+        first = await router_module.list_all(a, account_id=ca, page=1, limit=2)
+        assert first["total"] == 3
+        assert first["page"] == 1
+        assert first["limit"] == 2
+        assert len(first["protective_orders"]) == 2
+        second = await router_module.list_all(a, account_id=ca, page=2, limit=2)
+        assert second["total"] == 3
+        assert len(second["protective_orders"]) == 1
+        ids = [
+            row["id"]
+            for page in (first, second)
+            for row in page["protective_orders"]
+        ]
+        assert len(ids) == len(set(ids)) == 3
+
+    async def test_list_passes_kind_and_oco_group_to_filter(
+        self, router_db: Database
+    ) -> None:
+        a, _b, ca, _cb = await _seed(router_db)
+        await router_module.create(_payload(account_id=ca), a)
+        take = await router_module.create(
+            _payload(
+                account_id=ca,
+                kind="TAKE_PROFIT",
+                trigger_price=Decimal("3200"),
+                oco_group="oco-list",
+            ),
+            a,
+        )
+        await router_module.create(
+            _payload(
+                account_id=ca, trigger_price=Decimal("2990"), oco_group="oco-list"
+            ),
+            a,
+        )
+        await router_module.create(
+            _payload(
+                account_id=ca, kind="TAKE_PROFIT", trigger_price=Decimal("3190")
+            ),
+            a,
+        )
+
+        stops = await router_module.list_all(a, account_id=ca, kind="STOP_LOSS")
+        assert stops["total"] == 2
+        assert {row["kind"] for row in stops["protective_orders"]} == {"STOP_LOSS"}
+
+        grouped = await router_module.list_all(
+            a, account_id=ca, oco_group="oco-list"
+        )
+        assert grouped["total"] == 2
+        assert {row["oco_group"] for row in grouped["protective_orders"]} == {
+            "oco-list"
+        }
+
+        combo = await router_module.list_all(
+            a, account_id=ca, kind="TAKE_PROFIT", oco_group="oco-list"
+        )
+        assert combo["total"] == 1
+        assert combo["protective_orders"][0]["id"] == take["id"]
+
+        missing = await router_module.list_all(
+            a, account_id=ca, oco_group="oco-missing"
+        )
+        assert missing["total"] == 0
+        assert missing["protective_orders"] == []
+
+    async def test_list_oco_group_is_owner_scoped(self, router_db: Database) -> None:
+        a, b, ca, _cb = await _seed(router_db)
+        await router_module.create(
+            _payload(account_id=ca, oco_group="oco-own"), a
+        )
+        own = await router_module.list_all(a, oco_group="oco-own")
+        assert own["total"] == 1
+        # 查他人 OCO 组返回空集，不泄露存在性。
+        other = await router_module.list_all(b, oco_group="oco-own")
+        assert other["total"] == 0
+        assert other["protective_orders"] == []
+        with pytest.raises(HTTPException) as exc:
+            await router_module.list_all(b, account_id=ca)
+        assert exc.value.status_code == 404
+
+    async def test_list_invalid_kind_is_422(self, router_db: Database) -> None:
+        a, _b, _ca, _cb = await _seed(router_db)
+        app = _app_with_user(a)
+        assert (
+            await _asgi_get_status(
+                app, "/api/protective-orders", "kind=BOGUS"
+            )
+            == 422
+        )
+
+    async def test_list_empty_oco_group_is_422(self, router_db: Database) -> None:
+        a, _b, _ca, _cb = await _seed(router_db)
+        app = _app_with_user(a)
+        assert (
+            await _asgi_get_status(
+                app, "/api/protective-orders", "oco_group="
+            )
+            == 422
+        )

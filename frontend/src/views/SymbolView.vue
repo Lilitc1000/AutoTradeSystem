@@ -27,7 +27,8 @@ import OrderConfirmModal from "../components/OrderConfirmModal.vue";
 import { tradesApi, type TradeListItem } from "../api/trades";
 import { protectiveOrdersApi, type ProtectiveOrderView } from "../api/protective_orders";
 import { marketApi } from "../api/market";
-import { DEFAULT_INTERVALS, intervalLabel, normalizeIntervals } from "../lib/intervals";
+import { intervalLabel, normalizeIntervals } from "../lib/intervals";
+import { useKlineInterval } from "../shared/composables/useKlineInterval";
 import { errorText } from "../lib/errors";
 import {
   MANUAL_VIEW_RENEW_MS,
@@ -84,9 +85,14 @@ const symbol = computed(() => _routeSymbol() ?? _lastSymbol.value);
 watch(symbol, (next) => {
   if (next.length > 0) _lastSymbol.value = next;
 });
-/** 周期列表以后端 `/api/market/intervals` 为准；内置默认含 30m，接口失败不阻断行情。 */
-const periods = ref([...DEFAULT_INTERVALS]);
-const interval = ref("day");
+/** 周期列表以后端 `/api/market/intervals` 为准；共享可用集合初始为内置默认（含 30m/4h），
+ *  接口失败不阻断行情，抽屉与详情页始终使用同一集合。 */
+const {
+  interval,
+  availableIntervals: periods,
+  setInterval: setKlineInterval,
+  setAvailableIntervals,
+} = useKlineInterval();
 
 async function loadPeriods() {
   try {
@@ -94,9 +100,12 @@ async function loadPeriods() {
     const list = normalizeIntervals(resp.intervals);
     // 空/结构异常：保留内置默认，避免周期按钮整块消失。
     if (list.length === 0) return;
-    periods.value = list;
+    setAvailableIntervals(list);
+    // 共享周期可能来自抽屉或上次会话；后端不认这个值时显式回退 day（列表有 day），
+    // 否则取首个可用周期。不要把脏值/末项当默认。
     if (!list.some((item) => item.key === interval.value)) {
-      interval.value = list[list.length - 1].key;
+      const fallback = list.find((item) => item.key === "day") ?? list[0];
+      setKlineInterval(fallback.key);
     }
   } catch {
     // 周期选项是辅助数据：失败时静默沿用默认，不覆盖 barsHint/行情错误提示。
@@ -254,7 +263,9 @@ async function loadProtectiveOrders() {
   }
   const seq = ++_protectiveSeq;
   try {
-    const resp = await protectiveOrdersApi.list({ account_id: accountId });
+    // 保护线只关心仍在保护中的单：显式 status=ARMED，避免历史已结束单占用
+    // limit=500 名额把仍在保护中的单挤出（持仓较多时保护线会凭空消失）。
+    const resp = await protectiveOrdersApi.list({ account_id: accountId, status: "ARMED", limit: 500 });
     if (seq !== _protectiveSeq) return;
     protectiveRows.value = resp.protective_orders;
     protectiveError.value = null;
@@ -798,7 +809,8 @@ onUnmounted(() => {
               v-for="p in periods"
               :key="p.key"
               :class="{ active: interval === p.key }"
-              @click="interval = p.key"
+              :data-testid="`symbol-interval-${p.key}`"
+              @click="setKlineInterval(p.key)"
             >
               {{ intervalLabel(p) }}
             </button>

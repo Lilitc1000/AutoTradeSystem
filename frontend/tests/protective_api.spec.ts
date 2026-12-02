@@ -76,3 +76,36 @@ describe("保护单 API 换月字段", () => {
     ]);
   });
 });
+
+describe("保护单 list 服务端筛选参数", () => {
+  it("kind 与 oco_group 编码进 query；status/page/limit 保持原样", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        calls.push(String(input));
+        return new Response(JSON.stringify({ protective_orders: [], total: 0 }), {
+          status: 200,
+        });
+      }),
+    );
+
+    await protectiveOrdersApi.list({
+      account_id: 7,
+      status: "ARMED",
+      kind: "TAKE_PROFIT",
+      oco_group: "oco/组 1",
+      page: 2,
+      limit: 50,
+    });
+
+    expect(calls).toHaveLength(1);
+    const params = new URL(calls[0], "http://localhost").searchParams;
+    expect(params.get("account_id")).toBe("7");
+    expect(params.get("status")).toBe("ARMED");
+    expect(params.get("kind")).toBe("TAKE_PROFIT");
+    expect(params.get("oco_group")).toBe("oco/组 1");
+    expect(params.get("page")).toBe("2");
+    expect(params.get("limit")).toBe("50");
+  });
+});

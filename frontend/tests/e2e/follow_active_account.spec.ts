@@ -10,8 +10,7 @@ import {
   login,
   seedAccounts,
   switchViaTopBar,
-  type AccountRow,
-} from "./e2e_helpers";
+  type AccountRow, openTradingDeskTab } from "./e2e_helpers";
 
 let a: AccountRow | undefined;
 let b: AccountRow | undefined;
@@ -92,12 +91,14 @@ async function prepare(page: Page): Promise<void> {
     { ...b!, is_active: false },
   ]);
   await installCreatePositionMock(page, b!.id);
+  // 账号 mock 安装后整页重载，工作台 store 才读取 seed 账号。
+  await page.goto("/dashboard");
 }
 
 test.describe("W3-06 保护单跟随激活账号", () => {
   test.beforeEach(async ({ page }) => {
     await prepare(page);
-    await page.goto("/protective-orders");
+    await openTradingDeskTab(page, "protective");
   });
 
   test("列表/创建跟随 activeId；切换 B 后无 A 行残留", async ({ page }) => {
@@ -156,7 +157,8 @@ test.describe("W3-06 保护单跟随激活账号", () => {
       await route.fulfill({ json: { protective_orders: [] } });
     });
 
-    await page.goto("/protective-orders");
+    await page.goto("/dashboard");
+    await openTradingDeskTab(page, "protective");
     await expect(page.getByTestId("no-active-account")).toBeVisible();
     await expect(page.getByTestId("protective-create")).toBeDisabled();
     expect(listRequests).toBe(0);

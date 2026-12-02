@@ -26,10 +26,9 @@ const isAuthPage = computed(() => route.name === "login" || route.name === "setu
 const NAV = computed(() => {
   const admin = auth.user?.role === "admin";
   return [
-    { to: "/", label: "总览", icon: "▤" },
+    { to: "/dashboard", label: "交易工作台", icon: "▤" },
     { to: "/market", label: "行情中心", icon: "◈" },
     { to: "/strategies", label: "策略库", icon: "⌘" },
-    { to: "/protective-orders", label: "保护单", icon: "◉" },
     { to: "/rolls", label: "换月", icon: "⇄" },
     { to: "/backtest", label: "回测", icon: "▦" },
     { to: "/accounts", label: "交易账号", icon: "⚙" },
@@ -44,14 +43,12 @@ const NAV = computed(() => {
 });
 
 const TITLES: Record<string, string> = {
-  dashboard: "总览",
-  trading: "总览",
+  dashboard: "交易工作台",
   market: "行情中心",
   symbol: "行情详情",
   strategies: "策略库",
   "strategy-new": "新建策略",
   "strategy-detail": "策略详情",
-  "protective-orders": "保护单",
   rolls: "换月",
   backtest: "回测",
   "backtest-detail": "回测详情",
