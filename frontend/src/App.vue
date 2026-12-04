@@ -245,6 +245,12 @@ async function logout() {
   min-height: 100vh;
   background: var(--bg-page);
 }
+/* ≤1440：toast 下移到顶栏下方，避免遮挡右侧账号选择器（1280/1440 是常见验收宽度）。 */
+@media (max-width: 1440px) {
+  :global(.n-message-container.n-message-container--top) {
+    top: calc(var(--topbar-h) + 12px) !important;
+  }
+}
 /* U-15 ≤760：标题不换行；用户名在窄屏让位给账号切换与操作按钮（不折叠侧栏）。 */
 @media (max-width: 760px) {
   .topbar {
@@ -256,6 +262,10 @@ async function logout() {
   }
   .username {
     display: none;
+  }
+  /* 窄屏 toast 宽度受视口约束，避免溢出。 */
+  :global(.n-message) {
+    max-width: calc(100vw - 24px) !important;
   }
 }
 </style>

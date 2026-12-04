@@ -5,19 +5,34 @@
  *  - 扫描中可取消等待（U-07）；
  *  - 扫描表单：无 JSON textarea、品种分组多选（全选/清空/至少 1 个）、结构化网格行、
  *    可选起止日期，提交请求带 start_date/end_date；
- *  - 扫描不发送执行周期（后端未使用，避免假控件），只保留单信号周期；
+ *  - 信号周期多选 + 单执行周期；慢执行只提示不阻断；空选择/候选超限在请求前中文阻断；
+ *  - 配置/结果两视图：提交后结果置顶，可返回配置重新扫描；
+ *  - 结果展示 pending 统计中文标签；快执行整组“不适用”，旧响应缺失显示“未记录”而非 0；
  *  - 网格值只接受逗号/空格分隔的正整数，JSON 文本/非法组合在请求前被拦截。
  *
  *  真实权限与扫描执行由后端/E2E 覆盖；这里只验证前端表单与请求载荷。
  */
 
 import { flushPromises, mount } from "@vue/test-utils";
-import { NDatePicker, NInput, NMessageProvider } from "naive-ui";
+import { NDatePicker, NInput, NMessageProvider, NSelect } from "naive-ui";
 import { createPinia, setActivePinia } from "pinia";
 import { createMemoryHistory, createRouter } from "vue-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BacktestReport, BacktestRunSummary } from "../src/api/backtest";
-import { buildScanGrid, parseScanValues, validateScanGridValues } from "../src/lib/backtest_scan";
+import {
+  MAX_SCAN_CANDIDATES,
+  buildCandidatePreview,
+  buildScanGrid,
+  buildScanPayload,
+  isSlowExecution,
+  normalizeSignalIntervals,
+  parseScanValues,
+  pendingStatEntries,
+  pendingStatRows,
+  slowExecutionNotice,
+  validateScanGridValues,
+  validateScanIntervals,
+} from "../src/features/backtest";
 import { useAuthStore } from "../src/stores/auth";
 import BacktestView from "../src/views/BacktestView.vue";
 
@@ -27,9 +42,9 @@ class ResizeObserverStub {
   disconnect(): void {}
 }
 
-function jsonResponse(body: unknown): Response {
+function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
-    status: 200,
+    status,
     headers: { "Content-Type": "application/json" },
   });
 }
@@ -79,6 +94,62 @@ const REPORT: BacktestReport = {
   signal_stats: {},
 };
 
+const SCAN_RESPONSE = {
+  signal_intervals: ["day"],
+  execution_interval: "day",
+  grid: { fast_window: ["5", "10", "20"] },
+  candidate_count: 3,
+  evaluated_count: 3,
+  partial: false,
+  results: [
+    {
+      candidate_index: 0,
+      signal_interval: "day",
+      execution_interval: "day",
+      params: { fast_window: "5", slow_window: "30", atr_window: "20" },
+      total_return_pct: "1.2345",
+      max_drawdown_pct: "-2.3456",
+      sharpe: "0.9876",
+      round_trips: 12,
+      pending_stats: {
+        created: 0,
+        pending: 0,
+        confirmed: 0,
+        filled: 0,
+        executed: 0,
+        invalidated: 0,
+        expired: 0,
+        superseded: 0,
+        cancelled_reverse: 0,
+        cancelled_roll: 0,
+        risk_rejected: 0,
+        rejected: 0,
+        skipped: 0,
+        cancelled: 0,
+        replaced: 0,
+      },
+    },
+  ],
+  failures: [],
+  pending_stats: {
+    created: 0,
+    pending: 0,
+    confirmed: 0,
+    filled: 0,
+    executed: 0,
+    invalidated: 0,
+    expired: 0,
+    superseded: 0,
+    cancelled_reverse: 0,
+    cancelled_roll: 0,
+    risk_rejected: 0,
+    rejected: 0,
+    skipped: 0,
+    cancelled: 0,
+    replaced: 0,
+  },
+};
+
 interface FetchCall {
   url: string;
   method: string;
@@ -116,7 +187,7 @@ async function mountView(role: "admin" | "user", options: MountOptions = {}) {
       if (url.includes("/api/backtest/scan")) {
         return options.scan
           ? options.scan(init)
-          : Promise.resolve(jsonResponse({ grid: {}, results: [] }));
+          : Promise.resolve(jsonResponse(SCAN_RESPONSE));
       }
       if (url.includes("/reports/")) {
         return Promise.resolve(jsonResponse({ run_id: "run-1", status: "SUCCEEDED", error: null, report: REPORT, trades: [] }));
@@ -181,6 +252,21 @@ function modalText(): string {
   return document.querySelector('[data-testid="backtest-scan-modal"]')?.textContent ?? "";
 }
 
+function toggleSignalCheckbox(interval: string): void {
+  const el = document.querySelector<HTMLElement>(`[data-testid="backtest-scan-signal-${interval}"]`);
+  expect(el).not.toBeNull();
+  const input = el!.querySelector<HTMLInputElement>("input");
+  (input ?? el!).click();
+}
+
+function selectByTestId(wrapper: ReturnType<typeof mount>, testId: string) {
+  const select = wrapper
+    .findAllComponents(NSelect)
+    .find((item) => item.attributes("data-testid") === testId);
+  expect(select).toBeDefined();
+  return select!;
+}
+
 afterEach(() => {
   for (const wrapper of wrappers) wrapper.unmount();
   wrappers = [];
@@ -237,9 +323,10 @@ describe("参数扫描表单（B6.5 / R-11.7/11.8/11.9）", () => {
     expect(document.querySelector('[data-testid="backtest-scan-modal"]')).not.toBeNull();
     expect(document.querySelectorAll('[data-testid="backtest-scan-modal"] textarea').length).toBe(0);
     expect(document.querySelector('[data-testid="backtest-scan-instruments"]')).not.toBeNull();
-    // 后端扫描未使用执行周期，弹窗不再保留假控件；只保留单信号周期。
-    expect(document.querySelector('[data-testid="backtest-scan-execution-interval"]')).toBeNull();
-    expect(document.querySelector('[data-testid="backtest-scan-signal-interval"]')).not.toBeNull();
+    // 多信号周期（checkbox）+ 单执行周期（单选）都是真实控件，执行周期真实参与成交。
+    expect(document.querySelector('[data-testid="backtest-scan-signal-intervals"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="backtest-scan-execution-interval"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="backtest-scan-signal-day"]')).not.toBeNull();
     expect(modalText()).toContain("已选 1 个");
 
     clickTestId("backtest-scan-symbols-clear");
@@ -335,14 +422,15 @@ describe("参数扫描表单（B6.5 / R-11.7/11.8/11.9）", () => {
 
     expect(scanPost()?.body).toMatchObject({
       symbols: ["rb"],
-      interval: "day",
+      signal_intervals: ["day"],
+      execution_interval: "day",
       params: { fast_window: 10, slow_window: 30, atr_window: 20 },
       start_date: "2026-01-01",
       end_date: "2026-03-31",
       grid: { fast_window: [5, 10, 20] },
     });
-    // 执行周期不参与扫描，payload 不应出现该字段。
-    expect(scanPost()?.body).not.toHaveProperty("execution_interval");
+    // 旧单值 interval 已删除，不保留双路径。
+    expect(scanPost()?.body).not.toHaveProperty("interval");
   });
 
   it("网格快线值 >= 慢线值时中文提示且不发请求", async () => {
@@ -359,6 +447,315 @@ describe("参数扫描表单（B6.5 / R-11.7/11.8/11.9）", () => {
       "必须小于慢线窗口",
     );
     expect(scanPost()).toBeUndefined();
+  });
+
+  it("多信号周期 + 单执行周期：候选实时展示，请求含两字段且无旧 interval", async () => {
+    const wrapper = await mountView("admin");
+    await openScan(wrapper);
+
+    // 默认 day 信号/执行；追加 15m 后候选 = 2 信号 × 3 网格值 = 6 组。
+    toggleSignalCheckbox("15m");
+    await flushPromises();
+    expect(document.querySelector('[data-testid="backtest-scan-candidate-count"]')?.textContent).toContain(
+      "候选 6 组",
+    );
+    expect(document.querySelector('[data-testid="backtest-scan-candidate-preview"]')?.textContent).toContain(
+      "15m · fast_window=5",
+    );
+
+    selectByTestId(wrapper, "backtest-scan-execution-interval").vm.$emit("update:value", "5m");
+    await flushPromises();
+    clickTestId("backtest-scan-submit");
+    await flushPromises();
+    await flushPromises();
+
+    const body = scanPost()?.body as {
+      signal_intervals: string[];
+      execution_interval: string;
+      interval?: string;
+    };
+    // 后端按分钟升序规范化；前端请求与候选顺序一致。
+    expect(body.signal_intervals).toEqual(["15m", "day"]);
+    expect(body.execution_interval).toBe("5m");
+    expect(body).not.toHaveProperty("interval");
+    expect(document.querySelector('[data-testid="backtest-scan-result-row"]')?.textContent).toContain(
+      "day → day",
+    );
+  });
+
+  it("慢执行不再阻断：显示等待/重确认提示，请求正常发出", async () => {
+    const wrapper = await mountView("admin");
+    await openScan(wrapper);
+
+    // 默认执行 day；加入 15m 信号后，执行 day 慢于 15m，但慢执行合法。
+    toggleSignalCheckbox("15m");
+    await flushPromises();
+
+    const notice = document.querySelector(
+      '[data-testid="backtest-scan-slow-execution-notice"]',
+    )?.textContent ?? "";
+    expect(notice).toContain("等待下一根执行 bar");
+    expect(notice).toContain("重新确认");
+    expect(notice).toContain("不承诺立即成交");
+    expect(document.querySelector('[data-testid="backtest-scan-interval-error"]')).toBeNull();
+
+    clickTestId("backtest-scan-submit");
+    await flushPromises();
+    await flushPromises();
+
+    const body = scanPost()?.body as {
+      signal_intervals: string[];
+      execution_interval: string;
+    };
+    expect(body.signal_intervals).toEqual(["15m", "day"]);
+    expect(body.execution_interval).toBe("day");
+    expect(document.querySelector('[data-testid="backtest-scan-summary"]')).not.toBeNull();
+  });
+
+  it("结果展示 pending 统计的中文标签；旧响应缺失显示未记录而非 0", async () => {
+    const wrapper = await mountView("admin", {
+      scan: () =>
+        Promise.resolve(
+          jsonResponse({
+            ...SCAN_RESPONSE,
+            signal_intervals: ["15m", "day"],
+            execution_interval: "day",
+            results: [
+              {
+                ...SCAN_RESPONSE.results[0],
+                pending_stats: undefined,
+              },
+            ],
+            pending_stats: {
+              created: 3,
+              executed: 2,
+              expired: 1,
+              invalidated: 0,
+              cancelled: 0,
+              replaced: 0,
+              risk_rejected: 0,
+            },
+          }),
+        ),
+    });
+    await openScan(wrapper);
+    toggleSignalCheckbox("15m");
+    await flushPromises();
+    clickTestId("backtest-scan-submit");
+    await flushPromises();
+    await flushPromises();
+
+    const pending = document.querySelector(
+      '[data-testid="backtest-scan-pending-stats"]',
+    )?.textContent ?? "";
+    expect(pending).toContain("创建");
+    expect(pending).toContain("已成交");
+    expect(pending).toContain("过期");
+    expect(pending).toContain("重确认失效");
+    expect(document.querySelector('[data-testid="backtest-scan-pending-created"]')?.textContent).toContain(
+      "3",
+    );
+    expect(document.querySelector('[data-testid="backtest-scan-pending-missing"]')).toBeNull();
+    // 缺失字段显示“不适用”并置灰；0 值字段同样置灰，不冒充“有活动”。
+    const skipped = document.querySelector('[data-testid="backtest-scan-pending-skipped"]');
+    expect(skipped?.textContent).toContain("不适用");
+    expect(skipped?.classList.contains("is-missing")).toBe(true);
+    const riskRejected = document.querySelector('[data-testid="backtest-scan-pending-risk_rejected"]');
+    expect(riskRejected?.textContent).toContain("0");
+    expect(riskRejected?.classList.contains("is-zero")).toBe(true);
+  });
+
+  it("快执行结果整组显示“不适用”，不渲染 14 项 0", async () => {
+    const wrapper = await mountView("admin");
+    await openScan(wrapper);
+    clickTestId("backtest-scan-submit");
+    await flushPromises();
+    await flushPromises();
+
+    expect(
+      document.querySelector('[data-testid="backtest-scan-pending-not-applicable"]')?.textContent,
+    ).toContain("本次无慢执行组合");
+    expect(document.querySelector('[data-testid="backtest-scan-pending-created"]')).toBeNull();
+    // 标题统一为中文，不再出现英文 pending。
+    expect(modalText()).toContain("慢执行待成交统计");
+    expect(modalText()).not.toContain("pending");
+  });
+
+  it("配置/结果两视图：提交后结果置顶，返回配置可重新扫描", async () => {
+    const wrapper = await mountView("admin");
+    await openScan(wrapper);
+
+    expect(document.querySelector('[data-testid="backtest-scan-config-view"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="backtest-scan-results-view"]')).toBeNull();
+
+    clickTestId("backtest-scan-submit");
+    await flushPromises();
+    await flushPromises();
+
+    expect(document.querySelector('[data-testid="backtest-scan-config-view"]')).toBeNull();
+    expect(document.querySelector('[data-testid="backtest-scan-results-view"]')).not.toBeNull();
+    expect(modalText()).toContain("扫描结果");
+    expect(document.querySelector('[data-testid="backtest-scan-summary"]')).not.toBeNull();
+
+    clickTestId("backtest-scan-back");
+    await flushPromises();
+    expect(document.querySelector('[data-testid="backtest-scan-config-view"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="backtest-scan-results-view"]')).toBeNull();
+    expect(document.querySelector('[data-testid="backtest-scan-view-results"]')).not.toBeNull();
+
+    clickTestId("backtest-scan-submit");
+    await flushPromises();
+    await flushPromises();
+    expect(document.querySelector('[data-testid="backtest-scan-results-view"]')).not.toBeNull();
+  });
+
+  it("旧扫描响应无 pending_stats 时显示不适用/未记录，不以 0 冒充", async () => {
+    const wrapper = await mountView("admin", {
+      scan: () =>
+        Promise.resolve(
+          jsonResponse({
+            ...SCAN_RESPONSE,
+            signal_intervals: ["15m", "day"],
+            execution_interval: "day",
+            pending_stats: undefined,
+            results: [{ ...SCAN_RESPONSE.results[0], pending_stats: undefined }],
+          }),
+        ),
+    });
+    await openScan(wrapper);
+    clickTestId("backtest-scan-submit");
+    await flushPromises();
+    await flushPromises();
+
+    expect(
+      document.querySelector('[data-testid="backtest-scan-pending-missing"]')?.textContent,
+    ).toContain("未记录");
+    expect(document.querySelector('[data-testid="backtest-scan-pending-created"]')).toBeNull();
+  });
+
+  it("空信号周期时阻止提交并提示", async () => {
+    const wrapper = await mountView("admin");
+    await openScan(wrapper);
+
+    // 默认只选 day，取消后为空。
+    toggleSignalCheckbox("day");
+    await flushPromises();
+    clickTestId("backtest-scan-submit");
+    await flushPromises();
+
+    expect(document.querySelector('[data-testid="backtest-scan-error"]')?.textContent).toContain(
+      "请至少选择一个信号周期",
+    );
+    expect(scanPost()).toBeUndefined();
+  });
+
+  it("部分候选失败时展示失败列表，不把失败当 0 成功", async () => {
+    const wrapper = await mountView("admin", {
+      scan: () =>
+        Promise.resolve(
+          jsonResponse({
+            ...SCAN_RESPONSE,
+            signal_intervals: ["15m"],
+            execution_interval: "5m",
+            candidate_count: 2,
+            evaluated_count: 2,
+            partial: true,
+            results: SCAN_RESPONSE.results.slice(0, 1),
+            failures: [
+              {
+                candidate_index: 1,
+                signal_interval: "15m",
+                execution_interval: "5m",
+                params: { fast_window: "10", slow_window: "30", atr_window: "20" },
+                code: "CANDIDATE_FAILED",
+                message: "候选回测执行异常（引擎内部错误）",
+              },
+            ],
+          }),
+        ),
+    });
+    await openScan(wrapper);
+    toggleSignalCheckbox("15m");
+    await flushPromises();
+    selectByTestId(wrapper, "backtest-scan-execution-interval").vm.$emit("update:value", "5m");
+    await flushPromises();
+    clickTestId("backtest-scan-submit");
+    await flushPromises();
+    await flushPromises();
+
+    expect(document.querySelector('[data-testid="backtest-scan-summary"]')?.textContent).toContain("失败 1");
+    expect(document.querySelector('[data-testid="backtest-scan-failures"]')?.textContent).toContain(
+      "候选回测执行异常",
+    );
+    expect(document.querySelector('[data-testid="backtest-scan-failure-next"]')?.textContent).toContain(
+      "调整回测区间",
+    );
+  });
+
+  it("候选计数不自洽时显示未评估数，不把缺失行静默吞掉", async () => {
+    const wrapper = await mountView("admin", {
+      scan: () =>
+        Promise.resolve(
+          jsonResponse({
+            ...SCAN_RESPONSE,
+            signal_intervals: ["15m", "day"],
+            execution_interval: "5m",
+            candidate_count: 4,
+            evaluated_count: 3,
+            partial: false,
+            results: SCAN_RESPONSE.results.slice(0, 1),
+            failures: [],
+          }),
+        ),
+    });
+    await openScan(wrapper);
+    toggleSignalCheckbox("15m");
+    await flushPromises();
+    selectByTestId(wrapper, "backtest-scan-execution-interval").vm.$emit("update:value", "5m");
+    await flushPromises();
+    clickTestId("backtest-scan-submit");
+    await flushPromises();
+    await flushPromises();
+
+    const summary = document.querySelector('[data-testid="backtest-scan-summary"]')?.textContent ?? "";
+    expect(summary).toContain("候选 4 组");
+    expect(summary).toContain("成功 1");
+    expect(summary).toContain("未评估 3");
+    expect(
+      document.querySelector('[data-testid="backtest-scan-not-evaluated"]')?.textContent,
+    ).toContain("3 组候选未评估");
+  });
+
+  it("数据预检 422（SCAN_DATA_MISSING）显示错误与下一步，不伪装成候选失败", async () => {
+    const wrapper = await mountView("admin", {
+      scan: () =>
+        Promise.resolve(
+          jsonResponse(
+            {
+              detail: {
+                code: "SCAN_DATA_MISSING",
+                message: "品种 rb 在 2025-09-01 至 2025-09-03 内 15m 历史数据不足（12 根，至少需要 200 根）",
+                context: { symbol: "rb", interval: "15m", cycle: "signal" },
+              },
+            },
+            422,
+          ),
+        ),
+    });
+    await openScan(wrapper);
+    toggleSignalCheckbox("15m");
+    await flushPromises();
+    selectByTestId(wrapper, "backtest-scan-execution-interval").vm.$emit("update:value", "5m");
+    await flushPromises();
+    clickTestId("backtest-scan-submit");
+    await flushPromises();
+    await flushPromises();
+
+    const error = document.querySelector('[data-testid="backtest-scan-error"]')?.textContent ?? "";
+    expect(error).toContain("15m 历史数据不足");
+    expect(error).toContain("调整回测区间");
+    expect(document.querySelector('[data-testid="backtest-scan-summary"]')).toBeNull();
+    expect(document.querySelector('[data-testid="backtest-scan-failures"]')).toBeNull();
   });
 
   it("开始日期晚于结束日期时阻止提交并提示", async () => {
@@ -402,6 +799,88 @@ describe("扫描网格纯函数", () => {
       ]).error,
     ).toContain("重复");
     expect(buildScanGrid([{ key: "", values: "" }]).error).toContain("不能为空");
+  });
+
+  it("信号周期规范化与执行周期约束（慢执行合法）", () => {
+    expect(normalizeSignalIntervals(["day", "15m", "15m", "5m"])).toEqual(["5m", "15m", "day"]);
+    expect(validateScanIntervals([], "day")).toContain("请至少选择一个信号周期");
+    expect(validateScanIntervals(["day"], "")).toContain("请选择执行周期");
+    // 慢执行不再返回错误；是否提示由 isSlowExecution/slowExecutionNotice 决定。
+    expect(validateScanIntervals(["15m"], "day")).toBeNull();
+    expect(validateScanIntervals(["15m", "day"], "5m")).toBeNull();
+    expect(validateScanIntervals(["1m", "3m", "5m", "15m", "30m"], "1m")).toContain("最多 4 个");
+  });
+
+  it("慢执行判定与提示：只在实际存在 signal<execution 时提示", () => {
+    expect(isSlowExecution(["15m"], "day")).toBe(true);
+    expect(isSlowExecution(["15m", "day"], "day")).toBe(true);
+    expect(isSlowExecution(["15m", "day"], "5m")).toBe(false);
+    expect(isSlowExecution(["day"], "day")).toBe(false);
+    expect(isSlowExecution(["15m"], "")).toBe(false);
+
+    const notice = slowExecutionNotice(["15m"], "day") ?? "";
+    expect(notice).toContain("等待下一根执行 bar");
+    expect(notice).toContain("重新确认");
+    expect(notice).toContain("失效");
+    expect(notice).toContain("不承诺立即成交");
+    expect(slowExecutionNotice(["day"], "5m")).toBeNull();
+  });
+
+  it("pending 统计解析：缺失/空对象返回 null，存在则按中文标签输出", () => {
+    expect(pendingStatEntries(undefined)).toBeNull();
+    expect(pendingStatEntries(null)).toBeNull();
+    expect(pendingStatEntries({})).toBeNull();
+    expect(pendingStatEntries("oops")).toBeNull();
+
+    const entries = pendingStatEntries({ created: 2, executed: 1, expired: 1 });
+    expect(entries).toEqual([
+      { key: "created", label: "创建", value: 2 },
+      { key: "executed", label: "已成交", value: 1 },
+      { key: "expired", label: "过期", value: 1 },
+    ]);
+  });
+
+  it("pending 行保留全部字段：缺失为 null（渲染不适用），零值原样保留", () => {
+    const rows = pendingStatRows({ created: 2, risk_rejected: 0 });
+    expect(rows).not.toBeNull();
+    expect(rows).toHaveLength(14);
+    expect(rows?.find((row) => row.key === "created")?.value).toBe(2);
+    expect(rows?.find((row) => row.key === "risk_rejected")?.value).toBe(0);
+    expect(rows?.find((row) => row.key === "skipped")?.value).toBeNull();
+    expect(pendingStatRows(undefined)).toBeNull();
+    expect(pendingStatRows({})).toBeNull();
+  });
+
+  it("候选预览按信号周期升序展开参数组合", () => {
+    const preview = buildCandidatePreview(
+      ["day", "15m"],
+      [{ key: "fast_window", values: "5, 10, 20" }],
+      { fast_window: 10, slow_window: 30, atr_window: 20 },
+    );
+    expect(preview.count).toBe(6);
+    expect(preview.labels[0]).toContain("15m · fast_window=5");
+  });
+
+  it("候选数超过上限时构建请求返回中文错误", () => {
+    const fast = Array.from({ length: 20 }, (_, index) => String(index + 1)).join(",");
+    const slow = Array.from({ length: 20 }, (_, index) => String(index + 101)).join(",");
+    const built = buildScanPayload({
+      symbols: ["rb"],
+      signalIntervals: ["1m", "5m", "15m", "30m"],
+      executionInterval: "1m",
+      params: { fast_window: 10, slow_window: 30, atr_window: 20 },
+      gridRows: [
+        { key: "fast_window", values: fast },
+        { key: "slow_window", values: slow },
+      ],
+      capital: "1000000",
+      riskPct: "0.01",
+      stopMultiplier: "2",
+      startDate: null,
+      endDate: null,
+    });
+    expect(built.payload).toBeNull();
+    expect(built.error).toContain(`上限 ${MAX_SCAN_CANDIDATES}`);
   });
 
   it("网格与基础参数组合校验：快线 < 慢线、ATR >= 2", () => {

@@ -103,5 +103,8 @@ test.describe("F-28 参数扫描入口角色可见性", () => {
     await expect(
       page.getByRole("heading", { name: "参数扫描（内置策略）", exact: true }),
     ).toBeVisible();
+    // R-11.9：admin 打开后可见多信号周期 + 单执行周期真实控件。
+    await expect(page.getByTestId("backtest-scan-signal-intervals")).toBeVisible();
+    await expect(page.getByTestId("backtest-scan-execution-interval")).toBeVisible();
   });
 });

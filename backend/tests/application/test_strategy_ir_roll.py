@@ -250,7 +250,7 @@ def _classic_engine() -> BacktestEngine:
         price_type=PriceType.MARKET,
     )
     engine.broker.force_fill(order, order.quantity, Price(Decimal("3500")), BASE)
-    engine._apply_fills([order])  # noqa: SLF001 - 测试同步 instance 账本
+    engine._fills.apply_fills([order])  # noqa: SLF001 - 测试同步 instance 账本
     return engine
 
 

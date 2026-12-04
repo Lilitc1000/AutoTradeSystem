@@ -1,0 +1,9 @@
+{
+  "phase": "A0",
+  "batch": "batch3",
+  "completed_at": "2026-12-03",
+  "baseline_commit": "e39d353f0632a17ad5873a17033e830768160845",
+  "workspace_boundary": "PASS",
+  "policy": "A0-E09 是采集时点的一次性门禁：采集时核心文件未改动；后续批次按设计修改 runner.py / engine.py / strategy_runtime.py 等属预期，不再以当前 git status 断言 A0 边界，基线对拍仍逐项保留。",
+  "evidence_report": "backend/data/acceptance/202612/batch3/a0/A0_REPORT.md"
+}

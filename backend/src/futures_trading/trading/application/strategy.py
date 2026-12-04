@@ -53,6 +53,25 @@ class SignalGenerator(ABC):
             return []
         return self.on_bar(bars, instance, ts)
 
+    def confirm_pending(
+        self,
+        *,
+        signal: Signal,
+        intent: str,
+        bars: Mapping[str, list[Bar]],
+        instance: StrategyInstance,
+        new_bar: Bar | None,
+        adj_mode: str = "ratio",
+    ) -> bool | None:
+        """慢执行重确认（批次 3 A2c）：True=条件仍成立，False=失效，None=数据不足。
+
+        默认返回 ``None``（fail-closed）：策略未定义慢执行重确认时，pending
+        按 ``SIGNAL_EXPIRED`` 终结，不得静默按旧信号成交。内置
+        ``TrendATRGenerator`` 覆盖本方法；CODE/IR 不接入 pending。
+        """
+        del signal, intent, bars, instance, new_bar, adj_mode
+        return None
+
 
 class TrendATRGenerator(SignalGenerator):
     """趋势跟踪 + ATR 止损（简化海 turtle，设计文档 5.1 的主线策略）。
@@ -166,6 +185,65 @@ class TrendATRGenerator(SignalGenerator):
             elif fast_prev >= slow_prev and fast_now < slow_now:
                 signals.append(Signal(instance.instance_id, symbol, Direction.SHORT, ts, reason="SMA 死叉"))
         return signals
+
+    def confirm_pending(
+        self,
+        *,
+        signal: Signal,
+        intent: str,
+        bars: Mapping[str, list[Bar]],
+        instance: StrategyInstance,
+        new_bar: Bar | None,
+        adj_mode: str = "ratio",
+    ) -> bool | None:
+        """慢执行重确认：趋势仍成立（不是重新等交叉）或止损仍被触及。
+
+        - OPEN：只看截断视图最后一根已收 signal bar 的 ``fast_sma/slow_sma``；
+          ``fast > slow`` 对应 LONG、``fast < slow`` 对应 SHORT，相等即失效。
+        - CLOSE：要求原持仓仍在，且截断视图最后一根 signal bar 的 low/high
+          仍触及按生成器同口径重算的止损价。
+        - 数据不足（不足 ``slow_window + 1`` 或 ATR 不可算）返回 ``None``，
+          由 runtime 记 ``SIGNAL_EXPIRED``；绝不读 execution bar 的
+          high/low/close，也不使用 ``close_ts > exec_bar.ts`` 的 signal bar。
+        """
+        history = bars.get(signal.symbol, [])
+        if len(history) < self.slow_window + 1:
+            return None
+        window = history[-(self.slow_window + 1) :]
+        atr = self._atr_real(window, self.atr_window)
+        if atr <= Decimal("0"):
+            return None
+        if intent == "CLOSE":
+            position = instance.positions.get(
+                self._contract_of(signal.symbol, instance)
+            )
+            if (
+                position is None
+                or position.is_flat()
+                or position.avg_price is None
+            ):
+                return False
+            stop_distance = atr * self._current_bar_factor(
+                history[-1], new_bar, adj_mode
+            )
+            entry_adj = self._entry_adj_price(
+                history,
+                new_bar,
+                Decimal(position.avg_price),
+                adj_mode,
+            )
+            stop = self._stop_price(position.direction, entry_adj, stop_distance)
+            last_bar = history[-1]
+            if position.direction is Direction.LONG:
+                return Decimal(last_bar.low) <= stop + _ADJ_TRIGGER_EPS
+            return Decimal(last_bar.high) >= stop - _ADJ_TRIGGER_EPS
+
+        fast_now = self._sma(window, self.fast_window)
+        slow_now = self._sma(window, self.slow_window)
+        if fast_now == slow_now:
+            return False
+        still_long = fast_now > slow_now
+        return still_long is (signal.direction is Direction.LONG)
 
     def _stop_price(self, direction: Direction, entry: Decimal, atr: Decimal) -> Decimal:
         distance = atr * self.stop_multiplier

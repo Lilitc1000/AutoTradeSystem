@@ -205,7 +205,9 @@ describe("回测列表 / 详情独立路由", () => {
     expect(summary.get('[data-testid="backtest-summary-range"]').text()).toContain(
       "区间 2026-11-09 ~ 2026-11-13",
     );
-    expect(summary.get('[data-testid="backtest-summary-rolls"]').text()).toContain("换月 0");
+    // 历史报告（REPORT.config 无 roll_* 字段）按新语义兜底为「不适用」，原因在 note 说明一次，
+    // 不再以 0 冒充缺失的换月次数（批次 3 A4/A5）。
+    expect(summary.get('[data-testid="backtest-summary-rolls"]').text()).toContain("换月 不适用");
     // 压缩摘要不替换既有指标卡（E2E 对 .metric 数量有断言）。
     expect(detail.findAll(".metrics .metric")).toHaveLength(6);
   });

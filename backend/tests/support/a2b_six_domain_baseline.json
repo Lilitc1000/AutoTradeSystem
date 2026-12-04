@@ -1,0 +1,41 @@
+{
+  "baseline_commit": "e39d353f0632a17ad5873a17033e830768160845",
+  "cost_model": "tests.support.cost.legacy_cost_model(symbol='rb')",
+  "data_sha256": {
+    "bars/1m/rb.parquet": "f0e82fc208aabb55dcb5b77a43764fa106da84370fde82aaf019d7acb4d089bf",
+    "roll_events_validated.json": "c6dbf309cff8cb46c96f13123a268969fa8fa9893231a4636269aa09bd9a1a1a"
+  },
+  "description": "A2b 完成后 pytest 环境（tests/conftest.py 临时交易日历）六域业务 payload 的 sha256；用于防止后续漂移。重构前真实交易日历证据 before.json 的摘要见 evidence_before_sha256。",
+  "evidence_before_sha256": "7a36a917963882f69a210a3ab805afadccd051f518117190035e3150b0327b3f",
+  "evidence_path": "backend/data/acceptance/202612/batch3/a2b/before.json",
+  "frozen_at": "2026-12-04",
+  "phase": "A2b",
+  "real_rb": {
+    "end": "2025-11-30",
+    "intervals": [
+      "1m",
+      "5m",
+      "15m",
+      "60m",
+      "day"
+    ],
+    "params": {
+      "atr_window": 20,
+      "fast_window": 10,
+      "slow_window": 30
+    },
+    "start": "2025-01-01"
+  },
+  "six_domain_sha256": "210c3d42dafcc2c37f0ab9bffb804e9ff3fec5d7bce746051342bb8f33119c76",
+  "synthetic_cases": [
+    "trend_up",
+    "trend_down",
+    "range",
+    "roll_empty_position",
+    "roll_with_position",
+    "roll_close_only",
+    "roll_no_bar_gap",
+    "night_session_roll"
+  ],
+  "tz": "Asia/Shanghai"
+}

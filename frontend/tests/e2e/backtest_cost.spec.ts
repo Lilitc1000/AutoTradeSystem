@@ -347,6 +347,10 @@ test.describe("回测成本披露", () => {
   test("新任务：成本块来源/滑点/保证金与手续费明细一致，CSV 末尾追加滑点", async ({ page }) => {
     await page.goto(`/backtest/${NEW_RUN}`);
     await expect(page.getByTestId("backtest-detail-card")).toBeVisible();
+    // R-11.12：旧报告仅有 roll_count 时显示次数并标注历史未记录适用性。
+    await expect(page.getByTestId("backtest-meta-execution")).toContainText("1m");
+    await expect(page.getByTestId("backtest-meta-signals")).toContainText("day");
+    await expect(page.getByTestId("backtest-meta-rolls")).toContainText("1（历史任务未记录适用性）");
 
     const block = page.getByTestId("backtest-cost-block");
     await expect(block).toContainText("成本");

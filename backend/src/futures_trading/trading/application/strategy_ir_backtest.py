@@ -22,6 +22,7 @@ from ..domain.strategy_contract import sha256_hex, timeframe_minutes
 from ..infrastructure.backtest.engine import BacktestCancelled
 from .dtos import Bar
 from .metrics import compute_instance_metrics
+from .report_meta import build_roll_meta
 from .roll import RollBook, RollEvent
 from .runner import BacktestReport, _json_safe
 from .strategy_ir_runtime import (
@@ -71,6 +72,11 @@ class IrBacktestResult:
     execution_checks: int = 0
     protection_stats: dict[str, int] = field(default_factory=dict)
     roll_events: list[dict[str, object]] = field(default_factory=list)
+    # R-11.12：报告换月 meta 的输入事实。engine 填充；直接构造 result 的旧
+    # 调用方保留 None/0，由 build_roll_meta 的退路推导，不伪造“不适用”。
+    roll_event_count: int = 0
+    roll_source_present: bool = True
+    roll_has_symbols: bool | None = None
     # A2：成本快照（profile 版本/手续费/滑点/保证金峰值/拒绝次数），与经典回测同构。
     cost: dict[str, object] = field(default_factory=dict)
 
@@ -104,6 +110,7 @@ class IrBacktestEngine:
         self.ir = runtime.ir
         self.roll_book = roll_book
         self.roll_mode = roll_mode
+        self._roll_symbols = {str(symbol) for (symbol, _tf) in bars}
         self._roll_events: list[RollEvent] = []
         if roll_mode not in {"auto", "none"}:
             raise ValueError("roll_mode 必须是 auto/none")
@@ -267,6 +274,16 @@ class IrBacktestEngine:
         result.execution_checks = self.runtime.execution_checks
         result.protection_stats = self.runtime.protection_stats
         result.roll_events = self.runtime.roll_events
+        # R-11.12：报告换月三态的事实来源（事件数=区间输入事件，非执行行数）。
+        result.roll_event_count = len(self._roll_events)
+        result.roll_source_present = (
+            self.roll_book.source_present if self.roll_book is not None else True
+        )
+        result.roll_has_symbols = (
+            any(self.roll_book.has_symbol(symbol) for symbol in self._roll_symbols)
+            if self.roll_book is not None
+            else False
+        )
         roll_cost = sum(
             (
                 Decimal(str(event.get("cost")))
@@ -297,6 +314,16 @@ def build_ir_report(
     assert isinstance(timeframes, dict)
     evaluation = [str(tf) for tf in timeframes.get("evaluation", [])]  # type: ignore[union-attr]
     execution = str(timeframes.get("execution") or "")
+    roll_executed_count = sum(
+        1 for row in result.roll_events if str(row.get("status")) == "EXECUTED"
+    )
+    roll_meta = build_roll_meta(
+        source_present=result.roll_source_present,
+        has_symbols=result.roll_has_symbols,
+        event_count=max(result.roll_event_count, len(result.roll_events)),
+        executed_count=roll_executed_count,
+        roll_mode=config.roll_mode,
+    )
     rules = _report_rules(ir, plan)
     timeline = [event.to_dict() for event in result.events]
     counts = Counter(str(event.event_type) for event in result.events)
@@ -341,6 +368,9 @@ def build_ir_report(
         ],
         "signal_intervals": evaluation,
         "execution_interval": execution,
+        # R-11.12：IR 周期来自真实 IR 快照；无值才显式不适用。
+        "signal_intervals_applicable": bool(evaluation),
+        "execution_interval_applicable": bool(execution),
         "timeframes": {"evaluation": evaluation, "execution": execution},
         "rules": rules,
         "params": params_snapshot,
@@ -386,6 +416,11 @@ def build_ir_report(
             "event_count": len(result.events),
         },
         "roll_mode": config.roll_mode,
+        "roll_count": roll_meta.count,
+        "roll_executed_count": roll_meta.executed_count,
+        "roll_applicable": roll_meta.applicable,
+        "roll_status": roll_meta.status,
+        "roll_reason": roll_meta.reason,
         "roll_events": [dict(row) for row in result.roll_events],
         "initial_capital": str(config.initial_capital),
         "risk_per_trade_pct": str(config.risk_per_trade_pct),

@@ -13,7 +13,6 @@ from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.application.runner import run_backtest
 from futures_trading.trading.domain.model.strategy import StrategyType
 from futures_trading.trading.infrastructure.backtest.engine import BacktestCancelled, BacktestConfig
-from futures_trading.trading.infrastructure.scanner import grid_scan
 from tests.support.cost import legacy_cost_model
 
 START = datetime(2026, 1, 5, tzinfo=UTC)
@@ -142,30 +141,3 @@ class TestRunner:
         assert "trades" not in data
         assert data["equity_points"] == len(report.equity_curve)
         assert data["trade_count"] == len(report.trades)
-
-
-class TestScanner:
-    def test_grid_runs_all_combos(self, bars: dict[str, list[Bar]], instruments: dict[str, object]) -> None:
-        results = grid_scan(
-            make_config(),
-            bars,
-            instruments,
-            {"fast_window": [3, 5], "slow_window": [20, 30]},
-        )
-        assert len(results) == 4
-        # 按夏普降序
-        sharpes = [Decimal(r.sharpe) for r in results]
-        assert sharpes == sorted(sharpes, reverse=True)
-
-    def test_too_many_params_rejected(self, bars: dict[str, list[Bar]], instruments: dict[str, object]) -> None:
-        with pytest.raises(ValueError, match="超过上限"):
-            grid_scan(
-                make_config(),
-                bars,
-                instruments,
-                {"fast_window": [3, 5], "slow_window": [20, 30], "atr_window": [10, 20]},
-            )
-
-    def test_empty_grid_rejected(self, bars: dict[str, list[Bar]], instruments: dict[str, object]) -> None:
-        with pytest.raises(ValueError, match="不能为空"):
-            grid_scan(make_config(), bars, instruments, {})

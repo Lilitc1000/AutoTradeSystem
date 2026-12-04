@@ -54,6 +54,12 @@ from ..infrastructure.messaging.bus_order_port import BusOrderPort
 from ..infrastructure.trading_sessions import is_tradable
 from .projections import trading_day_start
 from .roll import ROLL_VERDICT_MAX_LAG, RollEvent, RollVerdict
+from .roll_execution import (
+    EventRollPriceAnchor,
+    RollExecutionPlan,
+    RollExecutor,
+    RollLeg,
+)
 from .signal_pipeline import SignalOutcome, SignalPipeline
 
 HISTORY_LIMIT = 5000
@@ -664,8 +670,15 @@ class StrategyRuntime:
         self.last_bar_ts = bar.ts
         return outcomes
 
-    def on_signal_bar(self, bar: Bar) -> list[SignalOutcome]:
-        """回测多周期：信号 bar 收盘 → 只产意图/报单，不立刻撮合。"""
+    def on_signal_bar(
+        self, bar: Bar, *, raw_bar: Bar | None = None
+    ) -> list[SignalOutcome]:
+        """回测多周期：信号 bar 收盘 → 只产意图/报单，不立刻撮合。
+
+        ``raw_bar`` 是同一信号 bar 的未复权形态，供内置适配器做 raw sizing/
+        换月取价；CODE 内核只需要后复权信号 bar，故忽略该参数（A2）。
+        """
+        del raw_bar
         key = (bar.symbol, bar.interval_minutes)
         if key not in self.subscriptions:
             return []
@@ -738,8 +751,12 @@ class StrategyRuntime:
         symbol = event.symbol
         old_contract = event.old_contract
         new_contract = event.new_contract
-        old_price = Price(event.old_price)
-        new_price = Price(event.new_price)
+        anchor = EventRollPriceAnchor(
+            event_old_price=event.old_price,
+            event_new_price=event.new_price,
+        )
+        old_price = Price(anchor.old_price)
+        new_price = Price(anchor.new_price)
         ts = event.ts
         # B-4（设计 §4）：成交前 dry-resolve，目标合约非法/无元数据时两腿一笔不下。
         if not new_contract or not is_contract_of(symbol, new_contract):
@@ -787,39 +804,43 @@ class StrategyRuntime:
                 branch_reason = "SIGNAL_EXIT"
             qty = position.quantity
             stamp = f"{symbol}-{ts.strftime('%Y%m%d%H%M')}"
-            close_order = Order(
-                order_id=f"{ROLL_CLOSE_ORDER_PREFIX}{stamp}",
-                idempotency_key=f"roll-close:{stamp}",
-                instance_id=self.instance_id,
+            close_leg = RollLeg(
                 contract=position.contract,  # 持仓精确键，确保平的是同一桶
-                symbol=symbol,
                 direction=position.direction.opposite,
                 offset=Offset.CLOSE,
                 quantity=qty,
-                price_type=PriceType.LIMIT,
-                limit_price=old_price,
+                price=anchor.old_price,
+                order_id=f"{ROLL_CLOSE_ORDER_PREFIX}{stamp}",
+                idempotency_key=f"roll-close:{stamp}",
             )
             # CLOSE_ONLY 不开新腿：价格口径不变（平旧 = 事件旧价），等下一
             # 信号 bar 以新合约重开；本轮换月不再重试开新。
-            open_order = None if branch_close_only else Order(
-                order_id=f"{ROLL_OPEN_ORDER_PREFIX}{stamp}",
-                idempotency_key=f"roll-open:{stamp}",
-                instance_id=self.instance_id,
-                # 内部身份键（小写），与后续 bar 的归一结果、持仓桶一致。
-                contract=new_key,
+            open_legs = (
+                ()
+                if branch_close_only
+                else (
+                    RollLeg(
+                        # 内部身份键（小写），与后续 bar 的归一结果、持仓桶一致。
+                        contract=new_key,
+                        direction=position.direction,
+                        offset=Offset.OPEN,
+                        quantity=qty,
+                        price=anchor.new_price,
+                        order_id=f"{ROLL_OPEN_ORDER_PREFIX}{stamp}",
+                        idempotency_key=f"roll-open:{stamp}",
+                    ),
+                )
+            )
+            plan = RollExecutionPlan(
                 symbol=symbol,
-                direction=position.direction,
-                offset=Offset.OPEN,
-                quantity=qty,
-                price_type=PriceType.LIMIT,
-                limit_price=new_price,
+                exec_ts=ts,
+                close_legs=(close_leg,),
+                open_legs=open_legs,
+                close_only=branch_close_only,
+                reason=branch_reason or None,
             )
-            self.broker.force_fill(close_order, qty, old_price, ts)
-            if open_order is not None:
-                self.broker.force_fill(open_order, qty, new_price, ts)
-            self._apply_fills(
-                [close_order] if open_order is None else [close_order, open_order]
-            )
+            orders = RollExecutor.execute(plan, self.instance_id, self.broker, ts)
+            self._apply_fills(orders)
             if branch_close_only:
                 snapshot = (
                     f"verdict={verdict.action if verdict else None}/"

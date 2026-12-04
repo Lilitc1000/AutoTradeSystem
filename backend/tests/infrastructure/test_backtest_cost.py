@@ -285,7 +285,7 @@ class TestEngineTradingDayRoll:
             price_type=PriceType.MARKET,
         )
         broker.force_fill(seed, seed.quantity, Price(Decimal("3500")), bars[0].ts)
-        engine._apply_fills([seed])  # noqa: SLF001 - 同步引擎实例持仓
+        engine._fills.apply_fills([seed])  # noqa: SLF001 - 同步引擎实例持仓
         # 周五日盘提交平今；21:00 夜盘日切后才被撮合，必须按平昨计费。
         close = broker.submit(
             OrderCommand(

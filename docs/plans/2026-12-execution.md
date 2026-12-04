@@ -4,7 +4,18 @@
 > 含尾项：K 线周期共享 / F-116 / F-117 已闭环，证据 §4.10）、批次 2 DONE / PASS(SIM)
 > （2026-12-03，2-A/2-B/2-C/2-D 全部完成，证据 §5.7；设计页
 > `docs/plans/2026-12-batch2-strategy-editor-design.md` 已标 IMPLEMENTED/PASS(SIM)）、
-> 下一批 = 批次 3**；批次边界可更新，**执行中不扩范围**。
+> 批次 3 DONE / PASS(SIM)（2026-12-04：基础版 A0/A1/A2a/A2b/A3/A4/A5 ＋ 增量 A2c 慢执行全部 PASS；
+> 基础版证据 §6.8，增量证据 §6.9）**。
+> **2026-12-04 增量已完成：3-A2c 慢执行 pending/revalidation 已实现并验收；A3 契约已移除
+> `signal<execution` 422、允许慢执行；A5 已增加慢执行提示与 `pending_stats` 展示。基础版历史与证据保留。**
+> **下一批仍为批次 4（保护单 R-08 + R-12 收口），增量不阻塞；R-11.9 已可进入 VD 评估。**
+> 批次 3 基础版历史（保留不删）：2026-12-03 用户裁决路径 A 真双周期；设计页
+> `docs/plans/2026-12-batch3-multitimeframe-scan-design.md` 按 A0→A1→A2a→A2b→A3→A4→A5；
+> A0 对拍门 2026-12-03 PASS（固定样本 8 例 + 真实 rb、4 次真实换月；证据
+> `backend/data/acceptance/202612/batch3/a0/`）；A1 放行门为 A0 基线零漂移；A2 曾因
+> `BuiltinSignalRuntime` 复制经典核心被 reviewer 判严重问题，A2b 六域零漂移 + 单一实现门禁
+> 通过后 A2 才算完成——上述历史已闭环，完成记录见 §6.8。R-11.12（A4）独立但不能替代 R-11.9；
+> 批次边界可更新，**执行中不扩范围**。
 > 生命周期：全部批次闭环后，由 product 沉淀永久教训到角色卡/`docs/agents/architecture.md`，
 > 删除本文件（git 历史保留）。
 > 真相源：代码与运行行为 > 测试 > 角色卡/本文（AGENTS.md #8）。
@@ -27,8 +38,17 @@
 - **K 线定位** = 工作台内 K 线抽屉，不走跨页面返回链：点成交行 K 线图标 → 抽屉打开并定位；
   关闭抽屉保留原 Tab/分页/筛选/行高亮；同 bar 多成交聚合成一个标记，点开列表并高亮目标成交。
 - **R-12 口径**：OCO 成组改价走表单 `PATCH /oco/{group}`；K 线拖线只改被拖单腿；不新增 K 线成组拖线。
-- **R-11.9 口径**：运行时同账号同品种单一 ownership 不变；扫描多信号周期 + 单执行周期，
-  线性候选，不并行持仓。
+- **R-11.9 口径（2026-12-03 用户裁决，不再重议）**：运行时同账号同品种单一 ownership 不变；
+  扫描多信号周期 + 单执行周期，**执行周期真实参与成交**，线性候选、不并行持仓；
+  **不接受只展示/降级**。实施按设计页 §8 的 A0 对拍门 → A1 共享执行/换月 → A2a 双周期语义 →
+  A2b 内置语义去重（强制）→ A3 扫描契约/线性候选 → A4 报告 meta（R-11.12 独立可并行）→
+  A5 前端/E2E/UI/门禁。
+  **A0 已于 2026-12-03 PASS（固定样本 + 真实 rb、4 次真实换月）；A1 放行门=A0 基线零漂移；
+  2026-12-04 用户裁决方案 A：`signal<execution` 允许——新增 A2c pending/revalidation（依赖 A2b），
+  signal bar 登记 pending，下一根 execution bar open 用截断历史重确认，按 open 成交；失效记
+  `SIGNAL_INVALIDATED`/`SIGNAL_EXPIRED`；每 `(instance,symbol,rule)` 最多一个 pending，不排队；
+  A3 移除慢执行 422；R-11.9 未完成（含 A2c 增量）前不得标 VD。**（2026-12-04 已完成，A2c-E01～E10
+  PASS，证据 §6.9。）**
 - **R-09**：按**尽量完整方向**做 dry-run——保存/启动运行检查、代码加载、语法/import、bwrap 启动、
   样例 bar 多品种/多周期短模拟、fake broker、无真实交易/无网络、异常/intent 合法性/基本
   ownership/风控/超时；dry-run 失败 fail-closed，不允许启动 LIVE。**验收分层（最小启动 + 短样例
@@ -68,19 +88,20 @@
 
 ## 2. 批次总览
 
-| 批次 | 范围 | 依赖 | 主要风险 | 独立验收 | 状态（2026-12-02） |
+| 批次 | 范围 | 依赖 | 主要风险 | 独立验收 | 状态（2026-12-04） |
 |---|---|---|---|---|---|
 | 0 | 文档收口：R-26 需求登记与路由定稿、R-09 dry-run 口径、旧入口/测试迁移清单、架构地图确认 | 无 | 需求编号/验收标准未落，后续返工 | 文档一致性检查 | DONE（文档落盘） |
 | 1 | 交易工作台 R-26（`/dashboard` 就地升级、五 Tab、保护单 Tab、删除 `/protective-orders`、后端分页契约） | 0 | 分页契约改动面、K 线抽屉生命周期、旧页测试迁移遗漏 | T1 + r0f + E2E | **FINAL / PASS(SIM)**（含尾项；证据 §4.8 + §4.10） |
 | 2 | 策略编辑器 R-01/03/09（CodeMirror、参数表单、完整方向沙箱 dry-run 分层验收） | 1（已完成；原“1/2 并行”作废，串行执行） | dry-run 副作用/资源/样例覆盖、编辑器回归 | T1 + r0f + E2E + 真实 bwrap + PASS(SIM)（无真实 T3） | **DONE / PASS(SIM)**（2-A/2-B/2-C/2-D；证据 §5.7） |
-| 3 | 回测 R-11.9/11.12（多信号周期扫描、报告字段映射） | 2（已完成，版本/参数契约稳定） | 多周期结果不可复现、报告口径 | T1 + r0f + E2E | **NEXT（下一批）** |
-| 4 | 保护单 R-08 + R-12 收口（SDK 更新、OCO 表单、拖线单腿；F-116/F-117 已由批次 1 尾项闭环，不再承接） | 1（保护单 Tab 已上线） | 策略维护边界、成组副作用 | T1 + r0f + E2E + PASS(SIM) | 未开始 |
+| 3 | 回测 R-11.9/11.12（多信号周期扫描、执行周期真实参与成交、报告字段映射）；**2026-12-04 增量：A2c 慢执行 pending（已完成）、A3 移除慢执行 422（已完成）、A5 提示/`pending_stats`（已完成）** | 2（已完成，版本/参数契约稳定） | A0 对拍漂移、共享换月层、双周期时序/挂单、pending 未来函数、报告口径 | A0 + T1 + r0f + E2E + A2c 离线多品种 | **DONE / PASS(SIM)（2026-12-04，含 A2c 增量；基础版 §6.8 + 增量 §6.9）**；历史：2026-12-03 路径 A 真双周期、A0 PASS、A2 复制核心由 A2b 去重闭环 |
+| 4 | 保护单 R-08 + R-12 收口（SDK 更新、OCO 表单、拖线单腿；F-116/F-117 已由批次 1 尾项闭环，不再承接） | 1（保护单 Tab 已上线） | 策略维护边界、成组副作用 | T1 + r0f + E2E + PASS(SIM) | **下一批（未开始）** |
 | 5 | F-80-C 豁免登记 + 收口清理（旧实现/旧测试/文档/架构检查） | 1–4 | 残留假绿、全量回归 | r0（含迁移；需要时单跑 mig，不重复）+ 全量 E2E | 未开始 |
 
-依赖说明：批次 1 已完成并 FINAL（含尾项）；**批次 2 已 DONE / PASS(SIM)（2026-12-03，证据 §5.7），
-批次 3 为下一批**；3 依赖 2 的版本/参数契约稳定（已稳定）；
-4 依赖 1 的保护单 Tab（已上线）；**F-116/F-117 已在批次 1 尾项闭环（§4.10），批次 4 不再承接这两项**；
-5 必须在 1–4 全部完成条件满足后执行。
+依赖说明：批次 1 已完成并 FINAL（含尾项）；批次 2 DONE / PASS(SIM)（2026-12-03，证据 §5.7）；
+**批次 3 DONE / PASS(SIM)（2026-12-04，基础版证据 §6.8 + 增量 §6.9，A2c/A3/A5 已完成）**；
+3 依赖 2 的版本/参数契约稳定（已稳定）；4 依赖 1 的保护单 Tab（已上线），**批次 4 可独立开始，
+不需要借用批次 3 的 A2c/A3 文件/通道**；**F-116/F-117 已在批次 1 尾项闭环（§4.10），
+批次 4 不再承接这两项**；5 必须在 1–4 全部完成条件满足后执行，R-11.9 已可进入 VD 评估。
 
 ---
 
@@ -381,6 +402,12 @@
 批次 3 不得复用/扩改 dry-run validation 通道。`current.md`/`backlog.md` 的 R-01/R-03/R-09 状态回写
 由 product 负责，不阻塞批次 3 派发。
 
+**批次 3 完成后的交接（2026-12-04）**：批次 3 已 **DONE / PASS(SIM)**（基础版 A0/A1/A2a/A2b/A3/A4/A5
+＋ 增量 A2c；证据 §6.8 + §6.9），下一批为**批次 4（保护单 R-08 + R-12 收口）**。批次 4 只读 §1 + §7 +
+本节交接；不得承接 F-116/F-117（已闭环），不得复用/扩改 R-09 dry-run validation 通道，也不需要
+借用批次 3 的 A2c/A3 文件/通道。批次 3 的设计页与本计划的批次 3 小节待 product 沉淀永久教训后按
+生命周期删除（git 历史保留）。
+
 ### 4.10 批次 1 尾项完成记录与证据（FINAL / PASS(SIM)，2026-12-02）
 
 **范围**：三项尾项均已实现并验证，批次 1 整体标 **FINAL**；不改交易状态机/写事务/隔离模型。
@@ -585,56 +612,281 @@
 
 ---
 
-## 6. 批次 3：回测 R-11.9/11.12（NEXT）
+## 6. 批次 3：回测 R-11.9/11.12（DONE / PASS(SIM)，2026-12-04，含 A2c 增量）
 
-**目标**：扫描支持多信号周期 + 单执行周期，候选线性执行、不并行持仓；报告正确映射执行/信号/换月字段。
+> 设计页：`docs/plans/2026-12-batch3-multitimeframe-scan-design.md`；本节只做执行计划摘要，
+> 详细不变量/失败路径/A0 证据/去重边界/A2c 状态机以设计页 §4/§8/§9/§16/§17 为准。
+> **状态（2026-12-04 收口 + 增量已完成）**：基础版 A0/A1/A2a/A2b/A3/A4/A5 全部 PASS（证据 §6.8）；
+> **2026-12-04 用户裁决方案 A：`signal<execution` 允许；3-A2c 慢执行 pending/revalidation 已实现并验收，
+> A3 已移除慢执行 422，A5 已增加慢执行提示与 `pending_stats` 展示（证据 §6.9）**。
+> 批次 3 的慢执行范围已标 DONE/PASS(SIM)，R-11.9 已可进入 VD 评估。
+> 批次 4 可独立开始，不需要复用 A2c/A3 通道或改写本批文件。
+> **历史（2026-12-03 用户裁决 + reviewer 问题，保留不删）**：R-11.9 按原口径做——多信号周期 + 单执行周期，
+> **执行周期真实参与成交**，不接受只展示/降级。原 3-A0 只读核对判 BLOCKED 的发现保留为历史
+> （设计页 §4.0.1，历史说明不删除）；历史执行顺序为 **A0 对拍门（PASS）→ A1 共享执行/换月 →
+> A2a 双周期语义 → A2b 内置语义去重（强制）→ A3 扫描契约/线性候选 → A4 报告 meta（R-11.12 独立）
+> → A5 前端/E2E/UI/门禁** 执行。
+> **A2 当时不完整（历史，2026-12-04 已由 A2b 闭环）**：`BuiltinSignalRuntime` 复制经典 `BacktestEngine` 约 500 行（换月编排/成交入账/
+> 复权/ATR/裁决/风险/日切），违反 INV-B3-17；A2b 六域零漂移 + 单一实现静态门禁 + 变异探针全过，
+> A2 才算完成。A2b 未完成不得派发 A3，也不得把复制实现当作 A3 基线。
+> **A0 已于 2026-12-03 PASS**：固定样本 8 例 + 真实 rb（2025-01-01～2025-11-30，**4 次真实换月**），
+> 证据 `backend/data/acceptance/202612/batch3/a0/`；**A1 放行门为 A0 基线零漂移**；
+> R-11.9 未完成前不得标 VD。**（2026-12-04 已完成，R-11.9 可进入 VD 评估，见 §6.8。）**
+
+**目标**：扫描支持多信号周期 + 单执行周期，候选线性执行、不并行持仓；执行周期真实参与成交；
+报告正确映射执行/信号/换月字段。
 
 ### 6.1 新增/修改/删除/重定向
 
 | 类型 | 内容 |
 |---|---|
-| 新增 | 扫描表单：多信号周期（checkbox/多选）+ 单执行周期；候选组合展示；结果按周期组合标注 |
-| 新增 | 报告 meta 映射：`execution_interval`/`signal_intervals`/`roll_*`；内置策略无字段时显示“不适用” |
-| 修改 | 后端 scan 契约/执行：接受多信号周期，内部候选线性执行；回测报告字段；前端 `BacktestView`（触碰即迁至 `features/backtest`） |
-| 删除 | 单信号周期限制/旧扫描假控件/旧断言；若存在并行候选执行则删除 |
+| 新增 | 扫描表单：多信号周期（多选）+ 单执行周期（单选，真实参与成交）；候选组合展示；结果按两周期标注 |
+| 新增 | A1 共享执行/换月机制：`RollExecutionPlan`/`RollExecutor`/`RollPriceAnchor`/`RollScheduler`；经典与 CODE 共用机制、各自注入决策/锚/时点 |
+| 新增 | A2a `BuiltinSignalRuntime` + `MultiPeriodBacktestEngine` runtime Protocol；双周期时序/adj-raw 双序列 |
+| 新增 | A2b 内置经典语义共享层：换月编排（`RollPolicy`/B-6/腿/状态/风险）、成交入账/今昨仓、复权+ATR、裁决缓存、风险事件、日切/归属；经典与内置同时接入并删除复制实现 |
+| 新增（已完成） | A2c 慢执行 pending：`PendingIntent` 状态机/唯一键/覆盖撤销/过期/审计；signal bar 只登记 intent，下一根 execution bar open 用截断历史重确认，按 open 成交；**`signal<execution` 合法** |
+| 新增 | 报告 meta 映射：`execution_interval`/`signal_intervals`/`roll_*`；内置推导、用户/IR 真实值、无字段显式“不适用” |
+| 修改（已完成） | A3 后端 scan 契约/执行：独立 `ScanRequest`、删 `interval`、候选线性/数据覆盖/部分失败/可复现；**已移除慢执行 422、慢执行前序数据覆盖、`pending_stats`**；前端 `BacktestView`（触碰即迁 `features/backtest`） |
+| 修改（已完成） | A5 前端：慢执行提示「会等下一根执行 bar 并按 open 重确认」；结果展示 `pending_stats`；提示不阻断提交 |
+| 删除 | 旧单值 `interval`/旧响应形状/`grid_scan` 双入口/旧扫描假控件/旧断言；**“慢执行必须 422/非法”的旧断言与提示**；若存在并行候选执行则删除 |
 | 重定向 | 无 |
 
-### 6.2 设计口径
+### 6.2 设计口径（路径 A，不再提供降级）
 
-- R-11.9：扫描候选 = 多信号周期 × 参数网格；**单执行周期**；候选**线性**执行（同一时刻一个候选），
-  不并行持仓；运行时同账号同品种单一 ownership 不变（不因扫描/回测引入并行持仓）。
-- 结果可复现：候选顺序稳定、参数排序稳定；同一输入重复执行结果一致（允许浮点格式差异需说明）。
-- R-11.12：内置回测由 `interval_minutes` 推导执行周期；信号周期/换月无字段时显式“不适用”（不得显示 `-` 冒充缺失）；
-  用户策略/IR 显示真实 `signal_intervals/execution_interval/roll`。
-- 权限/范围：扫描仍按现有管理员权限/配额；日期范围、品种分组、成本模型语义不变。
+- **候选定义**：候选 = `(signal_interval, params)` 笛卡尔积；`execution_interval` 为全局单值，
+  **真实参与成交**，不是候选维度；线性执行、同一时刻一个候选、不并行持仓。
+- **双周期时序**：信号在 signal bar 收盘产生，成交在下一根 execution bar open；同一 ts 先撮合
+  执行 bar、再触发信号；换月先于撮合；不得同 bar 成交、不得未来函数。
+- **共享层边界**：A1 抽执行机制（订单/force_fill/成交回填/报告行/状态/成本）与可注入的
+  锚/调度；A2b 继续抽「内置经典语义编排」（换月编排/成交入账/复权/ATR/裁决/风险/日切/归属），
+  **源码只保留一处定义**。事件轴、信号时机、执行序列取价来源、未来函数水位、runtime 协议保留为
+  差异注入；**不统一** CODE 逐仓全平全开决策/事件时钟/事件价、IR 引擎。经典/内置用
+  「交易日首根执行 bar + 前一根 close/执行根 open」；CODE/IR 保持现有语义。
+  **A0 基线零漂移是 A1 放行门**；**A2b 六域零漂移 + 单一实现静态门禁 + 变异探针是 A2 完成门**。
+- **保真**：`signal_interval == execution_interval` 必须对拍 A0 基线零漂移；`signal_interval !=
+  execution_interval` 结果必然不同，只验收双周期语义/可复现，不得宣称保持旧 PnL。
+- **慢执行（2026-12-04 方案 A，允许）**：`signal<execution` 合法，A3 不再 422。signal bar 只登记
+  pending intent；下一根 execution bar **open** 时用 `signal_close_ts <= exec_bar.ts` 的截断历史
+  重确认；仍有效才按该 bar open 成交；失效记 `SIGNAL_INVALIDATED`/`SIGNAL_EXPIRED`。每
+  `(instance,symbol,rule)` 最多一个 pending；同向覆盖、反向撤销；不排队、不跨多根重试；
+  禁止用 execution bar 收盘数据决定该 bar open 成交。A2c 未过不得把慢执行接入 A3（**2026-12-04 A2c 已过，
+  慢执行已接入 A3 并验收**）。
+- **A2c 零漂移门**：`signal>=execution` 必须走基础版原路径，回放 A2b `before.json` 六域
+  `diff == []`；A0 固定样本/真实 rb 不变。A2c 只改慢执行分支，不改事件轴/撮合/成本/风控。
+- **A0 放行门（已 PASS）**：固定样本 8 例 + 真实 rb（2025-01-01～2025-11-30，**4 次真实换月**）
+  逐项对拍 PnL/权益/成交/换月/成本/信号；证据 `backend/data/acceptance/202612/batch3/a0/`；
+  不可接受漂移见设计页 §4.0.4；A1/A2a/A2b 回放须零漂移，不得先写适配器再补对拍。
+- **R-11.12（A4）独立**：内置由 `interval_minutes` 推导执行/信号周期；CODE/IR 显示真实值；
+  换月三态；无字段显式“不适用”。**A4 可先做/并行，但不能替代 R-11.9，A4 完成不关闭批次 3。**
+- **权限/范围**：扫描仍 admin；日期范围、品种分组、成本模型、运行时单一 ownership 语义不变。
 
-### 6.3 旧测试迁移
+### 6.3 子批矩阵（输入=前置批次产物 + 本批清单；输出=交付物 + 证据）
+
+| 子批 | 范围 | 依赖 | 不可越过/停止条件 | 独立验收 | 交付物 |
+|---|---|---|---|---|---|
+| **3-A0 对拍门** | 旧单周期内置回测/扫描基线（固定样本 + 真实 rb）；双周期时序/价格锚实验；共享计划探针；**不改业务代码** | 批次 2 + 用户裁决 | **已 PASS（2026-12-03）**；证据 `a0/`；任一不可接受漂移/无真实换月/锚不可实现/必须复制核心 → **停** | A0-E01～E10 PASS | 基线 golden/JSON、harness、A0 报告、hash/环境、评审记录（已落盘） |
+| **3-A1 共享执行/换月** | 抽共享机制；经典 `BacktestEngine` 与 CODE `StrategyRuntime` 共用；IR 不动；只抽机制、不统一决策/锚/时点 | A0 PASS（2026-12-03）+ **A0 基线零漂移** | 经典/CODE 任一漂移、必须复制核心、循环依赖 → **停** | A0 回放零差异 + 六类换月 + CODE/IR 回归 | `roll_executor`、engine/runtime 最小改造、单测、diff 报告 |
+| **3-A2a 双周期主循环（语义）** | `MultiPeriodBacktestEngine` runtime Protocol + `BuiltinSignalRuntime`；时序/同 bar/换月锚/adj-raw；**允许临时复制，A2b 必须删除** | A1 | 信号=执行不对拍、未来函数、需改经典主循环、试图在 A2a 支持慢执行 → **停**；`signal<execution` 不实现（A3 422，历史口径，A2c 后已允许）；**A2a 复制实现不得作为 A2 完成依据** | 等价对拍 + 双周期手写样本 + CODE 回归 | Protocol、适配器（语义版）、时序/adj/raw 测试、A2b 待删清单、证据 |
+| **3-A2b 内置语义去重（A2 完成门）** | 500 行复制下沉共享层；经典/内置同时接入；删除重复定义；CODE/IR 不动 | A2a + **A2a 六域零漂移** | 六域任一差异、循环依赖、CODE 漂移、需统一决策、仍存在重复核心、变异探针单侧变化 → **停**；回滚本步，不标 A2 完成、不派发 A3 | A2-E01～E08：六域 diff 为空 + 静态门禁 + 变异探针 + 真实 rb 换月 + CODE/IR 回归 | 共享机制模块、去重 diff、六域 before/after 证据、静态门禁/变异测试、评审记录 |
+| **3-A2c 慢执行 pending/revalidation（增量，已完成）** | `signal<execution` 合法；signal bar 登记 pending；下一根 execution bar open 用截断历史重确认；open 成交；失效/过期显式；单 pending 覆盖/反向；换月/风控/ownership 优先级 | **A2b + A2b-E01 六域基线** | 无未来函数不成立、多 pending 排队、换月/风控被覆盖、快执行漂移 → **停**；回滚本子批，不进入 A3 增量 | **A2c-E01～E10 全 PASS（2026-12-04）**：状态机/重确认/优先级/真实离线数据 9/9/零漂移 | pending 状态机、截断视图、审计表、真实多品种证据、A2b before 回放 |
+| **3-A3 扫描契约/线性候选（含增量，已完成）** | `ScanRequest` 删 `interval`、`execution_interval` 真实参与、`scan_candidates`、线性/覆盖/部分失败/排序/复现；**已移除慢执行 422、慢执行前序数据覆盖、`pending_stats`** | **A2c（已完成）** | 候选并发/不可复现/旧契约残留/数据覆盖未 fail-closed/**慢执行重新 422/出现未来函数** → **停** | E12-3-02/04 后端 + A3 + 慢执行扫描（**已完成**） | router/service/scanner 增量、契约/等价测试、旧 `grid_scan` 删除、慢执行数据覆盖/pending_stats |
+| **3-A4 报告 meta（独立）** | 三路报告 meta/三态换月 + 前端 `reportMeta` | 批次 2（独立，可先做/并行） | 需改引擎/扫描、三态无法区分、与 A3/A5 混写 → **停** | E12-3-03 报告部分；**不据此判 R-11.9 VD** | helper、runner/CODE/IR 字段、`reportMeta`、测试 |
+| **3-A5 前端/E2E/UI/门禁（含增量，已完成）** | `features/backtest`、双周期表单/结果/失败列表、**慢执行提示/pending_stats 展示**、E2E、真实数据、UI、`r0f` | A3 + A4 | 假控件/旧断言假绿/UI P0/P1/真实数据缺失当 PASS/**慢执行提示写成阻断错误** → **停** | E12-3-01/03/05 + A5 增量（**已完成，0 P0/P1，残余 P2**） | feature、BacktestView、E2E（含慢执行提示）、截图、门禁证据 |
+
+每批硬约束：实现前 1 页子设计 → 只改本批 → 受影响测试 + 本批回归一次 → reviewer 只审本批 diff →
+最多 2 轮修复；A1/A2a/A2b/A2c 必须回放 A0/A2b 基线，A2b S1～S3 每步另附六域 before/after，
+S4 另附静态门禁 + 变异探针；**A2c 另附无未来函数探针 + pending 状态机测试 + 真实离线多品种证据**；
+旧实现/旧测试迁移/死代码删除是本批完成条件；
+证据落盘 `backend/data/acceptance/202612/batch3/`；UI 走 `ui_audit.sh batch3-backtest`；
+每批可独立开会话执行，矩阵即跨会话交接物。
+
+### 6.4 旧测试迁移
+
+> 兼容删除策略以设计页 §4.0.5 为准：**不保留 `interval` 后端双路径**；旧请求 422、旧响应形状删除、
+> 旧 `grid_scan` 入口改造、前端同批迁移；**不得保留可编辑但无效的执行周期控件**。
 
 | 旧测试/断言 | 处理 |
 |---|---|
-| `frontend/tests/e2e/backtest.spec.ts` | 扫描表单单周期断言改多选+单执行；参数/日期断言保留 |
+| `frontend/tests/e2e/backtest.spec.ts`（扫描段） | 删除「执行周期控件不存在」；改为执行周期单选存在、信号周期多选；请求断言 `signal_intervals`/`execution_interval`，无 `interval`；结果行含两周期 |
 | `backtest_scan_permission.spec.ts` | 权限断言保留；新增多周期请求/403 回归 |
-| `backtest_settlement.spec.ts`、`backtest_strategy_switch.spec.ts`、`backtest_cost.spec.ts` | 报告字段/成本/切换回归；更新 meta 断言 |
-| 新增 | `frontend/tests/e2e/backtest_multitimeframe_scan.spec.ts`；后端多周期扫描/线性执行测试 |
+| `frontend/tests/backtest_scan.spec.ts` | payload/断言迁移；删除单周期/无执行周期断言；新增空选择、非法执行周期、候选数、稳定排序、多选；**新增慢执行提示与请求仍发送断言，删除慢执行 422 断言** |
+| `backtest_settlement.spec.ts`/`backtest_strategy_switch.spec.ts`/`backtest_cost.spec.ts` | 报告 meta 断言更新；成本/切换主断言保留 |
+| 新增 | `frontend/tests/report_meta.spec.ts`；`backtest_multitimeframe_scan.spec.ts`；后端 A0 基线/时序/共享执行/双周期/扫描契约/等价/报告 meta/真实数据测试（见设计页 §10） |
+| 新增（A2b） | `backend/tests/application/test_shared_mechanism_boundary.py`：AST 断言 `BacktestEngine`/`BuiltinSignalRuntime` 不再定义换月/成交/复权/ATR/裁决/风险方法；`rg` 单一实现计数；变异探针（patch 共享实现 → 经典/内置同时变化，恢复 → 六域回基线） |
+| 新增（A2c） | `test_pending_execution.py`（状态/截断视图/open 成交/换月/风控/幂等/无未来函数探针）、`test_pending_state_machine.py`（状态全集/单 pending/覆盖反向/审计）；`test_multiperiod_timing.py` 的 `signal<execution` 断言改为 pending 重确认用例 |
+| 新增（A2c/A3） | `test_scan_slow_execution.py`（预检放行/前序数据覆盖/候选端到端/`pending_stats`）；`test_scan_slow_execution_real_data.py`（`backend/data/bars` 多品种多周期，缺失 BLOCKED） |
+| 删除/迁移（A2c/A3） | 后端/前端所有“慢执行必须 422/非法”的断言与提示；`SCAN_EXECUTION_INTERVAL_INVALID` 仅保留缺失/非法周期用例 |
+| A0 已落盘 | `backend/tests/support/backtest_equivalence_baseline.py`（原项目代号 `a0_baseline.py` 已按语义重命名）+ `backend/tests/application/test_equivalence_baseline.py` + `test_multiperiod_timing.py`；证据 `backend/data/acceptance/202612/batch3/a0/`（`env.txt` 内旧名是采集时快照，不回改） |
 
-### 6.4 验收（T1/T2/E2E/T3）
+### 6.5 验收（A0 + E12-3-01～05，真双周期）
 
-- **E12-3-01**：扫描可选多个信号周期 + 单执行周期；结果包含周期组合；非法组合/空选择被拦截。E2E。
-- **E12-3-02**：候选线性执行、不并行持仓；并发/顺序测试证明同一时刻只处理一个候选；ownership 负路径不回归。后端测试。
-- **E12-3-03**：报告 meta 显示执行/信号/换月；内置“不适用”，用户策略真实值；不再出现未解释 `-`。E2E。
-- **E12-3-04**：日期范围/品种分组/权限/成本回归；同输入重复执行结果一致（固定排序）。后端 + E2E。
-- **E12-3-05 门禁**：`bash scripts/agent/test.sh r0f`；受影响 E2E；真实历史数据（T3 数据层，不依赖 CTP）；
-  证据落盘。
+> **A0 已于 2026-12-03 PASS**，E12-3-01～05 可消费；A4 可按 E12-3-03 报告部分独立验收，
+> 但不得据此判 R-11.9/批次 3 DONE。**（2026-12-04 全部消费完成，批次 3 DONE / PASS(SIM)，见 §6.8。）**
 
-### 6.5 停止条件
+- **A0 对拍门（已 PASS）**：固定样本 8 例 + 真实 rb（2025-01-01～2025-11-30，**4 次真实换月**）；
+  旧单周期内置回测/扫描的 PnL/权益/成交序列/换月/成本/信号逐项对拍；A0-E01～E10 全 PASS；
+  证据 `backend/data/acceptance/202612/batch3/a0/`（`A0_REPORT.md` + `manifest.json` sha256）。
+  `signal<execution` 在 A0 当时实测有成交回填/未来函数，是**基础版历史**；2026-12-04 方案 A 已裁决
+  允许慢执行，由 A2c 以 pending/截断重确认实现，A3 不再 422。
+- **A2b 去重门（A2 完成门，2026-12-03 新增）**：`test_shared_mechanism_boundary.py` 静态门禁 +
+  变异探针；A2b 前后六域（metrics/equity/trades/roll/cost/signal+risk+bars）`diff == []`；
+  真实 rb `1m/5m/15m/60m/day` 与 CODE/IR 回归不变；证据 `backend/data/acceptance/202612/batch3/a2b/`。
+  未过不得把 A2 标 DONE，不得派发 A3。
+- **A2c 慢执行门（增量，已 PASS）**：A2c-E01～E10 全 PASS + A2b `before.json` 六域零漂移（`diffs=0`）；
+  无未来函数（`confirmation_input_ts <= decision_bar_ts`、成交价=execution open）、每键最多 1 pending、
+  换月/风控优先级正确；真实离线 9/9（rb/TA/MA × 3 组合）；证据 `backend/data/acceptance/202612/batch3/a2c/`。
+- **E12-3-01**：扫描多信号周期（多选）+ 单执行周期（单选）；请求含两字段、无 `interval`；
+  结果行含两周期；非法/空选择不发请求；**慢执行提示可见且不阻断提交**。E2E。
+- **E12-3-02**：候选线性执行、同一时刻一个候选、不并行持仓；候选/参数排序稳定；扫描无 DB/ownership 写；
+  **`signal<execution` 合法且端到端成功，pending 唯一、成交价=execution open、无未来函数、失效/过期显式；
+  `SCAN_EXECUTION_INTERVAL_INVALID` 仅用于缺失/非法周期**。
+- **E12-3-03**：报告 meta 显示执行/信号/换月三态；内置推导、用户/IR 真实值；无未解释 `-`/`0`。
+- **E12-3-04**：日期范围/品种分组/权限/成本回归；同输入重复执行结果一致（固定排序）。
+- **E12-3-05**：`r0f` + 受影响 E2E + 真实历史数据（数据缺失 BLOCKED，不判代码失败）+ UI 0 P0/P1 +
+  **A0-E01～E10、A2b-E01～E09、A2c-E01～E10 证据** + 证据落盘。**（2026-12-04 已完成：r0f 4102、
+  真实离线 9/9、UI 两视图 0 P0/P1；见 §6.9。）**
 
-- 多周期扫描需要重写回测引擎核心/改变成交撮合语义 → 停，回 architect 重划。
-- 结果不可复现/并行持仓副作用无法消除 → 停，不带着已知不确定交付。
-- 报告字段无法从现有数据得到 → product 裁决“不适用”口径后再继续。
+### 6.6 停止条件
 
-### 6.6 交付物
+> **当前不是 BLOCKED；A0 已于 2026-12-03 PASS**；以下任一触发即停，回 architect/用户，
+> **不得静默降级 B/C、不得先写适配器再补对拍**。
 
-- 多周期扫描/报告映射实现与测试；线性执行证据；旧断言迁移；ui 签收。
+- A0 基线不可复现、真实数据无换月、任一不可接受漂移、价格锚不可实现、共享层必须复制核心 → 停，A1 不启动
+  （历史分支；当前 A0 已 PASS，回放仍须零漂移）。
+- A1 导致经典/CODE 任一结果漂移，或必须统一决策语义才能共用 → 停，保留 A0 基线重划。
+- A2a 无法复现「信号=执行」等价、出现未来函数、需改经典主循环、试图在 A2a 支持慢执行 → 停；
+  **慢执行由 A2c 增量承接，不在 A2a 回改**（基础版历史分支）。
+- **A2b 六域任一差异、共享层循环依赖、CODE/IR 漂移、需统一 CODE 决策/锚/时点、仍存在重复核心
+  定义、变异探针只影响一侧 → 停**；回滚本步，A2 不标完成、不派发 A3。A2a 的复制实现不得带病
+  进入 A3。
+- **A2c 无未来函数不成立、出现多 pending 排队、换月/风控被覆盖、pending 静默丢单、快执行漂移 → 停**；
+  回滚本子批，不进入 A3 增量；不得把慢执行重新 422。
+- A3 候选并发/顺序不稳定/结果不可复现/旧契约未删/数据覆盖未 fail-closed/**慢执行重新 422/慢执行出现
+  未来函数** → 停。
+- A4 需改引擎才能补报告字段，或三态无法区分 → 停，交 product/architect 定显示口径。
+- A5 出现假控件、旧断言假绿、UI P0/P1、真实数据缺失当 PASS、**慢执行提示写成阻断错误** → 停，
+  不带缺陷交付。
+- R-11.9 未完成（A0-A3/A5 基础版 + A2c 慢执行增量未全过）时试图标 VD，或用 A4/R-11.12 替代 → 停，
+  交 product 纠正。**（本批已全部通过，规则保留。）**
+
+### 6.7 交付物
+
+> **状态：批次 3 已交付（2026-12-04，基础版证据见 §6.8；增量 A2c/A3/A5 已完成，证据见 §6.9）。**
+
+- A0（**已交付 2026-12-03**）：基线 golden/JSON、harness、A0 PASS 报告、commit/数据/成本/TZ hash、
+  评审记录；证据 `backend/data/acceptance/202612/batch3/a0/`；支撑文件 `backtest_equivalence_baseline.py`。
+- A1：共享执行/换月机制、经典/CODE 最小改造、A0 回放零漂移证据、六类换月测试；只抽机制，
+  不统一决策/锚/时点。
+- A2a：runtime Protocol、`BuiltinSignalRuntime`（语义版）、双周期时序/adj-raw/等价测试、CODE 回归；
+  **A2a 不算 A2 完成**，复制实现须在 A2b 删除。
+- A2b：共享内置语义模块、经典/内置去重、六域 before/after 零差异证据、单一实现静态门禁、
+  变异探针测试、CODE/IR 回归；A2 在 A2b 通过后才算完成。
+- **A2c（增量，已交付 2026-12-04）**：pending 状态机、截断历史视图、execution open 重确认、
+  覆盖/反向/过期/换月/风控优先级、审计表、无未来函数探针、真实离线多品种 9/9 证据、A2b before 回放（diffs=0）。
+- A3：新 `ScanRequest`/`scan_candidates`、旧契约删除、线性/覆盖/部分失败/复现测试；
+  **增量：移除慢执行 422、前序数据覆盖、`pending_stats`、慢执行扫描测试**。
+- A4：三路报告 meta/三态、前端 `reportMeta`、旧报告 fallback；R-11.12 可独立回写。
+- A5：`features/backtest`、双周期表单/结果/失败列表、E2E、真实数据、UI 截图、`r0f`、证据落盘；
+  **增量：慢执行提示、`pending_stats` 展示、E2E 慢执行断言**。
+- 旧断言迁移清单、线性执行证据、A0/A2b/A2c 对拍证据、UI 签收；R-11.9 仅在 A0-A3/A5 基础版 +
+  A2c 慢执行增量全过 + E12-3-01～05 全 PASS 后由 product 评估 VD。
+
+### 6.8 完成记录与证据（DONE / PASS(SIM)，2026-12-04）
+
+**结论**：A0/A1/A2a/A2b/A3/A4/A5 全部 PASS，E12-3-01～05 具备消费条件；批次 3 与 R-11.9
+可进入 VD 评估，R-11.12 由 product 按自身证据独立回写。按 §0 固定口径记 **PASS(SIM)**
+（隔离栈/SIM；无真实 CTP/实盘 T3，不宣称真实实盘验收）。未 commit。
+
+| 证据项 | 结果 | 命令/来源 |
+|---|---|---|
+| 后端门禁 | **PASS，4080 passed** | `bash scripts/agent/test.sh r0f` |
+| 前端类型检查 | **PASS，0 error** | `cd frontend && npx vue-tsc -b` |
+| 前端全量单测 | **PASS，103 files / 1076 tests** | `cd frontend && npx vitest run` |
+| 受影响 E2E | **PASS** | A5_REPORT 记录 18 passed（`backtest_multitimeframe_scan` 2 + `backtest` 2 + 权限/结算/成本/切换 14） |
+| A2b 六域零漂移 | **PASS** | `backend/data/acceptance/202612/batch3/a2b/`：`before.json`、`after_s1..s4.json`、`after.json`、`after_pytest.json` |
+| 静态门禁 / 变异探针 | **PASS** | `pytest tests/application/test_shared_mechanism_boundary.py -q`（AST + `rg`；双侧同变/恢复回基线） |
+| 真实数据 | **PASS** | `a0/`（固定样本 8 例 + 真实 rb、4 次真实换月）、`a2/`、`a3/`、`a4/` |
+| UI 复审 | **PASS，0 P0/P1** | `backend/data/acceptance/20261203/batch3-backtest/`（12 张截图 + `A5_REPORT.md`） |
+| reviewer | **PASS（只审本批 diff）** | 已知证据边界见下 |
+
+**A2b 去重边界与门禁**
+
+- 共享层：A1 `trading/application/roll_execution.py`；A2b `trading/application/builtin_semantics.py`。
+  经典 `BacktestEngine` 与 `BuiltinSignalRuntime` 改调共享层并删除复制定义，源码只保留一处。
+- 门禁：AST 断言两类的复制方法集合为空 + `rg` 仅共享模块命中 + 六域 D1-D6 逐位零差异
+  + 变异探针双侧同时生效；CODE/IR 不接入内置协调器（保留逐仓全平全开/事件价/事件时钟与 IR 自有语义）。
+- **reviewer 存疑（已知证据边界，接受并记录）**：A2b 六域 `before → after` 由证据目录外部比对
+  （`a2b/` 全量文件按 `diff_payload` 比较）；仓库内 `test_multiperiod_equivalence.py` 冻结的是
+  `business_digest` 摘要（`six_domain_sha256`），**只能防回退，不能单独证明每次重构前后零漂移**。
+  后续重跑须保留 before/after 全量文件，不得以摘要替代；若要求仓内自证零漂移，需另立可提交基线机制。
+
+**契约口径（本批收口）**
+
+- 新增并补入设计页 §5.3：`SCAN_SIGNAL_INTERVAL_INVALID` —— 信号周期不在允许集合/无法解析 → 422。
+- `signal<execution`（历史 422 口径已被 A2c 覆盖）：基础版曾为 422 `SCAN_EXECUTION_INTERVAL_INVALID`
+  fail-closed 且不实现 pending/排队/慢执行——仅作为基础版历史记录。**2026-12-04 方案 A 已实现**：
+  A2c pending + execution open 截断重确认已上线，A3 已移除 422，`signal<execution` 现为合法组合。
+- 旧 `interval`、旧响应形状、旧 `grid_scan`、旧前端控件/断言同批删除，无兼容层；候选线性、
+  稳定排序、可复现，0 成功 422、部分失败 200 + `partial=true`。
+
+**残余/非目标**
+
+- **基础版残余（历史）**：慢执行 pending/排队、异步扫描/任务化、扫描结果持久化、用户策略/IR 规则扫描
+  在基础版为非目标；**增量已实现受限慢执行 pending（A2c）**，异步/多 pending 排队/跨多根 TTL 仍非目标。
+- 真实数据基础版以 rb 为主；增量扩展到 rb/TA/MA（2025-09 单月），更长区间/换月样本仍为残余边界（§6.9）。
+- 信号周期按分钟升序规范化；如产品要求保留输入顺序，需同步修改设计页与 E12-3-02。
+- `current.md`/`backlog.md`/`product.md` 状态回写由 product 负责，不阻塞批次 4。
+
+**下一批交接（2026-12-04）**：下一批为**批次 4（保护单 R-08 + R-12 收口）**，可独立开会话执行；
+输入=批次 1 产物 + 本计划 §7；输出=批次 4 交付物 + 证据。批次 4 不得承接 F-116/F-117
+（已在批次 1 尾项闭环），也不得复用/扩改 R-09 dry-run validation 通道。
+
+**证据路径（基础版）**：`backend/data/acceptance/202612/batch3/{a0,a1,a2,a2b,a3,a4}/`（gitignored）；
+UI `backend/data/acceptance/20261203/batch3-backtest/`。
+
+### 6.9 A2c 增量完成记录与证据（DONE / PASS(SIM)，2026-12-04）
+
+**结论**：A2c 慢执行 pending/revalidation 已完成，A2c-E01～E10 全 PASS；A3 已移除
+`signal<execution` 422 并接入慢执行；A5 已增加慢执行提示与 `pending_stats` 展示。批次 3 整体记
+**DONE / PASS(SIM)**。**真实离线验收不是实盘、无 CTP**；无真实 CTP/实盘 T3，不宣称真实实盘验收。未 commit。
+
+| 证据项 | 结果 | 来源 |
+|---|---|---|
+| A2c 定向 pytest | **PASS，150 passed** | `backend/data/acceptance/202612/batch3/a2c/pytest.log` |
+| 快执行 A2b 零漂移 | **PASS，diffs=0** | `a2c/before_after_diff.txt` / `.json` |
+| 真实离线多品种 | **PASS，9/9 组合，created_total=1704** | `a2c/summary.json`、`a2c/pending_audit.jsonl` |
+| ruff / mypy | **PASS** | `a2c/ruff.log`、`a2c/mypy.log` |
+| 后端门禁 | **PASS，r0f 4102 passed** | 增量完成后门禁 |
+| 前端类型/全量单测 | **PASS，0 error + 103 files / 1083 tests** | `vue-tsc -b` / `vitest run` |
+| UI 复审（两视图/pending） | **PASS，0 P0/P1，残余 P2** | `backend/data/acceptance/20261204/batch3-backtest/` |
+| reviewer | **PASS（只审 A2c+A3 增量 diff，≤2 轮）** | 本批评审记录 |
+
+**A5 前端两视图（2026-12-04 增量）**
+
+- **扫描视图**：多信号周期 + 单执行周期；慢执行提示「会等下一根执行 bar 并按 open 重确认」
+  可见且不阻断提交；预检缺数据提示；结果两周期 + `pending_stats` + 失败列表。
+- **报告 meta 视图**：新报告执行/信号/换月三态；旧报告「不适用（历史任务未记录）」fallback；无未解释 `-`/`0`。
+- **UI P2**：真实 Chromium 复审 0 P0/P1，**残余 P2 记 NEXT-BATCH，不阻断本批、不在本批顺手修**。
+
+**真实离线数据**（rb/TA/MA，`a2c/summary.json`）
+
+- 区间 `2025-09-01`～`2025-09-30`，数据根 `backend/data/bars`，**全程离线、不接 CTP/SimNow/网络、不是实盘**。
+- `rb`/`TA`/`MA` × `1m→15m`/`5m→30m`/`15m→60m` = **9/9 成功**；`created_total=1704`；`blocked=[]`。
+- 46 条抽样审计覆盖 7 类状态（FILLED/SUPERSEDED/INVALIDATED/RISK_REJECTED/CANCELLED_REVERSE/EXPIRED/REJECTED）；
+  `confirmation_input_ts <= decision_bar_ts`、`fill_ts >= decision_bar_ts` 全通过。
+
+**已知边界（不冒充、不判代码失败）**
+
+1. **非实盘/无 CTP**：离线回测数据验收，按 PASS(SIM)。
+2. **`CANCELLED_ROLL` 真实样本缺失**：`cancelled_roll=0`（区间内无可触发换月 pending），
+   由固定样本 `test_roll_cancels_pending_before_confirmation` 覆盖，已在 `A2C_REPORT.md` 注明。
+3. **A2b 零漂移外部证据**：`a2b/` 目录外部比对（`diff_payload`）；仓内 `test_multiperiod_equivalence.py`
+   冻结 `business_digest` 摘要，只能防回退，不能单独证明每次重构前后零漂移（详见 §6.8）。
+4. **真实数据范围**：仅 2025-09 单月；更长区间/更多品种换月 pending 取消待扩展。
+
+**下一批**：仍为**批次 4（保护单 R-08 + R-12 收口）**，可独立开会话执行（只读 §1 + §7 + §4.9 交接）；
+不需要借用 A2c/A3 文件/通道，不承接 F-116/F-117。`current.md`/`backlog.md`/`product.md` 的状态回写
+由 product 负责，本计划不代改。
 
 ---
 
@@ -776,8 +1028,10 @@
 | 9 | 分页默认页大小 | **20**；可选 20/50/100；后端上限沿用 500 兼容 |
 | 10 | F-80-C 的 EXEMPT 由谁改文档？ | **product** 改 `current.md`/`backlog.md`/`product.md`；architect 只登记口径 |
 | 11 | 工作台 K 线抽屉默认周期？ | **已确认（2026-12-02，用户）：默认 60m**；可切 1m/3m/5m/15m/30m/60m/day；重新打开/切成交回到 60m **〔尾项更新 2026-12-02：改为详情↔抽屉共享、默认 `day`、含 `4h`、不重置；见 §4.10。原文保留为历史〕** |
+| 12 | R-11.9 是否接受只展示/降级？ | **已确认（2026-12-03，用户）：不接受**；路径 A 真双周期，执行周期真实参与成交；A0 对拍门已 PASS（2026-12-03），A1 放行门=A0 基线零漂移，不降级 |
+| 13 | 扫描执行周期允许集合/与信号周期关系 | **与信号周期同集合**（默认 `{1m,3m,5m,15m,30m,60m,4h,day}`，以实际数据为准）。**历史口径**：A0 曾实测 `signal<execution` 有成交回填/未来函数，基础版 A3 曾一律 422 `SCAN_EXECUTION_INTERVAL_INVALID`——**该口径已被 2026-12-04 方案 A/A2c 覆盖**；现 `signal<execution` 合法，由 pending + execution open 截断重确认实现（§6.9）。 |
 
-> 已确认项（含 #1/#8 与 R-09 dry-run 口径）不再重议；仅剩真正未确认项才在批次 0 停下等裁决，
+> 已确认项（含 #1/#8/#12 与 R-09 dry-run 口径）不再重议；仅剩真正未确认项才在批次 0 停下等裁决，
 > 不得在实现中自行选择并事后补文档。R-09 已确认：完整方向 dry-run、分层验收、PASS(SIM)、无真实 T3。
 
 ## 11. 残余风险
@@ -793,8 +1047,14 @@
    `rg` 检查 + reviewer 只审迁移 diff。
 6. **R-08 策略侧更新边界**：SDK 新能力可能被滥用更新他人/人工单；缓解：只允许自身实例 ARMED、审计、
    负路径测试；人工入口只读不变。
-7. **R-11.9 多周期扫描性能/复现**：候选线性执行可能变慢；缓解：固定排序/去重、必要上限、结果可复现测试；
-   若需并行优化，另立需求。
+7. **R-11.9 真双周期对拍/共享层/时序**：A0 已于 2026-12-03 PASS（固定样本 + 真实 rb、4 次换月，
+   零不可接受漂移），剩余最大风险是 A1 抽过头改变经典/CODE 结果、A2 时序/adj-raw 漂移；
+   缓解：A1 只抽机制不统一决策/锚/时点、A2 用 Protocol + 等价/手写样本、A1/A2 每批回放
+   A0 基线且**零漂移**；无法保证即停回 architect，不降级 B/C。
+   **（2026-12-04 已闭环：A1/A2a/A2b 均零漂移，A2b 去重门通过；A2c 慢执行已完成，见 §6.9。）**
+   历史：`signal<execution` 曾有成交回填/未来函数（A0 实测），基础版 A3 曾 422 fail-closed；
+   **该口径已被方案 A/A2c 覆盖**，现由 pending + execution open 截断重确认实现。另有候选线性扫描变慢；
+   缓解：固定排序/去重、上限、可复现测试；若需并行另立需求。
 8. **R-09 dry-run 完整方向的环境/代表性风险**：真实 bwrap 在 CI/容器可能不可用；多品种/多周期样例
    + fake broker 只能证明“可加载/可运行/意图合法/基本风控”，**不等价真实实盘**；缓解：分层验收
    （最小启动层 + 短样例模拟层），bwrap 不可用记 BLOCKED 且不降级父进程执行；验收口径固定 PASS(SIM)，

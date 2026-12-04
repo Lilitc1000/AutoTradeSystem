@@ -13,8 +13,9 @@ from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy import select
 
 from futures_trading.common.types import ZERO, Price, Quantity
-from futures_trading.trading.application import backtest_service, strategy_service
+from futures_trading.trading.application import backtest_service, scan_service, strategy_service
 from futures_trading.trading.application.dtos import Bar
+from futures_trading.trading.application.roll import RollBook
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import backtest
@@ -515,12 +516,24 @@ def _extend_calendar_to_2024(cache) -> None:
     trading_calendar.reset_cache()
 
 
+def _scan_request(**overrides: Any) -> backtest.ScanRequest:
+    """新扫描契约：多信号周期 + 单执行周期（不再带旧 interval）。"""
+    payload: dict[str, Any] = {
+        "symbols": ["rb"],
+        "signal_intervals": ["day"],
+        "execution_interval": "day",
+        "grid": {"fast_window": [5, 10]},
+    }
+    payload.update(overrides)
+    return backtest.ScanRequest(**payload)
+
+
 class TestScanPermissions:
     async def test_normal_user_scan_is_403(self) -> None:
         """F-60：权限拒绝必须是 403，不能把权限错误伪装成 422 参数错误。"""
         with pytest.raises(HTTPException) as exc:
             await backtest.create_scan(
-                backtest.ScanRequest(symbols=["rb"], grid={"fast_window": [5, 10]}),
+                _scan_request(),
                 _user(8301),
             )
         assert exc.value.status_code == 403
@@ -545,31 +558,38 @@ def _scan_bar(ts: datetime) -> Bar:
 
 
 class TestScanDateRange:
-    """B6.5：扫描与回测任务共用日期范围；同步执行，越界/逆序直接 422。"""
+    """B6.5/A3：扫描与回测任务共用日期范围；同步执行，越界/逆序直接 422。"""
 
     def _wire_scan(
         self, monkeypatch: pytest.MonkeyPatch, *, bars: list[Bar]
-    ) -> dict[str, list[Bar]]:
-        """替换行情与扫描引擎，捕获实际传入扫描的 bars。"""
-        monkeypatch.setattr(backtest_service, "list_symbols", lambda _interval: ["rb"])
-        monkeypatch.setattr(backtest_service, "get_instrument", lambda _symbol: object())
-        monkeypatch.setattr(backtest_service, "load_bars", lambda _symbol, _interval: bars)
-        captured: dict[str, list[Bar]] = {}
+    ) -> dict[str, Any]:
+        """替换行情与单候选执行，捕获实际传入扫描的数据/执行周期。"""
+        monkeypatch.setattr(scan_service, "load_bars", lambda _symbol, _interval: bars)
+        monkeypatch.setattr(scan_service, "get_instrument", lambda _symbol: object())
+        monkeypatch.setattr(
+            scan_service, "_load_scan_roll_book", lambda _start, _end: RollBook({})
+        )
+        captured: dict[str, Any] = {}
 
-        def _fake_scan(
-            config: Any,
-            bars_by_symbol: dict[str, list[Bar]],
-            instruments: dict[str, Any],
-            grid: dict[str, list[Any]],
-            *,
-            max_params: int,
-        ) -> list[Any]:
-            del config, instruments, grid
-            assert max_params == 2
-            captured["bars"] = bars_by_symbol["rb"]
-            return []
+        def _fake_execute(
+            plan: Any, data: Any, cost_model: Any, candidate: Any
+        ) -> dict[str, Any]:
+            del cost_model
+            captured["bars"] = data.execution_bars["rb"]
+            captured["execution_interval"] = plan.execution_interval
+            captured["candidate"] = candidate
+            return {
+                "candidate_index": candidate.candidate_index,
+                "signal_interval": candidate.signal_interval,
+                "execution_interval": plan.execution_interval,
+                "params": {key: str(value) for key, value in candidate.params.items()},
+                "total_return_pct": "1.0",
+                "max_drawdown_pct": "-1.0",
+                "sharpe": "0.5",
+                "round_trips": 1,
+            }
 
-        monkeypatch.setattr(backtest, "grid_scan", _fake_scan)
+        monkeypatch.setattr(scan_service, "_execute_candidate", _fake_execute)
 
         async def _fake_cost_model(_raw: dict[str, Any]):
             return legacy_cost_model()
@@ -585,12 +605,7 @@ class TestScanDateRange:
         bars = [_scan_bar(SCAN_START + timedelta(days=offset)) for offset in range(5)]
         captured = self._wire_scan(monkeypatch, bars=bars)
         result = await backtest.create_scan(
-            backtest.ScanRequest(
-                symbols=["rb"],
-                grid={"fast_window": [5, 10]},
-                start_date=date(2026, 1, 6),
-                end_date=date(2026, 1, 8),
-            ),
+            _scan_request(start_date=date(2026, 1, 6), end_date=date(2026, 1, 8)),
             _user(8301, "admin"),
         )
         assert [bar.ts.date() for bar in captured["bars"]] == [
@@ -599,7 +614,9 @@ class TestScanDateRange:
             date(2026, 1, 8),
         ]
         assert result["grid"] == {"fast_window": ["5", "10"]}
-        assert result["results"] == []
+        assert result["execution_interval"] == "day"
+        assert result["signal_intervals"] == ["day"]
+        assert len(result["results"]) == 2
 
     async def test_scan_without_dates_keeps_all_bars(
         self, monkeypatch: pytest.MonkeyPatch
@@ -607,10 +624,12 @@ class TestScanDateRange:
         bars = [_scan_bar(SCAN_START + timedelta(days=offset)) for offset in range(5)]
         captured = self._wire_scan(monkeypatch, bars=bars)
         await backtest.create_scan(
-            backtest.ScanRequest(symbols=["rb"], grid={"fast_window": [5, 10]}),
+            _scan_request(),
             _user(8301, "admin"),
         )
-        assert captured["bars"] == bars
+        assert [(bar.ts, bar.close) for bar in captured["bars"]] == [
+            (bar.ts, bar.close) for bar in bars
+        ]
 
     async def test_scan_start_after_end_is_422(
         self, monkeypatch: pytest.MonkeyPatch
@@ -618,12 +637,7 @@ class TestScanDateRange:
         self._wire_scan(monkeypatch, bars=[_scan_bar(SCAN_START)])
         with pytest.raises(HTTPException) as exc:
             await backtest.create_scan(
-                backtest.ScanRequest(
-                    symbols=["rb"],
-                    grid={"fast_window": [5, 10]},
-                    start_date=date(2026, 1, 10),
-                    end_date=date(2026, 1, 5),
-                ),
+                _scan_request(start_date=date(2026, 1, 10), end_date=date(2026, 1, 5)),
                 _user(8301, "admin"),
             )
         assert exc.value.status_code == 422
@@ -636,12 +650,7 @@ class TestScanDateRange:
         self._wire_scan(monkeypatch, bars=bars)
         with pytest.raises(HTTPException) as exc:
             await backtest.create_scan(
-                backtest.ScanRequest(
-                    symbols=["rb"],
-                    grid={"fast_window": [5, 10]},
-                    start_date=date(2026, 2, 1),
-                    end_date=date(2026, 2, 10),
-                ),
+                _scan_request(start_date=date(2026, 2, 1), end_date=date(2026, 2, 10)),
                 _user(8301, "admin"),
             )
         assert exc.value.status_code == 422
@@ -649,11 +658,66 @@ class TestScanDateRange:
 
     async def test_scan_invalid_date_format_is_pydantic_422(self) -> None:
         with pytest.raises(PydanticValidationError):
+            _scan_request(start_date="2026-13-01")
+
+    async def test_scan_legacy_interval_request_is_422(self) -> None:
+        """旧单值 interval 契约删除：extra=forbid 直接 Pydantic 422。"""
+        with pytest.raises(PydanticValidationError):
             backtest.ScanRequest(
                 symbols=["rb"],
+                interval="day",
                 grid={"fast_window": [5, 10]},
-                start_date="2026-13-01",
             )
+
+    async def test_scan_signal_slower_than_execution_is_allowed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A2c/A3：慢执行合法，不再在契约层 422。"""
+        captured = self._wire_scan(monkeypatch, bars=[_scan_bar(SCAN_START)])
+        slow_signal = Bar(
+            symbol="rb",
+            interval_minutes=15,
+            ts=SCAN_START - timedelta(minutes=15),
+            open=Price(Decimal("100")),
+            high=Price(Decimal("101")),
+            low=Price(Decimal("99")),
+            close=Price(Decimal("100")),
+            volume=Quantity(Decimal("10")),
+            open_interest=Quantity(ZERO),
+        )
+        monkeypatch.setattr(
+            scan_service,
+            "load_bars",
+            lambda _symbol, interval: [slow_signal] if interval == "15m" else [_scan_bar(SCAN_START)],
+        )
+        result = await backtest.create_scan(
+            _scan_request(signal_intervals=["15m"], execution_interval="day"),
+            _user(8301, "admin"),
+        )
+        assert captured["execution_interval"] == "day"
+        assert result["signal_intervals"] == ["15m"]
+        assert result["execution_interval"] == "day"
+        assert result["pending_stats"]["created"] == 0
+
+    async def test_scan_structure_error_precedes_cost_model(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """设计 §5.1：结构/周期预检先于成本模型构建。"""
+        called = False
+
+        async def _should_not_build(_raw: dict[str, Any]):
+            nonlocal called
+            called = True
+            raise AssertionError("非法请求不应构建成本模型")
+
+        monkeypatch.setattr(backtest, "build_job_cost_model", _should_not_build)
+        with pytest.raises(HTTPException) as exc:
+            await backtest.create_scan(
+                _scan_request(signal_intervals=["15m"], execution_interval="2h"),
+                _user(8301, "admin"),
+            )
+        assert exc.value.detail["code"] == "SCAN_EXECUTION_INTERVAL_INVALID"
+        assert called is False
 
 
 class TestCreateJobRuntimeGate:

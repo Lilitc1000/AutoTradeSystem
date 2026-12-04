@@ -26,6 +26,5 @@
 - 多周期：一个策略 = `STRATEGY_PLAN` + `Strategy IR`（多规则条件树/状态机）或 `CODE`；每周期独立指标/ATR；
   只用闭合 bar；同品种持仓归属开仓规则、平到 0 释放；默认不反手/不叠加/不接管外部持仓；执行 `next_open` 单根窗口、无 TTL。
   **B8-A～E 已实现；R-23.1～R-23.8 `VERIFIED_DONE`（R-23.2/R-23.3/R-23.4 按用户 2026-11-25 裁定以 PASS(SIM) 计）。**
-- 回测 R-11、结算 R-17 子项按证据逐条判定：**2026-11-15 已回写 R-11.1/2/4/6、R-17.1/17.2、P2-01 为 VERIFIED_DONE；B6 再回写 R-11.3/11.5、R-17.3；B6.5 再回写 R-11.7/11.8、R-02；B7 再回写 R-20/R-21/R-22/R-24 与 R-11.10**；
-  R-11.9/11.12、R-03 仍 PARTIAL；R-17.4/5/6 已 VD；**R-23.1～R-23.8 已 VD（R-23.2/R-23.3/R-23.4 按用户裁定 PASS(SIM)）；R-25 已 VD（前端 `e1108e2` + 真实浏览器 E2E 2 passed + Vitest）**（详见 `current.md §0.4`）。
-- 当前统计：**VD 118 / PARTIAL 7 / MISSING 0 / EXEMPT 1 / IU 0 / SUPERSEDED 4 / BLOCKED 0，合计 130**（2026-12-02 口径：R-26 交易工作台由 `MISSING` 升 `VERIFIED_DONE`（PASS(SIM)），MISSING 1→0、VD 117→118、缺口合计 8→7；PARTIAL 7 = R-01/03/08/09/11.9/11.12/R-12；R-23.1～R-23.8、R-25、R-26、F-80-E、S-11 均 VD；剩余 IU：无）。**F-116/F-117 已于 2026-12-02 R-26 批次 1 尾项 CLOSED（`kind` 服务端全量、OCO 跨页组可改价/半组 fail-closed），不计入需求缺口；统计不变。**
+- 回测 R-11、结算 R-17 子项按证据逐条判定：**R-11.1～11.10、R-11.12 已 VD，R-11.9 由批次 3（2026-12-04）升 VD，R-11 整项 `VERIFIED_DONE`；R-17 六个子项全 VD**；R-02/R-20/R-21/R-22/R-24/R-25/R-26 均已 VD（详见 `current.md §0.4`）。
+- 当前统计：**VD 123 / PARTIAL 2 / MISSING 0 / EXEMPT 1 / IU 0 / SUPERSEDED 4 / BLOCKED 0，合计 130**（2026-12-04 批次 3 口径：R-11.9/R-11.12 由 `PARTIAL` 升 `VERIFIED_DONE`（PASS(SIM)），VD 121→123、PARTIAL 4→2；剩余 PARTIAL = R-08/R-12（批次 4 承接）；R-23.1～R-23.8、R-25、R-26、F-80-E、S-11 均 VD；剩余 IU：无）。**F-116/F-117 已于 2026-12-02 R-26 批次 1 尾项 CLOSED，不计入需求缺口。**

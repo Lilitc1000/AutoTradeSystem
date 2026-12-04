@@ -174,7 +174,7 @@ def _seed(engine: BacktestEngine, quantity: str, price: str, contract: str = LAB
         price_type=PriceType.MARKET,
     )
     engine.broker.force_fill(order, order.quantity, Price(Decimal(price)), BASE)
-    engine._apply_fills([order])  # noqa: SLF001 - 测试需同步 instance 账本
+    engine._fills.apply_fills([order])  # noqa: SLF001 - 测试需同步 instance 账本
 
 
 class TestRollBookLookup:
@@ -482,7 +482,7 @@ class TestRollCostAndPnl:
         )
         engine.broker.force_fill(close_order, close_order.quantity, Price(Decimal("3010")), BASE)
         engine.broker.force_fill(open_order, open_order.quantity, Price(Decimal("3020")), BASE)
-        engine._apply_fills([open_order, close_order])  # noqa: SLF001
+        engine._fills.apply_fills([open_order, close_order])  # noqa: SLF001
 
         position = engine.instance.positions.get(LABEL)
         assert position is not None
@@ -524,7 +524,7 @@ class TestSingleContractInvariant:
             price_type=PriceType.MARKET,
         )
         engine.broker.force_fill(order, order.quantity, Price(Decimal("3000")), BASE)
-        engine._apply_fills([order])  # noqa: SLF001
+        engine._fills.apply_fills([order])  # noqa: SLF001
 
         assert "rb2605" not in engine.instance.positions
         assert [row["code"] for row in engine._risk_events] == ["CONTRACT_CONFLICT"]  # noqa: SLF001
@@ -574,7 +574,7 @@ class TestOppositeOpenFailsClosed:
             price_type=PriceType.MARKET,
         )
         engine.broker.force_fill(order, order.quantity, Price(Decimal("2900")), BASE)
-        engine._apply_fills([order])  # noqa: SLF001
+        engine._fills.apply_fills([order])  # noqa: SLF001
 
         key = (engine.instance.instance_id, LABEL)
         broker_position = engine.broker.positions[key]
@@ -977,10 +977,10 @@ class TestConditionalRollB6:
         engine = _engine(bars, roll_book=_book(*events))
         _seed(engine, "1", "3000")
         # 直接安装陈旧缓存：计数器已推进 4 个周期（lag=4 > 3）
-        engine._last_verdict[SYMBOL] = RollVerdict(  # noqa: SLF001
+        engine._verdicts._last[SYMBOL] = RollVerdict(  # noqa: SLF001
             "HOLD", Direction.LONG, DAY1, 0
         )
-        engine._verdict_seq[SYMBOL] = 4  # noqa: SLF001
+        engine._verdicts._seq[SYMBOL] = 4  # noqa: SLF001
         result = engine.run()
 
         row = result.roll_events[0]

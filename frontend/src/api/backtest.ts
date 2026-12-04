@@ -1,5 +1,5 @@
 /** 回测 API：任务/进度/报告/权益/分页成交。cookie 会话同源携带。
- *  参数扫描是同步长请求（整批网格在后端跑完才返回），显式豁免客户端超时；
+ *  参数扫描已迁入 `features/backtest/api.ts`（独立长请求 + 新契约）；
  *  其余请求走统一 15s 超时，避免页面永久 loading。 */
 
 import { apiFetch } from "./client";
@@ -171,12 +171,6 @@ export interface BacktestJobPayload {
   end_date?: string | null;
 }
 
-/** B6.5：扫描请求 = 单信号周期 + 结构化参数网格（最多 2 个参数）。
- *  后端扫描只用信号周期加载 bars，执行周期固定默认值且不参与扫描，因此不发送。 */
-export interface BacktestScanPayload extends Omit<BacktestJobPayload, "execution_interval"> {
-  grid: Record<string, number[]>;
-}
-
 /** B8-B：回测状态时间线（Parquet，与实盘事件同 schema）。 */
 export interface BacktestTimelineResponse {
   run_id: string;
@@ -197,19 +191,6 @@ export interface BacktestTimelineQuery {
 export interface EquityPoint {
   ts: string;
   equity: string;
-}
-
-export interface ScanResult {
-  params: Record<string, string>;
-  total_return_pct: string;
-  max_drawdown_pct: string;
-  sharpe: string;
-  round_trips: number;
-}
-
-export interface ScanResponse {
-  grid: Record<string, string[]>;
-  results: ScanResult[];
 }
 
 async function req<T>(
@@ -246,10 +227,6 @@ export const backtestApi = {
     return req<{ runs: BacktestRunSummary[] }>("GET", `/runs?${params.toString()}`);
   },
   create: (payload: BacktestJobPayload) => req<{ run_id: string; status: string }>("POST", "/jobs", payload),
-  /** 同步扫描可能持续数分钟；timeoutMs=null 由页面/后端任务生命周期兜底，
-   *  不能因 15s 客户端超时把仍在计算的任务误判为失败。 */
-  scan: (payload: BacktestScanPayload, signal?: AbortSignal) =>
-    req<ScanResponse>("POST", "/scan", payload, { signal, timeoutMs: null }),
   run: (runId: string) => req<BacktestRunSummary>("GET", `/runs/${encodeURIComponent(runId)}`),
   cancel: (runId: string) => req<{ run_id: string; status: string }>("POST", `/runs/${encodeURIComponent(runId)}/cancel`),
   /** W12-B1-C17：交易明细分页（limit 上限 500）。 */

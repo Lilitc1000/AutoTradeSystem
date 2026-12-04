@@ -55,7 +55,6 @@ import {
   type BacktestRunSummary,
   type BacktestTrade,
   type EquityPoint,
-  type ScanResult,
 } from "../api/backtest";
 import {
   marketApi,
@@ -64,7 +63,6 @@ import {
   type LiquidityMeta,
   type RetailGrade,
 } from "../api/market";
-import { ApiAbortError } from "../api/client";
 import { strategiesApi, type StrategyBrief, type StrategyDetail, type StrategyVersion } from "../api/strategies";
 import { usersApi, type UserView } from "../api/users";
 import { backtestStatusLabel } from "../lib/status_text";
@@ -84,12 +82,7 @@ import {
   validateParamValues,
   type ParamField,
 } from "../lib/paramsSchema";
-import {
-  BUILTIN_SCAN_PARAM_FIELDS,
-  buildScanPayload,
-  builtinScanParamDefaults,
-  type ScanGridRow,
-} from "../lib/backtest_scan";
+import { ScanModal, buildReportMeta, intervalLabelFromMinutes } from "../features/backtest";
 import { alignTradeTsToBar, locateTradeBar, tradeMarkerLabel } from "../lib/trade_markers";
 import { localReceiveTime } from "../lib/time_display";
 import { formatRunRange, validateDateRange } from "../lib/backtest_display";
@@ -229,37 +222,6 @@ const compareError = ref<string | null>(null);
 const compareReports = ref<{ run: BacktestRunSummary; report: BacktestReport | null }[]>([]);
 
 const scanOpen = ref(false);
-const scanLoading = ref(false);
-const scanError = ref<string | null>(null);
-const scanResults = ref<ScanResult[]>([]);
-const scanGrid = ref<Record<string, string[]>>({});
-/** 参数扫描在途请求：同步长计算可取消等待（U-07），不改变后端任务语义。 */
-let _scanController: AbortController | null = null;
-interface ScanFormState {
-  symbolKeys: string[];
-  /** R-11.9：本轮扫描只有单信号周期；多信号周期留 B8，不在前端伪装。
-   *  后端扫描不读执行周期，故表单不设该控件（避免假控件）。 */
-  signalInterval: string;
-  paramValues: Record<string, number | null>;
-  gridRows: ScanGridRow[];
-  capital: string;
-  riskPct: string;
-  stopMultiplier: string;
-  startDate: string | null;
-  endDate: string | null;
-}
-const scanForm = reactive<ScanFormState>({
-  symbolKeys: [],
-  signalInterval: "day",
-  paramValues: builtinScanParamDefaults(null),
-  gridRows: [{ key: "fast_window", values: "5, 10, 20" }],
-  capital: "1000000",
-  riskPct: "0.01",
-  stopMultiplier: "2",
-  startDate: null,
-  endDate: null,
-});
-const scanDateError = computed(() => validateDateRange(scanForm.startDate, scanForm.endDate));
 
 const equityDom = ref<HTMLDivElement | null>(null);
 let equityChart: echarts.ECharts | null = null;
@@ -274,17 +236,32 @@ function strategyLabel(item: BacktestRunSummary | null): string {
 
 const selectedMeta = computed(() => {
   const cfg = report.value?.config ?? {};
+  const rollAdjust = String(cfg.roll_adjust ?? "").trim();
   return {
     strategyName: String(cfg.strategy_name ?? cfg.strategy_type ?? "-"),
-    signalIntervals: (cfg.signal_intervals as string[] | undefined) ?? [],
-    executionInterval: String(cfg.execution_interval ?? "-"),
-    rollCount: Number(cfg.roll_count ?? 0),
+    reportMeta: buildReportMeta(cfg, {
+      isBuiltin: run.value?.strategy_id === "TREND_ATR",
+      intervalMinutes: run.value?.interval_minutes ?? null,
+    }),
     rollVerified: Number(cfg.roll_verified ?? 0),
     rollUnverified: Number(cfg.roll_unverified ?? 0),
     rollTqsdk: Number(cfg.roll_tqsdk ?? 0),
     rollMappingExceptions: Number(cfg.roll_mapping_exceptions ?? 0),
-    rollAdjust: String(cfg.roll_adjust ?? "-"),
+    rollAdjust: rollAdjust && rollAdjust !== "-" ? rollAdjust : "历史任务未记录",
   };
+});
+
+/** 页头副标题跟随当前报告真实执行周期；列表页不预判具体周期，避免与摘要冲突。 */
+const pageSubtitle = computed(() => {
+  if (!detailMode.value) return "用户策略多周期回测 · 多周期执行 · L7/L8 换月";
+  return `用户策略多周期回测 · 执行 ${selectedMeta.value.reportMeta.timeframe.executionText} · L7/L8 换月`;
+});
+
+/** 权益空态区分“尚未完成”和“已完成但未保存曲线”，不能对已完成任务说完成后显示。 */
+const equityEmptyText = computed(() => {
+  const status = run.value?.status;
+  if (status === "PENDING" || status === "RUNNING") return "任务完成后显示权益曲线";
+  return "该任务未保存权益曲线数据（历史任务或文件缺失）";
 });
 
 /* ---------------- 成本披露（Wave RC-C2 / W-RC-C15） ---------------- */
@@ -532,13 +509,6 @@ function offsetLabel(offset: string): string {
 
 function sideLabel(direction: string): string {
   return direction === "LONG" ? "多" : direction === "SHORT" ? "空" : direction;
-}
-
-function intervalFromMinutes(minutes: number): string {
-  if (minutes === 1440) return "day";
-  if (minutes === 240) return "4h";
-  if (minutes === 60) return "60m";
-  return `${minutes}m`;
 }
 
 /* ---------------- 选择 / 取消 ---------------- */
@@ -1037,139 +1007,23 @@ function exportTradesCsv() {
 function openScan() {
   // F-28：只对 admin 开放；普通用户不应看到入口（后端 POST /api/backtest/scan 仍以 403 兜底）。
   if (!isAdmin.value || !run.value || !isBuiltinRun.value) return;
-  const cfg = report.value?.config ?? {};
-  scanForm.symbolKeys = treeKeysFromSymbols(run.value.universe ?? []);
-  scanForm.signalInterval = intervalFromMinutes(run.value.interval_minutes);
-  scanForm.paramValues = builtinScanParamDefaults(cfg.params);
-  scanForm.gridRows = [{ key: "fast_window", values: "5, 10, 20" }];
-  scanForm.capital = String(cfg.initial_capital ?? "1000000");
-  scanForm.riskPct = String(cfg.risk_per_trade_pct ?? "0.01");
-  scanForm.stopMultiplier = String(cfg.stop_multiplier ?? "2");
-  scanForm.startDate = null;
-  scanForm.endDate = null;
-  scanResults.value = [];
-  scanGrid.value = {};
-  scanError.value = null;
   scanOpen.value = true;
   // 品种树复用市场 instruments；未加载时打开弹窗即拉取，避免空白选择器。
   if (instruments.value.length === 0 && !instrumentsLoading.value) void loadInstruments();
 }
 
-function selectAllScanSymbols() {
-  scanForm.symbolKeys = treeKeysFromSymbols(instruments.value.map((item) => item.symbol));
-}
-
-function clearScanSymbols() {
-  scanForm.symbolKeys = [];
-}
-
-function scanParamValue(key: string): number | null {
-  const value = scanForm.paramValues[key];
-  return value === undefined ? null : value;
-}
-
-function setScanParam(key: string, value: number | null) {
-  scanForm.paramValues = { ...scanForm.paramValues, [key]: value };
-}
-
-/** 参数名下拉排除其他行已选参数，避免出现重复网格。 */
-function scanGridKeyOptions(rowIndex: number): SelectOption[] {
-  const used = scanForm.gridRows
-    .filter((_, index) => index !== rowIndex)
-    .map((row) => row.key)
-    .filter(Boolean);
-  return BUILTIN_SCAN_PARAM_FIELDS.filter((field) => !used.includes(field.key)).map(
-    (field) => ({ label: field.label, value: field.key }),
-  );
-}
-
-function addScanGridRow() {
-  if (scanForm.gridRows.length >= 2) return;
-  const used = scanForm.gridRows.map((row) => row.key);
-  const next =
-    BUILTIN_SCAN_PARAM_FIELDS.find((field) => !used.includes(field.key)) ??
-    BUILTIN_SCAN_PARAM_FIELDS[0];
-  scanForm.gridRows = [...scanForm.gridRows, { key: next?.key ?? "", values: "" }];
-}
-
-function removeScanGridRow(index: number) {
-  scanForm.gridRows = scanForm.gridRows.filter((_, rowIndex) => rowIndex !== index);
-}
-
-function setScanGridKey(index: number, value: string | number | null) {
-  const row = scanForm.gridRows[index];
-  if (row) row.key = value === null ? "" : String(value);
-}
-
-function setScanGridValues(index: number, value: string) {
-  const row = scanForm.gridRows[index];
-  if (row) row.values = value;
-}
-
-function onScanStartDateChange(value: string | [string, string] | null) {
-  scanForm.startDate = Array.isArray(value) ? (value[0] ?? null) : value;
-}
-
-function onScanEndDateChange(value: string | [string, string] | null) {
-  scanForm.endDate = Array.isArray(value) ? (value[0] ?? null) : value;
-}
-
-async function submitScan() {
-  if (scanLoading.value) return;
-  scanError.value = null;
-  const built = buildScanPayload({
-    symbols: symbolsFromTreeKeys(scanForm.symbolKeys),
-    signalInterval: scanForm.signalInterval,
-    params: scanForm.paramValues,
-    gridRows: scanForm.gridRows,
-    capital: scanForm.capital,
-    riskPct: scanForm.riskPct,
-    stopMultiplier: scanForm.stopMultiplier,
-    startDate: scanForm.startDate,
-    endDate: scanForm.endDate,
-  });
-  if (built.error || !built.payload) {
-    scanError.value = built.error ?? "扫描参数无效";
-    return;
-  }
-  let controller: AbortController | null = null;
-  try {
-    scanLoading.value = true;
-    controller = new AbortController();
-    _scanController = controller;
-    const result = await backtestApi.scan(built.payload, controller.signal);
-    scanGrid.value = result.grid;
-    scanResults.value = result.results;
-    message.success(`扫描完成：${result.results.length} 组参数`);
-  } catch (e) {
-    if (e instanceof ApiAbortError) {
-      // 取消只停止前端等待：同步扫描可能仍在后端计算，结果不再回填本弹窗。
-      message.info("已取消等待参数扫描；后端可能仍在计算");
-    } else {
-      scanError.value = errorText(e, "参数扫描失败");
-    }
-  } finally {
-    if (_scanController === controller) {
-      _scanController = null;
-      scanLoading.value = false;
-    }
-  }
-}
-
-/** U-07：取消在途参数扫描（放弃等待，不改变提交/任务语义）。 */
-function cancelScan() {
-  _scanController?.abort();
-}
-
-/** 关闭弹窗时同步取消在途扫描，避免关闭后仍等长请求。 */
-function closeScan() {
-  cancelScan();
-  scanOpen.value = false;
-}
-
-function onScanShow(value: boolean) {
-  if (!value) cancelScan();
-}
+/** 扫描弹窗打开时的默认值：当前任务周期/参数/资金，缺失回落到内置默认。 */
+const scanDefaults = computed(() => {
+  const cfg = report.value?.config ?? {};
+  return {
+    symbols: run.value?.universe ?? [],
+    signalInterval: intervalLabelFromMinutes(run.value?.interval_minutes ?? null) ?? "day",
+    params: (cfg.params as Record<string, unknown> | undefined) ?? null,
+    capital: String(cfg.initial_capital ?? "1000000"),
+    riskPct: String(cfg.risk_per_trade_pct ?? "0.01"),
+    stopMultiplier: String(cfg.stop_multiplier ?? "2"),
+  };
+});
 
 /* ---------------- 新建回测 ---------------- */
 
@@ -1290,12 +1144,6 @@ const executionIntervalOptions = [
   { label: "1m", value: "1m" },
   { label: "3m", value: "3m" },
   { label: "5m", value: "5m" },
-];
-
-const builtinIntervalOptions = [
-  { label: "日线", value: "day" },
-  { label: "15m", value: "15m" },
-  { label: "1m", value: "1m" },
 ];
 
 async function loadStrategies() {
@@ -1550,7 +1398,6 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   if (pollTimer !== null) window.clearInterval(pollTimer);
-  cancelScan();
   window.removeEventListener("resize", resizeEquity);
   equityChart?.dispose();
   equityChart = null;
@@ -1572,7 +1419,7 @@ onBeforeUnmount(() => {
         </n-button>
         <div>
           <div class="page-title">{{ detailMode ? "回测详情" : "回测" }}</div>
-          <div class="page-sub">用户策略多周期回测 · 1m 执行 · L7/L8 换月</div>
+          <div class="page-sub">{{ pageSubtitle }}</div>
         </div>
       </div>
       <n-space :size="8" :wrap="false">
@@ -1738,15 +1585,30 @@ onBeforeUnmount(() => {
               </span>
               <n-tooltip trigger="hover" placement="top">
                 <template #trigger>
-                  <span class="summary-secondary num" data-testid="backtest-summary-rolls">换月 {{ selectedMeta.rollCount }}</span>
+                  <span class="summary-secondary num" data-testid="backtest-summary-rolls">换月 {{ selectedMeta.reportMeta.roll.shortText }}</span>
                 </template>
                 <div class="summary-tooltip">
                   <div>已验证 {{ selectedMeta.rollVerified }} · 未验证 {{ selectedMeta.rollUnverified }}</div>
                   <div>tqsdk 边界价 {{ selectedMeta.rollTqsdk }} · mapping 例外 {{ selectedMeta.rollMappingExceptions }}</div>
                   <div>复权方式 {{ selectedMeta.rollAdjust }}</div>
+                  <div>换月口径 {{ selectedMeta.reportMeta.roll.detailText }}</div>
                 </div>
               </n-tooltip>
             </div>
+          </div>
+
+          <!-- R-11.12：执行/信号/换月三态；历史缺失显示「不适用（历史任务未记录）」，不用 - 冒充。 -->
+          <div class="report-meta num" data-testid="backtest-report-meta">
+            <span data-testid="backtest-meta-execution">
+              执行周期 {{ selectedMeta.reportMeta.timeframe.executionText }}
+            </span>
+            <span data-testid="backtest-meta-signals">
+              信号周期 {{ selectedMeta.reportMeta.timeframe.signalIntervalsText }}
+            </span>
+            <span data-testid="backtest-meta-rolls" :title="selectedMeta.reportMeta.roll.detailText">
+              换月 {{ selectedMeta.reportMeta.roll.shortText }}
+            </span>
+            <span class="report-meta-note">{{ selectedMeta.reportMeta.roll.detailText }}</span>
           </div>
 
           <!-- W-RC-C15：成本折叠块；旧任务无 config.cost 时明确“旧成本口径/未记录”。 -->
@@ -1839,16 +1701,24 @@ onBeforeUnmount(() => {
             <div class="metric"><div class="metric-label">夏普</div><div class="metric-value num">{{ fmtNum(reportMetric('sharpe'), 3) }}</div></div>
             <div class="metric"><div class="metric-label">胜率</div><div class="metric-value num">{{ fmtNum(reportMetric('win_rate_pct')) }}%</div></div>
             <div class="metric"><div class="metric-label">交易</div><div class="metric-value num">{{ fmtNum(reportMetric('trade_count'), 0) }}</div></div>
-            <div class="metric"><div class="metric-label">换月</div><div class="metric-value num">{{ selectedMeta.rollCount }}</div></div>
+            <div class="metric">
+              <div class="metric-label">换月</div>
+              <div
+                class="metric-value num"
+                :class="{ 'metric-value-text': selectedMeta.reportMeta.roll.shortText.length > 6 }"
+              >
+                {{ selectedMeta.reportMeta.roll.shortText }}
+              </div>
+            </div>
           </div>
 
           <div class="chart-block">
             <div class="chart-head">
               <span class="section-label">权益曲线</span>
-              <span class="chart-note">执行周期 {{ selectedMeta.executionInterval }} · 信号周期 {{ selectedMeta.signalIntervals.join(" / ") || "-" }} · 换月 {{ selectedMeta.rollAdjust }}</span>
+              <span class="chart-note">执行周期 {{ selectedMeta.reportMeta.timeframe.executionText }} · 信号周期 {{ selectedMeta.reportMeta.timeframe.signalIntervalsText }} · 换月 {{ selectedMeta.reportMeta.roll.shortText }}</span>
             </div>
             <div v-if="equity.length" ref="equityDom" class="equity-dom" />
-            <n-empty v-else description="暂无权益数据（任务完成后显示）" class="chart-empty" />
+            <n-empty v-else :description="equityEmptyText" class="chart-empty" />
           </div>
 
           <n-tabs :value="detailTab" type="line" class="detail-tabs" @update:value="onTabChange">
@@ -2269,197 +2139,20 @@ onBeforeUnmount(() => {
       </n-spin>
     </n-modal>
 
-    <n-modal v-model:show="scanOpen" preset="card" title="参数扫描（内置策略）" style="width: 620px; max-width: 94vw" class="modal-card" data-testid="backtest-scan-modal" @update:show="onScanShow">
-      <n-alert v-if="scanError" type="error" :bordered="false" class="page-alert" data-testid="backtest-scan-error">{{ scanError }}</n-alert>
-      <n-form label-placement="top" size="small">
-        <n-form-item label="品种" required>
-          <div class="field-block">
-            <n-tree-select
-              v-model:value="scanForm.symbolKeys"
-              :options="instrumentTree"
-              :render-label="renderInstrumentLabel"
-              multiple
-              checkable
-              check-strategy="child"
-              default-expand-all
-              filterable
-              :loading="instrumentsLoading"
-              placeholder="按交易所门槛 / 散户可做分组选择品种"
-              data-testid="backtest-scan-instruments"
-              style="width: 100%"
-            />
-            <div class="scan-symbol-actions">
-              <n-space :size="6">
-                <n-button size="tiny" data-testid="backtest-scan-symbols-all" @click="selectAllScanSymbols">全选</n-button>
-                <n-button size="tiny" data-testid="backtest-scan-symbols-clear" @click="clearScanSymbols">清空</n-button>
-              </n-space>
-              <span class="field-hint">已选 {{ scanForm.symbolKeys.length }} 个；至少选择 1 个</span>
-            </div>
-            <div v-if="instrumentsError" class="field-error">
-              {{ instrumentsError }}
-              <n-button size="tiny" tertiary @click="loadInstruments">重试</n-button>
-            </div>
-            <n-alert
-              v-if="liquidityNotice"
-              type="warning"
-              :bordered="false"
-              closable
-              class="liquidity-notice"
-              data-testid="backtest-scan-liquidity-notice"
-            >
-              {{ liquidityNotice }}
-            </n-alert>
-          </div>
-        </n-form-item>
-        <n-form-item label="信号周期" required>
-          <div class="field-block">
-            <n-select
-              v-model:value="scanForm.signalInterval"
-              :options="builtinIntervalOptions"
-              data-testid="backtest-scan-signal-interval"
-            />
-            <div class="field-hint">本轮只支持单个信号周期；多周期扫描留待 B8。</div>
-          </div>
-        </n-form-item>
-        <n-form-item label="回测区间（可选）">
-          <div class="field-block">
-            <div class="date-range">
-              <n-date-picker
-                :formatted-value="scanForm.startDate"
-                type="date"
-                value-format="yyyy-MM-dd"
-                placeholder="开始日期"
-                clearable
-                style="width: 100%"
-                data-testid="backtest-scan-start-date"
-                @update:formatted-value="onScanStartDateChange"
-              />
-              <span class="date-sep">至</span>
-              <n-date-picker
-                :formatted-value="scanForm.endDate"
-                type="date"
-                value-format="yyyy-MM-dd"
-                placeholder="结束日期"
-                clearable
-                style="width: 100%"
-                data-testid="backtest-scan-end-date"
-                @update:formatted-value="onScanEndDateChange"
-              />
-            </div>
-            <div v-if="scanDateError" class="field-error" data-testid="backtest-scan-date-error">{{ scanDateError }}</div>
-            <div v-else class="field-hint">不填则扫描全部历史；按自然日含起止，格式 YYYY-MM-DD。</div>
-          </div>
-        </n-form-item>
-        <n-form-item label="基础参数（内置 TREND_ATR）">
-          <div class="field-block">
-            <div class="scan-param-grid">
-              <div v-for="field in BUILTIN_SCAN_PARAM_FIELDS" :key="field.key" class="scan-param-item">
-                <span class="scan-param-label">{{ field.label }}</span>
-                <n-input-number
-                  :value="scanParamValue(field.key)"
-                  :min="field.min"
-                  :step="1"
-                  :precision="0"
-                  style="width: 100%"
-                  :data-testid="`backtest-scan-param-${field.key}`"
-                  @update:value="(value: number | null) => setScanParam(field.key, value)"
-                />
-              </div>
-            </div>
-            <div class="field-hint">初值取自当前任务 config.params，缺失时用内置策略默认值。</div>
-          </div>
-        </n-form-item>
-        <n-form-item label="扫描网格（最多 2 个参数）">
-          <div class="field-block">
-            <div
-              v-for="(row, index) in scanForm.gridRows"
-              :key="index"
-              class="scan-grid-row"
-              data-testid="backtest-scan-grid-row"
-            >
-              <n-select
-                :value="row.key"
-                :options="scanGridKeyOptions(index)"
-                placeholder="参数名"
-                :data-testid="`backtest-scan-grid-key-${index}`"
-                @update:value="(value: string | number | null) => setScanGridKey(index, value)"
-              />
-              <n-input
-                :value="row.values"
-                placeholder="值列表，如 5, 10, 20"
-                :data-testid="`backtest-scan-grid-values-${index}`"
-                @update:value="(value: string) => setScanGridValues(index, value)"
-              />
-              <n-button
-                size="tiny"
-                quaternary
-                :disabled="scanForm.gridRows.length <= 1"
-                :data-testid="`backtest-scan-grid-remove-${index}`"
-                @click="removeScanGridRow(index)"
-              >
-                删除
-              </n-button>
-            </div>
-            <div class="scan-grid-actions">
-              <n-button
-                size="tiny"
-                :disabled="scanForm.gridRows.length >= 2"
-                data-testid="backtest-scan-grid-add"
-                @click="addScanGridRow"
-              >
-                + 添加参数
-              </n-button>
-              <span class="field-hint">值用逗号/空格分隔正整数；不接受 JSON 文本。</span>
-            </div>
-          </div>
-        </n-form-item>
-        <n-form-item label="初始资金 / 风险 / 止损">
-          <n-space>
-            <n-input v-model:value="scanForm.capital" style="width: 130px" data-testid="backtest-scan-capital" />
-            <n-input v-model:value="scanForm.riskPct" style="width: 100px" data-testid="backtest-scan-risk" />
-            <n-input v-model:value="scanForm.stopMultiplier" style="width: 100px" data-testid="backtest-scan-stop" />
-          </n-space>
-        </n-form-item>
-      </n-form>
-      <n-spin :show="scanLoading">
-        <div v-if="scanResults.length" class="scan-table">
-          <div class="scan-row scan-head">
-            <span>参数</span><span>总收益 %</span><span>最大回撤 %</span><span>夏普</span><span>交易</span>
-          </div>
-          <div v-for="(row, index) in scanResults" :key="index" class="scan-row num">
-            <span>{{ Object.entries(row.params).map(([k, v]) => `${k}=${v}`).join(" · ") }}</span>
-            <span :class="metricClass(row.total_return_pct)">{{ fmtNum(row.total_return_pct) }}</span>
-            <span class="text-down">{{ fmtNum(row.max_drawdown_pct) }}</span>
-            <span>{{ fmtNum(row.sharpe, 3) }}</span>
-            <span>{{ row.round_trips }}</span>
-          </div>
-        </div>
-        <div v-else-if="!scanLoading" class="scan-hint">填写网格后点击“开始扫描”；参数组合较多时会同步计算，请等待返回。</div>
-      </n-spin>
-      <template #footer>
-        <n-space justify="end">
-          <n-button size="small" data-testid="backtest-scan-close" @click="closeScan">关闭</n-button>
-          <n-button
-            v-if="scanLoading"
-            size="small"
-            type="error"
-            data-testid="backtest-scan-cancel"
-            @click="cancelScan"
-          >
-            取消扫描
-          </n-button>
-          <n-button
-            size="small"
-            type="primary"
-            :loading="scanLoading"
-            data-testid="backtest-scan-submit"
-            @click="submitScan"
-          >
-            开始扫描
-          </n-button>
-        </n-space>
-      </template>
-    </n-modal>
+    <ScanModal
+      v-model:show="scanOpen"
+      :default-symbols="scanDefaults.symbols"
+      :default-signal-interval="scanDefaults.signalInterval"
+      :default-params="scanDefaults.params"
+      :default-capital="scanDefaults.capital"
+      :default-risk-pct="scanDefaults.riskPct"
+      :default-stop-multiplier="scanDefaults.stopMultiplier"
+      :instruments="instruments"
+      :liquidity-meta="liquidityMeta"
+      :instruments-loading="instrumentsLoading"
+      :instruments-error="instrumentsError"
+      @retry-instruments="loadInstruments"
+    />
   </div>
 </template>
 
@@ -2503,9 +2196,12 @@ onBeforeUnmount(() => {
 .summary-range { font-size: 11px; color: var(--text-tertiary); white-space: nowrap; }
 .summary-secondary { font-size: 11px; color: var(--text-secondary); white-space: nowrap; cursor: default; }
 .summary-tooltip { font-size: 12px; line-height: 1.6; }
+.report-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin-top: 8px; padding: 0 2px; font-size: 11px; color: var(--text-secondary); }
+.report-meta-note { color: var(--text-tertiary); }
 .metric { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; min-width: 0; }
 .metric-label { font-size: 11px; color: var(--text-tertiary); }
 .metric-value { margin-top: 4px; font-size: 24px; font-weight: 600; white-space: nowrap; }
+.metric-value-text { font-size: 14px; line-height: 1.5; white-space: normal; }
 .chart-block { margin-top: 14px; }
 .chart-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .section-label { font-size: 12px; color: var(--text-secondary); }
@@ -2578,18 +2274,11 @@ onBeforeUnmount(() => {
 .instrument-label { display: inline-flex; align-items: center; gap: 6px; }
 .field-block { width: 100%; }
 .field-error { margin-top: 4px; font-size: 11px; color: var(--danger, #f0304a); display: flex; align-items: center; gap: 8px; }
-.scan-symbol-actions { display: flex; align-items: center; gap: 10px; margin-top: 6px; flex-wrap: wrap; }
-.scan-param-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.scan-param-label { display: block; margin-bottom: 4px; font-size: 11px; color: var(--text-tertiary); }
-.scan-grid-row { display: grid; grid-template-columns: 140px minmax(0, 1fr) auto; gap: 8px; align-items: center; margin-bottom: 6px; }
-.scan-grid-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .confirm-body p { margin: 0 0 8px; font-size: 13px; }
 .confirm-body .muted { color: var(--text-tertiary); font-size: 12px; }
-.compare-table, .scan-table { overflow-x: auto; }
-.compare-row, .scan-row { display: grid; gap: 8px; padding: 8px 4px; border-bottom: 1px solid var(--border); font-size: 12px; align-items: center; min-width: 620px; }
-.compare-head, .scan-head { color: var(--text-tertiary); font-size: 11px; }
-.scan-row { grid-template-columns: minmax(220px, 1.6fr) repeat(4, 1fr); }
-.scan-hint { padding: 18px 0; color: var(--text-tertiary); font-size: 12px; }
+.compare-table { overflow-x: auto; }
+.compare-row { display: grid; gap: 8px; padding: 8px 4px; border-bottom: 1px solid var(--border); font-size: 12px; align-items: center; min-width: 620px; }
+.compare-head { color: var(--text-tertiary); font-size: 11px; }
 @media (max-width: 1100px) { .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 900px) { .layout { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 760px) {

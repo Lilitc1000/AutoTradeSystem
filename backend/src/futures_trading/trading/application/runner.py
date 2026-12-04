@@ -17,6 +17,7 @@ from ..infrastructure.backtest.backtest_broker import BacktestBroker
 from ..infrastructure.backtest.engine import BacktestConfig, BacktestEngine, BacktestResult
 from ..infrastructure.backtest.market_data import BacktestMarketData
 from .metrics import InstanceMetrics, compute_instance_metrics
+from .report_meta import build_roll_meta, interval_label_from_minutes
 from .roll import normalize_contracts
 
 ENGINE_VERSION = "m4-a"
@@ -157,18 +158,15 @@ def run_backtest(
     )
     # 事件文件整体缺失与“该品种无事件”必须分流：前者是数据缺省，报告要
     # 显式标记 NO_ROLL_DATA；后者才是“不适用”（P1-3）。
-    roll_source_missing = (
-        config.roll_book is not None and not config.roll_book.source_present
+    # 三态推导与 CODE/IR 共用 ``report_meta.build_roll_meta``（R-11.12）。
+    roll_meta = build_roll_meta(
+        source_present=config.roll_book is None or config.roll_book.source_present,
+        has_symbols=has_roll_data,
+        event_count=roll_count,
+        executed_count=roll_executed,
     )
-    if roll_source_missing:
-        roll_status, roll_reason = "UNAVAILABLE", "NO_ROLL_DATA"
-    elif not has_roll_data:
-        roll_status, roll_reason = "NOT_APPLICABLE", "NO_EVENT_DATA"
-    elif roll_count == 0:
-        roll_status, roll_reason = "APPLIED", "NO_EVENT_IN_RANGE"
-    else:
-        roll_status, roll_reason = "APPLIED", ""
     period = _period_label(config, bars_by_symbol)
+    period_applicable = bool(period)
 
     return BacktestReport(
         run_id=run_id,
@@ -185,16 +183,20 @@ def run_backtest(
             "engine_version": ENGINE_VERSION,
             "period": period,
             "execution_interval": period,
-            "signal_intervals": [period],
+            "signal_intervals": [period] if period else [],
+            # R-11.12：周期无法从 interval_minutes 推导时显式标记不适用，
+            # 不用空值/`-`/0 冒充缺失（旧报告无该字段由前端标“历史未记录”）。
+            "execution_interval_applicable": period_applicable,
+            "signal_intervals_applicable": period_applicable,
             # 换月事件与实盘 roll_plans 同构（设计 §13）；事件 cost 来自
             # broker 实际手续费，roll_cost 是这些事件的合计（不含价差）。
             "roll_events": [dict(row) for row in result.roll_events],
-            "roll_count": roll_count,
-            "roll_executed_count": roll_executed,
+            "roll_count": roll_meta.count,
+            "roll_executed_count": roll_meta.executed_count,
             "roll_close_only_count": roll_close_only,
-            "roll_applicable": has_roll_data,
-            "roll_status": roll_status,
-            "roll_reason": roll_reason,
+            "roll_applicable": roll_meta.applicable,
+            "roll_status": roll_meta.status,
+            "roll_reason": roll_meta.reason,
             # basis 只记录（实际开新价 − 实际平旧价）；口径：主连回测含换月
             # 基差（basis）损益，不含额外价差成本项，roll_cost 仅两腿手续费。
             "roll_gap": str(roll_gap),
@@ -237,18 +239,13 @@ def run_backtest(
 
 
 def _period_label(config: BacktestConfig, bars_by_symbol: dict[str, list]) -> str:
-    """报告周期：优先任务 interval；旧调用方按 bars 的 interval_minutes 推导。"""
-    if config.interval:
-        return config.interval
+    """报告周期：优先由 bars 的 interval_minutes 推导（真实数据），无法推导回退任务 interval。"""
     for bars in bars_by_symbol.values():
         if bars:
-            minutes = int(bars[0].interval_minutes)
-            if minutes == 1440:
-                return "day"
-            if minutes % 60 == 0:
-                return f"{minutes // 60}h"
-            return f"{minutes}m"
-    return ""
+            label = interval_label_from_minutes(int(bars[0].interval_minutes))
+            if label:
+                return label
+    return config.interval or ""
 
 
 def _json_safe(value: object) -> object:

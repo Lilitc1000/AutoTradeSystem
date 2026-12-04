@@ -11,7 +11,7 @@ from decimal import Decimal
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 
 from ...common.errors import ValidationError
@@ -21,18 +21,21 @@ from ..application.backtest_service import (
     create_run,
     enqueue,
     fail_run,
-    load_inputs,
     read_progress,
     request_cancel,
 )
 from ..application.cost_profile_service import CostProfileError
+from ..application.scan_service import (
+    ScanRequestError,
+    execute_scan,
+    prepare_scan,
+)
 from ..application.strategy_service import get_strategy, record_audit
 from ..domain.strategy_contract import StrategyContractViolation
 from ..infrastructure.backtest.backtest_store import load_equity_curve
 from ..infrastructure.backtest.timeline_store import load_timeline
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import BacktestRun, BacktestTrade, WebUser
-from ..infrastructure.scanner import grid_scan
 from .auth import CurrentUser
 
 router = APIRouter(prefix="/api/backtest", tags=["backtest"])
@@ -56,10 +59,27 @@ class JobRequest(BaseModel):
     end_date: date | None = None
 
 
-class ScanRequest(JobRequest):
-    """参数扫描请求（仅内置趋势策略、最多 2 个参数；同步执行）。"""
+class ScanRequest(BaseModel):
+    """参数扫描请求（多信号周期 × 参数网格 × 单执行周期；同步执行）。
 
-    grid: dict[str, list[Any]] = Field(min_length=1)
+    独立于 ``JobRequest``：删除旧单值 ``interval``，``signal_intervals`` 与
+    ``execution_interval`` 必填；``extra="forbid"`` 让旧请求（带 ``interval``）
+    直接 422，不保留隐式兼容/双路径（INV-B3-11）。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    symbols: list[str] = Field(min_length=1)
+    signal_intervals: list[str] = Field(default_factory=list)
+    execution_interval: str | None = None
+    params: dict[str, Any] = Field(default_factory=dict)
+    grid: dict[str, list[Any]] = Field(default_factory=dict)
+    initial_capital: Decimal = Decimal("1000000")
+    risk_per_trade_pct: Decimal = Decimal("0.01")
+    stop_multiplier: Decimal = Decimal("2")
+    strategy_id: str | None = None
+    start_date: date | None = None
+    end_date: date | None = None
 
 
 def _is_admin(user: CurrentUser) -> bool:
@@ -170,40 +190,31 @@ async def create_job(req: JobRequest, user: CurrentUser) -> dict[str, object]:
 
 @router.post("/scan")
 async def create_scan(req: ScanRequest, user: CurrentUser) -> dict[str, Any]:
-    """参数扫描（同步，仅内置趋势策略、最多 2 个参数）。
+    """参数扫描（同步，仅内置趋势策略，多信号周期 × 参数网格 × 单执行周期）。
 
-    日期范围与回测任务共用语义（自然日含起止，空 = 全部历史）；同步执行，
-    区间内无数据/不足 2 根或起止逆序直接 422。
+    日期范围与回测任务共用语义（自然日含起止，空 = 全部历史）；候选线性
+    执行，单候选失败进 ``failures``，0 成功才 422。``execution_interval``
+    真实参与撮合；**``signal < execution`` 合法**，由 A2c pending 在下一根
+    execution bar open 用截断视图重确认后成交，不再返回 422。
     """
     if not _is_admin(user):
         raise HTTPException(status_code=403, detail="当前版本仅管理员可使用参数扫描")
     if req.strategy_id:
         raise HTTPException(status_code=422, detail="参数扫描暂只支持内置趋势策略")
+    raw = req.model_dump(mode="json")
     try:
-        spec = BacktestJobSpec.from_dict(req.model_dump(mode="json"))
-        spec.validate()
-        cost_model = await build_job_cost_model(req.model_dump(mode="json"))
-        config, bars, instruments = load_inputs(spec, cost_model)
-        results = grid_scan(config, bars, instruments, req.grid, max_params=2)
+        # 设计 §5.1 校验顺序：结构/参数/执行周期/候选/数据覆盖先于成本模型。
+        plan, data = prepare_scan(raw)
+        cost_model = await build_job_cost_model(raw)
+        return execute_scan(plan, data, cost_model)
+    except ScanRequestError as exc:
+        raise _error(exc.status_code, exc.code, exc.message, **exc.context) from exc
     except CostProfileError as exc:
         raise _error(exc.status_code, exc.code, exc.message, **exc.context) from exc
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return {
-        "grid": {k: [str(v) for v in vs] for k, vs in req.grid.items()},
-        "results": [
-            {
-                "params": {k: str(v) for k, v in r.params.items()},
-                "total_return_pct": r.total_return_pct,
-                "max_drawdown_pct": r.max_drawdown_pct,
-                "sharpe": r.sharpe,
-                "round_trips": r.round_trips,
-            }
-            for r in results
-        ],
-    }
 
 
 @router.get("/runs")

@@ -99,6 +99,9 @@ test("回测：创建 → 列表/报告/权益/K 线 → 对比/导出/参数扫
   await expect(page.getByText("权益曲线", { exact: true })).toBeVisible();
   await expect(page.getByText("交易明细", { exact: true })).toBeVisible();
   await expect(page.locator(".metric")).toHaveCount(6);
+  // R-11.12：内置报告由 interval_minutes 推导执行/信号周期，历史缺失不得显示 -。
+  await expect(page.getByTestId("backtest-meta-execution")).toContainText("day");
+  await expect(page.getByTestId("backtest-meta-signals")).toContainText("day");
   await expect(page.locator(".trade-row").first()).toBeVisible();
   await expect(page.locator("canvas").first()).toBeVisible();
 
@@ -129,13 +132,24 @@ test("回测：创建 → 列表/报告/权益/K 线 → 对比/导出/参数扫
   await expect(scanModal.getByTestId("backtest-scan-instruments")).toBeVisible();
   await expect(scanModal.getByTestId("backtest-scan-param-fast_window")).toBeVisible();
   await expect(scanModal.getByTestId("backtest-scan-grid-row")).toHaveCount(1);
-  // 执行周期不参与扫描，弹窗不得再出现该控件。
-  await expect(scanModal.getByTestId("backtest-scan-execution-interval")).toHaveCount(0);
+  // R-11.9：多信号周期（checkbox）+ 单执行周期都是真实控件，执行周期真实参与成交。
+  await expect(scanModal.getByTestId("backtest-scan-signal-intervals")).toBeVisible();
+  await expect(scanModal.getByTestId("backtest-scan-signal-day")).toBeVisible();
+  await expect(scanModal.getByTestId("backtest-scan-execution-interval")).toBeVisible();
   await expect(scanModal).toContainText("已选 1 个");
+  await expect(scanModal.getByTestId("backtest-scan-candidate-count")).toContainText("候选 3 组");
   // 网格收敛为 1 组（默认 5,10,20），缩短同步扫描时间；日期留空 = 全部历史。
   await scanModal.getByTestId("backtest-scan-grid-values-0").locator("input").fill("5");
+  const scanRequest = page.waitForRequest(
+    (request) => request.url().includes("/api/backtest/scan") && request.method() === "POST",
+  );
   await scanModal.getByRole("button", { name: "开始扫描" }).click();
+  const scanBody = (await scanRequest).postDataJSON() as Record<string, unknown>;
+  expect(scanBody.signal_intervals).toEqual(["day"]);
+  expect(scanBody.execution_interval).toBe("day");
+  expect(scanBody).not.toHaveProperty("interval");
   await expect(scanModal.locator(".scan-row").nth(1)).toBeVisible({ timeout: 30_000 });
+  await expect(scanModal.getByTestId("backtest-scan-result-row").first()).toContainText("day → day");
   await page.getByRole("button", { name: "关闭" }).click();
 
   await page.getByRole("button", { name: "新建回测" }).click();

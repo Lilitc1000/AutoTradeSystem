@@ -387,6 +387,10 @@ test.describe("S-09 回测列表 / 详情", () => {
     // 详情：指标卡 / 分页成交 / K 线买卖点
     await rows.filter({ hasText: "趋势策略A" }).click();
     await expect(page.locator(".metric")).toHaveCount(6, { timeout: 15_000 });
+    // R-11.12：周期真实值直接展示；旧报告缺适用性字段时换月次数带“历史未记录”标注，不用 - 冒充。
+    await expect(page.getByTestId("backtest-meta-execution")).toContainText("1m");
+    await expect(page.getByTestId("backtest-meta-signals")).toContainText("15m / 60m");
+    await expect(page.getByTestId("backtest-meta-rolls")).toContainText("0（历史任务未记录适用性）");
     await expect(page.getByText("权益曲线", { exact: true })).toBeVisible();
     await expect(page.locator(".n-tabs-tab").filter({ hasText: "交易明细" })).toBeVisible();
     await expect(page.getByTestId("backtest-trades-total")).toHaveText("共 2 笔");

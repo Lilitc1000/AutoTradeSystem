@@ -912,6 +912,11 @@ def _run_strategy_job(
                 for event in roll_book.events(symbol)
             ),
             **roll_book.stats(list(spec.symbols)),
+            # R-11.12：换月三态需要区分“事件文件缺失”和“该品种无事件”。
+            roll_source_present=roll_book.source_present,
+            roll_has_symbols=any(
+                roll_book.has_symbol(symbol) for symbol in spec.symbols
+            ),
         ),
         result=result,
         initial_capital=spec.initial_capital,
