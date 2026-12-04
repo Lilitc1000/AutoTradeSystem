@@ -909,6 +909,7 @@ async def test_gateway_empty_is_retryable_not_terminal(fetcher_db) -> None:
 
 async def test_gateway_previous_day_is_no_new_then_window_close_is_empty(
     fetcher_db,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """无交易日柜台返回上一交易日单：窗口内 PENDING(NO_NEW)，补拉结束 EMPTY。
 
@@ -942,6 +943,8 @@ async def test_gateway_previous_day_is_no_new_then_window_close_is_empty(
     assert row is not None and row.status == jobs.STATUS_PENDING
     assert row.last_error_code == jobs.ERROR_NO_NEW_SETTLEMENT
     assert "上一交易日" in (row.last_error_msg or "")
+    assert "结算单未生成，等待重试" in caplog.text
+    assert "结算单作业分类失败" not in caplog.text
     assert await _settlements(fetcher_db) == []
 
     result = await jobs.close_stale_windows(

@@ -693,13 +693,24 @@ class SettlementFetcher(ProcessBase):
                 error_msg=str(exc),
                 now=self._now(),
             )
-            self.logger.info(
-                "结算单作业分类失败 job=%s account=%s day=%s code=%s",
-                job.id,
-                job.account_id,
-                job.trading_day,
-                exc.code,
-            )
+            if exc.code == job_queue.ERROR_NO_NEW_SETTLEMENT:
+                # 柜台尚未生成新结算单是正常等待，不是失败；避免把 INFO 日志
+                # 伪装成异常，运维只对真正可重试/终态错误告警。
+                self.logger.info(
+                    "结算单未生成，等待重试 job=%s account=%s day=%s code=%s",
+                    job.id,
+                    job.account_id,
+                    job.trading_day,
+                    exc.code,
+                )
+            else:
+                self.logger.info(
+                    "结算单作业分类失败 job=%s account=%s day=%s code=%s",
+                    job.id,
+                    job.account_id,
+                    job.trading_day,
+                    exc.code,
+                )
             return
         except Exception as exc:  # noqa: BLE001 - DB/导入临时失败按 NETWORK 退避
             await job_queue.fail(
