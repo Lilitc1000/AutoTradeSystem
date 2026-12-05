@@ -38,6 +38,7 @@ from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import NoSuchTableError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..common.contract_key import contract_key
 from ..common.errors import ValidationError
 from ..common.instrument_registry import get_instrument, known_symbols
 from ..common.settings import settings
@@ -109,6 +110,7 @@ from ..trading.application.protective_order_service import (
     protective_order_statuses,
     protective_parent_remaining,
     rearm_protective,
+    sync_armed_protective_quantities,
 )
 from ..trading.application.reconcile_status import (
     PREFLIGHT_RETRY_SECONDS,
@@ -2420,23 +2422,23 @@ def _position_direction(payload: dict[str, Any]) -> str:
     return "SHORT" if raw in {"3", "SHORT", "SELL", "S"} else "LONG"
 
 
-def _broker_active_scopes(
+def _broker_scope_totals(
     rows: Iterable[Mapping[str, Any]],
-) -> set[tuple[str, str]]:
-    """成功柜台持仓快照 → 仍 >0 的 (contract, direction) scope 集合。
+) -> dict[tuple[str, str], Decimal]:
+    """成功柜台持仓快照 → ``(contract_key, direction) → 累计持仓``（含 0）。
 
     同一 (contract, direction) 的多行（今/昨仓或分笔持仓）按 ``Position``
-    累加；累计 0 不计入 active，交给保护单 sweep 撤销。查询失败不走此函数
-    （调用方只在拿到成功快照后调用），绝不把不可用当成 flat。
+    累加；查询失败不走此函数（调用方只在拿到成功快照后调用），绝不把不可用
+    当成 flat。金额口径只用于 B-020 缩量，不替代订单级保护量计算。
     """
     totals: dict[tuple[str, str], Decimal] = {}
     for raw in rows:
         position = broker_position(dict(raw))
         if not position.contract:
             continue
-        key = (position.contract, position.direction)
+        key = (contract_key(position.contract), position.direction)
         totals[key] = totals.get(key, ZERO) + position.quantity
-    return {key for key, total in totals.items() if total > ZERO}
+    return totals
 
 
 async def _instance_position(
@@ -3258,7 +3260,7 @@ class TradeGateway(ProcessBase):
             await _write_reconcile_status(report, account_id=account_id)
             # F-10-P1-C：单账号兼容路径同样以成功柜台快照 sweep 归零保护单。
             if account_id is not None:
-                await self._sweep_flat_protectives(
+                await self._converge_protectives(
                     account_id,
                     snapshot["positions"],
                     source=AUTO_CANCEL_SOURCE_RECONCILE_SNAPSHOT,
@@ -4799,10 +4801,11 @@ class TradeGateway(ProcessBase):
             # 重新激活（retained→active）/断线重连走 _resync_session →
             # _reconcile_session(from_resync=True)，同样会到这里 sweep，故不另设
             # retained 周期轮询入口。
-            await self._sweep_flat_protectives(
+            await self._converge_protectives(
                 session.account_id,
                 snapshot["positions"],
                 source=AUTO_CANCEL_SOURCE_RECONCILE_SNAPSHOT,
+                gateway_session=session,
             )
             # 日志节流只影响输出，不改 reconciled/阻断/Redis/DB：
             # - 成功：每账号每交易日只输出一次首轮汇总（失败恢复时再输出一次）；
@@ -5528,27 +5531,49 @@ class TradeGateway(ProcessBase):
             await self._note_snapshot_stale(account_id, f"redis_write: {exc}")
         # F-10-P1-C：快照成功（rows 已拿到）后统一 sweep 归零 scope 的 ARMED
         # 保护单；Redis 写失败不影响 DB 侧安全收敛。sweep 失败只告警。
-        await self._sweep_flat_protectives(
+        await self._converge_protectives(
             account_id,
             rows,
             source=AUTO_CANCEL_SOURCE_FILL_SNAPSHOT,
+            gateway_session=session,
         )
 
-    async def _sweep_flat_protectives(
+    async def _converge_protectives(
         self,
         account_id: int,
         rows: Iterable[Mapping[str, Any]],
         *,
         source: str,
+        gateway_session: GatewaySession | None = None,
     ) -> None:
         """按成功柜台快照收敛 ARMED 保护单（失败只告警，下一轮重试）。
 
         仅在调用方已拿到权威持仓快照后调用；会话未就绪/查询失败绝不进来，
-        因此不会把“查不到”误当 flat。
+        因此不会把“查不到”误当 flat。先 flat sweep（scope 归零 → CANCELLED），
+        再在**同一事务**内按剩余持仓缩量；顺序保证不会先缩后撤。
+
+        ``gateway_session`` 用于策略实例口径：实例持仓来自本地 trades 投影，
+        会话未完成 resync 时不可信，该策略组 deferred（不缩），下一轮再试。
+        单账号兼容路径没有会话对象，策略行同样按不可得处理。
         """
         snapshot_at = datetime.now(UTC)
+        snapshot_rows = list(rows)
+        scope_totals = _broker_scope_totals(snapshot_rows)
+        active_scopes = {
+            key for key, total in scope_totals.items() if total > ZERO
+        }
+
+        async def _resolve_instance_total(
+            instance_id: str, contract: str, direction: str
+        ) -> Decimal | None:
+            if gateway_session is None or not self._session_resynced(gateway_session):
+                return None
+            total, _today, _yesterday = await _instance_position(
+                instance_id, contract, direction
+            )
+            return Decimal(total)
+
         try:
-            active_scopes = _broker_active_scopes(rows)
             async with database.session() as session:
                 result = await cancel_flat_armed_protectives(
                     session,
@@ -5558,9 +5583,18 @@ class TradeGateway(ProcessBase):
                     now=snapshot_at,
                     snapshot_at=snapshot_at,
                 )
+                quantity_result = await sync_armed_protective_quantities(
+                    session,
+                    account_id=int(account_id),
+                    scope_totals=scope_totals,
+                    resolve_instance_total=_resolve_instance_total,
+                    source=source,
+                    now=snapshot_at,
+                    snapshot_at=snapshot_at,
+                )
         except Exception as exc:  # noqa: BLE001 - sweep 失败不得拖垮成交/对账/保护单
             self.logger.warning(
-                "账号 %s 柜台持仓归零保护单 sweep 失败（%s，下一轮重试）: %s",
+                "账号 %s 柜台持仓归零/数量收敛保护单 sweep 失败（%s，下一轮重试）: %s",
                 account_id,
                 source,
                 exc,
@@ -5568,6 +5602,8 @@ class TradeGateway(ProcessBase):
             return
         cancelled = result["cancelled"]
         skipped = result["skipped"]
+        updated = quantity_result["updated"]
+        deferred = quantity_result["deferred"]
         if cancelled:
             self.logger.info(
                 "账号 %s 柜台持仓归零撤销 ARMED 保护单（%s）：cancelled=%s skipped=%s",
@@ -5582,6 +5618,30 @@ class TradeGateway(ProcessBase):
                 account_id,
                 source,
                 [{"id": item["protective_id"], "reason": item["reason"]} for item in skipped],
+            )
+        if updated:
+            self.logger.info(
+                "账号 %s 部分持仓后保护单缩量（%s）：updated=%s",
+                account_id,
+                source,
+                [
+                    {
+                        "id": item["protective_id"],
+                        "before": item["before_quantity"],
+                        "after": item["after_quantity"],
+                    }
+                    for item in updated
+                ],
+            )
+        if deferred:
+            self.logger.warning(
+                "账号 %s 保护单数量收敛 deferred（%s）：%s",
+                account_id,
+                source,
+                [
+                    {"id": item["protective_id"], "reason": item.get("reason")}
+                    for item in deferred
+                ],
             )
 
     async def _cached_broker_account(self, account_id: int) -> dict[str, Any]:

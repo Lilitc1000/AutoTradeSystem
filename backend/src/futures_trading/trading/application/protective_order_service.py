@@ -15,11 +15,14 @@ W12-B（契约 §8.1.6 C07/C08/C09）在此补充：
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
-from collections.abc import Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from time import monotonic
 from typing import Any, TypedDict, cast
 from uuid import uuid4
 
@@ -76,6 +79,28 @@ AUTO_CANCEL_SOURCE_FILL_SNAPSHOT = "FILL_SNAPSHOT"
 AUTO_CANCEL_SOURCE_RECONCILE_SNAPSHOT = "RECONCILE_SNAPSHOT"
 AUTO_CANCEL_SKIP_ROLL_IN_PROGRESS = "ROLL_IN_PROGRESS"
 AUTO_CANCEL_SKIP_ROLL_ROW = "ROLL_ROW"
+# B-020：部分平仓后按权威持仓缩量 ARMED 保护单（只缩不增）。
+# 审计与 flat sweep 分开，便于追溯是“归零撤销”还是“剩余持仓缩量”。
+AUDIT_PROTECTIVE_QUANTITY_SYNC = "protective.quantity.sync"
+QUANTITY_SYNC_SKIP_FLAT = "FLAT"
+QUANTITY_SYNC_SKIP_OCO_NOT_ARMED = "OCO_GROUP_NOT_ARMED"
+QUANTITY_SYNC_SKIP_GROUP_BLOCKED = "GROUP_BLOCKED"
+# B-020 P1：新单/滞后快照宽限。刚创建的保护单（created_at）不得被同一轮
+# 旧持仓快照缩回；成交扩量（FillWriter 按累计成交量扩大）单独用 Redis 短期
+# 标记表达，**不再依赖 updated_at**——trailing/策略高频改价会持续刷新
+# updated_at，用它做宽限会导致部分平仓后的保护单长期不缩。
+QUANTITY_SYNC_SKIP_NEW_ORDER_GRACE = "NEW_ORDER_GRACE"
+QUANTITY_SYNC_DEFERRED_SCOPE_UNAVAILABLE = "SCOPE_QUANTITY_UNAVAILABLE"
+QUANTITY_SYNC_DEFERRED_SCOPE_INVALID = "SCOPE_QUANTITY_INVALID"
+QUANTITY_SYNC_DEFERRED_INSTANCE_UNAVAILABLE = "INSTANCE_QUANTITY_UNAVAILABLE"
+QUANTITY_SYNC_DEFERRED_INSTANCE_INVALID = "INSTANCE_QUANTITY_INVALID"
+QUANTITY_SYNC_DEFERRED_GROUP = "GROUP_DEFERRED"
+# 数量扩大标记读取失败（Redis 不可用）：该批行全部 deferred，宁可晚缩也不误缩。
+QUANTITY_SYNC_DEFERRED_MARKER_UNAVAILABLE = "QUANTITY_MARKER_UNAVAILABLE"
+# 同一 scope/原因 60s 内只写一条 RiskEvent，避免高频快照刷屏；写入失败不影响收敛。
+PROTECTIVE_QUANTITY_SYNC_RULE = "PROTECTIVE_QUANTITY_SYNC"
+PROTECTIVE_QUANTITY_SYNC_THROTTLE_SECONDS = 60.0
+PROTECTIVE_QUANTITY_SYNC_SEVERITY = "P2"
 # 触发前确认无持仓（trade_gateway._check_protectives）：不再 claim→execute→
 # REJECTED，而是把当前 ARMED 行直接 CANCELLED；只动当前行，不写 error。
 PROTECTIVE_CANCEL_NO_POSITION_REASON = "NO_POSITION_BEFORE_TRIGGER"
@@ -84,6 +109,13 @@ PROTECTIVE_CANCEL_NO_POSITION_REASON = "NO_POSITION_BEFORE_TRIGGER"
 # 晚于 now - MIN_AGE）的 ARMED 一律保持，等下一轮成功快照再判断；对所有
 # 来源一致，不按 instance_id 区分。
 PROTECTIVE_FLAT_SWEEP_MIN_AGE_SECONDS = 30.0
+# B-020 P1：成交扩量短期标记。FillWriter 按累计成交量扩大 ARMED 保护单后
+# 写 `{prefix}:protective:qty_expanded:<protective_id>`，覆盖“柜台持仓快照
+# 尚未反映新成交”的窗口；TTL = 平仓宽限 + 30s 余量。仅数量扩大时写，改价/
+# trailing/策略改价不写，避免高频更新把宽限无限续期。
+PROTECTIVE_QTY_EXPANDED_MARKER_TTL_SECONDS = PROTECTIVE_FLAT_SWEEP_MIN_AGE_SECONDS + 30.0
+# 标记读写不得拖慢成交/保护单主流程：短超时，异常只告警（限频）。
+PROTECTIVE_MARKER_REDIS_TIMEOUT_SECONDS = 0.5
 
 # R-08：策略侧更新自身 ARMED 保护单（内部程序入口）。拒绝证据写 risk_events，
 # 同一 (instance_id, reason_code, symbol, kind) 60s 内只写一条，避免每根 bar 刷屏；
@@ -1306,6 +1338,10 @@ async def _upsert_bracket(
         ).scalar_one_or_none()
         if existing is not None:
             if existing.status == "ARMED":
+                # B-020 P1：只有数量扩大（新成交按累计成交量扩保护量）才写
+                # 短期标记；改价/trailing 不扩大数量，不写，避免宽限被续期。
+                if kind_quantity > Decimal(existing.quantity):
+                    await _mark_quantity_expanded(existing.protective_id)
                 existing.quantity = kind_quantity
                 existing.updated_at = datetime.now(UTC)
             continue
@@ -1844,6 +1880,61 @@ async def protective_order_statuses(
         return await _resolve(session)
 
 
+def _normalized_scopes(
+    scopes: Iterable[tuple[str, str]] | None,
+) -> list[tuple[str, str]] | None:
+    """``(contract, direction)`` → ``(contract_key, direction)``；None 表示不过滤。"""
+    if scopes is None:
+        return None
+    return [(contract_key(contract), str(direction)) for contract, direction in scopes]
+
+
+def _scope_filter(items: list[tuple[str, str]]) -> Any:
+    """按已归一化 scope 生成 SQL 过滤条件（与 ``contract_key`` 同语义）。"""
+    return or_(
+        *[
+            and_(
+                func.lower(func.trim(ProtectiveOrder.contract)) == contract,
+                ProtectiveOrder.position_direction == direction,
+            )
+            for contract, direction in items
+        ]
+    )
+
+
+async def _roll_skip_index(
+    session: AsyncSession, account_id: int
+) -> tuple[set[str], dict[tuple[str, str], str]]:
+    """账号非终态换月计划索引：``(active_plan_ids, {(contract_key, direction): plan_id})``。
+
+    flat sweep 与数量收敛共用同一换月边界，避免两处各写一份而产生偏差。
+    """
+    active_plan_ids: set[str] = set()
+    roll_scopes: dict[tuple[str, str], str] = {}
+    plans = (
+        await session.execute(
+            select(
+                RollPlan.plan_id,
+                RollPlan.old_contract,
+                RollPlan.new_contract,
+                RollPlan.direction,
+            ).where(
+                RollPlan.account_id == account_id,
+                RollPlan.status.not_in(ROLL_PLAN_TERMINAL_STATUSES),
+            )
+        )
+    ).all()
+    for plan_id, old_contract, new_contract, direction in plans:
+        active_plan_ids.add(str(plan_id))
+        roll_scopes.setdefault(
+            (contract_key(old_contract), str(direction)), str(plan_id)
+        )
+        roll_scopes.setdefault(
+            (contract_key(new_contract), str(direction)), str(plan_id)
+        )
+    return active_plan_ids, roll_scopes
+
+
 async def cancel_flat_armed_protectives(
     session: AsyncSession,
     *,
@@ -1906,32 +1997,15 @@ async def cancel_flat_armed_protectives(
         (contract_key(contract), str(direction))
         for contract, direction in active_scopes
     }
-    # target_scopes 在 SELECT 阶段就按 scope 收窄（不在 Python 里对全账号行
-    # 二次过滤），FOR UPDATE 只锁目标行：人工平仓完成时不应锁住其它合约/方向。
-    # 合约匹配与 contract_key 同语义（strip + lower），direction 精确匹配。
-    scope_filter = None
-    if target_scopes is not None:
-        target_items = [
-            (contract_key(contract), str(direction))
-            for contract, direction in target_scopes
-        ]
-        if not target_items:
-            return {"cancelled": [], "skipped": []}
-        scope_filter = or_(
-            *[
-                and_(
-                    func.lower(func.trim(ProtectiveOrder.contract)) == contract,
-                    ProtectiveOrder.position_direction == direction,
-                )
-                for contract, direction in target_items
-            ]
-        )
+    target_items = _normalized_scopes(target_scopes)
+    if target_items is not None and not target_items:
+        return {"cancelled": [], "skipped": []}
     stmt = select(ProtectiveOrder).where(
         ProtectiveOrder.account_id == account_id,
         ProtectiveOrder.status == "ARMED",
     )
-    if scope_filter is not None:
-        stmt = stmt.where(scope_filter)
+    if target_items is not None:
+        stmt = stmt.where(_scope_filter(target_items))
     rows = list(
         (
             await session.execute(
@@ -1943,30 +2017,7 @@ async def cancel_flat_armed_protectives(
     )
     if not rows:
         return {"cancelled": [], "skipped": []}
-    # 非终态换月计划覆盖的 (contract_key, direction) → plan_id；命中不撤。
-    roll_scopes: dict[tuple[str, str], str] = {}
-    plans = (
-        await session.execute(
-            select(
-                RollPlan.plan_id,
-                RollPlan.old_contract,
-                RollPlan.new_contract,
-                RollPlan.direction,
-            ).where(
-                RollPlan.account_id == account_id,
-                RollPlan.status.not_in(ROLL_PLAN_TERMINAL_STATUSES),
-            )
-        )
-    ).all()
-    active_plan_ids: set[str] = set()
-    for plan_id, old_contract, new_contract, direction in plans:
-        active_plan_ids.add(str(plan_id))
-        roll_scopes.setdefault(
-            (contract_key(old_contract), str(direction)), str(plan_id)
-        )
-        roll_scopes.setdefault(
-            (contract_key(new_contract), str(direction)), str(plan_id)
-        )
+    active_plan_ids, roll_scopes = await _roll_skip_index(session, account_id)
 
     cancelled: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
@@ -1977,12 +2028,7 @@ async def cancel_flat_armed_protectives(
             continue
         # 新单宽限：旧 flat 快照可能早于新开仓保护单创建；created_at 缺失
         # fail-closed。新单静默保持（下一轮再判断），不计 skipped，避免误报换月。
-        created_at = row.created_at
-        if created_at is None:
-            continue
-        if created_at.tzinfo is None:
-            created_at = created_at.replace(tzinfo=UTC)
-        if created_at > cutoff:
+        if _protective_order_within_new_order_grace(row, cutoff):
             continue
         skip_reason = None
         roll_plan_id = None
@@ -2046,6 +2092,622 @@ async def cancel_flat_armed_protectives(
     if cancelled or skipped:
         await session.flush()
     return {"cancelled": cancelled, "skipped": skipped}
+
+
+@dataclass
+class _QuantitySyncLeg:
+    """数量收敛的单腿中间态（用于 OCO 组内统一取最小值）。"""
+
+    row: ProtectiveOrder
+    candidate: Decimal | None = None
+    scope_quantity: Decimal | None = None
+    skip: dict[str, Any] | None = None
+    deferred: dict[str, Any] | None = None
+
+
+def _protective_order_within_new_order_grace(
+    row: ProtectiveOrder, cutoff: datetime
+) -> bool:
+    """保护单是否处于新单宽限内（B-020 P1）。
+
+    只认 ``created_at``：``updated_at`` 会被 trailing/策略高频改价持续刷新，
+    若据此宽限，部分平仓后的保护单会被永久续期而不缩量。成交扩量改由
+    ``_mark_quantity_expanded`` 写短期 Redis 标记单独表达。``created_at``
+    缺失 fail-closed 视为在宽限内；naive 时间按 UTC 处理，与
+    ``cancel_flat_armed_protectives`` 的 ``created_at`` 判定一致。
+    """
+    created_at = row.created_at
+    if created_at is None:
+        return True
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=UTC)
+    return created_at > cutoff
+
+
+_MARKER_WARN_LAST: dict[str, float] = {}
+
+
+def _warn_marker_issue(action: str, exc: object) -> None:
+    """标记读写失败告警（进程内限频，避免每个成交/每轮 sweep 刷屏）。"""
+    now = monotonic()
+    if now - _MARKER_WARN_LAST.get(action, 0.0) < PROTECTIVE_QUANTITY_SYNC_THROTTLE_SECONDS:
+        return
+    _MARKER_WARN_LAST[action] = now
+    logger.warning(
+        "保护单数量扩大标记%s失败（%.0fs 内只告警一次）：%s",
+        action,
+        PROTECTIVE_QUANTITY_SYNC_THROTTLE_SECONDS,
+        exc,
+    )
+
+
+def _quantity_expanded_marker_key(protective_id: str) -> str:
+    return f"{settings.redis_key_prefix}:protective:qty_expanded:{protective_id}"
+
+
+def _marker_redis_client() -> Any:
+    """成交扩量标记专用短超时 Redis client（调用方负责 ``aclose``）。"""
+    import redis.asyncio as redis  # noqa: PLC0415 - 仅标记读写路径需要
+
+    return redis.from_url(
+        settings.redis_url,
+        decode_responses=True,
+        socket_connect_timeout=PROTECTIVE_MARKER_REDIS_TIMEOUT_SECONDS,
+        socket_timeout=PROTECTIVE_MARKER_REDIS_TIMEOUT_SECONDS,
+    )
+
+
+async def _mark_quantity_expanded(protective_id: str) -> None:
+    """成交扩量后写短期标记；失败只告警，绝不阻断成交/保护单主流程。"""
+    client = None
+    try:
+        client = _marker_redis_client()
+        await client.set(
+            _quantity_expanded_marker_key(protective_id),
+            "1",
+            ex=int(PROTECTIVE_QTY_EXPANDED_MARKER_TTL_SECONDS),
+        )
+    except Exception as exc:  # noqa: BLE001 - 标记失败不得阻断成交落库
+        _warn_marker_issue("写入", exc)
+    finally:
+        if client is not None:
+            with contextlib.suppress(Exception):
+                await client.aclose()
+
+
+async def _read_quantity_expanded_markers(
+    protective_ids: Iterable[str],
+) -> dict[str, bool] | None:
+    """批量读取成交扩量标记（``None`` = Redis 读取失败）。
+
+    缺失 key 视为无标记；读取失败返回 ``None``，调用方必须 fail-closed 跳过
+    缩量（不可把“读不到”当成“没扩量”误缩）。
+    """
+    ids = list(dict.fromkeys(protective_ids))
+    if not ids:
+        return {}
+    client = None
+    try:
+        client = _marker_redis_client()
+        values = await client.mget(
+            [_quantity_expanded_marker_key(pid) for pid in ids]
+        )
+    except Exception as exc:  # noqa: BLE001 - 读取失败由调用方 fail-closed
+        _warn_marker_issue("读取", exc)
+        return None
+    finally:
+        if client is not None:
+            with contextlib.suppress(Exception):
+                await client.aclose()
+    return {pid: bool(value) for pid, value in zip(ids, values, strict=True)}
+
+
+def _parse_authoritative_quantity(value: object) -> tuple[Decimal | None, str]:
+    """权威持仓量解析：``(quantity, state)``，state ∈ ok/flat/invalid。
+
+    只接受有限数；0 归 flat（由 flat sweep 撤销，缩量 helper 不写 0）；
+    负数/小数无法解释为持仓手数，归 invalid 并 fail-closed。
+    """
+    try:
+        quantity = Decimal(str(value))
+    except (ArithmeticError, ValueError, TypeError):
+        return None, "invalid"
+    if not quantity.is_finite():
+        return None, "invalid"
+    if quantity == ZERO:
+        return ZERO, "flat"
+    if quantity < ZERO or quantity != quantity.to_integral_value():
+        return None, "invalid"
+    return quantity, "ok"
+
+
+def _quantity_text(value: Decimal | None) -> str | None:
+    return format(Decimal(value).normalize(), "f") if value is not None else None
+
+
+async def _note_quantity_sync_deferred(
+    session: AsyncSession,
+    *,
+    account_id: int,
+    contract: str,
+    position_direction: str,
+    instance_id: str | None,
+    reason: str,
+    source: str | None,
+    snapshot_at: datetime | None,
+    protective_ids: list[str],
+) -> None:
+    """写数量收敛 deferred 风险事件（同账号/合约/方向/实例/原因 60s 节流）。
+
+    与 ``record_strategy_protective_update_rejection`` 一样，证据写入失败只告警，
+    绝不把调用方（成交落库/对账/保护单触发）拖垮。
+    """
+    scope_key = contract_key(contract)
+    detail = {
+        "account_id": account_id,
+        "contract": contract,
+        "contract_key": scope_key,
+        "position_direction": str(position_direction),
+        "instance_id": instance_id,
+        "reason": reason,
+        "source": source,
+        "snapshot_at": snapshot_at.isoformat() if snapshot_at is not None else None,
+        "protective_ids": protective_ids,
+    }
+    try:
+        since = datetime.now(UTC) - timedelta(
+            seconds=PROTECTIVE_QUANTITY_SYNC_THROTTLE_SECONDS
+        )
+        stmt = select(RiskEvent.id).where(
+            RiskEvent.rule == PROTECTIVE_QUANTITY_SYNC_RULE,
+            RiskEvent.created_at >= since,
+            RiskEvent.detail["account_id"].astext == str(account_id),
+            RiskEvent.detail["contract_key"].astext == scope_key,
+            RiskEvent.detail["position_direction"].astext == str(position_direction),
+            RiskEvent.detail["reason"].astext == reason,
+        )
+        if instance_id is None:
+            stmt = stmt.where(RiskEvent.instance_id.is_(None))
+        else:
+            stmt = stmt.where(RiskEvent.instance_id == str(instance_id))
+        if (await session.execute(stmt.limit(1))).first() is not None:
+            return
+        session.add(
+            RiskEvent(
+                rule=PROTECTIVE_QUANTITY_SYNC_RULE,
+                severity=PROTECTIVE_QUANTITY_SYNC_SEVERITY,
+                instance_id=instance_id,
+                detail=detail,
+            )
+        )
+    except Exception as exc:  # noqa: BLE001 - 证据写入失败不得拖垮持仓收敛调用方
+        logger.warning(
+            "保护单数量收敛 deferred RiskEvent 写入失败（account=%s contract=%s reason=%s）：%s",
+            account_id,
+            contract,
+            reason,
+            exc,
+        )
+
+
+async def sync_armed_protective_quantities(
+    session: AsyncSession,
+    *,
+    account_id: int,
+    scope_totals: Mapping[tuple[str, str], Decimal],
+    instance_totals: Mapping[tuple[str, str, str], Decimal] | None = None,
+    resolve_instance_total: Callable[
+        [str, str, str], Awaitable[Decimal | None]
+    ]
+    | None = None,
+    source: str | None,
+    now: datetime,
+    snapshot_at: datetime | None = None,
+    skip_all_roll_rows: bool = False,
+) -> dict[str, list[dict[str, Any]]]:
+    """按权威剩余持仓单调缩量 ARMED 保护单（B-020，调用方负责提交事务）。
+
+    ``scope_totals`` = 成功柜台快照解析出的 ``(contract, direction) → 累计持仓``
+    （含 0；0 由 flat sweep 撤销，本 helper 跳过）。手工单（``instance_id`` 空）
+    用 scope 口径；策略单（``instance_id`` 非空）只认实例持仓：
+
+    - 生产路径提供 ``resolve_instance_total`` 按需解析（异常/None → 该组 deferred）；
+    - ``instance_totals`` 仅供测试直接注入策略实例持仓（生产不传）；
+    - 两者都缺失 → 策略单 deferred，绝不用账号持仓替代实例持仓（INV-B020-03）。
+
+    行为边界：
+
+    - 只缩不增（``quantity = min(quantity, 持仓)``）；同值不写库、不写审计；
+    - 新单宽限：``created_at`` 晚于 ``now - PROTECTIVE_FLAT_SWEEP_MIN_AGE_SECONDS``
+      的 ARMED 行跳过（``NEW_ORDER_GRACE``），不写数量/审计/0；``created_at``
+      缺失 fail-closed 同样跳过。**不再用 ``updated_at``**（trailing/策略改价会持续刷新它）；
+    - 成交扩量标记：``_upsert_bracket``（经 ``upsert_bracket_from_fill``，含
+      resync 路径）数量扩大时写 ``{prefix}:protective:qty_expanded:<protective_id>``
+      （TTL = 宽限 + 余量），带标记的行按 ``NEW_ORDER_GRACE`` 跳过；标记不存在且
+      ``created_at`` 已超宽限 → 可缩。Redis 读取失败 → 本批全部 deferred
+      （``QUANTITY_MARKER_UNAVAILABLE``），宁可晚缩也不误缩；读写失败只告警/限频
+      风险事件，不阻断调用方；
+    - OCO 组存在非 ARMED 腿 → 整组跳过；组内取候选最小值，所有被缩腿同值；
+    - 零/负持仓：0 由 flat sweep 处理（本 helper 0 行写入），负数为非法 deferred；
+    - 非终态换月计划 scope 或任何 ``roll_plan_id`` 行跳过，与
+      ``cancel_flat_armed_protectives`` 同边界；``skip_all_roll_rows`` 仅供测试
+      复现人工路径边界（生产 sweep 不传）；
+    - 目标行 ``SELECT ... FOR UPDATE``，只写 ``quantity/updated_at``；
+    - 快照缺 scope/实例持仓不可得/非法量 → deferred + 限频 ``RiskEvent``，不猜不缩；
+    - 实际缩量逐行写 ``AuditLog(action="protective.quantity.sync")``。
+
+    返回 ``{"updated": [...], "skipped": [...], "deferred": [...]}``；所有 detail
+    都可供调用方汇总/测试断言，事务内已 flush。
+    """
+    account_id = int(account_id)
+    normalized_scope_totals: dict[tuple[str, str], Decimal] = {
+        (contract_key(contract), str(direction)): Decimal(str(quantity))
+        for (contract, direction), quantity in scope_totals.items()
+    }
+    normalized_instance_totals: dict[tuple[str, str, str], Decimal] | None = None
+    if instance_totals is not None:
+        normalized_instance_totals = {
+            (str(instance_id), contract_key(contract), str(direction)): Decimal(
+                str(quantity)
+            )
+            for (instance_id, contract, direction), quantity in instance_totals.items()
+        }
+    stmt = select(ProtectiveOrder).where(
+        ProtectiveOrder.account_id == account_id,
+        ProtectiveOrder.status == "ARMED",
+    )
+    rows = list(
+        (
+            await session.execute(
+                stmt.order_by(ProtectiveOrder.id).with_for_update()
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not rows:
+        return {"updated": [], "skipped": [], "deferred": []}
+
+    active_plan_ids, roll_scopes = await _roll_skip_index(session, account_id)
+    cutoff = now - timedelta(seconds=PROTECTIVE_FLAT_SWEEP_MIN_AGE_SECONDS)
+    # 批量读成交扩量标记；None = Redis 读取失败 → 整批 fail-closed 不缩。
+    markers = await _read_quantity_expanded_markers(
+        row.protective_id for row in rows
+    )
+    instance_cache: dict[tuple[str, str, str], object] = {}
+    legs: list[_QuantitySyncLeg] = []
+    for row in rows:
+        scope = (contract_key(row.contract), str(row.position_direction))
+        leg = _QuantitySyncLeg(row=row)
+        if markers is None:
+            leg.deferred = _quantity_sync_row_detail(
+                row,
+                account_id,
+                source=source,
+                snapshot_at=snapshot_at,
+                reason=QUANTITY_SYNC_DEFERRED_MARKER_UNAVAILABLE,
+            )
+            legs.append(leg)
+            continue
+        if markers.get(row.protective_id):
+            # 成交刚扩大了保护量，旧持仓快照可能尚未反映新成交；等标记过期后再缩。
+            leg.skip = _quantity_sync_row_detail(
+                row,
+                account_id,
+                source=source,
+                snapshot_at=snapshot_at,
+                reason=QUANTITY_SYNC_SKIP_NEW_ORDER_GRACE,
+            )
+            legs.append(leg)
+            continue
+        if _protective_order_within_new_order_grace(row, cutoff):
+            leg.skip = _quantity_sync_row_detail(
+                row,
+                account_id,
+                source=source,
+                snapshot_at=snapshot_at,
+                reason=QUANTITY_SYNC_SKIP_NEW_ORDER_GRACE,
+            )
+            legs.append(leg)
+            continue
+        if scope in roll_scopes:
+            leg.skip = _quantity_sync_row_detail(
+                row,
+                account_id,
+                source=source,
+                snapshot_at=snapshot_at,
+                reason=AUTO_CANCEL_SKIP_ROLL_IN_PROGRESS,
+                roll_plan_id=roll_scopes[scope],
+            )
+            legs.append(leg)
+            continue
+        if row.roll_plan_id is not None and (
+            skip_all_roll_rows or str(row.roll_plan_id) in active_plan_ids
+        ):
+            leg.skip = _quantity_sync_row_detail(
+                row,
+                account_id,
+                source=source,
+                snapshot_at=snapshot_at,
+                reason=AUTO_CANCEL_SKIP_ROLL_ROW,
+                roll_plan_id=str(row.roll_plan_id),
+            )
+            legs.append(leg)
+            continue
+
+        if row.instance_id:
+            key = (
+                str(row.instance_id),
+                contract_key(row.contract),
+                str(row.position_direction),
+            )
+            raw_total: object
+            if normalized_instance_totals is not None:
+                raw_total = normalized_instance_totals.get(key)
+            elif resolve_instance_total is not None:
+                if key not in instance_cache:
+                    try:
+                        resolved = await resolve_instance_total(
+                            str(row.instance_id),
+                            row.contract,
+                            str(row.position_direction),
+                        )
+                    except Exception as exc:  # noqa: BLE001 - 实例口径不可得即 fail-closed
+                        logger.warning(
+                            "保护单数量收敛实例持仓读取失败（instance=%s contract=%s）：%s",
+                            row.instance_id,
+                            row.contract,
+                            exc,
+                        )
+                        resolved = None
+                    instance_cache[key] = resolved
+                raw_total = instance_cache[key]
+            else:
+                raw_total = None
+            if raw_total is None:
+                leg.deferred = _quantity_sync_row_detail(
+                    row,
+                    account_id,
+                    source=source,
+                    snapshot_at=snapshot_at,
+                    reason=QUANTITY_SYNC_DEFERRED_INSTANCE_UNAVAILABLE,
+                )
+                legs.append(leg)
+                continue
+            quantity, state = _parse_authoritative_quantity(raw_total)
+            if state == "invalid":
+                leg.deferred = _quantity_sync_row_detail(
+                    row,
+                    account_id,
+                    source=source,
+                    snapshot_at=snapshot_at,
+                    reason=QUANTITY_SYNC_DEFERRED_INSTANCE_INVALID,
+                    scope_quantity=raw_total,
+                )
+                legs.append(leg)
+                continue
+            if state == "flat":
+                leg.skip = _quantity_sync_row_detail(
+                    row,
+                    account_id,
+                    source=source,
+                    snapshot_at=snapshot_at,
+                    reason=QUANTITY_SYNC_SKIP_FLAT,
+                    scope_quantity=ZERO,
+                )
+                legs.append(leg)
+                continue
+            leg.scope_quantity = quantity
+        else:
+            raw_total = normalized_scope_totals.get(scope)
+            if raw_total is None:
+                leg.deferred = _quantity_sync_row_detail(
+                    row,
+                    account_id,
+                    source=source,
+                    snapshot_at=snapshot_at,
+                    reason=QUANTITY_SYNC_DEFERRED_SCOPE_UNAVAILABLE,
+                )
+                legs.append(leg)
+                continue
+            quantity, state = _parse_authoritative_quantity(raw_total)
+            if state == "invalid":
+                leg.deferred = _quantity_sync_row_detail(
+                    row,
+                    account_id,
+                    source=source,
+                    snapshot_at=snapshot_at,
+                    reason=QUANTITY_SYNC_DEFERRED_SCOPE_INVALID,
+                    scope_quantity=raw_total,
+                )
+                legs.append(leg)
+                continue
+            if state == "flat":
+                leg.skip = _quantity_sync_row_detail(
+                    row,
+                    account_id,
+                    source=source,
+                    snapshot_at=snapshot_at,
+                    reason=QUANTITY_SYNC_SKIP_FLAT,
+                    scope_quantity=ZERO,
+                )
+                legs.append(leg)
+                continue
+            leg.scope_quantity = quantity
+        leg.candidate = min(Decimal(row.quantity), cast(Decimal, leg.scope_quantity))
+        legs.append(leg)
+
+    # OCO 组存在非 ARMED 腿时整组不缩，避免只缩一腿造成组内不一致。
+    oco_groups = {
+        str(leg.row.oco_group) for leg in legs if leg.row.oco_group
+    }
+    not_armed_groups: set[str] = set()
+    if oco_groups:
+        not_armed_rows = (
+            (
+                await session.execute(
+                    select(ProtectiveOrder.oco_group)
+                    .where(
+                        ProtectiveOrder.account_id == account_id,
+                        ProtectiveOrder.status != "ARMED",
+                        ProtectiveOrder.oco_group.in_(oco_groups),
+                    )
+                    .distinct()
+                )
+            )
+            .scalars()
+            .all()
+        )
+        not_armed_groups = {str(group) for group in not_armed_rows if group}
+
+    groups: dict[str, list[_QuantitySyncLeg]] = {}
+    for leg in legs:
+        group_name = leg.row.oco_group or f"row:{leg.row.id}"
+        groups.setdefault(group_name, []).append(leg)
+
+    updated: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    deferred: list[dict[str, Any]] = []
+    risk_keys: set[tuple[str, str, str | None, str]] = set()
+    for group_key, members in groups.items():
+        blocking_skip = next((leg.skip for leg in members if leg.skip), None)
+        if blocking_skip is not None:
+            for leg in members:
+                item = leg.skip or _quantity_sync_row_detail(
+                    leg.row,
+                    account_id,
+                    source=source,
+                    snapshot_at=snapshot_at,
+                    reason=QUANTITY_SYNC_SKIP_GROUP_BLOCKED,
+                    roll_plan_id=blocking_skip.get("roll_plan_id"),
+                )
+                skipped.append(item)
+            continue
+        if group_key in not_armed_groups:
+            for leg in members:
+                skipped.append(
+                    _quantity_sync_row_detail(
+                        leg.row,
+                        account_id,
+                        source=source,
+                        snapshot_at=snapshot_at,
+                        reason=QUANTITY_SYNC_SKIP_OCO_NOT_ARMED,
+                    )
+                )
+            continue
+        blocking_deferred = next(
+            (leg.deferred for leg in members if leg.deferred), None
+        )
+        if blocking_deferred is not None:
+            for leg in members:
+                item = leg.deferred or _quantity_sync_row_detail(
+                    leg.row,
+                    account_id,
+                    source=source,
+                    snapshot_at=snapshot_at,
+                    reason=QUANTITY_SYNC_DEFERRED_GROUP,
+                )
+                deferred.append(item)
+                reason = str(item["reason"])
+                risk_key = (
+                    contract_key(item["contract"]),
+                    str(item["position_direction"]),
+                    item.get("instance_id"),
+                    reason,
+                )
+                if risk_key in risk_keys:
+                    continue
+                risk_keys.add(risk_key)
+                await _note_quantity_sync_deferred(
+                    session,
+                    account_id=account_id,
+                    contract=str(item["contract"]),
+                    position_direction=str(item["position_direction"]),
+                    instance_id=item.get("instance_id"),
+                    reason=reason,
+                    source=source,
+                    snapshot_at=snapshot_at,
+                    protective_ids=[str(item["protective_id"])],
+                )
+            continue
+
+        group_candidate = min(
+            cast(Decimal, leg.candidate) for leg in members
+        )
+        for leg in members:
+            before = Decimal(leg.row.quantity)
+            if group_candidate >= before:
+                continue
+            leg.row.quantity = group_candidate
+            leg.row.updated_at = now
+            detail = _quantity_sync_row_detail(
+                leg.row,
+                account_id,
+                source=source,
+                snapshot_at=snapshot_at,
+                scope_quantity=leg.scope_quantity,
+                before_quantity=before,
+                after_quantity=group_candidate,
+            )
+            session.add(
+                AuditLog(
+                    action=AUDIT_PROTECTIVE_QUANTITY_SYNC,
+                    actor="trade_gateway",
+                    detail=detail,
+                )
+            )
+            updated.append(detail)
+    if updated or skipped or deferred:
+        await session.flush()
+    return {"updated": updated, "skipped": skipped, "deferred": deferred}
+
+
+def _quantity_sync_row_detail(
+    row: ProtectiveOrder,
+    account_id: int,
+    *,
+    source: str | None,
+    snapshot_at: datetime | None,
+    reason: str | None = None,
+    roll_plan_id: str | None = None,
+    scope_quantity: object | None = None,
+    before_quantity: Decimal | None = None,
+    after_quantity: Decimal | None = None,
+) -> dict[str, Any]:
+    """数量收敛 / 跳过 / deferred 的统一 detail 形状（审计与返回值共用）。"""
+    detail: dict[str, Any] = {
+        "protective_id": row.protective_id,
+        "account_id": account_id,
+        "contract": row.contract,
+        "position_direction": row.position_direction,
+        "instance_id": row.instance_id,
+        "kind": row.kind,
+        "oco_group": row.oco_group,
+        "before_quantity": _quantity_text(before_quantity),
+        "after_quantity": _quantity_text(after_quantity),
+        "scope_quantity": (
+            _quantity_text(
+                Decimal(str(scope_quantity))
+            )
+            if scope_quantity is not None
+            else None
+        ),
+        "source": source,
+        "snapshot_at": snapshot_at.isoformat() if snapshot_at is not None else None,
+        "deferred_reason": None,
+    }
+    if reason is not None:
+        detail["reason"] = reason
+        detail["deferred_reason"] = (
+            reason
+            if reason.startswith(
+                ("SCOPE_QUANTITY_", "INSTANCE_QUANTITY_", "QUANTITY_", "GROUP_DEFERRED")
+            )
+            else None
+        )
+    if roll_plan_id is not None:
+        detail["roll_plan_id"] = roll_plan_id
+    return detail
 
 
 # ---------------------------------------------------------------- 换月迁移（RC-G2）
@@ -2237,6 +2899,7 @@ __all__ = [
     "protective_parent_remaining",
     "rearm_protective",
     "record_strategy_protective_update_rejection",
+    "sync_armed_protective_quantities",
     "update_protective_order",
     "update_strategy_protective_order",
     "upsert_bracket_from_fill",

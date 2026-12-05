@@ -37,12 +37,13 @@
 | 层级 | 命令 | 用例数（collected） | 实测耗时 | 测量日期 |
 |---|---|---|---|---|
 | R0 | `test.sh r0` | 3757 | **11m19s（679s）** | 2026-11-25 |
-| R0f | `test.sh r0f` | 3660 | **4m22s（262s）** | 2026-11-25 |
+| R0f | `test.sh r0f` | 4313 | **7m39s（458.73s）** | 2026-12-06 |
 | MIG | `test.sh mig` | 95 | **6m51s（412s）** | 2026-11-25 |
 | R1a | `test.sh r1a` | 1483 | 3m28s（208s，G-06-C 前实测） | 2026-11-25 |
 | R1b | `test.sh r1b` | 1166 | 2m49s（169s） | 2026-11-25 |
 | R1c | `test.sh r1c` | 488 | **21s** | 2026-11-25 |
 
+- **基线会随用例增长漂移**：2026-12-06 B-020 实测 `r0f` **4313 passed / 0 failed / 0 error（458.73s）**，旧 3660（2026-11-25）已过期；R0 的 collected 数也随批次增长（旧 3757 仅历史基线）。判门禁以**本次日志 0 failed/0 error** 为准，不拿旧用例数对齐，也不为凑数字删/跳过测试。
 - **T1a 现实**：只有 `r1c` 落在 10–30s；`r1a`（3m28s）与 `r1b`（2m49s）高出 7–10 倍。
   实现者按受影响模块选组，**不要因为"目标 30s"去删测试或跳过组**。
 - **T2 口径**：`r0f` 每次门禁都跑；`mig` 仅当本批 diff 命中 `backend/migrations/**` 或
@@ -318,6 +319,7 @@ curl -s -c /tmp/ats_cookies.txt -X POST http://127.0.0.1:8000/api/auth/login \
 | 全量 E2E 门禁出现失败就直接判本批代码失败/或只跑定向就宣告通过 | 先按 diff/grep 判归属：批次未改 `frontend/src` 时可能是既有回归（如 `market_bar_source_screenshots` 期望 `TQ 回退` 与实际 `不完整`、`strategy_wizard_create` 涉及 dry-run 同模块）。**必须修复/更新期望后重跑全量取 0 failed**；不能用定向绿替代全量门禁，也不能把同模块改动（如 `strategy_dry_run.py`）说成“与本批无关”而不复核 | 2026-12-05 |
 | 混淆 `r0` 与 `r0f` 的发布门禁口径 | `r0` 含 `tests/persistence`/迁移（发布前一次），`r0f` 排除 persistence（实现期定向）；批次 4 用 `r0f`，批次 5 发布门禁用 `r0`。需要单独验迁移才 `test.sh mig`，不重复跑 | 2026-12-05 |
 | 真实数据漂移导致既有用例红，就删断言/放宽过门禁 | r0f 偶发 `rb` 多月份/换月 gap/三路对拍漂移是 `data/bars` 真实写入新合约所致，非本批代码失败；正确做法是修正口径（`roll.normalize_contracts` 同 ts 才 fail-closed、`abs(gap)`、动态 `last_event`）后重跑 **r0f 0 failed**，改测试口径需 reviewer 二审非“放宽断言” | 2026-12-05 |
+| 拿旧 `r0f` 用例数/耗时基线判断本批是否全绿 | 用例数随批次增长：2026-12-06 B-020 实测 **4313 passed / 458.73s**，旧的 3660/3757 已过期。判据是本次日志 **0 failed/0 error、无 warnings summary**，不是 collected 数对齐；基线表只在用例集变化 >10% 时重测更新 | 2026-12-06 |
 
 ## E2E 数据库授权
 

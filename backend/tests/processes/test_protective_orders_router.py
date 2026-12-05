@@ -558,6 +558,49 @@ class TestListContract:
             await router_module.list_all(b, account_id=ca)
         assert exc.value.status_code == 404
 
+    async def test_list_reads_back_quantity_after_sync(
+        self, router_db: Database
+    ) -> None:
+        """B-020：缩量后列表读回数据库中的新 quantity（无前端/契约变更）。"""
+        a, _b, ca, _cb = await _seed(router_db)
+        async with router_db.session() as session:
+            session.add(
+                ProtectiveOrder(
+                    protective_id="po-router-sync",
+                    owner_id=a.id,
+                    account_id=ca,
+                    contract="rb2701",
+                    symbol="rb",
+                    position_direction="LONG",
+                    kind="STOP_LOSS",
+                    trigger_price=Decimal("3000"),
+                    trigger_when="LTE",
+                    quantity=Decimal("3"),
+                    status="ARMED",
+                    created_by="manual",
+                    created_at=datetime(2026, 11, 9, tzinfo=UTC),
+                    updated_at=datetime(2026, 11, 9, tzinfo=UTC),
+                )
+            )
+        now = datetime.now(UTC)
+        async with router_db.session() as session:
+            await service.sync_armed_protective_quantities(
+                session,
+                account_id=ca,
+                scope_totals={("rb2701", "LONG"): Decimal("2")},
+                source=service.AUTO_CANCEL_SOURCE_FILL_SNAPSHOT,
+                now=now,
+                snapshot_at=now,
+            )
+
+        listed = await router_module.list_all(a, account_id=ca)
+        rows = {
+            item["protective_id"]: item
+            for item in listed["protective_orders"]
+        }
+        assert Decimal(rows["po-router-sync"]["quantity"]) == Decimal("2")
+        assert rows["po-router-sync"]["status"] == "ARMED"
+
     async def test_list_invalid_kind_is_422(self, router_db: Database) -> None:
         a, _b, _ca, _cb = await _seed(router_db)
         app = _app_with_user(a)

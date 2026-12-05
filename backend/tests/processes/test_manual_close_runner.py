@@ -31,6 +31,7 @@ from futures_trading.common.settings import settings
 from futures_trading.common.types import ZERO, Price, Quantity
 from futures_trading.trading.application import manual_close_runner as runner_module
 from futures_trading.trading.application import order_projection as order_projection_module
+from futures_trading.trading.application import protective_order_service as po_service
 from futures_trading.trading.application.dtos import OrderCommand, Tick
 from futures_trading.trading.application.manual_close_runner import (
     ManualCloseRunner,
@@ -1534,6 +1535,10 @@ async def _seed_protective(
     quantity: str = "2",
 ) -> str:
     async with db.session() as session:
+        # 默认早于数量收敛新单宽限，避免快照回调把刚种下的保护单当成新单跳过。
+        old = datetime.now(UTC) - timedelta(
+            seconds=po_service.PROTECTIVE_FLAT_SWEEP_MIN_AGE_SECONDS + 60
+        )
         row = ProtectiveOrder(
             protective_id=f"po-{uuid4().hex[:10]}",
             owner_id=owner_id,
@@ -1550,6 +1555,8 @@ async def _seed_protective(
             status=status,
             roll_plan_id=roll_plan_id,
             created_by="manual",
+            created_at=old,
+            updated_at=old,
         )
         session.add(row)
         await session.flush()
@@ -2136,3 +2143,75 @@ async def test_completion_uses_shared_flat_sweep_helper_with_task_scope(
     assert detail["protective_auto_cancel_count"] == 1
     assert detail["protective_auto_cancel_ids"] == [task_scope_id]
     assert detail["protective_auto_cancel_skipped"] == []
+
+
+async def test_partial_close_then_snapshot_callback_shrinks_protective(
+    runner_db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """人工部分平仓 remaining>0：任务完成不撤保护单，快照回调按剩余持仓缩量。"""
+    from futures_trading.processes import trade_gateway as tg_module
+    from futures_trading.processes.trade_gateway import TradeGateway
+    from futures_trading.trading.application import (
+        protective_order_service as po_service,
+    )
+
+    db = runner_db
+    account_id = await _seed_account(db)
+    owner_id = await _seed_owner(db)
+    protective_id = await _seed_protective(
+        db, account_id, owner_id, quantity="2"
+    )
+    task_pk, _task_id, _legs = await _make_task(
+        db, account_id, legs=[("CLOSE_YESTERDAY", "1")]
+    )
+    gateway_broker = FakeGateway()
+    executor = FakeExecutor(db, behavior="fill", gateway=gateway_broker)
+    runner_session = FakeSession(executor, gateway_broker)
+    monkeypatch.setattr(tg_module, "database", db)
+
+    async def _noop(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(tg_module, "_write_broker_positions", _noop)
+    trade_gateway = TradeGateway([], dry_run=True)
+    callback_accounts: list[int] = []
+
+    async def _on_filled(account: int) -> None:
+        callback_accounts.append(account)
+        await trade_gateway._refresh_position_snapshot(  # noqa: SLF001
+            account, {account: runner_session}
+        )
+
+    try:
+        assert (
+            await _runner(
+                {account_id: runner_session}, FakeClock(), on_filled=_on_filled
+            ).run_once()
+            == 1
+        )
+    finally:
+        trade_gateway._quote_redis.close()
+
+    task = await _load_task(db, task_pk)
+    assert task.status == "COMPLETED"
+    assert task.result_remaining is not None
+    assert Decimal(task.result_remaining) == Decimal("1")
+    assert callback_accounts == [account_id]
+    row = await _load_protective(db, protective_id)
+    assert row.status == "ARMED"
+    assert Decimal(row.quantity) == Decimal("1")
+    async with db.session() as session:
+        audits = (
+            await session.execute(
+                select(AuditLog)
+                .where(
+                    AuditLog.action
+                    == po_service.AUDIT_PROTECTIVE_QUANTITY_SYNC
+                )
+                .order_by(AuditLog.id)
+            )
+        ).scalars()
+        details = [dict(item.detail) for item in audits]
+    assert [item["protective_id"] for item in details] == [protective_id]
+    assert details[0]["before_quantity"] == "2"
+    assert details[0]["after_quantity"] == "1"
