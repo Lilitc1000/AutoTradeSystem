@@ -54,6 +54,17 @@ from futures_trading.trading.infrastructure.parquet_store import load_bars_df, s
 
 # 周期 → (秒数, interval 目录名)
 
+def _ensure_series_column(df: pd.DataFrame) -> pd.DataFrame:
+    """写盘前保证 series 列存在（旧文件合并后可能缺列）。
+
+    TQ 拉取行在 ``fetch_one`` 已写入 series=contract；这里只兜底整列存在，
+    不对既有新浪等其它来源的空 series 伪造值。
+    """
+    if "series" not in df.columns:
+        df["series"] = df["contract"] if "contract" in df.columns else None
+    return df
+
+
 def _alarm_handler(_signum, _frame):
     """单序列拉取超时（TQSDK 对异常品种会死等——强制中断跳过）。"""
     raise TimeoutError("kline fetch timeout")
@@ -215,6 +226,10 @@ def fetch_one(
 
             "contract": tq_symbol,  # 主力连续（数据源已完成换约，回测不再移仓）
 
+            # series = 实际价格来源序列；TQ 当前就是 KQ.m 主力连续标签，
+            # 与 contract 同值（TQ 导入不伪造具体合约）。
+            "series": tq_symbol,
+
         }
 
     )
@@ -349,6 +364,8 @@ def main() -> int:
                         # 否则两源在休市/稀疏时段的 bar 交错（contract 反复切换）
                         # 会被回测误判为频繁换约而触发无谓移仓。
                         df.loc[df["ts"] >= tq_start, "contract"] = _continuous_symbol(symbol)
+                        df.loc[df["ts"] >= tq_start, "series"] = _continuous_symbol(symbol)
+                _ensure_series_column(df)
                 save_bars(df, symbol, interval)
                 mode = "覆盖" if args.replace else "合并"
                 print(
@@ -390,6 +407,8 @@ def main() -> int:
                             .reset_index(drop=True)
                         )
                         df.loc[df["ts"] >= tq_start, "contract"] = _continuous_symbol(symbol)
+                        df.loc[df["ts"] >= tq_start, "series"] = _continuous_symbol(symbol)
+                _ensure_series_column(df)
                 save_bars(df, symbol, interval)
                 ok += 1
                 print(f"  [重试成功] {symbol} {interval} {len(df)} 根", flush=True)

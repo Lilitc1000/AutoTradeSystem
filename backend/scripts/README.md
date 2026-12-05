@@ -32,6 +32,7 @@
 | `lifecycle.py` | tick/1m 保留最近 N 天并清理 | `maintenance.py` 调用 |
 | `resolve_roll_fallbacks.py` | 用 tqsdk 合约报价兜底未验证换月事件 | 只处理 `verified=false` |
 | `validate_roll_events.py` | 换月事件校验 | — |
+| `audit_roll_alignment.py` | 只读审计换月事件与 1m bar 价格对齐（new/old/both/unknown/no_bar） | 输出 JSON+Markdown；不修改 Parquet；无 1m 的旧事件记 no_bar |
 | `verify_data.py` | OHLC/间隔/收盘覆盖/聚合一致性/跳变校验 | `maintenance.py` 调用；失败不阻断维护 |
 | `reconcile_intervals.py` | session bucket 派生 5m/15m/60m，TDX/TQ/重叠三段对账 + 差异分类 | 只读不写生产；默认报告落 `data/acceptance/20261116/reconcile-v2/`；`--days` 默认 30，`--compare-tq` 可选 |
 

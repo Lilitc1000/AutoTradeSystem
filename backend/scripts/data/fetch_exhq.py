@@ -201,6 +201,8 @@ def fetch_one(
     df["interval_minutes"] = 1440 if interval == "day" else 1
     # 写入侧统一小写（F-105/P2-12）：RB2701→rb2701、RBL8→rbl8；L8/L7 仍不是可交易真实合约。
     df["contract"] = normalize_contract_label(symbol + suffix)
+    # series（实际价格来源序列）= 本次拉取的 L8/L7 序列本身，与 contract 同值。
+    df["series"] = df["contract"]
     df = df.rename(columns={"trade": "volume", "position": "open_interest"})
     if interval == "day":
         # 日线不做 END→START 偏移：ExHq 日线的 datetime 是 15:00（收盘时刻），

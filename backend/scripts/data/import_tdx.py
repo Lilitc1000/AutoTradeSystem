@@ -263,7 +263,10 @@ def build_symbol(src: Path, symbol: str, interval: str, tdx_symbol: str) -> pd.D
     out["source"] = "tdx"  # CTP-B：TDX 生成行明确来源；旧 Parquet 缺列按 legacy 读
     if "open_interest" not in out.columns:
         out["open_interest"] = None
-    return out[BAR_COLUMNS].reset_index(drop=True)
+    # series（实际价格来源序列）：TDX 每行价格就来自它自己的 contract
+    # （L8/L9/L7 连续码或具体合约），因此 series=contract。
+    out["series"] = out["contract"]
+    return out.reindex(columns=BAR_COLUMNS).reset_index(drop=True)
 
 
 def norm_contract(value: str) -> str:
@@ -520,7 +523,9 @@ def build_symbol_anchored(
     out["interval_minutes"] = INTERVAL_MINUTES["1m"]
     out["open_interest"] = None  # TDX 分钟格式无持仓量字段
     out["source"] = "tdx"  # CTP-B：TDX 生成行明确来源；旧 Parquet 缺列按 legacy 读
-    return out[BAR_COLUMNS].reset_index(drop=True), stats
+    # series（实际价格来源序列）：TDX 每行价格来自其 contract（L8/L9/L7 或具体合约）。
+    out["series"] = out["contract"]
+    return out.reindex(columns=BAR_COLUMNS).reset_index(drop=True), stats
 
 
 def save_bars_atomic(df: pd.DataFrame, symbol: str, interval: str) -> Path:

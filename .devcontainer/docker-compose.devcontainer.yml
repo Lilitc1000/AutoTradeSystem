@@ -154,6 +154,37 @@ services:
       - "python3"
       - "src/futures_trading/processes/maintenance.py"
 
+  # 迟到 1m 派生修复 worker：只消费 Redis dirty 标记，在非交易窗口重建
+  # 派生周期；不连 DB/CTP，也不写 1m，只读共享 Parquet 数据目录。
+  repair_worker:
+    image: devcontainer-app:latest
+    logging: *default-logging
+    depends_on:
+      app:
+        condition: service_started
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    environment:
+      - TZ=Asia/Shanghai
+      - PYTHONPYCACHEPREFIX=/tmp/pycache
+      - PYTHONPATH=src
+      - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
+      - ATS_DERIVED_REPAIR_INTERVAL=${ATS_DERIVED_REPAIR_INTERVAL:-60}
+    working_dir: /workspace/backend
+    # 安全边界：只挂 backend 子目录，不挂仓库根。settings.py 会沿路径回溯到
+    # /workspace/.devcontainer/.env；挂仓库根会让 repair_worker 读到 JWT/
+    # 加密密钥/DB/CTP 等业务凭证。backend/src + backend/data 已足够。
+    volumes:
+      - ../backend:/workspace/backend:delegated
+    user: "1000:1000"
+    stop_grace_period: 120s
+    command:
+      - "python3"
+      - "src/futures_trading/processes/repair_worker.py"
+
   # Wave S3-B：结算单自动拉取（单实例 fetcher + DB 租约队列）。
   # 只做作业编排：active/retained 账号复用 trade_gateway 现有会话（G 通道），
   # 非 active/retained 才在非交易时段起短生命周期 td worker（D 通道）。

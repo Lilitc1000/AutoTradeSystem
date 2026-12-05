@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -228,6 +229,158 @@ def test_save_bars_rejects_invalid_source(
     frame["source"] = "mixed"
     with pytest.raises(ValueError, match="source"):
         parquet_store.save_bars(frame, "rb", "5m")
+
+
+def test_append_bars_writes_lowercase_contract_without_mutating_domain_bar(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Parquet 落盘统一小写；领域 Bar 本身仍可保留 registry 形式。"""
+    monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
+    bar = replace(_bar("2026-11-10T09:00:00", 3500), contract="RB2701")
+
+    assert parquet_store.append_bars([bar], "rb", "5m") == 1
+
+    rows = _read(tmp_path)
+    assert rows["contract"].tolist() == ["rb2701"]
+    assert bar.contract == "RB2701"
+
+
+def test_save_bars_normalizes_contract_but_keeps_null(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
+    frame = pd.DataFrame(
+        {
+            "ts": pd.to_datetime(["2026-11-10 09:00", "2026-11-10 09:05"]),
+            "contract": ["AP701", None],
+        }
+    )
+
+    parquet_store.save_bars(frame, "AP", "1m")
+
+    rows = pd.read_parquet(tmp_path / "bars" / "1m" / "AP.parquet")
+    assert rows["contract"].iloc[0] == "ap701"
+    assert pd.isna(rows["contract"].iloc[1])
+
+
+class TestBarSeries:
+    """series/contract 双字段：series=实际价格来源序列，contract=真实身份。"""
+
+    def test_legacy_file_without_series_is_readable(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """旧 Parquet 无 series 列：读取不报错，series 不作为读取前提。"""
+        monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
+        path = tmp_path / "bars" / "5m" / "rb.parquet"
+        path.parent.mkdir(parents=True)
+        pd.DataFrame(
+            {
+                "symbol": ["rb"],
+                "interval_minutes": [5],
+                "ts": pd.to_datetime(["2026-11-10 09:00"]),
+                "open": [3500.0],
+                "high": [3510.0],
+                "low": [3490.0],
+                "close": [3505.0],
+                "volume": [10.0],
+                "open_interest": [1000.0],
+                "contract": ["rb2701"],
+                "source": ["tq"],
+            }
+        ).to_parquet(path, index=False)
+
+        rows = parquet_store.load_bars_df("rb", "5m")
+        assert rows is not None
+        # 旧文件读取兼容：补空 series 列，不拿 contract 伪造
+        assert "series" in rows.columns
+        assert rows["series"].isna().all()
+        bars = parquet_store.load_bars("rb", "5m")
+        assert bars is not None
+        assert bars[0].contract == "rb2701"
+
+    def test_bars_to_df_sets_series_to_contract(self) -> None:
+        """Bar 没有 series 字段：新生成的 DataFrame 按 contract 填 series。"""
+        bar = replace(_bar("2026-11-10 09:00:00", 3500), contract="RB2701")
+        frame = parquet_store.bars_to_df([bar])
+        assert frame["series"].tolist() == ["rb2701"]
+        assert frame["contract"].tolist() == ["rb2701"]
+        # 领域 Bar 保持原值，不被改成小写
+        assert bar.contract == "RB2701"
+
+    def test_save_bars_keeps_series_and_does_not_fabricate(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """save_bars 保留显式 series；缺 series 时留空，且不改变 OHLCV/source。"""
+        monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
+        with_series = pd.DataFrame(
+            {
+                "ts": pd.to_datetime(["2026-11-10 09:00"]),
+                "open": [3500.0],
+                "high": [3510.0],
+                "low": [3490.0],
+                "close": [3505.0],
+                "volume": [10.0],
+                "open_interest": [1000.0],
+                "series": ["RB888"],
+                "contract": ["rb2701"],
+                "source": ["tq"],
+            }
+        )
+        parquet_store.save_bars(with_series, "rb", "5m")
+        rows = _read(tmp_path)
+        assert rows["series"].tolist() == ["rb888"]
+        assert rows["contract"].tolist() == ["rb2701"]
+        assert rows["source"].tolist() == ["tq"]
+
+        without_series = with_series.drop(columns=["series"])
+        parquet_store.save_bars(without_series, "rb", "5m")
+        rows = _read(tmp_path)
+        assert pd.isna(rows["series"].iloc[0])
+        # 不伪造：series 不等于 contract
+        assert rows["contract"].tolist() == ["rb2701"]
+        assert rows["open"].tolist() == [3500.0]
+        assert rows["source"].tolist() == ["tq"]
+
+    def test_append_bars_keeps_series_across_writes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """append/save 不丢 series：第二次追加后第一次的 series 仍在。"""
+        monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
+        parquet_store.append_bars([_bar("2026-11-10 09:00:00", 3500)], "rb", "5m")
+        parquet_store.append_bars([_bar("2026-11-10 09:05:00", 3505)], "rb", "5m")
+
+        rows = _read(tmp_path)
+        assert rows["series"].tolist() == ["rb2701", "rb2701"]
+
+    def test_append_into_legacy_file_leaves_old_rows_series_empty(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """旧文件无 series：append 后旧行 series 为空，新行按 contract 填。"""
+        monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
+        path = tmp_path / "bars" / "5m" / "rb.parquet"
+        path.parent.mkdir(parents=True)
+        pd.DataFrame(
+            {
+                "symbol": ["rb"],
+                "interval_minutes": [5],
+                "ts": pd.to_datetime(["2026-11-10 09:00"]),
+                "open": [3500.0],
+                "high": [3510.0],
+                "low": [3490.0],
+                "close": [3505.0],
+                "volume": [10.0],
+                "open_interest": [1000.0],
+                "contract": ["rb2610"],
+                "source": ["tq"],
+            }
+        ).to_parquet(path, index=False)
+
+        parquet_store.append_bars([_bar("2026-11-10 09:05:00", 3510)], "rb", "5m")
+
+        rows = _read(tmp_path)
+        assert pd.isna(rows["series"].iloc[0])
+        assert rows["series"].iloc[1] == "rb2701"
+        assert rows["contract"].tolist() == ["rb2610", "rb2701"]
 
 
 class TestPayloadToBar:

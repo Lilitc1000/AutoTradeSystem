@@ -20,10 +20,20 @@ from datetime import date, datetime
 from pathlib import Path
 
 from ...common.errors import ValidationError
+from ...common.trading_calendar import trading_day_of
 from ..application.dtos import Bar
 from ..domain.model.instrument import is_contract_of
 
 _CONTRACT_RE = re.compile(r"^[A-Za-z]+\d+$")
+
+
+def _target_day(day: date | datetime) -> date:
+    """datetime 按全项目唯一口径转交易日；date 原样保留。
+
+    夜盘 21:00 起的自然日属于下一交易日，直接用 ``day.date()`` 会映射到
+    旧合约（换月日夜盘尤其明显）。date 调用方已明确是交易日，不做转换。
+    """
+    return trading_day_of(day) if isinstance(day, datetime) else day
 
 
 class MainContractMap:
@@ -63,17 +73,29 @@ class MainContractMap:
         return bool(self._mapping.get(symbol))
 
     def contract_for(self, symbol: str, day: date | datetime) -> str | None:
-        """返回该交易日或之前最近一次主力合约。"""
+        """返回该交易日或之前最近一次主力合约。
+
+        datetime 输入先转交易日（夜盘归下一交易日）；无更早映射返回 None。
+        """
         rows = self._mapping.get(symbol)
         if not rows:
             return None
-        target = day.date() if isinstance(day, datetime) else day
+        target = _target_day(day)
         latest: str | None = None
         for roll_day, contract in rows.items():
             if roll_day > target:
                 break
             latest = contract
         return latest
+
+    def has_mapping(self, symbol: str, day: date | datetime) -> bool:
+        """该交易日是否有显式映射（严格覆盖，不向前后延伸）。
+
+        数据修复/启动 seed 需要在映射未覆盖的日期跳过而不是猜一个旧合约：
+        ``contract_for`` 的“最近一次”语义适合回测，但不适合区分“映射缺失”。
+        """
+        target = _target_day(day)
+        return target in self._mapping.get(symbol, {})
 
     def roll_days(self, symbol: str) -> list[date]:
         rows = self._mapping.get(symbol, {})

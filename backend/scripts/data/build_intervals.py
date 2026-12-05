@@ -22,6 +22,11 @@ open=首根 open、high=区间 max、low=区间 min、close=末根 close、volum
 合并口径（review S2）：默认保留既有官方分钟 K（同 ts 不从 1m 覆盖），
 1m 聚合只补既有数据没有的空白 ts；1m 缺根桶不得覆盖已有行。`--replace`
 才整文件按 1m 聚合重建（1m 时间约定修正后必须用）。
+
+`--replace-start YYYY-MM-DD`（或 ISO datetime）用于自动修复：只允许 1m
+聚合覆盖 `ts >= replace_start` 的既有派生行；早于该时刻的既有行原样保留，
+晚于该时刻但 1m 聚合没有的既有行也保留（不删除）。自动修复链路只使用
+`--replace-start`，禁止退化成本全量 `--replace`。
 """
 
 from __future__ import annotations
@@ -29,7 +34,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -130,8 +135,8 @@ def _aggregate_session(df1: pd.DataFrame, symbol: str, minutes: int) -> pd.DataF
     - 桶有效性：`bucket_final_at`（10:15 小节休息不是 60m 桶结束；午休/
       收盘/无夜盘时段整桶丢弃）；
     - 桶内口径与 `aggregate_bucket` 一致：open=首根、high/low 极值、
-      close=末根、volume 求和、open_interest=末根原值（不跳过 NaN）、
-      contract=末根非空值。
+       close=末根、volume 求和、open_interest=末根原值（不跳过 NaN）、
+       contract=末根非空值、series=末根原值（1m 无 series 时结果为空）。
     """
     d = df1.copy()
     d["ts"] = pd.to_datetime(d["ts"])
@@ -174,6 +179,10 @@ def _aggregate_session(df1: pd.DataFrame, symbol: str, minutes: int) -> pd.DataF
             .reindex(base.index)
             .to_numpy()
         )
+    # series 是实际价格来源序列：从桶内最后一根 1m 原样继承（不取非空值，
+    # 末根没有 series 时该桶即为空）；1m 文件没有 series 列时不生成该列。
+    if "series" in d.columns:
+        agg["series"] = tail["series"].to_numpy()
     # CTP-B：已知来源按 ctp > tq > tdx 传播（优先级与设计 §5.3 一致）。
     # legacy 只与“未知”合并（均按 legacy 处理），不参与 mixed 判定；只有
     # 同一桶同时出现 ctp 与 tq 才视为跨源，整桶剔除留 gap，不得生成 mixed
@@ -205,17 +214,17 @@ def _aggregate_session(df1: pd.DataFrame, symbol: str, minutes: int) -> pd.DataF
 def _attach_source_columns(
     df1: pd.DataFrame, agg: pd.DataFrame, minutes: int, symbol: str
 ) -> pd.DataFrame:
-    """把 1m 源行的 contract/open_interest（区间末值）挂到聚合结果上。
+    """把 1m 源行的 contract/open_interest/series（区间末值）挂到聚合结果上。
 
     F-104：只在 1m 聚合实际覆盖的 ts 上赋值。历史行（1m 未覆盖的 ts）的
-    contract/OI 由合并阶段原样保留，不能被整列 reindex 覆盖成 NaN 或连续码。
+    contract/OI/series 由合并阶段原样保留，不能被整列 reindex 覆盖成 NaN 或连续码。
     仅用于无 session 表的未知品种 fallback；已知品种由 `_aggregate_session` 直接输出。
     """
     if agg.empty:
         return agg
     work = df1.assign(ts=pd.to_datetime(df1["ts"])).sort_values("ts").set_index("ts")
     work["_source"] = _normalized_sources(work)
-    for column in ("contract", "open_interest"):
+    for column in ("contract", "open_interest", "series"):
         if column not in work.columns:
             continue
         # 不做 ffill：换月边界某桶全 NaN 时向前填充会用旧合约/旧 OI 冒充
@@ -261,7 +270,7 @@ def _check_no_nan_overwrite(
 ) -> None:
     """合并自检：before 中非空的列值不得在 after 中变成 NaN。
 
-    F-104：1m 聚合只能覆盖它实际覆盖的 ts；若历史行的 contract/OI 被清空，
+    F-104：1m 聚合只能覆盖它实际覆盖的 ts；若历史行的 contract/OI/series 被清空，
     说明覆盖逻辑回归——直接抛错阻止写盘（fail-closed），不要静默落 NaN。
     入参 DataFrame 的索引均为 ts。
     """
@@ -298,10 +307,77 @@ def _aggregate_intervals(df1: pd.DataFrame, symbol: str) -> dict[str, pd.DataFra
     return result
 
 
-def build_symbol(symbol: str, replace: bool = False) -> int:
+def _coerce_replace_start(
+    value: str | date | datetime | pd.Timestamp | None,
+) -> pd.Timestamp | None:
+    """把 --replace-start 参数规整为 Timestamp；非法值抛 ValueError。
+
+    支持日期（``YYYY-MM-DD``）、ISO datetime 以及测试传入的 date/datetime。
+    """
+    if value is None:
+        return None
+    if isinstance(value, pd.Timestamp):
+        return value
+    if isinstance(value, datetime):
+        return pd.Timestamp(value)
+    if isinstance(value, date):
+        return pd.Timestamp(datetime.combine(value, datetime.min.time()))
+    try:
+        return pd.Timestamp(datetime.fromisoformat(str(value).strip()))
+    except ValueError as exc:
+        raise ValueError(
+            f"--replace-start 非法（应为 YYYY-MM-DD 或 ISO datetime）：{value!r}"
+        ) from exc
+
+
+def _merge_existing(
+    existing: pd.DataFrame, agg_indexed: pd.DataFrame, replace_start: pd.Timestamp
+) -> pd.DataFrame:
+    """按 replace-start 合并：仅允许覆盖 ``ts >= replace_start`` 的既有行。
+
+    分两段处理，避免整文件覆盖删除健康历史：
+    - ``ts < replace_start``：既有行优先，1m 聚合只补空白 ts（与默认合并一致）；
+    - ``ts >= replace_start``：1m 聚合优先覆盖同 ts，聚合缺失的既有 ts 保留。
+    """
+    older = existing[existing.index < replace_start]
+    newer = existing[existing.index >= replace_start]
+    agg_older = agg_indexed[agg_indexed.index < replace_start]
+    agg_newer = agg_indexed[agg_indexed.index >= replace_start]
+
+    # 旧段：existing 优先（combine_first 以 existing 为基准），agg 只补空白 ts。
+    if older.empty:
+        merged_older = agg_older.copy()
+    else:
+        merged_older = older.combine_first(agg_older)
+        # combine_first 会用 agg 的 source 填充既有行上的 NaN；显式恢复旧行
+        # source，保证 replace_start 之前的历史行不被写成 tq/ctp。
+        merged_older.loc[older.index, "source"] = older["source"].to_numpy()
+        _check_no_nan_overwrite(
+            older, merged_older, ("contract", "open_interest", "series")
+        )
+
+    # 新段：agg 优先覆盖同 ts；agg 没有的 ts 用 existing 原样保留（不删除）。
+    merged_newer = agg_newer.combine_first(newer)
+    if merged_older.empty and merged_newer.empty:
+        return merged_older
+    if merged_older.empty:
+        return merged_newer.sort_index()
+    if merged_newer.empty:
+        return merged_older.sort_index()
+    return pd.concat([merged_older, merged_newer]).sort_index()
+
+
+def build_symbol(
+    symbol: str,
+    replace: bool = False,
+    replace_start: str | date | datetime | pd.Timestamp | None = None,
+) -> int:
     df1 = load_bars_df(symbol, "1m")
     if df1 is None or df1.empty:
         return 0
+    if replace and replace_start is not None:
+        raise ValueError("--replace 与 --replace-start 互斥")
+    start = _coerce_replace_start(replace_start)
     written = 0
     # 从 1m 直接聚合生成所有目标周期
     for interval, agg in _aggregate_intervals(df1, symbol).items():
@@ -310,6 +386,7 @@ def build_symbol(symbol: str, replace: bool = False) -> int:
         # S2（review P0）：默认合并 = 既有官方分钟 K 优先，1m 聚合只补
         # 既有数据没有的 ts。1m 缺根时聚合出的 open/high/low 已失真，绝不
         # 覆盖已有行；--replace 才按 1m 聚合整文件重建（1m 时间约定修正后）。
+        # --replace-start 只覆盖 start 之后的派生行，自动修复链路必须使用它。
         existing = None if replace else load_bars_df(symbol, interval)
         if existing is not None and not existing.empty:
             existing = existing.copy()
@@ -331,15 +408,29 @@ def build_symbol(symbol: str, replace: bool = False) -> int:
             agg_indexed = agg.set_index("ts")
             added = int((~agg_indexed.index.isin(existing.index)).sum())
             kept = int(existing.index.isin(agg_indexed.index).sum())
-            # existing 优先（combine_first 以 existing 为基准），agg 只补空白
-            # ts；既有行的 OHLCV/contract/OI/source 全部原样保留。
-            merged = existing.combine_first(agg_indexed)
-            # combine_first 会用 agg 的 source 填充既有行上的 NaN；显式恢复
-            # 既有行 source，保证旧行不被写成 tq/ctp。
-            merged.loc[existing.index, "source"] = existing_source.to_numpy()
-            _check_no_nan_overwrite(existing, merged, ("contract", "open_interest"))
+            if start is None:
+                # existing 优先（combine_first 以 existing 为基准），agg 只补空白
+                # ts；既有行的 OHLCV/contract/OI/source 全部原样保留。
+                merged = existing.combine_first(agg_indexed)
+                # combine_first 会用 agg 的 source 填充既有行上的 NaN；显式恢复
+                # 既有行 source，保证旧行不被写成 tq/ctp。
+                merged.loc[existing.index, "source"] = existing_source.to_numpy()
+                _check_no_nan_overwrite(
+                    existing, merged, ("contract", "open_interest", "series")
+                )
+            else:
+                merged = _merge_existing(existing, agg_indexed, start)
+                # replace-start 新段允许覆盖，但旧段仍必须通过 NaN 守卫。
+                _check_no_nan_overwrite(
+                    existing, merged, ("contract", "open_interest", "series")
+                )
             logger.info(
-                "%s %s：保留既有 %d 行，补充空白 %d 行", symbol, interval, kept, added
+                "%s %s：%s保留既有 %d 行，补充空白 %d 行",
+                symbol,
+                interval,
+                f"replace-start={start} " if start is not None else "",
+                kept,
+                added,
             )
             agg = merged.reset_index().sort_values("ts").reset_index(drop=True)
         else:
@@ -369,11 +460,26 @@ def main() -> int:
             "仅用于离线数据修复/重建，禁止纳入实时链路"
         ),
     )
+    parser.add_argument(
+        "--replace-start",
+        default=None,
+        metavar="DATE",
+        help=(
+            "只允许 1m 聚合覆盖该日期/时刻及之后的既有派生行（YYYY-MM-DD 或 "
+            "ISO datetime）；更早的行与聚合缺失的行原样保留。自动修复链路使用"
+        ),
+    )
     args = parser.parse_args()
+    if args.replace and args.replace_start:
+        parser.error("--replace 与 --replace-start 互斥，自动修复请只用 --replace-start")
+    try:
+        replace_start = _coerce_replace_start(args.replace_start)
+    except ValueError as exc:
+        parser.error(str(exc))
     symbols = [s for s in args.symbols.split(",") if s] or known_symbols()
     total = 0
     for sym in symbols:
-        n = build_symbol(sym, replace=args.replace)
+        n = build_symbol(sym, replace=args.replace, replace_start=replace_start)
         total += n
         if n:
             print(f"  {sym}: 生成 {n} 个周期", flush=True)

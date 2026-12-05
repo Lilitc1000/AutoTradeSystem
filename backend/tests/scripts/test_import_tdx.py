@@ -59,6 +59,8 @@ class TestBuildSymbolContract:
         assert "rb2701" in contracts
         assert "RB2701" not in contracts
         assert set(df["source"]) == {"tdx"}
+        # series=contract：每行价格来源即其合约/连续码
+        assert set(df["series"]) == contracts
 
     def test_continuous_contract_lowercased_but_keeps_l_marker(self, tdx_src: Path) -> None:
         df = import_tdx.build_symbol(tdx_src, "rb", "1m", "rb")
@@ -273,6 +275,8 @@ class TestBuildSymbolAnchoredTradingDay:
         assert dawn["contract"] == "rb2701"
         assert dawn["close"] == 3050
         assert set(out["source"]) == {"tdx"}
+        # series 跟随逐行 contract（day 锚定按天选合约）
+        assert list(out["series"]) == list(out["contract"])
 
     def test_night_and_dawn_bars_follow_trading_day_pick_on_roll(self, tmp_path: Path) -> None:
         """换月日：夜盘/凌晨 bar 的 contract 必须与当天锚定 pick 一致。"""

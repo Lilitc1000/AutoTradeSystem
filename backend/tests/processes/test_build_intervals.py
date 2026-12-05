@@ -233,6 +233,75 @@ class TestBuildIntervalsMerge:
         # 整文件替换：1m 未覆盖的既有行不保留
         assert pd.Timestamp("2026-10-22 09:05") not in out.index
 
+    def test_replace_start_only_covers_rows_on_or_after_start(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """replace-start：旧行原样保留，start 后同 ts 被覆盖，缺失 ts 不删除。"""
+        df1 = _bars(
+            [
+                ("2026-10-20 09:00", 3410.0, "rb2701", 600.0),
+                ("2026-10-20 09:01", 3411.0, "rb2701", 601.0),
+                ("2026-10-20 09:02", 3412.0, "rb2701", 602.0),
+                ("2026-10-20 09:03", 3413.0, "rb2701", 603.0),
+                ("2026-10-20 09:04", 3414.0, "rb2701", 604.0),
+                ("2026-10-22 09:00", 3500.0, "rb2701", 1000.0),
+                ("2026-10-22 09:01", 3501.0, "rb2701", 1001.0),
+                ("2026-10-22 09:02", 3502.0, "rb2701", 1002.0),
+                ("2026-10-22 09:03", 3503.0, "rb2701", 1003.0),
+                ("2026-10-22 09:04", 3504.0, "rb2701", 1004.0),
+            ]
+        )
+        existing = _bars(
+            [
+                ("2026-10-20 09:00", 3400.0, "rb2610", 500.0),
+                ("2026-10-22 09:00", 3490.0, "rb2610", 500.0),
+                ("2026-10-22 09:05", 3495.0, "rb2610", 500.0),
+            ]
+        )
+        saved: dict[str, pd.DataFrame] = {}
+
+        def fake_load(_symbol: str, interval: str) -> pd.DataFrame | None:
+            if interval == "1m":
+                return df1
+            if interval == "5m":
+                return existing
+            return None
+
+        def fake_save(df: pd.DataFrame, _symbol: str, interval: str) -> None:
+            saved[interval] = df
+
+        monkeypatch.setattr("scripts.data.build_intervals.load_bars_df", fake_load)
+        monkeypatch.setattr("scripts.data.build_intervals.save_bars", fake_save)
+
+        build_symbol("rb", replace_start="2026-10-22")
+
+        out = saved["5m"].set_index("ts")
+        # 早于 replace-start 的既有行原样保留（同 ts 也不被 1m 覆盖）。
+        old = out.loc[pd.Timestamp("2026-10-20 09:00")]
+        assert old["close"] == 3400.0
+        assert old["contract"] == "rb2610"
+        assert old["open_interest"] == 500.0
+        # replace-start 当天同 ts 被 1m 聚合覆盖。
+        replaced = out.loc[pd.Timestamp("2026-10-22 09:00")]
+        assert replaced["close"] == 3504.0
+        assert replaced["contract"] == "rb2701"
+        assert replaced["open_interest"] == 1004.0
+        # replace-start 之后但 1m 聚合没有的既有行保留（不删除）。
+        kept = out.loc[pd.Timestamp("2026-10-22 09:05")]
+        assert kept["close"] == 3495.0
+        assert kept["contract"] == "rb2610"
+        assert kept["open_interest"] == 500.0
+
+    def test_replace_and_replace_start_are_mutually_exclusive(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "scripts.data.build_intervals.load_bars_df",
+            lambda _symbol, _interval: _bars([("2026-10-22 09:00", 3500.0, "rb2701", 1.0)]),
+        )
+        with pytest.raises(ValueError, match="互斥"):
+            build_symbol("rb", replace=True, replace_start="2026-10-22")
+
     def test_nan_oi_from_1m_does_not_clear_history(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # TDX 来源 1m 无 OI（整列 NaN）：不得把已有历史 OI 覆盖成 NaN
         df1 = _bars(
@@ -520,6 +589,83 @@ class TestSessionAggregationMatchesLive:
         assert not aggregated["5m"].empty
         assert not aggregated["15m"].empty
         assert not aggregated["60m"].empty
+
+
+class TestSeriesInheritance:
+    """series 双字段：聚合结果从桶内最后一根 1m 继承 series，不丢。"""
+
+    def test_session_aggregation_inherits_last_1m_series(self) -> None:
+        timestamps = _minute_range("2026-11-10 09:00", "2026-11-10 09:05")
+        frame = _bars_frame(_live_bars("rb", timestamps))
+        frame["series"] = ["rb2610", "rb2610", "rb2701", "rb2701", "rb2701"]
+
+        aggregated = _aggregate_session(frame, "rb", 5).set_index("ts")
+
+        assert aggregated.loc[pd.Timestamp("2026-11-10 09:00"), "series"] == "rb2701"
+        # contract 仍取桶内最后一个非空值，与 series 互不替代
+        assert aggregated.loc[pd.Timestamp("2026-11-10 09:00"), "contract"] == "rb2701"
+
+    def test_missing_1m_series_does_not_fabricate_column(self) -> None:
+        timestamps = _minute_range("2026-11-10 09:00", "2026-11-10 09:05")
+        aggregated = _aggregate_session(_bars_frame(_live_bars("rb", timestamps)), "rb", 5)
+        assert "series" not in aggregated.columns
+
+    def test_build_symbol_fills_series_for_new_rows(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """重建派生周期：新补行带 1m 末根 series，旧行缺 series 时留空。"""
+        df1 = _bars(
+            [
+                ("2026-10-22 09:00", 3500.0, "rb2701", 1000.0),
+                ("2026-10-22 09:01", 3501.0, "rb2701", 1001.0),
+                ("2026-10-22 09:02", 3502.0, "rb2701", 1002.0),
+                ("2026-10-22 09:03", 3503.0, "rb2701", 1003.0),
+                ("2026-10-22 09:04", 3504.0, "rb2701", 1004.0),
+                ("2026-10-22 09:05", 3505.0, "rb2701", 1005.0),
+                ("2026-10-22 09:06", 3506.0, "rb2701", 1006.0),
+                ("2026-10-22 09:07", 3507.0, "rb2701", 1007.0),
+                ("2026-10-22 09:08", 3508.0, "rb2701", 1008.0),
+                ("2026-10-22 09:09", 3509.0, "rb2701", 1009.0),
+            ]
+        )
+        df1["series"] = ["rb888"] * len(df1)
+        existing = _bars(
+            [
+                ("2026-10-20 09:00", 3400.0, "rb2610", 500.0),
+                ("2026-10-22 09:00", 3490.0, "rb2610", 500.0),
+            ]
+        )
+        saved: dict[str, pd.DataFrame] = {}
+
+        def fake_load(_symbol: str, interval: str) -> pd.DataFrame | None:
+            if interval == "1m":
+                return df1
+            if interval == "5m":
+                return existing
+            return None
+
+        def fake_save(df: pd.DataFrame, _symbol: str, interval: str) -> None:
+            saved[interval] = df
+
+        monkeypatch.setattr("scripts.data.build_intervals.load_bars_df", fake_load)
+        monkeypatch.setattr("scripts.data.build_intervals.save_bars", fake_save)
+
+        build_symbol("rb")
+
+        out = saved["5m"].set_index("ts")
+        assert out.loc[pd.Timestamp("2026-10-22 09:05"), "series"] == "rb888"
+        assert pd.isna(out.loc[pd.Timestamp("2026-10-20 09:00"), "series"])
+        assert str(out.loc[pd.Timestamp("2026-10-20 09:00"), "contract"]) == "rb2610"
+
+    def test_unknown_symbol_fallback_attaches_series(self) -> None:
+        timestamps = _minute_range("2026-11-10 09:00", "2026-11-10 10:00")
+        frame = _bars_frame(_live_bars("rb", timestamps))
+        frame["series"] = ["rb888"] * len(frame)
+
+        aggregated = _aggregate_intervals(frame, "zz")
+
+        assert set(aggregated["5m"]["series"]) == {"rb888"}
+        assert set(aggregated["60m"]["series"]) == {"rb888"}
 
 
 class TestCrossSourceBuckets:

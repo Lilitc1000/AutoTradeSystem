@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import logging
 from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -15,17 +17,23 @@ import pytest
 from futures_trading.common.types import Price, Quantity
 from futures_trading.processes import tq_stream
 from futures_trading.processes.tq_stream import (
+    DERIVED_DIRTY_TTL_SECONDS,
+    LateBarLogReporter,
     _bar_from_row,
     _bar_payload,
     _collect_persist_rows,
     _configured_main_contract,
     _is_new_bar,
+    _merge_derived_dirty_entries,
     _payload_from_bar,
     _queue_persist_bars,
     _quote_payload,
+    _record_derived_dirty,
+    _record_late_bars,
     _resolve_contract,
     _to_beijing,
     _tq_source_channels,
+    _tq_symbol,
 )
 from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.infrastructure.bar_aggregation import interval_name
@@ -830,6 +838,17 @@ class TestLocalDaySeed:
         assert tq_stream._seed_bucket_sources(day_bar, entries) == {"tq"}
 
 
+class TestSeedKeepsTqSourceLabel:
+    """启动 seed 来自 TQ 主连序列：保留 ``KQ.m`` 标签，不按日期伪造具体合约。"""
+
+    def test_seed_label_is_tq_series(self) -> None:
+        assert _tq_symbol("rb") == "KQ.m@SHFE.rb"
+
+    def test_seed_date_mapping_removed(self) -> None:
+        assert not hasattr(tq_stream, "_map_seed_contracts")
+        assert not hasattr(tq_stream, "_load_seed_contract_map")
+
+
 class TestTqSourceChannel:
     """CTP-B：TQ 源频道 ``md.bar.tq.{symbol}`` 只承载 source=tq 的 bar。"""
 
@@ -861,3 +880,283 @@ class TestTqSourceChannel:
         _queue_persist_bars(pending, "rb", "1m", [bar], source="ctp")
         _queue_persist_bars(pending, "rb", "1m", [bar], source="tq")
         assert set(pending) == {("rb", "1m", "ctp"), ("rb", "1m", "tq")}
+
+
+class _FakeRedis:
+    """最小 Redis 替身：只覆盖 dirty 标记用到的 get/set。"""
+
+    def __init__(self) -> None:
+        self.values: dict[str, str] = {}
+        self.ttls: dict[str, int | None] = {}
+
+    def get(self, key: str) -> str | None:
+        return self.values.get(key)
+
+    def set(self, key: str, value: str, ex: int | None = None) -> None:
+        self.values[key] = value
+        self.ttls[key] = ex
+
+
+class TestDerivedDirtyMarkers:
+    """迟到 1m 派生修复标记：同品种多桶合并、TTL 7 天、坏值容错。"""
+
+    def test_multiple_late_entries_are_merged_not_overwritten(self) -> None:
+        client = _FakeRedis()
+        key = "autotrade:md:derived_dirty:rb"
+        first = {
+            "symbol": "rb",
+            "late_interval": "5m",
+            "late_ts": "2026-11-06T14:56:00",
+            "created_at": "2026-11-06T16:31:00",
+        }
+        second = {
+            "symbol": "rb",
+            "late_interval": "15m",
+            "late_ts": "2026-11-06T14:47:00",
+            "created_at": "2026-11-06T16:32:00",
+        }
+        _record_derived_dirty(client, key, first)
+        entries = _record_derived_dirty(client, key, second)
+
+        assert [item["late_interval"] for item in entries] == ["5m", "15m"]
+        # 写入的是完整 JSON list，不是只保留最后一条
+        stored = json.loads(client.values[key])
+        assert stored == entries
+        assert {item["late_ts"] for item in stored} == {
+            "2026-11-06T14:56:00",
+            "2026-11-06T14:47:00",
+        }
+        # 每条 entry 必须带 symbol/late_interval/late_ts/created_at
+        for item in stored:
+            assert set(item) == {"symbol", "late_interval", "late_ts", "created_at"}
+        assert client.ttls[key] == DERIVED_DIRTY_TTL_SECONDS == 7 * 24 * 3600
+
+    def test_same_bucket_is_deduplicated_and_keeps_first_created_at(self) -> None:
+        client = _FakeRedis()
+        key = "autotrade:md:derived_dirty:rb"
+        entry = {
+            "symbol": "rb",
+            "late_interval": "5m",
+            "late_ts": "2026-11-06T14:56:00",
+            "created_at": "2026-11-06T16:31:00",
+        }
+        _record_derived_dirty(client, key, entry)
+        duplicate = {**entry, "created_at": "2026-11-06T16:33:00"}
+        entries = _record_derived_dirty(client, key, duplicate)
+
+        assert len(entries) == 1
+        assert entries[0]["created_at"] == "2026-11-06T16:31:00"
+
+    def test_corrupt_existing_value_does_not_drop_current_entry(self) -> None:
+        client = _FakeRedis()
+        key = "autotrade:md:derived_dirty:rb"
+        client.values[key] = "{not-json"
+        entry = {
+            "symbol": "rb",
+            "late_interval": "30m",
+            "late_ts": "2026-11-06T14:31:00",
+            "created_at": "2026-11-06T16:31:00",
+        }
+        entries = _record_derived_dirty(client, key, entry)
+
+        assert entries == [entry]
+        assert client.ttls[key] == DERIVED_DIRTY_TTL_SECONDS
+
+    def test_merge_caps_entries_to_prevent_unbounded_value(self) -> None:
+        existing = json.dumps(
+            [
+                {
+                    "symbol": "rb",
+                    "late_interval": "5m",
+                    "late_ts": f"2026-11-06T14:{minute:02d}:00",
+                    "created_at": "2026-11-06T16:31:00",
+                }
+                for minute in range(5)
+            ]
+        )
+        entry = {
+            "symbol": "rb",
+            "late_interval": "5m",
+            "late_ts": "2026-11-06T15:00:00",
+            "created_at": "2026-11-06T16:32:00",
+        }
+        entries = _merge_derived_dirty_entries(existing, entry, limit=3)
+
+        assert len(entries) == 3
+        assert entries[-1]["late_ts"] == "2026-11-06T15:00:00"
+
+
+class TestLateBarLogReporter:
+    """迟到 1m 日志聚合：多周期汇总成一条 INFO，同 symbol/日期后续降为 DEBUG。"""
+
+    _INTERVALS = ("3m", "5m", "15m", "30m", "60m", "4h")
+
+    @classmethod
+    def _late(
+        cls,
+        *timestamps: datetime,
+        intervals: tuple[str, ...] = _INTERVALS,
+    ) -> list[tuple[str, datetime]]:
+        return [(name, ts) for ts in timestamps for name in intervals]
+
+    @staticmethod
+    def _records(caplog: pytest.LogCaptureFixture, level: int) -> list[logging.LogRecord]:
+        return [
+            record
+            for record in caplog.records
+            if record.name == "tq_stream" and record.levelno == level
+        ]
+
+    def test_multiple_intervals_emit_single_info(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        reporter = LateBarLogReporter()
+        late = self._late(
+            datetime(2026, 12, 5, 14, 57),
+            datetime(2026, 12, 5, 14, 58),
+            datetime(2026, 12, 5, 14, 59),
+        )
+        with caplog.at_level(logging.DEBUG, logger="tq_stream"):
+            reporter.report("ap", "tick_final", late)
+
+        infos = self._records(caplog, logging.INFO)
+        assert len(infos) == 1
+        assert infos[0].getMessage() == (
+            "ap 2026-12-05：迟到 1m 3 根，影响 3m/5m/15m/30m/60m/4h，"
+            "最新 14:59，已写 dirty"
+        )
+        debug = self._records(caplog, logging.DEBUG)
+        assert len(debug) == 1
+        assert "tick_final" in debug[0].getMessage()
+        assert "3m@2026-12-05T14:59:00" in debug[0].getMessage()
+
+    def test_second_batch_same_symbol_and_date_is_debug_only(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        reporter = LateBarLogReporter()
+        day = datetime(2026, 12, 5, 14, 59)
+        with caplog.at_level(logging.DEBUG, logger="tq_stream"):
+            reporter.report("ap", "tick_final", self._late(day))
+            caplog.clear()
+            reporter.report(
+                "ap", "aggregation", self._late(day + timedelta(minutes=1))
+            )
+
+        assert self._records(caplog, logging.INFO) == []
+        debug = self._records(caplog, logging.DEBUG)
+        assert len(debug) == 1
+        assert "aggregation" in debug[0].getMessage()
+
+    def test_different_date_emits_info_again(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        reporter = LateBarLogReporter()
+        with caplog.at_level(logging.DEBUG, logger="tq_stream"):
+            reporter.report("ap", "tick_final", self._late(datetime(2026, 12, 5, 14, 59)))
+            reporter.report(
+                "ap", "aggregation", self._late(datetime(2026, 12, 6, 9, 0))
+            )
+
+        infos = self._records(caplog, logging.INFO)
+        assert len(infos) == 2
+        assert infos[0].getMessage().startswith("ap 2026-12-05：")
+        assert infos[1].getMessage().startswith("ap 2026-12-06：")
+
+    def test_empty_late_list_logs_nothing(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        reporter = LateBarLogReporter()
+        with caplog.at_level(logging.DEBUG, logger="tq_stream"):
+            reporter.report("ap", "aggregation", [])
+
+        assert self._records(caplog, logging.INFO) == []
+        assert self._records(caplog, logging.DEBUG) == []
+
+    def test_tick_final_late_writes_dirty_key_with_single_info(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """tick final 路径也必须写 dirty；日志仍按 symbol/日期只汇总一条 INFO。"""
+        client = _FakeRedis()
+        reporter = LateBarLogReporter()
+
+        def mark_dirty(symbol: str, interval: str, ts: datetime) -> None:
+            _record_derived_dirty(
+                client,
+                f"autotrade:md:derived_dirty:{symbol}",
+                {
+                    "symbol": symbol,
+                    "late_interval": interval,
+                    "late_ts": ts.isoformat(),
+                    "created_at": "2026-12-05T15:00:00",
+                },
+            )
+
+        late = self._late(
+            datetime(2026, 12, 5, 14, 58),
+            datetime(2026, 12, 5, 14, 59),
+        )
+        with caplog.at_level(logging.DEBUG, logger="tq_stream"):
+            _record_late_bars(
+                "ap",
+                "tick_final",
+                late,
+                mark_dirty=mark_dirty,
+                reporter=reporter,
+            )
+
+        key = "autotrade:md:derived_dirty:ap"
+        stored = json.loads(client.values[key])
+        assert {(item["late_interval"], item["late_ts"]) for item in stored} == {
+            (interval, ts.isoformat()) for interval, ts in late
+        }
+        assert client.ttls[key] == DERIVED_DIRTY_TTL_SECONDS
+        infos = self._records(caplog, logging.INFO)
+        assert len(infos) == 1
+        assert "迟到 1m 2 根" in infos[0].getMessage()
+
+    @pytest.mark.parametrize("source", ["tick_final", "aggregation"])
+    def test_day_late_is_logged_but_not_written_dirty(
+        self, caplog: pytest.LogCaptureFixture, source: str
+    ) -> None:
+        """day 由 backfill 提供、不在修复链内：迟到只记日志，不写 dirty。"""
+        calls: list[tuple[str, datetime]] = []
+        reporter = LateBarLogReporter()
+        late = [("day", datetime(2026, 12, 5, 14, 59))]
+
+        with caplog.at_level(logging.DEBUG, logger="tq_stream"):
+            _record_late_bars(
+                "ap",
+                source,
+                late,
+                mark_dirty=lambda _symbol, interval, ts: calls.append((interval, ts)),
+                reporter=reporter,
+            )
+
+        assert calls == []
+        infos = self._records(caplog, logging.INFO)
+        assert len(infos) == 1
+        assert "影响 day" in infos[0].getMessage()
+
+    @pytest.mark.parametrize("source", ["tick_final", "aggregation"])
+    def test_derived_late_still_writes_dirty_when_mixed_with_day(
+        self, caplog: pytest.LogCaptureFixture, source: str
+    ) -> None:
+        """同批 3m + day 只写 3m；day 仅保留在日志汇总里。"""
+        calls: list[tuple[str, datetime]] = []
+        reporter = LateBarLogReporter()
+        ts = datetime(2026, 12, 5, 14, 59)
+        late = [("3m", ts), ("day", ts)]
+
+        with caplog.at_level(logging.DEBUG, logger="tq_stream"):
+            _record_late_bars(
+                "ap",
+                source,
+                late,
+                mark_dirty=lambda _symbol, interval, at: calls.append((interval, at)),
+                reporter=reporter,
+            )
+
+        assert calls == [("3m", ts)]
+        infos = self._records(caplog, logging.INFO)
+        assert len(infos) == 1
+        assert "影响 3m/day" in infos[0].getMessage()

@@ -14,6 +14,8 @@ SimNow/实盘（trade_gateway）。天勤账号本身就是行情源（免费）
   md:last:{symbol}   行情快照（保留到下一交易日，REST/前端读取）
   md.data_gap.{symbol}  K 线缺口事件（数据层标记，上层据此不评估）
   autotrade:md:data_gap:{symbol}  缺口标记（Redis string，TTL 7 天）
+  autotrade:md:derived_dirty:{symbol}  迟到 1m 待重建派生周期的品种标记
+                         （JSON list，合并多个迟到桶，TTL 7 天；maintenance 修复后清）
   md.bar.final_conflict  TQ final 后到且与 tick 末根不一致的审计事件
                          （action=overwrite，1m 与大周期按 TQ 覆盖）
 
@@ -61,7 +63,7 @@ import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from functools import partial
 from pathlib import Path
@@ -73,6 +75,10 @@ from futures_trading.common.instrument_registry import get_instrument, known_sym
 from futures_trading.common.settings import persist_bars_enabled  # noqa: E402
 from futures_trading.common.trading_calendar import TradingCalendarError  # noqa: E402
 from futures_trading.common.types import Price, Quantity  # noqa: E402
+from futures_trading.processes.derived_repair import (  # noqa: E402
+    DERIVED_DIRTY_KEY,
+    is_derived_interval,
+)
 from futures_trading.trading.application.dtos import Bar, Tick  # noqa: E402
 from futures_trading.trading.infrastructure.bar_aggregation import (  # noqa: E402
     AGG_INTERVALS,
@@ -132,6 +138,12 @@ SUBSCRIBE_RETRY_INTERVAL_SECONDS = 60
 _CTP_BAR_DRAIN_LIMIT = 500
 # 1m 缺口标记 TTL：覆盖一个长假，避免标记过早过期导致上层误评估
 DATA_GAP_TTL_SECONDS = 7 * 24 * 3600
+# 迟到 1m 落入已 final 桶后，该品种的派生周期需要重建。标记按品种合并
+# 多条 entry（同一品种可能有多个迟到桶），TTL 与缺口标记一致覆盖一个长假；
+# 每日 maintenance 修复成功且内容门禁通过后才清除。
+DERIVED_DIRTY_TTL_SECONDS = 7 * 24 * 3600
+# 防止同一品种 7 天内迟到次数异常导致 Redis 值无限增长；维护每天消费。
+DERIVED_DIRTY_MAX_ENTRIES = 500
 # 收盘末根 tick flush 探测窗口：session 结束后仍在窗口内检查（幂等守卫防重复）。
 # 主循环唤醒 5s（tick forming 时 1s），窗口只需覆盖一次循环抖动。
 SESSION_FLUSH_GRACE = timedelta(minutes=5)
@@ -495,6 +507,146 @@ def _tq_source_channels(
     if str(payload.get("source") or "") != "tq":
         return []
     return [(f"{TQ_SOURCE_CHANNEL_PREFIX}.{symbol}", dict(payload))]
+
+
+def _merge_derived_dirty_entries(
+    existing_raw: str | None,
+    entry: Mapping[str, Any],
+    *,
+    limit: int = DERIVED_DIRTY_MAX_ENTRIES,
+) -> list[dict[str, Any]]:
+    """把一条迟到 1m 记录合并进品种级 dirty list（纯函数，便于单测）。
+
+    同一 ``(late_interval, late_ts)`` 只保留首次记录（含首次 created_at）；
+    不同桶追加。旧值损坏/类型不符按空列表处理，不能因为一条坏记录丢弃
+    本次标记。超过 ``limit`` 时保留最新条目，防 7 天内异常迟到刷爆 value。
+    """
+    entries: list[dict[str, Any]] = []
+    if existing_raw:
+        try:
+            parsed = json.loads(existing_raw)
+        except (TypeError, ValueError):
+            parsed = None
+        if isinstance(parsed, list):
+            entries = [item for item in parsed if isinstance(item, dict)]
+
+    identity = (str(entry.get("late_interval")), str(entry.get("late_ts")))
+    if not any(
+        (str(item.get("late_interval")), str(item.get("late_ts"))) == identity
+        for item in entries
+    ):
+        entries.append(dict(entry))
+    if limit > 0 and len(entries) > limit:
+        entries = entries[-limit:]
+    return entries
+
+
+def _record_derived_dirty(
+    client: Any,
+    key: str,
+    entry: Mapping[str, Any],
+    *,
+    ttl: int = DERIVED_DIRTY_TTL_SECONDS,
+) -> list[dict[str, Any]]:
+    """读取-合并-写回品种级 dirty key；返回合并后的完整列表。
+
+    调用方负责捕获 Redis 异常（标记失败不得影响行情主循环）。TTL 每次写回
+    刷新，保证修复前标记不会先于长假过期。
+    """
+    entries = _merge_derived_dirty_entries(client.get(key), entry)
+    client.set(
+        key,
+        json.dumps(entries, ensure_ascii=False, default=str),
+        ex=ttl,
+    )
+    return entries
+
+
+class LateBarLogReporter:
+    """迟到 1m 日志聚合：同 symbol + 自然日每进程只打一次 INFO。
+
+    一条迟到 1m 会同时落入多个已 final 的派生桶（3m/5m/…/4h），逐桶
+    WARNING 会在开盘/重连补历史时刷屏。本类把一批 ``(interval, ts)`` 按
+    ``ts.date()`` 汇总：INFO 只报一次根数/影响周期/最新时间；同一
+    symbol+日期的后续批次降为 DEBUG，仍保留完整 interval 明细。
+    空列表不产生任何日志，也不影响 dirty 写入与聚合行为。
+    """
+
+    def __init__(self) -> None:
+        self._announced: set[tuple[str, date]] = set()
+
+    def report(
+        self,
+        symbol: str,
+        source: str,
+        late: Sequence[tuple[str, datetime]],
+    ) -> None:
+        """记录一批迟到桶；``source`` 只用于 DEBUG 明细标注调用路径。"""
+        if not late:
+            return
+        grouped: dict[date, list[tuple[str, datetime]]] = {}
+        for interval, ts in late:
+            grouped.setdefault(ts.date(), []).append((interval, ts))
+        for day, entries in sorted(grouped.items()):
+            detail = ", ".join(
+                f"{interval}@{ts.isoformat()}" for interval, ts in entries
+            )
+            key = (symbol, day)
+            if key in self._announced:
+                logger.debug(
+                    "迟到明细 %s %s（%s）：%s",
+                    symbol,
+                    day.isoformat(),
+                    source,
+                    detail,
+                )
+                continue
+            self._announced.add(key)
+            # bar.ts 是迟到 1m 时间戳，同一根会在多个派生周期各登记一次；
+            # 按 1m 去重计数才是“迟到 1m 根数”，不是周期条目数。
+            timestamps = sorted({ts for _interval, ts in entries})
+            affected = {interval for interval, _ts in entries}
+            ordered = [name for name in AGG_INTERVALS if name in affected]
+            ordered += sorted(affected.difference(ordered))
+            logger.info(
+                "%s %s：迟到 1m %d 根，影响 %s，最新 %s，已写 dirty",
+                symbol,
+                day.isoformat(),
+                len(timestamps),
+                "/".join(ordered),
+                timestamps[-1].strftime("%H:%M"),
+            )
+            logger.debug(
+                "迟到明细 %s %s（%s）：%s",
+                symbol,
+                day.isoformat(),
+                source,
+                detail,
+            )
+
+
+def _record_late_bars(
+    symbol: str,
+    source: str,
+    late: Sequence[tuple[str, datetime]],
+    *,
+    mark_dirty: Callable[[str, str, datetime], None],
+    reporter: LateBarLogReporter,
+) -> None:
+    """迟到 1m 统一后处理：先逐桶写 derived_dirty，再交日志汇总。
+
+    tick final / TQ final 两条路径共用，保证“先标记待重建、后汇总日志”
+    顺序一致；标记失败由 ``mark_dirty`` 自行降级（不得打断行情主循环）。
+    只有 ``DERIVED_INTERVALS``（3m/5m/15m/30m/60m/4h）才写 dirty——day 由
+    backfill 提供、不在修复链内，day 迟到只保留日志，不能写 dirty 后又被
+    一致性门禁清掉造成永久缺数据。``late`` 为空时不写任何 key，reporter
+    也不会产生日志。
+    """
+    for interval, ts in late:
+        if not is_derived_interval(interval):
+            continue
+        mark_dirty(symbol, interval, ts)
+    reporter.report(symbol, source, late)
 
 
 def _collect_forming_bars(
@@ -1305,6 +1457,26 @@ def run(symbols: list[str], intervals: list[str]) -> int:
             },
         )
 
+    def _mark_derived_dirty(symbol: str, interval: str, ts: datetime) -> None:
+        """迟到 1m 已无法回写已 final 桶：标记该品种派生周期待 maintenance 重建。
+
+        key 形如 ``{prefix}:md:derived_dirty:{symbol}``，值为带 created_at 的
+        JSON list（同品种多个迟到桶合并）；写入失败只告警，不影响行情主循环。
+        仅 ``DERIVED_INTERVALS`` 写 dirty：day 由 backfill 提供，不在修复链内。
+        """
+        if not is_derived_interval(interval):
+            return
+        entry = {
+            "symbol": symbol,
+            "late_interval": interval,
+            "late_ts": ts.isoformat(),
+            "created_at": datetime.now().isoformat(),
+        }
+        try:
+            _record_derived_dirty(r, channel(f"{DERIVED_DIRTY_KEY}:{symbol}"), entry)
+        except Exception as exc:  # noqa: BLE001 - 标记失败不得打断行情主循环
+            logger.warning("派生修复标记写入失败 %s %s：%s", symbol, interval, exc)
+
     aggregators: dict[str, MultiIntervalAggregator] = {}
 
     def _publish_aggregated(
@@ -1500,7 +1672,10 @@ def run(symbols: list[str], intervals: list[str]) -> int:
         聚合器只对 1m 完整的桶产出 final（不完整桶只推进水位，不落盘），避免
         用缺首根/缺分钟的 3m–4h 覆盖官方 K。
         """
-        contract = _contract_for(symbol)
+        # seed 来自 TQ 主力连续序列，必须保留 TQ 来源标签（KQ.m@...）：
+        # 历史 200 根可能跨换月，写具体合约会制造 contract=新合约/price=旧合约。
+        # 具体合约只由实时 `_contract_for` 决定。
+        contract = _tq_symbol(symbol)
         kl = klines.get((symbol, "1m"))
         tq_bars: list[Bar] = []
         if kl is not None and len(kl) >= 2:
@@ -1647,6 +1822,8 @@ def run(symbols: list[str], intervals: list[str]) -> int:
         {symbol: BarAggregator(symbol, 1) for symbol in quotes} if tick_forming else {}
     )
     tick_final_state = TickFinalState() if tick_forming else None
+    # tick final / TQ final 两条路径共用，按 symbol+自然日只汇总一次 INFO。
+    late_log_reporter = LateBarLogReporter()
     last_final_dt: dict[str, datetime] = {}
     last_forming_sig: dict[str, tuple[Any, ...]] = {}
 
@@ -1729,13 +1906,14 @@ def run(symbols: list[str], intervals: list[str]) -> int:
                 },
                 source="tick_final",
             )
-        for late_interval, late_ts in aggregator.pop_late_bars():
-            logger.warning(
-                "迟到 1m 落入已 final 桶（不重写）%s %s %s",
-                symbol,
-                late_interval,
-                late_ts.isoformat(),
-            )
+        late_bars = aggregator.pop_late_bars()
+        _record_late_bars(
+            symbol,
+            "tick_final",
+            late_bars,
+            mark_dirty=_mark_derived_dirty,
+            reporter=late_log_reporter,
+        )
 
     try:
         # 启动即推初值（is_changing 只捕捉变化——不推初值则休市时段前端无行情）
@@ -1984,13 +2162,14 @@ def run(symbols: list[str], intervals: list[str]) -> int:
                             },
                             source="aggregation",
                         )
-                    for late_interval, late_ts in aggregator.pop_late_bars():
-                        logger.warning(
-                            "迟到 1m 落入已 final 桶（不重写）%s %s %s",
-                            symbol,
-                            late_interval,
-                            late_ts.isoformat(),
-                        )
+                    late_bars = aggregator.pop_late_bars()
+                    _record_late_bars(
+                        symbol,
+                        "aggregation",
+                        late_bars,
+                        mark_dirty=_mark_derived_dirty,
+                        reporter=late_log_reporter,
+                    )
             # 2b) 收盘末根 tick 兜底：TQ 最后一根尚未到达/未滚动时，用 tick
             #     聚合补 1m **provisional** final，并由它驱动全部大周期 final。
             #     同 ts 以 TQ final 优先；只在精确 session 段末发；覆盖不足

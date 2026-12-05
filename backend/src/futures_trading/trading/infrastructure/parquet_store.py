@@ -49,7 +49,11 @@ BAR_COLUMNS = [
     "close",
     "volume",
     "open_interest",
-    "contract",  # 多合约拼接的来源合约（实时数据为 None）
+    # series：实际价格来源序列（bar 的价格从哪条序列来，如 rb2701/rbl8/rb888）。
+    # contract：真实合约/已确认身份（部分来源只能给标签，不保证与价格同源）。
+    # 二者分离落库：旧文件可能没有 series，读取按空值兼容，不用 contract 伪造。
+    "series",
+    "contract",
     "source",  # ctp|tq|tdx；旧文件缺列/NaN 按 legacy 读
 ]
 
@@ -87,6 +91,17 @@ def normalize_contract_label(value: object) -> str:
     return contract_key(value)
 
 
+def _normalize_label_column(values: pd.Series) -> pd.Series:
+    """写入前只归一字符串标签（contract/series）；None/NaN 保持原值。
+
+    ``Bar.contract`` 在领域层仍可保留 registry 形式（如 CZCE ``TA505``）；
+    Parquet 只保存身份键形式的小写标签。旧文件缺列补出的 None 不伪造值。
+    """
+    return values.map(
+        lambda value: normalize_contract_label(value) if isinstance(value, str) else value
+    )
+
+
 def save_bars(df: pd.DataFrame, symbol: str, interval: str) -> Path:
     """保存（覆盖）一个品种的 bar 数据——原子写入。
 
@@ -103,6 +118,8 @@ def save_bars(df: pd.DataFrame, symbol: str, interval: str) -> Path:
         if col not in out.columns:
             out[col] = None
     out = out[BAR_COLUMNS]
+    out["contract"] = _normalize_label_column(out["contract"])
+    out["series"] = _normalize_label_column(out["series"])
     # CTP-B：source 值受控（ctp|tq|tdx|legacy），拒绝外部脚本写任意来源
     invalid = {
         str(value).strip().lower()
@@ -124,7 +141,14 @@ def load_bars_df(symbol: str, interval: str) -> pd.DataFrame | None:
     path = _path(symbol, interval)
     if not path.exists():
         return None
-    return pd.read_parquet(path)
+    return _with_empty_series(pd.read_parquet(path))
+
+
+def _with_empty_series(frame: pd.DataFrame) -> pd.DataFrame:
+    """旧文件缺 series 时补空列（读取兼容）；不拿 contract 伪造 series。"""
+    if "series" not in frame.columns:
+        frame["series"] = None
+    return frame
 
 
 def load_bars_range(
@@ -141,7 +165,7 @@ def load_bars_range(
     if not path.exists():
         return None
     try:
-        return pd.read_parquet(
+        frame = pd.read_parquet(
             path,
             filters=[("ts", ">=", start), ("ts", "<", end)],
         )
@@ -150,6 +174,7 @@ def load_bars_range(
             "parquet 区间读取失败 %s %s: %s", symbol, interval, str(exc)[:120]
         )
         return None
+    return _with_empty_series(frame)
 
 
 def list_symbols(interval: str) -> list[str]:
@@ -193,6 +218,9 @@ def df_to_bars(
 
     symbol/interval 优先用调用方显式传入的值：部分历史派生文件这两列是
     NaN（早期 resample 落盘缺陷），按文件名/周期覆盖比读 NaN 可靠。
+    ``series`` 是 Parquet 双字段之一，但 ``Bar`` 领域模型没有该字段（保持
+    领域层不变），因此这里只读取 contract，忽略 series；旧文件缺 series 也
+    不影响读取。
     """
     bars: list[Bar] = []
     for row in df.sort_values("ts").itertuples(index=False):
@@ -277,6 +305,10 @@ def bars_to_df(bars: list[Bar], *, source: str | None = None) -> pd.DataFrame:
 
     ``source`` 只作用于本批新增行（ctp/tq/tdx）；None 表示不携带来源
     （启动 seed 等混合来源场景），落盘后该行按 legacy 读。
+
+    ``Bar`` 领域模型没有 series 字段，这里按 ``bar.contract`` 写入 series：
+    新产生的 bar 没有独立序列来源信息时，身份即其价格来源序列。直接调用
+    ``save_bars`` 的 DataFrame 若缺 series 列则保持空（不伪造）。
     """
     frame = pd.DataFrame(
         [
@@ -284,6 +316,7 @@ def bars_to_df(bars: list[Bar], *, source: str | None = None) -> pd.DataFrame:
                 "symbol": bar.symbol,
                 "interval_minutes": bar.interval_minutes,
                 "ts": bar.ts,
+                "series": bar.contract,
                 "contract": bar.contract,
                 "open": float(bar.open),
                 "high": float(bar.high),
@@ -297,6 +330,10 @@ def bars_to_df(bars: list[Bar], *, source: str | None = None) -> pd.DataFrame:
     )
     if source is not None:
         frame["source"] = source
+    if "series" in frame.columns:
+        frame["series"] = _normalize_label_column(frame["series"])
+    if "contract" in frame.columns:
+        frame["contract"] = _normalize_label_column(frame["contract"])
     return frame
 
 

@@ -237,6 +237,7 @@ class TestContractNormalization:
 
         assert df is not None
         assert set(df["contract"]) == {"rbl8"}
+        assert set(df["series"]) == {"rbl8"}
         assert df["symbol"].iloc[0] == "rb"
 
     def test_czce_l8_contract_lowercase(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -257,6 +258,7 @@ class TestContractNormalization:
 
         assert df is not None
         assert set(df["contract"]) == {"rbl7"}
+        assert set(df["series"]) == {"rbl7"}
 
 
 def _minutes(start: str, end: str) -> list[tuple[int, int]]:

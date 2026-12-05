@@ -7,12 +7,20 @@
   `scripts/data/backfill.py --with-secondary` 补缺（day/1m + 次主连 L7 的 1m）→ resume；
   → `verify_data.py --future-only` 门禁：补缺后发现未来日期/占位日立即 FAIL，
   **跳过**后续 build_intervals/lifecycle（防止在异常数据上继续聚合/清理）；
-  → `build_intervals.py` 由 1m 本地派生全部分钟周期（3m/5m/15m/30m/60m/4h
-  按 session 边界聚合，与实时 `MultiIntervalAggregator` 同口径）→
-  **末根/末桶完整性门禁**（1m 末根与 3m/5m/15m/30m/60m/4h 最后桶缺失即
-  FAIL，跳过 lifecycle/verify）→ `lifecycle.py`
-  min1 清理 → `verify_data.py --cross`。任一步失败都记 ERROR，汇总日志明确
-  每步 OK/FAIL。末根门禁位于 backfill 的 resume 之后，不影响实时推送恢复。
+   → `build_intervals.py` 由 1m 本地派生全部分钟周期（3m/5m/15m/30m/60m/4h
+   按 session 边界聚合，与实时 `MultiIntervalAggregator` 同口径）→
+   **迟到 1m 派生修复**（读取 tq_stream 写入的 `md:derived_dirty:{symbol}`，
+   逐 symbol 获取跨进程锁后只对拿锁成功的受影响品种调用
+   `build_intervals.py --symbols ... --replace-start <最早 late_ts 日>`，
+   不整库重建；锁被
+   repair_worker 占用则本轮延后）→ **末根/末桶完整性门禁**（1m 末根与 3m/5m/15m/30m/60m/4h 最后桶
+   缺失即 FAIL，跳过 lifecycle/verify）→ **可追溯性门禁**（series/contract
+   非空）→ **派生内容一致性门禁**（今日最后桶的派生 OHLCV 与 1m 聚合比较，
+   价格容差 0.01；不一致同样跳过 lifecycle/verify）→ 全部内容门禁通过后
+   才按本轮 entry 快照 compare-and-delete 清理修复成功品种的 dirty entry
+   （保留期间 tq_stream 新写入），失败则保留待下次重试 → `lifecycle.py`
+   min1 清理 → `verify_data.py --cross`。任一步失败都记 ERROR，汇总日志明确
+   每步 OK/FAIL。末根门禁位于 backfill 的 resume 之后，不影响实时推送恢复。
 
 交易日历不可用（无缓存且刷新失败/日期越界）时 fail-closed：记 ERROR 并跳过当天维护，
 不猜“是否交易日”。替代 WorkBuddy 侧定时任务——容器重启自愈（restart: unless-stopped）。
@@ -56,6 +64,7 @@ from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from datetime import time as time_of_day
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
@@ -69,6 +78,7 @@ from futures_trading.common.trading_calendar import (  # noqa: E402
     TradingCalendarError,
     is_trading_day,
 )
+from futures_trading.processes import derived_repair  # noqa: E402
 from futures_trading.trading.infrastructure.bar_aggregation import (  # noqa: E402
     bucket_start,
     expected_minutes,
@@ -93,14 +103,12 @@ FETCH_INTERVALS = "1m,3m,5m,day"  # 细周期优先（限流砍后段时 1m/3m �
 # 末根/末桶完整性门禁（backfill + build 之后）：覆盖 build_intervals 产出的
 # **全部**分钟周期。day 不在门禁内——day 由 backfill 的真实日线提供，
 # 16:30 运行时当日日线尚未落盘（不能按 1m 聚合冒充日线）。
-INTEGRITY_INTERVALS = {
-    "3m": 3,
-    "5m": 5,
-    "15m": 15,
-    "30m": 30,
-    "60m": 60,
-    "4h": 240,
-}
+# 派生周期定义与修复服务共用一份，避免 maintenance 与 repair_worker 漂移。
+INTEGRITY_INTERVALS = derived_repair.DERIVED_INTERVALS
+# 可追溯性门禁：与完整性门禁同口径覆盖 1m + 全部分钟派生周期。只要求
+# **最新交易日有数据的**品种/周期 series 与 contract 非空；day 不在此列
+# （16:30 当日日线尚未落盘，且 day 由 backfill 提供，不由 build 派生）。
+TRACEABILITY_INTERVALS = ("1m", *INTEGRITY_INTERVALS)
 ROLL_MAP_ENV = "ATS_AUTO_ROLL_MAP"
 ROLL_MAP_SCRIPT = "scripts/data/refresh_roll_data.py"
 ROLL_MAP_PATH = DATA_ROOT / "main_contract_history.json"
@@ -382,6 +390,134 @@ def _integrity_gate(today: date) -> bool:
     return True
 
 
+def _is_blank_label(values: pd.Series) -> pd.Series:
+    """标签列逐值判空：None/NaN/空串（含纯空白）都算缺失，非字符串按有值。"""
+    return values.isna() | values.map(
+        lambda value: isinstance(value, str) and not value.strip()
+    )
+
+
+def _symbol_traceability_issues(
+    symbol: str, today: date, loader: Callable[[str, str], pd.DataFrame | None]
+) -> list[str]:
+    """单品种最新交易日可追溯性检查：返回问题列表（空 = OK）。
+
+    只检查**今天有数据**的周期：文件不存在/为空、或该周期今天没有行时跳过，
+    不把停更/无源品种误判为 FAIL。NO_SOURCE 品种与完整性门禁同口径跳过。
+    今天有行时要求 series 与 contract 均非空（缺列=全空，按缺失处理）。
+    """
+    if symbol.upper() in NO_SOURCE_SYMBOLS:
+        return []
+    issues: list[str] = []
+    for interval in TRACEABILITY_INTERVALS:
+        df = loader(symbol, interval)
+        if df is None or df.empty or "ts" not in df.columns:
+            continue
+        ts = pd.to_datetime(df["ts"])
+        rows = df.loc[ts.dt.normalize() == pd.Timestamp(today)]
+        if rows.empty:
+            continue
+        for column in ("series", "contract"):
+            if column not in rows.columns:
+                issues.append(
+                    f"{symbol}: {interval} 今日 {len(rows)} 行缺 {column} 列"
+                )
+                continue
+            blank = _is_blank_label(rows[column])
+            if bool(blank.any()):
+                issues.append(
+                    f"{symbol}: {interval} 今日 {int(blank.sum())} 行 {column} 为空"
+                )
+    return issues
+
+
+def _check_traceability(
+    today: date,
+    symbols: list[str] | None = None,
+    loader: Callable[[str, str], pd.DataFrame | None] = load_bars_df,
+) -> list[str]:
+    """全部品种最新交易日 series/contract 缺失问题（可注入 loader 便于单测）。"""
+    problems: list[str] = []
+    for symbol in symbols if symbols is not None else known_symbols():
+        try:
+            problems.extend(_symbol_traceability_issues(symbol, today, loader))
+        except Exception as exc:  # noqa: BLE001 - 单品种坏文件不能拖垮整轮维护
+            problems.append(f"{symbol}: 可追溯性检查异常 {exc}")
+    return problems
+
+
+def _traceability_gate(
+    today: date,
+    symbols: list[str] | None = None,
+    loader: Callable[[str, str], pd.DataFrame | None] = load_bars_df,
+) -> bool:
+    """可追溯性门禁：最新交易日有数据行的 series/contract 缺失即 fail-closed。
+
+    只读检查，不改变任何数据；语义与 ``_integrity_gate`` 一致——失败时由
+    调用方跳过 lifecycle/verify，不在缺 series 的数据上继续派生/清理。
+    """
+    try:
+        problems = _check_traceability(today, symbols=symbols, loader=loader)
+    except Exception as exc:  # noqa: BLE001 - 检查本身异常也必须 fail-closed
+        logger.error("traceability=FAIL 检查异常：%s", exc)
+        return False
+    if problems:
+        for problem in problems[:10]:
+            logger.error("  %s", problem)
+        if len(problems) > 10:
+            logger.error("  ...另有 %d 项未列出", len(problems) - 10)
+        logger.error(
+            "traceability=FAIL（最新交易日 series/contract 缺失 %d 项）——暂停 lifecycle/verify",
+            len(problems),
+        )
+        return False
+    logger.info("traceability=OK（最新交易日 1m/派生周期 series/contract 非空）")
+    return True
+
+
+def _check_derived_consistency(
+    today: date,
+    symbols: list[str] | None = None,
+    loader: Callable[[str, str], pd.DataFrame | None] = load_bars_df,
+) -> list[str]:
+    """薄委托：一致性实现唯一在 ``derived_repair.consistency_issues``。"""
+    return derived_repair.consistency_issues(
+        symbols if symbols is not None else known_symbols(),
+        today,
+        loader=loader,
+    )
+
+
+def _derived_consistency_gate(
+    today: date,
+    symbols: list[str] | None = None,
+    loader: Callable[[str, str], pd.DataFrame | None] = load_bars_df,
+) -> bool:
+    """派生内容一致性门禁：今日最后桶与 1m 聚合不一致即 fail-closed。
+
+    具体比较逻辑在共享服务 ``derived_repair.consistency_issues``；本函数只
+    负责 maintenance 的日志与门禁语义：失败时调用方跳过 lifecycle/verify，
+    dirty key 保留待下次修复。
+    """
+    try:
+        problems = _check_derived_consistency(today, symbols=symbols, loader=loader)
+    except Exception as exc:  # noqa: BLE001 - 检查本身异常也必须 fail-closed
+        logger.error("consistency=FAIL 检查异常：%s", exc)
+        return False
+    if problems:
+        for problem in problems[:10]:
+            logger.error("  %s", problem)
+        if len(problems) > 10:
+            logger.error("  ...另有 %d 项未列出", len(problems) - 10)
+        logger.error(
+            "consistency=FAIL（今日最后桶与 1m 聚合不一致 %d 项）——暂停 lifecycle/verify",
+            len(problems),
+        )
+        return False
+    logger.info("consistency=OK（今日最后桶派生 OHLCV 与 1m 聚合一致）")
+    return True
+
+
 def _run_roll_detection(day: date, refresh_ok: bool) -> None:
     """16:30 换月判定入口：只建计划（WAITING_EXEC_BAR），不发任何订单。
 
@@ -434,12 +570,22 @@ def daily_maintenance(
     control: Callable[[str], None] = _publish_control,
     today: date | None = None,
     roll_detect: Callable[[date, bool], None] | None = None,
+    dirty_reader: Callable[[], list[Any]] | None = None,
+    dirty_clearer: Callable[[Any, str, list[dict[str, Any]]], int | None] | None = None,
+    consistency_loader: Callable[[str, str], pd.DataFrame | None] = load_bars_df,
+    redis_client: Any | None = None,
+    build_lock_client: Any | None = None,
+    build_lock_wait_seconds: float = derived_repair.GLOBAL_BUILD_LOCK_WAIT_SECONDS,
 ) -> bool:
     """执行一次每日维护；runner/control/today/roll_detect 可注入以便单测替换。
 
     非交易日返回 True（无需维护，不算失败）；交易日历不可用返回 False（fail-closed）。
     ``roll_detect`` 仅在核心维护成功后调用（传当日与 roll_map 刷新结果）；默认
     ``None`` 保持旧行为，生产入口 ``main()`` 显式注入 ``_run_roll_detection``。
+    ``dirty_reader/dirty_clearer/redis_client`` 供单测注入；默认调用共享服务
+    ``derived_repair``（Redis 不可用时 dirty 读取/加锁/清理 fail-soft）。
+    ``build_lock_client/build_lock_wait_seconds`` 供全量 build 的全局构建锁注入；
+    拿不到锁或 Redis 不可用时 ``build`` 记 FAIL 并跳过 lifecycle/verify。
     """
     day = today or datetime.now().date()
     try:
@@ -476,8 +622,55 @@ def daily_maintenance(
         logger.info("roll_map=SKIP（核心维护已中止）")
         return False
     # 5) 大周期由 1m 本地聚合（3m/5m/15m/30m/60m/4h，按 session 边界，
-    #    与实时 MultiIntervalAggregator 同口径）
-    results["build"] = runner(["python3", "scripts/data/build_intervals.py"])
+    #    与实时 MultiIntervalAggregator 同口径）。全量 build 与逐品种修复共用
+    #    全局构建锁：取锁 → 执行 → 释放；dirty repair 在其后另行取锁，不嵌套。
+    #    锁不可用/超时/子进程失败一律 fail-closed，跳过 lifecycle/verify。
+    results["build"] = derived_repair.run_full_build(
+        runner,
+        lock_client=build_lock_client if build_lock_client is not None else redis_client,
+        wait_seconds=build_lock_wait_seconds,
+    )
+    if not results["build"]:
+        logger.error(
+            "全量 build 失败或全局构建锁不可用/超时——跳过 lifecycle/verify（fail-closed）"
+        )
+        _log_summary(results)
+        logger.info("roll_map=SKIP（核心维护已中止）")
+        return False
+    # 5.1) 迟到 1m 派生修复（build 之后、内容门禁之前）：共享服务逐 symbol
+    #      获取跨进程锁后只重建拿锁成功的品种（maintenance 与 repair_worker
+    #      互斥），按 dirty entry 最早 late_ts 日做 --replace-start，
+    #      不整库 --replace。修复结果按 repaired/deferred/failed 分类；
+    #      仅 repaired 品种在 integrity/traceability/consistency 全部通过后
+    #      按本轮 entry 快照 compare-and-delete，保留期间 tq_stream 新写入。
+    try:
+        dirty_entries = (
+            dirty_reader()
+            if dirty_reader is not None
+            else derived_repair.read_dirty_entries()
+        )
+    except Exception as exc:  # noqa: BLE001 - 注入实现异常也不能拖垮核心维护
+        logger.warning("读取派生脏标记异常（fail-soft）：%s", exc)
+        dirty_entries = []
+    dirty_groups = derived_repair.group_dirty_entries(dirty_entries)
+    repair_outcome = derived_repair.repair_symbols(
+        derived_repair.dirty_symbols(dirty_entries),
+        runner=runner,
+        lock_client=redis_client,
+        entries=dirty_entries,
+    )
+    if repair_outcome.deferred:
+        logger.info(
+            "derived_repair=DEFERRED（%d 品种本轮未重建：%s）",
+            len(repair_outcome.deferred),
+            ",".join(repair_outcome.deferred),
+        )
+    if repair_outcome.failed:
+        logger.warning(
+            "derived_repair=FAILED（%d 品种保留脏标记：%s）",
+            len(repair_outcome.failed),
+            ",".join(repair_outcome.failed),
+        )
     # 6) 末根/末桶完整性门禁（backfill + build 之后）：1m 末根或任一
     #    分钟周期最后桶缺失即 fail-closed，不在异常派生数据上继续清理。
     #    resume 已在 backfill 的 finally 中完成，此处失败不影响实时推送恢复。
@@ -486,6 +679,45 @@ def daily_maintenance(
         _log_summary(results)
         logger.info("roll_map=SKIP（核心维护已中止）")
         return False
+    # 6.1) 可追溯性门禁（build 之后、lifecycle 之前）：最新交易日 1m/派生
+    #      周期若存在行，series 与 contract 必须非空。失败与 integrity 同语义，
+    #      跳过 lifecycle/verify，不改变 integrity 本身的结果。
+    results["traceability"] = _traceability_gate(day)
+    if not results["traceability"]:
+        _log_summary(results)
+        logger.info("roll_map=SKIP（核心维护已中止）")
+        return False
+    # 6.2) 派生内容一致性门禁：今日最后桶 OHLCV 必须与 1m 聚合一致。
+    #      与 integrity/traceability 同语义 fail-closed，失败保留 dirty key。
+    results["consistency"] = _derived_consistency_gate(day, loader=consistency_loader)
+    if not results["consistency"]:
+        _log_summary(results)
+        logger.info("roll_map=SKIP（核心维护已中止）")
+        return False
+    # 6.3) 所有内容门禁通过后才清理修复成功品种的 dirty entry；失败/中断
+    #      路径（上方任一 early return）保留标记。按 entry 快照 compare-and-
+    #      delete，保留修复期间 tq_stream 新写入的标记（不再整 key 删除）。
+    if repair_outcome.repaired:
+        clearer = dirty_clearer or derived_repair.clear_dirty_entries
+        cleared = 0
+        for symbol in repair_outcome.repaired:
+            try:
+                removed = clearer(redis_client, symbol, dirty_groups.get(symbol, []))
+            except Exception as exc:  # noqa: BLE001 - 清标记失败只保留，不影响核心维护
+                logger.warning(
+                    "清除派生脏标记异常 %s（保留待下次重试）：%s", symbol, exc
+                )
+                continue
+            if removed is None:
+                logger.warning("清除派生脏标记失败 %s（保留待下次重试）", symbol)
+                continue
+            if removed:
+                cleared += 1
+        logger.info(
+            "derived_dirty=cleared（%d/%d 品种）",
+            cleared,
+            len(repair_outcome.repaired),
+        )
     # 7) min1 生命周期清理（不清理 1m 主历史）
     results["lifecycle"] = runner(
         ["python3", "scripts/data/lifecycle.py", "--interval", "min1", "--days", "7", "--apply"]
