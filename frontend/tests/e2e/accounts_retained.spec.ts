@@ -129,10 +129,7 @@ test.describe("账号页：运行态与切换预检（W-MA-E 真实后端）", (
 
     const rows = await listAccounts(page);
     const target = rows.find((row) => row.name.startsWith(CAPACITY_PREFIX));
-    test.skip(
-      !target,
-      "容量夹具未播种：定向运行 run_e2e.sh tests/e2e/accounts_retained.spec.ts 覆盖",
-    );
+    expect(target, "容量夹具必须由 run_e2e.sh 播种").toBeTruthy();
     const preflightResp = await page.request.get(
       `/api/accounts/${target!.id}/switch-preflight`,
     );

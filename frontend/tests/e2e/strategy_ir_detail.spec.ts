@@ -1,26 +1,21 @@
 /** 真实浏览器（真实后端，不 mock）验证 IR 规则页与实例状态面板。
  *
- * 数据来源：真实 API 创建的 IR 策略与 SIM 实例（owner 为 admin）；
- * 由外层脚本通过 ATS_ADMIN_USER/ATS_ADMIN_PASSWORD + B8F_STRATEGY_ID/B8F_INSTANCE_ID 注入。
- * 本 spec 只读页面，不创建/删除数据；证据截图写入 backend/data/acceptance/20261118/b8f/f03/。
+ * 数据来源：`scripts/seed/seed_e2e_strategy_ir.py` 播种的固定夹具（owner 为独立
+ * `e2e_ir_owner`）：策略 `e2e-ir-detail` + RUNNING/SIM 实例 `e2e-ir-detail-1`。
+ * spec 以 E2E 管理员身份访问固定策略；由 `bash scripts/test/run_e2e.sh` 负责播种与
+ * 清理；本 spec 只读页面，不创建/删除数据。
  */
 import { expect, test } from "@playwright/test";
+import { login } from "./e2e_helpers";
 import { resolveShotDir } from "./shot_dir";
 
-const USER = process.env.ATS_ADMIN_USER;
-const PASS = process.env.ATS_ADMIN_PASSWORD;
-const SID = process.env.B8F_STRATEGY_ID;
+const STRATEGY_ID = "e2e-ir-detail";
 const SHOT_DIR = resolveShotDir(process.env.B8F_SHOT_DIR, "strategy-ir-detail");
 
 test("IR 规则页展示条件/状态机/next_open", async ({ page }) => {
-  test.skip(!USER || !PASS || !SID, "缺少 admin 凭据或策略 ID");
-  await page.goto("/login");
-  await page.getByPlaceholder("用户名").fill(USER!);
-  await page.getByPlaceholder("密码").fill(PASS!);
-  await page.getByRole("button", { name: "登录" }).click();
-  await expect(page).toHaveURL(/\/dashboard/);
+  await login(page);
 
-  await page.goto(`/strategies/${SID}`);
+  await page.goto(`/strategies/${STRATEGY_ID}`);
   await expect(page.getByTestId("strategy-kind")).toContainText("IR");
   const rules = page.getByTestId("strategy-rules");
   await expect(rules).toBeVisible();
@@ -44,14 +39,9 @@ test("IR 规则页展示条件/状态机/next_open", async ({ page }) => {
 });
 
 test("实例监控状态面板（RUNNING/SIM/绑定）", async ({ page }) => {
-  test.skip(!USER || !PASS || !SID, "缺少 admin 凭据或策略 ID");
-  await page.goto("/login");
-  await page.getByPlaceholder("用户名").fill(USER!);
-  await page.getByPlaceholder("密码").fill(PASS!);
-  await page.getByRole("button", { name: "登录" }).click();
-  await expect(page).toHaveURL(/\/dashboard/);
+  await login(page);
 
-  await page.goto(`/strategies/${SID}`);
+  await page.goto(`/strategies/${STRATEGY_ID}`);
   await page.locator(".n-tabs-tab").filter({ hasText: "实例监控" }).click();
 
   // 实例行：环境快照 SIM + 绑定账号（不暴露资金账号）

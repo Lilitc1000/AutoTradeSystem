@@ -274,17 +274,24 @@ test.describe("交易账号：添加与切换", () => {
   });
 
   test("重复账号 → 409 友好提示，取消后错误消失", async ({ page }) => {
-    const active = (await listAccounts(page)).find((a) => a.is_active);
-    test.skip(!active, "无激活账号");
+    // 不依赖外部环境预先存在激活账号：E2E 用户没有时自建一个作为「重复账号」基准。
+    // 重复创建的唯一性按 (broker_id,user_id) 判定，不要求基准账号处于激活态，
+    // 因此这里无需真实 activate；afterEach 统一按 PREFIX 清理，含这个 base。
+    let baseline = (await listAccounts(page)).find((a) => a.is_active);
+    if (!baseline) {
+      const baseName = `${PREFIX}-DUP-BASE`;
+      await addAccount(page, baseName, uniqueUserId());
+      baseline = await waitForAccount(page, baseName);
+    }
 
     await page.getByTestId("account-create").click();
     await field(page, "account-name").fill(`${PREFIX}-DUP`);
-    await field(page, "account-broker-id").fill(active!.broker_id);
-    await field(page, "account-user-id").fill(active!.user_id);
+    await field(page, "account-broker-id").fill(baseline.broker_id);
+    await field(page, "account-user-id").fill(baseline.user_id);
     await field(page, "account-password").fill("e2e-pass-123");
     await field(page, "account-auth-code").fill("0000000000000000");
-    await field(page, "account-md-front").fill(active!.md_front);
-    await field(page, "account-trade-front").fill(active!.trade_front);
+    await field(page, "account-md-front").fill(baseline.md_front);
+    await field(page, "account-trade-front").fill(baseline.trade_front);
     await page.getByTestId("account-save").click();
 
     const alert = page.getByTestId("accounts-error");

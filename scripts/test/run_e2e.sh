@@ -14,8 +14,19 @@
 # 用例标签：默认只跑隔离可复现的 spec，排除依赖真实行情/CTP 的用例
 #   （describe 标题带 @real-feed / @ctp）；真实链路用 scripts/test/run_e2e_real.sh。
 #
+# 全量两阶段（无参数时）：
+#   - 阶段 1：主 seed 不播种 W-MA-E 容量夹具（E2E_WMAE_CAPACITY=0），跑除
+#     “预检容量不足”外的全部隔离用例。CAP 账号带 ARMED 保护单，会占满 e2e 栈的
+#     行情会话容量（md_max_accounts=7），常驻会让 accounts.spec 等真实 activate
+#     测试被 MD_CAPACITY 阻断；
+#   - 阶段 2：阶段 1 全绿后，以 E2E_WMAE_CAPACITY=1 重播 WMAE seed 补种 CAP，
+#     单独跑“预检容量不足”容量用例。该用例 finally 删除 CAP 释放容量，退出
+#     cleanup 仍会兜底清理。
+#
 # 用法：bash scripts/test/run_e2e.sh
 # 可选：bash scripts/test/run_e2e.sh npx playwright test tests/e2e/app.spec.ts
+# 定向跑 accounts_retained / accounts_switch_retained 时脚本自动以容量模式 seed，
+# 保持这两个 spec 可直接单独运行。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -82,12 +93,32 @@ esac
 if [ -z "${E2E_WMAE_PASSWORD:-}" ]; then
     E2E_WMAE_PASSWORD="$(generate_e2e_password)"
 fi
-# 容量夹具只在定向运行 W-MA-E spec 时播种：常驻会让全量门禁中所有切换被容量阻断。
+# 容量夹具默认不播种：CAP 账号带 ARMED 保护单，会占满 e2e 栈行情会话容量，
+# 使 accounts.spec 等真实 activate 被 MD_CAPACITY 阻断。全量路径由第二段单独
+# 重播 seed 打开（见文件末尾）；定向跑 W-MA-E 两个 spec 时自动打开。
 E2E_WMAE_CAPACITY=0
-case " $* " in
-    *accounts_retained*|*accounts_switch_retained*) E2E_WMAE_CAPACITY=1 ;;
-esac
+if [ "$#" -gt 0 ]; then
+    for arg in "$@"; do
+        case "$arg" in
+            *accounts_retained*|*accounts_switch_retained*) E2E_WMAE_CAPACITY=1 ;;
+        esac
+    done
+fi
 export E2E_WMAE_USERNAME E2E_WMAE_PASSWORD E2E_WMAE_CAPACITY
+
+# IR 详情夹具使用独立 owner（e2e_ 前缀），不得复用 E2E_USERNAME：否则固定
+# RUNNING 实例会让主 E2E owner 的账号 activate 被 409 活动实例阻断。
+if [ -z "${E2E_IR_OWNER_USERNAME:-}" ]; then
+    E2E_IR_OWNER_USERNAME="e2e_ir_owner"
+fi
+case "$E2E_IR_OWNER_USERNAME" in
+    e2e_*) ;;
+    *)
+        echo "E2E_IR_OWNER_USERNAME 必须以 e2e_ 开头（当前：$E2E_IR_OWNER_USERNAME）" >&2
+        exit 1
+        ;;
+esac
+export E2E_IR_OWNER_USERNAME
 
 STACK_STARTED=0
 
@@ -128,6 +159,12 @@ cleanup_e2e_data() {
     "${COMPOSE[@]}" exec -T -e E2E_USERNAME -e E2E_DELETE=1 -e E2E_ALLOW_DB \
         api_e2e \
         bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_manual_close.py' \
+        >/dev/null 2>&1 || true
+    # IR 详情夹具：固定 strategy/version/instance + 专用账号 + 独立 owner
+    # （不依赖 E2E_USERNAME；仍在删主 E2E 用户前清理）。
+    "${COMPOSE[@]}" exec -T -e E2E_IR_OWNER_USERNAME -e E2E_DELETE=1 -e E2E_ALLOW_DB \
+        api_e2e \
+        bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_strategy_ir.py' \
         >/dev/null 2>&1 || true
     if [ "$GENERATED_USER" = "1" ]; then
         "${COMPOSE[@]}" exec -T -e E2E_USERNAME -e E2E_DELETE=1 -e E2E_ALLOW_DB \
@@ -280,17 +317,29 @@ fi
     api_e2e \
     bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_trading_data.py'
 
-# W-MA-E 真实后端夹具（幂等）：独立 WMAE owner 的三态/owner 只读/敞口/DRAINING；
-# 容量夹具仅 E2E_WMAE_CAPACITY=1 时播种（定向运行 W-MA-E spec）。
-"${COMPOSE[@]}" exec -T -e E2E_WMAE_USERNAME -e E2E_WMAE_PASSWORD -e E2E_WMAE_CAPACITY -e E2E_ALLOW_DB \
-    api_e2e \
-    bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_account_runtime.py'
-
 # F-10-P1（W-P1-6）E2E 夹具：独立 owner+账号、1 手仓位、目标/对照 ARMED 保护单、
 # 可完成平仓任务；随后用生产 ManualCloseRunner 推进（仅柜台持仓快照为空的外部边界）。
 "${COMPOSE[@]}" exec -T -e E2E_USERNAME -e E2E_ALLOW_DB \
     api_e2e \
     bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_manual_close.py'
+
+# IR 详情夹具（幂等）：固定 IR 策略 + RUNNING SIM 实例 + 专用账号，归独立
+# e2e_ir_owner（不影响 E2E_USERNAME 的账号 activate）；供
+# strategy_ir_detail.spec.ts 直接访问 /strategies/e2e-ir-detail（不依赖外部 env ID）。
+"${COMPOSE[@]}" exec -T -e E2E_IR_OWNER_USERNAME -e E2E_ALLOW_DB \
+    api_e2e \
+    bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_strategy_ir.py'
+
+# W-MA-E 真实后端夹具（幂等）：独立 WMAE owner 的三态/owner 只读/敞口/DRAINING；
+# 容量夹具（E2E_WMAE_CAPACITY=1）只在定向跑 W-MA-E 或全量第二阶段播种。
+# 必须最后播种：CAP 账号带 ARMED 保护单，会占行情会话容量，若在其他 seed 之前存在，
+# 会让它们 create_account 自动 activate 时触发 MD_CAPACITY 阻断。
+seed_wmae_runtime() {
+    "${COMPOSE[@]}" exec -T -e E2E_WMAE_USERNAME -e E2E_WMAE_PASSWORD -e E2E_WMAE_CAPACITY -e E2E_ALLOW_DB \
+        api_e2e \
+        bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_account_runtime.py'
+}
+seed_wmae_runtime
 
 # ---- 运行 Playwright（E2E_BASE_URL 已在 compose 固定为 frontend_e2e）----
 # 无参数时排除 @real-feed/@ctp：隔离栈不启动 trade_gateway/md_gateway/tq_stream，
@@ -298,5 +347,18 @@ fi
 if [ "$#" -gt 0 ]; then
     "${COMPOSE[@]}" run --rm e2e "$@"
 else
-    "${COMPOSE[@]}" run --rm e2e npx playwright test --grep-invert "@real-feed|@ctp"
+    # 阶段 1：容量夹具关闭，跑除“预检容量不足”外的全部隔离用例。
+    # CAP 常驻会占满行情会话容量并阻断 accounts.spec 等真实 activate；
+    # 因此容量用例必须与其余用例分阶段执行。
+    echo "[E2E 阶段 1/2] 全量隔离用例（不含容量不足用例，CAP 未播种）..."
+    "${COMPOSE[@]}" run --rm e2e \
+        npx playwright test --grep-invert "@real-feed|@ctp|预检容量不足"
+
+    # 阶段 2：阶段 1 全绿后，重播 WMAE seed 补种 CAP 容量夹具，单独跑容量用例。
+    # 容量用例自身 finally releaseCapacityFixtures 删除 CAP；退出 cleanup 仍兜底清理。
+    echo "[E2E 阶段 2/2] 重播容量夹具并运行“预检容量不足”用例..."
+    E2E_WMAE_CAPACITY=1
+    export E2E_WMAE_CAPACITY
+    seed_wmae_runtime
+    "${COMPOSE[@]}" run --rm e2e npx playwright test --grep "预检容量不足"
 fi
