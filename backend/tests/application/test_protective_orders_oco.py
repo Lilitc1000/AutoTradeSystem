@@ -270,19 +270,15 @@ class TestOcoUpdate:
             ).scalars().all()
         assert "protective.oco.update" not in actions
 
-        # 内部策略路径显式放行后可整组更新。
-        result = await service.update_oco_group(
-            "oco-g1",
-            owner_id=aid,
-            stop_loss_price=Decimal("3010"),
-            take_profit_price=Decimal("3190"),
-            allow_strategy_managed=True,
-        )
-        assert len(result["updated"]) == 2
-        assert await _prices(oco_db) == {
-            "STOP_LOSS": Decimal("3010"),
-            "TAKE_PROFIT": Decimal("3190"),
-        }
+        # 不存在布尔放行旁路：即使内部调用也不能整组改策略腿。
+        with pytest.raises(TypeError):
+            await service.update_oco_group(
+                "oco-g1",
+                owner_id=aid,
+                stop_loss_price=Decimal("3010"),
+                take_profit_price=Decimal("3190"),
+                allow_strategy_managed=True,
+            )
 
     async def test_legacy_trailing_leg_is_readonly(self, oco_db: Database) -> None:
         aid, _bid, account_id = await _seed(oco_db)

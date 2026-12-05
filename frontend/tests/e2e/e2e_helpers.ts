@@ -161,6 +161,12 @@ export interface MockState {
   lastProtectiveCreate: Record<string, unknown> | null;
   lastProtectivePatch: Record<string, unknown> | null;
   lastProtectiveOcoPatch: Record<string, unknown> | null;
+  /** R-12/B4-B：单腿 PATCH 的网络事实（按到达顺序，含失败请求），用于断言
+   *  「只打一次 / 只打目标腿」；旧 lastProtectivePatch 保留兼容。 */
+  protectivePatchCalls: { id: number; body: Record<string, unknown> }[];
+  /** R-12/B4-B：OCO 组 PATCH 的网络事实（按到达顺序，含失败请求），用于断言
+   *  「成组只走一次 /oco/{group}」；旧 lastProtectiveOcoPatch 保留兼容。 */
+  ocoPatchCalls: { group: string; body: Record<string, unknown> }[];
   protectiveSeq: number;
 }
 
@@ -196,6 +202,8 @@ export function defaultMockState(accounts: MockAccount[]): MockState {
     lastProtectiveCreate: null,
     lastProtectivePatch: null,
     lastProtectiveOcoPatch: null,
+    protectivePatchCalls: [],
+    ocoPatchCalls: [],
     protectiveSeq: 0,
   };
 }
@@ -527,11 +535,13 @@ export async function installMock(page: Page, state: MockState): Promise<MockHan
     const ocoPatch = /^\/api\/protective-orders\/oco\/(.+)$/.exec(path);
     if (ocoPatch && req.method() === "PATCH") {
       const body = (req.postDataJSON() as Record<string, unknown>) ?? {};
+      const group = decodeURIComponent(ocoPatch[1]);
       state.lastProtectiveOcoPatch = body;
+      // 失败请求也记录：网络事实用于断言「只发一次」，不因 4xx 而丢失计数。
+      state.ocoPatchCalls.push({ group, body });
       if (state.protectivePatchStatus !== null) {
         return json(route, state.protectivePatchDetail, state.protectivePatchStatus);
       }
-      const group = decodeURIComponent(ocoPatch[1]);
       const legs = state.protectiveOrders.filter((item) => item.oco_group === group);
       if (legs.length === 0) {
         return json(
@@ -557,11 +567,14 @@ export async function installMock(page: Page, state: MockState): Promise<MockHan
     const poPatch = /^\/api\/protective-orders\/(\d+)$/.exec(path);
     if (poPatch && req.method() === "PATCH") {
       const body = (req.postDataJSON() as Record<string, unknown>) ?? {};
+      const id = Number(poPatch[1]);
       state.lastProtectivePatch = body;
+      // 失败请求也记录：用于断言「拖线只 PATCH 目标腿」且次数恰好一次。
+      state.protectivePatchCalls.push({ id, body });
       if (state.protectivePatchStatus !== null) {
         return json(route, state.protectivePatchDetail, state.protectivePatchStatus);
       }
-      const row = state.protectiveOrders.find((item) => item.id === Number(poPatch[1]));
+      const row = state.protectiveOrders.find((item) => item.id === id);
       if (!row) return json(route, { detail: "保护单不存在" }, 404);
       if (typeof body.trigger_price === "string") row.trigger_price = body.trigger_price;
       if (typeof body.quantity === "string") row.quantity = body.quantity;

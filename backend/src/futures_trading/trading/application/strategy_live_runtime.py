@@ -71,6 +71,7 @@ from ..domain.strategy_ir.indicators import compute_indicator
 from ..domain.strategy_ir.validator import validate_ir
 from ..domain.strategy_plan.validator import validate_plan
 from ..infrastructure.bar_aggregation import next_interval_open
+from . import protective_order_service as protective_service
 from .dtos import Bar
 from .roll import RollEvent
 from .strategy_ir_backtest import IrBacktestEngine, IrBacktestResult
@@ -4601,8 +4602,41 @@ class CodeLiveRuntime:
                 lots=action.lots,
                 stop_loss=action.stop_loss,
                 take_profit=action.take_profit,
+                kind=action.kind,
+                trigger_price=action.trigger_price,
+                quantity=(
+                    Decimal(action.quantity)
+                    if action.quantity is not None
+                    else None
+                ),
+                symbol=action.symbol,
+                error=action.error,
             )
             for action in ctx.actions
+        ]
+        # 同步 replay/受控路径不落 DB：显式拒绝保护单更新，绝不静默丢弃；
+        # 生产 SIM 由 ``evaluate_signal_bar`` 的沙箱结果路径正确 await 执行。
+        protective = [
+            request for request in requests if request.action == "PROTECTIVE_UPDATE"
+        ]
+        for request in protective:
+            self._emit(
+                "INTENT_REJECTED",
+                ts=close_ts,
+                bar_close_ts=close_ts,
+                symbol=symbol,
+                rule_id=rule_id,
+                timeframe=_TF_BY_MINUTES.get(bar.interval_minutes),
+                severity="WARNING",
+                payload={
+                    "action": "PROTECTIVE_UPDATE",
+                    "error_code": "PROTECTIVE_UPDATE_UNAVAILABLE",
+                    "kind": request.kind,
+                },
+                reason="同步 replay 路径不支持保护单更新（生产走沙箱父进程落库）",
+            )
+        requests = [
+            request for request in requests if request.action != "PROTECTIVE_UPDATE"
         ]
         self._handle_requests(requests, symbol, rule_id, bar, close_ts)
 
@@ -5140,7 +5174,7 @@ class CodeLiveRuntime:
         except SandboxError:
             await self.stop_code_sandbox()
             raise
-        self._apply_worker_result(rule_id, symbol, bar, close_ts, result)
+        await self._apply_worker_result(rule_id, symbol, bar, close_ts, result)
 
     def _worker_context(self, symbol: str, rule_id: str) -> dict[str, object]:
         state = self._states.get((symbol, rule_id), {})
@@ -5182,7 +5216,7 @@ class CodeLiveRuntime:
             "available_margin": str(self.spec.initial_capital),
         }
 
-    def _apply_worker_result(
+    async def _apply_worker_result(
         self,
         rule_id: str,
         symbol: str,
@@ -5248,7 +5282,118 @@ class CodeLiveRuntime:
                 if not isinstance(item, dict):
                     continue
                 requests.append(_signal_request(item))
-        self._handle_requests(requests, symbol, rule_id, bar, close_ts)
+        protective = [
+            request for request in requests if request.action == "PROTECTIVE_UPDATE"
+        ]
+        if protective:
+            await self._handle_protective_updates(
+                protective, symbol, rule_id, bar, close_ts
+            )
+        other = [
+            request for request in requests if request.action != "PROTECTIVE_UPDATE"
+        ]
+        self._handle_requests(other, symbol, rule_id, bar, close_ts)
+
+    async def _handle_protective_updates(
+        self,
+        requests: Sequence[_SignalRequest],
+        symbol: str,
+        rule_id: str,
+        bar: Bar,
+        close_ts: datetime,
+    ) -> None:
+        """R-08：父进程执行 ``PROTECTIVE_UPDATE``（实例/账号/合约由 spec 注入）。
+
+        单个动作失败只写 ``INTENT_REJECTED`` + RiskEvent（独立事务、60s 节流），
+        不抛异常拖垮整根 bar；同 bar 其它动作继续由 ``_handle_requests`` 处理。
+        """
+        tf = _TF_BY_MINUTES.get(bar.interval_minutes) or self._execution_tf
+        account_id = self.spec.account_id
+        ownership = self._book.ownership_for(symbol)
+        current_symbol = str(symbol or "").strip()
+        for request in requests:
+            error_code: str
+            error_reason: str
+            severity = "P1"
+            protective_id: str | None = None
+            # P2：策略传入的 symbol 必须与当前 bar 品种一致；父进程绝不
+            # 静默忽略它去更新当前 bar 品种的保护单。
+            requested_symbol = str(request.symbol or "").strip()
+            if request.error:
+                error_code = "PROTECTIVE_UPDATE_INVALID"
+                error_reason = request.error
+            elif not requested_symbol or (
+                requested_symbol.lower() != current_symbol.lower()
+            ):
+                error_code = "PROTECTIVE_SYMBOL_MISMATCH"
+                error_reason = (
+                    f"保护单更新品种 {requested_symbol or request.symbol!r} 与当前 bar "
+                    f"品种 {current_symbol!r} 不一致，拒绝更新"
+                )
+            elif account_id is None:
+                error_code = "PROTECTIVE_STRATEGY_UPDATE_NO_ACCOUNT"
+                error_reason = "策略实例未绑定交易账号，拒绝更新保护单"
+            elif ownership is None or not ownership.contract:
+                error_code = "NO_POSITION"
+                error_reason = "策略实例没有该品种的活动归属，拒绝更新保护单"
+            else:
+                try:
+                    await protective_service.update_strategy_protective_order(
+                        instance_id=self.spec.instance_id,
+                        account_id=int(account_id),
+                        contract=ownership.contract,
+                        symbol=symbol,
+                        kind=request.kind or "",
+                        trigger_price=request.trigger_price,
+                        quantity=request.quantity,
+                        reason=request.reason,
+                    )
+                    continue
+                except protective_service.ProtectiveError as exc:
+                    error_code = exc.code
+                    error_reason = exc.message
+                    raw_id = exc.context.get("protective_id")
+                    protective_id = str(raw_id) if raw_id is not None else None
+                    if exc.code == protective_service.PROTECTIVE_STRATEGY_IDENTITY_MISMATCH:
+                        severity = "P0"
+                except ValidationError as exc:
+                    error_code = "PROTECTIVE_UPDATE_INVALID"
+                    error_reason = str(exc)
+                except Exception as exc:  # noqa: BLE001 - 单动作失败不拖垮整根 bar
+                    logger.warning(
+                        "策略 %s 更新保护单失败（%s/%s）：%s",
+                        self.spec.instance_id,
+                        symbol,
+                        request.kind,
+                        exc,
+                    )
+                    error_code = "PROTECTIVE_UPDATE_FAILED"
+                    error_reason = f"{type(exc).__name__}: {exc}"[:200]
+            self._emit(
+                "INTENT_REJECTED",
+                ts=close_ts,
+                bar_close_ts=close_ts,
+                symbol=symbol,
+                rule_id=rule_id,
+                timeframe=tf,
+                severity="WARNING",
+                payload={
+                    "action": "PROTECTIVE_UPDATE",
+                    "error_code": error_code,
+                    "kind": request.kind,
+                },
+                reason=error_reason,
+            )
+            await protective_service.record_strategy_protective_update_rejection(
+                instance_id=self.spec.instance_id,
+                account_id=int(account_id) if account_id is not None else None,
+                reason_code=error_code,
+                symbol=requested_symbol or current_symbol,
+                kind=request.kind or "",
+                contract=ownership.contract if ownership is not None else None,
+                protective_id=protective_id,
+                severity=severity,
+            )
 
     def _context(self, rule_id: str, symbol: str, bar: Bar) -> CodeContext:
         access = _CodeContextAccess(self, symbol, rule_id)
@@ -5320,6 +5465,10 @@ class _SignalRequest:
         "lots",
         "stop_loss",
         "take_profit",
+        "kind",
+        "trigger_price",
+        "quantity",
+        "symbol",
         "error",
     )
 
@@ -5333,6 +5482,10 @@ class _SignalRequest:
         lots: str | int | None = None,
         stop_loss: Decimal | None = None,
         take_profit: Decimal | None = None,
+        kind: str | None = None,
+        trigger_price: Decimal | None = None,
+        quantity: Decimal | None = None,
+        symbol: str | None = None,
         error: str | None = None,
     ) -> None:
         self.action = action
@@ -5342,6 +5495,10 @@ class _SignalRequest:
         self.lots = lots
         self.stop_loss = stop_loss
         self.take_profit = take_profit
+        self.kind = kind
+        self.trigger_price = trigger_price
+        self.quantity = quantity
+        self.symbol = symbol
         self.error = error
 
 
@@ -5349,9 +5506,14 @@ def _signal_request(item: Mapping[str, object]) -> _SignalRequest:
     """把 worker/父进程回传的声明动作解析成 ``_SignalRequest``。
 
     数值字段非法时把原因放进 ``error``（不抛异常拖垮整根 bar），由
-    ``_handle_requests`` 统一写 ``INTENT_REJECTED`` 事件。
+    ``_handle_requests`` / ``_handle_protective_updates`` 统一写
+    ``INTENT_REJECTED`` 事件。
     """
     error: str | None = None
+    raw_error = item.get("error")
+    if raw_error not in (None, ""):
+        # SDK 参数非法的声明动作优先透传原因；父进程只拒绝该条。
+        error = str(raw_error)
 
     def decimal_field(raw: object, name: str) -> Decimal | None:
         nonlocal error
@@ -5367,6 +5529,7 @@ def _signal_request(item: Mapping[str, object]) -> _SignalRequest:
             return None
         return value
 
+    action = str(item.get("action") or "").upper()
     raw_lots = item.get("lots")
     lots: str | int | None
     if raw_lots in (None, ""):
@@ -5381,8 +5544,36 @@ def _signal_request(item: Mapping[str, object]) -> _SignalRequest:
     else:
         lots = None
         error = error or "lots 只支持 'risk' 或正整数"
+
+    raw_kind = item.get("kind")
+    kind = str(raw_kind).strip().upper() if raw_kind not in (None, "") else None
+    raw_symbol = item.get("symbol")
+    symbol = str(raw_symbol).strip() if raw_symbol not in (None, "") else None
+    if kind is not None and action == "PROTECTIVE_UPDATE" and kind not in {
+        "STOP_LOSS",
+        "TAKE_PROFIT",
+    }:
+        error = error or f"kind 只支持 STOP_LOSS/TAKE_PROFIT：{raw_kind!r}"
+        kind = None
+    trigger_price = decimal_field(item.get("trigger_price"), "trigger_price")
+    if trigger_price is not None and trigger_price <= 0:
+        error = error or "trigger_price 必须为正"
+        trigger_price = None
+    quantity = decimal_field(item.get("quantity"), "quantity")
+    if quantity is not None and (
+        quantity <= 0 or quantity != quantity.to_integral_value()
+    ):
+        error = error or "quantity 必须为正整数"
+        quantity = None
+    if action == "PROTECTIVE_UPDATE":
+        if not symbol:
+            error = error or "PROTECTIVE_UPDATE 缺少 symbol"
+        if kind is None:
+            error = error or "PROTECTIVE_UPDATE 缺少合法 kind"
+        if trigger_price is None and quantity is None:
+            error = error or "PROTECTIVE_UPDATE 至少需要 trigger_price 或 quantity"
     return _SignalRequest(
-        action=str(item.get("action") or "").upper(),
+        action=action,
         direction=(
             str(item["direction"]) if item.get("direction") is not None else None
         ),
@@ -5393,6 +5584,10 @@ def _signal_request(item: Mapping[str, object]) -> _SignalRequest:
         lots=lots,
         stop_loss=decimal_field(item.get("stop_loss"), "stop_loss"),
         take_profit=decimal_field(item.get("take_profit"), "take_profit"),
+        kind=kind,
+        trigger_price=trigger_price,
+        quantity=quantity,
+        symbol=symbol,
         error=error,
     )
 

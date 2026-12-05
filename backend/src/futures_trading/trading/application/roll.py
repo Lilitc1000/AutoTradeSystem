@@ -92,8 +92,10 @@ def normalize_contracts(bars_by_symbol: dict[str, list[Bar]]) -> dict[str, list[
     - 序列中任一 ``contract`` 不是合法月份合约（``rbl8``/``k9999``/``kq.m@``/
       空）→ 全序列统一为 ``{symbol}9999``（与 ``Instrument.contract`` 同源）；
     - 全为月份合约且只有一个值 → 保留（统一小写，避免大小写双标签）；
-    - 全为月份合约但出现多个值 → ``ValidationError`` fail-closed（不跳过 bar，
-      跳过会留指标缺口并掩盖数据错误）。
+    - 全为月份合约但跨多个历史月份（真实换月）→ 统一为 ``{symbol}9999``，
+      保持单标签且不丢 bar；
+    - 同一 ``ts`` 出现多个月份合约 → ``ValidationError`` fail-closed（同品种
+      同刻只允许一个合约，不跳过 bar，跳过会留指标缺口并掩盖数据错误）。
     """
     normalized: dict[str, list[Bar]] = {}
     for symbol, bars in bars_by_symbol.items():
@@ -108,18 +110,29 @@ def normalize_contracts(bars_by_symbol: dict[str, list[Bar]]) -> dict[str, list[
         }
         if any(not _is_month_contract(symbol, contract) for contract in contracts):
             label = f"{symbol}9999"
-        elif len(months) > 1:
-            raise ValidationError(
-                f"品种 {symbol} 回测出现多个月份合约 {sorted(months)}："
-                "同品种同刻只允许一个合约标签"
-            )
-        else:
+        elif len(months) == 1:
             label = next(iter(months))
+        else:
+            _reject_same_ts_contract_conflicts(symbol, bars)
+            label = f"{symbol}9999"
         normalized[symbol] = [
             bar if str(bar.contract or "") == label else replace(bar, contract=label)
             for bar in bars
         ]
     return normalized
+
+
+def _reject_same_ts_contract_conflicts(symbol: str, bars: list[Bar]) -> None:
+    """同一时间戳出现多个月份合约 → fail-closed（跨 ts 换月是正常序列）。"""
+    by_ts: dict[object, set[str]] = {}
+    for bar in bars:
+        by_ts.setdefault(bar.ts, set()).add(str(bar.contract or "").lower())
+    for ts, labels in by_ts.items():
+        if len(labels) > 1:
+            raise ValidationError(
+                f"品种 {symbol} 回测同一时刻出现多个月份合约 {sorted(labels)} @ {ts}："
+                "同品种同刻只允许一个合约标签"
+            )
 
 
 class RollBook:

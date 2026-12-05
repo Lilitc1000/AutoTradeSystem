@@ -96,9 +96,64 @@ class TestWorkerProtocol:
                 "stop_loss": None,
                 "take_profit": None,
                 "intent_id": None,
+                "kind": None,
+                "trigger_price": None,
+                "quantity": None,
+                "error": None,
             }
         ]
         assert result["state"]["phase"] == "ARMED"
+
+    def test_protective_update_action_is_transmitted_without_identity(self) -> None:
+        """R-08：worker 只透传价/量/kind；实例/账号/合约/归属字段不出现。"""
+        code = """
+from futures_trading.strategy_sdk import Strategy
+
+class S(Strategy):
+    def on_bar(self, ctx, bar):
+        ctx.update_protective(
+            bar.symbol,
+            "STOP_LOSS",
+            trigger_price=3490,
+            quantity=2,
+            reason="tighten",
+        )
+"""
+        worker = LiveCodeWorker(_init(code))
+        result = worker.handle_bar(_message())
+        assert result["error"] is None
+        action = result["actions"][0]
+        assert action["action"] == "PROTECTIVE_UPDATE"
+        assert action["kind"] == "STOP_LOSS"
+        assert action["trigger_price"] == "3490"
+        assert action["quantity"] == 2
+        assert action["reason"] == "tighten"
+        for forbidden in ("instance_id", "account_id", "owner_id", "protective_id", "contract"):
+            assert forbidden not in action
+
+    def test_invalid_protective_update_keeps_prior_actions(self) -> None:
+        """P1：同 bar 先 close/open 再非法 update，worker 不清空合法动作。"""
+        code = """
+from futures_trading.strategy_sdk import Strategy
+
+class S(Strategy):
+    def on_bar(self, ctx, bar):
+        ctx.close(bar.symbol)
+        ctx.open(bar.symbol, "LONG", lots=1)
+        ctx.update_protective(bar.symbol, "STOP_LOSS", trigger_price=0)
+"""
+        worker = LiveCodeWorker(_init(code))
+        result = worker.handle_bar(_message())
+        assert result["error"] is None
+        actions = result["actions"]
+        assert [action["action"] for action in actions] == [
+            "CLOSE",
+            "OPEN",
+            "PROTECTIVE_UPDATE",
+        ]
+        assert actions[0]["error"] is None
+        assert actions[1]["error"] is None
+        assert actions[2]["error"] and "trigger_price" in actions[2]["error"]
 
     def test_bars_and_indicator_use_closed_history(self) -> None:
         code = """

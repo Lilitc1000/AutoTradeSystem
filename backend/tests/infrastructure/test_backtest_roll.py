@@ -258,10 +258,22 @@ class TestNormalizeContracts:
         normalized = normalize_contracts({SYMBOL: [_bar(0, "3000", "RB2510")]})
         assert normalized[SYMBOL][0].contract == "rb2510"
 
-    def test_multiple_month_contracts_fail_closed(self) -> None:
+    def test_multiple_month_contracts_across_ts_become_symbol_9999(self) -> None:
+        """跨 ts 多月份是真实换月序列：统一为单标签，不丢 bar、不 fail。"""
+        normalized = normalize_contracts(
+            {SYMBOL: [_bar(0, "3000", "rb2510"), _bar(1, "3001", "rb2605")]}
+        )
+        assert {bar.contract for bar in normalized[SYMBOL]} == {LABEL}
+        assert [bar.ts for bar in normalized[SYMBOL]] == [
+            BASE,
+            BASE + timedelta(minutes=1),
+        ]
+
+    def test_multiple_month_contracts_same_ts_fail_closed(self) -> None:
+        """同一 ts 出现两个月份合约 → 数据错误 fail-closed。"""
         with pytest.raises(ValidationError, match="多个月份合约"):
             normalize_contracts(
-                {SYMBOL: [_bar(0, "3000", "rb2510"), _bar(1, "3001", "rb2605")]}
+                {SYMBOL: [_bar(0, "3000", "rb2510"), _bar(0, "3001", "rb2605")]}
             )
 
 
@@ -716,10 +728,15 @@ class TestFullHistoryOneMinute:
         # 执行价来自主连 bar 序列，事件价只做校验。
         assert all(row["price_source"] == "bars" for row in rows if row["status"] == "EXECUTED")
         last = rows[-1]
-        assert last["exec_ts"] == "2026-09-01T21:00:00"
-        assert Decimal(last["old_price"]) == Decimal("3123")
-        assert Decimal(last["new_price"]) == Decimal("3171")
-        assert Decimal(last["basis"]) == Decimal("48")
+        last_event = book.events(SYMBOL)[-1]
+        # 不写死某条历史事件：事件源会随 validate 增加换月（如 2026-12-01）。
+        # 执行价来自 bars（old_price/new_price），事件价单独记录在 event_*。
+        assert last["exec_ts"] == last_event.ts.strftime("%Y-%m-%dT%H:%M:%S")
+        assert Decimal(last["event_old_price"]) == last_event.old_price
+        assert Decimal(last["event_new_price"]) == last_event.new_price
+        assert Decimal(last["basis"]) == (
+            Decimal(last["new_price"]) - Decimal(last["old_price"])
+        )
         assert Decimal(report.config["roll_gap"]) == sum(
             Decimal(row["basis"]) for row in rows if row["status"] == "EXECUTED"
         )

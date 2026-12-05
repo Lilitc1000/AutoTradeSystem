@@ -1,9 +1,9 @@
 # AutoTradeSystem 架构地图（永久）
 
-> 状态：永久文档，随架构演进更新；最后更新 2026-12-02。
+> 状态：永久文档，随架构演进更新；最后更新 2026-12-05（批次 4/5 收口）。
 > 适用范围：后端模块边界、进程职责、前后端依赖方向、保护单唯一入口与跨模块不变量。
 > 本文不替代代码与运行行为（AGENTS.md #8：代码 > 测试 > 文档）；发现冲突按代码修正本文。
-> 设计页格式（不变量/影响面/失败路径/批次）见 `docs/agents/architect.md`；临时执行计划见 `docs/plans/2026-12-execution.md`。
+> 设计页格式（不变量/影响面/失败路径/批次）见 `docs/agents/architect.md`；项目期批次执行记录查 git 历史（临时计划闭环后删除）。
 
 ## 1. 定位与总原则
 
@@ -30,7 +30,7 @@
 | `kernel` | 跨模块共享的**无业务规则**契约 | Price/Quantity/Money、错误基类、settings、加密、品种注册表、交易日/时区 helper、事件 topic/payload 协议、跨模块端口协议 | 不 import 任何业务模块；不写订单/持仓/行情规则；不放 ORM 业务表 |
 | `market_data` | 行情接入、bar 聚合与选源、快照、订阅、K 线/分时读取 | TQ/CTP/TDX 源、`md.bar.*`、canonical 仲裁、`md:last` / `md:ctp:last`、Parquet bars、行情健康 | 不写订单/持仓/保护单；不替策略做交易决策 |
 | `execution` | 订单命令与状态、成交落库、持仓投影、回报对账、撤改单、手动平仓任务、ownership、组合净敞口裁决 | `orders`、`trades`、持仓投影/柜台快照、outbox、订单/成交查询、ownership 表、平仓任务 | 不实现策略信号；不实现保护单触发判定；不绕过风控（发单前调用 risk_protection 公开评估） |
-| `risk_protection` | 保护单全生命周期、OCO、触发判定、R-10 保证金风控、风险事件 | `protective_orders`、OCO 组、触发状态机、风控拒绝事件/审计、保护单触发行情来源 | 不直接向柜台发单（触发减仓经 execution 端口并标 reduce-only，不递归创建保护单）；不提供独立管理页面 |
+| `risk_protection` | 保护单全生命周期、OCO、触发判定、策略侧更新（仅本实例 ARMED 单腿）、R-10 保证金风控、风险事件 | `protective_orders`、OCO 组、触发状态机、风控拒绝事件/审计、保护单触发行情来源 | 不直接向柜台发单（触发减仓经 execution 端口并标 reduce-only，不递归创建保护单）；不提供独立管理页面；不提供策略侧整组更新/归属字段透传 |
 | `strategy` | 策略/版本、IR/PLAN/CODE、SDK 校验、运行时评估、订单意图、回测/扫描/报告、沙箱调度业务 | `strategies`、`strategy_versions`、`strategy_instances`、`strategy_order_intents`、backtest runs/reports | 不直接发 `trade.order`；不持有 ownership 表（经 execution 公开接口声明）；不复制实盘执行/风控规则；回测与实盘不得分叉业务规则 |
 | `settlement` | 结算单导入/解析/结构化/CSV、自动拉取 job、日切 DailyPnl、权益曲线、结算对账展示 | `settlements`、`settlement_documents`、`settlement_fetch_jobs`、`daily_pnl`、权益曲线 | 不改订单/持仓；不触发交易 |
 | `account` | Web 用户/权限/配额、交易账号生命周期、环境/认证/凭证引用、激活切换、owner scope、retained 判定 | `web_users`、`trade_accounts`、quota、owner scope、`AccountRuntimeRegistry` | 不实现行情/交易业务；不直接 import 其他业务模块内部（用端口） |
@@ -170,6 +170,20 @@ frontend/src/
   `rg 'ProtectiveOrdersView|OpenOrdersCard' frontend/src frontend/tests` 为 0；
   `"/api/protective-orders"` 能力 API、mock 字符串与 404 验收用例（`trading_desk.spec.ts`）保留，不算入口残留。
 
+### 6.1 策略侧更新保护单（R-08 程序入口，2026-12-05 定稿）
+
+- **唯一程序入口**：SDK v2 `ctx.update_protective`（声明动作）→ 父进程专用
+  `update_strategy_protective_order`；worker 只回传动作，不直连 DB；生产路径不变。
+- **身份不可伪造**：只接受父进程注入的 `spec.instance_id/spec.account_id`（账号为空 fail-closed）；
+  策略请求参数不得包含 `protective_id/instance_id/account_id/contract/owner_id`。
+- **只动本实例 ARMED 单腿**：定位键 `(instance_id, account_id, ownership.contract, symbol, kind)`
+  按 ARMED 行唯一匹配；0 行 `NOT_FOUND`（不泄露他人单）、多行 `AMBIGUOUS`，均不自动选；
+  数量 ≤ 父单剩余，无法可信计算时只允许价格更新。
+- **成组仍只走人工**：OCO 整组改价只 `PATCH /oco/{group}`；K 线拖线只 `PATCH /{id}` 单腿，
+  不改兄弟腿；策略不提供整组更新。
+- **人工只读不变**：人工 API 对策略维护单仍 409 `PROTECTIVE_STRATEGY_MANAGED`；
+  服务层 `allow_strategy_managed` 旁路已删除，禁止以任何隐藏开关复活。
+
 ## 7. 跨模块不变量（INV-ARCH）
 
 逐条可检验；违反任一条视为 P0。
@@ -186,18 +200,27 @@ frontend/src/
 | INV-ARCH-08 | **模块依赖单向**：禁止循环、禁止跨模块内部 import、processes 不承载业务规则 | `rg "import.*infrastructure" domain` 为空；reviewer 检查；后续可加架构检查脚本 |
 | INV-ARCH-09 | **前端跨 feature 只经出口**；shared 不依赖 feature；不照搬 DDD | import 审查；`vue-tsc`；reviewer |
 | INV-ARCH-10 | **保护单唯一管理入口**：工作台 Tab；旧 `/protective-orders` 直接 404，无重定向/别名 | E2E 深链 404；`rg '"/protective-orders"' frontend/src` 为 0、`rg 'ProtectiveOrdersView|OpenOrdersCard' frontend/src frontend/tests` 为 0（API/mock 与 404 断言除外） |
-| INV-ARCH-11 | **K 线定位在工作台内抽屉**：点成交行 K 线图标打开抽屉并定位；**默认周期 60m**（可切 1m/3m/5m/15m/30m/60m/day），重新打开/切成交回到 60m；不引入跨页面返回链；关闭保留 Tab/分页/筛选/行高亮 | E2E：URL 不变、默认 60m、可切周期、状态保留、目标 bar/行高亮 |
+| INV-ARCH-11 | **K 线定位在工作台内抽屉**：点成交行 K 线图标打开抽屉并定位；详情↔抽屉共享周期与存储键，**默认 day**（可切 1m/3m/5m/15m/30m/60m/4h/day），重开/切成交不重置；不引入跨页面返回链；关闭保留 Tab/分页/筛选/行高亮 | E2E：URL 不变、默认 day、含 4h、共享周期不重置、状态保留、目标 bar/行高亮 |
 | INV-ARCH-12 | **R-12 口径**：OCO 成组改价只走表单 `PATCH /oco/{group}`；K 线拖线只改被拖单腿；不新增 K 线成组拖线 | E2E/单测断言 PATCH 目标与次数 |
 | INV-ARCH-13 | **R-11.9 口径**：运行时同账号同品种单一 ownership 不变；扫描为多信号周期 + 单执行周期，候选线性执行，不并行持仓 | 扫描/回测并发断言；ownership 负路径 |
 | INV-ARCH-14 | **委托只读、查看他人只读**：委托 Tab 无写操作；admin 查看他人 owner 时全部写操作禁用，后端兜底 | E2E 断言无按钮/无写请求；权限测试 |
 | INV-ARCH-15 | **API 契约单一真相**：代码/OpenAPI > 文档；前端不自行重算权威字段（浮盈/权益/成交盈亏） | 契约测试；reviewer；文档与 OpenAPI 对照 |
 | INV-ARCH-16 | **可观测即默认**：信号、风控拒绝、保护单触发/撤销、换月执行全量落库/审计 | 审计/风险事件测试与 SQL 证据 |
 | INV-ARCH-17 | **不微服务/不过度 DDD/前端不照搬 DDD** | 架构评审；新增依赖/中间件需用户确认 |
+| INV-ARCH-18 | **策略侧保护单更新唯一程序入口**：仅 `ctx.update_protective` → 父进程专用服务；只本实例/本账号 ARMED、按 `(instance, account, ownership.contract, symbol, kind)` 唯一定位；不暴露 `protective_id`/归属字段；数量 ≤ 父单剩余；人工 API 对策略单仍 409；无 `allow_strategy_managed` 旁路 | 负路径测试（越权/他人/非 ARMED/歧义/数量超限）；`rg "allow_strategy_managed" backend/src` 为 0（测试负路径除外）；审计 `detail.source="strategy"` |
+| INV-ARCH-19 | **周期标签唯一**：SDK `ctx.interval`/`Bar.interval`、STRATEGY_PLAN、Parquet、扫描/报告统一 `1m/3m/5m/15m/30m/60m/4h/day`；**60 分钟为 `60m`，无 `1h` 别名** | 周期测试；`rg "['\"]1h['\"]" backend/src` 白名单审查；dry-run/回测/实盘同口径 |
+| INV-ARCH-20 | **dry-run 保护单更新零副作用**：`_DryRunCodeRuntime` 跳过 `PROTECTIVE_UPDATE`（不访问 DB、不写审计/RiskEvent），不因无账号/归属把整次检查判 FAIL；生产 `StrategyLiveRuntime` 路径不变；其余写动作仍受 §10 零真实交易边界约束 | 含 `ctx.update_protective` 的保存/启动 dry-run 单测；dry-run 前后业务表行数不变 |
 
 ## 8. 已知例外与豁免
 
-- **F-80-C**：LIVE 真实 CTP 无行情时的页面展示按用户决定 **EXEMPT/SKIPPED**；
-  CTP subscribe/unsubscribe 真实协议路径已 PASS，F-80-E 已 VD；本架构文档不要求该 UI 真实验收。
+- **F-80-C（EXEMPT）**：LIVE 真实 CTP 无行情时的页面展示按用户决定 **EXEMPT/SKIPPED**，不再是待办；
+  唯一入口仍是工作台保护单 Tab；CTP subscribe/unsubscribe 真实协议路径已 PASS（F-80-E 已 VD）；
+  本架构文档不要求该 UI 真实验收，也不安排真实 T3。
+- **保护单真实 T3（`T3-PROTECTIVE`）**：真实 CTP 触发/成交联动/断线恢复未做，登记 `backlog.md §1.4`；
+  按用户 2026-12 的 PASS(SIM) 口径接受，属非阻塞例外；不得以隔离栈/mock E2E 宣称真实实盘已验证。
+- **E2E 隔离栈**：全量 E2E 为隔离栈（mock API/真实后端混合），不是真实 CTP T3；证据口径见 `test.md`。
+- **批次 4/5 收口后无兼容旁路**：`allow_strategy_managed`、旧 `/protective-orders`、成组拖线均已删除，
+  不保留别名/重定向/隐藏开关；发现残留按 INV-ARCH-04/10 处理。
 - **processes 存量业务编排**：`trade_gateway`/`strategy_core` 等仍有保护单/策略循环逻辑，
   属历史现状；不得据此把新业务继续堆进 processes，按“触碰即迁”逐步下沉。
 - **旧目录扁平结构**：前端 `views/components/api/stores/lib` 与后端 `trading/` 大包在迁移完成前
@@ -234,6 +257,9 @@ frontend/src/
 
 - **零真实交易/零网络**：不发布 `trade.order`，不写 `strategy_order_intents`、orders、positions、
   protective_orders；不连真实柜台/行情/外部网络。
+- **保护单更新 no-op**：`_DryRunCodeRuntime` 对 `PROTECTIVE_UPDATE` 跳过执行
+  （不访问 DB、不写审计/RiskEvent），生产 `StrategyLiveRuntime` 路径不变；dry-run 不因策略调用
+  `ctx.update_protective` 而失败或产生副作用。
 - **零运行态污染**：不写生产实例运行态 Redis（或写独立 dry-run 命名空间并在结束后清理）。
 - **fail-closed**：dry-run 失败时拒绝保存/启动，**不得启动 LIVE 实例**；禁止跳过检查、
   禁止父进程执行用户代码兜底、禁止把“检查不可用”当作通过。

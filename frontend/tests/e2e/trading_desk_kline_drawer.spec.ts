@@ -1,7 +1,8 @@
 /** R-26 工作台 K 线抽屉：
  *  - 点成交行 K 线图标打开抽屉，URL 不变、不产生 history；
  *  - 同 (contract, bar_ts) 多成交聚合为一个标记；点标记弹出该 bar 成交列表并高亮目标；
- *  - 关闭抽屉保留成交 Tab 与目标行高亮。
+ *  - 关闭抽屉保留成交 Tab 与目标行高亮；
+ *  - R-12：抽屉保护线只读（无可拖点），尝试拖拽零 PATCH。
  */
 import { expect, test, type Page } from "@playwright/test";
 import {
@@ -11,6 +12,7 @@ import {
   mockAccount,
   mockProtectiveRow,
   openTradingDeskTab,
+  type MockHandle,
 } from "./e2e_helpers";
 
 const A = mockAccount(101, "E2E-DESK-KLINE", true);
@@ -72,15 +74,22 @@ const TRADES = [
   },
 ];
 
-async function prepare(page: Page): Promise<void> {
+async function prepare(page: Page): Promise<MockHandle> {
   await login(page);
   await page.waitForTimeout(800);
   const state = defaultMockState([A]);
   state.positionsByAccount[101] = [{ contract: "rb2701", direction: "LONG", quantity: "1" }];
   state.protectiveOrders = [
-    mockProtectiveRow({ id: 7, account_id: 101, contract: "rb2701", status: "ARMED" }),
+    // 触发价落在 bars 价格区间内，便于抽屉内定位只读保护线锚点。
+    mockProtectiveRow({
+      id: 7,
+      account_id: 101,
+      contract: "rb2701",
+      trigger_price: "2995",
+      status: "ARMED",
+    }),
   ];
-  await installMock(page, state);
+  const mock = await installMock(page, state);
   await page.route("**/api/trading/trades**", async (route) => {
     const url = new URL(route.request().url());
     if (/^\/api\/trading\/trades\/\d+$/.test(url.pathname)) return route.fallback();
@@ -114,6 +123,13 @@ async function prepare(page: Page): Promise<void> {
   });
   await page.goto("/dashboard");
   await openTradingDeskTab(page, "trades");
+  return mock;
+}
+
+/** 从 `id:x,y;...` 数据集解析目标线锚点（坐标相对 `.kline-dom`）。 */
+function parsePoint(raw: string, id: number): { x: number; y: number } | null {
+  const match = new RegExp(`${id}:(\\d+),(\\d+)`).exec(raw);
+  return match ? { x: Number(match[1]), y: Number(match[2]) } : null;
 }
 
 test.describe("R-26 K 线抽屉", () => {
@@ -252,5 +268,39 @@ test.describe("R-26 K 线抽屉", () => {
     // 抽屉不得出现 DEFAULT 中多出来的周期。
     await expect(page.getByTestId("kline-drawer-interval-4h")).toHaveCount(0);
     await expect(page.getByTestId("kline-drawer-interval-day")).toHaveCount(0);
+  });
+
+  test("抽屉保护线只读：无可拖点、拖拽零 PATCH", async ({ page }) => {
+    const mock = await prepare(page);
+    await page.getByTestId("trade-kline-202").click();
+    const drawer = page.getByTestId("kline-drawer");
+    await expect(drawer).toBeVisible({ timeout: 15_000 });
+
+    const dom = drawer.locator(".kline-dom");
+    await expect(dom).toHaveAttribute("data-protective-lines", "1", { timeout: 15_000 });
+    // 只读线只出现在 readonly 锚点集合，可拖点集合为空。
+    await expect(dom).toHaveAttribute("data-protective-readonly-points", /(^|;)7:/, {
+      timeout: 15_000,
+    });
+    await expect(dom).toHaveAttribute("data-protective-points", "");
+
+    // 尝试拖动只读锚点：锁定的 overlay 不触发拖线事件 → 不弹确认、零 PATCH。
+    const raw = (await dom.getAttribute("data-protective-readonly-points")) ?? "";
+    const point = parsePoint(raw, 7);
+    expect(point).not.toBeNull();
+    const box = await dom.boundingBox();
+    expect(box).not.toBeNull();
+    const x = box!.x + point!.x;
+    const y = box!.y + point!.y;
+    await page.mouse.move(x, y);
+    await page.waitForTimeout(100);
+    await page.mouse.down();
+    await page.mouse.move(x, y + 18, { steps: 12 });
+    await page.mouse.up();
+    await page.waitForTimeout(300);
+
+    expect(mock.state.protectivePatchCalls).toEqual([]);
+    expect(mock.state.ocoPatchCalls).toEqual([]);
+    await expect(page.getByTestId("protective-drag-confirm-modal")).toHaveCount(0);
   });
 });

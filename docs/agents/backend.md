@@ -339,7 +339,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   （`ALLOWED_IMPORT_ROOTS`；numpy/pandas 需平台显式加白名单）。CODE 上下文
   `CodeContext` 只暴露只读视图 `bars/indicator/position/positions/orders/state`
   （返回 frozen dataclass/tuple/MappingProxy）与声明式动作
-  `open/close/cancel/set_phase/set_reason/log/save_state`，不持有可写 runtime。
+  `open/close/cancel/update_protective/set_phase/set_reason/log/save_state`，不持有可写 runtime。
   保存时 `validate_strategy_code(source, sdk_version=2)` 只做 AST 静态校验（不执行用户代码）：
   禁止 `_` 开头属性、`FORBIDDEN_CALLS`（`getattr/setattr/delattr/eval/exec/compile/open/
   __import__/globals/locals/vars/breakpoint/input` 等动态/文件入口）与旧 `ctx.buy/sell`。
@@ -354,6 +354,26 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   运行时 `_check_lots_value` 同样拒绝，不静默按 1 手）；`lots="risk"`（含不写 lots 的默认）
   **必须同时提供 `stop_loss`**，否则无法计算风险手数，保存即 422，固定手数必须显式 `lots=N`。
   `stop_loss/take_profit` 是**绝对价格**（不是 ATR/ticks 相对量），可为 `None` 表示不带保护单。
+- **策略侧更新已有保护单（R-08，批次 4，2026-12-05，永久口径）**：SDK v2
+  `ctx.update_protective(symbol, kind, *, trigger_price=None, quantity=None, reason="")` 只记录
+  `IntentAction(action="PROTECTIVE_UPDATE")`，由父进程执行。父进程用 `self.spec.instance_id` +
+  `self.spec.account_id`（`account_id` 空 → fail-closed `NO_ACCOUNT`）调专用
+  `update_strategy_protective_order`：只更新**本实例创建且仍 ARMED** 的保护单触发价/数量；
+  定位键 `(instance_id, account_id, ownership.contract, symbol, kind)` 必须唯一（0 张 → `NOT_FOUND`
+  不泄露他人单、>1 张 → `AMBIGUOUS`，都不自动选）；数量强制 `≤ protective_parent_remaining`
+  （无法可信计算时只允许价格更新）；tick 对齐/持仓存在/相对均价边界与人工 C08 同口径；
+  `trailing_mode!=NONE` → 409 `TRAILING_LEGACY_READONLY`；**不同步 CTP**（本地条件单，下一轮
+  `list_armed_protective_orders` 读取新价生效，不写 outbox）。成功写
+  `audit_log(action="protective.update", actor=instance_id(writer 列上限 64), detail.source="strategy", before/after)`，
+  审计与更新**同事务**；拒绝写 `RiskEvent(rule="PROTECTIVE_STRATEGY_UPDATE", P1；身份不一致 P0，
+  同原因 60s 节流)` + `INTENT_REJECTED`，**策略 bar 不中断**；同值幂等返回 `changed=false`、无副作用。
+  **删除 `update_protective_order`/`update_oco_group` 的 `allow_strategy_managed` 布尔旁路**（无隐藏放行开关）；
+  人工 API `PATCH /{id}`、`PATCH /oco/{group}` 对 `instance_id` 非空仍 409 `PROTECTIVE_STRATEGY_MANAGED`。
+  策略只更新**单腿**，不改兄弟腿、不改 `oco_group`；人工 OCO 成组仍只走 `PATCH /oco/{group}`。
+- **周期标签口径（`ctx.interval`/`Bar.interval`，2026-12-05，永久口径）**：返回 STRATEGY_PLAN/Parquet
+  标准标签 `1m/3m/5m/15m/30m/60m/4h/day`——**60 分钟必须返回 `60m`，不得返回 `1h` 别名**
+  （`_interval_name`）。策略常写 `ctx.bars(symbol, ctx.interval)`/`history(symbol, ctx.interval)`，
+  返回 `1h` 会触发「周期 '1h' 不在评估周期内」（默认模板 dry-run 曾因此保存失败）。扫描/报告周期 meta 同口径。
 - **保护价全链路**：`IntentAction.stop_loss/take_profit` → `strategy_order_intents`
   的 `stop_loss_price/take_profit_price` 列（迁移 `c3f4a5b6c7d8`，`Numeric(20,8)`，Downgrade 时
   存在非 NULL 行 fail-closed，F-108）→ 父进程 `build_order_payload` 写入 `OrderCommand` →
@@ -486,7 +506,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 ### 保护单（止损/止盈/OCO/移动止损）
 - 表/状态机/API + owner/account/instance 隔离；手动开仓 `stop_loss_price/take_profit_price` →
   FillWriter 成交后建 OCO；trade_gateway 固定价格触发 + 只减仓平仓引擎
-- 策略 SDK `ctx.buy/sell` 支持 `stop_loss/take_profit`、`trailing_ticks/trailing_percent`（阈值只向有利方向移动并持久化 `trail_reference`）
+- 策略 SDK v2 `ctx.open/close/cancel` 的保护价 `stop_loss/take_profit` 为**绝对价**；**旧 `ctx.buy/sell` 属 SDK v1 已退役**（AST 静态门禁拒绝，见「SDK v2 与 CODE 沙箱」）。策略侧更新已有保护单用 `ctx.update_protective`（只本实例 ARMED、单腿、审计、失败不中断 bar；**删除 `allow_strategy_managed` 旁路**），不走人工 API。移动止损/`trailing_ticks/trailing_percent` 旧口径保留在人工/IR 层，CODE v2 不在本批扩展。
 - 回测/影子运行时成交后注册本地保护单，按执行 bar 的 high/low 触发，写入回测 trade_log
 - 保护单管理入口 = 交易工作台（`/dashboard`）「保护单」Tab（旧 `/protective-orders` 已删除、深链 404）；后端 API `/api/protective-orders` 保留；保护单触发时 CTP 持仓查询瞬时 0 做 3 次重试防误判
 
@@ -582,4 +602,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 | 以为 `_advance` 的 deadline 分支总能兜底 | `_maybe_complete` 抛错会整段跳出 `_advance`，30 分钟 deadline 永远执行不到；且 `_defer` 把 `next_retry` 截断到 deadline → 过点后零退避热重试、永不转 MANUAL_REQUIRED。异常分支必须显式 `_escalate_deadline()` | 2026-11-26 |
 | 以为 `roll_events.ts` 是换月时刻 | 它是换月交易日 09:00 的采样/校验锚点，实际拼接在交易日首根 bar（有夜盘 21:00、无夜盘 09:00）；回测/实盘均按事件所属交易日首根执行，按 `ts` 当根触发会差约 12 小时并产生约等于价差的单根假浮亏。旧的「`bar.contract` 变化触发」已整段删除 | 2026-11-26 |
 | 以为 `runtime_kind IS NULL` 还能回退旧 supervisor | B8-E 起 IR/CODE 之外（含 NULL）一律 `LEGACY_STRATEGY_RETIRED` 停止实例；旧 `_consume_worker/_consume_bars/_consume_fills/_monitor/_watchdog` 已删除，LEGACY 不可启动/回测 | 2026-11-18 |
+| 以为 `ctx.interval` 会返回 `1h` | 返回 STRATEGY_PLAN/Parquet 标准标签，**60 分钟是 `60m` 不是 `1h`**（`_interval_name`）；策略写 `ctx.bars(symbol, ctx.interval)` 时别名会触发「周期 '1h' 不在评估周期内」（默认模板 dry-run 曾因此保存失败）。改周期显示/扫描/报告统一 `1m/3m/5m/15m/30m/60m/4h/day` | 2026-12-05 |
+| 给策略加保护单更新能力时想复用 `allow_strategy_managed` 布尔旁路 | 布尔旁路无实例/账号边界，策略可改任意策略单；必须用专用 `update_strategy_protective_order`（父进程注入 `spec.instance_id/account_id`、定位 `(instance,account,contract,symbol,kind)` 唯一、只 ARM/数量≤父单剩余、审计同事务），**删除 `allow_strategy_managed`**，人工 API 对策略单仍 409 | 2026-12-05 |
+| 以为 dry-run 自动能跑任何新 SDK 动作 | 新增 `PROTECTIVE_UPDATE` 后 dry-run 复用 live runtime 会 await 真实 service/DB，无账号即 `NO_ACCOUNT` FAIL（含该动作的 CODE 策略保存/启动被阻断）且 validation 进程尝试连 DB。`strategy_dry_run._DryRunCodeRuntime` 必须对 `PROTECTIVE_UPDATE` 做 no-op（不访问 DB/不写 protective/audit/risk/不因无账号 FAIL），并补「含 update_protective 的 dry-run 零副作用」用例 | 2026-12-05 |
 - CTP 认证失败 7/8 后当前 worker 仅 return，不主动重建；非服务窗口 4097 后可能 epoch 冻结、窗口恢复也不自愈（318 事件，2026-11-08）。需后续修复为强制重建 session/worker 或超时兜底重连，不能只靠上层 30s resync。

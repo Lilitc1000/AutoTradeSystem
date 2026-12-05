@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 from datetime import datetime
 from decimal import Decimal
 from types import MappingProxyType
@@ -14,6 +14,7 @@ from futures_trading.common.errors import ValidationError
 from futures_trading.strategy_sdk import (
     Bar,
     CodeContext,
+    Context,
     IndicatorValue,
     IntentAction,
     OrderView,
@@ -126,6 +127,18 @@ class TestStaticValidation:
         validate_strategy_code(V2_CODE, sdk_version=2)
         loaded = load_code_entrypoints(V2_CODE, {"s1": "S"})
         assert type(loaded["s1"]).__name__ == "S"
+
+    def test_update_protective_code_passes_static_validation(self) -> None:
+        code = (
+            "from futures_trading.strategy_sdk import Strategy\n"
+            "\n"
+            "class S(Strategy):\n"
+            "    def on_bar(self, ctx, bar):\n"
+            "        ctx.update_protective(\n"
+            "            bar.symbol, 'STOP_LOSS', trigger_price=3490, quantity=1\n"
+            "        )\n"
+        )
+        validate_strategy_code(code, sdk_version=2)
 
     def test_private_attribute_is_422(self) -> None:
         code = "class S:\n    def on_bar(self, ctx, bar):\n        ctx._runtime\n"
@@ -316,6 +329,58 @@ class TestIntentActions:
         with pytest.raises(ValidationError, match="不支持的指标"):
             _ctx().indicator("supertrend", "rb", "1m")
 
+    def test_update_protective_is_declarative_and_carries_no_identity(self) -> None:
+        ctx = _ctx()
+        ctx.update_protective(
+            "rb",
+            "stop_loss",
+            trigger_price=3490,
+            quantity=2,
+            reason="tighten",
+        )
+        action = ctx.actions[0]
+        assert action.action == "PROTECTIVE_UPDATE"
+        assert action.kind == "STOP_LOSS"
+        assert action.trigger_price == Decimal("3490")
+        assert action.quantity == 2
+        assert action.reason == "tighten"
+        assert action.error is None
+        assert not hasattr(action, "instance_id")
+        assert not hasattr(action, "account_id")
+        assert not hasattr(action, "protective_id")
+        assert not hasattr(action, "contract")
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {},
+            {"kind": "BREAKEVEN", "trigger_price": Decimal("3490")},
+            {"trigger_price": Decimal("0")},
+            {"trigger_price": Decimal("-1")},
+            {"quantity": 0},
+            {"quantity": -1},
+            {"quantity": True},
+            {"quantity": Decimal("1")},
+            {"quantity": "2"},
+        ],
+    )
+    def test_update_protective_records_invalid_arguments_without_raising(
+        self, kwargs: dict[str, Any]
+    ) -> None:
+        """P1：非法参数不抛异常，只记录带 error 的动作，保留同 bar 合法动作。"""
+        ctx = _ctx()
+        ctx.open("rb", "LONG", lots=1)
+        kind = kwargs.pop("kind", "STOP_LOSS")
+        ctx.update_protective("rb", kind, **kwargs)
+        assert len(ctx.actions) == 2
+        assert ctx.actions[0].action == "OPEN"
+        action = ctx.actions[1]
+        assert action.action == "PROTECTIVE_UPDATE"
+        assert action.error
+
+    def test_sdk_v1_does_not_expose_update_protective(self) -> None:
+        assert not hasattr(Context, "update_protective")
+
 
 class TestEntrypoints:
     def test_missing_class_is_rejected(self) -> None:
@@ -347,3 +412,34 @@ def test_intent_action_is_frozen() -> None:
     action = IntentAction(action="OPEN", symbol="rb", direction="LONG")
     with pytest.raises(FrozenInstanceError):
         action.action = "CLOSE"  # type: ignore[misc]
+
+
+@pytest.mark.parametrize(
+    ("minutes", "expected"),
+    [
+        (1, "1m"),
+        (15, "15m"),
+        (30, "30m"),
+        (60, "60m"),
+        (240, "4h"),
+        (1440, "day"),
+    ],
+)
+def test_context_interval_uses_plan_timeframe_labels(
+    minutes: int, expected: str
+) -> None:
+    """SDK 周期名必须与 PLAN/Parquet 一致：60 分钟是 ``60m``，不是 ``1h``。
+
+    策略常写 ``ctx.bars(symbol, ctx.interval)``；返回别名会与
+    ``evaluation_timeframes=["60m"]`` 不匹配并导致 dry-run/运行失败。
+    """
+    ctx = CodeContext(
+        runtime=_Runtime(),
+        bar=replace(BAR, interval_minutes=minutes),
+        params={},
+        state={},
+        recovering=False,
+        now=datetime(2026, 11, 17, 9, 0),
+    )
+    assert ctx.interval == expected
+    assert Context._interval_name(minutes) == expected

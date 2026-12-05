@@ -501,6 +501,19 @@ async function installProtectiveMock(page: Page): Promise<void> {
 
 // ---------------- 用例 ----------------
 
+/** 批次 1 后 K 线周期跨页面/视角共享并持久化到 localStorage；
+ *  截图用例需在每个视角打开 `/market/:symbol` 时回到默认 `day`，
+ *  否则上一视角点击 5分 后的周期会泄漏到下一视角，徽标从「TQ 回退」变成「不完整」。 */
+async function resetKlineIntervalToDay(page: Page): Promise<void> {
+  await page.addInitScript((key) => {
+    try {
+      window.localStorage.setItem(key, "day");
+    } catch {
+      // localStorage 不可用时页面自身即回退 day，无需额外处理。
+    }
+  }, "ats.market.interval.v1");
+}
+
 test.describe("CTP-E UI 截图证据", () => {
   test.afterAll(() => flushTsv());
 
@@ -509,6 +522,8 @@ test.describe("CTP-E UI 截图证据", () => {
     await disableSse(page);
     await login(page);
     await installMarketMock(page);
+    // 每次导航（每个视角打开行情页）前把共享周期重置为 day，隔离上一视角的 5m 选择。
+    await resetKlineIntervalToDay(page);
 
     for (const viewport of VIEWPORTS) {
       await page.setViewportSize({ width: viewport.width, height: viewport.height });

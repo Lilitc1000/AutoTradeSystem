@@ -56,6 +56,7 @@ from .dry_run_samples import (
     build_dry_run_sample,
     sample_to_payload,
 )
+from .dtos import Bar
 from .strategy_live_runtime import (
     LIVE_KIND_CODE,
     CodeLiveRuntime,
@@ -65,6 +66,7 @@ from .strategy_live_runtime import (
     _plan_symbols,
     _runtime_list,
     _runtime_text,
+    _SignalRequest,
     bar_rejection_reason,
     create_live_runtime,
     load_live_spec,
@@ -371,18 +373,32 @@ def _dry_run_cost_model(sample: DryRunSample) -> CostModel:
 
 
 class _DryRunCodeRuntime(CodeLiveRuntime):
-    """dry-run 专用 CODE runtime：只清空 worker 初始 history（D3）。
+    """dry-run 专用 CODE runtime：清空初始 history + 屏蔽保护单真实副作用（D3）。
 
-    ``CodeLiveRuntime._sandbox_init_payload`` 会把构造时的 ``_bars`` 作为
-    history 灌入 worker；dry-run 的 ``_bars`` 是本次样例全量，直接灌入会向
-    第一根 bar 泄漏未来 bar。覆写只把 ``history`` 置空，其余启动/执行/成交/
-    ownership 路径全部沿用父类，不复制撮合或订单状态机。
+    - ``CodeLiveRuntime._sandbox_init_payload`` 会把构造时的 ``_bars`` 作为
+      history 灌入 worker；dry-run 的 ``_bars`` 是本次样例全量，直接灌入会向
+      第一根 bar 泄漏未来 bar。覆写只把 ``history`` 置空。
+    - ``ctx.update_protective`` 由 worker 透传为 ``PROTECTIVE_UPDATE``，父类
+      会调用保护单 service / 写 DB / 建 RiskEvent。dry-run 的零副作用契约
+      要求受控跳过该动作：不访问 DB、不写 protective_orders/audit/risk，
+      也不因无账号/无归属把整次 dry-run 判 FAIL。
     """
 
     def _sandbox_init_payload(self) -> dict[str, object]:
         payload = super()._sandbox_init_payload()
         payload["history"] = []
         return payload
+
+    async def _handle_protective_updates(
+        self,
+        requests: Sequence[_SignalRequest],
+        symbol: str,
+        rule_id: str,
+        bar: Bar,
+        close_ts: datetime,
+    ) -> None:
+        """dry-run 零副作用：保护单更新只在真实 live 路径执行，这里跳过。"""
+        del requests, symbol, rule_id, bar, close_ts
 
 
 class _DryRunRunner:

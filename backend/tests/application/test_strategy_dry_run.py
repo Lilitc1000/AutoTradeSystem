@@ -61,6 +61,16 @@ CODE_TWO_RULES = (
     "        ctx.open(bar.symbol, \"LONG\", lots=1)\n"
 )
 
+CODE_UPDATE_PROTECTIVE = (
+    "from futures_trading.strategy_sdk import Strategy\n"
+    "\n"
+    "class S(Strategy):\n"
+    "    def on_bar(self, ctx, bar):\n"
+    "        ctx.update_protective(\n"
+    "            bar.symbol, \"STOP_LOSS\", trigger_price=bar.close\n"
+    "        )\n"
+)
+
 
 def _plan(
     symbols: list[str] | None = None,
@@ -221,6 +231,30 @@ def _open_result(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _protective_update_result(payload: dict[str, Any]) -> dict[str, Any]:
+    """模拟 worker 把 ``ctx.update_protective`` 透传为 PROTECTIVE_UPDATE。"""
+    return {
+        "type": "result",
+        "rule_id": payload.get("rule_id"),
+        "symbol": payload.get("symbol"),
+        "actions": [
+            {
+                "action": "PROTECTIVE_UPDATE",
+                "symbol": payload.get("symbol"),
+                "kind": "STOP_LOSS",
+                "trigger_price": "3000",
+                "reason": "sample",
+            }
+        ],
+        "logs": [],
+        "state": {},
+        "phase": None,
+        "reason": "",
+        "error": None,
+        "private_access": False,
+    }
+
+
 def _install_fake_sandbox(
     monkeypatch: pytest.MonkeyPatch,
     handler: Callable[[dict[str, Any]], Any],
@@ -350,6 +384,43 @@ class TestCodeSimulationWithFakeSandbox:
             "futures_trading.processes.live_sandbox_worker"
         )
         assert created[0].data_dir is None
+
+    async def test_update_protective_is_skipped_without_db_side_effects(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """含 ctx.update_protective 的 CODE dry-run 在无 DB 下 PASS 且零写。"""
+        created = _install_fake_sandbox(monkeypatch, _protective_update_result)
+
+        async def forbidden_update(**_kwargs: Any) -> None:
+            raise AssertionError("dry-run 不得调用保护单更新 service")
+
+        async def forbidden_reject(**_kwargs: Any) -> None:
+            raise AssertionError("dry-run 不得写保护单拒绝事件（audit/risk）")
+
+        monkeypatch.setattr(
+            strategy_live_runtime.protective_service,
+            "update_strategy_protective_order",
+            forbidden_update,
+        )
+        monkeypatch.setattr(
+            strategy_live_runtime.protective_service,
+            "record_strategy_protective_update_rejection",
+            forbidden_reject,
+        )
+
+        result = await run_dry_run(
+            **_code_inputs(source_code=CODE_UPDATE_PROTECTIVE),
+            sample_profile="default",
+        )
+
+        assert result.ok is True, result.errors
+        assert result.verdict == "PASS"
+        assert result.layers[LAYER_SIMULATION].ok is True
+        # 必须真的把动作驱动到父进程，否则上面的零调用断言是空洞的。
+        assert created and created[0].requests
+        assert not any(
+            error.code.startswith("PROTECTIVE") for error in result.errors
+        )
 
     async def test_worker_exception_fails_simulation(
         self, monkeypatch: pytest.MonkeyPatch
@@ -539,6 +610,80 @@ class TestIrReplay:
             instance=instance, version=version, sample_profile="default"
         )
         assert result.ok is True, result.errors
+
+
+class TestDryRunGate:
+    """保存/启动门禁：含 PROTECTIVE_UPDATE 的 CODE 不再判 STRATEGY_DRY_RUN_FAILED。"""
+
+    @pytest.mark.asyncio
+    async def test_save_and_start_gate_accept_update_protective_code(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from futures_trading.trading.application import strategy_dry_run_gate as gate
+
+        _install_fake_sandbox(monkeypatch, _protective_update_result)
+
+        class _RealDryRunClient:
+            async def submit(self, request: Any) -> dict[str, Any]:
+                result = await run_dry_run(
+                    kind=request.kind,
+                    plan=request.plan,
+                    ir=request.ir,
+                    source_code=request.source_code,
+                    code_entrypoints=request.code_entrypoints,
+                    params_schema=request.params_schema,
+                    params=request.params,
+                    runtime_config=request.runtime_config,
+                    expected_plan_hash=request.expected_plan_hash,
+                    expected_compiled_hash=request.expected_compiled_hash,
+                    expected_code_hash=request.expected_code_hash,
+                    account_id=request.account_id,
+                    initial_capital=Decimal(request.initial_capital),
+                    sample_profile=request.sample_profile,
+                )
+                return result.to_dict()
+
+        prepared = SimpleNamespace(
+            kind="CODE",
+            plan=_plan(),
+            ir=None,
+            code=CODE_UPDATE_PROTECTIVE,
+            code_entrypoints={"s1": "S"},
+            params_schema={},
+            params={},
+            plan_hash=None,
+            compiled_hash=None,
+            code_hash=None,
+        )
+        # 保存门禁：失败会抛 StrategyDryRunError。
+        await gate.ensure_prepared_dry_run(
+            prepared, client=_RealDryRunClient()
+        )
+
+        instance = SimpleNamespace(
+            instance_id="inst-dry",
+            runtime_kind="CODE",
+            plan_snapshot=_plan(),
+            plan_hash=None,
+            runtime_config={
+                "evaluation_timeframes": ["15m"],
+                "execution_timeframe": "1m",
+            },
+            capital_slice=Decimal("1000000"),
+        )
+        version = SimpleNamespace(
+            plan=_plan(),
+            plan_hash=None,
+            code=CODE_UPDATE_PROTECTIVE,
+            code_entrypoints={"s1": "S"},
+            code_hash=None,
+            params_schema={},
+            params={},
+        )
+        # 启动门禁：失败会抛 StrategyDryRunError（不进 STARTING）。
+        await gate.ensure_instance_dry_run(
+            instance, version, client=_RealDryRunClient()
+        )
 
 
 class TestRiskParserParity:

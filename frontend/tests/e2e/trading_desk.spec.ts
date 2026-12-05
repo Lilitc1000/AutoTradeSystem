@@ -23,7 +23,11 @@ async function prepare(page: import("@playwright/test").Page): Promise<MockHandl
 
 test.describe("R-26 路由与 Tab", () => {
   test("默认持仓；旧 /trading 与 /protective-orders 直接 404，侧栏无独立保护单", async ({ page }) => {
-    await prepare(page);
+    const mock = await prepare(page);
+    const protectiveRequests = () =>
+      mock.tradeRequests
+        .map((item) => new URL(item).pathname)
+        .filter((path) => path.startsWith("/api/protective-orders"));
     await page.goto("/dashboard");
     await expect(page.getByTestId("trading-desk-tabs")).toBeVisible();
     await expect(page.getByTestId("desk-tab-positions")).toHaveAttribute("aria-selected", "true");
@@ -33,9 +37,12 @@ test.describe("R-26 路由与 Tab", () => {
     await expect(page.locator("a.nav-item").filter({ hasText: "保护单" })).toHaveCount(0);
     await expect(page.locator("a.nav-item").filter({ hasText: "交易工作台" })).toHaveCount(1);
 
+    const protectiveBefore = protectiveRequests().length;
     await page.goto("/protective-orders");
     await expect(page.getByTestId("not-found").getByRole("heading", { name: "页面不存在" })).toBeVisible();
     await expect(page).toHaveURL(/\/protective-orders$/);
+    // 404 页不得偷偷加载旧保护单管理页（无隐藏入口/请求）。
+    expect(protectiveRequests().length).toBe(protectiveBefore);
 
     await page.goto("/trading");
     await expect(page.getByTestId("not-found").getByRole("heading", { name: "页面不存在" })).toBeVisible();

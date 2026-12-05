@@ -99,6 +99,9 @@ test.describe("S-06 更新止损价", () => {
 
     await expect(page.getByTestId("protective-row")).toContainText("2,910");
     expect(mock.state.lastProtectivePatch).toEqual({ trigger_price: "2910" });
+    // R-12：单腿改价恰好一次 PATCH 目标单，且不产生 OCO 成组请求。
+    expect(mock.state.protectivePatchCalls).toEqual([{ id: 7, body: { trigger_price: "2910" } }]);
+    expect(mock.state.ocoPatchCalls).toEqual([]);
   });
 
   test("PATCH 失败：提示未生效、不展示 API 原文、保留旧值", async ({ page }) => {
@@ -130,8 +133,13 @@ test.describe("S-06 更新止损价", () => {
     await expect(error).toContainText("请按持仓均价调整触发价");
     await expect(error).not.toContainText("API /protective-orders");
 
-    // 取消后列表仍为旧值（失败保留旧值）
-    await page.getByRole("button", { name: "取消" }).click();
+    // 取消后列表仍为旧值（失败保留旧值）。改价弹窗的“取消”可能尚在离场动画中，
+    // 限定确认框内的取消按钮，避免 strict mode 命中两个“取消”。
+    await page
+      .locator(".n-modal")
+      .filter({ has: page.getByTestId("protective-confirm-modal") })
+      .getByRole("button", { name: "取消" })
+      .click();
     await expect(page.getByTestId("protective-row")).toContainText("2,900");
   });
 
@@ -289,6 +297,11 @@ test.describe("S-06 撤销与 OCO 组更新", () => {
       stop_loss_price: "2890",
       take_profit_price: "3110",
     });
+    // R-12：整组改价只发一次 `/oco/{group}`，不得退化成逐腿 PATCH。
+    expect(mock.state.ocoPatchCalls).toEqual([
+      { group: "oco-e2e-1", body: { stop_loss_price: "2890", take_profit_price: "3110" } },
+    ]);
+    expect(mock.state.protectivePatchCalls).toEqual([]);
     await expect(page.getByTestId("protective-row").nth(0)).toContainText("2,890");
     await expect(page.getByTestId("protective-row").nth(1)).toContainText("3,110");
   });
@@ -328,6 +341,13 @@ test.describe("S-06 撤销与 OCO 组更新", () => {
       .click();
     await expect(page.getByTestId("protective-row").nth(0)).toContainText("2,900");
     await expect(page.getByTestId("protective-row").nth(1)).toContainText("3,100");
+    // 失败也只发一次成组请求、无逐腿 PATCH；mock 数据未被修改 → 读回旧值。
+    expect(mock.state.ocoPatchCalls).toEqual([
+      { group: "oco-e2e-2", body: { stop_loss_price: "2890" } },
+    ]);
+    expect(mock.state.protectivePatchCalls).toEqual([]);
+    expect(mock.state.protectiveOrders.find((row) => row.id === 31)?.trigger_price).toBe("2900");
+    expect(mock.state.protectiveOrders.find((row) => row.id === 32)?.trigger_price).toBe("3100");
   });
 });
 
@@ -467,6 +487,75 @@ test.describe("S-05 K 线拖线与账号切换", () => {
     expect(mock.state.lastProtectivePatch).toBeNull();
   });
 
+  test("单腿拖线确认：只 PATCH 目标单一次，零 OCO 成组请求", async ({ page }) => {
+    const mock = await installDetailMock(page, (handle) => {
+      handle.state.protectiveOrders.push(
+        mockProtectiveRow({ id: 7, trigger_price: "2990", quantity: "2" }),
+      );
+    });
+    await page.goto("/market/rb");
+    await expect(page.getByTestId("protective-entry")).toBeVisible({ timeout: 15_000 });
+
+    await dragProtectiveLine(page, 18, 7);
+    const modal = page.getByTestId("protective-drag-confirm-modal");
+    await expect(modal).toBeVisible();
+    await page.getByRole("button", { name: "确认更新" }).click();
+    await expect(modal).toBeHidden();
+
+    // INV-B4-12：只产生一次 PATCH /{id}，id 为目标腿，不产生 /oco。
+    await expect.poll(() => mock.state.protectivePatchCalls.length).toBe(1);
+    const call = mock.state.protectivePatchCalls[0];
+    expect(call.id).toBe(7);
+    expect(call.body).toEqual({ trigger_price: expect.any(String) });
+    expect(Number(call.body.trigger_price)).not.toBe(2990);
+    expect(mock.state.ocoPatchCalls).toEqual([]);
+    // 成功读回：mock 目标行已改为提交价，列表重拉后显示同一值。
+    expect(mock.state.protectiveOrders.find((row) => row.id === 7)?.trigger_price).toBe(
+      String(call.body.trigger_price),
+    );
+  });
+
+  test("OCO 两腿同图拖一条：只 PATCH 被拖腿，兄弟腿不变、无成组", async ({ page }) => {
+    const mock = await installDetailMock(page, (handle) => {
+      handle.state.protectiveOrders.push(
+        mockProtectiveRow({
+          id: 7,
+          kind: "STOP_LOSS",
+          trigger_price: "2990",
+          quantity: "2",
+          oco_group: "oco-drag",
+        }),
+        mockProtectiveRow({
+          id: 8,
+          kind: "TAKE_PROFIT",
+          trigger_price: "3100",
+          quantity: "2",
+          oco_group: "oco-drag",
+        }),
+      );
+    });
+    await page.goto("/market/rb");
+    const chartEl = page.locator(".kline-dom");
+    await expect(chartEl).toHaveAttribute("data-protective-lines", "2", { timeout: 15_000 });
+    await expect(chartEl).toHaveAttribute("data-protective-points", /(^|;)7:/);
+    await expect(chartEl).toHaveAttribute("data-protective-points", /(^|;)8:/);
+
+    // 只拖止损腿：确认后仍只更新该腿，兄弟止盈腿保持 3100。
+    await dragProtectiveLine(page, 18, 7);
+    const modal = page.getByTestId("protective-drag-confirm-modal");
+    await expect(modal).toBeVisible();
+    await page.getByRole("button", { name: "确认更新" }).click();
+    await expect(modal).toBeHidden();
+
+    await expect.poll(() => mock.state.protectivePatchCalls.length).toBe(1);
+    expect(mock.state.protectivePatchCalls[0].id).toBe(7);
+    expect(mock.state.ocoPatchCalls).toEqual([]);
+    expect(mock.state.protectiveOrders.find((row) => row.id === 8)?.trigger_price).toBe("3100");
+    expect(mock.state.protectiveOrders.find((row) => row.id === 8)?.updated_at).toBe(
+      "2026-01-01T09:00:00",
+    );
+  });
+
   test("策略维护单在 K 线只读：无可拖点、拖拽不弹确认、不发 PATCH；手工单仍可拖", async ({ page }) => {
     const mock = await installDetailMock(page, (handle) => {
       handle.state.protectiveOrders.push(
@@ -496,6 +585,8 @@ test.describe("S-05 K 线拖线与账号切换", () => {
     await expect(dragModal).toBeHidden();
     await page.waitForTimeout(400);
     expect(mock.state.lastProtectivePatch).toBeNull();
+    expect(mock.state.protectivePatchCalls).toEqual([]);
+    expect(mock.state.ocoPatchCalls).toEqual([]);
 
     // 手工保护单保持原有拖线流程：弹二次确认，取消后不发 PATCH
     await dragProtectiveLine(page, 18, 7);
@@ -507,6 +598,8 @@ test.describe("S-05 K 线拖线与账号切换", () => {
     await page.getByRole("button", { name: "取消" }).click();
     await expect(dragModal).toBeHidden();
     expect(mock.state.lastProtectivePatch).toBeNull();
+    expect(mock.state.protectivePatchCalls).toEqual([]);
+    expect(mock.state.ocoPatchCalls).toEqual([]);
 
     // 列表同源：策略行没有“更新止损价”，手工行仍有
     await openTradingDeskTab(page, "protective");

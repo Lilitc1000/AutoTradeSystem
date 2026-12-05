@@ -94,14 +94,15 @@
 | 1 | 交易工作台 R-26（`/dashboard` 就地升级、五 Tab、保护单 Tab、删除 `/protective-orders`、后端分页契约） | 0 | 分页契约改动面、K 线抽屉生命周期、旧页测试迁移遗漏 | T1 + r0f + E2E | **FINAL / PASS(SIM)**（含尾项；证据 §4.8 + §4.10） |
 | 2 | 策略编辑器 R-01/03/09（CodeMirror、参数表单、完整方向沙箱 dry-run 分层验收） | 1（已完成；原“1/2 并行”作废，串行执行） | dry-run 副作用/资源/样例覆盖、编辑器回归 | T1 + r0f + E2E + 真实 bwrap + PASS(SIM)（无真实 T3） | **DONE / PASS(SIM)**（2-A/2-B/2-C/2-D；证据 §5.7） |
 | 3 | 回测 R-11.9/11.12（多信号周期扫描、执行周期真实参与成交、报告字段映射）；**2026-12-04 增量：A2c 慢执行 pending（已完成）、A3 移除慢执行 422（已完成）、A5 提示/`pending_stats`（已完成）** | 2（已完成，版本/参数契约稳定） | A0 对拍漂移、共享换月层、双周期时序/挂单、pending 未来函数、报告口径 | A0 + T1 + r0f + E2E + A2c 离线多品种 | **DONE / PASS(SIM)（2026-12-04，含 A2c 增量；基础版 §6.8 + 增量 §6.9）**；历史：2026-12-03 路径 A 真双周期、A0 PASS、A2 复制核心由 A2b 去重闭环 |
-| 4 | 保护单 R-08 + R-12 收口（SDK 更新、OCO 表单、拖线单腿；F-116/F-117 已由批次 1 尾项闭环，不再承接） | 1（保护单 Tab 已上线） | 策略维护边界、成组副作用 | T1 + r0f + E2E + PASS(SIM) | **下一批（未开始）** |
-| 5 | F-80-C 豁免登记 + 收口清理（旧实现/旧测试/文档/架构检查） | 1–4 | 残留假绿、全量回归 | r0（含迁移；需要时单跑 mig，不重复）+ 全量 E2E | 未开始 |
+| 4 | 保护单 R-08 + R-12 收口（SDK 更新、OCO 表单、拖线单腿；F-116/F-117 已由批次 1 尾项闭环，不再承接） | 1（保护单 Tab 已上线） | 策略维护边界、成组副作用 | T1 + r0f + E2E + PASS(SIM) | **DONE / PASS(SIM)（2026-12-05；R-08/R-12 升 VD；证据 §7.7）** |
+| 5 | F-80-C 豁免登记 + 收口清理（旧实现/旧测试/文档/架构检查） | 1–4 | 残留假绿、全量回归 | r0（含迁移；需要时单跑 mig，不重复）+ 全量 E2E | **DONE / PASS(SIM)（2026-12-05；r0 4388 / 全量 E2E 228 passed；证据 §8.7；E12-5-05 删除计划待提交后执行）** |
 
 依赖说明：批次 1 已完成并 FINAL（含尾项）；批次 2 DONE / PASS(SIM)（2026-12-03，证据 §5.7）；
 **批次 3 DONE / PASS(SIM)（2026-12-04，基础版证据 §6.8 + 增量 §6.9，A2c/A3/A5 已完成）**；
 3 依赖 2 的版本/参数契约稳定（已稳定）；4 依赖 1 的保护单 Tab（已上线），**批次 4 可独立开始，
 不需要借用批次 3 的 A2c/A3 文件/通道**；**F-116/F-117 已在批次 1 尾项闭环（§4.10），
 批次 4 不再承接这两项**；5 必须在 1–4 全部完成条件满足后执行，R-11.9 已可进入 VD 评估。
+> **2026-12-05 更新**：批次 4 **DONE / PASS(SIM)**（R-08/R-12 升 `VERIFIED_DONE`，`r0f` 4274 passed/0 failed、受影响 E2E 31 passed、`vue-tsc` 0、E12-4-05 真实测试 PG 集成 + 真实浏览器 E2E(mock)；证据 §7.7）；批次 5 **DONE / PASS(SIM)**（`r0` 4388 passed 含迁移、全量隔离 E2E 228 passed / 0 failed / 3 skipped、`vue-tsc` 0、F-80-C EXEMPT 完整、旧入口/架构检查通过；证据 §8.7）。**E12-5-05 剩余仅删除本执行计划与批次 4/5 设计页——按用户指示本批不删（未提交，删除会丢历史），待提交后由 product 执行。**
 
 ---
 
@@ -949,7 +950,20 @@ UI `backend/data/acceptance/20261203/batch3-backtest/`。
   R-12 以“OCO 成组表单改价 + K 线单腿拖线”页面级真实浏览器 E2E 为升 VD 条件；
   product 未拿到证据前保持 `PARTIAL`，不得用单测冒充。
 
+### 7.7 完成记录与证据（DONE / PASS(SIM)，2026-12-05）
+
+> 只改文档；本批实现/测试不在文档回写内。E12-4-01～06 全部 PASS；E12-4-05 为 **真实测试 PG 集成 + 真实浏览器 E2E（mock API）**，**非真实 T3/CTP**。
+
+| 项 | 内容 |
+|---|---|
+| 交付 | **R-08**：SDK v2 `ctx.update_protective` 声明动作 → 父进程注入 `spec.instance_id/account_id` → 专用 `update_strategy_protective_order` 只更新本实例 ARMED 单（定位唯一、数量 ≤ 父单剩余、审计 `protective.update(source=strategy)`、同值幂等、失败 `RiskEvent`/`INTENT_REJECTED` 不中断 bar、不同步 CTP）；**删除 `allow_strategy_managed` 旁路**（人工 API 对策略单仍 409）。**R-12**：OCO 成组改价只走 `PATCH /oco/{group}`、K 线拖线只 `PATCH /{id}` 单腿（兄弟腿不变、无成组拖线、抽屉零 PATCH、`/protective-orders` 404）；补 mock `protectivePatchCalls/ocoPatchCalls` 计数/目标 id 网络断言。**dry-run 缺陷当日闭环**：`_DryRunCodeRuntime._handle_protective_updates` no-op，含 `ctx.update_protective` 的保存/启动 dry-run 零副作用通过。 |
+| 证据 | `r0f` **4274 passed / 0 failed / 0 error（445s）**；B4 后端定向 **192 passed**；`vue-tsc` 0 error；受影响 E2E **31 passed**（`protective_order_workflow` 16 + `trading_desk_kline_drawer` 5 + `trading_desk_protective` 7 + `trading_desk` 3）；E12-4-05 真实测试 PG 集成用例 `test_worker_update_persists_real_pg_and_manual_patch_is_409` **1 passed**。证据目录 `backend/data/acceptance/202612/batch4/`、`20261205/e12-4-05-strategy-protective-sim/`。 |
+| 判定 | E12-4-01/02/03/04/05/06 **PASS**；R-08/R-12 → **`VERIFIED_DONE`（PASS(SIM)）**。**不宣称真实 T3**：唯一外部替身为 CTP 持仓快照 + 前端 mock API；真实柜台触发/成交联动/断线未做（用户 PASS(SIM) 口径，登记 `backlog.md §1.4 T3-PROTECTIVE`）。 |
+| 残余 | 真实 CTP T3 未做（非阻塞）；`roll.normalize_contracts` 语义与 `abs(gap)`/窗口事件测试口径改动建议 reviewer 二审（批次 5 已复核通过）。**未 commit。** |
+
 ---
+
+
 
 ## 8. 批次 5：F-80-C 豁免 + 收口清理
 
@@ -962,7 +976,7 @@ UI `backend/data/acceptance/20261203/batch3-backtest/`。
 | 修改 | `current.md`/`backlog.md`/`product.md`：核对 F-80-C 已由 product 于 2026-12-01 标 EXEMPT（原因/证据/复核条件）；R-26/R-01/03/09/11.9/11.12/R-08/R-12 按本计划验收结果回写状态与证据 |
 | 修改 | `docs/agents/architecture.md`：回写本计划中固化的最终边界/例外 |
 | 删除 | 旧 `/protective-orders` 残留（若前批遗漏）、旧组件/旧 store 字段/旧 API 调用、旧测试、旧文档入口引用 |
-| 删除 | 本执行计划（全部闭环后，由 product 沉淀后删除；git 历史保留） |
+| 删除 | 本执行计划（全部闭环后，由 product 沉淀后删除；git 历史保留）。**2026-12-05：待用户提交后由 product 执行；当前未删（未提交，删除会丢历史）** |
 | 重定向 | 无 |
 
 ### 8.2 旧测试迁移（收口）
@@ -1001,7 +1015,24 @@ UI `backend/data/acceptance/20261203/batch3-backtest/`。
 
 - 清理 diff；最终门禁证据；文档回写；计划删除记录（git 历史）。
 
+### 8.7 完成记录与证据（DONE / PASS(SIM)，2026-12-05）
+
+> 只读验收 + 文档回写；未改业务代码。E12-5-01～04 全部 PASS；E12-5-05 永久教训沉淀已做，**删除计划/设计页按用户指示待提交后执行**（本批不删，避免未提交丢历史）。
+
+| 编号 | 判定 | 证据 |
+|---|---|---|
+| E12-5-01 | ✅ PASS | F-80-C 在 `current.md §8.4` + `backlog.md §1.4` 为 EXEMPT，原因/决定人/证据边界/复核条件完整；§0.3 EXEMPT=1 |
+| E12-5-02 | ✅ PASS | 旧 `/protective-orders`/`ProtectiveOrdersView`/`OpenOrdersCard` 在 src/tests 为 0（API BASE/注释/mock 除外）；`router.ts` 无旧路由/隐藏入口；后端无旧引用（`static-collection-final.txt`） |
+| E12-5-03 | ✅ PASS | domain 无 import application/infrastructure/processes；`ruff --select F401,F811,F841,F821` All passed；前端 feature 仅经出口、shared 不依赖 feature；`vue-tsc` 0 |
+| E12-5-04 | ✅ PASS | `r0` **4388 passed / 0 failed / 0 error（1019s，含迁移）**；全量隔离 E2E **228 passed / 0 failed / 3 skipped（9.8m）**；`vue-tsc` 0 |
+| E12-5-05 | ⏳ 待提交后执行 | 永久教训已沉淀 `backend.md`（SDK 周期口径/保护单更新边界/dry-run 零副作用）与 `test.md`（全量 E2E 门禁/复用口径），`current.md`/`backlog.md`/`product.md` 已回写；**删除本执行计划与批次 4/5 设计页：按用户指示本批不删（未提交，删除会丢历史），待提交后由 product 执行；`git log` 保留历史** |
+
+- 证据：`backend/data/acceptance/202612/batch5/`（`SUMMARY.md`、`r0-final.log`、`e2e-full-final.log`、`vue-tsc-final.log`、`static-collection-final.txt`）。
+- 残余：真实 CTP T3 未做（非本批要求，F-80-C 已 EXEMPT）；vulture 不可用、以 ruff F 类替代；E2E 为隔离栈（mock API/真实后端混合），非真实 T3。**未 commit。**
+
 ---
+
+
 
 ## 9. 非目标
 

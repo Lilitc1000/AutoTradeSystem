@@ -371,10 +371,12 @@ def _minutes(interval: str) -> int:
 
 
 def _interval_name(minutes: int) -> str:
+    # 与 STRATEGY_PLAN/Parquet 周期标签一致（60m/4h/day）；返回 "1h" 会让
+    # ``ctx.history(symbol, ctx.interval)`` 与 "60m" 订阅不匹配。
     if minutes == 1440:
         return "day"
-    if minutes % 60 == 0:
-        return f"{minutes // 60}h"
+    if minutes == 240:
+        return "4h"
     return f"{minutes}m"
 
 

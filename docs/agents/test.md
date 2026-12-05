@@ -315,6 +315,9 @@ curl -s -c /tmp/ats_cookies.txt -X POST http://127.0.0.1:8000/api/auth/login \
 | 在日盘用 318（7×24 账号）做真实链路 | 318 前置仅服务 16:00–次日 09:00；09:10 后 4097 不是代码失败；日盘必须用 331 的 30001 | 2026-11-10 |
 | 为 signal 探针新建假 SIM 账号连 `127.0.0.1:1` | trade_gateway 会启动 CTP worker 并连续 -11；探针复用现有 active 账号，不创建 CTP 账号 | 2026-11-10 |
 | 下单后立刻查订单列表判断是否创建 | 投影有延迟会误判 `order_not_created`；用 `place_order` 返回的 `signal_id` 等订单，成交后立即平仓并核对 | 2026-11-10 |
+| 全量 E2E 门禁出现失败就直接判本批代码失败/或只跑定向就宣告通过 | 先按 diff/grep 判归属：批次未改 `frontend/src` 时可能是既有回归（如 `market_bar_source_screenshots` 期望 `TQ 回退` 与实际 `不完整`、`strategy_wizard_create` 涉及 dry-run 同模块）。**必须修复/更新期望后重跑全量取 0 failed**；不能用定向绿替代全量门禁，也不能把同模块改动（如 `strategy_dry_run.py`）说成“与本批无关”而不复核 | 2026-12-05 |
+| 混淆 `r0` 与 `r0f` 的发布门禁口径 | `r0` 含 `tests/persistence`/迁移（发布前一次），`r0f` 排除 persistence（实现期定向）；批次 4 用 `r0f`，批次 5 发布门禁用 `r0`。需要单独验迁移才 `test.sh mig`，不重复跑 | 2026-12-05 |
+| 真实数据漂移导致既有用例红，就删断言/放宽过门禁 | r0f 偶发 `rb` 多月份/换月 gap/三路对拍漂移是 `data/bars` 真实写入新合约所致，非本批代码失败；正确做法是修正口径（`roll.normalize_contracts` 同 ts 才 fail-closed、`abs(gap)`、动态 `last_event`）后重跑 **r0f 0 failed**，改测试口径需 reviewer 二审非“放宽断言” | 2026-12-05 |
 
 ## E2E 数据库授权
 

@@ -454,6 +454,14 @@ def _action_payload(action: IntentAction) -> dict[str, object]:
             str(action.take_profit) if action.take_profit is not None else None
         ),
         "intent_id": action.intent_id,
+        # R-08：策略更新自身保护单的声明字段；实例/账号/合约由父进程注入。
+        "kind": action.kind,
+        "trigger_price": (
+            str(action.trigger_price) if action.trigger_price is not None else None
+        ),
+        "quantity": action.quantity,
+        # 参数非法的声明动作仍回传原因，父进程只拒绝该条，不清空整批。
+        "error": action.error,
     }
 
 

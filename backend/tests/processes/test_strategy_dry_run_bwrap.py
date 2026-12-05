@@ -57,6 +57,16 @@ CODE_INFINITE = (
     "            pass\n"
 )
 
+CODE_UPDATE_PROTECTIVE = (
+    "from futures_trading.strategy_sdk import Strategy\n"
+    "\n"
+    "class S(Strategy):\n"
+    "    def on_bar(self, ctx, bar):\n"
+    "        ctx.update_protective(\n"
+    "            bar.symbol, \"STOP_LOSS\", trigger_price=bar.close\n"
+    "        )\n"
+)
+
 
 def _plan() -> dict[str, Any]:
     return {
@@ -154,6 +164,60 @@ class TestRealBwrapDryRun:
         monkeypatch.setattr(MessageBus, "publish", forbidden_publish)
         result = await _run(CODE_TRADE)
         assert result.ok is True, result.errors
+
+    async def test_update_protective_runs_without_service_side_effects(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """真实 worker 产生 PROTECTIVE_UPDATE；dry-run 不触碰保护单 service/DB。"""
+
+        async def forbidden(*_args: Any, **_kwargs: Any) -> None:
+            raise AssertionError("dry-run 不得调用保护单 service 或写拒绝事件")
+
+        monkeypatch.setattr(
+            strategy_live_runtime.protective_service,
+            "update_strategy_protective_order",
+            forbidden,
+        )
+        monkeypatch.setattr(
+            strategy_live_runtime.protective_service,
+            "record_strategy_protective_update_rejection",
+            forbidden,
+        )
+        result = await _run(CODE_UPDATE_PROTECTIVE)
+        assert result.ok is True, result.errors
+        assert result.layers[LAYER_SIMULATION].ok is True
+
+    async def test_default_template_dry_run_passes_with_60m_interval(self) -> None:
+        """默认模板用 ``ctx.bars(symbol, ctx.interval)``；60m 不得变成 1h。
+
+        回归：batch5 全量 E2E ``strategy_wizard_create`` 的模板创建被 dry-run
+        422 阻断——``ctx.interval`` 返回 ``1h``，而 evaluation_timeframes 存
+        ``60m``，触发 ``周期 '1h' 不在评估周期内``。
+        """
+        from futures_trading.trading.application import default_strategies
+        from futures_trading.trading.application.strategy_service import (
+            _prepare_template_contract,
+        )
+
+        template = default_strategies.get_template(
+            default_strategies.DEFAULT_TEMPLATE_KEY
+        )
+        assert template is not None
+        prepared = _prepare_template_contract(template, universe=None, params=None)
+        result = await run_dry_run(
+            kind=prepared.kind,
+            plan=prepared.plan,
+            source_code=prepared.code,
+            code_entrypoints=prepared.code_entrypoints,
+            params_schema=prepared.params_schema,
+            params=prepared.params,
+            sample_profile="default",
+            limits=DryRunLimits(total_seconds=30, event_seconds=5),
+        )
+        assert result.ok is True, result.errors
+        assert all(error.code != "STATE_INVALID" for error in result.errors)
+        assert result.sample is not None
+        assert "60m" in result.sample["timeframes"]
 
 
 @pytest.mark.asyncio

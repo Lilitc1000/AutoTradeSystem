@@ -183,8 +183,8 @@ async def patch_oco(
 ) -> dict[str, Any]:
     """OCO 组改价（W12-B1-C09）：同一事务更新全部 ARMED 腿，任一失败整体回滚。"""
     try:
-        # 策略维护（instance_id 非空）的腿在 service 层锁定为只读：
-        # 这里不得传 allow_strategy_managed=True，也不从请求体透传该参数。
+        # 策略维护（instance_id 非空）的腿在 service 层锁定为只读；
+        # 人工 API 不提供任何内部放行开关。
         return await update_oco_group(
             oco_group,
             owner_id=user.id,
@@ -205,7 +205,7 @@ async def patch(
 ) -> dict[str, Any]:
     try:
         # 策略维护（instance_id 非空）的保护单一律 409 PROTECTIVE_STRATEGY_MANAGED；
-        # 人工 API 不暴露 allow_strategy_managed 开关。
+        # 人工 API 不提供任何内部放行开关。
         return await update_protective_order(
             protective_id,
             owner_id=user.id,

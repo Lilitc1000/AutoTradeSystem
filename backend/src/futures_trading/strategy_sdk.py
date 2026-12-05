@@ -6,9 +6,10 @@
 - 回测/仿真/实盘共用同一套策略代码与 Context 语义。
 
 SDK v2（B8-C3）新增 ``CodeContext``：只读 ``bars/indicator/position/orders/state``
-+ 声明式 ``open/close/cancel/set_phase/set_reason``；CODE 策略在 bwrap worker
-内执行（见 ``processes/live_sandbox_worker.py``），旧 ``Context.buy/sell`` 仅供
-B8-E 前的旧运行时，CODE 保存/启动由 ``sdk_version=2`` 校验拒绝。
++ 声明式 ``open/close/cancel/update_protective/set_phase/set_reason``；CODE 策略
+在 bwrap worker 内执行（见 ``processes/live_sandbox_worker.py``），旧
+``Context.buy/sell`` 仅供 B8-E 前的旧运行时，CODE 保存/启动由 ``sdk_version=2``
+校验拒绝。
 
 注意：导入白名单只能防误用，不能防恶意代码；多用户场景最终仍需
 独立容器/无凭证子进程作为安全边界。
@@ -274,10 +275,11 @@ class Context:
 
     @staticmethod
     def _interval_name(minutes: int) -> str:
+        # 与模块级/PLAN 周期标签一致：60 分钟必须返回 "60m" 而不是 "1h"。
         if minutes == 1440:
             return "day"
-        if minutes % 60 == 0:
-            return f"{minutes // 60}h"
+        if minutes == 240:
+            return "4h"
         return f"{minutes}m"
 
 
@@ -326,6 +328,14 @@ class IntentAction:
     stop_loss: Decimal | None = None
     take_profit: Decimal | None = None
     intent_id: str | None = None
+    # SDK v2 PROTECTIVE_UPDATE：只声明价/量 + 保护单类型；实例/账号/合约
+    # 由父进程注入，用户代码不能伪造归属。
+    kind: str | None = None
+    trigger_price: Decimal | None = None
+    quantity: int | None = None
+    # 参数非法时也随动作回传原因：worker 不抛异常，避免清空同 bar 其它
+    # 合法动作；父进程读到 error 后只拒绝本条。
+    error: str | None = None
 
 
 class _RuntimeOps:
@@ -443,6 +453,7 @@ class CodeContext:
             "open",
             "close",
             "cancel",
+            "update_protective",
             "log",
             "save_state",
         }
@@ -618,6 +629,66 @@ class CodeContext:
             )
         )
 
+    def update_protective(
+        self,
+        symbol: str,
+        kind: str,
+        *,
+        trigger_price: Decimal | None = None,
+        quantity: int | None = None,
+        reason: str = "",
+    ) -> None:
+        """声明更新本实例已创建且仍 ARMED 的保护单（触发价/数量）。
+
+        只声明 ``PROTECTIVE_UPDATE`` 动作，由父进程用实例冻结的
+        ``instance_id + account_id`` 定位并执行；用户代码**不能**传入
+        instance/account/owner/protective_id/contract，也不能改方向、合约、
+        OCO 分组或兄弟腿。``trigger_price`` 与 ``quantity`` 至少提供一个，
+        ``quantity`` 只接受正整数（手）。
+
+        参数非法时**不抛异常**（否则 worker 会清空同 bar 已声明的 close/open
+        等合法动作），而是记录一条带 ``error`` 的声明动作，由父进程只拒绝
+        本条并保留其它动作。
+        """
+        normalized_kind = str(kind).strip().upper()
+        normalized_symbol = str(symbol).strip()
+        error: str | None = None
+        price: Decimal | None = None
+        normalized_quantity: int | None = None
+        if normalized_kind not in {"STOP_LOSS", "TAKE_PROFIT"}:
+            error = "kind 只支持 STOP_LOSS/TAKE_PROFIT"
+        elif not normalized_symbol:
+            error = "symbol 不能为空"
+        else:
+            try:
+                price = _coerce_price(trigger_price, "trigger_price")
+            except ValidationError as exc:
+                error = str(exc)
+            if price is not None and price <= 0:
+                error = error or "trigger_price 必须为正"
+            if quantity is not None:
+                if (
+                    isinstance(quantity, bool)
+                    or not isinstance(quantity, int)
+                    or quantity <= 0
+                ):
+                    error = error or "quantity 必须为正整数"
+                else:
+                    normalized_quantity = quantity
+            if error is None and price is None and normalized_quantity is None:
+                error = "update_protective 至少需要 trigger_price 或 quantity"
+        self.actions.append(
+            IntentAction(
+                action="PROTECTIVE_UPDATE",
+                symbol=normalized_symbol,
+                kind=normalized_kind if normalized_kind else None,
+                trigger_price=price,
+                quantity=normalized_quantity,
+                reason=reason,
+                error=error,
+            )
+        )
+
     # ---- 日志/状态 ----
 
     def log(self, message: str, level: str = "INFO") -> None:
@@ -668,10 +739,14 @@ def _direction_text(direction: Direction | str) -> str:
 
 
 def _interval_name(minutes: int) -> str:
+    # 必须返回 STRATEGY_PLAN/Parquet 的标准周期标签（60m/4h/day），
+    # 不能返回 "1h" 等别名：策略常写 ``ctx.bars(symbol, ctx.interval)``，
+    # 而 evaluation_timeframes 保存的是 "60m"，别名会触发
+    # "周期 '1h' 不在评估周期内"（默认模板 dry-run 曾因此保存失败）。
     if minutes == 1440:
         return "day"
-    if minutes % 60 == 0:
-        return f"{minutes // 60}h"
+    if minutes == 240:
+        return "4h"
     return f"{minutes}m"
 
 

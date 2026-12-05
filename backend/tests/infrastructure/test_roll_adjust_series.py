@@ -146,12 +146,20 @@ class TestRollAdjustSeries:
             if is_boundary:
                 gap = gap_by_td[td]
                 boundaries_checked += 1
-                # P1-2 ①：尖峰存在于 raw——换月根跨根 TR 含 ≈gap 的跳变
+                # P1-2 ①：尖峰存在于 raw——换月根跨根 TR 含 ≈|gap| 的跳变。
+                # 负 gap（如 rb 2026-12-01 gap=-24）同样按幅度比较；offset
+                # 变化仍按有符号 -gap 断言（见上方 is_boundary 分支）。
                 assert raw_tr > adj_tr, f"换月根尖峰未在 raw TR 体现 @ {raw.ts}"
-                assert raw_tr - adj_tr <= gap, f"raw/adj TR 差超过 gap @ {raw.ts}"
-                assert raw_tr + adj_tr >= gap, f"raw 换月根 TR 未含 gap 量级跳变 @ {raw.ts}"
-                # P1-2 ②：尖峰在 adj 消失——换月根 TR 与邻日同量级（< gap）
-                assert adj_tr < gap, f"adj 换月根 TR 仍有 gap 量级尖峰 @ {raw.ts}"
+                assert raw_tr - adj_tr <= abs(gap), (
+                    f"raw/adj TR 差超过 |gap| @ {raw.ts}"
+                )
+                assert raw_tr + adj_tr >= abs(gap), (
+                    f"raw 换月根 TR 未含 |gap| 量级跳变 @ {raw.ts}"
+                )
+                # P1-2 ②：尖峰在 adj 消失——换月根 TR 与邻日同量级（< |gap|）
+                assert adj_tr < abs(gap), (
+                    f"adj 换月根 TR 仍有 |gap| 量级尖峰 @ {raw.ts}"
+                )
             else:
                 assert raw_tr == adj_tr, f"非换月根跨根 TR 应逐位相等 @ {raw.ts}"
             # P1-2 ③：ATR(18) 连续性——换月根前后 adj 侧无 gap 量级跳变
@@ -163,8 +171,8 @@ class TestRollAdjustSeries:
                 adj_trs.append(adj_tr)
                 raw_atr_after = sum(raw_trs, ZERO) / Decimal(len(raw_trs))
                 adj_atr_after = sum(adj_trs, ZERO) / Decimal(len(adj_trs))
-                assert abs(adj_atr_after - adj_atr_before) < gap, (
-                    f"adj ATR(18) 换月根跳变达 gap 量级 @ {raw.ts}"
+                assert abs(adj_atr_after - adj_atr_before) < abs(gap), (
+                    f"adj ATR(18) 换月根跳变达 |gap| 量级 @ {raw.ts}"
                 )
                 assert adj_atr_after - adj_atr_before < raw_atr_after - raw_atr_before, (
                     f"adj ATR(18) 不比 raw 连续 @ {raw.ts}"
@@ -317,8 +325,18 @@ class TestThreePathParityRealData:
         return [b for b in bars if start <= b.ts < end]
 
     def _engine_adj_windows(self, slice_bars: list[Bar]) -> dict[datetime, list[Bar]]:
-        book = RollBook.load(
+        full = RollBook.load(
             Path(__file__).resolve().parents[2] / "data" / "roll_events_validated.json"
+        )
+        # 与 expected/live 同事件窗口：更晚换月会改变更早段的 ratio 基准。
+        book = RollBook(
+            {
+                SYMBOL: [
+                    event
+                    for event in full.events(SYMBOL)
+                    if trading_day_of(event.ts) <= self.ROLL_TD
+                ]
+            }
         )
         instrument = get_instrument(SYMBOL)
         cost_model = legacy_cost_model()
@@ -356,8 +374,14 @@ class TestThreePathParityRealData:
         events = book.events(SYMBOL)
         if not events:
             pytest.skip("rb 换月事件不存在")
-        # ratio 默认（2026-11-27 对齐 TB）：三方对拍按 ratio 口径逐位一致
-        expected = book.adjust_bars(slice_bars)
+        # ratio 默认（2026-11-27 对齐 TB）：三方对拍按 ratio 口径逐位一致。
+        # 只用窗口内事件（td <= 本切片换月日）构造 expected：全量事件源里若已有
+        # 更晚换月（如 rb 2026-12-01），最新段基准会改变更早段的 ratio 因子，
+        # 而 live 增量路径只应用本窗口事件；对拍必须在同一事件窗口内。
+        window_events = [
+            event for event in events if trading_day_of(event.ts) <= self.ROLL_TD
+        ]
+        expected = RollBook({SYMBOL: window_events}).adjust_bars(slice_bars)
         index_of = {bar.ts: i for i, bar in enumerate(expected)}
 
         # 路径 1（内置）：探针捕获喂给策略的 adj 窗口
