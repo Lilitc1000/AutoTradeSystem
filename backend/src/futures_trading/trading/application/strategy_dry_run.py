@@ -1,6 +1,6 @@
 """策略 dry-run 核心（唯一编排实现，不接 API/Redis/worker 进程）。
 
-设计依据 `docs/plans/2026-12-batch2-strategy-editor-design.md` D3/D4/D5/D6：
+设计依据已归档；口径见 `docs/agents/backend.md` 与 `docs/agents/architecture.md`：
 
 - **静态层**：复用 ``load_live_spec`` / ``load_live_spec_from_snapshot``（语法、
   import 白名单、敏感名、入口映射、PLAN/IR 契约）；``params.risk`` 用本地同口径

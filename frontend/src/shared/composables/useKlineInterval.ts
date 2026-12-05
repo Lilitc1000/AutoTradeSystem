@@ -1,6 +1,6 @@
 /** 详情页与工作台 K 线抽屉共享的当前周期（R-26 · F-116 前置）。
  *
- *  唯一真相源（docs/plans/2026-12-r26-closeout-design.md INV-1～3）：
+ *  唯一真相源（设计页已归档；口径见 docs/agents/architecture.md INV-ARCH-11）：
  *  - `/market/:symbol` 与工作台 K 线抽屉读写同一个模块级 ref 与同一个
  *    localStorage key，不再各留默认值/白名单；
  *  - 可用值集合 = `DEFAULT_INTERVALS`（含 4h）；无存储、读取异常、非法值一律降级 `day`，

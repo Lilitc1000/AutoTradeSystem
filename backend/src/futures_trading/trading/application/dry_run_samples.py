@@ -1,6 +1,6 @@
 """策略 dry-run 的确定性样例数据（唯一实现，不接实时行情/网络）。
 
-设计依据 `docs/plans/2026-12-batch2-strategy-editor-design.md` D6：
+设计依据已归档；样例口径见 `docs/agents/backend.md`：
 
 - ``default``：PLAN universe 前 2 个品种 ×（evaluation 前 2 个周期 + execution
   周期）× 24 根；固定起始 ``2026-01-05 09:00``（容器本地 naive，遵 AGENTS #1），
