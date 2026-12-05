@@ -897,7 +897,9 @@ def _run_strategy_job(
             roll_adjust="ratio",
             roll_events=tuple(
                 {
-                    "symbol": event.symbol,
+                    # B-2：报告 symbol 用用户回测 symbol（小写），不透出事件
+                    # 文件原始大写 key；事件本身仍由 RollBook.events 大小写兜底命中。
+                    "symbol": symbol,
                     "ts": event.ts.isoformat(),
                     "old_contract": event.old_contract,
                     "new_contract": event.new_contract,

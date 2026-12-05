@@ -186,9 +186,20 @@ class MultiPeriodBacktestEngine:
         paused: dict[str, int] = {}
         process_rolls = getattr(self.runtime, "process_rolls", None)
         on_event_complete = getattr(self.runtime, "on_event_complete", None)
+        roll_symbols = sorted(
+            {symbol for symbol, _minutes in self.signal_bars}
+            | set(self.execution_bars)
+        )
         roll_events = (
             sorted(
-                [event for symbol in self.roll_book.symbols() for event in self.roll_book.events(symbol)],
+                [
+                    # B-2：事件文件 key 大小写不统一，events_for 统一把
+                    # event.symbol 绑定到回测实际 symbol（普通小写、CZCE 大写），
+                    # 保证 CODE runtime 的品种元数据/verdict 缓存按同形键命中。
+                    event
+                    for symbol in roll_symbols
+                    for event in self.roll_book.events_for(symbol)
+                ],
                 key=lambda event: event.ts,
             )
             if self.roll_book is not None

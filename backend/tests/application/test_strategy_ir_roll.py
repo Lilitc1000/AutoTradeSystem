@@ -171,6 +171,7 @@ def _run_ir(
     evaluation_bars: list[Bar] | None = None,
     position_cap: str | None = None,
     cost_model: CostModel | None = None,
+    roll_book: RollBook | None = None,
 ) -> tuple[IrRuntime, IrBacktestResult]:
     plan = _plan()
     ir = validate_ir(
@@ -208,7 +209,7 @@ def _run_ir(
     result = IrBacktestEngine(
         runtime,
         bars,
-        roll_book=_roll_book(),
+        roll_book=roll_book or _roll_book(),
         roll_mode=roll_mode,
     ).run()
     return runtime, result
@@ -550,3 +551,45 @@ class TestIrRollUppercaseKey:
         assert runtime.trades[-2]["offset"] == "CLOSE"
         assert runtime.trades[-1]["offset"] == "OPEN"
         assert runtime.trades[-1]["contract"] == "TA2605"
+
+
+class TestIrRollUppercaseEventKeyLowercaseSymbol:
+    def test_uppercase_event_file_key_matches_lowercase_user_symbol(self) -> None:
+        """事件文件 key 大写 ``RB``、用户 symbol 小写 ``rb``：换月必须命中。
+
+        B-2：``RollBook._key_for`` 已做大小写兜底，但 IR 运行时若用事件对象
+        自带的 ``event.symbol``（事件文件原始 key = ``RB``）作为 pending/归属
+        索引键，就会与 bar/ownership 的小写身份键 ``rb`` 错配，事件入队后
+        ``_apply_pending_rolls(bar.symbol)`` 永远取不到，换月静默不执行。
+        """
+        book = RollBook(
+            {
+                "RB": [
+                    RollEvent(
+                        symbol="RB",
+                        ts=ROLL_TS,
+                        old_contract="rb2510",
+                        new_contract="rb2605",
+                        old_price=Decimal("3500"),
+                        new_price=Decimal("3600"),
+                        source="l7_l8",
+                        verified=True,
+                    )
+                ]
+            }
+        )
+        runtime, result = _run_ir(roll_book=book)
+
+        assert len(result.roll_events) == 1
+        event = result.roll_events[0]
+        assert event["status"] == "EXECUTED"
+        # 报告 symbol 与用户 symbol 同形（小写），不透出事件文件原始大写 key。
+        assert event["symbol"] == "rb"
+        assert event["old_contract"] == "rb2510"
+        assert event["new_contract"] == "rb2605"
+        assert runtime.ownership["rb"].contract == "rb2605"
+        assert runtime.ownership["rb"].remaining_qty == Decimal("1")
+        # 报告三态统计也必须命中：事件数 1、has_symbols 真。
+        assert result.roll_event_count == 1
+        assert result.roll_has_symbols is True
+        assert result.roll_source_present is True

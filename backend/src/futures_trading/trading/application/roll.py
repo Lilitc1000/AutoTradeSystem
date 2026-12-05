@@ -18,6 +18,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
+from typing import Literal
 
 from ...common.contract_key import is_month_contract as _is_month_contract
 from ...common.errors import ValidationError
@@ -25,12 +26,46 @@ from ...common.trading_calendar import TradingCalendarError, trading_day_of
 from ...common.types import Price
 from ..domain.model.signal import Direction
 from ..infrastructure.contract_chain import MainContractMap
+from ..infrastructure.parquet_store import DATA_ROOT
 from .dtos import Bar
 
 # B-6：裁决时效——最近裁决距今超过 3 个信号 bar 周期（按品种信号 bar 计数）
 # 视同缺失，fail-closed 走 CLOSE_ONLY + P1 风险事件。计数口径天然容忍节假
 # 日与夜盘/日盘会话间断（无 bar 就不推进），且随策略周期自适应。
 ROLL_VERDICT_MAX_LAG = 3
+
+# B-5：roll_adjust 唯一合法值集合与默认值。路由 Literal、BacktestJobSpec、
+# 扫描、内置/CODE/IR 引擎、RollBook.adjust_bars 全部引用这里；新增值只改
+# 本处（router 的 Pydantic Literal 因 mypy 不支持 unpack 需同步，测试守护）。
+ROLL_ADJUST_MODES: tuple[str, ...] = ("difference", "ratio", "none")
+DEFAULT_ROLL_ADJUST: Literal["ratio"] = "ratio"
+
+# 换月事件文件优先级：validated（TQ 校验后）优先，缺失回落原始事件。
+# 回测/扫描/实盘复权/行情标记四处共用，禁止再各自拼文件名。
+ROLL_EVENTS_VALIDATED_FILENAME = "roll_events_validated.json"
+ROLL_EVENTS_FILENAME = "roll_events.json"
+
+
+def validate_roll_adjust(value: object) -> str:
+    """校验并返回 roll_adjust；非法值抛 ``ValidationError``（fail-closed）。"""
+    text = str(value)
+    if text not in ROLL_ADJUST_MODES:
+        raise ValidationError(
+            f"roll_adjust 必须是 {'/'.join(ROLL_ADJUST_MODES)}，收到 {text}"
+        )
+    return text
+
+
+def resolve_roll_events_path(data_root: str | Path | None = None) -> Path:
+    """换月事件文件路径：``roll_events_validated.json`` 优先，缺失回落原文件。
+
+    只负责路径选择，不读取/校验内容；调用方用 ``RollBook.load`` 区分
+    “文件缺失”（source_present=False）与“文件损坏”（ValidationError）。
+    ``data_root`` 显式传入便于测试注入，缺省为生产 ``DATA_ROOT``。
+    """
+    root = Path(data_root) if data_root is not None else DATA_ROOT
+    validated = root / ROLL_EVENTS_VALIDATED_FILENAME
+    return validated if validated.exists() else root / ROLL_EVENTS_FILENAME
 
 
 @dataclass(frozen=True)
@@ -187,9 +222,29 @@ class RollBook:
             ]
         return cls(events)
 
+    @classmethod
+    def load_default(cls, data_root: str | Path | None = None) -> RollBook:
+        """按统一优先级加载换月事件（validated 优先，缺失回落原文件）。
+
+        文件缺失仍返回 ``source_present=False`` 的空 book（数据缺省），
+        文件损坏抛 ``ValidationError``（调用方决定是否 fail-closed）。
+        """
+        return cls.load(resolve_roll_events_path(data_root))
+
     def events(self, symbol: str) -> list[RollEvent]:
         key = self._key_for(symbol)
         return list(self._events.get(key, [])) if key is not None else []
+
+    def events_for(self, symbol: str) -> list[RollEvent]:
+        """查询 symbol 的换月事件，并把 ``event.symbol`` 绑定为查询 symbol。
+
+        事件文件 key 大小写不统一（81 个 key 中 29 个大写 RB/TA 等），而回测
+        内部身份键使用**回测实际 symbol**（普通小写、CZCE 大写）。``events()``
+        只做查询兜底，返回对象仍带文件原始 key；直接拿它做 pending/ownership
+        索引会与 bar symbol 错配（CODE 误判 VERDICT_MISSING、IR 换月静默不执行）。
+        本方法是唯一“事件 symbol 绑定查询 symbol”入口，CODE/IR/report 共用。
+        """
+        return [replace(event, symbol=symbol) for event in self.events(symbol)]
 
     def within(self, start: date | None, end: date | None) -> RollBook:
         """只保留所属**交易日**落在 [start, end] 的事件（含起止；None 不限）。
@@ -300,8 +355,7 @@ class RollBook:
         与事件交易日同日即不平移；换月根 adj 跳变 = 真实隔夜波动。产物打
         ``adj=True``（INV-ADJ-1：撮合/账本侧必须拒绝 adj bar）。
         """
-        if mode not in {"difference", "ratio", "none"}:
-            raise ValidationError("roll_adjust 必须是 difference/ratio/none")
+        mode = validate_roll_adjust(mode)
         key = self._key_for(bars[0].symbol) if bars else None
         events = self._events.get(key, []) if key is not None else []
         if not events or mode == "none":
@@ -354,4 +408,14 @@ class RollBook:
         return adjusted
 
 
-__all__ = ["RollBook", "RollEvent", "normalize_contracts"]
+__all__ = [
+    "DEFAULT_ROLL_ADJUST",
+    "ROLL_ADJUST_MODES",
+    "ROLL_EVENTS_FILENAME",
+    "ROLL_EVENTS_VALIDATED_FILENAME",
+    "RollBook",
+    "RollEvent",
+    "normalize_contracts",
+    "resolve_roll_events_path",
+    "validate_roll_adjust",
+]

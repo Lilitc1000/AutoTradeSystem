@@ -212,6 +212,68 @@ class TestRollOver:
         assert "rb2510" in contracts and "rb2605" in contracts
         assert runtime.position("rb") is not None
 
+    def test_uppercase_event_file_key_matches_lowercase_user_symbol(self) -> None:
+        """B-2：事件文件 key 大写 RB、用户策略 symbol 小写 rb，换月必须完整执行。
+
+        ``RollBook._key_for`` 兜底只能保证 ``events("rb")`` 取到事件；CODE
+        路径若直接用事件文件原始 key（RB）驱动 ``runtime.roll_position``，
+        verdict 缓存按小写 bar symbol 存储 → 查不到 → 被误判
+        ``VERDICT_MISSING`` 只平旧不开新，且报告 symbol 与用户路径不一致。
+        """
+        from futures_trading.trading.application.roll import RollBook, RollEvent
+
+        runtime = _runtime()
+        signal_bars = {
+            ("rb", 15): [
+                _bar(15, BASE, "3500", "rb2510"),
+                _bar(15, BASE + timedelta(minutes=15), "3510", "rb2605"),
+            ]
+        }
+        execution_bars = {
+            "rb": [
+                _bar(
+                    1,
+                    BASE + timedelta(minutes=i),
+                    str(3500 + i),
+                    "rb2510" if i < 18 else "rb2605",
+                )
+                for i in range(20)
+            ]
+        }
+        roll_book = RollBook(
+            {
+                "RB": [
+                    RollEvent(
+                        symbol="RB",
+                        ts=BASE + timedelta(minutes=18),
+                        old_contract="rb2510",
+                        new_contract="rb2605",
+                        old_price=Decimal("3510"),
+                        new_price=Decimal("3600"),
+                    )
+                ]
+            }
+        )
+        engine = MultiPeriodBacktestEngine(
+            runtime,
+            signal_bars,
+            execution_bars,
+            roll_book=roll_book,
+            roll_pause_bars=1,
+        )
+        result = engine.run()
+
+        assert len(result.roll_events) == 1
+        row = result.roll_events[0]
+        assert row["status"] == "EXECUTED"
+        assert row["symbol"] == "rb"
+        offsets = [trade["offset"] for trade in result.trades]
+        assert "OPEN" in offsets and "CLOSE" in offsets
+        # 完整换月后归属到新合约，而不是只平旧留下空仓。
+        position = runtime.position("rb")
+        assert position is not None
+        assert position.contract == "rb2605"
+
 
 class TestRollAdjust:
     """路 A Q5：平移边界 = 交易日比较（换月交易日起不平移，夜盘段同理）。"""

@@ -115,12 +115,14 @@ class IrBacktestEngine:
         if roll_mode not in {"auto", "none"}:
             raise ValueError("roll_mode 必须是 auto/none")
         if roll_mode == "auto" and roll_book is not None:
-            symbols = {str(symbol) for (symbol, _tf) in bars}
+            # B-2：事件文件 key 与回测实际 symbol（普通小写、CZCE 大写）不一致时，
+            # 由 events_for 统一把 event.symbol 绑定到查询 symbol，保证与 IR
+            # runtime 的 pending/ownership 身份键同形。
             self._roll_events = sorted(
                 (
                     event
-                    for symbol in symbols
-                    for event in roll_book.events(symbol)
+                    for symbol in self._roll_symbols
+                    for event in roll_book.events_for(symbol)
                 ),
                 key=lambda item: item.ts,
             )

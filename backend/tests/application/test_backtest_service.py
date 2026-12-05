@@ -263,7 +263,8 @@ class Demo(Strategy):
         *,
         start: str | None = None,
         end: str | None = None,
-    ) -> tuple[BacktestReport, list[datetime]]:
+        roll_adjust: str = "ratio",
+    ) -> tuple[BacktestReport, list[RollEvent]]:
         (tmp_path / "roll_events.json").write_text(
             json.dumps(self._roll_payload()), encoding="utf-8"
         )
@@ -273,14 +274,24 @@ class Demo(Strategy):
             backtest_service, "load_bars", lambda _symbol, interval: bars_by_interval[interval]
         )
         monkeypatch.setattr(backtest_service, "load_contract_map", lambda: None)
-        seen: list[datetime] = []
+        seen: list[RollEvent] = []
+        self.adjust_modes: list[str] = []
+        original_adjust = RollBook.adjust_bars
+
+        def spy_adjust(
+            book: RollBook, bars: list[Bar], *, mode: str = "ratio"
+        ) -> list[Bar]:
+            self.adjust_modes.append(mode)
+            return original_adjust(book, bars, mode=mode)
+
+        monkeypatch.setattr(RollBook, "adjust_bars", spy_adjust)
 
         def spy_roll_position(
             _self: StrategyRuntime, event: RollEvent
         ) -> RollPositionResult:
             # B-6：roll_position 返回结果对象；spy 只观测调用时点，返回
             # handled=0（空仓跳过语义）即可，不进入任何成交分支。
-            seen.append(event.ts)
+            seen.append(event)
             return RollPositionResult()
 
         monkeypatch.setattr(StrategyRuntime, "roll_position", spy_roll_position)
@@ -312,10 +323,33 @@ class Demo(Strategy):
         )
         in_range = datetime(2026, 1, 5, 9, 30, tzinfo=UTC)
         # 区间前换月不得在首根 bar 被批量执行
-        assert seen == [in_range]
+        assert [(event.ts, event.symbol) for event in seen] == [(in_range, "rb")]
         # 统计也只含区间内事件
         assert report.config["roll_count"] == 1
         assert [row["ts"] for row in report.config["roll_events"]] == [in_range.isoformat()]
+
+    def test_uppercase_event_key_matches_lowercase_symbol(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """B-2：事件 key 大写 RB、用户 symbol 小写 rb，CODE 作业也必须命中。
+
+        报告三态（roll_count/has_symbols）走 ``RollBook.stats/has_symbol`` 的
+        大小写兜底；roll_events 的 symbol 必须是用户 symbol，而不是事件文件
+        原始大写 key。
+        """
+        payload = self._roll_payload()
+        payload["RB"] = payload.pop("rb")
+        monkeypatch.setattr(self, "_roll_payload", lambda: payload)
+        report, seen = self._run(
+            tmp_path, monkeypatch, start="2026-01-05", end="2026-01-06"
+        )
+
+        in_range = datetime(2026, 1, 5, 9, 30, tzinfo=UTC)
+        # 进入 job 的换月事件 symbol 必须是回测实际 symbol（rb），不是 RB key。
+        assert [(event.ts, event.symbol) for event in seen] == [(in_range, "rb")]
+        assert report.config["roll_count"] == 1
+        assert report.config["roll_status"] == "APPLIED"
+        assert [row["symbol"] for row in report.config["roll_events"]] == ["rb"]
 
     def test_no_range_keeps_full_roll_history(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -324,9 +358,9 @@ class Demo(Strategy):
         assert report.config["roll_count"] == 3
         assert len(report.config["roll_events"]) == 3
         # 无区间时仍按原逻辑执行首根 bar 前的换月；区间后事件不在时间轴内
-        assert seen == [
-            datetime(2025, 12, 20, 9, 30, tzinfo=UTC),
-            datetime(2026, 1, 5, 9, 30, tzinfo=UTC),
+        assert [(event.ts, event.symbol) for event in seen] == [
+            (datetime(2025, 12, 20, 9, 30, tzinfo=UTC), "rb"),
+            (datetime(2026, 1, 5, 9, 30, tzinfo=UTC), "rb"),
         ]
 
     def test_code_cost_report_sums_roll_order_fills(

@@ -277,6 +277,43 @@ class TestNormalizeContracts:
             )
 
 
+class TestUppercaseEventFileKey:
+    """B-2：事件文件 29 个大写 key 对用户小写 symbol 的内置路径复核。"""
+
+    def test_uppercase_key_matches_lowercase_symbol(self) -> None:
+        event = replace(
+            _event(DAY1, "rb2501", "rb2505", "3000", "3020"), symbol="RB"
+        )
+        bars = [
+            *_session(DAY0, ["3000", "3000"]),
+            *_session(DAY1, ["3020"], open_price="3020"),
+        ]
+        book = RollBook({"RB": [event]})
+        engine = _engine(bars, roll_book=book)
+        _seed(engine, "1", "3000")
+        result = engine.run()
+
+        assert len(result.roll_events) == 1
+        assert result.roll_events[0]["status"] == "EXECUTED"
+        # 内置协调器按循环 symbol（小写）处理，报告不透出事件文件原始大写 key。
+        assert result.roll_events[0]["symbol"] == "rb"
+        assert any(
+            str(trade["order_id"]).startswith("ROLL-O-")
+            for trade in result.trades
+        )
+
+        # stats/has_symbol 也必须经 _key_for 命中大写 key（报告三态）。
+        report = run_backtest(
+            engine.config,
+            {SYMBOL: bars},
+            {SYMBOL: get_instrument(SYMBOL)},
+            run_id="upper-key",
+        )
+        assert report.config["roll_count"] == 1
+        assert report.config["roll_status"] == "APPLIED"
+        assert report.config["roll_applicable"] is True
+
+
 class TestRollEventCursor:
     def test_roll_count_equals_events_and_dates_align(self) -> None:
         events = [

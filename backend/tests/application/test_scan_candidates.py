@@ -341,6 +341,64 @@ def test_builtin_multiperiod_scan_runs_real_engine() -> None:
     }
 
 
+def test_uppercase_event_key_matches_lowercase_scan_symbol(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """B-2：/scan 路径同样必须命中大写事件 key（``RB``）与小写用户 symbol（``rb``）。
+
+    扫描真实使用的是 ``BuiltinSignalRuntime`` + ``MultiPeriodBacktestEngine``；
+    用 spy 截获引擎结果，断言内置换月协调器确实处理到该品种事件（空仓也应有
+    ``SKIPPED_NO_POSITION`` 行），证明 ``RollBook.events("rb")`` 的兜底结果
+    进入了执行路径，而不是只在校验接口层命中。
+    """
+    from futures_trading.trading.application.roll import RollEvent
+
+    captured: list[Any] = []
+    original = scan_service.MultiPeriodBacktestEngine
+
+    class _SpyEngine(original):  # type: ignore[misc, valid-type]
+        def run(self) -> Any:  # 透传结果，仅记录
+            result = super().run()
+            captured.append(result)
+            return result
+
+    monkeypatch.setattr(scan_service, "MultiPeriodBacktestEngine", _SpyEngine)
+    signal_bars = _make_bars(
+        "15m", datetime(2026, 1, 5, 9, 0), 60, Decimal("3400"), Decimal("2")
+    )
+    execution_bars = _make_bars(
+        "5m", datetime(2026, 1, 5, 9, 0), 180, Decimal("3400"), Decimal("0.6")
+    )
+    plan = normalize_scan(
+        _raw(
+            signal_intervals=["15m"],
+            execution_interval="5m",
+            params=_SCAN_PARAMS,
+            grid={"fast_window": [2]},
+        )
+    )
+    event = RollEvent(
+        symbol="RB",
+        ts=execution_bars[0].ts,
+        old_contract="rb9999",
+        new_contract="rb9999",
+        old_price=Decimal("3400"),
+        new_price=Decimal("3400"),
+    )
+    data = ScanData(
+        signal_bars={("rb", 15): signal_bars},
+        execution_bars={"rb": execution_bars},
+        instruments={"rb": _instrument()},
+        roll_book=RollBook({"RB": [event]}),
+    )
+    execution = scan_candidates(plan, data, legacy_cost_model())
+
+    assert len(execution.results) == 1
+    assert captured, "spy 未捕获到扫描引擎运行"
+    rows = captured[0].roll_events
+    assert any(row["symbol"] == "rb" for row in rows)
+
+
 _METRIC_KEYS = ("total_return_pct", "max_drawdown_pct", "sharpe", "round_trips")
 _SCAN_PARAMS = {"fast_window": 2, "slow_window": 5, "atr_window": 2}
 
