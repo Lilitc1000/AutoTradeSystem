@@ -274,6 +274,40 @@ PYTHONPATH=src python3 scripts/data/validate_roll_events.py --no-resume  # 需 T
 - 云部署前置（未来）：需 `SYS_ADMIN + seccomp=unconfined`（勿 privileged）、locale 与
   SE 引擎、dmidecode——详见 docs/agents/backend.md CTP 章节
 
+### Redis 停机维护后 md_gateway 恢复（REDIS-P1）
+
+- **唯一健康判定**：`{REDIS_KEY_PREFIX}:proc:md_gateway:hb`（默认
+  `autotrade:proc:md_gateway:hb`，TTL 15s），`/healthz` 的 `processes.md_gateway`
+  读的就是它；不要另造判定口径。
+- **代码自愈边界**（新代码）：
+  - 心跳写 Redis 失败只告警、不退出循环，Redis 恢复后自动续写；
+  - 主循环卡在 await、超过 180s 未推进（`MD_GATEWAY_STALL_TIMEOUT_SECONDS` 可调，
+    `<=0` 关闭）时停写心跳并 `os._exit(1)`，由 compose `restart: unless-stopped`
+    拉起；健康 key 按 TTL 过期，不出现“假绿”。
+  - **不覆盖**：事件循环整体阻塞（同步死循环/原生崩溃）时看门狗也无法调度，
+    只能靠外部巡检/脚本；启动阶段 `_run_ctp_multi` 首次查账号是 DB 查询，若 DB
+    黑洞卡住进入 supervisor 主循环前也可能无心跳（超出本预案范围）。
+  - 新代码需**维护窗口重启 md_gateway** 才生效；容器 Up 时间/进程启动时间早于
+    源码 mtime = 仍在跑旧代码（2026-12-06 实测：`md_gateway` 容器 Up 8 天，源码
+    `md_gateway.py` mtime 2026-12-06 18:33，仍是旧代码）。
+- **巡检/自动恢复脚本**（默认 dry-run，仅 `--apply` 写操作；凭据只从
+  `.devcontainer/.env` 读取并以环境变量传容器，不回显）：
+  ```bash
+  # 只读巡检：打印心跳 TTL 与容器状态；不健康时退出码 2
+  bash scripts/agent/md_gateway_recover.sh
+
+  # 心跳缺失且容器存活时重启并等待心跳恢复（生产写操作，先说明影响面）
+  bash scripts/agent/md_gateway_recover.sh --apply
+  ```
+  退出码：`0`=健康/已恢复，`2`=需人工或未 apply，`3`=重启后仍未恢复，`4`=环境错误。
+- **手工核验**（只读，密码经 `REDISCLI_AUTH` 环境变量，勿进 argv/输出）：
+  ```bash
+  export REDISCLI_AUTH="$(sed -n 's/^REDIS_PASSWORD=//p' .devcontainer/.env | head -1)"
+  docker exec -e REDISCLI_AUTH devcontainer-redis-1 \
+    redis-cli --no-auth-warning ttl autotrade:proc:md_gateway:hb   # >=0 健康；-2 缺失
+  curl -s http://127.0.0.1:8000/healthz | grep -o '"md_gateway":[a-z]*'
+  ```
+
 ## 凭据地图（只记位置与通道，密码一律不写进任何文件，含本文件）
 
 | 凭据 | 密码存放位置 | agent 使用通道 |
@@ -296,7 +330,7 @@ PYTHONPATH=src python3 scripts/data/validate_roll_events.py --no-resume  # 需 T
 |---|---|---|
 | 看容器 Up 时间判断新代码已加载 | 必须对比进程启动时间与源码 mtime；脚本路径迁移/部署后必须重启引用它的进程容器，旧进程不会重载模块 | 2026-11-05 |
 | 靠 Redis AOF 补 pub/sub 丢单 | pub/sub 无回放语义，停机期间消息不补 | 2026-11-04 |
-| 停 Redis 后只等容器 restart 自愈 md_gateway | md_gateway 主进程可能存活但循环卡死、心跳缺失；需显式 `docker restart md_gateway`，并检查 `autotrade:proc:md_gateway:hb`；tq_stream/trade_gateway 可自动重连 | 2026-11-22 |
+| 停 Redis 后只等容器 restart 自愈 md_gateway | 根因（2026-12-02 实证）：`md_gateway._heartbeat()` 原实现无 try/except，Redis 断连的首个 `ConnectionError` 会杀死心跳 task，之后 healthz 永远 `md_gateway=false`，只能手工重启。已修（心跳失败续写 + 主循环停滞看门狗，见「Redis 停机维护后 md_gateway 恢复」）；**旧代码/事件循环整体阻塞时仍需** `docker restart md_gateway`，并检查 `autotrade:proc:md_gateway:hb` | 2026-12-06 |
 | 对账 fail-open 窗口放行报单 | 检查账号级 `autotrade:trade:reconcile:<account_id>` 的 `checked_at` 新鲜度（**TTL 120s**）与 `autotrade:trade:reconcile:block:<account_id>`；`broker_positions` 快照 TTL 180s 只是展示快照时限，不能单独作为放行依据 | 2026-11-06 |
 | 以为 lifecycle 会清理 1m 主历史 | 只清 `backend/data/bars/min1`（保留 7 天），`1m` 主历史不动；磁盘增长别等 lifecycle（K-05/F-21） | 2026-11-06 |
 | 以为 healthz 绿 = 全部进程正常 | 只覆盖 db/redis + md_gateway/strategy_core/trade_gateway/backtest_worker；tq_stream/maintenance/api_dashboard 无心跳，须单独查容器与日志（K/F-47） | 2026-11-06 |
