@@ -23,11 +23,11 @@ from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import account_summary as account_summary_module
 from futures_trading.trading.router import orders as orders_module
 from futures_trading.trading.router import positions as positions_module
+from futures_trading.trading.router import reconciliation as reconciliation_module
 from futures_trading.trading.router import settlement_imports as imports_module
 from futures_trading.trading.router import settlements as settlements_module
 from futures_trading.trading.router import stream as stream_module
 from futures_trading.trading.router import trades as trades_module
-from futures_trading.trading.router import trading as trading_module
 from futures_trading.trading.router import trading_shared
 
 pytestmark = pytest.mark.asyncio
@@ -912,8 +912,8 @@ class TestAccountIsolation:
         import redis.asyncio as redis_async
 
         monkeypatch.setattr(redis_async, "from_url", lambda *_a, **_k: fake)
-        status_a = await trading_module.reconciliation_status(_admin(), account_id=201)
-        status_b = await trading_module.reconciliation_status(_admin(), account_id=202)
+        status_a = await reconciliation_module.reconciliation_status(_admin(), account_id=201)
+        status_b = await reconciliation_module.reconciliation_status(_admin(), account_id=202)
         assert status_a["status"] == "error"
         assert status_a["account_id"] == 201
         assert status_b["status"] == "ready"
@@ -953,7 +953,7 @@ class TestAccountIsolation:
             },
         }
         fake.data[f"{legacy_key}:202"] = json.dumps(payload_b_new, ensure_ascii=False)
-        status_b_new = await trading_module.reconciliation_status(
+        status_b_new = await reconciliation_module.reconciliation_status(
             _admin(), account_id=202
         )
         assert status_b_new["error_class"] == "EXTERNAL_BACKFILL"
@@ -967,7 +967,7 @@ class TestAccountIsolation:
         # 账号键缺失时才兼容读取旧全局键，并标注 source=legacy
         fake.data.pop(f"{legacy_key}:201")
         fake.data[legacy_key] = json.dumps(payload_b, ensure_ascii=False)
-        legacy = await trading_module.reconciliation_status(_admin(), account_id=201)
+        legacy = await reconciliation_module.reconciliation_status(_admin(), account_id=201)
         assert legacy["source"] == "legacy"
         assert legacy["status"] == "ready"
         # 旧全局 payload 同样补齐新字段
@@ -975,7 +975,7 @@ class TestAccountIsolation:
         assert legacy["retry_count"] == 0
 
         # 聚合视图顶层也带新字段，明细仍逐账号独立
-        aggregate = await trading_module.reconciliation_status(
+        aggregate = await reconciliation_module.reconciliation_status(
             _admin(), account_id=None, owner_id=None, aggregate=True
         )
         assert aggregate["accounts"]["202"]["external_trades"] == 2
@@ -1039,7 +1039,7 @@ class TestAccountIsolation:
 
         monkeypatch.setattr(redis_async, "from_url", lambda *_a, **_k: fake)
 
-        single = await trading_module.reconciliation_status(_admin(), account_id=202)
+        single = await reconciliation_module.reconciliation_status(_admin(), account_id=202)
         assert single["ok"] is False
         assert single["status"] == "degraded"
         assert single["error_class"] == "LOCAL_DB"
@@ -1047,7 +1047,7 @@ class TestAccountIsolation:
         assert single["account_id"] == 202
         assert single["source"] == "account"
 
-        aggregated = await trading_module.reconciliation_status(
+        aggregated = await reconciliation_module.reconciliation_status(
             _admin(), account_id=None, owner_id=None, aggregate=True
         )
         assert aggregated["ok"] is False
@@ -1087,7 +1087,7 @@ class TestAccountIsolation:
 
         monkeypatch.setattr(redis_async, "from_url", lambda *_a, **_k: fake)
 
-        status = await trading_module.reconciliation_status(_admin(), account_id=202)
+        status = await reconciliation_module.reconciliation_status(_admin(), account_id=202)
         assert status["ok"] is False
         assert status["status"] == "unknown"
         assert status["error_class"] is None
@@ -1095,7 +1095,7 @@ class TestAccountIsolation:
         assert status["account_id"] == 202
 
         # 聚合视图同样不得抛异常/500
-        aggregated = await trading_module.reconciliation_status(
+        aggregated = await reconciliation_module.reconciliation_status(
             _admin(), account_id=None, owner_id=None, aggregate=True
         )
         assert aggregated["ok"] is False

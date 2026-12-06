@@ -13,7 +13,7 @@
 一句话：在**不改业务契约、不一次性目录搬迁**的前提下，建立“存量冻结 + 新增收紧”的质量 Ratchet，
 让 lint/类型/死代码/重复/体量/依赖方向等架构债只降不升，并可分批独立验收。
 
-现状不是“质量失控”：`ruff` 与 `mypy` 当前全绿（177 个源文件 0 错误），`vue-tsc` 是前端硬门禁。
+现状不是“质量失控”：`ruff` 与 `mypy` 当前全绿（188 个源文件 0 错误），`vue-tsc` 是前端硬门禁。
 真正的缺口是：
 
 1. 质量门禁只覆盖 lint/类型，**不覆盖死代码、重复、循环依赖、文件体量、依赖方向**；
@@ -23,26 +23,26 @@
 
 ---
 
-## 2. 盘点快照（2026-12-06 / `5066580`）
+## 2. 盘点快照（2026-12-06 / `5066580`；体量数字于 2026-12-07 E1 收口后对齐）
 
 ### 2.1 后端体量与分布
 
 | 维度 | 数据 | 判定 |
 |---|---|---|
-| `backend/src` | 177 个 `.py`，102,613 行 | 规模不大，但头部集中 |
-| `trading/` | 145 个文件 | 文件数本身不是债务（按业务域分布） |
+| `backend/src` | 188 个 `.py`，102,919 行（E1 后） | 规模不大，但头部集中 |
+| `trading/` | 156 个文件（E1 后） | 文件数本身不是债务（按业务域分布） |
 | `trading/application/` | 70 个文件，55,261 行（占 src 54%） | **胖 application**；前 10 个文件约占 application 行数 50% |
-| `trading/router/` | 18 个文件，8,576 行 | `trading.py` 单文件 3,213 行、20 个端点混装 5 个资源域 |
+| `trading/router/` | E1 收口后 29 个文件，8,883 行 | `trading.py` 仅 42 行聚合器；20 个端点已按资源拆到 10 个子路由（§3.7） |
 | `trading/domain/` | 约 20 个文件，纯净（0 违规 import） | 不是债务，继续守住 |
 | `trading/infrastructure/` | 约 34 个文件 | 22 处 `infrastructure → application` 违反架构 §3（G-01-B 登记 6 + G-01-C 实测补登 16） |
-| `processes/` | 15 个文件，17,087 行 | 文件数不多；前 5 个进程占 82%，**单文件巨型 + 业务未下沉** |
+| `processes/` | 15 个文件，17,086 行 | 文件数不多；前 5 个进程占 82%，**单文件巨型 + 业务未下沉** |
 | `tests/` | 254 个 `.py` | 共享 helper 有重复，见 §2.3 |
 
 后端文件体量分布：
 
 | 区间 | 文件数 | 代表 |
 |---|---|---|
-| > 3000 行 | 4 | `processes/trade_gateway.py` 6,699；`application/strategy_live_runtime.py` 5,991；`application/strategy_service.py` 4,182；`router/trading.py` 3,213 |
+| > 3000 行 | 3（E1 后） | `processes/trade_gateway.py` 6,698；`application/strategy_live_runtime.py` 5,991；`application/strategy_service.py` 4,182。`router/trading.py` 已由 G-01-E1 拆为 42 行聚合器（§3.7） |
 | 1500–3000 | 11 | `protective_order_service` 2,906、`strategy_ir_runtime` 2,886、`strategy_core` 2,552、`manual_close_runner` 2,357、`tq_stream` 2,255、`roll_executor` 2,201、`strategy_runtime` 2,188、`ctp/adapters` 2,102、`persistence/models` 1,897、`account_service` 1,675、`settlement_fetch` 1,664 |
 | 800–1500 | 19 | 含 `order_outbox`、`quote_reader`、`strategy_dry_run`、`roll_service` 等 |
 | 500–800 | 21 | — |
@@ -133,10 +133,10 @@
 
 `trading/`：
 
-- **不是债务**：domain 纯净、application/router/infrastructure 的职责边界已建立；145 个文件是业务域自然展开。
+- **不是债务**：domain 纯净、application/router/infrastructure 的职责边界已建立；156 个文件是业务域自然展开。
 - **是债务**：
-  1. 4 个 > 3000 行文件中的 3 个在 `trading/`（`strategy_live_runtime`、`strategy_service`、`router/trading.py`）；
-  2. `router/trading.py` 一个文件混装 positions/orders/trades/settlements/reconciliation 五个资源域；
+  1. E1 后 `trading/` 仍有 2 个 > 3000 行文件（`strategy_live_runtime`、`strategy_service`）；
+  2. `router/trading.py` 原先混装 positions/orders/trades/settlements/reconciliation，E1 已按资源拆为 10 个子路由（`trading.py` 42 行）；
   3. `application/` 前 10 个文件约占本层一半行数，新增逻辑继续往头部堆；
   4. `infrastructure → application` 22 处依赖倒置（G-01-C 实测，已全部登记例外）。
 
@@ -197,7 +197,7 @@
 
 **存量冻结清单（G-01-B 首次生成，后续只减）：**
 
-- 后端 4 个 > 3000 行文件（见 §2.1）；
+- 后端 3 个 > 3000 行文件（E1 后，见 §2.1；`router/trading.py` 已退出冻结清单）；
 - 后端 11 个 1500–3000 行文件进入“预警清单”，只禁止跨 3000；
 - 前端 11 个 > 1200 行文件进入预警清单（G-01-B 定阈值后再冻结）。
 
@@ -305,6 +305,30 @@ scripts/quality/
 | `test.md` | 验收命令引用本文 §8；质量门禁证据路径 |
 | `product.md` / `backlog.md` | 更新 `G-01` 状态与子批次编号；里程碑清理 baseline 例外 |
 
+### 3.7 G-01-E1 落地状态（2026-12-07）
+
+- **体量**：`trading/router/trading.py` 3,213 → **42 行**（仅 prefix/tags + include）；
+  20 个端点拆入 10 个子路由：`settlement_imports` / `settlements` /
+  `settlement_observability` / `positions` / `orders` / `order_amend` / `trades` /
+  `account_summary` / `reconciliation` / `heartbeat`。`trading/router/` 29 个文件、8,883 行。
+- **已知 WARN**：`order_amend.py` **656 行**（>600 warn、<800 fail）。未在本批继续拆：
+  会触碰撤单确认/重下 outbox 状态机，超出“纯搬运”；不得靠放宽阈值或写入 frozen 绕过。
+- **父 router prefix 策略（B 批起）**：父 `trading.py` 保留
+  `APIRouter(prefix="/api/trading", tags=["trading"])`，子 router 用 `APIRouter()` + 相对路径；
+  子 router 不设 prefix/tags/dependencies，鉴权仍由 `api_dashboard` 统一挂载。
+- **共享 helper**：`_account_environment` 由 D 批下沉 `trading_shared`（positions 与
+  account_summary 共用）；`trading_shared.database` 是测试唯一 DB patch 点。
+- **测试**：`test_trading_router.py` 的 `trading_module` 引用清零，patch/调用目标改为实际子模块；
+  `rg "router import trading as" backend/tests` = 0。
+- **baseline 翻转**：运行
+  `python3 scripts/quality/file_size.py baseline --scope backend --update --reason "G-01-E1 route split"`
+  后，`frozen` 6 → 5，`trading.py` 退出（3213 → 42，已 <3000）；新增子路由均未进入 frozen。
+  同步对齐两项历史漂移：`trade_gateway.py` 6699 → 6698（收缩）、
+  `test_trading_router.py` warn 2447 → 2454（A–F 批存量漂移，本次对齐）。
+- **证据**：OpenAPI before/after（HEAD `40e3d84` vs 工作区）0 diff / 97 paths；
+  对账定向 8 passed；`r1b` 1433 passed；`ratchet.sh backend` exit 0；
+  import-linter 3 kept / 0 broken。
+
 ---
 
 ## 4. 不变量（逐条可检验）
@@ -376,7 +400,7 @@ scripts/quality/
 **G-01-E：**
 
 - `E1` 纯路由搬运：按 positions / orders / trades / settlements / reconciliation 拆文件，
-  路由注册与响应不变；只跑 R1b + R0f。
+  路由注册与响应不变；只跑 R1b + R0f。**2026-12-07 已完成 A–G，收口状态与证据见 §3.7。**
 - `E2` 进程业务下沉：先 `trade_gateway` 的对账/保护单/换月/outbox 中选**一个**域下沉，
   下一个子批再选下一个；每步 R1a/R1b + R0f。
 - `E3` application 巨型 service：每子批只拆一个文件，先抽纯函数/数据类，再抽编排；
