@@ -324,7 +324,7 @@ scripts/quality/
   `python3 scripts/quality/file_size.py baseline --scope backend --update --reason "G-01-E1 route split"`
   后，`frozen` 6 → 5，`trading.py` 退出（3213 → 42，已 <3000）；新增子路由均未进入 frozen。
   同步对齐两项历史漂移：`trade_gateway.py` 6699 → 6698（收缩）、
-  `test_trading_router.py` warn 2447 → 2454（A–F 批存量漂移，本次对齐）。
+  `test_trading_router.py` warn 2447 → 2454（E1 测试 patch 迁移 +7 行，仍在 allowance 100 内；warn 本身不参与 fail 门禁）。
 - **证据**：OpenAPI before/after（HEAD `40e3d84` vs 工作区）0 diff / 97 paths；
   对账定向 8 passed；`r1b` 1433 passed；`ratchet.sh backend` exit 0；
   import-linter 3 kept / 0 broken。

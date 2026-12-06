@@ -253,7 +253,7 @@
 - 运行 `python3 scripts/quality/file_size.py baseline --scope backend --update --reason "G-01-E1 route split"`。
 - `trading.py` 从 `frozen` 清单移除（3,213 → 42，已 <3000）；新增 `reconciliation.py`/`heartbeat.py`
   不进入 `frozen`（均 <600）。
-- 同步吸收两项历史漂移：`trade_gateway.py` frozen 6,699 → 6,698（HEAD 实际值，收缩）；
-  `test_trading_router.py` warn 2,447 → 2,454（A–F 批已改、基线未跟进的存量漂移）。
-  这两项不是 G 批逻辑变更带来的净增，须在 review 时按“基线对齐”理解。
+- 同步对齐两项存量：`trade_gateway.py` frozen 6,699 → 6,698（HEAD 实际值，收缩）；
+  `test_trading_router.py` warn 2,447 → 2,454（E1 测试 patch 迁移 +7 行，仍在 allowance 100 内）。
+  warn 不参与 fail 门禁；该调整只是对齐实际值，不代表放宽 fail 线。
 - `baseline` 一致性检查（不带 `--update`）与 `check --scope backend` 均 exit 0。
