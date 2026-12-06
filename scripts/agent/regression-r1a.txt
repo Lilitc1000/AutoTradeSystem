@@ -90,3 +90,6 @@ tests/application/test_order_outbox_observability.py
 
 tests/application/test_settlement_fetched_import.py
 tests/application/test_settlement_fetch_jobs.py
+
+# B-021 CST 日期 helper（结算/路由日期口径）
+tests/common/test_beijing_time.py

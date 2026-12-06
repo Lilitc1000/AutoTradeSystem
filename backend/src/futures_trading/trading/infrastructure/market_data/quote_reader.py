@@ -27,6 +27,7 @@ from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from typing import Any, cast
 
+from ....common.beijing_time import to_cst
 from ....common.settings import settings
 from ..bar_aggregation import trading_segments
 
@@ -147,7 +148,7 @@ def _parse_ts(value: object) -> datetime | None:
         except ValueError:
             return None
     if ts.tzinfo is not None:
-        ts = ts.astimezone().replace(tzinfo=None)
+        ts = to_cst(ts).replace(tzinfo=None)
     return ts
 
 

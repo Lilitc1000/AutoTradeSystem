@@ -22,10 +22,10 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import case, func, select, update
 
+from ...common.beijing_time import CST, now_cst, to_cst
 from ..infrastructure.ctp.mapping import ctp_to_order_status, reject_reason_from_ctp
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import AuditLog, Order, ProtectiveOrder, Trade
@@ -50,7 +50,6 @@ _OFFSET_MAP = {
 # 校验；没有时间字段时不得按唯一业务键猜测（7x24 仿真曾把新外部单误绑到
 # 多日前的历史 FILLED 订单上）。
 ORDER_LINK_TIME_WINDOW_SECONDS = 600.0
-_BEIJING = ZoneInfo("Asia/Shanghai")
 _ACTIVE_ORDER_STATUSES = frozenset({"PENDING", "SUBMITTED", "PARTIAL"})
 
 
@@ -88,19 +87,18 @@ def _parse_trade_ts(trade_date: object, trade_time: object) -> datetime:
     与 FillWriter 的解析规则一致：有 TradeDate 用成交日期组合，避免跨零点
     补成“收到当天”；解析失败回退 now（不阻塞补拉）。
     """
-    beijing = _BEIJING
     day_text = str(trade_date or "").strip()
     time_text = str(trade_time or "").strip()
     day: Any
     try:
-        day = datetime.strptime(day_text, "%Y%m%d").date() if day_text else datetime.now(beijing).date()
+        day = datetime.strptime(day_text, "%Y%m%d").date() if day_text else now_cst().date()
     except ValueError:
-        day = datetime.now(beijing).date()
+        day = now_cst().date()
     try:
         parsed = datetime.strptime(time_text, "%H:%M:%S").time()
     except ValueError:
         return datetime.now(UTC)
-    return datetime.combine(day, parsed, tzinfo=beijing).astimezone(UTC)
+    return datetime.combine(day, parsed, tzinfo=CST).astimezone(UTC)
 
 
 def _order_status(raw: Mapping[str, Any]) -> str:
@@ -238,11 +236,11 @@ def _insert_time_candidates(
     if day_text:
         with contextlib.suppress(ValueError):
             days.append(datetime.strptime(day_text, "%Y%m%d").date())
-    days.append(datetime.now(_BEIJING).date())
+    days.append(now_cst().date())
     if local_created_at is not None:
         if local_created_at.tzinfo is None:
             local_created_at = local_created_at.replace(tzinfo=UTC)
-        days.append(local_created_at.astimezone(_BEIJING).date())
+        days.append(to_cst(local_created_at).date())
 
     seen: set[Any] = set()
     candidates: list[datetime] = []
@@ -251,7 +249,7 @@ def _insert_time_candidates(
             continue
         seen.add(day)
         candidates.append(
-            datetime.combine(day, parsed_time, tzinfo=_BEIJING).astimezone(UTC)
+            datetime.combine(day, parsed_time, tzinfo=CST).astimezone(UTC)
         )
     return tuple(candidates)
 

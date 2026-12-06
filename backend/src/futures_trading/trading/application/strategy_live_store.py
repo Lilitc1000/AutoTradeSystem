@@ -23,12 +23,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ...common.beijing_time import to_cst
 from ..infrastructure.persistence.models import (
     AuditLog,
     RiskEvent,
@@ -64,7 +64,6 @@ RESERVATION_RELEASE_REASON = "RESERVATION_RELEASED"
 # DB 的 timestamptz 读出为 aware。读出必须换回本地 naive 才能参与比较；
 # 写入必须把 naive 按本地时区解释后存 UTC——否则 asyncpg 会把 naive 当 UTC，
 # 读回再转换会出现 8 小时漂移（2026-11-18 C5 事故）。禁止手写 +8。
-LOCAL_TZ = ZoneInfo("Asia/Shanghai")
 
 
 def to_local_naive(value: datetime | None) -> datetime | None:
@@ -73,7 +72,7 @@ def to_local_naive(value: datetime | None) -> datetime | None:
         return None
     if value.tzinfo is None:
         return value
-    return value.astimezone(LOCAL_TZ).replace(tzinfo=None)
+    return to_cst(value).replace(tzinfo=None)
 
 
 def _db_ts(value: datetime | None) -> datetime | None:
@@ -84,16 +83,12 @@ def _db_ts(value: datetime | None) -> datetime | None:
     """
     if value is None:
         return None
-    if value.tzinfo is None:
-        return value.replace(tzinfo=LOCAL_TZ).astimezone(UTC)
-    return value.astimezone(UTC)
+    return to_cst(value).astimezone(UTC)
 
 
 def _db_required(value: datetime) -> datetime:
     """非空时间列的写入口径（``_db_ts`` 的非空版本，供 SQLAlchemy 赋值）。"""
-    if value.tzinfo is None:
-        return value.replace(tzinfo=LOCAL_TZ).astimezone(UTC)
-    return value.astimezone(UTC)
+    return to_cst(value).astimezone(UTC)
 
 
 async def persist_intents(

@@ -20,18 +20,16 @@ from __future__ import annotations
 import logging
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
+from ...common.beijing_time import CST
 from ...common.types import ZERO
 from .order_projection import RESERVATION_REASON
 from .projections import trading_day_start
 
 logger = logging.getLogger(__name__)
-
-# 北京时间（与 projections 的交易日 21:00 界保持同一口径）
-_CST = timezone(timedelta(hours=8), name="CST")
 
 # P0-4：历史重复行（提交投影失败期间生成的 ctp:* 行）完成合并/标记后，
 # 对账必须排除，不能让它阻断活动委托核对。只标记，不删除账本。
@@ -340,7 +338,7 @@ def _trade_day_start(trade_date: str) -> datetime | None:
         day = datetime.strptime(trade_date, "%Y%m%d")
     except ValueError:
         return None
-    return trading_day_start(day.replace(hour=9, tzinfo=_CST))
+    return trading_day_start(day.replace(hour=9, tzinfo=CST))
 
 
 def _local_trade_in_day(

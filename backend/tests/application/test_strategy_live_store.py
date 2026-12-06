@@ -56,6 +56,17 @@ pytestmark = pytest.mark.db
 BASE = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
 
 
+def test_to_local_naive_converts_cst_boundary_without_plus_eight() -> None:
+    """DB aware → 本地 naive：UTC 16:00 才跨 CST 自然日，naive 原样不 +8。"""
+    assert to_local_naive(datetime(2026, 11, 3, 15, 59, 59, tzinfo=UTC)) == datetime(
+        2026, 11, 3, 23, 59, 59
+    )
+    assert to_local_naive(datetime(2026, 11, 3, 16, 0, tzinfo=UTC)) == datetime(
+        2026, 11, 4, 0, 0
+    )
+    assert to_local_naive(datetime(2026, 11, 3, 21, 0)) == datetime(2026, 11, 3, 21, 0)
+
+
 def _bar(symbol: str, minutes: int, ts: datetime, price: str) -> Bar:
     value = Decimal(price)
     return Bar(

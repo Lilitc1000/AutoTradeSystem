@@ -18,17 +18,15 @@ import os
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from ....common.beijing_time import CST, to_cst
 from ....common.errors import ValidationError
 from .backtest_store import BACKTEST_ROOT, _safe_run_id
 
 # 回测运行时产生的 bar 时间戳是本地 naive 时间（同容器 TZ=Asia/Shanghai）；
 # 与 DB ``strategy_state_events``/权益曲线口径一致，输出统一补 +08:00。
-LOCAL_TZ = "Asia/Shanghai"
-
 TIMELINE_COLUMNS: tuple[str, ...] = (
     "seq",
     "ts",
@@ -168,7 +166,7 @@ def _row_to_event(row: Any) -> dict[str, Any]:
 def _localize(value: Any) -> Any:
     """naive 事件时间按项目本地时区补 +08:00，与 DB/equity 落盘口径一致。"""
     if isinstance(value, datetime) and value.tzinfo is None:
-        return value.replace(tzinfo=ZoneInfo(LOCAL_TZ))
+        return to_cst(value)
     return value
 
 
@@ -180,7 +178,7 @@ def _iso(value: Any) -> str | None:
         return None
     timestamp = pd.Timestamp(value)
     if timestamp.tzinfo is None:
-        timestamp = timestamp.tz_localize(LOCAL_TZ)
+        timestamp = timestamp.tz_localize(CST.key)
     return str(timestamp.isoformat())
 
 

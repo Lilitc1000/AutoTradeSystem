@@ -13,11 +13,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, cast
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ...common.beijing_time import to_cst
 from ...common.errors import ValidationError
 from ...common.settings import settings
 from ...strategy_sdk import (
@@ -101,7 +101,6 @@ logger = logging.getLogger(__name__)
 # B8-D：实例监控可观测契约（设计 §8.1/§8.4）。时间输出统一 +08:00；
 # DB 列是 timestamptz，读出的 aware datetime 必须 astimezone 后再 isoformat，
 # 不能对 naive 时间“+8 小时”（AGENTS 硬性约定 #1）。
-LOCAL_TZ = ZoneInfo("Asia/Shanghai")
 STATE_EVENT_SCHEMA_VERSION = 1
 STATE_EVENT_SEVERITIES = ("INFO", "WARNING", "ERROR", "P0")
 STATE_EVENT_LIMIT_MAX = 1000
@@ -2744,18 +2743,14 @@ def _local_iso(value: datetime | None) -> str | None:
     """
     if value is None:
         return None
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=LOCAL_TZ)
-    return value.astimezone(LOCAL_TZ).isoformat()
+    return to_cst(value).isoformat()
 
 
 def _normalize_event_ts(value: datetime | None) -> datetime:
     """事件时间统一存 UTC aware；naive 输入按本地时区解释（BAR 时间同口径）。"""
     if value is None:
         return datetime.now(UTC)
-    if value.tzinfo is None:
-        return value.replace(tzinfo=LOCAL_TZ).astimezone(UTC)
-    return value.astimezone(UTC)
+    return to_cst(value).astimezone(UTC)
 
 
 def _state_text(

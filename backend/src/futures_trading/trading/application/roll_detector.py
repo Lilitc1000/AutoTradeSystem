@@ -38,10 +38,10 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
+from ...common.beijing_time import now_cst, to_cst
 from ...common.instrument_registry import get_instrument
 from ...common.types import ZERO, Quantity
 from ..domain.model.instrument import Exchange
@@ -63,7 +63,6 @@ from .projections import DerivedPosition
 
 logger = logging.getLogger(__name__)
 
-LOCAL_TZ = ZoneInfo("Asia/Shanghai")
 ROLL_EVENTS_VALIDATED_PATH = DATA_ROOT / "roll_events_validated.json"
 # 保护单活动态（与设计 §8 一致）。
 PROTECTIVE_ACTIVE_STATUSES = ("ARMED", "TRIGGERED", "EXECUTING")
@@ -212,7 +211,7 @@ def load_validated_events(
                 if event_ts.tzinfo is None:
                     # validated 文件是容器本地时间（TZ=Asia/Shanghai），只 attach
                     # 时区、不做 +8 偏移（AGENTS 硬性约定 #1）。
-                    event_ts = event_ts.replace(tzinfo=LOCAL_TZ)
+                    event_ts = to_cst(event_ts)
                 events.append(
                     ValidatedRollEvent(
                         symbol=str(symbol),
@@ -692,7 +691,7 @@ async def evaluate_manual_candidate(
     合约合法、账号 active、柜台快照新鲜度与归属勾稽。retained/disabled/
     无 owner/无仓等返回观察（不建计划），由 service 统一映射错误码。
     """
-    moment = event_ts or datetime.now(LOCAL_TZ)
+    moment = event_ts or now_cst()
     if (
         not str(symbol).strip()
         or old_contract == new_contract

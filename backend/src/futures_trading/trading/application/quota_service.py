@@ -7,12 +7,12 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
-from zoneinfo import ZoneInfo
+from datetime import UTC
 
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ...common.beijing_time import now_cst
 from ...common.errors import ValidationError
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import (
@@ -161,7 +161,7 @@ async def ensure_instance_start(
 async def ensure_backtest_create(session: AsyncSession, user_id: int) -> None:
     """按北京时间自然日统计回测任务创建数。"""
     await lock_user_quota(session, user_id)
-    local_now = datetime.now(ZoneInfo("Asia/Shanghai"))
+    local_now = now_cst()
     local_start = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
     start = local_start.astimezone(UTC)
     quota = await _quota_or_default(session, user_id)

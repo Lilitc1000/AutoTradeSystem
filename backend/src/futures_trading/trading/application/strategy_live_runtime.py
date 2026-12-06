@@ -41,8 +41,8 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from decimal import ROUND_FLOOR, Decimal
 from typing import Any
-from zoneinfo import ZoneInfo
 
+from ...common.beijing_time import to_cst
 from ...common.errors import ValidationError
 from ...common.instrument_registry import get_instrument
 from ...common.trading_calendar import trading_day_of
@@ -136,14 +136,13 @@ _TF_BY_MINUTES: dict[int, str] = {minutes: tf for tf, minutes in TIMEFRAME_MINUT
 # 约定）。生产 bar 来自 Parquet/tq_stream 本是 naive；测试或 DB timestamptz 来源
 # 可能是 aware。入口统一换回本地 naive，保证 watermark / last_bar_ts / 执行 bar
 # 的比较同口径；``restore_snapshot`` 对 DB 恢复字段再兜底一次。禁止手写 +8。
-LOCAL_TZ = ZoneInfo("Asia/Shanghai")
 
 
 def _local_naive(value: datetime) -> datetime:
     """aware → 本地 naive；naive 原样返回（视为已是本地时间）。"""
     if value.tzinfo is None:
         return value
-    return value.astimezone(LOCAL_TZ).replace(tzinfo=None)
+    return to_cst(value).replace(tzinfo=None)
 
 
 def _local_bar(bar: Bar) -> Bar:

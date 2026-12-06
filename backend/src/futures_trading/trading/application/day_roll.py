@@ -11,10 +11,10 @@ from collections import defaultdict
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
+from ...common.beijing_time import to_cst
 from ...common.instrument_registry import get_instrument
 from ..infrastructure.parquet_store import load_bars_df
 from ..infrastructure.persistence.database import database
@@ -40,7 +40,7 @@ async def rollover_daily_pnl(now: datetime | None = None) -> dict[str, Any]:
     避免每 60 秒重复写/重复归零。
     """
     moment = now or datetime.now(UTC)
-    if moment.astimezone(ZoneInfo("Asia/Shanghai")).hour < 21:
+    if to_cst(moment).hour < 21:
         # 09:00/16:30 等日盘时段不是日切边界；避免早盘启动时误清当日盈亏。
         return {"date": None, "rolled": 0, "skipped": 0, "reason": "before 21:00 boundary"}
     day = trading_day_start(moment)

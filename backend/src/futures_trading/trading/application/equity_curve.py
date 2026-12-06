@@ -24,12 +24,12 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import empyrical
 import numpy as np
 from sqlalchemy import func, select
 
+from ...common.beijing_time import to_cst
 from ...common.instrument_registry import get_instrument
 from ...common.trading_calendar import (
     TradingCalendarError,
@@ -49,7 +49,7 @@ _QUANT = Decimal("0.000001")
 _MONEY_QUANT = Decimal("0.01")
 # 结算日期是自然日（导入时按北京时间零点写库，DB 存 UTC）；取日期必须转回
 # 北京时间，否则 CST 00:00 会退到 UTC 前一日，权益点整体错一天。
-_CST = ZoneInfo("Asia/Shanghai")
+# 取日期统一走 `common.beijing_time.to_cst`。
 METRIC_FIELDS: tuple[str, ...] = (
     "total_return",
     "total_pnl",
@@ -180,7 +180,7 @@ def _trading_day(moment: datetime) -> date:
     日历不可用（无缓存且刷新失败/越界）时记录 warning 并回退原 21:00
     口径（不阻断权益 API）；日历正常时普通夜盘结果与原口径一致。
     """
-    boundary = trading_day_start(moment).astimezone(_CST).date()
+    boundary = to_cst(trading_day_start(moment)).date()
     candidate = boundary + timedelta(days=1)
     try:
         if is_trading_day(candidate):
@@ -278,20 +278,20 @@ async def build_equity_curve(
             )
         ).all()
 
-    all_days = [row.date.astimezone(_CST).date() for row in settlements]
+    all_days = [to_cst(row.date).date() for row in settlements]
     effective_start = start or (min(all_days) if all_days else None)
     effective_end = end or (max(all_days) if all_days else None)
 
     in_range = [
         row
         for row in settlements
-        if (effective_start is None or row.date.astimezone(_CST).date() >= effective_start)
-        and (effective_end is None or row.date.astimezone(_CST).date() <= effective_end)
+        if (effective_start is None or to_cst(row.date).date() >= effective_start)
+        and (effective_end is None or to_cst(row.date).date() <= effective_end)
     ]
     by_day: dict[date, Decimal] = {}
     missing_days: set[date] = set()
     for row in in_range:
-        day = row.date.astimezone(_CST).date()
+        day = to_cst(row.date).date()
         raw = (row.diff_summary or {}).get("equity")
         if raw in (None, ""):
             missing_days.add(day)

@@ -21,11 +21,11 @@ from datetime import UTC, datetime
 from datetime import date as date_type
 from decimal import Decimal
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from ...common.beijing_time import day_bounds_cst, now_cst, sql_cst_date, to_cst
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import (
     Order,
@@ -197,13 +197,7 @@ def normalize_business_day(value: datetime) -> datetime:
     ``(account_id, date, source)`` 幂等与“同日正式单隐藏快照”不再因输入
     时区不同而失配（INV-S2-17）。
     """
-    local = (
-        value.replace(tzinfo=ZoneInfo("Asia/Shanghai"))
-        if value.tzinfo is None
-        else value.astimezone(ZoneInfo("Asia/Shanghai"))
-    )
-    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
-    return midnight.astimezone(UTC)
+    return day_bounds_cst(value)[0]
 
 
 def _parse_day(text: str, fallback: datetime) -> datetime:
@@ -224,8 +218,8 @@ def _cst_day_start(now: datetime | None = None) -> datetime:
     ``datetime.now(UTC)`` 会让北京时间 00:00–07:59 落到 UTC 前一日，
     结算行整体错一天。
     """
-    moment = now or datetime.now(ZoneInfo("Asia/Shanghai"))
-    local = moment.astimezone(ZoneInfo("Asia/Shanghai"))
+    moment = now or now_cst()
+    local = to_cst(moment)
     return local.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
@@ -343,9 +337,9 @@ async def _existing_settlement_day(
     用新口径插入会多出一行，因此命中既有行时沿用它的 ``date`` 做 upsert
     键，保证重复导入幂等（INV-S2-07）。
     """
-    local_day = day.astimezone(ZoneInfo("Asia/Shanghai")).date()
+    local_day = to_cst(day).date()
     stmt = select(Settlement.date).where(
-        func.date(func.timezone("Asia/Shanghai", Settlement.date)) == local_day,
+        sql_cst_date(Settlement.date) == local_day,
         Settlement.source == source,
     )
     if account_id is None:
@@ -608,9 +602,7 @@ def parse_ctp_settlement(
     if date_text:
         day = normalize_business_day(datetime.strptime(date_text.group(1), "%Y%m%d"))
     else:
-        day = normalize_business_day(
-            default_date or datetime.now(ZoneInfo("Asia/Shanghai"))
-        )
+        day = normalize_business_day(default_date or now_cst())
 
     equity = sections_equity(sections)
     if equity is None:
@@ -702,7 +694,7 @@ def _target_trading_day(trading_day: datetime | date_type | str) -> datetime:
     if not text:
         raise FetchedSettlementError("DAY_UNKNOWN", "缺少目标交易日")
     try:
-        return _parse_day(text, datetime.now(ZoneInfo("Asia/Shanghai")))
+        return _parse_day(text, now_cst())
     except (TypeError, ValueError) as exc:
         raise FetchedSettlementError("DAY_UNKNOWN", "目标交易日格式非法") from exc
 
@@ -784,8 +776,8 @@ def _parse_fetched_settlement_payload(
                 "DAY_UNKNOWN", "结算单内无日期且柜台 TradingDay 缺失"
             )
         document_day = fallback_day
-    target_day = target.astimezone(ZoneInfo("Asia/Shanghai")).date()
-    document_cst_day = document_day.astimezone(ZoneInfo("Asia/Shanghai")).date()
+    target_day = to_cst(target).date()
+    document_cst_day = to_cst(document_day).date()
     if document_cst_day < target_day:
         # 目标日无交易时，柜台仍可能返回上一交易日结算单；这是“尚未生成新单”，
         # 不是日期异常，按空类可重试直到窗口关闭。
@@ -881,15 +873,14 @@ async def has_formal_settlement(
     True，调用方记 ``already_present`` 并零写入（INV-S3-05）。
     """
     target = _target_trading_day(trading_day)
-    local_day = target.astimezone(ZoneInfo("Asia/Shanghai")).date()
+    local_day = to_cst(target).date()
     async with database.session() as session:
         row = (
             await session.execute(
                 select(Settlement.id)
                 .where(
                     Settlement.account_id == account_id,
-                    func.date(func.timezone("Asia/Shanghai", Settlement.date))
-                    == local_day,
+                    sql_cst_date(Settlement.date) == local_day,
                     Settlement.source.not_like("ctp:%"),
                 )
                 .limit(1)
@@ -922,7 +913,7 @@ def should_snapshot(now: datetime) -> bool:
     15:30 用于覆盖国债期货 15:15 收盘后的柜台回报；交易日判断由调用方
     ``is_trading_day`` 负责，本函数只做时刻窗口。
     """
-    local = now.astimezone(ZoneInfo("Asia/Shanghai"))
+    local = to_cst(now)
     return local.hour > 15 or (local.hour == 15 and local.minute >= 30)
 
 

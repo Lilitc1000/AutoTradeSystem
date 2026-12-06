@@ -34,12 +34,12 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ...common.beijing_time import now_cst
 from ...common.errors import ValidationError
 from ...common.instrument_registry import get_instrument
 from ...common.types import ZERO, Quantity
@@ -88,8 +88,6 @@ from .roll_detector import (
 )
 
 logger = logging.getLogger(__name__)
-
-LOCAL_TZ = ZoneInfo("Asia/Shanghai")
 
 # 审计动作（设计 §12；roll.* 前缀，detail 带 account_id/plan_id/dedup_key）。
 AUDIT_DETECTED = "roll.detected"
@@ -494,7 +492,7 @@ async def create_or_reuse_plan(
 
     ``trigger_source`` 区分自动检测（validated_event）与手工/运维入口（manual）。
     """
-    moment = now or datetime.now(LOCAL_TZ)
+    moment = now or now_cst()
     evaluation = _evaluate_candidate(candidate)
     decision = evaluation.decision
     reasons = list(evaluation.reasons)
@@ -853,7 +851,7 @@ async def preview_manual_plan(
 ) -> dict[str, Any]:
     """``dry_run=true``：只返回预检结果，不写计划/腿/审计（无副作用）。"""
     await _require_account(account_id, owner_id=owner_id, is_admin=is_admin)
-    moment = now or datetime.now(LOCAL_TZ)
+    moment = now or now_cst()
     evaluation = await _manual_evaluation(
         account_id=account_id,
         symbol=symbol,
@@ -882,7 +880,7 @@ async def create_manual_plan(
     重新创建新计划（响应结构与新建一致）。
     """
     await _require_account(account_id, owner_id=owner_id, is_admin=is_admin)
-    moment = now or datetime.now(LOCAL_TZ)
+    moment = now or now_cst()
     async with database.session() as session:
         existing = await _find_plan(
             session,

@@ -26,10 +26,10 @@ from datetime import datetime, timedelta
 from datetime import time as dtime
 from decimal import Decimal
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import or_, select, update
 
+from ...common.beijing_time import now_cst, to_cst
 from ...common.instrument_registry import get_instrument
 from ...common.trading_calendar import TradingCalendarError, is_trading_day
 from ...common.types import ZERO, Price, Quantity
@@ -76,8 +76,6 @@ from .protective_order_service import (
 from .roll_service import _audit_once, _risk_once
 
 logger = logging.getLogger(__name__)
-
-LOCAL_TZ = ZoneInfo("Asia/Shanghai")
 
 TERMINAL_STATUSES = ("COMPLETED", "MANUAL_REQUIRED", "CANCELLED")
 # 订单终态（与 trade_gateway.FINISHED_ORDER_STATUSES 同口径）。
@@ -155,7 +153,7 @@ class RollExecutionDeps:
     accounts: Mapping[int, RollAccountState]
     submit: SubmitFn
     tick_provider: TickProvider
-    now: Callable[[], datetime] = lambda: datetime.now(LOCAL_TZ)
+    now: Callable[[], datetime] = now_cst
     broker_snapshot: SnapshotReader = read_broker_positions
     in_window: WindowCheck | None = None
     # 交易所价格范围校验：``(account_id, symbol, contract, price) -> bool|None``；
@@ -181,14 +179,12 @@ def _naive_local(moment: datetime) -> datetime:
     """统一成 naive 北京本地时间（``is_tradable`` 要求 naive）。"""
     if moment.tzinfo is None:
         return moment
-    return moment.astimezone(LOCAL_TZ).replace(tzinfo=None)
+    return to_cst(moment).replace(tzinfo=None)
 
 
 def _as_local(moment: datetime) -> datetime:
     """统一成带 Asia/Shanghai 的 aware 时间（落库/比较口径）。"""
-    if moment.tzinfo is None:
-        return moment.replace(tzinfo=LOCAL_TZ)
-    return moment.astimezone(LOCAL_TZ)
+    return to_cst(moment)
 
 
 def _symbol_of(contract: str) -> str:
@@ -2087,7 +2083,7 @@ async def manual_resolve_plan(
         ZERO,
     )
     strategy_qty = Decimal(plan.strategy_qty)
-    now = datetime.now(LOCAL_TZ)
+    now = now_cst()
     async with database.session() as session:
         await session.execute(
             update(RollPlan)
@@ -2151,7 +2147,7 @@ async def cancel_plan(plan_id: str, *, actor: str, reason: str) -> dict[str, Any
             .where(RollPlan.plan_id == plan_id)
             .values(
                 status="CANCELLED",
-                finished_at=datetime.now(LOCAL_TZ),
+                finished_at=now_cst(),
                 last_error=reason,
             )
         )

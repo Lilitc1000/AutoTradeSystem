@@ -30,7 +30,6 @@ from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any, cast
 from uuid import uuid4
-from zoneinfo import ZoneInfo
 
 import redis as redis_sync
 import redis.asyncio as redis_async
@@ -38,6 +37,7 @@ from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import NoSuchTableError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..common.beijing_time import CST, now_cst, to_cst
 from ..common.contract_key import contract_key
 from ..common.errors import ValidationError
 from ..common.instrument_registry import get_instrument, known_symbols
@@ -202,7 +202,6 @@ SETTLEMENT_FETCH_RETRY_SECONDS = 5.0
 # 期间 Router 拒绝该账号的新订单，到点后再断连。
 INACTIVE_DRAIN_SECONDS = 300.0
 RECONCILE_BLOCK_KEY = f"{settings.redis_key_prefix}:trade:reconcile:block"
-CST = ZoneInfo("Asia/Shanghai")
 # F10-B：成交后即时持仓快照失败的风险事件（P2；用户可见持仓短暂滞后）。
 # 同一账号按 PROTECTIVE_LOG_INTERVAL_SECONDS 限频，不刷屏。
 MANUAL_CLOSE_SNAPSHOT_STALE = "MANUAL_CLOSE_SNAPSHOT_STALE"
@@ -352,9 +351,7 @@ def _quote_ts_for_storage(tick: Tick) -> datetime | None:
     ts = tick.ts
     if ts is None:  # pragma: no cover - Tick.ts 必填，防御旧回放源
         return None
-    if ts.tzinfo is None:
-        return ts.replace(tzinfo=CST)
-    return ts.astimezone(CST)
+    return to_cst(ts)
 
 
 def _payload_to_command(payload: dict[str, object]) -> OrderCommand:
@@ -2875,7 +2872,7 @@ def _reconcile_log_day(trading_day: str | None) -> str:
     text = str(trading_day or "").strip()
     if text:
         return text
-    return datetime.now(CST).strftime("%Y%m%d")
+    return now_cst().strftime("%Y%m%d")
 
 
 def _reconcile_failure_signature(report: ReconciliationReport) -> str:
@@ -3305,7 +3302,7 @@ class TradeGateway(ProcessBase):
         account_id: int | None = None,
     ) -> dict[str, object]:
         """抓一次 CTP 日终持仓/权益，写结算快照（每日一次）。"""
-        now = now or datetime.now(CST)
+        now = now or now_cst()
         if not force and not should_snapshot(now):
             return {"ok": False, "reason": "before 15:30"}
         day_key = now.date().isoformat()
@@ -4908,7 +4905,7 @@ class TradeGateway(ProcessBase):
             self._reconciled = any(item.reconciled for item in sessions.values())
 
     async def _settlement_session(self, session: GatewaySession) -> None:
-        now = datetime.now(CST)
+        now = now_cst()
         if not should_snapshot(now):
             return
         day_key = now.date().isoformat()
@@ -6113,7 +6110,7 @@ class TradeGateway(ProcessBase):
         try:
             ts = tick.ts
             if ts.tzinfo is not None:
-                ts = ts.astimezone().replace(tzinfo=None)
+                ts = to_cst(ts).replace(tzinfo=None)
             return abs((datetime.now() - ts).total_seconds()) > PROTECTIVE_TICK_MAX_AGE_SECONDS
         except (TypeError, ValueError, OverflowError):
             return True

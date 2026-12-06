@@ -5,12 +5,13 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
 from sqlalchemy import select, update
 
+from futures_trading.common.beijing_time import CST
 from futures_trading.common.types import Quantity
 from futures_trading.trading.application import protective_order_service
 from futures_trading.trading.application import roll_executor as executor
@@ -37,6 +38,18 @@ from tests.support import roll as support
 pytestmark = pytest.mark.asyncio
 
 PLAN = "roll-abc123def456"
+
+
+async def test_local_time_helpers_use_cst_without_plus_eight() -> None:
+    """naive 按 CST 贴时区不 +8；aware UTC 换到 CST 墙钟（16:00 跨自然日）。"""
+    naive = datetime(2026, 11, 3, 21, 0)
+    assert executor._as_local(naive) == datetime(2026, 11, 3, 21, 0, tzinfo=CST)
+    assert executor._naive_local(datetime(2026, 11, 3, 15, 59, 59, tzinfo=UTC)) == datetime(
+        2026, 11, 3, 23, 59, 59
+    )
+    assert executor._naive_local(datetime(2026, 11, 3, 16, 0, tzinfo=UTC)) == datetime(
+        2026, 11, 4, 0, 0
+    )
 
 
 @pytest.fixture

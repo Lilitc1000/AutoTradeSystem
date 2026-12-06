@@ -226,6 +226,21 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 - 历史：容器曾为 UTC → 夜盘 `hour>=21` 判断永不成立、00:00–08:00 交易日错一天
 - 新增服务/新 compose 文件必须带 `TZ=Asia/Shanghai`，改完 `docker exec <容器> date` 确认 CST
 - 例外：tqsdk kline datetime 是 UTC 纳秒纪元，走协议层转换（`tq_stream._to_beijing`），勿混淆
+- **CST 日期 helper（B-021，2026-12-06，新代码/高风险日期查询必用）**：`common/beijing_time.py` 是时区/日期口径唯一入口——
+  `CST`、`now_cst()`（aware CST）、`to_cst()`（aware→CST；naive 按项目本地时间 `replace(tzinfo=CST)`，**绝不 +8**；
+  非 datetime 抛 `TypeError` fail-closed）、`day_bounds_cst()`（CST 自然日 `[start,end)` 的 aware UTC 边界，
+  可直接比较 `timestamptz`）、`sql_cst_date()`（`date(timezone('Asia/Shanghai', column))`）、
+  `trading_day_cst()`（只委托 `trading_calendar.trading_day_of`，不复制夜盘规则）。
+  **全仓收敛（B-021 收口）：`backend/src/futures_trading` 内除本模块外不得再出现**
+  `ZoneInfo("Asia/Shanghai")`、`LOCAL_TZ`/`_CST`/`_BEIJING`/`CST` 本地常量、`timezone(timedelta(hours=8))`、
+  无参 `astimezone()`、`func.date(func.timezone("Asia/Shanghai", col))` 或 pandas `tz_localize("Asia/Shanghai")`；
+  统一用 `now_cst`/`to_cst`/`day_bounds_cst`/`sql_cst_date`/`trading_day_cst`。
+  pandas/第三方确需字符串时区名时用 `CST.key`（或 `str(CST)`），不硬编码第二份字符串。
+  语义分层不变：交易日 21:00 界用 `CST`/`to_cst` + `trading_day_start`，CST 自然日边界用
+  `day_bounds_cst`/`sql_cst_date`；展示/CSV 日期用 `to_cst`；`datetime.now(UTC)` 落库时间戳保持 UTC。
+  tqsdk 协议层 `_to_beijing` 仍可做纪元转换，但时区名取 `CST.key`。验收 grep：
+  `grep -rn 'ZoneInfo("Asia/Shanghai")\|LOCAL_TZ *=\|_CST *=\|CST *=\|astimezone()' backend/src/futures_trading --include=*.py`
+  只应命中 `common/beijing_time.py`（及测试/注释中的说明）。
 
 ## K 线时间约定（标准已定，勿再讨论）
 
@@ -608,4 +623,5 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 | 以为 dry-run 自动能跑任何新 SDK 动作 | 新增 `PROTECTIVE_UPDATE` 后 dry-run 复用 live runtime 会 await 真实 service/DB，无账号即 `NO_ACCOUNT` FAIL（含该动作的 CODE 策略保存/启动被阻断）且 validation 进程尝试连 DB。`strategy_dry_run._DryRunCodeRuntime` 必须对 `PROTECTIVE_UPDATE` 做 no-op（不访问 DB/不写 protective/audit/risk/不因无账号 FAIL），并补「含 update_protective 的 dry-run 零副作用」用例 | 2026-12-05 |
 | 给保护单缩量宽限用 `updated_at` 判断“新单/刚扩量” | 不行：trailing/策略高频改价会持续刷新 `updated_at`，部分平仓后保护单会被永久续期而不缩。只认 `created_at`（30s，缺失 fail-closed）；成交扩量单独写 Redis `{prefix}:protective:qty_expanded:<id>`（仅数量扩大、TTL=30+30s、读失败整批 deferred）。见 `protective_order_service._protective_order_within_new_order_grace` | 2026-12-06 |
 | 在 fill_writer/manual_close/strategy_live_runtime 各自实现保护单缩量 | B-020 选定集中式：只在 `trade_gateway` 成功柜台快照后统一收敛，同一事务先 flat sweep 再缩量；逐成交/逐来源写会重复、乱序、放大 IO。手工单用账号快照、策略单用实例投影，`min` 仅执行期兜底 | 2026-12-06 |
+| 新代码各自写 `ZoneInfo("Asia/Shanghai")` / 手算 +8 / `date(timezone('Asia/Shanghai', col))` | 统一走 `common/beijing_time.py`：`now_cst`/`to_cst`/`day_bounds_cst`/`sql_cst_date`/`trading_day_cst`；naive 一律按项目本地时间解释（不 +8），非 datetime fail-closed。B-021 已全仓收敛，禁止再保留本地时区副本/兼容常量；交易日规则只复用 `trading_calendar.trading_day_of` | 2026-12-06 |
 - CTP 认证失败 7/8 后当前 worker 仅 return，不主动重建；非服务窗口 4097 后可能 epoch 冻结、窗口恢复也不自愈（318 事件，2026-11-08）。需后续修复为强制重建 session/worker 或超时兜底重连，不能只靠上层 30s resync。

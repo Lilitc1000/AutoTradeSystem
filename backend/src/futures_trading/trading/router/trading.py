@@ -23,7 +23,6 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any
 from uuid import uuid4
-from zoneinfo import ZoneInfo
 
 import redis.asyncio as redis
 from fastapi import APIRouter, HTTPException, Query, Response
@@ -32,6 +31,7 @@ from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 
+from ...common.beijing_time import day_bounds_cst, sql_cst_date, to_cst
 from ...common.instrument_registry import get_instrument, known_symbols
 from ...common.settings import settings
 from ...common.types import ZERO, Price, Quantity
@@ -102,7 +102,6 @@ from .auth import CurrentUser
 
 router = APIRouter(prefix="/api/trading", tags=["trading"])
 logger = logging.getLogger(__name__)
-_CST = ZoneInfo("Asia/Shanghai")
 
 
 def _fmt(value: Decimal | None) -> str | None:
@@ -314,7 +313,7 @@ def _quote_last_for_position(
     except (TypeError, ValueError):
         return None
     if ts.tzinfo is not None:
-        ts = ts.astimezone().replace(tzinfo=None)
+        ts = to_cst(ts).replace(tzinfo=None)
     if abs((datetime.now() - ts).total_seconds()) > R10_TICK_MAX_AGE_SECONDS:
         return None
     seen = str(payload.get("contract") or "").strip()
@@ -2245,7 +2244,7 @@ def _cst_date_start(day: date) -> datetime:
     规范后转 UTC 落库），因此日期过滤不能拿 ``date`` 直接与 UTC naive 值
     比较：必须把北京自然日的起止先转成同一时区口径的绝对时刻。
     """
-    return datetime(day.year, day.month, day.day, tzinfo=_CST).astimezone(UTC)
+    return day_bounds_cst(day)[0]
 
 
 def _cst_day_expr(column: Any) -> Any:
@@ -2255,13 +2254,17 @@ def _cst_day_expr(column: Any) -> Any:
     CST 00:00 → UTC 前一日 16:00，两者其实是同一个 CST 自然日。统一按
     ``date(timezone('Asia/Shanghai', date))`` 比较，兼顾新旧数据（INV-S2-10）。
     """
-    return func.date(func.timezone("Asia/Shanghai", column))
+    return sql_cst_date(column)
 
 
 def _business_date(value: datetime) -> date:
-    """DB 时间戳 → Asia/Shanghai 自然日（naive 按 UTC 兼容历史）。"""
+    """DB 时间戳 → Asia/Shanghai 自然日（naive 按 UTC 兼容历史）。
+
+    naive 值视为 UTC 再转 CST（保留历史落库口径），因此不能直接交给
+    ``to_cst``（它把 naive 当 CST）；aware 值的转换统一走 helper。
+    """
     moment = value if value.tzinfo is not None else value.replace(tzinfo=UTC)
-    return moment.astimezone(_CST).date()
+    return to_cst(moment).date()
 
 
 @router.get("/settlements")
@@ -2827,7 +2830,7 @@ async def get_settlement_detail(
 def _settlement_csv_day(value: datetime) -> str:
     """CSV 文件名日期：按 Asia/Shanghai 展示，禁止手工 +8（INV-S2-17）。"""
     moment = value if value.tzinfo is not None else value.replace(tzinfo=UTC)
-    return moment.astimezone(_CST).strftime("%Y%m%d")
+    return to_cst(moment).strftime("%Y%m%d")
 
 
 @router.get("/settlements/{settlement_id}/export.csv")

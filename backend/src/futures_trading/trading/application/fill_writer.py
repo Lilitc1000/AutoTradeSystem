@@ -29,11 +29,11 @@ import logging
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
+from ...common.beijing_time import CST, now_cst
 from ..infrastructure.messaging.bus import MessageBus
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import Order, RiskEvent, Trade
@@ -109,9 +109,6 @@ def _warn_commission(
         )
 
 
-_BEIJING = ZoneInfo("Asia/Shanghai")
-
-
 def _parse_trade_date(value: object) -> date | None:
     """CTP TradeDate（YYYYMMDD）→ date；空/非法 → None。"""
     text = str(value or "").strip()
@@ -130,13 +127,13 @@ def _parse_fill_ts(value: object, trade_date: object = None) -> datetime:
     - 缺 TradeDate 才回退北京时间当天，保持旧行为；
     - 时间解析失败 → now。CTP 时间是北京时间，不能直接贴 UTC 标签。
     """
-    now = datetime.now(_BEIJING)
+    now = now_cst()
     day = _parse_trade_date(trade_date) or now.date()
     try:
         parsed = datetime.strptime(str(value or ""), "%H:%M:%S")
     except ValueError:
         return datetime.now(UTC)
-    return datetime.combine(day, parsed.time(), tzinfo=_BEIJING).astimezone(UTC)
+    return datetime.combine(day, parsed.time(), tzinfo=CST).astimezone(UTC)
 
 
 async def _find_trade(session: Any, *, account_id: int | None, trade_id: str) -> int | None:

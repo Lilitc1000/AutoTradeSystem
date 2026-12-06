@@ -1,6 +1,6 @@
 """结算导入对账测试（M4-E-C）。"""
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -609,6 +609,24 @@ def test_normalize_business_day_uses_cst_natural_day() -> None:
     assert (
         settlement_module.normalize_business_day(datetime(2026, 11, 3, 0, 0, tzinfo=UTC))
         == expected
+    )
+    # UTC→CST 自然日边界：15:59:59 仍是 11-03，16:00:00 已跨到 11-04。
+    assert (
+        settlement_module.normalize_business_day(datetime(2026, 11, 3, 15, 59, 59, tzinfo=UTC))
+        == expected
+    )
+    assert settlement_module.normalize_business_day(
+        datetime(2026, 11, 3, 16, 0, tzinfo=UTC)
+    ) == datetime(2026, 11, 3, 16, 0, tzinfo=UTC)
+
+
+def test_cst_day_start_crosses_utc_midnight_at_cst_boundary() -> None:
+    """无日期 CSV 的当天零点按 CST 自然日取，UTC 16:00 才换日。"""
+    assert _cst_day_start(datetime(2026, 11, 3, 15, 59, 59, tzinfo=UTC)).date() == date(
+        2026, 11, 3
+    )
+    assert _cst_day_start(datetime(2026, 11, 3, 16, 0, tzinfo=UTC)).date() == date(
+        2026, 11, 4
     )
 
 

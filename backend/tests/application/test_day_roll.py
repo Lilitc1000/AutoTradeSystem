@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -55,6 +55,20 @@ async def test_before_21_skips(db, monkeypatch: pytest.MonkeyPatch) -> None:
             )
         ).scalar_one()
         assert instance.daily_pnl == Decimal("1200")
+
+
+async def test_utc_cross_midnight_uses_cst_21h_boundary(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """UTC 输入也必须按 CST 21:00 判定：12:59:59 跳过，13:00 日切。"""
+    await _seed(db)
+    monkeypatch.setattr(day_roll, "database", db)
+    skipped = await day_roll.rollover_daily_pnl(
+        datetime(2026, 11, 2, 12, 59, 59, tzinfo=UTC)
+    )
+    assert skipped["rolled"] == 0
+    rolled = await day_roll.rollover_daily_pnl(datetime(2026, 11, 2, 13, 0, tzinfo=UTC))
+    assert rolled["rolled"] == 1
 
 
 async def test_rollover_writes_daily_pnl_and_is_idempotent(db, monkeypatch: pytest.MonkeyPatch) -> None:

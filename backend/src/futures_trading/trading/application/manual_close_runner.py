@@ -48,6 +48,7 @@ from sqlalchemy import and_, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ...common.beijing_time import to_cst
 from ...common.instrument_registry import get_instrument
 from ...common.settings import settings
 from ...common.types import ZERO, Price, Quantity
@@ -629,7 +630,7 @@ class ManualCloseRunner:
         try:
             ts = tick.ts
             if ts.tzinfo is not None:
-                ts = ts.astimezone().replace(tzinfo=None)
+                ts = to_cst(ts).replace(tzinfo=None)
             if abs((datetime.now() - ts).total_seconds()) > TICK_MAX_AGE_SECONDS:
                 return None
         except (TypeError, ValueError, OverflowError):

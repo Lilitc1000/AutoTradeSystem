@@ -6,7 +6,7 @@
   ``processes/settlement_fetcher.py`` 编排双通道）；
 - 幂等键 = ``UNIQUE(account_id, trading_day, source)``；终态
   ``SUCCESS/EMPTY/EXHAUSTED/CANCELLED`` 不被租约/重试覆盖；
-- 时间一律 aware（DB timestamptz / ``datetime.now(CST)``），不做 +8 平移；
+- 时间一律 aware（DB timestamptz / ``now_cst()``），不做 +8 平移；
 - 作业表只存调度元数据，不得含原文、客户号或凭证（INV-S3-01）。
 
 状态机（设计 §5）：
@@ -27,12 +27,12 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, case, desc, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ...common.beijing_time import CST, now_cst, to_cst
 from ...common.settings import settings
 from ...common.trading_calendar import (
     TradingCalendarError,
@@ -53,8 +53,6 @@ from ..infrastructure.persistence.models import (
 )
 
 logger = logging.getLogger(__name__)
-
-CST = ZoneInfo("Asia/Shanghai")
 
 STATUS_PENDING = "PENDING"
 STATUS_CLAIMED = "CLAIMED"
@@ -141,12 +139,12 @@ RETRY_REASON_MESSAGES = {
 
 
 def _now(now: datetime | None = None) -> datetime:
-    return now if now is not None else datetime.now(CST)
+    return now if now is not None else now_cst()
 
 
 def _local(moment: datetime) -> datetime:
     """统一到 CST aware（仅做时区换算，不做 +8 平移）。"""
-    return moment.astimezone(CST) if moment.tzinfo is not None else moment.replace(tzinfo=CST)
+    return to_cst(moment)
 
 
 def _truncate(text: str | None) -> str | None:
@@ -1594,7 +1592,6 @@ async def retry_exhausted(
 __all__ = [
     "ALREADY_PRESENT_MSG",
     "CANCEL_ERRORS",
-    "CST",
     "EMPTY_LIKE_ERRORS",
     "EnqueuePlan",
     "EnqueueResult",

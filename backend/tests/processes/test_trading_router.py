@@ -30,6 +30,36 @@ def _admin() -> models.WebUser:
     return models.WebUser(id=1, username="admin", password_hash="x", role="admin")
 
 
+async def test_business_date_preserves_naive_utc_and_aware_cst() -> None:
+    """DB 时间戳取 CST 自然日：naive 按 UTC 兼容历史，aware 按实际时区。"""
+    # naive 视为 UTC：UTC 11-02 16:00 = CST 11-03 00:00，不能按 CST naive 取成 11-02。
+    assert trading_module._business_date(datetime(2026, 11, 2, 16, 0)) == date(2026, 11, 3)
+    cst = ZoneInfo("Asia/Shanghai")
+    assert trading_module._business_date(datetime(2026, 11, 3, 0, 30, tzinfo=cst)) == date(
+        2026, 11, 3
+    )
+    # UTC 15:59:59 仍是 CST 11-03，16:00 已跨到 CST 11-04。
+    assert trading_module._business_date(
+        datetime(2026, 11, 3, 15, 59, 59, tzinfo=UTC)
+    ) == date(2026, 11, 3)
+    assert trading_module._business_date(datetime(2026, 11, 3, 16, 0, tzinfo=UTC)) == date(
+        2026, 11, 4
+    )
+
+
+async def test_settlement_csv_day_uses_cst_display_without_plus_eight() -> None:
+    """CSV 文件名按 CST 展示：naive 兼容历史 UTC，aware 按实际时区，不手算 +8。"""
+    assert trading_module._settlement_csv_day(datetime(2026, 11, 2, 16, 0)) == "20261103"
+    assert (
+        trading_module._settlement_csv_day(datetime(2026, 11, 3, 15, 59, 59, tzinfo=UTC))
+        == "20261103"
+    )
+    assert (
+        trading_module._settlement_csv_day(datetime(2026, 11, 3, 16, 0, tzinfo=UTC))
+        == "20261104"
+    )
+
+
 async def _seed_account(
     db: Database, account_id: int, *, owner_id: int | None = None
 ) -> None:

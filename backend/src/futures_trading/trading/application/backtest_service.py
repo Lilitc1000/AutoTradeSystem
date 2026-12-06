@@ -15,12 +15,12 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import redis as redis_sync
 import redis.asyncio as redis_async
 from sqlalchemy import delete, select
 
+from ...common.beijing_time import to_cst
 from ...common.errors import ValidationError
 from ...common.instrument_registry import get_instrument
 from ...common.settings import settings
@@ -69,9 +69,7 @@ def _parse_ts(value: object, fallback: datetime | None = None) -> datetime:
         moment = datetime.fromisoformat(str(value))
     else:
         return fallback or datetime.now(UTC)
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=ZoneInfo("Asia/Shanghai"))
-    return moment
+    return to_cst(moment)
 
 
 def _interval_minutes(interval: str) -> int:

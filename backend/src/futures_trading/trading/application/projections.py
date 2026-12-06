@@ -16,20 +16,20 @@ trading_day_start()。SHFE 平仓按今夕构成拆平昨+平今（先开先平�
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+from ...common.beijing_time import CST, to_cst
 from ...common.types import ZERO
 from ..domain.model.order import Offset
 
-# 北京时间（期货交易日 21:00 切换）
-_CST = timezone(timedelta(hours=8), name="CST")
+# 北京时间（期货交易日 21:00 切换）；时区常量统一取自 common.beijing_time。
 TRADING_DAY_START_HOUR = 21
 
 
 def trading_day_start(now: datetime) -> datetime:
     """当前时刻所属期货交易日的开始（21:00 界，返回 UTC aware）。"""
-    local = now.astimezone(_CST)
+    local = to_cst(now)
     boundary = local.replace(hour=TRADING_DAY_START_HOUR, minute=0, second=0, microsecond=0)
     if local.hour < TRADING_DAY_START_HOUR:
         boundary -= timedelta(days=1)
@@ -76,7 +76,7 @@ def _trade_date_start(value: object) -> datetime | None:
     if not text:
         return None
     try:
-        day = datetime.strptime(text, "%Y%m%d").replace(hour=9, tzinfo=_CST)
+        day = datetime.strptime(text, "%Y%m%d").replace(hour=9, tzinfo=CST)
     except ValueError:
         return None
     return trading_day_start(day)

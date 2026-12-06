@@ -71,6 +71,7 @@ from typing import TYPE_CHECKING, Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from futures_trading.common.beijing_time import CST, to_cst  # noqa: E402
 from futures_trading.common.instrument_registry import get_instrument, known_symbols  # noqa: E402
 from futures_trading.common.settings import persist_bars_enabled  # noqa: E402
 from futures_trading.common.trading_calendar import TradingCalendarError  # noqa: E402
@@ -248,7 +249,7 @@ def _quote_age_seconds(ts: str, now: datetime) -> float | None:
     except ValueError:
         return None
     if parsed.tzinfo is not None:  # 协议层防御：统一为容器本地 naive 时间
-        parsed = parsed.astimezone().replace(tzinfo=None)
+        parsed = to_cst(parsed).replace(tzinfo=None)
     return (now - parsed).total_seconds()
 
 
@@ -385,7 +386,7 @@ def _to_beijing(value: Any) -> pd.Timestamp:
 
     if isinstance(value, float):
         value = int(round(value, -9))
-    return pd.Timestamp(value, tz="UTC").tz_convert("Asia/Shanghai").tz_localize(None)
+    return pd.Timestamp(value, tz="UTC").tz_convert(CST.key).tz_localize(None)
 
 
 def _bar_payload(
@@ -458,7 +459,7 @@ def _quote_tick(quote: Any, symbol: str) -> Tick | None:
     except ValueError:
         return None
     if ts.tzinfo is not None:  # 协议层防御：统一为容器本地 naive 时间
-        ts = ts.astimezone().replace(tzinfo=None)
+        ts = to_cst(ts).replace(tzinfo=None)
     try:
         return Tick(
             symbol=symbol,
@@ -697,7 +698,7 @@ def _watermark_from_parquet(ts: datetime) -> str:
 
     stamp = pd.Timestamp(ts)
     if stamp.tzinfo is None:
-        stamp = stamp.tz_localize("Asia/Shanghai")
+        stamp = stamp.tz_localize(CST.key)
     return str(stamp.tz_convert("UTC").value)
 
 

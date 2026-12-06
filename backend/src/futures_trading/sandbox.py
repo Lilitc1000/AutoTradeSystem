@@ -32,6 +32,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .common.beijing_time import CST
+
 logger = logging.getLogger(__name__)
 
 SANDBOX_UID = 1000
@@ -39,7 +41,7 @@ SANDBOX_GID = 1000
 # F-54：bwrap --clearenv 会丢掉容器 TZ，使沙箱内 datetime.now() 回退 UTC，
 # 父进程/DB 却按 Asia/Shanghai 解释，日志与过期判断早 8 小时。沙箱必须显式
 # 继承容器时区约定（AGENTS 硬性约定 #1），不做任何 +8 偏移。
-SANDBOX_TZ = "Asia/Shanghai"
+SANDBOX_TZ = CST.key
 SANDBOX_SOURCE = Path(__file__).resolve().parent.parent
 SANDBOX_DATA = SANDBOX_SOURCE.parent / "data"
 

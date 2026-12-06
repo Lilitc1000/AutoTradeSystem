@@ -31,6 +31,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ...common.beijing_time import now_cst, to_cst
 from ...common.errors import DomainError, ValidationError
 from ...common.instrument_registry import get_instrument
 from ...common.trading_calendar import (
@@ -233,7 +234,7 @@ def freeze_risk_limits(
     config: RiskConfig, *, version: int | None, now: datetime | None = None
 ) -> dict[str, Any]:
     """实例启动时写入 ``strategy_instances.risk_limits`` 的快照（§8.2.2）。"""
-    frozen_at = (now or datetime.now().astimezone()).isoformat()
+    frozen_at = (now or now_cst()).isoformat()
     return {
         "max_symbol_margin_pct": (
             _plain(config.max_symbol_margin_pct)
@@ -419,7 +420,7 @@ def _quote_last(
     except (TypeError, ValueError) as exc:
         raise RiskDataUnavailable("行情时间不可解析") from exc
     if ts.tzinfo is not None:
-        ts = ts.astimezone().replace(tzinfo=None)
+        ts = to_cst(ts).replace(tzinfo=None)
     if abs((now - ts).total_seconds()) > R10_TICK_MAX_AGE_SECONDS:
         raise RiskDataUnavailable("行情快照过期")
     seen = str(payload.get("contract") or "").strip()

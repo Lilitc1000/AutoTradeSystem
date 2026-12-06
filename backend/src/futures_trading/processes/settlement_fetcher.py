@@ -40,10 +40,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import select, text
 
+from ..common.beijing_time import CST, now_cst, to_cst
 from ..common.crypto import decrypt
 from ..common.settings import settings
 from ..common.trading_calendar import TradingCalendarError, is_trading_day
@@ -76,8 +76,6 @@ from ..trading.infrastructure.messaging.bus import MessageBus
 from ..trading.infrastructure.persistence.database import database
 from ..trading.infrastructure.persistence.models import TradeAccount
 from .base import ProcessBase
-
-CST = ZoneInfo("Asia/Shanghai")
 
 # 与 trade_gateway S3-A 只读通道保持一致（同一 Redis 频道/key 约定）。
 SETTLEMENT_FETCH_REQUEST_CHANNEL = "settlement.fetch.request"
@@ -163,7 +161,7 @@ def is_trading_session(moment: datetime) -> bool:
     的禁止条件；此函数只用于在 inactive 账号直连拉结算时记录
     ``inactive direct settlement during trading`` 日志。
     """
-    local = moment.astimezone(CST) if moment.tzinfo else moment.replace(tzinfo=CST)
+    local = to_cst(moment)
     minutes = local.hour * 60 + local.minute
     weekday = local.weekday()
     if weekday < 5 and 8 * 60 + 55 <= minutes < 15 * 60 + 20:
@@ -242,7 +240,7 @@ class SettlementFetcher(ProcessBase):
         self._bus: MessageBus | None = bus
         self._client_override = redis_client
         self._direct_runner = direct_runner
-        self._clock = clock or (lambda: datetime.now(CST))
+        self._clock = clock or now_cst
         self._sleep = sleep or asyncio.sleep
         self._owner = f"{self.name}:{uuid.uuid4().hex[:12]}"
         self._session_gate = SessionGate(
@@ -447,7 +445,7 @@ class SettlementFetcher(ProcessBase):
           （在精确窗口内由 D 通道直连拉取）；
         - 与启动补拉/登录补拉共用 ``ON CONFLICT`` 幂等键，不重复行。
         """
-        local = now.astimezone(CST) if now.tzinfo else now.replace(tzinfo=CST)
+        local = to_cst(now)
         today = local.date()
         if self._last_daily_enqueue_day == today:
             return
@@ -510,7 +508,7 @@ class SettlementFetcher(ProcessBase):
 
     async def _sleep_until_window(self, now: datetime) -> None:
         """窗口外睡眠（最多 5 分钟），到最近窗口开始再 claim。"""
-        local = now.astimezone(CST)
+        local = to_cst(now)
         candidates: list[datetime] = []
         for day in (local.date(), local.date() + timedelta(days=1)):
             for spec in (job_queue.primary_window(), job_queue.backfill_window()):
@@ -912,7 +910,7 @@ class SettlementFetcher(ProcessBase):
                 target = result.retry_at
                 if target.tzinfo is None:
                     target = target.replace(tzinfo=CST)
-                current = now if now.tzinfo is not None else now.replace(tzinfo=CST)
+                current = to_cst(now)
                 delay = max(1, int((target - current).total_seconds()))
             else:
                 deadline = job.window_deadline
