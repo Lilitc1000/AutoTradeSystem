@@ -649,7 +649,7 @@ class CtpMarketData(MarketDataPort):
             self._queue.put_nowait(None)
             try:
                 await asyncio.wait_for(self._consumer, timeout=5)
-            except (TimeoutError, asyncio.CancelledError):  # noqa: UP041
+            except (TimeoutError, asyncio.CancelledError):
                 self._consumer.cancel()
             self._consumer = None
         if self._supervisor is not None:
@@ -1234,7 +1234,7 @@ class CtpTradeGateway(OrderPort):
             self._queue.put_nowait(None)
             try:
                 await asyncio.wait_for(self._consumer, timeout=5)
-            except (TimeoutError, asyncio.CancelledError):  # noqa: UP041
+            except (TimeoutError, asyncio.CancelledError):
                 self._consumer.cancel()
             self._consumer = None
         if self._supervisor is not None:

@@ -288,7 +288,7 @@ async def test_live_gate_rejects_owner_mismatch(
     assert result.reason_code == CODE_ACCOUNT_OWNER_MISMATCH
 
 
-async def test_live_gate_rejects_disabled_owner(gate_db) -> None:  # noqa: ARG001 - fixture 依赖
+async def test_live_gate_rejects_disabled_owner(gate_db) -> None:
     async with gate_db.session() as session:
         owner = await session.get(WebUser, 1)
         assert owner is not None

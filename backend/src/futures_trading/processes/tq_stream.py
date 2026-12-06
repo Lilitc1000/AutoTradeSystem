@@ -71,17 +71,17 @@ from typing import TYPE_CHECKING, Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from futures_trading.common.beijing_time import CST, to_cst  # noqa: E402
-from futures_trading.common.instrument_registry import get_instrument, known_symbols  # noqa: E402
-from futures_trading.common.settings import persist_bars_enabled  # noqa: E402
-from futures_trading.common.trading_calendar import TradingCalendarError  # noqa: E402
-from futures_trading.common.types import Price, Quantity  # noqa: E402
-from futures_trading.processes.derived_repair import (  # noqa: E402
+from futures_trading.common.beijing_time import CST, to_cst
+from futures_trading.common.instrument_registry import get_instrument, known_symbols
+from futures_trading.common.settings import persist_bars_enabled
+from futures_trading.common.trading_calendar import TradingCalendarError
+from futures_trading.common.types import Price, Quantity
+from futures_trading.processes.derived_repair import (
     DERIVED_DIRTY_KEY,
     is_derived_interval,
 )
-from futures_trading.trading.application.dtos import Bar, Tick  # noqa: E402
-from futures_trading.trading.infrastructure.bar_aggregation import (  # noqa: E402
+from futures_trading.trading.application.dtos import Bar, Tick
+from futures_trading.trading.infrastructure.bar_aggregation import (
     AGG_INTERVALS,
     MultiIntervalAggregator,
     bucket_final_at,
@@ -92,24 +92,24 @@ from futures_trading.trading.infrastructure.bar_aggregation import (  # noqa: E4
     trading_day_start,
     trading_segments,
 )
-from futures_trading.trading.infrastructure.bar_aggregator import (  # noqa: E402
+from futures_trading.trading.infrastructure.bar_aggregator import (
     BarAggregator,
     TickCoverage,
 )
-from futures_trading.trading.infrastructure.bar_canonical_arbiter import (  # noqa: E402
+from futures_trading.trading.infrastructure.bar_canonical_arbiter import (
     CTP_SOURCE_CHANNEL_PREFIX,
     TQ_SOURCE_CHANNEL_PREFIX,
     CanonicalBar,
     CanonicalBarArbiter,
 )
-from futures_trading.trading.infrastructure.market_data.quote_reader import (  # noqa: E402
+from futures_trading.trading.infrastructure.market_data.quote_reader import (
     DEFAULT_DISPLAY_MAX_AGE_SECONDS,
     QuoteQuality,
 )
-from futures_trading.trading.infrastructure.messaging.bus import (  # noqa: E402
+from futures_trading.trading.infrastructure.messaging.bus import (
     QUOTE_SNAPSHOT_TTL_SECONDS,
 )
-from futures_trading.trading.infrastructure.parquet_store import (  # noqa: E402
+from futures_trading.trading.infrastructure.parquet_store import (
     BAR_SOURCE_LEGACY,
     append_bars,
     df_to_bars,

@@ -93,7 +93,7 @@ def make_engine(
 
 class TestEngineEndToEnd:
     def test_runs_and_produces_curve(
-        self, bars: dict[str, list[Bar]], instruments: dict[str, object]  # noqa: E501
+        self, bars: dict[str, list[Bar]], instruments: dict[str, object]
     ) -> None:
         engine = make_engine(bars, instruments)
         result = engine.run()
@@ -104,7 +104,7 @@ class TestEngineEndToEnd:
         assert timestamps == sorted(timestamps)
 
     def test_reproducible(
-        self, bars: dict[str, list[Bar]], instruments: dict[str, object]  # noqa: E501
+        self, bars: dict[str, list[Bar]], instruments: dict[str, object]
     ) -> None:
         first = make_engine(bars, instruments).run()
         second = make_engine(bars, instruments).run()
@@ -112,7 +112,7 @@ class TestEngineEndToEnd:
         assert len(first.trades) == len(second.trades)
 
     def test_trend_segment_produces_trades(
-        self, bars: dict[str, list[Bar]], instruments: dict[str, object]  # noqa: E501
+        self, bars: dict[str, list[Bar]], instruments: dict[str, object]
     ) -> None:
         result = make_engine(bars, instruments).run()
         # 合成数据有趋势段，应至少产生一次信号处理

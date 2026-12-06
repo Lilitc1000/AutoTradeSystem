@@ -1,0 +1,13 @@
+{
+  "commit": "5066580114a83bf460584f0af66eafb07e13f3cf",
+  "commit_date": "2026-12-06T20:06:54+08:00",
+  "metrics": {
+    "backend_src_noqa": 434,
+    "backend_src_type_ignore": 103,
+    "backend_tests_noqa": 788,
+    "backend_tests_type_ignore": 263,
+    "frontend_bare_fetch": 7,
+    "frontend_dup_req": 13
+  },
+  "version": 1
+}

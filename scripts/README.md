@@ -9,6 +9,7 @@
 | `scripts/agent/` | 多 agent 工作流的固定执行入口 | 测试、日志采集、证据落盘 |
 | `scripts/dev/` | 开发环境工具 | 容器连接、环境生成 |
 | `scripts/test/` | 跨端测试入口 | E2E、跨前后端验收 |
+| `scripts/quality/` | 质量 Ratchet 入口（G-01） | 体量/指标/依赖方向/死代码检查与基线 |
 | `scripts/bench/` | 性能/压测入口 | tick 订阅压测（`tick_load.py`） |
 | `backend/scripts/` | 后端领域脚本，依赖 backend 环境 / PYTHONPATH | 数据管道、修复、播种、调试、CTP 探针 |
 | `frontend/` | 无独立 scripts 目录 | 命令见 `frontend/package.json` |
@@ -23,6 +24,7 @@
 | `test/run_e2e.sh` | 跨端 E2E：播种临时账号 + 独立 Playwright 容器 | 跨模块测试 |
 | `test/ui_audit.sh` | 真实 Chromium UI 审计截图（隔离栈；供 ui 角色读取 PNG） | 跨模块测试 |
 | `bench/tick_load.py` | TQ tick 订阅压测：吞吐/间隔/队列/RSS/重连/聚合，支持 `--dry-run` | 压测 |
+| `quality/ratchet.sh` | 质量 ratchet 统一入口：`backend/frontend/all/check/baseline/explain`，见 `quality/README.md` | 质量管理 |
 | `agent/` | 子 agent 测试/日志/证据固定入口，见 `agent/README.md` | agent 工作流 |
 
 ## 新增脚本决策树

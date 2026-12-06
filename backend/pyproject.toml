@@ -29,6 +29,8 @@ dev = [
   "ruff>=0.6.0",
   "mypy>=1.11.0",
   "akshare>=1.14",
+  "vulture>=2.11",
+  "import-linter>=2.0",
 ]
 
 [project.optional-dependencies]
@@ -58,7 +60,11 @@ target-version = "py312"
 line-length = 120
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM", "ARG"]
+select = ["E", "F", "I", "UP", "B", "SIM", "ARG", "RUF100", "PGH003", "PGH004"]
+# 存量 noqa 中有一部分是给尚未启用的规则族预留的（BLE/SLF/ANN/PLC/PLR/PLW/TCH/S102）。
+# Ruff 官方把这类“客观存在但当前未启用”的抑制码视为 external，避免 RUF100 在启用前
+# 把 1000+ 条存量注释全部判成 unused；G-01-C 启用对应规则族后必须同步收缩此清单。
+external = ["SLF", "BLE", "ANN", "PLC", "PLR", "PLW", "TCH", "S102"]
 
 [tool.ruff.lint.per-file-ignores]
 # CTP spi 回调签名由 C++ 接口固定（OnRtnXxx(pXxx, pRspInfo, nRequestID, bIsLast)），
@@ -98,4 +104,23 @@ filterwarnings = [
 asyncio_default_fixture_loop_scope = "function"
 markers = [
   "db: 需要真实 PostgreSQL 的持久化测试（未配置 ATS_TEST_DATABASE_URL/DATABASE_URL 时自动跳过）",
+]
+
+[tool.vulture]
+# 死代码基线（G-01）：默认 80% 置信度，配合 vulture_whitelist.py 使用。
+# 只登记框架/协议隐式使用的符号，不得用来隐藏业务死代码。
+min_confidence = 80
+ignore_decorators = [
+  "@router.*",  # FastAPI APIRouter 注册的处理函数
+  "@app.*",  # FastAPI / Starlette 应用注册（含 websocket）
+  "@pytest.fixture",
+  "@*.validator",  # pydantic v1
+  "@*.field_validator",  # pydantic v2
+  "@*.model_validator",  # pydantic v2
+  "@*.root_validator",  # pydantic v1
+  "@*.on_event",  # Starlette 生命周期
+]
+ignore_names = [
+  "model_config",
+  "model_fields",
 ]

@@ -258,7 +258,7 @@ class TestReadOnlyApi:
     def test_private_runtime_is_not_reachable(self) -> None:
         ctx = _ctx()
         with pytest.raises(SdkPrivateAccessError, match="SDK_PRIVATE_ACCESS"):
-            ctx._runtime  # noqa: B018 - 断言私有访问被拦截
+            ctx._runtime
         with pytest.raises(SdkPrivateAccessError):
             ctx._runtime
         with pytest.raises(SdkPrivateAccessError):

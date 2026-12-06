@@ -29,7 +29,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from futures_trading.processes.derived_repair import (  # noqa: E402
+from futures_trading.processes.derived_repair import (
     RepairOutcome,
     clear_dirty_entries,
     consistency_issues,
@@ -38,7 +38,7 @@ from futures_trading.processes.derived_repair import (  # noqa: E402
     read_dirty_entries,
     repair_symbols,
 )
-from futures_trading.trading.infrastructure.trading_sessions import (  # noqa: E402
+from futures_trading.trading.infrastructure.trading_sessions import (
     in_trading_window,
 )
 

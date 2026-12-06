@@ -2193,7 +2193,7 @@ class TestBrokerSnapshotCorruption:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         class _FakeRedis:
-            async def get(self, key: str) -> str | None:  # noqa: ARG002
+            async def get(self, key: str) -> str | None:
                 return "{not-json"
 
             async def aclose(self) -> None:

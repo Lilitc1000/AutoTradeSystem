@@ -96,7 +96,10 @@
 
 - 一次性启动：`python3 scripts/dev/ensure_env.py --env dev && docker compose -f .devcontainer/docker-compose.devcontainer.yml up -d --build`
 - 依赖变更（pyproject.toml）：10 服务共用镜像，必须 rebuild（AGENTS.md 硬性约定#2）：
-  `docker compose -f .devcontainer/docker-compose.devcontainer.yml --env-file .devcontainer/.env build && ... up -d`
+  统一用 `bash scripts/agent/rebuild_app.sh`。该脚本会 build app、`up -d`，并**显式**
+  `--profile trade up -d trade_gateway`；`trade_gateway` 属 trade profile，普通
+  `up -d` 不会重建，漏掉会导致“镜像已更新但交易网关仍跑旧代码”。
+  重建后核对各进程启动时间晚于源码 mtime，并检查 `/healthz` 与心跳。
   验证：`docker exec devcontainer-maintenance-1 python3 -c "import <新依赖>"`
 - migration：alembic；生产库升级后重启 api_dashboard
 - Windows 侧执行命令先 `export MSYS_NO_PATHCONV=1`，用 `ats.py exec`；`docker cp` 必须在 WSL 内执行

@@ -1,0 +1,74 @@
+{
+  "commit": "5066580114a83bf460584f0af66eafb07e13f3cf",
+  "commit_date": "2026-12-06T20:06:54+08:00",
+  "frozen": {
+    "backend/src/futures_trading/processes/trade_gateway.py": 6699,
+    "backend/src/futures_trading/trading/application/strategy_live_runtime.py": 5991,
+    "backend/src/futures_trading/trading/application/strategy_service.py": 4182,
+    "backend/src/futures_trading/trading/router/trading.py": 3213,
+    "backend/tests/application/test_strategy_live_runtime.py": 3055,
+    "backend/tests/processes/test_trade_gateway.py": 6986
+  },
+  "thresholds": {
+    "categories": {
+      "backend_src": {
+        "fail": 800,
+        "modified_allowance": 100,
+        "warn": 600
+      },
+      "backend_tests": {
+        "fail": 800,
+        "modified_allowance": 100,
+        "warn": null
+      },
+      "frontend_ts": {
+        "fail": 800,
+        "modified_allowance": 80,
+        "warn": 500
+      },
+      "frontend_vue": {
+        "fail": 800,
+        "modified_allowance": 80,
+        "warn": 500
+      }
+    },
+    "frozen_limit": 3000,
+    "warn_floor": {
+      "backend": 1500,
+      "frontend": 1200
+    }
+  },
+  "version": 1,
+  "warn": {
+    "backend/src/futures_trading/processes/strategy_core.py": 2552,
+    "backend/src/futures_trading/processes/tq_stream.py": 2255,
+    "backend/src/futures_trading/trading/application/account_service.py": 1675,
+    "backend/src/futures_trading/trading/application/manual_close_runner.py": 2357,
+    "backend/src/futures_trading/trading/application/protective_order_service.py": 2906,
+    "backend/src/futures_trading/trading/application/roll_executor.py": 2201,
+    "backend/src/futures_trading/trading/application/settlement_fetch.py": 1664,
+    "backend/src/futures_trading/trading/application/strategy_ir_runtime.py": 2886,
+    "backend/src/futures_trading/trading/application/strategy_runtime.py": 2188,
+    "backend/src/futures_trading/trading/infrastructure/ctp/adapters.py": 2102,
+    "backend/src/futures_trading/trading/infrastructure/persistence/models.py": 1897,
+    "backend/tests/application/test_broker_sync.py": 1712,
+    "backend/tests/application/test_protective_orders.py": 1953,
+    "backend/tests/infrastructure/test_ctp_adapters.py": 1975,
+    "backend/tests/processes/test_manual_close_runner.py": 2217,
+    "backend/tests/processes/test_market_router.py": 1921,
+    "backend/tests/processes/test_strategy_live_core.py": 2368,
+    "backend/tests/processes/test_trading_router.py": 2447,
+    "backend/tests/support/backtest_equivalence_baseline.py": 1701,
+    "frontend/src/components/KLineChart.vue": 1581,
+    "frontend/src/lib/strategy_ir.ts": 1204,
+    "frontend/src/stores/market.ts": 1314,
+    "frontend/src/views/AccountsView.vue": 1537,
+    "frontend/src/views/BacktestView.vue": 2344,
+    "frontend/src/views/CostProfilesView.vue": 1681,
+    "frontend/src/views/RollsView.vue": 1386,
+    "frontend/src/views/SettlementsView.vue": 1690,
+    "frontend/src/views/StrategyDetailView.vue": 2810,
+    "frontend/src/views/StrategyWizardView.vue": 1413,
+    "frontend/src/views/SymbolView.vue": 1242
+  }
+}

@@ -30,7 +30,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import pandas as pd  # noqa: TCH002 用于日期差计算
+import pandas as pd
 
 from ...common.contract_codes import active_contract_codes
 from ...common.instrument_registry import get_instrument, known_symbols

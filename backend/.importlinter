@@ -1,0 +1,47 @@
+[importlinter]
+root_package = futures_trading
+
+# G-01 分层契约（design: docs/agents/quality-baseline.md §3.4 / QINV-05）。
+# 运行：cd backend && PYTHONPATH=src lint-imports --config .importlinter
+# 只做静态 import 方向检查，不改业务代码。
+
+[importlinter:contract:domain-purity]
+name = domain 不得依赖 application / infrastructure / router / processes
+type = forbidden
+source_modules =
+    futures_trading.trading.domain
+forbidden_modules =
+    futures_trading.trading.application
+    futures_trading.trading.infrastructure
+    futures_trading.trading.router
+    futures_trading.processes
+
+[importlinter:contract:application-boundary]
+name = application 不得依赖 router / processes
+type = forbidden
+source_modules =
+    futures_trading.trading.application
+forbidden_modules =
+    futures_trading.trading.router
+    futures_trading.processes
+
+[importlinter:contract:infrastructure-boundary]
+name = infrastructure 不得依赖 application（存量 6 处见 ignore_imports）
+type = forbidden
+source_modules =
+    futures_trading.trading.infrastructure
+forbidden_modules =
+    futures_trading.trading.application
+# 只检查直接 import；间接路径由 G-01-C 评估后收紧。
+allow_indirect_imports = true
+# G-01-B 存量例外（只减不增）：
+# - Bar / Tick DTO 仍留在 application.dtos；
+# - 行情环境归一化仍在 application.account_environment。
+# 移除条件：G-01-C 将 Bar/Tick/account_environment 契约下沉 common/ 后删除本清单。
+ignore_imports =
+    futures_trading.trading.infrastructure.bar_aggregator -> futures_trading.trading.application.dtos
+    futures_trading.trading.infrastructure.bar_canonical_arbiter -> futures_trading.trading.application.account_environment
+    futures_trading.trading.infrastructure.bar_canonical_arbiter -> futures_trading.trading.application.dtos
+    futures_trading.trading.infrastructure.parquet_store -> futures_trading.trading.application.dtos
+    futures_trading.trading.infrastructure.contract_chain -> futures_trading.trading.application.dtos
+    futures_trading.trading.infrastructure.bar_aggregation -> futures_trading.trading.application.dtos

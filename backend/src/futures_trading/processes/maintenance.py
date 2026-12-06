@@ -70,24 +70,24 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from futures_trading.common.instrument_registry import (  # noqa: E402
+from futures_trading.common.instrument_registry import (
     NO_SOURCE_SYMBOLS,
     known_symbols,
 )
-from futures_trading.common.trading_calendar import (  # noqa: E402
+from futures_trading.common.trading_calendar import (
     TradingCalendarError,
     is_trading_day,
 )
-from futures_trading.processes import derived_repair  # noqa: E402
-from futures_trading.trading.infrastructure.bar_aggregation import (  # noqa: E402
+from futures_trading.processes import derived_repair
+from futures_trading.trading.infrastructure.bar_aggregation import (
     bucket_start,
     expected_minutes,
 )
-from futures_trading.trading.infrastructure.parquet_store import (  # noqa: E402
+from futures_trading.trading.infrastructure.parquet_store import (
     DATA_ROOT,
     load_bars_df,
 )
-from futures_trading.trading.infrastructure.trading_sessions import (  # noqa: E402
+from futures_trading.trading.infrastructure.trading_sessions import (
     static_sessions,
 )
 
