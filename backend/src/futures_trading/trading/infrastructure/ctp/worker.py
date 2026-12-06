@@ -541,7 +541,7 @@ def _run_td(
             logger.info("[ctp-worker-td] 前置连接成功 %s", config.trade_front)
             api.ReqAuthenticate(auth_field, 1)
 
-        def OnRspAuthenticate(self, pAuth: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool) -> None:
+        def OnRspAuthenticate(self, _pAuth: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool) -> None:
             if pRspInfo is not None and pRspInfo.ErrorID != 0:
                 _abort("OnRspAuthenticate", int(pRspInfo.ErrorID), str(pRspInfo.ErrorMsg))
                 return
@@ -559,7 +559,7 @@ def _run_td(
             logger.info("[ctp-worker-td] 登录成功 TradingDay=%s", getattr(pLogin, "TradingDay", "?"))
             api.ReqSettlementInfoConfirm(confirm_field, 3)
 
-        def OnRspSettlementInfoConfirm(self, pConfirm: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool) -> None:
+        def OnRspSettlementInfoConfirm(self, _pConfirm: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool) -> None:
             if pRspInfo is not None and pRspInfo.ErrorID != 0:
                 logger.error("[ctp-worker-td] 结算单确认失败 %s: %s", pRspInfo.ErrorID, pRspInfo.ErrorMsg)
                 return

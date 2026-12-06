@@ -1519,7 +1519,7 @@ class CtpTradeGateway(OrderPort):
                 owner._api.ReqAuthenticate(field, 1)
 
             def OnRspAuthenticate(
-                self, pRspAuthenticateField: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool
+                self, _pRspAuthenticateField: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool
             ) -> None:
                 if pRspInfo is not None and pRspInfo.ErrorID != 0:
                     return
@@ -1548,7 +1548,7 @@ class CtpTradeGateway(OrderPort):
                 owner._api.ReqSettlementInfoConfirm(confirm, 3)
 
             def OnRspSettlementInfoConfirm(
-                self, pSettlementInfoConfirm: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool
+                self, _pSettlementInfoConfirm: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool
             ) -> None:
                 if pRspInfo is not None and pRspInfo.ErrorID != 0:
                     return

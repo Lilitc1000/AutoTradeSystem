@@ -26,22 +26,46 @@ forbidden_modules =
     futures_trading.processes
 
 [importlinter:contract:infrastructure-boundary]
-name = infrastructure 不得依赖 application（存量 6 处见 ignore_imports）
+name = infrastructure 不得依赖 application（存量 22 处见 ignore_imports）
 type = forbidden
 source_modules =
     futures_trading.trading.infrastructure
 forbidden_modules =
     futures_trading.trading.application
-# 只检查直接 import；间接路径由 G-01-C 评估后收紧。
+# 只检查直接 import；间接路径由 G-01-E 拆分时评估后收紧。
 allow_indirect_imports = true
-# G-01-B 存量例外（只减不增）：
-# - Bar / Tick DTO 仍留在 application.dtos；
-# - 行情环境归一化仍在 application.account_environment。
-# 移除条件：G-01-C 将 Bar/Tick/account_environment 契约下沉 common/ 后删除本清单。
+# 存量例外（只减不增，禁止伪造修复）。共 22 处：G-01-B 登记 6 处 + G-01-C 实测补登 16 处。
+# 成因：
+# - Bar/Tick/行情类 DTO 仍留在 application.dtos；
+# - 行情环境归一化仍在 application.account_environment；
+# - 回测引擎直接复用 application 的 roll/signal_pipeline/strategy/builtin_semantics；
+# - CTP 适配层直接依赖 application 的 account_service/ports/ctp_subscription_registry。
+# 移除条件：G-01-E 下沉 DTO/契约到 common/（或 kernel），并拆解回测/CTP 对 application
+# 编排的直连后，逐行删除本清单；在此之前新增 infrastructure→application 一律失败。
 ignore_imports =
+    # --- DTO / 行情契约（Bar/Tick 等仍在 application.dtos）---
     futures_trading.trading.infrastructure.bar_aggregator -> futures_trading.trading.application.dtos
-    futures_trading.trading.infrastructure.bar_canonical_arbiter -> futures_trading.trading.application.account_environment
     futures_trading.trading.infrastructure.bar_canonical_arbiter -> futures_trading.trading.application.dtos
     futures_trading.trading.infrastructure.parquet_store -> futures_trading.trading.application.dtos
     futures_trading.trading.infrastructure.contract_chain -> futures_trading.trading.application.dtos
     futures_trading.trading.infrastructure.bar_aggregation -> futures_trading.trading.application.dtos
+    futures_trading.trading.infrastructure.backtest.backtest_broker -> futures_trading.trading.application.dtos
+    futures_trading.trading.infrastructure.backtest.engine -> futures_trading.trading.application.dtos
+    futures_trading.trading.infrastructure.backtest.market_data -> futures_trading.trading.application.dtos
+    futures_trading.trading.infrastructure.ctp.adapters -> futures_trading.trading.application.dtos
+    futures_trading.trading.infrastructure.ctp.ctp_bar_aggregation -> futures_trading.trading.application.dtos
+    futures_trading.trading.infrastructure.ctp.mapping -> futures_trading.trading.application.dtos
+    futures_trading.trading.infrastructure.messaging.bus_order_port -> futures_trading.trading.application.dtos
+    # --- 行情环境归一化仍在 application.account_environment ---
+    futures_trading.trading.infrastructure.bar_canonical_arbiter -> futures_trading.trading.application.account_environment
+    futures_trading.trading.infrastructure.ctp.ctp_bar_aggregation -> futures_trading.trading.application.account_environment
+    # --- 回测引擎直接复用 application 编排/语义 ---
+    futures_trading.trading.infrastructure.backtest.engine -> futures_trading.trading.application.builtin_semantics
+    futures_trading.trading.infrastructure.backtest.engine -> futures_trading.trading.application.roll
+    futures_trading.trading.infrastructure.backtest.engine -> futures_trading.trading.application.roll_execution
+    futures_trading.trading.infrastructure.backtest.engine -> futures_trading.trading.application.signal_pipeline
+    futures_trading.trading.infrastructure.backtest.engine -> futures_trading.trading.application.strategy
+    # --- CTP 适配层直连 application 服务/端口 ---
+    futures_trading.trading.infrastructure.ctp.adapters -> futures_trading.trading.application.account_service
+    futures_trading.trading.infrastructure.ctp.adapters -> futures_trading.trading.application.ports
+    futures_trading.trading.infrastructure.ctp.subscription_manager -> futures_trading.trading.application.ctp_subscription_registry

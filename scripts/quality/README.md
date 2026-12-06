@@ -65,10 +65,12 @@ bash scripts/quality/ratchet.sh explain backend/src/futures_trading/processes/tr
 - `application` 不得依赖 `router` / `processes`；
 - `infrastructure` 不得依赖 `application`。
 
-存量 6 处 `infrastructure -> application` 已在
-`backend/.importlinter` 的 `ignore_imports` 登记（Bar/Tick DTO 与
-`application.account_environment`），**只减不增**。移除条件：G-01-C 将
-`Bar/Tick/account_environment` 契约下沉 `common/` 后删除对应行。
+存量 **22 处** `infrastructure -> application` 已在 `backend/.importlinter`
+的 `ignore_imports` 登记（G-01-B 登记 6 处 + G-01-C 实测补登 16 处：`application.dtos`、
+`account_environment`、回测编排 `roll/signal_pipeline/strategy/builtin_semantics`、
+CTP `account_service/ports/ctp_subscription_registry`），**只减不增**；G-01-C 不伪造修复。
+移除条件：G-01-E 把 `Bar/Tick/account_environment` 等 DTO/契约下沉 `common/`，并拆解
+回测/CTP 对 application 编排的直连后，逐行删除对应条目。
 
 ## vulture
 

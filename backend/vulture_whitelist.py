@@ -14,3 +14,8 @@
 # pydantic v2 / pydantic-settings：配置项通过类属性反射读取，静态分析看不到访问。
 _.model_config
 _.model_fields
+
+# Redis 协议签名：SubscriptionClient.set(..., ex=<ttl>) 的 ex 是 redis-py 的 TTL
+# 关键字参数，调用方以 ex= 传入（重命名会破坏 Protocol 关键字调用契约），协议存根
+# 的函数体为 ...，静态分析看不到参数使用。保留签名，登记到此白名单。
+_.ex

@@ -731,7 +731,6 @@ async def _order_permission_denied(
                 owner_id=int(instance.owner_id),
             ),
         )
-        return None
 
 
 async def _deny_order_by_permission(
