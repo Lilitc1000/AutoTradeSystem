@@ -182,8 +182,70 @@ def test_run_ir_job_builds_report(
     assert report.config["plan_hash"] == spec.plan_hash
     assert report.config["compiled_hash"] == spec.compiled_hash
     assert report.config["lookahead_check"]["status"] == "PASS"
+    # B-5：IR 未接入指标后复权 → 报告显式给出实际口径与未生效原因，
+    # 不静默把请求的 ratio 当成已应用。
+    assert report.config["roll_adjust"] == "none"
+    assert report.config["roll_adjust_requested"] == "ratio"
+    assert report.config["roll_adjust_applicable"] is False
+    assert report.config["roll_adjust_reason"] == "IR_ROLL_ADJUST_UNSUPPORTED"
     assert report.timeline
     assert report.metrics["trade_count"] == 1
+
+
+def test_run_ir_job_marks_none_request_applicable(
+    covered: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B-5：请求 none 与 IR 实际口径一致，报告标记适用且无 unsupported 原因。"""
+    del covered
+
+    bars = {
+        ("rb", "15m"): [
+            Bar(
+                symbol="rb",
+                interval_minutes=15,
+                ts=BASE,
+                open=Decimal("3500"),
+                high=Decimal("3505"),
+                low=Decimal("3495"),
+                close=Decimal("3500"),
+                volume=Decimal("100"),
+                contract="rb2510",
+            )
+        ],
+        ("rb", "1m"): [
+            Bar(
+                symbol="rb",
+                interval_minutes=1,
+                ts=BASE + timedelta(minutes=index),
+                open=Decimal(str(3500 + index)),
+                high=Decimal(str(3500 + index)),
+                low=Decimal(str(3500 + index)),
+                close=Decimal(str(3500 + index)),
+                volume=Decimal("100"),
+                contract="rb2510",
+            )
+            for index in range(20)
+        ],
+    }
+
+    monkeypatch.setattr(
+        backtest_service,
+        "_load_range_bars",
+        lambda symbol, interval, _spec, **_kw: list(bars[(symbol, interval)]),
+    )
+    spec = _spec(roll_adjust="none")
+    spec.validate()
+    report = backtest_service._run_ir_job(  # noqa: SLF001 - 定向验证 IR 分派
+        "bt-ir-roll-none",
+        spec,
+        cost_model=legacy_cost_model(),
+        progress_callback=lambda _pct: None,
+        cancel_check=lambda: False,
+    )
+    assert report.config["roll_adjust"] == "none"
+    assert report.config["roll_adjust_requested"] == "none"
+    assert report.config["roll_adjust_applicable"] is True
+    assert report.config["roll_adjust_reason"] is None
 
 
 def test_legacy_kind_rejected() -> None:

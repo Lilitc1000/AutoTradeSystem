@@ -1231,12 +1231,8 @@ class StrategySupervisor(ProcessBase):
         if self._live_roll_book_loaded:
             return self._live_roll_book
         self._live_roll_book_loaded = True
-        validated_path = DATA_ROOT / "roll_events_validated.json"
-        events_path = (
-            validated_path if validated_path.exists() else DATA_ROOT / "roll_events.json"
-        )
         try:
-            self._live_roll_book = RollBook.load(events_path)
+            self._live_roll_book = RollBook.load_default(DATA_ROOT)
         except ValidationError as exc:
             # fail-closed（Q4）：不平移 + WARNING，绝不静默装作已复权。
             logger.warning("换月事件文件不可用，实盘指标序列不做复权平移: %s", exc)

@@ -82,7 +82,15 @@ import {
   validateParamValues,
   type ParamField,
 } from "../lib/paramsSchema";
-import { ScanModal, buildReportMeta, intervalLabelFromMinutes } from "../features/backtest";
+import {
+  DEFAULT_ROLL_ADJUST,
+  ROLL_ADJUST_OPTIONS,
+  ScanModal,
+  buildReportMeta,
+  intervalLabelFromMinutes,
+  rollAdjustLabel,
+  rollAdjustNotApplicableText,
+} from "../features/backtest";
 import { alignTradeTsToBar, locateTradeBar, tradeMarkerLabel } from "../lib/trade_markers";
 import { localReceiveTime } from "../lib/time_display";
 import { formatRunRange, validateDateRange } from "../lib/backtest_display";
@@ -236,7 +244,10 @@ function strategyLabel(item: BacktestRunSummary | null): string {
 
 const selectedMeta = computed(() => {
   const cfg = report.value?.config ?? {};
-  const rollAdjust = String(cfg.roll_adjust ?? "").trim();
+  const actualAdjust = rollAdjustLabel(cfg.roll_adjust);
+  const requestedAdjust = rollAdjustLabel(cfg.roll_adjust_requested);
+  const applicable =
+    typeof cfg.roll_adjust_applicable === "boolean" ? cfg.roll_adjust_applicable : null;
   return {
     strategyName: String(cfg.strategy_name ?? cfg.strategy_type ?? "-"),
     reportMeta: buildReportMeta(cfg, {
@@ -247,7 +258,14 @@ const selectedMeta = computed(() => {
     rollUnverified: Number(cfg.roll_unverified ?? 0),
     rollTqsdk: Number(cfg.roll_tqsdk ?? 0),
     rollMappingExceptions: Number(cfg.roll_mapping_exceptions ?? 0),
-    rollAdjust: rollAdjust && rollAdjust !== "-" ? rollAdjust : "历史任务未记录",
+    /** 请求值不等于实际口径时按 reason 说明“不适用”，不能把请求值当成已生效。
+     *  未知 reason 回退通用文案，不直出后端编码。 */
+    rollAdjust:
+      applicable === false
+        ? rollAdjustNotApplicableText(cfg.roll_adjust_reason)
+        : (actualAdjust ?? "历史任务未记录"),
+    rollAdjustActual: actualAdjust,
+    rollAdjustRequested: requestedAdjust,
   };
 });
 
@@ -1079,6 +1097,8 @@ const createForm = reactive({
   symbolKeys: [] as string[],
   signalIntervals: ["15m", "60m"] as string[],
   executionInterval: "1m",
+  /** B-5：换月复权口径；默认值与选项统一来自 features/backtest/scan.ts。 */
+  rollAdjust: DEFAULT_ROLL_ADJUST,
   capital: "1000000",
   riskPct: "0.01",
   stopMultiplier: "2",
@@ -1146,6 +1166,12 @@ const executionIntervalOptions = [
   { label: "5m", value: "5m" },
 ];
 
+/** 与扫描共用同一套 label/value；这里只适配 Naive UI 的 SelectOption。 */
+const rollAdjustOptions: SelectOption[] = ROLL_ADJUST_OPTIONS.map((item) => ({
+  label: item.label,
+  value: item.value,
+}));
+
 async function loadStrategies() {
   if (strategiesLoading.value) return;
   strategiesLoading.value = true;
@@ -1208,6 +1234,7 @@ async function openCreate() {
   createForm.symbolKeys = [];
   createForm.signalIntervals = ["15m", "60m"];
   createForm.executionInterval = "1m";
+  createForm.rollAdjust = DEFAULT_ROLL_ADJUST;
   createForm.capital = "1000000";
   createForm.riskPct = "0.01";
   createForm.stopMultiplier = "2";
@@ -1340,6 +1367,7 @@ async function submitCreate() {
       strategy_version: createForm.version,
       signal_intervals: createForm.signalIntervals,
       execution_interval: createForm.executionInterval,
+      roll_adjust: createForm.rollAdjust,
     };
     const result = await backtestApi.create(payload as never);
     createOpen.value = false;
@@ -1591,6 +1619,15 @@ onBeforeUnmount(() => {
                   <div>已验证 {{ selectedMeta.rollVerified }} · 未验证 {{ selectedMeta.rollUnverified }}</div>
                   <div>tqsdk 边界价 {{ selectedMeta.rollTqsdk }} · mapping 例外 {{ selectedMeta.rollMappingExceptions }}</div>
                   <div>复权方式 {{ selectedMeta.rollAdjust }}</div>
+                  <div
+                    v-if="
+                      selectedMeta.rollAdjustRequested &&
+                      selectedMeta.rollAdjustRequested !== selectedMeta.rollAdjustActual
+                    "
+                  >
+                    请求 {{ selectedMeta.rollAdjustRequested }} · 实际
+                    {{ selectedMeta.rollAdjustActual ?? "未记录" }}
+                  </div>
                   <div>换月口径 {{ selectedMeta.reportMeta.roll.detailText }}</div>
                 </div>
               </n-tooltip>
@@ -1607,6 +1644,9 @@ onBeforeUnmount(() => {
             </span>
             <span data-testid="backtest-meta-rolls" :title="selectedMeta.reportMeta.roll.detailText">
               换月 {{ selectedMeta.reportMeta.roll.shortText }}
+            </span>
+            <span data-testid="backtest-meta-roll-adjust" :title="selectedMeta.rollAdjust">
+              复权 {{ selectedMeta.rollAdjust }}
             </span>
             <span class="report-meta-note">{{ selectedMeta.reportMeta.roll.detailText }}</span>
           </div>
@@ -1981,6 +2021,20 @@ onBeforeUnmount(() => {
         </n-form-item>
         <n-form-item label="执行周期">
           <n-select v-model:value="createForm.executionInterval" :options="executionIntervalOptions" />
+        </n-form-item>
+
+        <n-form-item label="复权方式">
+          <div class="field-block">
+            <n-select
+              v-model:value="createForm.rollAdjust"
+              :options="rollAdjustOptions"
+              data-testid="backtest-roll-adjust"
+            />
+            <div class="field-hint">
+              换月时调整历史价格：比例复权保持收益率连续（默认），价差复权保持点数差，不复权使用原始价格。
+              IR 用户策略暂未接入后复权，实际口径以报告为准。
+            </div>
+          </div>
         </n-form-item>
 
         <n-form-item label="回测区间（可选）">

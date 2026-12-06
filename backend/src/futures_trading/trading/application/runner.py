@@ -181,6 +181,8 @@ def run_backtest(
             "execution_price_type": str(config.execution_price_type),
             "cost": cost_summary,
             "engine_version": ENGINE_VERSION,
+            # B-5：内置回测报告显式记录实际复权口径（与 CODE/IR 同一字段）。
+            "roll_adjust": config.roll_adjust,
             "period": period,
             "execution_interval": period,
             "signal_intervals": [period] if period else [],

@@ -33,7 +33,7 @@
 - 策略下拉：`GET /api/strategies`；选择用户策略后 `GET /api/strategies/{strategy_id}` 取版本，提交时携带 `strategy_id`/`strategy_version`/`signal_intervals`/`execution_interval`（`BacktestView.vue:315-326`）。
 - 品种分组：`GET /api/market/instruments` 的 `liquidity_group` 三组（50 万门槛 / 10 万门槛 / 散户可做）+ 散户组评级/排名；前端 `lib/instrumentGroups.ts` 分组并显示计数，不显示内部 key（R-20/R-21/R-11.10）。
 - 摘要条（R-11.5，Q12=A）：详情顶部 `.summary-strip` 一行显示总收益/最大回撤/夏普/胜率/交易数 + 区间；换月已验证/未验证、tqsdk 边界价、mapping 例外、复权方式收进 tooltip；下方原 6 张指标卡保留。
-- K 线：`GET /api/market/bars?symbol=&interval=&limit=5000`（`BacktestView.vue:427-437`）；买卖点由 `trades` + 换月事件映射到 bar 起点，只有当前 K 线已加载对应 bar 时才渲染（`BacktestView.vue:471-503`、`KLineChart.vue:332-356`）。
+- K 线：`GET /api/market/bars?symbol=&interval=&limit=5000`（`BacktestView.vue:427-437`）；买卖点由 `trades` + 换月事件映射到 bar 起点，只有当前 K 线已加载对应 bar 时才渲染（`BacktestView.vue:471-503`、`KLineChart.vue:332-356`）。**换月标记口径（B-5）**：行情详情页的换月标记来自 `GET /api/market/roll-events`，事件 `ts` 只是换月交易日锚点（09:00 采样/校验值），前端 `lib/trade_markers.ts` 按「不晚于事件的最后一根 bar」吸附，**只用于展示，不承诺等于回测执行/成交时刻**（回测执行在事件所属交易日首根 bar，有夜盘 21:00、无夜盘 09:00）；不可点击、加载失败不阻断行情。
 - 轮询：页面每 2.5s 刷新任务列表；选中任务为 `PENDING`/`RUNNING` 时同步刷新权益曲线，任务状态变化时重新加载详情（`BacktestView.vue:560-577`）。
 - 权限与配额：普通用户每日回测任务数默认 20，超限 422；管理员绕过配额；扫描仅管理员；非本人任务返回 404（`quota_service.py:145-153`、`backtest.py:61-63`）。
 

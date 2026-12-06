@@ -48,12 +48,15 @@ import {
 } from "../../lib/instrumentGroups";
 import { validateDateRange } from "../../lib/backtest_display";
 import { changeClass, fmt } from "../../lib/order";
+import type { RollAdjustMode } from "../../api/backtest";
 import { ScanError, scanApi, type ScanResponse } from "./api";
 import {
   BUILTIN_SCAN_PARAM_FIELDS,
+  DEFAULT_ROLL_ADJUST,
   MAX_SCAN_CANDIDATES,
   PENDING_STATS_TITLE,
   PENDING_STATS_TOOLTIP,
+  ROLL_ADJUST_OPTIONS,
   SCAN_INTERVAL_OPTIONS,
   buildCandidatePreview,
   buildScanGrid,
@@ -62,6 +65,7 @@ import {
   isSlowExecution,
   normalizeSignalIntervals,
   pendingStatRows,
+  rollAdjustLabel,
   slowExecutionNotice,
   validateScanGridValues,
   validateScanIntervals,
@@ -104,6 +108,7 @@ interface ScanFormState {
   stopMultiplier: string;
   startDate: string | null;
   endDate: string | null;
+  rollAdjust: RollAdjustMode;
 }
 
 const form = reactive<ScanFormState>({
@@ -117,6 +122,7 @@ const form = reactive<ScanFormState>({
   stopMultiplier: "2",
   startDate: null,
   endDate: null,
+  rollAdjust: DEFAULT_ROLL_ADJUST,
 });
 
 /** 两视图：配置 → 结果。结果不再位于配置尾部，避免层级低于配置。 */
@@ -137,6 +143,13 @@ const executionIntervalOptions: SelectOption[] = SCAN_INTERVAL_OPTIONS.map((item
   label: item.label,
   value: item.value,
 }));
+const rollAdjustOptions: SelectOption[] = ROLL_ADJUST_OPTIONS.map((item) => ({
+  label: item.label,
+  value: item.value,
+}));
+const rollAdjustCurrentLabel = computed(
+  () => rollAdjustLabel(form.rollAdjust) ?? DEFAULT_ROLL_ADJUST,
+);
 
 const dateError = computed(() => validateDateRange(form.startDate, form.endDate));
 const intervalError = computed(() =>
@@ -225,6 +238,7 @@ function resetForm(): void {
   form.stopMultiplier = props.defaultStopMultiplier;
   form.startDate = null;
   form.endDate = null;
+  form.rollAdjust = DEFAULT_ROLL_ADJUST;
   error.value = null;
   errorCode.value = null;
   lastResult.value = null;
@@ -334,6 +348,7 @@ async function submit(): Promise<void> {
     stopMultiplier: form.stopMultiplier,
     startDate: form.startDate,
     endDate: form.endDate,
+    rollAdjust: form.rollAdjust,
   });
   if (built.error || !built.payload) {
     // 表单本地校验失败仍留在配置视图，错误贴近字段；不制造“结果”层级。
@@ -511,6 +526,22 @@ function onShow(value: boolean): void {
           />
           <div class="field-hint">
             执行周期可快于或慢于信号周期；慢执行由后端在下一根执行 bar open 前重确认后成交。
+          </div>
+        </div>
+      </n-form-item>
+
+      <n-form-item label="复权方式">
+        <div class="field-block">
+          <n-select
+            v-model:value="form.rollAdjust"
+            :options="rollAdjustOptions"
+            data-testid="backtest-scan-roll-adjust"
+          />
+          <div class="field-hint">
+            换月时调整历史价格：比例复权保持收益率连续（默认），价差复权保持点数差，不复权使用原始价格。
+          </div>
+          <div class="field-hint" data-testid="backtest-scan-roll-adjust-current">
+            当前：{{ rollAdjustCurrentLabel }}
           </div>
         </div>
       </n-form-item>

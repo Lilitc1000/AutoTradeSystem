@@ -101,6 +101,9 @@ export interface BacktestRunQuery {
   owner_id?: number | null;
 }
 
+/** B-5：换月复权方式；ratio 保收益率（默认）、difference 保点数、none 不复权。 */
+export type RollAdjustMode = "difference" | "ratio" | "none";
+
 export interface BacktestReport {
   run_id: string;
   /** 设计 §7 的报告顶层成本块；后端当前落 `config.cost`，前端兼容两者并优先本字段。 */
@@ -111,7 +114,14 @@ export interface BacktestReport {
     signal_intervals?: string[];
     execution_interval?: string;
     roll_mode?: string;
-    roll_adjust?: string;
+    /** 实际生效的复权口径（IR 报告恒为 none）。 */
+    roll_adjust?: RollAdjustMode | string;
+    /** B-5：请求值（IR 未接入后复权时与 roll_adjust 不同）。 */
+    roll_adjust_requested?: RollAdjustMode | string;
+    /** B-5：请求口径是否真的生效；旧报告缺省（undefined）。 */
+    roll_adjust_applicable?: boolean;
+    /** B-5：不适用原因码；currently `IR_ROLL_ADJUST_UNSUPPORTED`。 */
+    roll_adjust_reason?: string | null;
     roll_count?: number;
     roll_verified?: number;
     roll_unverified?: number;
@@ -169,6 +179,8 @@ export interface BacktestJobPayload {
   /** R-11.3：可选自然日区间（YYYY-MM-DD，含起止）；null = 全部历史。 */
   start_date?: string | null;
   end_date?: string | null;
+  /** B-5：换月复权口径，后端默认 ratio；IR 策略实际按 none 运行并在报告标注。 */
+  roll_adjust?: RollAdjustMode;
 }
 
 /** B8-B：回测状态时间线（Parquet，与实盘事件同 schema）。 */

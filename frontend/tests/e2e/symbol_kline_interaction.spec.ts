@@ -201,3 +201,42 @@ test.describe("详情页 K 线交互降载", () => {
     expect(pageErrors).toEqual([]);
   });
 });
+
+test.describe("详情页换月标记（B-5）", () => {
+  test("换月事件对齐到当前 bar 显示橙色标记，且不生成点击热区", async ({ page }) => {
+    test.setTimeout(60_000);
+    await login(page);
+    const state = defaultMockState([mockAccount(102, "E2E-ROLL-MARKER", true)]);
+    await installMock(page, state);
+    await installBarsMock(page);
+    await page.route("**/api/market/roll-events**", async (route) => {
+      await route.fulfill({
+        json: {
+          symbol: "rb",
+          source: "e2e",
+          available: true,
+          status: "OK",
+          events: [
+            {
+              ts: "2026-11-15T00:00:00",
+              old_contract: "rb2701",
+              new_contract: "rb2705",
+              old_price: 3001,
+              new_price: 3004,
+              source: "e2e",
+              verified: true,
+            },
+          ],
+        },
+      });
+    });
+
+    await page.goto("/market/rb");
+    const chart = page.locator(".kline-dom");
+    await expect(chart.locator("canvas").first()).toBeVisible({ timeout: 20_000 });
+    // 换月事件对齐到 2026-11-15 日线后出现 1 个标记；该标记不携带 trade_pk，
+    // 因此不会生成 kline-trade-marker-* 点击热区（成交 mock 为空）。
+    await expect(chart).toHaveAttribute("data-roll-markers", "1", { timeout: 15_000 });
+    await expect(page.locator('[data-testid^="kline-trade-marker-"]')).toHaveCount(0);
+  });
+});

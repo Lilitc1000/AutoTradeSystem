@@ -54,6 +54,7 @@ tests/application/test_backtest_service.py
 tests/infrastructure/test_timeline_store.py
 tests/application/test_backtest_timeline_isolation.py
 tests/application/test_strategy_state_service.py
+tests/application/test_roll.py
 tests/application/test_roll_api.py
 tests/application/test_roll_detector.py
 tests/application/test_roll_service.py

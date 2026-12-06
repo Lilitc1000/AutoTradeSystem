@@ -26,7 +26,7 @@ import ProtectiveOrderModal from "../components/ProtectiveOrderModal.vue";
 import OrderConfirmModal from "../components/OrderConfirmModal.vue";
 import { tradesApi, type TradeListItem } from "../api/trades";
 import { protectiveOrdersApi, type ProtectiveOrderView } from "../api/protective_orders";
-import { marketApi } from "../api/market";
+import { marketApi, type RollEvent, type RollEventStatus } from "../api/market";
 import { intervalLabel, normalizeIntervals } from "../lib/intervals";
 import { useKlineInterval } from "../shared/composables/useKlineInterval";
 import { errorText } from "../lib/errors";
@@ -46,7 +46,7 @@ import {
   quoteDisplayLast,
   quotePriceVisible,
 } from "../lib/quote";
-import { buildTradeMarkers, type ChartMarker } from "../lib/trade_markers";
+import { buildRollMarkers, buildTradeMarkers, type ChartMarker } from "../lib/trade_markers";
 import { KLINE_WINDOW_MAX } from "../lib/kline_window";
 import {
   alignToTick,
@@ -203,9 +203,76 @@ const markerBars = computed(() => {
   const rows = bars.value;
   return rows.length > KLINE_WINDOW_MAX ? rows.slice(rows.length - KLINE_WINDOW_MAX) : rows;
 });
-const markers = computed<ChartMarker[]>(() =>
-  buildTradeMarkers(markerBars.value, tradeRows.value, symbol.value),
-);
+
+// ---- B-5 换月事件标记 ---------------------------------------------------
+/** 当前品种的换月事件（只读展示）。失败/无数据不阻断行情；切品种立即清空。 */
+const rollEvents = ref<RollEvent[]>([]);
+const rollEventError = ref<string | null>(null);
+/** 契约里的 available/status 必须消费：区分“文件缺失/损坏”和“该品种无事件”，
+ *  但不阻断行情主链路。OK 时保持静默。 */
+const rollEventAvailable = ref<boolean | null>(null);
+const rollEventStatus = ref<RollEventStatus | string | null>(null);
+let _rollSeq = 0;
+
+function _resetRollEvents() {
+  _rollSeq += 1;
+  rollEvents.value = [];
+  rollEventError.value = null;
+  rollEventAvailable.value = null;
+  rollEventStatus.value = null;
+}
+
+/** 换月事件属于品种级数据，与 K 线周期无关；切周期只需重算 markers（computed），
+ *  不要重复请求。迟到响应也不得覆盖新品种。 */
+async function loadRollEvents() {
+  const target = symbol.value;
+  const seq = ++_rollSeq;
+  try {
+    const resp = await marketApi.rollEvents(target);
+    if (seq !== _rollSeq || symbol.value !== target) return;
+    rollEvents.value = resp.events ?? [];
+    rollEventAvailable.value = resp.available;
+    rollEventStatus.value = resp.status;
+    rollEventError.value = null;
+  } catch (e) {
+    if (seq !== _rollSeq || symbol.value !== target) return;
+    // 换月标记是辅助信息：提示失败并提供重试，不写入 barsHint/阻断行情。
+    rollEvents.value = [];
+    rollEventAvailable.value = null;
+    rollEventStatus.value = null;
+    rollEventError.value = errorText(e);
+  }
+}
+
+/** status/available → 轻量提示；无事件也给一句，避免契约字段只定义不用。 */
+const rollEventNotice = computed<{ text: string; warning: boolean } | null>(() => {
+  const status = rollEventStatus.value;
+  if (status === "ROLL_DATA_INVALID") {
+    return { text: "换月事件文件损坏，暂时无法显示换月标记", warning: true };
+  }
+  if (status === "NO_ROLL_DATA") {
+    return { text: "未找到换月事件数据，暂时无法显示换月标记", warning: true };
+  }
+  // 未知 status 但明确不可用：给通用不可用提示，避免静默吞掉。
+  if (rollEventAvailable.value === false) {
+    return { text: "换月事件暂不可用", warning: true };
+  }
+  if (status === "NO_EVENT_DATA") {
+    return { text: "该品种暂无换月事件", warning: false };
+  }
+  return null;
+});
+
+/** 成交标记 + 换月标记合并；换月标记无 trade_pk，KLineChart 不会给它建点击热区。 */
+const markers = computed<ChartMarker[]>(() => {
+  const tradeMarkers = buildTradeMarkers(markerBars.value, tradeRows.value, symbol.value);
+  const rollMarkers = buildRollMarkers(markerBars.value, rollEvents.value);
+  if (rollMarkers.length === 0) return tradeMarkers;
+  if (tradeMarkers.length === 0) return rollMarkers;
+  return [...tradeMarkers, ...rollMarkers].sort(
+    (a, b) => (Date.parse(a.ts) || 0) - (Date.parse(b.ts) || 0),
+  );
+});
 
 /** 账号切换/重新激活：拉取前同步清空旧账号成交标记（含作废在途请求）。
  *  不能等新响应返回再覆盖——旧账号标记会在切换瞬间仍画在图上。 */
@@ -539,6 +606,7 @@ async function _load() {
   if (!_isLive() || symbol.value !== target) return;
   if (interval.value !== "1m") await market.loadBars(target, "1m");
   applyBarsHint(result);
+  void loadRollEvents();
   await loadProtectiveOrders();
   await loadTradeMarkers();
 }
@@ -605,6 +673,7 @@ function _activate() {
   void _ensureBars().then(() => {
     if (!_isLive()) return;
     void loadTradeMarkers();
+    void loadRollEvents();
   });
   void loadProtectiveOrders();
 }
@@ -649,11 +718,14 @@ watch(interval, async () => {
   const result = await market.loadBars(target, current);
   if (!_isLive() || symbol.value !== target || interval.value !== current) return;
   applyBarsHint(result);
+  // 换月事件与周期无关：切周期只让 markers computed 按新 bars 重新对齐，不重复请求。
   await loadTradeMarkers();
 });
 watch(symbol, (next, prev) => {
   // 旧品种的 bars 不再使用：立即释放，避免多品种 × 多周期常驻内存。
   if (prev && prev !== next) market.releaseSymbol(prev);
+  // 换月事件属于品种级数据：切换瞬间清空旧品种标记，新响应由 _load 触发。
+  _resetRollEvents();
   tradeDetailOpen.value = false;
   tradeDetailId.value = null;
   // 非活动（从列表进入新品种，activated 尚未触发）：不建订阅，等 _activate 统一恢复。
@@ -874,6 +946,21 @@ onUnmounted(() => {
             <n-button size="tiny" tertiary type="primary" data-testid="chart-marker-retry" @click="loadTradeMarkers">
               重试
             </n-button>
+          </div>
+          <div v-if="rollEventError" class="chart-mark-error" data-testid="roll-events-error">
+            <span>换月标记加载失败：{{ rollEventError }}</span>
+            <n-button size="tiny" tertiary type="primary" data-testid="roll-events-retry" @click="loadRollEvents">
+              重试
+            </n-button>
+          </div>
+          <!-- 换月事件是辅助信息：文件缺失/损坏/无事件只做轻量提示，不阻断行情。 -->
+          <div
+            v-if="!rollEventError && rollEventNotice"
+            class="chart-mark-note"
+            :class="{ 'chart-mark-note-warn': rollEventNotice.warning }"
+            data-testid="roll-events-note"
+          >
+            {{ rollEventNotice.text }}
           </div>
           <div v-if="protectiveError" class="chart-mark-error" data-testid="protective-lines-error">
             <span>保护单加载失败：{{ protectiveError }}</span>
@@ -1096,6 +1183,14 @@ onUnmounted(() => {
   background: var(--bg-surface-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
+}
+.chart-mark-note {
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.chart-mark-note-warn {
+  color: var(--warn);
 }
 .side-rail {
   display: flex;

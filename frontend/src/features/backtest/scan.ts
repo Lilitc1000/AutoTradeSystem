@@ -14,6 +14,7 @@
  */
 
 import { validateDateRange } from "../../lib/backtest_display";
+import type { RollAdjustMode } from "../../api/backtest";
 import type { ScanPayload } from "./api";
 
 /** 内置 TREND_ATR 的可扫描窗口参数（与后端 `TrendATRGenerator.__init__` 一致）。 */
@@ -48,6 +49,44 @@ export const SCAN_INTERVAL_OPTIONS: readonly { value: string; label: string; min
 ];
 
 const _INTERVAL_MINUTES = new Map(SCAN_INTERVAL_OPTIONS.map((item) => [item.value, item.minutes]));
+
+/** B-5：换月复权口径（回测/扫描共用，唯一来源）。
+ *  ratio 保收益率（后端默认）、difference 保点数、none 不复权。 */
+export const DEFAULT_ROLL_ADJUST: RollAdjustMode = "ratio";
+
+export interface RollAdjustOption {
+  value: RollAdjustMode;
+  label: string;
+}
+
+export const ROLL_ADJUST_OPTIONS: readonly RollAdjustOption[] = [
+  { value: "ratio", label: "比例复权（保收益率）" },
+  { value: "difference", label: "价差复权（保点数）" },
+  { value: "none", label: "不复权" },
+];
+
+/** 表单三值校验：非法/缺失一律回落到 ratio，保证请求永远带合法口径。 */
+export function normalizeRollAdjust(value: unknown): RollAdjustMode {
+  const option = ROLL_ADJUST_OPTIONS.find((item) => item.value === value);
+  return option?.value ?? DEFAULT_ROLL_ADJUST;
+}
+
+/** 复权口径 → 展示文案；空值/旧报告占位返回 null，未知码原样返回（不冒充 ratio）。 */
+export function rollAdjustLabel(value: unknown): string | null {
+  const mode = String(value ?? "").trim();
+  if (!mode || mode === "-" || mode === "NOT_APPLICABLE") return null;
+  return ROLL_ADJUST_OPTIONS.find((item) => item.value === mode)?.label ?? mode;
+}
+
+/** 复权不适用原因码 → 用户文案；未知码回退通用说明（不直出后端 reason）。 */
+const ROLL_ADJUST_NOT_APPLICABLE_REASONS: Record<string, string> = {
+  IR_ROLL_ADJUST_UNSUPPORTED: "IR 用户策略暂未接入后复权",
+};
+
+export function rollAdjustNotApplicableText(reason: unknown): string {
+  const code = String(reason ?? "").trim();
+  return ROLL_ADJUST_NOT_APPLICABLE_REASONS[code] ?? "当前策略类型不适用";
+}
 
 /** 周期 → 分钟数；未知周期返回 null（调用方必须按非法处理）。 */
 export function intervalMinutes(interval: string): number | null {
@@ -396,6 +435,8 @@ export interface ScanPayloadInput {
   stopMultiplier: string;
   startDate: string | null;
   endDate: string | null;
+  /** B-5 P2：复权口径；非法/缺失默认 ratio。 */
+  rollAdjust?: RollAdjustMode | string | null;
 }
 
 /** 组装 `/api/backtest/scan` 请求；返回 error 时调用方不得发起请求。 */
@@ -459,6 +500,7 @@ export function buildScanPayload(input: ScanPayloadInput): {
       start_date: input.startDate || null,
       end_date: input.endDate || null,
       grid,
+      roll_adjust: normalizeRollAdjust(input.rollAdjust),
     },
     error: null,
   };

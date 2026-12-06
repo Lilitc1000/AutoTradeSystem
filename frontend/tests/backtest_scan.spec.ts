@@ -20,18 +20,23 @@ import { createMemoryHistory, createRouter } from "vue-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BacktestReport, BacktestRunSummary } from "../src/api/backtest";
 import {
+  DEFAULT_ROLL_ADJUST,
   MAX_SCAN_CANDIDATES,
+  ROLL_ADJUST_OPTIONS,
   buildCandidatePreview,
   buildScanGrid,
   buildScanPayload,
   isSlowExecution,
+  normalizeRollAdjust,
   normalizeSignalIntervals,
   parseScanValues,
   pendingStatEntries,
   pendingStatRows,
+  rollAdjustLabel,
   slowExecutionNotice,
   validateScanGridValues,
   validateScanIntervals,
+  type ScanPayloadInput,
 } from "../src/features/backtest";
 import { useAuthStore } from "../src/stores/auth";
 import BacktestView from "../src/views/BacktestView.vue";
@@ -483,6 +488,47 @@ describe("参数扫描表单（B6.5 / R-11.7/11.8/11.9）", () => {
     );
   });
 
+  it("复权方式默认 ratio：展示当前值，提交载荷带 roll_adjust", async () => {
+    const wrapper = await mountView("admin");
+    await openScan(wrapper);
+
+    const select = selectByTestId(wrapper, "backtest-scan-roll-adjust");
+    expect(select.props("value")).toBe("ratio");
+    expect(
+      document.querySelector('[data-testid="backtest-scan-roll-adjust-current"]')?.textContent,
+    ).toContain("比例复权");
+
+    clickTestId("backtest-scan-submit");
+    await flushPromises();
+    await flushPromises();
+    expect(scanPost()?.body).toMatchObject({ roll_adjust: "ratio" });
+  });
+
+  it("改选 difference 后载荷跟随，重新打开弹窗重置回 ratio", async () => {
+    const wrapper = await mountView("admin");
+    await openScan(wrapper);
+
+    selectByTestId(wrapper, "backtest-scan-roll-adjust").vm.$emit("update:value", "difference");
+    await flushPromises();
+    expect(
+      document.querySelector('[data-testid="backtest-scan-roll-adjust-current"]')?.textContent,
+    ).toContain("价差复权");
+
+    clickTestId("backtest-scan-submit");
+    await flushPromises();
+    await flushPromises();
+    expect(scanPost()?.body).toMatchObject({ roll_adjust: "difference" });
+
+    clickTestId("backtest-scan-close");
+    await flushPromises();
+    calls = [];
+    await openScan(wrapper);
+    expect(selectByTestId(wrapper, "backtest-scan-roll-adjust").props("value")).toBe("ratio");
+    expect(
+      document.querySelector('[data-testid="backtest-scan-roll-adjust-current"]')?.textContent,
+    ).toContain("比例复权");
+  });
+
   it("慢执行不再阻断：显示等待/重确认提示，请求正常发出", async () => {
     const wrapper = await mountView("admin");
     await openScan(wrapper);
@@ -782,6 +828,41 @@ describe("参数扫描表单（B6.5 / R-11.7/11.8/11.9）", () => {
 });
 
 describe("扫描网格纯函数", () => {
+  function validScanInput(overrides: Partial<ScanPayloadInput> = {}): ScanPayloadInput {
+    return {
+      symbols: ["rb"],
+      signalIntervals: ["day"],
+      executionInterval: "day",
+      params: { fast_window: 10, slow_window: 30, atr_window: 20 },
+      gridRows: [{ key: "fast_window", values: "5, 10" }],
+      capital: "1000000",
+      riskPct: "0.01",
+      stopMultiplier: "2",
+      startDate: null,
+      endDate: null,
+      ...overrides,
+    };
+  }
+
+  it("复权方式三值校验：合法值原样输出，非法/缺失默认 ratio", () => {
+    expect(DEFAULT_ROLL_ADJUST).toBe("ratio");
+    expect(ROLL_ADJUST_OPTIONS.map((item) => item.value)).toEqual(["ratio", "difference", "none"]);
+    for (const mode of ["ratio", "difference", "none"] as const) {
+      expect(buildScanPayload(validScanInput({ rollAdjust: mode })).payload?.roll_adjust).toBe(mode);
+    }
+    // 未传、null、非法值都回落到后端默认 ratio。
+    expect(buildScanPayload(validScanInput()).payload?.roll_adjust).toBe("ratio");
+    expect(normalizeRollAdjust(undefined)).toBe("ratio");
+    expect(normalizeRollAdjust(null)).toBe("ratio");
+    expect(normalizeRollAdjust("bogus")).toBe("ratio");
+    expect(normalizeRollAdjust("none")).toBe("none");
+    expect(rollAdjustLabel("difference")).toBe("价差复权（保点数）");
+    // 展示层不把未知码冒充 ratio；旧报告占位返回 null。
+    expect(rollAdjustLabel("NOT_APPLICABLE")).toBeNull();
+    expect(rollAdjustLabel("")).toBeNull();
+    expect(rollAdjustLabel("future_mode")).toBe("future_mode");
+  });
+
   it("逗号/中文逗号/空格分隔并去重", () => {
     expect(parseScanValues("5, 10，15 10").values).toEqual([5, 10, 15]);
   });

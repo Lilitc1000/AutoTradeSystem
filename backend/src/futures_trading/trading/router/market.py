@@ -22,6 +22,7 @@ import pandas as pd
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from ...common.errors import ValidationError
 from ...common.instrument_eligibility import (
     RETAIL_HIGH_MAX_RANK,
     RETAIL_MEDIUM_MAX_RANK,
@@ -44,6 +45,7 @@ from ..application.ctp_subscription_registry import (
     normalize_contract,
 )
 from ..application.main_contract_service import resolve as resolve_main_contract
+from ..application.roll import RollBook, resolve_roll_events_path
 from ..infrastructure.bar_aggregation import day_window, trading_day_start
 from ..infrastructure.ctp.subscription_manager import (
     SUBSCRIBE_CHANNEL,
@@ -57,6 +59,7 @@ from ..infrastructure.market_data.quote_reader import (
 )
 from ..infrastructure.messaging.bus import MessageBus
 from ..infrastructure.parquet_store import (
+    DATA_ROOT,
     list_symbols,
     load_bars_df,
     load_bars_range,
@@ -719,6 +722,81 @@ def _rows(df: Any) -> list[dict[str, Any]]:
             }
         )
     return rows
+
+
+@router.get("/roll-events")
+async def list_roll_events(
+    _user: CurrentUser,
+    symbol: str = Query(..., min_length=1, max_length=32),
+) -> dict[str, Any]:
+    """指定品种的换月事件（登录用户；只读展示，不参与行情主链路）。
+
+    数据源与回测同源：``roll.resolve_roll_events_path`` 统一“validated 优先、
+    缺失回落原文件”；``RollBook.events`` 已做大小写兜底（事件文件 CZCE 用
+    大写 key，前端传小写 symbol）。文件缺失/损坏时返回明确状态与空列表，
+    **不伪造**事件，也不让异常扩散到其它行情接口。
+
+    状态口径（前端会消费）：
+    - ``OK``：有事件；
+    - ``NO_EVENT_IN_RANGE``：文件有该品种 key，但当前返回 0 条（接口无区间
+      参数，通常是 key 下事件数组为空/全被过滤），**不得称为 OK**；
+    - ``NO_EVENT_DATA``：文件存在但无该品种 key（该品种不适用换月）；
+    - ``NO_ROLL_DATA``：事件文件不存在；``ROLL_DATA_INVALID``：文件损坏。
+    """
+    normalized = symbol.strip()
+    if not normalized:
+        raise HTTPException(status_code=422, detail="symbol 不能为空")
+    if len(normalized) > 32:
+        raise HTTPException(status_code=422, detail="symbol 过长")
+
+    path = resolve_roll_events_path(DATA_ROOT)
+    try:
+        book = RollBook.load(path)
+    except ValidationError as exc:
+        # 损坏事件文件只影响本接口；返回显式不可用状态，不用空列表冒充。
+        logger.warning("换月事件读取失败 %s: %s", path, exc)
+        return {
+            "symbol": normalized,
+            "source": path.name,
+            "available": False,
+            "status": "ROLL_DATA_INVALID",
+            "message": str(exc),
+            "events": [],
+        }
+    if not book.source_present:
+        return {
+            "symbol": normalized,
+            "source": None,
+            "available": False,
+            "status": "NO_ROLL_DATA",
+            "events": [],
+        }
+
+    events = book.events(normalized)
+    if events:
+        status = "OK"
+    elif book.has_symbol(normalized):
+        status = "NO_EVENT_IN_RANGE"
+    else:
+        status = "NO_EVENT_DATA"
+    return {
+        "symbol": normalized,
+        "source": path.name,
+        "available": True,
+        "status": status,
+        "events": [
+            {
+                "ts": event.ts.isoformat(),
+                "old_contract": event.old_contract,
+                "new_contract": event.new_contract,
+                "old_price": _f(event.old_price),
+                "new_price": _f(event.new_price),
+                "source": event.source,
+                "verified": bool(event.verified),
+            }
+            for event in events
+        ],
+    }
 
 
 @router.get("/quote")

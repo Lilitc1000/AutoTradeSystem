@@ -41,7 +41,7 @@ from ..infrastructure.persistence.models import BacktestRun, BacktestTrade
 from .cost_profile_service import build_backtest_cost_model
 from .dtos import Bar
 from .quota_service import ensure_backtest_create
-from .roll import RollBook
+from .roll import DEFAULT_ROLL_ADJUST, RollBook, validate_roll_adjust
 from .runner import BacktestReport, run_backtest
 from .strategy_backtest import MultiPeriodBacktestConfig, MultiPeriodBacktestEngine, build_strategy_report
 from .strategy_ir_backtest import IrBacktestConfig, IrBacktestEngine, build_ir_report
@@ -119,12 +119,18 @@ class BacktestJobSpec:
     # R-11.3：可选回测日期范围（自然日、含起止）；None 表示沿用全部历史。
     start_date: date | None = None
     end_date: date | None = None
+    # B-5：指标序列后复权口径。API 默认 ratio 与引擎默认一致；旧任务快照
+    # 没有该字段时 from_dict 回落 ratio，保证重跑行为不漂移。
+    roll_adjust: str = DEFAULT_ROLL_ADJUST
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> BacktestJobSpec:
         symbols = tuple(dict.fromkeys(str(symbol) for symbol in (raw.get("symbols") or [])))
         if not symbols:
             raise ValidationError("回测品种不能为空")
+        roll_adjust = validate_roll_adjust(
+            raw.get("roll_adjust") or DEFAULT_ROLL_ADJUST
+        )
         kind = raw.get("strategy_kind")
         try:
             return cls(
@@ -147,6 +153,7 @@ class BacktestJobSpec:
                 compiled_hash=raw.get("compiled_hash") or None,
                 start_date=_parse_optional_date(raw.get("start_date"), "start_date"),
                 end_date=_parse_optional_date(raw.get("end_date"), "end_date"),
+                roll_adjust=roll_adjust,
             )
         except (ArithmeticError, TypeError, ValueError) as exc:
             raise ValidationError(f"回测参数格式错误：{exc}") from exc
@@ -172,6 +179,7 @@ class BacktestJobSpec:
             "compiled_hash": self.compiled_hash,
             "start_date": self.start_date.isoformat() if self.start_date else None,
             "end_date": self.end_date.isoformat() if self.end_date else None,
+            "roll_adjust": self.roll_adjust,
         }
 
     def interval_minutes(self) -> int:
@@ -190,6 +198,7 @@ class BacktestJobSpec:
             raise ValidationError("单笔风险比例必须在 (0, 1] 区间")
         if self.stop_multiplier <= 0:
             raise ValidationError("止损倍数必须为正")
+        validate_roll_adjust(self.roll_adjust)
         if self.strategy_kind == "IR":
             self._validate_ir_spec()
             return
@@ -381,6 +390,8 @@ def load_inputs(
         # 引擎只按事件游标换月，不再读 bar.contract 变化。
         roll_book=_load_scoped_roll_book(spec),
         interval=spec.interval,
+        # B-5：经典路径与 CODE/报告共用同一复权口径（默认 ratio）。
+        roll_adjust=spec.roll_adjust,
     )
     return config, bars, instruments
 
@@ -785,6 +796,9 @@ def _run_ir_job(
             risk_per_trade_pct=spec.risk_per_trade_pct,
             lookahead_check=True,
             roll_mode="auto",
+            # B-5：IR 指标序列未接入后复权，报告显式记录实际 none 与请求值。
+            roll_adjust="none",
+            roll_adjust_requested=spec.roll_adjust,
         ),
         result=result,
     )
@@ -797,9 +811,7 @@ def _load_scoped_roll_book(spec: BacktestJobSpec) -> RollBook:
     直接抛 ``ValidationError`` 让任务 FAILED 并带出路径（设计 §4）。
     文件不存在时 ``RollBook.load`` 返回空 book，属数据缺省而非缺陷。
     """
-    validated_path = DATA_ROOT / "roll_events_validated.json"
-    events_path = validated_path if validated_path.exists() else DATA_ROOT / "roll_events.json"
-    roll_book = RollBook.load(events_path)
+    roll_book = RollBook.load_default(DATA_ROOT)
     # R-11.3：限定日期区间时只保留区间内换月，避免历史换月在首根 bar 被批量
     # 执行并 pause，同时让 roll_count/roll_events 统计与回测区间一致。
     return roll_book.within(spec.start_date, spec.end_date)
@@ -879,6 +891,7 @@ def _run_strategy_job(
         roll_book=roll_book,
         contract_map=contract_map,
         roll_pause_bars=1,
+        roll_adjust=spec.roll_adjust,
         progress_callback=progress_callback,
         cancel_check=cancel_check,
     )
@@ -892,14 +905,13 @@ def _run_strategy_job(
             signal_intervals=tuple(intervals),
             execution_interval=spec.execution_interval,
             subscriptions=subscriptions,
-            # 报告显式记录口径（与 MultiPeriodBacktestConfig 默认一致）；
-            # 后置 **stats 展开占位需要该字段显式传参（mypy arg-type）。
-            roll_adjust="ratio",
+            # B-5：报告口径必须跟随任务请求，不再硬编码 ratio。
+            roll_adjust=spec.roll_adjust,
             roll_events=tuple(
                 {
-                    # B-2：报告 symbol 用用户回测 symbol（小写），不透出事件
-                    # 文件原始大写 key；事件本身仍由 RollBook.events 大小写兜底命中。
-                    "symbol": symbol,
+                    # B-2：events_for 已把 event.symbol 绑定为回测实际 symbol
+                    # （普通小写、CZCE 大写），报告直接复用，不再手工归一。
+                    "symbol": event.symbol,
                     "ts": event.ts.isoformat(),
                     "old_contract": event.old_contract,
                     "new_contract": event.new_contract,
@@ -911,7 +923,7 @@ def _run_strategy_job(
                     "mapping_override": event.mapping_override,
                 }
                 for symbol in spec.symbols
-                for event in roll_book.events(symbol)
+                for event in roll_book.events_for(symbol)
             ),
             **roll_book.stats(list(spec.symbols)),
             # R-11.12：换月三态需要区分“事件文件缺失”和“该品种无事件”。

@@ -4,16 +4,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { NMessageProvider } from "naive-ui";
+import { defineComponent } from "vue";
 import SymbolView from "../src/views/SymbolView.vue";
 import { useAuthStore } from "../src/stores/auth";
 import { useTradeAccountsStore } from "../src/stores/tradeAccounts";
 import { useKlineInterval, KLINE_INTERVAL_STORAGE_KEY } from "../src/shared/composables/useKlineInterval";
 import { DEFAULT_INTERVALS } from "../src/lib/intervals";
-import type { QuoteSnapshot } from "../src/api/market";
+import type { ChartMarker } from "../src/lib/trade_markers";
+import type { QuoteSnapshot, RollEvent } from "../src/api/market";
 
 vi.mock("vue-router", () => ({
   useRoute: () => ({ params: { symbol: "rb" } }),
 }));
+
+/** 只保留父组件关心的 props，避免真实 klinecharts 在 jsdom 初始化。 */
+const KLineChartStub = defineComponent({
+  name: "KLineChartStub",
+  props: ["bars", "symbol", "interval", "positions", "markers", "protectiveLines", "protectiveRevision", "paused"],
+  template: `<div class="kline-stub" />`,
+});
 
 class ResizeObserverStub {
   observe(): void {}
@@ -62,6 +71,9 @@ function quote(overrides: Partial<QuoteSnapshot> = {}): QuoteSnapshot {
 
 let currentQuote: QuoteSnapshot;
 let currentBars: Array<Record<string, unknown>> = [];
+let currentRollEvents: RollEvent[] = [];
+let currentRollStatus: string | null = null;
+let currentRollAvailable: boolean | null = null;
 let requests: string[] = [];
 
 async function mountView(
@@ -136,6 +148,15 @@ async function mountView(
       if (url.includes("/api/market/bars")) {
         return jsonResponse({ symbol: "rb", interval: "day", bars: currentBars, source: "tq" });
       }
+      if (url.includes("/api/market/roll-events")) {
+        return jsonResponse({
+          symbol: "rb",
+          source: "roll_events_validated.json",
+          available: currentRollAvailable ?? true,
+          status: currentRollStatus ?? (currentRollEvents.length > 0 ? "OK" : "NO_EVENT_DATA"),
+          events: currentRollEvents,
+        });
+      }
       return jsonResponse({});
     }),
   );
@@ -150,7 +171,7 @@ async function mountView(
         plugins: [pinia],
         mocks: { $router: { push: vi.fn() } },
         stubs: {
-          KLineChart: true,
+          KLineChart: KLineChartStub,
           TimeShareChart: true,
           OrderBook: true,
           OrderPanel: true,
@@ -179,6 +200,9 @@ const HEADER_FIELDS = [
 beforeEach(() => {
   currentQuote = quote();
   currentBars = [];
+  currentRollEvents = [];
+  currentRollStatus = null;
+  currentRollAvailable = null;
   requests = [];
   // 共享周期/可用集合是模块单例：每个用例先复位为默认，再清空存储模拟首次访问。
   useKlineInterval().setInterval("day");
@@ -388,5 +412,113 @@ describe("K 线 bar 来源/完整性徽标（CTP-E）", () => {
     const note = wrapper.get('[data-testid="bar-source-note"]');
     expect(note.text()).toContain("30 分钟数据不完整");
     expect(wrapper.findAll('[data-testid="bar-source-tag"]')).toHaveLength(1);
+  });
+});
+
+describe("B-5 换月标记", () => {
+  it("按当前品种拉取换月事件；对齐到当前周期 bar 并合并进 K 线 markers（不可点击）", async () => {
+    currentBars = [
+      {
+        ts: "2026-11-13T09:00:00",
+        open: 3000,
+        high: 3010,
+        low: 2990,
+        close: 3005,
+        volume: 10,
+        open_interest: 1000,
+        final: true,
+      },
+      {
+        ts: "2026-11-13T10:00:00",
+        open: 3005,
+        high: 3030,
+        low: 3000,
+        close: 3025,
+        volume: 12,
+        open_interest: 1000,
+        final: true,
+      },
+    ];
+    currentRollEvents = [
+      {
+        ts: "2026-11-13T09:30:00",
+        old_contract: "rb2701",
+        new_contract: "rb2705",
+        old_price: 3008,
+        new_price: 3020,
+        source: "test",
+        verified: true,
+      },
+    ];
+    const wrapper = await mountView();
+
+    expect(requests.some((url) => url.includes("/api/market/roll-events?symbol=rb"))).toBe(true);
+    const chart = wrapper.findComponent({ name: "KLineChartStub" });
+    const markers = chart.props("markers") as ChartMarker[];
+    const roll = markers.find((marker) => marker.offset === "ROLL");
+    expect(roll).toMatchObject({
+      ts: "2026-11-13T09:00:00",
+      price: 3020,
+      label: "换月 rb2701→rb2705",
+      side: "ROLL",
+    });
+    // 换月标记不带 trade_pk，KLineChart 不会生成点击热区。
+    expect(roll?.trade_pk).toBeUndefined();
+  });
+
+  it("切周期只重算 markers，不重复请求换月事件", async () => {
+    currentBars = [
+      { ts: "2026-11-13T09:00:00", open: 3000, high: 3010, low: 2990, close: 3005, volume: 10, final: true },
+      { ts: "2026-11-13T10:00:00", open: 3005, high: 3030, low: 3000, close: 3025, volume: 12, final: true },
+    ];
+    currentRollEvents = [
+      {
+        ts: "2026-11-13T09:30:00",
+        old_contract: "rb2701",
+        new_contract: "rb2705",
+        old_price: 3008,
+        new_price: 3020,
+      },
+    ];
+    const rollRequestCount = () =>
+      requests.filter((url) => url.includes("/api/market/roll-events")).length;
+
+    const wrapper = await mountView();
+    expect(rollRequestCount()).toBe(1);
+
+    await wrapper.get('[data-testid="symbol-interval-30m"]').trigger("click");
+    await flushPromises();
+
+    // 周期切换只重新加载 bars；换月事件与周期无关，markers computed 自动重对齐。
+    expect(rollRequestCount()).toBe(1);
+    const markers = wrapper.findComponent({ name: "KLineChartStub" }).props("markers") as ChartMarker[];
+    expect(markers.some((marker) => marker.offset === "ROLL")).toBe(true);
+  });
+
+  it("ROLL_DATA_INVALID：轻量说明文件损坏，不阻断 K 线", async () => {
+    currentBars = [
+      { ts: "2026-11-13T09:00:00", open: 3000, high: 3010, low: 2990, close: 3005, volume: 10, final: true },
+    ];
+    currentRollStatus = "ROLL_DATA_INVALID";
+    currentRollAvailable = false;
+    const wrapper = await mountView();
+
+    expect(wrapper.get('[data-testid="roll-events-note"]').text()).toContain("换月事件文件损坏");
+    expect(wrapper.findComponent({ name: "KLineChartStub" }).exists()).toBe(true);
+  });
+
+  it("NO_ROLL_DATA 与 NO_EVENT_DATA 区分：前者提示缺失，后者提示暂无事件", async () => {
+    currentBars = [
+      { ts: "2026-11-13T09:00:00", open: 3000, high: 3010, low: 2990, close: 3005, volume: 10, final: true },
+    ];
+    currentRollStatus = "NO_ROLL_DATA";
+    currentRollAvailable = false;
+    const missing = await mountView();
+    expect(missing.get('[data-testid="roll-events-note"]').text()).toContain("未找到换月事件数据");
+
+    currentRollStatus = "NO_EVENT_DATA";
+    currentRollAvailable = true;
+    const empty = await mountView();
+    expect(empty.get('[data-testid="roll-events-note"]').text()).toBe("该品种暂无换月事件");
   });
 });

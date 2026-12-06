@@ -933,6 +933,15 @@ function _applyMarkers() {
   if (!chart) return;
   const markers = props.markers ?? [];
   _markerSignature = markerSignature(markers);
+  // E2E/诊断锚点：换月标记没有 trade_pk（不生成热区），canvas 上无法用 DOM 断言，
+  // 这里把总数与换月数暴露到 data-*，与 data-protective-* 同风格。
+  if (dom.value) {
+    dom.value.dataset.chartMarkers = String(markers.length);
+    dom.value.dataset.rollMarkers = String(
+      markers.filter((marker) => marker.offset === "ROLL" && typeof marker.trade_pk !== "number")
+        .length,
+    );
+  }
   // 是否有可点击成交标记：没有时热区计算整体跳过（回调里不再遍历/换算）
   _clickableMarkers = markers.some((marker) => typeof marker.trade_pk === "number");
   const existing = chart.getOverlays({ name: "tradeMarker" });

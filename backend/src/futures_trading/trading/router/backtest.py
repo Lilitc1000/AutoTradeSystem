@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
@@ -25,6 +25,7 @@ from ..application.backtest_service import (
     request_cancel,
 )
 from ..application.cost_profile_service import CostProfileError
+from ..application.roll import DEFAULT_ROLL_ADJUST
 from ..application.scan_service import (
     ScanRequestError,
     execute_scan,
@@ -57,6 +58,11 @@ class JobRequest(BaseModel):
     # R-11.3：可选自然日区间（ISO date）；空 = 全部历史，与旧行为一致。
     start_date: date | None = None
     end_date: date | None = None
+    # B-5：指标序列后复权口径；默认 ratio 与引擎一致。非法值由 Pydantic
+    # 在请求入口直接 422（不进入任务创建）。Literal 值必须与
+    # application/roll.py::ROLL_ADJUST_MODES 一致——Pydantic 需要静态
+    # Literal，mypy 不支持 `Literal[*tuple]`，由 test_backtest_router 守护。
+    roll_adjust: Literal["difference", "ratio", "none"] = DEFAULT_ROLL_ADJUST
 
 
 class ScanRequest(BaseModel):
@@ -80,6 +86,9 @@ class ScanRequest(BaseModel):
     strategy_id: str | None = None
     start_date: date | None = None
     end_date: date | None = None
+    # B-5：指标序列后复权口径（与 JobRequest 同枚举）；默认 ratio 与引擎一致，
+    # 非法值由 Pydantic 在请求入口直接 422。Literal 值来源同 JobRequest。
+    roll_adjust: Literal["difference", "ratio", "none"] = DEFAULT_ROLL_ADJUST
 
 
 def _is_admin(user: CurrentUser) -> bool:

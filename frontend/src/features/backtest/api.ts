@@ -7,6 +7,7 @@
  */
 
 import { apiFetch } from "../../api/client";
+import type { RollAdjustMode } from "../../api/backtest";
 
 export interface ScanPayload {
   symbols: string[];
@@ -19,6 +20,8 @@ export interface ScanPayload {
   stop_multiplier: string;
   start_date: string | null;
   end_date: string | null;
+  /** B-5 P2：换月复权口径，与新建回测一致；后端默认 ratio。 */
+  roll_adjust: RollAdjustMode;
 }
 
 export interface ScanResultRow {

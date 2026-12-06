@@ -1770,3 +1770,152 @@ class TestCtpManualView:
             )
 
         assert exc.value.status_code == 503
+
+
+class TestRollEvents:
+    """B-5：换月事件查询（只读，RollBook + validated 文件，大小写兜底）。"""
+
+    def _write(self, tmp_path, payload: dict, name: str = "roll_events_validated.json"):
+        path = tmp_path / name
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return path
+
+    def _event(self) -> dict[str, object]:
+        return {
+            "ts": "2026-01-05T09:00:00+08:00",
+            "old_contract": "rb2510",
+            "new_contract": "rb2605",
+            "old_price": "3500",
+            "new_price": "3600",
+            "source": "tq_daily",
+            "verified": True,
+        }
+
+    @pytest.mark.asyncio
+    async def test_returns_validated_events(self, tmp_path, monkeypatch) -> None:
+        self._write(tmp_path, {"rb": [self._event()]})
+        monkeypatch.setattr(market_module, "DATA_ROOT", tmp_path)
+
+        result = await market_module.list_roll_events(
+            _manual_view_user(), symbol="rb"
+        )
+
+        assert result["symbol"] == "rb"
+        assert result["source"] == "roll_events_validated.json"
+        assert result["available"] is True
+        assert result["status"] == "OK"
+        assert result["events"] == [
+            {
+                "ts": "2026-01-05T09:00:00+08:00",
+                "old_contract": "rb2510",
+                "new_contract": "rb2605",
+                "old_price": 3500.0,
+                "new_price": 3600.0,
+                "source": "tq_daily",
+                "verified": True,
+            }
+        ]
+
+    @pytest.mark.asyncio
+    async def test_uppercase_event_key_matches_lowercase_symbol(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        self._write(tmp_path, {"RB": [self._event()]})
+        monkeypatch.setattr(market_module, "DATA_ROOT", tmp_path)
+
+        result = await market_module.list_roll_events(
+            _manual_view_user(), symbol="rb"
+        )
+
+        assert result["status"] == "OK"
+        assert len(result["events"]) == 1
+        assert result["events"][0]["old_contract"] == "rb2510"
+
+    @pytest.mark.asyncio
+    async def test_symbol_without_events_is_explicit_empty(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        self._write(tmp_path, {"hc": [self._event()]})
+        monkeypatch.setattr(market_module, "DATA_ROOT", tmp_path)
+
+        result = await market_module.list_roll_events(
+            _manual_view_user(), symbol="rb"
+        )
+
+        assert result["available"] is True
+        assert result["status"] == "NO_EVENT_DATA"
+        assert result["events"] == []
+
+    @pytest.mark.asyncio
+    async def test_key_with_empty_events_is_not_ok(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """有 symbol key 但 0 条事件：必须 NO_EVENT_IN_RANGE，不得称为 OK。"""
+        self._write(tmp_path, {"rb": []})
+        monkeypatch.setattr(market_module, "DATA_ROOT", tmp_path)
+
+        result = await market_module.list_roll_events(
+            _manual_view_user(), symbol="rb"
+        )
+
+        assert result["available"] is True
+        assert result["status"] == "NO_EVENT_IN_RANGE"
+        assert result["events"] == []
+
+    @pytest.mark.asyncio
+    async def test_invalid_file_returns_roll_data_invalid(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        path = tmp_path / "roll_events_validated.json"
+        path.write_text("{not valid json", encoding="utf-8")
+        monkeypatch.setattr(market_module, "DATA_ROOT", tmp_path)
+
+        result = await market_module.list_roll_events(
+            _manual_view_user(), symbol="rb"
+        )
+
+        assert result["source"] == "roll_events_validated.json"
+        assert result["available"] is False
+        assert result["status"] == "ROLL_DATA_INVALID"
+        assert result["events"] == []
+        assert result["message"]
+
+    @pytest.mark.asyncio
+    async def test_invalid_validated_does_not_fallback_to_raw(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """validated 存在但损坏时 fail-closed，不能静默改用原始事件文件。"""
+        (tmp_path / "roll_events_validated.json").write_text(
+            "{not valid json", encoding="utf-8"
+        )
+        self._write(tmp_path, {"rb": [self._event()]}, name="roll_events.json")
+        monkeypatch.setattr(market_module, "DATA_ROOT", tmp_path)
+
+        result = await market_module.list_roll_events(
+            _manual_view_user(), symbol="rb"
+        )
+
+        assert result["source"] == "roll_events_validated.json"
+        assert result["status"] == "ROLL_DATA_INVALID"
+        assert result["events"] == []
+
+    @pytest.mark.asyncio
+    async def test_missing_file_returns_no_roll_data(self, tmp_path, monkeypatch) -> None:
+        monkeypatch.setattr(market_module, "DATA_ROOT", tmp_path)
+
+        result = await market_module.list_roll_events(
+            _manual_view_user(), symbol="rb"
+        )
+
+        assert result["source"] is None
+        assert result["available"] is False
+        assert result["status"] == "NO_ROLL_DATA"
+        assert result["events"] == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("symbol", ["", "   ", "x" * 33])
+    async def test_invalid_symbol_is_422(self, symbol: str, tmp_path, monkeypatch) -> None:
+        monkeypatch.setattr(market_module, "DATA_ROOT", tmp_path)
+        with pytest.raises(HTTPException) as exc:
+            await market_module.list_roll_events(_manual_view_user(), symbol=symbol)
+        assert exc.value.status_code == 422

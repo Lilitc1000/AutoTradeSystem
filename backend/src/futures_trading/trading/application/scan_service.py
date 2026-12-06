@@ -20,6 +20,9 @@
   在 execution bar open 用截断视图重确认。
 - 结果排序键固定：``(-sharpe, -total_return_pct, max_drawdown_pct,
   interval_minutes(signal_interval), params_tuple)``，同输入可复现。
+- ``roll_adjust`` 与回测任务同口径（``difference``/``ratio``/``none``，默认
+  ``ratio``）：非法值预检 422 ``SCAN_ROLL_ADJUST_INVALID``，值原样传入
+  ``BacktestConfig``/引擎，报告与结果契约不变。
 """
 
 from __future__ import annotations
@@ -42,7 +45,12 @@ from .builtin_signal_runtime import BuiltinSignalRuntime
 from .dtos import Bar
 from .metrics import compute_instance_metrics
 from .pending_execution import PENDING_STAT_KEYS, empty_pending_stats
-from .roll import RollBook, normalize_contracts
+from .roll import (
+    DEFAULT_ROLL_ADJUST,
+    ROLL_ADJUST_MODES,
+    RollBook,
+    normalize_contracts,
+)
 from .strategy_backtest import MultiPeriodBacktestEngine
 
 GRID_PARAM_ORDER = ("fast_window", "slow_window", "atr_window")
@@ -53,6 +61,7 @@ MAX_SIGNAL_INTERVALS = 4
 MAX_GRID_PARAMS = 2
 MAX_GRID_VALUES = 20
 MAX_CANDIDATES = 100
+# B-5：扫描与回测任务同口径的指标序列复权模式；值集合见 roll.ROLL_ADJUST_MODES。
 
 CandidateHook = Callable[["ScanCandidate"], None]
 
@@ -85,6 +94,7 @@ class ScanPlan:
     symbols: tuple[str, ...]
     signal_intervals: tuple[str, ...]
     execution_interval: str
+    roll_adjust: str
     grid: dict[str, tuple[int, ...]]
     candidates: tuple[ScanCandidate, ...]
     initial_capital: Decimal
@@ -176,10 +186,19 @@ def normalize_scan(raw: Mapping[str, Any]) -> ScanPlan:
     if start_date and end_date and start_date > end_date:
         raise ScanRequestError("SCAN_GRID_INVALID", "起始日期不能晚于结束日期")
 
+    roll_adjust = str(raw.get("roll_adjust") or DEFAULT_ROLL_ADJUST)
+    if roll_adjust not in ROLL_ADJUST_MODES:
+        raise ScanRequestError(
+            "SCAN_ROLL_ADJUST_INVALID",
+            f"roll_adjust 必须是 {'/'.join(ROLL_ADJUST_MODES)}，收到 {roll_adjust}",
+            roll_adjust=roll_adjust,
+        )
+
     return ScanPlan(
         symbols=symbols,
         signal_intervals=tuple(signals),
         execution_interval=execution,
+        roll_adjust=roll_adjust,
         grid=grid,
         candidates=tuple(candidates),
         initial_capital=_positive_decimal(raw.get("initial_capital"), "initial_capital", Decimal("1000000")),
@@ -438,9 +457,7 @@ def _range_label(start: date | None, end: date | None) -> str:
 
 
 def _load_scan_roll_book(start: date | None, end: date | None) -> RollBook:
-    validated = DATA_ROOT / "roll_events_validated.json"
-    path = validated if validated.exists() else DATA_ROOT / "roll_events.json"
-    return RollBook.load(path).within(start, end)
+    return RollBook.load_default(DATA_ROOT).within(start, end)
 
 
 # ---- 线性执行 ----
@@ -519,6 +536,7 @@ def _execute_candidate(
         cost_model=cost_model,
         roll_book=data.roll_book,
         interval=candidate.signal_interval,
+        roll_adjust=plan.roll_adjust,
     )
     runtime = BuiltinSignalRuntime(config, data.instruments)
     engine = MultiPeriodBacktestEngine(

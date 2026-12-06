@@ -9,6 +9,7 @@
  */
 
 import { barIndexAtOrBefore } from "./bar_lookup";
+import type { RollEvent } from "../api/market";
 
 /** 图表标记通用结构（KLineChart props/emit 与回测/成交标记共用）。 */
 export interface ChartMarker {
@@ -205,6 +206,51 @@ export function buildTradeMarkers(
     });
   }
   return aggregated.sort(byTime);
+}
+
+/** B-5：换月事件源直接复用 API 契约类型，避免前端维护第二份结构。
+ *  这里用 Pick 只声明 buildRollMarkers 真正读取的字段。 */
+export type RollEventSource = Pick<
+  RollEvent,
+  "ts" | "old_contract" | "new_contract" | "old_price" | "new_price" | "source" | "verified"
+>;
+
+function _price(value: number | null | undefined): number | null {
+  if (value === null || value === undefined) return null;
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
+/** 换月事件 → 当前周期 bar 上的橙色标记（只展示，不可点击）。
+ *
+ *  口径与成交标记一致：
+ *  - 换月时间对齐到「不晚于事件的最后一根 bar」；
+ *  - 早于第一根的事件不画（不能吸附到图外/第一根冒充）；
+ *  - price 优先用新合约价（换月后的延续价格），缺失回退旧合约价；两者都缺失时
+ *    跳过（没有 y 坐标，不能凭空画）；
+ *  - side/offset 固定 ROLL，`tradeMarkerTone` 据此返回 roll（橙色）；
+ *  - 不设置 `trade_pk`：KLineChart 只给带主键的标记建点击热区。
+ */
+export function buildRollMarkers(
+  bars: TradeMarkerBar[],
+  events: readonly RollEventSource[],
+): ChartMarker[] {
+  const markers: ChartMarker[] = [];
+  for (const event of events) {
+    const ts = alignTradeTsToBar(bars, event.ts);
+    if (ts === null) continue;
+    const price = _price(event.new_price) ?? _price(event.old_price);
+    if (price === null) continue;
+    markers.push({
+      ts,
+      price,
+      side: "ROLL",
+      offset: "ROLL",
+      label: `换月 ${event.old_contract}→${event.new_contract}`,
+      contract: event.new_contract,
+      reason: "换月",
+    });
+  }
+  return markers.sort((a, b) => (_time(a.ts) || 0) - (_time(b.ts) || 0));
 }
 
 /** 标记签名：只包含影响绘制的字段，用于跳过「内容未变的每秒新数组」。

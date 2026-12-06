@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from fastapi import HTTPException
@@ -15,7 +15,7 @@ from sqlalchemy import select
 from futures_trading.common.types import ZERO, Price, Quantity
 from futures_trading.trading.application import backtest_service, scan_service, strategy_service
 from futures_trading.trading.application.dtos import Bar
-from futures_trading.trading.application.roll import RollBook
+from futures_trading.trading.application.roll import ROLL_ADJUST_MODES, RollBook
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import backtest
@@ -498,6 +498,61 @@ class TestCreateJobDateRange:
         assert "起始日期不能晚于结束日期" in str(exc.value.detail)
 
 
+class TestRollAdjustSingleSource:
+    """B-5：Pydantic Literal 与 roll.ROLL_ADJUST_MODES 单一来源保持一致。
+
+    Pydantic 需要静态 Literal；mypy 不支持 `Literal[*tuple]`，因此 router
+    保留字面量，由本用例守护，新增模式时两边必须同步。
+    """
+
+    @pytest.mark.parametrize("model", [backtest.JobRequest, backtest.ScanRequest])
+    async def test_literal_matches_roll_modes(self, model: type[Any]) -> None:
+        annotation = model.model_fields["roll_adjust"].annotation
+        assert tuple(get_args(annotation)) == ROLL_ADJUST_MODES
+
+
+class TestCreateJobRollAdjust:
+    """B-5：roll_adjust 三种合法值通过请求入口，非法值 422（Pydantic）。"""
+    @pytest.mark.parametrize("value", ["difference", "ratio", "none"])
+    async def test_request_accepts_three_modes(self, value: str) -> None:
+        req = backtest.JobRequest(symbols=["rb"], roll_adjust=value)
+        assert req.roll_adjust == value
+
+    async def test_default_is_ratio(self) -> None:
+        assert backtest.JobRequest(symbols=["rb"]).roll_adjust == "ratio"
+
+    async def test_invalid_roll_adjust_is_pydantic_422(self) -> None:
+        with pytest.raises(PydanticValidationError):
+            backtest.JobRequest(symbols=["rb"], roll_adjust="backward")
+
+    async def test_create_job_passes_roll_adjust_to_spec(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _wire(monkeypatch, db)
+        captured: dict[str, object] = {}
+
+        async def _fake_create(spec: Any, *, owner_id: int, enforce_quota: bool) -> str:
+            del owner_id, enforce_quota
+            captured["roll_adjust"] = spec.roll_adjust
+            captured["request_roll_adjust"] = spec.to_dict()["roll_adjust"]
+            return "bt-roll-adjust"
+
+        async def _noop(*_args: object, **_kwargs: object) -> None:
+            return None
+
+        monkeypatch.setattr(backtest, "create_run", _fake_create)
+        monkeypatch.setattr(backtest, "enqueue", _noop)
+        monkeypatch.setattr(backtest, "record_audit", _noop)
+
+        result = await backtest.create_job(
+            backtest.JobRequest(symbols=["rb"], roll_adjust="none"),
+            _user(8101),
+        )
+        assert result["run_id"] == "bt-roll-adjust"
+        assert captured["roll_adjust"] == "none"
+        assert captured["request_roll_adjust"] == "none"
+
+
 def _extend_calendar_to_2024(cache) -> None:
     """conftest 测试日历默认只覆盖 2025-2027；create_scan 走 load_inputs 会按
     区间裁剪真实换月事件（2024 起），区间用例需补 2024 覆盖（与全历史 1m
@@ -577,6 +632,7 @@ class TestScanDateRange:
             del cost_model
             captured["bars"] = data.execution_bars["rb"]
             captured["execution_interval"] = plan.execution_interval
+            captured["roll_adjust"] = plan.roll_adjust
             captured["candidate"] = candidate
             return {
                 "candidate_index": candidate.candidate_index,
@@ -718,6 +774,72 @@ class TestScanDateRange:
             )
         assert exc.value.detail["code"] == "SCAN_EXECUTION_INTERVAL_INVALID"
         assert called is False
+
+
+class TestScanRollAdjust:
+    """B-5：扫描入口与回测任务同口径（默认 ratio、三值透传、非法 422）。"""
+
+    async def test_default_is_ratio(self) -> None:
+        assert backtest.ScanRequest(symbols=["rb"]).roll_adjust == "ratio"
+
+    @pytest.mark.parametrize("value", ["difference", "ratio", "none"])
+    async def test_request_accepts_three_modes(self, value: str) -> None:
+        req = backtest.ScanRequest(symbols=["rb"], roll_adjust=value)
+        assert req.roll_adjust == value
+
+    async def test_invalid_roll_adjust_is_pydantic_422(self) -> None:
+        with pytest.raises(PydanticValidationError):
+            backtest.ScanRequest(symbols=["rb"], roll_adjust="backward")
+
+    async def _scan_plan(
+        self, monkeypatch: pytest.MonkeyPatch, **overrides: Any
+    ) -> dict[str, Any]:
+        bars = [_scan_bar(SCAN_START)]
+        monkeypatch.setattr(scan_service, "load_bars", lambda _symbol, _interval: bars)
+        monkeypatch.setattr(scan_service, "get_instrument", lambda _symbol: object())
+        monkeypatch.setattr(
+            scan_service, "_load_scan_roll_book", lambda _start, _end: RollBook({})
+        )
+        captured: dict[str, Any] = {}
+
+        def _fake_execute(
+            plan: Any, data: Any, cost_model: Any, candidate: Any
+        ) -> dict[str, Any]:
+            del data, cost_model
+            captured["roll_adjust"] = plan.roll_adjust
+            return {
+                "candidate_index": candidate.candidate_index,
+                "signal_interval": candidate.signal_interval,
+                "execution_interval": plan.execution_interval,
+                "params": {key: str(value) for key, value in candidate.params.items()},
+                "total_return_pct": "1.0",
+                "max_drawdown_pct": "-1.0",
+                "sharpe": "0.5",
+                "round_trips": 1,
+            }
+
+        monkeypatch.setattr(scan_service, "_execute_candidate", _fake_execute)
+
+        async def _fake_cost_model(_raw: dict[str, Any]):
+            return legacy_cost_model()
+
+        monkeypatch.setattr(backtest, "build_job_cost_model", _fake_cost_model)
+        await backtest.create_scan(_scan_request(**overrides), _user(8301, "admin"))
+        return captured
+
+    async def test_scan_legacy_request_defaults_to_ratio(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """旧请求不带 roll_adjust：默认 ratio，行为不变。"""
+        captured = await self._scan_plan(monkeypatch)
+        assert captured["roll_adjust"] == "ratio"
+
+    @pytest.mark.parametrize("value", ["difference", "ratio", "none"])
+    async def test_scan_passes_roll_adjust_to_plan(
+        self, monkeypatch: pytest.MonkeyPatch, value: str
+    ) -> None:
+        captured = await self._scan_plan(monkeypatch, roll_adjust=value)
+        assert captured["roll_adjust"] == value
 
 
 class TestCreateJobRuntimeGate:

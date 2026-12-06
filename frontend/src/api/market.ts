@@ -136,6 +136,37 @@ export interface MarketInterval {
   minutes: number;
 }
 
+/** B-5：换月事件状态。NO_ROLL_DATA=事件文件缺失，NO_EVENT_DATA=该品种无事件，
+ *  ROLL_DATA_INVALID=事件文件损坏；三者均按空列表处理，不伪造事件。 */
+export type RollEventStatus =
+  | "OK"
+  | "NO_EVENT_DATA"
+  | "NO_ROLL_DATA"
+  | "ROLL_DATA_INVALID";
+
+/** B-5：`GET /api/market/roll-events?symbol=` 单条换月事件。
+ *  价格为后端 float 解析结果（缺失为 null）；只用于图表标记，不参与行情主链路。 */
+export interface RollEvent {
+  ts: string;
+  old_contract: string;
+  new_contract: string;
+  old_price: number | null;
+  new_price: number | null;
+  source?: string | null;
+  verified?: boolean | null;
+}
+
+export interface RollEventsResponse {
+  symbol: string;
+  /** 事件文件名（roll_events_validated.json / roll_events.json）；缺失为 null。 */
+  source?: string | null;
+  available: boolean;
+  status: RollEventStatus | string;
+  events: RollEvent[];
+  /** ROLL_DATA_INVALID 时的调试信息；页面不得直出。 */
+  message?: string | null;
+}
+
 export interface QuoteSnapshot {
   symbol: string;
   contract?: string | null;
@@ -224,4 +255,8 @@ export const marketApi = {
   /** F80-C1：登记/续租当前账号对该品种的 CTP 手动查看需求（后端 TTL 60s，前端 30s 续租）。 */
   manualView: (payload: { account_id: number; symbol: string }) =>
     req<ManualViewResult>("/ctp/manual-view", { method: "POST", body: payload }),
+  /** B-5：当前品种的换月事件（登录用户只读）。失败/无数据均返回空事件，
+   *  页面按 status 静默处理，不阻断行情主链路。 */
+  rollEvents: (symbol: string, signal?: AbortSignal) =>
+    req<RollEventsResponse>(`/roll-events?symbol=${encodeURIComponent(symbol)}`, { signal }),
 };

@@ -27,7 +27,6 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
-from ...common.errors import ValidationError
 from ...common.trading_calendar import trading_day_of
 from ...common.types import ZERO, Money, Price, Quantity
 from ..domain.model.instrument import SHFE_LIKE_EXCHANGES
@@ -43,7 +42,7 @@ from ..domain.roll_policy import (
     RollPolicy,
 )
 from .dtos import Bar
-from .roll import ROLL_VERDICT_MAX_LAG, RollEvent, RollVerdict
+from .roll import ROLL_VERDICT_MAX_LAG, RollEvent, RollVerdict, validate_roll_adjust
 from .roll_execution import (
     BarRollPriceAnchor,
     RollExecutionPlan,
@@ -131,9 +130,7 @@ class AdjustedBarSeries:
         roll_adjust: str,
         event_trading_day: Callable[[str, RollEvent], date],
     ) -> None:
-        if roll_adjust not in {"difference", "ratio", "none"}:
-            raise ValidationError("roll_adjust 必须是 difference/ratio/none")
-        self._roll_adjust = roll_adjust
+        self._roll_adjust = validate_roll_adjust(roll_adjust)
         self._timelines: dict[str, list[tuple[date, RollEvent]]] = {}
         self._cursor: dict[str, int] = {}
         self._gap: dict[str, Decimal] = {}

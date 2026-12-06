@@ -9,6 +9,7 @@ export type {
 } from "./api";
 export {
   BUILTIN_SCAN_PARAM_FIELDS,
+  DEFAULT_ROLL_ADJUST,
   MAX_SCAN_CANDIDATES,
   MAX_SCAN_GRID_PARAMS,
   MAX_SCAN_GRID_VALUES,
@@ -16,6 +17,7 @@ export {
   PENDING_STAT_FIELDS,
   PENDING_STATS_TITLE,
   PENDING_STATS_TOOLTIP,
+  ROLL_ADJUST_OPTIONS,
   SCAN_INTERVAL_OPTIONS,
   SLOW_EXECUTION_NOTICE,
   buildCandidatePreview,
@@ -25,11 +27,14 @@ export {
   intervalLabelFromMinutes,
   intervalMinutes,
   isSlowExecution,
+  normalizeRollAdjust,
   normalizeSignalIntervals,
   parseScanGridLenient,
   parseScanValues,
   pendingStatEntries,
   pendingStatRows,
+  rollAdjustLabel,
+  rollAdjustNotApplicableText,
   scanGridCombinationCount,
   slowExecutionNotice,
   validateScanGridValues,
@@ -42,6 +47,7 @@ export type {
   PendingStatEntry,
   PendingStatField,
   PendingStatRow,
+  RollAdjustOption,
   ScanGridRow,
   ScanPayloadInput,
 } from "./scan";

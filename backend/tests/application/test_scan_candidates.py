@@ -341,6 +341,66 @@ def test_builtin_multiperiod_scan_runs_real_engine() -> None:
     }
 
 
+def test_roll_adjust_defaults_to_ratio() -> None:
+    """B-5：扫描口径与回测任务一致，未传时默认 ratio。"""
+    assert _plan().roll_adjust == "ratio"
+
+
+@pytest.mark.parametrize("mode", ["difference", "ratio", "none"])
+def test_roll_adjust_accepted(mode: str) -> None:
+    assert _plan(roll_adjust=mode).roll_adjust == mode
+
+
+def test_invalid_roll_adjust_is_422() -> None:
+    with pytest.raises(ScanRequestError) as exc:
+        _plan(roll_adjust="backward")
+    assert exc.value.code == "SCAN_ROLL_ADJUST_INVALID"
+
+
+def test_roll_adjust_reaches_engine_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    """plan.roll_adjust 原样进入 BacktestConfig 与引擎，不被硬编码覆盖。"""
+    signal_bars = _make_bars(
+        "15m", datetime(2026, 1, 5, 9, 0), 60, Decimal("3400"), Decimal("2")
+    )
+    execution_bars = _make_bars(
+        "5m", datetime(2026, 1, 5, 9, 0), 180, Decimal("3400"), Decimal("0.6")
+    )
+    plan = normalize_scan(
+        _raw(
+            signal_intervals=["15m"],
+            execution_interval="5m",
+            params={"fast_window": 2, "slow_window": 5, "atr_window": 2},
+            grid={"fast_window": [2]},
+            roll_adjust="none",
+        )
+    )
+    data = ScanData(
+        signal_bars={("rb", 15): signal_bars},
+        execution_bars={"rb": execution_bars},
+        instruments={"rb": _instrument()},
+        roll_book=RollBook({}),
+    )
+    seen: dict[str, Any] = {}
+    original = scan_service.MultiPeriodBacktestEngine
+
+    class _SpyEngine(original):  # type: ignore[misc, valid-type]
+        def __init__(
+            self,
+            runtime: Any,
+            signal_bars: Any,
+            execution_bars: Any,
+            **kwargs: Any,
+        ) -> None:
+            seen["engine_roll_adjust"] = kwargs.get("roll_adjust")
+            seen["config_roll_adjust"] = runtime.config.roll_adjust
+            super().__init__(runtime, signal_bars, execution_bars, **kwargs)
+
+    monkeypatch.setattr(scan_service, "MultiPeriodBacktestEngine", _SpyEngine)
+    execution = scan_candidates(plan, data, legacy_cost_model())
+    assert seen == {"engine_roll_adjust": "none", "config_roll_adjust": "none"}
+    assert len(execution.results) == 1
+
+
 def test_uppercase_event_key_matches_lowercase_scan_symbol(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

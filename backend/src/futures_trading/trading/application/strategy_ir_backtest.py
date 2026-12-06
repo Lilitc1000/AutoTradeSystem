@@ -55,6 +55,11 @@ class IrBacktestConfig:
     lookahead_check: bool = True
     # 换月默认 auto（与实盘共用 RollPolicy）；显式传 none 可关闭注入。
     roll_mode: str = "auto"
+    # B-5：IR 指标目前直接吃主连真实价（无后复权序列），实际口径固定
+    # ``none``；``roll_adjust_requested`` 保留请求值，报告显式标记不支持，
+    # 不得静默把请求的 ratio/difference 当成已生效。
+    roll_adjust: str = "none"
+    roll_adjust_requested: str = "ratio"
 
 
 @dataclass
@@ -418,6 +423,16 @@ def build_ir_report(
             "event_count": len(result.events),
         },
         "roll_mode": config.roll_mode,
+        # B-5：IR 尚未接入指标后复权，契约里显式给出「实际口径/请求值/是否
+        # 生效」，避免前端把请求的 ratio 误当已应用。
+        "roll_adjust": config.roll_adjust,
+        "roll_adjust_requested": config.roll_adjust_requested,
+        "roll_adjust_applicable": config.roll_adjust_requested == config.roll_adjust,
+        "roll_adjust_reason": (
+            None
+            if config.roll_adjust_requested == config.roll_adjust
+            else "IR_ROLL_ADJUST_UNSUPPORTED"
+        ),
         "roll_count": roll_meta.count,
         "roll_executed_count": roll_meta.executed_count,
         "roll_applicable": roll_meta.applicable,

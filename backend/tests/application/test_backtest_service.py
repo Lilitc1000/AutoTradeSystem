@@ -15,7 +15,7 @@ from futures_trading.common.types import ZERO, Price, Quantity
 from futures_trading.trading.application import backtest_service
 from futures_trading.trading.application.backtest_service import BacktestJobSpec
 from futures_trading.trading.application.dtos import Bar
-from futures_trading.trading.application.roll import RollEvent
+from futures_trading.trading.application.roll import RollBook, RollEvent
 from futures_trading.trading.application.runner import BacktestReport
 from futures_trading.trading.application.strategy_runtime import (
     RollPositionResult,
@@ -89,6 +89,27 @@ class TestJobSpec:
         spec = BacktestJobSpec.from_dict({"symbols": ["NOT_A_SYMBOL"], "interval": "day"})
         with pytest.raises(ValidationError, match="无 day 历史数据"):
             spec.validate()
+
+    def test_roll_adjust_defaults_to_ratio(self) -> None:
+        # B-5：旧任务快照没有 roll_adjust 字段时仍按 ratio 运行。
+        spec = BacktestJobSpec.from_dict({"symbols": ["rb"], "interval": "day"})
+        assert spec.roll_adjust == "ratio"
+        assert spec.to_dict()["roll_adjust"] == "ratio"
+
+    @pytest.mark.parametrize("value", ["difference", "ratio", "none"])
+    def test_roll_adjust_accepts_three_modes_and_roundtrips(self, value: str) -> None:
+        spec = BacktestJobSpec.from_dict(
+            {"symbols": ["rb"], "interval": "day", "roll_adjust": value}
+        )
+        assert spec.roll_adjust == value
+        again = BacktestJobSpec.from_dict(spec.to_dict())
+        assert again.roll_adjust == value
+
+    def test_invalid_roll_adjust_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="roll_adjust"):
+            BacktestJobSpec.from_dict(
+                {"symbols": ["rb"], "interval": "day", "roll_adjust": "backward"}
+            )
 
 
 def _extend_calendar_to_2024(cache: Path) -> None:
@@ -209,6 +230,21 @@ class TestDateRange:
             backtest_service.load_inputs(spec)
 
 
+class TestClassicRollAdjust:
+    """B-5：经典（内置）路径把请求口径写入 BacktestConfig，不再固定默认。"""
+
+    def test_load_inputs_passes_roll_adjust(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        bars = [_bar(START), _bar(START + timedelta(days=1))]
+        monkeypatch.setattr(backtest_service, "load_bars", lambda *_: bars)
+        spec = BacktestJobSpec.from_dict(
+            {"symbols": ["rb"], "interval": "day", "roll_adjust": "difference"}
+        )
+        config, _loaded, _instruments = backtest_service.load_inputs(spec)
+        assert config.roll_adjust == "difference"
+
+
 class TestStrategyJobRollRange:
     """B6：区间回测只执行/统计区间内换月，无区间保持全历史。"""
 
@@ -300,6 +336,7 @@ class Demo(Strategy):
             "strategy_code": self.CODE,
             "signal_intervals": ["15m"],
             "execution_interval": "1m",
+            "roll_adjust": roll_adjust,
         }
         if start is not None:
             raw["start_date"] = start
@@ -362,6 +399,17 @@ class Demo(Strategy):
             (datetime(2025, 12, 20, 9, 30, tzinfo=UTC), "rb"),
             (datetime(2026, 1, 5, 9, 30, tzinfo=UTC), "rb"),
         ]
+
+    def test_code_report_and_engine_follow_requested_roll_adjust(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """B-5：CODE 作业不再硬编码 ratio；引擎调整口径与报告同步。"""
+        report, _seen = self._run(
+            tmp_path, monkeypatch, roll_adjust="difference"
+        )
+        assert report.config["roll_adjust"] == "difference"
+        # 只要引擎仍硬编码 ratio，这里会捕获到 ratio → 用例失败。
+        assert self.adjust_modes == ["difference"]
 
     def test_code_cost_report_sums_roll_order_fills(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
