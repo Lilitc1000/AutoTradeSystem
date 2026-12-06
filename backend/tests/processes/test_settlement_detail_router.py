@@ -28,7 +28,8 @@ from futures_trading.trading.application.settlement import SettlementPosition
 from futures_trading.trading.application.settlement_export import CSV_HEADERS
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
-from futures_trading.trading.router import trading as trading_module
+from futures_trading.trading.router import settlement_imports as imports_module
+from futures_trading.trading.router import settlements as settlements_module
 from futures_trading.trading.router import trading_shared
 
 pytestmark = pytest.mark.asyncio
@@ -207,7 +208,7 @@ async def test_owner_detail_whitelist_and_no_raw_leak(
     _wire(monkeypatch, db)
     settlement_id = await _import_ctp(db, "broker")
 
-    detail = await trading_module.get_settlement_detail(settlement_id, _user(OWNER_ID))
+    detail = await settlements_module.get_settlement_detail(settlement_id, _user(OWNER_ID))
 
     assert set(detail) == DETAIL_FIELDS
     assert {"raw_text", "raw_format", "raw_sha256", "raw_bytes"} & set(detail) == set()
@@ -237,18 +238,18 @@ async def test_permission_matrix_owner_other_admin_null(
     settlement_id = await _import_ctp(db, "broker")
     null_id = await _insert_legacy(db, account_id=None, positions=None)
 
-    admin_detail = await trading_module.get_settlement_detail(settlement_id, _admin())
+    admin_detail = await settlements_module.get_settlement_detail(settlement_id, _admin())
     assert admin_detail["id"] == settlement_id
-    owner_detail = await trading_module.get_settlement_detail(
+    owner_detail = await settlements_module.get_settlement_detail(
         settlement_id, _user(OWNER_ID)
     )
     assert owner_detail["id"] == settlement_id
 
     checks = (
-        lambda: trading_module.get_settlement_detail(settlement_id, _user(OTHER_ID)),
-        lambda: trading_module.get_settlement_detail(null_id, _user(OWNER_ID)),
-        lambda: trading_module.get_settlement_detail(99999999, _admin()),
-        lambda: trading_module.export_settlement_csv(settlement_id, _user(OTHER_ID)),
+        lambda: settlements_module.get_settlement_detail(settlement_id, _user(OTHER_ID)),
+        lambda: settlements_module.get_settlement_detail(null_id, _user(OWNER_ID)),
+        lambda: settlements_module.get_settlement_detail(99999999, _admin()),
+        lambda: settlements_module.export_settlement_csv(settlement_id, _user(OTHER_ID)),
     )
     for check in checks:
         with pytest.raises(HTTPException) as exc:
@@ -257,7 +258,7 @@ async def test_permission_matrix_owner_other_admin_null(
         assert exc.value.detail["code"] == "SETTLEMENT_NOT_FOUND"
 
     # NULL 归属历史行仅 admin 可见（与列表 aggregate 口径一致）。
-    null_detail = await trading_module.get_settlement_detail(null_id, _admin())
+    null_detail = await settlements_module.get_settlement_detail(null_id, _admin())
     assert null_detail["account_id"] is None
     assert null_detail["sections_status"] == "legacy_missing"
 
@@ -271,8 +272,8 @@ async def test_snapshot_superseded_returns_404_for_detail_and_export(
     await _import_ctp(db, "broker")
 
     checks = (
-        lambda: trading_module.get_settlement_detail(snapshot_id, _user(OWNER_ID)),
-        lambda: trading_module.export_settlement_csv(snapshot_id, _admin()),
+        lambda: settlements_module.get_settlement_detail(snapshot_id, _user(OWNER_ID)),
+        lambda: settlements_module.export_settlement_csv(snapshot_id, _admin()),
     )
     for check in checks:
         with pytest.raises(HTTPException) as exc:
@@ -288,14 +289,14 @@ async def test_snapshot_without_formal_is_visible_and_exportable(
     _wire(monkeypatch, db)
     snapshot_id = await _import_snapshot(db, f"ctp:{ACCOUNT_ID}")
 
-    detail = await trading_module.get_settlement_detail(
+    detail = await settlements_module.get_settlement_detail(
         snapshot_id, _user(OWNER_ID)
     )
     assert detail["source_kind"] == "snapshot"
     assert detail["sections_status"] == "snapshot_only"
     assert detail["exportable"] is True
 
-    response = await trading_module.export_settlement_csv(
+    response = await settlements_module.export_settlement_csv(
         snapshot_id, _user(OWNER_ID)
     )
     rows = _csv_rows(response.body)
@@ -322,14 +323,14 @@ async def test_form_naive_date_hides_same_cst_day_snapshot(
     )
     snapshot_id = await _import_snapshot(db, f"ctp:{ACCOUNT_ID}")
 
-    listing = await trading_module.list_settlements(
+    listing = await settlements_module.list_settlements(
         _admin(), account_id=ACCOUNT_ID, limit=50
     )
     assert [row["source"] for row in listing["settlements"]] == ["broker"]
 
     for check in (
-        lambda: trading_module.get_settlement_detail(snapshot_id, _user(OWNER_ID)),
-        lambda: trading_module.export_settlement_csv(snapshot_id, _admin()),
+        lambda: settlements_module.get_settlement_detail(snapshot_id, _user(OWNER_ID)),
+        lambda: settlements_module.export_settlement_csv(snapshot_id, _admin()),
     ):
         with pytest.raises(HTTPException) as exc:
             await check()
@@ -343,14 +344,14 @@ async def test_json_import_without_funds_or_positions_returns_422(
     """JSON 归一化导入“无资金且无持仓”必须 422 且不落结算行（INV-S2-06）。"""
     await _seed(db)
     _wire(monkeypatch, db)
-    payload = trading_module.SettlementImportIn(
+    payload = imports_module.SettlementImportIn(
         date=datetime(2026, 11, 3),
         source="broker",
         account_id=ACCOUNT_ID,
     )
 
     with pytest.raises(HTTPException) as exc:
-        await trading_module.import_settlement_file(payload, _admin())
+        await imports_module.import_settlement_file(payload, _admin())
     assert exc.value.status_code == 422
     assert exc.value.detail["code"] == "SETTLEMENT_FORMAT_UNRECOGNIZED"
 
@@ -381,14 +382,14 @@ async def test_legacy_utc_midnight_formal_hides_new_cst_snapshot(
         )
     snapshot_id = await _import_snapshot(db, f"ctp:{ACCOUNT_ID}")
 
-    listing = await trading_module.list_settlements(
+    listing = await settlements_module.list_settlements(
         _admin(), account_id=ACCOUNT_ID, limit=50
     )
     assert [row["source"] for row in listing["settlements"]] == ["broker"]
 
     for check in (
-        lambda: trading_module.get_settlement_detail(snapshot_id, _user(OWNER_ID)),
-        lambda: trading_module.export_settlement_csv(snapshot_id, _admin()),
+        lambda: settlements_module.get_settlement_detail(snapshot_id, _user(OWNER_ID)),
+        lambda: settlements_module.export_settlement_csv(snapshot_id, _admin()),
     ):
         with pytest.raises(HTTPException) as exc:
             await check()
@@ -413,7 +414,7 @@ async def test_legacy_row_legacy_missing_derives_positions(
         ],
     )
 
-    detail = await trading_module.get_settlement_detail(
+    detail = await settlements_module.get_settlement_detail(
         settlement_id, _user(OWNER_ID)
     )
     assert detail["sections_status"] == "legacy_missing"
@@ -424,7 +425,7 @@ async def test_legacy_row_legacy_missing_derives_positions(
     assert sections["positions"]["derived_from"] == "settlement_positions"
     assert sections["trades"]["status"] == "absent"
 
-    response = await trading_module.export_settlement_csv(
+    response = await settlements_module.export_settlement_csv(
         settlement_id, _user(OWNER_ID)
     )
     rows = _csv_rows(response.body)
@@ -439,7 +440,7 @@ async def test_legacy_row_without_positions_export_is_422(
     _wire(monkeypatch, db)
     settlement_id = await _insert_legacy(db, positions=None)
 
-    detail = await trading_module.get_settlement_detail(
+    detail = await settlements_module.get_settlement_detail(
         settlement_id, _user(OWNER_ID)
     )
     assert detail["sections"] is None
@@ -447,7 +448,7 @@ async def test_legacy_row_without_positions_export_is_422(
     assert detail["exportable"] is False
 
     with pytest.raises(HTTPException) as exc:
-        await trading_module.export_settlement_csv(settlement_id, _user(OWNER_ID))
+        await settlements_module.export_settlement_csv(settlement_id, _user(OWNER_ID))
     assert exc.value.status_code == 422
     assert exc.value.detail["code"] == "SETTLEMENT_EXPORT_EMPTY"
 
@@ -459,7 +460,7 @@ async def test_export_headers_bom_and_audit_without_content(
     _wire(monkeypatch, db)
     settlement_id = await _import_ctp(db, "broker")
 
-    response = await trading_module.export_settlement_csv(settlement_id, _admin())
+    response = await settlements_module.export_settlement_csv(settlement_id, _admin())
 
     assert isinstance(response, FastAPIResponse)
     assert response.body.startswith(b"\xef\xbb\xbf")
@@ -503,9 +504,9 @@ async def test_export_build_failure_returns_no_partial_and_no_audit(
     def _boom(_sections: object) -> tuple[bytes, int]:
         raise RuntimeError("csv builder failed")
 
-    monkeypatch.setattr(trading_module, "build_settlement_csv", _boom)
+    monkeypatch.setattr(settlements_module, "build_settlement_csv", _boom)
     with pytest.raises(RuntimeError, match="csv builder failed"):
-        await trading_module.export_settlement_csv(settlement_id, _admin())
+        await settlements_module.export_settlement_csv(settlement_id, _admin())
 
     async with db.session() as session:
         audits = (
@@ -536,7 +537,7 @@ async def test_detail_requires_document_absence_to_be_explicit(
     )
     settlement_id = await _settlement_id(db, ACCOUNT_ID, "broker-json")
 
-    detail = await trading_module.get_settlement_detail(
+    detail = await settlements_module.get_settlement_detail(
         settlement_id, _user(OWNER_ID)
     )
     assert detail["sections_status"] == "raw_missing"

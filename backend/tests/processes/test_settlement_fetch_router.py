@@ -31,7 +31,7 @@ from futures_trading.trading.application import settlement_fetch as jobs
 from futures_trading.trading.application import strategy_service
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
-from futures_trading.trading.router import trading as trading_module
+from futures_trading.trading.router import settlement_observability as observability_module
 from futures_trading.trading.router import trading_shared
 
 pytestmark = pytest.mark.asyncio
@@ -136,14 +136,14 @@ async def _job_status(db: Database, job_id: int) -> models.SettlementFetchJob | 
 async def test_summary_requires_admin(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     _wire(monkeypatch, db)
     with pytest.raises(HTTPException) as exc:
-        await trading_module.settlement_fetch_summary(_user())
+        await observability_module.settlement_fetch_summary(_user())
     assert exc.value.status_code == 403
 
 
 async def test_jobs_requires_admin(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     _wire(monkeypatch, db)
     with pytest.raises(HTTPException) as exc:
-        await trading_module.settlement_fetch_jobs_list(_user())
+        await observability_module.settlement_fetch_jobs_list(_user())
     assert exc.value.status_code == 403
 
 
@@ -206,8 +206,8 @@ async def test_summary_counts_success_rate_and_heartbeat(
     async def _fake_heartbeat() -> dict[str, Any]:
         return heartbeat
 
-    monkeypatch.setattr(trading_module, "_settlement_fetcher_heartbeat", _fake_heartbeat)
-    response = await trading_module.settlement_fetch_summary(_admin())
+    monkeypatch.setattr(observability_module, "_settlement_fetcher_heartbeat", _fake_heartbeat)
+    response = await observability_module.settlement_fetch_summary(_admin())
     assert response["fetcher_heartbeat"] == heartbeat
     assert response["success_rate"] == round(1 / 3, 4)
 
@@ -230,11 +230,11 @@ async def test_summary_heartbeat_degrades_when_redis_unavailable(
             return None
 
     monkeypatch.setattr(
-        trading_module.redis,
+        observability_module.redis,
         "from_url",
         lambda *_args, **_kwargs: _Broken(),
     )
-    heartbeat = await trading_module._settlement_fetcher_heartbeat()
+    heartbeat = await observability_module._settlement_fetcher_heartbeat()
     assert heartbeat["alive"] is False
     assert heartbeat["error"] == "redis_unavailable"
 
@@ -258,9 +258,9 @@ async def test_jobs_pagination_status_filter_and_whitelist(
         last_error_code="PARSE_FAILED",
         last_error_msg="0123456789ABCDEF",
     )
-    monkeypatch.setattr(trading_module, "_SETTLEMENT_FETCH_ERROR_MSG_LIMIT", 10)
+    monkeypatch.setattr(observability_module, "_SETTLEMENT_FETCH_ERROR_MSG_LIMIT", 10)
 
-    first = await trading_module.settlement_fetch_jobs_list(
+    first = await observability_module.settlement_fetch_jobs_list(
         _admin(), status=None, page=1, limit=2
     )
     assert first["total"] == 4
@@ -268,16 +268,16 @@ async def test_jobs_pagination_status_filter_and_whitelist(
     assert first["limit"] == 2
     assert len(first["jobs"]) == 2
 
-    second = await trading_module.settlement_fetch_jobs_list(
+    second = await observability_module.settlement_fetch_jobs_list(
         _admin(), status=None, page=2, limit=2
     )
     assert len(second["jobs"]) == 2
-    assert await trading_module.settlement_fetch_jobs_list(
+    assert await observability_module.settlement_fetch_jobs_list(
         _admin(), status=None, page=3, limit=2
     ) == {"jobs": [], "total": 4, "page": 3, "limit": 2, "status": None}
 
     # 小写 status 规范化为大写后过滤。
-    pending = await trading_module.settlement_fetch_jobs_list(
+    pending = await observability_module.settlement_fetch_jobs_list(
         _admin(), status="pending", page=1, limit=10
     )
     assert pending["total"] == 3
@@ -285,13 +285,13 @@ async def test_jobs_pagination_status_filter_and_whitelist(
     assert pending["status"] == "PENDING"
 
     with pytest.raises(HTTPException) as exc:
-        await trading_module.settlement_fetch_jobs_list(
+        await observability_module.settlement_fetch_jobs_list(
             _admin(), status="bogus", page=1, limit=10
         )
     assert exc.value.status_code == 422
 
     item = pending["jobs"][0]
-    assert set(item) == set(trading_module._SETTLEMENT_FETCH_JOB_FIELDS)
+    assert set(item) == set(observability_module._SETTLEMENT_FETCH_JOB_FIELDS)
     for forbidden in (
         "raw_text",
         "raw_sha256",
@@ -305,7 +305,7 @@ async def test_jobs_pagination_status_filter_and_whitelist(
     ):
         assert forbidden not in item
 
-    exhausted = await trading_module.settlement_fetch_jobs_list(
+    exhausted = await observability_module.settlement_fetch_jobs_list(
         _admin(), status="exhausted", page=1, limit=10
     )
     error_item = exhausted["jobs"][0]

@@ -8,13 +8,15 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy import select
 
+from futures_trading.processes.api_dashboard import app
 from futures_trading.trading.application import equity_curve as equity_module
 from futures_trading.trading.application import settlement as settlement_module
 from futures_trading.trading.application import strategy_service
 from futures_trading.trading.application.settlement_sections import MAX_RAW_LINES
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
-from futures_trading.trading.router import trading as trading_module
+from futures_trading.trading.router import settlement_imports as imports_module
+from futures_trading.trading.router import settlements as settlements_module
 from futures_trading.trading.router import trading_shared
 
 pytestmark = pytest.mark.asyncio
@@ -81,8 +83,8 @@ class TestImportAuto:
     ) -> None:
         await _seed_accounts(db)
         _wire(monkeypatch, db)
-        result = await trading_module.import_settlement_auto_api(
-            trading_module.SettlementAutoIn(text=CTP_TEXT, account_id=92001),
+        result = await imports_module.import_settlement_auto_api(
+            imports_module.SettlementAutoIn(text=CTP_TEXT, account_id=92001),
             _admin(),
         )
         assert result["format"] == "ctp"
@@ -94,8 +96,8 @@ class TestImportAuto:
     ) -> None:
         await _seed_accounts(db)
         _wire(monkeypatch, db)
-        result = await trading_module.import_settlement_auto_api(
-            trading_module.SettlementAutoIn(text=CSV_TEXT, account_id=92001),
+        result = await imports_module.import_settlement_auto_api(
+            imports_module.SettlementAutoIn(text=CSV_TEXT, account_id=92001),
             _admin(),
         )
         assert result["format"] == "csv"
@@ -108,14 +110,14 @@ class TestImportAuto:
         """F-31：CSV 权益列必须传入 import，而不是固定为缺失。"""
         await _seed_accounts(db)
         _wire(monkeypatch, db)
-        auto = await trading_module.import_settlement_auto_api(
-            trading_module.SettlementAutoIn(text=CSV_WITH_EQUITY, account_id=92001),
+        auto = await imports_module.import_settlement_auto_api(
+            imports_module.SettlementAutoIn(text=CSV_WITH_EQUITY, account_id=92001),
             _admin(),
         )
         assert auto["results"][0]["equity"] == "1000000.00"
 
-        direct = await trading_module.import_settlement_csv(
-            trading_module.SettlementCsvIn(text=CSV_WITH_EQUITY, account_id=92001),
+        direct = await imports_module.import_settlement_csv(
+            imports_module.SettlementCsvIn(text=CSV_WITH_EQUITY, account_id=92001),
             _admin(),
         )
         assert direct["results"][0]["equity"] == "1000000.00"
@@ -137,16 +139,16 @@ class TestImportAuto:
         await _seed_accounts(db)
         _wire(monkeypatch, db)
         with pytest.raises(HTTPException) as exc:
-            await trading_module.import_settlement_auto_api(
-                trading_module.SettlementAutoIn(text="随便一段不认识的文本", account_id=92001),
+            await imports_module.import_settlement_auto_api(
+                imports_module.SettlementAutoIn(text="随便一段不认识的文本", account_id=92001),
                 _admin(),
             )
         assert exc.value.status_code == 422
         assert exc.value.detail["code"] == "SETTLEMENT_FORMAT_UNRECOGNIZED"
 
         with pytest.raises(HTTPException) as empty:
-            await trading_module.import_settlement_auto_api(
-                trading_module.SettlementAutoIn(text="   ", account_id=92001),
+            await imports_module.import_settlement_auto_api(
+                imports_module.SettlementAutoIn(text="   ", account_id=92001),
                 _admin(),
             )
         assert empty.value.detail["code"] == "SETTLEMENT_EMPTY"
@@ -157,15 +159,15 @@ class TestImportAuto:
         await _seed_accounts(db)
         _wire(monkeypatch, db)
         with pytest.raises(HTTPException) as forbidden:
-            await trading_module.import_settlement_auto_api(
-                trading_module.SettlementAutoIn(text=CTP_TEXT, account_id=92001),
+            await imports_module.import_settlement_auto_api(
+                imports_module.SettlementAutoIn(text=CTP_TEXT, account_id=92001),
                 _user(9202),
             )
         assert forbidden.value.status_code == 403
 
         with pytest.raises(HTTPException) as missing:
-            await trading_module.import_settlement_auto_api(
-                trading_module.SettlementAutoIn(text=CTP_TEXT, account_id=999999),
+            await imports_module.import_settlement_auto_api(
+                imports_module.SettlementAutoIn(text=CTP_TEXT, account_id=999999),
                 _admin(),
             )
         assert missing.value.status_code == 404
@@ -178,8 +180,8 @@ class TestImportAuto:
         await _seed_accounts(db)
         _wire(monkeypatch, db)
         with pytest.raises(HTTPException) as exc:
-            await trading_module.import_settlement_auto_api(
-                trading_module.SettlementAutoIn(
+            await imports_module.import_settlement_auto_api(
+                imports_module.SettlementAutoIn(
                     text="x\n" * (MAX_RAW_LINES + 1), account_id=92001
                 ),
                 _admin(),
@@ -207,13 +209,13 @@ class TestEquityCurve:
     ) -> None:
         await _seed_accounts(db)
         _wire(monkeypatch, db)
-        result = await trading_module.settlement_equity_curve(_user(9202), account_id=92002)
+        result = await settlements_module.settlement_equity_curve(_user(9202), account_id=92002)
         assert result["account_id"] == 92002
         assert result["points"] == []
         assert result["metrics_source"] == "settlements"
 
         with pytest.raises(HTTPException) as exc:
-            await trading_module.settlement_equity_curve(_user(9202), account_id=92001)
+            await settlements_module.settlement_equity_curve(_user(9202), account_id=92001)
         assert exc.value.status_code == 404
 
     async def test_admin_can_read_any_account(
@@ -221,7 +223,7 @@ class TestEquityCurve:
     ) -> None:
         await _seed_accounts(db)
         _wire(monkeypatch, db)
-        result = await trading_module.settlement_equity_curve(_admin(), account_id=92002)
+        result = await settlements_module.settlement_equity_curve(_admin(), account_id=92002)
         assert result["account_id"] == 92002
 
     async def test_date_validation(
@@ -230,14 +232,14 @@ class TestEquityCurve:
         await _seed_accounts(db)
         _wire(monkeypatch, db)
         with pytest.raises(HTTPException) as invalid:
-            await trading_module.settlement_equity_curve(
+            await settlements_module.settlement_equity_curve(
                 _admin(), account_id=92001, start="2026/11/01"
             )
         assert invalid.value.status_code == 422
         assert invalid.value.detail["code"] == "SETTLEMENT_DATE_INVALID"
 
         with pytest.raises(HTTPException) as reversed_range:
-            await trading_module.settlement_equity_curve(
+            await settlements_module.settlement_equity_curve(
                 _admin(), account_id=92001, start="2026-11-10", end="2026-11-01"
             )
         assert reversed_range.value.status_code == 422
@@ -250,8 +252,10 @@ async def test_detail_route_does_not_shadow_equity_curve() -> None:
     FastAPI 的普通路径段正则均为 ``[^/]+``，注册顺序是唯一保护；这里按
     Starlette 顺序匹配语义断言 ``equity-curve`` 命中权益曲线路由。
     """
-    routes = list(trading_module.router.routes)
-    paths = [getattr(route, "path", "") for route in routes]
+    # FastAPI 0.165 的 include_router 延迟展开，app/router.routes 顶层只有
+    # ``_IncludedRouter`` 包装；用 OpenAPI 的 paths 顺序断言真实注册顺序，
+    # 再用子 router 的相对路径路由断言正则匹配语义（G-01-E1-B）。
+    paths = list(app.openapi()["paths"])
     equity_index = paths.index("/api/trading/settlements/equity-curve")
     detail_index = paths.index("/api/trading/settlements/{settlement_id}")
     export_index = paths.index(
@@ -259,11 +263,11 @@ async def test_detail_route_does_not_shadow_equity_curve() -> None:
     )
     assert equity_index < detail_index < export_index
 
-    target = "/api/trading/settlements/equity-curve"
+    target = "/settlements/equity-curve"
     matched = next(
         route
-        for route in routes
+        for route in settlements_module.router.routes
         if getattr(route, "path_regex", None) is not None
         and route.path_regex.match(target)
     )
-    assert matched.path == "/api/trading/settlements/equity-curve"
+    assert matched.path == "/settlements/equity-curve"

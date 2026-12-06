@@ -20,6 +20,8 @@ from futures_trading.trading.application import account_service as account_servi
 from futures_trading.trading.application.projections import trading_day_start
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
+from futures_trading.trading.router import settlement_imports as imports_module
+from futures_trading.trading.router import settlements as settlements_module
 from futures_trading.trading.router import stream as stream_module
 from futures_trading.trading.router import trading as trading_module
 from futures_trading.trading.router import trading_shared
@@ -34,29 +36,29 @@ def _admin() -> models.WebUser:
 async def test_business_date_preserves_naive_utc_and_aware_cst() -> None:
     """DB 时间戳取 CST 自然日：naive 按 UTC 兼容历史，aware 按实际时区。"""
     # naive 视为 UTC：UTC 11-02 16:00 = CST 11-03 00:00，不能按 CST naive 取成 11-02。
-    assert trading_module._business_date(datetime(2026, 11, 2, 16, 0)) == date(2026, 11, 3)
+    assert settlements_module._business_date(datetime(2026, 11, 2, 16, 0)) == date(2026, 11, 3)
     cst = ZoneInfo("Asia/Shanghai")
-    assert trading_module._business_date(datetime(2026, 11, 3, 0, 30, tzinfo=cst)) == date(
+    assert settlements_module._business_date(datetime(2026, 11, 3, 0, 30, tzinfo=cst)) == date(
         2026, 11, 3
     )
     # UTC 15:59:59 仍是 CST 11-03，16:00 已跨到 CST 11-04。
-    assert trading_module._business_date(
+    assert settlements_module._business_date(
         datetime(2026, 11, 3, 15, 59, 59, tzinfo=UTC)
     ) == date(2026, 11, 3)
-    assert trading_module._business_date(datetime(2026, 11, 3, 16, 0, tzinfo=UTC)) == date(
+    assert settlements_module._business_date(datetime(2026, 11, 3, 16, 0, tzinfo=UTC)) == date(
         2026, 11, 4
     )
 
 
 async def test_settlement_csv_day_uses_cst_display_without_plus_eight() -> None:
     """CSV 文件名按 CST 展示：naive 兼容历史 UTC，aware 按实际时区，不手算 +8。"""
-    assert trading_module._settlement_csv_day(datetime(2026, 11, 2, 16, 0)) == "20261103"
+    assert settlements_module._settlement_csv_day(datetime(2026, 11, 2, 16, 0)) == "20261103"
     assert (
-        trading_module._settlement_csv_day(datetime(2026, 11, 3, 15, 59, 59, tzinfo=UTC))
+        settlements_module._settlement_csv_day(datetime(2026, 11, 3, 15, 59, 59, tzinfo=UTC))
         == "20261103"
     )
     assert (
-        trading_module._settlement_csv_day(datetime(2026, 11, 3, 16, 0, tzinfo=UTC))
+        settlements_module._settlement_csv_day(datetime(2026, 11, 3, 16, 0, tzinfo=UTC))
         == "20261104"
     )
 
@@ -849,7 +851,7 @@ class TestAccountIsolation:
         assert summary_a["equity"] == "111111"
         assert summary_a["pnl_account_id"] == 201
 
-        settlements_a = await trading_module.list_settlements(
+        settlements_a = await settlements_module.list_settlements(
             user_a, account_id=201, limit=50
         )
         assert [item["account_id"] for item in settlements_a["settlements"]] == [201]
@@ -1506,7 +1508,7 @@ class TestSettlementAggregateScope:
             id=9101, username="settle-user-9101", password_hash="x", role="user"
         )
 
-        result = await trading_module.list_settlements(
+        result = await settlements_module.list_settlements(
             user_a, aggregate=True, limit=50
         )
 
@@ -1534,13 +1536,13 @@ class TestSettlementAggregateScope:
         )
 
         with pytest.raises(HTTPException) as exc:
-            await trading_module.list_settlements(
+            await settlements_module.list_settlements(
                 user_a, aggregate=True, account_id=910, limit=50
             )
         assert exc.value.status_code == 422
 
         with pytest.raises(HTTPException) as exc:
-            await trading_module.list_settlements(
+            await settlements_module.list_settlements(
                 user_a, aggregate=True, owner_id=9102, limit=50
             )
         assert exc.value.status_code == 403
@@ -1551,7 +1553,7 @@ class TestSettlementAggregateScope:
         await self._seed(trading_db)
         monkeypatch.setattr(trading_shared, "database", trading_db)
 
-        result = await trading_module.list_settlements(
+        result = await settlements_module.list_settlements(
             _admin(), aggregate=True, limit=50
         )
         assert result["scope"] == "aggregate"
@@ -1569,7 +1571,7 @@ class TestSettlementAggregateScope:
         monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
 
-        result = await trading_module.list_settlements(
+        result = await settlements_module.list_settlements(
             _admin(), owner_id=9102, limit=50
         )
         assert [row["source"] for row in result["settlements"]] == ["ctp:912"]
@@ -1690,7 +1692,7 @@ class TestSettlementListFilters:
         await self._seed(trading_db)
         monkeypatch.setattr(trading_shared, "database", trading_db)
 
-        result = await trading_module.list_settlements(
+        result = await settlements_module.list_settlements(
             _admin(), account_id=920, limit=50
         )
         # 11-02 只保留正式单；同日快照被隐藏（11-01/11-03 无正式单仍可见）。
@@ -1718,7 +1720,7 @@ class TestSettlementListFilters:
         await self._seed(trading_db)
         monkeypatch.setattr(trading_shared, "database", trading_db)
 
-        result = await trading_module.list_settlements(
+        result = await settlements_module.list_settlements(
             _admin(), account_id=921, limit=50
         )
         sources = {row["source"] for row in result["settlements"]}
@@ -1731,7 +1733,7 @@ class TestSettlementListFilters:
         await self._seed(trading_db)
         monkeypatch.setattr(trading_shared, "database", trading_db)
 
-        first = await trading_module.list_settlements(
+        first = await settlements_module.list_settlements(
             _admin(), account_id=920, page=1, limit=2
         )
         assert first["total"] == 3
@@ -1739,7 +1741,7 @@ class TestSettlementListFilters:
         assert first["limit"] == 2
         assert [row["source"] for row in first["settlements"]] == ["ctp:920", "simnow"]
 
-        second = await trading_module.list_settlements(
+        second = await settlements_module.list_settlements(
             _admin(), account_id=920, page=2, limit=2
         )
         assert second["total"] == 3
@@ -1751,7 +1753,7 @@ class TestSettlementListFilters:
         await self._seed(trading_db)
         monkeypatch.setattr(trading_shared, "database", trading_db)
 
-        single = await trading_module.list_settlements(
+        single = await settlements_module.list_settlements(
             _admin(),
             account_id=921,
             start_date=date(2026, 11, 2),
@@ -1760,7 +1762,7 @@ class TestSettlementListFilters:
         assert [row["source"] for row in single["settlements"]] == ["ctp:921"]
         assert single["total"] == 1
 
-        open_end = await trading_module.list_settlements(
+        open_end = await settlements_module.list_settlements(
             _admin(), account_id=921, start_date=date(2026, 11, 3)
         )
         assert [row["source"] for row in open_end["settlements"]] == ["broker"]
@@ -1774,7 +1776,7 @@ class TestSettlementListFilters:
         monkeypatch.setattr(trading_shared, "database", trading_db)
 
         with pytest.raises(HTTPException) as exc:
-            await trading_module.list_settlements(
+            await settlements_module.list_settlements(
                 _admin(),
                 account_id=920,
                 start_date=date(2026, 11, 3),
@@ -1793,7 +1795,7 @@ class TestSettlementListFilters:
             id=9201, username="settle-owner-9201", password_hash="x", role="user"
         )
 
-        result = await trading_module.list_settlements(
+        result = await settlements_module.list_settlements(
             user, aggregate=True, page=1, limit=50
         )
         assert result["aggregate"] is True
@@ -1812,11 +1814,11 @@ class TestSettlementImportContract:
         from pydantic import ValidationError
 
         with pytest.raises(ValidationError):
-            trading_module.SettlementImportIn(date=datetime.now(UTC), source="manual")
+            imports_module.SettlementImportIn(date=datetime.now(UTC), source="manual")
         with pytest.raises(ValidationError):
-            trading_module.SettlementCtpIn(text="anything")
+            imports_module.SettlementCtpIn(text="anything")
         with pytest.raises(ValidationError):
-            trading_module.SettlementCsvIn(text="contract,direction\nrb2701,LONG\n")
+            imports_module.SettlementCsvIn(text="contract,direction\nrb2701,LONG\n")
 
     async def test_legacy_null_settlement_only_visible_in_unscoped_read(
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
@@ -1851,9 +1853,9 @@ class TestSettlementImportContract:
                 )
             )
         monkeypatch.setattr(trading_shared, "database", trading_db)
-        scoped = await trading_module.list_settlements(_admin(), account_id=701, limit=50)
+        scoped = await settlements_module.list_settlements(_admin(), account_id=701, limit=50)
         assert [row["source"] for row in scoped["settlements"]] == ["ctp:701"]
-        unscoped = await trading_module.list_settlements(
+        unscoped = await settlements_module.list_settlements(
             _admin(), account_id=None, aggregate=True, limit=50
         )
         assert {row["source"] for row in unscoped["settlements"]} == {
