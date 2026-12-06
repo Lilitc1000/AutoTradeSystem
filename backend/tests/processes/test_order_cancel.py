@@ -20,6 +20,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from futures_trading.processes import trade_gateway as tg_module
+from futures_trading.processes.api_dashboard import app
 from futures_trading.processes.trade_gateway import (
     CANCEL_CHANNEL,
     STATUS_CHANNEL,
@@ -263,7 +264,9 @@ async def test_cancel_enqueues_outbox_and_writes_request_audit(
 
 
 async def test_cancel_route_returns_202() -> None:
-    paths = {getattr(route, "path", "") for route in trading_module.router.routes}
+    # FastAPI 0.165 的 include_router 延迟展开，父 router 顶层只有
+    # ``_IncludedRouter`` 包装；跨子路由的注册断言走 OpenAPI（G-01-E1-C）。
+    paths = set(app.openapi()["paths"])
     # 撤单接口新增不得挤掉既有查询路由（曾因装饰器被替换误删 /trades）。
     assert "/api/trading/trades" in paths
     routes = [

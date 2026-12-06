@@ -23,6 +23,7 @@ from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import settlement_imports as imports_module
 from futures_trading.trading.router import settlements as settlements_module
 from futures_trading.trading.router import stream as stream_module
+from futures_trading.trading.router import trades as trades_module
 from futures_trading.trading.router import trading as trading_module
 from futures_trading.trading.router import trading_shared
 
@@ -843,7 +844,7 @@ class TestAccountIsolation:
         )
         assert [item["order_id"] for item in orders_a["orders"]] == ["iso-o-201"]
 
-        trades_a = await trading_module.list_trades(user_a, account_id=201, limit=100)
+        trades_a = await trades_module.list_trades(user_a, account_id=201, limit=100)
         assert [item["trade_id"] for item in trades_a["trades"]] == ["iso-t-201"]
         assert all(item["account_id"] == 201 for item in trades_a["trades"])
 
@@ -1397,8 +1398,8 @@ class TestTradeAccountAttribution:
         monkeypatch.setattr(trading_module, "_broker_position_snapshot", _no_broker)
         monkeypatch.setattr(trading_module, "_broker_account_snapshot", _no_broker_account)
 
-        trades_a = await trading_module.list_trades(_admin(), account_id=601, limit=100)
-        trades_b = await trading_module.list_trades(_admin(), account_id=602, limit=100)
+        trades_a = await trades_module.list_trades(_admin(), account_id=601, limit=100)
+        trades_b = await trades_module.list_trades(_admin(), account_id=602, limit=100)
         assert [item["trade_id"] for item in trades_a["trades"]] == []
         assert [item["trade_id"] for item in trades_b["trades"]] == ["attr-t-1"]
 
@@ -2100,7 +2101,7 @@ class TestTradeDetail:
         user_a = models.WebUser(
             id=111, username="detail-111", password_hash="x", role="user"
         )
-        detail = await trading_module.get_trade_detail(ids["close"], user_a)
+        detail = await trades_module.get_trade_detail(ids["close"], user_a)
         assert detail["id"] == ids["close"]
         assert detail["account_id"] == 311
         assert detail["order_id"] == "d-close"
@@ -2134,7 +2135,7 @@ class TestTradeDetail:
         user_a = models.WebUser(
             id=111, username="detail-111", password_hash="x", role="user"
         )
-        detail = await trading_module.get_trade_detail(ids["open"], user_a)
+        detail = await trades_module.get_trade_detail(ids["open"], user_a)
         assert detail["pnl"] is None
         assert detail["pnl_source"] == "not_applicable"
         assert "pnl" not in detail["unknown_fields"]
@@ -2148,7 +2149,7 @@ class TestTradeDetail:
         user_a = models.WebUser(
             id=111, username="detail-111", password_hash="x", role="user"
         )
-        detail = await trading_module.get_trade_detail(ids["bare"], user_a)
+        detail = await trades_module.get_trade_detail(ids["bare"], user_a)
         assert detail["trade_id"] is None
         assert detail["trade_date"] is None
         assert {"trade_id", "trade_date", "commission"} <= set(detail["unknown_fields"])
@@ -2165,7 +2166,7 @@ class TestTradeDetail:
             id=111, username="detail-111", password_hash="x", role="user"
         )
         with pytest.raises(HTTPException) as exc:
-            await trading_module.get_trade_detail(ids["other"], user_a)
+            await trades_module.get_trade_detail(ids["other"], user_a)
         assert exc.value.status_code == 404
         assert exc.value.detail["code"] == "TRADE_NOT_FOUND"
 
@@ -2176,7 +2177,7 @@ class TestTradeDetail:
 
         monkeypatch.setattr(trading_shared, "database", trading_db)
         with pytest.raises(HTTPException) as exc:
-            await trading_module.get_trade_detail(999999, _admin())
+            await trades_module.get_trade_detail(999999, _admin())
         assert exc.value.status_code == 404
 
     async def test_admin_can_read_other_users_trade(
@@ -2184,7 +2185,7 @@ class TestTradeDetail:
     ) -> None:
         ids = await self._seed(trading_db)
         monkeypatch.setattr(trading_shared, "database", trading_db)
-        detail = await trading_module.get_trade_detail(ids["other"], _admin())
+        detail = await trades_module.get_trade_detail(ids["other"], _admin())
         assert detail["account_id"] == 312
         assert detail["order_id"] == "d-other"
 

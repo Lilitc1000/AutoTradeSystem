@@ -19,6 +19,7 @@ from futures_trading.trading.application import protective_order_service as prot
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import protective_orders as protective_router
+from futures_trading.trading.router import trades as trades_module
 from futures_trading.trading.router import trading as trading_module
 from futures_trading.trading.router import trading_shared
 
@@ -266,10 +267,10 @@ class TestTradesPagination:
             for index in range(1, 4)
         ]
 
-        first = await trading_module.list_trades(
+        first = await trades_module.list_trades(
             _admin(), account_id=311, page=1, limit=2
         )
-        second = await trading_module.list_trades(
+        second = await trades_module.list_trades(
             _admin(), account_id=311, page=2, limit=2
         )
 
@@ -310,18 +311,18 @@ class TestTradesPagination:
             ts=BASE_TS + timedelta(hours=1),
         )
 
-        closes = await trading_module.list_trades(
+        closes = await trades_module.list_trades(
             _admin(), account_id=311, offset="CLOSE", limit=20
         )
         assert [item["trade_id"] for item in closes["trades"]] == ["T-CLOSE"]
         assert closes["total"] == 1
 
-        shorts = await trading_module.list_trades(
+        shorts = await trades_module.list_trades(
             _admin(), account_id=311, direction="short", limit=20
         )
         assert [item["trade_id"] for item in shorts["trades"]] == ["T-CLOSE"]
 
-        ranged = await trading_module.list_trades(
+        ranged = await trades_module.list_trades(
             _admin(),
             account_id=311,
             start=(BASE_TS + timedelta(minutes=30)).isoformat(),
@@ -336,7 +337,7 @@ class TestTradesPagination:
     ) -> None:
         _wire_trading(monkeypatch, db)
         with pytest.raises(HTTPException) as exc:
-            await trading_module.list_trades(
+            await trades_module.list_trades(
                 _admin(),
                 start=(BASE_TS + timedelta(hours=1)).isoformat(),
                 end=BASE_TS.isoformat(),
