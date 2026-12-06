@@ -89,7 +89,13 @@ def _index_exists(bind: sa.engine.Connection, name: str) -> bool:
 def upgrade() -> None:
     bind = op.get_bind()
     if not _table_exists(bind):
-        return
+        # 表缺失说明迁移链断了（d3e4 建表迁移被跳过或库被手工改坏）；
+        # 静默 return 会让 alembic_version 前进而 schema 缺席，后续所有写入
+        # 在运行期才炸。这里必须 fail-closed，operator 需先修复建表迁移。
+        raise RuntimeError(
+            "e4f5a6b7c8d9 upgrade 拒绝：order_outbox 表不存在，"
+            "迁移链不完整（应先在 d3e4f5a6b7c8 建表）"
+        )
     if not _column_exists(bind, "command_type"):
         op.add_column(
             _TABLE,

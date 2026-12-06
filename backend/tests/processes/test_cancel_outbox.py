@@ -296,6 +296,8 @@ async def test_gateway_cancel_outbox_acked_on_router_return(
     ]
     assert statuses[0]["outbox_id"] == row.outbox_id
     assert statuses[0]["status"] == "CANCEL_REQUESTED"
+    # 回执 outbox_status 是 outbox 行状态，不是业务回执状态。
+    assert statuses[0]["outbox_status"] == "ACKED"
 
 
 async def test_gateway_cancel_outbox_already_terminal_from_router(
@@ -338,6 +340,11 @@ async def test_gateway_cancel_outbox_target_terminal_skips_router(
     stored = await _load_row(db, row.outbox_id)
     assert stored.status == outbox.STATUS_ACKED
     assert stored.result_code == "ALREADY_TERMINAL"
+    statuses = [
+        payload for channel, payload in bus.published if channel == tg.STATUS_CHANNEL
+    ]
+    assert statuses[0]["outbox_status"] == "ACKED"
+    assert statuses[0]["status"] == "FILLED"
 
 
 async def test_gateway_cancel_outbox_triple_missing_rejected(
@@ -360,6 +367,11 @@ async def test_gateway_cancel_outbox_triple_missing_rejected(
     stored = await _load_row(db, row.outbox_id)
     assert stored.status == outbox.STATUS_REJECTED
     assert stored.result_code == "CANCEL_TRIPLE_MISSING"
+    statuses = [
+        payload for channel, payload in bus.published if channel == tg.STATUS_CHANNEL
+    ]
+    assert statuses[0]["outbox_status"] == "REJECTED"
+    assert statuses[0]["status"] == "REJECTED"
 
 
 async def test_gateway_cancel_outbox_target_missing_rejected(
@@ -467,6 +479,37 @@ async def test_gateway_cancel_outbox_terminal_row_only_replays(
         payload for channel, payload in bus.published if channel == tg.STATUS_CHANNEL
     ]
     assert statuses[0]["replay"] is True
+    # 字段分离：outbox_status 是行状态（ACKED），status 是业务回执，
+    # 绝不能把 ACKED 当业务 status 回放给前端。
+    assert statuses[0]["outbox_status"] == "ACKED"
+    assert statuses[0]["status"] == "CANCEL_REQUESTED"
+    assert statuses[0]["status"] != statuses[0]["outbox_status"]
+
+
+async def test_gateway_cancel_outbox_terminal_replay_falls_back_to_replayed(
+    cancel_outbox_env: tuple[Database, WebUser, int],
+) -> None:
+    """终态行缺 result_code 时，回执 status 用 REPLAYED，不回放行状态。"""
+    db, _user, account_id = cancel_outbox_env
+    row = await _enqueue_cancel_row(db, account_id)
+    async with db.session() as session:
+        await session.execute(
+            update(OrderOutbox)
+            .where(OrderOutbox.outbox_id == row.outbox_id)
+            .values(status=outbox.STATUS_ACKED, result_code=None)
+        )
+    router = _FakeCancelRouter()
+    bus = _FakeConsumeBus([(tg.CANCEL_CHANNEL, _message(row))])
+
+    await tg._consume_cancels(router, bus, tg.logger)
+
+    assert router.calls == []
+    statuses = [
+        payload for channel, payload in bus.published if channel == tg.STATUS_CHANNEL
+    ]
+    assert statuses[0]["replay"] is True
+    assert statuses[0]["outbox_status"] == "ACKED"
+    assert statuses[0]["status"] == "REPLAYED"
 
 
 async def test_gateway_cancel_message_rejects_non_cancel_outbox_row(

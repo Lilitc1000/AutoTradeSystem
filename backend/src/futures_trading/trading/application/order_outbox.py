@@ -107,6 +107,41 @@ REQUEST_FINGERPRINT_FIELDS: tuple[str, ...] = (
     "trail_distance",
 )
 
+# 这些字段是数值（价格/数量/距离），指纹与 payload 冲突比较都必须先做
+# Decimal 归一化：``"3500"``/``"3500.0"``/``Decimal("3500.00")`` 是同一个值，
+# 直接 ``str()`` 会把同一请求误判成参数冲突（O4-P1）。
+_DECIMAL_IDENTITY_FIELDS = frozenset(
+    {
+        "quantity",
+        "limit_price",
+        "stop_loss_price",
+        "take_profit_price",
+        "trail_distance",
+    }
+)
+
+
+def normalize_decimal(value: Any) -> str:
+    """数值归一（去尾零，``format 'f'`` 避开科学计数法；非法值退回 str）。
+
+    指纹/冲突判等与观测展示共用这一处 Decimal 归一，禁止各模块再各写一份；
+    ``"3500"``/``"3500.0"``/``Decimal("3500.00")`` 必须得到同一字符串。
+    """
+    try:
+        parsed = Decimal(str(value))
+    except (ArithmeticError, TypeError, ValueError):
+        return str(value)
+    if parsed.is_finite():
+        return format(parsed.normalize(), "f")
+    return str(value)
+
+
+def _normalize_identity_value(field: str, value: Any) -> str:
+    """指纹/冲突判等的单值归一化（数值字段走 ``normalize_decimal``）。"""
+    if field in _DECIMAL_IDENTITY_FIELDS:
+        return normalize_decimal(value)
+    return str(value)
+
 
 def order_id_for(instance_id: str, idempotency_key: str) -> str:
     """与 ``order_projection.command_reservation_record`` 同一公式（§4.4）。"""
@@ -118,10 +153,15 @@ def normalize_request_payload(payload: Mapping[str, Any]) -> dict[str, str | Non
 
     输入是 ``command_to_payload`` 结构或 outbox 行 payload 信封；两者字段类型
     一致（价格/数量已是字符串），这里再做一次防御性归一化，避免 int/str
-    混用导致同一请求被误判为参数冲突。
+    混用导致同一请求被误判为参数冲突。数值字段按 Decimal 归一化，使
+    ``"3500"`` 与 ``"3500.0"`` 指纹一致（O4-P1）。
     """
     return {
-        field: (None if payload.get(field) is None else str(payload.get(field)))
+        field: (
+            None
+            if payload.get(field) is None
+            else _normalize_identity_value(field, payload.get(field))
+        )
         for field in REQUEST_FINGERPRINT_FIELDS
     }
 
@@ -199,13 +239,30 @@ def _payload_envelope(
     idempotency_key: str,
     account_id: int,
 ) -> dict[str, Any]:
-    """补 outbox 元字段；身份/账号字段冲突时 fail-closed（INV-O7）。"""
+    """补 outbox 元字段；身份/账号/业务字段冲突时 fail-closed（INV-O7）。
+
+    payload 中已带的行字段不得与本次 enqueue 的行参数不一致：信封会覆盖这些
+    字段，若静默覆盖就会把 producer 的 bug（例如行与 payload 不同源）藏起来，
+    gateway 投递的可能是另一套业务语义。冲突一律 raise，由 producer 事务回滚。
+    """
     for field, expected in (
         ("outbox_id", outbox_id),
         ("idempotency_key", idempotency_key),
+        ("instance_id", instance_id),
+        ("contract", contract),
+        ("symbol", symbol),
+        ("direction", direction),
+        ("offset", offset),
+        ("quantity", quantity),
+        ("signal_id", signal_id),
+        ("source", source),
     ):
         current = payload.get(field)
-        if current is not None and str(current) != str(expected):
+        if current is None:
+            continue
+        if _normalize_identity_value(field, current) != _normalize_identity_value(
+            field, expected
+        ):
             raise ValueError(f"outbox payload.{field} 与行不一致")
     current_account = payload.get("account_id")
     if current_account is not None and str(current_account) != str(account_id):
@@ -1272,15 +1329,30 @@ async def requeue(
     outbox_id: str,
     *,
     force: bool = False,
+    expires_at: datetime | None = None,
     now: datetime | None = None,
 ) -> bool:
     """DEAD → PENDING 的手工重放骨架（设计 §6.4，O3 才暴露接口）。
 
-    只允许 DEAD；账号已删除（account_id IS NULL）拒绝；已过期必须 ``force``
-    二次确认。重放不延长 ``expires_at``，调用方如需延期须显式传入新值
-    （O3 接口负责审计）。
+    只允许 DEAD；账号已删除（``account_id IS NULL``）拒绝；已过期必须
+    ``force`` 二次确认。
+
+    ``force`` 不是“无视过期直接复活”：过期行重放时必须重开有效期，否则
+    ``claim`` 前的 ``expire_due`` 会立即把它再次置 EXPIRED（重放无效）。
+    重开方式：
+
+    - 调用方显式传 ``expires_at``（必须晚于当前时间）→ 用新值（O3 接口
+      负责审计；这是重放“已过期/临期”指令的唯一正确方式）；
+    - 只传 ``force=True`` → 沿用该行原始 TTL（``expires_at - created_at``）
+      从当前时刻重开，保留原指令设计窗口；
+    - 未过期行重放不改变 ``expires_at``（除非显式传值）。
     """
     current = _now(now)
+    requested_expires = (
+        _require_aware(expires_at, "expires_at") if expires_at is not None else None
+    )
+    if requested_expires is not None and requested_expires <= current:
+        raise ValueError("outbox requeue expires_at 必须晚于当前时间")
     async with database.session() as session:
         row = (
             await session.execute(
@@ -1294,8 +1366,24 @@ async def requeue(
         if row.account_id is None:
             logger.warning("outbox 重放拒绝：账号已删除 outbox_id=%s", outbox_id)
             return False
-        if row.expires_at <= current and not force:
+        is_expired = row.expires_at <= current
+        if is_expired and not force:
             return False
+        effective_expires = row.expires_at
+        if requested_expires is not None:
+            effective_expires = requested_expires
+        elif is_expired:
+            original_ttl = row.expires_at - row.created_at
+            if original_ttl <= timedelta(0):
+                original_ttl = timedelta(
+                    seconds=max(1, int(settings.outbox_manual_ttl_seconds))
+                )
+            effective_expires = current + original_ttl
+            logger.info(
+                "outbox 手工重放重开有效期 outbox_id=%s expires_at=%s",
+                outbox_id,
+                effective_expires.isoformat(),
+            )
         result = await session.execute(
             update(OrderOutbox)
             .where(OrderOutbox.id == row.id, OrderOutbox.status == STATUS_DEAD)
@@ -1303,6 +1391,7 @@ async def requeue(
                 status=STATUS_PENDING,
                 attempt_count=0,
                 next_attempt_at=current,
+                expires_at=effective_expires,
                 terminal_at=None,
                 result_code=None,
                 last_error=None,
@@ -1382,6 +1471,7 @@ __all__ = [
     "mark_publish_failed",
     "mark_published",
     "mark_reject",
+    "normalize_decimal",
     "normalize_request_payload",
     "order_id_for",
     "purge_terminal",

@@ -12,6 +12,7 @@ import os
 from decimal import Decimal
 from pathlib import Path
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # 行情 bar 落盘开关（全周期，不是只落 1m）。
@@ -196,6 +197,37 @@ class Settings(BaseSettings):
     settlement_fetch_poll_seconds: float = 5.0
     # 登录补拉每次最多入队的本人账号数（不 spawn 进程、不改登录时延）。
     settlement_fetch_login_max_accounts: int = 10
+
+    @model_validator(mode="after")
+    def _validate_outbox_bounds(self) -> Settings:
+        """outbox 运行参数下限（配置错误必须启动即失败，不静默退化）。
+
+        这些值直接参与投递/过期/重试判定：0 或负数会导致“永不投递”“重试
+        次数为负”“last_published_at + timeout 回退到过去”等隐性故障，因此
+        在 Settings 构造期 fail-closed。撤单最大年龄不得超过 TTL，否则合法
+        撤单可能在 TTL 内就被判 DEAD（§23.6）。
+        """
+        if self.outbox_poll_seconds <= 0:
+            raise ValueError("outbox_poll_seconds 必须 > 0")
+        for field in (
+            "outbox_batch_size",
+            "outbox_lease_seconds",
+            "outbox_ack_timeout_seconds",
+            "outbox_max_attempts",
+            "outbox_max_age_seconds",
+            "outbox_retention_days",
+            "outbox_manual_ttl_seconds",
+            "outbox_strategy_ttl_seconds",
+            "outbox_cancel_ttl_seconds",
+            "outbox_cancel_max_age_seconds",
+        ):
+            if int(getattr(self, field)) < 1:
+                raise ValueError(f"{field} 必须 >= 1")
+        if self.outbox_cancel_max_age_seconds > self.outbox_cancel_ttl_seconds:
+            raise ValueError(
+                "outbox_cancel_max_age_seconds 必须 <= outbox_cancel_ttl_seconds"
+            )
+        return self
 
 
 settings = Settings()

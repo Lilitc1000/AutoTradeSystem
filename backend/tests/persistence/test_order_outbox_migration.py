@@ -18,11 +18,14 @@ import os
 import subprocess
 import sys
 from collections.abc import AsyncIterator
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 import pytest
 import pytest_asyncio
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -139,11 +142,18 @@ async def _current_revision(url: str) -> str | None:
 
 
 async def _ensure_head(url: str) -> None:
-    """把测试库对齐到 head。
+    """把测试库对齐到 head，并修复“有版本无表”的迁移链断裂。
 
     ``db`` fixture 的 ``Base.metadata.create_all`` 会先建出 ``order_outbox``
     但不推进 ``alembic_version``；若直接 ``upgrade head`` 会 DuplicateTable。
-    测试库专用：表已存在但版本落后时先删表，再让 alembic 重建。
+    测试库专用：表已存在但版本落后时先删表。
+
+    反向场景（本批 P0 修复）：``alembic_version`` 已越过建表迁移
+    （``d3e4f5a6b7c8``），但 ``order_outbox`` 表缺失——旧逻辑直接
+    ``upgrade head`` 不会重跑建表迁移，而 ``e4f5a6b7c8d9`` 的 upgrade 在表
+    缺失时会 fail-closed raise，导致 fixture setup/teardown 永久卡死。
+    因此只要版本已在建表迁移或其下游而表不存在，就 stamp 回建表前一版，
+    让 ``d3e4f5a6b7c8`` 重跑建表后再补齐后续迁移。
     """
     head = current_head()
     current = await _current_revision(url)
@@ -151,23 +161,37 @@ async def _ensure_head(url: str) -> None:
     if exists and current != head:
         await _execute(url, f'DROP TABLE "{_TABLE}" CASCADE')
         exists = False
-        # 版本若已越过建表迁移，仅 stamp 到更早版本再 upgrade 会只跑增量迁移，
-        # 建表迁移（d3e4f5a6b7c8）不会重跑 → 迁移链断在“有版本无表”。
-        # 此时把版本回退到建表迁移前一版，让 d3e4 重跑建表；更早版本保持不动。
-        # 新 head（Wave S2-A settlement_documents）位于 O4-A 之后，也要一并回退，
-        # 否则 upgrade 只会新增后续表而不重建 order_outbox。
-        if current in {
-            _ORDER_OUTBOX_REVISION,
-            _ORDER_OUTBOX_CANCEL_REVISION,
-            head,
-        }:
-            _alembic_ok("stamp", _PREVIOUS_REVISION, url=url)
-            current = await _current_revision(url)
-    if current == head and not exists:
-        # 直接 stamp 到建表迁移前一版，避免 downgrade 触碰后续表（如存在原文的
-        # settlement_documents 会 fail-closed）。
+    if not exists and current is not None and _revision_reaches_order_outbox(current):
         _alembic_ok("stamp", _PREVIOUS_REVISION, url=url)
     _alembic_ok("upgrade", "head", url=url)
+
+
+@lru_cache(maxsize=1)
+def _script_directory() -> ScriptDirectory:
+    """迁移脚本目录（只读解析一次；revision 关系判断复用）。"""
+    return ScriptDirectory.from_config(Config(str(BACKEND_DIR / "alembic.ini")))
+
+
+def _revision_reaches_order_outbox(revision: str) -> bool:
+    """``revision`` 是否已越过建表迁移（即 ``order_outbox`` 本应存在）。
+
+    沿 ``down_revision`` 链回溯到 ``d3e4f5a6b7c8``；命中说明当前版本在建表
+    迁移或其下游，表缺失即“有版本无表”，需要回退重建。未知 revision 交给
+    ``upgrade`` 报明确的链路错误，不在此静默猜测。
+    """
+    script = _script_directory()
+    try:
+        node = script.get_revision(revision)
+    except Exception:  # noqa: BLE001 - 未知 revision 交由 upgrade 明确报错
+        return False
+    seen: set[str] = set()
+    while node is not None and node.revision not in seen:
+        if node.revision == _ORDER_OUTBOX_REVISION:
+            return True
+        seen.add(node.revision)
+        down = node.down_revision
+        node = script.get_revision(down) if isinstance(down, str) else None
+    return False
 
 
 async def _cleanup(url: str) -> None:
@@ -372,6 +396,48 @@ async def test_account_delete_sets_account_id_null(migration_url: str) -> None:
     )
     assert rows[0][0] is None
     assert rows[0][1] == "PENDING"
+
+
+async def test_upgrade_head_is_idempotent(migration_url: str) -> None:
+    """迁移可重入：重复 ``upgrade head`` 不产生 DuplicateTable/Column。"""
+    url = migration_url
+    _alembic_ok("upgrade", "head", url=url)
+    _alembic_ok("upgrade", "head", url=url)
+    assert await _current_revision(url) == current_head()
+    assert await _table_exists(url) is True
+
+
+@pytest.mark.parametrize(
+    "stale_revision",
+    [_ORDER_OUTBOX_REVISION, _ORDER_OUTBOX_CANCEL_REVISION, current_head()],
+)
+async def test_ensure_head_recovers_when_version_ahead_but_table_missing(
+    migration_url: str, stale_revision: str
+) -> None:
+    """P0：版本已前进但表缺失时，``_ensure_head`` 必须重建而非卡死。
+
+    旧实现只在 ``current == head`` 时回退 stamp；版本停在建表迁移或其下游
+    （如 ``d3e4``/``e4f5``）且表缺失时直接 ``upgrade head``，既不会重跑建表
+    迁移，``e4f5`` 的 upgrade 还会因表缺失 fail-closed raise，fixture
+    setup/teardown 永久卡死。
+    """
+    url = migration_url
+    assert await _table_exists(url) is True
+    assert await _current_revision(url) == current_head()
+
+    # 模拟迁移链断在“有版本无表”。
+    await _execute(url, f'DROP TABLE "{_TABLE}" CASCADE')
+    _alembic_ok("stamp", stale_revision, url=url)
+    assert await _current_revision(url) == stale_revision
+    assert await _table_exists(url) is False
+
+    await _ensure_head(url)
+
+    assert await _table_exists(url) is True
+    assert await _current_revision(url) == current_head()
+    assert {"command_type", "target_order_id", "client_request_id"} <= (
+        await _column_names(url)
+    )
 
 
 async def test_downgrade_fail_closed_when_non_empty_then_drop_and_recreate(

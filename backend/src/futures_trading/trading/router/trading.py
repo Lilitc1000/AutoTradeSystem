@@ -1339,6 +1339,25 @@ async def _cancel_via_outbox(
                 )
             )
     except CancelTargetUnavailableError as exc:
+        # 预检后订单被并发撤/成交（窗口）：仍要留审计，否则唯一“已拒绝”
+        # 证据只剩响应体。审计失败不得掩盖 409。
+        try:
+            await record_audit(
+                "order.cancel.request",
+                user.username,
+                {
+                    **_cancel_audit_detail(
+                        order,
+                        account_id=target_account,
+                        status=status,
+                        reason=reason,
+                        result="unavailable",
+                    ),
+                    "error": str(exc),
+                },
+            )
+        except Exception:  # noqa: BLE001 - 审计失败不得掩盖 409
+            logger.exception("撤单 409 审计写入失败 order_id=%s", order.order_id)
         raise HTTPException(
             status_code=409,
             detail=f"订单 {order.order_id} 已不可撤：{exc}",

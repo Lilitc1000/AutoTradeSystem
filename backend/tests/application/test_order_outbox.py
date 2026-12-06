@@ -254,6 +254,8 @@ async def test_ack_and_reject_terminal_states_are_not_overwritten(
     stored_ack = await _load(db, acked.outbox_id)
     assert stored_ack.status == outbox.STATUS_ACKED
     assert stored_ack.result_code == "EXECUTED"
+    # O1-P1：ACK 是“出口已受理”的唯一时间证据，必须落 last_ack_at。
+    assert stored_ack.last_ack_at == NOW
 
     assert await outbox.mark_reject(rejected.outbox_id, result_code="R10_LIMIT", now=NOW) is True
     assert await outbox.mark_reject(rejected.outbox_id, result_code="OTHER", now=NOW) is False
@@ -332,6 +334,10 @@ async def test_requeue_only_allows_dead_and_expired_requires_force(
 
     assert await outbox.requeue(expired_dead.outbox_id, now=NOW) is False
     assert await outbox.requeue(expired_dead.outbox_id, force=True, now=NOW) is True
+    replayed = await _load(db, expired_dead.outbox_id)
+    assert replayed.status == outbox.STATUS_PENDING
+    # force 重放必须重开有效期，否则 claim 前的 expire_due 会立即再次过期。
+    assert replayed.expires_at > NOW
     assert await outbox.requeue(acked.outbox_id, now=NOW) is False
 
     # 账号删除后的 NULL 行不自动复活（设计 §6.4）。
@@ -342,3 +348,110 @@ async def test_requeue_only_allows_dead_and_expired_requires_force(
             .values(status=outbox.STATUS_DEAD, account_id=None, result_code="ACCOUNT_DELETED")
         )
     assert await outbox.requeue(expired_dead.outbox_id, force=True, now=NOW) is False
+
+
+async def test_requeue_force_expiry_can_be_claimed_next_round(
+    outbox_db: tuple[Database, int],
+) -> None:
+    """force 重放已过期行后，claim 的第一件事 expire_due 不得再把它置 EXPIRED。"""
+    db, account_id = outbox_db
+    row = await _enqueue(account_id, expires_at=NOW - timedelta(seconds=10))
+    await outbox.mark_dead(row.outbox_id, result_code="POISON", now=NOW)
+
+    assert await outbox.requeue(row.outbox_id, force=True, now=NOW) is True
+    claimed = await outbox.claim(lease_owner="dispatcher", now=NOW)
+
+    assert [item.outbox_id for item in claimed] == [row.outbox_id]
+    stored = await _load(db, row.outbox_id)
+    assert stored.status == outbox.STATUS_CLAIMED
+
+
+async def test_requeue_accepts_explicit_expiry_and_rejects_past_value(
+    outbox_db: tuple[Database, int],
+) -> None:
+    db, account_id = outbox_db
+    row = await _enqueue(account_id, expires_at=NOW - timedelta(seconds=10))
+    await outbox.mark_dead(row.outbox_id, result_code="POISON", now=NOW)
+
+    explicit = NOW + timedelta(seconds=120)
+    assert (
+        await outbox.requeue(
+            row.outbox_id, force=True, expires_at=explicit, now=NOW
+        )
+        is True
+    )
+    assert (await _load(db, row.outbox_id)).expires_at == explicit
+
+    another = await _enqueue(account_id, expires_at=NOW - timedelta(seconds=10))
+    await outbox.mark_dead(another.outbox_id, result_code="POISON", now=NOW)
+    with pytest.raises(ValueError, match="expires_at"):
+        await outbox.requeue(
+            another.outbox_id, force=True, expires_at=NOW - timedelta(seconds=1), now=NOW
+        )
+
+
+async def test_enqueue_rejects_payload_row_field_conflicts(
+    outbox_db: tuple[Database, int],
+) -> None:
+    """payload 中与行参数不同源的业务字段必须 fail-closed，不得静默覆盖。"""
+    _, account_id = outbox_db
+    for field, value in (
+        ("outbox_id", "other-outbox"),
+        ("idempotency_key", "other-idem"),
+        ("instance_id", "other-instance"),
+        ("contract", "rb2702"),
+        ("symbol", "hc"),
+        ("direction", "SHORT"),
+        ("offset", "CLOSE"),
+        ("quantity", "2"),
+        ("signal_id", "other-signal"),
+        ("source", "STRATEGY"),
+    ):
+        kwargs = _enqueue_kwargs(account_id)
+        kwargs["payload"] = {**kwargs["payload"], field: value}
+        with pytest.raises(ValueError, match=field):
+            await outbox.enqueue(**kwargs)
+
+    # account_id 在 payload 中单独校验（数值不同源即 fail-closed）。
+    kwargs = _enqueue_kwargs(account_id)
+    kwargs["payload"] = {**kwargs["payload"], "account_id": account_id + 1}
+    with pytest.raises(ValueError, match="account_id"):
+        await outbox.enqueue(**kwargs)
+
+
+async def test_enqueue_accepts_equivalent_decimal_payload_fields(
+    outbox_db: tuple[Database, int],
+) -> None:
+    """相同数值的不同文本形式不是冲突（Decimal 归一化）。"""
+    db, account_id = outbox_db
+    row = await _enqueue(
+        account_id,
+        payload={"price_type": "LIMIT", "limit_price": "3500.0", "quantity": "1.00"},
+    )
+    stored = await _load(db, row.outbox_id)
+    assert stored.quantity == Decimal("1")
+    assert stored.payload["quantity"] == "1"
+
+
+def test_request_fingerprint_normalizes_decimal_equivalents() -> None:
+    base = {
+        "account_id": 1,
+        "contract": "rb2701",
+        "direction": "LONG",
+        "offset": "OPEN",
+        "quantity": "1",
+        "price_type": "LIMIT",
+        "limit_price": "3500.0",
+        "trail_distance": "2",
+    }
+    equivalent = {
+        **base,
+        "quantity": Decimal("1.00"),
+        "limit_price": Decimal("3500"),
+        "trail_distance": Decimal("2.0"),
+    }
+    assert outbox.request_fingerprint(base) == outbox.request_fingerprint(equivalent)
+    assert outbox.normalize_request_payload(equivalent)["limit_price"] == "3500"
+
+    changed = {**base, "quantity": "2"}
+    assert outbox.request_fingerprint(base) != outbox.request_fingerprint(changed)

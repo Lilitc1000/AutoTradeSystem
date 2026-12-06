@@ -1864,19 +1864,26 @@ CANCEL_RESULT_REQUESTED = "CANCEL_REQUESTED"
 def _cancel_outbox_status_payload(
     row: OrderOutbox,
     *,
+    outbox_status: str,
     status: str,
     result_code: str,
     msg: str,
     already_terminal: bool = False,
     replay: bool = False,
 ) -> dict[str, Any]:
-    """撤单 outbox 回执（trade.order.status）；不伪造成交/终态。"""
+    """撤单 outbox 回执（trade.order.status）；不伪造成交/终态。
+
+    ``outbox_status`` 是 outbox 行状态（ACKED/REJECTED/…），``status`` 是撤单
+    业务回执（CANCEL_REQUESTED/目标订单终态/REJECTED）。二者口径分离，与
+    ORDER 的 ``_outbox_status_payload`` 一致；不得把业务状态写进
+    ``outbox_status``。
+    """
     return {
         "order_id": row.target_order_id,
         "account_id": row.account_id,
         "outbox_id": row.outbox_id,
         "command_type": CANCEL_COMMAND_TYPE,
-        "outbox_status": status,
+        "outbox_status": outbox_status,
         "result_code": result_code,
         "status": status,
         "already_terminal": already_terminal,
@@ -1942,7 +1949,11 @@ async def _consume_cancel_outbox(
             bus,
             _cancel_outbox_status_payload(
                 row,
-                status=str(row.status),
+                outbox_status=str(row.status),
+                # 终态行重复投递：``status`` 是撤单业务回执，绝不能回放
+                # outbox 行状态（ACKED/REJECTED）。缺业务结果码时用
+                # ``REPLAYED`` 明确“仅回执”，避免前端把行状态当订单状态。
+                status=str(row.result_code or "REPLAYED"),
                 result_code=str(row.result_code or row.status),
                 msg="撤单指令已是终态，仅回执",
                 replay=True,
@@ -1969,6 +1980,7 @@ async def _consume_cancel_outbox(
             bus,
             _cancel_outbox_status_payload(
                 row,
+                outbox_status="REJECTED",
                 status="REJECTED",
                 result_code="ACCOUNT_MISMATCH",
                 msg="拒绝撤单：指令账号与 outbox 行不一致",
@@ -1996,6 +2008,7 @@ async def _consume_cancel_outbox(
             bus,
             _cancel_outbox_status_payload(
                 row,
+                outbox_status="REJECTED",
                 status="REJECTED",
                 result_code="ORDER_EXPIRED",
                 msg="拒绝撤单：指令已过期",
@@ -2032,6 +2045,7 @@ async def _consume_cancel_outbox(
             bus,
             _cancel_outbox_status_payload(
                 row,
+                outbox_status="REJECTED",
                 status="REJECTED",
                 result_code=CANCEL_TARGET_INVALID,
                 msg="拒绝撤单：目标订单不存在",
@@ -2056,6 +2070,7 @@ async def _consume_cancel_outbox(
             bus,
             _cancel_outbox_status_payload(
                 row,
+                outbox_status="REJECTED",
                 status="REJECTED",
                 result_code="ACCOUNT_MISMATCH",
                 msg="拒绝撤单：目标订单账号不一致",
@@ -2095,6 +2110,7 @@ async def _consume_cancel_outbox(
             bus,
             _cancel_outbox_status_payload(
                 row,
+                outbox_status="ACKED",
                 status=terminal_status,
                 result_code=CANCEL_RESULT_ALREADY_TERMINAL,
                 msg=f"订单已是终态 {terminal_status}，无需撤单",
@@ -2121,6 +2137,7 @@ async def _consume_cancel_outbox(
             bus,
             _cancel_outbox_status_payload(
                 row,
+                outbox_status="REJECTED",
                 status="REJECTED",
                 result_code=CANCEL_TRIPLE_MISSING,
                 msg="拒绝撤单：目标订单缺少 CTP 三件套",
@@ -2178,6 +2195,7 @@ async def _consume_cancel_outbox(
         bus,
         _cancel_outbox_status_payload(
             row,
+            outbox_status="ACKED",
             status=status,
             result_code=result_code,
             msg=(

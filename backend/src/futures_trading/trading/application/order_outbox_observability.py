@@ -36,7 +36,7 @@ from ..infrastructure.persistence.models import (
     OrderOutbox,
     TradeAccount,
 )
-from .order_outbox import ACTIVE_STATUSES, STATUS_DEAD
+from .order_outbox import ACTIVE_STATUSES, STATUS_DEAD, normalize_decimal
 
 logger = logging.getLogger(__name__)
 
@@ -99,10 +99,10 @@ def _aware(value: datetime) -> datetime:
 
 
 def _fmt_decimal(value: Decimal | None) -> str | None:
-    """Decimal → str（去尾零；format 'f' 避开科学计数法）。"""
+    """Decimal → str；归一逻辑复用 order_outbox（全模块只有一处 Decimal 归一）。"""
     if value is None:
         return None
-    return format(value.normalize(), "f")
+    return normalize_decimal(value)
 
 
 def _iso(value: datetime | None) -> str | None:

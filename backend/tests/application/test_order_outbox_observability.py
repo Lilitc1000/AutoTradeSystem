@@ -516,3 +516,14 @@ class TestAccountIdsForOwner:
         _, ids = obs_db
         assert await obs.account_ids_for_owner(ids["user_a"]) == [ids["a"]]
         assert await obs.account_ids_for_owner(ids["user_b"]) == [ids["b"]]
+
+
+def test_fmt_decimal_reuses_order_outbox_normalization() -> None:
+    """P2：观测展示的 Decimal 归一复用 order_outbox，全仓只保留一处实现。"""
+    from futures_trading.trading.application import order_outbox
+
+    assert obs._fmt_decimal(Decimal("3500.00")) == "3500"
+    assert obs._fmt_decimal(Decimal("3500.00")) == order_outbox.normalize_decimal(
+        Decimal("3500.0")
+    )
+    assert obs._fmt_decimal(None) is None

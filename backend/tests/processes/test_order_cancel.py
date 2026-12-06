@@ -369,6 +369,33 @@ async def test_cancel_filled_or_rejected_is_409(
     assert await _outbox_rows(db) == []
 
 
+async def test_cancel_outbox_unavailable_409_still_writes_audit(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """预检后并发窗口内订单已不可撤（enqueue_cancel 抛错）：409 仍要留审计。"""
+    user = await _seed_user(db, "cancel-race")
+    account_id = await _seed_account(db, owner_id=user.id)
+    await _seed_order(db, account_id=account_id, status="SUBMITTED")
+    _wire_api(monkeypatch, db)
+
+    async def _unavailable(*_args: Any, **_kwargs: Any) -> tuple[Any, bool]:
+        raise trading_module.CancelTargetUnavailableError(
+            "订单已终态 CANCELLED，无法撤单"
+        )
+
+    monkeypatch.setattr(trading_module, "enqueue_cancel", _unavailable)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await trading_module.cancel_order("o-1", user, None)
+
+    assert exc_info.value.status_code == 409
+    assert await _outbox_rows(db) == []
+    audits = await _audits(db, "order.cancel.request")
+    assert len(audits) == 1
+    assert audits[0].detail["result"] == "unavailable"
+    assert audits[0].detail["before_status"] == "SUBMITTED"
+
+
 async def test_cancel_missing_order_is_404(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
