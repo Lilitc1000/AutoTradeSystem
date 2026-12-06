@@ -20,6 +20,7 @@ from futures_trading.trading.application import account_service as account_servi
 from futures_trading.trading.application.projections import trading_day_start
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
+from futures_trading.trading.router import account_summary as account_summary_module
 from futures_trading.trading.router import positions as positions_module
 from futures_trading.trading.router import settlement_imports as imports_module
 from futures_trading.trading.router import settlements as settlements_module
@@ -344,11 +345,11 @@ class TestTradingRouter:
         monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(positions_module, "_broker_position_snapshot", _no_broker)
         monkeypatch.setattr(
-            trading_module, "_broker_account_snapshot", _no_broker_account
+            account_summary_module, "_broker_account_snapshot", _no_broker_account
         )
-        monkeypatch.setattr(trading_module, "_last_prices", _prices)
+        monkeypatch.setattr(account_summary_module, "_last_prices", _prices)
         monkeypatch.setattr(
-            trading_module,
+            account_summary_module,
             "_instrument_params",
             lambda: {"rb": (Decimal("10"), Decimal("0.1"))},
         )
@@ -357,7 +358,7 @@ class TestTradingRouter:
         assert positions["positions"] == []
         assert positions["local_positions"] == []
 
-        summary = await trading_module.account_summary(_admin(), account_id=318)
+        summary = await account_summary_module.account_summary(_admin(), account_id=318)
         assert summary["position_count"] == 0
         assert summary["realized"] == "20"  # (3020 - 3000) × 1
         assert summary["unrealized"] == "0"
@@ -386,15 +387,15 @@ class TestTradingRouter:
 
         monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(
-            trading_module, "_broker_account_snapshot", _no_broker_account
+            account_summary_module, "_broker_account_snapshot", _no_broker_account
         )
-        monkeypatch.setattr(trading_module, "_last_prices", _prices)
+        monkeypatch.setattr(account_summary_module, "_last_prices", _prices)
         monkeypatch.setattr(
-            trading_module,
+            account_summary_module,
             "_instrument_params",
             lambda: {"rb": (Decimal("10"), Decimal("0.1"))},
         )
-        result = await trading_module.account_summary(_admin(), aggregate=True)
+        result = await account_summary_module.account_summary(_admin(), aggregate=True)
         assert result["position_count"] == 2
         assert result["unrealized"] == "900"  # (50 + 40) × 1 手 × 10
         assert result["margin_used"] == "6100"  # 3050 × 10 × 0.1 × 2 手
@@ -447,7 +448,7 @@ class TestTradingRouter:
     ) -> None:
         """P1-6：account_id=None 不得用单行 daily_pnl 冒充账号汇总。"""
         monkeypatch.setattr(trading_shared, "database", trading_db)
-        result = await trading_module.account_summary(_admin(), aggregate=True)
+        result = await account_summary_module.account_summary(_admin(), aggregate=True)
         assert result["aggregate"] is True
         assert result["pnl_date"] is None
         assert result["pnl_account_id"] is None
@@ -466,7 +467,7 @@ class TestTradingRouter:
         async with trading_db.engine.begin() as conn:
             await conn.execute(text("DELETE FROM daily_pnl"))
         monkeypatch.setattr(trading_shared, "database", trading_db)
-        result = await trading_module.account_summary(_admin(), aggregate=True)
+        result = await account_summary_module.account_summary(_admin(), aggregate=True)
         assert result["estimated"] is True
         assert Decimal(result["equity"]) > Decimal("0")
 
@@ -542,15 +543,15 @@ class TestTradingRouter:
 
         monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(
-            trading_module, "_broker_account_snapshot", _no_broker_account
+            account_summary_module, "_broker_account_snapshot", _no_broker_account
         )
-        monkeypatch.setattr(trading_module, "_last_prices", _prices)
+        monkeypatch.setattr(account_summary_module, "_last_prices", _prices)
         monkeypatch.setattr(
-            trading_module,
+            account_summary_module,
             "_instrument_params",
             lambda: {"rb": (Decimal("10"), Decimal("0.1"))},
         )
-        result = await trading_module.account_summary(_admin(), aggregate=True)
+        result = await account_summary_module.account_summary(_admin(), aggregate=True)
         assert result["source"] == "LOCAL"
         # 账号级净持仓为 0：不得残留实例级反向腿的浮盈/保证金。
         assert result["position_count"] == 0
@@ -589,8 +590,8 @@ class TestAccountSummaryBalance:
                 "2026-11-04T10:00:00+08:00",
             )
 
-        monkeypatch.setattr(trading_module, "_broker_account_snapshot", _broker_account)
-        result = await trading_module.account_summary(_admin(), account_id=318)
+        monkeypatch.setattr(account_summary_module, "_broker_account_snapshot", _broker_account)
+        result = await account_summary_module.account_summary(_admin(), account_id=318)
         assert result["equity"] == "100000"
         assert result["available"] == "80000"
         assert result["equity"] != result["available"]
@@ -642,8 +643,8 @@ class TestAccountSummaryBalance:
                 "2026-11-04T10:00:00+08:00",
             )
 
-        monkeypatch.setattr(trading_module, "_broker_account_snapshot", _broker_account)
-        result = await trading_module.account_summary(_admin(), account_id=318)
+        monkeypatch.setattr(account_summary_module, "_broker_account_snapshot", _broker_account)
+        result = await account_summary_module.account_summary(_admin(), account_id=318)
         assert result["equity"] == "100000"
         assert result["realized"] == "1200"  # 日切回退，不是 0
         assert result["unrealized"] == "-300"
@@ -670,8 +671,8 @@ class TestAccountSummaryBalance:
                 "2026-11-04T10:00:00+08:00",
             )
 
-        monkeypatch.setattr(trading_module, "_broker_account_snapshot", _broker_account)
-        result = await trading_module.account_summary(_admin(), account_id=318)
+        monkeypatch.setattr(account_summary_module, "_broker_account_snapshot", _broker_account)
+        result = await account_summary_module.account_summary(_admin(), account_id=318)
         assert result["available"] == "90000"
         assert result["field_sources"]["available"] == "DERIVED"
         assert result["estimated_fields"] == []
@@ -849,7 +850,7 @@ class TestAccountIsolation:
         assert [item["trade_id"] for item in trades_a["trades"]] == ["iso-t-201"]
         assert all(item["account_id"] == 201 for item in trades_a["trades"])
 
-        summary_a = await trading_module.account_summary(user_a, account_id=201)
+        summary_a = await account_summary_module.account_summary(user_a, account_id=201)
         assert summary_a["equity"] == "111111"
         assert summary_a["pnl_account_id"] == 201
 
@@ -1287,8 +1288,8 @@ class TestAccountSummaryAggregation:
         async def _no_broker_account(_account_id: int):
             return None, None
 
-        monkeypatch.setattr(trading_module, "_broker_account_snapshot", _no_broker_account)
-        result = await trading_module.account_summary(_admin(), account_id=501)
+        monkeypatch.setattr(account_summary_module, "_broker_account_snapshot", _no_broker_account)
+        result = await account_summary_module.account_summary(_admin(), account_id=501)
         assert result["equity"] == "120000"  # 100000 + 20000，不是任意单行
         assert result["realized"] == "30"  # 10 + 20
         assert result["unrealized"] == "70"  # 30 + 40
@@ -1309,9 +1310,9 @@ class TestAccountSummaryAggregation:
             return ({"Available": "900000", "CurrMargin": "10000"}, "2026-11-04T10:00:00+08:00")
 
         monkeypatch.setattr(
-            trading_module, "_broker_account_snapshot", _broker_no_balance
+            account_summary_module, "_broker_account_snapshot", _broker_no_balance
         )
-        result = await trading_module.account_summary(_admin(), account_id=501)
+        result = await account_summary_module.account_summary(_admin(), account_id=501)
         assert result["equity"] == "120000"  # 本地日切聚合，不是 Available
         assert result["equity_source"] == "LOCAL"
         assert result["source"] == "BROKER"
@@ -1329,8 +1330,8 @@ class TestAccountSummaryAggregation:
                 "2026-11-04T10:00:00+08:00",
             )
 
-        monkeypatch.setattr(trading_module, "_broker_account_snapshot", _broker_balance)
-        result = await trading_module.account_summary(_admin(), account_id=501)
+        monkeypatch.setattr(account_summary_module, "_broker_account_snapshot", _broker_balance)
+        result = await account_summary_module.account_summary(_admin(), account_id=501)
         assert result["equity"] == "130000"
         assert result["equity_source"] == "BROKER"
         assert result["available"] == "900000"
@@ -1397,7 +1398,7 @@ class TestTradeAccountAttribution:
             return None, None
 
         monkeypatch.setattr(positions_module, "_broker_position_snapshot", _no_broker)
-        monkeypatch.setattr(trading_module, "_broker_account_snapshot", _no_broker_account)
+        monkeypatch.setattr(account_summary_module, "_broker_account_snapshot", _no_broker_account)
 
         trades_a = await trades_module.list_trades(_admin(), account_id=601, limit=100)
         trades_b = await trades_module.list_trades(_admin(), account_id=602, limit=100)
@@ -1410,8 +1411,8 @@ class TestTradeAccountAttribution:
         assert len(positions_b["positions"]) == 1
 
         # account_summary 的成交投影同样按 coalesce 归属，A 不能看到 B 的成交。
-        summary_a = await trading_module.account_summary(_admin(), account_id=601)
-        summary_b = await trading_module.account_summary(_admin(), account_id=602)
+        summary_a = await account_summary_module.account_summary(_admin(), account_id=601)
+        summary_b = await account_summary_module.account_summary(_admin(), account_id=602)
         assert summary_a["position_count"] == 0
         assert summary_b["position_count"] == 1
 
