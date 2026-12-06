@@ -77,7 +77,9 @@ def _resample(df: pd.DataFrame, minutes: int) -> pd.DataFrame:
     d["ts"] = pd.to_datetime(d["ts"])
     d = d.sort_values("ts").set_index("ts")
     # label="left"：对齐快期/tqsdk 的**起点**标注惯例（15m: 09:00…10:00、10:30…；
-    # 60m: 09:00/10:00/11:00/13:00/14:00/21:00/22:00）。1m 数据已统一为
+    # 60m: 09:00/10:00/11:00/13:00/14:00/21:00/22:00）。CFFEX 金融 09:30 开盘，
+    # 首根 1m 落在 09:00 桶中间，左标签仍为 09:00（与 reconcile_intervals.py
+    # 桶起点回退同口径）。1m 数据已统一为
     # START 戳且干净，休盘 [10:15,10:30) 无 bar 自动丢弃，幽灵 bar 不会复现
     #（历史上出现过的 10:30 幽灵是 END/START 混存所致，非左标签本身的问题）
     agg = (

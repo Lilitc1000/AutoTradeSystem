@@ -3,8 +3,9 @@
 
 校验口径（B-8，2026-11-27；2026-11-28 事件源切换为 TQ 日线）：换月事件价格
 来自 **TQ 具体合约日线 open**（换月交易日）；与 tqsdk 对应旧/新合约在事件 ts 的
-15m/3m bar open 比较（允许 3 tick/0.2% 误差）。tqsdk 夜盘 ts 是自然时间
-（前一自然日 21:00），与事件 ts 同口径，直接按 ts 查找。
+15m/3m bar open 比较（允许 3 tick/0.2% 误差）。tqsdk ts 是自然时间，与事件
+ts 同口径直接按 ts 查找：有夜盘品种为前一自然日 21:00、无夜盘商品 09:00、
+CFFEX 金融 09:30（09:25 集合竞价不生成事件）。
 
 输出 `data/roll_events_validated.json`：保留全部事件，写入 verified/validation。
 回测自动优先使用该文件；未校验事件会在报告里计入 roll_unverified。

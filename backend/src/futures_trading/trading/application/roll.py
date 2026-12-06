@@ -249,8 +249,9 @@ class RollBook:
     def within(self, start: date | None, end: date | None) -> RollBook:
         """只保留所属**交易日**落在 [start, end] 的事件（含起止；None 不限）。
 
-        裁剪口径 = trading_day_of(event.ts)（B-8 修正，2026-11-28）：夜盘
-        品种事件 ts = 换月前一自然日 21:00，交易日归属换月日。旧实现按
+        裁剪口径 = trading_day_of(event.ts)（B-8 修正，2026-11-28）：事件 ts
+        是换月交易日首根锚点（夜盘品种 = 前一自然日 21:00；无夜盘商品 09:00；
+        金融 CFFEX 09:30），交易日归属换月日。旧实现按
         ts.date() 自然日裁剪，用户回测 start_date 恰为换月交易日时会把
         事件裁掉（区间漏平移、adj 缺 gap），end_date 恰为换月前一交易日时又
         会反向多含一条。start/end 为用户面日期，与回测 bar 区间同口径。
@@ -349,9 +350,10 @@ class RollBook:
 
         平移边界（Q5，2026-11 修正）：**交易日比较**——
         ``trading_day_of(bar.ts) < trading_day_of(event.ts)`` 才平移。旧实现
-        ``event.ts > bar.ts`` 是时钟比较（event.ts 恒为换月日 09:00），会把
+        ``event.ts > bar.ts`` 是时钟比较（event.ts 为换月交易日首根：夜盘品种
+        前一自然日 21:00、无夜盘商品 09:00、金融 CFFEX 09:30），会把
         夜盘品种换月交易日的夜盘段（21:00 起、已是新合约）错误 +gap，并在
-        09:00 制造 -gap 人工跳变 → ATR 尖峰。夜盘 bar 的交易日已归属次日，
+        日盘首根制造 -gap 人工跳变 → ATR 尖峰。夜盘 bar 的交易日已归属次日，
         与事件交易日同日即不平移；换月根 adj 跳变 = 真实隔夜波动。产物打
         ``adj=True``（INV-ADJ-1：撮合/账本侧必须拒绝 adj bar）。
         """

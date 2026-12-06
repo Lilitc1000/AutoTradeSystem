@@ -81,6 +81,97 @@ def test_select_ts_night_uses_previous_trading_day_2100() -> None:
     assert ts == "2026-11-16T21:00:00"
 
 
+def test_select_ts_cffex_uses_0930() -> None:
+    """CFFEX 金融品种日盘 09:30 才可交易，事件锚点必须是 09:30。"""
+    plan = script.RollPlan(date(2026, 11, 17), "IF2611", "IF2612")
+
+    ts = script.select_event_ts(plan, [], has_night=False, cffex=True)
+
+    assert ts == "2026-11-17T09:30:00"
+
+
+def test_select_ts_cffex_reuses_old_0900_corrected_to_0930() -> None:
+    """CFFEX 旧事件是商品口径 09:00 时，复用时纠正为 09:30。"""
+    plan = script.RollPlan(date(2026, 11, 17), "IF2611", "IF2612")
+    existing = [
+        {
+            "ts": "2026-11-17T09:00:00",
+            "old_contract": "IF2611",
+            "new_contract": "IF2612",
+        }
+    ]
+
+    ts = script.select_event_ts(plan, existing, has_night=False, cffex=True)
+
+    assert ts == "2026-11-17T09:30:00"
+
+
+def test_select_ts_cffex_reuses_old_0925_corrected_to_0930() -> None:
+    """CFFEX 集合竞价 09:25 不是可交易首根，复用旧 ts 时也纠正为 09:30。"""
+    plan = script.RollPlan(date(2026, 11, 17), "T2611", "T2612")
+    existing = [
+        {
+            "ts": "2026-11-17T09:25:00",
+            "old_contract": "T2611",
+            "new_contract": "T2612",
+        }
+    ]
+
+    ts = script.select_event_ts(plan, existing, has_night=False, cffex=True)
+
+    assert ts == "2026-11-17T09:30:00"
+
+
+def test_select_ts_non_cffex_old_0900_unchanged() -> None:
+    """非 CFFEX 无夜盘商品沿用旧 09:00，不被 CFFEX 纠正逻辑影响。"""
+    plan = script.RollPlan(date(2026, 11, 17), "jd2612", "jd2701")
+    existing = [
+        {
+            "ts": "2026-11-17T09:00:00",
+            "old_contract": "jd2612",
+            "new_contract": "jd2701",
+        }
+    ]
+
+    ts = script.select_event_ts(plan, existing, has_night=False, cffex=False)
+
+    assert ts == "2026-11-17T09:00:00"
+
+
+def test_build_symbol_events_cffex_uses_0930_and_fixes_old_0900() -> None:
+    """端到端：CFFEX 新事件落 09:30；同 pair 旧 09:00 事件被纠正。"""
+    mapping = {"2026-11-14": "IF2612", "2026-11-17": "IF2701"}
+    opens = {
+        "IF2612": {date(2026, 11, 17): 3867.2},
+        "IF2701": {date(2026, 11, 17): 3873.0},
+    }
+
+    rows, stats = script.build_symbol_events(
+        "IF", mapping, [], lambda _symbol, contract: opens[contract]
+    )
+
+    assert rows[0]["ts"] == "2026-11-17T09:30:00"
+    assert stats.generated == 1
+
+    existing = [
+        {
+            "ts": "2026-11-17T09:00:00",
+            "old_contract": "IF2612",
+            "new_contract": "IF2701",
+            "old_price": "1.0",
+            "new_price": "2.0",
+            "source": "tq_daily",
+        }
+    ]
+    rows, stats = script.build_symbol_events(
+        "IF2612", mapping, existing, lambda _symbol, contract: opens[contract]
+    )
+
+    assert rows[0]["ts"] == "2026-11-17T09:30:00"
+    assert rows[0]["old_price"] == "3867.2"
+    assert stats.generated == 1
+
+
 def test_select_ts_reuses_existing_event_ts() -> None:
     """已有同 old/new 事件优先沿用旧 ts（同日/同交易日均可）。"""
     plan = script.RollPlan(date(2026, 11, 17), "jd2612", "jd2701")

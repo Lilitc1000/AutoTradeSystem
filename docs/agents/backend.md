@@ -281,7 +281,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   - `.day`（32B）：`i4 日期(YYYYMMDD)` + `f4 OHLC` + `f4 成交额` + `i4 成交量` + `i4 保留`
 - 期货通缓存（`D:\new_tdxqh\vipdoc\ds`）会滚动淘汰旧数据，盘后须及时合并进 `D:\ds`（merge_exec2.py 幂等）
 - 主力连续：以 L8（主连）为准 ≡ tqsdk KQ.m；不能按日选成交量最大拼主力（AP 假跳变 13.7%）；day 锚定拼接保证分钟/日线对应
-- 换月：`roll_events.json` / `roll_events_validated.json` 由 TQ 具体合约日线 open 生成（`build_roll_events.py`，条数以文件为准，不在文档写死）；mapping 例外走 `backend/config/roll_mapping_overrides.json` 显式配置，不写死 Python
+- 换月：`roll_events.json` / `roll_events_validated.json` 由 TQ 具体合约日线 open 生成（`build_roll_events.py`，条数以文件为准，不在文档写死）；**事件 `ts` 锚点 = 换月交易日可交易首根**——有夜盘品种前一日 21:00、无夜盘商品 09:00、CFFEX 金融（IF/IH/IC/IM/T/TF/TS/TL）09:30；09:25 集合竞价**不生成事件**，复用旧 CFFEX 09:00/09:25 ts 时自动纠正为 09:30。历史 184 条 CFFEX 事件已于 2026-12-06 迁移为 09:30（备份 `data/backups/roll/cffex-0930-*`）；mapping 例外走 `backend/config/roll_mapping_overrides.json` 显式配置，不写死 Python
 - 覆盖率限制（**不可修**）：bb/wr/RS/fb 分钟缺失；日线高低价约 2.3% 品种·日未被覆盖；2024-10-25 等缺口
 - 盘后 SOP：`merge_exec2.py` → `scripts/data/import_tdx.py --intervals 1m --full-replace` → `scripts/data/build_intervals.py --replace`。**`build_intervals.py` 默认是既有官方 K 优先、只补空白 ts**（1m 缺根桶不覆盖已有行），只有 1m 时间约定修正/整库重建才用 `--replace` 整文件按 1m 聚合重建。
 - 定时任务（maintenance，**每天 16:30 触发** `RUN_AT=(16,30)`，可用 `ATS_MAINTENANCE_RUN_AT` 覆盖）：
@@ -616,7 +616,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 | 想给 `SandboxProcess`/`build_sandbox_command` 恢复 worker 默认值 | B8-E 已删除旧 `strategy_worker`；`worker_module` 必须显式传（live CODE=`live_sandbox_worker`，回测=`backtest_sandbox_worker`），默认值会让漏传静默回退旧协议 | 2026-11-18 |
 | 以为人工平仓「完成」只有一处入口 | `_finish(COMPLETED)` 由 `_maybe_complete`(:758) 与 `_plan` 的 `COMPLETED_EMPTY`(:806) 两处触发；新增「完成时」副作用必须放 `_finish` 内部（同事务），只改一处会漏掉另一半路径 | 2026-11-26 |
 | 以为 `_advance` 的 deadline 分支总能兜底 | `_maybe_complete` 抛错会整段跳出 `_advance`，30 分钟 deadline 永远执行不到；且 `_defer` 把 `next_retry` 截断到 deadline → 过点后零退避热重试、永不转 MANUAL_REQUIRED。异常分支必须显式 `_escalate_deadline()` | 2026-11-26 |
-| 以为 `roll_events.ts` 是换月时刻 | `ts` 是**换月交易日首根锚点**（有夜盘品种 = 前一自然日 21:00；无夜盘商品 = 09:00；金融 CFFEX = 09:30），**仅用于价格校验与前端标记，不代表执行/成交时刻**。回测/实盘执行按 `trading_day_of(bar.ts)==trading_day_of(event.ts)` 取交易日首根 bar；按 `ts` 当根触发会差约 12 小时并产生约等于价差的单根假浮亏。旧的「`bar.contract` 变化触发」已整段删除 | 2026-12-06 |
+| 以为 `roll_events.ts` 是换月时刻 | `ts` 是**换月交易日首根锚点**（有夜盘品种 = 前一自然日 21:00；无夜盘商品 = 09:00；金融 CFFEX = 09:30，09:25 集合竞价不生成；复用旧 CFFEX 09:00/09:25 ts 会纠正为 09:30），**仅用于价格校验与前端标记，不代表执行/成交时刻**。回测/实盘执行按 `trading_day_of(bar.ts)==trading_day_of(event.ts)` 取交易日首根 bar；按 `ts` 当根触发会差约 12 小时并产生约等于价差的单根假浮亏。旧的「`bar.contract` 变化触发」已整段删除 | 2026-12-06 |
 | 以为 `runtime_kind IS NULL` 还能回退旧 supervisor | B8-E 起 IR/CODE 之外（含 NULL）一律 `LEGACY_STRATEGY_RETIRED` 停止实例；旧 `_consume_worker/_consume_bars/_consume_fills/_monitor/_watchdog` 已删除，LEGACY 不可启动/回测 | 2026-11-18 |
 | 以为 `ctx.interval` 会返回 `1h` | 返回 STRATEGY_PLAN/Parquet 标准标签，**60 分钟是 `60m` 不是 `1h`**（`_interval_name`）；策略写 `ctx.bars(symbol, ctx.interval)` 时别名会触发「周期 '1h' 不在评估周期内」（默认模板 dry-run 曾因此保存失败）。改周期显示/扫描/报告统一 `1m/3m/5m/15m/30m/60m/4h/day` | 2026-12-05 |
 | 给策略加保护单更新能力时想复用 `allow_strategy_managed` 布尔旁路 | 布尔旁路无实例/账号边界，策略可改任意策略单；必须用专用 `update_strategy_protective_order`（父进程注入 `spec.instance_id/account_id`、定位 `(instance,account,contract,symbol,kind)` 唯一、只 ARM/数量≤父单剩余、审计同事务），**删除 `allow_strategy_managed`**，人工 API 对策略单仍 409 | 2026-12-05 |

@@ -49,14 +49,18 @@ from futures_trading.common.trading_calendar import (  # noqa: E402
     is_trading_day,
 )
 from futures_trading.trading.infrastructure.parquet_store import DATA_ROOT, load_bars_df  # noqa: E402
+from futures_trading.trading.infrastructure.trading_sessions import CFFEX  # noqa: E402
 
 INTERVAL_MIN = {"1m": 1, "3m": 3, "5m": 5, "15m": 15, "30m": 30, "60m": 60, "4h": 240, "day": 1440}
 # 数据层：主层 bars + 次主连 L7 bars_l7（与 fetch_exhq/backfill 的路径规则一致）
 LAYER_BARS = "bars"
 LAYER_L7 = "bars_l7"
 LAYERS = (LAYER_BARS, LAYER_L7)
-# 盘中时段（分钟）：日盘 09:00-11:30 / 13:30-15:00 / 夜盘 21:00-23:00
-SESSIONS = [(540, 695), (780, 905), (1260, 1380)]  # 09:00-11:35 / 13:00-15:05 / 夜盘 21:00-23:00
+# 盘中时段（分钟，右界留 5 分钟缓冲）：商品日盘 09:00-11:35 / 13:00-15:05 /
+# 夜盘 21:00-23:00。CFFEX 金融日盘 09:30 开盘（09:25 集合竞价不计），国债
+# 收盘 15:15 → 右界 15:20；不能沿用商品 09:00 口径误判金融数据。
+SESSIONS = [(540, 695), (780, 905), (1260, 1380)]
+CFFEX_SESSIONS = [(570, 695), (780, 920)]  # 09:30-11:35 / 13:00-15:20
 # 可从 5m 聚合出的周期（整数倍关系，数学上等价）
 AGGREGABLE = {"15m": 3, "30m": 6, "60m": 12, "4h": 48}
 # 已知休市边界（分钟）：午休 120、日盘→夜盘 360（这些间隔不算异常）
@@ -116,9 +120,12 @@ ENTRY_OPTIONAL_FIELDS = ("date", "match")
 _WILDCARDS = ("*", "?", "[", "]")
 
 
-def _in_session(ts: pd.Timestamp) -> bool:
+def _in_session(ts: pd.Timestamp, symbol: str = "") -> bool:
+    """ts 是否落在该品种盘中时段（CFFEX 09:30 起，商品 09:00 起）。"""
     m = ts.hour * 60 + ts.minute
-    return any(a <= m <= b for a, b in SESSIONS)
+    code = "".join(ch for ch in symbol if not ch.isdigit()).upper()
+    intervals = CFFEX_SESSIONS if code in CFFEX else SESSIONS
+    return any(a <= m <= b for a, b in intervals)
 
 
 FRAME_COLUMNS = ("open", "high", "low", "close", "volume")
@@ -168,7 +175,7 @@ def _resample_from_5m(df5: pd.DataFrame, factor: int) -> pd.DataFrame:
         return pd.DataFrame()
     d = df5.copy()
     d["ts"] = pd.to_datetime(d["ts"])
-    # 按自然时段边界对齐（09:00 起算，跳过休市由数据本身决定）
+    # 按自然时段边界对齐（商品 09:00 / CFFEX 09:30 起算，跳过休市由数据本身决定）
     d = d.sort_values("ts").set_index("ts")
     agg = d.resample(f"{factor * 5}min").agg(
         {"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}
@@ -335,7 +342,7 @@ def _check_gaps(rep: Report, sym: str, iv: str, df: pd.DataFrame, expect: int, *
     d = d.dropna(subset=["ts"])
     if d.empty:
         return
-    ins = d[d["ts"].apply(_in_session)]
+    ins = d[d["ts"].apply(lambda ts: _in_session(ts, sym))]
     if len(ins) < 5:
         return
     diffs = ins["ts"].diff().dropna().dt.total_seconds() / 60

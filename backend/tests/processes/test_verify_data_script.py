@@ -40,6 +40,17 @@ def _rows() -> pd.DataFrame:
     )
 
 
+def test_in_session_distinguishes_cffex_0930_from_commodity_0900() -> None:
+    """CFFEX 09:30 开盘：09:15 不算盘中，09:30 算；商品仍按 09:00。"""
+    assert not verify_data._in_session(pd.Timestamp("2026-10-22 09:15"), "IF")
+    assert verify_data._in_session(pd.Timestamp("2026-10-22 09:15"), "rb")
+    # 集合竞价 09:25 不在可交易盘中（CFFEX_SESSIONS 从 09:30 起）
+    assert not verify_data._in_session(pd.Timestamp("2026-10-22 09:25"), "IF")
+    assert verify_data._in_session(pd.Timestamp("2026-10-22 09:30"), "IF")
+    assert verify_data._in_session(pd.Timestamp("2026-10-22 15:15"), "T")
+    assert not verify_data._in_session(pd.Timestamp("2026-10-22 15:15"), "rb")
+
+
 def test_normal_rows_produce_no_issue() -> None:
     rep = Report()
     _check_ohlc(rep, "rb", "1m", _rows())

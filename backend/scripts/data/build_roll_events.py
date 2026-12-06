@@ -10,10 +10,14 @@
   L7/L8 仅用于离线补数据/校验（`fetch_secondary_contract_map.py`、
   `resolve_l7_underlying.py` 等），不参与本脚本生产。
 - TQ 日线 datetime 是 UTC 16:00（= 次日 00:00 CST），归一到 CST 交易日后按日期取数。
-- 事件 ts：
+- 事件 ts（换月交易日可获取日盘首根，仅价格校验/前端标记锚点）：
   * 已有旧事件（同 symbol+old+new，且 ts 所属交易日匹配 roll date）优先沿用旧 ts；
-  * 新事件：有夜盘品种 = previous_trading_day(roll_date) 21:00；无夜盘品种 =
-    roll_date 09:00。交易日历不可用 → 该事件 fail-closed 跳过并记录，绝不猜日期。
+    但 CFFEX 金融品种的历史 09:00（商品口径）/集合竞价 09:25 不是可交易首根，
+    复用时纠正为 09:30，避免再次生成错误锚点；
+  * 新事件：有夜盘品种 = previous_trading_day(roll_date) 21:00；无夜盘商品 =
+    roll_date 09:00；CFFEX 金融（IF/IH/IC/IM/T/TF/TS/TL）= roll_date 09:30
+    （09:25 集合竞价不生成事件）。交易日历不可用 → 该事件 fail-closed 跳过并记录，
+    绝不猜日期。
 - 无夜盘判定使用 `trading_sessions.static_sessions` 的精确 session 表，而不是
   `has_night`：后者基于宽表 `NO_NIGHT`，jd/si 等无夜盘品种仍返回 True（历史坑）。
 
@@ -74,6 +78,9 @@ DAILY_SECONDS = 86400
 DAILY_LENGTH = 8000
 NIGHT_START = time(21, 0)
 DAY_START = time(9, 0)
+# CFFEX 金融品种日盘 09:30 开盘（09:25 集合竞价不算可交易首根，不生成事件）。
+CFFEX_DAY_FIRST_BAR = time(9, 30)
+CFFEX_SYMBOLS = frozenset({"IF", "IH", "IC", "IM", "T", "TF", "TS", "TL"})
 
 PrevTradingDay = Callable[[date], date]
 TradingDayOf = Callable[[datetime], date]
@@ -182,6 +189,38 @@ def symbol_has_night(
     return any(session.start.hour >= 20 for session in sessions)
 
 
+def symbol_is_cffex(symbol: str) -> bool:
+    """按品种代码判定是否中金所金融期货（兼容合约代码 IF2612/T2612）。
+
+    CFFEX 金融品种日盘 09:30 才可交易，09:25 集合竞价不是事件锚点。
+    """
+    code = "".join(ch for ch in symbol if not ch.isdigit()).upper()
+    return code in CFFEX_SYMBOLS
+
+
+def _normalize_reused_ts(ts_text: str, *, cffex: bool) -> str:
+    """复用旧 ts 时纠正 CFFEX 错误锚点（09:00/09:25 → 09:30）。
+
+    历史数据曾把 CFFEX 事件写成商品口径 09:00（甚至集合竞价 09:25），
+    两者都不是可交易首根。复用旧事件时必须归一为 09:30，否则重新生成会
+    继续产出 09:00；日期与其它字段不变。
+    """
+    if not cffex:
+        return ts_text
+    try:
+        moment = datetime.fromisoformat(ts_text)
+    except ValueError:
+        return ts_text
+    if moment.hour == 9 and moment.minute < CFFEX_DAY_FIRST_BAR.minute:
+        return moment.replace(
+            hour=CFFEX_DAY_FIRST_BAR.hour,
+            minute=CFFEX_DAY_FIRST_BAR.minute,
+            second=0,
+            microsecond=0,
+        ).isoformat()
+    return ts_text
+
+
 def _ts_matches_roll_date(
     ts_text: str,
     roll_date: date,
@@ -206,15 +245,18 @@ def select_event_ts(
     existing_rows: Iterable[Mapping[str, object]],
     *,
     has_night: bool,
+    cffex: bool = False,
     prev_day_fn: PrevTradingDay = previous_trading_day,
     trading_day_of_fn: TradingDayOf = trading_day_of,
 ) -> str:
-    """选择事件 ts：优先沿用旧事件 ts，否则按夜盘规则新算。
+    """选择事件 ts：优先沿用旧事件 ts，否则按可交易首根规则新算。
 
     旧事件匹配同 (old_contract, new_contract) 且交易日等于 roll_date；同 pair
-    但 roll_date 不同（主力往返回切）不复用旧 ts，按本次 roll_date 新算。新事件：
-    有夜盘 = previous_trading_day(roll_date) 21:00；无夜盘 = roll_date 09:00。
-    交易日历不可用时由 prev_day_fn 抛 TradingCalendarError，调用方 fail-closed。
+    但 roll_date 不同（主力往返回切）不复用旧 ts，按本次 roll_date 新算。CFFEX
+    旧 ts 若为 09:00/09:25，复用前纠正为 09:30（见 ``_normalize_reused_ts``）。
+    新事件：有夜盘 = previous_trading_day(roll_date) 21:00；无夜盘商品 =
+    roll_date 09:00；CFFEX 金融 = roll_date 09:30。交易日历不可用时由
+    prev_day_fn 抛 TradingCalendarError，调用方 fail-closed。
     """
     candidates = [
         str(row.get("ts", ""))
@@ -227,13 +269,14 @@ def select_event_ts(
         if _ts_matches_roll_date(
             ts_text, plan.roll_date, trading_day_of_fn=trading_day_of_fn
         ):
-            return ts_text
+            return _normalize_reused_ts(ts_text, cffex=cffex)
     # 同 (old,new) 可能是主力往返回切（不同 roll_date），旧 ts 不可复用，
     # 必须按本次 roll_date 新算，否则两条事件会共用同一 ts（历史重复数据）。
     if has_night:
         prev = prev_day_fn(plan.roll_date)
         return f"{prev.isoformat()}T{NIGHT_START.strftime('%H:%M')}:00"
-    return f"{plan.roll_date.isoformat()}T{DAY_START.strftime('%H:%M')}:00"
+    day_start = CFFEX_DAY_FIRST_BAR if cffex else DAY_START
+    return f"{plan.roll_date.isoformat()}T{day_start.strftime('%H:%M')}:00"
 
 
 def _event_from_plan(
@@ -268,6 +311,7 @@ def build_symbol_events(
     if has_night is None:
         stats.error = "未注册或无静态交易时段"
         return [], stats
+    cffex = symbol_is_cffex(symbol)
     try:
         plans = plan_rolls(mapping)
     except ValueError as exc:
@@ -291,6 +335,7 @@ def build_symbol_events(
                 plan,
                 existing_rows,
                 has_night=has_night,
+                cffex=cffex,
                 prev_day_fn=prev_day_fn,
                 trading_day_of_fn=trading_day_of_fn,
             )
