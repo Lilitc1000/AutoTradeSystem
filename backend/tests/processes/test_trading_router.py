@@ -21,6 +21,7 @@ from futures_trading.trading.application.projections import trading_day_start
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import account_summary as account_summary_module
+from futures_trading.trading.router import orders as orders_module
 from futures_trading.trading.router import positions as positions_module
 from futures_trading.trading.router import settlement_imports as imports_module
 from futures_trading.trading.router import settlements as settlements_module
@@ -432,7 +433,7 @@ class TestTradingRouter:
 
     async def test_list_orders_filter_by_status(self, trading_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(trading_shared, "database", trading_db)
-        result = await trading_module.list_orders(
+        result = await orders_module.list_orders(
             _admin(), status="filled", instance_id=None, aggregate=True, limit=100
         )
         assert len(result["orders"]) == 1
@@ -841,7 +842,7 @@ class TestAccountIsolation:
         assert [p["contract"] for p in positions_a["positions"]] == ["rb2701"]
         assert positions_a["positions"][0]["quantity"] == "2"
 
-        orders_a = await trading_module.list_orders(
+        orders_a = await orders_module.list_orders(
             user_a, status=None, instance_id=None, account_id=201, limit=100
         )
         assert [item["order_id"] for item in orders_a["orders"]] == ["iso-o-201"]
@@ -863,7 +864,7 @@ class TestAccountIsolation:
         from fastapi import HTTPException
 
         with pytest.raises(HTTPException) as exc:
-            await trading_module.list_orders(
+            await orders_module.list_orders(
                 user_a, status=None, instance_id=None, account_id=202, limit=100
             )
         assert exc.value.status_code == 404
@@ -1160,7 +1161,7 @@ class TestAccountScopeDefaults:
         await self._seed(trading_db)
         monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
-        result = await trading_module.list_orders(
+        result = await orders_module.list_orders(
             _admin(), status=None, instance_id=None, limit=100
         )
         assert [order["order_id"] for order in result["orders"]] == ["scope-o-211"]
@@ -1174,7 +1175,7 @@ class TestAccountScopeDefaults:
         await self._seed(trading_db)
         monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
-        result = await trading_module.list_orders(
+        result = await orders_module.list_orders(
             _admin(), status=None, instance_id=None, owner_id=101, limit=100
         )
         assert [order["order_id"] for order in result["orders"]] == ["scope-o-212"]
@@ -1187,7 +1188,7 @@ class TestAccountScopeDefaults:
         await self._seed(trading_db)
         monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
-        result = await trading_module.list_orders(
+        result = await orders_module.list_orders(
             _admin(), status=None, instance_id=None, account_id=212, limit=100
         )
         assert [order["order_id"] for order in result["orders"]] == ["scope-o-212"]
@@ -1200,7 +1201,7 @@ class TestAccountScopeDefaults:
         await self._seed(trading_db)
         monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
-        result = await trading_module.list_orders(
+        result = await orders_module.list_orders(
             _admin(), status=None, instance_id=None, aggregate=True, limit=100
         )
         assert result["aggregate"] is True
@@ -1225,7 +1226,7 @@ class TestAccountScopeDefaults:
             id=101, username="scope-a", password_hash="x", role="user"
         )
         with pytest.raises(HTTPException) as exc:
-            await trading_module.list_orders(
+            await orders_module.list_orders(
                 user_a, status=None, instance_id=None, owner_id=102, limit=100
             )
         assert exc.value.status_code == 403
@@ -1242,7 +1243,7 @@ class TestAccountScopeDefaults:
             id=101, username="scope-a", password_hash="x", role="user"
         )
         with pytest.raises(HTTPException) as exc:
-            await trading_module.list_orders(
+            await orders_module.list_orders(
                 user_a, status=None, instance_id=None, aggregate=True, limit=100
             )
         assert exc.value.status_code == 403
@@ -1902,7 +1903,7 @@ class TestOpenOrderFilter:
     ) -> None:
         await self._seed(trading_db)
         monkeypatch.setattr(trading_shared, "database", trading_db)
-        result = await trading_module.list_orders(
+        result = await orders_module.list_orders(
             _admin(),
             status=None,
             open=True,
@@ -1934,7 +1935,7 @@ class TestOpenOrderFilter:
 
         monkeypatch.setattr(trading_shared, "database", trading_db)
         with pytest.raises(HTTPException) as exc:
-            await trading_module.list_orders(
+            await orders_module.list_orders(
                 _admin(), status="PENDING", open=True, instance_id=None, limit=100
             )
         assert exc.value.status_code == 422
@@ -1973,7 +1974,7 @@ class TestOpenOrderFilter:
         monkeypatch.setattr(account_service_module, "database", trading_db)
         user_a = models.WebUser(id=111, username="u-111", password_hash="x", role="user")
         with pytest.raises(HTTPException) as exc:
-            await trading_module.list_orders(
+            await orders_module.list_orders(
                 user_a, status=None, open=True, instance_id=None, account_id=312, limit=100
             )
         assert exc.value.status_code == 404

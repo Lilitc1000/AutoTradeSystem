@@ -33,7 +33,7 @@ from futures_trading.trading.infrastructure.persistence.models import (
     TradeAccount,
     WebUser,
 )
-from futures_trading.trading.router import trading as trading_module
+from futures_trading.trading.router import orders as orders_module
 from futures_trading.trading.router import trading_shared
 
 pytestmark = pytest.mark.db
@@ -200,8 +200,8 @@ async def test_api_cancel_enqueues_outbox_without_publish(
 ) -> None:
     db, user, account_id = cancel_outbox_env
 
-    result = await trading_module.cancel_order(
-        "o-cancel-api", user, trading_module.CancelOrderIn(reason="risk off")
+    result = await orders_module.cancel_order(
+        "o-cancel-api", user, orders_module.CancelOrderIn(reason="risk off")
     )
 
     assert result["accepted"] is True
@@ -226,8 +226,8 @@ async def test_api_cancel_duplicate_inflight_returns_existing_row(
 ) -> None:
     db, user, account_id = cancel_outbox_env
 
-    first = await trading_module.cancel_order("o-cancel-api", user, None)
-    second = await trading_module.cancel_order("o-cancel-api", user, None)
+    first = await orders_module.cancel_order("o-cancel-api", user, None)
+    second = await orders_module.cancel_order("o-cancel-api", user, None)
 
     assert first["duplicate"] is False
     assert second["duplicate"] is True
@@ -247,7 +247,7 @@ async def test_api_cancel_terminal_order_is_409_without_outbox(
         )
 
     with pytest.raises(HTTPException) as exc:
-        await trading_module.cancel_order("o-cancel-api", user, None)
+        await orders_module.cancel_order("o-cancel-api", user, None)
 
     assert exc.value.status_code == 409
     assert await _outbox_rows(db) == []
@@ -262,9 +262,9 @@ async def test_api_cancel_outbox_failure_returns_503_and_rolls_back_audit(
     async def _fail(*_args: Any, **_kwargs: Any) -> Any:
         raise RuntimeError("outbox down")
 
-    monkeypatch.setattr(trading_module, "enqueue_cancel", _fail)
+    monkeypatch.setattr(orders_module, "enqueue_cancel", _fail)
     with pytest.raises(HTTPException) as exc:
-        await trading_module.cancel_order("o-cancel-api", user, None)
+        await orders_module.cancel_order("o-cancel-api", user, None)
 
     assert exc.value.status_code == 503
     assert await _outbox_rows(db) == []

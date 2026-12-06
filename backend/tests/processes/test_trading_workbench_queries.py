@@ -18,10 +18,10 @@ from futures_trading.trading.application import account_service as account_servi
 from futures_trading.trading.application import protective_order_service as protective_service
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
+from futures_trading.trading.router import orders as orders_module
 from futures_trading.trading.router import positions as positions_module
 from futures_trading.trading.router import protective_orders as protective_router
 from futures_trading.trading.router import trades as trades_module
-from futures_trading.trading.router import trading as trading_module
 from futures_trading.trading.router import trading_shared
 
 pytestmark = pytest.mark.asyncio
@@ -148,9 +148,9 @@ class TestOrdersPagination:
             for index in range(1, 6)
         ]
 
-        first = await trading_module.list_orders(_admin(), aggregate=True, page=1, limit=2)
-        second = await trading_module.list_orders(_admin(), aggregate=True, page=2, limit=2)
-        last = await trading_module.list_orders(_admin(), aggregate=True, page=3, limit=2)
+        first = await orders_module.list_orders(_admin(), aggregate=True, page=1, limit=2)
+        second = await orders_module.list_orders(_admin(), aggregate=True, page=2, limit=2)
+        last = await orders_module.list_orders(_admin(), aggregate=True, page=3, limit=2)
 
         assert first["total"] == 5
         assert (first["page"], first["limit"]) == (1, 2)
@@ -178,7 +178,7 @@ class TestOrdersPagination:
             direction="LONG",
         )
 
-        long_orders = await trading_module.list_orders(
+        long_orders = await orders_module.list_orders(
             _admin(), aggregate=True, direction="long", page=1, limit=20
         )
         assert {order["order_id"] for order in long_orders["orders"]} == {
@@ -187,13 +187,13 @@ class TestOrdersPagination:
         }
         assert long_orders["total"] == 2
 
-        close_orders = await trading_module.list_orders(
+        close_orders = await orders_module.list_orders(
             _admin(), aggregate=True, offset="close", page=1, limit=20
         )
         assert [order["order_id"] for order in close_orders["orders"]] == ["wb-o-short"]
         assert close_orders["total"] == 1
 
-        by_contract = await trading_module.list_orders(
+        by_contract = await orders_module.list_orders(
             _admin(), aggregate=True, contract="ag2701", page=1, limit=20
         )
         assert [order["order_id"] for order in by_contract["orders"]] == [
@@ -216,7 +216,7 @@ class TestOrdersPagination:
             created_at=BASE_TS + timedelta(hours=2),
         )
 
-        picked = await trading_module.list_orders(
+        picked = await orders_module.list_orders(
             _admin(),
             aggregate=True,
             start=(BASE_TS + timedelta(hours=1)).isoformat(),
@@ -228,7 +228,7 @@ class TestOrdersPagination:
         assert picked["total"] == 1
 
         with pytest.raises(HTTPException) as exc:
-            await trading_module.list_orders(
+            await orders_module.list_orders(
                 _admin(),
                 aggregate=True,
                 start=(BASE_TS + timedelta(hours=2)).isoformat(),
@@ -242,7 +242,7 @@ class TestOrdersPagination:
     ) -> None:
         _wire_trading(monkeypatch, db)
         with pytest.raises(HTTPException) as exc:
-            await trading_module.list_orders(
+            await orders_module.list_orders(
                 _admin(), aggregate=True, open=True, status="PENDING"
             )
         assert exc.value.status_code == 422

@@ -41,7 +41,7 @@ from futures_trading.trading.application.reconciliation import (
 from futures_trading.trading.infrastructure.ctp.mapping import ctp_to_order_status
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
-from futures_trading.trading.router import trading as trading_module
+from futures_trading.trading.router import orders as orders_module
 from futures_trading.trading.router import trading_shared
 
 pytestmark = pytest.mark.asyncio
@@ -238,8 +238,8 @@ async def test_cancel_enqueues_outbox_and_writes_request_audit(
     await _seed_order(db, account_id=account_id)
     _wire_api(monkeypatch, db)
 
-    result = await trading_module.cancel_order(
-        "o-1", user, trading_module.CancelOrderIn(reason="risk off")
+    result = await orders_module.cancel_order(
+        "o-1", user, orders_module.CancelOrderIn(reason="risk off")
     )
 
     assert result["accepted"] is True
@@ -265,17 +265,14 @@ async def test_cancel_enqueues_outbox_and_writes_request_audit(
 
 async def test_cancel_route_returns_202() -> None:
     # FastAPI 0.165 的 include_router 延迟展开，父 router 顶层只有
-    # ``_IncludedRouter`` 包装；跨子路由的注册断言走 OpenAPI（G-01-E1-C）。
-    paths = set(app.openapi()["paths"])
+    # ``_IncludedRouter`` 包装；跨子路由的注册断言走 OpenAPI（G-01-E1-C/F）。
+    spec = app.openapi()
+    paths = set(spec["paths"])
     # 撤单接口新增不得挤掉既有查询路由（曾因装饰器被替换误删 /trades）。
     assert "/api/trading/trades" in paths
-    routes = [
-        route
-        for route in trading_module.router.routes
-        if getattr(route, "path", "") == "/api/trading/orders/{order_id}/cancel"
-    ]
-    assert routes, "撤单路由未注册"
-    assert routes[0].status_code == 202
+    assert "/api/trading/orders/{order_id}/cancel" in paths
+    responses = spec["paths"]["/api/trading/orders/{order_id}/cancel"]["post"]["responses"]
+    assert "202" in responses
 
 
 async def test_cancel_defaults_to_active_account(
@@ -287,7 +284,7 @@ async def test_cancel_defaults_to_active_account(
     await _seed_order(db, account_id=second, order_id="o-active")
     _wire_api(monkeypatch, db)
 
-    result = await trading_module.cancel_order("o-active", user, None)
+    result = await orders_module.cancel_order("o-active", user, None)
 
     assert result["account_id"] == second
     rows = await _outbox_rows(db)
@@ -295,7 +292,7 @@ async def test_cancel_defaults_to_active_account(
     # 非激活账号的订单不能借缺省路由撤单。
     await _seed_order(db, account_id=first, order_id="o-inactive-account")
     with pytest.raises(HTTPException) as exc:
-        await trading_module.cancel_order("o-inactive-account", user, None)
+        await orders_module.cancel_order("o-inactive-account", user, None)
     assert exc.value.status_code == 404
     assert len(await _outbox_rows(db)) == 1
 
@@ -310,8 +307,8 @@ async def test_cancel_explicit_account_must_match_order(
     _wire_api(monkeypatch, db)
 
     with pytest.raises(HTTPException) as exc:
-        await trading_module.cancel_order(
-            "o-explicit", user, trading_module.CancelOrderIn(account_id=second)
+        await orders_module.cancel_order(
+            "o-explicit", user, orders_module.CancelOrderIn(account_id=second)
         )
     assert exc.value.status_code == 404
     assert await _outbox_rows(db) == []
@@ -327,12 +324,12 @@ async def test_cancel_rejects_other_users_account_as_404(
     _wire_api(monkeypatch, db)
 
     with pytest.raises(HTTPException) as exc:
-        await trading_module.cancel_order(
-            "o-victim", attacker, trading_module.CancelOrderIn(account_id=victim_account)
+        await orders_module.cancel_order(
+            "o-victim", attacker, orders_module.CancelOrderIn(account_id=victim_account)
         )
     assert exc.value.status_code == 404
     with pytest.raises(HTTPException) as exc:
-        await trading_module.cancel_order("o-victim", attacker, None)
+        await orders_module.cancel_order("o-victim", attacker, None)
     assert exc.value.status_code == 409  # 攻击者无激活账号
     assert await _outbox_rows(db) == []
 
@@ -346,7 +343,7 @@ async def test_cancel_terminal_order_is_409_and_idempotent(
     _wire_api(monkeypatch, db)
 
     with pytest.raises(HTTPException) as exc:
-        await trading_module.cancel_order("o-1", user, None)
+        await orders_module.cancel_order("o-1", user, None)
     assert exc.value.status_code == 409
     assert "已撤销" in str(exc.value.detail)
     assert await _outbox_rows(db) == []
@@ -367,7 +364,7 @@ async def test_cancel_filled_or_rejected_is_409(
 
     for order_id in ("o-filled", "o-rejected"):
         with pytest.raises(HTTPException) as exc:
-            await trading_module.cancel_order(order_id, user, None)
+            await orders_module.cancel_order(order_id, user, None)
         assert exc.value.status_code == 409
         assert "终态" in str(exc.value.detail)
     assert await _outbox_rows(db) == []
@@ -383,14 +380,14 @@ async def test_cancel_outbox_unavailable_409_still_writes_audit(
     _wire_api(monkeypatch, db)
 
     async def _unavailable(*_args: Any, **_kwargs: Any) -> tuple[Any, bool]:
-        raise trading_module.CancelTargetUnavailableError(
+        raise orders_module.CancelTargetUnavailableError(
             "订单已终态 CANCELLED，无法撤单"
         )
 
-    monkeypatch.setattr(trading_module, "enqueue_cancel", _unavailable)
+    monkeypatch.setattr(orders_module, "enqueue_cancel", _unavailable)
 
     with pytest.raises(HTTPException) as exc_info:
-        await trading_module.cancel_order("o-1", user, None)
+        await orders_module.cancel_order("o-1", user, None)
 
     assert exc_info.value.status_code == 409
     assert await _outbox_rows(db) == []
@@ -408,7 +405,7 @@ async def test_cancel_missing_order_is_404(
     _wire_api(monkeypatch, db)
 
     with pytest.raises(HTTPException) as exc:
-        await trading_module.cancel_order("does-not-exist", user, None)
+        await orders_module.cancel_order("does-not-exist", user, None)
     assert exc.value.status_code == 404
     assert await _outbox_rows(db) == []
 
@@ -422,7 +419,7 @@ async def test_cancel_without_active_account_is_409(
     _wire_api(monkeypatch, db)
 
     with pytest.raises(HTTPException) as exc:
-        await trading_module.cancel_order("o-1", user, None)
+        await orders_module.cancel_order("o-1", user, None)
     assert exc.value.status_code == 409
     assert "激活" in str(exc.value.detail)
     assert await _outbox_rows(db) == []
@@ -437,7 +434,7 @@ async def test_cancel_admin_defaults_to_order_account(
     await _seed_order(db, account_id=account_id)
     _wire_api(monkeypatch, db)
 
-    result = await trading_module.cancel_order("o-1", admin, None)
+    result = await orders_module.cancel_order("o-1", admin, None)
 
     assert result["account_id"] == account_id
     rows = await _outbox_rows(db)
