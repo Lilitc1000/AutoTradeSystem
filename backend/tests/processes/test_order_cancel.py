@@ -41,6 +41,7 @@ from futures_trading.trading.infrastructure.ctp.mapping import ctp_to_order_stat
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import trading as trading_module
+from futures_trading.trading.router import trading_shared
 
 pytestmark = pytest.mark.asyncio
 
@@ -157,7 +158,7 @@ class _FakeConsumeBus:
 
 
 def _wire_api(monkeypatch: pytest.MonkeyPatch, db: Database) -> None:
-    monkeypatch.setattr(trading_module, "database", db)
+    monkeypatch.setattr(trading_shared, "database", db)
     monkeypatch.setattr(account_service_module, "database", db)
     monkeypatch.setattr(strategy_service_module, "database", db)
 

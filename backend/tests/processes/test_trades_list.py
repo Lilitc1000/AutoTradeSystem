@@ -20,6 +20,7 @@ from futures_trading.trading.application import account_service as account_servi
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import trading as trading_module
+from futures_trading.trading.router import trading_shared
 
 pytestmark = pytest.mark.asyncio
 
@@ -125,7 +126,7 @@ async def _seed(db: Database) -> dict[str, int]:
 
 
 def _wire(monkeypatch: pytest.MonkeyPatch, db: Database) -> None:
-    monkeypatch.setattr(trading_module, "database", db)
+    monkeypatch.setattr(trading_shared, "database", db)
     monkeypatch.setattr(account_service_module, "database", db)
 
 

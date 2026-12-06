@@ -17,8 +17,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any
@@ -82,7 +80,6 @@ from ..infrastructure.market_data.quote_reader import (
 from ..infrastructure.messaging.bus import MessageBus
 from ..infrastructure.messaging.bus_order_port import command_to_payload
 from ..infrastructure.parquet_store import load_bars_df
-from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import (
     SETTLEMENT_FETCH_STATUSES,
     AuditLog,
@@ -97,47 +94,22 @@ from ..infrastructure.persistence.models import (
     Trade,
     TradeAccount,
 )
+from . import trading_shared as shared
 from .account_scope import resolve_account_scope
 from .auth import CurrentUser
+from .trading_shared import (
+    _api_error,
+    _fmt,
+    _is_admin,
+    _load_trade_dicts,
+    _owned_account_ids,
+    _row_to_dict,
+    _session,
+    _trade_time_bound,
+)
 
 router = APIRouter(prefix="/api/trading", tags=["trading"])
 logger = logging.getLogger(__name__)
-
-
-def _fmt(value: Decimal | None) -> str | None:
-    """Decimal → str（去尾零；format 'f' 避开 normalize 的科学计数法）。"""
-    if value is None:
-        return None
-    return format(value.normalize(), "f")
-
-
-def _is_admin(user: CurrentUser) -> bool:
-    return user.role == "admin"
-
-
-async def _owned_account_ids(user: CurrentUser) -> list[int] | None:
-    """当前用户自有账号 ids；管理员 → None（可跨账号）。
-
-    仅用于**单条资源**（撤单/改单/成交详情）的归属校验；列表接口的默认
-    范围见 ``resolve_account_scope``（P2-01：管理员默认也只看自有账号）。
-    """
-    if _is_admin(user):
-        return None
-    rows = await AccountService().list_accounts(owner_id=user.id, is_admin=False)
-    return [int(row["id"]) for row in rows]
-
-
-def _row_to_dict(row: Any) -> dict[str, Any]:
-    """SQLAlchemy 行 → JSON 字典（Decimal → str 保精度，去尾零）。"""
-    out: dict[str, Any] = {}
-    for column in row.__table__.columns:
-        value = getattr(row, column.name)
-        if isinstance(value, Decimal):
-            value = _fmt(value)
-        elif isinstance(value, datetime):
-            value = value.isoformat()
-        out[column.name] = value
-    return out
 
 
 def _trade_not_found(trade_pk: int) -> HTTPException:
@@ -149,16 +121,6 @@ def _trade_not_found(trade_pk: int) -> HTTPException:
             "message": f"成交 {trade_pk} 不存在",
             "context": {"trade_pk": trade_pk},
         },
-    )
-
-
-def _api_error(
-    status_code: int, code: str, message: str, **context: object
-) -> HTTPException:
-    """本批新增端点统一错误体（W12-B1 §8.1.1）。"""
-    return HTTPException(
-        status_code=status_code,
-        detail={"code": code, "message": message, "context": dict(context)},
     )
 
 
@@ -174,12 +136,6 @@ def _trade_pnl_input(trade: Trade, order: Order) -> dict[str, object]:
         "ts": trade.ts.isoformat() if isinstance(trade.ts, datetime) else str(trade.ts),
         "trade_date": trade.trade_date,
     }
-
-
-@asynccontextmanager
-async def _session() -> AsyncIterator[Any]:
-    async with database.session() as session:
-        yield session
 
 
 def _instrument_params() -> dict[str, tuple[Decimal, Decimal]]:
@@ -235,47 +191,6 @@ async def _last_prices(account_id: int | None = None) -> dict[str, Decimal]:
     finally:
         await bus.close()
     return prices
-
-
-async def _load_trade_dicts(account_ids: list[int] | None = None) -> list[dict[str, Any]]:
-    """trades JOIN orders → projections 输入 dict 列表（按 ts 正序）。
-
-    P1-2：账号归属以 ``coalesce(Trade.account_id, Order.account_id)`` 为准。
-    不能用 OR 匹配两侧——否则「订单 A + 成交 B」这类不一致历史行会同时出现
-    在 A、B 两个账号的投影里（跨账号混算）。
-
-    每条 dict 显式带 ``account_id``（同一 coalesce 口径）：账号级投影
-    （``project_account_trades``）按账号 + 合约分组，``aggregate=true``
-    跨账号取数时绝不能把不同账号的同合约持仓合并/互抵。
-    """
-    async with _session() as session:
-        stmt = select(Trade, Order).join(Order, Trade.order_pk == Order.id).order_by(Trade.ts)
-        if account_ids is not None:
-            stmt = stmt.where(
-                func.coalesce(Trade.account_id, Order.account_id).in_(account_ids)
-            )
-        result = await session.execute(stmt)
-        rows = result.all()
-    trades: list[dict[str, Any]] = []
-    for trade, order in rows:
-        trades.append(
-            {
-                "instance_id": order.instance_id,
-                "account_id": (
-                    trade.account_id
-                    if trade.account_id is not None
-                    else order.account_id
-                ),
-                "contract": order.contract,
-                "symbol": order.symbol,
-                "direction": order.direction,
-                "offset": order.offset,
-                "quantity": str(trade.quantity),
-                "price": str(trade.price),
-                "ts": trade.ts.isoformat() if isinstance(trade.ts, datetime) else str(trade.ts),
-            }
-        )
-    return trades
 
 
 # F10 §7.5：持仓浮盈浮亏来源。BROKER=柜台逐持仓 PositionProfit；
@@ -572,7 +487,7 @@ async def list_positions(
         account_id=account_id,
         owner_id=owner_id,
         aggregate=aggregate,
-        db=database,
+        db=shared.database,
     )
     target_ids = scope["account_ids"]
     trades = await _load_trade_dicts(target_ids)
@@ -691,7 +606,7 @@ async def list_orders(
         account_id=account_id,
         owner_id=owner_id,
         aggregate=aggregate,
-        db=database,
+        db=shared.database,
     )
     account_ids = scope["account_ids"]
     conditions: list[Any] = []
@@ -1580,30 +1495,6 @@ async def amend_order(
     )
 
 
-def _trade_time_bound(value: str | None, field: str) -> datetime | None:
-    """解析 ISO 时间 query（C06）：非法格式 422（结构化错误体）。
-
-    无时区的时间按 UTC 解释（与 ``projections._parse_ts`` 一致）；
-    带时区的先转 UTC 再比较，避免本地/UTC 混用。
-    """
-    if value is None or not value.strip():
-        return None
-    try:
-        parsed = datetime.fromisoformat(value)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "code": "TRADE_TIME_INVALID",
-                "message": f"{field} 不是合法的 ISO 时间",
-                "context": {"field": field, "value": value},
-            },
-        ) from exc
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
-    return parsed.astimezone(UTC)
-
-
 def _trade_scope_key(trade: Trade, order: Order) -> tuple[int | None, str]:
     """成交归属键：``(coalesce(Trade.account_id, Order.account_id), contract)``。"""
     account_id = trade.account_id if trade.account_id is not None else order.account_id
@@ -1682,7 +1573,7 @@ async def list_trades(
         account_id=account_id,
         owner_id=owner_id,
         aggregate=aggregate,
-        db=database,
+        db=shared.database,
     )
     account_ids = scope["account_ids"]
     start_at = _trade_time_bound(start, "start")
@@ -1911,7 +1802,7 @@ async def account_summary(
         account_id=account_id,
         owner_id=owner_id,
         aggregate=aggregate,
-        db=database,
+        db=shared.database,
     )
     scoped_account_id = scope["account_id"]
     trades = await _load_trade_dicts(scope["account_ids"])
@@ -2334,7 +2225,7 @@ async def list_settlements(
             account_id=account_id,
             owner_id=owner_id,
             aggregate=aggregate,
-            db=database,
+            db=shared.database,
         )
     account_ids = scope["account_ids"]
     # 用别名区分“外层待返回行”与“同账号同日的正式单存在性”子查询。
@@ -3097,7 +2988,7 @@ async def reconciliation_status(
             account_id=None,
             owner_id=owner_id,
             aggregate=aggregate,
-            db=database,
+            db=shared.database,
         )
         if scope["account_ids"] is None:
             async with _session() as session:

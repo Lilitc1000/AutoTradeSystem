@@ -141,7 +141,9 @@ async def _intents(db: Database, order_id: str = "o-1") -> list[models.OrderAmen
 
 
 def _wire_api(monkeypatch: pytest.MonkeyPatch, db: Database) -> None:
-    monkeypatch.setattr(trading_module, "database", db)
+    monkeypatch.setattr(
+        "futures_trading.trading.router.trading_shared.database", db
+    )
     monkeypatch.setattr(account_service_module, "database", db)
     monkeypatch.setattr(strategy_service_module, "database", db)
     monkeypatch.setattr(trading_module, "ORDER_AMEND_CANCEL_CONFIRM_SECONDS", 0.2)

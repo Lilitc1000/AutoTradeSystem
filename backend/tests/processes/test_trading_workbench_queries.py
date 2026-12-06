@@ -20,6 +20,7 @@ from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import protective_orders as protective_router
 from futures_trading.trading.router import trading as trading_module
+from futures_trading.trading.router import trading_shared
 
 pytestmark = pytest.mark.asyncio
 
@@ -121,7 +122,7 @@ async def _seed_trade(
 
 
 def _wire_trading(monkeypatch: pytest.MonkeyPatch, db: Database) -> None:
-    monkeypatch.setattr(trading_module, "database", db)
+    monkeypatch.setattr(trading_shared, "database", db)
     monkeypatch.setattr(account_service_module, "database", db)
 
 

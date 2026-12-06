@@ -22,6 +22,7 @@ from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import stream as stream_module
 from futures_trading.trading.router import trading as trading_module
+from futures_trading.trading.router import trading_shared
 
 pytestmark = pytest.mark.asyncio
 
@@ -205,7 +206,7 @@ class TestTradingRouter:
         async def _no_broker(*_args):
             return [], None, False, False, None
 
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(trading_module, "_broker_position_snapshot", _no_broker)
         result = await trading_module.list_positions(_admin(), aggregate=True)
         assert result["aggregate"] is True
@@ -257,7 +258,7 @@ class TestTradingRouter:
         async def _no_broker(*_args):
             return [], None, False, False, None
 
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(trading_module, "_broker_position_snapshot", _no_broker)
         account_level = await trading_module.list_positions(_admin(), aggregate=True)
         assert account_level["source"] == "LOCAL"
@@ -290,7 +291,7 @@ class TestTradingRouter:
         async def _no_broker(*_args):
             return [], None, False, False, None
 
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(trading_module, "_broker_position_snapshot", _no_broker)
         result = await trading_module.list_positions(_admin(), aggregate=True)
         assert result["source"] == "LOCAL"
@@ -336,7 +337,7 @@ class TestTradingRouter:
         async def _prices(_account_id: int | None = None) -> dict[str, Decimal]:
             return {"rb": Decimal("3050")}
 
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(trading_module, "_broker_position_snapshot", _no_broker)
         monkeypatch.setattr(
             trading_module, "_broker_account_snapshot", _no_broker_account
@@ -379,7 +380,7 @@ class TestTradingRouter:
         async def _prices(_account_id: int | None = None) -> dict[str, Decimal]:
             return {"rb": Decimal("3050")}
 
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(
             trading_module, "_broker_account_snapshot", _no_broker_account
         )
@@ -413,7 +414,7 @@ class TestTradingRouter:
                 "2026-11-03T17:00:00+08:00", True, True, None,
             )
 
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(trading_module, "_broker_position_snapshot", _broker)
         result = await trading_module.list_positions(_admin(), account_id=1)
         assert result["source"] == "BROKER"
@@ -425,7 +426,7 @@ class TestTradingRouter:
         assert result["account_id"] == 1
 
     async def test_list_orders_filter_by_status(self, trading_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         result = await trading_module.list_orders(
             _admin(), status="filled", instance_id=None, aggregate=True, limit=100
         )
@@ -441,7 +442,7 @@ class TestTradingRouter:
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """P1-6：account_id=None 不得用单行 daily_pnl 冒充账号汇总。"""
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         result = await trading_module.account_summary(_admin(), aggregate=True)
         assert result["aggregate"] is True
         assert result["pnl_date"] is None
@@ -460,7 +461,7 @@ class TestTradingRouter:
 
         async with trading_db.engine.begin() as conn:
             await conn.execute(text("DELETE FROM daily_pnl"))
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         result = await trading_module.account_summary(_admin(), aggregate=True)
         assert result["estimated"] is True
         assert Decimal(result["equity"]) > Decimal("0")
@@ -535,7 +536,7 @@ class TestTradingRouter:
         async def _prices(_account_id: int | None = None) -> dict[str, Decimal]:
             return {"rb": Decimal("3050")}
 
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(
             trading_module, "_broker_account_snapshot", _no_broker_account
         )
@@ -569,7 +570,7 @@ class TestAccountSummaryBalance:
     ) -> None:
         """W2-05：柜台快照 equity=Balance，available=Available。"""
         await _seed_account(trading_db, 318, owner_id=1)
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
 
         async def _broker_account(account_id: int):
             assert account_id == 318
@@ -628,7 +629,7 @@ class TestAccountSummaryBalance:
                     equity=Decimal("101900"),
                 )
             )
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
 
         async def _broker_account(_account_id: int):
             # 仅 Balance/Available 可用，其余字段缺失。
@@ -652,7 +653,7 @@ class TestAccountSummaryBalance:
     ) -> None:
         """F-97：Available 缺失时用 Balance-CurrMargin 派生并标 DERIVED。"""
         await _seed_account(trading_db, 318, owner_id=1)
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
 
         async def _broker_account(_account_id: int):
             return (
@@ -815,7 +816,7 @@ class TestAccountIsolation:
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         await self._seed(trading_db)
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
 
         async def _no_broker(*_args):
@@ -866,7 +867,7 @@ class TestAccountIsolation:
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         await self._seed(trading_db)
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         prefix = settings.redis_key_prefix
         legacy_key = f"{prefix}:trade:reconcile"
 
@@ -983,7 +984,7 @@ class TestAccountIsolation:
     ) -> None:
         """P2-13：全局预检 degraded 不能被账号级旧 ok=true 掩盖。"""
         await self._seed(trading_db)
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         prefix = settings.redis_key_prefix
         legacy_key = f"{prefix}:trade:reconcile"
 
@@ -1061,7 +1062,7 @@ class TestAccountIsolation:
     ) -> None:
         """P2-13：Redis 里非 dict/非法 JSON 按 unknown 返回，不 500。"""
         await self._seed(trading_db)
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         prefix = settings.redis_key_prefix
         legacy_key = f"{prefix}:trade:reconcile"
 
@@ -1152,7 +1153,7 @@ class TestAccountScopeDefaults:
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         await self._seed(trading_db)
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
         result = await trading_module.list_orders(
             _admin(), status=None, instance_id=None, limit=100
@@ -1166,7 +1167,7 @@ class TestAccountScopeDefaults:
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         await self._seed(trading_db)
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
         result = await trading_module.list_orders(
             _admin(), status=None, instance_id=None, owner_id=101, limit=100
@@ -1179,7 +1180,7 @@ class TestAccountScopeDefaults:
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         await self._seed(trading_db)
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
         result = await trading_module.list_orders(
             _admin(), status=None, instance_id=None, account_id=212, limit=100
@@ -1192,7 +1193,7 @@ class TestAccountScopeDefaults:
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         await self._seed(trading_db)
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
         result = await trading_module.list_orders(
             _admin(), status=None, instance_id=None, aggregate=True, limit=100
@@ -1213,7 +1214,7 @@ class TestAccountScopeDefaults:
         from fastapi import HTTPException
 
         await self._seed(trading_db)
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
         user_a = models.WebUser(
             id=101, username="scope-a", password_hash="x", role="user"
@@ -1230,7 +1231,7 @@ class TestAccountScopeDefaults:
         from fastapi import HTTPException
 
         await self._seed(trading_db)
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
         user_a = models.WebUser(
             id=101, username="scope-a", password_hash="x", role="user"
@@ -1277,7 +1278,7 @@ class TestAccountSummaryAggregation:
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         await self._seed(trading_db)
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
 
         async def _no_broker_account(_account_id: int):
             return None, None
@@ -1298,7 +1299,7 @@ class TestAccountSummaryAggregation:
     ) -> None:
         """P2-08：Balance 缺失时保留本地权益并显式标注，不用 Available 冒充。"""
         await self._seed(trading_db)
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
 
         async def _broker_no_balance(_account_id: int):
             return ({"Available": "900000", "CurrMargin": "10000"}, "2026-11-04T10:00:00+08:00")
@@ -1316,7 +1317,7 @@ class TestAccountSummaryAggregation:
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         await self._seed(trading_db)
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
 
         async def _broker_balance(_account_id: int):
             return (
@@ -1383,7 +1384,7 @@ class TestTradeAccountAttribution:
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         await self._seed_mismatch(trading_db)
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
 
         async def _no_broker(*_args):
             return [], None, False, False, None
@@ -1499,7 +1500,7 @@ class TestSettlementAggregateScope:
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         await self._seed(trading_db)
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
         user_a = models.WebUser(
             id=9101, username="settle-user-9101", password_hash="x", role="user"
@@ -1526,7 +1527,7 @@ class TestSettlementAggregateScope:
         from fastapi import HTTPException
 
         await self._seed(trading_db)
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
         user_a = models.WebUser(
             id=9101, username="settle-user-9101", password_hash="x", role="user"
@@ -1548,7 +1549,7 @@ class TestSettlementAggregateScope:
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         await self._seed(trading_db)
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
 
         result = await trading_module.list_settlements(
             _admin(), aggregate=True, limit=50
@@ -1565,7 +1566,7 @@ class TestSettlementAggregateScope:
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         await self._seed(trading_db)
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
 
         result = await trading_module.list_settlements(
@@ -1687,7 +1688,7 @@ class TestSettlementListFilters:
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         await self._seed(trading_db)
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
 
         result = await trading_module.list_settlements(
             _admin(), account_id=920, limit=50
@@ -1715,7 +1716,7 @@ class TestSettlementListFilters:
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         await self._seed(trading_db)
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
 
         result = await trading_module.list_settlements(
             _admin(), account_id=921, limit=50
@@ -1728,7 +1729,7 @@ class TestSettlementListFilters:
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         await self._seed(trading_db)
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
 
         first = await trading_module.list_settlements(
             _admin(), account_id=920, page=1, limit=2
@@ -1748,7 +1749,7 @@ class TestSettlementListFilters:
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         await self._seed(trading_db)
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
 
         single = await trading_module.list_settlements(
             _admin(),
@@ -1770,7 +1771,7 @@ class TestSettlementListFilters:
         from fastapi import HTTPException
 
         await self._seed(trading_db)
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
 
         with pytest.raises(HTTPException) as exc:
             await trading_module.list_settlements(
@@ -1786,7 +1787,7 @@ class TestSettlementListFilters:
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         await self._seed(trading_db)
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
         user = models.WebUser(
             id=9201, username="settle-owner-9201", password_hash="x", role="user"
@@ -1849,7 +1850,7 @@ class TestSettlementImportContract:
                     diff_summary={"ok": True},
                 )
             )
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         scoped = await trading_module.list_settlements(_admin(), account_id=701, limit=50)
         assert [row["source"] for row in scoped["settlements"]] == ["ctp:701"]
         unscoped = await trading_module.list_settlements(
@@ -1895,7 +1896,7 @@ class TestOpenOrderFilter:
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         await self._seed(trading_db)
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         result = await trading_module.list_orders(
             _admin(),
             status=None,
@@ -1926,7 +1927,7 @@ class TestOpenOrderFilter:
     ) -> None:
         from fastapi import HTTPException
 
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         with pytest.raises(HTTPException) as exc:
             await trading_module.list_orders(
                 _admin(), status="PENDING", open=True, instance_id=None, limit=100
@@ -1963,7 +1964,7 @@ class TestOpenOrderFilter:
                         trade_front="tcp://td",
                     )
                 )
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
         user_a = models.WebUser(id=111, username="u-111", password_hash="x", role="user")
         with pytest.raises(HTTPException) as exc:
@@ -2092,7 +2093,7 @@ class TestTradeDetail:
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         ids = await self._seed(trading_db)
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
         user_a = models.WebUser(
             id=111, username="detail-111", password_hash="x", role="user"
@@ -2126,7 +2127,7 @@ class TestTradeDetail:
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         ids = await self._seed(trading_db)
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
         user_a = models.WebUser(
             id=111, username="detail-111", password_hash="x", role="user"
@@ -2140,7 +2141,7 @@ class TestTradeDetail:
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         ids = await self._seed(trading_db)
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
         user_a = models.WebUser(
             id=111, username="detail-111", password_hash="x", role="user"
@@ -2156,7 +2157,7 @@ class TestTradeDetail:
         from fastapi import HTTPException
 
         ids = await self._seed(trading_db)
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
         user_a = models.WebUser(
             id=111, username="detail-111", password_hash="x", role="user"
@@ -2171,7 +2172,7 @@ class TestTradeDetail:
     ) -> None:
         from fastapi import HTTPException
 
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         with pytest.raises(HTTPException) as exc:
             await trading_module.get_trade_detail(999999, _admin())
         assert exc.value.status_code == 404
@@ -2180,7 +2181,7 @@ class TestTradeDetail:
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         ids = await self._seed(trading_db)
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         detail = await trading_module.get_trade_detail(ids["other"], _admin())
         assert detail["account_id"] == 312
         assert detail["order_id"] == "d-other"
@@ -2217,7 +2218,7 @@ class TestBrokerSnapshotCorruption:
         async def _corrupt(*_args):
             return [], None, False, False, "corrupt_snapshot"
 
-        monkeypatch.setattr(trading_module, "database", trading_db)
+        monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(trading_module, "_broker_position_snapshot", _corrupt)
         result = await trading_module.list_positions(_admin(), aggregate=True)
         assert result["source"] == "LOCAL"
