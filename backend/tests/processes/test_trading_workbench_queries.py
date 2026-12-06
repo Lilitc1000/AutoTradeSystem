@@ -18,6 +18,7 @@ from futures_trading.trading.application import account_service as account_servi
 from futures_trading.trading.application import protective_order_service as protective_service
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
+from futures_trading.trading.router import positions as positions_module
 from futures_trading.trading.router import protective_orders as protective_router
 from futures_trading.trading.router import trades as trades_module
 from futures_trading.trading.router import trading as trading_module
@@ -132,7 +133,7 @@ async def no_broker(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _empty(*_args: Any) -> tuple[list[dict[str, Any]], None, bool, bool, None]:
         return [], None, False, False, None
 
-    monkeypatch.setattr(trading_module, "_broker_position_snapshot", _empty)
+    monkeypatch.setattr(positions_module, "_broker_position_snapshot", _empty)
 
 
 class TestOrdersPagination:
@@ -379,8 +380,8 @@ class TestPositionsPagination:
 
         user_a = _user(111)
         # 默认 self：只统计本人账号，total 不得混入他人持仓。
-        first = await trading_module.list_positions(user_a, page=1, limit=1)
-        second = await trading_module.list_positions(user_a, page=2, limit=1)
+        first = await positions_module.list_positions(user_a, page=1, limit=1)
+        second = await positions_module.list_positions(user_a, page=2, limit=1)
 
         assert first["total"] == 2
         assert (first["page"], first["limit"]) == (1, 1)
@@ -391,7 +392,7 @@ class TestPositionsPagination:
         assert {item["contract"] for item in second["positions"]} == {"rb2701"}
 
         with pytest.raises(HTTPException) as exc:
-            await trading_module.list_positions(user_a, account_id=312)
+            await positions_module.list_positions(user_a, account_id=312)
         assert exc.value.status_code == 404
 
 

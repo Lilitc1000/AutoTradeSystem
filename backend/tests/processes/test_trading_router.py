@@ -20,6 +20,7 @@ from futures_trading.trading.application import account_service as account_servi
 from futures_trading.trading.application.projections import trading_day_start
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
+from futures_trading.trading.router import positions as positions_module
 from futures_trading.trading.router import settlement_imports as imports_module
 from futures_trading.trading.router import settlements as settlements_module
 from futures_trading.trading.router import stream as stream_module
@@ -210,8 +211,8 @@ class TestTradingRouter:
             return [], None, False, False, None
 
         monkeypatch.setattr(trading_shared, "database", trading_db)
-        monkeypatch.setattr(trading_module, "_broker_position_snapshot", _no_broker)
-        result = await trading_module.list_positions(_admin(), aggregate=True)
+        monkeypatch.setattr(positions_module, "_broker_position_snapshot", _no_broker)
+        result = await positions_module.list_positions(_admin(), aggregate=True)
         assert result["aggregate"] is True
         assert result["scope"] == "aggregate"
         assert len(result["positions"]) == 1
@@ -262,14 +263,14 @@ class TestTradingRouter:
             return [], None, False, False, None
 
         monkeypatch.setattr(trading_shared, "database", trading_db)
-        monkeypatch.setattr(trading_module, "_broker_position_snapshot", _no_broker)
-        account_level = await trading_module.list_positions(_admin(), aggregate=True)
+        monkeypatch.setattr(positions_module, "_broker_position_snapshot", _no_broker)
+        account_level = await positions_module.list_positions(_admin(), aggregate=True)
         assert account_level["source"] == "LOCAL"
         assert account_level["positions"] == []
         assert account_level["local_positions"] == []
 
         # 显式 instance_id 保留实例级过滤（兼容实例详情）。
-        instance_level = await trading_module.list_positions(
+        instance_level = await positions_module.list_positions(
             _admin(), instance_id="i1", aggregate=True
         )
         assert [(p["instance_id"], p["quantity"]) for p in instance_level["positions"]] == [
@@ -295,8 +296,8 @@ class TestTradingRouter:
             return [], None, False, False, None
 
         monkeypatch.setattr(trading_shared, "database", trading_db)
-        monkeypatch.setattr(trading_module, "_broker_position_snapshot", _no_broker)
-        result = await trading_module.list_positions(_admin(), aggregate=True)
+        monkeypatch.setattr(positions_module, "_broker_position_snapshot", _no_broker)
+        result = await positions_module.list_positions(_admin(), aggregate=True)
         assert result["source"] == "LOCAL"
         assert len(result["local_positions"]) == 2
         assert [
@@ -306,7 +307,7 @@ class TestTradingRouter:
         assert [p["avg_price"] for p in result["local_positions"]] == ["3000", "3010"]
 
         # 单账号视图只回本账号的腿，不与另一账号合并。
-        single = await trading_module.list_positions(_admin(), account_id=318)
+        single = await positions_module.list_positions(_admin(), account_id=318)
         assert [
             (p["contract"], p["quantity"], p["avg_price"]) for p in single["positions"]
         ] == [("rb2701", "1", "3000")]
@@ -341,7 +342,7 @@ class TestTradingRouter:
             return {"rb": Decimal("3050")}
 
         monkeypatch.setattr(trading_shared, "database", trading_db)
-        monkeypatch.setattr(trading_module, "_broker_position_snapshot", _no_broker)
+        monkeypatch.setattr(positions_module, "_broker_position_snapshot", _no_broker)
         monkeypatch.setattr(
             trading_module, "_broker_account_snapshot", _no_broker_account
         )
@@ -351,7 +352,7 @@ class TestTradingRouter:
             "_instrument_params",
             lambda: {"rb": (Decimal("10"), Decimal("0.1"))},
         )
-        positions = await trading_module.list_positions(_admin(), account_id=318)
+        positions = await positions_module.list_positions(_admin(), account_id=318)
         assert positions["source"] == "LOCAL"
         assert positions["positions"] == []
         assert positions["local_positions"] == []
@@ -418,8 +419,8 @@ class TestTradingRouter:
             )
 
         monkeypatch.setattr(trading_shared, "database", trading_db)
-        monkeypatch.setattr(trading_module, "_broker_position_snapshot", _broker)
-        result = await trading_module.list_positions(_admin(), account_id=1)
+        monkeypatch.setattr(positions_module, "_broker_position_snapshot", _broker)
+        result = await positions_module.list_positions(_admin(), account_id=1)
         assert result["source"] == "BROKER"
         assert result["positions"][0]["contract"] == "IF2612"
         # F10 §7.5：API 原样输出后端权威浮盈来源。
@@ -559,7 +560,7 @@ class TestTradingRouter:
         assert result["realized"] == "150"  # (3050 - 3000) × 3，账号级 FIFO
 
         # 实例级接口不变：显式 instance_id 仍返回该实例的本地持仓。
-        instance_view = await trading_module.list_positions(
+        instance_view = await positions_module.list_positions(
             _admin(), instance_id="i1", aggregate=True
         )
         assert [
@@ -834,8 +835,8 @@ class TestAccountIsolation:
             )
 
         user_a = _user(101)
-        monkeypatch.setattr(trading_module, "_broker_position_snapshot", _no_broker)
-        positions_a = await trading_module.list_positions(user_a, account_id=201)
+        monkeypatch.setattr(positions_module, "_broker_position_snapshot", _no_broker)
+        positions_a = await positions_module.list_positions(user_a, account_id=201)
         assert [p["contract"] for p in positions_a["positions"]] == ["rb2701"]
         assert positions_a["positions"][0]["quantity"] == "2"
 
@@ -1395,7 +1396,7 @@ class TestTradeAccountAttribution:
         async def _no_broker_account(_account_id: int):
             return None, None
 
-        monkeypatch.setattr(trading_module, "_broker_position_snapshot", _no_broker)
+        monkeypatch.setattr(positions_module, "_broker_position_snapshot", _no_broker)
         monkeypatch.setattr(trading_module, "_broker_account_snapshot", _no_broker_account)
 
         trades_a = await trades_module.list_trades(_admin(), account_id=601, limit=100)
@@ -1403,8 +1404,8 @@ class TestTradeAccountAttribution:
         assert [item["trade_id"] for item in trades_a["trades"]] == []
         assert [item["trade_id"] for item in trades_b["trades"]] == ["attr-t-1"]
 
-        positions_a = await trading_module.list_positions(_admin(), account_id=601)
-        positions_b = await trading_module.list_positions(_admin(), account_id=602)
+        positions_a = await positions_module.list_positions(_admin(), account_id=601)
+        positions_b = await positions_module.list_positions(_admin(), account_id=602)
         assert positions_a["positions"] == []
         assert len(positions_b["positions"]) == 1
 
@@ -2207,7 +2208,7 @@ class TestBrokerSnapshotCorruption:
 
         monkeypatch.setattr(redis_async, "from_url", lambda *_a, **_k: _FakeRedis())
         positions, checked_at, ok, available, error = (
-            await trading_module._broker_position_snapshot([1])
+            await positions_module._broker_position_snapshot([1])
         )
         assert positions == []
         assert checked_at is None
@@ -2222,8 +2223,8 @@ class TestBrokerSnapshotCorruption:
             return [], None, False, False, "corrupt_snapshot"
 
         monkeypatch.setattr(trading_shared, "database", trading_db)
-        monkeypatch.setattr(trading_module, "_broker_position_snapshot", _corrupt)
-        result = await trading_module.list_positions(_admin(), aggregate=True)
+        monkeypatch.setattr(positions_module, "_broker_position_snapshot", _corrupt)
+        result = await positions_module.list_positions(_admin(), aggregate=True)
         assert result["source"] == "LOCAL"
         assert result["broker_available"] is False
         assert result["broker_ok"] is False
@@ -2243,7 +2244,7 @@ class TestPositionFloatPnl:
         async def _sim(_account_id: int | None) -> str:
             return "SIM"
 
-        monkeypatch.setattr(trading_module, "_account_environment", _sim)
+        monkeypatch.setattr(trading_shared, "_account_environment", _sim)
 
     @staticmethod
     def _install_redis(
@@ -2311,7 +2312,7 @@ class TestPositionFloatPnl:
             ),
             quote=self._quote(last="9999"),
         )
-        positions = (await trading_module._broker_position_snapshot([1]))[0]
+        positions = (await positions_module._broker_position_snapshot([1]))[0]
         assert positions[0]["float_pnl"] == "-120.5"
         assert positions[0]["float_pnl_source"] == "BROKER"
 
@@ -2332,7 +2333,7 @@ class TestPositionFloatPnl:
             ),
             quote=self._quote(last="3600"),
         )
-        positions = (await trading_module._broker_position_snapshot([1]))[0]
+        positions = (await positions_module._broker_position_snapshot([1]))[0]
         assert positions[0]["float_pnl"] == "0"
         assert positions[0]["float_pnl_source"] == "BROKER"
 
@@ -2352,7 +2353,7 @@ class TestPositionFloatPnl:
             ),
             quote=self._quote(),
         )
-        positions = (await trading_module._broker_position_snapshot([1]))[0]
+        positions = (await positions_module._broker_position_snapshot([1]))[0]
         assert positions[0]["avg_price"] == "3500"
         assert positions[0]["float_pnl"] == "2000"
         assert positions[0]["float_pnl_source"] == "DERIVED"
@@ -2373,7 +2374,7 @@ class TestPositionFloatPnl:
             ),
             quote=self._quote(),
         )
-        positions = (await trading_module._broker_position_snapshot([1]))[0]
+        positions = (await positions_module._broker_position_snapshot([1]))[0]
         assert positions[0]["float_pnl"] == "-2000"
         assert positions[0]["float_pnl_source"] == "DERIVED"
 
@@ -2392,7 +2393,7 @@ class TestPositionFloatPnl:
                 }
             ),
         )
-        positions = (await trading_module._broker_position_snapshot([1]))[0]
+        positions = (await positions_module._broker_position_snapshot([1]))[0]
         assert positions[0]["float_pnl"] is None
         assert positions[0]["float_pnl_source"] is None
 
@@ -2419,14 +2420,14 @@ class TestPositionFloatPnl:
             ensure_ascii=False,
         )
         self._install_redis(monkeypatch, payload=payload, quote=stale)
-        positions = (await trading_module._broker_position_snapshot([1]))[0]
+        positions = (await positions_module._broker_position_snapshot([1]))[0]
         assert positions[0]["float_pnl"] is None
         assert positions[0]["float_pnl_source"] is None
 
         self._install_redis(
             monkeypatch, payload=payload, quote=self._quote(contract="SHFE.rb2705")
         )
-        positions = (await trading_module._broker_position_snapshot([1]))[0]
+        positions = (await positions_module._broker_position_snapshot([1]))[0]
         assert positions[0]["float_pnl"] is None
         assert positions[0]["float_pnl_source"] is None
 
@@ -2446,6 +2447,6 @@ class TestPositionFloatPnl:
                 }
             ),
         )
-        positions = (await trading_module._broker_position_snapshot([1]))[0]
+        positions = (await positions_module._broker_position_snapshot([1]))[0]
         assert positions[0]["float_pnl"] is None
         assert positions[0]["float_pnl_source"] is None

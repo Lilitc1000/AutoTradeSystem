@@ -1,9 +1,9 @@
-"""交易域路由共享层（G-01-E1-A）：DB 会话、格式化与账号归属 helper。
+"""交易域路由共享层（G-01-E1-A/D）：DB 会话、格式化与账号 helper。
 
 本模块只承载被多个资源域复用的**无业务分支**辅助能力：``database`` 引用、
 ``_session``、``_fmt``、``_is_admin``、``_owned_account_ids``、``_row_to_dict``、
-``_api_error``、``_load_trade_dicts``、``_trade_time_bound``。端点、DTO 与领域
-helper 仍留在聚合器/后续资源子模块，避免共享层变成第二套业务实现。
+``_api_error``、``_load_trade_dicts``、``_trade_time_bound``、``_account_environment``。
+端点、DTO 与领域 helper 仍留在聚合器/后续资源子模块，避免共享层变成第二套业务实现。
 
 ``database`` 是测试唯一 DB patch 点：子模块必须通过 ``shared.database`` 动态
 读取，不得各自 ``from ... import database`` 持有副本（E1-INV-07）。
@@ -11,6 +11,7 @@ helper 仍留在聚合器/后续资源子模块，避免共享层变成第二套
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -20,10 +21,13 @@ from typing import Any
 from fastapi import HTTPException
 from sqlalchemy import func, select
 
+from ..application.account_environment import effective_environment
 from ..application.account_service import AccountService
 from ..infrastructure.persistence.database import database
-from ..infrastructure.persistence.models import Order, Trade
+from ..infrastructure.persistence.models import Order, Trade, TradeAccount
 from .auth import CurrentUser
+
+logger = logging.getLogger(__name__)
 
 
 def _fmt(value: Decimal | None) -> str | None:
@@ -76,6 +80,23 @@ def _api_error(
 async def _session() -> AsyncIterator[Any]:
     async with database.session() as session:
         yield session
+
+
+async def _account_environment(account_id: int | None) -> str | None:
+    """账号环境（展示选源用）；无账号/查库失败返回 None（按无 active 账号处理）。
+
+    G-01-E1-D 从聚合器下沉：positions 的柜台快照与 account-summary 的最低价
+    都按账号环境选源，本函数被两域复用，放共享层而非任一子模块。
+    """
+    if account_id is None:
+        return None
+    try:
+        async with _session() as session:
+            row = await session.get(TradeAccount, int(account_id))
+    except Exception as exc:  # noqa: BLE001 - 展示选源失败降级为无账号，不拖垮接口
+        logger.warning("读取账号 %s 环境失败（展示按无 active 账号处理）: %s", account_id, exc)
+        return None
+    return effective_environment(row.environment) if row is not None else None
 
 
 async def _load_trade_dicts(account_ids: list[int] | None = None) -> list[dict[str, Any]]:
