@@ -358,7 +358,7 @@ class _LifecycleMd:
         self.calls.append("stop")
 
 
-async def _no_heartbeat() -> None:
+async def _no_heartbeat(*_args: Any, **_kwargs: Any) -> None:
     return None
 
 
@@ -907,3 +907,90 @@ def test_runtime_state_prefers_first_tick_over_login_ready() -> None:
     )
     session.worker_started = False
     assert supervisor._runtime_state() == (True, False)  # noqa: SLF001
+
+
+# ---------------------------------------------------------------- REDIS-P1 心跳/看门狗
+
+
+class _FakeHeartbeatRedis:
+    """记录 set 调用的假 Redis：前 N 次抛 ConnectionError 模拟停机。"""
+
+    def __init__(self, *, fail_times: int = 0) -> None:
+        self.fail_times = fail_times
+        self.set_calls = 0
+        self.written: dict[str, str] = {}
+        self.ttls: dict[str, int] = {}
+
+    async def set(self, key: str, value: str, ex: int | None = None) -> None:
+        self.set_calls += 1
+        if self.set_calls <= self.fail_times:
+            raise ConnectionError("redis down")
+        self.written[key] = value
+        if ex is not None:
+            self.ttls[key] = ex
+
+    async def close(self) -> None:
+        return None
+
+
+class _StopAfter:
+    """替换 asyncio.sleep：允许 N 次后抛 CancelledError 结束被测循环。"""
+
+    def __init__(self, allowed: int) -> None:
+        self.remaining = allowed
+
+    async def __call__(self, _delay: float) -> None:
+        if self.remaining <= 0:
+            raise asyncio.CancelledError
+        self.remaining -= 1
+
+
+async def test_heartbeat_survives_redis_outage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """REDIS-P1 根因：Redis 写失败不能杀死心跳；恢复后必须继续写。"""
+    client = _FakeHeartbeatRedis(fail_times=2)
+    monkeypatch.setattr("redis.asyncio.from_url", lambda *_a, **_k: client)
+    monkeypatch.setattr(asyncio, "sleep", _StopAfter(allowed=3))
+
+    with pytest.raises(asyncio.CancelledError):
+        await G._heartbeat()
+
+    # 前两次失败后仍活到第三次并成功写入（不再是首个异常即退出 task）。
+    assert client.set_calls >= 3
+    assert client.written
+    assert all(ttl == G._HEARTBEAT_TTL_SECONDS for ttl in client.ttls.values())
+
+
+async def test_heartbeat_exits_when_main_loop_stalls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """主循环停滞超阈值：不写心跳、os._exit(1) 交给容器 restart 自愈。"""
+    client = _FakeHeartbeatRedis()
+    monkeypatch.setattr("redis.asyncio.from_url", lambda *_a, **_k: client)
+    exit_codes: list[int] = []
+
+    def _fake_exit(code: int) -> None:
+        exit_codes.append(code)
+        raise SystemExit(code)
+
+    monkeypatch.setattr(G.os, "_exit", _fake_exit)
+
+    with pytest.raises(SystemExit):
+        await G._heartbeat(progress=lambda: -1e9, stall_timeout_seconds=1.0)
+
+    assert exit_codes == [1]
+    assert client.set_calls == 0  # 卡死时不再伪装健康
+
+
+def test_stall_timeout_env_override_and_invalid_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """看门狗阈值可由环境变量调整；非法值回退默认，不阻塞启动。"""
+    monkeypatch.setenv("MD_GATEWAY_STALL_TIMEOUT_SECONDS", "42")
+    supervisor = G._MdSessionSupervisor(runtime_provider=None)  # noqa: SLF001
+    assert supervisor._stall_timeout == 42.0  # noqa: SLF001
+
+    monkeypatch.setenv("MD_GATEWAY_STALL_TIMEOUT_SECONDS", "not-a-number")
+    supervisor = G._MdSessionSupervisor(runtime_provider=None)  # noqa: SLF001
+    assert supervisor._stall_timeout == G._DEFAULT_STALL_TIMEOUT_SECONDS  # noqa: SLF001

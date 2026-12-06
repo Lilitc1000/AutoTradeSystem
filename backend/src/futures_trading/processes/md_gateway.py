@@ -74,6 +74,13 @@ _INTERVAL_MINUTES = {"min1": 1, "min5": 5, "min15": 15, "day": 1440}
 # F80-D：账号行情窗口复查间隔；窗口外每 60s 检查一次，恢复后自动重建 worker。
 _SESSION_CHECK_SECONDS = 60
 
+# REDIS-P1：主循环停滞看门狗。主循环正常时每个 interval（默认 15s）推进一次，
+# 超过该阈值仍未推进即判定卡死，停止心跳并主动退出，由 compose
+# `restart: unless-stopped` 拉起。用环境变量可在不重启其他进程的情况下调整。
+_DEFAULT_STALL_TIMEOUT_SECONDS = 180.0
+_HEARTBEAT_INTERVAL_SECONDS = 5
+_HEARTBEAT_TTL_SECONDS = 15
+
 
 class MdGateway(ProcessBase):
     name = "md_gateway"
@@ -465,6 +472,7 @@ class _MdSessionSupervisor:
         risk_sink: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None,
         control_bus: Any | None = None,
         clock: Callable[[], float] | None = None,
+        stall_timeout_seconds: float | None = None,
     ) -> None:
         self._bootstrap = tuple(
             normalize_contract(item) for item in bootstrap_contracts if normalize_contract(item)
@@ -479,6 +487,25 @@ class _MdSessionSupervisor:
         self._control_bus = control_bus
         # 可注入时钟（默认事件循环时钟），仅用于单测驱动有效行情时间累计。
         self._clock = clock
+        # 主循环看门狗阈值（秒）：<=0 关闭看门狗（仅排障用）。
+        # 优先级：显式参数 > 环境变量 > 默认值；非法环境变量回退默认，不阻塞启动。
+        self._stall_timeout = (
+            _DEFAULT_STALL_TIMEOUT_SECONDS
+            if stall_timeout_seconds is None
+            else float(stall_timeout_seconds)
+        )
+        if stall_timeout_seconds is None:
+            raw = os.environ.get("MD_GATEWAY_STALL_TIMEOUT_SECONDS")
+            if raw not in (None, ""):
+                try:
+                    self._stall_timeout = float(raw)
+                except ValueError:
+                    logger.warning(
+                        "MD_GATEWAY_STALL_TIMEOUT_SECONDS=%r 非数字，使用默认 %.0fs",
+                        raw,
+                        _DEFAULT_STALL_TIMEOUT_SECONDS,
+                    )
+        self._last_progress: float = 0.0
         self._reject_manager: CtpSubscriptionManager | None = None
         self._capacity_logged: set[int] = set()
         self._sessions: dict[int, _MdAccountSession] = {}
@@ -783,11 +810,19 @@ class _MdSessionSupervisor:
     # ---- 主循环 ----
 
     async def run(self, *, max_runtime_minutes: int = 0) -> None:
-        heartbeat_task = asyncio.create_task(_heartbeat())
+        loop = asyncio.get_running_loop()
+        # REDIS-P1：心跳 task 同时承担主循环看门狗。progress 由主循环每轮推进；
+        # 停滞超过阈值即停写心跳并退出（详见 _heartbeat docstring）。
+        self._last_progress = loop.time()
+        heartbeat_task = asyncio.create_task(
+            _heartbeat(
+                progress=lambda: self._last_progress,
+                stall_timeout_seconds=self._stall_timeout,
+            )
+        )
         control_task: asyncio.Task[None] | None = None
         if self._runtime_provider is not None:
             control_task = asyncio.create_task(self.listen_control(), name="md-control")
-        loop = asyncio.get_running_loop()
         clock = self._clock or loop.time
         last_loop_time: float | None = None
         # 注意：active_seconds 是“有效行情时间”，不是进程 wall-clock。
@@ -845,6 +880,8 @@ class _MdSessionSupervisor:
                                 max_runtime_minutes,
                             )
                             return
+                # 本轮主循环已完成（同步/门控/计时），喂看门狗后再进入下一轮 sleep。
+                self._last_progress = loop.time()
                 await asyncio.sleep(self._interval)
         finally:
             if control_task is not None:
@@ -921,21 +958,65 @@ async def _load_runtime_configs() -> list[dict[str, Any]]:
     return await AccountService().runtime_configs()
 
 
-async def _heartbeat() -> None:
-    """CTP 源心跳（CTP 模式不走 ProcessBase，补写同款 key——否则 healthz
-    永远显示 md_gateway 离线，前端监控失效）。"""
+async def _heartbeat(
+    progress: Callable[[], float] | None = None,
+    stall_timeout_seconds: float = _DEFAULT_STALL_TIMEOUT_SECONDS,
+) -> None:
+    """CTP 源心跳 + 主循环停滞看门狗（REDIS-P1）。
+
+    CTP 模式不走 ProcessBase，需补写同款 key——否则 healthz / 前端监控
+    永远显示 md_gateway 离线。健康判定**只有这一个口径**：
+    ``{prefix}:proc:md_gateway:hb``。
+
+    自愈边界：
+    - Redis 写失败只告警、继续循环：Redis 停机维护恢复后心跳自动续写。
+      （此前无 try/except，首个 ConnectionError 会杀死心跳 task，healthz
+      永远红、只能手工 restart —— 这正是 REDIS-P1 的根因。）
+    - 主循环卡在 await（事件循环仍在运行）时 ``progress`` 不再推进；超过
+      ``stall_timeout_seconds`` 即停写心跳并 ``os._exit(1)``，由 compose
+      ``restart: unless-stopped`` 拉起。停写后心跳 key 按 TTL 过期，
+      healthz 转红，不引入第二套健康判定。
+    - 事件循环整体阻塞（同步死循环/原生崩溃）时本看门狗也无法被调度，
+      心跳会自然过期；此时只能靠外部巡检/恢复脚本兜底（见 ops.md）。
+    """
+    import os
+
     import redis.asyncio as redis
 
     from ..common.settings import settings
 
     key = f"{settings.redis_key_prefix}:proc:md_gateway:hb"
     client = redis.from_url(settings.redis_url, decode_responses=True)
+    loop = asyncio.get_running_loop()
     try:
         while True:
-            await client.set(key, datetime.now(UTC).isoformat(), ex=15)
-            await asyncio.sleep(5)
+            if progress is not None and stall_timeout_seconds > 0:
+                stalled_for = loop.time() - progress()
+                if stalled_for > stall_timeout_seconds:
+                    logger.critical(
+                        "md_gateway 主循环 %.0fs 未推进（阈值 %.0fs），"
+                        "停止心跳并退出，由容器 restart 策略重启",
+                        stalled_for,
+                        stall_timeout_seconds,
+                    )
+                    # 不在此处等 Redis 删除（Redis 也是故障面）；进程退出后
+                    # 心跳 key 由 TTL 自动过期。os._exit 绕过 finally 是刻意
+                    # 的：主循环卡死时不能依赖它配合优雅清理。
+                    os._exit(1)
+            try:
+                await client.set(
+                    key,
+                    datetime.now(UTC).isoformat(),
+                    ex=_HEARTBEAT_TTL_SECONDS,
+                )
+            except Exception as exc:  # noqa: BLE001 - Redis 停机不得杀死心跳
+                logger.warning(
+                    "md_gateway 心跳写入失败（%s），下次重试", type(exc).__name__
+                )
+            await asyncio.sleep(_HEARTBEAT_INTERVAL_SECONDS)
     finally:
-        await client.close()
+        with contextlib.suppress(Exception):
+            await client.close()
 
 
 async def _run_ctp(

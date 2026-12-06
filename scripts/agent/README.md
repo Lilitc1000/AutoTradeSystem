@@ -10,6 +10,7 @@
 | `test.sh` | R0 / R1 / R1a / R1b / R1c / MIG / R2 / E2E / 自定义 pytest 统一入口，输出自动截断 |
 | `logs.sh` | 拉容器日志，完整内容落盘，只回显尾部或匹配行 |
 | `evidence.sh` | 创建验收证据目录和 `result.md` 模板，复制证据文件 |
+| `md_gateway_recover.sh` | Redis 停机维护后 md_gateway 心跳巡检/自动恢复（默认 dry-run，`--apply` 重启）；见 `docs/agents/ops.md` |
 
 ## 环境自动检测
 
