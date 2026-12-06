@@ -1,0 +1,21 @@
+{
+  "minTokens": 100,
+  "minLines": 10,
+  "format": ["typescript", "tsx", "javascript", "jsx", "vue", "css", "scss"],
+  "ignore": [
+    "**/node_modules/**",
+    "**/dist/**",
+    "**/*.d.ts",
+    "**/*.gen.*",
+    "**/*.generated.*",
+    "**/generated/**",
+    "**/fixture/**",
+    "**/fixtures/**",
+    "**/__fixtures__/**",
+    "**/screenshots/**",
+    "**/snapshots/**",
+    "**/*.snap",
+    "**/test-results*/**"
+  ],
+  "reporters": ["console"]
+}

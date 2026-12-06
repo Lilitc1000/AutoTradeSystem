@@ -1,0 +1,21 @@
+{
+  "minTokens": 100,
+  "minLines": 10,
+  "format": ["python", "typescript", "javascript", "vue"],
+  "ignore": [
+    "**/node_modules/**",
+    "**/__pycache__/**",
+    "**/.venv/**",
+    "**/dist/**",
+    "backend/migrations/**",
+    "**/generated/**",
+    "**/*.d.ts",
+    "**/*.gen.ts",
+    "**/*.generated.ts",
+    "**/*.min.js",
+    "backend/data/**",
+    "frontend/test-results*/**"
+  ],
+  "gitignore": true,
+  "absolute": true
+}

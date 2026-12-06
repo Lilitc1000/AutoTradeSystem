@@ -13,7 +13,7 @@
 #   bash scripts/quality/ratchet.sh all [--staged] [--base REF]
 #   bash scripts/quality/ratchet.sh check [--staged] [--base REF]
 #   bash scripts/quality/ratchet.sh baseline [--update --reason 原因] [--scope backend|frontend|all]
-#   bash scripts/quality/ratchet.sh explain <指标名|文件路径>
+#   bash scripts/quality/ratchet.sh explain <指标名|文件路径|helper:名称|dup:范围>
 #
 # fail-closed：基线缺失/损坏、工具缺失、指标上升一律非 0；不静默跳过。
 # 本脚本只做检查与基线维护，不改业务代码。
@@ -40,7 +40,7 @@ usage() {
   bash scripts/quality/ratchet.sh all [--staged] [--base REF]
   bash scripts/quality/ratchet.sh check [--staged] [--base REF]
   bash scripts/quality/ratchet.sh baseline [--update --reason 原因] [--scope backend|frontend|all]
-  bash scripts/quality/ratchet.sh explain <指标名|文件路径>
+  bash scripts/quality/ratchet.sh explain <指标名|文件路径|helper:名称|dup:范围>
 EOF
 }
 
@@ -68,6 +68,18 @@ run_metrics() {
   local scope="$1"
   shift
   "$PYTHON" "$SCRIPT_DIR/metrics.py" check --scope "$scope" "$@"
+}
+
+run_test_helpers() {
+  local scope="$1"
+  shift
+  "$PYTHON" "$SCRIPT_DIR/test_helpers.py" check --scope "$scope" "$@"
+}
+
+run_duplication() {
+  local scope="$1"
+  shift
+  "$PYTHON" "$SCRIPT_DIR/duplication.py" check --scope "$scope" "$@"
 }
 
 container_tool() {
@@ -107,6 +119,8 @@ run_backend() {
   local status=0
   run_file_size backend "${STAGED_ARGS[@]}" "${BASE_ARGS[@]}" || status=1
   run_metrics backend "${STAGED_ARGS[@]}" || status=1
+  run_test_helpers backend "${STAGED_ARGS[@]}" || status=1
+  run_duplication backend "${STAGED_ARGS[@]}" || status=1
   run_import_contract || status=1
   run_vulture || status=1
   return "$status"
@@ -116,27 +130,40 @@ run_frontend() {
   local status=0
   run_file_size frontend "${STAGED_ARGS[@]}" "${BASE_ARGS[@]}" || status=1
   run_metrics frontend "${STAGED_ARGS[@]}" || status=1
-  # 前端 lint/knip/madge 工具不在 G-01-B 后端批次；接入后在此追加 fail-closed 调用。
+  run_test_helpers frontend "${STAGED_ARGS[@]}" || status=1
+  run_duplication frontend "${STAGED_ARGS[@]}" || status=1
+  # 前端 ESLint/knip/madge 不在本入口：见 frontend/package.json 的 quality 脚本。
   return "$status"
 }
 
 run_baseline() {
   local status=0
+  local common_args=(--scope "$SCOPE")
   local fs_args=(--scope "$SCOPE")
-  local metrics_args=(--scope "$SCOPE")
   if [ -n "$UPDATE" ]; then
     [ -n "$REASON" ] || die "--update 必须同时提供 --reason <原因>"
     fs_args+=(--update --reason "$REASON")
-    metrics_args+=(--update --reason "$REASON")
+    common_args+=(--update --reason "$REASON")
   fi
   "$PYTHON" "$SCRIPT_DIR/file_size.py" baseline "${fs_args[@]}" || status=1
-  "$PYTHON" "$SCRIPT_DIR/metrics.py" baseline "${metrics_args[@]}" || status=1
+  "$PYTHON" "$SCRIPT_DIR/metrics.py" baseline "${common_args[@]}" || status=1
+  "$PYTHON" "$SCRIPT_DIR/test_helpers.py" baseline "${common_args[@]}" || status=1
+  "$PYTHON" "$SCRIPT_DIR/duplication.py" baseline "${common_args[@]}" || status=1
   return "$status"
 }
 
 run_explain() {
-  [ -n "$EXPLAIN_TARGET" ] || die "explain 需要指标名或文件路径"
+  [ -n "$EXPLAIN_TARGET" ] || die "explain 需要指标名/文件路径/helper:名称/dup:范围"
   case "$EXPLAIN_TARGET" in
+    helper:*)
+      "$PYTHON" "$SCRIPT_DIR/test_helpers.py" explain "${EXPLAIN_TARGET#helper:}" --scope "$SCOPE"
+      ;;
+    dup|dup:*)
+      local dup_scope="${EXPLAIN_TARGET#dup}"
+      dup_scope="${dup_scope#:}"
+      [ -n "$dup_scope" ] || dup_scope="$SCOPE"
+      "$PYTHON" "$SCRIPT_DIR/duplication.py" explain --scope "$dup_scope"
+      ;;
     backend_*|frontend_*)
       "$PYTHON" "$SCRIPT_DIR/metrics.py" explain "$EXPLAIN_TARGET"
       ;;

@@ -41,6 +41,10 @@
 ## 必守约定
 
 - 改完必须 `npx vue-tsc -b`（package.json `type: module`，临时脚本用 `.cjs`）
+- 重复代码检查：`cd frontend && npm run duplication`
+  （= `npx jscpd src tests --config .jscpd.json`，min-tokens 100 / min-lines 10）；
+  2026-12-06 基线 84 块、重复行 1.82%，新增重复块不得高于基线。测试 helper 当前计数见
+  `scripts/quality/baseline/test_helpers.json`，新增同名重复定义为 0。
 - E2E 容器化：`bash scripts/test/run_e2e.sh npx playwright test tests/e2e/<spec>.ts`；
   **不要**在 frontend 容器装 Chromium（重建即丢、污染开发容器）
 - 对接/调用后端接口前，先核对 API 契约真相源：`http://127.0.0.1:8000/docs` 或 `/openapi.json`

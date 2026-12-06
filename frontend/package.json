@@ -13,6 +13,7 @@
     "lint": "eslint .",
     "knip": "knip --include files,exports,dependencies",
     "madge": "madge --circular src",
+    "duplication": "npx jscpd src tests --config .jscpd.json",
     "quality": "npm run madge && npm run knip && npm run lint"
   },
   "dependencies": {

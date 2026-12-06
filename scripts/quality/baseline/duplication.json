@@ -1,0 +1,27 @@
+{
+  "commit": "753c9fb4d396d3d9e95fe8c8123cb154ecb9f553",
+  "commit_date": "2026-12-06T23:39:36+08:00",
+  "config": {
+    "backend_config": ".jscpd.json",
+    "frontend_config": "frontend/.jscpd.json",
+    "min_lines": 10,
+    "min_tokens": 100
+  },
+  "scopes": {
+    "backend": {
+      "clones": 202,
+      "duplicated_lines": 4661,
+      "lines": 243185,
+      "percentage": 1.916648,
+      "sources": 443
+    },
+    "frontend": {
+      "clones": 84,
+      "duplicated_lines": 2024,
+      "lines": 110907,
+      "percentage": 1.824952,
+      "sources": 420
+    }
+  },
+  "version": 1
+}

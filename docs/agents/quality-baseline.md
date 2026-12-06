@@ -248,16 +248,31 @@
 scripts/quality/
 ├── ratchet.sh              # 统一入口：baseline / check / check --staged / explain
 ├── file_size.py            # 体量 ratchet（新增/被改/冻结清单）
-├── import_contract.py      # import-linter 包装 + 架构契约
-├── deadcode.py             # vulture/knip 包装 + 新增文件增量判定
-├── duplication.sh          # jscpd 包装
+├── metrics.py              # noqa / type: ignore / 裸 fetch 等计数
+├── test_helpers.py         # 测试 helper 重复（G-01-D）
+├── duplication.py          # jscpd 包装（G-01-D，前后端双配置）
 ├── baseline/
-│   ├── metrics.json        # 指标计数基线（noqa/type ignore/重复/体量）
+│   ├── metrics.json        # 指标计数基线
 │   ├── file_size.json      # 存量冻结与预警清单
-│   ├── import_exceptions.json
-│   └── README.md
+│   ├── test_helpers.json   # helper 重复名称/次数基线（G-01-D）
+│   └── duplication.json    # 重复块/百分比基线（G-01-D）
 └── README.md
 ```
+
+### 3.6 G-01-D 落地状态（2026-12-06）
+
+- **测试 helper 重复**：`scripts/quality/test_helpers.py` 扫描 `backend/tests` 顶层
+  `def`/`class`（跳过 `test_*`、`class Test*`）与 `frontend/tests` 顶层 `function`/`const`；
+  `baseline/test_helpers.json` 冻结存量次数，新增同名重复或次数上升即失败；`--staged`
+  走 git 索引快照。当前基线：后端 185 名 / 822 处（`FakeRedis`/`FakeBus` 各 7），
+  前端 140 名 / 506 处（`jsonResponse` 30、`fetchStub` 11、`mountView` 14）。
+- **重复块（jscpd）**：`scripts/quality/duplication.py` 包装 jscpd，后端配置
+  `.jscpd.json`、前端配置 `frontend/.jscpd.json`（均 `minTokens=100`、`minLines=10`）；
+  排除 `migrations/generated/二进制/node_modules/dist`，**不排除任何 `tests/`**。
+  `baseline/duplication.json` 冻结 `clones`/`duplicated_lines`/`percentage`（`lines`/`sources`
+  仅记录，不判定）。当前基线：后端 202 块 / 4,661 行 / 1.92%，前端 84 块 / 2,024 行 / 1.82%。
+- **入口**：`ratchet.sh backend|frontend|all` 已接入上述两项；`baseline` 一并生成/收紧；
+  `explain helper:<名称>`、`explain dup:<范围>` 可定位。工具/配置/基线缺失一律 fail-closed。
 
 `ratchet.sh` 命令契约（G-01-B 实现）：
 
@@ -319,7 +334,7 @@ scripts/quality/
 |---|---|---|---|
 | G-01-B | `backend/pyproject.toml`、`frontend/package.json`、root `package.json`、`.gitlab-ci.yml`、`.husky/pre-commit`、`scripts/quality/**`、`scripts/README.md` | 否 | 1 |
 | G-01-C | 同上 + eslint/knip/import-linter 配置 + 22 处 infra→app 登记（存量例外，G-01-E 下沉） | 否（仅依赖整理） | 2 |
-| G-01-D | `scripts/quality/file_size.py`、jscpd 配置、baseline JSON、hooks | 否 | 2（可与 C 并行） |
+| G-01-D | `scripts/quality/file_size.py`、`test_helpers.py`、`duplication.py`、jscpd 配置、baseline JSON、hooks | 否 | 2（可与 C 并行） |
 | G-01-E | `trading/router/trading.py`、`processes/trade_gateway.py`、`processes/strategy_core.py`、`trading/application/*` | 是（重构，行为不变） | 3 |
 | G-01-F | `frontend/src/api/*`、`lib/*`、`tests/helpers/*`、`views/*`、`features/*` | 是（重构，行为不变） | 3 |
 
@@ -352,7 +367,7 @@ scripts/quality/
 |---|---|---|---|---|---|
 | **G-01-B** 工具落位与基线冻结（低风险） | 安装 vulture/import-linter/eslint/knip/jscpd/madge；建 `scripts/quality/`；生成 baseline；CI 先 report-only；文档与 hooks 骨架 | A 批准 | 工具版本锁定；`ratchet.sh baseline` 幂等；baseline 入库；CI 能跑 | QG-01、QG-02、QG-14 | 工具要求改业务代码才能跑通 → 停，登记例外 |
 | **G-01-C** lint/类型/依赖/死代码硬门禁（低-中） | ruff/mypy 全量硬门禁（已绿）；import-linter 契约；vulture/knip/eslint/madge baseline；22 处 infra→app 全部登记（不伪造修复，G-01-E 下沉）；hooks 从 warn 切 block | B | 全量 `ratchet.sh check` 退出 0；故意注入违规退出非 0；CI `quality` stage 生效 | QG-03、QG-05、QG-06、QG-07、QG-11 | 存量规则无法稳定表达/误报 > 20% → 降为 report 并记录，不绕过 |
-| **G-01-D** 体量与重复 ratchet（低-中） | `file_size.py`、jscpd、noqa/type ignore 计数、测试 helper 重复检测；接入 staged/CI | B（C 可并行） | 新文件超限被拒；冻结文件净增被拒；重复块/helper 增量被拒 | QG-04、QG-08、QG-09、QG-10 | 阈值导致正常业务无法提交（误报 > 20%）→ 调整阈值并记录 |
+| **G-01-D** 体量与重复 ratchet（低-中；2026-12-06 已落地 file_size/test_helpers/duplication + baseline） | `file_size.py`、jscpd、noqa/type ignore 计数、测试 helper 重复检测；接入 staged/CI | B（C 可并行） | 新文件超限被拒；冻结文件净增被拒；重复块/helper 增量被拒 | QG-04、QG-08、QG-09、QG-10 | 阈值导致正常业务无法提交（误报 > 20%）→ 调整阈值并记录 |
 | **G-01-E** 后端结构性债务拆分（高风险） | E1 `router/trading.py` 按资源拆；E2 `trade_gateway`/`strategy_core` 业务下沉；E3 `strategy_live_runtime`/`strategy_service`/`protective_order_service` 拆分 | C、D | 每子批一个 commit；行为不变；体量下降；无新增 import 违规 | QG-11、QG-12、QG-15 | 需要改契约/DB/状态机 → 回 architect 出设计页，不顺手改 |
 | **G-01-F** 前端债务收敛（中-高） | F1 `api/*` 统一 `apiRequest` + 重复类型；F2 格式化函数收敛；F3 `tests/helpers/` 集中；F4 按 feature 触碰即迁；F5 大组件拆分 | D | 每子批一个 commit；vue-tsc 0；相关 vitest/E2E 绿；无新增重复/未用导出 | QG-12、QG-13、QG-16 | 影响路由/UI 行为 → 回 ui/architect；新增 feature 超出 architecture §5 → 先改架构 |
 
@@ -402,9 +417,9 @@ scripts/quality/
 | QG-05 | 依赖方向契约 | `cd backend && .venv/bin/lint-imports` | 退出 0；新增 `infrastructure → application` 时退出非 0 |
 | QG-06 | 无新增循环依赖 | `cd frontend && npx madge --circular src`；后端 import-linter | 退出 0；注入临时环后非 0 |
 | QG-07 | 新增文件无死代码 | `cd backend && .venv/bin/vulture src --min-confidence 80`；`cd frontend && npx knip --include files,exports,dependencies` | baseline 不上升；新增文件 0 命中 |
-| QG-08 | 无新增重复块 | `npx jscpd --config .jscpd.json`（或 `ratchet.sh check`） | 重复块/百分比不高于 baseline；diff 增量 ≤ 0 |
+| QG-08 | 无新增重复块 | `python3 scripts/quality/duplication.py check --scope all`（或 `ratchet.sh check`） | `clones`/`duplicated_lines`/`percentage` 不高于 baseline；`lines`/`sources` 仅记录 |
 | QG-09 | 抑制注释只减不增 | `bash scripts/quality/ratchet.sh check` | `noqa`/`type: ignore` 计数 ≤ baseline |
-| QG-10 | 测试 helper 不重复 | `bash scripts/quality/ratchet.sh check` | 新增 `jsonResponse`/`fetchStub` 等重复定义 = 0 |
+| QG-10 | 测试 helper 不重复 | `python3 scripts/quality/test_helpers.py check --scope all`（或 `ratchet.sh check`） | 新增同名重复定义 = 0；存量次数只减不增 |
 | QG-11 | CI 质量门禁 | GitLab pipeline `quality` stage | 干净树绿；注入违规红 |
 | QG-12 | 重构不改变行为 | `bash scripts/agent/test.sh r0f`；受影响 E2E | `0 failed, 0 error`；无 warnings summary；E2E 全绿 |
 | QG-13 | 前端无裸 fetch / 统一 client | `bash scripts/quality/ratchet.sh check`（bare-fetch 指标）；`rg 'fetch\\(' frontend/src --glob '!api/client.ts'` 仅用于定位存量 | 计数 ≤ baseline；新增文件 0 |
@@ -494,4 +509,9 @@ cd frontend && npx vue-tsc -b
 # 工具可用性
 docker exec devcontainer-app-1 bash -c 'ruff --version; mypy --version'
 command -v vulture lint-imports eslint knip jscpd madge || true
+
+# G-01-D：测试 helper 重复 + jscpd 重复块（基线见 scripts/quality/baseline/）
+python3 scripts/quality/test_helpers.py check --scope all
+python3 scripts/quality/duplication.py check --scope all
+python3 scripts/quality/duplication.py explain --scope backend
 ```

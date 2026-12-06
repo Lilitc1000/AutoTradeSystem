@@ -6,14 +6,18 @@
 ## 命令
 
 ```bash
-# 后端：体量 + 指标 + import-linter 分层契约 + vulture 死代码
+# 后端：体量 + 指标 + 测试 helper 重复 + jscpd 重复块 + import-linter 分层契约 + vulture 死代码
 bash scripts/quality/ratchet.sh backend
 
 # 只检查暂存区（pre-commit 用）
 bash scripts/quality/ratchet.sh backend --staged
 
-# 前端：体量 + 指标（前端 lint/knip/madge 不在 G-01-B 后端批次）
+# 前端：体量 + 指标 + 测试 helper 重复 + jscpd 重复块（ESLint/knip/madge 见 frontend/package.json）
 bash scripts/quality/ratchet.sh frontend
+
+# 前端重复代码（jscpd；G-01-D 前端部分，需在 frontend 目录执行）
+(cd frontend && npm run duplication)
+# 等价于：npx jscpd src tests --config .jscpd.json
 
 # 全量：backend + frontend
 bash scripts/quality/ratchet.sh all
@@ -27,9 +31,11 @@ bash scripts/quality/ratchet.sh baseline
 # 生成/收紧基线：存量只减不增，必须带原因
 bash scripts/quality/ratchet.sh baseline --update --reason "G-01-B 初始基线"
 
-# 解释单个指标/文件
+# 解释单个指标/文件/重复 helper/重复统计
 bash scripts/quality/ratchet.sh explain backend_src_noqa
 bash scripts/quality/ratchet.sh explain backend/src/futures_trading/processes/trade_gateway.py
+bash scripts/quality/ratchet.sh explain helper:FakeRedis --scope backend
+bash scripts/quality/ratchet.sh explain dup:backend
 ```
 
 ## 体量阈值（已确认）
@@ -58,6 +64,78 @@ bash scripts/quality/ratchet.sh explain backend/src/futures_trading/processes/tr
 
 所有指标**只减不增**。下降后用 `baseline --update --reason <原因>` 收紧；
 上升直接失败。
+
+## 重复代码（jscpd，G-01-D 前端部分）
+
+配置：`frontend/.jscpd.json`；`minTokens=100`、`minLines=10`；扫描 `frontend/src` 与
+`frontend/tests`；只排除 `dist/node_modules/*.d.ts/generated（*.gen.*、*.generated.*）/
+fixtures/screenshots/snapshots/test-results`，**不排除整个 `tests/`**。
+
+```bash
+cd frontend && npm run duplication
+```
+
+当前基线（2026-12-06，commit `753c9fb`）：**84 个重复块**，重复行 2,024 / 110,907（1.82%），
+重复 token 12,623 / 728,400（1.73%）。其中 TypeScript 80 块（2.63%）、CSS 4 块（1.86%）、
+Vue/template 0 块。后续不得高于该基线；当前重复率 1.82%，远低于误报调整阈值 20%；
+若配置调整导致误报/重复率超过 20%，须记录原因并重新冻结基线。
+
+## 测试 helper 基线（frontend）
+
+`baseline/test_helpers.json` 记录前端 `frontend/tests/**/*.ts` 中已知重复 helper 的当前定义
+文件数。核心函数 helper：`jsonResponse` 30、`fetchStub` 11、`mountView` 14、`localTs` 6、
+`mountChart` 5，以及 `login` 11、`shot` 14、`installBarsMock` 6 等 E2E helper。当前
+`scripts/quality/test_helpers.py` 的扫描口径同时包含顶层 `const`，因此基线共 **140 个重复名 /
+506 处定义**；完整清单以 `baseline/test_helpers.json` 的 `scopes.frontend` 为准。复核命令：
+
+```bash
+cd frontend && grep -rnE '(function|const) (jsonResponse|fetchStub|mountView|localTs|mountChart)\b' tests --include='*.ts'
+python3 scripts/quality/test_helpers.py check --scope frontend
+```
+
+同一 helper 的定义数只减不增，新增同名重复定义为 0。若后续把扫描口径收窄为纯函数 helper，
+需按新口径重算基线（只减不增）。基线已存在时收紧：
+
+```bash
+python3 scripts/quality/test_helpers.py baseline --update --scope frontend --reason "<原因>"
+```
+
+## 测试 helper 基线（backend，G-01-D 后端部分）
+
+`scripts/quality/test_helpers.py` 扫描 `backend/tests/**/*.py` 的顶层 `def` / `class`
+（跳过 `test_*` 与 `class Test*`），把同名定义出现 >1 次视为重复；基线
+`baseline/test_helpers.json.scopes.backend` 冻结存量次数。**新增重复或次数上升 = 失败**，
+存量只减不增；`--staged` 用 git 索引快照扫描（pre-commit）。当前基线：**185 个重复名 /
+822 处定义**（`FakeRedis` 7、`FakeBus` 7、`Demo` 28、`_alembic` 25 等）。
+
+```bash
+python3 scripts/quality/test_helpers.py check --scope backend
+python3 scripts/quality/test_helpers.py check --scope backend --staged
+python3 scripts/quality/test_helpers.py explain FakeRedis --scope backend
+python3 scripts/quality/test_helpers.py baseline --update --scope backend --reason "<原因>"
+```
+
+规则边界：已在 baseline 登记的名称次数只能下降；当前新出现的同名重复（未登记）直接失败，
+不允许靠 `baseline --update` 写入，必须先收敛到 `backend/tests/support/` 或复用现有 helper。
+
+## 重复代码（jscpd，G-01-D 后端部分）
+
+配置：仓库根 `.jscpd.json`（后端使用；前端使用自己的 `frontend/.jscpd.json`）；
+`minTokens=100`、`minLines=10`；后端扫描整个 `backend/`，排除 `migrations/`、`generated/`、
+二进制与 `.venv`/`__pycache__`，**不排除 `tests/`**。包装脚本 `duplication.py` 把 jscpd
+报告写入临时目录，基线 `baseline/duplication.json` 冻结每个范围的重复块数、重复行数与百分比；
+任一门禁指标上升即失败，`lines`/`sources` 只记录不判定（总行数随新代码增长属正常）。
+
+```bash
+python3 scripts/quality/duplication.py check --scope backend
+python3 scripts/quality/duplication.py check --scope all
+python3 scripts/quality/duplication.py explain --scope backend
+python3 scripts/quality/duplication.py baseline --update --reason "<原因>"
+```
+
+当前基线（2026-12-06）：后端 **202 块 / 4,661 重复行 / 1.92%**（243,185 行、443 源文件）；
+前端复用 `frontend/.jscpd.json`，**84 块 / 2,024 行 / 1.82%**（110,907 行、420 源文件）。
+重复检测全局生效，`ratchet.sh backend --staged` 时仍全量扫描（更严格，不静默跳过）。
 
 ## 依赖方向（backend/.importlinter）
 
@@ -93,12 +171,18 @@ CTP `account_service/ports/ctp_subscription_registry`），**只减不增**；G-
     加入 `[tool.ruff.lint].external` 作为存量冻结，剩余真实 unused-noqa
     为 **30 条**（E402 21、E501 3、UP041 2、TCH002/B018/ARG001/ARG002 各 1；
     不删存量，留 G-01-C 清理）。
+- `test_helpers.json`（G-01-D）：后端 185 个重复名 / 822 处定义，前端 140 个 / 506 处；
+  `FakeRedis`/`FakeBus` 各 7 处已冻结，新增重复定义被拒。
+- `duplication.json`（G-01-D）：后端 202 块 / 4,661 行 / 1.92%，前端 84 块 / 2,024 行 / 1.82%；
+  jscpd 配置为根 `.jscpd.json` + `frontend/.jscpd.json`，`--staged` 仍全量检测。
 - `vulture` / `import-linter` 已加入 `backend` dev 组；本机尚未安装、镜像未重建时
   `ratchet.sh backend` 会 fail-closed。按 `AGENTS.md #2` 重建 10 服务共用镜像后，
   用 `docker exec` 或容器内命令复核。
 
 ## 非目标
 
-- 不实现前端 ESLint/knip/madge/jscpd（G-01-C/D 或前端批次）；
+- 不在本入口实现前端 ESLint/knip/madge（G-01-C 或后续批次）；
+- 前端 jscpd 重复检查已按 G-01-D 前端部分落地，入口为 `frontend/package.json` 的
+  `duplication`，后端/CI 统一入口 `ratchet.sh` 会一并检查（见上节）；
 - 不自动修改业务代码、不自动删除 `noqa`；
 - 不把基线当“通过”的默认值：基线缺失/损坏一律失败。
