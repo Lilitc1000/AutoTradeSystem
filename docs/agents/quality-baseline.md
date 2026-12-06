@@ -1,0 +1,496 @@
+# AutoTradeSystem 质量与架构基线（G-01 Quality Ratchet）
+
+> 状态：永久治理文档（建议由 product 登记到 `AGENTS.md` / `workflow.md` 的永久文档清单）。
+> 设计基线：`5066580`（dev，2026-12-06）；盘点日期：2026-12-06。
+> 真相源优先级遵 `AGENTS.md #8`：代码与运行行为 > 测试 > 本文。本文数字是**快照**，不是长期断言；
+> 复核命令见 §12。设计页格式遵循 `docs/agents/architect.md`。
+> 本文件是 backlog `G-01` 的设计页；`G-01` 的唯一账本仍在 `docs/backlog.md`，本文不代替状态更新。
+
+---
+
+## 1. 背景与目标
+
+一句话：在**不改业务契约、不一次性目录搬迁**的前提下，建立“存量冻结 + 新增收紧”的质量 Ratchet，
+让 lint/类型/死代码/重复/体量/依赖方向等架构债只降不升，并可分批独立验收。
+
+现状不是“质量失控”：`ruff` 与 `mypy` 当前全绿（177 个源文件 0 错误），`vue-tsc` 是前端硬门禁。
+真正的缺口是：
+
+1. 质量门禁只覆盖 lint/类型，**不覆盖死代码、重复、循环依赖、文件体量、依赖方向**；
+2. 存量债没有冻结基线，新增代码可以继续加厚巨型文件与重复实现；
+3. 后端 `processes/` 与 `trading/application/` 存在业务编排落位偏差，前端 `views/` 与 `api/` 存在重复封装；
+4. vulture / import-linter / jscpd / knip / ESLint / madge 均未安装，`workflow.md` 写的“引入后纳入门禁”尚未落地。
+
+---
+
+## 2. 盘点快照（2026-12-06 / `5066580`）
+
+### 2.1 后端体量与分布
+
+| 维度 | 数据 | 判定 |
+|---|---|---|
+| `backend/src` | 177 个 `.py`，102,613 行 | 规模不大，但头部集中 |
+| `trading/` | 145 个文件 | 文件数本身不是债务（按业务域分布） |
+| `trading/application/` | 70 个文件，55,261 行（占 src 54%） | **胖 application**；前 10 个文件约占 application 行数 50% |
+| `trading/router/` | 18 个文件，8,576 行 | `trading.py` 单文件 3,213 行、20 个端点混装 5 个资源域 |
+| `trading/domain/` | 约 20 个文件，纯净（0 违规 import） | 不是债务，继续守住 |
+| `trading/infrastructure/` | 约 34 个文件 | 6 处 `infrastructure → application` 违反架构 §3 |
+| `processes/` | 15 个文件，17,087 行 | 文件数不多；前 5 个进程占 82%，**单文件巨型 + 业务未下沉** |
+| `tests/` | 254 个 `.py` | 共享 helper 有重复，见 §2.3 |
+
+后端文件体量分布：
+
+| 区间 | 文件数 | 代表 |
+|---|---|---|
+| > 3000 行 | 4 | `processes/trade_gateway.py` 6,699；`application/strategy_live_runtime.py` 5,991；`application/strategy_service.py` 4,182；`router/trading.py` 3,213 |
+| 1500–3000 | 11 | `protective_order_service` 2,906、`strategy_ir_runtime` 2,886、`strategy_core` 2,552、`manual_close_runner` 2,357、`tq_stream` 2,255、`roll_executor` 2,201、`strategy_runtime` 2,188、`ctp/adapters` 2,102、`persistence/models` 1,897、`account_service` 1,675、`settlement_fetch` 1,664 |
+| 800–1500 | 19 | 含 `order_outbox`、`quote_reader`、`strategy_dry_run`、`roll_service` 等 |
+| 500–800 | 21 | — |
+| ≤ 500 | 122 | 主体 |
+
+### 2.2 前端体量与分布
+
+| 维度 | 数据 | 判定 |
+|---|---|---|
+| `frontend/src` | 50 个 `.vue` + 90 个 `.ts`，45,705 行 | 头部集中，工具缺口大 |
+| `views/` | 15 个文件（扁平） | 仅 `trading-desk` 已迁 feature；其余仍在 views |
+| `features/` | 3 个：`trading-desk` / `backtest` / `protection` | `strategy` feature 未建立；与 architecture §5 目标有差距 |
+| `lib/` | 49 个纯函数文件 | 文件偏碎但职责清晰；需防重复格式化 |
+| `api/` | 18 个文件 | **13 个域文件各自实现 `req()`**，`client.ts` 已有 `apiFetch/apiRequest` 却未统一 |
+| `components/` | 23 个文件 | 存在大组件（`KLineChart` 1,581）与直连 API 现状 |
+
+前端大文件（> 1500 行）：
+
+| 文件 | 行数 |
+|---|---|
+| `views/StrategyDetailView.vue` | 2,810 |
+| `views/BacktestView.vue` | 2,344 |
+| `views/SettlementsView.vue` | 1,690 |
+| `views/CostProfilesView.vue` | 1,681 |
+| `components/KLineChart.vue` | 1,581 |
+| `views/AccountsView.vue` | 1,537 |
+| `views/StrategyWizardView.vue` | 1,413 |
+| `views/RollsView.vue` | 1,386 |
+| `stores/market.ts` | 1,314 |
+| `views/SymbolView.vue` | 1,242 |
+| `lib/strategy_ir.ts` | 1,204 |
+
+### 2.3 重复实现与依赖方向（实测）
+
+**后端重复 helper（同名 `def` 出现次数）：**
+
+- `_dec` 8 次、`_iso` 5 次、`_fmt` 4 次、`_direction` 4 次；
+- `_parse_ts` / `_now` / `_normalize_contract` / `_decimal` / `_comparable_ts` 各 3 次；
+- 另有 `_to_decimal`、`_decimal_or_none`、`_positive_decimal`、`_number_text` 等变体。
+- 判定：存在复制，但部分语义不同（如 fail-closed vs 返回 `None`）。**允许收敛到 `common/`，
+  禁止无脑合并语义**；新增代码不得再复制。
+
+**后端测试 helper 重复：** `class FakeRedis` 7 处、`class FakeBus` 7 处；
+已有 `tests/support/` 但未覆盖这些通用 fake。
+
+**后端依赖方向（import 实测）：**
+
+| 检查 | 结果 | 判定 |
+|---|---|---|
+| `domain → infrastructure/application/processes` | 0 | 硬规则成立，继续守住 |
+| `application → router/processes` | 0 | 硬规则成立 |
+| `infrastructure → application` | 6 处（`bar_aggregator`、`bar_canonical_arbiter`、`parquet_store`、`contract_chain`、`bar_aggregation`，多为 `application.dtos`） | **违反 architecture §3**；应把 `Bar/Tick` DTO 下沉 `common/` 或 kernel，或登记 baseline 例外 |
+| `router → infrastructure` | 12 个文件、34 处 | 接口层直接依赖基础设施，属架构偏离；作为存量基线冻结，新增禁止加深 |
+
+**后端抑制注释：** `noqa` 434 处（`BLE001` 348、`PLC0415` 49、`E402` 21）；
+`type: ignore` 103 处（`trade_gateway.py` 65 处）。判定：已接受的技术债，**只减不增**。
+
+**前端重复：**
+
+- 13 个 `api/*.ts` 各自实现 `req()`（错误 detail 解析、BASE 前缀、query 构建重复）；
+- 重复类型：`TickPoint` 2 处、`StrategyPlan`/`StrategyPlanRule` 2 处、`ParamField` 2 处；
+- 格式化函数多套：`lib/order.ts` 的 `fmt/fmtPct/changeClass`、`lib/indicators.ts` 的 `fmtValue`、
+  `lib/protective.ts` 的 `fmtPrice/fmtQuantity`（部分语义不同，需核查后再收敛）；
+- 单测 helper 重复：`jsonResponse` 出现在 30 个 spec、`fetchStub` 11 个、`mountView` 6 个、
+  `localTs` 6 个、`mountChart` 5 个；前端没有 `tests/helpers/` 统一入口。
+
+### 2.4 工具可用性
+
+| 工具 | 宿主默认 shell | devcontainer app | 现依赖声明 | 最小依赖方案 |
+|---|---|---|---|---|
+| `ruff` | `.venv/bin/ruff` 有 | 有（0.17.4） | `[dependency-groups] dev` | 已有，无需新增 |
+| `mypy` | `.venv/bin/mypy` 有 | 有（2.4.1） | 同上 | 已有，无需新增 |
+| `pytest` | `.venv/bin/pytest` 有 | 有 | 同上 | 已有 |
+| `vue-tsc` | `frontend/node_modules` 有 | 有 | frontend devDeps | 已有 |
+| `vulture` | 无 | 无 | 无 | 后端 dev 组加 `vulture`，配置白名单 |
+| `import-linter` | 无 | 无 | 无 | 后端 dev 组加 `import-linter`，`.importlinter` 契约 |
+| `eslint` | 无 | 无 | 无 | frontend devDeps：`eslint` + `typescript-eslint` + `eslint-plugin-vue`，flat config |
+| `knip` | 无 | 无 | 无 | frontend devDeps：`knip`，`knip.json` 配 Vue 入口 |
+| `jscpd` | 无 | 无 | 无 | 放 root devDeps（跨前后端），`.jscpd.json` |
+| `madge` | 无 | 无 | 无 | frontend devDeps：`madge --circular src` |
+
+> 注意：`backend/pyproject.toml` 改动会触发 10 服务共用镜像重建（`AGENTS.md #2`），
+> 必须在 G-01-B 的维护窗口执行并验证 import；不得用运行时临时注入当长期方案。
+
+### 2.5 “trading 145 文件、processes 15 文件”哪些是结构性债务
+
+**结论：文件数本身都不是债务，债务在“单文件巨型 + 职责错位”。**
+
+`trading/`：
+
+- **不是债务**：domain 纯净、application/router/infrastructure 的职责边界已建立；145 个文件是业务域自然展开。
+- **是债务**：
+  1. 4 个 > 3000 行文件中的 3 个在 `trading/`（`strategy_live_runtime`、`strategy_service`、`router/trading.py`）；
+  2. `router/trading.py` 一个文件混装 positions/orders/trades/settlements/reconciliation 五个资源域；
+  3. `application/` 前 10 个文件约占本层一半行数，新增逻辑继续往头部堆；
+  4. `infrastructure → application` 6 处依赖倒置。
+
+`processes/`：
+
+- **不是债务**：15 个文件数量正常，`base.py`/`api_dashboard.py` 等组合根清晰。
+- **是债务**：`trade_gateway.py` 6,699 行承载订单执行、对账、保护单触发、换月、outbox 多种业务，
+  违反 `architecture.md §2` “processes 只做组合根与生命周期”；`strategy_core.py` 2,552 行同样承载
+  运行循环编排。**正确方向是业务下沉到 `trading/application`，不是把 processes 拆成更多进程文件。**
+
+---
+
+## 3. Quality Ratchet 设计
+
+### 3.1 模型：baseline + 双轨门禁
+
+1. **Baseline 冻结**：每类指标有一份入库的基线文件，记录“当前允许的最大值/清单”。
+   当前值 **不得高于** baseline；指标下降时允许显式 `--update` 收紧。
+2. **双轨规则**：
+   - **存量轨**：baseline 只减不增，不要求一次清零；
+   - **新增/被改轨**：新文件与 diff 触碰到的文件适用更严格规则（见 §3.3）。
+3. **门禁点**：
+   - `pre-commit`：只检查 staged 文件（快，容器优先）；
+   - CI：全量检查 + baseline 比对（权威）；
+   - `pre-push`：兜底全量（沿用现有 pre-push 模式）。
+4. **fail-closed**：工具缺失、baseline 损坏、指标上升一律失败；禁止静默跳过或把空 baseline 当通过。
+
+### 3.2 指标与门禁规则
+
+| 指标 | 存量基线 | 新增/被改 | 工具/实现 |
+|---|---|---|---|
+| lint/类型错误 | 0（已成立） | 0 | `ruff check` + `mypy` + `vue-tsc` |
+| 死代码 | vulture/knip 首次审计结果 | 新增文件 0；新增导出/依赖必须被引用 | `vulture` / `knip` |
+| 依赖方向 | 现有违规登记例外（infra→app 6、router→infra 34） | 新增违规 0 | `import-linter` + 自定义检查 |
+| 循环依赖 | 首次 `madge/import-linter` 审计结果 | 新增 0 | `madge --circular` / import-linter 层契约 |
+| 重复代码 | jscpd 全量基线（块数/百分比） | diff 重复块增量 ≤ 0 | `jscpd`（min-tokens 建议 100） |
+| 文件体量 | > 3000 行冻结清单；1500–3000 预警 | 新文件上限；被改文件净增上限 | `scripts/quality/file_size.py` |
+| `noqa` / `type: ignore` | 434 / 103 | 只减不增；新增必须带规则+原因 | 计数脚本 |
+| 测试 helper 重复 | 已知 helper 名清单 | 新增重复定义 = 0 | 自定义 AST/grep 检查 |
+| 覆盖率 | **仅观测，不作为门禁** | — | `pytest-cov`（可选） |
+
+### 3.3 文件体量规则
+
+**新增文件硬上限：**
+
+| 类型 | 上限 |
+|---|---|
+| Python 业务源码（`backend/src/**`） | 600 行 |
+| Python 测试（`backend/tests/**`） | 800 行 |
+| Vue SFC（`frontend/src/**/*.vue`） | 500 行 |
+| TS 源码（`frontend/src/**/*.ts`） | 500 行 |
+
+**被改文件：**
+
+- 净增行数（`git diff --numstat`）上限：Python +100 行、TS/Vue +80 行；
+- 当前 < 3000 行的文件，改动后不得 ≥ 3000；
+- 当前 ≥ 3000 行的文件（冻结清单）**净增 ≤ 0**，新增逻辑必须放新文件。
+
+**存量冻结清单（G-01-B 首次生成，后续只减）：**
+
+- 后端 4 个 > 3000 行文件（见 §2.1）；
+- 后端 11 个 1500–3000 行文件进入“预警清单”，只禁止跨 3000；
+- 前端 11 个 > 1200 行文件进入预警清单（G-01-B 定阈值后再冻结）。
+
+**例外：**
+
+- 迁移（`backend/migrations/**`）、生成文件、`*.json` 配置、类型声明不适用体量上限；
+- 确需超限：由 architect 出 1 页设计（拆分计划 + 移除条件），写入 `baseline/file_size.json` 例外；
+- 禁止把业务代码挪到 `tests/` 或注释掉来规避体量规则。
+
+### 3.4 目录 / DDD 目标地图（不一次性搬迁）
+
+**后端**：目标逻辑边界沿用 `architecture.md §2/§4`，本文不重新发明：
+
+| 目标模块 | 现状代表路径 | G-01 处理 |
+|---|---|---|
+| `kernel` | `common/` | B–D 不物理迁移；新增跨模块契约优先放 `common/` |
+| `market_data` | `trading/infrastructure/market_data/`、`bar_*`、`parquet_store.py` | E 批触碰即迁，不整包搬 |
+| `execution` | `application/execution.py`、`fill_writer.py`、`order_projection.py`、`order_outbox*`、`reconciliation.py` | E 批只拆 `trade_gateway` 业务下沉 |
+| `risk_protection` | `application/protective_order_service.py`、`margin_risk.py` | E 批只拆 `protective_order_service` |
+| `strategy` | `application/strategy*.py`、`domain/strategy_*`、`infrastructure/backtest/` | E 批只拆 `strategy_live_runtime`/`strategy_service` |
+| `settlement` | `application/settlement*.py`、`day_roll.py`、`equity_curve.py` | 暂不动 |
+| `account` | `application/account_*.py`、`user_service.py` | 暂不动 |
+| `roll` | `application/roll*.py`、`domain/roll_policy.py` | 暂不动 |
+| `api` | `trading/router/*` | E1 只拆 `trading.py` |
+| `processes` | `processes/*` | E2 只下沉业务，不新增进程文件 |
+
+规则：
+
+- G-01 B–D **不改业务目录**；
+- E 批只在现有包内拆分/下沉，不做 `trading/` → 顶层 `kernel/` 等大搬迁；
+- 真正的一次性目录重构另立批次，需用户确认（architecture §4.3）；
+- 新增代码按目标边界落位；旧路径视为“现状例外”，reviewer 只检查新增 import 是否加深跨模块内部依赖。
+
+**前端**：目标结构沿用 `architecture.md §5`：
+
+- 只保留 `features/{trading-desk,strategy,backtest,protection}` + `shared/`；
+- `shared/` 不依赖 feature；feature 之间只经 `index.ts`；
+- `views/components/api/stores/lib` 扁平结构是“现状例外”，G-01-F 按 feature 逐个触碰即迁；
+- `accounts/market/settlements/rolls/cost-profiles` 是否新建 feature，**不在本文擅自扩展**；
+  先维持 views，待 architecture 变更后再定；
+- 新代码不得在 `views/` 再堆第二套工作台/第二套保护单管理入口。
+
+### 3.5 脚本与角色卡落点
+
+**脚本落点**（按 `scripts/README.md` 决策树，属跨模块质量入口）：
+
+```
+scripts/quality/
+├── ratchet.sh              # 统一入口：baseline / check / check --staged / explain
+├── file_size.py            # 体量 ratchet（新增/被改/冻结清单）
+├── import_contract.py      # import-linter 包装 + 架构契约
+├── deadcode.py             # vulture/knip 包装 + 新增文件增量判定
+├── duplication.sh          # jscpd 包装
+├── baseline/
+│   ├── metrics.json        # 指标计数基线（noqa/type ignore/重复/体量）
+│   ├── file_size.json      # 存量冻结与预警清单
+│   ├── import_exceptions.json
+│   └── README.md
+└── README.md
+```
+
+`ratchet.sh` 命令契约（G-01-B 实现）：
+
+| 命令 | 用途 | 退出码 |
+|---|---|---|
+| `ratchet.sh baseline` | 生成/刷新基线（需 `--update` 显式确认） | 0 / 非 0 |
+| `ratchet.sh check` | 全量检查 vs baseline | 0 = 通过；非 0 = 有上升 |
+| `ratchet.sh check --staged` | 只检查 staged 文件 | 同上 |
+| `ratchet.sh explain <metric>` | 打印当前值、基线、超限文件 | 0 |
+
+**接入点：**
+
+- `.husky/pre-commit`：在现有 ruff/mypy/vue-tsc 后调用 `scripts/quality/ratchet.sh check --staged`；
+  容器优先，宿主无工具时明确失败或按 §6 的渐进策略处理；
+- `.gitlab-ci.yml`：新增 `quality` stage（后端镜像跑 Python 工具；Node job 跑前端工具），
+  与现有 `lint`/`test` 并列；
+- `scripts/README.md` 登记 `scripts/quality/`；
+- `backend/pyproject.toml` dev 组加 `vulture`、`import-linter`；
+- `frontend/package.json` 加 `lint`/`quality` scripts 与 devDeps；
+- root `package.json` 加 `jscpd` 与 `quality:duplication`（跨端）。
+
+**角色卡回写：**
+
+| 角色卡 | 需新增/修改 |
+|---|---|
+| `architect.md` | “质量 Ratchet 设计基线”：新设计必须说明对指标的影响；本文为唯一基线文档 |
+| `backend.md` | 新增命令 `bash scripts/quality/ratchet.sh check --staged`；新增文件体量上限；vulture/import-linter 规则；重复 helper 先查 `common/` |
+| `frontend.md` | 新增 ESLint/knip 命令；`api/*.ts` 统一用 `client.apiRequest`；测试 helper 统一放 `tests/helpers/`；新增文件体量上限 |
+| `reviewer.md` | 审查清单加一项：本批是否使任一 Ratchet 指标上升；上升必须有 baseline 更新与依据 |
+| `test.md` | 验收命令引用本文 §8；质量门禁证据路径 |
+| `product.md` / `backlog.md` | 更新 `G-01` 状态与子批次编号；里程碑清理 baseline 例外 |
+
+---
+
+## 4. 不变量（逐条可检验）
+
+| 编号 | 不变量 | 检验方式 |
+|---|---|---|
+| QINV-01 | 新代码零新增 lint/类型错误；`ruff`/`mypy`/`vue-tsc` 全绿 | QG-01、QG-02 |
+| QINV-02 | 任一 Ratchet 指标不得高于 baseline；下降需显式 `--update` | `ratchet.sh check` |
+| QINV-03 | 新增文件不超过 §3.3 上限（Python 600/测试 800/Vue/TS 500） | QG-03 |
+| QINV-04 | 存量 > 3000 行文件净增 ≤ 0；< 3000 文件不得被改到 ≥ 3000 | QG-04 |
+| QINV-05 | `domain` 不依赖 `application/infrastructure/router/processes`；`infrastructure` 不依赖 `application`；`application` 不依赖 `router/processes` | QG-05、import-linter |
+| QINV-06 | 新增循环依赖 = 0 | QG-06、madge |
+| QINV-07 | 新增文件死代码 = 0；新增导出/依赖必须被引用 | QG-07、vulture/knip |
+| QINV-08 | 新增重复块不得使 jscpd 基线上升；新增测试不得重复定义已知 helper | QG-08、QG-10 |
+| QINV-09 | `noqa` / `type: ignore` 只减不增；新增必须带规则编号与原因 | QG-09 |
+| QINV-10 | 工具缺失、baseline 缺失/损坏一律 fail-closed，禁止静默跳过 | §6 失败路径 |
+| QINV-11 | 质量门禁与拆分批次不得改变业务行为/API/DB 契约；E/F 批必须 R0/R1 全绿 | QG-11、QG-12 |
+| QINV-12 | 目录迁移按目标地图分批，禁止一次性大搬迁；每批只动一个范围 | 批次矩阵 + reviewer |
+| QINV-13 | 新代码不得在 `processes/` 堆业务规则；新增业务逻辑下沉 application | reviewer + QG-05 |
+| QINV-14 | 新前端代码不得直连裸 `fetch`；API 统一经 `client.ts` | QG-13、reviewer |
+
+---
+
+## 5. 影响面与改动顺序
+
+| 阶段 | 涉及文件/模块 | 是否改业务代码 | 顺序 |
+|---|---|---|---|
+| G-01-B | `backend/pyproject.toml`、`frontend/package.json`、root `package.json`、`.gitlab-ci.yml`、`.husky/pre-commit`、`scripts/quality/**`、`scripts/README.md` | 否 | 1 |
+| G-01-C | 同上 + eslint/knip/import-linter 配置 + 6 处 infra→app 修复或 baseline | 否（仅依赖整理） | 2 |
+| G-01-D | `scripts/quality/file_size.py`、jscpd 配置、baseline JSON、hooks | 否 | 2（可与 C 并行） |
+| G-01-E | `trading/router/trading.py`、`processes/trade_gateway.py`、`processes/strategy_core.py`、`trading/application/*` | 是（重构，行为不变） | 3 |
+| G-01-F | `frontend/src/api/*`、`lib/*`、`tests/helpers/*`、`views/*`、`features/*` | 是（重构，行为不变） | 3 |
+
+数据表：无变更。API 契约：E1 路由拆分保持 path/method/响应不变；F 批保持 API 调用不变。
+
+---
+
+## 6. 失败路径（fail-closed）
+
+| 场景 | 行为 |
+|---|---|
+| 工具未安装 | CI：失败（`quality` stage 红）；本地 pre-commit：容器可用则失败；宿主不可用则明确警告并让 pre-push 失败。**禁止打印“跳过”后当通过**。 |
+| baseline 文件缺失/JSON 损坏 | 失败，提示运行 `ratchet.sh baseline`；不得按空 baseline 放行。 |
+| 指标高于 baseline | 失败，输出超限文件/指标/差值；要求拆分或显式更新 baseline（需 reviewer 批准）。 |
+| `--update` 无确认 | 失败；更新 baseline 必须显式参数并附 reason，提交信息写 `Refs: G-01`。 |
+| 工具版本与 CI 不一致 | 失败；版本 pin 在镜像/CI 中，禁止“我本机通过”。 |
+| 例外清单膨胀 | 每次新增例外必须写移除条件；里程碑由 product 清理；无移除条件的例外 reviewer 拒绝。 |
+| 文件被移动到 `tests/` 规避体量 | 失败；体量规则覆盖 `src` 与 `tests`，且禁止为规避规则移动业务代码。 |
+| 并行批次同时更新 baseline | 后合并者必须 rebase 后重算 baseline；冲突不得手工“取一个”。 |
+| 门禁误报 | 登记例外并调整规则，不得删除规则或排除整个目录；连续两次同类误报升级为规则修正。 |
+
+---
+
+## 7. 批次矩阵 G-01-B ～ G-01-F
+
+> 每批硬约束（沿用 `architect.md`）：实现前 1 页设计 → 只改本批范围 → 受影响测试 + 回归一次 →
+> reviewer 只审本批 diff → 最多 2 轮修复 → 证据落盘 → 知识回写。每批可独立开会话执行。
+
+| 批次 | 范围 | 依赖 | 主要交付物 | 验收要点 | 停止条件 |
+|---|---|---|---|---|---|
+| **G-01-B** 工具落位与基线冻结（低风险） | 安装 vulture/import-linter/eslint/knip/jscpd/madge；建 `scripts/quality/`；生成 baseline；CI 先 report-only；文档与 hooks 骨架 | A 批准 | 工具版本锁定；`ratchet.sh baseline` 幂等；baseline 入库；CI 能跑 | QG-01、QG-02、QG-14 | 工具要求改业务代码才能跑通 → 停，登记例外 |
+| **G-01-C** lint/类型/依赖/死代码硬门禁（低-中） | ruff/mypy 全量硬门禁（已绿）；import-linter 契约；vulture/knip/eslint/madge baseline；6 处 infra→app 修复或登记；hooks 从 warn 切 block | B | 全量 `ratchet.sh check` 退出 0；故意注入违规退出非 0；CI `quality` stage 生效 | QG-03、QG-05、QG-06、QG-07、QG-11 | 存量规则无法稳定表达/误报 > 20% → 降为 report 并记录，不绕过 |
+| **G-01-D** 体量与重复 ratchet（低-中） | `file_size.py`、jscpd、noqa/type ignore 计数、测试 helper 重复检测；接入 staged/CI | B（C 可并行） | 新文件超限被拒；冻结文件净增被拒；重复块/helper 增量被拒 | QG-04、QG-08、QG-09、QG-10 | 阈值导致正常业务无法提交（误报 > 20%）→ 调整阈值并记录 |
+| **G-01-E** 后端结构性债务拆分（高风险） | E1 `router/trading.py` 按资源拆；E2 `trade_gateway`/`strategy_core` 业务下沉；E3 `strategy_live_runtime`/`strategy_service`/`protective_order_service` 拆分 | C、D | 每子批一个 commit；行为不变；体量下降；无新增 import 违规 | QG-11、QG-12、QG-15 | 需要改契约/DB/状态机 → 回 architect 出设计页，不顺手改 |
+| **G-01-F** 前端债务收敛（中-高） | F1 `api/*` 统一 `apiRequest` + 重复类型；F2 格式化函数收敛；F3 `tests/helpers/` 集中；F4 按 feature 触碰即迁；F5 大组件拆分 | D | 每子批一个 commit；vue-tsc 0；相关 vitest/E2E 绿；无新增重复/未用导出 | QG-12、QG-13、QG-16 | 影响路由/UI 行为 → 回 ui/architect；新增 feature 超出 architecture §5 → 先改架构 |
+
+### 7.1 子批次拆分（E/F，避免单批过大）
+
+**G-01-E：**
+
+- `E1` 纯路由搬运：按 positions / orders / trades / settlements / reconciliation 拆文件，
+  路由注册与响应不变；只跑 R1b + R0f。
+- `E2` 进程业务下沉：先 `trade_gateway` 的对账/保护单/换月/outbox 中选**一个**域下沉，
+  下一个子批再选下一个；每步 R1a/R1b + R0f。
+- `E3` application 巨型 service：每子批只拆一个文件，先抽纯函数/数据类，再抽编排；
+  禁止同时改行为。
+
+**G-01-F：**
+
+- `F1` 先统一 API 层（低风险、收益大）：`client.apiRequest` + 域内 `parseError`/query helper；
+  删除 13 个 `req()` 重复；重复类型收敛。
+- `F2` 格式化函数：先核查语义是否等价，再收敛；不等价的保留并注释差异。
+- `F3` 测试 helper：建 `tests/helpers/`，先替换 `jsonResponse`/`fetchStub` 高频项。
+- `F4` feature 迁移：只迁 `strategy`（architecture 已列目标），每次一个页面；其余 views 不动。
+- `F5` 大组件拆分：先 `StrategyDetailView`、`BacktestView`，按“抽取纯函数/子组件”拆，不改行为。
+
+### 7.2 每批交付物清单
+
+- 1 页本批设计（不变量、影响面、失败路径、验收矩阵）；
+- 代码/配置 diff（只本批范围）；
+- 新增/更新测试与证据路径；
+- `ratchet.sh check` 输出与 baseline 变化说明；
+- reviewer 结论（高风险批）；
+- 知识回写：角色卡/本文/backlog 的对应更新；
+- commit（Conventional Commits，`Refs: G-01-x`）。
+
+---
+
+## 8. 验收标准（供 test 消费）
+
+> 命令中的 `scripts/quality/*` 为 G-01-B 交付物；B 之前不可执行，属“待实现验收”。
+> 所有命令的完整输出落 `/tmp` 或 `backend/data/acceptance/`，回报只写退出码与关键行。
+
+| 编号 | 验收项 | 命令 / 操作 | 通过判定 |
+|---|---|---|---|
+| QG-01 | 工具与 baseline 可复现 | `bash scripts/quality/ratchet.sh baseline --check` | 退出 0；连续两次生成结果一致；baseline 文件已入库 |
+| QG-02 | 新代码 lint/类型零错误 | `cd backend && .venv/bin/ruff check src tests --no-cache && .venv/bin/mypy src`；`cd frontend && npx vue-tsc -b` | 全部退出 0 |
+| QG-03 | 新增文件体量上限 | 临时新增 601 行 Python / 501 行 Vue 文件，`git add` 后跑 `bash scripts/quality/ratchet.sh check --staged` | 退出非 0，指出文件与超限行数；删除临时文件后恢复 0 |
+| QG-04 | 存量冻结文件净增被拒 | 对 > 3000 行文件追加 1 行，`git add` 后跑 `check --staged` | 退出非 0；还原后 0 |
+| QG-05 | 依赖方向契约 | `cd backend && .venv/bin/lint-imports` | 退出 0；新增 `infrastructure → application` 时退出非 0 |
+| QG-06 | 无新增循环依赖 | `cd frontend && npx madge --circular src`；后端 import-linter | 退出 0；注入临时环后非 0 |
+| QG-07 | 新增文件无死代码 | `cd backend && .venv/bin/vulture src --min-confidence 80`；`cd frontend && npx knip --include files,exports,dependencies` | baseline 不上升；新增文件 0 命中 |
+| QG-08 | 无新增重复块 | `npx jscpd --config .jscpd.json`（或 `ratchet.sh check`） | 重复块/百分比不高于 baseline；diff 增量 ≤ 0 |
+| QG-09 | 抑制注释只减不增 | `bash scripts/quality/ratchet.sh check` | `noqa`/`type: ignore` 计数 ≤ baseline |
+| QG-10 | 测试 helper 不重复 | `bash scripts/quality/ratchet.sh check` | 新增 `jsonResponse`/`fetchStub` 等重复定义 = 0 |
+| QG-11 | CI 质量门禁 | GitLab pipeline `quality` stage | 干净树绿；注入违规红 |
+| QG-12 | 重构不改变行为 | `bash scripts/agent/test.sh r0f`；受影响 E2E | `0 failed, 0 error`；无 warnings summary；E2E 全绿 |
+| QG-13 | 前端无裸 fetch / 统一 client | `bash scripts/quality/ratchet.sh check`（bare-fetch 指标）；`rg 'fetch\\(' frontend/src --glob '!api/client.ts'` 仅用于定位存量 | 计数 ≤ baseline；新增文件 0 |
+| QG-14 | 工具版本一致 | `docker exec devcontainer-app-1 ruff --version` 与 CI 镜像 | 版本一致；不一致即失败 |
+| QG-15 | 路由拆分契约不变 | 拆分前 `curl -s http://127.0.0.1:8000/openapi.json > /tmp/openapi.before.json`，拆分后同命令生成 `after`，`diff` 两者；跑 R1b | path/method/schema 无差异；R1b 全绿 |
+| QG-16 | 前端 API/类型收敛 | `rg 'async function req' frontend/src/api`；`npx vue-tsc -b` | 重复 `req` 减少到 0（或仅保留 client）；类型重复消除；vue-tsc 0 |
+
+---
+
+## 9. 非目标
+
+- 不做一次性目录大搬迁（`trading/` → 顶层模块、`views/` → 全量 features）。
+- 不追求 `noqa`/`type: ignore` 清零；只要求不再增长并有计划下降。
+- 不引入微服务、独立数据库、通用消息中间件、CQRS/event sourcing。
+- 不改业务契约、DB schema、交易状态机、账号隔离、时区口径。
+- 不把测试覆盖率设为门禁（最多观测）。
+- 不做全面性能重构；E/F 批只做等价拆分与收敛。
+- 不在 G-01 内新增前端 feature（`accounts`/`market` 等）；需要时先改 `architecture.md`。
+- 不把“工具跑不起来”当作豁免；例外必须登记并带移除条件。
+
+---
+
+## 10. 待确认问题（交主 agent / 用户裁决）
+
+1. **文件体量阈值**：Python 新增 600 行、测试 800、Vue/TS 500，被改文件 +100/+80，是否接受？
+   是否需要按目录分档（如 `router/` 和 `processes/` 更严）？
+2. **pre-commit 强度**：当前 hooks 在工具缺失时是 warn；Ratchet 是否改为 container-first + fail-closed？
+   宿主无工具时是否允许“警告但 pre-push 兜底”？
+3. **依赖变更窗口**：`vulture`/`import-linter` 加入 `pyproject.toml` 需重建 10 服务共用镜像；
+   是否批准在 G-01-B 维护窗口执行？
+4. **6 处 `infrastructure → application`**：G-01-C 先修复（把 `Bar/Tick/account_environment` 下沉），
+   还是先登记 baseline 例外？建议先修，因为数量小且属契约错位。
+5. **jscpd 参数**：`min-tokens=100`、`min-lines=10` 是否接受？是否需要排除 DTO/测试样例？
+6. **ESLint 规则集**：是否接受 `eslint + typescript-eslint + eslint-plugin-vue` 的推荐规则？
+   存量是否先全量 report 再逐步收紧？
+7. **前端其余 views 归属**：`accounts/market/settlements/rolls/cost-profiles` 维持 views，
+   还是后续扩展 `architecture.md §5` 增加 feature？本文按“维持现状、不擅自扩展”处理。
+8. **覆盖率**：仅观测是否满足需要，还是后续另立指标？（本文建议仅观测。）
+
+---
+
+## 11. 风险
+
+| 风险 | 影响 | 缓解 |
+|---|---|---|
+| 基线数字漂移（代码/数据变化） | 门禁误红/误绿 | baseline 带 commit+日期；用例/文件集变化 >10% 时重算；判据以本次输出为准 |
+| 工具版本宿主/CI 不一致 | 本机过、CI 红 | 版本 pin 在镜像与 CI；QG-14 |
+| jscpd 对相似 DTO/测试样例误报 | 噪声 | min-tokens 调优 + 例外清单；不得排除整个 `tests/` |
+| 体量规则卡住紧急修复 | 交付延迟 | 例外流程（architect 1 页 + 移除条件）；P0 可先修后补 |
+| 依赖变更触发镜像重建 | 10 服务短暂不可用 | 维护窗口执行，按 `ops.md` 重建与验证 |
+| 拆分批次引入行为回归 | 交易风险 | E/F 每子批独立 commit + R0f/R1 + reviewer；禁止顺手改行为 |
+| baseline 例外膨胀 | Ratchet 失效 | 每条例外带 owner/移除条件；里程碑清理；reviewer 拒绝无依据例外 |
+
+---
+
+## 12. 复核命令（盘点快照可复现）
+
+```bash
+# 后端体量 top
+cd backend && find src -name '*.py' -not -path '*/__pycache__/*' -exec wc -l {} + | sort -rn | head -30
+
+# 后端工具基线（宿主 .venv 或容器）
+cd backend && .venv/bin/ruff check src tests --no-cache
+cd backend && .venv/bin/mypy src
+docker exec -w /workspace/backend devcontainer-app-1 python3 -m ruff check src tests --no-cache
+docker exec -w /workspace/backend devcontainer-app-1 python3 -m mypy src
+
+# 抑制注释
+grep -rn 'noqa' backend/src --include=*.py | wc -l
+grep -rn 'type: *ignore' backend/src --include=*.py | wc -l
+
+# 依赖方向
+grep -rn 'infrastructure\|application\|processes' backend/src/futures_trading/trading/domain --include=*.py | grep -E ':(from|import)'
+grep -rn 'from futures_trading.trading.application\|from ..application' backend/src/futures_trading/trading/infrastructure --include=*.py
+
+# 前端体量 top
+cd frontend && find src -type f \( -name '*.ts' -o -name '*.vue' \) -exec wc -l {} + | sort -rn | head -30
+
+# 前端重复 API 封装/类型/格式化
+cd frontend && grep -rln 'async function req' src/api
+cd frontend && grep -rn 'interface TickPoint\|interface StrategyPlan\b\|interface ParamField' src
+
+# 前端类型检查
+cd frontend && npx vue-tsc -b
+
+# 工具可用性
+docker exec devcontainer-app-1 bash -c 'ruff --version; mypy --version'
+command -v vulture lint-imports eslint knip jscpd madge || true
+```
