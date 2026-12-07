@@ -118,7 +118,7 @@
    「可能是上次成功数据」（`features/trading-desk/TradingDeskView.vue:110-118` 带「重试」按钮）。
 3. 写操作成功用 `useMessage().success()`（依赖 `App.vue:72-73` 的 `NMessageProvider`）；
    表单/页面级失败用 `n-alert`（`views/LoginView.vue:35`、`components/OrderPanel.vue:184`、
-   `views/StrategiesView.vue:349-351`）。`n-alert` 是可关闭的持久提示，不设自动消失。
+   `features/strategy/StrategiesView.vue:349-351`）。`n-alert` 是可关闭的持久提示，不设自动消失。
 4. **已知现状（勿当范例）**：登录/改密/下单失败直接展示 `API /login -> 401: {...}` 原文且持久
    （F-34）；项目**没有统一错误映射层**，只有 `AccountsView.vue:21-41` 对 422 字段错误做中文
    翻译。新代码至少做到：面向用户的中文文案 + 下一步动作，API 原文只作调试信息。

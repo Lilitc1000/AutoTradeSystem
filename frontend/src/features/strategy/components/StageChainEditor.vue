@@ -22,7 +22,7 @@ import {
   type ConditionNode,
   type StageAction,
   type StageDraft,
-} from "../lib/strategy_ir";
+} from "../../../lib/strategy_ir";
 
 const props = withDefaults(
   defineProps<{

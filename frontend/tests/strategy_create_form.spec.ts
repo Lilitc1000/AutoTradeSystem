@@ -6,7 +6,7 @@
 
 import { flushPromises, mount } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import StrategiesView from "../src/views/StrategiesView.vue";
+import StrategiesView from "../src/features/strategy/StrategiesView.vue";
 import { defaultStrategyId } from "../src/lib/strategy_display";
 import type { StrategyBrief } from "../src/api/strategies";
 import { createFetchStub, jsonResponse } from "./helpers/http";

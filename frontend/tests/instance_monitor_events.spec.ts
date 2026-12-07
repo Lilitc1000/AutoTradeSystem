@@ -8,7 +8,7 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import InstanceStatePanel from "../src/components/InstanceStatePanel.vue";
+import InstanceStatePanel from "../src/features/strategy/components/InstanceStatePanel.vue";
 import type {
   InstanceStateResponse,
   StrategyInstance,

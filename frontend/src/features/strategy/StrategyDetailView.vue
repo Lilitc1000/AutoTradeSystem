@@ -38,14 +38,14 @@ import {
   type StrategyLogItem,
   type StrategyVersion,
   type StrategyVersionPayload,
-} from "../api/strategies";
-import RiskLimitForm from "../components/RiskLimitForm.vue";
-import InstanceStatePanel from "../components/InstanceStatePanel.vue";
-import RollPlanTag from "../components/RollPlanTag.vue";
-import CodeEditor from "../components/CodeEditor.vue";
-import StrategyParamForm from "../components/StrategyParamForm.vue";
-import { ApiAbortError } from "../api/client";
-import { backtestApi, type BacktestRunSummary } from "../api/backtest";
+} from "../../api/strategies";
+import RiskLimitForm from "./components/RiskLimitForm.vue";
+import InstanceStatePanel from "./components/InstanceStatePanel.vue";
+import RollPlanTag from "../../components/RollPlanTag.vue";
+import CodeEditor from "./components/CodeEditor.vue";
+import StrategyParamForm from "./components/StrategyParamForm.vue";
+import { ApiAbortError } from "../../api/client";
+import { backtestApi, type BacktestRunSummary } from "../../api/backtest";
 import {
   cooldownText,
   irActionLabels,
@@ -55,12 +55,12 @@ import {
   planSourceText,
   TIMEFRAME_LABEL,
   type IrDisplayAction,
-} from "../lib/strategy_ir";
-import { backtestStatusLabel } from "../lib/status_text";
-import { boundAccountDisplay } from "../lib/strategyBinding";
-import { humanizePendingText, strategyInstanceStatusLabel } from "../lib/status_text";
-import { errorText } from "../lib/errors";
-import { buildParamFields, validateParamField } from "../lib/paramsSchema";
+} from "../../lib/strategy_ir";
+import { backtestStatusLabel } from "../../lib/status_text";
+import { boundAccountDisplay } from "../../lib/strategyBinding";
+import { humanizePendingText, strategyInstanceStatusLabel } from "../../lib/status_text";
+import { errorText } from "../../lib/errors";
+import { buildParamFields, validateParamField } from "../../lib/paramsSchema";
 import {
   actionLabel,
   actionStatusLabel,
@@ -75,7 +75,7 @@ import {
   verdictLabel,
   verdictTagType,
   type DryRunReport,
-} from "../lib/strategy_dry_run";
+} from "../../lib/strategy_dry_run";
 import {
   riskConfigErrorText,
   riskFormFromLimits,
@@ -83,7 +83,7 @@ import {
   riskPayload,
   validateRiskForm,
   type RiskFormValue,
-} from "../lib/risk_limits";
+} from "../../lib/risk_limits";
 import {
   instancesOf,
   isActiveInstanceStatus,
@@ -91,12 +91,12 @@ import {
   runStateOf,
   strategySummaryText,
   type StrategyRunState,
-} from "../lib/strategy_display";
-import { useAuthStore } from "../stores/auth";
-import { useTradeAccountsStore } from "../stores/tradeAccounts";
-import { useActiveRollsStore } from "../stores/activeRolls";
-import { rollsPath } from "../lib/roll_marks";
-import type { RollPlanView } from "../api/rolls";
+} from "../../lib/strategy_display";
+import { useAuthStore } from "../../stores/auth";
+import { useTradeAccountsStore } from "../../stores/tradeAccounts";
+import { useActiveRollsStore } from "../../stores/activeRolls";
+import { rollsPath } from "../../lib/roll_marks";
+import type { RollPlanView } from "../../api/rolls";
 
 const route = useRoute();
 const router = useRouter();

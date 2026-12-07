@@ -5,14 +5,14 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { NMessageProvider } from "naive-ui";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import StrategyDetailView from "../src/views/StrategyDetailView.vue";
-import StrategyParamForm from "../src/components/StrategyParamForm.vue";
+import StrategyDetailView from "../src/features/strategy/StrategyDetailView.vue";
+import StrategyParamForm from "../src/features/strategy/components/StrategyParamForm.vue";
 import { useAuthStore } from "../src/stores/auth";
 import type { StrategyDetail, StrategyInstance } from "../src/api/strategies";
 import { createFetchStub, jsonResponse } from "./helpers/http";
 
 // CodeMirror 依赖真实布局，jsdom 单测用桩；真实 .cm-editor 由 E2E 验证。
-vi.mock("../src/components/CodeEditor.vue", () => ({
+vi.mock("../src/features/strategy/components/CodeEditor.vue", () => ({
   default: {
     name: "CodeEditorStub",
     props: {

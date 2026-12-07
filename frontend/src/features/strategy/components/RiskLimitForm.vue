@@ -17,7 +17,7 @@ import {
   RISK_PERCENT_PRECISION,
   RISK_STEP_PERCENT,
   type RiskFormValue,
-} from "../lib/risk_limits";
+} from "../../../lib/risk_limits";
 
 const props = defineProps<{
   form: RiskFormValue;

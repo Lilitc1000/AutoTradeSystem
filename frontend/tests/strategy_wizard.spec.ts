@@ -4,7 +4,7 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { NMessageProvider } from "naive-ui";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import StrategyWizardView from "../src/views/StrategyWizardView.vue";
+import StrategyWizardView from "../src/features/strategy/StrategyWizardView.vue";
 import { useAuthStore } from "../src/stores/auth";
 import { createFetchStub, jsonResponse } from "./helpers/http";
 
@@ -13,7 +13,7 @@ vi.mock("vue-router", () => ({
   useRouter: () => ({ push }),
 }));
 
-vi.mock("../src/components/CodeEditor.vue", () => ({
+vi.mock("../src/features/strategy/components/CodeEditor.vue", () => ({
   default: {
     name: "CodeEditorStub",
     props: {

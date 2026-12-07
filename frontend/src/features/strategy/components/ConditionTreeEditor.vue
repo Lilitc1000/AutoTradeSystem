@@ -27,7 +27,7 @@ import {
   type ConditionNode,
   type OperandDraft,
   type OperandKind,
-} from "../lib/strategy_ir";
+} from "../../../lib/strategy_ir";
 
 const props = withDefaults(
   defineProps<{

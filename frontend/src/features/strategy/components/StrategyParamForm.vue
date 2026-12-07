@@ -8,7 +8,7 @@
  *  - `readonly` 用于运行中实例/只读版本，动态生效（详情页 running 变化时直接传下来）。
  */
 import { NFormItem, NInput, NInputNumber, NSelect, NSwitch, type SelectOption } from "naive-ui";
-import type { ParamField } from "../lib/paramsSchema";
+import type { ParamField } from "../../../lib/paramsSchema";
 
 const props = withDefaults(
   defineProps<{

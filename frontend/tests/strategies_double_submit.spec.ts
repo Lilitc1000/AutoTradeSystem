@@ -16,7 +16,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StrategyDetail } from "../src/api/strategies";
 import { useAuthStore } from "../src/stores/auth";
-import StrategyDetailView from "../src/views/StrategyDetailView.vue";
+import StrategyDetailView from "../src/features/strategy/StrategyDetailView.vue";
 import { createFetchStub, jsonResponse } from "./helpers/http";
 
 vi.mock("vue-router", () => ({

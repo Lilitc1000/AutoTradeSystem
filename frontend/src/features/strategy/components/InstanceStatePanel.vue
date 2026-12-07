@@ -22,14 +22,14 @@ import {
   NSpin,
   NTag,
 } from "naive-ui";
-import type { TradeAccountView } from "../api/accounts";
+import type { TradeAccountView } from "../../../api/accounts";
 import {
   strategiesApi,
   type InstanceStateResponse,
   type StrategyInstance,
   type StrategyStateEvent,
-} from "../api/strategies";
-import { errorText } from "../lib/errors";
+} from "../../../api/strategies";
+import { errorText } from "../../../lib/errors";
 import {
   buildMonitorRows,
   categoryTagType,
@@ -49,9 +49,9 @@ import {
   shortTime,
   sortEventsNewest,
   type MonitorRow,
-} from "../lib/instance_monitor";
-import { strategyInstanceStatusLabel } from "../lib/status_text";
-import { isActiveInstanceStatus } from "../lib/strategy_display";
+} from "../../../lib/instance_monitor";
+import { strategyInstanceStatusLabel } from "../../../lib/status_text";
+import { isActiveInstanceStatus } from "../../../lib/strategy_display";
 
 const props = defineProps<{
   strategyId: string;

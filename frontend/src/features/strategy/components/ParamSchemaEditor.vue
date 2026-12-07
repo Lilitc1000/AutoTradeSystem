@@ -11,7 +11,7 @@ import {
   emptyParamDefinition,
   type ParamDefinitionDraft,
   type ParamFieldType,
-} from "../lib/paramsSchema";
+} from "../../../lib/paramsSchema";
 
 const props = defineProps<{ modelValue: ParamDefinitionDraft[] }>();
 const emit = defineEmits<{ "update:modelValue": [value: ParamDefinitionDraft[]] }>();

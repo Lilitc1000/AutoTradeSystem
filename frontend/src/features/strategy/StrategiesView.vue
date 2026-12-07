@@ -28,19 +28,19 @@ import {
   type StrategyBrief,
   type StrategyInstance,
   type StrategyListOptions,
-} from "../api/strategies";
-import { usersApi, type UserView } from "../api/users";
-import { useAuthStore } from "../stores/auth";
-import { useTradeAccountsStore } from "../stores/tradeAccounts";
-import { errorText } from "../lib/errors";
-import { strategyTypeLabel } from "../lib/status_text";
+} from "../../api/strategies";
+import { usersApi, type UserView } from "../../api/users";
+import { useAuthStore } from "../../stores/auth";
+import { useTradeAccountsStore } from "../../stores/tradeAccounts";
+import { errorText } from "../../lib/errors";
+import { strategyTypeLabel } from "../../lib/status_text";
 import {
   instancesOf,
   runStateLabel,
   runStateOf,
   strategySummaryText,
   type StrategyRunState,
-} from "../lib/strategy_display";
+} from "../../lib/strategy_display";
 
 const router = useRouter();
 const message = useMessage();

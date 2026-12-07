@@ -40,13 +40,13 @@ import {
   strategiesApi,
   type StrategyDetail,
   type StrategyTemplate,
-} from "../api/strategies";
-import { marketApi, type InstrumentItem, type LiquidityMeta, type RetailGrade } from "../api/market";
-import CodeEditor from "../components/CodeEditor.vue";
-import ParamSchemaEditor from "../components/ParamSchemaEditor.vue";
-import StageChainEditor from "../components/StageChainEditor.vue";
-import StrategyParamForm from "../components/StrategyParamForm.vue";
-import { errorText } from "../lib/errors";
+} from "../../api/strategies";
+import { marketApi, type InstrumentItem, type LiquidityMeta, type RetailGrade } from "../../api/market";
+import CodeEditor from "./components/CodeEditor.vue";
+import ParamSchemaEditor from "./components/ParamSchemaEditor.vue";
+import StageChainEditor from "./components/StageChainEditor.vue";
+import StrategyParamForm from "./components/StrategyParamForm.vue";
+import { errorText } from "../../lib/errors";
 import {
   buildInstrumentTree,
   buildLiquidityNotice,
@@ -54,7 +54,7 @@ import {
   symbolsFromTreeKeys,
   treeKeysFromSymbols,
   type InstrumentTreeNode,
-} from "../lib/instrumentGroups";
+} from "../../lib/instrumentGroups";
 import {
   buildParamFields,
   buildParamSchema,
@@ -62,7 +62,7 @@ import {
   missingParamLabels,
   validateParamValues,
   type ParamDefinitionDraft,
-} from "../lib/paramsSchema";
+} from "../../lib/paramsSchema";
 import {
   EXECUTION_TIMEFRAMES,
   PRESET_LABEL,
@@ -87,7 +87,7 @@ import {
   type ExecutionTimeframe,
   type PresetKind,
   type StageDraft,
-} from "../lib/strategy_ir";
+} from "../../lib/strategy_ir";
 
 const router = useRouter();
 const message = useMessage();

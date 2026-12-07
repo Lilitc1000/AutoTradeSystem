@@ -3,7 +3,7 @@
 import { mount } from "@vue/test-utils";
 import { NInputNumber, NSelect } from "naive-ui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import ConditionTreeEditor from "../src/components/ConditionTreeEditor.vue";
+import ConditionTreeEditor from "../src/features/strategy/components/ConditionTreeEditor.vue";
 import {
   makeBarOperand,
   makeCmp,
