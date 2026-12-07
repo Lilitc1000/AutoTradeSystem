@@ -13,7 +13,8 @@
  */
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import * as echarts from "echarts";
-import { fmt, trendTone } from "../lib/order";
+import { fmt } from "../lib/format";
+import { trendTone } from "../lib/order";
 import { dedupeTooltipSeries } from "../lib/timeshare_tooltip";
 import { useThemeStore } from "../stores/theme";
 import type { TickPoint } from "../stores/market";

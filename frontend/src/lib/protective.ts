@@ -12,7 +12,7 @@
 import type { InstrumentItem } from "../api/market";
 import type { ProtectiveKind } from "../api/protective_orders";
 import type { Position } from "../api/types";
-import { fmt } from "./order";
+import { fmt, formatGrouped, toFiniteNumber } from "./format";
 
 /** 保护单价格是否允许人工编辑（唯一判定，列表按钮与 K 线拖线共用）。
  *
@@ -80,15 +80,11 @@ export function fmtPrice(
   value: string | number | null | undefined,
   tickSize?: string | number | null,
 ): string {
-  if (value === null || value === undefined || value === "") return "--";
-  const num = Number(value);
-  if (!Number.isFinite(num)) return "--";
+  const num = toFiniteNumber(value);
+  if (num === null) return "--";
   const tick = Number(tickSize);
   const maxDigits = Number.isFinite(tick) && tick > 0 ? tickPrecision(tick) : 6;
-  return num.toLocaleString("zh-CN", {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: maxDigits,
-  });
+  return formatGrouped(num, 0, maxDigits);
 }
 
 /** 保护单数量展示：手数恒为整数（后端 `"1.0000"` → `"1"`），千分位分隔。 */

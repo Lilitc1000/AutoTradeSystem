@@ -33,8 +33,8 @@ import { loadParams, loadParamsRemote, saveParamsRemote, resetParams, DEFAULT_PA
 // （否则渲染成未解析的 <n-button> 原生标签，齿轮不可见且弹窗失效）
 import { NButton, NInput } from "naive-ui";
 import type { BarRow } from "../api/market";
-import { boll, ema, fmtValue, last, macd, kdj, rsi, sma } from "../lib/indicators";
-import { fmt } from "../lib/order";
+import { boll, ema, last, macd, kdj, rsi, sma } from "../lib/indicators";
+import { fmt, fmtFixed } from "../lib/format";
 import { markerSignature, tradeMarkerLabel, tradeMarkerTone, type ChartMarker } from "../lib/trade_markers";
 import {
   focusBarWindow,
@@ -346,21 +346,21 @@ const overlayValues = computed(() => {
     if (name === "MA") {
       groups.push({
         group: "MA",
-        items: params.value.MA.map((p) => ({ label: `MA${p}`, value: fmtValue(last(sma(closes, p))) })),
+        items: params.value.MA.map((p) => ({ label: `MA${p}`, value: fmtFixed(last(sma(closes, p))) })),
       });
     } else if (name === "EMA") {
       groups.push({
         group: "EMA",
-        items: params.value.EMA.map((p) => ({ label: `EMA${p}`, value: fmtValue(last(ema(closes, p))) })),
+        items: params.value.EMA.map((p) => ({ label: `EMA${p}`, value: fmtFixed(last(ema(closes, p))) })),
       });
     } else {
       const b = boll(closes, params.value.BOLL[0], params.value.BOLL[1]);
       groups.push({
         group: "BOLL",
         items: [
-          { label: "UP", value: fmtValue(last(b.up)) },
-          { label: "MID", value: fmtValue(last(b.mid)) },
-          { label: "LOW", value: fmtValue(last(b.low)) },
+          { label: "UP", value: fmtFixed(last(b.up)) },
+          { label: "MID", value: fmtFixed(last(b.mid)) },
+          { label: "LOW", value: fmtFixed(last(b.low)) },
         ],
       });
     }
@@ -377,16 +377,16 @@ const stackValues = computed(() => {
   const out: { label: string; value: string }[] = [];
   if (stack.value === "MACD") {
     const m = macd(closes, params.value.MACD[0], params.value.MACD[1], params.value.MACD[2]);
-    out.push({ label: "DIF", value: fmtValue(last(m.dif)) });
-    out.push({ label: "DEA", value: fmtValue(last(m.dea)) });
-    out.push({ label: "柱", value: fmtValue(last(m.bar)) });
+    out.push({ label: "DIF", value: fmtFixed(last(m.dif)) });
+    out.push({ label: "DEA", value: fmtFixed(last(m.dea)) });
+    out.push({ label: "柱", value: fmtFixed(last(m.bar)) });
   } else if (stack.value === "KDJ") {
     const k = kdj(highs, lows, closes);
-    out.push({ label: "K", value: fmtValue(last(k.k)) });
-    out.push({ label: "D", value: fmtValue(last(k.d)) });
-    out.push({ label: "J", value: fmtValue(last(k.j)) });
+    out.push({ label: "K", value: fmtFixed(last(k.k)) });
+    out.push({ label: "D", value: fmtFixed(last(k.d)) });
+    out.push({ label: "J", value: fmtFixed(last(k.j)) });
   } else {
-    for (const p of params.value.RSI) out.push({ label: `RSI${p}`, value: fmtValue(last(rsi(closes, p))) });
+    for (const p of params.value.RSI) out.push({ label: `RSI${p}`, value: fmtFixed(last(rsi(closes, p))) });
   }
   return out;
 });
@@ -1310,10 +1310,10 @@ onBeforeUnmount(() => {
       </div>
       <div class="kline-toolbar-right">
         <div class="ohlc-row num">
-          <span class="ohlc-item"><i>开</i>{{ fmtValue(lastBar?.open ?? null) }}</span>
-          <span class="ohlc-item"><i>高</i>{{ fmtValue(lastBar?.high ?? null) }}</span>
-          <span class="ohlc-item"><i>低</i>{{ fmtValue(lastBar?.low ?? null) }}</span>
-          <span class="ohlc-item"><i>收</i>{{ fmtValue(lastBar?.close ?? null) }}</span>
+          <span class="ohlc-item"><i>开</i>{{ fmtFixed(lastBar?.open ?? null) }}</span>
+          <span class="ohlc-item"><i>高</i>{{ fmtFixed(lastBar?.high ?? null) }}</span>
+          <span class="ohlc-item"><i>低</i>{{ fmtFixed(lastBar?.low ?? null) }}</span>
+          <span class="ohlc-item"><i>收</i>{{ fmtFixed(lastBar?.close ?? null) }}</span>
         </div>
         <div class="ohlc-sub num text-secondary">{{ symbol }} · {{ interval }} · {{ lastBarTs }}</div>
       </div>

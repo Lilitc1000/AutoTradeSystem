@@ -47,7 +47,7 @@ import {
   type InstrumentTreeNode,
 } from "../../lib/instrumentGroups";
 import { validateDateRange } from "../../lib/backtest_display";
-import { changeClass, fmt } from "../../lib/order";
+import { changeClass, fmt } from "../../lib/format";
 import type { RollAdjustMode } from "../../api/backtest";
 import { ScanError, scanApi, type ScanResponse } from "./api";
 import {

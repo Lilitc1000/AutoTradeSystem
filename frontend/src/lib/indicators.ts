@@ -120,9 +120,3 @@ export function last(values: number[]): number | null {
   }
   return null;
 }
-
-/** 数字格式（指标值用，固定小数）。 */
-export function fmtValue(value: number | null, digits = 2): string {
-  if (value === null || !Number.isFinite(value)) return "--";
-  return value.toFixed(digits);
-}

@@ -13,7 +13,7 @@ import { ref, watch } from "vue";
 import { NAlert, NButton, NModal, NSpin } from "naive-ui";
 import { tradesApi, type TradeDetail } from "../api/trades";
 import { errorText } from "../lib/errors";
-import { changeClass, fmt } from "../lib/order";
+import { changeClass, fmt } from "../lib/format";
 import { orderDirectionLabel, orderOffsetLabel } from "../lib/status_text";
 import { brokerOrderTime, brokerTradeTime, localReceiveTime } from "../lib/time_display";
 

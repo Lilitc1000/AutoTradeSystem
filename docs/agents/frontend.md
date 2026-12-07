@@ -82,9 +82,9 @@
    API 域文件 `api/snake_case.ts`（`manual_order.ts`、`protective_orders.ts`）。
 2. 导出：store 一律 `useXxxStore`；API 一律 `xxxApi`；常量 UPPER_SNAKE
    （`SNAPSHOT_STALE_MS`、`CATEGORY_ORDER`）；类型用 `XxxView/XxxPayload/XxxStatus` 后缀。
-3. 模块内私有变量/函数用 `_` 前缀：`_reqSeq`、`_clearData`、`_load`、`_num`、`_unsubscribe`
-   （`stores/account.ts:34-38`、`views/SymbolView.vue:176`、`lib/order.ts:24`）；
-   对外暴露的 action 不加下划线。
+3. 模块内私有变量/函数用 `_` 前缀：`_reqSeq`、`_clearData`、`_load`、`_unsubscribe`
+   （`stores/account.ts:34-38`、`views/SymbolView.vue:176`）；对外暴露的 action 不加下划线。
+   共享数值解析用 `lib/format.ts` 的 `toFiniteNumber`，不要再各域手抄 `_num`。
 4. 后端字段保持 snake_case 原样，不转 camelCase（`api/types.ts:3-16`、`ManualOrderIn`）；
    仅前端自造类型用 camelCase（`TickPoint`）。
 5. 测试文件：单测 `tests/<模块>.spec.ts`；E2E `tests/e2e/<页面/功能语义>.spec.ts`，
@@ -103,7 +103,7 @@
    （`KLineChart.vue:18-20`、`SymbolView.vue:181-183`）。
 3. TS 为 strict + `noUnusedLocals/noUnusedParameters/noFallthroughCasesInSwitch`
    （`tsconfig.json:4-18`）；空值统一 `T | null`，避免与 `undefined` 混用；
-   对外纯函数写显式返回类型（`lib/order.ts:34-42`）。
+   对外纯函数写显式返回类型（`lib/order.ts` 的 `isBuyAction`）。
 4. 后端响应只做 `as T` 断言，无运行时 schema 校验（无 Zod/valibot）；字段缺失必须在渲染层
    兜底为 `--`（`fmt` 已处理 null/undefined/空串）。
 5. 不写 `any`；JSON 解析结果用 `unknown` + 逐层收窄（`api/accounts.ts:43-48`）。
@@ -150,9 +150,10 @@
 
 ### 6. 配置、常量与格式化
 
-1. 数字统一 `fmt(value, digits=2)`（千分位、`--` 兜底）与 `fmtPct(value)`（带 `+`、两位小数）；
+1. 数字/文本展示统一从 `lib/format.ts` 取：`fmt(value, digits=2)`（千分位、`--` 兜底）、
+   `fmtPct(value)`（带 `+`、两位小数）、`fmtFixed(value)`（无千分位，指标值专用）；
    涨跌色统一 `changeClass()`：正 → `text-up`（红）、负 → `text-down`（绿）、0/null →
-   `text-flat`（灰）（`lib/order.ts:157-176`）。**禁止在模板里手写涨跌三元表达式**
+   `text-flat`（灰）。**禁止在模板里手写涨跌三元表达式**
    （现状违例：`OrderPanel.vue:101-104`；`TimeShareChart.vue:60-61` 平盘判红，F-44）。
 2. 数值/价格/时间展示加 `.num`（`tabular-nums`，防跳位，`styles/theme.css:129-132`）；
    常量集中定义在 `lib/*.ts` 并具名导出（`SNAPSHOT_STALE_MS=180_000`、`TICK_SERIES_CAP=3000`、

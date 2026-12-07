@@ -46,7 +46,7 @@ import OrderConfirmModal from "../components/OrderConfirmModal.vue";
 import { useTradeAccountsStore } from "../stores/tradeAccounts";
 import { useOwnerScopeStore } from "../stores/ownerScope";
 import { errorText } from "../lib/errors";
-import { fmt } from "../lib/order";
+import { fmt } from "../lib/format";
 
 const message = useMessage();
 const route = useRoute();

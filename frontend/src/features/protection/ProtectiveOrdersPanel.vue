@@ -40,7 +40,7 @@ import { useActiveRollsStore } from "../../stores/activeRolls";
 import { useMarketStore } from "../../stores/market";
 import { useOwnerScopeStore } from "../../stores/ownerScope";
 import { errorText } from "../../lib/errors";
-import { fmt } from "../../lib/order";
+import { fmt } from "../../lib/format";
 import { isActiveRollStatus, rollMarkKind, type RollMarkKind } from "../../lib/roll_marks";
 import {
   alignToTick,

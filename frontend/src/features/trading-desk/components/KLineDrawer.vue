@@ -30,7 +30,7 @@ import KLineChart from "../../../components/KLineChart.vue";
 import TradeDetailModal from "../../../components/TradeDetailModal.vue";
 import { errorText } from "../../../lib/errors";
 import { intervalLabel } from "../../../lib/intervals";
-import { fmt } from "../../../lib/order";
+import { fmt } from "../../../lib/format";
 import type { ProtectiveLine } from "../../../lib/protective";
 import { orderOffsetLabel } from "../../../lib/status_text";
 import { brokerTradeTime } from "../../../lib/time_display";

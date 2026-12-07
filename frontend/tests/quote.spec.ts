@@ -18,7 +18,7 @@ import {
   restSnapshotIsCurrent,
 } from "../src/lib/quote";
 import type { QuoteSnapshot } from "../src/api/market";
-import { changeClass } from "../src/lib/order";
+import { changeClass } from "../src/lib/format";
 
 const NOW = Date.parse("2026-11-13T10:00:00");
 

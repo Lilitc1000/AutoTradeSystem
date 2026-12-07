@@ -6,7 +6,7 @@
  */
 
 import type { Position } from "../api/types";
-import { changeClass, fmt } from "./order";
+import { changeClass, fmt } from "./format";
 
 export const POSITION_COLUMN_TITLES = ["合约", "方向", "持仓数量", "浮盈浮亏"] as const;
 

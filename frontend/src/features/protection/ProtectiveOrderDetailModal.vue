@@ -7,7 +7,7 @@
  */
 import { NDescriptions, NDescriptionsItem, NModal, NTag } from "naive-ui";
 import type { ProtectiveOrderView, ProtectiveStatus } from "../../api/protective_orders";
-import { fmt } from "../../lib/order";
+import { fmt } from "../../lib/format";
 import { fmtPrice, triggerQuoteSourceLabel } from "../../lib/protective";
 
 const props = defineProps<{

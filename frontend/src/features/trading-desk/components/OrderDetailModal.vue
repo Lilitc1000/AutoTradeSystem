@@ -5,7 +5,7 @@
  */
 import { NModal, NTag } from "naive-ui";
 import type { Order } from "../../../api/types";
-import { fmt } from "../../../lib/order";
+import { fmt } from "../../../lib/format";
 import { orderDirectionLabel, orderOffsetLabel, orderStatusLabel } from "../../../lib/status_text";
 import { brokerOrderTime, localReceiveTime } from "../../../lib/time_display";
 

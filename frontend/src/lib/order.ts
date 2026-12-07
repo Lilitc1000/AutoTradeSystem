@@ -11,6 +11,7 @@
 import type { ManualOrderIn } from "../api/manual_order";
 import type { AmendOrderIn } from "../api/orders";
 import type { QuoteSnapshot } from "../api/market";
+import { toFiniteNumber } from "./format";
 
 export type PriceType = "OPPONENT" | "LIMIT" | "MARKET" | "LAST";
 /** 平多/平空必须分开：direction 是报单方向，与持仓方向相反。 */
@@ -36,21 +37,15 @@ export function isBuyAction(action: OrderAction): boolean {
   return action === "OPEN_LONG" || action === "CLOSE_SHORT";
 }
 
-function _num(value: unknown): number | null {
-  if (value === null || value === undefined || value === "") return null;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
 /** 取买卖一价：优先标量 bid1/ask1，其次同源盘口数组首档，最后才回落最新价。
  *
  *  F80：CTP 快照常只给 1 档且可能不给 bid1/ask1 标量——盘口数组首档才是真实买一/卖一；
  *  最新价兜底仅用于价格型解析，不得用来伪造盘口展示（调用方按 quality 判断可见性）。 */
 export function topOfBook(quote: QuoteSnapshot | null): { bid: number | null; ask: number | null } {
   if (!quote) return { bid: null, ask: null };
-  const fallback = _num(quote.last);
-  const bid = _num(quote.bid1) ?? _num(quote.bids?.[0]?.[0]) ?? null;
-  const ask = _num(quote.ask1) ?? _num(quote.asks?.[0]?.[0]) ?? null;
+  const fallback = toFiniteNumber(quote.last);
+  const bid = toFiniteNumber(quote.bid1) ?? toFiniteNumber(quote.bids?.[0]?.[0]) ?? null;
+  const ask = toFiniteNumber(quote.ask1) ?? toFiniteNumber(quote.asks?.[0]?.[0]) ?? null;
   return { bid: bid ?? fallback, ask: ask ?? fallback };
 }
 
@@ -88,7 +83,7 @@ export function buildOrderPayload(params: {
   let limitPrice: number | null = null;
   if (priceType === "OPPONENT") limitPrice = resolveOpponentPrice(quote, isBuy);
   else if (priceType === "LIMIT") limitPrice = manualPrice;
-  else if (priceType === "LAST") limitPrice = _num(quote?.last);
+  else if (priceType === "LAST") limitPrice = toFiniteNumber(quote?.last);
   // MARKET → null（后端出口转换）
   const payload: Omit<ManualOrderIn, "account_id"> = {
     contract,
@@ -198,14 +193,8 @@ export function validateOrder(params: {
     return "挂价必须指定有效价格";
   }
   if (priceType === "OPPONENT" && !quote) return "无行情，对价不可用";
-  if (priceType === "LAST" && !_num(quote?.last)) return "无最新价";
+  if (priceType === "LAST" && !toFiniteNumber(quote?.last)) return "无最新价";
   return null;
-}
-
-/** 涨跌色类（红涨绿跌）。 */
-export function changeClass(value: number | null | undefined): string {
-  if (value === null || value === undefined || value === 0) return "text-flat";
-  return value > 0 ? "text-up" : "text-down";
 }
 
 /** 涨跌方向（图表用）：平盘与昨收缺失一律 flat（灰），不得判红/绿（F-44）。 */
@@ -215,28 +204,11 @@ export function trendTone(
   last: number | null | undefined,
   prevClose: number | null | undefined,
 ): TrendTone {
-  const current = _num(last);
-  const base = _num(prevClose);
+  const current = toFiniteNumber(last);
+  const base = toFiniteNumber(prevClose);
   if (current === null || base === null || current === base) return "flat";
   return current > base ? "up" : "down";
 }
-
-/** 数值格式化：千分位 + 可选小数位。 */
-export function fmt(value: number | string | null | undefined, digits = 2): string {
-  if (value === null || value === undefined || value === "") return "--";
-  const num = Number(value);
-  if (!Number.isFinite(num)) return "--";
-  return num.toLocaleString("zh-CN", { minimumFractionDigits: digits, maximumFractionDigits: digits });
-}
-
-/** 涨跌幅带符号。 */
-export function fmtPct(value: number | string | null | undefined): string {
-  if (value === null || value === undefined || value === "") return "--";
-  const num = Number(value);
-  if (!Number.isFinite(num)) return "--";
-  return `${num > 0 ? "+" : ""}${num.toFixed(2)}%`;
-}
-
 
 /** 行情源的 contract 可能带交易所前缀（如 CFFEX.IF2612），下单必须用纯合约代码。 */
 export function normalizeContract(value: string | null | undefined): string | null {

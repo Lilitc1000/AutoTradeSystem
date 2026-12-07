@@ -13,7 +13,7 @@ import SourceBadge from "../../components/SourceBadge.vue";
 import { errorText } from "../../lib/errors";
 import { snapshotTimeLabel } from "../../lib/freshness";
 import { fieldSourceLabel, summaryFieldSource } from "../../lib/field_source";
-import { changeClass, fmt } from "../../lib/order";
+import { changeClass, fmt } from "../../lib/format";
 import { useDeskAccount } from "./composables/useDeskAccount";
 import { useKLineDrawer } from "./composables/useKLineDrawer";
 import PositionsTab from "./components/PositionsTab.vue";

@@ -25,7 +25,7 @@ import {
 import type { DataTableColumns } from "naive-ui";
 import { tradesApi, type TradeListItem } from "../../../api/trades";
 import { errorText } from "../../../lib/errors";
-import { changeClass, fmt } from "../../../lib/order";
+import { changeClass, fmt } from "../../../lib/format";
 import { orderDirectionLabel, orderOffsetLabel } from "../../../lib/status_text";
 import { brokerTradeTime } from "../../../lib/time_display";
 import TradeDetailModal from "../../../components/TradeDetailModal.vue";

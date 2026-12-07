@@ -11,7 +11,7 @@
  */
 import { computed } from "vue";
 import type { QuoteSnapshot } from "../api/market";
-import { changeClass, fmt, fmtPct } from "../lib/order";
+import { changeClass, fmt, fmtPct } from "../lib/format";
 import {
   quoteChangePct,
   quoteDisplayLast,

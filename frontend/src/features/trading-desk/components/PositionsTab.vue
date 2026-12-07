@@ -17,7 +17,7 @@ import RollPlanTag from "../../../components/RollPlanTag.vue";
 import SourceBadge from "../../../components/SourceBadge.vue";
 import { errorText } from "../../../lib/errors";
 import { fieldSourceLabel, positionPnlSource } from "../../../lib/field_source";
-import { fmt } from "../../../lib/order";
+import { fmt } from "../../../lib/format";
 import { POSITION_COLUMN_TITLES, positionPnlClass, positionPnlText } from "../../../lib/position_table";
 import type { RollMarkKind } from "../../../lib/roll_marks";
 import { useAccountStore } from "../../../stores/account";

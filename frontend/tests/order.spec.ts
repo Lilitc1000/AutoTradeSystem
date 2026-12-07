@@ -1,13 +1,10 @@
-/** 前端单测（P1）：下单纯函数（价型解析/可平量/校验/格式化）。 */
+/** 前端单测（P1）：下单纯函数（价型解析/可平量/校验）。 */
 
 import { describe, expect, it } from "vitest";
 import type { QuoteSnapshot } from "../src/api/market";
 import {
   buildOrderPayload,
-  changeClass,
   closeableOf,
-  fmt,
-  fmtPct,
   heldContractsOf,
   resolveCloseSide,
   resolveOpponentPrice,
@@ -318,26 +315,6 @@ describe("resolveCloseSide 平仓方向解析（三键）", () => {
     expect(
       resolveCloseSide([{ contract: "rb2701", direction: "SHORT", quantity: "0" }], "rb2701"),
     ).toEqual({ side: null, long: 0, short: 0, reason: "NONE" });
-  });
-});
-
-describe("格式化（红涨绿跌）", () => {
-  it("fmt 千分位", () => {
-    expect(fmt(1234567.891)).toBe("1,234,567.89");
-    expect(fmt(null)).toBe("--");
-    expect(fmt(5, 0)).toBe("5");
-  });
-
-  it("fmtPct 带符号", () => {
-    expect(fmtPct(0.46)).toBe("+0.46%");
-    expect(fmtPct(-1.2)).toBe("-1.20%");
-    expect(fmtPct(null)).toBe("--");
-  });
-
-  it("changeClass", () => {
-    expect(changeClass(1)).toBe("text-up");
-    expect(changeClass(-1)).toBe("text-down");
-    expect(changeClass(0)).toBe("text-flat");
   });
 });
 

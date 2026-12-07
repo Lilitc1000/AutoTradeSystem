@@ -36,7 +36,8 @@ import {
   parseManualViewResult,
   type ManualViewState,
 } from "../lib/manual_view";
-import { changeClass, fmt, fmtPct, heldContractsOf, normalizeContract } from "../lib/order";
+import { changeClass, fmt, fmtPct } from "../lib/format";
+import { heldContractsOf, normalizeContract } from "../lib/order";
 import { buildIntraday } from "../lib/intraday";
 import {
   liveOpenBlockedReason,

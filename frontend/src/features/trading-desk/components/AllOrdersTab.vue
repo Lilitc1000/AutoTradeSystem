@@ -20,7 +20,7 @@ import type { DataTableColumns } from "naive-ui";
 import { ordersApi } from "../../../api/orders";
 import type { Order } from "../../../api/types";
 import { errorText } from "../../../lib/errors";
-import { fmt } from "../../../lib/order";
+import { fmt } from "../../../lib/format";
 import { orderDirectionLabel, orderOffsetLabel, orderStatusLabel } from "../../../lib/status_text";
 import { brokerOrderTime, localReceiveTime } from "../../../lib/time_display";
 import OrderDetailModal from "./OrderDetailModal.vue";

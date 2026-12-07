@@ -26,7 +26,7 @@ import { protectiveOrdersApi, type ProtectiveCreatePayload, type ProtectiveKind 
 import type { InstrumentItem } from "../api/market";
 import type { Position } from "../api/types";
 import { errorText } from "../lib/errors";
-import { fmt } from "../lib/order";
+import { fmt } from "../lib/format";
 import {
   alignToTick,
   buildContractOptions,

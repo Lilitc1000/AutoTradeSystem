@@ -56,7 +56,7 @@ import { useMarketStore } from "../stores/market";
 import { useTradeAccountsStore } from "../stores/tradeAccounts";
 import Sparkline from "../components/Sparkline.vue";
 import QuoteSourceBadge from "../components/QuoteSourceBadge.vue";
-import { changeClass, fmt, fmtPct } from "../lib/order";
+import { changeClass, fmt, fmtPct } from "../lib/format";
 import type { ListSparkline } from "../lib/list_sparkline";
 import {
   buildMarketCards,

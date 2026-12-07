@@ -40,10 +40,7 @@ import {
   ORDER_ACTION_LABELS,
   PRICE_TYPE_LABELS,
   buildOrderPayload,
-  changeClass,
   closeableOf,
-  fmt,
-  fmtPct,
   isBuyAction,
   resolveCloseSide,
   resolveOpponentPrice,
@@ -52,6 +49,7 @@ import {
   type OrderAction,
   type PriceType,
 } from "../lib/order";
+import { changeClass, fmt, fmtPct } from "../lib/format";
 import {
   liveOpenBlockedReason,
   quoteChangePct,
