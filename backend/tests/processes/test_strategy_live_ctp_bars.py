@@ -26,6 +26,9 @@ from futures_trading.trading.application.strategy_live_bar_source import (
     BarSelection,
     LiveBarSelector,
 )
+from futures_trading.trading.application.strategy_live_outbox_plan import (
+    LiveOutboxPlan,
+)
 from futures_trading.trading.application.strategy_live_runtime import (
     create_live_runtime,
     load_live_spec,
@@ -191,7 +194,7 @@ def _prepare(
         _runtime: object,
         _live_instance: LiveInstance,
         *,
-        outbox: strategy_core.LiveOutboxPlan | None = None,
+        outbox: LiveOutboxPlan | None = None,
     ) -> set[str]:
         flushes.append("flush")
         if outbox is not None:

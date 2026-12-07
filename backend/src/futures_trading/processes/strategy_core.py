@@ -14,22 +14,18 @@ import argparse
 import asyncio
 import contextlib
 import logging
-import re
-from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from uuid import NAMESPACE_URL, uuid4, uuid5
+from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..common.errors import ValidationError
 from ..common.settings import settings
 from ..common.trading_calendar import TradingCalendarError, trading_day_of
-from ..common.types import Price, Quantity
 from ..strategy_sdk import SdkPrivateAccessError
-from ..trading.application.account_runtime import AccountRuntimeRegistry
 from ..trading.application.broker_position_snapshot import (
     SNAPSHOT_OK,
     read_broker_positions,
@@ -45,6 +41,20 @@ from ..trading.application.roll import RollBook
 from ..trading.application.strategy_intent_service import (
     CANCEL_OUTBOX_NOT_DELIVERED,
     converge_intents_for_terminal_outbox_in_session,
+)
+from ..trading.application.strategy_live_account_binding import (
+    AccountBindingChanged,
+    NoActiveAccountError,
+    ensure_runtime_account,
+    resolve_runtime_account,
+)
+from ..trading.application.strategy_live_bar_payload import (
+    _TF_BY_MINUTES,
+    _decimal,
+    _int_or_none,
+    _is_close_fill,
+    _parse_live_bar,
+    _symbol_from_contract,
 )
 from ..trading.application.strategy_live_bar_source import (
     BAR_SOURCE_CTP,
@@ -75,6 +85,12 @@ from ..trading.application.strategy_live_gate import (
     live_execution_price,
     live_quote_unavailable_reason,
     live_trade_session_blocked,
+)
+from ..trading.application.strategy_live_outbox_plan import (
+    LiveOutboxLeg,
+    LiveOutboxPlan,
+    _build_live_outbox_legs,
+    _ownership_reservations,
 )
 from ..trading.application.strategy_live_recovery import (
     AUDIT_INTENT_RECOVERY,
@@ -145,9 +161,6 @@ from .base import ProcessBase
 
 logger = logging.getLogger(__name__)
 
-_TF_BY_MINUTES: dict[int, str] = {
-    minutes: timeframe for timeframe, minutes in TIMEFRAME_MINUTES.items()
-}
 LIVE_ACTIVE_STATUSES = {"STARTING", "RECOVERING", "RUNNING", DRAINING_STATUS}
 # CTP-C：LIVE 策略消费的源频道（canonical ``md.bar.*`` 由 tq_stream 发布，
 # 策略侧必须保留 source 才能区分 CTP/TQ 回退）。
@@ -183,205 +196,8 @@ AUDIT_OWNERSHIP_PRECHECK_FAILED = "strategy.ownership_precheck_failed"
 RISK_OWNERSHIP_PRECHECK_FAILED = "OWNERSHIP_PRECHECK_FAILED"
 OWNERSHIP_PRECHECK_FAILED_REASON = "PRECHECK_FAILED"
 
-
-@dataclass(frozen=True)
-class LiveOutboxLeg:
-    """一条策略报单腿：payload 与 outbox 行字段同源（O2-A）。
-
-    ``batch_id`` 仅在同一 intent 拆成多腿（SHFE 平今/平昨）时非空，由
-    ``intent_key`` 派生；单腿与手动单一致为 None。
-    """
-
-    payload: dict[str, object]
-    intent_key: str
-    batch_id: str | None
-    leg_no: int
-    leg_count: int
-
-
-@dataclass(frozen=True)
-class LiveOutboxPlan:
-    """策略单同事务写 outbox 的输入：报单腿 + OPEN ownership 预占请求。"""
-
-    legs: tuple[LiveOutboxLeg, ...]
-    reservations: tuple[OwnershipReservation, ...]
-
-
-def _build_live_outbox_legs(
-    payloads: Sequence[tuple[dict[str, object], str]],
-) -> tuple[LiveOutboxLeg, ...]:
-    """按 payload 顺序补 leg 元数据；同一 intent 多腿共享 ``batch_id``。
-
-    不预写未来腿：只对本次实际构造出的 payload 生成行（与 §22.4 一致）。
-    """
-    counts = Counter(intent_key for _payload, intent_key in payloads)
-    seen: Counter[str] = Counter()
-    legs: list[LiveOutboxLeg] = []
-    for payload, intent_key in payloads:
-        leg_count = counts[intent_key]
-        leg_no = seen[intent_key]
-        seen[intent_key] += 1
-        batch_id = (
-            str(uuid5(NAMESPACE_URL, intent_key)) if leg_count > 1 else None
-        )
-        legs.append(
-            LiveOutboxLeg(
-                payload=payload,
-                intent_key=intent_key,
-                batch_id=batch_id,
-                leg_no=leg_no,
-                leg_count=leg_count,
-            )
-        )
-    return tuple(legs)
-
-
 # P0 运行期账号绑定：下单/执行窗口前校验订阅账号未离线。
 ACCOUNT_BINDING_CHANGED_RULE = "STRATEGY_ACCOUNT_BINDING_CHANGED"
-
-
-class NoActiveAccountError(RuntimeError):
-    """用户实例没有启动绑定账号（fail-closed：拒绝启动，不查/不猜当前 active）。"""
-
-
-class AccountBindingChanged(RuntimeError):
-    """绑定账号已离线（非 active 且无 retained 敞口）：停止实例，禁止跨账号发单。"""
-
-    def __init__(
-        self,
-        instance_id: str,
-        bound_account_id: int | None,
-        current_account_id: int | None,
-    ) -> None:
-        self.instance_id = instance_id
-        self.bound_account_id = bound_account_id
-        self.current_account_id = current_account_id
-        super().__init__(
-            f"策略实例 {instance_id} 的绑定账号 {bound_account_id} 已不在线"
-            f"（当前 active={current_account_id}，且无 retained 敞口），已停止实例"
-        )
-
-
-async def resolve_runtime_account(
-    *, instance_id: str, bound_account_id: int | None
-) -> int:
-    """启动时读取实例持久绑定账号（B-016：不再重新解析 owner 当前 active）。
-
-    绑定由 ``start_instance`` 事务写入；supervisor 只读取该绑定。为 NULL
-    说明历史/异常数据，按 fail-closed 抛 ``NoActiveAccountError`` 并停止实例。
-    """
-    if bound_account_id is None:
-        raise NoActiveAccountError(
-            f"策略实例 {instance_id} 缺少启动绑定的交易账号，拒绝启动；"
-            "请先停止后在网页重新启动以绑定当前激活账号"
-        )
-    return int(bound_account_id)
-
-
-async def ensure_runtime_account(
-    *, instance_id: str, runtime_account_id: int | None
-) -> int:
-    """运行期校验绑定账号仍在线（active ∪ retained）；离线抛 AccountBindingChanged。
-
-    W-MA-D：账号切换不再等于“立刻停实例”。旧实例转 DRAINING 后，只要绑定账号
-    仍有持仓/保护单/减仓 PENDING（retained），就继续供减仓/保护使用。
-    运行态判定失败时保守继续（INV-MA-5），不误停正在保护仓位的实例。
-    """
-    if runtime_account_id is None:
-        raise AccountBindingChanged(instance_id, None, None)
-    try:
-        snapshot = await AccountRuntimeRegistry().snapshot(force=True)
-    except Exception as exc:  # noqa: BLE001 - 判定失败不得误停保护中的实例
-        logger.warning("实例 %s 运行态判定失败，保守继续：%s", instance_id, exc)
-        return int(runtime_account_id)
-    if not snapshot.accounts_available:
-        logger.warning("实例 %s 账号清单不可用，保守继续", instance_id)
-        return int(runtime_account_id)
-    account_id = int(runtime_account_id)
-    if not snapshot.is_retained(account_id):
-        raise AccountBindingChanged(instance_id, account_id, None)
-    return account_id
-
-
-def _decimal(value: object) -> Decimal | None:
-    """总线 JSON 数值 → Decimal；空/非法返回 None（调用方按缺失处理）。"""
-    if value in (None, ""):
-        return None
-    try:
-        return Decimal(str(value))
-    except ArithmeticError:
-        return None
-
-
-def _is_close_fill(payload: Mapping[str, object]) -> bool:
-    """trade.fill 是否为平仓（含 SHFE 平今/平昨）；无 offset 视为未知。"""
-    offset = str(payload.get("offset") or "").strip().upper()
-    return offset.startswith("CLOSE")
-
-
-_CONTRACT_SYMBOL_RE = re.compile(r"^[A-Za-z]+")
-
-
-def _symbol_from_contract(contract: object) -> str:
-    """合约代码去数字派生品种（rb2701→rb）；无法识别返回空串。
-
-    统一小写以匹配注册表/ownership key（郑商所合约如 SR601 的 CTP
-    InstrumentID 为大写）。
-    """
-    text = str(contract or "").strip().rsplit(".", 1)[-1]
-    match = _CONTRACT_SYMBOL_RE.match(text)
-    return match.group(0).lower() if match else ""
-
-
-def _int_or_none(value: object) -> int | None:
-    """总线值 → int；缺失/非法返回 None（调用方按缺失 fail-closed）。"""
-    if value in (None, ""):
-        return None
-    try:
-        return int(str(value))
-    except (TypeError, ValueError):
-        return None
-
-
-def _payload_to_bar(payload: dict) -> Bar:
-    # F-82：三态透传。缺字段/非 bool → None（fail-closed 非终态），
-    # 不能默认 True，否则旧发布端的 forming bar 会被当成定稿驱动决策。
-    raw_final = payload.get("final")
-    return Bar(
-        symbol=str(payload["symbol"]),
-        interval_minutes=int(payload["interval_minutes"]),
-        ts=datetime.fromisoformat(str(payload["ts"])),
-        open=Price(Decimal(str(payload["open"]))),
-        high=Price(Decimal(str(payload["high"]))),
-        low=Price(Decimal(str(payload["low"]))),
-        close=Price(Decimal(str(payload["close"]))),
-        volume=Quantity(Decimal(str(payload["volume"]))),
-        open_interest=Quantity(Decimal(str(payload.get("open_interest", 0)))),
-        contract=str(payload.get("contract", "")),
-        final=raw_final if isinstance(raw_final, bool) else None,
-        # tick 兜底的暂定终态：透传后在 runtime 侧忽略，等 TQ final
-        provisional=bool(payload.get("provisional", False)),
-        # day 缺首根的 partial forming：同样只展示、不决策/不写历史
-        partial=bool(payload.get("partial", False)),
-    )
-
-
-def _parse_live_bar(raw: object, allowed: set[str]) -> Bar | None:
-    """源频道 payload → 可用于决策的 final bar；否则 None（静默跳过）。"""
-    if not isinstance(raw, dict):
-        return None
-    try:
-        bar = _payload_to_bar(raw)
-    except (KeyError, ValueError, ArithmeticError, TypeError):
-        return None
-    timeframe = _TF_BY_MINUTES.get(bar.interval_minutes)
-    if timeframe is None or timeframe not in allowed:
-        return None
-    # final/provisional/partial 门禁在 runtime 内统一执行；forming 只更新
-    # 展示缓存，不允许推进水位/执行/信号。
-    if bar.final is not True or bar.provisional or bar.partial:
-        return None
-    return bar
 
 
 class StrategySupervisor(ProcessBase):
@@ -1629,31 +1445,8 @@ class StrategySupervisor(ProcessBase):
             live,
             outbox=LiveOutboxPlan(
                 legs=_build_live_outbox_legs(payloads),
-                reservations=self._ownership_reservations(payloads, handed, live),
+                reservations=_ownership_reservations(payloads, handed, live),
             ),
-        )
-
-    def _ownership_reservations(
-        self,
-        payloads: Sequence[tuple[dict[str, object], str]],
-        handed: tuple[LiveIntent, ...],
-        live: LiveInstance,
-    ) -> tuple[OwnershipReservation, ...]:
-        """本次实际发单 OPEN 的 ownership 预占请求（O4-D 后唯一路径）。"""
-        by_key = {intent_key for _payload, intent_key in payloads}
-        return tuple(
-            OwnershipReservation(
-                intent_key=intent.intent_key,
-                instance_id=live.instance_id,
-                account_id=live.account_id,
-                symbol=str(intent.symbol),
-                contract=str(intent.contract),
-                direction=str(intent.direction).upper(),
-                rule_id=str(intent.rule_id),
-                quantity=Decimal(intent.quantity),
-            )
-            for intent in handed
-            if intent.action == "OPEN" and intent.intent_key in by_key
         )
 
     async def _record_live_intent_skipped(

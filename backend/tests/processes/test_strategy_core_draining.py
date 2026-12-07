@@ -21,11 +21,13 @@ from sqlalchemy import select
 
 from futures_trading.common.errors import ValidationError
 from futures_trading.common.security import hash_password
-from futures_trading.processes import strategy_core
 from futures_trading.trading.application import (
     quota_service,
     strategy_intent_service,
     strategy_service,
+)
+from futures_trading.trading.application import (
+    strategy_live_account_binding as account_binding_module,
 )
 from futures_trading.trading.application.quota_service import ensure_instance_start
 from futures_trading.trading.application.strategy_intent_service import (
@@ -264,12 +266,12 @@ async def test_ensure_runtime_account_keeps_retained_and_stops_offline(
         return state["snapshot"]
 
     monkeypatch.setattr(
-        strategy_core.AccountRuntimeRegistry, "snapshot", fake_snapshot
+        account_binding_module.AccountRuntimeRegistry, "snapshot", fake_snapshot
     )
 
     # 101 已非 active，但 retained（有减仓/保护敞口）→ 继续。
     assert (
-        await strategy_core.ensure_runtime_account(
+        await account_binding_module.ensure_runtime_account(
             instance_id="si-draining", runtime_account_id=101
         )
         == 101
@@ -277,15 +279,15 @@ async def test_ensure_runtime_account_keeps_retained_and_stops_offline(
 
     # 101 不再 retained → 停止。
     state["snapshot"] = _Snapshot({202})
-    with pytest.raises(strategy_core.AccountBindingChanged, match="已不在线"):
-        await strategy_core.ensure_runtime_account(
+    with pytest.raises(account_binding_module.AccountBindingChanged, match="已不在线"):
+        await account_binding_module.ensure_runtime_account(
             instance_id="si-draining", runtime_account_id=101
         )
 
     # 判定不可用 → 保守继续（不误停保护中的实例）。
     state["snapshot"] = _Snapshot(set(), available=False)
     assert (
-        await strategy_core.ensure_runtime_account(
+        await account_binding_module.ensure_runtime_account(
             instance_id="si-draining", runtime_account_id=101
         )
         == 101
@@ -293,7 +295,7 @@ async def test_ensure_runtime_account_keeps_retained_and_stops_offline(
 
 
 async def test_ensure_runtime_account_missing_binding_fails_closed() -> None:
-    with pytest.raises(strategy_core.AccountBindingChanged):
-        await strategy_core.ensure_runtime_account(
+    with pytest.raises(account_binding_module.AccountBindingChanged):
+        await account_binding_module.ensure_runtime_account(
             instance_id="si-legacy", runtime_account_id=None
         )

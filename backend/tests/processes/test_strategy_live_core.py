@@ -23,6 +23,9 @@ from futures_trading.strategy_sdk import SdkPrivateAccessError
 from futures_trading.trading.application import strategy_live_runtime
 from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.application.strategy_live_gate import LiveGateResult
+from futures_trading.trading.application.strategy_live_outbox_plan import (
+    LiveOutboxPlan,
+)
 from futures_trading.trading.application.strategy_live_runtime import (
     LateFill,
     LiveIntent,
@@ -344,13 +347,13 @@ async def test_live_bar_loop_persists_before_publish(
     )
     supervisor = strategy_core.StrategySupervisor()
     calls: list[str] = []
-    outbox_plans: list[strategy_core.LiveOutboxPlan | None] = []
+    outbox_plans: list[LiveOutboxPlan | None] = []
 
     async def fake_flush(
         _runtime: object,
         _live_instance: LiveInstance,
         *,
-        outbox: strategy_core.LiveOutboxPlan | None = None,
+        outbox: LiveOutboxPlan | None = None,
     ) -> None:
         calls.append("flush")
         outbox_plans.append(outbox)
@@ -549,11 +552,11 @@ async def test_shfe_close_snapshot_missing_fails_closed_without_order(
     async def fake_snapshot(_account_id: int | None) -> BrokerPositionSnapshot:
         return BrokerPositionSnapshot([], "missing", detail="no snapshot")
 
-    plans: list[strategy_core.LiveOutboxPlan | None] = []
+    plans: list[LiveOutboxPlan | None] = []
 
     async def spy_flush(
         *_args: object,
-        outbox: strategy_core.LiveOutboxPlan | None = None,
+        outbox: LiveOutboxPlan | None = None,
         **_kwargs: object,
     ) -> None:
         plans.append(outbox)
@@ -580,11 +583,11 @@ async def test_skipped_intent_is_cancelled_without_order_or_attach(
     from dataclasses import replace
 
     audited: list[tuple[str, str, dict[str, object]]] = []
-    plans: list[strategy_core.LiveOutboxPlan | None] = []
+    plans: list[LiveOutboxPlan | None] = []
 
     async def fake_flush(
         *_args: object,
-        outbox: strategy_core.LiveOutboxPlan | None = None,
+        outbox: LiveOutboxPlan | None = None,
         **_kwargs: object,
     ) -> None:
         plans.append(outbox)
@@ -1580,13 +1583,13 @@ async def test_code_sandbox_parent_enqueues_trade_order_after_flush(
         capital_slice=Decimal("1000000"),
     )
     supervisor = strategy_core.StrategySupervisor()
-    flushed_plans: list[strategy_core.LiveOutboxPlan | None] = []
+    flushed_plans: list[LiveOutboxPlan | None] = []
 
     async def fake_flush(
         _runtime: object,
         _live_instance: LiveInstance,
         *,
-        outbox: strategy_core.LiveOutboxPlan | None = None,
+        outbox: LiveOutboxPlan | None = None,
     ) -> None:
         flushed_plans.append(outbox)
 
@@ -2050,7 +2053,7 @@ async def _r235_consume(
         raw_runtime: object,
         _live: LiveInstance,
         *,
-        outbox: strategy_core.LiveOutboxPlan | None = None,
+        outbox: LiveOutboxPlan | None = None,
     ) -> set[str]:
         drained = raw_runtime.drain_intents()  # type: ignore[attr-defined]
         persisted.extend(

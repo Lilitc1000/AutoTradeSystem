@@ -16,6 +16,10 @@ from sqlalchemy import select
 
 from futures_trading.processes import strategy_core
 from futures_trading.trading.application import strategy_service
+from futures_trading.trading.application.strategy_live_account_binding import (
+    NoActiveAccountError,
+    resolve_runtime_account,
+)
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.models import WebUser
 
@@ -56,14 +60,14 @@ def _patch_side_effects(
 
 class TestResolveRuntimeAccount:
     async def test_uses_persisted_binding(self) -> None:
-        account_id = await strategy_core.resolve_runtime_account(
+        account_id = await resolve_runtime_account(
             instance_id="si-sim", bound_account_id=7
         )
         assert account_id == 7
 
     async def test_missing_binding_refuses(self) -> None:
-        with pytest.raises(strategy_core.NoActiveAccountError, match="缺少启动绑定"):
-            await strategy_core.resolve_runtime_account(
+        with pytest.raises(NoActiveAccountError, match="缺少启动绑定"):
+            await resolve_runtime_account(
                 instance_id="si-live", bound_account_id=None
             )
 
