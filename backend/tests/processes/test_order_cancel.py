@@ -21,20 +21,28 @@ from sqlalchemy import select
 
 from futures_trading.processes import trade_gateway as tg_module
 from futures_trading.processes.api_dashboard import app
-from futures_trading.processes.trade_gateway import (
-    CANCEL_CHANNEL,
-    STATUS_CHANNEL,
-    _AccountRouter,
-    _consume_cancels,
-)
+from futures_trading.processes.trade_gateway import _AccountRouter
 from futures_trading.trading.application import account_service as account_service_module
 from futures_trading.trading.application import order_projection as order_projection_module
+from futures_trading.trading.application import (
+    outbox_cancel_execution,
+    outbox_consumer_support,
+    outbox_order_execution,
+)
+from futures_trading.trading.application import (
+    outbox_consume_status as outbox_consume_status_module,
+)
 from futures_trading.trading.application import reconciliation_service as reconciliation_service_module
 from futures_trading.trading.application import strategy_service as strategy_service_module
 from futures_trading.trading.application.broker_sync import (
     apply_cancelled_orders_from_snapshot,
 )
+from futures_trading.trading.application.order_outbox_consumer import consume_cancels
 from futures_trading.trading.application.order_projection import persist_order_record
+from futures_trading.trading.application.outbox_consumer_support import (
+    CANCEL_CHANNEL,
+    STATUS_CHANNEL,
+)
 from futures_trading.trading.application.reconciliation import (
     broker_order,
     reconcile,
@@ -46,6 +54,18 @@ from futures_trading.trading.router import orders as orders_module
 from futures_trading.trading.router import trading_shared
 
 pytestmark = pytest.mark.asyncio
+
+
+def _patch_gateway_db(monkeypatch: pytest.MonkeyPatch, db: Database) -> None:
+    """outbox 消费已下沉 application：同步 patch 各实际模块的 database。"""
+    monkeypatch.setattr(tg_module, "database", db)
+    for module in (
+        outbox_order_execution,
+        outbox_cancel_execution,
+        outbox_consume_status_module,
+        outbox_consumer_support,
+    ):
+        monkeypatch.setattr(module, "database", db)
 
 
 # ------------------------------------------------------------------ helpers
@@ -448,7 +468,7 @@ async def test_cancel_admin_defaults_to_order_account(
 async def test_account_router_cancel_routes_to_account(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(tg_module, "database", db)
+    _patch_gateway_db(monkeypatch, db)
     account_id = await _seed_account(db, owner_id=None, name="gateway-route")
     await _seed_order(db, account_id=account_id, order_id="o-route")
     session = _FakeCancelSession(account_id)
@@ -468,7 +488,7 @@ async def test_account_router_cancel_routes_to_account(
 async def test_account_router_cancel_refreshes_order_refs_before_cancel(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(tg_module, "database", db)
+    _patch_gateway_db(monkeypatch, db)
     account_id = await _seed_account(db, owner_id=None, name="gateway-refresh")
     await _seed_order(db, account_id=account_id, order_id="o-refresh")
     session = _FakeCancelSession(account_id)
@@ -485,7 +505,7 @@ async def test_account_router_cancel_allows_unreconciled_after_resync(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """F-09=B：对账未通过但 resync 完成时，撤单（降风险）仍放行。"""
-    monkeypatch.setattr(tg_module, "database", db)
+    _patch_gateway_db(monkeypatch, db)
     account_id = await _seed_account(db, owner_id=None, name="gateway-reduce-only")
     await _seed_order(db, account_id=account_id, order_id="o-reduce-only")
     session = _FakeCancelSession(account_id, reconciled=False)
@@ -513,7 +533,7 @@ async def test_account_router_cancel_fail_closed_states(
     message: str,
     label: str,
 ) -> None:
-    monkeypatch.setattr(tg_module, "database", db)
+    _patch_gateway_db(monkeypatch, db)
     account_id = await _seed_account(db, owner_id=None, name=f"gateway-{label}")
     await _seed_order(db, account_id=account_id, order_id="o-blocked")
     session = _FakeCancelSession(account_id, **kwargs)
@@ -529,7 +549,7 @@ async def test_account_router_cancel_fail_closed_states(
 async def test_account_router_cancel_missing_session_is_fail_closed(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(tg_module, "database", db)
+    _patch_gateway_db(monkeypatch, db)
     account_id = await _seed_account(db, owner_id=None, name="gateway-no-session")
     await _seed_order(db, account_id=account_id, order_id="o-no-session")
     router = _router({})
@@ -543,7 +563,7 @@ async def test_account_router_cancel_missing_session_is_fail_closed(
 async def test_account_router_cancel_unknown_order_is_fail_closed(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(tg_module, "database", db)
+    _patch_gateway_db(monkeypatch, db)
     account_id = await _seed_account(db, owner_id=None, name="gateway-unknown")
     session = _FakeCancelSession(account_id)
     router = _router({account_id: session})
@@ -558,7 +578,7 @@ async def test_account_router_cancel_unknown_order_is_fail_closed(
 async def test_account_router_cancel_terminal_order_is_explicit(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(tg_module, "database", db)
+    _patch_gateway_db(monkeypatch, db)
     account_id = await _seed_account(db, owner_id=None, name="gateway-terminal")
     await _seed_order(
         db, account_id=account_id, order_id="o-terminal", status="CANCELLED"
@@ -577,7 +597,7 @@ async def test_account_router_cancel_missing_order_ref_fails_closed(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """三件套缺失必须 fail-closed（不得用 order_id 尾号兜底）。"""
-    monkeypatch.setattr(tg_module, "database", db)
+    _patch_gateway_db(monkeypatch, db)
     account_id = await _seed_account(db, owner_id=None, name="gateway-no-ref")
     await _seed_order(
         db, account_id=account_id, order_id="o-no-ref", order_ref=None
@@ -598,7 +618,7 @@ async def test_consume_cancel_discards_legacy_message_without_outbox(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """O4-D：无 outbox_id 的旧消息（含坏 payload）一律丢弃，不碰 CTP。"""
-    monkeypatch.setattr(tg_module, "database", db)
+    _patch_gateway_db(monkeypatch, db)
     account_id = await _seed_account(db, owner_id=None, name="gateway-other")
     await _seed_order(db, account_id=account_id, order_id="o-other")
     session = _FakeCancelSession(account_id)
@@ -612,7 +632,7 @@ async def test_consume_cancel_discards_legacy_message_without_outbox(
         ]
     )
 
-    await _consume_cancels(router, bus, tg_module.logger)
+    await consume_cancels(router, bus, tg_module.logger)
 
     assert session.executor.cancelled == []
     assert await _status_payloads(bus) == []
@@ -620,7 +640,7 @@ async def test_consume_cancel_discards_legacy_message_without_outbox(
 
 async def test_consume_cancel_dry_run_never_touches_ctp() -> None:
     bus = _FakeConsumeBus([(CANCEL_CHANNEL, _cancel_payload())])
-    await _consume_cancels(None, bus, tg_module.logger, dry_run=True)
+    await consume_cancels(None, bus, tg_module.logger, dry_run=True)
     assert bus.published == []
 
 
@@ -631,7 +651,7 @@ async def test_cancel_end_to_end_projects_cancelled_and_reconciles_clean(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """撤单请求 → OnRtnOrder 撤单终态投影 → 本地 CANCELLED → 对账无差异。"""
-    monkeypatch.setattr(tg_module, "database", db)
+    _patch_gateway_db(monkeypatch, db)
     monkeypatch.setattr(order_projection_module, "database", db)
     account_id = await _seed_account(db, owner_id=None, name="gateway-e2e")
     await _seed_order(

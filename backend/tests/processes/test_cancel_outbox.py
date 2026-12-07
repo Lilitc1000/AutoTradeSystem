@@ -24,7 +24,20 @@ from sqlalchemy import select, update
 from futures_trading.processes import trade_gateway as tg
 from futures_trading.trading.application import account_service as account_service_module
 from futures_trading.trading.application import order_outbox as outbox
+from futures_trading.trading.application import (
+    outbox_cancel_execution,
+    outbox_consumer_support,
+    outbox_order_execution,
+)
+from futures_trading.trading.application import (
+    outbox_consume_status as outbox_consume_status_module,
+)
 from futures_trading.trading.application import strategy_service as strategy_service_module
+from futures_trading.trading.application.order_outbox_consumer import consume_cancels
+from futures_trading.trading.application.outbox_consumer_support import (
+    CANCEL_CHANNEL,
+    STATUS_CHANNEL,
+)
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     AuditLog,
@@ -99,6 +112,13 @@ async def cancel_outbox_env(
     monkeypatch.setattr(strategy_service_module, "database", db)
     monkeypatch.setattr(outbox, "database", db)
     monkeypatch.setattr(tg, "database", db)
+    for module in (
+        outbox_consume_status_module,
+        outbox_order_execution,
+        outbox_cancel_execution,
+        outbox_consumer_support,
+    ):
+        monkeypatch.setattr(module, "database", db)
     async with db.session() as session:
         user = WebUser(username="cancel-outbox-user", password_hash="x", role="user")
         session.add(user)
@@ -284,16 +304,16 @@ async def test_gateway_cancel_outbox_acked_on_router_return(
     db, _user, account_id = cancel_outbox_env
     row = await _enqueue_cancel_row(db, account_id)
     router = _FakeCancelRouter()
-    bus = _FakeConsumeBus([(tg.CANCEL_CHANNEL, _message(row))])
+    bus = _FakeConsumeBus([(CANCEL_CHANNEL, _message(row))])
 
-    await tg._consume_cancels(router, bus, tg.logger)
+    await consume_cancels(router, bus, tg.logger)
 
     assert router.calls == [("o-cancel-api", account_id, "alice", "unit")]
     stored = await _load_row(db, row.outbox_id)
     assert stored.status == outbox.STATUS_ACKED
     assert stored.result_code == "CANCEL_REQUESTED"
     statuses = [
-        payload for channel, payload in bus.published if channel == tg.STATUS_CHANNEL
+        payload for channel, payload in bus.published if channel == STATUS_CHANNEL
     ]
     assert statuses[0]["outbox_id"] == row.outbox_id
     assert statuses[0]["status"] == "CANCEL_REQUESTED"
@@ -314,9 +334,9 @@ async def test_gateway_cancel_outbox_already_terminal_from_router(
             "account_id": account_id,
         }
     )
-    bus = _FakeConsumeBus([(tg.CANCEL_CHANNEL, _message(row))])
+    bus = _FakeConsumeBus([(CANCEL_CHANNEL, _message(row))])
 
-    await tg._consume_cancels(router, bus, tg.logger)
+    await consume_cancels(router, bus, tg.logger)
 
     stored = await _load_row(db, row.outbox_id)
     assert stored.status == outbox.STATUS_ACKED
@@ -333,16 +353,16 @@ async def test_gateway_cancel_outbox_target_terminal_skips_router(
             update(Order).where(Order.order_id == "o-cancel-api").values(status="FILLED")
         )
     router = _FakeCancelRouter()
-    bus = _FakeConsumeBus([(tg.CANCEL_CHANNEL, _message(row))])
+    bus = _FakeConsumeBus([(CANCEL_CHANNEL, _message(row))])
 
-    await tg._consume_cancels(router, bus, tg.logger)
+    await consume_cancels(router, bus, tg.logger)
 
     assert router.calls == []
     stored = await _load_row(db, row.outbox_id)
     assert stored.status == outbox.STATUS_ACKED
     assert stored.result_code == "ALREADY_TERMINAL"
     statuses = [
-        payload for channel, payload in bus.published if channel == tg.STATUS_CHANNEL
+        payload for channel, payload in bus.published if channel == STATUS_CHANNEL
     ]
     assert statuses[0]["outbox_status"] == "ACKED"
     assert statuses[0]["status"] == "FILLED"
@@ -360,16 +380,16 @@ async def test_gateway_cancel_outbox_triple_missing_rejected(
             .values(order_ref=None)
         )
     router = _FakeCancelRouter()
-    bus = _FakeConsumeBus([(tg.CANCEL_CHANNEL, _message(row))])
+    bus = _FakeConsumeBus([(CANCEL_CHANNEL, _message(row))])
 
-    await tg._consume_cancels(router, bus, tg.logger)
+    await consume_cancels(router, bus, tg.logger)
 
     assert router.calls == []
     stored = await _load_row(db, row.outbox_id)
     assert stored.status == outbox.STATUS_REJECTED
     assert stored.result_code == "CANCEL_TRIPLE_MISSING"
     statuses = [
-        payload for channel, payload in bus.published if channel == tg.STATUS_CHANNEL
+        payload for channel, payload in bus.published if channel == STATUS_CHANNEL
     ]
     assert statuses[0]["outbox_status"] == "REJECTED"
     assert statuses[0]["status"] == "REJECTED"
@@ -387,9 +407,9 @@ async def test_gateway_cancel_outbox_target_missing_rejected(
             )
         )
     router = _FakeCancelRouter()
-    bus = _FakeConsumeBus([(tg.CANCEL_CHANNEL, _message(row))])
+    bus = _FakeConsumeBus([(CANCEL_CHANNEL, _message(row))])
 
-    await tg._consume_cancels(router, bus, tg.logger)
+    await consume_cancels(router, bus, tg.logger)
 
     assert router.calls == []
     stored = await _load_row(db, row.outbox_id)
@@ -409,9 +429,9 @@ async def test_gateway_cancel_outbox_expired_rejected(
             .values(expires_at=datetime.now(UTC) - timedelta(seconds=1))
         )
     router = _FakeCancelRouter()
-    bus = _FakeConsumeBus([(tg.CANCEL_CHANNEL, _message(row))])
+    bus = _FakeConsumeBus([(CANCEL_CHANNEL, _message(row))])
 
-    await tg._consume_cancels(router, bus, tg.logger)
+    await consume_cancels(router, bus, tg.logger)
 
     assert router.calls == []
     stored = await _load_row(db, row.outbox_id)
@@ -426,9 +446,9 @@ async def test_gateway_cancel_outbox_account_mismatch_rejected(
     row = await _enqueue_cancel_row(db, account_id)
     message = {**_message(row), "account_id": account_id + 100}
     router = _FakeCancelRouter()
-    bus = _FakeConsumeBus([(tg.CANCEL_CHANNEL, message)])
+    bus = _FakeConsumeBus([(CANCEL_CHANNEL, message)])
 
-    await tg._consume_cancels(router, bus, tg.logger)
+    await consume_cancels(router, bus, tg.logger)
 
     assert router.calls == []
     stored = await _load_row(db, row.outbox_id)
@@ -448,16 +468,16 @@ async def test_gateway_cancel_outbox_router_error_stays_active(
             .values(status=outbox.STATUS_PUBLISHED)
         )
     router = _FakeCancelRouter(error=RuntimeError("会话未就绪"))
-    bus = _FakeConsumeBus([(tg.CANCEL_CHANNEL, _message(row))])
+    bus = _FakeConsumeBus([(CANCEL_CHANNEL, _message(row))])
 
-    await tg._consume_cancels(router, bus, tg.logger)
+    await consume_cancels(router, bus, tg.logger)
 
     stored = await _load_row(db, row.outbox_id)
     # 暂态：不写终态，保持 PUBLISHED 等 dispatcher 重发。
     assert stored.status == outbox.STATUS_PUBLISHED
     assert stored.result_code is None
     statuses = [
-        payload for channel, payload in bus.published if channel == tg.STATUS_CHANNEL
+        payload for channel, payload in bus.published if channel == STATUS_CHANNEL
     ]
     assert statuses == []
 
@@ -469,15 +489,15 @@ async def test_gateway_cancel_outbox_terminal_row_only_replays(
     row = await _enqueue_cancel_row(db, account_id)
     assert await outbox.mark_ack(row.outbox_id, result_code="CANCEL_REQUESTED")
     router = _FakeCancelRouter()
-    bus = _FakeConsumeBus([(tg.CANCEL_CHANNEL, _message(row))])
+    bus = _FakeConsumeBus([(CANCEL_CHANNEL, _message(row))])
 
-    await tg._consume_cancels(router, bus, tg.logger)
+    await consume_cancels(router, bus, tg.logger)
 
     assert router.calls == []
     stored = await _load_row(db, row.outbox_id)
     assert stored.status == outbox.STATUS_ACKED
     statuses = [
-        payload for channel, payload in bus.published if channel == tg.STATUS_CHANNEL
+        payload for channel, payload in bus.published if channel == STATUS_CHANNEL
     ]
     assert statuses[0]["replay"] is True
     # 字段分离：outbox_status 是行状态（ACKED），status 是业务回执，
@@ -500,13 +520,13 @@ async def test_gateway_cancel_outbox_terminal_replay_falls_back_to_replayed(
             .values(status=outbox.STATUS_ACKED, result_code=None)
         )
     router = _FakeCancelRouter()
-    bus = _FakeConsumeBus([(tg.CANCEL_CHANNEL, _message(row))])
+    bus = _FakeConsumeBus([(CANCEL_CHANNEL, _message(row))])
 
-    await tg._consume_cancels(router, bus, tg.logger)
+    await consume_cancels(router, bus, tg.logger)
 
     assert router.calls == []
     statuses = [
-        payload for channel, payload in bus.published if channel == tg.STATUS_CHANNEL
+        payload for channel, payload in bus.published if channel == STATUS_CHANNEL
     ]
     assert statuses[0]["replay"] is True
     assert statuses[0]["outbox_status"] == "ACKED"
@@ -546,10 +566,10 @@ async def test_gateway_cancel_message_rejects_non_cancel_outbox_row(
         "account_id": account_id,
     }
     router = _FakeCancelRouter()
-    bus = _FakeConsumeBus([(tg.CANCEL_CHANNEL, message)])
+    bus = _FakeConsumeBus([(CANCEL_CHANNEL, message)])
 
     with caplog.at_level(logging.ERROR):
-        await tg._consume_cancels(router, bus, tg.logger)
+        await consume_cancels(router, bus, tg.logger)
 
     assert "command_type 非 CANCEL" in caplog.text
     assert router.calls == []
@@ -557,5 +577,5 @@ async def test_gateway_cancel_message_rejects_non_cancel_outbox_row(
     assert stored.status == outbox.STATUS_PENDING
     assert stored.result_code is None
     assert [
-        payload for channel, payload in bus.published if channel == tg.STATUS_CHANNEL
+        payload for channel, payload in bus.published if channel == STATUS_CHANNEL
     ] == []

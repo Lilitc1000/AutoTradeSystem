@@ -27,9 +27,16 @@ from futures_trading.processes import trade_gateway as tg
 from futures_trading.trading.application import order_outbox as outbox
 from futures_trading.trading.application import order_projection as order_projection_module
 from futures_trading.trading.application import (
+    outbox_cancel_execution,
+    outbox_consumer_support,
+    outbox_order_execution,
+)
+from futures_trading.trading.application import (
     outbox_consume_status as outbox_consume_status_module,
 )
 from futures_trading.trading.application.dtos import OrderCommand
+from futures_trading.trading.application.order_outbox_consumer import consume_orders
+from futures_trading.trading.application.outbox_consumer_support import STATUS_CHANNEL
 from futures_trading.trading.domain.model.order import Direction, Offset, PriceType
 from futures_trading.trading.infrastructure.messaging.bus_order_port import (
     command_to_payload,
@@ -94,7 +101,13 @@ async def outbox_gateway_db(
     monkeypatch.setattr(tg, "database", db)
     monkeypatch.setattr(order_projection_module, "database", db)
     monkeypatch.setattr(outbox, "database", db)
-    monkeypatch.setattr(outbox_consume_status_module, "database", db)
+    for module in (
+        outbox_consume_status_module,
+        outbox_order_execution,
+        outbox_cancel_execution,
+        outbox_consumer_support,
+    ):
+        monkeypatch.setattr(module, "database", db)
     async with db.session() as session:
         account = TradeAccount(
             name=f"outbox-gw-{uuid.uuid4().hex[:8]}",
@@ -201,7 +214,7 @@ async def test_message_without_outbox_id_is_dropped(
     bus = FakeBus([("trade.order", payload)])
     executor = FakeExecutor()
 
-    await tg._consume_orders(
+    await consume_orders(
         executor,
         bus,
         _logger(),
@@ -228,7 +241,7 @@ async def test_outbox_message_executes_once_and_acks(
     bus = FakeBus([("trade.order", dict(row.payload))])
     executor = FakeExecutor()
 
-    await tg._consume_orders(
+    await consume_orders(
         executor,
         bus,
         _logger(),
@@ -264,7 +277,7 @@ async def test_terminal_outbox_message_only_replays_status(
     bus = FakeBus([("trade.order", dict(row.payload))])
     executor = FakeExecutor()
 
-    await tg._consume_orders(executor, bus, _logger(), reserve=tg._reserve_order)
+    await consume_orders(executor, bus, _logger(), reserve=tg._reserve_order)
 
     assert executor.calls == []
     statuses = [item for channel, item in bus.published if channel == "trade.order.status"]
@@ -285,7 +298,7 @@ async def test_outbox_account_mismatch_rejects_without_execution(
     bus = FakeBus([("trade.order", tampered)])
     executor = FakeExecutor()
 
-    await tg._consume_orders(
+    await consume_orders(
         executor,
         bus,
         _logger(),
@@ -308,7 +321,7 @@ async def test_expired_outbox_message_rejects_without_execution(
     bus = FakeBus([("trade.order", dict(row.payload))])
     executor = FakeExecutor()
 
-    await tg._consume_orders(
+    await consume_orders(
         executor,
         bus,
         _logger(),
@@ -338,7 +351,7 @@ async def test_business_quote_rejection_writes_terminal_reject(
             {"reason": "missing", "account_id": account_id},
         )
 
-    await tg._consume_orders(
+    await consume_orders(
         executor,
         bus,
         _logger(),
@@ -366,7 +379,7 @@ async def test_exit_not_ready_keeps_published_without_terminal_state(
     def ready_check(_command: OrderCommand) -> None:
         raise RuntimeError("交易账号未连接")
 
-    await tg._consume_orders(
+    await consume_orders(
         executor,
         bus,
         _logger(),
@@ -411,7 +424,7 @@ async def test_duplicate_delivery_with_submitted_order_acks_without_resubmit(
     bus = FakeBus([("trade.order", dict(row.payload))])
     executor = FakeExecutor()
 
-    await tg._consume_orders(
+    await consume_orders(
         executor,
         bus,
         _logger(),
@@ -455,7 +468,7 @@ async def test_reservation_orphan_goes_dead_without_takeover(
     bus = FakeBus([("trade.order", dict(row.payload))])
     executor = FakeExecutor()
 
-    await tg._consume_orders(
+    await consume_orders(
         executor,
         bus,
         _logger(),
@@ -478,7 +491,7 @@ async def test_execution_error_before_submit_rejects_outbox(
     bus = FakeBus([("trade.order", dict(row.payload))])
     executor = FakeExecutor(raise_error=True)
 
-    await tg._consume_orders(
+    await consume_orders(
         executor,
         bus,
         _logger(),
@@ -504,7 +517,7 @@ async def test_execution_error_after_submit_acks_outbox(
     bus = FakeBus([("trade.order", dict(row.payload))])
     executor = FakeExecutor(raise_error=True, submitted=True)
 
-    await tg._consume_orders(
+    await consume_orders(
         executor,
         bus,
         _logger(),
@@ -530,9 +543,9 @@ async def test_ack_write_failure_keeps_published_and_does_not_rollback(
     async def _fail_ack(*_args: Any, **_kwargs: Any) -> bool:
         raise RuntimeError("ack write failed")
 
-    monkeypatch.setattr(tg, "mark_outbox_ack", _fail_ack)
+    monkeypatch.setattr(outbox_order_execution, "mark_outbox_ack", _fail_ack)
 
-    await tg._consume_orders(
+    await consume_orders(
         executor,
         bus,
         _logger(),
@@ -559,7 +572,7 @@ async def test_missing_outbox_row_is_dropped_without_execution(
     bus = FakeBus([("trade.order", payload)])
     executor = FakeExecutor()
 
-    await tg._consume_orders(
+    await consume_orders(
         executor,
         bus,
         _logger(),
@@ -631,7 +644,7 @@ async def test_permission_deny_with_publish_failure_keeps_consuming(
             )
         return None
 
-    await tg._consume_orders(
+    await consume_orders(
         executor,
         bus,
         _logger(),
@@ -666,7 +679,7 @@ async def test_execute_outlasting_ack_timeout_is_not_requeued_or_dead(
     executor = BlockingExecutor(started, release)
     bus = FakeBus([("trade.order", dict(row.payload))])
     task = asyncio.create_task(
-        tg._consume_orders(
+        consume_orders(
             executor,
             bus,
             _logger(),
@@ -727,7 +740,7 @@ async def test_duplicate_without_reservation_marker_stays_published(
     async def _always_duplicate(_command: OrderCommand) -> bool:
         return False
 
-    await tg._consume_orders(
+    await consume_orders(
         executor,
         bus,
         _logger(),
@@ -794,7 +807,7 @@ async def test_strategy_outbox_inactive_intent_rejects_without_execution(
     bus = FakeBus([("trade.order", dict(row.payload))])
     executor = FakeExecutor()
 
-    await tg._consume_orders(
+    await consume_orders(
         executor,
         bus,
         _logger(),
@@ -810,7 +823,7 @@ async def test_strategy_outbox_inactive_intent_rejects_without_execution(
     statuses = [
         item
         for channel, item in bus.published
-        if channel == tg.STATUS_CHANNEL
+        if channel == STATUS_CHANNEL
     ]
     assert len(statuses) == 1
     assert statuses[0]["result_code"] == "INTENT_NOT_ACTIVE"
@@ -854,7 +867,7 @@ async def test_strategy_outbox_missing_intent_rejects_without_execution(
     bus = FakeBus([("trade.order", dict(row.payload))])
     executor = FakeExecutor()
 
-    await tg._consume_orders(
+    await consume_orders(
         executor,
         bus,
         _logger(),
@@ -883,7 +896,7 @@ async def test_strategy_outbox_intent_query_failure_keeps_published(
     executor = FakeExecutor()
     monkeypatch.setattr(outbox_consume_status_module, "database", _BrokenDatabase())
 
-    await tg._consume_orders(
+    await consume_orders(
         executor,
         bus,
         _logger(),
@@ -911,7 +924,7 @@ async def test_strategy_outbox_active_intent_executes_once(
     bus = FakeBus([("trade.order", dict(row.payload))])
     executor = FakeExecutor()
 
-    await tg._consume_orders(
+    await consume_orders(
         executor,
         bus,
         _logger(),
@@ -940,7 +953,7 @@ async def test_strategy_outbox_intent_instance_mismatch_rejects(
     bus = FakeBus([("trade.order", dict(row.payload))])
     executor = FakeExecutor()
 
-    await tg._consume_orders(
+    await consume_orders(
         executor,
         bus,
         _logger(),
