@@ -6,7 +6,6 @@ M4-B 范围：策略代码托管、不可变版本、参数 schema、单实例�
 
 from __future__ import annotations
 
-import copy
 import logging
 import uuid
 from dataclasses import dataclass
@@ -20,17 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ...common.beijing_time import to_cst
 from ...common.errors import ValidationError
 from ...common.settings import settings
-from ...strategy_sdk import (
-    SdkPrivateAccessError,
-    code_hash,
-    strategy_class_names,
-    validate_strategy_code,
-)
-from ..domain.strategy_contract import (
-    EXECUTION_TIMEFRAMES,
-    SUPPORTED_TIMEFRAMES,
-    timeframe_minutes,
-)
+from ...strategy_sdk import code_hash, validate_strategy_code
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import (
     AuditLog,
@@ -52,7 +41,6 @@ from . import default_strategies
 from .account_environment import effective_environment, environment_warning
 from .margin_risk import (
     RiskConfigError,
-    describe_risk,
     freeze_risk_limits,
     parse_risk_config,
 )
@@ -64,22 +52,47 @@ from .quota_service import (
     ensure_version_create,
     lock_user_quota,
 )
+from .strategy_contract_prepare import (
+    PreparedContract,
+    normalize_strategy_mode,
+    parse_subscriptions,
+    plan_subscriptions,
+    prepare_contract,
+    prepare_template_contract,
+    require_str,
+    subscription_set,
+)
+from .strategy_contract_schema import (
+    RISK_PARAMS_SCHEMA,
+    StrategyContractError,
+    reserve_risk_schema,
+    validate_schema_labels,
+)
 from .strategy_dry_run_gate import (
     StrategyDryRunError,
     ensure_instance_dry_run,
     ensure_prepared_dry_run,
 )
+from .strategy_dto import (
+    fmt_decimal,
+    instance_brief,
+    instance_dict,
+    runtime_config_from_version,
+    strategy_brief,
+    strategy_dict,
+    strategy_version_run_mode,
+)
 from .strategy_intent_service import (
     CANCEL_INSTANCE_STOPPED,
     cancel_intents_for_instance_in_session,
 )
-from .strategy_ir_validate import validate_ir_payload, validate_plan_payload
 from .strategy_live_gate import (
     CODE_ACCOUNT_ENV_UNKNOWN,
     CODE_CAPABILITY_UNAVAILABLE,
     evaluate_live_account_gate,
 )
 from .strategy_runtime_state import delete_runtime_state, read_runtime_state
+from .strategy_state_dto import instance_universe
 
 ACTIVE_STATUSES = ("STARTING", "RECOVERING", "RUNNING")
 # W-MA-A/B：账号切换后旧实例转 DRAINING（不再产生新 OPEN，但继续消费已落库
@@ -105,523 +118,6 @@ STATE_EVENT_SCHEMA_VERSION = 1
 STATE_EVENT_SEVERITIES = ("INFO", "WARNING", "ERROR", "P0")
 STATE_EVENT_LIMIT_MAX = 1000
 
-# R-10：``params.risk`` 由后端保留（§8.2.2）。策略代码/前端 schema 不得定义该键；
-# 保存时覆盖并审计，避免用户 schema 与风控校验口径漂移。
-RISK_PARAMS_SCHEMA: dict[str, Any] = {
-    "risk": {
-        "type": "object",
-        "title": "保证金风控（系统保留）",
-        "description": "由后端校验并随实例启动冻结；键缺失用默认，null 关闭该上限。",
-        "properties": {
-            "max_symbol_margin_pct": {
-                "type": "string",
-                "title": "单品种保证金占比上限",
-                "default": "0.30",
-            },
-            "max_total_margin_pct": {
-                "type": "string",
-                "title": "策略总保证金占比上限",
-                "default": "0.90",
-            },
-        },
-    }
-}
-
-
-class StrategyContractError(ValidationError):
-    """策略/版本/实例契约错误（C10–C15）：路由映射为统一 ``{code,message,context}``。"""
-
-    def __init__(
-        self, status_code: int, code: str, message: str, **context: object
-    ) -> None:
-        super().__init__(message)
-        self.status_code = status_code
-        self.code = code
-        self.message = message
-        self.context = dict(context)
-
-
-def _reserve_risk_schema(
-    params_schema: dict[str, Any] | None,
-) -> tuple[dict[str, Any], bool]:
-    """覆盖 ``params_schema.risk`` 为只读保留 schema；返回 (schema, 是否覆盖用户定义)。"""
-    schema = dict(params_schema or {})
-    existing = schema.get("risk")
-    overridden = "risk" in schema and existing != RISK_PARAMS_SCHEMA["risk"]
-    schema["risk"] = copy.deepcopy(RISK_PARAMS_SCHEMA["risk"])
-    return schema, overridden
-
-
-def _validate_schema_labels(params_schema: dict[str, Any]) -> None:
-    """B7 / R-24 C03：新建策略的每个 schema 字段必须有非空 label 或 title。
-
-    ``risk`` 是系统保留键，前端不渲染、也不要求用户填写显示名。
-    """
-    missing = [
-        str(key)
-        for key, field in params_schema.items()
-        if key != "risk"
-        and (
-            not isinstance(field, dict)
-            or not str(field.get("label") or field.get("title") or "").strip()
-        )
-    ]
-    if missing:
-        raise StrategyContractError(
-            422,
-            "PARAM_SCHEMA_LABEL_REQUIRED",
-            "参数定义缺少显示名称（label/title）",
-            fields=missing,
-        )
-
-
-def _param_type(field: dict[str, Any]) -> str:
-    """归一化 schema 字段类型（与前端 ``normalizeParamType`` 保持一致）。"""
-    raw = str(field.get("type") or "").strip().lower()
-    if raw in {"int", "integer", "long"}:
-        return "int"
-    if raw in {"float", "number", "double", "decimal"}:
-        return "float"
-    if raw in {"bool", "boolean"}:
-        return "bool"
-    if raw in {"enum", "select", "choice", "options"}:
-        return "enum"
-    if raw:
-        return "string"
-    default = field.get("default", field.get("value"))
-    if isinstance(default, bool):
-        return "bool"
-    if isinstance(default, int):
-        return "int"
-    if isinstance(default, float):
-        return "float"
-    return "string"
-
-
-def _enum_token(value: Any) -> str:
-    """枚举值比较口径：布尔转小写字符串，其余 ``str``（前端 Select 会把布尔转字符串）。"""
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    return str(value)
-
-
-def _enum_values(field: dict[str, Any]) -> set[str]:
-    """收集 schema 枚举可选值；兼容 ``options``/``enum``/``choices`` 三种写法。"""
-    raw = field.get("options")
-    if raw is None:
-        raw = field.get("enum")
-    if raw is None:
-        raw = field.get("choices")
-    values: set[str] = set()
-    if isinstance(raw, dict):
-        # 前端 ``normalizeParamOptions`` 对 `{key: label}` 取 key 作为值。
-        values.update(_enum_token(key) for key in raw)
-    elif isinstance(raw, (list, tuple)):
-        for item in raw:
-            if isinstance(item, dict):
-                option = item.get("value", item.get("key"))
-                if option is not None:
-                    values.add(_enum_token(option))
-            elif item is not None:
-                values.add(_enum_token(item))
-    return values
-
-
-def _param_bound(field: dict[str, Any], primary: str, alias: str) -> Any:
-    value = field.get(primary)
-    return field.get(alias) if value is None else value
-
-
-def _param_value_error(field: dict[str, Any], value: Any) -> str | None:
-    """按模板 schema 校验单个参数值；返回中文原因，``None`` = 通过。"""
-    kind = _param_type(field)
-    if kind == "int":
-        if isinstance(value, bool) or not isinstance(value, int):
-            return "必须是整数"
-    elif kind == "float":
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            return "必须是数字"
-    elif kind == "bool":
-        if not isinstance(value, bool):
-            return "必须是开/关"
-    elif kind == "enum":
-        options = _enum_values(field)
-        if not options:
-            return "枚举未定义可选值"
-        if _enum_token(value) not in options:
-            return "取值不在可选范围"
-    elif not isinstance(value, str):
-        return "必须是文本"
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        minimum = _param_bound(field, "min", "minimum")
-        maximum = _param_bound(field, "max", "maximum")
-        if (
-            isinstance(minimum, (int, float))
-            and not isinstance(minimum, bool)
-            and value < minimum
-        ):
-            return f"不能小于 {minimum}"
-        if (
-            isinstance(maximum, (int, float))
-            and not isinstance(maximum, bool)
-            and value > maximum
-        ):
-            return f"不能大于 {maximum}"
-    return None
-
-
-def _merge_template_params(
-    template: default_strategies.StrategyTemplate,
-    params: dict[str, Any] | None,
-) -> dict[str, Any]:
-    """模板默认参数 + 表单参数，并按模板 schema 校验。
-
-    - 拒绝模板 schema 外的键（``risk`` 为系统保留例外，交由 ``parse_risk_config``）；
-    - 缺失字段回落 schema ``default``；无默认且 ``required`` 的字段必须由用户提交；
-    - 校验 ``type``（int/float/bool/enum/string）、``min``/``max``；
-    - 任一非法抛 422，策略与版本都不落库。
-    """
-    merged = {**template.default_params, **dict(params or {})}
-    schema = template.params_schema
-    allowed = set(schema) | {"risk"}
-    unknown = sorted(str(key) for key in merged if key not in allowed)
-    if unknown:
-        raise StrategyContractError(
-            422,
-            "PARAM_UNKNOWN_KEY",
-            "参数包含模板未定义的键",
-            fields=unknown,
-        )
-    for key, field in schema.items():
-        if key not in merged and isinstance(field, dict) and "default" in field:
-            merged[key] = field["default"]
-    invalid: dict[str, str] = {}
-    for key, field in schema.items():
-        if not isinstance(field, dict):
-            continue
-        if key not in merged:
-            if field.get("required") is True:
-                invalid[key] = "缺少必填参数"
-            continue
-        reason = _param_value_error(field, merged[key])
-        if reason is not None:
-            invalid[key] = reason
-    if invalid:
-        raise StrategyContractError(
-            422,
-            "PARAM_INVALID",
-            "参数值不符合模板定义",
-            fields=sorted(invalid),
-            reasons=invalid,
-            template_key=template.key,
-        )
-    return merged
-
-CONTRACT_MODES = ("IR", "CODE", "TEMPLATE", "LEGACY")
-
-
-@dataclass(frozen=True)
-class _PreparedContract:
-    """B8-D：已校验、可直接写版本的 PLAN/IR/CODE 契约快照。"""
-
-    kind: str
-    plan: dict[str, Any]
-    plan_hash: str
-    plan_schema_version: int
-    ir: dict[str, Any] | None
-    ir_schema_version: int | None
-    compiled_hash: str | None
-    preset_ref: dict[str, Any] | None
-    code: str | None
-    code_hash: str | None
-    code_entrypoints: dict[str, str] | None
-    params: dict[str, Any]
-    params_schema: dict[str, Any]
-    warnings: list[dict[str, Any]]
-
-
-def normalize_strategy_mode(raw: object) -> str | None:
-    """创建/版本 ``mode`` 归一化：``ir``/``IR`` → IR，``custom_code``/``CODE`` → CODE。
-
-    空值返回 ``None``（旧调用方未传 mode）；未知值 422，不做大小写/别名猜测。
-    """
-    if raw is None:
-        return None
-    token = str(raw).strip()
-    if not token:
-        return None
-    lowered = token.lower()
-    if lowered == "ir":
-        return "IR"
-    if lowered in ("code", "custom_code", "custom"):
-        return "CODE"
-    if lowered == "template":
-        return "TEMPLATE"
-    if lowered == "legacy":
-        return "LEGACY"
-    raise StrategyContractError(
-        422,
-        "INVALID_STRATEGY_MODE",
-        "mode 只能是 IR 或 CODE",
-        mode=token,
-    )
-
-
-def _normalize_code_entrypoints(
-    value: object,
-    *,
-    source_code: str,
-) -> dict[str, str]:
-    """CODE 入口映射：``{rule_id: 类名}``，必须显式且类名存在于源码。
-
-    不接受 ``list``（只有 rule key，类名只能靠源码声明顺序猜）——B8-D 契约要求
-    入口与 PLAN rule id 一一对应，详情/版本/新版复用都依赖持久化映射。
-    """
-    if not isinstance(value, dict) or not value:
-        raise StrategyContractError(
-            422,
-            "CODE_INVALID",
-            "code.entrypoints 必须是 {rule_id: 类名} 映射",
-            path="/code/entrypoints",
-        )
-    mapped: dict[str, str] = {}
-    classes = strategy_class_names(source_code)
-    for key, raw_name in value.items():
-        rule_id = str(key).strip()
-        class_name = str(raw_name or "").strip()
-        if not rule_id or not class_name:
-            raise StrategyContractError(
-                422,
-                "CODE_INVALID",
-                "code.entrypoints 的 rule_id 与类名都不能为空",
-                path="/code/entrypoints",
-            )
-        if class_name not in classes:
-            raise StrategyContractError(
-                422,
-                "CODE_INVALID",
-                f"入口类 {class_name!r} 不存在于策略代码",
-                path="/code/entrypoints",
-                rule_id=rule_id,
-                class_name=class_name,
-            )
-        mapped[rule_id] = class_name
-    return mapped
-
-
-def _prepare_contract(
-    *,
-    kind: str,
-    plan: dict[str, Any] | None,
-    ir: dict[str, Any] | None = None,
-    source_code: str | None = None,
-    entrypoints: list[str] | dict[str, Any] | None = None,
-    params_schema: dict[str, Any] | None = None,
-    params: dict[str, Any] | None = None,
-) -> _PreparedContract:
-    """校验 PLAN + (IR|CODE) 并生成版本快照；不写库、不生成 id。
-
-    B8-D 保存契约：IR 必须 ``plan + ir`` 且不得带代码；CODE 必须
-    ``plan + source_code + code.entrypoints`` 且不得带 IR。任何失败都在写库前
-    抛出统一契约错误，保证“不落无 PLAN 版本”。
-    """
-    if plan is None:
-        raise StrategyContractError(
-            422, "PLAN_MISSING", "缺少 STRATEGY_PLAN", path="/plan"
-        )
-    if kind == "IR":
-        if ir is None:
-            raise StrategyContractError(422, "IR_INVALID", "缺少 IR 本体", path="/ir")
-        if str(source_code or "").strip():
-            raise StrategyContractError(
-                422, "IR_INVALID", "IR 版本不能包含策略代码", path="/source_code"
-            )
-        request_params = dict(params or {})
-        # ``risk`` 是版本级 R-10 风控保留键，不是 IR 策略参数；只留在 version.params，
-        # 不写进 ir.params（否则会被 IR 参数白名单误判为未知参数）。
-        risk_params = request_params.pop("risk", None)
-        raw_ir = dict(ir)
-        if request_params:
-            # INV-IR-09 唯一参数源：请求参数合并进 IR 顶层 params 后再校验/落库，
-            # 回测与运行时只读 ir.params，避免 version.params 与 IR 两套值漂移。
-            merged_params = dict(raw_ir.get("params") or {}) if isinstance(raw_ir.get("params"), dict) else {}
-            merged_params.update(request_params)
-            raw_ir["params"] = merged_params
-        result = validate_ir_payload(plan, raw_ir, params_schema=params_schema)
-        normalized_ir = result["normalized_ir"]
-        ir_schema = dict(normalized_ir.get("params_schema") or {})
-        if params_schema and ir_schema and dict(params_schema) != ir_schema:
-            # validate_ir_payload 已校验一致；这里仅防御调用方传入不同对象。
-            raise StrategyContractError(
-                422, "IR_PARAM_INVALID", "IR 与请求中的 params_schema 不一致", path="/params_schema"
-            )
-        ir_params = dict(normalized_ir.get("params") or {})
-        return _PreparedContract(
-            kind="IR",
-            plan=result["normalized_plan"],
-            plan_hash=result["plan_hash"],
-            plan_schema_version=int(result["normalized_plan"]["schema_version"]),
-            ir=normalized_ir,
-            ir_schema_version=int(normalized_ir["schema_version"]),
-            compiled_hash=result["compiled_hash"],
-            preset_ref=result.get("preset_ref"),
-            code=None,
-            code_hash=None,
-            code_entrypoints=None,
-            params={**ir_params, **({"risk": risk_params} if risk_params is not None else {})},
-            params_schema=ir_schema,
-            warnings=list(result.get("warnings") or []),
-        )
-    if kind == "CODE":
-        if ir is not None:
-            raise StrategyContractError(
-                422, "CODE_INVALID", "CODE 版本不能包含 IR", path="/ir"
-            )
-        source = str(source_code or "")
-        if not source.strip():
-            raise StrategyContractError(
-                422, "CODE_INVALID", "缺少策略源码 source_code", path="/source_code"
-            )
-        if entrypoints is None:
-            raise StrategyContractError(
-                422,
-                "CODE_INVALID",
-                "缺少代码入口 code.entrypoints",
-                path="/code/entrypoints",
-            )
-        try:
-            # B8-C3：新建 CODE 版本必须满足 SDK v2 安全边界（INV-SDK-05）。
-            validate_strategy_code(source, sdk_version=2)
-        except SdkPrivateAccessError as exc:
-            raise StrategyContractError(
-                422, "SDK_PRIVATE_ACCESS", str(exc), path="/source_code"
-            ) from exc
-        except ValidationError as exc:
-            raise StrategyContractError(
-                422, "CODE_INVALID", str(exc), path="/source_code"
-            ) from exc
-        code_entrypoints = _normalize_code_entrypoints(entrypoints, source_code=source)
-        result = validate_plan_payload(
-            plan, mode="custom_code", entrypoints=code_entrypoints
-        )
-        schema = dict(params_schema or {})
-        _validate_schema_labels(schema)
-        return _PreparedContract(
-            kind="CODE",
-            plan=result["normalized_plan"],
-            plan_hash=result["plan_hash"],
-            plan_schema_version=int(result["normalized_plan"]["schema_version"]),
-            ir=None,
-            ir_schema_version=None,
-            compiled_hash=None,
-            preset_ref=None,
-            code=source,
-            code_hash=code_hash(source),
-            code_entrypoints=code_entrypoints,
-            params=dict(params or {}),
-            params_schema=schema,
-            warnings=list(result.get("warnings") or []),
-        )
-    raise StrategyContractError(
-        422, "INVALID_STRATEGY_MODE", "只支持 IR 或 CODE 契约", mode=kind
-    )
-
-
-def _strategy_class_name(source_code: str) -> str | None:
-    """从源码 AST 找唯一策略入口类名（模板创建自动生成 code.entrypoints）。
-
-    只读 AST、不执行用户/模板代码；找不到或存在多个 ``Strategy`` 子类返回
-    ``None``，模板必须显式声明单一入口，禁止按声明顺序猜测。
-    """
-    names = strategy_class_names(source_code)
-    return next(iter(names)) if len(names) == 1 else None
-
-
-def _template_execution_timeframe(evaluation: list[str]) -> str:
-    """模板执行周期：不超过最短评估周期的最大合法执行周期。"""
-    shortest = min(evaluation, key=timeframe_minutes)
-    candidates = [
-        timeframe
-        for timeframe in EXECUTION_TIMEFRAMES
-        if timeframe_minutes(timeframe) <= timeframe_minutes(shortest)
-    ]
-    if not candidates:
-        raise StrategyContractError(
-            422,
-            "PLAN_TIMEFRAME_INVALID",
-            "模板支持的评估周期无法匹配执行周期",
-            path="/timeframes/execution",
-            evaluation=evaluation,
-        )
-    return candidates[-1]
-
-
-def _template_plan(
-    template: default_strategies.StrategyTemplate,
-    universe: list[str] | None,
-) -> dict[str, Any]:
-    """常用模板 → STRATEGY_PLAN（source=form_generated，规则与模板一一对应）。"""
-    evaluation = [
-        timeframe
-        for timeframe in template.supported_intervals
-        if timeframe in SUPPORTED_TIMEFRAMES
-    ]
-    if not evaluation:
-        raise StrategyContractError(
-            422,
-            "PLAN_TIMEFRAME_INVALID",
-            "模板未声明可用的评估周期",
-            path="/timeframes/evaluation",
-            template_key=template.key,
-        )
-    evaluation = list(dict.fromkeys(evaluation))
-    execution = _template_execution_timeframe(evaluation)
-    symbols = list(dict.fromkeys(universe or list(template.default_universe)))
-    return {
-        "schema_version": 1,
-        "source": "form_generated",
-        "universe": {"mode": "symbols", "symbols": symbols},
-        "timeframes": {"execution": execution, "evaluation": evaluation},
-        "rules": [
-            {
-                "id": template.key.strip().lower(),
-                "name": template.name,
-                "summary": template.description or template.name,
-                "execution": {"timeframe": execution, "mode": "next_open"},
-            }
-        ],
-    }
-
-
-def _prepare_template_contract(
-    template: default_strategies.StrategyTemplate,
-    *,
-    universe: list[str] | None,
-    params: dict[str, Any] | None,
-) -> _PreparedContract:
-    """模板创建自动生成 PLAN + entrypoints（kind=CODE）。"""
-    merged = _merge_template_params(template, params)
-    plan = _template_plan(template, universe)
-    entrypoint = _strategy_class_name(template.code)
-    if entrypoint is None:
-        raise StrategyContractError(
-            422,
-            "CODE_INVALID",
-            "模板代码缺少 Strategy 入口类",
-            path="/source_code",
-            template_key=template.key,
-        )
-    rule_id = str(plan["rules"][0]["id"])
-    return _prepare_contract(
-        kind="CODE",
-        plan=plan,
-        source_code=template.code,
-        entrypoints={rule_id: entrypoint},
-        params_schema=template.params_schema,
-        params=merged,
-    )
-
-
 # F-87：权限撤销留痕（audit_log.action / risk_events.rule 共用的风险规则名）。
 PERMISSION_REVOKED_RULE = "PERMISSION_REVOKED"
 PERMISSION_USER_DISABLED = "用户已被管理员禁用"
@@ -630,76 +126,6 @@ PERMISSION_OWNER_MISSING = "实例缺少有效归属用户"
 PERMISSION_USER_DELETED = "用户已被删除"
 # B-014：手动单目标账号环境缺失/UNKNOWN/非法，按 LIVE 处理且实盘权限关闭。
 PERMISSION_ACCOUNT_ENV_UNKNOWN = "账号环境未知，已按实盘处理且实盘权限已关闭"
-
-
-def _require_str(value: object, name: str) -> str:
-    text = str(value or "").strip()
-    if not text:
-        raise ValidationError(f"{name} 不能为空")
-    return text
-
-
-def plan_subscriptions(plan: dict[str, Any] | None) -> list[dict[str, str]]:
-    """从 PLAN 推导实例订阅：universe.symbols × (evaluation ∪ execution)。
-
-    这是 IR/CODE 实例订阅的唯一来源（设计 §9.1）；前端不得写死 ``rb@15m``，
-    也不得按自己的周期集合提交不同订阅。PLAN 缺失/字段不完整返回空列表，
-    由调用方 fail-closed。
-    """
-    if not isinstance(plan, dict):
-        return []
-    universe = plan.get("universe")
-    symbols: list[str] = []
-    if isinstance(universe, dict):
-        raw_symbols = universe.get("symbols")
-        if isinstance(raw_symbols, list):
-            symbols = [str(symbol) for symbol in raw_symbols if str(symbol).strip()]
-    timeframes = plan.get("timeframes")
-    intervals: list[str] = []
-    if isinstance(timeframes, dict):
-        raw_evaluation = timeframes.get("evaluation")
-        if isinstance(raw_evaluation, list):
-            intervals.extend(
-                str(tf) for tf in raw_evaluation if isinstance(tf, str) and tf
-            )
-        execution = timeframes.get("execution")
-        if isinstance(execution, str) and execution:
-            intervals.append(execution)
-    intervals = list(dict.fromkeys(intervals))
-    return [
-        {"symbol": symbol, "interval": interval}
-        for symbol in dict.fromkeys(symbols)
-        for interval in intervals
-    ]
-
-
-def _subscription_set(items: list[dict[str, str]]) -> set[tuple[str, str]]:
-    """订阅比较用集合（品种大小写不敏感、周期原样），顺序不构成差异。"""
-    return {(item["symbol"].strip().lower(), item["interval"]) for item in items}
-
-
-def parse_subscriptions(raw: list[Any]) -> list[dict[str, str]]:
-    """支持 [{"symbol":"rb","interval":"15m"}] 或 ["rb@15m"]。"""
-    out: list[dict[str, str]] = []
-    for item in raw:
-        if isinstance(item, str):
-            try:
-                symbol, interval = item.split("@", 1)
-            except ValueError as exc:
-                raise ValidationError(f"订阅格式应为 symbol@interval：{item}") from exc
-        elif isinstance(item, dict):
-            symbol = str(item.get("symbol", ""))
-            interval = str(item.get("interval", ""))
-        else:
-            raise ValidationError(f"非法订阅项：{item!r}")
-        symbol = _require_str(symbol, "订阅品种")
-        interval = _require_str(interval, "订阅周期")
-        normalized = {"symbol": symbol, "interval": interval}
-        if normalized not in out:
-            out.append(normalized)
-    if not out:
-        raise ValidationError("至少需要一个订阅")
-    return out
 
 
 async def create_strategy(
@@ -730,7 +156,7 @@ async def create_strategy(
     - 未传 mode 且无 PLAN/IR/代码对象：保留旧 LEGACY 创建路径（B8-E 退役）。
     LEGACY 显式请求一律 422；任何新契约失败都在写库前拒绝，不落无 PLAN 版本。
     """
-    name = _require_str(name, "策略名称")
+    name = require_str(name, "策略名称")
     template_key = str(template_key or "").strip() or None
     mode_token = normalize_strategy_mode(mode)
     if mode_token == "LEGACY":
@@ -757,7 +183,7 @@ async def create_strategy(
         # 只有 plan 时按 IR 处理并报明确的缺 IR 错误。
         contract_mode = "CODE" if ir is None and (source or isinstance(code, dict)) else "IR"
 
-    prepared: _PreparedContract | None = None
+    prepared: PreparedContract | None = None
     source_template_key: str | None = None
     if template_key is not None and contract_mode in ("IR", "CODE"):
         raise StrategyContractError(
@@ -800,7 +226,7 @@ async def create_strategy(
                 "策略模板已禁用",
                 template_key=template_key,
             )
-        prepared = _prepare_template_contract(
+        prepared = prepare_template_contract(
             template, universe=universe, params=params
         )
         source_template_key = template.key
@@ -812,7 +238,7 @@ async def create_strategy(
                 "模板创建不能同时提交 PLAN/IR 契约",
                 template_key=template_key,
             )
-        prepared = _prepare_contract(
+        prepared = prepare_contract(
             kind=contract_mode,
             plan=plan,
             ir=ir,
@@ -828,10 +254,10 @@ async def create_strategy(
         if not legacy_code.strip():
             raise ValidationError("策略代码不能为空")
         params_dict = dict(params or {})
-        _validate_schema_labels(dict(params_schema or {}))
+        validate_schema_labels(dict(params_schema or {}))
         validate_strategy_code(legacy_code)
         parse_risk_config(params_dict)
-        schema, schema_overridden = _reserve_risk_schema(params_schema)
+        schema, schema_overridden = reserve_risk_schema(params_schema)
         version_kind = "LEGACY"
         version_plan = None
         version_plan_schema_version = None
@@ -848,7 +274,7 @@ async def create_strategy(
         params_dict = prepared.params
         # INV-R10-13：首版 params.risk 非法即拒绝，策略/版本都不落库。
         parse_risk_config(params_dict)
-        schema, schema_overridden = _reserve_risk_schema(prepared.params_schema)
+        schema, schema_overridden = reserve_risk_schema(prepared.params_schema)
         version_kind = prepared.kind
         version_plan = prepared.plan
         version_plan_schema_version = prepared.plan_schema_version
@@ -913,7 +339,7 @@ async def create_strategy(
                 version.changelog == SEED_COPY_CHANGELOG for version in versions
             )
             if not seeded_copy:
-                return _strategy_dict(
+                return strategy_dict(
                     duplicate,
                     list(versions),
                     risk_editable=not await _has_active_instances(session, duplicate.id),
@@ -980,7 +406,7 @@ async def create_strategy(
                     detail={"strategy_id": strategy_id, "version": 1},
                 )
             )
-        return _strategy_dict(
+        return strategy_dict(
             strategy,
             [version],
             risk_editable=True,
@@ -1025,11 +451,11 @@ async def seed_default_strategy(
     if existing is not None:
         if user.default_strategy_seeded_at is None:
             user.default_strategy_seeded_at = datetime.now(UTC)
-        return _strategy_brief(existing)
+        return strategy_brief(existing)
     if user.default_strategy_seeded_at is not None:
         # 已 seed 过但副本被用户删除：禁止 lazy seed / 重建（INV-B7-S05）。
         return None
-    schema, _ = _reserve_risk_schema(template.params_schema)
+    schema, _ = reserve_risk_schema(template.params_schema)
     strategy = Strategy(
         strategy_id=f"stg-{uuid.uuid4().hex[:12]}",
         name=template.name,
@@ -1070,7 +496,7 @@ async def seed_default_strategy(
     )
     await session.flush()
     user.default_strategy_seeded_at = datetime.now(UTC)
-    return _strategy_brief(strategy)
+    return strategy_brief(strategy)
 
 
 async def _latest_code_entrypoints(strategy_id: str) -> dict[str, str] | None:
@@ -1145,9 +571,9 @@ async def add_version(
         # 也不得按类声明顺序猜；无历史映射则保持 None，由契约校验 fail-closed。
         entrypoints = await _latest_code_entrypoints(strategy_id)
 
-    prepared: _PreparedContract | None = None
+    prepared: PreparedContract | None = None
     if contract_mode in ("IR", "CODE"):
-        prepared = _prepare_contract(
+        prepared = prepare_contract(
             kind=contract_mode,
             plan=plan,
             ir=ir,
@@ -1166,13 +592,13 @@ async def add_version(
         # INV-R10-13：``params.risk`` 非法 422 RISK_CONFIG_INVALID，版本不落库。
         params_dict = dict(params or {})
         parse_risk_config(params_dict)
-        schema, schema_overridden = _reserve_risk_schema(params_schema)
+        schema, schema_overridden = reserve_risk_schema(params_schema)
         version_code: str | None = source
         version_code_hash: str | None = code_hash(source)
     else:
         params_dict = prepared.params
         parse_risk_config(params_dict)
-        schema, schema_overridden = _reserve_risk_schema(prepared.params_schema)
+        schema, schema_overridden = reserve_risk_schema(prepared.params_schema)
         version_code = prepared.code
         version_code_hash = prepared.code_hash
     # 批次2/INV-B2-07：加版本写库前真实 dry-run；失败版本不落库，事务外执行。
@@ -1228,7 +654,7 @@ async def add_version(
                 .scalars()
                 .all()
             )
-            return _strategy_dict(
+            return strategy_dict(
                 strategy,
                 list(all_versions),
                 risk_editable=not await _has_active_instances(session, strategy.id),
@@ -1288,7 +714,7 @@ async def add_version(
             .scalars()
             .all()
         )
-        return _strategy_dict(
+        return strategy_dict(
             strategy,
             list(all_versions),
             risk_editable=not await _has_active_instances(session, strategy.id),
@@ -1313,7 +739,7 @@ async def list_strategies(
         )
         out: list[dict[str, Any]] = []
         for row in rows:
-            data = _strategy_brief(row)
+            data = strategy_brief(row)
             data["owner_username"] = (
                 usernames.get(int(row.owner_id))
                 if row.owner_id is not None
@@ -1346,7 +772,7 @@ async def get_strategy(
             .scalars()
             .all()
         )
-        return _strategy_dict(
+        return strategy_dict(
             strategy,
             list(versions),
             risk_editable=not await _has_active_instances(session, strategy.id),
@@ -1416,7 +842,7 @@ async def create_instance(
             )
         if subscriptions:
             subs = parse_subscriptions(subscriptions)
-            if _subscription_set(subs) != _subscription_set(expected_subs):
+            if subscription_set(subs) != subscription_set(expected_subs):
                 raise StrategyContractError(
                     422,
                     "INSTANCE_SUBSCRIPTIONS_MISMATCH",
@@ -1445,7 +871,7 @@ async def create_instance(
             now=datetime.now(UTC),
         )
         if duplicate is not None:
-            return _instance_dict(duplicate, strategy, strategy_version, params)
+            return instance_dict(duplicate, strategy, strategy_version, params)
         strategy.universe = list(dict.fromkeys([*strategy.universe, *universe]))
         instance = StrategyInstance(
             instance_id=f"si-{uuid.uuid4().hex[:12]}",
@@ -1469,12 +895,12 @@ async def create_instance(
             ir_schema_version=strategy_version.ir_schema_version,
             compiled_hash=strategy_version.compiled_hash,
             # B8-D：从 PLAN 复制的执行调度快照；监控 API 的 universe 以此为准。
-            runtime_config=_runtime_config_from_version(strategy_version, subs),
+            runtime_config=runtime_config_from_version(strategy_version, subs),
             last_event_seq=0,
         )
         session.add(instance)
         await session.flush()
-        return _instance_dict(instance, strategy, strategy_version, params)
+        return instance_dict(instance, strategy, strategy_version, params)
 
 
 async def list_instances(
@@ -1485,7 +911,7 @@ async def list_instances(
         if not is_admin:
             stmt = stmt.where(StrategyInstance.owner_id == owner_id)
         rows = (await session.execute(stmt)).scalars().all()
-        return [_instance_brief(row) for row in rows]
+        return [instance_brief(row) for row in rows]
 
 
 @dataclass(frozen=True)
@@ -1658,7 +1084,7 @@ async def start_instance(
             # INV-16-3：重复 start 幂等，绑定不变；仅对升级前遗留的 NULL
             # risk_limits 做一次性补冻结，已有值不重写（INV-R10-2）。
             await ensure_risk_limits_frozen(session, instance)
-            return _instance_brief(instance)
+            return instance_brief(instance)
         # dry-run preflight 之后、写 STARTING 之前重检版本快照；若并发切换版本，
         # 不在长耗时检查与写事务之间启动错误版本（INV-B2-16，可重试）。
         if preflight is not None and int(instance.strategy_version_pk or 0) != preflight.version_pk:
@@ -1826,7 +1252,7 @@ async def start_instance(
             )
         )
         await session.flush()
-        return _instance_brief(instance)
+        return instance_brief(instance)
 
 
 async def _get_active_account(
@@ -1921,7 +1347,7 @@ async def stop_instance(
         await session.flush()
     # B8-C3：实例停止后清理 Redis 当前态（超出事务，失败只告警）。
     await delete_runtime_state(instance_id)
-    return _instance_brief(instance)
+    return instance_brief(instance)
 
 
 async def delete_instance(
@@ -2044,7 +1470,7 @@ async def switch_current_version(
             .scalars()
             .all()
         )
-        return _strategy_dict(
+        return strategy_dict(
             strategy,
             list(versions),
             risk_editable=True,
@@ -2545,7 +1971,7 @@ async def get_active_instances() -> list[dict[str, Any]]:
             )
             if strategy is None:
                 continue
-            result.append(_instance_dict(instance, strategy, version, None))
+            result.append(instance_dict(instance, strategy, version, None))
         return result
 
 
@@ -2609,7 +2035,7 @@ async def load_runtime_payload(
             for position in projection.positions
             if position.instance_id == instance_id and position.quantity > 0
         ]
-        data = _instance_dict(instance, strategy, version, None)
+        data = instance_dict(instance, strategy, version, None)
         data["positions"] = positions
         data["runtime_account_id"] = account_id
         return data
@@ -3065,7 +2491,7 @@ def _instance_rule_ids(instance: StrategyInstance) -> dict[str, list[str]]:
             {str(symbol) for symbol in raw_symbols} if isinstance(raw_symbols, list) else None
         )
     result: dict[str, list[str]] = {}
-    for symbol in _instance_universe(instance):
+    for symbol in instance_universe(instance):
         ids: list[str] = []
         for rule_id in plan_rule_ids:
             allowed = rule_symbols.get(rule_id)
@@ -3084,8 +2510,8 @@ def _ownership_dict(row: StrategyPositionOwnership | None) -> dict[str, Any] | N
         "contract": row.contract,
         "rule_id": row.rule_id,
         "direction": row.direction,
-        "opened_qty": _fmt_decimal(row.opened_qty),
-        "remaining_qty": _fmt_decimal(row.remaining_qty),
+        "opened_qty": fmt_decimal(row.opened_qty),
+        "remaining_qty": fmt_decimal(row.remaining_qty),
         "acquired_at": _local_iso(row.acquired_at),
         "release_reason": row.release_reason,
     }
@@ -3097,7 +2523,7 @@ def _position_dict(row: StrategyPositionOwnership | None) -> dict[str, Any] | No
     return {
         "contract": row.contract,
         "direction": row.direction,
-        "quantity": _fmt_decimal(row.remaining_qty),
+        "quantity": fmt_decimal(row.remaining_qty),
         "rule_id": row.rule_id,
     }
 
@@ -3120,7 +2546,7 @@ def _instance_state_payload(
 ) -> dict[str, Any]:
     """构造 ``GET .../state`` 响应：每品种 phase/reason/持仓/更新时间 + declared。"""
     rule_ids_by_symbol = _instance_rule_ids(instance)
-    universe = _instance_universe(instance)
+    universe = instance_universe(instance)
     state_by_rule = {
         (row.symbol, row.rule_id or ""): row for row in states
     }
@@ -3416,7 +2842,7 @@ async def _find_recent_contract_strategy(
     *,
     owner_id: int | None,
     name: str,
-    contract: _PreparedContract,
+    contract: PreparedContract,
     now: datetime,
 ) -> Strategy | None:
     """B8-D：窗口内同 owner + 同名 + 同 kind/PLAN hash（CODE 再比源码）即重复。
@@ -3487,7 +2913,7 @@ async def _find_recent_duplicate_strategy(
 def _is_duplicate_contract_version(
     latest: StrategyVersion | None,
     *,
-    contract: _PreparedContract,
+    contract: PreparedContract,
     params: dict[str, Any],
     schema: dict[str, Any],
     changelog: str,
@@ -3754,385 +3180,6 @@ async def _strategy_updated_at(
         for strategy_pk, updated_at in rows
         if updated_at is not None
     }
-
-
-def _fmt_decimal(value: Decimal) -> str:
-    return format(Decimal(value).normalize(), "f")
-
-
-def _strategy_brief(row: Strategy) -> dict[str, Any]:
-    return {
-        "id": row.id,
-        "strategy_id": row.strategy_id,
-        # C10/C11：admin 需要确认策略归属；username 由调用方批量/单条查询补充。
-        "owner_id": row.owner_id,
-        "name": row.name,
-        "type": row.type,
-        "universe": row.universe,
-        "status": row.status,
-        "source_template_key": row.source_template_key,
-        "created_at": row.created_at.isoformat(),
-    }
-
-
-def strategy_version_run_mode(version: StrategyVersion | None) -> str | None:
-    """B8-A：版本可加载的运行时 kind；不可运行返回 ``None``。
-
-    规则（设计 §11）：``IR`` 必须有 PLAN + IR 快照；``CODE`` 必须有 PLAN + code；
-    ``LEGACY``/NULL 或快照缺失一律不可运行。调用方据此 fail-closed（禁止静默
-    回退旧 live 运行时，也不让旧 worker 写已归档的 pending 表）。
-    """
-    if version is None or version.plan is None:
-        return None
-    kind = str(version.kind or "LEGACY").upper()
-    if kind == "IR" and version.ir is not None:
-        return "IR"
-    if kind == "CODE" and bool(version.code):
-        return "CODE"
-    return None
-
-
-def _runtime_config_from_version(
-    version: StrategyVersion | None,
-    subscriptions: list[dict[str, str]],
-) -> dict[str, Any]:
-    """B8-A/D：从 PLAN 复制执行调度快照（``runtime_config``）。
-
-    运行时只读此列，不再解析 PLAN（INV-PLAN-03）。PLAN 缺字段时用实例订阅兜底；
-    IR/CODE 版本保存时已校验 PLAN，正常路径不会走到兜底。LEGACY 不写快照。
-    """
-    plan = version.plan if version is not None and isinstance(version.plan, dict) else {}
-    universe = plan.get("universe")
-    symbols: list[str] = []
-    if isinstance(universe, dict):
-        raw_symbols = universe.get("symbols")
-        if isinstance(raw_symbols, list):
-            symbols = [str(symbol) for symbol in raw_symbols]
-    if not symbols:
-        symbols = list(dict.fromkeys(item["symbol"] for item in subscriptions))
-
-    raw_timeframes = plan.get("timeframes")
-    timeframes: dict[str, Any] = raw_timeframes if isinstance(raw_timeframes, dict) else {}
-    evaluation = [
-        str(tf) for tf in (timeframes.get("evaluation") or []) if isinstance(tf, str)
-    ]
-    if not evaluation:
-        evaluation = list(dict.fromkeys(item["interval"] for item in subscriptions))
-    execution = timeframes.get("execution")
-    raw_rules = plan.get("rules")
-    plan_rules: list[Any] = raw_rules if isinstance(raw_rules, list) else []
-    if not isinstance(execution, str) or not execution:
-        first_rule = plan_rules[0] if plan_rules and isinstance(plan_rules[0], dict) else {}
-        execution_obj = first_rule.get("execution")
-        execution = (
-            execution_obj.get("timeframe")
-            if isinstance(execution_obj, dict) and isinstance(execution_obj.get("timeframe"), str)
-            else None
-        )
-    mode = "next_open"
-    if plan_rules and isinstance(plan_rules[0], dict):
-        execution_obj = plan_rules[0].get("execution")
-        if isinstance(execution_obj, dict) and isinstance(execution_obj.get("mode"), str):
-            mode = str(execution_obj["mode"])
-    return {
-        "universe": {"mode": "symbols", "symbols": symbols},
-        "evaluation_timeframes": evaluation,
-        "execution_timeframe": execution,
-        "mode": mode,
-    }
-
-
-def _rule_action_types(rule: dict[str, Any]) -> list[str]:
-    """规则动作类型（顶层 + 状态机转移），去重保持声明顺序；只给摘要展示。"""
-    types: list[str] = []
-    raw_actions: list[Any] = []
-    actions_value = rule.get("actions")
-    if isinstance(actions_value, list):
-        raw_actions = actions_value
-    for action in raw_actions:
-        if isinstance(action, dict) and isinstance(action.get("type"), str):
-            types.append(str(action["type"]))
-    state_machine = rule.get("state_machine")
-    states: dict[str, Any] | None = None
-    if isinstance(state_machine, dict):
-        raw_states = state_machine.get("states")
-        if isinstance(raw_states, dict):
-            states = raw_states
-    if states is not None:
-        for state in states.values():
-            if not isinstance(state, dict):
-                continue
-            transitions = state.get("on")
-            if not isinstance(transitions, list):
-                continue
-            for transition in transitions:
-                if not isinstance(transition, dict):
-                    continue
-                actions = transition.get("actions")
-                if not isinstance(actions, list):
-                    continue
-                for action in actions:
-                    if isinstance(action, dict) and isinstance(action.get("type"), str):
-                        types.append(str(action["type"]))
-    return list(dict.fromkeys(types))
-
-
-def _rule_summaries(
-    plan: dict[str, Any] | None,
-    ir: dict[str, Any] | None,
-) -> tuple[list[dict[str, Any]], list[str]]:
-    """B8-D：PLAN 规则摘要 + 可读链路（前端只展示，不解析 PLAN/IR）。
-
-    PLAN 是展示骨架（INV-OBS-08），IR 只补 ``evaluate_on/timeframes/动作`` 等
-    结构化提示；不在此推断交易语义，也不把摘要反向写入 PLAN。LEGACY 返回空。
-    """
-    if not isinstance(plan, dict):
-        return [], []
-    raw_plan_rules = plan.get("rules")
-    plan_rules = (
-        [rule for rule in raw_plan_rules if isinstance(rule, dict)]
-        if isinstance(raw_plan_rules, list)
-        else []
-    )
-    ir_rules: dict[str, dict[str, Any]] = {}
-    if isinstance(ir, dict):
-        raw_ir_rules = ir.get("rules")
-        if isinstance(raw_ir_rules, list):
-            for rule in raw_ir_rules:
-                if isinstance(rule, dict) and rule.get("id") is not None:
-                    ir_rules[str(rule["id"])] = rule
-    raw_timeframes = plan.get("timeframes")
-    timeframes: dict[str, Any] = raw_timeframes if isinstance(raw_timeframes, dict) else {}
-    default_evaluation = [
-        str(tf) for tf in (timeframes.get("evaluation") or []) if isinstance(tf, str)
-    ]
-    default_execution = timeframes.get("execution")
-    summaries: list[dict[str, Any]] = []
-    chains: list[str] = []
-    for rule in plan_rules:
-        rule_id = str(rule.get("id") or "").strip()
-        if not rule_id:
-            continue
-        ir_rule: dict[str, Any] = ir_rules.get(rule_id) or {}
-        raw_execution = rule.get("execution")
-        execution: dict[str, Any] = (
-            raw_execution if isinstance(raw_execution, dict) else {}
-        )
-        execution_timeframe = execution.get("timeframe") or default_execution
-        mode = execution.get("mode") or "next_open"
-        evaluate_on = [
-            str(tf) for tf in (ir_rule.get("evaluate_on") or []) if isinstance(tf, str)
-        ] or default_evaluation
-        rule_timeframes = [
-            str(tf) for tf in (ir_rule.get("timeframes") or []) if isinstance(tf, str)
-        ]
-        state_machine = ir_rule.get("state_machine")
-        states: dict[str, Any] | None = None
-        if isinstance(state_machine, dict):
-            raw_states = state_machine.get("states")
-            if isinstance(raw_states, dict):
-                states = raw_states
-        state_count = len(states) if states is not None else None
-        summary_text = str(rule.get("summary") or "").strip()
-        chain_parts: list[str] = []
-        if evaluate_on:
-            chain_parts.append(f"{'/'.join(evaluate_on)} 评估")
-        if isinstance(execution_timeframe, str) and execution_timeframe:
-            chain_parts.append(f"{execution_timeframe} 下一根开盘执行")
-        chain = " → ".join(chain_parts)
-        if summary_text:
-            chain = f"{chain} · {summary_text}" if chain else summary_text
-        summaries.append(
-            {
-                "id": rule_id,
-                "name": str(rule.get("name") or rule_id),
-                "summary": summary_text,
-                "enabled": bool(ir_rule.get("enabled", True)),
-                "execution": {
-                    "timeframe": execution_timeframe,
-                    "mode": mode,
-                },
-                "evaluate_on": evaluate_on or None,
-                "timeframes": rule_timeframes or None,
-                "symbols": ir_rule.get("symbols"),
-                "actions": _rule_action_types(ir_rule),
-                "state_count": state_count,
-                "chain": chain or None,
-            }
-        )
-        if chain:
-            chains.append(chain)
-    return summaries, chains
-
-
-def _strategy_dict(
-    row: Strategy,
-    versions: list[StrategyVersion],
-    *,
-    risk_editable: bool = True,
-    owner_username: str | None = None,
-) -> dict[str, Any]:
-    data = _strategy_brief(row)
-    data["owner_username"] = owner_username
-    # C1-0 的默认版本指针；C19 未显式指定版本时据此回测。
-    data["current_version"] = row.current_version
-    # C11：顶层 code/params_schema 必须与 current_version 对应（切换/删除/新增后同步）。
-    current = next(
-        (version for version in versions if version.version == row.current_version),
-        None,
-    )
-    data["code"] = (current.code if current else row.code) or ""
-    data["params_schema"] = (
-        current.params_schema if current else row.params_schema
-    ) or {}
-    # §8.2：生效值 = 当前版本 params.risk 合并默认；running 实例存在时只读。
-    risk_limits, risk_source = describe_risk(current.params if current else None)
-    data["risk_limits"] = risk_limits
-    data["risk_source"] = risk_source
-    data["risk_editable"] = risk_editable
-    # B8-A：详情暴露 PLAN/IR 契约快照。LEGACY 一律只读：plan/ir 为 null、
-    # runnable=false（拒绝启动/重跑由运行时门禁执行）。
-    current_kind = str((current.kind if current else None) or "LEGACY").upper()
-    current_run_mode = strategy_version_run_mode(current)
-    data["kind"] = current_kind
-    data["plan"] = current.plan if current else None
-    data["plan_schema_version"] = current.plan_schema_version if current else None
-    data["plan_hash"] = current.plan_hash if current else None
-    data["ir"] = current.ir if current else None
-    data["ir_schema_version"] = current.ir_schema_version if current else None
-    data["compiled_hash"] = current.compiled_hash if current else None
-    data["preset_ref"] = current.preset_ref if current else None
-    data["code_entrypoints"] = current.code_entrypoints if current else None
-    data["runnable"] = current_run_mode is not None
-    data["plan_source"] = _plan_source(current)
-    rules, rule_chain = _rule_summaries(
-        current.plan if current else None,
-        current.ir if current else None,
-    )
-    data["rules"] = rules
-    data["rule_chain"] = rule_chain
-    version_rows: list[dict[str, Any]] = []
-    for version in versions:
-        version_rules, version_chain = _rule_summaries(version.plan, version.ir)
-        version_rows.append(
-            {
-                "version": version.version,
-                "kind": str(version.kind or "LEGACY").upper(),
-                "params": version.params,
-                "code": version.code or "",
-                "code_hash": version.code_hash,
-                "params_schema": version.params_schema or {},
-                "changelog": version.changelog or "",
-                "plan": version.plan,
-                "plan_schema_version": version.plan_schema_version,
-                "plan_hash": version.plan_hash,
-                "plan_source": _plan_source(version),
-                "ir": version.ir,
-                "ir_schema_version": version.ir_schema_version,
-                "compiled_hash": version.compiled_hash,
-                "preset_ref": version.preset_ref,
-                "code_entrypoints": version.code_entrypoints,
-                "runnable": strategy_version_run_mode(version) is not None,
-                "rules": version_rules,
-                "rule_chain": version_chain,
-                "created_at": version.created_at.isoformat(),
-            }
-        )
-    data["versions"] = version_rows
-    return data
-
-
-def _plan_source(version: StrategyVersion | None) -> str | None:
-    """PLAN 来源（form_generated / custom_code）；LEGACY 为 None。"""
-    if version is None or not isinstance(version.plan, dict):
-        return None
-    source = version.plan.get("source")
-    return str(source) if isinstance(source, str) else None
-
-
-def _instance_brief(row: StrategyInstance) -> dict[str, Any]:
-    plan_snapshot = row.plan_snapshot if isinstance(row.plan_snapshot, dict) else {}
-    return {
-        "instance_id": row.instance_id,
-        "owner_id": row.owner_id,
-        "strategy_pk": row.strategy_pk,
-        "strategy_version_pk": row.strategy_version_pk,
-        "param_version": row.param_version,
-        "mode": row.mode,  # legacy：仅展示，不参与执行/权限判定。
-        "account_id": row.account_id,
-        "execution_environment": row.execution_environment,
-        "bound_at": row.bound_at.isoformat() if row.bound_at else None,
-        "status": row.status,
-        "subscriptions": row.subscriptions,
-        # B8-D：实例监控以 runtime_config 为准（创建时从 PLAN 复制，不解析 PLAN）。
-        "runtime_kind": row.runtime_kind,
-        "runtime_config": row.runtime_config,
-        "universe": _instance_universe(row),
-        "plan_source": plan_snapshot.get("source"),
-        "last_event_seq": int(row.last_event_seq or 0),
-        "capital_slice": _fmt_decimal(row.capital_slice),
-        "slice_peak": _fmt_decimal(row.slice_peak),
-        "daily_pnl": _fmt_decimal(row.daily_pnl),
-        "state": row.state,
-        # §8.2.7：实例冻结的 R-10 配置（只读；NULL = 从未启动）。
-        "risk_limits": row.risk_limits,
-        "last_bar_ts": row.last_bar_ts.isoformat() if row.last_bar_ts else None,
-        "last_heartbeat_at": row.last_heartbeat_at.isoformat() if row.last_heartbeat_at else None,
-        "last_error": row.last_error,
-        "created_at": row.created_at.isoformat(),
-        "updated_at": row.updated_at.isoformat(),
-    }
-
-
-def _instance_universe(row: StrategyInstance) -> list[str]:
-    """实例品种：``runtime_config.universe`` → PLAN 快照 → 订阅去重，逐级兜底。"""
-    config = row.runtime_config if isinstance(row.runtime_config, dict) else {}
-    raw_universe = config.get("universe")
-    raw_symbols = raw_universe.get("symbols") if isinstance(raw_universe, dict) else raw_universe
-    symbols = _dedupe_symbols(raw_symbols)
-    if symbols:
-        return symbols
-    plan = row.plan_snapshot if isinstance(row.plan_snapshot, dict) else {}
-    plan_universe = plan.get("universe")
-    plan_symbols = (
-        plan_universe.get("symbols") if isinstance(plan_universe, dict) else plan_universe
-    )
-    symbols = _dedupe_symbols(plan_symbols)
-    if symbols:
-        return symbols
-    subscriptions = row.subscriptions if isinstance(row.subscriptions, list) else []
-    return _dedupe_symbols(
-        sub.get("symbol") for sub in subscriptions if isinstance(sub, dict)
-    )
-
-
-def _dedupe_symbols(values: object) -> list[str]:
-    """去重并保持顺序；忽略空值/非字符串，避免把脏数据放大到响应。"""
-    if not isinstance(values, (list, tuple, set)):
-        return []
-    out: list[str] = []
-    for value in values:
-        if not isinstance(value, str):
-            continue
-        symbol = value.strip()
-        if symbol and symbol not in out:
-            out.append(symbol)
-    return out
-
-
-def _instance_dict(
-    row: StrategyInstance,
-    strategy: Strategy,
-    version: StrategyVersion | None,
-    params: dict[str, Any] | None,
-) -> dict[str, Any]:
-    data = _instance_brief(row)
-    data["strategy_id"] = strategy.strategy_id
-    data["strategy_name"] = strategy.name or strategy.strategy_id
-    data["code"] = (version.code if version else strategy.code) or ""
-    data["params"] = dict(params or (version.params if version else {}))
-    data["params_schema"] = (version.params_schema if version else strategy.params_schema) or {}
-    return data
 
 
 __all__ = [

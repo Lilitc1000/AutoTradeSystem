@@ -195,15 +195,15 @@ class TestRealBwrapDryRun:
         ``60m``，触发 ``周期 '1h' 不在评估周期内``。
         """
         from futures_trading.trading.application import default_strategies
-        from futures_trading.trading.application.strategy_service import (
-            _prepare_template_contract,
+        from futures_trading.trading.application.strategy_contract_prepare import (
+            prepare_template_contract,
         )
 
         template = default_strategies.get_template(
             default_strategies.DEFAULT_TEMPLATE_KEY
         )
         assert template is not None
-        prepared = _prepare_template_contract(template, universe=None, params=None)
+        prepared = prepare_template_contract(template, universe=None, params=None)
         result = await run_dry_run(
             kind=prepared.kind,
             plan=prepared.plan,
