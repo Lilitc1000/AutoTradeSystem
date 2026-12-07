@@ -12,13 +12,7 @@ import { useAccountStore } from "../src/stores/account";
 import { useAuthStore } from "../src/stores/auth";
 import { useOwnerScopeStore } from "../src/stores/ownerScope";
 import { useTradeAccountsStore } from "../src/stores/tradeAccounts";
-
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
+import { jsonResponse } from "./helpers/http";
 
 function account(overrides: Partial<TradeAccountView>): TradeAccountView {
   return {

@@ -7,12 +7,12 @@
  */
 
 import { flushPromises, mount } from "@vue/test-utils";
-import { NDatePicker, NMessageProvider, NPagination, NSelect } from "naive-ui";
-import { createPinia, setActivePinia } from "pinia";
+import { NDatePicker, NPagination, NSelect } from "naive-ui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useAuthStore } from "../src/stores/auth";
 import { settlementCsvFilename } from "../src/api/settlements";
 import SettlementsView from "../src/views/SettlementsView.vue";
+import { jsonResponse } from "./helpers/http";
+import { mountWithProviders } from "./helpers/mount";
 
 vi.mock("vue-router", () => ({
   useRouter: () => ({ push: vi.fn() }),
@@ -22,13 +22,6 @@ class ResizeObserverStub {
   observe(): void {}
   unobserve(): void {}
   disconnect(): void {}
-}
-
-function jsonResponse(body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { "Content-Type": "application/json" },
-  });
 }
 
 const ACCOUNT = {
@@ -202,17 +195,10 @@ function installFetch(includeTotalPnl: boolean, options: ListMockOptions = {}): 
   return calls;
 }
 
-async function mountView(role: "admin" | "user" = "admin") {
-  const pinia = createPinia();
-  setActivePinia(pinia);
-  useAuthStore().user = { id: 1, username: "admin", role };
-  const wrapper = mount(
-    {
-      components: { SettlementsView, NMessageProvider },
-      template: `<n-message-provider><SettlementsView /></n-message-provider>`,
-    },
-    { global: { plugins: [pinia] } },
-  );
+async function mountSettlementsView(role: "admin" | "user" = "admin") {
+  const wrapper = mountWithProviders(SettlementsView, {
+    user: { id: 1, username: "admin", role },
+  });
   await flushPromises();
   await flushPromises();
   return wrapper;
@@ -325,7 +311,7 @@ afterEach(() => {
 describe("SettlementsView 顶部 tabs", () => {
   it("默认权益：13 项指标、total_pnl 正负色；记录 tab 保留列表", async () => {
     installFetch(true);
-    const wrapper = await mountView();
+    const wrapper = await mountSettlementsView();
 
     const tabs = wrapper.findAll(".n-tabs-tab");
     expect(tabs.map((tab) => tab.text())).toEqual(["权益", "结算记录"]);
@@ -347,7 +333,7 @@ describe("SettlementsView 顶部 tabs", () => {
 
   it("旧后端无 total_pnl：显示 --，不伪造 0", async () => {
     installFetch(false);
-    const wrapper = await mountView();
+    const wrapper = await mountSettlementsView();
 
     const totalPnl = wrapper.get('[data-testid="settlement-metric-total_pnl"]');
     expect(totalPnl.text()).toContain("总盈亏");
@@ -362,7 +348,7 @@ describe("SettlementsView 顶部 tabs", () => {
 describe("SettlementsView 结算总视图（R-17.3）", () => {
   it("普通用户可切全部账号：aggregate=true 且不带 account_id，只返回本人现存账号", async () => {
     const calls = installAggregateFetch([RECORD]);
-    const wrapper = await mountView("user");
+    const wrapper = await mountSettlementsView("user");
 
     // 默认仍按当前激活账号单账号查询（不是“全部账号”），并带第一页分页。
     expect(calls.some((url) => url.includes("/api/trading/settlements?account_id=11"))).toBe(true);
@@ -392,7 +378,7 @@ describe("SettlementsView 结算总视图（R-17.3）", () => {
 
   it("admin 全量：可以出现 account_id=null 历史行，显示“已删除账号”", async () => {
     const calls = installAggregateFetch([RECORD, LEGACY_RECORD], "aggregate");
-    const wrapper = await mountView("admin");
+    const wrapper = await mountSettlementsView("admin");
 
     scopeSelect(wrapper).vm.$emit("update:value", "all");
     await flushPromises();
@@ -450,7 +436,7 @@ describe("SettlementsView 结算总视图（R-17.3）", () => {
       }),
     );
 
-    const wrapper = await mountView("user");
+    const wrapper = await mountSettlementsView("user");
     expect(wrapper.find('[data-testid="no-active-account"]').exists()).toBe(true);
 
     scopeSelect(wrapper).vm.$emit("update:value", "all");
@@ -469,7 +455,7 @@ describe("SettlementsView 结算总视图（R-17.3）", () => {
 describe("SettlementsView 记录筛选与分页", () => {
   it("默认当前激活账号：account_id/page/limit 正确，并显示后端 total", async () => {
     const calls = installFetch(true, { total: 45 });
-    const wrapper = await mountView("admin");
+    const wrapper = await mountSettlementsView("admin");
 
     const first = listCalls(calls)[0];
     expect(first).toContain("account_id=11");
@@ -484,7 +470,7 @@ describe("SettlementsView 记录筛选与分页", () => {
 
   it("本人具体账号筛选：传 account_id 并回到第 1 页", async () => {
     const calls = installFetch(true, { total: 45 });
-    const wrapper = await mountView("admin");
+    const wrapper = await mountSettlementsView("admin");
 
     pagination(wrapper).vm.$emit("update:page", 3);
     await flushPromises();
@@ -505,7 +491,7 @@ describe("SettlementsView 记录筛选与分页", () => {
 
   it("普通用户账号下拉只列本人账号", async () => {
     installFetch(true, { accounts: [ACCOUNT, ACCOUNT_2, OTHER_ACCOUNT] });
-    const wrapper = await mountView("user");
+    const wrapper = await mountSettlementsView("user");
 
     const labels = optionLabels(scopeSelect(wrapper).props("options") as unknown[]);
     expect(labels).toContain("第二账号");
@@ -516,7 +502,7 @@ describe("SettlementsView 记录筛选与分页", () => {
 
   it("日期范围传 YYYY-MM-DD 的 start_date/end_date；清空后不再传", async () => {
     const calls = installFetch(true, { total: 45 });
-    const wrapper = await mountView("admin");
+    const wrapper = await mountSettlementsView("admin");
     const range: [number, number] = [
       new Date(2026, 10, 1).getTime(),
       new Date(2026, 10, 10).getTime(),
@@ -544,7 +530,7 @@ describe("SettlementsView 记录筛选与分页", () => {
 
   it("分页：翻页请求对应 page；每页大小变化回到第 1 页并传 limit", async () => {
     const calls = installFetch(true, { total: 45 });
-    const wrapper = await mountView("admin");
+    const wrapper = await mountSettlementsView("admin");
 
     pagination(wrapper).vm.$emit("update:page", 2);
     await flushPromises();
@@ -565,7 +551,7 @@ describe("SettlementsView 记录筛选与分页", () => {
 
   it("日期变化同样回到第 1 页", async () => {
     const calls = installFetch(true, { total: 45 });
-    const wrapper = await mountView("admin");
+    const wrapper = await mountSettlementsView("admin");
 
     pagination(wrapper).vm.$emit("update:page", 3);
     await flushPromises();
@@ -689,7 +675,7 @@ describe("SettlementsView 详情板块（S2-C）", () => {
       }),
     );
 
-    const wrapper = await mountView("admin");
+    const wrapper = await mountSettlementsView("admin");
     await flushPromises();
     // 默认选中第一行 → 已发出详情 1。
     expect(calls.some((url) => url.endsWith("/api/trading/settlements/1"))).toBe(true);
@@ -736,7 +722,7 @@ describe("SettlementsView 详情板块（S2-C）", () => {
 
   it("funds 已解析时隐藏对账资金摘要，只展示结算单资金状况", async () => {
     installDetailFetch(detailBody(1));
-    const wrapper = await mountView("admin");
+    const wrapper = await mountSettlementsView("admin");
 
     expect(wrapper.text()).toContain("结算详情（对账差异）");
     expect(wrapper.text()).not.toContain("对账资金摘要");
@@ -759,7 +745,7 @@ describe("SettlementsView 详情板块（S2-C）", () => {
     };
     // 缺 sections_status = 旧后端降级：funds 不存在，摘要必须回退可见。
     installDetailFetch({ ...RECORD }, { rows: [rowWithCash] });
-    const wrapper = await mountView("admin");
+    const wrapper = await mountSettlementsView("admin");
 
     const detailHeader = wrapper
       .findAll(".n-collapse-item__header-main")
@@ -819,7 +805,7 @@ describe("SettlementsView 详情板块（S2-C）", () => {
         },
       }),
     );
-    const wrapper = await mountView("admin");
+    const wrapper = await mountSettlementsView("admin");
 
     const funds = wrapper.get('[data-testid="settlement-section-funds"]');
     expect(funds.text()).toContain("客户权益");
@@ -858,7 +844,7 @@ describe("SettlementsView 详情板块（S2-C）", () => {
         },
       }),
     );
-    const wrapper = await mountView("admin");
+    const wrapper = await mountSettlementsView("admin");
 
     expect(wrapper.get('[data-testid="settlement-sections-partial"]').text()).toContain("部分板块未能解析");
     expect(wrapper.get('[data-testid="settlement-section-funds"]').text()).toContain("客户权益");
@@ -871,7 +857,7 @@ describe("SettlementsView 详情板块（S2-C）", () => {
     installDetailFetch(
       detailBody(1, { sections_status: "raw_missing", sections: null, exportable: false }),
     );
-    const wrapper = await mountView("admin");
+    const wrapper = await mountSettlementsView("admin");
 
     expect(wrapper.get('[data-testid="settlement-sections-raw-missing"]').text()).toContain(
       "原始结算单未留存",
@@ -899,7 +885,7 @@ describe("SettlementsView 详情板块（S2-C）", () => {
         },
       }),
     );
-    const wrapper = await mountView("admin");
+    const wrapper = await mountSettlementsView("admin");
 
     expect(wrapper.get('[data-testid="settlement-sections-legacy"]').text()).toContain(
       "历史记录仅保留对账摘要",
@@ -913,7 +899,7 @@ describe("SettlementsView 详情板块（S2-C）", () => {
 
   it("旧后端详情缺 sections_status：提示仅剩对账摘要，不渲染板块/导出", async () => {
     installDetailFetch({ ...RECORD });
-    const wrapper = await mountView("admin");
+    const wrapper = await mountSettlementsView("admin");
 
     expect(wrapper.get('[data-testid="settlement-detail-legacy"]').text()).toContain(
       "历史记录仅保留对账摘要",
@@ -931,7 +917,7 @@ describe("SettlementsView 详情板块（S2-C）", () => {
           headers: { "Content-Type": "application/json" },
         }),
     );
-    const wrapper = await mountView("admin");
+    const wrapper = await mountSettlementsView("admin");
 
     expect(wrapper.get('[data-testid="settlement-detail-legacy"]').text()).toContain(
       "历史记录仅保留对账摘要",
@@ -951,7 +937,7 @@ describe("SettlementsView 详情板块（S2-C）", () => {
           headers: { "Content-Type": "application/json" },
         }),
     );
-    const wrapper = await mountView("admin");
+    const wrapper = await mountSettlementsView("admin");
 
     const errorBox = wrapper.get('[data-testid="settlement-detail-error"]');
     expect(errorBox.text()).toContain("完整板块加载失败");
@@ -975,7 +961,7 @@ describe("SettlementsView 详情板块（S2-C）", () => {
         downloaded = this.download;
       });
     try {
-      const wrapper = await mountView("admin");
+      const wrapper = await mountSettlementsView("admin");
       await wrapper.get('[data-testid="settlement-export"]').trigger("click");
       await flushPromises();
 
@@ -1006,7 +992,7 @@ describe("SettlementsView 详情板块（S2-C）", () => {
           { status: 422, headers: { "Content-Type": "application/json" } },
         ),
     });
-    const wrapper = await mountView("admin");
+    const wrapper = await mountSettlementsView("admin");
     await wrapper.get('[data-testid="settlement-export"]').trigger("click");
     await flushPromises();
 

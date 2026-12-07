@@ -7,11 +7,9 @@
  */
 
 import { flushPromises, mount } from "@vue/test-utils";
-import { NDatePicker, NMessageProvider } from "naive-ui";
-import { createPinia, setActivePinia } from "pinia";
+import { NDatePicker } from "naive-ui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AccountSummary, Position } from "../src/api/types";
-import { useAuthStore } from "../src/stores/auth";
 import { TradingDeskView } from "../src/features/trading-desk";
 import TradesTab from "../src/features/trading-desk/components/TradesTab.vue";
 import KLineDrawer from "../src/features/trading-desk/components/KLineDrawer.vue";
@@ -20,6 +18,8 @@ import { DEFAULT_INTERVALS } from "../src/lib/intervals";
 import { useKlineInterval } from "../src/shared/composables/useKlineInterval";
 import { usePagedList } from "../src/shared/composables/usePagedList";
 import type { TradeListItem } from "../src/api/trades";
+import { jsonResponse } from "./helpers/http";
+import { mountWithProviders } from "./helpers/mount";
 
 const pushMock = vi.fn();
 vi.mock("vue-router", () => ({
@@ -45,13 +45,6 @@ class FakeEventSource {
   close(): void {
     this.closed = true;
   }
-}
-
-function jsonResponse(body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { "Content-Type": "application/json" },
-  });
 }
 
 const ACTIVE_ACCOUNT = {
@@ -111,12 +104,7 @@ let summaryPayload: AccountSummary;
 let positionsPayload: Position[];
 let requests: string[] = [];
 
-async function mountView() {
-  const pinia = createPinia();
-  setActivePinia(pinia);
-  const auth = useAuthStore();
-  auth.user = { id: 1, username: "e2e", role: "user" };
-
+async function mountTradingDesk() {
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);
   vi.stubGlobal("EventSource", FakeEventSource);
   vi.stubGlobal(
@@ -149,13 +137,9 @@ async function mountView() {
     }),
   );
 
-  const wrapper = mount(
-    {
-      components: { TradingDeskView, NMessageProvider },
-      template: `<n-message-provider><TradingDeskView /></n-message-provider>`,
-    },
-    { global: { plugins: [pinia] } },
-  );
+  const wrapper = mountWithProviders(TradingDeskView, {
+    user: { id: 1, username: "e2e", role: "user" },
+  });
   await flushPromises();
   await flushPromises();
   return wrapper;
@@ -174,7 +158,7 @@ afterEach(() => {
 
 describe("交易工作台 Tab 与默认态", () => {
   it("五个 Tab 按 持仓/挂单/委托/成交/保护单 排列，默认持仓", async () => {
-    const wrapper = await mountView();
+    const wrapper = await mountTradingDesk();
     const tabs = wrapper.findAll('[role="tab"]');
     expect(tabs.map((tab) => tab.text())).toEqual(["持仓", "挂单", "委托", "成交", "保护单"]);
     expect(wrapper.get('[data-testid="desk-tab-positions"]').attributes("aria-selected")).toBe("true");
@@ -184,7 +168,7 @@ describe("交易工作台 Tab 与默认态", () => {
 
   it("默认持仓分页请求带 page/limit，并显示后端 total", async () => {
     positionsPayload = [position()];
-    const wrapper = await mountView();
+    const wrapper = await mountTradingDesk();
     expect(requests.some((url) => url.includes("/api/trading/positions") && url.includes("page=1") && url.includes("limit=20"))).toBe(true);
     expect(wrapper.get('[data-testid="positions-total"]').text()).toContain("共 1 条");
     expect(wrapper.get('[data-testid="position-contract"]').text()).toBe("rb2701");
@@ -193,7 +177,7 @@ describe("交易工作台 Tab 与默认态", () => {
 
   it("持仓行与详情按钮跳转品种详情，不提供行内平仓", async () => {
     positionsPayload = [position()];
-    const wrapper = await mountView();
+    const wrapper = await mountTradingDesk();
     expect(wrapper.get('[data-testid="positions-tab"]').text()).not.toContain("平仓");
     await wrapper.get('[data-testid="position-detail-rb2701-LONG"]').trigger("click");
     expect(pushMock).toHaveBeenCalledWith("/market/rb");
@@ -241,7 +225,7 @@ describe("成交时间范围（R-26 时区）", () => {
   });
 
   it("成交 Tab 默认请求 start/end 带 Z，不再发送无时区裸时间", async () => {
-    const wrapper = await mountView();
+    const wrapper = await mountTradingDesk();
     await wrapper.get('[data-testid="desk-tab-trades"]').trigger("click");
     await flushPromises();
     await flushPromises();
@@ -358,7 +342,7 @@ describe("TradesTab 跨日默认区间（R-26 reviewer）", () => {
 
 describe("保护单 Tab 按需加载", () => {
   it("非激活时不请求保护单/换月/合约；切到保护单 Tab 后才请求", async () => {
-    const wrapper = await mountView();
+    const wrapper = await mountTradingDesk();
     expect(requests.filter((url) => url.includes("/api/protective-orders"))).toHaveLength(0);
     expect(requests.filter((url) => url.includes("/api/market/instruments"))).toHaveLength(0);
 
@@ -506,7 +490,7 @@ describe("工作台资金来源标识（F-97）", () => {
       estimated_fields: [],
     });
     positionsPayload = [position({ float_pnl: "0", float_pnl_source: "BROKER" })];
-    const wrapper = await mountView();
+    const wrapper = await mountTradingDesk();
 
     expect(wrapper.get('[data-testid="summary-equity-source"]').text()).toBe("（柜台）");
     expect(wrapper.get('[data-testid="summary-unrealized-source"]').text()).toBe("（柜台）");
@@ -526,7 +510,7 @@ describe("工作台资金来源标识（F-97）", () => {
       estimated: true,
     });
     positionsPayload = [position({ float_pnl: "88", float_pnl_source: "DERIVED" })];
-    const wrapper = await mountView();
+    const wrapper = await mountTradingDesk();
 
     expect(wrapper.get('[data-testid="summary-equity-source"]').text()).toBe("（估算）");
     expect(wrapper.get('[data-testid="summary-unrealized-source"]').text()).toBe("（日切）");
@@ -536,7 +520,7 @@ describe("工作台资金来源标识（F-97）", () => {
   });
 
   it("刷新成功后显示本地「更新于 HH:mm:ss」", async () => {
-    const wrapper = await mountView();
+    const wrapper = await mountTradingDesk();
     expect(wrapper.get('[data-testid="summary-updated-at"]').text()).toMatch(/更新于 \d{2}:\d{2}:\d{2}/);
     wrapper.unmount();
   });

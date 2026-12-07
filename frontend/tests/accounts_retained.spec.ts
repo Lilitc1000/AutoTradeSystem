@@ -8,12 +8,11 @@
  */
 
 import { flushPromises, mount } from "@vue/test-utils";
-import { NMessageProvider } from "naive-ui";
-import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActivateAccountResult, SwitchPreflight, TradeAccountView } from "../src/api/accounts";
-import { useAuthStore } from "../src/stores/auth";
 import AccountsView from "../src/views/AccountsView.vue";
+import { jsonResponse } from "./helpers/http";
+import { mountWithProviders } from "./helpers/mount";
 
 class ResizeObserverStub {
   observe(): void {}
@@ -22,13 +21,6 @@ class ResizeObserverStub {
 }
 
 type ActivateCall = { id: number; body: unknown };
-
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
 
 function account(overrides: Partial<TradeAccountView>): TradeAccountView {
   return {
@@ -96,17 +88,10 @@ let activateResponse: ActivateAccountResult;
 let activateCalls: ActivateCall[];
 let wrapper: ReturnType<typeof mount> | null = null;
 
-function mountView() {
-  const pinia = createPinia();
-  setActivePinia(pinia);
-  useAuthStore().user = { id: 1, username: "admin", role: "admin" };
-  wrapper = mount(
-    {
-      components: { AccountsView, NMessageProvider },
-      template: `<n-message-provider><AccountsView /></n-message-provider>`,
-    },
-    { global: { plugins: [pinia] } },
-  );
+function mountAccountsRetainedView() {
+  wrapper = mountWithProviders(AccountsView, {
+    user: { id: 1, username: "admin", role: "admin" },
+  });
   return wrapper;
 }
 
@@ -118,7 +103,7 @@ async function settle(): Promise<void> {
 }
 
 async function openSwitch(
-  view: ReturnType<typeof mountView>,
+  view: ReturnType<typeof mountAccountsRetainedView>,
   accountId = 3,
 ): Promise<void> {
   await view.get(`[data-account-id="${accountId}"] [data-testid="account-activate"]`).trigger("click");
@@ -173,7 +158,7 @@ afterEach(() => {
 
 describe("账号运行态展示（W-MA-E）", () => {
   it("区分使用中/保护中/未激活，并展示 retained 原因", async () => {
-    const view = mountView();
+    const view = mountAccountsRetainedView();
     await settle();
 
     const tags = view.findAll('[data-testid="account-state"]');
@@ -192,7 +177,7 @@ describe("账号运行态展示（W-MA-E）", () => {
       retained_reasons: [],
       runtime_state_available: false,
     });
-    const view = mountView();
+    const view = mountAccountsRetainedView();
     await settle();
 
     expect(view.findAll('[data-testid="account-state"]')[1].text()).toBe("保护中");
@@ -210,7 +195,7 @@ describe("切换预检：容量阻断", () => {
       projected_md_sessions: 5,
       retained_after_switch: true,
     });
-    const view = mountView();
+    const view = mountAccountsRetainedView();
     await settle();
 
     await openSwitch(view);
@@ -241,7 +226,7 @@ describe("切换预检：容量阻断", () => {
       orders_available: true,
     } as SwitchPreflight;
     preflightResponse = legacy;
-    const view = mountView();
+    const view = mountAccountsRetainedView();
     await settle();
 
     await openSwitch(view);
@@ -266,7 +251,7 @@ describe("切换确认文案与 activate 载荷", () => {
       retained_reasons: ["POSITION", "PROTECTIVE", "PENDING", "OPEN_ORDERS"],
       projected_md_sessions: 3,
     });
-    const view = mountView();
+    const view = mountAccountsRetainedView();
     await settle();
 
     await openSwitch(view);
@@ -300,7 +285,7 @@ describe("切换确认文案与 activate 载荷", () => {
       draining_instance_ids: ["si-1"],
       retained_previous_ids: [1],
     };
-    const view = mountView();
+    const view = mountAccountsRetainedView();
     await settle();
 
     await openSwitch(view);
@@ -318,7 +303,7 @@ describe("账号弹窗宽度（U-15）", () => {
   it("切换/纠正弹窗统一使用 --modal-w-md 档位", async () => {
     // 有敞口才会弹确认框（无风险直接切换）。
     preflightResponse = preflight({ current_positions_count: 2 });
-    const view = mountView();
+    const view = mountAccountsRetainedView();
     await settle();
 
     await openSwitch(view);

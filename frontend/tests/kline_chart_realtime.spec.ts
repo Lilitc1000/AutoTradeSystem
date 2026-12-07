@@ -3,8 +3,7 @@
  *  jsdom 无 canvas，klinecharts 用 vi.mock 桩掉，只断言数据装载通道与调用次数。
  */
 
-import { flushPromises, mount } from "@vue/test-utils";
-import { createPinia } from "pinia";
+import { flushPromises } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { chartState, chartMock, initMock, disposeMock, registerOverlayMock } = vi.hoisted(
@@ -80,7 +79,7 @@ vi.mock("../src/lib/indicatorParams", async (importOriginal) => {
 });
 
 import type { BarRow } from "../src/api/market";
-import KLineChart from "../src/components/KLineChart.vue";
+import { mountKLineChart } from "./helpers/chart";
 
 class ResizeObserverStub {
   observe(): void {}
@@ -98,11 +97,8 @@ const BARS: BarRow[] = [
   bar("2026-11-13T09:32:00", 102),
 ];
 
-function mountChart(bars: BarRow[] = BARS) {
-  return mount(KLineChart, {
-    props: { symbol: "rb", interval: "1m", initialOverlay: [], bars },
-    global: { plugins: [createPinia()] },
-  });
+function mountRealtimeChart(bars: BarRow[] = BARS) {
+  return mountKLineChart({ bars });
 }
 
 beforeEach(() => {
@@ -133,7 +129,7 @@ afterEach(() => {
 
 describe("KLineChart 实时末根增量", () => {
   it("同 ts 更新末根只走 subscribeBar，不 resetData（缩放/滚动不重置）", async () => {
-    const wrapper = mountChart();
+    const wrapper = mountRealtimeChart();
     await flushPromises();
     expect(chartState.loader?.subscribeBar).toBeTypeOf("function");
     chartMock.resetData.mockClear();
@@ -152,7 +148,7 @@ describe("KLineChart 实时末根增量", () => {
   });
 
   it("追加新一分钟同样走增量通道", async () => {
-    const wrapper = mountChart();
+    const wrapper = mountRealtimeChart();
     await flushPromises();
     chartMock.resetData.mockClear();
     chartState.pushes = [];
@@ -170,7 +166,7 @@ describe("KLineChart 实时末根增量", () => {
   });
 
   it("REST 重载/切周期的全新对象数组才 resetData", async () => {
-    const wrapper = mountChart();
+    const wrapper = mountRealtimeChart();
     await flushPromises();
     chartMock.resetData.mockClear();
     chartState.pushes = [];
@@ -183,7 +179,7 @@ describe("KLineChart 实时末根增量", () => {
   });
 
   it("迟到 final 修改历史根：不 resetData（保留缩放），也不误推末根", async () => {
-    const wrapper = mountChart();
+    const wrapper = mountRealtimeChart();
     await flushPromises();
     chartMock.resetData.mockClear();
     chartState.pushes = [];
@@ -198,7 +194,7 @@ describe("KLineChart 实时末根增量", () => {
   });
 
   it("迟到 final 同时更新末根：历史根不重置，末根仍走增量", async () => {
-    const wrapper = mountChart();
+    const wrapper = mountRealtimeChart();
     await flushPromises();
     chartMock.resetData.mockClear();
     chartState.pushes = [];
@@ -218,7 +214,7 @@ describe("KLineChart 实时末根增量", () => {
 
 describe("KLineChart 页面暂停", () => {
   it("paused 期间可视范围变化不换算几何；恢复后同步补一次", async () => {
-    const wrapper = mountChart();
+    const wrapper = mountRealtimeChart();
     await flushPromises();
     const el = wrapper.get(".kline-dom");
     expect(el.attributes("data-visible-from")).toBe("0");

@@ -1,11 +1,11 @@
 /** 用户管理页（U-11）：标题层级去重 + 删除按钮危险色/实心态不回退。 */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { flushPromises, mount } from "@vue/test-utils";
-import { createPinia, setActivePinia } from "pinia";
-import { NMessageProvider } from "naive-ui";
+import { flushPromises } from "@vue/test-utils";
 import UsersView from "../src/views/UsersView.vue";
 import type { UserView } from "../src/api/users";
+import { jsonResponse } from "./helpers/http";
+import { mountWithProviders } from "./helpers/mount";
 
 class ResizeObserverStub {
   observe(): void {}
@@ -41,15 +41,9 @@ const USERS: UserView[] = [
   user({ id: 2, username: "admin", role: "admin" }),
 ];
 
-function jsonResponse(data: unknown): Response {
-  return { ok: true, json: async () => data } as Response;
-}
-
 type FetchImpl = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
-function mountView(fetchImpl?: FetchImpl) {
-  const pinia = createPinia();
-  setActivePinia(pinia);
+function mountUsersView(fetchImpl?: FetchImpl) {
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);
   vi.stubGlobal(
     "fetch",
@@ -62,13 +56,7 @@ function mountView(fetchImpl?: FetchImpl) {
         }),
     ),
   );
-  return mount(
-    {
-      components: { UsersView, NMessageProvider },
-      template: `<n-message-provider><UsersView /></n-message-provider>`,
-    },
-    { global: { plugins: [pinia] } },
-  );
+  return mountWithProviders(UsersView);
 }
 
 async function settle(): Promise<void> {
@@ -94,7 +82,7 @@ afterEach(() => {
 
 describe("用户管理页标题与危险操作（U-11）", () => {
   it("卡片标题为「用户列表」，不重复顶栏的「用户管理」", async () => {
-    const wrapper = mountView();
+    const wrapper = mountUsersView();
     await flushPromises();
 
     expect(wrapper.text()).toContain("用户列表");
@@ -104,7 +92,7 @@ describe("用户管理页标题与危险操作（U-11）", () => {
   });
 
   it("删除按钮使用实心危险色（不得回退到低对比度 tertiary）", async () => {
-    const wrapper = mountView();
+    const wrapper = mountUsersView();
     await flushPromises();
 
     const rows = wrapper.findAll('[data-testid="user-row"]');
@@ -124,7 +112,7 @@ describe("用户管理页标题与危险操作（U-11）", () => {
 
 describe("用户弹窗宽度（U-15）", () => {
   it("新建/权限/配额/重置密码使用统一宽度档位", async () => {
-    const wrapper = mountView();
+    const wrapper = mountUsersView();
     await settle();
 
     await wrapper.get('[data-testid="user-create"]').trigger("click");
@@ -148,7 +136,7 @@ describe("用户弹窗宽度（U-15）", () => {
 describe("删除用户确认文案（S-11）", () => {
   it("确认框说明级联影响与历史数据归属，取消时不发 DELETE", async () => {
     const calls: string[] = [];
-    const wrapper = mountView(async (input, init) => {
+    const wrapper = mountUsersView(async (input, init) => {
       const url = String(input);
       calls.push(`${init?.method ?? "GET"} ${url}`);
       if (url.includes("/api/users")) return jsonResponse({ users: USERS });
@@ -178,7 +166,7 @@ describe("删除用户确认文案（S-11）", () => {
 
   it("确认后发出 DELETE", async () => {
     const calls: string[] = [];
-    const wrapper = mountView(async (input, init) => {
+    const wrapper = mountUsersView(async (input, init) => {
       const url = String(input);
       calls.push(`${init?.method ?? "GET"} ${url}`);
       if (url.includes("/api/users")) return jsonResponse({ users: USERS });

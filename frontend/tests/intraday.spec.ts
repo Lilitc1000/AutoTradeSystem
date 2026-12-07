@@ -9,15 +9,12 @@
 import { describe, expect, it } from "vitest";
 import type { BarRow } from "../src/api/market";
 import { buildIntraday, INTRADAY_BAR_WINDOW } from "../src/lib/intraday";
+import { localTs } from "./helpers/time";
 
 /** 本地时间 ISO（无时区）——buildIntraday 用本地 getHours 归属时段，时区无关。 */
 function iso(month: number, day: number, hour: number, minute: number): string {
   const p = (n: number) => String(n).padStart(2, "0");
   return `2026-${p(month)}-${p(day)}T${p(hour)}:${p(minute)}:00`;
-}
-
-function localTs(month: number, day: number, hour: number, minute: number, second = 0): number {
-  return new Date(2026, month - 1, day, hour, minute, second).getTime();
 }
 
 function bar(month: number, day: number, hour: number, minute: number, close: number, volume = 10): BarRow {

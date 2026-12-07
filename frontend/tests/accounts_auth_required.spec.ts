@@ -8,9 +8,8 @@
  *  Naive UI 依赖 ResizeObserver，jsdom 未实现，测试前补桩。
  */
 
-import { flushPromises, mount } from "@vue/test-utils";
-import { NMessageProvider, NSwitch } from "naive-ui";
-import { createPinia } from "pinia";
+import { flushPromises } from "@vue/test-utils";
+import { NSwitch } from "naive-ui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TradeAccountView } from "../src/api/accounts";
 import {
@@ -20,6 +19,8 @@ import {
   normalizeAuthRequired,
 } from "../src/lib/accountAuth";
 import AccountsView from "../src/views/AccountsView.vue";
+import { jsonResponse } from "./helpers/http";
+import { mountWithProviders } from "./helpers/mount";
 
 class ResizeObserverStub {
   observe(): void {}
@@ -64,35 +65,22 @@ const nsightAccount: TradeAccountView = {
 let accounts: TradeAccountView[] = [];
 let calls: FetchCall[] = [];
 
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
+function mountAccountsAuthRequiredView() {
+  return mountWithProviders(AccountsView);
 }
 
-function mountView() {
-  return mount(
-    {
-      components: { AccountsView, NMessageProvider },
-      template: `<n-message-provider><AccountsView /></n-message-provider>`,
-    },
-    { global: { plugins: [createPinia()] } },
-  );
-}
-
-async function fillRequired(wrapper: ReturnType<typeof mountView>): Promise<void> {
+async function fillRequired(wrapper: ReturnType<typeof mountAccountsAuthRequiredView>): Promise<void> {
   await wrapper.get('[data-testid="account-name"] input').setValue("新账号");
   await wrapper.get('[data-testid="account-user-id"] input').setValue("user8");
   await wrapper.get('[data-testid="account-password"] input').setValue("pass123");
 }
 
-function authSwitch(wrapper: ReturnType<typeof mountView>) {
+function authSwitch(wrapper: ReturnType<typeof mountAccountsAuthRequiredView>) {
   return wrapper.getComponent(NSwitch);
 }
 
 async function setAuthRequired(
-  wrapper: ReturnType<typeof mountView>,
+  wrapper: ReturnType<typeof mountAccountsAuthRequiredView>,
   value: boolean,
 ): Promise<void> {
   authSwitch(wrapper).vm.$emit("update:value", value);
@@ -137,7 +125,7 @@ describe("账号认证开关纯函数", () => {
 
 describe("AccountsView：认证开关（R-25）", () => {
   it("新建默认开启；关闭后清空 SimNow 预填并允许空 AppID/AuthCode 提交", async () => {
-    const wrapper = mountView();
+    const wrapper = mountAccountsAuthRequiredView();
     await flushPromises();
 
     await wrapper.get('[data-testid="account-create"]').trigger("click");
@@ -170,7 +158,7 @@ describe("AccountsView：认证开关（R-25）", () => {
   });
 
   it("新建保持认证时缺 AppID/AuthCode 给出中文提示且不提交", async () => {
-    const wrapper = mountView();
+    const wrapper = mountAccountsAuthRequiredView();
     await flushPromises();
 
     await wrapper.get('[data-testid="account-create"]').trigger("click");
@@ -189,7 +177,7 @@ describe("AccountsView：认证开关（R-25）", () => {
 
   it("列表卡片展示认证必填/可选，旧响应缺字段按必填兜底", async () => {
     accounts = [simAccount, nsightAccount];
-    const wrapper = mountView();
+    const wrapper = mountAccountsAuthRequiredView();
     await flushPromises();
 
     const tags = wrapper.findAll('[data-testid="account-auth-required-tag"]');
@@ -201,7 +189,7 @@ describe("AccountsView：认证开关（R-25）", () => {
 
   it("编辑 NSight 账号回显关闭状态，保存带 auth_required=false 且不 422", async () => {
     accounts = [nsightAccount];
-    const wrapper = mountView();
+    const wrapper = mountAccountsAuthRequiredView();
     await flushPromises();
 
     await wrapper.get('[data-testid="account-edit"]').trigger("click");
@@ -220,7 +208,7 @@ describe("AccountsView：认证开关（R-25）", () => {
 
   it("编辑 false→true 且库内无认证码：提示补填，不发送请求", async () => {
     accounts = [nsightAccount];
-    const wrapper = mountView();
+    const wrapper = mountAccountsAuthRequiredView();
     await flushPromises();
 
     await wrapper.get('[data-testid="account-edit"]').trigger("click");

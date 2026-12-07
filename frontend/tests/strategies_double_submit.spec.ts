@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StrategyDetail } from "../src/api/strategies";
 import { useAuthStore } from "../src/stores/auth";
 import StrategyDetailView from "../src/views/StrategyDetailView.vue";
+import { createFetchStub, jsonResponse } from "./helpers/http";
 
 vi.mock("vue-router", () => ({
   useRouter: () => ({ push: vi.fn() }),
@@ -30,13 +31,6 @@ class ResizeObserverStub {
 }
 
 type FetchCall = { url: string; method: string; body: unknown };
-
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
 
 const DETAIL: StrategyDetail = {
   id: 1,
@@ -89,48 +83,48 @@ const DETAIL: StrategyDetail = {
 let calls: FetchCall[] = [];
 let pendingPost: Array<(response: Response) => void> = [];
 
-function fetchStub(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const url = String(input);
-  const method = init?.method ?? "GET";
-  calls.push({
-    url,
-    method,
-    body: init?.body ? JSON.parse(String(init.body)) : null,
-  });
-
-  if (method === "POST") {
-    // 所有写请求挂起，模拟在途；由用例结束前 resolve。
-    return new Promise<Response>((resolve) => {
-      pendingPost.push(resolve);
+const strategiesDoubleSubmitFetch = createFetchStub([
+  ({ url, method, init }) => {
+    calls.push({
+      url,
+      method,
+      body: init?.body ? JSON.parse(String(init.body)) : null,
     });
-  }
-  if (url.includes("/api/accounts")) return Promise.resolve(jsonResponse({ accounts: [] }));
-  if (url.includes("/api/strategies/instances")) {
-    return Promise.resolve(jsonResponse({ instances: [] }));
-  }
-  if (url.includes("/api/strategies/templates")) {
-    return Promise.resolve(
-      jsonResponse({
-        templates: [
-          {
-            id: "DEFAULT_TREND_ATR",
-            name: "常用趋势策略",
-            description: "默认模板",
-            params_schema: {},
-            default_params: {},
-          },
-        ],
-      }),
-    );
-  }
-  if (url.includes("/api/strategies/strat-1")) {
-    return Promise.resolve(jsonResponse(DETAIL));
-  }
-  if (url.includes("/api/strategies")) {
-    return Promise.resolve(jsonResponse({ strategies: [] }));
-  }
-  return Promise.resolve(jsonResponse({}));
-}
+
+    if (method === "POST") {
+      // 所有写请求挂起，模拟在途；由用例结束前 resolve。
+      return new Promise<Response>((resolve) => {
+        pendingPost.push(resolve);
+      });
+    }
+    if (url.includes("/api/accounts")) return Promise.resolve(jsonResponse({ accounts: [] }));
+    if (url.includes("/api/strategies/instances")) {
+      return Promise.resolve(jsonResponse({ instances: [] }));
+    }
+    if (url.includes("/api/strategies/templates")) {
+      return Promise.resolve(
+        jsonResponse({
+          templates: [
+            {
+              id: "DEFAULT_TREND_ATR",
+              name: "常用趋势策略",
+              description: "默认模板",
+              params_schema: {},
+              default_params: {},
+            },
+          ],
+        }),
+      );
+    }
+    if (url.includes("/api/strategies/strat-1")) {
+      return Promise.resolve(jsonResponse(DETAIL));
+    }
+    if (url.includes("/api/strategies")) {
+      return Promise.resolve(jsonResponse({ strategies: [] }));
+    }
+    return undefined;
+  },
+]);
 
 let wrappers: ReturnType<typeof mount>[] = [];
 
@@ -179,7 +173,7 @@ beforeEach(() => {
   calls = [];
   pendingPost = [];
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);
-  vi.stubGlobal("fetch", vi.fn(fetchStub));
+  vi.stubGlobal("fetch", vi.fn(strategiesDoubleSubmitFetch));
 });
 
 afterEach(() => {

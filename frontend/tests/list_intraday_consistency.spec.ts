@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest";
 import type { BarRow } from "../src/api/market";
 import { buildIntraday } from "../src/lib/intraday";
 import { buildListSparkline } from "../src/lib/list_sparkline";
+import { localTs } from "./helpers/time";
 
 function pad(n: number): string {
   return String(n).padStart(2, "0");
@@ -20,10 +21,6 @@ function localIso(ts: number): string {
   const d = new Date(ts);
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` +
     `T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-}
-
-function localTs(month: number, day: number, hour: number, minute: number, second = 0): number {
-  return new Date(2026, month - 1, day, hour, minute, second).getTime();
 }
 
 function barAt(ts: number, close: number, volume = 10): BarRow {

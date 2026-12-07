@@ -16,6 +16,7 @@ import type { QuoteSnapshot } from "../src/api/market";
 import { useAuthStore } from "../src/stores/auth";
 import { useOwnerScopeStore } from "../src/stores/ownerScope";
 import { useTradeAccountsStore } from "../src/stores/tradeAccounts";
+import { jsonResponse } from "./helpers/http";
 
 class ResizeObserverStub {
   observe(): void {}
@@ -32,15 +33,6 @@ class FakeEventSource {
   close(): void {
     this.readyState = 2;
   }
-}
-
-function jsonResponse(data: unknown, status = 200): Response {
-  return {
-    ok: status >= 200 && status < 300,
-    status,
-    json: async () => data,
-    text: async () => JSON.stringify(data),
-  } as Response;
 }
 
 function tradeAccount(id: number, isActive: boolean): TradeAccountView {

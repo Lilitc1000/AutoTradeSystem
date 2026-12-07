@@ -1,25 +1,20 @@
 /** 账号页对账卡集成：admin 按 owner 作用域请求、普通用户不请求不渲染、
  *  owner 切换后重新拉取且只读展示。后端当前仅管理员可读对账状态。 */
 
-import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
-import { NMessageProvider, NSelect } from "naive-ui";
+import { flushPromises, type VueWrapper } from "@vue/test-utils";
+import { NSelect } from "naive-ui";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TradeAccountView } from "../src/api/accounts";
 import { useAuthStore } from "../src/stores/auth";
 import AccountsView from "../src/views/AccountsView.vue";
+import { jsonResponse } from "./helpers/http";
+import { mountWithProviders } from "./helpers/mount";
 
 class ResizeObserverStub {
   observe(): void {}
   unobserve(): void {}
   disconnect(): void {}
-}
-
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
 }
 
 function account(overrides: Partial<TradeAccountView>): TradeAccountView {
@@ -134,14 +129,8 @@ function ownerSelect(view: VueWrapper) {
     .find((item) => item.attributes("data-testid") === "account-owner-filter");
 }
 
-function mountView(pinia: ReturnType<typeof createPinia>) {
-  return mount(
-    {
-      components: { AccountsView, NMessageProvider },
-      template: `<n-message-provider><AccountsView /></n-message-provider>`,
-    },
-    { global: { plugins: [pinia] } },
-  );
+function mountAccountsReconciliationView(pinia: ReturnType<typeof createPinia>) {
+  return mountWithProviders(AccountsView, { pinia });
 }
 
 beforeEach(() => {
@@ -195,7 +184,7 @@ describe("账号页对账卡：admin", () => {
     const pinia = createPinia();
     setActivePinia(pinia);
     useAuthStore().user = { id: 1, username: "admin", role: "admin" };
-    wrapper = mountView(pinia);
+    wrapper = mountAccountsReconciliationView(pinia);
     await flushPromises();
     await flushPromises();
 
@@ -212,7 +201,7 @@ describe("账号页对账卡：admin", () => {
     const pinia = createPinia();
     setActivePinia(pinia);
     useAuthStore().user = { id: 1, username: "admin", role: "admin" };
-    wrapper = mountView(pinia);
+    wrapper = mountAccountsReconciliationView(pinia);
     await flushPromises();
     await flushPromises();
 
@@ -239,7 +228,7 @@ describe("账号页对账卡：admin", () => {
     const pinia = createPinia();
     setActivePinia(pinia);
     useAuthStore().user = { id: 1, username: "admin", role: "admin" };
-    wrapper = mountView(pinia);
+    wrapper = mountAccountsReconciliationView(pinia);
     await flushPromises();
     await flushPromises();
 
@@ -256,7 +245,7 @@ describe("账号页对账卡：普通用户", () => {
     const pinia = createPinia();
     setActivePinia(pinia);
     useAuthStore().user = { id: 2, username: "alice", role: "user" };
-    wrapper = mountView(pinia);
+    wrapper = mountAccountsReconciliationView(pinia);
     await flushPromises();
     await flushPromises();
 

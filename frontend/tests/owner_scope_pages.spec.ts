@@ -13,6 +13,7 @@ import { useOwnerScopeStore } from "../src/stores/ownerScope";
 import { TradingDeskView } from "../src/features/trading-desk";
 import { ProtectiveOrdersPanel } from "../src/features/protection";
 import SettlementsView from "../src/views/SettlementsView.vue";
+import { jsonResponse } from "./helpers/http";
 
 vi.mock("vue-router", () => ({
   useRouter: () => ({ push: vi.fn() }),
@@ -37,13 +38,6 @@ class FakeEventSource {
   close(): void {
     this.closed = true;
   }
-}
-
-function jsonResponse(body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { "Content-Type": "application/json" },
-  });
 }
 
 const OWN_ACCOUNT = {

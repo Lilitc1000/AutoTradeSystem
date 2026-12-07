@@ -5,13 +5,12 @@
  */
 
 import { flushPromises, mount } from "@vue/test-utils";
-import { NMessageProvider } from "naive-ui";
-import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import StrategiesView from "../src/views/StrategiesView.vue";
-import { useAuthStore } from "../src/stores/auth";
 import { defaultStrategyId } from "../src/lib/strategy_display";
 import type { StrategyBrief } from "../src/api/strategies";
+import { createFetchStub, jsonResponse } from "./helpers/http";
+import { mountWithProviders } from "./helpers/mount";
 
 const push = vi.fn();
 vi.mock("vue-router", () => ({
@@ -22,13 +21,6 @@ class ResizeObserverStub {
   observe(): void {}
   unobserve(): void {}
   disconnect(): void {}
-}
-
-function jsonResponse(body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { "Content-Type": "application/json" },
-  });
 }
 
 const BRIEF: StrategyBrief = {
@@ -51,31 +43,26 @@ const CUSTOM: StrategyBrief = {
   source_template_key: null,
 };
 
-function fetchStub(input: RequestInfo | URL): Promise<Response> {
-  const url = String(input);
-  if (url.includes("/api/accounts")) return Promise.resolve(jsonResponse({ accounts: [] }));
-  if (url.includes("/api/strategies/instances")) {
-    return Promise.resolve(jsonResponse({ instances: [] }));
-  }
-  if (url.includes("/api/strategies")) {
-    return Promise.resolve(jsonResponse({ strategies: [BRIEF] }));
-  }
-  return Promise.resolve(jsonResponse({}));
-}
+const strategyCreateFormFetch = createFetchStub([
+  ({ url }) => {
+    if (url.includes("/api/accounts")) return Promise.resolve(jsonResponse({ accounts: [] }));
+    if (url.includes("/api/strategies/instances")) {
+      return Promise.resolve(jsonResponse({ instances: [] }));
+    }
+    if (url.includes("/api/strategies")) {
+      return Promise.resolve(jsonResponse({ strategies: [BRIEF] }));
+    }
+    return undefined;
+  },
+]);
 
 let wrappers: ReturnType<typeof mount>[] = [];
 
-function mountView(): ReturnType<typeof mount> {
-  const pinia = createPinia();
-  setActivePinia(pinia);
-  useAuthStore().user = { id: 1, username: "e2e", role: "user" };
-  const wrapper = mount(
-    {
-      components: { StrategiesView, NMessageProvider },
-      template: `<n-message-provider><StrategiesView /></n-message-provider>`,
-    },
-    { attachTo: document.body, global: { plugins: [pinia] } },
-  );
+function mountStrategyCreateForm(): ReturnType<typeof mount> {
+  const wrapper = mountWithProviders(StrategiesView, {
+    user: { id: 1, username: "e2e", role: "user" },
+    attachTo: document.body,
+  });
   wrappers.push(wrapper);
   return wrapper;
 }
@@ -91,7 +78,7 @@ function clickButton(root: ParentNode, text: string) {
 beforeEach(() => {
   push.mockReset();
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);
-  vi.stubGlobal("fetch", vi.fn(fetchStub));
+  vi.stubGlobal("fetch", vi.fn(strategyCreateFormFetch));
 });
 
 afterEach(() => {
@@ -102,7 +89,7 @@ afterEach(() => {
 
 describe("新建策略入口（B8-D）", () => {
   it("点击「新建策略」跳转全页向导 /strategies/new", async () => {
-    mountView();
+    mountStrategyCreateForm();
     await flushPromises();
     await flushPromises();
 

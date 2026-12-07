@@ -18,6 +18,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BacktestReport, BacktestRunSummary, BacktestTrade } from "../src/api/backtest";
 import { useAuthStore } from "../src/stores/auth";
 import BacktestView from "../src/views/BacktestView.vue";
+import { jsonResponse } from "./helpers/http";
 
 vi.mock("../src/components/KLineChart.vue", () => ({
   default: {
@@ -38,13 +39,6 @@ class ResizeObserverStub {
   observe(): void {}
   unobserve(): void {}
   disconnect(): void {}
-}
-
-function jsonResponse(body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { "Content-Type": "application/json" },
-  });
 }
 
 const RUN: BacktestRunSummary = {

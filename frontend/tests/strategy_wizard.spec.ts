@@ -6,6 +6,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import StrategyWizardView from "../src/views/StrategyWizardView.vue";
 import { useAuthStore } from "../src/stores/auth";
+import { createFetchStub, jsonResponse } from "./helpers/http";
 
 const push = vi.fn();
 vi.mock("vue-router", () => ({
@@ -28,13 +29,6 @@ class ResizeObserverStub {
   observe(): void {}
   unobserve(): void {}
   disconnect(): void {}
-}
-
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
 }
 
 const INSTRUMENT = {
@@ -64,50 +58,50 @@ const TEMPLATE = {
   default_params: {},
 };
 
-function fetchStub(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const url = String(input);
-  const method = init?.method ?? "GET";
-  if (url.includes("/api/market/instruments")) {
-    return Promise.resolve(
-      jsonResponse({
-        instruments: [INSTRUMENT],
-        liquidity_meta: { default_symbols: ["rb"] },
-      }),
-    );
-  }
-  if (url.includes("/api/strategies/templates")) {
-    return Promise.resolve(jsonResponse({ templates: [TEMPLATE] }));
-  }
-  if (url.includes("/api/strategies/ir/validate")) {
-    return Promise.resolve(
-      jsonResponse({
-        valid: true,
-        normalized_plan: {},
-        plan_hash: "abcdef1234567890",
-        normalized_ir: {},
-        compiled_hash: "1234567890abcdef",
-        warnings: [],
-      }),
-    );
-  }
-  if (url.includes("/api/strategies/plan/validate")) {
-    return Promise.resolve(
-      jsonResponse({
-        valid: true,
-        normalized_plan: {},
-        plan_hash: "abcdef1234567890",
-        warnings: [],
-      }),
-    );
-  }
-  if (method === "POST" && /\/api\/strategies$/.test(url)) {
-    postCount += 1;
-    createBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
-    return Promise.resolve(jsonResponse({ strategy_id: "strat-new" }));
-  }
-  if (url.includes("/api/accounts")) return Promise.resolve(jsonResponse({ accounts: [] }));
-  return Promise.resolve(jsonResponse({}));
-}
+const strategyWizardFetch = createFetchStub([
+  ({ url, method, init }) => {
+    if (url.includes("/api/market/instruments")) {
+      return Promise.resolve(
+        jsonResponse({
+          instruments: [INSTRUMENT],
+          liquidity_meta: { default_symbols: ["rb"] },
+        }),
+      );
+    }
+    if (url.includes("/api/strategies/templates")) {
+      return Promise.resolve(jsonResponse({ templates: [TEMPLATE] }));
+    }
+    if (url.includes("/api/strategies/ir/validate")) {
+      return Promise.resolve(
+        jsonResponse({
+          valid: true,
+          normalized_plan: {},
+          plan_hash: "abcdef1234567890",
+          normalized_ir: {},
+          compiled_hash: "1234567890abcdef",
+          warnings: [],
+        }),
+      );
+    }
+    if (url.includes("/api/strategies/plan/validate")) {
+      return Promise.resolve(
+        jsonResponse({
+          valid: true,
+          normalized_plan: {},
+          plan_hash: "abcdef1234567890",
+          warnings: [],
+        }),
+      );
+    }
+    if (method === "POST" && /\/api\/strategies$/.test(url)) {
+      postCount += 1;
+      createBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+      return Promise.resolve(jsonResponse({ strategy_id: "strat-new" }));
+    }
+    if (url.includes("/api/accounts")) return Promise.resolve(jsonResponse({ accounts: [] }));
+    return undefined;
+  },
+]);
 
 let wrappers: ReturnType<typeof mount>[] = [];
 
@@ -170,7 +164,7 @@ beforeEach(() => {
     dispatchEvent: () => false,
   }));
   Element.prototype.scrollTo = () => {};
-  vi.stubGlobal("fetch", vi.fn(fetchStub));
+  vi.stubGlobal("fetch", vi.fn(strategyWizardFetch));
 });
 
 afterEach(() => {

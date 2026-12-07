@@ -4,12 +4,13 @@
  *  Naive UI 依赖 ResizeObserver，jsdom 未实现，需在测试前补桩。
  */
 
-import { flushPromises, mount } from "@vue/test-utils";
-import { NMessageProvider, NSelect } from "naive-ui";
-import { createPinia } from "pinia";
+import { flushPromises } from "@vue/test-utils";
+import { NSelect } from "naive-ui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TradeAccountView } from "../src/api/accounts";
 import AccountsView from "../src/views/AccountsView.vue";
+import { jsonResponse } from "./helpers/http";
+import { mountWithProviders } from "./helpers/mount";
 
 class ResizeObserverStub {
   observe(): void {}
@@ -43,13 +44,6 @@ const account: TradeAccountView = {
 let calls: FetchCall[] = [];
 let saveResponse: () => Response;
 
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
-
 /** 模拟“柜台连接测试无响应”：只由 AbortSignal 中断。 */
 function hangingFetch(init?: RequestInit): Promise<Response> {
   return new Promise((_resolve, reject) => {
@@ -61,23 +55,17 @@ function hangingFetch(init?: RequestInit): Promise<Response> {
   });
 }
 
-function mountView() {
-  return mount(
-    {
-      components: { AccountsView, NMessageProvider },
-      template: `<n-message-provider><AccountsView /></n-message-provider>`,
-    },
-    { global: { plugins: [createPinia()] } },
-  );
+function mountAccountsView() {
+  return mountWithProviders(AccountsView);
 }
 
-async function fillRequired(wrapper: ReturnType<typeof mountView>): Promise<void> {
+async function fillRequired(wrapper: ReturnType<typeof mountAccountsView>): Promise<void> {
   await wrapper.get('[data-testid="account-name"] input').setValue("新账号");
   await wrapper.get('[data-testid="account-user-id"] input').setValue("user8");
   await wrapper.get('[data-testid="account-password"] input').setValue("pass123");
 }
 
-function mdSessionSelect(wrapper: ReturnType<typeof mountView>) {
+function mdSessionSelect(wrapper: ReturnType<typeof mountAccountsView>) {
   return wrapper
     .findAllComponents(NSelect)
     .find((item) => item.attributes("data-testid") === "account-ctp-session-select")!;
@@ -108,7 +96,7 @@ afterEach(() => {
 
 describe("AccountsView：CTP 服务窗口", () => {
   it("新建默认 STANDARD，提交时携带枚举", async () => {
-    const wrapper = mountView();
+    const wrapper = mountAccountsView();
     await flushPromises();
 
     await wrapper.get('[data-testid="account-create"]').trigger("click");
@@ -126,7 +114,7 @@ describe("AccountsView：CTP 服务窗口", () => {
   });
 
   it("编辑回填当前值，并可改为 SIMNOW_7X24 提交", async () => {
-    const wrapper = mountView();
+    const wrapper = mountAccountsView();
     await flushPromises();
 
     await wrapper.get('[data-testid="account-edit"]').trigger("click");
@@ -145,7 +133,7 @@ describe("AccountsView：CTP 服务窗口", () => {
   });
 
   it("编辑可改为 DAY_ONLY 提交", async () => {
-    const wrapper = mountView();
+    const wrapper = mountAccountsView();
     await flushPromises();
 
     await wrapper.get('[data-testid="account-edit"]').trigger("click");
@@ -173,7 +161,7 @@ describe("AccountsView：CTP 服务窗口", () => {
         },
         422,
       );
-    const wrapper = mountView();
+    const wrapper = mountAccountsView();
     await flushPromises();
 
     await wrapper.get('[data-testid="account-edit"]').trigger("click");
@@ -201,7 +189,7 @@ describe("AccountsView 连接测试取消（U-07）", () => {
       }),
     );
 
-    const wrapper = mountView();
+    const wrapper = mountAccountsView();
     await flushPromises();
 
     await wrapper.get('[data-testid="account-test"]').trigger("click");
@@ -221,7 +209,7 @@ describe("AccountsView 连接测试取消（U-07）", () => {
 
 describe("AccountsView 表单字段纵向堆叠（U-15）", () => {
   it("交易前置的说明位于控件下方同一 .field-stack，760 下不被并排挤压", async () => {
-    const wrapper = mountView();
+    const wrapper = mountAccountsView();
     await flushPromises();
 
     await wrapper.get('[data-testid="account-create"]').trigger("click");
@@ -237,7 +225,7 @@ describe("AccountsView 表单字段纵向堆叠（U-15）", () => {
 
 describe("AccountsView 账号列表行化（P2-17）", () => {
   it("每个账号渲染为一行（名称/环境/服务窗口/测试结果/操作），不再嵌套卡片", async () => {
-    const wrapper = mountView();
+    const wrapper = mountAccountsView();
     await flushPromises();
 
     const rows = wrapper.findAll('[data-testid="account-row"]');

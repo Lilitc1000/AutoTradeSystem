@@ -15,18 +15,12 @@ import type { TradeAccountView } from "../src/api/accounts";
 import type { UserView } from "../src/api/users";
 import { useAuthStore } from "../src/stores/auth";
 import AccountsView from "../src/views/AccountsView.vue";
+import { jsonResponse } from "./helpers/http";
 
 class ResizeObserverStub {
   observe(): void {}
   unobserve(): void {}
   disconnect(): void {}
-}
-
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
 }
 
 function account(overrides: Partial<TradeAccountView>): TradeAccountView {

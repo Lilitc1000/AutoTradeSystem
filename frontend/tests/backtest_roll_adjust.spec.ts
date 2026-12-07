@@ -16,6 +16,7 @@ import type { BacktestReport, BacktestRunSummary } from "../src/api/backtest";
 import { ROLL_ADJUST_OPTIONS } from "../src/features/backtest";
 import { useAuthStore } from "../src/stores/auth";
 import BacktestView from "../src/views/BacktestView.vue";
+import { createFetchStub, jsonResponse } from "./helpers/http";
 
 class ResizeObserverStub {
   observe(): void {}
@@ -24,13 +25,6 @@ class ResizeObserverStub {
 }
 
 type FetchCall = { url: string; method: string; body: unknown };
-
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
 
 const INSTRUMENTS = {
   instruments: [
@@ -100,49 +94,49 @@ let calls: FetchCall[] = [];
 let reportConfig: BacktestReport["config"] = {};
 let wrappers: ReturnType<typeof mount>[] = [];
 
-function fetchStub(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const url = String(input);
-  const method = init?.method ?? "GET";
-  calls.push({
-    url,
-    method,
-    body: init?.body ? JSON.parse(String(init.body)) : null,
-  });
-  if (url.includes("/api/strategies/templates")) {
-    return Promise.resolve(jsonResponse({ templates: [] }));
-  }
-  if (/\/api\/strategies\/strat-1$/.test(url)) return Promise.resolve(jsonResponse(DETAIL));
-  if (url.includes("/api/strategies")) {
-    return Promise.resolve(jsonResponse({ strategies: [STRATEGY] }));
-  }
-  if (url.includes("/api/market/instruments")) return Promise.resolve(jsonResponse(INSTRUMENTS));
-  if (url.includes("/api/backtest/jobs") && method === "POST") {
-    // 故意返回 500：保持弹窗打开，只验证提交载荷。
-    return Promise.resolve(jsonResponse({ detail: "test-only" }, 500));
-  }
-  if (url.includes("/api/backtest/reports/")) {
-    const report: BacktestReport = {
-      run_id: RUN.run_id,
-      config: reportConfig,
-      metrics: { total_return_pct: "1.2" },
-      signal_stats: {},
-    };
-    return Promise.resolve(
-      jsonResponse({ run_id: RUN.run_id, status: "SUCCEEDED", error: null, report, trades: [] }),
-    );
-  }
-  if (url.includes("/api/backtest/runs/run-1/trades")) {
-    return Promise.resolve(jsonResponse({ run_id: RUN.run_id, total: 0, trades: [] }));
-  }
-  if (url.includes("/api/backtest/runs/run-1/equity")) {
-    return Promise.resolve(jsonResponse({ run_id: RUN.run_id, points: [] }));
-  }
-  if (url.includes("/api/backtest/runs/run-1")) return Promise.resolve(jsonResponse(RUN));
-  if (url.includes("/api/backtest/runs")) return Promise.resolve(jsonResponse({ runs: [RUN] }));
-  return Promise.resolve(jsonResponse({}));
-}
+const backtestRollAdjustFetch = createFetchStub([
+  ({ url, method, init }) => {
+    calls.push({
+      url,
+      method,
+      body: init?.body ? JSON.parse(String(init.body)) : null,
+    });
+    if (url.includes("/api/strategies/templates")) {
+      return Promise.resolve(jsonResponse({ templates: [] }));
+    }
+    if (/\/api\/strategies\/strat-1$/.test(url)) return Promise.resolve(jsonResponse(DETAIL));
+    if (url.includes("/api/strategies")) {
+      return Promise.resolve(jsonResponse({ strategies: [STRATEGY] }));
+    }
+    if (url.includes("/api/market/instruments")) return Promise.resolve(jsonResponse(INSTRUMENTS));
+    if (url.includes("/api/backtest/jobs") && method === "POST") {
+      // 故意返回 500：保持弹窗打开，只验证提交载荷。
+      return Promise.resolve(jsonResponse({ detail: "test-only" }, 500));
+    }
+    if (url.includes("/api/backtest/reports/")) {
+      const report: BacktestReport = {
+        run_id: RUN.run_id,
+        config: reportConfig,
+        metrics: { total_return_pct: "1.2" },
+        signal_stats: {},
+      };
+      return Promise.resolve(
+        jsonResponse({ run_id: RUN.run_id, status: "SUCCEEDED", error: null, report, trades: [] }),
+      );
+    }
+    if (url.includes("/api/backtest/runs/run-1/trades")) {
+      return Promise.resolve(jsonResponse({ run_id: RUN.run_id, total: 0, trades: [] }));
+    }
+    if (url.includes("/api/backtest/runs/run-1/equity")) {
+      return Promise.resolve(jsonResponse({ run_id: RUN.run_id, points: [] }));
+    }
+    if (url.includes("/api/backtest/runs/run-1")) return Promise.resolve(jsonResponse(RUN));
+    if (url.includes("/api/backtest/runs")) return Promise.resolve(jsonResponse({ runs: [RUN] }));
+    return undefined;
+  },
+]);
 
-async function mountView(path: string) {
+async function mountBacktestRollAdjustView(path: string) {
   const pinia = createPinia();
   setActivePinia(pinia);
   useAuthStore().user = { id: 1, username: "e2e", role: "user" };
@@ -167,7 +161,7 @@ async function mountView(path: string) {
 }
 
 async function mountCreate(): Promise<ReturnType<typeof mount>> {
-  const { wrapper } = await mountView("/backtest");
+  const { wrapper } = await mountBacktestRollAdjustView("/backtest");
   await flushPromises();
   await flushPromises();
   await wrapper.get('[data-testid="backtest-create"]').trigger("click");
@@ -177,7 +171,7 @@ async function mountCreate(): Promise<ReturnType<typeof mount>> {
 }
 
 async function mountDetail(): Promise<ReturnType<typeof mount>> {
-  const { wrapper } = await mountView("/backtest/run-1");
+  const { wrapper } = await mountBacktestRollAdjustView("/backtest/run-1");
   await flushPromises();
   await flushPromises();
   return wrapper;
@@ -197,7 +191,7 @@ beforeEach(() => {
   calls = [];
   reportConfig = {};
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);
-  vi.stubGlobal("fetch", vi.fn(fetchStub));
+  vi.stubGlobal("fetch", vi.fn(backtestRollAdjustFetch));
 });
 
 afterEach(() => {

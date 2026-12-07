@@ -11,18 +11,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProtectiveOrderView } from "../src/api/protective_orders";
 import ProtectiveOrderDetailModal from "../src/features/protection/ProtectiveOrderDetailModal.vue";
 import { ProtectiveOrdersPanel } from "../src/features/protection";
+import { jsonResponse } from "./helpers/http";
 
 class ResizeObserverStub {
   observe(): void {}
   unobserve(): void {}
   disconnect(): void {}
-}
-
-function jsonResponse(body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { "Content-Type": "application/json" },
-  });
 }
 
 function protectiveRow(overrides: Partial<ProtectiveOrderView> = {}): ProtectiveOrderView {

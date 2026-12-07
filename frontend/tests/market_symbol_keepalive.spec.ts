@@ -23,6 +23,7 @@ import { useAuthStore } from "../src/stores/auth";
 import { useTradeAccountsStore } from "../src/stores/tradeAccounts";
 import { currentTradingDay } from "../src/lib/trading_sessions";
 import { localIso } from "../src/lib/list_sparkline";
+import { jsonResponse } from "./helpers/http";
 
 /** 当前交易日内的时刻：列表 sparkline 只收当前交易日窗口内的 today_ts。 */
 function tradingTs(hour: number, minute: number, symbol = "rb"): string {
@@ -83,10 +84,6 @@ vi.mock("../src/lib/indicatorParams", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/lib/indicatorParams")>();
   return { ...actual, loadParamsRemote: vi.fn(async () => null) };
 });
-
-function jsonResponse(data: unknown): Response {
-  return { ok: true, status: 200, json: async () => data, text: async () => "" } as Response;
-}
 
 class ResizeObserverStub {
   observe(): void {}

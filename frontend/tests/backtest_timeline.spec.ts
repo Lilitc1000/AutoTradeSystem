@@ -4,17 +4,11 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import BacktestTimeline from "../src/components/BacktestTimeline.vue";
 import type { BacktestReport } from "../src/api/backtest";
+import { createFetchStub, jsonResponse } from "./helpers/http";
 
 vi.mock("vue-router", () => ({
   useRouter: () => ({ push: vi.fn() }),
 }));
-
-function jsonResponse(body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { "Content-Type": "application/json" },
-  });
-}
 
 function report(kind: string): BacktestReport {
   return {
@@ -32,9 +26,7 @@ function report(kind: string): BacktestReport {
 
 let timelineBody: unknown = { run_id: "run-1", source: "parquet", items: [], total: 0, has_more: false };
 
-function fetchStub(): Promise<Response> {
-  return Promise.resolve(jsonResponse(timelineBody));
-}
+const backtestTimelineFetch = createFetchStub([() => jsonResponse(timelineBody)]);
 
 let wrappers: ReturnType<typeof mount>[] = [];
 
@@ -47,7 +39,7 @@ function mountTimeline(kind: string) {
 }
 
 beforeEach(() => {
-  vi.stubGlobal("fetch", vi.fn(fetchStub));
+  vi.stubGlobal("fetch", vi.fn(backtestTimelineFetch));
 });
 
 afterEach(() => {

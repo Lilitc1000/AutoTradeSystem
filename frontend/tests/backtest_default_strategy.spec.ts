@@ -14,18 +14,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuthStore } from "../src/stores/auth";
 import type { StrategyBrief } from "../src/api/strategies";
 import BacktestView from "../src/views/BacktestView.vue";
+import { createFetchStub, jsonResponse } from "./helpers/http";
 
 class ResizeObserverStub {
   observe(): void {}
   unobserve(): void {}
   disconnect(): void {}
-}
-
-function jsonResponse(body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { "Content-Type": "application/json" },
-  });
 }
 
 const INSTRUMENTS = {
@@ -90,19 +84,20 @@ function detail(item: StrategyBrief, version: number) {
 let strategies: unknown[] = [];
 let wrappers: ReturnType<typeof mount>[] = [];
 
-function fetchStub(input: RequestInfo | URL): Promise<Response> {
-  const url = String(input);
-  if (url.includes("/api/strategies/strat-default")) {
-    return Promise.resolve(jsonResponse(detail(SEEDED, 3)));
-  }
-  if (url.includes("/api/strategies/strat-custom")) {
-    return Promise.resolve(jsonResponse(detail(CUSTOM, 1)));
-  }
-  if (url.includes("/api/strategies")) return Promise.resolve(jsonResponse({ strategies }));
-  if (url.includes("/api/market/instruments")) return Promise.resolve(jsonResponse(INSTRUMENTS));
-  if (url.includes("/api/backtest/runs")) return Promise.resolve(jsonResponse({ runs: [] }));
-  return Promise.resolve(jsonResponse({}));
-}
+const backtestDefaultStrategyFetch = createFetchStub([
+  ({ url }) => {
+    if (url.includes("/api/strategies/strat-default")) {
+      return Promise.resolve(jsonResponse(detail(SEEDED, 3)));
+    }
+    if (url.includes("/api/strategies/strat-custom")) {
+      return Promise.resolve(jsonResponse(detail(CUSTOM, 1)));
+    }
+    if (url.includes("/api/strategies")) return Promise.resolve(jsonResponse({ strategies }));
+    if (url.includes("/api/market/instruments")) return Promise.resolve(jsonResponse(INSTRUMENTS));
+    if (url.includes("/api/backtest/runs")) return Promise.resolve(jsonResponse({ runs: [] }));
+    return undefined;
+  },
+]);
 
 function selectByTestId(wrapper: ReturnType<typeof mount>, testId: string) {
   return wrapper
@@ -138,7 +133,7 @@ async function mountCreate(): Promise<ReturnType<typeof mount>> {
 beforeEach(() => {
   strategies = [];
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);
-  vi.stubGlobal("fetch", vi.fn(fetchStub));
+  vi.stubGlobal("fetch", vi.fn(backtestDefaultStrategyFetch));
 });
 
 afterEach(() => {

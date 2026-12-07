@@ -57,7 +57,7 @@ function point(hour: number, minute: number, price: number, volume = 10): TickPo
 
 const points: TickPoint[] = [point(9, 1, 3032), point(9, 2, 3035)];
 
-function mountChart(initial: TickPoint[] = []) {
+function mountTimeShareChart(initial: TickPoint[] = []) {
   const pinia = createPinia();
   setActivePinia(pinia);
   return mount(TimeShareChart, {
@@ -82,7 +82,7 @@ afterEach(() => {
 
 describe("TimeShareChart 空态与首帧渲染", () => {
   it("挂载即初始化图表并保持空态", async () => {
-    const wrapper = mountChart([]);
+    const wrapper = mountTimeShareChart([]);
     await flushPromises();
 
     expect(initMock).toHaveBeenCalledTimes(1);
@@ -95,7 +95,7 @@ describe("TimeShareChart 空态与首帧渲染", () => {
   });
 
   it("points 0→有数据：等 DOM 可见后先 resize 再 setOption，空态消失", async () => {
-    const wrapper = mountChart([]);
+    const wrapper = mountTimeShareChart([]);
     await flushPromises();
     chartMock.resize.mockClear();
     chartMock.setOption.mockClear();
@@ -120,7 +120,7 @@ describe("TimeShareChart 空态与首帧渲染", () => {
   });
 
   it("有数据→清空：回到空态并 clear 图表", async () => {
-    const wrapper = mountChart(points);
+    const wrapper = mountTimeShareChart(points);
     await flushPromises();
     await wrapper.setProps({ points: [] });
     await flushPromises();
@@ -136,7 +136,7 @@ describe("TimeShareChart 空态与首帧渲染", () => {
   });
 
   it("ResizeObserver 尺寸变化（隐藏切回）触发 resize", async () => {
-    const wrapper = mountChart(points);
+    const wrapper = mountTimeShareChart(points);
     await flushPromises();
 
     chartMock.resize.mockClear();
@@ -162,7 +162,7 @@ function lastOption(): ChartOption {
 
 describe("TimeShareChart tooltip 去重与网格布局", () => {
   it("同分钟多个 tick 时，末尾悬浮价格/均价各只出现一行", async () => {
-    const wrapper = mountChart(points);
+    const wrapper = mountTimeShareChart(points);
     await flushPromises();
 
     const params = [
@@ -188,7 +188,7 @@ describe("TimeShareChart tooltip 去重与网格布局", () => {
   });
 
   it("成交量副图利用底部空间：主图 8%-62%，副图 68%-100%", async () => {
-    const wrapper = mountChart(points);
+    const wrapper = mountTimeShareChart(points);
     await flushPromises();
 
     const grid = lastOption().grid;

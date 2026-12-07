@@ -7,14 +7,13 @@
  */
 
 import { flushPromises, mount } from "@vue/test-utils";
-import { NMessageProvider } from "naive-ui";
-import { createPinia, setActivePinia } from "pinia";
 import { createMemoryHistory, createRouter } from "vue-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { defineComponent } from "vue";
 import type { BacktestReport, BacktestRunSummary, BacktestTrade } from "../src/api/backtest";
-import { useAuthStore } from "../src/stores/auth";
 import BacktestView from "../src/views/BacktestView.vue";
+import { jsonResponse } from "./helpers/http";
+import { createTestPinia, mountWithProviders } from "./helpers/mount";
 
 class ResizeObserverStub {
   observe(): void {}
@@ -28,13 +27,6 @@ const KLineChartStub = defineComponent({
   props: ["bars", "symbol", "interval", "markers", "focusTs", "initialOverlay"],
   template: `<div class="kline-stub" />`,
 });
-
-function jsonResponse(body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { "Content-Type": "application/json" },
-  });
-}
 
 /** 历史任务：universe 为空（旧数据）；前端应回退到 symbols[0] = rb。 */
 const RUN: BacktestRunSummary = {
@@ -95,12 +87,8 @@ const BARS = [
 
 let wrappers: ReturnType<typeof mount>[] = [];
 
-async function mountView() {
-  const pinia = createPinia();
-  setActivePinia(pinia);
-  const auth = useAuthStore();
-  // 普通用户：不触发 admin 用户列表请求。
-  auth.user = { id: 1, username: "e2e", role: "user" };
+async function mountBacktestTradeMarkers() {
+  const pinia = createTestPinia();
 
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);
   vi.stubGlobal(
@@ -134,18 +122,16 @@ async function mountView() {
     routes: [{ path: "/backtest", component: { template: "<div />" } }],
   });
   await router.push("/backtest");
-  const wrapper = mount(
-    {
-      components: { BacktestView, NMessageProvider },
-      template: `<n-message-provider><BacktestView run-id="run-old" /></n-message-provider>`,
+  const wrapper = mountWithProviders(BacktestView, {
+    pinia,
+    // 普通用户：不触发 admin 用户列表请求。
+    user: { id: 1, username: "e2e", role: "user" },
+    props: { "run-id": "run-old" },
+    global: {
+      plugins: [router],
+      stubs: { KLineChart: KLineChartStub },
     },
-    {
-      global: {
-        plugins: [pinia, router],
-        stubs: { KLineChart: KLineChartStub },
-      },
-    },
-  );
+  });
   wrappers.push(wrapper);
   await flushPromises();
   await flushPromises();
@@ -153,7 +139,7 @@ async function mountView() {
 }
 
 /** 切到 K 线 Tab（n-tab-pane 非活动时不渲染，必须先点击）。 */
-async function openChartTab(wrapper: Awaited<ReturnType<typeof mountView>>) {
+async function openChartTab(wrapper: Awaited<ReturnType<typeof mountBacktestTradeMarkers>>) {
   const tab = wrapper
     .findAll(".n-tabs-tab")
     .find((item) => item.text().includes("K 线买卖点"));
@@ -170,7 +156,7 @@ afterEach(() => {
 
 describe("回测 K 线买卖点品种过滤", () => {
   it("历史任务 universe 为空：图表回退 rb，标记只画 rb 成交（不混入 hc）", async () => {
-    const wrapper = await mountView();
+    const wrapper = await mountBacktestTradeMarkers();
     await openChartTab(wrapper);
 
     const chart = wrapper.findComponent(KLineChartStub);
@@ -183,7 +169,7 @@ describe("回测 K 线买卖点品种过滤", () => {
   });
 
   it("点击 hc 成交行：图表切到 hc，标记只画 hc（不混入 rb）", async () => {
-    const wrapper = await mountView();
+    const wrapper = await mountBacktestTradeMarkers();
 
     // 成交行在默认“交易明细”Tab；点击后组件自动切到 K 线 Tab。
     const hcRow = wrapper

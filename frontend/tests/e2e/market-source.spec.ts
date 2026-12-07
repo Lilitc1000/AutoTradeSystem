@@ -11,18 +11,12 @@
  *  截图落 backend/data/acceptance/20261112/f80-c2-ui/（1280×720）。
  */
 import { expect, test, type Page } from "@playwright/test";
-import { login } from "./e2e_helpers";
+import { localIsoTs, login } from "./e2e_helpers";
 import { resolveShotDir } from "./shot_dir";
 
 const SHOT_DIR = resolveShotDir(process.env.MARKET_SOURCE_SHOT_DIR, "market-source");
 const SYMBOL = "rb";
 const ACCOUNT_ID = 9901;
-
-function localTs(offsetMs = 0): string {
-  const d = new Date(Date.now() - offsetMs);
-  const pad = (n: number): string => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-}
 
 /** 一份完整合同快照（source/quality/environment 必填，与后端 to_payload 对齐）。 */
 function quotePayload(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -35,7 +29,7 @@ function quotePayload(overrides: Record<string, unknown> = {}): Record<string, u
     quality: "executable",
     available: true,
     live: true,
-    ts: localTs(),
+    ts: localIsoTs(),
     last: "3032",
     pre_settlement: "3031",
     pre_close: "3024",
@@ -107,7 +101,7 @@ async function installAccount(page: Page, environment: "LIVE" | "SIM"): Promise<
     last_test_ok: null,
     last_test_at: null,
     last_test_msg: null,
-    created_at: localTs(),
+    created_at: localIsoTs(),
   };
   await page.route("**/api/accounts", async (route) => {
     if (route.request().method() !== "GET") return route.continue();
@@ -310,7 +304,7 @@ test.describe("F80-C2 行情来源与质量展示", () => {
         source: "tq",
         quality: "sim_executable",
         change_base_source: "tq",
-        ts: localTs(10 * 60_000),
+        ts: localIsoTs(10 * 60_000),
       }),
     );
     await page.goto(`/market/${SYMBOL}`);

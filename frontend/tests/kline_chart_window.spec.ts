@@ -4,8 +4,7 @@
  *  重载次数。真实交互（hover/缩放）由 E2E 覆盖。
  */
 
-import { flushPromises, mount } from "@vue/test-utils";
-import { createPinia } from "pinia";
+import { flushPromises } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 interface LoaderArgs {
@@ -96,8 +95,8 @@ vi.mock("../src/lib/indicatorParams", async (importOriginal) => {
 
 import type { BarRow } from "../src/api/market";
 import type { ChartMarker } from "../src/lib/trade_markers";
-import KLineChart from "../src/components/KLineChart.vue";
 import { KLINE_WINDOW_BARS, KLINE_WINDOW_MAX, KLINE_WINDOW_PAGE } from "../src/lib/kline_window";
+import { mountKLineChart } from "./helpers/chart";
 
 class ResizeObserverStub {
   observe(): void {}
@@ -121,22 +120,13 @@ function makeBars(count: number, symbolOffset = 0): BarRow[] {
 
 const BARS = makeBars(20_000);
 
-function mountChart(
+function mountWindowChart(
   props: Partial<{ bars: BarRow[]; interval: string; markers: ChartMarker[]; focusTs: string }> = {},
 ) {
-  return mount(KLineChart, {
-    props: {
-      symbol: "rb",
-      interval: "1m",
-      initialOverlay: [],
-      bars: BARS,
-      ...props,
-    },
-    global: { plugins: [createPinia()] },
-  });
+  return mountKLineChart({ bars: BARS, ...props });
 }
 
-function dataset(wrapper: ReturnType<typeof mountChart>, key: string): string | undefined {
+function dataset(wrapper: ReturnType<typeof mountWindowChart>, key: string): string | undefined {
   return wrapper.find(".kline-dom").attributes(`data-${key}`);
 }
 
@@ -195,7 +185,7 @@ afterEach(() => {
 
 describe("KLineChart 窗口装载（20k 历史）", () => {
   it("初始只把尾部窗口交给 klinecharts，全历史留在 store", async () => {
-    const wrapper = mountChart();
+    const wrapper = mountWindowChart();
     await flushPromises();
 
     expect(chartState.dataList).toHaveLength(KLINE_WINDOW_BARS);
@@ -207,7 +197,7 @@ describe("KLineChart 窗口装载（20k 历史）", () => {
   });
 
   it("forming 末根只走 subscribeBar（不 resetData），窗口规模不变", async () => {
-    const wrapper = mountChart();
+    const wrapper = mountWindowChart();
     await flushPromises();
     chartMock.resetData.mockClear();
     chartState.pushes = [];
@@ -223,7 +213,7 @@ describe("KLineChart 窗口装载（20k 历史）", () => {
   });
 
   it("追加实时末根也走增量，只增一根", async () => {
-    const wrapper = mountChart();
+    const wrapper = mountWindowChart();
     await flushPromises();
     chartMock.resetData.mockClear();
     chartState.pushes = [];
@@ -247,7 +237,7 @@ describe("KLineChart 窗口装载（20k 历史）", () => {
   });
 
   it("切周期才 reset 并按新周期重建窗口", async () => {
-    const wrapper = mountChart();
+    const wrapper = mountWindowChart();
     await flushPromises();
     chartMock.resetData.mockClear();
 
@@ -263,7 +253,7 @@ describe("KLineChart 窗口装载（20k 历史）", () => {
   });
 
   it("滚到最左分页加载更早一页，达到上限后不再声明还有历史", async () => {
-    const wrapper = mountChart();
+    const wrapper = mountWindowChart();
     await flushPromises();
     const initialStart = BARS.length - KLINE_WINDOW_BARS;
 
@@ -287,7 +277,7 @@ describe("KLineChart 窗口装载（20k 历史）", () => {
   });
 
   it("focus 窗口不贴尾时向右（更新方向）分页，回测定位后仍可看后续行情", async () => {
-    const wrapper = mountChart({ focusTs: BARS[100].ts });
+    const wrapper = mountWindowChart({ focusTs: BARS[100].ts });
     await flushPromises();
 
     // focus 在早期：窗口 [0, KLINE_WINDOW_BARS)，没有更早数据但后面还有 → backward=true
@@ -305,7 +295,7 @@ describe("KLineChart 窗口装载（20k 历史）", () => {
   it("成交标记只画窗口内（画布外不创建 overlay）", async () => {
     const early = BARS[0].ts; // 窗口外
     const inWindow = BARS[BARS.length - 10].ts;
-    mountChart({
+    mountWindowChart({
       markers: [
         { ts: early, price: 3000, side: "LONG", offset: "OPEN", trade_pk: 1 },
         { ts: inWindow, price: 3001, side: "SHORT", offset: "CLOSE", trade_pk: 2 },
@@ -318,7 +308,7 @@ describe("KLineChart 窗口装载（20k 历史）", () => {
   });
 
   it("hover 用窗口索引显示 OHLC，不触发重载", async () => {
-    const wrapper = mountChart();
+    const wrapper = mountWindowChart();
     await flushPromises();
     chartMock.resetData.mockClear();
     chartState.pushes = [];

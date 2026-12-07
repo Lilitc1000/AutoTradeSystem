@@ -14,8 +14,7 @@
  */
 
 import { flushPromises, mount } from "@vue/test-utils";
-import { NDatePicker, NInput, NMessageProvider, NSelect } from "naive-ui";
-import { createPinia, setActivePinia } from "pinia";
+import { NDatePicker, NInput, NSelect } from "naive-ui";
 import { createMemoryHistory, createRouter } from "vue-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BacktestReport, BacktestRunSummary } from "../src/api/backtest";
@@ -38,20 +37,14 @@ import {
   validateScanIntervals,
   type ScanPayloadInput,
 } from "../src/features/backtest";
-import { useAuthStore } from "../src/stores/auth";
 import BacktestView from "../src/views/BacktestView.vue";
+import { jsonResponse } from "./helpers/http";
+import { createTestPinia, mountWithProviders } from "./helpers/mount";
 
 class ResizeObserverStub {
   observe(): void {}
   unobserve(): void {}
   disconnect(): void {}
-}
-
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
 }
 
 /** 模拟“扫描仍在计算”：只由 AbortSignal 中断。 */
@@ -169,12 +162,9 @@ interface MountOptions {
   scan?: (init?: RequestInit) => Promise<Response>;
 }
 
-async function mountView(role: "admin" | "user", options: MountOptions = {}) {
+async function mountBacktestScan(role: "admin" | "user", options: MountOptions = {}) {
   calls = [];
-  const pinia = createPinia();
-  setActivePinia(pinia);
-  const auth = useAuthStore();
-  auth.user = { id: 1, username: "e2e", role };
+  const pinia = createTestPinia();
 
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);
   vi.stubGlobal(
@@ -210,13 +200,12 @@ async function mountView(role: "admin" | "user", options: MountOptions = {}) {
     routes: [{ path: "/backtest", component: { template: "<div />" } }],
   });
   await router.push("/backtest");
-  const wrapper = mount(
-    {
-      components: { BacktestView, NMessageProvider },
-      template: `<n-message-provider><BacktestView run-id="run-1" /></n-message-provider>`,
-    },
-    { global: { plugins: [pinia, router] } },
-  );
+  const wrapper = mountWithProviders(BacktestView, {
+    pinia,
+    user: { id: 1, username: "e2e", role },
+    props: { "run-id": "run-1" },
+    global: { plugins: [router] },
+  });
   wrappers.push(wrapper);
   await flushPromises();
   await flushPromises();
@@ -280,19 +269,19 @@ afterEach(() => {
 
 describe("BacktestView 参数扫描入口（F-28）", () => {
   it("admin 选中内置策略任务时显示参数扫描按钮", async () => {
-    const wrapper = await mountView("admin");
+    const wrapper = await mountBacktestScan("admin");
     expect(wrapper.find('[data-testid="backtest-scan"]').exists()).toBe(true);
   });
 
   it("普通用户选中同一任务时不渲染扫描按钮，也不显示 admin 范围筛选", async () => {
-    const wrapper = await mountView("user");
+    const wrapper = await mountBacktestScan("user");
     expect(wrapper.find('[data-testid="backtest-scan"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="backtest-scope"]').exists()).toBe(false);
   });
 
   it("扫描中可取消等待：中断长请求并退出 loading（U-07）", async () => {
     const signals: AbortSignal[] = [];
-    const wrapper = await mountView("admin", {
+    const wrapper = await mountBacktestScan("admin", {
       scan: (init) => {
         if (init?.signal) signals.push(init.signal);
         return hangingFetch(init);
@@ -322,7 +311,7 @@ describe("BacktestView 参数扫描入口（F-28）", () => {
 
 describe("参数扫描表单（B6.5 / R-11.7/11.8/11.9）", () => {
   it("弹窗没有 JSON 文本域，品种用分组多选并支持全选/清空", async () => {
-    const wrapper = await mountView("admin");
+    const wrapper = await mountBacktestScan("admin");
     await openScan(wrapper);
 
     expect(document.querySelector('[data-testid="backtest-scan-modal"]')).not.toBeNull();
@@ -349,7 +338,7 @@ describe("参数扫描表单（B6.5 / R-11.7/11.8/11.9）", () => {
   });
 
   it("至少选择 1 个品种才允许提交", async () => {
-    const wrapper = await mountView("admin");
+    const wrapper = await mountBacktestScan("admin");
     await openScan(wrapper);
 
     clickTestId("backtest-scan-symbols-clear");
@@ -364,7 +353,7 @@ describe("参数扫描表单（B6.5 / R-11.7/11.8/11.9）", () => {
   });
 
   it("扫描网格是结构化行：默认一行、可添加第二行、可删除", async () => {
-    const wrapper = await mountView("admin");
+    const wrapper = await mountBacktestScan("admin");
     await openScan(wrapper);
 
     expect(document.querySelectorAll('[data-testid="backtest-scan-grid-row"]').length).toBe(1);
@@ -384,7 +373,7 @@ describe("参数扫描表单（B6.5 / R-11.7/11.8/11.9）", () => {
   });
 
   it("网格值输入拒绝 JSON 文本，合法逗号列表可提交为数字数组", async () => {
-    const wrapper = await mountView("admin");
+    const wrapper = await mountBacktestScan("admin");
     await openScan(wrapper);
 
     inputByTestId(wrapper, "backtest-scan-grid-values-0").vm.$emit("update:value", "[5, 10]");
@@ -407,7 +396,7 @@ describe("参数扫描表单（B6.5 / R-11.7/11.8/11.9）", () => {
   });
 
   it("选择起止日期后提交，请求携带 start_date/end_date（YYYY-MM-DD）", async () => {
-    const wrapper = await mountView("admin");
+    const wrapper = await mountBacktestScan("admin");
     await openScan(wrapper);
 
     datePicker(wrapper, "backtest-scan-start-date").vm.$emit(
@@ -439,7 +428,7 @@ describe("参数扫描表单（B6.5 / R-11.7/11.8/11.9）", () => {
   });
 
   it("网格快线值 >= 慢线值时中文提示且不发请求", async () => {
-    const wrapper = await mountView("admin");
+    const wrapper = await mountBacktestScan("admin");
     await openScan(wrapper);
 
     // 默认慢线窗口 30；把快线网格改为 30 即构成非法组合。
@@ -455,7 +444,7 @@ describe("参数扫描表单（B6.5 / R-11.7/11.8/11.9）", () => {
   });
 
   it("多信号周期 + 单执行周期：候选实时展示，请求含两字段且无旧 interval", async () => {
-    const wrapper = await mountView("admin");
+    const wrapper = await mountBacktestScan("admin");
     await openScan(wrapper);
 
     // 默认 day 信号/执行；追加 15m 后候选 = 2 信号 × 3 网格值 = 6 组。
@@ -489,7 +478,7 @@ describe("参数扫描表单（B6.5 / R-11.7/11.8/11.9）", () => {
   });
 
   it("复权方式默认 ratio：展示当前值，提交载荷带 roll_adjust", async () => {
-    const wrapper = await mountView("admin");
+    const wrapper = await mountBacktestScan("admin");
     await openScan(wrapper);
 
     const select = selectByTestId(wrapper, "backtest-scan-roll-adjust");
@@ -505,7 +494,7 @@ describe("参数扫描表单（B6.5 / R-11.7/11.8/11.9）", () => {
   });
 
   it("改选 difference 后载荷跟随，重新打开弹窗重置回 ratio", async () => {
-    const wrapper = await mountView("admin");
+    const wrapper = await mountBacktestScan("admin");
     await openScan(wrapper);
 
     selectByTestId(wrapper, "backtest-scan-roll-adjust").vm.$emit("update:value", "difference");
@@ -530,7 +519,7 @@ describe("参数扫描表单（B6.5 / R-11.7/11.8/11.9）", () => {
   });
 
   it("慢执行不再阻断：显示等待/重确认提示，请求正常发出", async () => {
-    const wrapper = await mountView("admin");
+    const wrapper = await mountBacktestScan("admin");
     await openScan(wrapper);
 
     // 默认执行 day；加入 15m 信号后，执行 day 慢于 15m，但慢执行合法。
@@ -559,7 +548,7 @@ describe("参数扫描表单（B6.5 / R-11.7/11.8/11.9）", () => {
   });
 
   it("结果展示 pending 统计的中文标签；旧响应缺失显示未记录而非 0", async () => {
-    const wrapper = await mountView("admin", {
+    const wrapper = await mountBacktestScan("admin", {
       scan: () =>
         Promise.resolve(
           jsonResponse({
@@ -612,7 +601,7 @@ describe("参数扫描表单（B6.5 / R-11.7/11.8/11.9）", () => {
   });
 
   it("快执行结果整组显示“不适用”，不渲染 14 项 0", async () => {
-    const wrapper = await mountView("admin");
+    const wrapper = await mountBacktestScan("admin");
     await openScan(wrapper);
     clickTestId("backtest-scan-submit");
     await flushPromises();
@@ -628,7 +617,7 @@ describe("参数扫描表单（B6.5 / R-11.7/11.8/11.9）", () => {
   });
 
   it("配置/结果两视图：提交后结果置顶，返回配置可重新扫描", async () => {
-    const wrapper = await mountView("admin");
+    const wrapper = await mountBacktestScan("admin");
     await openScan(wrapper);
 
     expect(document.querySelector('[data-testid="backtest-scan-config-view"]')).not.toBeNull();
@@ -656,7 +645,7 @@ describe("参数扫描表单（B6.5 / R-11.7/11.8/11.9）", () => {
   });
 
   it("旧扫描响应无 pending_stats 时显示不适用/未记录，不以 0 冒充", async () => {
-    const wrapper = await mountView("admin", {
+    const wrapper = await mountBacktestScan("admin", {
       scan: () =>
         Promise.resolve(
           jsonResponse({
@@ -680,7 +669,7 @@ describe("参数扫描表单（B6.5 / R-11.7/11.8/11.9）", () => {
   });
 
   it("空信号周期时阻止提交并提示", async () => {
-    const wrapper = await mountView("admin");
+    const wrapper = await mountBacktestScan("admin");
     await openScan(wrapper);
 
     // 默认只选 day，取消后为空。
@@ -696,7 +685,7 @@ describe("参数扫描表单（B6.5 / R-11.7/11.8/11.9）", () => {
   });
 
   it("部分候选失败时展示失败列表，不把失败当 0 成功", async () => {
-    const wrapper = await mountView("admin", {
+    const wrapper = await mountBacktestScan("admin", {
       scan: () =>
         Promise.resolve(
           jsonResponse({
@@ -739,7 +728,7 @@ describe("参数扫描表单（B6.5 / R-11.7/11.8/11.9）", () => {
   });
 
   it("候选计数不自洽时显示未评估数，不把缺失行静默吞掉", async () => {
-    const wrapper = await mountView("admin", {
+    const wrapper = await mountBacktestScan("admin", {
       scan: () =>
         Promise.resolve(
           jsonResponse({
@@ -773,7 +762,7 @@ describe("参数扫描表单（B6.5 / R-11.7/11.8/11.9）", () => {
   });
 
   it("数据预检 422（SCAN_DATA_MISSING）显示错误与下一步，不伪装成候选失败", async () => {
-    const wrapper = await mountView("admin", {
+    const wrapper = await mountBacktestScan("admin", {
       scan: () =>
         Promise.resolve(
           jsonResponse(
@@ -805,7 +794,7 @@ describe("参数扫描表单（B6.5 / R-11.7/11.8/11.9）", () => {
   });
 
   it("开始日期晚于结束日期时阻止提交并提示", async () => {
-    const wrapper = await mountView("admin");
+    const wrapper = await mountBacktestScan("admin");
     await openScan(wrapper);
 
     datePicker(wrapper, "backtest-scan-start-date").vm.$emit(

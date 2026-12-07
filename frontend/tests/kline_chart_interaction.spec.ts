@@ -5,8 +5,7 @@
  *  idle 定时器用 fake timers，才能断言「一帧最多一次」「松手后补一次」。
  */
 
-import { flushPromises, mount } from "@vue/test-utils";
-import { createPinia } from "pinia";
+import { flushPromises } from "@vue/test-utils";
 import { nextTick } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -96,7 +95,7 @@ import type { BarRow } from "../src/api/market";
 import type { ProtectiveLine } from "../src/lib/protective";
 import type { ChartMarker } from "../src/lib/trade_markers";
 import { marketDiag, resetMarketDiag } from "../src/lib/market_diag";
-import KLineChart from "../src/components/KLineChart.vue";
+import { mountKLineChart } from "./helpers/chart";
 
 class ResizeObserverStub {
   observe(): void {}
@@ -146,34 +145,25 @@ const PROTECTIVE: ProtectiveLine = {
   editable: true,
 };
 
-function mountChart(
+function mountInteractionChart(
   props: Partial<{ bars: BarRow[]; interval: string; markers: ChartMarker[]; protectiveLines: ProtectiveLine[] }> = {},
 ) {
-  return mount(KLineChart, {
-    props: {
-      symbol: "rb",
-      interval: "1m",
-      initialOverlay: [],
-      bars: BARS,
-      ...props,
-    },
-    global: { plugins: [createPinia()] },
-  });
+  return mountKLineChart({ bars: BARS, ...props });
 }
 
 function fireRange(): void {
   chartState.actions.onVisibleRangeChange?.();
 }
 
-function dataset(wrapper: ReturnType<typeof mountChart>, key: string): string | undefined {
+function dataset(wrapper: ReturnType<typeof mountInteractionChart>, key: string): string | undefined {
   return wrapper.find(".kline-dom").attributes(`data-${key}`);
 }
 
 /** 挂载并把 onMounted 里的 rAF / nextTick 全部跑完。 */
 async function mountReady(
-  props: Parameters<typeof mountChart>[0] = {},
-): Promise<ReturnType<typeof mountChart>> {
-  const wrapper = mountChart(props);
+  props: Parameters<typeof mountInteractionChart>[0] = {},
+): Promise<ReturnType<typeof mountInteractionChart>> {
+  const wrapper = mountInteractionChart(props);
   await flushPromises();
   flushRaf();
   await nextTick();

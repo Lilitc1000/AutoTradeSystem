@@ -6,16 +6,10 @@
  *  - partial 提示按周期扩展（不再只写「日线数据不完整」）。
  */
 import { expect, test, type Page } from "@playwright/test";
-import { login } from "./e2e_helpers";
+import { localIsoTs, login } from "./e2e_helpers";
 
 const SYMBOL = "rb";
 const ACCOUNT_ID = 9911;
-
-function localTs(offsetMs = 0): string {
-  const d = new Date(Date.now() - offsetMs);
-  const p = (n: number): string => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
-}
 
 async function disableSse(page: Page): Promise<void> {
   await page.addInitScript(() => {
@@ -54,7 +48,7 @@ async function installAccount(page: Page): Promise<void> {
     last_test_ok: null,
     last_test_at: null,
     last_test_msg: null,
-    created_at: localTs(),
+    created_at: localIsoTs(),
   };
   await page.route("**/api/accounts", async (route) => {
     if (route.request().method() !== "GET") return route.continue();
@@ -112,7 +106,7 @@ async function installAccount(page: Page): Promise<void> {
         quality: "executable",
         available: true,
         live: true,
-        ts: localTs(),
+        ts: localIsoTs(),
         last: "3032",
         pre_settlement: "3031",
         change_base_source: "ctp",

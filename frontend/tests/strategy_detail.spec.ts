@@ -9,6 +9,7 @@ import StrategyDetailView from "../src/views/StrategyDetailView.vue";
 import StrategyParamForm from "../src/components/StrategyParamForm.vue";
 import { useAuthStore } from "../src/stores/auth";
 import type { StrategyDetail, StrategyInstance } from "../src/api/strategies";
+import { createFetchStub, jsonResponse } from "./helpers/http";
 
 // CodeMirror 依赖真实布局，jsdom 单测用桩；真实 .cm-editor 由 E2E 验证。
 vi.mock("../src/components/CodeEditor.vue", () => ({
@@ -35,13 +36,6 @@ class ResizeObserverStub {
   observe(): void {}
   unobserve(): void {}
   disconnect(): void {}
-}
-
-function jsonResponse(body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { "Content-Type": "application/json" },
-  });
 }
 
 const INSTANCE: StrategyInstance = {
@@ -314,54 +308,54 @@ function errorResponse(body: unknown, status = 422): Response {
   });
 }
 
-function fetchStub(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const url = String(input);
-  const method = init?.method ?? "GET";
-  if (url.includes("/api/accounts")) return Promise.resolve(jsonResponse({ accounts: accountsResponse }));
-  if (/\/api\/strategies\/strat-ir\/instances\/inst-1\/state/.test(url)) {
-    return Promise.resolve(jsonResponse(STATE));
-  }
-  if (method === "POST" && /\/api\/strategies\/instances\/[^/]+\/stop$/.test(url)) {
-    stopCalls += 1;
-    return Promise.resolve(jsonResponse(INSTANCE));
-  }
-  if (method === "POST" && /\/api\/strategies\/strat-ir\/stop$/.test(url)) {
-    stopCalls += 1;
-    return Promise.resolve(jsonResponse({ ok: true, results: [], failed: [] }));
-  }
-  if (method === "POST" && /\/api\/strategies\/strat-ir\/start$/.test(url)) {
-    startCalls += 1;
-    return Promise.resolve(
-      startResponse ?? jsonResponse({ ok: true, results: [], failed: [] }),
-    );
-  }
-  if (method === "POST" && url.includes("/api/strategies/dry-run")) {
-    const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
-    dryRunBodies.push(body);
-    if (dryRunHandler) return dryRunHandler(body, init);
-    return Promise.resolve(jsonResponse(DRY_RUN_PASS));
-  }
-  if (url.includes("/api/strategies/instances/")) {
-    return Promise.resolve(jsonResponse({ items: [], has_more: false, next_seq: 0 }));
-  }
-  if (method === "POST" && url.includes("/api/strategies/strat-ir/instances")) {
-    instanceBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
-    return Promise.resolve(jsonResponse({ ...INSTANCE, instance_id: "inst-new" }));
-  }
-  if (url.includes("/api/strategies/instances")) {
-    return Promise.resolve(jsonResponse({ instances: currentInstances }));
-  }
-  if (url.includes("/api/backtest/runs")) return Promise.resolve(jsonResponse(RUNS));
-  if (url.includes("/api/strategies/strat-ir/versions") && method === "POST") {
-    versionBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
-    return Promise.resolve(versionResponse ?? jsonResponse(currentDetail));
-  }
-  if (url.includes("/api/strategies/strat-ir")) return Promise.resolve(jsonResponse(currentDetail));
-  if (method === "GET" && url.includes("/api/strategies")) {
-    return Promise.resolve(jsonResponse({ strategies: [] }));
-  }
-  return Promise.resolve(jsonResponse({}));
-}
+const strategyDetailFetch = createFetchStub([
+  ({ url, method, init }) => {
+    if (url.includes("/api/accounts")) return Promise.resolve(jsonResponse({ accounts: accountsResponse }));
+    if (/\/api\/strategies\/strat-ir\/instances\/inst-1\/state/.test(url)) {
+      return Promise.resolve(jsonResponse(STATE));
+    }
+    if (method === "POST" && /\/api\/strategies\/instances\/[^/]+\/stop$/.test(url)) {
+      stopCalls += 1;
+      return Promise.resolve(jsonResponse(INSTANCE));
+    }
+    if (method === "POST" && /\/api\/strategies\/strat-ir\/stop$/.test(url)) {
+      stopCalls += 1;
+      return Promise.resolve(jsonResponse({ ok: true, results: [], failed: [] }));
+    }
+    if (method === "POST" && /\/api\/strategies\/strat-ir\/start$/.test(url)) {
+      startCalls += 1;
+      return Promise.resolve(
+        startResponse ?? jsonResponse({ ok: true, results: [], failed: [] }),
+      );
+    }
+    if (method === "POST" && url.includes("/api/strategies/dry-run")) {
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      dryRunBodies.push(body);
+      if (dryRunHandler) return dryRunHandler(body, init);
+      return Promise.resolve(jsonResponse(DRY_RUN_PASS));
+    }
+    if (url.includes("/api/strategies/instances/")) {
+      return Promise.resolve(jsonResponse({ items: [], has_more: false, next_seq: 0 }));
+    }
+    if (method === "POST" && url.includes("/api/strategies/strat-ir/instances")) {
+      instanceBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+      return Promise.resolve(jsonResponse({ ...INSTANCE, instance_id: "inst-new" }));
+    }
+    if (url.includes("/api/strategies/instances")) {
+      return Promise.resolve(jsonResponse({ instances: currentInstances }));
+    }
+    if (url.includes("/api/backtest/runs")) return Promise.resolve(jsonResponse(RUNS));
+    if (url.includes("/api/strategies/strat-ir/versions") && method === "POST") {
+      versionBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+      return Promise.resolve(versionResponse ?? jsonResponse(currentDetail));
+    }
+    if (url.includes("/api/strategies/strat-ir")) return Promise.resolve(jsonResponse(currentDetail));
+    if (method === "GET" && url.includes("/api/strategies")) {
+      return Promise.resolve(jsonResponse({ strategies: [] }));
+    }
+    return undefined;
+  },
+]);
 
 let wrappers: ReturnType<typeof mount>[] = [];
 
@@ -480,7 +474,7 @@ beforeEach(() => {
   stopCalls = 0;
   startCalls = 0;
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);
-  vi.stubGlobal("fetch", vi.fn(fetchStub));
+  vi.stubGlobal("fetch", vi.fn(strategyDetailFetch));
 });
 
 afterEach(() => {

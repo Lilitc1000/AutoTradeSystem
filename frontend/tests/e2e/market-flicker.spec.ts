@@ -10,7 +10,7 @@
  *  账号/持仓/交易接口沿用 market-source.spec.ts 的同类 mock（E2E 专用假账号）。
  */
 import { expect, test, type Page } from "@playwright/test";
-import { login } from "./e2e_helpers";
+import { localIsoTs, login } from "./e2e_helpers";
 
 const SYMBOL = "rb";
 const ACCOUNT_ID = 9901;
@@ -18,12 +18,6 @@ const ACCOUNT_ID = 9901;
 const OLD_PRICE = "3032";
 /** 残留 tick 的价格：必须被质量锁定挡住。 */
 const STALE_TICK_PRICE = "9999";
-
-function localTs(offsetMs = 0): string {
-  const d = new Date(Date.now() - offsetMs);
-  const pad = (n: number): string => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-}
 
 /** LIVE 无 CTP 行情：不可用质量 + 旧价 last（用于证明页面不是靠清空 last 来隐藏）。 */
 function unavailableQuote(): Record<string, unknown> {
@@ -36,7 +30,7 @@ function unavailableQuote(): Record<string, unknown> {
     quality: "unavailable",
     available: false,
     live: false,
-    ts: localTs(),
+    ts: localIsoTs(),
     last: OLD_PRICE,
     pre_settlement: "3031",
     pre_close: "3024",
@@ -155,7 +149,7 @@ async function installAccount(page: Page): Promise<void> {
     last_test_ok: null,
     last_test_at: null,
     last_test_msg: null,
-    created_at: localTs(),
+    created_at: localIsoTs(),
   };
   await page.route("**/api/accounts", async (route) => {
     if (route.request().method() !== "GET") return route.continue();

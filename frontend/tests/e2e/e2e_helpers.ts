@@ -657,3 +657,11 @@ export async function openTradingDeskTab(page: Page, tab: TradingDeskTab): Promi
   await page.getByTestId(`desk-tab-${tab}`).click();
   await expect(page.getByTestId(`desk-tab-${tab}`)).toHaveAttribute("aria-selected", "true");
 }
+
+/** 本地时间 ISO 字符串（无时区），`offsetMs` 为向前回溯毫秒数。
+ *  仅 E2E 用；与单测 `tests/helpers/time.ts` 的数值时间戳语义不同，故命名区分。 */
+export function localIsoTs(offsetMs = 0): string {
+  const d = new Date(Date.now() - offsetMs);
+  const pad = (n: number): string => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}

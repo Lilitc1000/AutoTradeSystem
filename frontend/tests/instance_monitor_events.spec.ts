@@ -14,18 +14,12 @@ import type {
   StrategyInstance,
   StrategyStateEvent,
 } from "../src/api/strategies";
+import { createFetchStub, jsonResponse } from "./helpers/http";
 
 class ResizeObserverStub {
   observe(): void {}
   unobserve(): void {}
   disconnect(): void {}
-}
-
-function jsonResponse(body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { "Content-Type": "application/json" },
-  });
 }
 
 const INSTANCE: StrategyInstance = {
@@ -115,12 +109,14 @@ function eventsPage(url: URL): { items: StrategyStateEvent[]; has_more: boolean;
   return { items, has_more: since < 200, next_seq: since + 200 };
 }
 
-function fetchStub(input: RequestInfo | URL): Promise<Response> {
-  const url = new URL(String(input), "http://127.0.0.1");
-  if (url.pathname.endsWith("/state")) return Promise.resolve(jsonResponse(STATE));
-  if (url.pathname.endsWith("/events")) return Promise.resolve(jsonResponse(eventsPage(url)));
-  return Promise.resolve(jsonResponse({}));
-}
+const instanceMonitorFetch = createFetchStub([
+  ({ input }) => {
+    const url = new URL(String(input), "http://127.0.0.1");
+    if (url.pathname.endsWith("/state")) return jsonResponse(STATE);
+    if (url.pathname.endsWith("/events")) return jsonResponse(eventsPage(url));
+    return undefined;
+  },
+]);
 
 let wrappers: ReturnType<typeof mount>[] = [];
 
@@ -145,7 +141,7 @@ function byTestId<T extends HTMLElement = HTMLElement>(id: string): T | null {
 beforeEach(() => {
   eventRequests = 0;
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);
-  vi.stubGlobal("fetch", vi.fn(fetchStub));
+  vi.stubGlobal("fetch", vi.fn(instanceMonitorFetch));
 });
 
 afterEach(() => {

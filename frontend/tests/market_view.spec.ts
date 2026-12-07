@@ -23,6 +23,8 @@ import {
 } from "../src/lib/market_cadence";
 import { currentTradingDay } from "../src/lib/trading_sessions";
 import { localIso } from "../src/lib/list_sparkline";
+import { jsonResponse } from "./helpers/http";
+import { mountWithProviders } from "./helpers/mount";
 
 const pushMock = vi.hoisted(() => vi.fn());
 
@@ -145,10 +147,6 @@ function liveQuote(overrides: Partial<QuoteSnapshot> = {}): QuoteSnapshot {
   };
 }
 
-function jsonResponse(data: unknown): Response {
-  return { ok: true, json: async () => data } as Response;
-}
-
 /** 当前交易日内的时刻（`today_ts` 只收当前交易日窗口内的点）。
  *  21:00 夜盘开盘后 currentTradingDay 才切到次日，setHours 落在次日夜盘/日盘窗口内同样有效。 */
 function tradingTs(hour: number, minute: number, symbol = "rb"): string {
@@ -184,7 +182,7 @@ function waitSparkRefresh(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 1_100));
 }
 
-async function mountView(pinia = createPinia()) {
+async function mountMarketView(pinia = createPinia()) {
   setActivePinia(pinia);
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);
   vi.stubGlobal("IntersectionObserver", IntersectionObserverStub);
@@ -198,13 +196,7 @@ async function mountView(pinia = createPinia()) {
       return jsonResponse({});
     }),
   );
-  const wrapper = mount(
-    {
-      components: { MarketView, NMessageProvider },
-      template: `<n-message-provider><MarketView /></n-message-provider>`,
-    },
-    { global: { plugins: [pinia] } },
-  );
+  const wrapper = mountWithProviders(MarketView, { pinia });
   mounted.push(wrapper);
   await flushPromises();
   return wrapper;
@@ -238,7 +230,7 @@ describe("MarketView 列表状态", () => {
   it("品种加载失败：显示区域错误 + 重试；重试成功后不再显示错误", async () => {
     instrumentsHandler = async () =>
       ({ ok: false, status: 500, text: async () => "boom" }) as Response;
-    const wrapper = await mountView();
+    const wrapper = await mountMarketView();
 
     expect(wrapper.get('[data-testid="market-error"]').text()).toContain("品种列表加载失败");
     expect(wrapper.find('[data-testid="market-no-match"]').exists()).toBe(false);
@@ -283,7 +275,7 @@ describe("MarketView 列表状态", () => {
       instrument({ symbol: "hc", name: "热卷" }),
     ];
     instrumentsHandler = async () => jsonResponse({ instruments: list });
-    const wrapper = await mountView();
+    const wrapper = await mountMarketView();
 
     const count = () => wrapper.get('[data-testid="market-count"]').text();
     expect(count()).toContain("共 2 个品种");
@@ -317,7 +309,7 @@ describe("MarketView 列表状态", () => {
     const market = useMarketStore();
     const watchSpy = vi.spyOn(market, "watchQuotes");
 
-    const wrapper = await mountView(pinia);
+    const wrapper = await mountMarketView(pinia);
     // 首屏 loadInstruments 挂起：尚未建立行情订阅。
     expect(watchSpy).not.toHaveBeenCalled();
 
@@ -339,7 +331,7 @@ describe("MarketView 列表状态", () => {
     const market = useMarketStore();
     const watchSpy = vi.spyOn(market, "watchQuotes");
 
-    const wrapper = await mountView(pinia);
+    const wrapper = await mountMarketView(pinia);
     expect(wrapper.find('[data-testid="market-retry"]').exists()).toBe(true);
     // 首屏失败后 onMounted 的 then 仍会 refreshList（空品种 → watchQuotes([]) 直接返回），
     // 这里只关注「重试」路径，清掉挂载阶段的调用记录。
@@ -361,7 +353,7 @@ describe("MarketView 列表状态", () => {
   });
 
   it("无品种（无错误）显示暂无可交易品种，不显示搜索无结果", async () => {
-    const wrapper = await mountView();
+    const wrapper = await mountMarketView();
 
     const empty = wrapper.get('[data-testid="market-empty"]');
     expect(empty.text()).toContain("暂无可交易品种");
@@ -375,7 +367,7 @@ describe("MarketView 列表状态", () => {
 describe("MarketView 列表响应性（点击不被加载遮罩阻塞）", () => {
   it("已有品种时慢刷新（loading=true）不遮罩列表，卡片仍可点击进详情", async () => {
     instrumentsHandler = async () => jsonResponse({ instruments: [instrument()] });
-    const wrapper = await mountView();
+    const wrapper = await mountMarketView();
     const market = useMarketStore();
 
     // 模拟慢 instruments 重试：loading 持续为 true，但已有卡片必须保持可交互。
@@ -397,7 +389,7 @@ describe("MarketView 列表响应性（点击不被加载遮罩阻塞）", () =>
       new Promise<Response>((resolve) => {
         resolveInstruments = resolve;
       });
-    const wrapper = await mountView();
+    const wrapper = await mountMarketView();
 
     expect(wrapper.find('[data-testid="market-loading"]').exists()).toBe(true);
     expect(wrapper.find(".n-spin-container").exists()).toBe(false);
@@ -417,7 +409,7 @@ describe("MarketView 列表响应性（点击不被加载遮罩阻塞）", () =>
       instrument({ symbol: "hc", name: "热卷", today_closes: [3000, 3002], today_ts: [tradingTs(9, 0), tradingTs(9, 5)] }),
     ];
     instrumentsHandler = async () => jsonResponse({ instruments: list });
-    const wrapper = await mountView();
+    const wrapper = await mountMarketView();
     const market = useMarketStore();
     const source = FakeEventSource.instances[FakeEventSource.instances.length - 1];
 
@@ -451,7 +443,7 @@ describe("MarketView 实时走势", () => {
       today_ts: [tradingTs(9, 0), tradingTs(9, 5)],
     });
     instrumentsHandler = async () => jsonResponse({ instruments: [item] });
-    const wrapper = await mountView();
+    const wrapper = await mountMarketView();
     const market = useMarketStore();
 
     market.quotes = { rb: liveQuote() };
@@ -479,7 +471,7 @@ describe("MarketView 实时走势", () => {
       today_ts: [tradingTs(9, 0), tradingTs(9, 5)],
     });
     instrumentsHandler = async () => jsonResponse({ instruments: [item] });
-    const wrapper = await mountView();
+    const wrapper = await mountMarketView();
     const market = useMarketStore();
     const spark = wrapper.findComponent(Sparkline);
     const valuesBefore = spark.props("values");
@@ -514,7 +506,7 @@ describe("MarketView 实时走势", () => {
       today_ts: [tradingTs(9, 0), tradingTs(9, 5)],
     });
     instrumentsHandler = async () => jsonResponse({ instruments: [rb, hc] });
-    const wrapper = await mountView();
+    const wrapper = await mountMarketView();
     const source = FakeEventSource.instances[FakeEventSource.instances.length - 1];
     const streak = (symbol: string) =>
       wrapper
@@ -541,7 +533,7 @@ describe("MarketView 实时走势", () => {
       instrument({ symbol: `s${i}`, name: `品种${i}` }),
     );
     instrumentsHandler = async () => jsonResponse({ instruments });
-    await mountView();
+    await mountMarketView();
 
     expect(FakeEventSource.instances).toHaveLength(1);
     const raw = FakeEventSource.instances[0].url.split("channels=")[1] ?? "";
@@ -550,7 +542,7 @@ describe("MarketView 实时走势", () => {
 
   it("列表页卸载时关闭批量行情订阅，但保留 tickSeries 供返回列表复用", async () => {
     instrumentsHandler = async () => jsonResponse({ instruments: [instrument()] });
-    const wrapper = await mountView();
+    const wrapper = await mountMarketView();
     expect(FakeEventSource.instances).toHaveLength(1);
     const market = useMarketStore();
     market.tickSeries = {
@@ -568,7 +560,7 @@ describe("MarketView 实时走势", () => {
 
   it("离开列表 60s 空闲后释放列表 tickSeries（非本页品种仅剩余详情页那个）", async () => {
     instrumentsHandler = async () => jsonResponse({ instruments: [instrument()] });
-    const wrapper = await mountView();
+    const wrapper = await mountMarketView();
     const market = useMarketStore();
     market.tickSeries = {
       rb: [{ ts: Date.parse(tradingTs(9, 6)), price: 2990, avg: null }],
@@ -600,7 +592,7 @@ describe("MarketView 实时走势", () => {
     const ticks = [{ ts: Date.parse(tradingTs(9, 6)), price: 2990, avg: null }];
     useMarketStore().tickSeries = { rb: ticks };
 
-    const first = await mountView(pinia);
+    const first = await mountMarketView(pinia);
     const before = first.findComponent(Sparkline).props("values");
     expect(before).toEqual([3000, 3002, 2990]);
     first.unmount();
@@ -611,7 +603,7 @@ describe("MarketView 实时走势", () => {
 
     // 返回列表：同一 pinia（store 数据保留）+ 模块级卡片缓存，直接命中同一走势对象，
     // 不会重新 buildListSparkline / 重算 SVG path。
-    const second = await mountView(pinia);
+    const second = await mountMarketView(pinia);
     const after = second.findComponent(Sparkline).props("values");
     expect(after).toBe(before);
     expect(after).toEqual([3000, 3002, 2990]);
@@ -629,7 +621,7 @@ describe("MarketView 详情模块空闲预取", () => {
     vi.stubGlobal("requestIdleCallback", idle);
     vi.stubGlobal("cancelIdleCallback", vi.fn());
 
-    const wrapper = await mountView();
+    const wrapper = await mountMarketView();
     await flushPromises();
 
     // 品种到达（首屏稳定）后调度一次空闲预取；列表本身无错误、卡片已渲染。
@@ -659,13 +651,13 @@ describe("MarketView 详情模块空闲预取", () => {
     vi.stubGlobal("requestIdleCallback", idle);
     vi.stubGlobal("cancelIdleCallback", vi.fn());
 
-    const first = await mountView(pinia);
+    const first = await mountMarketView(pinia);
     await flushPromises();
     expect(idle).toHaveBeenCalledTimes(1);
     expect(isSymbolViewPrefetched()).toBe(true);
 
     first.unmount();
-    const second = await mountView(pinia);
+    const second = await mountMarketView(pinia);
     await flushPromises();
 
     // 模块已预取：返回列表再次挂载不再调度/import。
@@ -680,7 +672,7 @@ describe("MarketView 详情模块空闲预取", () => {
     });
     vi.stubGlobal("requestIdleCallback", idle);
 
-    await mountView();
+    await mountMarketView();
     await flushPromises();
 
     expect(idle).not.toHaveBeenCalled();
@@ -695,7 +687,7 @@ describe("MarketView 分批刷新优先集", () => {
       instrument({ symbol: "hc", name: "热卷" }),
     ];
     instrumentsHandler = async () => jsonResponse({ instruments: list });
-    const wrapper = await mountView();
+    const wrapper = await mountMarketView();
     const market = useMarketStore();
     await nextTick();
     await nextTick();
@@ -725,7 +717,7 @@ describe("MarketView 分批刷新优先集", () => {
       instrument({ symbol: "hc", name: "热卷" }),
     ];
     instrumentsHandler = async () => jsonResponse({ instruments: list });
-    const wrapper = await mountView();
+    const wrapper = await mountMarketView();
     const market = useMarketStore();
     const setPriority = vi.spyOn(market, "setListQuotePriority");
 
@@ -747,7 +739,7 @@ describe("MarketView 静市降频", () => {
 
     const spy = vi.spyOn(window, "setInterval");
     try {
-      await mountView(pinia);
+      await mountMarketView(pinia);
       const delays = () => spy.mock.calls.map((call) => Number(call[1]));
 
       // 全 closed：进入静市降频（重建顺序固定：poll → spark → 交易日巡检）。
@@ -796,7 +788,7 @@ describe("MarketView 交易日巡检（长驻页面跨日）", () => {
       instrument({ symbol: "hc", name: "热卷" }),
     ];
     instrumentsHandler = async () => jsonResponse({ instruments: list });
-    const wrapper = await mountView();
+    const wrapper = await mountMarketView();
     const market = useMarketStore();
     const loadSpy = vi.spyOn(market, "loadInstruments");
     const sseBefore = FakeEventSource.instances.length;
@@ -819,7 +811,7 @@ describe("MarketView 交易日巡检（长驻页面跨日）", () => {
 
   it("隐藏期间暂停巡检，恢复可见立即补一次检查", async () => {
     instrumentsHandler = async () => jsonResponse({ instruments: [instrument()] });
-    await mountView();
+    await mountMarketView();
     const market = useMarketStore();
     const loadSpy = vi.spyOn(market, "loadInstruments");
 
@@ -840,7 +832,7 @@ describe("MarketView 交易日巡检（长驻页面跨日）", () => {
 
   it("卸载后巡检定时器清理：跨日不再发请求", async () => {
     instrumentsHandler = async () => jsonResponse({ instruments: [instrument()] });
-    const wrapper = await mountView();
+    const wrapper = await mountMarketView();
     const market = useMarketStore();
     const loadSpy = vi.spyOn(market, "loadInstruments");
 

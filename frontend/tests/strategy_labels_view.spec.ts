@@ -8,6 +8,7 @@ import StrategiesView from "../src/views/StrategiesView.vue";
 import StrategyDetailView from "../src/views/StrategyDetailView.vue";
 import { useAuthStore } from "../src/stores/auth";
 import type { StrategyBrief, StrategyDetail, StrategyInstance } from "../src/api/strategies";
+import { createFetchStub, jsonResponse } from "./helpers/http";
 
 vi.mock("vue-router", () => ({
   useRouter: () => ({ push: vi.fn() }),
@@ -18,13 +19,6 @@ class ResizeObserverStub {
   observe(): void {}
   unobserve(): void {}
   disconnect(): void {}
-}
-
-function jsonResponse(body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { "Content-Type": "application/json" },
-  });
 }
 
 const BRIEF: StrategyBrief = {
@@ -96,36 +90,37 @@ function hangingFetch(init?: RequestInit): Promise<Response> {
   });
 }
 
-function fetchStub(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const url = String(input);
-  if (url.includes("/logs")) {
-    return logsImpl ? logsImpl(init) : Promise.resolve(jsonResponse({ logs: [] }));
-  }
-  if (url.includes("/api/accounts")) return Promise.resolve(jsonResponse({ accounts: [] }));
-  if (url.includes("/api/strategies/instances")) {
-    return Promise.resolve(jsonResponse({ instances: [INSTANCE] }));
-  }
-  if (url.includes("/api/strategies/templates")) {
-    return Promise.resolve(
-      jsonResponse({
-        templates: [
-          {
-            id: "DEFAULT_TREND_ATR",
-            name: "常用趋势策略",
-            description: "默认趋势模板",
-            params_schema: { fast: { type: "int", default: 10, label: "快线周期" } },
-            default_params: { fast: 10 },
-          },
-        ],
-      }),
-    );
-  }
-  if (url.includes("/api/strategies/strat-1")) return Promise.resolve(jsonResponse(DETAIL));
-  if (url.includes("/api/strategies")) {
-    return Promise.resolve(jsonResponse({ strategies: [BRIEF] }));
-  }
-  return Promise.resolve(jsonResponse({}));
-}
+const strategyLabelsFetch = createFetchStub([
+  ({ url, init }) => {
+    if (url.includes("/logs")) {
+      return logsImpl ? logsImpl(init) : Promise.resolve(jsonResponse({ logs: [] }));
+    }
+    if (url.includes("/api/accounts")) return Promise.resolve(jsonResponse({ accounts: [] }));
+    if (url.includes("/api/strategies/instances")) {
+      return Promise.resolve(jsonResponse({ instances: [INSTANCE] }));
+    }
+    if (url.includes("/api/strategies/templates")) {
+      return Promise.resolve(
+        jsonResponse({
+          templates: [
+            {
+              id: "DEFAULT_TREND_ATR",
+              name: "常用趋势策略",
+              description: "默认趋势模板",
+              params_schema: { fast: { type: "int", default: 10, label: "快线周期" } },
+              default_params: { fast: 10 },
+            },
+          ],
+        }),
+      );
+    }
+    if (url.includes("/api/strategies/strat-1")) return Promise.resolve(jsonResponse(DETAIL));
+    if (url.includes("/api/strategies")) {
+      return Promise.resolve(jsonResponse({ strategies: [BRIEF] }));
+    }
+    return undefined;
+  },
+]);
 
 type Wrapper = ReturnType<typeof mount>;
 let wrappers: Wrapper[] = [];
@@ -161,7 +156,7 @@ function bodyText(): string {
 beforeEach(() => {
   logsImpl = null;
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);
-  vi.stubGlobal("fetch", vi.fn(fetchStub));
+  vi.stubGlobal("fetch", vi.fn(strategyLabelsFetch));
 });
 
 afterEach(() => {

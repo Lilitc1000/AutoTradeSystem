@@ -10,18 +10,12 @@ import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Order } from "../src/api/types";
 import OpenOrdersTab from "../src/features/trading-desk/components/OpenOrdersTab.vue";
+import { jsonResponse } from "./helpers/http";
 
 class ResizeObserverStub {
   observe(): void {}
   unobserve(): void {}
   disconnect(): void {}
-}
-
-function jsonResponse(body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { "Content-Type": "application/json" },
-  });
 }
 
 function order(overrides: Partial<Order> = {}): Order {

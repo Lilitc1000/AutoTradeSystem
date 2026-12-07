@@ -1,9 +1,8 @@
 /** SymbolView 头部行情：LIVE 不可用时所有字段统一 `--`，不得部分残留混排（F80-C2）。 */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { flushPromises, mount } from "@vue/test-utils";
+import { flushPromises } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
-import { NMessageProvider } from "naive-ui";
 import { defineComponent } from "vue";
 import SymbolView from "../src/views/SymbolView.vue";
 import { useAuthStore } from "../src/stores/auth";
@@ -12,6 +11,8 @@ import { useKlineInterval, KLINE_INTERVAL_STORAGE_KEY } from "../src/shared/comp
 import { DEFAULT_INTERVALS } from "../src/lib/intervals";
 import type { ChartMarker } from "../src/lib/trade_markers";
 import type { QuoteSnapshot, RollEvent } from "../src/api/market";
+import { jsonResponse } from "./helpers/http";
+import { mountWithProviders } from "./helpers/mount";
 
 vi.mock("vue-router", () => ({
   useRoute: () => ({ params: { symbol: "rb" } }),
@@ -39,10 +40,6 @@ class FakeEventSource {
   close(): void {
     this.readyState = 2;
   }
-}
-
-function jsonResponse(data: unknown): Response {
-  return { ok: true, json: async () => data } as Response;
 }
 
 function quote(overrides: Partial<QuoteSnapshot> = {}): QuoteSnapshot {
@@ -76,7 +73,7 @@ let currentRollStatus: string | null = null;
 let currentRollAvailable: boolean | null = null;
 let requests: string[] = [];
 
-async function mountView(
+async function mountSymbolView(
   options: {
     activeAccountId?: number;
     intervals?: Array<{ key: string; minutes: number }>;
@@ -161,27 +158,21 @@ async function mountView(
     }),
   );
 
-  const wrapper = mount(
-    {
-      components: { SymbolView, NMessageProvider },
-      template: `<n-message-provider><SymbolView /></n-message-provider>`,
-    },
-    {
-      global: {
-        plugins: [pinia],
-        mocks: { $router: { push: vi.fn() } },
-        stubs: {
-          KLineChart: KLineChartStub,
-          TimeShareChart: true,
-          OrderBook: true,
-          OrderPanel: true,
-          TradeDetailModal: true,
-          ProtectiveOrderModal: true,
-          OrderConfirmModal: true,
-        },
+  const wrapper = mountWithProviders(SymbolView, {
+    pinia,
+    global: {
+      mocks: { $router: { push: vi.fn() } },
+      stubs: {
+        KLineChart: KLineChartStub,
+        TimeShareChart: true,
+        OrderBook: true,
+        OrderPanel: true,
+        TradeDetailModal: true,
+        ProtectiveOrderModal: true,
+        OrderConfirmModal: true,
       },
     },
-  );
+  });
   await flushPromises();
   return wrapper;
 }
@@ -220,7 +211,7 @@ describe("SymbolView 头部行情门禁", () => {
       quality: "unavailable",
       quote_unavailable_reason: "CTP_NO_TICK",
     });
-    const wrapper = await mountView();
+    const wrapper = await mountSymbolView();
 
     for (const testId of HEADER_FIELDS) {
       expect(wrapper.get(`[data-testid="${testId}"]`).text()).toContain("--");
@@ -232,7 +223,7 @@ describe("SymbolView 头部行情门禁", () => {
   });
 
   it("可执行快照：头部字段正常展示（门禁不误伤）", async () => {
-    const wrapper = await mountView();
+    const wrapper = await mountSymbolView();
 
     expect(wrapper.get('[data-testid="quote-price"]').text()).toContain("3,032.00");
     expect(wrapper.get('[data-testid="quote-change-pct"]').text()).toBe("+0.03%");
@@ -245,14 +236,14 @@ describe("SymbolView 头部行情门禁", () => {
   });
 
   it("K 线周期按钮来自后端 /intervals，且包含 30m", async () => {
-    const wrapper = await mountView();
+    const wrapper = await mountSymbolView();
 
     const labels = wrapper.findAll(".period-chips button").map((button) => button.text());
     expect(labels).toEqual(["1分", "30分", "日线"]);
   });
 
   it("共享周期默认 day；点周期按钮写入 localStorage 并切换 active", async () => {
-    const wrapper = await mountView({
+    const wrapper = await mountSymbolView({
       intervals: [
         { key: "1m", minutes: 1 },
         { key: "30m", minutes: 30 },
@@ -275,7 +266,7 @@ describe("SymbolView 头部行情门禁", () => {
     useKlineInterval().setInterval("4h");
     localStorage.clear();
 
-    const wrapper = await mountView({
+    const wrapper = await mountSymbolView({
       intervals: [
         { key: "1m", minutes: 1 },
         { key: "30m", minutes: 30 },
@@ -293,7 +284,7 @@ describe("SymbolView 头部行情门禁", () => {
     useKlineInterval().setInterval("4h");
     localStorage.clear();
 
-    const wrapper = await mountView({
+    const wrapper = await mountSymbolView({
       intervals: [
         { key: "1m", minutes: 1 },
         { key: "30m", minutes: 30 },
@@ -308,7 +299,7 @@ describe("SymbolView 头部行情门禁", () => {
   });
 
   it("详情页周期按钮使用后端成功列表（子集），不再固定 DEFAULT", async () => {
-    const wrapper = await mountView({
+    const wrapper = await mountSymbolView({
       intervals: [
         { key: "1m", minutes: 1 },
         { key: "30m", minutes: 30 },
@@ -324,7 +315,7 @@ describe("SymbolView 头部行情门禁", () => {
   });
 
   it("保护单列表显式 status=ARMED 与 limit=500，避免历史单挤出保护中单", async () => {
-    const wrapper = await mountView({ activeAccountId: 11 });
+    const wrapper = await mountSymbolView({ activeAccountId: 11 });
 
     const url = requests.find((item) => item.includes("/api/protective-orders"));
     expect(url).toBeTruthy();
@@ -351,7 +342,7 @@ describe("日线 partial 提示", () => {
 
   it("day forming 缺首根（partial）时在来源徽标 note 内提示，不再出现第二个 partial tag", async () => {
     currentBars = [dayBar({ partial: true })];
-    const wrapper = await mountView();
+    const wrapper = await mountSymbolView();
 
     const note = wrapper.get('[data-testid="bar-source-note"]');
     expect(note.text()).toContain("日线数据不完整");
@@ -361,11 +352,11 @@ describe("日线 partial 提示", () => {
 
   it("完整 day forming / final 不显示 partial 提示", async () => {
     currentBars = [dayBar()];
-    const wrapper = await mountView();
+    const wrapper = await mountSymbolView();
     expect(wrapper.get('[data-testid="bar-source-note"]').text()).not.toContain("不完整");
 
     currentBars = [dayBar({ final: true })];
-    const wrapperFinal = await mountView();
+    const wrapperFinal = await mountSymbolView();
     expect(wrapperFinal.get('[data-testid="bar-source-note"]').text()).not.toContain("不完整");
   });
 });
@@ -385,7 +376,7 @@ describe("K 线 bar 来源/完整性徽标（CTP-E）", () => {
 
   it("LIVE canonical 为 TQ 时显示「TQ 回退」，不得显示 CTP", async () => {
     currentBars = [klineBar({ source: "tq" })];
-    const wrapper = await mountView();
+    const wrapper = await mountSymbolView();
 
     const badge = wrapper.get('[data-testid="bar-source-badge"]');
     const tag = badge.get('[data-testid="bar-source-tag"]');
@@ -395,17 +386,17 @@ describe("K 线 bar 来源/完整性徽标（CTP-E）", () => {
 
   it("CTP canonical 显示 CTP；REST 历史无 source 显示历史", async () => {
     currentBars = [klineBar({ source: "ctp" })];
-    const ctp = await mountView();
+    const ctp = await mountSymbolView();
     expect(ctp.get('[data-testid="bar-source-tag"]').text()).toBe("CTP");
 
     currentBars = [klineBar()];
-    const history = await mountView();
+    const history = await mountSymbolView();
     expect(history.get('[data-testid="bar-source-tag"]').text()).toBe("历史");
   });
 
   it("partial 提示按周期扩展（30m 不再固定写「日线」）", async () => {
     currentBars = [klineBar({ partial: true })];
-    const wrapper = await mountView();
+    const wrapper = await mountSymbolView();
     await wrapper.findAll(".period-chips button").find((b) => b.text() === "30分")!.trigger("click");
     await flushPromises();
 
@@ -450,7 +441,7 @@ describe("B-5 换月标记", () => {
         verified: true,
       },
     ];
-    const wrapper = await mountView();
+    const wrapper = await mountSymbolView();
 
     expect(requests.some((url) => url.includes("/api/market/roll-events?symbol=rb"))).toBe(true);
     const chart = wrapper.findComponent({ name: "KLineChartStub" });
@@ -483,7 +474,7 @@ describe("B-5 换月标记", () => {
     const rollRequestCount = () =>
       requests.filter((url) => url.includes("/api/market/roll-events")).length;
 
-    const wrapper = await mountView();
+    const wrapper = await mountSymbolView();
     expect(rollRequestCount()).toBe(1);
 
     await wrapper.get('[data-testid="symbol-interval-30m"]').trigger("click");
@@ -501,7 +492,7 @@ describe("B-5 换月标记", () => {
     ];
     currentRollStatus = "ROLL_DATA_INVALID";
     currentRollAvailable = false;
-    const wrapper = await mountView();
+    const wrapper = await mountSymbolView();
 
     expect(wrapper.get('[data-testid="roll-events-note"]').text()).toContain("换月事件文件损坏");
     expect(wrapper.findComponent({ name: "KLineChartStub" }).exists()).toBe(true);
@@ -513,12 +504,12 @@ describe("B-5 换月标记", () => {
     ];
     currentRollStatus = "NO_ROLL_DATA";
     currentRollAvailable = false;
-    const missing = await mountView();
+    const missing = await mountSymbolView();
     expect(missing.get('[data-testid="roll-events-note"]').text()).toContain("未找到换月事件数据");
 
     currentRollStatus = "NO_EVENT_DATA";
     currentRollAvailable = true;
-    const empty = await mountView();
+    const empty = await mountSymbolView();
     expect(empty.get('[data-testid="roll-events-note"]').text()).toBe("该品种暂无换月事件");
   });
 });

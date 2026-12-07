@@ -10,8 +10,7 @@
  *  jsdom 无 canvas，klinecharts 用 vi.mock 桩掉，只断言调用时序与参数。
  */
 
-import { flushPromises, mount } from "@vue/test-utils";
-import { createPinia } from "pinia";
+import { flushPromises } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { chartState, chartMock, initMock, disposeMock, registerOverlayMock } = vi.hoisted(
@@ -72,7 +71,7 @@ vi.mock("../src/lib/indicatorParams", async (importOriginal) => {
 });
 
 import type { BarRow } from "../src/api/market";
-import KLineChart from "../src/components/KLineChart.vue";
+import { mountKLineChart } from "./helpers/chart";
 
 class ResizeObserverStub {
   observe(): void {}
@@ -90,16 +89,8 @@ const BARS: BarRow[] = [
   bar("2015-01-07T09:00:00", 102),
 ];
 
-function mountChart(props: { bars: BarRow[]; focusTs?: string | null }) {
-  return mount(KLineChart, {
-    props: {
-      symbol: "rb",
-      interval: "day",
-      initialOverlay: [],
-      ...props,
-    },
-    global: { plugins: [createPinia()] },
-  });
+function mountFocusChart(props: { bars: BarRow[]; focusTs?: string | null }) {
+  return mountKLineChart({ interval: "day", ...props });
 }
 
 beforeEach(() => {
@@ -128,7 +119,7 @@ afterEach(() => {
 
 describe("KLineChart 成交定位（B2）", () => {
   it("首次挂载 bars 已就绪时也按 focusTs 滚动视窗", async () => {
-    mountChart({ bars: BARS, focusTs: BARS[2].ts });
+    mountFocusChart({ bars: BARS, focusTs: BARS[2].ts });
     await flushPromises();
 
     expect(chartMock.scrollToTimestamp).toHaveBeenCalledTimes(1);
@@ -139,7 +130,7 @@ describe("KLineChart 成交定位（B2）", () => {
   });
 
   it("bars 更新（apply）后先重载数据再滚动，顺序不能反", async () => {
-    const wrapper = mountChart({ bars: BARS, focusTs: BARS[0].ts });
+    const wrapper = mountFocusChart({ bars: BARS, focusTs: BARS[0].ts });
     await flushPromises();
     chartMock.resetData.mockClear();
     chartMock.scrollToTimestamp.mockClear();
@@ -159,7 +150,7 @@ describe("KLineChart 成交定位（B2）", () => {
   });
 
   it("focusTs 变化但没有新 bars 时仍重新定位", async () => {
-    const wrapper = mountChart({ bars: BARS, focusTs: BARS[0].ts });
+    const wrapper = mountFocusChart({ bars: BARS, focusTs: BARS[0].ts });
     await flushPromises();
     chartMock.scrollToTimestamp.mockClear();
 
@@ -173,7 +164,7 @@ describe("KLineChart 成交定位（B2）", () => {
   });
 
   it("bars 为空时不猜位置（数据没进图表就不 scroll）", async () => {
-    mountChart({ bars: [], focusTs: "2015-01-05T09:00:00" });
+    mountFocusChart({ bars: [], focusTs: "2015-01-05T09:00:00" });
     await flushPromises();
 
     expect(chartMock.scrollToTimestamp).not.toHaveBeenCalled();

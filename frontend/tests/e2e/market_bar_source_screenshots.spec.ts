@@ -12,6 +12,7 @@ import { resolveShotDir } from "./shot_dir";
 import {
   defaultMockState,
   installMock,
+  localIsoTs,
   login,
   mockAccount,
   mockProtectiveRow,
@@ -162,12 +163,6 @@ async function disableSse(page: Page): Promise<void> {
 const SYMBOL = "rb";
 const MARKET_ACCOUNT_ID = 9911;
 
-function localTs(offsetMs = 0): string {
-  const d = new Date(Date.now() - offsetMs);
-  const p = (n: number): string => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
-}
-
 function bar(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     ts: "2026-11-21T09:30:00",
@@ -202,7 +197,7 @@ async function installMarketMock(page: Page): Promise<void> {
     last_test_ok: null,
     last_test_at: null,
     last_test_msg: null,
-    created_at: localTs(),
+    created_at: localIsoTs(),
   };
   await page.route("**/api/accounts", async (route) => {
     if (route.request().method() !== "GET") return route.continue();
@@ -260,7 +255,7 @@ async function installMarketMock(page: Page): Promise<void> {
         quality: "executable",
         available: true,
         live: true,
-        ts: localTs(),
+        ts: localIsoTs(),
         last: "3032",
         pre_settlement: "3031",
         change_base_source: "ctp",
