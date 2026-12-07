@@ -26,6 +26,9 @@ from sqlalchemy import func, select, update
 from futures_trading.processes import trade_gateway as tg
 from futures_trading.trading.application import order_outbox as outbox
 from futures_trading.trading.application import order_projection as order_projection_module
+from futures_trading.trading.application import (
+    outbox_consume_status as outbox_consume_status_module,
+)
 from futures_trading.trading.application.dtos import OrderCommand
 from futures_trading.trading.domain.model.order import Direction, Offset, PriceType
 from futures_trading.trading.infrastructure.messaging.bus_order_port import (
@@ -91,6 +94,7 @@ async def outbox_gateway_db(
     monkeypatch.setattr(tg, "database", db)
     monkeypatch.setattr(order_projection_module, "database", db)
     monkeypatch.setattr(outbox, "database", db)
+    monkeypatch.setattr(outbox_consume_status_module, "database", db)
     async with db.session() as session:
         account = TradeAccount(
             name=f"outbox-gw-{uuid.uuid4().hex[:8]}",
@@ -877,7 +881,7 @@ async def test_strategy_outbox_intent_query_failure_keeps_published(
     await _mark_published(db, row.outbox_id)
     bus = FakeBus([("trade.order", dict(row.payload))])
     executor = FakeExecutor()
-    monkeypatch.setattr(tg, "database", _BrokenDatabase())
+    monkeypatch.setattr(outbox_consume_status_module, "database", _BrokenDatabase())
 
     await tg._consume_orders(
         executor,

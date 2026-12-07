@@ -37,6 +37,7 @@ from futures_trading.trading.application import fill_writer as fill_writer_modul
 from futures_trading.trading.application import lock_guard
 from futures_trading.trading.application import margin_risk as margin_risk_module
 from futures_trading.trading.application import order_projection as order_projection_module
+from futures_trading.trading.application import outbox_consume_status as outbox_consume_status_module
 from futures_trading.trading.application import protective_order_service as po_service
 from futures_trading.trading.application import reconcile_status_store as reconcile_status_store_module
 from futures_trading.trading.application import settlement as settlement_module
@@ -582,8 +583,7 @@ async def test_idempotency_reservation_rejected_when_executor_raises(
 ) -> None:
     """F-82 严重级：未下发柜台即失败 → 占位行 REJECTED，对账不再被阻断。"""
     monkeypatch.setattr(order_projection_module, "database", db)
-    # O4-D：重复投递由 `_outbox_order_state` 查订单状态，需绑定测试库。
-    monkeypatch.setattr(tg_module, "database", db)
+    monkeypatch.setattr(outbox_consume_status_module, "database", db)  # O4-D：重复投递查订单状态
     await _seed_trade_account(db)
     executor = FakeExecutor(raise_error=True)
     payload = {**PAYLOAD, "account_id": 1}
