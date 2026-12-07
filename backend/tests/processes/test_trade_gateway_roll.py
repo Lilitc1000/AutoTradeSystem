@@ -17,7 +17,7 @@ from sqlalchemy import select, update
 from futures_trading.common.types import Price, Quantity
 from futures_trading.processes import trade_gateway as gateway_module
 from futures_trading.processes.trade_gateway import TradeGateway
-from futures_trading.trading.application import order_projection, protective_order_service
+from futures_trading.trading.application import order_projection
 from futures_trading.trading.application import roll_executor as executor
 from futures_trading.trading.application.execution import ExecutionResult
 from futures_trading.trading.application.margin_risk import MarginDenial
@@ -32,6 +32,7 @@ from futures_trading.trading.infrastructure.persistence.models import (
     RollPlan,
 )
 from tests.support import roll as support
+from tests.support.protective import patch_protective_database
 
 pytestmark = pytest.mark.asyncio
 
@@ -95,7 +96,7 @@ class RouterStub:
 async def gw_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     monkeypatch.setattr(executor, "database", db)
     monkeypatch.setattr(gateway_module, "database", db)
-    monkeypatch.setattr(protective_order_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     monkeypatch.setattr(order_projection, "database", db)
     # 固定"当前处于执行窗口内"，避免测试真实时钟决定门控（窗口外用例单独覆盖）。
     monkeypatch.setattr(executor, "_default_in_window", lambda *_: True)

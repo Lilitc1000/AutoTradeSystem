@@ -58,6 +58,7 @@ from futures_trading.trading.infrastructure.messaging.bus_order_port import comm
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import manual_order as manual_module
+from tests.support.protective import patch_protective_database
 
 from ._outbox_gateway_support import patch_gateway_db, payload_to_command, publish_status, stub_outbox_store
 
@@ -139,7 +140,6 @@ def _stub_outbox_store(monkeypatch: pytest.MonkeyPatch) -> None:
 
     async def _noop(*_args: Any, **_kwargs: Any) -> bool:
         return True
-
     stub_outbox_store(monkeypatch, _get, _noop)
 
 
@@ -400,7 +400,7 @@ async def test_manual_protective_fields_survive_outbox_to_fill_writer(
     assert fills[0]["take_profit_price"] == "3150"
 
     monkeypatch.setattr(fill_writer_module, "database", db)
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     assert await FillWriter().persist(fills[0]) is True
 
     async with db.session() as session:
@@ -2206,7 +2206,7 @@ async def test_protective_triggers_when_reconciled_false_and_is_idempotent(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """W1-09：对账失败时保护单仍触发；重复 tick 不重复平仓；普通开仓仍被拒。"""
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     owner_id, account_id = await _seed_protective(db)
     executor = FakeExecutor(db=db)
     session = GatewaySession(
@@ -2344,7 +2344,7 @@ async def test_protective_instance_waits_for_resync_then_triggers_when_reconcile
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """P0-5：重连同步未完成不得误标 REJECTED；同步完成且对账失败仍须触发。"""
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     patch_gateway_db(monkeypatch, db)
     owner_id, account_id = await _seed_protective(
         db, instance_id="inst-resync", quantity="2"
@@ -2401,7 +2401,7 @@ async def test_protective_position_query_failure_delays_instead_of_rejecting(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """P0-5：柜台持仓查询失败时延后，不得把 ARMED 标成无持仓 REJECTED。"""
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     owner_id, account_id = await _seed_protective(db, quantity="2")
     executor = FakeExecutor()
     session = GatewaySession(
@@ -2849,7 +2849,7 @@ async def test_failed_resync_blocks_periodic_reconcile_and_protective_stays_arme
     策略保护单必须保持 ARMED（延后而非 REJECTED），等待 resync 重试。"""
     patch_gateway_db(monkeypatch, db)
     monkeypatch.setattr(broker_sync_module, "database", db)
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     await _silence_redis(monkeypatch)
     owner_id, account_id = await _seed_protective(
         db, instance_id="inst-p0-1", quantity="2"
@@ -3045,7 +3045,7 @@ async def test_restart_restores_protective_params_and_fill_creates_brackets(
     patch_gateway_db(monkeypatch, db)
     monkeypatch.setattr(order_projection_module, "database", db)
     monkeypatch.setattr(fill_writer_module, "database", db)
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     account_id, _user = await _seed_manual_account(db)
     await order_projection_module.persist_order_record(
         {
@@ -3198,7 +3198,7 @@ async def test_protective_partial_fill_rearms_remaining_until_fully_closed(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """新 P1-5：保护单部分成交不得标 FILLED；剩余量重新 ARMED 继续保护。"""
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     patch_gateway_db(monkeypatch, db)
     owner_id, account_id = await _seed_protective(db, quantity="2")
     executor = _ScriptedExecutor(["1", "1"], db=db)
@@ -3247,7 +3247,7 @@ async def test_protective_plan_failure_keeps_remaining_armed_and_records_error(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """新 P1-5：分批计划中途失败要分别记录；已成交部分不能让剩余仓位裸奔。"""
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     patch_gateway_db(monkeypatch, db)
     owner_id, account_id = await _seed_protective(db, quantity="2")
     executor = _ScriptedExecutor(["1", RuntimeError("平昨柜台拒单")], db=db)
@@ -3294,7 +3294,7 @@ async def test_protective_execution_receives_trigger_tick(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """新 P1-6：触发时的 tick 必须传给执行器（MARKET→LIMIT 追价，不发裸市价）。"""
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     owner_id, account_id = await _seed_protective(db, quantity="2")
     executor = _ScriptedExecutor(["2"], db=db)
     session = GatewaySession(
@@ -3334,7 +3334,7 @@ async def test_protective_stale_tick_defers_without_submitting(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """新 P1-6：行情快照过期时不得发单（继续 ARMED），避免裸 MARKET 被拒。"""
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     owner_id, account_id = await _seed_protective(db, quantity="2")
     executor = _ScriptedExecutor(["2"])
     session = GatewaySession(
@@ -3544,7 +3544,7 @@ async def test_resync_stall_alert_is_written_once_and_logs_are_throttled(
 ) -> None:
     """P1-1：resync 持续失败超过阈值写 P0 风险事件；等待日志限频。"""
     patch_gateway_db(monkeypatch, db)
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     owner_id, account_id = await _seed_protective(
         db, instance_id="inst-stall", quantity="2"
     )
@@ -3598,7 +3598,7 @@ async def test_protective_unconfirmed_zero_fill_rearms_and_records_risk_event(
 ) -> None:
     """P1-3：撤单未确认/零成交不得直接 REJECTED；保留 ARMED 并写风险事件。"""
     patch_gateway_db(monkeypatch, db)
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     owner_id, account_id = await _seed_protective(db, quantity="2")
     executor = _ScriptedExecutor(
         [RuntimeError("撤单未确认")],
@@ -3652,7 +3652,7 @@ async def test_protective_zero_fill_incomplete_rearms_instead_of_rejecting(
     from futures_trading.trading.application.execution import ExecutionResult
 
     patch_gateway_db(monkeypatch, db)
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     owner_id, account_id = await _seed_protective(db, quantity="2")
     executor = _ScriptedExecutor(
         [
@@ -3715,7 +3715,7 @@ async def test_protective_explicit_counter_rejection_marks_rejected(
     from futures_trading.trading.application.execution import ExecutionResult
 
     patch_gateway_db(monkeypatch, db)
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     owner_id, account_id = await _seed_protective(db, quantity="2")
     executor = _ScriptedExecutor(
         [
@@ -3800,7 +3800,7 @@ async def test_protective_execution_uses_own_fill_when_other_batch_closes(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """P0-B：其它批次同时平仓放大持仓差，不得把本单误判为全部成交。"""
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     patch_gateway_db(monkeypatch, db)
     monkeypatch.setattr(tg_module, "PROTECTIVE_FILL_PROJECTION_WAIT_SECONDS", 0.05)
     owner_id, account_id = await _seed_protective(db, quantity="3")
@@ -3846,7 +3846,7 @@ async def test_protective_execution_uses_own_fill_when_other_batch_opens(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """P0-B：其它批次同时开仓掩盖持仓差，本单剩余量仍按本单成交计算。"""
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     patch_gateway_db(monkeypatch, db)
     monkeypatch.setattr(tg_module, "PROTECTIVE_FILL_PROJECTION_WAIT_SECONDS", 0.05)
     owner_id, account_id = await _seed_protective(db, quantity="3")
@@ -3889,7 +3889,7 @@ async def test_protective_execution_holds_executing_when_fill_projection_incompl
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """P0-B：执行器报成交但成交投影未落库时，不得按持仓差补量或 rearm。"""
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     patch_gateway_db(monkeypatch, db)
     monkeypatch.setattr(tg_module, "PROTECTIVE_FILL_PROJECTION_WAIT_SECONDS", 0.05)
     owner_id, account_id = await _seed_protective(db, quantity="2")
@@ -3941,7 +3941,7 @@ async def test_protective_rearm_blocked_when_residual_order_cancel_unconfirmed(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """P0-C：撤单未确认 + 残留活动订单时保持 EXECUTING，不重复平仓。"""
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     patch_gateway_db(monkeypatch, db)
     monkeypatch.setattr(tg_module, "PROTECTIVE_FILL_PROJECTION_WAIT_SECONDS", 0.05)
     monkeypatch.setattr(tg_module, "PROTECTIVE_CANCEL_CONFIRM_SECONDS", 0.1)
@@ -4003,7 +4003,7 @@ async def test_protective_rearm_cooldown_prevents_per_second_retry(
     """P0-C：零成交 rearm 后有冷却，下一 tick 不会每秒重复发单。"""
     from futures_trading.trading.application.execution import ExecutionResult
 
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     patch_gateway_db(monkeypatch, db)
     monkeypatch.setattr(tg_module, "PROTECTIVE_REARM_COOLDOWN_SECONDS", 30.0)
     owner_id, account_id = await _seed_protective(db, quantity="2")
@@ -4060,7 +4060,7 @@ async def test_protective_rearm_exhausted_keeps_executing_and_writes_p0(
     """P0-C：连续零成交达到最大重试后保持 EXECUTING + P0，不再自动 rearm。"""
     from futures_trading.trading.application.execution import ExecutionResult
 
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     patch_gateway_db(monkeypatch, db)
     monkeypatch.setattr(tg_module, "PROTECTIVE_REARM_COOLDOWN_SECONDS", 0.0)
     monkeypatch.setattr(tg_module, "PROTECTIVE_REARM_MAX_ATTEMPTS", 2)
@@ -4140,7 +4140,7 @@ async def test_restart_recovers_executing_protective_to_armed_by_position(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """P1-4：崩溃后停在 EXECUTING 的保护单按本单剩余量恢复为 ARMED。"""
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     patch_gateway_db(monkeypatch, db)
     owner_id, account_id = await _seed_stuck_protective(
         db, status="EXECUTING", quantity="2", parent_order_id="parent-recover"
@@ -4178,7 +4178,7 @@ async def test_restart_recovery_uses_parent_remaining_not_total_position(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """P0-A：多批次同合约同方向，恢复数量必须=父单累计成交-本单已平量。"""
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     patch_gateway_db(monkeypatch, db)
     owner_id, account_id = await _seed_stuck_protective(
         db, status="EXECUTING", quantity="6", parent_order_id="parent-a"
@@ -4220,7 +4220,7 @@ async def test_restart_recovery_without_parent_keeps_executing_and_writes_p0(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """P0-A：无父单无法确认本单剩余量时保持 EXECUTING + P0，不自动 rearm。"""
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     patch_gateway_db(monkeypatch, db)
     owner_id, account_id = await _seed_stuck_protective(
         db, status="EXECUTING", quantity="2"
@@ -4259,7 +4259,7 @@ async def test_restart_recovery_with_incomplete_trade_projection_keeps_executing
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """P0-A：父单成交投影不完整时保持 EXECUTING + P0，不按总持仓 rearm。"""
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     patch_gateway_db(monkeypatch, db)
     owner_id, account_id = await _seed_stuck_protective(
         db, status="EXECUTING", quantity="6", parent_order_id="parent-incomplete"
@@ -4316,7 +4316,7 @@ async def test_restart_marks_triggered_protective_without_position_filled(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """P1-4：崩溃后停在 TRIGGERED 且已无持仓的保护单明确置 FILLED。"""
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     owner_id, account_id = await _seed_stuck_protective(
         db, status="TRIGGERED", quantity="2"
     )
@@ -4549,7 +4549,7 @@ async def test_draining_account_delayed_fill_persists_to_old_account(
 ) -> None:
     """W2-12：账号停用 drain 窗口内到达的延迟成交仍写入旧账号。"""
     monkeypatch.setattr(fill_writer_module, "database", db)
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     a_id = await _seed_resync_account(db)
     session = GatewaySession(
         account_id=a_id,
@@ -6877,7 +6877,7 @@ async def test_protective_trigger_without_position_cancels_instead_of_rejected(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """手动保护单触价但柜台已 flat：ARMED→CANCELLED，不执行、不写 error。"""
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     patch_gateway_db(monkeypatch, db)
     owner_id, account_id = await _seed_protective(db, quantity="2")
     executor = FakeExecutor(db=db)
@@ -6920,7 +6920,7 @@ async def test_protective_trigger_without_position_only_cancels_current_row(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """策略 instance 持仓为 0：只取消当前行，同账号其它 ARMED 行保持不动。"""
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     patch_gateway_db(monkeypatch, db)
     owner_id, account_id = await _seed_protective(
         db, instance_id="inst-flat", protective_id="po-flat"

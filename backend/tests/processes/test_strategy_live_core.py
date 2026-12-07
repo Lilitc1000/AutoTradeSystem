@@ -21,6 +21,7 @@ from futures_trading.sandbox import SandboxError, SandboxUnavailable
 from futures_trading.sandbox_protocol import bar_to_payload
 from futures_trading.strategy_sdk import SdkPrivateAccessError
 from futures_trading.trading.application import (
+    strategy_live_code_sandbox,
     strategy_live_flush,
     strategy_live_runtime,
 )
@@ -1513,7 +1514,7 @@ async def test_code_worker_returns_actions_without_publish_channel(
     """CODE worker 只回传 actions；协议里没有报单通道，发布权在父进程。"""
     _FakeCodeSandbox.instances.clear()
     monkeypatch.setattr(
-        strategy_live_runtime, "SandboxProcess", _FakeCodeSandbox
+        strategy_live_code_sandbox, "SandboxProcess", _FakeCodeSandbox
     )
     spec = _code_spec("si-code-worker")
     runtime = create_live_runtime(spec, bars={})
@@ -1547,7 +1548,7 @@ async def test_code_sandbox_parent_enqueues_trade_order_after_flush(
     """父进程在落库后交出 outbox 计划：worker 请求期间无发布通道（O4-D）。"""
     _FakeCodeSandbox.instances.clear()
     monkeypatch.setattr(
-        strategy_live_runtime, "SandboxProcess", _FakeCodeSandbox
+        strategy_live_code_sandbox, "SandboxProcess", _FakeCodeSandbox
     )
     base = datetime(2026, 1, 5, 9, 0)
     signal = Bar(

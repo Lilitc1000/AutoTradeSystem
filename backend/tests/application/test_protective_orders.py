@@ -17,6 +17,7 @@ from sqlalchemy import select
 
 from futures_trading.common.errors import ValidationError
 from futures_trading.common.security import hash_password
+from futures_trading.trading.application import protective_create, protective_quantity_sync, protective_query
 from futures_trading.trading.application import protective_order_service as service
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
@@ -29,6 +30,7 @@ from futures_trading.trading.infrastructure.persistence.models import (
     TradeAccount,
     WebUser,
 )
+from tests.support.protective import patch_protective_database
 
 pytestmark = pytest.mark.asyncio
 
@@ -39,7 +41,7 @@ SHORT_AVG = Decimal("3150")
 
 @pytest.fixture
 async def protective_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
-    monkeypatch.setattr(service, "database", db)
+    patch_protective_database(monkeypatch, db)
     return db
 
 
@@ -59,7 +61,7 @@ async def holding(
     async def _snapshot(_account_id: int) -> tuple[list[dict[str, Any]], str, str]:
         return _broker_rows(), service.SNAPSHOT_OK, ""
 
-    monkeypatch.setattr(service, "_broker_position_snapshot", _snapshot)
+    monkeypatch.setattr(protective_query, "_broker_position_snapshot", _snapshot)
     return protective_db
 
 
@@ -288,7 +290,7 @@ class TestProtectiveOrders:
         async def _empty(_account_id: int) -> tuple[list[dict[str, Any]], str, str]:
             return [], service.SNAPSHOT_OK, ""
 
-        monkeypatch.setattr(service, "_broker_position_snapshot", _empty)
+        monkeypatch.setattr(protective_query, "_broker_position_snapshot", _empty)
         with pytest.raises(service.ProtectiveError) as exc:
             await service.create_protective_order(
                 account_id=ca, contract="rb2701", symbol="rb", position_direction="LONG",
@@ -305,7 +307,7 @@ class TestProtectiveOrders:
         async def _missing(_account_id: int) -> tuple[list[dict[str, Any]], str, str]:
             return [], service.SNAPSHOT_STALE, "快照已过期"
 
-        monkeypatch.setattr(service, "_broker_position_snapshot", _missing)
+        monkeypatch.setattr(protective_query, "_broker_position_snapshot", _missing)
         with pytest.raises(service.ProtectiveError) as exc:
             await service.create_protective_order(
                 account_id=ca, contract="rb2701", symbol="rb", position_direction="LONG",
@@ -1281,7 +1283,7 @@ class TestQuantitySync:
             return {}
 
         monkeypatch.setattr(
-            service, "_read_quantity_expanded_markers", _no_marker
+            protective_quantity_sync, "_read_quantity_expanded_markers", _no_marker
         )
 
     async def test_manual_quantity_sync_shrinks_and_keeps_price_status(
@@ -1423,7 +1425,7 @@ class TestQuantitySync:
         async def _marked(ids: Any) -> dict[str, bool]:
             return {pid: True for pid in ids}
 
-        monkeypatch.setattr(service, "_read_quantity_expanded_markers", _marked)
+        monkeypatch.setattr(protective_quantity_sync, "_read_quantity_expanded_markers", _marked)
         aid, _bid, ca, _cb = await _seed(holding)
         old = datetime(2026, 11, 9, tzinfo=UTC)
         pid = await _seed_quantity_protective(
@@ -1455,7 +1457,7 @@ class TestQuantitySync:
         async def _expired(ids: Any) -> dict[str, bool]:
             return {pid: False for pid in ids}
 
-        monkeypatch.setattr(service, "_read_quantity_expanded_markers", _expired)
+        monkeypatch.setattr(protective_quantity_sync, "_read_quantity_expanded_markers", _expired)
         aid, _bid, ca, _cb = await _seed(holding)
         old = datetime(2026, 11, 9, tzinfo=UTC)
         pid = await _seed_quantity_protective(
@@ -1482,7 +1484,7 @@ class TestQuantitySync:
         async def _broken(_ids: Any) -> None:
             return None
 
-        monkeypatch.setattr(service, "_read_quantity_expanded_markers", _broken)
+        monkeypatch.setattr(protective_quantity_sync, "_read_quantity_expanded_markers", _broken)
         aid, _bid, ca, _cb = await _seed(holding)
         old = datetime(2026, 11, 9, tzinfo=UTC)
         pid = await _seed_quantity_protective(
@@ -1524,7 +1526,7 @@ class TestQuantitySync:
         async def _record(protective_id: str) -> None:
             marked.append(protective_id)
 
-        monkeypatch.setattr(service, "_mark_quantity_expanded", _record)
+        monkeypatch.setattr(protective_create, "_mark_quantity_expanded", _record)
         async with holding.session() as session:
             order_id = await _seed_fill(
                 session, ca, "rb2701", "LONG", "3100", tag="marker"

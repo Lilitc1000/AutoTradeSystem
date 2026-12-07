@@ -13,7 +13,20 @@ from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy import select
 
 from futures_trading.common.types import ZERO, Price, Quantity
-from futures_trading.trading.application import backtest_service, scan_service, strategy_service
+from futures_trading.trading.application import (
+    backtest_service,
+    scan_service,
+    strategy_catalog,
+    strategy_instance_batch,
+    strategy_instance_lifecycle,
+    strategy_instance_query,
+    strategy_instance_service,
+    strategy_runtime_observation,
+    strategy_service,
+    strategy_state_payload,
+    strategy_state_service,
+    strategy_version_service,
+)
 from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.application.roll import ROLL_ADJUST_MODES, RollBook
 from futures_trading.trading.infrastructure.persistence import models
@@ -40,9 +53,15 @@ def _user(user_id: int, role: str = "user") -> SimpleNamespace:
 def _wire(monkeypatch: pytest.MonkeyPatch, db: Database) -> None:
     monkeypatch.setattr(backtest, "database", db)
     monkeypatch.setattr(backtest_service, "database", db)
-    monkeypatch.setattr(strategy_service, "database", db)
-
-
+    monkeypatch.setattr(strategy_catalog, "database", db)
+    monkeypatch.setattr(strategy_instance_batch, "database", db)
+    monkeypatch.setattr(strategy_instance_query, "database", db)
+    monkeypatch.setattr(strategy_instance_lifecycle, "database", db)
+    monkeypatch.setattr(strategy_instance_service, "database", db)
+    monkeypatch.setattr(strategy_runtime_observation, "database", db)
+    monkeypatch.setattr(strategy_state_payload, "database", db)
+    monkeypatch.setattr(strategy_state_service, "database", db)
+    monkeypatch.setattr(strategy_version_service, "database", db)
 async def _list(
     user: SimpleNamespace,
     *,

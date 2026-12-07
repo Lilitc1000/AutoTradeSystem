@@ -25,7 +25,17 @@ from futures_trading.processes.trade_gateway import _AccountRouter
 from futures_trading.trading.application import account_service as account_service_module
 from futures_trading.trading.application import order_projection as order_projection_module
 from futures_trading.trading.application import reconciliation_service as reconciliation_service_module
-from futures_trading.trading.application import strategy_service as strategy_service_module
+from futures_trading.trading.application import (
+    strategy_catalog,
+    strategy_instance_batch,
+    strategy_instance_lifecycle,
+    strategy_instance_query,
+    strategy_instance_service,
+    strategy_runtime_observation,
+    strategy_state_payload,
+    strategy_state_service,
+    strategy_version_service,
+)
 from futures_trading.trading.application.broker_sync import (
     apply_cancelled_orders_from_snapshot,
 )
@@ -164,9 +174,15 @@ class _FakeConsumeBus:
 def _wire_api(monkeypatch: pytest.MonkeyPatch, db: Database) -> None:
     monkeypatch.setattr(trading_shared, "database", db)
     monkeypatch.setattr(account_service_module, "database", db)
-    monkeypatch.setattr(strategy_service_module, "database", db)
-
-
+    monkeypatch.setattr(strategy_catalog, "database", db)
+    monkeypatch.setattr(strategy_instance_batch, "database", db)
+    monkeypatch.setattr(strategy_instance_query, "database", db)
+    monkeypatch.setattr(strategy_instance_lifecycle, "database", db)
+    monkeypatch.setattr(strategy_instance_service, "database", db)
+    monkeypatch.setattr(strategy_runtime_observation, "database", db)
+    monkeypatch.setattr(strategy_state_payload, "database", db)
+    monkeypatch.setattr(strategy_state_service, "database", db)
+    monkeypatch.setattr(strategy_version_service, "database", db)
 class _FakeCancelExecutor:
     def __init__(self, *, error: Exception | None = None) -> None:
         self.cancelled: list[str] = []

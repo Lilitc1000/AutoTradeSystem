@@ -15,7 +15,18 @@ import pytest
 from sqlalchemy import select
 
 from futures_trading.processes import strategy_core
-from futures_trading.trading.application import strategy_service
+from futures_trading.trading.application import (
+    strategy_catalog,
+    strategy_instance_batch,
+    strategy_instance_lifecycle,
+    strategy_instance_query,
+    strategy_instance_service,
+    strategy_runtime_observation,
+    strategy_service,
+    strategy_state_payload,
+    strategy_state_service,
+    strategy_version_service,
+)
 from futures_trading.trading.application.strategy_live_account_binding import (
     NoActiveAccountError,
     resolve_runtime_account,
@@ -169,7 +180,15 @@ async def test_load_runtime_payload_does_not_merge_accounts(
     db, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """P0/W2-02：同一实例 A/B 持仓按 account_id 分离，不合并。"""
-    monkeypatch.setattr(strategy_service, "database", db)
+    monkeypatch.setattr(strategy_catalog, "database", db)
+    monkeypatch.setattr(strategy_instance_batch, "database", db)
+    monkeypatch.setattr(strategy_instance_query, "database", db)
+    monkeypatch.setattr(strategy_instance_lifecycle, "database", db)
+    monkeypatch.setattr(strategy_instance_service, "database", db)
+    monkeypatch.setattr(strategy_runtime_observation, "database", db)
+    monkeypatch.setattr(strategy_state_payload, "database", db)
+    monkeypatch.setattr(strategy_state_service, "database", db)
+    monkeypatch.setattr(strategy_version_service, "database", db)
     async with db.session() as session:
         for account_id, user_id in ((101, "bind-a"), (102, "bind-b")):
             session.add(
@@ -299,7 +318,7 @@ class TestPermissionInspection:
     async def test_supervisor_stops_revoked_instances(
         self, db, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(strategy_service, "database", db)
+        monkeypatch.setattr(strategy_instance_batch, "database", db)
         async with db.session() as session:
             disabled = WebUser(
                 username="disabled",

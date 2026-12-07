@@ -17,6 +17,7 @@ from sqlalchemy import select
 
 from futures_trading.common.security import hash_password
 from futures_trading.trading.application import protective_order_service as service
+from futures_trading.trading.application import protective_query
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     AuditLog,
@@ -26,20 +27,21 @@ from futures_trading.trading.infrastructure.persistence.models import (
     TradeAccount,
     WebUser,
 )
+from tests.support.protective import patch_protective_database
 
 pytestmark = pytest.mark.asyncio
 
 
 @pytest.fixture
 async def oco_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
-    monkeypatch.setattr(service, "database", db)
+    patch_protective_database(monkeypatch, db)
 
     async def _snapshot(_account_id: int) -> tuple[list[dict[str, Any]], str, str]:
         return [
             {"InstrumentID": "rb2701", "PosiDirection": "2", "Position": "2"}
         ], service.SNAPSHOT_OK, ""
 
-    monkeypatch.setattr(service, "_broker_position_snapshot", _snapshot)
+    monkeypatch.setattr(protective_query, "_broker_position_snapshot", _snapshot)
     return db
 
 

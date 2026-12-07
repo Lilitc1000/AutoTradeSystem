@@ -26,6 +26,7 @@ from futures_trading.trading.application.broker_sync import (
 )
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
+from tests.support.protective import patch_protective_database
 
 pytestmark = pytest.mark.asyncio
 
@@ -482,10 +483,8 @@ async def test_trade_snapshot_zero_commission_counts_and_warns(
 async def test_broker_snapshot_rebuilds_protective_orders_idempotently(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from futures_trading.trading.application import protective_order_service as po_service
-
     monkeypatch.setattr(broker_sync_module, "database", db)
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     account_id = await _seed_account(db)
     await _seed_order(
         db,
@@ -544,10 +543,8 @@ async def test_broker_snapshot_rebuilds_protective_orders_idempotently(
 async def test_broker_snapshot_without_protective_params_creates_no_bracket(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from futures_trading.trading.application import protective_order_service as po_service
-
     monkeypatch.setattr(broker_sync_module, "database", db)
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     account_id = await _seed_account(db)
     await _seed_order(
         db,
@@ -616,10 +613,8 @@ async def test_resync_keeps_rearmed_remaining_quantity_after_partial_close(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """P1-2：部分平仓重武装后 resync 不得用父单累计成交量覆盖回剩余量。"""
-    from futures_trading.trading.application import protective_order_service as po_service
-
     monkeypatch.setattr(broker_sync_module, "database", db)
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     account_id = await _seed_account(db)
     parent_pk = await _seed_order(
         db,
@@ -763,10 +758,8 @@ async def test_resync_expands_protective_when_closed_zero_and_parent_fills_grew(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """P0-D：父单停机期间新增成交且本单无平仓，重建后保护量必须增长。"""
-    from futures_trading.trading.application import protective_order_service as po_service
-
     monkeypatch.setattr(broker_sync_module, "database", db)
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     account_id = await _seed_account(db)
     await _seed_order(
         db,
@@ -812,10 +805,8 @@ async def test_resync_preserves_quantity_and_marks_untrusted_on_trade_skip(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """P0-D：成交补拉有 skipped 时保留原剩余量，并写显式可信度标记。"""
-    from futures_trading.trading.application import protective_order_service as po_service
-
     monkeypatch.setattr(broker_sync_module, "database", db)
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     account_id = await _seed_account(db)
     await _seed_order(
         db,

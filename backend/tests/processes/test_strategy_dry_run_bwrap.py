@@ -13,7 +13,11 @@ from typing import Any
 import pytest
 
 from futures_trading.sandbox import SandboxUnavailable
-from futures_trading.trading.application import strategy_live_runtime
+from futures_trading.trading.application import (
+    strategy_live_code_protective,
+    strategy_live_code_sandbox,
+    strategy_live_runtime,
+)
 from futures_trading.trading.application.strategy_dry_run import (
     LAYER_SANDBOX,
     LAYER_SIMULATION,
@@ -106,7 +110,7 @@ class TestRealBwrapDryRun:
     ) -> None:
         # 父进程 code 加载/同步 replay 一旦被调用即失败。
         monkeypatch.setattr(
-            strategy_live_runtime,
+            strategy_live_code_sandbox,
             "load_code_entrypoints",
             lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("parent exec")),
         )
@@ -174,12 +178,12 @@ class TestRealBwrapDryRun:
             raise AssertionError("dry-run 不得调用保护单 service 或写拒绝事件")
 
         monkeypatch.setattr(
-            strategy_live_runtime.protective_service,
+            strategy_live_code_protective.protective_service,
             "update_strategy_protective_order",
             forbidden,
         )
         monkeypatch.setattr(
-            strategy_live_runtime.protective_service,
+            strategy_live_code_protective.protective_service,
             "record_strategy_protective_update_rejection",
             forbidden,
         )
@@ -229,9 +233,9 @@ async def test_bwrap_unavailable_fails_closed_without_parent_exec(
     def unavailable(**_kwargs: Any) -> Any:
         raise SandboxUnavailable("bwrap 不可用")
 
-    monkeypatch.setattr(strategy_live_runtime, "SandboxProcess", unavailable)
+    monkeypatch.setattr(strategy_live_code_sandbox, "SandboxProcess", unavailable)
     monkeypatch.setattr(
-        strategy_live_runtime,
+        strategy_live_code_sandbox,
         "load_code_entrypoints",
         lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("parent exec")),
     )

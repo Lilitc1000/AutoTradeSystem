@@ -8,8 +8,19 @@ from typing import Any
 
 import pytest
 
+from futures_trading.trading.application import (
+    strategy_catalog,
+    strategy_instance_batch,
+    strategy_instance_lifecycle,
+    strategy_instance_query,
+    strategy_instance_service,
+    strategy_runtime_observation,
+    strategy_service,
+    strategy_state_payload,
+    strategy_state_service,
+    strategy_version_service,
+)
 from futures_trading.trading.application import strategy_runtime_state as state_store
-from futures_trading.trading.application import strategy_service
 from futures_trading.trading.application.strategy_live_runtime import (
     LiveRuntimeSnapshot,
     OwnershipView,
@@ -338,7 +349,15 @@ async def _seed_instance(db: Database) -> None:
 
 @pytest.fixture
 async def state_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
-    monkeypatch.setattr(strategy_service, "database", db)
+    monkeypatch.setattr(strategy_catalog, "database", db)
+    monkeypatch.setattr(strategy_instance_batch, "database", db)
+    monkeypatch.setattr(strategy_instance_query, "database", db)
+    monkeypatch.setattr(strategy_instance_lifecycle, "database", db)
+    monkeypatch.setattr(strategy_instance_service, "database", db)
+    monkeypatch.setattr(strategy_runtime_observation, "database", db)
+    monkeypatch.setattr(strategy_state_payload, "database", db)
+    monkeypatch.setattr(strategy_state_service, "database", db)
+    monkeypatch.setattr(strategy_version_service, "database", db)
     return db
 
 
@@ -381,7 +400,7 @@ class TestStateApiSource:
         async def fake_read(_instance_id: str) -> dict[str, Any]:
             return cached
 
-        monkeypatch.setattr(strategy_service, "read_runtime_state", fake_read)
+        monkeypatch.setattr(strategy_state_payload, "read_runtime_state", fake_read)
         result = await strategy_service.get_instance_state(INSTANCE_ID)
         assert result["source"] == "redis"
         assert set(result["symbols"]) == {"rb"}
@@ -401,7 +420,7 @@ class TestStateApiSource:
         async def fake_read(_instance_id: str) -> None:
             return None
 
-        monkeypatch.setattr(strategy_service, "read_runtime_state", fake_read)
+        monkeypatch.setattr(strategy_state_payload, "read_runtime_state", fake_read)
         result = await strategy_service.get_instance_state(INSTANCE_ID)
         assert result["source"] == "db"
         # PLAN universe 两品种都返回，未声明规则字段为 null + declared=false
@@ -422,7 +441,7 @@ class TestStateApiSource:
         async def fake_read(_instance_id: str) -> dict[str, Any]:
             return {"symbols": {"rb": {"rules": {}, "declared": {}}}}
 
-        monkeypatch.setattr(strategy_service, "read_runtime_state", fake_read)
+        monkeypatch.setattr(strategy_state_payload, "read_runtime_state", fake_read)
         result = await strategy_service.get_instance_state(
             INSTANCE_ID, symbol="i"
         )

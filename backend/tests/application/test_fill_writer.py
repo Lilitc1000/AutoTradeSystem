@@ -12,10 +12,10 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from futures_trading.trading.application import fill_writer as fill_writer_module
-from futures_trading.trading.application import protective_order_service as protective_module
 from futures_trading.trading.application.fill_writer import FillWriter
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
+from tests.support.protective import patch_protective_database
 
 pytestmark = pytest.mark.asyncio
 
@@ -356,7 +356,7 @@ async def test_bracket_failure_rolls_back_fill(
 async def test_fill_with_stop_loss_creates_oco_bracket(
     writer: FillWriter, db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(protective_module, "database", db)
+    patch_protective_database(monkeypatch, db)
     async with db.session() as session:
         owner = models.WebUser(username="bracket-owner", password_hash="x", role="user")
         session.add(owner)

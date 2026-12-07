@@ -15,7 +15,6 @@ import pytest
 from fastapi import HTTPException
 
 from futures_trading.trading.application import account_service as account_service_module
-from futures_trading.trading.application import protective_order_service as protective_service
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import orders as orders_module
@@ -23,6 +22,7 @@ from futures_trading.trading.router import positions as positions_module
 from futures_trading.trading.router import protective_orders as protective_router
 from futures_trading.trading.router import trades as trades_module
 from futures_trading.trading.router import trading_shared
+from tests.support.protective import patch_protective_database
 
 pytestmark = pytest.mark.asyncio
 
@@ -401,7 +401,7 @@ class TestProtectivePagination:
         self, db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> tuple[int, int]:
         await _seed_owners_and_accounts(db)
-        monkeypatch.setattr(protective_service, "database", db)
+        patch_protective_database(monkeypatch, db)
         monkeypatch.setattr(protective_router, "database", db)
         monkeypatch.setattr(account_service_module, "database", db)
         async with db.session() as session:

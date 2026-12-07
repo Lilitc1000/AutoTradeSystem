@@ -30,7 +30,6 @@ from futures_trading.processes.trade_gateway import (
     GatewaySession,
     TradeGateway,
 )
-from futures_trading.trading.application import protective_order_service as po_service
 from futures_trading.trading.application.dtos import OrderCommand, Tick
 from futures_trading.trading.infrastructure.market_data.quote_reader import (
     QuotePurpose,
@@ -49,6 +48,7 @@ from futures_trading.trading.infrastructure.persistence.models import (
     TradeAccount,
     WebUser,
 )
+from tests.support.protective import patch_protective_database
 
 # 本文件含同步 reader 用例；asyncio_mode=auto 自动接管 async 用例，
 # 不再整文件打 asyncio mark（否则同步用例会收到 PytestWarning）。
@@ -330,7 +330,7 @@ async def test_td_unavailable_keeps_armed_and_writes_p0(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """TD 不健康：即使 CTP/TQ 都有行情，也保持 ARMED、P0、不报单。"""
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     monkeypatch.setattr(tg_module, "database", db)
     [(owner_id, account_id, _)] = await _seed(db)
     now = datetime.now()
@@ -358,7 +358,7 @@ async def test_ctp_md_healthy_triggers_with_quote_source_ctp(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """TD 健康 + MD 健康：CTP tick 触发，来源落库为 ctp、非 reduce-only。"""
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     monkeypatch.setattr(tg_module, "database", db)
     [(owner_id, account_id, _)] = await _seed(db)
     now = datetime.now()
@@ -401,7 +401,7 @@ async def test_retained_session_can_trigger_protective(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """P0：retained（active=False）但有敞口的会话，TD ready 时必须能触发保护单。"""
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     monkeypatch.setattr(tg_module, "database", db)
     [(owner_id, account_id, _)] = await _seed(db)
     now = datetime.now()
@@ -425,7 +425,7 @@ async def test_md_unhealthy_fresh_tq_triggers_reduce_only(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """TD 健康 + MD 不健康 + TQ 4s：TQ 回退触发，订单/审计标 reduce_only。"""
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     monkeypatch.setattr(tg_module, "database", db)
     [(owner_id, account_id, _)] = await _seed(db)
     now = datetime.now()
@@ -466,7 +466,7 @@ async def test_tq_fallback_rejected_keeps_armed_and_writes_p1(
     db: Database, monkeypatch: pytest.MonkeyPatch, reason: QuoteUnavailableReason
 ) -> None:
     """TQ 有快照但过期/收盘/合约不符/无价：保持 ARMED、P1 FALLBACK_REJECTED。"""
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     monkeypatch.setattr(tg_module, "database", db)
     [(owner_id, account_id, _)] = await _seed(db)
     reader = _Reader(
@@ -501,7 +501,7 @@ async def test_tq_unavailable_keeps_armed_and_writes_p0(
     db: Database, monkeypatch: pytest.MonkeyPatch, reason: QuoteUnavailableReason
 ) -> None:
     """完全无行情（key 缺失/Redis 不可用）：保持 ARMED、P0，不静默跳过。"""
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     monkeypatch.setattr(tg_module, "database", db)
     [(owner_id, account_id, _)] = await _seed(db)
     reader = _Reader(
@@ -528,7 +528,7 @@ async def test_alert_is_throttled_but_retries_each_cycle(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """P1 限频只影响事件条数；每个周期继续尝试，行情恢复后立即触发。"""
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     monkeypatch.setattr(tg_module, "database", db)
     [(owner_id, account_id, _)] = await _seed(db)
     state = {"fresh": False}
@@ -559,7 +559,7 @@ async def test_unknown_environment_does_not_mark_tq_fallback(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """P1-6：环境缓存缺失时不得默认 LIVE 走 TQ 回退（否则 SIM 被误标）。"""
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     monkeypatch.setattr(tg_module, "database", db)
     [(owner_id, account_id, _)] = await _seed(db)
     now = datetime.now()
@@ -585,7 +585,7 @@ async def test_md_healthy_but_ctp_quote_unusable_uses_tq_fallback(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """health.session_up=true 但本合约 CTP tick 不可执行：视为 MD 不健康走 TQ。"""
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     monkeypatch.setattr(tg_module, "database", db)
     [(owner_id, account_id, _)] = await _seed(db)
     now = datetime.now()
@@ -610,7 +610,7 @@ async def test_account_isolation_for_health_and_trigger(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """账号隔离：A 的 CTP 健康只触发 A；B 的 MD 不健康 + TQ 过期保持 ARMED。"""
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     monkeypatch.setattr(tg_module, "database", db)
     seeded = await _seed(db, instances=2)
     (owner_a, account_a, _), (owner_b, account_b, _) = seeded

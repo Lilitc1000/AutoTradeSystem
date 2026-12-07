@@ -22,6 +22,8 @@ from futures_trading.sandbox import SandboxUnavailable
 from futures_trading.trading.application import (
     dry_run_samples,
     strategy_dry_run,
+    strategy_live_code_protective,
+    strategy_live_code_sandbox,
     strategy_live_runtime,
 )
 from futures_trading.trading.application.dry_run_samples import SAMPLE_START
@@ -264,7 +266,7 @@ def _install_fake_sandbox(
     def factory(**kwargs: Any) -> _FakeSandbox:
         return _FakeSandbox(handler=handler, **kwargs)
 
-    monkeypatch.setattr(strategy_live_runtime, "SandboxProcess", factory)
+    monkeypatch.setattr(strategy_live_code_sandbox, "SandboxProcess", factory)
     return _FakeSandbox.instances
 
 
@@ -352,7 +354,7 @@ class TestCodeSimulationWithFakeSandbox:
         created = _install_fake_sandbox(monkeypatch, _open_result)
         # 父进程执行路径一旦被调用就让用例失败。
         monkeypatch.setattr(
-            strategy_live_runtime,
+            strategy_live_code_sandbox,
             "load_code_entrypoints",
             lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("parent exec")),
         )
@@ -398,12 +400,12 @@ class TestCodeSimulationWithFakeSandbox:
             raise AssertionError("dry-run 不得写保护单拒绝事件（audit/risk）")
 
         monkeypatch.setattr(
-            strategy_live_runtime.protective_service,
+            strategy_live_code_protective.protective_service,
             "update_strategy_protective_order",
             forbidden_update,
         )
         monkeypatch.setattr(
-            strategy_live_runtime.protective_service,
+            strategy_live_code_protective.protective_service,
             "record_strategy_protective_update_rejection",
             forbidden_reject,
         )
@@ -488,7 +490,7 @@ class TestCodeSimulationWithFakeSandbox:
         def unavailable(**_kwargs: Any) -> _FakeSandbox:
             raise SandboxUnavailable("bwrap 不存在")
 
-        monkeypatch.setattr(strategy_live_runtime, "SandboxProcess", unavailable)
+        monkeypatch.setattr(strategy_live_code_sandbox, "SandboxProcess", unavailable)
         result = await run_dry_run(
             **_code_inputs(), sample_profile="default"
         )

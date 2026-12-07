@@ -17,7 +17,17 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from futures_trading.common.security import hash_password
-from futures_trading.trading.application import strategy_service
+from futures_trading.trading.application import (
+    strategy_catalog,
+    strategy_instance_batch,
+    strategy_instance_lifecycle,
+    strategy_instance_query,
+    strategy_instance_service,
+    strategy_runtime_observation,
+    strategy_state_payload,
+    strategy_state_service,
+    strategy_version_service,
+)
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import strategies
@@ -95,7 +105,15 @@ ADMIN = SimpleNamespace(id=0, role="admin", username="b8d-admin")
 
 @pytest.fixture
 async def monitor_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
-    monkeypatch.setattr(strategy_service, "database", db)
+    monkeypatch.setattr(strategy_catalog, "database", db)
+    monkeypatch.setattr(strategy_instance_batch, "database", db)
+    monkeypatch.setattr(strategy_instance_query, "database", db)
+    monkeypatch.setattr(strategy_instance_lifecycle, "database", db)
+    monkeypatch.setattr(strategy_instance_service, "database", db)
+    monkeypatch.setattr(strategy_runtime_observation, "database", db)
+    monkeypatch.setattr(strategy_state_payload, "database", db)
+    monkeypatch.setattr(strategy_state_service, "database", db)
+    monkeypatch.setattr(strategy_version_service, "database", db)
     return db
 
 

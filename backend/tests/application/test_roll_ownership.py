@@ -12,7 +12,6 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import select, update
 
-from futures_trading.trading.application import protective_order_service
 from futures_trading.trading.application import roll_executor as executor
 from futures_trading.trading.application.roll_executor import RollExecutor
 from futures_trading.trading.application.strategy_live_runtime import (
@@ -28,6 +27,7 @@ from futures_trading.trading.infrastructure.persistence.models import (
     StrategyPositionOwnership,
 )
 from tests.support import roll as support
+from tests.support.protective import patch_protective_database
 
 pytestmark = pytest.mark.asyncio
 
@@ -37,7 +37,7 @@ PLAN = "roll-owner000001"
 @pytest.fixture
 async def roll_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     monkeypatch.setattr(executor, "database", db)
-    monkeypatch.setattr(protective_order_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     return db
 
 

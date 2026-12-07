@@ -13,7 +13,6 @@ from sqlalchemy import select, update
 
 from futures_trading.common.beijing_time import CST
 from futures_trading.common.types import Quantity
-from futures_trading.trading.application import protective_order_service
 from futures_trading.trading.application import roll_executor as executor
 from futures_trading.trading.application.dtos import OrderCommand, PriceType
 from futures_trading.trading.application.roll_executor import (
@@ -34,6 +33,7 @@ from futures_trading.trading.infrastructure.persistence.models import (
     RollPlan,
 )
 from tests.support import roll as support
+from tests.support.protective import patch_protective_database
 
 pytestmark = pytest.mark.asyncio
 
@@ -55,7 +55,7 @@ async def test_local_time_helpers_use_cst_without_plus_eight() -> None:
 @pytest.fixture
 async def roll_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     monkeypatch.setattr(executor, "database", db)
-    monkeypatch.setattr(protective_order_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     return db
 
 

@@ -19,7 +19,18 @@ from sqlalchemy import func, select
 from futures_trading.common.errors import ValidationError
 from futures_trading.common.security import hash_password
 from futures_trading.trading.application import margin_risk as mr
-from futures_trading.trading.application import strategy_service
+from futures_trading.trading.application import (
+    strategy_catalog,
+    strategy_instance_batch,
+    strategy_instance_lifecycle,
+    strategy_instance_query,
+    strategy_instance_service,
+    strategy_runtime_observation,
+    strategy_service,
+    strategy_state_payload,
+    strategy_state_service,
+    strategy_version_service,
+)
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import strategies
@@ -58,7 +69,15 @@ _RUNTIME_PLAN: dict[str, object] = {
 
 @pytest.fixture
 async def services(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
-    monkeypatch.setattr(strategy_service, "database", db)
+    monkeypatch.setattr(strategy_catalog, "database", db)
+    monkeypatch.setattr(strategy_instance_batch, "database", db)
+    monkeypatch.setattr(strategy_instance_query, "database", db)
+    monkeypatch.setattr(strategy_instance_lifecycle, "database", db)
+    monkeypatch.setattr(strategy_instance_service, "database", db)
+    monkeypatch.setattr(strategy_runtime_observation, "database", db)
+    monkeypatch.setattr(strategy_state_payload, "database", db)
+    monkeypatch.setattr(strategy_state_service, "database", db)
+    monkeypatch.setattr(strategy_version_service, "database", db)
     return db
 
 
@@ -142,7 +161,7 @@ async def _create_strategy(
         actor_name=user.username,
     )
     await _mark_code(
-        strategy_service.database, str(result["strategy_id"]), 1
+        strategy_catalog.database, str(result["strategy_id"]), 1
     )
     return result
 
@@ -1198,8 +1217,8 @@ async def test_owner_username_null_when_lookup_misses(
     async def _no_username(_session: object, _owner_id: object) -> None:
         return None
 
-    monkeypatch.setattr(strategy_service, "_owner_usernames", _no_usernames)
-    monkeypatch.setattr(strategy_service, "_owner_username", _no_username)
+    monkeypatch.setattr(strategy_catalog, "_owner_usernames", _no_usernames)
+    monkeypatch.setattr(strategy_catalog, "_owner_username", _no_username)
 
     rows = await strategies.list_all(_user_view(user))
     assert rows["strategies"][0]["owner_id"] == int(user.id)

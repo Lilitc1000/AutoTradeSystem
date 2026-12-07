@@ -23,6 +23,7 @@ from futures_trading.trading.infrastructure.persistence.models import (
     TradeAccount,
     WebUser,
 )
+from tests.support.protective import patch_protective_database
 
 pytestmark = pytest.mark.asyncio
 
@@ -91,7 +92,7 @@ async def _audits(db: Database) -> list[AuditLog]:
 async def test_trigger_and_oco_cancel_write_audit(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(service, "database", db)
+    patch_protective_database(monkeypatch, db)
     stop_id, take_id = await _seed(db)
 
     assert await service.claim_triggered(stop_id, actor="trade_gateway") is True
@@ -119,7 +120,7 @@ async def test_trigger_and_oco_cancel_write_audit(
 async def test_result_and_rearm_write_audit_idempotently(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(service, "database", db)
+    patch_protective_database(monkeypatch, db)
     stop_id, _ = await _seed(db)
     quote_ts = datetime.now(UTC)
     await service.claim_triggered(
@@ -152,7 +153,7 @@ async def test_result_and_rearm_write_audit_idempotently(
 async def test_rejected_result_is_audited(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(service, "database", db)
+    patch_protective_database(monkeypatch, db)
     stop_id, _ = await _seed(db)
     await service.claim_triggered(stop_id)
     await service.mark_triggered_result(stop_id, status="REJECTED", error="无持仓")

@@ -24,7 +24,17 @@ from fastapi import HTTPException
 from sqlalchemy import select, update
 
 from futures_trading.trading.application import account_service as account_service_module
-from futures_trading.trading.application import strategy_service as strategy_service_module
+from futures_trading.trading.application import (
+    strategy_catalog,
+    strategy_instance_batch,
+    strategy_instance_lifecycle,
+    strategy_instance_query,
+    strategy_instance_service,
+    strategy_runtime_observation,
+    strategy_state_payload,
+    strategy_state_service,
+    strategy_version_service,
+)
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import order_amend as amend_module
@@ -145,7 +155,15 @@ def _wire_api(monkeypatch: pytest.MonkeyPatch, db: Database) -> None:
         "futures_trading.trading.router.trading_shared.database", db
     )
     monkeypatch.setattr(account_service_module, "database", db)
-    monkeypatch.setattr(strategy_service_module, "database", db)
+    monkeypatch.setattr(strategy_catalog, "database", db)
+    monkeypatch.setattr(strategy_instance_batch, "database", db)
+    monkeypatch.setattr(strategy_instance_query, "database", db)
+    monkeypatch.setattr(strategy_instance_lifecycle, "database", db)
+    monkeypatch.setattr(strategy_instance_service, "database", db)
+    monkeypatch.setattr(strategy_runtime_observation, "database", db)
+    monkeypatch.setattr(strategy_state_payload, "database", db)
+    monkeypatch.setattr(strategy_state_service, "database", db)
+    monkeypatch.setattr(strategy_version_service, "database", db)
     monkeypatch.setattr(amend_module, "ORDER_AMEND_CANCEL_CONFIRM_SECONDS", 0.2)
     monkeypatch.setattr(amend_module, "ORDER_AMEND_POLL_INTERVAL_SECONDS", 0.01)
 

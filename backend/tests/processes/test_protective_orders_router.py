@@ -16,6 +16,7 @@ from sqlalchemy import select
 
 from futures_trading.common.security import hash_password
 from futures_trading.trading.application import protective_order_service as service
+from futures_trading.trading.application import protective_query
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     Order,
@@ -26,13 +27,14 @@ from futures_trading.trading.infrastructure.persistence.models import (
 )
 from futures_trading.trading.router import account_scope as account_scope_module
 from futures_trading.trading.router import protective_orders as router_module
+from tests.support.protective import patch_protective_database
 
 pytestmark = pytest.mark.asyncio
 
 
 @pytest.fixture
 async def router_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
-    monkeypatch.setattr(service, "database", db)
+    patch_protective_database(monkeypatch, db)
     # 列表路由经 resolve_account_scope(db=database) 与 account_scope 解析账号；
     # 两处都指向测试库，避免命中生产全局 database。
     monkeypatch.setattr(router_module, "database", db)
@@ -53,7 +55,7 @@ async def router_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
             {"InstrumentID": "rb2701", "PosiDirection": "2", "Position": "2"}
         ], service.SNAPSHOT_OK, ""
 
-    monkeypatch.setattr(service, "_broker_position_snapshot", _snapshot)
+    monkeypatch.setattr(protective_query, "_broker_position_snapshot", _snapshot)
     return db
 
 
@@ -125,7 +127,7 @@ class TestCreateContract:
         async def _empty(_account_id: int) -> tuple[list[dict[str, Any]], str, str]:
             return [], service.SNAPSHOT_OK, ""
 
-        monkeypatch.setattr(service, "_broker_position_snapshot", _empty)
+        monkeypatch.setattr(protective_query, "_broker_position_snapshot", _empty)
         with pytest.raises(HTTPException) as exc:
             await router_module.create(_payload(account_id=ca), a)
         assert exc.value.status_code == 409
@@ -139,7 +141,7 @@ class TestCreateContract:
         async def _stale(_account_id: int) -> tuple[list[dict[str, Any]], str, str]:
             return [], service.SNAPSHOT_STALE, "快照已过期"
 
-        monkeypatch.setattr(service, "_broker_position_snapshot", _stale)
+        monkeypatch.setattr(protective_query, "_broker_position_snapshot", _stale)
         with pytest.raises(HTTPException) as exc:
             await router_module.create(_payload(account_id=ca), a)
         assert exc.value.status_code == 404

@@ -14,7 +14,6 @@ from futures_trading.common.types import Price, Quantity
 from futures_trading.processes import trade_gateway as tg_module
 from futures_trading.processes.trade_gateway import GatewaySession, TradeGateway
 from futures_trading.trading.application import main_contract_service
-from futures_trading.trading.application import protective_order_service as po_service
 from futures_trading.trading.application.dtos import OrderCommand, Tick
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
@@ -24,6 +23,7 @@ from futures_trading.trading.infrastructure.persistence.models import (
     TradeAccount,
     WebUser,
 )
+from tests.support.protective import patch_protective_database
 from tests.support.replay import TickEvent, TickReplay
 
 pytestmark = pytest.mark.asyncio
@@ -134,7 +134,7 @@ async def _seed(db: Database) -> tuple[int, int]:
 async def test_stop_triggers_close_and_cancels_oco(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     monkeypatch.setattr(tg_module, "database", db)
     owner_id, account_id = await _seed(db)
     executor = _Executor(db)
@@ -218,7 +218,7 @@ async def test_missing_quote_warns_and_is_throttled(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """行情缺失不能静默：WARNING 限频告警，且不触发、不改变状态。"""
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     owner_id, account_id = await _seed(db)
     session = _session_for(owner_id, account_id)
     gateway = TradeGateway([], dry_run=True)
@@ -263,7 +263,7 @@ async def test_contract_mismatch_defers_and_writes_risk_event(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """payload contract 与保护单合约不一致：不触发、保持 ARMED、P1 告警。"""
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     monkeypatch.setattr(tg_module, "database", db)
     owner_id, account_id = await _seed(db)
     session = _session_for(owner_id, account_id)
@@ -292,7 +292,7 @@ async def test_missing_contract_main_quote_triggers(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """payload 无 contract 且保护单即当前主力（resolve 结果）：允许触发。"""
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     monkeypatch.setattr(tg_module, "database", db)
     monkeypatch.setattr(main_contract_service, "resolve", lambda _symbol: "rb2701")
     owner_id, account_id = await _seed(db)
@@ -317,7 +317,7 @@ async def test_missing_contract_non_main_defers(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """payload 无 contract 且保护单不是当前主力：合约不可确认，延后。"""
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     monkeypatch.setattr(tg_module, "database", db)
     monkeypatch.setattr(main_contract_service, "resolve", lambda _symbol: "rb2705")
     owner_id, account_id = await _seed(db)
@@ -345,7 +345,7 @@ async def test_stale_quote_defers_without_trigger(
     """行情超过 120s：延后保持 ARMED，不得用旧价触发。"""
     from datetime import timedelta
 
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     owner_id, account_id = await _seed(db)
     session = _session_for(owner_id, account_id)
     gateway = TradeGateway([], dry_run=True)
@@ -377,7 +377,7 @@ async def test_contract_matched_quote_triggers(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """payload contract 带交易所前缀时归一化匹配，正常触发。"""
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     owner_id, account_id = await _seed(db)
     session = _session_for(owner_id, account_id)
     gateway = TradeGateway([], dry_run=True)
@@ -409,7 +409,7 @@ async def test_tick_replay_stale_frame_defers_then_fresh_frame_triggers(
     """
     from datetime import timedelta
 
-    monkeypatch.setattr(po_service, "database", db)
+    patch_protective_database(monkeypatch, db)
     owner_id, account_id = await _seed(db)
     session = _session_for(owner_id, account_id)
     gateway = TradeGateway([], dry_run=True)
