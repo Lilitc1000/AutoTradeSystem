@@ -353,6 +353,10 @@ scripts/quality/
 - **已知 WARN / 遗留**：`order_amend.py` 656 行仍 >600 warn；`_reconcile_session` /
   `_flush_live` 等薄调用壳保留在 processes；22 条 `infra → application` 例外未清，
   仍属后续架构收敛。
+- **后续顺序（2026-12-07 定）**：先完成 G-01-E3（strategy_live_runtime / strategy_service /
+  protective_order_service 按目标模块对齐拆分）与 G-01-F（前端 API/格式化/helpers/大组件），
+  再进入 **G-08 模块边界提取**；**G-09 注释与命名治理**的只读盘点（G-09-A）可提前，
+  清理放在 G-08 落点稳定后。G-05/G-06/G-07 已被占用，不复用编号。
 
 ---
 
