@@ -11,7 +11,7 @@
  *  - 权限：GET 登录只读；POST 由后端 403 `COST_PROFILE_FORBIDDEN` 兜底。
  */
 
-import { apiFetch } from "./client";
+import { createApiRequester, queryString } from "./request";
 
 export type CommissionMode = "PER_LOT" | "BY_NOTIONAL" | "PER_LOT_PLUS_NOTIONAL";
 export type SlippageMode = "NONE" | "TICKS" | "BPS";
@@ -79,25 +79,19 @@ export interface CostProfileCreatePayload {
   note?: string;
 }
 
-const BASE = "/api/cost-profiles";
-
-async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const resp = await apiFetch(`${BASE}${path}`, { method, body });
-  if (!resp.ok) {
-    // detail 可能是字符串或 {code,message,context} 对象；原样交给 errorText 解析。
-    const detail = await resp.text();
-    throw new Error(`API ${BASE}${path} -> ${resp.status}: ${detail.slice(0, 300)}`);
-  }
-  return (await resp.json()) as T;
-}
+/** 成本域 request：保留完整 path 与原始 detail（含 JSON），交 errorText 解析。 */
+const req = createApiRequester("/api/cost-profiles", {
+  displayBase: "/api/cost-profiles",
+  limit: 300,
+});
 
 export const costProfilesApi = {
   /** 指定交易日生效版本；未配置 404 `COST_PROFILE_NOT_FOUND`（不返回近似默认值）。 */
-  current: (symbol: string, asOf?: string | null) => {
-    const query = new URLSearchParams({ symbol });
-    if (asOf) query.set("as_of", asOf);
-    return req<{ profile: CostProfileView }>("GET", `?${query.toString()}`);
-  },
+  current: (symbol: string, asOf?: string | null) =>
+    req<{ profile: CostProfileView }>(
+      "GET",
+      queryString({ symbol, as_of: asOf ?? undefined }),
+    ),
   /** 全部历史版本（新→旧）；未配置返回空列表（未配置是合法状态，不是错误）。 */
   versions: (symbol: string) =>
     req<{ symbol: string; versions: CostProfileVersionView[] }>(

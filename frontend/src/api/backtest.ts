@@ -2,7 +2,7 @@
  *  参数扫描已迁入 `features/backtest/api.ts`（独立长请求 + 新契约）；
  *  其余请求走统一 15s 超时，避免页面永久 loading。 */
 
-import { apiFetch } from "./client";
+import { createApiRequester, queryString } from "./request";
 import type { StrategyStateEvent } from "./strategies";
 
 export interface BacktestRunSummary {
@@ -205,39 +205,19 @@ export interface EquityPoint {
   equity: string;
 }
 
-async function req<T>(
-  method: string,
-  path: string,
-  body?: unknown,
-  options: { signal?: AbortSignal; timeoutMs?: number | null } = {},
-): Promise<T> {
-  const resp = await apiFetch(`/api/backtest${path}`, {
-    method,
-    body,
-    signal: options.signal,
-    timeoutMs: options.timeoutMs,
-  });
-  if (!resp.ok) {
-    const text = await resp.text();
-    let message = `API ${path} -> ${resp.status}: ${text.slice(0, 300)}`;
-    try {
-      const data = JSON.parse(text) as { detail?: unknown };
-      if (typeof data.detail === "string") message = data.detail;
-    } catch {
-      // 保留原文
-    }
-    throw new Error(message);
-  }
-  return (await resp.json()) as T;
-}
+/** 回测域 request：字符串 detail 直出，其余保留原文模板供 errorText 解析。 */
+const req = createApiRequester("/api/backtest", { detail: "string", limit: 300 });
 
 export const backtestApi = {
-  runs: (query: BacktestRunQuery = {}) => {
-    const params = new URLSearchParams({ limit: String(query.limit ?? 50) });
-    if (query.scope) params.set("scope", query.scope);
-    if (query.owner_id) params.set("owner_id", String(query.owner_id));
-    return req<{ runs: BacktestRunSummary[] }>("GET", `/runs?${params.toString()}`);
-  },
+  runs: (query: BacktestRunQuery = {}) =>
+    req<{ runs: BacktestRunSummary[] }>(
+      "GET",
+      `/runs${queryString({
+        limit: query.limit ?? 50,
+        scope: query.scope,
+        owner_id: query.owner_id ?? undefined,
+      })}`,
+    ),
   create: (payload: BacktestJobPayload) => req<{ run_id: string; status: string }>("POST", "/jobs", payload),
   run: (runId: string) => req<BacktestRunSummary>("GET", `/runs/${encodeURIComponent(runId)}`),
   cancel: (runId: string) => req<{ run_id: string; status: string }>("POST", `/runs/${encodeURIComponent(runId)}/cancel`),
@@ -245,7 +225,7 @@ export const backtestApi = {
   trades: (runId: string, offset = 0, limit = 200) =>
     req<BacktestTradePage>(
       "GET",
-      `/runs/${encodeURIComponent(runId)}/trades?offset=${offset}&limit=${limit}`,
+      `/runs/${encodeURIComponent(runId)}/trades${queryString({ offset, limit })}`,
     ),
   report: (runId: string) =>
     req<{ run_id: string; status: string; error: string | null; report: BacktestReport | null; trades: BacktestTrade[] }>(
@@ -255,20 +235,18 @@ export const backtestApi = {
   equity: (runId: string, maxPoints = 2000) =>
     req<{ run_id: string; points: EquityPoint[] }>(
       "GET",
-      `/runs/${encodeURIComponent(runId)}/equity?max_points=${maxPoints}`,
+      `/runs/${encodeURIComponent(runId)}/equity${queryString({ max_points: maxPoints })}`,
     ),
   /** B8-B：状态时间线分页；旧报告无文件时返回空集合（不报错）。 */
-  timeline: (runId: string, query: BacktestTimelineQuery = {}) => {
-    const params = new URLSearchParams({
-      offset: String(query.offset ?? 0),
-      limit: String(query.limit ?? 500),
-    });
-    if (query.symbol) params.set("symbol", query.symbol);
-    if (query.rule_id) params.set("rule_id", query.rule_id);
-    if (query.event_type) params.set("event_type", query.event_type);
-    return req<BacktestTimelineResponse>(
+  timeline: (runId: string, query: BacktestTimelineQuery = {}) =>
+    req<BacktestTimelineResponse>(
       "GET",
-      `/runs/${encodeURIComponent(runId)}/timeline?${params.toString()}`,
-    );
-  },
+      `/runs/${encodeURIComponent(runId)}/timeline${queryString({
+        offset: query.offset ?? 0,
+        limit: query.limit ?? 500,
+        symbol: query.symbol ?? undefined,
+        rule_id: query.rule_id ?? undefined,
+        event_type: query.event_type ?? undefined,
+      })}`,
+    ),
 };

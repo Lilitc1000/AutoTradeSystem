@@ -10,9 +10,13 @@
  *  转成 `API <path> -> <status>: <detail>`，交 lib/errors 翻译（不展示原文）。
  */
 
-import { apiFetch } from "./client";
+import { createApiRequester, queryString } from "./request";
 
-const BASE = "/api/trading/trades";
+/** 成交域 request：保留完整 path 与 detail 原文，交 errorText 解析。 */
+const req = createApiRequester("/api/trading/trades", {
+  displayBase: "/api/trading/trades",
+  limit: 300,
+});
 
 export interface TradeListItem {
   id: number;
@@ -97,41 +101,24 @@ export interface TradeListQuery {
   limit?: number;
 }
 
-async function req<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const resp = await apiFetch(`${BASE}${path}`, { signal });
-  if (!resp.ok) {
-    const detail = await resp.text();
-    throw new Error(`API ${BASE}${path} -> ${resp.status}: ${detail.slice(0, 300)}`);
-  }
-  return (await resp.json()) as T;
-}
-
-function _query(params: Record<string, string | undefined>): string {
-  const search = new URLSearchParams();
-  for (const [key, value] of Object.entries(params)) {
-    if (value !== undefined && value !== null && value !== "") search.set(key, value);
-  }
-  const query = search.toString();
-  return query ? `?${query}` : "";
-}
-
 export const tradesApi = {
   /** 成交列表（默认最新 100 条）。K 线标记取 limit=500 后按品种/周期筛选。 */
   list: (query: TradeListQuery = {}) =>
     req<TradeListResponse>(
-      _query({
-        account_id: query.account_id != null ? String(query.account_id) : undefined,
-        owner_id: query.owner_id != null ? String(query.owner_id) : undefined,
+      "GET",
+      queryString({
+        account_id: query.account_id ?? undefined,
+        owner_id: query.owner_id ?? undefined,
         aggregate: query.aggregate ? "true" : undefined,
         contract: query.contract ?? undefined,
         direction: query.direction ?? undefined,
         offset: query.offset ?? undefined,
         start: query.start ?? undefined,
         end: query.end ?? undefined,
-        page: query.page != null ? String(query.page) : undefined,
-        limit: query.limit != null ? String(query.limit) : undefined,
+        page: query.page,
+        limit: query.limit,
       }),
     ),
   /** 单笔成交详情（C06b）：`trade_pk` 必须是列表项 `id`。 */
-  detail: (tradePk: number) => req<TradeDetail>(`/${tradePk}`),
+  detail: (tradePk: number) => req<TradeDetail>("GET", `/${tradePk}`),
 };

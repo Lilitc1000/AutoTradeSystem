@@ -6,7 +6,8 @@
  *  为只读，权限判定仍以服务端为准。 */
 
 import type { CtpSessionProfile } from "../lib/ctpSessionProfile";
-import { apiFetch, LONG_REQUEST_TIMEOUT_MS } from "./client";
+import { LONG_REQUEST_TIMEOUT_MS } from "./client";
+import { createApiRequester, queryString } from "./request";
 
 export type { CtpSessionProfile };
 
@@ -146,50 +147,17 @@ export interface ActivateAccountResult extends TradeAccountView {
   retained_previous_ids?: number[];
 }
 
-async function req<T>(
-  method: string,
-  path: string,
-  body?: unknown,
-  options: { signal?: AbortSignal; timeoutMs?: number | null } = {},
-): Promise<T> {
-  const resp = await apiFetch(`/api/accounts${path}`, {
-    method,
-    body,
-    signal: options.signal,
-    timeoutMs: options.timeoutMs,
-  });
-  if (!resp.ok) {
-    const detail = await resp.text();
-    // FastAPI 字符串 detail（409 等）直接展示；422 的数组 detail 保留原格式，
-    // 交给 AccountsView.friendlyError 翻译字段错误。B-016 的 409 detail 是
-    // {message, active_instance_ids} 对象，取 message 给用户看。
-    let message = `API ${path} -> ${resp.status}: ${detail.slice(0, 200)}`;
-    try {
-      const body = JSON.parse(detail) as { detail?: unknown };
-      if (typeof body.detail === "string") {
-        message = body.detail;
-      } else if (body.detail && typeof body.detail === "object") {
-        const nested = body.detail as { message?: unknown };
-        if (typeof nested.message === "string") message = nested.message;
-      }
-    } catch {
-      // 非 JSON 响应保留原文
-    }
-    throw new Error(message);
-  }
-  return (await resp.json()) as T;
-}
+/** 账号域 request：409 detail 对象取 message，422 数组 detail 原样交页面翻译。 */
+const req = createApiRequester("/api/accounts", { detail: "message" });
 
 export const accountsApi = {
   /** 默认不传 owner_id：服务端只返回当前用户账号（P2-01）；
    *  admin 查看他人账号时必须显式传 owner_id。 */
-  list: (options: AccountListOptions = {}) => {
-    const query =
-      options.ownerId !== null && options.ownerId !== undefined
-        ? `?owner_id=${encodeURIComponent(String(options.ownerId))}`
-        : "";
-    return req<AccountListResponse>("GET", query);
-  },
+  list: (options: AccountListOptions = {}) =>
+    req<AccountListResponse>(
+      "GET",
+      queryString({ owner_id: options.ownerId ?? undefined }),
+    ),
   create: (payload: AccountPayload) => req<TradeAccountView>("POST", "", payload),
   update: (id: number, payload: AccountUpdatePayload) =>
     req<TradeAccountView>("PUT", `/${id}`, payload),

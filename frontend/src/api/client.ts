@@ -3,9 +3,11 @@
  *  P2-03：所有 api/*.ts 的 fetch 统一走 apiFetch——默认 15s 超时、支持调用方
  *  AbortSignal；长请求（回测扫描/上传）按调用传 LONG_REQUEST_TIMEOUT_MS 或 null 豁免。
  *  超时/取消抛中文 Error（ApiTimeoutError/ApiAbortError），不把 API 原文暴露给用户。
+ *  G-01-F1：域级 request/查询/错误解析统一在 api/request.ts + api/query.ts。
  *  订单域（列表/当前挂单/撤单/改单）在 api/orders.ts，含写操作与 detail 解析。 */
 
 import type { AccountSummary, HeartbeatEntry, Position, Trade } from "./types";
+import { scopeQuery } from "./query";
 
 export interface PositionsResponse {
   positions: Position[];
@@ -154,22 +156,6 @@ async function get<T>(path: string): Promise<T> {
   return (await resp.json()) as T;
 }
 
-/** 列表查询作用域：account_id 单账号 / owner_id 单 owner（仅 admin）/ 都不传=自有。 */
-function _scopeQuery(
-  accountId?: number | null,
-  ownerId?: number | null,
-  aggregate = false,
-  extra?: Record<string, string>,
-): string {
-  const query = new URLSearchParams();
-  if (accountId != null) query.set("account_id", String(accountId));
-  else if (ownerId != null) query.set("owner_id", String(ownerId));
-  else if (aggregate) query.set("aggregate", "true");
-  for (const [key, value] of Object.entries(extra ?? {})) query.set(key, value);
-  const text = query.toString();
-  return text ? `?${text}` : "";
-}
-
 export const api = {
   /** 持仓：默认 page=1/limit=20；传 page/limit 时响应带 total。 */
   positions: (
@@ -180,22 +166,15 @@ export const api = {
     limit?: number,
   ) =>
     get<PositionsResponse>(
-      `/trading/positions${_scopeQuery(
-        accountId,
-        ownerId,
-        aggregate,
-        {
-          ...(page != null ? { page: String(page) } : {}),
-          ...(limit != null ? { limit: String(limit) } : {}),
-        },
-      )}`,
+      `/trading/positions${scopeQuery(accountId, ownerId, aggregate, {
+        page,
+        limit,
+      })}`,
     ),
   trades: (accountId?: number | null, ownerId?: number | null, aggregate = false) =>
-    get<{ trades: Trade[] }>(`/trading/trades${_scopeQuery(accountId, ownerId, aggregate)}`),
+    get<{ trades: Trade[] }>(`/trading/trades${scopeQuery(accountId, ownerId, aggregate)}`),
   accountSummary: (accountId?: number | null, ownerId?: number | null, aggregate = false) =>
-    get<AccountSummary>(
-      `/trading/account-summary${_scopeQuery(accountId, ownerId, aggregate)}`,
-    ),
+    get<AccountSummary>(`/trading/account-summary${scopeQuery(accountId, ownerId, aggregate)}`),
   heartbeat: () => get<{ heartbeats: Record<string, HeartbeatEntry | null> }>("/trading/heartbeat"),
   healthz: () => get<Record<string, unknown>>("/healthz"),
 };

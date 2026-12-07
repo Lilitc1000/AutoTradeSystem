@@ -11,7 +11,7 @@
  *    dry_run=true 只返回预检结果（无副作用）；false 只创建计划，不直接下单。
  */
 
-import { apiFetch } from "./client";
+import { createApiRequester, scopeQuery } from "./request";
 
 export type RollDirection = "LONG" | "SHORT";
 export type RollLegType =
@@ -188,32 +188,20 @@ export interface RollActionResponse {
   status: string;
 }
 
-const BASE = "/api/rolls";
-
-async function req<T>(
-  method: string,
-  path: string,
-  body?: unknown,
-  signal?: AbortSignal,
-): Promise<T> {
-  const resp = await apiFetch(`${BASE}${path}`, { method, body, signal });
-  if (!resp.ok) {
-    // detail 可能是字符串或 {code,message,context}；原样交给 errorText 解析。
-    const detail = await resp.text();
-    throw new Error(`API ${BASE}${path} -> ${resp.status}: ${detail.slice(0, 300)}`);
-  }
-  return (await resp.json()) as T;
-}
+/** 换月域 request：保留完整 path 与 detail 原文，交 errorText 解析。 */
+const req = createApiRequester("/api/rolls", {
+  displayBase: "/api/rolls",
+  limit: 300,
+});
 
 export const rollsApi = {
-  list: (params?: RollListParams) => {
-    const query = new URLSearchParams();
-    if (params?.account_id != null) query.set("account_id", String(params.account_id));
-    else if (params?.owner_id != null) query.set("owner_id", String(params.owner_id));
-    if (params?.status) query.set("status", params.status);
-    const suffix = query.toString() ? `?${query.toString()}` : "";
-    return req<RollListResponse>("GET", suffix);
-  },
+  list: (params?: RollListParams) =>
+    req<RollListResponse>(
+      "GET",
+      scopeQuery(params?.account_id, params?.owner_id, false, {
+        status: params?.status ?? undefined,
+      }),
+    ),
   detail: (planId: string) =>
     req<RollPlanView>("GET", `/${encodeURIComponent(planId)}`),
   /** dry_run 决定预检或创建；两种响应结构由 `dry_run` 字段区分。 */

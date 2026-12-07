@@ -4,6 +4,12 @@
  *  看权限即可导出，导出不经过原文/其它格式（INV-S2-11/16）。 */
 
 import { apiFetch, LONG_REQUEST_TIMEOUT_MS } from "./client";
+import {
+  apiError,
+  createApiRequester,
+  queryString,
+  scopeQuery,
+} from "./request";
 export interface SettlementDiff {
   ok: boolean;
   position_diffs: string[];
@@ -168,34 +174,8 @@ export interface SettlementExportResult {
   filename: string | null;
 }
 
-function _apiError(path: string, status: number, text: string): Error {
-  let message = `API ${path} -> ${status}: ${text.slice(0, 300)}`;
-  try {
-    const data = JSON.parse(text) as { detail?: unknown };
-    if (typeof data.detail === "string") message = data.detail;
-  } catch {
-    // 保留原文
-  }
-  return new Error(message);
-}
-
-async function req<T>(
-  method: string,
-  path: string,
-  body?: unknown,
-  options: { signal?: AbortSignal; timeoutMs?: number | null } = {},
-): Promise<T> {
-  const resp = await apiFetch(`/api/trading${path}`, {
-    method,
-    body,
-    signal: options.signal,
-    timeoutMs: options.timeoutMs,
-  });
-  if (!resp.ok) {
-    throw _apiError(path, resp.status, await resp.text());
-  }
-  return (await resp.json()) as T;
-}
+/** 结算域 request：字符串 detail 直出，其余保留相对 path 模板。 */
+const req = createApiRequester("/api/trading", { detail: "string", limit: 300 });
 
 /** Content-Disposition 文件名：优先 RFC5987 `filename*`，回退 `filename`；
  *  只取 basename，防止服务端异常头写入跨目录文件名。 */
@@ -259,17 +239,16 @@ export interface SettlementListResponse {
 export const settlementsApi = {
   /** P2-01：默认按本人账号；admin 只读查看他人时传 ownerId 聚合该 owner。
    *  日期与分页均为可选：旧调用方不传时 URL 保持原样（limit 仍默认 50）。 */
-  list: (params: SettlementListQuery = {}) => {
-    const query = new URLSearchParams();
-    if (params.accountId != null) query.set("account_id", String(params.accountId));
-    else if (params.ownerId != null) query.set("owner_id", String(params.ownerId));
-    else if (params.aggregate) query.set("aggregate", "true");
-    if (params.startDate) query.set("start_date", params.startDate);
-    if (params.endDate) query.set("end_date", params.endDate);
-    query.set("limit", String(params.limit ?? 50));
-    if (params.page != null) query.set("page", String(params.page));
-    return req<SettlementListResponse>("GET", `/settlements?${query.toString()}`);
-  },
+  list: (params: SettlementListQuery = {}) =>
+    req<SettlementListResponse>(
+      "GET",
+      `/settlements${scopeQuery(params.accountId, params.ownerId, params.aggregate, {
+        start_date: params.startDate ?? undefined,
+        end_date: params.endDate ?? undefined,
+        limit: params.limit ?? 50,
+        page: params.page,
+      })}`,
+    ),
   /** Wave 2-A：导入必须带 account_id（后端必填）。 */
   importCsv: (text: string, source: string, accountId: number, date?: string) =>
     req<{ imported: number; results: SettlementResult[] }>(
@@ -313,12 +292,15 @@ export const settlementsApi = {
       { timeoutMs: LONG_REQUEST_TIMEOUT_MS },
     ),
   /** W12-B1-C21：结算权益曲线 + 12 项指标（后端 empyrical 计算）。 */
-  equityCurve: (accountId: number, start?: string | null, end?: string | null) => {
-    const query = new URLSearchParams({ account_id: String(accountId) });
-    if (start) query.set("start", start);
-    if (end) query.set("end", end);
-    return req<SettlementEquityCurve>("GET", `/settlements/equity-curve?${query.toString()}`);
-  },
+  equityCurve: (accountId: number, start?: string | null, end?: string | null) =>
+    req<SettlementEquityCurve>(
+      "GET",
+      `/settlements/equity-curve${queryString({
+        account_id: accountId,
+        start: start ?? undefined,
+        end: end ?? undefined,
+      })}`,
+    ),
   /** Wave S2-C：按 id 拉详情（板块 + 导出能力）；响应不含原文。 */
   detail: (settlementId: number) => req<SettlementDetail>("GET", `/settlements/${settlementId}`),
   /** Wave S2-C：单文件 CSV 下载；非 2xx 解析后端错误体后抛错，不落半截文件。 */
@@ -326,7 +308,10 @@ export const settlementsApi = {
     const path = `/settlements/${settlementId}/export.csv`;
     const resp = await apiFetch(`/api/trading${path}`, { method: "GET" });
     if (!resp.ok) {
-      throw _apiError(path, resp.status, await resp.text());
+      throw apiError(path, resp.status, await resp.text(), {
+        detail: "string",
+        limit: 300,
+      });
     }
     const blob = await resp.blob();
     return {

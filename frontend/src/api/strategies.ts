@@ -6,7 +6,12 @@
  *    不把 API 原文直接展示给用户。
  */
 
-import { apiFetch, LONG_REQUEST_TIMEOUT_MS } from "./client";
+import { LONG_REQUEST_TIMEOUT_MS } from "./client";
+import { createApiRequester, queryString } from "./request";
+import type { StrategyPlan } from "../lib/strategy_ir";
+
+/** 共享 PLAN 类型：生成逻辑与契约类型单一来源（lib/strategy_ir 为纯函数层）。 */
+export type { StrategyPlan, StrategyPlanRule } from "../lib/strategy_ir";
 
 export interface InstanceSummary {
   total: number;
@@ -64,22 +69,6 @@ interface StrategyTemplateRaw {
 
 /** B8：版本类型；LEGACY 只读（不可创建实例/回测/启动）。 */
 export type StrategyKind = "IR" | "CODE" | "LEGACY";
-
-/** STRATEGY_PLAN v1：版本级人读契约，不参与执行（INV-PLAN-03）。 */
-export interface StrategyPlanRule {
-  id: string;
-  name: string;
-  summary: string;
-  execution: { timeframe: string; mode: "next_open" };
-}
-
-export interface StrategyPlan {
-  schema_version: number;
-  source: "form_generated" | "custom_code";
-  universe: { mode: "symbols"; symbols: string[] };
-  timeframes: { execution: string; evaluation: string[] };
-  rules: StrategyPlanRule[];
-}
 
 /** B8-D：后端 `_rule_summaries` 的展示摘要；前端不反向解析 PLAN/IR。 */
 export interface StrategyRuleSummary {
@@ -556,46 +545,29 @@ function _errorMessage(text: string, status: number, path: string): {
   return { message: fallback, code: null, context: null, pointer: null };
 }
 
-async function req<T>(
-  method: string,
-  path: string,
-  body?: unknown,
-  options: { signal?: AbortSignal; timeoutMs?: number | null } = {},
-): Promise<T> {
-  const resp = await apiFetch(`/api/strategies${path}`, {
-    method,
-    body,
-    signal: options.signal,
-    timeoutMs: options.timeoutMs,
-  });
-  if (!resp.ok) {
-    const text = await resp.text();
-    const parsed = _errorMessage(text, resp.status, path);
-    throw new StrategyApiError(
+/** 策略域 request：结构化错误保留 code/context/path 供页面映射中文。 */
+const req = createApiRequester("/api/strategies", {
+  parseError: (path) => (status, text) => {
+    const parsed = _errorMessage(text, status, path);
+    return new StrategyApiError(
       parsed.message,
-      resp.status,
+      status,
       parsed.code,
       parsed.context,
       parsed.pointer,
     );
-  }
-  return (await resp.json()) as T;
-}
-
-function _listQuery(options?: StrategyListOptions): string {
-  if (!options) return "";
-  const params = new URLSearchParams();
-  if (options.scope) params.set("scope", options.scope);
-  if (options.owner_id !== undefined && options.owner_id !== null) {
-    params.set("owner_id", String(options.owner_id));
-  }
-  const query = params.toString();
-  return query ? `?${query}` : "";
-}
+  },
+});
 
 export const strategiesApi = {
   list: (options?: StrategyListOptions) =>
-    req<{ strategies: StrategyBrief[] }>("GET", _listQuery(options)),
+    req<{ strategies: StrategyBrief[] }>(
+      "GET",
+      queryString({
+        scope: options?.scope,
+        owner_id: options?.owner_id ?? undefined,
+      }),
+    ),
   /** R-24：常用策略清单只来自后端；兼容直接数组与 `{templates}` 两种包装，
    *  并把后端 `key`/任务契约 `id` 归一化为同一 `id`。 */
   templates: async (): Promise<StrategyTemplate[]> => {
@@ -699,10 +671,9 @@ export const strategiesApi = {
   instances: () => req<{ instances: StrategyInstance[] }>("GET", "/instances"),
   /** B8-D：实例当前态（每品种/规则的 phase/reason/持仓；缺失字段 declared=false）。 */
   instanceState: (strategyId: string, instanceId: string, symbol?: string, signal?: AbortSignal) => {
-    const query = symbol ? `?symbol=${encodeURIComponent(symbol)}` : "";
     return req<InstanceStateResponse>(
       "GET",
-      `/${encodeURIComponent(strategyId)}/instances/${encodeURIComponent(instanceId)}/state${query}`,
+      `/${encodeURIComponent(strategyId)}/instances/${encodeURIComponent(instanceId)}/state${queryString({ symbol })}`,
       undefined,
       { signal },
     );
@@ -718,15 +689,14 @@ export const strategiesApi = {
       signal?: AbortSignal;
     } = {},
   ) => {
-    const params = new URLSearchParams();
-    if (options.symbol) params.set("symbol", options.symbol);
-    if (options.type) params.set("type", options.type);
-    if (options.limit) params.set("limit", String(options.limit));
-    if (options.sinceSeq) params.set("since_seq", String(options.sinceSeq));
-    const query = params.toString();
     return req<InstanceEventsResponse>(
       "GET",
-      `/instances/${encodeURIComponent(instanceId)}/events${query ? `?${query}` : ""}`,
+      `/instances/${encodeURIComponent(instanceId)}/events${queryString({
+        symbol: options.symbol,
+        type: options.type,
+        limit: options.limit,
+        since_seq: options.sinceSeq,
+      })}`,
       undefined,
       { signal: options.signal },
     );

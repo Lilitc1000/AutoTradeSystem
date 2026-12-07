@@ -65,13 +65,15 @@
    `AccountSwitcher.vue:11-13`（直连账号 store/api）。新增业务组件若需跨页状态，先判断
    是否该做成 store，而不是组件内部拉取。
 3. **API 按域一文件**：`api/<domain>.ts` 导出 `xxxApi` 对象 + `XxxView/XxxPayload` 接口，
-   本文件自带 `req()` 封装（`api/accounts.ts:31-61`、`api/strategies.ts:76-117`）。
-   统一使用 `api/client.ts` 的 `apiFetch` / `apiRequest`：默认 15s 超时，长请求可 `timeoutMs` 调整或 `null` 豁免，调用方 `AbortSignal` 会合并；新域不得再写裸 `fetch`。
+   统一使用 `api/request.ts` 的 `createApiRequester`（底层 `api/client.ts` 的
+   `apiFetch` / `apiRequest`：默认 15s 超时，长请求可 `timeoutMs` 调整或 `null` 豁免，
+   调用方 `AbortSignal` 会合并）。查询参数统一走 `api/query.ts`；新域不得再写本地
+   `req()`、BASE、手写 query 或裸 `fetch`。错误 `detail` 提取/截断规则由共享层统一，
+   域内只允许通过错误工厂定制文案。
 4. **lib 只放纯函数**：无 Vue/DOM/store 依赖、可直接单测（`lib/order.ts:1-2`、
    `lib/freshness.ts:1-36`、`lib/indicators.ts:1-2`）。格式化、指标、交易时段、订单构造归此层。
-5. **已知例外（勿照抄成规范）**：`api/market.ts:64-69` 的 `quotesBatch`、
-   `api/manual_order.ts:31-43` 直接 `fetch`；`components/OrderPanel.vue:11` 组件内直接调下单 API。
-   这些路径的错误消息格式不统一——改到对应文件时优先复用该文件已有封装。
+5. **组件不直连 API**：业务组件通过 store/页面注入数据；全局交互组件如
+   `AccountSwitcher.vue` 的直连是既有例外，新增组件不得照抄。
 
 ### 2. 命名模式
 

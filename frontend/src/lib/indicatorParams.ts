@@ -33,8 +33,9 @@ export const DEFAULT_PARAMS: IndicatorParams = {
   RSI: [6, 12, 24],
 };
 
-/** 指标元数据：参数标签 + 类型（驱动齿轮弹窗表单）。 */
-export interface ParamField {
+/** 指标元数据：参数标签 + 类型（驱动齿轮弹窗表单）。
+ *  与 `lib/paramsSchema.ParamField`（策略参数表单字段）语义不同，不合并。 */
+export interface IndicatorParamField {
   key: keyof IndicatorParams;
   label: string;
   hint: string;
@@ -42,7 +43,7 @@ export interface ParamField {
   kind: "list" | "pair" | "triple";
 }
 
-export const PARAM_FIELDS: ParamField[] = [
+export const PARAM_FIELDS: IndicatorParamField[] = [
   { key: "MA", label: "MA（主图均线）", hint: "逗号分隔，如 5,10,20,60", kind: "list" },
   { key: "EMA", label: "EMA（主图指数均线）", hint: "逗号分隔，如 12,26", kind: "list" },
   { key: "BOLL", label: "BOLL（主图布林）", hint: "周期,倍数，如 20,2", kind: "pair" },

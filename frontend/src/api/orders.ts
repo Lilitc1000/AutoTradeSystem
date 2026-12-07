@@ -11,7 +11,7 @@
  *  页面不得直接展示 API 原文（S-12）。
  */
 
-import { apiFetch } from "./client";
+import { createApiRequester, queryString, scopeParams } from "./request";
 import type { Order } from "./types";
 
 export interface OrdersResponse {
@@ -80,49 +80,27 @@ export interface AmendOrderResult {
   note?: string;
 }
 
-const BASE = "/api/trading/orders";
-
-async function req<T>(
-  method: string,
-  path: string,
-  body?: unknown,
-  signal?: AbortSignal,
-): Promise<T> {
-  const resp = await apiFetch(`${BASE}${path}`, { method, body, signal });
-  if (!resp.ok) {
-    // 与 api/accounts.ts 同模板：detail 原文截断保留，供 errorText 解析中文/错误码。
-    const detail = await resp.text();
-    throw new Error(`API ${BASE}${path} -> ${resp.status}: ${detail.slice(0, 300)}`);
-  }
-  return (await resp.json()) as T;
-}
-
-function _query(params: Record<string, string>): string {
-  const query = new URLSearchParams(params).toString();
-  return query ? `?${query}` : "";
-}
-
-function _scopeParams(query: OrdersQuery): Record<string, string> {
-  if (query.accountId != null) return { account_id: String(query.accountId) };
-  if (query.ownerId != null) return { owner_id: String(query.ownerId) };
-  if (query.aggregate) return { aggregate: "true" };
-  return {};
-}
+/** 订单域 request：保留完整 path 与 detail 原文，交 errorText 解析。 */
+const req = createApiRequester("/api/trading/orders", {
+  displayBase: "/api/trading/orders",
+  limit: 300,
+});
 
 /** R-26：工作台分页查询（活动单/全部订单同一入口；筛选只发非空值）。 */
 function _pageQuery(query: OrdersQuery): string {
-  const params: Record<string, string> = { ..._scopeParams(query) };
-  if (query.open) params.open = "true";
-  if (query.status) params.status = query.status;
-  if (query.contract) params.contract = query.contract;
-  if (query.direction) params.direction = query.direction;
-  if (query.offset) params.offset = query.offset;
-  if (query.start) params.start = query.start;
-  if (query.end) params.end = query.end;
-  if (query.instanceId) params.instance_id = query.instanceId;
-  if (query.page != null) params.page = String(query.page);
-  if (query.limit != null) params.limit = String(query.limit);
-  return _query(params);
+  return queryString({
+    ...scopeParams(query.accountId, query.ownerId, query.aggregate),
+    open: query.open ? true : undefined,
+    status: query.status ?? undefined,
+    contract: query.contract ?? undefined,
+    direction: query.direction ?? undefined,
+    offset: query.offset ?? undefined,
+    start: query.start ?? undefined,
+    end: query.end ?? undefined,
+    instance_id: query.instanceId ?? undefined,
+    page: query.page,
+    limit: query.limit,
+  });
 }
 
 export const ordersApi = {
@@ -131,15 +109,7 @@ export const ordersApi = {
   list: (accountId?: number | null, ownerId?: number | null, aggregate = false) =>
     req<OrdersResponse>(
       "GET",
-      _query(
-        accountId != null
-          ? { account_id: String(accountId) }
-          : ownerId != null
-            ? { owner_id: String(ownerId) }
-            : aggregate
-              ? { aggregate: "true" }
-              : {},
-      ),
+      queryString(scopeParams(accountId, ownerId, aggregate)),
     ),
   /** R-26 工作台：分页 + 多条件查询；响应带 total/page/limit。 */
   query: (query: OrdersQuery = {}) => req<OrdersResponse>("GET", _pageQuery(query)),
@@ -147,16 +117,7 @@ export const ordersApi = {
   open: (accountId?: number | null, ownerId?: number | null, aggregate = false) =>
     req<OrdersResponse>(
       "GET",
-      _query({
-        open: "true",
-        ...(accountId != null
-          ? { account_id: String(accountId) }
-          : ownerId != null
-            ? { owner_id: String(ownerId) }
-            : aggregate
-              ? { aggregate: "true" }
-              : {}),
-      }),
+      queryString({ open: true, ...scopeParams(accountId, ownerId, aggregate) }),
     ),
   /** 撤单（C04）：202 后由调用方轮询 list 至 CANCELLED。 */
   cancel: (orderId: string, payload: CancelOrderIn = {}) =>

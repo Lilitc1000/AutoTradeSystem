@@ -11,7 +11,7 @@
  *  由 lib/errors.errorText 解析中文 message/code；页面不得直接展示 API 原文。
  */
 
-import { apiFetch } from "./client";
+import { createApiRequester, queryString } from "./request";
 
 export type ProtectiveKind = "STOP_LOSS" | "TAKE_PROFIT";
 export type ProtectiveStatus =
@@ -97,22 +97,11 @@ export interface OcoUpdateResult {
   legs: ProtectiveOrderView[];
 }
 
-const BASE = "/api/protective-orders";
-
-async function req<T>(
-  method: string,
-  path: string,
-  body?: unknown,
-  signal?: AbortSignal,
-): Promise<T> {
-  const resp = await apiFetch(`${BASE}${path}`, { method, body, signal });
-  if (!resp.ok) {
-    // detail 可能是字符串或 {code,message,context} 对象；原样交给 errorText 解析。
-    const detail = await resp.text();
-    throw new Error(`API ${BASE}${path} -> ${resp.status}: ${detail.slice(0, 300)}`);
-  }
-  return (await resp.json()) as T;
-}
+/** 保护单域 request：保留完整 path 与 detail 原文，交 errorText 解析。 */
+const req = createApiRequester("/api/protective-orders", {
+  displayBase: "/api/protective-orders",
+  limit: 300,
+});
 
 export interface ProtectiveListParams {
   /** 单账号视图。 */
@@ -145,17 +134,16 @@ export interface ProtectiveListResponse {
 
 export const protectiveOrdersApi = {
   list: (params?: ProtectiveListParams) => {
-    const query = new URLSearchParams();
-    if (params?.account_id != null) query.set("account_id", String(params.account_id));
-    else if (params?.owner_id != null) query.set("owner_id", String(params.owner_id));
-    if (params?.aggregate) query.set("aggregate", "true");
-    if (params?.status) query.set("status", params.status);
-    if (params?.kind) query.set("kind", params.kind);
-    if (params?.oco_group) query.set("oco_group", params.oco_group);
-    if (params?.page != null) query.set("page", String(params.page));
-    if (params?.limit != null) query.set("limit", String(params.limit));
-    const suffix = query.toString() ? `?${query.toString()}` : "";
-    return req<ProtectiveListResponse>("GET", suffix);
+    const query: Record<string, string> = {};
+    if (params?.account_id != null) query.account_id = String(params.account_id);
+    else if (params?.owner_id != null) query.owner_id = String(params.owner_id);
+    if (params?.aggregate) query.aggregate = "true";
+    if (params?.status) query.status = params.status;
+    if (params?.kind) query.kind = params.kind;
+    if (params?.oco_group) query.oco_group = params.oco_group;
+    if (params?.page != null) query.page = String(params.page);
+    if (params?.limit != null) query.limit = String(params.limit);
+    return req<ProtectiveListResponse>("GET", queryString(query));
   },
   create: (payload: ProtectiveCreatePayload) =>
     req<ProtectiveOrderView>("POST", "", payload),

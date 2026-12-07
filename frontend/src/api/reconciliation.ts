@@ -18,7 +18,7 @@
  *  对账查询本身没有写操作——“只看不改”，不存在放行/绕过接口。
  */
 
-import { apiFetch } from "./client";
+import { createApiRequester, scopeQuery } from "./request";
 
 /** 与后端 `ReconcileFailureClass` 保持一致；未知值由渲染层兜底为 UNKNOWN。 */
 export type ReconcileFailureClass =
@@ -90,48 +90,20 @@ export interface ReconciliationQuery {
   signal?: AbortSignal;
 }
 
-const PATH = "/api/trading/reconciliation";
-
 /** 只读查询：account_id → owner_id → aggregate 的优先级与后端一致。 */
-function _queryString(query: ReconciliationQuery): string {
-  const params = new URLSearchParams();
-  if (query.accountId !== null && query.accountId !== undefined) {
-    params.set("account_id", String(query.accountId));
-  } else if (query.ownerId !== null && query.ownerId !== undefined) {
-    params.set("owner_id", String(query.ownerId));
-  } else if (query.aggregate) {
-    params.set("aggregate", "true");
-  }
-  const text = params.toString();
-  return text ? `?${text}` : "";
-}
-
-async function req<T>(query: ReconciliationQuery): Promise<T> {
-  const resp = await apiFetch(`${PATH}${_queryString(query)}`, {
-    signal: query.signal,
-  });
-  if (!resp.ok) {
-    const detail = await resp.text();
-    // 与其他 API 域同格式；403 的字符串 detail（“仅管理员可查看对账状态”）
-    // 由 errorText 提取为中文主文案，API 原文只作调试信息。
-    let message = `API /trading/reconciliation -> ${resp.status}: ${detail.slice(0, 200)}`;
-    try {
-      const body = JSON.parse(detail) as { detail?: unknown };
-      if (typeof body.detail === "string") {
-        message = body.detail;
-      } else if (body.detail && typeof body.detail === "object") {
-        const nested = body.detail as { message?: unknown };
-        if (typeof nested.message === "string") message = nested.message;
-      }
-    } catch {
-      // 非 JSON 响应保留原文
-    }
-    throw new Error(message);
-  }
-  return (await resp.json()) as T;
-}
+const req = createApiRequester("/api/trading/reconciliation", {
+  // 保持旧错误文案：路径固定展示为域相对路径，不带 /api 前缀与查询串。
+  displayPath: "/trading/reconciliation",
+  detail: "message",
+});
 
 export const reconciliationApi = {
   /** 只读：查询单账号或按 owner/全量聚合的对账状态。 */
-  get: (query: ReconciliationQuery = {}) => req<ReconciliationView>(query),
+  get: (query: ReconciliationQuery = {}) =>
+    req<ReconciliationView>(
+      "GET",
+      scopeQuery(query.accountId, query.ownerId, query.aggregate),
+      undefined,
+      { signal: query.signal },
+    ),
 };

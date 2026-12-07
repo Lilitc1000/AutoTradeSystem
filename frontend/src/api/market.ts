@@ -1,6 +1,7 @@
 /** 行情 API（P1）：品种列表 / K 线 / 实时快照。cookie 会话同源携带。 */
 
-import { apiFetch } from "./client";
+import { apiRequest } from "./client";
+import { createApiRequester, queryString } from "./request";
 
 /** W12-B1-C18 旧流动性六档（B7 兼容期保留，语义不变；勿用于新分组）。 */
 export type LiquidityTier = "HIGH" | "MEDIUM" | "TIER_100K" | "TIER_500K" | "LOW" | "UNKNOWN";
@@ -207,31 +208,21 @@ export interface QuoteSnapshot {
   live: boolean;
 }
 
-interface MarketRequestOptions {
-  signal?: AbortSignal;
-  method?: string;
-  body?: unknown;
-}
-
-async function req<T>(path: string, options: MarketRequestOptions = {}): Promise<T> {
-  const resp = await apiFetch(`/api/market${path}`, options);
-  if (!resp.ok) {
-    const detail = await resp.text();
-    throw new Error(`API ${path} -> ${resp.status}: ${detail.slice(0, 200)}`);
-  }
-  return (await resp.json()) as T;
-}
+/** 行情域 request：错误保留相对 path 模板（供 errorText 兜底）。 */
+const req = createApiRequester("/api/market");
 
 export async function quotesBatch(
   symbols: string[],
   signal?: AbortSignal,
 ): Promise<Record<string, QuoteSnapshot>> {
-  const r = await apiFetch(
-    `/api/market/quotes?symbols=${encodeURIComponent(symbols.join(","))}`,
-    { signal },
+  const data = await apiRequest<{ quotes: Record<string, QuoteSnapshot> }>(
+    `/api/market/quotes${queryString({ symbols: symbols.join(",") })}`,
+    {
+      signal,
+      // 批量行情错误保持旧文案，不带 detail（列表页静默重试）。
+      parseError: (status) => new Error(`quotes ${status}`),
+    },
   );
-  if (!r.ok) throw new Error(`quotes ${r.status}`);
-  const data = (await r.json()) as { quotes: Record<string, QuoteSnapshot> };
   return data.quotes;
 }
 
@@ -243,20 +234,27 @@ export type ManualViewResult = Record<string, unknown>;
 export const marketApi = {
   /** B7：`liquidity_meta` 仅新后端返回；旧响应缺省时前端按旧 `liquidity_tier` 兼容。 */
   instruments: () =>
-    req<{ instruments: InstrumentItem[]; liquidity_meta?: LiquidityMeta | null }>("/instruments"),
-  intervals: () => req<{ intervals: MarketInterval[] }>("/intervals"),
+    req<{ instruments: InstrumentItem[]; liquidity_meta?: LiquidityMeta | null }>(
+      "GET",
+      "/instruments",
+    ),
+  intervals: () => req<{ intervals: MarketInterval[] }>("GET", "/intervals"),
   /** 响应顶层 `source` 是数据层来源（parquet-* / none），**不是**单根 bar 的
    *  `BarRow.source`；页面不得把顶层 source 映射成 CTP/TQ 徽标。 */
   bars: (symbol: string, interval: string, limit = 300) =>
     req<{ symbol: string; interval: string; bars: BarRow[]; source: string; hint?: string }>(
-      `/bars?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${limit}`,
+      "GET",
+      `/bars${queryString({ symbol, interval, limit })}`,
     ),
-  quote: (symbol: string) => req<QuoteSnapshot>(`/quote?symbol=${encodeURIComponent(symbol)}`),
+  quote: (symbol: string) =>
+    req<QuoteSnapshot>("GET", `/quote${queryString({ symbol })}`),
   /** F80-C1：登记/续租当前账号对该品种的 CTP 手动查看需求（后端 TTL 60s，前端 30s 续租）。 */
   manualView: (payload: { account_id: number; symbol: string }) =>
-    req<ManualViewResult>("/ctp/manual-view", { method: "POST", body: payload }),
+    req<ManualViewResult>("POST", "/ctp/manual-view", payload),
   /** B-5：当前品种的换月事件（登录用户只读）。失败/无数据均返回空事件，
    *  页面按 status 静默处理，不阻断行情主链路。 */
   rollEvents: (symbol: string, signal?: AbortSignal) =>
-    req<RollEventsResponse>(`/roll-events?symbol=${encodeURIComponent(symbol)}`, { signal }),
+    req<RollEventsResponse>("GET", `/roll-events${queryString({ symbol })}`, undefined, {
+      signal,
+    }),
 };

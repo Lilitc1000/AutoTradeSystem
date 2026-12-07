@@ -1,6 +1,6 @@
 /** 用户管理 API（M4-F-1，仅管理员；普通用户可读自己的配额）。 */
 
-import { apiFetch } from "./client";
+import { createApiRequester } from "./request";
 
 export interface UserQuota {
   max_strategies: number;
@@ -38,21 +38,8 @@ export interface UserPatchPayload {
   live_enabled?: boolean;
 }
 
-async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const resp = await apiFetch(`/api/users${path}`, { method, body });
-  if (!resp.ok) {
-    const detail = await resp.text();
-    let message = `API ${path} -> ${resp.status}: ${detail.slice(0, 200)}`;
-    try {
-      const parsed = JSON.parse(detail) as { detail?: unknown };
-      if (typeof parsed.detail === "string") message = parsed.detail;
-    } catch {
-      // 非 JSON 响应保留原文
-    }
-    throw new Error(message);
-  }
-  return (await resp.json()) as T;
-}
+/** 用户域 request：字符串 detail 直出，其余保留相对 path 模板。 */
+const req = createApiRequester("/api/users", { detail: "string" });
 
 export const usersApi = {
   list: () => req<{ users: UserView[] }>("GET", ""),

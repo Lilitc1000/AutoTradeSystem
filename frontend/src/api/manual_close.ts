@@ -7,7 +7,7 @@
  *    不写入 DOM / URL / localStorage。
  */
 
-import { apiFetch } from "./client";
+import { createApiRequester } from "./request";
 
 export interface CloseTaskIn {
   /** P2-02：人工平仓同样必须显式指定交易账号，禁止后端隐式推断。 */
@@ -75,8 +75,8 @@ const TRACK_DELAYS_MS = [1000, 2000, 5000] as const;
 const TRACK_POLL_MS = 5000;
 const TRACK_TIMEOUT_MS = 30 * 60 * 1000;
 
-async function _errorFromResponse(resp: Response): Promise<CloseTaskError> {
-  const text = await resp.text();
+/** 结构化业务错误解析：JSON 错误体取 code/message/context，非 JSON 保留原文。 */
+function _taskError(status: number, text: string): CloseTaskError {
   let code: string | null = null;
   let message = "";
   let remaining: string | null = null;
@@ -99,19 +99,17 @@ async function _errorFromResponse(resp: Response): Promise<CloseTaskError> {
     message = text.slice(0, 300);
   }
   return new CloseTaskError(
-    resp.status,
-    message || `平仓请求失败 HTTP ${resp.status}`,
+    status,
+    message || `平仓请求失败 HTTP ${status}`,
     code,
     remaining,
     contract,
   );
 }
 
-async function _req<T>(method: "GET" | "POST", path = "", body?: unknown): Promise<T> {
-  const resp = await apiFetch(`${BASE}${path}`, { method, body });
-  if (!resp.ok) throw await _errorFromResponse(resp);
-  return (await resp.json()) as T;
-}
+const _req = createApiRequester(BASE, {
+  parseError: () => (status, text) => _taskError(status, text),
+});
 
 export interface CloseTaskTracker {
   stop(): void;

@@ -16,18 +16,12 @@ import * as echarts from "echarts";
 import { fmt, trendTone } from "../lib/order";
 import { dedupeTooltipSeries } from "../lib/timeshare_tooltip";
 import { useThemeStore } from "../stores/theme";
+import type { TickPoint } from "../stores/market";
 import {
   fmtClock,
   sessionLayout,
   toTradingMinute,
 } from "../lib/trading_sessions";
-
-export interface TickPoint {
-  ts: number; // epoch ms
-  price: number;
-  avg: number | null;
-  volume?: number;
-}
 
 const props = defineProps<{
   points: TickPoint[];
