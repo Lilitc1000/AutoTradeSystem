@@ -10,7 +10,7 @@
 ## 1. 现状与 F4 前置（以工作区实测为准）
 
 - `StrategyDetailView.vue` 已由 F4 从 `frontend/src/views/` 迁到 `frontend/src/features/strategy/StrategyDetailView.vue`（2810 行，工作区已 `git mv`，尚未提交）；路由已指向 `features/strategy`。
-- `BacktestView.vue` 仍在 `frontend/src/views/BacktestView.vue`（2344 行），F4 目标为 `frontend/src/features/backtest/BacktestView.vue`（architecture §5 的 `backtest` feature）。
+- `BacktestView.vue` 仍在 `frontend/src/features/backtest/BacktestView.vue`（2344 行），F4 目标为 `frontend/src/features/backtest/BacktestView.vue`（architecture §5 的 `backtest` feature）。
 - 新文件一律落 feature 内 `components/`、`composables/`、`lib/`；跨 feature 只经 `index.ts`；`shared/` 不 import feature；feature 内部不照搬 DDD。
 - 逻辑顺序：**F4 先**（确定路径、feature 出口、测试 import 指向）→ **F5 后**（在目标 feature 内拆分）。对两个超大文件存在机械性例外，见 §8 风险 R1，需主 agent 裁决。
 

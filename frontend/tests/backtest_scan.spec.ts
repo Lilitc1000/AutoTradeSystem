@@ -37,7 +37,7 @@ import {
   validateScanIntervals,
   type ScanPayloadInput,
 } from "../src/features/backtest";
-import BacktestView from "../src/views/BacktestView.vue";
+import BacktestView from "../src/features/backtest/BacktestView.vue";
 import { jsonResponse } from "./helpers/http";
 import { createTestPinia, mountWithProviders } from "./helpers/mount";
 

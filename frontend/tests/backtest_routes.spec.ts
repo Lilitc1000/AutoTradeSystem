@@ -17,7 +17,7 @@ import { createMemoryHistory, createRouter, type Router } from "vue-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BacktestReport, BacktestRunSummary, BacktestTrade } from "../src/api/backtest";
 import { useAuthStore } from "../src/stores/auth";
-import BacktestView from "../src/views/BacktestView.vue";
+import BacktestView from "../src/features/backtest/BacktestView.vue";
 import { jsonResponse } from "./helpers/http";
 
 vi.mock("../src/components/KLineChart.vue", () => ({

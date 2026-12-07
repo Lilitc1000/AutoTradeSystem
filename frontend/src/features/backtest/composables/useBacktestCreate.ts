@@ -8,7 +8,7 @@
 import { computed, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { useMessage } from "naive-ui";
-import { backtestApi } from "../../../api/backtest";
+import { backtestApi, type BacktestJobPayload, type RollAdjustMode } from "../../../api/backtest";
 import {
   marketApi,
   type InstrumentItem,
@@ -267,7 +267,7 @@ export function useBacktestCreate(options: {
         selectedVersion.value?.params,
         createForm.paramValues,
       );
-      const payload: Record<string, unknown> = {
+      const payload: BacktestJobPayload = {
         symbols: symbolsFromTreeKeys(createForm.symbolKeys),
         initial_capital: createForm.capital,
         params,
@@ -278,12 +278,12 @@ export function useBacktestCreate(options: {
         end_date: createForm.endDate || null,
         // R-24：回测新建只使用用户策略（默认副本也是普通策略）。
         strategy_id: createForm.strategyId,
-        strategy_version: createForm.version,
+        strategy_version: createForm.version ?? undefined,
         signal_intervals: createForm.signalIntervals,
         execution_interval: createForm.executionInterval,
-        roll_adjust: createForm.rollAdjust,
+        roll_adjust: createForm.rollAdjust as RollAdjustMode,
       };
-      const result = await backtestApi.create(payload as never);
+      const result = await backtestApi.create(payload);
       createOpen.value = false;
       message.success("回测任务已提交");
       await options.refreshRuns();

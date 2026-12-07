@@ -64,7 +64,7 @@
 | 文件 | 行数 |
 |---|---|
 | `views/StrategyDetailView.vue` | 2,810 |
-| `views/BacktestView.vue` | 2,344 |
+| `features/backtest/BacktestView.vue` | 2,344 |
 | `views/SettlementsView.vue` | 1,690 |
 | `views/CostProfilesView.vue` | 1,681 |
 | `components/KLineChart.vue` | 1,581 |

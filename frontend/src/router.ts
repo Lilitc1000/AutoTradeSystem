@@ -9,25 +9,25 @@ const routes = [
   { path: "/dashboard", name: "dashboard", component: () => import("./features/trading-desk").then((m) => m.TradingDeskView) },
   { path: "/market", name: "market", component: () => import("./views/MarketView.vue") },
   { path: "/market/:symbol", name: "symbol", component: () => import("./views/SymbolView.vue") },
-  { path: "/strategies", name: "strategies", component: () => import("./features/strategy").then((m) => m.StrategiesView) },
+  { path: "/strategies", name: "strategies", component: () => import("./features/strategy/StrategiesView.vue") },
   // B8-D：新建策略全页三步向导（必须放在 :strategyId 之前，避免被当成策略 id）。
   {
     path: "/strategies/new",
     name: "strategy-new",
-    component: () => import("./features/strategy").then((m) => m.StrategyWizardView),
+    component: () => import("./features/strategy/StrategyWizardView.vue"),
   },
   // S-08：列表/详情分离；详情承载历史版本、代码/参数编辑与 R-10 风控。
   {
     path: "/strategies/:strategyId",
     name: "strategy-detail",
-    component: () => import("./features/strategy").then((m) => m.StrategyDetailView),
+    component: () => import("./features/strategy/StrategyDetailView.vue"),
   },
-  { path: "/backtest", name: "backtest", component: () => import("./views/BacktestView.vue") },
+  { path: "/backtest", name: "backtest", component: () => import("./features/backtest/BacktestView.vue") },
   // 回测列表/详情独立路由：同一组件由 :runId 驱动（避免复制加载/图表逻辑）。
   {
     path: "/backtest/:runId",
     name: "backtest-detail",
-    component: () => import("./views/BacktestView.vue"),
+    component: () => import("./features/backtest/BacktestView.vue"),
     props: true,
   },
   { path: "/settlements", name: "settlements", component: () => import("./views/SettlementsView.vue") },

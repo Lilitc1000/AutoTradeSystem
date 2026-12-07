@@ -123,7 +123,7 @@
    （F-34）；项目**没有统一错误映射层**，只有 `AccountsView.vue:21-41` 对 422 字段错误做中文
    翻译。新代码至少做到：面向用户的中文文案 + 下一步动作，API 原文只作调试信息。
 5. 弹窗内写操作失败时，错误必须渲染在弹窗内；页面级 `n-alert` 会被遮罩挡住
-   （F-30：`features/protection/ProtectiveOrdersPanel.vue:695-700`、`views/BacktestView.vue:603`、
+   （F-30：`features/protection/ProtectiveOrdersPanel.vue:695-700`、`features/backtest/BacktestView.vue:603`、
    `views/UsersView.vue:215`）。
 
 ### 5. 测试规范
@@ -160,7 +160,7 @@
    `STORAGE_KEY="ats-theme"`、`CATEGORY_ORDER`），不在组件里重复字面量。
 3. 新页面必须同时改两处：`router.ts` 加带 `name` 的路由，`App.vue:42-57` 的 `TITLES` 加同名
    标题；侧栏入口在 `App.vue:24-40` 的 `NAV`（结算/用户仅 admin）。当前无 catch-all/404（F-42）。
-4. 页面骨架复用 `page-head / page-title / page-sub`（`views/BacktestView.vue:591-594,865-867`）
+4. 页面骨架复用 `page-head / page-title / page-sub`（`features/backtest/BacktestView.vue:591-594,865-867`）
    与 `theme.css` CSS 变量（暗色默认、`data-theme` 切换、`stores/theme.ts:17-28`）。
 5. **弹窗宽度陷阱**：`n-modal preset="card"` 会 teleport 到 body，scoped `.modal-card{width:…}`
    不生效（F-66，`BacktestView.vue:739,897`、`StrategiesView.vue:449,701-702`、

@@ -13,7 +13,7 @@ import { createMemoryHistory, createRouter } from "vue-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuthStore } from "../src/stores/auth";
 import type { StrategyBrief } from "../src/api/strategies";
-import BacktestView from "../src/views/BacktestView.vue";
+import BacktestView from "../src/features/backtest/BacktestView.vue";
 import { createFetchStub, jsonResponse } from "./helpers/http";
 
 class ResizeObserverStub {

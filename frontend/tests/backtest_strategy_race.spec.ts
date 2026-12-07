@@ -15,7 +15,7 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { NSelect } from "naive-ui";
 import { createMemoryHistory, createRouter } from "vue-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import BacktestView from "../src/views/BacktestView.vue";
+import BacktestView from "../src/features/backtest/BacktestView.vue";
 import { createFetchStub, jsonResponse } from "./helpers/http";
 import { createTestPinia, mountWithProviders } from "./helpers/mount";
 

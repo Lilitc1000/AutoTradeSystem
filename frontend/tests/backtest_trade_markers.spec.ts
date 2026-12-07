@@ -11,7 +11,7 @@ import { createMemoryHistory, createRouter } from "vue-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { defineComponent } from "vue";
 import type { BacktestReport, BacktestRunSummary, BacktestTrade } from "../src/api/backtest";
-import BacktestView from "../src/views/BacktestView.vue";
+import BacktestView from "../src/features/backtest/BacktestView.vue";
 import { jsonResponse } from "./helpers/http";
 import { createTestPinia, mountWithProviders } from "./helpers/mount";
 

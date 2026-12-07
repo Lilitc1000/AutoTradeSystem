@@ -20,7 +20,7 @@ import {
   validateDateRange,
 } from "../src/lib/backtest_display";
 import { useAuthStore } from "../src/stores/auth";
-import BacktestView from "../src/views/BacktestView.vue";
+import BacktestView from "../src/features/backtest/BacktestView.vue";
 import { createFetchStub, jsonResponse } from "./helpers/http";
 
 class ResizeObserverStub {

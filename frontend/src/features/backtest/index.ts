@@ -1,3 +1,5 @@
+/** backtest feature 出口：页面、扫描表单与报告 meta。 */
+export { default as BacktestView } from "./BacktestView.vue";
 /** backtest feature 出口（批次 3 A5）：扫描表单/弹窗与报告 meta 展示。 */
 export { default as ScanModal } from "./ScanModal.vue";
 export { scanApi, ScanError } from "./api";
