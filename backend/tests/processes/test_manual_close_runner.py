@@ -32,6 +32,7 @@ from futures_trading.common.types import ZERO, Price, Quantity
 from futures_trading.trading.application import manual_close_runner as runner_module
 from futures_trading.trading.application import order_projection as order_projection_module
 from futures_trading.trading.application import protective_order_service as po_service
+from futures_trading.trading.application import reconciliation_service as reconciliation_service_module
 from futures_trading.trading.application.dtos import OrderCommand, Tick
 from futures_trading.trading.application.manual_close_runner import (
     ManualCloseRunner,
@@ -2172,7 +2173,7 @@ async def test_partial_close_then_snapshot_callback_shrinks_protective(
     async def _noop(*_args: Any, **_kwargs: Any) -> None:
         return None
 
-    monkeypatch.setattr(tg_module, "_write_broker_positions", _noop)
+    monkeypatch.setattr(reconciliation_service_module, "write_broker_positions", _noop)
     trade_gateway = TradeGateway([], dry_run=True)
     callback_accounts: list[int] = []
 

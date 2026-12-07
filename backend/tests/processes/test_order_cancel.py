@@ -29,6 +29,7 @@ from futures_trading.processes.trade_gateway import (
 )
 from futures_trading.trading.application import account_service as account_service_module
 from futures_trading.trading.application import order_projection as order_projection_module
+from futures_trading.trading.application import reconciliation_service as reconciliation_service_module
 from futures_trading.trading.application import strategy_service as strategy_service_module
 from futures_trading.trading.application.broker_sync import (
     apply_cancelled_orders_from_snapshot,
@@ -684,8 +685,8 @@ async def test_cancel_end_to_end_projects_cancelled_and_reconciles_clean(
         assert row.order_ref == "501"
 
     # 对账：本地已 CANCELLED 不参与活动委托匹配；柜台 5/3 快照映射 CANCELLED。
-    _positions, local_orders, _trades, _skipped = await tg_module._local_snapshot(
-        account_id
+    _positions, local_orders, _trades, _skipped = await reconciliation_service_module.local_snapshot(
+        account_id, database=db
     )
     report = reconcile(
         local_positions=[],

@@ -40,6 +40,7 @@ from futures_trading.trading.application import order_projection as order_projec
 from futures_trading.trading.application import outbox_consume_status as outbox_consume_status_module
 from futures_trading.trading.application import protective_order_service as po_service
 from futures_trading.trading.application import reconcile_status_store as reconcile_status_store_module
+from futures_trading.trading.application import reconciliation_service as reconciliation_service_module
 from futures_trading.trading.application import settlement as settlement_module
 from futures_trading.trading.application.dtos import OrderCommand, Tick
 from futures_trading.trading.application.fill_writer import FillWriter
@@ -70,7 +71,6 @@ PAYLOAD: dict[str, object] = {
     "limit_price": "3067",
     "signal_id": "s-1",
 }
-
 
 _OUTBOX_ROWS: dict[str, Any] = {}
 
@@ -1272,7 +1272,7 @@ async def test_local_snapshot_returns_order_triplet_fields(
     """W1-04：_local_snapshot 必须带出 order_ref/front_id/session_id。"""
     monkeypatch.setattr(tg_module, "database", db)
     account_id = await _seed_lock_position(db)
-    _positions, orders, _trades, skipped = await tg_module._local_snapshot(account_id)
+    _positions, orders, _trades, skipped = await reconciliation_service_module.local_snapshot(account_id, database=db)
     assert skipped == 0
     assert orders[0]["order_ref"] == "555"
     assert orders[0]["front_id"] == 9
@@ -1651,7 +1651,7 @@ async def _silence_redis(monkeypatch: pytest.MonkeyPatch) -> None:
         return None
 
     monkeypatch.setattr(reconcile_status_store_module, "write_reconcile_status", noop)
-    monkeypatch.setattr(tg_module, "_write_broker_positions", noop)
+    monkeypatch.setattr(reconciliation_service_module, "write_broker_positions", noop)
     monkeypatch.setattr(reconcile_status_store_module, "rewrite_reconcile_schedule", noop)
 
 
@@ -1771,7 +1771,7 @@ async def test_restart_resync_passes_backfill_stats_to_reconcile_status(
     ) -> None:
         captured.append(kwargs)
 
-    monkeypatch.setattr(tg_module, "_write_broker_positions", _noop)
+    monkeypatch.setattr(reconciliation_service_module, "write_broker_positions", _noop)
     monkeypatch.setattr(reconcile_status_store_module, "write_reconcile_status", _capture)
     account_id = await _seed_resync_account(db)
     gateway = TradeGateway([], dry_run=True)
@@ -1828,7 +1828,7 @@ async def test_restart_resync_failure_next_retry_matches_backoff(
     ) -> None:
         captured.append(kwargs)
 
-    monkeypatch.setattr(tg_module, "_write_broker_positions", _noop)
+    monkeypatch.setattr(reconciliation_service_module, "write_broker_positions", _noop)
     monkeypatch.setattr(reconcile_status_store_module, "write_reconcile_status", _capture)
     account_id = await _seed_resync_account(db)
     gateway = TradeGateway([], dry_run=True)
@@ -4656,12 +4656,12 @@ async def test_local_snapshot_returns_trade_date_and_skips_natural_day_filter(
     await _seed_trade_with_date(
         db, account_id, trade_date=trade_date, ts=ts, trade_id="TR-LOCAL-DATE"
     )
-    _positions, _orders, legacy_trades, _skipped = await tg_module._local_snapshot(
-        account_id
+    _positions, _orders, legacy_trades, _skipped = await reconciliation_service_module.local_snapshot(
+        account_id, database=db
     )
     assert legacy_trades == []  # 旧逻辑：两天前的成交不在“当前自然日”
-    _positions, _orders, trades, _skipped = await tg_module._local_snapshot(
-        account_id, trade_date=trade_date
+    _positions, _orders, trades, _skipped = await reconciliation_service_module.local_snapshot(
+        account_id, trade_date=trade_date, database=db
     )
     assert len(trades) == 1
     assert trades[0]["trade_date"] == trade_date
@@ -4783,8 +4783,8 @@ async def test_local_snapshot_skips_unidentifiable_legacy_trades(
         db, account_id, trade_date=trade_date, ts=ts, trade_id="TR-IDENTIFIED"
     )
     await _seed_unidentified_trade(db, account_id, ts=ts)
-    _positions, _orders, trades, skipped = await tg_module._local_snapshot(
-        account_id, trade_date=trade_date
+    _positions, _orders, trades, skipped = await reconciliation_service_module.local_snapshot(
+        account_id, trade_date=trade_date, database=db
     )
     assert [trade["trade_id"] for trade in trades] == ["TR-IDENTIFIED"]
     assert skipped == 1
@@ -6357,7 +6357,7 @@ async def test_fill_snapshot_flat_cancels_armed_protectives(
     async def noop(*_args: Any, **_kwargs: Any) -> None:
         return None
 
-    monkeypatch.setattr(tg_module, "_write_broker_positions", noop)
+    monkeypatch.setattr(reconciliation_service_module, "write_broker_positions", noop)
     account_id = await _seed_sweep_account(db)
     protective_id = await _seed_sweep_protective(db, account_id)
     gateway = TradeGateway([], dry_run=True)
@@ -6384,7 +6384,7 @@ async def test_fill_snapshot_keeps_armed_when_scope_still_held(
     async def noop(*_args: Any, **_kwargs: Any) -> None:
         return None
 
-    monkeypatch.setattr(tg_module, "_write_broker_positions", noop)
+    monkeypatch.setattr(reconciliation_service_module, "write_broker_positions", noop)
     account_id = await _seed_sweep_account(db)
     protective_id = await _seed_sweep_protective(
         db, account_id, instance_id="inst-live"
@@ -6441,7 +6441,7 @@ async def test_fill_snapshot_partial_close_shrinks_manual_protective(
     async def noop(*_args: Any, **_kwargs: Any) -> None:
         return None
 
-    monkeypatch.setattr(tg_module, "_write_broker_positions", noop)
+    monkeypatch.setattr(reconciliation_service_module, "write_broker_positions", noop)
     account_id = await _seed_sweep_account(db)
     pid = await _seed_sweep_protective(db, account_id, quantity="2")
     fake = _SweepGateway(
@@ -6482,7 +6482,7 @@ async def test_fill_snapshot_partial_close_keeps_other_contract_and_direction(
     async def noop(*_args: Any, **_kwargs: Any) -> None:
         return None
 
-    monkeypatch.setattr(tg_module, "_write_broker_positions", noop)
+    monkeypatch.setattr(reconciliation_service_module, "write_broker_positions", noop)
     account_id = await _seed_sweep_account(db)
     target = await _seed_sweep_protective(db, account_id, quantity="2")
     other_contract = await _seed_sweep_protective(
@@ -6538,7 +6538,7 @@ async def test_fill_snapshot_partial_close_strategy_uses_instance_quantity(
     async def noop(*_args: Any, **_kwargs: Any) -> None:
         return None
 
-    monkeypatch.setattr(tg_module, "_write_broker_positions", noop)
+    monkeypatch.setattr(reconciliation_service_module, "write_broker_positions", noop)
     account_id = await _seed_sweep_account(db)
     await _seed_instance_fill(
         db, instance_id="inst-sync", account_id=account_id, quantity="1"
@@ -6581,7 +6581,7 @@ async def test_fill_snapshot_strategy_partial_close_shrinks_strategy_protective(
     async def noop(*_args: Any, **_kwargs: Any) -> None:
         return None
 
-    monkeypatch.setattr(tg_module, "_write_broker_positions", noop)
+    monkeypatch.setattr(reconciliation_service_module, "write_broker_positions", noop)
     account_id = await _seed_sweep_account(db)
     await _seed_instance_fill(
         db, instance_id="inst-partial", account_id=account_id, quantity="2"
@@ -6627,7 +6627,7 @@ async def test_fill_snapshot_partial_close_defers_strategy_without_resync(
     async def noop(*_args: Any, **_kwargs: Any) -> None:
         return None
 
-    monkeypatch.setattr(tg_module, "_write_broker_positions", noop)
+    monkeypatch.setattr(reconciliation_service_module, "write_broker_positions", noop)
     account_id = await _seed_sweep_account(db)
     await _seed_instance_fill(
         db, instance_id="inst-pending", account_id=account_id, quantity="1"
@@ -6672,7 +6672,7 @@ async def test_protective_trigger_then_snapshot_syncs_other_armed(
     async def noop(*_args: Any, **_kwargs: Any) -> None:
         return None
 
-    monkeypatch.setattr(tg_module, "_write_broker_positions", noop)
+    monkeypatch.setattr(reconciliation_service_module, "write_broker_positions", noop)
     account_id = await _seed_sweep_account(db)
     fired = await _seed_sweep_protective(
         db, account_id, quantity="2", status="FILLED"
@@ -6775,7 +6775,7 @@ async def test_fill_snapshot_flat_keeps_newly_created_protective_within_grace(
     async def noop(*_args: Any, **_kwargs: Any) -> None:
         return None
 
-    monkeypatch.setattr(tg_module, "_write_broker_positions", noop)
+    monkeypatch.setattr(reconciliation_service_module, "write_broker_positions", noop)
     account_id = await _seed_sweep_account(db)
     protective_id = await _seed_sweep_protective(
         db, account_id, created_at=datetime.now(UTC)
