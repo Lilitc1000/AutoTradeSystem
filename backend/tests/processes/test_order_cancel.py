@@ -24,14 +24,6 @@ from futures_trading.processes.api_dashboard import app
 from futures_trading.processes.trade_gateway import _AccountRouter
 from futures_trading.trading.application import account_service as account_service_module
 from futures_trading.trading.application import order_projection as order_projection_module
-from futures_trading.trading.application import (
-    outbox_cancel_execution,
-    outbox_consumer_support,
-    outbox_order_execution,
-)
-from futures_trading.trading.application import (
-    outbox_consume_status as outbox_consume_status_module,
-)
 from futures_trading.trading.application import reconciliation_service as reconciliation_service_module
 from futures_trading.trading.application import strategy_service as strategy_service_module
 from futures_trading.trading.application.broker_sync import (
@@ -53,19 +45,9 @@ from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import orders as orders_module
 from futures_trading.trading.router import trading_shared
 
+from ._outbox_gateway_support import patch_gateway_db as _patch_gateway_db
+
 pytestmark = pytest.mark.asyncio
-
-
-def _patch_gateway_db(monkeypatch: pytest.MonkeyPatch, db: Database) -> None:
-    """outbox 消费已下沉 application：同步 patch 各实际模块的 database。"""
-    monkeypatch.setattr(tg_module, "database", db)
-    for module in (
-        outbox_order_execution,
-        outbox_cancel_execution,
-        outbox_consume_status_module,
-        outbox_consumer_support,
-    ):
-        monkeypatch.setattr(module, "database", db)
 
 
 # ------------------------------------------------------------------ helpers

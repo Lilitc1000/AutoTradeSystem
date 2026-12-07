@@ -6,9 +6,9 @@
   ``orphan`` / ``unknown``、``active`` / ``inactive`` / ``unknown``）；
 - 回执字段、错误码与日志语义保持与进程内实现逐字一致。
 
-边界：本模块不消费总线、不执行订单、不写 outbox 状态；消费编排仍在
-``processes/trade_gateway.py``。DB 读取只做状态判定，查询异常按原口径返回
-``unknown`` 或交给调用方，绝不改写成放行。
+边界：本模块不消费总线、不执行订单、不写 outbox 状态；消费编排位于
+``order_outbox_consumer`` / ``outbox_order_execution`` / ``outbox_cancel_execution``。
+DB 读取只做状态判定，查询异常按原口径返回 ``unknown`` 或交给调用方，绝不改写成放行。
 """
 
 from __future__ import annotations

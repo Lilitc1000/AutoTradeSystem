@@ -165,7 +165,6 @@ ROLL_LOOP_INTERVAL_SECONDS = 30.0
 ROLL_PRICE_LIMIT_BAND = Decimal("0.2")
 logger = logging.getLogger(__name__)
 
-BROKER_POSITIONS_KEY = f"{settings.redis_key_prefix}:trade:broker_positions"
 # S3-A：结算单拉取的网关只读通道。请求由独立 fetcher（B 批）发布；网关只
 # 复用现有 td 会话执行查询并回传短 TTL 结果，不落库、不建新会话、不降级直连。
 SETTLEMENT_FETCH_REQUEST_CHANNEL = "settlement.fetch.request"
@@ -3451,7 +3450,7 @@ class TradeGateway(ProcessBase):
         """读取旧快照中的资金摘要，避免即时刷新把资金字段覆盖成空。"""
         client = redis_async.from_url(settings.redis_url, decode_responses=True)
         try:
-            raw = await client.get(f"{BROKER_POSITIONS_KEY}:{account_id}")
+            raw = await client.get(f"{reconciliation_service.BROKER_POSITIONS_KEY}:{account_id}")
             if not raw:
                 return {}
             payload = json.loads(raw)

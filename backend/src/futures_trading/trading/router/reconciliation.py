@@ -16,6 +16,7 @@ from fastapi import APIRouter, HTTPException
 from sqlalchemy import select
 
 from ..application.reconcile_status import ReconcileFailureClass
+from ..application.reconcile_status_store import RECONCILE_KEY, reconcile_key
 from ..infrastructure.persistence.models import TradeAccount
 from . import trading_shared as shared
 from .account_scope import resolve_account_scope
@@ -164,7 +165,7 @@ async def reconciliation_status(
 
     from ...common.settings import settings
 
-    legacy_key = f"{settings.redis_key_prefix}:trade:reconcile"
+    legacy_key = RECONCILE_KEY
     client = redis.from_url(settings.redis_url, decode_responses=True)
     try:
         if account_id is not None:
@@ -175,7 +176,7 @@ async def reconciliation_status(
                     status_code=404, detail=f"交易账号 {account_id} 不存在"
                 )
             owner_context = int(row.owner_id) if row.owner_id is not None else None
-            account_raw = await client.get(f"{legacy_key}:{account_id}")
+            account_raw = await client.get(reconcile_key(account_id))
             legacy_raw = await client.get(legacy_key)
             raw = account_raw if account_raw is not None else legacy_raw
             source = "account" if account_raw is not None else "legacy"
@@ -234,7 +235,7 @@ async def reconciliation_status(
             account_ids = list(scope["account_ids"])
         accounts: dict[str, Any] = {}
         for target in account_ids:
-            raw = await client.get(f"{legacy_key}:{target}")
+            raw = await client.get(reconcile_key(target))
             accounts[str(target)] = (
                 _reconcile_status_from_payload(_parse_reconcile_payload(raw))
                 if raw is not None

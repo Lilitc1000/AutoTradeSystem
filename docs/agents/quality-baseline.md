@@ -329,6 +329,31 @@ scripts/quality/
   对账定向 8 passed；`r1b` 1433 passed；`ratchet.sh backend` exit 0；
   import-linter 3 kept / 0 broken。
 
+### 3.8 G-01-E2 落地状态（2026-12-07）
+
+- **体量**：`processes/trade_gateway.py` 6,698 → **4,486 行**；`processes/strategy_core.py`
+  2,552 → **1,948 行**。达到设计双条件（trade_gateway ≤5,000、strategy_core ≤2,200）。
+- **批次**：E2-1 对账纯函数 → E2-2 对账状态写入 → E2-3 策略报单计划/账号绑定/bar payload →
+  E2-4 outbox 状态 payload → E2-5 策略落库事务 → E2-6 对账编排 → E2-7 outbox 消费编排。
+- **下沉落点**：`application/reconciliation.py` / `reconcile_status.py` /
+  `reconcile_status_store.py` / `reconciliation_service.py`；
+  `strategy_live_outbox_plan.py` / `strategy_live_account_binding.py` /
+  `strategy_live_bar_payload.py` / `strategy_live_flush.py`；
+  `outbox_consume_status.py` / `order_outbox_consumer.py` / `outbox_order_execution.py` /
+  `outbox_cancel_execution.py` / `outbox_consumer_support.py`。
+- **行为不变量**：对账 Redis 键/TTL=120/payload 不变；outbox 门控顺序
+  终态→账号→过期→intent→allowed→ready→permission→quote→margin→reserve→execute 不变；
+  strategy ownership/intent/outbox 仍在单个 `database.session()` 事务内。
+- **边界**：`processes` 只保留生命周期、循环壳、会话/行情/保护单/换月/结算装配；
+  对账与 outbox 等目标域不再保留同名业务定义或 re-export；application 不 import processes。
+- **测试**：E2 收口 `r0f` **4,423 passed**；各批 `r1a` 1,759、`r1b` 1,432；
+  `ratchet.sh backend` exit 0；import-linter 3 kept / 0 broken；reviewer 通过，0 严重问题。
+- **baseline 收紧**：`file_size` `trade_gateway` frozen 6,698 → 4,486；`strategy_core` warn
+  2,552 → 1,948。E2 的行数收益已锁定，后续回涨会被 ratchet 拦截。
+- **已知 WARN / 遗留**：`order_amend.py` 656 行仍 >600 warn；`_reconcile_session` /
+  `_flush_live` 等薄调用壳保留在 processes；22 条 `infra → application` 例外未清，
+  仍属后续架构收敛。
+
 ---
 
 ## 4. 不变量（逐条可检验）

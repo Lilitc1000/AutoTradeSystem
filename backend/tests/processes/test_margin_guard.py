@@ -24,12 +24,7 @@ from futures_trading.processes import trade_gateway as tg
 from futures_trading.trading.application import margin_risk as mr
 from futures_trading.trading.application import order_outbox_consumer as outbox_consumer_module
 from futures_trading.trading.application import (
-    outbox_cancel_execution,
-    outbox_consumer_support,
     outbox_order_execution,
-)
-from futures_trading.trading.application import (
-    outbox_consume_status as outbox_consume_status_module,
 )
 from futures_trading.trading.application.dtos import OrderCommand
 from futures_trading.trading.application.order_outbox_consumer import consume_orders
@@ -38,21 +33,11 @@ from futures_trading.trading.domain.model.order import Direction, Offset, PriceT
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 
+from ._outbox_gateway_support import patch_gateway_db as _patch_gateway_db
+
 pytestmark = pytest.mark.asyncio
 
 logger = logging.getLogger("test-r10")
-
-
-def _patch_gateway_db(monkeypatch: pytest.MonkeyPatch, db: Database) -> None:
-    """outbox 消费已下沉 application：同步 patch 各实际模块的 database。"""
-    monkeypatch.setattr(tg, "database", db)
-    for module in (
-        outbox_order_execution,
-        outbox_cancel_execution,
-        outbox_consume_status_module,
-        outbox_consumer_support,
-    ):
-        monkeypatch.setattr(module, "database", db)
 
 CODE = "class Demo: pass"
 
