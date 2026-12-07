@@ -1,0 +1,49 @@
+/* 回测 feature 公共样式（F5-B2）。
+ *
+ * 父视图与子组件共用的工具类统一放在 `.backtest` 根命名空间下；子组件 scoped
+ * 样式无法命中跨组件类，因此只把真正共享的类放这里，其余随语义子树留在组件内。
+ * 由 views/BacktestView.vue 引入（与 trading_desk.css 同一先例）。
+ */
+
+.backtest .page-alert {
+  margin-bottom: 10px;
+}
+
+.backtest .alert-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.backtest .section-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.backtest .chart-note {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.backtest .num {
+  font-variant-numeric: tabular-nums;
+}
+
+.backtest .chart-empty {
+  padding: 28px 0;
+}
+
+.backtest .summary-tooltip {
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.backtest .list-card .empty-block,
+.backtest .detail-card .empty-block {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 320px;
+  padding: 24px 0;
+}

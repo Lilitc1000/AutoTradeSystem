@@ -1,0 +1,29 @@
+/** 策略详情跨子组件的共享工具类（以 .strategy-detail 为根命名空间，避免泄漏到其它页面）。
+ *
+ *  scoped 样式无法命中子组件内部；这些类只承载排版/提示等无业务语义样式。
+ */
+
+.strategy-detail .num {
+  font-variant-numeric: tabular-nums;
+}
+
+.strategy-detail .section-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.strategy-detail .section-hint {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.strategy-detail .page-alert {
+  margin-bottom: 10px;
+}
+
+.strategy-detail .alert-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
