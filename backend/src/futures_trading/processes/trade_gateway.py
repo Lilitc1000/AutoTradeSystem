@@ -25,7 +25,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any, cast
@@ -42,6 +42,7 @@ from ..common.errors import ValidationError
 from ..common.instrument_registry import get_instrument, known_symbols
 from ..common.settings import settings
 from ..common.types import ZERO, Price, Quantity
+from ..trading.application import reconcile_status_store
 from ..trading.application.account_environment import (
     ENVIRONMENT_LIVE,
     ENVIRONMENT_SIM,
@@ -115,13 +116,8 @@ from ..trading.application.reconcile_status import (
     PREFLIGHT_RETRY_SECONDS,
     REQUIRED_SCHEMA_COLUMNS,
     ReconcileFailureClass,
-    ReconcileStatusTracker,
     SchemaMismatchError,
-    build_reconcile_payload,
     classify_reconcile_error,
-    classify_reconcile_outcome,
-    coerce_failure_class,
-    report_checked_at,
 )
 from ..trading.application.reconciliation import (
     broker_order,
@@ -191,7 +187,6 @@ ROLL_PRICE_LIMIT_BAND = Decimal("0.2")
 STATUS_CHANNEL = "trade.order.status"
 logger = logging.getLogger(__name__)
 
-RECONCILE_KEY = f"{settings.redis_key_prefix}:trade:reconcile"
 BROKER_POSITIONS_KEY = f"{settings.redis_key_prefix}:trade:broker_positions"
 # S3-A：结算单拉取的网关只读通道。请求由独立 fetcher（B 批）发布；网关只
 # 复用现有 td 会话执行查询并回传短 TTL 结果，不落库、不建新会话、不降级直连。
@@ -207,49 +202,12 @@ SETTLEMENT_FETCH_RETRY_SECONDS = 5.0
 # 账号停用后保留旧会话一段时间，用于接收切换前挂单的延迟成交回报；
 # 期间 Router 拒绝该账号的新订单，到点后再断连。
 INACTIVE_DRAIN_SECONDS = 300.0
-RECONCILE_BLOCK_KEY = f"{settings.redis_key_prefix}:trade:reconcile:block"
 # F10-B：成交后即时持仓快照失败的风险事件（P2；用户可见持仓短暂滞后）。
 # 同一账号按 PROTECTIVE_LOG_INTERVAL_SECONDS 限频，不刷屏。
 MANUAL_CLOSE_SNAPSHOT_STALE = "MANUAL_CLOSE_SNAPSHOT_STALE"
 # RC-D：缓存资金摘要只用于偏差披露；超过该时长（与 Redis 快照 TTL 一致）
 # 视为陈旧，不参与 MARGIN_ESTIMATE_DRIFT 判断（柜台实时值才是权威）。
 BROKER_ACCOUNT_MAX_AGE_SECONDS = 180.0
-
-
-def reconcile_key(account_id: int) -> str:
-    """账号级对账状态键（W2-09）；旧全局键只做兼容读取。"""
-    return f"{RECONCILE_KEY}:{int(account_id)}"
-
-
-def reconcile_block_key(account_id: int) -> str:
-    """账号级报单阻断键；A 失败不得阻断 B。"""
-    return f"{RECONCILE_BLOCK_KEY}:{int(account_id)}"
-
-
-# 对账元数据（last_sync_at/last_success_at/retry_count/next_retry_at）只在
-# 进程内维护；Redis 里的 payload 是快照，进程重启后由首轮对账重建。
-_RECONCILE_TRACKER = ReconcileStatusTracker()
-
-# P2-13：周期对账间隔与 _reconcile_all_loop 的 sleep 同源，保证 payload 的
-# next_retry_at 与真实调度一致（不再是默认 2s 退避）。
-RECONCILE_PERIOD_SECONDS = 60.0
-
-# P2-13：Redis 写失败补偿。key=None 表示旧全局键；value=None 表示恢复后删除
-# （启动预检恢复需要删掉全局 degraded），dict 表示重写该 payload。
-_RECONCILE_PENDING: dict[int | None, dict[str, Any] | None] = {}
-# 最近一次写入的 payload（调度变化时只改 next_retry_at，保留其余字段）。
-_RECONCILE_LAST: dict[int | None, dict[str, Any]] = {}
-
-
-def _status_key(account_id: int | None) -> int | None:
-    return None if account_id is None else int(account_id)
-
-
-def _reset_reconcile_status_state() -> None:
-    """清空进程内对账状态（测试用；生产仅进程启动时天然为空）。"""
-    _RECONCILE_TRACKER.reset()
-    _RECONCILE_PENDING.clear()
-    _RECONCILE_LAST.clear()
 
 
 def _resync_retry_delay(retry_count: int) -> float:
@@ -2438,177 +2396,6 @@ async def _instance_position(
     return total, today, yesterday
 
 
-async def _store_reconcile_payload(
-    account_id: int | None, payload: dict[str, Any] | None
-) -> bool:
-    """写/删对账键；返回是否成功（失败由调用方记 pending，不抛出）。
-
-    Redis 故障不得拖垮对账循环：门控在内存 ``session.reconciled``，读取方
-    读不到 ``ok=true`` 本来就会 fail-closed。
-    """
-    client = redis_async.from_url(settings.redis_url, decode_responses=True)
-    try:
-        if payload is None:
-            # 删除全局 degraded/block（预检恢复），不能留下旧的阻断状态。
-            await client.delete(RECONCILE_KEY, RECONCILE_BLOCK_KEY)
-            return True
-        if account_id is None:
-            await client.set(RECONCILE_KEY, json.dumps(payload, ensure_ascii=False), ex=120)
-            await client.set(RECONCILE_BLOCK_KEY, "0" if payload.get("ok") else "1", ex=120)
-        else:
-            stored = dict(payload)
-            stored["account_id"] = int(account_id)
-            await client.set(
-                reconcile_key(account_id), json.dumps(stored, ensure_ascii=False), ex=120
-            )
-            await client.set(
-                reconcile_block_key(account_id),
-                "0" if payload.get("ok") else "1",
-                ex=120,
-            )
-        return True
-    except Exception as exc:  # noqa: BLE001 - Redis 故障由 pending 补偿
-        logger.error(
-            "对账状态写入 Redis 失败（error_class=LOCAL_REDIS，account_id=%s）：%s",
-            account_id,
-            exc,
-        )
-        return False
-    finally:
-        with contextlib.suppress(Exception):
-            await client.aclose()
-
-
-async def _flush_pending_reconcile_status() -> None:
-    """Redis 恢复后立即补写 pending（每轮对账/预检开头调用，不等 60s）。"""
-    for account_id, payload in list(_RECONCILE_PENDING.items()):
-        if await _store_reconcile_payload(account_id, payload):
-            _RECONCILE_PENDING.pop(account_id, None)
-            logger.info(
-                "对账状态 Redis 已恢复，补写 pending（account_id=%s）", account_id
-            )
-
-
-async def _remember_reconcile_status(
-    account_id: int | None, payload: dict[str, Any] | None
-) -> None:
-    """落 Redis 并维护 dirty：写失败记 pending，写成功顺带补写其它 pending。"""
-    key = _status_key(account_id)
-    if payload is not None:
-        _RECONCILE_LAST[key] = payload
-    if await _store_reconcile_payload(account_id, payload):
-        _RECONCILE_PENDING.pop(key, None)
-        await _flush_pending_reconcile_status()
-    else:
-        _RECONCILE_PENDING[key] = payload
-
-
-async def _rewrite_reconcile_schedule(
-    account_id: int | None, *, retry_delay_seconds: float | None
-) -> None:
-    """调度真正变化时纠正 ``next_retry_at``（保留其余 payload 字段）。
-
-    ``retry_delay_seconds=None`` 表示“立即重跑/无下次重试”，写 None。
-    """
-    key = _status_key(account_id)
-    payload = _RECONCILE_LAST.get(key)
-    meta = _RECONCILE_TRACKER.get(account_id)
-    if payload is None or meta is None:
-        return
-    next_retry_at = (
-        None
-        if retry_delay_seconds is None
-        else datetime.now(UTC) + timedelta(seconds=float(retry_delay_seconds))
-    )
-    meta.next_retry_at = next_retry_at.isoformat() if next_retry_at is not None else None
-    await _remember_reconcile_status(
-        account_id, {**payload, "next_retry_at": meta.next_retry_at}
-    )
-
-
-async def _write_reconcile_status(
-    report: object | None,
-    error: str | None = None,
-    *,
-    account_id: int | None = None,
-    error_class: ReconcileFailureClass | str | None = None,
-    backfill_stats: Mapping[str, int] | None = None,
-    retry_delay_seconds: float = RECONCILE_PERIOD_SECONDS,
-) -> None:
-    """写对账状态（含失败分类与重试元数据）。
-
-    有 account_id 时只写 ``trade:reconcile:<account_id>`` /
-    ``trade:reconcile:block:<account_id>``，A 的失败不会覆盖 B 的成功；
-    account_id 为空时写旧全局键（仅兼容单账号/旧调用）。
-
-    ``retry_delay_seconds`` 必须与真实调度一致（默认周期对账 60s；启动预检
-    与 resync 各自传实际退避），写入 payload 的 ``next_retry_at``。
-
-    Redis 写入失败记 pending dirty，不向调用方抛出；Redis 恢复后由下一轮
-    对账/预检的 flush 立即补写，避免旧 ``ok=true`` 残留。
-    """
-    now = datetime.now(UTC)
-    if report is None:
-        checked_at = now
-        ok = False
-        payload = build_reconcile_payload(
-            ok=False,
-            checked_at=checked_at,
-            error=error or "unknown",
-            error_class=(
-                coerce_failure_class(error_class)
-                if error_class is not None
-                else classify_reconcile_error(error)
-            ),
-            meta=_RECONCILE_TRACKER.record(
-                ok=False,
-                checked_at=checked_at,
-                account_id=account_id,
-                retry_delay_seconds=retry_delay_seconds,
-            ),
-            backfill_stats=backfill_stats,
-        )
-    else:
-        raw = report.to_dict()  # type: ignore[attr-defined]
-        checked_at = report_checked_at(raw.get("checked_at"), now)
-        ok = bool(raw.get("ok"))
-        payload = build_reconcile_payload(
-            ok=ok,
-            checked_at=checked_at,
-            error=None,
-            error_class=(
-                coerce_failure_class(error_class)
-                if error_class is not None
-                else classify_reconcile_outcome(ok=ok, backfill_stats=backfill_stats)
-            ),
-            position_diffs=raw.get("position_diffs") or (),
-            order_diffs=raw.get("order_diffs") or (),
-            trade_diffs=raw.get("trade_diffs") or (),
-            warnings=raw.get("warnings") or (),
-            meta=_RECONCILE_TRACKER.record(
-                ok=ok,
-                checked_at=checked_at,
-                account_id=account_id,
-                retry_delay_seconds=retry_delay_seconds,
-            ),
-            backfill_stats=backfill_stats,
-        )
-    await _remember_reconcile_status(account_id, payload)
-
-
-@dataclass(frozen=True)
-class StartupPreflight:
-    """启动预检结果。
-
-    预检失败不退出进程（避免容器 restart 循环），而是保持 degraded：不建立
-    CTP 会话、不放行开仓，按退避周期重试；恢复后才进入正常交易链路。
-    """
-
-    ok: bool
-    checked_at: datetime
-    failures: tuple[tuple[ReconcileFailureClass, str], ...] = ()
-
-
 async def _preflight_database() -> None:
     """DB 可用性：SELECT 1（连接失败/迁移未就绪都在这里暴露）。"""
     async with database.session() as session:
@@ -2656,7 +2443,7 @@ async def _preflight_schema() -> None:
         raise SchemaMismatchError("本地库关键列缺失：" + "，".join(missing))
 
 
-async def _run_startup_preflight() -> StartupPreflight:
+async def _run_startup_preflight() -> reconcile_status_store.StartupPreflight:
     """执行 DB → schema → Redis 预检；失败项保留分类供日志/Redis 展示。"""
     checked_at = datetime.now(UTC)
     failures: list[tuple[ReconcileFailureClass, str]] = []
@@ -2675,44 +2462,9 @@ async def _run_startup_preflight() -> StartupPreflight:
         await _preflight_redis()
     except Exception as exc:  # noqa: BLE001 - Redis 故障必须转为 degraded 状态
         failures.append((classify_reconcile_error(exc), f"Redis ping 失败: {exc}"))
-    return StartupPreflight(
+    return reconcile_status_store.StartupPreflight(
         ok=not failures, checked_at=checked_at, failures=tuple(failures)
     )
-
-
-async def _write_preflight_status(
-    result: StartupPreflight,
-    *,
-    retry_delay_seconds: float | None = PREFLIGHT_RETRY_SECONDS,
-) -> None:
-    """把启动预检结果写到旧全局对账键（账号尚未加载，无法按账号写）。
-
-    失败：status=degraded + block=1 + 实际重试间隔（10/20/30s）；
-    成功：删除全局键/阻断键，避免假的“全局对账通过”掩盖账号级结论。
-    写失败进 pending，Redis 恢复后由预检/对账下一轮 flush 立即补写。
-    """
-    if result.ok:
-        await _remember_reconcile_status(None, None)
-        return
-    error_class = result.failures[0][0]
-    payload = build_reconcile_payload(
-        ok=False,
-        status="degraded",
-        checked_at=result.checked_at,
-        error="；".join(message for _cls, message in result.failures),
-        error_class=error_class,
-        meta=_RECONCILE_TRACKER.record(
-            ok=False,
-            checked_at=result.checked_at,
-            account_id=None,
-            retry_delay_seconds=retry_delay_seconds,
-        ),
-    )
-    payload["failures"] = [
-        {"error_class": str(cls), "message": message}
-        for cls, message in result.failures
-    ]
-    await _remember_reconcile_status(None, payload)
 
 
 def _broker_snapshot_fresh(
@@ -3089,12 +2841,12 @@ class TradeGateway(ProcessBase):
         attempt = 0
         while not self._stop.is_set():
             # Redis 恢复后立即补写上一轮失败状态（不等下个 10/20/30s 周期）。
-            await _flush_pending_reconcile_status()
+            await reconcile_status_store.flush_pending_reconcile_status()
             result = await _run_startup_preflight()
             self._preflight_ok = result.ok
             self._preflight_failures = result.failures
             if result.ok:
-                await _write_preflight_status(result)
+                await reconcile_status_store.write_preflight_status(result)
                 if attempt:
                     self.logger.info("启动预检恢复通过（此前失败 %d 次）", attempt)
                 else:
@@ -3103,7 +2855,7 @@ class TradeGateway(ProcessBase):
             attempt += 1
             delay = min(30.0, base_delay * float(2 ** min(attempt - 1, 4)))
             # next_retry_at 必须等于真实 sleep（10/20/30s），P2-13。
-            await _write_preflight_status(result, retry_delay_seconds=delay)
+            await reconcile_status_store.write_preflight_status(result, retry_delay_seconds=delay)
             self.logger.error(
                 "启动预检失败（第 %d 次，error_class=%s）：%s；%.0fs 后重试，"
                 "期间不建立 CTP 会话、不放行开仓",
@@ -3168,7 +2920,7 @@ class TradeGateway(ProcessBase):
                 trade_date=trade_date,
             )
             self._reconciled = report.ok
-            await _write_reconcile_status(report, account_id=account_id)
+            await reconcile_status_store.write_reconcile_status(report, account_id=account_id)
             # F-10-P1-C：单账号兼容路径同样以成功柜台快照 sweep 归零保护单。
             if account_id is not None:
                 await self._converge_protectives(
@@ -3192,7 +2944,7 @@ class TradeGateway(ProcessBase):
                 self.logger.info("CTP 对账通过：持仓/委托/成交一致")
         except Exception as exc:  # noqa: BLE001 - 对账失败必须 fail-closed
             self._reconciled = False
-            await _write_reconcile_status(
+            await reconcile_status_store.write_reconcile_status(
                 None,
                 str(exc),
                 account_id=account_id,
@@ -3204,7 +2956,7 @@ class TradeGateway(ProcessBase):
         self, gateway: object, *, account_id: int | None = None
     ) -> None:
         while not self._stopping:
-            await asyncio.sleep(RECONCILE_PERIOD_SECONDS)
+            await asyncio.sleep(reconcile_status_store.RECONCILE_PERIOD_SECONDS)
             await self._reconcile_once(gateway, account_id=account_id)
 
     async def _settlement_once(
@@ -4222,7 +3974,7 @@ class TradeGateway(ProcessBase):
         except RuntimeError:  # pragma: no cover - 仅无事件循环的同步调试路径
             return
         loop.create_task(
-            _rewrite_reconcile_schedule(
+            reconcile_status_store.rewrite_reconcile_schedule(
                 account_id, retry_delay_seconds=retry_delay_seconds
             )
         )
@@ -4245,7 +3997,7 @@ class TradeGateway(ProcessBase):
         gateway = session.gateway
         target_epoch = int(getattr(gateway, "session_epoch", session.epoch))
         # P2-13：Redis 恢复后，resync 立即补写 pending（不等下一轮对账）。
-        await _flush_pending_reconcile_status()
+        await reconcile_status_store.flush_pending_reconcile_status()
         self.logger.warning(
             "账号 %s 会话重建（epoch=%s），开始柜台修复同步", session.account_id, target_epoch
         )
@@ -4259,7 +4011,7 @@ class TradeGateway(ProcessBase):
             session.reconciled = False
             # next_retry_at 与 _resync_done 的实际退避一致（2/4/8/16/30s）。
             count = int(self._resync_retries.get(session.account_id, 0)) + 1
-            await _write_reconcile_status(
+            await reconcile_status_store.write_reconcile_status(
                 None,
                 f"重启同步失败: {exc}",
                 account_id=session.account_id,
@@ -4619,11 +4371,11 @@ class TradeGateway(ProcessBase):
         gateway = session.gateway
         start_epoch = int(getattr(gateway, "session_epoch", session.epoch))
         # P2-13：Redis 恢复后，本轮对账立即补写 pending dirty 状态。
-        await _flush_pending_reconcile_status()
+        await reconcile_status_store.flush_pending_reconcile_status()
         if not from_resync:
             if not session.resync_complete:
                 session.reconciled = False
-                await _write_reconcile_status(
+                await reconcile_status_store.write_reconcile_status(
                     None,
                     "重启同步未完成，保持阻断",
                     account_id=session.account_id,
@@ -4633,7 +4385,7 @@ class TradeGateway(ProcessBase):
             if start_epoch != int(session.epoch):
                 session.reconciled = False
                 session.resync_complete = False
-                await _write_reconcile_status(
+                await reconcile_status_store.write_reconcile_status(
                     None,
                     "会话已重建，等待重启同步",
                     account_id=session.account_id,
@@ -4690,7 +4442,7 @@ class TradeGateway(ProcessBase):
             # 对账期间会话又变化：本轮快照属于旧会话，结论作废，不得放行。
             if int(getattr(gateway, "session_epoch", start_epoch)) != start_epoch:
                 session.reconciled = False
-                await _write_reconcile_status(
+                await reconcile_status_store.write_reconcile_status(
                     None,
                     "对账期间会话重建，结论作废",
                     account_id=session.account_id,
@@ -4698,7 +4450,7 @@ class TradeGateway(ProcessBase):
                 )
                 return
             session.reconciled = report.ok
-            await _write_reconcile_status(
+            await reconcile_status_store.write_reconcile_status(
                 report,
                 account_id=session.account_id,
                 backfill_stats=backfill_stats,
@@ -4782,7 +4534,7 @@ class TradeGateway(ProcessBase):
                 session.reconcile_log_ok = False
         except Exception as exc:  # noqa: BLE001 - fail-closed
             session.reconciled = False
-            await _write_reconcile_status(
+            await reconcile_status_store.write_reconcile_status(
                 None,
                 str(exc),
                 account_id=session.account_id,
@@ -4810,9 +4562,9 @@ class TradeGateway(ProcessBase):
 
     async def _reconcile_all_loop(self, sessions: dict[int, GatewaySession]) -> None:
         while not self._stopping:
-            await asyncio.sleep(RECONCILE_PERIOD_SECONDS)
+            await asyncio.sleep(reconcile_status_store.RECONCILE_PERIOD_SECONDS)
             # Redis 恢复后立即补写 pending，不等下一轮 60s。
-            await _flush_pending_reconcile_status()
+            await reconcile_status_store.flush_pending_reconcile_status()
             for session in list(sessions.values()):
                 if session.active:
                     await self._reconcile_session(session)

@@ -7,8 +7,8 @@
   ``retry_count`` / ``next_retry_at``）；
 - 构建对账 payload（保留旧字段，新增字段向后兼容）。
 
-边界：本模块**不做任何 I/O**（不碰 CTP/DB/Redis）；Redis 写入仍由
-trade_gateway 负责。分类只影响可观测性与重试节奏，不改变
+边界：本模块**不做任何 I/O**（不碰 CTP/DB/Redis）；Redis 状态写入由
+``reconcile_status_store`` 负责。分类只影响可观测性与重试节奏，不改变
 ``reconciled`` 门控——查询失败绝不能当成“柜台无数据”放行。
 """
 

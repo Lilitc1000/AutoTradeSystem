@@ -38,6 +38,7 @@ from futures_trading.trading.application import lock_guard
 from futures_trading.trading.application import margin_risk as margin_risk_module
 from futures_trading.trading.application import order_projection as order_projection_module
 from futures_trading.trading.application import protective_order_service as po_service
+from futures_trading.trading.application import reconcile_status_store as reconcile_status_store_module
 from futures_trading.trading.application import settlement as settlement_module
 from futures_trading.trading.application.dtos import OrderCommand, Tick
 from futures_trading.trading.application.fill_writer import FillWriter
@@ -678,7 +679,6 @@ async def test_submitted_order_exception_keeps_pending_and_reconcile_ok(
 
 
 
-
 class _RouterSession:
     def __init__(
         self, account_id: int, *, reconciled: bool = True, resync_complete: bool = True
@@ -791,7 +791,7 @@ async def test_write_reconcile_status_uses_per_account_keys(
 ) -> None:
     """W2-09：状态写 trade:reconcile:<account_id>，不再用全局单键覆盖。"""
     written: dict[str, str] = {}
-    tg_module._reset_reconcile_status_state()
+    reconcile_status_store_module.reset_reconcile_status_state()
 
     class _FakeRedis:
         async def set(self, key: str, value: str, ex: int | None = None) -> None:
@@ -802,7 +802,7 @@ async def test_write_reconcile_status_uses_per_account_keys(
             return None
 
     monkeypatch.setattr(
-        tg_module.redis_async, "from_url", lambda *_a, **_k: _FakeRedis()
+        reconcile_status_store_module.redis_async, "from_url", lambda *_a, **_k: _FakeRedis()
     )
 
     class _Report:
@@ -817,20 +817,20 @@ async def test_write_reconcile_status_uses_per_account_keys(
                 "trade_diffs": [],
             }
 
-    await tg_module._write_reconcile_status(_Report(), account_id=7)  # noqa: SLF001
-    await tg_module._write_reconcile_status(  # noqa: SLF001
+    await reconcile_status_store_module.write_reconcile_status(_Report(), account_id=7)  # noqa: SLF001
+    await reconcile_status_store_module.write_reconcile_status(  # noqa: SLF001
         None, "柜台查询失败 ErrorID=9", account_id=8
     )
-    assert tg_module.reconcile_key(7) in written
-    assert tg_module.reconcile_block_key(7) in written
-    assert written[tg_module.reconcile_block_key(7)] == "1"
-    assert tg_module.reconcile_key(8) in written
-    assert written[tg_module.reconcile_block_key(8)] == "1"
-    assert tg_module.RECONCILE_KEY not in written  # 不再写全局单键
-    assert "ErrorID=9" in written[tg_module.reconcile_key(8)]
+    assert reconcile_status_store_module.reconcile_key(7) in written
+    assert reconcile_status_store_module.reconcile_block_key(7) in written
+    assert written[reconcile_status_store_module.reconcile_block_key(7)] == "1"
+    assert reconcile_status_store_module.reconcile_key(8) in written
+    assert written[reconcile_status_store_module.reconcile_block_key(8)] == "1"
+    assert reconcile_status_store_module.RECONCILE_KEY not in written  # 不再写全局单键
+    assert "ErrorID=9" in written[reconcile_status_store_module.reconcile_key(8)]
 
     # 新字段：分类 + 重试元数据（旧字段仍保留）
-    payload_7 = json.loads(written[tg_module.reconcile_key(7)])
+    payload_7 = json.loads(written[reconcile_status_store_module.reconcile_key(7)])
     assert payload_7["status"] == "error"
     assert payload_7["error_class"] == "BROKER_DIFF"
     assert payload_7["last_sync_at"]
@@ -844,7 +844,7 @@ async def test_write_reconcile_status_uses_per_account_keys(
     assert payload_7["external_orders"] is None
     assert payload_7["external_trades"] is None
     assert payload_7["backfill_stats"] is None
-    payload_8 = json.loads(written[tg_module.reconcile_key(8)])
+    payload_8 = json.loads(written[reconcile_status_store_module.reconcile_key(8)])
     assert payload_8["error_class"] == "QUERY_UNAVAILABLE"
     assert payload_8["retry_count"] == 1
 
@@ -854,7 +854,7 @@ async def test_write_reconcile_status_records_backfill_and_success_meta(
 ) -> None:
     """补账统计进 payload；成功后 retry_count 清零并写 last_success_at。"""
     written: dict[str, str] = {}
-    tg_module._reset_reconcile_status_state()
+    reconcile_status_store_module.reset_reconcile_status_state()
 
     class _FakeRedis:
         async def set(self, key: str, value: str, ex: int | None = None) -> None:
@@ -865,7 +865,7 @@ async def test_write_reconcile_status_records_backfill_and_success_meta(
             return None
 
     monkeypatch.setattr(
-        tg_module.redis_async, "from_url", lambda *_a, **_k: _FakeRedis()
+        reconcile_status_store_module.redis_async, "from_url", lambda *_a, **_k: _FakeRedis()
     )
 
     class _FailedReport:
@@ -889,8 +889,8 @@ async def test_write_reconcile_status_records_backfill_and_success_meta(
                 "warnings": [],
             }
 
-    await tg_module._write_reconcile_status(_FailedReport(), account_id=7)  # noqa: SLF001
-    failed = json.loads(written[tg_module.reconcile_key(7)])
+    await reconcile_status_store_module.write_reconcile_status(_FailedReport(), account_id=7)  # noqa: SLF001
+    failed = json.loads(written[reconcile_status_store_module.reconcile_key(7)])
     assert failed["error_class"] == "BROKER_DIFF"
     assert failed["retry_count"] == 1
     failed_checked = datetime.fromisoformat(failed["checked_at"])
@@ -906,10 +906,10 @@ async def test_write_reconcile_status_records_backfill_and_success_meta(
         "duplicates": 0,
         "skipped": 0,
     }
-    await tg_module._write_reconcile_status(  # noqa: SLF001
+    await reconcile_status_store_module.write_reconcile_status(  # noqa: SLF001
         _OkReport(), account_id=7, backfill_stats=stats
     )
-    recovered = json.loads(written[tg_module.reconcile_key(7)])
+    recovered = json.loads(written[reconcile_status_store_module.reconcile_key(7)])
     assert recovered["ok"] is True
     assert recovered["status"] == "ready"
     assert recovered["error_class"] == "EXTERNAL_BACKFILL"
@@ -927,7 +927,7 @@ async def test_write_reconcile_status_redis_failure_keeps_pending_then_flushes(
     """P2-13：Redis 写失败记 pending dirty；恢复后下一轮立即补写，不留旧 ok=true。"""
     from redis.exceptions import ConnectionError as RedisConnectionError
 
-    tg_module._reset_reconcile_status_state()
+    reconcile_status_store_module.reset_reconcile_status_state()
     written: dict[str, str] = {}
     calls = {"set": 0}
 
@@ -943,30 +943,30 @@ async def test_write_reconcile_status_redis_failure_keeps_pending_then_flushes(
             return None
 
     monkeypatch.setattr(
-        tg_module.redis_async, "from_url", lambda *_a, **_k: _FlakyRedis()
+        reconcile_status_store_module.redis_async, "from_url", lambda *_a, **_k: _FlakyRedis()
     )
     # 第一次写失败：不抛异常，payload 进 pending。
-    await tg_module._write_reconcile_status(  # noqa: SLF001
+    await reconcile_status_store_module.write_reconcile_status(  # noqa: SLF001
         None, "柜台查询失败", account_id=7
     )
-    assert 7 in tg_module._RECONCILE_PENDING  # noqa: SLF001
+    assert 7 in reconcile_status_store_module._RECONCILE_PENDING  # noqa: SLF001
     assert written == {}
 
     # Redis 恢复后由下一轮对账/预检开头 flush：立即补写，不等 60s。
-    await tg_module._flush_pending_reconcile_status()  # noqa: SLF001
-    assert 7 not in tg_module._RECONCILE_PENDING  # noqa: SLF001
-    payload = json.loads(written[tg_module.reconcile_key(7)])
+    await reconcile_status_store_module.flush_pending_reconcile_status()  # noqa: SLF001
+    assert 7 not in reconcile_status_store_module._RECONCILE_PENDING  # noqa: SLF001
+    payload = json.loads(written[reconcile_status_store_module.reconcile_key(7)])
     assert payload["ok"] is False
     assert payload["block"] is True
     assert payload["error_class"] == "QUERY_UNAVAILABLE"
-    assert written[tg_module.reconcile_block_key(7)] == "1"
+    assert written[reconcile_status_store_module.reconcile_block_key(7)] == "1"
 
 
 async def test_rewrite_reconcile_schedule_clears_next_retry_for_immediate_retry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """resync 立即重跑（pending）时 next_retry_at 置空，retry_count 不重复增加。"""
-    tg_module._reset_reconcile_status_state()
+    reconcile_status_store_module.reset_reconcile_status_state()
     written: dict[str, str] = {}
 
     class _FakeRedis:
@@ -978,19 +978,19 @@ async def test_rewrite_reconcile_schedule_clears_next_retry_for_immediate_retry(
             return None
 
     monkeypatch.setattr(
-        tg_module.redis_async, "from_url", lambda *_a, **_k: _FakeRedis()
+        reconcile_status_store_module.redis_async, "from_url", lambda *_a, **_k: _FakeRedis()
     )
-    await tg_module._write_reconcile_status(  # noqa: SLF001
+    await reconcile_status_store_module.write_reconcile_status(  # noqa: SLF001
         None, "柜台查询失败", account_id=7
     )
-    before = json.loads(written[tg_module.reconcile_key(7)])
+    before = json.loads(written[reconcile_status_store_module.reconcile_key(7)])
     assert before["next_retry_at"] is not None
     assert before["retry_count"] == 1
 
-    await tg_module._rewrite_reconcile_schedule(  # noqa: SLF001
+    await reconcile_status_store_module.rewrite_reconcile_schedule(  # noqa: SLF001
         7, retry_delay_seconds=None
     )
-    after = json.loads(written[tg_module.reconcile_key(7)])
+    after = json.loads(written[reconcile_status_store_module.reconcile_key(7)])
     assert after["next_retry_at"] is None
     assert after["retry_count"] == 1
     assert after["error_class"] == "QUERY_UNAVAILABLE"
@@ -1001,8 +1001,8 @@ async def test_write_preflight_status_pending_delete_flushes_after_recovery(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """预检恢复需要删除全局 degraded；删除失败进 pending，恢复后补删。"""
-    tg_module._reset_reconcile_status_state()
-    data: dict[str, str] = {tg_module.RECONCILE_KEY: "{}"}
+    reconcile_status_store_module.reset_reconcile_status_state()
+    data: dict[str, str] = {reconcile_status_store_module.RECONCILE_KEY: "{}"}
     calls = {"delete": 0}
 
     class _FlakyRedis:
@@ -1023,15 +1023,15 @@ async def test_write_preflight_status_pending_delete_flushes_after_recovery(
             return None
 
     monkeypatch.setattr(
-        tg_module.redis_async, "from_url", lambda *_a, **_k: _FlakyRedis()
+        reconcile_status_store_module.redis_async, "from_url", lambda *_a, **_k: _FlakyRedis()
     )
-    await tg_module._write_preflight_status(  # noqa: SLF001
-        tg_module.StartupPreflight(ok=True, checked_at=datetime.now(UTC))
+    await reconcile_status_store_module.write_preflight_status(  # noqa: SLF001
+        reconcile_status_store_module.StartupPreflight(ok=True, checked_at=datetime.now(UTC))
     )
-    assert None in tg_module._RECONCILE_PENDING  # noqa: SLF001
-    await tg_module._flush_pending_reconcile_status()  # noqa: SLF001
-    assert None not in tg_module._RECONCILE_PENDING  # noqa: SLF001
-    assert tg_module.RECONCILE_KEY not in data
+    assert None in reconcile_status_store_module._RECONCILE_PENDING  # noqa: SLF001
+    await reconcile_status_store_module.flush_pending_reconcile_status()  # noqa: SLF001
+    assert None not in reconcile_status_store_module._RECONCILE_PENDING  # noqa: SLF001
+    assert reconcile_status_store_module.RECONCILE_KEY not in data
 
 
 def test_missing_schema_columns_lists_every_absence() -> None:
@@ -1113,13 +1113,13 @@ async def test_wait_for_preflight_retries_until_recovered(
     """预检失败不退出：degraded 重试 10/20/30s，恢复后返回 True 才建 CTP 会话。"""
     gateway = TradeGateway([], dry_run=True)
     calls = {"count": 0}
-    captured: list[tuple[tg_module.StartupPreflight, dict[str, Any]]] = []
+    captured: list[tuple[reconcile_status_store_module.StartupPreflight, dict[str, Any]]] = []
     failures_left = 3
 
-    async def _flaky() -> tg_module.StartupPreflight:
+    async def _flaky() -> reconcile_status_store_module.StartupPreflight:
         calls["count"] += 1
         if calls["count"] <= failures_left:
-            return tg_module.StartupPreflight(
+            return reconcile_status_store_module.StartupPreflight(
                 ok=False,
                 checked_at=datetime.now(UTC),
                 failures=(
@@ -1129,10 +1129,10 @@ async def test_wait_for_preflight_retries_until_recovered(
                     ),
                 ),
             )
-        return tg_module.StartupPreflight(ok=True, checked_at=datetime.now(UTC))
+        return reconcile_status_store_module.StartupPreflight(ok=True, checked_at=datetime.now(UTC))
 
     async def _capture(
-        result: tg_module.StartupPreflight,
+        result: reconcile_status_store_module.StartupPreflight,
         *,
         retry_delay_seconds: float | None = None,
     ) -> None:
@@ -1146,7 +1146,7 @@ async def test_wait_for_preflight_retries_until_recovered(
         raise TimeoutError
 
     monkeypatch.setattr(tg_module, "_run_startup_preflight", _flaky)
-    monkeypatch.setattr(tg_module, "_write_preflight_status", _capture)
+    monkeypatch.setattr(reconcile_status_store_module, "write_preflight_status", _capture)
     monkeypatch.setattr(tg_module.asyncio, "wait_for", _fast_wait)
     try:
         recovered = await gateway._wait_for_preflight()  # noqa: SLF001
@@ -1170,7 +1170,7 @@ async def test_write_preflight_status_writes_degraded_global_payload(
 ) -> None:
     """预检失败写全局 degraded + block；恢复后删除全局键。"""
     data: dict[str, str] = {}
-    tg_module._reset_reconcile_status_state()
+    reconcile_status_store_module.reset_reconcile_status_state()
 
     class _FakeRedis:
         async def set(self, key: str, value: str, ex: int | None = None) -> None:
@@ -1186,9 +1186,9 @@ async def test_write_preflight_status_writes_degraded_global_payload(
             return None
 
     monkeypatch.setattr(
-        tg_module.redis_async, "from_url", lambda *_a, **_k: _FakeRedis()
+        reconcile_status_store_module.redis_async, "from_url", lambda *_a, **_k: _FakeRedis()
     )
-    failed = tg_module.StartupPreflight(
+    failed = reconcile_status_store_module.StartupPreflight(
         ok=False,
         checked_at=datetime.now(UTC),
         failures=(
@@ -1198,8 +1198,8 @@ async def test_write_preflight_status_writes_degraded_global_payload(
             ),
         ),
     )
-    await tg_module._write_preflight_status(failed)  # noqa: SLF001
-    payload = json.loads(data[tg_module.RECONCILE_KEY])
+    await reconcile_status_store_module.write_preflight_status(failed)  # noqa: SLF001
+    payload = json.loads(data[reconcile_status_store_module.RECONCILE_KEY])
     assert payload["ok"] is False
     assert payload["status"] == "degraded"
     assert payload["error_class"] == "SCHEMA_MISMATCH"
@@ -1211,13 +1211,13 @@ async def test_write_preflight_status_writes_degraded_global_payload(
     next_retry = datetime.fromisoformat(payload["next_retry_at"])
     # P2-13：默认预检退避 10s（真实 _wait_for_preflight 传 10/20/30）。
     assert (next_retry - checked).total_seconds() == 10
-    assert data[tg_module.RECONCILE_BLOCK_KEY] == "1"
+    assert data[reconcile_status_store_module.RECONCILE_BLOCK_KEY] == "1"
 
-    await tg_module._write_preflight_status(  # noqa: SLF001
-        tg_module.StartupPreflight(ok=True, checked_at=datetime.now(UTC))
+    await reconcile_status_store_module.write_preflight_status(  # noqa: SLF001
+        reconcile_status_store_module.StartupPreflight(ok=True, checked_at=datetime.now(UTC))
     )
-    assert tg_module.RECONCILE_KEY not in data
-    assert tg_module.RECONCILE_BLOCK_KEY not in data
+    assert reconcile_status_store_module.RECONCILE_KEY not in data
+    assert reconcile_status_store_module.RECONCILE_BLOCK_KEY not in data
 
 
 async def _seed_lock_position(db: Database, *, direction: str = "LONG") -> int:
@@ -1650,9 +1650,9 @@ async def _silence_redis(monkeypatch: pytest.MonkeyPatch) -> None:
     async def noop(*_args: Any, **_kwargs: Any) -> None:
         return None
 
-    monkeypatch.setattr(tg_module, "_write_reconcile_status", noop)
+    monkeypatch.setattr(reconcile_status_store_module, "write_reconcile_status", noop)
     monkeypatch.setattr(tg_module, "_write_broker_positions", noop)
-    monkeypatch.setattr(tg_module, "_rewrite_reconcile_schedule", noop)
+    monkeypatch.setattr(reconcile_status_store_module, "rewrite_reconcile_schedule", noop)
 
 
 async def test_restart_resync_applies_snapshot_then_reconciles(
@@ -1772,7 +1772,7 @@ async def test_restart_resync_passes_backfill_stats_to_reconcile_status(
         captured.append(kwargs)
 
     monkeypatch.setattr(tg_module, "_write_broker_positions", _noop)
-    monkeypatch.setattr(tg_module, "_write_reconcile_status", _capture)
+    monkeypatch.setattr(reconcile_status_store_module, "write_reconcile_status", _capture)
     account_id = await _seed_resync_account(db)
     gateway = TradeGateway([], dry_run=True)
     session = GatewaySession(
@@ -1812,7 +1812,7 @@ async def test_restart_resync_failure_next_retry_matches_backoff(
     """resync 失败写入的 next_retry_at 必须按真实退避（此例第 4 次 → 16s）。"""
     monkeypatch.setattr(tg_module, "database", db)
     monkeypatch.setattr(broker_sync_module, "database", db)
-    tg_module._reset_reconcile_status_state()
+    reconcile_status_store_module.reset_reconcile_status_state()
 
     async def _noop(*_args: Any, **_kwargs: Any) -> None:
         return None
@@ -1829,7 +1829,7 @@ async def test_restart_resync_failure_next_retry_matches_backoff(
         captured.append(kwargs)
 
     monkeypatch.setattr(tg_module, "_write_broker_positions", _noop)
-    monkeypatch.setattr(tg_module, "_write_reconcile_status", _capture)
+    monkeypatch.setattr(reconcile_status_store_module, "write_reconcile_status", _capture)
     account_id = await _seed_resync_account(db)
     gateway = TradeGateway([], dry_run=True)
     gateway._resync_retries[account_id] = 3  # noqa: SLF001 - 已有 3 次失败
@@ -1903,7 +1903,7 @@ async def test_reconcile_query_error_fail_closed_then_recovers(
     ) -> None:
         captured.append((report, error, account_id, kwargs))
 
-    monkeypatch.setattr(tg_module, "_write_reconcile_status", _capture)
+    monkeypatch.setattr(reconcile_status_store_module, "write_reconcile_status", _capture)
 
     class _FlakyGateway:
         session_epoch = 5
@@ -2722,14 +2722,14 @@ async def test_order_consumer_starts_before_ctp_connect(
     # 本用例只验"消费者先于 CTP 连接启动"，不验启动预检本身：
     # 打桩预检直接通过并跳过 degraded 状态写 Redis，避免真实 DB/Redis 探测与
     # 失败退避（10s×N）造成慢测；预检失败/恢复路径由专用用例覆盖。
-    async def preflight_ok() -> tg_module.StartupPreflight:
-        return tg_module.StartupPreflight(ok=True, checked_at=datetime.now(UTC))
+    async def preflight_ok() -> reconcile_status_store_module.StartupPreflight:
+        return reconcile_status_store_module.StartupPreflight(ok=True, checked_at=datetime.now(UTC))
 
     async def no_write_preflight_status(*_args: Any, **_kwargs: Any) -> None:
         return None
 
     monkeypatch.setattr(tg_module, "_run_startup_preflight", preflight_ok)
-    monkeypatch.setattr(tg_module, "_write_preflight_status", no_write_preflight_status)
+    monkeypatch.setattr(reconcile_status_store_module, "write_preflight_status", no_write_preflight_status)
 
     original_consume = tg_module._consume_orders
 
