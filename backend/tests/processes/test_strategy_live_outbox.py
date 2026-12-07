@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -26,6 +27,7 @@ from sqlalchemy import select, update
 
 from futures_trading.common.settings import settings
 from futures_trading.processes import strategy_core
+from futures_trading.trading.application import strategy_live_flush
 from futures_trading.trading.application.broker_position_snapshot import (
     BrokerPositionSnapshot,
 )
@@ -41,6 +43,10 @@ from futures_trading.trading.application.strategy_live_recovery import (
 from futures_trading.trading.application.strategy_live_runtime import (
     LiveIntent,
     LiveRuntimeSnapshot,
+)
+from futures_trading.trading.application.strategy_live_store import (
+    OWNERSHIP_CONFLICT_REASON,
+    persist_intents,
 )
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
@@ -160,6 +166,7 @@ async def seeded_db(
 ) -> tuple[Database, int, str, list[tuple[str, str, dict[str, object]]]]:
     """真实 PG + 账号/策略/实例；策略发单不触 Redis（当前态写为 no-op）。"""
     monkeypatch.setattr(strategy_core, "database", db)
+    monkeypatch.setattr(strategy_live_flush, "database", db)
     audited: list[tuple[str, str, dict[str, object]]] = []
 
     async def fake_audit(
@@ -173,14 +180,10 @@ async def seeded_db(
     async def noop(*_args: object, **_kwargs: object) -> None:
         return None
 
-    monkeypatch.setattr(strategy_core, "record_audit", fake_audit)
+    monkeypatch.setattr(strategy_live_flush, "record_audit", fake_audit)
     monkeypatch.setattr(strategy_core, "record_risk_event", fake_risk)
-    monkeypatch.setattr(strategy_core, "heartbeat", noop)
-    monkeypatch.setattr(
-        strategy_core.StrategySupervisor,
-        "_write_live_runtime_state",
-        noop,
-    )
+    monkeypatch.setattr(strategy_live_flush, "heartbeat", noop)
+    monkeypatch.setattr(strategy_live_flush, "write_live_runtime_state", noop)
 
     suffix = uuid.uuid4().hex[:8]
     instance_id = f"si-outbox-{suffix}"
@@ -342,6 +345,40 @@ async def test_strategy_intent_ownership_outbox_commit_in_one_transaction(
     assert Decimal(ownership[0].reserved_qty or 0) == Decimal("1")
 
 
+async def test_flush_opens_single_db_transaction(
+    seeded_db: tuple[Database, int, str, list[tuple[str, str, dict[str, object]]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E2-AC-10：一次策略 flush 只开一个 DB 事务（ownership/intent/outbox 同事务）。"""
+    db, account_id, instance_id, _audited = seeded_db
+    opens = 0
+
+    class _CountingDatabase:
+        def __init__(self, inner: Database) -> None:
+            self._inner = inner
+
+        @contextlib.asynccontextmanager
+        async def session(self):
+            nonlocal opens
+            opens += 1
+            async with self._inner.session() as session:
+                yield session
+
+    monkeypatch.setattr(
+        strategy_live_flush, "database", _CountingDatabase(db)
+    )
+    intent = _intent(instance_id=instance_id, account_id=account_id)
+
+    await _run_publish(
+        instance_id=instance_id, account_id=account_id, intent=intent
+    )
+
+    assert opens == 1
+    assert len(await _outbox_rows(db)) == 1
+    assert len(await _intent_rows(db)) == 1
+    assert len(await _ownership_rows(db)) == 1
+
+
 async def test_skipped_intent_writes_no_outbox_and_is_cancelled(
     seeded_db: tuple[Database, int, str, list[tuple[str, str, dict[str, object]]]],
 ) -> None:
@@ -354,7 +391,7 @@ async def test_skipped_intent_writes_no_outbox_and_is_cancelled(
         intent_id="intent-other",
     )
     async with db.session() as session:
-        await strategy_core.persist_intents(session, [other])
+        await persist_intents(session, [other])
     pending = _intent(instance_id=instance_id, account_id=account_id)
 
     runtime = await _run_publish(
@@ -403,7 +440,7 @@ async def test_ownership_conflict_writes_no_outbox_and_cancels_intent(
     db, account_id, instance_id, audited = seeded_db
     intent = _intent(instance_id=instance_id, account_id=account_id)
     async with db.session() as session:
-        await strategy_core.persist_intents(session, [intent])
+        await persist_intents(session, [intent])
         session.add(
             StrategyPositionOwnership(
                 instance_id="si-other",
@@ -425,12 +462,12 @@ async def test_ownership_conflict_writes_no_outbox_and_cancels_intent(
 
     assert await _outbox_rows(db) == []
     assert runtime.cancelled == [
-        (intent.intent_key, strategy_core.OWNERSHIP_CONFLICT_REASON)
+        (intent.intent_key, OWNERSHIP_CONFLICT_REASON)
     ]
     rows = await _intent_rows(db)
     assert len(rows) == 1
     assert rows[0].status == "CANCELLED"
-    assert rows[0].cancel_reason == strategy_core.OWNERSHIP_CONFLICT_REASON
+    assert rows[0].cancel_reason == OWNERSHIP_CONFLICT_REASON
     assert any(
         action == "strategy.ownership_conflict_skipped" for action, _a, _d in audited
     )
@@ -558,7 +595,7 @@ async def test_outbox_enqueue_failure_rolls_back_everything(
     async def fail(**_kwargs: Any) -> None:
         raise RuntimeError("outbox insert failed")
 
-    monkeypatch.setattr(strategy_core, "enqueue_order_outbox", fail)
+    monkeypatch.setattr(strategy_live_flush, "enqueue_order_outbox", fail)
     intent = _intent(instance_id=instance_id, account_id=account_id)
     runtime = _DbRuntime(instance_id, [intent])
     supervisor = strategy_core.StrategySupervisor()
@@ -615,7 +652,7 @@ async def test_ownership_precheck_db_error_writes_transaction_evidence(
     async def boom(*_args: object, **_kwargs: object) -> set[str]:
         raise RuntimeError("precheck db down")
 
-    monkeypatch.setattr(strategy_core, "reserve_open_ownership", boom)
+    monkeypatch.setattr(strategy_live_flush, "reserve_open_ownership", boom)
     intent = _intent(instance_id=instance_id, account_id=account_id)
 
     runtime = await _run_publish(
@@ -624,12 +661,12 @@ async def test_ownership_precheck_db_error_writes_transaction_evidence(
 
     assert await _outbox_rows(db) == []
     assert runtime.cancelled == [
-        (intent.intent_key, strategy_core.OWNERSHIP_CONFLICT_REASON)
+        (intent.intent_key, OWNERSHIP_CONFLICT_REASON)
     ]
     rows = await _intent_rows(db)
     assert len(rows) == 1
     assert rows[0].status == "CANCELLED"
-    assert rows[0].cancel_reason == strategy_core.OWNERSHIP_CONFLICT_REASON
+    assert rows[0].cancel_reason == OWNERSHIP_CONFLICT_REASON
     async with db.session() as session:
         audits = list(
             (

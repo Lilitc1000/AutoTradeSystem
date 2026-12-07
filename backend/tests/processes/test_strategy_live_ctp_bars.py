@@ -16,7 +16,10 @@ import pytest
 from futures_trading.common.types import Price, Quantity
 from futures_trading.processes import strategy_core
 from futures_trading.sandbox_protocol import bar_to_payload
-from futures_trading.trading.application import strategy_live_bar_source
+from futures_trading.trading.application import (
+    strategy_live_bar_source,
+    strategy_live_flush,
+)
 from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.application.strategy_ir_runtime import IrOwnership
 from futures_trading.trading.application.strategy_live_bar_source import (
@@ -235,7 +238,8 @@ def _prepare(
     monkeypatch.setattr(strategy_core, "log_message", fake_log)
     monkeypatch.setattr(strategy_core, "heartbeat", fake_heartbeat)
     monkeypatch.setattr(strategy_core, "database", _FakeDatabase())
-    monkeypatch.setattr(strategy_core, "reserve_open_ownership", fake_reserve)
+    monkeypatch.setattr(strategy_live_flush, "database", _FakeDatabase())
+    monkeypatch.setattr(strategy_live_flush, "reserve_open_ownership", fake_reserve)
     monkeypatch.setattr(strategy_core, "live_execution_price", fake_price)
     return supervisor, flushes, orders
 

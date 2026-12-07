@@ -20,7 +20,10 @@ from futures_trading.processes import strategy_core
 from futures_trading.sandbox import SandboxError, SandboxUnavailable
 from futures_trading.sandbox_protocol import bar_to_payload
 from futures_trading.strategy_sdk import SdkPrivateAccessError
-from futures_trading.trading.application import strategy_live_runtime
+from futures_trading.trading.application import (
+    strategy_live_flush,
+    strategy_live_runtime,
+)
 from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.application.strategy_live_gate import LiveGateResult
 from futures_trading.trading.application.strategy_live_outbox_plan import (
@@ -409,7 +412,8 @@ def _allow_ownership(monkeypatch: pytest.MonkeyPatch) -> None:
         return set()
 
     monkeypatch.setattr(strategy_core, "database", _FakeDatabase())
-    monkeypatch.setattr(strategy_core, "reserve_open_ownership", fake_reserve)
+    monkeypatch.setattr(strategy_live_flush, "database", _FakeDatabase())
+    monkeypatch.setattr(strategy_live_flush, "reserve_open_ownership", fake_reserve)
 
 
 class _OrderBus:
@@ -597,7 +601,7 @@ async def test_skipped_intent_is_cancelled_without_order_or_attach(
     ) -> None:
         audited.append((action, actor, detail))
 
-    monkeypatch.setattr(strategy_core, "record_audit", fake_audit)
+    monkeypatch.setattr(strategy_live_flush, "record_audit", fake_audit)
     runtime = _FakeRuntime()
     supervisor = strategy_core.StrategySupervisor()
     monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
@@ -1325,21 +1329,23 @@ async def test_flush_is_serialized_per_instance(
     async def fake_heartbeat(_instance_id: str) -> None:
         return None
 
-    monkeypatch.setattr(strategy_core, "database", _Db())
-    monkeypatch.setattr(strategy_core, "persist_events", slow_persist)
-    monkeypatch.setattr(strategy_core, "persist_intents", slow_persist)
-    monkeypatch.setattr(strategy_core, "persist_symbol_states", slow_persist)
-    monkeypatch.setattr(strategy_core, "persist_ownership", slow_persist)
-    monkeypatch.setattr(strategy_core, "persist_runtime_progress", slow_persist)
+    monkeypatch.setattr(strategy_live_flush, "database", _Db())
+    monkeypatch.setattr(strategy_live_flush, "persist_events", slow_persist)
+    monkeypatch.setattr(strategy_live_flush, "persist_intents", slow_persist)
+    monkeypatch.setattr(strategy_live_flush, "persist_symbol_states", slow_persist)
+    monkeypatch.setattr(strategy_live_flush, "persist_ownership", slow_persist)
+    monkeypatch.setattr(
+        strategy_live_flush, "persist_runtime_progress", slow_persist
+    )
 
     async def no_cancel(*_args: object, **_kwargs: object) -> int:
         return 0
 
     # O4-D：flush 内会收敛已终态 intent 的 outbox；本用例只需验证锁串行。
     monkeypatch.setattr(
-        strategy_core, "cancel_outbox_for_terminal_intents", no_cancel
+        strategy_live_flush, "cancel_outbox_for_terminal_intents", no_cancel
     )
-    monkeypatch.setattr(strategy_core, "heartbeat", fake_heartbeat)
+    monkeypatch.setattr(strategy_live_flush, "heartbeat", fake_heartbeat)
     supervisor = strategy_core.StrategySupervisor()
     await asyncio.gather(
         supervisor._flush_live(_Runtime(), _live()),  # type: ignore[arg-type]
