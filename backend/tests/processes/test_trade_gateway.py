@@ -1279,21 +1279,6 @@ async def test_local_snapshot_returns_order_triplet_fields(
     assert orders[0]["session_id"] == 10
 
 
-def test_reconcile_trade_date_prefers_account_trading_day() -> None:
-    """331 事故：成交快照残留 11-10 成交时，口径必须取资金快照 TradingDay。"""
-    snapshot = {"trading_day": "20261111"}
-    rows = [{"InstrumentID": "sc2612", "TradeDate": "20261110"}]
-    assert tg_module._reconcile_trade_date(snapshot, rows) == "20261111"
-
-
-def test_reconcile_trade_date_falls_back_to_snapshot_trade_date() -> None:
-    """资金快照缺 TradingDay（旧 worker）时回退成交快照，不能凭空缩小范围。"""
-    assert (
-        tg_module._reconcile_trade_date({}, [{"TradeDate": "20261110"}]) == "20261110"
-    )
-    assert tg_module._reconcile_trade_date({}, []) is None
-
-
 class _RestoreGateway:
     def __init__(self) -> None:
         self.restored: list[dict[str, Any]] = []

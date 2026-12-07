@@ -8,12 +8,19 @@ from futures_trading.trading.application.reconciliation import (
     BrokerOrder,
     BrokerPosition,
     BrokerTrade,
+    ReconciliationReport,
     broker_order,
     broker_position,
+    broker_scope_totals,
     broker_trade,
     compare_orders,
     compare_trades,
+    position_direction,
     reconcile,
+    reconcile_failure_signature,
+    reconcile_log_day,
+    reconcile_trade_date,
+    reconcile_warning_signature,
 )
 from tests.support.replay import BrokerEventReplay, BrokerOrderEvent, BrokerPositionEvent, BrokerTradeEvent
 
@@ -279,6 +286,21 @@ def test_broker_position_direction_uses_posi_direction() -> None:
 
 
 # ---- P0-3：对账成交按柜台交易日（7x24 虚拟交易日） ----
+
+
+def test_reconcile_trade_date_prefers_account_trading_day() -> None:
+    """331 事故：成交快照残留 11-10 成交时，口径必须取资金快照 TradingDay。"""
+    snapshot = {"trading_day": "20261111"}
+    rows = [{"InstrumentID": "sc2612", "TradeDate": "20261110"}]
+    assert reconcile_trade_date(snapshot, rows) == "20261111"
+
+
+def test_reconcile_trade_date_falls_back_to_snapshot_trade_date() -> None:
+    """资金快照缺 TradingDay（旧 worker）时回退成交快照，不能凭空缩小范围。"""
+    assert (
+        reconcile_trade_date({}, [{"TradeDate": "20261110"}]) == "20261110"
+    )
+    assert reconcile_trade_date({}, []) is None
 
 
 def _local_trade(
@@ -638,3 +660,46 @@ def test_broker_event_replay_surfaces_late_fill_after_reconnect() -> None:
     assert after_reconnect.position_diffs == ()
     assert after_reconnect.order_diffs == ()
     assert any("成交数量不一致" in diff for diff in after_reconnect.trade_diffs)
+
+
+# ---- G-01-E2-1：对账纯函数下沉后的 application 覆盖 ----
+
+
+def test_position_direction_defaults_long_and_maps_short() -> None:
+    assert position_direction({}) == "LONG"
+    assert position_direction({"PosiDirection": "2"}) == "LONG"
+    assert position_direction({"PosiDirection": "3"}) == "SHORT"
+    assert position_direction({"Direction": "SELL"}) == "SHORT"
+
+
+def test_broker_scope_totals_sums_by_contract_and_direction() -> None:
+    """同合约同方向多行累加；空合约跳过；方向为 0 也保留（含 0）。"""
+    totals = broker_scope_totals(
+        [
+            {"InstrumentID": "rb2701", "PosiDirection": "2", "Position": "2"},
+            {"InstrumentID": "RB2701", "PosiDirection": "2", "Position": "1"},
+            {"InstrumentID": "rb2701", "PosiDirection": "3", "Position": "0"},
+            {"InstrumentID": "", "PosiDirection": "2", "Position": "9"},
+        ]
+    )
+    assert totals == {
+        ("rb2701", "LONG"): Decimal("3"),
+        ("rb2701", "SHORT"): Decimal("0"),
+    }
+
+
+def test_reconcile_log_day_prefers_trading_day_else_beijing_date() -> None:
+    assert reconcile_log_day(" 20261111 ") == "20261111"
+    assert len(reconcile_log_day(None)) == 8
+
+
+def test_reconcile_signatures_only_track_diffs_and_warnings() -> None:
+    report = ReconciliationReport(
+        checked_at=datetime(2026, 1, 1, tzinfo=UTC),
+        position_diffs=("b", "a"),
+        order_diffs=("d",),
+        trade_diffs=(),
+        position_warnings=("w2", "w1"),
+    )
+    assert reconcile_failure_signature(report) == "position=a|b order=d trade="
+    assert reconcile_warning_signature(report) == "w1|w2"

@@ -38,7 +38,6 @@ from sqlalchemy.exc import NoSuchTableError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..common.beijing_time import CST, now_cst, to_cst
-from ..common.contract_key import contract_key
 from ..common.errors import ValidationError
 from ..common.instrument_registry import get_instrument, known_symbols
 from ..common.settings import settings
@@ -121,13 +120,20 @@ from ..trading.application.reconcile_status import (
     build_reconcile_payload,
     classify_reconcile_error,
     classify_reconcile_outcome,
+    coerce_failure_class,
+    report_checked_at,
 )
 from ..trading.application.reconciliation import (
-    ReconciliationReport,
     broker_order,
     broker_position,
+    broker_scope_totals,
     broker_trade,
+    position_direction,
     reconcile,
+    reconcile_failure_signature,
+    reconcile_log_day,
+    reconcile_trade_date,
+    reconcile_warning_signature,
 )
 from ..trading.application.settlement import (
     SettlementPosition,
@@ -2303,41 +2309,6 @@ async def _consume_cancels(
         )
 
 
-def _first_broker_trade_date(rows: list[dict[str, Any]]) -> str | None:
-    """柜台成交快照的首个非空 TradeDate（P0-3 回退路径）。
-
-    7x24 SimNow 返回的 TradeDate 可能是虚拟交易日（如 20261102），与本地
-    自然日不同；对账必须以柜台交易日为准，不能再用 ``datetime.now()``
-    的自然日过滤本地成交（否则本地当日成交恒为 0，trade_diffs 永久非空）。
-
-    注意：单个成交的 TradeDate 不代表“柜台当前交易日”。331 事件（2026-11-11）
-    中 09:20 的成交快照仍返回 11-10 夜盘成交（TradeDate=20261110），若据此
-    过滤会连 11-10 日盘成交一起纳入，而柜台不返回它们 → 对账永久失败。
-    因此仅在 ``_reconcile_trade_date`` 拿不到资金快照 TradingDay 时回退。
-    """
-    for row in rows:
-        text = str(row.get("TradeDate") or "").strip()
-        if text:
-            return text
-    return None
-
-
-def _reconcile_trade_date(
-    snapshot: dict[str, Any], broker_trade_rows: list[dict[str, Any]]
-) -> str | None:
-    """成交对账的柜台交易日口径：资金快照 TradingDay 优先（P0-3 修正）。
-
-    柜台资金快照的 ``TradingDay`` 才是“当前交易日”；成交快照的
-    ``TradeDate`` 是单笔成交所属日，可能停留在上一交易日（SimNow）。
-    拿不到 TradingDay 时保持旧回退（成交快照首个 TradeDate），
-    绝不因缺字段而缩小对账范围（fail-closed）。
-    """
-    trading_day = str(snapshot.get("trading_day") or "").strip()
-    if trading_day:
-        return trading_day
-    return _first_broker_trade_date(broker_trade_rows)
-
-
 async def _local_snapshot(
     account_id: int | None = None,
     *,
@@ -2430,31 +2401,6 @@ async def _local_snapshot(
     return positions, orders, today_trades, 0
 
 
-def _position_direction(payload: dict[str, Any]) -> str:
-    """CTP 持仓方向：2=多、3=空；兼容测试/旧快照的 LONG/SHORT。"""
-    raw = str(payload.get("PosiDirection") or payload.get("Direction") or "2").upper()
-    return "SHORT" if raw in {"3", "SHORT", "SELL", "S"} else "LONG"
-
-
-def _broker_scope_totals(
-    rows: Iterable[Mapping[str, Any]],
-) -> dict[tuple[str, str], Decimal]:
-    """成功柜台持仓快照 → ``(contract_key, direction) → 累计持仓``（含 0）。
-
-    同一 (contract, direction) 的多行（今/昨仓或分笔持仓）按 ``Position``
-    累加；查询失败不走此函数（调用方只在拿到成功快照后调用），绝不把不可用
-    当成 flat。金额口径只用于 B-020 缩量，不替代订单级保护量计算。
-    """
-    totals: dict[tuple[str, str], Decimal] = {}
-    for raw in rows:
-        position = broker_position(dict(raw))
-        if not position.contract:
-            continue
-        key = (contract_key(position.contract), position.direction)
-        totals[key] = totals.get(key, ZERO) + position.quantity
-    return totals
-
-
 async def _instance_position(
     instance_id: str, contract: str, direction: str
 ) -> tuple[Decimal, Decimal, Decimal]:
@@ -2490,27 +2436,6 @@ async def _instance_position(
     today = sum((Decimal(str(p.today_quantity)) for p in positions), Decimal("0"))
     yesterday = sum((Decimal(str(p.yesterday_quantity)) for p in positions), Decimal("0"))
     return total, today, yesterday
-
-
-def _coerce_failure_class(value: ReconcileFailureClass | str) -> ReconcileFailureClass:
-    """字符串/枚举 → 稳定分类；未知字符串不猜测、归 UNKNOWN。"""
-    try:
-        return ReconcileFailureClass(str(value))
-    except ValueError:
-        return ReconcileFailureClass.UNKNOWN
-
-
-def _report_checked_at(value: object, fallback: datetime) -> datetime:
-    """解析 report 的 checked_at（ISO）；缺失/非法回退当前时间。"""
-    if isinstance(value, datetime):
-        return value
-    if isinstance(value, str) and value:
-        try:
-            parsed = datetime.fromisoformat(value)
-        except ValueError:
-            return fallback
-        return parsed
-    return fallback
 
 
 async def _store_reconcile_payload(
@@ -2631,7 +2556,7 @@ async def _write_reconcile_status(
             checked_at=checked_at,
             error=error or "unknown",
             error_class=(
-                _coerce_failure_class(error_class)
+                coerce_failure_class(error_class)
                 if error_class is not None
                 else classify_reconcile_error(error)
             ),
@@ -2645,14 +2570,14 @@ async def _write_reconcile_status(
         )
     else:
         raw = report.to_dict()  # type: ignore[attr-defined]
-        checked_at = _report_checked_at(raw.get("checked_at"), now)
+        checked_at = report_checked_at(raw.get("checked_at"), now)
         ok = bool(raw.get("ok"))
         payload = build_reconcile_payload(
             ok=ok,
             checked_at=checked_at,
             error=None,
             error_class=(
-                _coerce_failure_class(error_class)
+                coerce_failure_class(error_class)
                 if error_class is not None
                 else classify_reconcile_outcome(ok=ok, backfill_stats=backfill_stats)
             ),
@@ -2878,34 +2803,6 @@ class GatewaySession:
     reconcile_fail_signature: str | None = None
     reconcile_warn_signature: str | None = None
     legacy_skip_logged: bool = False
-
-
-def _reconcile_log_day(trading_day: str | None) -> str:
-    """周期对账日志的交易日键：柜台资金快照 TradingDay 优先，缺失回退北京自然日。
-
-    不复用 ``_reconcile_trade_date``：它缺失 TradingDay 时会回退到单笔成交的
-    TradeDate（可能是上一交易日），不适合作为日志跨日重置的键。
-    """
-    text = str(trading_day or "").strip()
-    if text:
-        return text
-    return now_cst().strftime("%Y%m%d")
-
-
-def _reconcile_failure_signature(report: ReconciliationReport) -> str:
-    """失败日志的稳定签名：只由差异内容构成，不含时间戳/检查时刻。"""
-    return " ".join(
-        [
-            "position=" + "|".join(sorted(report.position_diffs)),
-            "order=" + "|".join(sorted(report.order_diffs)),
-            "trade=" + "|".join(sorted(report.trade_diffs)),
-        ]
-    )
-
-
-def _reconcile_warning_signature(report: ReconciliationReport) -> str:
-    """今昨仓诊断日志的稳定签名：诊断内容不变则不重复输出。"""
-    return "|".join(sorted(report.position_warnings))
 
 
 def _reset_reconcile_log_state(session: GatewaySession, day: str) -> None:
@@ -3232,7 +3129,7 @@ class TradeGateway(ProcessBase):
             snapshot = await gateway.reconciliation_snapshot()  # type: ignore[attr-defined]
             # P0-3：对账口径 = 柜台资金快照 TradingDay；成交 TradeDate 仅作回退。
             broker_trade_rows = list(snapshot["trades"])
-            trade_date = _reconcile_trade_date(snapshot, broker_trade_rows)
+            trade_date = reconcile_trade_date(snapshot, broker_trade_rows)
             if trade_date is None and broker_trade_rows:
                 self.logger.warning("柜台成交快照缺少 TradeDate，回退本地自然日过滤")
             (
@@ -4757,7 +4654,7 @@ class TradeGateway(ProcessBase):
             # P0-3：柜台资金快照 TradingDay 才是成交对账口径；成交 TradeDate
             # 只是单笔所属日（SimNow 快照可能保留上一交易日成交）。
             broker_trade_rows = list(snapshot["trades"])
-            trade_date = _reconcile_trade_date(snapshot, broker_trade_rows)
+            trade_date = reconcile_trade_date(snapshot, broker_trade_rows)
             if trade_date is None and broker_trade_rows:
                 self.logger.warning(
                     "账号 %s 柜台成交快照缺少 TradeDate，回退本地自然日过滤",
@@ -4827,7 +4724,7 @@ class TradeGateway(ProcessBase):
             # - 今昨仓诊断：每交易日或诊断内容变化时输出一次；
             # - legacy 跳过：每账号每交易日最多提示一次。
             _reset_reconcile_log_state(
-                session, _reconcile_log_day(str(snapshot.get("trading_day") or ""))
+                session, reconcile_log_day(str(snapshot.get("trading_day") or ""))
             )
             if legacy_skipped and not session.legacy_skip_logged:
                 session.legacy_skip_logged = True
@@ -4837,7 +4734,7 @@ class TradeGateway(ProcessBase):
                     session.account_id,
                     legacy_skipped,
                 )
-            warning_signature = _reconcile_warning_signature(report)
+            warning_signature = reconcile_warning_signature(report)
             if report.position_warnings:
                 # B8：今昨仓不一致仅诊断，不阻断；柜台快照是今昨仓权威。
                 if warning_signature != session.reconcile_warn_signature:
@@ -4869,7 +4766,7 @@ class TradeGateway(ProcessBase):
                     session.reconcile_log_ok = True
                     session.reconcile_fail_signature = None
             else:
-                signature = _reconcile_failure_signature(report)
+                signature = reconcile_failure_signature(report)
                 if (
                     session.reconcile_log_ok is not False
                     or signature != session.reconcile_fail_signature
@@ -4893,7 +4790,7 @@ class TradeGateway(ProcessBase):
             )
             # 异常同样按状态变化节流：同一异常签名不每 60s 重复刷堆栈。
             # 异常时可能拿不到 TradingDay，按北京自然日作为日志跨日键。
-            _reset_reconcile_log_state(session, _reconcile_log_day(None))
+            _reset_reconcile_log_state(session, reconcile_log_day(None))
             signature = f"{type(exc).__name__}: {exc}"
             if (
                 session.reconcile_log_ok is not False
@@ -5572,7 +5469,7 @@ class TradeGateway(ProcessBase):
         """
         snapshot_at = datetime.now(UTC)
         snapshot_rows = list(rows)
-        scope_totals = _broker_scope_totals(snapshot_rows)
+        scope_totals = broker_scope_totals(snapshot_rows)
         active_scopes = {
             key for key, total in scope_totals.items() if total > ZERO
         }
@@ -5774,7 +5671,7 @@ class TradeGateway(ProcessBase):
                 item
                 for item in positions
                 if str(item.get("InstrumentID", "")) == row.contract
-                and _position_direction(item) == wanted
+                and position_direction(item) == wanted
             ]
             total = sum((Decimal(str(item.get("Position", "0") or 0)) for item in relevant), Decimal("0"))
             today = sum(

@@ -19,12 +19,14 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from ...common.beijing_time import CST
+from ...common.beijing_time import CST, now_cst
+from ...common.contract_key import contract_key
 from ...common.types import ZERO
 from .order_projection import RESERVATION_REASON
 from .projections import trading_day_start
@@ -118,6 +120,66 @@ class ReconciliationReport:
             "trade_diffs": list(self.trade_diffs),
             "warnings": list(self.position_warnings),
         }
+
+
+def first_broker_trade_date(rows: list[dict[str, Any]]) -> str | None:
+    """柜台成交快照的首个非空 TradeDate（P0-3 回退路径）。
+
+    7x24 SimNow 返回的 TradeDate 可能是虚拟交易日（如 20261102），与本地
+    自然日不同；对账必须以柜台交易日为准，不能再用 ``datetime.now()``
+    的自然日过滤本地成交（否则本地当日成交恒为 0，trade_diffs 永久非空）。
+
+    注意：单个成交的 TradeDate 不代表“柜台当前交易日”。331 事件（2026-11-11）
+    中 09:20 的成交快照仍返回 11-10 夜盘成交（TradeDate=20261110），若据此
+    过滤会连 11-10 日盘成交一起纳入，而柜台不返回它们 → 对账永久失败。
+    因此仅在 ``reconcile_trade_date`` 拿不到资金快照 TradingDay 时回退。
+    """
+    for row in rows:
+        text = str(row.get("TradeDate") or "").strip()
+        if text:
+            return text
+    return None
+
+
+def reconcile_trade_date(
+    snapshot: dict[str, Any], broker_trade_rows: list[dict[str, Any]]
+) -> str | None:
+    """成交对账的柜台交易日口径：资金快照 TradingDay 优先（P0-3 修正）。
+
+    柜台资金快照的 ``TradingDay`` 才是“当前交易日”；成交快照的
+    ``TradeDate`` 是单笔成交所属日，可能停留在上一交易日（SimNow）。
+    拿不到 TradingDay 时保持旧回退（成交快照首个 TradeDate），
+    绝不因缺字段而缩小对账范围（fail-closed）。
+    """
+    trading_day = str(snapshot.get("trading_day") or "").strip()
+    if trading_day:
+        return trading_day
+    return first_broker_trade_date(broker_trade_rows)
+
+
+def position_direction(payload: dict[str, Any]) -> str:
+    """CTP 持仓方向：2=多、3=空；兼容测试/旧快照的 LONG/SHORT。"""
+    raw = str(payload.get("PosiDirection") or payload.get("Direction") or "2").upper()
+    return "SHORT" if raw in {"3", "SHORT", "SELL", "S"} else "LONG"
+
+
+def broker_scope_totals(
+    rows: Iterable[Mapping[str, Any]],
+) -> dict[tuple[str, str], Decimal]:
+    """成功柜台持仓快照 → ``(contract_key, direction) → 累计持仓``（含 0）。
+
+    同一 (contract, direction) 的多行（今/昨仓或分笔持仓）按 ``Position``
+    累加；查询失败不走此函数（调用方只在拿到成功快照后调用），绝不把不可用
+    当成 flat。金额口径只用于 B-020 缩量，不替代订单级保护量计算。
+    """
+    totals: dict[tuple[str, str], Decimal] = {}
+    for raw in rows:
+        position = broker_position(dict(raw))
+        if not position.contract:
+            continue
+        key = (contract_key(position.contract), position.direction)
+        totals[key] = totals.get(key, ZERO) + position.quantity
+    return totals
 
 
 def broker_position(payload: dict[str, Any]) -> BrokerPosition:
@@ -429,6 +491,34 @@ def reconcile(
     )
 
 
+def reconcile_log_day(trading_day: str | None) -> str:
+    """周期对账日志的交易日键：柜台资金快照 TradingDay 优先，缺失回退北京自然日。
+
+    不复用 ``reconcile_trade_date``：它缺失 TradingDay 时会回退到单笔成交的
+    TradeDate（可能是上一交易日），不适合作为日志跨日重置的键。
+    """
+    text = str(trading_day or "").strip()
+    if text:
+        return text
+    return now_cst().strftime("%Y%m%d")
+
+
+def reconcile_failure_signature(report: ReconciliationReport) -> str:
+    """失败日志的稳定签名：只由差异内容构成，不含时间戳/检查时刻。"""
+    return " ".join(
+        [
+            "position=" + "|".join(sorted(report.position_diffs)),
+            "order=" + "|".join(sorted(report.order_diffs)),
+            "trade=" + "|".join(sorted(report.trade_diffs)),
+        ]
+    )
+
+
+def reconcile_warning_signature(report: ReconciliationReport) -> str:
+    """今昨仓诊断日志的稳定签名：诊断内容不变则不重复输出。"""
+    return "|".join(sorted(report.position_warnings))
+
+
 __all__ = [
     "LEGACY_DUPLICATE_REASON",
     "BrokerOrder",
@@ -437,10 +527,17 @@ __all__ = [
     "ReconciliationReport",
     "broker_order",
     "broker_position",
+    "broker_scope_totals",
     "broker_trade",
     "compare_orders",
     "compare_position_buckets",
     "compare_positions",
     "compare_trades",
+    "first_broker_trade_date",
+    "position_direction",
     "reconcile",
+    "reconcile_failure_signature",
+    "reconcile_log_day",
+    "reconcile_trade_date",
+    "reconcile_warning_signature",
 ]

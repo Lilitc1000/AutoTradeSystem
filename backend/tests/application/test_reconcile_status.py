@@ -16,6 +16,8 @@ from futures_trading.trading.application.reconcile_status import (
     build_reconcile_payload,
     classify_reconcile_error,
     classify_reconcile_outcome,
+    coerce_failure_class,
+    report_checked_at,
     retry_delay,
 )
 
@@ -242,3 +244,21 @@ def test_build_payload_without_backfill_stats_keeps_none() -> None:
     assert payload["external_trades"] is None
     assert payload["backfill_stats"] is None
     assert payload["retry_count"] == 1
+
+
+def test_coerce_failure_class_known_and_unknown() -> None:
+    """G-01-E2-1：字符串/枚举 → 稳定分类，未知字符串归 UNKNOWN。"""
+    assert coerce_failure_class(ReconcileFailureClass.LOCAL_DB) is ReconcileFailureClass.LOCAL_DB
+    assert coerce_failure_class("BROKER_DIFF") is ReconcileFailureClass.BROKER_DIFF
+    assert coerce_failure_class("not-a-class") is ReconcileFailureClass.UNKNOWN
+
+
+def test_report_checked_at_parses_iso_and_falls_back() -> None:
+    """G-01-E2-1：checked_at 缺失/非法回退调用方传入的 fallback。"""
+    fallback = datetime(2026, 1, 1, tzinfo=UTC)
+    moment = datetime(2026, 12, 7, 9, 30, tzinfo=UTC)
+    assert report_checked_at(moment, fallback) is moment
+    assert report_checked_at(moment.isoformat(), fallback) == moment
+    assert report_checked_at("", fallback) is fallback
+    assert report_checked_at("not-a-date", fallback) is fallback
+    assert report_checked_at(None, fallback) is fallback

@@ -197,6 +197,27 @@ def retry_delay(retry_count: int) -> float:
     return min(RETRY_BACKOFF_MAX_SECONDS, RETRY_BACKOFF_SECONDS * float(2**exponent))
 
 
+def coerce_failure_class(value: ReconcileFailureClass | str) -> ReconcileFailureClass:
+    """字符串/枚举 → 稳定分类；未知字符串不猜测、归 UNKNOWN。"""
+    try:
+        return ReconcileFailureClass(str(value))
+    except ValueError:
+        return ReconcileFailureClass.UNKNOWN
+
+
+def report_checked_at(value: object, fallback: datetime) -> datetime:
+    """解析 report 的 checked_at（ISO）；缺失/非法回退当前时间。"""
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str) and value:
+        try:
+            parsed = datetime.fromisoformat(value)
+        except ValueError:
+            return fallback
+        return parsed
+    return fallback
+
+
 def _as_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=UTC)
@@ -338,5 +359,7 @@ __all__ = [
     "build_reconcile_payload",
     "classify_reconcile_error",
     "classify_reconcile_outcome",
+    "coerce_failure_class",
+    "report_checked_at",
     "retry_delay",
 ]
