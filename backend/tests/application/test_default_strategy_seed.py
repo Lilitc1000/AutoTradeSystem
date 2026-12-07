@@ -10,17 +10,7 @@ from sqlalchemy import func, select
 from futures_trading.trading.application import (
     default_strategies,
     quota_service,
-    strategy_catalog,
-    strategy_instance_batch,
-    strategy_instance_lifecycle,
-    strategy_instance_query,
-    strategy_instance_service,
-    strategy_intent_service,
-    strategy_runtime_observation,
     strategy_service,
-    strategy_state_payload,
-    strategy_state_service,
-    strategy_version_service,
     user_service,
 )
 from futures_trading.trading.infrastructure.persistence.database import Database
@@ -31,6 +21,7 @@ from futures_trading.trading.infrastructure.persistence.models import (
     WebUser,
 )
 from scripts.seed import seed_e2e_user as e2e_seed
+from tests.support.strategy_db import patch_strategy_service_db
 
 pytestmark = pytest.mark.asyncio
 
@@ -41,16 +32,7 @@ TEMPLATE_KEY = default_strategies.DEFAULT_TEMPLATE_KEY
 async def services(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     monkeypatch.setattr(user_service, "database", db)
     monkeypatch.setattr(quota_service, "database", db)
-    monkeypatch.setattr(strategy_catalog, "database", db)
-    monkeypatch.setattr(strategy_instance_batch, "database", db)
-    monkeypatch.setattr(strategy_instance_query, "database", db)
-    monkeypatch.setattr(strategy_instance_lifecycle, "database", db)
-    monkeypatch.setattr(strategy_instance_service, "database", db)
-    monkeypatch.setattr(strategy_runtime_observation, "database", db)
-    monkeypatch.setattr(strategy_state_payload, "database", db)
-    monkeypatch.setattr(strategy_state_service, "database", db)
-    monkeypatch.setattr(strategy_version_service, "database", db)
-    monkeypatch.setattr(strategy_intent_service, "database", db)
+    patch_strategy_service_db(monkeypatch, db)
     return db
 
 

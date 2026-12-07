@@ -9,19 +9,11 @@ from __future__ import annotations
 import pytest
 
 from futures_trading.trading.application import (
-    strategy_catalog,
-    strategy_instance_batch,
-    strategy_instance_lifecycle,
-    strategy_instance_query,
-    strategy_instance_service,
-    strategy_runtime_observation,
     strategy_service,
-    strategy_state_payload,
-    strategy_state_service,
-    strategy_version_service,
 )
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
+from tests.support.strategy_db import patch_strategy_service_db
 
 pytestmark = pytest.mark.asyncio
 
@@ -30,15 +22,7 @@ STRATEGY_ID = "stg-b8a-legacy"
 
 @pytest.fixture
 async def ir_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
-    monkeypatch.setattr(strategy_catalog, "database", db)
-    monkeypatch.setattr(strategy_instance_batch, "database", db)
-    monkeypatch.setattr(strategy_instance_query, "database", db)
-    monkeypatch.setattr(strategy_instance_lifecycle, "database", db)
-    monkeypatch.setattr(strategy_instance_service, "database", db)
-    monkeypatch.setattr(strategy_runtime_observation, "database", db)
-    monkeypatch.setattr(strategy_state_payload, "database", db)
-    monkeypatch.setattr(strategy_state_service, "database", db)
-    monkeypatch.setattr(strategy_version_service, "database", db)
+    patch_strategy_service_db(monkeypatch, db)
     async with db.session() as session:
         await session.execute(
             models.Strategy.__table__.delete().where(models.Strategy.strategy_id == STRATEGY_ID)

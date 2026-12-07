@@ -29,21 +29,13 @@ from fastapi import HTTPException
 
 from futures_trading.trading.application import settlement_fetch as jobs
 from futures_trading.trading.application import (
-    strategy_catalog,
-    strategy_instance_batch,
-    strategy_instance_lifecycle,
-    strategy_instance_query,
-    strategy_instance_service,
-    strategy_runtime_observation,
     strategy_service,
-    strategy_state_payload,
-    strategy_state_service,
-    strategy_version_service,
 )
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import settlement_observability as observability_module
 from futures_trading.trading.router import trading_shared
+from tests.support.strategy_db import patch_strategy_service_db
 
 pytestmark = pytest.mark.asyncio
 
@@ -64,15 +56,7 @@ def _user() -> SimpleNamespace:
 def _wire(monkeypatch: pytest.MonkeyPatch, db: Database) -> None:
     monkeypatch.setattr(trading_shared, "database", db)
     monkeypatch.setattr(jobs, "database", db)
-    monkeypatch.setattr(strategy_catalog, "database", db)
-    monkeypatch.setattr(strategy_instance_batch, "database", db)
-    monkeypatch.setattr(strategy_instance_query, "database", db)
-    monkeypatch.setattr(strategy_instance_lifecycle, "database", db)
-    monkeypatch.setattr(strategy_instance_service, "database", db)
-    monkeypatch.setattr(strategy_runtime_observation, "database", db)
-    monkeypatch.setattr(strategy_state_payload, "database", db)
-    monkeypatch.setattr(strategy_state_service, "database", db)
-    monkeypatch.setattr(strategy_version_service, "database", db)
+    patch_strategy_service_db(monkeypatch, db)
 def _load_cli() -> Any:
     spec = importlib.util.spec_from_file_location("settlement_fetch_cli", _CLI_PATH)
     assert spec is not None and spec.loader is not None

@@ -28,18 +28,8 @@ from futures_trading.trading.application import (
     account_service as account_service_module,
 )
 from futures_trading.trading.application import (
-    quota_service,
-    strategy_catalog,
-    strategy_instance_batch,
-    strategy_instance_lifecycle,
-    strategy_instance_query,
-    strategy_instance_service,
     strategy_intent_service,
-    strategy_runtime_observation,
     strategy_service,
-    strategy_state_payload,
-    strategy_state_service,
-    strategy_version_service,
 )
 from futures_trading.trading.application.account_runtime import AccountRuntimeSnapshot
 from futures_trading.trading.application.account_service import (
@@ -62,6 +52,7 @@ from futures_trading.trading.infrastructure.persistence.models import (
     WebUser,
 )
 from tests.support.replay import BrokerPositionEvent, broker_position_payload
+from tests.support.strategy_db import patch_strategy_service_db
 
 pytestmark = pytest.mark.asyncio
 
@@ -76,16 +67,7 @@ SIGNAL_TS = datetime(2026, 1, 5, 14, 45)
 @pytest.fixture
 async def services(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     monkeypatch.setattr(account_service_module, "database", db)
-    monkeypatch.setattr(strategy_catalog, "database", db)
-    monkeypatch.setattr(strategy_instance_batch, "database", db)
-    monkeypatch.setattr(strategy_instance_query, "database", db)
-    monkeypatch.setattr(strategy_instance_lifecycle, "database", db)
-    monkeypatch.setattr(strategy_instance_service, "database", db)
-    monkeypatch.setattr(strategy_runtime_observation, "database", db)
-    monkeypatch.setattr(strategy_state_payload, "database", db)
-    monkeypatch.setattr(strategy_state_service, "database", db)
-    monkeypatch.setattr(strategy_version_service, "database", db)
-    monkeypatch.setattr(quota_service, "database", db)
+    patch_strategy_service_db(monkeypatch, db)
     monkeypatch.setattr(account_runtime_module, "database", db)
     monkeypatch.setattr(strategy_intent_service, "database", db)
 

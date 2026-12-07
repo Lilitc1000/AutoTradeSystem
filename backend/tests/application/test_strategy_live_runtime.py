@@ -2320,5 +2320,3 @@ class TestLiveRollSeriesShift:
             trading_day_of(datetime(2026, 1, 7, 9, 0))
         )
         assert pending == [(event, {"offset": self.GAP})]
-
-

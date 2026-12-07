@@ -10,16 +10,7 @@ import pytest
 
 from futures_trading.common.types import Money
 from futures_trading.trading.application import (
-    strategy_catalog,
-    strategy_instance_batch,
-    strategy_instance_lifecycle,
-    strategy_instance_query,
-    strategy_instance_service,
-    strategy_runtime_observation,
     strategy_service,
-    strategy_state_payload,
-    strategy_state_service,
-    strategy_version_service,
 )
 from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.application.projections import trading_day_start
@@ -34,6 +25,7 @@ from futures_trading.trading.domain.model.order import Offset
 from futures_trading.trading.domain.model.signal import Direction
 from futures_trading.trading.infrastructure.persistence import models
 from tests.support.cost import legacy_cost_model
+from tests.support.strategy_db import patch_strategy_service_db
 
 BUY_CODE = """
 from futures_trading.strategy_sdk import Strategy, Context, Bar
@@ -453,15 +445,7 @@ async def test_load_runtime_payload_filters_positions_by_account(
                     ts=datetime(2026, 11, 2, 10, 0, tzinfo=UTC),
                 )
             )
-    monkeypatch.setattr(strategy_catalog, "database", db)
-    monkeypatch.setattr(strategy_instance_batch, "database", db)
-    monkeypatch.setattr(strategy_instance_query, "database", db)
-    monkeypatch.setattr(strategy_instance_lifecycle, "database", db)
-    monkeypatch.setattr(strategy_instance_service, "database", db)
-    monkeypatch.setattr(strategy_runtime_observation, "database", db)
-    monkeypatch.setattr(strategy_state_payload, "database", db)
-    monkeypatch.setattr(strategy_state_service, "database", db)
-    monkeypatch.setattr(strategy_version_service, "database", db)
+    patch_strategy_service_db(monkeypatch, db)
     payload_a = await strategy_service.load_runtime_payload(
         "si-restore", account_id=101
     )
