@@ -358,6 +358,19 @@ scripts/quality/
   再进入 **G-08 模块边界提取**；**G-09 注释与命名治理**的只读盘点（G-09-A）可提前，
   清理放在 G-08 落点稳定后。G-05/G-06/G-07 已被占用，不复用编号。
 
+### 3.9 G-01-E3/F 落地状态（2026-12-08）
+
+- **E3**：`strategy_service.py` 4,182→118、`strategy_live_runtime.py` 5,991→120、
+  `protective_order_service.py` 2,906→356；三个文件均为 facade，实现按目标域拆入
+  `strategy_*` / `protective_*` 模块，新文件 ≤600。R1a 1,750 / R1b 1,432；
+  reviewer 复审通过（jscpd 219→202、duplicated lines 4,895→4,659）。
+- **F**：F1 API 统一（dup_req 13→0）、F2 格式化、F3 tests/helpers、F4 strategy feature、
+  F5 大页面拆分（StrategyDetail 2,810→610、Backtest 2,344→475）。
+  前端 `vue-tsc` 0、Vitest 1,133、策略 E2E 23、回测 E2E 20、ratchet frontend 0。
+- **工具修正**：`file_size.py` 使用 `git diff -M` 识别 rename，纯 feature 迁移不再误判新增。
+- **遗留**：22 条 `infra → application` 例外转入 G-08；`StrategyDetailView` 610 行仍高于
+  500 质量目标但已大幅下降；`order_amend.py` 656 WARN；G-09-A 只读盘点已产出。
+
 ---
 
 ## 4. 不变量（逐条可检验）

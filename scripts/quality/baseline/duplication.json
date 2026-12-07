@@ -1,6 +1,6 @@
 {
-  "commit": "1d9d646e845689fdc34f71d8397882165b0a703d",
-  "commit_date": "2026-12-07T23:50:15+08:00",
+  "commit": "1c253a52b3ceee109f057d000f291d89d209f19a",
+  "commit_date": "2026-12-08T01:16:28+08:00",
   "config": {
     "backend_config": ".jscpd.json",
     "frontend_config": "frontend/.jscpd.json",
@@ -16,11 +16,11 @@
       "sources": 513
     },
     "frontend": {
-      "clones": 84,
-      "duplicated_lines": 2024,
-      "lines": 110907,
-      "percentage": 1.824952,
-      "sources": 420
+      "clones": 79,
+      "duplicated_lines": 1920,
+      "lines": 113033,
+      "percentage": 1.698619,
+      "sources": 531
     }
   },
   "version": 1
