@@ -17,7 +17,7 @@ from .strategy_catalog import (
     seed_default_strategy,
 )
 from .strategy_contract_prepare import normalize_strategy_mode as normalize_strategy_mode
-from .strategy_contract_prepare import parse_subscriptions
+from .strategy_contract_prepare import parse_subscriptions, plan_subscriptions
 from .strategy_contract_schema import RISK_PARAMS_SCHEMA, StrategyContractError
 from .strategy_instance_batch import (
     list_permission_revoked_owners,
@@ -106,6 +106,7 @@ __all__ = [
     "normalize_strategy_mode",
     "owner_exists",
     "parse_subscriptions",
+    "plan_subscriptions",
     "record_audit",
     "record_risk_event",
     "seed_default_strategy",

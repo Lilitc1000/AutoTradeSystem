@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -192,24 +193,38 @@ def _fail(message: str, code: int = 2) -> None:
     raise SystemExit(code)
 
 
-def _parse_numstat(staged: bool, base: str) -> list[tuple[int, int, str]]:
+_RENAME_RE = re.compile(r"^(?P<prefix>.*)\{(?P<old>.*) => (?P<new>.*)\}(?P<suffix>.*)$")
+
+
+def _rename_target(raw: str) -> str:
+    """返回 rename 后的目标路径；非 rename 原样返回。"""
+    match = _RENAME_RE.match(raw)
+    if match:
+        return f"{match.group('prefix')}{match.group('new')}{match.group('suffix')}"
+    if " => " in raw:
+        return raw.split(" => ", 1)[1]
+    return raw
+
+
+def _parse_numstat(staged: bool, base: str) -> list[tuple[int, int, str, bool]]:
     if staged:
         if not _rev_exists("HEAD"):
             _fail("仓库没有 HEAD，无法校验暂存区")
-        output = _git("diff", "--cached", "--numstat", "--no-renames", "--")
+        output = _git("diff", "--cached", "--numstat", "-M", "--")
     else:
         if not _rev_exists(base):
             _fail(f"基线 base 引用不存在: {base}（fail-closed）")
-        output = _git("diff", "--numstat", "--no-renames", base, "--")
-    changes: list[tuple[int, int, str]] = []
+        output = _git("diff", "--numstat", "-M", base, "--")
+    changes: list[tuple[int, int, str, bool]] = []
     for line in output.splitlines():
         parts = line.split("\t")
         if len(parts) != 3:
             continue
-        added_raw, deleted_raw, path = parts
+        added_raw, deleted_raw, raw_path = parts
         if added_raw == "-" or deleted_raw == "-":
             continue
-        changes.append((int(added_raw), int(deleted_raw), path))
+        path = _rename_target(raw_path)
+        changes.append((int(added_raw), int(deleted_raw), path, path != raw_path))
     return changes
 
 
@@ -220,7 +235,7 @@ def collect_changes(staged: bool, base: str) -> list[Change]:
         _fail(f"base 引用不存在: {base_ref}（fail-closed）")
     base_files = set(_git("ls-tree", "-r", "--name-only", base_ref).splitlines())
     changes: list[Change] = []
-    for added, deleted, path in _parse_numstat(staged, base):
+    for added, deleted, path, renamed in _parse_numstat(staged, base):
         category = categorize(path)
         if category is None:
             continue
@@ -242,7 +257,7 @@ def collect_changes(staged: bool, base: str) -> list[Change]:
                 added=added,
                 deleted=deleted,
                 current=current,
-                is_new=path not in base_files,
+                is_new=path not in base_files and not renamed,
             )
         )
     if not staged:
