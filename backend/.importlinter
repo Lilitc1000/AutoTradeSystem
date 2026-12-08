@@ -39,3 +39,18 @@ allow_indirect_imports = true
 # - E20 随 CTP 适配层改用 kernel 账号凭证端口移除（G-08-C）；
 # - E15–E19 随回测引擎上移 application/strategy/backtest/ 移除（G-08-H）。
 # 新增 infrastructure→application 一律失败，禁止再添加任何例外条目。
+
+# G-08-I：业务域包级层序（kernel/domain 仍由上方 3 条分层契约约束）。
+# import-linter 不能表达“逻辑域”，成包后这里接管包级方向；域内模块环由
+# scripts/quality/module_boundaries.py 的 3 条存量 baseline 继续冻结。
+[importlinter:contract:module-layers]
+name = 业务域目标层序
+type = layers
+layers =
+    futures_trading.trading.application.strategy
+    futures_trading.trading.application.roll
+    futures_trading.trading.application.settlement
+    futures_trading.trading.application.execution
+    futures_trading.trading.application.risk_protection
+    futures_trading.trading.application.market_data
+    futures_trading.trading.application.account
