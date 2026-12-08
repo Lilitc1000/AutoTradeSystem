@@ -375,6 +375,8 @@ scripts/quality/
 
 ### 3.10 G-08-A 落地状态（2026-12-08）
 
+> G-08 已在 2026-12-08 完成 B0–I；本节的 A 阶段统计保留为历史，最终状态见 §3.11。
+
 **范围**：模块边界 ratchet；只改质量脚本/配置/文档，不搬业务文件、不改 import、不建域子包、
 不改 `.importlinter` 的 22 条例外。
 
@@ -464,6 +466,43 @@ python3 scripts/quality/module_boundaries.py baseline --update --reason "<原因
   `rg` 旧 account 路径 0。
 - **遗留**：默认端口实现位于 infrastructure/组合根而非 processes 内联；C 批未跑 R0f（按批次矩阵由
   收口门禁执行）。
+
+### 3.11 G-08 最终落地状态（2026-12-08）
+
+**范围**：G-08-A 边界 ratchet → B0 kernel 下沉 → B settlement → C account → D market_data →
+E roll → F execution → G risk_protection → H strategy → I layers 收口。
+
+**最终结构**：
+
+```text
+common/                          # kernel：DTO/端口/账号凭证/风险端口/订阅契约
+trading/domain/                  # 共享领域核心
+trading/application/
+  account/ market_data/ risk_protection/ execution/
+  settlement/ roll/ strategy/    # 7 个业务域包 + 包根 public API
+trading/infrastructure/          # 适配器；0 条 infra→application 依赖
+trading/router/                  # API 适配
+processes/                       # 组合根/生命周期
+```
+
+**最终统计**：
+
+| 项 | 数量 |
+|---|---:|
+| 业务跨域边 | 0 |
+| 向上边 | 0 |
+| `infra → application` 例外 | 0 |
+| import-linter 契约 | 4 kept / 0 broken |
+| 存量**域内**模块环 | 3（baseline 冻结） |
+| application 模块（不含 `__init__`） | 126 |
+
+**门禁**：`module_boundaries.py check` 与 `import-linter` 均接入 `ratchet.sh backend`；
+新增未映射文件、跨域内部 import、向上依赖、新增环均失败。`AGENTS.md`「业务域路由」和
+`workflow.md` 域路由 preflight 已生效；新代码必须先归类再实现。
+
+**残余**：3 个域内环（roll executor/service、code context/core、IR core 链）不阻塞包级层序，
+后续触碰即消；`common` 与 `domain` 的共享类型依赖保留现状（kernel 允许引用 domain 纯类型），
+完整 layers 暂不把 common/domain 纳入。
 
 ---
 

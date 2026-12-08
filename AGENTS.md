@@ -19,6 +19,43 @@
 | 交易 | CTP / SimNow（`--mode sim`）；openctp-ctp（镜像已降 Python 3.12） |
 | 部署 | docker compose（`.devcontainer/`），三服务 + 8 进程容器，app 容器 SSH **2223** |
 
+## 业务域路由（开发前必做，G-08 后生效）
+
+后端已从 `trading/application` 平铺改为业务域包：
+
+```text
+common/                    # kernel：类型/端口/无业务规则契约
+processes/                 # 组合根/生命周期
+trading/domain/            # 共享领域核心
+trading/application/
+  account/                 # 账号/配额/用户/owner scope
+  market_data/             # 行情订阅/主力合约
+  risk_protection/         # 保护单/OCO/R-10
+  execution/               # 订单/成交/持仓/outbox/对账/手动平仓
+  settlement/              # 结算/日切/权益/成本
+  roll/                    # 换月
+  strategy/                # 策略/IR/CODE/回测/live
+trading/infrastructure/    # 适配器；不得 import application
+trading/router/            # API 适配层
+```
+
+开发前必须完成域路由：
+
+1. **单域改动**：只进对应 `application/<domain>/`；先看包根 public API，再从包内实现改。
+2. **跨域调用**：只允许 `application/<domain>` 包根公开接口，或 `common/` 端口/DTO；禁止 import 对方子模块/私有函数/ORM。
+3. **新域/新公开契约**：先由 architect 写 ADR/设计页，更新 `.module-boundaries.toml`、包根和测试；未登记不得写业务。
+4. **无法判断归属**：停止实现，回 architect，不得“先放 application 根再说”。
+
+机器门禁：
+
+```bash
+python3 scripts/quality/module_boundaries.py check   # 未映射/跨域/向上/新增环
+cd backend && PYTHONPATH=src lint-imports            # 4 条包级/分层契约
+bash scripts/quality/ratchet.sh backend
+```
+
+未映射文件、跨域内部 import、向上依赖、新增模块环一律失败；不得用兼容 shim、旧路径 re-export 或排除目录绕过。新代码按目标域落位，旧路径视为存量例外并逐步清零。
+
 ## 硬性约定（违反 = 返工）
 
 1. 容器 `TZ=Asia/Shanghai`：代码一律 `datetime.now()` 本地时间，**禁止自行 +8 或 tz 转换**
