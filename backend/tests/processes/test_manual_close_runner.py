@@ -31,7 +31,6 @@ from futures_trading.common.market_data_dto import Tick
 from futures_trading.common.order_dto import OrderCommand
 from futures_trading.common.settings import settings
 from futures_trading.common.types import ZERO, Price, Quantity
-from futures_trading.trading.application import protective_order_service as po_service
 from futures_trading.trading.application.execution import manual_close_runner as runner_module
 from futures_trading.trading.application.execution import order_projection as order_projection_module
 from futures_trading.trading.application.execution import reconciliation_service as reconciliation_service_module
@@ -44,6 +43,7 @@ from futures_trading.trading.application.execution.order_projection import (
     command_reservation_record,
     persist_order_record,
 )
+from futures_trading.trading.application.risk_protection import order_service as po_service
 from futures_trading.trading.domain.model.order import Direction, Offset, PriceType
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
@@ -2153,8 +2153,8 @@ async def test_partial_close_then_snapshot_callback_shrinks_protective(
     """人工部分平仓 remaining>0：任务完成不撤保护单，快照回调按剩余持仓缩量。"""
     from futures_trading.processes import trade_gateway as tg_module
     from futures_trading.processes.trade_gateway import TradeGateway
-    from futures_trading.trading.application import (
-        protective_order_service as po_service,
+    from futures_trading.trading.application.risk_protection import (
+        order_service as po_service,
     )
 
     db = runner_db

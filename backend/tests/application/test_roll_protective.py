@@ -1,6 +1,6 @@
 """换月保护单迁移（RC-G2）：价差、OCO 整组、非法价恢复旧单。
 
-真实 PG + fake 下单；保护单创建走 ``protective_order_service`` 的受控入口。
+真实 PG + fake 下单；保护单创建走 ``risk_protection`` 的受控入口。
 """
 
 from __future__ import annotations

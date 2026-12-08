@@ -25,7 +25,7 @@ from ..infrastructure.persistence.models import (
     WebUser,
 )
 from .account import effective_environment, ensure_instance_start, environment_warning
-from .margin_risk import RiskConfigError, freeze_risk_limits, parse_risk_config
+from .risk_protection import RiskConfigError, freeze_risk_limits, parse_risk_config
 from .strategy_contract_schema import StrategyContractError
 from .strategy_dry_run_gate import StrategyDryRunError, ensure_instance_dry_run
 from .strategy_dto import instance_brief, strategy_version_run_mode

@@ -1,8 +1,8 @@
 """保护单模型/常量/校验纯函数（G-01-E3-C1）。
 
 保护单的枚举、快照门槛常量、``ProtectiveError`` 与不依赖数据库的视图、
-tick/触发价校验都收在此模块；查询/写库由 ``protective_query`` 及后续
-``protective_*`` 模块完成。本模块只依赖 common 与 ORM 行类型。
+tick/触发价校验都收在此模块；查询/写库由 ``query`` 及后续 ``create`` /
+``edit`` / ``trigger`` 等模块完成。本模块只依赖 common 与 ORM 行类型。
 """
 
 from __future__ import annotations
@@ -11,9 +11,9 @@ from collections.abc import Mapping
 from decimal import Decimal
 from typing import Any
 
-from ...common.errors import ValidationError
-from ...common.instrument_registry import get_instrument
-from ..infrastructure.persistence.models import ProtectiveOrder
+from ....common.errors import ValidationError
+from ....common.instrument_registry import get_instrument
+from ...infrastructure.persistence.models import ProtectiveOrder
 
 KINDS = ("STOP_LOSS", "TAKE_PROFIT")
 STATUSES = ("ARMED", "TRIGGERED", "EXECUTING", "FILLED", "CANCELLED", "REJECTED")

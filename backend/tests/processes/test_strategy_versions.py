@@ -18,11 +18,11 @@ from sqlalchemy import func, select
 
 from futures_trading.common.errors import ValidationError
 from futures_trading.common.security import hash_password
-from futures_trading.trading.application import margin_risk as mr
 from futures_trading.trading.application import (
     strategy_catalog,
     strategy_service,
 )
+from futures_trading.trading.application.risk_protection import margin_risk as mr
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import strategies

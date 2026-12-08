@@ -68,7 +68,7 @@ from ...infrastructure.persistence.models import (
     StrategyPositionOwnership,
     TradeAccount,
 )
-from ..protective_order_service import cancel_flat_armed_protectives
+from ..risk_protection import cancel_flat_armed_protectives
 from .manual_close_service import (
     ACTIVE_TASK_STATUSES,
     PLAN_PLANNED,
@@ -2216,7 +2216,7 @@ class ManualCloseRunner:
         """撤销与任务同 scope 的 ARMED 保护单（调用方负责提交事务）。
 
         实现与柜台 flat sweep（F-10-P1-C）共用
-        ``protective_order_service.cancel_flat_armed_protectives``，仅通过参数
+        ``risk_protection.cancel_flat_armed_protectives``，仅通过参数
         保留 F-10-P1-A 的既有边界：
 
         - ``target_scopes`` 限定 ``task.contract + task.position_direction``，

@@ -13,8 +13,8 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..infrastructure.persistence.database import database
-from ..infrastructure.persistence.models import Order, Trade
+from ...infrastructure.persistence.database import database
+from ...infrastructure.persistence.models import Order, Trade
 
 
 async def _closed_quantity(session: Any, protective_id: str) -> Decimal:

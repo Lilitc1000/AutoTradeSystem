@@ -31,26 +31,21 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...common.beijing_time import now_cst, to_cst
-from ...common.errors import DomainError, ValidationError
-from ...common.instrument_registry import get_instrument
-from ...common.order_dto import OrderCommand
-from ...common.trading_calendar import (
+from ....common.beijing_time import now_cst, to_cst
+from ....common.errors import DomainError, ValidationError
+from ....common.instrument_registry import get_instrument
+from ....common.order_dto import OrderCommand
+from ....common.risk_ports import CostProfileUnavailable, PositionSnapshot
+from ....common.trading_calendar import (
     TradingCalendarError,
     is_holiday_margin_day,
     trading_day_of,
 )
-from ...common.types import ZERO
-from ..domain.model.order import Offset, PriceType
-from ..domain.service.cost_model import CostModel, SlippageConfig
-from ..infrastructure.persistence.models import (
-    InstrumentCostProfile,
-    Order,
-    StrategyInstance,
-    Trade,
-)
-from .execution import DerivedPosition, project_trades
-from .settlement import CostProfileError, row_to_profile
+from ....common.types import ZERO
+from ...domain.model.order import Offset, PriceType
+from ...domain.service.cost_model import CostModel, SlippageConfig
+from ...infrastructure.persistence.models import Order, StrategyInstance
+from .ports import get_cost_profile_read_port, get_position_read_port
 
 logger = logging.getLogger(__name__)
 
@@ -331,43 +326,19 @@ async def _load_cost_model(
 ) -> CostModel:
     """加载 ``symbols`` 在 ``trade_date`` 的当日 profile（缺任一即 fail-closed）。
 
-    版本解析与回测同源：``effective_from <= trade_date`` 取最新；节假日谓词
-    注入 ``common.trading_calendar``，回测/实盘读同一份规则。
+    版本解析由 settlement 的 ``CostProfileReadPort`` 实现（U-13）：本模块
+    不再 select ``InstrumentCostProfile``、不 import ``cost_profile_service``；
+    仅负责把已校验快照交给 domain ``CostModel``。
     """
     if not symbols:
         raise RiskDataUnavailable("委托品种缺失")
-    rows = list(
-        (
-            await session.execute(
-                select(InstrumentCostProfile)
-                .where(
-                    InstrumentCostProfile.symbol.in_(sorted(symbols)),
-                    InstrumentCostProfile.effective_from <= trade_date,
-                )
-                .order_by(
-                    InstrumentCostProfile.symbol,
-                    InstrumentCostProfile.effective_from,
-                )
-            )
-        ).scalars()
-    )
-    latest: dict[str, InstrumentCostProfile] = {}
-    for row in rows:
-        latest[row.symbol] = row
-    missing = sorted(symbols - latest.keys())
-    if missing:
-        raise RiskDataUnavailable(
-            f"品种 {', '.join(missing)} 缺少 {trade_date} 适用的成本配置"
-            "（COST_PROFILE_NOT_FOUND，已拒绝报单）"
+    try:
+        snapshots = await get_cost_profile_read_port().effective_profiles(
+            session, symbols, trade_date
         )
-    profiles = []
-    for symbol in sorted(latest):
-        try:
-            profiles.append(row_to_profile(latest[symbol]))
-        except CostProfileError as exc:
-            raise RiskDataUnavailable(
-                f"品种 {symbol} 成本配置非法（{exc.code}）：{exc.message}"
-            ) from exc
+    except CostProfileUnavailable as exc:
+        raise RiskDataUnavailable(exc.message) from exc
+    profiles = [snapshot.profile for snapshot in snapshots]
     try:
         # 实盘不扣滑点（设计 §6）：显式 NONE，避免无关的滑点配置差异阻断保证金风控。
         return CostModel(
@@ -561,33 +532,13 @@ async def evaluate_open_margin(
     now = now or datetime.now()
     trade_date = _trade_date(now)
 
-    trade_stmt = (
-        select(Trade, Order)
-        .join(Order, Trade.order_pk == Order.id)
-        .where(Order.instance_id == command.instance_id)
-    )
-    if command.account_id is not None:
-        trade_stmt = trade_stmt.where(Order.account_id == command.account_id)
-    trade_rows = (await session.execute(trade_stmt)).all()
-    projection = project_trades(
-        [
-            {
-                "instance_id": order.instance_id,
-                "contract": order.contract,
-                "symbol": order.symbol,
-                "direction": order.direction,
-                "offset": order.offset,
-                "quantity": str(trade.quantity),
-                "price": str(trade.price),
-                "ts": trade.ts.isoformat(),
-            }
-            for trade, order in trade_rows
-        ]
+    projection_positions = await get_position_read_port().instance_positions(
+        session, command.instance_id, account_id=command.account_id
     )
     # INV-R10-8：先校验持仓数量有限性，再判断零仓；不能用 ``quantity > 0``
     # 直接把 NaN（比较恒 False）与 0 混在一起静默丢弃。
-    positions: list[DerivedPosition] = []
-    for position in projection.positions:
+    positions: list[PositionSnapshot] = []
+    for position in projection_positions:
         if position.instance_id != command.instance_id:
             continue
         quantity = _non_negative_finite(
@@ -816,30 +767,11 @@ async def _estimate_account_margin_with_data(
     ``has_data=False`` 时表示本地投影为空（可能是外部终端仓），调用方不得
     据此判定 100% 偏差告警（P1 噪音）。
     """
-    trade_rows = (
-        await session.execute(
-            select(Trade, Order)
-            .join(Order, Trade.order_pk == Order.id)
-            .where(Order.account_id == account_id)
-        )
-    ).all()
-    projection = project_trades(
-        [
-            {
-                "instance_id": order.instance_id,
-                "contract": order.contract,
-                "symbol": order.symbol,
-                "direction": order.direction,
-                "offset": order.offset,
-                "quantity": str(trade.quantity),
-                "price": str(trade.price),
-                "ts": trade.ts.isoformat(),
-            }
-            for trade, order in trade_rows
-        ]
+    projection_positions = await get_position_read_port().account_positions(
+        session, account_id
     )
     items: list[tuple[str, Decimal, Decimal]] = []
-    for position in projection.positions:
+    for position in projection_positions:
         quantity = _non_negative_finite(
             position.quantity, field=f"持仓 {position.contract} 数量"
         )

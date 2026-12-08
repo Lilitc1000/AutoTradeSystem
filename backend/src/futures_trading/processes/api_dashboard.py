@@ -163,6 +163,9 @@ async def healthz() -> dict[str, object]:
 def main() -> None:
     import uvicorn
 
+    from ..trading.composition.risk_adapters import configure_risk_ports
+
+    configure_risk_ports()
     uvicorn.run(app, host="0.0.0.0", port=8000, log_config=None)
 
 

@@ -9,14 +9,26 @@ from __future__ import annotations
 
 from typing import Any
 
-from futures_trading.trading.application import (
-    protective_closed,
-    protective_create,
-    protective_edit,
-    protective_query,
-    protective_roll,
-    protective_strategy_update,
-    protective_trigger,
+from futures_trading.trading.application.risk_protection import (
+    closed as protective_closed,
+)
+from futures_trading.trading.application.risk_protection import (
+    create as protective_create,
+)
+from futures_trading.trading.application.risk_protection import (
+    edit as protective_edit,
+)
+from futures_trading.trading.application.risk_protection import (
+    query as protective_query,
+)
+from futures_trading.trading.application.risk_protection import (
+    roll as protective_roll,
+)
+from futures_trading.trading.application.risk_protection import (
+    strategy_update as protective_strategy_update,
+)
+from futures_trading.trading.application.risk_protection import (
+    trigger as protective_trigger,
 )
 
 _PROTECTIVE_MODULES = (

@@ -33,14 +33,15 @@ target_layers = [
 ]
 
 # B0 后 kernel 契约位于 common/，checker 只扫描 trading/application。域包根在对应成包批
-# （B–H）加入：B/C/D/E/F 批 settlement/account/market_data/roll/execution 已成包，
-# 包根为跨域唯一公开入口。
+# （B–H）加入：B/C/D/E/F/G 批 settlement/account/market_data/roll/execution/
+# risk_protection 已成包，包根为跨域唯一公开入口。
 [public]
 account = ["trading/application/account"]
 market_data = ["trading/application/market_data"]
 roll = ["trading/application/roll"]
 settlement = ["trading/application/settlement"]
 execution = ["trading/application/execution"]
+risk_protection = ["trading/application/risk_protection"]
 
 # kernel 层保留在 target_layers 尾部用于层序校验，但已无 application 文件。
 [domains.kernel]
@@ -64,19 +65,20 @@ files = [
 
 [domains.risk_protection]
 files = [
-  "trading/application/margin_risk.py",
-  "trading/application/protective_closed.py",
-  "trading/application/protective_create.py",
-  "trading/application/protective_edit.py",
-  "trading/application/protective_flat_sweep.py",
-  "trading/application/protective_models.py",
-  "trading/application/protective_order_service.py",
-  "trading/application/protective_quantity_markers.py",
-  "trading/application/protective_quantity_sync.py",
-  "trading/application/protective_query.py",
-  "trading/application/protective_roll.py",
-  "trading/application/protective_strategy_update.py",
-  "trading/application/protective_trigger.py",
+  "trading/application/risk_protection/margin_risk.py",
+  "trading/application/risk_protection/closed.py",
+  "trading/application/risk_protection/create.py",
+  "trading/application/risk_protection/edit.py",
+  "trading/application/risk_protection/flat_sweep.py",
+  "trading/application/risk_protection/models.py",
+  "trading/application/risk_protection/order_service.py",
+  "trading/application/risk_protection/quantity_markers.py",
+  "trading/application/risk_protection/quantity_sync.py",
+  "trading/application/risk_protection/query.py",
+  "trading/application/risk_protection/roll.py",
+  "trading/application/risk_protection/strategy_update.py",
+  "trading/application/risk_protection/trigger.py",
+  "trading/application/risk_protection/ports.py",
 ]
 
 [domains.settlement]
@@ -88,6 +90,7 @@ files = [
   "trading/application/settlement/day_roll.py",
   "trading/application/settlement/equity_curve.py",
   "trading/application/settlement/cost_profile.py",
+  "trading/application/settlement/cost_profile_read.py",
 ]
 
 [domains.roll]
@@ -115,6 +118,7 @@ files = [
   "trading/application/execution/order_outbox_dispatch.py",
   "trading/application/execution/order_outbox_observability.py",
   "trading/application/execution/order_projection.py",
+  "trading/application/execution/position_read.py",
   "trading/application/execution/outbox_cancel_execution.py",
   "trading/application/execution/outbox_consume_status.py",
   "trading/application/execution/outbox_consumer_support.py",

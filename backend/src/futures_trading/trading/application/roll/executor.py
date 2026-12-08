@@ -68,7 +68,7 @@ from ..execution import (
     ExecutionResult,
     read_broker_positions,
 )
-from ..protective_order_service import (
+from ..risk_protection import (
     cancel_for_roll,
     create_roll_protectives,
     list_roll_protectives,

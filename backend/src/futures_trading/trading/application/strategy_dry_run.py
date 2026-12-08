@@ -4,7 +4,7 @@
 
 - **静态层**：复用 ``load_live_spec`` / ``load_live_spec_from_snapshot``（语法、
   import 白名单、敏感名、入口映射、PLAN/IR 契约）；``params.risk`` 用本地同口径
-  解析（避免 import ``margin_risk`` 把 SQLAlchemy/models 带进 validation 进程，
+  解析（避免 import ``risk_protection.margin_risk`` 把 SQLAlchemy/models 带进 validation 进程，
   单测与 ``parse_risk_config`` 对拍）。不执行用户代码、不启动 worker。
 - **最小启动层**：CODE 复用 ``CodeLiveRuntime.start_code_sandbox`` 启动真实
   bwrap（``SandboxProcess`` + ``live_sandbox_worker``）；bwrap 缺失/无权限
@@ -90,8 +90,8 @@ LAYER_STATIC = "static"
 LAYER_SANDBOX = "sandbox"
 LAYER_SIMULATION = "simulation"
 
-# 样例级风险配置解析（与 ``margin_risk.parse_risk_config`` 同键/默认/边界）。
-# 不 import margin_risk：该模块会拉 SQLAlchemy/models，validation 进程按
+# 样例级风险配置解析（与 ``risk_protection.margin_risk.parse_risk_config`` 同键/默认/边界）。
+# 不 import risk_protection.margin_risk：该模块会拉 SQLAlchemy/models，validation 进程按
 # INV-B2-19 不得 import DB 模块；这里只复刻 ``params.risk`` 的解析口径，并由
 # 单测与 ``parse_risk_config`` 对拍，避免语义漂移。
 DRY_RUN_RISK_KEYS = ("max_symbol_margin_pct", "max_total_margin_pct")
@@ -121,7 +121,7 @@ class _DryRunRiskConfig:
 def _parse_dry_run_risk(
     params: Mapping[str, Any] | None,
 ) -> _DryRunRiskConfig:
-    """解析版本 ``params.risk``；口径与 ``margin_risk.parse_risk_config`` 一致。"""
+    """解析版本 ``params.risk``；口径与 ``risk_protection.margin_risk.parse_risk_config`` 一致。"""
     params = params or {}
     raw = params.get("risk")
     if raw is None:

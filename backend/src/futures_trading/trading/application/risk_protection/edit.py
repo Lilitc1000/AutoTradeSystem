@@ -12,10 +12,10 @@ from typing import Any
 
 from sqlalchemy import select
 
-from ...common.errors import ValidationError
-from ..infrastructure.persistence.database import database
-from ..infrastructure.persistence.models import AuditLog, ProtectiveOrder
-from .protective_models import (
+from ....common.errors import ValidationError
+from ...infrastructure.persistence.database import database
+from ...infrastructure.persistence.models import AuditLog, ProtectiveOrder
+from .models import (
     KINDS,
     ProtectiveError,
     _ensure_not_strategy_managed,
@@ -24,7 +24,7 @@ from .protective_models import (
     _validate,
     _view,
 )
-from .protective_query import _get, _require_position_and_price
+from .query import _get, _require_position_and_price
 
 
 async def cancel_protective_order(

@@ -19,7 +19,7 @@ from futures_trading.processes import trade_gateway as gateway_module
 from futures_trading.processes.trade_gateway import TradeGateway
 from futures_trading.trading.application import roll as roll_module
 from futures_trading.trading.application.execution import ExecutionResult, order_projection
-from futures_trading.trading.application.margin_risk import MarginDenial
+from futures_trading.trading.application.risk_protection import MarginDenial
 from futures_trading.trading.application.roll import executor
 from futures_trading.trading.infrastructure.market_data.quote_reader import (
     QuoteQuality,

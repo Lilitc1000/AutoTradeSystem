@@ -28,6 +28,19 @@ from futures_trading.trading.infrastructure.persistence.database import Database
 START = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _risk_protection_ports() -> None:
+    """装配 risk_protection kernel 端口（G-08-G）。
+
+    risk 域不再 import execution/settlement application 实现；测试进程统一
+    用组合根适配器注入与生产一致的实现。需要替换端口的用例用 monkeypatch
+    覆盖 ``risk_protection.ports`` 模块级全局。
+    """
+    from futures_trading.trading.composition.risk_adapters import configure_risk_ports
+
+    configure_risk_ports()
+
+
 @pytest.fixture(autouse=True)
 def _strategy_dry_run_gate_pass(monkeypatch: pytest.MonkeyPatch) -> None:
     """默认把 dry-run 门禁注入 PASS fake（设计 §10 测试接缝）。

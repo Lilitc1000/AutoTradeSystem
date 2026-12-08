@@ -26,7 +26,7 @@ from ...domain.model.order import Direction, Offset, PriceType
 from ...infrastructure.messaging.bus import MessageBus
 from ...infrastructure.persistence.database import database
 from ...infrastructure.persistence.models import AuditLog, RiskEvent, StrategyLog
-from ..margin_risk import R10_AUDIT_ACTION, MarginDenial
+from ..risk_protection import R10_AUDIT_ACTION, MarginDenial
 
 logger = logging.getLogger(__name__)
 

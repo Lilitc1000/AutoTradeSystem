@@ -14,7 +14,7 @@ import pytest
 from sqlalchemy import event, select, update
 
 from futures_trading.common.security import hash_password
-from futures_trading.trading.application import protective_order_service as service
+from futures_trading.trading.application.risk_protection import order_service as service
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     AuditLog,

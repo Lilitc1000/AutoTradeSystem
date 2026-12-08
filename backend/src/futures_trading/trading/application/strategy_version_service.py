@@ -21,7 +21,7 @@ from ..infrastructure.persistence.models import (
     StrategyVersion,
 )
 from .account import ensure_version_create
-from .margin_risk import parse_risk_config
+from .risk_protection import parse_risk_config
 from .strategy_contract_prepare import (
     PreparedContract,
     normalize_strategy_mode,

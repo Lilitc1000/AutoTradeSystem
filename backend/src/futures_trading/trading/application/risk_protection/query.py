@@ -12,22 +12,20 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, cast
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...common.errors import ValidationError
-from ...common.settings import settings
-from ...common.types import ZERO
-from ..infrastructure.persistence.database import database
-from ..infrastructure.persistence.models import (
+from ....common.errors import ValidationError
+from ....common.settings import settings
+from ....common.types import ZERO
+from ...infrastructure.persistence.database import database
+from ...infrastructure.persistence.models import (
     Order,
     ProtectiveOrder,
     RiskEvent,
-    Trade,
     TradeAccount,
 )
-from .execution import project_account_trades
-from .protective_models import (
+from .models import (
     BROKER_SNAPSHOT_FUTURE_TOLERANCE_SECONDS,
     BROKER_SNAPSHOT_MAX_AGE_SECONDS,
     KINDS,
@@ -44,6 +42,7 @@ from .protective_models import (
     _tick_size,
     _view,
 )
+from .ports import get_position_read_port
 
 
 async def _account(session: Any, account_id: int, owner_id: int, is_admin: bool) -> TradeAccount:
@@ -128,34 +127,15 @@ async def _local_avg_price(
     不得用当前价/主力价代替持仓均价。
 
     账号归属与 ``trading._load_trade_dicts`` 同口径：``coalesce(Trade.account_id,
-    Order.account_id)``（成交行账号缺失/不一致时按订单账号归属）。
+    Order.account_id)``（成交行账号缺失/不一致时按订单账号归属）；投影规则
+    由 execution 的 ``PositionReadPort`` 实现复用，本模块不复制。
     """
-    result = await session.execute(
-        select(Trade, Order)
-        .join(Order, Trade.order_pk == Order.id)
-        .where(func.coalesce(Trade.account_id, Order.account_id) == account_id)
-        .order_by(Trade.ts)
+    positions = await get_position_read_port().account_positions_coalesced(
+        session, account_id
     )
-    trades = [
-        {
-            "instance_id": order.instance_id,
-            "account_id": (
-                trade.account_id if trade.account_id is not None else order.account_id
-            ),
-            "contract": order.contract,
-            "symbol": order.symbol,
-            "direction": order.direction,
-            "offset": order.offset,
-            "quantity": str(trade.quantity),
-            "price": str(trade.price),
-            "ts": trade.ts.isoformat(),
-        }
-        for trade, order in result.all()
-        if _normalize_contract(str(order.contract)) == contract
-    ]
     total_quantity = ZERO
     total_cost = ZERO
-    for position in project_account_trades(trades).positions:
+    for position in positions:
         if (
             _normalize_contract(position.contract) != contract
             or position.direction != direction

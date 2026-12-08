@@ -27,6 +27,11 @@ class ProcessBase(ABC):
     name: str = "process"
 
     def __init__(self) -> None:
+        # G-08-G：进程组合根统一注入 risk_protection kernel 端口；进程内的
+        # 订单消费/保护单触发等路径不自行装配，避免遗漏导致运行期报错。
+        from ..trading.composition.risk_adapters import configure_risk_ports
+
+        configure_risk_ports()
         self.logger = setup_logging(self.name)
         self._stop = asyncio.Event()
         self._redis: redis.Redis | None = None

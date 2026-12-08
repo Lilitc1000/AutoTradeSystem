@@ -13,7 +13,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from ...common.errors import ValidationError
-from ..application.protective_order_service import (
+from ..application.risk_protection import (
     ProtectiveError,
     cancel_protective_order,
     create_protective_order,

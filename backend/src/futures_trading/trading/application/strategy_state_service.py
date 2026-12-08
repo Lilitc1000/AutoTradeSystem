@@ -24,7 +24,7 @@ from ..infrastructure.persistence.models import (
     StrategySymbolState,
     StrategyVersion,
 )
-from .margin_risk import RiskConfigError, freeze_risk_limits, parse_risk_config
+from .risk_protection import RiskConfigError, freeze_risk_limits, parse_risk_config
 from .strategy_dto import fmt_decimal
 from .strategy_instance_query import _ensure_access, _get_instance_row
 from .strategy_state_dto import instance_universe

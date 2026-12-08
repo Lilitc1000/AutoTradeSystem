@@ -482,7 +482,7 @@ class TestProtectiveUpdateRuntime:
         覆盖边界：
         - ``LiveCodeWorker`` 在测试进程内真实执行 ``ctx.update_protective``（非 bwrap）；
           产出 actions 后走生产父进程 ``_apply_worker_result`` → ``_signal_request``
-          → ``_handle_protective_updates`` → 真实 ``protective_order_service``；
+          → ``_handle_protective_updates`` → 真实 ``risk_protection.order_service``；
         - 真实 PG 建 owner/account/instance/version/父单/成交/ARMED 保护单；
         - 唯一 mock 是 ``_broker_position_snapshot``（柜台 CTP 快照外部依赖），
           与现有保护单测试同口径，服务/审计/状态机全部真实执行；
@@ -609,7 +609,7 @@ class TestProtectiveUpdateRuntime:
             account_id = int(account.id)
             protective_pk = int(protective.id)
         # 真实 service 指向测试库；柜台持仓快照是唯一外部依赖替身（无 CTP）。
-        from futures_trading.trading.application import protective_query
+        from futures_trading.trading.application.risk_protection import query as protective_query
         from tests.support.protective import patch_protective_database
         patch_protective_database(monkeypatch, db)
         async def _snapshot(

@@ -17,15 +17,15 @@ from uuid import uuid4
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...common.errors import ValidationError
-from ..infrastructure.persistence.database import database
-from ..infrastructure.persistence.models import (
+from ....common.errors import ValidationError
+from ...infrastructure.persistence.database import database
+from ...infrastructure.persistence.models import (
     AuditLog,
     ProtectiveOrder,
     StrategyInstance,
     TradeAccount,
 )
-from .protective_models import (
+from .models import (
     TRAILING_MODES,
     ProtectiveError,
     _normalize_contract,
@@ -33,8 +33,8 @@ from .protective_models import (
     _validate,
     _view,
 )
-from .protective_quantity_markers import _mark_quantity_expanded
-from .protective_query import _account, _require_position_and_price
+from .quantity_markers import _mark_quantity_expanded
+from .query import _account, _require_position_and_price
 
 
 async def create_protective_order(

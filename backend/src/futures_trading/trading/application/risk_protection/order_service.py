@@ -12,313 +12,312 @@ W12-B（契约 §8.1.6 C07/C08/C09）在此补充：
 - 策略维护的保护单（``instance_id`` 非空）禁止人工改价（C08/C09）；策略侧
   只能经 ``update_strategy_protective_order`` 更新本实例自身的 ARMED 单腿。
 
-G-01-E3-C1～C4：原实现已按职责拆分到 ``protective_models`` / ``protective_query``
-/ ``protective_closed`` / ``protective_quantity_markers`` / ``protective_create``
-/ ``protective_edit`` / ``protective_strategy_update`` / ``protective_trigger``
-/ ``protective_flat_sweep`` / ``protective_quantity_sync`` / ``protective_roll``；
-本文件仅作为稳定公开命名空间 re-export，不保留任何业务定义。
+G-01-E3-C1～C4：原实现已按职责拆分到 ``models`` / ``query`` / ``closed`` / ``quantity_markers`` / ``create``
+/ ``edit`` / ``strategy_update`` / ``trigger`` / ``flat_sweep`` / ``quantity_sync``
+/ ``roll``；
+本模块仅作为稳定公开命名空间 re-export，不保留任何业务定义。
 """
 
 from __future__ import annotations
 
-from .protective_closed import (
+from .closed import (
     _closed_projection_state as _closed_projection_state,
 )
-from .protective_closed import (
+from .closed import (
     _closed_quantity as _closed_quantity,
 )
-from .protective_closed import (
+from .closed import (
     list_residual_protective_orders as list_residual_protective_orders,
 )
-from .protective_closed import (
+from .closed import (
     protective_closed_quantity as protective_closed_quantity,
 )
-from .protective_closed import (
+from .closed import (
     protective_parent_remaining as protective_parent_remaining,
 )
-from .protective_create import (
+from .create import (
     _upsert_bracket as _upsert_bracket,
 )
-from .protective_create import (
+from .create import (
     _UpsertBracketValues as _UpsertBracketValues,
 )
-from .protective_create import (
+from .create import (
     advance_trailing_stop as advance_trailing_stop,
 )
-from .protective_create import (
+from .create import (
     create_protective_order as create_protective_order,
 )
-from .protective_create import (
+from .create import (
     upsert_bracket_from_fill as upsert_bracket_from_fill,
 )
-from .protective_edit import (
+from .edit import (
     cancel_protective_order as cancel_protective_order,
 )
-from .protective_edit import (
+from .edit import (
     update_oco_group as update_oco_group,
 )
-from .protective_edit import (
+from .edit import (
     update_protective_order as update_protective_order,
 )
-from .protective_flat_sweep import (
+from .flat_sweep import (
     AUDIT_PROTECTIVE_AUTO_CANCEL as AUDIT_PROTECTIVE_AUTO_CANCEL,
 )
-from .protective_flat_sweep import (
+from .flat_sweep import (
     AUTO_CANCEL_REASON_BROKER_FLAT_CONFIRMED as AUTO_CANCEL_REASON_BROKER_FLAT_CONFIRMED,
 )
-from .protective_flat_sweep import (
+from .flat_sweep import (
     AUTO_CANCEL_SKIP_ROLL_IN_PROGRESS as AUTO_CANCEL_SKIP_ROLL_IN_PROGRESS,
 )
-from .protective_flat_sweep import (
+from .flat_sweep import (
     AUTO_CANCEL_SKIP_ROLL_ROW as AUTO_CANCEL_SKIP_ROLL_ROW,
 )
-from .protective_flat_sweep import (
+from .flat_sweep import (
     AUTO_CANCEL_SOURCE_FILL_SNAPSHOT as AUTO_CANCEL_SOURCE_FILL_SNAPSHOT,
 )
-from .protective_flat_sweep import (
+from .flat_sweep import (
     AUTO_CANCEL_SOURCE_RECONCILE_SNAPSHOT as AUTO_CANCEL_SOURCE_RECONCILE_SNAPSHOT,
 )
-from .protective_flat_sweep import (
+from .flat_sweep import (
     _normalized_scopes as _normalized_scopes,
 )
-from .protective_flat_sweep import (
+from .flat_sweep import (
     _roll_skip_index as _roll_skip_index,
 )
-from .protective_flat_sweep import (
+from .flat_sweep import (
     _scope_filter as _scope_filter,
 )
-from .protective_flat_sweep import (
+from .flat_sweep import (
     cancel_flat_armed_protectives as cancel_flat_armed_protectives,
 )
-from .protective_models import (
+from .models import (
     ACTIVE_STATUSES as ACTIVE_STATUSES,
 )
-from .protective_models import (
+from .models import (
     BROKER_SNAPSHOT_FUTURE_TOLERANCE_SECONDS as BROKER_SNAPSHOT_FUTURE_TOLERANCE_SECONDS,
 )
-from .protective_models import (
+from .models import (
     BROKER_SNAPSHOT_MAX_AGE_SECONDS as BROKER_SNAPSHOT_MAX_AGE_SECONDS,
 )
-from .protective_models import (
+from .models import (
     KINDS as KINDS,
 )
-from .protective_models import (
+from .models import (
     PROTECTIVE_FLAT_SWEEP_MIN_AGE_SECONDS as PROTECTIVE_FLAT_SWEEP_MIN_AGE_SECONDS,
 )
-from .protective_models import (
+from .models import (
     PROTECTIVE_RISK_RULE_PREFIX as PROTECTIVE_RISK_RULE_PREFIX,
 )
-from .protective_models import (
+from .models import (
     PROTECTIVE_RISK_SEVERITY as PROTECTIVE_RISK_SEVERITY,
 )
-from .protective_models import (
+from .models import (
     SNAPSHOT_MISSING as SNAPSHOT_MISSING,
 )
-from .protective_models import (
+from .models import (
     SNAPSHOT_OK as SNAPSHOT_OK,
 )
-from .protective_models import (
+from .models import (
     SNAPSHOT_STALE as SNAPSHOT_STALE,
 )
-from .protective_models import (
+from .models import (
     SNAPSHOT_UNRELIABLE as SNAPSHOT_UNRELIABLE,
 )
-from .protective_models import (
+from .models import (
     STATUSES as STATUSES,
 )
-from .protective_models import (
+from .models import (
     TRAILING_MODES as TRAILING_MODES,
 )
-from .protective_models import (
+from .models import (
     ProtectiveError as ProtectiveError,
 )
-from .protective_models import (
+from .models import (
     _check_tick_alignment as _check_tick_alignment,
 )
-from .protective_models import (
+from .models import (
     _check_trigger_range as _check_trigger_range,
 )
-from .protective_models import (
+from .models import (
     _ensure_not_strategy_managed as _ensure_not_strategy_managed,
 )
-from .protective_models import (
+from .models import (
     _fmt as _fmt,
 )
-from .protective_models import (
+from .models import (
     _normalize_contract as _normalize_contract,
 )
-from .protective_models import (
+from .models import (
     _tick_size as _tick_size,
 )
-from .protective_models import (
+from .models import (
     _trigger_when as _trigger_when,
 )
-from .protective_models import (
+from .models import (
     _validate as _validate,
 )
-from .protective_models import (
+from .models import (
     _view as _view,
 )
-from .protective_quantity_markers import (
+from .quantity_markers import (
     AUDIT_PROTECTIVE_QUANTITY_SYNC as AUDIT_PROTECTIVE_QUANTITY_SYNC,
 )
-from .protective_quantity_markers import (
+from .quantity_markers import (
     PROTECTIVE_MARKER_REDIS_TIMEOUT_SECONDS as PROTECTIVE_MARKER_REDIS_TIMEOUT_SECONDS,
 )
-from .protective_quantity_markers import (
+from .quantity_markers import (
     PROTECTIVE_QTY_EXPANDED_MARKER_TTL_SECONDS as PROTECTIVE_QTY_EXPANDED_MARKER_TTL_SECONDS,
 )
-from .protective_quantity_markers import (
+from .quantity_markers import (
     PROTECTIVE_QUANTITY_SYNC_RULE as PROTECTIVE_QUANTITY_SYNC_RULE,
 )
-from .protective_quantity_markers import (
+from .quantity_markers import (
     PROTECTIVE_QUANTITY_SYNC_SEVERITY as PROTECTIVE_QUANTITY_SYNC_SEVERITY,
 )
-from .protective_quantity_markers import (
+from .quantity_markers import (
     PROTECTIVE_QUANTITY_SYNC_THROTTLE_SECONDS as PROTECTIVE_QUANTITY_SYNC_THROTTLE_SECONDS,
 )
-from .protective_quantity_markers import (
+from .quantity_markers import (
     QUANTITY_SYNC_DEFERRED_GROUP as QUANTITY_SYNC_DEFERRED_GROUP,
 )
-from .protective_quantity_markers import (
+from .quantity_markers import (
     QUANTITY_SYNC_DEFERRED_INSTANCE_INVALID as QUANTITY_SYNC_DEFERRED_INSTANCE_INVALID,
 )
-from .protective_quantity_markers import (
+from .quantity_markers import (
     QUANTITY_SYNC_DEFERRED_INSTANCE_UNAVAILABLE as QUANTITY_SYNC_DEFERRED_INSTANCE_UNAVAILABLE,
 )
-from .protective_quantity_markers import (
+from .quantity_markers import (
     QUANTITY_SYNC_DEFERRED_MARKER_UNAVAILABLE as QUANTITY_SYNC_DEFERRED_MARKER_UNAVAILABLE,
 )
-from .protective_quantity_markers import (
+from .quantity_markers import (
     QUANTITY_SYNC_DEFERRED_SCOPE_INVALID as QUANTITY_SYNC_DEFERRED_SCOPE_INVALID,
 )
-from .protective_quantity_markers import (
+from .quantity_markers import (
     QUANTITY_SYNC_DEFERRED_SCOPE_UNAVAILABLE as QUANTITY_SYNC_DEFERRED_SCOPE_UNAVAILABLE,
 )
-from .protective_quantity_markers import (
+from .quantity_markers import (
     QUANTITY_SYNC_SKIP_FLAT as QUANTITY_SYNC_SKIP_FLAT,
 )
-from .protective_quantity_markers import (
+from .quantity_markers import (
     QUANTITY_SYNC_SKIP_GROUP_BLOCKED as QUANTITY_SYNC_SKIP_GROUP_BLOCKED,
 )
-from .protective_quantity_markers import (
+from .quantity_markers import (
     QUANTITY_SYNC_SKIP_NEW_ORDER_GRACE as QUANTITY_SYNC_SKIP_NEW_ORDER_GRACE,
 )
-from .protective_quantity_markers import (
+from .quantity_markers import (
     QUANTITY_SYNC_SKIP_OCO_NOT_ARMED as QUANTITY_SYNC_SKIP_OCO_NOT_ARMED,
 )
-from .protective_quantity_markers import (
+from .quantity_markers import (
     _mark_quantity_expanded as _mark_quantity_expanded,
 )
-from .protective_quantity_markers import (
+from .quantity_markers import (
     _marker_redis_client as _marker_redis_client,
 )
-from .protective_quantity_markers import (
+from .quantity_markers import (
     _note_quantity_sync_deferred as _note_quantity_sync_deferred,
 )
-from .protective_quantity_markers import (
+from .quantity_markers import (
     _parse_authoritative_quantity as _parse_authoritative_quantity,
 )
-from .protective_quantity_markers import (
+from .quantity_markers import (
     _protective_order_within_new_order_grace as _protective_order_within_new_order_grace,
 )
-from .protective_quantity_markers import (
+from .quantity_markers import (
     _quantity_expanded_marker_key as _quantity_expanded_marker_key,
 )
-from .protective_quantity_markers import (
+from .quantity_markers import (
     _quantity_text as _quantity_text,
 )
-from .protective_quantity_markers import (
+from .quantity_markers import (
     _read_quantity_expanded_markers as _read_quantity_expanded_markers,
 )
-from .protective_quantity_markers import (
+from .quantity_markers import (
     _warn_marker_issue as _warn_marker_issue,
 )
-from .protective_quantity_sync import (
+from .quantity_sync import (
     _quantity_sync_row_detail as _quantity_sync_row_detail,
 )
-from .protective_quantity_sync import (
+from .quantity_sync import (
     _QuantitySyncLeg as _QuantitySyncLeg,
 )
-from .protective_quantity_sync import (
+from .quantity_sync import (
     sync_armed_protective_quantities as sync_armed_protective_quantities,
 )
-from .protective_query import (
+from .query import (
     _account as _account,
 )
-from .protective_query import (
+from .query import (
     _broker_position_snapshot as _broker_position_snapshot,
 )
-from .protective_query import (
+from .query import (
     _get as _get,
 )
-from .protective_query import (
+from .query import (
     _latest_p0_risks as _latest_p0_risks,
 )
-from .protective_query import (
+from .query import (
     _local_avg_price as _local_avg_price,
 )
-from .protective_query import (
+from .query import (
     _require_position_and_price as _require_position_and_price,
 )
-from .protective_query import (
+from .query import (
     list_armed_protective_orders as list_armed_protective_orders,
 )
-from .protective_query import (
+from .query import (
     list_protective_orders as list_protective_orders,
 )
-from .protective_query import (
+from .query import (
     list_stuck_protective_orders as list_stuck_protective_orders,
 )
-from .protective_query import (
+from .query import (
     protective_order_statuses as protective_order_statuses,
 )
-from .protective_roll import (
+from .roll import (
     MIGRATED_REASON as MIGRATED_REASON,
 )
-from .protective_roll import (
+from .roll import (
     cancel_for_roll as cancel_for_roll,
 )
-from .protective_roll import (
+from .roll import (
     create_roll_protectives as create_roll_protectives,
 )
-from .protective_roll import (
+from .roll import (
     list_roll_protectives as list_roll_protectives,
 )
-from .protective_roll import (
+from .roll import (
     restore_for_roll as restore_for_roll,
 )
-from .protective_strategy_update import (
+from .strategy_update import (
     PROTECTIVE_STRATEGY_IDENTITY_MISMATCH as PROTECTIVE_STRATEGY_IDENTITY_MISMATCH,
 )
-from .protective_strategy_update import (
+from .strategy_update import (
     PROTECTIVE_STRATEGY_UPDATE_RULE as PROTECTIVE_STRATEGY_UPDATE_RULE,
 )
-from .protective_strategy_update import (
+from .strategy_update import (
     PROTECTIVE_STRATEGY_UPDATE_THROTTLE_SECONDS as PROTECTIVE_STRATEGY_UPDATE_THROTTLE_SECONDS,
 )
-from .protective_strategy_update import (
+from .strategy_update import (
     _strategy_update_error as _strategy_update_error,
 )
-from .protective_strategy_update import (
+from .strategy_update import (
     record_strategy_protective_update_rejection as record_strategy_protective_update_rejection,
 )
-from .protective_strategy_update import (
+from .strategy_update import (
     update_strategy_protective_order as update_strategy_protective_order,
 )
-from .protective_trigger import (
+from .trigger import (
     PROTECTIVE_CANCEL_NO_POSITION_REASON as PROTECTIVE_CANCEL_NO_POSITION_REASON,
 )
-from .protective_trigger import (
+from .trigger import (
     cancel_armed_protective_without_position as cancel_armed_protective_without_position,
 )
-from .protective_trigger import (
+from .trigger import (
     claim_triggered as claim_triggered,
 )
-from .protective_trigger import (
+from .trigger import (
     mark_triggered_result as mark_triggered_result,
 )
-from .protective_trigger import (
+from .trigger import (
     rearm_protective as rearm_protective,
 )
 

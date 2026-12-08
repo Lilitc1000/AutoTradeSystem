@@ -691,7 +691,7 @@ class TestDryRunGate:
 class TestRiskParserParity:
     def test_dry_run_risk_parser_matches_production(self) -> None:
         """本地解析只为避开 DB import；口径必须与生产 parse_risk_config 一致。"""
-        from futures_trading.trading.application.margin_risk import (
+        from futures_trading.trading.application.risk_protection import (
             RiskConfigError,
             parse_risk_config,
         )

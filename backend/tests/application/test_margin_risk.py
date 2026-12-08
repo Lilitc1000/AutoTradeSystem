@@ -15,9 +15,10 @@ import pytest
 from sqlalchemy import select, update
 
 from futures_trading.common.order_dto import OrderCommand
+from futures_trading.common.risk_ports import PositionSnapshot
 from futures_trading.common.types import Price, Quantity
-from futures_trading.trading.application import margin_risk as mr
-from futures_trading.trading.application.execution.projections import DerivedPosition, Projection
+from futures_trading.trading.application.risk_protection import margin_risk as mr
+from futures_trading.trading.application.risk_protection import ports as risk_ports
 from futures_trading.trading.domain.model.order import Direction, Offset, PriceType
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
@@ -842,27 +843,41 @@ async def test_nan_instrument_multiplier_fails_closed(
         await _evaluate(db, _cmd(instance_id))
 
 
+class _FixedPositionPort:
+    """固定持仓端口（替换 execution 实现，验证 risk 侧有限性/零仓逻辑）。"""
+
+    def __init__(self, positions: tuple[PositionSnapshot, ...]) -> None:
+        self._positions = positions
+
+    async def instance_positions(self, *_args: object, **_kwargs: object) -> tuple[PositionSnapshot, ...]:
+        return self._positions
+
+    async def account_positions(self, *_args: object, **_kwargs: object) -> tuple[PositionSnapshot, ...]:
+        return self._positions
+
+    async def account_positions_coalesced(
+        self, *_args: object, **_kwargs: object
+    ) -> tuple[PositionSnapshot, ...]:
+        return self._positions
+
+
 async def test_nan_position_quantity_fails_closed(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """INV-R10-8：NaN 持仓数量不能被 ``> 0`` 静默过滤，必须拒绝 OPEN。"""
     instance_id = await _seed_instance(db)
-    nan_position = DerivedPosition(
+    nan_position = PositionSnapshot(
         instance_id=instance_id,
         contract="m2612",
         symbol="m",
         direction="LONG",
         quantity=Decimal("NaN"),
-        today_quantity=Decimal("NaN"),
-        yesterday_quantity=Decimal("0"),
         avg_price=Decimal("2500"),
     )
     monkeypatch.setattr(
-        mr,
-        "project_trades",
-        lambda _trades: Projection(
-            positions=(nan_position,), realized_pnl=Decimal("0")
-        ),
+        risk_ports,
+        "_position_read_port",
+        _FixedPositionPort((nan_position,)),
     )
     with pytest.raises(mr.RiskDataUnavailable, match="持仓 m2612 数量非法"):
         await _evaluate(db, _cmd(instance_id, price="1"))
@@ -873,20 +888,18 @@ async def test_zero_position_is_skipped_without_error(
 ) -> None:
     """正常 0 仓显式跳过，不被当作异常；也不计入保证金。"""
     instance_id = await _seed_instance(db)
-    zero = DerivedPosition(
+    zero = PositionSnapshot(
         instance_id=instance_id,
         contract="m2612",
         symbol="m",
         direction="LONG",
         quantity=Decimal("0"),
-        today_quantity=Decimal("0"),
-        yesterday_quantity=Decimal("0"),
         avg_price=None,
     )
     monkeypatch.setattr(
-        mr,
-        "project_trades",
-        lambda _trades: Projection(positions=(zero,), realized_pnl=Decimal("0")),
+        risk_ports,
+        "_position_read_port",
+        _FixedPositionPort((zero,)),
     )
     # 0 仓 + 本次 300000（恰好 30%）→ 放行；若 0 仓被误判会抛异常。
     assert await _evaluate(db, _cmd(instance_id)) is None

@@ -52,7 +52,7 @@ FIRST_TICK_TIMEOUT_SECONDS = 15
 # 每 30s 重发一次，避免状态永久停在“已请求”。幂等由柜台订阅语义保证。
 CONTROL_RESEND_SECONDS = 30
 
-# 与 strategy_service.ACTIVE_STATUSES / protective_order_service.ACTIVE_STATUSES
+# 与 strategy_service.ACTIVE_STATUSES / risk_protection.ACTIVE_STATUSES
 # 保持一致（不导入这些模块：strategy_service 依赖较重，md_gateway 应保持轻量）。
 STRATEGY_ACTIVE_STATUSES = ("STARTING", "RECOVERING", "RUNNING")
 PROTECTIVE_ACTIVE_STATUSES = ("ARMED", "TRIGGERED", "EXECUTING")

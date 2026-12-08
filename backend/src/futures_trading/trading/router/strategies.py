@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 
 from ...common.errors import ValidationError
 from ..application.default_strategies import list_template_payloads
-from ..application.margin_risk import RiskConfigError
+from ..application.risk_protection import RiskConfigError
 from ..application.strategy_dry_run_gate import (
     StrategyDryRunError,
     execute_dry_run,

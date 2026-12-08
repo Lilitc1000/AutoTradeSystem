@@ -17,8 +17,16 @@ from sqlalchemy import select
 
 from futures_trading.common.errors import ValidationError
 from futures_trading.common.security import hash_password
-from futures_trading.trading.application import protective_create, protective_quantity_sync, protective_query
-from futures_trading.trading.application import protective_order_service as service
+from futures_trading.trading.application.risk_protection import (
+    create as protective_create,
+)
+from futures_trading.trading.application.risk_protection import order_service as service
+from futures_trading.trading.application.risk_protection import (
+    quantity_sync as protective_quantity_sync,
+)
+from futures_trading.trading.application.risk_protection import (
+    query as protective_query,
+)
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     AuditLog,

@@ -29,6 +29,7 @@ from .cost_profile import (
     resolve_profile,
     row_to_profile,
 )
+from .cost_profile_read import SettlementCostProfileReadPort
 from .day_roll import (
     DAY_ROLL_ACCOUNT_AMBIGUOUS_RULE,
     rollover_daily_pnl,
@@ -290,6 +291,7 @@ __all__ = [
     "COST_PROFILE_OVERLAP",
     "COST_PROFILE_FORBIDDEN",
     "CostProfileError",
+    "SettlementCostProfileReadPort",
     "profile_view",
     "row_to_profile",
     "resolve_profile",

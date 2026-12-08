@@ -26,7 +26,7 @@ from ..application.execution.projections import (
     project_account_trades,
     project_trades,
 )
-from ..application.margin_risk import R10_TICK_MAX_AGE_SECONDS
+from ..application.risk_protection import R10_TICK_MAX_AGE_SECONDS
 from ..infrastructure.market_data.quote_reader import (
     QuotePurpose,
     QuoteSnapshotReader,

@@ -13,10 +13,10 @@ from typing import Any
 
 from sqlalchemy import select, update
 
-from ...common.errors import ValidationError
-from ..infrastructure.persistence.database import database
-from ..infrastructure.persistence.models import AuditLog, ProtectiveOrder
-from .protective_query import _get
+from ....common.errors import ValidationError
+from ...infrastructure.persistence.database import database
+from ...infrastructure.persistence.models import AuditLog, ProtectiveOrder
+from .query import _get
 
 # 触发前确认无持仓（trade_gateway._check_protectives）：不再 claim→execute→
 # REJECTED，而是把当前 ARMED 行直接 CANCELLED；只动当前行，不写 error。

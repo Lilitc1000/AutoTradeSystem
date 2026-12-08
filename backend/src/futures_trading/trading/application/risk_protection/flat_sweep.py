@@ -15,15 +15,15 @@ from typing import Any
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...common.contract_key import contract_key
-from ..infrastructure.persistence.models import (
+from ....common.contract_key import contract_key
+from ...infrastructure.persistence.models import (
     ROLL_PLAN_TERMINAL_STATUSES,
     AuditLog,
     ProtectiveOrder,
     RollPlan,
 )
-from .protective_models import PROTECTIVE_FLAT_SWEEP_MIN_AGE_SECONDS
-from .protective_quantity_markers import _protective_order_within_new_order_grace
+from .models import PROTECTIVE_FLAT_SWEEP_MIN_AGE_SECONDS
+from .quantity_markers import _protective_order_within_new_order_grace
 
 # F-10-P1-C：柜台持仓归零统一 sweep（成交后快照 + 60s 周期对账共用）。
 # scope = account_id + contract + position_direction；柜台累计持仓为 0 时把该

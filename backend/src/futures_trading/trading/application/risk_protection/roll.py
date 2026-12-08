@@ -14,11 +14,11 @@ from uuid import uuid4
 
 from sqlalchemy import select
 
-from ...common.errors import ValidationError
-from ...common.types import ZERO
-from ..infrastructure.persistence.database import database
-from ..infrastructure.persistence.models import AuditLog, ProtectiveOrder
-from .protective_models import (
+from ....common.errors import ValidationError
+from ....common.types import ZERO
+from ...infrastructure.persistence.database import database
+from ...infrastructure.persistence.models import AuditLog, ProtectiveOrder
+from .models import (
     ACTIVE_STATUSES,
     _check_tick_alignment,
     _tick_size,
@@ -29,7 +29,7 @@ from .protective_models import (
 #
 # 以下三个入口是 ``roll_executor`` 的受控内部通道：不经过 API 归属校验，但也
 # **不跳过** tick/数量有效性；它们只操作同一计划相关的保护单，且全部写审计。
-# 手工/策略保护单的正常 CRUD 仍走 ``protective_order_service`` 的公开函数。
+# 手工/策略保护单的正常 CRUD 仍走 ``risk_protection`` 的公开函数。
 
 MIGRATED_REASON = "ROLL_PROTECTIVE_MIGRATED"
 

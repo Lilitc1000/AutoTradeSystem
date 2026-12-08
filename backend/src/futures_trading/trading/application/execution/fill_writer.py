@@ -37,7 +37,7 @@ from ....common.beijing_time import CST, now_cst
 from ...infrastructure.messaging.bus import MessageBus
 from ...infrastructure.persistence.database import database
 from ...infrastructure.persistence.models import Order, RiskEvent, Trade
-from ..protective_order_service import upsert_bracket_from_fill
+from ..risk_protection import upsert_bracket_from_fill
 from .order_projection import (
     MISSING_SUBMIT_PROJECTION,
     insert_trade_if_new,

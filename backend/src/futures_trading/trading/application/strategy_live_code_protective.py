@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from ...common.errors import ValidationError
 from ...common.market_data_dto import Bar
-from . import protective_order_service as protective_service
+from . import risk_protection as protective_service
 from .strategy_live_runtime_types import _TF_BY_MINUTES
 
 if TYPE_CHECKING:

@@ -18,11 +18,11 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...common.contract_key import contract_key
-from ...common.settings import settings
-from ...common.types import ZERO
-from ..infrastructure.persistence.models import ProtectiveOrder, RiskEvent
-from .protective_models import PROTECTIVE_FLAT_SWEEP_MIN_AGE_SECONDS
+from ....common.contract_key import contract_key
+from ....common.settings import settings
+from ....common.types import ZERO
+from ...infrastructure.persistence.models import ProtectiveOrder, RiskEvent
+from .models import PROTECTIVE_FLAT_SWEEP_MIN_AGE_SECONDS
 
 logger = logging.getLogger(__name__)
 

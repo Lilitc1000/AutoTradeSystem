@@ -14,7 +14,7 @@ from ..infrastructure.persistence.models import (
     StrategyInstance,
     StrategyVersion,
 )
-from .margin_risk import describe_risk
+from .risk_protection import describe_risk
 from .strategy_state_dto import instance_universe, rule_action_types
 
 

@@ -14,11 +14,11 @@ from typing import Any
 
 from sqlalchemy import select
 
-from ...common.errors import ValidationError
-from ..infrastructure.persistence.database import database
-from ..infrastructure.persistence.models import AuditLog, ProtectiveOrder, RiskEvent
-from .protective_closed import protective_parent_remaining
-from .protective_models import (
+from ....common.errors import ValidationError
+from ...infrastructure.persistence.database import database
+from ...infrastructure.persistence.models import AuditLog, ProtectiveOrder, RiskEvent
+from .closed import protective_parent_remaining
+from .models import (
     KINDS,
     ProtectiveError,
     _normalize_contract,
@@ -26,7 +26,7 @@ from .protective_models import (
     _validate,
     _view,
 )
-from .protective_query import _require_position_and_price
+from .query import _require_position_and_price
 
 logger = logging.getLogger(__name__)
 

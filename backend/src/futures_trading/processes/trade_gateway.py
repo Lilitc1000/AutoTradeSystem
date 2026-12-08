@@ -87,21 +87,19 @@ from ..trading.application.execution.reconciliation import (
     broker_scope_totals,
     position_direction,
 )
-from ..trading.application.margin_risk import (
+from ..trading.application.risk_protection import (
+    AUTO_CANCEL_SOURCE_FILL_SNAPSHOT,
     MARGIN_DRIFT_AUDIT_ACTION,
     MARGIN_ESTIMATE_DRIFT,
     MarginDenial,
     RiskDataUnavailable,
-    data_unavailable_denial,
-    evaluate_funds_precheck,
-    evaluate_open_margin,
-)
-from ..trading.application.protective_order_service import (
-    AUTO_CANCEL_SOURCE_FILL_SNAPSHOT,
     advance_trailing_stop,
     cancel_armed_protective_without_position,
     cancel_flat_armed_protectives,
     claim_triggered,
+    data_unavailable_denial,
+    evaluate_funds_precheck,
+    evaluate_open_margin,
     list_armed_protective_orders,
     list_residual_protective_orders,
     list_stuck_protective_orders,

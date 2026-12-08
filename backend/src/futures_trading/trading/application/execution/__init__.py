@@ -180,6 +180,7 @@ from .outbox_consume_status import (
     CANCEL_COMMAND_TYPE,
     OUTBOX_STRATEGY_ACTIVE_INTENTS,
 )
+from .position_read import ExecutionPositionReadPort
 from .projections import (
     ACCOUNT_LEVEL_INSTANCE_ID,
     PNL_SOURCE_FIFO,
@@ -310,6 +311,7 @@ __all__ = [
     "ExecutionQuoteDenial",
     "ExecutionResult",
     "ExecutionService",
+    "ExecutionPositionReadPort",
     "FINISHED_ORDER_STATUSES",
     "FillWriter",
     "HEALTH_TIMEOUT_SECONDS",

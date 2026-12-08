@@ -31,8 +31,6 @@ from futures_trading.processes.trade_gateway import (
     _reserve_order,
     _ScopedBus,
 )
-from futures_trading.trading.application import margin_risk as margin_risk_module
-from futures_trading.trading.application import protective_order_service as po_service
 from futures_trading.trading.application.account import service as account_service_module
 from futures_trading.trading.application.execution import broker_sync as broker_sync_module
 from futures_trading.trading.application.execution import fill_writer as fill_writer_module
@@ -46,6 +44,8 @@ from futures_trading.trading.application.execution.lock_guard import LockedPosit
 from futures_trading.trading.application.execution.order_outbox_consumer import consume_orders
 from futures_trading.trading.application.execution.order_projection import RESERVATION_REASON
 from futures_trading.trading.application.execution.reconciliation import compare_orders
+from futures_trading.trading.application.risk_protection import margin_risk as margin_risk_module
+from futures_trading.trading.application.risk_protection import order_service as po_service
 from futures_trading.trading.application.settlement import import_service as settlement_module
 from futures_trading.trading.domain.model.order import Direction, Offset, PriceType
 from futures_trading.trading.infrastructure.ctp import adapters as adapters_module
