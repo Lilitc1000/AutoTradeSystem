@@ -9,21 +9,23 @@ from decimal import Decimal
 import pytest
 
 from futures_trading.common.trading_calendar import TradingCalendarError
-from futures_trading.trading.application import equity_curve as equity_module
-from futures_trading.trading.application.equity_curve import (
-    METRIC_FIELDS,
-    EquitySeries,
-    _equity_metrics,
-    _trade_metrics,
-    _trading_day,
-    build_equity_curve,
-)
 from futures_trading.trading.application.projections import (
     RealizedClose,
     close_trade_pnls,
 )
+from futures_trading.trading.application.settlement import (
+    METRIC_FIELDS,
+    EquitySeries,
+    build_equity_curve,
+)
+from futures_trading.trading.application.settlement import equity_curve as equity_module
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
+
+# 私有纯函数只做白盒校验；通过包根导入的子模块对象访问，避免跨域深层 import。
+_equity_metrics = equity_module._equity_metrics
+_trade_metrics = equity_module._trade_metrics
+_trading_day = equity_module._trading_day
 
 ACCOUNT_ID = 71001
 

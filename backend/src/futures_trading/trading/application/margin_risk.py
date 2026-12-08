@@ -49,8 +49,8 @@ from ..infrastructure.persistence.models import (
     StrategyInstance,
     Trade,
 )
-from .cost_profile_service import CostProfileError, row_to_profile
 from .projections import DerivedPosition, project_trades
+from .settlement import CostProfileError, row_to_profile
 
 logger = logging.getLogger(__name__)
 

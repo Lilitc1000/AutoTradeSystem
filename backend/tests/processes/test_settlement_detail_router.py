@@ -22,9 +22,8 @@ from sqlalchemy import select
 
 from futures_trading.trading.application import account_runtime as account_runtime_module
 from futures_trading.trading.application import account_service as account_service_module
-from futures_trading.trading.application import settlement as settlement_module
-from futures_trading.trading.application.settlement import SettlementPosition
-from futures_trading.trading.application.settlement_export import CSV_HEADERS
+from futures_trading.trading.application.settlement import CSV_HEADERS, SettlementPosition
+from futures_trading.trading.application.settlement import import_service as settlement_module
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import settlement_imports as imports_module

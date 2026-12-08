@@ -20,7 +20,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from ..application.cost_profile_service import (
+from ..application.settlement import (
     COST_PROFILE_FORBIDDEN,
     CostProfileError,
     create_version,

@@ -27,10 +27,10 @@ from zoneinfo import ZoneInfo
 import pytest
 from fastapi import HTTPException
 
-from futures_trading.trading.application import settlement_fetch as jobs
 from futures_trading.trading.application import (
     strategy_service,
 )
+from futures_trading.trading.application.settlement import fetch as jobs
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import settlement_observability as observability_module

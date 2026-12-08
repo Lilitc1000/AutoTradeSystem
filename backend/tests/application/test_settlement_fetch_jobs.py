@@ -28,7 +28,7 @@ from futures_trading.common.trading_calendar import (
     TradingCalendarError,
     next_trading_day,
 )
-from futures_trading.trading.application import settlement_fetch as jobs
+from futures_trading.trading.application.settlement import fetch as jobs
 from futures_trading.trading.infrastructure.ctp.ctp_session_profile import (
     CtpSessionProfile,
 )

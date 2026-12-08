@@ -15,7 +15,7 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy import text
 
-from futures_trading.trading.application import cost_profile_service as service
+from futures_trading.trading.application.settlement import cost_profile as service
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import cost_profiles as api
 

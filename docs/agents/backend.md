@@ -57,7 +57,7 @@ backend/src/futures_trading/
   代表：`src/futures_trading/trading/domain/model/order.py`（状态机 + 不变量）、`domain/service/risk_engine.py`。
 - **application = 用例编排**：跨聚合规则、事务边界、投影、对账、结算等都放这里；允许调用
   `infrastructure`（现状大量直接 import persistence/ctp，例：`application/fill_writer.py`、
-  `application/settlement.py`）。新逻辑若可用既有 ports 表达，优先走 ports（`application/ports.py`）。
+  `application/settlement/import_service.py`）。新逻辑若可用既有 ports 表达，优先走 ports（`application/ports.py`）。
 - **infrastructure = 外部适配**：SQLAlchemy 模型、Redis 总线、CTP SDK、Parquet、回测撮合；
   代表 `infrastructure/persistence/models.py`、`infrastructure/messaging/bus.py`、`infrastructure/ctp/adapters.py`。
 - **processes = 长驻进程与装配**：信号/心跳/循环/订阅，不承载业务规则；代表
@@ -493,7 +493,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 - 权益曲线落 `backend/data/backtest/{run_id}/equity.parquet`；报告 JSONB 只存摘要
 
 ### 日切与结算
-- `application/day_roll.py`：21:00 后按交易日起点、按 account_id + 实例幂等写 `DailyPnl`；
+- `application/settlement/day_roll.py`：21:00 后按交易日起点、按 account_id + 实例幂等写 `DailyPnl`；
   跨账号歧义实例 fail-closed（STOPPED + RiskEvent），不写不清零；unrealized 按持仓 × 最新日线收盘 × 乘数估算
 - 结算导入三通道：JSON / 中英文 CSV / CTP 标准文本；新导入必须带 account_id，历史 NULL 行只兼容读取、
   不做 diff；`equity` 取 Balance（客户权益），`available` 取 Available；trade_gateway 15:30 后自动写 `ctp:<account_id>` 快照（持仓/权益快照，非正式单）

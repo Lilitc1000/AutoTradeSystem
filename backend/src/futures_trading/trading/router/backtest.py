@@ -24,13 +24,13 @@ from ..application.backtest_service import (
     read_progress,
     request_cancel,
 )
-from ..application.cost_profile_service import CostProfileError
 from ..application.roll import DEFAULT_ROLL_ADJUST
 from ..application.scan_service import (
     ScanRequestError,
     execute_scan,
     prepare_scan,
 )
+from ..application.settlement import CostProfileError
 from ..application.strategy_service import get_strategy, record_audit
 from ..domain.strategy_contract import StrategyContractViolation
 from ..infrastructure.backtest.backtest_store import load_equity_curve

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "commit": "ffa57bf",
+  "commit": "d4fa8a7",
   "config": "backend/.module-boundaries.toml",
   "cross_domain_edges": [
     {
@@ -54,13 +54,6 @@
     },
     {
       "src": "trading/application/backtest_service.py",
-      "dst": "trading/application/cost_profile_service.py",
-      "src_domain": "strategy",
-      "dst_domain": "settlement",
-      "upward": false
-    },
-    {
-      "src": "trading/application/backtest_service.py",
       "dst": "trading/application/quota_service.py",
       "src_domain": "strategy",
       "dst_domain": "account",
@@ -109,20 +102,6 @@
       "upward": false
     },
     {
-      "src": "trading/application/day_roll.py",
-      "dst": "trading/application/projections.py",
-      "src_domain": "settlement",
-      "dst_domain": "execution",
-      "upward": false
-    },
-    {
-      "src": "trading/application/equity_curve.py",
-      "dst": "trading/application/projections.py",
-      "src_domain": "settlement",
-      "dst_domain": "execution",
-      "upward": false
-    },
-    {
       "src": "trading/application/fill_writer.py",
       "dst": "trading/application/protective_order_service.py",
       "src_domain": "execution",
@@ -145,16 +124,16 @@
     },
     {
       "src": "trading/application/margin_risk.py",
-      "dst": "trading/application/cost_profile_service.py",
+      "dst": "trading/application/projections.py",
       "src_domain": "risk_protection",
-      "dst_domain": "settlement",
+      "dst_domain": "execution",
       "upward": true
     },
     {
       "src": "trading/application/margin_risk.py",
-      "dst": "trading/application/projections.py",
+      "dst": "trading/application/settlement/__init__.py",
       "src_domain": "risk_protection",
-      "dst_domain": "execution",
+      "dst_domain": "settlement",
       "upward": true
     },
     {
@@ -263,7 +242,21 @@
       "upward": false
     },
     {
-      "src": "trading/application/settlement.py",
+      "src": "trading/application/settlement/day_roll.py",
+      "dst": "trading/application/projections.py",
+      "src_domain": "settlement",
+      "dst_domain": "execution",
+      "upward": false
+    },
+    {
+      "src": "trading/application/settlement/equity_curve.py",
+      "dst": "trading/application/projections.py",
+      "src_domain": "settlement",
+      "dst_domain": "execution",
+      "upward": false
+    },
+    {
+      "src": "trading/application/settlement/import_service.py",
       "dst": "trading/application/projections.py",
       "src_domain": "settlement",
       "dst_domain": "execution",

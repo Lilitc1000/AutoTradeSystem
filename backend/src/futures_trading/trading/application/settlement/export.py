@@ -19,7 +19,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from .settlement_sections import empty_sections
+from .sections import empty_sections
 
 # 17 列固定中文表头；顺序不可变（设计页 §7.2）。
 CSV_HEADERS: tuple[str, ...] = (

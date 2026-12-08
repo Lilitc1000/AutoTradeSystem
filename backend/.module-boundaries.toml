@@ -32,9 +32,10 @@ target_layers = [
   "kernel",
 ]
 
-# B0 后 kernel 契约位于 common/，checker 只扫描 trading/application，故无 application
-# public 文件；域包根在对应成包批（B–H）加入，A/B0 阶段不启用业务域 facade。
+# B0 后 kernel 契约位于 common/，checker 只扫描 trading/application。域包根在对应成包批
+# （B–H）加入：B 批 settlement 已成包，包根为跨域唯一公开入口。
 [public]
+settlement = ["trading/application/settlement"]
 
 # kernel 层保留在 target_layers 尾部用于层序校验，但已无 application 文件。
 [domains.kernel]
@@ -75,13 +76,13 @@ files = [
 
 [domains.settlement]
 files = [
-  "trading/application/cost_profile_service.py",
-  "trading/application/day_roll.py",
-  "trading/application/equity_curve.py",
-  "trading/application/settlement.py",
-  "trading/application/settlement_export.py",
-  "trading/application/settlement_fetch.py",
-  "trading/application/settlement_sections.py",
+  "trading/application/settlement/import_service.py",
+  "trading/application/settlement/sections.py",
+  "trading/application/settlement/export.py",
+  "trading/application/settlement/fetch.py",
+  "trading/application/settlement/day_roll.py",
+  "trading/application/settlement/equity_curve.py",
+  "trading/application/settlement/cost_profile.py",
 ]
 
 [domains.roll]

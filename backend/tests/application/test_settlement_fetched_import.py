@@ -18,12 +18,12 @@ from typing import Any
 import pytest
 from sqlalchemy import select
 
-from futures_trading.trading.application import settlement as settlement_module
 from futures_trading.trading.application.settlement import (
     FetchedSettlementError,
     import_fetched_settlement,
     parse_fetched_settlement,
 )
+from futures_trading.trading.application.settlement import import_service as settlement_module
 from futures_trading.trading.infrastructure.persistence import models
 
 CTP_TEXT = """日期 Date：20261103

@@ -406,8 +406,9 @@ async def test_build_job_cost_model_missing_profile_fails_closed(
     db, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """生产入口：DB 无该品种 profile → CostProfileError（worker 转任务 FAILED）。"""
-    from futures_trading.trading.application import backtest_service, cost_profile_service
-    from futures_trading.trading.application.cost_profile_service import CostProfileError
+    from futures_trading.trading.application import backtest_service
+    from futures_trading.trading.application.settlement import CostProfileError
+    from futures_trading.trading.application.settlement import cost_profile as cost_profile_service
 
     monkeypatch.setattr(cost_profile_service, "database", db)
     with pytest.raises(CostProfileError) as excinfo:

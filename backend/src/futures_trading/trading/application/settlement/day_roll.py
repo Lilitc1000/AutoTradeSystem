@@ -14,11 +14,11 @@ from typing import Any
 
 from sqlalchemy import select
 
-from ...common.beijing_time import to_cst
-from ...common.instrument_registry import get_instrument
-from ..infrastructure.parquet_store import load_bars_df
-from ..infrastructure.persistence.database import database
-from ..infrastructure.persistence.models import (
+from ....common.beijing_time import to_cst
+from ....common.instrument_registry import get_instrument
+from ...infrastructure.parquet_store import load_bars_df
+from ...infrastructure.persistence.database import database
+from ...infrastructure.persistence.models import (
     AuditLog,
     DailyPnl,
     Order,
@@ -27,7 +27,7 @@ from ..infrastructure.persistence.models import (
     Trade,
     TradeAccount,
 )
-from .projections import project_trades, trading_day_start
+from ..projections import project_trades, trading_day_start
 
 # P1-5：实例成交跨多个账号，日切无法唯一归属时写入的 P0 风险事件。
 DAY_ROLL_ACCOUNT_AMBIGUOUS_RULE = "DAY_ROLL_ACCOUNT_AMBIGUOUS"

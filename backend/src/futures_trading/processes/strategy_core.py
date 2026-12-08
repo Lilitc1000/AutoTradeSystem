@@ -27,9 +27,9 @@ from ..trading.application.broker_position_snapshot import (
     SNAPSHOT_OK,
     read_broker_positions,
 )
-from ..trading.application.day_roll import rollover_daily_pnl
 from ..trading.application.projections import DerivedPosition
 from ..trading.application.roll import RollBook
+from ..trading.application.settlement import rollover_daily_pnl
 from ..trading.application.strategy_intent_service import (
     CANCEL_OUTBOX_NOT_DELIVERED,
     converge_intents_for_terminal_outbox_in_session,

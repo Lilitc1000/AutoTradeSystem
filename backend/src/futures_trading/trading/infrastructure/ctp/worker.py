@@ -68,7 +68,7 @@ AUTH_ERROR = "auth_error"
 _TD_READY_TIMEOUT = 30.0
 _WATCHDOG_POLL = 0.5
 
-# S3-A：结算单原文上限必须与 application.settlement_sections 保持一致
+# S3-A：结算单原文上限必须与 application.settlement.sections 保持一致
 # （2 MiB / 20000 行）。worker 不 import application（避免把 SQLAlchemy 等
 # 重依赖带进子进程），故在此保留同值常量；超限直接 TOO_LARGE，不传原文。
 _SETTLEMENT_MAX_BYTES = 2 * 1024 * 1024

@@ -41,7 +41,7 @@
     "backend/src/futures_trading/trading/application/account_service.py": 1675,
     "backend/src/futures_trading/trading/application/manual_close_runner.py": 2357,
     "backend/src/futures_trading/trading/application/roll_executor.py": 2201,
-    "backend/src/futures_trading/trading/application/settlement_fetch.py": 1664,
+    "backend/src/futures_trading/trading/application/settlement/fetch.py": 1664,
     "backend/src/futures_trading/trading/application/strategy_ir_runtime.py": 2886,
     "backend/src/futures_trading/trading/application/strategy_runtime.py": 2188,
     "backend/src/futures_trading/trading/infrastructure/ctp/adapters.py": 2102,

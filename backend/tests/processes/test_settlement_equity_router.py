@@ -9,9 +9,9 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from futures_trading.processes.api_dashboard import app
-from futures_trading.trading.application import equity_curve as equity_module
-from futures_trading.trading.application import settlement as settlement_module
-from futures_trading.trading.application.settlement_sections import MAX_RAW_LINES
+from futures_trading.trading.application.settlement import MAX_RAW_LINES
+from futures_trading.trading.application.settlement import equity_curve as equity_module
+from futures_trading.trading.application.settlement import import_service as settlement_module
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import settlement_imports as imports_module

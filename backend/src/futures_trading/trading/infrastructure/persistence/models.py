@@ -855,7 +855,7 @@ class SettlementDocument(Base):
 
     ``sections`` 固定 schema（``sections_version=1``）：funds/cash_flows/
     trades/closes/positions/position_summary/delivery；三态见
-    ``application/settlement_sections.py``。``parse_status`` 检查
+    ``application/settlement/sections.py``。``parse_status`` 检查
     parsed/partial/raw_missing/snapshot_only。
     """
 
@@ -982,7 +982,7 @@ class SettlementFetchJob(Base):
         default="schedule",
         server_default="schedule",
     )
-    # 有限枚举（见 application/settlement_fetch.py::ERROR_*）；终态必须非空。
+    # 有限枚举（见 application/settlement/fetch.py::ERROR_*）；终态必须非空。
     last_error_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
     # 截断到 256 字；不含原文/凭证（INV-S3-01）。
     last_error_msg: Mapped[str | None] = mapped_column(String(256), nullable=True)

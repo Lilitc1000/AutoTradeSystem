@@ -41,12 +41,12 @@ from futures_trading.trading.application import outbox_consume_status as outbox_
 from futures_trading.trading.application import protective_order_service as po_service
 from futures_trading.trading.application import reconcile_status_store as reconcile_status_store_module
 from futures_trading.trading.application import reconciliation_service as reconciliation_service_module
-from futures_trading.trading.application import settlement as settlement_module
 from futures_trading.trading.application.fill_writer import FillWriter
 from futures_trading.trading.application.lock_guard import LockedPositionError
 from futures_trading.trading.application.order_outbox_consumer import consume_orders
 from futures_trading.trading.application.order_projection import RESERVATION_REASON
 from futures_trading.trading.application.reconciliation import compare_orders
+from futures_trading.trading.application.settlement import import_service as settlement_module
 from futures_trading.trading.domain.model.order import Direction, Offset, PriceType
 from futures_trading.trading.infrastructure.ctp import adapters as adapters_module
 from futures_trading.trading.infrastructure.market_data import (

@@ -12,16 +12,14 @@ import io
 
 import pytest
 
-from futures_trading.trading.application.settlement_export import (
+from futures_trading.trading.application.settlement import (
     CSV_HEADERS,
     SECTION_LABELS,
     SettlementExportEmptyError,
     build_detail_sections,
     build_settlement_csv,
-    has_exportable_rows,
-)
-from futures_trading.trading.application.settlement_sections import (
     empty_sections,
+    has_exportable_rows,
     parse_ctp_sections,
 )
 

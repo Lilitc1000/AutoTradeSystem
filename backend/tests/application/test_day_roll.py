@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from sqlalchemy import select
 
-from futures_trading.trading.application import day_roll
+from futures_trading.trading.application.settlement import day_roll
 from futures_trading.trading.infrastructure.persistence import models
 
 pytestmark = pytest.mark.asyncio

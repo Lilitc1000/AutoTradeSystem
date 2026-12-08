@@ -7,15 +7,14 @@ from zoneinfo import ZoneInfo
 import pytest
 from sqlalchemy import select
 
-from futures_trading.trading.application import settlement as settlement_module
 from futures_trading.trading.application.settlement import (
     SettlementPosition,
-    _cst_day_start,
     diff_positions,
     parse_ctp_settlement,
     parse_settlement_csv,
     should_snapshot,
 )
+from futures_trading.trading.application.settlement import import_service as settlement_module
 from futures_trading.trading.infrastructure.persistence import models
 
 
@@ -101,7 +100,7 @@ def test_csv_without_date_uses_cst_natural_day(
     """F-32：北京时间 00:00–07:59 无日期导入不得落到前一日。"""
     cst = ZoneInfo("Asia/Shanghai")
     # 北京 11-04 07:30 = UTC 11-03 23:30，旧实现取 UTC 日期会落 11-03。
-    assert _cst_day_start(datetime(2026, 11, 4, 7, 30, tzinfo=cst)).date().isoformat() == (
+    assert settlement_module._cst_day_start(datetime(2026, 11, 4, 7, 30, tzinfo=cst)).date().isoformat() == (
         "2026-11-04"
     )
     monkeypatch.setattr(
@@ -622,10 +621,10 @@ def test_normalize_business_day_uses_cst_natural_day() -> None:
 
 def test_cst_day_start_crosses_utc_midnight_at_cst_boundary() -> None:
     """无日期 CSV 的当天零点按 CST 自然日取，UTC 16:00 才换日。"""
-    assert _cst_day_start(datetime(2026, 11, 3, 15, 59, 59, tzinfo=UTC)).date() == date(
+    assert settlement_module._cst_day_start(datetime(2026, 11, 3, 15, 59, 59, tzinfo=UTC)).date() == date(
         2026, 11, 3
     )
-    assert _cst_day_start(datetime(2026, 11, 3, 16, 0, tzinfo=UTC)).date() == date(
+    assert settlement_module._cst_day_start(datetime(2026, 11, 3, 16, 0, tzinfo=UTC)).date() == date(
         2026, 11, 4
     )
 

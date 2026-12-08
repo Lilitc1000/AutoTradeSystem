@@ -20,23 +20,19 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import func, select
 
-from futures_trading.trading.application import settlement as settlement_module
 from futures_trading.trading.application.settlement import (
-    SettlementPosition,
-    build_document,
-)
-from futures_trading.trading.application.settlement_export import (
-    build_settlement_csv,
-    has_exportable_rows,
-)
-from futures_trading.trading.application.settlement_sections import (
     MAX_RAW_BYTES,
     MAX_RAW_LINES,
     SECTION_KEYS,
     SettlementDocumentInput,
+    SettlementPosition,
     SettlementTooLargeError,
+    build_document,
+    build_settlement_csv,
+    has_exportable_rows,
     parse_ctp_sections,
 )
+from futures_trading.trading.application.settlement import import_service as settlement_module
 from futures_trading.trading.infrastructure.persistence import models
 
 SAMPLE_CTP = """日期 Date：20261021

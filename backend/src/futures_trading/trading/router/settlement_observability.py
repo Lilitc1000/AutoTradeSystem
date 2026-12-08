@@ -15,7 +15,7 @@ from fastapi import APIRouter, Query
 from sqlalchemy import func, select
 
 from ...common.settings import settings
-from ..application import settlement_fetch as settlement_fetch_jobs
+from ..application.settlement import fetch as settlement_fetch_jobs
 from ..infrastructure.persistence.models import (
     SETTLEMENT_FETCH_STATUSES,
     SettlementFetchJob,

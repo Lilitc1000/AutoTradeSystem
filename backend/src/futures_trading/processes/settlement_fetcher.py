@@ -47,7 +47,6 @@ from ..common.beijing_time import CST, now_cst, to_cst
 from ..common.crypto import decrypt
 from ..common.settings import settings
 from ..common.trading_calendar import TradingCalendarError, is_trading_day
-from ..trading.application import settlement_fetch as job_queue
 from ..trading.application.account_runtime import (
     AccountRuntimeRegistry,
     AccountRuntimeSnapshot,
@@ -57,6 +56,7 @@ from ..trading.application.settlement import (
     has_formal_settlement,
     import_fetched_settlement,
 )
+from ..trading.application.settlement import fetch as job_queue
 from ..trading.infrastructure.ctp.adapters import CtpConfig
 from ..trading.infrastructure.ctp.ctp_session_profile import (
     CtpSessionProfile,
