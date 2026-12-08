@@ -15,8 +15,8 @@ import {
   NTag,
   useMessage,
 } from "naive-ui";
-import { usersApi, type UserQuota, type UserRole, type UserStatus, type UserView } from "../api/users";
-import { errorText } from "../lib/errors";
+import { usersApi, type UserQuota, type UserRole, type UserStatus, type UserView } from "../../api/users";
+import { errorText } from "../../lib/errors";
 
 const users = ref<UserView[]>([]);
 const loading = ref(false);

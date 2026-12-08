@@ -34,13 +34,39 @@
 ## 技术栈与结构
 
 - Vue 3 + Vite + Naive UI；图表 klinecharts v10（`frontend/src/components/KLineChart.vue`）；端口 8673
-- 结构：`frontend/src/components/`（KLineChart.vue 等）+ `views/`（Dashboard/Market/Symbol/
-  Strategies/Backtest/Accounts/Settlements/ProtectiveOrders/Users/Login/Setup）+ `lib/` + `tests/`
+- 业务按 feature 切片（G-12 已迁移）：`frontend/src/features/` 下
+  `trading-desk / strategy / backtest / protection / market / settlement / account / roll / cost / users`；
+  每个 feature 有 `index.ts` 公开出口，内部按 `views/components/api/stores/lib` 轻量组织
+- 共享层保持 `frontend/src/{api,components,lib,stores,shared,styles,workers}`；应用壳
+  `App.vue / router.ts / main.ts` 与 `views/`（仅 Login/Setup/Password/NotFound）
+- `router.ts` 只 import feature 公开出口；不得 deep import `features/*/XxxView.vue`
 - 复用现有主题与组件体系，不引入新 UI 库；视觉一致性对照 docs/agents/ui.md 设计语言
+
+## feature 边界（G-12，机器门禁）
+
+> 设计基线：`docs/agents/architecture.md §5`。`api/lib/components/stores/shared` 是共享层，
+> **不要为了整齐把共享能力搬进 feature**；依赖方向只能是 feature/views → shared。
+
+规则（`scripts/quality/frontend_boundaries.py check`，已接入 `ratchet.sh frontend`）：
+
+- `features/A` 跨 feature 只能 import `features/B`（`index.ts` 出口），禁止 `features/B/*` 内部文件；
+- feature 不得 import `views/`；`api/lib/components/stores/shared` 不得 import `features/`；
+- `router.ts` 只 import feature 公开出口；
+- 新增 feature/顶层目录/业务 view 未登记、新增跨 feature 依赖边、feature 依赖环一律失败；
+- `views/` 只允许应用壳文件（Login/Setup/Password/NotFound）。
+
+feature map 与允许的存量公开边冻结在 `scripts/quality/baseline/frontend_boundaries.json`；
+迁移/新增 feature 后用
+`python3 scripts/quality/frontend_boundaries.py baseline --update --reason "<原因>"` 登记，
+不得用 update 绕过 deep import/环检查。
 
 ## 必守约定
 
 - 改完必须 `npx vue-tsc -b`（package.json `type: module`，临时脚本用 `.cjs`）
+- 质量门禁：`bash scripts/quality/ratchet.sh frontend`（体量/指标/重复/命名 + feature 边界）；
+  只查边界可单独运行 `python3 scripts/quality/frontend_boundaries.py check`
+- 改 feature 边界/迁移页面后，同步更新 `baseline/frontend_boundaries.json`（只登记地图与
+  public 边，不用它冻结违规）
 - 重复代码检查：`cd frontend && npm run duplication`
   （= `npx jscpd src tests --config .jscpd.json`，min-tokens 100 / min-lines 10）；
   2026-12-06 基线 84 块、重复行 1.82%，新增重复块不得高于基线。测试 helper 当前计数见
@@ -59,7 +85,7 @@
 ### 1. 分层与职责
 
 1. **页面编排归 views**：账号切换、轮询定时器、`onMounted/onUnmounted` 清理、页面级
-   loading/empty/error 写在 view（`views/SymbolView.vue:176-209`、`features/trading-desk/TradingDeskView.vue:87-135`）。
+   loading/empty/error 写在 view（`features/market/SymbolView.vue:176-209`、`features/trading-desk/TradingDeskView.vue:87-135`）。
    同一份数据被 ≥2 个页面消费时必须下沉到 store。
 2. **展示组件走 props/emits**：`components/*.vue` 默认不 import store；例外是全局交互组件
    `AccountSwitcher.vue:11-13`（直连账号 store/api）。新增业务组件若需跨页状态，先判断
@@ -77,13 +103,13 @@
 
 ### 2. 命名模式
 
-1. 文件：页面 `views/XxxView.vue`（PascalCase + `View`）；组件 `components/名词.vue`
+1. 文件：业务页面 `features/<feature>/XxxView.vue`，应用壳 `views/XxxView.vue`（PascalCase + `View`）；组件 `components/名词.vue`
    （`KLineChart.vue`、`SourceBadge.vue`）；store `stores/camelCase.ts`（`tradeAccounts.ts`）；
    API 域文件 `api/snake_case.ts`（`manual_order.ts`、`protective_orders.ts`）。
 2. 导出：store 一律 `useXxxStore`；API 一律 `xxxApi`；常量 UPPER_SNAKE
    （`SNAPSHOT_STALE_MS`、`CATEGORY_ORDER`）；类型用 `XxxView/XxxPayload/XxxStatus` 后缀。
 3. 模块内私有变量/函数用 `_` 前缀：`_reqSeq`、`_clearData`、`_load`、`_unsubscribe`
-   （`stores/account.ts:34-38`、`views/SymbolView.vue:176`）；对外暴露的 action 不加下划线。
+   （`stores/account.ts:34-38`、`features/market/SymbolView.vue:176`）；对外暴露的 action 不加下划线。
    共享数值解析用 `lib/format.ts` 的 `toFiniteNumber`，不要再各域手抄 `_num`。
 4. 后端字段保持 snake_case 原样，不转 camelCase（`api/types.ts:3-16`、`ManualOrderIn`）；
    仅前端自造类型用 camelCase（`TickPoint`）。
@@ -124,7 +150,7 @@
    翻译。新代码至少做到：面向用户的中文文案 + 下一步动作，API 原文只作调试信息。
 5. 弹窗内写操作失败时，错误必须渲染在弹窗内；页面级 `n-alert` 会被遮罩挡住
    （F-30：`features/protection/ProtectiveOrdersPanel.vue:695-700`、`features/backtest/BacktestView.vue:603`、
-   `views/UsersView.vue:215`）。
+   `features/users/UsersView.vue:215`）。
 
 ### 5. 测试规范
 
@@ -200,7 +226,8 @@
      `REALTIME_FLUSH_FALLBACK_MS=100` 兜底触发，单次预算 `REALTIME_FLUSH_MAX_ITEMS=200` 帧 /
      `REALTIME_FLUSH_BUDGET_MS=8`；超预算时**只回填未应用的 final 与末根**到下一帧，不得整
      entry 回填（会把已应用的帧再应用一遍）。
-   - 路由预取（`lib/route_prefetch.ts`）：列表稳定后空闲 `import("../views/SymbolView.vue")`；
+   - 路由预取（`lib/route_prefetch.ts`）：列表稳定后空闲加载 `SymbolView`（loader 由 MarketView
+  注入 `import("./SymbolView.vue")`，lib 不得反向 import feature）；
      rIC `timeout=2000ms` + `setTimeout(1000ms)` 兜底。失败静默并清空缓存 promise，允许后续重试，
      总尝试 `SYMBOL_VIEW_PREFETCH_MAX_ATTEMPTS=2`（初试 + 1 次）后放弃，避免坏 chunk 风暴。
    - 卸载 guard：`MarketView` 的 `loadInstruments().then(...)` 必须检查 `_disposed`；离页后

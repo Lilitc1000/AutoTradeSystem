@@ -41,11 +41,11 @@ import {
   type CostProfileVersionView,
   type CostSource,
   type SlippageMode,
-} from "../api/cost_profiles";
-import { marketApi } from "../api/market";
-import { errorText } from "../lib/errors";
-import { localReceiveTime } from "../lib/time_display";
-import { useAuthStore } from "../stores/auth";
+} from "../../api/cost_profiles";
+import { marketApi } from "../../api/market";
+import { errorText } from "../../lib/errors";
+import { localReceiveTime } from "../../lib/time_display";
+import { useAuthStore } from "../../stores/auth";
 
 interface CostRow {
   symbol: string;

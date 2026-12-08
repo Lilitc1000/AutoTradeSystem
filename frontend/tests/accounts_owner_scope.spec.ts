@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TradeAccountView } from "../src/api/accounts";
 import type { UserView } from "../src/api/users";
 import { useAuthStore } from "../src/stores/auth";
-import AccountsView from "../src/views/AccountsView.vue";
+import AccountsView from "../src/features/account/AccountsView.vue";
 import { jsonResponse } from "./helpers/http";
 
 class ResizeObserverStub {

@@ -11,34 +11,34 @@ import {
 } from "vue";
 import { useRoute } from "vue-router";
 import { NAlert, NButton, NTag, useMessage } from "naive-ui";
-import { useAccountStore } from "../stores/account";
-import { useMarketStore } from "../stores/market";
-import { useOwnerScopeStore } from "../stores/ownerScope";
-import { useTradeAccountsStore } from "../stores/tradeAccounts";
-import KLineChart from "../components/KLineChart.vue";
-import TimeShareChart from "../components/TimeShareChart.vue";
-import OrderBook from "../components/OrderBook.vue";
-import OrderPanel from "../components/OrderPanel.vue";
-import QuoteSourceBadge from "../components/QuoteSourceBadge.vue";
-import BarSourceBadge from "../components/BarSourceBadge.vue";
-import TradeDetailModal from "../components/TradeDetailModal.vue";
-import ProtectiveOrderModal from "../components/ProtectiveOrderModal.vue";
-import OrderConfirmModal from "../components/OrderConfirmModal.vue";
-import { tradesApi, type TradeListItem } from "../api/trades";
-import { protectiveOrdersApi, type ProtectiveOrderView } from "../api/protective_orders";
-import { marketApi, type RollEvent, type RollEventStatus } from "../api/market";
-import { intervalLabel, normalizeIntervals } from "../lib/intervals";
-import { useKlineInterval } from "../shared/composables/useKlineInterval";
-import { errorText } from "../lib/errors";
+import { useAccountStore } from "../../stores/account";
+import { useMarketStore } from "../../stores/market";
+import { useOwnerScopeStore } from "../../stores/ownerScope";
+import { useTradeAccountsStore } from "../../stores/tradeAccounts";
+import KLineChart from "../../components/KLineChart.vue";
+import TimeShareChart from "../../components/TimeShareChart.vue";
+import OrderBook from "../../components/OrderBook.vue";
+import OrderPanel from "../../components/OrderPanel.vue";
+import QuoteSourceBadge from "../../components/QuoteSourceBadge.vue";
+import BarSourceBadge from "../../components/BarSourceBadge.vue";
+import TradeDetailModal from "../../components/TradeDetailModal.vue";
+import ProtectiveOrderModal from "../../components/ProtectiveOrderModal.vue";
+import OrderConfirmModal from "../../components/OrderConfirmModal.vue";
+import { tradesApi, type TradeListItem } from "../../api/trades";
+import { protectiveOrdersApi, type ProtectiveOrderView } from "../../api/protective_orders";
+import { marketApi, type RollEvent, type RollEventStatus } from "../../api/market";
+import { intervalLabel, normalizeIntervals } from "../../lib/intervals";
+import { useKlineInterval } from "../../shared/composables/useKlineInterval";
+import { errorText } from "../../lib/errors";
 import {
   MANUAL_VIEW_RENEW_MS,
   manualViewBadge,
   parseManualViewResult,
   type ManualViewState,
-} from "../lib/manual_view";
-import { changeClass, fmt, fmtPct } from "../lib/format";
-import { heldContractsOf, normalizeContract } from "../lib/order";
-import { buildIntraday } from "../lib/intraday";
+} from "../../lib/manual_view";
+import { changeClass, fmt, fmtPct } from "../../lib/format";
+import { heldContractsOf, normalizeContract } from "../../lib/order";
+import { buildIntraday } from "../../lib/intraday";
 import {
   liveOpenBlockedReason,
   num,
@@ -46,9 +46,9 @@ import {
   quoteChangePct,
   quoteDisplayLast,
   quotePriceVisible,
-} from "../lib/quote";
-import { buildRollMarkers, buildTradeMarkers, type ChartMarker } from "../lib/trade_markers";
-import { KLINE_WINDOW_MAX } from "../lib/kline_window";
+} from "../../lib/quote";
+import { buildRollMarkers, buildTradeMarkers, type ChartMarker } from "../../lib/trade_markers";
+import { KLINE_WINDOW_MAX } from "../../lib/kline_window";
 import {
   alignToTick,
   canEditProtectivePrice,
@@ -57,7 +57,7 @@ import {
   validateTriggerPrice,
   type ProtectiveDragPayload,
   type ProtectiveLine,
-} from "../lib/protective";
+} from "../../lib/protective";
 
 const route = useRoute();
 const message = useMessage();

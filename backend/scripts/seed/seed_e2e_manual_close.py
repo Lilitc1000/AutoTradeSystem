@@ -45,8 +45,8 @@ from sqlalchemy import delete, select
 from futures_trading.common.crypto import encrypt
 from futures_trading.common.security import hash_password
 from futures_trading.common.settings import settings
-from futures_trading.trading.application.manual_close_runner import ManualCloseRunner
-from futures_trading.trading.application.manual_close_service import leg_signal_id
+from futures_trading.trading.application.execution.manual_close_runner import ManualCloseRunner
+from futures_trading.trading.application.execution.manual_close_service import leg_signal_id
 from futures_trading.trading.infrastructure.persistence.database import database
 from futures_trading.trading.infrastructure.persistence.models import (
     AuditLog,

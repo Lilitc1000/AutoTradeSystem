@@ -65,7 +65,9 @@ bash scripts/quality/ratchet.sh backend
    scope 白名单：`frontend|backend|ctp|trading|auth|infra|chat|skill|incident-report|knowledge-base`；
    标题/正文格式见 `docs/agents/workflow.md` §10（Why/What/Verification/Refs）
 5. K 线时间统一 tqsdk START 约定（细节见 docs/agents/backend.md）
-6. 前端改完必须 `npx vue-tsc -b`；E2E 一律走 `bash scripts/test/run_e2e.sh`（容器化，勿在 frontend 容器装浏览器）
+6. 前端改完必须 `npx vue-tsc -b`，并跑 `bash scripts/quality/ratchet.sh frontend`
+   （含 feature 边界/未归类/新增跨 feature/环检查）；E2E 一律走 `bash scripts/test/run_e2e.sh`
+   （容器化，勿在 frontend 容器装浏览器）
 7. **凭据只走环境，不走上下文**：密码/密钥存 gitignored 的 `.env` 或服务端（如 `trade_accounts` 表），
    使用时引用环境变量 `$VAR`（agent 只知变量名，不知值）；**禁止**将凭据写入任何 md/代码/提交，
    禁止 `cat`/`echo` 凭据值进命令输出；需要用户现场输入的凭据由用户即时提供，不得索要存档

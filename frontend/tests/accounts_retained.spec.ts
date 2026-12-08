@@ -10,7 +10,7 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActivateAccountResult, SwitchPreflight, TradeAccountView } from "../src/api/accounts";
-import AccountsView from "../src/views/AccountsView.vue";
+import AccountsView from "../src/features/account/AccountsView.vue";
 import { jsonResponse } from "./helpers/http";
 import { mountWithProviders } from "./helpers/mount";
 

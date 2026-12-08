@@ -8,7 +8,7 @@ import { flushPromises } from "@vue/test-utils";
 import { NSelect } from "naive-ui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TradeAccountView } from "../src/api/accounts";
-import AccountsView from "../src/views/AccountsView.vue";
+import AccountsView from "../src/features/account/AccountsView.vue";
 import { jsonResponse } from "./helpers/http";
 import { mountWithProviders } from "./helpers/mount";
 

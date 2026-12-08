@@ -85,6 +85,11 @@
 
 - **旧代码清理（死代码）**：改造/重构必须在同一变更内删除被替换的旧实现（函数/类/路由/DTO/store/component/type/test/imports），禁止新旧并行、注释保留或“以后再说”；兼容层必须经用户/产品批准，写明移除条件与期限。
 - **批次门禁增加死代码检查**：后端 `ruff check` + `mypy`；前端 `vue-tsc`；引入 `vulture`/`knip` 后纳入门禁；reviewer 检查旧调用点/旧路由/旧 DTO 是否删除。
+- **前端 feature 边界门禁（G-12）**：前端改动跑 `bash scripts/quality/ratchet.sh frontend`；
+  其中 `frontend_boundaries.py check` 校验 feature map、跨 feature 只经 `index.ts`、
+  shared 不依赖 feature、router 只 import feature 公开出口、未归类/新增边/环。
+  `views/` 只留应用壳（Login/Setup/Password/NotFound）；业务页面落 `features/<feature>/`。
+  规则与 baseline 见 `docs/agents/frontend.md`「feature 边界」。
 
 - **F 清单冻结**：开批前由 product 选定本批 F-ID（P0/P1），写入 backlog 批次表；本批只修清单内问题。
 - **新发现处理**：修复/评审中发现新问题标 `NEXT-BATCH`，不扩展本批；只有 P0（资金/数据/安全）可中断本批，由主控决定。

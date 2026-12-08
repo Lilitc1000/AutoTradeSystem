@@ -10,7 +10,7 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { NMessageProvider } from "naive-ui";
 import { createMemoryHistory, createRouter } from "vue-router";
-import SymbolView from "../src/views/SymbolView.vue";
+import SymbolView from "../src/features/market/SymbolView.vue";
 import type { TradeAccountView } from "../src/api/accounts";
 import type { QuoteSnapshot } from "../src/api/market";
 import { useAuthStore } from "../src/stores/auth";

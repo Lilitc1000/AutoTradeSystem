@@ -48,7 +48,7 @@ import {
   NTag,
   useMessage,
 } from "naive-ui";
-import ReconciliationCard from "../components/ReconciliationCard.vue";
+import ReconciliationCard from "../../components/ReconciliationCard.vue";
 import {
   accountsApi,
   type AccountPayload,
@@ -56,12 +56,12 @@ import {
   type EnvironmentCorrection,
   type SwitchPreflight,
   type TradeAccountView,
-} from "../api/accounts";
-import { ApiAbortError } from "../api/client";
+} from "../../api/accounts";
+import { ApiAbortError } from "../../api/client";
 import {
   reconciliationApi,
   type ReconciliationView,
-} from "../api/reconciliation";
+} from "../../api/reconciliation";
 import {
   type AccountEnvironment,
   brokerHintWarning,
@@ -72,13 +72,13 @@ import {
   environmentWarningText,
   normalizeEnvironment,
   unknownEnvironmentHint,
-} from "../lib/accountEnvironment";
+} from "../../lib/accountEnvironment";
 import {
   authRequiredFormHint,
   authRequiredLabel,
   authRequiredTagType,
   normalizeAuthRequired,
-} from "../lib/accountAuth";
+} from "../../lib/accountAuth";
 import {
   accountStateDisplay,
   accountUsage,
@@ -86,14 +86,14 @@ import {
   retainedReasonHint,
   type AccountStateTagType,
   type AccountUsage,
-} from "../lib/accountUsage";
+} from "../../lib/accountUsage";
 import {
   activateNotice,
   retainedAfterSwitch,
   switchBlockedInfo,
   switchRetainedText,
-} from "../lib/accountSwitch";
-import { errorText } from "../lib/errors";
+} from "../../lib/accountSwitch";
+import { errorText } from "../../lib/errors";
 import {
   DEFAULT_CTP_SESSION_PROFILE,
   CTP_SESSION_PROFILE_HINT,
@@ -102,12 +102,12 @@ import {
   ctpSessionProfileLabel,
   normalizeCtpSessionProfile,
   type CtpSessionProfile,
-} from "../lib/ctpSessionProfile";
-import { useAccountStore } from "../stores/account";
-import { useAuthStore } from "../stores/auth";
-import { useOwnerScopeStore } from "../stores/ownerScope";
-import { useTradeAccountsStore } from "../stores/tradeAccounts";
-import { useTradingStore } from "../stores/trading";
+} from "../../lib/ctpSessionProfile";
+import { useAccountStore } from "../../stores/account";
+import { useAuthStore } from "../../stores/auth";
+import { useOwnerScopeStore } from "../../stores/ownerScope";
+import { useTradeAccountsStore } from "../../stores/tradeAccounts";
+import { useTradingStore } from "../../stores/trading";
 
 /** 表单字段 → 中文名（422 校验错误翻译用） */
 const FIELD_LABELS: Record<string, string> = {

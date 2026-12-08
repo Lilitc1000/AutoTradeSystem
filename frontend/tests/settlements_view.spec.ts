@@ -10,7 +10,7 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { NDatePicker, NPagination, NSelect } from "naive-ui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { settlementCsvFilename } from "../src/api/settlements";
-import SettlementsView from "../src/views/SettlementsView.vue";
+import SettlementsView from "../src/features/settlement/SettlementsView.vue";
 import { jsonResponse } from "./helpers/http";
 import { mountWithProviders } from "./helpers/mount";
 

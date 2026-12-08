@@ -7,42 +7,42 @@ const routes = [
   { path: "/setup", name: "setup", component: () => import("./views/SetupView.vue") },
   // R-26：/dashboard 就地升级为交易工作台（不新增 /trading、不做旧路由重定向）。
   { path: "/dashboard", name: "dashboard", component: () => import("./features/trading-desk").then((m) => m.TradingDeskView) },
-  { path: "/market", name: "market", component: () => import("./views/MarketView.vue") },
-  { path: "/market/:symbol", name: "symbol", component: () => import("./views/SymbolView.vue") },
-  { path: "/strategies", name: "strategies", component: () => import("./features/strategy/StrategiesView.vue") },
+  { path: "/market", name: "market", component: () => import("./features/market").then((m) => m.MarketView) },
+  { path: "/market/:symbol", name: "symbol", component: () => import("./features/market").then((m) => m.SymbolView) },
+  { path: "/strategies", name: "strategies", component: () => import("./features/strategy").then((m) => m.StrategiesView) },
   // B8-D：新建策略全页三步向导（必须放在 :strategyId 之前，避免被当成策略 id）。
   {
     path: "/strategies/new",
     name: "strategy-new",
-    component: () => import("./features/strategy/StrategyWizardView.vue"),
+    component: () => import("./features/strategy").then((m) => m.StrategyWizardView),
   },
   // S-08：列表/详情分离；详情承载历史版本、代码/参数编辑与 R-10 风控。
   {
     path: "/strategies/:strategyId",
     name: "strategy-detail",
-    component: () => import("./features/strategy/StrategyDetailView.vue"),
+    component: () => import("./features/strategy").then((m) => m.StrategyDetailView),
   },
-  { path: "/backtest", name: "backtest", component: () => import("./features/backtest/BacktestView.vue") },
+  { path: "/backtest", name: "backtest", component: () => import("./features/backtest").then((m) => m.BacktestView) },
   // 回测列表/详情独立路由：同一组件由 :runId 驱动（避免复制加载/图表逻辑）。
   {
     path: "/backtest/:runId",
     name: "backtest-detail",
-    component: () => import("./features/backtest/BacktestView.vue"),
+    component: () => import("./features/backtest").then((m) => m.BacktestView),
     props: true,
   },
-  { path: "/settlements", name: "settlements", component: () => import("./views/SettlementsView.vue") },
+  { path: "/settlements", name: "settlements", component: () => import("./features/settlement").then((m) => m.SettlementsView) },
   // /manual 已移除：下单统一在品种详情页（/market/:symbol）内嵌面板完成
   { path: "/manual", redirect: "/market" },
-  { path: "/accounts", name: "accounts", component: () => import("./views/AccountsView.vue") },
+  { path: "/accounts", name: "accounts", component: () => import("./features/account").then((m) => m.AccountsView) },
   // 成本配置（Wave RC-C1）：仅管理员可用；普通用户直达会被守卫重定向到总览。
   {
     path: "/settings/costs",
     name: "costs",
-    component: () => import("./views/CostProfilesView.vue"),
+    component: () => import("./features/cost").then((m) => m.CostProfilesView),
   },
   // 换月计划（Wave RC-H）：列表/详情/人工介入；普通用户可见，后端按 owner 兜底。
-  { path: "/rolls", name: "rolls", component: () => import("./views/RollsView.vue") },
-  { path: "/users", name: "users", component: () => import("./views/UsersView.vue") },
+  { path: "/rolls", name: "rolls", component: () => import("./features/roll").then((m) => m.RollsView) },
+  { path: "/users", name: "users", component: () => import("./features/users").then((m) => m.UsersView) },
   { path: "/password", name: "password", component: () => import("./views/PasswordView.vue") },
   // S-12：未知路径在外壳内渲染 404，不留空白页（必须放在最后）。
   { path: "/:pathMatch(.*)*", name: "not-found", component: () => import("./views/NotFoundView.vue") },

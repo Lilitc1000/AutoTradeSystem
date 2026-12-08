@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { defineComponent } from "vue";
-import SymbolView from "../src/views/SymbolView.vue";
+import SymbolView from "../src/features/market/SymbolView.vue";
 import { useAuthStore } from "../src/stores/auth";
 import { useTradeAccountsStore } from "../src/stores/tradeAccounts";
 import { useKlineInterval, KLINE_INTERVAL_STORAGE_KEY } from "../src/shared/composables/useKlineInterval";

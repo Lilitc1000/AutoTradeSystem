@@ -5,7 +5,7 @@ import { nextTick } from "vue";
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { NMessageProvider } from "naive-ui";
-import MarketView from "../src/views/MarketView.vue";
+import MarketView from "../src/features/market/MarketView.vue";
 import Sparkline from "../src/components/Sparkline.vue";
 import { useMarketStore } from "../src/stores/market";
 import { MARKET_LIST_CACHE_IDLE_MS } from "../src/lib/market_list_cache";
@@ -33,7 +33,7 @@ vi.mock("vue-router", () => ({
 }));
 
 // 首屏空闲预取会动态 import SymbolView：测试替换为轻量组件，避免加载真实图表依赖。
-vi.mock("../src/views/SymbolView.vue", () => ({
+vi.mock("../src/features/market/SymbolView.vue", () => ({
   default: { name: "SymbolViewStub", template: "<div />" },
 }));
 

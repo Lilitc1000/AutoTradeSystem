@@ -36,8 +36,9 @@ let _attempts = 0;
 let _idlePending = false;
 
 /** 预取 SymbolView 模块：并发/重复调用共享同一次尝试；失败后清空 promise 允许重试一次。
- *  无论成功失败都不向调用方抛错。 */
-export function prefetchSymbolView(loader: ModuleLoader = _loadSymbolView): Promise<void> {
+ *  无论成功失败都不向调用方抛错。
+ *  loader 由调用方注入：lib 是共享层，不得反向 import feature（G-12 边界）。 */
+export function prefetchSymbolView(loader: ModuleLoader): Promise<void> {
   if (_loadPromise !== null) return _loadPromise;
   if (_loaded) return Promise.resolve();
   _attempts += 1;
@@ -67,7 +68,7 @@ export function isSymbolViewPrefetched(): boolean {
 
 /** 空闲调度一次 SymbolView 预取：rIC 2s 超时 + setTimeout 1s 兜底，双触发只执行一次。
  *  返回取消函数；只取消「尚未开始的调度」，不会中断已开始的 import。 */
-export function prefetchSymbolViewWhenIdle(loader?: ModuleLoader): () => void {
+export function prefetchSymbolViewWhenIdle(loader: ModuleLoader): () => void {
   if (typeof window === "undefined") return () => {};
   // 已加载（或失败重试已用尽）→ 不再调度；失败但仍有重试机会时允许再次调度。
   if (_loaded || _loadPromise !== null || _idlePending) return () => {};
@@ -121,8 +122,4 @@ export function resetSymbolViewPrefetch(): void {
   _loaded = false;
   _attempts = 0;
   _idlePending = false;
-}
-
-function _loadSymbolView(): Promise<unknown> {
-  return import("../views/SymbolView.vue");
 }

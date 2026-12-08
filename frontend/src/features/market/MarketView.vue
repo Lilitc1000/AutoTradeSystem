@@ -12,7 +12,7 @@ import {
   clearMarketListCaches,
   createMarketListCaches,
   MARKET_LIST_CACHE_IDLE_MS,
-} from "../lib/market_list_cache";
+} from "../../lib/market_list_cache";
 
 /** sparkline 独立刷新周期：价格文本随 250ms 批量窗口更新，走势降频到 1s，
  *  避免 86 条 SVG path 每秒重算多次。静市（全 closed/unavailable）降为 5s，
@@ -52,20 +52,20 @@ import {
 } from "vue";
 import { useRouter } from "vue-router";
 import { NAlert, NButton, NInput, NSkeleton, NTag } from "naive-ui";
-import { useMarketStore } from "../stores/market";
-import { useTradeAccountsStore } from "../stores/tradeAccounts";
-import Sparkline from "../components/Sparkline.vue";
-import QuoteSourceBadge from "../components/QuoteSourceBadge.vue";
-import { changeClass, fmt, fmtPct } from "../lib/format";
-import type { ListSparkline } from "../lib/list_sparkline";
+import { useMarketStore } from "../../stores/market";
+import { useTradeAccountsStore } from "../../stores/tradeAccounts";
+import Sparkline from "../../components/Sparkline.vue";
+import QuoteSourceBadge from "../../components/QuoteSourceBadge.vue";
+import { changeClass, fmt, fmtPct } from "../../lib/format";
+import type { ListSparkline } from "../../lib/list_sparkline";
 import {
   buildMarketCards,
   buildSparkMap,
   pruneMarketListCaches,
   type MarketCardModel,
-} from "../lib/market_list_cache";
-import { CATEGORY_ORDER, categoryOf, type Category } from "../lib/product_categories";
-import { prefetchSymbolViewWhenIdle } from "../lib/route_prefetch";
+} from "../../lib/market_list_cache";
+import { CATEGORY_ORDER, categoryOf, type Category } from "../../lib/product_categories";
+import { prefetchSymbolViewWhenIdle } from "../../lib/route_prefetch";
 import {
   isQuietMarket,
   LIST_POLL_MS,
@@ -73,8 +73,8 @@ import {
   LIST_SPARK_MS,
   LIST_SPARK_QUIET_MS,
   TRADING_DAY_CHECK_MS,
-} from "../lib/market_cadence";
-import { tradingDaySignature } from "../lib/trading_sessions";
+} from "../../lib/market_cadence";
+import { tradingDaySignature } from "../../lib/trading_sessions";
 
 const market = useMarketStore();
 const tradeAccounts = useTradeAccountsStore();
@@ -342,7 +342,7 @@ function _scheduleDetailPrefetch() {
   if (!_isLive()) return;
   if (_prefetchScheduled || market.instruments.length === 0) return;
   _prefetchScheduled = true;
-  _cancelPrefetch = prefetchSymbolViewWhenIdle();
+  _cancelPrefetch = prefetchSymbolViewWhenIdle(() => import("./SymbolView.vue"));
 }
 
 /** 卡片 pointerenter：用户大概率马上点进详情，共享同一个空闲调度；

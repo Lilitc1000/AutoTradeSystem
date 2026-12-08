@@ -1,6 +1,6 @@
 # AutoTradeSystem 架构地图（永久）
 
-> 状态：永久文档，随架构演进更新；最后更新 2026-12-05（批次 4/5 收口）。
+> 状态：永久文档，随架构演进更新；最后更新 2026-12-09（G-12 前端 feature 边界收口）。
 > 适用范围：后端模块边界、进程职责、前后端依赖方向、保护单唯一入口与跨模块不变量。
 > 本文不替代代码与运行行为（AGENTS.md #8：代码 > 测试 > 文档）；发现冲突按代码修正本文。
 > 设计页格式（不变量/影响面/失败路径/批次）见 `docs/agents/architect.md`；项目期批次执行记录查 git 历史（临时计划闭环后删除）。
@@ -114,16 +114,27 @@ module A ──> module B 的公开 application 接口（B.public / B/__init__.p
 ```
 frontend/src/
 ├── App.vue / router.ts              # 应用外壳：导航、路由注册、全局账号/主题
+├── views/                           # 应用壳页面：Login/Setup/Password/NotFound
 ├── features/
 │   ├── trading-desk/                # R-26 交易工作台：五 Tab、K 线抽屉、行详情
 │   ├── strategy/                    # 策略库/详情/向导/编辑器/运行检查
 │   ├── backtest/                    # 回测列表/详情/扫描/报告
-│   └── protection/                  # 保护单创建/编辑/OCO 组件、拖线纯函数
+│   ├── protection/                  # 保护单创建/编辑/OCO 组件、拖线纯函数
+│   ├── market/                      # 行情列表与品种详情
+│   ├── settlement/                  # 结算单/权益
+│   ├── account/                     # 交易账号管理
+│   ├── roll/                        # 换月计划
+│   ├── cost/                        # 成本配置
+│   └── users/                       # 用户管理
 └── shared/                          # 跨 feature 复用：api/client、通用组件、lib、全局 store
 ```
 
 规则：
 
+- **G-12 已落地**：业务视图均在 `features/<feature>/` 且各有 `index.ts` 公开出口；
+  `views/` 只保留应用壳（Login/Setup/Password/NotFound）。机器门禁
+  `python3 scripts/quality/frontend_boundaries.py check`（已接入 `ratchet.sh frontend`），
+  feature map/baseline 在 `scripts/quality/baseline/frontend_boundaries.json`。
 - **feature 是业务切片**，不是 DDD 层：内部按 `views/components/api/stores/lib` 轻量组织，
   不建 entity/value object/repository/domain service。
 - **跨 feature 只经 `index.ts` 出口**；禁止直接 import 另一个 feature 的内部文件。
@@ -198,7 +209,7 @@ frontend/src/
 | INV-ARCH-06 | **时区唯一**：容器 `TZ=Asia/Shanghai`，只用本地 `datetime.now()`；禁止自行 +8/tz 转换；K 线统一 tqsdk START 戳 | `rg "hours=8|utcnow|astimezone" backend/src` 白名单审查；K 线测试 |
 | INV-ARCH-07 | **account_id 全链路**：Trade/DailyPnl/Settlement/Position/查询/策略恢复/保护单/对账键均带账号维度 | 多账号隔离测试；查询参数/索引审查 |
 | INV-ARCH-08 | **模块依赖单向**：禁止循环、禁止跨模块内部 import、processes 不承载业务规则 | `rg "import.*infrastructure" domain` 为空；reviewer 检查；后续可加架构检查脚本 |
-| INV-ARCH-09 | **前端跨 feature 只经出口**；shared 不依赖 feature；不照搬 DDD | import 审查；`vue-tsc`；reviewer |
+| INV-ARCH-09 | **前端跨 feature 只经出口**；shared 不依赖 feature；不照搬 DDD | `python3 scripts/quality/frontend_boundaries.py check`（feature map/未归类/新增边/环）；import 审查；`vue-tsc`；reviewer |
 | INV-ARCH-10 | **保护单唯一管理入口**：工作台 Tab；旧 `/protective-orders` 直接 404，无重定向/别名 | E2E 深链 404；`rg '"/protective-orders"' frontend/src` 为 0、`rg 'ProtectiveOrdersView|OpenOrdersCard' frontend/src frontend/tests` 为 0（API/mock 与 404 断言除外） |
 | INV-ARCH-11 | **K 线定位在工作台内抽屉**：点成交行 K 线图标打开抽屉并定位；详情↔抽屉共享周期与存储键，**默认 day**（可切 1m/3m/5m/15m/30m/60m/4h/day），重开/切成交不重置；不引入跨页面返回链；关闭保留 Tab/分页/筛选/行高亮 | E2E：URL 不变、默认 day、含 4h、共享周期不重置、状态保留、目标 bar/行高亮 |
 | INV-ARCH-12 | **R-12 口径**：OCO 成组改价只走表单 `PATCH /oco/{group}`；K 线拖线只改被拖单腿；不新增 K 线成组拖线 | E2E/单测断言 PATCH 目标与次数 |
@@ -223,8 +234,8 @@ frontend/src/
   不保留别名/重定向/隐藏开关；发现残留按 INV-ARCH-04/10 处理。
 - **processes 存量业务编排**：`trade_gateway`/`strategy_core` 等仍有保护单/策略循环逻辑，
   属历史现状；不得据此把新业务继续堆进 processes，按“触碰即迁”逐步下沉。
-- **旧目录扁平结构**：前端 `views/components/api/stores/lib` 与后端 `trading/` 大包在迁移完成前
-  继续存在；新增代码遵守目标边界即可，不要求一次搬迁。
+- **后端旧目录扁平结构**：后端 `trading/` 大包在迁移完成前继续存在；新增代码遵守目标边界即可，
+  不要求一次搬迁。前端业务视图已在 G-12 迁入 `features/`，`views/` 只留应用壳。
 - **数据源不可得**：真实 T3/外部账号等按 `docs/agents/test.md` 记 BLOCKED/EXEMPT，不判代码失败。
 
 ## 9. 架构变更流程

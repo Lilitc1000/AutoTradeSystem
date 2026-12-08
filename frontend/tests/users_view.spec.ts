@@ -2,7 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises } from "@vue/test-utils";
-import UsersView from "../src/views/UsersView.vue";
+import UsersView from "../src/features/users/UsersView.vue";
 import type { UserView } from "../src/api/users";
 import { jsonResponse } from "./helpers/http";
 import { mountWithProviders } from "./helpers/mount";

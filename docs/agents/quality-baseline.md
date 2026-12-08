@@ -18,7 +18,7 @@
 
 1. 质量门禁只覆盖 lint/类型，**不覆盖死代码、重复、循环依赖、文件体量、依赖方向**；
 2. 存量债没有冻结基线，新增代码可以继续加厚巨型文件与重复实现；
-3. 后端 `processes/` 与 `trading/application/` 存在业务编排落位偏差，前端 `views/` 与 `api/` 存在重复封装；
+3. 后端 `processes/` 与 `trading/application/` 存在业务编排落位偏差，前端 `api/` 存在重复封装；
 4. vulture / import-linter / jscpd / knip / ESLint / madge 均未安装，`workflow.md` 写的“引入后纳入门禁”尚未落地。
 
 ---
@@ -53,7 +53,7 @@
 | 维度 | 数据 | 判定 |
 |---|---|---|
 | `frontend/src` | 50 个 `.vue` + 90 个 `.ts`，45,705 行 | 头部集中，工具缺口大 |
-| `views/` | 15 个文件（扁平） | 仅 `trading-desk` 已迁 feature；其余仍在 views |
+| `views/` | 4 个文件（应用壳） | G-12 已把业务视图迁入 `features/`；views 仅 Login/Setup/Password/NotFound |
 | `features/` | 3 个：`trading-desk` / `backtest` / `protection` | `strategy` feature 未建立；与 architecture §5 目标有差距 |
 | `lib/` | 49 个纯函数文件 | 文件偏碎但职责清晰；需防重复格式化 |
 | `api/` | 18 个文件 | **13 个域文件各自实现 `req()`**，`client.ts` 已有 `apiFetch/apiRequest` 却未统一 |
@@ -63,16 +63,16 @@
 
 | 文件 | 行数 |
 |---|---|
-| `views/StrategyDetailView.vue` | 2,810 |
+| `features/strategy/StrategyDetailView.vue` | 2,810 |
 | `features/backtest/BacktestView.vue` | 2,344 |
-| `views/SettlementsView.vue` | 1,690 |
-| `views/CostProfilesView.vue` | 1,681 |
+| `features/settlement/SettlementsView.vue` | 1,690 |
+| `features/cost/CostProfilesView.vue` | 1,681 |
 | `components/KLineChart.vue` | 1,581 |
-| `views/AccountsView.vue` | 1,537 |
-| `views/StrategyWizardView.vue` | 1,413 |
-| `views/RollsView.vue` | 1,386 |
+| `features/account/AccountsView.vue` | 1,537 |
+| `features/strategy/StrategyWizardView.vue` | 1,413 |
+| `features/roll/RollsView.vue` | 1,386 |
 | `stores/market.ts` | 1,314 |
-| `views/SymbolView.vue` | 1,242 |
+| `features/market/SymbolView.vue` | 1,242 |
 | `lib/strategy_ir.ts` | 1,204 |
 
 ### 2.3 重复实现与依赖方向（实测）
@@ -235,7 +235,8 @@
 
 - 只保留 `features/{trading-desk,strategy,backtest,protection}` + `shared/`；
 - `shared/` 不依赖 feature；feature 之间只经 `index.ts`；
-- `views/components/api/stores/lib` 扁平结构是“现状例外”，G-01-F 按 feature 逐个触碰即迁；
+- 前端业务视图已在 G-12 迁入 `features/`，`views/` 只留应用壳（Login/Setup/Password/NotFound）；
+  共享层 `api/components/lib/stores/shared` 保持共享，不为了整齐搬进 feature；
 - `accounts/market/settlements/rolls/cost-profiles` 是否新建 feature，**不在本文擅自扩展**；
   先维持 views，待 architecture 变更后再定；
 - 新代码不得在 `views/` 再堆第二套工作台/第二套保护单管理入口。
@@ -504,6 +505,57 @@ processes/                       # 组合根/生命周期
 后续触碰即消；`common` 与 `domain` 的共享类型依赖保留现状（kernel 允许引用 domain 纯类型），
 完整 layers 暂不把 common/domain 纳入。
 
+### 3.12 G-09-A 命名与注释门禁落地状态（2026-12-09）
+
+**范围**：只新增质量脚本与基线，不改业务注释/变量；全量清理留给 G-09 后续批次。
+
+**产物**：
+
+```text
+scripts/quality/naming_comments.py                 # check / baseline / explain
+scripts/quality/baseline/naming_comments.json      # 文件 x 类别存量冻结
+scripts/quality/README.md                          # 命令与规则
+```
+
+**检测口径**：
+
+| 类别 | 规则 | 允许的永久语义 |
+|---|---|---|
+| `identifier_batch` | 标识符 `b7_`/`f80_`/`S02_`/`B8F` 等 1–2 位数字批次前缀 | `INV_*`、`R10_*`、`E2E_*`、`P0`–`P5`、`*_REVISION` |
+| `identifier_date` | 标识符 `_20261209` 日期后缀 | — |
+| `comment_batch` | 注释/docstring 中 `Wave`、`批次N`、`B8-D`、`G-01-E3` 等 | `INV-*`、`R10*`、`Q-R*`、裸 `P0`–`P5` |
+| `test_title_batch` | `describe/it/test` 标题中的批次号 | 同上 |
+| `comment_marker` | `TODO/FIXME/HACK/XXX`、`兼容`、开发语义 `临时` | 临时文件/库/账号等技术短语不误报 |
+
+- 按「文件 x 类别」计数冻结；新增文件出现命中、同文件命中数上升即失败；
+- baseline `--update` 只允许收紧（同文件类别计数下降、删除清零条目），新增命中必须
+  先语义化命名/注释；
+- 规则版本（`rules_version`）变化、未映射代码文件（`.js/.tsx/.jsx` 等）、基线缺失/损坏、
+  Python 解析失败、git 不可用一律 fail-closed；
+- `--staged` 用 git 索引快照；`ratchet.sh backend|frontend|all` 已接入。
+
+**当前存量（2026-12-09，工作区）**：
+
+| scope | 命中文件 | 批次注释 | 标记词 | 标识符批次 | 标题批次 | 合计 |
+|---|---:|---:|---:|---:|---:|---:|
+| backend | 386 | 1,654 | 105 | 12 | 0 | 1,771 |
+| frontend | 189 | 359 | 55 | 11 | 38 | 463 |
+
+合计 **2,234 处**。存量主要来自后端测试 docstring、前端 API/视图注释与 E2E 标题；
+`identifier_date=0`。当前全量 `check` exit 0。
+
+**负向验证**：临时新增含 `b7_probe` 标识符、`# B7 批次` 注释、`TODO` 标记的探针文件，
+`check` 均非 0；新增 `.js` 代码文件触发 `未映射代码文件类型`；还原后 exit 0，业务源码无改动。
+
+**风险**：
+
+- 文件级基线对“整文件搬迁 + 保留旧注释”的纯重构较严格（新路径会被视为新增）；
+  触碰时先语义化，或由 reviewer 批准后按“只减不增”处理；
+- 注释中的 `P0`–`P5` 与 `R-xx` 需求编号经审计确认语义混杂：`P0`–`P5` 作为严重级别放行，
+  `R-xx` 仍按注释文本冻结，后续 G-09 清理批次再人工归类；
+- 词法扫描不做完整 TS AST；模板表达式/正则字面量中的批次名可能漏检，但代码标识符、
+  注释与测试标题三条主路径已覆盖当前审计口径。
+
 ---
 
 ## 4. 不变量（逐条可检验）
@@ -630,7 +682,7 @@ processes/                       # 组合根/生命周期
 
 ## 9. 非目标
 
-- 不做一次性目录大搬迁（`trading/` → 顶层模块、`views/` → 全量 features）。
+- 不做一次性目录大搬迁（后端 `trading/` → 顶层模块）；前端 `views/` → 全量 features 已由 G-12 完成。
 - 不追求 `noqa`/`type: ignore` 清零；只要求不再增长并有计划下降。
 - 不引入微服务、独立数据库、通用消息中间件、CQRS/event sourcing。
 - 不改业务契约、DB schema、交易状态机、账号隔离、时区口径。
