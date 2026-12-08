@@ -11,8 +11,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from decimal import Decimal
 
+from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.types import Price, Quantity
-from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.application.strategy_runtime import (
     RISK_PENDING_DRAINING_OPEN,
     StrategyRuntime,

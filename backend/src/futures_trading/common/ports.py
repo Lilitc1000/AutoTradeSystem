@@ -1,9 +1,11 @@
-"""端口定义：domain 与外部世界的唯一契约。
+"""端口定义：domain 与外部世界的唯一契约（kernel，G-08-B0 原样下沉）。
 
 - MarketDataPort：行情来源（回测：历史重放；实盘：CTP 行情）
 - OrderPort：报单执行（回测：BacktestBroker；实盘：CTP 报单）
 - AccountPort：账户查询（回测：虚拟账户；实盘：CTP 查询）
 - ClockPort：时钟（回测：虚拟时钟，防未来函数；实盘：系统时钟）
+
+方法签名与 docstring 均从 ``trading.application.ports`` 原样迁移，行为不变。
 """
 
 from __future__ import annotations
@@ -12,10 +14,11 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
-from ...common.types import Money
-from ..domain.model.order import Order
-from ..domain.model.position import Position
-from .dtos import Bar, OrderCommand
+from ..trading.domain.model.order import Order
+from ..trading.domain.model.position import Position
+from .market_data_dto import Bar
+from .order_dto import OrderCommand
+from .types import Money
 
 
 @runtime_checkable

@@ -23,9 +23,9 @@ from decimal import Decimal
 from typing import Any
 
 from ...common.instrument_registry import get_instrument
+from ...common.market_data_dto import Bar
 from ...common.types import Price, Quantity
 from ..domain.strategy_contract import timeframe_minutes
-from .dtos import Bar
 from .strategy_live_runtime import LiveRuntimeSpec
 from .strategy_live_runtime_helpers import _plan_symbols, _runtime_list, _runtime_text
 

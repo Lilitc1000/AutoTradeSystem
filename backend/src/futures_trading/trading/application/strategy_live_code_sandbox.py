@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
+from ...common.market_data_dto import Bar
 from ...sandbox import SandboxError, SandboxLimits, SandboxProcess
 from ...sandbox_protocol import bar_to_payload
 from ...strategy_sdk import (
@@ -18,7 +19,6 @@ from ...strategy_sdk import (
     load_code_entrypoints,
 )
 from ..domain.strategy_contract import StrategyContractViolation
-from .dtos import Bar
 from .strategy_live_runtime_helpers import _local_bar, _signal_request, _SignalRequest
 from .strategy_live_runtime_types import (
     _TF_BY_MINUTES,

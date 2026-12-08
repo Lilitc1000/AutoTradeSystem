@@ -36,6 +36,7 @@ from typing import Any
 
 from ...common.errors import ValidationError
 from ...common.instrument_registry import get_instrument
+from ...common.market_data_dto import Bar
 from ...common.types import Price
 from ...sandbox import SandboxError, SandboxUnavailable
 from ...strategy_sdk import SdkPrivateAccessError
@@ -56,7 +57,6 @@ from .dry_run_samples import (
     build_dry_run_sample,
     sample_to_payload,
 )
-from .dtos import Bar
 from .strategy_live_runtime import (
     LIVE_KIND_CODE,
     CodeLiveRuntime,

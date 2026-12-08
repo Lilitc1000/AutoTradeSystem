@@ -17,8 +17,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.types import Price, Quantity
-from futures_trading.trading.application.dtos import Bar
 from scripts.data import reconcile_intervals as script
 
 

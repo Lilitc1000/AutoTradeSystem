@@ -30,13 +30,13 @@ from types import SimpleNamespace
 from typing import Any
 
 from futures_trading.common.instrument_registry import get_instrument
+from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.trading_calendar import is_trading_day
 from futures_trading.trading.application.backtest_service import (
     BacktestJobSpec,
     _filter_bars_by_day,
     load_inputs,
 )
-from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.application.roll import RollBook, RollEvent
 from futures_trading.trading.application.runner import BacktestReport, run_backtest
 from futures_trading.trading.application.strategy import SignalGenerator

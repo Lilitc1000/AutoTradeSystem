@@ -9,7 +9,7 @@ from decimal import Decimal
 import pytest
 
 from futures_trading.common.instrument_registry import get_instrument
-from futures_trading.trading.application.dtos import Bar
+from futures_trading.common.market_data_dto import Bar
 from futures_trading.trading.application.runner import run_backtest
 from futures_trading.trading.domain.model.strategy import StrategyType
 from futures_trading.trading.infrastructure.backtest.engine import BacktestCancelled, BacktestConfig

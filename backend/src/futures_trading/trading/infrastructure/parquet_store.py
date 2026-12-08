@@ -24,8 +24,8 @@ from typing import cast
 import pandas as pd
 
 from ...common.contract_key import contract_key
+from ...common.market_data_dto import Bar
 from ...common.types import ZERO, Price, Quantity
-from ..application.dtos import Bar
 
 logger = logging.getLogger(__name__)
 

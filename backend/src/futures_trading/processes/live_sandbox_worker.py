@@ -31,6 +31,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+from ..common.market_data_dto import Bar as DomainBar
 from ..sandbox_protocol import bar_from_payload
 from ..strategy_sdk import (
     Bar,
@@ -44,7 +45,6 @@ from ..strategy_sdk import (
     load_code_entrypoints,
     validate_strategy_code,
 )
-from ..trading.application.dtos import Bar as DomainBar
 from ..trading.domain.model.signal import Direction
 from ..trading.domain.strategy_contract import timeframe_minutes
 from ..trading.domain.strategy_ir.indicators import SUPPORTED_INDICATORS, compute_indicator

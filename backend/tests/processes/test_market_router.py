@@ -1377,8 +1377,8 @@ class TestResample:
         from datetime import datetime
         from decimal import Decimal
 
+        from futures_trading.common.market_data_dto import Bar
         from futures_trading.common.types import Price, Quantity
-        from futures_trading.trading.application.dtos import Bar
 
         bars_root = tmp_path / "bars"
         bars_root.mkdir()

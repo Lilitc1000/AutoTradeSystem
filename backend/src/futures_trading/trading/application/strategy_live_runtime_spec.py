@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import Any
 
 from ...common.errors import ValidationError
+from ...common.market_data_dto import Bar
 from ...strategy_sdk import (
     SdkPrivateAccessError,
     strategy_class_names,
@@ -17,7 +18,6 @@ from ..domain.model.instrument import Instrument
 from ..domain.strategy_contract import StrategyContractViolation
 from ..domain.strategy_ir.validator import validate_ir
 from ..domain.strategy_plan.validator import validate_plan
-from .dtos import Bar
 from .strategy_live_code_core import CodeLiveRuntime
 from .strategy_live_ir_core import IrLiveRuntime
 from .strategy_live_runtime_helpers import (

@@ -39,8 +39,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
-from ..application.account_environment import ENVIRONMENT_LIVE, normalize_environment
-from ..application.dtos import Bar
+from ...common.account_environment import ENVIRONMENT_LIVE, normalize_environment
+from ...common.market_data_dto import Bar
 from .bar_aggregation import bucket_final_at, interval_name
 from .parquet_store import payload_to_bar
 

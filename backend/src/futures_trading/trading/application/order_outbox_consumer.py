@@ -14,8 +14,8 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 
+from ...common.order_dto import OrderCommand
 from ..infrastructure.messaging.bus import MessageBus
-from .dtos import OrderCommand
 from .margin_risk import MarginDenial
 from .order_outbox import get as get_outbox
 from .outbox_cancel_execution import consume_cancel_outbox

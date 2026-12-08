@@ -13,9 +13,9 @@ from typing import Any
 
 import pytest
 
+from futures_trading.common.market_data_dto import Tick
 from futures_trading.common.types import Price, Quantity
 from futures_trading.processes import md_gateway as G
-from futures_trading.trading.application.dtos import Tick
 from futures_trading.trading.infrastructure.ctp.ctp_bar_aggregation import (
     CtpBarPipeline,
 )

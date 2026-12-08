@@ -14,9 +14,9 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import select, update
 
+from futures_trading.common.order_dto import OrderCommand
 from futures_trading.common.types import Price, Quantity
 from futures_trading.trading.application import margin_risk as mr
-from futures_trading.trading.application.dtos import OrderCommand
 from futures_trading.trading.application.projections import DerivedPosition, Projection
 from futures_trading.trading.domain.model.order import Direction, Offset, PriceType
 from futures_trading.trading.infrastructure.persistence import models

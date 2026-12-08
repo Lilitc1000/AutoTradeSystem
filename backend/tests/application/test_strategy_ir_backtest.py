@@ -7,7 +7,7 @@ from decimal import Decimal
 from typing import Any
 
 from futures_trading.common.instrument_registry import get_instrument
-from futures_trading.trading.application.dtos import Bar
+from futures_trading.common.market_data_dto import Bar
 from futures_trading.trading.application.strategy_ir_backtest import (
     EXECUTION_PRICE_SOURCE,
     EXECUTION_TTL,

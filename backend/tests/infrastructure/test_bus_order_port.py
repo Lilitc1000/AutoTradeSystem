@@ -15,7 +15,7 @@ from futures_trading.trading.infrastructure.messaging.bus_order_port import (
 
 
 def _command(**overrides: object):
-    from futures_trading.trading.application.dtos import OrderCommand
+    from futures_trading.common.order_dto import OrderCommand
 
     base = {
         "instance_id": "i1",

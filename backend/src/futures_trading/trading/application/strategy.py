@@ -12,7 +12,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from ...common.errors import ValidationError
-from ..application.dtos import Bar
+from ...common.market_data_dto import Bar
 from ..domain.model.signal import Direction, Signal
 from ..domain.model.strategy import StrategyInstance
 

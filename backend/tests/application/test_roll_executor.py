@@ -12,9 +12,9 @@ import pytest
 from sqlalchemy import select, update
 
 from futures_trading.common.beijing_time import CST
+from futures_trading.common.order_dto import OrderCommand, PriceType
 from futures_trading.common.types import Quantity
 from futures_trading.trading.application import roll_executor as executor
-from futures_trading.trading.application.dtos import OrderCommand, PriceType
 from futures_trading.trading.application.roll_executor import (
     RISK_EXEC_BAR_MISSED,
     RISK_OVERFILL,

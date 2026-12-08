@@ -43,13 +43,9 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
+from ....common.account_environment import ENVIRONMENT_LIVE, ENVIRONMENT_SIM, normalize_environment
+from ....common.market_data_dto import Bar, Tick
 from ....common.settings import settings
-from ...application.account_environment import (
-    ENVIRONMENT_LIVE,
-    ENVIRONMENT_SIM,
-    normalize_environment,
-)
-from ...application.dtos import Bar, Tick
 from ..bar_aggregation import (
     AGG_INTERVALS,
     GapInfo,

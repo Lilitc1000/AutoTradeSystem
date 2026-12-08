@@ -13,8 +13,9 @@ import pytest
 
 from futures_trading.common.errors import ValidationError
 from futures_trading.common.instrument_registry import get_instrument
+from futures_trading.common.market_data_dto import Bar
+from futures_trading.common.order_dto import OrderCommand
 from futures_trading.common.types import Money, Price, Quantity
-from futures_trading.trading.application.dtos import Bar, OrderCommand
 from futures_trading.trading.application.strategy_ir_runtime import IrRuntime
 from futures_trading.trading.domain.model.order import Offset, PriceType
 from futures_trading.trading.domain.model.signal import Direction

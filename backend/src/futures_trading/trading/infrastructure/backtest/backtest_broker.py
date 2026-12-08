@@ -23,9 +23,10 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from ....common.errors import ValidationError
+from ....common.market_data_dto import Bar
+from ....common.order_dto import OrderCommand
 from ....common.trading_calendar import trading_day_of
 from ....common.types import ZERO, Money, Price, Quantity
-from ...application.dtos import Bar, OrderCommand
 from ...domain.errors import InsufficientPositionError
 from ...domain.model.instrument import Instrument
 from ...domain.model.order import Offset, Order, OrderStatus, PriceType

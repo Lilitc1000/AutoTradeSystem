@@ -15,7 +15,7 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import select
 
-from futures_trading.trading.application.dtos import Bar
+from futures_trading.common.market_data_dto import Bar
 from futures_trading.trading.application.strategy_live_runtime import (
     CodeLiveRuntime,
     IrLiveRuntime,

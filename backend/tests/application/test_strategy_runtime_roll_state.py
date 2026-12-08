@@ -13,8 +13,8 @@ from decimal import Decimal
 from pathlib import Path
 
 from futures_trading.common.instrument_registry import get_instrument
+from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.types import Price, Quantity
-from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.application.roll import (
     RollBook,
     RollEvent,

@@ -15,11 +15,11 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
+from ...common.order_dto import OrderCommand
 from ..infrastructure.market_data.quote_reader import QuoteUnavailableReason
 from ..infrastructure.messaging.bus import MessageBus
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import AuditLog, OrderOutbox, RiskEvent
-from .dtos import OrderCommand
 from .margin_risk import MarginDenial, data_unavailable_denial
 from .order_outbox import TERMINAL_STATUSES as OUTBOX_TERMINAL_STATUSES
 from .order_outbox import (

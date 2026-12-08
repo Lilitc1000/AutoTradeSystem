@@ -8,52 +8,41 @@
 - ``environment_warning``：声明 SIM 但 ``broker_id`` 不在 ``SIM_BROKER_HINT_IDS``
   时只产生提示码，不改变判定、不拒绝、不降级（D-87-9=A）。
 
+纯枚举与归一化已下沉 ``common.account_environment``（G-08-B0）；本模块只保留
+fail-closed 业务判定，C 批再收敛到 account 包。
+
 禁止用 ``md_front``/``trade_front``/账号名称推断环境；前置只用于连接与展示。
 """
 
 from __future__ import annotations
 
-ENVIRONMENT_LIVE = "LIVE"
-ENVIRONMENT_SIM = "SIM"
-ENVIRONMENT_UNKNOWN = "UNKNOWN"
-VALID_ENVIRONMENTS = frozenset({ENVIRONMENT_LIVE, ENVIRONMENT_SIM, ENVIRONMENT_UNKNOWN})
+from ...common import account_environment as _kernel_env
 
 # SimNow/TTS 常见仿真运营商编码；仅用于 UI/审计/日志提示，不参与判定（D-87-9=A）。
 SIM_BROKER_HINT_IDS = frozenset({"9999"})
 BROKER_NOT_IN_SIM_HINTS = "BROKER_NOT_IN_SIM_HINTS"
 
 
-def normalize_environment(raw: object) -> str:
-    """原始值 → 合法存储/展示值：大写去空格，空/非法一律 UNKNOWN。"""
-    value = str(raw or "").strip().upper()
-    return value if value in VALID_ENVIRONMENTS else ENVIRONMENT_UNKNOWN
-
-
 def effective_environment(raw: object) -> str:
     """出口实际判定值：显式 SIM → SIM，其他任何情况 → LIVE（fail-closed）。"""
     return (
-        ENVIRONMENT_SIM
-        if normalize_environment(raw) == ENVIRONMENT_SIM
-        else ENVIRONMENT_LIVE
+        _kernel_env.ENVIRONMENT_SIM
+        if _kernel_env.normalize_environment(raw) == _kernel_env.ENVIRONMENT_SIM
+        else _kernel_env.ENVIRONMENT_LIVE
     )
 
 
 def environment_warning(raw: object, broker_id: object) -> str | None:
     """声明 SIM 但 broker 不在仿真提示集合 → 提示码；不改变任何权限结论。"""
     broker = str(broker_id or "").strip()
-    if normalize_environment(raw) == ENVIRONMENT_SIM and broker not in SIM_BROKER_HINT_IDS:
+    if _kernel_env.normalize_environment(raw) == _kernel_env.ENVIRONMENT_SIM and broker not in SIM_BROKER_HINT_IDS:
         return BROKER_NOT_IN_SIM_HINTS
     return None
 
 
 __all__ = [
     "BROKER_NOT_IN_SIM_HINTS",
-    "ENVIRONMENT_LIVE",
-    "ENVIRONMENT_SIM",
-    "ENVIRONMENT_UNKNOWN",
     "SIM_BROKER_HINT_IDS",
-    "VALID_ENVIRONMENTS",
     "effective_environment",
     "environment_warning",
-    "normalize_environment",
 ]

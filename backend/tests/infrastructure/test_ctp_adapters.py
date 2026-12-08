@@ -20,9 +20,10 @@ from typing import Any
 import pytest
 from sqlalchemy import select
 
+from futures_trading.common.market_data_dto import Tick
+from futures_trading.common.order_dto import OrderCommand
 from futures_trading.common.types import Price, Quantity
 from futures_trading.trading.application import fill_writer as fill_writer_module
-from futures_trading.trading.application.dtos import OrderCommand, Tick
 from futures_trading.trading.application.execution import ExecutionConfig, ExecutionService
 from futures_trading.trading.application.fill_writer import FillWriter
 from futures_trading.trading.domain.model.instrument import Instrument

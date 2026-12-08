@@ -21,6 +21,7 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
+from futures_trading.common.market_data_dto import Bar, Tick
 from futures_trading.common.types import Price, Quantity
 from futures_trading.processes.tq_stream import (
     TickFinalState,
@@ -37,7 +38,6 @@ from futures_trading.processes.tq_stream import (
     _to_beijing,
     _watermark_from_parquet,
 )
-from futures_trading.trading.application.dtos import Bar, Tick
 from futures_trading.trading.infrastructure import parquet_store
 from futures_trading.trading.infrastructure.bar_aggregation import (
     MultiIntervalAggregator,

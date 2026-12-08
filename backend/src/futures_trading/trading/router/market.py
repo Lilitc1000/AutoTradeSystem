@@ -22,6 +22,7 @@ import pandas as pd
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from ...common.account_environment import ENVIRONMENT_LIVE
 from ...common.errors import ValidationError
 from ...common.instrument_eligibility import (
     RETAIL_HIGH_MAX_RANK,
@@ -35,7 +36,7 @@ from ...common.instrument_eligibility import (
 from ...common.instrument_registry import get_instrument, known_symbols
 from ...common.settings import settings
 from ...common.trading_calendar import TradingCalendarError, previous_trading_day
-from ..application.account_environment import ENVIRONMENT_LIVE, effective_environment
+from ..application.account_environment import effective_environment
 from ..application.account_service import AccountService
 from ..application.ctp_subscription_registry import (
     MANUAL_VIEW,

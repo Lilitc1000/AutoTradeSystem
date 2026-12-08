@@ -35,6 +35,7 @@ from decimal import ROUND_FLOOR, Decimal
 
 from ...common.contract_key import contract_key as _contract_key
 from ...common.errors import ValidationError
+from ...common.market_data_dto import Bar
 from ...common.trading_calendar import trading_day_of
 from ...common.types import ZERO, Price, Quantity
 from ..domain.model.instrument import SHFE_LIKE_EXCHANGES, Instrument
@@ -56,7 +57,6 @@ from ..domain.strategy_contract import (
     timeframe_minutes,
 )
 from ..domain.strategy_ir.indicators import compute_indicator
-from .dtos import Bar
 from .roll import RollEvent
 
 TRUE = "TRUE"

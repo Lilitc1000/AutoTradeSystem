@@ -10,11 +10,11 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from futures_trading.common.account_environment import normalize_environment
 from futures_trading.trading.application.account_environment import (
     BROKER_NOT_IN_SIM_HINTS,
     effective_environment,
     environment_warning,
-    normalize_environment,
 )
 from futures_trading.trading.router.accounts import AccountIn, AccountPatch
 

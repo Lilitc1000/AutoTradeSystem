@@ -8,9 +8,9 @@ from decimal import ROUND_FLOOR, Decimal
 from typing import TYPE_CHECKING
 
 from ...common.instrument_registry import get_instrument
+from ...common.market_data_dto import Bar
 from ...common.types import ZERO
 from ...strategy_sdk import CodeContext, SdkPrivateAccessError, Strategy
-from .dtos import Bar
 from .strategy_live_runtime_helpers import _is_shfe_symbol, _protection_price_error
 from .strategy_live_runtime_types import (
     _TF_BY_MINUTES,

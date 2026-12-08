@@ -27,6 +27,7 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
+from ...common.market_data_dto import Bar
 from ...common.trading_calendar import trading_day_of
 from ...common.types import ZERO, Money, Price, Quantity
 from ..domain.model.instrument import SHFE_LIKE_EXCHANGES
@@ -41,7 +42,6 @@ from ..domain.roll_policy import (
     RollInput,
     RollPolicy,
 )
-from .dtos import Bar
 from .roll import ROLL_VERDICT_MAX_LAG, RollEvent, RollVerdict, validate_roll_adjust
 from .roll_execution import (
     BarRollPriceAnchor,

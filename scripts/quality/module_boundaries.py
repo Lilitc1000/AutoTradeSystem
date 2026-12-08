@@ -5,7 +5,8 @@
 - 只扫描 ``trading/application/**/*.py`` 之间的 import；domain/infrastructure/router/
   processes 的层方向仍由 ``backend/.importlinter`` 管。
 - 新增跨域内部 import、新增向上边、baseline stale、未映射文件、新增模块环一律非 0。
-- kernel（``dtos/ports``）是共享契约，允许被任意域 import，不冻结；A 阶段 public 只含 kernel。
+- kernel 契约（Bar/Tick/OrderCommand/端口）G-08-B0 已下沉 ``common/``，不再位于
+  application 扫描范围；kernel 层保留在 target_layers 尾部用于层序校验，public 为空。
 - baseline 只减不增：``--update`` 会拒绝新增逻辑域方向、边数上升或环数上升。
 
 边界：只读源码与 baseline，不修改业务代码。配置/baseline 缺失或损坏一律非 0（fail-closed）。
@@ -294,7 +295,9 @@ def load_config(path: Path) -> Config:
         if not isinstance(body, dict):
             raise ConfigError(f"[domains.{domain}] 必须是表")
         files = body.get("files")
-        if not isinstance(files, list) or not files or not all(isinstance(item, str) for item in files):
+        if not isinstance(files, list) or not all(isinstance(item, str) for item in files):
+            raise ConfigError(f"[domains.{domain}].files 必须是字符串数组")
+        if not files and domain != kernel_domain:
             raise ConfigError(f"[domains.{domain}].files 必须是非空字符串数组")
         mapped: list[str] = []
         for entry in files:

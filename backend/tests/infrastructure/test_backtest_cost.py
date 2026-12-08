@@ -12,8 +12,9 @@ from decimal import Decimal
 import pytest
 
 from futures_trading.common.errors import ValidationError
+from futures_trading.common.market_data_dto import Bar
+from futures_trading.common.order_dto import OrderCommand
 from futures_trading.common.types import Money, Price, Quantity
-from futures_trading.trading.application.dtos import Bar, OrderCommand
 from futures_trading.trading.domain.errors import (
     CostProfileIncompleteError,
     CostProfileNotFoundError,

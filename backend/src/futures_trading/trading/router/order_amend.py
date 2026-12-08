@@ -21,10 +21,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
+from ...common.order_dto import OrderCommand
 from ...common.settings import settings
 from ...common.types import ZERO, Price, Quantity
 from ..application.account_service import AccountService
-from ..application.dtos import OrderCommand
 from ..application.order_outbox import (
     CancelTargetUnavailableError,
     enqueue,

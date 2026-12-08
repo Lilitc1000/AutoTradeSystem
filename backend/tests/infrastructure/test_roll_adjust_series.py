@@ -27,8 +27,8 @@ from pathlib import Path
 import pytest
 
 from futures_trading.common.instrument_registry import get_instrument
+from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.trading_calendar import trading_day_of
-from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.application.roll import RollBook, RollEvent
 from futures_trading.trading.application.strategy import (
     SignalGenerator,

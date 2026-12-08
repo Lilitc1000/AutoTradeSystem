@@ -8,7 +8,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from .dtos import Bar
+from ...common.market_data_dto import Bar
 from .strategy_live_runtime_helpers import _local_naive
 from .strategy_live_runtime_types import _MAX_BAR_SOURCES, _TF_BY_MINUTES
 

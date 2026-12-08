@@ -19,6 +19,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 
+from futures_trading.common.order_dto import OrderCommand
 from futures_trading.common.types import Price, Quantity
 from futures_trading.processes import trade_gateway as tg
 from futures_trading.trading.application import margin_risk as mr
@@ -26,7 +27,6 @@ from futures_trading.trading.application import order_outbox_consumer as outbox_
 from futures_trading.trading.application import (
     outbox_order_execution,
 )
-from futures_trading.trading.application.dtos import OrderCommand
 from futures_trading.trading.application.order_outbox_consumer import consume_orders
 from futures_trading.trading.application.outbox_consumer_support import STATUS_CHANNEL
 from futures_trading.trading.domain.model.order import Direction, Offset, PriceType

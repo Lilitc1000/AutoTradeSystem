@@ -31,6 +31,8 @@ from sqlalchemy import or_, select, update
 
 from ...common.beijing_time import now_cst, to_cst
 from ...common.instrument_registry import get_instrument
+from ...common.market_data_dto import Tick
+from ...common.order_dto import OrderCommand
 from ...common.trading_calendar import TradingCalendarError, is_trading_day
 from ...common.types import ZERO, Price, Quantity
 from ..domain.model.instrument import Exchange
@@ -65,7 +67,6 @@ from .broker_position_snapshot import (
     BrokerPositionSnapshot,
     read_broker_positions,
 )
-from .dtos import OrderCommand, Tick
 from .execution import ExecutionResult
 from .protective_order_service import (
     cancel_for_roll,

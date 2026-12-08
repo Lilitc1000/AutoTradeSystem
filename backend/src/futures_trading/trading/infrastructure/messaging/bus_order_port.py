@@ -14,8 +14,8 @@ from __future__ import annotations
 
 from collections import deque
 
+from ....common.order_dto import OrderCommand
 from ....common.types import Price, Quantity
-from ...application.dtos import OrderCommand
 from ...domain.model.order import Order
 
 

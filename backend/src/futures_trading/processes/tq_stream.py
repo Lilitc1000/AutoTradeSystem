@@ -73,6 +73,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from futures_trading.common.beijing_time import CST, to_cst
 from futures_trading.common.instrument_registry import get_instrument, known_symbols
+from futures_trading.common.market_data_dto import Bar, Tick
 from futures_trading.common.settings import persist_bars_enabled
 from futures_trading.common.trading_calendar import TradingCalendarError
 from futures_trading.common.types import Price, Quantity
@@ -80,7 +81,6 @@ from futures_trading.processes.derived_repair import (
     DERIVED_DIRTY_KEY,
     is_derived_interval,
 )
-from futures_trading.trading.application.dtos import Bar, Tick
 from futures_trading.trading.infrastructure.bar_aggregation import (
     AGG_INTERVALS,
     MultiIntervalAggregator,

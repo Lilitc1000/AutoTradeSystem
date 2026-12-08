@@ -18,9 +18,9 @@ from typing import Any
 
 from sqlalchemy import select
 
+from ...common.order_dto import OrderCommand
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import Order, OrderOutbox, StrategyOrderIntent
-from .dtos import OrderCommand
 from .order_outbox import SUBMITTED_ORDER_STATUSES
 from .order_projection import RESERVATION_REASON
 

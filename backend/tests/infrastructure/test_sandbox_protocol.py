@@ -5,9 +5,9 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import Decimal
 
+from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.types import Price, Quantity
 from futures_trading.sandbox_protocol import bar_from_payload, bar_to_payload
-from futures_trading.trading.application.dtos import Bar
 
 
 def _bar(final: bool | None) -> Bar:

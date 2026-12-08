@@ -18,8 +18,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 
+from ...common.market_data_dto import Bar, Tick
 from ...common.types import Price, Quantity
-from ..application.dtos import Bar, Tick
 
 # 一个 1m 桶至少需要的实时 tick 数才允许 tick flush 为 provisional final。
 # 启动基准 quote（seed）不计入：否则重启瞬间的单条快照会把段末桶伪造成 final。

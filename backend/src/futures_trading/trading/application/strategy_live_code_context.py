@@ -8,11 +8,11 @@ from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from ...common.errors import ValidationError
+from ...common.market_data_dto import Bar
 from ...strategy_sdk import IndicatorValue, OrderView, PositionView
 from ..domain.model.signal import Direction
 from ..domain.strategy_contract import timeframe_minutes
 from ..domain.strategy_ir.indicators import compute_indicator
-from .dtos import Bar
 
 if TYPE_CHECKING:
     from .strategy_live_code_core import CodeLiveRuntime

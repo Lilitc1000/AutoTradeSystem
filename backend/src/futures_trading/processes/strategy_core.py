@@ -20,6 +20,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from ..common.errors import ValidationError
+from ..common.market_data_dto import Bar
 from ..common.trading_calendar import TradingCalendarError, trading_day_of
 from ..strategy_sdk import SdkPrivateAccessError
 from ..trading.application.broker_position_snapshot import (
@@ -27,7 +28,6 @@ from ..trading.application.broker_position_snapshot import (
     read_broker_positions,
 )
 from ..trading.application.day_roll import rollover_daily_pnl
-from ..trading.application.dtos import Bar
 from ..trading.application.projections import DerivedPosition
 from ..trading.application.roll import RollBook
 from ..trading.application.strategy_intent_service import (

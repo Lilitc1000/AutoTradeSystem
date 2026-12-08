@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
-from futures_trading.trading.application.dtos import Bar
+from futures_trading.common.market_data_dto import Bar
 from futures_trading.trading.application.strategy_live_bar_source import (
     BAR_SOURCE_CTP,
     BAR_SOURCE_TQ,

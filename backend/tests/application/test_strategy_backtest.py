@@ -9,7 +9,7 @@ from unittest.mock import patch
 import pytest
 
 from futures_trading.common.errors import ValidationError
-from futures_trading.trading.application.dtos import Bar
+from futures_trading.common.market_data_dto import Bar
 from futures_trading.trading.application.roll import RollBook, RollEvent
 from futures_trading.trading.application.strategy_backtest import (
     MultiPeriodBacktestConfig,

@@ -20,8 +20,8 @@ from datetime import date, datetime
 from pathlib import Path
 
 from ...common.errors import ValidationError
+from ...common.market_data_dto import Bar
 from ...common.trading_calendar import trading_day_of
-from ..application.dtos import Bar
 from ..domain.model.instrument import is_contract_of
 
 _CONTRACT_RE = re.compile(r"^[A-Za-z]+\d+$")

@@ -135,7 +135,7 @@ def eq_style_bar(
     high: Decimal | None = None,
     low: Decimal | None = None,
 ):
-    from futures_trading.trading.application.dtos import Bar
+    from futures_trading.common.market_data_dto import Bar
 
     minutes = 1440 if interval == "day" else int(interval.removesuffix("m"))
     return Bar(

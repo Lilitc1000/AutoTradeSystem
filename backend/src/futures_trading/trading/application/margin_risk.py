@@ -34,6 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ...common.beijing_time import now_cst, to_cst
 from ...common.errors import DomainError, ValidationError
 from ...common.instrument_registry import get_instrument
+from ...common.order_dto import OrderCommand
 from ...common.trading_calendar import (
     TradingCalendarError,
     is_holiday_margin_day,
@@ -49,7 +50,6 @@ from ..infrastructure.persistence.models import (
     Trade,
 )
 from .cost_profile_service import CostProfileError, row_to_profile
-from .dtos import OrderCommand
 from .projections import DerivedPosition, project_trades
 
 logger = logging.getLogger(__name__)

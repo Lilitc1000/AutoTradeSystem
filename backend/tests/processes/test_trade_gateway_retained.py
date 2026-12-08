@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from futures_trading.common.order_dto import OrderCommand
 from futures_trading.common.types import Price, Quantity
 from futures_trading.processes.trade_gateway import (
     INACTIVE_DRAIN_SECONDS,
@@ -24,7 +25,6 @@ from futures_trading.processes.trade_gateway import (
     TradeGateway,
     _AccountRouter,
 )
-from futures_trading.trading.application.dtos import OrderCommand
 from futures_trading.trading.domain.model.order import Direction, Offset, PriceType
 from futures_trading.trading.infrastructure.ctp.ctp_session_profile import (
     trade_connection_allowed as _trade_connection_allowed,

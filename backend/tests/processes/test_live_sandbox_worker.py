@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from futures_trading.common.errors import ValidationError
+from futures_trading.common.market_data_dto import Bar
 from futures_trading.processes import live_sandbox_worker as worker_module
 from futures_trading.processes.live_sandbox_worker import LiveCodeWorker
 from futures_trading.sandbox import (
@@ -24,7 +25,6 @@ from futures_trading.sandbox import (
     build_sandbox_command,
 )
 from futures_trading.sandbox_protocol import bar_to_payload
-from futures_trading.trading.application.dtos import Bar
 
 CODE = """
 from futures_trading.strategy_sdk import Strategy

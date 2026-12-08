@@ -26,6 +26,7 @@ from decimal import Decimal
 
 from ...common.contract_key import contract_key
 from ...common.errors import ValidationError
+from ...common.market_data_dto import Bar
 from ...common.trading_calendar import trading_day_of
 from ...common.types import Money, Price
 from ..domain.model.instrument import Instrument
@@ -47,7 +48,6 @@ from .builtin_semantics import (
     atr_of,
     roll_positions_to_new_day,
 )
-from .dtos import Bar
 from .pending_execution import (
     CANCELLED_ROLL,
     DEFAULT_RULE_ID,

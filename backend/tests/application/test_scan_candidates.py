@@ -12,9 +12,9 @@ from typing import Any
 
 import pytest
 
+from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.types import ZERO, Price, Quantity
 from futures_trading.trading.application import scan_service
-from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.application.roll import RollBook
 from futures_trading.trading.application.scan_service import (
     ScanCandidate,

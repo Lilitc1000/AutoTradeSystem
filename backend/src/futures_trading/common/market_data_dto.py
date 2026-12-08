@@ -1,4 +1,8 @@
-"""用例值对象：行情 Bar/Tick 与下单指令 OrderCommand。"""
+"""行情值对象：Bar/Tick（跨模块共享契约，无业务规则）。
+
+原 ``trading.application.dtos`` 中的 Bar/Tick 原样下沉 kernel（G-08-B0）：
+字段、默认值、构造与序列化保持不变。仅被行情/回测/策略读取，不含交易规则。
+"""
 
 from __future__ import annotations
 
@@ -6,9 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 
-from ...common.types import ZERO, Price, Quantity
-from ..domain.model.order import Offset, PriceType, make_idempotency_key
-from ..domain.model.signal import Direction
+from .types import ZERO, Price, Quantity
 
 
 @dataclass(frozen=True)
@@ -94,38 +96,3 @@ class Bar:
             raise ValueError("interval_minutes 必须为正")
         if Decimal(self.high) < Decimal(self.low):
             raise ValueError("high 不能小于 low")
-
-
-@dataclass(frozen=True)
-class OrderCommand:
-    """通过风控终检后的可执行指令（带幂等键）。"""
-
-    instance_id: str
-    contract: str
-    symbol: str
-    direction: Direction
-    offset: Offset
-    quantity: Quantity
-    price_type: PriceType
-    limit_price: Price | None = None
-    signal_id: str | None = None
-    account_id: int | None = None
-    stop_loss_price: Price | None = None
-    take_profit_price: Price | None = None
-    trailing_mode: str = "NONE"
-    trail_distance: Decimal | None = None
-    # 追单轮次标识：ExecutionService 每轮生成唯一值，使多轮订单拥有独立
-    # order_id/幂等键（P0-2：同 key 会让后一轮覆盖前一轮的订单对象）。
-    round_id: str | None = None
-    # CTP-D（设计 §8.2）：保护单触发所用行情来源（ctp/tq_fallback）。普通
-    # 开仓/平仓保持 None；tq_fallback 必须同时 reduce_only=True。
-    quote_source: str | None = None
-    # 显式只减仓标记：TQ 回退触发时为 True，禁止任何非减仓动作。
-    reduce_only: bool = False
-
-    @property
-    def idempotency_key(self) -> str:
-        signal_id = self.signal_id or ""
-        return make_idempotency_key(
-            self.instance_id, signal_id, self.direction, self.offset, self.contract, self.round_id
-        )

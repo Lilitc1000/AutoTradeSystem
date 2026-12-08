@@ -14,6 +14,7 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy import select
 
+from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.security import hash_password
 from futures_trading.processes.live_sandbox_worker import LiveCodeWorker
 from futures_trading.sandbox_protocol import bar_to_payload
@@ -21,7 +22,6 @@ from futures_trading.trading.application import (
     strategy_live_code_protective,
     strategy_live_runtime_helpers,
 )
-from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.application.strategy_live_runtime import (
     CodeLiveRuntime,
     create_live_runtime,

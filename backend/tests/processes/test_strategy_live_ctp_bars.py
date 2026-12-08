@@ -13,6 +13,7 @@ from decimal import Decimal
 
 import pytest
 
+from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.types import Price, Quantity
 from futures_trading.processes import strategy_core
 from futures_trading.sandbox_protocol import bar_to_payload
@@ -20,7 +21,6 @@ from futures_trading.trading.application import (
     strategy_live_bar_source,
     strategy_live_flush,
 )
-from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.application.strategy_ir_runtime import IrOwnership
 from futures_trading.trading.application.strategy_live_bar_source import (
     BAR_SOURCE_CTP,

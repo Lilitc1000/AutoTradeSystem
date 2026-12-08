@@ -11,10 +11,10 @@ import pandas as pd
 import pytest
 
 from futures_trading.common.errors import ValidationError
+from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.types import ZERO, Price, Quantity
 from futures_trading.trading.application import backtest_service
 from futures_trading.trading.application.backtest_service import BacktestJobSpec
-from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.application.roll import RollBook, RollEvent
 from futures_trading.trading.application.runner import BacktestReport
 from futures_trading.trading.application.strategy_runtime import (

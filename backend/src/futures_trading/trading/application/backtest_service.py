@@ -23,6 +23,7 @@ from sqlalchemy import delete, select
 from ...common.beijing_time import to_cst
 from ...common.errors import ValidationError
 from ...common.instrument_registry import get_instrument
+from ...common.market_data_dto import Bar
 from ...common.settings import settings
 from ...sandbox import SandboxLimits, build_sandbox_command, sandbox_preexec
 from ...strategy_sdk import load_strategy, validate_strategy_code
@@ -39,7 +40,6 @@ from ..infrastructure.parquet_store import DATA_ROOT, list_symbols, load_bars
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import BacktestRun, BacktestTrade
 from .cost_profile_service import build_backtest_cost_model
-from .dtos import Bar
 from .quota_service import ensure_backtest_create
 from .roll import DEFAULT_ROLL_ADJUST, RollBook, validate_roll_adjust
 from .runner import BacktestReport, run_backtest

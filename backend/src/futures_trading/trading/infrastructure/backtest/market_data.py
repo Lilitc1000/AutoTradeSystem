@@ -17,7 +17,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 
 from ....common.errors import ValidationError
-from ...application.dtos import Bar
+from ....common.market_data_dto import Bar
 
 
 class BacktestMarketData:

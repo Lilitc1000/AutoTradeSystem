@@ -12,9 +12,9 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
+from ...common.market_data_dto import Bar
 from ...strategy_sdk import CodeContext, IndicatorValue, Strategy
 from ..domain.strategy_contract import StrategyContractViolation
-from .dtos import Bar
 from .strategy_ir_runtime import IrEvent
 from .strategy_live_code_bars import CodeBarsMixin
 from .strategy_live_code_context import _CodeContextAccess

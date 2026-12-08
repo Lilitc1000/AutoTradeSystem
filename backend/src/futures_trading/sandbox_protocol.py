@@ -6,8 +6,8 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
+from .common.market_data_dto import Bar
 from .common.types import Price, Quantity
-from .trading.application.dtos import Bar
 from .trading.domain.model.order import Direction, Offset
 
 

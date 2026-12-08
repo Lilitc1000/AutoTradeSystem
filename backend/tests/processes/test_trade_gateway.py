@@ -16,6 +16,8 @@ from zoneinfo import ZoneInfo
 import pytest
 from sqlalchemy import func, select
 
+from futures_trading.common.market_data_dto import Tick
+from futures_trading.common.order_dto import OrderCommand
 from futures_trading.common.security import hash_password
 from futures_trading.common.types import Price, Quantity
 from futures_trading.processes import trade_gateway as tg_module
@@ -40,7 +42,6 @@ from futures_trading.trading.application import protective_order_service as po_s
 from futures_trading.trading.application import reconcile_status_store as reconcile_status_store_module
 from futures_trading.trading.application import reconciliation_service as reconciliation_service_module
 from futures_trading.trading.application import settlement as settlement_module
-from futures_trading.trading.application.dtos import OrderCommand, Tick
 from futures_trading.trading.application.fill_writer import FillWriter
 from futures_trading.trading.application.lock_guard import LockedPositionError
 from futures_trading.trading.application.order_outbox_consumer import consume_orders
@@ -674,7 +675,6 @@ async def test_submitted_order_exception_keeps_pending_and_reconcile_ok(
     assert row.status == "PENDING"
     assert row.reject_reason == RESERVATION_REASON
     assert compare_orders(await _local_order_dicts(db), []) == ()
-
 
 
 class _RouterSession:

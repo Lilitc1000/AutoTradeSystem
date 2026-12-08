@@ -14,8 +14,9 @@ from datetime import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
+from ....common.market_data_dto import Tick
+from ....common.order_dto import OrderCommand
 from ....common.types import ZERO, Price, Quantity
-from ...application.dtos import OrderCommand, Tick
 from ...domain.model.order import Offset, OrderStatus, PriceType
 from ...domain.model.signal import Direction
 

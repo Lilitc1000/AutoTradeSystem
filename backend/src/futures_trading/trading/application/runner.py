@@ -71,7 +71,7 @@ def run_backtest(
 ) -> BacktestReport:
     """执行一次回测并产出报告。
 
-    bars_by_symbol: symbol -> 按时间升序的 Bar 列表（见 application.dtos.Bar）
+    bars_by_symbol: symbol -> 按时间升序的 Bar 列表（见 common.market_data_dto.Bar）
     instruments: symbol -> Instrument
     """
     if config.cost_model is None:

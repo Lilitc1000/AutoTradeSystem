@@ -22,6 +22,8 @@ from typing import Any
 import pytest
 from sqlalchemy import select
 
+from futures_trading.common.market_data_dto import Tick
+from futures_trading.common.order_dto import OrderCommand
 from futures_trading.common.security import hash_password
 from futures_trading.common.types import Price, Quantity
 from futures_trading.processes import trade_gateway as tg_module
@@ -30,7 +32,6 @@ from futures_trading.processes.trade_gateway import (
     GatewaySession,
     TradeGateway,
 )
-from futures_trading.trading.application.dtos import OrderCommand, Tick
 from futures_trading.trading.infrastructure.market_data.quote_reader import (
     QuotePurpose,
     QuoteQuality,

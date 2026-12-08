@@ -32,9 +32,9 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ...common.order_dto import OrderCommand
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import AuditLog, Order, RiskEvent, Trade
-from .dtos import OrderCommand
 
 logger = logging.getLogger(__name__)
 

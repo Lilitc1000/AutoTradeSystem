@@ -26,6 +26,7 @@ from typing import Any
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ...common.account_environment import normalize_environment
 from ...common.crypto import decrypt, encrypt
 from ...common.errors import ValidationError
 from ...common.settings import settings
@@ -47,11 +48,7 @@ from ..infrastructure.persistence.models import (
     WebUser,
 )
 from ..infrastructure.trading_sessions import in_trading_window
-from .account_environment import (
-    effective_environment,
-    environment_warning,
-    normalize_environment,
-)
+from .account_environment import effective_environment, environment_warning
 from .account_runtime import (
     AccountRuntimeRegistry,
     AccountRuntimeSnapshot,

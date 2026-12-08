@@ -11,8 +11,8 @@ from typing import Any
 
 import pytest
 
+from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.types import Price, Quantity
-from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.application.projections import DerivedPosition
 from futures_trading.trading.application.strategy_live_bar_source import (
     BAR_SOURCE_TQ,

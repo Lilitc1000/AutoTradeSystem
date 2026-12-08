@@ -20,12 +20,12 @@ from typing import Protocol
 
 from ...common.contract_key import contract_key
 from ...common.errors import ValidationError
+from ...common.market_data_dto import Bar
 from ...common.trading_calendar import trading_day_of
 from ..domain.model.order import PriceType
 from ..infrastructure.backtest.backtest_broker import BacktestBroker
 from ..infrastructure.backtest.engine import BacktestCancelled, BacktestResult
 from ..infrastructure.contract_chain import MainContractMap
-from .dtos import Bar
 from .metrics import compute_instance_metrics
 from .report_meta import build_roll_meta
 from .roll import RollBook

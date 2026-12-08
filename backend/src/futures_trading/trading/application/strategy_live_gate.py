@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
 
+from ...common.account_environment import ENVIRONMENT_UNKNOWN, normalize_environment
 from ...common.settings import settings
 from ...common.types import ZERO
 from ..infrastructure.market_data.quote_reader import (
@@ -40,12 +41,7 @@ from ..infrastructure.market_data.quote_reader import (
 )
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import TradeAccount, WebUser
-from .account_environment import (
-    ENVIRONMENT_UNKNOWN,
-    effective_environment,
-    environment_warning,
-    normalize_environment,
-)
+from .account_environment import effective_environment, environment_warning
 from .strategy_live_service import LiveInstance
 
 logger = logging.getLogger(__name__)

@@ -27,7 +27,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from .dtos import Bar
+from ...common.market_data_dto import Bar
 
 # 选源结果（写入 LiveIntent.bar_source / strategy_order_intents.bar_source）
 BAR_SOURCE_CTP = "ctp"

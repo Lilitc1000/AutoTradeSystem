@@ -9,8 +9,8 @@ from decimal import Decimal
 import pytest
 
 from futures_trading.common.instrument_registry import get_instrument
+from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.types import ZERO, Money
-from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.application.strategy import SignalGenerator
 from futures_trading.trading.domain.model.signal import Direction, Signal
 from futures_trading.trading.infrastructure.backtest.backtest_broker import BacktestBroker

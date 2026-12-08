@@ -22,12 +22,12 @@ from typing import Literal
 
 from ...common.contract_key import is_month_contract as _is_month_contract
 from ...common.errors import ValidationError
+from ...common.market_data_dto import Bar
 from ...common.trading_calendar import TradingCalendarError, trading_day_of
 from ...common.types import Price
 from ..domain.model.signal import Direction
 from ..infrastructure.contract_chain import MainContractMap
 from ..infrastructure.parquet_store import DATA_ROOT
-from .dtos import Bar
 
 # B-6：裁决时效——最近裁决距今超过 3 个信号 bar 周期（按品种信号 bar 计数）
 # 视同缺失，fail-closed 走 CLOSE_ONLY + P1 风险事件。计数口径天然容忍节假

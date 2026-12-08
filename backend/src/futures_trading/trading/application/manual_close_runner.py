@@ -50,6 +50,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...common.beijing_time import to_cst
 from ...common.instrument_registry import get_instrument
+from ...common.market_data_dto import Tick
+from ...common.order_dto import OrderCommand
 from ...common.settings import settings
 from ...common.types import ZERO, Price, Quantity
 from ..domain.model.instrument import SHFE_LIKE_EXCHANGES
@@ -66,7 +68,6 @@ from ..infrastructure.persistence.models import (
     StrategyPositionOwnership,
     TradeAccount,
 )
-from .dtos import OrderCommand, Tick
 from .manual_close_service import (
     ACTIVE_TASK_STATUSES,
     PLAN_PLANNED,

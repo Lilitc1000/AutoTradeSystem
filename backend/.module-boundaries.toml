@@ -10,7 +10,8 @@
 # 纪律：
 # - 新增 application 文件必须显式登记到恰好一个域，禁止按前缀猜；
 # - 跨域业务边只能出现在 baseline 中，且只减不增；
-# - kernel（dtos/ports）是共享契约，允许被任意域 import，不冻结；
+# - kernel 契约（Bar/Tick/OrderCommand/端口/环境归一化）已下沉 common/（G-08-B0），
+#   不再位于 application 扫描范围；checker 只保留 kernel 层用于层序校验；
 # - 目标层序：左侧为高层，右侧为低层；低层 import 高层 = 向上边，新增即失败。
 
 [meta]
@@ -31,19 +32,13 @@ target_layers = [
   "kernel",
 ]
 
-# A 阶段 public 只放行 kernel 共享契约。域包根在对应成包批（B–H）加入；A 阶段
-# 不启用任何业务域 facade，确保新增跨域（即使指向现有 facade）也会失败。
+# B0 后 kernel 契约位于 common/，checker 只扫描 trading/application，故无 application
+# public 文件；域包根在对应成包批（B–H）加入，A/B0 阶段不启用业务域 facade。
 [public]
-kernel = [
-  "trading/application/dtos.py",
-  "trading/application/ports.py",
-]
 
+# kernel 层保留在 target_layers 尾部用于层序校验，但已无 application 文件。
 [domains.kernel]
-files = [
-  "trading/application/dtos.py",
-  "trading/application/ports.py",
-]
+files = []
 
 [domains.account]
 files = [

@@ -11,9 +11,9 @@ from collections.abc import Mapping
 from datetime import datetime
 from decimal import Decimal
 
+from ...common.market_data_dto import Bar
 from ...common.types import Price, Quantity
 from ..domain.strategy_contract import TIMEFRAME_MINUTES
-from .dtos import Bar
 
 _TF_BY_MINUTES: dict[int, str] = {
     minutes: timeframe for timeframe, minutes in TIMEFRAME_MINUTES.items()

@@ -18,9 +18,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal
 
+from ...common.market_data_dto import Bar
 from ..domain.strategy_contract import sha256_hex, timeframe_minutes
 from ..infrastructure.backtest.engine import BacktestCancelled
-from .dtos import Bar
 from .metrics import compute_instance_metrics
 from .report_meta import build_roll_meta
 from .roll import RollBook, RollEvent

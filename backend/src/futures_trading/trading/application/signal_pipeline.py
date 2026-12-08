@@ -13,6 +13,9 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from ...common.contract_key import contract_key
+from ...common.market_data_dto import Bar
+from ...common.order_dto import OrderCommand
+from ...common.ports import OrderPort
 from ...common.types import ZERO, Money, Price, Quantity
 from ..domain.model.instrument import SHFE_LIKE_EXCHANGES, Instrument, is_contract_of
 from ..domain.model.order import Offset, PriceType
@@ -20,8 +23,6 @@ from ..domain.model.portfolio import Portfolio
 from ..domain.model.signal import Signal
 from ..domain.service.position_sizer import SizingConstraints, SizingInput, calculate
 from ..domain.service.risk_engine import RiskEngine, RiskSnapshot
-from .dtos import Bar, OrderCommand
-from .ports import OrderPort
 
 
 @dataclass(frozen=True)

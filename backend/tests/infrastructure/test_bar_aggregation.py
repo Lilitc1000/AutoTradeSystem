@@ -13,8 +13,8 @@ from decimal import Decimal
 
 import pytest
 
+from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.types import Price, Quantity
-from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.infrastructure import bar_aggregation
 from futures_trading.trading.infrastructure.bar_aggregation import (
     AGG_INTERVALS,

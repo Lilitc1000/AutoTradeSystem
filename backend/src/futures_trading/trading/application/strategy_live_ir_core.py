@@ -14,9 +14,9 @@ from decimal import Decimal
 from typing import Any
 
 from ...common.instrument_registry import get_instrument
+from ...common.market_data_dto import Bar
 from ..domain.model.instrument import Instrument
 from ..domain.strategy_contract import StrategyContractViolation
-from .dtos import Bar
 from .strategy_ir_backtest import IrBacktestEngine, IrBacktestResult
 from .strategy_ir_runtime import IrEvent, IrIntent, IrRuntime, _bar_close_ts, _RuleState
 from .strategy_live_ir_execution import IrExecutionMixin

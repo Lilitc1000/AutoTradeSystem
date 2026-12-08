@@ -14,6 +14,7 @@ from typing import Any
 import pandas as pd
 import pytest
 
+from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.types import Price, Quantity
 from futures_trading.processes import tq_stream
 from futures_trading.processes.tq_stream import (
@@ -35,7 +36,6 @@ from futures_trading.processes.tq_stream import (
     _tq_source_channels,
     _tq_symbol,
 )
-from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.infrastructure.bar_aggregation import interval_name
 
 

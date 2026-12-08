@@ -12,13 +12,13 @@ from fastapi import HTTPException
 from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy import select
 
+from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.types import ZERO, Price, Quantity
 from futures_trading.trading.application import (
     backtest_service,
     scan_service,
     strategy_service,
 )
-from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.application.roll import ROLL_ADJUST_MODES, RollBook
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database

@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from futures_trading.trading.application.dtos import Bar
+from futures_trading.common.market_data_dto import Bar
 from futures_trading.trading.application.strategy_ir_runtime import (
     FALSE,
     TRUE,

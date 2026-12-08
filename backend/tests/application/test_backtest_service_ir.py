@@ -8,9 +8,9 @@ from typing import Any
 
 import pytest
 
+from futures_trading.common.market_data_dto import Bar
 from futures_trading.trading.application import backtest_service
 from futures_trading.trading.application.backtest_service import BacktestJobSpec
-from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.domain.strategy_contract import StrategyContractViolation
 from futures_trading.trading.domain.strategy_ir.validator import validate_ir
 from futures_trading.trading.domain.strategy_plan.validator import validate_plan

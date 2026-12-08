@@ -25,6 +25,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from ....common.errors import ValidationError
+from ....common.market_data_dto import Bar
 from ....common.trading_calendar import trading_day_of
 from ....common.types import ZERO, Money, Price, Quantity
 from ...application.builtin_semantics import (
@@ -38,7 +39,6 @@ from ...application.builtin_semantics import (
     atr_of,
     roll_positions_to_new_day,
 )
-from ...application.dtos import Bar
 from ...application.roll import RollBook, RollEvent
 from ...application.roll_execution import RollFillLedger
 from ...application.signal_pipeline import SignalOutcome, SignalPipeline

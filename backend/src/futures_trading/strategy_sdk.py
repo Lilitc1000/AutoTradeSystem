@@ -28,7 +28,7 @@ from types import MappingProxyType
 from typing import Any, cast
 
 from .common.errors import ValidationError
-from .trading.application.dtos import Bar
+from .common.market_data_dto import Bar
 from .trading.domain.model.position import Position
 from .trading.domain.model.signal import Direction, Signal
 from .trading.domain.strategy_ir.indicators import SUPPORTED_INDICATORS

@@ -15,6 +15,7 @@ from decimal import Decimal
 
 import pytest
 
+from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.types import Price, Quantity
 from futures_trading.processes import strategy_core
 from futures_trading.sandbox import SandboxError, SandboxUnavailable
@@ -25,7 +26,6 @@ from futures_trading.trading.application import (
     strategy_live_flush,
     strategy_live_runtime,
 )
-from futures_trading.trading.application.dtos import Bar
 from futures_trading.trading.application.strategy_live_gate import LiveGateResult
 from futures_trading.trading.application.strategy_live_outbox_plan import (
     LiveOutboxPlan,
