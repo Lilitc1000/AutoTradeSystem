@@ -251,11 +251,13 @@ scripts/quality/
 ├── metrics.py              # noqa / type: ignore / 裸 fetch 等计数
 ├── test_helpers.py         # 测试 helper 重复（G-01-D）
 ├── duplication.py          # jscpd 包装（G-01-D，前后端双配置）
+├── module_boundaries.py    # 模块边界 ratchet（G-08-A：映射/跨域边/环）
 ├── baseline/
 │   ├── metrics.json        # 指标计数基线
 │   ├── file_size.json      # 存量冻结与预警清单
 │   ├── test_helpers.json   # helper 重复名称/次数基线（G-01-D）
-│   └── duplication.json    # 重复块/百分比基线（G-01-D）
+│   ├── duplication.json    # 重复块/百分比基线（G-01-D）
+│   └── module_boundaries.json  # 跨域业务边与模块环基线（G-08-A）
 └── README.md
 ```
 
@@ -370,6 +372,73 @@ scripts/quality/
 - **工具修正**：`file_size.py` 使用 `git diff -M` 识别 rename，纯 feature 迁移不再误判新增。
 - **遗留**：22 条 `infra → application` 例外转入 G-08；`StrategyDetailView` 610 行仍高于
   500 质量目标但已大幅下降；`order_amend.py` 656 WARN；G-09-A 只读盘点已产出。
+
+### 3.10 G-08-A 落地状态（2026-12-08）
+
+**范围**：模块边界 ratchet；只改质量脚本/配置/文档，不搬业务文件、不改 import、不建域子包、
+不改 `.importlinter` 的 22 条例外。
+
+**产物**：
+
+```text
+scripts/quality/module_boundaries.py                 # check / baseline / explain
+backend/.module-boundaries.toml                      # 125 文件 -> 8 域、目标层序、public、baseline 路径
+scripts/quality/baseline/module_boundaries.json      # 71 条业务边 / 13 向上 / 3 模块环
+scripts/quality/README.md                            # 命令与失败路径
+docs/agents/quality-baseline.md                      # 本节
+```
+
+**实际统计（checker 输出，不硬编码）**：
+
+| 项 | 数量 |
+|---|---:|
+| application 模块（不含 `__init__`） | 125 |
+| 业务域跨域边（baseline 冻结） | 71 |
+| 其中向上边 | 13 |
+| application→kernel 允许边（不冻结） | 40 |
+| 存量模块级环 | 3 |
+
+设计盘点为 70/13/39/3；实现 AST 多出 1 条业务边
+（`strategy_live_code_protective -> protective_order_service`，设计 §2.3 典型列只写了
+`margin_risk`）与 1 条 kernel 边（`signal_pipeline -> ports` 口径），差异均 ≤5%。按设计
+§5.2 “数量以 checker 实际输出为准”，未调映射对齐错数。
+
+**规则**：
+
+- 显式文件 -> 域映射；未映射/重复映射/stale mapping 非 0；
+- 同域、目标 kernel、目标在 `[public]` 允许；A 阶段 `[public]` 仅 kernel `dtos/ports`；
+- 其余跨域边必须在 baseline；新增跨域、新增向上（即使目标 public）、baseline stale、
+  新增模块环、平铺根新增已提取域文件均非 0；
+- `baseline --update` 只允许边数/域方向/环数减少或同域对路径重写，必须带 `--reason`；
+- baseline 缺失/损坏、AST 解析失败、未解析 application import 一律 fail-closed；
+- 域级 SCC（存量 6 域大环）A 阶段不检查，按设计 §2.3/§6 在提取批逐条消向上边，I 批收口。
+
+**接入**：`ratchet.sh backend` 在 import-linter 前调用 `module_boundaries.py check`，
+失败即整体非 0；`ratchet.sh baseline`（backend/all）同时校验模块边界 baseline。
+独立命令：
+
+```bash
+python3 scripts/quality/module_boundaries.py check --config backend/.module-boundaries.toml
+python3 scripts/quality/module_boundaries.py explain --summary
+python3 scripts/quality/module_boundaries.py baseline
+python3 scripts/quality/module_boundaries.py baseline --update --reason "<原因>"
+```
+
+**负向验证（5 类）**：临时新增跨域（`strategy_dto -> quota_service`）、新增向上
+（`main_contract_service -> strategy_service`）、baseline stale（写入不存在的
+`account_write_scope -> settlement`）、未映射文件（`application/__g08_unmapped_probe.py`）、
+新增同域环（`account_write_scope <-> account_environment`）均 exit 1 且输出对应
+`NEW_CROSS_DOMAIN`/`NEW_UPWARD`/`STALE_BASELINE`/`UNMAPPED_FILE`/`NEW_MODULE_CYCLE`；
+还原后 exit 0，业务源码无改动。baseline 连续两次生成内容一致（commit 字段除外）。
+证据落 `backend/data/acceptance/2026-12-08/g08-a/`（check/negative/ratchet/ruff；
+该目录在 `backend/data/` 下，gitignore）。
+
+**遗留风险**：
+
+- `[public]` 只含 kernel；B–H 批每域成包时必须同批加入包根并路径重写 baseline；
+- baseline 路径搬迁若跨域方向计数/环数量不变，脚本只能保证“域方向不新增、环数不增加”，
+  需 reviewer 核对 diff 是否纯路径重写；
+- 3 个存量同域环未拆，只冻结；I 批域级 SCC 清零与 22 条例外清零仍待后续批次。
 
 ---
 

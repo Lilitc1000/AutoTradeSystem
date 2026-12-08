@@ -1,0 +1,197 @@
+# G-08-A 模块边界 ratchet 配置（A 阶段：只冻结，不搬业务文件）
+#
+# 设计：docs/agents/_g08-module-boundary-design.md §3.2 / §5.2
+# 检查器：scripts/quality/module_boundaries.py
+#
+# 范围：只扫描 trading/application/**/*.py 之间的 import。domain/infrastructure/router/
+# processes 的层方向仍由 backend/.importlinter 管；设计 §3.5/§3.6 的 infra/router/processes
+# 映射是后续提取批的搬迁清单，A 阶段不参与检查，也不在本文件重复声明。
+#
+# 纪律：
+# - 新增 application 文件必须显式登记到恰好一个域，禁止按前缀猜；
+# - 跨域业务边只能出现在 baseline 中，且只减不增；
+# - kernel（dtos/ports）是共享契约，允许被任意域 import，不冻结；
+# - 目标层序：左侧为高层，右侧为低层；低层 import 高层 = 向上边，新增即失败。
+
+[meta]
+version = 1
+root = "backend/src/futures_trading"
+application_root = "trading/application"
+baseline = "scripts/quality/baseline/module_boundaries.json"
+kernel_domain = "kernel"
+# §4.1：高层可依赖低层；禁止反向（低层 -> 高层）。
+target_layers = [
+  "strategy",
+  "roll",
+  "settlement",
+  "execution",
+  "risk_protection",
+  "market_data",
+  "account",
+  "kernel",
+]
+
+# A 阶段 public 只放行 kernel 共享契约。域包根在对应成包批（B–H）加入；A 阶段
+# 不启用任何业务域 facade，确保新增跨域（即使指向现有 facade）也会失败。
+[public]
+kernel = [
+  "trading/application/dtos.py",
+  "trading/application/ports.py",
+]
+
+[domains.kernel]
+files = [
+  "trading/application/dtos.py",
+  "trading/application/ports.py",
+]
+
+[domains.account]
+files = [
+  "trading/application/account_environment.py",
+  "trading/application/account_runtime.py",
+  "trading/application/account_service.py",
+  "trading/application/account_write_scope.py",
+  "trading/application/quota_service.py",
+  "trading/application/user_service.py",
+]
+
+[domains.market_data]
+files = [
+  "trading/application/ctp_subscription_registry.py",
+  "trading/application/main_contract_service.py",
+]
+
+[domains.risk_protection]
+files = [
+  "trading/application/margin_risk.py",
+  "trading/application/protective_closed.py",
+  "trading/application/protective_create.py",
+  "trading/application/protective_edit.py",
+  "trading/application/protective_flat_sweep.py",
+  "trading/application/protective_models.py",
+  "trading/application/protective_order_service.py",
+  "trading/application/protective_quantity_markers.py",
+  "trading/application/protective_quantity_sync.py",
+  "trading/application/protective_query.py",
+  "trading/application/protective_roll.py",
+  "trading/application/protective_strategy_update.py",
+  "trading/application/protective_trigger.py",
+]
+
+[domains.settlement]
+files = [
+  "trading/application/cost_profile_service.py",
+  "trading/application/day_roll.py",
+  "trading/application/equity_curve.py",
+  "trading/application/settlement.py",
+  "trading/application/settlement_export.py",
+  "trading/application/settlement_fetch.py",
+  "trading/application/settlement_sections.py",
+]
+
+[domains.roll]
+files = [
+  "trading/application/roll.py",
+  "trading/application/roll_detector.py",
+  "trading/application/roll_execution.py",
+  "trading/application/roll_executor.py",
+  "trading/application/roll_service.py",
+]
+
+[domains.execution]
+files = [
+  "trading/application/broker_position_snapshot.py",
+  "trading/application/broker_snapshot.py",
+  "trading/application/broker_sync.py",
+  "trading/application/execution.py",
+  "trading/application/fill_writer.py",
+  "trading/application/legacy_repair.py",
+  "trading/application/lock_guard.py",
+  "trading/application/manual_close_runner.py",
+  "trading/application/manual_close_service.py",
+  "trading/application/order_outbox.py",
+  "trading/application/order_outbox_consumer.py",
+  "trading/application/order_outbox_dispatch.py",
+  "trading/application/order_outbox_observability.py",
+  "trading/application/order_projection.py",
+  "trading/application/outbox_cancel_execution.py",
+  "trading/application/outbox_consume_status.py",
+  "trading/application/outbox_consumer_support.py",
+  "trading/application/outbox_order_execution.py",
+  "trading/application/projections.py",
+  "trading/application/reconcile_status.py",
+  "trading/application/reconcile_status_store.py",
+  "trading/application/reconciliation.py",
+  "trading/application/reconciliation_service.py",
+]
+
+[domains.strategy]
+files = [
+  "trading/application/backtest_service.py",
+  "trading/application/builtin_semantics.py",
+  "trading/application/builtin_signal_runtime.py",
+  "trading/application/default_strategies.py",
+  "trading/application/dry_run_samples.py",
+  "trading/application/metrics.py",
+  "trading/application/pending_execution.py",
+  "trading/application/report_meta.py",
+  "trading/application/runner.py",
+  "trading/application/scan_service.py",
+  "trading/application/signal_pipeline.py",
+  "trading/application/strategy.py",
+  "trading/application/strategy_backtest.py",
+  "trading/application/strategy_catalog.py",
+  "trading/application/strategy_contract_prepare.py",
+  "trading/application/strategy_contract_schema.py",
+  "trading/application/strategy_dry_run.py",
+  "trading/application/strategy_dry_run_gate.py",
+  "trading/application/strategy_dto.py",
+  "trading/application/strategy_instance_batch.py",
+  "trading/application/strategy_instance_lifecycle.py",
+  "trading/application/strategy_instance_query.py",
+  "trading/application/strategy_instance_service.py",
+  "trading/application/strategy_intent_service.py",
+  "trading/application/strategy_ir_backtest.py",
+  "trading/application/strategy_ir_runtime.py",
+  "trading/application/strategy_ir_validate.py",
+  "trading/application/strategy_live_account_binding.py",
+  "trading/application/strategy_live_bar_payload.py",
+  "trading/application/strategy_live_bar_source.py",
+  "trading/application/strategy_live_code_bars.py",
+  "trading/application/strategy_live_code_context.py",
+  "trading/application/strategy_live_code_core.py",
+  "trading/application/strategy_live_code_fills.py",
+  "trading/application/strategy_live_code_gate.py",
+  "trading/application/strategy_live_code_protective.py",
+  "trading/application/strategy_live_code_requests.py",
+  "trading/application/strategy_live_code_sandbox.py",
+  "trading/application/strategy_live_execution.py",
+  "trading/application/strategy_live_flush.py",
+  "trading/application/strategy_live_gate.py",
+  "trading/application/strategy_live_intent_book.py",
+  "trading/application/strategy_live_intent_fills.py",
+  "trading/application/strategy_live_intent_orders.py",
+  "trading/application/strategy_live_ir_core.py",
+  "trading/application/strategy_live_ir_execution.py",
+  "trading/application/strategy_live_ir_fills.py",
+  "trading/application/strategy_live_ir_gate.py",
+  "trading/application/strategy_live_ir_orders.py",
+  "trading/application/strategy_live_ir_snapshot.py",
+  "trading/application/strategy_live_outbox_plan.py",
+  "trading/application/strategy_live_recovery.py",
+  "trading/application/strategy_live_runtime.py",
+  "trading/application/strategy_live_runtime_helpers.py",
+  "trading/application/strategy_live_runtime_roll.py",
+  "trading/application/strategy_live_runtime_spec.py",
+  "trading/application/strategy_live_runtime_types.py",
+  "trading/application/strategy_live_service.py",
+  "trading/application/strategy_live_store.py",
+  "trading/application/strategy_runtime.py",
+  "trading/application/strategy_runtime_observation.py",
+  "trading/application/strategy_runtime_state.py",
+  "trading/application/strategy_service.py",
+  "trading/application/strategy_state_dto.py",
+  "trading/application/strategy_state_payload.py",
+  "trading/application/strategy_state_service.py",
+  "trading/application/strategy_version_service.py",
+]

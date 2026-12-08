@@ -6,7 +6,7 @@
 ## 命令
 
 ```bash
-# 后端：体量 + 指标 + 测试 helper 重复 + jscpd 重复块 + import-linter 分层契约 + vulture 死代码
+# 后端：体量 + 指标 + 测试 helper 重复 + jscpd 重复块 + 模块边界 + import-linter 分层契约 + vulture 死代码
 bash scripts/quality/ratchet.sh backend
 
 # 只检查暂存区（pre-commit 用）
@@ -36,6 +36,15 @@ bash scripts/quality/ratchet.sh explain backend_src_noqa
 bash scripts/quality/ratchet.sh explain backend/src/futures_trading/processes/trade_gateway.py
 bash scripts/quality/ratchet.sh explain helper:FakeRedis --scope backend
 bash scripts/quality/ratchet.sh explain dup:backend
+
+# 模块边界 ratchet（G-08-A）：检查 / 解释 / 生成或收紧 baseline
+python3 scripts/quality/module_boundaries.py check --config backend/.module-boundaries.toml
+python3 scripts/quality/module_boundaries.py check --json            # CI/证据
+python3 scripts/quality/module_boundaries.py explain --summary
+python3 scripts/quality/module_boundaries.py explain --domain account
+python3 scripts/quality/module_boundaries.py explain account_runtime
+python3 scripts/quality/module_boundaries.py baseline                # 校验/首次生成（幂等）
+python3 scripts/quality/module_boundaries.py baseline --update --reason "<只减不增的原因>"
 ```
 
 ## 体量阈值（已确认）
@@ -137,6 +146,52 @@ python3 scripts/quality/duplication.py baseline --update --reason "<原因>"
 前端复用 `frontend/.jscpd.json`，**84 块 / 2,024 行 / 1.82%**（110,907 行、420 源文件）。
 重复检测全局生效，`ratchet.sh backend --staged` 时仍全量扫描（更严格，不静默跳过）。
 
+## 模块边界（G-08-A）
+
+配置：`backend/.module-boundaries.toml`；检查器 `scripts/quality/module_boundaries.py`；
+baseline `scripts/quality/baseline/module_boundaries.json`。设计见
+`docs/agents/_g08-module-boundary-design.md §3.2/§5.2`。
+
+A 阶段只做**文件级 ratchet**，不搬业务文件、不建域子包、不改 `.importlinter` 例外。
+设计 §3.5/§3.6 的 infrastructure/router/processes 映射是后续提取批的搬迁清单；A 阶段
+checker 只扫 application，不在配置中重复声明（避免未参与检查的死配置）：
+
+- 扫描 `trading/application/**/*.py`（不含 `__init__.py`）之间的 import，按显式文件清单映射到
+  `kernel/account/market_data/risk_protection/settlement/roll/execution/strategy` 8 个逻辑域；
+- 目标层序（左高右低）：`strategy > roll > settlement > execution > risk_protection >
+  market_data > account > kernel`；低层 import 高层 = **向上边**；
+- 允许：同域、目标为 `kernel`（共享契约）、目标在 `[public]` 白名单；
+- 其余跨域业务边必须在 baseline 中；新增跨域、新增向上、baseline stale、未映射文件、
+  新增模块环均**非 0**；`[public]` 只解除跨域检查，不解除向上边规则；
+- `baseline --update` 只允许边数/域方向/环数减少或同域对路径重写，必须带 `--reason`；
+- 配置/baseline 缺失或损坏、源码 AST 解析失败、未解析 application import 一律 fail-closed；
+- `ratchet.sh baseline`（backend/all）会同时校验模块边界 baseline；`--update` 仍受
+  “只减不增/同域对路径重写”约束。
+
+当前实际盘点（2026-12-08，按 checker 输出，不硬编码）：
+
+| 项 | 数量 |
+|---|---:|
+| application 模块（不含 `__init__`） | 125 |
+| 业务域跨域边（baseline 冻结） | 71 |
+| 其中向上边 | 13 |
+| application→kernel 允许边（不冻结） | 40 |
+| 存量模块级环 | 3 |
+
+> 设计文档盘点为 70/13/39/3；实现按 AST 实际输出为 71/13/40/3（差 1 条
+> `strategy_live_code_protective -> protective_order_service` 与 1 条
+> `signal_pipeline -> ports` 口径差异，均 ≤5%）。以 checker 输出为准，未调整映射对齐错数。
+
+负向验证（5 类均非 0，还原后 0）：
+
+```bash
+# 新增跨域（向下）：strategy_dto -> quota_service
+# 新增向上：main_contract_service -> strategy_service
+# baseline stale：向 baseline 写入不存在的边
+# 未映射：application/__g08_unmapped_probe.py
+# 新增环：account_write_scope <-> account_environment
+```
+
 ## 依赖方向（backend/.importlinter）
 
 - `domain` 不得依赖 `application` / `infrastructure` / `router` / `processes`；
@@ -175,6 +230,9 @@ CTP `account_service/ports/ctp_subscription_registry`），**只减不增**；G-
   `FakeRedis`/`FakeBus` 各 7 处已冻结，新增重复定义被拒。
 - `duplication.json`（G-01-D）：后端 202 块 / 4,661 行 / 1.92%，前端 84 块 / 2,024 行 / 1.82%；
   jscpd 配置为根 `.jscpd.json` + `frontend/.jscpd.json`，`--staged` 仍全量检测。
+- `module_boundaries.json`（G-08-A）：125 个 application 模块全部映射；baseline 冻结 71 条
+  业务跨域边（其中向上 13 条）与 3 个同域模块环；kernel 允许边 40 条只记录不冻结。
+  `ratchet.sh backend` 已接入 `module_boundaries.py check`，失败即非 0。
 - `vulture` / `import-linter` 已加入 `backend` dev 组；本机尚未安装、镜像未重建时
   `ratchet.sh backend` 会 fail-closed。按 `AGENTS.md #2` 重建 10 服务共用镜像后，
   用 `docker exec` 或容器内命令复核。
@@ -186,3 +244,6 @@ CTP `account_service/ports/ctp_subscription_registry`），**只减不增**；G-
   `duplication`，后端/CI 统一入口 `ratchet.sh` 会一并检查（见上节）；
 - 不自动修改业务代码、不自动删除 `noqa`；
 - 不把基线当“通过”的默认值：基线缺失/损坏一律失败。
+- G-08-A 模块边界 checker 只做文件级 ratchet：不搬业务文件、不建域子包、不改
+  `.importlinter` 的 22 条 `infra → application` 例外；域子包建立后按设计 §5.3 逐步切
+  import-linter `layers`/`forbidden`。

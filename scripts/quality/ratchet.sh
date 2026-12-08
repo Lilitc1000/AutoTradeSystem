@@ -82,6 +82,19 @@ run_duplication() {
   "$PYTHON" "$SCRIPT_DIR/duplication.py" check --scope "$scope" "$@"
 }
 
+run_module_boundaries() {
+  "$PYTHON" "$SCRIPT_DIR/module_boundaries.py" check \
+    --config "$ROOT/backend/.module-boundaries.toml"
+}
+
+run_module_boundaries_baseline() {
+  local args=(--config "$ROOT/backend/.module-boundaries.toml")
+  if [ -n "$UPDATE" ]; then
+    args+=(--update --reason "$REASON")
+  fi
+  "$PYTHON" "$SCRIPT_DIR/module_boundaries.py" baseline "${args[@]}"
+}
+
 container_tool() {
   local name="$1"
   shift
@@ -121,6 +134,7 @@ run_backend() {
   run_metrics backend "${STAGED_ARGS[@]}" || status=1
   run_test_helpers backend "${STAGED_ARGS[@]}" || status=1
   run_duplication backend "${STAGED_ARGS[@]}" || status=1
+  run_module_boundaries || status=1
   run_import_contract || status=1
   run_vulture || status=1
   return "$status"
@@ -149,6 +163,11 @@ run_baseline() {
   "$PYTHON" "$SCRIPT_DIR/metrics.py" baseline "${common_args[@]}" || status=1
   "$PYTHON" "$SCRIPT_DIR/test_helpers.py" baseline "${common_args[@]}" || status=1
   "$PYTHON" "$SCRIPT_DIR/duplication.py" baseline "${common_args[@]}" || status=1
+  case "$SCOPE" in
+    backend|all)
+      run_module_boundaries_baseline || status=1
+      ;;
+  esac
   return "$status"
 }
 

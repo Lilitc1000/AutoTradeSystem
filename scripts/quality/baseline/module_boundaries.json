@@ -1,0 +1,522 @@
+{
+  "version": 1,
+  "commit": "ffa57bf",
+  "config": "backend/.module-boundaries.toml",
+  "cross_domain_edges": [
+    {
+      "src": "trading/application/account_runtime.py",
+      "dst": "trading/application/broker_snapshot.py",
+      "src_domain": "account",
+      "dst_domain": "execution",
+      "upward": true
+    },
+    {
+      "src": "trading/application/account_runtime.py",
+      "dst": "trading/application/strategy_intent_service.py",
+      "src_domain": "account",
+      "dst_domain": "strategy",
+      "upward": true
+    },
+    {
+      "src": "trading/application/account_runtime.py",
+      "dst": "trading/application/strategy_service.py",
+      "src_domain": "account",
+      "dst_domain": "strategy",
+      "upward": true
+    },
+    {
+      "src": "trading/application/account_service.py",
+      "dst": "trading/application/broker_snapshot.py",
+      "src_domain": "account",
+      "dst_domain": "execution",
+      "upward": true
+    },
+    {
+      "src": "trading/application/account_service.py",
+      "dst": "trading/application/projections.py",
+      "src_domain": "account",
+      "dst_domain": "execution",
+      "upward": true
+    },
+    {
+      "src": "trading/application/account_service.py",
+      "dst": "trading/application/strategy_intent_service.py",
+      "src_domain": "account",
+      "dst_domain": "strategy",
+      "upward": true
+    },
+    {
+      "src": "trading/application/account_service.py",
+      "dst": "trading/application/strategy_service.py",
+      "src_domain": "account",
+      "dst_domain": "strategy",
+      "upward": true
+    },
+    {
+      "src": "trading/application/backtest_service.py",
+      "dst": "trading/application/cost_profile_service.py",
+      "src_domain": "strategy",
+      "dst_domain": "settlement",
+      "upward": false
+    },
+    {
+      "src": "trading/application/backtest_service.py",
+      "dst": "trading/application/quota_service.py",
+      "src_domain": "strategy",
+      "dst_domain": "account",
+      "upward": false
+    },
+    {
+      "src": "trading/application/backtest_service.py",
+      "dst": "trading/application/roll.py",
+      "src_domain": "strategy",
+      "dst_domain": "roll",
+      "upward": false
+    },
+    {
+      "src": "trading/application/broker_sync.py",
+      "dst": "trading/application/protective_order_service.py",
+      "src_domain": "execution",
+      "dst_domain": "risk_protection",
+      "upward": false
+    },
+    {
+      "src": "trading/application/builtin_semantics.py",
+      "dst": "trading/application/roll.py",
+      "src_domain": "strategy",
+      "dst_domain": "roll",
+      "upward": false
+    },
+    {
+      "src": "trading/application/builtin_semantics.py",
+      "dst": "trading/application/roll_execution.py",
+      "src_domain": "strategy",
+      "dst_domain": "roll",
+      "upward": false
+    },
+    {
+      "src": "trading/application/builtin_signal_runtime.py",
+      "dst": "trading/application/roll.py",
+      "src_domain": "strategy",
+      "dst_domain": "roll",
+      "upward": false
+    },
+    {
+      "src": "trading/application/builtin_signal_runtime.py",
+      "dst": "trading/application/roll_execution.py",
+      "src_domain": "strategy",
+      "dst_domain": "roll",
+      "upward": false
+    },
+    {
+      "src": "trading/application/day_roll.py",
+      "dst": "trading/application/projections.py",
+      "src_domain": "settlement",
+      "dst_domain": "execution",
+      "upward": false
+    },
+    {
+      "src": "trading/application/equity_curve.py",
+      "dst": "trading/application/projections.py",
+      "src_domain": "settlement",
+      "dst_domain": "execution",
+      "upward": false
+    },
+    {
+      "src": "trading/application/fill_writer.py",
+      "dst": "trading/application/protective_order_service.py",
+      "src_domain": "execution",
+      "dst_domain": "risk_protection",
+      "upward": false
+    },
+    {
+      "src": "trading/application/manual_close_runner.py",
+      "dst": "trading/application/protective_order_service.py",
+      "src_domain": "execution",
+      "dst_domain": "risk_protection",
+      "upward": false
+    },
+    {
+      "src": "trading/application/manual_close_service.py",
+      "dst": "trading/application/account_service.py",
+      "src_domain": "execution",
+      "dst_domain": "account",
+      "upward": false
+    },
+    {
+      "src": "trading/application/margin_risk.py",
+      "dst": "trading/application/cost_profile_service.py",
+      "src_domain": "risk_protection",
+      "dst_domain": "settlement",
+      "upward": true
+    },
+    {
+      "src": "trading/application/margin_risk.py",
+      "dst": "trading/application/projections.py",
+      "src_domain": "risk_protection",
+      "dst_domain": "execution",
+      "upward": true
+    },
+    {
+      "src": "trading/application/order_outbox_consumer.py",
+      "dst": "trading/application/margin_risk.py",
+      "src_domain": "execution",
+      "dst_domain": "risk_protection",
+      "upward": false
+    },
+    {
+      "src": "trading/application/outbox_consumer_support.py",
+      "dst": "trading/application/margin_risk.py",
+      "src_domain": "execution",
+      "dst_domain": "risk_protection",
+      "upward": false
+    },
+    {
+      "src": "trading/application/outbox_consumer_support.py",
+      "dst": "trading/application/strategy_service.py",
+      "src_domain": "execution",
+      "dst_domain": "strategy",
+      "upward": true
+    },
+    {
+      "src": "trading/application/outbox_order_execution.py",
+      "dst": "trading/application/margin_risk.py",
+      "src_domain": "execution",
+      "dst_domain": "risk_protection",
+      "upward": false
+    },
+    {
+      "src": "trading/application/protective_query.py",
+      "dst": "trading/application/projections.py",
+      "src_domain": "risk_protection",
+      "dst_domain": "execution",
+      "upward": true
+    },
+    {
+      "src": "trading/application/reconciliation_service.py",
+      "dst": "trading/application/protective_order_service.py",
+      "src_domain": "execution",
+      "dst_domain": "risk_protection",
+      "upward": false
+    },
+    {
+      "src": "trading/application/roll_detector.py",
+      "dst": "trading/application/account_runtime.py",
+      "src_domain": "roll",
+      "dst_domain": "account",
+      "upward": false
+    },
+    {
+      "src": "trading/application/roll_detector.py",
+      "dst": "trading/application/broker_position_snapshot.py",
+      "src_domain": "roll",
+      "dst_domain": "execution",
+      "upward": false
+    },
+    {
+      "src": "trading/application/roll_detector.py",
+      "dst": "trading/application/lock_guard.py",
+      "src_domain": "roll",
+      "dst_domain": "execution",
+      "upward": false
+    },
+    {
+      "src": "trading/application/roll_detector.py",
+      "dst": "trading/application/projections.py",
+      "src_domain": "roll",
+      "dst_domain": "execution",
+      "upward": false
+    },
+    {
+      "src": "trading/application/roll_executor.py",
+      "dst": "trading/application/broker_position_snapshot.py",
+      "src_domain": "roll",
+      "dst_domain": "execution",
+      "upward": false
+    },
+    {
+      "src": "trading/application/roll_executor.py",
+      "dst": "trading/application/execution.py",
+      "src_domain": "roll",
+      "dst_domain": "execution",
+      "upward": false
+    },
+    {
+      "src": "trading/application/roll_executor.py",
+      "dst": "trading/application/protective_order_service.py",
+      "src_domain": "roll",
+      "dst_domain": "risk_protection",
+      "upward": false
+    },
+    {
+      "src": "trading/application/runner.py",
+      "dst": "trading/application/roll.py",
+      "src_domain": "strategy",
+      "dst_domain": "roll",
+      "upward": false
+    },
+    {
+      "src": "trading/application/scan_service.py",
+      "dst": "trading/application/roll.py",
+      "src_domain": "strategy",
+      "dst_domain": "roll",
+      "upward": false
+    },
+    {
+      "src": "trading/application/settlement.py",
+      "dst": "trading/application/projections.py",
+      "src_domain": "settlement",
+      "dst_domain": "execution",
+      "upward": false
+    },
+    {
+      "src": "trading/application/strategy_backtest.py",
+      "dst": "trading/application/roll.py",
+      "src_domain": "strategy",
+      "dst_domain": "roll",
+      "upward": false
+    },
+    {
+      "src": "trading/application/strategy_backtest.py",
+      "dst": "trading/application/roll_execution.py",
+      "src_domain": "strategy",
+      "dst_domain": "roll",
+      "upward": false
+    },
+    {
+      "src": "trading/application/strategy_catalog.py",
+      "dst": "trading/application/margin_risk.py",
+      "src_domain": "strategy",
+      "dst_domain": "risk_protection",
+      "upward": false
+    },
+    {
+      "src": "trading/application/strategy_catalog.py",
+      "dst": "trading/application/quota_service.py",
+      "src_domain": "strategy",
+      "dst_domain": "account",
+      "upward": false
+    },
+    {
+      "src": "trading/application/strategy_dto.py",
+      "dst": "trading/application/margin_risk.py",
+      "src_domain": "strategy",
+      "dst_domain": "risk_protection",
+      "upward": false
+    },
+    {
+      "src": "trading/application/strategy_instance_batch.py",
+      "dst": "trading/application/account_environment.py",
+      "src_domain": "strategy",
+      "dst_domain": "account",
+      "upward": false
+    },
+    {
+      "src": "trading/application/strategy_instance_lifecycle.py",
+      "dst": "trading/application/account_environment.py",
+      "src_domain": "strategy",
+      "dst_domain": "account",
+      "upward": false
+    },
+    {
+      "src": "trading/application/strategy_instance_lifecycle.py",
+      "dst": "trading/application/margin_risk.py",
+      "src_domain": "strategy",
+      "dst_domain": "risk_protection",
+      "upward": false
+    },
+    {
+      "src": "trading/application/strategy_instance_lifecycle.py",
+      "dst": "trading/application/quota_service.py",
+      "src_domain": "strategy",
+      "dst_domain": "account",
+      "upward": false
+    },
+    {
+      "src": "trading/application/strategy_instance_service.py",
+      "dst": "trading/application/quota_service.py",
+      "src_domain": "strategy",
+      "dst_domain": "account",
+      "upward": false
+    },
+    {
+      "src": "trading/application/strategy_intent_service.py",
+      "dst": "trading/application/order_outbox.py",
+      "src_domain": "strategy",
+      "dst_domain": "execution",
+      "upward": false
+    },
+    {
+      "src": "trading/application/strategy_ir_backtest.py",
+      "dst": "trading/application/roll.py",
+      "src_domain": "strategy",
+      "dst_domain": "roll",
+      "upward": false
+    },
+    {
+      "src": "trading/application/strategy_ir_runtime.py",
+      "dst": "trading/application/roll.py",
+      "src_domain": "strategy",
+      "dst_domain": "roll",
+      "upward": false
+    },
+    {
+      "src": "trading/application/strategy_live_account_binding.py",
+      "dst": "trading/application/account_runtime.py",
+      "src_domain": "strategy",
+      "dst_domain": "account",
+      "upward": false
+    },
+    {
+      "src": "trading/application/strategy_live_code_protective.py",
+      "dst": "trading/application/protective_order_service.py",
+      "src_domain": "strategy",
+      "dst_domain": "risk_protection",
+      "upward": false
+    },
+    {
+      "src": "trading/application/strategy_live_execution.py",
+      "dst": "trading/application/projections.py",
+      "src_domain": "strategy",
+      "dst_domain": "execution",
+      "upward": false
+    },
+    {
+      "src": "trading/application/strategy_live_flush.py",
+      "dst": "trading/application/order_outbox.py",
+      "src_domain": "strategy",
+      "dst_domain": "execution",
+      "upward": false
+    },
+    {
+      "src": "trading/application/strategy_live_gate.py",
+      "dst": "trading/application/account_environment.py",
+      "src_domain": "strategy",
+      "dst_domain": "account",
+      "upward": false
+    },
+    {
+      "src": "trading/application/strategy_live_recovery.py",
+      "dst": "trading/application/broker_position_snapshot.py",
+      "src_domain": "strategy",
+      "dst_domain": "execution",
+      "upward": false
+    },
+    {
+      "src": "trading/application/strategy_live_recovery.py",
+      "dst": "trading/application/lock_guard.py",
+      "src_domain": "strategy",
+      "dst_domain": "execution",
+      "upward": false
+    },
+    {
+      "src": "trading/application/strategy_live_recovery.py",
+      "dst": "trading/application/order_outbox.py",
+      "src_domain": "strategy",
+      "dst_domain": "execution",
+      "upward": false
+    },
+    {
+      "src": "trading/application/strategy_live_recovery.py",
+      "dst": "trading/application/projections.py",
+      "src_domain": "strategy",
+      "dst_domain": "execution",
+      "upward": false
+    },
+    {
+      "src": "trading/application/strategy_live_runtime_roll.py",
+      "dst": "trading/application/roll.py",
+      "src_domain": "strategy",
+      "dst_domain": "roll",
+      "upward": false
+    },
+    {
+      "src": "trading/application/strategy_runtime.py",
+      "dst": "trading/application/main_contract_service.py",
+      "src_domain": "strategy",
+      "dst_domain": "market_data",
+      "upward": false
+    },
+    {
+      "src": "trading/application/strategy_runtime.py",
+      "dst": "trading/application/projections.py",
+      "src_domain": "strategy",
+      "dst_domain": "execution",
+      "upward": false
+    },
+    {
+      "src": "trading/application/strategy_runtime.py",
+      "dst": "trading/application/roll.py",
+      "src_domain": "strategy",
+      "dst_domain": "roll",
+      "upward": false
+    },
+    {
+      "src": "trading/application/strategy_runtime.py",
+      "dst": "trading/application/roll_execution.py",
+      "src_domain": "strategy",
+      "dst_domain": "roll",
+      "upward": false
+    },
+    {
+      "src": "trading/application/strategy_runtime_observation.py",
+      "dst": "trading/application/projections.py",
+      "src_domain": "strategy",
+      "dst_domain": "execution",
+      "upward": false
+    },
+    {
+      "src": "trading/application/strategy_state_service.py",
+      "dst": "trading/application/margin_risk.py",
+      "src_domain": "strategy",
+      "dst_domain": "risk_protection",
+      "upward": false
+    },
+    {
+      "src": "trading/application/strategy_version_service.py",
+      "dst": "trading/application/margin_risk.py",
+      "src_domain": "strategy",
+      "dst_domain": "risk_protection",
+      "upward": false
+    },
+    {
+      "src": "trading/application/strategy_version_service.py",
+      "dst": "trading/application/quota_service.py",
+      "src_domain": "strategy",
+      "dst_domain": "account",
+      "upward": false
+    },
+    {
+      "src": "trading/application/user_service.py",
+      "dst": "trading/application/strategy_intent_service.py",
+      "src_domain": "account",
+      "dst_domain": "strategy",
+      "upward": true
+    },
+    {
+      "src": "trading/application/user_service.py",
+      "dst": "trading/application/strategy_service.py",
+      "src_domain": "account",
+      "dst_domain": "strategy",
+      "upward": true
+    }
+  ],
+  "module_cycles": [
+    [
+      "trading/application/roll_executor.py",
+      "trading/application/roll_service.py"
+    ],
+    [
+      "trading/application/strategy_live_code_context.py",
+      "trading/application/strategy_live_code_core.py"
+    ],
+    [
+      "trading/application/strategy_live_ir_core.py",
+      "trading/application/strategy_live_ir_execution.py",
+      "trading/application/strategy_live_ir_gate.py",
+      "trading/application/strategy_live_ir_snapshot.py",
+      "trading/application/strategy_live_runtime_helpers.py"
+    ]
+  ],
+  "notes": "G-08-A 冻结存量：kernel 边不冻结；A 阶段业务边全部冻结；域成包后包根 public 边不冻结；只减不增，stale 即失败。"
+}
